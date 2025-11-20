@@ -41,6 +41,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../safestring.h"
 #include <errno.h>
 #include <math.h>
 #include <assert.h>
@@ -2357,7 +2358,7 @@ static void recc_access(amps_t *amps, const char *callerid, uint8_t t, uint8_t s
 			LOGP(DAMPS, LOGL_ERROR, "Failed to create transaction\n");
 			return;
 		}
-		strncpy(trans->dialing, dialing, sizeof(trans->dialing) - 1);
+		my_strlcpy(trans->dialing, dialing, sizeof(trans->dialing));
 
 		/* Setup call to network immediately */
 		sprintf(esn_text, "%u", esn);
@@ -2609,9 +2610,9 @@ int call_down_setup(int callref, const char *caller_id, enum number_type caller_
 	trans->page_retry = 1;
 	if (caller_type == TYPE_INTERNATIONAL) {
 		trans->caller_id[0] = '+';
-		strncpy(trans->caller_id + 1, caller_id, sizeof(trans->caller_id) - 2);
+		my_strlcpy(trans->caller_id + 1, caller_id, sizeof(trans->caller_id) - 1);
 	} else
-		strncpy(trans->caller_id, caller_id, sizeof(trans->caller_id) - 1);
+		my_strlcpy(trans->caller_id, caller_id, sizeof(trans->caller_id));
 
 	return 0;
 }

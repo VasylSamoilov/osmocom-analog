@@ -23,6 +23,7 @@ enum paging_signal;
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#include "../safestring.h"
 #include <errno.h>
 #include <sys/stat.h>
 #include <math.h>
@@ -3542,8 +3543,7 @@ int sdr_start(void *inst)
 				return rc;
 			}
 			pthread_getname_np(tid, tname, sizeof(tname));
-			strncat(tname, "-sdr_tx", sizeof(tname) - 7 - 1);
-			tname[sizeof(tname) - 1] = '\0';
+			my_strlcat(tname, "-sdr_tx", sizeof(tname));
 			pthread_setname_np(tid, tname);
 		}
 		if (rx_driver != 0) {
@@ -3557,8 +3557,7 @@ int sdr_start(void *inst)
 				return rc;
 			}
 			pthread_getname_np(tid, tname, sizeof(tname));
-			strncat(tname, "-sdr_rx", sizeof(tname) - 7 - 1);
-			tname[sizeof(tname) - 1] = '\0';
+			my_strlcat(tname, "-sdr_rx", sizeof(tname));
 			pthread_setname_np(tid, tname);
 		}
 	}

@@ -24,6 +24,7 @@
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../safestring.h"
 #include <ctype.h>
 #include <errno.h>
 #include <time.h>
@@ -479,7 +480,7 @@ int nmt_create(int nmt_system, const char *country, const char *kanal, enum nmt_
 	nmt->sysinfo.cc_band_end   = cc_band_end;
 	nmt->sysinfo.tc_band_start = tc_band_start;
 	nmt->sysinfo.tc_band_end   = tc_band_end;
-	strncpy(nmt->smsc_number, smsc_number, sizeof(nmt->smsc_number) - 1);
+	my_strlcpy(nmt->smsc_number, smsc_number, sizeof(nmt->smsc_number));
 
 	/* init audio processing */
 	rc = dsp_init_sender(nmt, deviation_factor);
@@ -3767,9 +3768,9 @@ static int _out_setup(int callref, const char *caller_id, enum number_type calle
 	}
 	if (caller_type == TYPE_INTERNATIONAL) {
 		trans->caller_id[0] = '+'; /* not done by phone */
-		strncpy(trans->caller_id + 1, caller_id, sizeof(trans->caller_id) - 2);
+		my_strlcpy(trans->caller_id + 1, caller_id, sizeof(trans->caller_id) - 1);
 	} else
-		strncpy(trans->caller_id, caller_id, sizeof(trans->caller_id) - 1);
+		my_strlcpy(trans->caller_id, caller_id, sizeof(trans->caller_id));
 	trans->caller_type = caller_type;
 	nmt_page(trans, 1);
 
@@ -4009,8 +4010,7 @@ int sms_submit(nmt_t *nmt, uint8_t ref, const char *orig_address, uint8_t __attr
 	nmt_sms_received(subscriber, dest_address, text);
 
 	/* Format: subscriber,rp_orig,dest,message */
-	snprintf(sms, sizeof(sms) - 1, "%s,%s,%s,%s", subscriber, orig_address, dest_address, text);
-	sms[sizeof(sms) - 1] = '\0';
+	snprintf(sms, sizeof(sms), "%s,%s,%s,%s", subscriber, orig_address, dest_address, text);
 
 	return submit_sms(sms);
 }

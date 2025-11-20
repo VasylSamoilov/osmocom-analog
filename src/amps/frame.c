@@ -23,6 +23,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../safestring.h"
 #include <errno.h>
 #include <math.h>
 #include <inttypes.h>
@@ -4304,7 +4305,7 @@ static void take_fvc_message(amps_t *amps, const transaction_t *trans)
 	amps->tx_fvc_ordq = trans->ordq;
 	amps->tx_fvc_order = trans->order;
 	amps->tx_fvc_chan = trans->chan;
-	strncpy(amps->tx_fvc_callerid, trans->caller_id, sizeof(amps->tx_fvc_callerid) - 1);
+	my_strlcpy(amps->tx_fvc_callerid, trans->caller_id, sizeof(amps->tx_fvc_callerid));
 	/* Set defaults */
 	amps->tx_fvc_callerid_signal = 1; /* Medium Pitch, Long Cadence */
 	/* ie_signal(1):
