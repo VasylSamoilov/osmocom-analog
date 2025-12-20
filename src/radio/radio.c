@@ -3794,7 +3794,7 @@ static void radio_init_rds(radio_t *radio, double time_constant_us, int stereo, 
 }
 
 /* FM: emphasis, modulator, channel filter, demodulator, compandor, RDS, subcarriers and multiplex files */
-static int radio_init_fm(radio_t *radio, int samplerate, double frequency, double time_constant_us, int stereo, int rds, int rds2, int rds_debug, int rds_verbose, int fm_compandor, int rds_force_rbds, const char *tx_audiodev, const char *rx_audiodev)
+static int radio_init_fm(radio_t *radio, double frequency, double time_constant_us, int stereo, int rds, int rds2, int rds_debug, int rds_verbose, int fm_compandor, int rds_force_rbds, const char *tx_audiodev, const char *rx_audiodev)
 {
 	int rc;
 
@@ -3857,7 +3857,7 @@ static int radio_init_fm(radio_t *radio, int samplerate, double frequency, doubl
 	if (stereo) {
 		sprintf(radio->freq_name[0], "%.4f MHz left", frequency / 1e6);
 		sprintf(radio->freq_name[1], "%.4f MHz right", frequency / 1e6);
-		display_wave_init(&radio->dispwav[1], samplerate, radio->freq_name[1]);
+		display_wave_init(&radio->dispwav[1], radio->rx_audio_samplerate, radio->freq_name[1]);
 	}
 	if (rds || rds2)
 		radio_init_rds(radio, time_constant_us, stereo, rds_debug, rds_verbose, rds_force_rbds);
@@ -4255,7 +4255,7 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 	/* init filters (using signal sample rate) */
 	switch (radio->modulation) {
 	case MODULATION_FM:
-		rc = radio_init_fm(radio, samplerate, frequency, time_constant_us, stereo, rds, rds2, rds_debug, rds_verbose, fm_compandor, rds_force_rbds, tx_audiodev, rx_audiodev);
+		rc = radio_init_fm(radio, frequency, time_constant_us, stereo, rds, rds2, rds_debug, rds_verbose, fm_compandor, rds_force_rbds, tx_audiodev, rx_audiodev);
 		if (rc < 0)
 			goto error;
 		break;
