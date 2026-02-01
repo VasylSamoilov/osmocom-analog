@@ -12,6 +12,7 @@ generated simultaniously using SDR. Currently supported networks:
  * AMPS (Advanced Mobile Phone System)
  * TACS (Total Access Communication System)
  * JTACS (Japanese version of TACS)
+ * RTMS (Radio Telephone Mobile System, used in Italy)
  * Radiocom 2000 (French network)
  * IMTS / MTS ((Improved) Mobile Telephone Service)
  * MPT1327 (Trunked Radio) aka known as 'Buendelfunk'

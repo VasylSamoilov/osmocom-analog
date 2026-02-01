@@ -34,6 +34,7 @@ src/amps/amps
 src/amps/tacs
 src/amps/jtacs
 src/r2000/radiocom2000
+src/rtms/rtms
 src/imts/imts
 src/imts/imts-dialer
 src/mpt1327/mpt1327

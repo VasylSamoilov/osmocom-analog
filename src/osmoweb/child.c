@@ -19,7 +19,7 @@ static const char *const programs[][2] = {
 	{ "mobitex", "mobitex" }, { "osmoradio", "radio" },
 	{ "nmt", "nmt" }, { "amps", "amps" }, { "tacs", "amps" }, { "jtacs", "amps" }, { "cnetz", "cnetz" },
 	{ "bnetz", "bnetz" }, { "anetz", "anetz" }, { "radiocom2000", "r2000" }, { "imts", "imts" },
-	{ "mpt1327", "mpt1327" }, { "eurosignal", "eurosignal" }, { "selcall", "selcall" },
+	{ "mpt1327", "mpt1327" }, { "rtms", "rtms" }, { "eurosignal", "eurosignal" }, { "selcall", "selcall" },
 	{ NULL, NULL }
 };
 

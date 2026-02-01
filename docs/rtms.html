@@ -1,0 +1,132 @@
+<html>
+<head>
+<link href="style.css" rel="stylesheet" type="text/css" />
+<title>osmocom-analog</title>
+</head>
+<body>
+<center><table><tr><td>
+
+<h2><center>RTMS</center></h2>
+
+<ul>
+	<li><a href="#howitworks">How it works</a>
+	<li><a href="#basestation">Setup of a base station</a>
+	<li><a href="#options">Options</a>
+</ul>
+
+<p class="toppic">
+<a name="howitworks"></a>
+How it works
+</p>
+
+<p>
+RTMS (Radio Telephone Mobile System) was an analog mobile telephone network in Italy.
+Phones have the numbers 0333-7xxxxx and 0333-8xxxxx.
+</p>
+
+<p>
+<ul>
+	<li>Frequency range: 460.025 - 465.000 MHz (down-link); 450.025 - 455.000 MHz (up-link)
+	<li>192 conversation channels: 1 - 192
+	<li>8 paging channels: 193 - 196 for phones 8xxxxx, 197 - 200 for phones 7xxxxx
+	<li>Duplex distance: 10 MHz
+	<li>Channel spacing: 25 KHz
+	<li>Modulation: FM
+	<li>Mobile station transmit power: 10 Watts, or 1 Watt if the base station asks for reduced power
+</ul>
+</p>
+
+<p>
+Signaling uses codes of two tones out of seven.
+On a conversation channel they are 1124, 1275, 1446, 1640, 1860, 2110 and 2390 Hz, on a paging channel half of that.
+A digit that equals the one before is sent as repeat code.
+</p>
+
+<p>
+The base station belongs to a booking-in area with a code of two digits.
+The first digit (1 - 4) selects the paging channel (A - D), the second digit (1 - 3) the interval code (I - III).
+An idle paging channel sends the interval code, an idle conversation channel sends the first digit of the area and the power that the phone shall use.
+</p>
+
+<p>
+During a call both sides add a sub tone below the speech: 70, 87 or 104 Hz, given by the interval code.
+If the base station does not receive it for 10 seconds, it releases the call.
+The sub tone has two levels.
+The high level from the base station is a metering pulse, the high level from the phone tells that the speech is scrambled.
+The scrambler mirrors the speech at 3719 Hz.
+</p>
+
+<p>
+Booking-in: the phone seizes a conversation channel, sends its number and dials 9999.
+The base station acknowledges it. The phone must be booked in before it can make and receive calls.
+</p>
+
+<p>
+Call from the phone: the phone seizes a conversation channel and sends its number, the base station sends the number back.
+Then the phone sends the number that was dialed.
+</p>
+
+<p>
+Call to the phone: the base station sends the number on the paging channel, twice if there is no reply.
+The phone then seizes a conversation channel, sends its number, and rings.
+</p>
+
+<p class="toppic">
+<a name="basestation"></a>
+Setup of a base station
+</p>
+
+<p>
+Two channels are required: a conversation channel, and a paging channel to call the phone.
+The paging channel must belong to the area and to the first digit of the phone's number.
+The default area is 33 (Firenze), so a phone with a number 7xxxxx is paged on channel 199, and a phone with a number 8xxxxx on channel 195.
+List the channels and the areas:
+</p>
+
+<pre>
+
+# src/rtms/rtms -k list
+# src/rtms/rtms -B list
+
+</pre>
+
+<p>
+Start with SDR. The channels must fit into the bandwidth of the SDR:
+</p>
+
+<pre>
+
+# src/rtms/rtms --sdr-soapy --sdr-samplerate 1000000 --sdr-rx-gain 30 --sdr-tx-gain 30 -k 199 -k 192 712345
+
+</pre>
+
+<p>
+With a sound card, one card is required for each channel.
+Transmitter and receiver must pass 70 Hz, so connect directly to the modulator and to the discriminator, and use the options '-p -d'.
+</p>
+
+<p>
+Book in with the phone: dial 9999.
+After that press 'd' to call the phone.
+</p>
+
+<p class="toppic">
+<a name="options"></a>
+Options
+</p>
+
+<p>
+<ul>
+	<li>-B: booking-in code or city, -A: number of the area
+	<li>-P: power of the phone, full (10 Watts) or reduced (1 Watt, default)
+	<li>-M: seconds between metering pulses, 0 for none, negative: also in calls to the phone
+	<li>-R 1: remove the prefix 0334 from the dialed number. The phone cannot dial less than 4 digits, with the prefix it can reach shorter numbers
+	<li>--test-silence: send silence on all channels, to check the receiver of the phone
+</ul>
+Use '-h' for all options.
+</p>
+
+<hr><center>[<a href="index.html">Back to main page</a>]</center><hr>
+</td></tr></table></center>
+</body>
+</html>

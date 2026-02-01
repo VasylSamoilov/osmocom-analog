@@ -29,6 +29,7 @@ test_selcall_dtmf_CPPFLAGS = $(AM_CPPFLAGS)
 test_selcall_twotone_CPPFLAGS = $(AM_CPPFLAGS)
 test_amps_rx_CPPFLAGS = $(AM_CPPFLAGS)
 test_amps_states_CPPFLAGS = $(AM_CPPFLAGS)
+test_rtms_CPPFLAGS = $(AM_CPPFLAGS)
 test_mpt1327_CPPFLAGS = $(AM_CPPFLAGS)
 test_ermes_code_CPPFLAGS = $(AM_CPPFLAGS)
 test_dcf77_time_CPPFLAGS = $(AM_CPPFLAGS)
@@ -1637,6 +1638,60 @@ test_amps_states_SOURCES = test_amps_states.c ../amps/amps_stations.c ../amps/am
 test_amps_states_LDADD = $(test_amps_rx_LDADD)
 
 test_amps_states_LDFLAGS = -Wl,--wrap=call_up_audio -Wl,--wrap=call_up_setup -Wl,--wrap=call_up_hold -Wl,--wrap=call_up_flash -Wl,--wrap=call_up_release -Wl,--wrap=call_up_alerting -Wl,--wrap=call_up_call_waiting -Wl,--wrap=call_up_answer
+
+noinst_PROGRAMS += test_rtms
+CHECK_RUNS += test_rtms
+
+test_rtms_SOURCES = test_rtms.c ../rtms/rtms.c ../rtms/paging.c ../rtms/dsp.c ../rtms/image.c
+
+test_rtms_LDADD = \
+	$(COMMON_LA) \
+	$(top_builddir)/src/liboptions/liboptions.a \
+	$(top_builddir)/src/libmobile/libmobile.a \
+	$(top_builddir)/src/libtime/libtime.a \
+	$(top_builddir)/src/libam/libam.a \
+	$(top_builddir)/src/libfft/libfft.a \
+	$(top_builddir)/src/libtones/libtones.a \
+	$(top_builddir)/src/libdisplay/libdisplay.a \
+	$(top_builddir)/src/libcompandor/libcompandor.a \
+	$(top_builddir)/src/libjitter/libjitter.a \
+	$(top_builddir)/src/libsamplerate/libsamplerate.a \
+	$(top_builddir)/src/libemphasis/libemphasis.a \
+	$(top_builddir)/src/libscrambler/libscrambler.a \
+	$(top_builddir)/src/libmf/libmf.a \
+	$(top_builddir)/src/libfm/libfm.a \
+	$(top_builddir)/src/libfilter/libfilter.a \
+	$(top_builddir)/src/libwave/libwave.a \
+	$(top_builddir)/src/libsample/libsample.a \
+	$(top_builddir)/src/libaaimage/libaaimage.a \
+	$(top_builddir)/src/libcontrol/libcontrol.a \
+	$(top_builddir)/src/libsettings/libsettings.a \
+	$(top_builddir)/src/liblogging/liblogging.a \
+	$(top_builddir)/src/libecho/libecho.a \
+	$(top_builddir)/src/libgoertzel/libgoertzel.a \
+	$(top_builddir)/src/libdtmf/libdtmf.a \
+	$(LIBOSMOCORE_LIBS) \
+	$(LIBOSMOCC_LIBS) \
+	-lm
+
+if HAVE_ALSA
+test_rtms_LDADD += \
+	$(top_builddir)/src/libsound/libsound.a \
+	$(ALSA_LIBS)
+endif
+
+if HAVE_SDR
+test_rtms_LDADD += \
+	$(top_builddir)/src/libsdr/libsdr.a \
+	$(top_builddir)/src/libchannels/libchannels.a \
+	$(top_builddir)/src/libam/libam.a \
+	$(top_builddir)/src/libfft/libfft.a \
+	$(UHD_LIBS) \
+	$(SOAPY_LIBS) \
+	$(RPITX_LIBS)
+endif
+
+test_rtms_LDFLAGS = -Wl,--wrap=call_up_audio -Wl,--wrap=call_up_setup -Wl,--wrap=call_up_release -Wl,--wrap=call_up_alerting -Wl,--wrap=call_up_answer
 
 test_ermes_code_SOURCES = test_ermes_code.c ../ermes/code.c ../ermes/frame.c ../ermes/rx.c ../ermes/dsp.c
 

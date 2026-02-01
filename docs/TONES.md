@@ -11,6 +11,7 @@ length of each tone and when its phones can hear tones):
 | JTACS | `japan` |
 | C-Netz, B-Netz, A-Netz | German sets |
 | Radiocom 2000 | `france` |
+| RTMS | `italy` |
 
 The NMT sets follow NMT Doc 450-2/900-2 (1995) 9.6, all at 425 Hz:
 

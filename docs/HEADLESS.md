@@ -32,7 +32,7 @@ it is one fixed operator panel inside every app.
 | terminal handling: raw mode, banner, scroll window for the log | main loop | yes | goes away when headless |
 
 The protocols touch operations at one point only: `console_inscription()`
-(nmt, amps, cnetz, r2000, mpt1327, fuvst) tells the console which phone
+(nmt, amps, cnetz, r2000, mpt1327, rtms, fuvst) tells the console which phone
 registered, so a call to it can be dialled. Everything else already goes
 through Osmo-CC: the console is just the built-in peer of the app's Osmo-CC
 endpoint (`console_msg` given to `osmo_cc_new` in `call.c`). With `-o` that

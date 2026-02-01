@@ -142,6 +142,7 @@ AC_CONFIG_FILES([src/liblogging/Makefile
     src/r2000/Makefile
     src/imts/Makefile
     src/mpt1327/Makefile
+    src/rtms/Makefile
     src/jolly/Makefile
     src/eurosignal/Makefile
     src/pocsag/Makefile

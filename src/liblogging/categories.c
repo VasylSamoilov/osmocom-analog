@@ -71,6 +71,11 @@ struct log_info_cat log_categories[] = {
 		.description = "MPT-1327",
 		.color = "\033[1;34m",
 	},
+	[DRTMS] = {
+		.name = "DRTMS",
+		.description = "RTMS",
+		.color = "\033[1;34m",
+	},
 	[DJOLLY] = {
 		.name = "DJOLLY",
 		.description = "Jolly-Com",
