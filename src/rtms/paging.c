@@ -41,13 +41,13 @@ rtms_paging_t *create_paging(rtms_paging_t **paging_list_p, int callref, const c
 	while (paging && !!strcmp(paging->ident, ident))
 		paging = paging->next;
 	if (paging) {
-		LOGP(DRTMS, LOGL_NOTICE, "User '%s' busy, because it is currently paged!\n", ident);
+		LOGP(DPAGING, LOGL_NOTICE, "User '%s' busy, because it is currently paged!\n", ident);
 		return NULL;
 	}
 
 	paging = calloc(1, sizeof(*paging));
 	if (!paging) {
-		LOGP(DRTMS, LOGL_ERROR, "No memory!\n");
+		LOGP(DPAGING, LOGL_ERROR, "No memory!\n");
 		return NULL;
 	}
 
@@ -57,7 +57,7 @@ rtms_paging_t *create_paging(rtms_paging_t **paging_list_p, int callref, const c
 	paging->tries = PAGING_TRIES;
 	osmo_timer_setup(&paging->timer, paging_timeout, paging);
 
-	LOGP(DRTMS, LOGL_DEBUG, "Add user '%s' (callref %d) to paging list.\n", paging->ident, paging->callref);
+	LOGP(DPAGING, LOGL_DEBUG, "Add user '%s' (callref %d) to paging list.\n", paging->ident, paging->callref);
 	paging_p = paging_list_p;
 	while (*paging_p)
 		paging_p = &((*paging_p)->next);
@@ -72,7 +72,7 @@ void destroy_paging(rtms_paging_t *paging)
 {
 	rtms_paging_t **paging_p = paging->paging_list_p;
 
-	LOGP(DRTMS, LOGL_DEBUG, "Remove user '%s' (callref %d) from paging list.\n", paging->ident, paging->callref);
+	LOGP(DPAGING, LOGL_DEBUG, "Remove user '%s' (callref %d) from paging list.\n", paging->ident, paging->callref);
 	osmo_timer_del(&paging->timer);
 
 	while (*paging_p && *paging_p != paging)
@@ -121,7 +121,7 @@ rtms_paging_t *get_paging(rtms_paging_t **paging_list_p)
 	*paging_p = paging->next;
 	paging->next = NULL;
 
-	LOGP(DRTMS, LOGL_DEBUG, "Get user '%s' (callref %d) from paging list and move to the end.\n", paging->ident, paging->callref);
+	LOGP(DPAGING, LOGL_DEBUG, "Get user '%s' (callref %d) from paging list and move to the end.\n", paging->ident, paging->callref);
 
 	/* add to tail */
 	paging_p = paging_list_p;
@@ -151,10 +151,10 @@ static void paging_timeout(void *data)
 	rtms_paging_t *paging = data;
 	rtms_paging_t **paging_list_p = paging->paging_list_p;
 
-	LOGP(DRTMS, LOGL_DEBUG, "Paging user '%s' (callref %d) has timed out.\n", paging->ident, paging->callref);
+	LOGP(DPAGING, LOGL_DEBUG, "Paging user '%s' (callref %d) has timed out.\n", paging->ident, paging->callref);
 
 	if (--paging->tries == 0) {
-		LOGP(DRTMS, LOGL_INFO, "Remove user '%s' (callref %d) from paging, because maximum number of paging tries reached.\n", paging->ident, paging->callref);
+		LOGP(DPAGING, LOGL_INFO, "Remove user '%s' (callref %d) from paging, because maximum number of paging tries reached.\n", paging->ident, paging->callref);
 		if (paging->callref) {
 			/* release call */
 			call_up_release(paging->callref, OSMO_CC_ISDN_CAUSE_DEST_OOO);

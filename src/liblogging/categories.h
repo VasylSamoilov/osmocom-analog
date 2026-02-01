@@ -25,6 +25,7 @@ enum {
 	DCALL,
 	DDB,
 	DTRANS,
+	DPAGING,
 	DDMS,
 	DSMS,
 	DSDR,

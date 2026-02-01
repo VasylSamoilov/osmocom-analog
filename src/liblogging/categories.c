@@ -131,6 +131,11 @@ struct log_info_cat log_categories[] = {
 		.description = "transaction handing",
 		.color = "\033[0;32m",
 	},
+	[DPAGING] = {
+		.name = "DPAGING",
+		.description = "paging handing",
+		.color = "\033[0;32m",
+	},
 	[DDMS] = {
 		.name = "DDMS",
 		.description = "DMS layer of NMT",
