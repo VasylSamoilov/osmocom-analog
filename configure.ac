@@ -118,6 +118,7 @@ AC_CONFIG_FILES([src/liblogging/Makefile
     src/libfsk_pll/Makefile
     src/libam/Makefile
     src/libfm/Makefile
+    src/libmf/Makefile
     src/libfilter/Makefile
     src/libpll/Makefile
     src/libchannels/Makefile

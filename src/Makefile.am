@@ -22,6 +22,7 @@ SUBDIRS = \
 	libfsk_pll \
 	libam \
 	libfm \
+	libmf \
 	libfilter \
 	libpll \
 	libchannels \
