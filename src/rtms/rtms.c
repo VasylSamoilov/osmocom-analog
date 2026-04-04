@@ -1080,7 +1080,7 @@ static void _call_release(int callref, int cause, bool disconnect)
 	LOGP_CHAN(DRTMS, LOGL_NOTICE, "Outgoing %s, during call setup, releasing!\n", (disconnect) ? "disconnect" : "release");
 
 	if (rtms->state == RTMS_STATE_CONVERSATION)
-		LOGP_CHAN(DRTMS, LOGL_NOTICE, "Be sure to hang up the phone, or it will not receive the next call.\n");
+		warning_box("Be sure to hangup the phone or it will not receive any next call.", false);
 
 	rtms->callref = 0;
 	rtms_release(rtms);

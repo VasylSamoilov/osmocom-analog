@@ -241,7 +241,7 @@ int main(int argc, char *argv[])
 	}
 
 	if (!do_pre_emphasis || !do_de_emphasis)
-		LOGP(DRTMS, LOGL_NOTICE, "I strongly recommend to let me do pre- and de-emphasis (options -p -d)! Use a transmitter/receiver without emphasis and let me do that! Because supervisory tone between 70 Hz and 104 Hz will not be transmitted by regular radio, use direct input to the PLL of your transmitter (or use SDR).\n");
+		warning_box("I strongly recommend to let me do pre- and de-emphasis (options -p -d)!\nUse a transmitter/receiver without emphasis and let me do that!\nBecause supervisory tone between 70 Hz and 104 Hz will not be transmitted by regular radio, use direct input to the PLL of your transmitter (or use SDR).", false);
 
 	/* create transceiver instance */
 	for (i = 0; i < num_kanal; i++) {
@@ -273,13 +273,13 @@ int main(int argc, char *argv[])
 	}
 
 	if (!paging_prefix_7 && !paging_prefix_8)
-		LOGP(DRTMS, LOGL_NOTICE, "There is no paging channel defined. This means that the phone cannot be called! The phone is still able to make an outgoing call, if it was booked in this area.\n");
+		warning_box("There is no paging channel defined. This means that the phone cannot be called! The phone is still able to make an outgoing call, if it was booked in this area.", false);
 	if (paging_prefix_7 && !paging_prefix_8)
-		LOGP(DRTMS, LOGL_NOTICE, "There is only one paging channel defined for prefix 7. This means that phones with number 7xxxxx can be called only.\n");
+		warning_box("There is only one paging channel defined for prefix 7. This means that phones with number 7xxxxx can be called only.", false);
 	if (!paging_prefix_7 && paging_prefix_8)
-		LOGP(DRTMS, LOGL_NOTICE, "There is only one paging channel defined for prefix 8. This means that phones with number 8xxxxx can be called only.\n");
+		warning_box("There is only one paging channel defined for prefix 8. This means that phones with number 8xxxxx can be called only.", false);
 	if (!conversation)
-		LOGP(DRTMS, LOGL_NOTICE, "There is no conversation channel defined. This means that the phone can receive calls attempts, but will not be able to find any channel to proceed. You must define at least one conversation channel.\n");
+		warning_box("There is no conversation channel defined. This means that the phone can receive calls attempts, but will not be able to find any channel to proceed.\nYou must define at least one conversation channel.", false);
 
 	main_mobile_loop("rtms", &quit, NULL, station_id);
 
