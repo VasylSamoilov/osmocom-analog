@@ -1547,9 +1547,6 @@ void main_mobile_loop(const char *name, int *quit, void (*myhandler)(void), cons
 	if (main_mobile_realtime() < 0)
 		return;
 
-	if (!loopback && !no_tty)
-		print_aaimage();
-
 	/* prepare terminal (not in batch or headless: no keyboard) */
 	if (!no_tty) {
 		tcgetattr(0, &term_orig);
@@ -1586,6 +1583,9 @@ void main_mobile_loop(const char *name, int *quit, void (*myhandler)(void), cons
 	if (use_sdr)
 		clock_monitor_start(name, sender_head ? sender_head->sendefrequenz : 0.0);
 #endif
+
+	if (!loopback && !no_tty)
+		print_aaimage();
 
 	while(!(*quit)) {
 		begin_time = get_time();
