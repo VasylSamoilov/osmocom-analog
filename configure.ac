@@ -176,6 +176,7 @@ AC_CONFIG_FILES([src/liblogging/Makefile
     src/sdrbackend/Makefile
     src/test/Makefile
     src/Makefile
+    extra/cnetz_memory_card/Makefile
     extra/Makefile
     Makefile])
 AC_OUTPUT

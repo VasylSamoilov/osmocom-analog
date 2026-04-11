@@ -64,7 +64,7 @@ src/osmoweb/osmo-web
 src/osmoweb/osmo-sdr-list
 src/sdrbackend/osmo-sdr-backend
 src/sdrbackend/osmo-sdr-airtime
-extra/cnetz_memory_card_generator
+extra/cnetz_memory_card/cnetz_memory_card_generator
 
 # Test executables
 src/test/test_*
