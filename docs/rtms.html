@@ -12,6 +12,7 @@
 	<li><a href="#howitworks">How it works</a>
 	<li><a href="#basestation">Setup of a base station</a>
 	<li><a href="#options">Options</a>
+	<li><a href="#number">Number of an Italtel MB 45</a>
 </ul>
 
 <p class="toppic">
@@ -124,6 +125,28 @@ Options
 	<li>--test-silence: send silence on all channels, to check the receiver of the phone
 </ul>
 Use '-h' for all options.
+</p>
+
+<p class="toppic">
+<a name="number"></a>
+Number of an Italtel MB 45
+</p>
+
+<p>
+The number of an MB 45 or MB 45 S is changed over the serial port at its connector.
+In service mode the phone shows 'P' and two letters, and accepts a new number only after the answer to them.
+The tool prints that answer:
+</p>
+
+<pre>
+
+# extra/mb45_unlock/mb45_unlock AB
+PAB => QKCKI
+
+</pre>
+
+<p>
+The adapter and all steps are described in extra/mb45_unlock/readme.txt.
 </p>
 
 <hr><center>[<a href="index.html">Back to main page</a>]</center><hr>
