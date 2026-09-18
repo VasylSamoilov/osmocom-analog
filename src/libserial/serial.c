@@ -103,6 +103,7 @@ serial_t *serial_open(const char *serial_device, int serial_baud, int serial_dat
 	        case  57600: baud = B57600;     break;	
 	        case 115200: baud = B115200;    break;
 	        case 230400: baud = B230400;    break;
+	        case 500000: baud = B500000;    break;
        		default:
 			serial_errno = -EINVAL;
 			serial_errnostr = "Baudrate not supported.";
