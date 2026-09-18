@@ -1089,6 +1089,19 @@ noinst_PROGRAMS += \
 	test_sdr_cal
 endif
 
+noinst_PROGRAMS += test_mtp
+CHECK_RUNS += test_mtp
+
+test_mtp_SOURCES = test_mtp.c
+
+test_mtp_LDADD = \
+	$(COMMON_LA) \
+	$(top_builddir)/src/libmtp/libmtp.a \
+	$(top_builddir)/src/liblogging/liblogging.a \
+	$(LIBOSMOCORE_LIBS) \
+	$(LIBOSMOCC_LIBS) \
+	-lm
+
 noinst_PROGRAMS += test_testsig test_subaudible test_subaudible_dec test_txctl test_msgrec test_fmsql test_amsql test_sca
 
 test_sca_SOURCES = test_sca.c
