@@ -13,8 +13,8 @@ command -v python3 > /dev/null || { echo "ermes_sched: no python3, checker skipp
 # the checker itself: each rule fires on a trace changed to break it
 python3 "$S/mutate_check.py" "$B/test_ermes_sched" "$S" "$O" || fail=1
 # the time of a batch (scheduler and batch build, CPU time): in the program it is one main loop pass
-# and the TX buffer ~48 ms; a batch over the budget fails (exit 3; 82 ms passes were seen on air
-# with a group call's long text re-coded at every size check)
+# and the TX buffer ~48 ms; a batch over the budget fails (exit 3; before cb1bfd5 long texts were
+# coded again at every size check: up to 7 ms CPU per batch in fuzz scenarios, 2.6 ms here)
 budget=${ERMES_SCHED_BUDGET_MS:-2}
 for scn in "$S"/*.scn; do
 	n=$(basename "$scn" .scn)

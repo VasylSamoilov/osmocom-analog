@@ -75,7 +75,7 @@ Why not SoapySDR for the RTL: the same librtlsdr calls (section E), less CPU (no
 
 Best effort, not a real-time system. The aim is that ordinary load on the PC, such as a parallel build, does not delay the TX feed. The TX buffer is about 48 ms (UHD).
 
-`sdr_open()` raises the main thread before it opens the device, when a device driver or a backend is given. Every thread created afterwards inherits the priority: the driver's own threads, and libsdr's TX and RX threads.
+`sdr_open()` raises the main thread before it opens the device, when a device driver or a backend is given and the run transmits. An RX-only run (osmocalibrate, a receiver) stays normal: its RX ring holds the samples, and osmocalibrate analyses in its main thread for seconds at a time. Every thread created afterwards inherits the priority: the driver's own threads, and libsdr's TX and RX threads.
 
 The mode is set by `--sdr-realtime` (default `rt`):
 - **`rt`:** SCHED_FIFO priority 10. That is above every normal thread and below the kernel's interrupt threads (50) and PipeWire (about 88). The process needs CAP_SYS_NICE or an rtprio limit; with a lower rtprio limit, that limit is used. If neither is there, it falls back to `nice`.
@@ -86,7 +86,7 @@ One log line says what was got and how to allow more. A missing right never stop
 
 To allow real-time priority, do one of these:
 - `sudo setcap cap_sys_nice+ep <program>`. Do it again after every build: the file is replaced. A binary with a capability ignores `LD_LIBRARY_PATH`.
-- Set an rtprio limit in `/etc/security/limits.conf`. UHD's package already ships `@usrp - rtprio 99` in `/etc/security/limits.d/uhd.conf`, so `sudo usermod -aG usrp <user>` is enough. Log in again afterwards.
+- Set an rtprio limit in `/etc/security/limits.conf`. UHD's package ships `@usrp - rtprio 99` in `/etc/security/limits.d/uhd.conf`, but does not create the group: `sudo groupadd usrp; sudo usermod -aG usrp <user>`. Log in again afterwards.
 
 What each thread gets, in order of importance:
 
@@ -98,7 +98,16 @@ What each thread gets, in order of importance:
 | UHD control thread (`uhd_ctl_main`: sensors, device time) | normal (`sdr_priority_normal()`) | Auxiliary. Its lock (`uhd_ctl_lock`) is priority-inheriting: a retune from the radio path that waits for one USB read lifts the holder meanwhile. Streaming does not take that lock. |
 | backend control thread (`sdr_backend.c`: register, retune) | normal | Auxiliary. The samples go through the shared rings, not through this thread. |
 | NTP helper (`clock_ntp.c`) | SCHED_IDLE, nice 10 | Auxiliary. It runs `timedatectl` (its children inherit the priority). |
-| ERMES book save (`book.c`) | normal | Writes the book: `fsync()` waited tens of ms for the disk on the main loop, 82 ms on air under a parallel build. |
+| ERMES book save (`book.c`) | normal | Writes the book. Its `fsync()` used to wait for the disk in the main loop: 6-11 ms on the B210 loopback, up to 20 ms while files were being written. It is most likely what made the 82 ms pass seen on air during parallel builds. |
+
+Seen with SCHED_FIFO on the B210 (UHD 4.8, `ps -L -o cls,rtprio`): the main thread, libsdr's TX and RX threads, UHD's `libusb_event` and `uhd_log` at FIFO 10, inherited. Two unnamed UHD threads at RR 50: UHD raises them itself (`set_thread_priority_safe()`) once the process may. `uhd_ctl` stays at TS (normal), the NTP helper at IDLE.
+
+Measured on the B210 loopback (ERMES channel 9, a 499-character group call and pages, 60 s per run, 16 compilers as the load, load average 7-15). The figures are the longest main loop pass and the number of passes over 5 ms:
+- 6a5e8f4: 12.6 ms and 46.
+- Now, without rights: 9.6 ms and 28.
+- Now, SCHED_FIFO: 4.6 ms and 0. Idle is 3.6 ms and 0.
+
+None of these runs had a TX underrun. That load wrote no files.
 
 The old `-r/--realtime <prio>` (libmobile, SCHED_RR for the main thread from the start of the loop) still applies on top of this when it is given.
 
