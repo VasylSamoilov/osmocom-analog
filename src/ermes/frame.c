@@ -169,6 +169,16 @@ void ermes_header_words(const ermes_page_t *page, uint32_t info[2])
 		field(&h, 1, FLAG_BITS);
 		field(&h, ERMES_AIT_MISC, ERMES_AIT_BITS);
 		field(&h, ERMES_AIN_LAST_NUMBER, ERMES_AIN_BITS);
+	} else if (page->sub_bits) {
+		/* §10.4 p.33, §5.5.1.2.1 Table 10/11 p.20: a submessage of a long message, AII 1, AIT
+		 * 000/001 (first/other) or with an additional character set 110/101; AIN = UMI and
+		 * the alert type, the same for all submessages */
+		field(&h, 1, FLAG_BITS);
+		if (page_csi(page))
+			field(&h, page->sub_from ? ERMES_AIT_LONG_CS_OTHER : ERMES_AIT_LONG_CS_FIRST, ERMES_AIT_BITS);
+		else
+			field(&h, page->sub_from ? ERMES_AIT_LONG_OTHER : ERMES_AIT_LONG_FIRST, ERMES_AIT_BITS);
+		field(&h, (page->urgent << ERMES_ALERT_BITS) | page->alert, ERMES_AIN_BITS);
 	} else if (page_csi(page)) {
 		/* §5.5.1.2.3 Table 15 p.22: AII 1, AIT 100, AIN 0010, the character set for the
 		 * message; category, UMI and alert go in the AIF (Fig.13) */
@@ -187,16 +197,28 @@ void ermes_header_words(const ermes_page_t *page, uint32_t info[2])
 	info[1] = h & ((1u << ERMES_INFO_BITS) - 1);
 }
 
-int ermes_aif_words(const ermes_page_t *page, uint32_t info[2])
+int ermes_aif_words(const ermes_page_t *page, uint32_t info[3])
 {
 	uint64_t w = 0;
-	int bits = 0, csi = page_csi(page), n;
+	int bits = 0, csi = page_csi(page), n, i;
 
 	if (page->external) {
 		field(&w, page->opid, ERMES_OPID_BITS);
 		bits += ERMES_OPID_BITS;
 	}
-	if (csi) {
+	if (page->sub_bits) {
+		/* §5.5.1.2.1 p.20: paging category 2, the link counter 16 = the bits of the message
+		 * still to be sent, this submessage's included (§10.4 p.33-34); with an additional
+		 * character set 5 bits for it and 2 reserved */
+		field(&w, page->category, ERMES_CATEGORY_BITS);
+		field(&w, page->sub_total - page->sub_from, ERMES_LINK_COUNTER_BITS);
+		bits += ERMES_CATEGORY_BITS + ERMES_LINK_COUNTER_BITS;
+		if (csi) {
+			field(&w, csi, ERMES_CSI_BITS);
+			field(&w, 0, 2);
+			bits += ERMES_CSI_BITS + 2;
+		}
+	} else if (csi) {
 		/* Fig.13 p.22: UMI 1, ALERT 3, character set indicator 5, paging category 2 */
 		field(&w, page->urgent, FLAG_BITS);
 		field(&w, page->alert, ERMES_ALERT_BITS);
@@ -206,13 +228,10 @@ int ermes_aif_words(const ermes_page_t *page, uint32_t info[2])
 	}
 	/* "Trailing binary zeros shall be added to the OPID or AIF in order to complete a codeword"
 	 * (§5.5.2 p.22) */
-	n = (bits + ERMES_INFO_BITS - 1) / ERMES_INFO_BITS;
+	n = (bits + ERMES_INFO_BITS - 1) / ERMES_INFO_BITS;	/* at most 13 + 25 = 38 bits: 3 */
 	w <<= n * ERMES_INFO_BITS - bits;
-	if (n == 2) {
-		info[0] = (w >> ERMES_INFO_BITS) & ((1u << ERMES_INFO_BITS) - 1);
-		info[1] = w & ((1u << ERMES_INFO_BITS) - 1);
-	} else if (n == 1)
-		info[0] = w & ((1u << ERMES_INFO_BITS) - 1);
+	for (i = 0; i < n; i++)
+		info[i] = (w >> ((n - 1 - i) * ERMES_INFO_BITS)) & ((1u << ERMES_INFO_BITS) - 1);
 	return n;
 }
 
@@ -285,53 +304,88 @@ static int fill_word(struct bitwriter *w, uint32_t pattern, int len)
 	return 0;
 }
 
-int ermes_data_words(const ermes_page_t *page, uint32_t *info, int max_words)
+/* The character codes of a numeric or alphanumeric text and their width; -1 if a character has no
+ * code */
+static int text_codes(const ermes_page_t *page, uint8_t *codes, int size, int *width)
 {
-	struct bitwriter w = { info, max_words, 0 };
 	const char *text = page->text ? page->text : "";
-	uint8_t codes[ERMES_MAX_MSG_WORDS * ERMES_INFO_BITS / ERMES_ALPHA_BITS];
-	const struct pager_charset *cs;
 	int n, i, code;
 
-	/* the group call pointer has no additional information field (Table 16: zero length) */
-	if (page->group_pointer || page->last_number)
-		return 0;
 	switch (page->category) {
-	case ERMES_CAT_TONE:
-		return 0;
 	case ERMES_CAT_NUMERIC:
-		/* Table B.1, no terminator; space and partial spaces fill the codeword (§5.5.4 p.23) */
-		for (i = 0; text[i]; i++) {
-			code = ermes_numeric_code(text[i]);
-			if (code < 0 || put_bits(&w, code, ERMES_NUMERIC_BITS) < 0)
+		/* Table B.1 */
+		*width = ERMES_NUMERIC_BITS;
+		for (n = 0; text[n]; n++) {
+			code = ermes_numeric_code(text[n]);
+			if (code < 0 || n == size)
 				return -1;
+			codes[n] = code;
 		}
-		if (fill_word(&w, NUMERIC_SPACE, ERMES_NUMERIC_BITS) < 0)
-			return -1;
-		return w.nbits / ERMES_INFO_BITS;
+		return n;
 	case ERMES_CAT_ALPHA:
-		/* the codepage, then EOM, then EOM and partial EOM fill the codeword (§5.5.4 p.23) */
-		cs = page_charset(page);
-		n = pager_charset_encode_text(cs, text, strlen(text), codes, sizeof(codes), NULL);
-		if (n < 0)
-			return -1;
-		/* DC1 is the end of message, only after the text (-2 Table B.3 note 1) */
+		/* the codepage; DC1 is the end of message, only after the text (-2 Table B.3 note 1) */
+		*width = ERMES_ALPHA_BITS;
+		n = pager_charset_encode_text(page_charset(page), text, strlen(text), codes, size, NULL);
 		for (i = 0; i < n; i++) {
 			if (codes[i] == ERMES_EOM)
 				return -1;
 		}
-		for (i = 0; i < n; i++) {
-			if (put_bits(&w, codes[i], ERMES_ALPHA_BITS) < 0)
-				return -1;
-		}
-		if (put_bits(&w, ERMES_EOM, ERMES_ALPHA_BITS) < 0)
-			return -1;
-		if (fill_word(&w, ERMES_EOM, ERMES_ALPHA_BITS) < 0)
-			return -1;
-		return w.nbits / ERMES_INFO_BITS;
+		return n;
 	default:
 		return -1;
 	}
+}
+
+#define MAX_CODES	(ERMES_MAX_MSG_WORDS * ERMES_INFO_BITS / ERMES_NUMERIC_BITS)
+
+int ermes_message_bits(const ermes_page_t *page)
+{
+	uint8_t codes[MAX_CODES];
+	int width, n = text_codes(page, codes, sizeof(codes), &width);
+
+	return (n < 0) ? -1 : n * width;
+}
+
+int ermes_data_words(const ermes_page_t *page, uint32_t *info, int max_words)
+{
+	struct bitwriter w = { info, max_words, 0 };
+	uint8_t codes[MAX_CODES];
+	int n, i, width, from = 0, to;
+
+	/* the group call pointer has no additional information field (Table 16: zero length) */
+	if (page->group_pointer || page->last_number || page->category == ERMES_CAT_TONE)
+		return 0;
+	n = text_codes(page, codes, sizeof(codes), &width);
+	if (n < 0)
+		return -1;
+	to = n * width;
+	/* a submessage of a long message (§10.4 p.33): its part of the message's bits */
+	if (page->sub_bits) {
+		from = page->sub_from;
+		to = from + page->sub_bits;
+		if (from < 0 || to > n * width)
+			return -1;
+	}
+	for (i = from; i < to; i++) {
+		if (put_bits(&w, (codes[i / width] >> (width - 1 - i % width)) & 1, 1) < 0)
+			return -1;
+	}
+	if (page->category == ERMES_CAT_NUMERIC) {
+		/* no terminator; space and partial spaces fill the codeword (§5.5.4 p.23); in the first
+		 * and intermediate submessages of a long message no filler: they end on a codeword */
+		if (page->sub_bits && to < n * width)
+			return (w.nbits % ERMES_INFO_BITS) ? -1 : w.nbits / ERMES_INFO_BITS;
+		if (fill_word(&w, NUMERIC_SPACE, ERMES_NUMERIC_BITS) < 0)
+			return -1;
+		return w.nbits / ERMES_INFO_BITS;
+	}
+	/* alphanumeric: EOM, then EOM and partial EOM fill the codeword (§5.5.4 p.23); every
+	 * submessage is terminated so (§10.4 p.33) */
+	if (put_bits(&w, ERMES_EOM, ERMES_ALPHA_BITS) < 0)
+		return -1;
+	if (fill_word(&w, ERMES_EOM, ERMES_ALPHA_BITS) < 0)
+		return -1;
+	return w.nbits / ERMES_INFO_BITS;
 }
 
 static void put_word(uint8_t *bits, int *n, uint32_t cw)
@@ -352,7 +406,7 @@ int ermes_build_batch(const ermes_network_t *net, const ermes_batch_time_t *t, c
 		      const ermes_page_t *pages, int num_pages, ermes_carry_t *carry, uint8_t *bits)
 {
 	uint32_t msg[MAX_MSG_WORDS];	/* message partition codewords before interleaving */
-	uint32_t whole[ERMES_MAX_MSG_WORDS + 5];	/* header 2, OPID and AIF 2, data, delimiter 1 */
+	uint32_t whole[ERMES_MAX_MSG_WORDS + 6];	/* header 2, OPID and AIF 3, data, delimiter 1 */
 	int order[ERMES_MAX_IA];	/* the pages with an initial address in this batch */
 	uint32_t stage[MAX_MSG_WORDS];	/* the messages of this batch, in the order they were taken */
 	struct {
@@ -421,7 +475,7 @@ int ermes_build_batch(const ermes_network_t *net, const ermes_batch_time_t *t, c
 		/* EB = 1: the home operator's identity first, 13 bits; the AIF (if any) right after
 		 * it; trailing zeros to a codeword (§5.5.2 p.22); then the data */
 		{
-			uint32_t aif[2];
+			uint32_t aif[3];
 			int na = ermes_aif_words(&pages[i], aif);
 
 			for (j = 0; j < na; j++)
@@ -703,10 +757,18 @@ const char *ermes_page_str(const ermes_page_t *page)
 
 		snprintf(buf + len, sizeof(buf) - len, ", visiting receiver of operator %s (EB 1)", ermes_opid_str(page->opid));
 	}
+	if (page->sub_bits) {
+		size_t len = strlen(buf);
+
+		snprintf(buf + len, sizeof(buf) - len, ", %s submessage of a long message, link counter %d, its %d bits of %d",
+			 page->sub_from ? "a following" : "the first", page->sub_total - page->sub_from, page->sub_bits,
+			 page->sub_total);
+	}
 	if (page_csi(page)) {
 		size_t len = strlen(buf);
 
-		snprintf(buf + len, sizeof(buf) - len, ", character set %d (AIT 100 AIN 0010)", page_csi(page));
+		snprintf(buf + len, sizeof(buf) - len, ", character set %d%s", page_csi(page),
+			 page->sub_bits ? "" : " (AIT 100 AIN 0010)");
 	}
 	return buf;
 }

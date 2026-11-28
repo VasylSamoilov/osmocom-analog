@@ -14,6 +14,9 @@
 
 #define ERMES_RX_MAX_MEMBERS	32
 #define ERMES_RX_TEXT		4096
+#define ERMES_RX_LONG_SLOTS	2	/* long messages put together at a time */
+#define ERMES_RX_LONG_BITS	65535	/* the link counter's 16 bits (§10.4 p.33) */
+#define ERMES_RX_LONG_GAPS	16
 #define ERMES_RX_MAX_WORDS	(ERMES_MAX_MSG_WORDS + 8)	/* header, OPID, AIF, data */
 
 /* what a batch carried: system information and address partition */
@@ -45,6 +48,7 @@ enum ermes_rx_kind {
 	ERMES_RX_GROUP,		/* group call stage 3: message to a common temporary address */
 	ERMES_RX_LAST_NUMBER,	/* AII 1 AIT 100 AIN 0001 (-2 §4.3.1.3.3) */
 	ERMES_RX_SUBMESSAGE,	/* long message part: AII 1 AIT 000/001/110/101, link counter (§10.4) */
+	ERMES_RX_LONG,		/* a long message put together from its submessages (§10.4) */
 	ERMES_RX_OTHER,		/* any other additional information (remote programming, reserved) */
 };
 
@@ -56,6 +60,10 @@ typedef struct ermes_rx_msg {
 	int		ait, ain;	/* with AII 1 */
 	int		category, urgent, alert;
 	int		link_counter;	/* submessage: bits still to come (§10.4) */
+	int		data_bits;	/* submessage: the message bits it carried (no EOM, no fill) */
+	int		parts;		/* long message: submessages received ... */
+	int		long_bits;	/* ... its bits by the link counter of the first one received */
+	const char	*long_why;	/* ... NULL = complete, else why not */
 	char		text[ERMES_RX_TEXT];	/* UTF-8 */
 	int		eom;		/* alpha: the end of message character was found */
 	int		bad_fill;	/* after the EOM not the fill (EOM repeated, -4 §5.5.4) ... */
@@ -142,6 +150,23 @@ typedef struct ermes_rx {
 		uint64_t	used;
 	} seen[256];
 	uint64_t	seen_clock;
+
+	/* long messages being put together (§10.4), per receiver: the message bits of their
+	 * submessages, each a byte: bit 0 the value, bit 1..2 its state (0 ok, 1 corrected, 2 bad) */
+	struct {
+		int		used;
+		uint32_t	la;
+		int		opid, external, number, category, urgent, alert, character_set;
+		int		first;		/* its first submessage (AIT 000/110) was received */
+		int		total;		/* link counter of the first one received */
+		int		expect;		/* link counter the next one should have */
+		int		parts;
+		int		gaps;		/* link counters that did not follow on */
+		int		gap_at[ERMES_RX_LONG_GAPS]; /* where in bits[] */
+		uint64_t	last;		/* bit count at the last submessage */
+		int		nbits;
+		uint8_t		bits[ERMES_RX_LONG_BITS];
+	} lng[ERMES_RX_LONG_SLOTS];
 
 	/* counts */
 	int		batches, messages;

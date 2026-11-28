@@ -111,6 +111,9 @@ int ermes_parse_page_opts(const char *options, ermes_page_opts_t *opts)
 		} else if (!strcasecmp(key, "retransmit")) {
 			if (int_option(key, val, 0, ERMES_RETRANSMIT_MAX, &o.retransmit) < 0)
 				return -1;
+		} else if (!strcasecmp(key, "submessage")) {
+			if (int_option(key, val, 0, ERMES_SUBMESSAGE_MAX, &o.submessage) < 0)
+				return -1;
 		} else if (!strcasecmp(key, "retransmit_window")) {
 			if (int_option(key, val, 1, ERMES_RETRANSMIT_WINDOW_MAX_S, &o.retransmit_window) < 0)
 				return -1;
@@ -128,7 +131,7 @@ int ermes_parse_page_opts(const char *options, ermes_page_opts_t *opts)
 				return -1;
 			}
 		} else {
-			LOGP(DERMES, LOGL_ERROR, "Unknown option \"%s\" (priority, urgent, alert, charset, retransmit, retransmit_window, opid).\n", key);
+			LOGP(DERMES, LOGL_ERROR, "Unknown option \"%s\" (priority, urgent, alert, charset, retransmit, retransmit_window, submessage, opid).\n", key);
 			return -1;
 		}
 	}
@@ -210,6 +213,32 @@ static ermes_msg_t *new_msg(uint32_t local_address, const ermes_page_opts_t *opt
 		LOGP(DERMES, LOGL_NOTICE, "Priority 1 is not used for a visiting receiver (ETS 300 133-2 p.18): priority 2.\n");
 		m->priority = ERMES_PRIORITY_NORMAL;
 	}
+	/* a long message (§10.4 p.33): a numeric or alphanumeric text longer than a submessage is sent
+	 * in submessages, each initially addressed, all with one number */
+	if (opts->submessage && !opts->last_number
+	 && (category == ERMES_CAT_ALPHA || category == ERMES_CAT_NUMERIC)) {
+		int total = ermes_message_bits(&m->page), part;
+
+		if (category == ERMES_CAT_NUMERIC)
+			part = (opts->submessage / ERMES_SUBMESSAGE_DIGITS) * ERMES_SUBMESSAGE_DIGITS * ERMES_NUMERIC_BITS;
+		else
+			part = opts->submessage * ERMES_ALPHA_BITS;
+		if (!part) {
+			LOGP(DERMES, LOGL_ERROR, "A numeric submessage has at least %d digits (two codewords: no filler in the first and intermediate ones, ETS 300 133-4 §5.5.4 p.23).\n",
+			     ERMES_SUBMESSAGE_DIGITS);
+			free(m);
+			return NULL;
+		}
+		if (total > part) {
+			if (opts->retransmit) {
+				LOGP(DERMES, LOGL_ERROR, "A long message is not retransmitted: send it again.\n");
+				free(m);
+				return NULL;
+			}
+			m->long_part = part;
+			m->long_total = total;
+		}
+	}
 	m->retransmit = opts->retransmit;
 	m->retransmit_window = opts->retransmit_window;
 	m->retransmit_total = opts->retransmit;
@@ -245,6 +274,9 @@ int ermes_queue_page(ermes_queue_t *queue, uint32_t local_address, const ermes_p
 	append(queue, m);
 	LOGP(DERMES, LOGL_NOTICE, "Page queued for %s, %s%s: %s\n", ermes_print_address(local_address),
 	     ermes_priority_name(m->priority), ermes_retransmit_str(m), ermes_page_str(&m->page));
+	if (m->long_total)
+		LOGP(DERMES, LOGL_NOTICE, "It is sent as a long message (ETS 300 133-4 §10.4): %d bits in %d submessages of at most %d bits, one number.\n",
+		     m->long_total, (m->long_total + m->long_part - 1) / m->long_part, m->long_part);
 	return 0;
 }
 
@@ -314,6 +346,12 @@ int ermes_queue_group(ermes_queue_t *queue, const uint32_t *members, int num, co
 	 * (§10.3 third stage); the address is set when the call starts */
 	m = new_msg(0, opts, text);
 	if (!m) {
+		free(g);
+		return -1;
+	}
+	if (m->long_total) {
+		LOGP(DERMES, LOGL_ERROR, "A group call is not sent as a long message (submessage=): shorten the text or set submessage=0.\n");
+		free(m);
 		free(g);
 		return -1;
 	}

@@ -200,6 +200,7 @@ lines without them:
 | `charset`             | a codepage name | `--charset` | `--charset`       | codepage of an alphanumeric message (see Codepages) |
 | `retransmit`          | 0..15 | 0       | `--retransmit`               | times the page is sent again after the first, with the same number (ETS 300 133-2 §4.3.1.3.1) |
 | `retransmit_window`   | 1..3600 | 300   | `--retransmit-window`        | seconds from the first to the last transmission; the repeats are spread evenly over it (ETS 300 133-2 §4.3.1.3.1, default 5 min) |
+| `submessage`          | 0..1023 | 0     | `--submessage`               | a longer text is sent as a long message in submessages of this many characters (see Long messages); 0 = off |
 | `opid`                | zone-country-operator | none | -              | the page is for a visiting receiver of that home operator (see Visiting receivers) |
 
 Other command-line defaults: `-y` the type (default tone), `-M` the text
@@ -252,8 +253,8 @@ was set to 5, `lastnum` sent 5, and it showed "missing 04-05".
 
 ### Messages over several batches
 
-(Not the long-message procedure of §10.4 with submessages and a link
-counter: that is not sent yet; the receiver decodes it.) A message holds up
+(This is §10.5, one message continued; for the long-message procedure of
+§10.4 see Long messages below.) A message holds up
 to 1023 bytes of text (UTF-8: a character outside ASCII
 takes 2 or 3 bytes). When it does not fit in its batch, it runs on into the
 next batches, right after their address partition (§10.5). One batch in time
@@ -262,6 +263,49 @@ slots 0..14 holds about 359 alphanumeric characters, the long last slot 451
 
 Observed with the NEC PA3E6-1A: 500 characters over two batches and 1000
 characters over three arrived whole.
+
+### Long messages
+
+A long message (ETS 300 133-4 §10.4 p.33-34) is a message split into
+submessages, each sent as a message of its own: initially addressed in a
+batch of the receiver's type, with the same message number, and a link
+counter in its AIF, the bits of the message still to be sent (§5.5.1.2.1
+p.20: AII 1, AIT 000 for the first submessage, 001 for the others, 110/101
+with an additional character set; AIN = urgent and alert type; AIF =
+category 2 bits, link counter 16 bits, with a character set 5 bits and 2
+reserved). An alphanumeric submessage ends with EOM and its fill; a numeric
+one ends on a codeword without filler, except the last (§5.5.4 p.23). The
+receiver counts the bits (no EOM, no fill): zero left and the first
+submessage seen = complete.
+
+How a network splits is the operator's choice (ETS 300 133-3 p.175), so it
+is off by default. `submessage=<n>` on a line (or `--submessage <n>` for
+lines without it) sends a numeric or alphanumeric message longer than `n`
+characters as a long message, in parts of `n` characters (numeric: digits,
+rounded down to a multiple of 9 = two codewords). One submessage goes in
+each batch of the receiver's type, that is every 12 s in the cycles it
+listens to; while one is under way the receiver gets nothing else (its
+messages wait). The standard's limit between two submessages, the
+receiver's active-cycle period plus one minute (§10.4 p.34), is checked and
+an error logged if exceeded. Not with `retransmit` and not for group calls
+(refused). The text limit stays 1023 bytes.
+
+```
+nec-C63900,alpha,submessage=40,A text of 120 characters goes in three submessages of 40 ...
+```
+
+The receiver puts the submessages of a receiver together and logs the
+whole message once more as `long message of N submessages, B bits;
+complete`, or INCOMPLETE with why: the first submessage not received, one
+in between not received (its link counter does not follow on; `<..>` where
+it is missing), a new message before the end, or no further submessage in
+61 min (the longest active-cycle period, HNL/ENL 5, plus one minute; the
+receiver does not know the pager's HNL).
+
+Edition 1 (1992, p.18) has one AIT, 001, for every submessage; AIT 000 is
+reserved there. A pager built to edition 1 (perhaps the NEC PA3E6-1A) may
+not take the first submessage of edition 2: not tried yet (TEST_BACKLOG
+L1). PDW does not decode long messages (it shows the AIF as text).
 
 ### Several messages to one pager
 

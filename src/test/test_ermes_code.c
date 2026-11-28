@@ -366,7 +366,7 @@ static void test_frame(void)
 	{
 		ermes_page_t a = { .local_address = 0x318E40, .number = 4, .category = ERMES_CAT_ALPHA, .text = "A",
 				   .charset = &pager_charset_ermes_generic_generic_standard, .alert = 3 };
-		uint32_t h[2], aif[2];
+		uint32_t h[2], aif[3];
 
 		CHECK(ermes_charset_indicator(&pager_charset_ermes_generic_generic_standard) == 0, "B.3 indicator 0");
 		CHECK(ermes_charset_indicator(&pager_charset_pocsag_generic_generic_ascii) == -1, "no indicator for a POCSAG codepage");
@@ -935,7 +935,7 @@ static void test_charsets(void)
 	const struct pager_charset *cy = &pager_charset_ermes_generic_generic_cyrillic;
 	const char *s = "ЄІЇҐєіїґ";
 	int opid = (2 << 10) | (1 << 3) | 3;
-	uint32_t h[2], aif[2], ia_nec = CONF_NEC >> 4, msg[190], cta = (ERMES_CTA_IA << 4) | 2;
+	uint32_t h[2], aif[3], ia_nec = CONF_NEC >> 4, msg[190], cta = (ERMES_CTA_IA << 4) | 2;
 	uint8_t codes[16];
 	const ermes_rx_msg_t *m;
 	const char *g;
@@ -1017,6 +1017,190 @@ static void test_charsets(void)
 	CHECK(m && !strcmp(m->text, "<0x41>") && m->character_set == 7, "set without a table: %s",
 	      m ? ermes_rx_msg_str(m) : "missing");
 	printf("character sets done\n");
+}
+
+/* the submessages of a text, each in a batch of its own (part 'skip' left out, -1 none) */
+static void long_batches(ermes_page_t p, int part_bits, int skip)
+{
+	int k, total = ermes_message_bits(&p);
+
+	p.sub_total = total;
+	for (k = 0, p.sub_from = 0; p.sub_from < total; k++, p.sub_from += part_bits) {
+		p.sub_bits = (total - p.sub_from < part_bits) ? total - p.sub_from : part_bits;
+		if (k != skip)
+			conf_add_built(&p, 1);
+		conf_add(1, NULL, 0, NULL, 0);
+	}
+}
+
+static int count_kind(int kind)
+{
+	int i, n = 0;
+
+	for (i = 0; i < rx_ngot; i++)
+		n += ((int)rx_got[i].kind == kind);
+	return n;
+}
+
+/* Long messages (-4 §10.4 p.33-34, §5.5.1.2.1 Table 10/11 p.20) */
+static void test_long(void)
+{
+	static const char *alpha = "Long message test: four submessages of thirty characters each, "
+				   "put together by the link counter. END";
+	static const char *digits = "0123456789012345678901234567-";
+	ermes_page_t p = { .local_address = CONF_NEC, .number = 9, .category = ERMES_CAT_ALPHA, .urgent = 1, .alert = 4 };
+	uint32_t h[2], aif[3], msg[190], ia_nec = CONF_NEC >> 4, d[64];
+	const ermes_rx_msg_t *m;
+	int n, i, nd;
+
+	/* the p.34 example: alphanumeric, 10000 bits in 2000 + 5000 + 3000, urgent alert 4: AIN 1100,
+	 * AIF 10 0010011100010000 / 10 0001111101000000 / 10 0000101110111000 */
+	p.sub_total = 10000;
+	p.sub_bits = 2000;
+	ermes_header_words(&p, h);
+	CHECK((h[1] & 0xFF) == bits("1 000 1100"), "p.34 first: AII 1 AIT 000 AIN 1100 (%02x)", h[1] & 0xFF);
+	CHECK(ermes_aif_words(&p, aif) == 1 && aif[0] == bits("10 00 10 01 11 00 01 00 00"), "p.34 first AIF %05x", aif[0]);
+	p.sub_from = 2000;
+	p.sub_bits = 5000;
+	ermes_header_words(&p, h);
+	CHECK((h[1] & 0xFF) == bits("1 001 1100"), "p.34 second: AIT 001 (%02x)", h[1] & 0xFF);
+	CHECK(ermes_aif_words(&p, aif) == 1 && aif[0] == bits("10 00 01 11 11 01 00 00 00"), "p.34 second AIF %05x", aif[0]);
+	p.sub_from = 7000;
+	p.sub_bits = 3000;
+	CHECK(ermes_aif_words(&p, aif) == 1 && aif[0] == bits("10 00 00 10 11 10 11 10 00"), "p.34 third AIF %05x", aif[0]);
+	/* with an additional character set: AIT 110 / 101, AIF + CSI 5 + RSVD 2 (p.20); EB = 1: the
+	 * OPID first, 13 + 25 = 38 bits, three words */
+	p.charset = &pager_charset_ermes_generic_generic_cyrillic;
+	p.sub_from = 0;
+	ermes_header_words(&p, h);
+	CHECK((h[1] & 0xFF) == bits("1 110 1100"), "charset first: AIT 110 (%02x)", h[1] & 0xFF);
+	CHECK(ermes_aif_words(&p, aif) == 2 && aif[0] == bits("10 00 10 01 11 00 01 00 00")
+	      && aif[1] == bits("00101 00 00000000000"), "charset first AIF %05x %05x", aif[0], aif[1]);
+	p.sub_from = 2000;
+	ermes_header_words(&p, h);
+	CHECK((h[1] & 0xFF) == bits("1 101 1100"), "charset other: AIT 101 (%02x)", h[1] & 0xFF);
+	p.external = 1;
+	p.opid = (2 << 10) | (1 << 3) | 3;
+	CHECK(ermes_aif_words(&p, aif) == 3 && aif[0] == bits("010 0000001 011 10 000")
+	      && aif[1] == bits("1111101000000 00101") && aif[2]	/* link counter 8000 */ == bits("00 0000000000000000"),
+	      "EB + long + charset AIF %05x %05x %05x", aif[0], aif[1], aif[2]);
+	p.external = 0;
+	p.charset = NULL;
+
+	/* data: an alpha submessage ends with EOM and fill (§10.4 p.33); a first or intermediate
+	 * numeric one without filler, on a codeword (§5.5.4 p.23); the last one with space fill */
+	{
+		ermes_page_t a = { .category = ERMES_CAT_ALPHA, .text = "ABCD", .sub_total = 28, .sub_from = 7, .sub_bits = 14 };
+		ermes_page_t q = { .category = ERMES_CAT_NUMERIC, .text = "0123456789012", .sub_total = 52, .sub_bits = 36 };
+
+		nd = ermes_data_words(&a, d, 8);
+		CHECK(nd == 2 && d[0] == bits("1000010 1000011 0010") && d[1] == bits("001 0010001 0010001 0"),
+		      "alpha submessage B C EOM fill: %d %05x %05x", nd, d[0], d[1]);
+		nd = ermes_data_words(&q, d, 8);
+		CHECK(nd == 2 && d[0] == bits("0000 0001 0010 0011 01") && d[1] == bits("00 0101 0110 0111 1000"),
+		      "numeric first submessage, no filler: %d %05x %05x", nd, d[0], d[1]);
+		q.sub_from = 36;
+		q.sub_bits = 16;
+		nd = ermes_data_words(&q, d, 8);
+		CHECK(nd == 1 && d[0] == bits("1001 0000 0001 0010 10"), "numeric last submessage, space fill: %d %05x", nd, d[0]);
+		q.sub_from = 0;
+		q.sub_bits = 16;
+		CHECK(ermes_data_words(&q, d, 8) < 0, "numeric first submessage not on a codeword refused");
+	}
+
+	/* encoder to decoder: four alphanumeric submessages */
+	p.text = alpha;
+	p.sub_from = p.sub_bits = p.sub_total = 0;
+	conf_pos = 0;
+	long_batches(p, 30 * 7, -1);
+	conf_run(0);
+	m = rx_find(CONF_NEC, ERMES_RX_LONG);
+	CHECK(m && !strcmp(m->text, alpha) && !m->long_why && m->parts == 4 && m->number == 9 && m->urgent
+	      && m->alert == 4 && count_kind(ERMES_RX_SUBMESSAGE) == 4 && !m->missing_from,
+	      "long alpha message put together: %s", m ? ermes_rx_msg_str(m) : "missing");
+
+	/* numeric in 9 digits (2 codewords), the last 2 digits with fill */
+	p.category = ERMES_CAT_NUMERIC;
+	p.text = digits;
+	conf_pos = 0;
+	long_batches(p, 9 * 4, -1);
+	conf_run(0);
+	m = rx_find(CONF_NEC, ERMES_RX_LONG);
+	CHECK(m && !strcmp(m->text, digits) && !m->long_why && m->parts == 4, "long numeric message: %s",
+	      m ? ermes_rx_msg_str(m) : "missing");
+
+	/* a submessage lost in the middle, and the first one lost */
+	p.category = ERMES_CAT_ALPHA;
+	p.text = alpha;
+	conf_pos = 0;
+	long_batches(p, 30 * 7, 1);
+	conf_run(0);
+	m = rx_find(CONF_NEC, ERMES_RX_LONG);
+	CHECK(m && m->long_why && strstr(m->long_why, "not received") && strstr(m->text, "<..>")
+	      && !strncmp(m->text, alpha, 30) && m->parts == 3, "middle submessage lost: %s", m ? ermes_rx_msg_str(m) : "missing");
+	conf_pos = 0;
+	long_batches(p, 30 * 7, 0);
+	conf_run(0);
+	m = rx_find(CONF_NEC, ERMES_RX_LONG);
+	CHECK(m && m->long_why && strstr(m->long_why, "first") && !strncmp(m->text, "<..>", 4),
+	      "first submessage lost: %s", m ? ermes_rx_msg_str(m) : "missing");
+
+	/* Cyrillic long message: AIT 110/101, the set from the AIF */
+	p.text = "Довге повідомлення українською: Ґ Є І Ї ґ є і ї.";
+	p.charset = &pager_charset_ermes_generic_generic_cyrillic;
+	conf_pos = 0;
+	long_batches(p, 20 * 7, -1);
+	conf_run(0);
+	m = rx_find(CONF_NEC, ERMES_RX_LONG);
+	CHECK(m && !strcmp(m->text, p.text) && !m->long_why && m->character_set == 5, "long Cyrillic message: %s",
+	      m ? ermes_rx_msg_str(m) : "missing");
+	p.charset = NULL;
+
+	/* by hand: "AB" (link 21) then "C" (link 7) */
+	conf_pos = 0;
+	msg[0] = ERMES_MD;
+	n = 1 + conf_header(msg + 1, CONF_NEC, 20, 0, 1, (ERMES_AIT_LONG_FIRST << 4) | 0x3);
+	msg[n++] = ermes_bch_encode((ERMES_CAT_ALPHA << 16) | 21);
+	n += conf_alpha(msg + n, "AB");
+	msg[n++] = ERMES_MD;
+	conf_add(0, &ia_nec, 1, msg, n);
+	n = 1 + conf_header(msg + 1, CONF_NEC, 20, 0, 1, (ERMES_AIT_LONG_OTHER << 4) | 0x3);
+	msg[n++] = ermes_bch_encode((ERMES_CAT_ALPHA << 16) | 7);
+	n += conf_alpha(msg + n, "C");
+	msg[n++] = ERMES_MD;
+	conf_add(0, &ia_nec, 1, msg, n);
+	conf_run(0);
+	m = rx_find(CONF_NEC, ERMES_RX_LONG);
+	CHECK(m && !strcmp(m->text, "ABC") && !m->long_why && m->alert == 3, "hand-built long message: %s",
+	      m ? ermes_rx_msg_str(m) : "missing");
+
+	/* time-out: the next submessage not within 61 min (-4 p.34, -5 §6.5.1 p.16, 8.1) */
+	{
+		static ermes_rx_t rx;
+		static uint8_t idle[154 * 30];
+		uint64_t k;
+
+		conf_pos = 0;
+		msg[0] = ERMES_MD;
+		n = 1 + conf_header(msg + 1, CONF_NEC, 21, 0, 1, (ERMES_AIT_LONG_FIRST << 4));
+		msg[n++] = ermes_bch_encode((ERMES_CAT_ALPHA << 16) | 21);
+		n += conf_alpha(msg + n, "AB");
+		msg[n++] = ERMES_MD;
+		conf_add(0, &ia_nec, 1, msg, n);
+		rx_ngot = rx_nbatch = 0;
+		ermes_rx_init(&rx, 9, &pager_charset_ermes_generic_generic_standard, NULL, rx_batch_cb, rx_msg_cb);
+		for (i = 0; i < conf_pos; i++)
+			ermes_rx_bit(&rx, conf_stream[i]);
+		CHECK(conf_batch(idle, 1, NULL, 0, NULL, 0) > 0, "idle batch");
+		for (k = 0; k < 61ull * 60 * 6250 / (154 * 30) + 2; k++) {
+			for (i = 0; i < 154 * 30; i++)
+				ermes_rx_bit(&rx, idle[i]);
+		}
+		m = rx_find(CONF_NEC, ERMES_RX_LONG);
+		CHECK(m && m->long_why && strstr(m->long_why, "time-out") && !strcmp(m->text, "AB<..>"),
+		      "long message time-out: %s", m ? ermes_rx_msg_str(m) : "missing");
+	}
+	printf("long messages done\n");
 }
 
 /* ERMES_RX_FILE=x.bits (ASCII 0/1) or x.sym (bytes 0..3 = lowest..highest level) [ERMES_RX_CHANNEL]:
@@ -1108,6 +1292,7 @@ int main(void)
 	test_rx();
 	test_rx_conformance();
 	test_charsets();
+	test_long();
 	if (failed) {
 		printf("%d check(s) FAILED\n", failed);
 		return 1;

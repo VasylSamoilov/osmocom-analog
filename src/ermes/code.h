@@ -102,6 +102,11 @@ static inline int ermes_address_batch(uint32_t local_address)
 #define ERMES_AIT_MISC		0x4	/* Table 10: 100 miscellaneous (Table 15) */
 #define ERMES_AIN_LAST_NUMBER	0x1	/* Table 15: 0001 retransmission of latest message number */
 #define ERMES_AIN_CHARSET	0x2	/* Table 15: 0010 character set for associated message */
+#define ERMES_AIT_LONG_FIRST	0x0	/* Table 10 p.20: long message, first submessage */
+#define ERMES_AIT_LONG_OTHER	0x1	/* ... other submessage */
+#define ERMES_AIT_LONG_CS_OTHER	0x5	/* ... with additional character set, other submessages */
+#define ERMES_AIT_LONG_CS_FIRST	0x6	/* ... with additional character set, first submessage */
+#define ERMES_LINK_COUNTER_BITS	16	/* §10.4 p.33: bits of the message still to be sent */
 #define ERMES_CSI_BITS		5	/* Fig.13 p.22: character set indicator, 00000 = Table B.3 */
 #define ERMES_AIF_CHARSET_BITS	11	/* Fig.13 p.22: UMI 1, ALERT 3, CSI 5, category 2 */
 #define ERMES_CTAP_COUNT	16
