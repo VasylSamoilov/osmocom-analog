@@ -99,6 +99,8 @@ uint32_t ermes_ssi_word(const ermes_ssi_t *ssi);
 /* The character set indicator of an alphanumeric codepage (-4 Table 15 AIN 0010 p.22, -2 Annex B):
  * 0 = Table B.3, the basic set; -1 if the codepage is not one of the standard's sets */
 int ermes_charset_indicator(const struct pager_charset *cs);
+/* ... and the codepage of an indicator 0..31, NULL if this program has none for it */
+const struct pager_charset *ermes_charset_by_indicator(int csi);
 
 /* Message header (§5.5.1 Fig.10-11 p.18-19): two 18-bit information words */
 void ermes_header_words(const ermes_page_t *page, uint32_t info[2]);

@@ -175,6 +175,7 @@ extern const struct pager_charset pager_charset_golay_generic_generic_ascii;
  * protocol, not a codepage) --- */
 
 extern const struct pager_charset pager_charset_ermes_generic_generic_standard;
+extern const struct pager_charset pager_charset_ermes_generic_generic_cyrillic;	/* 00101, -2 B.13 */
 
 /* --- Built-in FLEX codepages (7-bit, 128 codes) --- */
 

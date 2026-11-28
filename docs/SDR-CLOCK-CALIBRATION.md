@@ -914,7 +914,7 @@ The details for each test are in `TEST_BACKLOG.md`.
 ### Missing features, by usefulness (audit)
 
 - **M1.** Long messages §10.4 (submessages, link counter): encoder and decoder reassembly.
-- **M2.** Optional character sets with the indicator, especially 00101 Cyrillic incl. Ukrainian (-2 p.62).
+- **M2.** Optional character sets with the indicator: **00101 Cyrillic incl. Ukrainian done** (-2 Table B.13 p.62, `generic-generic-cyrillic`, encoder and decoder). Open: 00001..00100 (Tables B.5..B.12), on-air K1.
 - **M3.** A per-receiver profile in the book: type, max length, alert, priority. SM, HNL and ENL are done.
 - **M4.** Automatic lastnum at low traffic (backlog N4), deferred delivery, message store and retrieval.
 - **M5.** -6 test-signal mode (fixed dibits, PRBS).
