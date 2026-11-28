@@ -115,14 +115,17 @@ The modes of `--sdr-realtime` (default `rt`; the sound card path always tries `r
 | libsdr's TX thread (`sdr_write_child`), and the driver's TX streaming (UHD's libusb / transport threads, SoapySDR's) | radio (inherited) | The device's buffer must never run dry. It blocks in `send()` or sleeps 50-200 µs when the ring is empty. |
 | main loop: TX first, then RX | radio (the main thread) | Each pass makes the TX samples first: the scheduler, the batch build, modulation, the TX channelizer. Only then does it read RX and decode up to one buffer (`process_sender_audio()`). A long RX decode therefore never comes before the TX of its pass. A pass shorter than 100 µs sleeps for the rest of it; a pass with nothing to do takes microseconds. With an SDR the loop never runs as a batch (unpaced), so it does not spin. The kernel's RT throttling (95 % per second) is the last guard. |
 | libsdr's RX thread (`sdr_read_child`), the driver's RX streaming, librtlsdr's async reader (`rtl.c`) | radio (inherited) | The device must be drained in time (no overflows). Decoding may lag: libsdr's RX ring (about 0.8 s) holds the samples meanwhile. |
-| UHD control thread (`uhd_ctl_main`: sensors, device time) | normal (`sdr_priority_normal()`) | Auxiliary. Its lock (`uhd_ctl_lock`) is priority-inheriting: a retune from the radio path that waits for one USB read lifts the holder meanwhile. Streaming does not take that lock. |
+| UHD control thread (`uhd_ctl_main`: sensors, device time) | normal (`sdr_priority_normal()`) | Auxiliary. Its locks are priority-inheriting: `uhd_ctl_lock` (a retune from the radio path that waits for one USB read lifts the holder meanwhile; streaming does not take it) and `uhd_status_lock` (the RX read thread puts its time stamps there once a second; held only for a copy). |
+| wave file threads (`libwave`: `--write-*-wave`, `--read-*-wave`) | normal (`radio_priority_normal()`) | Auxiliary: a file, not the radio. |
 | backend control thread (`sdr_backend.c`: register, retune) | normal | Auxiliary. The samples go through the shared rings, not through this thread. |
 | NTP helper (`clock_ntp.c`) | SCHED_IDLE, nice 10 | Auxiliary. It runs `timedatectl` (its children inherit the priority). |
 | ERMES book save (`book.c`) | normal | Writes the book. Its `fsync()` used to wait for the disk in the main loop: 6-11 ms on the B210 loopback, up to 20 ms while files were being written. It is most likely what made the 82 ms pass seen on air during parallel builds. |
 
 Seen with SCHED_FIFO on the B210 (UHD 4.8, `ps -L -o cls,rtprio`): the main thread, libsdr's TX and RX threads, UHD's `libusb_event` and `uhd_log` at FIFO 10, inherited. Two unnamed UHD threads at RR 50: UHD raises them itself (`set_thread_priority_safe()`) once the process may. `uhd_ctl` stays at TS (normal), the NTP helper at IDLE.
 
-The code: `src/libmobile/radio_priority.h` (the check and its log line, used by both paths), `src/libsdr/sdr_priority.c` (the SDR's call).
+The code: `src/libmobile/radio_priority.h` (the check and its log line, used by both paths), `src/libsdr/sdr_priority.c` (the SDR's call: once per run, and once more if a TX open follows RX-only ones - raised then, for the threads created after it).
+
+To do (on air): check the priority-inheriting `uhd_status_lock`, the lowered wave file threads and the raise of a TX open after an RX one on the B210 (`ps -L -o cls,rtprio`, a run under build load); built and tested offline only (2026-11-28).
 
 The old `-r/--realtime <prio>` (libmobile, SCHED_RR for the main thread from the start of the loop) still applies on top of this when it is given.
 
