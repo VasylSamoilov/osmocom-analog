@@ -517,9 +517,41 @@ the wide rate. Bench `~/.cache/sdrangel-rp-rates/bench/bench_nwide.c`
 | 3.84 M | 240 k | 4 | 15.7 / 15.8 | 12.8 / 13.3 |
 
 The chain is linear (about 9 % per station at 9.6 MS/s); the bank wins
-from 2 (240 k at 9.6 M) to 3 stations. So: one wide station on the
-chain as now; from 2 - 3 wide stations a second bank for the wide rate
-(path b of bench_wide) beside the 48 k bank.
+from 2 (240 k at 9.6 M) to 3 stations.
+
+**Re-measured 2026-11-29** (`bench_nwide2.c`, the same bench plus the
+shared first stage of 15fbdb4 and a spacing; results in `nwide2.txt`). The
+chain's RX is cheaper now than in the table above (5.5 % for one station
+at 9.6 MS/s, 240 k); TX is unchanged:
+
+| SDR | wide | stations | chain | wide bank | shared stage (RX only) |
+|---|---|---|---|---|---|
+| 9.6 M | 240 k | 1 | 5.5 / 8.9 | 12.0 / 13.1 | 5.9 |
+| 9.6 M | 240 k | 2 | 13.5 / 17.9 | 15.5 / 16.1 | 9.6 |
+| 9.6 M | 240 k | 3 | 19.3 / 26.7 | 16.4 / 16.2 | 14.0 |
+| 9.6 M | 240 k | 4 | 28.3 / 35.9 | 18.8 / 18.3 | 16.5 |
+| 9.6 M | 240 k | 8 | 57.8 / 72.8 | 27.5 / 26.1 | refused |
+| 9.6 M | 480 k | 3 | 22.9 / 30.9 | 23.2 / 24.6 | 15.9 |
+| 4.8 M | 240 k | 3 | 11.3 / 15.2 | 11.7 / 11.9 | 10.3 |
+| 4.8 M | 480 k | 3 | 13.3 / 18.1 | 20.9 / 20.7 | 12.0 |
+| 3.84 M | 240 k | 3 | 7.7 / 11.0 | 9.6 / 10.8 | 7.0 |
+| 3.84 M | 240 k | 4 | 10.9 / 14.6 | 11.1 / 12.8 | 8.8 |
+
+Stations 400 kHz apart. With 1 MHz spacing the shared stage costs more:
+22.9 for 4 stations, so the bank wins there.
+
+**What osmoradio does (slice 6, docs/RADIO-STATIONS.md):** one bank made
+for the widest station carries every station, the narrow ones through
+their resampler. NFM keeps its quality on it (bench_wide path a: SINAD
+30.5 dB on both). It is used when there are at least 3 wide stations in
+one direction and the SDR rate is at least 20 times the widest station's
+rate. It is also used with more wide stations than the chain takes (4 per
+direction), if a bank fits. Otherwise the 48 k bank plus the chain, as
+before. A second bank beside the 48 k one (path b) costs more than one
+wide bank with few narrow stations (bench_wide), so it is not built. The
+shared stage is left to osmocalibrate: it is receive only, and saves a few
+% only for stations close together. On the backend the operator gives the
+same with `osmo-sdr-backend --dsp-rate 480000`.
 
 ## Open
 
