@@ -106,6 +106,18 @@ A headless app often shares its machine with other work. Every app that talks to
 
 The TX feed must not be delayed; decoding may lag, because it buffers. On 2026-11-28 a main-loop stall of 82 ms under build load underran the TX, and a pager missed a group call. The reasons, the measurements and the thread map are in `docs/SDR-BACKEND.md`, "Real-time priority".
 
+## Exit codes (ERMES)
+
+A supervisor (systemd, a script) can tell from the exit code why `ermes` ended; `--help` lists the
+same:
+
+| Code | Meaning |
+|---|---|
+| 0 | A normal end: quit, the end of a `--fifo-file`, or after `-h` or a list (`-k list`, `--charset list`). |
+| 1 | A bad option, or options that can't work together (e.g. `--network-version` with an `--ssi` test mode, two channels on one frequency, no `-k`): nothing was started. |
+| 2 | The start failed: the FIFO, a channel, the audio or the SDR could not be opened or started (the log says why). |
+| 3 | The SDR's transmit path broke while running: stopped, the device left as it is for investigation (`docs/SDR-BACKEND.md`). |
+
 ## Open decisions
 
 - Test peer: own program, or an answer mode inside the app (step 2)?

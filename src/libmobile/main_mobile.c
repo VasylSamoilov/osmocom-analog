@@ -66,6 +66,8 @@ int allow_sdr = 1;
 int use_sdr = 0;
 /* not 0: the program ends with it (main_mobile_exit), e.g. a broken SDR */
 static int main_mobile_exit_code = 0;
+/* the loop got as far as running (its checks passed, audio or SDR open and started) */
+static int main_mobile_ran = 0;
 int dsp_samplerate = 48000;
 double dsp_interval = 1.0;
 int dsp_buffer = 50;
@@ -326,6 +328,11 @@ void main_mobile_init(const char *digits, const struct number_lengths lengths[],
 #ifdef HAVE_SDR
 	sdr_config_init();
 #endif
+}
+
+int main_mobile_started(void)
+{
+	return main_mobile_ran;
 }
 
 void main_mobile_exit(void)
@@ -1124,6 +1131,7 @@ void main_mobile_loop(const char *name, int *quit, void (*myhandler)(void), cons
 		*quit = 1;
 	if (console_start_audio())
 		*quit = 1;
+	main_mobile_ran = !*quit;
 
 #ifdef HAVE_SDR
 	/* the device's clock against the PC's: what the protocol needs */
