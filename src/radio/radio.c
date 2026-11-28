@@ -1338,6 +1338,103 @@ double radio_afc_get_freq_error(radio_t *radio)
 	return radio->afc.freq_error_hz;
 }
 
+/* --polyphase-resampler (radio.h): flat to 15 kHz (or 0.4 of the lower rate), 80 dB from half
+ * the lower rate on, so nothing folds or images into the audio */
+static int radio_resamp_init(radio_resamp_t *rs, double in_rate, double out_rate)
+{
+	int in = (int)lround(in_rate), out = (int)lround(out_rate);
+	double low = (in < out) ? in : out, pass = 15000.0;
+
+	memset(rs, 0, sizeof(*rs));
+	rs->in_rate = in;
+	rs->out_rate = out;
+	if (in == out) {
+		rs->bypass = 1;
+		return 0;
+	}
+	if (pass > 0.4 * low)
+		pass = 0.4 * low;
+	if (resamp_init_band(&rs->r, in, out, pass, 0.5 * low, 80.0) < 0)
+		return -EINVAL;
+	rs->init = 1;
+	if (resamp_max_out(&rs->r) > RADIO_RESAMP_CARRY) {
+		LOGP(DRADIO, LOGL_ERROR, "Resampling %d -> %d Hz gives %d samples per input, more than %d\n", in, out, resamp_max_out(&rs->r), RADIO_RESAMP_CARRY);
+		return -EINVAL;
+	}
+	return 0;
+}
+
+static void radio_resamp_exit(radio_resamp_t *rs)
+{
+	if (rs->init)
+		resamp_exit(&rs->r);
+	rs->init = 0;
+}
+
+/* the most input for n output samples, the most output for n input samples (buffer sizes) */
+static int radio_resamp_in_bound(const radio_resamp_t *rs, int n)
+{
+	return (int)((long long)n * rs->in_rate / rs->out_rate) + 2;
+}
+
+static int radio_resamp_out_bound(const radio_resamp_t *rs, int n)
+{
+	return (int)((long long)n * rs->out_rate / rs->in_rate) + 2 + RADIO_RESAMP_CARRY;
+}
+
+/* the input that gives exactly m more output samples from the current state */
+static int radio_resamp_need(const radio_resamp_t *rs, int m)
+{
+	int carried = rs->carry_n - rs->carry_pos;
+
+	if (rs->bypass)
+		return m;
+	if (m <= carried)
+		return 0;
+	return resamp_need(&rs->r, m - carried);
+}
+
+/* in_r / out_r NULL: one channel. Returns the output samples written (at most max_out). */
+static int radio_resamp_process(radio_resamp_t *rs, const sample_t *in_l, const sample_t *in_r, int n_in, sample_t *out_l, sample_t *out_r, int max_out)
+{
+	sample_t ol[RADIO_RESAMP_CARRY], orr[RADIO_RESAMP_CARRY];
+	int k = 0, i, j, got;
+
+	if (rs->bypass) {
+		if (n_in > max_out)
+			n_in = max_out;
+		memmove(out_l, in_l, n_in * sizeof(*out_l));
+		if (in_r && out_r)
+			memmove(out_r, in_r, n_in * sizeof(*out_r));
+		return n_in;
+	}
+	while (rs->carry_pos < rs->carry_n && k < max_out) {
+		out_l[k] = rs->carry_l[rs->carry_pos];
+		if (out_r)
+			out_r[k] = rs->carry_r[rs->carry_pos];
+		rs->carry_pos++;
+		k++;
+	}
+	if (rs->carry_pos == rs->carry_n)
+		rs->carry_pos = rs->carry_n = 0;
+	for (i = 0; i < n_in; i++) {
+		got = resamp_process(&rs->r, in_l[i], in_r ? in_r[i] : 0.0, ol, orr);
+		for (j = 0; j < got; j++) {
+			if (k < max_out) {
+				out_l[k] = ol[j];
+				if (out_r)
+					out_r[k] = orr[j];
+				k++;
+			} else if (rs->carry_n < RADIO_RESAMP_CARRY) {
+				rs->carry_l[rs->carry_n] = ol[j];
+				rs->carry_r[rs->carry_n] = orr[j];
+				rs->carry_n++;
+			}
+		}
+	}
+	return k;
+}
+
 int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency, const char *tx_wave_file, const char *rx_wave_file, const char *tx_audiodev, const char *rx_audiodev, enum modulation modulation, double bandwidth, double deviation, double modulation_index, double time_constant_us, double volume, int stereo, int rds, int rds2, int sca_67k, int sca_92k, int rds_debug, int rds_verbose, int am_compandor, int fm_compandor, int rds_force_rbds, const radio_opts_t *opts)
 {
 	int rc = -EINVAL;
@@ -1720,19 +1817,13 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 	radio->use_polyphase = radio->opts.polyphase;
 
 	if (radio->opts.polyphase) {
-		/* Polyphase FIR resampler - handles any input/output ratio */
-		LOGP(DRADIO, LOGL_INFO, "Using polyphase resampler for audio/signal rate conversion.\n");
-		
-		rc = polyphase_init(&radio->tx_polyphase[0], radio->tx_audio_samplerate, radio->signal_samplerate, 15000.0, 16);
+		/* the rational resampler (libchannelizer) - any input/output ratio */
+		LOGP(DRADIO, LOGL_INFO, "Using the rational resampler for audio/signal rate conversion.\n");
+
+		rc = radio_resamp_init(&radio->tx_rs, radio->tx_audio_samplerate, radio->signal_samplerate);
 		if (rc < 0)
 			goto error;
-		rc = polyphase_init(&radio->tx_polyphase[1], radio->tx_audio_samplerate, radio->signal_samplerate, 15000.0, 16);
-		if (rc < 0)
-			goto error;
-		rc = polyphase_init(&radio->rx_polyphase[0], radio->signal_samplerate, radio->rx_audio_samplerate, 15000.0, 16);
-		if (rc < 0)
-			goto error;
-		rc = polyphase_init(&radio->rx_polyphase[1], radio->signal_samplerate, radio->rx_audio_samplerate, 15000.0, 16);
+		rc = radio_resamp_init(&radio->rx_rs, radio->signal_samplerate, radio->rx_audio_samplerate);
 		if (rc < 0)
 			goto error;
 	} else {
@@ -1982,8 +2073,8 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 	/* audio buffers: how many sample for audio (rounded down) */
 	int tx_size, rx_size;
 	if (radio->use_polyphase) {
-		tx_size = polyphase_input_num(&radio->tx_polyphase[0], buffer_size);
-		rx_size = polyphase_output_num(&radio->rx_polyphase[0], buffer_size);
+		tx_size = radio_resamp_in_bound(&radio->tx_rs, buffer_size);
+		rx_size = radio_resamp_out_bound(&radio->rx_rs, buffer_size);
 	} else {
 		tx_size = (int)((double)buffer_size / radio->tx_resampler[0].factor);
 		rx_size = (int)((double)buffer_size / radio->rx_resampler[0].factor);
@@ -2109,12 +2200,10 @@ void radio_exit(radio_t *radio)
 		free(radio->testtone[0]);
 		radio->tx_audio_mode = AUDIO_MODE_NONE;
 	}
-	/* Free polyphase resamplers if used */
+	/* the rational resamplers if used */
 	if (radio->use_polyphase) {
-		polyphase_free(&radio->tx_polyphase[0]);
-		polyphase_free(&radio->tx_polyphase[1]);
-		polyphase_free(&radio->rx_polyphase[0]);
-		polyphase_free(&radio->rx_polyphase[1]);
+		radio_resamp_exit(&radio->tx_rs);
+		radio_resamp_exit(&radio->rx_rs);
 	}
 	if (radio->modulation == MODULATION_FM)
 		fm_mod_exit(&radio->fm_mod);
@@ -2245,7 +2334,7 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 	 * give signal_num samples, so the signal is signal_num, never more
 	 * (the caller's buffer holds signal_num) */
 	if (radio->use_polyphase)
-		audio_num = polyphase_input_exact(&radio->tx_polyphase[0], signal_num);
+		audio_num = radio_resamp_need(&radio->tx_rs, signal_num);
 	else
 		audio_num = samplerate_upsample_input_num(&radio->tx_resampler[0], signal_num);
 
@@ -2475,10 +2564,8 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 
 	/* upsample (or resample with polyphase) */
 	if (radio->use_polyphase) {
-		signal_num = polyphase_resample(&radio->tx_polyphase[0], audio_samples[0], audio_num, signal_samples[0], signal_num);
-		if (radio->stereo)
-			polyphase_resample(&radio->tx_polyphase[1], audio_samples[1], audio_num, signal_samples[1], signal_num);
-			
+		signal_num = radio_resamp_process(&radio->tx_rs, audio_samples[0], radio->stereo ? audio_samples[1] : NULL, audio_num,
+						  signal_samples[0], radio->stereo ? signal_samples[1] : NULL, signal_num);
 
 	} else {
 		/* audio_num is what signal_num outputs take (input_num above) */
@@ -3286,19 +3373,17 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 		sample_t *out_left = radio->audio_buffer;
 		sample_t *out_right = radio->audio_buffer + radio->audio_buffer_size;
 		
-		audio_num = polyphase_resample(&radio->rx_polyphase[0], samples[0], signal_num, out_left, radio->audio_buffer_size);
+		audio_num = radio_resamp_process(&radio->rx_rs, samples[0], radio->stereo ? samples[1] : NULL, signal_num,
+						 out_left, radio->stereo ? out_right : NULL, radio->audio_buffer_size);
 		samples[0] = out_left;
-		
+		if (radio->stereo)
+			samples[1] = out_right;
+
 		/* DEBUG: Track resampling ratio */
 #ifdef AUDIO_DEBUG
 		audio_debug_resample(&g_rx_debug, signal_num, audio_num, 
 		                     radio->rx_audio_samplerate / radio->signal_samplerate);
 #endif
-		
-		if (radio->stereo) {
-			polyphase_resample(&radio->rx_polyphase[1], samples[1], signal_num, out_right, radio->audio_buffer_size);
-			samples[1] = out_right;
-		}
 	} else {
 		audio_num = samplerate_downsample(&radio->rx_resampler[0], samples[0], signal_num);
 		

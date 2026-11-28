@@ -2,12 +2,25 @@
 #include "../libmobile/sender.h"
 #include "../libfm/fm.h"
 #include "../libam/am.h"
-#include "../libpolyphase/polyphase.h"
+#include "../libchannelizer/resamp.h"
 #include "../libcompandor/compandor.h"
 #include "../libpll/pll.h"
 #include "rds.h"
 #include "sca.h"
 #include "audio_debug.h"
+
+/* --polyphase-resampler: libchannelizer's rational resampler (resamp.c), both audio channels in
+ * one (left as I, right as Q); what one input gives beyond what a call takes is carried to the
+ * next, so a call gives exactly the number of samples asked for */
+#define RADIO_RESAMP_CARRY	64
+typedef struct radio_resamp {
+	resamp_t	r;
+	int		init;
+	int		in_rate, out_rate;
+	int		bypass;			/* the same rate: copied */
+	int		carry_n, carry_pos;
+	sample_t	carry_l[RADIO_RESAMP_CARRY], carry_r[RADIO_RESAMP_CARRY];
+} radio_resamp_t;
 
 enum modulation {
 	MODULATION_NONE = 0,
@@ -118,9 +131,8 @@ typedef struct radio {
 	double		required_samplerate;	/* min sample rate = rf_bandwidth / 0.75 (filter margin) */
 	samplerate_t	tx_resampler[2];	/* resampling from audio rate to signal rate (two channels) */
 	samplerate_t	rx_resampler[2];	/* resampling from signal rate to audi rate (two channels) */
-	polyphase_t	tx_polyphase[2];	/* polyphase resampler TX (optional) */
-	polyphase_t	rx_polyphase[2];	/* polyphase resampler RX (optional) */
-	int		use_polyphase;		/* use polyphase instead of linear resampler */
+	radio_resamp_t	tx_rs, rx_rs;		/* --polyphase-resampler: TX audio -> signal, RX signal -> audio */
+	int		use_polyphase;		/* use the rational resampler instead of the linear one */
 	emphasis_fast_t	fm_emphasis_fast_tx[2];	/* FM pre emphasis TX (optimized 1st-order) */
 	emphasis_fast_t	fm_emphasis_fast_rx[2];	/* FM de emphasis RX (optimized 1st-order) */
 	emphasis_t	fm_emphasis_tx[2];		/* FM pre emphasis TX */

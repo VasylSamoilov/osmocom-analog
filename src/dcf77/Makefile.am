@@ -29,7 +29,6 @@ dcf77_LDADD = \
 	$(top_builddir)/src/libam/libam.a \
 	$(top_builddir)/src/libemphasis/libemphasis.a \
 	$(top_builddir)/src/libsamplerate/libsamplerate.a \
-	$(top_builddir)/src/libpolyphase/libpolyphase.a \
 	$(top_builddir)/src/libjitter/libjitter.a \
 	$(top_builddir)/src/libpll/libpll.a \
 	$(top_builddir)/src/libclipper/libclipper.a \
