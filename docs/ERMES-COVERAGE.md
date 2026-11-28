@@ -154,6 +154,16 @@ while another message's rest ran on behind it (since E), keeping its members exc
 The checker learned retransmissions, long messages, last=1 pages and never-sent pages as heads of
 the line. After the fixes, 300 scenarios (193 h of air time, 57 s): one violation left:
 
+F' and H were then fixed as well (user, 2026-11-28): a submessage is due one chance early, its
+last chance is kept free (a rest that would run on into it is limited, a group text that would run
+on into it waits a batch while it has slack); a call claims its CTAP only with a member free and
+awake, and the room kept for a call is only for its entries due in the next batch. Scenarios
+long_spacing_hol, long_spacing_text, group_asleep. 300 scenarios after that: 3 RUNON-ALLOWED left
+(seeds 131, 223, 254: a waiting long message among many group calls with --group-fig16, not yet
+shrunk to a cause); member drops rose (5643 calls with a drop, was 3724: a call now starts with one
+member awake and a sleeping member is dropped when it wakes too late), group waits fell (p90 85
+time slots, was 212). The two findings as they were:
+
 | Class | What | Kind |
 |---|---|---|
 | F' | A submessage nearing its limit sits behind the head of the line (a page waiting for run-on room) in its earlier chances, and its last chance is taken by a group text's rest (§10.5: a rest comes first): 132 s against 120 s (seeds 154, 51, 228). EDF can't move a rest; making a submessage due one chance earlier when a rest may block it would. | rule question |

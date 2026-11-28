@@ -1,0 +1,22 @@
+# A call with members asleep (HNL 3: one cycle in 8) and a long page that needs run-on room - fuzz
+# seed 27, shrunk. A call claims its CTAP only when a member is free and awake (its next batch in a
+# cycle it listens in); the room kept on a channel is only for the group entries due in the next
+# batch. Before, a call claimed while its member on channel 13 slept held the room for its whole
+# call for minutes, and the long page there waited at the head of the line all that time (user,
+# 2026-11-28). Now the long page goes out at once (time slot 3385). Members without fsn= are left
+# out (several channels).
+# Rules: TEXT-15-MEMBER MEMBER-EXCL REST DONE
+start 12:17:18
+opt lastnum-interval=120 lastnum-ttl=10 group-fig16=1
+channel 9 fsi=24
+channel 11 fsi=25
+channel 13 fsi=29
+run 2400
+book 0x177783 number=7 hnl=1 fsn=9
+book 0x2D257A number=7 hnl=3 fsn=12 lastnum=1
+book 0x019FB0 number=31 fsn=3
+book 0x0EA1C3 number=27 fsn=15
+@1965 tempgroup:0x208E97 0x1FE73F 0x1417E7 0x07524E 0x2B4F9E 0x2B3E16 0x1A9E44 0x2D257A 0x3DD338 0x0F056B 0x0A8C1F 0x04CF41 0x21ED66 0x2DBF2A 0x085165 0x20604D 0x3840F5 0x1621E4 0x0A13E4 0x3D3FD7,alpha,priority=1,9iCgcwi2.kBp69 834mxC1wrreiostpbtqohfBk9meAqsnvdu.tif3lC6tdcf.0dx855s3ncCf0j0BytCkn5o!sesr!iCp9AzAkg31v9zA5xgCe5 6,8ipe!ACizjr??mA1hhhr
+@1979 tempgroup:0x2D257A 0x119A87 0x019FB0,alpha,,Briwx1A0oC9a24603blboC qui3oomj!k0yk
+@2000 0x177783,alpha,,q!fctBiydo4ogkx9rwchfcx0ag4icA0ub2at3lu0?oml!r4!iiB?xjwq,,d84?ken41Ckv.y7t70!qauC8b8n161at.,u,c17gC46!mgmnBd1j3lcujAe85,i1tbx3!lAnsc7n93nr9m5Btacd Befevqc3c1d9f z,a15tb5.!C6f3ie9v!wps4,1i2x.6sik5f8d?m!avbk45waakfo77gn3.0omik8jhmy.B4p9ckm2zz,7onm4vp1n2?9v7eptdapa!gz7Cp28hC.ftj,p8Am18xgm!shqB.6lkfg0vw5Cngg408?0mhw5s2fct 16k7uBv3icxjs6rehwbwpCzlwkzpn 56tqo d,ApyB98p2mm.z68vzvsbxtbtr8lAz2wnwnwn1d70a2Bs70826g1sqvkeg9ukou6vd. ?ea3j3u!ropkt9?f5ft13itgwqa.mujgk692mfaCv7wtv.tp8pw81p1?vqmgp2flod4e.c,3ln.dwr6ClmbdcC3f5d8pkBzkmsdf14z9o?f4aox54 4sc.tb.v5lChwhqzx,q1h23yw76ydo3hpc,9vnkmblBqqcukmjhCai?72i2ii78v4k5alun Bhc5sphq.5!byBvk 4urahicoe447o 2x5083imyh Bu6!zsz9tsxibnp.lpCqabCj,.nl 70305m8n?m1!y662ye8l50lc103y B0,xclkxereyk2pkf0jsfvn7cAsC2vvA0ih7unc,189k7bC!2n?,hrcCqei,wucw1i95cAi0mzdaa222.gr.sxpB.614yB,q6l5dzrC..Ag6e7Bdwwm,,j.rqz0nrc3Bpj4mCrn5x!1
+@2006 0x0EA1C3,tone,priority=3,

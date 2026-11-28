@@ -71,12 +71,14 @@ RULES = {
                    "entries; no new message gets ahead of them (an entry that waits in a batch where a new "
                    "message commenced)",
     "DEFER-EDF": "USER (2026-11-28, earliest deadline first): a group entry is deferred ('entry-deferred') only "
-                 "for a submessage at its last chance, which commences in that batch; the entry's own +15 is "
-                 "then checked by TEXT-15-* and PTR-AFTER-IA",
-    "RUNON-ALLOWED":"USER (docs/ERMES.md With other traffic; a7d6f57): a page to another receiver may run on while "
-                     "a call is on if its rest leaves the next batch room for the calls' worst-case entries "
-                     "(initial addresses + max(members x pointer, text)); without a call any rest. A page at the "
-                     "head of the line that could have commenced (whole, or running on so) did not",
+                 "for a submessage due, which commences in that batch (or, for a text that would run on, in "
+                 "the next one, its last chance); the entry's own +15 is then checked by TEXT-15-* and "
+                 "PTR-AFTER-IA",
+    "RUNON-ALLOWED": "USER (docs/ERMES.md With other traffic; a7d6f57, 2026-11-28): a page to another receiver may "
+                     "run on if its rest leaves the next batch room for what is due in it - the group entries "
+                     "due there (initial addresses, pointers, a text) and the submessages whose last chance it "
+                     "is; otherwise any rest. A page at the head of the line that could have commenced (whole, or "
+                     "running on so) did not",
     "ETI": "STD -4 §9.4 p.30: ETI = 1 exactly when an initial address of an external receiver (EB 1) is in the "
            "batch ('When the ETI is set to 1, one or several initial addresses of external receivers shall be "
            "sent in the batch'; valid for that batch only)",
@@ -601,9 +603,9 @@ def check(sc, lines, allow_refused=False):
         if e["what"] != "entry-deferred":
             continue
         c("DEFER-EDF")
-        bt = bmap.get((e["b"], e["ch"]))
-        if not bt or not any(m["kind"] == "sub" for m in bt["msgs"]):
-            v("DEFER-EDF", e["b"], e["ch"], f"group entry for {e['la']} deferred, no submessage in the batch")
+        bts = [x for x in (bmap.get((e["b"], e["ch"])), bmap.get((e["b"] + 1, e["ch"]))) if x]
+        if not any(m["kind"] == "sub" for x in bts for m in x["msgs"]):
+            v("DEFER-EDF", e["b"], e["ch"], f"group entry for {e['la']} deferred, no submessage in the batch or the next")
 
     # ---- numbers ----
     latest = {}
@@ -818,23 +820,56 @@ def check(sc, lines, allow_refused=False):
             # at the end ascending)
             if room < 3 or any((m.get("last", 0), int(m["la"], 16)) > (q["last"], la) for m in newm):
                 continue
-            # the calls with entries on this channel: worst case in the next batch
+            # the room the next batch keeps (user, 2026-11-28): only the group entries due in it -
+            # initial addresses of members of its type not yet addressed (busy ones counted too:
+            # the trace can't tell), pointers of members addressed by now, the text when every
+            # remaining member has its pointer by now - and the submessages whose last chance it is
             ia_tot, words, anyc = 0, 0, False
+            nslot = (bt["slot"] + 1) % 16
+            ntype = ord(batch_letter(ch, nslot)) - ord("A")
             for cl in calls:
                 cb = claims.get(cl["id"])
                 if cb is None or cb > b:
                     continue
-                mem = [int(x, 16) for x in cl["members"] if sc.member_channel(int(x, 16)) == ch]
+                mem = [int(x, 16) for x in cl["members"] if sc.member_channel(int(x, 16)) == ch
+                       and (cl["id"], int(x, 16)) not in drops]
                 if not mem:
                     continue
                 te = text_end.get((cl["id"], ch))
                 if te is not None and te <= b:
                     continue
-                anyc = True
-                ia_tot += len(mem)
-                words += max(len(mem) * cl["ptr_cw"], cl["cw"])
+                if text_start.get((cl["id"], ch), 1 << 60) <= b:
+                    continue    # (its text went out here, or runs on: nothing of it follows / a rest)
+                waiting = 0
+                for x in mem:
+                    pt = ptr_at.get((cl["id"], x))
+                    if pt is not None and pt[0] <= b:
+                        continue
+                    waiting += 1
+                    s1 = stage1_at.get((cl["id"], x))
+                    if s1 is not None and s1 <= b:
+                        anyc = True
+                        words += cl["ptr_cw"]
+                    elif (x & 0xF) == ntype:
+                        anyc = True
+                        ia_tot += 1
+                if not waiting:
+                    anyc = True
+                    words += cl["cw"]
+            for cid, subs in sub_seen.items():
+                ql = queued[cid]
+                lla = int(ql["la"], 16)
+                if (lla & 0xF) != ntype or not sc.fsn_ok(lla, ch):
+                    continue
+                prev = [sb for sb, _ in subs if sb <= b]
+                if not prev or len(prev) == len(subs) and not (end and cid in end["queue"]):
+                    continue
+                lim = cycle_gap_max(lla >> 4, sc.level(lla, ql["ext"])) * 60 + 60
+                if seconds(b + 1) - seconds(prev[-1]) + 12.0 > lim:
+                    anyc = True
+                    ia_tot += 1
+                    words += ql["cw"]
             rest = q["cw"] - room
-            nslot = (bt["slot"] + 1) % 16
             if not anyc or rest <= 9 * kmax(nslot, min(ia_tot, 139)) - words:
                 v("RUNON-ALLOWED", b, ch, f"page {q['id']} to {q['la']} could run on (rest {rest}) but waited")
 
