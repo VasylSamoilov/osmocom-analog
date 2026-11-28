@@ -844,6 +844,19 @@ Commits: 0c34b92 (`tune_result` log), 19a34c3 (the device table and the LO plan)
 
 Work files: `~/.cache/sdrangel-rp-ermes/rtl/` (`gsmgrid.py`, `tone169.py`, `tone2.py`, `rtlpred.py` = `sdr_rtl_centre()` in Python, `cmp.sh` / `parse.py` / `final.sh`, logs `cmp1`, `cmp2`, `cmp4`, `old/`). Driver sources: `~/.cache/sdrangel-rp-kal/src-installed/` (rtl-sdr), `src-soapyrtl/` (SoapyRTLSDR). Cell identities are labels only here.
 
+**Prerequisite for any RTL work: the Linux DVB driver blacklisted (2026-11-28).**
+- **The incident.** With the RTL-SDR Blog V4 the antenna port had 5 V on it although nothing of ours enables the bias tee:
+  - SoapyRTLSDR only on `biastee=true`;
+  - `rtl_direct.c` and librtlsdr's `rtlsdr_open()` never;
+  - the EEPROM "Bias Tee always on: no", checked with the Blog tool.
+- **The cause.** The kernel's DVB driver (`dvb_usb_rtl28xxu`) set GPIO 0 high, the bias tee, whenever it initialised the stick:
+  - on plug-in;
+  - on every "Reattached kernel driver" after a librtlsdr program closed.
+- **Fix (user approved).** `/etc/modprobe.d/blacklist-rtl-sdr.conf` with `dvb_usb_rtl28xxu`, `rtl2832`, `rtl2832_sdr`, the modules unloaded, the stick replugged. The LED is off.
+- **Check before every RTL session:** `lsmod | grep -E 'rtl28|dvb_usb'` prints nothing. `rtl_biast -b 0` before and after is harmless.
+- **Before cabling an RTL's antenna port to another device** (the B210's TX, an attenuator, a splitter): measure 0 V DC on the port first, with the stick plugged in and after a program has closed it. 5 V into a TX output or a loopback can damage it.
+- Not the bias tee: on the V4, librtlsdr itself switches GPIO 5 (the upconverter input) at the HF/VHF edges.
+
 **The driver in use.**
 - `librtlsdr0` 2.0.3.0.202611181800 (osmocom nightly). The version string means 0 commits past tag 2.0.3: git `797f814` (Release 2.0.3, 2026-08-12) of gitea.osmocom.org/sdr/rtl-sdr. The nightly feed's current source (202611271800) has the same `src/` and `include/`.
 - `soapysdr0.8-module-rtlsdr` 0.3.3 (read: tag `soapy-rtl-sdr-0.3.3` upstream; Debian patches not checked, sources.debian.org gave no patch list).
@@ -919,11 +932,30 @@ Work files: `~/.cache/sdrangel-rp-ermes/rtl/` (`gsmgrid.py`, `tone169.py`, `tone
   - No regression: now an exact rate, half the time, no overflows logged.
   - The old binaries' carrier (+0.05 over the timing) is the uncorrected PLL step at their window.
 
+**RTL-SDR Blog V4 (R828D), the second stick** (`v4.sh`, logs `v4grid.txt`, `v4tone2.txt`, `v4cmp/`; 5 min warm-up, DVB driver blacklisted, bias tee off before and after).
+- **What the driver does differently** (librtlsdr 2.0.3):
+  - the PLL reference stays at 28.8 MHz for the Blog V4; another R828D gets 16 MHz;
+  - the same `r82xx_set_pll` (only `vco_power_ref` 1, which moves the `nint` limit), the same IF table, the same DDC;
+  - below 28.8 MHz it tunes f + 28.8 MHz through the board's upconverter;
+  - notch filters and input switching, plus GPIO 5 at the band edges, are registers only.
+- **So `sdr_rtl_centre()` applies unchanged.** a7e01af allows the V4 by its EEPROM strings ("RTLSDRBlog" / "Blog V4"). Another R828D is refused, and the V4 below 28.8 MHz is not corrected.
+- **Grid at 950 MHz** (mix divider 2, prediction without the quarter): 143.6 → 3.42 Hz rms, slope 1.024.
+- **Tone pair at 169 MHz** (mix divider 16, without the quarter): e_c - e_s = **+0.0805 ppm in 6 rounds**, the same as the R820T: 13.65 Hz against 13.73 predicted. The quarter step holds on the R828D.
+- **osmocalibrate**, 4 rounds interleaved, carrier - timing:
+
+  | Cell | NCO off (`OSMO_RTL_NCO=0`) | NCO on (default) |
+  |---|---|---|
+  | GSM ARFCN 76 | -0.226 ± 0.009 | +0.004 ± 0.005 |
+  | LTE 3575 | -0.081 ± 0.012 | -0.001 ± 0.008 |
+  | LTE 3676 | -0.213 ± 0.017 | -0.014 ± 0.017 |
+
+  - Within 0.02 ppm at every cell with the correction. No overflows logged; GSM run 8 s / 1.0 s CPU, LTE 16.7 s / 5.3 s.
+
 **Remaining:**
-- the quarter step is measured on one R820T unit only;
+- the quarter step is measured on two units (one R820T, one R828D Blog V4), each at mix dividers 2 and 16;
 - the sdm = 0 case;
 - mix dividers 4–8 (442–885 MHz: no tower or allowed tone there);
-- the R828D / Blog V4 (not on the bench);
+- another R828D (16 MHz reference) and the V4 below 28.8 MHz: not corrected;
 - osmocalibrate still says "its carrier offset carries the tuner's PLL step", which is now wrong in the default case (follow-up outside libsdr). Its `--ppm-from timing` default on an RTL stays right in every case. The line is right only with `OSMO_RTL_NCO=0` or a refused driver.
 
 ### Tests to do
