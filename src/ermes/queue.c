@@ -24,6 +24,7 @@
 #include <sys/time.h>
 #include "../liblogging/logging.h"
 #include "queue.h"
+#include "scheduler.h"
 
 const char *ermes_priority_name(int priority)
 {
@@ -268,6 +269,10 @@ int ermes_queue_page(ermes_queue_t *queue, uint32_t local_address, const ermes_p
 		LOGP(DERMES, LOGL_ERROR, "Local address 0x%X is a common temporary address of group calls (initial address all ones), not a receiver's.\n", local_address);
 		return -1;
 	}
+	if (ermes_test_signal) {
+		LOGP(DERMES, LOGL_ERROR, "Test signal mode (--test-signal): no pages.\n");
+		return -1;
+	}
 	m = new_msg(local_address, opts, text);
 	if (!m)
 		return -1;
@@ -316,6 +321,10 @@ int ermes_queue_group(ermes_queue_t *queue, const uint32_t *members, int num, co
 	char list[ERMES_GROUP_MAX_MEMBERS * 12];
 	int i, j, len = 0;
 
+	if (ermes_test_signal) {
+		LOGP(DERMES, LOGL_ERROR, "Test signal mode (--test-signal): no pages.\n");
+		return -1;
+	}
 	if (num < 1 || num > ERMES_GROUP_MAX_MEMBERS) {
 		LOGP(DERMES, LOGL_ERROR, "A group call has 1..%d receivers, not %d.\n", ERMES_GROUP_MAX_MEMBERS, num);
 		return -1;

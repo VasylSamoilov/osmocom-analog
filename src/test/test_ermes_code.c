@@ -1203,6 +1203,43 @@ static void test_long(void)
 	printf("long messages done\n");
 }
 
+/* Base station test signals (ETS 300 133-6 §6 p.9-10) */
+static void test_test_signals(void)
+{
+	static uint8_t b[1 << 21];
+	const ermes_test_signal_t *s;
+	uint32_t state = 0, first;
+	int i, ones = 0, period = 0;
+
+	s = ermes_test_signal_find("1000");
+	CHECK(s && s->pattern, "1000 found");
+	ermes_test_signal_bits(s, &state, b, 10);
+	CHECK(!memcmp(b, "\1\0\0\0\1\0\0\0\1\0", 10), "... 10 00 10 00 ... (§6.3.1)");
+	/* the stream goes on across calls */
+	ermes_test_signal_bits(s, &state, b, 4);
+	CHECK(!memcmp(b, "\0\0\1\0", 4), "1000 continued");
+	state = 0;
+	s = ermes_test_signal_find("shaping");
+	ermes_test_signal_bits(s, &state, b, 34);
+	CHECK(s && !memcmp(b, "\0\0\0\1\0\1\1\1\0\1\0\0\1\0\1\0\0\1\1\0\0\0\1\1\1\1\1\0\1\1\0\0\0\0", 34),
+	      "00 01 01 11 01 00 10 10 01 10 00 11 11 10 11 00, repeated (§6.2.1)");
+	CHECK(!ermes_test_signal_find("0110"), "a stream -6 does not list is refused");
+	/* the PRBS: period 2^20 - 1 (maximal length), 2^19 ones in a period */
+	s = ermes_test_signal_find("prbs");
+	state = 0;
+	ermes_test_signal_bits(s, &state, b, 1);
+	first = state;
+	for (i = 1; i < (1 << 21) && !period; i++) {
+		ermes_test_signal_bits(s, &state, b + i, 1);
+		if (state == first)
+			period = i;
+	}
+	for (i = 0; i < period; i++)
+		ones += b[i];
+	CHECK(period == (1 << 20) - 1 && ones == 1 << 19, "PRBS period %d, %d ones", period, ones);
+	printf("test signals done\n");
+}
+
 /* ERMES_RX_FILE=x.bits (ASCII 0/1) or x.sym (bytes 0..3 = lowest..highest level) [ERMES_RX_CHANNEL]:
  * decode a capture, print everything */
 static void test_rx_file(const char *file)
@@ -1293,6 +1330,7 @@ int main(void)
 	test_rx_conformance();
 	test_charsets();
 	test_long();
+	test_test_signals();
 	if (failed) {
 		printf("%d check(s) FAILED\n", failed);
 		return 1;

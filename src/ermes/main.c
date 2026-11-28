@@ -90,6 +90,7 @@ static double start_time;
 #define OPT_UTC_RELOCK	280
 #define OPT_SUBMESSAGE	281
 #define OPT_LASTNUM_INTERVAL 282
+#define OPT_TEST_SIGNAL	283
 
 void print_help(const char *arg0)
 {
@@ -181,6 +182,11 @@ void print_help(const char *arg0)
 	printf("        A receiver with lastnum=1 in the book gets its latest message number\n");
 	printf("        again by itself (ETS 300 133-2 4.3.1.3.3) this many seconds after its\n");
 	printf("        last page, when the queue is empty (low traffic). (default %.0f)\n", ermes_lastnum_interval);
+	printf("    --test-signal <name> | list\n");
+	printf("        Send a test data stream of ETS 300 133-6 6 (base station conformance:\n");
+	printf("        signalling frequencies, symbol shaping, centre frequency, symbol rate,\n");
+	printf("        PRBS 2^20-1 for the RF spectrum) instead of batches. No pages; a pager\n");
+	printf("        can't synchronise to it.\n");
 	printf("    --group-fig16\n");
 	printf("        A group call's pointer goes with the member's initial address in its own\n");
 	printf("        batch (ETS 300 133-5 7.8 Fig.16), not alone in the batch after.\n");
@@ -248,6 +254,7 @@ static void add_options(void)
 	option_add(OPT_UTC_RELOCK, "utc-relock", 1);
 	option_add(OPT_SUBMESSAGE, "submessage", 1);
 	option_add(OPT_LASTNUM_INTERVAL, "lastnum-interval", 1);
+	option_add(OPT_TEST_SIGNAL, "test-signal", 1);
 	option_add(OPT_YEAR_FROM, "year-from", 1);
 	option_add('M', "message", 1);
 	option_add(OPT_PAGE, "page", 1);
@@ -373,6 +380,25 @@ static int handle_options(int short_option, int argi, char **argv)
 			return -EINVAL;
 		}
 		break;
+	case OPT_TEST_SIGNAL:
+	{
+		int i;
+
+		if (!strcmp(argv[argi], "list")) {
+			printf("Test signals of ETS 300 133-6 (base station conformance), --test-signal <name>:\n");
+			for (i = 0; ermes_test_signals[i].name; i++)
+				printf("  %-8s %s%s%s\n", ermes_test_signals[i].name, ermes_test_signals[i].what,
+				       ermes_test_signals[i].pattern ? ", bits repeated: " : "",
+				       ermes_test_signals[i].pattern ? ermes_test_signals[i].pattern : "");
+			return 0;
+		}
+		ermes_test_signal = ermes_test_signal_find(argv[argi]);
+		if (!ermes_test_signal) {
+			fprintf(stderr, "--test-signal: '%s' is not one, see '--test-signal list'.\n", argv[argi]);
+			return -EINVAL;
+		}
+		break;
+	}
 	case OPT_LASTNUM_INTERVAL:
 	{
 		char *end;

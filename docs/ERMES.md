@@ -577,6 +577,26 @@ nec-C63900,alpha,opid=2-1-3,For the visitor from 2-1-3
 Not tested on a pager yet: the NEC locks only to its home network. PDW
 does not parse the external bit (it shows the OPID codeword as text).
 
+## Test signals
+
+`--test-signal <name>` makes the transmitter send one of the data streams
+of the base station test methods (ETS 300 133-6 §6 p.9-10) instead of
+batches, for measurements on the bench; `--test-signal list` lists them.
+No batches, no UTC grid, no pages (refused): a pager can't synchronise to
+it.
+
+| Name | Stream | For (-6) |
+|---|---|---|
+| `10` `11` `01` `00` | the symbol repeated | §6.3.2 signalling frequencies A (highest, +4687.5 Hz) .. D (lowest, -4687.5 Hz); B and C ±1562.5 Hz |
+| `1011` `1001` `1000` `1101` `1100` `0100` | the two symbols alternating | §6.2.1 symbol transition shaping (88 µs ± 2 µs, 10-90 %); `1000` also §6.3.1 centre frequency and §6.4 symbol rate (the demodulated signal at 1562.5 Hz, half the symbol rate) |
+| `shaping` | 00 01 01 11 01 00 10 10 01 10 00 11 11 10 11 00 repeated | §6.2.1, all transitions in one stream |
+| `prbs` | binary pseudo random sequence of length 2^20 - 1 | §6.2.2 in-channel RF spectrum (Table 1 mask, analyser settings Table 2: span 50 kHz, RBW 100 Hz, VBW 3 Hz) |
+
+-6 gives only the length of the PRBS; the generator is ours, that of the
+2^20 - 1 sequence of ITU-T O.150, x^20 + x^3 + 1 (maximal length: the test
+checks its period). Offline the levels are exact: `10` +1.000, `11`
++0.333, `01` -0.333, `00` -1.000 of the outer deviation (Table 17 of -4).
+
 ## Receiving
 
 Every channel also receives: what the SDR hears on its frequency (our own

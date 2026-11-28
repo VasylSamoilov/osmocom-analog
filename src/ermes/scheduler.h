@@ -41,6 +41,11 @@ extern int ermes_utc_relock;
  * the network sends it its latest message number by itself, at low traffic (ETS 300 133-2
  * §4.3.1.3.3 p.20, -3 §6.1.3.12 p.41: interval and low traffic set by the operator) */
 extern double ermes_lastnum_interval;
+
+/* --test-signal: the transmitter sends this data stream of ETS 300 133-6 §6 instead of batches
+ * (NULL = normal operation); no pages */
+struct ermes_test_signal;
+extern const struct ermes_test_signal *ermes_test_signal;
 #define ERMES_LASTNUM_INTERVAL_S	3600.0
 #define ERMES_LASTNUM_INTERVAL_MIN_S	60.0
 #define ERMES_LASTNUM_INTERVAL_MAX_S	86400.0

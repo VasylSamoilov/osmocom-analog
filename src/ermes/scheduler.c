@@ -42,6 +42,7 @@ double ermes_clock_offset = 0.0;
 double ermes_tx_latency = -1.0;	/* < 0: dsp_buffer */
 int ermes_group_fig16 = 0;
 double ermes_lastnum_interval = ERMES_LASTNUM_INTERVAL_S;
+const struct ermes_test_signal *ermes_test_signal = NULL;
 
 /* Network time (seconds since the epoch) at the start of the batch being built: the start of
  * the first batch plus the codewords sent since, so it follows the samples, not the wall clock */
@@ -643,6 +644,18 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 	double now, net_now;
 	int n = 0, sent, i, carried, prio, ahead, group;
 
+	/* a base station test signal (ETS 300 133-6 §6): the stream only, no batches, no UTC grid */
+	if (ermes_test_signal) {
+		if (!ermes->started) {
+			LOGP_CHAN(DERMES, LOGL_NOTICE, "Test signal \"%s\" (ETS 300 133-6 %s): no batches, a pager can't synchronise to it.\n",
+				  ermes_test_signal->name, ermes_test_signal->what);
+			ermes->started = 1;
+		}
+		n = ermes_batch_length(0) * ERMES_CW_BITS;
+		ermes_test_signal_bits(ermes_test_signal, &ermes->test_state, ermes->batch_bits, n);
+		ermes->relock_s = 0.0;
+		return n;
+	}
 	if (!ermes->started)
 		start_time(ermes);
 	ermes->relock_s = relock_step(ermes);
