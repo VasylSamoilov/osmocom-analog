@@ -10,7 +10,10 @@
  * error estimate; systemd-timesyncd (SNTP) gives the kernel none, so for it the helper runs
  * `timedatectl show-timesync` and `timedatectl timesync-status` (posix_spawn, a fixed argv,
  * 2 s at most, killed with its process group if it hangs or floods) and takes the bound of its
- * last exchange. No usable value: not synchronised. Auxiliary: no NTP state, or an old one, is
+ * last exchange. No usable value: not synchronised. The first read is a capability check: no
+ * NTP state to read at all (ntp_adjtime fails, or the kernel's clock is not synchronised and
+ * timedatectl is missing, fails or hangs) turns the NTP functions off for the run, said once
+ * ("NTP unavailable: ...", no more reads or spawns). Auxiliary: no NTP state, or an old one, is
  * fine; a disturbed transmission is not, so a reader never waits (a busy lock: the previous
  * copy) and a helper stuck past its deadline is given up for the run ("NTP helper disabled"). */
 

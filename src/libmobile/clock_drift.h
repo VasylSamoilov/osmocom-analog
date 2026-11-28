@@ -34,9 +34,10 @@ typedef struct clock_fit {
  * period and not the newest value: NTP's error is known only per exchange and its jitter (29 ms
  * for timesyncd here) says a small one can follow a large one, so one good poll must not hide a
  * bad one of shortly before; why not the whole run: a large error of hours ago says nothing about
- * the clock now and would inflate the bound for good. One hour covers at least two timesyncd
- * polls (~34 min here); with a longer poll interval the last two values are kept anyway. A value
- * is in force from when it came until the next one. */
+ * the clock now and would inflate the bound for good. Why at least the last two: timesyncd's own
+ * poll interval grows to 34 min (PollIntervalMaxSec, 2048 s by default; more if configured), so
+ * the hour can hold a single exchange - the one before it still counts until a newer one comes. A
+ * value is in force from when it came until the next one. */
 #define CLOCK_EPS_WINDOW_S	3600.0
 #define CLOCK_EPS_VALUES	64	/* kept; the helper reads every 10 min: ~10 h */
 
