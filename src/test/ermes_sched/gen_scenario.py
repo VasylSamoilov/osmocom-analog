@@ -69,12 +69,15 @@ def generate(seed):
         if (la >> 4) != 0x3FFFF:
             visitors.append(la)
     fsns = sorted({f for _, fsi in chans for f in FSI_FSNS[fsi]})
+    multi = len(chans) > 1
     for la in own:
-        if rng.random() < 0.6:
+        # (several channels: every receiver needs its FSN, -4 §9.2; a few are left without one, to
+        # see them refused)
+        if rng.random() < 0.6 or (multi and rng.random() < 0.97):
             kv = [f"number={rng.randint(0, 31)}"]
             if rng.random() < 0.3:
                 kv.append(f"hnl={rng.choices([1, 2, 3, 5], [4, 3, 2, 1])[0]}")
-            if rng.random() < 0.7:
+            if (multi and rng.random() < 0.97) or (not multi and rng.random() < 0.7):
                 kv.append(f"fsn={rng.choice(fsns)}")
             if rng.random() < 0.3:
                 kv.append("lastnum=1")
@@ -100,6 +103,18 @@ def generate(seed):
             for _ in range(int(rate) + k):
                 out.append(f"@{s} " + item(rng, own, visitors, s, run))
         t += seg
+    # (group members made near another one's batch type are new receivers: with several channels
+    # they get an FSN too, nearly all of them)
+    if multi:
+        booked = {int(l.split()[1], 16) for l in out if l.startswith("book ")}
+        extra = set()
+        for l in out:
+            if l.startswith("@") and "tempgroup:" in l:
+                for a in l.split("tempgroup:")[1].split(",")[0].split():
+                    la = int(a, 16)
+                    if la not in booked and la not in extra and rng.random() < 0.97:
+                        extra.add(la)
+                        out.append(f"book 0x{la:06X} fsn={rng.choice(fsns)}")
     return "\n".join(out) + "\n"
 
 

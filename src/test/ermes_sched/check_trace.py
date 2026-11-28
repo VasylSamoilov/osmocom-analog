@@ -70,7 +70,10 @@ RULES = {
     "ENTRY-FIRST": "USER (docs/ERMES.md With other traffic): only a rest already running comes before the group "
                    "entries; no new message gets ahead of them (an entry that waits in a batch where a new "
                    "message commenced)",
-    "RUNON-ALLOWED": "USER (docs/ERMES.md With other traffic; a7d6f57): a page to another receiver may run on while "
+    "DEFER-EDF": "USER (2026-11-28, earliest deadline first): a group entry is deferred ('entry-deferred') only "
+                 "for a submessage at its last chance, which commences in that batch; the entry's own +15 is "
+                 "then checked by TEXT-15-* and PTR-AFTER-IA",
+    "RUNON-ALLOWED":"USER (docs/ERMES.md With other traffic; a7d6f57): a page to another receiver may run on while "
                      "a call is on if its rest leaves the next batch room for the calls' worst-case entries "
                      "(initial addresses + max(members x pointer, text)); without a call any rest. A page at the "
                      "head of the line that could have commenced (whole, or running on so) did not",
@@ -96,7 +99,9 @@ RULES = {
     "REFUSED":"USER (harness): a scenario line is refused only where the scenario says so (@N!), with the "
                "program's reason",
     "KEYS": "STD -2 §4.3.6.2 p.32: deferred delivery not before the time given (at=); USER (FIFO keys, "
-            "docs/ERMES.md): cycle= / ssn= only in that cycle / subsequence, last=1 the last message of its batch",
+            "docs/ERMES.md): cycle= / ssn= only in that cycle / subsequence; last=1 a batch-wide placement key: "
+            "behind every message without it (several last=1 pages to different receivers share the end of "
+            "a batch, ascending; user 2026-11-28)",
     "LASTNUM-AUTO": "USER/operator (-2 §4.3.1.3.3 p.20: optional, 'assumed to take place during low traffic "
                     "time', on a registration basis, only when the message number is provided; the interval is "
                     "ours, docs/ERMES.md; -3 §6.1.3.12 cited in the code, page not opened): an automatic lastnum only to a "
@@ -591,6 +596,15 @@ def check(sc, lines, allow_refused=False):
                 v("ENTRY-FIRST", e["b"], e["ch"], f"group entry for {e['la']} waits, new {m['kind']} to {m['la']} commenced")
                 break
 
+    # DEFER-EDF: a group entry deferred for a due submessage only where a submessage commenced
+    for e in events:
+        if e["what"] != "entry-deferred":
+            continue
+        c("DEFER-EDF")
+        bt = bmap.get((e["b"], e["ch"]))
+        if not bt or not any(m["kind"] == "sub" for m in bt["msgs"]):
+            v("DEFER-EDF", e["b"], e["ch"], f"group entry for {e['la']} deferred, no submessage in the batch")
+
     # ---- numbers ----
     latest = {}
     first_num = {}
@@ -631,8 +645,10 @@ def check(sc, lines, allow_refused=False):
             v("KEYS", b, ch, f"{m['kind']} {m['id']} before its at= time slot {q['at_b']}")
         if (q["cycle"] >= 0 and bt["cycle"] != q["cycle"]) or (q["ssn"] >= 0 and bt["ssn"] != q["ssn"]):
             v("KEYS", b, ch, f"{m['kind']} {m['id']} in cycle {bt['cycle']} subsequence {bt['ssn']}, asked {q['cycle']}/{q['ssn']}")
-        if q["last"] and i != len(bt["msgs"]) - 1:
-            v("KEYS", b, ch, f"last=1 page {m['id']} not the last of its batch")
+        # (last=1 is a batch-wide placement key: several to different receivers may share a batch,
+        # ascending among themselves behind all others - MSG-ASC checks their order; user 2026-11-28)
+        if q["last"] and any(not x.get("last") for x in bt["msgs"][i + 1:]):
+            v("KEYS", b, ch, f"last=1 page {m['id']} with a message without last=1 after it")
 
     # ---- automatic lastnum ----
     start_b = next(o["b"] for o in lines if o["type"] == "start")
@@ -696,42 +712,74 @@ def check(sc, lines, allow_refused=False):
     long_excl = int(sc.opt.get("long-exclusive", 0))
     long_span = {cid: (subs[0][0], subs[-1][0] if not (end and cid in end["queue"]) else 1 << 60)
                  for cid, subs in sub_seen.items()}
-    # the pages by batch type, each with the time slots it is waiting in (queued .. first sent)
+    # the pages by batch type, each with the time slots it waits in: queued .. first sent, and for a
+    # retransmission (-2 §4.3.1.3.1 p.18) each repeat from its due time (the window spread evenly
+    # from the first transmission, our choice C15) .. sent
     by_type = {}
+    by_la_wait = {}
+    dropped_ids = {e["id"] for e in events if e["what"] == "dropped"}
     for q in queued.values():
-        if q["kind"] == "page" and not q["last"] and sent_first.get(q["id"]) is not None:
-            by_type.setdefault(int(q["la"], 16) & 0xF, []).append(q)
+        if q["kind"] not in ("page", "long") or q["id"] in dropped_ids:
+            continue
+        # (a page never sent waits to the end: it is still the head of the line)
+        waits = [(q["b"], sent_first.get(q["id"], 1 << 60))]
+        if q["kind"] == "long":
+            # each submessage waits from the one before (§10.4: in order) until it is sent
+            stx = [b for b, _ in sub_seen.get(q["id"], [])]
+            for k in range(1, q["subs"]):
+                if k - 1 >= len(stx):
+                    break
+                waits.append((stx[k - 1] + 1, stx[k] if k < len(stx) else 1 << 60))
+        tx = [b for b, _ in page_tx.get(q["id"], [])]
+        for k in range(1, q["retransmit"] + 1 if tx else 1):
+            due_s = seconds(tx[0]) + q.get("rt_window", 300) * k / q["retransmit"]
+            due_b = tx[0]
+            while seconds(due_b) < due_s - 1e-6:
+                due_b += 1
+            if k - 1 < len(tx):
+                due_b = max(due_b, tx[k - 1] + 1)     # (after the transmission before)
+            else:
+                break
+            waits.append((due_b, tx[k] if k < len(tx) else 1 << 60))
+        for f, t in waits:
+            e = (q, f, t)
+            by_type.setdefault(int(q["la"], 16) & 0xF, []).append(e)
+            by_la_wait.setdefault(int(q["la"], 16), []).append(e)
     for lst in by_type.values():
-        lst.sort(key=lambda q: q["b"])
+        lst.sort(key=lambda e: e[1])
+
+    def eligible(q, b, bt, ch):
+        la = int(q["la"], 16)
+        return not ((la & 0xF) != ord(bt["bt"]) - ord("A") or q["at_b"] > b
+                    or (q["cycle"] >= 0 and q["cycle"] != bt["cycle"]) or (q["ssn"] >= 0 and q["ssn"] != bt["ssn"])
+                    or not active_cycle(la >> 4, sc.level(la, q["ext"]), bt["cycle"]) or not sc.fsn_ok(la, ch)
+                    or any(f <= b <= t for f, t, _ in windows.get(la, [])))
+
     for ch, bl in by_ch.items():
-        nxt = {}        # batch type -> index of the next page in by_type to take in
-        active = {}     # batch type -> pages queued and not yet sent
+        nxt = {}        # batch type -> index of the next wait in by_type to take in
+        active = {}     # batch type -> waits begun and not yet over
         for bt in bl:
             b = bt["b"]
             ty = ord(bt["bt"]) - ord("A")
             lst = by_type.get(ty, [])
             i = nxt.get(ty, 0)
             act = active.setdefault(ty, [])
-            while i < len(lst) and lst[i]["b"] <= b:
+            while i < len(lst) and lst[i][1] <= b:
                 act.append(lst[i])
                 i += 1
             nxt[ty] = i
-            act[:] = [q for q in act if sent_first[q["id"]] > b]
+            act[:] = [e for e in act if e[2] > b]
             if bt["msgs"] and bt["msgs"][0]["kind"] == "rest" and not bt["msgs"][0]["ends"]:
                 continue
             cands = []
-            for q in act:
+            for q, _, _ in act:
                 la = int(q["la"], 16)
-                if (la & 0xF) != ord(bt["bt"]) - ord("A") or q["at_b"] > b \
-                   or (q["cycle"] >= 0 and q["cycle"] != bt["cycle"]) or (q["ssn"] >= 0 and q["ssn"] != bt["ssn"]) \
-                   or not active_cycle(la >> 4, sc.level(la, q["ext"]), bt["cycle"]) or not sc.fsn_ok(la, ch):
+                if not eligible(q, b, bt, ch):
                     continue
-                if any(f <= b <= t for f, t, _ in windows.get(la, [])):
-                    continue
-                # an earlier page to the receiver of the same or a higher priority goes first
-                # (one number sequence per receiver, -2 §4.3.1.3 p.18)
-                if any(o < q["id"] and queued[o]["prio"] <= q["prio"] and sent_first.get(o, 1 << 60) > b
-                       for o in pending_by_la.get(la, [])):
+                # an earlier page to the receiver of the same or a higher priority, waiting and
+                # eligible now, goes first (one number sequence per receiver, -2 §4.3.1.3 p.18)
+                if any(o[0]["id"] < q["id"] and o[0]["prio"] <= q["prio"] and o[1] <= b < o[2] and eligible(o[0], b, bt, ch)
+                       for o in by_la_wait.get(la, [])):
                     continue
                 # after a last=1 message to the receiver nothing more to it in the batch (our
                 # choice C2, 23d3039: its number would go on the air after a higher one)
@@ -766,7 +814,9 @@ def check(sc, lines, allow_refused=False):
                 v("RUNON-ALLOWED", b, ch, f"page {q['id']} to {q['la']} ({q['cw']} codewords) waited, {room} free")
                 continue
             newm = [m for m in bt["msgs"] if m["kind"] != "rest"]
-            if room < 3 or any(int(m["la"], 16) > la or m.get("last") for m in newm):
+            # (a message that runs on is the last one: none after it in the air order, last=1 pages
+            # at the end ascending)
+            if room < 3 or any((m.get("last", 0), int(m["la"], 16)) > (q["last"], la) for m in newm):
                 continue
             # the calls with entries on this channel: worst case in the next batch
             ia_tot, words, anyc = 0, 0, False

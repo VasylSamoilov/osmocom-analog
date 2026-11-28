@@ -239,7 +239,8 @@ def inactive_cycle(t):
 
 
 mut("hour_wrap", "HNL", inactive_cycle)
-mut("group_two_channels", "FSN", lambda t: None, lambda s: s.replace("book 0x110000 fsn=5", "book 0x110000 fsn=12"))
+# (the checker is told channel 9 carries FSN 8-15: the receivers of FSN 0-7 it carried are wrong there)
+mut("group_two_channels", "FSN", lambda t: None, lambda s: s.replace("channel 9 fsi=28", "channel 9 fsi=29"))
 mut("group_overlap", "PAD", lambda t: next(b for b in batches(t) if b["pad"]).update(pad=0, apt=5))
 mut("options", "KEYS", lambda t: next(o for o in t if o["type"] == "queued" and o["at_b"] >= 0).update(at_b=10 ** 6))
 mut("lastnum_filler", "LASTNUM-AUTO", lambda t: None, lambda s: s.replace("lastnum-interval=60", "lastnum-interval=600"))

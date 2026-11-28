@@ -143,6 +143,22 @@ hang, no non-determinism. Violations, shrunk and classified (not fixed, for the 
 | F | A due submessage still comes after the group entries and a group text that runs on and fills the batch: the spacing limit can be exceeded (132 s, limit 120 s) | SUB-SPACING (seeds 154, 338) | rule question |
 | G | A receiver with no FSN in a several-channel network gets its pages on any channel with room, in number order across channels it can't follow | (seen in shrinking, no rule) | rule question |
 
+**Fixed (user decisions, 2026-11-28):** A (the lastnum to a receiver without a number skips only
+itself), B and G (with several channels a receiver needs `fsn=`: pages, lastnums and group
+memberships without it are refused or left out, -4 §9.2 p.29-30), C (not a bug: `last=1` is a
+batch-wide key, several share the end of a batch ascending; KEYS fixed in the checker), D
+(`long_due` takes the message's `cycle=`/`ssn=` into account), E (no room kept for a call in the
+batch where its text goes out), F (earliest deadline first between a due submessage and group
+entries with slack). Also found and fixed on the way: a call's text was taken as still running
+while another message's rest ran on behind it (since E), keeping its members excluded longer.
+The checker learned retransmissions, long messages, last=1 pages and never-sent pages as heads of
+the line. After the fixes, 300 scenarios (193 h of air time, 57 s): one violation left:
+
+| Class | What | Kind |
+|---|---|---|
+| F' | A submessage nearing its limit sits behind the head of the line (a page waiting for run-on room) in its earlier chances, and its last chance is taken by a group text's rest (§10.5: a rest comes first): 132 s against 120 s (seeds 154, 51, 228). EDF can't move a rest; making a submessage due one chance earlier when a rest may block it would. | rule question |
+| H | A call claimed while its members are busy or not listening (HNL 3: up to 8 min) holds its CTAP and the room kept for its entries on the channel for minutes; a long page that needs run-on room waits all that time at the head of the line (seen while shrinking). | rule question |
+
 Statistics: refusals all from the generator's own choices (maxlen/type profile, cycle= outside
 the HNL, priority=1 with at=, groups spread over more than 14 batch types); member drops ("bad
 luck") 2 % of members in 2-member calls, 7 % in 11-20-member calls (heavy overlapping group
