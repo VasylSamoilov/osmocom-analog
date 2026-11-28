@@ -285,9 +285,17 @@ then, as filler, a lastnum goes in for each receiver that is due and fits:
   4, 13, ... initial addresses, it would take a codeblock: no), and its
   header (with the OPID for a visitor) and delimiter must fit in the free
   codewords of the message partition;
-- not in a batch of a group call, not in a batch with a PAD (a group call
-  stage or the rest of a message alone), not when a message runs on into the
-  next batch or a page did not fit.
+- also in a batch with a group call's stages (stage 2 and 3 are messages of
+  the individual form, -4 §10.3 p.32) and in a batch that would get a PAD
+  (a stage 2 or 3, or the rest of a message, with no initial address): the
+  lastnum's initial address takes the PAD's place - the PAD only occupies
+  the address partition (-5 §7.8 Fig.4 p.17 has PADs next to a real
+  initial address), a real one does the same; not when a message runs on
+  into the next batch or a page did not fit;
+- never to a member of a group call from the call's start until its text is
+  sent (-3 Table E.8 Note 6 p.247: not for group calls): it is dropped, not
+  kept pending - the pointer carries a number and starts the interval
+  again; never to a common temporary address.
 
 Several may go in one batch, the longest overdue first; on the air they
 take their places as any message (initial addresses descending, messages
@@ -389,20 +397,49 @@ initial address in its own batch, as the receiver test of group calls has it
 (ETS 300 133-5 §7.8 Fig.16), and the text in the batch after the last member.
 Observed with the NEC PA3E6-1A: the group text arrived with both layouts.
 
-All within 16 batches of the first initial address: the members search only
-12 s (§10.8.2). A call starts at a time slot from which its stages fit; a
-group whose members' batch types are spread over more than 14 batches in a
-row is refused (split it). For one pager in batch A: A, B, C.
+The members search 12 s from the start of the batch with their initial
+address (§10.8.2 p.35), counted in batches: 16 batches are a subsequence,
+exactly 12 s (batch P is longer than the others, but any 16 in a row hold
+each type once). A message for a member (its pointer, the text) must begin
+in one of the 15 batches after its initial address's batch (+16 begins at
+12 s: too late), the text within 15 batches of the first member's. A call
+starts at a time slot from which its stages fit that way; a group whose
+members' batch types are spread over more than 14 batches in a row is
+refused (split it). For one pager in batch A: A, B, C. Members in A and N:
+the text goes at +15 from A, the last batch the A member still searches.
 
-Each channel sends one group call at a time and nothing else meanwhile; a
-call starts when the individual pages that came before it are sent. The
-members get no other message from their initial address until the text is
-sent (also while a long text runs on); from the next batch they take other
-messages again. The pointer itself is held 12 s after the last member's
-initial address (the members may still search for its text), then free for
-another call. The 16 pointers of a channel each go: free, addressing, message
-(the text runs on into further batches), hold, free; the log shows every
-change. A member is served by the channel that carries its FSN; all members
+Each channel sends one group call at a time; other traffic goes on
+meanwhile, as in the standard's example (-4 §10.3 Fig.21 p.33: the stages
+in batches F, I, K of a channel in use). In each batch the stages go first,
+then the pages to other receivers by priority in the room left, then the
+automatic lastnums in what is still spare. A stage is never pushed out or
+delayed by other traffic: a page that does not fit waits for a later batch,
+and while a call is on (and while its text runs on) no other message runs
+on into the next batch - the rest of a message comes first in a batch
+(§10.5) and could leave no room for a stage. For the same reason a call
+starts only in a batch with no rest of a message running on; that is the
+only wait for other traffic, since a stage could not go in such a batch
+anyway. A call waits for an individual page to one of its members that came
+before it (and for a member's long message under way); pages to other
+receivers never hold it.
+
+On the air the messages stay in ascending local address (see Order of
+messages): a member's pointer goes among the others by its own address, the
+text to the CTA (eighteen ones, the highest) after all of them except a
+`last=1` page. A member searching for its address or the CTA stops only at a
+higher one, so it reaches both; that this holds for the NEC PA3E6-1A with
+other messages in the stage batches is not tested on air yet (TEST_BACKLOG
+G5).
+
+The members get no other message (no page, no automatic lastnum) from the
+call's start until the batch after the one where the text ends (also when
+the text runs on into further batches); from then on they take other
+messages again. The pointer itself is held until the 16th batch after the
+last member's initial address ("should not be started within 12 seconds of
+the transmission of the beginning of the batch containing the initial
+address of the last member", §10.8.2), then free for another call. The 16
+pointers of a channel each go: free, addressing, message (the text runs on
+into further batches), hold, free; the log shows every change. A member is served by the channel that carries its FSN; all members
 get the same CTAP, on every channel (§10.3). A member no channel carries is
 left out with a notice, the call goes to the others (ETS 300 133-2 p.25). At
 most 32 members (a limit of this program, not of the standard); `retransmit=`
@@ -410,7 +447,8 @@ is refused for group calls.
 
 A batch that carries a pointer (stage 2), the text (stage 3) or the rest of a
 long message continued from the batch before (§10.5) has no initial address
-of its own; when no other initial address is in the batch, it gets a PAD in
+of its own; when no other initial address is in the batch (a page or an
+automatic lastnum to another receiver), it gets a PAD in
 its address partition: the group initial address, eighteen ones, the highest
 of all and nobody's own. The receiver test of group calls has these batches
 occupied the same way (ETS 300 133-5 §7.8 Fig.16, TBR 7 §8.15: "PAD: an

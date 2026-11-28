@@ -1329,18 +1329,26 @@ static void test_lastnum_fill(void)
 	carry.count = 0;
 	rc = fill_built(pages, 1, &fill[1], 1, taken, &carry);
 	CHECK(rc == 1 && carry.count > 0 && !taken[0], "no lastnum when a message runs on");
-	/* the rest of it alone in the next batch (a PAD batch): none either */
+	/* the rest of it alone in the next batch (it would get a PAD): the lastnum's initial address
+	 * takes the PAD's place (-5 §7.8 Fig.4 p.17: the PAD only occupies the address partition) */
 	rc = fill_built(NULL, 0, &fill[1], 1, taken, &carry);
-	CHECK(rc == 0 && !taken[0] && !rx_find(0x318E40, ERMES_RX_LAST_NUMBER), "no lastnum in a PAD batch (rest of a message)");
+	CHECK(rc == 0 && taken[0] && carry.count == 0 && rx_find(0x318E40, ERMES_RX_LAST_NUMBER)
+	      && rx_first.ia_count == 1 && rx_first.ia[0] == 0x318E4,
+	      "lastnum in place of the PAD after the rest of a message (I %d, IA %05x)", rx_first.ia_count, rx_first.ia[0]);
 	carry.count = 0;
-	/* a group call's stage 2 alone (PAD): none */
+	/* a group call's stage 2 alone: the lastnum in place of the PAD */
 	memset(&pages[0], 0, sizeof(pages[0]));
 	pages[0].local_address = 0x200000;
 	pages[0].number = 2;
 	pages[0].group_pointer = 1;
 	pages[0].no_ia = 1;
 	rc = fill_built(pages, 1, &fill[1], 1, taken, NULL);
-	CHECK(rc == 1 && !taken[0] && rx_first.ia_count == 1 && rx_first.ia[0] == 0x3FFFF, "no lastnum in a PAD batch (group stage 2)");
+	CHECK(rc == 1 && taken[0] && rx_first.ia_count == 1 && rx_first.ia[0] == 0x318E4
+	      && rx_find(0x318E40, ERMES_RX_LAST_NUMBER),
+	      "lastnum in place of the PAD with group stage 2 (I %d, IA %05x)", rx_first.ia_count, rx_first.ia[0]);
+	/* without a filler the PAD stays */
+	rc = fill_built(pages, 1, NULL, 0, taken, NULL);
+	CHECK(rc == 1 && rx_first.ia_count == 1 && rx_first.ia[0] == 0x3FFFF, "group stage 2 alone gets the PAD");
 
 	/* two lastnums and a page: initial addresses descending, messages ascending (§5.4 p.18; ours) */
 	fill[0] = lastnum_page(0x318E40, 5);	/* the longest overdue first */
@@ -1365,6 +1373,137 @@ static void test_lastnum_fill(void)
 	CHECK(rc == 1 && taken[0] && rx_ngot == 2 && rx_got[0].local_address == 0x318E40 && rx_got[1].local_address == 0x200000,
 	      "last=1 page stays behind the lastnum");
 	printf("lastnum filler done\n");
+}
+
+static ermes_page_t group_page(uint32_t la, int number, int stage)
+{
+	ermes_page_t p;
+
+	memset(&p, 0, sizeof(p));
+	p.local_address = la;
+	p.number = number;
+	p.category = ERMES_CAT_ALPHA;
+	if (stage == 1)
+		p.ia_only = 1;
+	if (stage == 2) {
+		p.group_pointer = 4;	/* CTAP 3 */
+		p.no_ia = 1;
+	}
+	return p;
+}
+
+/* A group call's stages with other traffic in the same batch (scheduler: the stages first, then
+ * the pages to non-members, then the lastnum fillers), and the 12 s search counted in batches */
+static void test_group_traffic(void)
+{
+	static char text[1024];
+	ermes_page_t pages[8], fill[2];
+	ermes_carry_t carry = { .count = 0 };
+	const ermes_rx_msg_t *m;
+	int taken[2], rc, chars;
+	uint32_t cta = ermes_cta(3);
+
+	/* stage 2 to a member and stage 3, then two pages to others: initial addresses of the pages
+	 * descending (no PAD), the messages ascending: the pointer among them by its address, the
+	 * group text (CTA, the highest) last */
+	pages[0] = group_page(0x200000, 6, 2);
+	pages[1] = group_page(cta, 0, 3);
+	pages[1].text = "group text";
+	pages[2] = group_page(0x300000, 1, 0);
+	pages[2].category = ERMES_CAT_TONE;
+	pages[2].whole = 1;
+	pages[3] = group_page(0x100000, 1, 0);
+	pages[3].text = "other";
+	pages[3].whole = 1;
+	rc = fill_built(pages, 4, NULL, 0, taken, &carry);
+	CHECK(rc == 4 && carry.count == 0 && rx_first.ia_count == 2 && rx_first.ia[0] == 0x30000 && rx_first.ia[1] == 0x10000
+	      && !rx_first.not_ascending, "stage 2 and 3 with two other pages (rc %d, I %d)", rc, rx_first.ia_count);
+	/* the pointer has no initial address in this batch alone: the decoder does not show it (no
+	 * member searching) */
+	m = rx_find(0x100000, ERMES_RX_MESSAGE);
+	CHECK(m && !strcmp(m->text, "other") && rx_ngot == 3 && rx_got[0].local_address == 0x100000
+	      && rx_got[1].local_address == 0x300000 && rx_got[2].kind == ERMES_RX_GROUP && rx_got[2].local_address == cta
+	      && !strcmp(rx_got[2].text, "group text"),
+	      "the other pages, then the group text, in ascending order (%d messages)", rx_ngot);
+
+	/* stage 1 (the initial address alone) with pages to others in the member's batch: the
+	 * initial addresses descending, the member's among them */
+	pages[0] = group_page(0x200000, 0, 1);
+	pages[1] = group_page(0x300000, 1, 0);
+	pages[1].text = "three";
+	pages[1].whole = 1;
+	pages[2] = group_page(0x100000, 1, 0);
+	pages[2].text = "one";
+	pages[2].whole = 1;
+	rc = fill_built(pages, 3, NULL, 0, taken, &carry);
+	CHECK(rc == 3 && rx_first.ia_count == 3 && rx_first.ia[0] == 0x30000 && rx_first.ia[1] == 0x20000 && rx_first.ia[2] == 0x10000
+	      && rx_ngot == 2 && rx_got[0].local_address == 0x100000 && rx_got[1].local_address == 0x300000 && !rx_first.not_ascending,
+	      "stage 1 with pages to others: IA descending, messages ascending (I %d, %d messages)", rx_first.ia_count, rx_ngot);
+
+	/* a nearly full batch: the group text leaves 2 codewords; a page to another (header 2 and
+	 * delimiter 1) does not fit and waits, the stage is sent whole. K 16 = 144 codewords: leading
+	 * delimiter 1, header 2, data, delimiter 1 */
+	for (chars = 1; chars < 1000 && 144 - (4 + alpha_words(chars)) != 2; chars++)
+		;
+	memset(text, 'x', chars);
+	text[chars] = '\0';
+	pages[0] = group_page(cta, 0, 3);
+	pages[0].text = text;
+	pages[1] = group_page(0x100000, 1, 0);
+	pages[1].category = ERMES_CAT_TONE;
+	pages[1].whole = 1;
+	rc = fill_built(pages, 2, NULL, 0, taken, &carry);
+	CHECK(rc == 1 && carry.count == 0 && !rx_find(0x100000, ERMES_RX_MESSAGE),
+	      "nearly full: the group text sent, the other page waits (rc %d, carry %d)", rc, carry.count);
+	/* the other page first would have taken its room: the group text would run on into the
+	 * next batch */
+	pages[2] = pages[0];
+	rc = fill_built(&pages[1], 2, NULL, 0, taken, &carry);
+	CHECK(rc == 2 && carry.count > 0, "(the other way the group text runs on: rc %d, carry %d)", rc, carry.count);
+	carry.count = 0;
+
+	/* a page to another that would run on: marked whole (a call is on) it waits; unmarked it runs
+	 * on into the next batch, where its rest would come before the next stages */
+	memset(text, 'x', 600);
+	text[600] = '\0';
+	pages[0] = group_page(0x100000, 6, 2);
+	pages[1] = group_page(0x200000, 1, 0);
+	pages[1].text = text;
+	pages[1].whole = 1;
+	rc = fill_built(pages, 2, NULL, 0, taken, &carry);
+	CHECK(rc == 1 && carry.count == 0, "a long page to another waits while a call is on (rc %d, carry %d)", rc, carry.count);
+	pages[1].whole = 0;
+	rc = fill_built(pages, 2, NULL, 0, taken, &carry);
+	CHECK(rc == 2 && carry.count > 0, "the same page runs on when no call is on (rc %d, carry %d)", rc, carry.count);
+	carry.count = 0;
+
+	/* a lastnum filler in a group call's batch: with stage 1 and with stage 3 */
+	fill[0] = lastnum_page(0x318E40, 5);
+	pages[0] = group_page(0x200000, 0, 1);
+	rc = fill_built(pages, 1, fill, 1, taken, &carry);
+	CHECK(rc == 1 && taken[0] && rx_first.ia_count == 2 && rx_first.ia[0] == 0x318E4 && rx_first.ia[1] == 0x20000
+	      && rx_find(0x318E40, ERMES_RX_LAST_NUMBER), "lastnum filler with stage 1 (I %d)", rx_first.ia_count);
+	pages[0] = group_page(cta, 0, 3);
+	pages[0].text = "group text";
+	rc = fill_built(pages, 1, fill, 1, taken, &carry);
+	CHECK(rc == 1 && taken[0] && rx_first.ia_count == 1 && rx_first.ia[0] == 0x318E4 && !rx_first.not_ascending
+	      && rx_got[0].local_address == 0x318E40, "lastnum filler with stage 3, in place of the PAD, before the text (I %d)",
+	      rx_first.ia_count);
+
+	/* §10.8.2 p.35 in batches: 12 s from the start of the initial address's batch = 16 batches; a
+	 * message must begin in +1..+15; the CTAP is free from +16 after the last initial address;
+	 * counted across the hour */
+	CHECK(!ermes_group_searching(0) && ermes_group_searching(1) && ermes_group_searching(15) && !ermes_group_searching(16),
+	      "search window: +0 no, +1 and +15 yes, +16 no");
+	CHECK(!ermes_ctap_reusable(15) && ermes_ctap_reusable(16), "CTAP reuse: +15 no, +16 yes");
+	CHECK(ermes_batch_index(59, 4, 15) == ERMES_SEQUENCE_BATCHES - 1
+	      && ermes_batches_between(ermes_batch_index(59, 4, 10), ermes_batch_index(0, 0, 9)) == 15
+	      && ermes_batches_between(ermes_batch_index(59, 4, 10), ermes_batch_index(0, 0, 10)) == 16
+	      && ermes_group_searching(ermes_batches_between(ermes_batch_index(59, 4, 10), ermes_batch_index(0, 0, 9)))
+	      && !ermes_group_searching(ermes_batches_between(ermes_batch_index(59, 4, 10), ermes_batch_index(0, 0, 10)))
+	      && ermes_batches_between(ermes_batch_index(12, 4, 14), ermes_batch_index(13, 0, 13)) == 15,
+	      "batches counted across the cycle and the hour");
+	printf("group call with other traffic done\n");
 }
 
 /* Base station test signals (ETS 300 133-6 §6 p.9-10) */
@@ -1497,6 +1636,7 @@ int main(void)
 	test_test_signals();
 	test_last();
 	test_lastnum_fill();
+	test_group_traffic();
 	if (failed) {
 		printf("%d check(s) FAILED\n", failed);
 		return 1;

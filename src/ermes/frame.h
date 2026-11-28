@@ -85,6 +85,9 @@ typedef struct ermes_page {
 						 * = sub_total - sub_from) */
 	int			last;		/* placed last in its batch (FIFO last=1), not in the
 						 * ascending order of local address */
+	int			whole;		/* only whole in this batch, never running on into the
+						 * next (a group call is on: the next batches are for its
+						 * stages); one that does not fit waits */
 } ermes_page_t;
 
 /* Supplementary system information for this batch (§5.3.2 p.16-18) */
