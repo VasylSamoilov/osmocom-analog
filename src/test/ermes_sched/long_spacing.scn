@@ -1,0 +1,31 @@
+# The time between submessages (-4 §10.4 p.34: not more than from the start of an active cycle to the
+# start of the next, by HNL/ENL, plus one minute; HNL 0: 120 s). A long message to an A receiver is
+# under way when a burst of priority 1 pages to A receivers fills every A batch for four minutes.
+# Without help its next submessage would wait behind them past the limit; the scheduler sends a
+# submessage ahead of new pages when its next chance would be too late (user decision 2026-11-28).
+# Rules: SUB SUB-SPACING NUM PRIO DONE
+start-slot 0 0 0
+channel 1
+book 0x123450 number=3
+run 700
+@0 0x123450,alpha,submessage=8,a long message in eight parts: <<40>>
+@16*40 0x000010,tone,priority=1,
+@32*40 0x000010,tone,priority=1,
+@48*40 0x000010,tone,priority=1,
+@64*40 0x000010,tone,priority=1,
+@80*40 0x000010,tone,priority=1,
+@96*40 0x000010,tone,priority=1,
+@112*40 0x000010,tone,priority=1,
+@128*40 0x000010,tone,priority=1,
+@144*40 0x000010,tone,priority=1,
+@160*40 0x000010,tone,priority=1,
+@176*40 0x000010,tone,priority=1,
+@192*40 0x000010,tone,priority=1,
+@208*40 0x000010,tone,priority=1,
+@224*40 0x000010,tone,priority=1,
+@240*40 0x000010,tone,priority=1,
+@256*40 0x000010,tone,priority=1,
+@272*40 0x000010,tone,priority=1,
+@288*40 0x000010,tone,priority=1,
+@304*40 0x000010,tone,priority=1,
+@320*40 0x000010,tone,priority=1,

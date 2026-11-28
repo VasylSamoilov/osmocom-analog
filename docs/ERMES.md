@@ -349,8 +349,11 @@ while a long message is under way its receiver gets nothing else (its pages
 wait, a group call gets it only after the last submessage, if in time). Our
 decoder counts a long message's number once, at its first submessage. The
 standard's limit between two submessages, the
-receiver's active-cycle period plus one minute (§10.4 p.34), is checked and
-an error logged if exceeded. Not with `retransmit` and not for group calls
+receiver's active-cycle period plus one minute (§10.4 p.34), is kept: when
+the next chance for the next submessage (its receiver's next batch in an
+active cycle) would be too late, it goes in this batch ahead of the new pages
+of every priority (only a rest running on and the group entries come before
+it); an error is still logged if the limit is ever exceeded. Not with `retransmit` and not for group calls
 (refused). The text limit stays 1023 bytes.
 
 ```

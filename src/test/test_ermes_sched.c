@@ -35,6 +35,7 @@
  *                             as the FIFO does: "address,type,options,message",
  *                             "tempgroup:<address> ...,type,options,message", "address,lastnum"
  *   @N! <FIFO line>           ... a line the program must refuse (the checker: REFUSED)
+ *   @N*R <FIFO line>          ... queued R times
  *   # Rules: R1 R2 ...        (a comment for the checker run: these rules must examine something)
  *   # expect: R1 ...          (the rules this scenario is known to break)
  *
@@ -63,12 +64,13 @@ int dsp_buffer = 0;
 int sample_clock_active(void) { return 1; }
 int clock_ntp_state(double *esterror, const char **how) { (void)esterror; (void)how; return -1; }
 
-#define MAX_LINES	512
+#define MAX_LINES	50000
 #define MAX_CHANNELS	16
 
-static struct {
+static struct event {
 	int		rel;
 	int		line;
+	int		repeat;
 	char		*text;
 } events[MAX_LINES];
 static int num_events;
@@ -78,6 +80,15 @@ static int num_channels;
 static uint64_t first_b;	/* the first time slot of the run */
 static int run_slots = 200;
 static double now_s;		/* the time source's value */
+
+static int event_cmp(const void *a, const void *b)
+{
+	const struct event *x = a, *y = b;
+
+	if (x->rel != y->rel)
+		return (x->rel < y->rel) ? -1 : 1;
+	return (x->line > y->line) - (x->line < y->line);
+}
 
 static double harness_time(void)
 {
@@ -544,10 +555,13 @@ int main(int argc, char *argv[])
 		if (s[0] == '@') {
 			char *sp = strchr(s, ' ');
 
+			char *star = strchr(s, '*');
+
 			if (!sp || num_events == MAX_LINES)
 				goto bad;
 			events[num_events].rel = atoi(s + 1);
 			events[num_events].line = lineno;
+			events[num_events].repeat = (star && star < sp) ? atoi(star + 1) : 1;
 			events[num_events++].text = strdup(trim(sp + 1));
 		} else if (!strncmp(s, "start-slot ", 11)) {
 			if (sscanf(s + 11, "%d %d %d", &start_cycle, &start_ssn, &start_slot) != 3)
@@ -630,17 +644,23 @@ int main(int argc, char *argv[])
 		       ermes_batch_name(ermes_channel_batch(channels[i]->channel, 0)));
 	printf("]}\n");
 
-	for (rel = 0; rel < run_slots; rel++) {
+	/* the lines in the order of their time slot, file order within one */
+	qsort(events, num_events, sizeof(events[0]), event_cmp);
+	for (rel = 0, i = 0; rel < run_slots; rel++) {
+		int r;
+
 		b = first_b + rel;
 		now_s = ermes_batch_time(b) + 0.001;
-		for (i = 0; i < num_events; i++) {
-			if (events[i].rel == rel)
+		for (; i < num_events && events[i].rel <= rel; i++) {
+			if (events[i].rel < rel)
+				continue;
+			for (r = 0; r < events[i].repeat; r++)
 				queue_line(rel, events[i].line, events[i].text);
 		}
-		for (i = 0; i < num_channels; i++)
-			ermes_scheduler_next_batch(channels[i]);
-		fflush(stdout);
+		for (r = 0; r < num_channels; r++)
+			ermes_scheduler_next_batch(channels[r]);
 	}
+	fflush(stdout);
 
 	{
 		const ermes_msg_t *m;
