@@ -425,11 +425,11 @@ static void queue_line(int rel, int lineno, const char *text)
 			ptr = ermes_message_words(&q);
 		} else
 			cw = long_first_cw(m);
-		printf("],\"cat\":\"%s\",\"cw\":%d,\"ptr_cw\":%d,\"subs\":%d,\"prio\":%d,\"at_b\":%lld,\"cycle\":%d,\"ssn\":%d,\"last\":%d,\"retransmit\":%d,\"ext\":%d}\n",
+		printf("],\"cat\":\"%s\",\"cw\":%d,\"ptr_cw\":%d,\"subs\":%d,\"prio\":%d,\"at_b\":%lld,\"cycle\":%d,\"ssn\":%d,\"last\":%d,\"retransmit\":%d,\"rt_window\":%d,\"ext\":%d}\n",
 		       ermes_category_name(m->page.category), cw, ptr,
 		       m->long_total ? (m->long_total + m->long_part - 1) / m->long_part : 0, m->priority,
 		       m->at ? (long long)ermes_time_batch(m->at) : -1LL, m->cycle, m->ssn, m->page.last,
-		       m->retransmit, m->page.external);
+		       m->retransmit, m->retransmit_window, m->page.external);
 	}
 }
 

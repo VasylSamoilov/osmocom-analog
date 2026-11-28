@@ -211,14 +211,22 @@ void ermes_scheduler_start(ermes_t *ermes)
 		start_time(ermes);
 }
 
-/* 1 if this channel may carry pages for the receiver: its FSI has the receiver's FSN; a receiver
- * whose FSN is not known (not in the book) goes on any channel, the first with room */
+int ermes_scheduler_multichannel(void)
+{
+	return sender_head && sender_head->next;
+}
+
+/* 1 if this channel may carry pages for the receiver: its FSI has the receiver's FSN (-4 §9.2
+ * p.29-30: "All receivers shall be assigned an FSN"; a receiver looks for its messages only on the
+ * channels whose FSI covers it). A receiver whose FSN is not known (no fsn= in the book): on the
+ * one channel of a single channel network (FSI 30), on none of a network of several (user,
+ * 2026-11-28: its pages are refused, ermes_msg_send) */
 static int fsn_on_channel(const ermes_t *ermes, uint32_t local_address, int opid)
 {
 	const ermes_subscriber_t *s = ermes_book_find(local_address, opid, 0);
 
 	if (!s || s->fsn < 0)
-		return 1;
+		return !ermes_scheduler_multichannel();
 	return ermes_fsi_has_fsn(ermes->net.fsi, s->fsn);
 }
 
@@ -405,7 +413,9 @@ static void ctap_update(ermes_t *ermes)
 		if (s->state == ERMES_CTAP_FREE)
 			continue;
 		p = slot_part(s, ermes);
-		if (p && p->text == TEXT_RUNNING && !ermes->carry.count)
+		/* (the rest running on now may be another message's, which began in the batch where
+		 * the text's rest ended) */
+		if (p && p->text == TEXT_RUNNING && (!ermes->carry.count || ermes->carry.local_address != ermes_cta(c)))
 			p->text = TEXT_SENT;
 		slot_recompute(ermes, c);
 		if (s->state == ERMES_CTAP_HOLD && ermes_ctap_reusable((long long)(batch_id(ermes) - s->last_ia))) {
@@ -751,11 +761,14 @@ static int long_due(const ermes_msg_t *m, const ermes_t *ermes, double net_now)
 
 	if (m->group || !m->long_total || !m->long_sent || m->long_sent >= m->long_total)
 		return 0;
-	/* the same batch type comes again 16 time slots later; the first in an active cycle */
+	/* the same batch type comes again 16 time slots later; the first in an active cycle and in
+	 * the message's cycle= / ssn= (user, 2026-11-28) */
 	for (b = ermes->batch_abs + ERMES_BATCHES; b < ermes->batch_abs + ERMES_BATCHES * ERMES_SUBSEQUENCES * ERMES_CYCLES; b += ERMES_BATCHES) {
 		int cycle = (b / (ERMES_BATCHES * ERMES_SUBSEQUENCES)) % ERMES_CYCLES;
+		int ssn = (b / ERMES_BATCHES) % ERMES_SUBSEQUENCES;
 
-		if (ermes_book_active_cycle(m->page.local_address, ERMES_PAGE_OPID(&m->page), cycle))
+		if (ermes_book_active_cycle(m->page.local_address, ERMES_PAGE_OPID(&m->page), cycle)
+		 && (m->cycle < 0 || m->cycle == cycle) && (m->ssn < 0 || m->ssn == ssn))
 			break;
 	}
 	return net_now + (ermes_batch_time(b) - ermes_batch_time(ermes->batch_abs)) - m->long_last > long_gap_max(m);
@@ -875,15 +888,26 @@ static int lastnum_fillers(ermes_t *ermes, const ermes_batch_time_t *t, double n
  * entries on the channel, any rest. A rest longer than this would push a due stage to a later
  * batch, possibly out of its +15 window: such a message does not run on in this batch, it waits
  * (per batch; other messages may run on as usual). */
-static int group_rest_room(const ermes_t *ermes)
+static int group_rest_room(const ermes_t *ermes, const ermes_page_t *pages, const int *slot, int ngroup)
 {
-	int c, ia = 0, words = 0, any = 0;
+	int c, i, ia = 0, words = 0, any = 0;
 
 	for (c = 0; c < ERMES_CTAP_COUNT; c++) {
 		ctap_slot_t *s = &ctap_table[c];
 		const group_part_t *p;
 
 		if (s->state == ERMES_CTAP_FREE || !(p = slot_part(s, ermes)) || p->text == TEXT_SENT)
+			continue;
+		/* nothing of the call follows on this channel when its text goes out in this batch (one
+		 * that runs on is the last message: no other runs on behind it) or its rest ends here
+		 * (user, 2026-11-28) */
+		for (i = 0; i < ngroup; i++) {
+			if (slot[i] == c && ermes_is_cta(pages[i].local_address))
+				break;
+		}
+		if (i < ngroup)
+			continue;
+		if (p->text == TEXT_RUNNING && ermes->carry.count <= ermes_max_codeblocks(ermes->slot, 0) * ERMES_CODEBLOCK_CW)
 			continue;
 		any = 1;
 		ia += p->members;
@@ -1115,6 +1139,74 @@ static double relock_step(ermes_t *ermes)
 	return grid.relock_s;
 }
 
+/* Earliest deadline first between the group entries of this batch and the submessages due in it
+ * (long_due: their spacing limit at stake, -4 §10.4 p.34) when not all fit (user, 2026-11-28): a
+ * pointer or text that can still go in the next batch within its +15 (§10.8.2 p.35) waits for it; an
+ * initial address (its member's own batch) and an entry at its last chance stay ahead. Returns the
+ * number of entries left in pages[] (the deferred ones taken out, logged). */
+static int group_defer_for_due(ermes_t *ermes, const ermes_batch_time_t *t, ermes_msg_t **msgs, ermes_page_t *pages,
+			       int *slot, int n, double net_now)
+{
+	uint64_t now = batch_id(ermes);
+	const ermes_msg_t *m;
+	int i, j, nia = 0, need = 0, due = 0, room, cap0;
+
+	for (m = ermes_queue.head; m; m = m->next) {
+		ermes_page_t p;
+
+		if (m->group || ermes_address_batch(m->page.local_address) != t->batch || !long_due(m, ermes, net_now)
+		 || !fsn_on_channel(ermes, m->page.local_address, ERMES_PAGE_OPID(&m->page))
+		 || !ermes_book_active_cycle(m->page.local_address, ERMES_PAGE_OPID(&m->page), t->cycle)
+		 || (m->cycle >= 0 && m->cycle != t->cycle) || (m->ssn >= 0 && m->ssn != t->ssn))
+			continue;
+		p = m->page;
+		p.number = 1;
+		p.sub_from = m->long_sent;
+		p.sub_bits = (m->long_total - m->long_sent < m->long_part) ? m->long_total - m->long_sent : m->long_part;
+		p.sub_total = m->long_total;
+		need += ermes_message_words(&p);
+		nia++;
+		due++;
+	}
+	if (!due || !n)
+		return n;
+	for (i = 0; i < n; i++) {
+		if (pages[i].ia_only || (pages[i].group_pointer && !pages[i].no_ia))
+			nia++;
+		if (!pages[i].ia_only)
+			need += ermes_message_words(&pages[i]);
+	}
+	cap0 = ermes_max_codeblocks(t->slot, 0) * ERMES_CODEBLOCK_CW;
+	room = ermes_max_codeblocks(t->slot, nia) * ERMES_CODEBLOCK_CW
+	     - (ermes->carry.count ? ((ermes->carry.count < cap0) ? ermes->carry.count : cap0) : 1);
+	/* the latest entries first: texts and pointers with slack */
+	for (i = n - 1; i >= 0 && need > room; i--) {
+		group_part_t *gp = slot_part(&ctap_table[slot[i]], ermes);
+		int slack;
+
+		if (!gp || !gp->first_ia || pages[i].ia_only || (pages[i].group_pointer && !pages[i].no_ia))
+			continue;
+		if (ermes_is_cta(pages[i].local_address))
+			slack = ermes_group_searching((long long)(now + 1 - gp->first_ia));
+		else
+			slack = ermes_group_searching((long long)(now + 2 - gp->first_ia));
+		if (!slack)
+			continue;
+		need -= ermes_message_words(&pages[i]);
+		LOGP_CHAN(DERMES, LOGL_NOTICE, "Group call (CTAP %d): %s waits a batch for a submessage due now (earliest deadline first)\n",
+			  slot[i], ermes_print_address(pages[i].local_address));
+		TRACE_EVENT("entry-deferred", msgs[i], slot[i], pages[i].local_address,
+			    "a submessage at its last chance goes first; this entry can still go in the next batch (earliest deadline first)");
+		for (j = i; j < n - 1; j++) {
+			pages[j] = pages[j + 1];
+			msgs[j] = msgs[j + 1];
+			slot[j] = slot[j + 1];
+		}
+		n--;
+	}
+	return n;
+}
+
 #ifdef TEST_SEED_PAGE_FIRST
 /* the first k of the n pages to the end */
 static void seed_rotate(ermes_page_t *pages, ermes_msg_t **msgs, int *slot, int n, int k)
@@ -1144,7 +1236,7 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 	ermes_batch_time_t t;
 	ermes_ssi_t ssi;
 	ermes_page_t pages[MAX_PAGES], fill[MAX_PAGES];
-	ermes_msg_t *msgs[MAX_PAGES], *m;
+	ermes_msg_t *msgs[MAX_PAGES], *m, *next_m;
 	ermes_subscriber_t *fill_who[MAX_PAGES];
 	int fill_taken[MAX_PAGES];
 	double now, net_now;
@@ -1187,11 +1279,12 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 	/* the group entries first (after the rest of a message running on, the builder): the other
 	 * pages take the room they leave */
 	n = group_pages(ermes, &t, msgs, pages, group_slot, MAX_PAGES);
+	n = group_defer_for_due(ermes, &t, msgs, pages, group_slot, n, net_now);
 	ngroup = n;
 	/* a new message runs on into the next batch only with a rest that leaves the next batch room
 	 * for the running calls' entries there (a rest comes first in a batch, §10.5): it can't get
 	 * ahead of a waiting group entry, nor push a due pointer or text past +15 */
-	rest_room = group_rest_room(ermes);
+	rest_room = group_rest_room(ermes, pages, group_slot, ngroup);
 	whole = rest_room <= 0;
 #ifdef TEST_SEED_CHANNEL_BAN
 	/* seeded bug of the scheduler verification (a build of its own): the old channel-wide ban,
@@ -1200,7 +1293,8 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 #endif
 	/* (prio 0: the submessages that must go now, long_due) */
 	for (prio = 0; prio <= ERMES_PRIORITY_LOW; prio++) {
-		for (m = ermes_queue.head; m && n < MAX_PAGES; m = m->next) {
+		for (m = ermes_queue.head; m && n < MAX_PAGES; m = next_m) {
+			next_m = m->next;
 			if (m->group || ermes_address_batch(m->page.local_address) != t.batch)
 				continue;
 			if (prio ? (m->priority != prio || long_due(m, ermes, net_now)) : !long_due(m, ermes, net_now))
@@ -1248,8 +1342,9 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 				LOGP_CHAN(DERMES, LOGL_ERROR, "No message was sent to %s yet: no latest message number to send.\n",
 					  ermes_print_address(m->page.local_address));
 				TRACE_EVENT("dropped", m, -1, m->page.local_address, "lastnum: no message sent to it yet, no latest number");
+				/* (only this item: the other pages of the batch go on, user 2026-11-28) */
 				ermes_queue_remove(&ermes_queue, m);
-				break;
+				continue;
 			}
 			msgs[n] = m;
 			pages[n] = m->page;
