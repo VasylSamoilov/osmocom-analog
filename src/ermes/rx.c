@@ -233,6 +233,7 @@ static void decode_text(ermes_rx_t *rx, ermes_rx_msg_t *m, const uint32_t *info,
 			m->chars_bad += (m->char_state[i] == 2);
 		}
 		m->chars = len;
+		m->data_bits = total;
 		return;
 	}
 	if (m->category != ERMES_CAT_ALPHA && m->category != ERMES_CAT_TRANSPARENT)
@@ -272,6 +273,8 @@ static void decode_text(ermes_rx_t *rx, ermes_rx_msg_t *m, const uint32_t *info,
 			m->chars_bad += (state == 2);
 		}
 	}
+	/* the message bits, as the link counter counts them: no EOM, no fill (§10.4 p.33) */
+	m->data_bits = m->eom ? eom_bit - ERMES_ALPHA_BITS : bit;
 	if (!m->eom) {
 		m->no_eom = 1;	/* its codeword was in error or the message was cut */
 		return;
@@ -305,6 +308,175 @@ static void decode_text(ermes_rx_t *rx, ermes_rx_msg_t *m, const uint32_t *info,
 	}
 }
 
+/*
+ * Long messages (-4 §10.4 p.33-34): the submessages of a receiver, all with one number, put together
+ * by their link counters. "The receiver shall count the message bits it receives. EOM and filler
+ * bits shall not be counted ... If the result is zero and the AIT field of the first received
+ * submessage is 000 or 110 then the complete message has been received. If [it] is 001 or 101,
+ * then ... at least one part of the message is missing." A link counter that does not follow on
+ * from the one before (minus the bits counted) is a submessage lost in between. Time-out: the
+ * longest time between submessages, the active cycle period plus one minute (-4 p.34, -5 §6.5.1
+ * p.16), is 61 min (HNL or ENL 5, an address active in one cycle of 60, Table 19 p.36); the
+ * decoder does not know the receiver's HNL/ENL, so it waits that long.
+ */
+#define LONG_TIMEOUT_BITS	((uint64_t)61 * 60 * ERMES_BIT_RATE)
+#define LONG_WORDS		(ERMES_RX_LONG_BITS / ERMES_INFO_BITS + 2)
+
+static void text_append(ermes_rx_msg_t *m, int *len, const char *s)
+{
+	int l = strlen(s);
+
+	if (*len + l >= ERMES_RX_TEXT)
+		return;	/* capped: the text of the log line */
+	memcpy(m->text + *len, s, l + 1);
+	*len += l;
+}
+
+static void numbers(ermes_rx_t *rx, ermes_rx_msg_t *m);
+
+/* report the long message of slot s and free it; why: NULL = complete */
+static void long_report(ermes_rx_t *rx, ermes_rx_batch_t *b, int s, const char *why)
+{
+	static uint32_t w[LONG_WORDS];
+	static int8_t e[LONG_WORDS];
+	static ermes_rx_msg_t m, part;
+	struct bitwriter_rx { int n; } bw;
+	int run, from, to, k, len = 0, st, nw;
+
+	memset(&m, 0, sizeof(m));
+	m.kind = ERMES_RX_LONG;
+	m.local_address = rx->lng[s].la;
+	m.opid = rx->lng[s].opid;
+	m.external = rx->lng[s].external;
+	m.number = rx->lng[s].number;
+	m.category = rx->lng[s].category;
+	m.urgent = rx->lng[s].urgent;
+	m.alert = rx->lng[s].alert;
+	m.character_set = rx->lng[s].character_set;
+	m.parts = rx->lng[s].parts;
+	m.long_bits = rx->lng[s].total;
+	m.long_why = why;
+	m.text[0] = '\0';
+	if (!rx->lng[s].first)
+		text_append(&m, &len, "<..>");
+	/* the runs of bits between lost submessages, each decoded as a text */
+	for (run = 0; run <= rx->lng[s].gaps; run++) {
+		from = run ? rx->lng[s].gap_at[run - 1] : 0;
+		to = (run < rx->lng[s].gaps) ? rx->lng[s].gap_at[run] : rx->lng[s].nbits;
+		if (run)
+			text_append(&m, &len, "<..>");
+		memset(w, 0, sizeof(w));
+		memset(e, 0, sizeof(e));
+		for (bw.n = 0, k = from; k < to; k++, bw.n++) {
+			w[bw.n / ERMES_INFO_BITS] |= (uint32_t)(rx->lng[s].bits[k] & 1) << (ERMES_INFO_BITS - 1 - bw.n % ERMES_INFO_BITS);
+			st = rx->lng[s].bits[k] >> 1;
+			if (st == 2)
+				e[bw.n / ERMES_INFO_BITS] = -1;
+			else if (st == 1 && e[bw.n / ERMES_INFO_BITS] == 0)
+				e[bw.n / ERMES_INFO_BITS] = 1;
+		}
+		/* the end as on the air: alphanumeric EOM and EOM fill, numeric space fill */
+		{
+			int code = (m.category == ERMES_CAT_ALPHA) ? ERMES_EOM : 0xB;
+			int width = (m.category == ERMES_CAT_ALPHA) ? ERMES_ALPHA_BITS : ERMES_NUMERIC_BITS;
+
+			for (k = 0; k < width || bw.n % ERMES_INFO_BITS; k++, bw.n++)
+				w[bw.n / ERMES_INFO_BITS] |= (uint32_t)((code >> (width - 1 - k % width)) & 1) << (ERMES_INFO_BITS - 1 - bw.n % ERMES_INFO_BITS);
+		}
+		nw = bw.n / ERMES_INFO_BITS;
+		memset(&part, 0, sizeof(part));
+		part.category = m.category;
+		part.character_set = m.character_set;
+		decode_text(rx, &part, w, e, nw);
+		text_append(&m, &len, part.text);
+		m.chars += part.chars;
+		m.chars_corrected += part.chars_corrected;
+		m.chars_bad += part.chars_bad;
+	}
+	if (why && rx->lng[s].expect > 0)
+		text_append(&m, &len, "<..>");
+	rx->lng[s].used = 0;
+	numbers(rx, &m);
+	rx->messages++;
+	if (why)
+		rx->incomplete++;
+	else if (m.chars_bad)
+		rx->damaged++;
+	else
+		rx->complete++;
+	if (rx->msg_cb)
+		rx->msg_cb(rx->priv, b, &m);
+}
+
+/* a submessage: its message bits to its receiver's long message; data: the information words after
+ * the header (and OPID, AIF) */
+static void long_part(ermes_rx_t *rx, ermes_rx_batch_t *b, const ermes_rx_msg_t *m, const uint32_t *data, const int8_t *err)
+{
+	int first = (m->ait == ERMES_AIT_LONG_FIRST || m->ait == ERMES_AIT_LONG_CS_FIRST);
+	int s, k, counted, oldest = 0;
+
+	for (s = 0; s < ERMES_RX_LONG_SLOTS; s++) {
+		if (rx->lng[s].used && rx->lng[s].la == m->local_address && rx->lng[s].opid == m->opid)
+			break;
+	}
+	/* a new long message (a first submessage, another number) ends the one before */
+	if (s < ERMES_RX_LONG_SLOTS && (first || rx->lng[s].number != m->number))
+		long_report(rx, b, s, "a new message came before its end");
+	if (s == ERMES_RX_LONG_SLOTS) {
+		for (s = 0; s < ERMES_RX_LONG_SLOTS && rx->lng[s].used; s++) {
+			if (rx->lng[s].last < rx->lng[oldest].last)
+				oldest = s;
+		}
+		if (s == ERMES_RX_LONG_SLOTS) {
+			long_report(rx, b, oldest, "too many long messages at once for this decoder");
+			s = oldest;
+		}
+	}
+	if (!rx->lng[s].used) {
+		rx->lng[s].used = 1;
+		rx->lng[s].la = m->local_address;
+		rx->lng[s].opid = m->opid;
+		rx->lng[s].external = m->external;
+		rx->lng[s].number = m->number;
+		rx->lng[s].category = m->category;
+		rx->lng[s].urgent = m->urgent;
+		rx->lng[s].alert = m->alert;
+		rx->lng[s].character_set = m->character_set;
+		rx->lng[s].first = first;
+		rx->lng[s].total = m->link_counter;
+		rx->lng[s].expect = m->link_counter;
+		rx->lng[s].parts = 0;
+		rx->lng[s].gaps = 0;
+		rx->lng[s].nbits = 0;
+	} else if (m->link_counter != rx->lng[s].expect && rx->lng[s].gaps < ERMES_RX_LONG_GAPS)
+		rx->lng[s].gap_at[rx->lng[s].gaps++] = rx->lng[s].nbits;
+	counted = (m->data_bits < m->link_counter) ? m->data_bits : m->link_counter;
+	for (k = 0; k < counted && rx->lng[s].nbits < ERMES_RX_LONG_BITS; k++)
+		rx->lng[s].bits[rx->lng[s].nbits++] = get_bits(data, k, 1) | (bits_state(err, k, 1) << 1);
+	rx->lng[s].parts++;
+	rx->lng[s].last = rx->bit_count;
+	rx->lng[s].expect = m->link_counter - counted;
+	if (rx->lng[s].expect > 0)
+		return;
+	if (!rx->lng[s].first)
+		long_report(rx, b, s, "its first submessage was not received");
+	else if (rx->lng[s].gaps)
+		long_report(rx, b, s, "a submessage was not received");
+	else
+		long_report(rx, b, s, NULL);
+}
+
+/* each batch: a long message whose next submessage did not come in time */
+static void long_timeout(ermes_rx_t *rx, ermes_rx_batch_t *b)
+{
+	int s;
+
+	for (s = 0; s < ERMES_RX_LONG_SLOTS; s++) {
+		if (rx->lng[s].used && rx->bit_count - rx->lng[s].last > LONG_TIMEOUT_BITS)
+			long_report(rx, b, s, "time-out: no further submessage within 61 min (-4 §10.4 p.34)");
+	}
+}
+
 /* stage 3 of a group call, a message to a CTA: the members whose pointer named this CTAP and whose
  * search (12 s from the start of their initial address batch, §10.8.2) still runs */
 static void group_members(ermes_rx_t *rx, ermes_rx_msg_t *m)
@@ -329,7 +501,7 @@ static void message(ermes_rx_t *rx, ermes_rx_batch_t *b, const uint32_t *info, c
 {
 	ermes_rx_msg_t m;
 	uint64_t h;
-	int i, j, bit, aii, c, len;
+	int i, j, bit, aii, c, len, data_at = -1;
 
 	memset(&m, 0, sizeof(m));
 	m.words = n;
@@ -427,8 +599,10 @@ static void message(ermes_rx_t *rx, ermes_rx_batch_t *b, const uint32_t *info, c
 text:
 	/* the data starts with the codeword after the header (and OPID/AIF and their zeros) */
 	i = (bit + ERMES_INFO_BITS - 1) / ERMES_INFO_BITS;
-	if (i <= n)
+	if (i <= n) {
 		decode_text(rx, &m, info + i, err + i, n - i);
+		data_at = i;
+	}
 	if (missing) {
 		m.missing_part = 1;
 		len = strlen(m.text);
@@ -437,7 +611,8 @@ text:
 report:
 	numbers(rx, &m);
 	rx->messages++;
-	if (m.kind == ERMES_RX_MESSAGE || m.kind == ERMES_RX_GROUP || m.kind == ERMES_RX_SUBMESSAGE) {
+	/* the texts; a long message is counted once, put together (long_report) */
+	if (m.kind == ERMES_RX_MESSAGE || m.kind == ERMES_RX_GROUP) {
 		if (m.missing_part || m.no_eom)
 			rx->incomplete++;
 		else if (m.chars_bad)
@@ -448,6 +623,10 @@ report:
 	rx->runs_on += (batches > 1);
 	if (rx->msg_cb)
 		rx->msg_cb(rx->priv, b, &m);
+	/* a submessage cut off (lock lost) is not added: the next one's link counter then shows the
+	 * gap */
+	if (m.kind == ERMES_RX_SUBMESSAGE && data_at >= 0 && !missing)
+		long_part(rx, b, &m, info + data_at, err + data_at);
 }
 
 /* a message delimiter: close to MD, or a bit further off and no codeword either (MD is not a BCH
@@ -684,6 +863,7 @@ static void batch(ermes_rx_t *rx)
 	rx->cur_start = rx->batch_start;
 	/* the messages, then the batch with what was counted in them */
 	message_partition(rx, &b, msg, b.codeblocks * ERMES_CODEBLOCK_CW);
+	long_timeout(rx, &b);
 	if (rx->batch_cb)
 		rx->batch_cb(rx->priv, &b);
 	rx->last_batch = b;
@@ -823,6 +1003,9 @@ const char *ermes_rx_msg_str(const ermes_rx_msg_t *m)
 	default:
 		if (m->kind == ERMES_RX_SUBMESSAGE)
 			snprintf(extra, sizeof(extra), ", submessage AIT %d, %d bits still to come", m->ait, m->link_counter);
+		if (m->kind == ERMES_RX_LONG)
+			snprintf(extra, sizeof(extra), ", long message of %d submessage%s, %d bits", m->parts,
+				 (m->parts == 1) ? "" : "s", m->long_bits);
 		if (m->kind == ERMES_RX_GROUP) {
 			len = strlen(extra);
 			len += snprintf(extra + len, sizeof(extra) - len, ", group of %d:", m->members);
@@ -839,8 +1022,11 @@ const char *ermes_rx_msg_str(const ermes_rx_msg_t *m)
 	}
 	len = strlen(buf);
 	/* status: complete, damaged (characters '?'), incomplete (a part missing <..>, no EOM) */
-	if (m->kind == ERMES_RX_MESSAGE || m->kind == ERMES_RX_GROUP || m->kind == ERMES_RX_SUBMESSAGE) {
-		if (m->missing_part || m->no_eom)
+	if (m->kind == ERMES_RX_MESSAGE || m->kind == ERMES_RX_GROUP || m->kind == ERMES_RX_SUBMESSAGE
+	 || m->kind == ERMES_RX_LONG) {
+		if (m->long_why)
+			len += snprintf(buf + len, sizeof(buf) - len, "; INCOMPLETE (%s)", m->long_why);
+		else if (m->missing_part || m->no_eom)
 			len += snprintf(buf + len, sizeof(buf) - len, "; INCOMPLETE (%s)",
 					m->missing_part ? "the rest not received" : "no end of message");
 		else if (m->chars_bad)

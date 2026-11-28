@@ -355,6 +355,44 @@ static void group_start(ermes_t *ermes)
 	}
 }
 
+/* Long messages (-4 §10.4 p.33-34). One submessage per batch of the receiver's type (each is
+ * initially addressed as a message), in order, all with the message's number. While one is under
+ * way (its first submessage sent) the receiver gets nothing else: its receiver counts the bits of
+ * the message with that number. */
+static int same_receiver(const ermes_page_t *a, const ermes_page_t *b)
+{
+	return a->local_address == b->local_address && ERMES_PAGE_OPID(a) == ERMES_PAGE_OPID(b);
+}
+
+static int long_busy(const ermes_msg_t *m)
+{
+	const ermes_msg_t *o;
+
+	for (o = ermes_queue.head; o; o = o->next) {
+		if (o != m && !o->group && o->long_total && o->long_sent && same_receiver(&o->page, &m->page))
+			return 1;
+	}
+	return 0;
+}
+
+/* "The maximum time between the transmission of submessages shall not exceed the time between the
+ * start of an active cycle and the start of the next active cycle, defined by HNL or ENL, plus one
+ * minute" (-4 §10.4 p.34, -5 §6.5.1 p.16): seconds, from the receiver's active cycles (§11.4 Table
+ * 19; with HNL 5 one active cycle in 60 for some addresses) */
+static double long_gap_max(const ermes_msg_t *m)
+{
+	int c, last = -1, gap = 0;
+
+	for (c = 0; c < 2 * ERMES_CYCLES; c++) {
+		if (!ermes_book_active_cycle(m->page.local_address, ERMES_PAGE_OPID(&m->page), c % ERMES_CYCLES))
+			continue;
+		if (last >= 0 && c - last > gap)
+			gap = c - last;
+		last = c;
+	}
+	return gap * 60.0 + 60.0;
+}
+
 /* this batch, for group_pages and group_sent: the codeword count at its start + 1 (0 = never) */
 static uint64_t batch_id(const ermes_t *ermes)
 {
@@ -584,6 +622,16 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 			/* a retransmission waits for its time */
 			if (m->sent && m->next_time > net_now)
 				continue;
+			/* a receiver with a long message under way gets nothing else (§10.4), also not
+			 * in the batch that has a submessage of it */
+			if (long_busy(m))
+				continue;
+			for (i = 0; i < n; i++) {
+				if (msgs[i]->long_total && same_receiver(&pages[i], &m->page))
+					break;
+			}
+			if (i < n)
+				continue;
 			/* any number of messages to one receiver in a batch (§10.2), as room allows; the
 			 * ones before it take the numbers ahead of it */
 			for (ahead = 0, i = 0; i < n; i++) {
@@ -606,6 +654,15 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 				pages[n].number = ermes_number_peek(m->page.local_address, ERMES_PAGE_OPID(&m->page), ahead - 1);
 			else if (m->page.number < 0)
 				pages[n].number = ermes_number_peek(m->page.local_address, ERMES_PAGE_OPID(&m->page), ahead);
+			/* the next submessage of a long message; the later ones keep the number of the
+			 * first (§10.4) */
+			if (m->long_total) {
+				pages[n].sub_from = m->long_sent;
+				pages[n].sub_bits = m->long_total - m->long_sent;
+				if (pages[n].sub_bits > m->long_part)
+					pages[n].sub_bits = m->long_part;
+				pages[n].sub_total = m->long_total;
+			}
 			n++;
 		}
 	}
@@ -643,12 +700,23 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 		if (!m->sent++) {
 			m->first_time = net_now;
 			snprintf(when, sizeof(when), "%.1f s after it came", now - m->queued);
-		} else
+		} else if (m->long_total)
+			snprintf(when, sizeof(when), "submessage %d, %.0f s after the first", m->sent, net_now - m->first_time);
+		else
 			snprintf(when, sizeof(when), "transmission %d, %.0f s after the first", m->sent, net_now - m->first_time);
 		LOGP_CHAN(DERMES, LOGL_NOTICE, "Page sent to %s, %s, %s: %s; at minute %d, subsequence %d, time slot %d%s\n",
 			  ermes_print_address(m->page.local_address), ermes_priority_name(m->priority),
 			  when, ermes_page_str(&pages[i]), t.cycle, t.ssn, t.slot,
 			  m->retransmit ? "; again later" : "");
+		if (m->long_total) {
+			if (m->long_sent && net_now - m->long_last > long_gap_max(m))
+				LOGP_CHAN(DERMES, LOGL_ERROR, "Submessage %.0f s after the one before, more than the %.0f s of ETS 300 133-4 §10.4 p.34 (active cycle period + 1 min): the receiver may take the message as lost\n",
+					  net_now - m->long_last, long_gap_max(m));
+			m->long_sent += pages[i].sub_bits;
+			m->long_last = net_now;
+			if (m->long_sent < m->long_total)
+				continue;
+		}
 		if (m->retransmit) {
 			/* again with its number, the repeats spread over the window from the first
 			 * transmission (ETS 300 133-2 §4.3.1.3.1): with 2 in 300 s at +150 s, +300 s */

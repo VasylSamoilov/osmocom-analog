@@ -48,6 +48,9 @@ typedef struct ermes_page_opts {
 						 * the repeats spread evenly over it (-2 §4.3.1.3.1:
 						 * "within an operator defined time interval from the
 						 * initial message transmission", default 5 min) */
+	int			submessage;	/* characters of a submessage of a long message (§10.4):
+						 * a longer numeric or alphanumeric message is sent as
+						 * a long message in parts of this many; 0 = off */
 	int			last_number;	/* type "lastnum": the latest message number again */
 	int			external;	/* opid=: a visiting receiver (EB = 1) ... */
 	int			opid;		/* ... of this home operator (13 bits) */
@@ -105,7 +108,16 @@ typedef struct ermes_msg {
 	int			sent;		/* transmissions so far */
 	double			first_time;	/* network time of the first transmission */
 	double			next_time;	/* network time of the next retransmission */
+	int			long_part;	/* a long message (§10.4): data bits of a submessage ... */
+	int			long_total;	/* ... of the message's bits, 0 = not a long message */
+	int			long_sent;	/* bits sent in the submessages so far */
+	double			long_last;	/* network time of the last submessage */
 } ermes_msg_t;
+
+/* Submessage sizes (§10.4, §5.5.4 p.23): numeric in 9 digits = 2 codewords (the first and
+ * intermediate submessages take no filler, so they end on a codeword with whole digits) */
+#define ERMES_SUBMESSAGE_MAX	1023
+#define ERMES_SUBMESSAGE_DIGITS	9
 
 typedef struct ermes_queue {
 	ermes_msg_t		*head;		/* in the order they came */

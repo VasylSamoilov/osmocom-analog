@@ -78,6 +78,11 @@ typedef struct ermes_page {
 						 * message in this batch */
 	int			no_ia;		/* stage 2: the message only, no initial address (it
 						 * was sent in an earlier batch); any batch */
+	int			sub_bits;	/* a submessage of a long message (§10.4 p.33): the
+						 * bits of the message's data it carries; 0 = none */
+	int			sub_from;	/* the first of them (0 = the first submessage) */
+	int			sub_total;	/* the data bits of the whole message (link counter
+						 * = sub_total - sub_from) */
 } ermes_page_t;
 
 /* Supplementary system information for this batch (§5.3.2 p.16-18) */
@@ -108,7 +113,11 @@ void ermes_header_words(const ermes_page_t *page, uint32_t info[2]);
 /* What follows the header before the data (§5.5.2 p.22): with EB = 1 the home operator's identity
  * (13 bits), then the AIF if any (the character set, Table 15 AIN 0010, Fig.13: UMI, alert, CSI,
  * category), binary zeros to a whole codeword. Returns the number of 18-bit words (0..2). */
-int ermes_aif_words(const ermes_page_t *page, uint32_t info[2]);
+int ermes_aif_words(const ermes_page_t *page, uint32_t info[3]);
+
+/* The data bits of a numeric or alphanumeric message as the link counter counts them (§10.4 p.33:
+ * the characters, no EOM, no fill); -1 if a character has no code */
+int ermes_message_bits(const ermes_page_t *page);
 
 /* Numeric paging (ETS 300 133-2 Table B.1): code 0..15 of a character ("0123456789/ U-.%", u = U),
  * -1 if it has none; and the character of a code */

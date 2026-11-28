@@ -88,6 +88,7 @@ static double start_time;
 #define OPT_RETRANSMIT_WINDOW 277
 #define OPT_GROUP_FIG16	279
 #define OPT_UTC_RELOCK	280
+#define OPT_SUBMESSAGE	281
 
 void print_help(const char *arg0)
 {
@@ -170,6 +171,11 @@ void print_help(const char *arg0)
 	printf("    --retransmit-window 1..%d\n", ERMES_RETRANSMIT_WINDOW_MAX_S);
 	printf("        Seconds from the first to the last transmission; the repeats are spread\n");
 	printf("        evenly over it (ETS 300 133-2 4.3.1.3.1). (default %d)\n", ermes_default_opts.retransmit_window);
+	printf("    --submessage 0..%d\n", ERMES_SUBMESSAGE_MAX);
+	printf("        Pages without submessage= that are longer than this many characters\n");
+	printf("        (numeric: digits, in steps of %d) are sent as long messages (ETS 300\n", ERMES_SUBMESSAGE_DIGITS);
+	printf("        133-4 10.4): in submessages of at most this many, one in each batch of\n");
+	printf("        the receiver, all with one message number. 0 = off. (default %d)\n", ermes_default_opts.submessage);
 	printf("    --group-fig16\n");
 	printf("        A group call's pointer goes with the member's initial address in its own\n");
 	printf("        batch (ETS 300 133-5 7.8 Fig.16), not alone in the batch after.\n");
@@ -206,6 +212,7 @@ void print_help(const char *arg0)
 	printf("                   charset=<vendor-model-charset>\n");
 	printf("                   retransmit=0-%d  retransmit_window=1-%d (seconds)\n",
 	       ERMES_RETRANSMIT_MAX, ERMES_RETRANSMIT_WINDOW_MAX_S);
+	printf("                   submessage=0-%d (characters, long message)\n", ERMES_SUBMESSAGE_MAX);
 	printf("          message  the rest of the line, commas included\n");
 	printf("        Example: nec-C63900,alpha,priority=1 urgent=1 alert=3,Call home, now\n");
 	printf("        A page gets its message number when it is sent, so the numbers of an\n");
@@ -234,6 +241,7 @@ static void add_options(void)
 	option_add(OPT_GROUP_FIG16, "group-fig16", 0);
 	option_add(OPT_TX_LATENCY, "tx-latency", 1);
 	option_add(OPT_UTC_RELOCK, "utc-relock", 1);
+	option_add(OPT_SUBMESSAGE, "submessage", 1);
 	option_add(OPT_YEAR_FROM, "year-from", 1);
 	option_add('M', "message", 1);
 	option_add(OPT_PAGE, "page", 1);
@@ -331,9 +339,11 @@ static int handle_options(int short_option, int argi, char **argv)
 	case OPT_PRIORITY:
 	case OPT_RETRANSMIT:
 	case OPT_RETRANSMIT_WINDOW:
+	case OPT_SUBMESSAGE:
 	{
 		const char *key = (short_option == OPT_PRIORITY) ? "priority"
-				: (short_option == OPT_RETRANSMIT) ? "retransmit" : "retransmit_window";
+				: (short_option == OPT_RETRANSMIT) ? "retransmit"
+				: (short_option == OPT_SUBMESSAGE) ? "submessage" : "retransmit_window";
 		char opt[64];
 
 		/* the same check as the FIFO option */
