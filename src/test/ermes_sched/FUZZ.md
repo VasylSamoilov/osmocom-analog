@@ -1,0 +1,31 @@
+# Fuzzing the ERMES scheduler
+
+`gen_scenario.py <seed>` makes a random scenario for `test_ermes_sched` (the same seed gives the same
+scenario):
+- a book with HNL/ENL, FSN, lastnum, a few profile limits (type, maxlen, priority) and visitors;
+- 1 to 3 channels with disjoint FSIs;
+- runs of 800 to 6000 time slots (up to 80 minutes), 40 % of them across the hour;
+- traffic in segments, idle or bursty, of every kind: tone, numeric and alphanumeric pages of 1 to
+  1000 characters (run-on), long messages (`submessage=`), FIFO lastnums, group calls of 2 to 20
+  members, which overlap, priorities, `urgent`/`alert`, `atb=`/`cycle=`/`ssn=`/`last=1`,
+  retransmissions, visitors;
+- options: lastnum interval and TTL, `--group-fig16`, `--long-exclusive`, BAI.
+
+`fuzz.py <test_ermes_sched> <out dir> --seeds A-B --jobs N` runs the seeds in parallel (niced to 10),
+each through the harness and the checker (`check_trace.check`, in the worker; refusals are counted,
+not violations), every 10th scenario twice (the traces must be identical), and prints:
+- throughput (scenarios per second, harness and checker time per scenario);
+- crashes, hangs (120 s), non-determinism;
+- violations per rule with the seeds that have them;
+- refusals by reason, member drops ("bad luck") per call size, lastnum drops and cancels;
+- the wait from eligible to the first transmission (time slots) per kind and priority;
+- the largest queue per scenario, the DONE bound hits (notes, not violations);
+- how many items each rule examined.
+
+`--shrink K` shrinks up to K failing seeds per rule; `--shrink-file <scenario> <rule>` shrinks one
+scenario: the book and traffic lines are cut down (ddmin) while the rule still fails, and the
+smallest scenario is printed. Failing scenarios stay in the out dir as `seed<N>.scn`;
+`results.jsonl` has one line per run.
+
+Mind the CPU of other work on the machine (real-time SDR runs): keep `--jobs` well below the
+number of cores.

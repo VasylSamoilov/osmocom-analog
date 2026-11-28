@@ -64,3 +64,4 @@ installiere_es.sh
 jolly.sh
 layout/kicad/magnetkarte-backups/
 make-test.sh
+__pycache__/

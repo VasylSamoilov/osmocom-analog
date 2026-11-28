@@ -968,11 +968,13 @@ slots through `ermes_time_source`, one time slot <-> time conversion `ermes_batc
 format `docs/ERMES-TRACE.md`, the invariant checker `src/test/ermes_sched/check_trace.py` with 14
 hand scenarios, three seeded bugs (all caught) and 30 trace mutations (all caught), `make check` in
 src/test (grp scenario c, which needed a retry on the wall clock, is group_text15_runon); the gap list
-`docs/ERMES-COVERAGE.md` and the known facts `docs/ERMES-FACTS.md`. The real scheduler passes all
-rules but one: a call over two channels counts the +15 per channel, the literal §10.8.2 p.35 reading
-from the group's first member (scenario group_spread_channels) - for the user. Also for the user:
-`priority=1` with `at=` is accepted (-2 §4.3.2.1 p.22 says it cannot be). Open: the reference model
-(2.), the scenario generator (4.), the comparison (5.).
+`docs/ERMES-COVERAGE.md` and the known facts `docs/ERMES-FACTS.md`. User decisions done: the +15
+counts per channel (checker), `priority=1` with `at=` refused, the submessage spacing kept
+(`long_due`), the -5 §7.1.2 Fig.4 citation, SI/SSI/ETI/BAI in the trace and checked. Fuzzing
+(`src/test/ermes_sched/FUZZ.md`, 1000 scenarios): no crash or non-determinism; seven classes of
+findings A-G listed in ERMES-COVERAGE.md "Fuzzing" (code bugs: the lastnum `break`, a member page on
+another channel in its text's time slot, two last=1 pages, long_due ignoring cycle=/ssn=; rule
+questions) - not fixed, for the user. Open: the reference model (2.) and the comparison (5.).
 
 ### Other
 

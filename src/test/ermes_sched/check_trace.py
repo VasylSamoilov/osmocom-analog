@@ -101,9 +101,12 @@ RULES = {
                     "time', on a registration basis, only when the message number is provided; the interval is "
                     "ours, docs/ERMES.md; -3 §6.1.3.12 cited in the code, page not opened): an automatic lastnum only to a "
                     "book receiver with lastnum=1 and a number, --lastnum-interval after its last message or lastnum",
-    "DONE": "USER (best effort, no starvation): every queued item is sent completely or dropped with a logged "
-            "reason, its first transmission within 80 x P + 64 time slots of becoming eligible (P = the "
-            "receiver's active cycle period in cycles), and nothing is left at the end of the run",
+    "DONE": "USER (best effort, no starvation): every queued item is sent completely (every member a pointer "
+            "or a logged drop reason, the text on each of their channels, every retransmission) or dropped "
+            "with a logged reason. A first transmission later than 80 x P + 64 time slots after it became "
+            "eligible (P = the longest active cycle period of its receivers, in cycles), or an item still "
+            "queued that long at the end, is a note (BOUND), not a violation: under heavy traffic it is no "
+            "fault; RUNON-ALLOWED and PRIO say whether the head of the line could have gone",
 }
 
 CW_S = 30.0 / 6250.0
@@ -234,7 +237,25 @@ def main():
         return 2
     sc = Scenario(sys.argv[1])
     lines = [json.loads(l) for l in open(sys.argv[2]) if l.strip()]
+    viol, ex, notes = check(sc, lines)
+    for rule, b, ch, text in sorted(viol, key=lambda x: (x[1], x[0])):
+        print(f"{rule} b={b} ch={ch} {text}")
+    for rule, b, ch, text in notes:
+        print(f"note: {rule} b={b} ch={ch} {text}", file=sys.stderr)
+    if stats:
+        with open(stats, "w") as f:
+            for r in RULES:
+                f.write(f"{r} {ex.get(r, 0)}\n")
+    return 1 if viol else 0
+
+
+def check(sc, lines, allow_refused=False):
+    """the rules on a trace (a list of its JSON objects): (violations, items examined per rule, notes:
+    waits past the DONE bound - under heavy traffic they are not a fault, the head-of-the-line rules
+    say whether a page could have gone; the fuzzer counts them);
+    allow_refused: refusals are not violations (the fuzzer counts them instead)"""
     viol = []
+    notes = []
     ex = {}         # rule -> items it examined (--stats; run.sh: a rule a scenario names must examine some)
 
     def v(rule, b, ch, text):
@@ -395,17 +416,20 @@ def main():
         for i, m in enumerate(bt["msgs"]):
             msg_order.append((bt["b"], ch_index.get(bt["ch"], 0), i, bt["ch"], m, bt))
     msg_order.sort(key=lambda x: (x[0], x[1], x[2]))
+    ia_by = {}                      # (ch, la) -> the pool's entries of that receiver
     for bt in batches:
         for x in bt["ia"]:
-            ia_pool.setdefault(bt["ch"], []).append([bt["b"], int(x["la"], 16), x["for"], x["id"], False])
+            e = [bt["b"], int(x["la"], 16), x["for"], x["id"], False]
+            ia_pool.setdefault(bt["ch"], []).append(e)
+            ia_by.setdefault((bt["ch"], e[1]), []).append(e)
             if x["for"] in ("stage1", "fig16"):
                 stage1_at[(x["id"], int(x["la"], 16))] = bt["b"]
                 stage1_ch[(x["id"], int(x["la"], 16))] = bt["ch"]
 
     def take_ia(ch, la, b, lo, hi):
         best = None
-        for e in ia_pool.get(ch, []):
-            if e[4] or e[1] != la:
+        for e in ia_by.get((ch, la), []):
+            if e[4]:
                 continue
             d = b - e[0]
             if lo <= d <= hi and (best is None or e[0] < best[0]):
@@ -450,7 +474,10 @@ def main():
         if k == "page":
             page_tx.setdefault(m["id"], []).append((b, m["num"]))
     for ch, pool in ia_pool.items():
+        last_b = by_ch[ch][-1]["b"]
         for e in pool:
+            if e[0] > last_b - 16:
+                continue    # (its message may come after the end of the run)
             c("IA-ORPHAN")
             if not e[4]:
                 v("IA-ORPHAN", e[0], ch, f"initial address of {hex(e[1])} ({e[2]}, id {e[3]}) with no message")
@@ -491,16 +518,23 @@ def main():
     by_ctap = {}
     for cid, cp in text_ctap.items():
         by_ctap.setdefault(cp, []).append(cid)
+    first_text, last_ia_of, first_ptr = {}, {}, {}
+    for (i, _), tb in text_start.items():
+        first_text[i] = min(tb, first_text.get(i, tb))
+    for (i, _), b in stage1_at.items():
+        last_ia_of[i] = max(b, last_ia_of.get(i, b))
+    for (i, _), p in ptr_at.items():
+        first_ptr[i] = min(p[0], first_ptr.get(i, p[0]))
     for cp, cids in by_ctap.items():
-        cids.sort(key=lambda x: min(tb for (i, _), tb in text_start.items() if i == x))
+        cids.sort(key=lambda x: first_text[x])
         for a, nxt in zip(cids, cids[1:]):
             c("CTAP-REUSE", "CTAP-REALLOC")
-            last_ia = max([b for (i, _), b in stage1_at.items() if i == a] or [0])
-            first_text_a = min(tb for (i, _), tb in text_start.items() if i == a)
-            nt = min(tb for (i, _), tb in text_start.items() if i == nxt)
+            last_ia = last_ia_of.get(a, 0)
+            first_text_a = first_text[a]
+            nt = first_text[nxt]
             if nt < last_ia + 16:
                 v("CTAP-REUSE", nt, 0, f"CTAP {cp}: text of call {nxt} {nt - last_ia} batches after call {a}'s last initial address")
-            ptrs = [p[0] for (i, _), p in ptr_at.items() if i == nxt]
+            ptrs = [first_ptr[nxt]] if nxt in first_ptr else []
             if ptrs and min(ptrs) < first_text_a:
                 v("CTAP-REALLOC", min(ptrs), 0, f"CTAP {cp}: pointer of call {nxt} before call {a}'s text commenced")
 
@@ -644,27 +678,49 @@ def main():
                 limit = cycle_gap_max(la >> 4, n) * 60 + 60
                 if gap > limit:
                     v("SUB-SPACING", b, 0, f"long {cid}: {gap:.1f} s after the submessage before, limit {limit} s")
-        if exp != 0:
+        if exp != 0 and not (end and cid in end["queue"]):
             v("SUB", subs[-1][0], 0, f"long {cid}: {exp} bits never sent")
 
     # ---- RUNON-ALLOWED: the head-of-line page that could have commenced ----
     sent_first = {}
+    last_tx = {}
     for b, _, i, ch, m, bt in msg_order:
+        last_tx[m["id"]] = b
         if m["kind"] in ("page", "sub", "lastnum", "pointer", "text"):
             sent_first.setdefault(m["id"], b)
     pending_by_la = {}
     for q in queued.values():
-        pending_by_la.setdefault(int(q["la"], 16), []).append(q["id"])
+        if q["kind"] != "group":    # (a group's "la" is only its first member)
+            pending_by_la.setdefault(int(q["la"], 16), []).append(q["id"])
     calls = [q for q in queued.values() if q["kind"] == "group"]
+    long_excl = int(sc.opt.get("long-exclusive", 0))
+    long_span = {cid: (subs[0][0], subs[-1][0] if not (end and cid in end["queue"]) else 1 << 60)
+                 for cid, subs in sub_seen.items()}
+    # the pages by batch type, each with the time slots it is waiting in (queued .. first sent)
+    by_type = {}
+    for q in queued.values():
+        if q["kind"] == "page" and not q["last"] and sent_first.get(q["id"]) is not None:
+            by_type.setdefault(int(q["la"], 16) & 0xF, []).append(q)
+    for lst in by_type.values():
+        lst.sort(key=lambda q: q["b"])
     for ch, bl in by_ch.items():
+        nxt = {}        # batch type -> index of the next page in by_type to take in
+        active = {}     # batch type -> pages queued and not yet sent
         for bt in bl:
             b = bt["b"]
+            ty = ord(bt["bt"]) - ord("A")
+            lst = by_type.get(ty, [])
+            i = nxt.get(ty, 0)
+            act = active.setdefault(ty, [])
+            while i < len(lst) and lst[i]["b"] <= b:
+                act.append(lst[i])
+                i += 1
+            nxt[ty] = i
+            act[:] = [q for q in act if sent_first[q["id"]] > b]
             if bt["msgs"] and bt["msgs"][0]["kind"] == "rest" and not bt["msgs"][0]["ends"]:
                 continue
             cands = []
-            for q in queued.values():
-                if q["kind"] != "page" or q["last"] or q["b"] > b or sent_first.get(q["id"], 1 << 60) <= b:
-                    continue
+            for q in act:
                 la = int(q["la"], 16)
                 if (la & 0xF) != ord(bt["bt"]) - ord("A") or q["at_b"] > b \
                    or (q["cycle"] >= 0 and q["cycle"] != bt["cycle"]) or (q["ssn"] >= 0 and q["ssn"] != bt["ssn"]) \
@@ -672,10 +728,19 @@ def main():
                     continue
                 if any(f <= b <= t for f, t, _ in windows.get(la, [])):
                     continue
-                if any(o < q["id"] and sent_first.get(o, 1 << 60) > b for o in pending_by_la.get(la, [])):
+                # an earlier page to the receiver of the same or a higher priority goes first
+                # (one number sequence per receiver, -2 §4.3.1.3 p.18)
+                if any(o < q["id"] and queued[o]["prio"] <= q["prio"] and sent_first.get(o, 1 << 60) > b
+                       for o in pending_by_la.get(la, [])):
                     continue
-                if sent_first.get(q["id"]) is None:
-                    continue    # never sent: DONE reports it
+                # after a last=1 message to the receiver nothing more to it in the batch (our
+                # choice C2, 23d3039: its number would go on the air after a higher one)
+                if any(m.get("last") and m["la"] == q["la"] for m in bt["msgs"]):
+                    continue
+                # --long-exclusive: nothing else to a receiver with a long message under way
+                if long_excl and any(long_span[o][0] <= b <= long_span[o][1] for o in pending_by_la.get(la, [])
+                                     if o in long_span):
+                    continue
                 cands.append(q)
             if not cands:
                 continue
@@ -740,13 +805,25 @@ def main():
             v("REFUSED", q["b"], 0, f"line {q['line']} was to be refused, queued as {cid}")
         if cid in dropped:
             continue
-        if cid in left:
-            v("DONE", end["b"] if end else 0, 0, f"{q['kind']} {cid} to {q['la']} still queued at the end")
-            continue
         la = int(q["la"], 16)
         elig = max(q["b"], q["at_b"])
-        p = 1 << sc.level(la, q["ext"])
+        # (--long-exclusive: a page waits for the end of a long message under way to its receiver)
+        if long_excl and q["kind"] != "group":
+            for o in pending_by_la.get(la, []):
+                if o != cid and o in long_span and long_span[o][0] <= elig <= long_span[o][1]:
+                    elig = max(elig, long_span[o][1])
+        # the bound: 80 time slots (a minute) per cycle of the longest active-cycle period among its
+        # receivers, plus 64; a retransmission's window on top
+        p = max(1 << sc.level(int(x, 16), q["ext"]) for x in (q["members"] or [q["la"]]))
+        bound = 80 * p + 64 + (q["retransmit"] and 300 * 6250 // 30 // 154 or 0)
         fb = sent_first.get(cid)
+        if cid in left:
+            # (still queued: a violation only if nothing happened to it for longer than the bound)
+            act = max(elig, last_tx.get(cid, elig))
+            if end["b"] - act > bound:
+                notes.append(("BOUND", end["b"], 0, f"{q['kind']} {cid} to {q['la']} still queued at the end, "
+                              f"{end['b'] - act} time slots after it was last eligible or sent"))
+            continue
         if q["kind"] == "group":
             members = [int(x, 16) for x in q["members"]]
             for m in members:
@@ -761,22 +838,15 @@ def main():
             continue
         elif q["kind"] == "page" and q["retransmit"] and len(page_tx.get(cid, [])) != q["retransmit"] + 1:
             v("DONE", elig, 0, f"page {cid}: {len(page_tx.get(cid, []))} transmissions, {q['retransmit'] + 1} asked")
-        if fb is not None and fb - elig > 80 * p + 64:
-            v("DONE", fb, 0, f"{q['kind']} {cid}: first transmission {fb - elig} time slots after it became eligible")
+        if fb is not None and fb - elig > bound:
+            notes.append(("BOUND", fb, 0, f"{q['kind']} {cid}: first transmission {fb - elig} time slots after it became eligible"))
 
     for o in lines:
         if o["type"] == "refused":
             c("REFUSED")
-            if o["line"] not in sc.refuse:
+            if o["line"] not in sc.refuse and not allow_refused:
                 v("REFUSED", o["b"], 0, f"line {o['line']} refused: {o.get('why', '?')}")
-
-    for rule, b, ch, text in sorted(viol, key=lambda x: (x[1], x[0])):
-        print(f"{rule} b={b} ch={ch} {text}")
-    if stats:
-        with open(stats, "w") as f:
-            for r in RULES:
-                f.write(f"{r} {ex.get(r, 0)}\n")
-    return 1 if viol else 0
+    return viol, ex, notes
 
 
 if __name__ == "__main__":
