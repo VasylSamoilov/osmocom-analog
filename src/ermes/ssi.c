@@ -56,13 +56,17 @@ static int ermes_year(int year)
  *   cycle           the 13 allowed types, one step a batch (edition 2 §5.3.2.1 p.16): edition 1
  *                   pagers cannot use the types they do not know
  *   one type        zone-hour-date or day-month-year in every batch
- * NEC PA3E6-1A on air (2026-11-26/27): it sets its clock from SSI only when it acquires the network
- * after power on, from one type: 0000 alone gave the hour (weekday stays its default Mo), 0001
- * alone the weekday (hour 0); every mixed schedule gave one of them, the 13-type cycle neither; no
- * update later (hold for a minute each, a date change at midnight). No ERMES document says when a
- * receiver takes the time (docs/SSI_TIME_RULES.md): an NEC firmware choice. The minute it takes
- * from the cycle number, also only then: afterwards its own clock runs on (a pager set by a
- * --clock 15:58 network still showed 16:06 while it received our real-time network). */
+ * NEC PA3E6-1A on air (2026-11-26/27): it takes one SSI time word, the first, when it acquires
+ * the network after power-on, and never another: 0000 alone gave the hour (weekday its default
+ * Mo), 0001 alone the weekday (hour 0); every mixed schedule gave one of the two, the 13-type
+ * cycle neither (an edition 1 pager: mostly types it does not know). No later update, neither
+ * after a minute of the other type nor at a date change at midnight. The minute it takes from
+ * the cycle number, also only then; afterwards its own clock runs on (a pager set by a --clock
+ * 15:58 network still showed 16:06 while it received our real-time network).
+ * The standard sets no SSI schedule and no rule for when a receiver reads the time. ETSI TR 101
+ * 037 §7.2 (1997) says the schedule is "not well specified" and expects a receiver to search
+ * subsequences and batches "until it has found all the data", then to save battery: the NEC
+ * stops after one word, a firmware limit no schedule can fix. Sources: docs/SSI_TIME_RULES.md. */
 void ermes_ssi_select(const ermes_network_t *net, const ermes_batch_time_t *t, time_t now, int *counter,
 		      ermes_ssi_t *ssi)
 {
