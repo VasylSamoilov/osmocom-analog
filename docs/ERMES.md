@@ -428,7 +428,10 @@ it; group entries with time to spare wait for it); its last chance is kept
 free: no new message runs on into it beyond the room it needs, and a group
 text that would run on into it waits a batch if it can; an error is still
 logged if the limit is ever exceeded. Not with `retransmit` and not for group calls
-(refused). The text limit stays 1023 bytes.
+(refused). With `cycle=` each submessage waits for that cycle, so they are an
+hour apart: refused unless the receiver listens in one cycle an hour (HNL/ENL 5
+where the hour has one active cycle for it; `ssn=` is fine). The text limit
+stays 1023 bytes.
 
 ```
 0x123450,alpha,submessage=40,A text of 120 characters goes in three submessages of 40 ...

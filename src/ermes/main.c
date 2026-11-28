@@ -159,7 +159,9 @@ void print_help(const char *arg0)
 	printf("    --year-from <year>\n");
 	printf("        Send the year (SSI day/month/year) moved by whole 28-year steps into\n");
 	printf("        <year> .. <year>+27, for pagers whose calendar ends early: the weekday\n");
-	printf("        and the date stay right (1901-2099). E.g. 1995: 2026 is sent as 1998.\n");
+	printf("        and the date stay right. <year>: %d..%d (the SSI's 7 bit year). E.g.\n",
+	       ERMES_YEAR_BASE, ERMES_YEAR_BASE + (1 << ERMES_YEAR_BITS) - 28);
+	printf("        1995: 2026 is sent as 1998.\n");
 	printf("        (default: the real year)\n");
 	printf("    --tx-latency <ms>\n");
 	printf("        Time from making a sample to sending it, so the batches are locked to\n");
@@ -288,6 +290,10 @@ void print_help(const char *arg0)
 	printf("                   submessage=0-%d (characters, long message, both forms;\n", ERMES_SUBMESSAGE_MAX);
 	printf("                   only to receivers with long=1 in the book)\n");
 	printf("                   cycle=0-59  ssn=0-4  last=0|1  at=HH:MM[:SS]\n");
+	printf("                   (a long message with cycle= is refused unless the receiver\n");
+	printf("                   listens in one cycle an hour: its parts would be an hour apart)\n");
+	printf("                   opid=Z-C-O (0..7-0..127-0..7): a visiting receiver of that home\n");
+	printf("                   operator (sent with EB 1 and the OPID)\n");
 	printf("          message  the rest of the line, commas included\n");
 	printf("        Example: nec-C63900,alpha,priority=1 urgent=1 alert=3,Call home, now\n");
 	printf("        A page gets its message number when it is sent, so the numbers of an\n");
