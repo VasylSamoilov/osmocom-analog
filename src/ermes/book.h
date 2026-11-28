@@ -37,7 +37,15 @@ typedef struct ermes_subscriber {
 					 * -1 = the default, HNL 0 (all cycles), ENL 2 (every 4th) */
 	int		fsn;		/* frequency subset number 0..15 (§9.2), -1 = not known: the
 					 * page goes on the first channel that has room for it */
+	int		lastnum;	/* subscribed to the automatic retransmission of the last
+					 * message number (-2 §4.3.1.3.3 p.20, -3 §6.1.3.12 p.41: "a
+					 * flag ... in the MS's AdC records database"); 0 = no */
+	double		last_sent;	/* network time of the last page sent to it, 0 = none yet
+					 * in this run (not saved) */
 } ermes_subscriber_t;
+
+/* the i-th entry of the book, NULL past the end */
+ermes_subscriber_t *ermes_book_entry(int i);
 
 /* --book: the file (NULL = kept in memory only). ermes_book_old_numbers: a message number file of
  * an earlier version ("<address hex> <number>" per line), read when the book file does not exist

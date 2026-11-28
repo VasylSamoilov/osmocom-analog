@@ -41,6 +41,7 @@
 double ermes_clock_offset = 0.0;
 double ermes_tx_latency = -1.0;	/* < 0: dsp_buffer */
 int ermes_group_fig16 = 0;
+double ermes_lastnum_interval = ERMES_LASTNUM_INTERVAL_S;
 
 /* Network time (seconds since the epoch) at the start of the batch being built: the start of
  * the first batch plus the codewords sent since, so it follows the samples, not the wall clock */
@@ -393,6 +394,50 @@ static double long_gap_max(const ermes_msg_t *m)
 	return gap * 60.0 + 60.0;
 }
 
+/* Automatic retransmission of the last message number (ETS 300 133-2 §4.3.1.3.3 p.20: "assumed to
+ * take place during low traffic time", optional, per subscriber; -3 §6.1.3.12 p.41: a flag in the
+ * receiver's record, "the last message number may be automatically sent ... Transmission intervals
+ * shall be determined by the network operator. The low traffic time shall be defined by the
+ * network operator"). Ours: low traffic = the network's queue is empty (nothing waiting, no
+ * retransmission or long message under way, no group call); then a receiver with lastnum=1 whose
+ * last page (or lastnum) was --lastnum-interval ago gets a lastnum page, queued with priority 3 so
+ * it never delays other traffic. One a batch. "Only when the message number is provided": a
+ * receiver that got no number yet gets none. */
+static void lastnum_auto(ermes_t *ermes, double net_now)
+{
+	ermes_page_opts_t opts = ermes_default_opts;
+	ermes_subscriber_t *s;
+	int i;
+
+	if (ermes_queue.head || ermes->carry.count || ermes->group_ctap >= 0)
+		return;
+	for (i = 0; (s = ermes_book_entry(i)); i++) {
+		if (!s->lastnum || !s->number)
+			continue;
+		/* the interval counts from the start of the run for a receiver not paged since */
+		if (!s->last_sent) {
+			s->last_sent = net_now;
+			continue;
+		}
+		if (net_now - s->last_sent < ermes_lastnum_interval)
+			continue;
+		if (!ermes_scheduler_reachable(s->local_address, s->opid))
+			continue;
+		opts.category = ERMES_CAT_TONE;
+		opts.last_number = 1;
+		opts.priority = ERMES_PRIORITY_LOW;
+		opts.retransmit = 0;
+		opts.submessage = 0;
+		opts.external = (s->opid >= 0);
+		opts.opid = s->opid;
+		LOGP_CHAN(DERMES, LOGL_NOTICE, "Low traffic: %s has lastnum=1 and no page for %.0f s, its latest message number %d is sent again (ETS 300 133-2 §4.3.1.3.3).\n",
+			  ermes_book_name(s->local_address, s->opid), net_now - s->last_sent, s->number);
+		s->last_sent = net_now;
+		ermes_queue_page(&ermes_queue, s->local_address, &opts, "");
+		return;
+	}
+}
+
 /* this batch, for group_pages and group_sent: the codeword count at its start + 1 (0 = never) */
 static uint64_t batch_id(const ermes_t *ermes)
 {
@@ -601,6 +646,7 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 	now = tv.tv_sec + tv.tv_usec / 1e6;
 	net_now = network_time(ermes);
 	ctap_update(ermes, net_now);
+	lastnum_auto(ermes, net_now);
 	if (ermes->group_ctap < 0 && !ermes->carry.count)
 		group_start(ermes);
 	group = (ermes->group_ctap >= 0);
@@ -708,6 +754,13 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 			  ermes_print_address(m->page.local_address), ermes_priority_name(m->priority),
 			  when, ermes_page_str(&pages[i]), t.cycle, t.ssn, t.slot,
 			  m->retransmit ? "; again later" : "");
+		/* for the automatic lastnum: the time of its last page */
+		{
+			ermes_subscriber_t *s = ermes_book_find(m->page.local_address, ERMES_PAGE_OPID(&m->page), 0);
+
+			if (s)
+				s->last_sent = net_now;
+		}
 		if (m->long_total) {
 			if (m->long_sent && net_now - m->long_last > long_gap_max(m))
 				LOGP_CHAN(DERMES, LOGL_ERROR, "Submessage %.0f s after the one before, more than the %.0f s of ETS 300 133-4 §10.4 p.34 (active cycle period + 1 min): the receiver may take the message as lost\n",

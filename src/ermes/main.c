@@ -89,6 +89,7 @@ static double start_time;
 #define OPT_GROUP_FIG16	279
 #define OPT_UTC_RELOCK	280
 #define OPT_SUBMESSAGE	281
+#define OPT_LASTNUM_INTERVAL 282
 
 void print_help(const char *arg0)
 {
@@ -176,6 +177,10 @@ void print_help(const char *arg0)
 	printf("        (numeric: digits, in steps of %d) are sent as long messages (ETS 300\n", ERMES_SUBMESSAGE_DIGITS);
 	printf("        133-4 10.4): in submessages of at most this many, one in each batch of\n");
 	printf("        the receiver, all with one message number. 0 = off. (default %d)\n", ermes_default_opts.submessage);
+	printf("    --lastnum-interval %.0f..%.0f\n", ERMES_LASTNUM_INTERVAL_MIN_S, ERMES_LASTNUM_INTERVAL_MAX_S);
+	printf("        A receiver with lastnum=1 in the book gets its latest message number\n");
+	printf("        again by itself (ETS 300 133-2 4.3.1.3.3) this many seconds after its\n");
+	printf("        last page, when the queue is empty (low traffic). (default %.0f)\n", ermes_lastnum_interval);
 	printf("    --group-fig16\n");
 	printf("        A group call's pointer goes with the member's initial address in its own\n");
 	printf("        batch (ETS 300 133-5 7.8 Fig.16), not alone in the batch after.\n");
@@ -242,6 +247,7 @@ static void add_options(void)
 	option_add(OPT_TX_LATENCY, "tx-latency", 1);
 	option_add(OPT_UTC_RELOCK, "utc-relock", 1);
 	option_add(OPT_SUBMESSAGE, "submessage", 1);
+	option_add(OPT_LASTNUM_INTERVAL, "lastnum-interval", 1);
 	option_add(OPT_YEAR_FROM, "year-from", 1);
 	option_add('M', "message", 1);
 	option_add(OPT_PAGE, "page", 1);
@@ -367,6 +373,18 @@ static int handle_options(int short_option, int argi, char **argv)
 			return -EINVAL;
 		}
 		break;
+	case OPT_LASTNUM_INTERVAL:
+	{
+		char *end;
+		double v = strtod(argv[argi], &end);
+
+		if (end == argv[argi] || *end || v < ERMES_LASTNUM_INTERVAL_MIN_S || v > ERMES_LASTNUM_INTERVAL_MAX_S) {
+			fprintf(stderr, "--lastnum-interval: %.0f..%.0f seconds\n", ERMES_LASTNUM_INTERVAL_MIN_S, ERMES_LASTNUM_INTERVAL_MAX_S);
+			return -EINVAL;
+		}
+		ermes_lastnum_interval = v;
+		break;
+	}
 	case OPT_SSI_HOLD:
 		ermes_ssi_hold = atoi(argv[argi]);
 		if (ermes_ssi_hold < 1) {
