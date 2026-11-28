@@ -4,7 +4,12 @@
 system information with the time and date, individual pages (tone, numeric,
 alphanumeric), group calls, message numbers, urgent pages, alert types,
 priorities, retransmission and long messages over several batches. One or
-more channels (`-k`) form one network with one queue.
+more channels (`-k`) form one network with one queue. Every channel also
+receives and decodes what is on its frequency ("Receiving").
+
+Status: tested on air with an edition 1 pager, the NEC PA3E6-1A (2026-11-28).
+What is covered and checked, and what is still open:
+`docs/ERMES-COVERAGE.md` ("Open").
 
 References below are to ETS 300 133-4 (air interface, edition 2, 1997) unless
 another part is named.
