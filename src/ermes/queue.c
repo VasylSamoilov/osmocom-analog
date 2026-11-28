@@ -24,6 +24,7 @@
 #include <sys/time.h>
 #include "../liblogging/logging.h"
 #include "queue.h"
+#include "book.h"
 #include "scheduler.h"
 
 const char *ermes_priority_name(int priority)
@@ -99,8 +100,10 @@ int ermes_parse_page_opts(const char *options, ermes_page_opts_t *opts)
 			}
 			if (!strcasecmp(key, "urgent"))
 				o.urgent = v;
-			else
+			else {
 				o.alert = v;
+				o.alert_given = 1;
+			}
 		} else if (!strcasecmp(key, "priority")) {
 			v = strtol(val, &end, 10);
 			if (end == val || *end || v < ERMES_PRIORITY_HIGH || v > ERMES_PRIORITY_LOW) {
@@ -109,6 +112,7 @@ int ermes_parse_page_opts(const char *options, ermes_page_opts_t *opts)
 				return -1;
 			}
 			o.priority = v;
+			o.priority_given = 1;
 		} else if (!strcasecmp(key, "retransmit")) {
 			if (int_option(key, val, 0, ERMES_RETRANSMIT_MAX, &o.retransmit) < 0)
 				return -1;
@@ -248,6 +252,74 @@ static ermes_msg_t *new_msg(uint32_t local_address, const ermes_page_opts_t *opt
 	return m;
 }
 
+/* The receiver's profile in the book (ETS 300 133-3 Table 62 p.153): what it can take and its
+ * defaults. -1 = not delivered (logged, why), 0 = go on (perhaps changed, logged). Not given in the
+ * book = no restriction. */
+static int profile_check(ermes_msg_t *m, const ermes_page_opts_t *opts, uint32_t local_address, int opid)
+{
+	static const char *const types[] = { "tone", "numeric", "alpha", "transparent" };
+	const ermes_subscriber_t *s = ermes_book_find(local_address, opid, 0);
+	int bits, chars, csi;
+
+	if (!s || m->page.last_number)
+		return 0;
+	/* type of receiver: numeric paging is "implemented ... in numeric and alphanumeric
+	 * receivers", alphanumeric "in alphanumeric receivers" (-2 §4.2.2-4.2.3 p.12) */
+	if (s->type >= 0 && (int)m->page.category > s->type) {
+		LOGP(DERMES, LOGL_ERROR, "%s is a %s receiver (book type=): it takes no %s pages (ETS 300 133-2 §4.2), not delivered.\n",
+		     ermes_book_name(local_address, opid), types[s->type], ermes_category_name(m->page.category));
+		return -1;
+	}
+	/* "Messages longer than the maximum message length that a specific receiver can accept shall
+	 * not be delivered. The calling party shall be informed that the message is too long" (-2
+	 * §4.2.2-4.2.3 p.12): the whole message, a long one too */
+	if (s->maxlen >= 0 && (m->page.category == ERMES_CAT_NUMERIC || m->page.category == ERMES_CAT_ALPHA)) {
+		bits = ermes_message_bits(&m->page);
+		chars = bits / ((m->page.category == ERMES_CAT_ALPHA) ? ERMES_ALPHA_BITS : ERMES_NUMERIC_BITS);
+		if (chars > s->maxlen) {
+			LOGP(DERMES, LOGL_ERROR, "Message of %d characters is longer than the %d %s accepts (book maxlen=): not delivered (ETS 300 133-2 §4.2.2-4.2.3).\n",
+			     chars, s->maxlen, ermes_book_name(local_address, opid));
+			return -1;
+		}
+	}
+	/* additional character sets (Table 62: "list of character set codes"); the basic one every
+	 * alphanumeric receiver has (-2 B.2) */
+	if (s->charsets && m->page.category == ERMES_CAT_ALPHA) {
+		csi = ermes_charset_indicator(m->page.charset);
+		if (csi > 0 && !(s->charsets & (1u << csi))) {
+			LOGP(DERMES, LOGL_ERROR, "%s has no character set %d (book charsets=): not delivered.\n",
+			     ermes_book_name(local_address, opid), csi);
+			return -1;
+		}
+	}
+	/* alert function: for a page without alert= */
+	if (!opts->alert_given && s->alert >= 0)
+		m->page.alert = s->alert;
+	/* urgent message indication, a subscribed service: without it the call is processed without
+	 * the service (-3 §6.1.2.6 p.38; p.33: "the call shall be processed even if one or several of
+	 * the SSs requested are not valid") */
+	if (s->umi == 0 && m->page.urgent) {
+		LOGP(DERMES, LOGL_NOTICE, "%s has no urgent message indication (book umi=0): sent not urgent.\n",
+		     ermes_book_name(local_address, opid));
+		m->page.urgent = 0;
+	}
+	/* priority: the receiver's for a page without priority=; one the calling party may not
+	 * choose for it (-2 §4.4.3 p.35: levels 1 and 3 "available on a registration basis") is
+	 * not valid: the receiver's (as above) */
+	if (!opts->priority_given) {
+		if (s->priority >= 0)
+			m->priority = s->priority;
+	} else if (s->priorities && !(s->priorities & (1 << m->priority))) {
+		LOGP(DERMES, LOGL_NOTICE, "Priority %d is not one %s may be paged with (book priorities=): priority %d.\n",
+		     m->priority, ermes_book_name(local_address, opid), (s->priority >= 0) ? s->priority : ERMES_PRIORITY_NORMAL);
+		m->priority = (s->priority >= 0) ? s->priority : ERMES_PRIORITY_NORMAL;
+	}
+	/* a visitor: no priority 1 outside its home network (-2 p.18, -3 p.39) */
+	if (opts->external && m->priority == ERMES_PRIORITY_HIGH)
+		m->priority = ERMES_PRIORITY_NORMAL;
+	return 0;
+}
+
 static void append(ermes_queue_t *queue, ermes_msg_t *m)
 {
 	ermes_msg_t **mp;
@@ -276,6 +348,10 @@ int ermes_queue_page(ermes_queue_t *queue, uint32_t local_address, const ermes_p
 	m = new_msg(local_address, opts, text);
 	if (!m)
 		return -1;
+	if (profile_check(m, opts, local_address, opts->external ? opts->opid : -1) < 0) {
+		free(m);
+		return -1;
+	}
 	append(queue, m);
 	LOGP(DERMES, LOGL_NOTICE, "Page queued for %s, %s%s: %s\n", ermes_print_address(local_address),
 	     ermes_priority_name(m->priority), ermes_retransmit_str(m), ermes_page_str(&m->page));
@@ -365,8 +441,27 @@ int ermes_queue_group(ermes_queue_t *queue, const uint32_t *members, int num, co
 		return -1;
 	}
 	m->page.number = 0;
-	g->num = num;
-	memcpy(g->member, members, num * sizeof(uint32_t));
+	/* the members that can take it (their profiles, -3 Table 62); the rest are told apart, the call
+	 * goes on for the others (-2 p.25, as for a bad member) */
+	for (i = 0, j = 0; i < num; i++) {
+		static ermes_msg_t probe;
+
+		probe = *m;
+		probe.page.text = probe.text;
+		if (profile_check(&probe, opts, members[i], -1) < 0) {
+			LOGP(DERMES, LOGL_NOTICE, "Group call: 0x%06X left out.\n", members[i]);
+			continue;
+		}
+		g->member[j++] = members[i];
+	}
+	if (!j) {
+		LOGP(DERMES, LOGL_ERROR, "Group call: no member can take the message.\n");
+		free(m);
+		free(g);
+		return -1;
+	}
+	g->num = num = j;
+	members = g->member;
 	m->group = g;
 	append(queue, m);
 	for (i = 0; i < num && len < (int)sizeof(list) - 12; i++)

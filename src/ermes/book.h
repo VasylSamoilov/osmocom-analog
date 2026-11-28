@@ -42,6 +42,16 @@ typedef struct ermes_subscriber {
 					 * flag ... in the MS's AdC records database"); 0 = no */
 	double		last_sent;	/* network time of the last page sent to it, 0 = none yet
 					 * in this run (not saved) */
+	/* the profile of the MS AdC records database (ETS 300 133-3 Table 62 p.153); -1 / 0 = not
+	 * given: no restriction */
+	int		type;		/* type of receiver: paging category it takes at most, 0 tone,
+					 * 1 numeric, 2 alphanumeric, 3 transparent (-3 p.106 RT) */
+	int		maxlen;		/* subscribed message length, characters (-2 §4.2.2-4.2.3) */
+	int		alert;		/* alert function 0..7: pages without alert= */
+	int		priority;	/* its priority 1..3: pages without priority= ... */
+	int		priorities;	/* ... and the ones a calling party may choose: bit n = n */
+	int		umi;		/* urgent message indication subscribed 0/1 */
+	uint32_t	charsets;	/* additional character sets it has: bit n = indicator n */
 } ermes_subscriber_t;
 
 /* the i-th entry of the book, NULL past the end */

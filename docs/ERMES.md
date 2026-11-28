@@ -539,6 +539,23 @@ use the FIFO `book` command.
 - `lastnum=1`: the receiver is subscribed to the automatic retransmission
   of the last message number (see Message numbers). Missing: 0.
 
+The receiver's profile, from the MS AdC records database of ETS 300 133-3
+Table 62 p.153; a key not given = no restriction:
+
+| Key | Values | What the network does |
+|---|---|---|
+| `type` | `tone` `numeric` `alpha` `transparent` | type of receiver: a page of a higher category is not delivered (numeric paging is in numeric and alphanumeric receivers, alphanumeric in alphanumeric ones, -2 §4.2 p.12) |
+| `maxlen` | 1..65535 characters | subscribed message length: a longer numeric or alphanumeric message (the whole of a long message) is not delivered and the log says it is too long (-2 §4.2.2-4.2.3 p.12) |
+| `alert` | 0..7 | alert function: the alert type of pages without `alert=` |
+| `priority` | 1..3 | the receiver's priority: pages without `priority=` |
+| `priorities` | e.g. `23` | the priorities a calling party may choose for it (-2 §4.4.3 p.35: 1 and 3 on registration); another one is not valid and the page goes with `priority` (or 2), with a notice (-3 p.33: a call is processed even if a requested service is not valid) |
+| `umi` | 0..1 | urgent message indication subscribed (-3 §6.1.2.6 p.38): with 0 an urgent page is sent not urgent, with a notice |
+| `charsets` | e.g. `5` or `1,5` | the additional character sets it has: an alphanumeric page in another one is not delivered; the basic set 00000 always goes |
+
+A group call leaves out the members that can't take its message (type,
+length, character set) and goes on for the others; its alert and priority
+are the call's own. A visitor's line has its own profile.
+
 While the network runs, the FIFO type `book` changes an entry, with the same
 `key=value` pairs in the options field (saved as `--book-save` says):
 
