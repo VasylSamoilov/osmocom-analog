@@ -14,7 +14,7 @@
 
 #define ERMES_RX_MAX_MEMBERS	32
 #define ERMES_RX_TEXT		4096
-#define ERMES_RX_LONG_SLOTS	2	/* long messages put together at a time */
+#define ERMES_RX_LONG_SLOTS	8	/* long messages put together at a time, by receiver and number */
 #define ERMES_RX_LONG_BITS	65535	/* the link counter's 16 bits (§10.4 p.33) */
 #define ERMES_RX_LONG_GAPS	16
 #define ERMES_RX_MAX_WORDS	(ERMES_MAX_MSG_WORDS + 8)	/* header, OPID, AIF, data */
