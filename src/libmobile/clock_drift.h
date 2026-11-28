@@ -11,6 +11,8 @@ typedef struct clock_drift {
 	double		t[CLOCK_DRIFT_POINTS];	/* CLOCK_MONOTONIC_RAW, s */
 	double		d_raw[CLOCK_DRIFT_POINTS];	/* device - raw */
 	double		d_utc[CLOCK_DRIFT_POINTS];	/* device - CLOCK_REALTIME (NTP's UTC) */
+	double		eps[CLOCK_DRIFT_POINTS];	/* NTP's error bound in force at the point, s
+							 * (clock_eps_bound() then) */
 	int		utc_n;			/* the newest utc_n points: NTP synchronised, no step */
 	unsigned long	utc_restarts;		/* sync lost or a step of the PC's clock */
 	unsigned long	device_restarts;	/* the device time jumped: all points dropped */
@@ -22,13 +24,43 @@ typedef struct clock_fit {
 	double		slope;		/* the device's rate against the yardstick: 1e-6 = +1 ppm fast */
 	double		se;		/* the slope's standard error (white residuals) */
 	double		scatter;	/* the points around the line, s (rms) */
+	double		eps_first, eps_last;	/* UTC fit: NTP's error bound in force at its first
+						 * and its last point, s (0 for the raw fit) */
 } clock_fit_t;
+
+/* NTP's error bound over a sliding period: the largest value in force within the last
+ * CLOCK_EPS_WINDOW_S, and always at least the last two values. One value = one NTP exchange
+ * (timesyncd: its destination time; the kernel, chrony/ntpd: each new read of the helper). Why a
+ * period and not the newest value: NTP's error is known only per exchange and its jitter (29 ms
+ * for timesyncd here) says a small one can follow a large one, so one good poll must not hide a
+ * bad one of shortly before; why not the whole run: a large error of hours ago says nothing about
+ * the clock now and would inflate the bound for good. One hour covers at least two timesyncd
+ * polls (~34 min here); with a longer poll interval the last two values are kept anyway. A value
+ * is in force from when it came until the next one. */
+#define CLOCK_EPS_WINDOW_S	3600.0
+#define CLOCK_EPS_VALUES	64	/* kept; the helper reads every 10 min: ~10 h */
+
+typedef struct clock_eps {
+	int		n, head;	/* values in the ring, the next slot */
+	double		t[CLOCK_EPS_VALUES];	/* when it came (raw s) */
+	double		eps[CLOCK_EPS_VALUES];	/* s */
+	long long	id[CLOCK_EPS_VALUES];	/* its exchange */
+} clock_eps_t;
+
+void clock_eps_init(clock_eps_t *w);
+/* a value at time t (raw s); id: its exchange - the same id again is the same value (the larger
+ * eps kept), not a new one */
+void clock_eps_add(clock_eps_t *w, double t, double eps, long long id);
+/* the bound in force at t (s): the largest value in force within (t - CLOCK_EPS_WINDOW_S, t],
+ * at least the last two values; 0 with none */
+double clock_eps_bound(const clock_eps_t *w, double t);
 
 void clock_drift_init(clock_drift_t *cd);
 /* a point: the device time and the two system clocks at the same moment; ntp: CLOCK_REALTIME is
- * synchronised now. Returns 1 when the UTC run restarted (sync lost, a step), 2 when the device
- * time jumped (history dropped), else 0. */
-int clock_drift_add(clock_drift_t *cd, double raw, double device, double utc, int ntp);
+ * synchronised now; eps: NTP's error bound in force now (s, clock_eps_bound()), kept with the
+ * point for the bound of a span that starts or ends there. Returns 1 when the UTC run restarted
+ * (sync lost, a step), 2 when the device time jumped (history dropped), else 0. */
+int clock_drift_add(clock_drift_t *cd, double raw, double device, double utc, int ntp, double eps);
 /* least squares over all points (raw) / the UTC run; -1: fewer than 3 points */
 int clock_drift_fit_raw(const clock_drift_t *cd, clock_fit_t *f);
 int clock_drift_fit_utc(const clock_drift_t *cd, clock_fit_t *f);
@@ -36,9 +68,10 @@ int clock_drift_fit_utc(const clock_drift_t *cd, clock_fit_t *f);
  * that moment and counted in device samples is off UTC now */
 double clock_drift_utc_walk(const clock_drift_t *cd);
 
-/* The uncertainty of a UTC fit as a bound, ppm: 3 standard errors plus what NTP's own error
- * (eps, s: at both ends of the span) can do to the slope */
-double clock_fit_utc_bound(const clock_fit_t *f, double eps);
+/* The uncertainty of a UTC fit as a bound, ppm: 3 standard errors plus what NTP's own error can
+ * do to the slope - at each end of the span the bound in force at that end's time (eps_first,
+ * eps_last), not today's */
+double clock_fit_utc_bound(const clock_fit_t *f);
 
 /* The carrier trim: open loop - a trim changes the carrier, not the device clock that is measured,
  * so the residual is the measured offset plus all the corrections. Very slow: steps of at most
@@ -57,10 +90,10 @@ typedef struct clock_trim {
 } clock_trim_t;
 
 void clock_trim_init(clock_trim_t *tr);
-/* the step to take now (ppm, 0: none). utc: the fit against UTC; eps: NTP's error (s);
- * static_ppm: --sdr-ppm; now: raw s. The carrier's error is device rate + static + applied
- * (the frequency asked for is f * (1 + ppm), the device makes it (1 + rate) of that). */
-double clock_trim_decide(clock_trim_t *tr, const clock_fit_t *utc, double eps, double static_ppm, double now);
+/* the step to take now (ppm, 0: none). utc: the fit against UTC (its bound with NTP's error at
+ * its ends); static_ppm: --sdr-ppm; now: raw s. The carrier's error is device rate + static +
+ * applied (the frequency asked for is f * (1 + ppm), the device makes it (1 + rate) of that). */
+double clock_trim_decide(clock_trim_t *tr, const clock_fit_t *utc, double static_ppm, double now);
 
 /* A frame grid set from UTC once and then counted in device samples (ERMES's cycles, ETS 300
  * 133-4 §12.4): it walks off UTC at the device's rate. The re-lock moves it back in small steps,
@@ -83,8 +116,9 @@ typedef struct clock_grid {
 
 void clock_grid_init(clock_grid_t *g, double prior_rate);
 /* the step before the next frame (s, +: the grid earlier, i.e. samples left out). utc: the fit
- * against UTC (NULL: none); eps: NTP's error (s); prior_rate: from --sdr-ppm; elapsed: s since
- * the grid was set; interval: the frame's length (s), which bounds the step by max_slew */
-double clock_grid_decide(clock_grid_t *g, const clock_fit_t *utc, double eps, double prior_rate, double elapsed, double interval);
+ * against UTC (NULL: none; its bound with NTP's error at its ends); prior_rate: from --sdr-ppm;
+ * elapsed: s since the grid was set; interval: the frame's length (s), which bounds the step by
+ * max_slew */
+double clock_grid_decide(clock_grid_t *g, const clock_fit_t *utc, double prior_rate, double elapsed, double interval);
 
 #endif

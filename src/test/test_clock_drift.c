@@ -172,11 +172,11 @@ static void run(sim_t *s)
 		if (s->step_at_h > 0.0 && t >= s->step_at_h * 3600.0)
 			err += 0.1;
 		ntp = !(t >= s->unsync_from_h * 3600.0 && t < s->unsync_to_h * 3600.0);
-		clock_drift_add(&cd, 1000.0 + t * (1.0 + 45e-6), 5000.0 + dev + 17e-6 * gauss(), 1.8e9 + t + err, ntp);
+		clock_drift_add(&cd, 1000.0 + t * (1.0 + 45e-6), 5000.0 + dev + 17e-6 * gauss(), 1.8e9 + t + err, ntp, s->eps);
 		have_fit = (clock_drift_fit_utc(&cd, &utc) == 0);
 		/* the grid: set at t = 0, counted in samples (late when the clock is slow), moved by
 		 * the re-lock; one decision per point, 10 s of batches */
-		clock_grid_decide(&g, have_fit ? &utc : NULL, s->eps, -s->static_ppm * 1e-6, t, 10.0);
+		clock_grid_decide(&g, have_fit ? &utc : NULL, -s->static_ppm * 1e-6, t, 10.0);
 		late = ((t - samples) - g.applied) * 1e3;
 		if (fabs(late) > s->grid_max_ms)
 			s->grid_max_ms = fabs(late);
@@ -192,7 +192,7 @@ static void run(sim_t *s)
 		s->grid_end_ms = late;
 		if (!have_fit)
 			continue;
-		step = clock_trim_decide(&tr, &utc, s->eps, s->static_ppm, t);
+		step = clock_trim_decide(&tr, &utc, s->static_ppm, t);
 		if (step == 0.0)
 			continue;
 		if (s->first_step_h < 0.0)
@@ -382,14 +382,14 @@ static int replay(const char *path, double static_ppm)
 		if (line[0] == '#' || sscanf(line, "%lf %lf %lf %d %d %lf %lf %lf %lf %d", &t, &dr, &du, &ntp, &src, &pr, &pu, &unc, &temp, &ref) < 10)
 			continue;
 		n++;
-		clock_drift_add(&cd, t, t + dr, t + dr - du, ntp);
+		clock_drift_add(&cd, t, t + dr, t + dr - du, ntp, 5e-3);
 		/* the device time reads beside the RX time stamps, at their own raw time (older logs
 		 * have none: skipped) */
 		if (pr != 0.0 && sscanf(line, "%*f %*f %*f %*d %*d %*f %*f %*f %*f %*d %lf", &praw_t) == 1)
-			clock_drift_add(pc, praw_t, praw_t + pr, praw_t + pr - pu, ntp);
+			clock_drift_add(pc, praw_t, praw_t + pr, praw_t + pr - pu, ntp, 5e-3);
 		if (clock_drift_fit_utc(&cd, &utc) < 0)
 			continue;
-		step = clock_trim_decide(&tr, &utc, 5e-3, static_ppm, t);
+		step = clock_trim_decide(&tr, &utc, static_ppm, t);
 		if (step != 0.0)
 			printf("  %.0f s: would trim by %+.3f ppm (residual %+.3f ± %.3f)\n", t - cd.t[0], step, tr.residual, tr.bound);
 	}
@@ -400,7 +400,7 @@ static int replay(const char *path, double static_ppm)
 	}
 	printf("%s: %d points over %.0f s; against raw %+.3f ppm ± %.3f (scatter %.4f ms), against UTC %+.3f ppm ± %.3f (scatter %.4f ms, NTP bound ± %.3f); %d steps\n",
 	       path, raw.n, raw.span, raw.slope * 1e6, 3 * raw.se * 1e6, raw.scatter * 1e3, utc.slope * 1e6, 3 * utc.se * 1e6,
-	       utc.scatter * 1e3, clock_fit_utc_bound(&utc, 5e-3), tr.steps);
+	       utc.scatter * 1e3, clock_fit_utc_bound(&utc), tr.steps);
 	if (clock_drift_fit_raw(pc, &praw) == 0)
 		printf("  the device time reads beside them: against raw %+.3f ppm ± %.3f (scatter %.4f ms)\n",
 		       praw.slope * 1e6, 3 * praw.se * 1e6, praw.scatter * 1e3);
@@ -408,8 +408,54 @@ static int replay(const char *path, double static_ppm)
 	return 0;
 }
 
+/* NTP's error bound over the sliding period (clock_eps_*): both sources go this way */
+static void eps_window(void)
+{
+	clock_eps_t w;
+	clock_fit_t utc;
+	double t;
+	int i;
+
+	printf("NTP's error bound, the largest in force within %.0f min, at least the last two values:\n", CLOCK_EPS_WINDOW_S / 60.0);
+	/* a read every 10 min (the helper): 10 ms at first, then 1 ms */
+	clock_eps_init(&w);
+	check(clock_eps_bound(&w, 0.0) == 0.0, "none: 0");
+	clock_eps_add(&w, 0.0, 10e-3, 1);
+	for (i = 1; i <= 12; i++)
+		clock_eps_add(&w, i * 600.0, 1e-3, 1 + i);
+	check(clock_eps_bound(&w, 1200.0) == 10e-3, "a smaller newest value does not hide a larger one of the hour");
+	check(clock_eps_bound(&w, 4199.0) == 10e-3, "the large one in force until 600 s still counts 59:59 min later");
+	check(clock_eps_bound(&w, 4200.0) == 1e-3, "it drops out an hour after its time in force ended");
+	/* the same exchange read again: one value, the larger eps */
+	clock_eps_init(&w);
+	clock_eps_add(&w, 0.0, 3e-3, 7);
+	clock_eps_add(&w, 600.0, 4e-3, 7);
+	clock_eps_add(&w, 1200.0, 2e-3, 7);
+	check(w.n == 1 && clock_eps_bound(&w, 1200.0) == 4e-3, "the same exchange again: one value, its larger eps");
+	/* polls longer than the period: the last two values kept */
+	clock_eps_init(&w);
+	clock_eps_add(&w, 0.0, 20e-3, 1);
+	clock_eps_add(&w, 7200.0, 2e-3, 2);
+	check(clock_eps_bound(&w, 9000.0) == 20e-3, "polls 2 h apart: the one before the newest still counts");
+	clock_eps_add(&w, 14400.0, 3e-3, 3);
+	check(clock_eps_bound(&w, 15000.0) == 3e-3, "... and drops out with a third value");
+	/* a span's ends keep the bound in force at their time */
+	clock_eps_init(&w);
+	clock_drift_init(&cd);
+	for (t = 0.0; t <= 3.0 * 3600.0; t += 10.0) {
+		if (fmod(t, 600.0) == 0.0)
+			clock_eps_add(&w, t, (t == 0.0) ? 10e-3 : 1e-3, (long long)t);
+		clock_drift_add(&cd, t, t * (1.0 + 2e-6), t, 1, clock_eps_bound(&w, t));
+	}
+	check(clock_drift_fit_utc(&cd, &utc) == 0 && utc.eps_first == 10e-3 && utc.eps_last == 1e-3,
+	      "the span's start keeps its recorded 10 ms, its end the 1 ms of now");
+	check(fabs(clock_fit_utc_bound(&utc) - (3.0 * utc.se + 11e-3 / utc.span) * 1e6) < 1e-9,
+	      "the bound: 3 se + (eps at the start + eps at the end) / span");
+}
+
 int main(int argc, char *argv[])
 {
+	eps_window();
 	if (argc >= 3 && !strcmp(argv[1], "--replay"))
 		return replay(argv[2], argc >= 4 ? atof(argv[3]) : 0.0) < 0;
 	printf("Synthetic NTP (a 2 ms swing of 34 min, 0.5 ms white), eps 5 ms (the former timesyncd assumption) unless named:\n");
