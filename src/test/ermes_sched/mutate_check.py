@@ -273,6 +273,20 @@ def prio_late(t):
 
 mut("plain_pages", "PRIO", prio_late)
 mut("options", "VISITOR-PRIO", lambda t: next(o for o in t if o["type"] == "queued" and o["ext"]).update(prio=1))
+mut("idle_hour", "ETI", lambda t: next(b for b in batches(t) if b["eti"]).update(eti=0))
+mut("idle_hour", "SI-NET", lambda t: batches(t)[5].update(bai=0))
+mut("idle_hour", "SSI-HOLD", lambda t: batches(t)[7].update(ssit=1 - batches(t)[7]["ssit"]))
+mut("idle_hour", "SSI-TIME", lambda t: next(b for b in batches(t) if b["ssit"] == 0).update(ssif=next(b for b in batches(t) if b["ssit"] == 0)["ssif"] ^ (1 << 6)))
+
+
+def no_zone(t):
+    # one batch type of one channel never gets SSIT 0000
+    bl = [b for b in batches(t) if b["ch"] == batches(t)[0]["ch"] and b["bt"] == "C"]
+    for b in bl:
+        b["ssit"] = 1
+
+
+mut("idle_hour", "ZONE-HOURLY", no_zone)
 mut("options", "DEFERRED-PRIO", lambda t: next(o for o in t if o["type"] == "queued" and o["at_b"] >= 0).update(prio=1))
 mut("plain_pages", "REFUSED", lambda t: t.insert(1, {"type": "refused", "rel": 0, "b": t[0]["b"], "line": 1, "text": "x", "why": "test"}))
 

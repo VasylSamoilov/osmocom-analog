@@ -74,7 +74,19 @@ RULES = {
                      "a call is on if its rest leaves the next batch room for the calls' worst-case entries "
                      "(initial addresses + max(members x pointer, text)); without a call any rest. A page at the "
                      "head of the line that could have commenced (whole, or running on so) did not",
-    "PRIO": "STD -2 §4.3.2 p.21, §4.3.2.1 p.21: level 1 sent on the radio path before traffic of lower priority "
+    "ETI": "STD -4 §9.4 p.30: ETI = 1 exactly when an initial address of an external receiver (EB 1) is in the "
+           "batch ('When the ETI is set to 1, one or several initial addresses of external receivers shall be "
+           "sent in the batch'; valid for that batch only)",
+    "SI-NET": "STD -4 §5.3.1 Fig.5 p.15, §9.2 p.29-30, §9.3 p.30: the SI carries the channel's FSI and the "
+              "network's paging area and BAI as configured (scenario: channel fsi=, opt pa= bai=)",
+    "SSI-HOLD": "USER (our choice fe19b69, docs/SSI_TIME_RULES.md; the standard sets no schedule for an I1 01.00 "
+                "network): SSIT 0000 in every batch of an even subsequence of the hour (5 x cycle + subsequence), "
+                "0001 in the odd ones",
+    "SSI-TIME": "STD -4 §5.3.2.2-5.3.2.3 Fig.7-8 p.17: SSIT 0000 carries the local hour and day of the month, 0001 "
+                "the weekday (1 = Monday) and month (the harness runs on 2026-11-28 in UTC)",
+    "ZONE-HOURLY": "STD -4 §5.3.1.1 p.16: the zone is sent in the SSI at least once per hour to every pager (every "
+                   "batch type of every channel gets SSIT 0000 within any 3600 s)",
+    "PRIO":"STD -2 §4.3.2 p.21, §4.3.2.1 p.21: level 1 sent on the radio path before traffic of lower priority "
             "(level 2 before 3): no page of a lower priority commences while an eligible one of a higher "
             "priority of the same batch type waits",
     "VISITOR-PRIO": "STD -2 §4.3.2.1 p.21: level 1 traffic receives level 2 when routed to a visited network "
@@ -152,6 +164,7 @@ class Scenario:
         self.book = {}
         self.opt = {"lastnum-interval": 3600.0, "lastnum-ttl": 600.0, "group-fig16": 0, "long-exclusive": 0}
         self.refuse = set()     # line numbers of "@N! ..." lines: to be refused
+        self.start_hour = 12    # (start-slot: hour 12 of 2026-11-28, UTC)
         with open(path) as f:
             for lineno, line in enumerate(f, 1):
                 line = line.strip()
@@ -160,6 +173,8 @@ class Scenario:
                 w = line.split()
                 if w[0].startswith("@") and w[0].endswith("!"):
                     self.refuse.add(lineno)
+                if w[0] == "start":
+                    self.start_hour = int(w[1].split(":")[0])
                 if w[0] == "channel":
                     fsi = 30
                     for t in w[2:]:
@@ -251,6 +266,7 @@ def main():
         la_ext[int(q["la"], 16)] = q["ext"]
 
     # ---- per batch structure ----
+    zone_seen = {}
     for ch, bl in by_ch.items():
         prev = None
         for bt in bl:
@@ -267,6 +283,35 @@ def main():
                 c("RUNON-LAST")
             if any(m["kind"] == "rest" for m in bt["msgs"]):
                 c("REST")
+            # system information
+            c("ETI", "SI-NET", "SSI-HOLD", "SSI-TIME")
+            eti = int(any(x.get("ext") for x in bt["ia"]))
+            if bt["eti"] != eti:
+                v("ETI", b, ch, f"ETI {bt['eti']}, external initial addresses: {eti}")
+            if bt["fsi"] != dict(sc.channels)[ch] or bt["bai"] != int(sc.opt.get("bai", 0)) \
+               or bt["pa"] != int(sc.opt.get("pa", 0)):
+                v("SI-NET", b, ch, f"FSI {bt['fsi']} BAI {bt['bai']} PA {bt['pa']}")
+            want = ((bt["cycle"] * 5 + bt["ssn"]) & 1)
+            if bt["ssit"] != want:
+                v("SSI-HOLD", b, ch, f"SSIT {bt['ssit']} in subsequence {bt['cycle'] * 5 + bt['ssn']} of the hour")
+            hours = sc.start_hour + b // 4800
+            hour, day = hours % 24, 28 + hours // 24
+            wday = (5 + hours // 24) % 7 + 1        # 2026-11-28 is a Saturday (6, Monday = 1)
+            month = 11 if day <= 30 else 12
+            day = day if day <= 30 else day - 30
+            f = bt["ssif"]
+            if bt["ssit"] == 0 and ((f >> 6) & 31, (f >> 1) & 31) != (hour, day):
+                v("SSI-TIME", b, ch, f"SSIT 0000 hour {(f >> 6) & 31} day {(f >> 1) & 31}, network time {hour} h day {day}")
+            if bt["ssit"] == 1 and ((f >> 11) & 7, (f >> 7) & 15) != (wday, month):
+                v("SSI-TIME", b, ch, f"SSIT 0001 weekday {(f >> 11) & 7} month {(f >> 7) & 15}, network time {wday}/{month}")
+            if bt["ssit"] == 0:
+                zone_last = zone_seen.get((ch, bt["bt"]))
+                start_s = seconds(bl[0]["b"])
+                gap = seconds(b) - (seconds(zone_last) if zone_last is not None else start_s)
+                c("ZONE-HOURLY")
+                if gap > 3600:
+                    v("ZONE-HOURLY", b, ch, f"batch {bt['bt']}: SSIT 0000 {gap:.0f} s after the one before")
+                zone_seen[(ch, bt["bt"])] = b
             if bt["bt"] != batch_letter(ch, slot):
                 v("CH-BATCH", b, ch, f"slot {slot} carries batch {bt['bt']}, Fig.3: {batch_letter(ch, slot)}")
             if bt["len"] != (190 if slot == 15 else 154):
@@ -324,6 +369,13 @@ def main():
                     if r["id"] != pm["id"]:
                         v("REST", b, ch, f"the rest of {r['id']}, but {pm['id']} ran on")
             prev = bt
+        # (and to the end of the run: a batch type that got no SSIT 0000 for an hour)
+        end_s = seconds(bl[-1]["b"])
+        for btype in {x["bt"] for x in bl}:
+            last = zone_seen.get((ch, btype))
+            gap = end_s - (seconds(last) if last is not None else seconds(bl[0]["b"]))
+            if gap > 3600:
+                v("ZONE-HOURLY", bl[-1]["b"], ch, f"batch {btype}: no SSIT 0000 in the last {gap:.0f} s of the run")
 
     # ---- initial address per message (per channel), stage order ----
     ia_pool = {}                    # ch -> list of [b, la, for, id, used]

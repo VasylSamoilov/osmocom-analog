@@ -25,8 +25,9 @@ Checked: the checker rule(s) and the scenarios (`src/test/ermes_sched/*.scn`) th
 | Batch structure I/J/K (Table 1, Fig.4) | §4.4 p.12-13 | S-enc, S-dec | `code.c`, `frame.c` | CAPACITY (5+I+J+9K = length, J formula, K bound, partition sum), all scenarios; plain_pages fills a batch (31 IAs, J=1, K=13) |
 | Version compatibility, IVR1 | §4.6 p.14 | S-enc | an I1 01.00 network | not checked (SSI not in the trace; test_ermes_code) |
 | Sync partition PR, SW1 | §5.2 p.15 | S-enc, S-dec | `frame.c` | not checked (bits; test_ermes_code) |
-| SI words: country, operator, PA, ETI, BAI, FSI, cycle, SSN, batch | §5.3.1 p.15-16 | S-enc, S-dec | `frame.c` | not checked (not in the trace) |
-| SSI 0000 / 0001; cycling of all 13 SSIT values ("shall") | §5.3.2 p.16-17 | S-enc | default `--ssi hold` sends only 0000/0001 (our choice fe19b69, captures; ERMES-FACTS C17); 13 values only in `--ssi cycle` | not checked |
+| SI words: country, operator, PA, ETI, BAI, FSI, cycle, SSN, batch | §5.3.1 p.15-16 | S-enc, S-dec | `frame.c` | SI-NET (FSI, BAI, PA as configured), ETI; cycle/SSN/batch as the trace's time slot; country/operator not checked; idle_hour, all scenarios |
+| SSI 0000 / 0001; cycling of all 13 SSIT values ("shall") | §5.3.2 p.16-17 | S-enc | default `--ssi hold` sends only 0000/0001 (our choice fe19b69, captures; ERMES-FACTS C17); 13 values only in `--ssi cycle` | SSI-HOLD (the hold schedule), SSI-TIME (hour, day; weekday, month: Fig.7-8 p.17); the 13-value cycle is not what we send (our choice, for the user) |
+| Zone in the SSI at least once an hour to every pager | §5.3.1.1 p.16 | S-enc | hold: 0000 in every batch of even subsequences | ZONE-HOURLY (every batch type of every channel within 3600 s); idle_hour (87 min) |
 | Address partition: own batch type only, highest IA first, descending; <= 140 codewords; APT always | §5.4 p.18 | S-enc, S-dec | `frame.c` sorts the IAs | IA-DESC (non-increasing: one IA per message), IA-TYPE, CAPACITY |
 | PAD in a batch with message codewords and no IA | -5 §7.1.2 Fig.4 p.17, §7.8 Fig.16 p.23 (receiver tests); OBS NEC 2026-11-27 | S-enc | `frame.c`; our choice 2289309/ba98a15 | PAD (only then, never next to an IA, never in an idle batch) |
 | Message header LA 22, MN 5, EB 1, AII 1, VIF 7 | §5.5.1 Fig.10 p.18 | S-enc, S-dec | `frame.c` ermes_header_words | kind and number only (trace); the bits by test_ermes_code |
@@ -42,8 +43,8 @@ Checked: the checker rule(s) and the scenarios (`src/test/ermes_sched/*.scn`) th
 | MD before, between and after messages; idle codeblocks of MDs | §5.5.5-5.5.7 p.23 | S-enc, S-dec | | CAPACITY (message codewords + idle + leading MD = 9K), REST (no MD before a rest) |
 | BCH(30,18), interleaving 9 x 30, modulation | §6-§8 (p. from toc) | S-enc, S-dec | `code.c`, `dsp.c` | N/A for the scheduler (test_ermes_code) |
 | FSI/FSN (Fig.18) | §9.2 p.29-30 | S-enc | `code.c` ermes_fsi_has_fsn, book `fsn=` | FSN; group_two_channels, group_spread_channels, mixed_load, options (FSN 12 on FSI 28: refused) |
-| BAI | §9.3 p.30, §9.5.2 p.31 | S-enc, S-dec | `--bai` per network | not checked (SI not in the trace) |
-| ETI = 1 exactly with an external receiver's IA in the batch | §9.4 p.30 | S-enc, S-dec | `frame.c` | not checked (SI not in the trace; a gap to close with an `eti` key) |
+| BAI | §9.3 p.30, §9.5.2 p.31 | S-enc, S-dec | `--bai` per network | SI-NET (as configured); idle_hour (BAI 1) |
+| ETI = 1 exactly with an external receiver's IA in the batch | §9.4 p.30 | S-enc, S-dec | `frame.c` | ETI; idle_hour, options, hour_wrap |
 | Individual call: IA in its own batch, message in the same or a later batch (+0..+15), one IA per message | §10.2 p.31, §10.8.1 p.34 | S-enc, S-dec | the encoder always uses the IA's batch (our choice C4) | IA-PER-MSG, IA-ORPHAN, IA-TYPE |
 | Message number + 1 from the previous one, 1..31 | §10.2 p.31, -2 §4.3.1.3 p.18 | S-enc, S-dec | `numbers.c`, book | NUM (31 -> 1 in plain_pages and mixed_load) |
 | Group call: 3 stages, CTA, number 00000 | §10.3 p.32-33 | S-enc, S-dec | `scheduler.c` group_* | PTR-AFTER-IA, TEXT-AFTER-PTR, TEXT-NUM0, SAME-CTA; group_* scenarios, ctap17, lastnum_filler, hour_wrap, mixed_load |
@@ -128,8 +129,7 @@ Limits of these results:
 
 ## Gaps of the verifier (not checked yet)
 
-- The SI/SSI words (ETI, BAI, FSI, SSIT) and the bit fields of headers and AIFs are not in the trace;
-  ETI per batch is the one that depends on scheduling (§9.4 p.30) and should be added.
+- The bit fields of headers and AIFs are not in the trace (test_ermes_code checks them).
 - Retransmission spacing, book `type=`/`maxlen=` refusals.
 - The run-time paths no scenario reaches yet: a lastnum cancelled while pending and the TTL drop
   (a full batch is needed), `--long-exclusive`.

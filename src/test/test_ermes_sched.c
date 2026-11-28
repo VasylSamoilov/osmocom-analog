@@ -227,9 +227,11 @@ static void trace_batch(const ermes_t *ermes, const ermes_batch_time_t *t, const
 
 	(void)nfill;
 	(void)n;
-	printf("{\"type\":\"batch\",\"b\":%llu,\"rel\":%llu,\"ch\":%d,\"cycle\":%d,\"ssn\":%d,\"slot\":%d,\"bt\":\"%c\",\"len\":%d,\"ia\":[",
+	printf("{\"type\":\"batch\",\"b\":%llu,\"rel\":%llu,\"ch\":%d,\"cycle\":%d,\"ssn\":%d,\"slot\":%d,\"bt\":\"%c\",\"len\":%d,"
+	       "\"eti\":%d,\"bai\":%d,\"pa\":%d,\"fsi\":%d,\"ssit\":%d,\"ssif\":%u,\"ia\":[",
 	       (unsigned long long)ermes->batch_abs, (unsigned long long)(ermes->batch_abs - first_b), ermes->channel,
-	       t->cycle, t->ssn, t->slot, ermes_batch_name(t->batch), ermes_batch_length(t->slot));
+	       t->cycle, t->ssn, t->slot, ermes_batch_name(t->batch), ermes_batch_length(t->slot),
+	       l->eti, l->bai, l->pa, l->fsi, l->ssit, l->ssif);
 	for (i = 0; i < l->nia; i++) {
 		const ermes_page_t *p;
 		int filler;
@@ -241,6 +243,8 @@ static void trace_batch(const ermes_t *ermes, const ermes_batch_time_t *t, const
 		       page_kind(p, filler), filler ? 0 : msgs[idx]->id);
 		if (!filler && idx < ngroup)
 			printf(",\"ctap\":%d", slot[idx]);
+		if (p->external)
+			printf(",\"ext\":1");
 		printf("}");
 	}
 	printf("],\"pad\":%d,\"apt\":%d,\"k\":%d,\"idle\":%d,\"msgs\":[", l->pad, l->apt, l->k, l->idle_cw);
