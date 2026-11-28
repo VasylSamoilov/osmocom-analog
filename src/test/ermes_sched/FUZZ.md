@@ -23,11 +23,13 @@ pointer with a `--group-fig16` initial address, a member's own long message duri
 
 2026-11-28, review: seeds 1-600 and 1000-1200 without violations with the rules LONG-EXCL, PACK,
 DUE, NO-STARVE and the restated PRIO, ENTRY-FIRST, DEFER-EDF, after the scheduler's filling of a
-batch (step aside, due first, aging, first fit decreasing; docs/ERMES.md "Filling a batch"). The
-wait from eligible to the first transmission against before (seeds 1-600, p90 in time slots): page
-p2 180 -> 165, page p3 222 -> 190, long p2 163 -> 150, lastnum 135 -> 113; medians and maxima about
-the same; DONE bound notes 13331 -> 10966. First fit decreasing alone gained nothing over the arrival
-order (p90 a few time slots worse, bound notes 10706 -> 10966).
+batch (step aside, due first; docs/ERMES.md "Filling a batch"). First fit decreasing was tried and
+taken out (it gained nothing over the arrival order: p90 a few time slots worse, bound notes 10706
+-> 10966). 2026-11-29, with aging one class up per 4 batches left out (no jump to the front): the
+wait from eligible to the first transmission against before the packing (seeds 1-600, p90 in time
+slots): page p2 180 -> 162, page p3 222 -> 191, long p2 163 -> 149, long p3 177 -> 159, lastnum 135
+-> 110, page p1 118 -> 117; medians the same within one time slot (page p1 11 -> 12), maxima the
+same or lower; DONE bound notes 13331 -> 10730; member drops unchanged.
 
 `fuzz.py <test_ermes_sched> <out dir> --seeds A-B --jobs N` runs the seeds in parallel (niced to 10),
 each through the harness and the checker (`check_trace.check`, in the worker; refusals are counted,
