@@ -46,8 +46,11 @@ typedef struct ermes_ctap_slot {
 	int			ia_left;	/* whose stage 1 (initial address) is still to send */
 	int			left;		/* whose stage 2 (pointer) is still to send */
 	uint64_t		last_pointer_at;	/* the batch of the last stage 2 (scheduler), 0 = none */
-	double			first, last;	/* network time of the first and last member's initial address */
-	double			free_at;	/* hold: network time it becomes free */
+	/* the batches (ermes->batch_abs + 1, 0 = none) of the first and the last member's initial
+	 * address: the members' search counted in batches (§10.8.2, ermes_group_searching) */
+	uint64_t		first_ia, last_ia;
+	double			first;		/* network time of the first one (log text only); the
+						 * hold ends 16 batches after last_ia */
 	/* its receivers on this channel: they get no other message while it is addressing or
 	 * message; in hold they do */
 	uint32_t		member[ERMES_GROUP_MAX_MEMBERS];
@@ -66,6 +69,9 @@ typedef struct ermes {
 	int			started;
 	double			clock_start;		/* network time of the first batch (s since the epoch) */
 	uint64_t		cw_sent;		/* codewords sent since */
+	uint64_t		batch_abs;		/* the time slot being sent, counted on from its index
+							 * in the hour at the start (ermes_batch_index):
+							 * never wraps, the same on every channel */
 	int			ssit_next;		/* batch counter of the --ssi test schedules */
 	int			skip_bits;		/* bits of the first batch already past at start (UTC lock) */
 	double			relock_s;		/* s the batch being built starts earlier (UTC re-lock) */

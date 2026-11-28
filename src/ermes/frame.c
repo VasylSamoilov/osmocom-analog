@@ -533,12 +533,13 @@ int ermes_build_batch_fill(const ermes_network_t *net, const ermes_batch_time_t 
 		}
 		/* runs on: the header and at least one data word here, the rest in the next batches. It
 		 * is the last message of the batch, so (in ascending order, below) only when no message
-		 * of a higher local address is placed; otherwise it waits for a later batch */
+		 * of a higher local address is placed; otherwise it waits for a later batch. A page
+		 * marked whole (other traffic while a group call is on) never runs on: it waits */
 		for (j = 0, k = 1; j < nplaced; j++) {
 			if (goes_after(&pages[placed[j].page], &pages[i]))
 				k = 0;
 		}
-		if (carry && room >= 3 && k) {
+		if (carry && room >= 3 && k && !pages[i].whole) {
 			memcpy(stage + nstage, whole, room * sizeof(uint32_t));
 			placed[nplaced].page = i;
 			placed[nplaced].off = nstage;
@@ -556,15 +557,18 @@ int ermes_build_batch_fill(const ermes_network_t *net, const ermes_batch_time_t 
 
 	/* Fillers (the automatic lastnum): only in the room the real pages left, never at their cost.
 	 * Not when a real page was left out or runs on into the next batch (the run-on message is the
-	 * last one), not when the batch carries on a message that does not end here, and not in a
-	 * batch that gets a PAD (no initial address of its own: a group call's stage 2 or 3, or the
-	 * rest of a message alone) - the filler's initial address would take the PAD's place. Each
-	 * needs: an initial address that does not cost a codeblock (Table 1 p.13: K <= (149 - I -
-	 * J)/9, J = 9 - MOD(4 + I, 9); one more initial address replaces an APT while J > 1, with J = 1
-	 * it starts a new set of nine and K goes down), and its whole message (header, OPID if any,
-	 * delimiter) in the codewords still free. The ones that do not fit are left out; a shorter one
-	 * after them may still go. */
-	if (num_fill && sent == num_pages && !(carry && carry->count) && !(nia == 0 && (nmsg > 1 || carried))) {
+	 * last one), and not when the batch carries on a message that does not end here. They may go
+	 * with a group call's stages (2 and 3 are messages of the individual form, -4 §10.3 p.32) and
+	 * in a batch that would get a PAD (no initial address of its own: stage 2 or 3, or the rest of
+	 * a message): the filler's initial address then takes the PAD's place. The PAD is only there
+	 * "to occupy start of address partition" (-5 §7.8 Fig.4 p.17: PADs next to a real initial
+	 * address; Fig.16 p.23); a real initial address occupies it as well. Each needs: an initial
+	 * address that does not cost a codeblock (Table 1 p.13: K <= (149 - I - J)/9, J = 9 - MOD(4 +
+	 * I, 9); one more initial address replaces an APT while J > 1, with J = 1 it starts a new set
+	 * of nine and K goes down; I 0 -> 1 in place of the PAD never does), and its whole message
+	 * (header, OPID if any, delimiter) in the codewords still free. The ones that do not fit are
+	 * left out; a shorter one after them may still go. */
+	if (num_fill && sent == num_pages && !(carry && carry->count)) {
 		for (i = num_pages; i < num_pages + num_fill && nia < ERMES_MAX_IA; i++) {
 			if (pages[i].no_ia || pages[i].ia_only || pages[i].group_pointer || pages[i].last
 			 || ermes_is_cta(pages[i].local_address)
@@ -612,7 +616,8 @@ int ermes_build_batch_fill(const ermes_network_t *net, const ermes_batch_time_t 
 	 * partition", Fig.16 "4*PAD ... GROUP MESSAGE"; TBR 7 p.27). Receivers and decoders such as
 	 * PDW skip the message partition of a batch with no initial address: group calls (stage 2 and
 	 * 3) and continued messages (§10.5) were lost there. It costs no room: with 0 or 1 initial
-	 * address the address partition is the same 9 codewords. */
+	 * address the address partition is the same 9 codewords. Any other initial address (a page
+	 * or a lastnum filler) makes it unnecessary. */
 	pad = (nia == 0 && (nmsg > 1 || carried));
 
 	/* synchronization partition (§5.2 p.15): fixed words */

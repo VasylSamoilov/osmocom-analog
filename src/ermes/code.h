@@ -165,6 +165,33 @@ int ermes_batch_length(int slot);
 /* Codeword offset of time slot 0..15 from the start of its subsequence */
 int ermes_batch_offset(int slot);
 
+/* Time slots counted: the index of a time slot in the hour (sequence), 0..4799, and the slots from
+ * one to another, forward, across the hour (a sequence of 60 cycles of 5 subsequences of 16) */
+#define ERMES_SEQUENCE_BATCHES	(ERMES_CYCLES * ERMES_SUBSEQUENCES * ERMES_BATCHES)
+static inline int ermes_batch_index(int cycle, int ssn, int slot)
+{
+	return (cycle * ERMES_SUBSEQUENCES + ssn) * ERMES_BATCHES + slot;
+}
+static inline int ermes_batches_between(int from, int to)
+{
+	return ((to - from) % ERMES_SEQUENCE_BATCHES + ERMES_SEQUENCE_BATCHES) % ERMES_SEQUENCE_BATCHES;
+}
+
+/* Group calls (§10.8.2 p.35): a member searches 12 s from the start of the batch with its initial
+ * address, counted in batches: 12 s = a subsequence = 16 batches. A message for it (stage 2, the
+ * group text) must begin in one of the 15 batches after that batch (+1..+15; +16 begins at 12 s,
+ * too late), the group text within 15 batches of the first member's; a CTAP is free again from the
+ * 16th batch after the last member's initial address. */
+#define ERMES_GROUP_SEARCH_BATCHES	16
+static inline int ermes_group_searching(long long batches_since_ia)
+{
+	return batches_since_ia >= 1 && batches_since_ia < ERMES_GROUP_SEARCH_BATCHES;
+}
+static inline int ermes_ctap_reusable(long long batches_since_last_ia)
+{
+	return batches_since_last_ia >= ERMES_GROUP_SEARCH_BATCHES;
+}
+
 /* Table 1 note 1 p.13: number of APTs after I initial addresses */
 int ermes_apt_count(int num_ia);
 
