@@ -36,6 +36,37 @@ its own `uhd_receive()` and a channelizer per ARFCN, which caused RX
 overflows during its setup pauses and grew linearly in CPU; it moved to
 `sdr_open` (80145d8) and the bank (2026-11-27).
 
+## Device drivers and their options
+
+Each driver's options exist only when the program is built with it (configure
+`--with-uhd`, `--with-soapy`, `--with-rpitx`, `--with-rtlsdr`, each by default
+"check").
+
+| Driver | Unified (one device) | Split mode (TX and RX devices) | Built with |
+|---|---|---|---|
+| UHD (`uhd.c`) | `--sdr-uhd` | `--sdr-tx-uhd`, `--sdr-rx-uhd` | libuhd (pkg-config) |
+| SoapySDR (`soapy.c`) | `--sdr-soapy` | `--sdr-tx-soapy`, `--sdr-rx-soapy` | SoapySDR (pkg-config) |
+| rpitx (`rpitx.c`), TX only | `--sdr-rpitx` (kept for old command lines) | `--sdr-tx-rpitx` | librpitx (Raspberry Pi) |
+| RTL-SDR on librtlsdr (`rtl.c`), RX only | - | `--sdr-rx-rtl` | dlopen() only: `librtlsdr.so.0` is loaded at run time, no -dev package needed |
+
+**One-directional devices.**
+- `--sdr-rx-rtl` alone is an RX-only SDR; `--sdr-tx-rpitx` alone is a TX-only one. `sdr_configure()` sets `--sdr-rx-only` / `--sdr-tx-only` for them and runs them as the unified device.
+- With a device for the other direction they form the split pair: e.g. `--sdr-tx-uhd --sdr-rx-rtl` on a PC, `--sdr-tx-rpitx --sdr-rx-rtl` on a Pi.
+
+**`--sdr-rx-rtl` parameters.** The per-direction options apply as for every RX device:
+- **Device:** `--sdr-rx-device-args index=<n>` or `serial=<serial>` (default: the first stick). Alone, `--sdr-device-args` works as well.
+- **Gain:** `--sdr-rx-gain` in dB (manual). Not given or 0: the tuner's automatic gain. The RTL2832's digital AGC is always off.
+- **Rate:** libsdr's rate selection, from the RTL2832U's exact rates: 0.96, 1.024, 1.152, 1.2, 1.44, 1.536, 1.6, 1.8, 1.92, 2.048, 2.304, 2.4, 2.56 MS/s (2.88 and 3.2 are exact but above the stick's 80 % limit). A rate whose read-back (whole Hz) differs is refused. A given `--sdr-samplerate` such as 1 MS/s still runs 0.027 ppm off; the selection offers only exact ones.
+- **Bandwidth:** `--sdr-rx-bandwidth`, or the rate. It selects the R820T's IF filter and the IF.
+- **Correction:** `--sdr-rtl-correction 0|1` (default 1): the stream's centre is moved back by its computed error (`rtl_centre.c`, `docs/SDR-CLOCK-CALIBRATION.md` E). The same option acts on an RTL via SoapySDR. Only the R820T and the RTL-SDR Blog V4's R828D with osmocom librtlsdr 2.0.2 or later are corrected; anything else is left as it is, with a NOTICE.
+- **Bias tee:** `--sdr-rtl-bias-tee 0|1` (default 0). `rtlsdr_set_bias_tee()` is called with it at every open, so the port is off unless asked for. Measure 0 V on the antenna port before cabling it to another device. The Linux DVB driver must be blacklisted, because it switches the bias tee on itself (section E, "Prerequisite").
+- **HF:** `--sdr-rtl-direct-sampling 1|2` for sticks with the direct-sampling input. The tuner is off and there is no correction. The Blog V4 upconverts HF itself (from 0.5 MHz).
+- **LO offset:** not possible (no tuning stage after the LO). One given is reported and not used; the channel placement keeps the DC off the channels, as for Soapy devices without one.
+- **`--sdr-ppm`:** scales the frequency asked for, as with SoapySDR. `rtlsdr_set_freq_correction()` is not used.
+- **Lost samples:** the async reader's ring is 8 M samples. Samples lost when it is full are handed over as a gap and zero-filled, so the time line stays.
+
+Why not SoapySDR for the RTL: the same librtlsdr calls (section E), less CPU (no second ring and conversion thread in SoapyRTLSDR), and libsdr knows exactly what was set. `--sdr-rx-soapy` / `--sdr-soapy driver=rtlsdr` keep working, with the same centre correction.
+
 ## Goal
 
 One radio, many networks: an SDR backend owns the device; the programs (nmt,

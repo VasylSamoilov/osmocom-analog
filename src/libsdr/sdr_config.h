@@ -74,6 +74,13 @@ typedef struct sdr_config {
 	int		tx_rpitx;		/* --sdr-tx-rpitx */
 	int		rx_uhd;			/* --sdr-rx-uhd */
 	int		rx_soapy;		/* --sdr-rx-soapy */
+	/* RTL-SDR on librtlsdr (rtl.c), RX only; not under HAVE_RTLSDR (the layout is the same
+	 * everywhere). rtl: the RX device in unified mode (--sdr-rx-rtl without a TX device) */
+	int		rx_rtl;			/* --sdr-rx-rtl */
+	int		rtl;
+	int		rtl_correction;		/* --sdr-rtl-correction: the stream's centre corrected (RTL, also via Soapy) */
+	int		rtl_bias_tee;		/* --sdr-rtl-bias-tee: 5 V on the antenna port (default 0: off) */
+	int		rtl_direct_sampling;	/* --sdr-rtl-direct-sampling: 0 off, 1 I, 2 Q branch (HF) */
 	/* Bandwidth hint for auto rate selection */
 	double		bandwidth_hint;		/* Total required bandwidth (Hz) */
 	int		bandwidth_hint_set;	/* Flag: bandwidth hint was provided */

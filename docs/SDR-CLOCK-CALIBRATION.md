@@ -767,7 +767,7 @@ Commits: 0c34b92 (`tune_result` log), 19a34c3 (the device table and the LO plan)
   - **Edge case left:** an offset given, on a device without a tuning stage, with a band program. `soapy.c` drops the offset (and says so), but the plan took it as applied, so the band is not shifted off the DC.
 - **LO in the middle (above MCR / 4):** `sdr.c`'s placement moves a program's own channels off the DC (one channel bandwidth), and a band program's band too. A backend's clients and osmoradio's stations are not moved. The NOTICE says so: keep them off the centre by a few kHz, and expect the IQ mirror about 42 dB down.
 - **RTL true centre** (`sdr_rtl_centre()`, librtlsdr 2.0.3 / RTL-SDR Blog formulas: the tuner IF from the bandwidth, the PLL's `vco_div`, the DDC register truncated). `soapy.c` computes the stream's real centre at every RX tune, rate change and bandwidth, only for SoapyRTLSDR's hardware key "R820T".
-  - **Update (evening, commits f44ba01, f69c420, 630a13e): the NCO is on by default now** (`OSMO_RTL_NCO=0` turns it off). The GSM check did not close because the R820T's LO sits a quarter SDM step above the driver's formula; see "RTL: why the NCO did not close" below. The two points under "To do before turning the NCO on":
+  - **Update (evening, commits f44ba01, f69c420, 630a13e): the NCO is on by default now** (`OSMO_RTL_NCO=0` turned it off; since the RTL driver commit it is `--sdr-rtl-correction 0`). The GSM check did not close because the R820T's LO sits a quarter SDM step above the driver's formula; see "RTL: why the NCO did not close" below. The two points under "To do before turning the NCO on":
     1. Libraries without the Hz formula are refused, with a NOTICE, by what they export (93f4207); tested only against the installed library:
        - the Blog's (it exports `rtlsdr_check_dongle_model()`, declared `RTLSDR_API` in its header);
        - osmocom 2.0.0/2.0.1 (soname .so.2);
@@ -950,6 +950,37 @@ Work files: `~/.cache/sdrangel-rp-ermes/rtl/` (`gsmgrid.py`, `tone169.py`, `tone
   | LTE 3676 | -0.213 ± 0.017 | -0.014 ± 0.017 |
 
   - Within 0.02 ppm at every cell with the correction. No overflows logged; GSM run 8 s / 1.0 s CPU, LTE 16.7 s / 5.3 s.
+
+**The RTL as a libsdr driver: `--sdr-rx-rtl` (user's decision; options instead of the environment switches).**
+- **What changed:**
+  - The prototype became `rtl.c`, the backend on librtlsdr (`docs/SDR-BACKEND.md`, "Device drivers and their options").
+  - The correction moved to `rtl_centre.c`, shared with `soapy.c`.
+  - `OSMO_RTL_NCO` is replaced by `--sdr-rtl-correction 0|1`, which acts on both paths. `OSMO_RTL=direct` is replaced by `--sdr-rx-rtl`.
+  - The bias tee is switched off at every open (`--sdr-rtl-bias-tee`).
+  - Configure has `--with-rtlsdr`: it needs only dlopen(), the library is loaded at run time.
+- **Comparison on the V4** (`rtl/optcmp/`, 4 rounds interleaved, correction on, carrier - timing in ppm):
+
+  | Cell | `--sdr-rx-rtl` | Soapy (`--sdr-soapy driver=rtlsdr`) |
+  |---|---|---|
+  | GSM ARFCN 76 | -0.016 ± 0.015 (0.96 MS/s, 6.7 s, 0.80 s CPU) | -0.018 ± 0.007 (1.024 MS/s, 8.1 s, 0.99 s CPU) |
+  | LTE 3575 | +0.007 ± 0.007 | +0.016 ± 0.015 |
+  | LTE 3676 | +0.035 ± 0.018 | -0.026 ± 0.022 |
+  | LTE run (1.92 MS/s both) | 14.6 s, 4.8 s CPU | 15.6 s, 4.7 s CPU |
+
+  - The same within the run-to-run noise. Overflows logged: none in either.
+  - The GSM CPU saving is partly the rate: the RTL driver's list has the exact 0.96 MS/s, which Soapy's list doesn't. At the same 1.92 MS/s (LTE) the CPU is the same. The decoders dominate there.
+- **Split pair** `ermes -k 9 --sdr-tx-uhd --sdr-rx-rtl --sdr-samplerate 960000` (`rtl/ermes_split.log`, 40 s):
+  - the B210 sent into its loopback, the V4 received by antenna;
+  - 46 batches received, 0 codewords in error, no overflow;
+  - the main loop's longest pass 3.6 ms.
+- **Checked as well:**
+  - `--sdr-rx-device-args serial=...`;
+  - the automatic gain (no `--sdr-rx-gain`);
+  - `--sdr-rtl-correction 0` on both paths (carrier - timing back to -0.23 / -0.26 at ARFCN 76).
+- **Builds:**
+  - `--without-rtlsdr`: compiles, 0 warnings; `--sdr-rx-rtl` is not an option there.
+  - `--without-soapy --without-uhd`: compiles after guarding two `soapy_select_bandwidth()` calls, which never built without SoapySDR. 11 unused-variable warnings of that configuration remain, in `sdr.c` / `sdr_config.c`.
+  - rpitx: not buildable here (no librpitx); to check on the Pi.
 
 **Remaining:**
 - the quarter step is measured on two units (one R820T, one R828D Blog V4), each at mix dividers 2 and 16;

@@ -88,6 +88,9 @@ int main(void)
 		r = sdr_device_rule(SDR_API_SOAPY, "driver=rtlsdr");
 		snprintf(text, sizeof(text), "%s: +-%.0f Hz at 2.4 MS/s, +-%.0f at 2.048, bandwidth %.0f", r->name, sdr_usable_half(r, 2.4e6), sdr_usable_half(r, 2.048e6), sdr_device_bandwidth(r, 2.4e6, 0));
 		check(r->rtl_pll && fabs(sdr_usable_half(r, 2.4e6) - 850000) < 1 && fabs(sdr_usable_half(r, 2.048e6) - 819200) < 1 && sdr_device_bandwidth(r, 2.4e6, 0) == 2.4e6, text);
+		r = sdr_device_rule(SDR_API_RTL, "serial=00000001");
+		snprintf(text, sizeof(text), "%s: +-%.0f Hz at 2.4 MS/s, the same rule as via Soapy", r->name, sdr_usable_half(r, 2.4e6));
+		check(r->api == SDR_API_RTL && r->rtl_pll && fabs(sdr_usable_half(r, 2.4e6) - 850000) < 1 && sdr_device_bandwidth(r, 2.4e6, 0) == 2.4e6, text);
 		r = sdr_device_rule(SDR_API_SOAPY, "driver=lime,serial=1");
 		snprintf(text, sizeof(text), "%s: +-%.0f Hz at 5 MS/s, bandwidth %.0f for a 200 k span, %.0f for 2 M", r->name, sdr_usable_half(r, 5e6), sdr_device_bandwidth(r, 5e6, 200e3), sdr_device_bandwidth(r, 5e6, 2e6));
 		check(fabs(sdr_usable_half(r, 5e6) - 1.5e6) < 1 && sdr_device_bandwidth(r, 5e6, 200e3) == 1.4e6 && fabs(sdr_device_bandwidth(r, 5e6, 2e6) - 2.4e6) < 1, text);

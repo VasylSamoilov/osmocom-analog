@@ -39,6 +39,9 @@ enum paging_signal;
 #ifdef HAVE_UHD
 #include "uhd.h"
 #endif
+#ifdef HAVE_RTLSDR
+#include "rtl.h"
+#endif
 #include "rpitx.h"
 
 static int got_init = 0;
@@ -57,6 +60,7 @@ void sdr_config_init(void)
 	sdr_config->tune_args = "";
 	sdr_config->timestamps = 1;
 	sdr_config->rpitx_ratio = RPITX_DEFAULT_RATIO;
+	sdr_config->rtl_correction = 1;
 	sdr_config->filter_bank = -1;
 	sdr_config->iq_status = 1;
 
@@ -198,6 +202,34 @@ void sdr_config_print_help(void)
 	printf("        when the first one keys off, the second one gets a short glitch.\n");
 	printf("        (default = %.2f)\n", sdr_config->rpitx_ratio);
 #endif
+#ifdef HAVE_RTLSDR
+	printf("    --sdr-rx-rtl\n");
+	printf("        Use an RTL-SDR (RTL2832U) straight on librtlsdr for the RX device, RX\n");
+	printf("        only (loaded at run time: librtlsdr.so.0). Alone it is an RX-only SDR;\n");
+	printf("        with a TX device (--sdr-tx-uhd, --sdr-tx-rpitx, ...) the split pair.\n");
+	printf("        --sdr-rx-device-args index=<n> or serial=<serial> (default: the first),\n");
+	printf("        --sdr-rx-gain <dB> (not given or 0: the tuner's automatic gain); the\n");
+	printf("        rate and bandwidth as for every device. Via SoapySDR it works too\n");
+	printf("        (--sdr-rx-soapy, driver=rtlsdr), with more CPU.\n");
+	printf("    --sdr-rtl-bias-tee 0 | 1\n");
+	printf("        5 V DC on the antenna port (bias tee) for an active antenna or LNA.\n");
+	printf("        WARNING: never into a TX output, a loopback cable, an attenuator or a\n");
+	printf("        DC-coupled input: measure 0 V on the port before cabling it to another\n");
+	printf("        device. (default = 0: off, switched off at every open)\n");
+	printf("    --sdr-rtl-direct-sampling 0 | 1 | 2\n");
+	printf("        HF below 28.8 MHz on the RTL2832U's ADC directly (1: I, 2: Q branch),\n");
+	printf("        for sticks with that mod (the RTL-SDR Blog V3 uses 2); the tuner is off,\n");
+	printf("        no centre correction. Not for the Blog V4 (it upconverts HF itself).\n");
+	printf("        (default = 0)\n");
+#endif
+#if defined(HAVE_RTLSDR) || defined(HAVE_SOAPY)
+	printf("    --sdr-rtl-correction 0 | 1\n");
+	printf("        RTL-SDR (R820T, R828D on the RTL-SDR Blog V4, osmocom librtlsdr 2.0.2+):\n");
+	printf("        move the stream back by what its centre is off the frequency asked for\n");
+	printf("        (the tuner's PLL grid, up to 330 Hz at 900 MHz; docs/SDR-CLOCK-\n");
+	printf("        CALIBRATION.md E); --sdr-rx-rtl and SoapySDR alike. Other tuners and\n");
+	printf("        libraries are left as they are. (default = 1)\n");
+#endif
 	printf("\nUpconverter options:\n");
 	printf("    --sdr-upconverter <Hz>\n");
 	printf("        Upconverter offset (Hz) for both TX and RX. Can be positive or negative.\n");
@@ -298,11 +330,20 @@ void sdr_config_print_hotkeys(void)
 #define	OPT_SDR_IQ_STATUS	1553
 #define	OPT_SDR_CLOCK_TRIM	1554
 #define	OPT_SDR_CLOCK_LOG	1555
+#define	OPT_SDR_RX_RTL		1556
+#define	OPT_SDR_RTL_CORRECTION	1557
+#define	OPT_SDR_RTL_BIAS_TEE	1558
+#define	OPT_SDR_RTL_DIRECT_SAMPLING 1559
 
 void sdr_config_add_options(void)
 {
+	/* a backend's options only where it is built in */
+#ifdef HAVE_UHD
 	option_add(OPT_SDR_UHD, "sdr-uhd", 0);
+#endif
+#ifdef HAVE_SOAPY
 	option_add(OPT_SDR_SOAPY, "sdr-soapy", 0);
+#endif
 #ifdef HAVE_RPITX
 	option_add(OPT_SDR_RPITX, "sdr-rpitx", 0);
 #endif
@@ -348,10 +389,14 @@ void sdr_config_add_options(void)
 	option_add(OPT_SDR_RX_TUNE_ARGS, "sdr-rx-tune-args", 1);
 	option_add(OPT_SDR_TX_CLOCK_SOURCE, "sdr-tx-clock-source", 1);
 	option_add(OPT_SDR_RX_CLOCK_SOURCE, "sdr-rx-clock-source", 1);
+#ifdef HAVE_UHD
 	option_add(OPT_SDR_TX_UHD, "sdr-tx-uhd", 0);
-	option_add(OPT_SDR_TX_SOAPY, "sdr-tx-soapy", 0);
 	option_add(OPT_SDR_RX_UHD, "sdr-rx-uhd", 0);
+#endif
+#ifdef HAVE_SOAPY
+	option_add(OPT_SDR_TX_SOAPY, "sdr-tx-soapy", 0);
 	option_add(OPT_SDR_RX_SOAPY, "sdr-rx-soapy", 0);
+#endif
 #ifdef HAVE_RPITX
 	option_add(OPT_SDR_TX_RPITX, "sdr-tx-rpitx", 0);
 	option_add(OPT_SDR_RPITX_RATIO, "sdr-rpitx-ratio", 1);
@@ -365,6 +410,14 @@ void sdr_config_add_options(void)
 	option_add(OPT_SDR_FILTER_BANK, "sdr-filter-bank", 1);
 	option_add(OPT_SDR_BACKEND, "sdr-backend", 1);
 	option_add(OPT_SDR_IQ_STATUS, "sdr-iq-status", 1);
+#ifdef HAVE_RTLSDR
+	option_add(OPT_SDR_RX_RTL, "sdr-rx-rtl", 0);
+	option_add(OPT_SDR_RTL_BIAS_TEE, "sdr-rtl-bias-tee", 1);
+	option_add(OPT_SDR_RTL_DIRECT_SAMPLING, "sdr-rtl-direct-sampling", 1);
+#endif
+#if defined(HAVE_RTLSDR) || defined(HAVE_SOAPY)
+	option_add(OPT_SDR_RTL_CORRECTION, "sdr-rtl-correction", 1);
+#endif
 }
 
 int sdr_config_handle_options(int short_option, int argi, char **argv)
@@ -611,6 +664,28 @@ int sdr_config_handle_options(int short_option, int argi, char **argv)
 		return -EINVAL;
 #endif
 		break;
+#ifdef HAVE_RTLSDR
+	case OPT_SDR_RX_RTL:
+		sdr_config->rx_rtl = 1;
+		sdr_config->split_mode = 1;
+		use_sdr = 1;
+		break;
+	case OPT_SDR_RTL_BIAS_TEE:
+		sdr_config->rtl_bias_tee = !!atoi(argv[argi]);
+		break;
+	case OPT_SDR_RTL_DIRECT_SAMPLING:
+		sdr_config->rtl_direct_sampling = atoi(argv[argi]);
+		if (sdr_config->rtl_direct_sampling < 0 || sdr_config->rtl_direct_sampling > 2) {
+			fprintf(stderr, "--sdr-rtl-direct-sampling must be 0, 1 or 2\n");
+			return -EINVAL;
+		}
+		break;
+#endif
+#if defined(HAVE_RTLSDR) || defined(HAVE_SOAPY)
+	case OPT_SDR_RTL_CORRECTION:
+		sdr_config->rtl_correction = !!atoi(argv[argi]);
+		break;
+#endif
 	/* PPM frequency correction */
 	case OPT_SDR_PPM:
 		sdr_config->ppm = atof(argv[argi]);
@@ -647,7 +722,7 @@ int sdr_config_handle_options(int short_option, int argi, char **argv)
 
 int sdr_configure(int samplerate)
 {
-	int have_unified_driver = sdr_config->uhd || sdr_config->soapy
+	int have_unified_driver = sdr_config->uhd || sdr_config->soapy || sdr_config->rtl
 #ifdef HAVE_RPITX
 		|| sdr_config->rpitx
 #endif
@@ -656,7 +731,7 @@ int sdr_configure(int samplerate)
 #ifdef HAVE_RPITX
 	                        sdr_config->tx_rpitx ||
 #endif
-	                        sdr_config->rx_uhd || sdr_config->rx_soapy;
+	                        sdr_config->rx_uhd || sdr_config->rx_soapy || sdr_config->rx_rtl;
 
 	if (!got_init) {
 		fprintf(stderr, "sdr_config_init was not called, please fix!\n");
@@ -710,8 +785,16 @@ int sdr_configure(int samplerate)
 			|| sdr_config->tx_rpitx
 #endif
 			;
-		int have_rx_device = sdr_config->rx_device_args || sdr_config->rx_uhd || sdr_config->rx_soapy;
-		
+		int have_rx_device = sdr_config->rx_device_args || sdr_config->rx_uhd || sdr_config->rx_soapy || sdr_config->rx_rtl;
+
+		/* a device that can only receive (RTL) or only send (rpitx) alone is
+		 * an RX-only or TX-only SDR */
+		if (sdr_config->rx_rtl && !have_tx_device && !sdr_config->tx_only)
+			sdr_config->rx_only = 1;
+#ifdef HAVE_RPITX
+		if (sdr_config->tx_rpitx && !have_rx_device && !sdr_config->rx_only)
+			sdr_config->tx_only = 1;
+#endif
 		/* Only error if trying to use tx_only/rx_only with actual split TX+RX devices */
 		if (sdr_config->tx_only && have_tx_device && have_rx_device) {
 			LOGP(DSDR, LOGL_ERROR, "Cannot combine --sdr-tx-only with both TX and RX device specifications\n");
@@ -740,6 +823,10 @@ int sdr_configure(int samplerate)
 			if (sdr_config->rx_uhd) {
 				sdr_config->uhd = 1;
 				sdr_config->rx_uhd = 0;
+			}
+			if (sdr_config->rx_rtl) {
+				sdr_config->rtl = 1;
+				sdr_config->rx_rtl = 0;
 			}
 			/* and the RX rate, bandwidth, LO offset and PPM, which unified mode reads */
 			if (sdr_config->rx_samplerate && !sdr_config->samplerate)
@@ -841,8 +928,8 @@ int sdr_configure(int samplerate)
 			"\n");
 		exit(0);
 	}
-	if (sdr_config->rx_uhd && sdr_config->rx_soapy) {
-		fprintf(stderr, "Cannot use both --sdr-rx-uhd and --sdr-rx-soapy\n");
+	if (sdr_config->rx_uhd + sdr_config->rx_soapy + sdr_config->rx_rtl > 1) {
+		fprintf(stderr, "Cannot use more than one of --sdr-rx-uhd, --sdr-rx-soapy, --sdr-rx-rtl\n");
 		exit(0);
 	}
 
@@ -867,7 +954,7 @@ int sdr_configure(int samplerate)
 			|| sdr_config->tx_rpitx
 #endif
 			;
-		int have_rx = sdr_config->rx_device_args || sdr_config->rx_uhd || sdr_config->rx_soapy;
+		int have_rx = sdr_config->rx_device_args || sdr_config->rx_uhd || sdr_config->rx_soapy || sdr_config->rx_rtl;
 		if (!have_tx && !have_rx) {
 			fprintf(stderr, "Split mode requires at least --sdr-tx-device-args/--sdr-tx-uhd/--sdr-tx-soapy"
 #ifdef HAVE_RPITX
@@ -911,7 +998,7 @@ int sdr_configure(int samplerate)
 			sdr_config->tx_rpitx = sdr_config->rpitx;
 #endif
 		}
-		if (!sdr_config->rx_uhd && !sdr_config->rx_soapy) {
+		if (!sdr_config->rx_uhd && !sdr_config->rx_soapy && !sdr_config->rx_rtl) {
 			sdr_config->rx_uhd = sdr_config->uhd;
 			sdr_config->rx_soapy = sdr_config->soapy;
 		}
@@ -1021,6 +1108,14 @@ int sdr_configure(int samplerate)
 				}
 #endif
 			}
+#ifdef HAVE_RTLSDR
+			/* the RTL's exact rates (no device args needed: the first stick) */
+			if (!rx_rate && sdr_config->rx_rtl && rtl_query_rates(&rates) == 0) {
+				if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, 0, split_dsp_rate, &rates, sdr_device_rule(SDR_API_RTL, NULL), &rx_rate) == 0)
+					LOGP(DSDR, LOGL_INFO, "RX device (RTL-SDR): selected rate %d Hz\n", rx_rate);
+				sdr_rate_info_free(&rates);
+			}
+#endif
 
 			/* Store auto-selected bandwidths for later use */
 			sdr_config->tx_auto_bandwidth = tx_bw;
@@ -1080,33 +1175,41 @@ int sdr_configure(int samplerate)
 				have_rates = (uhd_query_sample_rates(dev_args, 0, sdr_config->channel, &rates) == 0);
 			}
 #endif
+#ifdef HAVE_RTLSDR
+			if (!have_rates && sdr_config->rtl)
+				have_rates = (rtl_query_rates(&rates) == 0);
+#endif
 
 			if (have_rates) {
 				if (sdr_config->samplerate_given) {
 					/* User set -s: find SDR rate that is integer multiple of DSP rate */
 					LOGP(DSDR, LOGL_INFO, "User specified DSP rate %d Hz, finding compatible SDR rate\n", samplerate);
-					if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, min_if_bw, samplerate, &rates, sdr_device_rule(sdr_config->uhd ? SDR_API_UHD : SDR_API_SOAPY, dev_args), &selected_rate) == 0) {
+					if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, min_if_bw, samplerate, &rates, sdr_config_device_rule(0), &selected_rate) == 0) {
 						sdr_config->samplerate = selected_rate;
 						LOGP(DSDR, LOGL_NOTICE, "Auto-selected SDR rate: %d Hz (oversample=%dx)\n",
 						     selected_rate, selected_rate / samplerate);
+#ifdef HAVE_SOAPY
 						/* Select optimal bandwidth >= required bandwidth */
 						if (bw_info.num_rates > 0 || bw_info.is_continuous) {
 							if (soapy_select_bandwidth(sdr_config->bandwidth_hint, &bw_info, &auto_bw) == 0)
 								LOGP(DSDR, LOGL_INFO, "Selected bandwidth: %.0f Hz\n", auto_bw);
 						}
+#endif
 					}
 				} else {
 					/* User didn't set -s: find smallest supported SDR rate */
 					LOGP(DSDR, LOGL_INFO, "No explicit DSP rate (-s), finding smallest supported SDR rate\n");
-					if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, min_if_bw, 0, &rates, sdr_device_rule(sdr_config->uhd ? SDR_API_UHD : SDR_API_SOAPY, dev_args), &selected_rate) == 0) {
+					if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, min_if_bw, 0, &rates, sdr_config_device_rule(0), &selected_rate) == 0) {
 						sdr_config->samplerate = selected_rate;
 						LOGP(DSDR, LOGL_NOTICE, "Auto-selected SDR rate: %d Hz\n", selected_rate);
 						LOGP(DSDR, LOGL_NOTICE, "DSP rate will be adjusted to match (oversample=1, no resampling)\n");
+#ifdef HAVE_SOAPY
 						/* Select optimal bandwidth >= required bandwidth */
 						if (bw_info.num_rates > 0 || bw_info.is_continuous) {
 							if (soapy_select_bandwidth(sdr_config->bandwidth_hint, &bw_info, &auto_bw) == 0)
 								LOGP(DSDR, LOGL_INFO, "Selected bandwidth: %.0f Hz\n", auto_bw);
 						}
+#endif
 					}
 				}
 				sdr_rate_info_free(&rates);
@@ -1181,6 +1284,8 @@ const sdr_device_rule_t *sdr_config_device_rule(int tx)
 		args = sdr_config->rx_device_args;
 	if (tx && (sdr_config->rpitx || sdr_config->tx_rpitx))
 		api = SDR_API_RPITX;
+	else if (!tx && (split ? sdr_config->rx_rtl : sdr_config->rtl))
+		api = SDR_API_RTL;
 	else if (split ? (tx ? sdr_config->tx_uhd : sdr_config->rx_uhd) : sdr_config->uhd)
 		api = SDR_API_UHD;
 	else
@@ -1517,13 +1622,17 @@ int sdr_rx_widest_rate(int base, int max_wanted, sdr_rate_widest_t *info)
 	if (!have && sdr_config->uhd)
 		have = (uhd_query_sample_rates(sdr_config->device_args, 0, sdr_config->channel, &rates) == 0);
 #endif
+#ifdef HAVE_RTLSDR
+	if (!have && sdr_config->rtl)
+		have = (rtl_query_rates(&rates) == 0);
+#endif
 	if (!have) {
 		snprintf(info->why, sizeof(info->why), "the device's rates cannot be queried");
 		return -EIO;
 	}
 	/* the bus: bytes per sample on the wire (8 bit IQ for the RTL2832, 16 bit
 	 * else), what a USB 2 / 3 link carries in practice, half of it used */
-	bytes = (sdr_config->soapy && strstr(sdr_config->device_args, "rtlsdr")) ? 2 : 4;
+	bytes = (sdr_config->rtl || (sdr_config->soapy && strstr(sdr_config->device_args, "rtlsdr"))) ? 2 : 4;
 	{
 		/* the device's vendor (Ettus, Realtek RTL2832, Lime / Great Scott
 		 * / Airspy, Nuand); not known: all of them, the slowest */
@@ -1534,7 +1643,7 @@ int sdr_rx_widest_rate(int base, int max_wanted, sdr_rate_widest_t *info)
 
 		if (sdr_config->uhd)
 			v = ettus;
-		else if (strstr(sdr_config->device_args, "rtlsdr"))
+		else if (sdr_config->rtl || strstr(sdr_config->device_args, "rtlsdr"))
 			v = rtl;
 		else if (strstr(sdr_config->device_args, "lime"))
 			v = lime;
