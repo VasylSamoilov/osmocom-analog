@@ -2,8 +2,8 @@
 
 The gap list of the scheduler verification (docs/SDR-CLOCK-CALIBRATION.md section C). One row per
 feature or rule of the standard, with clause and PDF page (read from the page images in
-`~/projects/ermes/docs/ermes-index/pages/`; "(p. from toc)": the page image was not opened). Known
-facts with their source class are in `ERMES-FACTS.md`; the trace in `ERMES-TRACE.md`; the checker's
+`~/projects/ermes/docs/ermes-index/pages/`; "(p. from toc)": the page image was not opened). The
+trace in `ERMES-TRACE.md`; the checker's
 rules in `src/test/ermes_sched/check_trace.py --rules`.
 
 Status:
@@ -26,7 +26,7 @@ Checked: the checker rule(s) and the scenarios (`src/test/ermes_sched/*.scn`) th
 | Version compatibility, IVR1 | §4.6 p.14 | S-enc | an I1 01.00 network | not checked (SSI not in the trace; test_ermes_code) |
 | Sync partition PR, SW1 | §5.2 p.15 | S-enc, S-dec | `frame.c` | not checked (bits; test_ermes_code) |
 | SI words: country, operator, PA, ETI, BAI, FSI, cycle, SSN, batch | §5.3.1 p.15-16 | S-enc, S-dec | `frame.c` | SI-NET (FSI, BAI, PA as configured), ETI; cycle/SSN/batch as the trace's time slot; country/operator not checked; idle_hour, all scenarios |
-| SSI 0000 / 0001; cycling of all 13 SSIT values ("shall") | §5.3.2 p.16-17 | S-enc | default `--ssi hold` sends only 0000/0001 (our choice fe19b69, captures; ERMES-FACTS C17); 13 values only in `--ssi cycle` | SSI-HOLD (the hold schedule), SSI-TIME (hour, day; weekday, month: Fig.7-8 p.17); the 13-value cycle is not what we send (our choice, for the user) |
+| SSI 0000 / 0001; cycling of all 13 SSIT values ("shall") | §5.3.2 p.16-17 | S-enc | default `--ssi hold` sends only 0000/0001 (our choice fe19b69, captures); 13 values only in `--ssi cycle` | SSI-HOLD (the hold schedule), SSI-TIME (hour, day; weekday, month: Fig.7-8 p.17); the 13-value cycle is not what we send (our choice, for the user) |
 | Zone in the SSI at least once an hour to every pager | §5.3.1.1 p.16 | S-enc | hold: 0000 in every batch of even subsequences | ZONE-HOURLY (every batch type of every channel within 3600 s); idle_hour (87 min) |
 | Address partition: own batch type only, highest IA first, descending; <= 140 codewords; APT always | §5.4 p.18 | S-enc, S-dec | `frame.c` sorts the IAs | IA-DESC (non-increasing: one IA per message), IA-TYPE, CAPACITY |
 | PAD in a batch with message codewords and no IA | -5 §7.1.2 Fig.4 p.17, §7.8 Fig.16 p.23 (receiver tests); OBS NEC 2026-11-27 | S-enc | `frame.c`; our choice 2289309/ba98a15 | PAD (only then, never next to an IA, never in an idle batch) |
