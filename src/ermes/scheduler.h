@@ -105,4 +105,7 @@ int ermes_scheduler_next_batch(struct ermes *ermes);
  * never be sent. */
 int ermes_scheduler_reachable(uint32_t local_address, int opid);
 
+/* 1 if the network has several channels (then every receiver needs its FSN in the book) */
+int ermes_scheduler_multichannel(void);
+
 #endif /* ERMES_SCHEDULER_H */

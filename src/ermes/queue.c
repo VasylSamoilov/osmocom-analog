@@ -640,6 +640,20 @@ int ermes_msg_send(const char *line)
 	/* a page that no channel may carry would wait for ever (a book change may fix it); a group
 	 * call goes to the members that can be reached (-2 p.25) */
 	for (i = 0; i < num; i++) {
+		const ermes_subscriber_t *s = ermes_book_find(members[i], opts.external ? opts.opid : -1, 0);
+
+		/* -4 §9.2 p.29-30: every receiver has an FSN, and looks only on the channels whose FSI
+		 * covers it; with several channels one not in the book can't be placed (user) */
+		if (ermes_scheduler_multichannel() && (!s || s->fsn < 0)) {
+			LOGP(DERMES, group ? LOGL_NOTICE : LOGL_ERROR, "%s: FSN unknown in a multi-channel network: set fsn= in the book (ETS 300 133-4 §9.2)%s.\n",
+			     ermes_book_name(members[i], opts.external ? opts.opid : -1), group ? ", left out of the group call" : ", not queued");
+			if (!group)
+				return -1;
+			memmove(members + i, members + i + 1, (num - i - 1) * sizeof(members[0]));
+			num--;
+			i--;
+			continue;
+		}
 		if (ermes_scheduler_reachable(members[i], opts.external ? opts.opid : -1))
 			continue;
 		LOGP(DERMES, group ? LOGL_NOTICE : LOGL_ERROR, "No channel carries %s: its FSN (book) is not in any channel's FSI%s.\n",

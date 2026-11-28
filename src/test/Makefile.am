@@ -382,6 +382,8 @@ ERMES_SCHED_LDADD = \
 
 test_ermes_sched_SOURCES = $(ERMES_SCHED_SOURCES)
 test_ermes_sched_LDADD = $(ERMES_SCHED_LDADD)
+# (objects of its own: the program's scheduler.o is built with HAVE_SDR and the clock monitor)
+test_ermes_sched_CPPFLAGS = $(AM_CPPFLAGS)
 test_ermes_sched_seed_text16_SOURCES = $(ERMES_SCHED_SOURCES)
 test_ermes_sched_seed_text16_LDADD = $(ERMES_SCHED_LDADD)
 test_ermes_sched_seed_text16_CPPFLAGS = $(AM_CPPFLAGS) -DTEST_SEED_TEXT16

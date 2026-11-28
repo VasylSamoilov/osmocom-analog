@@ -224,7 +224,8 @@ void print_help(const char *arg0)
 	printf("        Subscriber book: one receiver per line, <local address> key=value ...\n");
 	printf("        number=1..31: the last message number, kept across runs (a receiver\n");
 	printf("        reports missing messages when the numbers start again); fsn=0..15: the\n");
-	printf("        receiver's frequency subset number (see --fsi); hnl/enl=0..5; lastnum=1;\n");
+	printf("        receiver's frequency subset number (see --fsi; with several channels a\n");
+	printf("        receiver without it is refused); hnl/enl=0..5; lastnum=1;\n");
 	printf("        the profile: type=tone|numeric|alpha|transparent maxlen= alert= priority=\n");
 	printf("        priorities= umi= charsets= (see ERMES.md). The program rewrites it.\n");
 	printf("        Without it, the numbers of an earlier ermes_numbers file are taken over.\n");

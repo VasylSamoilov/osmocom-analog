@@ -206,7 +206,7 @@ lines without them:
 | `retransmit_window`   | 1..3600 | 300   | `--retransmit-window`        | seconds from the first to the last transmission; the repeats are spread evenly over it (ETS 300 133-2 §4.3.1.3.1, default 5 min) |
 | `cycle`               | 0..59 | any     | -                            | only in this cycle (minute of the hour); refused if the receiver does not listen in it (its HNL/ENL, -4 §11.4) |
 | `ssn`                 | 0..4  | any     | -                            | only in this subsequence of a cycle |
-| `last`                | 0..1  | 0       | -                            | 1: the message goes last in its batch, behind messages to higher local addresses (the standard sets no order, §5.5; a receiver that stops searching at a higher address misses it - the NEC PA3E6-1A did) |
+| `last`                | 0..1  | 0       | -                            | 1: the message goes last in its batch, behind messages to higher local addresses (the standard sets no order, §5.5; a receiver that stops searching at a higher address misses it - the NEC PA3E6-1A did); a batch-wide placement key: several `last=1` pages to different receivers share the end of a batch, ascending among themselves; nothing more to that receiver after it in the batch |
 | `at`                  | HH:MM[:SS] | now | -                            | deferred delivery (ETS 300 133-3 §6.1.2.7): not before this local time of the network clock (the next one, today or tomorrow); the number is given when it is sent; not with `priority=1` (refused: "priority 1 service cannot be activated", ETS 300 133-2 §4.3.6.2 p.32), a book priority 1 becomes 2 |
 | `submessage`          | 0..1023 | 0     | `--submessage`               | a longer text is sent as a long message in submessages of this many characters (see Long messages); 0 = off |
 | `opid`                | zone-country-operator | none | -              | the page is for a visiting receiver of that home operator (see Visiting receivers) |
@@ -351,7 +351,7 @@ decoder counts a long message's number once, at its first submessage. The
 standard's limit between two submessages, the
 receiver's active-cycle period plus one minute (§10.4 p.34), is kept: when
 the next chance for the next submessage (its receiver's next batch in an
-active cycle) would be too late, it goes in this batch ahead of the new pages
+active cycle, and in the message's `cycle=`/`ssn=` if given) would be too late, it goes in this batch ahead of the new pages
 of every priority (only a rest running on and the group entries come before
 it); an error is still logged if the limit is ever exceeded. Not with `retransmit` and not for group calls
 (refused). The text limit stays 1023 bytes.
@@ -433,10 +433,17 @@ in a row is refused (split it). For one pager in batch A: A, B, C. Members in
 A and N: the text goes at +15 from A, the last batch the A member still
 searches.
 
-**Channels.** Each member is bound at the start to the first channel that
+**Channels.** Each member is bound at the start to the channel that
 carries its FSN; its stages go there, and the text once on each channel
-with members. A member no channel carries is left out with a notice, the call
-goes to the others (ETS 300 133-2 p.25). At most 32 members (a limit of this
+with members. A member no channel carries, or with several channels one
+without `fsn=` in the book, is left out with a notice, the call goes to the
+others (ETS 300 133-2 p.25). A submessage of a long message at its last
+chance before its spacing limit and a group entry compete for room by
+earliest deadline: an entry that can still go in the next batch within its
++15 waits for it, an initial address or an entry at its last chance stays
+ahead. In the batch where a call's text goes out (or its rest ends) nothing
+of the call follows on that channel, so no room is kept for it: another
+message may run on there. At most 32 members (a limit of this
 program, not of the standard); `retransmit=` is refused for group calls.
 
 **With other traffic.** Other messages go on during calls, as in the
@@ -638,8 +645,11 @@ use the FIFO `book` command.
 
 - `number`: the last message number sent (1..31). The pager checks the
   sequence and reports missing messages, so it is kept across runs.
-- `fsn`: the receiver's frequency subset number (0..15, below). Without it a
-  page goes on the first channel with room.
+- `fsn`: the receiver's frequency subset number (0..15, below). Without it:
+  fine on a single channel (FSI 30); with several channels a page, lastnum or
+  group membership for it is refused ("FSN unknown in a multi-channel network:
+  set fsn= in the book"; -4 §9.2 p.29-30: every receiver has an FSN and looks
+  only on the channels whose FSI covers it).
 - `hnl` (ours) / `enl` (a visitor's line), 0..5: battery saving at sequence
   level (ETS 300 133-4 §11.4 Table 19): the receiver listens only in the
   cycles (minutes) whose number ends in the same last `hnl`/`enl` bits as its
