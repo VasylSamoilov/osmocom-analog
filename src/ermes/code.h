@@ -193,4 +193,21 @@ int ermes_fsi_has_fsn(int fsi, int fsn);
 /* 1 if two FSIs have an FSN in common (a page could go on both channels) */
 int ermes_fsi_overlap(int fsi_a, int fsi_b);
 
+/* Base station test signals (ETS 300 133-6 §6 p.9-10): the transmitter modulated with a repetitive
+ * data stream instead of batches. Bits in air order, two a symbol (Table 17 p.26 of -4: 10 the
+ * highest frequency ... 00 the lowest). */
+#define ERMES_TEST_PRBS_BITS	20	/* §6.2.2 p.9: "pseudo random sequence of length 2^20 - 1" */
+typedef struct ermes_test_signal {
+	const char	*name;		/* as given to --test-signal */
+	const char	*pattern;	/* the repeated bits, NULL = the PRBS */
+	const char	*what;		/* the -6 clause it is for */
+} ermes_test_signal_t;
+/* the signals, ended by one with name NULL */
+extern const ermes_test_signal_t ermes_test_signals[];
+/* the signal of a name, NULL if none */
+const ermes_test_signal_t *ermes_test_signal_find(const char *name);
+/* the next n bits of a signal; *state: the position in the pattern or the PRBS register (start
+ * with 0) */
+void ermes_test_signal_bits(const ermes_test_signal_t *sig, uint32_t *state, uint8_t *bits, int n);
+
 #endif /* ERMES_CODE_H */

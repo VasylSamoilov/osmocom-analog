@@ -184,6 +184,60 @@ int ermes_fsi_has_fsn(int fsi, int fsn)
 	return first >= 0 && fsn >= first && fsn < first + count;
 }
 
+/* ETS 300 133-6 p.9-10: the data streams of the test methods, as printed ("... 10 00 10 00 ...") */
+const ermes_test_signal_t ermes_test_signals[] = {
+	{ "10",		"10",	"§6.3.2 p.10 signalling frequency A (the highest)" },
+	{ "11",		"11",	"§6.3.2 p.10 signalling frequency B" },
+	{ "01",		"01",	"§6.3.2 p.10 signalling frequency C" },
+	{ "00",		"00",	"§6.3.2 p.10 signalling frequency D (the lowest)" },
+	{ "1011",	"1011",	"§6.2.1 p.9 symbol transition shaping" },
+	{ "1001",	"1001",	"§6.2.1 p.9 symbol transition shaping" },
+	{ "1000",	"1000",	"§6.2.1 p.9 symbol transition shaping, §6.3.1 p.10 centre frequency, §6.4 p.10 symbol rate" },
+	{ "1101",	"1101",	"§6.2.1 p.9 symbol transition shaping" },
+	{ "1100",	"1100",	"§6.2.1 p.9 symbol transition shaping" },
+	{ "0100",	"0100",	"§6.2.1 p.9 symbol transition shaping" },
+	{ "shaping",	"00010111010010100110001111101100", "§6.2.1 p.9 symbol transition shaping, all transitions in one stream" },
+	{ "prbs",	NULL,	"§6.2.2 p.9 RF spectrum: binary pseudo random sequence of length 2^20 - 1" },
+	{ NULL, NULL, NULL },
+};
+
+const ermes_test_signal_t *ermes_test_signal_find(const char *name)
+{
+	int i;
+
+	for (i = 0; ermes_test_signals[i].name; i++) {
+		if (!strcmp(ermes_test_signals[i].name, name))
+			return &ermes_test_signals[i];
+	}
+	return NULL;
+}
+
+/* The PRBS: -6 gives only its length. The generator is that of the 2^20 - 1 test sequence of ITU-T
+ * O.150, x^20 + x^3 + 1 (a maximal length register: test_ermes_code checks its period), from all
+ * ones. */
+void ermes_test_signal_bits(const ermes_test_signal_t *sig, uint32_t *state, uint8_t *bits, int n)
+{
+	const uint32_t mask = (1u << ERMES_TEST_PRBS_BITS) - 1;
+	int i, len;
+
+	if (!sig->pattern) {
+		if (!(*state & mask))
+			*state = mask;
+		for (i = 0; i < n; i++) {
+			uint32_t s = *state & mask;
+
+			bits[i] = (s >> (ERMES_TEST_PRBS_BITS - 1)) & 1;
+			*state = ((s << 1) | (((s >> (ERMES_TEST_PRBS_BITS - 1)) ^ (s >> 2)) & 1)) & mask;
+		}
+		return;
+	}
+	len = strlen(sig->pattern);
+	for (i = 0; i < n; i++) {
+		bits[i] = sig->pattern[*state % len] - '0';
+		*state = (*state + 1) % len;
+	}
+}
+
 int ermes_fsi_overlap(int fsi_a, int fsi_b)
 {
 	int ca = 0, cb = 0, a = ermes_fsi_subset(fsi_a, &ca), b = ermes_fsi_subset(fsi_b, &cb);
