@@ -144,7 +144,10 @@ traffic indicator (ETI, §9.4) is 1 in a batch with a visitor's initial
 address (see Visiting receivers), else 0.
 
 Observed with an NEC PA3E6-1A: no lock with country 4 (2-4-2), lock with its
-home 2-1-2.
+home 2-1-2 (again on air 2026-11-28: lock, and the lock check page arrived).
+With `--bai 1` (on air 2026-11-28, F2) it did not lock and took no pages:
+edition 1's rule, "When BAI=1 home receivers should not lock to this
+channel" (-4 ed.1 §10.3 p.27). Keep `--bai 0` (the default) for it.
 
 ## Channels
 
@@ -228,7 +231,8 @@ lines without them:
 | `opid`                | zone-country-operator | none | -              | the page is for a visiting receiver of that home operator (see Visiting receivers) |
 
 `cycle`, `ssn`, `last` and `at` are for individual pages (a group call
-refuses them). Not offered as keys: the RSVD bits (the standard: "set to a
+refuses them). Tested on air 2026-11-28 with the NEC PA3E6-1A (F1): `last=1`,
+`ssn=` and `at=` worked as described. Not offered as keys: the RSVD bits (the standard: "set to a
 default value of zero and not used to convey information", -4 p.9), the
 initial address in another batch than the receiver's own (§4.1), and BAI,
 which belongs to the batch, not to a page (`--bai`).
@@ -279,7 +283,8 @@ header only, AII 1, AIT 100, AIN 0001 (ETS 300 133-2 §4.3.1.3.3, -4 Table
 correct message and reports the ones it missed. One receiver, no
 `retransmit`; a receiver that never got a message has no number to repeat
 (refused). Observed with the NEC PA3E6-1A: its last message was 3, the book
-was set to 5, `lastnum` sent 5, and it showed "missing 04-05".
+was set to 5, `lastnum` sent 5, and it showed "missing 04-05". On air
+2026-11-28 its numbers ran 1..31 and wrapped to 1.
 
 Automatic: a receiver with `lastnum=1` in the book gets the same `lastnum`
 page from the network by itself (ETS 300 133-2 §4.3.1.3.3 p.20, an optional
@@ -322,6 +327,10 @@ tried again after the next interval. A page to the receiver waiting (also a
 retransmission waiting for its time, or a group call it is in) cancels it:
 the page carries the number; a page held by `at=`, `cycle=` or `ssn=` does
 not. The log says `Automatic lastnum sent to ...` (or `... dropped`).
+
+Observed with the NEC PA3E6-1A (on air 2026-11-28, N4): the automatic
+lastnum works; a gap it reveals is reported by the pager as missing
+numbers, with no message shown for the lastnum itself.
 
 ### Messages over several batches
 
@@ -403,8 +412,9 @@ each batch of the receiver's type, that is every 12 s in the cycles it
 listens to. §10.4 p.33 asks only that they are "sent in order" and "all
 shall have the same message number", each "treated in the same way as a
 message": other messages to the receiver go between them with their own
-numbers (n, n+1, n), also a group call's entries. Whether the NEC PA3E6-1A
-takes that is open (TEST_BACKLOG L2); `--long-exclusive` is the fallback:
+numbers (n, n+1, n), also a group call's entries. Not tried on a pager: the
+NEC PA3E6-1A handles no long messages (long=0), so it can't show it;
+`--long-exclusive` is the fallback for a long=1 receiver that can't take it:
 while a long message is under way its receiver gets nothing else (its pages
 wait, a group call gets it only after the last submessage, if in time). Our
 decoder counts a long message's number once, at its first submessage. The
@@ -429,15 +439,19 @@ as a message of its own).
 
 The receiver puts the submessages together per receiver and message
 number: several long messages to one receiver may be under way at once,
-their submessages alternating (on air 2026-11-28: an alpha2 and a numeric2
-one to the same pager), and a message of another number ends none of them.
-It logs the whole message once more as `long message of N submessages, B
-bits; complete`, or INCOMPLETE with why: one in between not received (its
-link counter does not follow on; `<..>` where it is missing), a new first
-submessage of the same number before the end, the first of a message with
-an optional set (AIT 110) not received, or no further submessage in 61 min
-(the longest active-cycle period, HNL/ENL 5, plus one minute; the receiver
-does not know the pager's HNL). Both forms are decoded, always: an AIT 000
+their submessages alternating (on air 2026-11-28, test L1: an alphanumeric
+long message number 11 and a numeric one number 12 to the same pager, in the
+edition 2 form; the decoder of then, one at a time per receiver, reported
+both INCOMPLETE), and a message of another number ends none of them; up to 8
+are put together at a time (one more ends the oldest, INCOMPLETE "too many
+long messages at once"). It logs the whole message once more as `long
+message of N submessages, B bits; complete`, or INCOMPLETE with why: one in
+between not received (its link counter does not follow on; `<..>` where it
+is missing), a new message of the same number before the end (a new first
+submessage, or a link counter higher than the bits left), the first of a
+message with an optional set (AIT 110) not received, or no further
+submessage in 61 min (the longest active-cycle period, HNL/ENL 5, plus one
+minute; the receiver does not know the pager's HNL). Both forms are decoded, always: an AIT 000
 or 110 part begins an edition 2 message; an AIT 001 part continues the one
 of its receiver and number under way, else it begins one in the edition 1
 form (logged `edition 1 form (AIT 001 in all)`). The one case the two can't
@@ -562,8 +576,10 @@ messages): a member's pointer goes among the others by its own address, the
 texts to the CTAs (eighteen ones and the pointer: the highest) after all of
 them, by CTAP, before only a `last=1` page. A member searching for its address
 or the CTA stops only at a higher one, so it reaches both; that this holds for
-the NEC PA3E6-1A with other messages in the stage batches is not tested on air
-yet (TEST_BACKLOG G5, G6).
+the NEC PA3E6-1A was tested on air 2026-11-28: a group text with other
+messages in its stage batches (G5) and two group calls back to back (G6)
+arrived. (A first G5 run was missed through a TX underrun under build load,
+see Real-time priority.)
 
 A batch that carries a pointer (stage 2), the text (stage 3) or the rest of a
 long message continued from the batch before (§10.5) has no initial address
@@ -624,7 +640,9 @@ ETS 300 133-4 has two editions: 1 (July 1992) and 2 (November 1997). Older
 pagers, the NEC PA3E6-1A among them, are built to edition 1 and take some
 edition 2 payloads wrongly (on air 2026-11-28: the first part of an edition
 2 long message lost, the rest shown as separate messages; an edition 2
-character set indication dropped and the pager hung). So the encoder sends
+character set indication dropped and the pager hung). (The edition 1 long
+message form fared no better: the NEC handles no long messages, see Long
+messages.) So the encoder sends
 edition 2 payloads only as their own message types, `alpha2` and
 `numeric2`, only in a network that announces its version
 (`--network-version`, 02.01 or later, see Time and date) and only to
@@ -705,7 +723,7 @@ set may show it wrong or not at all: the standard does not say what such a
 receiver does. An edition 1 pager takes the indication wrongly: edition 1
 has a 5 bit AIF for AIN 0010 and no sets ("for future definition", -4 ed.1
 §6.5.1.2.3 p.19); the NEC PA3E6-1A dropped two such pages and then hung
-until it was recovered by hand (on air 2026-11-28). The other optional sets of
+until it was recovered by hand (on air 2026-11-28, K1). The other optional sets of
 Annex B (00001..00100, Tables B.5..B.12) are not built yet.
 
 The receiver decodes the text of a message with an indication in the set it
@@ -739,7 +757,8 @@ subsequence starts every 12 s (§4.1).
 The other `--ssi` modes (`alternate`, `strict`, `pairs`, `cycle`,
 `zone-hour-date`, `day-month-year`) are for receiver tests only, not for a
 network. `cycle` **(ed.2)** sends the 13 SSI types of edition 2 with the
-version (SSIT 0010); edition 1 pagers cannot use it (edition 1 has only
+version (SSIT 0010: `--network-version`, else 02.01; it does not allow
+`alpha2`/`numeric2`, only `--network-version` does); edition 1 pagers cannot use it (edition 1 has only
 0000 and 0001, -4 ed.1 §6.3.2 p.15). It is a test mode, never the default.
 
 By default the network is an I1 version 01.00 network (§4.6): only SSI
@@ -794,7 +813,10 @@ The network keeps it in memory and writes it as `--book-save` says:
 `delayed` (default) at most every 10 s when it changed (a number given, a
 `book` line) and at exit; `exit` only at exit; `off` never (the numbers of
 the run are lost). It is written to `<book>.tmp` and renamed over the book,
-so a crash or a full disk leaves the old one whole. A book edited by hand
+so a crash or a full disk leaves the old one whole. The delayed save is
+written by a thread of its own at normal priority: its `fsync()` waits for
+the disk, and the main loop, which feeds the TX, must not (see Real-time
+priority); a failed write is logged and tried again later. A book edited by hand
 while the network runs is overwritten at its next save: stop it first, or
 use the FIFO `book` command.
 
@@ -943,7 +965,8 @@ not a pager: every batch and every message, whatever its address.
 Decode a recording: `--read-rx-wave x.wav` (FM demodulated, full scale =
 outer deviation, as `--write-tx-wave` writes it). On the B210 the network
 decodes its own transmission (`--sdr-rx-gain 10`): checked with all 74
-batches clean and every page, the group text with its members.
+batches clean and every page, the group text with its members. During the
+on-air tests of 2026-11-28: 0 codewords in error in about 3300 batches.
 
 ## Several channels
 
