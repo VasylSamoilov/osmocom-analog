@@ -13,7 +13,8 @@ enum sdr_priority_mode {
 
 /* the start's check, in the main thread before the device is opened (sdr_open()): a run that
  * transmits is raised as --sdr-realtime asks and the process may; the threads created
- * afterwards (the device driver's, libsdr's TX and RX) inherit it. One log line. */
+ * afterwards (the device driver's, libsdr's TX and RX) inherit it. One log line; once more if a
+ * TX open follows RX-only ones (raised then, for the threads created after it). */
 void sdr_priority_radio(int tx);
 
 /* the calling thread is auxiliary (control, clock, saving files): back to normal priority */

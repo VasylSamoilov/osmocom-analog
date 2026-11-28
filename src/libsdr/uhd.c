@@ -374,12 +374,15 @@ static void uhd_ctl_start(void)
 		pthread_cond_init(&uhd_ctl_wake, &ca);
 		pthread_condattr_destroy(&ca);
 		/* the thread runs at normal priority, a retune from the radio path may wait for its
-		 * call: the lock's holder gets the waiter's priority meanwhile (no other thread
-		 * holds it yet: only this one runs on the device) */
+		 * call, the RX read thread for its status copy: the lock's holder gets the waiter's
+		 * priority meanwhile. Both locks: no other thread holds them yet (the first start is
+		 * at the open, before any stream thread) */
 		pthread_mutexattr_init(&ma);
 		if (!pthread_mutexattr_setprotocol(&ma, PTHREAD_PRIO_INHERIT)) {
 			pthread_mutex_destroy(&uhd_ctl_lock);
 			pthread_mutex_init(&uhd_ctl_lock, &ma);
+			pthread_mutex_destroy(&uhd_status_lock);
+			pthread_mutex_init(&uhd_status_lock, &ma);
 		}
 		pthread_mutexattr_destroy(&ma);
 		cond_init = 1;

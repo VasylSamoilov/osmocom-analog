@@ -26,6 +26,7 @@
 #include <pthread.h>
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
+#include "../libmobile/radio_priority.h"
 #include "wave.h"
 
 /* NOTE: No locking required for writing and reading buffer pointers, since 'int' is atomic on >=32 bit machines */
@@ -47,6 +48,8 @@ static void *record_child(void *arg)
 	wave_rec_t *rec = (wave_rec_t *)arg;
 	int to_write, to_end, len;
 
+	/* auxiliary (a file, not the radio): not the radio path's priority it inherited */
+	radio_priority_normal();
 	while (!rec->finish || rec->buffer_writep != rec->buffer_readp) {
 		/* how much data is in buffer */
 		to_write = (rec->buffer_size + rec->buffer_writep - rec->buffer_readp) % rec->buffer_size;
@@ -85,6 +88,8 @@ static void *playback_child(void *arg)
 	wave_play_t *play = (wave_play_t *)arg;
 	int to_read, to_end, len;
 
+	/* auxiliary (a file, not the radio): not the radio path's priority it inherited */
+	radio_priority_normal();
 	while(!play->finish) {
 		/* how much space is in buffer */
 		to_read = (play->buffer_size + play->buffer_readp - play->buffer_writep - 1) % play->buffer_size;
