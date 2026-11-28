@@ -1,11 +1,10 @@
 # A group call over two channels whose members' initial addresses lie 14 time slots apart: on
 # channel 11 (FSI 29) the M-type member is in slot 1, on channel 9 (FSI 28) the L-type member in slot
-# 15. The program counts the +15 per channel (docs/ERMES.md: "the text on a channel within 15
-# batches of the first initial address there"): each text is within the 12 s of its own channel's
-# members. The literal -4 §10.8.2 p.35 reading ("within 12 seconds from the start of the batch
-# containing the initial address to the first member of the group") counts from the first member of
-# the whole group: the channel 9 text is 16 time slots after it. Known difference, for the user:
-# expect: TEXT-15-FIRST
+# 15. The +15 counts per channel (user decision 2026-11-28; -5 §7.8 p.23: "before the next
+# addressing opportunity on that channel"): each text is within the 12 s of its own channel's members.
+# The literal -4 §10.8.2 p.35 sentence ("to the first member of the group") would count from the
+# whole group's first member: the channel 9 text is 16 time slots after it.
+# Rules: TEXT-15-FIRST TEXT-15-MEMBER FSN SAME-CTA
 start-slot 0 0 0
 channel 9 fsi=28
 channel 11 fsi=29

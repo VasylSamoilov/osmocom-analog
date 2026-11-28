@@ -36,8 +36,11 @@ RULES = {
     "SAME-CTA": "STD -4 §10.3 p.32: all receivers of a group receive the same CTA (one CTAP per call)",
     "TEXT-15-MEMBER": "STD -4 §10.8.2 p.35: a member ceases its search 12 s from the start of its initial address "
                       "batch: the text commences within +15 batches of each member's initial address",
-    "TEXT-15-FIRST": "STD -4 §10.8.2 p.35 (literal): group messages should commence within 12 s from the start of "
-                     "the batch containing the initial address to the first member of the group (the whole group)",
+    "TEXT-15-FIRST": "STD -5 §7.8 p.23 ('a group message which appears in any batch before the next addressing "
+                     "opportunity on that channel') and the purpose of -4 §10.8.2 p.35 (each member within its own "
+                     "12 s): per channel, the text commences within +15 batches of the first member's initial "
+                     "address on that channel (user decision 2026-11-28; the literal -4 §10.8.2 sentence counts "
+                     "from the first member of the whole group, which over several channels can be earlier)",
     "CTAP-REUSE": "STD -4 §10.8.2 p.35, Fig.22: a text to a CTA commences only when every member of the previous "
                   "group on that CTAP has timed out (+16 from the batch of its last member's initial address)",
     "CTAP-REALLOC": "STD -4 §10.8.2 p.35: the group address can be reallocated after the transmission of the "
@@ -324,6 +327,7 @@ def main():
     ia_pool = {}                    # ch -> list of [b, la, for, id, used]
     ptr_at = {}                     # (id, la) -> (b, ch, ctap)
     stage1_at = {}                  # (id, la) -> b
+    stage1_ch = {}                  # (id, la) -> channel
     text_start = {}                 # (id, ch) -> b
     text_end = {}                   # (id, ch) -> b
     text_ctap = {}                  # id -> ctap
@@ -342,6 +346,7 @@ def main():
             ia_pool.setdefault(bt["ch"], []).append([bt["b"], int(x["la"], 16), x["for"], x["id"], False])
             if x["for"] in ("stage1", "fig16"):
                 stage1_at[(x["id"], int(x["la"], 16))] = bt["b"]
+                stage1_ch[(x["id"], int(x["la"], 16))] = bt["ch"]
 
     def take_ia(ch, la, b, lo, hi):
         best = None
@@ -413,11 +418,11 @@ def main():
         if not q:
             continue
         members = [int(x, 16) for x in q["members"]]
-        ias = [stage1_at[(cid, la)] for la in members if (cid, la) in stage1_at]
+        ias = [stage1_at[(cid, la)] for la in members if stage1_ch.get((cid, la)) == ch]
         if ias:
             c("TEXT-15-FIRST")
         if ias and tb - min(ias) > 15:
-            v("TEXT-15-FIRST", tb, ch, f"call {cid}: text {tb - min(ias)} batches after the first member's initial address")
+            v("TEXT-15-FIRST", tb, ch, f"call {cid}: text {tb - min(ias)} batches after the first member's initial address on channel {ch}")
         for la in members:
             p = ptr_at.get((cid, la))
             if not p or p[1] != ch:
