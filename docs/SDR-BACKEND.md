@@ -48,7 +48,7 @@ open its own radio (the same engine inside the program).
 ```
  device (UHD, Soapy, ...)                       programs
    |  SDR rate IQ                                 nmt   amps   osmoradio
- engine (libchannelizer + libsdr)                  ^ |   ^ |    ^ |
+ engine (libchannels + libsdr)                     ^ |   ^ |    ^ |
    RX: analysis filter bank -> per channel tail ---+ |   | |    | |   DSP rate,
    TX: per channel tail -> synthesis filter bank <---+   | |    | |   0 Hz,
    registry of channels, levels, status                  | |    | |   per channel
@@ -237,7 +237,7 @@ the client ends within 1 s when the backend stops.
 
 ## Steps
 
-1. TX and RX banks into libchannelizer with tests in `test_channelizer`
+1. TX and RX banks into libchannels (then libchannelizer) with tests in `test_channelizer`
    (exactness, block borders, levels, rejection over the whole band, CPU).
 2. Engine in-process: `sdr.c` uses the banks and tails for its channels
    (the per-channel path stays for small setups), the cheapest chosen by

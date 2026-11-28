@@ -36,8 +36,8 @@ Decision (user, 2026-11-23): drop and replace, no compatibility code.
 
 ## New design (implemented)
 
-Per channel, both directions, for every SDR driver (libchannelizer,
-libsdr/sdr.c):
+Per channel, both directions, for every SDR driver (libchannels - named
+libchannelizer until 2026-11-28 -, libsdr/sdr.c):
 
 - RX: NCO at the SDR rate shifts the channel to 0 Hz; halfband 2x
   decimators (double precision) as long as the rate stays an integer of at

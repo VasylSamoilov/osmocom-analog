@@ -12,7 +12,7 @@
  *   -s <sec>           use at most this much of the capture
  *   -k <sec>           skip this much at the start (default 0.05)
  *   -q                 only print cells
- * The capture's EARFCN is cut out with libchannelizer (1.92 MS/s), as the
+ * The capture's EARFCN is cut out with libchannels (1.92 MS/s), as the
  * SDR layer will give it. Environment: LTE_DEBUG=1 prints the search and
  * offset stages, LTE_DUMP=<file> writes the channel (cf32, last EARFCN).
  *
@@ -37,7 +37,7 @@
 #include "../libcalibrate/lte_cell.h"
 #include "../libcalibrate/lte_bands.h"
 #include "../libfft/fft.h"
-#include "../libchannelizer/channelizer.h"
+#include "../libchannels/channelizer.h"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -500,7 +500,7 @@ static int load_capture(capture_t *cap, const char *file, const char *fmt, doubl
 }
 
 /* the carrier at 0 Hz and 1.92 MS/s, through the shared channelizer
- * (libchannelizer), as the SDR layer gives it to the module */
+ * (libchannels), as the SDR layer gives it to the module */
 #define DDC_BLOCK 16384
 static float *ddc(const capture_t *cap, double offset, int64_t *nout, double *rate_out)
 {

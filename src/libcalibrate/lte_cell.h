@@ -3,7 +3,7 @@
  * Input is the complex baseband of one LTE downlink carrier, centred on its
  * EARFCN frequency, at 1.92 MS/s (only the centre 6 resource blocks are
  * used, so the carrier's bandwidth does not matter). The samples come from
- * the shared SDR path (sdr_open + sdr_engine / libchannelizer); this module
+ * the shared SDR path (sdr_open + sdr_engine / libchannels); this module
  * has no radio access and no resampler.
  *
  * Chain (all in lte_cell.c / lte_phy.c, no external library):
@@ -104,7 +104,7 @@ typedef struct lte_cell {
 } lte_cell_t;
 
 /* rate must be 1.92e6 (LTE_RATE): the channel comes from the SDR layer at
- * that DSP rate (sdr_engine group or libchannelizer, bandwidth >= 1.08 MHz;
+ * that DSP rate (sdr_engine group or libchannels, bandwidth >= 1.08 MHz;
  * their pass band of 0.4 x DSP rate keeps the centre 6 RB).
  * carrier_hz: the EARFCN's frequency (0 if unknown): gives cfo_ppm and lets
  * the timing drift help to resolve the carrier offset's 200 Hz ambiguity.

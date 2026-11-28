@@ -11,7 +11,7 @@ osmocalibrate_LDADD = \
 	$(top_builddir)/src/liboptions/liboptions.a \
 	$(top_builddir)/src/libwave/libwave.a \
 	$(top_builddir)/src/libsample/libsample.a \
-	$(top_builddir)/src/libchannelizer/libchannelizer.a \
+	$(top_builddir)/src/libchannels/libchannels.a \
 	$(top_builddir)/src/libclipper/libclipper.a \
 	$(top_builddir)/src/libcompandor/libcompandor.a \
 	$(top_builddir)/src/libfm/libfm.a \

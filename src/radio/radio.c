@@ -1817,7 +1817,7 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 	radio->use_polyphase = radio->opts.polyphase;
 
 	if (radio->opts.polyphase) {
-		/* the rational resampler (libchannelizer) - any input/output ratio */
+		/* the rational resampler (libchannels) - any input/output ratio */
 		LOGP(DRADIO, LOGL_INFO, "Using the rational resampler for audio/signal rate conversion.\n");
 
 		rc = radio_resamp_init(&radio->tx_rs, radio->tx_audio_samplerate, radio->signal_samplerate);

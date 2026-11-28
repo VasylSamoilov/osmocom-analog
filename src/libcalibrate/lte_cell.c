@@ -1203,7 +1203,7 @@ int lte_cell_init(lte_cell_t *lc, double rate, double carrier_hz, double cfo_cen
 {
 	memset(lc, 0, sizeof(*lc));
 	/* the channel comes at the DSP rate from the SDR layer (sdr_engine or
-	 * libchannelizer): no resampling here */
+	 * libchannels): no resampling here */
 	if (fabs(rate - FS) > 1e-3)
 		return -EINVAL;
 	lc->carrier_hz = carrier_hz;

@@ -48,8 +48,8 @@ enum paging_signal;
 #include "rpitx.h"
 #endif
 #include "../liblogging/logging.h"
-#include "../libchannelizer/channelizer.h"
-#include "../libchannelizer/pfb.h"
+#include "../libchannels/channelizer.h"
+#include "../libchannels/pfb.h"
 #include "sdr_engine.h"
 #include "sdr_lo.h"
 #include "sdr_backend.h"
@@ -96,7 +96,7 @@ typedef struct sdr_thread {
 } sdr_thread_t;
 
 /* Each channel is converted between the SDR rate and the DSP rate by its own
- * channelizer (RX) and synthesizer (TX), libchannelizer: NCO at the SDR rate,
+ * channelizer (RX) and synthesizer (TX), libchannels: NCO at the SDR rate,
  * halfband stages, rational resampler. The modulator and demodulator work at
  * 0 Hz at the DSP rate. See docs/CHANNELIZER.md. */
 typedef struct sdr_chan {

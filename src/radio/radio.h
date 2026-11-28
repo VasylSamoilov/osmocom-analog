@@ -2,14 +2,14 @@
 #include "../libmobile/sender.h"
 #include "../libfm/fm.h"
 #include "../libam/am.h"
-#include "../libchannelizer/resamp.h"
+#include "../libchannels/resamp.h"
 #include "../libcompandor/compandor.h"
 #include "../libpll/pll.h"
 #include "rds.h"
 #include "sca.h"
 #include "audio_debug.h"
 
-/* --polyphase-resampler: libchannelizer's rational resampler (resamp.c), both audio channels in
+/* --polyphase-resampler: libchannels' rational resampler (resamp.c), both audio channels in
  * one (left as I, right as Q); what one input gives beyond what a call takes is carried to the
  * next, so a call gives exactly the number of samples asked for */
 #define RADIO_RESAMP_CARRY	64

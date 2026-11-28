@@ -119,7 +119,7 @@ endif
 if HAVE_SDR
 test_dms_LDADD += \
 	$(top_builddir)/src/libsdr/libsdr.a \
-	$(top_builddir)/src/libchannelizer/libchannelizer.a \
+	$(top_builddir)/src/libchannels/libchannels.a \
 	$(top_builddir)/src/libfft/libfft.a \
 	$(top_builddir)/src/libfm/libfm.a \
 	$(top_builddir)/src/libam/libam.a \
@@ -162,7 +162,7 @@ endif
 if HAVE_SDR
 test_sms_LDADD += \
 	$(top_builddir)/src/libsdr/libsdr.a \
-	$(top_builddir)/src/libchannelizer/libchannelizer.a \
+	$(top_builddir)/src/libchannels/libchannels.a \
 	$(top_builddir)/src/libfft/libfft.a \
 	$(top_builddir)/src/libfm/libfm.a \
 	$(top_builddir)/src/libam/libam.a \
@@ -226,7 +226,7 @@ test_sdr_backend_SOURCES = test_sdr_backend.c
 test_sdr_backend_LDADD = \
 	$(COMMON_LA) \
 	$(top_builddir)/src/libsdr/libsdr.a \
-	$(top_builddir)/src/libchannelizer/libchannelizer.a \
+	$(top_builddir)/src/libchannels/libchannels.a \
 	$(top_builddir)/src/libsample/libsample.a \
 	-lpthread \
 	-lm
@@ -236,7 +236,7 @@ test_sdr_bands_SOURCES = test_sdr_bands.c
 test_sdr_bands_LDADD = \
 	$(COMMON_LA) \
 	$(top_builddir)/src/libsdr/libsdr.a \
-	$(top_builddir)/src/libchannelizer/libchannelizer.a \
+	$(top_builddir)/src/libchannels/libchannels.a \
 	$(top_builddir)/src/libsample/libsample.a \
 	-lpthread \
 	-lm
@@ -250,7 +250,7 @@ test_sdr_lo_LDADD = \
 test_sdr_engine_LDADD = \
 	$(COMMON_LA) \
 	$(top_builddir)/src/libsdr/libsdr.a \
-	$(top_builddir)/src/libchannelizer/libchannelizer.a \
+	$(top_builddir)/src/libchannels/libchannels.a \
 	$(top_builddir)/src/libsample/libsample.a \
 	-lpthread \
 	-lm
@@ -259,7 +259,7 @@ test_channelizer_SOURCES = test_channelizer.c
 
 test_channelizer_LDADD = \
 	$(COMMON_LA) \
-	$(top_builddir)/src/libchannelizer/libchannelizer.a \
+	$(top_builddir)/src/libchannels/libchannels.a \
 	$(top_builddir)/src/libsample/libsample.a \
 	-lm
 
@@ -346,7 +346,7 @@ endif
 if HAVE_SDR
 test_amps_rx_LDADD += \
 	$(top_builddir)/src/libsdr/libsdr.a \
-	$(top_builddir)/src/libchannelizer/libchannelizer.a \
+	$(top_builddir)/src/libchannels/libchannels.a \
 	$(top_builddir)/src/libam/libam.a \
 	$(top_builddir)/src/libfft/libfft.a \
 	$(UHD_LIBS) \
@@ -369,7 +369,7 @@ test_lte_cell_SOURCES = test_lte_cell.c
 
 test_lte_cell_LDADD = \
 	$(top_builddir)/src/libcalibrate/libcalibrate.a \
-	$(top_builddir)/src/libchannelizer/libchannelizer.a \
+	$(top_builddir)/src/libchannels/libchannels.a \
 	$(top_builddir)/src/libsample/libsample.a \
 	$(top_builddir)/src/libfft/libfft.a \
 	-lm

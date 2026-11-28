@@ -1,8 +1,8 @@
 AM_CPPFLAGS = -Wall -Wextra -Wmissing-prototypes -g $(all_includes)
 
-noinst_LIBRARIES = libchannelizer.a
+noinst_LIBRARIES = libchannels.a
 
-libchannelizer_a_SOURCES = \
+libchannels_a_SOURCES = \
 	halfband.c \
 	resamp.c \
 	fftc.c \
