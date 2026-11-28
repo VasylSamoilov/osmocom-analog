@@ -139,8 +139,7 @@ void print_help(const char *arg0)
 	printf("          strict, pairs   0000 0001 ... / 0000 0000 0001 0001 ... every batch\n");
 	printf("          cycle           (ed.2) the 13 types of edition 2 5.3.2.1, one a batch\n");
 	printf("                          (network version 02.01 or --network-version, reserved\n");
-	printf("                          ones zero): edition 1\n");
-	printf("                          pagers cannot use it\n");
+	printf("                          ones zero): edition 1 pagers cannot use it\n");
 	printf("          zone-hour-date, day-month-year   only that type in every batch\n");
 	printf("    --network-version MM.SS\n");
 	printf("        (ed.2) The network's I1 version, 02.01 or later (ETS 300 133-4 ed.2\n");
