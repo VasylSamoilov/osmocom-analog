@@ -569,10 +569,20 @@ Parked: PLMN (SIB1), other SDRs (section E).
   - **So positive `--sdr-ppm` means a slow crystal,** as osmocalibrate prints it. The code (`f × (1 + ppm)`, the same in uhd.c, soapy.c and rpitx) was right; the help text was reversed and is fixed. Only UHD was measured on the air.
   - **The absolute value** is 45 Hz further off than osmocalibrate's 4.371 ppm (-741 Hz) predicts. That is the RTL: its R820T PLL step at 169.5 MHz is unknown (section E), and its timing ppm moved 0.02 during the test.
   - Files: `clk/sign.sh`, `cap_*.u8`, `sign_levels.txt`, `rtlcal_*.log`.
+- **The real trim on the B210 (2026-11-28, `rest/trim1.log`).** A build with `-DTEST_TRIM_EVERY_S=3` (test hook in `clock_monitor.c`, and in `ermes.c` a line per received batch with the levels' DC in Hz). Quiet for 60 s, then 39 calls of `sdr_set_tx_ppm()` 3 s apart in 0.1 ppm steps, a triangle between -0.5 and +0.5 ppm, during ERMES TX into the RX loop, 3 min.
+  - **The step lands, in the DSP only:** UHD's `tune_result` gives the DSP frequency moving 16.96–16.97 Hz per step and the RF LO the same in all 39 (169090974.941 Hz; no "moved the RF LO" line).
+  - **Seen on the air:** the received carrier offset (the DC of the FM levels) per trim value, mean over the batches:
+
+    | Trim (ppm) | none | -0.5 | -0.4 | -0.3 | -0.2 | -0.1 | 0 | +0.1 | +0.2 | +0.3 | +0.4 | +0.5 |
+    |---|---|---|---|---|---|---|---|---|---|---|---|---|
+    | DC (Hz) | -1.6 | -86.1 | -70.1 | -52.2 | -34.7 | -18.4 | -1.9 | +15.2 | +33.0 | +49.1 | +65.2 | +82.8 |
+
+    16.9 Hz per 0.1 ppm, against 16.96 expected; the scatter in a batch is 0.3 Hz (2.2 where a step falls inside a batch).
+  - **No disturbance:** all 234 looped-back batches with 0 codewords in error and sync 0 bits off, also the batches during a step. No underflow, late or error line. The main loop's longest pass 3.80 ms (3.6–3.7 before; the same batch building). Each call took 0.06–0.08 ms.
+  - **So no AD9361 relock and no TX gap:** a MANUAL-RF tune to the same LO changes only the FPGA's DUC frequency. The steps need no restriction to batch boundaries. `--sdr-clock-trim on` is safe to use; it stays off by default (the user's rule), and its decisions remain those proven offline.
 
 ### Open
 
-- **Real trim (`--sdr-clock-trim on`) never ran on a device.** Before enabling it, check on the loopback ("codewords in error") whether a MANUAL-RF tune to the same LO re-locks the AD9361 or makes a TX gap. Only the dry-run logic is proven (offline).
 - **Untested:**
   - the lock-change line (no lock change happened in any run);
   - a control call hanging on a really broken transport (TEST_TX_FAIL only fails the sends; the join would wait for UHD's own control timeout);

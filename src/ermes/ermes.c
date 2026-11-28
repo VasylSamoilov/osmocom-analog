@@ -148,6 +148,10 @@ static void rx_batch(void *priv, const ermes_rx_batch_t *b)
 		  b->apt != b->apt_expected ? ", APT count not as the formula" : "",
 		  b->not_ascending ? ", messages not in ascending order" : "",
 		  b->corrected, b->bad, b->unreadable, b->no_ia, b->sync_errors);
+#ifdef TEST_TRIM_EVERY_S
+	/* test hook: the received carrier offset (the levels' DC, 1.0 = the outer deviation) */
+	LOGP_CHAN(DERMES, LOGL_NOTICE, "Test trim: DC %+.1f Hz\n", ermes->rx_dsp.dc * 4687.5);
+#endif
 }
 
 static void rx_message(void *priv, const ermes_rx_batch_t *b, const ermes_rx_msg_t *m)
