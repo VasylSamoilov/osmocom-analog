@@ -23,6 +23,10 @@
 #include <strings.h>
 #include <errno.h>
 #include <unistd.h>
+#include <pthread.h>
+#include <sched.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
 #include "../liblogging/logging.h"
 #include "frame.h"
 #include "book.h"
@@ -363,34 +367,143 @@ void ermes_book_changed(void)
 	dirty = 1;
 }
 
+/* The delayed save runs in a thread of its own: the file's fsync waits for the disk (tens of ms
+ * on a busy PC, 82 ms seen on air with a parallel build), and the main loop that called it feeds
+ * the TX buffer (~48 ms). The main loop makes the text (a copy of the book, cheap) and hands it
+ * over; the thread writes it, at normal priority; its result is logged by the main loop. */
+static struct {
+	pthread_t	thread;
+	int		running;	/* a thread to join */
+	volatile int	done;		/* it has finished: rc and why are set */
+	int		rc, err;
+	char		*text;
+	size_t		len;
+} saver;
+
+static int book_text(char **text, size_t *len);
+static int book_write(const char *text, size_t len, int *err);
+
+static void *saver_main(void *arg)
+{
+	struct sched_param sp = { .sched_priority = 0 };
+
+	(void)arg;
+	/* not the radio's priority (a thread inherits its creator's) */
+	pthread_setschedparam(pthread_self(), SCHED_OTHER, &sp);
+	setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 0);
+	saver.rc = book_write(saver.text, saver.len, &saver.err);
+	__sync_synchronize();
+	saver.done = 1;
+	return NULL;
+}
+
+static void saver_reap(int wait)
+{
+	if (!saver.running || (!wait && !saver.done))
+		return;
+	pthread_join(saver.thread, NULL);
+	saver.running = 0;
+	free(saver.text);
+	saver.text = NULL;
+	if (saver.rc < 0) {
+		LOGP(DERMES, LOGL_ERROR, "Cannot write the subscriber book '%s' (%s); the old one is kept.\n",
+		     ermes_book_file, strerror(saver.err));
+		dirty = 1;	/* again at the next tick */
+	}
+}
+
 void ermes_book_tick(double now)
 {
+	saver_reap(0);
 	if (!dirty || ermes_book_save_mode != ERMES_BOOK_SAVE_DELAYED || now - last_save < ERMES_BOOK_SAVE_DELAY_S)
 		return;
+	if (saver.running || !ermes_book_file)
+		return;	/* the last save still writing: at a later tick */
 	last_save = now;
-	ermes_book_save();
+	if (book_text(&saver.text, &saver.len) < 0)
+		return;
+	saver.done = 0;
+	dirty = 0;	/* changes from now on: the next save */
+	if (pthread_create(&saver.thread, NULL, saver_main, NULL)) {
+		/* no thread: written here, as before */
+		free(saver.text);
+		saver.text = NULL;
+		dirty = 1;
+		ermes_book_save();
+		return;
+	}
+	saver.running = 1;
 }
 
 void ermes_book_exit(void)
 {
+	saver_reap(1);
 	if (dirty && ermes_book_save_mode != ERMES_BOOK_SAVE_OFF)
 		ermes_book_save();
 }
 
 int ermes_book_save(void)
 {
-	char tmp[1024];
-	FILE *fp;
-	int i, rc;
+	char *text;
+	size_t len;
+	int rc, err = 0;
 
 	if (!ermes_book_file)
 		return 0;
-	/* a crash or a full disk while writing leaves the old book: the new one is written beside it
-	 * and renamed over it (rename is atomic in a directory) */
+	saver_reap(1);
+	if (book_text(&text, &len) < 0)
+		return -1;
+	rc = book_write(text, len, &err);
+	free(text);
+	if (rc < 0) {
+		LOGP(DERMES, LOGL_ERROR, "Cannot write the subscriber book '%s' (%s); the old one is kept.\n",
+		     ermes_book_file, strerror(err));
+		return -1;
+	}
+	dirty = 0;
+	return 0;
+}
+
+/* a crash or a full disk while writing leaves the old book: the new one is written beside it
+ * and renamed over it (rename is atomic in a directory). 0 or -1, *err the errno */
+static int book_write(const char *text, size_t len, int *err)
+{
+	char tmp[1024];
+	FILE *fp;
+	int rc;
+
 	snprintf(tmp, sizeof(tmp), "%s.tmp", ermes_book_file);
 	fp = fopen(tmp, "w");
 	if (!fp) {
-		LOGP(DERMES, LOGL_ERROR, "Cannot write the subscriber book '%s' (%s).\n", tmp, strerror(errno));
+		*err = errno;
+		return -1;
+	}
+	rc = (fwrite(text, 1, len, fp) != len || fflush(fp) || fsync(fileno(fp))) ? -1 : 0;
+	*err = errno;
+	if (fclose(fp) && !rc) {
+		rc = -1;
+		*err = errno;
+	}
+	if (!rc && rename(tmp, ermes_book_file) < 0) {
+		rc = -1;
+		*err = errno;
+	}
+	if (rc < 0)
+		unlink(tmp);
+	return rc;
+}
+
+/* the book as its file says it, in memory (malloc'd). 0 or -1 (logged) */
+static int book_text(char **text, size_t *len)
+{
+	FILE *fp;
+	int i;
+
+	*text = NULL;
+	*len = 0;
+	fp = open_memstream(text, len);
+	if (!fp) {
+		LOGP(DERMES, LOGL_ERROR, "No memory for the subscriber book's text.\n");
 		return -1;
 	}
 	fprintf(fp, "# ERMES subscriber book: one receiver per line, <local address> key=value ...\n");
@@ -439,15 +552,11 @@ int ermes_book_save(void)
 		}
 		fprintf(fp, "\n");
 	}
-	rc = (fflush(fp) || fsync(fileno(fp))) ? -1 : 0;
-	if (fclose(fp))
-		rc = -1;
-	if (rc < 0 || rename(tmp, ermes_book_file) < 0) {
-		LOGP(DERMES, LOGL_ERROR, "Cannot write the subscriber book '%s' (%s); the old one is kept.\n",
-		     ermes_book_file, strerror(errno));
-		unlink(tmp);
+	if (fclose(fp)) {
+		free(*text);
+		*text = NULL;
+		LOGP(DERMES, LOGL_ERROR, "No memory for the subscriber book's text.\n");
 		return -1;
 	}
-	dirty = 0;
 	return 0;
 }
