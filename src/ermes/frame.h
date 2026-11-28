@@ -253,10 +253,13 @@ enum ermes_pack_status {
  * The first ngroup pages (a group call's entries) are a prefix as before: the first of them that
  * does not fit ends them (the ones after it are not looked at). Per receiver the order given
  * stays: after one of its pages is left out, or one taken is last=1 or exclusive, the later ones
- * to it are held. A message that runs on is still the last one (the batch is full). status[i]
- * gets each page's ermes_pack_status. Returns the number of pages sent, or -1 on error. */
+ * to it are held. A message that runs on is still the last one (the batch is full). From
+ * defer_from on the pages are taken whole first, and only then the first of them that did not fit
+ * runs on into the room left (the smaller ones are not kept out by a large one running on).
+ * status[i] gets each page's ermes_pack_status. Returns the number of pages sent, or -1 on error. */
 int ermes_build_batch_pack(const ermes_network_t *net, const ermes_batch_time_t *t, const ermes_ssi_t *ssi,
-			   const ermes_page_t *pages, int num_pages, int ngroup, const ermes_page_t *fill,
-			   int num_fill, int *fill_taken, int *status, ermes_carry_t *carry, uint8_t *bits);
+			   const ermes_page_t *pages, int num_pages, int ngroup, int defer_from,
+			   const ermes_page_t *fill, int num_fill, int *fill_taken, int *status,
+			   ermes_carry_t *carry, uint8_t *bits);
 
 #endif /* ERMES_FRAME_H */
