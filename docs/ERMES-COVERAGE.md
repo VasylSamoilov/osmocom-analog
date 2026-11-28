@@ -181,15 +181,28 @@ scenarios (the bound is a note under overload, not a fault).
 - The bit fields of headers and AIFs are not in the trace (test_ermes_code checks them).
 - Retransmission spacing, book `type=`/`maxlen=` refusals.
 - The run-time paths no scenario reaches yet: a lastnum cancelled while pending and the TTL drop
-  (a full batch is needed), `--long-exclusive`.
+  (a full batch is needed). (`--long-exclusive`: rule LONG-EXCL, long_exclusive.scn and the fuzz
+  since the review of 2026-11-28.)
 - The DONE bound (80 x active-cycle period + 64 time slots) is loose: a page delayed less than that
   for no reason passes; RUNON-ALLOWED covers the head-of-line page only.
+- A group entry left out of a batch by `group_drop_unfit()` (0f2bd64) is not in the trace: an entry
+  left out though it would have fitted is invisible to ENTRY-FIRST. Checked once by hand (review of
+  2026-11-28: the builder took every entry left in the list in fuzz seeds 1-600 and 1000-1200,
+  except where a rest filled the batch). A trace event for it and a rule would close this.
+- Head of the line: a page that neither fits nor may run on (e.g. a submessage behind a message to a
+  higher address) holds back the smaller pages behind it in that batch (fuzz seed 1070, time slot
+  2764: 44 codewords waiting, a 3-codeword page behind it, 26 free) - by design (one line per
+  priority), while 0f2bd64 lets group entries that do not fit step aside. A decision for the user.
 
 ## Open (2026-11-28, after 41d8ab8 / f86ca25)
 
 - **3 RUNON-ALLOWED violations** in the last quick fuzz run (300 seeds), seeds 131, 223, 254: a
   waiting long message among many group calls with `--group-fig16`. Seed 131 is shrunk; the cause is
-  not traced (code or checker). Rerun: `fuzz.py` with those seeds.
+  not traced (code or checker). Rerun: `fuzz.py` with those seeds. Closed: 0f2bd64 (a group entry that
+  does not fit no longer holds back the pages after it, group_unfit.scn) and a27e8e0 (the checker's
+  last chance, the `--group-fig16` pointer, a member's long message, `--long-exclusive`); the
+  excuses a27e8e0 gave RUNON-ALLOWED are enforced as rules of their own (MEMBER-EXCL: a member's
+  submessage never runs on during its call; LONG-EXCL).
 - **The 28 offline group checks** (`grp/check.sh`) live only in `~/.cache/sdrangel-rp-ermes/grp/`,
   not in the repo; two of their expectations (i2, e1) were adjusted to the "no room held ahead" rule
   (41d8ab8). To move into `src/test/ermes_sched/`.

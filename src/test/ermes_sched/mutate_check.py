@@ -264,6 +264,21 @@ def member_page(t):
 mut("group_overlap", "MEMBER-EXCL", member_page)
 
 
+def member_sub_runs_on(t):
+    # every submessage runs on: one of them is a member's during its call (its long message begun
+    # before the call goes on between the entries, but must not run on)
+    for b in batches(t):
+        for m in b["msgs"]:
+            if m["kind"] == "sub":
+                m["runs_on"] = 1
+
+
+mut("edition2", "MEMBER-EXCL", member_sub_runs_on)
+# the trace without --long-exclusive (a page between the submessages to the receiver) checked as
+# one with it
+mut("long_interleaved", "LONG-EXCL", lambda t: None, lambda s: s.replace("channel 1\n", "opt long-exclusive=1\nchannel 1\n", 1))
+
+
 def prio_late(t):
     # the priority 1 page of the batch with priorities 1, 2, 3 one subsequence later
     q = next(o for o in t if o["type"] == "queued" and o["prio"] == 1 and o["la"] == "0x00002B")

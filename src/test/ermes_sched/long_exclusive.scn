@@ -1,0 +1,18 @@
+# --long-exclusive (docs/ERMES.md Long messages): while a long message is under way its receiver
+# gets nothing else - the page queued with it waits for its last submessage (a page to another
+# receiver goes in the same batches), a group call with the receiver as a member gets it only after
+# the last submessage if still in time (best effort, else dropped as bad luck), another long message
+# to it waits for the first to end.
+# Rules: LONG-EXCL SUB SUB-SPACING NUM MEMBER-EXCL DONE
+start-slot 20 0 0
+opt long-exclusive=1
+channel 1
+book 0x123450 number=7 long=1
+book 0x055551 long=1
+run 1300
+@0 0x123450,alpha,submessage=10,long message in several submessages to A
+@0 0x123450,alpha,,a page that waits for its end
+@0 0x023450,alpha,,lower address in A
+@2 0x055551,numeric,submessage=9,123456789012345678901234567
+@3 0x055551,numeric,submessage=9,987654321098765432109876543
+@20 tempgroup:0x123450 0x323450,alpha,,a group call with the busy receiver
