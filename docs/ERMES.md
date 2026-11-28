@@ -638,7 +638,12 @@ batch goes there"); the order on the air stays as above.
    too (their numbers come first).
 4. The group entries with slack (they wait a batch when the due messages need
    their room: `entry-deferred`).
-5. The other messages by priority, then as they came.
+5. The other messages by priority; within a priority the larger first, the
+   smaller ones fill the room they leave (first fit decreasing, user
+   2026-11-28); per receiver as they came (their numbers). These go whole
+   first; only then does the first of them that did not fit run on into the
+   room left (a large one running on does not keep the smaller ones out). A due
+   one runs on at its turn.
 6. The automatic lastnums, in the room left (fillers).
 
 A message that does not fit (nor may run on) steps aside: the ones after it
