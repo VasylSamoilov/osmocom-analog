@@ -166,9 +166,11 @@ static void numbers(ermes_rx_t *rx, ermes_rx_msg_t *m)
 		return;
 	/* a long message's number counts once, at its first submessage (AIT 000 or 110, -4 §10.4; in
 	 * edition 1 an AIT 001 that begins one): other messages may come between its submessages
-	 * with the next numbers (n, n+1, n) */
+	 * with the next numbers (n, n+1, n). An AIT 101 part never begins one (edition 2 only, its
+	 * first is 110, -4 Table 10 p.20): with none under way its first part was lost, and its
+	 * number is not counted (the next message shows it missing, as a lost message) */
 	if (m->kind == ERMES_RX_LONG || (m->kind == ERMES_RX_SUBMESSAGE && m->ait != ERMES_AIT_LONG_FIRST
-	 && m->ait != ERMES_AIT_LONG_CS_FIRST && long_find(rx, m) < ERMES_RX_LONG_SLOTS))
+	 && m->ait != ERMES_AIT_LONG_CS_FIRST && (m->ait == ERMES_AIT_LONG_CS_OTHER || long_find(rx, m) < ERMES_RX_LONG_SLOTS)))
 		return;
 	rx->seen_clock++;
 	for (i = 0; i < 256; i++) {
@@ -221,7 +223,7 @@ static void decode_text(ermes_rx_t *rx, ermes_rx_msg_t *m, const uint32_t *info,
 	const char *s;
 	char hex[8];
 
-	/* a character set indicated in the AIF (-4 Table 15 AIN 0010, Table 11 AIT 110/101): its
+	/* a character set indicated in the AIF (-4 Table 15 AIN 0010, Table 10 AIT 110/101, §5.5.1.2.1 p.20): its
 	 * table, 00000 = Table B.3; one this program has no table for shows every code as <0xNN> */
 	if (m->character_set >= 0)
 		cs = ermes_charset_by_indicator(m->character_set);
