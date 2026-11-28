@@ -694,7 +694,12 @@ version (SSIT 0010); edition 1 pagers cannot use it (edition 1 has only
 0000 and 0001, -4 ed.1 §6.3.2 p.15). It is a test mode, never the default.
 
 The network behaves as an I1 version 01.00 network (§4.6): only SSI types
-0000 and 0001, no version (0010).
+0000 and 0001, no version (0010). Formally an edition 2 pager decodes such a
+network's messages as version 01.01 (§4.6.2 p.14), and edition 2 payloads go
+with an announced version >= 02.01 (§4.6.1, Table 2); `alpha2`/`numeric2`
+are sent without it (only `--ssi cycle` sends the version). Whether a real
+edition 2 pager takes them so is not tried. §4.6.1 ("encoded according to
+the IVR1 number of the pager") is also what the book's `edition=` follows.
 
 What the NEC PA3E6-1A does with the time, as observed on the air (the
 standard sets no rule; ETSI TR 101 037 §7.2 expects a receiver to look until

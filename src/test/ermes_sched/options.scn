@@ -31,5 +31,6 @@ run 400
 @0! 0x000641,alpha,charset=generic-generic-cyrillic,ПРИВЕТ on alpha: refused (alpha2 only)
 @0! 0x000651,numeric,charset=generic-generic-standard,123
 @0 0x000661,alpha,submessage=10,a long alpha in the form of edition 1
+@4 tempgroup:0x000631 0x000621,alpha2,,a group call of type alpha2: the edition 1 member 000621 left out
 @2 0x000101,lastnum,,
 @3! 0x00FFF3,alpha,,to FSN 12 on an FSI 28 channel
