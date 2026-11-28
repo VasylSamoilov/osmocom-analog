@@ -50,6 +50,7 @@
 #include "soapy.h"
 #include "sdr_config.h"
 #include "sdr_status.h"
+#include "sdr_lo.h"
 #include "../liblogging/logging.h"
 #include "../liboptions/options.h"
 
@@ -86,7 +87,65 @@ typedef struct soapy_instance {
 	double			tx_fail_logged;	/* last 'still failing' line */
 	long long		tx_fail_dropped;/* tx_dropped when the failure began */
 	unsigned long		tx_fail_writes;	/* failed writes of this failure */
+	/* RTL-SDR: its stream's centre lands off the frequency asked for (the R820T's PLL grid, the
+	 * DDC's step: sdr_rtl_centre()); an NCO on what is received takes it back */
+	int			rtl;
+	double			rtl_freq;	/* asked for (Hz, after --sdr-ppm), 0: not tuned */
+	double			rtl_bw;		/* the tuner bandwidth set (0: the rate) */
+	double			rtl_err;	/* the real centre - rtl_freq (Hz) */
+	double			nco_re, nco_im, nco_step_re, nco_step_im;
+	int			nco_on, nco_count;
 } soapy_instance_t;
+
+/* RTL-SDR: the real centre of the stream for what was set, and the NCO that moves it back:
+ * a signal at F arrives at F - (rtl_freq + err), it is wanted at F - rtl_freq */
+static void rtl_centre_update(soapy_instance_t *inst)
+{
+	double bw, centre, err;
+
+	if (!inst->rtl || inst->rtl_freq <= 0.0 || inst->samplerate <= 0.0)
+		return;
+	bw = (inst->rtl_bw > 0.0) ? inst->rtl_bw : inst->samplerate;
+	centre = sdr_rtl_centre(inst->rtl_freq, bw);
+	err = centre - inst->rtl_freq;
+	if (fabs(err) > 1e3) {
+		/* not what the formulas know (another tuner or library): leave it */
+		LOGP(DSOAPY, LOGL_NOTICE, "RTL-SDR: the computed centre is %.0f Hz off %.0f Hz, not used (another tuner than the R820T?)\n", err, inst->rtl_freq);
+		inst->nco_on = 0;
+		return;
+	}
+	if (err != inst->rtl_err || !inst->nco_on)
+		LOGP(DSOAPY, LOGL_INFO, "RTL-SDR: the stream's centre is %+.2f Hz off %.0f Hz (the R820T's PLL grid, the DDC's step, tuner bandwidth %.0f Hz): our NCO moves it back\n",
+		     err, inst->rtl_freq, bw);
+	inst->rtl_err = err;
+	inst->nco_re = 1.0;
+	inst->nco_im = 0.0;
+	inst->nco_step_re = cos(2.0 * M_PI * err / inst->samplerate);
+	inst->nco_step_im = sin(2.0 * M_PI * err / inst->samplerate);
+	inst->nco_count = 0;
+	inst->nco_on = (err != 0.0);
+}
+
+/* the NCO over interleaved float IQ */
+static void rtl_nco(soapy_instance_t *inst, float *buff, int count)
+{
+	double re = inst->nco_re, im = inst->nco_im, t, a;
+	int i;
+
+	for (i = 0; i < count; i++) {
+		double x = buff[2 * i], y = buff[2 * i + 1];
+
+		buff[2 * i] = (float)(x * re - y * im);
+		buff[2 * i + 1] = (float)(x * im + y * re);
+		t = re * inst->nco_step_re - im * inst->nco_step_im;
+		im = re * inst->nco_step_im + im * inst->nco_step_re;
+		re = t;
+	}
+	/* keep the phasor on the unit circle */
+	a = 1.0 / sqrt(re * re + im * im);
+	inst->nco_re = re * a;
+	inst->nco_im = im * a;
+}
 
 static double soapy_mono_time(void)
 {
@@ -332,6 +391,7 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 			if (strcasecmp(driver_key, "RTLSDR") == 0) {
 				LOGP(DSOAPY, LOGL_NOTICE, "RTL-SDR detected: forcing software clock (hardware timestamps unreliable)\n");
 				inst->use_time_stamps = 0;
+				inst->rtl = 1;
 				/* Don't init software clock here - do it on first receive
 				 * to avoid timing offset from device open to stream start */
 			}
@@ -526,6 +586,9 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 			LOGP(DSOAPY, LOGL_NOTICE, "Given RX bandwidth %.0f Hz is not supported by device (got %.0f Hz), continuing anyway\n", bandwidth, got_bandwidth);
 		}
 		}
+		inst->rtl_freq = rx_frequency;
+		inst->rtl_bw = bandwidth;
+		rtl_centre_update(inst);
 
 		/* set up streamer */
 #ifdef SOAPY_0_8_0_OR_HIGHER
@@ -817,6 +880,9 @@ int soapy_set_rx_rate(double rate, double bandwidth)
 		inst->use_time_stamps = 0;
 	}
 	inst->Ns_per_sample = 1000000000LL / (long long)rate;
+	if (bandwidth > 0.0)
+		inst->rtl_bw = bandwidth;
+	rtl_centre_update(inst);
 	if (SoapySDRDevice_activateStream(inst->sdr, inst->rxStream, 0, 0, 0) != 0) {
 		LOGP(DSOAPY, LOGL_ERROR, "Failed to activate the RX stream again\n");
 		return -EIO;
@@ -854,6 +920,8 @@ int soapy_set_rx_frequency(double frequency)
 		LOGP(DSOAPY, LOGL_ERROR, "Given RX frequency %.0f Hz is not supported, got %.0f Hz\n", frequency, got_frequency);
 		return -EINVAL;
 	}
+	inst->rtl_freq = corrected;
+	rtl_centre_update(inst);
 
 	LOGP(DSOAPY, LOGL_INFO, "RX frequency set to %.0f Hz\n", got_frequency);
 	return 0;
@@ -1044,6 +1112,8 @@ int soapy_receive(float *buff, int max)
 		sdr_rx_overflow = 1;
 		return 0;
 	}
+	if (count > 0 && soapy_rx_inst->nco_on)
+		rtl_nco(soapy_rx_inst, buff, count);
 	if (count > 0) {
 		static int rx_debug_count = 0;
 		
