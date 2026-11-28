@@ -419,13 +419,20 @@ static void long_part(ermes_rx_t *rx, ermes_rx_batch_t *b, const ermes_rx_msg_t 
 	int first = (m->ait == ERMES_AIT_LONG_FIRST || m->ait == ERMES_AIT_LONG_CS_FIRST);
 	int s, k, counted, oldest = 0;
 
+	/* "all shall have the same message number" (§10.4 p.33): a long message is its receiver's
+	 * submessages of one number. Several of a receiver may be under way at once (their
+	 * submessages alternating, on air 2026-11-28), each with its link counter; a submessage of
+	 * another number is another message and ends none of them. */
 	for (s = 0; s < ERMES_RX_LONG_SLOTS; s++) {
-		if (rx->lng[s].used && rx->lng[s].la == m->local_address && rx->lng[s].opid == m->opid)
+		if (rx->lng[s].used && rx->lng[s].la == m->local_address && rx->lng[s].opid == m->opid
+		 && rx->lng[s].number == m->number)
 			break;
 	}
-	/* a new long message (a first submessage, another number) ends the one before */
-	if (s < ERMES_RX_LONG_SLOTS && (first || rx->lng[s].number != m->number))
-		long_report(rx, b, s, "a new message came before its end");
+	/* a first submessage of the same number: a new message, the one before did not end */
+	if (s < ERMES_RX_LONG_SLOTS && first) {
+		long_report(rx, b, s, "a new first submessage with its number came before its end");
+		s = ERMES_RX_LONG_SLOTS;
+	}
 	if (s == ERMES_RX_LONG_SLOTS) {
 		for (s = 0; s < ERMES_RX_LONG_SLOTS && rx->lng[s].used; s++) {
 			if (rx->lng[s].last < rx->lng[oldest].last)

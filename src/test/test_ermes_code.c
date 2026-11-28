@@ -1150,6 +1150,68 @@ static void test_long(void)
 		      "a message between the submessages (9, 10, 9 ...): %s, %d gaps or repeats", m ? ermes_rx_msg_str(m) : "missing", gaps);
 	}
 
+	/* two long messages to one receiver at once, their submessages alternating in the same
+	 * batches, and a normal message among them (on air 2026-11-28: alpha number 11, numeric
+	 * number 12, alpha number 13): each long message is its number's submessages (§10.4 p.33),
+	 * another number ends none of them - both complete, the normal one as it is */
+	{
+		static const char *a = "L1 alpha 120 characters in three parts 010 020 030 040 050 060 070 080 "
+				       "090 100 110 120 abcdefghijklmnopqrstuv END";
+		static const char *d = "0123456789012345678-";
+		ermes_page_t pa = { .local_address = CONF_NEC, .number = 11, .category = ERMES_CAT_ALPHA, .text = a };
+		ermes_page_t pn = { .local_address = CONF_NEC, .number = 12, .category = ERMES_CAT_NUMERIC, .text = d };
+		ermes_page_t pm = { .local_address = CONF_NEC, .number = 13, .category = ERMES_CAT_ALPHA, .text = "L1 END" };
+		int ta = ermes_message_bits(&pa), tn = ermes_message_bits(&pn), parta = 40 * 7, partn = 9 * 4;
+		const ermes_rx_msg_t *la = NULL, *ln = NULL, *pl = NULL;
+		int k, nlong = 0, nplain = 0, gaps = 0;
+
+		conf_pos = 0;
+		pa.sub_total = ta;
+		pn.sub_total = tn;
+		for (k = 0; k * parta < ta || k * partn < tn; k++) {
+			ermes_page_t b[3];
+			int nb = 0;
+
+			if (k * parta < ta) {
+				b[nb] = pa;
+				b[nb].sub_from = k * parta;
+				b[nb].sub_bits = (ta - b[nb].sub_from < parta) ? ta - b[nb].sub_from : parta;
+				nb++;
+			}
+			if (k * partn < tn) {
+				b[nb] = pn;
+				b[nb].sub_from = k * partn;
+				b[nb].sub_bits = (tn - b[nb].sub_from < partn) ? tn - b[nb].sub_from : partn;
+				nb++;
+			}
+			if (k == 1)
+				b[nb++] = pm;
+			conf_add_built(b, nb);
+			conf_add(1, NULL, 0, NULL, 0);
+		}
+		conf_run(0);
+		for (i = 0; i < rx_ngot; i++) {
+			gaps += (rx_got[i].missing_from != 0) + (rx_got[i].repeat != 0);
+			if (rx_got[i].kind == ERMES_RX_LONG) {
+				nlong++;
+				if (rx_got[i].number == 11)
+					la = &rx_got[i];
+				else if (rx_got[i].number == 12)
+					ln = &rx_got[i];
+			} else if (rx_got[i].kind == ERMES_RX_MESSAGE) {
+				nplain++;
+				pl = &rx_got[i];
+			}
+		}
+		CHECK(nlong == 2 && la && !la->long_why && !strcmp(la->text, a) && la->parts == 3,
+		      "interleaved long alpha (number 11): %d long, %s", nlong, la ? ermes_rx_msg_str(la) : "missing");
+		CHECK(ln && !ln->long_why && !strcmp(ln->text, d) && ln->parts == 3 && ln->category == ERMES_CAT_NUMERIC,
+		      "interleaved long numeric (number 12): %s", ln ? ermes_rx_msg_str(ln) : "missing");
+		CHECK(nplain == 1 && pl && pl->number == 13 && !strcmp(pl->text, "L1 END") && !gaps,
+		      "the normal message among them (number 13): %d, %s, %d gaps or repeats", nplain,
+		      pl ? ermes_rx_msg_str(pl) : "missing", gaps);
+	}
+
 	/* numeric in 9 digits (2 codewords), the last 2 digits with fill */
 	p.category = ERMES_CAT_NUMERIC;
 	p.text = digits;
