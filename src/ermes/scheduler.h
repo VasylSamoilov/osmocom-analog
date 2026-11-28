@@ -105,6 +105,11 @@ int ermes_scheduler_next_batch(struct ermes *ermes);
  * never be sent. */
 int ermes_scheduler_reachable(uint32_t local_address, int opid);
 
+/* The longest time allowed between two submessages of a long message to the receiver (s): from
+ * the start of an active cycle to the start of the next (its HNL/ENL) plus one minute (-4 §10.4
+ * p.34, -5 §6.5.1 p.16) */
+double ermes_long_gap_max(uint32_t local_address, int opid);
+
 /* 1 if the network has several channels (then every receiver needs its FSN in the book) */
 int ermes_scheduler_multichannel(void);
 
