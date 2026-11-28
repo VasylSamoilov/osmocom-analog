@@ -110,6 +110,9 @@ void sdr_config_add_options(void);
 int sdr_config_handle_options(int short_option, int argi, char **argv);
 int sdr_configure(int samplerate);
 sdr_mode_t sdr_get_mode(void);
+/* what the device of a direction carries (sdr_lo.h): by the API and the device args */
+struct sdr_device_rule;
+const struct sdr_device_rule *sdr_config_device_rule(int tx);
 int sdr_check_separate_device_support(int tx_only, int rx_only, int split_mode);
 
 /* Bandwidth hint for auto rate selection */
@@ -142,6 +145,8 @@ int sdr_rx_widest_rate(int base, int max_wanted, sdr_rate_widest_t *info);
 
 /* Rate info helpers */
 void sdr_rate_info_free(sdr_rate_info_t *info);
-int sdr_select_optimal_rate(double min_bandwidth, double min_if_bw, int dsp_rate, const sdr_rate_info_t *info, int *out_rate);
+/* rule: what the device's stream carries (sdr_lo.h), its usable part sets the least rate */
+struct sdr_device_rule;
+int sdr_select_optimal_rate(double min_bandwidth, double min_if_bw, int dsp_rate, const sdr_rate_info_t *info, const struct sdr_device_rule *rule, int *out_rate);
 
 #endif /* SDR_CONFIG_H */

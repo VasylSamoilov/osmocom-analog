@@ -32,6 +32,7 @@ typedef struct sender sender_t;
 #include "../libsample/sample.h"
 #include "../libsdr/sdr_config.h"
 #include "../libsdr/sdr.h"
+#include "../libsdr/sdr_lo.h"
 #include "../liblogging/logging.h"
 #include "../liboptions/options.h"
 
@@ -527,33 +528,28 @@ static void print_cell_json(const calibrate_cell_t *cell, double applied_ppm, in
 	printf("}");
 }
 
-/* Per device: the usable part of the stream each side of the centre and the
- * rates (docs/SDR-FRONTENDS.md). One entry per device; the first that
- * matches. max_rate: refused above (0: no limit), max_auto_rate: the widest
- * chosen on its own (0: what the device and the bus carry; the CPU budget
- * then picks the rate, calibrate.c). */
+/* Per device: the rates and how to read the ppm. The usable part of the
+ * stream each side of the centre is libsdr's (sdr_lo.c, the same for every
+ * program). One entry per device; the first that matches. max_rate: refused
+ * above (0: no limit), max_auto_rate: the widest chosen on its own (0: what
+ * the device and the bus carry; the CPU budget then picks the rate,
+ * calibrate.c). */
 typedef struct device_rule {
 	const char	*name;
 	int		uhd;		/* matches --sdr-uhd */
 	const char	*args;		/* matches a Soapy device args substring (NULL: any) */
-	double		usable_fraction, usable_max_hz;
 	int		max_rate, max_auto_rate;
 	const char	*why;		/* of max_rate */
 	int		lte_timing;	/* LTE: the frame timing ppm (the LO is off its setting) */
 } device_rule_t;
 
 static const device_rule_t device_rules[] = {
-	/* B200/B210: +-0.40 (power-of-2 decimation >= 4 of the master clock;
-	 * above 15.36 MS/s the master clock is the rate, the AD9361 alone,
-	 * +-0.40 with the LO centred, as here: no LO offset) */
-	{ "UHD (B200/B210)", 1, NULL, 0.40, 0.0, 0, 0, NULL, 0 },
-	/* RTL2832U: its FIR is flat to +-0.9 MHz at any rate; the R820T's PLL
-	 * step is in the carrier offset (docs/SDR-FRONTENDS.md) */
-	{ "RTL-SDR", 0, "rtlsdr", 0.40, 0.85e6, 0, 0, NULL, 1 },
-	/* LMS7002M: clean to +-0.30 */
-	{ "LimeSDR", 0, "lime", 0.30, 0.0, 0, 0, NULL, 0 },
+	{ "UHD (B200/B210)", 1, NULL, 0, 0, NULL, 0 },
+	/* the R820T's PLL step is in the carrier offset (docs/SDR-FRONTENDS.md) */
+	{ "RTL-SDR", 0, "rtlsdr", 0, 0, NULL, 1 },
+	{ "LimeSDR", 0, "lime", 0, 0, NULL, 0 },
 	/* unknown */
-	{ "this device", 0, NULL, 0.35, 0.0, 0, 0, NULL, 0 },
+	{ "this device", 0, NULL, 0, 0, NULL, 0 },
 };
 
 static const device_rule_t *device_rule(void)
@@ -673,11 +669,9 @@ static int bands_in_reach(void)
 /* the rate holds one carrier of every system asked for */
 static int rate_fits(int samplerate, const device_rule_t *dev)
 {
-	double half = dev->usable_fraction * samplerate;
+	double half = sdr_usable_half(sdr_config_device_rule(0), samplerate);
 	int gsm = 0, lte = 0;
 
-	if (dev->usable_max_hz > 0.0 && half > dev->usable_max_hz)
-		half = dev->usable_max_hz;
 	if (half > 0.4 * samplerate)
 		half = 0.4 * samplerate;
 	for (int b = 0; b < config.num_bands; b++) {
@@ -750,10 +744,11 @@ int main(int argc, char *argv[])
 	}
 
 	const device_rule_t *dev = device_rule();
+	const sdr_device_rule_t *usable = sdr_config_device_rule(0);
 	int max_auto = dev->max_auto_rate;
 
-	config.usable_fraction = dev->usable_fraction;
-	config.usable_max_hz = dev->usable_max_hz;
+	config.usable_fraction = usable->usable_fraction;
+	config.usable_max_hz = usable->usable_max_hz;
 	/* the RTL's R820T lands off the LO set (PLL step, up to +-0.5 ppm at
 	 * 900 MHz, per frequency): its carrier offsets carry that; the LTE
 	 * frame timing is the crystal only */
@@ -811,7 +806,7 @@ int main(int argc, char *argv[])
 		}
 		/* a device whose usable part is fixed in Hz (RTL: +-0.85 MHz)
 		 * gains nothing above it: LTE's rate itself */
-		if (has_lte && dev->usable_max_hz > 0.0 && rc > LTE_RATE_SDR && w.device_max >= LTE_RATE_SDR)
+		if (has_lte && usable->usable_max_hz > 0.0 && rc > LTE_RATE_SDR && w.device_max >= LTE_RATE_SDR)
 			rc = LTE_RATE_SDR;
 		samplerate = rc;
 		sdr_config->samplerate = samplerate;

@@ -42,6 +42,7 @@ enum paging_signal;
 #include "../libsdr/sdr_status.h"
 #include "../libsdr/sdr_engine.h"
 #include "../libsdr/sdr_bands.h"
+#include "../libsdr/sdr_lo.h"
 #include "../liboptions/options.h"
 #include <osmocom/cc/misc.h>
 #include "radio.h"
@@ -2504,15 +2505,25 @@ static int stations_sdr_open(void **sdr_p, int any_rx, int any_tx)
 		sdr_engine_t *e;
 
 		LOGP(DSDR, LOGL_NOTICE, "%d stations on one SDR, centre %.6f MHz\n", num_stations, centre / 1e6);
-		/* the usable band: 75 % of the SDR rate (as sdr.c), no filter
-		 * is perfect; beyond it a band aliases */
+		/* the usable band of the device (libsdr's table, as sdr.c), no
+		 * filter is perfect; beyond it a band aliases */
+		double half = 0.0;
+
+		if (any_tx)
+			half = sdr_usable_half(sdr_config_device_rule(1), sdr_config->samplerate);
+		if (any_rx) {
+			double h = sdr_usable_half(sdr_config_device_rule(0), sdr_config->samplerate);
+
+			if (!any_tx || h < half)
+				half = h;
+		}
 		for (i = 0; i < num_stations; i++) {
 			station_t *s = &stations[i];
 
-			if (fabs(s->frequency - centre) + s->baseband_extent > 0.375 * sdr_config->samplerate) {
+			if (fabs(s->frequency - centre) + s->baseband_extent > half) {
 				fprintf(stderr, "Station %d (%.4f MHz, %.0f kHz wide): beyond the usable band of the SDR (%.4f .. %.4f MHz at %d S/s), use '-h' for help!\n",
 					i + 1, s->frequency / 1e6, 2.0 * s->baseband_extent / 1e3,
-					(centre - 0.375 * sdr_config->samplerate) / 1e6, (centre + 0.375 * sdr_config->samplerate) / 1e6, sdr_config->samplerate);
+					(centre - half) / 1e6, (centre + half) / 1e6, sdr_config->samplerate);
 				return -EINVAL;
 			}
 		}

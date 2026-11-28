@@ -29,6 +29,7 @@ enum paging_signal;
 #include "../libsample/sample.h"
 #include "../liboptions/options.h"
 #include "../liblogging/logging.h"
+#include "sdr_lo.h"
 #include "sdr.h"
 #include "sdr_config.h"
 #ifdef HAVE_SOAPY
@@ -965,7 +966,7 @@ int sdr_configure(int samplerate)
 					LOGP(DSDR, LOGL_INFO, "Querying TX SoapySDR device...\n");
 					if (soapy_query_device_info(sdr_config->tx_device_args, 0, sdr_config->tx_channel, &rates, &bw_info) == 0) {
 						min_if_bw = bw_info.min_rate;
-						if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, min_if_bw, split_dsp_rate, &rates, &tx_rate) == 0) {
+						if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, min_if_bw, split_dsp_rate, &rates, sdr_device_rule(SDR_API_SOAPY, sdr_config->tx_device_args), &tx_rate) == 0) {
 							LOGP(DSDR, LOGL_INFO, "TX device: selected rate %d Hz\n", tx_rate);
 							if (bw_info.num_rates > 0 || bw_info.is_continuous) {
 								if (soapy_select_bandwidth(sdr_config->bandwidth_hint, &bw_info, &tx_bw) == 0)
@@ -981,7 +982,7 @@ int sdr_configure(int samplerate)
 				if (!tx_rate && sdr_config->tx_uhd) {
 					LOGP(DSDR, LOGL_INFO, "Querying TX UHD device for supported rates...\n");
 					if (uhd_query_sample_rates(sdr_config->tx_device_args, 0, sdr_config->tx_channel, &rates) == 0) {
-						if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, 0, split_dsp_rate, &rates, &tx_rate) == 0)
+						if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, 0, split_dsp_rate, &rates, sdr_device_rule(SDR_API_UHD, sdr_config->tx_device_args), &tx_rate) == 0)
 							LOGP(DSDR, LOGL_INFO, "TX device supports rate: %d Hz\n", tx_rate);
 						sdr_rate_info_free(&rates);
 					}
@@ -997,7 +998,7 @@ int sdr_configure(int samplerate)
 					LOGP(DSDR, LOGL_INFO, "Querying RX SoapySDR device...\n");
 					if (soapy_query_device_info(sdr_config->rx_device_args, 1, sdr_config->rx_channel, &rates, &bw_info) == 0) {
 						min_if_bw = bw_info.min_rate;
-						if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, min_if_bw, split_dsp_rate, &rates, &rx_rate) == 0) {
+						if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, min_if_bw, split_dsp_rate, &rates, sdr_device_rule(SDR_API_SOAPY, sdr_config->rx_device_args), &rx_rate) == 0) {
 							LOGP(DSDR, LOGL_INFO, "RX device: selected rate %d Hz\n", rx_rate);
 							if (bw_info.num_rates > 0 || bw_info.is_continuous) {
 								if (soapy_select_bandwidth(sdr_config->bandwidth_hint, &bw_info, &rx_bw) == 0)
@@ -1013,7 +1014,7 @@ int sdr_configure(int samplerate)
 				if (!rx_rate && sdr_config->rx_uhd) {
 					LOGP(DSDR, LOGL_INFO, "Querying RX UHD device for supported rates...\n");
 					if (uhd_query_sample_rates(sdr_config->rx_device_args, 1, sdr_config->rx_channel, &rates) == 0) {
-						if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, 0, split_dsp_rate, &rates, &rx_rate) == 0)
+						if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, 0, split_dsp_rate, &rates, sdr_device_rule(SDR_API_UHD, sdr_config->rx_device_args), &rx_rate) == 0)
 							LOGP(DSDR, LOGL_INFO, "RX device supports rate: %d Hz\n", rx_rate);
 						sdr_rate_info_free(&rates);
 					}
@@ -1084,7 +1085,7 @@ int sdr_configure(int samplerate)
 				if (sdr_config->samplerate_given) {
 					/* User set -s: find SDR rate that is integer multiple of DSP rate */
 					LOGP(DSDR, LOGL_INFO, "User specified DSP rate %d Hz, finding compatible SDR rate\n", samplerate);
-					if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, min_if_bw, samplerate, &rates, &selected_rate) == 0) {
+					if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, min_if_bw, samplerate, &rates, sdr_device_rule(sdr_config->uhd ? SDR_API_UHD : SDR_API_SOAPY, dev_args), &selected_rate) == 0) {
 						sdr_config->samplerate = selected_rate;
 						LOGP(DSDR, LOGL_NOTICE, "Auto-selected SDR rate: %d Hz (oversample=%dx)\n",
 						     selected_rate, selected_rate / samplerate);
@@ -1097,7 +1098,7 @@ int sdr_configure(int samplerate)
 				} else {
 					/* User didn't set -s: find smallest supported SDR rate */
 					LOGP(DSDR, LOGL_INFO, "No explicit DSP rate (-s), finding smallest supported SDR rate\n");
-					if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, min_if_bw, 0, &rates, &selected_rate) == 0) {
+					if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, min_if_bw, 0, &rates, sdr_device_rule(sdr_config->uhd ? SDR_API_UHD : SDR_API_SOAPY, dev_args), &selected_rate) == 0) {
 						sdr_config->samplerate = selected_rate;
 						LOGP(DSDR, LOGL_NOTICE, "Auto-selected SDR rate: %d Hz\n", selected_rate);
 						LOGP(DSDR, LOGL_NOTICE, "DSP rate will be adjusted to match (oversample=1, no resampling)\n");
@@ -1168,6 +1169,25 @@ int __attribute__((weak)) sdr_check_separate_device_support(
 	return 0;  /* Default: allow all modes */
 }
 
+const sdr_device_rule_t *sdr_config_device_rule(int tx)
+{
+	int split = sdr_config->split_mode;
+	const char *args = sdr_config->device_args;
+	int api;
+
+	if (split && tx && sdr_config->tx_device_args)
+		args = sdr_config->tx_device_args;
+	if (split && !tx && sdr_config->rx_device_args)
+		args = sdr_config->rx_device_args;
+	if (tx && (sdr_config->rpitx || sdr_config->tx_rpitx))
+		api = SDR_API_RPITX;
+	else if (split ? (tx ? sdr_config->tx_uhd : sdr_config->rx_uhd) : sdr_config->uhd)
+		api = SDR_API_UHD;
+	else
+		api = SDR_API_SOAPY;
+	return sdr_device_rule(api, args);
+}
+
 sdr_mode_t sdr_get_mode(void)
 {
 	if (sdr_config->tx_only) return SDR_MODE_TX_ONLY;
@@ -1177,9 +1197,6 @@ sdr_mode_t sdr_get_mode(void)
 }
 
 
-
-/* Usable bandwidth of IQ rate (same as in sdr.c) */
-#define USABLE_BANDWIDTH	0.75
 
 /* Free rate info structure */
 void sdr_rate_info_free(sdr_rate_info_t *info)
@@ -1244,8 +1261,9 @@ static double find_smallest_supported(const sdr_rate_info_t *info, double min_ra
  * @param out_rate       Output: selected SDR rate
  * @return 0 on success, -1 on failure
  */
-int sdr_select_optimal_rate(double min_bandwidth, double min_if_bw, int dsp_rate, const sdr_rate_info_t *info, int *out_rate)
+int sdr_select_optimal_rate(double min_bandwidth, double min_if_bw, int dsp_rate, const sdr_rate_info_t *info, const sdr_device_rule_t *rule, int *out_rate)
 {
+	double usable = 2.0 * rule->usable_fraction;	/* the usable part of the rate, both sides */
 	double min_required;
 	int multipliers[] = {1, 2, 4, 8, 16, 32, 64};
 	int num_mult = sizeof(multipliers) / sizeof(multipliers[0]);
@@ -1257,7 +1275,7 @@ int sdr_select_optimal_rate(double min_bandwidth, double min_if_bw, int dsp_rate
 		return -1;
 
 	/* Minimum rate from bandwidth requirement */
-	min_required = min_bandwidth / USABLE_BANDWIDTH;
+	min_required = min_bandwidth / usable;
 
 	/* If device has minimum IF bandwidth, sample rate must be >= that
 	 * (because IF bandwidth is typically set to sample rate) */
@@ -1268,8 +1286,8 @@ int sdr_select_optimal_rate(double min_bandwidth, double min_if_bw, int dsp_rate
 		     min_if_bw);
 		min_required = min_if_bw;
 	} else {
-		LOGP(DSDR, LOGL_INFO, "Rate selection: min_bandwidth=%.0f Hz, min_required=%.0f Hz (bandwidth/%.2f)\n",
-		     min_bandwidth, min_required, USABLE_BANDWIDTH);
+		LOGP(DSDR, LOGL_INFO, "Rate selection: min_bandwidth=%.0f Hz, min_required=%.0f Hz (bandwidth/%.2f, %s)\n",
+		     min_bandwidth, min_required, usable, rule->name);
 	}
 
 	/* If DSP rate is set, SDR rate must be integer multiple */
