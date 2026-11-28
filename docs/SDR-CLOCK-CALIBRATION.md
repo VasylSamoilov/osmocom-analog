@@ -483,7 +483,7 @@ Parked: PLMN (SIB1), other SDRs (section E).
   - **Fits.** Least squares against RAW (all points) and against UTC (only the newest run of NTP-synchronised points).
     - The UTC run restarts when sync is lost or the PC clock steps (more than 600 ppm × Δt + 1 ms between points).
     - The whole history restarts on a device-time jump.
-  - **The bound against UTC** = 3 standard errors + 2·eps/span. eps is the kernel's esterror (at least 0.5 ms), or 5 ms assumed for timesyncd, which gives none.
+  - **The bound against UTC** = 3 standard errors + 2·eps/span. eps is the kernel's esterror (at least 0.5 ms). For timesyncd, which gives the kernel none, the 5 ms first assumed here is replaced by the bound it measured (see "The NTP helper" below).
   - **The needs table:**
     - ERMES: carrier ±200 Hz, cycles ±2 ms of UTC (§12.4);
     - NMT (carrier ≥ 800 MHz): ±0.26 ppm.
@@ -503,9 +503,41 @@ Parked: PLMN (SIB1), other SDRs (section E).
     - It needs a UTC run of 30 min or more, and |residual| − bound > |step|/2, i.e. certain to help.
     - Against the last direction it needs twice the bound.
     - `dry` logs "would trim by X ppm (… Hz) to Y"; `on` calls `sdr_set_tx_ppm()`.
-  - **ERMES** uses the shared NTP state function (`clock_ntp_state()`).
+  - **ERMES** uses the shared NTP state (now the NTP helper's copy, below).
   - **`--sdr-ppm` help fixed:** positive means a slow crystal, the value osmocalibrate prints (see the sign check below).
   - **`src/test/test_clock_drift`:** synthetic cases, `--ntp <recorded series>` and `--replay <clock log>`.
+- **The NTP helper (2026-11-28, `clock_ntp.c/.h`, `clock_ntp_parse.c/.h`; work files `~/.cache/sdrangel-rp-ermes/ntp/`).** The 5 ms assumed for timesyncd is gone; timesyncd's own numbers replace it.
+  - **What timesyncd gives here** (systemd 257, `2.debian.pool.ntp.org`, stratum 1, poll 34 min 8 s). The kernel stays `STA_UNSYNC` (status 0x2041, esterror 0) all the time, also across a poll, so the kernel path never takes a timesyncd clock (no flapping). `timedatectl show-timesync` gives NTPMessage (Leap, Stratum, Precision, RootDelay, RootDispersion, the four timestamps, Ignored, PacketCount, Jitter), PollIntervalUSec, ServerName/Address and Frequency (2^-16 ppm). Its timestamps print as dates to the second only (no option gives more without D-Bus), so offset and delay come from `timedatectl timesync-status`, which prints them to the µs (computed from the same timestamps). The destination timestamp gives the exchange's age; PacketCount in both says the two outputs are of one exchange.
+
+    | Poll (UTC) | Offset | Delay | Root (delay/2 + dispersion) | Jitter | Bound |
+    |---|---|---|---|---|---|
+    | 17:45:54 (packet 10) | +3.196 ms | 19.322 ms | 0 + 1.037 ms | 29.1 ms | 13.9 ms |
+    | 18:20:02 (packet 11) | +0.098 ms | 21.794 ms | 0 + 1.037 ms | 29.7 ms | 12.0 ms |
+
+  - **The bound** eps = |offset| + delay/2 + root distance: NTP's error of the clock at the exchange (half the round trip, since an asymmetric path looks like an offset). The bound uses eps at both ends of a span, and timesyncd's jitter (29 ms) says a small offset can follow a large one, so the monitor takes the largest eps of the current UTC run (reset when the run restarts). That also covers the drift between polls (each exchange's offset is what the clock ran off since the last), so no frequency × time term is added: timesyncd reports no error of its frequency to multiply. The kernel sources (chrony, ntpd: esterror, at least 0.5 ms) are as before. No usable value (no offset, the server unsynchronised (leap 3, stratum 0/16), the exchange older than 3 polls + 2 min, the outputs of two exchanges, timedatectl missing or failing with no good exchange before): NOT synchronised, no UTC fit, no trim, no re-lock, said in the start line or once on the change. Nothing is assumed anywhere.
+  - **The thread** (all NTP reads; nothing on the main loop): at the start, then every 10 min. nice 10 and SCHED_IDLE, all signals blocked, no logging, stdio or allocation (fixed 8 KiB buffers), nothing shared with libsdr's control thread. It publishes a copy under its own lock; every reader (the clock monitor once a second, ERMES's check) only tries the lock (busy: the copy it has). timedatectl runs via `posix_spawn()` with a fixed argv (`/usr/bin/timedatectl --no-pager show-timesync`, `… timesync-status`) and environment (`LC_ALL=C TZ=UTC`), its own process group, stdin/stderr /dev/null, no other descriptor (closefrom 3: the SDR's not inherited), signals at their defaults and unblocked; stdout through a pipe, 2 s at most. A timeout, more than 8 KiB or a read error: SIGKILL to its group, then reaped (bounded; the exit seen with WNOWAIT first, so a group is never killed after its pid can be reused). A failed run keeps the last good exchange while it is not too old. Only when the kernel is unsynchronised and `/run/systemd/timesync/synchronized` exists is anything spawned.
+  - **Watchdog and exit.** The readers see the thread's busy flag and start time (atomics): busy over 15 s (its own worst is 2 × 2 s + reaping), the helper is disabled for the run, its child's group killed, "NTP helper disabled: …" said once; NTP is unknown from then on and transmitting goes on. The stop (after the main loop, also the exit-3 path) wakes it through a pipe and joins for 1 s at most, else leaves it detached.
+  - **Start and status lines.** The start line waits for the first result (10 s at most; the transmission doesn't wait), e.g. "the PC's clock: NTP systemd-timesyncd 2.debian.pool.ntp.org (194.146.251.100), error bound 13.9 ms (offset 3.2, delay 19.3, root 1.0), poll 34 min, jitter 29.1 ms". The SIGUSR1 and end lines carry the same NTP text (and "the bound uses the run's largest, … ms" when that is larger). ERMES's "System clock" line says the same once the first result is in (it is retried at each batch until then). With 13.9 ms the ERMES start line now has the hint "NTP (±14 ms) can't confirm ±1.18 ppm: calibrate against towers": 2·13.9 ms over the history's 5.7 h is 1.36 ppm, more than the ±200 Hz need at 169.625 MHz.
+  - **`clock_ntp_state()`** stays (the kernel read and the timesyncd file, as before, moved to `clock_ntp.c`) but has no caller now: the clock monitor and ERMES read the helper's copy, the helper reads the kernel itself (with maxerror). Whether it goes is the user's call.
+  - **Tests.** `src/test/test_clock_ntp` (make check): the parser on two real captures of this PC (`src/test/clock_ntp/real_*`, one in the local zone, whose dates are not taken) and synthetic cases (missing fields, n/a, leap 3, stratum 0/16, two exchanges mixed, a bad date, CR LF, empty, garbage, binary, very long lines). `test_clock_ntp_hooks --helper <case> <dir>` (a build with `TEST_NTP_HOOKS`): the thread against fake timedatectl programs. All pass:
+    - good: synchronised, 7.0 ms as computed; hang: "timedatectl timed out" after 2 s, the child gone; flood: "too much output", the child gone; garbage, fail, missing: NOT synchronised with the reason; stall (the thread asleep 60 s in its first read): "NTP helper disabled" at 15 s, unknown, the stop 1.0 s (detached). The longest `clock_ntp_get()` 0.8–13 µs (89 µs once while niced under the on-air test's load); the stop otherwise 0.000 s.
+    - fds: the child has only 0, 1, 2 (and the shell's own 10, 11; descriptors 7 and 9 opened in the parent are not there), SigBlk and SigIgn 0, its own process group, the environment PATH, LC_ALL=C, TZ=UTC, SYSTEMD_COLORS=0.
+  - **The program on the fake SDR** (`ntp/fake/`: ERMES ch 9 on `fake_sdr_rt.c`, paced by `sdr_get_tosend()` without sleeping, with a TX timing count: how far the samples sent are ahead of the air, and how often behind; `fake_clock.c`; 3 min each). The production build, the helper off (`TEST_NTP_OFF`), real timedatectl every 5 s, a hanging and a flooding one every 5 s, a stalled thread:
+
+    | Run | Passes | Longest | Over 2 ms | Over 5 ms | TX ahead at least | Behind | NTP at the end |
+    |---|---|---|---|---|---|---|---|
+    | prod1 (a `make check` ran alongside) | 1098860 | 12.67 ms | 234 | 44 | 33.5 ms | 0 | timesyncd, 12.0 ms |
+    | prod2 | 1133346 | 4.93 ms | 233 | 0 | 43.2 ms | 0 | timesyncd, 12.0 ms |
+    | off1 | 1116750 | 7.59 ms | 233 | 35 | 42.4 ms | 0 | unknown (no NTP helper) |
+    | off2 | 1116592 | 4.83 ms | 233 | 0 | 45.2 ms | 0 | unknown |
+    | busy (every 5 s) | 1114108 | 8.23 ms | 234 | 2 | 41.8 ms | 0 | timesyncd, 12.0 ms |
+    | hang (every 5 s) | 1115615 | 4.34 ms | 233 | 0 | 45.7 ms | 0 | NOT synchronised (timed out) |
+    | flood (every 5 s) | 1127150 | 5.48 ms | 233 | 1 | 28.6 ms | 0 | NOT synchronised (too much output) |
+    | stall | 1128916 | 5.80 ms | 233 | 1 | 44.2 ms | 0 | unknown (NTP helper disabled) |
+
+    - The 233 passes over 2 ms are ERMES building its batches, in every run, with and without the helper. No TX underflow in any run, all exit 0, no child left after the series.
+    - **Not a clean timing comparison:** prod1 shared the CPU with a `make check`, and from the busy run on the series ran at nice 19 beside an on-air ERMES test on the B210. The longest passes (4.3–12.7 ms) scatter with that load in both arms (off1 7.6 ms without any helper). Within that, the helper shows no effect: off 4.83 / 7.59 ms, prod2 4.93 ms, hang 4.34 ms. A clean interleaved series (`ntp/fake/series2.sh`: 3 × prod / off, then the stress cases, then a run under strace showing which thread calls `clock_adjtime` and spawns) is written but not run.
+    - **No NTP call on the main loop** in the source: `ntp_adjtime`, `access()` of the timesyncd file and the spawns are only in `clock_ntp.c`'s thread (grep); the monitor and ERMES call only `clock_ntp_get()` (an atomic check and a trylock).
 
 ### Results (B210 30AA038, internal reference, ERMES ch 9 169.625 MHz, TX gain 50 into the RX loop, RX gain 10)
 
@@ -540,7 +572,7 @@ Parked: PLMN (SIB1), other SDRs (section E).
   - **Matches the table above** (+40.16, -4.8 / -5.3).
   - **Scatter:** RX time stamps 0.07–0.09 ms, the device time reads 0.02–0.03 ms. The read is less noisy; the RX pair costs no control call. Both are far below NTP's error.
   - **No slope comparison between the two.** The read's raw time was not logged in these runs (it is now, `--sdr-clock-log` column 11).
-- **Warnings in 5 min runs: none, as designed.** With timesyncd (5 ms assumed), 4.4–5 ppm becomes certain after about 35 min (2·5 ms / 4.8 ppm). Only then would the cycle-timing warning come, and the carrier warning (uncalibrated) at about 1.3 h.
+- **Warnings in 5 min runs: none, as designed.** With timesyncd's measured bound (13.9 ms, the NTP helper below), 4.4 ppm becomes certain after about 105 min (2·13.9 ms / 4.4 ppm = 6300 s; the 3 SE term is 0.01 ppm by then). Only then would the cycle-timing warning come; the carrier warning (uncalibrated, need ±1.18 ppm: bound < 3.2 ppm) at about 2.4 h. With the 5 ms first assumed it was about 35 min and 1.3 h.
 - **The dry run, offline** (`test_clock_drift`, synthetic NTP: a 2 ms swing of 34 min plus 0.5 ms white; then the recorded NTP series of this PC, 1.1 h, repeated):
   - **Uncalibrated -4.4 ppm:** the first step after 0.66–0.74 h, then 0.1 ppm per 10 min (29 steps in 5.5 h, 39 in 8 h, the ring wrapping). Never past 0, no reversal.
   - **No step at all for:**
@@ -554,7 +586,8 @@ Parked: PLMN (SIB1), other SDRs (section E).
     - NTP lost for an hour: no step until 30 min after it is back.
     - A ramp of 1 ppm over the run, 14.8 ppm (the external reference) and a fast +3 ppm clock: slow steps, the right direction, no reversal.
     - A kink (-4.4 → -1.0 ppm at 2 h, after `--sdr-ppm 4.0`): the fit over the whole history lags; the steps start at 3.5 h, no reversal.
-  - **The recorded NTP:** what is left after its line (the PC crystal, +44.8 ppm against NTP) is only 0.18 ms rms, 0.41 ms peak in 1.1 h. The 5 ms assumption is very conservative; it costs time, not correctness.
+  - **The recorded NTP:** what is left after its line (the PC crystal, +44.8 ppm against NTP) is only 0.18 ms rms, 0.41 ms peak in 1.1 h. The 5 ms then assumed was very conservative against that scatter; the bound timesyncd now gives (13.9 ms) is more so, since NTP can't tell a path asymmetry from an offset: half the 19–22 ms round trip is in it. It costs time, not correctness.
+  - **With the measured 13.9 ms** (case "uncalibrated, timesyncd 13.9 ms", synthetic NTP): the first step after 1.86 h (0.74 h with 5 ms), 22 steps in 5.5 h (29), no reversal, never past 0. The other cases keep their 5 ms (they test the decision, not the PC).
 - **Sign of `--sdr-ppm` (B.4) on the air.**
   - **The RTL:** warmed 10 min at 169.5 MHz. GSM ch 76 frame timing read +0.498 ppm before and +0.520 after (osmocalibrate's sign).
   - **The ERMES carrier:** 20 s RTL captures. The four nominal levels (±1562.5 / ±4687.5 Hz) fitted to the FM histogram; the plain mean is biased by the idle symbol mix.
@@ -581,13 +614,14 @@ Parked: PLMN (SIB1), other SDRs (section E).
 - **The ERMES cycle re-lock (C.19), `--utc-relock off|dry|on` (off by default).**
   - **The standard** (ETS 300 133-4 §12.4, p.37): "the start of transmissions of each of their cycles is within ±2 ms of the common time reference (UTC)". Nothing on how a network corrects it.
   - **How.** `clock_grid_decide()` in `clock_drift.c` (pure), fed by `clock_monitor_utc()`. The rate used is `--sdr-ppm`'s (the device rate = -ppm, the towers' calibration), plus only the part of NTP's evidence against it that is beyond the fit's bound, so a step never moves the grid past UTC. It is replaced only by an estimate with a smaller bound, so a restarted UTC run doesn't undo the steps. The target is that rate × the time since the grid was set (a constant rate assumed). The scheduler decides once per batch boundary, the same step for every channel. `ermes.c` applies it before the batch's first symbol through the premodulation's sub-sample phase (a quarter sample, the fraction carried on), at most 30 µs a batch (0.1 symbol, 40 ppm of slew). Never inside a batch; not for wave runs.
-  - **What it can guarantee.** With a calibrated `--sdr-ppm`: the calibration's accuracy (0.03 ppm against towers, 0.6 ms in 5.5 h). Without one: only NTP. The bound's 2·eps/span term leaves the grid off by NTP's error at both ends: about 10 ms with timesyncd's assumed 5 ms (never past UTC), within ±2 ms with a 0.5 ms NTP (chrony). NTP alone can't certify ±2 ms with timesyncd.
+  - **What it can guarantee.** With a calibrated `--sdr-ppm`: the calibration's accuracy (0.03 ppm against towers, 0.6 ms in 5.5 h). Without one: only NTP. The bound's 2·eps/span term leaves the grid off by NTP's error at both ends: about 28 ms with timesyncd's measured 13.9 ms (about 10 ms with the 5 ms first assumed; never past UTC), within ±2 ms with a 0.5 ms NTP (chrony). NTP alone can't certify ±2 ms with timesyncd.
   - **Offline** (`test_clock_drift`, the same synthetic and recorded NTP cases as the trim; `rest/test_clock_drift_relock.out`):
 
     | Case | Uncorrected after 5.5 h | With the re-lock |
     |---|---|---|
     | Calibrated (`--sdr-ppm 4.4`), with the NTP step, the device jump, the NTP ramp, 8 h | 87 ms | 0.00 ms all the time |
-    | Uncalibrated -4.4 ppm, timesyncd (5 ms assumed) | 87 ms | ≤ 12.7 ms, 10.6 at the end, never past UTC |
+    | Uncalibrated -4.4 ppm, timesyncd (5 ms, the former assumption) | 87 ms | ≤ 12.7 ms, 10.6 at the end, never past UTC |
+    | Uncalibrated -4.4 ppm, timesyncd as measured (13.9 ms) | 87 ms | ≤ 29.4 ms, 28.3 at the end, never past UTC |
     | Uncalibrated -4.4 ppm, chrony-like (0.5 ms, 0.1 ms white) | 87 ms | within ±2 ms from 0.17 h on, worst 2.6 ms |
     | `--sdr-ppm` 0.3 off | 6 ms | 5.9 ms (NTP can't confirm 0.3 ppm) |
     | Kink: `--sdr-ppm 4.0`, then the clock changes to -1.0 ppm at 2 h | - | past UTC up to 12 ms: a constant rate is assumed, a stale calibration misleads it |
@@ -605,7 +639,7 @@ Parked: PLMN (SIB1), other SDRs (section E).
   - **The start line:** "NMT-900 needs the carrier within ±0.26 ppm … NTP (±5 ms) can't confirm ±0.26 ppm: calibrate against towers (osmocalibrate gives the --sdr-ppm)".
   - **SIGUSR1 at 3 min:** -50.00 ppm ± 58.8 over 170 s, "not known yet".
   - **At 4 min the warning:** "the NMT-900 carrier is -46876 Hz off (-50.00 ppm ± 47.62 against NTP's UTC over 4 min), beyond the ±244 Hz it needs. Calibrate … or use a disciplined reference". The end line: "NOT within the need".
-  - **With the real -4.4 ppm** the same warning needs |rate| - bound > 0.26, i.e. about 40 min with timesyncd.
+  - **With the real -4.4 ppm** the same warning needs |rate| - bound > 0.26, i.e. about 40 min with the 5 ms then assumed, about 1.9 h with timesyncd's measured 13.9 ms (2·13.9 ms / 4.14 ppm). The start line now says "NTP (±14 ms) can't confirm …".
   - **No disturbance:** all 234 looped-back batches with 0 codewords in error and sync 0 bits off, also the batches during a step. No underflow, late or error line. The main loop's longest pass 3.80 ms (3.6–3.7 before; the same batch building). Each call took 0.06–0.08 ms.
   - **So no AD9361 relock and no TX gap:** a MANUAL-RF tune to the same LO changes only the FPGA's DUC frequency. The steps need no restriction to batch boundaries. `--sdr-clock-trim on` is safe to use; it stays off by default (the user's rule), and its decisions remain those proven offline.
 
@@ -615,7 +649,8 @@ Parked: PLMN (SIB1), other SDRs (section E).
   - the lock-change line (no lock change happened in any run);
   - a control call hanging on a really broken transport (TEST_TX_FAIL only fails the sends; the join would wait for UHD's own control timeout);
   - the NMT need on a real NMT-900 TX (only on the fake SDR; no NMT-900 TX on the bench).
-- **The re-lock without calibration** is only as good as NTP (about 10 ms with timesyncd). A better time source (chrony to a near server, GPS PPS) or the calibrated `--sdr-ppm` is what keeps ±2 ms.
+- **The re-lock without calibration** is only as good as NTP (about 28 ms with timesyncd's measured bound here).
+- **The NTP helper:** the clean timing series and the strace run (`ntp/fake/series2.sh`) not run yet; no run on the B210 with it; `clock_ntp_state()` has no caller (keep or remove: the user's call); the kernel path's eps is still the newest esterror, not the run's largest as for timesyncd; a non-glibc or glibc < 2.34 build has no closefrom (the child then inherits the descriptors until it exits). A better time source (chrony to a near server, GPS PPS) or the calibrated `--sdr-ppm` is what keeps ±2 ms.
 - **The RX time-stamp pair** is the least-delay packet of each second. Its scatter (0.08 ms) is 3–4 × the bracketed read's. It could take a longer window with the trend removed, but that's not needed while NTP's bound dominates.
 - **Longer recordings:**
   - The NTP series covers 1.1 h (2 timesyncd polls of 34 min). A longer one would show timesyncd's frequency steps.
