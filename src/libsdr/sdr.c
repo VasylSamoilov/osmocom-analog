@@ -56,6 +56,7 @@ enum paging_signal;
 #include "sdr_engine.h"
 #include "sdr_lo.h"
 #include "sdr_backend.h"
+#include "sdr_priority.h"
 
 /* enable to debug buffer handling */
 //#define DEBUG_BUFFER
@@ -669,6 +670,8 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 
 	/* channels on a backend: no device */
 	if (sdr_config->backend) {
+		/* the main loop still makes the TX samples, the backend's rings are short */
+		sdr_priority_radio();
 		if (sdr_open_backend(sdr, tx_frequency, rx_frequency, am, channels, paging_frequency, samplerate, buffer_size, bandwidth, max_deviation, max_modulation, modulation_index) < 0)
 			goto error;
 		return sdr;
@@ -1159,6 +1162,13 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 		LOGP(DSDR, LOGL_INFO, "Upconverter RX: %.6f MHz + %.6f MHz = %.6f MHz (SDR tuning)\n",
 		     rx_center_frequency / 1e6, sdr_config->rx_upconverter / 1e6, actual_rx_center / 1e6);
 	}
+
+	/* the radio path's priority (sdr_priority.c), before the device is opened: the threads the
+	 * driver starts and libsdr's TX and RX threads inherit it from this (the main) thread */
+	if (sdr_config->uhd || sdr_config->soapy || sdr_config->rpitx || sdr_config->rtl
+	 || sdr_config->tx_uhd || sdr_config->tx_soapy || sdr_config->tx_rpitx
+	 || sdr_config->rx_uhd || sdr_config->rx_soapy || sdr_config->rx_rtl)
+		sdr_priority_radio();
 
 	/* Reset per-direction driver tracking */
 	tx_driver = 0;

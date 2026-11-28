@@ -38,6 +38,7 @@
 #include "../libsample/sample.h"
 #include "sdr.h"
 #include "sdr_config.h"
+#include "sdr_priority.h"
 #include "../liblogging/logging.h"
 #include "../liboptions/options.h"
 
@@ -271,6 +272,8 @@ static void *uhd_ctl_main(void *arg)
 	char clock_source[32], time_source[32];
 	int ref, gps, ok;
 
+	/* auxiliary: not the radio path's priority it inherited (uhd_ctl_lock inherits a waiter's) */
+	sdr_priority_normal();
 	/* what does not change while running: once */
 	pthread_mutex_lock(&uhd_ctl_lock);
 	if (uhd_usrp_get_clock_source(inst->usrp, 0, clock_source, sizeof(clock_source)) != UHD_ERROR_NONE)
@@ -364,11 +367,21 @@ static void uhd_ctl_start(void)
 		return;
 	if (!cond_init) {
 		pthread_condattr_t ca;
+		pthread_mutexattr_t ma;
 
 		pthread_condattr_init(&ca);
 		pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
 		pthread_cond_init(&uhd_ctl_wake, &ca);
 		pthread_condattr_destroy(&ca);
+		/* the thread runs at normal priority, a retune from the radio path may wait for its
+		 * call: the lock's holder gets the waiter's priority meanwhile (no other thread
+		 * holds it yet: only this one runs on the device) */
+		pthread_mutexattr_init(&ma);
+		if (!pthread_mutexattr_setprotocol(&ma, PTHREAD_PRIO_INHERIT)) {
+			pthread_mutex_destroy(&uhd_ctl_lock);
+			pthread_mutex_init(&uhd_ctl_lock, &ma);
+		}
+		pthread_mutexattr_destroy(&ma);
 		cond_init = 1;
 	}
 	pthread_mutex_lock(&uhd_status_lock);

@@ -81,6 +81,7 @@ typedef struct sdr_config {
 	int		rtl_correction;		/* --sdr-rtl-correction: the stream's centre corrected (RTL, also via Soapy); -1 not given: by the librtlsdr version */
 	int		rtl_bias_tee;		/* --sdr-rtl-bias-tee: 5 V on the antenna port (default 0: off) */
 	int		rtl_direct_sampling;	/* --sdr-rtl-direct-sampling: 0 off, 1 I, 2 Q branch (HF) */
+	int		realtime;		/* --sdr-realtime: enum sdr_priority_mode (sdr_priority.h), 0 = rt */
 	/* Bandwidth hint for auto rate selection */
 	double		bandwidth_hint;		/* Total required bandwidth (Hz) */
 	int		bandwidth_hint_set;	/* Flag: bandwidth hint was provided */
