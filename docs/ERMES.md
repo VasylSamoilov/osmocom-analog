@@ -350,10 +350,14 @@ wait, a group call gets it only after the last submessage, if in time). Our
 decoder counts a long message's number once, at its first submessage. The
 standard's limit between two submessages, the
 receiver's active-cycle period plus one minute (§10.4 p.34), is kept: when
-the next chance for the next submessage (its receiver's next batch in an
-active cycle, and in the message's `cycle=`/`ssn=` if given) would be too late, it goes in this batch ahead of the new pages
+the chance after the next one for the next submessage (its receiver's batch in an
+active cycle, and in the message's `cycle=`/`ssn=` if given) would be too late,
+it is due one chance early and goes in this batch ahead of the new pages
 of every priority (only a rest running on and the group entries come before
-it); an error is still logged if the limit is ever exceeded. Not with `retransmit` and not for group calls
+it; group entries with time to spare wait for it); its last chance is kept
+free: no new message runs on into it beyond the room it needs, and a group
+text that would run on into it waits a batch if it can; an error is still
+logged if the limit is ever exceeded. Not with `retransmit` and not for group calls
 (refused). The text limit stays 1023 bytes.
 
 ```
@@ -461,9 +465,13 @@ address that does not fit behind it waits, and the members' window starts
 with the first initial address on the air. A page that does not fit waits
 for a later batch; a new message to another receiver may run on into the
 next batch while a call is on, but only with a rest short enough that the
-next batch keeps room for the calls' entries there (a rest comes first in a
-batch and could push a pointer or text past +15) - a longer one waits, in
-that batch only; a member with open entries never runs on.
+next batch keeps room for the group entries due in it - the initial
+addresses of free members of its type listening then, the pointers of members
+already addressed, the text once its last pointer is out - and for a
+submessage whose last chance it is (a rest comes first in a batch and could
+push a pointer or text past +15); a longer one waits, in that batch only; a
+member with open entries never runs on. No room is kept ahead for entries
+that are not due in the next batch.
 
 **Members.** When a call starts its members take no new messages; whatever
 is already running to them finishes; then they get only their group entries.
@@ -471,7 +479,8 @@ From the call's start until the batch after the one where the text has gone
 out on its channel (also when it runs on) a member gets no other page and no
 automatic lastnum (dropped; the pointer carries a number). A receiver is in
 one call at a time: in a second call it waits for the first. A call starts
-when at least one member is free; a member busy then (the rest of a message
+(claims its CTAP) when at least one member is free and awake (its next batch
+is in a cycle it listens in, HNL/ENL); a member busy or asleep then (the rest of a message
 to it running on, an earlier call's entries, an earlier waiting call; with
 `--long-exclusive` also its long message) gets its initial address and
 pointer when it is free, if its pointer and then the text can still begin by
