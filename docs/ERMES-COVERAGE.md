@@ -203,17 +203,42 @@ scenarios (the bound is a note under overload, not a fault).
   last chance, not for a message at its delivery deadline or aged there: a rest may push it a
   batch (then traced as due-pushed, an overload).
 
-## Open (2026-11-28, after 41d8ab8 / f86ca25)
+## Open (2026-11-29, at 7cba154)
 
-- **3 RUNON-ALLOWED violations** in the last quick fuzz run (300 seeds), seeds 131, 223, 254: a
-  waiting long message among many group calls with `--group-fig16`. Seed 131 is shrunk; the cause is
-  not traced (code or checker). Rerun: `fuzz.py` with those seeds. Closed: 0f2bd64 (a group entry that
-  does not fit no longer holds back the pages after it, group_unfit.scn) and a27e8e0 (the checker's
-  last chance, the `--group-fig16` pointer, a member's long message, `--long-exclusive`); the
-  excuses a27e8e0 gave RUNON-ALLOWED are enforced as rules of their own (MEMBER-EXCL: a member's
-  submessage never runs on during its call; LONG-EXCL).
-- **The 28 offline group checks** (`grp/check.sh`) live only in `~/.cache/sdrangel-rp-ermes/grp/`,
-  not in the repo; two of their expectations (i2, e1) were adjusted to the "no room held ahead" rule
+Closed: the 3 RUNON-ALLOWED violations of seeds 131, 223 and 254 (a waiting long message among many
+group calls with `--group-fig16`). They are gone since 0f2bd64 (`group_drop_unfit()`) and the
+checker corrections a27e8e0 / 9501326. Rerun on 7cba154: no violations. Fuzz seeds 1-600 and
+1000-1200: no violations (FUZZ.md).
+
+Code and tests:
+- The to-dos of "Gaps of the verifier" above: `--retransmit` refusing long messages,
+  `group_drop_unfit()` without a trace event, no room kept for a message at its delivery deadline.
+- The 28 offline group checks (`grp/check.sh`) live only in `~/.cache/sdrangel-rp-ermes/grp/`, not in
+  the repo. Two of their expectations (i2, e1) were adjusted to the "no room held ahead" rule
   (41d8ab8). To move into `src/test/ermes_sched/`.
-- **Member drops rose** with "start as soon as one member is awake" (5643 calls with a drop against
-  3724 before, 300 seeds): accepted as the best-effort price (user), noted for the NEC tests.
+- Decoder: an orphan edition 1 AIT 001 part can give false gaps. Closing it needs a heuristic, which
+  the strict standard does not give.
+- Book changes through the FIFO are not checked again against the messages already queued.
+- `fuzz.py --shrink-file` leaves the last tested candidate behind, not the smallest failing one.
+- "Too long" is told to the calling party only in the log, until an API exists for all components.
+- Member drops rose with "start as soon as one member is awake" (5643 calls with a drop against 3724
+  before, 300 seeds). Accepted as the best-effort price (user), to watch in the NEC tests.
+
+On air and hardware:
+- B210: check the real-time priority (517f5f5, the UHD status lock, libwave) and an ERMES run with
+  the NTP helper on. Needs the user in the group `usrp` (README, "Real-time priority").
+- NTP: the clean timing series `~/.cache/sdrangel-rp-ermes/ntp/fake/series2.sh` (helper on against
+  off, on an idle PC). The probe for an unsynchronised kernel without the timesyncd mark is untested.
+  glibc older than 2.34 has no `closefrom()`.
+- rpitx on the Pi: `--sdr-tx-rpitx` alone (TX only) and the rpitx-only build are not tried with
+  librpitx. `--with-rpitx` builds without rpitx and says nothing when librpitx is missing.
+- Remaining NEC PA3E6-1A tests (`~/projects/ermes/docs/TEST_BACKLOG.md`, Open): G1-G4, N1-N3, T1,
+  X1-X4, O1-O2, C1-C2, R1-R2, D1, and F1 again (`last=1` behind a higher alpha page).
+- B210 with an external 10 MHz reference that is known to be good.
+
+Carried over:
+- The review of decisions C1-C19 (ERMES-FACTS is in `~/projects/ermes/docs`, outside the repo).
+- One FFT for all, section E edge cases (SDR-CLOCK-CALIBRATION.md), an API for all components.
+- RTL: the post to the osmocom-sdr list (held for moderation) and the rtl-sdr-blog GitHub issue
+  (`~/projects/rtl-sdr-notes/`). The V4 below 28.8 MHz is out of scope.
+- The 5 G5 test addresses in the real book: remove only with the user's OK.

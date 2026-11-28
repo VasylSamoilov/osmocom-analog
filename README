@@ -33,8 +33,8 @@ Additionally the following communication services are implemented:
  * C-Netz SIM emulator
  * C-Netz magnetic card emulator
  * FLEX paging transmitter / receiver
- * ERMES paging transmitter (see docs/ERMES.md)
- * Mobitex transmitter / receiver
+ * ERMES paging transmitter / receiver (see docs/ERMES.md)
+ * Mobitex (prototype: broadcasts the base station identity only)
  * FM broadcast radio with stereo and RDS (osmoradio, see docs/OSMORADIO.md)
  * SDR clock calibration from GSM FCCH (osmocalibrate)
 
@@ -48,8 +48,13 @@ This is a fork of osmocom-analog by Andreas Eversberg
 (https://gitea.osmocom.org/cellular-infrastructure/osmocom-analog), kept
 merged with upstream. In addition to upstream it has:
 
- * FLEX, Mobitex, more POCSAG and Golay/GSC, a shared message FIFO for the
-   paging transmitters (--fifo / --fifo-file)
+ * FLEX, a Mobitex prototype (base station identity only), more POCSAG and
+   Golay/GSC, a shared message FIFO for the paging transmitters
+   (--fifo / --fifo-file)
+ * ERMES: transmitter with scheduler (group calls, long messages, priorities,
+   subscriber book) and receiver (docs/ERMES.md)
+ * --headless: the programs run without console and terminal
+   (docs/HEADLESS.md)
  * osmoradio: more RDS (RT+, TMC, paging), XDR-GTK protocol
  * NMT: SMS and DMS work, message waiting indicator, moving calls between
    voice channels (docs/NMT_*.md)
@@ -57,6 +62,11 @@ merged with upstream. In addition to upstream it has:
  * SDR: separate TX and RX devices (--sdr-tx-* / --sdr-rx-*), channelizer,
    polyphase resampler, PPM correction, upconverter, and the Raspberry Pi as
    transmitter through rpitx (docs/RPITX.md)
+ * SDR: an RTL-SDR receive driver (--sdr-rx-rtl) with a correction of the
+   R820T/R828D tuning offset, real-time priority for the TX path
+   (--sdr-realtime), base stations and pagers stop with exit code 3 when the
+   TX device fails, and one SDR shared by several programs
+   (docs/SDR-BACKEND.md)
  * DTMF and flash towards the network: RFC 4733 telephone-event in RTP,
    SIP INFO as fallback
  * echo suppressor, DTMF towards the mobile
@@ -88,11 +98,17 @@ Step 1. Install the tools and libraries
      sudo apt install libasound2-dev                 # sound card (radio, headset)
      sudo apt install libsoapysdr-dev soapysdr-tools # SoapySDR (LimeSDR, ...)
      sudo apt install libuhd-dev uhd-host            # UHD (Ettus USRP)
+     sudo apt install librtlsdr0                     # RTL-SDR stick (receive only)
      sudo apt install libfuse3-dev                   # 'Datenklo' modem emulation
      sudo apt install libmagickcore-dev              # TV images other than PPM
      sudo apt install libsofia-sip-ua-dev            # only for step 5 (SIP)
 
    Raspberry Pi as transmitter: librpitx, see docs/RPITX.md.
+
+   RTL-SDR: librtlsdr is loaded when the program runs, so the build needs no
+   RTL package. Blacklist the kernel's DVB driver for the stick: it switches
+   the antenna port's 5 V bias tee on by itself (docs/SDR-CLOCK-CALIBRATION.md,
+   section E, "Prerequisite").
 
    Check:
 
@@ -142,6 +158,7 @@ Step 4. Build and install osmocom-analog
      configure: Compiling with Alsa support
      configure: Compiling with UHD SDR support
      configure: Compiling with SoapySDR support
+     configure: Compiling with the RTL-SDR RX driver: librtlsdr.so.0 loaded at run time
      configure: Compiling with FUSE
 
    A line missing means its library of step 1 is not installed: install it and
@@ -156,6 +173,22 @@ Step 4. Build and install osmocom-analog
    The FLEX pager transmitter is "flexpager" (not "flex": that is the scanner
    generator of the Debian package flex). Its settings file is
    ~/.osmocom/analog/flex.conf.
+
+   Real-time priority for SDR transmitters (optional, recommended): a program
+   that transmits runs its TX path at real-time priority when it may
+   (--sdr-realtime, default rt), so other load on the PC does not delay the
+   TX samples. UHD's /etc/security/limits.d/uhd.conf grants it to the group
+   usrp:
+
+     sudo groupadd usrp
+     sudo usermod -aG usrp $USER
+
+   then log out and in again. Without UHD installed there is no such file:
+   put the line "@usrp - rtprio 20" in
+   /etc/security/limits.d/osmocom-analog.conf. Check: "ulimit -r" prints 99
+   (20 with that file), and the program
+   logs the priority it got at the start. Why: docs/SDR-BACKEND.md,
+   "Real-time priority".
 
 Step 5. Optional: osmo-cc-sip-endpoint (calls through SIP)
 
@@ -274,6 +307,12 @@ Documentation
  * docs/AMPS_IMPLEMENTATION_STATUS.md         AMPS / TACS
  * docs/FLEX_INFO_SERVICE_TEST.md             FLEX
  * docs/ERMES.md                              ERMES pager network
+   (docs/ERMES-COVERAGE.md, docs/ERMES-TRACE.md: what is covered, the
+   scheduler trace and its checker)
+ * docs/SDR-BACKEND.md                        SDR drivers, their options,
+                                              shared SDR, real-time priority
+ * docs/SDR-CLOCK-CALIBRATION.md              SDR clock, calibration, NTP
+ * docs/HEADLESS.md                           running without the console
 
 
 Acknowledgements:
