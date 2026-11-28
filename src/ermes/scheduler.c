@@ -1344,6 +1344,48 @@ static int group_defer_for_due(ermes_t *ermes, const ermes_batch_time_t *t, erme
 	return n;
 }
 
+/* The batch builder takes the pages in the order given and stops at the first one that does not
+ * fit (ermes_build_batch_fill). A group entry that can't go whole in this batch (a text or a
+ * pointer after the others took the room; it goes in a later batch) would so hold back every page
+ * after it, also the ones that fit in the room it leaves: the group entries take their room
+ * first, the other pages the room they leave (docs/ERMES.md, With other traffic). Such an entry
+ * is left out of this batch's list - it is not sent here either way. The room as the builder
+ * counts it: the rest of a message running on (or the leading delimiter), then each message,
+ * with K from the initial addresses so far (-4 Table 1 p.13). A text that may run on stops the
+ * scan: it is the last one the builder takes. */
+static int group_drop_unfit(const ermes_t *ermes, const ermes_batch_time_t *t, ermes_msg_t **msgs, ermes_page_t *pages,
+			    int *slot, int n)
+{
+	int i, j, ia, words, nia = 0, nmsg, cap;
+
+	cap = ermes_max_codeblocks(t->slot, 0) * ERMES_CODEBLOCK_CW;
+	if (ermes->carry.count >= cap)
+		return n;	/* the batch carries only the rest */
+	nmsg = ermes->carry.count ? ermes->carry.count : 1;
+	for (i = 0; i < n;) {
+		ia = !pages[i].no_ia && !ermes_is_cta(pages[i].local_address);
+		if (ia && nia == ERMES_MAX_IA)
+			break;
+		words = pages[i].ia_only ? 0 : ermes_message_words(&pages[i]);
+		cap = ermes_max_codeblocks(t->slot, nia + ia) * ERMES_CODEBLOCK_CW;
+		if (words >= 0 && nmsg + words <= cap) {
+			nmsg += words;
+			nia += ia;
+			i++;
+			continue;
+		}
+		if (!pages[i].whole && !pages[i].ia_only)
+			break;
+		for (j = i; j < n - 1; j++) {
+			pages[j] = pages[j + 1];
+			msgs[j] = msgs[j + 1];
+			slot[j] = slot[j + 1];
+		}
+		n--;
+	}
+	return n;
+}
+
 #ifdef TEST_SEED_PAGE_FIRST
 /* the first k of the n pages to the end */
 static void seed_rotate(ermes_page_t *pages, ermes_msg_t **msgs, int *slot, int n, int k)
@@ -1418,6 +1460,7 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 	 * pages take the room they leave */
 	n = group_pages(ermes, &t, msgs, pages, group_slot, MAX_PAGES);
 	n = group_defer_for_due(ermes, &t, msgs, pages, group_slot, n, net_now);
+	n = group_drop_unfit(ermes, &t, msgs, pages, group_slot, n);
 	ngroup = n;
 	/* a new message runs on into the next batch only with a rest that leaves the next batch room
 	 * for the running calls' entries there (a rest comes first in a batch, §10.5): it can't get
