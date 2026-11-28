@@ -423,15 +423,23 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 					inst->rtl = (tuner && strstr(tuner, "R820T"));
 					free(tuner);
 				}
-				/* the formulas are the osmocom librtlsdr's (2.0.3); RTL-SDR Blog's own
-				 * library programs the PLL otherwise (kHz truncation) and exports
-				 * rtlsdr_check_dongle_model(), which osmocom's keeps internal */
+				/* the formulas are the osmocom librtlsdr's Hz rounding (f5978e8, in 2.0.2
+				 * and 2.0.3, soname .so.0). Not corrected: RTL-SDR Blog's own library (kHz
+				 * truncation; it exports rtlsdr_check_dongle_model(), osmocom's keeps it
+				 * internal), osmocom 2.0.0/2.0.1 (kHz, soname .so.2: not found here) and
+				 * 0.6.0 and older (kHz, without rtlsdr_set_bias_tee_gpio()) */
 				if (inst->rtl) {
 					void *lib = dlopen("librtlsdr.so.0", RTLD_NOW | RTLD_NOLOAD);
+					const char *why = NULL;
 
-					if (!lib || dlsym(lib, "rtlsdr_check_dongle_model")) {
-						LOGP(DSOAPY, LOGL_NOTICE, "RTL-SDR: %s, the stream's centre is not corrected (the PLL grid's error stays, up to 330 Hz at 900 MHz)\n",
-						     lib ? "RTL-SDR Blog's librtlsdr" : "librtlsdr.so.0 not found loaded");
+					if (!lib)
+						why = "librtlsdr.so.0 not found loaded";
+					else if (dlsym(lib, "rtlsdr_check_dongle_model"))
+						why = "RTL-SDR Blog's librtlsdr";
+					else if (!dlsym(lib, "rtlsdr_set_bias_tee_gpio"))
+						why = "a librtlsdr older than 2.0";
+					if (why) {
+						LOGP(DSOAPY, LOGL_NOTICE, "RTL-SDR: %s, the stream's centre is not corrected (the PLL grid's error stays, up to 330 Hz at 900 MHz)\n", why);
 						inst->rtl = 0;
 					}
 					if (lib)
