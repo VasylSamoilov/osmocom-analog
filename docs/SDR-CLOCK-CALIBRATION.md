@@ -941,6 +941,26 @@ Work files: `~/.cache/sdrangel-rp-ermes/rtl/` (`gsmgrid.py`, `tone169.py`, `tone
 - **So `sdr_rtl_centre()` applies unchanged.** a7e01af allows the V4 by its EEPROM strings ("RTLSDRBlog" / "Blog V4"). Another R828D is refused, and the V4 below 28.8 MHz is not corrected.
 - **Grid at 950 MHz** (mix divider 2, prediction without the quarter): 143.6 → 3.42 Hz rms, slope 1.024.
 - **Tone pair at 169 MHz** (mix divider 16, without the quarter): e_c - e_s = **+0.0805 ppm in 6 rounds**, the same as the R820T: 13.65 Hz against 13.73 predicted. The quarter step holds on the R828D.
+- **Quarter step per divider on the V4.**
+  - Tone pair, prediction without the quarter, B210 TX gain 20 by cable, 3 rounds each, `rtl/q*.log`. The measurements outside ch 9 were authorised by the user and run by the coordinator.
+  - Expected: a quarter step = 878.9 Hz / mix divider / 4.
+
+  | RTL centre | Mix divider | sdm | Expected | Measured e_c - e_s | In Hz |
+  |---|---|---|---|---|---|
+  | 950 MHz (GSM / LTE) | 2 | ≠ 0 | 109.9 Hz | carrier = timing within ±0.015 ppm with it (osmocalibrate above) | about 110 ± 14 |
+  | 452.000 MHz | 4 | 41734 | 54.93 Hz (0.1215 ppm) | +0.1124 ± 0.0034 ppm (rounds 0.1195 / 0.1124 / 0.1053, falling) | 50.8 |
+  | 300.000 MHz | 8 | 59164 | 27.47 Hz (0.0916 ppm) | +0.0910 ± 0.0001 ppm | 27.3 |
+  | 169.628 MHz | 16 | ≠ 0 | 13.73 Hz (0.0809 ppm) | +0.0805 ± 0.0000 ppm | 13.65 |
+  | 459.100 MHz | 4 | **0** (integer-N, LO 460.8 MHz = 32 × 14.4 MHz) | 0, if the SDM adds it | -0.0010 ± 0.0002 ppm | -0.5 |
+  | 459.150 MHz | 4 | 228 (0.35 % above integer-N) | 54.93 Hz | unusable: -1.46 ± 0.15 ppm, drifting 0.3 ppm per round; the two tones disagree by 30–40 Hz | - |
+
+- **Verdict:**
+  - The quarter step holds at every divider measured: 2, 4, 8, 16.
+  - It is absent with the SDM off (sdm = 0), so `rtl_centre.c` adding it only for sdm ≠ 0 is right. No code change.
+  - The 452 MHz rounds fall (0.1195 → 0.1053) although e_c - e_s should not depend on the crystal's drift. The first round matches the prediction; the cause is not known, and it is one point.
+- **Just above integer-N** (sdm 228 of 65536, one point): the LO is not steady. The common phase wanders, so each tone's fitted frequency differs and the mean moves by about 0.3 ppm per 20 s. Seen once only.
+  - Likely the SDM's fractional spurs or an unsteady lock close to an integer.
+  - Not handled in code. Such a centre (sdm within a few hundred of 0 or 65536) would be worth avoiding for calibration; whether it hurts reception is not checked.
 - **osmocalibrate**, 4 rounds interleaved, carrier - timing:
 
   | Cell | NCO off (`OSMO_RTL_NCO=0`) | NCO on (default) |
@@ -983,9 +1003,9 @@ Work files: `~/.cache/sdrangel-rp-ermes/rtl/` (`gsmgrid.py`, `tone169.py`, `tone
   - rpitx: not buildable here (no librpitx); to check on the Pi.
 
 **Remaining:**
-- the quarter step is measured on two units (one R820T, one R828D Blog V4), each at mix dividers 2 and 16;
-- the sdm = 0 case;
-- mix dividers 4–8 (442–885 MHz: no tower or allowed tone there);
+- the quarter step is measured on two units: one R820T (mix dividers 2 and 16) and one R828D Blog V4 (2, 4, 8 and 16, and sdm = 0: none);
+- dividers 32 and 64 (below about 55 MHz of LO) are not measured;
+- the near-integer instability is one point only;
 - another R828D (16 MHz reference) and the V4 below 28.8 MHz: not corrected;
 - osmocalibrate still says "its carrier offset carries the tuner's PLL step", which is now wrong in the default case (follow-up outside libsdr). Its `--ppm-from timing` default on an RTL stays right in every case. The line is right only with `OSMO_RTL_NCO=0` or a refused driver.
 
