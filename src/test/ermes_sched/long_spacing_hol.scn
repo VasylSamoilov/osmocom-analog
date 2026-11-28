@@ -10,6 +10,7 @@ opt lastnum-interval=600 lastnum-ttl=10 long-exclusive=1
 channel 1 fsi=30
 run 4800
 book 0x1D64D9 number=13 hnl=1 fsn=7
+book 0x1CB30C long=1
 book 0x3EA00C number=13 hnl=2 fsn=5 lastnum=1
 @1298 tempgroup:0x1D64D0 0x346CBE 0x20C011,alpha,priority=2,tjj81aepf4s4f6j2xbv8t4snlkCb3qyy24
 @1302 tempgroup:0x3363D8 0x1A1C9E 0x287BDE,alpha,,o,e.bqwb6o26bl7.mv9ygqn1t37kn5s4it?A,cxxc9g.lBj,?xhlt4Azvat7j?hz0t7yalyuyCjlqjli9524c2rtzsv9x98Bgxpv2k619a65s,n?9?wkcoB84iiByg2x1? 89hp..fxCb1d2zqC?Bo20qAk10p92eebgj1.fx9u7Bbvs0hzbewv.kk98kbawzywvvhkkc6baq1.6?y 31c?o8uvh? dw,ml1eet,Bheiv6dtorkq,gvehc CAz g2ub?A3bqk4x92oi?qq55k,rnyqwB,pqt2ivk!eaBlzhceqiAB?e1g6ne9ukznzl.Ax9C8j?q1yny.k3n!?sfhirApk!o80b7g4bdesawl c7jC5giy.vfBnnjrdj80h7AB.equvs9ecaa96iC0Bplcajzv wmtzk7gux42zrene7Cua!?7bgh0u43C69vaxr ?igqhe05Cfey6j5zq5B9e s8kkla09a2f66wotxotf1ugmh,.0eAqed bxnz8auliwc6AAk5paqsbkb.z7yve2b,!.4l84d3pBfd.nc02,gpreiC0crqty 3qfq?b2g0xxz!dofgz kbcy,1g7bp?kwd43k69uz0u.4ogbqyrn5?5v85g!du6feqc.1zh4i?2lyajmlap484k2

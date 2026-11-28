@@ -9,7 +9,7 @@ channel 1 fsi=24
 channel 3 fsi=25
 channel 5 fsi=29
 run 4800
-book 0x14A151 number=30 hnl=1 fsn=6
+book 0x14A151 number=30 hnl=1 fsn=6 long=1
 @1109 0x14A151,alpha,ssn=4 submessage=9,.Ajslpmt o6!c9x2tccfogag2wv8Bjwkg0.ceAB213C37vauy m0vw,ua.36n znc34ylok 0 qr1ACkz??iq9g,01n2ro2tzljo4bC2ho. m8h2jg5!g,ye7d4cb6B22fpxfh?fyfyi0l a ad,egg?q1znxa6?t812n4,35cp4A4prAB
 @2946 tempgroup:0x0B4734 0x34A101 0x3453F1 0x0096D4 0x10A383,alpha,priority=2,faow2mwcd xeam?hi6?3
 @2946 tempgroup:0x273BAE 0x0B5B30,alpha,,caash32fuCqf? tjg46z3k?A,vve0hw7o i3sazzq2agCd19pzg570fnA9qai9,z hthp,4vuzkuj430nn46ut?xvoun7 5p6C4.4?8,ppb12d5jq!c0pBt!7o37vbzbk37cmgedlccb,.,q4ct 7drw48o993mxs1uw1itj!rCdleww gybl6vmuwiijmBnue67Bmh5?Bf0.ktez7xyA1nykz!rBs5.Ai 4gz6s 7bs.jrx1B8d,tiro?1bryAyrom?5o?socemA,,7?k!5mjd7a?B40bb6lgwmhl5e.3921Bb 6,o0vw,,yxfjbku3g.a?7bk4bkc,zbxC226b 7qm!mw6wtBdvp8677wy,!ssg !vzhjr3gzy,0!.7Bajbee?o5q uA!z79u.8qw8!?ju8uuo 9?x9b2li8A2n?n.388vfvdxu!qby0qy9xBpBkz i90jh2uqCri8rmrbkyils65 01t?2Ab0vq5C2wumch?8?56klfp2aAl!.2yfvkpsy.0!ge06gs6zw4xg3,g.5i??nkCw0c0y2.!xxgeep?ugi.bn2,AA.,h9zd67ru7ar,kkg1qifw3o,k z1p5 Ash53cq,Btqq5jde3Ck2lCgmn8u8gC55fnjbhhxezx.y.6wbmm0rt6?15rts,hg2,ocCc2hAzdeybf0jrcg9kpoir875ei5.,jd.ukCvg mBm7tn2bp3 o0zsq?dxefjwh26kr,bB18q7yon4B8dkt3nw32e xxpd5d 6l!y2397.Bw3?hb,,sabx3ocyw5lz78 j.xyt5vhvBcBpns 5lt53h1n9x68srviej1bzv3di, xna5gi?eqjs3.avow.k,xiiuAi,dCac9cjBwnz766?v7u6Casznqoc,m?2Ct39f?7?C?ezvBo0xBB62Bl1uxmpom2i48yzvdvfjrma

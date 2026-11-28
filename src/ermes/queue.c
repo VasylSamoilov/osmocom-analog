@@ -189,6 +189,7 @@ int ermes_parse_page_opts(const char *options, ermes_page_opts_t *opts)
 		} else if (!strcasecmp(key, "submessage")) {
 			if (int_option(key, val, 0, ERMES_SUBMESSAGE_MAX, &o.submessage) < 0)
 				return -1;
+			o.submessage_given = 1;
 		} else if (!strcasecmp(key, "retransmit_window")) {
 			if (int_option(key, val, 1, ERMES_RETRANSMIT_WINDOW_MAX_S, &o.retransmit_window) < 0)
 				return -1;
@@ -226,7 +227,7 @@ static ermes_msg_t *new_msg(uint32_t local_address, const ermes_page_opts_t *opt
 	if (!text)
 		text = "";
 	if (strlen(text) >= ERMES_MAX_TEXT) {
-		LOGP(DERMES, LOGL_ERROR, "Message too long (at most %d bytes).\n", ERMES_MAX_TEXT - 1);
+		LOGP(DERMES, LOGL_ERROR, "Message too long: at most %d bytes (one message run on over the batches, ETS 300 133-4 §10.5; a long message of a receiver with long=1 has the same limit).\n", ERMES_MAX_TEXT - 1);
 		return NULL;
 	}
 	m = calloc(1, sizeof(*m));
@@ -330,6 +331,28 @@ static ermes_msg_t *new_msg(uint32_t local_address, const ermes_page_opts_t *opt
 			     ERMES_SUBMESSAGE_DIGITS);
 			free(m);
 			return NULL;
+		}
+		/* Long messages are an option of a receiver ("may be capable of handling long
+		 * messages", -5 §6.5.1 p.16): only to one with long=1 in the book. The NEC PA3E6-1A
+		 * does not (on air 2026-11-28: every part shown as a message of its own, in both
+		 * forms). For any other receiver the text goes as one message, run on over the batches
+		 * (§10.5-10.6), up to the text limit; submessage= on its line is refused. A group call
+		 * is never one (its text goes once to the CTA with the dummy number 00000, §10.3, and
+		 * the members search for it only 12 s, §10.8.2): --submessage leaves it whole,
+		 * submessage= is refused below. */
+		if (total > part && (local_address || !opts->submessage_given)) {
+			const ermes_subscriber_t *s = local_address ? ermes_book_find(local_address, opts->external ? opts->opid : -1, 0) : NULL;
+
+			if (!s || !s->long_messages) {
+				if (opts->submessage_given) {
+					LOGP(DERMES, LOGL_ERROR, "%s does not handle long messages (book long=1 not set; ETS 300 133-5 §6.5.1 p.16: a receiver \"may be capable\"): submessage= refused. Without it the text goes as one message, run on over the batches (at most %d bytes).\n",
+					     ermes_book_name(local_address, opts->external ? opts->opid : -1), ERMES_MAX_TEXT - 1);
+					free(m);
+					return NULL;
+				}
+				/* --submessage: only for receivers with long=1 */
+				total = 0;
+			}
 		}
 		if (total > part) {
 			if (opts->retransmit) {

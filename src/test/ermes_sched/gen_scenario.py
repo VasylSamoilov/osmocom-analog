@@ -115,6 +115,18 @@ def generate(seed):
                     if la not in booked and la not in extra and rng.random() < 0.97:
                         extra.add(la)
                         out.append(f"book 0x{la:06X} fsn={rng.choice(fsns)}")
+    # long messages only to receivers that handle them (book long=1, -5 §6.5.1 p.16: optional);
+    # a book line changes nothing else (no rng: the seeds stay the same)
+    longs = []
+    for l in out:
+        if l.startswith("@") and "submessage=" in l and "tempgroup:" not in l:
+            f = l.split(" ", 1)[1].split(",")
+            opid = next((o for o in f[2].split() if o.startswith("opid=")), "")
+            key = (f[0], opid)
+            if key not in longs:
+                longs.append(key)
+    for la, opid in longs:
+        out.append(f"book {la} {opid + ' ' if opid else ''}long=1")
     return "\n".join(out) + "\n"
 
 

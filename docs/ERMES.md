@@ -212,7 +212,7 @@ lines without them:
 | `ssn`                 | 0..4  | any     | -                            | only in this subsequence of a cycle |
 | `last`                | 0..1  | 0       | -                            | 1: the message goes last in its batch, behind messages to higher local addresses (the standard sets no order, §5.5; a receiver that stops searching at a higher address misses it - the NEC PA3E6-1A did); a batch-wide placement key: several `last=1` pages to different receivers share the end of a batch, ascending among themselves; nothing more to that receiver after it in the batch |
 | `at`                  | HH:MM[:SS] | now | -                            | deferred delivery (ETS 300 133-3 §6.1.2.7): not before this local time of the network clock (the next one, today or tomorrow); the number is given when it is sent; not with `priority=1` (refused: "priority 1 service cannot be activated", ETS 300 133-2 §4.3.6.2 p.32), a book priority 1 becomes 2 |
-| `submessage`          | 0..1023 | 0     | `--submessage`               | a longer text is sent as a long message in submessages of this many characters (see Long messages: `alpha`/`numeric` in the form of edition 1, `alpha2`/`numeric2` in that of edition 2); 0 = off |
+| `submessage`          | 0..1023 | 0     | `--submessage`               | a longer text is sent as a long message in submessages of this many characters (see Long messages: `alpha`/`numeric` in the form of edition 1, `alpha2`/`numeric2` in that of edition 2), only to receivers with `long=1` in the book (to others `submessage=` is refused and `--submessage` does not apply); 0 = off |
 | `opid`                | zone-country-operator | none | -              | the page is for a visiting receiver of that home operator (see Visiting receivers) |
 
 `cycle`, `ssn`, `last` and `at` are for individual pages (a group call
@@ -343,9 +343,11 @@ The link counter is the same in both (ed.1 p.30: "the number of bits of the
 message that remain to be transmitted"). On the NEC PA3E6-1A (edition 1, on
 air 2026-11-28) the edition 2 form lost its first part (AIT 000 is reserved
 in edition 1) and every AIT 001 part showed as a message of its own; the
-edition 1 form is expected to show the same way, each part a message - the
-pager does not put them together. That is how it behaves, not a fault of
-the network. An alphanumeric submessage ends with EOM and its fill; a numeric
+edition 1 form (test E1, the same day) showed the same: each part a message
+of its own. The NEC does not handle long messages at all - in either form.
+That is allowed: a receiver "may be capable of handling long messages"
+(ETS 300 133-5 §6.5.1 p.16), it need not be. So long messages go only to
+receivers with `long=1` in the book (see below). An alphanumeric submessage ends with EOM and its fill; a numeric
 one ends on a codeword without filler, except the last (§5.5.4 p.23). The
 receiver counts the bits (no EOM, no fill): zero left and the first
 submessage seen = complete.
@@ -354,7 +356,37 @@ How a network splits is the operator's choice (ETS 300 133-3 p.175), so it
 is off by default. `submessage=<n>` on a line (or `--submessage <n>` for
 lines without it) sends a numeric or alphanumeric message longer than `n`
 characters as a long message, in parts of `n` characters (numeric: digits,
-rounded down to a multiple of 9 = two codewords). One submessage goes in
+rounded down to a multiple of 9 = two codewords) - only to a receiver with
+`long=1` in the book (default 0, also for one not in the book):
+
+- `long=1`: long messages as above (`alpha`, `numeric`: the edition 1
+  form; `alpha2`, `numeric2`: the edition 2 form, with `--network-version`).
+- `long=0`: never a long message. The text goes as one message, run on
+  over the batches (§10.5; into the next subsequence when it starts late,
+  §10.6 p.34: "the same procedure ... may be used" for adjacent ones), up to
+  the text limit of 1023 bytes, or the receiver's `maxlen`. `--submessage`
+  does not apply to it; `submessage=` on its line is refused ("does not
+  handle long messages ... submessage= refused"). A longer text is refused
+  as too long, with the limit: "Messages longer than the maximum message
+  length that a specific receiver can accept shall not be delivered. The
+  calling party shall be informed that the message is too long" (ETS 300
+  133-2 §4.2.2-4.2.3 p.12). The calling party here is the log (the FIFO
+  has no way back).
+- A group call is never a long message: its text goes once to the common
+  temporary address with the dummy number 00000 (§10.3 p.32), and the
+  members search for it only 12 s (§10.8.2), while submessages are minutes
+  apart and the long message procedure ties them by their message number
+  (§10.4). `--submessage` leaves a group call's text whole (run on);
+  `submessage=` on a group line is refused. So no member is left out for
+  `long=0`.
+
+The limits of one message: the text limit, 1023 bytes, is the default
+maximum; one batch takes about 359 alphanumeric characters (the last slot
+451), so 1023 characters run on over three batches, well within one
+subsequence (16 batches) - the NEC took 500 and 1000 characters whole. The
+standard asks a receiver for at least 400 alphanumeric characters (up to
+9000 with long messages) and 20 numeric digits (up to 16000) (-2 §4.2.2-4.2.3
+p.12): `maxlen=` in the book sets a receiver's own smaller limit. One submessage goes in
 each batch of the receiver's type, that is every 12 s in the cycles it
 listens to. §10.4 p.33 asks only that they are "sent in order" and "all
 shall have the same message number", each "treated in the same way as a
@@ -377,8 +409,11 @@ logged if the limit is ever exceeded. Not with `retransmit` and not for group ca
 (refused). The text limit stays 1023 bytes.
 
 ```
-nec-C63900,alpha,submessage=40,A text of 120 characters goes in three submessages of 40 ...
+0x123450,alpha,submessage=40,A text of 120 characters goes in three submessages of 40 ...
 ```
+
+(with `0x123450 long=1` in the book; not to the NEC, which shows each part
+as a message of its own).
 
 The receiver puts the submessages together per receiver and message
 number: several long messages to one receiver may be under way at once,
@@ -772,7 +807,8 @@ Table 62 p.153; a key not given = no restriction:
 | Key | Values | What the network does |
 |---|---|---|
 | `type` | `tone` `numeric` `alpha` `transparent` | type of receiver: a page of a higher category is not delivered (numeric paging is in numeric and alphanumeric receivers, alphanumeric in alphanumeric ones, -2 §4.2 p.12) |
-| `maxlen` | 1..65535 characters | subscribed message length: a longer numeric or alphanumeric message (the whole of a long message) is not delivered and the log says it is too long (-2 §4.2.2-4.2.3 p.12) |
+| `maxlen` | 1..65535 characters | subscribed message length: a longer numeric or alphanumeric message (the whole of a long message) is not delivered and the log says it is too long (-2 §4.2.2-4.2.3 p.12). Missing: the text limit, 1023 bytes, one message run on over the batches |
+| `long` | 0..1 | 1: the receiver handles long messages (-5 §6.5.1 p.16: optional); missing, and for a receiver not in the book: 0 - a text goes as one message, `submessage=` is refused, `--submessage` does not apply (see Long messages). The NEC PA3E6-1A: 0 (tested) |
 | `alert` | 0..7 | alert function: the alert type of pages without `alert=` |
 | `priority` | 1..3 | the receiver's priority: pages without `priority=` |
 | `priorities` | e.g. `23` | the priorities a calling party may choose for it (-2 §4.4.3 p.35: 1 and 3 on registration); another one is not valid and the page goes with `priority` (or 2), with a notice (-3 p.33: a call is processed even if a requested service is not valid) |
