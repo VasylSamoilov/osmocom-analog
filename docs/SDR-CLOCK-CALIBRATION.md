@@ -768,6 +768,13 @@ Commits: 0c34b92 (`tune_result` log), 19a34c3 (the device table and the LO plan)
 - **LO in the middle (above MCR / 4):** `sdr.c`'s placement moves a program's own channels off the DC (one channel bandwidth), and a band program's band too. A backend's clients and osmoradio's stations are not moved. The NOTICE says so: keep them off the centre by a few kHz, and expect the IQ mirror about 42 dB down.
 - **RTL true centre** (`sdr_rtl_centre()`, librtlsdr 2.0.3 / RTL-SDR Blog formulas: the tuner IF from the bandwidth, the PLL's `vco_div`, the DDC register truncated). `soapy.c` computes the stream's real centre at every RX tune, rate change and bandwidth, only for SoapyRTLSDR's hardware key "R820T".
   - **The NCO that would move the stream back is built but off** (`RTL_NCO 0`): the GSM check below did not close. The computed error is logged at debug.
+  - **The two drivers differ (checked 2026-11-28).** Neither compensates the PLL rounding, and neither reports the real frequency.
+    - **osmocom librtlsdr** (installed: the nightly 2.0.3 of 2026-11-18, with the Blog V4 support merged): `r82xx_set_pll()` rounds in Hz, `vco_div = (ref + 65536·vco) / (2·ref)`. That's what `sdr_rtl_centre()` implements (`sdr_lo.c:184`).
+    - **RTL-SDR Blog's own driver** (`rtlsdrblog/rtl-sdr-blog`, aed0ea1 2026-03-22): the old "sdm calculator", a successive approximation in **kHz** that truncates. A different LO for the same request.
+    - **Consequence:** with the Blog driver installed, `sdr_rtl_centre()` would be wrong.
+    - **To do before turning the NCO on:**
+      1. tell the two apart at run time (library strings or a version check), and implement the Blog formula too, or refuse the correction for an unknown driver;
+      2. redo the check with a warmed-up RTL, at frequencies where the two formulas differ, and in both PLL ranges (below and above 885 MHz).
 
 **Measurements (B210 30AA038, cable loopback, TX tone on ch 9 169.625 MHz, TX gain 40, RX gain 10; levels against the tone at +0.1 Fs).** Each RX setting is swept with the tone at -0.7..+0.7 Fs in 0.02 steps. Points where the TX's own LO leakage or IQ image falls on the position read are left out.
 
