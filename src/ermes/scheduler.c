@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
+#include <math.h>
 #include <pthread.h>
 #include <time.h>
 #include <sys/time.h>
@@ -29,6 +30,7 @@
 #include "../libmobile/main_mobile.h"
 #include "../libmobile/get_time.h"
 #include "../libmobile/clock_monitor.h"
+#include "../libmobile/clock_drift.h"
 #include "ermes.h"
 #include "ssi.h"
 #include "scheduler.h"
@@ -60,7 +62,16 @@ static struct {
 	int		done;
 	int		cycle, ssn, slot, skip_bits;
 	double		clock_start;
+	/* the UTC re-lock: decided once per batch boundary (the codewords sent before it), the
+	 * same step for every channel */
+	uint64_t	relock_cw;
+	double		relock_s;
+	int		relock_init, relock_logged;
+	double		relock_log_at;
+	clock_grid_t	cg;
 } grid;
+
+int ermes_utc_relock = 0;
 
 /* The system clock against UTC (NTP): the grid is set from it at the start. ETS 300 133-4 §12.4
  * wants the cycles within ±2 ms of UTC; better than NTP is not possible this way. Said once. */
@@ -464,6 +475,63 @@ static void group_sent(ermes_t *ermes, const ermes_batch_time_t *t, const ermes_
 	}
 }
 
+/* The UTC re-lock (--utc-relock, §12.4: the start of each cycle within ±2 ms of UTC). The grid is
+ * set from UTC once and then counted in samples, so it walks off UTC at the device clock's rate
+ * (4.4 ppm: 2 ms in 8 min). Before each batch - never inside one - the timing moves by a small
+ * step toward where the device's rate says the grid should be (clock_drift.h: --sdr-ppm's rate,
+ * corrected by NTP only where that is certain; at most 30 µs a batch). Every channel takes the
+ * step decided at the same boundary. Returns the step (s, +: the batch starts earlier). */
+static double relock_step(ermes_t *ermes)
+{
+	double interval = (double)ermes_batch_length(ermes->slot) * ERMES_CW_BITS / ERMES_BIT_RATE;
+	double skew = 0.0;
+#ifdef HAVE_SDR
+	double elapsed, prior, eps, step;
+	clock_fit_t utc;
+	int dry;
+#endif
+
+#ifdef TEST_RELOCK_SKEW_PPM
+	/* test hook (a build of its own): the batches made late by this rate, as a device clock
+	 * that slow would, and the rate added to what the re-lock takes from --sdr-ppm */
+	skew = TEST_RELOCK_SKEW_PPM * 1e-6;
+#endif
+	if (!ermes->cw_sent)
+		return 0.0;	/* the first batch: just locked */
+	if (grid.relock_cw == ermes->cw_sent)
+		return grid.relock_s;	/* another channel at the same boundary */
+	grid.relock_cw = ermes->cw_sent;
+	grid.relock_s = -skew * interval;
+#ifdef HAVE_SDR
+	if (!ermes_utc_relock || sample_clock_active() || clock_monitor_utc(&utc, &eps, &prior) < 0)
+		return grid.relock_s;
+	prior -= skew;
+	if (!grid.relock_init) {
+		clock_grid_init(&grid.cg, prior);
+		grid.relock_init = 1;
+	}
+	elapsed = network_time(ermes) - grid.clock_start;
+	step = clock_grid_decide(&grid.cg, utc.n ? &utc : NULL, eps, prior, elapsed, interval);
+	dry = (ermes_utc_relock == 1);
+	if (!dry)
+		grid.relock_s += step;
+	/* rare: the first step, then every 10 minutes */
+	if (grid.cg.steps && (!grid.relock_logged || elapsed - grid.relock_log_at >= 600.0)) {
+		char rate[96];
+
+		if (isinf(grid.cg.rate_bound))
+			snprintf(rate, sizeof(rate), "%+.3f ppm (--sdr-ppm)", grid.cg.rate * 1e6);
+		else
+			snprintf(rate, sizeof(rate), "%+.3f ppm (--sdr-ppm and NTP, ± %.3f)", grid.cg.rate * 1e6, grid.cg.rate_bound);
+		LOGP(DERMES, LOGL_INFO, "UTC re-lock%s: the cycles %s %+.3f ms earlier so far, %.0f min after the start, for the device at %s.\n",
+		     dry ? " (dry run)" : "", dry ? "would be moved" : "moved", grid.cg.applied * 1e3, elapsed / 60.0, rate);
+		grid.relock_logged = 1;
+		grid.relock_log_at = elapsed;
+	}
+#endif
+	return grid.relock_s;
+}
+
 int ermes_scheduler_next_batch(ermes_t *ermes)
 {
 	ermes_batch_time_t t;
@@ -476,6 +544,7 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 
 	if (!ermes->started)
 		start_time(ermes);
+	ermes->relock_s = relock_step(ermes);
 
 	t.cycle = ermes->cycle;
 	t.ssn = ermes->ssn;

@@ -87,6 +87,7 @@ static double start_time;
 #define OPT_RETRANSMIT	276
 #define OPT_RETRANSMIT_WINDOW 277
 #define OPT_GROUP_FIG16	279
+#define OPT_UTC_RELOCK	280
 
 void print_help(const char *arg0)
 {
@@ -141,6 +142,13 @@ void print_help(const char *arg0)
 	printf("    --tx-latency <ms>\n");
 	printf("        Time from making a sample to sending it, so the batches are locked to\n");
 	printf("        UTC on the air. (default: the DSP buffer, -b)\n");
+	printf("    --utc-relock off | dry | on\n");
+	printf("        Keep the cycles on UTC (ETS 300 133-4 §12.4: within ±2 ms) while the\n");
+	printf("        device's clock drifts: before each batch the timing moves by at most\n");
+	printf("        30 µs (a tenth of a symbol), never inside a batch. The drift is the\n");
+	printf("        device's rate from --sdr-ppm (calibrated: osmocalibrate) plus what the\n");
+	printf("        clock monitor finds certain against NTP. dry: only logs what it would\n");
+	printf("        do. SDR only. (default off)\n");
 	printf("    --clock \"YYYY-MM-DD HH:MM:SS\"\n");
 	printf("        Run the network clock from this local time at start instead of the\n");
 	printf("        system clock: the minute (cycle), subsequences and the time, date and\n");
@@ -225,6 +233,7 @@ static void add_options(void)
 	option_add(OPT_RETRANSMIT_WINDOW, "retransmit-window", 1);
 	option_add(OPT_GROUP_FIG16, "group-fig16", 0);
 	option_add(OPT_TX_LATENCY, "tx-latency", 1);
+	option_add(OPT_UTC_RELOCK, "utc-relock", 1);
 	option_add(OPT_YEAR_FROM, "year-from", 1);
 	option_add('M', "message", 1);
 	option_add(OPT_PAGE, "page", 1);
@@ -335,6 +344,18 @@ static int handle_options(int short_option, int argi, char **argv)
 	}
 	case OPT_GROUP_FIG16:
 		ermes_group_fig16 = 1;
+		break;
+	case OPT_UTC_RELOCK:
+		if (!strcasecmp(argv[argi], "off"))
+			ermes_utc_relock = 0;
+		else if (!strcasecmp(argv[argi], "dry"))
+			ermes_utc_relock = 1;
+		else if (!strcasecmp(argv[argi], "on"))
+			ermes_utc_relock = 2;
+		else {
+			fprintf(stderr, "--utc-relock: off, dry or on\n");
+			return -EINVAL;
+		}
 		break;
 	case OPT_SSI_HOLD:
 		ermes_ssi_hold = atoi(argv[argi]);

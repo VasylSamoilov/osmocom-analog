@@ -392,4 +392,15 @@ void clock_monitor_stop(void)
 	cm.on = 0;
 }
 
+int clock_monitor_utc(clock_fit_t *utc, double *eps, double *prior_rate)
+{
+	if (!cm.on)
+		return -1;
+	*prior_rate = -cm.static_ppm * 1e-6;
+	*eps = cm.eps;
+	if (!cm.started || clock_drift_fit_utc(&cm.cd, utc) < 0)
+		utc->n = 0;
+	return 0;
+}
+
 #endif

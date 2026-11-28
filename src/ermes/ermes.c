@@ -36,6 +36,7 @@
 #include <string.h>
 #include <errno.h>
 #include <math.h>
+#include <sys/time.h>
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
 #include "../libmobile/call.h"
@@ -110,6 +111,9 @@ void sender_send(sender_t *sender, sample_t *samples, uint8_t *power, int length
 	while (length) {
 		if (ermes->tx_buffer_pos == ermes->tx_buffer_length) {
 			nbits = ermes_scheduler_next_batch(ermes);
+			/* the UTC re-lock: the batch's first symbol shorter (earlier) or longer, at
+			 * the oversampled rate (a quarter sample; the fraction carried on) */
+			ermes->premod_phase -= ermes->relock_s * ermes->premod_symbol_samples * ERMES_SYMBOL_RATE;
 			/* the first batch starts where UTC is in it (the scheduler's UTC lock) */
 			ermes->tx_buffer_length = modulate(ermes, ermes->skip_bits, nbits);
 			ermes->skip_bits = 0;
@@ -151,6 +155,28 @@ static void rx_batch(void *priv, const ermes_rx_batch_t *b)
 #ifdef TEST_TRIM_EVERY_S
 	/* test hook: the received carrier offset (the levels' DC, 1.0 = the outer deviation) */
 	LOGP_CHAN(DERMES, LOGL_NOTICE, "Test trim: DC %+.1f Hz\n", ermes->rx_dsp.dc * 4687.5);
+#endif
+#ifdef TEST_RELOCK_SKEW_PPM
+	/* test hook: when the batch came back (the PC's UTC now) against the end of its place in the
+	 * UTC grid; the receive path's delay is in it, its drift is the cycles' */
+	{
+		struct timeval tv;
+		double now, end;
+		int slot;
+
+		gettimeofday(&tv, NULL);
+		now = tv.tv_sec + tv.tv_usec / 1e6;
+		for (slot = 0; slot < ERMES_BATCHES; slot++) {
+			if (ermes_channel_batch(ermes->channel, slot) == b->batch)
+				break;
+		}
+		/* the minute of the batch: the one nearest to now with the batch's minute */
+		end = floor(now / 60.0) * 60.0 + b->ssn * ERMES_SUBSEQUENCE_S
+		    + (double)(ermes_batch_offset(slot) + ermes_batch_length(slot)) * ERMES_CW_BITS / ERMES_BIT_RATE;
+		if (end - now > 30.0)
+			end -= 60.0;
+		LOGP_CHAN(DERMES, LOGL_NOTICE, "Test relock: batch %c back %.3f ms after its end in the grid\n", 'A' + b->batch, (now - end) * 1e3);
+	}
 #endif
 }
 

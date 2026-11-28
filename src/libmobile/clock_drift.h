@@ -62,4 +62,29 @@ void clock_trim_init(clock_trim_t *tr);
  * (the frequency asked for is f * (1 + ppm), the device makes it (1 + rate) of that). */
 double clock_trim_decide(clock_trim_t *tr, const clock_fit_t *utc, double eps, double static_ppm, double now);
 
+/* A frame grid set from UTC once and then counted in device samples (ERMES's cycles, ETS 300
+ * 133-4 §12.4): it walks off UTC at the device's rate. The re-lock moves it back in small steps,
+ * one before each frame (never inside one). Open loop, as the trim: the steps don't change the
+ * device clock that is measured. The rate used is --sdr-ppm's (the device rate = -ppm, a
+ * calibration against towers) plus only the part of NTP's evidence against it that is certain
+ * (beyond the fit's bound), so a step never moves the grid past where UTC is; it is replaced only
+ * by an estimate with a smaller bound (a restarted UTC run doesn't undo the steps). The target is
+ * the rate times the time since the grid was set (a constant rate assumed). */
+typedef struct clock_grid {
+	double		min_span;	/* s of NTP synchronised points before NTP is used (600) */
+	double		max_slew;	/* s per s at most (40e-6: 30 µs a 0.75 s batch) */
+	double		min_step;	/* s, smaller differences wait (0.5e-6) */
+	double		rate;		/* the device rate used (1e-6 = +1 ppm fast) */
+	double		rate_bound;	/* its NTP bound (ppm), INFINITY: --sdr-ppm only */
+	double		target;		/* s, where the grid should be moved by now (+: earlier) */
+	double		applied;	/* s, the steps so far */
+	int		steps;
+} clock_grid_t;
+
+void clock_grid_init(clock_grid_t *g, double prior_rate);
+/* the step before the next frame (s, +: the grid earlier, i.e. samples left out). utc: the fit
+ * against UTC (NULL: none); eps: NTP's error (s); prior_rate: from --sdr-ppm; elapsed: s since
+ * the grid was set; interval: the frame's length (s), which bounds the step by max_slew */
+double clock_grid_decide(clock_grid_t *g, const clock_fit_t *utc, double eps, double prior_rate, double elapsed, double interval);
+
 #endif

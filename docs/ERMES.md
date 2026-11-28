@@ -406,6 +406,7 @@ subsequence starts every 12 s (§4.1).
 | `--year-from <year>` | the real year | send the year moved by 28-year steps into `<year>`..`<year>+27`, for pagers whose calendar ends early; weekday and date stay right. Range 1990..2090. E.g. 1995: 2026 is sent as 1998. |
 | `--clock "YYYY-MM-DD HH:MM:SS"` | the system clock | run the network clock from this local time |
 | `--tx-latency <ms>` | the DSP buffer, `-b` (50 ms) | time from making a sample to sending it, so the batches are on time on the air |
+| `--utc-relock off\|dry\|on` | off | keep the cycles within ±2 ms of UTC (ETS 300 133-4 §12.4) while the SDR's clock drifts: before each batch (never inside one) the timing moves by at most 30 µs. The rate is `--sdr-ppm`'s (calibrate with osmocalibrate) plus only what the clock monitor finds certain against NTP. `dry` logs what it would do. SDR only. |
 
 The other `--ssi` modes (`alternate`, `strict`, `pairs`, `cycle`,
 `zone-hour-date`, `day-month-year`) are for receiver tests only, not for a

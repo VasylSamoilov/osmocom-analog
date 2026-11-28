@@ -17,4 +17,10 @@ void clock_monitor_poll(void);
 void clock_monitor_report(void);
 void clock_monitor_stop(void);
 
+/* For a protocol's own steering (ERMES's cycle re-lock): the device against UTC now (n 0: no fit
+ * yet), NTP's error (s), and the device rate --sdr-ppm stands for (-ppm). -1: no monitor (no SDR,
+ * or a run of wave files). */
+struct clock_fit;
+int clock_monitor_utc(struct clock_fit *utc, double *eps, double *prior_rate);
+
 #endif

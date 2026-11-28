@@ -131,6 +131,8 @@ typedef struct sim {
 	double		first_step_h, applied, worst_overshoot, final_error;
 	double		max_step;
 	unsigned long	utc_restarts, device_restarts;
+	/* the grid re-lock (ERMES): how late the grid is against true time, ms (+: late) */
+	double		grid_max_ms, grid_max_after_ms, grid_end_ms, grid_past0_ms, grid_within_h;
 } sim_t;
 
 static clock_drift_t cd;
@@ -138,21 +140,26 @@ static clock_drift_t cd;
 static void run(sim_t *s)
 {
 	clock_trim_t tr;
+	clock_grid_t g;
 	clock_fit_t utc;
-	double t, dev = 0.0, last = 0.0, rate = s->rate_ppm, err, step, truth;
-	int ntp;
+	double t, dev = 0.0, samples = 0.0, last = 0.0, rate = s->rate_ppm, err, step, truth, late;
+	int ntp, have_fit;
 
 	clock_drift_init(&cd);
 	clock_trim_init(&tr);
+	clock_grid_init(&g, -s->static_ppm * 1e-6);
 	s->steps = s->reversals = 0;
 	s->first_step_h = -1.0;
 	s->worst_overshoot = 0.0;
 	s->max_step = 0.0;
+	s->grid_max_ms = s->grid_max_after_ms = s->grid_past0_ms = 0.0;
+	s->grid_within_h = -1.0;
 	for (t = 0.0; t <= s->hours * 3600.0; t += 10.0) {
 		rate = s->rate_ppm + s->rate_change_ppm * t / (s->hours * 3600.0);
 		if (s->kink_h > 0.0 && t >= s->kink_h * 3600.0)
 			rate = s->rate_kink_ppm;
 		dev += (t - last) * (1.0 + rate * 1e-6);
+		samples += (t - last) * (1.0 + rate * 1e-6);	/* the sample clock: no jump */
 		last = t;
 		if (s->jump_at_h > 0.0 && fabs(t - s->jump_at_h * 3600.0) < 5.0)
 			dev += 1.0;
@@ -166,7 +173,24 @@ static void run(sim_t *s)
 			err += 0.1;
 		ntp = !(t >= s->unsync_from_h * 3600.0 && t < s->unsync_to_h * 3600.0);
 		clock_drift_add(&cd, 1000.0 + t * (1.0 + 45e-6), 5000.0 + dev + 17e-6 * gauss(), 1.8e9 + t + err, ntp);
-		if (clock_drift_fit_utc(&cd, &utc) < 0)
+		have_fit = (clock_drift_fit_utc(&cd, &utc) == 0);
+		/* the grid: set at t = 0, counted in samples (late when the clock is slow), moved by
+		 * the re-lock; one decision per point, 10 s of batches */
+		clock_grid_decide(&g, have_fit ? &utc : NULL, s->eps, -s->static_ppm * 1e-6, t, 10.0);
+		late = ((t - samples) - g.applied) * 1e3;
+		if (fabs(late) > s->grid_max_ms)
+			s->grid_max_ms = fabs(late);
+		if (t >= 3600.0 && fabs(late) > s->grid_max_after_ms)
+			s->grid_max_after_ms = fabs(late);
+		if (t > 0.0 && (late > 0.0) != (rate < 0.0) && fabs(late) > s->grid_past0_ms)
+			s->grid_past0_ms = fabs(late);	/* past UTC, against the clock's side */
+		if (fabs(late) <= 2.0) {
+			if (s->grid_within_h < 0.0)
+				s->grid_within_h = t / 3600.0;
+		} else
+			s->grid_within_h = -1.0;
+		s->grid_end_ms = late;
+		if (!have_fit)
 			continue;
 		step = clock_trim_decide(&tr, &utc, s->eps, s->static_ppm, t);
 		if (step == 0.0)
@@ -189,6 +213,8 @@ static void run(sim_t *s)
 	printf("%s: %.1f h, device %+.2f ppm, --sdr-ppm %+.2f: %d steps (%+.3f ppm, the largest %.3f), first after %.2f h, %d reversals, carrier error at the end %+.3f ppm, the worst past 0 %.3f; UTC restarts %lu, device %lu\n",
 	       s->name, s->hours, s->rate_ppm, s->static_ppm, s->steps, s->applied, s->max_step, s->first_step_h,
 	       s->reversals, s->final_error, s->worst_overshoot, s->utc_restarts, s->device_restarts);
+	printf("    grid re-lock: the worst %.2f ms, after 1 h %.2f ms, at the end %+.2f ms, past UTC at most %.2f ms, within ±2 ms from %.2f h on (rate used %+.3f ppm)\n",
+	       s->grid_max_ms, s->grid_max_after_ms, s->grid_end_ms, s->grid_past0_ms, s->grid_within_h, g.rate * 1e6);
 }
 
 static void synthetic(int recorded)
@@ -210,6 +236,10 @@ static void synthetic(int recorded)
 	check(s.reversals == 0, "no reversal");
 	check(s.worst_overshoot < 0.05, "never past 0");
 	check(s.applied > 0.0, "toward the right side (the clock is slow: +ppm)");
+	/* the grid without --sdr-ppm: only NTP's certain part, so never past UTC, and what is left
+	 * is NTP's error at both ends (2 eps = 10 ms), against 87 ms uncorrected in 5.5 h */
+	check(s.grid_past0_ms < 0.5, "grid re-lock: never moved past UTC");
+	check(fabs(s.grid_end_ms) < 2.0 * s.eps * 1e3 + 1.0, "grid re-lock: within NTP's error (2 eps) at the end");
 
 	/* calibrated (osmocalibrate): 4.4 ppm slow, --sdr-ppm 4.4 */
 	BASE("calibrated");
@@ -217,6 +247,19 @@ static void synthetic(int recorded)
 	s.static_ppm = 4.4;
 	run(&s);
 	check(s.steps == 0, "calibrated: no trim");
+	check(s.grid_max_ms <= 2.0, "grid re-lock, calibrated: within ±2 ms all the time");
+
+	/* a good NTP (chrony against a near server: 0.5 ms), not calibrated: NTP alone holds it */
+	if (!recorded) {
+		BASE("uncalibrated, chrony 0.5 ms");
+		s.rate_ppm = -4.4;
+		s.eps = 0.5e-3;
+		s.ntp_amp_ms = 0.2;
+		s.ntp_white_ms = 0.1;
+		run(&s);
+		check(s.grid_past0_ms < 0.5, "grid re-lock: never moved past UTC");
+		check(s.grid_within_h >= 0.0 && s.grid_within_h < 1.0, "grid re-lock with a 0.5 ms NTP: within ±2 ms within the first hour, and stays");
+	}
 
 	/* a small residual: NTP can't confirm it */
 	BASE("residual 0.3 ppm");
