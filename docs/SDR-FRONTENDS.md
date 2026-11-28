@@ -343,6 +343,8 @@ measured.
 
 ## RTL-SDR (RTL2832U + R820T / R820T2 / R828D)
 
+**Antenna port DC.** The Linux DVB driver (`dvb_usb_rtl28xxu`) switched the bias tee (GPIO 0, 5 V on the antenna port) on when it initialised an RTL-SDR Blog V4: on plug-in, and after every librtlsdr program closed ("Reattached kernel driver"). Blacklist `dvb_usb_rtl28xxu`, `rtl2832`, `rtl2832_sdr`, and measure 0 V on the port before cabling it to another device. Details: `SDR-CLOCK-CALIBRATION.md` E, "Prerequisite for any RTL work".
+
 ### Signal chain
 
 | Stage | What | Tag |
