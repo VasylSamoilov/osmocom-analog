@@ -515,20 +515,30 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 		int tx_uhd = split ? sdr_config->tx_uhd : sdr_config->uhd;
 		int rx_uhd = split ? sdr_config->rx_uhd : sdr_config->uhd;
 		int band = (!channels && !server_nmax) ? samplerate : 0;
-		/* SoapySDR: only an offset given is handed over (and then taken as applied, so the
-		 * analog filter is widened with it); the automatic one not - whether the device can
-		 * is only known at open */
-		int tx_applies = tx_uhd || (!sdr_tx_is_rpitx() && tx_given);
-		int rx_applies = rx_uhd || rx_given;
+		/* SoapySDR: an offset given is handed over (and then taken as applied, so the analog
+		 * filter is widened with it); the automatic one only where a bandwidth given is wide
+		 * enough for it (the --limesdr presets: 15 MHz at 5 MS/s) - whether the device can
+		 * apply one is only known at open, and an unwidened filter tilts the band */
+		double tx_bw = (split && sdr_config->tx_bandwidth_given) ? sdr_config->tx_bandwidth : sdr_config->bandwidth;
+		double rx_bw = (split && sdr_config->rx_bandwidth_given) ? sdr_config->rx_bandwidth : sdr_config->bandwidth;
+		int tx_bw_given = sdr_config->bandwidth_given || (split && sdr_config->tx_bandwidth_given);
+		int rx_bw_given = sdr_config->bandwidth_given || (split && sdr_config->rx_bandwidth_given);
+		int tx_wide = tx_bw_given && tx_bw >= sdr->tx_rate + 2.0 * fabs(sdr_lo_offset_auto(sdr->tx_rate));
+		int rx_wide = rx_bw_given && rx_bw >= sdr->rx_rate + 2.0 * fabs(sdr_lo_offset_auto(sdr->rx_rate));
+		int tx_applies = tx_uhd || (!sdr_tx_is_rpitx() && (tx_given || tx_wide));
+		int rx_applies = rx_uhd || rx_given || rx_wide;
 		int tx_fits = !sdr->rule_tx->uhd_mcr || sdr_uhd_lo_fits(sdr->tx_rate);
 		int rx_fits = !sdr->rule_rx->uhd_mcr || sdr_uhd_lo_fits(sdr->rx_rate);
 
 		sdr_lo_plan(&sdr->lo_tx, sdr->tx_rate, tx_given, tx_off, tx_applies, sdr_tx_is_rpitx(), band, tx_fits, sdr_usable_half(sdr->rule_tx, sdr->tx_rate));
 		sdr_lo_plan(&sdr->lo_rx, sdr->rx_rate, rx_given, rx_off, rx_applies, 0, band, rx_fits, sdr_usable_half(sdr->rule_rx, sdr->rx_rate));
+		/* the channel placement below moves a program's own channels off the DC (a narrow
+		 * strip, under 2 kHz on the B210), a band program's band too; a backend's clients and
+		 * osmoradio's stations stay where they are asked to be */
 		if (!tx_given && tx_frequency && !tx_fits)
-			LOGP(DSDR, LOGL_NOTICE, "TX: %d S/s is above the master clock / 4 of the device (%s): no LO offset, the LO in the middle of the band; the channels are kept off its DC.\n", sdr->tx_rate, sdr->rule_tx->name);
+			LOGP(DSDR, LOGL_NOTICE, "TX: %d S/s is above the master clock / 4 of the device (%s): no LO offset, the LO in the middle of the band (its DC: a few kHz at the centre frequency, keep channels off it; the IQ mirror of a strong channel about 42 dB down on the other side).\n", sdr->tx_rate, sdr->rule_tx->name);
 		if (!rx_given && rx_frequency && !rx_fits)
-			LOGP(DSDR, LOGL_NOTICE, "RX: %d S/s is above the master clock / 4 of the device (%s): no LO offset, the LO in the middle of the band; the channels are kept off its DC.\n", sdr->rx_rate, sdr->rule_rx->name);
+			LOGP(DSDR, LOGL_NOTICE, "RX: %d S/s is above the master clock / 4 of the device (%s): no LO offset, the LO in the middle of the band (its DC: a few kHz at the centre frequency, keep channels off it; the IQ mirror of a strong channel about 42 dB down on the other side).\n", sdr->rx_rate, sdr->rule_rx->name);
 		if (tx_frequency)
 			LOGP(DSDR, LOGL_INFO, "TX: LO offset %.0f Hz%s (%s)%s\n", sdr->lo_tx.lo_offset,
 			     sdr_tx_is_rpitx() ? "" : (sdr->lo_tx.lo_outside ? ": the LO outside the band sent" : ": the DC in the band sent, kept off the channels"),

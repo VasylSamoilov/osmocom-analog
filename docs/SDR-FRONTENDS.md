@@ -484,7 +484,9 @@ image (the ADC is real); the R820T's analog image is at 2 x IF. Rates: R2
 10 and 2.5 MS/s, Mini 10, 6 and 3 MS/s [doc]. Not supported by libsdr
 today except through Soapy (SoapyAirspy is installed here).
 
-## What libsdr does today
+## What libsdr did (until 2026-11-28)
+
+Most of this table is fixed since: a per-device table in `sdr_lo.c`, the -0.60 offset, the LO in the middle above MCR / 4, the Soapy offset rule, and the RTL centre computed (its NCO still off). See `SDR-CLOCK-CALIBRATION.md`, section E, "libsdr fixes done", for what changed and the measurements. Line numbers below are from before.
 
 | Place | What | Assessment |
 |---|---|---|

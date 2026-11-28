@@ -653,7 +653,7 @@ Parked: PLMN (SIB1), other SDRs (section E).
 4. **Sign convention of `--sdr-ppm`.** The audit flagged it as possibly reversed. Check it on the air: the RTL (-0.33 ppm) measures the ERMES carrier on the internal reference, about -745 Hz expected. Then set `--sdr-ppm` and check that the error goes toward 0.
 5. **Then:** send the refactor session the commit hash and the fast-forward range.
 
-## E. True LO and exact rates per SDR (to do, all devices)
+## E. True LO and exact rates per SDR (partly done 2026-11-28: see "libsdr fixes done"; the risky points 1–5 below are fixed, 6 (RTL) computed but not applied, 7 open)
 
 **Principle (user, 2026-11-27).** Tune the hardware coarsely, to frequencies its synthesizer hits exactly, or compute its real LO. Do the rest with libsdr's NCO. Allow only clean sample rates. Measure the clock from timing (LTE frame / GSM TDMA), which doesn't depend on the tuning step, and check it against the carrier offset at several frequencies. Apply `--sdr-ppm` in one place, libsdr: carrier through the tuning or NCO, rate through the resampler.
 
@@ -738,7 +738,7 @@ The full text is `osmocom-analog-ermes/docs/SDR-FRONTENDS.md` (untracked, to com
 
 ### libsdr fixes done (2026-11-28)
 
-Commits: 0c34b92 (`tune_result` log), then the device table / LO plan commit, then the RTL commit (see the log). Work files: `~/.cache/sdrangel-rp-ermes/rest/sweep/` (the sweep: `sweep.py`, `summ.py`, `all.sh`, `leak.sh`, `dc20.sh`, one `.csv` per run) and `rest/rtl/`.
+Commits: 0c34b92 (`tune_result` log), 19a34c3 (the device table and the LO plan), 969a0e5 (the RTL centre and NCO), then the follow-up (the NCO off, the Soapy rule for a wide bandwidth given, the NOTICE). Work files: `~/.cache/sdrangel-rp-ermes/rest/sweep/` (the sweep: `sweep.py`, `summ.py`, `all.sh`, `leak.sh`, `dc20.sh`, one `.csv` per run) and `rest/rtl/`.
 
 **What changed:**
 - **`tune_result` at debug, once per tune:** the RX open (TX already had it), every retune and the rate change's retune: the RF LO and the DSP shift UHD really set.
@@ -763,8 +763,11 @@ Commits: 0c34b92 (`tune_result` log), then the device table / LO plan commit, th
   With the LO outside the stream the bandwidth stays the rate + 2 |offset|; a bandwidth given is used as given; a backend's port keeps 0.375.
 - **The automatic LO offset is -0.60 × Fs** (was -0.54). The analog bandwidth with it is 2.2 × Fs.
 - **Above MCR / 4 on UHD** (above 15.36 MS/s, `sdr_uhd_lo_fits()`): no automatic offset. The LO is in the middle and the channels are kept off its DC by the existing placement, with a NOTICE. Analog bandwidth 1.5 × Fs (UHD took 30 MHz at 20 MS/s; it did not cap it at the master clock). An offset given is still used as given.
-- **Soapy:** the automatic offset is no longer handed over (only at open is it known whether the device applies it, and the filter was not widened with it). An offset given is handed over and taken as applied, so the filter is widened for it.
-- **RTL true centre** (`sdr_rtl_centre()`, librtlsdr 2.0.3 / RTL-SDR Blog formulas: the tuner IF from the bandwidth, the PLL's `vco_div`, the DDC register truncated). `soapy.c` computes the stream's real centre at every RX tune, rate change and bandwidth. An NCO on the received samples moves the stream back, so it is centred where it was asked to be, for every program. Above 1 kHz of error (another tuner) it is not used, with a NOTICE.
+- **Soapy:** the automatic offset is handed over only where a bandwidth given is wide enough for it (rate + 2 × 0.6 × rate). That keeps the `--limesdr` presets as they were: 5 MS/s with 15 MHz, offset -3 MHz. Otherwise it is not handed over: only at open is it known whether the device applies it, and the filter was not widened with it. An offset given is handed over and taken as applied, so the filter is widened for it.
+  - **Edge case left:** an offset given, on a device without a tuning stage, with a band program. `soapy.c` drops the offset (and says so), but the plan took it as applied, so the band is not shifted off the DC.
+- **LO in the middle (above MCR / 4):** `sdr.c`'s placement moves a program's own channels off the DC (one channel bandwidth), and a band program's band too. A backend's clients and osmoradio's stations are not moved. The NOTICE says so: keep them off the centre by a few kHz, and expect the IQ mirror about 42 dB down.
+- **RTL true centre** (`sdr_rtl_centre()`, librtlsdr 2.0.3 / RTL-SDR Blog formulas: the tuner IF from the bandwidth, the PLL's `vco_div`, the DDC register truncated). `soapy.c` computes the stream's real centre at every RX tune, rate change and bandwidth, only for SoapyRTLSDR's hardware key "R820T".
+  - **The NCO that would move the stream back is built but off** (`RTL_NCO 0`): the GSM check below did not close. The computed error is logged at debug.
 
 **Measurements (B210 30AA038, cable loopback, TX tone on ch 9 169.625 MHz, TX gain 40, RX gain 10; levels against the tone at +0.1 Fs).** Each RX setting is swept with the tone at -0.7..+0.7 Fs in 0.02 steps. Points where the TX's own LO leakage or IQ image falls on the position read are left out.
 
@@ -795,9 +798,26 @@ Commits: 0c34b92 (`tune_result` log), then the device table / LO plan commit, th
     - The tone's apparent offset, with a linear trend taken out (the RTL warming, +5.5 Hz per centre): 16.8 Hz rms, worst 29 Hz.
     - With the predicted error added: 3.6 Hz rms, worst 7.7 Hz.
     - Both 46 Hz jumps of the prediction show in the measurement.
-- **osmocalibrate on the RTL, with the NCO and without** (`rest/rtl/76_*.log`, GSM-900 ARFCN 76, measured with the RTL tuned to 950.1 MHz, where the error is +100.7 Hz = 0.106 ppm):
-  - The carrier read -0.782 / -0.681 ppm with the NCO and -0.838 without: about +0.11 apart, as predicted.
-  - **The check asked for (carrier against frame timing at 3 frequencies) could not be made today.** The RTL's GSM frame timing came from 5–24 SCH only (±0.15..2 ppm), ARFCN 122 was not confirmed, and no LTE band 20 cell was received with the RTL's antenna. The tone grid above replaces it as the check of the formula; a longer osmocalibrate run per ARFCN (more SCH) is still open.
+- **osmocalibrate on the RTL, carrier against frame timing, with the NCO (on in that build) and without** (`rest/rtl/t*_*.log`, `--ppm-from timing`, 105–129 SCH each, timing ± 0.02 ppm; GSM-900, tuner bandwidth 1.024 MHz):
+
+  | ARFCN (window centre, computed error) | Run | Carrier - timing |
+  |---|---|---|
+  | 76 (950.1 MHz, +100.7 Hz = +0.106 ppm) | NCO / none / NCO | -0.084 / -0.171 / -0.125 ppm |
+  | 99 (954.7 MHz, -143.4 Hz = -0.150 ppm) | NCO / none / NCO | -0.171 / -0.001 / -0.077 ppm |
+  | 103 | - | not confirmed (no SCH) |
+
+  - **The NCO moves the carrier by about the computed amount** (+0.07 and -0.12 ppm, against +0.106 and -0.150). But it does not close carrier against timing: better at 76, worse at 99.
+  - **Repeated runs scatter by ±0.05 ppm:** the RTL warms during them, and its timing moved -1.30 → -1.02 ppm in 1 min.
+  - **So the formula is not verified at 950 MHz with a 1.024 MHz tuner bandwidth,** although the 169 MHz tone grid (2.048 MHz) agrees. Possible causes, not checked:
+    - SoapyRTLSDR not passing the bandwidth as assumed (the IF depends on it);
+    - another PLL path at mix divider 2;
+    - drift within the runs.
+  - **Hence the NCO stays off.** Open: the tone grid at 900 MHz needs a source other than the B210 (its TX is only on ch 9), or osmocalibrate at a fixed warm temperature, several runs per ARFCN.
+  - LTE band 20 was not received with the RTL's antenna; ARFCN 122/103 were not confirmed.
+- **ERMES at 960 kS/s on UHD with the new build** (`rest/uhd960new.log`, 30 s): LO offset -576000 Hz (-0.60 × the rate), analog bandwidth 2.112 MHz, 34 batches with 0 codewords in error.
+- **osmoradio stereo with different tones in L and R** (400 / 1300 Hz from a wave file, `-S --polyphase-resampler`, TX and RX on the fake SDR): the old and the new build give the same per-channel result. But in this setup both tones come out in both channels in both builds (no separation in the harness), so a swapped channel would not show here. The code hands L as I and R as Q and takes them back in that order.
+- **Radio note:** at 15.36 and 20 MS/s the sweep's TX centre was 165.017 / 163.625 MHz (the tone at +0.3 Fs, on ch 9), so the TX LO and its image sat 4.6–12 MHz below ch 9, into the cable. For reruns: the tone at +100 kHz from the TX centre.
+- **"UHD did not cap the bandwidth at the master clock"** rests on UHD's read-back (`get_rx_bandwidth` 30 MHz at 20 MS/s) only.
 - **Other programs:** the fake-SDR suite is the same in all 12 cases (it runs osmoradio on `fake_sdr.c`, so it does not see `sdr.c`'s plan). `test_sdr_lo` gains the new decisions, the device table and the RTL error bounds (±225 Hz at LO 885–1770 MHz, ±115 Hz at 442–885); `test_sdr_engine/_bands/_backend` and `test_channelizer` pass, the same apart from timing lines.
 
 **Not done here:**

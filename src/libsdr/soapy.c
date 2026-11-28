@@ -98,7 +98,14 @@ typedef struct soapy_instance {
 } soapy_instance_t;
 
 /* RTL-SDR: the real centre of the stream for what was set, and the NCO that moves it back:
- * a signal at F arrives at F - (rtl_freq + err), it is wanted at F - rtl_freq */
+ * a signal at F arrives at F - (rtl_freq + err), it is wanted at F - rtl_freq.
+ * The NCO is off (RTL_NCO 0): the formula matched a B210 tone at 169 MHz (tuner bandwidth
+ * 2.048 MHz) to 3.6 Hz rms, but at 950 MHz (GSM-900, osmocalibrate's 1.024 MHz) the carrier
+ * against the frame timing did not close with it (docs/SDR-CLOCK-CALIBRATION.md, section E).
+ * The error is logged at debug meanwhile. */
+#ifndef RTL_NCO
+#define RTL_NCO 0
+#endif
 static void rtl_centre_update(soapy_instance_t *inst)
 {
 	double bw, centre, err;
@@ -111,6 +118,13 @@ static void rtl_centre_update(soapy_instance_t *inst)
 	if (fabs(err) > 1e3) {
 		/* not what the formulas know (another tuner or library): leave it */
 		LOGP(DSOAPY, LOGL_NOTICE, "RTL-SDR: the computed centre is %.0f Hz off %.0f Hz, not used (another tuner than the R820T?)\n", err, inst->rtl_freq);
+		inst->nco_on = 0;
+		return;
+	}
+	if (!RTL_NCO) {
+		LOGP(DSOAPY, LOGL_DEBUG, "RTL-SDR: the stream's centre computed %+.2f Hz off %.0f Hz (the R820T's PLL grid, the DDC's step, tuner bandwidth %.0f Hz), not corrected\n",
+		     err, inst->rtl_freq, bw);
+		inst->rtl_err = err;
 		inst->nco_on = 0;
 		return;
 	}
@@ -391,7 +405,14 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 			if (strcasecmp(driver_key, "RTLSDR") == 0) {
 				LOGP(DSOAPY, LOGL_NOTICE, "RTL-SDR detected: forcing software clock (hardware timestamps unreliable)\n");
 				inst->use_time_stamps = 0;
-				inst->rtl = 1;
+				/* the centre's formulas are the R820T's with 28.8 MHz (not the R828D's) */
+				{
+					/* SoapyRTLSDR's hardware key is the tuner: "R820T" (R820T2 too) */
+					char *tuner = SoapySDRDevice_getHardwareKey(inst->sdr);
+
+					inst->rtl = (tuner && strstr(tuner, "R820T"));
+					free(tuner);
+				}
 				/* Don't init software clock here - do it on first receive
 				 * to avoid timing offset from device open to stream start */
 			}
