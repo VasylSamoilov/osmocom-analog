@@ -98,6 +98,7 @@ typedef struct soapy_instance {
 	double			nco_re, nco_im, nco_step_re, nco_step_im;
 	int			nco_on, nco_count;
 	int			rtl_direct;	/* OSMO_RTL=direct: RX on librtlsdr (rtl_direct.c), sdr unmade */
+	int			rtl_v4;		/* RTL-SDR Blog V4 (R828D): below 28.8 MHz it upconverts */
 } soapy_instance_t;
 
 /* RTL-SDR: the real centre of the stream for what was set, and the NCO that moves it back:
@@ -122,6 +123,15 @@ static void rtl_centre_update(soapy_instance_t *inst)
 
 	if (!inst->rtl || inst->rtl_freq <= 0.0 || inst->samplerate <= 0.0)
 		return;
+	/* the V4 below 28.8 MHz: librtlsdr tunes f + 28.8 MHz and the board's upconverter
+	 * mixes it back; not measured, not corrected */
+	if (inst->rtl_v4 && inst->rtl_freq < 28.8e6) {
+		if (inst->nco_on || inst->rtl_err != 0.0)
+			LOGP(DSOAPY, LOGL_INFO, "RTL-SDR Blog V4 below 28.8 MHz (upconverter): the stream's centre is not corrected\n");
+		inst->rtl_err = 0.0;
+		inst->nco_on = 0;
+		return;
+	}
 	bw = (inst->rtl_bw > 0.0) ? inst->rtl_bw : inst->samplerate;
 	centre = sdr_rtl_centre(inst->rtl_freq, bw);
 	err = centre - inst->rtl_freq;
@@ -415,12 +425,15 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 			if (strcasecmp(driver_key, "RTLSDR") == 0) {
 				LOGP(DSOAPY, LOGL_NOTICE, "RTL-SDR detected: forcing software clock (hardware timestamps unreliable)\n");
 				inst->use_time_stamps = 0;
-				/* the centre's formulas are the R820T's with 28.8 MHz (not the R828D's) */
+				/* the centre's formulas take the tuner's PLL reference as 28.8 MHz: the
+				 * R820T's, and the RTL-SDR Blog V4's R828D (librtlsdr keeps 28.8 MHz for
+				 * it); another R828D runs from 16 MHz and is checked below */
 				{
-					/* SoapyRTLSDR's hardware key is the tuner: "R820T" (R820T2 too) */
+					/* SoapyRTLSDR's hardware key is the tuner: "R820T" (R820T2 too), "R828D" */
 					char *tuner = SoapySDRDevice_getHardwareKey(inst->sdr);
 
-					inst->rtl = (tuner && strstr(tuner, "R820T"));
+					inst->rtl = (tuner && (strstr(tuner, "R820T") || strstr(tuner, "R828D")));
+					inst->rtl_v4 = (tuner && strstr(tuner, "R828D"));	/* confirmed below */
 					free(tuner);
 				}
 				/* the formulas are the osmocom librtlsdr's Hz rounding (f5978e8, in 2.0.2
@@ -438,6 +451,20 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 						why = "RTL-SDR Blog's librtlsdr";
 					else if (!dlsym(lib, "rtlsdr_set_bias_tee_gpio"))
 						why = "a librtlsdr older than 2.0";
+					else if (inst->rtl_v4) {
+						/* an R828D: only the Blog V4 (EEPROM strings as librtlsdr's
+						 * rtlsdr_check_dongle_model(): exact "RTLSDRBlog" / "Blog V4") */
+						int (*strings)(uint32_t, char *, char *, char *) =
+							(int (*)(uint32_t, char *, char *, char *))dlsym(lib, "rtlsdr_get_device_usb_strings");
+						SoapySDRKwargs info = SoapySDRDevice_getHardwareInfo(inst->sdr);
+						const char *index = SoapySDRKwargs_get(&info, "index");
+						char m[256] = "", p[256] = "", s[256] = "";
+
+						if (!strings || !index || strings((uint32_t)atoi(index), m, p, s)
+						 || strcmp(m, "RTLSDRBlog") || strcmp(p, "Blog V4"))
+							why = "an R828D other than the RTL-SDR Blog V4 (its PLL reference is 16 MHz, not known here)";
+						SoapySDRKwargs_clear(&info);
+					}
 					if (why) {
 						LOGP(DSOAPY, LOGL_NOTICE, "RTL-SDR: %s, the stream's centre is not corrected (the PLL grid's error stays, up to 330 Hz at 900 MHz)\n", why);
 						inst->rtl = 0;
