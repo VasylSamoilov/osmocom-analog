@@ -377,8 +377,9 @@ void ermes_book_changed(void)
 	dirty = 1;
 }
 
-/* The delayed save runs in a thread of its own: the file's fsync waits for the disk (tens of ms
- * on a busy PC, 82 ms seen on air with a parallel build), and the main loop that called it feeds
+/* The delayed save runs in a thread of its own: the file's fsync waits for the disk (6-11 ms
+ * measured in the main loop on the B210 loopback, up to 20 ms while files are written; most
+ * likely the 82 ms pass seen on air during parallel builds), and the main loop that called it feeds
  * the TX buffer (~48 ms). The main loop makes the text (a copy of the book, cheap) and hands it
  * over; the thread writes it, at normal priority; its result is logged by the main loop. */
 static struct {
