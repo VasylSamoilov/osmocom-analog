@@ -1,0 +1,16 @@
+# --group-fig16 (-5 §7.8 Fig.16 p.23: "IA APT MD MESSAGE 1": the pointer with the member's initial
+# address in its own batch), the text in a batch after the last member; two calls, a member page
+# after the text, pages to others in the stage batches (from grp scenario a16).
+# Rules: PTR-AFTER-IA TEXT-AFTER-PTR TEXT-15-MEMBER SAME-CTA MEMBER-EXCL NUM DONE
+start 12:00:05
+channel 9
+opt group-fig16=1
+book 0x123450 number=2
+book 0x234561 number=2
+book 0x345672 number=2
+run 120
+@0 tempgroup:0x123450 0x234561 0x345672,alpha,,Group one text
+@0 0x110000,alpha,,to 110000 during the call
+@0 0x210001,alpha,,to 210001 during the call
+@0 0x123450,alpha,,member page queued during the call
+@2 tempgroup:0x234561 0x056783,alpha,,Group two text

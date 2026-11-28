@@ -77,6 +77,23 @@ void ermes_scheduler_start(struct ermes *ermes);
 double ermes_batch_time(uint64_t batch_abs);
 uint64_t ermes_time_batch(double net_time);
 
+/* Scheduler verification (src/test/test_ermes_sched.c, docs/ERMES-TRACE.md): NULL in the program.
+ * ermes_trace_batch: after each batch is built - the pages given to the builder (the group entries
+ * first, slot[] their CTAP, msgs[] the queue entries; then the fillers) and the builder's layout
+ * (frame.h ermes_frame_layout, set by the harness). ermes_trace_event: a decision with its reason
+ * (what: ctap, member-dropped, member-left-out, entry-waits, lastnum-cancelled, lastnum-dropped,
+ * lastnum-sent, dropped); m the queue entry or NULL, ctap -1 or the CTAP, la the receiver or 0. */
+struct ermes_msg;
+struct ermes_page;
+struct ermes_batch_time;
+struct ermes_batch_layout;
+extern void (*ermes_trace_batch)(const struct ermes *ermes, const struct ermes_batch_time *t,
+				 const struct ermes_page *pages, struct ermes_msg *const *msgs, const int *slot, int n,
+				 int ngroup, const struct ermes_page *fill, int nfill,
+				 const struct ermes_batch_layout *layout);
+extern void (*ermes_trace_event)(const struct ermes *ermes, const char *what, const struct ermes_msg *m, int ctap,
+				 uint32_t la, const char *why);
+
 /* Build the next batch of the channel into ermes->batch_bits: its system information, the
  * pages it carries (taken off the queue) and the continued part of a long message. The first
  * call locks the batches to UTC (ermes->skip_bits: bits of the first batch already past).

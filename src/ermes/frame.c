@@ -442,6 +442,8 @@ int ermes_message_words(const ermes_page_t *page)
 	return message_words(page, whole);
 }
 
+ermes_batch_layout_t *ermes_frame_layout = NULL;
+
 int ermes_build_batch(const ermes_network_t *net, const ermes_batch_time_t *t, const ermes_ssi_t *ssi,
 		      const ermes_page_t *pages, int num_pages, ermes_carry_t *carry, uint8_t *bits)
 {
@@ -460,7 +462,7 @@ int ermes_build_batch_fill(const ermes_network_t *net, const ermes_batch_time_t 
 	struct {
 		int page, off, len;
 	} placed[ERMES_MAX_IA];		/* each one's page and words in stage[] */
-	int nstage = 0, nplaced = 0;
+	int nstage = 0, nplaced = 0, runs_on = -1, given = num_pages;
 	int i, j, k, n = 0, nmsg, sent, nia, ia, cap, num_cb, nwhole, room, carried = 0, pad;
 
 	if (t->slot < 0 || t->slot >= ERMES_BATCHES || t->batch < 0 || t->batch >= ERMES_BATCHES)
@@ -496,6 +498,10 @@ int ermes_build_batch_fill(const ermes_network_t *net, const ermes_batch_time_t 
 		 * messages, §5.5.5 p.23) */
 	} else
 		msg[nmsg++] = ERMES_MD;
+	if (ermes_frame_layout) {
+		ermes_frame_layout->rest_cw = carried ? nmsg : 0;
+		ermes_frame_layout->rest_ends = carried && !carry->count;
+	}
 
 	/* the pages of this batch type: per message header + data + closing delimiter (§5.5.5); a
 	 * message that does not fit whole is started and runs on through the carry, as the last one.
@@ -560,6 +566,7 @@ int ermes_build_batch_fill(const ermes_network_t *net, const ermes_batch_time_t 
 			if (ia)
 				order[nia++] = i;
 			sent++;
+			runs_on = i;
 		}
 		break;
 	}
@@ -658,6 +665,26 @@ int ermes_build_batch_fill(const ermes_network_t *net, const ermes_batch_time_t 
 
 	/* message partition (§5.5, §7): fill every codeblock, idle ones with delimiters (§5.5.6-7) */
 	num_cb = ermes_max_codeblocks(t->slot, nia + pad);
+	if (ermes_frame_layout) {
+		ermes_batch_layout_t *l = ermes_frame_layout;
+
+		l->num_pages = given;
+		l->nia = nia;
+		for (i = 0; i < nia; i++) {
+			l->ia_page[i] = order[i];
+			l->ia[i] = page_ia(&pages[order[i]]);
+		}
+		l->pad = pad;
+		l->apt = ermes_apt_count(nia + pad);
+		l->k = num_cb;
+		l->nplaced = nplaced;
+		for (i = 0; i < nplaced; i++) {
+			l->placed[i].page = placed[i].page;
+			l->placed[i].cw = placed[i].len;
+			l->placed[i].runs_on = (placed[i].page == runs_on);
+		}
+		l->idle_cw = num_cb * ERMES_CODEBLOCK_CW - nmsg;
+	}
 	for (; nmsg < num_cb * ERMES_CODEBLOCK_CW; nmsg++)
 		msg[nmsg] = ERMES_MD;
 	for (k = 0; k < num_cb; k++) {

@@ -39,7 +39,6 @@
 #define MSG_SEND_DEFAULT "/tmp/ermes_msg_send"
 #define MAX_START_PAGES 16
 
-extern const char *ermes_default_text;
 static const char *book_file = NULL;
 
 static const char *msg_send_path = MSG_SEND_DEFAULT;

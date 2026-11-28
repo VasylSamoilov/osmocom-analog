@@ -46,9 +46,6 @@
 #include "book.h"
 
 #define MAX_DISPLAY	1.4	/* something above speech level, no emphasis */
-#define GROUP_PREFIX	"tempgroup:"	/* a group call, as flex */
-
-const char *ermes_default_text = "";
 
 /* Dibit to frequency deviation, as a fraction of the outer deviation: 00 -4687.5, 01 -1562.5,
  * 11 +1562.5, 10 +4687.5 Hz (Table 17 p.26) */
@@ -263,93 +260,7 @@ int ermes_idle(void)
  * Sources
  */
 
-int ermes_msg_send(const char *line)
-{
-	/* as flex and pocsag: address,type,options,message - the message is the rest of the line */
-	char buf[ERMES_MAX_TEXT + 512], *field[3] = { NULL, NULL, NULL }, *p, *tok, *save = NULL;
-	ermes_page_opts_t opts = ermes_default_opts;
-	const char *text = ermes_default_text;
-	uint32_t la, members[ERMES_GROUP_MAX_MEMBERS];
-	int i, num = 0, group, book;
-
-	if (!sender_head) {
-		LOGP(DERMES, LOGL_ERROR, "No transmitter.\n");
-		return -1;
-	}
-	snprintf(buf, sizeof(buf), "%s", line);
-	p = buf;
-	for (i = 0; i < 3 && (p = strchr(p, ',')); i++) {
-		*p++ = '\0';
-		field[i] = p;
-	}
-	/* a group call, as flex: "tempgroup:<address> <address> ...,type,options,message" */
-	group = !strncasecmp(buf, GROUP_PREFIX, strlen(GROUP_PREFIX));
-	/* type "book": change the receiver's book entry, "number=5 fsn=8" in the options field */
-	book = (field[0] && !strcasecmp(field[0], "book"));
-	/* strtok_r: the checks below may read the book, which tokenizes too */
-	for (tok = strtok_r(buf + (group ? strlen(GROUP_PREFIX) : 0), " ", &save); tok; tok = strtok_r(NULL, " ", &save)) {
-		if (num == ERMES_GROUP_MAX_MEMBERS || (!group && num == 1)) {
-			LOGP(DERMES, LOGL_ERROR, "Too many addresses in \"%s\" (a group call: tempgroup: and at most %d).\n", line, ERMES_GROUP_MAX_MEMBERS);
-			return -1;
-		}
-		if (ermes_parse_address(tok, &la) < 0) {
-			LOGP(DERMES, LOGL_ERROR, "Bad address \"%s\" in \"%s\": the local address (decimal or 0x hex) or nec-<label code>.\n", tok, line);
-			return -1;
-		}
-		members[num++] = la;
-	}
-	if (!num) {
-		LOGP(DERMES, LOGL_ERROR, "No address in \"%s\".\n", line);
-		return -1;
-	}
-	if (book) {
-		if (group) {
-			LOGP(DERMES, LOGL_ERROR, "book takes one receiver.\n");
-			return -1;
-		}
-		return ermes_book_set(members[0], field[1] ? field[1] : "");
-	}
-	if (field[0] && !strcasecmp(field[0], "lastnum")) {
-		/* the latest message number again (-2 §4.3.1.3.3): a header only */
-		opts.last_number = 1;
-		opts.category = ERMES_CAT_TONE;
-	} else if (field[0] && *field[0] && (ermes_category_from_name(field[0], &opts.category) < 0 || opts.category == ERMES_CAT_TRANSPARENT)) {
-		LOGP(DERMES, LOGL_ERROR, "Bad type \"%s\": tone, numeric, alpha or lastnum.\n", field[0]);
-		return -1;
-	}
-	if (field[1] && ermes_parse_page_opts(field[1], &opts) < 0)
-		return -1;
-	if (opts.last_number && (group || opts.retransmit)) {
-		LOGP(DERMES, LOGL_ERROR, "lastnum goes to one receiver, without retransmit.\n");
-		return -1;
-	}
-	if (group && opts.external) {
-		LOGP(DERMES, LOGL_ERROR, "A group call goes to our own receivers: no opid.\n");
-		return -1;
-	}
-	/* a page that no channel may carry would wait for ever (a book change may fix it); a group
-	 * call goes to the members that can be reached (-2 p.25) */
-	for (i = 0; i < num; i++) {
-		if (ermes_scheduler_reachable(members[i], opts.external ? opts.opid : -1))
-			continue;
-		LOGP(DERMES, group ? LOGL_NOTICE : LOGL_ERROR, "No channel carries %s: its FSN (book) is not in any channel's FSI%s.\n",
-		     ermes_print_address(members[i]), group ? ", left out of the group call" : "");
-		if (!group)
-			return -1;
-		memmove(members + i, members + i + 1, (num - i - 1) * sizeof(members[0]));
-		num--;
-		i--;
-	}
-	if (!num) {
-		LOGP(DERMES, LOGL_ERROR, "No member of the group call can be reached.\n");
-		return -1;
-	}
-	if (field[2])
-		text = field[2];
-	if (group)
-		return ermes_queue_group(&ermes_queue, members, num, &opts, text);
-	return ermes_queue_page(&ermes_queue, members[0], &opts, text);
-}
+/* (a FIFO or --page line: ermes_msg_send, queue.c) */
 
 const char *ermes_number_valid(const char *number)
 {

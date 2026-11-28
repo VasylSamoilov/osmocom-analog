@@ -1,0 +1,17 @@
+# Group calls with busy members (docs/ERMES.md Members, user decision: best effort): a member whose
+# long run-on message is still running at the call's start gets its entries when free if the text
+# can still begin by +15, otherwise it is dropped with a reason ('member-dropped'); a member already in
+# another call waits for it (one call at a time), dropped when that is too late.
+# Rules: MEMBER-EXCL MEMBER-ONE-CALL PTR-AFTER-IA TEXT-15-MEMBER REST DONE
+start-slot 0 0 14
+channel 1
+book 0x222225 number=2
+book 0x123450 number=2
+book 0x123455 number=4
+run 200
+@0 0x123450,alpha,,a long message to the A member: <<700>>
+@3 tempgroup:0x123450 0x222225,alpha,,busy A member, F member free
+@3 tempgroup:0x222225 0x123455,alpha,,F member in the first call too
+@3 0x111117,alpha,,traffic
+@60 0x123455,alpha,,<<500>>
+@62 tempgroup:0x123455 0x011113,alpha,,busy F member with a rest running on

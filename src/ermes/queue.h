@@ -106,6 +106,8 @@ int ermes_group_fits(const uint32_t *members, int num);
 
 typedef struct ermes_msg {
 	struct ermes_msg	*next;
+	int			id;		/* 1, 2, ... in the order queued (the trace of the
+						 * scheduler verification harness) */
 	ermes_group_t		*group;		/* a group call, NULL = an individual page */
 	ermes_page_t		page;		/* number -1 until the scheduler sends it first */
 	char			text[ERMES_MAX_TEXT];
@@ -157,5 +159,12 @@ void ermes_queue_remove(ermes_queue_t *queue, ermes_msg_t *msg);
 
 /* Free all messages */
 void ermes_queue_flush(ermes_queue_t *queue);
+
+/* Queue a page from a FIFO or --page line, as flex and pocsag: "address,type,options,message"
+ * (the message is the rest of the line); the address decimal, 0x hex or nec-<label code>; also
+ * "tempgroup:<address> ...", type "book" and "lastnum". 0 or -1 (logged). --default-text: the
+ * message of a line without one. */
+int ermes_msg_send(const char *line);
+extern const char *ermes_default_text;
 
 #endif /* ERMES_QUEUE_H */

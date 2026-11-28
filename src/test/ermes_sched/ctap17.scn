@@ -1,0 +1,28 @@
+# 16 + 1 group calls (-4 §10.3 p.32: sixteen CTAPs; §10.8.2 p.35 Fig.22: a CTAP's next group message
+# only after the previous members have timed out): 16 calls start at once, the 17th waits for a free
+# CTAP; a long message under way to a member of the 17th, which goes on between its entries (from grp
+# scenario e1/f).
+# Rules: CTAP-REUSE CTAP-REALLOC SAME-CTA TEXT-15-MEMBER MEMBER-EXCL CAPACITY DONE
+start 12:00:02
+channel 9
+book 0x123450 number=2
+book 0x222225 number=2
+run 200
+@0 tempgroup:0x010001,alpha,,g01
+@0 tempgroup:0x010011,alpha,,g02
+@0 tempgroup:0x010021,alpha,,g03
+@0 tempgroup:0x010031,alpha,,g04
+@0 tempgroup:0x010041,alpha,,g05
+@0 tempgroup:0x010051,alpha,,g06
+@0 tempgroup:0x010061,alpha,,g07
+@0 tempgroup:0x010071,alpha,,g08
+@0 tempgroup:0x010081,alpha,,g09
+@0 tempgroup:0x010091,alpha,,g10
+@0 tempgroup:0x0100A1,alpha,,g11
+@0 tempgroup:0x0100B1,alpha,,g12
+@0 tempgroup:0x0100C1,alpha,,g13
+@0 tempgroup:0x0100D1,alpha,,g14
+@0 tempgroup:0x0100E1,alpha,,g15
+@0 tempgroup:0x0100F1,alpha,,g16
+@0 0x123450,alpha,submessage=10,long message in three submessages ...
+@0 tempgroup:0x123450 0x222225,alpha,,call 17 to A with a long message under way and F

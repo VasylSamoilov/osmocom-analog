@@ -1,0 +1,568 @@
+/* ERMES scheduler verification harness: the real scheduler and batch builder on a scenario, time
+ * given as time slots, a trace out (docs/ERMES-TRACE.md)
+ *
+ * (C) 2026 by Vasyl Samoilov <vasyl.samoilov@gmail.com>
+ * All Rights Reserved
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ *
+ * No DSP, no SDR, no wall clock: the scheduler's one time source (ermes_time_source) gives the
+ * network time of the time slot being built; the UTC re-lock and the clock trim are off.
+ *
+ * Scenario (one item per line, '#' starts a comment):
+ *
+ *   start HH:MM:SS            the first time slot: the one running at this UTC time of
+ *                             2026-11-28 (default 12:00:02)
+ *   start-slot C S T          ... or cycle (minute) C, subsequence S, time slot T
+ *   channel N [fsi=F]         a channel 1..16 with its FSI (default 30, every FSN); in this
+ *                             order the channels are built (several lines: several channels)
+ *   opt key=value ...         lastnum-interval=s lastnum-ttl=s group-fig16=0/1
+ *                             long-exclusive=0/1 bai=0/1 pa=n (as the program's options)
+ *   book <address> key=value  a book line (number= fsn= hnl= enl= lastnum= opid= type= ...)
+ *   run N                     time slots to run (default 200)
+ *   @N <FIFO line>            queue the line before time slot N of the run (0 = the first),
+ *                             as the FIFO does: "address,type,options,message",
+ *                             "tempgroup:<address> ...,type,options,message", "address,lastnum"
+ *
+ * In a FIFO line: atb=N among the options is at= as a time slot of the run (converted with the
+ * one time conversion, ermes_batch_time); <<N>> in the message is N characters (digits for a
+ * numeric message, letters otherwise).
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <ctype.h>
+#include <time.h>
+#include "../libsample/sample.h"
+#include "../liblogging/logging.h"
+#include "../libmobile/get_time.h"
+#include "../libmobile/clock_monitor.h"
+#include "../ermes/ermes.h"
+
+/* what the program has elsewhere (libmobile, main.c): the harness has its own */
+sender_t *sender_head = NULL;
+int dsp_buffer = 0;
+int sample_clock_active(void) { return 1; }
+int clock_ntp_state(double *esterror, const char **how) { (void)esterror; (void)how; return -1; }
+
+#define MAX_LINES	512
+#define MAX_CHANNELS	16
+
+static struct {
+	int		rel;
+	int		line;
+	char		*text;
+} events[MAX_LINES];
+static int num_events;
+
+static ermes_t *channels[MAX_CHANNELS];
+static int num_channels;
+static uint64_t first_b;	/* the first time slot of the run */
+static int run_slots = 200;
+static double now_s;		/* the time source's value */
+
+static double harness_time(void)
+{
+	return now_s;
+}
+
+/* a JSON string */
+static void json_str(const char *s)
+{
+	putchar('"');
+	for (; *s; s++) {
+		unsigned char c = *s;
+
+		if (c == '"' || c == '\\')
+			printf("\\%c", c);
+		else if (c < 0x20)
+			printf("\\u%04x", c);
+		else
+			putchar(c);
+	}
+	putchar('"');
+}
+
+static const char *hex(uint32_t v)
+{
+	static char buf[4][16];
+	static int i;
+
+	i = (i + 1) % 4;
+	snprintf(buf[i], sizeof(buf[i]), "0x%06X", v);
+	return buf[i];
+}
+
+/* The run's channel by its ermes_t; the queue entry running on, per channel, for "rest" */
+static struct {
+	int		id;
+	uint32_t	la;
+} carry_of[MAX_CHANNELS];
+
+static int channel_index(const ermes_t *e)
+{
+	int i;
+
+	for (i = 0; i < num_channels; i++) {
+		if (channels[i] == e)
+			return i;
+	}
+	return 0;
+}
+
+static ermes_batch_layout_t layout;
+
+static const char *page_kind(const ermes_page_t *p, int filler)
+{
+	if (p->ia_only)
+		return "stage1";
+	if (p->group_pointer)
+		return p->no_ia ? "pointer" : "fig16";
+	if (ermes_is_cta(p->local_address))
+		return "text";
+	if (p->last_number)
+		return filler ? "filler" : "lastnum";
+	if (p->sub_bits)
+		return "long";
+	return "page";
+}
+
+static void trace_batch(const ermes_t *ermes, const ermes_batch_time_t *t, const ermes_page_t *pages,
+			ermes_msg_t *const *msgs, const int *slot, int n, int ngroup, const ermes_page_t *fill,
+			int nfill, const ermes_batch_layout_t *l)
+{
+	int ci = channel_index(ermes), i, idx;
+
+	(void)nfill;
+	(void)n;
+	printf("{\"type\":\"batch\",\"b\":%llu,\"rel\":%llu,\"ch\":%d,\"cycle\":%d,\"ssn\":%d,\"slot\":%d,\"bt\":\"%c\",\"len\":%d,\"ia\":[",
+	       (unsigned long long)ermes->batch_abs, (unsigned long long)(ermes->batch_abs - first_b), ermes->channel,
+	       t->cycle, t->ssn, t->slot, ermes_batch_name(t->batch), ermes_batch_length(t->slot));
+	for (i = 0; i < l->nia; i++) {
+		const ermes_page_t *p;
+		int filler;
+
+		idx = l->ia_page[i];
+		filler = (idx >= l->num_pages);
+		p = filler ? &fill[idx - l->num_pages] : &pages[idx];
+		printf("%s{\"ia\":\"0x%05X\",\"la\":\"%s\",\"for\":\"%s\",\"id\":%d", i ? "," : "", l->ia[i], hex(p->local_address),
+		       page_kind(p, filler), filler ? 0 : msgs[idx]->id);
+		if (!filler && idx < ngroup)
+			printf(",\"ctap\":%d", slot[idx]);
+		printf("}");
+	}
+	printf("],\"pad\":%d,\"apt\":%d,\"k\":%d,\"idle\":%d,\"msgs\":[", l->pad, l->apt, l->k, l->idle_cw);
+	i = 0;
+	if (l->rest_cw) {
+		printf("{\"kind\":\"rest\",\"id\":%d,\"la\":\"%s\",\"cw\":%d,\"ends\":%d}", carry_of[ci].id, hex(carry_of[ci].la),
+		       l->rest_cw, l->rest_ends);
+		i = 1;
+	}
+	for (int j = 0; j < l->nplaced; j++, i++) {
+		const ermes_page_t *p;
+		int filler, id;
+		const char *kind;
+
+		idx = l->placed[j].page;
+		filler = (idx >= l->num_pages);
+		p = filler ? &fill[idx - l->num_pages] : &pages[idx];
+		id = filler ? 0 : msgs[idx]->id;
+		kind = page_kind(p, filler);
+		if (!strcmp(kind, "filler"))
+			kind = "lastnum";
+		else if (!strcmp(kind, "fig16"))
+			kind = "pointer";
+		else if (!strcmp(kind, "long"))
+			kind = "sub";
+		printf("%s{\"kind\":\"%s\",\"id\":%d,\"la\":\"%s\",\"num\":%d,\"cw\":%d,\"runs_on\":%d", i ? "," : "", kind, id,
+		       hex(p->local_address), p->number, l->placed[j].cw, l->placed[j].runs_on);
+		if (p->group_pointer)
+			printf(",\"ctap\":%d", p->group_pointer - 1);
+		else if (ermes_is_cta(p->local_address))
+			printf(",\"ctap\":%d", (int)(p->local_address & 0xf));
+		if (p->sub_bits)
+			printf(",\"first\":%d,\"link\":%d,\"bits\":%d", !p->sub_from, p->sub_total - p->sub_from, p->sub_bits);
+		if (p->last_number)
+			printf(",\"auto\":%d", filler);
+		if (!p->last_number && !p->group_pointer && !strcmp(kind, "page"))
+			printf(",\"cat\":\"%s\"", ermes_category_name(p->category));
+		if (!filler)
+			printf(",\"prio\":%d", msgs[idx]->priority);
+		if (p->external)
+			printf(",\"ext\":1");
+		if (p->last)
+			printf(",\"last\":1");
+		printf("}");
+		if (l->placed[j].runs_on) {
+			carry_of[ci].id = id;
+			carry_of[ci].la = p->local_address;
+		}
+	}
+	printf("]}\n");
+}
+
+static void trace_event(const ermes_t *ermes, const char *what, const ermes_msg_t *m, int ctap, uint32_t la,
+			const char *why)
+{
+	printf("{\"type\":\"event\",\"b\":%llu,\"rel\":%llu,\"ch\":%d,\"what\":\"%s\",\"id\":%d,\"ctap\":%d,\"la\":\"%s\",\"why\":",
+	       (unsigned long long)ermes->batch_abs, (unsigned long long)(ermes->batch_abs - first_b), ermes->channel, what,
+	       m ? m->id : 0, ctap, hex(la));
+	json_str(why);
+	printf("}\n");
+}
+
+/* <<N>> in the message: N characters */
+static void expand(const char *in, char *out, size_t size)
+{
+	size_t o = 0;
+	int numeric = 0, commas = 0, n, k;
+	const char *p;
+
+	/* the type field: the first after the address */
+	p = strchr(in, ',');
+	if (p && !strncasecmp(p + 1, "numeric", 7))
+		numeric = 1;
+	if (p && !strncasecmp(p + 1, "n,", 2))
+		numeric = 1;
+	for (; *in && o + 1 < size; in++) {
+		if (*in == ',')
+			commas++;
+		if (commas >= 3 && in[0] == '<' && in[1] == '<' && sscanf(in + 2, "%d", &n) == 1 && strstr(in, ">>")) {
+			for (k = 0; k < n && o + 1 < size; k++)
+				out[o++] = numeric ? '0' + k % 10 : 'a' + k % 26;
+			in = strstr(in, ">>") + 1;
+			continue;
+		}
+		out[o++] = *in;
+	}
+	out[o] = '\0';
+}
+
+/* atb=N among the options: taken out, N returned (-1 none) */
+static int take_atb(char *line)
+{
+	char *p = strstr(line, "atb="), *e;
+	int n;
+
+	if (!p)
+		return -1;
+	n = strtol(p + 4, &e, 10);
+	memmove(p, e, strlen(e) + 1);
+	return n;
+}
+
+static ermes_msg_t *queue_tail(void)
+{
+	ermes_msg_t *m = ermes_queue.head;
+
+	while (m && m->next)
+		m = m->next;
+	return m;
+}
+
+static int long_first_cw(const ermes_msg_t *m)
+{
+	ermes_page_t p = m->page;
+
+	p.number = 1;
+	if (m->long_total) {
+		p.sub_from = 0;
+		p.sub_bits = (m->long_total < m->long_part) ? m->long_total : m->long_part;
+		p.sub_total = m->long_total;
+	}
+	return ermes_message_words(&p);
+}
+
+static void queue_line(int rel, int lineno, const char *text)
+{
+	char buf[ERMES_MAX_TEXT + 1024];
+	ermes_msg_t *before = queue_tail(), *m;
+	int atb, i;
+
+	expand(text, buf, sizeof(buf));
+	atb = take_atb(buf);
+	if (ermes_msg_send(buf) < 0 || (m = queue_tail()) == before || !m) {
+		/* (a book line returns 0 without queuing: no line out) */
+		if ((m = queue_tail()) == before && strstr(buf, ",book,"))
+			return;
+		printf("{\"type\":\"refused\",\"rel\":%d,\"b\":%llu,\"line\":%d,\"text\":", rel,
+		       (unsigned long long)(first_b + rel), lineno);
+		json_str(buf);
+		printf("}\n");
+		return;
+	}
+	if (atb >= 0)
+		m->at = ermes_batch_time(first_b + atb);
+	printf("{\"type\":\"queued\",\"rel\":%d,\"b\":%llu,\"id\":%d,\"line\":%d,\"kind\":\"%s\",\"la\":\"%s\",\"members\":[",
+	       rel, (unsigned long long)(first_b + rel), m->id, lineno,
+	       m->group ? "group" : m->page.last_number ? "lastnum" : m->long_total ? "long" : "page",
+	       hex(m->group ? m->group->member[0] : m->page.local_address));
+	if (m->group) {
+		for (i = 0; i < m->group->num; i++)
+			printf("%s\"%s\"", i ? "," : "", hex(m->group->member[i]));
+	}
+	{
+		ermes_page_t p = m->page, q;
+		int cw, ptr = 0;
+
+		if (m->group) {
+			p.local_address = ermes_cta(0);
+			p.number = 0;
+			cw = ermes_message_words(&p);
+			memset(&q, 0, sizeof(q));
+			q.local_address = m->group->member[0];
+			q.number = 1;
+			q.group_pointer = 1;
+			q.no_ia = 1;
+			ptr = ermes_message_words(&q);
+		} else
+			cw = long_first_cw(m);
+		printf("],\"cat\":\"%s\",\"cw\":%d,\"ptr_cw\":%d,\"subs\":%d,\"prio\":%d,\"at_b\":%lld,\"cycle\":%d,\"ssn\":%d,\"last\":%d,\"retransmit\":%d,\"ext\":%d}\n",
+		       ermes_category_name(m->page.category), cw, ptr,
+		       m->long_total ? (m->long_total + m->long_part - 1) / m->long_part : 0, m->priority,
+		       (atb >= 0) ? (long long)(first_b + atb) : -1LL, m->cycle, m->ssn, m->page.last,
+		       m->retransmit, m->page.external);
+	}
+}
+
+static ermes_t *add_channel(int channel, int fsi, const ermes_network_t *net)
+{
+	ermes_t *e = calloc(1, sizeof(*e));
+	char *kanal = malloc(8);
+	sender_t **sp;
+
+	snprintf(kanal, 8, "%d", channel);
+	e->sender.kanal = kanal;
+	e->channel = channel;
+	e->net = *net;
+	e->net.fsi = fsi;
+	e->polarity = 1.0;
+	for (sp = &sender_head; *sp; sp = &(*sp)->next)
+		;
+	*sp = &e->sender;
+	channels[num_channels++] = e;
+	return e;
+}
+
+static char *trim(char *s)
+{
+	char *e;
+
+	while (isspace((unsigned char)*s))
+		s++;
+	e = s + strlen(s);
+	while (e > s && isspace((unsigned char)e[-1]))
+		*--e = '\0';
+	return s;
+}
+
+static int usage(const char *argv0)
+{
+	fprintf(stderr, "usage: %s <scenario>      (trace on stdout, docs/ERMES-TRACE.md)\n"
+			"       %s --size \"<FIFO line>\"  (codewords of the message)\n", argv0, argv0);
+	return 2;
+}
+
+int main(int argc, char *argv[])
+{
+	ermes_network_t net = { .zone = 2, .country = 1, .operator = 2, .pa = 0, .bai = 0, .fsi = ERMES_FSI_ALL };
+	char line[ERMES_MAX_TEXT + 1024], *s;
+	struct tm tm;
+	time_t day;
+	int hh = 12, mm = 0, ss = 2, start_cycle = -1, start_ssn = 0, start_slot = 0, lineno = 0, i, rel;
+	FILE *f;
+	uint64_t b;
+
+	loglevel = LOGL_ERROR;
+	if (getenv("ERMES_SCHED_LOG"))
+		loglevel = atoi(getenv("ERMES_SCHED_LOG"));
+	logging_init();
+	ermes_book_save_mode = ERMES_BOOK_SAVE_OFF;
+	ermes_tx_latency = 0.0;
+	ermes_clock_offset = 0.0;
+	ermes_utc_relock = 0;
+	ermes_time_source = harness_time;
+	ermes_trace_batch = trace_batch;
+	ermes_trace_event = trace_event;
+	ermes_frame_layout = &layout;
+
+	memset(&tm, 0, sizeof(tm));
+	tm.tm_year = 2026 - 1900;
+	tm.tm_mon = 10;
+	tm.tm_mday = 28;
+	day = timegm(&tm);
+
+	if (argc == 3 && !strcmp(argv[1], "--size")) {
+		ermes_msg_t *m;
+
+		add_channel(1, ERMES_FSI_ALL, &net);
+		now_s = (double)day;
+		if (ermes_msg_send(argv[2]) < 0 || !(m = queue_tail()))
+			return 1;
+		if (m->group) {
+			ermes_page_t p = m->page;
+
+			p.local_address = ermes_cta(0);
+			p.number = 0;
+			printf("text %d\n", ermes_message_words(&p));
+		} else if (m->long_total) {
+			ermes_page_t p = m->page;
+			int from;
+
+			p.number = 1;
+			for (from = 0; from < m->long_total; from += m->long_part) {
+				p.sub_from = from;
+				p.sub_bits = (m->long_total - from < m->long_part) ? m->long_total - from : m->long_part;
+				p.sub_total = m->long_total;
+				printf("submessage %d %d\n", from / m->long_part + 1, ermes_message_words(&p));
+			}
+		} else {
+			ermes_page_t p = m->page;
+
+			if (p.number < 0)
+				p.number = 1;
+			printf("message %d\n", ermes_message_words(&p));
+		}
+		return 0;
+	}
+	if (argc != 2)
+		return usage(argv[0]);
+	f = fopen(argv[1], "r");
+	if (!f) {
+		perror(argv[1]);
+		return 2;
+	}
+	while (fgets(line, sizeof(line), f)) {
+		lineno++;
+		s = line;
+		if (*s == '#' || !*trim(s))
+			continue;
+		s = trim(s);
+		if (s[0] == '@') {
+			char *sp = strchr(s, ' ');
+
+			if (!sp || num_events == MAX_LINES)
+				goto bad;
+			events[num_events].rel = atoi(s + 1);
+			events[num_events].line = lineno;
+			events[num_events++].text = strdup(trim(sp + 1));
+		} else if (!strncmp(s, "start-slot ", 11)) {
+			if (sscanf(s + 11, "%d %d %d", &start_cycle, &start_ssn, &start_slot) != 3)
+				goto bad;
+		} else if (!strncmp(s, "start ", 6)) {
+			if (sscanf(s + 6, "%d:%d:%d", &hh, &mm, &ss) != 3)
+				goto bad;
+		} else if (!strncmp(s, "channel ", 8)) {
+			int ch = atoi(s + 8), fsi = ERMES_FSI_ALL;
+			char *p = strstr(s, "fsi=");
+
+			if (p)
+				fsi = atoi(p + 4);
+			if (ch < 1 || ch > ERMES_CHANNELS || num_channels == MAX_CHANNELS)
+				goto bad;
+			add_channel(ch, fsi, &net);
+		} else if (!strncmp(s, "opt ", 4)) {
+			char *tok, *save = NULL;
+
+			for (tok = strtok_r(s + 4, " ", &save); tok; tok = strtok_r(NULL, " ", &save)) {
+				char *eq = strchr(tok, '=');
+
+				if (!eq)
+					goto bad;
+				*eq++ = '\0';
+				if (!strcmp(tok, "lastnum-interval"))
+					ermes_lastnum_interval = atof(eq);
+				else if (!strcmp(tok, "lastnum-ttl"))
+					ermes_lastnum_ttl = atof(eq);
+				else if (!strcmp(tok, "group-fig16"))
+					ermes_group_fig16 = atoi(eq);
+				else if (!strcmp(tok, "long-exclusive"))
+					ermes_long_exclusive = atoi(eq);
+				else if (!strcmp(tok, "bai")) {
+					net.bai = atoi(eq);
+					for (i = 0; i < num_channels; i++)
+						channels[i]->net.bai = net.bai;
+				} else if (!strcmp(tok, "pa")) {
+					net.pa = atoi(eq);
+					for (i = 0; i < num_channels; i++)
+						channels[i]->net.pa = net.pa;
+				} else
+					goto bad;
+			}
+		} else if (!strncmp(s, "book ", 5)) {
+			char *addr = trim(s + 5), *sp = strchr(addr, ' ');
+			uint32_t la;
+
+			if (sp)
+				*sp++ = '\0';
+			if (ermes_parse_address(addr, &la) < 0 || ermes_book_set(la, sp ? sp : "") < 0)
+				goto bad;
+		} else if (!strncmp(s, "run ", 4)) {
+			run_slots = atoi(s + 4);
+		} else
+			goto bad;
+	}
+	fclose(f);
+	if (!num_channels)
+		add_channel(1, ERMES_FSI_ALL, &net);
+
+	/* the first time slot: lock the grid 10 ms into it */
+	if (start_cycle >= 0)
+		now_s = (double)day + 12 * 3600 + start_cycle * 60
+		      + (double)ermes_batch_cw(ermes_batch_index(0, start_ssn, start_slot)) * ERMES_CW_BITS / ERMES_BIT_RATE + 0.01;
+	else {
+		double t = (double)day + hh * 3600 + mm * 60 + ss;
+		double hour = (double)day + hh * 3600;
+		uint64_t cw = (uint64_t)((t - hour) * ERMES_BIT_RATE / ERMES_CW_BITS);
+
+		now_s = hour + (double)ermes_batch_cw(ermes_cw_batch(cw)) * ERMES_CW_BITS / ERMES_BIT_RATE + 0.01;
+	}
+	for (i = 0; i < num_channels; i++)
+		ermes_scheduler_start(channels[i]);
+	first_b = channels[0]->batch_abs;
+	printf("{\"type\":\"start\",\"b\":%llu,\"cycle\":%d,\"ssn\":%d,\"slot\":%d,\"channels\":[", (unsigned long long)first_b,
+	       channels[0]->cycle, channels[0]->ssn, channels[0]->slot);
+	for (i = 0; i < num_channels; i++)
+		printf("%s{\"ch\":%d,\"fsi\":%d,\"first\":\"%c\"}", i ? "," : "", channels[i]->channel, channels[i]->net.fsi,
+		       ermes_batch_name(ermes_channel_batch(channels[i]->channel, 0)));
+	printf("]}\n");
+
+	for (rel = 0; rel < run_slots; rel++) {
+		b = first_b + rel;
+		now_s = ermes_batch_time(b) + 0.001;
+		for (i = 0; i < num_events; i++) {
+			if (events[i].rel == rel)
+				queue_line(rel, events[i].line, events[i].text);
+		}
+		for (i = 0; i < num_channels; i++)
+			ermes_scheduler_next_batch(channels[i]);
+		fflush(stdout);
+	}
+
+	{
+		const ermes_msg_t *m;
+
+		printf("{\"type\":\"end\",\"b\":%llu,\"rel\":%d,\"queue\":[", (unsigned long long)(first_b + run_slots), run_slots);
+		for (i = 0, m = ermes_queue.head; m; m = m->next, i++)
+			printf("%s%d", i ? "," : "", m->id);
+		printf("]}\n");
+	}
+	return 0;
+
+bad:
+	fprintf(stderr, "%s:%d: can't read \"%s\"\n", argv[1], lineno, trim(line));
+	return 2;
+}

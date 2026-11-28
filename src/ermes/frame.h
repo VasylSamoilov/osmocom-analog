@@ -179,6 +179,29 @@ typedef struct ermes_carry {
  * its closing delimiter; -1 if a character can't be coded */
 int ermes_message_words(const ermes_page_t *page);
 
+/* What the last batch built carries, in air order (the scheduler verification harness: the builder
+ * fills it when ermes_frame_layout is set; NULL in the program) */
+typedef struct ermes_batch_layout {
+	int	num_pages;		/* pages given; the indexes from here on are fillers */
+	int	rest_cw;		/* codewords of a message from the batch before (its closing
+					 * delimiter included when it ends here), 0 = none */
+	int	rest_ends;		/* ... it ends in this batch */
+	int	nia;			/* initial addresses, highest first: */
+	int	ia_page[ERMES_MAX_IA];	/* ... the index of each one's page */
+	uint32_t ia[ERMES_MAX_IA];	/* ... and its value */
+	int	pad, apt, k;		/* PAD sent (0/1), APTs (J), codeblocks (K) */
+	int	nplaced;		/* messages that commence here, in air order: */
+	struct {
+		int	page;		/* ... their page index */
+		int	cw;		/* ... codewords here (header to the last data word and its
+					 * closing delimiter; a message that runs on: up to the end of
+					 * the partition, no delimiter) */
+		int	runs_on;	/* ... it runs on into the next batch */
+	} placed[ERMES_MAX_IA];
+	int	idle_cw;		/* codewords of the partition left idle (delimiters) */
+} ermes_batch_layout_t;
+extern ermes_batch_layout_t *ermes_frame_layout;
+
 /* Build one batch. pages[] must all belong to this batch type (the initial address is only
  * sent in its own batch, §4.1 p.10). The message partition starts with the carry of the batch
  * before (if any); then the messages of the pages that fit, taken in the order given, each

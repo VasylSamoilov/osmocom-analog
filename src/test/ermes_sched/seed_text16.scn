@@ -1,0 +1,9 @@
+# Seeded bug (a), test_ermes_sched_seed_text16: +16 taken as still searching. Members in every second
+# batch type A, C, ..., O span 15 batch types: their text can't begin within +15 of the first member's
+# initial address (-4 §10.8.2 p.35). The program refuses the call (split the group: a 'refused' line);
+# the seeded build sends the text at +16 - TEXT-15-MEMBER / TEXT-15-FIRST must catch it.
+start-slot 0 0 3
+channel 1
+run 80
+@0 tempgroup:0x000010 0x000012 0x000014 0x000016 0x000018 0x00001A 0x00001C 0x00001E,alpha,,spread group
+@0 0x000101,alpha,,traffic

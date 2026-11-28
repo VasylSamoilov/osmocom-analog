@@ -1,0 +1,11 @@
+# Seeded bug (c), test_ermes_sched_seed_channel_ban: the old channel-wide ban (nothing runs on while a
+# call has entries on the channel, removed in a7d6f57). A call to a member in batch A is on; a
+# 400-character page to another receiver in batch O needs two batches. Its rest is short and the
+# next batch keeps room for the call's entries, so the program lets it run on (docs/ERMES.md: other
+# receivers are not affected); the seeded build holds it until the call is over - RUNON-ALLOWED must
+# catch it.
+start-slot 0 0 3
+channel 1
+run 64
+@0 tempgroup:0x123450,alpha,,group text
+@0 0x33333E,alpha,,a long page to another receiver: <<400>>

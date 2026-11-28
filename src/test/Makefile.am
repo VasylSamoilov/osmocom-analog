@@ -27,6 +27,10 @@ noinst_PROGRAMS = \
 	test_amps_rx \
 	test_amps_states \
 	test_ermes_code \
+	test_ermes_sched \
+	test_ermes_sched_seed_text16 \
+	test_ermes_sched_seed_page_first \
+	test_ermes_sched_seed_channel_ban \
 	test_lte_cell \
 	test_clock_drift
 
@@ -364,6 +368,34 @@ test_ermes_code_LDADD = \
 	$(top_builddir)/src/libpagercharset/libpagercharset.a \
 	$(top_builddir)/src/libfilter/libfilter.a \
 	-lm
+
+# ERMES scheduler verification (docs/ERMES-TRACE.md, ermes_sched/): the real scheduler on a scenario,
+# a trace out; the seed builds each carry one bug on purpose, for the checker to catch (never the program)
+ERMES_SCHED_SOURCES = test_ermes_sched.c ../ermes/code.c ../ermes/frame.c ../ermes/book.c ../ermes/numbers.c \
+	../ermes/queue.c ../ermes/ssi.c ../ermes/scheduler.c
+ERMES_SCHED_LDADD = \
+	$(top_builddir)/src/libpagercharset/libpagercharset.a \
+	$(top_builddir)/src/liblogging/liblogging.a \
+	$(LIBOSMOCC_LIBS) \
+	$(LIBOSMOCORE_LIBS) \
+	-lm
+
+test_ermes_sched_SOURCES = $(ERMES_SCHED_SOURCES)
+test_ermes_sched_LDADD = $(ERMES_SCHED_LDADD)
+test_ermes_sched_seed_text16_SOURCES = $(ERMES_SCHED_SOURCES)
+test_ermes_sched_seed_text16_LDADD = $(ERMES_SCHED_LDADD)
+test_ermes_sched_seed_text16_CPPFLAGS = $(AM_CPPFLAGS) -DTEST_SEED_TEXT16
+test_ermes_sched_seed_page_first_SOURCES = $(ERMES_SCHED_SOURCES)
+test_ermes_sched_seed_page_first_LDADD = $(ERMES_SCHED_LDADD)
+test_ermes_sched_seed_page_first_CPPFLAGS = $(AM_CPPFLAGS) -DTEST_SEED_PAGE_FIRST
+test_ermes_sched_seed_channel_ban_SOURCES = $(ERMES_SCHED_SOURCES)
+test_ermes_sched_seed_channel_ban_LDADD = $(ERMES_SCHED_LDADD)
+test_ermes_sched_seed_channel_ban_CPPFLAGS = $(AM_CPPFLAGS) -DTEST_SEED_CHANNEL_BAN
+
+# make check: the scenarios through the real scheduler and the invariant checker, and each seeded
+# bug caught on its scenario
+check-local: test_ermes_sched test_ermes_sched_seed_text16 test_ermes_sched_seed_page_first test_ermes_sched_seed_channel_ban
+	$(srcdir)/ermes_sched/run.sh $(builddir) $(srcdir)/ermes_sched
 
 test_lte_cell_SOURCES = test_lte_cell.c
 

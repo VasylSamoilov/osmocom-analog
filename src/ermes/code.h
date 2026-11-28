@@ -194,6 +194,11 @@ static inline int ermes_batches_between(int from, int to)
 #define ERMES_GROUP_SEARCH_BATCHES	16
 static inline int ermes_group_searching(long long batches_since_ia)
 {
+#ifdef TEST_SEED_TEXT16
+	/* seeded bug of the scheduler verification (a build of its own, never the program): +16 taken
+	 * as still searching */
+	return batches_since_ia >= 1 && batches_since_ia <= ERMES_GROUP_SEARCH_BATCHES;
+#endif
 	return batches_since_ia >= 1 && batches_since_ia < ERMES_GROUP_SEARCH_BATCHES;
 }
 static inline int ermes_ctap_reusable(long long batches_since_last_ia)
