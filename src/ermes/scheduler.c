@@ -746,18 +746,23 @@ static int long_busy(const ermes_msg_t *m)
  * start of an active cycle and the start of the next active cycle, defined by HNL or ENL, plus one
  * minute" (-4 §10.4 p.34, -5 §6.5.1 p.16): seconds, from the receiver's active cycles (§11.4 Table
  * 19; with HNL 5 one active cycle in 60 for some addresses) */
-static double long_gap_max(const ermes_msg_t *m)
+double ermes_long_gap_max(uint32_t local_address, int opid)
 {
 	int c, last = -1, gap = 0;
 
 	for (c = 0; c < 2 * ERMES_CYCLES; c++) {
-		if (!ermes_book_active_cycle(m->page.local_address, ERMES_PAGE_OPID(&m->page), c % ERMES_CYCLES))
+		if (!ermes_book_active_cycle(local_address, opid, c % ERMES_CYCLES))
 			continue;
 		if (last >= 0 && c - last > gap)
 			gap = c - last;
 		last = c;
 	}
 	return gap * 60.0 + 60.0;
+}
+
+static double long_gap_max(const ermes_msg_t *m)
+{
+	return ermes_long_gap_max(m->page.local_address, ERMES_PAGE_OPID(&m->page));
 }
 
 /* 1 if the next submessage of a long message under way must go in this batch: its next chance (the

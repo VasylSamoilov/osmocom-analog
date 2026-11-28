@@ -8,7 +8,8 @@
 # Table 15 / §10.4 against ed.1 §6.5.1.2.3 / §11.4): without a network version (§4.6 p.14) alpha2
 # refused, a group call of it too, even to an edition=2 receiver (with the version: edition2.scn);
 # an optional set (Cyrillic) on type alpha refused (alpha2 only); charset= on numeric refused
-# (alphanumeric only); a long alpha (edition 1 form, AIT 001 in all) sent.
+# (alphanumeric only); a long alpha (edition 1 form, AIT 001 in all) sent; a long message with cycle=
+# refused (each part only in that cycle: an hour apart, more than -4 §10.4 p.34 allows the receiver).
 # Rules: NUM IA-PER-MSG MSG-ASC HNL FSN KEYS VISITOR-PRIO DEFERRED-PRIO REFUSED DONE
 start-slot 0 0 0
 channel 1 fsi=28
@@ -30,6 +31,7 @@ run 400
 @0! 0x000641,alpha,charset=generic-generic-cyrillic,ПРИВЕТ on alpha: refused (alpha2 only)
 @0! 0x000651,numeric,charset=generic-generic-standard,123
 @0 0x000661,alpha,submessage=10,a long alpha in the form of edition 1
+@0! 0x000661,alpha,submessage=10 cycle=5,a long message with cycle=: its parts an hour apart, refused (-4 §10.4 p.34)
 @4! tempgroup:0x000631 0x000621,alpha2,,a group call of type alpha2 without --network-version: refused
 @2 0x000101,lastnum,,
 @3! 0x00FFF3,alpha,,to FSN 12 on an FSI 28 channel

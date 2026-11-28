@@ -504,6 +504,18 @@ int ermes_queue_page(ermes_queue_t *queue, uint32_t local_address, const ermes_p
 		free(m);
 		return -1;
 	}
+	/* cycle= holds every submessage of a long message (each goes in that cycle only): the next
+	 * ones come an hour later, too late unless the receiver listens in one cycle an hour - "The
+	 * maximum time between the transmission of submessages shall not exceed the time between the
+	 * start of an active cycle and the start of the next active cycle ... plus one minute" (-4
+	 * §10.4 p.34) */
+	if (m->long_total && opts->cycle >= 0
+	 && ermes_long_gap_max(local_address, opts->external ? opts->opid : -1) < ERMES_CYCLES * 60.0 + 60.0) {
+		LOGP(DERMES, LOGL_ERROR, "A long message with cycle=: its submessages would be an hour apart, more than the %.0f s %s allows between them (its active cycles plus one minute, ETS 300 133-4 §10.4 p.34): not queued. Send it without cycle=, or with ssn=.\n",
+		     ermes_long_gap_max(local_address, opts->external ? opts->opid : -1), ermes_print_address(local_address));
+		free(m);
+		return -1;
+	}
 	/* last=1: the standard sets no order of the messages (§5.5); receivers stop searching at a
 	 * message to a higher local address (the NEC PA3E6-1A did, 2026-11-27) */
 	if (opts->last)
