@@ -142,14 +142,14 @@ static void rtl_centre_update(soapy_instance_t *inst)
 		return;
 	}
 	if (!RTL_NCO) {
-		LOGP(DSOAPY, LOGL_DEBUG, "RTL-SDR: the stream's centre computed %+.2f Hz off %.0f Hz (the R820T's PLL grid, the DDC's step, tuner bandwidth %.0f Hz), not corrected\n",
+		LOGP(DSOAPY, LOGL_DEBUG, "RTL-SDR: the stream's centre computed %+.2f Hz off %.0f Hz (the R820T / R828D PLL grid, the DDC's step, tuner bandwidth %.0f Hz), not corrected\n",
 		     err, inst->rtl_freq, bw);
 		inst->rtl_err = err;
 		inst->nco_on = 0;
 		return;
 	}
 	if (err != inst->rtl_err || !inst->nco_on)
-		LOGP(DSOAPY, LOGL_INFO, "RTL-SDR: the stream's centre is %+.2f Hz off %.0f Hz (the R820T's PLL grid, the DDC's step, tuner bandwidth %.0f Hz): our NCO moves it back\n",
+		LOGP(DSOAPY, LOGL_INFO, "RTL-SDR: the stream's centre is %+.2f Hz off %.0f Hz (the R820T / R828D PLL grid, the DDC's step, tuner bandwidth %.0f Hz): our NCO moves it back\n",
 		     err, inst->rtl_freq, bw);
 	inst->rtl_err = err;
 	inst->nco_re = 1.0;
