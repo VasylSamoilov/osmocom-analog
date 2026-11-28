@@ -217,14 +217,17 @@ static void next_slot(ermes_t *ermes)
  * message must begin in the 15 batches after it); the text must begin within 15 batches of the
  * first initial address of its channel.
  *
- * A call starts only when it can keep that (ours, on top of the standard): at least one member is
- * free; on each of its channels its free members' batches lie so that the text can begin by +15;
- * the rest of another message running on into this batch ends here with room for the initial
- * addresses of all calls starting there (otherwise the call waits and no other message may run on
- * there meanwhile); and the stages of all running calls on the channel plus its own fit in one
- * batch even in the worst case (group_admits). A text that cannot fit whole in a batch runs on and
- * is alone on its channel. So the stages are never pushed out or delayed, by each other or by
- * other traffic. A member busy at the start - the rest of a message to it running on, the entries
+ * The model (user, 2026-11-28): when a call starts (its CTAP claimed), its members take no new
+ * messages; what is already running to them finishes; then they get only their group entries
+ * until the text has gone out on their channel. Other receivers are not affected. A call starts
+ * (ours, on top of the standard) when at least one member is free, on each of its channels its
+ * free members' batches lie so that the text can begin by +15, and the stages of all running calls
+ * on the channel plus its own fit in one batch even in the worst case (group_admits; a text that
+ * cannot fit whole in a batch runs on and is alone on its channel). The rest of a message already
+ * running on comes first in its batches (§10.5); an initial address that does not fit after it
+ * waits - the window starts with the first initial address on the air. A new message never gets
+ * ahead of a waiting group entry: the entries go before every new message, and a new message runs
+ * on only with a rest that leaves the next batch room for them (below). A member busy at the start - the rest of a message to it running on, the entries
  * of an earlier call (one call per receiver at a time), an earlier call still waiting for it, with
  * --long-exclusive its long message - gets its entries when it is free, if its pointer and then
  * the text can still begin by +15; otherwise it is dropped from the call with one log line (user
@@ -502,7 +505,7 @@ static int group_try_start(ermes_t *ermes, ermes_msg_t *m, const uint32_t *reser
 	int busy[ERMES_GROUP_MAX_MEMBERS];
 	ctap_slot_t *s;
 	group_part_t *p;
-	int i, j, k, c, count, nfree, lo, hi, off, words, over, fig16_words, cycle, ia;
+	int i, j, k, c, count, nfree, lo, hi, off, words, over, cycle;
 
 	for (count = 0, nfree = 0, i = 0; i < g->num; i++) {
 		ch[i] = NULL;
@@ -572,23 +575,9 @@ static int group_try_start(ermes_t *ermes, ermes_msg_t *m, const uint32_t *reser
 			LOGP_CHAN(DERMES, LOGL_DEBUG, "Group call waits for room on channel %d\n", e->channel);
 			return 0;
 		}
-		/* the rest of another message comes first in the batch (§10.5): it must end here and
-		 * leave room for the initial addresses (and, Fig.16, the pointers); otherwise the call
-		 * waits and no other message runs on there meanwhile */
-		if (e->carry.count && hi >= 0) {
-			/* with the initial addresses (and Fig.16 pointers) of every call started in
-			 * this batch on the channel, this one included */
-			for (ia = count, c = 0; c < ERMES_CTAP_COUNT; c++) {
-				if (ctap_table[c].state != ERMES_CTAP_FREE && (p = slot_part(&ctap_table[c], e)) && p->text != TEXT_SENT)
-					ia += p->members;
-			}
-			fig16_words = ermes_group_fig16 ? 3 * ia : 0;
-			if (e->carry.count + fig16_words > ermes_max_codeblocks(e->slot, ia) * ERMES_CODEBLOCK_CW) {
-				e->group_waits_carry = 1;
-				LOGP_CHAN(DERMES, LOGL_DEBUG, "Group call waits for the end of a message running on on channel %d\n", e->channel);
-				return 0;
-			}
-		}
+		/* (the rest of a message running on here comes first in its batches, §10.5: an
+		 * initial address that does not fit after it waits; the window starts with the first
+		 * initial address on the air) */
 	}
 	/* a free CTAP of the network */
 	for (k = 0; k < ERMES_CTAP_COUNT; k++) {
@@ -635,14 +624,11 @@ static void group_start_pass(ermes_t *ermes)
 {
 	uint32_t reserved[ERMES_CTAP_COUNT * 8 + ERMES_GROUP_MAX_MEMBERS];
 	ermes_msg_t *m, *next;
-	sender_t *sd;
 	int prio, i, nreserved = 0, rc;
 
 	if (group_start_batch == batch_id(ermes))
 		return;
 	group_start_batch = batch_id(ermes);
-	for (sd = sender_head; sd; sd = sd->next)
-		((ermes_t *)sd)->group_waits_carry = 0;
 	for (prio = ERMES_PRIORITY_HIGH; prio <= ERMES_PRIORITY_LOW; prio++) {
 		for (m = ermes_queue.head; m; m = next) {
 			next = m->next;
@@ -927,8 +913,11 @@ static void group_sent(ermes_t *ermes, const ermes_batch_time_t *t, const ermes_
 	uint64_t now = batch_id(ermes);
 	int i, j, c;
 
+	/* an entry that did not fit (behind the rest of a message running on) waits: an initial
+	 * address for its member's next batch (dropped if too late for the text, group_pages), a
+	 * pointer or text for the next batch */
 	for (i = sent; i < n; i++)
-		LOGP_CHAN(DERMES, LOGL_ERROR, "Group call (CTAP %d): %s did not fit in batch %c\n", slot[i],
+		LOGP_CHAN(DERMES, LOGL_NOTICE, "Group call (CTAP %d): %s did not fit in batch %c, it waits\n", slot[i],
 			  ermes_print_address(pages[i].local_address), ermes_batch_name(t->batch));
 	for (i = 0; i < sent; i++) {
 		ctap_slot_t *s = &ctap_table[slot[i]];
@@ -1095,11 +1084,11 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 	 * pages take the room they leave */
 	n = group_pages(ermes, &t, msgs, pages, group_slot, MAX_PAGES);
 	ngroup = n;
-	/* a message runs on into the next batch only with a rest that leaves the next batch room for
-	 * the running calls' entries there (a rest comes first in a batch, §10.5); none while a call
-	 * waits to start for the rest of a message here to end (no chain of run-ons ahead of it) */
+	/* a new message runs on into the next batch only with a rest that leaves the next batch room
+	 * for the running calls' entries there (a rest comes first in a batch, §10.5): it can't get
+	 * ahead of a waiting group entry, nor push a due pointer or text past +15 */
 	rest_room = group_rest_room(ermes);
-	whole = ermes->group_waits_carry || rest_room <= 0;
+	whole = rest_room <= 0;
 	for (prio = ERMES_PRIORITY_HIGH; prio <= ERMES_PRIORITY_LOW; prio++) {
 		for (m = ermes_queue.head; m && n < MAX_PAGES; m = m->next) {
 			if (m->group || m->priority != prio || ermes_address_batch(m->page.local_address) != t.batch)

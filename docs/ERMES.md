@@ -441,22 +441,23 @@ standard's example (-4 §10.3 Fig.21 p.33: the stages in batches F, I, K of a
 channel in use). A batch takes: the rest of a message running on from the
 batch before (§10.5: what has started finishes first), then the group entries
 (the older call first), then the pages to other receivers by priority in the
-room left, then the automatic lastnums in what is still spare. A stage is
-never pushed out or delayed - by other traffic or by another call (ours, on
-top of the standard): a call starts only when the stages of all calls on each
-of its channels fit in one batch even in the worst case (a text too long for
-one batch runs on and is alone on its channel); a page that does not fit
-waits for a later batch; a message to another receiver may run on into the
+room left, then the automatic lastnums in what is still spare. Only a rest
+already running comes before the group entries; no new message gets ahead
+of them. A call starts only when the stages of all calls on each of its
+channels fit in one batch even in the worst case (ours, on top of the
+standard; a text too long for one batch runs on and is alone on its channel).
+A call may start while the rest of another message is running on: an initial
+address that does not fit behind it waits, and the members' window starts
+with the first initial address on the air. A page that does not fit waits
+for a later batch; a new message to another receiver may run on into the
 next batch while a call is on, but only with a rest short enough that the
 next batch keeps room for the calls' entries there (a rest comes first in a
-batch and could push a stage out of its +15 window) - a longer one waits, in
-that batch only; a member with open entries never runs on; and a call starts
-in a batch with the rest of another message only if that rest ends there
-with room for the initial addresses of all calls starting there (otherwise
-it waits, and nothing else runs on on that channel until it can start).
+batch and could push a pointer or text past +15) - a longer one waits, in
+that batch only; a member with open entries never runs on.
 
-**Members.** A group call's entries come before anything else to its members:
-from the call's start until the batch after the one where the text has gone
+**Members.** When a call starts its members take no new messages; whatever
+is already running to them finishes; then they get only their group entries.
+From the call's start until the batch after the one where the text has gone
 out on its channel (also when it runs on) a member gets no other page and no
 automatic lastnum (dropped; the pointer carries a number). A receiver is in
 one call at a time: in a second call it waits for the first. A call starts
