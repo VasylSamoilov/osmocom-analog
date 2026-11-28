@@ -917,10 +917,10 @@ The details for each test are in `TEST_BACKLOG.md`.
 - **M2.** Optional character sets with the indicator: **00101 Cyrillic incl. Ukrainian done** (-2 Table B.13 p.62, `generic-generic-cyrillic`, encoder and decoder). Open: 00001..00100 (Tables B.5..B.12), on-air K1.
 - **M3.** A per-receiver profile in the book: type, max length, alert, priority. SM, HNL and ENL are done.
 - **M4.** Automatic lastnum at low traffic (backlog N4): **done** (item 4): book `lastnum=1`, `--lastnum-interval` (default 3600 s), low traffic = empty queue (ours: -3 p.41 leaves it to the operator); on-air N4 open. Still open: deferred delivery, message store and retrieval.
-- **M5.** -6 test-signal mode (fixed dibits, PRBS).
-- **M6.** Decoder: a "receiver with identity X" mode for the conformance cases, DSP unit tests.
-- **M7.** Encoder test hooks: non-delimiter fill, message placed last or delayed, RSVD bits, bit errors, BAI.
-- **M8.** JSON control-socket API for the book and pages (FIFO `book` now, the API later; user's decision).
+- **M5.** -6 test-signal mode (fixed dibits, PRBS): a standalone network option (user, 2026-11-28).
+- **M6.** Book: saving `--book-save delayed|exit|off` (default delayed: at most every 10 s when changed, and at exit), written atomically (temp file + rename); then the profile of -3 p.153 (receiver type, max length, alert, allowed priority), used by the network (user, 2026-11-28).
+- **M7.** Per-page FIFO keys for fine-tuned network operation, as `opid=` and FLEX's keys: placement (batch / subsequence / cycle, last in batch), scheduling (send at a time), bits the standard leaves to the network (RSVD, BAI), each checked against the standard and refused with a reason. **No** error injection and **no** decoder identity mode (user, 2026-11-28).
+- **M8.** JSON control-socket API: not now; an API for all components comes after the merge (user, 2026-11-28).
 - Lower priority: transparent data TX, remote programming, barring/diversion, time-divided operation.
 
 ### On-air tests still open (TEST_BACKLOG.md)
@@ -928,7 +928,9 @@ The details for each test are in `TEST_BACKLOG.md`.
 | Group | Tests |
 |---|---|
 | Group calls | G1 (GC, long text over two batches), G2 (GA again), G3 (`--group-fig16`), G4 (page to a member right after its group text), G5 (group text sharing a batch) |
-| lastnum | N1–N3; N4 (automatic lastnum, not built) |
+| lastnum | N1–N3; N4 (automatic lastnum, built 2026-11-28) |
+| Character sets | K1 (indication and the Cyrillic set 00101 on the NEC) |
+| Long messages | L1 (§10.4 submessages; the NEC may be edition 1, AIT 001 only) |
 | Visitors on the NEC | X1–X4 (external bit with a foreign OPID or its home OPID, ETI = 1, NEC as a visitor). The user can test the NEC on its home network and as a visitor. |
 | Order | O1, O2 |
 | Two channels | C1 (group across channels), C2 (inverted polarity) |
@@ -938,6 +940,7 @@ The details for each test are in `TEST_BACKLOG.md`.
 ### Other
 
 - **`device_drift()`** (the uncommitted experiment in `src/ermes/scheduler.c`) is gone: replaced by part B's clock monitor (92cad9d). The diff is kept in `~/.cache/sdrangel-rp-ermes/clk/device_drift_experiment.diff`.
+- **Parked side bug (2026-11-28):** `--headless` with `-a none --write-tx-wave --fifo-file` runs unpaced but does not end when all pages are sent (libmobile: headless is not batch mode); the wave grew 590 MB in 3 min. Offline runs: leave `--headless` out.
 - **Parked side bugs**, other protocols: FLEX/RDS wall clock, AMPS REGID, FuVSt Q = 1, C-Netz help.
 
 ## State 2026-11-28

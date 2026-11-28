@@ -284,7 +284,10 @@ static void group_start(ermes_t *ermes)
 			/* in the order they came: an individual page before it for this channel goes first
 			 * (a retransmission waiting for its time does not hold the call) */
 			if (!m->group) {
-				if (!m->sent && fsn_on_channel(ermes, m->page.local_address, ERMES_PAGE_OPID(&m->page)))
+				/* also a long message under way (it stays queued until its last
+				 * submessage): a member's pointer would take a number between its
+				 * submessages (§10.4: all of one number) */
+				if ((!m->sent || m->long_total) && fsn_on_channel(ermes, m->page.local_address, ERMES_PAGE_OPID(&m->page)))
 					return;
 				continue;
 			}
@@ -305,6 +308,21 @@ static void group_start(ermes_t *ermes)
 			}
 			if (!count)
 				continue;
+			/* a member with a long message under way waits for its end (§10.4: no other
+			 * number between its submessages) */
+			for (i = 0; i < g->num; i++) {
+				ermes_msg_t *o;
+
+				for (o = ermes_queue.head; o; o = o->next) {
+					if (!o->group && o->long_total && o->long_sent && !o->page.external
+					 && o->page.local_address == g->member[i])
+						break;
+				}
+				if (o) {
+					LOGP_CHAN(DERMES, LOGL_DEBUG, "Group call waits for the end of a long message to a member\n");
+					return;
+				}
+			}
 			/* stage 3 two batches after the last initial address, within 16 from the first */
 			if (hi + 2 - lo > ERMES_BATCHES - 1) {
 				LOGP_CHAN(DERMES, LOGL_DEBUG, "Group call waits for a time slot from which its stages fit\n");
