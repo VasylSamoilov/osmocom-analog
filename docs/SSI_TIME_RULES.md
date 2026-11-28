@@ -7,8 +7,8 @@ from the SSI, and what a network must send so that a receiver gets both SSIT 000
 Background: the test pager is an NEC PA3E6-1A, built to the 1992 edition.
 
 **Update 2026-11-28 (on air, the default hold schedule, real time):** after power-on it takes the
-first SSI time word it sees, whichever type, and the other type later, not at once; then it shows
-the full time and date. That is the TR 101 037 behaviour (F9): it searches until it has all the
+first SSI time word it sees, whichever type, and the other type minutes later (roughly 5 to 20
+minutes, not measured); then it shows the full time and date. That is the TR 101 037 behaviour (F9): it searches until it has all the
 data. The "one word only" below came from the short tests of 2026-11-26/27, which ended before the
 second word was taken. Still open: how long until the second word, and whether it re-reads the
 time once it has both.
