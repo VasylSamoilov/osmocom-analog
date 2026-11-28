@@ -34,6 +34,9 @@ extern double ermes_tx_latency;
  * (ETS 300 133-5 §7.8 Fig.16), not in the batch after */
 extern int ermes_group_fig16;
 
+/* --utc-relock: 0 off, 1 dry run, 2 on: the cycles kept on UTC as the device clock drifts */
+extern int ermes_utc_relock;
+
 /* Build the next batch of the channel into ermes->batch_bits: its system information, the
  * pages it carries (taken off the queue) and the continued part of a long message. The first
  * call locks the batches to UTC (ermes->skip_bits: bits of the first batch already past).

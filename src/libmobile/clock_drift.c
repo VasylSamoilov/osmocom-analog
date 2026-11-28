@@ -183,3 +183,43 @@ double clock_trim_decide(clock_trim_t *tr, const clock_fit_t *utc, double eps, d
 	tr->steps++;
 	return step;
 }
+
+void clock_grid_init(clock_grid_t *g, double prior_rate)
+{
+	memset(g, 0, sizeof(*g));
+	g->min_span = 600.0;
+	g->max_slew = 40e-6;
+	g->min_step = 0.5e-6;
+	g->rate = prior_rate;
+	g->rate_bound = INFINITY;
+}
+
+double clock_grid_decide(clock_grid_t *g, const clock_fit_t *utc, double eps, double prior_rate, double elapsed, double interval)
+{
+	double bound, d, diff, max;
+
+	if (utc && utc->n >= 3 && utc->span >= g->min_span) {
+		bound = clock_fit_utc_bound(utc, eps);
+		/* only a better estimate replaces the one in use */
+		if (bound < g->rate_bound) {
+			g->rate_bound = bound;
+			d = utc->slope - prior_rate;
+			g->rate = prior_rate;
+			if (fabs(d) > bound * 1e-6)
+				g->rate += copysign(fabs(d) - bound * 1e-6, d);
+		}
+	}
+	/* a slow device (rate < 0) sends the grid late: it is moved earlier */
+	g->target = -g->rate * elapsed;
+	diff = g->target - g->applied;
+	if (fabs(diff) < g->min_step)
+		return 0.0;
+	max = g->max_slew * interval;
+	if (diff > max)
+		diff = max;
+	if (diff < -max)
+		diff = -max;
+	g->applied += diff;
+	g->steps++;
+	return diff;
+}

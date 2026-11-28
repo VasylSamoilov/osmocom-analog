@@ -68,6 +68,7 @@ typedef struct ermes {
 	uint64_t		cw_sent;		/* codewords sent since */
 	int			ssit_next;		/* batch counter of the --ssi test schedules */
 	int			skip_bits;		/* bits of the first batch already past at start (UTC lock) */
+	double			relock_s;		/* s the batch being built starts earlier (UTC re-lock) */
 
 
 	/* modulator */

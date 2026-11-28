@@ -578,6 +578,34 @@ Parked: PLMN (SIB1), other SDRs (section E).
     | DC (Hz) | -1.6 | -86.1 | -70.1 | -52.2 | -34.7 | -18.4 | -1.9 | +15.2 | +33.0 | +49.1 | +65.2 | +82.8 |
 
     16.9 Hz per 0.1 ppm, against 16.96 expected; the scatter in a batch is 0.3 Hz (2.2 where a step falls inside a batch).
+- **The ERMES cycle re-lock (C.19), `--utc-relock off|dry|on` (off by default).**
+  - **The standard** (ETS 300 133-4 §12.4, p.37): "the start of transmissions of each of their cycles is within ±2 ms of the common time reference (UTC)". Nothing on how a network corrects it.
+  - **How.** `clock_grid_decide()` in `clock_drift.c` (pure), fed by `clock_monitor_utc()`. The rate used is `--sdr-ppm`'s (the device rate = -ppm, the towers' calibration), plus only the part of NTP's evidence against it that is beyond the fit's bound, so a step never moves the grid past UTC. It is replaced only by an estimate with a smaller bound, so a restarted UTC run doesn't undo the steps. The target is that rate × the time since the grid was set (a constant rate assumed). The scheduler decides once per batch boundary, the same step for every channel. `ermes.c` applies it before the batch's first symbol through the premodulation's sub-sample phase (a quarter sample, the fraction carried on), at most 30 µs a batch (0.1 symbol, 40 ppm of slew). Never inside a batch; not for wave runs.
+  - **What it can guarantee.** With a calibrated `--sdr-ppm`: the calibration's accuracy (0.03 ppm against towers, 0.6 ms in 5.5 h). Without one: only NTP. The bound's 2·eps/span term leaves the grid off by NTP's error at both ends: about 10 ms with timesyncd's assumed 5 ms (never past UTC), within ±2 ms with a 0.5 ms NTP (chrony). NTP alone can't certify ±2 ms with timesyncd.
+  - **Offline** (`test_clock_drift`, the same synthetic and recorded NTP cases as the trim; `rest/test_clock_drift_relock.out`):
+
+    | Case | Uncorrected after 5.5 h | With the re-lock |
+    |---|---|---|
+    | Calibrated (`--sdr-ppm 4.4`), with the NTP step, the device jump, the NTP ramp, 8 h | 87 ms | 0.00 ms all the time |
+    | Uncalibrated -4.4 ppm, timesyncd (5 ms assumed) | 87 ms | ≤ 12.7 ms, 10.6 at the end, never past UTC |
+    | Uncalibrated -4.4 ppm, chrony-like (0.5 ms, 0.1 ms white) | 87 ms | within ±2 ms from 0.17 h on, worst 2.6 ms |
+    | `--sdr-ppm` 0.3 off | 6 ms | 5.9 ms (NTP can't confirm 0.3 ppm) |
+    | Kink: `--sdr-ppm 4.0`, then the clock changes to -1.0 ppm at 2 h | - | past UTC up to 12 ms: a constant rate is assumed, a stale calibration misleads it |
+
+  - **On the B210** (`rest/relockA/B.log`, 8 min each, ERMES ch 9 into the loop). A test build (`-DTEST_RELOCK_SKEW_PPM=20`) makes every batch late by 20 ppm on top of the device's -4.4 ppm (a real skew of the TX timing, through the same sub-sample phase), and adds the 20 ppm to the re-lock's prior. `--sdr-ppm 4.4`. The observer is independent of the controller: the PC's UTC when each looped-back batch is decoded, against the end of its slot in the UTC grid (the receive path's delay is in it; its drift is the cycles'). Median per minute:
+
+    | Minute | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+    |---|---|---|---|---|---|---|---|---|
+    | dry (uncorrected) | -0.54 | +0.99 | +2.34 | +3.85 | +5.30 | +6.88 | +8.27 | +9.72 ms |
+    | on | -1.42 | -1.44 | -1.54 | -1.64 | -1.65 | -1.51 | -1.42 | -1.57 ms |
+
+    - Uncorrected: 1.46 ms/min = 24.3 ppm, the 24.4 expected. Corrected: flat within 0.25 ms. The constant (-0.5 / -1.4 ms) is the start's lock, where the receive delay sits; it varies per run.
+    - All 635 / 634 batches with 0 codewords in error (the steps sit at batch starts). The main loop's longest pass 3.64 / 3.65 ms, as without.
+- **The NMT need (fake SDR; `rest/nmtfake/`).** No NMT-900 run on the B210: the radio rule allows TX on ERMES ch 9 only. So `nmt -N 900 -k 100` ran on `fake_sdr.c` with `fake_clock.c`, a device clock running -50 ppm against the PC's UTC (fast to show the warning), 6 min.
+  - **The start line:** "NMT-900 needs the carrier within ±0.26 ppm … NTP (±5 ms) can't confirm ±0.26 ppm: calibrate against towers (osmocalibrate gives the --sdr-ppm)".
+  - **SIGUSR1 at 3 min:** -50.00 ppm ± 58.8 over 170 s, "not known yet".
+  - **At 4 min the warning:** "the NMT-900 carrier is -46876 Hz off (-50.00 ppm ± 47.62 against NTP's UTC over 4 min), beyond the ±244 Hz it needs. Calibrate … or use a disciplined reference". The end line: "NOT within the need".
+  - **With the real -4.4 ppm** the same warning needs |rate| - bound > 0.26, i.e. about 40 min with timesyncd.
   - **No disturbance:** all 234 looped-back batches with 0 codewords in error and sync 0 bits off, also the batches during a step. No underflow, late or error line. The main loop's longest pass 3.80 ms (3.6–3.7 before; the same batch building). Each call took 0.06–0.08 ms.
   - **So no AD9361 relock and no TX gap:** a MANUAL-RF tune to the same LO changes only the FPGA's DUC frequency. The steps need no restriction to batch boundaries. `--sdr-clock-trim on` is safe to use; it stays off by default (the user's rule), and its decisions remain those proven offline.
 
@@ -586,12 +614,12 @@ Parked: PLMN (SIB1), other SDRs (section E).
 - **Untested:**
   - the lock-change line (no lock change happened in any run);
   - a control call hanging on a really broken transport (TEST_TX_FAIL only fails the sends; the join would wait for UHD's own control timeout);
-  - the NMT need (no NMT run).
+  - the NMT need on a real NMT-900 TX (only on the fake SDR; no NMT-900 TX on the bench).
+- **The re-lock without calibration** is only as good as NTP (about 10 ms with timesyncd). A better time source (chrony to a near server, GPS PPS) or the calibrated `--sdr-ppm` is what keeps ±2 ms.
 - **The RX time-stamp pair** is the least-delay packet of each second. Its scatter (0.08 ms) is 3–4 × the bracketed read's. It could take a longer window with the trend removed, but that's not needed while NTP's bound dominates.
 - **Longer recordings:**
   - The NTP series covers 1.1 h (2 timesyncd polls of 34 min). A longer one would show timesyncd's frequency steps.
   - The kernel's frequency estimate (+44.36 ppm here) against the device vs RAW (+40.16) gives the device against UTC (-4.2 ppm) at once, close to the towers' 4.37. It is not used, since its error isn't known.
-- **ERMES cycle re-lock (C.19)** is still to do; the monitor only warns (after about 35 min with timesyncd).
 - **The kink case:** the fit over the whole history reacts slowly to a real rate change. That's acceptable for "very slow" steering; a windowed fit would follow faster.
 
 ### Requirements (user)
@@ -755,7 +783,7 @@ The details for each test are in `TEST_BACKLOG.md`.
 - **14. The character-set indication** (AIT 100 AIN 0010) is not sent with `--charset` codepages. Latent while only the standard codepage exists; needed for item M2.
 - **17. Carrier accuracy** (±200 Hz = ±1.18 ppm). The B210 is -4.4 ppm, i.e. -745 Hz at ch 9. Fix: `--sdr-ppm` from calibration (A) after the sign check (B.4), and document it in ERMES.md. Also measure the Pi/rpitx.
 - **18. Symbol rate** ±1 ppm follows the SDR clock; `--sdr-ppm` doesn't correct it. The B210 at 4.4 ppm is out of spec, though pagers don't care. rpitx is far off (192027 for 192000 S/s). A resampler trim would be the fix (later, measured CPU).
-- **19. UTC grid** ±2 ms (§12.4). Locked once at the start, then counted in samples: it drifts past 2 ms after about 8 min at 4.4 ppm, and any stall slips it for good. No re-lock. That's part B: the drift monitor and a slow re-lock (dry run first).
+- **19. UTC grid** ±2 ms (§12.4). Locked once at the start, then counted in samples: it drifts past 2 ms after about 8 min at 4.4 ppm. **Re-lock done:** `--utc-relock dry|on` (off by default), see B, Results. It follows the device's rate; a stall of the stream (samples lost) is not seen by it and still slips the grid for good.
 - **The audit's doc items:** an rpitx/accuracy section in ERMES.md, and documenting LF/CR as escapes (check after f375f24).
 
 ### Missing features, by usefulness (audit)
