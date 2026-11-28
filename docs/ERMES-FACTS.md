@@ -35,7 +35,7 @@ Doc keys: -2 = ETS 300 133-2 (services), -4 = ETS 300 133-4 (air interface), -5 
 - Check: J == 9-((4+I)%9). The batch has 5+I+J+9K codewords, which is 154 in slots 0..14 and 190 in slot 15. K is the maximum allowed. Count the PAD in I.
 
 **F2 (STANDARD).** The first fifteen batches of every subsequence are 154 codewords long and "the final batch in every subsequence shall have length 190 codewords". The long one is the last **time slot**, not batch type P. Source: -4 §4.1 p.10; Table 1 note 2 p.13 ("last batch of a subsequence").
-- OBSERVED-NEC 2026-11-26: on ch 9, P is slot 3 and A is slot 4. The pager received every page, which confirms the long batch is the last time slot. SPEC_MAP.md's line "batch P = 190 codewords" is stale.
+- OBSERVED-NEC 2026-11-26: on ch 9, P is slot 3 and A is slot 4. The pager received every page, which confirms the long batch is the last time slot. (SPEC_MAP.md said "batch P = 190 codewords"; corrected 2026-11-28.)
 - OBSERVED-PDW: PDW keys the long batch to batch number 15 (`batch == 15` sets `batch_len = 21`, ermes.cpp:456-458). It does not key it to the slot.
 - Check: length 190 if and only if slot == 15, whatever the letter.
 
@@ -342,4 +342,5 @@ Check: excluding (a) and (b), the local addresses are non-decreasing.
 ## Unverified citations
 
 - The -3 citations in the repo (p.41, p.153, p.174-175, p.247) and TBR 7 p.27 were **not** opened (2026-11-28). Treat them as unverified.
-- The repo's "-5 §7.8 Fig.4 p.17" is a mix-up. Fig.4 is §7.1.2 (p.17), and Fig.16 is §7.8 (p.23).
+- The repo's "-5 §7.8 Fig.4 p.17" was a mix-up, corrected 2026-11-28: Fig.4 is §7.1.2 (p.17), Fig.16 is §7.8 (p.23).
+- SPEC_MAP.md's "batch P = 190 codewords" and TEST_BACKLOG N4's "not in group call or PAD batches" were corrected 2026-11-28.
