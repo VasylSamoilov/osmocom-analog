@@ -2708,6 +2708,10 @@ typedef struct rds_decoder {
 	#define SYNC_LOSS_GROUPS 4     /* Lose sync after 4 consecutive bad groups (increased from 2) */
 	int		sync_hits[26][4];      /* Hit count by [offset][pseudoBlock] */
 	long		sync_hit_time[26][4];  /* Last hit time for aging */
+	int		sync_types[26][4];     /* the blocks (A=1, B=2, C/C'=4, D=8) of those hits: acquired
+						* only with two different ones in their sequence (EN 50067
+						* Annex C.1.1), never on one block repeated (a one-bit shifted
+						* block can pass as C, and a carousel repeats it every group) */
 	long		bit_time;              /* Global bit counter */
 	int		nb_ok;                 /* Valid blocks in current group */
 	int		nb_unsync;             /* Consecutive groups with no valid blocks */

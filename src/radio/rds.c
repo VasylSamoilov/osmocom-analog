@@ -12481,8 +12481,7 @@ static int rds_biphase_decode(rds_decoder_t *rds, double acc)
 		/* Prefer frame with FEWER errors */
 		if (rds->total_errors[1 - rds->reading_frame] < rds->total_errors[rds->reading_frame]) {
 			rds->reading_frame = 1 - rds->reading_frame;
-			rds->sig_frame_flips++;
-		}
+			rds->sig_frame_flips++;		}
 		/* Snapshot error counts before reset */
 		rds->sig_biphase_err[0] = rds->total_errors[0];
 		rds->sig_biphase_err[1] = rds->total_errors[1];
@@ -12703,12 +12702,15 @@ void rds_decoder_reset(rds_decoder_t *rds)
  * without a good block), the error correction and the group assembly; a
  * complete group to rds_decode_group(). The one path of the demodulated
  * bits (rds_decoder_process) and of bitstream files (rds_decoder_feed_bit). */
+static void rds_block_valid(rds_decoder_t *rds, uint32_t reg);
+static void rds_block_lost(rds_decoder_t *rds, int valid_syndrome, uint16_t offset);
+static void rds_block_next(rds_decoder_t *rds);
+
 static void rds_decoder_bit(rds_decoder_t *rds, int bit)
 {
 	rds_bit_received(rds, bit);
 
-	rds->shift_reg = ((rds->shift_reg << 1) | (bit & 1)) & 0x3FFFFFF;
-	rds->bit_count++;
+	rds->shift_reg = ((rds->shift_reg << 1) | (bit & 1)) & 0x3FFFFFF;	rds->bit_count++;
 	rds->bit_count_in_block++;
 	rds->bit_time++;
 
@@ -12725,15 +12727,20 @@ static void rds_decoder_bit(rds_decoder_t *rds, int bit)
 					offset, pseudo_block, 'A'+block_index);
 
 			/* Age out old hits */
-			if (rds->sync_hit_time[offset][pseudo_block] < rds->bit_time - SYNC_CONFIRM_BITS)
+			if (rds->sync_hit_time[offset][pseudo_block] < rds->bit_time - SYNC_CONFIRM_BITS) {
 				rds->sync_hits[offset][pseudo_block] = 0;
+				rds->sync_types[offset][pseudo_block] = 0;
+			}
 
 			/* Record this hit */
 			rds->sync_hits[offset][pseudo_block]++;
 			rds->sync_hit_time[offset][pseudo_block] = rds->bit_time;
+			rds->sync_types[offset][pseudo_block] |= 1 << block_index;
 
-			/* Check if we have enough hits to acquire sync */
-			if (rds->sync_hits[offset][pseudo_block] > SYNC_THRESHOLD) {
+			/* Enough hits, and from at least two different blocks of
+			 * the group (Annex C.1.1) */
+			if (rds->sync_hits[offset][pseudo_block] > SYNC_THRESHOLD
+			 && (rds->sync_types[offset][pseudo_block] & (rds->sync_types[offset][pseudo_block] - 1))) {
 				rds->synced = 1;
 				rds->block_idx = (block_index + 1) & 0x03;
 				rds->errors = 0;
@@ -12759,6 +12766,7 @@ static void rds_decoder_bit(rds_decoder_t *rds, int bit)
 				/* Clear sync hit array */
 				memset(rds->sync_hits, 0, sizeof(rds->sync_hits));
 				memset(rds->sync_hit_time, 0, sizeof(rds->sync_hit_time));
+				memset(rds->sync_types, 0, sizeof(rds->sync_types));
 			}
 		}
 		return;
@@ -12770,18 +12778,12 @@ static void rds_decoder_bit(rds_decoder_t *rds, int bit)
 	rds->bit_count_in_block = 0; /* Reset for next block */
 	rds->blocks_received++;
 
-	uint16_t offset;
+	uint16_t offset = 0;
 	int valid_syndrome = rds_check_syndrome(rds->shift_reg, &offset);
 
 	if (valid_syndrome && (int)offset == rds->block_idx) {
 		/* Valid Match */
-		rds->blocks[rds->block_idx] = (rds->shift_reg >> 10) & 0xFFFF;
-		rds->group_mask |= (1 << rds->block_idx);
-		rds->block_status[rds->block_idx] = RDS_STATUS_VALID;
-		rds->blocks_ok++;
-		rds->nb_ok++;
-		rds->errors = 0;
-		rds->sig_blocks_ok_period++;
+		rds_block_valid(rds, rds->shift_reg);
 	} else {
 		/* Mismatch or Invalid - Try FEC */
 		uint32_t corrected_block;
@@ -12805,31 +12807,54 @@ static void rds_decoder_bit(rds_decoder_t *rds, int bit)
 			rds->errors = 0;
 			rds->sig_blocks_fec_period++;
 		} else {
-			/* FEC failed */
-			if (rds->debug) {
-				if (valid_syndrome)
-					LOGP(DRADIO, LOGL_DEBUG, "RDS SYNC: Block %c wrong offset (expected %c got %c) reg=%07X freq=%.2f clk_phi=%.4f\n",
-					     'A'+rds->block_idx, 'A'+rds->block_idx, 'A'+offset, rds->shift_reg,
-					     rds->freq_subcarrier, rds->clock_phi);
-				else
-					LOGP(DRADIO, LOGL_DEBUG, "RDS SYNC: Block %c no valid syndrome, FEC failed, reg=%07X freq=%.2f clk_phi=%.4f bit_in_blk=%d\n",
-					     'A'+rds->block_idx, rds->shift_reg,
-					     rds->freq_subcarrier, rds->clock_phi, rds->bit_count_in_block);
-			}
-			/* lost: its status says so (it kept the previous
-			 * group's, a server got the block as good) */
-			rds->block_status[rds->block_idx] = RDS_STATUS_ERROR;
-			rds->errors++;
-			rds->blocks_bad++;
-			rds->blocks_missing[rds->block_idx]++;
-			rds->group_error_count++;
-			rds->sig_blocks_bad_period++;
-			rds->sig_block_miss[rds->block_idx]++;
-			if (valid_syndrome)
-				rds->sig_block_wrongoff++;
+			rds_block_lost(rds, valid_syndrome, offset);
 		}
 	}
 
+	rds_block_next(rds);
+}
+
+/* the expected block received without error (reg: its 26 bits) */
+static void rds_block_valid(rds_decoder_t *rds, uint32_t reg)
+{
+	rds->blocks[rds->block_idx] = (reg >> 10) & 0xFFFF;
+	rds->group_mask |= (1 << rds->block_idx);
+	rds->block_status[rds->block_idx] = RDS_STATUS_VALID;
+	rds->blocks_ok++;
+	rds->nb_ok++;
+	rds->errors = 0;
+	rds->sig_blocks_ok_period++;
+}
+
+/* the expected block lost (no valid syndrome, FEC failed) */
+static void rds_block_lost(rds_decoder_t *rds, int valid_syndrome, uint16_t offset)
+{
+	if (rds->debug) {
+		if (valid_syndrome)
+			LOGP(DRADIO, LOGL_DEBUG, "RDS SYNC: Block %c wrong offset (expected %c got %c) reg=%07X freq=%.2f clk_phi=%.4f\n",
+			     'A'+rds->block_idx, 'A'+rds->block_idx, 'A'+offset, rds->shift_reg,
+			     rds->freq_subcarrier, rds->clock_phi);
+		else
+			LOGP(DRADIO, LOGL_DEBUG, "RDS SYNC: Block %c no valid syndrome, FEC failed, reg=%07X freq=%.2f clk_phi=%.4f bit_in_blk=%d\n",
+			     'A'+rds->block_idx, rds->shift_reg,
+			     rds->freq_subcarrier, rds->clock_phi, rds->bit_count_in_block);
+	}
+	/* lost: its status says so (it kept the previous
+	 * group's, a server got the block as good) */
+	rds->block_status[rds->block_idx] = RDS_STATUS_ERROR;
+	rds->errors++;
+	rds->blocks_bad++;
+	rds->blocks_missing[rds->block_idx]++;
+	rds->group_error_count++;
+	rds->sig_blocks_bad_period++;
+	rds->sig_block_miss[rds->block_idx]++;
+	if (valid_syndrome)
+		rds->sig_block_wrongoff++;
+}
+
+/* after a block: the next one, the group at its end, sync loss, BER */
+static void rds_block_next(rds_decoder_t *rds)
+{
 	/* Always advance expected block index */
 	rds->block_idx = (rds->block_idx + 1) & 0x03;
 
