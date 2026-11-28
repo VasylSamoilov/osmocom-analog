@@ -48,8 +48,9 @@ RULES = {
     "NUM": "STD -2 §4.3.1.3 p.18, -4 §10.2 p.31: per receiver the message number goes up by one (1..31); "
            "retransmission keeps it (-2 §4.3.1.3.1 p.18); the lastnum carries the latest (-2 §4.3.1.3.3 p.20); "
            "all submessages one number (-4 §10.4 p.33)",
-    "SUB": "STD -4 §10.4 p.33: submessages in order, AIT first (000/110) on the first only, the link counter the "
-           "bits still to send, down to the last",
+    "SUB": "STD -4 §10.4 p.33: submessages in order, the link counter the bits still to send, down to the last; "
+           "AIT 000/110 on the first only in the form of edition 2 (alpha2, numeric2), 001 in all in that of "
+           "edition 1 (alpha, numeric; -4 ed.1 §11.4 p.30)",
     "SUB-SPACING": "STD -4 §10.4 p.34: the time between submessages not more than from the start of an active "
                    "cycle to the start of the next (HNL/ENL) plus one minute",
     "HNL": "STD -4 §11.4 p.36 Table 19: initial addresses only in the receiver's active cycles (the HNL (home) / "
@@ -687,6 +688,12 @@ def check(sc, lines, allow_refused=False):
                 c("SUB-SPACING")
             if m["first"] != (1 if j == 0 else 0):
                 v("SUB", b, 0, f"long {cid}: submessage {j + 1} first={m['first']}")
+            # the AIT by the form: edition 1 (alpha, numeric) 001 in all (-4 ed.1 §11.4 p.30);
+            # edition 2 (alpha2, numeric2) 000 / 110 first, 001 / 101 the others (Table 10 p.20)
+            if "ait" in m:
+                ok = ({0, 6} if j == 0 else {1, 5}) if m.get("ed2") else {1}
+                if m["ait"] not in ok:
+                    v("SUB", b, 0, f"long {cid}: submessage {j + 1} AIT {m['ait']:03b}, edition {2 if m.get('ed2') else 1} form")
             if exp is not None and m["link"] != exp:
                 v("SUB", b, 0, f"long {cid}: link counter {m['link']}, expected {exp}")
             exp = m["link"] - m["bits"]

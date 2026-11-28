@@ -1158,6 +1158,27 @@ static void test_long(void)
 		      && strstr(ermes_rx_msg_str(m), "edition 1 form"),
 		      "long alpha message, edition 1 form: %s (%d parts AIT 001, %d gaps)", m ? ermes_rx_msg_str(m) : "missing", ait1, gaps);
 	}
+	/* edition 1 form, its last part lost, then another message with the same number: its first
+	 * part's link counter is more than the bits left - a new message, the one before incomplete */
+	conf_pos = 0;
+	long_batches(p, 30 * 7, 3);
+	{
+		ermes_page_t q = p;
+
+		q.text = "Second message of the same number, edition 1 form, in two parts of thirty.";
+		long_batches(q, 30 * 7, -1);
+		conf_run(0);
+		m = NULL;
+		for (i = 0; i < rx_ngot; i++) {
+			if (rx_got[i].kind == ERMES_RX_LONG && !rx_got[i].long_why && !strcmp(rx_got[i].text, q.text))
+				m = &rx_got[i];
+		}
+		CHECK(m && count_kind(ERMES_RX_LONG) == 2 && rx_find(CONF_NEC, ERMES_RX_LONG)->long_why
+		      && strstr(rx_find(CONF_NEC, ERMES_RX_LONG)->long_why, "link counter went up"),
+		      "edition 1 form, a new message of the same number after a lost last part: %s / %s",
+		      rx_find(CONF_NEC, ERMES_RX_LONG) ? ermes_rx_msg_str(rx_find(CONF_NEC, ERMES_RX_LONG)) : "missing",
+		      m ? "the second complete" : "the second missing");
+	}
 	p.ed2 = 1;
 
 	/* alpha and alpha2 of one text back to back: the same text codes (the text cache: no edition

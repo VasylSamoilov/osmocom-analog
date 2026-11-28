@@ -162,7 +162,7 @@ void print_help(const char *arg0)
 	printf("        Run the network clock from this local time at start instead of the\n");
 	printf("        system clock: the minute (cycle), subsequences and the time, date and\n");
 	printf("        year in the SSI follow it. (default: the system clock)\n");
-	printf(" -y --type tone | numeric | alpha | numeric2 | alpha2\n");
+	printf(" -y --type tone | numeric | alpha | numeric2 | alpha2 (ed.2)\n");
 	printf("        Type of pages without a type (see the FIFO types). (default %s)\n",
 	       ermes_type_name(ermes_default_opts.category, ermes_default_opts.ed2));
 	printf("    --urgent\n");
@@ -252,11 +252,12 @@ void print_help(const char *arg0)
 	printf("                   message sent once through a common temporary address\n");
 	printf("          type     tone|numeric|alpha: edition 1 payloads, for every pager\n");
 	printf("                   (the basic character set, long messages with AIT 001 in\n");
-	printf("                   all); numeric2|alpha2: edition 2 payloads (ETS 300 133-4\n");
-	printf("                   1997: optional sets with their indication, long messages\n");
-	printf("                   with AIT 000/110 first), only to receivers with edition=2\n");
-	printf("                   in the book; lastnum; empty: -y. (transparent and\n");
-	printf("                   transparent2 are not supported)\n");
+	printf("                   all); numeric2|alpha2 (ed.2): edition 2 payloads (ETS\n");
+	printf("                   300 133-4 1997: optional sets with their indication, long\n");
+	printf("                   messages with AIT 000/110 first), only to receivers with\n");
+	printf("                   edition=2 in the book; lastnum; empty: -y. (transparent\n");
+	printf("                   and transparent2 are not supported.) The decoder reads\n");
+	printf("                   the payloads of both editions always.\n");
 	printf("          options  space-separated key=value pairs:\n");
 	printf("                   priority=1-3  urgent=0|1  alert=0-7\n");
 	printf("                   charset=<vendor-model-charset> (alpha, alpha2 only; an\n");

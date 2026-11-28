@@ -197,6 +197,10 @@ static void numbers(ermes_rx_t *rx, ermes_rx_msg_t *m)
 		return;
 	}
 	if (m->number == rx->seen[i].number) {
+		/* a following part (AIT 001/101) with no long message of its number under way: one
+		 * whose earlier part was cut off (lock lost), not a repeat */
+		if (m->kind == ERMES_RX_SUBMESSAGE && m->ait != ERMES_AIT_LONG_FIRST && m->ait != ERMES_AIT_LONG_CS_FIRST)
+			return;
 		m->repeat = (h == rx->seen[i].text_hash) ? 1 : 2;
 		return;
 	}
@@ -445,9 +449,14 @@ static void long_part(ermes_rx_t *rx, ermes_rx_batch_t *b, const ermes_rx_msg_t 
 	 * one of its number under way (begun with AIT 000 in edition 2, with 001 in edition 1), else
 	 * it begins one in the form of edition 1 (AIT 001 in all, -4 ed.1 §11.4 p.30). */
 	s = long_find(rx, m);
-	/* a first submessage of the same number: a new message, the one before did not end */
+	/* a first submessage of the same number: a new message, the one before did not end; so is a
+	 * part whose link counter is more than the bits left (it only goes down) - in the edition 1
+	 * form, where no AIT 000 marks the start */
 	if (s < ERMES_RX_LONG_SLOTS && first) {
 		long_report(rx, b, s, "a new first submessage with its number came before its end");
+		s = ERMES_RX_LONG_SLOTS;
+	} else if (s < ERMES_RX_LONG_SLOTS && m->link_counter > rx->lng[s].expect) {
+		long_report(rx, b, s, "a new message with its number came before its end (its link counter went up)");
 		s = ERMES_RX_LONG_SLOTS;
 	}
 	if (s == ERMES_RX_LONG_SLOTS) {

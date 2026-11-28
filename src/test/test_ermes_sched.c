@@ -291,8 +291,15 @@ static void trace_batch(const ermes_t *ermes, const ermes_batch_time_t *t, const
 			printf(",\"ctap\":%d", p->group_pointer - 1);
 		else if (ermes_is_cta(p->local_address))
 			printf(",\"ctap\":%d", (int)(p->local_address & 0xf));
-		if (p->sub_bits)
-			printf(",\"first\":%d,\"link\":%d,\"bits\":%d", !p->sub_from, p->sub_total - p->sub_from, p->sub_bits);
+		if (p->sub_bits) {
+			uint32_t h[2];
+
+			/* the AIT on the air: the form of edition 1 (AIT 001 in all, types alpha and
+			 * numeric) or 2 (000/110 first, alpha2 and numeric2) */
+			ermes_header_words(p, h);
+			printf(",\"first\":%d,\"link\":%d,\"bits\":%d,\"ed2\":%d,\"ait\":%d", !p->sub_from,
+			       p->sub_total - p->sub_from, p->sub_bits, p->ed2, (int)((h[1] >> 4) & 7));
+		}
 		if (p->last_number)
 			printf(",\"auto\":%d", filler);
 		if (!p->last_number && !p->group_pointer && !strcmp(kind, "page"))

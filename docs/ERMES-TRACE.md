@@ -89,9 +89,11 @@ One per time slot per channel, in the order built:
   - `page`: an individual message (AII 0, or AIT 100 AIN 0010 with a character set);
   - `pointer`: group stage 2 (AII 1, AIT 111, AIN = `ctap`);
   - `text`: group stage 3, the message to the CTA of `ctap`, number 0;
-  - `sub`: a submessage of a long message (AII 1, AIT 000/110 first, 001/101 others; §10.4 p.33),
-    with `first` 1/0, `link` (the link counter: bits still to send, this one's included) and
-    `bits` (the message bits it carries);
+  - `sub`: a submessage of a long message (AII 1; §10.4 p.33), with `first` 1/0, `link` (the
+    link counter: bits still to send, this one's included), `bits` (the message bits it
+    carries), `ed2` (1: the form of edition 2, types alpha2/numeric2, AIT 000/110 first and
+    001/101 the others; 0: that of edition 1, types alpha/numeric, AIT 001 in all, -4 ed.1
+    §11.4 p.30) and `ait` (the AIT in its header);
   - `lastnum`: AII 1, AIT 100, AIN 0001 (-2 §4.3.1.3.3), `auto` 1 for the automatic filler.
   - `num`: the message number in the header; `cw`: codewords in this batch (header to its closing
     delimiter; one that runs on: to the end of the partition); `runs_on`: 1 if it continues in the
