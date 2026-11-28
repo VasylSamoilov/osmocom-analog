@@ -65,7 +65,11 @@ RULES = {
     # --- USER ---
     "MEMBER-EXCL": "USER (docs/ERMES.md Group calls, Members): from the call's start until the batch after the "
                    "text has gone out on its channel a member gets no other page and no lastnum (a rest already "
-                   "running and the submessages of a long message under way go on)",
+                   "running and the submessages of a long message under way go on, but such a submessage never "
+                   "runs on: docs/SDR-CLOCK-CALIBRATION.md 'a member with open entries never runs on')",
+    "LONG-EXCL": "USER (--long-exclusive, docs/ERMES.md Long messages): after a long message's first submessage "
+                 "until its last its receiver gets nothing else - no page, lastnum, other long message's "
+                 "submessage, nor a group call's initial address or pointer",
     "MEMBER-ONE-CALL": "USER (docs/ERMES.md Members): a receiver is in one call at a time: its initial address for "
                        "a second call only after the first call's text has gone out on its channel",
     "ENTRY-FIRST": "USER (docs/ERMES.md With other traffic): only a rest already running comes before the group "
@@ -589,8 +593,51 @@ def check(sc, lines, allow_refused=False):
             c("MEMBER-EXCL")
             if fr <= b <= to:
                 if m["kind"] == "sub" and long_started.get(m["id"], b) < fr:
+                    # (its long message goes on between the entries, but never runs on: it would
+                    # be busy past its entries - RUNON-ALLOWED excuses it on that ground)
+                    if m.get("runs_on"):
+                        v("MEMBER-EXCL", b, ch, f"submessage to {m['la']} (id {m['id']}) runs on during call "
+                          f"{cid} ({fr}..{to})")
                     continue
                 v("MEMBER-EXCL", b, ch, f"{m['kind']} to {m['la']} (id {m['id']}) during call {cid} ({fr}..{to})")
+    # ---- LONG-EXCL: with --long-exclusive nothing else to a receiver while its long message is
+    # under way (after its first submessage until its last; RUNON-ALLOWED and DONE excuse the
+    # waits on that ground) ----
+    if int(sc.opt.get("long-exclusive", 0)):
+        lspan = {}      # la -> [(first, last, id)]
+        for cid, subs in sub_seen.items():
+            q = queued.get(cid)
+            if not q:
+                continue
+            last = subs[-1][0] if not (end and cid in end["queue"]) else 1 << 60
+            lspan.setdefault(int(q["la"], 16), []).append((subs[0][0], last, cid))
+        for b, _, i, ch, m, bt in msg_order:
+            la = int(m["la"], 16)
+            if m["kind"] not in ("page", "lastnum", "sub", "pointer"):
+                continue
+            for f, t, cid in lspan.get(la, []):
+                if m["id"] == cid:
+                    continue
+                c("LONG-EXCL")
+                # (in the batch of the first submessage: one after it in the air order, the
+                # number after it)
+                if b == f:
+                    k = next((j for j, x in enumerate(bt["msgs"]) if x["kind"] == "sub" and x["id"] == cid), None)
+                    if k is not None and i > k:
+                        v("LONG-EXCL", b, ch, f"{m['kind']} to {m['la']} (id {m['id']}) after the first submessage "
+                          f"of long message {cid} in its batch")
+                if f < b <= t:
+                    v("LONG-EXCL", b, ch, f"{m['kind']} to {m['la']} (id {m['id']}) while long message {cid} "
+                      f"is under way ({f}..{t})")
+        for bt in batches:
+            for x in bt["ia"]:
+                if x["for"] not in ("stage1", "fig16"):
+                    continue
+                for f, t, cid in lspan.get(int(x["la"], 16), []):
+                    c("LONG-EXCL")
+                    if f < bt["b"] <= t:
+                        v("LONG-EXCL", bt["b"], bt["ch"], f"group call {x['id']}'s initial address to {x['la']} "
+                          f"while long message {cid} is under way ({f}..{t})")
     for la, ws in windows.items():
         # (only the calls it got its initial address in: a member dropped before that was never
         # addressed in that call)
