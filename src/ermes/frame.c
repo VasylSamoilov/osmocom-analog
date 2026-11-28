@@ -172,12 +172,13 @@ void ermes_header_words(const ermes_page_t *page, uint32_t info[2])
 	} else if (page->sub_bits) {
 		/* §10.4 p.33, §5.5.1.2.1 Table 10/11 p.20: a submessage of a long message, AII 1, AIT
 		 * 000/001 (first/other) or with an additional character set 110/101; AIN = UMI and
-		 * the alert type, the same for all submessages */
+		 * the alert type, the same for all submessages. Edition 1: AIT 001 in all, the same
+		 * AIN and AIF (-4 ed.1 §6.5.1.2.1 p.18, §11.4 p.30-31) */
 		field(&h, 1, FLAG_BITS);
 		if (page_csi(page))
 			field(&h, page->sub_from ? ERMES_AIT_LONG_CS_OTHER : ERMES_AIT_LONG_CS_FIRST, ERMES_AIT_BITS);
 		else
-			field(&h, page->sub_from ? ERMES_AIT_LONG_OTHER : ERMES_AIT_LONG_FIRST, ERMES_AIT_BITS);
+			field(&h, (page->sub_from || !page->ed2) ? ERMES_AIT_LONG_OTHER : ERMES_AIT_LONG_FIRST, ERMES_AIT_BITS);
 		field(&h, (page->urgent << ERMES_ALERT_BITS) | page->alert, ERMES_AIN_BITS);
 	} else if (page_csi(page)) {
 		/* §5.5.1.2.3 Table 15 p.22: AII 1, AIT 100, AIN 0010, the character set for the
@@ -978,8 +979,9 @@ const char *ermes_page_str(const ermes_page_t *page)
 		snprintf(buf, sizeof(buf), "%s, retransmission of the latest message number",
 			 (page->number < 0) ? "latest number taken when sent" : number);
 	else
-		snprintf(buf, sizeof(buf), "%s, %s%s%s%s, %s, alert type %d", number,
-			 ermes_category_name(page->category), text[0] ? " \"" : "", text, text[0] ? "\"" : "",
+		snprintf(buf, sizeof(buf), "%s, %s%s%s%s%s, %s, alert type %d", number,
+			 ermes_category_name(page->category), page->ed2 ? "2" : "",
+			 text[0] ? " \"" : "", text, text[0] ? "\"" : "",
 			 page->urgent ? "urgent" : "not urgent", page->alert);
 	if (page->external) {
 		size_t len = strlen(buf);
@@ -989,9 +991,9 @@ const char *ermes_page_str(const ermes_page_t *page)
 	if (page->sub_bits) {
 		size_t len = strlen(buf);
 
-		snprintf(buf + len, sizeof(buf) - len, ", %s submessage of a long message, link counter %d, its %d bits of %d",
-			 page->sub_from ? "a following" : "the first", page->sub_total - page->sub_from, page->sub_bits,
-			 page->sub_total);
+		snprintf(buf + len, sizeof(buf) - len, ", %s submessage of a long message%s, link counter %d, its %d bits of %d",
+			 page->sub_from ? "a following" : "the first", page->ed2 ? "" : " (edition 1 form, AIT 001)",
+			 page->sub_total - page->sub_from, page->sub_bits, page->sub_total);
 	}
 	if (page_csi(page)) {
 		size_t len = strlen(buf);

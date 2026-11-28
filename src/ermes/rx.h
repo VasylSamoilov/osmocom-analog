@@ -73,6 +73,9 @@ typedef struct ermes_rx_msg {
 	int		chars_bad;	/* or not decodable (shown as '?') */
 	uint8_t		char_state[ERMES_RX_TEXT]; /* per character: 0 ok, 1 corrected, 2 bad (as pocsag) */
 	int		character_set;	/* AIF character set indicator (Table 15 AIN 0010, long), -1 none */
+	int		edition;	/* long message: its form, 2 = AIT 000/110 first and 001/101 the
+					 * others (-4 ed.2 §10.4 p.33), 1 = AIT 001 in all (-4 ed.1 §11.4
+					 * p.30, or an ed.2 one whose first part was lost) */
 	int		repeat;		/* number seen before for this receiver: 1 same text, 2 other text */
 	int		missing_from, missing_to; /* numbers skipped before this one (0 = none) */
 	int		no_eom;		/* alpha: no end of message found (its codeword in error, or cut) */
@@ -158,6 +161,7 @@ typedef struct ermes_rx {
 		uint32_t	la;
 		int		opid, external, number, category, urgent, alert, character_set;
 		int		first;		/* its first submessage (AIT 000/110) was received */
+		int		begun_ait;	/* the AIT of the part it began with (001: ed.1 form) */
 		int		total;		/* link counter of the first one received */
 		int		expect;		/* link counter the next one should have */
 		int		parts;

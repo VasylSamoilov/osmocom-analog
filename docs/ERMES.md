@@ -184,7 +184,10 @@ address,type,options,message
 ```
 
 - `address`: as in Addresses (`3247680`, `0x318E40`, `nec-C63900`).
-- `type`: `tone`, `numeric` or `alpha` (or `t`, `n`, `a`). Empty: `-y`.
+- `type`: `tone`, `numeric` or `alpha` (or `t`, `n`, `a`): edition 1
+  payloads, safe for every pager; `numeric2` or `alpha2`: the same message
+  with edition 2 payloads, only to receivers with `edition=2` in the book
+  (see Editions 1 and 2). Empty: `-y`.
   Two more types are commands, not pages: `lastnum` (the latest message
   number again, see Message numbers) and `book` (change the receiver's book
   entry, see Subscriber book).
@@ -201,14 +204,14 @@ lines without them:
 | `priority`            | 1..3  | 2       | `--priority`                 | queue order: 1 before 2 before 3, arrival order within one priority (ETS 300 133-2 §4.3.2); nothing on the air |
 | `urgent`              | 0..1  | 0       | `--urgent` (sets 1)          | urgent message indicator, UMI (§5.5.1.1 Table 9) |
 | `alert`               | 0..7  | 0       | `--alert`                    | alert type (Table 9); what each type sounds like is up to the pager |
-| `charset`             | a codepage name | `--charset` | `--charset`       | codepage of an alphanumeric message (see Codepages) |
+| `charset`             | a codepage name | `--charset` | `--charset`       | codepage of an alphanumeric message (see Codepages; `alpha`, `alpha2` only, an optional set of the standard **(ed.2)** `alpha2` only) |
 | `retransmit`          | 0..15 | 0       | `--retransmit`               | times the page is sent again after the first, with the same number (ETS 300 133-2 §4.3.1.3.1) |
 | `retransmit_window`   | 1..3600 | 300   | `--retransmit-window`        | seconds from the first to the last transmission; the repeats are spread evenly over it (ETS 300 133-2 §4.3.1.3.1, default 5 min) |
 | `cycle`               | 0..59 | any     | -                            | only in this cycle (minute of the hour); refused if the receiver does not listen in it (its HNL/ENL, -4 §11.4) |
 | `ssn`                 | 0..4  | any     | -                            | only in this subsequence of a cycle |
 | `last`                | 0..1  | 0       | -                            | 1: the message goes last in its batch, behind messages to higher local addresses (the standard sets no order, §5.5; a receiver that stops searching at a higher address misses it - the NEC PA3E6-1A did); a batch-wide placement key: several `last=1` pages to different receivers share the end of a batch, ascending among themselves; nothing more to that receiver after it in the batch |
 | `at`                  | HH:MM[:SS] | now | -                            | deferred delivery (ETS 300 133-3 §6.1.2.7): not before this local time of the network clock (the next one, today or tomorrow); the number is given when it is sent; not with `priority=1` (refused: "priority 1 service cannot be activated", ETS 300 133-2 §4.3.6.2 p.32), a book priority 1 becomes 2 |
-| `submessage`          | 0..1023 | 0     | `--submessage`               | a longer text is sent as a long message in submessages of this many characters (see Long messages); 0 = off |
+| `submessage`          | 0..1023 | 0     | `--submessage`               | a longer text is sent as a long message in submessages of this many characters (see Long messages: `alpha`/`numeric` in the form of edition 1, `alpha2`/`numeric2` in that of edition 2); 0 = off |
 | `opid`                | zone-country-operator | none | -              | the page is for a visiting receiver of that home operator (see Visiting receivers) |
 
 `cycle`, `ssn`, `last` and `at` are for individual pages (a group call
@@ -326,10 +329,22 @@ A long message (ETS 300 133-4 §10.4 p.33-34) is a message split into
 submessages, each sent as a message of its own: initially addressed in a
 batch of the receiver's type, with the same message number, and a link
 counter in its AIF, the bits of the message still to be sent (§5.5.1.2.1
-p.20: AII 1, AIT 000 for the first submessage, 001 for the others, 110/101
-with an additional character set; AIN = urgent and alert type; AIF =
-category 2 bits, link counter 16 bits, with a character set 5 bits and 2
-reserved). An alphanumeric submessage ends with EOM and its fill; a numeric
+p.20: AII 1; AIN = urgent and alert type; AIF = category 2 bits, link
+counter 16 bits, with a character set 5 bits and 2 reserved). The AIT
+depends on the edition:
+
+| Type | Form | AIT | Source |
+|---|---|---|---|
+| `alpha`, `numeric` | edition 1 | 001 in every submessage, the first included | -4 ed.1 §6.5.1.2.1 p.18, §11.4 p.30-31 (the same 10000 bit example, AIT 001 three times, the same AIF) |
+| `alpha2`, `numeric2` | edition 2 | 000 the first, 001 the others; 110 / 101 with an optional character set | -4 ed.2 Table 10 p.20, §10.4 p.33-34 |
+
+The link counter is the same in both (ed.1 p.30: "the number of bits of the
+message that remain to be transmitted"). On the NEC PA3E6-1A (edition 1, on
+air 2026-11-28) the edition 2 form lost its first part (AIT 000 is reserved
+in edition 1) and every AIT 001 part showed as a message of its own; the
+edition 1 form is expected to show the same way, each part a message - the
+pager does not put them together. That is how it behaves, not a fault of
+the network. An alphanumeric submessage ends with EOM and its fill; a numeric
 one ends on a codeword without filler, except the last (§5.5.4 p.23). The
 receiver counts the bits (no EOM, no fill): zero left and the first
 submessage seen = complete.
@@ -364,18 +379,23 @@ logged if the limit is ever exceeded. Not with `retransmit` and not for group ca
 nec-C63900,alpha,submessage=40,A text of 120 characters goes in three submessages of 40 ...
 ```
 
-The receiver puts the submessages of a receiver together and logs the
-whole message once more as `long message of N submessages, B bits;
-complete`, or INCOMPLETE with why: the first submessage not received, one
-in between not received (its link counter does not follow on; `<..>` where
-it is missing), a new message before the end, or no further submessage in
-61 min (the longest active-cycle period, HNL/ENL 5, plus one minute; the
-receiver does not know the pager's HNL).
-
-Edition 1 (1992, p.18) has one AIT, 001, for every submessage; AIT 000 is
-reserved there. A pager built to edition 1 (perhaps the NEC PA3E6-1A) may
-not take the first submessage of edition 2: not tried yet (TEST_BACKLOG
-L1). PDW does not decode long messages (it shows the AIF as text).
+The receiver puts the submessages together per receiver and message
+number: several long messages to one receiver may be under way at once,
+their submessages alternating (on air 2026-11-28: an alpha2 and a numeric2
+one to the same pager), and a message of another number ends none of them.
+It logs the whole message once more as `long message of N submessages, B
+bits; complete`, or INCOMPLETE with why: one in between not received (its
+link counter does not follow on; `<..>` where it is missing), a new first
+submessage of the same number before the end, the first of a message with
+an optional set (AIT 110) not received, or no further submessage in 61 min
+(the longest active-cycle period, HNL/ENL 5, plus one minute; the receiver
+does not know the pager's HNL). Both forms are decoded, always: an AIT 000
+or 110 part begins an edition 2 message; an AIT 001 part continues the one
+of its receiver and number under way, else it begins one in the edition 1
+form (logged `edition 1 form (AIT 001 in all)`). The one case the two can't
+be told apart: an edition 2 message whose first part (AIT 000) was lost
+shows as a complete edition 1 message from its second part on.
+PDW does not decode long messages (it shows the AIF as text).
 
 ### Several messages to one pager
 
@@ -534,6 +554,7 @@ The paging category is sent in the message header (§5.5.1.1 Table 9).
 | `tone`    | none: an alert only; a text is dropped | - |
 | `numeric` | 4 bits a character (ETS 300 133-2 Table B.1) | spaces fill the last codeword |
 | `alpha`   | 7 bits a character (Table B.3, or `--charset`) | EOM (DC1) and EOM fill (§5.5.4) |
+| `numeric2`, `alpha2` | **(ed.2)** as `numeric`, `alpha`, with the edition 2 payloads: an optional character set with its indication, long messages with AIT 000/110 first (see Editions 1 and 2); only to receivers with `edition=2` | as above |
 
 Numeric characters, the 16 codes of Table B.1:
 
@@ -549,15 +570,67 @@ Transparent data (category 11) is part of the standard, but not offered:
 Limits: 1023 bytes of text per message (above), numeric characters only in
 numeric pages, codepage characters only in alphanumeric pages.
 
+## Editions 1 and 2
+
+ETS 300 133-4 has two editions: 1 (July 1992) and 2 (November 1997). Older
+pagers, the NEC PA3E6-1A among them, are built to edition 1 and take some
+edition 2 payloads wrongly (on air 2026-11-28: the first part of an edition
+2 long message lost, the rest shown as separate messages; an edition 2
+character set indication dropped and the pager hung). So the encoder sends
+edition 2 payloads only as their own message types, `alpha2` and
+`numeric2`, and only to receivers with `edition=2` in the book; `tone`,
+`numeric` and `alpha` are edition 1 payloads, safe for every pager. There is
+no network-wide switch: the type says what a message is. The decoder reads
+both editions always, as a monitor.
+
+What differs (page numbers are the PDF pages of the two editions):
+
+| Feature | Edition 1 (1992) | Edition 2 (1997) | Sent (TX) | Decoded (RX) |
+|---|---|---|---|---|
+| Long message, the first submessage's AIT | 001, as all the others (§6.5.1.2.1 p.18, §11.4 p.30-31) | 000 first, 001 the others (Table 10 p.20, §10.4 p.33) | `alpha`/`numeric`: 001 in all; `alpha2`/`numeric2`: 000 first | both, always |
+| Long message with an optional character set (AIT 110 / 101) | none (110, 101 reserved, p.18) | Table 10 p.20, AIF + set 5 + 2 reserved | **(ed.2)** `alpha2` with an optional set only | always |
+| Character set indication (AIT 100 AIN 0010) | AIF of 5 bits, the sets "for future definition" (§6.5.1.2.3 p.19) | AIF of 11 bits: UMI, alert, set, category (Table 15, Fig.13 p.22) | **(ed.2)** `alpha2` with an optional set only | the 11 bit form, always |
+| Optional character sets (-2 Annex B, e.g. Cyrillic 00101) | none defined in -4 (p.19); -2 of 1992 is not in our index | -2 ed.2 Tables B.5..B.14 (Cyrillic B.13 p.62) | **(ed.2)** `alpha2` only | always |
+| SSI version, SSIT 0010, and the 13 SSIT values in turn | only 0000 and 0001, the rest reserved (§6.3.2 p.15) | Table 4 p.16, §5.3.2.1 p.16, version compatibility §4.6 p.14 | **(ed.2)** `--ssi cycle` only (a test mode); the network sends 0000/0001 (an I1 01.00 network) | always |
+| Numeric long message: fill in the first and middle submessages | spaces fill every message (§6.5.3 p.20) | no fill there, only in the last (§5.5.4 p.23) | the same bits in both: those submessages end on a codeword (9 digits each), nothing to fill | both |
+| Time between submessages | no limit | active-cycle period plus one minute (§10.4 p.34) | kept for both forms (stricter is safe) | 61 min time-out for both |
+| OPID then AIF | "preceded by the OPID" (§6.5.2 p.20) | "immediately follow" (§5.5.2 p.22) | the same bits | - |
+| Message number 00000 with numbering off | group calls only (§6.5.1 p.17) | also "when the message numbering is deactivated" (Table 8 p.19) | not sent (numbers always on) | - |
+| Remote programming (AIT 010), F = 10 | "remove all additional data" (p.19) | "restore default values" (Table 13 p.21) | not sent | shown as other information |
+| Channel numbers | n = 0..15 from 169.425 MHz (§9.2 p.23) | n = 1..16 from 169.400 MHz (§8.2 p.25): the same frequencies | `-k` counts as edition 2 | - |
+
+The same in both editions (checked on the pages): the batch structure,
+preamble and SW1, the system information (country, operator, PA, ETI, BAI,
+FSI, cycle, subsequence, batch), the address partition (descending
+initial addresses, APT), BCH(30,18) and interleaving, the modulation, the
+message header and its VIF (category, UMI, alert), the retransmission of
+the latest message number (AIT 100 AIN 0001), group calls through CTAPs
+(AIT 111, the three stages), EB and the OPID, messages continued in
+further batches, HNL/ENL battery saving, the 12 s search time-out and the
+SSI types 0000 and 0001.
+
 ## Codepages
 
-Alphanumeric pages are coded with a codepage of 128 characters (7 bits). The
-ERMES codepages:
+Alphanumeric pages are coded with a codepage of 128 characters (7 bits).
+There are two kinds:
 
-| Name                         | Use |
-|------------------------------|-----|
-| `generic-generic-standard`   | the ERMES character set, ETS 300 133-2 Table B.3: the default (indicator 00000) |
-| `generic-generic-cyrillic`   | the optional Cyrillic set, ETS 300 133-2 Table B.13 p.62 (indicator 00101): Russian, Ukrainian (Є І Ї Ґ), Byelorussian (Ў), Serbian/Macedonian letters, digits and signs; no Latin letters, no `$ & @` |
+- the standard's sets (ETS 300 133-2 Annex B), each with its indicator: the
+  basic set 00000, sent without an indication (editions 1 and 2, types
+  `alpha` and `alpha2`), and the optional sets, sent with the 11 bit
+  indication of edition 2 - **(ed.2)**, type `alpha2` only;
+- pager codepages: a pager's own glyphs for the 7 bit codes (national or
+  vendor variants, as in POCSAG and FLEX), no indication on the air: types
+  `alpha` and `alpha2`, edition 1 safe. None is built yet.
+
+| Name                         | Kind | Use |
+|------------------------------|------|-----|
+| `generic-generic-standard`   | the standard's basic set, editions 1 and 2 | ETS 300 133-2 Table B.3: the default (indicator 00000) |
+| `generic-generic-cyrillic`   | **(ed.2)** the standard's optional set, `alpha2` only | ETS 300 133-2 Table B.13 p.62 (indicator 00101): Russian, Ukrainian (Є І Ї Ґ), Byelorussian (Ў), Serbian/Macedonian letters, digits and signs; no Latin letters, no `$ & @` |
+
+A codepage is for alphanumeric pages only: `charset=` on `numeric`,
+`numeric2` or `tone` is refused, and an optional set on `alpha` is refused
+(send it as `alpha2`). `--charset` with an optional set applies to `alpha2`;
+`alpha` pages then keep to the basic set.
 
 Numeric pages have no codepage: numeric is a message type with one fixed set
 of 16 characters (Table B.1, see Message formats), as in the other paging
@@ -577,15 +650,20 @@ it; for a visiting receiver right after its 13-bit OPID (§5.5.2). A page in
 the standard set (00000) has no indication: every alphanumeric receiver has
 it (-2 B.2 p.46), and the header stays the plain one of Fig.11.
 
-Example: `nec-C63900,alpha,charset=generic-generic-cyrillic,Привіт, Ґалю!`.
-A pager without the optional set may show it wrong or not at all: the
-standard does not say what such a receiver does. The other optional sets of
+Example: `nec-C63900,alpha2,charset=generic-generic-cyrillic,Привіт, Ґалю!`
+(with `edition=2` in the receiver's book line). A pager without the optional
+set may show it wrong or not at all: the standard does not say what such a
+receiver does. An edition 1 pager takes the indication wrongly: edition 1
+has a 5 bit AIF for AIN 0010 and no sets ("for future definition", -4 ed.1
+§6.5.1.2.3 p.19); the NEC PA3E6-1A dropped two such pages and then hung
+until it was recovered by hand (on air 2026-11-28). The other optional sets of
 Annex B (00001..00100, Tables B.5..B.12) are not built yet.
 
 The receiver decodes the text of a message with an indication in the set it
 names (00000 = Table B.3, 00101 = B.13), whatever `--charset` says; a set it
 has no table for shows every code as `<0xNN>`. The log line says
-`character set N`.
+`character set N`. It reads AIN 0010 always in the 11 bit form of edition 2
+(no edition 1 network sends the 5 bit form meaningfully: it had no sets).
 
 The standard table has ASCII letters, digits and most signs, LF and CR, and
 `@ £ $ ¥ è é ù ì ò ç Ø ø Å å Δ Φ Γ Λ Ω Π ψ Σ θ Ξ Æ æ ß É ¤ ¡ Ä Ö Ñ Ü § ¿ ä ö
@@ -611,8 +689,9 @@ subsequence starts every 12 s (§4.1).
 
 The other `--ssi` modes (`alternate`, `strict`, `pairs`, `cycle`,
 `zone-hour-date`, `day-month-year`) are for receiver tests only, not for a
-network. `cycle` sends the 13 SSI types of edition 2; edition 1 pagers
-cannot use it.
+network. `cycle` **(ed.2)** sends the 13 SSI types of edition 2 with the
+version (SSIT 0010); edition 1 pagers cannot use it (edition 1 has only
+0000 and 0001, -4 ed.1 §6.3.2 p.15). It is a test mode, never the default.
 
 The network behaves as an I1 version 01.00 network (§4.6): only SSI types
 0000 and 0001, no version (0010).
@@ -679,9 +758,10 @@ Table 62 p.153; a key not given = no restriction:
 | `priorities` | e.g. `23` | the priorities a calling party may choose for it (-2 §4.4.3 p.35: 1 and 3 on registration); another one is not valid and the page goes with `priority` (or 2), with a notice (-3 p.33: a call is processed even if a requested service is not valid) |
 | `umi` | 0..1 | urgent message indication subscribed (-3 §6.1.2.6 p.38): with 0 an urgent page is sent not urgent, with a notice |
 | `charsets` | e.g. `5` or `1,5` | the additional character sets it has: an alphanumeric page in another one is not delivered; the basic set 00000 always goes |
+| `edition` | 1..2 | the edition of ETS 300 133-4 the receiver is built to: `alpha2`/`numeric2` (edition 2 payloads) go only to `edition=2`; missing, and for a receiver not in the book: 1 (an edition 2 page to it is refused, with why) |
 
 A group call leaves out the members that can't take its message (type,
-length, character set) and goes on for the others; its alert and priority
+length, character set, edition) and goes on for the others; its alert and priority
 are the call's own. A visitor's line has its own profile.
 
 While the network runs, the FIFO type `book` changes an entry, with the same

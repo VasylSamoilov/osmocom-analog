@@ -1052,7 +1052,7 @@ static void test_long(void)
 	static const char *alpha = "Long message test: four submessages of thirty characters each, "
 				   "put together by the link counter. END";
 	static const char *digits = "0123456789012345678901234567-";
-	ermes_page_t p = { .local_address = CONF_NEC, .number = 9, .category = ERMES_CAT_ALPHA, .urgent = 1, .alert = 4 };
+	ermes_page_t p = { .local_address = CONF_NEC, .number = 9, .category = ERMES_CAT_ALPHA, .urgent = 1, .alert = 4, .ed2 = 1 };
 	uint32_t h[2], aif[3], msg[190], ia_nec = CONF_NEC >> 4, d[64];
 	const ermes_rx_msg_t *m;
 	int n, i, nd;
@@ -1072,6 +1072,21 @@ static void test_long(void)
 	p.sub_from = 7000;
 	p.sub_bits = 3000;
 	CHECK(ermes_aif_words(&p, aif) == 1 && aif[0] == bits("10 00 00 10 11 10 11 10 00"), "p.34 third AIF %05x", aif[0]);
+	/* edition 1 (-4 ed.1 §11.4 p.30-31, the same example): AIT 001 in all three, the first
+	 * included; the same AIN and AIF (the link counter) */
+	p.ed2 = 0;
+	for (i = 0; i < 3; i++) {
+		static const int from[3] = { 0, 2000, 7000 }, len[3] = { 2000, 5000, 3000 };
+		static const char *const lc[3] = { "10 00 10 01 11 00 01 00 00", "10 00 01 11 11 01 00 00 00",
+						    "10 00 00 10 11 10 11 10 00" };
+
+		p.sub_from = from[i];
+		p.sub_bits = len[i];
+		ermes_header_words(&p, h);
+		CHECK((h[1] & 0xFF) == bits("1 001 1100") && ermes_aif_words(&p, aif) == 1 && aif[0] == bits(lc[i]),
+		      "ed.1 p.31 submessage %d: AIT 001 AIN 1100 (%02x), AIF %05x", i + 1, h[1] & 0xFF, aif[0]);
+	}
+	p.ed2 = 1;
 	/* with an additional character set: AIT 110 / 101, AIF + CSI 5 + RSVD 2 (p.20); EB = 1: the
 	 * OPID first, 13 + 25 = 38 bits, three words */
 	p.charset = &pager_charset_ermes_generic_generic_cyrillic;
@@ -1122,6 +1137,49 @@ static void test_long(void)
 	CHECK(m && !strcmp(m->text, alpha) && !m->long_why && m->parts == 4 && m->number == 9 && m->urgent
 	      && m->alert == 4 && count_kind(ERMES_RX_SUBMESSAGE) == 4 && !m->missing_from,
 	      "long alpha message put together: %s", m ? ermes_rx_msg_str(m) : "missing");
+	CHECK(m && m->edition == 2, "AIT 000 first: the form of edition 2 (%d)", m ? m->edition : -1);
+
+	/* the form of edition 1 (type alpha): AIT 001 in all; the decoder begins a long message at
+	 * an AIT 001 with no one of its number under way (-4 ed.1 §11.4 p.30) - complete, its number
+	 * counted once */
+	p.ed2 = 0;
+	conf_pos = 0;
+	long_batches(p, 30 * 7, -1);
+	conf_run(0);
+	m = rx_find(CONF_NEC, ERMES_RX_LONG);
+	{
+		int k, ait1 = 0, gaps = 0;
+
+		for (k = 0; k < rx_ngot; k++) {
+			ait1 += (rx_got[k].kind == ERMES_RX_SUBMESSAGE && rx_got[k].ait == ERMES_AIT_LONG_OTHER);
+			gaps += (rx_got[k].missing_from != 0) + (rx_got[k].repeat != 0);
+		}
+		CHECK(m && !strcmp(m->text, alpha) && !m->long_why && m->parts == 4 && m->edition == 1 && ait1 == 4 && !gaps
+		      && strstr(ermes_rx_msg_str(m), "edition 1 form"),
+		      "long alpha message, edition 1 form: %s (%d parts AIT 001, %d gaps)", m ? ermes_rx_msg_str(m) : "missing", ait1, gaps);
+	}
+	p.ed2 = 1;
+
+	/* alpha and alpha2 of one text back to back: the same text codes (the text cache: no edition
+	 * in them), only the first submessage's AIT differs */
+	{
+		ermes_page_t a1 = p, a2 = p;
+		uint32_t d1[64], d2[64], h1[2], h2[2];
+		int n1, n2;
+
+		a1.ed2 = 0;
+		a1.sub_total = ermes_message_bits(&a1);
+		a1.sub_bits = 30 * 7;
+		a2.sub_total = ermes_message_bits(&a2);
+		a2.sub_bits = 30 * 7;
+		n1 = ermes_data_words(&a1, d1, 64);
+		n2 = ermes_data_words(&a2, d2, 64);
+		ermes_header_words(&a1, h1);
+		ermes_header_words(&a2, h2);
+		CHECK(n1 > 0 && n1 == n2 && !memcmp(d1, d2, n1 * sizeof(d1[0])) && ermes_message_words(&a1) == ermes_message_words(&a2)
+		      && ((h1[1] >> 4) & 7) == ERMES_AIT_LONG_OTHER && ((h2[1] >> 4) & 7) == ERMES_AIT_LONG_FIRST,
+		      "alpha / alpha2 back to back: data %d / %d words, AIT %d / %d", n1, n2, (h1[1] >> 4) & 7, (h2[1] >> 4) & 7);
+	}
 
 	/* another message between the submessages (§10.4 sets only their order and their one
 	 * number): numbers 9, 10, 9, 9, 9 - the long message complete, no number missing */
@@ -1153,13 +1211,15 @@ static void test_long(void)
 	/* two long messages to one receiver at once, their submessages alternating in the same
 	 * batches, and a normal message among them (on air 2026-11-28: alpha number 11, numeric
 	 * number 12, alpha number 13): each long message is its number's submessages (§10.4 p.33),
-	 * another number ends none of them - both complete, the normal one as it is */
-	{
+	 * another number ends none of them - both complete, the normal one as it is. Both long ones
+	 * in the form of edition 2 (as on air), then the numeric one in that of edition 1 (AIT 001
+	 * in all) */
+	for (int form = 0; form < 2; form++) {
 		static const char *a = "L1 alpha 120 characters in three parts 010 020 030 040 050 060 070 080 "
 				       "090 100 110 120 abcdefghijklmnopqrstuv END";
 		static const char *d = "0123456789012345678-";
-		ermes_page_t pa = { .local_address = CONF_NEC, .number = 11, .category = ERMES_CAT_ALPHA, .text = a };
-		ermes_page_t pn = { .local_address = CONF_NEC, .number = 12, .category = ERMES_CAT_NUMERIC, .text = d };
+		ermes_page_t pa = { .local_address = CONF_NEC, .number = 11, .category = ERMES_CAT_ALPHA, .text = a, .ed2 = 1 };
+		ermes_page_t pn = { .local_address = CONF_NEC, .number = 12, .category = ERMES_CAT_NUMERIC, .text = d, .ed2 = !form };
 		ermes_page_t pm = { .local_address = CONF_NEC, .number = 13, .category = ERMES_CAT_ALPHA, .text = "L1 END" };
 		int ta = ermes_message_bits(&pa), tn = ermes_message_bits(&pn), parta = 40 * 7, partn = 9 * 4;
 		const ermes_rx_msg_t *la = NULL, *ln = NULL, *pl = NULL;
@@ -1203,10 +1263,11 @@ static void test_long(void)
 				pl = &rx_got[i];
 			}
 		}
-		CHECK(nlong == 2 && la && !la->long_why && !strcmp(la->text, a) && la->parts == 3,
+		CHECK(nlong == 2 && la && !la->long_why && !strcmp(la->text, a) && la->parts == 3 && la->edition == 2,
 		      "interleaved long alpha (number 11): %d long, %s", nlong, la ? ermes_rx_msg_str(la) : "missing");
-		CHECK(ln && !ln->long_why && !strcmp(ln->text, d) && ln->parts == 3 && ln->category == ERMES_CAT_NUMERIC,
-		      "interleaved long numeric (number 12): %s", ln ? ermes_rx_msg_str(ln) : "missing");
+		CHECK(ln && !ln->long_why && !strcmp(ln->text, d) && ln->parts == 3 && ln->category == ERMES_CAT_NUMERIC
+		      && ln->edition == (form ? 1 : 2),
+		      "interleaved long numeric (number 12, form of edition %d): %s", form ? 1 : 2, ln ? ermes_rx_msg_str(ln) : "missing");
 		CHECK(nplain == 1 && pl && pl->number == 13 && !strcmp(pl->text, "L1 END") && !gaps,
 		      "the normal message among them (number 13): %d, %s, %d gaps or repeats", nplain,
 		      pl ? ermes_rx_msg_str(pl) : "missing", gaps);
@@ -1231,12 +1292,27 @@ static void test_long(void)
 	m = rx_find(CONF_NEC, ERMES_RX_LONG);
 	CHECK(m && m->long_why && strstr(m->long_why, "not received") && strstr(m->text, "<..>")
 	      && !strncmp(m->text, alpha, 30) && m->parts == 3, "middle submessage lost: %s", m ? ermes_rx_msg_str(m) : "missing");
+	/* the first (AIT 000) lost: the rest begins with AIT 001 and reads as a message of the form of
+	 * edition 1 from the second part on - the one case the two forms can't be told apart */
 	conf_pos = 0;
 	long_batches(p, 30 * 7, 0);
 	conf_run(0);
 	m = rx_find(CONF_NEC, ERMES_RX_LONG);
-	CHECK(m && m->long_why && strstr(m->long_why, "first") && !strncmp(m->text, "<..>", 4),
-	      "first submessage lost: %s", m ? ermes_rx_msg_str(m) : "missing");
+	CHECK(m && !m->long_why && m->edition == 1 && !strcmp(m->text, alpha + 30) && m->parts == 3,
+	      "first submessage lost (edition 2): %s", m ? ermes_rx_msg_str(m) : "missing");
+	/* with a set: AIT 101 (ed.2 only) begins it - its first part (110) lost */
+	{
+		ermes_page_t c = p;
+
+		c.text = "Довге повідомлення українською: Ґ Є І Ї ґ є і ї.";
+		c.charset = &pager_charset_ermes_generic_generic_cyrillic;
+		conf_pos = 0;
+		long_batches(c, 20 * 7, 0);
+		conf_run(0);
+		m = rx_find(CONF_NEC, ERMES_RX_LONG);
+		CHECK(m && m->long_why && strstr(m->long_why, "first") && !strncmp(m->text, "<..>", 4),
+		      "first submessage lost (AIT 101): %s", m ? ermes_rx_msg_str(m) : "missing");
+	}
 
 	/* Cyrillic long message: AIT 110/101, the set from the AIF */
 	p.text = "Довге повідомлення українською: Ґ Є І Ї ґ є і ї.";

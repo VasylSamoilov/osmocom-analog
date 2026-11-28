@@ -63,6 +63,11 @@ typedef struct ermes_page {
 	int			alert;		/* 0..7 */
 	const char		*text;		/* UTF-8 */
 	const struct pager_charset *charset;	/* alphanumeric codepage, NULL = ERMES standard (Table B.3) */
+	int			ed2;		/* a long message in the form of edition 2 (types alpha2,
+						 * numeric2): AIT 000 first (§10.4 p.33); 0: edition 1,
+						 * AIT 001 in all (-4 ed.1 §11.4 p.30). Only the first
+						 * submessage's header reads it (with an optional set,
+						 * itself ed.2, the first is AIT 110 either way) */
 	int			external;	/* a visiting receiver of another operator (-4 Table 8
 						 * EB = 1, §5.5.2): the header is followed by its home
 						 * operator's identity, and the batch has ETI = 1 (§9.4) */

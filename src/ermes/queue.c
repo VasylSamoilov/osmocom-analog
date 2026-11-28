@@ -101,6 +101,33 @@ static int int_option(const char *key, const char *val, int min, int max, int *v
 }
 const struct pager_charset *ermes_charset = &pager_charset_ermes_generic_generic_standard;
 
+/* the edition 2 types: the category's name with "2" */
+int ermes_type_from_name(const char *name, enum ermes_category *category, int *ed2)
+{
+	char base[32];
+	size_t len = strlen(name);
+
+	*ed2 = 0;
+	if (len > 1 && len < sizeof(base) && name[len - 1] == '2') {
+		memcpy(base, name, len - 1);
+		base[len - 1] = '\0';
+		/* not "tone2": a tone page has no payload of an edition */
+		if (ermes_category_from_name(base, category) < 0 || *category == ERMES_CAT_TONE)
+			return -1;
+		*ed2 = 1;
+		return 0;
+	}
+	return ermes_category_from_name(name, category);
+}
+
+const char *ermes_type_name(enum ermes_category category, int ed2)
+{
+	static char buf[32];
+
+	snprintf(buf, sizeof(buf), "%s%s", ermes_category_name(category), (ed2 && category != ERMES_CAT_TONE) ? "2" : "");
+	return buf;
+}
+
 /* The options field of a FIFO line, as flex and pocsag: space separated key=value pairs */
 int ermes_parse_page_opts(const char *options, ermes_page_opts_t *opts)
 {
@@ -228,14 +255,33 @@ static ermes_msg_t *new_msg(uint32_t local_address, const ermes_page_opts_t *opt
 	m->page.external = opts->external;
 	m->page.opid = opts->opid;
 	m->page.text = m->text;
-	m->page.charset = opts->charset ? opts->charset : ermes_charset;
-	/* a codepage is sent with its character set indicator (-4 Table 15 AIN 0010): only the sets
-	 * of -2 Annex B have one */
-	if (category == ERMES_CAT_ALPHA && ermes_charset_indicator(m->page.charset) < 0) {
-		LOGP(DERMES, LOGL_ERROR, "Codepage %s-%s-%s has no character set indicator (ETS 300 133-2 Annex B).\n",
-		     m->page.charset->vendor, m->page.charset->model, m->page.charset->charset);
+	/* Types alpha2, numeric2: a long message in the form of edition 2, AIT 000 first (§10.4
+	 * p.33); alpha, numeric: edition 1, AIT 001 in all (-4 ed.1 §11.4 p.30) */
+	m->page.ed2 = opts->ed2 && !opts->last_number && (category == ERMES_CAT_NUMERIC || category == ERMES_CAT_ALPHA);
+	/* the codepage, of alphanumeric texts only (numeric has its fixed set, -2 B.1): the basic set
+	 * (-2 B.3) or a pager codepage (a pager's own glyphs for the 7 bit codes, no indication on
+	 * the air) on alpha and alpha2; the standard's optional sets (-2 Annex B, e.g. Cyrillic
+	 * 00101) only on alpha2: they go with the 11 bit indication of edition 2 (Table 15 AIN 0010,
+	 * Fig.13 p.22; AIT 110/101), and edition 1 has a 5 bit AIF there and no sets (-4 ed.1
+	 * §6.5.1.2.3 p.19) - the NEC PA3E6-1A dropped the ed.2 form and hung (on air 2026-11-28) */
+	if (opts->charset && category != ERMES_CAT_ALPHA) {
+		LOGP(DERMES, LOGL_ERROR, "charset= is for alphanumeric pages (alpha, alpha2) only: type %s has none (numeric: its fixed set, ETS 300 133-2 B.1).\n",
+		     ermes_type_name(category, opts->ed2));
 		free(m);
 		return NULL;
+	}
+	m->page.charset = opts->charset ? opts->charset : ermes_charset;
+	if (category != ERMES_CAT_ALPHA)
+		m->page.charset = &pager_charset_ermes_generic_generic_standard;
+	else if (ermes_charset_indicator(m->page.charset) > 0 && !opts->ed2) {
+		if (opts->charset) {
+			LOGP(DERMES, LOGL_ERROR, "charset=%s-%s-%s is an optional set of edition 2 (sent with its indication): send it as type alpha2 (type alpha is edition 1).\n",
+			     opts->charset->vendor, opts->charset->model, opts->charset->charset);
+			free(m);
+			return NULL;
+		}
+		/* --charset gave it: for alpha2; alpha keeps to the basic set */
+		m->page.charset = &pager_charset_ermes_generic_generic_standard;
 	}
 	nd =ermes_data_words(&m->page, data, ERMES_MAX_MSG_WORDS);
 	if (nd < 0) {
@@ -305,6 +351,15 @@ static int profile_check(ermes_msg_t *m, const ermes_page_opts_t *opts, uint32_t
 	const ermes_subscriber_t *s = ermes_book_find(local_address, opid, 0);
 	int bits, chars, csi;
 
+	/* an edition 2 payload only to a receiver of edition 2 (book edition=2; not in the book or
+	 * not given: edition 1) - an ed.1 pager takes it wrongly (the NEC PA3E6-1A hung on the ed.2
+	 * character set indication, on air 2026-11-28) */
+	if (m->page.ed2 && (!s || s->edition < 2)) {
+		LOGP(DERMES, LOGL_ERROR, "%s is an edition 1 receiver (%s): type %s2 is an edition 2 payload, not delivered (send it as %s, or set edition=2 in its book line).\n",
+		     ermes_book_name(local_address, opid), s ? "book edition=1 or not given" : "not in the book",
+		     ermes_category_name(m->page.category), ermes_category_name(m->page.category));
+		return -1;
+	}
 	if (!s || m->page.last_number)
 		return 0;
 	/* type of receiver: numeric paging is "implemented ... in numeric and alphanumeric
@@ -623,8 +678,9 @@ int ermes_msg_send(const char *line)
 		/* the latest message number again (-2 §4.3.1.3.3): a header only */
 		opts.last_number = 1;
 		opts.category = ERMES_CAT_TONE;
-	} else if (field[0] && *field[0] && (ermes_category_from_name(field[0], &opts.category) < 0 || opts.category == ERMES_CAT_TRANSPARENT)) {
-		LOGP(DERMES, LOGL_ERROR, "Bad type \"%s\": tone, numeric, alpha or lastnum.\n", field[0]);
+		opts.ed2 = 0;
+	} else if (field[0] && *field[0] && (ermes_type_from_name(field[0], &opts.category, &opts.ed2) < 0 || opts.category == ERMES_CAT_TRANSPARENT)) {
+		LOGP(DERMES, LOGL_ERROR, "Bad type \"%s\": tone, numeric, alpha, numeric2, alpha2 (edition 2) or lastnum (transparent is not supported).\n", field[0]);
 		return -1;
 	}
 	if (field[1] && ermes_parse_page_opts(field[1], &opts) < 0)
