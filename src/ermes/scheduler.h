@@ -61,6 +61,22 @@ extern const struct ermes_test_signal *ermes_test_signal;
 #define ERMES_LASTNUM_TTL_MIN_S		10.0
 #define ERMES_LASTNUM_TTL_MAX_S		86400.0
 
+/* The one time source of the program (s since the epoch, the system clock without --clock): where
+ * the grid starts, at= and the arrival time of a page. ermes_time_source NULL: gettimeofday; a test
+ * harness sets its own (scheduler verification: time given as time slots). */
+extern double (*ermes_time_source)(void);
+double ermes_system_time(void);
+
+/* Lock the channel to the network's grid now if it is not yet (the first ermes_scheduler_next_batch
+ * does it otherwise) */
+void ermes_scheduler_start(struct ermes *ermes);
+
+/* Network time (s since the epoch) at the start of a time slot counted as ermes->batch_abs, from the
+ * grid (code.h ermes_batch_cw: the one conversion); and the first time slot that starts at or after
+ * a network time. Only once the grid is set (the first channel started). */
+double ermes_batch_time(uint64_t batch_abs);
+uint64_t ermes_time_batch(double net_time);
+
 /* Build the next batch of the channel into ermes->batch_bits: its system information, the
  * pages it carries (taken off the queue) and the continued part of a long message. The first
  * call locks the batches to UTC (ermes->skip_bits: bits of the first batch already past).

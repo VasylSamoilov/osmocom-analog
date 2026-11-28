@@ -47,11 +47,16 @@ double ermes_lastnum_interval = ERMES_LASTNUM_INTERVAL_S;
 double ermes_lastnum_ttl = ERMES_LASTNUM_TTL_S;
 const struct ermes_test_signal *ermes_test_signal = NULL;
 
-/* Network time (seconds since the epoch) at the start of the batch being built: the start of
- * the first batch plus the codewords sent since, so it follows the samples, not the wall clock */
-static double network_time(const ermes_t *ermes)
+double (*ermes_time_source)(void) = NULL;
+
+double ermes_system_time(void)
 {
-	return ermes->clock_start + (double)ermes->cw_sent * ERMES_CW_BITS / ERMES_BIT_RATE;
+	struct timeval tv;
+
+	if (ermes_time_source)
+		return ermes_time_source();
+	gettimeofday(&tv, NULL);
+	return tv.tv_sec + tv.tv_usec / 1e6;
 }
 
 /* Lock the batches to UTC (§4.1 p.10, §12): subsequences start every 12 s from the UTC minute,
@@ -66,7 +71,8 @@ static double network_time(const ermes_t *ermes)
 static struct {
 	int		done;
 	int		cycle, ssn, slot, skip_bits;
-	double		clock_start;
+	double		clock_start;		/* network time of the first time slot ... */
+	uint64_t	start_abs;		/* ... counted as batch_abs */
 	/* the UTC re-lock: decided once per batch boundary (the codewords sent before it), the
 	 * same step for every channel */
 	uint64_t	relock_cw;
@@ -77,6 +83,34 @@ static struct {
 } grid;
 
 int ermes_utc_relock = 0;
+
+/* The start of the first time slot plus the codewords from it, so network time follows the samples,
+ * not the wall clock */
+double ermes_batch_time(uint64_t batch_abs)
+{
+	return grid.clock_start + (double)(ermes_batch_cw(batch_abs) - ermes_batch_cw(grid.start_abs)) * ERMES_CW_BITS / ERMES_BIT_RATE;
+}
+
+uint64_t ermes_time_batch(double net_time)
+{
+	double cw = (net_time - grid.clock_start) * ERMES_BIT_RATE / ERMES_CW_BITS;
+	uint64_t b;
+
+	if (cw <= 0.0)
+		return grid.start_abs;
+	b = ermes_cw_batch(ermes_batch_cw(grid.start_abs) + (uint64_t)cw);
+	while (b > grid.start_abs && ermes_batch_time(b - 1) >= net_time)
+		b--;
+	while (ermes_batch_time(b) < net_time)
+		b++;
+	return b;
+}
+
+/* network time at the start of the batch being built */
+static double network_time(const ermes_t *ermes)
+{
+	return ermes_batch_time(ermes->batch_abs);
+}
 
 /* The system clock against UTC (NTP): the grid is set from it at the start. ETS 300 133-4 §12.4
  * wants the cycles within ±2 ms of UTC; better than NTP is not possible this way. Said once. */
@@ -108,7 +142,6 @@ static void system_clock_check(void)
 
 static void start_time(ermes_t *ermes)
 {
-	struct timeval tv;
 	struct tm tm;
 	double now, into_ssn, bits;
 	time_t minute;
@@ -126,9 +159,8 @@ static void start_time(ermes_t *ermes)
 		return;
 	}
 	system_clock_check();
-	gettimeofday(&tv, NULL);
 	/* the first sample made now is on the air after the latency and the premodulation filter */
-	now = tv.tv_sec + tv.tv_usec / 1e6 + ermes_clock_offset
+	now = ermes_system_time() + ermes_clock_offset
 	    + ((ermes_tx_latency >= 0) ? ermes_tx_latency : dsp_buffer / 1000.0) + ermes->premod_delay;
 	minute = (time_t)now - ((time_t)now % 60);
 	gmtime_r(&minute, &tm);
@@ -158,10 +190,17 @@ static void start_time(ermes_t *ermes)
 	grid.slot = ermes->slot;
 	grid.skip_bits = ermes->skip_bits;
 	grid.clock_start = ermes->clock_start;
+	grid.start_abs = ermes->batch_abs;
 	grid.done = 1;
 	LOGP_CHAN(DERMES, LOGL_INFO, "Transmission starts locked to %s UTC %02d:%02d:%06.3f: minute (cycle) %d, subsequence %d, time slot %d, %d bits into the batch\n",
 		  ermes_clock_offset ? "network time (--clock)" : "", tm.tm_hour, tm.tm_min, now - minute,
 		  ermes->cycle, ermes->ssn, ermes->slot, skip);
+}
+
+void ermes_scheduler_start(ermes_t *ermes)
+{
+	if (!ermes->started && !ermes_test_signal)
+		start_time(ermes);
 }
 
 /* 1 if this channel may carry pages for the receiver: its FSI has the receiver's FSN; a receiver
@@ -1041,7 +1080,6 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 	ermes_msg_t *msgs[MAX_PAGES], *m;
 	ermes_subscriber_t *fill_who[MAX_PAGES];
 	int fill_taken[MAX_PAGES];
-	struct timeval tv;
 	double now, net_now;
 	int group_slot[MAX_PAGES];
 	int n = 0, nfill = 0, sent, i, carried, prio, ahead, ngroup, whole, rest_room;
@@ -1075,8 +1113,7 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 	/* times of transmissions are network time, from the samples: it runs at the speed of the
 	 * output, faster than the wall clock when only a wave file is written. The arrival of a page
 	 * is wall clock (the source does not know the network time). */
-	gettimeofday(&tv, NULL);
-	now = tv.tv_sec + tv.tv_usec / 1e6;
+	now = ermes_system_time();
 	net_now = network_time(ermes);
 	ctap_update(ermes);
 	group_start_pass(ermes);

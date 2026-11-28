@@ -165,6 +165,15 @@ int ermes_batch_length(int slot);
 /* Codeword offset of time slot 0..15 from the start of its subsequence */
 int ermes_batch_offset(int slot);
 
+/* Time slots counted on without wrapping (ermes->batch_abs: from slot 0 of cycle 0 of the hour the
+ * transmission started in) against time, in codewords (30 bits at 6250 bit/s = 4.8 ms): where a
+ * time slot starts (2500 codewords a subsequence; the last slot of each, 190 codewords, is longer
+ * than the others, -4 Table 1 p.13), and the time slot a codeword is in. The one conversion between
+ * time slots and time: the scheduler's network time and the seconds-based rules (lastnum interval,
+ * at=, retransmission) go through it (scheduler.h ermes_batch_time). */
+uint64_t ermes_batch_cw(uint64_t batch_abs);
+uint64_t ermes_cw_batch(uint64_t cw);
+
 /* Time slots counted: the index of a time slot in the hour (sequence), 0..4799, and the slots from
  * one to another, forward, across the hour (a sequence of 60 cycles of 5 subsequences of 16) */
 #define ERMES_SEQUENCE_BATCHES	(ERMES_CYCLES * ERMES_SUBSEQUENCES * ERMES_BATCHES)

@@ -63,7 +63,6 @@ ermes_page_opts_t ermes_default_opts = {
 static int parse_at(const char *val, double *at)
 {
 	int h, m, s = 0, len = 0;
-	struct timeval tv;
 	struct tm tm;
 	time_t now, t;
 
@@ -72,8 +71,7 @@ static int parse_at(const char *val, double *at)
 		return -1;
 	if (h < 0 || h > 23 || m < 0 || m > 59 || s < 0 || s > 59)
 		return -1;
-	gettimeofday(&tv, NULL);
-	now = tv.tv_sec + (time_t)ermes_clock_offset;
+	now = (time_t)ermes_system_time() + (time_t)ermes_clock_offset;
 	localtime_r(&now, &tm);
 	tm.tm_hour = h;
 	tm.tm_min = m;
@@ -192,7 +190,6 @@ static ermes_msg_t *new_msg(uint32_t local_address, const ermes_page_opts_t *opt
 {
 	enum ermes_category category = opts->category;
 	uint32_t data[ERMES_MAX_MSG_WORDS];
-	struct timeval tv;
 	ermes_msg_t *m;
 	int nd;
 
@@ -293,8 +290,7 @@ static ermes_msg_t *new_msg(uint32_t local_address, const ermes_page_opts_t *opt
 	m->retransmit = opts->retransmit;
 	m->retransmit_window = opts->retransmit_window;
 	m->retransmit_total = opts->retransmit;
-	gettimeofday(&tv, NULL);
-	m->queued = tv.tv_sec + tv.tv_usec / 1e6;
+	m->queued = ermes_system_time();
 	return m;
 }
 
@@ -411,7 +407,7 @@ int ermes_queue_page(ermes_queue_t *queue, uint32_t local_address, const ermes_p
 		LOGP(DERMES, LOGL_NOTICE, "last=1: the message goes last in its batch, behind messages to higher local addresses; a receiver that stops searching there misses it.\n");
 	if (opts->at)
 		LOGP(DERMES, LOGL_NOTICE, "Deferred delivery (ETS 300 133-3 §6.1.2.7): not before %.0f s from now; its number is given when it is sent.\n",
-		     opts->at - (time(NULL) + ermes_clock_offset));
+		     opts->at - ((time_t)ermes_system_time() + ermes_clock_offset));
 	append(queue, m);
 	LOGP(DERMES, LOGL_NOTICE, "Page queued for %s, %s%s: %s\n", ermes_print_address(local_address),
 	     ermes_priority_name(m->priority), ermes_retransmit_str(m), ermes_page_str(&m->page));
