@@ -24,10 +24,9 @@
 #include <errno.h>
 #include <unistd.h>
 #include <pthread.h>
-#include <sched.h>
-#include <sys/resource.h>
-#include <sys/syscall.h>
+#include <signal.h>
 #include "../liblogging/logging.h"
+#include "../libmobile/radio_priority.h"
 #include "frame.h"
 #include "book.h"
 
@@ -405,12 +404,10 @@ static int book_write(const char *text, size_t len, int *err);
 
 static void *saver_main(void *arg)
 {
-	struct sched_param sp = { .sched_priority = 0 };
-
 	(void)arg;
-	/* not the radio's priority (a thread inherits its creator's) */
-	pthread_setschedparam(pthread_self(), SCHED_OTHER, &sp);
-	setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 0);
+	/* not the radio's priority (a thread inherits its creator's); a nice the user gave the
+	 * process (positive) is kept */
+	radio_priority_normal();
 	saver.rc = book_write(saver.text, saver.len, &saver.err);
 	__sync_synchronize();
 	saver.done = 1;
@@ -434,6 +431,9 @@ static void saver_reap(int wait)
 
 void ermes_book_tick(double now)
 {
+	sigset_t all, old;
+	int rc;
+
 	saver_reap(0);
 	if (!dirty || ermes_book_save_mode != ERMES_BOOK_SAVE_DELAYED || now - last_save < ERMES_BOOK_SAVE_DELAY_S)
 		return;
@@ -444,7 +444,12 @@ void ermes_book_tick(double now)
 		return;
 	saver.done = 0;
 	dirty = 0;	/* changes from now on: the next save */
-	if (pthread_create(&saver.thread, NULL, saver_main, NULL)) {
+	/* signals go to the main thread (its handlers set the quit flag) */
+	sigfillset(&all);
+	pthread_sigmask(SIG_BLOCK, &all, &old);
+	rc = pthread_create(&saver.thread, NULL, saver_main, NULL);
+	pthread_sigmask(SIG_SETMASK, &old, NULL);
+	if (rc) {
 		/* no thread: written here, as before */
 		free(saver.text);
 		saver.text = NULL;
