@@ -75,9 +75,7 @@ typedef struct ermes {
 	uint8_t			batch_bits[ERMES_BATCH_CW_LAST * ERMES_CW_BITS];
 	ermes_carry_t		carry;			/* rest of a message running on into the next batches */
 
-	/* group calls (§10.3): the CTAP table is the network's (scheduler.c); here only: a call
-	 * waits for the rest of a message on this channel to end (no other message runs on) */
-	int			group_waits_carry;
+	/* group calls (§10.3): the CTAP table is the network's (scheduler.c) */
 
 	/* receiver: what the channel carries (our own transmission, or another network) */
 	ermes_rx_t		rx;
