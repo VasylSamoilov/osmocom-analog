@@ -52,10 +52,4 @@ int clock_ntp_get(clock_ntp_t *n);
  * (max 12.0)", "NOT synchronised (why)" */
 void clock_ntp_describe(const clock_ntp_t *n, char *buf, size_t size);
 
-/* the kernel's state (ntp_adjtime; systemd-timesyncd marks a synchronised clock with a file but
- * sets no error estimate): 1 synchronised, 0 not, -1 unknown. *esterror: the kernel's estimate
- * (s), or -1 when there is none (timesyncd); how: "NTP", "systemd-timesyncd". The helper's own
- * read: call clock_ntp_get() instead (this one calls into the kernel). */
-int clock_ntp_state(double *esterror, const char **how);
-
 #endif

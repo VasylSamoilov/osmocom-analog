@@ -129,21 +129,6 @@ static int kernel_read(double *esterror, double *maxerror)
 	return 1;
 }
 
-int clock_ntp_state(double *esterror, const char **how)
-{
-	double maxerror;
-	int state;
-
-	*how = "NTP";
-	state = kernel_read(esterror, &maxerror);
-	if (state != 0)
-		return state;
-	/* systemd-timesyncd (SNTP) sets the clock without the kernel's error estimate: it marks a
-	 * synchronised clock with this file */
-	*how = "systemd-timesyncd";
-	return (access(TIMESYNCD_MARK, F_OK) == 0) ? 1 : 0;
-}
-
 /* the child's end: reaped, killed (its group) if it doesn't end in time. The exit status, or
  * -1 not known */
 static int reap(pid_t pid, int killed)
