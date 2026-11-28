@@ -307,6 +307,30 @@ void clock_monitor_poll(void)
 	if (!cm.on || now - cm.last_check < 1.0)
 		return;
 	cm.last_check = now;
+#ifdef TEST_TRIM_EVERY_S
+	/* test hook (a build of its own): a trim step every TEST_TRIM_EVERY_S s from 60 s on, 0.1 ppm
+	 * each, a triangle between -0.5 and +0.5 ppm around --sdr-ppm, each call timed */
+	{
+		static double first, last;
+		static int k;
+		struct timespec a, b;
+		double ppm;
+		int phase;
+
+		if (!first)
+			first = now;
+		if (now - first >= 60.0 && now - last >= TEST_TRIM_EVERY_S) {
+			last = now;
+			phase = ++k % 20;
+			ppm = 0.1 * ((phase <= 5) ? phase : (phase <= 15) ? 10 - phase : phase - 20);
+			clock_gettime(CLOCK_MONOTONIC, &a);
+			sdr_set_tx_ppm(cm.static_ppm + ppm);
+			clock_gettime(CLOCK_MONOTONIC, &b);
+			LOGP(DSDR, LOGL_NOTICE, "Test trim %d: %+.1f ppm, the call took %.2f ms\n", k, ppm,
+			     (b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6);
+		}
+	}
+#endif
 	if (sdr_clock_status(&cm.st) < 0)
 		return;
 	if (!cm.started) {
