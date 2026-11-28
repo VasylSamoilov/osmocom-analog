@@ -127,7 +127,34 @@ def generate(seed):
                 longs.append(key)
     for la, opid in longs:
         out.append(f"book {la} {opid + ' ' if opid else ''}long=1")
+    if seed >= ED2_FROM:
+        edition2(seed, out)
     return "\n".join(out) + "\n"
+
+
+# Seeds from ED2_FROM on are edition 2 networks (-4 ed.2 §4.6 p.14): a network version (the 13 SSI
+# types in turn, SSIT 0010 the version, §5.3.2.1 p.16 - rule SSI-VERSION), a part of the receivers
+# edition=2 and a part of the alpha/numeric pages to them as alpha2/numeric2. Drawn from an RNG of
+# their own after the rest, so the seeds below keep their scenarios.
+ED2_FROM = 1000
+
+
+def edition2(seed, out):
+    rng = random.Random(seed * 7919 + 2)
+    i = next(k for k, l in enumerate(out) if l.startswith("opt "))
+    out[i] += f" network-version=02.{rng.randint(1, 5):02d}"
+    ed2 = set()
+    for k, l in enumerate(out):
+        if l.startswith("book ") and "opid=" not in l and rng.random() < 0.4:
+            out[k] += " edition=2"
+            ed2.add(l.split()[1].upper().replace("0X", "0x"))
+    for k, l in enumerate(out):
+        if not l.startswith("@") or "tempgroup:" in l:
+            continue
+        f = l.split(" ", 1)[1].split(",", 3)
+        if f[0] in ed2 and f[1] in ("alpha", "numeric") and rng.random() < 0.6:
+            f[1] += "2"
+            out[k] = l.split(" ", 1)[0] + " " + ",".join(f)
 
 
 def item(rng, own, visitors, s, run):
