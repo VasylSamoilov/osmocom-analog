@@ -79,7 +79,9 @@ RULES = {
             "priority of the same batch type waits",
     "VISITOR-PRIO": "STD -2 §4.3.2.1 p.21: level 1 traffic receives level 2 when routed to a visited network "
                     "(a visitor, EB 1, is never queued with priority 1)",
-    "REFUSED": "USER (harness): a scenario line is refused only where the scenario says so (@N!), with the "
+    "DEFERRED-PRIO": "STD -2 §4.3.6.2 p.32, §4.3.2.1 p.22: when deferred delivery is activated, priority 1 "
+                     "cannot be activated (no page with at= is queued with priority 1)",
+    "REFUSED":"USER (harness): a scenario line is refused only where the scenario says so (@N!), with the "
                "program's reason",
     "KEYS": "STD -2 §4.3.6.2 p.32: deferred delivery not before the time given (at=); USER (FIFO keys, "
             "docs/ERMES.md): cycle= / ssn= only in that cycle / subsequence, last=1 the last message of its batch",
@@ -678,6 +680,10 @@ def main():
             c("VISITOR-PRIO")
             if q["ext"] and q["prio"] == 1:
                 v("VISITOR-PRIO", q["b"], 0, f"page {cid} to visitor {q['la']} queued with priority 1")
+            if q["at_b"] >= 0:
+                c("DEFERRED-PRIO")
+                if q["prio"] == 1:
+                    v("DEFERRED-PRIO", q["b"], 0, f"page {cid} with at= queued with priority 1")
         if q["line"] in sc.refuse:
             v("REFUSED", q["b"], 0, f"line {q['line']} was to be refused, queued as {cid}")
         if cid in dropped:

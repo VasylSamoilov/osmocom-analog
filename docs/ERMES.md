@@ -207,7 +207,7 @@ lines without them:
 | `cycle`               | 0..59 | any     | -                            | only in this cycle (minute of the hour); refused if the receiver does not listen in it (its HNL/ENL, -4 §11.4) |
 | `ssn`                 | 0..4  | any     | -                            | only in this subsequence of a cycle |
 | `last`                | 0..1  | 0       | -                            | 1: the message goes last in its batch, behind messages to higher local addresses (the standard sets no order, §5.5; a receiver that stops searching at a higher address misses it - the NEC PA3E6-1A did) |
-| `at`                  | HH:MM[:SS] | now | -                            | deferred delivery (ETS 300 133-3 §6.1.2.7): not before this local time of the network clock (the next one, today or tomorrow); the number is given when it is sent |
+| `at`                  | HH:MM[:SS] | now | -                            | deferred delivery (ETS 300 133-3 §6.1.2.7): not before this local time of the network clock (the next one, today or tomorrow); the number is given when it is sent; not with `priority=1` (refused: "priority 1 service cannot be activated", ETS 300 133-2 §4.3.6.2 p.32), a book priority 1 becomes 2 |
 | `submessage`          | 0..1023 | 0     | `--submessage`               | a longer text is sent as a long message in submessages of this many characters (see Long messages); 0 = off |
 | `opid`                | zone-country-operator | none | -              | the page is for a visiting receiver of that home operator (see Visiting receivers) |
 
