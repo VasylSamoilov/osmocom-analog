@@ -51,6 +51,7 @@ static void profile_init(ermes_subscriber_t *s)
 	s->umi = -1;
 	s->charsets = 0;
 	s->edition = 1;
+	s->long_messages = 0;
 }
 
 static const char *const type_names[] = { "tone", "numeric", "alpha", "transparent" };
@@ -172,6 +173,14 @@ static int set(ermes_subscriber_t *s, const char *key, const char *val)
 		s->charsets = mask;
 		return 0;
 	}
+	if (!strcasecmp(key, "long")) {
+		/* it handles long messages (-5 §6.5.1 p.16: optional in a receiver) */
+		v = strtol(val, &end, 10);
+		if (end == val || *end || v < 0 || v > 1)
+			return -1;
+		s->long_messages = v;
+		return 0;
+	}
 	if (!strcasecmp(key, "edition")) {
 		/* the edition of ETS 300 133-4 it is built to: 2 takes the ed.2 payloads (alpha2,
 		 * numeric2) */
@@ -252,12 +261,12 @@ int ermes_book_set(uint32_t local_address, const char *settings)
 	for (tok = strtok_r(buf, " \t\r\n", &save); tok; tok = strtok_r(NULL, " \t\r\n", &save)) {
 		eq = strchr(tok, '=');
 		if (!eq) {
-			LOGP(DERMES, LOGL_ERROR, "Book setting \"%s\" is not key=value (number, fsn, hnl, enl, lastnum, type, maxlen, alert, priority, priorities, umi, charsets, edition, opid).\n", tok);
+			LOGP(DERMES, LOGL_ERROR, "Book setting \"%s\" is not key=value (number, fsn, hnl, enl, lastnum, type, maxlen, alert, priority, priorities, umi, charsets, edition, long, opid).\n", tok);
 			return -1;
 		}
 		*eq = '\0';
 		if (set(&copy, tok, eq + 1) < 0) {
-			LOGP(DERMES, LOGL_ERROR, "Bad book setting %s=%s (number 0..31, fsn 0..15, hnl/enl 0..5, lastnum 0..1, type tone|numeric|alpha|transparent, maxlen 1..65535, alert 0..7, priority 1..3, priorities e.g. 23, umi 0..1, charsets e.g. 5 or 1,5, edition 1..2).\n", tok, eq + 1);
+			LOGP(DERMES, LOGL_ERROR, "Bad book setting %s=%s (number 0..31, fsn 0..15, hnl/enl 0..5, lastnum 0..1, type tone|numeric|alpha|transparent, maxlen 1..65535, alert 0..7, priority 1..3, priorities e.g. 23, umi 0..1, charsets e.g. 5 or 1,5, edition 1..2, long 0..1).\n", tok, eq + 1);
 			return -1;
 		}
 	}
@@ -563,6 +572,8 @@ static int book_text(char **text, size_t *len)
 		}
 		if (book[i].edition == 2)
 			fprintf(fp, " edition=2");
+		if (book[i].long_messages)
+			fprintf(fp, " long=1");
 		fprintf(fp, "\n");
 	}
 	if (fclose(fp)) {

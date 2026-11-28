@@ -59,6 +59,9 @@ typedef struct ermes_subscriber {
 	uint32_t	charsets;	/* additional character sets it has: bit n = indicator n */
 	int		edition;	/* ETS 300 133-4 edition the receiver is built to, 1 (default)
 					 * or 2: types alpha2/numeric2 (ed.2 payloads) only to 2 */
+	int		long_messages;	/* 1: it handles long messages (-4 §10.4), an option of a
+					 * receiver (-5 §6.5.1 p.16: "may be capable"); 0 (default):
+					 * a text goes as one message (run-on), submessage= refused */
 } ermes_subscriber_t;
 
 /* the i-th entry of the book, NULL past the end */

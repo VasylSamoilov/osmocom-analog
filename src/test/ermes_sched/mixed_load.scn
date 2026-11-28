@@ -9,7 +9,7 @@ book 0x123450 fsn=1 number=30 lastnum=1
 book 0x12345D fsn=9 number=4
 book 0x234561 fsn=2 lastnum=1 number=3
 book 0x345672 fsn=10
-book 0x056783 fsn=3 hnl=1
+book 0x056783 fsn=3 hnl=1 long=1
 book 0x067894 fsn=11 lastnum=1 number=1
 book 0x078905 number=2
 book 0x111112 fsn=4

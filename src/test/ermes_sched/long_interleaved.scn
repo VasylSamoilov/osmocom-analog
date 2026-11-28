@@ -8,8 +8,9 @@
 # Rules: SUB SUB-SPACING NUM IA-PER-MSG HNL MSG-ASC DONE
 start-slot 20 0 0
 channel 1
-book 0x123450 number=7
-book 0x222225 hnl=1
+book 0x123450 number=7 long=1
+book 0x222225 hnl=1 long=1
+book 0x055551 long=1
 run 1300
 @0 0x123450,alpha,submessage=10,long message in several submessages to A
 @0 0x123450,alpha,,a page between its submessages

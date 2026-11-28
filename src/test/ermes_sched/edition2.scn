@@ -12,8 +12,9 @@ start-slot 20 0 0
 channel 1
 opt network-version=02.01
 book 0x04000A edition=2
-book 0x055551 edition=2
-book 0x066662 edition=2
+book 0x055551 edition=2 long=1
+book 0x066662 edition=2 long=1
+book 0x123450 long=1
 book 0x077773 edition=1
 run 1300
 @0 0x04000A,alpha2,charset=generic-generic-cyrillic,ПРИВЕТ 123

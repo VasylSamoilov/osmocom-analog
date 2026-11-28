@@ -5,7 +5,7 @@
 # Rules: CTAP-REUSE CTAP-REALLOC SAME-CTA TEXT-15-MEMBER MEMBER-EXCL CAPACITY DONE
 start 12:00:02
 channel 9
-book 0x123450 number=2
+book 0x123450 number=2 long=1
 book 0x222225 number=2
 run 200
 @0 tempgroup:0x010001,alpha,,g01

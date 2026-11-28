@@ -62,6 +62,8 @@ typedef struct ermes_page_opts {
 						 * clock), 0 = now (deferred delivery, -3 §6.1.2.7) */
 	int			alert_given;	/* alert= / priority= on the line: not the receiver's ... */
 	int			priority_given;	/* ... from the book */
+	int			submessage_given; /* submessage= on the line (not --submessage): refused
+						 * for a receiver without long=1 in the book */
 	int			external;	/* opid=: a visiting receiver (EB = 1) ... */
 	int			opid;		/* ... of this home operator (13 bits) */
 } ermes_page_opts_t;

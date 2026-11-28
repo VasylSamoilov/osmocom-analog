@@ -16,6 +16,7 @@ book 0x00FFF3 fsn=12
 book 0x000311 priority=1
 book 0x000621 edition=1
 book 0x000631 edition=2
+book 0x000661 long=1
 run 400
 @0 0x000101,alpha,retransmit=2 retransmit_window=60,repeated twice with its number
 @0 0x000201,alpha,atb=40,deferred to time slot 40

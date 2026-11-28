@@ -6,7 +6,7 @@
 # Rules: SUB SUB-SPACING NUM PRIO DONE
 start-slot 0 0 0
 channel 1
-book 0x123450 number=3
+book 0x123450 number=3 long=1
 run 700
 @0 0x123450,alpha,submessage=8,a long message in eight parts: <<40>>
 @16*40 0x000010,tone,priority=1,

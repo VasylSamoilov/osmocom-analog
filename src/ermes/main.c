@@ -190,14 +190,18 @@ void print_help(const char *arg0)
 	printf("        Seconds from the first to the last transmission; the repeats are spread\n");
 	printf("        evenly over it (ETS 300 133-2 4.3.1.3.1). (default %d)\n", ermes_default_opts.retransmit_window);
 	printf("    --submessage 0..%d\n", ERMES_SUBMESSAGE_MAX);
-	printf("        Pages without submessage= that are longer than this many characters\n");
-	printf("        (numeric: digits, in steps of %d) are sent as long messages (ETS 300\n", ERMES_SUBMESSAGE_DIGITS);
-	printf("        133-4 10.4): in submessages of at most this many, one in each batch of\n");
-	printf("        the receiver, all with one message number and the link counter. Types\n");
-	printf("        alpha, numeric: the form of edition 1, AIT 001 in all (ed.1 11.4); an\n");
-	printf("        edition 1 pager (NEC PA3E6-1A) shows each part as a message of its own.\n");
-	printf("        alpha2, numeric2: the form of edition 2, AIT 000 (110) first. 0 = off.\n");
-	printf("        (default %d)\n", ermes_default_opts.submessage);
+	printf("        Pages without submessage= to receivers with long=1 in the book that are\n");
+	printf("        longer than this many characters (numeric: digits, in steps of %d)\n", ERMES_SUBMESSAGE_DIGITS);
+	printf("        are sent as long messages (ETS 300 133-4 10.4): in submessages of at\n");
+	printf("        most this many, one in each batch of the receiver, all with one\n");
+	printf("        message number and the link counter. Types alpha, numeric: the form of\n");
+	printf("        edition 1, AIT 001 in all (ed.1 11.4); alpha2, numeric2: that of\n");
+	printf("        edition 2, AIT 000 (110) first. Handling long messages is optional in\n");
+	printf("        a receiver (ETS 300 133-5 6.5.1): to the others (long=0, the default)\n");
+	printf("        the text goes as one message, run on over the batches, and submessage=\n");
+	printf("        is refused. Tested: the NEC PA3E6-1A does not handle long messages, it\n");
+	printf("        shows each part as a message of its own, in both forms: long=0 for it.\n");
+	printf("        Not for group calls. 0 = off. (default %d)\n", ermes_default_opts.submessage);
 	printf("    --lastnum-interval %.0f..%.0f\n", ERMES_LASTNUM_INTERVAL_MIN_S, ERMES_LASTNUM_INTERVAL_MAX_S);
 	printf("        A receiver with lastnum=1 in the book gets its latest message number\n");
 	printf("        again by itself (ETS 300 133-2 4.3.1.3.3) this many seconds after its\n");
@@ -246,7 +250,10 @@ void print_help(const char *arg0)
 	printf("        the profile: type=tone|numeric|alpha|transparent maxlen= alert= priority=\n");
 	printf("        priorities= umi= charsets= edition=1|2 (the edition of ETS 300 133-4 the\n");
 	printf("        receiver is built to: alpha2/numeric2 only to edition=2; default 1, also\n");
-	printf("        for a receiver not in the book) (see ERMES.md). The program rewrites it.\n");
+	printf("        for a receiver not in the book); long=0|1 (it handles long messages:\n");
+	printf("        default 0, also for a receiver not in the book); maxlen= (default: the\n");
+	printf("        text limit, %d bytes, one message run on) (see ERMES.md). The program\n", ERMES_MAX_TEXT - 1);
+	printf("        rewrites it.\n");
 	printf("        Without it, the numbers of an earlier ermes_numbers file are taken over.\n");
 	printf("        (default ~/.osmocom/analog/ermes_book)\n");
 	printf("    --book-save delayed | exit | off\n");
@@ -275,7 +282,8 @@ void print_help(const char *arg0)
 	printf("                   optional set of the standard: alpha2 only)\n");
 	printf("                   retransmit=0-%d  retransmit_window=1-%d (seconds)\n",
 	       ERMES_RETRANSMIT_MAX, ERMES_RETRANSMIT_WINDOW_MAX_S);
-	printf("                   submessage=0-%d (characters, long message, both forms)\n", ERMES_SUBMESSAGE_MAX);
+	printf("                   submessage=0-%d (characters, long message, both forms;\n", ERMES_SUBMESSAGE_MAX);
+	printf("                   only to receivers with long=1 in the book)\n");
 	printf("                   cycle=0-59  ssn=0-4  last=0|1  at=HH:MM[:SS]\n");
 	printf("          message  the rest of the line, commas included\n");
 	printf("        Example: nec-C63900,alpha,priority=1 urgent=1 alert=3,Call home, now\n");
@@ -425,6 +433,7 @@ static int handle_options(int short_option, int argi, char **argv)
 			return -EINVAL;
 		/* a default, not a line's own: the receiver's priority (book) goes first */
 		ermes_default_opts.priority_given = 0;
+		ermes_default_opts.submessage_given = 0;
 		break;
 	}
 	case OPT_GROUP_FIG16:
