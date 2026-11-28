@@ -37,6 +37,14 @@ extern int ermes_group_fig16;
 /* --utc-relock: 0 off, 1 dry run, 2 on: the cycles kept on UTC as the device clock drifts */
 extern int ermes_utc_relock;
 
+/* --lastnum-interval: seconds from the last page to a receiver with lastnum=1 in the book until
+ * the network sends it its latest message number by itself, at low traffic (ETS 300 133-2
+ * §4.3.1.3.3 p.20, -3 §6.1.3.12 p.41: interval and low traffic set by the operator) */
+extern double ermes_lastnum_interval;
+#define ERMES_LASTNUM_INTERVAL_S	3600.0
+#define ERMES_LASTNUM_INTERVAL_MIN_S	60.0
+#define ERMES_LASTNUM_INTERVAL_MAX_S	86400.0
+
 /* Build the next batch of the channel into ermes->batch_bits: its system information, the
  * pages it carries (taken off the queue) and the continued part of a long message. The first
  * call locks the batches to UTC (ermes->skip_bits: bits of the first batch already past).

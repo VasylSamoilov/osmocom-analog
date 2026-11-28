@@ -916,7 +916,7 @@ The details for each test are in `TEST_BACKLOG.md`.
 - **M1.** Long messages §10.4 (submessages, link counter): **done** (item 3): `submessage=` / `--submessage` (off by default), one submessage per batch of the receiver, one number, nothing else to it meanwhile, spacing limit logged; decoder reassembly with complete/INCOMPLETE (first missing, gap by link counter, new message, 61 min time-out). Open: on-air L1 (the NEC may be edition 1: AIT 001 only).
 - **M2.** Optional character sets with the indicator: **00101 Cyrillic incl. Ukrainian done** (-2 Table B.13 p.62, `generic-generic-cyrillic`, encoder and decoder). Open: 00001..00100 (Tables B.5..B.12), on-air K1.
 - **M3.** A per-receiver profile in the book: type, max length, alert, priority. SM, HNL and ENL are done.
-- **M4.** Automatic lastnum at low traffic (backlog N4), deferred delivery, message store and retrieval.
+- **M4.** Automatic lastnum at low traffic (backlog N4): **done** (item 4): book `lastnum=1`, `--lastnum-interval` (default 3600 s), low traffic = empty queue (ours: -3 p.41 leaves it to the operator); on-air N4 open. Still open: deferred delivery, message store and retrieval.
 - **M5.** -6 test-signal mode (fixed dibits, PRBS).
 - **M6.** Decoder: a "receiver with identity X" mode for the conformance cases, DSP unit tests.
 - **M7.** Encoder test hooks: non-delimiter fill, message placed last or delayed, RSVD bits, bit errors, BAI.

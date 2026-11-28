@@ -90,6 +90,13 @@ static int set(ermes_subscriber_t *s, const char *key, const char *val)
 	/* a visiting receiver's line: part of the key */
 	if (!strcasecmp(key, "opid"))
 		return ermes_parse_opid(val, &s->opid);
+	if (!strcasecmp(key, "lastnum")) {
+		v = strtol(val, &end, 10);
+		if (end == val || *end || v < 0 || v > 1)
+			return -1;
+		s->lastnum = v;
+		return 0;
+	}
 	if (!strcasecmp(key, "hnl") || !strcasecmp(key, "enl")) {
 		v = strtol(val, &end, 10);
 		if (end == val || *end || v < 0 || v > 5)
@@ -153,12 +160,12 @@ int ermes_book_set(uint32_t local_address, const char *settings)
 	for (tok = strtok_r(buf, " \t\r\n", &save); tok; tok = strtok_r(NULL, " \t\r\n", &save)) {
 		eq = strchr(tok, '=');
 		if (!eq) {
-			LOGP(DERMES, LOGL_ERROR, "Book setting \"%s\" is not key=value (number, fsn, hnl, enl, opid).\n", tok);
+			LOGP(DERMES, LOGL_ERROR, "Book setting \"%s\" is not key=value (number, fsn, hnl, enl, lastnum, opid).\n", tok);
 			return -1;
 		}
 		*eq = '\0';
 		if (set(&copy, tok, eq + 1) < 0) {
-			LOGP(DERMES, LOGL_ERROR, "Bad book setting %s=%s (number 0..31, fsn 0..15, hnl/enl 0..5).\n", tok, eq + 1);
+			LOGP(DERMES, LOGL_ERROR, "Bad book setting %s=%s (number 0..31, fsn 0..15, hnl/enl 0..5, lastnum 0..1).\n", tok, eq + 1);
 			return -1;
 		}
 	}
@@ -262,6 +269,12 @@ ermes_subscriber_t *ermes_book_find(uint32_t local_address, int opid, int create
 	return create ? add(local_address, opid) : NULL;
 }
 
+ermes_subscriber_t *ermes_book_entry(int i)
+{
+	load();
+	return (i >= 0 && i < book_count) ? &book[i] : NULL;
+}
+
 int ermes_book_save(void)
 {
 	FILE *fp;
@@ -286,6 +299,8 @@ int ermes_book_save(void)
 			fprintf(fp, " hnl=%d", book[i].hnl);
 		if (book[i].enl >= 0)
 			fprintf(fp, " enl=%d", book[i].enl);
+		if (book[i].lastnum)
+			fprintf(fp, " lastnum=1");
 		fprintf(fp, "\n");
 	}
 	fclose(fp);

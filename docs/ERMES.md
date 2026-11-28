@@ -251,6 +251,19 @@ correct message and reports the ones it missed. One receiver, no
 (refused). Observed with the NEC PA3E6-1A: its last message was 3, the book
 was set to 5, `lastnum` sent 5, and it showed "missing 04-05".
 
+Automatic: a receiver with `lastnum=1` in the book gets the same `lastnum`
+page from the network by itself (ETS 300 133-2 §4.3.1.3.3 p.20, an optional
+service "assumed to take place during low traffic time"; -3 §6.1.3.12 p.41:
+a flag in the receiver's record, interval and low traffic set by the
+operator). Ours: low traffic = the network's queue is empty (no page
+waiting, no retransmission or long message under way, no group call); then
+a subscribed receiver whose last page was `--lastnum-interval` seconds ago
+(default 3600, 60..86400; counted from the start for one not paged since)
+gets a `lastnum` page, priority 3, one a batch, and again every interval
+while it gets nothing else. A receiver with no number yet gets none
+("only when the message number is provided"). The log says
+`Low traffic: ... is sent again`.
+
 ### Messages over several batches
 
 (This is §10.5, one message continued; for the long-message procedure of
@@ -515,6 +528,8 @@ must know, one line each:
   cycles (minutes) whose number ends in the same last `hnl`/`enl` bits as its
   initial address; its pages wait for such a minute. Missing: the defaults
   of the standard, HNL 0 (every minute) and ENL 2 (every 4th minute).
+- `lastnum=1`: the receiver is subscribed to the automatic retransmission
+  of the last message number (see Message numbers). Missing: 0.
 
 While the network runs, the FIFO type `book` changes an entry, with the same
 `key=value` pairs in the options field; the file is saved at once:
