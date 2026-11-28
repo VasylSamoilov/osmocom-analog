@@ -1,4 +1,4 @@
-/* Tests of libchannelizer: halfband, rational resampler, channelizer (RX) and
+/* Tests of libchannels: halfband, rational resampler, channelizer (RX) and
  * synthesizer (TX), measured with tones. See docs/CHANNELIZER.md. */
 
 #include <stdio.h>
@@ -7,11 +7,11 @@
 #include <math.h>
 #include <complex.h>
 #include "../libsample/sample.h"
-#include "../libchannelizer/halfband.h"
-#include "../libchannelizer/resamp.h"
-#include "../libchannelizer/channelizer.h"
-#include "../libchannelizer/fftc.h"
-#include "../libchannelizer/pfb.h"
+#include "../libchannels/halfband.h"
+#include "../libchannels/resamp.h"
+#include "../libchannels/channelizer.h"
+#include "../libchannels/fftc.h"
+#include "../libchannels/pfb.h"
 
 static int failures = 0;
 
@@ -836,7 +836,7 @@ out:
 
 int main(void)
 {
-	printf("=== libchannelizer tests ===\n\n");
+	printf("=== libchannels tests ===\n\n");
 	test_halfband();
 	test_rx_identity(1000000);
 	test_rx_identity(2400000);

@@ -23,7 +23,7 @@ SUBDIRS = \
 	libfm \
 	libfilter \
 	libpll \
-	libchannelizer \
+	libchannels \
 	libcalibrate \
 	libwave \
 	libfft \

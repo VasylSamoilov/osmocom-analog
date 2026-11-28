@@ -824,11 +824,11 @@ Rule (user): the refactor's point is one shared SDR path for all components. Gui
 
 | Library | Used by (2026-11-27) | Plan |
 |---|---|---|
-| libchannelizer (2026-11-23: pfb bank, halfband, resamp, fftc, channelizer) | libsdr for every program | **Keep, it's the core.** **Rename to `libchannels`** (user 2026-11-27): its own commit after slice 2 and the deletions; directory, Makefiles, includes and docs, no code change |
+| libchannels, named libchannelizer until 2026-11-28 (pfb bank, halfband, resamp, fftc, channelizer) | libsdr for every program, osmoradio's resampler | **Keep, it's the core.** **Renamed to `libchannels` 2026-11-28** (user 2026-11-27), its own commit: directory, Makefiles, includes, comments, docs; no code change. Older entries in this file keep the old name. |
 | libiqringbuf | nobody | **deleted 2026-11-28** |
 | libfastmath | nobody (libcalibrate's old NCO is gone) | **deleted 2026-11-28** |
-| libpolyphase | radio (osmoradio `--polyphase-resampler`) | **Moved and deleted 2026-11-28.** osmoradio now uses `libchannelizer/resamp.c` (flat to 15 kHz, 80 dB from half the lower rate; both audio channels in one complex resampler; outputs beyond a call carried over). See the measurements below. |
-| libfft vs `libchannelizer/fftc.c` | old: all programs and displays; new: the bank | **Measured 2026-11-28: fftc is 4.6–10× faster; both kept for now** (15 call sites with their own conventions, calibration to re-validate). See below. |
+| libpolyphase | radio (osmoradio `--polyphase-resampler`) | **Moved and deleted 2026-11-28.** osmoradio now uses `libchannels/resamp.c` (flat to 15 kHz, 80 dB from half the lower rate; both audio channels in one complex resampler; outputs beyond a call carried over). See the measurements below. |
+| libfft vs `libchannels/fftc.c` | old: all programs and displays; new: the bank | **Measured 2026-11-28: fftc is 4.6–10× faster; both kept for now** (15 call sites with their own conventions, calibration to re-validate). See below. |
 | libsamplerate | all programs (audio ↔ DSP rate) | keep; later check whether `resamp.c` covers it |
 
 **osmoradio: libpolyphase → resamp (2026-11-28; `~/.cache/sdrangel-rp-ermes/rest/bench/resbench.c`, `rest/cpu/`).**
@@ -865,7 +865,7 @@ Rule (user): the refactor's point is one shared SDR path for all components. Gui
 4. An FFT matched-filter search over offset hypotheses: later perhaps `fft_xcorr` in libfft.
 5. Share one band power ranking between GSM and LTE.
 
-Check before every merge: `grep -rlE "uhd_open|uhd_receive|soapy_open|soapy_receive|channelizer_rx_init" src --include=*.c` must show nothing outside libsdr, libchannelizer and test. The generic-parts proposals from the slice 2 and LTE agents go here too.
+Check before every merge: `grep -rlE "uhd_open|uhd_receive|soapy_open|soapy_receive|channelizer_rx_init" src --include=*.c` must show nothing outside libsdr, libchannels and test. The generic-parts proposals from the slice 2 and LTE agents go here too.
 
 ## C. ERMES: fixes and work still to do
 

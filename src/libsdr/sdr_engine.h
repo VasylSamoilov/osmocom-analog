@@ -35,8 +35,8 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "../libsample/sample.h"
-#include "../libchannelizer/pfb.h"
-#include "../libchannelizer/channelizer.h"
+#include "../libchannels/pfb.h"
+#include "../libchannels/channelizer.h"
 
 #define SDR_ENGINE_MAX_GROUPS	64
 #define SDR_ENGINE_MAX_CHAN	128	/* channels in one group, per direction */

@@ -24,7 +24,7 @@ dcf77_LDADD = \
 	$(COMMON_LA) \
 	$(top_builddir)/src/liboptions/liboptions.a \
 	$(top_builddir)/src/libsdr/libsdr.a \
-	$(top_builddir)/src/libchannelizer/libchannelizer.a \
+	$(top_builddir)/src/libchannels/libchannels.a \
 	$(top_builddir)/src/libfm/libfm.a \
 	$(top_builddir)/src/libam/libam.a \
 	$(top_builddir)/src/libemphasis/libemphasis.a \
