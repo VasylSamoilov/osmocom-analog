@@ -22,6 +22,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/time.h>
+#include <time.h>
 #include "../liblogging/logging.h"
 #include "queue.h"
 #include "book.h"
@@ -55,8 +56,35 @@ const char *ermes_retransmit_str(const ermes_msg_t *msg)
 
 ermes_page_opts_t ermes_default_opts = {
 	.category = ERMES_CAT_TONE, .urgent = 0, .alert = 0, .priority = ERMES_PRIORITY_NORMAL,
-	.retransmit = 0, .retransmit_window = ERMES_RETRANSMIT_WINDOW_S,
+	.retransmit = 0, .retransmit_window = ERMES_RETRANSMIT_WINDOW_S, .cycle = -1, .ssn = -1,
 };
+
+/* at=HH:MM[:SS]: the next time the network clock (system clock + --clock) shows it, local time */
+static int parse_at(const char *val, double *at)
+{
+	int h, m, s = 0, len = 0;
+	struct timeval tv;
+	struct tm tm;
+	time_t now, t;
+
+	if ((sscanf(val, "%d:%d:%d%n", &h, &m, &s, &len) != 3 || val[len])
+	 && (s = 0, len = 0, sscanf(val, "%d:%d%n", &h, &m, &len) != 2 || val[len]))
+		return -1;
+	if (h < 0 || h > 23 || m < 0 || m > 59 || s < 0 || s > 59)
+		return -1;
+	gettimeofday(&tv, NULL);
+	now = tv.tv_sec + (time_t)ermes_clock_offset;
+	localtime_r(&now, &tm);
+	tm.tm_hour = h;
+	tm.tm_min = m;
+	tm.tm_sec = s;
+	tm.tm_isdst = -1;
+	t = mktime(&tm);
+	if (t <= now)
+		t += 24 * 3600;
+	*at = (double)t;
+	return 0;
+}
 
 /* a whole number option value in min..max. 0 or -1 (logged) */
 static int int_option(const char *key, const char *val, int min, int max, int *value)
@@ -116,6 +144,20 @@ int ermes_parse_page_opts(const char *options, ermes_page_opts_t *opts)
 		} else if (!strcasecmp(key, "retransmit")) {
 			if (int_option(key, val, 0, ERMES_RETRANSMIT_MAX, &o.retransmit) < 0)
 				return -1;
+		} else if (!strcasecmp(key, "cycle")) {
+			if (int_option(key, val, 0, ERMES_CYCLES - 1, &o.cycle) < 0)
+				return -1;
+		} else if (!strcasecmp(key, "ssn")) {
+			if (int_option(key, val, 0, ERMES_SUBSEQUENCES - 1, &o.ssn) < 0)
+				return -1;
+		} else if (!strcasecmp(key, "last")) {
+			if (int_option(key, val, 0, 1, &o.last) < 0)
+				return -1;
+		} else if (!strcasecmp(key, "at")) {
+			if (parse_at(val, &o.at) < 0) {
+				LOGP(DERMES, LOGL_ERROR, "Option at=%s is not HH:MM or HH:MM:SS.\n", val);
+				return -1;
+			}
 		} else if (!strcasecmp(key, "submessage")) {
 			if (int_option(key, val, 0, ERMES_SUBMESSAGE_MAX, &o.submessage) < 0)
 				return -1;
@@ -136,7 +178,7 @@ int ermes_parse_page_opts(const char *options, ermes_page_opts_t *opts)
 				return -1;
 			}
 		} else {
-			LOGP(DERMES, LOGL_ERROR, "Unknown option \"%s\" (priority, urgent, alert, charset, retransmit, retransmit_window, submessage, opid).\n", key);
+			LOGP(DERMES, LOGL_ERROR, "Unknown option \"%s\" (priority, urgent, alert, charset, retransmit, retransmit_window, submessage, cycle, ssn, last, at, opid).\n", key);
 			return -1;
 		}
 	}
@@ -244,6 +286,10 @@ static ermes_msg_t *new_msg(uint32_t local_address, const ermes_page_opts_t *opt
 			m->long_total = total;
 		}
 	}
+	m->cycle = opts->cycle;
+	m->ssn = opts->ssn;
+	m->at = opts->at;
+	m->page.last = opts->last;
 	m->retransmit = opts->retransmit;
 	m->retransmit_window = opts->retransmit_window;
 	m->retransmit_total = opts->retransmit;
@@ -352,6 +398,20 @@ int ermes_queue_page(ermes_queue_t *queue, uint32_t local_address, const ermes_p
 		free(m);
 		return -1;
 	}
+	/* cycle=: the receiver is initially addressed only in its active cycles (-4 §11.4 p.36) */
+	if (opts->cycle >= 0 && !ermes_book_active_cycle(local_address, opts->external ? opts->opid : -1, opts->cycle)) {
+		LOGP(DERMES, LOGL_ERROR, "%s does not listen in cycle %d (its HNL/ENL, ETS 300 133-4 §11.4 Table 19): not queued.\n",
+		     ermes_print_address(local_address), opts->cycle);
+		free(m);
+		return -1;
+	}
+	/* last=1: the standard sets no order of the messages (§5.5); receivers stop searching at a
+	 * message to a higher local address (the NEC PA3E6-1A did, 2026-11-27) */
+	if (opts->last)
+		LOGP(DERMES, LOGL_NOTICE, "last=1: the message goes last in its batch, behind messages to higher local addresses; a receiver that stops searching there misses it.\n");
+	if (opts->at)
+		LOGP(DERMES, LOGL_NOTICE, "Deferred delivery (ETS 300 133-3 §6.1.2.7): not before %.0f s from now; its number is given when it is sent.\n",
+		     opts->at - (time(NULL) + ermes_clock_offset));
 	append(queue, m);
 	LOGP(DERMES, LOGL_NOTICE, "Page queued for %s, %s%s: %s\n", ermes_print_address(local_address),
 	     ermes_priority_name(m->priority), ermes_retransmit_str(m), ermes_page_str(&m->page));
@@ -407,6 +467,10 @@ int ermes_queue_group(ermes_queue_t *queue, const uint32_t *members, int num, co
 	}
 	if (opts->retransmit) {
 		LOGP(DERMES, LOGL_ERROR, "Retransmission of group calls is not done: send the group call again.\n");
+		return -1;
+	}
+	if (opts->cycle >= 0 || opts->ssn >= 0 || opts->last || opts->at) {
+		LOGP(DERMES, LOGL_ERROR, "cycle=, ssn=, last= and at= are for individual pages: a group call's stages are timed by its members' batches (§10.3).\n");
 		return -1;
 	}
 	for (i = 0; i < num; i++) {

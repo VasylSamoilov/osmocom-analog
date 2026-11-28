@@ -699,6 +699,9 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 			/* a retransmission waits for its time */
 			if (m->sent && m->next_time > net_now)
 				continue;
+			/* the FIFO's cycle=, ssn= and at= (deferred delivery) */
+			if ((m->cycle >= 0 && t.cycle != m->cycle) || (m->ssn >= 0 && t.ssn != m->ssn) || m->at > net_now)
+				continue;
 			/* a receiver with a long message under way gets nothing else (§10.4), also not
 			 * in the batch that has a submessage of it */
 			if (long_busy(m))

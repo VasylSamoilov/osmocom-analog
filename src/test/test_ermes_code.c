@@ -1203,6 +1203,27 @@ static void test_long(void)
 	printf("long messages done\n");
 }
 
+/* last=1: the page goes last in its batch, behind a higher local address (§5.5 sets no order) */
+static void test_last(void)
+{
+	ermes_page_t p[2] = {
+		{ .local_address = 0x318E40, .number = 1, .category = ERMES_CAT_ALPHA, .text = "last", .last = 1 },
+		{ .local_address = 0x318E50, .number = 1, .category = ERMES_CAT_ALPHA, .text = "first" },
+	};
+
+	conf_pos = 0;
+	conf_add_built(p, 2);
+	conf_run(0);
+	CHECK(rx_ngot == 2 && rx_got[0].local_address == 0x318E50 && rx_got[1].local_address == 0x318E40,
+	      "last=1 placed behind the higher address (%d messages)", rx_ngot);
+	p[0].last = 0;
+	conf_pos = 0;
+	conf_add_built(p, 2);
+	conf_run(0);
+	CHECK(rx_ngot == 2 && rx_got[0].local_address == 0x318E40, "without last=1 ascending");
+	printf("last in batch done\n");
+}
+
 /* Base station test signals (ETS 300 133-6 §6 p.9-10) */
 static void test_test_signals(void)
 {
@@ -1331,6 +1352,7 @@ int main(void)
 	test_charsets();
 	test_long();
 	test_test_signals();
+	test_last();
 	if (failed) {
 		printf("%d check(s) FAILED\n", failed);
 		return 1;

@@ -200,8 +200,18 @@ lines without them:
 | `charset`             | a codepage name | `--charset` | `--charset`       | codepage of an alphanumeric message (see Codepages) |
 | `retransmit`          | 0..15 | 0       | `--retransmit`               | times the page is sent again after the first, with the same number (ETS 300 133-2 §4.3.1.3.1) |
 | `retransmit_window`   | 1..3600 | 300   | `--retransmit-window`        | seconds from the first to the last transmission; the repeats are spread evenly over it (ETS 300 133-2 §4.3.1.3.1, default 5 min) |
+| `cycle`               | 0..59 | any     | -                            | only in this cycle (minute of the hour); refused if the receiver does not listen in it (its HNL/ENL, -4 §11.4) |
+| `ssn`                 | 0..4  | any     | -                            | only in this subsequence of a cycle |
+| `last`                | 0..1  | 0       | -                            | 1: the message goes last in its batch, behind messages to higher local addresses (the standard sets no order, §5.5; a receiver that stops searching at a higher address misses it - the NEC PA3E6-1A did) |
+| `at`                  | HH:MM[:SS] | now | -                            | deferred delivery (ETS 300 133-3 §6.1.2.7): not before this local time of the network clock (the next one, today or tomorrow); the number is given when it is sent |
 | `submessage`          | 0..1023 | 0     | `--submessage`               | a longer text is sent as a long message in submessages of this many characters (see Long messages); 0 = off |
 | `opid`                | zone-country-operator | none | -              | the page is for a visiting receiver of that home operator (see Visiting receivers) |
+
+`cycle`, `ssn`, `last` and `at` are for individual pages (a group call
+refuses them). Not offered as keys: the RSVD bits (the standard: "set to a
+default value of zero and not used to convey information", -4 p.9), the
+initial address in another batch than the receiver's own (§4.1), and BAI,
+which belongs to the batch, not to a page (`--bai`).
 
 Other command-line defaults: `-y` the type (default tone), `-M` the text
 (default empty). A command-line default applies to every page that does not

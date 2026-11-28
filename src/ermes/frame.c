@@ -396,6 +396,15 @@ static void put_word(uint8_t *bits, int *n, uint32_t cw)
 		bits[(*n)++] = (cw >> i) & 1;
 }
 
+/* the order of the messages in a batch: ascending local address (below), a page with last=1 after
+ * all others */
+static int goes_after(const ermes_page_t *a, const ermes_page_t *b)
+{
+	if (a->last != b->last)
+		return a->last > b->last;
+	return a->local_address > b->local_address;
+}
+
 /* Initial address of a page */
 static uint32_t page_ia(const ermes_page_t *page)
 {
@@ -503,7 +512,7 @@ int ermes_build_batch(const ermes_network_t *net, const ermes_batch_time_t *t, c
 		 * is the last message of the batch, so (in ascending order, below) only when no message
 		 * of a higher local address is placed; otherwise it waits for a later batch */
 		for (j = 0, k = 1; j < nplaced; j++) {
-			if (pages[placed[j].page].local_address > pages[i].local_address)
+			if (goes_after(&pages[placed[j].page], &pages[i]))
 				k = 0;
 		}
 		if (carry && room >= 3 && k) {
@@ -528,7 +537,7 @@ int ermes_build_batch(const ermes_network_t *net, const ermes_batch_time_t *t, c
 	 * its message behind messages to higher addresses and found it behind lower ones (on air
 	 * 2026-11-27). A message that runs on is the highest and stays last. */
 	for (i = 1; i < nplaced; i++) {
-		for (j = i; j > 0 && pages[placed[j - 1].page].local_address > pages[placed[j].page].local_address; j--) {
+		for (j = i; j > 0 && goes_after(&pages[placed[j - 1].page], &pages[placed[j].page]); j--) {
 			k = placed[j].page; placed[j].page = placed[j - 1].page; placed[j - 1].page = k;
 			k = placed[j].off; placed[j].off = placed[j - 1].off; placed[j - 1].off = k;
 			k = placed[j].len; placed[j].len = placed[j - 1].len; placed[j - 1].len = k;

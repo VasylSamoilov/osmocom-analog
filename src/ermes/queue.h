@@ -52,6 +52,12 @@ typedef struct ermes_page_opts {
 						 * a longer numeric or alphanumeric message is sent as
 						 * a long message in parts of this many; 0 = off */
 	int			last_number;	/* type "lastnum": the latest message number again */
+	/* placement and time, for a fine-tuned network operation; each checked against the standard */
+	int			cycle;		/* cycle=: only in this cycle (minute) 0..59, -1 = any */
+	int			ssn;		/* ssn=: only in this subsequence 0..4, -1 = any */
+	int			last;		/* last=1: the last message of its batch */
+	double			at;		/* at=: not before this time (s since the epoch, network
+						 * clock), 0 = now (deferred delivery, -3 §6.1.2.7) */
 	int			alert_given;	/* alert= / priority= on the line: not the receiver's ... */
 	int			priority_given;	/* ... from the book */
 	int			external;	/* opid=: a visiting receiver (EB = 1) ... */
@@ -110,6 +116,8 @@ typedef struct ermes_msg {
 	int			sent;		/* transmissions so far */
 	double			first_time;	/* network time of the first transmission */
 	double			next_time;	/* network time of the next retransmission */
+	int			cycle, ssn;	/* only in this cycle / subsequence, -1 = any */
+	double			at;		/* not before (network clock), 0 = now */
 	int			long_part;	/* a long message (§10.4): data bits of a submessage ... */
 	int			long_total;	/* ... of the message's bits, 0 = not a long message */
 	int			long_sent;	/* bits sent in the submessages so far */
