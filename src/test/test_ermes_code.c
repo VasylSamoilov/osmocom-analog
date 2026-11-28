@@ -1123,6 +1123,33 @@ static void test_long(void)
 	      && m->alert == 4 && count_kind(ERMES_RX_SUBMESSAGE) == 4 && !m->missing_from,
 	      "long alpha message put together: %s", m ? ermes_rx_msg_str(m) : "missing");
 
+	/* another message between the submessages (§10.4 sets only their order and their one
+	 * number): numbers 9, 10, 9, 9, 9 - the long message complete, no number missing */
+	{
+		ermes_page_t q = { .local_address = CONF_NEC, .number = 10, .category = ERMES_CAT_ALPHA, .text = "between" };
+		int k, total = ermes_message_bits(&p), part = 30 * 7, i, gaps = 0;
+
+		conf_pos = 0;
+		p.sub_total = total;
+		for (k = 0, p.sub_from = 0; p.sub_from < total; k++, p.sub_from += part) {
+			p.sub_bits = (total - p.sub_from < part) ? total - p.sub_from : part;
+			conf_add_built(&p, 1);
+			conf_add(1, NULL, 0, NULL, 0);
+			if (!k) {
+				conf_add_built(&q, 1);
+				conf_add(1, NULL, 0, NULL, 0);
+			}
+		}
+		p.sub_from = p.sub_bits = p.sub_total = 0;
+		conf_run(0);
+		for (i = 0; i < rx_ngot; i++)
+			gaps += (rx_got[i].missing_from != 0) + (rx_got[i].repeat != 0);
+		m = rx_find(CONF_NEC, ERMES_RX_LONG);
+		CHECK(m && !strcmp(m->text, alpha) && !m->long_why && m->parts == 4 && rx_find(CONF_NEC, ERMES_RX_MESSAGE)
+		      && rx_find(CONF_NEC, ERMES_RX_MESSAGE)->number == 10 && !gaps,
+		      "a message between the submessages (9, 10, 9 ...): %s, %d gaps or repeats", m ? ermes_rx_msg_str(m) : "missing", gaps);
+	}
+
 	/* numeric in 9 digits (2 codewords), the last 2 digits with fill */
 	p.category = ERMES_CAT_NUMERIC;
 	p.text = digits;

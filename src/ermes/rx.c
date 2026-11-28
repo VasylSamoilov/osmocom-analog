@@ -160,7 +160,11 @@ static void numbers(ermes_rx_t *rx, ermes_rx_msg_t *m)
 	int i, oldest = 0, expect;
 	uint32_t h = text_hash(m->text);
 
-	if (!m->number || m->kind == ERMES_RX_GROUP || m->kind == ERMES_RX_SUBMESSAGE || m->kind == ERMES_RX_OTHER)
+	if (!m->number || m->kind == ERMES_RX_GROUP || m->kind == ERMES_RX_OTHER)
+		return;
+	/* a long message's number counts once, at its first submessage (AIT 000 or 110, -4 §10.4):
+	 * other messages may come between its submessages with the next numbers (n, n+1, n) */
+	if (m->kind == ERMES_RX_LONG || (m->kind == ERMES_RX_SUBMESSAGE && m->ait != 0 && m->ait != 6))
 		return;
 	rx->seen_clock++;
 	for (i = 0; i < 256; i++) {
