@@ -273,6 +273,7 @@ def prio_late(t):
 
 mut("plain_pages", "PRIO", prio_late)
 mut("options", "VISITOR-PRIO", lambda t: next(o for o in t if o["type"] == "queued" and o["ext"]).update(prio=1))
+mut("options", "DEFERRED-PRIO", lambda t: next(o for o in t if o["type"] == "queued" and o["at_b"] >= 0).update(prio=1))
 mut("plain_pages", "REFUSED", lambda t: t.insert(1, {"type": "refused", "rel": 0, "b": t[0]["b"], "line": 1, "text": "x", "why": "test"}))
 
 sys.exit(1 if fails else 0)

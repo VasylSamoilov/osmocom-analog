@@ -39,7 +39,8 @@
  *   # expect: R1 ...          (the rules this scenario is known to break)
  *
  * In a FIFO line: atb=N among the options is at= as a time slot of the run (converted with the
- * one time conversion, ermes_batch_time); <<N>> in the message is N characters (digits for a
+ * one time conversion, ermes_batch_time, to at=HH:MM:SS, the first whole second at or after the
+ * start of that time slot, UTC); <<N>> in the message is N characters (digits for a
  * numeric message, letters otherwise).
  */
 
@@ -318,16 +319,26 @@ static void expand(const char *in, char *out, size_t size)
 	out[o] = '\0';
 }
 
-/* atb=N among the options: taken out, N returned (-1 none) */
-static int take_atb(char *line)
+/* atb=N among the options: replaced by at=HH:MM:SS, the first whole second at or after the start of
+ * time slot N of the run (the one conversion, ermes_batch_time; the harness runs in UTC), so the line
+ * goes the program's way (parse_at). N returned, -1 none. */
+static int take_atb(char *line, size_t size)
 {
-	char *p = strstr(line, "atb="), *e;
+	char *p = strstr(line, "atb="), *e, at[32];
+	time_t t;
+	struct tm tm;
 	int n;
 
 	if (!p)
 		return -1;
 	n = strtol(p + 4, &e, 10);
-	memmove(p, e, strlen(e) + 1);
+	t = (time_t)ceil(ermes_batch_time(first_b + n));
+	gmtime_r(&t, &tm);
+	snprintf(at, sizeof(at), "at=%02d:%02d:%02d", tm.tm_hour, tm.tm_min, tm.tm_sec);
+	if (strlen(line) - (e - p) + strlen(at) >= size)
+		return -1;
+	memmove(p + strlen(at), e, strlen(e) + 1);
+	memcpy(p, at, strlen(at));
 	return n;
 }
 
@@ -360,7 +371,7 @@ static void queue_line(int rel, int lineno, const char *text)
 	int atb, i;
 
 	expand(text, buf, sizeof(buf));
-	atb = take_atb(buf);
+	atb = take_atb(buf, sizeof(buf));
 	last_error[0] = '\0';
 	if (ermes_msg_send(buf) < 0 || (m = queue_tail()) == before || !m) {
 		/* (a book line returns 0 without queuing: no line out) */
@@ -374,8 +385,7 @@ static void queue_line(int rel, int lineno, const char *text)
 		printf("}\n");
 		return;
 	}
-	if (atb >= 0)
-		m->at = ermes_batch_time(first_b + atb);
+	(void)atb;
 	printf("{\"type\":\"queued\",\"rel\":%d,\"b\":%llu,\"id\":%d,\"line\":%d,\"kind\":\"%s\",\"la\":\"%s\",\"members\":[",
 	       rel, (unsigned long long)(first_b + rel), m->id, lineno,
 	       m->group ? "group" : m->page.last_number ? "lastnum" : m->long_total ? "long" : "page",
@@ -403,7 +413,7 @@ static void queue_line(int rel, int lineno, const char *text)
 		printf("],\"cat\":\"%s\",\"cw\":%d,\"ptr_cw\":%d,\"subs\":%d,\"prio\":%d,\"at_b\":%lld,\"cycle\":%d,\"ssn\":%d,\"last\":%d,\"retransmit\":%d,\"ext\":%d}\n",
 		       ermes_category_name(m->page.category), cw, ptr,
 		       m->long_total ? (m->long_total + m->long_part - 1) / m->long_part : 0, m->priority,
-		       (atb >= 0) ? (long long)(first_b + atb) : -1LL, m->cycle, m->ssn, m->page.last,
+		       m->at ? (long long)ermes_time_batch(m->at) : -1LL, m->cycle, m->ssn, m->page.last,
 		       m->retransmit, m->page.external);
 	}
 }
@@ -456,6 +466,9 @@ int main(int argc, char *argv[])
 	FILE *f;
 	uint64_t b;
 
+	/* at= is local time of the network clock: the harness runs in UTC */
+	setenv("TZ", "UTC0", 1);
+	tzset();
 	loglevel = LOGL_ERROR;
 	if (getenv("ERMES_SCHED_LOG"))
 		loglevel = atoi(getenv("ERMES_SCHED_LOG"));

@@ -398,6 +398,17 @@ int ermes_queue_page(ermes_queue_t *queue, uint32_t local_address, const ermes_p
 		free(m);
 		return -1;
 	}
+	/* "When deferred delivery is activated, priority 1 service cannot be activated" (-2 §4.3.6.2
+	 * p.32, §4.3.2.1 p.22): priority=1 with at= is refused; a priority 1 from the book becomes 2 */
+	if (opts->at && m->priority == ERMES_PRIORITY_HIGH) {
+		if (opts->priority_given) {
+			LOGP(DERMES, LOGL_ERROR, "Priority 1 cannot be activated with deferred delivery (at=, ETS 300 133-2 §4.3.6.2 p.32): not queued.\n");
+			free(m);
+			return -1;
+		}
+		LOGP(DERMES, LOGL_NOTICE, "Deferred delivery: the receiver's priority 1 is not used with at= (ETS 300 133-2 §4.3.6.2 p.32): priority 2.\n");
+		m->priority = ERMES_PRIORITY_NORMAL;
+	}
 	/* cycle=: the receiver is initially addressed only in its active cycles (-4 §11.4 p.36) */
 	if (opts->cycle >= 0 && !ermes_book_active_cycle(local_address, opts->external ? opts->opid : -1, opts->cycle)) {
 		LOGP(DERMES, LOGL_ERROR, "%s does not listen in cycle %d (its HNL/ENL, ETS 300 133-4 §11.4 Table 19): not queued.\n",
