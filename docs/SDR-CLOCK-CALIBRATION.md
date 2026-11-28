@@ -736,6 +736,77 @@ The full text is `osmocom-analog-ermes/docs/SDR-FRONTENDS.md` (untracked, to com
 
 **Gaps:** no published roll-off measurements for the B210, Pluto or Lime; the MAX2837 filter shape and the Pluto default FIR are unconfirmed; no AD9361 RX image-rejection figure.
 
+### libsdr fixes done (2026-11-28)
+
+Commits: 0c34b92 (`tune_result` log), then the device table / LO plan commit, then the RTL commit (see the log). Work files: `~/.cache/sdrangel-rp-ermes/rest/sweep/` (the sweep: `sweep.py`, `summ.py`, `all.sh`, `leak.sh`, `dc20.sh`, one `.csv` per run) and `rest/rtl/`.
+
+**What changed:**
+- **`tune_result` at debug, once per tune:** the RX open (TX already had it), every retune and the rate change's retune: the RF LO and the DSP shift UHD really set.
+- **A per-device table in libsdr** (`sdr_lo.c`: `sdr_device_rule()`, `sdr_usable_half()`, `sdr_device_bandwidth()`; `sdr_config_device_rule(tx)` picks it by the API and the device args). The one 75 % is gone from:
+  - `sdr.c`: the TX/RX range checks;
+  - `sdr_config.c`: the rate selection, now bandwidth / (2 × fraction);
+  - `sdr_lo.c`: the band's room;
+  - `radio/main.c`: several stations on one SDR;
+  - osmocalibrate: its own usable-part table moved here; it keeps only the rate and ppm rules.
+
+  | Device (match) | Usable each side | Analog bandwidth, LO at the centre |
+  |---|---|---|
+  | UHD B200/B210, and `driver=uhd` via Soapy | 0.40 | 1.5 × Fs |
+  | `rtlsdr` | 0.40, at most 0.85 MHz | as configured (the rate) |
+  | `lime` | 0.30 | span × 1.2, at least 1.4 MHz |
+  | `plutosdr` | 0.40 | as configured |
+  | `hackrf` | 0.30 | 0.75 × Fs |
+  | `airspy` | 0.40 | as configured |
+  | rpitx | 0.375 (as before) | - |
+  | anything else | 0.35 | as configured |
+
+  With the LO outside the stream the bandwidth stays the rate + 2 |offset|; a bandwidth given is used as given; a backend's port keeps 0.375.
+- **The automatic LO offset is -0.60 × Fs** (was -0.54). The analog bandwidth with it is 2.2 × Fs.
+- **Above MCR / 4 on UHD** (above 15.36 MS/s, `sdr_uhd_lo_fits()`): no automatic offset. The LO is in the middle and the channels are kept off its DC by the existing placement, with a NOTICE. Analog bandwidth 1.5 × Fs (UHD took 30 MHz at 20 MS/s; it did not cap it at the master clock). An offset given is still used as given.
+- **Soapy:** the automatic offset is no longer handed over (only at open is it known whether the device applies it, and the filter was not widened with it). An offset given is handed over and taken as applied, so the filter is widened for it.
+- **RTL true centre** (`sdr_rtl_centre()`, librtlsdr 2.0.3 / RTL-SDR Blog formulas: the tuner IF from the bandwidth, the PLL's `vco_div`, the DDC register truncated). `soapy.c` computes the stream's real centre at every RX tune, rate change and bandwidth. An NCO on the received samples moves the stream back, so it is centred where it was asked to be, for every program. Above 1 kHz of error (another tuner) it is not used, with a NOTICE.
+
+**Measurements (B210 30AA038, cable loopback, TX tone on ch 9 169.625 MHz, TX gain 40, RX gain 10; levels against the tone at +0.1 Fs).** Each RX setting is swept with the tone at -0.7..+0.7 Fs in 0.02 steps. Points where the TX's own LO leakage or IQ image falls on the position read are left out.
+
+| Run | D | Flat, 0.02..0.45 Fs | Alias into ±0.40 | IQ mirror, median | RX LO leakage |
+|---|---|---|---|---|---|
+| 1.92 MS/s, offset -0.54, bw Fs + 2·off (old) | 32 | -1.1..+1.1 dB | -56.9 dB | -66.9 dB | -68.2 dB at +0.46 |
+| 1.92 MS/s, offset -0.60, bw Fs + 2·off (new) | 32 | -1.1..+1.1 | -57.1 | -67.9 | -67.4 at +0.40 |
+| 1.92 MS/s, offset -0.54, bw = Fs (the old Soapy case) | 32 | **-8.9..+3.8** | -60.9 | -65.1 | - |
+| 1.92 MS/s, LO centred, bw 1.5 Fs (new Soapy case) | 32 | -0.9..+0.8 (DC: -71) | -56.8 | -44.5 | -61.4 at 0 |
+| 1.92 MS/s, LO centred, bw Fs | 32 | -1.1..+0.8 | -57.9 | -44.6 | -62.3 at 0 |
+| 15.36 MS/s, offset -0.54 (old) | 4 | -0.5..+0.9 | -56.0 | -61.0 | -59.0 at +0.46 |
+| 15.36 MS/s, offset -0.60 (new) | 4 | -0.7..+0.9 | -58.3 | -59.9 | -59.1 at +0.40 |
+| 15.36 MS/s, LO centred, bw 1.5 Fs | 4 | -0.5..+1.6 | -50.6 | -46.1 | -41.0 at 0 |
+| 20 MS/s, LO centred, bw 1.5 Fs (new rule) | 1 | -0.6..+0.9 | -57.1 | -42.2 | -42.3 at 0 |
+| 20 MS/s, offset -0.60 (the old automatic rule) | 1 | broken: the DSP shift wrapped to +8 MHz, the tone 58 dB down | | | |
+
+- **Aliases near the edge** (1.92 and 15.36 MS/s alike): a tone at 0.52 / 0.54 / 0.56 / 0.58 Fs lands at -11 / -21 / -31 / -53 dB. Beyond 0.58 Fs everything is at the floor (-56..-68 dB, the TX's own spurs and noise). This is the hb47 model's ±0.417 edge; the 64 dB the model gives is below what this setup can see.
+- **-0.54 → -0.60:** no difference seen on the B210. The RX LO leakage is at the floor at both positions (-68 dB at 1.92 MS/s, -59 at 15.36), because the AD9361's own DC correction removes it. The predicted 20 against 66 dB is not visible here; the change costs nothing (passband, aliases the same).
+- **The old Soapy case** (an offset applied, bw = Fs) tilts the band by 12.7 dB (-8.9..+3.8). The new rule (no offset, 1.5 Fs) is flat within ±0.9 dB.
+- **20 MS/s with the LO in the middle:**
+  - **The DC strip:** a 1 kHz sweep (±10 kHz) loses the tone only at the DC bin itself (-52 dB); at ±1 kHz it is full level. So the notch is under 2 kHz wide, and the existing placement (one channel bandwidth off the centre) keeps every channel off it.
+  - **The IQ mirror** is about -42 dB (median, 90 % at -40). Two channels mirror-symmetric around the centre with 40 dB of level difference would see each other.
+- **ERMES at 20 MS/s on the B210** (`rest/sweep/ermes20_*.log`, 30 s): the old libsdr fails the open ("Given TX frequency 169609375 Hz is not supported, try 149609375 Hz", one master clock off, as traced). The new one opens with the LO centred, bw 30 MHz; 34 batches, 0 codewords in error; the main loop's longest pass 5.0 ms.
+- **ERMES via SoapyUHD at 960 kS/s** (`ermes_soapy_*.log`, 30 s): old: "RX LO offset -518400 Hz applied by the device", bw 960 kHz (the tilt above). New: offset 0, bw 1.44 MHz. Both 36 batches, 0 codewords in error.
+- **The RTL formula against the air** (`rest/rtl/rtlgrid.py`, `grid1.csv`):
+  - **Setup.** The B210 sends a tone at 169.625 MHz; the RTL (R820T, 2.048 MS/s, bw = the rate) receives it at 12 centres 7.9 kHz apart, 4 s each. At 169 MHz the PLL step is 55 Hz (mix divider 16), and the predicted centre errors are -18..+30 Hz.
+  - **Result.**
+    - The tone's apparent offset, with a linear trend taken out (the RTL warming, +5.5 Hz per centre): 16.8 Hz rms, worst 29 Hz.
+    - With the predicted error added: 3.6 Hz rms, worst 7.7 Hz.
+    - Both 46 Hz jumps of the prediction show in the measurement.
+- **osmocalibrate on the RTL, with the NCO and without** (`rest/rtl/76_*.log`, GSM-900 ARFCN 76, measured with the RTL tuned to 950.1 MHz, where the error is +100.7 Hz = 0.106 ppm):
+  - The carrier read -0.782 / -0.681 ppm with the NCO and -0.838 without: about +0.11 apart, as predicted.
+  - **The check asked for (carrier against frame timing at 3 frequencies) could not be made today.** The RTL's GSM frame timing came from 5–24 SCH only (±0.15..2 ppm), ARFCN 122 was not confirmed, and no LTE band 20 cell was received with the RTL's antenna. The tone grid above replaces it as the check of the formula; a longer osmocalibrate run per ARFCN (more SCH) is still open.
+- **Other programs:** the fake-SDR suite is the same in all 12 cases (it runs osmoradio on `fake_sdr.c`, so it does not see `sdr.c`'s plan). `test_sdr_lo` gains the new decisions, the device table and the RTL error bounds (±225 Hz at LO 885–1770 MHz, ±115 Hz at 442–885); `test_sdr_engine/_bands/_backend` and `test_channelizer` pass, the same apart from timing lines.
+
+**Not done here:**
+- Rate selection preferring MCR / 2^k or "as wide as possible";
+- the fallback in `sdr_calculate_optimal_rate()`;
+- `sdr.c` moving a single channel off the DC when the LO is outside anyway (minor);
+- a LimeSDR, HackRF or Pluto check (none on the bench).
+- Also found: `uhd_set_rx_frequency()` / `uhd_set_tx_frequency()` (retunes, osmocalibrate) tune with the AUTO policy, so a retune drops the LO offset and puts the LO at the centre. Left as it is; to look at with the rate rules.
+
 ### Tests to do
 
 1. **B210, now possible.**
