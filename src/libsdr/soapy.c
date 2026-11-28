@@ -44,6 +44,7 @@
 #include <time.h>
 #include <pthread.h>
 #include <unistd.h>
+#include <dlfcn.h>
 #include <SoapySDR/Device.h>
 #include <SoapySDR/Formats.h>
 #include <SoapySDR/Errors.h>
@@ -105,7 +106,8 @@ typedef struct soapy_instance {
  * quarter SDM step above the driver's formula (now in sdr_rtl_centre()); with it the carrier
  * equals the timing at GSM-900 / LTE band 8 and at 169 MHz (docs/SDR-CLOCK-CALIBRATION.md, E).
  * COMPARISON SWITCHES (prototype, section E; reduced to the winner after the user's OK):
- *   OSMO_RTL_NCO=1   the NCO on (default still off: the error is logged at debug)
+ *   OSMO_RTL_NCO=0   the NCO off (the error only logged at debug); on by default since the
+ *                    carrier closed against the timing (section E)
  *   OSMO_RTL=direct  the RX stream and tuning straight on librtlsdr (rtl_direct.c), not SoapyRTLSDR */
 static int rtl_env(const char *name, const char *value)
 {
@@ -113,7 +115,7 @@ static int rtl_env(const char *name, const char *value)
 
 	return v && !strcmp(v, value);
 }
-#define RTL_NCO rtl_env("OSMO_RTL_NCO", "1")
+#define RTL_NCO (!rtl_env("OSMO_RTL_NCO", "0"))
 static void rtl_centre_update(soapy_instance_t *inst)
 {
 	double bw, centre, err;
@@ -420,6 +422,20 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 
 					inst->rtl = (tuner && strstr(tuner, "R820T"));
 					free(tuner);
+				}
+				/* the formulas are the osmocom librtlsdr's (2.0.3); RTL-SDR Blog's own
+				 * library programs the PLL otherwise (kHz truncation) and exports
+				 * rtlsdr_check_dongle_model(), which osmocom's keeps internal */
+				if (inst->rtl) {
+					void *lib = dlopen("librtlsdr.so.0", RTLD_NOW | RTLD_NOLOAD);
+
+					if (!lib || dlsym(lib, "rtlsdr_check_dongle_model")) {
+						LOGP(DSOAPY, LOGL_NOTICE, "RTL-SDR: %s, the stream's centre is not corrected (the PLL grid's error stays, up to 330 Hz at 900 MHz)\n",
+						     lib ? "RTL-SDR Blog's librtlsdr" : "librtlsdr.so.0 not found loaded");
+						inst->rtl = 0;
+					}
+					if (lib)
+						dlclose(lib);
 				}
 				/* Don't init software clock here - do it on first receive
 				 * to avoid timing offset from device open to stream start */
