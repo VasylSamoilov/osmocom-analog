@@ -4,9 +4,17 @@ Question: what do the ERMES documents say about how or when a receiver reads its
 from the SSI, and what a network must send so that a receiver gets both SSIT 0000
 (zone/hour/date) and SSIT 0001 (day/month/year)?
 
-Background: the test pager is an NEC PA3E6-1A, built to the 1992 edition. It takes exactly one SSI
-time word at power-on and never another one. With SSIT 0000 first it shows the hour and Monday.
-With 0001 first it shows the weekday and hour 0. With the 13-value cycle of edition 2 it takes
+Background: the test pager is an NEC PA3E6-1A, built to the 1992 edition.
+
+**Update 2026-11-28 (on air, the default hold schedule, real time):** after power-on it takes the
+first SSI time word it sees, whichever type, and the other type later, not at once; then it shows
+the full time and date. That is the TR 101 037 behaviour (F9): it searches until it has all the
+data. The "one word only" below came from the short tests of 2026-11-26/27, which ended before the
+second word was taken. Still open: how long until the second word, and whether it re-reads the
+time once it has both.
+
+As first observed (2026-11-26/27, short tests): with SSIT 0000 first it showed the hour and
+Monday; with 0001 first the weekday and hour 0. With the 13-value cycle of edition 2 it takes
 neither. It takes the minute from the cycle number.
 
 Method: I searched the text layer of every document in `ermes-index` (SSI, SSIT, supplementary,
@@ -206,9 +214,10 @@ into its clock.
 
 What it means: ETSI itself says no schedule was defined. The expected design is a pager that
 acquires the SSI data once after power-on, scanning subsequences and batches until it has the
-data, and then stops reading it for the clock. That matches the NEC's one-shot behaviour. The
-NEC's bug, or design limit, is that it stops after **one** word instead of after "all the
-necessary data". This is a two-way paging proposal, not a normative rule.
+data, and then stops reading it for the clock. The NEC does exactly that: it takes both words, one
+after the other, and then has the full time (2026-11-28). The earlier reading "it stops after
+one word" was wrong (the tests were too short). This is a two-way paging proposal, not a
+normative rule.
 
 ### Searched, nothing found
 
@@ -223,13 +232,12 @@ SSI time.
 
 ## What this means for the pager (inference, not from the documents)
 
-1. The standard leaves when the receiver reads the SSI to the manufacturer (F6, F9). The NEC's
-   "first SSI word after power-on, then never again" is a firmware choice, so no standard SSI
-   schedule can be expected to fix it.
-2. If the NEC really does read only **one** SSI word at acquisition and keeps it whatever its
-   type, then on one power-on no schedule can give it both hour and weekday. The only open
-   question is whether it re-reads later: at the hourly zone check (F1/F8), at the hour rollover
-   (cycle 0, F3), on a channel or network re-lock, or on message receipt (F7).
+1. The standard leaves when the receiver reads the SSI to the manufacturer (F6, F9). The NEC
+   reads after power-on until it has both words (0000 and 0001), as TR 101 037 expects; a schedule
+   that sends both types (the default hold schedule) gives it the full time, just not at once.
+2. Open: how long until the second word (a battery-saving receiver may look only in some
+   subsequences), and whether it re-reads later: at the hourly zone check (F1/F8), at the hour
+   rollover (cycle 0, F3), on a channel or network re-lock, or on message receipt (F7).
 3. The 13-value cycle (F4) is edition 2. It gives a 1992 pager reserved SSIT values most of the
    time (F5), which explains why it takes neither. Do not use it with this pager.
 4. Since the minute comes from the cycle number and the hour is local (F2/F3), the pager may
