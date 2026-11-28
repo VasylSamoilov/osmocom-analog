@@ -111,29 +111,42 @@ int main(void)
 
 	printf("=== the RTL-SDR's real centre (R820T, librtlsdr 2.0.3) ===\n");
 	{
-		double f, err, worst2 = 0, worst4 = 0, bw;
+		double f, err, worst2 = 0, worst4 = 0, bw, sum2 = 0, sum4 = 0;
 		char text[256];
-		int bad = 0;
+		int bad = 0, n2 = 0, n4 = 0;
 
 		/* the PLL step: 878.9 Hz / mix divider (2 above 885 MHz of LO, 4 from 442 MHz); half of
-		 * it plus the DDC's 6.87 Hz step (truncated) at most */
+		 * it either side of the measured quarter step above, plus the DDC's 6.87 Hz step
+		 * (truncated) at most */
 		for (bw = 2.048e6; bw <= 2.41e6; bw += 0.352e6) {
 			for (f = 450e6; f < 1700e6; f += 123457.0) {
 				err = sdr_rtl_centre(f, bw) - (double)(uint32_t)f;
-				if (f + 2.5e6 > 885e6 && fabs(err) > worst2)
-					worst2 = fabs(err);
-				if (f + 2.5e6 < 880e6 && fabs(err) > worst4)
-					worst4 = fabs(err);
-				if (fabs(err) > 439.5 / 2 + 7.0 && f + 2.5e6 < 1770e6)
+				if (f + 2.5e6 > 885e6) {
+					if (fabs(err) > worst2)
+						worst2 = fabs(err);
+					sum2 += err;
+					n2++;
+				}
+				if (f + 2.5e6 < 880e6) {
+					if (fabs(err) > worst4)
+						worst4 = fabs(err);
+					sum4 += err;
+					n4++;
+				}
+				if (f + 2.5e6 < 1770e6 && fabs(err) > 0.75 * ((f + 2.5e6 > 885e6) ? 439.5 : 219.7) + 7.0)
 					bad++;
 			}
 		}
 		snprintf(text, sizeof(text), "the error at most %.1f Hz (LO 885..1770 MHz, step 439.5) and %.1f Hz (442..885, step 219.7)", worst2, worst4);
-		check(!bad && worst2 > 200 && worst2 <= 219.8 + 7 && worst4 <= 109.9 + 7 && worst4 > 90, text);
+		check(!bad && worst2 > 300 && worst2 <= 329.6 + 7 && worst4 <= 164.8 + 7 && worst4 > 140, text);
+		/* on average a quarter step above (the grid's rounding averages out; the DDC truncates
+		 * by 3.4 Hz on average, the stream's centre lands that much higher) */
+		snprintf(text, sizeof(text), "the mean error %+.1f Hz (quarter step 109.9) and %+.1f Hz (54.9)", sum2 / n2, sum4 / n4);
+		check(fabs(sum2 / n2 - 109.9 - 3.4) < 10 && fabs(sum4 / n4 - 54.9 - 3.4) < 6, text);
 		/* the same frequency gives the same centre; a step of the PLL grid moves it by one */
 		err = sdr_rtl_centre(950e6, 2.4e6) - 950e6;
 		snprintf(text, sizeof(text), "950 MHz at 2.4 MS/s: the centre %+.2f Hz off", err);
-		check(fabs(err) < 230, text);
+		check(fabs(err - 152.6) < 0.1, text);
 	}
 	printf("\n%s: %d failure(s)\n", failures ? "FAILED" : "PASSED", failures);
 	return failures ? 1 : 0;

@@ -182,7 +182,11 @@ double sdr_rtl_centre(double frequency, double bandwidth)
 	}
 	vco_freq = lo * mix_div;
 	vco_div = (RTL_XTAL + 65536 * vco_freq) / (2 * RTL_XTAL);
-	lo_real = 2.0 * (double)RTL_XTAL * (double)vco_div / 65536.0 / mix_div;
+	/* measured, not in the driver: with the SDM on (sdm != 0) the R820T's LO is a quarter of the
+	 * SDM's step above 2 xtal (nint + sdm / 65536) / mix_div: +13.7 Hz at mix divider 16 (169 MHz,
+	 * against the B210, the tuner's error 0.0805 ppm above its sample clock's), +110 Hz at 2
+	 * (950 MHz, GSM and LTE carrier against their frame timing); docs/SDR-CLOCK-CALIBRATION.md E */
+	lo_real = 2.0 * (double)RTL_XTAL * ((double)vco_div + ((vco_div % 65536) ? 0.25 : 0.0)) / 65536.0 / mix_div;
 	/* rtlsdr_set_if_freq(): a double truncated to an int32 */
 	if_reg = (int32_t)(((double)int_freq * (double)(1ULL << 22)) / (double)RTL_XTAL);
 	if_real = (double)if_reg * (double)RTL_XTAL / (double)(1ULL << 22);
