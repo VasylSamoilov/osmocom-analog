@@ -963,6 +963,16 @@ Scheduling (group calls, run-on messages, long messages, lastnum fillers, channe
 
    A difference is either a code bug or a hole in the rules; both go to the user.
 
+**State 2026-11-28:** done - the deterministic harness `src/test/test_ermes_sched.c` (time as time
+slots through `ermes_time_source`, one time slot <-> time conversion `ermes_batch_cw`), the trace
+format `docs/ERMES-TRACE.md`, the invariant checker `src/test/ermes_sched/check_trace.py` with 17
+hand scenarios and three seeded bugs (all caught), `make check` in src/test; the gap list
+`docs/ERMES-COVERAGE.md` and the known facts `docs/ERMES-FACTS.md`. The real scheduler passes all
+rules but one: a call over two channels counts the +15 per channel, the literal §10.8.2 p.35 reading
+from the group's first member (scenario group_spread_channels) - for the user. Also for the user:
+`priority=1` with `at=` is accepted (-2 §4.3.2.1 p.22 says it cannot be). Open: the reference model
+(2.), the scenario generator (4.), the comparison (5.).
+
 ### Other
 
 - **`device_drift()`** (the uncommitted experiment in `src/ermes/scheduler.c`) is gone: replaced by part B's clock monitor (92cad9d). The diff is kept in `~/.cache/sdrangel-rp-ermes/clk/device_drift_experiment.diff`.

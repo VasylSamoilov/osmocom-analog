@@ -1,0 +1,119 @@
+# ERMES coverage: what the encoder supports and what the scheduler verifier checks
+
+The gap list of the scheduler verification (docs/SDR-CLOCK-CALIBRATION.md section C). One row per
+feature or rule of the standard, with clause and PDF page (read from the page images in
+`~/projects/ermes/docs/ermes-index/pages/`; "(p. from toc)": the page image was not opened). Known
+facts with their source class are in `ERMES-FACTS.md`; the trace in `ERMES-TRACE.md`; the checker's
+rules in `src/test/ermes_sched/check_trace.py --rules`.
+
+Status:
+- **S-enc**: supported by the encoder; **S-dec**: by the decoder (`rx.c`).
+- **NS**: not supported.
+- **N/A**: a network or subscriber feature of other software (noted only).
+
+Checked: the checker rule(s) and the scenarios (`src/test/ermes_sched/*.scn`) that exercise the row;
+"not checked" says why (most often: not in the trace, which shows the batch layout, not the bits).
+
+## ETS 300 133-4 (air interface)
+
+| Feature / rule | Clause, page | Status | Where / why | Checked |
+|---|---|---|---|---|
+| Sequence of 60 cycles on the UTC hour; cycle = UTC minute | §4.1 p.10 | S-enc, S-dec | `scheduler.c` start_time, one grid for all channels | hour_wrap (cycle 59 -> 0 under HNL, CTAP, NUM, SUB-SPACING); the UTC lock itself not (the harness has no clock) |
+| 16 batches a subsequence; slots 0-14 154 codewords, slot 15 190 | §4.1 p.10, §4.5 p.14, Table 1 p.13 | S-enc, S-dec | `code.c` ermes_batch_length(slot) | SLOT-LEN, all scenarios |
+| Shortened subsequences; time-divided networks (Fig.17) | §4.5 p.14, §9.1 p.29 | NS | the transmitter is continuous | - |
+| Batch type of each slot per channel (Fig.3) | §4.1 p.10, Fig.3 p.11 | S-enc, S-dec | `code.c` ermes_channel_batch | CH-BATCH (channels 1, 2, 9, 11) |
+| Batch structure I/J/K (Table 1, Fig.4) | §4.4 p.12-13 | S-enc, S-dec | `code.c`, `frame.c` | CAPACITY (5+I+J+9K = length, J formula, K bound, partition sum), all scenarios; plain_pages fills a batch (31 IAs, J=1, K=13) |
+| Version compatibility, IVR1 | §4.6 p.14 | S-enc | an I1 01.00 network | not checked (SSI not in the trace; test_ermes_code) |
+| Sync partition PR, SW1 | §5.2 p.15 | S-enc, S-dec | `frame.c` | not checked (bits; test_ermes_code) |
+| SI words: country, operator, PA, ETI, BAI, FSI, cycle, SSN, batch | §5.3.1 p.15-16 | S-enc, S-dec | `frame.c` | not checked (not in the trace) |
+| SSI 0000 / 0001; cycling of all 13 SSIT values ("shall") | §5.3.2 p.16-17 | S-enc | default `--ssi hold` sends only 0000/0001 (our choice fe19b69, captures; ERMES-FACTS C17); 13 values only in `--ssi cycle` | not checked |
+| Address partition: own batch type only, highest IA first, descending; <= 140 codewords; APT always | §5.4 p.18 | S-enc, S-dec | `frame.c` sorts the IAs | IA-DESC (non-increasing: one IA per message), IA-TYPE, CAPACITY |
+| PAD in a batch with message codewords and no IA | -5 §7.1.2 Fig.4 p.17, §7.8 Fig.16 p.23 (receiver tests); OBS NEC 2026-11-27 | S-enc | `frame.c`; our choice 2289309/ba98a15 | PAD (only then, never next to an IA, never in an idle batch) |
+| Message header LA 22, MN 5, EB 1, AII 1, VIF 7 | §5.5.1 Fig.10 p.18 | S-enc, S-dec | `frame.c` ermes_header_words | kind and number only (trace); the bits by test_ermes_code |
+| VIF with AII 0: category, UMI, alert | §5.5.1.1 Table 9 p.19 | S-enc, S-dec | | plain_pages sends tone/numeric/alpha, urgent, alert 0..7; the fields not checked (not in the trace) |
+| AIT 000/001 long message; AIF category + link counter | §5.5.1.2.1 p.20, §10.4 p.33-34 | S-enc, S-dec | `queue.c` submessage=, `frame.c` | SUB (first flag, link chain to 0), NUM (one number), IA-PER-MSG; long_interleaved, hour_wrap, ctap17, mixed_load |
+| AIT 110/101 long message with a character set | §5.5.1.2.1 p.20 | S-enc, S-dec | | long_interleaved (Cyrillic); AIT value not in the trace |
+| AIT 010 remote programming (Tables 12-14) | §5.5.1.2.2 p.21, §10.7 p.34 | NS | encoder not built; decoder shows AIT/AIN only | - |
+| AIT 100 AIN 0001 latest number again | Table 15 p.22, -2 §4.3.1.3.3 p.20 | S-enc, S-dec | FIFO `lastnum`, automatic filler | NUM (carries the latest), LASTNUM-AUTO, MEMBER-EXCL; lastnum_filler, options, mixed_load |
+| AIT 100 AIN 0010 character set (Fig.13) | §5.5.1.2.3 p.22 | S-enc, S-dec | only for a set other than 00000 | plain_pages (Cyrillic); the AIF not in the trace |
+| AIT 111 CTAP pointer; CTA = 18 ones + AIN | §5.5.1.2.4 Table 16 p.22 | S-enc, S-dec | | PTR-AFTER-IA, SAME-CTA, TEXT-NUM0; all group scenarios |
+| EB 1: 13-bit OPID after the header | §5.5.2 p.22, Table 8 p.19 | S-enc, S-dec | `opid=` | HNL with ENL (options, hour_wrap); the OPID bits not in the trace |
+| Data packing, termination and fill (alpha EOM, numeric space, transparent) | §5.5.4 p.22-23 | S-enc (alpha, numeric), S-dec | transparent: NS in the encoder (refused), S-dec | codewords per message only; options shows transparent refused |
+| MD before, between and after messages; idle codeblocks of MDs | §5.5.5-5.5.7 p.23 | S-enc, S-dec | | CAPACITY (message codewords + idle + leading MD = 9K), REST (no MD before a rest) |
+| BCH(30,18), interleaving 9 x 30, modulation | §6-§8 (p. from toc) | S-enc, S-dec | `code.c`, `dsp.c` | N/A for the scheduler (test_ermes_code) |
+| FSI/FSN (Fig.18) | §9.2 p.29-30 | S-enc | `code.c` ermes_fsi_has_fsn, book `fsn=` | FSN; group_two_channels, group_spread_channels, mixed_load, options (FSN 12 on FSI 28: refused) |
+| BAI | §9.3 p.30, §9.5.2 p.31 | S-enc, S-dec | `--bai` per network | not checked (SI not in the trace) |
+| ETI = 1 exactly with an external receiver's IA in the batch | §9.4 p.30 | S-enc, S-dec | `frame.c` | not checked (SI not in the trace; a gap to close with an `eti` key) |
+| Individual call: IA in its own batch, message in the same or a later batch (+0..+15), one IA per message | §10.2 p.31, §10.8.1 p.34 | S-enc, S-dec | the encoder always uses the IA's batch (our choice C4) | IA-PER-MSG, IA-ORPHAN, IA-TYPE |
+| Message number + 1 from the previous one, 1..31 | §10.2 p.31, -2 §4.3.1.3 p.18 | S-enc, S-dec | `numbers.c`, book | NUM (31 -> 1 in plain_pages and mixed_load) |
+| Group call: 3 stages, CTA, number 00000 | §10.3 p.32-33 | S-enc, S-dec | `scheduler.c` group_* | PTR-AFTER-IA, TEXT-AFTER-PTR, TEXT-NUM0, SAME-CTA; group_* scenarios, ctap17, lastnum_filler, hour_wrap, mixed_load |
+| Group text within 12 s of the first member's IA | §10.8.2 p.35 | S-enc, S-dec | the encoder counts per channel (+1..+15 from that channel's first IA) | TEXT-15-MEMBER (every member); TEXT-15-FIRST (literal, group-wide): **differs** on group_spread_channels (text 16 time slots after the first member, on the other channel) - for the user |
+| CTAP reuse: no new text before last IA + 12 s; reallocation allowed after the text commenced | §10.8.2 p.35, Fig.22 | S-enc | stricter: no reallocation until +16 (our choice C8) | CTAP-REUSE, CTAP-REALLOC; ctap17 (16 + 1 calls) |
+| Long message as a group call, remote programming of a group | §10.1 p.31 | NS | refused (our choice) | - |
+| Long messages: in order, one number, each initially addressed | §10.4 p.33 | S-enc, S-dec | other messages may go between (our choice C12) | SUB, NUM, IA-PER-MSG; long_interleaved (a page between: n, n+1, n) |
+| Time between submessages <= active-cycle period + 1 min | §10.4 p.34 | S-enc | only logged by the encoder, not enforced | SUB-SPACING; long_interleaved (HNL 1), hour_wrap, mixed_load (HNL 1) |
+| Run-on into further batches, rest first after the address partition, no MD | §10.5 p.34 | S-enc, S-dec | `frame.c` carry | REST, RUNON-LAST; runon (3 batches), group_busy, plain_pages, mixed_load |
+| Continuation into the next subsequence; a gap of a subsequence or more must use §10.4 | §10.6 p.34 | S-enc | a rest always continues in the next slot | REST (the next slot, never a gap); runon crosses slot 15 -> slot 0 |
+| Search termination 12 s / PA change | §10.8.1 p.34, §10.8.2 p.35 | S-dec (12 s) | | IA-PER-MSG / PTR-AFTER-IA / TEXT-15 use +15 |
+| Battery saving, batch level (high RIC) | §11.1 p.35 | S-enc | IA order | IA-DESC |
+| Subsequence mask SM | §11.3 p.35 | NS | all subsequences assumed active | - |
+| HNL/ENL active cycles (Table 19; defaults 000/010) | §11.4 p.36 | S-enc | book `hnl=`/`enl=` | HNL (every IA, stage 1 and fillers included); hour_wrap (HNL 2, 5; ENL 1), options (ENL default 2), long_interleaved, mixed_load |
+| Cycles within ±2 ms of UTC | §12.4 p.37 | S-enc | `--utc-relock` off by default | N/A for the harness (no clock) |
+
+## ETS 300 133-2 (services)
+
+| Feature / rule | Clause, page | Status | Where / why | Checked |
+|---|---|---|---|---|
+| Tone-only, numeric (Table B.1), alphanumeric (Table B.3) | §4.2.1-4.2.3 p.11-12 | S-enc, S-dec | 1023 bytes a message, longer via submessages | plain_pages (codewords, capacity) |
+| Transparent data | §4.2.4 p.13 | NS (enc), S-dec | the FIFO refuses the type | options: refused line |
+| Calls above the subscription, too long for the receiver | §4.2 p.11-12 | S-enc | book `type=`, `maxlen=` | not checked (no scenario yet) |
+| One counter 1..31 per RIC; dummy 00000 | §4.3.1.3 p.18 | S-enc | numbering always on | NUM, TEXT-NUM0 |
+| Repetition with the same number within an operator interval | §4.3.1.3.1 p.18 | S-enc | `retransmit=`, `retransmit_window=`, spread evenly (our choice C15) | NUM (same number), DONE (count); options, mixed_load; the spacing not checked |
+| Repetition per subscriber (registration) | §4.3.1.3.1 p.18 | NS | per page only | - |
+| Message storing and retrieval | §4.3.1.3.2 p.19-20 | N/A | PNC | - |
+| Automatic retransmission of the last number at low traffic | §4.3.1.3.3 p.20 | S-enc | book `lastnum=1`, filler in spare room (our choice C14) | LASTNUM-AUTO, NUM, MEMBER-EXCL; lastnum_filler (call members, a FIFO lastnum, one to a receiver never paged: dropped with a reason), mixed_load; the TTL drop is not reached by a scenario yet |
+| Priority levels 1/2/3, queue order | §4.3.2 p.21-22 | S-enc | `priority=`, book | the head-of-line order inside RUNON-ALLOWED; plain_pages (1/2/3 in one batch); no rule of its own |
+| Level 1 within 1 min | §4.3.2.1 p.21 | NS | best effort | DONE bound only |
+| Level 1 becomes 2 for a visitor | §4.3.2.1 p.21 | S-enc | `opid=` page | not checked |
+| No priority 1 with deferred delivery | §4.3.2.1 p.22, §4.3.6.2 p.32 | **NS** | `priority=1 at=` is accepted (options shows it) - for the user | not a checker rule |
+| Group calls with individual RICs; processed even if some AdCs are not valid | §4.3.3.2.2 p.25 | S-enc | unreachable members left out | DONE (every member gets a pointer or a logged reason) |
+| Group calls with a common RIC | §4.3.3.2.1 p.24 | NS | only the CTA procedure | - |
+| Urgent message indication | §4.3.6.1 p.31 | S-enc, S-dec | `urgent=` | plain_pages sends it; the bit not in the trace |
+| Deferred delivery, not before the time | §4.3.6.2 p.32 | S-enc | `at=HH:MM[:SS]` (harness: `atb=`) | KEYS; options, group_overlap |
+| Closed user group, charging, barring, standard texts, bureau, security | §4.3.x, §4.4 | N/A | | - |
+| Character sets B.3 and B.13 (Cyrillic) | Annex B p.47, p.62 | S-enc, S-dec | other optional sets NS | plain_pages, long_interleaved send B.13 |
+
+## ETS 300 133-5 (receiver tests): batch layouts the encoder can make
+
+| Layout | Clause, page | Status | Checked |
+|---|---|---|---|
+| Message first in the partition | §7.1.1 Fig.3 p.17 | S-enc | every page scenario |
+| Message last, behind 3 PADs and FILL | §7.1.2 Fig.4 p.17 | NS (one PAD, only with I = 0) | PAD |
+| Continued in the next batch | §7.1.3 Fig.5 p.18 | S-enc | REST; runon |
+| Message in the last available batch (+15) | §7.1.4 Fig.6 p.18 | S-enc for group texts only (individual pages always in the IA batch, C4) | TEXT-15-MEMBER; group_fig16 (text at +15) |
+| Two messages for one IA | §7.1.6 Fig.8 p.19 | S-enc | IA-PER-MSG, IA-DESC; plain_pages (three to 0x10000A in one batch) |
+| Continued in the next subsequence | §7.1.7 Fig.9 p.19 | S-enc | REST; runon |
+| Repeated call indication | §7.7 p.23 | S-enc | NUM; options |
+| Group call, IA + pointer in one batch, text later | §7.8 Fig.16 p.23 | S-enc (`--group-fig16`, one PAD not 4) | PTR-AFTER-IA (0 allowed with fig16); group_fig16 |
+| Tenure tests (+16 must not be received) | §7.1.5 Fig.7 p.19, §7.9 Fig.17 p.24 | N/A (negative receiver tests) | the +15 rules make sure the encoder never makes them; seed_text16 shows the checker catching +16 |
+
+## Results on the real scheduler (2026-11-28, e1b1fa2 + the harness)
+
+- All 17 scenarios pass every rule, twice each with identical traces, except one known difference:
+  **TEXT-15-FIRST on group_spread_channels.** A call over two channels counts the +15 per channel
+  (docs/ERMES.md, our choice C9); the literal -4 §10.8.2 p.35 sentence counts from the first member of
+  the group: the text on the second channel commences 16 time slots after the first member's initial
+  address on the other channel. Each member still gets its text within its own 12 s (TEXT-15-MEMBER
+  passes). For the user: keep per channel, or count from the group's first member.
+- Seeded bugs (builds of their own): text at +16 caught by TEXT-15-FIRST/-MEMBER (seed_text16), a new
+  page ahead of a waiting group entry by ENTRY-FIRST (seed_page_first), the old channel-wide run-on ban
+  by RUNON-ALLOWED (seed_channel_ban).
+
+## Gaps of the verifier (not checked yet)
+
+- The SI/SSI words (ETI, BAI, FSI, SSIT) and the bit fields of headers and AIFs are not in the trace;
+  ETI per batch is the one that depends on scheduling (§9.4 p.30) and should be added.
+- Retransmission spacing, priority order as a rule of its own, book `type=`/`maxlen=` refusals, the
+  priority-1 visitor downgrade.
+- The DONE bound (80 x active-cycle period + 64 time slots) is loose: a page delayed less than that
+  for no reason passes; RUNON-ALLOWED covers the head-of-line page only.
