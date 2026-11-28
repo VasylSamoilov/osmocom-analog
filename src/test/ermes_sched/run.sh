@@ -12,9 +12,18 @@ command -v python3 > /dev/null || { echo "ermes_sched: no python3, checker skipp
 "$B/test_ermes_sched" --selftest || fail=1
 # the checker itself: each rule fires on a trace changed to break it
 python3 "$S/mutate_check.py" "$B/test_ermes_sched" "$S" "$O" || fail=1
+# the time of a batch (scheduler and batch build, CPU time): in the program it is one main loop pass
+# and the TX buffer ~48 ms; a batch over the budget fails (exit 3; 82 ms passes were seen on air
+# with a group call's long text re-coded at every size check)
+budget=${ERMES_SCHED_BUDGET_MS:-2}
 for scn in "$S"/*.scn; do
 	n=$(basename "$scn" .scn)
-	if ! "$B/test_ermes_sched" "$scn" > "$O/$n.jsonl" 2> "$O/$n.log"; then
+	ERMES_SCHED_BUDGET_MS=$budget "$B/test_ermes_sched" "$scn" > "$O/$n.jsonl" 2> "$O/$n.log"
+	rc=$?
+	if [ $rc -eq 3 ]; then
+		echo "FAIL $n: $(grep '^batch time:' "$O/$n.log") - over the budget of $budget ms"
+		fail=1
+	elif [ $rc -ne 0 ]; then
 		echo "FAIL $n: the harness did not run it, see $O/$n.log"
 		fail=1
 		continue

@@ -306,7 +306,89 @@ static int fill_word(struct bitwriter *w, uint32_t pattern, int len)
 
 /* The character codes of a numeric or alphanumeric text and their width; -1 if a character has no
  * code */
+static int text_codes_encode(const ermes_page_t *page, uint8_t *codes, int size, int *width);
+
+/* The scheduler sizes a message many times per batch (each candidate, each group call's load,
+ * each room check), the batch builder codes it at each batch: a text's character codes once, not
+ * at every call (the codepage's encoder walks its tables for each character: a 500 character
+ * text took ms, a group call's start up to 7 ms with a full queue). The texts coded, by their
+ * category, codepage and text (the content, not the pointer); one per slot of its hash. */
+#define TEXT_CACHE	512	/* a power of 2 */
+static struct text_cache {
+	char			*text;		/* a copy; NULL = unused */
+	enum ermes_category	category;
+	const struct pager_charset *charset;
+	int			size;		/* the codes array's size it was coded for */
+	int			n, width;	/* text_codes_encode()'s result */
+	uint8_t			*codes;		/* n of them */
+} text_cache[TEXT_CACHE];
+
+/* FNV-1a */
+static uint32_t hash_bytes(uint32_t h, const void *data, size_t len)
+{
+	const uint8_t *p = data;
+
+	while (len--)
+		h = (h ^ *p++) * 16777619u;
+	return h;
+}
+
+/* an entry may be in its hash's slot or the next CACHE_WAYS - 1 (two texts of one slot do not
+ * push each other out); a new one replaces them in turn */
+#define CACHE_WAYS	4
+static int cache_victim(void)
+{
+	static unsigned turn;
+
+	return turn++ % CACHE_WAYS;
+}
+
 static int text_codes(const ermes_page_t *page, uint8_t *codes, int size, int *width)
+{
+	const char *text = page->text ? page->text : "";
+	const struct pager_charset *cs = page_charset(page);
+	struct text_cache *c;
+	uint32_t h;
+	int i, n;
+
+	if (page->category != ERMES_CAT_NUMERIC && page->category != ERMES_CAT_ALPHA)
+		return -1;
+	h = hash_bytes(2166136261u, text, strlen(text));
+	h = hash_bytes(h, &cs, sizeof(cs));
+	for (i = 0; i < CACHE_WAYS; i++) {
+		c = &text_cache[(h + i) & (TEXT_CACHE - 1)];
+		if (c->text && c->category == page->category && c->charset == cs && c->size == size
+		 && !strcmp(c->text, text)) {
+			*width = c->width;
+			if (c->n > 0)
+				memcpy(codes, c->codes, c->n);
+			return c->n;
+		}
+	}
+	n = text_codes_encode(page, codes, size, width);
+	c = &text_cache[(h + cache_victim()) & (TEXT_CACHE - 1)];
+	free(c->text);
+	free(c->codes);
+	c->text = strdup(text);
+	c->codes = (n > 0) ? malloc(n) : NULL;
+	if (!c->text || (n > 0 && !c->codes)) {
+		free(c->text);
+		free(c->codes);
+		c->text = NULL;
+		c->codes = NULL;
+		return n;
+	}
+	if (n > 0)
+		memcpy(c->codes, codes, n);
+	c->category = page->category;
+	c->charset = cs;
+	c->size = size;
+	c->n = n;
+	c->width = *width;
+	return n;
+}
+
+static int text_codes_encode(const ermes_page_t *page, uint8_t *codes, int size, int *width)
 {
 	const char *text = page->text ? page->text : "";
 	int n, i, code;
@@ -435,11 +517,42 @@ static int message_words(const ermes_page_t *page, uint32_t *whole)
 	return nwhole;
 }
 
+/* The sizes asked: the scheduler asks the same pages' sizes at every batch (group loads, room
+ * checks, due long messages). The key is the page as it is (all its bytes, the text pointer
+ * apart) and its text's content: the same bytes, the same size; one per slot of its hash. */
+#define SIZE_CACHE	512	/* a power of 2 */
+static struct size_cache {
+	ermes_page_t	key;		/* text = NULL */
+	char		*text;		/* a copy; NULL = unused */
+	int		words;
+} size_cache[SIZE_CACHE];
+
 int ermes_message_words(const ermes_page_t *page)
 {
 	uint32_t whole[ERMES_MAX_MSG_WORDS + 6];
+	const char *text = page->text ? page->text : "";
+	struct size_cache *c;
+	ermes_page_t key;
+	uint32_t h;
+	int i, words;
 
-	return message_words(page, whole);
+	memcpy(&key, page, sizeof(key));
+	key.text = NULL;
+	h = hash_bytes(hash_bytes(2166136261u, text, strlen(text)), &key, sizeof(key));
+	for (i = 0; i < CACHE_WAYS; i++) {
+		c = &size_cache[(h + i) & (SIZE_CACHE - 1)];
+		if (c->text && !memcmp(&c->key, &key, sizeof(key)) && !strcmp(c->text, text))
+			return c->words;
+	}
+	words = message_words(page, whole);
+	c = &size_cache[(h + cache_victim()) & (SIZE_CACHE - 1)];
+	free(c->text);
+	c->text = strdup(text);
+	if (!c->text)
+		return words;
+	memcpy(&c->key, &key, sizeof(key));
+	c->words = words;
+	return words;
 }
 
 ermes_batch_layout_t *ermes_frame_layout = NULL;

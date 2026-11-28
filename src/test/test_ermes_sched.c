@@ -81,6 +81,18 @@ static uint64_t first_b;	/* the first time slot of the run */
 static int run_slots = 200;
 static double now_s;		/* the time source's value */
 
+/* each batch's scheduler call: CPU time, the longest (ERMES_SCHED_BUDGET_MS: its limit, exit 3) */
+static double cpu_max, cpu_sum;
+static int cpu_max_rel, cpu_max_ch, over_budget;
+
+static double thread_cpu_s(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+	return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
 static int event_cmp(const void *a, const void *b)
 {
 	const struct event *x = a, *y = b;
@@ -661,10 +673,30 @@ int main(int argc, char *argv[])
 			for (r = 0; r < events[i].repeat; r++)
 				queue_line(rel, events[i].line, events[i].text);
 		}
-		for (r = 0; r < num_channels; r++)
+		for (r = 0; r < num_channels; r++) {
+			double c0 = thread_cpu_s(), c;
+
 			ermes_scheduler_next_batch(channels[r]);
+			c = thread_cpu_s() - c0;
+			cpu_sum += c;
+			if (c > cpu_max) {
+				cpu_max = c;
+				cpu_max_rel = rel;
+				cpu_max_ch = channels[r]->channel;
+			}
+		}
 	}
 	fflush(stdout);
+
+	/* the time a batch takes (the scheduler and the batch build, in the program one main loop
+	 * pass: the TX buffer is ~48 ms): CPU time of this thread, not the wall clock (a loaded PC) */
+	fprintf(stderr, "batch time: %d batch(es), CPU max %.3f ms (time slot %d of the run, channel %d), mean %.3f ms\n",
+		run_slots * num_channels, cpu_max * 1e3, cpu_max_rel, cpu_max_ch,
+		(run_slots > 0) ? cpu_sum * 1e3 / (run_slots * num_channels) : 0.0);
+	if (getenv("ERMES_SCHED_BUDGET_MS") && cpu_max * 1e3 > atof(getenv("ERMES_SCHED_BUDGET_MS"))) {
+		fprintf(stderr, "batch time over the budget of %s ms\n", getenv("ERMES_SCHED_BUDGET_MS"));
+		over_budget = 1;
+	}
 
 	{
 		const ermes_msg_t *m;
@@ -674,7 +706,7 @@ int main(int argc, char *argv[])
 			printf("%s%d", i ? "," : "", m->id);
 		printf("]}\n");
 	}
-	return 0;
+	return over_budget ? 3 : 0;
 
 bad:
 	fprintf(stderr, "%s:%d: can't read \"%s\"\n", argv[1], lineno, trim(line));
