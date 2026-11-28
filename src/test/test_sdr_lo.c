@@ -60,6 +60,8 @@ int main(void)
 	one("SoapySDR 0.96 MS/s, band 480 k: no room", 960000, 0, 0, 0, 0, 480000, 0, 0, 0, 1);
 	one("SoapySDR, band = SDR rate: no room", 240000, 0, 0, 0, 0, 240000, 0, 0, 0, 1);
 	one("SoapySDR channels: no band shift (placement)", 1920000, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+	/* the --limesdr presets: 5 MS/s with 15 MHz given, wide enough (sdr.c: applies) */
+	one("--limesdr preset: Soapy 5 MS/s, bandwidth 15 MHz given: the automatic offset applied", 5000000, 0, 0, 1, 0, 0, -3000000, 1, 0, 0);
 	/* SoapySDR with an offset given: taken as applied (sdr.c), so outside and the filter widened */
 	one("SoapySDR, -1.2 MHz given at 1.92 MS/s: applied, outside", 1920000, 1, -1.2e6, 1, 0, 240000, -1.2e6, 1, 0, 0);
 	/* the room by the device's usable band: the LimeSDR's +-0.30 */
