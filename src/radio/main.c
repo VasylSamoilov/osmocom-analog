@@ -2487,13 +2487,51 @@ static double stations_centre(void)
 	return c;
 }
 
+/* Several stations in-process: the DSP rate of the filter banks. Normally
+ * BANK_DSP_RATE (AM, NFM): the wider stations are on the per-channel chain.
+ * A bank made for the widest station instead (every station on it, the
+ * narrower ones through their resampler) when it is cheaper or needed:
+ * bench_nwide2 (docs/SDR-BACKEND.md), % of a core RX / TX at 9.6 MS/s,
+ * 240 k, 3 stations: chain 19 / 27, bank 16 / 16; 4: 28 / 36 against
+ * 19 / 18; 8: 58 / 73 against 27 / 26. At 3 stations the bank wins only
+ * with the SDR rate at least 20 x the station's (3.84 MS/s, 240 k: chain
+ * 7.7 / 11.0, bank 9.6 / 10.8). Narrow stations keep their quality on the
+ * wide bank (bench_wide: NFM SINAD 30.5 dB on both). More wide stations
+ * than the chain takes (SDR_ENGINE_MAX_CHAIN per direction) need the
+ * bank. No bank fits (low SDR rate): the chain, as before. */
+#define WIDE_BANK_MIN_STATIONS	3
+#define WIDE_BANK_MIN_RATIO	20
+
+static int stations_bank_rate(int ntx)
+{
+	int i, wide_rx = 0, wide_tx = 0, widest = 0, wide, fs = sdr_config->samplerate;
+
+	for (i = 0; i < num_stations; i++) {
+		station_t *s = &stations[i];
+
+		if (s->iq_rate <= BANK_DSP_RATE)
+			continue;
+		wide_rx += s->rx;
+		wide_tx += s->tx;
+		if (s->iq_rate > widest)
+			widest = s->iq_rate;
+	}
+	wide = (wide_rx > wide_tx) ? wide_rx : wide_tx;
+	if (!widest || !sdr_engine_bins(fs, widest, ntx ? ntx : 1))
+		return BANK_DSP_RATE;
+	if (wide > SDR_ENGINE_MAX_CHAIN
+	 || (wide >= WIDE_BANK_MIN_STATIONS && fs >= WIDE_BANK_MIN_RATIO * widest))
+		return widest;
+	return BANK_DSP_RATE;
+}
+
 /* Several stations: one SDR (in-process: opened as a backend's device, the
  * engine without channels of its own) or the SDR backend, a band per
  * station. Returns the SDR (NULL on the backend) in *sdr_p; < 0 on error. */
 static int stations_sdr_open(void **sdr_p, int any_rx, int any_tx)
 {
 	char err[256];
-	int i, ntx = 0;
+	int i, ntx = 0, bank_rate = BANK_DSP_RATE;
 
 	*sdr_p = NULL;
 	for (i = 0; i < num_stations; i++)
@@ -2527,9 +2565,12 @@ static int stations_sdr_open(void **sdr_p, int any_rx, int any_tx)
 				return -EINVAL;
 			}
 		}
+		bank_rate = stations_bank_rate(ntx);
+		if (bank_rate > BANK_DSP_RATE)
+			LOGP(DSDR, LOGL_NOTICE, "Filter banks made for %d Hz: the wide stations on the bank, not on the per-channel chain\n", bank_rate);
 		sdr_server_mode(ntx ? ntx : 1);
 		*sdr_p = sdr_open(0, NULL, any_tx ? &centre : NULL, any_rx ? &centre : NULL, NULL, 0, 0.0,
-				  BANK_DSP_RATE, BANK_DSP_RATE * dsp_buffer / 1000, 1.0, 0.0, 0.0, 1.0);
+				  bank_rate, bank_rate * dsp_buffer / 1000, 1.0, 0.0, 0.0, 1.0);
 		if (!*sdr_p)
 			return -EIO;
 		e = sdr_server_engine(*sdr_p);
@@ -2556,9 +2597,10 @@ static int stations_sdr_open(void **sdr_p, int any_rx, int any_tx)
 			fprintf(stderr, "Station %d: %s\n", i + 1, err);
 			return s->band;
 		}
-		LOGP(DSDR, LOGL_NOTICE, "Station %d: %s, %s%s%s, IQ %d Hz, TX level 1/%.0f\n", i + 1, s->band_name,
+		LOGP(DSDR, LOGL_NOTICE, "Station %d: %s, %s%s%s, IQ %d Hz, TX level 1/%.0f%s\n", i + 1, s->band_name,
 		     s->rx ? "RX" : "", (s->rx && s->tx) ? " + " : "", s->tx ? "TX" : "", s->iq_rate,
-		     s->tx ? 1.0 / sdr_band_tx_scale(&bands, s->band) : 0.0);
+		     s->tx ? 1.0 / sdr_band_tx_scale(&bands, s->band) : 0.0,
+		     !bands.band[s->band].group ? "" : bands.band[s->band].group->chain ? ", per-channel chain" : ", filter bank");
 	}
 	return 0;
 }

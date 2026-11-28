@@ -435,7 +435,34 @@ paging case runs 12 s
    band is moved too, harmless) - none here; SDR-rate IQ recordings made
    with a centred band (--read-iq-*-wave) now play with the band shifted
    on SoapySDR.
-6. The wide bank (in-process from the station list, backend option).
+6. The wide bank (done, 2026-11-29). In-process, `stations_bank_rate()`
+   in main.c decides from the station list. The filter banks are made for
+   the widest station's rate, and every station goes on them, when:
+   - there are at least 3 wide stations in one direction and the SDR rate
+     is at least 20 times the widest station's rate; or
+   - there are more wide stations than the chain takes, and a bank fits.
+
+   Otherwise the 48 k bank plus the chain, as before. The numbers are in
+   docs/SDR-BACKEND.md, re-measured with bench_nwide2. Each station's log
+   line names its path: "filter bank" or "per-channel chain". On the
+   backend the option is `--dsp-rate`.
+
+   Proof, all offline on the fake SDR with ASan:
+   - multi6.sh, at 9.6 MS/s: FM stereo + RDS (480 k), FM mono + RDS
+     (480 k), FM mono (240 k) and NFM (48 k), each with its own tone. All
+     four are on the 480 k bank. Against the old app (wide stations on
+     the chain), SINAD and crosstalk are the same within 1 dB (S1 55.4 /
+     55.4, S2 71.0 / 71.0, S3 58.7 / 58.7, S4 93.5 / 94.7 dB; the other
+     stations' tones 72-90 dB below). The run is repeatable and there are
+     no sanitizer errors.
+   - The suite (one station): 0 of 13 cases differ.
+   - multi5d at 1.92 MS/s: still the chain, the same results.
+   - opts5c: the 5 wide stations at 1.92 MS/s are still refused (no bank
+     fits).
+
+   Seen in both apps alike: with zero noise the receiver loses about 64
+   RDS groups during the encoder's start-up warmup (with noise none). Open,
+   to find next.
 7. Per-station retune.
 8. B210 run (cable loopback) (done, 2026-11-26, the user allowed the
    radio): b210_multi.sh (~/.cache/sdrangel-rp-rates/lo), the four
