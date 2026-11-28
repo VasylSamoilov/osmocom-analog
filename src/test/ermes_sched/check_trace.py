@@ -865,6 +865,7 @@ def check(sc, lines, allow_refused=False):
         key = (cid, stage1_ch[(cid, xla)])
         first_ia_ch[key] = min(first_ia_ch.get(key, 1 << 60), s1)
     pushed = {(e["id"], e["b"]) for e in events if e["what"] == "due-pushed"}
+    pushed_ch = {(e["b"], e["ch"]) for e in events if e["what"] == "due-pushed"}
 
     def q_chance(q, x):
         qla = int(q["la"], 16)
@@ -1162,7 +1163,7 @@ def check(sc, lines, allow_refused=False):
         c("DEFER-EDF")
         bts = [x for x in (bmap.get((e["b"], e["ch"])), bmap.get((e["b"] + 1, e["ch"]))) if x]
         if ((e["b"], e["ch"]) not in due_sent and not any(m["kind"] == "sub" for x in bts for m in x["msgs"])
-                and not any(pb == e["b"] for _, pb in pushed)):
+                and (e["b"], e["ch"]) not in pushed_ch):
             v("DEFER-EDF", e["b"], e["ch"], f"group entry for {e['la']} deferred, no message due in the batch")
 
     # ---- DONE ----

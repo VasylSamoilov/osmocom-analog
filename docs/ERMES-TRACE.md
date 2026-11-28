@@ -37,7 +37,7 @@ channel number, FSI, the batch type of slot 0 on it.
 ### `queued`
 
 ```json
-{"type":"queued","rel":0,"b":3,"id":1,"line":12,"kind":"group","la":"0x123450","members":["0x123450","0x234561"],"cat":"alpha","cw":9,"ptr_cw":3,"subs":0,"prio":2,"at_b":-1,"cycle":-1,"ssn":-1,"last":0,"retransmit":0,"ext":0}
+{"type":"queued","rel":0,"b":3,"id":1,"line":12,"kind":"group","la":"0x123450","members":["0x123450","0x234561"],"cat":"alpha","cw":9,"bits":0,"ptr_cw":3,"subs":0,"prio":2,"at_b":-1,"cycle":-1,"ssn":-1,"last":0,"retransmit":0,"ext":0}
 ```
 
 A scenario line was queued before time slot `b`. `id`: the queue entry (`ermes_msg_t.id`, in the
@@ -45,6 +45,8 @@ order queued); every batch message and event names it. `kind`: `page`, `long` (s
 submessages, `subs` of them), `lastnum` (a FIFO lastnum), `group` (`members`). `cw`: codewords of
 the whole message in the message partition, header to its closing delimiter (`ermes_message_words`;
 for a group the text to a CTA, `ptr_cw` a pointer; for a long message the first submessage).
+`bits`: the message's bits (its delivery deadline, -2 §6.2.6 p.42: priority 1 under 2 800; 0 for a
+group).
 `at_b`: the time slot of `atb=` (-1 none), `cycle`/`ssn`: the FIFO keys (-1 any), `last`: last=1,
 `retransmit`: further transmissions, `ext`: a visitor (EB = 1).
 
@@ -114,6 +116,8 @@ A decision of the scheduler with its reason, logged by it while building time sl
 | `member-left-out` | a member no channel carries (its FSN) |
 | `member-dropped` | a member busy or not listening until too late for the text (best effort) |
 | `entry-waits` | a group entry (initial address, pointer, text) did not fit in this batch |
+| `entry-deferred` | a group entry with slack waits a batch for a message due now (DEFER-EDF) |
+| `due-pushed` | a message due now did not fit even so: an overload (DUE, NO-STARVE; docs/ERMES.md "Filling a batch") |
 | `lastnum-cancelled` | a due automatic lastnum: a page to the receiver is waiting |
 | `lastnum-dropped` | a due automatic lastnum found no room for `--lastnum-ttl` |
 | `dropped` | a queue entry removed without being sent (`why`) |
