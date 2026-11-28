@@ -777,7 +777,10 @@ def check(sc, lines, allow_refused=False):
         return not ((la & 0xF) != ord(bt["bt"]) - ord("A") or q["at_b"] > b
                     or (q["cycle"] >= 0 and q["cycle"] != bt["cycle"]) or (q["ssn"] >= 0 and q["ssn"] != bt["ssn"])
                     or not active_cycle(la >> 4, sc.level(la, q["ext"]), bt["cycle"]) or not sc.fsn_ok(la, ch)
-                    or any(f <= b <= t for f, t, _ in windows.get(la, [])))
+                    # (a member's call holds it, but not the next submessage of a long message
+                    # begun before the call: as MEMBER-EXCL)
+                    or any(f <= b <= t and not (q["kind"] == "long" and long_started.get(q["id"], b) < f)
+                           for f, t, _ in windows.get(la, [])))
 
     for ch, bl in by_ch.items():
         nxt = {}        # batch type -> index of the next wait in by_type to take in
@@ -795,23 +798,29 @@ def check(sc, lines, allow_refused=False):
             act[:] = [e for e in act if e[2] > b]
             if bt["msgs"] and bt["msgs"][0]["kind"] == "rest" and not bt["msgs"][0]["ends"]:
                 continue
+            # --long-exclusive: nothing else to a receiver with a long message under way (another
+            # one's: its own next submessage goes on, as the scheduler's long_busy())
+            def long_held(q):
+                return long_excl and any(long_span[o][0] <= b <= long_span[o][1]
+                                         for o in pending_by_la.get(int(q["la"], 16), [])
+                                         if o in long_span and o != q["id"])
+
             cands = []
             for q, _, _ in act:
                 la = int(q["la"], 16)
                 if not eligible(q, b, bt, ch):
                     continue
                 # an earlier page to the receiver of the same or a higher priority, waiting and
-                # eligible now, goes first (one number sequence per receiver, -2 §4.3.1.3 p.18)
+                # eligible now, goes first (one number sequence per receiver, -2 §4.3.1.3 p.18) -
+                # unless --long-exclusive holds it
                 if any(o[0]["id"] < q["id"] and o[0]["prio"] <= q["prio"] and o[1] <= b < o[2] and eligible(o[0], b, bt, ch)
-                       for o in by_la_wait.get(la, [])):
+                       and not long_held(o[0]) for o in by_la_wait.get(la, [])):
                     continue
                 # after a last=1 message to the receiver nothing more to it in the batch (our
                 # choice C2, 23d3039: its number would go on the air after a higher one)
                 if any(m.get("last") and m["la"] == q["la"] for m in bt["msgs"]):
                     continue
-                # --long-exclusive: nothing else to a receiver with a long message under way
-                if long_excl and any(long_span[o][0] <= b <= long_span[o][1] for o in pending_by_la.get(la, [])
-                                     if o in long_span):
+                if long_held(q):
                     continue
                 cands.append(q)
             if not cands:
@@ -841,6 +850,10 @@ def check(sc, lines, allow_refused=False):
             # (a message that runs on is the last one: none after it in the air order, last=1 pages
             # at the end ascending)
             if room < 3 or any((m.get("last", 0), int(m["la"], 16)) > (q["last"], la) for m in newm):
+                continue
+            # (a member with its call's entries open - the next submessage of its long message
+            # going on between them - never runs on: it would be busy past its entries)
+            if any(f <= b <= t for f, t, _ in windows.get(la, [])):
                 continue
             # the room the next batch keeps (user, 2026-11-28): only the group entries due in it -
             # initial addresses of members of its type not yet addressed (busy ones counted too:
@@ -875,6 +888,10 @@ def check(sc, lines, allow_refused=False):
                     elif (x & 0xF) == ntype:
                         anyc = True
                         ia_tot += 1
+                        # with --group-fig16 its pointer goes with the initial address, a message
+                        # in that batch (-5 §7.8 Fig.16 p.23 "IA APT MD MESSAGE 1")
+                        if fig16:
+                            words += cl["ptr_cw"]
                 if not waiting:
                     anyc = True
                     words += cl["cw"]
@@ -887,7 +904,20 @@ def check(sc, lines, allow_refused=False):
                 if not prev or len(prev) == len(subs) and not (end and cid in end["queue"]):
                     continue
                 lim = cycle_gap_max(lla >> 4, sc.level(lla, ql["ext"])) * 60 + 60
-                if seconds(b + 1) - seconds(prev[-1]) + 12.0 > lim:
+                # the next batch is its last chance when the chance after it comes too late (-4
+                # §10.4 p.34): a chance is a batch of its type in an active cycle (HNL/ENL) and in
+                # its cycle= / ssn= - not simply the next subsequence (with ssn= or HNL >= 1 the
+                # next one is minutes later)
+                def chance(x):
+                    return (active_cycle(lla >> 4, sc.level(lla, ql["ext"]), (x // 80) % 60)
+                            and (ql["cycle"] < 0 or (x // 80) % 60 == ql["cycle"])
+                            and (ql["ssn"] < 0 or (x // 16) % 5 == ql["ssn"]))
+                if not chance(b + 1):
+                    continue
+                after = b + 1 + 16
+                while after < b + 1 + 4800 and not chance(after):
+                    after += 16
+                if seconds(after) - seconds(prev[-1]) > lim:
                     anyc = True
                     ia_tot += 1
                     words += ql["cw"]
