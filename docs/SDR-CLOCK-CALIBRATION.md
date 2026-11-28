@@ -653,7 +653,7 @@ Parked: PLMN (SIB1), other SDRs (section E).
 4. **Sign convention of `--sdr-ppm`.** The audit flagged it as possibly reversed. Check it on the air: the RTL (-0.33 ppm) measures the ERMES carrier on the internal reference, about -745 Hz expected. Then set `--sdr-ppm` and check that the error goes toward 0.
 5. **Then:** send the refactor session the commit hash and the fast-forward range.
 
-## E. True LO and exact rates per SDR (partly done 2026-11-28: see "libsdr fixes done"; the risky points 1–5 below are fixed, 6 (RTL) computed but not applied, 7 open)
+## E. True LO and exact rates per SDR (partly done 2026-11-28: see "libsdr fixes done"; the risky points 1–5 below are fixed, 6 (RTL) fixed and on (see "RTL: why the NCO did not close"), 7 open)
 
 **Principle (user, 2026-11-27).** Tune the hardware coarsely, to frequencies its synthesizer hits exactly, or compute its real LO. Do the rest with libsdr's NCO. Allow only clean sample rates. Measure the clock from timing (LTE frame / GSM TDMA), which doesn't depend on the tuning step, and check it against the carrier offset at several frequencies. Apply `--sdr-ppm` in one place, libsdr: carrier through the tuning or NCO, rate through the resampler.
 
@@ -767,7 +767,8 @@ Commits: 0c34b92 (`tune_result` log), 19a34c3 (the device table and the LO plan)
   - **Edge case left:** an offset given, on a device without a tuning stage, with a band program. `soapy.c` drops the offset (and says so), but the plan took it as applied, so the band is not shifted off the DC.
 - **LO in the middle (above MCR / 4):** `sdr.c`'s placement moves a program's own channels off the DC (one channel bandwidth), and a band program's band too. A backend's clients and osmoradio's stations are not moved. The NOTICE says so: keep them off the centre by a few kHz, and expect the IQ mirror about 42 dB down.
 - **RTL true centre** (`sdr_rtl_centre()`, librtlsdr 2.0.3 / RTL-SDR Blog formulas: the tuner IF from the bandwidth, the PLL's `vco_div`, the DDC register truncated). `soapy.c` computes the stream's real centre at every RX tune, rate change and bandwidth, only for SoapyRTLSDR's hardware key "R820T".
-  - **The NCO that would move the stream back is built but off** (`RTL_NCO 0`): the GSM check below did not close. The computed error is logged at debug.
+  - **Update (evening, commits f44ba01, f69c420, 630a13e): the NCO is on by default now** (`OSMO_RTL_NCO=0` turns it off). The GSM check did not close because the R820T's LO sits a quarter SDM step above the driver's formula; see "RTL: why the NCO did not close" below. The two points under "To do before turning the NCO on" are done there (the Blog driver is detected and left uncorrected).
+  - **(Before the update) The NCO that would move the stream back is built but off** (`RTL_NCO 0`): the GSM check below did not close. The computed error is logged at debug.
   - **The two drivers differ (checked 2026-11-28).** Neither compensates the PLL rounding, and neither reports the real frequency.
     - **osmocom librtlsdr** (installed: the nightly 2.0.3 of 2026-11-18, with the Blog V4 support merged): `r82xx_set_pll()` rounds in Hz, `vco_div = (ref + 65536·vco) / (2·ref)`. That's what `sdr_rtl_centre()` implements (`sdr_lo.c:184`).
     - **RTL-SDR Blog's own driver** (`rtlsdrblog/rtl-sdr-blog`, aed0ea1 2026-03-22): the old "sdm calculator", a successive approximation in **kHz** that truncates. A different LO for the same request.
@@ -833,6 +834,80 @@ Commits: 0c34b92 (`tune_result` log), 19a34c3 (the device table and the LO plan)
 - `sdr.c` moving a single channel off the DC when the LO is outside anyway (minor);
 - a LimeSDR, HackRF or Pluto check (none on the bench).
 - Also found: `uhd_set_rx_frequency()` / `uhd_set_tx_frequency()` (retunes, osmocalibrate) tune with the AUTO policy, so a retune drops the LO offset and puts the LO at the centre. Left as it is; to look at with the rate rules.
+
+### RTL: why the NCO did not close, and the fix (2026-11-28, evening)
+
+Work files: `~/.cache/sdrangel-rp-ermes/rtl/` (`gsmgrid.py`, `tone169.py`, `tone2.py`, `rtlpred.py` = `sdr_rtl_centre()` in Python, `cmp.sh` / `parse.py` / `final.sh`, logs `cmp1`, `cmp2`, `cmp4`, `old/`). Driver sources: `~/.cache/sdrangel-rp-kal/src-installed/` (rtl-sdr), `src-soapyrtl/` (SoapyRTLSDR). Cell identities are labels only here.
+
+**The driver in use.**
+- `librtlsdr0` 2.0.3.0.202611181800 (osmocom nightly). The version string means 0 commits past tag 2.0.3: git `797f814` (Release 2.0.3, 2026-08-12) of gitea.osmocom.org/sdr/rtl-sdr. The nightly feed's current source (202611271800) has the same `src/` and `include/`.
+- `soapysdr0.8-module-rtlsdr` 0.3.3 (tag `soapy-rtl-sdr-0.3.3`, Debian without patches).
+- How SoapyRTLSDR calls librtlsdr:
+  - `setFrequency("RF")`: `rtlsdr_set_center_freq((uint32_t)f)`, nothing else.
+  - SoapySDR's generic setFrequency hands the remainder (under 1 Hz) to "CORR": `rtlsdr_set_freq_correction((int)0)`, which returns -2 (unchanged).
+  - `setSampleRate`: `rtlsdr_set_sample_rate()`, then reads back `rtlsdr_get_sample_rate()`, the real rate truncated to whole Hz.
+  - `setBandwidth`: `rtlsdr_set_tuner_bandwidth()`.
+  - No offset tuning, no direct sampling, no `set_if_freq` (it is internal) unless asked by device args.
+  - Both `set_sample_rate` and `set_tuner_bandwidth` call `r82xx_set_bandwidth()` (the IF from `dev->bw`, or the rate when 0), then `rtlsdr_set_if_freq()`, then retune.
+
+**Line by line against `sdr_rtl_centre()`: no mismatch.**
+- `r82xx_set_freq`: LO = f + `int_freq`. The V4 28.8 MHz upconversion applies only to the Blog V4/V4L below 28.8 MHz, not to the R820T.
+- `r82xx_set_pll`:
+  - `freq_khz = (LO + 500) / 1000`;
+  - mix_div: the first power of 2 from 2 up with the VCO in [1.77, 3.54) GHz;
+  - `vco_div = (ref + 65536·vco) / (2·ref)`, with `ref = (uint32)(28.8 MHz × (1 + corr/1e6))` and corr = 0.
+  - The `vco_fine_tune` / `div_num` step changes only a register, not the formula.
+- `r82xx_set_bandwidth`: the same table and the same high-pass steps.
+- `rtlsdr_set_if_freq`: `(int32)(-(IF × 2^22 / xtal))` truncates toward 0, the same as ours. The spectrum is inverted (reg 0x15 = 1), so centre = LO - IF_real.
+- Rate: `rsamp_ratio = (xtal × 2^22 / Fs) & ~3`, real = `xtal × 2^22 / ratio`.
+  - Exact: 1.024, 1.536, 1.92, 2.048, 2.4, 2.56, 2.88 and 3.2 MS/s.
+  - Not exact: 1.0 MS/s (+0.027 ppm), 1.792 (+0.017), 2.16 (+0.024), 0.25 (+0.002).
+  - `soapy.c` accepts a 1 Hz read-back difference, which is 1 ppm at 1 MS/s. The rates libsdr picks today are all exact.
+
+**What the formula did not know: a quarter SDM step.**
+- **GSM tower grid at 950 MHz** (mix divider 2), 10 centres spread over -217..+223 Hz of computed error, back and forth: measured + computed = constant to 4.4 Hz rms, slope 1.028.
+- **Tuner bandwidth (IF) sweep**, alternating IF 1.7 / 2.125 / 4.57 MHz: each point against its neighbours +0.7 / +0.5 / -1.7 Hz (± 0.7..1.2). The grid and the IF/DDC terms are right.
+- **But carrier against frame timing at 950 MHz** (`cmp1`, NCO on, 4 cells × 4 runs): -0.120 / -0.121 / -0.133 / -0.136 ppm, the same at every cell. A differential test cannot see such a constant.
+- **Constant in Hz or in ppm?** `tone169.py`: the B210 measures the tower and sends a tone at 169.625 MHz. The RTL error at 169 minus at 950: +0.079 ppm. A constant in Hz would give 0.6; one ppm for both would give 0.
+- **Tuner against sample clock directly** (`tone2.py`): the B210 sends two tones ±300 kHz around 169.625 MHz. Their spacing gives the RTL's sample clock (e_s), their mean its tuner (e_c), both against the B210, whose own error is measured on the tower in the same session.
+  - **e_c - e_s = +0.0805 ± 0.0001 ppm** in 6 rounds = 13.65 Hz.
+  - That is a quarter of the SDM step at mix divider 16 (878.9 / 16 / 4 = 13.73 Hz).
+  - At mix divider 2 the same quarter is 109.9 Hz = 0.116 ppm at 950 MHz, against the 0.12–0.14 found there.
+- **Fix (f44ba01):** `lo_real = 2·xtal·(vco_div + 0.25)/65536/mix_div` when sdm ≠ 0. With sdm = 0 the SDM is off; that case is not measured and gets nothing added.
+
+**The comparison** (`cmp2` + `cmp4`, the fixed formula). Same warm RTL, arms interleaved ABCD / DCBA per round, osmocalibrate `--ppm-from timing`:
+- GSM-900 ARFCN 76 at 1.024 MS/s;
+- LTE band 8, two cells (3575, 3676) at 1.92 MS/s;
+- ARFCN 99 did not confirm in these runs;
+- 2 outliers left out: a 15-SCH timing (±0.69) and an LTE carrier 1.3 ppm off (alias).
+
+| Arm | Carrier - timing, pooled | Per cell (cmp2 / cmp4) | Wall, CPU per run (GSM / LTE) | Overflows |
+|---|---|---|---|---|
+| A: Soapy, no correction (as before) | -0.103 ± 0.029 / -0.208 ± 0.029 | -0.03 .. -0.26, depends on where the windows land | 8.7–13 s, 0.8–1.3 s / 16.5 s, 4.3–4.9 s | 0 |
+| B: Soapy + NCO (fixed formula) | -0.018 ± 0.007 / -0.005 ± 0.009 | -0.034 .. +0.028 | 8.5–9.4 s, 0.7–1.1 s / 16.8 s, 4.9–5.2 s | 0 |
+| C: librtlsdr direct + NCO | +0.006 ± 0.006 / +0.001 ± 0.008 | -0.023 .. +0.019 | 9.0–9.4 s, 0.6–0.7 s / 16.0–17.0 s, 4.5–4.6 s | 0 |
+| D: librtlsdr direct, no correction | - / -0.192 ± 0.034 | -0.15 .. -0.23 | 8.9 s, 0.6 s / 16.9 s, 4.3 s | 0 |
+| Before the fix (`cmp1`), B / C | -0.128 ± 0.006 / -0.133 ± 0.008 | all -0.12 .. -0.14 | | 0 |
+
+- **169 MHz with the fix** (`tone2q.txt`, new session): e_c - e_s = -0.0004 ppm in 4 rounds.
+- **Soapy and direct give the same LO** (A ≈ D, B ≈ C). Direct uses 0.1–0.4 s less CPU per GSM run (about 10–35 %; SoapyRTLSDR's own ring and conversion thread are skipped). Time to result is the same. The B-C difference (0.017 ± 0.008 ppm) is within 2 σ.
+- **Rate side** (`old/`, default band 900 scan, the same warm RTL):
+
+  | Binary | Rate | Result | Time to result |
+  |---|---|---|---|
+  | `osmocalibrate.old` | 1.0 MS/s (not exact, +0.027 ppm) | carrier 0.491 ppm | 27.4 s |
+  | `osmocalibrate.s1` | 1.0 MS/s (not exact, +0.027 ppm) | carrier 0.497 ppm | 26.1 s |
+  | new, no NCO | 2.56 MS/s (exact) | timing 0.443 ppm; its carrier 0.347 | 12.6 s |
+  | new, NCO | 2.56 MS/s (exact) | timing 0.457 ppm; its carrier 0.438 | 12.7 s |
+
+  - No regression: now an exact rate, half the time, no overflows.
+  - The old binaries' carrier (+0.05 over the timing) is the uncorrected PLL step at their window.
+
+**Remaining:**
+- the sdm = 0 case;
+- mix dividers 4–8 (442–885 MHz: no tower or allowed tone there);
+- the R828D / Blog V4 (not on the bench);
+- osmocalibrate still says "its carrier offset carries the tuner's PLL step" and defaults to `--ppm-from timing` on an RTL. Both are still right without the NCO, i.e. with `OSMO_RTL_NCO=0` or the Blog driver. Left as they are.
 
 ### Tests to do
 
