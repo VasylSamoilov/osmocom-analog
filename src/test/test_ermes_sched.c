@@ -34,6 +34,9 @@
  *   @N <FIFO line>            queue the line before time slot N of the run (0 = the first),
  *                             as the FIFO does: "address,type,options,message",
  *                             "tempgroup:<address> ...,type,options,message", "address,lastnum"
+ *   @N! <FIFO line>           ... a line the program must refuse (the checker: REFUSED)
+ *   # Rules: R1 R2 ...        (a comment for the checker run: these rules must examine something)
+ *   # expect: R1 ...          (the rules this scenario is known to break)
  *
  * In a FIFO line: atb=N among the options is at= as a time slot of the run (converted with the
  * one time conversion, ermes_batch_time); <<N>> in the message is N characters (digits for a
@@ -45,6 +48,7 @@
 #include <string.h>
 #include <strings.h>
 #include <ctype.h>
+#include <math.h>
 #include <time.h>
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
@@ -77,6 +81,69 @@ static double now_s;		/* the time source's value */
 static double harness_time(void)
 {
 	return now_s;
+}
+
+/* the program's last error log line: the reason of a refused line */
+static char last_error[512];
+
+static void capture_output(struct log_target *target, unsigned int level, const char *string)
+{
+	size_t n;
+
+	(void)target;
+	if (level < LOGL_ERROR)
+		return;
+	/* (the line has the source file and line in front: keep the text after the last ".c:NNN ") */
+	{
+		const char *p = strstr(string, ".c:");
+
+		if (p && (p = strchr(p, ' ')))
+			string = p + 1;
+		/* (and the category "<0012> ") */
+		if (string[0] == '<' && (p = strstr(string, "> ")))
+			string = p + 2;
+	}
+	snprintf(last_error, sizeof(last_error), "%s", string);
+	n = strlen(last_error);
+	while (n && (last_error[n - 1] == '\n' || last_error[n - 1] == '\r'))
+		last_error[--n] = '\0';
+}
+
+static void capture_init(void)
+{
+	struct log_target *t = log_target_create();
+	int i;
+
+	if (!t)
+		return;
+	t->output = capture_output;
+	log_set_print_filename2(t, LOG_FILENAME_NONE);
+	log_set_print_category(t, 0);
+	log_set_print_level(t, 0);
+	log_set_use_color(t, 0);
+	for (i = 0; i < (int)log_categories_size; i++)
+		log_set_category_filter(t, i, 1, LOGL_ERROR);
+	log_add_target(t);
+}
+
+/* the one conversion time slot <-> time, both ways, over two hours (every slot, slot 15 too): 0 or -1 */
+static int selftest(void)
+{
+	uint64_t b, b0 = channels[0]->batch_abs;
+	int bad = 0;
+
+	for (b = b0; b < b0 + 2 * ERMES_SEQUENCE_BATCHES; b++) {
+		double t = ermes_batch_time(b), len = (double)ermes_batch_length(b % ERMES_BATCHES) * ERMES_CW_BITS / ERMES_BIT_RATE;
+
+		if (ermes_time_batch(t) != b || ermes_time_batch(t + 1e-3) != b + 1 || ermes_time_batch(t - 1e-3) != b
+		 || fabs(ermes_batch_time(b + 1) - t - len) > 1e-6 || ermes_cw_batch(ermes_batch_cw(b)) != b
+		 || (b % ERMES_BATCHES == 0 && fabs(t - ermes_batch_time(b0 - b0 % ERMES_BATCHES) - (double)(b - (b0 - b0 % ERMES_BATCHES)) / ERMES_BATCHES * ERMES_SUBSEQUENCE_S) > 1e-6)) {
+			if (bad++ < 5)
+				fprintf(stderr, "time slot %llu: conversion wrong\n", (unsigned long long)b);
+		}
+	}
+	printf("selftest: %s\n", bad ? "FAIL" : "ok");
+	return bad ? -1 : 0;
 }
 
 /* a JSON string */
@@ -294,6 +361,7 @@ static void queue_line(int rel, int lineno, const char *text)
 
 	expand(text, buf, sizeof(buf));
 	atb = take_atb(buf);
+	last_error[0] = '\0';
 	if (ermes_msg_send(buf) < 0 || (m = queue_tail()) == before || !m) {
 		/* (a book line returns 0 without queuing: no line out) */
 		if ((m = queue_tail()) == before && strstr(buf, ",book,"))
@@ -301,6 +369,8 @@ static void queue_line(int rel, int lineno, const char *text)
 		printf("{\"type\":\"refused\",\"rel\":%d,\"b\":%llu,\"line\":%d,\"text\":", rel,
 		       (unsigned long long)(first_b + rel), lineno);
 		json_str(buf);
+		printf(",\"why\":");
+		json_str(last_error[0] ? last_error : "?");
 		printf("}\n");
 		return;
 	}
@@ -390,6 +460,7 @@ int main(int argc, char *argv[])
 	if (getenv("ERMES_SCHED_LOG"))
 		loglevel = atoi(getenv("ERMES_SCHED_LOG"));
 	logging_init();
+	capture_init();
 	ermes_book_save_mode = ERMES_BOOK_SAVE_OFF;
 	ermes_tx_latency = 0.0;
 	ermes_clock_offset = 0.0;
@@ -405,6 +476,12 @@ int main(int argc, char *argv[])
 	tm.tm_mday = 28;
 	day = timegm(&tm);
 
+	if (argc == 2 && !strcmp(argv[1], "--selftest")) {
+		add_channel(1, ERMES_FSI_ALL, &net);
+		now_s = (double)day + 12 * 3600 + 59 * 60 + 0.01;
+		ermes_scheduler_start(channels[0]);
+		return selftest() ? 1 : 0;
+	}
 	if (argc == 3 && !strcmp(argv[1], "--size")) {
 		ermes_msg_t *m;
 

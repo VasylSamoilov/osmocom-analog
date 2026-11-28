@@ -1,7 +1,6 @@
 # Two overlapping group calls sharing a member (0x234561), pages to non-members during the calls,
 # a member page queued during its call, a third call with a text that runs on (from grp scenario a).
-# Rules: R-IA-DESC, R-MSG-ASC, R-REST-FIRST, R-PTR-ORDER, R-TEXT-15, R-CTAP-16, R-MEMBER-EXCL,
-# R-CAPACITY, R-DONE.
+# Rules: IA-DESC MSG-ASC REST PTR-AFTER-IA TEXT-AFTER-PTR TEXT-15-MEMBER MEMBER-EXCL MEMBER-ONE-CALL KEYS CAPACITY DONE
 start 12:00:05
 channel 9
 opt lastnum-interval=60

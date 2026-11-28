@@ -51,10 +51,11 @@ for a group the text to a CTA, `ptr_cw` a pointer; for a long message the first 
 ### `refused`
 
 ```json
-{"type":"refused","rel":0,"b":3,"line":14,"text":"tempgroup:0x000001 0x00000F,alpha,,x"}
+{"type":"refused","rel":0,"b":3,"line":14,"text":"0x000501,transparent,,0101","why":"Bad type \"transparent\": tone, numeric, alpha or lastnum."}
 ```
 
-`ermes_msg_send` did not queue the line (the reason is in the program's log on stderr).
+`ermes_msg_send` did not queue the line; `why` is the program's last error log line. A scenario
+marks the lines it expects refused with `@N!` (checker rule REFUSED).
 
 ### `batch`
 
@@ -124,7 +125,10 @@ After the last time slot: the queue entries still queued.
 ```
 test_ermes_sched <scenario.scn>            # trace on stdout, the program's log on stderr
 test_ermes_sched --size "<FIFO line>"      # codewords of the message (ermes_message_words)
-check_trace.py <scenario.scn> <trace>      # the invariants, one line per violation
+test_ermes_sched --selftest                # the time slot <-> time conversion both ways
+check_trace.py <scenario.scn> <trace> [--stats <file>]   # violations, one per line; items per rule
+check_trace.py --rules                     # the rules with their sources
+ermes_sched/run.sh <build dir> <scenario dir> [out dir]  # all of it (make check in src/test)
 ```
 
 The scenario format is described at the top of `src/test/test_ermes_sched.c`.

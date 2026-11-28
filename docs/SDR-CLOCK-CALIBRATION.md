@@ -965,8 +965,9 @@ Scheduling (group calls, run-on messages, long messages, lastnum fillers, channe
 
 **State 2026-11-28:** done - the deterministic harness `src/test/test_ermes_sched.c` (time as time
 slots through `ermes_time_source`, one time slot <-> time conversion `ermes_batch_cw`), the trace
-format `docs/ERMES-TRACE.md`, the invariant checker `src/test/ermes_sched/check_trace.py` with 17
-hand scenarios and three seeded bugs (all caught), `make check` in src/test; the gap list
+format `docs/ERMES-TRACE.md`, the invariant checker `src/test/ermes_sched/check_trace.py` with 14
+hand scenarios, three seeded bugs (all caught) and 30 trace mutations (all caught), `make check` in
+src/test (grp scenario c, which needed a retry on the wall clock, is group_text15_runon); the gap list
 `docs/ERMES-COVERAGE.md` and the known facts `docs/ERMES-FACTS.md`. The real scheduler passes all
 rules but one: a call over two channels counts the +15 per channel, the literal §10.8.2 p.35 reading
 from the group's first member (scenario group_spread_channels) - for the user. Also for the user:

@@ -1,9 +1,11 @@
 # Messages continued in further batches (-4 §10.5 p.34) and into the next subsequence (§10.6 p.34:
 # the same procedure; a continuation one subsequence or more later would have to be a long message).
-# A 1000-character message to batch O runs on through P (slot 15, 190 codewords) into A of the next
-# subsequence; a page to a higher address in the same batch keeps it from running on (it must be the
-# last, ascending order), a page to a lower address goes before it. Pages of other types in the
-# batches the rest fills wait. A second long message to N runs on with pages to lower addresses.
+# A 1000-character message to batch O: in its first O batch a page to a higher address queued before
+# it keeps it from running on (a run-on must be the last message, ascending order), and the page to a
+# lower address queued after it waits behind it (head of the line, ERMES-FACTS C5); in its next O
+# batch the rest of another message fills the batch; in the one after it runs on through P (slot 15,
+# 190 codewords) into A of the next subsequence (slot 14 -> 15 -> 0). A 900-character message to N
+# runs on through O and P; the pages to N queued after it go in the next N batch.
 # Rules: REST RUNON-LAST MSG-ASC CAPACITY IA-PER-MSG RUNON-ALLOWED NUM DONE
 start-slot 10 0 0
 channel 1
