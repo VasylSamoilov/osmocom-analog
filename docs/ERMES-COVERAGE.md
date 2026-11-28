@@ -47,7 +47,7 @@ Checked: the checker rule(s) and the scenarios (`src/test/ermes_sched/*.scn`) th
 | Individual call: IA in its own batch, message in the same or a later batch (+0..+15), one IA per message | §10.2 p.31, §10.8.1 p.34 | S-enc, S-dec | the encoder always uses the IA's batch (our choice C4) | IA-PER-MSG, IA-ORPHAN, IA-TYPE |
 | Message number + 1 from the previous one, 1..31 | §10.2 p.31, -2 §4.3.1.3 p.18 | S-enc, S-dec | `numbers.c`, book | NUM (31 -> 1 in plain_pages and mixed_load) |
 | Group call: 3 stages, CTA, number 00000 | §10.3 p.32-33 | S-enc, S-dec | `scheduler.c` group_* | PTR-AFTER-IA, TEXT-AFTER-PTR, TEXT-NUM0, SAME-CTA; group_* scenarios, ctap17, lastnum_filler, hour_wrap, mixed_load |
-| Group text within 12 s of the first member's IA | §10.8.2 p.35; -5 §7.8 p.23 | S-enc, S-dec | the encoder counts per channel (+1..+15 from that channel's first IA) | TEXT-15-MEMBER (every member); TEXT-15-FIRST (literal, group-wide): **differs** on group_spread_channels (text 16 time slots after the first member, on the other channel) - for the user; group_text15_runon (text at +15 running on into +16) |
+| Group text within 12 s of the first member's IA | §10.8.2 p.35; -5 §7.8 p.23 | S-enc, S-dec | the encoder counts per channel (+1..+15 from that channel's first IA) | TEXT-15-MEMBER (every member); TEXT-15-FIRST per channel (user decision 2026-11-28, -5 §7.8 p.23; the literal -4 reading, group-wide, would flag group_spread_channels); group_text15_runon (text at +15 running on into +16) |
 | CTAP reuse: no new text before last IA + 12 s; reallocation allowed after the text commenced | §10.8.2 p.35, Fig.22 | S-enc | stricter: no reallocation until +16 (our choice C8) | CTAP-REUSE, CTAP-REALLOC; ctap17 (16 + 1 calls) |
 | Long message as a group call, remote programming of a group | §10.1 p.31 | NS | refused (our choice) | - |
 | Long messages: in order, one number, each initially addressed | §10.4 p.33 | S-enc, S-dec | other messages may go between (our choice C12) | SUB, NUM, IA-PER-MSG; long_interleaved (a page between: n, n+1, n) |
@@ -101,14 +101,11 @@ Checked: the checker rule(s) and the scenarios (`src/test/ermes_sched/*.scn`) th
 
 - 17 scenarios (14 hand scenarios and the 3 seed scenarios), each run twice with identical traces;
   every rule a scenario names in its `# Rules:` line must have examined something (else the run
-  fails: the scenario does not do what it says). All pass every rule except one known difference:
-  **TEXT-15-FIRST on group_spread_channels.** A call over two channels counts the +15 per channel
-  (docs/ERMES.md, our choice C9); the literal -4 §10.8.2 p.35 sentence counts from the first member of
-  the group: the text on the second channel commences 16 time slots after the first member's initial
-  address on the other channel. Each member still gets its text within its own 12 s (TEXT-15-MEMBER
-  passes), and -5 §7.8 p.23 words the receiver side per channel ("a group message which appears in
-  any batch before the next addressing opportunity on that channel"). For the user: keep per channel,
-  or count from the group's first member.
+  fails: the scenario does not do what it says). All pass every rule. The one difference found
+  (group_spread_channels: a call over two channels counts the +15 per channel, the literal -4 §10.8.2
+  p.35 sentence from the whole group's first member) was decided by the user (2026-11-28): per
+  channel, as -5 §7.8 p.23 words it ("before the next addressing opportunity on that channel");
+  TEXT-15-FIRST now counts per channel.
 - Seeded bugs (builds of their own): text at +16 caught by TEXT-15-FIRST/-MEMBER (seed_text16), a new
   page ahead of a waiting group entry by ENTRY-FIRST (seed_page_first), the old channel-wide run-on ban
   by RUNON-ALLOWED (seed_channel_ban).
