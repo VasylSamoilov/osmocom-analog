@@ -408,6 +408,14 @@ the copy in `~/.cache/sdrangel-rp-kal/rtl-sdr`; the osmocom master in
   frequency [computed from the formula].
 - The LO hits a frequency exactly only on that grid. With `sdm` = 0 the
   SDM is switched off (`pw_sdm`), a pure integer-N LO.
+- **Measured, not in any driver (2026-11-28, `SDR-CLOCK-CALIBRATION.md` E):**
+  with the SDM on, the real LO is a quarter of the SDM step above the
+  formula: `2 x Fref x (nint + (sdm + 0.25) / 65536) / mix_div`, i.e.
+  +109.9 Hz at mix_div 2 (950 MHz: 0.116 ppm), +13.7 Hz at 16 (169 MHz:
+  0.081 ppm). Seen as the tuner's error 0.0805 ppm above the sample
+  clock's at 169 MHz (B210 tone pair) and as the carrier 0.13 ppm below
+  the frame timing at GSM-900 / LTE band 8. The sdm = 0 case (SDM off) is
+  not measured; libsdr adds nothing there.
 - The DDC shift is a 22-bit register: `if_freq = -(IF x 2^22 / Fxtal)`,
   integer division, so 6.87 Hz steps, truncated [doc].
 - The actual centre (in units of the nominal crystal) is therefore exactly
@@ -582,7 +590,11 @@ exactly; RTL: the fixed FIR is known exactly).
    2.0.3 and current osmocom master; older releases computed the SDM in a
    different way). Check it once per version with a known signal (B210
    TX at a GPSDO-locked frequency, or an LTE/GSM carrier at two
-   frequencies with different rounding).
+   frequencies with different rounding). Checked 2026-11-28 for the
+   installed osmocom nightly 2.0.3 (git 797f814) through SoapyRTLSDR
+   0.3.3: the grid and the IF/DDC terms to about 2 Hz, plus the measured
+   quarter step above (a differential check cannot see that constant: it
+   took carrier against frame timing, and a B210 tone pair).
 4. Rates: only exact ones (2.048, 2.4, 2.56, 1.92 MS/s ...), never the
    300k..900k gap, at most 2.56 MS/s.
 5. Do not use `rtlsdr_set_freq_correction()` (integer ppm); keep
