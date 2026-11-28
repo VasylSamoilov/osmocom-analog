@@ -915,9 +915,9 @@ The details for each test are in `TEST_BACKLOG.md`.
 
 - **M1.** Long messages §10.4 (submessages, link counter): **done** (item 3): `submessage=` / `--submessage` (off by default), one submessage per batch of the receiver, one number, nothing else to it meanwhile, spacing limit logged; decoder reassembly with complete/INCOMPLETE (first missing, gap by link counter, new message, 61 min time-out). Open: on-air L1 (the NEC may be edition 1: AIT 001 only).
 - **M2.** Optional character sets with the indicator: **00101 Cyrillic incl. Ukrainian done** (-2 Table B.13 p.62, `generic-generic-cyrillic`, encoder and decoder). Open: 00001..00100 (Tables B.5..B.12), on-air K1.
-- **M3.** A per-receiver profile in the book: type, max length, alert, priority. SM, HNL and ENL are done.
+- **M3.** A per-receiver profile in the book: type, max length, alert, priority. **Done** with M6 (42dc552). HNL and ENL were done before; SM (subsequence mask) is not in the book.
 - **M4.** Automatic lastnum at low traffic (backlog N4): **done** (item 4): book `lastnum=1`, `--lastnum-interval` (default 3600 s), low traffic = empty queue (ours: -3 p.41 leaves it to the operator); on-air N4 open. Still open: deferred delivery, message store and retrieval.
-- **M5.** -6 test-signal mode (fixed dibits, PRBS): **done** (item 5): `--test-signal <name>|list`, the streams of -6 §6.2.1, 6.2.2, 6.3.1, 6.3.2, 6.4; PRBS 2^20-1 with the ITU-T O.150 generator (-6 names none). Bench measurement T1 open (no pager needed, needs the radio).
+- **M5.** -6 test-signal mode (fixed dibits, PRBS): **done** (item 5): `--test-signal <name>|list`, the streams of -6 §6.2.1, 6.2.2, 6.3.1, 6.3.2, 6.4; PRBS 2^20-1 with our generator x^20+x^3+1 (-6 names none; period tested). Bench measurement T1 open (no pager needed, needs the radio).
 - **M6.** Book: saving `--book-save delayed|exit|off` (default delayed: at most every 10 s when changed, and at exit), written atomically (temp file + rename); then the profile of -3 p.153 (receiver type, max length, alert, allowed priority), used by the network (user, 2026-11-28). **Done** (item 6): `--book-save`; profile keys `type maxlen alert priority priorities umi charsets` (-3 Table 62), refused / changed with a notice per -2 §4.2, §4.4.3 and -3 p.33, p.38.
 - **M7.** Per-page FIFO keys for fine-tuned network operation, as `opid=` and FLEX's keys: placement (batch / subsequence / cycle, last in batch), scheduling (send at a time), bits the standard leaves to the network (RSVD, BAI), each checked against the standard and refused with a reason. **No** error injection and **no** decoder identity mode (user, 2026-11-28). **Done** (item 7): `cycle= ssn= last= at=` (individual pages) and `--bai`; not built: RSVD (-4 p.9: zero, no information), the message in a later batch than its initial address (a `delay=` key; allowed by §10.2 "the same or subsequent batches" within the 12 s search - open, more scheduler work). Our limit, not the standard's: long messages and these keys are refused for group calls (§10.1 allows a long message as a group call).
 - **M8.** JSON control-socket API: not now; an API for all components comes after the merge (user, 2026-11-28).
@@ -931,6 +931,8 @@ The details for each test are in `TEST_BACKLOG.md`.
 | lastnum | N1–N3; N4 (automatic lastnum, built 2026-11-28) |
 | Character sets | K1 (indication and the Cyrillic set 00101 on the NEC) |
 | Long messages | L1 (§10.4 submessages; the NEC may be edition 1, AIT 001 only) |
+| FIFO keys, BAI | F1 (`last=1`, `ssn=`, `at=` on the NEC), F2 (pages with `--bai 1`) |
+| Bench, no pager | T1 (-6 test signals: carrier, symbol spacing and rate, shaping, spectrum) |
 | Visitors on the NEC | X1–X4 (external bit with a foreign OPID or its home OPID, ETI = 1, NEC as a visitor). The user can test the NEC on its home network and as a visitor. |
 | Order | O1, O2 |
 | Two channels | C1 (group across channels), C2 (inverted polarity) |

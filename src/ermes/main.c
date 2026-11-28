@@ -212,7 +212,9 @@ void print_help(const char *arg0)
 	printf("        Subscriber book: one receiver per line, <local address> key=value ...\n");
 	printf("        number=1..31: the last message number, kept across runs (a receiver\n");
 	printf("        reports missing messages when the numbers start again); fsn=0..15: the\n");
-	printf("        receiver's frequency subset number (see --fsi). The program rewrites it.\n");
+	printf("        receiver's frequency subset number (see --fsi); hnl/enl=0..5; lastnum=1;\n");
+	printf("        the profile: type=tone|numeric|alpha|transparent maxlen= alert= priority=\n");
+	printf("        priorities= umi= charsets= (see ERMES.md). The program rewrites it.\n");
 	printf("        Without it, the numbers of an earlier ermes_numbers file are taken over.\n");
 	printf("        (default ~/.osmocom/analog/ermes_book)\n");
 	printf("    --book-save delayed | exit | off\n");
@@ -233,6 +235,7 @@ void print_help(const char *arg0)
 	printf("                   retransmit=0-%d  retransmit_window=1-%d (seconds)\n",
 	       ERMES_RETRANSMIT_MAX, ERMES_RETRANSMIT_WINDOW_MAX_S);
 	printf("                   submessage=0-%d (characters, long message)\n", ERMES_SUBMESSAGE_MAX);
+	printf("                   cycle=0-59  ssn=0-4  last=0|1  at=HH:MM[:SS]\n");
 	printf("          message  the rest of the line, commas included\n");
 	printf("        Example: nec-C63900,alpha,priority=1 urgent=1 alert=3,Call home, now\n");
 	printf("        A page gets its message number when it is sent, so the numbers of an\n");

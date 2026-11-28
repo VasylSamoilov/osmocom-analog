@@ -212,9 +212,8 @@ const ermes_test_signal_t *ermes_test_signal_find(const char *name)
 	return NULL;
 }
 
-/* The PRBS: -6 gives only its length. The generator is that of the 2^20 - 1 test sequence of ITU-T
- * O.150, x^20 + x^3 + 1 (a maximal length register: test_ermes_code checks its period), from all
- * ones. */
+/* The PRBS: -6 gives only its length. The generator is ours: x^20 + x^3 + 1, a maximal length
+ * register (test_ermes_code checks its period 2^20 - 1), from all ones. */
 void ermes_test_signal_bits(const ermes_test_signal_t *sig, uint32_t *state, uint8_t *bits, int n)
 {
 	const uint32_t mask = (1u << ERMES_TEST_PRBS_BITS) - 1;

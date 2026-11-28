@@ -269,6 +269,15 @@ static int in_group_call(uint32_t local_address)
 	return 0;
 }
 
+/* a page held by its FIFO keys (at=, cycle=, ssn=) and not started: it does not hold group calls
+ * or the automatic lastnum while it waits */
+static int held(const ermes_msg_t *m, const ermes_t *ermes, double net_now)
+{
+	if (m->sent)
+		return 0;
+	return m->at > net_now || (m->cycle >= 0 && m->cycle != ermes->cycle) || (m->ssn >= 0 && m->ssn != ermes->ssn);
+}
+
 /* take the next group call with members this channel carries, if a CTAP is free */
 static void group_start(ermes_t *ermes)
 {
@@ -288,7 +297,8 @@ static void group_start(ermes_t *ermes)
 				/* also a long message under way (it stays queued until its last
 				 * submessage): a member's pointer would take a number between its
 				 * submessages (§10.4: all of one number) */
-				if ((!m->sent || m->long_total) && fsn_on_channel(ermes, m->page.local_address, ERMES_PAGE_OPID(&m->page)))
+				if ((!m->sent || m->long_total) && !held(m, ermes, network_time(ermes))
+				 && fsn_on_channel(ermes, m->page.local_address, ERMES_PAGE_OPID(&m->page)))
 					return;
 				continue;
 			}
@@ -426,10 +436,16 @@ static void lastnum_auto(ermes_t *ermes, double net_now)
 {
 	ermes_page_opts_t opts = ermes_default_opts;
 	ermes_subscriber_t *s;
+	ermes_msg_t *m;
 	int i;
 
-	if (ermes_queue.head || ermes->carry.count || ermes->group_ctap >= 0)
+	if (ermes->carry.count || ermes->group_ctap >= 0)
 		return;
+	/* pages held for a later time (at=, cycle=, ssn=) do not count as traffic */
+	for (m = ermes_queue.head; m; m = m->next) {
+		if (!held(m, ermes, net_now))
+			return;
+	}
 	for (i = 0; (s = ermes_book_entry(i)); i++) {
 		if (!s->lastnum || !s->number)
 			continue;
@@ -706,8 +722,10 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 			 * in the batch that has a submessage of it */
 			if (long_busy(m))
 				continue;
+			/* ... and after a last=1 page to it nothing more to it in the batch: it would go
+			 * on the air before it with a higher number (§10.2: the numbers go up) */
 			for (i = 0; i < n; i++) {
-				if (msgs[i]->long_total && same_receiver(&pages[i], &m->page))
+				if ((msgs[i]->long_total || pages[i].last) && same_receiver(&pages[i], &m->page))
 					break;
 			}
 			if (i < n)
