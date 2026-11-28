@@ -18,7 +18,7 @@ RULES = {
                 "K <= (149|185 - I - J)/9; I <= 139; the message partition is K whole codeblocks (§5.5 p.18)",
     "CH-BATCH": "STD -4 §4.1 p.10, Fig.3 p.11: the batch type of a time slot on each channel (channel 01 slot 0 = A, "
                 "03 = P, 05 = O, ..., 15, 16, 14, ..., 02 = B)",
-    "SLOT-LEN":"STD -4 Table 1 note 2 p.13: the last batch of a subsequence (slot 15) 190 codewords, the others 154",
+    "SLOT-LEN": "STD -4 Table 1 note 2 p.13: the last batch of a subsequence (slot 15) 190 codewords, the others 154",
     "IA-DESC": "STD -4 §5.4 p.18: highest initial address first, the others in descending order",
     "IA-TYPE": "STD -4 §5.4 p.18, §10.2 p.31: an initial address only in its own batch type",
     "IA-PER-MSG": "STD -4 §10.2 p.31: the initial address once for each message, the message in the same or a "
@@ -71,10 +71,18 @@ RULES = {
                      "a call is on if its rest leaves the next batch room for the calls' worst-case entries "
                      "(initial addresses + max(members x pointer, text)); without a call any rest. A page at the "
                      "head of the line that could have commenced (whole, or running on so) did not",
+    "PRIO": "STD -2 §4.3.2 p.21, §4.3.2.1 p.21: level 1 sent on the radio path before traffic of lower priority "
+            "(level 2 before 3): no page of a lower priority commences while an eligible one of a higher "
+            "priority of the same batch type waits",
+    "VISITOR-PRIO": "STD -2 §4.3.2.1 p.21: level 1 traffic receives level 2 when routed to a visited network "
+                    "(a visitor, EB 1, is never queued with priority 1)",
+    "REFUSED": "USER (harness): a scenario line is refused only where the scenario says so (@N!), with the "
+               "program's reason",
     "KEYS": "STD -2 §4.3.6.2 p.32: deferred delivery not before the time given (at=); USER (FIFO keys, "
             "docs/ERMES.md): cycle= / ssn= only in that cycle / subsequence, last=1 the last message of its batch",
-    "LASTNUM-AUTO":"USER/operator (-2 §4.3.1.3.3 p.20 optional, 'during low traffic time'; -3 §6.1.3.12: per "
-                    "subscriber, interval set by the operator; docs/ERMES.md): an automatic lastnum only to a "
+    "LASTNUM-AUTO": "USER/operator (-2 §4.3.1.3.3 p.20: optional, 'assumed to take place during low traffic "
+                    "time', on a registration basis, only when the message number is provided; the interval is "
+                    "ours, docs/ERMES.md; -3 §6.1.3.12 cited in the code, page not opened): an automatic lastnum only to a "
                     "book receiver with lastnum=1 and a number, --lastnum-interval after its last message or lastnum",
     "DONE": "USER (best effort, no starvation): every queued item is sent completely or dropped with a logged "
             "reason, its first transmission within 80 x P + 64 time slots of becoming eligible (P = the "
@@ -138,12 +146,15 @@ class Scenario:
         self.channels = []
         self.book = {}
         self.opt = {"lastnum-interval": 3600.0, "lastnum-ttl": 600.0, "group-fig16": 0, "long-exclusive": 0}
+        self.refuse = set()     # line numbers of "@N! ..." lines: to be refused
         with open(path) as f:
-            for line in f:
+            for lineno, line in enumerate(f, 1):
                 line = line.strip()
                 if not line or line.startswith("#"):
                     continue
                 w = line.split()
+                if w[0].startswith("@") and w[0].endswith("!"):
+                    self.refuse.add(lineno)
                 if w[0] == "channel":
                     fsi = 30
                     for t in w[2:]:
@@ -195,15 +206,23 @@ def main():
         for k, v in RULES.items():
             print(f"{k}: {v}")
         return 0
-    if len(sys.argv) != 3:
-        print("usage: check_trace.py <scenario.scn> <trace.jsonl> | --rules", file=sys.stderr)
+    stats = None
+    if len(sys.argv) == 5 and sys.argv[3] == "--stats":
+        stats = sys.argv[4]
+    elif len(sys.argv) != 3:
+        print("usage: check_trace.py <scenario.scn> <trace.jsonl> [--stats <file>] | --rules", file=sys.stderr)
         return 2
     sc = Scenario(sys.argv[1])
     lines = [json.loads(l) for l in open(sys.argv[2]) if l.strip()]
     viol = []
+    ex = {}         # rule -> items it examined (--stats; run.sh: a rule a scenario names must examine some)
 
     def v(rule, b, ch, text):
         viol.append((rule, b, ch, text))
+
+    def c(*rules):
+        for r in rules:
+            ex[r] = ex.get(r, 0) + 1
 
     queued = {}
     events = []
@@ -232,6 +251,17 @@ def main():
         for bt in bl:
             b, slot, n = bt["b"], bt["slot"], len(bt["ia"])
             ip = n + bt["pad"]
+            c("CH-BATCH", "SLOT-LEN", "CAPACITY")
+            if n >= 2:
+                c("IA-DESC")
+            if bt["pad"] or (not n and bt["msgs"]):
+                c("PAD")
+            if len([m for m in bt["msgs"] if m["kind"] != "rest"]) >= 2:
+                c("MSG-ASC")
+            if any(m.get("runs_on") for m in bt["msgs"]):
+                c("RUNON-LAST")
+            if any(m["kind"] == "rest" for m in bt["msgs"]):
+                c("REST")
             if bt["bt"] != batch_letter(ch, slot):
                 v("CH-BATCH", b, ch, f"slot {slot} carries batch {bt['bt']}, Fig.3: {batch_letter(ch, slot)}")
             if bt["len"] != (190 if slot == 15 else 154):
@@ -249,6 +279,7 @@ def main():
                 v("IA-DESC", b, ch, f"initial addresses {[hex(x) for x in ias]}")
             for x in bt["ia"]:
                 la = int(x["la"], 16)
+                c("IA-TYPE", "HNL", "FSN")
                 if (la & 0xF) != ord(bt["bt"]) - ord("A") or int(x["ia"], 16) != la >> 4:
                     v("IA-TYPE", b, ch, f"{x['la']} in batch {bt['bt']}")
                 if not active_cycle(la >> 4, sc.level(la, la_ext.get(la, 0)), bt["cycle"]):
@@ -264,11 +295,11 @@ def main():
                 v("PAD", b, ch, "a PAD in an idle batch")
             # order on the air
             for i in range(len(newm) - 1):
-                a, c = newm[i], newm[i + 1]
+                a, d = newm[i], newm[i + 1]
                 ka = (a.get("last", 0), int(a["la"], 16))
-                kc = (c.get("last", 0), int(c["la"], 16))
-                if ka > kc and not a["runs_on"]:
-                    v("MSG-ASC", b, ch, f"{a['la']} before {c['la']}")
+                kd = (d.get("last", 0), int(d["la"], 16))
+                if ka > kd and not a["runs_on"]:
+                    v("MSG-ASC", b, ch, f"{a['la']} before {d['la']}")
             # rest
             ran_on = prev and prev["msgs"] and prev["msgs"][-1].get("runs_on") or \
                 (prev and prev["msgs"] and prev["msgs"][-1]["kind"] == "rest" and not prev["msgs"][-1]["ends"])
@@ -335,6 +366,7 @@ def main():
             continue
         first_tx.setdefault(m["id"], b)
         if k == "text":
+            c("TEXT-NUM0")
             text_start[(m["id"], ch)] = b
             text_ctap[m["id"]] = m["ctap"]
             if not m["runs_on"]:
@@ -343,6 +375,7 @@ def main():
                 v("TEXT-NUM0", b, ch, f"text of {m['id']} number {m['num']}")
             continue
         if k == "pointer":
+            c("PTR-AFTER-IA")
             e = take_ia(ch, la, b, 0 if fig16 else 1, 15)
             if not e:
                 v("PTR-AFTER-IA", b, ch, f"pointer to {m['la']} without its initial address in +1..+15")
@@ -350,6 +383,7 @@ def main():
             call_ptr_ctaps.setdefault(m["id"], set()).add(m["ctap"])
             continue
         if m["id"] or k in ("page", "sub", "lastnum"):
+            c("IA-PER-MSG")
             if not take_ia(ch, la, b, 0, 15):
                 v("IA-PER-MSG", b, ch, f"{k} to {m['la']} (id {m['id']}) without its own initial address in +0..+15")
         if k == "sub":
@@ -358,6 +392,7 @@ def main():
             page_tx.setdefault(m["id"], []).append((b, m["num"]))
     for ch, pool in ia_pool.items():
         for e in pool:
+            c("IA-ORPHAN")
             if not e[4]:
                 v("IA-ORPHAN", e[0], ch, f"initial address of {hex(e[1])} ({e[2]}, id {e[3]}) with no message")
 
@@ -370,6 +405,7 @@ def main():
         if e["what"] in ("member-dropped", "member-left-out"):
             drops[(e["id"], int(e["la"], 16))] = e["b"]
     for cid, cts in call_ptr_ctaps.items():
+        c("SAME-CTA")
         if len(cts) > 1 or (cid in text_ctap and text_ctap[cid] not in cts):
             v("SAME-CTA", first_tx.get(cid, 0), 0, f"call {cid}: CTAPs {sorted(cts)} text {text_ctap.get(cid)}")
     for (cid, ch), tb in text_start.items():
@@ -378,6 +414,8 @@ def main():
             continue
         members = [int(x, 16) for x in q["members"]]
         ias = [stage1_at[(cid, la)] for la in members if (cid, la) in stage1_at]
+        if ias:
+            c("TEXT-15-FIRST")
         if ias and tb - min(ias) > 15:
             v("TEXT-15-FIRST", tb, ch, f"call {cid}: text {tb - min(ias)} batches after the first member's initial address")
         for la in members:
@@ -385,25 +423,27 @@ def main():
             if not p or p[1] != ch:
                 continue
             s1 = stage1_at.get((cid, la))
+            c("TEXT-15-MEMBER", "TEXT-AFTER-PTR")
             if s1 is not None and tb - s1 > 15:
                 v("TEXT-15-MEMBER", tb, ch, f"call {cid}: text {tb - s1} batches after {hex(la)}'s initial address")
             if p[0] > tb:
                 v("TEXT-AFTER-PTR", tb, ch, f"call {cid}: text before the pointer to {hex(la)}")
     # CTAP reuse: calls in the order of their texts per CTAP
     by_ctap = {}
-    for cid, c in text_ctap.items():
-        by_ctap.setdefault(c, []).append(cid)
-    for c, cids in by_ctap.items():
+    for cid, cp in text_ctap.items():
+        by_ctap.setdefault(cp, []).append(cid)
+    for cp, cids in by_ctap.items():
         cids.sort(key=lambda x: min(tb for (i, _), tb in text_start.items() if i == x))
         for a, nxt in zip(cids, cids[1:]):
+            c("CTAP-REUSE", "CTAP-REALLOC")
             last_ia = max([b for (i, _), b in stage1_at.items() if i == a] or [0])
             first_text_a = min(tb for (i, _), tb in text_start.items() if i == a)
             nt = min(tb for (i, _), tb in text_start.items() if i == nxt)
             if nt < last_ia + 16:
-                v("CTAP-REUSE", nt, 0, f"CTAP {c}: text of call {nxt} {nt - last_ia} batches after call {a}'s last initial address")
+                v("CTAP-REUSE", nt, 0, f"CTAP {cp}: text of call {nxt} {nt - last_ia} batches after call {a}'s last initial address")
             ptrs = [p[0] for (i, _), p in ptr_at.items() if i == nxt]
             if ptrs and min(ptrs) < first_text_a:
-                v("CTAP-REALLOC", min(ptrs), 0, f"CTAP {c}: pointer of call {nxt} before call {a}'s text commenced")
+                v("CTAP-REALLOC", min(ptrs), 0, f"CTAP {cp}: pointer of call {nxt} before call {a}'s text commenced")
 
     # member windows: [claim, end] on the member's channel
     windows = {}    # la -> list of (from, to, cid)
@@ -430,6 +470,7 @@ def main():
         if m["kind"] not in ("page", "lastnum", "sub"):
             continue
         for (fr, to, cid) in windows.get(la, []):
+            c("MEMBER-EXCL")
             if fr <= b <= to:
                 if m["kind"] == "sub" and long_started.get(m["id"], b) < fr:
                     continue
@@ -437,8 +478,9 @@ def main():
     for la, ws in windows.items():
         # (only the calls it got its initial address in: a member dropped before that was never
         # addressed in that call)
-        ws = sorted((stage1_at[(c, la)], f, t, c) for f, t, c in ws if (c, la) in stage1_at)
+        ws = sorted((stage1_at[(cc, la)], f, t, cc) for f, t, cc in ws if (cc, la) in stage1_at)
         for (s1, f1, t1, c1), (s2, f2, t2, c2) in zip(ws, ws[1:]):
+            c("MEMBER-ONE-CALL")
             if s2 <= t1:
                 v("MEMBER-ONE-CALL", s2, 0, f"{hex(la)}: initial address for call {c2} before call {c1}'s text ended ({t1})")
 
@@ -450,6 +492,7 @@ def main():
         bt = bmap.get((e["b"], e["ch"]))
         if not bt:
             continue
+        c("ENTRY-FIRST")
         for m in bt["msgs"]:
             if m["kind"] in ("page", "sub", "lastnum") and not m.get("auto"):
                 v("ENTRY-FIRST", e["b"], e["ch"], f"group entry for {e['la']} waits, new {m['kind']} to {m['la']} commenced")
@@ -463,6 +506,7 @@ def main():
         if k in ("rest", "text"):
             continue
         la = int(m["la"], 16)
+        c("NUM")
         key = (la, m.get("ext", 0))
         cur = latest.get(key, sc.entry(la)["number"])
         if k == "lastnum":
@@ -488,6 +532,8 @@ def main():
         q = queued.get(m["id"])
         if not q or q["kind"] == "group" or m["kind"] == "rest":
             continue
+        if q["at_b"] >= 0 or q["cycle"] >= 0 or q["ssn"] >= 0 or q["last"]:
+            c("KEYS")
         if b < q["at_b"]:
             v("KEYS", b, ch, f"{m['kind']} {m['id']} before its at= time slot {q['at_b']}")
         if (q["cycle"] >= 0 and bt["cycle"] != q["cycle"]) or (q["ssn"] >= 0 and bt["ssn"] != q["ssn"]):
@@ -510,6 +556,7 @@ def main():
             continue
         la = int(m["la"], 16)
         if m["kind"] == "lastnum" and m.get("auto"):
+            c("LASTNUM-AUTO")
             e = sc.entry(la)
             since = seconds(b) - last_s.get(la, seconds(start_b))
             if not e["lastnum"] or not (e["number"] or given.get(la)):
@@ -524,6 +571,9 @@ def main():
         la = int(subs[0][1]["la"], 16)
         exp = None
         for j, (b, m) in enumerate(subs):
+            c("SUB")
+            if j:
+                c("SUB-SPACING")
             if m["first"] != (1 if j == 0 else 0):
                 v("SUB", b, 0, f"long {cid}: submessage {j + 1} first={m['first']}")
             if exp is not None and m["link"] != exp:
@@ -570,6 +620,17 @@ def main():
                 cands.append(q)
             if not cands:
                 continue
+            c("RUNON-ALLOWED")
+            # a page of a lower priority (a higher level) commenced while one of a higher waited
+            # (-2 §4.3.2 p.21: sent before traffic of a lower priority)
+            for m in bt["msgs"]:
+                q2 = queued.get(m["id"])
+                if m["kind"] == "page" and q2 and sent_first.get(m["id"]) == b:
+                    c("PRIO")
+                    hi = [x for x in cands if x["prio"] < q2["prio"]]
+                    if hi:
+                        v("PRIO", b, ch, f"page {m['id']} (priority {q2['prio']}) commenced, page {hi[0]['id']} "
+                          f"(priority {hi[0]['prio']}) waited")
             q = min(cands, key=lambda x: (x["prio"], x["id"]))
             la = int(q["la"], 16)
             n = len(bt["ia"])
@@ -585,19 +646,19 @@ def main():
                 continue
             # the calls with entries on this channel: worst case in the next batch
             ia_tot, words, anyc = 0, 0, False
-            for c in calls:
-                cb = claims.get(c["id"])
+            for cl in calls:
+                cb = claims.get(cl["id"])
                 if cb is None or cb > b:
                     continue
-                mem = [int(x, 16) for x in c["members"] if sc.member_channel(int(x, 16)) == ch]
+                mem = [int(x, 16) for x in cl["members"] if sc.member_channel(int(x, 16)) == ch]
                 if not mem:
                     continue
-                te = text_end.get((c["id"], ch))
+                te = text_end.get((cl["id"], ch))
                 if te is not None and te <= b:
                     continue
                 anyc = True
                 ia_tot += len(mem)
-                words += max(len(mem) * c["ptr_cw"], c["cw"])
+                words += max(len(mem) * cl["ptr_cw"], cl["cw"])
             rest = q["cw"] - room
             nslot = (bt["slot"] + 1) % 16
             if not anyc or rest <= 9 * kmax(nslot, min(ia_tot, 139)) - words:
@@ -607,6 +668,13 @@ def main():
     dropped = {e["id"] for e in events if e["what"] == "dropped"}
     left = set(end["queue"]) if end else set()
     for cid, q in queued.items():
+        c("DONE")
+        if q["kind"] != "group":
+            c("VISITOR-PRIO")
+            if q["ext"] and q["prio"] == 1:
+                v("VISITOR-PRIO", q["b"], 0, f"page {cid} to visitor {q['la']} queued with priority 1")
+        if q["line"] in sc.refuse:
+            v("REFUSED", q["b"], 0, f"line {q['line']} was to be refused, queued as {cid}")
         if cid in dropped:
             continue
         if cid in left:
@@ -633,8 +701,18 @@ def main():
         if fb is not None and fb - elig > 80 * p + 64:
             v("DONE", fb, 0, f"{q['kind']} {cid}: first transmission {fb - elig} time slots after it became eligible")
 
+    for o in lines:
+        if o["type"] == "refused":
+            c("REFUSED")
+            if o["line"] not in sc.refuse:
+                v("REFUSED", o["b"], 0, f"line {o['line']} refused: {o.get('why', '?')}")
+
     for rule, b, ch, text in sorted(viol, key=lambda x: (x[1], x[0])):
         print(f"{rule} b={b} ch={ch} {text}")
+    if stats:
+        with open(stats, "w") as f:
+            for r in RULES:
+                f.write(f"{r} {ex.get(r, 0)}\n")
     return 1 if viol else 0
 
 

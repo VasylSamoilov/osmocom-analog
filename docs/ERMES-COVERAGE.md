@@ -47,7 +47,7 @@ Checked: the checker rule(s) and the scenarios (`src/test/ermes_sched/*.scn`) th
 | Individual call: IA in its own batch, message in the same or a later batch (+0..+15), one IA per message | §10.2 p.31, §10.8.1 p.34 | S-enc, S-dec | the encoder always uses the IA's batch (our choice C4) | IA-PER-MSG, IA-ORPHAN, IA-TYPE |
 | Message number + 1 from the previous one, 1..31 | §10.2 p.31, -2 §4.3.1.3 p.18 | S-enc, S-dec | `numbers.c`, book | NUM (31 -> 1 in plain_pages and mixed_load) |
 | Group call: 3 stages, CTA, number 00000 | §10.3 p.32-33 | S-enc, S-dec | `scheduler.c` group_* | PTR-AFTER-IA, TEXT-AFTER-PTR, TEXT-NUM0, SAME-CTA; group_* scenarios, ctap17, lastnum_filler, hour_wrap, mixed_load |
-| Group text within 12 s of the first member's IA | §10.8.2 p.35 | S-enc, S-dec | the encoder counts per channel (+1..+15 from that channel's first IA) | TEXT-15-MEMBER (every member); TEXT-15-FIRST (literal, group-wide): **differs** on group_spread_channels (text 16 time slots after the first member, on the other channel) - for the user |
+| Group text within 12 s of the first member's IA | §10.8.2 p.35; -5 §7.8 p.23 | S-enc, S-dec | the encoder counts per channel (+1..+15 from that channel's first IA) | TEXT-15-MEMBER (every member); TEXT-15-FIRST (literal, group-wide): **differs** on group_spread_channels (text 16 time slots after the first member, on the other channel) - for the user; group_text15_runon (text at +15 running on into +16) |
 | CTAP reuse: no new text before last IA + 12 s; reallocation allowed after the text commenced | §10.8.2 p.35, Fig.22 | S-enc | stricter: no reallocation until +16 (our choice C8) | CTAP-REUSE, CTAP-REALLOC; ctap17 (16 + 1 calls) |
 | Long message as a group call, remote programming of a group | §10.1 p.31 | NS | refused (our choice) | - |
 | Long messages: in order, one number, each initially addressed | §10.4 p.33 | S-enc, S-dec | other messages may go between (our choice C12) | SUB, NUM, IA-PER-MSG; long_interleaved (a page between: n, n+1, n) |
@@ -65,16 +65,16 @@ Checked: the checker rule(s) and the scenarios (`src/test/ermes_sched/*.scn`) th
 | Feature / rule | Clause, page | Status | Where / why | Checked |
 |---|---|---|---|---|
 | Tone-only, numeric (Table B.1), alphanumeric (Table B.3) | §4.2.1-4.2.3 p.11-12 | S-enc, S-dec | 1023 bytes a message, longer via submessages | plain_pages (codewords, capacity) |
-| Transparent data | §4.2.4 p.13 | NS (enc), S-dec | the FIFO refuses the type | options: refused line |
+| Transparent data | §4.2.4 p.13 | NS (enc), S-dec | the FIFO refuses the type | REFUSED; options (refusal expected, with the program's reason) |
 | Calls above the subscription, too long for the receiver | §4.2 p.11-12 | S-enc | book `type=`, `maxlen=` | not checked (no scenario yet) |
 | One counter 1..31 per RIC; dummy 00000 | §4.3.1.3 p.18 | S-enc | numbering always on | NUM, TEXT-NUM0 |
 | Repetition with the same number within an operator interval | §4.3.1.3.1 p.18 | S-enc | `retransmit=`, `retransmit_window=`, spread evenly (our choice C15) | NUM (same number), DONE (count); options, mixed_load; the spacing not checked |
 | Repetition per subscriber (registration) | §4.3.1.3.1 p.18 | NS | per page only | - |
 | Message storing and retrieval | §4.3.1.3.2 p.19-20 | N/A | PNC | - |
 | Automatic retransmission of the last number at low traffic | §4.3.1.3.3 p.20 | S-enc | book `lastnum=1`, filler in spare room (our choice C14) | LASTNUM-AUTO, NUM, MEMBER-EXCL; lastnum_filler (call members, a FIFO lastnum, one to a receiver never paged: dropped with a reason), mixed_load; the TTL drop is not reached by a scenario yet |
-| Priority levels 1/2/3, queue order | §4.3.2 p.21-22 | S-enc | `priority=`, book | the head-of-line order inside RUNON-ALLOWED; plain_pages (1/2/3 in one batch); no rule of its own |
+| Priority levels 1/2/3, queue order | §4.3.2 p.21-22 | S-enc | `priority=`, book | PRIO (head of the line); plain_pages (1/2/3 in one batch), mixed_load |
 | Level 1 within 1 min | §4.3.2.1 p.21 | NS | best effort | DONE bound only |
-| Level 1 becomes 2 for a visitor | §4.3.2.1 p.21 | S-enc | `opid=` page | not checked |
+| Level 1 becomes 2 for a visitor | §4.3.2.1 p.21 | S-enc | `opid=` page | VISITOR-PRIO; options, hour_wrap |
 | No priority 1 with deferred delivery | §4.3.2.1 p.22, §4.3.6.2 p.32 | **NS** | `priority=1 at=` is accepted (options shows it) - for the user | not a checker rule |
 | Group calls with individual RICs; processed even if some AdCs are not valid | §4.3.3.2.2 p.25 | S-enc | unreachable members left out | DONE (every member gets a pointer or a logged reason) |
 | Group calls with a common RIC | §4.3.3.2.1 p.24 | NS | only the CTA procedure | - |
@@ -99,21 +99,42 @@ Checked: the checker rule(s) and the scenarios (`src/test/ermes_sched/*.scn`) th
 
 ## Results on the real scheduler (2026-11-28, e1b1fa2 + the harness)
 
-- All 17 scenarios pass every rule, twice each with identical traces, except one known difference:
+- 17 scenarios (14 hand scenarios and the 3 seed scenarios), each run twice with identical traces;
+  every rule a scenario names in its `# Rules:` line must have examined something (else the run
+  fails: the scenario does not do what it says). All pass every rule except one known difference:
   **TEXT-15-FIRST on group_spread_channels.** A call over two channels counts the +15 per channel
   (docs/ERMES.md, our choice C9); the literal -4 §10.8.2 p.35 sentence counts from the first member of
   the group: the text on the second channel commences 16 time slots after the first member's initial
   address on the other channel. Each member still gets its text within its own 12 s (TEXT-15-MEMBER
-  passes). For the user: keep per channel, or count from the group's first member.
+  passes), and -5 §7.8 p.23 words the receiver side per channel ("a group message which appears in
+  any batch before the next addressing opportunity on that channel"). For the user: keep per channel,
+  or count from the group's first member.
 - Seeded bugs (builds of their own): text at +16 caught by TEXT-15-FIRST/-MEMBER (seed_text16), a new
   page ahead of a waiting group entry by ENTRY-FIRST (seed_page_first), the old channel-wide run-on ban
   by RUNON-ALLOWED (seed_channel_ban).
+- Every rule is also shown to fire: `mutate_check.py` changes a real trace (or its scenario) to break
+  one rule at a time (30 mutations: capacity, slot length, batch type, IA order, message order, rest,
+  run-on last, IA per message, orphan IA, pointer after IA, text after pointer, +15, number 0, one CTA,
+  CTAP reuse and reallocation, numbers of pages and submessages, link counter, submessage spacing,
+  HNL, FSN, PAD, FIFO keys, lastnum interval, member exclusion, priority, visitor priority, refusals,
+  completion); each is caught.
+- The time conversion is checked both ways over two hours (`test_ermes_sched --selftest`).
+
+Limits of these results:
+- The checker was written after reading `scheduler.c` (the brief forbade deriving it from the code,
+  but the author had read it). RUNON-ALLOWED reproduces the documented worst-case room rule of
+  docs/ERMES.md, so it can't catch an error in that rule itself; the independent reference model
+  (section C, step 2) is meant for that.
+- MEMBER-ONE-CALL was narrowed after its first run: a member dropped from a waiting call before its
+  initial address is not "in" that call (group_busy).
+- RUNON-ALLOWED and PRIO look at the head of the line only (our choice C5).
 
 ## Gaps of the verifier (not checked yet)
 
 - The SI/SSI words (ETI, BAI, FSI, SSIT) and the bit fields of headers and AIFs are not in the trace;
   ETI per batch is the one that depends on scheduling (§9.4 p.30) and should be added.
-- Retransmission spacing, priority order as a rule of its own, book `type=`/`maxlen=` refusals, the
-  priority-1 visitor downgrade.
+- Retransmission spacing, book `type=`/`maxlen=` refusals.
+- The run-time paths no scenario reaches yet: a lastnum cancelled while pending and the TTL drop
+  (a full batch is needed), `--long-exclusive`.
 - The DONE bound (80 x active-cycle period + 64 time slots) is loose: a page delayed less than that
   for no reason passes; RUNON-ALLOWED covers the head-of-line page only.

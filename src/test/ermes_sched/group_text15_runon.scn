@@ -1,0 +1,15 @@
+# A group text that commences at +15 and runs on into +16 (-4 §10.8.2 p.35: "group messages should
+# commence within 12 seconds"; -5 §7.8 Fig.16 p.23: the group message in the 15th batch after the
+# initial address batch): members in A and N on channel 9, a text longer than a batch; member pages
+# queued during the call wait for the batch after the text has gone out, a non-member page does not
+# (grp scenario c, which needed the wall clock's fraction of a second to start in the A batch).
+# Rules: TEXT-15-MEMBER TEXT-15-FIRST TEXT-AFTER-PTR REST RUNON-LAST MEMBER-EXCL DONE
+start-slot 0 0 3
+channel 9
+book 0x123450 number=2
+book 0x12345D number=2
+run 80
+@1 tempgroup:0x123450 0x12345D,alpha,,Run-on text <<500>> END
+@1 0x123450,alpha,atb=2,member page queued during the call
+@1 0x12345D,alpha,atb=2,member N page
+@1 0x110000,alpha,atb=2,nonmember A page

@@ -2,8 +2,8 @@
 # one message number, the link counter down to the last; a page to the same receiver between the
 # submessages (n, n+1, n: §10.4 sets only the order and the one number), pages to others in the same
 # batches; a numeric long message (9 digits a submessage); one with an additional character set (AIT
-# 110/101); HNL 1 for one receiver (submessages one active cycle apart, spacing limit p.34: the active
-# cycle period plus one minute).
+# 110/101); HNL 1 for one receiver (its submessages all in one active cycle here; the spacing limit
+# p.34, the active cycle period plus one minute, is exercised by mutate_check.py).
 # Rules: SUB SUB-SPACING NUM IA-PER-MSG HNL MSG-ASC DONE
 start-slot 20 0 0
 channel 1

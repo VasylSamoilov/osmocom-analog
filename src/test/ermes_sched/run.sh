@@ -8,6 +8,10 @@ O=${3:-$B/ermes_sched_out}
 mkdir -p "$O"
 fail=0
 command -v python3 > /dev/null || { echo "ermes_sched: no python3, checker skipped"; exit 0; }
+# the one time slot <-> time conversion, both ways
+"$B/test_ermes_sched" --selftest || fail=1
+# the checker itself: each rule fires on a trace changed to break it
+python3 "$S/mutate_check.py" "$B/test_ermes_sched" "$S" "$O" || fail=1
 for scn in "$S"/*.scn; do
 	n=$(basename "$scn" .scn)
 	if ! "$B/test_ermes_sched" "$scn" > "$O/$n.jsonl" 2> "$O/$n.log"; then
@@ -24,7 +28,25 @@ for scn in "$S"/*.scn; do
 	# a scenario may name the rules it is known to break ("# expect: RULE ..."), a difference
 	# between the code and a reading of the standard kept for the user
 	expect=$(sed -n 's/^# expect: //p' "$scn" | tr ' ' '\n' | sort -u | tr '\n' ' ')
-	python3 "$S/check_trace.py" "$scn" "$O/$n.jsonl" > "$O/$n.check"
+	rm -f "$O/$n.stats"
+	python3 "$S/check_trace.py" "$scn" "$O/$n.jsonl" --stats "$O/$n.stats" > "$O/$n.check"
+	if [ ! -s "$O/$n.stats" ]; then
+		echo "FAIL $n: the checker did not finish"
+		fail=1
+		continue
+	fi
+	# the rules the scenario is for ("# Rules: ...") must each have examined something
+	for rule in $(sed -n 's/^# Rules: //p' "$scn"); do
+		[ "$rule" = all ] && continue
+		cnt=$(awk -v r="$rule" '$1 == r { print $2 }' "$O/$n.stats")
+		if [ -z "$cnt" ]; then
+			echo "FAIL $n: no rule $rule"
+			fail=1
+		elif [ "$cnt" -eq 0 ]; then
+			echo "FAIL $n: rule $rule examined nothing - the scenario does not do what it says"
+			fail=1
+		fi
+	done
 	got=$(cut -d' ' -f1 "$O/$n.check" | sort -u | tr '\n' ' ')
 	if [ -n "$expect" ] && [ "$got" = "$expect" ]; then
 		echo "ok   $n (known: $expect)"

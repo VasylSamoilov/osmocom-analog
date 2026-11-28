@@ -159,7 +159,7 @@ These are not yet tried on the NEC (TEST_BACKLOG):
 
 **F32 (STANDARD).** §10.4 sets order, one number, and each submessage addressed as a message. It says nothing for or against other messages to the same receiver between submessages. -4 §10.4 p.33.
 - With messages in between, the numbers on the air are n, n+1, n (C12).
-- NEC behaviour is unknown (TEST_BACKLOG L1, L2). ERMES.md "Long messages" says edition 1 (1992, p.18) has only AIT 001; the -4 ed.1 page was not opened for this draft.
+- NEC behaviour is unknown (TEST_BACKLOG L1, L2). ERMES.md "Long messages" says edition 1 (1992, p.18) has only AIT 001; the -4 ed.1 page was not opened (2026-11-28).
 
 **F33 (STANDARD).** -4 §10.1 p.31 puts no restriction on combining procedures, "for example, sending a long message as a group call". The code refuses long messages in group calls (C13).
 
@@ -235,7 +235,7 @@ These are not yet tried on the NEC (TEST_BACKLOG):
 - The default `--ssi hold` sends only 0000 and 0001, alternating per subsequence. It matches the Swiss 1997 and Dutch 2014 captures (OUR CHOICE, fe19b69).
 - OBSERVED-NEC, 2026-11-26 (SPEC_MAP "Confirmed on air"): with the 13-type `cycle` mode it took neither time value.
 - OBSERVED-NEC, 2026-11-28: with `hold` it takes both time words after power-on, the second minutes later (1246095, b403f4e).
-- docs/SSI_TIME_RULES.md F4 quotes -4 §5.3.2.1 p.17: "The pager shall be able to update the values when listening to the SSI field of its own batch regardless of its subsequence mask ENL and HNL." -4 p.17 was not opened for this draft.
+- docs/SSI_TIME_RULES.md F4 quotes -4 §5.3.2.1 p.17: "The pager shall be able to update the values when listening to the SSI field of its own batch regardless of its subsequence mask ENL and HNL." -4 p.17 was not opened (2026-11-28).
 
 ---
 
@@ -262,7 +262,7 @@ Check: excluding (a) and (b), the local addresses are non-decreasing.
 - Count check: I = (messages with their own IA starting here) + (stage-1 IAs) + PAD.
 
 **C5. Head-of-line packing.** The builder takes pages in priority order, then arrival order, and **stops at the first page that does not fit**. A later, smaller page does not jump ahead; it waits. Lastnum fillers are the only exception (C14).
-- History: the run-on block dates from 899d3b3 and a5baa58 (`frame.c` builder loop: run on or `break`). 379c3f4 states it as a rule for group stages ("the builder stops at the first page that does not fit"). Please confirm that a checker should flag "a later page fit but was not sent" as expected, not as a bug.
+- History: the run-on block dates from 899d3b3 and a5baa58 (`frame.c` builder loop: run on or `break`). 379c3f4 states it as a rule for group stages ("the builder stops at the first page that does not fit"). For the user: is "a later page would have fit but was not sent" expected (the checker accepts it: RUNON-ALLOWED and PRIO look only at the head of the line) or a bug?
 
 **C6. Priority and numbering.** Commit 5492a52. A number is given when the page is sent, not when it is queued, so numbers rise on the air whatever the priorities. Within a priority the order is head of line (-3 §13.5.5.2, cited in code; page not opened).
 
@@ -339,7 +339,7 @@ Check: excluding (a) and (b), the local addresses are non-decreasing.
 
 ---
 
-## Things the verifier should know
+## Unverified citations
 
-- The -3 citations in the repo (p.41, p.153, p.174-175, p.247) and TBR 7 p.27 were **not** opened for this draft. Treat them as unverified.
+- The -3 citations in the repo (p.41, p.153, p.174-175, p.247) and TBR 7 p.27 were **not** opened (2026-11-28). Treat them as unverified.
 - The repo's "-5 §7.8 Fig.4 p.17" is a mix-up. Fig.4 is §7.1.2 (p.17), and Fig.16 is §7.8 (p.23).

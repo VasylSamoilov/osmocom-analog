@@ -1,8 +1,9 @@
 # Retransmission of the latest message number (-2 §4.3.1.3.3 p.20, -4 Table 15 p.22: AII 1, AIT 100,
-# AIN 0001): the automatic lastnum as a filler in spare room after --lastnum-interval (operator set,
-# -3 §6.1.3.12), never to a member of a running call (its pointer carries a number), cancelled by a
-# page waiting to the receiver; a FIFO lastnum; a lastnum to a receiver never paged (refused / dropped).
-# Rules: NUM MEMBER-EXCL IA-PER-MSG PAD DONE
+# AIN 0001): the automatic lastnum as a filler in spare room after --lastnum-interval (operator set),
+# never to a member of a running call (its pointer carries a number); a page to a receiver with a
+# lastnum due; a FIFO lastnum; a FIFO lastnum to a receiver never paged (dropped with a reason). (A
+# lastnum cancelled while pending and the TTL drop need a full batch: not reached here.)
+# Rules: NUM LASTNUM-AUTO MEMBER-EXCL IA-PER-MSG PAD DONE
 start 12:00:05
 channel 9
 opt lastnum-interval=60 lastnum-ttl=600
