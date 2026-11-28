@@ -1,0 +1,38 @@
+# What should go in a batch goes there (user, 2026-11-28; docs/ERMES.md "Filling a batch"). Batch A
+# is filled each subsequence by four priority 1 pages of 39 codewords (the fourth, the highest
+# address, runs on).
+# - Aging: a priority 2 page of 109 codewords to a lower address (it can't run on behind them) is
+#   left out of four A batches, then it is due and goes first (rel 64) - a large one is not starved
+#   by a stream of others (NO-STARVE; mutate_check.py moves it on: caught).
+# - Delivery deadline: a priority 1 page of 27 codewords to a receiver with HNL 2 (it listens in
+#   cycles 0, 4, ...) queued in subsequence 3 of cycle 0: left out at rel 48 (the larger ones
+#   first), at rel 64 its next chance would be 4 minutes on, past its 1 minute (-2 §6.2.6 p.42): due,
+#   it goes first (DUE; mutate_check.py moves it on: caught).
+# Both go at rel 64; the priority 1 pages they leave out go in the next A batches.
+# Rules: PACK PRIO NUM DONE
+start-slot 0 0 0
+channel 1
+book 0x000040 hnl=2
+run 120
+@0 0x000010,alpha,,<<270>>
+@0 0x100000,alpha,priority=1,<<90>>
+@0 0x200000,alpha,priority=1,<<90>>
+@0 0x300000,alpha,priority=1,<<90>>
+@0 0x3E0000,alpha,priority=1,<<90>>
+@16 0x100000,alpha,priority=1,<<90>>
+@16 0x200000,alpha,priority=1,<<90>>
+@16 0x300000,alpha,priority=1,<<90>>
+@16 0x3E0000,alpha,priority=1,<<90>>
+@32 0x100000,alpha,priority=1,<<90>>
+@32 0x200000,alpha,priority=1,<<90>>
+@32 0x300000,alpha,priority=1,<<90>>
+@32 0x3E0000,alpha,priority=1,<<90>>
+@48 0x100000,alpha,priority=1,<<90>>
+@48 0x200000,alpha,priority=1,<<90>>
+@48 0x300000,alpha,priority=1,<<90>>
+@48 0x3E0000,alpha,priority=1,<<90>>
+@48 0x000040,alpha,priority=1,<<60>>
+@64 0x100000,alpha,priority=1,<<90>>
+@64 0x200000,alpha,priority=1,<<90>>
+@64 0x300000,alpha,priority=1,<<90>>
+@64 0x3E0000,alpha,priority=1,<<90>>

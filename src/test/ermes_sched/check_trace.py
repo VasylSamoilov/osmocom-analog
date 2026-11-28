@@ -74,11 +74,12 @@ RULES = {
                        "a second call only after the first call's text has gone out on its channel",
     "ENTRY-FIRST": "USER (docs/ERMES.md With other traffic): only a rest already running comes before the group "
                    "entries; no new message gets ahead of them (an entry that waits in a batch where a new "
-                   "message commenced)",
+                   "message commenced, and would have fitted without the new ones; the messages due go before "
+                   "the entries with slack: DEFER-EDF)",
     "DEFER-EDF": "USER (2026-11-28, earliest deadline first): a group entry is deferred ('entry-deferred') only "
-                 "for a submessage due, which commences in that batch (or, for a text that would run on, in "
-                 "the next one, its last chance); the entry's own +15 is then checked by TEXT-15-* and "
-                 "PTR-AFTER-IA",
+                 "for a message due (DUE), which commences in that batch or was pushed there (an overload), "
+                 "or, for a text that would run on, a submessage in the next one, its last chance; the entry's "
+                 "own +15 is then checked by TEXT-15-* and PTR-AFTER-IA",
     "RUNON-ALLOWED": "USER (docs/ERMES.md With other traffic; a7d6f57, 2026-11-28): a page to another receiver may "
                      "run on if its rest leaves the next batch room for what is due in it - the group entries "
                      "due there (initial addresses, pointers, a text) and the submessages whose last chance it "
@@ -99,9 +100,23 @@ RULES = {
                 "the weekday (1 = Monday) and month (the harness runs on 2026-11-28 in UTC)",
     "ZONE-HOURLY": "STD -4 §5.3.1.1 p.16: the zone is sent in the SSI at least once per hour to every pager (every "
                    "batch type of every channel gets SSIT 0000 within any 3600 s)",
-    "PRIO":"STD -2 §4.3.2 p.21, §4.3.2.1 p.21: level 1 sent on the radio path before traffic of lower priority "
-            "(level 2 before 3): no page of a lower priority commences while an eligible one of a higher "
-            "priority of the same batch type waits",
+    "PRIO":"STD -2 §4.3.2 p.21 ('enables certain messages to be sent before or after other messages in a "
+            "queuing situation'), §4.3.2.1 p.21, §4.3.2.2 p.22: level 1 sent on the radio path before traffic of "
+            "lower priority (level 2 before 3). Since the packing (user 2026-11-28) read as: the room goes to the "
+            "higher priority first - a message left out would not have fitted even with every one of a lower "
+            "priority in that batch taken out (one that can't go steps aside; a lower one may fill the room it "
+            "can't use)",
+    "PACK": "USER (2026-11-28, docs/ERMES.md 'Filling a batch'): no eligible message that would have fitted in "
+            "the room a batch left unused is left out (as one per receiver in order, last=1, --long-exclusive, "
+            "a message running on last in the air order)",
+    "DUE": "USER (2026-11-28, 'what should go in this batch goes there'): a message due in a batch - a "
+           "submessage one chance before its spacing limit (-4 §10.4 p.34), a first transmission at its "
+           "delivery deadline (-2 §6.2.6 p.42: priority 1 1 min under 2 800 bits, else 2.5 min; 3 24 h) - is "
+           "left out only when it would not fit even with every message of a lower rank taken out (the "
+           "rest running on, the group entries without slack, due ones of a higher place: spacing, then "
+           "priority), and then the scheduler says so (due-pushed)",
+    "NO-STARVE": "USER (2026-11-28, aging): a message left out of 4 batches of its type it could go in "
+                 "(scheduler.c ERMES_AGED_DUE) is due: as DUE",
     "VISITOR-PRIO": "STD -2 §4.3.2.1 p.21: level 1 traffic receives level 2 when routed to a visited network "
                     "(a visitor, EB 1, is never queued with priority 1)",
     "DEFERRED-PRIO": "STD -2 §4.3.6.2 p.32, §4.3.2.1 p.22: when deferred delivery is activated, priority 1 "
@@ -656,19 +671,22 @@ def check(sc, lines, allow_refused=False):
         if not bt:
             continue
         c("ENTRY-FIRST")
-        for m in bt["msgs"]:
-            if m["kind"] in ("page", "sub", "lastnum") and not m.get("auto"):
-                v("ENTRY-FIRST", e["b"], e["ch"], f"group entry for {e['la']} waits, new {m['kind']} to {m['la']} commenced")
-                break
-
-    # DEFER-EDF: a group entry deferred for a due submessage only where a submessage commenced
-    for e in events:
-        if e["what"] != "entry-deferred":
+        # (a message that does not fit steps aside: a new one after it is no fault if the entry
+        # did not fit even without the new ones)
+        new = [m for m in bt["msgs"] if m["kind"] in ("page", "sub", "lastnum")]
+        if not new:
             continue
-        c("DEFER-EDF")
-        bts = [x for x in (bmap.get((e["b"], e["ch"])), bmap.get((e["b"] + 1, e["ch"]))) if x]
-        if not any(m["kind"] == "sub" for x in bts for m in x["msgs"]):
-            v("DEFER-EDF", e["b"], e["ch"], f"group entry for {e['la']} deferred, no submessage in the batch or the next")
+        ids = {(m["id"], m["la"]) for m in new}
+        rem_ia = sum(1 for x in bt["ia"] if x["for"] in ("page", "long", "lastnum", "filler") and (x["id"], x["la"]) in ids)
+        q = queued.get(e["id"], {})
+        need = 0 if "initial address" in e["why"] else q.get("cw", 0) if "text" in e["why"] else q.get("ptr_cw", 3)
+        nia = len(bt["ia"]) - rem_ia + (1 if "initial address" in e["why"] else 0)
+        room = 9 * kmax(bt["slot"], max(nia, 1)) - (9 * bt["k"] - bt["idle"] - sum(m["cw"] for m in new))
+        if need <= room:
+            v("ENTRY-FIRST", e["b"], e["ch"], f"group entry for {e['la']} waits, new {new[0]['kind']} to {new[0]['la']} "
+              f"commenced (it would have fitted without them)")
+
+    # (DEFER-EDF: after the filling of the batches, below - it needs the messages due)
 
     # ---- numbers ----
     latest = {}
@@ -790,17 +808,19 @@ def check(sc, lines, allow_refused=False):
     by_la_wait = {}
     dropped_ids = {e["id"] for e in events if e["what"] == "dropped"}
     for q in queued.values():
-        if q["kind"] not in ("page", "long") or q["id"] in dropped_ids:
+        if q["kind"] not in ("page", "long", "lastnum") or q["id"] in dropped_ids:
             continue
-        # (a page never sent waits to the end: it is still the head of the line)
-        waits = [(q["b"], sent_first.get(q["id"], 1 << 60))]
+        # (a page never sent waits to the end: it is still the head of the line). Each wait with
+        # its kind: the first transmission (its number given then, its delivery deadline), a
+        # submessage after the first (from the one before: its spacing), a retransmission
+        waits = [(q["b"], sent_first.get(q["id"], 1 << 60), ("first",))]
         if q["kind"] == "long":
             # each submessage waits from the one before (§10.4: in order) until it is sent
             stx = [b for b, _ in sub_seen.get(q["id"], [])]
             for k in range(1, q["subs"]):
                 if k - 1 >= len(stx):
                     break
-                waits.append((stx[k - 1] + 1, stx[k] if k < len(stx) else 1 << 60))
+                waits.append((stx[k - 1] + 1, stx[k] if k < len(stx) else 1 << 60, ("sub", stx[k - 1])))
         tx = [b for b, _ in page_tx.get(q["id"], [])]
         for k in range(1, q["retransmit"] + 1 if tx else 1):
             due_s = seconds(tx[0]) + q.get("rt_window", 300) * k / q["retransmit"]
@@ -811,9 +831,9 @@ def check(sc, lines, allow_refused=False):
                 due_b = max(due_b, tx[k - 1] + 1)     # (after the transmission before)
             else:
                 break
-            waits.append((due_b, tx[k] if k < len(tx) else 1 << 60))
-        for f, t in waits:
-            e = (q, f, t)
+            waits.append((due_b, tx[k] if k < len(tx) else 1 << 60, ("rt",)))
+        for f, t, wk in waits:
+            e = (q, f, t, wk)
             by_type.setdefault(int(q["la"], 16) & 0xF, []).append(e)
             by_la_wait.setdefault(int(q["la"], 16), []).append(e)
     for lst in by_type.values():
@@ -829,148 +849,321 @@ def check(sc, lines, allow_refused=False):
                     or any(f <= b <= t and not (q["kind"] == "long" and long_started.get(q["id"], b) < f)
                            for f, t, _ in windows.get(la, [])))
 
-    for ch, bl in by_ch.items():
-        nxt = {}        # batch type -> index of the next wait in by_type to take in
-        active = {}     # batch type -> waits begun and not yet over
-        for bt in bl:
-            b = bt["b"]
-            ty = ord(bt["bt"]) - ord("A")
-            lst = by_type.get(ty, [])
-            i = nxt.get(ty, 0)
-            act = active.setdefault(ty, [])
-            while i < len(lst) and lst[i][1] <= b:
-                act.append(lst[i])
-                i += 1
-            nxt[ty] = i
-            act[:] = [e for e in act if e[2] > b]
-            if bt["msgs"] and bt["msgs"][0]["kind"] == "rest" and not bt["msgs"][0]["ends"]:
-                continue
-            # --long-exclusive: nothing else to a receiver with a long message under way (another
-            # one's: its own next submessage goes on, as the scheduler's long_busy())
-            def long_held(q):
-                return long_excl and any(long_span[o][0] <= b <= long_span[o][1]
-                                         for o in pending_by_la.get(int(q["la"], 16), [])
-                                         if o in long_span and o != q["id"])
+    # ---- filling a batch (docs/ERMES.md "Filling a batch", user 2026-11-28): what is DUE in a
+    # batch goes there, a message that does not fit steps aside, aging ----
+    # The rank of what may be in a batch, highest first: the rest of a message running on, the
+    # group entries without slack (stage 1, a pointer or text at the end of its +15 window), the
+    # messages DUE (a submessage at its spacing limit first, then by priority), the group entries
+    # with slack, the other messages by priority, the automatic lastnums (fillers). A message left
+    # out that would have fitted, with every message of a lower rank in that batch taken out (K
+    # counted again for the initial addresses), is a violation: PACK (it fitted in the room left
+    # unused), PRIO (a lower priority took its room), DUE / NO-STARVE (one due took no precedence).
+    # Size order inside a priority is the scheduler's heuristic: not checked.
+    N_AGED = 4      # left out of so many batches of its type: due (scheduler.c ERMES_AGED_DUE)
+    first_ia_ch = {}    # (call, ch) -> b of its first initial address there
+    for (cid, xla), s1 in stage1_at.items():
+        key = (cid, stage1_ch[(cid, xla)])
+        first_ia_ch[key] = min(first_ia_ch.get(key, 1 << 60), s1)
+    pushed = {(e["id"], e["b"]) for e in events if e["what"] == "due-pushed"}
 
-            cands = []
-            for q, _, _ in act:
-                la = int(q["la"], 16)
-                if not eligible(q, b, bt, ch):
-                    continue
-                # an earlier page to the receiver of the same or a higher priority, waiting and
-                # eligible now, goes first (one number sequence per receiver, -2 §4.3.1.3 p.18) -
-                # unless --long-exclusive holds it
-                if any(o[0]["id"] < q["id"] and o[0]["prio"] <= q["prio"] and o[1] <= b < o[2] and eligible(o[0], b, bt, ch)
-                       and not long_held(o[0]) for o in by_la_wait.get(la, [])):
-                    continue
-                # after a last=1 message to the receiver nothing more to it in the batch (our
-                # choice C2, 23d3039: its number would go on the air after a higher one)
-                if any(m.get("last") and m["la"] == q["la"] for m in bt["msgs"]):
-                    continue
-                if long_held(q):
-                    continue
-                cands.append(q)
-            if not cands:
+    def q_chance(q, x):
+        qla = int(q["la"], 16)
+        return (active_cycle(qla >> 4, sc.level(qla, q["ext"]), (x // 80) % 60)
+                and (q["cycle"] < 0 or (x // 80) % 60 == q["cycle"])
+                and (q["ssn"] < 0 or (x // 16) % 5 == q["ssn"]))
+
+    def next_chance(q, x):
+        n = x + 16
+        while n < x + 4800 and not q_chance(q, n):
+            n += 16
+        return n
+
+    def deadline(q):
+        """-2 §6.2.6 p.42 from the first batch it may go in (at=)"""
+        base = seconds(max(q["b"], q["at_b"]))
+        if q["prio"] == 1:
+            d = 60.0 if not q["ext"] and q.get("bits", 0) < 2800 else 150.0
+        elif q["prio"] == 2:
+            d = 150.0
+        else:
+            d = 86400.0
+        return base + d
+
+    aged = {}       # (id, wait start) -> batches left out
+    aged_b = {}
+
+    def own_due(e, b):
+        """(due, at its spacing limit, only by aging)"""
+        q, f, t, wk = e
+        if wk[0] == "sub":
+            qla = int(q["la"], 16)
+            lim = cycle_gap_max(qla >> 4, sc.level(qla, q["ext"])) * 60 + 60
+            # due one chance early: the chance after the next one would be too late (user)
+            if seconds(next_chance(q, next_chance(q, b))) - seconds(wk[1]) > lim:
+                return (True, True, False)
+        if aged.get((q["id"], f), 0) >= N_AGED:
+            return (True, False, True)
+        if wk[0] == "first" and seconds(next_chance(q, b)) > deadline(q):
+            return (True, False, False)
+        return (False, False, False)
+
+    TOP, SLACK, FILLER = (-1,), (0, 2), (2,)
+    ia_kinds = ("page", "long", "lastnum", "filler")
+    due_sent = set()    # (b, ch) where a due message commenced
+    all_bts = sorted(batches, key=lambda x: (x["b"], ch_index.get(x["ch"], 0)))
+    nxt = {}        # (channel, batch type) -> index of the next wait in by_type to take in
+    active = {}     # (channel, batch type) -> waits begun and not yet over
+    for bt in all_bts:
+        b = bt["b"]
+        ch = bt["ch"]
+        ty = ord(bt["bt"]) - ord("A")
+        lst = by_type.get(ty, [])
+        i = nxt.get((ch, ty), 0)
+        act = active.setdefault((ch, ty), [])
+        while i < len(lst) and lst[i][1] <= b:
+            act.append(lst[i])
+            i += 1
+        nxt[(ch, ty)] = i
+        act[:] = [e for e in act if e[2] > b]
+        if bt["msgs"] and bt["msgs"][0]["kind"] == "rest" and not bt["msgs"][0]["ends"]:
+            continue
+
+        # --long-exclusive: nothing else to a receiver with a long message under way (another
+        # one's: its own next submessage goes on, as the scheduler's long_busy())
+        def long_held(q):
+            return long_excl and any(long_span[o][0] <= b <= long_span[o][1]
+                                     for o in pending_by_la.get(int(q["la"], 16), [])
+                                     if o in long_span and o != q["id"])
+
+        # the waits that may go now and the ones that went here, each with its due state; one due
+        # whose number is given now makes the earlier ones to its receiver due (its number follows
+        # theirs)
+        # (--long-exclusive: a receiver busy with a long message begun in an earlier batch is not
+        # a candidate at all, as the scheduler's long_busy(); in the batch of its first submessage
+        # the others to it are held after it - long_held below)
+        def long_busy(q):
+            return long_excl and any(long_span[o][0] < b <= long_span[o][1]
+                                     for o in pending_by_la.get(int(q["la"], 16), [])
+                                     if o in long_span and o != q["id"])
+
+        elig = [e for e in act if eligible(e[0], b, bt, ch) and not long_busy(e[0])]
+        here = []
+        for m in bt["msgs"]:
+            if m["kind"] in ("page", "sub", "lastnum") and m["id"] and m["id"] in queued:
+                here += [e for e in by_la_wait.get(int(m["la"], 16), []) if e[0]["id"] == m["id"] and e[2] == b]
+        ds = {}
+        for e in elig + here:
+            ds[id(e)] = list(own_due(e, b))
+        for e in elig + here:
+            if not ds[id(e)][0] or e[3][0] != "first":
                 continue
-            c("RUNON-ALLOWED")
-            # a page of a lower priority (a higher level) commenced while one of a higher waited
-            # (-2 §4.3.2 p.21: sent before traffic of a lower priority)
-            for m in bt["msgs"]:
-                q2 = queued.get(m["id"])
-                if m["kind"] == "page" and q2 and sent_first.get(m["id"]) == b:
-                    c("PRIO")
-                    hi = [x for x in cands if x["prio"] < q2["prio"]]
-                    if hi:
-                        v("PRIO", b, ch, f"page {m['id']} (priority {q2['prio']}) commenced, page {hi[0]['id']} "
-                          f"(priority {hi[0]['prio']}) waited")
-            q = min(cands, key=lambda x: (x["prio"], x["id"]))
+            for o in elig + here:
+                if (not ds[id(o)][0] and o[0]["la"] == e[0]["la"]
+                        and (o[0]["prio"], o[0]["id"]) < (e[0]["prio"], e[0]["id"])):
+                    ds[id(o)] = [True, False, False]
+
+        def rank(e):
+            d = ds[id(e)]
+            return (0 if d[0] else 1, 0 if d[1] else 1, e[0]["prio"], e[0]["id"])
+
+        cands = []
+        for e in elig:
+            q = e[0]
             la = int(q["la"], 16)
-            n = len(bt["ia"])
-            ip = n + bt["pad"]
-            ip2 = ip if bt["pad"] else ip + 1
-            usedw = 9 * bt["k"] - bt["idle"]
-            room = 9 * kmax(bt["slot"], ip2) - usedw
-            if q["cw"] <= room:
-                v("RUNON-ALLOWED", b, ch, f"page {q['id']} to {q['la']} ({q['cw']} codewords) waited, {room} free")
+            # one of a higher rank to the receiver, waiting and eligible now, goes first (one
+            # number sequence per receiver, -2 §4.3.1.3 p.18): the scheduler holds the later ones
+            # after it - unless --long-exclusive holds it
+            if any(o[0]["la"] == q["la"] and o is not e and rank(o) < rank(e) and not long_held(o[0]) for o in elig):
                 continue
-            newm = [m for m in bt["msgs"] if m["kind"] != "rest"]
-            # (a message that runs on is the last one: none after it in the air order, last=1 pages
-            # at the end ascending)
-            if room < 3 or any((m.get("last", 0), int(m["la"], 16)) > (q["last"], la) for m in newm):
+            # after a last=1 message to the receiver nothing more to it in the batch (our choice
+            # C2, 23d3039: its number would go on the air after a higher one)
+            if any(m.get("last") and m["la"] == q["la"] for m in bt["msgs"]):
                 continue
-            # (a member with its call's entries open - the next submessage of its long message
-            # going on between them - never runs on: it would be busy past its entries)
-            if any(f <= b <= t for f, t, _ in windows.get(la, [])):
+            # (nor after one to it that runs on: it is the last one, and their numbers follow)
+            if any(m.get("runs_on") and m["la"] == q["la"] for m in bt["msgs"]):
                 continue
-            # the room the next batch keeps (user, 2026-11-28): only the group entries due in it -
-            # initial addresses of members of its type not yet addressed (busy ones counted too:
-            # the trace can't tell), pointers of members addressed by now, the text when every
-            # remaining member has its pointer by now - and the submessages whose last chance it is
-            ia_tot, words, anyc = 0, 0, False
-            nslot = (bt["slot"] + 1) % 16
-            ntype = ord(batch_letter(ch, nslot)) - ord("A")
-            for cl in calls:
-                cb = claims.get(cl["id"])
-                if cb is None or cb > b:
+            if long_held(q):
+                continue
+            cands.append(e)
+
+        # the rank of each message in the batch
+        mrank = []
+        for m in bt["msgs"]:
+            k = m["kind"]
+            if k == "rest":
+                r = TOP
+            elif k == "lastnum" and m.get("auto"):
+                r = FILLER
+            elif k in ("pointer", "text"):
+                fia = first_ia_ch.get((m["id"], ch), b)
+                with_ia = any(x["id"] == m["id"] and x["la"] == m["la"] and x["for"] == "fig16" for x in bt["ia"])
+                if k == "pointer" and not with_ia:
+                    r = SLACK if 1 <= b + 2 - fia <= 15 else TOP
+                elif k == "text":
+                    r = SLACK if 1 <= b + 1 - fia <= 15 else TOP
+                else:
+                    r = TOP
+            else:
+                ws = [e for e in here if e[0]["id"] == m["id"]]
+                r = rank(ws[0]) if ws else (1, 1, m.get("prio", 2), m["id"])
+                if r[0] == 0:
+                    due_sent.add((b, ch))
+            mrank.append(r)
+
+        def lower(x, qr):
+            """x is of a lower rank than a left-out message of rank qr"""
+            if x in (TOP, SLACK) and qr[0] == 1:
+                return False
+            if x == TOP:
+                return False
+            if x == FILLER:
+                return True
+            if qr[0] == 0:
+                return x == SLACK or x[0] == 1 or (x[1], x[2]) > (qr[1], qr[2])
+            return x[0] == 1 and x[2] > qr[2]
+
+        usedw = 9 * bt["k"] - bt["idle"]
+        for e in cands:
+            q = e[0]
+            qla = int(q["la"], 16)
+            qr = rank(e)
+            d = ds[id(e)]
+            rule = ("NO-STARVE" if d[2] else "DUE") if d[0] else None
+            c(rule or "PACK")
+            if not d[0]:
+                c("PRIO")
+            best = None
+            for removing in (False, True):
+                gone = [m for m, r in zip(bt["msgs"], mrank) if removing and lower(r, qr)]
+                gone_ids = {(m["id"], m["la"]) for m in gone}
+                rem_ia = sum(1 for x in bt["ia"] if x["for"] in ia_kinds and (x["id"], x["la"]) in gone_ids)
+                kept = [m for m in bt["msgs"] if (m["id"], m["la"]) not in gone_ids or m["kind"] == "rest"]
+                n_kept = len(bt["ia"]) - rem_ia
+                if n_kept + 1 > 139:
                     continue
-                mem = [int(x, 16) for x in cl["members"] if sc.member_channel(int(x, 16)) == ch
-                       and (cl["id"], int(x, 16)) not in drops]
-                if not mem:
+                # (a message that runs on is the last one in the air order: none placed after it -
+                # also not one to its own receiver, whose number follows)
+                if any(m.get("runs_on") and (q["last"], qla) >= (m.get("last", 0), int(m["la"], 16)) for m in kept):
                     continue
-                te = text_end.get((cl["id"], ch))
-                if te is not None and te <= b:
+                room = 9 * kmax(bt["slot"], n_kept + 1) - (usedw - sum(m["cw"] for m in gone if m["kind"] != "rest"))
+                if q["cw"] <= room:
+                    best = (removing, room, gone)
+                    break
+            if best:
+                removing, room, gone = best
+                if rule:
+                    v(rule, b, ch, f"{q['kind']} {q['id']} to {q['la']} due now ({q['cw']} codewords) left out, "
+                      f"{room} free" + (f" without {len(gone)} of a lower rank" if removing else ""))
+                elif removing:
+                    v("PRIO", b, ch, f"{q['kind']} {q['id']} to {q['la']} (priority {q['prio']}, {q['cw']} codewords) "
+                      f"left out, {room} free without {len(gone)} of a lower priority")
+                else:
+                    v("PACK", b, ch, f"{q['kind']} {q['id']} to {q['la']} ({q['cw']} codewords) left out, {room} free")
+            elif rule and (q["id"], b) not in pushed:
+                v(rule, b, ch, f"{q['kind']} {q['id']} to {q['la']} due now, left out (the batch full of a higher rank) "
+                  f"and not said (no due-pushed)")
+        # aging: each left out once per time slot
+        for e in cands:
+            key = (e[0]["id"], e[1])
+            if aged_b.get(key) != b:
+                aged_b[key] = b
+                aged[key] = aged.get(key, 0) + 1
+
+        if not cands:
+            continue
+        c("RUNON-ALLOWED")
+        q = min(cands, key=rank)[0]
+        la = int(q["la"], 16)
+        n = len(bt["ia"])
+        ip = n + bt["pad"]
+        ip2 = ip if bt["pad"] else ip + 1
+        room = 9 * kmax(bt["slot"], ip2) - usedw
+        if q["cw"] <= room:
+            v("RUNON-ALLOWED", b, ch, f"page {q['id']} to {q['la']} ({q['cw']} codewords) waited, {room} free")
+            continue
+        newm = [m for m in bt["msgs"] if m["kind"] != "rest"]
+        # (a message that runs on is the last one: none after it in the air order, last=1 pages at
+        # the end ascending)
+        if room < 3 or any((m.get("last", 0), int(m["la"], 16)) > (q["last"], la) for m in newm):
+            continue
+        # (a member with its call's entries open - the next submessage of its long message going
+        # on between them - never runs on: it would be busy past its entries)
+        if any(f <= b <= t for f, t, _ in windows.get(la, [])):
+            continue
+        # the room the next batch keeps (user, 2026-11-28): only the group entries due in it -
+        # initial addresses of members of its type not yet addressed (busy ones counted too: the
+        # trace can't tell), pointers of members addressed by now, the text when every remaining
+        # member has its pointer by now - and the submessages whose last chance it is
+        ia_tot, words, anyc = 0, 0, False
+        nslot = (bt["slot"] + 1) % 16
+        ntype = ord(batch_letter(ch, nslot)) - ord("A")
+        for cl in calls:
+            cb = claims.get(cl["id"])
+            if cb is None or cb > b:
+                continue
+            mem = [int(x, 16) for x in cl["members"] if sc.member_channel(int(x, 16)) == ch
+                   and (cl["id"], int(x, 16)) not in drops]
+            if not mem:
+                continue
+            te = text_end.get((cl["id"], ch))
+            if te is not None and te <= b:
+                continue
+            if text_start.get((cl["id"], ch), 1 << 60) <= b:
+                continue    # (its text went out here, or runs on: nothing of it follows / a rest)
+            waiting = 0
+            for x in mem:
+                pt = ptr_at.get((cl["id"], x))
+                if pt is not None and pt[0] <= b:
                     continue
-                if text_start.get((cl["id"], ch), 1 << 60) <= b:
-                    continue    # (its text went out here, or runs on: nothing of it follows / a rest)
-                waiting = 0
-                for x in mem:
-                    pt = ptr_at.get((cl["id"], x))
-                    if pt is not None and pt[0] <= b:
-                        continue
-                    waiting += 1
-                    s1 = stage1_at.get((cl["id"], x))
-                    if s1 is not None and s1 <= b:
-                        anyc = True
-                        words += cl["ptr_cw"]
-                    elif (x & 0xF) == ntype:
-                        anyc = True
-                        ia_tot += 1
-                        # with --group-fig16 its pointer goes with the initial address, a message
-                        # in that batch (-5 §7.8 Fig.16 p.23 "IA APT MD MESSAGE 1")
-                        if fig16:
-                            words += cl["ptr_cw"]
-                if not waiting:
+                waiting += 1
+                s1 = stage1_at.get((cl["id"], x))
+                if s1 is not None and s1 <= b:
                     anyc = True
-                    words += cl["cw"]
-            for cid, subs in sub_seen.items():
-                ql = queued[cid]
-                lla = int(ql["la"], 16)
-                if (lla & 0xF) != ntype or not sc.fsn_ok(lla, ch):
-                    continue
-                prev = [sb for sb, _ in subs if sb <= b]
-                if not prev or len(prev) == len(subs) and not (end and cid in end["queue"]):
-                    continue
-                lim = cycle_gap_max(lla >> 4, sc.level(lla, ql["ext"])) * 60 + 60
-                # the next batch is its last chance when the chance after it comes too late (-4
-                # §10.4 p.34): a chance is a batch of its type in an active cycle (HNL/ENL) and in
-                # its cycle= / ssn= - not simply the next subsequence (with ssn= or HNL >= 1 the
-                # next one is minutes later)
-                def chance(x):
-                    return (active_cycle(lla >> 4, sc.level(lla, ql["ext"]), (x // 80) % 60)
-                            and (ql["cycle"] < 0 or (x // 80) % 60 == ql["cycle"])
-                            and (ql["ssn"] < 0 or (x // 16) % 5 == ql["ssn"]))
-                if not chance(b + 1):
-                    continue
-                after = b + 1 + 16
-                while after < b + 1 + 4800 and not chance(after):
-                    after += 16
-                if seconds(after) - seconds(prev[-1]) > lim:
+                    words += cl["ptr_cw"]
+                elif (x & 0xF) == ntype:
                     anyc = True
                     ia_tot += 1
-                    words += ql["cw"]
-            rest = q["cw"] - room
-            if not anyc or rest <= 9 * kmax(nslot, min(ia_tot, 139)) - words:
-                v("RUNON-ALLOWED", b, ch, f"page {q['id']} to {q['la']} could run on (rest {rest}) but waited")
+                    # with --group-fig16 its pointer goes with the initial address, a message in
+                    # that batch (-5 §7.8 Fig.16 p.23 "IA APT MD MESSAGE 1")
+                    if fig16:
+                        words += cl["ptr_cw"]
+            if not waiting:
+                anyc = True
+                words += cl["cw"]
+        for cid, subs in sub_seen.items():
+            ql = queued[cid]
+            lla = int(ql["la"], 16)
+            if (lla & 0xF) != ntype or not sc.fsn_ok(lla, ch):
+                continue
+            prev = [sb for sb, _ in subs if sb <= b]
+            if not prev or len(prev) == len(subs) and not (end and cid in end["queue"]):
+                continue
+            lim = cycle_gap_max(lla >> 4, sc.level(lla, ql["ext"])) * 60 + 60
+            # the next batch is its last chance when the chance after it comes too late (-4 §10.4
+            # p.34): a chance is a batch of its type in an active cycle (HNL/ENL) and in its
+            # cycle= / ssn= - not simply the next subsequence (with ssn= or HNL >= 1 the next one is
+            # minutes later)
+            if not q_chance(ql, b + 1):
+                continue
+            if seconds(next_chance(ql, b + 1)) - seconds(prev[-1]) > lim:
+                anyc = True
+                ia_tot += 1
+                words += ql["cw"]
+        rest = q["cw"] - room
+        if not anyc or rest <= 9 * kmax(nslot, min(ia_tot, 139)) - words:
+            v("RUNON-ALLOWED", b, ch, f"page {q['id']} to {q['la']} could run on (rest {rest}) but waited")
+
+    # DEFER-EDF: a group entry deferred for a due message only where one commenced (or a
+    # submessage in the next batch: a text that would run on into its last chance), or one due was
+    # pushed there (an overload, said)
+    for e in events:
+        if e["what"] != "entry-deferred":
+            continue
+        c("DEFER-EDF")
+        bts = [x for x in (bmap.get((e["b"], e["ch"])), bmap.get((e["b"] + 1, e["ch"]))) if x]
+        if ((e["b"], e["ch"]) not in due_sent and not any(m["kind"] == "sub" for x in bts for m in x["msgs"])
+                and not any(pb == e["b"] for _, pb in pushed)):
+            v("DEFER-EDF", e["b"], e["ch"], f"group entry for {e['la']} deferred, no message due in the batch")
 
     # ---- DONE ----
     dropped = {e["id"] for e in events if e["what"] == "dropped"}

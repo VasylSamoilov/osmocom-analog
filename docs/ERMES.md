@@ -612,6 +612,53 @@ the next batch must be the last one, so it runs on only when no higher
 address follows; otherwise it waits for the receiver's next batch. A batch
 takes up to 139 initial addresses (Table 1), as many as fit.
 
+## Filling a batch
+
+Which messages go in a batch (user, 2026-11-28: "what should go in this
+batch goes there"); the order on the air stays as above.
+
+1. The rest of a message running on (§10.5).
+2. The group entries without slack: initial addresses (stage 1), and a
+   pointer or text whose 12 s window (§10.8.2) ends if it waits a batch more.
+3. The messages DUE in this batch, a submessage at its spacing limit first
+   (an air-interface limit, as the group window: -4 §10.4 p.34; due one
+   chance early), then by priority, then as they came:
+   - a first transmission at its delivery deadline (-2 §6.2.6 p.42): priority
+     1 within 1 minute when shorter than 2 800 bits (a visitor's or a longer
+     one: 2.5 minutes), priority 2 within 2.5 minutes, 3 within 24 hours, counted
+     from the first batch it may go in (after `at=`). Due when its next chance
+     (a batch of its type in a cycle it listens in, in its `cycle=`/`ssn=`)
+     begins after the deadline, or the deadline is past (a receiver with HNL 2
+     may have no chance within a minute: then at its first one). Retransmissions
+     and later submessages have no deadline;
+   - aged: left out of 4 batches of its type it could have gone in (counted
+     once per time slot over the channels; 48 s at HNL 0, less than the
+     priority 2 deadline, three chances to be packed with others first).
+   One due whose number is given now makes the earlier ones to its receiver due
+   too (their numbers come first).
+4. The group entries with slack (they wait a batch when the due messages need
+   their room: `entry-deferred`).
+5. The other messages by priority, then as they came.
+6. The automatic lastnums, in the room left (fillers).
+
+A message that does not fit (nor may run on) steps aside: the ones after it
+still go if they fit. The later ones to its receiver wait with it (their
+numbers follow its), as after a `last=1` page or a submessage under
+`--long-exclusive`. A message that runs on is the last one: the batch is full.
+A due message that does not fit even so is an overload: said once per message
+("Overload: ... did not fit in batch X, it waits"), traced as `due-pushed`.
+
+The priority classes (-2 §4.3.2 p.21: "sent before or after other messages in
+a queuing situation"; §4.3.2.2 p.22) give the room to the higher priority
+first; a lower one may fill room a higher one can't use (it did not fit).
+-3 §13.5.5.2 p.174 illustrates a network's queue served head of the line in
+each priority class (an example procedure of the PNC, not the air interface):
+the packing departs from it where a message can't go.
+
+The checker (`src/test/ermes_sched/check_trace.py`) holds the scheduler to
+it: a message left out must not fit even with every one of a lower rank in
+that batch taken out (PACK, PRIO, DUE, NO-STARVE); size order is not checked.
+
 ## Message formats
 
 The paging category is sent in the message header (§5.5.1.1 Table 9).

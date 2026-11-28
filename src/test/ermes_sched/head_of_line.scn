@@ -1,0 +1,17 @@
+# A message that can't go must not hold back the ones behind it (user, 2026-11-28; fuzz seed 1070,
+# time slot 2764: a 44-codeword submessage that did not fit and could not run on kept a 3-codeword
+# page out of a batch with 26 codewords free). Shrunk with fuzz.py --shrink-file on rule PACK
+# against the scheduler before the packing: the 881-character page to 0x1A9637 is a member's of the
+# call queued at @18 (it never runs on while its call's entries are open) and does not fit a batch
+# whole; the tone page to 0x205397 behind it in batch H waited 32 time slots with the batch empty
+# (PACK b=2444: 143 codewords free). Now it steps aside and the tone goes in that batch.
+# Rules: PACK PRIO RUNON-ALLOWED MEMBER-EXCL DONE
+start 12:30:00
+opt lastnum-interval=300 lastnum-ttl=10 long-exclusive=1 network-version=02.02
+channel 11 fsi=30
+run 100
+@9 tempgroup:0x0143BE 0x37F61D 0x36E49D,alpha,,9gt9wCy?kfab6pt5y6nvm.nr.rlc
+@12 tempgroup:0x3A49EE 0x141C5E 0x07C9D0 0x087A74 0x287778,alpha,priority=3,<<796>>
+@16 0x1A9637,alpha,,<<881>>
+@18 tempgroup:0x00C260 0x29568D 0x1D88DE 0x1A9637 0x291256 0x13B6D4 0x2BEF69 0x1F3D29 0x0D7A7F 0x0AD939,alpha,priority=2,<<85>>
+@38 0x205397,tone,,

@@ -125,7 +125,8 @@ Limits of these results:
   (section C, step 2) is meant for that.
 - MEMBER-ONE-CALL was narrowed after its first run: a member dropped from a waiting call before its
   initial address is not "in" that call (group_busy).
-- RUNON-ALLOWED and PRIO look at the head of the line only (our choice C5).
+- RUNON-ALLOWED looks at the head of the line only (our choice C5); PRIO, PACK, DUE and NO-STARVE at
+  every message left out (since the packing, 2026-11-28).
 
 ## Fuzzing (2026-11-28, src/test/ermes_sched/FUZZ.md)
 
@@ -190,9 +191,17 @@ scenarios (the bound is a note under overload, not a fault).
   2026-11-28: the builder took every entry left in the list in fuzz seeds 1-600 and 1000-1200,
   except where a rest filled the batch). A trace event for it and a rule would close this.
 - Head of the line: a page that neither fits nor may run on (e.g. a submessage behind a message to a
-  higher address) holds back the smaller pages behind it in that batch (fuzz seed 1070, time slot
-  2764: 44 codewords waiting, a 3-codeword page behind it, 26 free) - by design (one line per
-  priority), while 0f2bd64 lets group entries that do not fit step aside. A decision for the user.
+  higher address) held back the smaller pages behind it in that batch (fuzz seed 1070, time slot
+  2764: 44 codewords waiting, a 3-codeword page behind it, 26 free). Decided (user, 2026-11-28):
+  such a message steps aside, due messages first, aging (docs/ERMES.md "Filling a batch"); rules
+  PACK, DUE, NO-STARVE, PRIO restated; head_of_line.scn, due_aging.scn.
+- To do (not fixed): a `--retransmit` default refuses every long message ("A long message is not
+  retransmitted"), also the ones to long=1 receivers that `--submessage` would split.
+- To do: `group_drop_unfit()` leaves no trace event (above): ENTRY-FIRST can't see an entry left
+  out that would have fitted.
+- To do: `group_rest_room()` keeps room in the next batch for group entries and submessages at their
+  last chance, not for a message at its delivery deadline or aged there: a rest may push it a
+  batch (then traced as due-pushed, an overload).
 
 ## Open (2026-11-28, after 41d8ab8 / f86ca25)
 

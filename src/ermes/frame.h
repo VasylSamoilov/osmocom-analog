@@ -95,6 +95,8 @@ typedef struct ermes_page {
 	int			rest_max;	/* > 0: it may run on only if its rest for the next
 						 * batch is at most this many codewords (the room the
 						 * next batch keeps for group call stages); 0 = any */
+	int			exclusive;	/* once taken, nothing more to its receiver in this
+						 * batch (a long message under --long-exclusive) */
 } ermes_page_t;
 
 /* Supplementary system information for this batch (§5.3.2 p.16-18) */
@@ -233,5 +235,28 @@ int ermes_build_batch(const ermes_network_t *net, const ermes_batch_time_t *t, c
 int ermes_build_batch_fill(const ermes_network_t *net, const ermes_batch_time_t *t, const ermes_ssi_t *ssi,
 			   const ermes_page_t *pages, int num_pages, const ermes_page_t *fill, int num_fill,
 			   int *fill_taken, ermes_carry_t *carry, uint8_t *bits);
+
+/* What became of each page given to ermes_build_batch_pack() */
+enum ermes_pack_status {
+	ERMES_PACK_NONE = 0,	/* not looked at (the batch carries only the rest of a message, the
+				 * initial addresses are all used, or a group entry after one that
+				 * did not fit) */
+	ERMES_PACK_TAKEN,	/* sent (whole, or begun and running on) */
+	ERMES_PACK_ASIDE,	/* it did not fit (nor could it run on): left for a later batch */
+	ERMES_PACK_HELD,	/* not looked at: its receiver is held - an earlier page to it was
+				 * left out (its number comes first), or one taken was last=1 or
+				 * exclusive */
+};
+
+/* As ermes_build_batch_fill(), but a page that does not fit steps aside instead of ending the
+ * batch: the ones after it still go if they fit (user, 2026-11-28: no head-of-line blocking).
+ * The first ngroup pages (a group call's entries) are a prefix as before: the first of them that
+ * does not fit ends them (the ones after it are not looked at). Per receiver the order given
+ * stays: after one of its pages is left out, or one taken is last=1 or exclusive, the later ones
+ * to it are held. A message that runs on is still the last one (the batch is full). status[i]
+ * gets each page's ermes_pack_status. Returns the number of pages sent, or -1 on error. */
+int ermes_build_batch_pack(const ermes_network_t *net, const ermes_batch_time_t *t, const ermes_ssi_t *ssi,
+			   const ermes_page_t *pages, int num_pages, int ngroup, const ermes_page_t *fill,
+			   int num_fill, int *fill_taken, int *status, ermes_carry_t *carry, uint8_t *bits);
 
 #endif /* ERMES_FRAME_H */
