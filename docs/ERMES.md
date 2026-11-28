@@ -416,16 +416,21 @@ cannot use it.
 The network behaves as an I1 version 01.00 network (§4.6): only SSI types
 0000 and 0001, no version (0010).
 
-What the NEC PA3E6-1A does with the time, as observed on the air (not from
-the standard, which does not say when a receiver takes the time):
+What the NEC PA3E6-1A does with the time, as observed on the air (the
+standard sets no rule; ETSI TR 101 037 §7.2 expects a receiver to look until
+it has all the data, see `docs/SSI_TIME_RULES.md`):
 
 - Before the first lock it shows `--:--`.
-- At acquisition it takes the minute from the cycle number and one SSI
-  value: 0000 gives the hour (the weekday stays Mo), 0001 the weekday (the
-  hour stays 0). Its own clock then runs on.
-- The hour appeared complete only after the network had run across a full
-  hour (three cases). Most likely it takes the hour at the top of the hour,
-  when subsequence 0 carries 0000; not confirmed.
+- At acquisition it takes the minute from the cycle number and the first
+  SSI time word it sees: 0000 gives the hour (the weekday stays Mo), 0001
+  the weekday (the hour stays 0).
+- Later, not at once, it takes the other type too and then shows the full
+  time and date (2026-11-28, the default `hold` schedule, real time). Its
+  own clock then runs on. Earlier short tests ended before the second word
+  and looked like "one word only"; three earlier cases where the hour came
+  complete only after a while fit this.
+- Not yet measured: how long the second word takes, and whether it reads
+  the time again once it has both.
 - The 13-type `cycle` gave it neither value.
 
 ## Subscriber book
