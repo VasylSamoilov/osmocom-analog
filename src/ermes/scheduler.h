@@ -34,6 +34,11 @@ extern double ermes_tx_latency;
  * (ETS 300 133-5 §7.8 Fig.16), not in the batch after */
 extern int ermes_group_fig16;
 
+/* --long-exclusive: a receiver with a long message under way gets nothing else until its last
+ * submessage; off (default): other messages go between the submessages (-4 §10.4 p.33 sets only
+ * their order and their one number) */
+extern int ermes_long_exclusive;
+
 /* --utc-relock: 0 off, 1 dry run, 2 on: the cycles kept on UTC as the device clock drifts */
 extern int ermes_utc_relock;
 

@@ -80,22 +80,23 @@ extern const struct pager_charset *ermes_charset;
 struct ermes;
 
 /* A group call (§10.3): one message to several receivers through a common temporary address.
- * Each member is served by one channel (the one carrying its FSN), one stage per batch, one after
- * another: its initial address alone in its own batch (stage 1; it then searches the subsequent
- * batches), its pointer in the next batch (stage 2; with --group-fig16 with stage 1), and after
- * the last member's pointer, in the next batch, the message once to the CTA (stage 3). At most 32
- * members: a limit of this program, not of the standard. */
+ * When it starts (scheduler.c) it takes a CTAP of the network and binds each member to one channel
+ * (the first carrying its FSN): its initial address alone in its own batch (stage 1; it then
+ * searches the subsequent batches), its pointer in a later batch (stage 2; with --group-fig16 with
+ * stage 1), and after the last pointer on that channel, in a later batch, the message once per
+ * channel to the CTA (stage 3). At most 32 members: a limit of this program, not of the standard. */
 #define ERMES_GROUP_MAX_MEMBERS	32
 typedef struct ermes_group {
 	int			num;
 	uint32_t		member[ERMES_GROUP_MAX_MEMBERS];	/* local addresses */
 	struct ermes		*channel[ERMES_GROUP_MAX_MEMBERS];	/* serving it, NULL = not yet */
-	uint64_t		ia_at[ERMES_GROUP_MAX_MEMBERS];		/* stage 1 sent in the batch at
-								 * this codeword count + 1, 0 = not */
-	int			done[ERMES_GROUP_MAX_MEMBERS];		/* stage 2 sent */
-	int			active;		/* channels sending their part now */
-	int			ctap;		/* the one CTAP of the call on every channel (§10.3: all
-						 * members the same CTA), -1 = none yet */
+	uint64_t		ia_at[ERMES_GROUP_MAX_MEMBERS];		/* stage 1 sent in the batch
+								 * ermes->batch_abs + 1, 0 = not */
+	int			done[ERMES_GROUP_MAX_MEMBERS];		/* stage 2 sent (with ia_at 0:
+								 * left out or dropped) */
+	int			active;		/* (not used) */
+	int			ctap;		/* its CTAP, the same on every channel (§10.3: all
+						 * members the same CTA), -1 = not started */
 } ermes_group_t;
 
 /* The batch types of a group's members must leave room for its stages within the 16 batches of

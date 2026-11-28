@@ -169,7 +169,13 @@ const char *ermes_page_str(const ermes_page_t *page);
 typedef struct ermes_carry {
 	uint32_t	cw[ERMES_MAX_MSG_WORDS + 3];
 	int		count;
+	uint32_t	local_address;	/* whose message it is (set when one runs on) ... */
+	int		external;	/* ... a visitor's */
 } ermes_carry_t;
+
+/* Codewords of one whole message in the message partition: header, OPID and AIF if any, data,
+ * its closing delimiter; -1 if a character can't be coded */
+int ermes_message_words(const ermes_page_t *page);
 
 /* Build one batch. pages[] must all belong to this batch type (the initial address is only
  * sent in its own batch, §4.1 p.10). The message partition starts with the carry of the batch
@@ -184,8 +190,8 @@ int ermes_build_batch(const ermes_network_t *net, const ermes_batch_time_t *t, c
 		      const ermes_page_t *pages, int num_pages, ermes_carry_t *carry, uint8_t *bits);
 
 /* The same, then fillers (the automatic lastnum, -4 Table 15 p.22) in the room the pages left:
- * only when all pages were taken, none runs on, the batch does not end with the rest of an earlier
- * message and does not need a PAD (a group call stage, a continued message alone); each only if
+ * only when all pages were taken, none runs on and the rest of an earlier message ends in this
+ * batch; in a batch that would get a PAD the first filler's initial address takes its place; each only if
  * its initial address does not reduce the codeblocks K (Table 1 p.13: not when J = 1) and its
  * whole message fits in the free codewords. They are tried in the order given, each whole or not
  * at all; fill_taken[i] = 1 for the ones sent. On the air they take the same order as the pages

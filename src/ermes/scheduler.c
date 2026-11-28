@@ -21,6 +21,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <math.h>
+#include <limits.h>
 #include <pthread.h>
 #include <time.h>
 #include <sys/time.h>
@@ -41,6 +42,7 @@
 double ermes_clock_offset = 0.0;
 double ermes_tx_latency = -1.0;	/* < 0: dsp_buffer */
 int ermes_group_fig16 = 0;
+int ermes_long_exclusive = 0;
 double ermes_lastnum_interval = ERMES_LASTNUM_INTERVAL_S;
 double ermes_lastnum_ttl = ERMES_LASTNUM_TTL_S;
 const struct ermes_test_signal *ermes_test_signal = NULL;
@@ -197,37 +199,45 @@ static void next_slot(ermes_t *ermes)
 }
 
 /*
- * Group calls (§10.3, §10.8.2). A channel sends one group call at a time, for the members it
- * carries, one stage per batch, one after another. Stage 1: a member's initial address alone in its
- * own batch; it then searches its local address "in subsequent batches" (§10.3 - not in the current
- * one, as for an individual call, §10.2). Stage 2: in the next batch, a header to its local
- * address with its own next number and AII 1, AIT 111, AIN = CTAP (no initial address, no data).
- * With --group-fig16 stage 2 goes with stage 1, in the member's own batch (-5 §7.8 Fig.16).
- * Stage 3: in the batch after the last member's stage 2, the message itself to the common
- * temporary address with number 00000, ended as any message (EOM, fill, delimiter). The call ends
- * there. The members search 12 s from the start of the batch with their initial address (§10.8.2
- * p.35), counted in batches (code.h ermes_group_searching: 12 s = 16 batches, a message must
- * begin in the 15 after it): a call starts at a time slot from which its members' batches, plus
- * the two batches of stage 2 and 3, are within that; the CTAP is held and free again from the
- * 16th batch after the last member's initial address ("should not be started within 12 seconds
- * of ... the beginning of the batch containing the initial address of the last member").
+ * Group calls (-4 §10.3 p.32, §10.8.2 p.35, -5 §7.8 Fig.16 p.23). The 16 CTAPs are one table for
+ * the network: a call takes a free one when it starts, the same CTA for all its members on every
+ * channel (§10.3: "All receivers of a group shall receive the same CTA"; "used ... only for a
+ * single group call"), and gives it back from the 16th batch after the start of the batch with the
+ * last member's initial address (§10.8.2: "should not be started within 12 seconds of the
+ * transmission of the beginning of the batch containing the initial address of the last member";
+ * 16 batches = a subsequence = 12 s; no earlier reallocation). With none free a call waits.
  *
- * Other traffic goes on during a call (-4 §10.3 Fig.21 p.33 has the stages in batches F, I, K of
- * a channel in use): in each batch the stages are placed first, then the pages to non-members by
- * priority in the room left, then the automatic lastnums in what is still spare. The stages are
- * never pushed out or delayed: a page that does not fit waits (the batch builder takes the pages
- * in the order given and stops at the first that does not fit), and while a call is on (and
- * while its text runs on) no other message runs on into the next batch (page.whole) - the rest of
- * a message comes first in a batch (§10.5) and could leave no room for a stage. For the same
- * reason a call starts only in a batch with no rest running on; that is the only wait: the first
- * batch that could hold a stage is the one after the rest ends, and that is where it starts. On
- * the air the messages are in ascending local address (frame.c): a member's stage 2 header among
- * the others by its own address, stage 3 to the CTA (eighteen ones: the highest) after all of
- * them except a last=1 page; a receiver searching stops at a higher address than the one it looks
- * for, so it reaches both. A member gets no other message (no page, no lastnum: that one is
- * dropped, the pointer carries a number) from the call's start until the batch after the one
- * where its text ends (also when it runs on); in the hold it does. Individual pages to members
- * queued before the call go first; pages to others never hold a call.
+ * Each member is bound at the start to one channel carrying it (its FSN; the first one); per
+ * channel the call has a part: stage 1, the member's initial address alone in its own batch (it
+ * then searches "in subsequent batches", §10.3); stage 2, in a later batch, a header to its local
+ * address with its own next number and AII 1, AIT 111, AIN = CTAP (with --group-fig16 with stage 1,
+ * -5 Fig.16); stage 3, once on each channel with members, after the last pointer of that channel,
+ * the text to the CTA with number 00000, ended as any message. The members search 12 s from the
+ * start of their initial address's batch, counted in batches (code.h ermes_group_searching: a
+ * message must begin in the 15 batches after it); the text must begin within 15 batches of the
+ * first initial address of its channel.
+ *
+ * A call starts only when it can keep that (ours, on top of the standard): every member is free -
+ * in no running call (one call per receiver at a time: a second one waits until the first's text
+ * has gone out on its channel), no message to it in progress (the rest of one running on, a long
+ * message with submessages to come, §10.4), not in an earlier call still waiting; on each of its
+ * channels its members' batches lie so that the text can begin by +15; the rest of another
+ * message running on into this batch ends here with room for the initial addresses (otherwise the
+ * call waits and no other message may run on there meanwhile); and the stages of all running calls
+ * on the channel plus its own fit in one batch even in the worst case (group_admits). A text that
+ * cannot fit whole in a batch runs on and is alone on its channel. So the stages are never pushed
+ * out or delayed, by each other or by other traffic.
+ *
+ * In a batch: the rest of a message from the batch before first (§10.5; the builder), then the
+ * group entries (the older call first), then the pages to other receivers by priority in the room
+ * left, then the automatic lastnums; a page that does not fit waits, and while a call has a part on
+ * the channel no other message runs on into the next batch (page.whole). On the air the order is
+ * as always (frame.c): initial addresses descending, messages ascending - a pointer among the
+ * others by its member's address, the texts to the CTAs (eighteen ones and the pointer: the
+ * highest) last, by CTAP, before only a last=1 page; a receiver searching stops only at a higher
+ * address than the one it looks for. A member gets no other message (no page; its automatic
+ * lastnum is dropped, the pointer carries a number) from the call's start until the batch after
+ * the one where the text has gone out on its channel (also when it runs on).
  */
 
 const char *ermes_ctap_state_name(enum ermes_ctap_state state)
@@ -241,58 +251,144 @@ const char *ermes_ctap_state_name(enum ermes_ctap_state state)
 	return "?";
 }
 
-static void ctap_state(ermes_t *ermes, int c, enum ermes_ctap_state state, const char *why)
-{
-	ermes_ctap_slot_t *s = &ermes->ctap[c];
+#define GROUP_PARTS	MAX_SENDER
 
-	LOGP_CHAN(DERMES, LOGL_INFO, "CTAP %d: %s -> %s (%s)\n", c, ermes_ctap_state_name(s->state),
-		  ermes_ctap_state_name(state), why);
-	s->state = state;
-}
+enum group_text {
+	TEXT_WAIT = 0,	/* not sent on this channel yet */
+	TEXT_RUNNING,	/* sent, its rest runs on into the next batches */
+	TEXT_SENT,	/* gone out whole */
+};
 
-/* this batch, for group_pages and group_sent: its count (ermes->batch_abs) + 1 (0 = never) */
+/* a call's members on one channel: their stages there, and the text once on it */
+typedef struct group_part {
+	ermes_t		*ermes;
+	int		members, ptr_left;
+	uint64_t	first_ia, last_ptr;	/* batch_id of its first initial address, last pointer */
+	double		first_s;		/* network time of that first initial address (log text) */
+	enum group_text	text;
+	int		words, over;		/* its load, group_load() */
+} group_part_t;
+
+/* a CTAP of the network and the one call using it */
+typedef struct ctap_slot {
+	enum ermes_ctap_state	state;
+	ermes_msg_t		*msg;
+	int			seq;		/* start order: the older call's entries first */
+	uint64_t		last_ia;	/* batch_id of the last member's initial address */
+	int			nparts;
+	group_part_t		part[GROUP_PARTS];
+} ctap_slot_t;
+
+static ctap_slot_t ctap_table[ERMES_CTAP_COUNT];
+static int ctap_seq, ctap_next;
+static uint64_t group_start_batch;	/* the batch the start pass ran for */
+
+/* this batch: its count (ermes->batch_abs) + 1 (0 = never); the same on every channel */
 static uint64_t batch_id(const ermes_t *ermes)
 {
 	return ermes->batch_abs + 1;
 }
 
-/* each batch: a message that ran on has ended, a hold has run out */
+static void ctap_state(ermes_t *ermes, int c, enum ermes_ctap_state state, const char *why)
+{
+	ctap_slot_t *s = &ctap_table[c];
+
+	if (s->state == state)
+		return;
+	LOGP_CHAN(DERMES, LOGL_INFO, "CTAP %d: %s -> %s (%s); at minute %d, subsequence %d, time slot %d\n", c,
+		  ermes_ctap_state_name(s->state), ermes_ctap_state_name(state), why, ermes->cycle, ermes->ssn, ermes->slot);
+	s->state = state;
+}
+
+static group_part_t *slot_part(ctap_slot_t *s, const ermes_t *ermes)
+{
+	int k;
+
+	for (k = 0; k < s->nparts; k++) {
+		if (s->part[k].ermes == ermes)
+			return &s->part[k];
+	}
+	return NULL;
+}
+
+/* the state from its parts: a pointer or text to send - addressing; a text running on - message;
+ * all texts out - hold */
+static void slot_recompute(ermes_t *ermes, int c)
+{
+	ctap_slot_t *s = &ctap_table[c];
+	int k, wait = 0, running = 0;
+
+	if (s->state == ERMES_CTAP_FREE)
+		return;
+	for (k = 0; k < s->nparts; k++) {
+		wait |= (s->part[k].text == TEXT_WAIT);
+		running |= (s->part[k].text == TEXT_RUNNING);
+	}
+	if (wait)
+		ctap_state(ermes, c, ERMES_CTAP_ADDRESSING, "pointers or a text to send");
+	else if (running)
+		ctap_state(ermes, c, ERMES_CTAP_MESSAGE, "a text runs on into the next batches");
+	else
+		ctap_state(ermes, c, ERMES_CTAP_HOLD, "the text is sent on every channel");
+}
+
+/* each batch: a text that ran on on this channel has ended; a hold has run out (the 16th batch
+ * after the last member's initial address): the CTAP is free, the call done */
 static void ctap_update(ermes_t *ermes)
 {
 	int c;
 
 	for (c = 0; c < ERMES_CTAP_COUNT; c++) {
-		ermes_ctap_slot_t *s = &ermes->ctap[c];
+		ctap_slot_t *s = &ctap_table[c];
+		group_part_t *p;
 
-		if (s->state == ERMES_CTAP_MESSAGE && !ermes->carry.count)
-			ctap_state(ermes, c, ERMES_CTAP_HOLD, "the message is sent");
-		if (s->state == ERMES_CTAP_HOLD && ermes_ctap_reusable((long long)(batch_id(ermes) - s->last_ia)))
-			ctap_state(ermes, c, ERMES_CTAP_FREE, "the members' search is over (16 batches after the last initial address)");
+		if (s->state == ERMES_CTAP_FREE)
+			continue;
+		p = slot_part(s, ermes);
+		if (p && p->text == TEXT_RUNNING && !ermes->carry.count)
+			p->text = TEXT_SENT;
+		slot_recompute(ermes, c);
+		if (s->state == ERMES_CTAP_HOLD && ermes_ctap_reusable((long long)(batch_id(ermes) - s->last_ia))) {
+			ctap_state(ermes, c, ERMES_CTAP_FREE, "the members' search is over: 16 batches after the last initial address");
+			ermes_queue_remove(&ermes_queue, s->msg);
+			s->msg = NULL;
+			s->nparts = 0;
+		}
 	}
 }
 
-/* 1 if the receiver is a member of a group call whose message is not sent yet: a CTAP of some
- * channel addressing or sending it (also while the message runs on into the next batches). Until
- * then it gets no other message. Once the message is sent the CTAP holds (not reused while the
- * members may still search for it) but the members take other messages from the next batch. */
-static int in_group_call(uint32_t local_address)
+/* 1 if the receiver is a member of a running call and its group entries are not all out: its
+ * pointer not sent, or the text not yet gone out on its channel (also while it runs on). Until
+ * then it gets no other message; from the batch after, it does. */
+static int in_group_call_before(uint32_t local_address, int before_seq)
 {
-	sender_t *sd;
 	int c, i;
 
-	for (sd = sender_head; sd; sd = sd->next) {
-		ermes_t *e = (ermes_t *)sd;
+	for (c = 0; c < ERMES_CTAP_COUNT; c++) {
+		ctap_slot_t *s = &ctap_table[c];
+		const ermes_group_t *g;
 
-		for (c = 0; c < ERMES_CTAP_COUNT; c++) {
-			if (e->ctap[c].state == ERMES_CTAP_FREE || e->ctap[c].state == ERMES_CTAP_HOLD)
+		/* (only calls started before the one asking: its member waits for those) */
+		if (s->state == ERMES_CTAP_FREE || !s->msg || s->seq >= before_seq)
+			continue;
+		g = s->msg->group;
+		for (i = 0; i < g->num; i++) {
+			const group_part_t *p;
+
+			/* (done without an initial address: dropped from the call) */
+			if (g->member[i] != local_address || !g->channel[i] || (g->done[i] && !g->ia_at[i]))
 				continue;
-			for (i = 0; i < e->ctap[c].members; i++) {
-				if (e->ctap[c].member[i] == local_address)
-					return 1;
-			}
+			p = slot_part(s, g->channel[i]);
+			if (!g->done[i] || (p && p->text != TEXT_SENT))
+				return 1;
 		}
 	}
 	return 0;
+}
+
+static int in_group_call(uint32_t local_address)
+{
+	return in_group_call_before(local_address, INT_MAX);
 }
 
 /* a page held by its FIFO keys (at=, cycle=, ssn=) and not started: it does not hold group calls
@@ -304,145 +400,260 @@ static int held(const ermes_msg_t *m, const ermes_t *ermes, double net_now)
 	return m->at > net_now || (m->cycle >= 0 && m->cycle != ermes->cycle) || (m->ssn >= 0 && m->ssn != ermes->ssn);
 }
 
-/* 1 if an individual page to a member of the group call gm (one this channel would serve) came
- * before it - a higher priority, or the same and earlier in the queue - and is not sent yet (or a
- * long message to it is under way): it goes first, its number before the pointer's. A
- * retransmission waiting for its time and a page held by its FIFO keys do not hold the call; pages
- * to other receivers never do. */
-static int member_page_first(const ermes_t *ermes, const ermes_msg_t *gm, double net_now)
+/* 1 if a message to the receiver (home) is in progress: the rest of one running on, on any
+ * channel; with --long-exclusive also a long message with submessages still to come. The
+ * receiver gets a group call's entries when free (best effort, group_pages). */
+static int in_progress(uint32_t local_address)
 {
-	const ermes_group_t *g = gm->group;
 	const ermes_msg_t *o;
-	int i, before = 1;
+	sender_t *sd;
 
+	for (sd = sender_head; sd; sd = sd->next) {
+		const ermes_t *e = (const ermes_t *)sd;
+
+		if (e->carry.count && !e->carry.external && e->carry.local_address == local_address)
+			return 1;
+	}
+	if (!ermes_long_exclusive)
+		return 0;
 	for (o = ermes_queue.head; o; o = o->next) {
-		if (o == gm) {
-			before = 0;
-			continue;
-		}
-		if (o->group || o->page.external)
-			continue;
-		if (o->priority > gm->priority || (o->priority == gm->priority && !before))
-			continue;
-		if ((o->sent && !o->long_total) || held(o, ermes, net_now))
-			continue;
-		for (i = 0; i < g->num; i++) {
-			if (g->member[i] == o->page.local_address && !g->channel[i] && !g->done[i]
-			 && fsn_on_channel(ermes, g->member[i], -1))
-				return 1;
-		}
+		if (!o->group && o->long_total && o->long_sent && !o->page.external && o->page.local_address == local_address)
+			return 1;
 	}
 	return 0;
 }
 
-/* take the next group call with members this channel carries, if a CTAP is free */
-static void group_start(ermes_t *ermes)
+/* 1 if the receiver can't take a group call's entries now: a message to it in progress, or the
+ * entries of a call started before (seq lower than before_seq; INT_MAX: any) still open */
+static int member_busy(uint32_t local_address, int before_seq)
 {
-	ermes_msg_t *m;
-	ermes_group_t *g;
-	ermes_ctap_slot_t *s;
-	char why[64];
-	int prio, i, k, c, count, off, lo, hi;
+	return in_progress(local_address) || in_group_call_before(local_address, before_seq);
+}
 
+/* A part's load on its channel in the worst batch (codewords of the message partition): its
+ * stages 1 and 2 (one pointer header and delimiter each, the initial addresses apart) or its text,
+ * whichever is more - the text comes after all its pointers. over: the text does not fit whole
+ * in a batch (it runs on, alone on the channel) */
+static void group_load(const ermes_msg_t *m, int members, int *words, int *over)
+{
+	ermes_page_t p = m->page, q;
+	int text, pointer;
+
+	p.local_address = ermes_cta(0);
+	p.number = 0;
+	memset(&q, 0, sizeof(q));
+	q.local_address = m->group->member[0];
+	q.number = 1;
+	q.group_pointer = 1;
+	q.no_ia = 1;
+	text = ermes_message_words(&p);
+	pointer = ermes_message_words(&q);
+	*words = (members * pointer > text) ? members * pointer : text;
+	/* the leading delimiter of the partition, the short batches (slot 0) */
+	*over = (1 + text > ermes_max_codeblocks(0, 0) * ERMES_CODEBLOCK_CW);
+}
+
+/* 1 if a new part (members, words, over) fits on the channel with the parts of the running calls
+ * that still have entries there: all their entries in one batch, the worst case, in the room of a
+ * short batch with all their initial addresses; a text that does not fit whole only alone */
+static int group_admits(const ermes_t *ermes, int members, int words, int over)
+{
+	int c, ia = members, pages = members + 1, w = 1 + words, others = 0;
+
+	for (c = 0; c < ERMES_CTAP_COUNT; c++) {
+		ctap_slot_t *s = &ctap_table[c];
+		const group_part_t *p;
+
+		if (s->state == ERMES_CTAP_FREE || !(p = slot_part(s, ermes)) || p->text == TEXT_SENT)
+			continue;
+		if (p->over)
+			return 0;
+		others++;
+		ia += p->members;
+		pages += p->members + 1;
+		w += p->words;
+	}
+	if (over)
+		return !others;
+	return ia <= ERMES_MAX_IA && pages <= MAX_PAGES && w <= ermes_max_codeblocks(0, ia) * ERMES_CODEBLOCK_CW;
+}
+
+/* the channel a member is bound to: the first carrying its FSN (one that is not known: any) */
+static ermes_t *member_channel(uint32_t local_address)
+{
+	sender_t *sd;
+
+	for (sd = sender_head; sd; sd = sd->next) {
+		if (fsn_on_channel((ermes_t *)sd, local_address, -1))
+			return (ermes_t *)sd;
+	}
+	return NULL;
+}
+
+/* Try to start the call m (see the rules above). Returns 1 started, 0 waits, -1 no CTAP free. */
+static int group_try_start(ermes_t *ermes, ermes_msg_t *m, const uint32_t *reserved, int nreserved)
+{
+	ermes_group_t *g = m->group;
+	ermes_t *ch[ERMES_GROUP_MAX_MEMBERS], *e;
+	int busy[ERMES_GROUP_MAX_MEMBERS];
+	ctap_slot_t *s;
+	group_part_t *p;
+	int i, j, k, c, count, nfree, lo, hi, off, words, over, fig16_words, cycle;
+
+	for (count = 0, nfree = 0, i = 0; i < g->num; i++) {
+		ch[i] = NULL;
+		busy[i] = 0;
+		if (g->done[i])
+			continue;
+		ch[i] = member_channel(g->member[i]);
+		if (!ch[i]) {
+			LOGP_CHAN(DERMES, LOGL_NOTICE, "Group call: no channel carries 0x%06X, left out.\n", g->member[i]);
+			g->done[i] = 1;
+			continue;
+		}
+		count++;
+		/* busy: a message in progress, another call's entries, an earlier call waiting for it;
+		 * it gets its entries when free if the text's deadline allows (group_pages) */
+		busy[i] = member_busy(g->member[i], INT_MAX);
+		for (j = 0; j < nreserved; j++)
+			busy[i] |= (reserved[j] == g->member[i]);
+		nfree += !busy[i];
+	}
+	if (!count) {
+		LOGP_CHAN(DERMES, LOGL_ERROR, "Group call dropped: no member left that a channel carries.\n");
+		ermes_queue_remove(&ermes_queue, m);
+		return 1;
+	}
+	if (!nfree) {
+		LOGP_CHAN(DERMES, LOGL_DEBUG, "Group call waits: all its members are busy\n");
+		return 0;
+	}
+	/* per channel: the window (of the free members), the rest of a message, the room (all) */
+	for (i = 0; i < g->num; i++) {
+		if (!(e = ch[i]))
+			continue;
+		for (j = 0; j < i && ch[j] != e; j++)
+			;
+		if (j < i)
+			continue;	/* this channel is checked */
+		lo = ERMES_BATCHES;
+		hi = -1;
+		for (count = 0, j = i; j < g->num; j++) {
+			if (ch[j] != e)
+				continue;
+			count++;
+			if (busy[j])
+				continue;
+			off = (ermes_address_batch(g->member[j]) - ermes_channel_batch(e->channel, e->slot) + ERMES_BATCHES)
+			      % ERMES_BATCHES;
+			/* its stage 1 batch must be in a cycle it listens in (-4 §11.4) */
+			cycle = e->cycle + (e->ssn + (e->slot + off) / ERMES_BATCHES) / ERMES_SUBSEQUENCES;
+			if (!ermes_book_active_cycle(g->member[j], -1, cycle % ERMES_CYCLES)) {
+				LOGP_CHAN(DERMES, LOGL_DEBUG, "Group call waits: 0x%06X does not listen in cycle %d\n", g->member[j], cycle % ERMES_CYCLES);
+				return 0;
+			}
+			if (off < lo)
+				lo = off;
+			if (off > hi)
+				hi = off;
+		}
+		/* the text two batches after the last initial address (with --group-fig16 one, the
+		 * same plan), beginning within the first member's search: +1..+15 (§10.8.2) */
+		if (hi >= 0 && !ermes_group_searching(hi + 2 - lo)) {
+			LOGP_CHAN(DERMES, LOGL_DEBUG, "Group call waits for a time slot from which its stages fit on channel %d\n", e->channel);
+			return 0;
+		}
+		group_load(m, count, &words, &over);
+		if (!group_admits(e, count, words, over)) {
+			LOGP_CHAN(DERMES, LOGL_DEBUG, "Group call waits for room on channel %d\n", e->channel);
+			return 0;
+		}
+		/* the rest of another message comes first in the batch (§10.5): it must end here and
+		 * leave room for the initial addresses (and, Fig.16, the pointers); otherwise the call
+		 * waits and no other message runs on there meanwhile */
+		if (e->carry.count && hi >= 0) {
+			fig16_words = ermes_group_fig16 ? 3 * count : 0;
+			if (e->carry.count + fig16_words > ermes_max_codeblocks(e->slot, count) * ERMES_CODEBLOCK_CW) {
+				e->group_waits_carry = 1;
+				LOGP_CHAN(DERMES, LOGL_DEBUG, "Group call waits for the end of a message running on on channel %d\n", e->channel);
+				return 0;
+			}
+		}
+	}
+	/* a free CTAP of the network */
+	for (k = 0; k < ERMES_CTAP_COUNT; k++) {
+		c = (ctap_next + k) % ERMES_CTAP_COUNT;
+		if (ctap_table[c].state == ERMES_CTAP_FREE)
+			break;
+	}
+	if (k == ERMES_CTAP_COUNT) {
+		LOGP_CHAN(DERMES, LOGL_DEBUG, "Group call waits for a free CTAP\n");
+		return -1;
+	}
+	ctap_next = (c + 1) % ERMES_CTAP_COUNT;
+	s = &ctap_table[c];
+	memset(s, 0, sizeof(*s));
+	s->msg = m;
+	s->seq = ++ctap_seq;
+	g->ctap = c;
+	for (i = 0; i < g->num; i++) {
+		if (!(e = ch[i]))
+			continue;
+		g->channel[i] = e;
+		if (!(p = slot_part(s, e))) {
+			p = &s->part[s->nparts++];
+			p->ermes = e;
+		}
+		p->members++;
+		p->ptr_left++;
+	}
+	for (k = 0; k < s->nparts; k++) {
+		p = &s->part[k];
+		group_load(m, p->members, &p->words, &p->over);
+		LOGP_CHAN(DERMES, LOGL_NOTICE, "Group call starts on channel %d: %d receiver(s) there, the message to %s%s; at minute %d, subsequence %d, time slot %d\n",
+			  p->ermes->channel, p->members, ermes_print_address(ermes_cta(c)),
+			  p->over ? " (runs on: alone on the channel)" : "", ermes->cycle, ermes->ssn, ermes->slot);
+	}
+	ctap_state(ermes, c, ERMES_CTAP_ADDRESSING, "a group call starts");
+	return 1;
+}
+
+/* Once per batch for the network (the first channel to build it): start the waiting calls that
+ * can start, highest priority first, then in the order they came. A call that waits keeps its
+ * members from later calls; with no CTAP free none starts (the 17th waits). */
+static void group_start_pass(ermes_t *ermes)
+{
+	uint32_t reserved[ERMES_CTAP_COUNT * 8 + ERMES_GROUP_MAX_MEMBERS];
+	ermes_msg_t *m, *next;
+	sender_t *sd;
+	int prio, i, nreserved = 0, rc;
+
+	if (group_start_batch == batch_id(ermes))
+		return;
+	group_start_batch = batch_id(ermes);
+	for (sd = sender_head; sd; sd = sd->next)
+		((ermes_t *)sd)->group_waits_carry = 0;
 	for (prio = ERMES_PRIORITY_HIGH; prio <= ERMES_PRIORITY_LOW; prio++) {
-		for (m = ermes_queue.head; m; m = m->next) {
-			if (m->priority != prio || !m->group)
+		for (m = ermes_queue.head; m; m = next) {
+			next = m->next;
+			if (m->priority != prio || !m->group || m->group->ctap >= 0)
 				continue;
-			g = m->group;
-			/* the members it would serve, and the time slots of their batches from now */
-			lo = ERMES_BATCHES;
-			hi = -1;
-			for (count = 0, i = 0; i < g->num; i++) {
-				if (g->channel[i] || g->done[i] || !fsn_on_channel(ermes, g->member[i], -1))
-					continue;
-				count++;
-				off = (ermes_address_batch(g->member[i]) - ermes_channel_batch(ermes->channel, ermes->slot)
-				       + ERMES_BATCHES) % ERMES_BATCHES;
-				if (off < lo)
-					lo = off;
-				if (off > hi)
-					hi = off;
-			}
-			if (!count)
+			rc = group_try_start(ermes, m, reserved, nreserved);
+			if (rc < 0)
+				return;
+			if (rc)
 				continue;
-			/* in the order they came: a page to a member before it goes first */
-			if (member_page_first(ermes, m, network_time(ermes))) {
-				LOGP_CHAN(DERMES, LOGL_DEBUG, "Group call waits for a page to a member that came before it\n");
-				return;
-			}
-			/* a member with a long message under way waits for its end (§10.4: no other
-			 * number between its submessages) */
-			for (i = 0; i < g->num; i++) {
-				ermes_msg_t *o;
-
-				for (o = ermes_queue.head; o; o = o->next) {
-					if (!o->group && o->long_total && o->long_sent && !o->page.external
-					 && o->page.local_address == g->member[i])
-						break;
-				}
-				if (o) {
-					LOGP_CHAN(DERMES, LOGL_DEBUG, "Group call waits for the end of a long message to a member\n");
-					return;
-				}
-			}
-			/* stage 3 two batches after the last initial address (with --group-fig16 one, the
-			 * same plan), beginning within the first member's search: +1..+15 (§10.8.2, in
-			 * batches) */
-			if (!ermes_group_searching(hi + 2 - lo)) {
-				LOGP_CHAN(DERMES, LOGL_DEBUG, "Group call waits for a time slot from which its stages fit\n");
-				return;
-			}
-			/* all members of a group get the same CTA (-4 §10.3 p.32): the first channel takes
-			 * a CTAP free on every channel, the others use the same one when it is free there */
-			if (g->ctap >= 0) {
-				c = g->ctap;
-				k = (ermes->ctap[c].state == ERMES_CTAP_FREE) ? 0 : ERMES_CTAP_COUNT;
-			} else {
-				for (k = 0; k < ERMES_CTAP_COUNT; k++) {
-					sender_t *sd;
-
-					c = (ermes->ctap_next + k) % ERMES_CTAP_COUNT;
-					for (sd = sender_head; sd; sd = sd->next) {
-						if (((ermes_t *)sd)->ctap[c].state != ERMES_CTAP_FREE)
-							break;
-					}
-					if (!sd)
-						break;
-				}
-			}
-			if (k == ERMES_CTAP_COUNT) {
-				LOGP_CHAN(DERMES, LOGL_DEBUG, "Group call waits for a free CTAP\n");
-				return;
-			}
-			g->ctap = c;
-			s = &ermes->ctap[c];
-			for (count = 0, i = 0; i < g->num; i++) {
-				if (!g->channel[i] && !g->done[i] && fsn_on_channel(ermes, g->member[i], -1)) {
-					g->channel[i] = ermes;
-					s->member[count++] = g->member[i];
-				}
-			}
-			g->active++;
-			s->msg = m;
-			s->members = s->left = s->ia_left = count;
-			s->first = -1.0;
-			s->first_ia = s->last_ia = 0;
-			s->last_pointer_at = 0;
-			ermes->group_ctap = c;
-			ermes->ctap_next = (c + 1) % ERMES_CTAP_COUNT;
-			snprintf(why, sizeof(why), "a group call to %d receiver(s)", count);
-			ctap_state(ermes, c, ERMES_CTAP_ADDRESSING, why);
-			LOGP_CHAN(DERMES, LOGL_NOTICE, "Group call starts: %d receiver(s) on this channel, the message to %s\n",
-				  count, ermes_print_address(ermes_cta(c)));
-			return;
+			for (i = 0; i < m->group->num && nreserved < (int)(sizeof(reserved) / sizeof(reserved[0])); i++)
+				reserved[nreserved++] = m->group->member[i];
 		}
 	}
 }
 
 /* Long messages (-4 §10.4 p.33-34). One submessage per batch of the receiver's type (each is
- * initially addressed as a message), in order, all with the message's number. While one is under
- * way (its first submessage sent) the receiver gets nothing else: its receiver counts the bits of
- * the message with that number. */
+ * initially addressed as a message), in order, all with the message's number. §10.4 sets only
+ * that: other messages to the receiver may go between them, with their own numbers (n, n+1, n).
+ * With --long-exclusive (a fallback for a pager that can't take that) the receiver gets nothing
+ * else while one is under way (its first submessage sent). */
 static int same_receiver(const ermes_page_t *a, const ermes_page_t *b)
 {
 	return a->local_address == b->local_address && ERMES_PAGE_OPID(a) == ERMES_PAGE_OPID(b);
@@ -452,6 +663,8 @@ static int long_busy(const ermes_msg_t *m)
 {
 	const ermes_msg_t *o;
 
+	if (!ermes_long_exclusive)
+		return 0;
 	for (o = ermes_queue.head; o; o = o->next) {
 		if (o != m && !o->group && o->long_total && o->long_sent && same_receiver(&o->page, &m->page))
 			return 1;
@@ -582,88 +795,138 @@ static int lastnum_fillers(ermes_t *ermes, const ermes_batch_time_t *t, double n
 	return n;
 }
 
-/* the pages of the group call in this batch: stage 1 of the members of this batch type, stage 2
- * of the members whose stage 1 was in an earlier batch, stage 3 after the last stage 2. Returns
- * how many. */
-static int group_pages(ermes_t *ermes, const ermes_batch_time_t *t, ermes_msg_t **msgs, ermes_page_t *pages)
+/* 1 if a running call has entries left on this channel (no other message runs on meanwhile) */
+static int group_on_channel(const ermes_t *ermes)
 {
-	ermes_ctap_slot_t *s = &ermes->ctap[ermes->group_ctap];
-	ermes_msg_t *m = s->msg;
-	ermes_group_t *g = m->group;
-	uint64_t now = batch_id(ermes);
-	int i, n = 0;
+	int c;
 
-	for (i = 0; i < g->num && n < MAX_PAGES - 1; i++) {
-		if (g->channel[i] != ermes || g->done[i])
+	for (c = 0; c < ERMES_CTAP_COUNT; c++) {
+		ctap_slot_t *s = &ctap_table[c];
+		const group_part_t *p;
+
+		if (s->state != ERMES_CTAP_FREE && (p = slot_part(s, ermes)) && p->text != TEXT_SENT)
+			return 1;
+	}
+	return 0;
+}
+
+/* The group entries of this batch on this channel, the older call first: stage 1 of its members
+ * of this batch type, stage 2 of the ones whose stage 1 was in an earlier batch, the text after
+ * the channel's last pointer (in a later batch). slot[] gets each page's CTAP. Returns how many. */
+static int group_pages(ermes_t *ermes, const ermes_batch_time_t *t, ermes_msg_t **msgs, ermes_page_t *pages,
+		       int *slot, int max)
+{
+	uint64_t now = batch_id(ermes);
+	int order[ERMES_CTAP_COUNT], norder = 0, i, j, k, c, off, n = 0;
+
+	for (c = 0; c < ERMES_CTAP_COUNT; c++) {
+		group_part_t *p;
+
+		if (ctap_table[c].state == ERMES_CTAP_FREE || !(p = slot_part(&ctap_table[c], ermes)) || p->text == TEXT_SENT)
 			continue;
-		if (!g->ia_at[i]) {
-			/* stage 1: the initial address alone, in its own batch; with --group-fig16 the
-			 * pointer with it (stage 1 and 2 in one batch, as -5 §7.8 Fig.16 "IA APT MD
-			 * MESSAGE 1") */
-			if (ermes_address_batch(g->member[i]) != t->batch
-			 || !ermes_book_active_cycle(g->member[i], -1, t->cycle))
+		for (j = norder; j > 0 && ctap_table[order[j - 1]].seq > ctap_table[c].seq; j--)
+			order[j] = order[j - 1];
+		order[j] = c;
+		norder++;
+	}
+	for (k = 0; k < norder; k++) {
+		ctap_slot_t *s = &ctap_table[order[k]];
+		group_part_t *p = slot_part(s, ermes);
+		ermes_msg_t *m = s->msg;
+		ermes_group_t *g = m->group;
+
+		c = order[k];
+		for (i = 0; i < g->num && n < max - 1; i++) {
+			if (g->channel[i] != ermes || g->done[i])
 				continue;
-			memset(&pages[n], 0, sizeof(pages[n]));
-			pages[n].local_address = g->member[i];
-			if (ermes_group_fig16) {
+			if (!g->ia_at[i]) {
+				/* stage 1: the initial address alone, in its own batch; with
+				 * --group-fig16 the pointer with it (-5 §7.8 Fig.16 "IA APT MD MESSAGE 1").
+				 * A member busy at the start gets it when free - if its pointer and
+				 * then the text can still begin by +15 after the channel's first initial
+				 * address; otherwise it is dropped (best effort, no other try) */
+				if (ermes_address_batch(g->member[i]) != t->batch
+				 || !ermes_book_active_cycle(g->member[i], -1, t->cycle)
+				 || member_busy(g->member[i], s->seq)) {
+					off = (ermes_address_batch(g->member[i]) - t->batch + ERMES_BATCHES) % ERMES_BATCHES;
+					if (!off)
+						off = ERMES_BATCHES;
+					if (p->first_ia && !ermes_group_searching((long long)(now + off + (ermes_group_fig16 ? 1 : 2) - p->first_ia))) {
+						LOGP_CHAN(DERMES, LOGL_NOTICE, "Group call (CTAP %d): 0x%06X dropped - bad luck: busy or not listening until too late for the text's deadline (+15 batches after the first initial address)\n",
+							  c, g->member[i]);
+						g->done[i] = 1;
+						p->ptr_left--;
+					}
+					continue;
+				}
+				memset(&pages[n], 0, sizeof(pages[n]));
+				pages[n].local_address = g->member[i];
+				if (ermes_group_fig16) {
+					pages[n].number = ermes_number_peek(g->member[i], -1, 0);
+					pages[n].group_pointer = c + 1;
+					pages[n].whole = 1;
+				} else
+					pages[n].ia_only = 1;
+			} else if (g->ia_at[i] < now) {
+				/* stage 2: the pointer, in a later batch than its initial address (it must
+				 * begin within the member's search, +1..+15) */
+				if (!ermes_group_searching((long long)(now - g->ia_at[i])))
+					LOGP_CHAN(DERMES, LOGL_ERROR, "Group call: the pointer to %s %d batches after its initial address, after its search (§10.8.2: 16 batches)\n",
+						  ermes_print_address(g->member[i]), (int)(now - g->ia_at[i]));
+				memset(&pages[n], 0, sizeof(pages[n]));
+				pages[n].local_address = g->member[i];
 				pages[n].number = ermes_number_peek(g->member[i], -1, 0);
-				pages[n].group_pointer = ermes->group_ctap + 1;
+				pages[n].group_pointer = c + 1;
+				pages[n].no_ia = 1;
+				pages[n].whole = 1;
 			} else
-				pages[n].ia_only = 1;
-			msgs[n++] = m;
-		} else if (g->ia_at[i] < now) {
-			/* stage 2: the pointer, in the batch after its initial address (it must begin
-			 * within the member's search, +1..+15: placed first, it does) */
-			if (!ermes_group_searching((long long)(now - g->ia_at[i])))
-				LOGP_CHAN(DERMES, LOGL_ERROR, "Group call: the pointer to %s %d batches after its initial address, after its search (§10.8.2: 16 batches)\n",
-					  ermes_print_address(g->member[i]), (int)(now - g->ia_at[i]));
-			memset(&pages[n], 0, sizeof(pages[n]));
-			pages[n].local_address = g->member[i];
-			pages[n].number = ermes_number_peek(g->member[i], -1, 0);
-			pages[n].group_pointer = ermes->group_ctap + 1;
-			pages[n].no_ia = 1;
-			msgs[n++] = m;
+				continue;
+			msgs[n] = m;
+			slot[n++] = c;
+		}
+		/* the text: after the channel's last pointer, in a later batch */
+		if (!p->ptr_left && p->last_ptr && p->last_ptr < now && p->text == TEXT_WAIT && n < max) {
+			pages[n] = m->page;
+			pages[n].local_address = ermes_cta(c);
+			pages[n].number = 0;
+			pages[n].whole = !p->over;
+			msgs[n] = m;
+			slot[n++] = c;
 		}
 	}
-	/* stage 3: in the batch after the last stage 2 */
-	if (!s->left && s->last_pointer_at && s->last_pointer_at < now) {
-		pages[n] = m->page;
-		pages[n].local_address = ermes_cta(ermes->group_ctap);
-		pages[n].number = 0;
-		msgs[n++] = m;
-	}
-	/* a batch of stage 2 or 3 with no initial address gets a PAD in its address partition
-	 * (ermes_build_batch) */
+	/* a batch with no initial address gets a PAD in its address partition (ermes_build_batch) */
 	return n;
 }
 
-/* after the batch: the pages of the group call that went out */
-static void group_sent(ermes_t *ermes, const ermes_batch_time_t *t, const ermes_page_t *pages, int n, int sent,
-		       double net_now)
+/* after the batch: the group entries that went out (the first sent of n) */
+static void group_sent(ermes_t *ermes, const ermes_batch_time_t *t, const ermes_page_t *pages, const int *slot,
+		       int n, int sent, double net_now)
 {
-	int c = ermes->group_ctap;
-	ermes_ctap_slot_t *s = &ermes->ctap[c];
-	ermes_msg_t *m = s->msg;
-	ermes_group_t *g = m->group;
-	int i, j, all;
+	uint64_t now = batch_id(ermes);
+	int i, j, c;
 
-	if (sent < n)
-		LOGP_CHAN(DERMES, LOGL_ERROR, "Group call: %d of its %d message(s) did not fit in batch %c\n",
-			  n - sent, n, ermes_batch_name(t->batch));
+	for (i = sent; i < n; i++)
+		LOGP_CHAN(DERMES, LOGL_ERROR, "Group call (CTAP %d): %s did not fit in batch %c\n", slot[i],
+			  ermes_print_address(pages[i].local_address), ermes_batch_name(t->batch));
 	for (i = 0; i < sent; i++) {
+		ctap_slot_t *s = &ctap_table[slot[i]];
+		group_part_t *p = slot_part(s, ermes);
+		ermes_group_t *g = s->msg->group;
+
+		c = slot[i];
 		if (pages[i].ia_only || (pages[i].group_pointer && !pages[i].no_ia)) {
 			for (j = 0; j < g->num; j++) {
 				if (g->member[j] == pages[i].local_address)
-					g->ia_at[j] = batch_id(ermes);
+					g->ia_at[j] = now;
 			}
-			s->ia_left--;
-			if (!s->first_ia) {
-				s->first_ia = batch_id(ermes);
-				s->first = net_now;
+			if (!p->first_ia) {
+				p->first_ia = now;
+				p->first_s = net_now;
 			}
-			s->last_ia = batch_id(ermes);
-			LOGP_CHAN(DERMES, LOGL_NOTICE, "Group call to %s: stage 1, the initial address; at minute %d, subsequence %d, time slot %d\n",
-				  ermes_print_address(pages[i].local_address), t->cycle, t->ssn, t->slot);
+			if (now > s->last_ia)
+				s->last_ia = now;
+			LOGP_CHAN(DERMES, LOGL_NOTICE, "Group call (CTAP %d) to %s: stage 1, the initial address; at minute %d, subsequence %d, time slot %d\n",
+				  c, ermes_print_address(pages[i].local_address), t->cycle, t->ssn, t->slot);
 			if (pages[i].ia_only)
 				continue;
 			/* Fig.16: the pointer with it, below */
@@ -675,8 +938,8 @@ static void group_sent(ermes_t *ermes, const ermes_batch_time_t *t, const ermes_
 				if (g->member[j] == pages[i].local_address)
 					g->done[j] = 1;
 			}
-			s->left--;
-			s->last_pointer_at = batch_id(ermes);
+			p->ptr_left--;
+			p->last_ptr = now;
 			/* the pointer carries its number: the automatic lastnum's interval starts again */
 			{
 				ermes_subscriber_t *b = ermes_book_find(pages[i].local_address, -1, 0);
@@ -684,30 +947,21 @@ static void group_sent(ermes_t *ermes, const ermes_batch_time_t *t, const ermes_
 				if (b)
 					b->last_sent = net_now;
 			}
-			LOGP_CHAN(DERMES, LOGL_NOTICE, "Group call to %s: stage 2, %s; at minute %d, subsequence %d, time slot %d\n",
-				  ermes_print_address(pages[i].local_address), ermes_page_str(&pages[i]), t->cycle, t->ssn, t->slot);
+			LOGP_CHAN(DERMES, LOGL_NOTICE, "Group call (CTAP %d) to %s: stage 2, %s; at minute %d, subsequence %d, time slot %d\n",
+				  c, ermes_print_address(pages[i].local_address), ermes_page_str(&pages[i]), t->cycle, t->ssn, t->slot);
 			continue;
 		}
-		/* stage 3 */
-		LOGP_CHAN(DERMES, LOGL_NOTICE, "Group call message to %s (stage 3), %d batches (%.1f s) after the first member's batch: %s; at minute %d, subsequence %d, time slot %d\n",
-			  ermes_print_address(pages[i].local_address), (int)(batch_id(ermes) - s->first_ia), net_now - s->first,
+		/* the text */
+		LOGP_CHAN(DERMES, LOGL_NOTICE, "Group call message to %s (stage 3), %d batches (%.1f s) after the first member's batch of this channel: %s; at minute %d, subsequence %d, time slot %d\n",
+			  ermes_print_address(pages[i].local_address), (int)(now - p->first_ia), net_now - p->first_s,
 			  ermes_page_str(&pages[i]), t->cycle, t->ssn, t->slot);
-		if (!ermes_group_searching((long long)(batch_id(ermes) - s->first_ia)))
+		if (!ermes_group_searching((long long)(now - p->first_ia)))
 			LOGP_CHAN(DERMES, LOGL_ERROR, "Group call message %d batches after the first member's batch: its receivers search only %d (12 s, §10.8.2)\n",
-				  (int)(batch_id(ermes) - s->first_ia), ERMES_GROUP_SEARCH_BATCHES - 1);
-		/* the CTAP is held until the 16th batch after the last member's initial address
-		 * (ctap_update) */
-		s->msg = NULL;
-		ermes->group_ctap = -1;
-		if (ermes->carry.count)
-			ctap_state(ermes, c, ERMES_CTAP_MESSAGE, "the message runs on into the next batches");
-		else
-			ctap_state(ermes, c, ERMES_CTAP_HOLD, "the message is sent");
-		g->active--;
-		for (all = 1, j = 0; j < g->num; j++)
-			all &= g->done[j];
-		if (all && !g->active)
-			ermes_queue_remove(&ermes_queue, m);
+				  (int)(now - p->first_ia), ERMES_GROUP_SEARCH_BATCHES - 1);
+		/* a text that runs on goes out when its rest ends (ctap_update); the CTAP is held until
+		 * the 16th batch after the last member's initial address */
+		p->text = (ermes->carry.count && !pages[i].whole) ? TEXT_RUNNING : TEXT_SENT;
+		slot_recompute(ermes, c);
 	}
 }
 
@@ -778,7 +1032,8 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 	int fill_taken[MAX_PAGES];
 	struct timeval tv;
 	double now, net_now;
-	int n = 0, nfill = 0, sent, i, carried, prio, ahead, group, ngroup, whole;
+	int group_slot[MAX_PAGES];
+	int n = 0, nfill = 0, sent, i, carried, prio, ahead, ngroup, whole;
 
 	/* a base station test signal (ETS 300 133-6 §6): the stream only, no batches, no UTC grid */
 	if (ermes_test_signal) {
@@ -813,19 +1068,15 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 	now = tv.tv_sec + tv.tv_usec / 1e6;
 	net_now = network_time(ermes);
 	ctap_update(ermes);
-	/* a call starts in a batch with no rest of a message running on: the rest comes first
-	 * (§10.5) and may fill the batch */
-	if (ermes->group_ctap < 0 && !ermes->carry.count)
-		group_start(ermes);
-	group = (ermes->group_ctap >= 0);
-	/* the stages first: the other pages take the room they leave */
-	if (group)
-		n = group_pages(ermes, &t, msgs, pages);
+	group_start_pass(ermes);
+	/* the group entries first (after the rest of a message running on, the builder): the other
+	 * pages take the room they leave */
+	n = group_pages(ermes, &t, msgs, pages, group_slot, MAX_PAGES);
 	ngroup = n;
-	/* while a call is on or its text runs on, no other message runs on into the next batch: a
-	 * rest there would come before the stages (or keep the members waiting for their text's end) */
-	for (whole = group, i = 0; i < ERMES_CTAP_COUNT; i++)
-		whole |= (ermes->ctap[i].state == ERMES_CTAP_MESSAGE);
+	/* while a call has entries on this channel (or waits for a rest here to end), no other
+	 * message runs on into the next batch: a rest comes first in a batch and could leave no room
+	 * for a stage */
+	whole = group_on_channel(ermes) || ermes->group_waits_carry;
 	for (prio = ERMES_PRIORITY_HIGH; prio <= ERMES_PRIORITY_LOW; prio++) {
 		for (m = ermes_queue.head; m && n < MAX_PAGES; m = m->next) {
 			if (m->group || m->priority != prio || ermes_address_batch(m->page.local_address) != t.batch)
@@ -836,8 +1087,11 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 			/* only in a cycle the receiver listens in (-4 §11.4: HNL at home, ENL abroad) */
 			if (!ermes_book_active_cycle(m->page.local_address, ERMES_PAGE_OPID(&m->page), t.cycle))
 				continue;
-			/* a member of a group call gets nothing else until its message is sent */
-			if (!m->page.external && in_group_call(m->page.local_address))
+			/* a member of a group call gets nothing else until the text has gone out on its
+			 * channel - except the next submessage of a long message under way to it (it
+			 * goes on between the entries; with --long-exclusive the member is busy and gets
+			 * its entries after the last one, if in time) */
+			if (!m->page.external && in_group_call(m->page.local_address) && !(m->long_total && m->long_sent))
 				continue;
 			/* a retransmission waits for its time */
 			if (m->sent && m->next_time > net_now)
@@ -845,14 +1099,14 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 			/* the FIFO's cycle=, ssn= and at= (deferred delivery) */
 			if ((m->cycle >= 0 && t.cycle != m->cycle) || (m->ssn >= 0 && t.ssn != m->ssn) || m->at > net_now)
 				continue;
-			/* a receiver with a long message under way gets nothing else (§10.4), also not
-			 * in the batch that has a submessage of it */
+			/* with --long-exclusive a receiver with a long message under way gets nothing
+			 * else, also not in the batch that has a submessage of it */
 			if (long_busy(m))
 				continue;
-			/* ... and after a last=1 page to it nothing more to it in the batch: it would go
-			 * on the air before it with a higher number (§10.2: the numbers go up) */
+			/* after a last=1 page to it nothing more to it in the batch: it would go on the
+			 * air before it with a higher number (§10.2: the numbers go up) */
 			for (i = 0; i < n; i++) {
-				if ((msgs[i]->long_total || pages[i].last) && same_receiver(&pages[i], &m->page))
+				if (((ermes_long_exclusive && msgs[i]->long_total) || pages[i].last) && same_receiver(&pages[i], &m->page))
 					break;
 			}
 			if (i < n)
@@ -926,8 +1180,8 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 			  ermes_batch_name(t.batch), ermes->carry.count);
 
 	/* the builder sends the first pages given: the stages, then the others */
-	if (group)
-		group_sent(ermes, &t, pages, ngroup, (sent < ngroup) ? sent : ngroup, net_now);
+	if (ngroup)
+		group_sent(ermes, &t, pages, group_slot, ngroup, (sent < ngroup) ? sent : ngroup, net_now);
 	for (i = ngroup; i < sent; i++) {
 		char when[64];
 
