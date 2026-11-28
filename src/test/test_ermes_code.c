@@ -1181,6 +1181,53 @@ static void test_long(void)
 	}
 	p.ed2 = 1;
 
+	/* an edition 2 long message with an additional set, its first part (AIT 110) lost, a normal
+	 * message with the next number before its other parts (AIT 101): 101 never begins a message
+	 * (-4 Table 10 p.20), so its number is not counted again - the normal one reports it
+	 * missing once, the one after it no gap */
+	{
+		static const char *cy_text = "Привіт, це довге повідомлення кирилицею у трьох частинах, кінець.";
+		ermes_page_t pl = { .local_address = CONF_NEC, .number = 8, .category = ERMES_CAT_ALPHA, .text = "before" };
+		ermes_page_t lg = { .local_address = CONF_NEC, .number = 9, .category = ERMES_CAT_ALPHA, .ed2 = 1,
+				    .text = cy_text, .charset = &pager_charset_ermes_generic_generic_cyrillic };
+		ermes_page_t pa = pl, pb = pl;
+		int total = ermes_message_bits(&lg), part = 25 * 7, k, gaps = 0, missing9 = 0;
+		const ermes_rx_msg_t *l = NULL;
+
+		pa.number = 10;
+		pa.text = "between";
+		pb.number = 11;
+		pb.text = "after";
+		conf_pos = 0;
+		conf_add_built(&pl, 1);
+		conf_add(1, NULL, 0, NULL, 0);
+		lg.sub_total = total;
+		for (k = 0, lg.sub_from = 0; lg.sub_from < total; k++, lg.sub_from += part) {
+			lg.sub_bits = (total - lg.sub_from < part) ? total - lg.sub_from : part;
+			if (k == 1) {
+				conf_add_built(&pa, 1);
+				conf_add(1, NULL, 0, NULL, 0);
+			}
+			if (k)
+				conf_add_built(&lg, 1);
+			conf_add(1, NULL, 0, NULL, 0);
+		}
+		conf_add_built(&pb, 1);
+		conf_add(1, NULL, 0, NULL, 0);
+		conf_run(0);
+		for (i = 0; i < rx_ngot; i++) {
+			if (rx_got[i].kind == ERMES_RX_LONG)
+				l = &rx_got[i];
+			if (rx_got[i].missing_from == 9 && rx_got[i].missing_to == 9 && rx_got[i].number == 10)
+				missing9++;
+			else
+				gaps += (rx_got[i].missing_from != 0) + (rx_got[i].repeat != 0);
+		}
+		CHECK(l && l->long_why && strstr(l->long_why, "AIT 110") && missing9 == 1 && !gaps,
+		      "ed.2 long message, first part lost, a message between: %s; number 9 missing once (%d), %d other gaps",
+		      l ? ermes_rx_msg_str(l) : "missing", missing9, gaps);
+	}
+
 	/* alpha and alpha2 of one text back to back: the same text codes (the text cache: no edition
 	 * in them), only the first submessage's AIT differs */
 	{
