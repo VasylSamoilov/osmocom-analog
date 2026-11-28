@@ -127,6 +127,29 @@ Limits of these results:
   initial address is not "in" that call (group_busy).
 - RUNON-ALLOWED and PRIO look at the head of the line only (our choice C5).
 
+## Fuzzing (2026-11-28, src/test/ermes_sched/FUZZ.md)
+
+1000 random scenarios (seeds 1-1000: 660 h of air time, 1-3 channels, up to 80 min each), 197 s with
+8 workers niced (5 scenarios/s; harness 0.9 s, checker 0.08 s of CPU per scenario): no crash, no
+hang, no non-determinism. Violations, shrunk and classified (not fixed, for the user):
+
+| Class | What | Rule, scenarios of 1000 | Kind |
+|---|---|---|---|
+| A | A FIFO `lastnum` to a receiver never sent a number is dropped with `break`: the rest of that priority's pages miss the batch (a page waits a subsequence; a lower priority goes ahead) | RUNON-ALLOWED (shrunk seeds 1, 3, 7), PRIO (143, 169); RUNON-ALLOWED 614 scenarios in all, A or E | code bug |
+| B | Several channels, a member with no FSN in the book: its page goes on another channel in the same time slot as its group text (the channel built first ends the member's exclusion) - the receiver can't hear both | MEMBER-EXCL, 280 | code bug |
+| C | Two `last=1` pages in one batch: only one can be last | KEYS, 88 | code bug or rule question |
+| D | `long_due` ignores a long message's `cycle=`/`ssn=` keys: it thinks the next chance is 12 s away when it is a cycle period later | SUB-SPACING (seed 107: 480 s, limit 300 s) | code bug |
+| E | The room kept for a call's entries in the next batch is also kept in the batch where its text goes out (or its rest ends): a non-member message that could run on waits one batch | RUNON-ALLOWED (seeds 10, 11, 12) | code (conservative) or rule question |
+| F | A due submessage still comes after the group entries and a group text that runs on and fills the batch: the spacing limit can be exceeded (132 s, limit 120 s) | SUB-SPACING (seeds 154, 338) | rule question |
+| G | A receiver with no FSN in a several-channel network gets its pages on any channel with room, in number order across channels it can't follow | (seen in shrinking, no rule) | rule question |
+
+Statistics: refusals all from the generator's own choices (maxlen/type profile, cycle= outside
+the HNL, priority=1 with at=, groups spread over more than 14 batch types); member drops ("bad
+luck") 2 % of members in 2-member calls, 7 % in 11-20-member calls (heavy overlapping group
+traffic); waits from eligible to the first transmission median 10-12 time slots, p99 about 1400-1700
+(3-3.5 min), max about 5500 (receivers with HNL 5 and overload bursts); DONE bound hits 33 098 in 931
+scenarios (the bound is a note under overload, not a fault).
+
 ## Gaps of the verifier (not checked yet)
 
 - The bit fields of headers and AIFs are not in the trace (test_ermes_code checks them).
