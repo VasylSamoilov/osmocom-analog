@@ -631,9 +631,9 @@ it.
 | `shaping` | 00 01 01 11 01 00 10 10 01 10 00 11 11 10 11 00 repeated | §6.2.1, all transitions in one stream |
 | `prbs` | binary pseudo random sequence of length 2^20 - 1 | §6.2.2 in-channel RF spectrum (Table 1 mask, analyser settings Table 2: span 50 kHz, RBW 100 Hz, VBW 3 Hz) |
 
--6 gives only the length of the PRBS; the generator is ours, that of the
-2^20 - 1 sequence of ITU-T O.150, x^20 + x^3 + 1 (maximal length: the test
-checks its period). Offline the levels are exact: `10` +1.000, `11`
+-6 gives only the length of the PRBS; the generator is ours,
+x^20 + x^3 + 1 from all ones (maximal length: the test checks its period
+2^20 - 1). Offline the levels are exact: `10` +1.000, `11`
 +0.333, `01` -0.333, `00` -1.000 of the outer deviation (Table 17 of -4).
 
 ## Receiving
