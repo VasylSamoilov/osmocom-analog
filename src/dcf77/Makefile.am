@@ -74,6 +74,7 @@ dcf77_LDADD = \
 	$(LIBOSMOCORE_LIBS) \
 	$(ALSA_LIBS) \
 	-lm
+AM_CPPFLAGS += -DHAVE_ALSA
 endif
 
 endif

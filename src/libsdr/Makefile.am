@@ -1,5 +1,8 @@
-AM_CPPFLAGS = -Wall -Wextra -Wmissing-prototypes -g $(all_includes) \
+AM_CPPFLAGS = -Wall -Wextra -g $(all_includes) \
 	$(SOAPY_CFLAGS)
+
+# C only (rpitx_dma.cpp is C++)
+AM_CFLAGS = -Wmissing-prototypes
 
 noinst_LIBRARIES = libsdr.a
 

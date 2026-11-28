@@ -1040,13 +1040,17 @@ int sdr_configure(int samplerate)
 		if (sdr_config->split_mode) {
 			/* Split mode: query TX and RX devices separately */
 			int tx_rate = 0, rx_rate = 0;
+#ifdef HAVE_SOAPY
 			sdr_rate_info_t bw_info = {0};
+#endif
 			double tx_bw = 0, rx_bw = 0;
 
 			/* If user specified -s, use that as DSP rate constraint so
 			 * both TX and RX SDR rates are >= DSP rate (and ideally
 			 * integer multiples of it). */
+#if defined(HAVE_UHD) || defined(HAVE_SOAPY) || defined(HAVE_RTLSDR)
 			int split_dsp_rate = sdr_config->samplerate_given ? samplerate : 0;
+#endif
 
 			/* Query TX device */
 			if (sdr_config->tx_device_args && sdr_config->tx_device_args[0]) {
@@ -1159,7 +1163,9 @@ int sdr_configure(int samplerate)
 
 		} else {
 			/* Unified mode: query single device */
+#if defined(HAVE_UHD) || defined(HAVE_SOAPY)
 			const char *dev_args = sdr_config->device_args;
+#endif
 			sdr_rate_info_t bw_info = {0};
 			double min_if_bw = 0;
 			double auto_bw = 0;
