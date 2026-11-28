@@ -1,0 +1,24 @@
+# An edition 2 network (ETS 300 133-4 ed.2 §4.6 p.14): opt network-version=02.01 (the program's
+# --network-version), sent as SSIT 0010 (MVR1 0000010, SVR1 0000001, Table 7 p.17) in the cycle of
+# the 13 SSI types, one a batch (§5.3.2.1 p.16). The edition 2 payloads to receivers with edition=2
+# in the book: an alphanumeric page in the optional Cyrillic set (AIT 100 AIN 0010, the 11 bit AIF,
+# Table 15 / Fig.13 p.22), a numeric2 long message (AIT 000 first, §10.4 p.33) and an alpha2 one
+# with the set (AIT 110 / 101, Table 10 p.20); a plain alpha long message to an edition 1 receiver in
+# the form of edition 1 (AIT 001 in all, -4 ed.1 §11.4 p.30) on the same network; alpha2 to a
+# receiver not in the book (edition 1) refused; a group call of type alpha2 leaves its edition 1
+# member out.
+# Rules: SSI-VERSION SSI-TIME ZONE-HOURLY SUB NUM IA-PER-MSG REFUSED DONE
+start-slot 20 0 0
+channel 1
+opt network-version=02.01
+book 0x04000A edition=2
+book 0x055551 edition=2
+book 0x066662 edition=2
+book 0x077773 edition=1
+run 1300
+@0 0x04000A,alpha2,charset=generic-generic-cyrillic,ПРИВЕТ 123
+@0 0x123450,alpha,submessage=10,long message in the form of edition 1 to an edition 1 receiver
+@2 0x055551,numeric2,submessage=9,123456789012345678901234567
+@2 0x066662,alpha2,submessage=20 charset=generic-generic-cyrillic,ДЛИННОЕ СООБЩЕНИЕ ИЗ НЕСКОЛЬКИХ ЧАСТЕЙ
+@2! 0x088884,alpha2,,to a receiver not in the book (edition 1): refused
+@4 tempgroup:0x066662 0x077773,alpha2,,group call alpha2: the edition 1 member 077773 left out

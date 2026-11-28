@@ -28,7 +28,8 @@
  *   channel N [fsi=F]         a channel 1..16 with its FSI (default 30, every FSN); in this
  *                             order the channels are built (several lines: several channels)
  *   opt key=value ...         lastnum-interval=s lastnum-ttl=s group-fig16=0/1
- *                             long-exclusive=0/1 bai=0/1 pa=n (as the program's options)
+ *                             long-exclusive=0/1 bai=0/1 pa=n network-version=MM.SS (as
+ *                             the program's options)
  *   book <address> key=value  a book line (number= fsn= hnl= enl= lastnum= opid= type= ...)
  *   run N                     time slots to run (default 200)
  *   @N <FIFO line>            queue the line before time slot N of the run (0 = the first),
@@ -621,6 +622,13 @@ int main(int argc, char *argv[])
 					ermes_group_fig16 = atoi(eq);
 				else if (!strcmp(tok, "long-exclusive"))
 					ermes_long_exclusive = atoi(eq);
+				else if (!strcmp(tok, "network-version")) {
+					/* as the program: >= 02.01, sent in the 13-type SSI cycle */
+					ermes_network_version = ermes_parse_version(eq);
+					if (ermes_network_version < ERMES_VERSION_ED2)
+						goto bad;
+					ermes_ssi_mode = ERMES_SSI_CYCLE;
+				}
 				else if (!strcmp(tok, "bai")) {
 					net.bai = atoi(eq);
 					for (i = 0; i < num_channels; i++)

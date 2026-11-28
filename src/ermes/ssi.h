@@ -34,6 +34,16 @@
 extern int ermes_ssi_hold;
 extern int ermes_ssi_mode;
 
+/* --network-version MM.SS (ed.2): the I1 version of the network, (MVR1 << 7) | SVR1 (§5.3.2.4
+ * Fig.9 p.17), >= 02.01 (§4.6.1 p.14); 0 = not set: an I1 01.00 network, no version sent (§4.6.2)
+ * and no edition 2 payloads (types alpha2, numeric2). Set: sent as SSIT 0010 in the cycle of the
+ * 13 SSI types (§5.3.2.1 p.16), the schedule of such a network. */
+extern int ermes_network_version;
+#define ERMES_VERSION(main, sub)	(((main) << 7) | (sub))
+#define ERMES_VERSION_ED2		ERMES_VERSION(2, 1)
+/* "MM.SS" -> version, -1 if not one (each 0..127) */
+int ermes_parse_version(const char *s);
+
 /* --year-from: SSI year moved into [year, year+27] by 28-year steps (0 = off) */
 extern int ermes_year_from;
 

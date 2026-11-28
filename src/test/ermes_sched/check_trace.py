@@ -88,6 +88,9 @@ RULES = {
     "SSI-HOLD": "USER (our choice fe19b69, docs/SSI_TIME_RULES.md; the standard sets no schedule for an I1 01.00 "
                 "network): SSIT 0000 in every batch of an even subsequence of the hour (5 x cycle + subsequence), "
                 "0001 in the odd ones",
+    "SSI-VERSION": "STD -4 ed.2 §5.3.2.1 p.16, §5.3.2.4 Fig.9 p.17, §4.6.1 p.14: with a network version (opt "
+                   "network-version=, >= 02.01) the 13 SSI types in turn, one a batch, SSIT 0010 the version "
+                   "(MVR1 7, SVR1 7 bits), the reserved ones zero",
     "SSI-TIME": "STD -4 §5.3.2.2-5.3.2.3 Fig.7-8 p.17: SSIT 0000 carries the local hour and day of the month, 0001 "
                 "the weekday (1 = Monday) and month (the harness runs on 2026-11-28 in UTC)",
     "ZONE-HOURLY": "STD -4 §5.3.1.1 p.16: the zone is sent in the SSI at least once per hour to every pager (every "
@@ -202,7 +205,7 @@ class Scenario:
                 elif w[0] == "opt":
                     for t in w[1:]:
                         k, v = t.split("=", 1)
-                        self.opt[k] = float(v)
+                        self.opt[k] = v if k == "network-version" else float(v)
         if not self.channels:
             self.channels = [(1, 30)]
 
@@ -320,9 +323,21 @@ def check(sc, lines, allow_refused=False):
             if bt["fsi"] != dict(sc.channels)[ch] or bt["bai"] != int(sc.opt.get("bai", 0)) \
                or bt["pa"] != int(sc.opt.get("pa", 0)):
                 v("SI-NET", b, ch, f"FSI {bt['fsi']} BAI {bt['bai']} PA {bt['pa']}")
-            want = ((bt["cycle"] * 5 + bt["ssn"]) & 1)
-            if bt["ssit"] != want:
-                v("SSI-HOLD", b, ch, f"SSIT {bt['ssit']} in subsequence {bt['cycle'] * 5 + bt['ssn']} of the hour")
+            if "network-version" in sc.opt:
+                # an edition 2 network: the 13 SSI types in turn, one a batch, and SSIT 0010 the
+                # version, MVR1 7 + SVR1 7 bits
+                c("SSI-VERSION")
+                mvr, svr = (int(x) for x in sc.opt["network-version"].split("."))
+                if prev is not None and bt["ssit"] != (prev["ssit"] + 1) % 13:
+                    v("SSI-VERSION", b, ch, f"SSIT {bt['ssit']} after {prev['ssit']}, not the next of the 13")
+                if bt["ssit"] == 2 and bt["ssif"] != (mvr << 7 | svr):
+                    v("SSI-VERSION", b, ch, f"SSIT 0010 {bt['ssif'] >> 7}.{bt['ssif'] & 127}, the network's {mvr}.{svr}")
+                if bt["ssit"] > 2 and bt["ssif"]:
+                    v("SSI-VERSION", b, ch, f"reserved SSIT {bt['ssit']} with {bt['ssif']}, not zero")
+            else:
+                want = ((bt["cycle"] * 5 + bt["ssn"]) & 1)
+                if bt["ssit"] != want:
+                    v("SSI-HOLD", b, ch, f"SSIT {bt['ssit']} in subsequence {bt['cycle'] * 5 + bt['ssn']} of the hour")
             hours = sc.start_hour + b // 4800
             hour, day = hours % 24, 28 + hours // 24
             wday = (5 + hours // 24) % 7 + 1        # 2026-11-28 is a Saturday (6, Monday = 1)

@@ -80,6 +80,8 @@ typedef struct ermes {
 	/* receiver: what the channel carries (our own transmission, or another network) */
 	ermes_rx_t		rx;
 	ermes_dsp_rx_t		rx_dsp;
+	int			rx_version;		/* the I1 version the network announced (SSIT 0010),
+							 * -1 none seen yet: logged when it changes */
 } ermes_t;
 
 int ermes_create(const char *kanal, int channel, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, double polarity, const ermes_network_t *net, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback);
