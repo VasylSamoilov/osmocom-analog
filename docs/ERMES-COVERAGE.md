@@ -73,7 +73,7 @@ Checked: the checker rule(s) and the scenarios (`src/test/ermes_sched/*.scn`) th
 | Repetition per subscriber (registration) | §4.3.1.3.1 p.18 | NS | per page only | - |
 | Message storing and retrieval | §4.3.1.3.2 p.19-20 | N/A | PNC | - |
 | Automatic retransmission of the last number at low traffic | §4.3.1.3.3 p.20 | S-enc | book `lastnum=1`, filler in spare room (our choice C14) | LASTNUM-AUTO, NUM, MEMBER-EXCL; lastnum_filler (call members, a FIFO lastnum, one to a receiver never paged: dropped with a reason), mixed_load; the TTL drop is not reached by a scenario yet |
-| Priority levels 1/2/3, queue order | §4.3.2 p.21-22 | S-enc | `priority=`, book | PRIO (head of the line); plain_pages (1/2/3 in one batch), mixed_load |
+| Priority levels 1/2/3, queue order | §4.3.2 p.21-22 | S-enc | `priority=`, book | PRIO (the room to the higher priority first: a message left out would not fit without the lower ones), PACK, DUE; plain_pages (1/2/3 in one batch), mixed_load, due_aging |
 | Level 1 within 1 min | §4.3.2.1 p.21 | NS | best effort | DONE bound only |
 | Level 1 becomes 2 for a visitor | §4.3.2.1 p.21 | S-enc | `opid=` page | VISITOR-PRIO; options, hour_wrap |
 | No priority 1 with deferred delivery | §4.3.2.1 p.22, §4.3.6.2 p.32 | S-enc | `priority=1 at=` refused; a book priority 1 becomes 2 | DEFERRED-PRIO, REFUSED; options |
