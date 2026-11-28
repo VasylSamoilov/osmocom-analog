@@ -283,7 +283,9 @@ static double usable_half(const sdr_t *sdr, int tx)
 
 /* With the LO at the centre, the device's own rule where it has one (sdr_lo.c: the B210 1.5 x
  * the rate, flat to 0.1 dB; the HackRF 0.75 x, its only alias filter; the LimeSDR the span x 1.2,
- * at least 1.4 MHz), else the bandwidth configured (the rate, or one the device lists). */
+ * at least 1.4 MHz), else the bandwidth configured (the rate, or one the device lists).
+ * Only the UHD, SoapySDR and RTL-SDR opens set an analog bandwidth (rpitx has none). */
+#if defined(HAVE_UHD) || defined(HAVE_SOAPY) || defined(HAVE_RTLSDR)
 static double lo_bandwidth(const char *dir, double bw, int given, const sdr_lo_plan_t *p, int rate, const sdr_device_rule_t *rule, double span)
 {
 	double need = rate + 2.0 * fabs(p->lo_offset);
@@ -311,6 +313,7 @@ static double unified_bandwidth(sdr_t *sdr, int tx, int rx)
 
 	return (t > r) ? t : r;
 }
+#endif
 
 /* Most samples at the SDR rate 'to' for n samples at the DSP rate 'from'.
  * A channelizer gives at most n * ceil(P/Q) * 2^k (channelizer_tx_max(), RX
