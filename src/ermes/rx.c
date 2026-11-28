@@ -482,14 +482,16 @@ static void long_timeout(ermes_rx_t *rx, ermes_rx_batch_t *b)
 }
 
 /* stage 3 of a group call, a message to a CTA: the members whose pointer named this CTAP and whose
- * search (12 s from the start of their initial address batch, §10.8.2) still runs */
-static void group_members(ermes_rx_t *rx, ermes_rx_msg_t *m)
+ * search (12 s from the start of their initial address batch, §10.8.2) still runs when the text
+ * commences - start: the batch where its header is ("group messages should commence within 12
+ * seconds"; a text that runs on into the next batch is still theirs) */
+static void group_members(ermes_rx_t *rx, ermes_rx_msg_t *m, uint64_t start)
 {
 	int c = m->local_address & 15, i;
 
 	m->kind = ERMES_RX_GROUP;
 	for (i = 0; i < rx->ctap[c].n; i++) {
-		if (rx->cur_start - rx->ctap[c].ia_start[i] >= (uint64_t)CTAP_BITS)
+		if (start - rx->ctap[c].ia_start[i] >= (uint64_t)CTAP_BITS)
 			continue;
 		m->member[m->members] = rx->ctap[c].la[i];
 		m->member_number[m->members++] = rx->ctap[c].number[i];
@@ -570,7 +572,7 @@ static void message(ermes_rx_t *rx, ermes_rx_batch_t *b, const uint32_t *info, c
 			m.category = aif & 3;
 			/* a group text (stage 3) may carry it as well */
 			if ((m.local_address >> (ERMES_LA_BITS - ERMES_IA_BITS)) == ERMES_CTA_IA)
-				group_members(rx, &m);
+				group_members(rx, &m, ia_bit);
 			goto text;
 		}
 		if (m.ait == 0 || m.ait == 1 || m.ait == 5 || m.ait == 6) {
@@ -598,8 +600,9 @@ static void message(ermes_rx_t *rx, ermes_rx_batch_t *b, const uint32_t *info, c
 	m.category = (h >> 4) & 3;
 	m.urgent = (h >> 3) & 1;
 	m.alert = h & 7;
+	/* (for a CTA, ia_bit is the start of the batch where the text commences, accept()) */
 	if ((m.local_address >> (ERMES_LA_BITS - ERMES_IA_BITS)) == ERMES_CTA_IA)
-		group_members(rx, &m);
+		group_members(rx, &m, ia_bit);
 text:
 	/* the data starts with the codeword after the header (and OPID/AIF and their zeros) */
 	i = (bit + ERMES_INFO_BITS - 1) / ERMES_INFO_BITS;
