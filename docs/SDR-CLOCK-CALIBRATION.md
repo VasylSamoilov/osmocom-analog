@@ -947,6 +947,24 @@ The details for each test are in `TEST_BACKLOG.md`.
 - **Done (approved design 2026-11-28):** the 16 CTAPs one table for the network, up to 16 calls at once on one or several channels (the 17th waits); a CTAP free from the 16th batch after the last member's initial address on any channel (no early reallocation); members bound to one channel each, the text once per channel after its pointers, by +15 there. Admission (ours): the worst-case stages of all calls on a channel fit one batch, a text too long for a batch alone on its channel, a rest of another message must end in the start batch. Best effort for busy members (user): a call starts with one free member; a busy one (its run-on rest, an earlier call, with `--long-exclusive` its long message) gets its entries when free if the text can still be by +15, else dropped with one "bad luck" line. Long messages: other messages now go between submessages (§10.4 sets only order and one number; decoder counts the number once); `--long-exclusive` restores the old hold. Offline: 16 calls at once and the 17th at +16, a busy member in time and dropped, a carried rest before a stage 1 in one batch, two calls over two channels freed after both, a page and a group call between submessages. Run-on during a call (user, 2026-11-28): no channel-wide ban; a message to a non-member may run on if its rest leaves the next batch room for the calls' worst-case entries (`page.rest_max`), a longer one waits that batch; a member with open entries never runs on. Kept: while a call waits to start only because a rest on its channel does not end in that batch, nothing else runs on there (against a chain of run-ons ahead of it).
 - **Open:** on air G6 (two calls back to back, the NEC in both / in one) and L2 (a page and a group call between the submessages of a long message on the NEC).
 
+### To do: scheduler verification (user, 2026-11-28)
+
+Scheduling (group calls, run-on messages, long messages, lastnum fillers, channels, cycles) has become too complex to check by hand or with a few runs. Plan, differential testing:
+
+1. **Rules document:** every scheduling rule, the standard with clause and page plus the user's decisions (group slots, the group queue, per-capcode hold, best effort, run-on rules, lastnum filler, long messages interleaved). Written from the standard and the decisions only, **not** from the C code.
+2. **Independent reference model** (Python), built only from the rules document by someone who doesn't read `scheduler.c`. Abstract level: batches with codeword capacity, IAs/APT/PAD, pages, run-ons, group calls with slots, submessages, lastnum, cycles (HNL/ENL), channels (FSN).
+3. **Deterministic C harness:** our real scheduler with a fake clock and a settable start time, plus a dump of every batch (IAs, messages, sizes). That also replaces the clock-dependent retry in `grp/check.sh` (scenario c).
+4. **Scenario generator:** exhaustive for small cases (2–3 pagers, 1–2 calls, all offsets and lengths), randomized for large traffic mixes.
+5. **Comparison** of model vs code per pager (what, in which batch), plus an **invariant checker** on the real output:
+   - IAs descending, messages ascending;
+   - group text start ≤ +15, slot reuse ≥ +16;
+   - pointer before text, the same number for submessages, submessage spacing;
+   - stages never displaced, no starvation.
+
+   A difference is either a code bug or a hole in the rules; both go to the user.
+
+Pending decision (asked, no answer yet): keep the one-batch run-on block when a call can't start only because of another message's rest (`a7d6f57`; it guards against starvation).
+
 ### Other
 
 - **`device_drift()`** (the uncommitted experiment in `src/ermes/scheduler.c`) is gone: replaced by part B's clock monitor (92cad9d). The diff is kept in `~/.cache/sdrangel-rp-ermes/clk/device_drift_experiment.diff`.
