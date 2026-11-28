@@ -23,6 +23,8 @@
  * squares give the device clock's rate against CLOCK_MONOTONIC_RAW (the PC's crystal, steady but
  * some 45 ppm off) and against CLOCK_REALTIME while NTP keeps it synchronised (UTC, the truth in
  * the long run, but only as good as NTP: its error at both ends of the span bounds the slope).
+ * NTP's state and error come from the NTP helper thread (clock_ntp.c) as a copy; nothing here
+ * calls into the kernel or runs a program. No usable error: not synchronised, no UTC fit.
  *
  * Each protocol declares what it needs (the table). A warning only when a need is certainly not
  * met - the error minus its whole uncertainty beyond the need - with what to do. Everything else
@@ -38,37 +40,16 @@
 #include <math.h>
 #include <time.h>
 #include <unistd.h>
-#include <sys/timex.h>
 #include <stdint.h>
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
 #include "clock_monitor.h"
 #include "clock_drift.h"
+#include "clock_ntp.h"
 #ifdef HAVE_SDR
 #include "../libsdr/sdr.h"
 #include "../libsdr/sdr_config.h"
 #endif
-
-int clock_ntp_state(double *esterror, const char **how)
-{
-	struct timex tx;
-	int state;
-
-	*esterror = -1.0;
-	*how = "NTP";
-	memset(&tx, 0, sizeof(tx));
-	state = ntp_adjtime(&tx);
-	if (state < 0)
-		return -1;
-	if (state == TIME_ERROR || (tx.status & STA_UNSYNC)) {
-		/* systemd-timesyncd (SNTP) sets the clock without the kernel's error estimate: it
-		 * marks a synchronised clock with this file */
-		*how = "systemd-timesyncd";
-		return (access("/run/systemd/timesync/synchronized", F_OK) == 0) ? 1 : 0;
-	}
-	*esterror = tx.esterror / 1e6;
-	return 1;
-}
 
 #ifdef HAVE_SDR
 
@@ -87,9 +68,11 @@ static const struct clock_need {
 	{ NULL, NULL, 0.0, 0.0, NULL, 0.0, 0.0 }
 };
 
-/* NTP's error when it gives none (timesyncd): assumed, s */
-#define NTP_EPS_ASSUMED		5e-3
+/* NTP's error at least (s); timesyncd's is measured (clock_ntp.c), none is assumed */
 #define NTP_EPS_MIN		0.5e-3
+/* the start line waits so long for the NTP helper's first result (s) */
+#define NTP_FIRST_WAIT_S	10.0
+#define NTP_LINE_EVERY_S	600.0
 #define POINT_EVERY_S		10.0
 #define OWN_LINE_EVERY_S	600.0
 
@@ -104,9 +87,13 @@ static struct {
 	unsigned long	last_seq;
 	double		last_point, last_check, last_own;
 	int		warned_carrier, warned_utc, trim_failed;
-	int		ntp;
-	double		eps;
-	const char	*ntp_how;
+	int		ntp;		/* NTP synchronised with an error bound */
+	double		eps;		/* the bound used (s) */
+	double		eps_now;	/* the newest one */
+	double		eps_run;	/* timesyncd: the largest in the UTC run */
+	clock_ntp_t	ntps;		/* the NTP helper's copy */
+	int		ntp_shown_state, ntp_shown_source;
+	double		first_check, last_ntp_line;
 	sdr_clock_status_t st;
 	clock_drift_t	cd;
 	clock_trim_t	tr;
@@ -120,12 +107,28 @@ static double mono_now(void)
 	return ts.tv_sec + ts.tv_nsec / 1e9;
 }
 
-static void ntp_now(void)
+/* The bound uses NTP's error at both ends of the span. The kernel's estimate (chrony, ntpd) is
+ * taken as it comes. timesyncd's is the error of its last exchange; its jitter (29 ms here)
+ * says a lucky small offset can follow a large one, so the largest of the UTC run is used (reset
+ * when the run restarts). That also covers the drift between its polls: each exchange's offset
+ * is what the clock ran off since the last one; no frequency × time term is added (timesyncd
+ * reports no error of its frequency). */
+static void eps_update(void)
 {
-	double est;
+	cm.eps = cm.eps_now;
+	if (cm.ntps.source == CLOCK_NTP_SRC_TIMESYNCD && cm.eps_run > cm.eps)
+		cm.eps = cm.eps_run;
+}
 
-	cm.ntp = (clock_ntp_state(&est, &cm.ntp_how) == 1);
-	cm.eps = (est < 0.0) ? NTP_EPS_ASSUMED : (est < NTP_EPS_MIN) ? NTP_EPS_MIN : est;
+/* the NTP helper's copy (never waits; a busy lock: the copy kept) */
+static int ntp_now(void)
+{
+	int rc = clock_ntp_get(&cm.ntps);
+
+	cm.ntp = (cm.ntps.state == CLOCK_NTP_SYNC && cm.ntps.eps >= 0.0);
+	cm.eps_now = !cm.ntp ? 0.0 : (cm.ntps.eps < NTP_EPS_MIN) ? NTP_EPS_MIN : cm.ntps.eps;
+	eps_update();
+	return rc;
 }
 
 void clock_monitor_start(const char *protocol, double carrier)
@@ -138,6 +141,10 @@ void clock_monitor_start(const char *protocol, double carrier)
 	cm.carrier = carrier;
 	cm.static_ppm = sdr_get_tx_ppm();
 	cm.trim_mode = sdr_config ? sdr_config->clock_trim : 0;
+	cm.ntps.state = CLOCK_NTP_UNKNOWN;
+	cm.ntp_shown_state = CLOCK_NTP_UNKNOWN;
+	/* the NTP state from its own thread (stopped by main_mobile_loop) */
+	clock_ntp_start();
 	clock_drift_init(&cm.cd);
 	clock_trim_init(&cm.tr);
 	for (i = 0; protocol && needs[i].protocol; i++) {
@@ -166,8 +173,12 @@ static const char *lock_text(int locked, const char *yes, const char *no)
 
 static void start_line(void)
 {
-	char needs_text[256] = "", hint[256] = "", temp[32] = "";
+	char needs_text[256] = "", hint[256] = "", temp[32] = "", ntp_text[320];
 	const struct clock_need *n = cm.need;
+
+	clock_ntp_describe(&cm.ntps, ntp_text, sizeof(ntp_text));
+	cm.ntp_shown_state = cm.ntps.state;
+	cm.ntp_shown_source = cm.ntps.source;
 
 	if (!isnan(cm.st.temperature))
 		snprintf(temp, sizeof(temp), ", %.1f °C", cm.st.temperature);
@@ -185,17 +196,16 @@ static void start_line(void)
 			snprintf(needs_text + len, sizeof(needs_text) - len, "%s its cycles within ±%.0f ms of UTC (%s)",
 				 (cm.need_ppm > 0.0) ? " and" : "", n->utc_ms, n->utc_ref);
 		/* what NTP can never confirm (in the history's 5.7 h): say what can */
-		if (cm.need_ppm > 0.0 && 2.0 * cm.eps / (CLOCK_DRIFT_POINTS * POINT_EVERY_S) * 1e6 > cm.need_ppm)
+		if (cm.ntp && cm.need_ppm > 0.0 && 2.0 * cm.eps / (CLOCK_DRIFT_POINTS * POINT_EVERY_S) * 1e6 > cm.need_ppm)
 			snprintf(hint, sizeof(hint), " NTP (±%.0f ms) can't confirm ±%.2f ppm: calibrate against towers (osmocalibrate gives the --sdr-ppm).",
 				 cm.eps * 1e3, cm.need_ppm);
 		else if (cm.need_ppm > 0.0 && cm.static_ppm == 0.0 && strcasecmp(cm.st.clock_source, "gpsdo"))
 			snprintf(hint, sizeof(hint), " No --sdr-ppm: a free-running reference can be ppm off; osmocalibrate gives the correction.");
 	}
-	LOGP(DSDR, LOGL_INFO, "Clock: reference %s%s, time source %s%s%s; the PC's clock %s%s%s%s; --sdr-ppm %+.3f, trim %s.%s The drift is measured from now (the status: kill -USR1 %d).\n",
+	LOGP(DSDR, LOGL_INFO, "Clock: reference %s%s, time source %s%s%s; the PC's clock: NTP %s%s%s; --sdr-ppm %+.3f, trim %s.%s The drift is measured from now (the status: kill -USR1 %d).\n",
 	     cm.st.clock_source, lock_text(cm.st.ref_locked, " locked", " NOT LOCKED"),
 	     cm.st.time_source, lock_text(cm.st.gps_locked, ", GPS locked", ", GPS NOT locked"), temp,
-	     cm.ntp ? "synchronised by " : "NOT synchronised (", cm.ntp ? cm.ntp_how : "no NTP: the drift against UTC can't be measured)",
-	     (cm.ntp && cm.eps == NTP_EPS_ASSUMED) ? " (no error estimate, 5 ms assumed)" : "",
+	     ntp_text, cm.ntp ? "" : ": the drift against UTC can't be measured, no trim, no re-lock",
 	     needs_text, cm.static_ppm, cm.trim_mode == 2 ? "on" : cm.trim_mode == 1 ? "dry run" : "off", hint, (int)getpid());
 }
 
@@ -203,15 +213,18 @@ static void start_line(void)
 static void status_line(int level, const char *why)
 {
 	clock_fit_t raw, utc;
-	char temp[32] = "", utc_text[160] = "", carrier[160] = "", grid[128] = "";
+	char temp[32] = "", utc_text[160] = "", carrier[160] = "", grid[128] = "", ntp_text[320], run_eps[64] = "";
 	double bound = INFINITY, r = 0.0;
 	int have_utc;
 
+	clock_ntp_describe(&cm.ntps, ntp_text, sizeof(ntp_text));
+	if (cm.ntp && cm.eps > cm.eps_now)
+		snprintf(run_eps, sizeof(run_eps), "; the bound uses the run's largest, %.1f ms", cm.eps * 1e3);
 	if (!isnan(cm.st.temperature))
 		snprintf(temp, sizeof(temp), ", %.1f °C", cm.st.temperature);
 	if (clock_drift_fit_raw(&cm.cd, &raw) < 0) {
-		LOGP(DSDR, level, "Clock%s: reference %s%s%s (lock changes %lu); too few points yet.\n", why,
-		     cm.st.clock_source, lock_text(cm.st.ref_locked, " locked", " NOT LOCKED"), temp, cm.st.ref_changes);
+		LOGP(DSDR, level, "Clock%s: reference %s%s%s (lock changes %lu); too few points yet; NTP: %s.\n", why,
+		     cm.st.clock_source, lock_text(cm.st.ref_locked, " locked", " NOT LOCKED"), temp, cm.st.ref_changes, ntp_text);
 		return;
 	}
 	have_utc = (clock_drift_fit_utc(&cm.cd, &utc) == 0);
@@ -231,13 +244,13 @@ static void status_line(int level, const char *why)
 			snprintf(grid, sizeof(grid), "; the cycles %+.2f ms from UTC since %.0f s (need ±%.0f, NTP's own ±%.0f)",
 				 clock_drift_utc_walk(&cm.cd) * 1e3, utc.span, cm.need->utc_ms, cm.eps * 1e3);
 	} else
-		snprintf(utc_text, sizeof(utc_text), ", against UTC not measured (NTP %s)", cm.ntp ? "just synchronised" : "not synchronised");
+		snprintf(utc_text, sizeof(utc_text), ", against UTC not measured (NTP %s)", cm.ntp ? "just synchronised" : "not synchronised or not known");
 	if (cm.tr.steps)
 		snprintf(carrier + strlen(carrier), sizeof(carrier) - strlen(carrier), "; %d trim steps (%+.3f ppm)", cm.tr.steps, cm.tr.applied);
-	LOGP(DSDR, level, "Clock%s: reference %s%s%s (lock changes %lu); the device against the PC's raw clock %+.3f ppm ± %.3f (scatter %.3f ms)%s, %d points (%s)%s%s; control calls at most %.1f ms.\n",
+	LOGP(DSDR, level, "Clock%s: reference %s%s%s (lock changes %lu); the device against the PC's raw clock %+.3f ppm ± %.3f (scatter %.3f ms)%s, %d points (%s)%s%s; control calls at most %.1f ms; NTP: %s%s.\n",
 	     why, cm.st.clock_source, lock_text(cm.st.ref_locked, " locked", " NOT LOCKED"), temp, cm.st.ref_changes,
 	     raw.slope * 1e6, 3.0 * raw.se * 1e6, raw.scatter * 1e3, utc_text, raw.n,
-	     cm.src == 1 ? "RX time stamps" : "device time reads", carrier, grid, cm.st.ctl_ms_max);
+	     cm.src == 1 ? "RX time stamps" : "device time reads", carrier, grid, cm.st.ctl_ms_max, ntp_text, run_eps);
 }
 
 static int own_line_allowed(double now)
@@ -333,10 +346,28 @@ void clock_monitor_poll(void)
 #endif
 	if (sdr_clock_status(&cm.st) < 0)
 		return;
+	/* the NTP helper's copy each second (no call into the kernel or a child here) */
+	rc = ntp_now();
 	if (!cm.started) {
+		/* the start line once the first NTP result is in (or it is late) */
+		if (!cm.first_check)
+			cm.first_check = now;
+		if (rc == 0 && !cm.ntps.seq && now - cm.first_check < NTP_FIRST_WAIT_S)
+			return;
 		cm.started = 1;
-		ntp_now();
 		start_line();
+	} else if (cm.ntps.state != cm.ntp_shown_state || cm.ntps.source != cm.ntp_shown_source) {
+		/* NTP's state changed: one line, at most one per 10 min (the status line has it) */
+		if (!cm.last_ntp_line || now - cm.last_ntp_line >= NTP_LINE_EVERY_S) {
+			char ntp_text[320];
+
+			cm.last_ntp_line = now;
+			cm.ntp_shown_state = cm.ntps.state;
+			cm.ntp_shown_source = cm.ntps.source;
+			clock_ntp_describe(&cm.ntps, ntp_text, sizeof(ntp_text));
+			LOGP(DSDR, LOGL_NOTICE, "Clock: the PC's clock now: NTP %s%s.\n", ntp_text,
+			     cm.ntp ? "" : "; the drift against UTC is not measured, no trim, no re-lock");
+		}
 	}
 	/* the RX time stamps while they come (an RX stream stopped: the reads) */
 	clock_gettime(CLOCK_MONOTONIC_RAW, &raw_now);
@@ -353,13 +384,19 @@ void clock_monitor_poll(void)
 		clock_drift_init(&cm.cd);
 		cm.src = src;
 		cm.last_seq = 0;
+		cm.eps_run = 0.0;
 	}
 	if (p->seq == cm.last_seq || (cm.cd.n && p->raw - cm.last_point < POINT_EVERY_S - 0.5))
 		return;
 	cm.last_seq = p->seq;
 	cm.last_point = p->raw;
-	ntp_now();
 	rc = clock_drift_add(&cm.cd, p->raw, p->device, p->system, cm.ntp);
+	/* timesyncd's largest error in this UTC run (eps_update) */
+	if (rc || !cm.cd.utc_n)
+		cm.eps_run = 0.0;
+	if (cm.ntp && cm.eps_now > cm.eps_run)
+		cm.eps_run = cm.eps_now;
+	eps_update();
 	if (rc == 2)
 		LOGP(DSDR, LOGL_NOTICE, "Clock: the device time jumped; its drift is measured again from now.\n");
 	else if (rc == 1)
