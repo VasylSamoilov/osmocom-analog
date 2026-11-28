@@ -908,35 +908,7 @@ static int cand_cmp(const void *a, const void *b)
 		return y->spacing - x->spacing;
 	if (x->m->priority != y->m->priority)
 		return x->m->priority - y->m->priority;
-	/* first fit decreasing (user, 2026-11-28): the large ones first, the smaller ones fill the
-	 * room they leave */
-	if (x->words != y->words)
-		return y->words - x->words;
 	return x->m->id - y->m->id;
-}
-
-/* (after the sort) per receiver the order as they came stays, within one place of the order (due,
- * spacing, priority): the numbers follow it. The positions its messages took are given to them in
- * that order. */
-static void cands_receiver_order(int n)
-{
-	int i, j;
-
-	for (i = 0; i < n; i++) {
-		for (j = i + 1; j < n; j++) {
-			cand_t t;
-
-			if (cands[j].due != cands[i].due || cands[j].spacing != cands[i].spacing
-			 || cands[j].m->priority != cands[i].m->priority)
-				break;
-			if (!same_receiver(&cands[j].m->page, &cands[i].m->page) || cands[j].m->id > cands[i].m->id)
-				continue;
-			/* an earlier one of its receiver further on: swap them (positions kept) */
-			t = cands[i];
-			cands[i] = cands[j];
-			cands[j] = t;
-		}
-	}
 }
 
 /* The candidates of this batch, due ones marked, in the order they are taken. One due makes the
@@ -985,7 +957,6 @@ static int collect_cands(ermes_t *ermes, const ermes_batch_time_t *t, double net
 	for (i = 0; i < n; i++)
 		cands[i].due = !!cands[i].due;
 	qsort(cands, n, sizeof(cands[0]), cand_cmp);
-	cands_receiver_order(n);
 	return n;
 }
 
@@ -1614,7 +1585,7 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 	int fill_taken[MAX_PAGES], status[MAX_PAGES];
 	double now, net_now;
 	int group_slot[MAX_PAGES];
-	int n = 0, nfill = 0, sent, sent_group, i, c, ncand, looked, carried, ahead, ngroup, whole, rest_room, defer_from;
+	int n = 0, nfill = 0, sent, sent_group, i, c, ncand, looked, carried, ahead, ngroup, whole, rest_room;
 
 	/* a base station test signal (ETS 300 133-6 §6): the stream only, no batches, no UTC grid */
 	if (ermes_test_signal) {
@@ -1663,7 +1634,6 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 	n = group_defer_for_due(ermes, &t, msgs, pages, group_slot, n, cands, ncand);
 	n = group_drop_unfit(ermes, &t, msgs, pages, group_slot, n);
 	ngroup = n;
-	defer_from = n;
 	/* a new message runs on into the next batch only with a rest that leaves the next batch room
 	 * for the running calls' entries there (a rest comes first in a batch, §10.5): it can't get
 	 * ahead of a waiting group entry, nor push a due pointer or text past +15 */
@@ -1719,10 +1689,6 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 			pages[n].number = ermes_number_peek(m->page.local_address, ERMES_PAGE_OPID(&m->page), ahead);
 		cands[c].listed = n;
 		n++;
-		/* (the due ones run on at once if they must; the others go whole first, one runs on
-		 * only into the room they leave) */
-		if (cands[c].due)
-			defer_from = n;
 	}
 
 	/* the automatic lastnums due, as filler in the room the batch has spare */
@@ -1738,14 +1704,13 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 	looked = carried <= ermes_max_codeblocks(t.slot, 0) * ERMES_CODEBLOCK_CW;
 #ifdef TEST_SEED_PAGE_FIRST
 	/* (the seeded build as before the packing: the first ones that fit, a prefix) */
-	(void)defer_from;
 	sent = ermes_build_batch_fill(&ermes->net, &t, &ssi, pages, n, fill, nfill, fill_taken, &ermes->carry,
 				      ermes->batch_bits);
 	for (i = 0; i < n; i++)
 		status[i] = (sent >= 0 && i < sent) ? ERMES_PACK_TAKEN : ERMES_PACK_NONE;
 #else
-	sent = ermes_build_batch_pack(&ermes->net, &t, &ssi, pages, n, ngroup, defer_from, fill, nfill, fill_taken,
-				      status, &ermes->carry, ermes->batch_bits);
+	sent = ermes_build_batch_pack(&ermes->net, &t, &ssi, pages, n, ngroup, fill, nfill, fill_taken, status,
+				      &ermes->carry, ermes->batch_bits);
 #endif
 	if (sent < 0) {
 		LOGP_CHAN(DERMES, LOGL_ERROR, "Failed to build batch %c, sending it idle.\n", ermes_batch_name(t.batch));

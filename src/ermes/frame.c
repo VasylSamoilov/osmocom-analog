@@ -565,24 +565,21 @@ int ermes_build_batch(const ermes_network_t *net, const ermes_batch_time_t *t, c
 }
 
 static int build(const ermes_network_t *net, const ermes_batch_time_t *t, const ermes_ssi_t *ssi,
-		 const ermes_page_t *real, int num_pages, int pack, int ngroup, int defer_from,
-		 const ermes_page_t *fill, int num_fill, int *fill_taken, int *status, ermes_carry_t *carry,
-		 uint8_t *bits);
+		 const ermes_page_t *real, int num_pages, int pack, int ngroup, const ermes_page_t *fill,
+		 int num_fill, int *fill_taken, int *status, ermes_carry_t *carry, uint8_t *bits);
 
 int ermes_build_batch_fill(const ermes_network_t *net, const ermes_batch_time_t *t, const ermes_ssi_t *ssi,
 			   const ermes_page_t *real, int num_pages, const ermes_page_t *fill, int num_fill,
 			   int *fill_taken, ermes_carry_t *carry, uint8_t *bits)
 {
-	return build(net, t, ssi, real, num_pages, 0, 0, num_pages, fill, num_fill, fill_taken, NULL, carry, bits);
+	return build(net, t, ssi, real, num_pages, 0, 0, fill, num_fill, fill_taken, NULL, carry, bits);
 }
 
 int ermes_build_batch_pack(const ermes_network_t *net, const ermes_batch_time_t *t, const ermes_ssi_t *ssi,
-			   const ermes_page_t *real, int num_pages, int ngroup, int defer_from,
-			   const ermes_page_t *fill, int num_fill, int *fill_taken, int *status, ermes_carry_t *carry,
-			   uint8_t *bits)
+			   const ermes_page_t *real, int num_pages, int ngroup, const ermes_page_t *fill,
+			   int num_fill, int *fill_taken, int *status, ermes_carry_t *carry, uint8_t *bits)
 {
-	return build(net, t, ssi, real, num_pages, 1, ngroup, defer_from, fill, num_fill, fill_taken, status, carry,
-		     bits);
+	return build(net, t, ssi, real, num_pages, 1, ngroup, fill, num_fill, fill_taken, status, carry, bits);
 }
 
 /* (pack) the receivers held in this batch: a page to one of them is not looked at */
@@ -599,9 +596,8 @@ static int held_find(const ermes_page_t *held, int nheld, const ermes_page_t *p)
 }
 
 static int build(const ermes_network_t *net, const ermes_batch_time_t *t, const ermes_ssi_t *ssi,
-		 const ermes_page_t *real, int num_pages, int pack, int ngroup, int defer_from,
-		 const ermes_page_t *fill, int num_fill, int *fill_taken, int *status, ermes_carry_t *carry,
-		 uint8_t *bits)
+		 const ermes_page_t *real, int num_pages, int pack, int ngroup, const ermes_page_t *fill,
+		 int num_fill, int *fill_taken, int *status, ermes_carry_t *carry, uint8_t *bits)
 {
 	ermes_page_t held[ERMES_MAX_IA];	/* (pack) receivers held: their later pages wait */
 	int nheld = 0;
@@ -732,10 +728,6 @@ static int build(const ermes_network_t *net, const ermes_batch_time_t *t, const 
 			if (goes_after(&pages[placed[j].page], &pages[i]))
 				k = 0;
 		}
-		/* (pack) from defer_from on the whole ones first: one runs on only in the second
-		 * pass, below, into the room the others left */
-		if (pack && i >= defer_from)
-			k = 0;
 		if (carry && room >= 3 && k && !pages[i].whole && (!pages[i].rest_max || nwhole - room <= pages[i].rest_max)) {
 			memcpy(stage + nstage, whole, room * sizeof(uint32_t));
 			placed[nplaced].page = i;
@@ -768,43 +760,6 @@ static int build(const ermes_network_t *net, const ermes_batch_time_t *t, const 
 		status[i] = ERMES_PACK_ASIDE;
 		held[nheld++] = pages[i];
 	}
-	/* (pack) the second pass: of the ones from defer_from on that did not fit whole, the first
-	 * that may run on does, into the room the whole ones left (the last message of the batch) */
-	if (pack && runs_on < 0 && carry && defer_from < num_pages) {
-		for (i = defer_from; i < num_pages && runs_on < 0; i++) {
-			if (status[i] != ERMES_PACK_ASIDE || pages[i].ia_only)
-				continue;
-			ia = !pages[i].no_ia && !ermes_is_cta(pages[i].local_address);
-			if (ia && nia == ERMES_MAX_IA)
-				break;
-			nwhole = message_words(&pages[i], whole);
-			if (nwhole < 0)
-				return -1;
-			cap = ermes_max_codeblocks(t->slot, nia + ia) * ERMES_CODEBLOCK_CW;
-			room = cap - nmsg;
-			for (j = 0, k = 1; j < nplaced; j++) {
-				if (goes_after(&pages[placed[j].page], &pages[i]))
-					k = 0;
-			}
-			if (room < 3 || !k || pages[i].whole || (pages[i].rest_max && nwhole - room > pages[i].rest_max))
-				continue;
-			memcpy(stage + nstage, whole, room * sizeof(uint32_t));
-			placed[nplaced].page = i;
-			placed[nplaced].off = nstage;
-			placed[nplaced++].len = room;
-			nstage += room;
-			nmsg += room;
-			memcpy(carry->cw, whole + room, (nwhole - room) * sizeof(uint32_t));
-			carry->count = nwhole - room;
-			carry->local_address = pages[i].local_address;
-			carry->external = pages[i].external;
-			if (ia)
-				order[nia++] = i;
-			sent++;
-			runs_on = i;
-			status[i] = ERMES_PACK_TAKEN;
-		}
-	} else
 	/* (pack) after a message that runs on the batch is full: the pages not looked at were left out
 	 * there (held if their receiver is) */
 	if (pack && runs_on >= 0) {
