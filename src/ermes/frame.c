@@ -110,6 +110,7 @@ static const struct {
 	int				csi;
 } charset_indicators[] = {
 	{ &pager_charset_ermes_generic_generic_standard, 0 },	/* Table B.3 p.47 */
+	{ &pager_charset_ermes_generic_generic_cyrillic, 5 },	/* Table B.13 p.62, 00101 */
 };
 
 int ermes_charset_indicator(const struct pager_charset *cs)
@@ -123,6 +124,17 @@ int ermes_charset_indicator(const struct pager_charset *cs)
 			return charset_indicators[i].csi;
 	}
 	return -1;
+}
+
+const struct pager_charset *ermes_charset_by_indicator(int csi)
+{
+	size_t i;
+
+	for (i = 0; i < sizeof(charset_indicators) / sizeof(charset_indicators[0]); i++) {
+		if (charset_indicators[i].csi == csi)
+			return charset_indicators[i].cs;
+	}
+	return NULL;
 }
 
 /* The character set indicator a page sends: an alphanumeric page in an additional set (not 00000,

@@ -205,9 +205,14 @@ static void numbers(ermes_rx_t *rx, ermes_rx_msg_t *m)
 static void decode_text(ermes_rx_t *rx, ermes_rx_msg_t *m, const uint32_t *info, const int8_t *err, int n)
 {
 	int bit, total = n * ERMES_INFO_BITS, len = 0, i, code, state, eom_bit = -1;
+	const struct pager_charset *cs = rx->charset;
 	const char *s;
 	char hex[8];
 
+	/* a character set indicated in the AIF (-4 Table 15 AIN 0010, Table 11 AIT 110/101): its
+	 * table, 00000 = Table B.3; one this program has no table for shows every code as <0xNN> */
+	if (m->character_set >= 0)
+		cs = ermes_charset_by_indicator(m->character_set);
 	m->text[0] = '\0';
 	if (m->category == ERMES_CAT_NUMERIC) {
 		/* a monitor, not a pager: digits from a codeword in error are '?' and the text goes on
@@ -253,7 +258,7 @@ static void decode_text(ermes_rx_t *rx, ermes_rx_msg_t *m, const uint32_t *info,
 		} else {
 			/* a code without a glyph as <0xNN>: the log line stays one line (LF, CR, ESC
 			 * have their glyphs) and the code is not lost */
-			s = rx->charset ? pager_charset_decode(rx->charset, code) : NULL;
+			s = cs ? pager_charset_decode(cs, code) : NULL;
 			if (!s) {
 				snprintf(hex, sizeof(hex), "<0x%02X>", code);
 				s = hex;
@@ -288,7 +293,7 @@ static void decode_text(ermes_rx_t *rx, ermes_rx_msg_t *m, const uint32_t *info,
 			code = get_bits(info, bit, ERMES_ALPHA_BITS);
 			if (bits_state(err, bit, ERMES_ALPHA_BITS) == 2)
 				s = "?";
-			else if (!(s = rx->charset ? pager_charset_decode(rx->charset, code) : NULL)) {
+			else if (!(s = cs ? pager_charset_decode(cs, code) : NULL)) {
 				snprintf(hex, sizeof(hex), "<0x%02X>", code);
 				s = hex;
 			}
@@ -298,6 +303,22 @@ static void decode_text(ermes_rx_t *rx, ermes_rx_msg_t *m, const uint32_t *info,
 			}
 		}
 	}
+}
+
+/* stage 3 of a group call, a message to a CTA: the members whose pointer named this CTAP and whose
+ * search (12 s from the start of their initial address batch, §10.8.2) still runs */
+static void group_members(ermes_rx_t *rx, ermes_rx_msg_t *m)
+{
+	int c = m->local_address & 15, i;
+
+	m->kind = ERMES_RX_GROUP;
+	for (i = 0; i < rx->ctap[c].n; i++) {
+		if (rx->cur_start - rx->ctap[c].ia_start[i] >= (uint64_t)CTAP_BITS)
+			continue;
+		m->member[m->members] = rx->ctap[c].la[i];
+		m->member_number[m->members++] = rx->ctap[c].number[i];
+	}
+	rx->ctap[c].n = 0;
 }
 
 /* one message: its codewords from the header to (not including) the closing delimiter. The caller
@@ -371,6 +392,9 @@ static void message(ermes_rx_t *rx, ermes_rx_batch_t *b, const uint32_t *info, c
 			m.alert = (aif >> 7) & 7;
 			m.character_set = (aif >> 2) & 31;
 			m.category = aif & 3;
+			/* a group text (stage 3) may carry it as well */
+			if ((m.local_address >> (ERMES_LA_BITS - ERMES_IA_BITS)) == ERMES_CTA_IA)
+				group_members(rx, &m);
 			goto text;
 		}
 		if (m.ait == 0 || m.ait == 1 || m.ait == 5 || m.ait == 6) {
@@ -398,19 +422,8 @@ static void message(ermes_rx_t *rx, ermes_rx_batch_t *b, const uint32_t *info, c
 	m.category = (h >> 4) & 3;
 	m.urgent = (h >> 3) & 1;
 	m.alert = h & 7;
-	if ((m.local_address >> (ERMES_LA_BITS - ERMES_IA_BITS)) == ERMES_CTA_IA) {
-		/* stage 3: the members whose pointer named this CTAP and whose search (12 s from the
-		 * start of their initial address batch, §10.8.2) still runs */
-		c = m.local_address & 15;
-		m.kind = ERMES_RX_GROUP;
-		for (i = 0; i < rx->ctap[c].n; i++) {
-			if (rx->cur_start - rx->ctap[c].ia_start[i] >= (uint64_t)CTAP_BITS)
-				continue;
-			m.member[m.members] = rx->ctap[c].la[i];
-			m.member_number[m.members++] = rx->ctap[c].number[i];
-		}
-		rx->ctap[c].n = 0;
-	}
+	if ((m.local_address >> (ERMES_LA_BITS - ERMES_IA_BITS)) == ERMES_CTA_IA)
+		group_members(rx, &m);
 text:
 	/* the data starts with the codeword after the header (and OPID/AIF and their zeros) */
 	i = (bit + ERMES_INFO_BITS - 1) / ERMES_INFO_BITS;

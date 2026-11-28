@@ -374,7 +374,8 @@ ERMES codepages:
 
 | Name                         | Use |
 |------------------------------|-----|
-| `generic-generic-standard`   | the ERMES character set, ETS 300 133-2 Table B.3: the default |
+| `generic-generic-standard`   | the ERMES character set, ETS 300 133-2 Table B.3: the default (indicator 00000) |
+| `generic-generic-cyrillic`   | the optional Cyrillic set, ETS 300 133-2 Table B.13 p.62 (indicator 00101): Russian, Ukrainian (Є І Ї Ґ), Byelorussian (Ў), Serbian/Macedonian letters, digits and signs; no Latin letters, no `$ & @` |
 
 Numeric pages have no codepage: numeric is a message type with one fixed set
 of 16 characters (Table B.1, see Message formats), as in the other paging
@@ -393,6 +394,16 @@ p.22 (UMI 1, alert 3, indicator 5, category 2 bits, zeros to a codeword) after
 it; for a visiting receiver right after its 13-bit OPID (§5.5.2). A page in
 the standard set (00000) has no indication: every alphanumeric receiver has
 it (-2 B.2 p.46), and the header stays the plain one of Fig.11.
+
+Example: `nec-C63900,alpha,charset=generic-generic-cyrillic,Привіт, Ґалю!`.
+A pager without the optional set may show it wrong or not at all: the
+standard does not say what such a receiver does. The other optional sets of
+Annex B (00001..00100, Tables B.5..B.12) are not built yet.
+
+The receiver decodes the text of a message with an indication in the set it
+names (00000 = Table B.3, 00101 = B.13), whatever `--charset` says; a set it
+has no table for shows every code as `<0xNN>`. The log line says
+`character set N`.
 
 The standard table has ASCII letters, digits and most signs, LF and CR, and
 `@ £ $ ¥ è é ù ì ò ç Ø ø Å å Δ Φ Γ Λ Ω Π ψ Σ θ Ξ Æ æ ß É ¤ ¡ Ä Ö Ñ Ü § ¿ ä ö

@@ -912,6 +912,113 @@ static void test_rx_conformance(void)
 	printf("receiver conformance done\n");
 }
 
+/* A batch of the encoder on channel 9 in the first slot of the batch type of the pages, into the
+ * conformance stream */
+static void conf_add_built(const ermes_page_t *pages, int num)
+{
+	ermes_batch_time_t t = { .cycle = 30, .ssn = 0 };
+	ermes_ssi_t ssi = { .ssit = 1, .ssif = 0 };
+	int rc;
+
+	for (t.slot = 0; ermes_channel_batch(9, t.slot) != ermes_address_batch(pages[0].local_address); t.slot++)
+		;
+	t.batch = ermes_channel_batch(9, t.slot);
+	rc = ermes_build_batch(&conf_net, &t, &ssi, pages, num, NULL, conf_stream + conf_pos);
+	CHECK(rc == num, "built batch: %d of %d pages", rc, num);
+	conf_pos += ermes_batch_length(t.slot) * 30;
+}
+
+/* Optional character sets (-2 Annex B) with their indication (-4 Table 15 AIN 0010, Fig.13 p.22) */
+static void test_charsets(void)
+{
+	static const uint8_t ukr[8] = { 0x16, 0x18, 0x17, 0x14, 0x1D, 0x19, 0x26, 0x1A };
+	const struct pager_charset *cy = &pager_charset_ermes_generic_generic_cyrillic;
+	const char *s = "ЄІЇҐєіїґ";
+	int opid = (2 << 10) | (1 << 3) | 3;
+	uint32_t h[2], aif[2], ia_nec = CONF_NEC >> 4, msg[190], cta = (ERMES_CTA_IA << 4) | 2;
+	uint8_t codes[16];
+	const ermes_rx_msg_t *m;
+	const char *g;
+	int n;
+
+	/* Table B.13 p.62: the Ukrainian letters by their ISO 10646 code points (row 04, column
+	 * decimal), as the grid B.14 p.64 draws them */
+	n = pager_charset_encode_text(cy, s, strlen(s), codes, sizeof(codes), NULL);
+	CHECK(n == 8 && !memcmp(codes, ukr, 8), "B.13 Ukrainian letters: %d codes", n);
+	g = pager_charset_decode(cy, 0x40);
+	CHECK(g && !strcmp(g, "А"), "B.13 0x40 A");
+	g = pager_charset_decode(cy, 0x7F);
+	CHECK(g && !strcmp(g, "я"), "B.13 0x7F ya");
+	g = pager_charset_decode(cy, 0x24);
+	CHECK(g && !strcmp(g, "ѕ"), "B.13 0x24 dze");
+	CHECK(!pager_charset_decode(cy, 0x11), "B.13 DC1 no glyph");
+	CHECK(pager_charset_encode_text(cy, "A", 1, codes, sizeof(codes), NULL) < 0, "B.13: no Latin letters");
+	CHECK(ermes_charset_indicator(cy) == 5 && ermes_charset_by_indicator(5) == cy
+	      && ermes_charset_by_indicator(0) == &pager_charset_ermes_generic_generic_standard
+	      && !ermes_charset_by_indicator(1), "indicators");
+
+	/* the header: AII 1, AIT 100, AIN 0010; the AIF: UMI 1, alert 3, CSI 00101, category 10,
+	 * zeros to the codeword */
+	{
+		ermes_page_t p = { .local_address = CONF_NEC, .number = 6, .category = ERMES_CAT_ALPHA, .urgent = 1,
+				   .alert = 2, .text = "Привіт", .charset = cy };
+		ermes_page_t v = p;
+
+		ermes_header_words(&p, h);
+		CHECK(h[0] == 0x318E4 && h[1] == bits("0000 00110 0 1 100 0010"), "charset header %05x", h[1]);
+		CHECK(ermes_aif_words(&p, aif) == 1 && aif[0] == bits("1 010 00101 10 0000000"), "charset AIF %05x", aif[0]);
+		/* EB = 1: the OPID, the AIF right after it (§5.5.2 p.22): 24 bits, two words */
+		v.local_address = 0x318E50;
+		v.number = 3;
+		v.external = 1;
+		v.opid = opid;
+		v.text = "Ґанок";
+		CHECK(ermes_aif_words(&v, aif) == 2 && aif[0] == bits("010 0000001 011 10100")
+		      && aif[1] == bits("010110 000000000000"), "EB + charset AIF %05x %05x", aif[0], aif[1]);
+
+		/* the encoder's batch through the decoder */
+		conf_pos = 0;
+		{
+			ermes_page_t two[2] = { p, v };
+
+			conf_add_built(two, 2);
+		}
+		conf_run(0);
+		m = rx_find(CONF_NEC, ERMES_RX_MESSAGE);
+		CHECK(m && !strcmp(m->text, "Привіт") && m->character_set == 5 && m->urgent && m->alert == 2
+		      && m->category == ERMES_CAT_ALPHA, "Cyrillic page decoded: %s", m ? ermes_rx_msg_str(m) : "missing");
+		m = rx_find(0x318E50, ERMES_RX_MESSAGE);
+		CHECK(m && !strcmp(m->text, "Ґанок") && m->character_set == 5 && m->external && m->opid == opid,
+		      "Cyrillic visitor page decoded: %s", m ? ermes_rx_msg_str(m) : "missing");
+	}
+
+	/* by hand: a group text with the indication is a group text; a set without a table shows
+	 * its codes */
+	conf_pos = 0;
+	msg[0] = ERMES_MD;
+	n = 1 + conf_header(msg + 1, cta, 0, 0, 1, (ERMES_AIT_MISC << 4) | ERMES_AIN_CHARSET);
+	msg[n++] = ermes_bch_encode(((0u << 10) | (0u << 7) | (5u << 2) | ERMES_CAT_ALPHA) << 7);
+	msg[n++] = ermes_bch_encode((0x41u << 11) | (ERMES_EOM << 4) | (ERMES_EOM >> 3));	/* "Б" EOM */
+	msg[n++] = ERMES_MD;
+	n += conf_header(msg + n, CONF_NEC, 12, 0, 1, (ERMES_AIT_MISC << 4) | ERMES_AIN_CHARSET);
+	msg[n++] = ermes_bch_encode(((0u << 10) | (0u << 7) | (7u << 2) | ERMES_CAT_ALPHA) << 7);
+	msg[n++] = ermes_bch_encode((0x41u << 11) | (ERMES_EOM << 4) | (ERMES_EOM >> 3));
+	msg[n++] = ERMES_MD;
+	{
+		uint32_t ia[2] = { CONF_PAD, ia_nec };
+
+		conf_add(0, ia, 2, msg, n);
+	}
+	conf_run(0);
+	m = rx_find(cta, ERMES_RX_GROUP);
+	CHECK(m && !strcmp(m->text, "Б") && m->character_set == 5, "group text with the indication: %s",
+	      m ? ermes_rx_msg_str(m) : "missing");
+	m = rx_find(CONF_NEC, ERMES_RX_MESSAGE);
+	CHECK(m && !strcmp(m->text, "<0x41>") && m->character_set == 7, "set without a table: %s",
+	      m ? ermes_rx_msg_str(m) : "missing");
+	printf("character sets done\n");
+}
+
 /* ERMES_RX_FILE=x.bits (ASCII 0/1) or x.sym (bytes 0..3 = lowest..highest level) [ERMES_RX_CHANNEL]:
  * decode a capture, print everything */
 static void test_rx_file(const char *file)
@@ -1000,6 +1107,7 @@ int main(void)
 	test_continuation();
 	test_rx();
 	test_rx_conformance();
+	test_charsets();
 	if (failed) {
 		printf("%d check(s) FAILED\n", failed);
 		return 1;
