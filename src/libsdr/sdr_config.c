@@ -260,6 +260,9 @@ void sdr_config_print_help(void)
 	printf("    --sdr-clock-log <file>\n");
 	printf("        Append the monitor's points (every 10 s) to this file, for analysis.\n");
 	printf("    The clock status on demand: SIGUSR1 (kill -USR1 <pid>); also at the end.\n");
+	printf("    NTP's error: the kernel's estimate (chrony, ntpd), or for systemd-timesyncd\n");
+	printf("    the bound of its last exchange (timedatectl, read at the start and every\n");
+	printf("    10 min); none: NOT synchronised, no drift against UTC, no trim, no re-lock.\n");
 }
 
 void sdr_config_print_hotkeys(void)

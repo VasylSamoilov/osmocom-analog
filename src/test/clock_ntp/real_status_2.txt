@@ -1,0 +1,13 @@
+       Server: 194.146.251.100 (2.debian.pool.ntp.org)
+Poll interval: 34min 8s (min: 32s; max 34min 8s)
+         Leap: normal
+      Version: 4
+      Stratum: 1
+    Reference: EXT
+    Precision: 4us (-18)
+Root distance: 1.037ms (max: 5s)
+       Offset: +98us
+        Delay: 21.794ms
+       Jitter: 29.722ms
+ Packet count: 11
+    Frequency: +44.122ppm

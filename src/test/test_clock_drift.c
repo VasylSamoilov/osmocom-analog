@@ -249,6 +249,19 @@ static void synthetic(int recorded)
 	check(s.steps == 0, "calibrated: no trim");
 	check(s.grid_max_ms <= 2.0, "grid re-lock, calibrated: within ±2 ms all the time");
 
+	/* timesyncd's bound as measured on this PC (13.9 / 12.0 ms at two polls: the largest, as the
+	 * monitor keeps it over a UTC run), not calibrated: slower, still never past UTC or 0 */
+	if (!recorded) {
+		BASE("uncalibrated, timesyncd 13.9 ms");
+		s.rate_ppm = -4.4;
+		s.eps = 13.9e-3;
+		run(&s);
+		check(s.steps > 0 && s.first_step_h >= 0.5 && s.reversals == 0 && s.worst_overshoot < 0.05,
+		      "timesyncd 13.9 ms: trimmed later, no reversal, never past 0");
+		check(s.grid_past0_ms < 0.5, "grid re-lock: never moved past UTC");
+		check(fabs(s.grid_end_ms) < 2.0 * s.eps * 1e3 + 1.0, "grid re-lock: within NTP's error (2 eps) at the end");
+	}
+
 	/* a good NTP (chrony against a near server: 0.5 ms), not calibrated: NTP alone holds it */
 	if (!recorded) {
 		BASE("uncalibrated, chrony 0.5 ms");
@@ -399,7 +412,7 @@ int main(int argc, char *argv[])
 {
 	if (argc >= 3 && !strcmp(argv[1], "--replay"))
 		return replay(argv[2], argc >= 4 ? atof(argv[3]) : 0.0) < 0;
-	printf("Synthetic NTP (a 2 ms swing of 34 min, 0.5 ms white), 5 ms assumed:\n");
+	printf("Synthetic NTP (a 2 ms swing of 34 min, 0.5 ms white), eps 5 ms (the former timesyncd assumption) unless named:\n");
 	synthetic(0);
 	if (argc >= 3 && !strcmp(argv[1], "--ntp")) {
 		if (load_ntp(argv[2]) < 0) {

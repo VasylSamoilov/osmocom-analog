@@ -56,13 +56,16 @@
 #include "../liblogging/logging.h"
 #include "../libmobile/get_time.h"
 #include "../libmobile/clock_monitor.h"
+#include "../libmobile/clock_ntp.h"
 #include "../ermes/ermes.h"
 
 /* what the program has elsewhere (libmobile, main.c): the harness has its own */
 sender_t *sender_head = NULL;
 int dsp_buffer = 0;
 int sample_clock_active(void) { return 1; }
-int clock_ntp_state(double *esterror, const char **how) { (void)esterror; (void)how; return -1; }
+void clock_ntp_start(void) { }
+int clock_ntp_get(clock_ntp_t *n) { n->state = CLOCK_NTP_UNKNOWN; return -1; }
+void clock_ntp_describe(const clock_ntp_t *n, char *buf, size_t size) { (void)n; snprintf(buf, size, "unknown"); }
 
 #define MAX_LINES	50000
 #define MAX_CHANNELS	16

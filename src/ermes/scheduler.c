@@ -32,6 +32,7 @@
 #include "../libmobile/get_time.h"
 #include "../libmobile/clock_monitor.h"
 #include "../libmobile/clock_drift.h"
+#include "../libmobile/clock_ntp.h"
 #include "ermes.h"
 #include "ssi.h"
 #include "scheduler.h"
@@ -121,31 +122,34 @@ static double network_time(const ermes_t *ermes)
 }
 
 /* The system clock against UTC (NTP): the grid is set from it at the start. ETS 300 133-4 §12.4
- * wants the cycles within ±2 ms of UTC; better than NTP is not possible this way. Said once. */
+ * wants the cycles within ±2 ms of UTC; better than NTP is not possible this way. Said once,
+ * when the NTP helper's first result is in (a copy, never waited for: the transmission starts
+ * without it; called again at each batch until then). */
 static void system_clock_check(void)
 {
-	const char *how;
-	double est;
-	int state;
+	static clock_ntp_t n = { .state = CLOCK_NTP_UNKNOWN };
+	static int said;
+	char text[320];
 
-	if (sample_clock_active())
+	if (said || sample_clock_active())
 		return;	/* a run of wave files: the samples are the time */
-	state = clock_ntp_state(&est, &how);
-	if (state < 0) {
-		LOGP(DERMES, LOGL_NOTICE, "System clock: its NTP state can't be read; the grid is set from it (ETS 300 133-4 §12.4: within ±2 ms of UTC).\n");
+	/* the clock monitor's helper (an SDR), else one of its own */
+	clock_ntp_start();
+	if (clock_ntp_get(&n) == 0 && !n.seq)
+		return;
+	said = 1;
+	clock_ntp_describe(&n, text, sizeof(text));
+	if (n.state == CLOCK_NTP_UNKNOWN) {
+		LOGP(DERMES, LOGL_NOTICE, "System clock: its NTP state is not known (%s); the grid is set from it (ETS 300 133-4 §12.4: within ±2 ms of UTC).\n", n.why);
 		return;
 	}
-	if (!state) {
-		LOGP(DERMES, LOGL_NOTICE, "System clock NOT synchronised (NTP): the grid is set from it, ETS 300 133-4 §12.4 wants the cycles within ±2 ms of UTC. Run chrony or ntpd (timedatectl set-ntp true).\n");
+	if (n.state != CLOCK_NTP_SYNC) {
+		LOGP(DERMES, LOGL_NOTICE, "System clock NOT synchronised (%s): the grid is set from it, ETS 300 133-4 §12.4 wants the cycles within ±2 ms of UTC. Run chrony or ntpd (timedatectl set-ntp true).\n", n.why);
 		return;
 	}
-	if (est < 0.0) {
-		LOGP(DERMES, LOGL_INFO, "System clock: synchronised by %s (SNTP, no error estimate, typically a few ms; chrony gives an estimate and better time).\n", how);
-		return;
-	}
-	LOGP(DERMES, (est > 2e-3) ? LOGL_NOTICE : LOGL_INFO,
-	     "System clock: NTP synchronised, estimated error %.2f ms%s\n", est * 1e3,
-	     (est > 2e-3) ? " - more than the ±2 ms of ETS 300 133-4 §12.4: a better time source (local NTP server, GPS)" : "");
+	LOGP(DERMES, (n.eps > 2e-3) ? LOGL_NOTICE : LOGL_INFO,
+	     "System clock: NTP %s%s\n", text,
+	     (n.eps > 2e-3) ? " - more than the ±2 ms of ETS 300 133-4 §12.4: a better time source (chrony to a near server, GPS)" : "");
 }
 
 static void start_time(ermes_t *ermes)
@@ -1390,6 +1394,7 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 	}
 	if (!ermes->started)
 		start_time(ermes);
+	system_clock_check();
 	ermes->relock_s = relock_step(ermes);
 
 	t.cycle = ermes->cycle;

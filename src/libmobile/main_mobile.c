@@ -40,6 +40,7 @@
 #include "console.h"
 #include "get_time.h"
 #include "clock_monitor.h"
+#include "clock_ntp.h"
 #ifdef HAVE_SDR
 #include "../libsdr/sdr.h"
 #include "../libsdr/sdr_config.h"
@@ -1297,6 +1298,8 @@ next_char:
 #ifdef HAVE_SDR
 	clock_monitor_stop();
 #endif
+	/* the NTP helper (the clock monitor's, or a protocol's own check): 1 s at most */
+	clock_ntp_stop();
 
 	/* reset signals */
 	signal(SIGINT, SIG_DFL);

@@ -16,6 +16,8 @@ libmobile_a_SOURCES = \
 	msg_fifo.c \
 	afc.c \
 	clock_drift.c \
+	clock_ntp_parse.c \
+	clock_ntp.c \
 	clock_monitor.c
 
 if HAVE_ALSA

@@ -1,10 +1,7 @@
 #ifndef CLOCK_MONITOR_H
 #define CLOCK_MONITOR_H
 
-/* The NTP state of the system clock (ntp_adjtime; systemd-timesyncd marks a synchronised clock
- * with a file but sets no error estimate): 1 synchronised, 0 not, -1 unknown. *esterror: the
- * kernel's estimate (s), or -1 when there is none (timesyncd); how: "NTP", "systemd-timesyncd" */
-int clock_ntp_state(double *esterror, const char **how);
+/* (the NTP state of the system clock: clock_ntp.h) */
 
 /* The SDR device's clock against the PC's raw clock and NTP's UTC, for all programs: one status
  * line at the start, a warning only when a need the protocol declares can't be met (with what to

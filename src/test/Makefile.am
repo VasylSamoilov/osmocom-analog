@@ -28,11 +28,27 @@ noinst_PROGRAMS = \
 	test_ermes_sched_seed_page_first \
 	test_ermes_sched_seed_channel_ban \
 	test_lte_cell \
-	test_clock_drift
+	test_clock_drift \
+	test_clock_ntp \
+	test_clock_ntp_hooks
 
 test_clock_drift_SOURCES = test_clock_drift.c ../libmobile/clock_drift.c
 
 test_clock_drift_LDADD = -lm
+
+# the parser on the captures in clock_ntp/ (make check); the _hooks build also runs the NTP
+# helper against fake timedatectl programs: test_clock_ntp_hooks --helper <case> <work dir>
+test_clock_ntp_SOURCES = test_clock_ntp.c ../libmobile/clock_ntp_parse.c
+test_clock_ntp_LDADD = -lm
+test_clock_ntp_hooks_SOURCES = test_clock_ntp.c ../libmobile/clock_ntp_parse.c ../libmobile/clock_ntp.c dummy.c
+test_clock_ntp_hooks_CPPFLAGS = $(AM_CPPFLAGS) -DTEST_NTP_HOOKS
+test_clock_ntp_hooks_LDADD = \
+	$(COMMON_LA) \
+	$(top_builddir)/src/liboptions/liboptions.a \
+	$(top_builddir)/src/liblogging/liblogging.a \
+	$(LIBOSMOCC_LIBS) \
+	$(LIBOSMOCORE_LIBS) \
+	-lm -lpthread
 
 test_filter_SOURCES = test_filter.c dummy.c
 
@@ -407,8 +423,9 @@ test_ermes_sched_seed_channel_ban_CPPFLAGS = $(AM_CPPFLAGS) -DTEST_SEED_CHANNEL_
 
 # make check: the scenarios through the real scheduler and the invariant checker, and each seeded
 # bug caught on its scenario
-check-local: test_ermes_sched test_ermes_sched_seed_text16 test_ermes_sched_seed_page_first test_ermes_sched_seed_channel_ban
+check-local: test_ermes_sched test_ermes_sched_seed_text16 test_ermes_sched_seed_page_first test_ermes_sched_seed_channel_ban test_clock_ntp
 	$(srcdir)/ermes_sched/run.sh $(builddir) $(srcdir)/ermes_sched
+	$(builddir)/test_clock_ntp $(srcdir)/clock_ntp
 
 test_lte_cell_SOURCES = test_lte_cell.c
 
