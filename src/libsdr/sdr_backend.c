@@ -22,6 +22,7 @@
 #include <sys/un.h>
 #include <sys/mman.h>
 #include "sdr_backend.h"
+#include "sdr_priority.h"
 
 #define MAX_PROGRAMS	SDR_ENGINE_MAX_GROUPS
 
@@ -196,6 +197,9 @@ static void *control_thread(void *arg)
 	struct pollfd pfd[MAX_PROGRAMS + 2];
 	int idx[MAX_PROGRAMS + 2];
 
+	/* the programs' requests (register, retune): auxiliary, the samples go through the shared
+	 * rings, not here */
+	sdr_priority_normal();
 	for (;;) {
 		int n = 0, i;
 

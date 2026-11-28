@@ -32,6 +32,7 @@ enum paging_signal;
 #include "sdr_lo.h"
 #include "sdr.h"
 #include "sdr_config.h"
+#include "sdr_priority.h"
 #ifdef HAVE_SOAPY
 #include "soapy.h"
 #include <SoapySDR/Constants.h>
@@ -154,6 +155,13 @@ void sdr_config_print_help(void)
 	printf("        IQ level, peak and clipping counters over every SDR sample (the\n");
 	printf("        status). They cost ~4 %% of a core at 10 MS/s on a PC, more on a\n");
 	printf("        small board. (default = on)\n");
+	printf("    --sdr-realtime rt | nice | off\n");
+	printf("        The priority of the threads on the radio path (the main loop making the\n");
+	printf("        samples, TX/RX streaming, the device driver's), so other load on the PC\n");
+	printf("        does not delay the TX feed: rt = real-time SCHED_FIFO if the process may\n");
+	printf("        (CAP_SYS_NICE: sudo setcap cap_sys_nice+ep <program>, or an rtprio limit\n");
+	printf("        in /etc/security/limits.conf), else nice -10 if it may, else normal; nice\n");
+	printf("        = only that; off = normal. Best effort, logged once. (default = rt)\n");
 	printf("    --sdr-backend <socket>\n");
 	printf("        Do not open a device: register the channels on an SDR backend that\n");
 	printf("        owns the radio (docs/SDR-BACKEND.md). '@name' is an abstract socket.\n");
@@ -340,6 +348,7 @@ void sdr_config_print_hotkeys(void)
 #define	OPT_SDR_RTL_CORRECTION	1557
 #define	OPT_SDR_RTL_BIAS_TEE	1558
 #define	OPT_SDR_RTL_DIRECT_SAMPLING 1559
+#define	OPT_SDR_REALTIME	1560
 
 void sdr_config_add_options(void)
 {
@@ -416,6 +425,7 @@ void sdr_config_add_options(void)
 	option_add(OPT_SDR_FILTER_BANK, "sdr-filter-bank", 1);
 	option_add(OPT_SDR_BACKEND, "sdr-backend", 1);
 	option_add(OPT_SDR_IQ_STATUS, "sdr-iq-status", 1);
+	option_add(OPT_SDR_REALTIME, "sdr-realtime", 1);
 #ifdef HAVE_RTLSDR
 	option_add(OPT_SDR_RX_RTL, "sdr-rx-rtl", 0);
 	option_add(OPT_SDR_RTL_BIAS_TEE, "sdr-rtl-bias-tee", 1);
@@ -574,6 +584,18 @@ int sdr_config_handle_options(int short_option, int argi, char **argv)
 	case OPT_SDR_BACKEND:
 		sdr_config->backend = options_strdup(argv[argi]);
 		use_sdr = 1;
+		break;
+	case OPT_SDR_REALTIME:
+		if (!strcmp(argv[argi], "rt"))
+			sdr_config->realtime = SDR_PRIORITY_RT;
+		else if (!strcmp(argv[argi], "nice"))
+			sdr_config->realtime = SDR_PRIORITY_NICE;
+		else if (!strcmp(argv[argi], "off"))
+			sdr_config->realtime = SDR_PRIORITY_OFF;
+		else {
+			fprintf(stderr, "--sdr-realtime: 'rt', 'nice' or 'off', not '%s'\n", argv[argi]);
+			return -EINVAL;
+		}
 		break;
 	case OPT_SDR_IQ_STATUS:
 		if (!strcmp(argv[argi], "on"))

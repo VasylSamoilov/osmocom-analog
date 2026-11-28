@@ -71,6 +71,37 @@ Each driver's options exist only when the program is built with it (configure
 
 Why not SoapySDR for the RTL: the same librtlsdr calls (section E), less CPU (no second ring and conversion thread in SoapyRTLSDR), and libsdr knows exactly what was set. `--sdr-rx-soapy` / `--sdr-soapy driver=rtlsdr` keep working, with the same centre correction.
 
+## Thread priorities (`sdr_priority.c`, `--sdr-realtime rt|nice|off`)
+
+Best effort, not a real-time system. The aim is that ordinary load on the PC, such as a parallel build, does not delay the TX feed. The TX buffer is about 48 ms (UHD).
+
+`sdr_open()` raises the main thread before it opens the device, when a device driver or a backend is given. Every thread created afterwards inherits the priority: the driver's own threads, and libsdr's TX and RX threads.
+
+The mode is set by `--sdr-realtime` (default `rt`):
+- **`rt`:** SCHED_FIFO priority 10. That is above every normal thread and below the kernel's interrupt threads (50) and PipeWire (about 88). The process needs CAP_SYS_NICE or an rtprio limit; with a lower rtprio limit, that limit is used. If neither is there, it falls back to `nice`.
+- **`nice`:** nice -10 (or down to what RLIMIT_NICE allows). If that is not allowed either, the priority stays normal.
+- **`off`:** normal priority.
+
+One log line says what was got and how to allow more. A missing right never stops the start.
+
+To allow real-time priority, do one of these:
+- `sudo setcap cap_sys_nice+ep <program>`. Do it again after every build: the file is replaced. A binary with a capability ignores `LD_LIBRARY_PATH`.
+- Set an rtprio limit in `/etc/security/limits.conf`. UHD's package already ships `@usrp - rtprio 99` in `/etc/security/limits.d/uhd.conf`, so `sudo usermod -aG usrp <user>` is enough. Log in again afterwards.
+
+What each thread gets, in order of importance:
+
+| Thread | Priority | Why |
+|---|---|---|
+| libsdr's TX thread (`sdr_write_child`), and the driver's TX streaming (UHD's libusb / transport threads, SoapySDR's) | radio (inherited) | The device's buffer must never run dry. It blocks in `send()` or sleeps 50-200 µs when the ring is empty. |
+| main loop: TX first, then RX | radio (the main thread) | Each pass makes the TX samples first: the scheduler, the batch build, modulation, the TX channelizer. Only then does it read RX and decode up to one buffer (`process_sender_audio()`). A long RX decode therefore never comes before the TX of its pass. A pass shorter than 100 µs sleeps for the rest of it; a pass with nothing to do takes microseconds. With an SDR the loop never runs as a batch (unpaced), so it does not spin. The kernel's RT throttling (95 % per second) is the last guard. |
+| libsdr's RX thread (`sdr_read_child`), the driver's RX streaming, librtlsdr's async reader (`rtl.c`) | radio (inherited) | The device must be drained in time (no overflows). Decoding may lag: libsdr's RX ring (about 0.8 s) holds the samples meanwhile. |
+| UHD control thread (`uhd_ctl_main`: sensors, device time) | normal (`sdr_priority_normal()`) | Auxiliary. Its lock (`uhd_ctl_lock`) is priority-inheriting: a retune from the radio path that waits for one USB read lifts the holder meanwhile. Streaming does not take that lock. |
+| backend control thread (`sdr_backend.c`: register, retune) | normal | Auxiliary. The samples go through the shared rings, not through this thread. |
+| NTP helper (`clock_ntp.c`) | SCHED_IDLE, nice 10 | Auxiliary. It runs `timedatectl` (its children inherit the priority). |
+| ERMES book save (`book.c`) | normal | Writes the book: `fsync()` waited tens of ms for the disk on the main loop, 82 ms on air under a parallel build. |
+
+The old `-r/--realtime <prio>` (libmobile, SCHED_RR for the main thread from the start of the loop) still applies on top of this when it is given.
+
 ## Goal
 
 One radio, many networks: an SDR backend owns the device; the programs (nmt,
