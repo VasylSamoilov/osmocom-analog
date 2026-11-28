@@ -424,8 +424,9 @@ it has all the data, see `docs/SSI_TIME_RULES.md`):
 - At acquisition it takes the minute from the cycle number and the first
   SSI time word it sees: 0000 gives the hour (the weekday stays Mo), 0001
   the weekday (the hour stays 0).
-- Later, not at once, it takes the other type too and then shows the full
-  time and date (2026-11-28, the default `hold` schedule, real time). Its
+- Minutes later (roughly 5 to 20, not measured) it takes the other type
+  too and then shows the full time and date (2026-11-28, the default
+  `hold` schedule, real time). Its
   own clock then runs on. Earlier short tests ended before the second word
   and looked like "one word only"; three earlier cases where the hour came
   complete only after a while fit this.
