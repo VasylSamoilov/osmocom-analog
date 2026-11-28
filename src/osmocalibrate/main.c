@@ -112,7 +112,8 @@ static void print_help(const char *arg0)
 	printf("  %s --sdr-uhd --sdr-rx-gain 50 --sdr-rx-antenna RX2\n", arg0);
 	printf("  %s --sdr-uhd --band all          Every GSM and LTE band in reach\n", arg0);
 	printf("  %s --sdr-uhd --band 900,lte3,lte8\n", arg0);
-	printf("  %s --sdr-soapy driver=rtlsdr --band 900 --arfcn 76\n", arg0);
+	printf("  %s --sdr-rx-rtl --sdr-rx-gain 40 --band 900 --arfcn 76\n", arg0);
+	printf("  %s --sdr-soapy --sdr-device-args driver=rtlsdr --band 900 --arfcn 76\n", arg0);
 	printf("  %s --sdr-uhd -j                  Output JSON for scripting\n", arg0);
 }
 
@@ -557,6 +558,11 @@ static const device_rule_t *device_rule(void)
 	const char *args = sdr_config->device_args ? sdr_config->device_args : "";
 	int n = sizeof(device_rules) / sizeof(device_rules[0]);
 
+	/* --sdr-rx-rtl: the RTL-SDR's rule */
+	if (sdr_config->rtl || sdr_config->rx_rtl)
+		for (int i = 0; i < n - 1; i++)
+			if (device_rules[i].args && !strcmp(device_rules[i].args, "rtlsdr"))
+				return &device_rules[i];
 	for (int i = 0; i < n - 1; i++) {
 		if (device_rules[i].uhd) {
 			if (sdr_config->uhd)

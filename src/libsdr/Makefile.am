@@ -11,7 +11,8 @@ libsdr_a_SOURCES = \
 	sdr_client.c \
 	sdr_bands.c \
 	sdr_lo.c \
-	sdr_status.c
+	sdr_status.c \
+	rtl_centre.c
 
 AM_CPPFLAGS += -DHAVE_SDR
 
@@ -26,8 +27,14 @@ if HAVE_SOAPY
 AM_CPPFLAGS += -DHAVE_SOAPY
 
 libsdr_a_SOURCES += \
-	soapy.c \
-	rtl_direct.c
+	soapy.c
+endif
+
+if HAVE_RTLSDR
+AM_CPPFLAGS += -DHAVE_RTLSDR
+
+libsdr_a_SOURCES += \
+	rtl.c
 endif
 
 if HAVE_RPITX

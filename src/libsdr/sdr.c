@@ -47,6 +47,9 @@ enum paging_signal;
 #ifdef HAVE_RPITX
 #include "rpitx.h"
 #endif
+#ifdef HAVE_RTLSDR
+#include "rtl.h"
+#endif
 #include "../liblogging/logging.h"
 #include "../libchannels/channelizer.h"
 #include "../libchannels/pfb.h"
@@ -67,7 +70,7 @@ int sdr_rx_overflow = 0;
 
 static int tx_driver;  /* 0=none, 1=uhd, 2=soapy, 3=rpitx */
 static double tx_band_shift, rx_band_shift;	/* the band (channels = 0) above the device's centre: retune keeps it */
-static int rx_driver;  /* 0=none, 1=uhd, 2=soapy */
+static int rx_driver;  /* 0=none, 1=uhd, 2=soapy, 4=rtl (librtlsdr) */
 
 /* rpitx sends the phase of the IQ signal on one carrier (see rpitx.c):
  * no DC offset to avoid, at most two carriers, the second one weaker. */
@@ -526,7 +529,9 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 		int tx_wide = tx_bw_given && tx_bw >= sdr->tx_rate + 2.0 * fabs(sdr_lo_offset_auto(sdr->tx_rate));
 		int rx_wide = rx_bw_given && rx_bw >= sdr->rx_rate + 2.0 * fabs(sdr_lo_offset_auto(sdr->rx_rate));
 		int tx_applies = tx_uhd || (!sdr_tx_is_rpitx() && (tx_given || tx_wide));
-		int rx_applies = rx_uhd || rx_given || rx_wide;
+		/* the RTL (librtlsdr) has no tuning stage after the LO: no offset applies */
+		int rx_rtl = split ? sdr_config->rx_rtl : sdr_config->rtl;
+		int rx_applies = !rx_rtl && (rx_uhd || rx_given || rx_wide);
 		int tx_fits = !sdr->rule_tx->uhd_mcr || sdr_uhd_lo_fits(sdr->tx_rate);
 		int rx_fits = !sdr->rule_rx->uhd_mcr || sdr_uhd_lo_fits(sdr->rx_rate);
 
@@ -1203,6 +1208,14 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 			rx_driver = 2;
 		}
 #endif
+#ifdef HAVE_RTLSDR
+		if (sdr_config->rx_rtl) {
+			rc = rtl_open(sdr_config->rx_device_args, actual_rx_center, (double)sdr_config->rx_samplerate, sdr_config->rx_gain, lo_bandwidth("RX", sdr_config->rx_bandwidth, sdr_config->rx_bandwidth_given || sdr_config->bandwidth_given, &sdr->lo_rx, sdr->rx_rate, sdr->rule_rx, sdr->span_rx), sdr->lo_rx.lo_offset);
+			if (rc)
+				goto error;
+			rx_driver = 4;
+		}
+#endif
 	} else {
 		/* Single-device mode (including TX-only / RX-only): existing dispatch */
 #ifdef HAVE_UHD
@@ -1238,6 +1251,15 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 			if (rc)
 				goto error;
 			tx_driver = 3;
+		}
+#endif
+#ifdef HAVE_RTLSDR
+		/* RX only (sdr_configure() made it so) */
+		if (sdr_config->rtl && actual_rx_center != 0.0) {
+			rc = rtl_open(sdr_config->device_args, actual_rx_center, (double)sdr_config->samplerate, sdr_config->rx_gain, unified_bandwidth(sdr, 0, 1), sdr->lo_rx.lo_offset);
+			if (rc)
+				goto error;
+			rx_driver = 4;
 		}
 #endif
 	}
@@ -1289,6 +1311,11 @@ int sdr_set_rx_frequency(double freq)
 #ifdef HAVE_SOAPY
 	if (rx_driver == 2)
 		rc = soapy_set_rx_frequency(freq);
+	else
+#endif
+#ifdef HAVE_RTLSDR
+	if (rx_driver == 4)
+		rc = rtl_set_rx_frequency(freq);
 	else
 #endif
 		LOGP(DSDR, LOGL_ERROR, "Cannot set RX frequency: no SDR backend active\n");
@@ -1370,6 +1397,10 @@ int sdr_set_rx_rate(void *inst, int rate)
 #ifdef HAVE_SOAPY
 	if (rx_driver == 2)
 		rc = soapy_set_rx_rate((double)rate, bw);
+#endif
+#ifdef HAVE_RTLSDR
+	if (rx_driver == 4)
+		rc = rtl_set_rx_rate((double)rate, bw);
 #endif
 	if (rc < 0)
 		return rc;
@@ -1489,6 +1520,10 @@ static long sdr_rx_take_gap(void)
 #ifdef HAVE_SOAPY
 	if (rx_driver == 2)
 		return soapy_rx_take_gap();
+#endif
+#ifdef HAVE_RTLSDR
+	if (rx_driver == 4)
+		return rtl_rx_take_gap();
 #endif
 	return 0;
 }
@@ -1789,6 +1824,13 @@ static void *sdr_read_child(void *arg)
 			if (rx_driver == 2)
 				count = soapy_receive(sdr->thread_read.buffer2, num);
 #endif
+#ifdef HAVE_RTLSDR
+			if (rx_driver == 4) {
+				count = rtl_receive(sdr->thread_read.buffer2, num);
+				if (count > 0)
+					sdr_status_hw_rx_accumulate(sdr->thread_read.buffer2, count);
+			}
+#endif
 			if (bias_count >= 0)
 				sdr_bias(sdr->thread_read.buffer2, count);
 			got = count;
@@ -1941,6 +1983,15 @@ int sdr_start(void *inst)
 	if (tx_driver == 2 || rx_driver == 2)
 		rc = soapy_start();
 #endif
+#ifdef HAVE_RTLSDR
+	if (rx_driver == 4) {
+		int r = rtl_start();
+
+		/* alone it decides; with a TX driver only its failure counts */
+		if (r || tx_driver == 0)
+			rc = r;
+	}
+#endif
 #ifdef HAVE_RPITX
 	if (tx_driver == 3)
 		rc = rpitx_start();
@@ -2025,6 +2076,10 @@ void sdr_close(void *inst)
 #ifdef HAVE_SOAPY
 	if (tx_driver == 2 || rx_driver == 2)
 		soapy_close();
+#endif
+#ifdef HAVE_RTLSDR
+	if (rx_driver == 4)
+		rtl_close();
 #endif
 
 #ifdef HAVE_RPITX
@@ -2804,6 +2859,15 @@ int sdr_query_caps(sdr_caps_t *caps)
 						  caps->rx_gain_names, sizeof(caps->rx_gain_names)) < 0) {
 				LOGP(DSDR, LOGL_NOTICE, "Could not query RX gain info from SoapySDR\n");
 			}
+		}
+#endif
+#ifdef HAVE_RTLSDR
+		if (sdr_config->split_mode ? sdr_config->rx_rtl : sdr_config->rtl) {
+			if (rtl_query_info(rx_args, &caps->rx_freq_min, &caps->rx_freq_max,
+					   &caps->rx_gain_min, &caps->rx_gain_max) < 0)
+				LOGP(DSDR, LOGL_NOTICE, "Could not query the RTL-SDR's RX range\n");
+			else
+				snprintf(caps->rx_gain_names, sizeof(caps->rx_gain_names), "TUNER");
 		}
 #endif
 	}

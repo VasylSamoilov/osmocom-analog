@@ -87,6 +87,7 @@ static const sdr_device_rule_t device_rules[] = {
 	/* RTL2832U: its FIR runs at 28.8 MHz, flat to +-0.85 MHz at any rate; the tuner picks its
 	 * filter from the rate */
 	{ "RTL-SDR", SDR_API_SOAPY, "rtlsdr", 0.40, 0.85e6, 0.0, 0.0, 0.0, 0, 1 },
+	{ "RTL-SDR (librtlsdr)", SDR_API_RTL, NULL, 0.40, 0.85e6, 0.0, 0.0, 0.0, 0, 1 },
 	/* LMS7002M: 75 dB to +-0.30; its LPF at least 1.4 MHz, the span x 1.2 */
 	{ "LimeSDR", SDR_API_SOAPY, "lime", 0.30, 0.0, 0.0, 1.2, 1.4e6, 0, 0 },
 	/* AD9363: about 59 dB to +-0.40 (to measure) */
