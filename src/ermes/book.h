@@ -40,8 +40,13 @@ typedef struct ermes_subscriber {
 	int		lastnum;	/* subscribed to the automatic retransmission of the last
 					 * message number (-2 §4.3.1.3.3 p.20, -3 §6.1.3.12 p.41: "a
 					 * flag ... in the MS's AdC records database"); 0 = no */
-	double		last_sent;	/* network time of the last page sent to it, 0 = none yet
-					 * in this run (not saved) */
+	double		last_sent;	/* network time of the last page or automatic lastnum sent
+					 * to it (or of a lastnum dropped for lack of room): the
+					 * --lastnum-interval counts from it; 0 = none yet in this
+					 * run (not saved) */
+	double		lastnum_pending;	/* network time of the first batch in which its due
+					 * automatic lastnum could have gone (--lastnum-ttl
+					 * counts from it); 0 = none pending (not saved) */
 	/* the profile of the MS AdC records database (ETS 300 133-3 Table 62 p.153); -1 / 0 = not
 	 * given: no restriction */
 	int		type;		/* type of receiver: paging category it takes at most, 0 tone,

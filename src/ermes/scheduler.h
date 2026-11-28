@@ -38,9 +38,12 @@ extern int ermes_group_fig16;
 extern int ermes_utc_relock;
 
 /* --lastnum-interval: seconds from the last page to a receiver with lastnum=1 in the book until
- * the network sends it its latest message number by itself, at low traffic (ETS 300 133-2
- * §4.3.1.3.3 p.20, -3 §6.1.3.12 p.41: interval and low traffic set by the operator) */
+ * the network sends it its latest message number by itself, in the room a batch has spare (ETS
+ * 300 133-2 §4.3.1.3.3 p.20, -3 §6.1.3.12 p.41: interval and low traffic set by the operator).
+ * --lastnum-ttl: seconds a due lastnum waits for room from its first chance (a batch of its
+ * receiver while it listens); then it is dropped and tried again after the next interval. */
 extern double ermes_lastnum_interval;
+extern double ermes_lastnum_ttl;
 
 /* --test-signal: the transmitter sends this data stream of ETS 300 133-6 §6 instead of batches
  * (NULL = normal operation); no pages */
@@ -49,6 +52,9 @@ extern const struct ermes_test_signal *ermes_test_signal;
 #define ERMES_LASTNUM_INTERVAL_S	3600.0
 #define ERMES_LASTNUM_INTERVAL_MIN_S	60.0
 #define ERMES_LASTNUM_INTERVAL_MAX_S	86400.0
+#define ERMES_LASTNUM_TTL_S		600.0
+#define ERMES_LASTNUM_TTL_MIN_S		10.0
+#define ERMES_LASTNUM_TTL_MAX_S		86400.0
 
 /* Build the next batch of the channel into ermes->batch_bits: its system information, the
  * pages it carries (taken off the queue) and the continued part of a long message. The first

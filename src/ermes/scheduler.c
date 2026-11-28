@@ -42,6 +42,7 @@ double ermes_clock_offset = 0.0;
 double ermes_tx_latency = -1.0;	/* < 0: dsp_buffer */
 int ermes_group_fig16 = 0;
 double ermes_lastnum_interval = ERMES_LASTNUM_INTERVAL_S;
+double ermes_lastnum_ttl = ERMES_LASTNUM_TTL_S;
 const struct ermes_test_signal *ermes_test_signal = NULL;
 
 /* Network time (seconds since the epoch) at the start of the batch being built: the start of
@@ -270,7 +271,7 @@ static int in_group_call(uint32_t local_address)
 }
 
 /* a page held by its FIFO keys (at=, cycle=, ssn=) and not started: it does not hold group calls
- * or the automatic lastnum while it waits */
+ * or cancel the automatic lastnum while it waits */
 static int held(const ermes_msg_t *m, const ermes_t *ermes, double net_now)
 {
 	if (m->sent)
@@ -424,31 +425,59 @@ static double long_gap_max(const ermes_msg_t *m)
 }
 
 /* Automatic retransmission of the last message number (ETS 300 133-2 §4.3.1.3.3 p.20: "assumed to
- * take place during low traffic time", optional, per subscriber; -3 §6.1.3.12 p.41: a flag in the
- * receiver's record, "the last message number may be automatically sent ... Transmission intervals
- * shall be determined by the network operator. The low traffic time shall be defined by the
- * network operator"). Ours: low traffic = the network's queue is empty (nothing waiting, no
- * retransmission or long message under way, no group call); then a receiver with lastnum=1 whose
- * last page (or lastnum) was --lastnum-interval ago gets a lastnum page, queued with priority 3 so
- * it never delays other traffic. One a batch. "Only when the message number is provided": a
- * receiver that got no number yet gets none. */
-static void lastnum_auto(ermes_t *ermes, double net_now)
+ * take place during low traffic time", optional, per subscriber, "only ... when the message number
+ * is provided"; -3 §6.1.3.12 p.41: a flag in the receiver's record, "the last message number may
+ * be automatically sent ... Transmission intervals shall be determined by the network operator.
+ * The low traffic time shall be defined by the network operator"; -3 Table E.8 Note 6 p.247: not
+ * for group calls). Ours: low traffic = the room a batch has spare. A batch is first made of the
+ * real traffic as always; then, as filler, the receivers of its type that are due (lastnum=1, a
+ * number given, --lastnum-interval since their last page or lastnum) and listen now get a lastnum
+ * (AII 1, AIT 100, AIN 0001, AIF zero length: -4 Table 15 p.22) if it fits without costing a
+ * codeblock (ermes_build_batch_fill). The longest overdue first. One that does not fit stays
+ * pending; --lastnum-ttl after its first chance it is dropped and tried again an interval later.
+ * A page to the receiver waiting (also a retransmission or a group call it is in) cancels it: the
+ * page carries the number. Pages held by at=, cycle=, ssn= do not. */
+
+/* 1 if a page to the receiver is waiting (not held by its FIFO keys) or a group call it is in has
+ * not sent it its pointer yet */
+static int lastnum_page_waiting(const ermes_subscriber_t *s, const ermes_t *ermes, double net_now)
 {
-	ermes_page_opts_t opts = ermes_default_opts;
-	ermes_subscriber_t *s;
-	ermes_msg_t *m;
+	const ermes_msg_t *m;
 	int i;
 
-	if (ermes->carry.count || ermes->group_ctap >= 0)
-		return;
-	/* pages held for a later time (at=, cycle=, ssn=) do not count as traffic */
+	if (s->opid < 0 && in_group_call(s->local_address))
+		return 1;
 	for (m = ermes_queue.head; m; m = m->next) {
-		if (!held(m, ermes, net_now))
-			return;
-	}
-	for (i = 0; (s = ermes_book_entry(i)); i++) {
-		if (!s->lastnum || !s->number)
+		if (m->group) {
+			if (s->opid >= 0)
+				continue;
+			for (i = 0; i < m->group->num; i++) {
+				if (m->group->member[i] == s->local_address && !m->group->done[i])
+					return 1;
+			}
 			continue;
+		}
+		if (m->page.local_address == s->local_address && ERMES_PAGE_OPID(&m->page) == s->opid
+		 && !held(m, ermes, net_now))
+			return 1;
+	}
+	return 0;
+}
+
+/* Every batch: the due lastnums, their cancels and drops; the ones that may go in this batch into
+ * fill[] (longest overdue first) with their book entries in who[]. Returns how many. */
+static int lastnum_fillers(ermes_t *ermes, const ermes_batch_time_t *t, double net_now, int group,
+			   ermes_page_t *fill, ermes_subscriber_t **who, int max)
+{
+	ermes_subscriber_t *s;
+	int i, j, n = 0;
+
+	for (i = 0; (s = ermes_book_entry(i)); i++) {
+		/* a common temporary address is no receiver's: never (-3 Table E.8 Note 6 p.247) */
+		if (!s->lastnum || !s->number || ermes_is_cta(s->local_address)) {
+			s->lastnum_pending = 0;
+			continue;
+		}
 		/* the interval counts from the start of the run for a receiver not paged since */
 		if (!s->last_sent) {
 			s->last_sent = net_now;
@@ -456,21 +485,47 @@ static void lastnum_auto(ermes_t *ermes, double net_now)
 		}
 		if (net_now - s->last_sent < ermes_lastnum_interval)
 			continue;
-		if (!ermes_scheduler_reachable(s->local_address, s->opid))
+		if (lastnum_page_waiting(s, ermes, net_now)) {
+			if (s->lastnum_pending)
+				LOGP_CHAN(DERMES, LOGL_INFO, "Automatic lastnum to %s cancelled: a page to it is waiting, it carries the number.\n",
+					  ermes_book_name(s->local_address, s->opid));
+			s->lastnum_pending = 0;
 			continue;
-		opts.category = ERMES_CAT_TONE;
-		opts.last_number = 1;
-		opts.priority = ERMES_PRIORITY_LOW;
-		opts.retransmit = 0;
-		opts.submessage = 0;
-		opts.external = (s->opid >= 0);
-		opts.opid = s->opid;
-		LOGP_CHAN(DERMES, LOGL_NOTICE, "Low traffic: %s has lastnum=1 and no page for %.0f s, its latest message number %d is sent again (ETS 300 133-2 §4.3.1.3.3).\n",
-			  ermes_book_name(s->local_address, s->opid), net_now - s->last_sent, s->number);
-		s->last_sent = net_now;
-		ermes_queue_page(&ermes_queue, s->local_address, &opts, "");
-		return;
+		}
+		if (s->lastnum_pending && net_now - s->lastnum_pending >= ermes_lastnum_ttl) {
+			LOGP_CHAN(DERMES, LOGL_NOTICE, "Automatic lastnum to %s dropped: no room in its batches for %.0f s (--lastnum-ttl); next try in %.0f s.\n",
+				  ermes_book_name(s->local_address, s->opid), net_now - s->lastnum_pending, ermes_lastnum_interval);
+			s->lastnum_pending = 0;
+			s->last_sent = net_now;
+			continue;
+		}
+		/* this batch: its type, a channel of its frequency subset, a cycle it listens in (the
+		 * checks of the real pages); none in a batch of a group call */
+		if (group || ermes_address_batch(s->local_address) != t->batch
+		 || !fsn_on_channel(ermes, s->local_address, s->opid)
+		 || !ermes_book_active_cycle(s->local_address, s->opid, t->cycle))
+			continue;
+		if (!s->lastnum_pending)
+			s->lastnum_pending = net_now;
+		if (n == max)
+			continue;
+		/* longest overdue first: the earliest last page (the interval is the same for all) */
+		for (j = n; j > 0 && who[j - 1]->last_sent > s->last_sent; j--) {
+			who[j] = who[j - 1];
+			fill[j] = fill[j - 1];
+		}
+		who[j] = s;
+		memset(&fill[j], 0, sizeof(fill[j]));
+		fill[j].local_address = s->local_address;
+		fill[j].category = ERMES_CAT_TONE;
+		fill[j].last_number = 1;
+		fill[j].external = (s->opid >= 0);
+		fill[j].opid = (s->opid >= 0) ? s->opid : 0;
+		/* the latest number (no page to it in this batch: that cancels it) */
+		fill[j].number = ermes_number_peek(s->local_address, s->opid, -1);
+		n++;
 	}
+	return n;
 }
 
 /* this batch, for group_pages and group_sent: the codeword count at its start + 1 (0 = never) */
@@ -567,6 +622,13 @@ static void group_sent(ermes_t *ermes, const ermes_batch_time_t *t, const ermes_
 			}
 			s->left--;
 			s->last_pointer_at = batch_id(ermes);
+			/* the pointer carries its number: the automatic lastnum's interval starts again */
+			{
+				ermes_subscriber_t *b = ermes_book_find(pages[i].local_address, -1, 0);
+
+				if (b)
+					b->last_sent = net_now;
+			}
 			LOGP_CHAN(DERMES, LOGL_NOTICE, "Group call to %s: stage 2, %s; at minute %d, subsequence %d, time slot %d\n",
 				  ermes_print_address(pages[i].local_address), ermes_page_str(&pages[i]), t->cycle, t->ssn, t->slot);
 			continue;
@@ -654,11 +716,13 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 {
 	ermes_batch_time_t t;
 	ermes_ssi_t ssi;
-	ermes_page_t pages[MAX_PAGES];
+	ermes_page_t pages[MAX_PAGES], fill[MAX_PAGES];
 	ermes_msg_t *msgs[MAX_PAGES], *m;
+	ermes_subscriber_t *fill_who[MAX_PAGES];
+	int fill_taken[MAX_PAGES];
 	struct timeval tv;
 	double now, net_now;
-	int n = 0, sent, i, carried, prio, ahead, group;
+	int n = 0, nfill = 0, sent, i, carried, prio, ahead, group;
 
 	/* a base station test signal (ETS 300 133-6 §6): the stream only, no batches, no UTC grid */
 	if (ermes_test_signal) {
@@ -693,7 +757,6 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 	now = tv.tv_sec + tv.tv_usec / 1e6;
 	net_now = network_time(ermes);
 	ctap_update(ermes, net_now);
-	lastnum_auto(ermes, net_now);
 	if (ermes->group_ctap < 0 && !ermes->carry.count)
 		group_start(ermes);
 	group = (ermes->group_ctap >= 0);
@@ -765,13 +828,29 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 		}
 	}
 
+	/* the automatic lastnums due, as filler in the room the batch has spare */
+	nfill = lastnum_fillers(ermes, &t, net_now, group, fill, fill_who, MAX_PAGES - n);
+
 	carried = ermes->carry.count;
-	sent = ermes_build_batch(&ermes->net, &t, &ssi, pages, n, &ermes->carry, ermes->batch_bits);
+	sent = ermes_build_batch_fill(&ermes->net, &t, &ssi, pages, n, fill, nfill, fill_taken, &ermes->carry,
+				      ermes->batch_bits);
 	if (sent < 0) {
 		LOGP_CHAN(DERMES, LOGL_ERROR, "Failed to build batch %c, sending it idle.\n", ermes_batch_name(t.batch));
 		ermes->carry.count = 0;
 		sent = ermes_build_batch(&ermes->net, &t, &ssi, NULL, 0, NULL, ermes->batch_bits);
 		n = 0;
+		nfill = 0;
+	}
+	for (i = 0; i < nfill; i++) {
+		ermes_subscriber_t *s = fill_who[i];
+
+		if (!fill_taken[i])
+			continue;
+		LOGP_CHAN(DERMES, LOGL_NOTICE, "Automatic lastnum sent to %s, %.0f s after its last page or lastnum, in spare room: %s; at minute %d, subsequence %d, time slot %d\n",
+			  ermes_book_name(s->local_address, s->opid), net_now - s->last_sent, ermes_page_str(&fill[i]),
+			  t.cycle, t.ssn, t.slot);
+		s->last_sent = net_now;
+		s->lastnum_pending = 0;
 	}
 	if (carried)
 		LOGP_CHAN(DERMES, LOGL_INFO, "Batch %c continues a message: %d codewords%s\n", ermes_batch_name(t.batch),

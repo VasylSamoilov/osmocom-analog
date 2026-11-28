@@ -180,4 +180,16 @@ typedef struct ermes_carry {
 int ermes_build_batch(const ermes_network_t *net, const ermes_batch_time_t *t, const ermes_ssi_t *ssi,
 		      const ermes_page_t *pages, int num_pages, ermes_carry_t *carry, uint8_t *bits);
 
+/* The same, then fillers (the automatic lastnum, -4 Table 15 p.22) in the room the pages left:
+ * only when all pages were taken, none runs on, the batch does not end with the rest of an earlier
+ * message and does not need a PAD (a group call stage, a continued message alone); each only if
+ * its initial address does not reduce the codeblocks K (Table 1 p.13: not when J = 1) and its
+ * whole message fits in the free codewords. They are tried in the order given, each whole or not
+ * at all; fill_taken[i] = 1 for the ones sent. On the air they take the same order as the pages
+ * (initial addresses descending, messages ascending). Individual initial addresses of this batch
+ * type only. Returns the number of pages sent, as ermes_build_batch. */
+int ermes_build_batch_fill(const ermes_network_t *net, const ermes_batch_time_t *t, const ermes_ssi_t *ssi,
+			   const ermes_page_t *pages, int num_pages, const ermes_page_t *fill, int num_fill,
+			   int *fill_taken, ermes_carry_t *carry, uint8_t *bits);
+
 #endif /* ERMES_FRAME_H */
