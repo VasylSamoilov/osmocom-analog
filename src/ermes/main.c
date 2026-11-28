@@ -94,6 +94,7 @@ static double start_time;
 #define OPT_BAI		285
 #define OPT_LASTNUM_TTL	286
 #define OPT_LONG_EXCLUSIVE 287
+#define OPT_NETWORK_VERSION 288
 
 void print_help(const char *arg0)
 {
@@ -137,9 +138,18 @@ void print_help(const char *arg0)
 	printf("          alternate       zone/hour/date and day/month/year by turns every batch\n");
 	printf("          strict, pairs   0000 0001 ... / 0000 0000 0001 0001 ... every batch\n");
 	printf("          cycle           (ed.2) the 13 types of edition 2 5.3.2.1, one a batch\n");
-	printf("                          (network version 02.01, reserved ones zero): edition 1\n");
+	printf("                          (network version 02.01 or --network-version, reserved\n");
+	printf("                          ones zero): edition 1\n");
 	printf("                          pagers cannot use it\n");
 	printf("          zone-hour-date, day-month-year   only that type in every batch\n");
+	printf("    --network-version MM.SS\n");
+	printf("        (ed.2) The network's I1 version, 02.01 or later (ETS 300 133-4 ed.2\n");
+	printf("        4.6 p.14; 02.00 was never published), sent in the SSI as type 0010 in\n");
+	printf("        the cycle of the 13 SSI types, one a batch (5.3.2.1 p.16: the schedule\n");
+	printf("        of such a network; replaces --ssi hold). Needed for the types alpha2\n");
+	printf("        and numeric2, refused without it. Edition 1 pagers see SSI types they\n");
+	printf("        do not know: the NEC PA3E6-1A got no time and date from the cycle.\n");
+	printf("        (default: not set, an I1 01.00 network, no version sent)\n");
 	printf("    --ssi-hold <subsequences>\n");
 	printf("        With --ssi hold: subsequences each type is held. (default 1, as the real\n");
 	printf("        networks; %d = one minute, for tests)\n", ERMES_SUBSEQUENCES);
@@ -254,8 +264,9 @@ void print_help(const char *arg0)
 	printf("                   (the basic character set, long messages with AIT 001 in\n");
 	printf("                   all); numeric2|alpha2 (ed.2): edition 2 payloads (ETS\n");
 	printf("                   300 133-4 1997: optional sets with their indication, long\n");
-	printf("                   messages with AIT 000/110 first), only to receivers with\n");
-	printf("                   edition=2 in the book; lastnum; empty: -y. (transparent\n");
+	printf("                   messages with AIT 000/110 first), only with\n");
+	printf("                   --network-version and to receivers with edition=2 in the\n");
+	printf("                   book; lastnum; empty: -y. (transparent\n");
 	printf("                   and transparent2 are not supported.) The decoder reads\n");
 	printf("                   the payloads of both editions always.\n");
 	printf("          options  space-separated key=value pairs:\n");
@@ -294,6 +305,7 @@ static void add_options(void)
 	option_add(OPT_RETRANSMIT_WINDOW, "retransmit-window", 1);
 	option_add(OPT_GROUP_FIG16, "group-fig16", 0);
 	option_add(OPT_LONG_EXCLUSIVE, "long-exclusive", 0);
+	option_add(OPT_NETWORK_VERSION, "network-version", 1);
 	option_add(OPT_TX_LATENCY, "tx-latency", 1);
 	option_add(OPT_UTC_RELOCK, "utc-relock", 1);
 	option_add(OPT_SUBMESSAGE, "submessage", 1);
@@ -417,6 +429,19 @@ static int handle_options(int short_option, int argi, char **argv)
 	}
 	case OPT_GROUP_FIG16:
 		ermes_group_fig16 = 1;
+		break;
+	case OPT_NETWORK_VERSION:
+		ermes_network_version = ermes_parse_version(argv[argi]);
+		if (ermes_network_version < 0) {
+			fprintf(stderr, "Given network version '%s' is not MM.SS (each 0..127).\n", argv[argi]);
+			return -EINVAL;
+		}
+		/* §4.6.2 p.14: a network of 01.01 or lower sends no version; Table 2 note: 02.00 was
+		 * never published */
+		if (ermes_network_version < ERMES_VERSION_ED2) {
+			fprintf(stderr, "Given network version '%s': only 02.01 or later is sent (ETS 300 133-4 ed.2 4.6 p.14: 01.01 and lower are not transmitted, 02.00 was never published).\n", argv[argi]);
+			return -EINVAL;
+		}
 		break;
 	case OPT_LONG_EXCLUSIVE:
 		ermes_long_exclusive = 1;
@@ -661,6 +686,17 @@ int main(int argc, char *argv[])
 		rc = main_mobile_number_ask(station_id, "station ID (local address)");
 		if (rc)
 			return rc;
+	}
+
+	/* the version goes out in the cycle of the 13 SSI types (§5.3.2.1 p.16); the other
+	 * schedules do not send it */
+	if (ermes_network_version) {
+		if (ermes_ssi_mode == ERMES_SSI_HOLD)
+			ermes_ssi_mode = ERMES_SSI_CYCLE;
+		else if (ermes_ssi_mode != ERMES_SSI_CYCLE) {
+			fprintf(stderr, "--network-version is sent in the cycle of the 13 SSI types (ETS 300 133-4 ed.2 5.3.2.1): not with this --ssi test mode.\n");
+			return 0;
+		}
 	}
 
 	if (!num_kanal) {

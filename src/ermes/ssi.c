@@ -17,6 +17,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <stdio.h>
 #include "ssi.h"
 
 /* --ssi: the SSI schedule, ERMES_SSI_HOLD for a network (default), the others for tests (ssi.h) */
@@ -24,6 +25,16 @@ int ermes_ssi_mode = ERMES_SSI_HOLD;
 /* --ssi-hold: subsequences each type is held with --ssi hold (1 as the real networks; 5 = one
  * minute for tests) */
 int ermes_ssi_hold = 1;
+int ermes_network_version = 0;
+
+int ermes_parse_version(const char *s)
+{
+	int mvr, svr, len = 0;
+
+	if (sscanf(s, "%d.%d%n", &mvr, &svr, &len) != 2 || s[len] || mvr < 0 || mvr > 127 || svr < 0 || svr > 127)
+		return -1;
+	return ERMES_VERSION(mvr, svr);
+}
 
 /* --year-from: the year sent in the SSI (type 0001) moved into [ermes_year_from, +27] by whole
  * 28-year steps, so that pagers whose firmware calendar ends early (NEC: the Skyper counter
@@ -112,8 +123,12 @@ void ermes_ssi_select(const ermes_network_t *net, const ermes_batch_time_t *t, t
 		ssi->ssif = ermes_ssif_day_month_year(tm.tm_wday ? tm.tm_wday : 7, tm.tm_mon + 1, ermes_year(tm.tm_year + 1900));
 		break;
 	case ERMES_SSIT_IVR1:
-		/* a network that cycles the SSIT is an I1 version >= 02.01 one (§4.6.1 p.14) */
-		ssi->ssif = ermes_ssif_version(ERMES_IVR1_MAIN, ERMES_IVR1_SUB);
+		/* a network that cycles the SSIT is an I1 version >= 02.01 one (§4.6.1 p.14):
+		 * --network-version, or 02.01 for the test mode */
+		if (ermes_network_version)
+			ssi->ssif = ermes_ssif_version(ermes_network_version >> 7, ermes_network_version & 127);
+		else
+			ssi->ssif = ermes_ssif_version(ERMES_IVR1_MAIN, ERMES_IVR1_SUB);
 		break;
 	default:
 		/* reserved for future definition: no value is defined, all zero */

@@ -27,6 +27,7 @@
 #include "../libsample/sample.h"
 #include "../libmobile/sender.h"
 #include "queue.h"
+#include "ssi.h"
 #include "book.h"
 #include "scheduler.h"
 
@@ -258,6 +259,15 @@ static ermes_msg_t *new_msg(uint32_t local_address, const ermes_page_opts_t *opt
 	/* Types alpha2, numeric2: a long message in the form of edition 2, AIT 000 first (§10.4
 	 * p.33); alpha, numeric: edition 1, AIT 001 in all (-4 ed.1 §11.4 p.30) */
 	m->page.ed2 = opts->ed2 && !opts->last_number && (category == ERMES_CAT_NUMERIC || category == ERMES_CAT_ALPHA);
+	/* an edition 2 payload only in a network that says it is one: the PNC-T encodes for an ed.2
+	 * pager by the network's I1 version, which a network >= 02.01 sends in the SSI (§4.6.1 p.14);
+	 * without it a pager decodes as 01.01 (§4.6.2) */
+	if (m->page.ed2 && ermes_network_version < ERMES_VERSION_ED2) {
+		LOGP(DERMES, LOGL_ERROR, "Type %s2 is an edition 2 payload: not sent without --network-version (02.01 or later, announced in the SSI; ETS 300 133-4 ed.2 §4.6 p.14).\n",
+		     ermes_category_name(category));
+		free(m);
+		return NULL;
+	}
 	/* the codepage, of alphanumeric texts only (numeric has its fixed set, -2 B.1): the basic set
 	 * (-2 B.3) or a pager codepage (a pager's own glyphs for the 7 bit codes, no indication on
 	 * the air) on alpha and alpha2; the standard's optional sets (-2 Annex B, e.g. Cyrillic

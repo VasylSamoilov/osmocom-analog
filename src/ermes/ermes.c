@@ -23,7 +23,9 @@
  *
  * It behaves as an I1 version 01.00 network (ETS 300 133-4 ed.2 §4.6, Table 2 p.14): no IVR1
  * (SSIT 0010) and only the SSI types of edition 1, 0000 (zone/hour/date) and 0001
- * (day/month/year), so that early pagers see nothing they do not know.
+ * (day/month/year), so that early pagers see nothing they do not know. With --network-version
+ * (02.01 or later) it is an edition 2 network: the version in SSIT 0010, the 13 SSI types in
+ * turn (§5.3.2.1 p.16), and the edition 2 payloads (alpha2, numeric2) allowed.
  *
  * The parts: the sources here (FIFO and --page lines, call control) put pages in the queue
  * (queue.c, numbered by numbers.c); the scheduler (scheduler.c) builds batch after batch from it
@@ -149,6 +151,13 @@ static void rx_batch(void *priv, const ermes_rx_batch_t *b)
 		  b->apt != b->apt_expected ? ", APT count not as the formula" : "",
 		  b->not_ascending ? ", messages not in ascending order" : "",
 		  b->corrected, b->bad, b->unreadable, b->no_ia, b->sync_errors);
+	/* SSIT 0010: the network's I1 version, MVR1 7 + SVR1 7 bits (ed.2 §5.3.2.4 Fig.9 p.17): an
+	 * edition 2 network of that version (§4.6.1 p.14); logged once, and when it changes */
+	if (b->ssi_ok && b->ssit == ERMES_SSIT_IVR1 && (int)b->ssif != ermes->rx_version) {
+		LOGP_CHAN(DERMES, LOGL_NOTICE, "Network %d-%d announces I1 version %02d.%02d (SSIT 0010, ETS 300 133-4 ed.2 §4.6): an edition 2 network\n",
+			  b->country, b->operator, (b->ssif >> 7) & 127, b->ssif & 127);
+		ermes->rx_version = b->ssif;
+	}
 #ifdef TEST_TRIM_EVERY_S
 	/* test hook: the received carrier offset (the levels' DC, 1.0 = the outer deviation) */
 	LOGP_CHAN(DERMES, LOGL_NOTICE, "Test trim: DC %+.1f Hz\n", ermes->rx_dsp.dc * 4687.5);
@@ -209,6 +218,7 @@ int ermes_create(const char *kanal, int channel, const char *device, int use_sdr
 	sender_set_fm(&ermes->sender, ERMES_DEVIATION_HZ, ERMES_SYMBOL_RATE, ERMES_DEVIATION_HZ, MAX_DISPLAY);
 	ermes->polarity = polarity;
 	ermes_rx_init(&ermes->rx, channel, ermes_charset, ermes, rx_batch, rx_message);
+	ermes->rx_version = -1;
 	ermes_dsp_rx_init(&ermes->rx_dsp, &ermes->rx, samplerate, polarity);
 	iir_bessel_lowpass_init(ermes->premod, PREMOD_CUTOFF_HZ, samplerate * PREMOD_OVERSAMPLE, PREMOD_ORDER);
 	ermes->premod_symbol_samples = (double)samplerate * PREMOD_OVERSAMPLE / ERMES_SYMBOL_RATE;

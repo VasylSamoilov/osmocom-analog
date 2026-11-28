@@ -1,20 +1,17 @@
 # Individual calls (-4 §10.2 p.31): tone, numeric, alphanumeric (-2 §4.2), urgent and alert types
-# (-4 Table 9 p.19), an alphanumeric page in an additional character set (AIT 100 AIN 0010, -4
-# Table 15 p.22: edition 2, type alpha2 to a receiver with edition=2), several to one receiver in one batch (one initial address each, numbers in order),
+# (-4 Table 9 p.19), several to one receiver in one batch (one initial address each, numbers in order),
 # the number wrapping 31 -> 1 (-2 §4.3.1.3 p.18), priorities 1/2/3 in one batch type (-2 §4.3.2
 # p.21), a full batch (pages that do not fit wait), batch P (slot 15, 190 codewords).
 # Rules: CAPACITY SLOT-LEN IA-DESC IA-TYPE IA-PER-MSG MSG-ASC NUM PAD RUNON-ALLOWED DONE
 start-slot 0 0 0
 channel 1
 book 0x10000A number=30
-book 0x04000A edition=2
 run 64
 @0 0x10000A,tone,,
 @0 0x20000A,numeric,urgent=1 alert=7,0123456789-U .
 @0 0x30000A,alpha,alert=3,an alphanumeric page
 @0 0x10000A,alpha,,second to 10000A in the same batch
 @0 0x10000A,numeric,,333
-@0 0x04000A,alpha2,charset=generic-generic-cyrillic,ПРИВЕТ 123
 @0 0x00001B,alpha,priority=3,low priority
 @0 0x00002B,alpha,priority=1,high priority
 @0 0x00003B,alpha,priority=2,normal priority

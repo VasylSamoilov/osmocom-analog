@@ -186,7 +186,8 @@ address,type,options,message
 - `address`: as in Addresses (`3247680`, `0x318E40`, `nec-C63900`).
 - `type`: `tone`, `numeric` or `alpha` (or `t`, `n`, `a`): edition 1
   payloads, safe for every pager; `numeric2` or `alpha2`: the same message
-  with edition 2 payloads, only to receivers with `edition=2` in the book
+  with edition 2 payloads, only with `--network-version` and to receivers
+  with `edition=2` in the book
   (see Editions 1 and 2). Empty: `-y`.
   Two more types are commands, not pages: `lastnum` (the latest message
   number again, see Message numbers) and `book` (change the receiver's book
@@ -554,7 +555,7 @@ The paging category is sent in the message header (§5.5.1.1 Table 9).
 | `tone`    | none: an alert only; a text is dropped | - |
 | `numeric` | 4 bits a character (ETS 300 133-2 Table B.1) | spaces fill the last codeword |
 | `alpha`   | 7 bits a character (Table B.3, or `--charset`) | EOM (DC1) and EOM fill (§5.5.4) |
-| `numeric2`, `alpha2` | **(ed.2)** as `numeric`, `alpha`, with the edition 2 payloads: an optional character set with its indication, long messages with AIT 000/110 first (see Editions 1 and 2); only to receivers with `edition=2` | as above |
+| `numeric2`, `alpha2` | **(ed.2)** as `numeric`, `alpha`, with the edition 2 payloads: an optional character set with its indication, long messages with AIT 000/110 first (see Editions 1 and 2); only with `--network-version` and to receivers with `edition=2` | as above |
 
 Numeric characters, the 16 codes of Table B.1:
 
@@ -578,10 +579,11 @@ edition 2 payloads wrongly (on air 2026-11-28: the first part of an edition
 2 long message lost, the rest shown as separate messages; an edition 2
 character set indication dropped and the pager hung). So the encoder sends
 edition 2 payloads only as their own message types, `alpha2` and
-`numeric2`, and only to receivers with `edition=2` in the book; `tone`,
-`numeric` and `alpha` are edition 1 payloads, safe for every pager. There is
-no network-wide switch: the type says what a message is. The decoder reads
-both editions always, as a monitor.
+`numeric2`, only in a network that announces its version
+(`--network-version`, 02.01 or later, see Time and date) and only to
+receivers with `edition=2` in the book; without the version they are
+refused. `tone`, `numeric` and `alpha` are edition 1 payloads, safe for
+every pager. The decoder reads both editions always, as a monitor.
 
 What differs (page numbers are the PDF pages of the two editions):
 
@@ -591,7 +593,7 @@ What differs (page numbers are the PDF pages of the two editions):
 | Long message with an optional character set (AIT 110 / 101) | none (110, 101 reserved, p.18) | Table 10 p.20, AIF + set 5 + 2 reserved | **(ed.2)** `alpha2` with an optional set only | always |
 | Character set indication (AIT 100 AIN 0010) | AIF of 5 bits, the sets "for future definition" (§6.5.1.2.3 p.19) | AIF of 11 bits: UMI, alert, set, category (Table 15, Fig.13 p.22) | **(ed.2)** `alpha2` with an optional set only | the 11 bit form, always |
 | Optional character sets (-2 Annex B, e.g. Cyrillic 00101) | none defined in -4 (p.19); -2 of 1992 is not in our index | -2 ed.2 Tables B.5..B.14 (Cyrillic B.13 p.62) | **(ed.2)** `alpha2` only | always |
-| SSI version, SSIT 0010, and the 13 SSIT values in turn | only 0000 and 0001, the rest reserved (§6.3.2 p.15) | Table 4 p.16, §5.3.2.1 p.16, version compatibility §4.6 p.14 | **(ed.2)** `--ssi cycle` only (a test mode); the network sends 0000/0001 (an I1 01.00 network) | always |
+| SSI version, SSIT 0010, and the 13 SSIT values in turn | only 0000 and 0001, the rest reserved (§6.3.2 p.15) | Table 4 p.16, §5.3.2.1 p.16, version compatibility §4.6 p.14 | **(ed.2)** `--network-version MM.SS` (>= 02.01; the 13-type cycle, needed for `alpha2`/`numeric2`) or the test mode `--ssi cycle`; default: 0000/0001 only (an I1 01.00 network) | always; the version is logged |
 | Numeric long message: fill in the first and middle submessages | spaces fill every message (§6.5.3 p.20) | no fill there, only in the last (§5.5.4 p.23) | the same bits in both: those submessages end on a codeword (9 digits each), nothing to fill | both |
 | Time between submessages | no limit | active-cycle period plus one minute (§10.4 p.34) | kept for both forms (stricter is safe) | 61 min time-out for both |
 | OPID then AIF | "preceded by the OPID" (§6.5.2 p.20) | "immediately follow" (§5.5.2 p.22) | the same bits | - |
@@ -651,7 +653,7 @@ the standard set (00000) has no indication: every alphanumeric receiver has
 it (-2 B.2 p.46), and the header stays the plain one of Fig.11.
 
 Example: `nec-C63900,alpha2,charset=generic-generic-cyrillic,Привіт, Ґалю!`
-(with `edition=2` in the receiver's book line). A pager without the optional
+(with `--network-version` and `edition=2` in the receiver's book line). A pager without the optional
 set may show it wrong or not at all: the standard does not say what such a
 receiver does. An edition 1 pager takes the indication wrongly: edition 1
 has a 5 bit AIF for AIN 0010 and no sets ("for future definition", -4 ed.1
@@ -693,13 +695,26 @@ network. `cycle` **(ed.2)** sends the 13 SSI types of edition 2 with the
 version (SSIT 0010); edition 1 pagers cannot use it (edition 1 has only
 0000 and 0001, -4 ed.1 §6.3.2 p.15). It is a test mode, never the default.
 
-The network behaves as an I1 version 01.00 network (§4.6): only SSI types
-0000 and 0001, no version (0010). Formally an edition 2 pager decodes such a
-network's messages as version 01.01 (§4.6.2 p.14), and edition 2 payloads go
-with an announced version >= 02.01 (§4.6.1, Table 2); `alpha2`/`numeric2`
-are sent without it (only `--ssi cycle` sends the version). Whether a real
-edition 2 pager takes them so is not tried. §4.6.1 ("encoded according to
-the IVR1 number of the pager") is also what the book's `edition=` follows.
+By default the network is an I1 version 01.00 network (§4.6): only SSI
+types 0000 and 0001, no version (0010). An edition 2 pager decodes such a
+network's messages as version 01.01 (§4.6.2 p.14), so the edition 2
+payloads (`alpha2`, `numeric2`) are refused there, with why.
+
+`--network-version MM.SS` **(ed.2)** makes it an edition 2 network of that
+I1 version: 02.01 or later (§4.6.1 p.14: "transmitted ... for PNC-T using
+IVR1 >= 02.01"; 01.01 and lower are not transmitted, §4.6.2; 02.00 was
+never published, Table 2 note), MVR1 and SVR1 7 bits each (§5.3.2.4 Fig.9,
+Table 7 p.17: 02.01 = 0000010 0000001). It is sent as SSIT 0010 in the
+schedule such a network has: "the PNC-T shall cycle on each channel all the
+13 allowed SSIT values, transmitting at each batch the SSIT value following
+(modulo 13)" (§5.3.2.1 p.16), so it replaces `--ssi hold` (the other test
+modes are refused with it); the reserved types go with zeros. Only then are
+`alpha2`/`numeric2` sent, to receivers with `edition=2` (§4.6.1: "encoded
+according to the IVR1 number of the pager"). An edition 1 pager on such a
+network sees SSI types it does not know: the NEC PA3E6-1A got no time and
+date from the 13-type cycle (see below). The decoder logs the version a
+network announces, once and when it changes: `Network 1-2 announces I1
+version 02.01 (SSIT 0010 ...)`.
 
 What the NEC PA3E6-1A does with the time, as observed on the air (the
 standard sets no rule; ETSI TR 101 037 §7.2 expects a receiver to look until
