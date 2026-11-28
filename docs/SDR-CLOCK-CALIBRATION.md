@@ -827,9 +827,36 @@ Rule (user): the refactor's point is one shared SDR path for all components. Gui
 | libchannelizer (2026-11-23: pfb bank, halfband, resamp, fftc, channelizer) | libsdr for every program | **Keep, it's the core.** **Rename to `libchannels`** (user 2026-11-27): its own commit after slice 2 and the deletions; directory, Makefiles, includes and docs, no code change |
 | libiqringbuf | nobody | **deleted 2026-11-28** |
 | libfastmath | nobody (libcalibrate's old NCO is gone) | **deleted 2026-11-28** |
-| libpolyphase | libcalibrate (old path), radio (osmoradio) | radio onto `libchannelizer/resamp.c` (measure CPU and audio), then delete |
-| libfft vs `libchannelizer/fftc.c` | old: all programs and displays; new: the bank | two FFTs: measure, keep one |
+| libpolyphase | radio (osmoradio `--polyphase-resampler`) | **Moved and deleted 2026-11-28.** osmoradio now uses `libchannelizer/resamp.c` (flat to 15 kHz, 80 dB from half the lower rate; both audio channels in one complex resampler; outputs beyond a call carried over). See the measurements below. |
+| libfft vs `libchannelizer/fftc.c` | old: all programs and displays; new: the bank | **Measured 2026-11-28: fftc is 4.6–10× faster; both kept for now** (15 call sites with their own conventions, calibration to re-validate). See below. |
 | libsamplerate | all programs (audio ↔ DSP rate) | keep; later check whether `resamp.c` covers it |
+
+**osmoradio: libpolyphase → resamp (2026-11-28; `~/.cache/sdrangel-rp-ermes/rest/bench/resbench.c`, `rest/cpu/`).**
+- **Component.** CPU per second of stereo signal; the passband at 1/10/15 kHz is 0.00 dB for both:
+
+  | Rates | libpolyphase | resamp (both channels in one) | Worst alias / image, old → new |
+  |---|---|---|---|
+  | 48 k → 240 k (TX FM) | 21.6 ms | 1.9 ms | -77 → -82 dB |
+  | 240 k → 48 k (RX FM) | 30.8 ms | 2.3 ms | -50 → -83 dB |
+  | 48 k → 96 k | 8.6 ms | 0.9 ms | -74 → -89 dB |
+  | 96 k → 48 k | 11.1 ms | 1.0 ms | -50 → -85 dB |
+  | 44.1 k → 240 k | 21.9 ms | 2.8 ms | -82 → -78 dB |
+
+  The bench ran at 70 dB of stop band; the port uses 80. libpolyphase's cutoff sits at the lower rate's Nyquist, hence its -50 dB aliases when downsampling.
+- **The whole program** (fake SDR, 9.6 M samples at 1.92 MS/s, `--polyphase-resampler`, 3 runs each), user CPU:
+  - FM stereo TX: 1.35–1.37 s → 0.48–0.49 s;
+  - AM TX: 1.06–1.43 s → 0.28–0.33 s.
+- **Audio, end to end:**
+  - **FM stereo** (old and new TX IQ through the same receiver): the test tones and every product down to -70 dB are the same (-60.6 dB at 3 kHz in both).
+  - **AM, through the old and the new `--polyphase-resampler` receiver:** the tone and the products to -68 dB are the same. The new receiver's aliases at 14–19 kHz fall from -81 / -92 dB to about -100 dB.
+- **Fake-SDR suite:** the 10 other cases are the same. `am_polyphase` and `fm_polyphase` differ in the IQ by design, with the same number of samples.
+
+**libfft vs fftc (2026-11-28, `rest/bench/fftbench.c`):**
+- **Speed:** fftc is 4.6–6.2× faster at 2^7..2^14 and 10× at 2^16. The results agree to 1e-11 relative, apart from libfft's 1/N scaling of the forward transform.
+- **Decision: both kept for now.** libfft has 15 call sites in 9 files: displays, `sdr_status`, osmoradio's RDS scan, `ssbfilt`, `fcch_detect`, `lte_cell`, osmocalibrate. They pass a size per call (`m`) and rely on its sign and 1/N conventions, so each would need its own plan object, or a cache of plans in a wrapper (a thread-safety question for the displays and the status thread).
+- **What switching would save:** CPU only where the FFT is a real share of the work (osmocalibrate's scans, the LTE search). Elsewhere a few µs per display frame.
+- **The risk:** every calibration result (FCCH, LTE CFO/timing) would need re-validating on the air.
+- **Next step, if wanted:** move the heavy users (`calibrate.c` scan, `lte_cell.c`) to fftc with their own plans, measured as for the resampler, then retire libfft.
 
 **Generic pieces proposed by the LTE agent** (proposal; all still in the `lte_*` files):
 1. A receiver spur finder (long FFT, peaks against the local median), so FCCH and LTE positions can be masked. B210 spurs (e.g. +424 kHz, 34 dB above the floor) pulled the LTE offset 70–80 Hz. Into libsdr or libcalibrate.
