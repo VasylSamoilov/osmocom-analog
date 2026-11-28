@@ -1,10 +1,13 @@
 /* RTL-SDR: the stream's real centre and the NCO that moves it back (rtl_centre.h) */
 
+#define _GNU_SOURCE	/* dladdr() */
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
 #include <math.h>
+#include <limits.h>
 #include <dlfcn.h>
 #include "../liblogging/logging.h"
 #include "sdr_config.h"
@@ -52,6 +55,30 @@ const char *rtl_centre_refused(void *lib, const char *tuner, const char *manufac
 	return NULL;
 }
 
+void rtl_centre_version(rtl_centre_t *c, void *lib)
+{
+	Dl_info info;
+	void *sym = lib ? dlsym(lib, "rtlsdr_open") : NULL;
+	char real[PATH_MAX] = "";
+	int version[3] = { 0, 0, 0 }, known = 0, setting = sdr_config ? sdr_config->rtl_correction : -1;
+
+	if (sym && dladdr(sym, &info) && info.dli_fname && realpath(info.dli_fname, real))
+		known = sdr_rtl_lib_version(real, version);
+	c->enabled = sdr_rtl_correction_on(setting, known, version);
+	if (known)
+		LOGP(DSDR, LOGL_INFO, "RTL-SDR: librtlsdr %d.%d.%d (%s)\n", version[0], version[1], version[2], real);
+	if (setting < 0 && !c->enabled) {
+		char v[32];
+
+		if (known)
+			snprintf(v, sizeof(v), "%d.%d.%d", version[0], version[1], version[2]);
+		else
+			snprintf(v, sizeof(v), "(version unknown)");
+		LOGP(DSDR, LOGL_NOTICE, "WARNING: librtlsdr %s is newer than the version the R82xx LO offset was verified with (%d.%d.%d): correction off; check with osmocalibrate (carrier vs frame timing) and enable with --sdr-rtl-correction 1 if needed\n",
+		     v, SDR_RTL_VERIFIED_MAJOR, SDR_RTL_VERIFIED_MINOR, SDR_RTL_VERIFIED_PATCH);
+	}
+}
+
 void rtl_centre_update(rtl_centre_t *c)
 {
 	double bw, centre, err;
@@ -76,8 +103,8 @@ void rtl_centre_update(rtl_centre_t *c)
 		c->on = 0;
 		return;
 	}
-	if (!sdr_config || !sdr_config->rtl_correction) {
-		LOGP(DSDR, LOGL_DEBUG, "RTL-SDR: the stream's centre computed %+.2f Hz off %.0f Hz (the R820T / R828D PLL grid, the DDC's step, tuner bandwidth %.0f Hz), not corrected (--sdr-rtl-correction 0)\n",
+	if (!c->enabled) {
+		LOGP(DSDR, LOGL_DEBUG, "RTL-SDR: the stream's centre computed %+.2f Hz off %.0f Hz (the R820T / R828D PLL grid, the DDC's step, tuner bandwidth %.0f Hz), not corrected\n",
 		     err, c->freq, bw);
 		c->err = err;
 		c->on = 0;

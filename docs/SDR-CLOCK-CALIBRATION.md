@@ -971,6 +971,17 @@ Work files: `~/.cache/sdrangel-rp-ermes/rtl/` (`gsmgrid.py`, `tone169.py`, `tone
 
   - Within 0.02 ppm at every cell with the correction. No overflows logged; GSM run 8 s / 1.0 s CPU, LTE 16.7 s / 5.3 s.
 
+**The correction by librtlsdr version (user's decision).** The quarter step is reported upstream; a fixed librtlsdr would be corrected twice.
+- **Rule** (`sdr_rtl_correction_on()`, `rtl_centre_version()`, both paths):
+  - without `--sdr-rtl-correction`, the correction is on only for librtlsdr up to 2.0.3, the version it was measured with;
+  - a newer or unknown version: off, with one WARNING at open saying to check with osmocalibrate and give `--sdr-rtl-correction 1`;
+  - `1` forces it with any version; the Blog-library and pre-2.0.2 refusals stay.
+- **The version** comes from the real file name of the library loaded: `dladdr()` on `rtlsdr_open`, then `realpath()`, e.g. `/usr/lib/x86_64-linux-gnu/librtlsdr.so.2.0.3`. A name without three numbers counts as unknown.
+- **Checked:**
+  - `test_sdr_lo` covers the name parsing and the decision table;
+  - on the V4 with 2.0.3, both paths log "librtlsdr 2.0.3" and correct;
+  - a copy of the library named `librtlsdr.so.2.0.4` (via `LD_LIBRARY_PATH`) gives the WARNING and no correction, and corrects with `--sdr-rtl-correction 1`.
+
 **The RTL as a libsdr driver: `--sdr-rx-rtl` (user's decision; options instead of the environment switches).**
 - **What changed:**
   - The prototype became `rtl.c`, the backend on librtlsdr (`docs/SDR-BACKEND.md`, "Device drivers and their options").

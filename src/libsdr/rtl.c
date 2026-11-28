@@ -281,6 +281,8 @@ int rtl_open(const char *device_args, double frequency, double rate, double gain
 	memset(&centre, 0, sizeof(centre));
 	why = sdr_config->rtl_direct_sampling ? "direct sampling" : rtl_centre_refused(L.lib, tuner_name(L.get_tuner_type(dev)), m, p, &centre.v4);
 	centre.allowed = !why;
+	if (!why)
+		rtl_centre_version(&centre, L.lib);
 	centre.rate = got;
 	centre.bw = bandwidth;
 	if (why)

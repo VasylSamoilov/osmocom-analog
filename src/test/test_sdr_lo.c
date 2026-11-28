@@ -151,6 +151,45 @@ int main(void)
 		snprintf(text, sizeof(text), "950 MHz at 2.4 MS/s: the centre %+.2f Hz off", err);
 		check(fabs(err - 152.6) < 0.1, text);
 	}
+	printf("=== the RTL correction by the librtlsdr version (verified with 2.0.3) ===\n");
+	{
+		static const struct { const char *path; int known, v0, v1, v2; } names[] = {
+			{ "/usr/lib/x86_64-linux-gnu/librtlsdr.so.2.0.3", 1, 2, 0, 3 },
+			{ "/usr/local/lib/librtlsdr.so.2.0.10", 1, 2, 0, 10 },
+			{ "librtlsdr.so.2.1.0", 1, 2, 1, 0 },
+			{ "/usr/lib/librtlsdr.so.0", 0, 0, 0, 0 },	/* the soname only: unknown */
+			{ "/usr/lib/librtlsdr.so.0.6", 0, 0, 0, 0 },
+			{ "/opt/x/librtlsdr.so.2.0.3/libfoo.so", 0, 0, 0, 0 },	/* not the file name */
+			{ NULL, 0, 0, 0, 0 },
+		};
+		static const struct { int setting, known, v0, v1, v2, on; const char *what; } cases[] = {
+			{ -1, 1, 2, 0, 3, 1, "2.0.3, not given: on" },
+			{ -1, 1, 2, 0, 2, 1, "2.0.2, not given: on" },
+			{ -1, 1, 2, 0, 4, 0, "2.0.4, not given: off (newer)" },
+			{ -1, 1, 2, 1, 0, 0, "2.1.0, not given: off" },
+			{ -1, 1, 3, 0, 0, 0, "3.0.0, not given: off" },
+			{ -1, 0, 0, 0, 0, 0, "unknown, not given: off" },
+			{ 1, 0, 0, 0, 0, 1, "unknown, --sdr-rtl-correction 1: on" },
+			{ 1, 1, 2, 1, 0, 1, "2.1.0, --sdr-rtl-correction 1: on" },
+			{ 0, 1, 2, 0, 3, 0, "2.0.3, --sdr-rtl-correction 0: off" },
+		};
+		char text[256];
+		int v[3], k, i;
+
+		for (i = 0; names[i].path; i++) {
+			k =sdr_rtl_lib_version(names[i].path, v);
+			snprintf(text, sizeof(text), "%s: %s %d.%d.%d", names[i].path, k ? "version" : "unknown", v[0], v[1], v[2]);
+			check(k == names[i].known && (!k || (v[0] == names[i].v0 && v[1] == names[i].v1 && v[2] == names[i].v2)), text);
+		}
+		k = sdr_rtl_lib_version(NULL, v);
+		check(!k, "no path: unknown");
+		for (i = 0; i < (int)(sizeof(cases) / sizeof(cases[0])); i++) {
+			v[0] = cases[i].v0;
+			v[1] = cases[i].v1;
+			v[2] = cases[i].v2;
+			check(sdr_rtl_correction_on(cases[i].setting, cases[i].known, v) == cases[i].on, cases[i].what);
+		}
+	}
 	printf("\n%s: %d failure(s)\n", failures ? "FAILED" : "PASSED", failures);
 	return failures ? 1 : 0;
 }

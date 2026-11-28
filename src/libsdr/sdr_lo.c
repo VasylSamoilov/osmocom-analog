@@ -194,6 +194,55 @@ double sdr_rtl_centre(double frequency, double bandwidth)
 	return lo_real - if_real;
 }
 
+int sdr_rtl_lib_version(const char *path, int version[3])
+{
+	const char *p, *s;
+	int n;
+
+	version[0] = version[1] = version[2] = 0;
+	if (!path)
+		return 0;
+	/* the file name only */
+	s = strrchr(path, '/');
+	s = s ? s + 1 : path;
+	p = strstr(s, "librtlsdr.so.");
+	if (!p)
+		return 0;
+	p += strlen("librtlsdr.so.");
+	/* three numbers: the release, not the soname's 0 alone */
+	n = 0;
+	while (n < 3) {
+		if (*p < '0' || *p > '9')
+			return 0;
+		version[n] = 0;
+		while (*p >= '0' && *p <= '9')
+			version[n] = version[n] * 10 + (*p++ - '0');
+		n++;
+		if (n < 3) {
+			if (*p != '.')
+				return 0;
+			p++;
+		}
+	}
+	return 1;
+}
+
+int sdr_rtl_correction_on(int setting, int version_known, const int version[3])
+{
+	static const int verified[3] = { SDR_RTL_VERIFIED_MAJOR, SDR_RTL_VERIFIED_MINOR, SDR_RTL_VERIFIED_PATCH };
+	int i;
+
+	if (setting >= 0)
+		return setting;
+	if (!version_known)
+		return 0;
+	for (i = 0; i < 3; i++) {
+		if (version[i] != verified[i])
+			return version[i] < verified[i];
+	}
+	return 1;
+}
+
 double sdr_device_bandwidth(const sdr_device_rule_t *r, double rate, double span)
 {
 	double bw;
