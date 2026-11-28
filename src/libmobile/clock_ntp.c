@@ -71,11 +71,14 @@ static struct {
 	int		running;	/* a thread was started and not yet stopped */
 	int		left;		/* a stop left a thread (detached): none again */
 	int		said_disabled;
+	int		said_unavailable;
 	pthread_t	thread;
 	int		wake[2];
 	/* shared, lock free */
 	atomic_int	stop;
 	atomic_int	disabled;
+	atomic_int	unavailable;	/* the first read found no NTP state to read: off for the run */
+	char		unavailable_why[128];	/* written before unavailable is set */
 	atomic_int	busy;
 	atomic_llong	busy_since_ms;
 	atomic_int	child_pg;
@@ -274,6 +277,8 @@ static int run_capture(char *const argv[], char *buf, size_t cap, const char **e
 static ntp_timesync_t last_good;
 static int have_last_good;
 static char out_show[NTP_OUT_MAX], out_status[NTP_OUT_MAX];
+/* the last timesyncd_read() got both outputs (timedatectl there, ran, exit 0, in time) */
+static int timesyncd_ran;
 
 static void timesyncd_read(clock_ntp_t *s)
 {
@@ -282,10 +287,12 @@ static void timesyncd_read(clock_ntp_t *s)
 	double eps;
 
 	s->source = CLOCK_NTP_SRC_TIMESYNCD;
+	timesyncd_ran = 0;
 	if (access(timedatectl_path, X_OK) < 0)
 		err = "timedatectl not found";
 	else if (run_capture(argv_show, out_show, sizeof(out_show), &err) == 0
 	      && run_capture(argv_status, out_status, sizeof(out_status), &err) == 0) {
+		timesyncd_ran = 1;
 		memset(&ts, 0, sizeof(ts));
 		ntp_parse_show(out_show, &ts);
 		ntp_parse_status(out_status, &ts);
@@ -348,12 +355,45 @@ static void read_all(clock_ntp_t *s)
 	s->read_at = mono_s();
 }
 
+/* The first read is a capability check: can the NTP state of this machine be read at all? Yes:
+ * the kernel's clock is synchronised (chrony, ntpd: ntp_adjtime), or systemd-timesyncd answers
+ * (timedatectl there, both its commands run and exit 0 in time - its values may still be
+ * unusable, e.g. not synchronised yet: read again later). No: ntp_adjtime fails, or the kernel's
+ * clock is not synchronised and timedatectl is missing, fails or hangs (no timesyncd, no
+ * permission). Then the NTP functions are off for the run: no more reads or spawns, the state
+ * unknown, said once by the readers. 1 or 0 with why */
+static int capable(const clock_ntp_t *s, char *why, size_t size)
+{
+	const char *err = NULL;
+
+	if (s->source == CLOCK_NTP_SRC_KERNEL && s->state == CLOCK_NTP_SYNC)
+		return 1;
+	if (s->source == CLOCK_NTP_SRC_NONE && s->state == CLOCK_NTP_UNKNOWN) {
+		snprintf(why, size, "ntp_adjtime() failed: the kernel's clock state can't be read");
+		return 0;
+	}
+	if (s->source == CLOCK_NTP_SRC_TIMESYNCD) {
+		if (timesyncd_ran)
+			return 1;
+		snprintf(why, size, "systemd-timesyncd's state can't be read: %.80s", s->note);
+		return 0;
+	}
+	/* the kernel's clock not synchronised, timesyncd not (yet) synchronised either: is it there? */
+	if (access(timedatectl_path, X_OK) < 0)
+		err = "timedatectl not found";
+	else if (run_capture(argv_show, out_show, sizeof(out_show), &err) == 0)
+		return 1;
+	snprintf(why, size, "the kernel's clock is not synchronised (no chrony or ntpd) and systemd-timesyncd can't be asked: %s", err);
+	return 0;
+}
+
 static void *helper(void *arg)
 {
 	struct sched_param sp = { 0 };
 	struct pollfd pfd;
 	clock_ntp_t s;
 	double next;
+	int first = 1;
 
 	(void)arg;
 	pthread_setname_np(pthread_self(), "ntp-helper");
@@ -372,6 +412,14 @@ static void *helper(void *arg)
 		}
 #endif
 		read_all(&s);
+		if (first) {
+			first = 0;
+			if (!capable(&s, h.unavailable_why, sizeof(h.unavailable_why))) {
+				atomic_store(&h.unavailable, 1);
+				atomic_store(&h.busy, 0);
+				break;
+			}
+		}
 		atomic_store(&h.busy, 0);
 		if (atomic_load(&h.stop) || atomic_load(&h.disabled))
 			break;
@@ -395,7 +443,7 @@ void clock_ntp_start(void)
 	sigset_t all, old;
 	int rc;
 
-	if (h.running || h.left || atomic_load(&h.disabled))
+	if (h.running || h.left || atomic_load(&h.disabled) || atomic_load(&h.unavailable))
 		return;
 #ifdef TEST_NTP_HOOKS
 	/* test builds: TEST_NTP_OFF (no helper), TEST_NTP_TIMEDATECTL (another program, a fake),
@@ -465,6 +513,17 @@ static void unknown(clock_ntp_t *n, const char *why)
 
 int clock_ntp_get(clock_ntp_t *n)
 {
+	if (atomic_load(&h.unavailable)) {
+		char why[sizeof(n->why)];
+
+		snprintf(why, sizeof(why), "NTP unavailable: %s", h.unavailable_why);
+		if (!h.said_unavailable) {
+			h.said_unavailable = 1;
+			LOGP(DSDR, LOGL_NOTICE, "WARNING: %s. Off for this run (not asked again): no NTP state, no drift of the device against UTC, no carrier trim, no UTC re-lock.\n", why);
+		}
+		unknown(n, why);
+		return -1;
+	}
 	if (atomic_load(&h.disabled)) {
 		unknown(n, "NTP helper disabled");
 		return -1;

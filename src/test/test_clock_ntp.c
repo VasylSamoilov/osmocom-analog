@@ -334,10 +334,21 @@ static int helper_case(const char *name, const char *work)
 	} else if (!strcmp(name, "missing")) {
 		snprintf(script, sizeof(script), "%s/does_not_exist", work);
 		body[0] = '\0';
+	} else if (!strcmp(name, "once")) {
+		/* it fails at the first read: never run again, though a read every second is asked */
+		snprintf(body, sizeof(body), "echo run >> '%s/once_runs.txt'\nexit 1\n", work);
+		snprintf(text, sizeof(text), "%s/once_runs.txt", work);
+		unlink(text);
+		setenv("TEST_NTP_PERIOD_S", "1", 1);
 	} else {
 		printf("unknown case %s\n", name);
 		return 1;
 	}
+	/* timedatectl missing, failing, hanging or flooding at the first read: the capability check
+	 * fails, NTP unavailable for the run (unknown; garbage with exit 0 is read: not synchronised) */
+	if (!strcmp(name, "hang") || !strcmp(name, "flood") || !strcmp(name, "fds") || !strcmp(name, "fail")
+	 || !strcmp(name, "missing") || !strcmp(name, "once"))
+		expect_state = CLOCK_NTP_UNKNOWN;
 	if (body[0])
 		write_script(script, body);
 	setenv("TEST_NTP_TIMEDATECTL", script, 1);
@@ -355,6 +366,20 @@ static int helper_case(const char *name, const char *work)
 		CHECK(fabs(n.eps - 7.0e-3) < 1e-9 && n.source == CLOCK_NTP_SRC_TIMESYNCD, "good: eps %g", n.eps);
 	if (!strcmp(name, "stall"))
 		CHECK(strstr(n.why, "disabled") != NULL, "stall: why '%s'", n.why);
+	if (expect_state == CLOCK_NTP_UNKNOWN && strcmp(name, "stall"))
+		CHECK(strstr(n.why, "NTP unavailable") != NULL, "%s: why '%s'", name, n.why);
+	if (!strcmp(name, "once")) {
+		int runs = 0;
+		char line[64];
+
+		snprintf(text, sizeof(text), "%s/once_runs.txt", work);
+		f = fopen(text, "r");
+		while (f && fgets(line, sizeof(line), f))
+			runs++;
+		if (f)
+			fclose(f);
+		CHECK(runs == 1, "once: timedatectl run %d times in %.0f s with a read every second, want 1", runs, run_s);
+	}
 	/* the child killed and reaped */
 	f = fopen(pidfile, "r");
 	if (f) {
