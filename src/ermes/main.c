@@ -36,6 +36,10 @@
 #include "../libmobile/msg_fifo.h"
 #include "ermes.h"
 
+/* exit codes (--help, docs/HEADLESS.md); 3: the SDR's TX broke while running (main_mobile_exit()) */
+#define EXIT_USAGE	1	/* a bad option or a combination that can't work: nothing started */
+#define EXIT_START	2	/* the start failed: FIFO, channel, audio or SDR (the log says why) */
+
 #define MSG_SEND_DEFAULT "/tmp/ermes_msg_send"
 #define MAX_START_PAGES 16
 
@@ -290,6 +294,10 @@ void print_help(const char *arg0)
 	printf("        address go up on the air whatever the priorities.\n");
 	printf("    --fifo-file <file>\n");
 	printf("        Read the page lines from this file instead, then end when all are sent.\n");
+	printf("Exit codes: 0 a normal end (also after -h or a list); %d a bad option or a\n", EXIT_USAGE);
+	printf("    combination that can't work, nothing started; %d the start failed (FIFO,\n", EXIT_START);
+	printf("    channel, audio or SDR; the log says why); 3 the SDR's transmit path broke\n");
+	printf("    while running (stopped, the device left for investigation).\n");
 	main_mobile_print_station_id();
 	main_mobile_print_hotkeys();
 }
@@ -684,16 +692,17 @@ int main(int argc, char *argv[])
 	add_options();
 	rc = options_config_file(argc, argv, "~/.osmocom/analog/ermes.conf", handle_options);
 	if (rc < 0)
-		return 0;
+		return EXIT_USAGE;
+	/* 0: done (help, a list), < 0: a bad option */
 	argi = options_command_line(argc, argv, handle_options);
 	if (argi <= 0)
-		return argi;
+		return (argi < 0) ? EXIT_USAGE : 0;
 
 	if (argi < argc) {
 		station_id = argv[argi];
 		rc = main_mobile_number_ask(station_id, "station ID (local address)");
 		if (rc)
-			return rc;
+			return EXIT_USAGE;
 	}
 
 	/* the version goes out in the cycle of the 13 SSI types (§5.3.2.1 p.16); the other
@@ -703,14 +712,14 @@ int main(int argc, char *argv[])
 			ermes_ssi_mode = ERMES_SSI_CYCLE;
 		else if (ermes_ssi_mode != ERMES_SSI_CYCLE) {
 			fprintf(stderr, "--network-version is sent in the cycle of the 13 SSI types (ETS 300 133-4 ed.2 5.3.2.1): not with this --ssi test mode.\n");
-			return 0;
+			return EXIT_USAGE;
 		}
 	}
 
 	if (!num_kanal) {
 		printf("Give a channel (-k 1..%d), use '-k list' to list them.\n\n", ERMES_CHANNELS);
 		print_help(argv[0]);
-		return 0;
+		return EXIT_USAGE;
 	}
 	for (i = 0; i < num_kanal; i++) {
 		if (!strcasecmp(kanal[i], "list")) {
@@ -722,20 +731,20 @@ int main(int argc, char *argv[])
 		channel[i] = strtol(kanal[i], &end, 10);
 		if (*end || channel[i] < 1 || channel[i] > ERMES_CHANNELS) {
 			fprintf(stderr, "Invalid channel '%s', use 1..%d.\n", kanal[i], ERMES_CHANNELS);
-			return 0;
+			return EXIT_USAGE;
 		}
 	}
 	/* per channel: one value for all, or one per -k */
 	if (num_polarity > 1 && num_polarity != num_kanal) {
 		fprintf(stderr, "Give -P once, or once per channel (%d).\n", num_kanal);
-		return 0;
+		return EXIT_USAGE;
 	}
 	for (i = 0; i < num_kanal; i++)
 		chan_polarity[i] = num_polarity ? polarity[(num_polarity == 1) ? 0 : i] : 1.0;
 	if (num_fsi) {
 		if (num_fsi != num_kanal) {
 			fprintf(stderr, "Give --fsi once per channel (%d).\n", num_kanal);
-			return 0;
+			return EXIT_USAGE;
 		}
 		memcpy(chan_fsi, fsi, num_kanal * sizeof(int));
 	} else if (num_kanal == 1)
@@ -747,20 +756,20 @@ int main(int argc, char *argv[])
 		chan_fsi[1] = ERMES_FSI_ALL - 2;
 	} else {
 		fprintf(stderr, "With %d channels give --fsi for each: the standard says 30 for one, 28 and 29 for two.\n", num_kanal);
-		return 0;
+		return EXIT_USAGE;
 	}
 	for (i = 0; i < num_kanal; i++) {
 		for (j = i + 1; j < num_kanal; j++) {
 			/* one transmitter cannot send two signals on one frequency */
 			if (channel[i] == channel[j]) {
 				fprintf(stderr, "Channel %d given twice: two signals on one frequency collide on the air.\n", channel[i]);
-				return 0;
+				return EXIT_USAGE;
 			}
 			/* a page could go on both */
 			if (ermes_fsi_overlap(chan_fsi[i], chan_fsi[j])) {
 				fprintf(stderr, "Channels %d (FSI %d) and %d (FSI %d) have receivers (FSN) in common: give FSIs that do not overlap.\n",
 					channel[i], chan_fsi[i], channel[j], chan_fsi[j]);
-				return 0;
+				return EXIT_USAGE;
 			}
 		}
 	}
@@ -773,7 +782,7 @@ int main(int argc, char *argv[])
 		num_device = 1;
 	if (num_kanal != num_device) {
 		fprintf(stderr, "You need to specify as many sound devices as you have channels.\n");
-		return 0;
+		return EXIT_USAGE;
 	}
 
 	if (msg_fifo_open(&msg_fifo, msg_send_path, msg_send_file) < 0)
@@ -819,9 +828,10 @@ fail:
 	msg_fifo_close(&msg_fifo);
 	while (sender_head)
 		ermes_destroy(sender_head);
+	/* (a broken SDR TX ends the program here with its own code, 3) */
 	main_mobile_exit();
 	fm_exit();
 	options_free();
 
-	return 0;
+	return main_mobile_started() ? 0 : EXIT_START;
 }
