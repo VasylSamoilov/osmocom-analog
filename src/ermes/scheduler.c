@@ -217,16 +217,18 @@ static void next_slot(ermes_t *ermes)
  * message must begin in the 15 batches after it); the text must begin within 15 batches of the
  * first initial address of its channel.
  *
- * A call starts only when it can keep that (ours, on top of the standard): every member is free -
- * in no running call (one call per receiver at a time: a second one waits until the first's text
- * has gone out on its channel), no message to it in progress (the rest of one running on, a long
- * message with submessages to come, §10.4), not in an earlier call still waiting; on each of its
- * channels its members' batches lie so that the text can begin by +15; the rest of another
- * message running on into this batch ends here with room for the initial addresses (otherwise the
- * call waits and no other message may run on there meanwhile); and the stages of all running calls
- * on the channel plus its own fit in one batch even in the worst case (group_admits). A text that
- * cannot fit whole in a batch runs on and is alone on its channel. So the stages are never pushed
- * out or delayed, by each other or by other traffic.
+ * A call starts only when it can keep that (ours, on top of the standard): at least one member is
+ * free; on each of its channels its free members' batches lie so that the text can begin by +15;
+ * the rest of another message running on into this batch ends here with room for the initial
+ * addresses of all calls starting there (otherwise the call waits and no other message may run on
+ * there meanwhile); and the stages of all running calls on the channel plus its own fit in one
+ * batch even in the worst case (group_admits). A text that cannot fit whole in a batch runs on and
+ * is alone on its channel. So the stages are never pushed out or delayed, by each other or by
+ * other traffic. A member busy at the start - the rest of a message to it running on, the entries
+ * of an earlier call (one call per receiver at a time), an earlier call still waiting for it, with
+ * --long-exclusive its long message - gets its entries when it is free, if its pointer and then
+ * the text can still begin by +15; otherwise it is dropped from the call with one log line (user
+ * decision: best effort, no other try). A long message under way goes on between the entries.
  *
  * In a batch: the rest of a message from the batch before first (§10.5; the builder), then the
  * group entries (the older call first), then the pages to other receivers by priority in the room
@@ -498,7 +500,7 @@ static int group_try_start(ermes_t *ermes, ermes_msg_t *m, const uint32_t *reser
 	int busy[ERMES_GROUP_MAX_MEMBERS];
 	ctap_slot_t *s;
 	group_part_t *p;
-	int i, j, k, c, count, nfree, lo, hi, off, words, over, fig16_words, cycle;
+	int i, j, k, c, count, nfree, lo, hi, off, words, over, fig16_words, cycle, ia;
 
 	for (count = 0, nfree = 0, i = 0; i < g->num; i++) {
 		ch[i] = NULL;
@@ -572,8 +574,14 @@ static int group_try_start(ermes_t *ermes, ermes_msg_t *m, const uint32_t *reser
 		 * leave room for the initial addresses (and, Fig.16, the pointers); otherwise the call
 		 * waits and no other message runs on there meanwhile */
 		if (e->carry.count && hi >= 0) {
-			fig16_words = ermes_group_fig16 ? 3 * count : 0;
-			if (e->carry.count + fig16_words > ermes_max_codeblocks(e->slot, count) * ERMES_CODEBLOCK_CW) {
+			/* with the initial addresses (and Fig.16 pointers) of every call started in
+			 * this batch on the channel, this one included */
+			for (ia = count, c = 0; c < ERMES_CTAP_COUNT; c++) {
+				if (ctap_table[c].state != ERMES_CTAP_FREE && (p = slot_part(&ctap_table[c], e)) && p->text != TEXT_SENT)
+					ia += p->members;
+			}
+			fig16_words = ermes_group_fig16 ? 3 * ia : 0;
+			if (e->carry.count + fig16_words > ermes_max_codeblocks(e->slot, ia) * ERMES_CODEBLOCK_CW) {
 				e->group_waits_carry = 1;
 				LOGP_CHAN(DERMES, LOGL_DEBUG, "Group call waits for the end of a message running on on channel %d\n", e->channel);
 				return 0;
