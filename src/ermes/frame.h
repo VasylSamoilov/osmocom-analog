@@ -96,8 +96,17 @@ uint32_t ermes_si_word1(const ermes_network_t *net, int eti);
 uint32_t ermes_si_word2(const ermes_network_t *net, const ermes_batch_time_t *t);
 uint32_t ermes_ssi_word(const ermes_ssi_t *ssi);
 
+/* The character set indicator of an alphanumeric codepage (-4 Table 15 AIN 0010 p.22, -2 Annex B):
+ * 0 = Table B.3, the basic set; -1 if the codepage is not one of the standard's sets */
+int ermes_charset_indicator(const struct pager_charset *cs);
+
 /* Message header (§5.5.1 Fig.10-11 p.18-19): two 18-bit information words */
 void ermes_header_words(const ermes_page_t *page, uint32_t info[2]);
+
+/* What follows the header before the data (§5.5.2 p.22): with EB = 1 the home operator's identity
+ * (13 bits), then the AIF if any (the character set, Table 15 AIN 0010, Fig.13: UMI, alert, CSI,
+ * category), binary zeros to a whole codeword. Returns the number of 18-bit words (0..2). */
+int ermes_aif_words(const ermes_page_t *page, uint32_t info[2]);
 
 /* Numeric paging (ETS 300 133-2 Table B.1): code 0..15 of a character ("0123456789/ U-.%", u = U),
  * -1 if it has none; and the character of a code */

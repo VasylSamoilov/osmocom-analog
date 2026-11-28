@@ -905,7 +905,7 @@ The details for each test are in `TEST_BACKLOG.md`.
 
 ### Still open from the audit
 
-- **14. The character-set indication** (AIT 100 AIN 0010) is not sent with `--charset` codepages. Latent while only the standard codepage exists; needed for item M2.
+- **14. The character-set indication** (AIT 100 AIN 0010): **done** (item 1 of 2026-11-28): sent for an alphanumeric page in a set with indicator ≠ 00000 (-4 Table 15, Fig.13 p.22), after the OPID with EB = 1; the standard set sends none.
 - **17. Carrier accuracy** (±200 Hz = ±1.18 ppm). The B210 is -4.4 ppm, i.e. -745 Hz at ch 9. Fix: `--sdr-ppm` from calibration (A) after the sign check (B.4), and document it in ERMES.md. Also measure the Pi/rpitx.
 - **18. Symbol rate** ±1 ppm follows the SDR clock; `--sdr-ppm` doesn't correct it. The B210 at 4.4 ppm is out of spec, though pagers don't care. rpitx is far off (192027 for 192000 S/s). A resampler trim would be the fix (later, measured CPU).
 - **19. UTC grid** ±2 ms (§12.4). Locked once at the start, then counted in samples: it drifts past 2 ms after about 8 min at 4.4 ppm. **Re-lock done:** `--utc-relock dry|on` (off by default), see B, Results. It follows the device's rate; a stall of the stream (samples lost) is not seen by it and still slips the grid for good.
