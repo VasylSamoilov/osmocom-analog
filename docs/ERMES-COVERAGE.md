@@ -184,3 +184,14 @@ scenarios (the bound is a note under overload, not a fault).
   (a full batch is needed), `--long-exclusive`.
 - The DONE bound (80 x active-cycle period + 64 time slots) is loose: a page delayed less than that
   for no reason passes; RUNON-ALLOWED covers the head-of-line page only.
+
+## Open (2026-11-28, after 41d8ab8 / f86ca25)
+
+- **3 RUNON-ALLOWED violations** in the last quick fuzz run (300 seeds), seeds 131, 223, 254: a
+  waiting long message among many group calls with `--group-fig16`. Seed 131 is shrunk; the cause is
+  not traced (code or checker). Rerun: `fuzz.py` with those seeds.
+- **The 28 offline group checks** (`grp/check.sh`) live only in `~/.cache/sdrangel-rp-ermes/grp/`,
+  not in the repo; two of their expectations (i2, e1) were adjusted to the "no room held ahead" rule
+  (41d8ab8). To move into `src/test/ermes_sched/`.
+- **Member drops rose** with "start as soon as one member is awake" (5643 calls with a drop against
+  3724 before, 300 seeds): accepted as the best-effort price (user), noted for the NEC tests.
