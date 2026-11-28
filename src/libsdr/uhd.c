@@ -452,6 +452,14 @@ static double get_software_time(uhd_instance_t *inst)
 	       (double)(ts.tv_nsec - inst->software_base_ts.tv_nsec) / 1000000000.0;
 }
 
+/* what a tune really set (once per tune, debug): the RF LO and the DSP shift, so the real LO is
+ * on record (docs/SDR-CLOCK-CALIBRATION.md, section E) */
+static void log_tune(const char *dir, const char *why, const uhd_tune_result_t *r)
+{
+	LOGP(DUHD, LOGL_DEBUG, "%s tuned (%s): RF LO %.3f Hz (target %.3f), DSP %.3f Hz (target %.3f)\n",
+	     dir, why, r->actual_rf_freq, r->target_rf_freq, r->actual_dsp_freq, r->target_dsp_freq);
+}
+
 static void init_software_clock(uhd_instance_t *inst)
 {
 	clock_gettime(CLOCK_MONOTONIC_RAW, &inst->software_base_ts);
@@ -727,8 +735,7 @@ static int uhd_open_device(size_t channel, const char *_device_args, const char 
 			return -EIO;
 		}
 		inst->tx_rf_freq = tune_result.actual_rf_freq;
-		LOGP(DUHD, LOGL_DEBUG, "TX tuned: RF LO %.3f Hz (target %.3f), DSP %.3f Hz (target %.3f)\n",
-		     tune_result.actual_rf_freq, tune_result.target_rf_freq, tune_result.actual_dsp_freq, tune_result.target_dsp_freq);
+		log_tune("TX", "open", &tune_result);
 
 		/* see what frequency actually is */
 		error = uhd_usrp_get_tx_freq(inst->usrp, channel, &got_frequency);
@@ -952,6 +959,7 @@ static int uhd_open_device(size_t channel, const char *_device_args, const char 
 			uhd_close();
 			return -EIO;
 		}
+		log_tune("RX", "open", &tune_result);
 
 		/* see what frequency actually is */
 		error = uhd_usrp_get_rx_freq(inst->usrp, channel, &got_frequency);
@@ -1376,6 +1384,8 @@ static int set_rx_rate(double rate, double bandwidth)
 		tune_request.args = "";
 		if (uhd_usrp_set_rx_freq(inst->usrp, &tune_request, 0, &tune_result))
 			LOGP(DUHD, LOGL_ERROR, "Failed to set RX frequency %.0f Hz again\n", got_freq);
+		else
+			log_tune("RX", "rate change", &tune_result);
 	}
 	inst->samplerate = rate;
 	inst->rx_dev_valid = 0;
@@ -1432,6 +1442,7 @@ static int set_rx_frequency(double frequency)
 		LOGP(DUHD, LOGL_ERROR, "Failed to set RX frequency to %.0f Hz\n", frequency);
 		return -EIO;
 	}
+	log_tune("RX", "retune", &tune_result);
 
 	error = uhd_usrp_get_rx_freq(inst->usrp, 0, &got_frequency);
 	if (error) {
@@ -1490,6 +1501,7 @@ static int set_tx_frequency(double frequency)
 	}
 	inst->tx_nominal = frequency;
 	inst->tx_rf_freq = tune_result.actual_rf_freq;
+	log_tune("TX", "retune", &tune_result);
 
 	error = uhd_usrp_get_tx_freq(inst->usrp, 0, &got_frequency);
 	if (error) {
