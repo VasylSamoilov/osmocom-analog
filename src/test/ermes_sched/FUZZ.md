@@ -9,7 +9,17 @@ scenario):
   1000 characters (run-on), long messages (`submessage=`), FIFO lastnums, group calls of 2 to 20
   members, which overlap, priorities, `urgent`/`alert`, `atb=`/`cycle=`/`ssn=`/`last=1`,
   retransmissions, visitors;
-- options: lastnum interval and TTL, `--group-fig16`, `--long-exclusive`, BAI.
+- options: lastnum interval and TTL, `--group-fig16`, `--long-exclusive`, BAI;
+- seeds 1000 and up: an edition 2 network (`network-version=02.01`..`02.05`, the 13 SSI types in
+  turn, rule SSI-VERSION), about 40 % of the receivers `edition=2` and part of the alpha/numeric
+  pages to them as alpha2/numeric2. Drawn from an RNG of their own after the rest: the seeds below
+  1000 keep their scenarios.
+
+2026-11-28: seeds 1-600 and 1000-2000 without violations (after the scheduler fix of group entries
+that do not fit, `group_unfit.scn`, the refusal of a long message with `cycle=`, and four checker
+corrections: a submessage's last chance from its real next chance (HNL, `cycle=`/`ssn=`), the
+pointer with a `--group-fig16` initial address, a member's own long message during its call, and
+`--long-exclusive` holding only the other messages).
 
 `fuzz.py <test_ermes_sched> <out dir> --seeds A-B --jobs N` runs the seeds in parallel (niced to 10),
 each through the harness and the checker (`check_trace.check`, in the worker; refusals are counted,
