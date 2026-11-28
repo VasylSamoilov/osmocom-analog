@@ -16,10 +16,6 @@ noinst_PROGRAMS = \
 	test_hagelbarger \
 	test_v27scrambler \
 	test_channelizer \
-	test_sdr_engine \
-	test_sdr_backend \
-	test_sdr_bands \
-	test_sdr_lo \
 	test_echo_analysis \
 	test_echo_analysis_edge_cases \
 	test_echo_analysis_final_checkpoint \
@@ -94,6 +90,8 @@ test_dms_SOURCES = test_dms.c dummy.c
 test_dms_LDADD = \
 	$(COMMON_LA) \
 	$(top_builddir)/src/libmobile/libmobile.a \
+	$(top_builddir)/src/libam/libam.a \
+	$(top_builddir)/src/libfft/libfft.a \
 	$(top_builddir)/src/libdtmf/libdtmf.a \
 	$(top_builddir)/src/libtones/libtones.a \
 	$(top_builddir)/src/liboptions/liboptions.a \
@@ -137,6 +135,8 @@ test_sms_SOURCES = dummy.c test_sms.c
 test_sms_LDADD = \
 	$(COMMON_LA) \
 	$(top_builddir)/src/libmobile/libmobile.a \
+	$(top_builddir)/src/libam/libam.a \
+	$(top_builddir)/src/libfft/libfft.a \
 	$(top_builddir)/src/libdtmf/libdtmf.a \
 	$(top_builddir)/src/libtones/libtones.a \
 	$(top_builddir)/src/liboptions/liboptions.a \
@@ -222,6 +222,15 @@ test_goertzel_LDADD = \
 	$(LIBOSMOCC_LIBS) \
 	$(LIBOSMOCORE_LIBS) \
 	-lm
+
+# libsdr is built only with an SDR driver (src/Makefile.am)
+if HAVE_SDR
+noinst_PROGRAMS += \
+	test_sdr_engine \
+	test_sdr_backend \
+	test_sdr_bands \
+	test_sdr_lo
+endif
 
 test_sdr_engine_SOURCES = test_sdr_engine.c
 
@@ -321,6 +330,8 @@ test_amps_rx_LDADD = \
 	$(top_builddir)/src/amps/libamps.a \
 	$(top_builddir)/src/liboptions/liboptions.a \
 	$(top_builddir)/src/libmobile/libmobile.a \
+	$(top_builddir)/src/libam/libam.a \
+	$(top_builddir)/src/libfft/libfft.a \
 	$(top_builddir)/src/libtones/libtones.a \
 	$(top_builddir)/src/libdisplay/libdisplay.a \
 	$(top_builddir)/src/libcompandor/libcompandor.a \
