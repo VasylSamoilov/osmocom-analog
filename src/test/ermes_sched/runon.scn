@@ -1,0 +1,18 @@
+# Messages continued in further batches (-4 §10.5 p.34) and into the next subsequence (§10.6 p.34:
+# the same procedure; a continuation one subsequence or more later would have to be a long message).
+# A 1000-character message to batch O runs on through P (slot 15, 190 codewords) into A of the next
+# subsequence; a page to a higher address in the same batch keeps it from running on (it must be the
+# last, ascending order), a page to a lower address goes before it. Pages of other types in the
+# batches the rest fills wait. A second long message to N runs on with pages to lower addresses.
+# Rules: REST RUNON-LAST MSG-ASC CAPACITY IA-PER-MSG RUNON-ALLOWED NUM DONE
+start-slot 10 0 0
+channel 1
+run 96
+@0 0x20000E,alpha,,higher address in batch O, queued first
+@0 0x10000E,alpha,,the long one: <<1000>>
+@0 0x00000E,alpha,,lower address in batch O
+@14 0x00000F,alpha,,to P while the rest runs
+@14 0x000000,alpha,,to A while the rest runs
+@20 0x30000D,alpha,,second long one: <<900>>
+@20 0x00000D,tone,,
+@20 0x01000D,numeric,,12345

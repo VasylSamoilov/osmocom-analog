@@ -1,0 +1,642 @@
+#!/usr/bin/env python3
+# ERMES scheduler invariant checker: reads a scenario and the trace of test_ermes_sched
+# (docs/ERMES-TRACE.md) and checks the rules below. Written from the standard (ETS 300 133-2/-4/-5,
+# page images) and the user's decisions in docs/ERMES.md, not from scheduler.c.
+#
+# usage: check_trace.py <scenario.scn> <trace.jsonl> [--rules]
+# Prints one line per violation: "<rule> b=<time slot> ch=<channel> <text>"; exit 1 if any.
+#
+# Rule classes: STD = the standard (clause, page of the PNG), OBS = observed on a real receiver,
+# USER = a decision of the user (docs/ERMES.md), recorded as rules for the scheduler.
+
+import json
+import sys
+
+RULES = {
+    # --- STD ---
+    "CAPACITY": "STD -4 Table 1 p.13, Fig.4: 5 + I + J + 9K = batch length; J = 9 - MOD(4+I, 9); "
+                "K <= (149|185 - I - J)/9; I <= 139; the message partition is K whole codeblocks (§5.5 p.18)",
+    "CH-BATCH": "STD -4 §4.1 p.10, Fig.3 p.11: the batch type of a time slot on each channel (channel 01 slot 0 = A, "
+                "03 = P, 05 = O, ..., 15, 16, 14, ..., 02 = B)",
+    "SLOT-LEN":"STD -4 Table 1 note 2 p.13: the last batch of a subsequence (slot 15) 190 codewords, the others 154",
+    "IA-DESC": "STD -4 §5.4 p.18: highest initial address first, the others in descending order",
+    "IA-TYPE": "STD -4 §5.4 p.18, §10.2 p.31: an initial address only in its own batch type",
+    "IA-PER-MSG": "STD -4 §10.2 p.31: the initial address once for each message, the message in the same or a "
+                  "subsequent batch; §10.8.1 p.34: within 12 s (+0..+15 batches) of its initial address batch",
+    "IA-ORPHAN": "STD -4 §10.2 p.31, §10.3 p.32: an initial address is followed by its message (an individual "
+                 "message or, for a group member, its pointer)",
+    "REST": "STD -4 §10.5 p.34: a message that commences in one batch continues in the next immediately after "
+            "the address partition (first in the message partition), no delimiter between; only after a run-on",
+    "RUNON-LAST": "STD -4 §10.5 p.34: a message that runs on fills its batch to the end (the last one, no idle "
+                  "codewords after it)",
+    "PTR-AFTER-IA": "STD -4 §10.3 p.32: stage 2 (the pointer) after stage 1 in a subsequent batch (with "
+                    "--group-fig16 the same batch, -5 §7.8 Fig.16), within the member's 12 s (§10.8.2 p.35: +1..+15)",
+    "TEXT-AFTER-PTR": "STD -4 §10.3 p.32: stage 3 (the text to the CTA) after the member's stage 2",
+    "TEXT-NUM0": "STD -4 §10.3 p.32: the text to the CTA with the dummy message number 00000",
+    "SAME-CTA": "STD -4 §10.3 p.32: all receivers of a group receive the same CTA (one CTAP per call)",
+    "TEXT-15-MEMBER": "STD -4 §10.8.2 p.35: a member ceases its search 12 s from the start of its initial address "
+                      "batch: the text commences within +15 batches of each member's initial address",
+    "TEXT-15-FIRST": "STD -4 §10.8.2 p.35 (literal): group messages should commence within 12 s from the start of "
+                     "the batch containing the initial address to the first member of the group (the whole group)",
+    "CTAP-REUSE": "STD -4 §10.8.2 p.35, Fig.22: a text to a CTA commences only when every member of the previous "
+                  "group on that CTAP has timed out (+16 from the batch of its last member's initial address)",
+    "CTAP-REALLOC": "STD -4 §10.8.2 p.35: the group address can be reallocated after the transmission of the "
+                    "previous group message has commenced (a pointer to a CTAP before that is a violation)",
+    "NUM": "STD -2 §4.3.1.3 p.18, -4 §10.2 p.31: per receiver the message number goes up by one (1..31); "
+           "retransmission keeps it (-2 §4.3.1.3.1 p.18); the lastnum carries the latest (-2 §4.3.1.3.3 p.20); "
+           "all submessages one number (-4 §10.4 p.33)",
+    "SUB": "STD -4 §10.4 p.33: submessages in order, AIT first (000/110) on the first only, the link counter the "
+           "bits still to send, down to the last",
+    "SUB-SPACING": "STD -4 §10.4 p.34: the time between submessages not more than from the start of an active "
+                   "cycle to the start of the next (HNL/ENL) plus one minute",
+    "HNL": "STD -4 §11.4 p.36 Table 19: initial addresses only in the receiver's active cycles (the HNL (home) / "
+           "ENL (visitor, EB 1) LSBs of the cycle number and of the initial address match; defaults 000, 010)",
+    "FSN": "STD -4 §9.2 p.29-30 Fig.18: a receiver's messages only on a channel whose FSI subset has its FSN",
+    # --- OBS ---
+    "MSG-ASC": "OBS NEC PA3E6-1A 2026-11-27 (docs/ERMES.md 'Order of messages in a batch'): messages in ascending "
+               "order of local address, last=1 pages after all",
+    "PAD": "OBS NEC PA3E6-1A 2026-11-27 and PDW (docs/ERMES.md Group calls; the PAD of the receiver tests, "
+           "-5 §7.1.2 Fig.4 p.17, §7.8 Fig.16 p.23): a batch with a "
+           "message partition in use but no initial address gets a PAD; a PAD only then",
+    # --- USER ---
+    "MEMBER-EXCL": "USER (docs/ERMES.md Group calls, Members): from the call's start until the batch after the "
+                   "text has gone out on its channel a member gets no other page and no lastnum (a rest already "
+                   "running and the submessages of a long message under way go on)",
+    "MEMBER-ONE-CALL": "USER (docs/ERMES.md Members): a receiver is in one call at a time: its initial address for "
+                       "a second call only after the first call's text has gone out on its channel",
+    "ENTRY-FIRST": "USER (docs/ERMES.md With other traffic): only a rest already running comes before the group "
+                   "entries; no new message gets ahead of them (an entry that waits in a batch where a new "
+                   "message commenced)",
+    "RUNON-ALLOWED": "USER (docs/ERMES.md With other traffic; a7d6f57): a page to another receiver may run on while "
+                     "a call is on if its rest leaves the next batch room for the calls' worst-case entries "
+                     "(initial addresses + max(members x pointer, text)); without a call any rest. A page at the "
+                     "head of the line that could have commenced (whole, or running on so) did not",
+    "KEYS": "STD -2 §4.3.6.2 p.32: deferred delivery not before the time given (at=); USER (FIFO keys, "
+            "docs/ERMES.md): cycle= / ssn= only in that cycle / subsequence, last=1 the last message of its batch",
+    "LASTNUM-AUTO":"USER/operator (-2 §4.3.1.3.3 p.20 optional, 'during low traffic time'; -3 §6.1.3.12: per "
+                    "subscriber, interval set by the operator; docs/ERMES.md): an automatic lastnum only to a "
+                    "book receiver with lastnum=1 and a number, --lastnum-interval after its last message or lastnum",
+    "DONE": "USER (best effort, no starvation): every queued item is sent completely or dropped with a logged "
+            "reason, its first transmission within 80 x P + 64 time slots of becoming eligible (P = the "
+            "receiver's active cycle period in cycles), and nothing is left at the end of the run",
+}
+
+CW_S = 30.0 / 6250.0
+
+
+def seconds(b):
+    """Start of time slot b in seconds from slot 0 of the hour (-4 Table 1 p.13: 154 codewords, the
+    last of each subsequence 190; 2500 codewords = 12 s, §4.5 p.14). The checker's own conversion."""
+    return (b // 16) * 12.0 + (b % 16) * 154 * CW_S
+
+
+CH_ORDER = [1, 3, 5, 7, 9, 11, 13, 15, 16, 14, 12, 10, 8, 6, 4, 2]    # -4 Fig.3 p.11, top to bottom
+
+
+def batch_letter(ch, slot):
+    return chr(ord("A") + (slot - CH_ORDER.index(ch)) % 16)
+
+
+def apt(i):
+    return 9 - ((4 + i) % 9)
+
+
+def kmax(slot, i):
+    return ((185 if slot == 15 else 149) - i - apt(i)) // 9
+
+
+def fsi_subset(fsi):
+    """-4 Fig.18 p.30: the FSNs of an FSI"""
+    if fsi <= 15:
+        return {fsi}
+    if fsi <= 23:
+        lo = (fsi - 16) * 2
+        return {lo, lo + 1}
+    if fsi <= 27:
+        lo = (fsi - 24) * 4
+        return set(range(lo, lo + 4))
+    if fsi <= 29:
+        lo = (fsi - 28) * 8
+        return set(range(lo, lo + 8))
+    return set(range(16))
+
+
+def active_cycle(ia, n, cycle):
+    """-4 §11.4 p.36 Table 19"""
+    m = (1 << n) - 1
+    return (cycle & m) == (ia & m)
+
+
+def cycle_gap_max(ia, n):
+    """the longest time between the starts of two active cycles, in cycles"""
+    act = [c for c in range(120) if active_cycle(ia, n, c % 60)]
+    return max(b - a for a, b in zip(act, act[1:]))
+
+
+class Scenario:
+    def __init__(self, path):
+        self.channels = []
+        self.book = {}
+        self.opt = {"lastnum-interval": 3600.0, "lastnum-ttl": 600.0, "group-fig16": 0, "long-exclusive": 0}
+        with open(path) as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                w = line.split()
+                if w[0] == "channel":
+                    fsi = 30
+                    for t in w[2:]:
+                        if t.startswith("fsi="):
+                            fsi = int(t[4:])
+                    self.channels.append((int(w[1]), fsi))
+                elif w[0] == "book":
+                    la = int(w[1], 0)
+                    e = self.book.setdefault(la, {"number": 0, "hnl": -1, "enl": -1, "fsn": -1, "lastnum": 0})
+                    for t in w[2:]:
+                        k, v = t.split("=", 1)
+                        if k in ("number", "hnl", "enl", "fsn", "lastnum"):
+                            e[k] = int(v)
+                elif w[0] == "opt":
+                    for t in w[1:]:
+                        k, v = t.split("=", 1)
+                        self.opt[k] = float(v)
+        if not self.channels:
+            self.channels = [(1, 30)]
+
+    def entry(self, la):
+        return self.book.get(la, {"number": 0, "hnl": -1, "enl": -1, "fsn": -1, "lastnum": 0})
+
+    def level(self, la, ext):
+        e = self.entry(la)
+        if ext:
+            return 2 if e["enl"] < 0 else e["enl"]
+        return 0 if e["hnl"] < 0 else e["hnl"]
+
+    def fsn_ok(self, la, ch):
+        fsn = self.entry(la)["fsn"]
+        if fsn < 0:
+            return True
+        return fsn in fsi_subset(dict(self.channels)[ch])
+
+    def member_channel(self, la):
+        for ch, _ in self.channels:
+            if self.fsn_ok(la, ch):
+                return ch
+        return None
+
+
+def nextnum(n):
+    return n % 31 + 1
+
+
+def main():
+    if len(sys.argv) >= 2 and sys.argv[1] == "--rules":
+        for k, v in RULES.items():
+            print(f"{k}: {v}")
+        return 0
+    if len(sys.argv) != 3:
+        print("usage: check_trace.py <scenario.scn> <trace.jsonl> | --rules", file=sys.stderr)
+        return 2
+    sc = Scenario(sys.argv[1])
+    lines = [json.loads(l) for l in open(sys.argv[2]) if l.strip()]
+    viol = []
+
+    def v(rule, b, ch, text):
+        viol.append((rule, b, ch, text))
+
+    queued = {}
+    events = []
+    batches = []
+    end = None
+    for o in lines:
+        t = o["type"]
+        if t == "queued":
+            queued[o["id"]] = o
+        elif t == "event":
+            events.append(o)
+        elif t == "batch":
+            batches.append(o)
+        elif t == "end":
+            end = o
+    by_ch = {}
+    for bt in batches:
+        by_ch.setdefault(bt["ch"], []).append(bt)
+    la_ext = {}
+    for q in queued.values():
+        la_ext[int(q["la"], 16)] = q["ext"]
+
+    # ---- per batch structure ----
+    for ch, bl in by_ch.items():
+        prev = None
+        for bt in bl:
+            b, slot, n = bt["b"], bt["slot"], len(bt["ia"])
+            ip = n + bt["pad"]
+            if bt["bt"] != batch_letter(ch, slot):
+                v("CH-BATCH", b, ch, f"slot {slot} carries batch {bt['bt']}, Fig.3: {batch_letter(ch, slot)}")
+            if bt["len"] != (190 if slot == 15 else 154):
+                v("SLOT-LEN", b, ch, f"slot {slot} has {bt['len']} codewords")
+            if ip > 139 or bt["apt"] != apt(ip) or bt["k"] > kmax(slot, ip) \
+               or 5 + ip + bt["apt"] + 9 * bt["k"] != bt["len"]:
+                v("CAPACITY", b, ch, f"I={n} PAD={bt['pad']} J={bt['apt']} K={bt['k']} len={bt['len']}")
+            used = sum(m["cw"] for m in bt["msgs"]) + bt["idle"]
+            if not (bt["msgs"] and bt["msgs"][0]["kind"] == "rest"):
+                used += 1
+            if used != 9 * bt["k"]:
+                v("CAPACITY", b, ch, f"message partition {used} codewords, K={bt['k']}")
+            ias = [int(x["ia"], 16) for x in bt["ia"]]
+            if any(ias[i] < ias[i + 1] for i in range(len(ias) - 1)):
+                v("IA-DESC", b, ch, f"initial addresses {[hex(x) for x in ias]}")
+            for x in bt["ia"]:
+                la = int(x["la"], 16)
+                if (la & 0xF) != ord(bt["bt"]) - ord("A") or int(x["ia"], 16) != la >> 4:
+                    v("IA-TYPE", b, ch, f"{x['la']} in batch {bt['bt']}")
+                if not active_cycle(la >> 4, sc.level(la, la_ext.get(la, 0)), bt["cycle"]):
+                    v("HNL", b, ch, f"{x['la']} initially addressed in cycle {bt['cycle']}")
+                if not sc.fsn_ok(la, ch):
+                    v("FSN", b, ch, f"{x['la']} on channel {ch}")
+            newm = [m for m in bt["msgs"] if m["kind"] != "rest"]
+            if bt["pad"] and n:
+                v("PAD", b, ch, "a PAD next to initial addresses")
+            if not n and bt["msgs"] and not bt["pad"]:
+                v("PAD", b, ch, "a message partition in use, no initial address, no PAD")
+            if bt["pad"] and not bt["msgs"]:
+                v("PAD", b, ch, "a PAD in an idle batch")
+            # order on the air
+            for i in range(len(newm) - 1):
+                a, c = newm[i], newm[i + 1]
+                ka = (a.get("last", 0), int(a["la"], 16))
+                kc = (c.get("last", 0), int(c["la"], 16))
+                if ka > kc and not a["runs_on"]:
+                    v("MSG-ASC", b, ch, f"{a['la']} before {c['la']}")
+            # rest
+            ran_on = prev and prev["msgs"] and prev["msgs"][-1].get("runs_on") or \
+                (prev and prev["msgs"] and prev["msgs"][-1]["kind"] == "rest" and not prev["msgs"][-1]["ends"])
+            for i, m in enumerate(bt["msgs"]):
+                if m["kind"] == "rest" and (i != 0 or not ran_on):
+                    v("REST", b, ch, f"a rest of {m['id']} not first or not after a run-on")
+                if m.get("runs_on") and (i != len(bt["msgs"]) - 1 or bt["idle"]):
+                    v("RUNON-LAST", b, ch, f"{m['la']} runs on but is not last or the batch has idle room")
+            if ran_on:
+                if not bt["msgs"] or bt["msgs"][0]["kind"] != "rest":
+                    v("REST", b, ch, "the message of the batch before does not continue here")
+                else:
+                    r = bt["msgs"][0]
+                    if not r["ends"] and (len(bt["msgs"]) != 1 or bt["idle"]):
+                        v("REST", b, ch, "a rest that does not end shares its batch")
+                    pm = prev["msgs"][-1]
+                    if r["id"] != pm["id"]:
+                        v("REST", b, ch, f"the rest of {r['id']}, but {pm['id']} ran on")
+            prev = bt
+
+    # ---- initial address per message (per channel), stage order ----
+    ia_pool = {}                    # ch -> list of [b, la, for, id, used]
+    ptr_at = {}                     # (id, la) -> (b, ch, ctap)
+    stage1_at = {}                  # (id, la) -> b
+    text_start = {}                 # (id, ch) -> b
+    text_end = {}                   # (id, ch) -> b
+    text_ctap = {}                  # id -> ctap
+    call_ptr_ctaps = {}             # id -> set
+    first_tx = {}                   # id -> b of its first message
+    sub_seen = {}                   # id -> list of subs
+    page_tx = {}                    # id -> list of (b, num)
+    msg_order = []                  # (b, chidx, i, ch, m)
+    ch_index = {c: i for i, (c, _) in enumerate(sc.channels)}
+    for bt in batches:
+        for i, m in enumerate(bt["msgs"]):
+            msg_order.append((bt["b"], ch_index.get(bt["ch"], 0), i, bt["ch"], m, bt))
+    msg_order.sort(key=lambda x: (x[0], x[1], x[2]))
+    for bt in batches:
+        for x in bt["ia"]:
+            ia_pool.setdefault(bt["ch"], []).append([bt["b"], int(x["la"], 16), x["for"], x["id"], False])
+            if x["for"] in ("stage1", "fig16"):
+                stage1_at[(x["id"], int(x["la"], 16))] = bt["b"]
+
+    def take_ia(ch, la, b, lo, hi):
+        best = None
+        for e in ia_pool.get(ch, []):
+            if e[4] or e[1] != la:
+                continue
+            d = b - e[0]
+            if lo <= d <= hi and (best is None or e[0] < best[0]):
+                best = e
+        if best:
+            best[4] = True
+        return best
+
+    fig16 = int(sc.opt.get("group-fig16", 0))
+    for b, _, i, ch, m, bt in msg_order:
+        la = int(m["la"], 16)
+        k = m["kind"]
+        if k == "rest":
+            if m["ends"]:
+                if (m["id"], ch) in text_start:
+                    text_end[(m["id"], ch)] = b
+            continue
+        first_tx.setdefault(m["id"], b)
+        if k == "text":
+            text_start[(m["id"], ch)] = b
+            text_ctap[m["id"]] = m["ctap"]
+            if not m["runs_on"]:
+                text_end[(m["id"], ch)] = b
+            if m["num"] != 0:
+                v("TEXT-NUM0", b, ch, f"text of {m['id']} number {m['num']}")
+            continue
+        if k == "pointer":
+            e = take_ia(ch, la, b, 0 if fig16 else 1, 15)
+            if not e:
+                v("PTR-AFTER-IA", b, ch, f"pointer to {m['la']} without its initial address in +1..+15")
+            ptr_at[(m["id"], la)] = (b, ch, m["ctap"])
+            call_ptr_ctaps.setdefault(m["id"], set()).add(m["ctap"])
+            continue
+        if m["id"] or k in ("page", "sub", "lastnum"):
+            if not take_ia(ch, la, b, 0, 15):
+                v("IA-PER-MSG", b, ch, f"{k} to {m['la']} (id {m['id']}) without its own initial address in +0..+15")
+        if k == "sub":
+            sub_seen.setdefault(m["id"], []).append((b, m))
+        if k == "page":
+            page_tx.setdefault(m["id"], []).append((b, m["num"]))
+    for ch, pool in ia_pool.items():
+        for e in pool:
+            if not e[4]:
+                v("IA-ORPHAN", e[0], ch, f"initial address of {hex(e[1])} ({e[2]}, id {e[3]}) with no message")
+
+    # ---- group calls ----
+    claims = {}     # id -> b
+    drops = {}      # (id, la) -> b
+    for e in events:
+        if e["what"] == "ctap" and e["why"].startswith("free -> addressing"):
+            claims[e["id"]] = e["b"]
+        if e["what"] in ("member-dropped", "member-left-out"):
+            drops[(e["id"], int(e["la"], 16))] = e["b"]
+    for cid, cts in call_ptr_ctaps.items():
+        if len(cts) > 1 or (cid in text_ctap and text_ctap[cid] not in cts):
+            v("SAME-CTA", first_tx.get(cid, 0), 0, f"call {cid}: CTAPs {sorted(cts)} text {text_ctap.get(cid)}")
+    for (cid, ch), tb in text_start.items():
+        q = queued.get(cid)
+        if not q:
+            continue
+        members = [int(x, 16) for x in q["members"]]
+        ias = [stage1_at[(cid, la)] for la in members if (cid, la) in stage1_at]
+        if ias and tb - min(ias) > 15:
+            v("TEXT-15-FIRST", tb, ch, f"call {cid}: text {tb - min(ias)} batches after the first member's initial address")
+        for la in members:
+            p = ptr_at.get((cid, la))
+            if not p or p[1] != ch:
+                continue
+            s1 = stage1_at.get((cid, la))
+            if s1 is not None and tb - s1 > 15:
+                v("TEXT-15-MEMBER", tb, ch, f"call {cid}: text {tb - s1} batches after {hex(la)}'s initial address")
+            if p[0] > tb:
+                v("TEXT-AFTER-PTR", tb, ch, f"call {cid}: text before the pointer to {hex(la)}")
+    # CTAP reuse: calls in the order of their texts per CTAP
+    by_ctap = {}
+    for cid, c in text_ctap.items():
+        by_ctap.setdefault(c, []).append(cid)
+    for c, cids in by_ctap.items():
+        cids.sort(key=lambda x: min(tb for (i, _), tb in text_start.items() if i == x))
+        for a, nxt in zip(cids, cids[1:]):
+            last_ia = max([b for (i, _), b in stage1_at.items() if i == a] or [0])
+            first_text_a = min(tb for (i, _), tb in text_start.items() if i == a)
+            nt = min(tb for (i, _), tb in text_start.items() if i == nxt)
+            if nt < last_ia + 16:
+                v("CTAP-REUSE", nt, 0, f"CTAP {c}: text of call {nxt} {nt - last_ia} batches after call {a}'s last initial address")
+            ptrs = [p[0] for (i, _), p in ptr_at.items() if i == nxt]
+            if ptrs and min(ptrs) < first_text_a:
+                v("CTAP-REALLOC", min(ptrs), 0, f"CTAP {c}: pointer of call {nxt} before call {a}'s text commenced")
+
+    # member windows: [claim, end] on the member's channel
+    windows = {}    # la -> list of (from, to, cid)
+    for cid, cb in claims.items():
+        q = queued.get(cid)
+        if not q:
+            continue
+        for x in q["members"]:
+            la = int(x, 16)
+            p = ptr_at.get((cid, la))
+            if p:
+                te = text_end.get((cid, p[1]))
+                to = te if te is not None else 1 << 60
+            elif (cid, la) in drops:
+                to = drops[(cid, la)] - 1
+            else:
+                to = 1 << 60
+            windows.setdefault(la, []).append((cb, to, cid))
+    long_started = {}
+    for cid, subs in sub_seen.items():
+        long_started[cid] = subs[0][0]
+    for b, _, i, ch, m, bt in msg_order:
+        la = int(m["la"], 16)
+        if m["kind"] not in ("page", "lastnum", "sub"):
+            continue
+        for (fr, to, cid) in windows.get(la, []):
+            if fr <= b <= to:
+                if m["kind"] == "sub" and long_started.get(m["id"], b) < fr:
+                    continue
+                v("MEMBER-EXCL", b, ch, f"{m['kind']} to {m['la']} (id {m['id']}) during call {cid} ({fr}..{to})")
+    for la, ws in windows.items():
+        # (only the calls it got its initial address in: a member dropped before that was never
+        # addressed in that call)
+        ws = sorted((stage1_at[(c, la)], f, t, c) for f, t, c in ws if (c, la) in stage1_at)
+        for (s1, f1, t1, c1), (s2, f2, t2, c2) in zip(ws, ws[1:]):
+            if s2 <= t1:
+                v("MEMBER-ONE-CALL", s2, 0, f"{hex(la)}: initial address for call {c2} before call {c1}'s text ended ({t1})")
+
+    # ENTRY-FIRST
+    bmap = {(bt["b"], bt["ch"]): bt for bt in batches}
+    for e in events:
+        if e["what"] != "entry-waits":
+            continue
+        bt = bmap.get((e["b"], e["ch"]))
+        if not bt:
+            continue
+        for m in bt["msgs"]:
+            if m["kind"] in ("page", "sub", "lastnum") and not m.get("auto"):
+                v("ENTRY-FIRST", e["b"], e["ch"], f"group entry for {e['la']} waits, new {m['kind']} to {m['la']} commenced")
+                break
+
+    # ---- numbers ----
+    latest = {}
+    first_num = {}
+    for b, _, i, ch, m, bt in msg_order:
+        k = m["kind"]
+        if k in ("rest", "text"):
+            continue
+        la = int(m["la"], 16)
+        key = (la, m.get("ext", 0))
+        cur = latest.get(key, sc.entry(la)["number"])
+        if k == "lastnum":
+            if m["num"] != cur:
+                v("NUM", b, ch, f"lastnum to {m['la']} number {m['num']}, the latest is {cur}")
+            continue
+        if k == "sub" and not m.get("first", 0):
+            if m["id"] in first_num and m["num"] != first_num[m["id"]]:
+                v("NUM", b, ch, f"submessage of {m['id']} number {m['num']}, the first had {first_num[m['id']]}")
+            continue
+        if k == "page" and m["id"] in first_num:
+            if m["num"] != first_num[m["id"]]:
+                v("NUM", b, ch, f"retransmission of {m['id']} number {m['num']}, first {first_num[m['id']]}")
+            continue
+        if m["num"] != nextnum(cur):
+            v("NUM", b, ch, f"{k} to {m['la']} number {m['num']}, expected {nextnum(cur)}")
+        latest[key] = m["num"]
+        if k in ("page", "sub"):
+            first_num[m["id"]] = m["num"]
+
+    # ---- FIFO keys ----
+    for b, _, i, ch, m, bt in msg_order:
+        q = queued.get(m["id"])
+        if not q or q["kind"] == "group" or m["kind"] == "rest":
+            continue
+        if b < q["at_b"]:
+            v("KEYS", b, ch, f"{m['kind']} {m['id']} before its at= time slot {q['at_b']}")
+        if (q["cycle"] >= 0 and bt["cycle"] != q["cycle"]) or (q["ssn"] >= 0 and bt["ssn"] != q["ssn"]):
+            v("KEYS", b, ch, f"{m['kind']} {m['id']} in cycle {bt['cycle']} subsequence {bt['ssn']}, asked {q['cycle']}/{q['ssn']}")
+        if q["last"] and i != len(bt["msgs"]) - 1:
+            v("KEYS", b, ch, f"last=1 page {m['id']} not the last of its batch")
+
+    # ---- automatic lastnum ----
+    start_b = next(o["b"] for o in lines if o["type"] == "start")
+    interval = float(sc.opt.get("lastnum-interval", 3600.0))
+    last_s = {}
+    resets = sorted((e["b"], int(e["la"], 16)) for e in events if e["what"] == "lastnum-dropped")
+    ri = 0
+    given = {}
+    for b, _, i, ch, m, bt in msg_order:
+        while ri < len(resets) and resets[ri][0] <= b:
+            last_s[resets[ri][1]] = seconds(resets[ri][0])
+            ri += 1
+        if m["kind"] in ("rest", "text"):
+            continue
+        la = int(m["la"], 16)
+        if m["kind"] == "lastnum" and m.get("auto"):
+            e = sc.entry(la)
+            since = seconds(b) - last_s.get(la, seconds(start_b))
+            if not e["lastnum"] or not (e["number"] or given.get(la)):
+                v("LASTNUM-AUTO", b, ch, f"automatic lastnum to {m['la']}: not subscribed (book lastnum=1) or no number")
+            elif since < interval - 1e-6:
+                v("LASTNUM-AUTO", b, ch, f"automatic lastnum to {m['la']} {since:.1f} s after its last, interval {interval:.0f} s")
+        last_s[la] = seconds(b)
+        given[la] = 1
+
+    # ---- long messages ----
+    for cid, subs in sub_seen.items():
+        la = int(subs[0][1]["la"], 16)
+        exp = None
+        for j, (b, m) in enumerate(subs):
+            if m["first"] != (1 if j == 0 else 0):
+                v("SUB", b, 0, f"long {cid}: submessage {j + 1} first={m['first']}")
+            if exp is not None and m["link"] != exp:
+                v("SUB", b, 0, f"long {cid}: link counter {m['link']}, expected {exp}")
+            exp = m["link"] - m["bits"]
+            if j:
+                gap = seconds(b) - seconds(subs[j - 1][0])
+                n = sc.level(la, m.get("ext", 0))
+                limit = cycle_gap_max(la >> 4, n) * 60 + 60
+                if gap > limit:
+                    v("SUB-SPACING", b, 0, f"long {cid}: {gap:.1f} s after the submessage before, limit {limit} s")
+        if exp != 0:
+            v("SUB", subs[-1][0], 0, f"long {cid}: {exp} bits never sent")
+
+    # ---- RUNON-ALLOWED: the head-of-line page that could have commenced ----
+    sent_first = {}
+    for b, _, i, ch, m, bt in msg_order:
+        if m["kind"] in ("page", "sub", "lastnum", "pointer", "text"):
+            sent_first.setdefault(m["id"], b)
+    pending_by_la = {}
+    for q in queued.values():
+        pending_by_la.setdefault(int(q["la"], 16), []).append(q["id"])
+    calls = [q for q in queued.values() if q["kind"] == "group"]
+    for ch, bl in by_ch.items():
+        for bt in bl:
+            b = bt["b"]
+            if bt["msgs"] and bt["msgs"][0]["kind"] == "rest" and not bt["msgs"][0]["ends"]:
+                continue
+            cands = []
+            for q in queued.values():
+                if q["kind"] != "page" or q["last"] or q["b"] > b or sent_first.get(q["id"], 1 << 60) <= b:
+                    continue
+                la = int(q["la"], 16)
+                if (la & 0xF) != ord(bt["bt"]) - ord("A") or q["at_b"] > b \
+                   or (q["cycle"] >= 0 and q["cycle"] != bt["cycle"]) or (q["ssn"] >= 0 and q["ssn"] != bt["ssn"]) \
+                   or not active_cycle(la >> 4, sc.level(la, q["ext"]), bt["cycle"]) or not sc.fsn_ok(la, ch):
+                    continue
+                if any(f <= b <= t for f, t, _ in windows.get(la, [])):
+                    continue
+                if any(o < q["id"] and sent_first.get(o, 1 << 60) > b for o in pending_by_la.get(la, [])):
+                    continue
+                if sent_first.get(q["id"]) is None:
+                    continue    # never sent: DONE reports it
+                cands.append(q)
+            if not cands:
+                continue
+            q = min(cands, key=lambda x: (x["prio"], x["id"]))
+            la = int(q["la"], 16)
+            n = len(bt["ia"])
+            ip = n + bt["pad"]
+            ip2 = ip if bt["pad"] else ip + 1
+            usedw = 9 * bt["k"] - bt["idle"]
+            room = 9 * kmax(bt["slot"], ip2) - usedw
+            if q["cw"] <= room:
+                v("RUNON-ALLOWED", b, ch, f"page {q['id']} to {q['la']} ({q['cw']} codewords) waited, {room} free")
+                continue
+            newm = [m for m in bt["msgs"] if m["kind"] != "rest"]
+            if room < 3 or any(int(m["la"], 16) > la or m.get("last") for m in newm):
+                continue
+            # the calls with entries on this channel: worst case in the next batch
+            ia_tot, words, anyc = 0, 0, False
+            for c in calls:
+                cb = claims.get(c["id"])
+                if cb is None or cb > b:
+                    continue
+                mem = [int(x, 16) for x in c["members"] if sc.member_channel(int(x, 16)) == ch]
+                if not mem:
+                    continue
+                te = text_end.get((c["id"], ch))
+                if te is not None and te <= b:
+                    continue
+                anyc = True
+                ia_tot += len(mem)
+                words += max(len(mem) * c["ptr_cw"], c["cw"])
+            rest = q["cw"] - room
+            nslot = (bt["slot"] + 1) % 16
+            if not anyc or rest <= 9 * kmax(nslot, min(ia_tot, 139)) - words:
+                v("RUNON-ALLOWED", b, ch, f"page {q['id']} to {q['la']} could run on (rest {rest}) but waited")
+
+    # ---- DONE ----
+    dropped = {e["id"] for e in events if e["what"] == "dropped"}
+    left = set(end["queue"]) if end else set()
+    for cid, q in queued.items():
+        if cid in dropped:
+            continue
+        if cid in left:
+            v("DONE", end["b"] if end else 0, 0, f"{q['kind']} {cid} to {q['la']} still queued at the end")
+            continue
+        la = int(q["la"], 16)
+        elig = max(q["b"], q["at_b"])
+        p = 1 << sc.level(la, q["ext"])
+        fb = sent_first.get(cid)
+        if q["kind"] == "group":
+            members = [int(x, 16) for x in q["members"]]
+            for m in members:
+                if (cid, m) not in ptr_at and (cid, m) not in drops:
+                    v("DONE", elig, 0, f"group {cid}: {hex(m)} got no pointer and no drop reason")
+            chans = {ptr_at[(cid, m)][1] for m in members if (cid, m) in ptr_at}
+            for ch in chans:
+                if (cid, ch) not in text_end:
+                    v("DONE", elig, ch, f"group {cid}: text not (completely) sent on channel {ch}")
+        elif fb is None:
+            v("DONE", elig, 0, f"{q['kind']} {cid} to {q['la']} never sent")
+            continue
+        elif q["kind"] == "page" and q["retransmit"] and len(page_tx.get(cid, [])) != q["retransmit"] + 1:
+            v("DONE", elig, 0, f"page {cid}: {len(page_tx.get(cid, []))} transmissions, {q['retransmit'] + 1} asked")
+        if fb is not None and fb - elig > 80 * p + 64:
+            v("DONE", fb, 0, f"{q['kind']} {cid}: first transmission {fb - elig} time slots after it became eligible")
+
+    for rule, b, ch, text in sorted(viol, key=lambda x: (x[1], x[0])):
+        print(f"{rule} b={b} ch={ch} {text}")
+    return 1 if viol else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

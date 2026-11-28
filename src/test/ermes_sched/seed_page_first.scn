@@ -1,0 +1,43 @@
+# Seeded bug (b), test_ermes_sched_seed_page_first: new pages placed before the group entries. A
+# member in batch A, its pointer due in the next batch B, which a burst of new pages to batch B
+# receivers (addresses ending in 1) fills. The program sends the pointer first (only a rest already
+# running goes before a group entry, docs/ERMES.md); the seeded build lets the pages take the room
+# and the pointer waits - ENTRY-FIRST must catch it.
+start-slot 0 0 3
+channel 1
+run 64
+@0 tempgroup:0x123450,alpha,,group text
+@10 0x000C01,tone,,
+@10 0x001C01,tone,,
+@10 0x002C01,tone,,
+@10 0x003C01,tone,,
+@10 0x004C01,tone,,
+@10 0x005C01,tone,,
+@10 0x006C01,tone,,
+@10 0x007C01,tone,,
+@10 0x008C01,tone,,
+@10 0x009C01,tone,,
+@10 0x00AC01,tone,,
+@10 0x00BC01,tone,,
+@10 0x00CC01,tone,,
+@10 0x00DC01,tone,,
+@10 0x00EC01,tone,,
+@10 0x00FC01,tone,,
+@10 0x010C01,tone,,
+@10 0x011C01,tone,,
+@10 0x012C01,tone,,
+@10 0x013C01,tone,,
+@10 0x014C01,tone,,
+@10 0x015C01,tone,,
+@10 0x016C01,tone,,
+@10 0x017C01,tone,,
+@10 0x018C01,tone,,
+@10 0x019C01,tone,,
+@10 0x01AC01,tone,,
+@10 0x01BC01,tone,,
+@10 0x01CC01,tone,,
+@10 0x01DC01,tone,,
+@10 0x020C01,alpha,,filling the batch <<30>>
+@10 0x021C01,alpha,,filling the batch <<30>>
+@10 0x022C01,alpha,,filling the batch <<30>>
+@10 0x023C01,alpha,,filling the batch <<30>>

@@ -47,6 +47,14 @@ double ermes_lastnum_interval = ERMES_LASTNUM_INTERVAL_S;
 double ermes_lastnum_ttl = ERMES_LASTNUM_TTL_S;
 const struct ermes_test_signal *ermes_test_signal = NULL;
 
+void (*ermes_trace_batch)(const ermes_t *ermes, const ermes_batch_time_t *t, const ermes_page_t *pages,
+			  ermes_msg_t *const *msgs, const int *slot, int n, int ngroup, const ermes_page_t *fill,
+			  int nfill, const ermes_batch_layout_t *layout) = NULL;
+void (*ermes_trace_event)(const ermes_t *ermes, const char *what, const ermes_msg_t *m, int ctap, uint32_t la,
+			  const char *why) = NULL;
+#define TRACE_EVENT(what, m, ctap, la, why) \
+	do { if (ermes_trace_event) ermes_trace_event(ermes, what, m, ctap, la, why); } while (0)
+
 double (*ermes_time_source)(void) = NULL;
 
 double ermes_system_time(void)
@@ -343,6 +351,12 @@ static void ctap_state(ermes_t *ermes, int c, enum ermes_ctap_state state, const
 		return;
 	LOGP_CHAN(DERMES, LOGL_INFO, "CTAP %d: %s -> %s (%s); at minute %d, subsequence %d, time slot %d\n", c,
 		  ermes_ctap_state_name(s->state), ermes_ctap_state_name(state), why, ermes->cycle, ermes->ssn, ermes->slot);
+	if (ermes_trace_event) {
+		char text[160];
+
+		snprintf(text, sizeof(text), "%s -> %s: %s", ermes_ctap_state_name(s->state), ermes_ctap_state_name(state), why);
+		TRACE_EVENT("ctap", s->msg, c, 0, text);
+	}
 	s->state = state;
 }
 
@@ -554,6 +568,7 @@ static int group_try_start(ermes_t *ermes, ermes_msg_t *m, const uint32_t *reser
 		ch[i] = member_channel(g->member[i]);
 		if (!ch[i]) {
 			LOGP_CHAN(DERMES, LOGL_NOTICE, "Group call: no channel carries 0x%06X, left out.\n", g->member[i]);
+			TRACE_EVENT("member-left-out", m, -1, g->member[i], "no channel carries its FSN");
 			g->done[i] = 1;
 			continue;
 		}
@@ -567,6 +582,7 @@ static int group_try_start(ermes_t *ermes, ermes_msg_t *m, const uint32_t *reser
 	}
 	if (!count) {
 		LOGP_CHAN(DERMES, LOGL_ERROR, "Group call dropped: no member left that a channel carries.\n");
+		TRACE_EVENT("dropped", m, -1, 0, "group call: no member left that a channel carries");
 		ermes_queue_remove(&ermes_queue, m);
 		return 1;
 	}
@@ -787,15 +803,18 @@ static int lastnum_fillers(ermes_t *ermes, const ermes_batch_time_t *t, double n
 		if (net_now - s->last_sent < ermes_lastnum_interval)
 			continue;
 		if (lastnum_page_waiting(s, ermes, net_now)) {
-			if (s->lastnum_pending)
+			if (s->lastnum_pending) {
 				LOGP_CHAN(DERMES, LOGL_INFO, "Automatic lastnum to %s cancelled: a page to it is waiting, it carries the number.\n",
 					  ermes_book_name(s->local_address, s->opid));
+				TRACE_EVENT("lastnum-cancelled", NULL, -1, s->local_address, "a page to it is waiting, it carries the number");
+			}
 			s->lastnum_pending = 0;
 			continue;
 		}
 		if (s->lastnum_pending && net_now - s->lastnum_pending >= ermes_lastnum_ttl) {
 			LOGP_CHAN(DERMES, LOGL_NOTICE, "Automatic lastnum to %s dropped: no room in its batches for %.0f s (--lastnum-ttl); next try in %.0f s.\n",
 				  ermes_book_name(s->local_address, s->opid), net_now - s->lastnum_pending, ermes_lastnum_interval);
+			TRACE_EVENT("lastnum-dropped", NULL, -1, s->local_address, "no room in its batches for --lastnum-ttl");
 			s->lastnum_pending = 0;
 			s->last_sent = net_now;
 			continue;
@@ -901,6 +920,7 @@ static int group_pages(ermes_t *ermes, const ermes_batch_time_t *t, ermes_msg_t 
 					if (p->first_ia && !ermes_group_searching((long long)(now + off + (ermes_group_fig16 ? 1 : 2) - p->first_ia))) {
 						LOGP_CHAN(DERMES, LOGL_NOTICE, "Group call (CTAP %d): 0x%06X dropped - bad luck: busy or not listening until too late for the text's deadline (+15 batches after the first initial address)\n",
 							  c, g->member[i]);
+						TRACE_EVENT("member-dropped", m, c, g->member[i], "bad luck: busy or not listening until too late for the text's deadline (+15)");
 						g->done[i] = 1;
 						p->ptr_left--;
 					}
@@ -955,9 +975,12 @@ static void group_sent(ermes_t *ermes, const ermes_batch_time_t *t, const ermes_
 	/* an entry that did not fit (behind the rest of a message running on) waits: an initial
 	 * address for its member's next batch (dropped if too late for the text, group_pages), a
 	 * pointer or text for the next batch */
-	for (i = sent; i < n; i++)
+	for (i = sent; i < n; i++) {
 		LOGP_CHAN(DERMES, LOGL_NOTICE, "Group call (CTAP %d): %s did not fit in batch %c, it waits\n", slot[i],
 			  ermes_print_address(pages[i].local_address), ermes_batch_name(t->batch));
+		TRACE_EVENT("entry-waits", ctap_table[slot[i]].msg, slot[i], pages[i].local_address,
+			    pages[i].ia_only ? "initial address did not fit" : ermes_is_cta(pages[i].local_address) ? "text did not fit" : "pointer did not fit");
+	}
 	for (i = 0; i < sent; i++) {
 		ctap_slot_t *s = &ctap_table[slot[i]];
 		group_part_t *p = slot_part(s, ermes);
@@ -1072,6 +1095,30 @@ static double relock_step(ermes_t *ermes)
 	return grid.relock_s;
 }
 
+#ifdef TEST_SEED_PAGE_FIRST
+/* the first k of the n pages to the end */
+static void seed_rotate(ermes_page_t *pages, ermes_msg_t **msgs, int *slot, int n, int k)
+{
+	ermes_page_t p;
+	ermes_msg_t *m;
+	int s, i, j;
+
+	for (j = 0; j < k; j++) {
+		p = pages[0];
+		m = msgs[0];
+		s = slot[0];
+		for (i = 1; i < n; i++) {
+			pages[i - 1] = pages[i];
+			msgs[i - 1] = msgs[i];
+			slot[i - 1] = slot[i];
+		}
+		pages[n - 1] = p;
+		msgs[n - 1] = m;
+		slot[n - 1] = s;
+	}
+}
+#endif
+
 int ermes_scheduler_next_batch(ermes_t *ermes)
 {
 	ermes_batch_time_t t;
@@ -1082,7 +1129,7 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 	int fill_taken[MAX_PAGES];
 	double now, net_now;
 	int group_slot[MAX_PAGES];
-	int n = 0, nfill = 0, sent, i, carried, prio, ahead, ngroup, whole, rest_room;
+	int n = 0, nfill = 0, sent, sent_group, i, carried, prio, ahead, ngroup, whole, rest_room;
 
 	/* a base station test signal (ETS 300 133-6 §6): the stream only, no batches, no UTC grid */
 	if (ermes_test_signal) {
@@ -1126,6 +1173,11 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 	 * ahead of a waiting group entry, nor push a due pointer or text past +15 */
 	rest_room = group_rest_room(ermes);
 	whole = rest_room <= 0;
+#ifdef TEST_SEED_CHANNEL_BAN
+	/* seeded bug of the scheduler verification (a build of its own): the old channel-wide ban,
+	 * nothing runs on while a call has entries on the channel */
+	whole = rest_room != INT_MAX;
+#endif
 	for (prio = ERMES_PRIORITY_HIGH; prio <= ERMES_PRIORITY_LOW; prio++) {
 		for (m = ermes_queue.head; m && n < MAX_PAGES; m = m->next) {
 			if (m->group || m->priority != prio || ermes_address_batch(m->page.local_address) != t.batch)
@@ -1172,6 +1224,7 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 			if (m->page.last_number && !ermes_number_peek(m->page.local_address, ERMES_PAGE_OPID(&m->page), ahead - 1)) {
 				LOGP_CHAN(DERMES, LOGL_ERROR, "No message was sent to %s yet: no latest message number to send.\n",
 					  ermes_print_address(m->page.local_address));
+				TRACE_EVENT("dropped", m, -1, m->page.local_address, "lastnum: no message sent to it yet, no latest number");
 				ermes_queue_remove(&ermes_queue, m);
 				break;
 			}
@@ -1203,6 +1256,11 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 	nfill = lastnum_fillers(ermes, &t, net_now, fill, fill_who, MAX_PAGES - n);
 
 	carried = ermes->carry.count;
+#ifdef TEST_SEED_PAGE_FIRST
+	/* seeded bug of the scheduler verification (a build of its own): the new pages before the
+	 * group entries */
+	seed_rotate(pages, msgs, group_slot, n, ngroup);
+#endif
 	sent = ermes_build_batch_fill(&ermes->net, &t, &ssi, pages, n, fill, nfill, fill_taken, &ermes->carry,
 				      ermes->batch_bits);
 	if (sent < 0) {
@@ -1213,6 +1271,17 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 		ngroup = 0;
 		nfill = 0;
 	}
+#ifdef TEST_SEED_PAGE_FIRST
+	if (ermes_trace_batch)
+		ermes_trace_batch(ermes, &t, pages, msgs, group_slot, n, 0, fill, nfill, ermes_frame_layout);
+	seed_rotate(pages, msgs, group_slot, n, n - ngroup);
+	sent_group = (sent > n - ngroup) ? sent - (n - ngroup) : 0;
+	sent = ngroup + ((sent < n - ngroup) ? sent : n - ngroup);
+#else
+	if (ermes_trace_batch)
+		ermes_trace_batch(ermes, &t, pages, msgs, group_slot, n, ngroup, fill, nfill, ermes_frame_layout);
+	sent_group = (sent < ngroup) ? sent : ngroup;
+#endif
 	for (i = 0; i < nfill; i++) {
 		ermes_subscriber_t *s = fill_who[i];
 
@@ -1233,7 +1302,7 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 
 	/* the builder sends the first pages given: the stages, then the others */
 	if (ngroup)
-		group_sent(ermes, &t, pages, group_slot, ngroup, (sent < ngroup) ? sent : ngroup, net_now);
+		group_sent(ermes, &t, pages, group_slot, ngroup, sent_group, net_now);
 	for (i = ngroup; i < sent; i++) {
 		char when[64];
 

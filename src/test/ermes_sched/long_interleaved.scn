@@ -1,0 +1,19 @@
+# Long messages (-4 §10.4 p.33-34): submessages initially addressed each, AIT 000 first / 001 others,
+# one message number, the link counter down to the last; a page to the same receiver between the
+# submessages (n, n+1, n: §10.4 sets only the order and the one number), pages to others in the same
+# batches; a numeric long message (9 digits a submessage); one with an additional character set (AIT
+# 110/101); HNL 1 for one receiver (submessages one active cycle apart, spacing limit p.34: the active
+# cycle period plus one minute).
+# Rules: SUB SUB-SPACING NUM IA-PER-MSG HNL MSG-ASC DONE
+start-slot 20 0 0
+channel 1
+book 0x123450 number=7
+book 0x222225 hnl=1
+run 1300
+@0 0x123450,alpha,submessage=10,long message in several submessages to A
+@0 0x123450,alpha,,a page between its submessages
+@0 0x023450,alpha,,lower address in A
+@0 0x323450,tone,,
+@2 0x055551,numeric,submessage=9,123456789012345678901234567
+@2 0x066662,alpha,submessage=20 charset=generic-generic-cyrillic,ДЛИННОЕ СООБЩЕНИЕ ИЗ НЕСКОЛЬКИХ ЧАСТЕЙ
+@3 0x222225,alpha,submessage=12,long message with HNL 1, one active cycle in two

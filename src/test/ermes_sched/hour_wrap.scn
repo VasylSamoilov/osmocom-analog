@@ -1,0 +1,21 @@
+# Across the hour (-4 §4.1 p.10: cycles 0..59; §11.4 Table 19 p.36): a group call starting at minute
+# 59 with its text after minute 0 starts, a long message across the hour, a page held by cycle=0 and
+# one by ssn=2, HNL 2 and 5 receivers (every 4th / 32nd cycle), a visitor with ENL 1 (opid, EB 1).
+# Rules: HNL TEXT-15-MEMBER CTAP-REUSE SUB-SPACING NUM DONE
+start 12:59:55
+channel 9
+book 0x12345D number=2
+book 0x123450 number=2
+book 0x00000E hnl=2
+book 0x00002F hnl=5
+book 0x00003F hnl=5
+book 0x044441 opid=2-1-3 enl=1
+run 900
+@0 tempgroup:0x12345D 0x123450,alpha,,group across the hour
+@0 0x210002,alpha,submessage=20,long message over the hour: <<80>>
+@0 0x110001,alpha,cycle=0,only in cycle 0
+@0 0x110003,alpha,ssn=2,only in subsequence 2
+@0 0x00000E,alpha,,HNL 2
+@0 0x00002F,alpha,,HNL 5 address ending 00010
+@0 0x00003F,tone,,
+@0 0x044441,alpha,opid=2-1-3,visitor with ENL 1

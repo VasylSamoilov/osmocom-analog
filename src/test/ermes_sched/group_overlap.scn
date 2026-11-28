@@ -1,0 +1,29 @@
+# Two overlapping group calls sharing a member (0x234561), pages to non-members during the calls,
+# a member page queued during its call, a third call with a text that runs on (from grp scenario a).
+# Rules: R-IA-DESC, R-MSG-ASC, R-REST-FIRST, R-PTR-ORDER, R-TEXT-15, R-CTAP-16, R-MEMBER-EXCL,
+# R-CAPACITY, R-DONE.
+start 12:00:05
+channel 9
+opt lastnum-interval=60
+book 0x318E40 number=5 lastnum=1
+book 0x123450 number=2
+book 0x234561 number=2
+book 0x345672 number=2 lastnum=1
+book 0x056783 number=2
+book 0x167894 number=2
+run 300
+@0 tempgroup:0x123450 0x234561 0x345672,alpha,,Group one text
+@0 0x110000,alpha,,to 110000 during the call
+@0 0x210001,alpha,,to 210001 during the call
+@0 0x310002,tone,,
+@0 0x0A0003,alpha,,to 0A0003 during the call
+@0 0x123450,alpha,atb=4,member page queued during call one
+@0 0x150004,alpha,atb=3,to 150004 later in the call
+@0 0x260005,numeric,atb=3,260005
+@0 tempgroup:0x234561 0x056783,alpha,,Group two text
+@0 0x234561,alpha,atb=5,member page waits for call two
+@0 tempgroup:0x123450 0x167894,alpha,,Group three text, long enough to run on: <<420>> END
+@0 0x167894,alpha,atb=6,member page after the run-on text
+@0 0x1B0006,alpha,atb=6,to 1B0006 nonmember
+@0 0x370007,alpha,atb=6,to 370007 nonmember
+@0 0x080008,alpha,atb=6,to 080008 nonmember
