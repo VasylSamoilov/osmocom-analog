@@ -63,6 +63,7 @@ One per time slot per channel, in the order built:
 
 ```json
 {"type":"batch","b":5,"rel":2,"ch":9,"cycle":0,"ssn":0,"slot":5,"bt":"F","len":154,
+ "eti":0,"bai":0,"pa":0,"fsi":30,"ssit":0,"ssif":9016,
  "ia":[{"ia":"0x23456","la":"0x234561","for":"stage1","id":1,"ctap":0}],
  "pad":0,"apt":4,"k":16,"idle":131,
  "msgs":[{"kind":"rest","id":4,"la":"0x110000","cw":12,"ends":1},
@@ -71,6 +72,9 @@ One per time slot per channel, in the order built:
 ```
 
 - `bt`: batch type A–P; `len`: codewords of the batch (154 or 190).
+- `eti`, `bai`, `pa`, `fsi`: the system information sent (-4 Fig.5 p.15); `ssit`, `ssif`: the
+  supplementary system information (Fig.6-9 p.16-17), the field as its 14-bit value.
+- An initial address of a visitor (EB 1) has `"ext":1`.
 - `ia`: the initial addresses in air order (the address partition, §5.4 p.18), each with its local
   address and what it is for: `page`, `long` (a submessage), `lastnum` (FIFO), `filler` (the
   automatic lastnum), `stage1` (a group member's initial address alone, §10.3 p.32) or `fig16`

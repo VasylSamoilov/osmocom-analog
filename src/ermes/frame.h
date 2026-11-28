@@ -199,6 +199,9 @@ typedef struct ermes_batch_layout {
 		int	runs_on;	/* ... it runs on into the next batch */
 	} placed[ERMES_MAX_IA];
 	int	idle_cw;		/* codewords of the partition left idle (delimiters) */
+	int	eti, bai, pa, fsi;	/* the system information sent (Fig.5 p.15) ... */
+	int	ssit;			/* ... and the supplementary one (Fig.6 p.16) */
+	uint32_t ssif;
 } ermes_batch_layout_t;
 extern ermes_batch_layout_t *ermes_frame_layout;
 

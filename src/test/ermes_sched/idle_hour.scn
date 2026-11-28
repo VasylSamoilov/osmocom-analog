@@ -1,0 +1,15 @@
+# More than an hour with little traffic on two channels (FSI 28/29, BAI 1, paging area 5): the system
+# information of every batch (-4 §5.3.1 Fig.5 p.15: FSI, BAI, PA; §9.4 p.30: ETI only with a visitor's
+# initial address), the SSI hold schedule and its time fields (Fig.7-8 p.17), the zone at least once
+# an hour to every batch type (§5.3.1.1 p.16), across the hour.
+# Rules: ETI SI-NET SSI-HOLD SSI-TIME ZONE-HOURLY CH-BATCH SLOT-LEN DONE
+start 12:30:00
+opt bai=1 pa=5
+channel 9 fsi=28
+channel 11 fsi=29
+book 0x044441 opid=2-1-3 fsn=2
+book 0x110000 fsn=9
+run 5200
+@100 0x044441,alpha,opid=2-1-3,a visitor: ETI 1 in its batch only
+@2000 0x110000,tone,,
+@4000 0x044441,alpha,opid=2-1-3,the visitor again

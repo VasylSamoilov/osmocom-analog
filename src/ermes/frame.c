@@ -644,6 +644,14 @@ int ermes_build_batch_fill(const ermes_network_t *net, const ermes_batch_time_t 
 	/* ETI = 1: a visiting receiver's initial address is in this batch (§9.4) */
 	for (i = 0, k = 0; i < nia; i++)
 		k |= pages[order[i]].external;
+	if (ermes_frame_layout) {
+		ermes_frame_layout->eti = k;
+		ermes_frame_layout->bai = net->bai;
+		ermes_frame_layout->pa = net->pa;
+		ermes_frame_layout->fsi = net->fsi;
+		ermes_frame_layout->ssit = ssi->ssit;
+		ermes_frame_layout->ssif = ssi->ssif;
+	}
 	put_word(bits, &n, ermes_bch_encode(ermes_si_word1(net, k)));
 	put_word(bits, &n, ermes_bch_encode(ermes_si_word2(net, t)));
 	put_word(bits, &n, ermes_bch_encode(ermes_ssi_word(ssi)));
