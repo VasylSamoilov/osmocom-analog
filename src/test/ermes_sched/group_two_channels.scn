@@ -1,19 +1,23 @@
 # A group call over two channels (-4 §10.3 p.32, §9.2 p.29-30 Fig.18): channel 9 FSI 28 (FSN 0-7),
-# channel 11 FSI 29 (FSN 8-15); members with FSN 3 and 12 and one with no FSN (the first channel). The
-# same CTA for all (§10.3), the text once on each channel with members, each within the 12 s of its
-# members (§10.8.2 p.35; per channel - TEXT-15-FIRST checks the literal group-wide reading). Pages to
-# other receivers on both channels during the call; a page to a member during the call waits.
+# channel 11 FSI 29 (FSN 8-15); members with FSN 3, 12 and 1, and one with no fsn= in the book (left
+# out of the call with a notice: with several channels every receiver needs its FSN, §9.2, user
+# 2026-11-28). The same CTA for all (§10.3), the text once on each channel with members, each within
+# the 12 s of its channel's members (§10.8.2 p.35, -5 §7.8 p.23). Pages to other receivers on both
+# channels during the call; a page to a member during the call waits; a page to the receiver without
+# an FSN is refused.
 # Rules: FSN SAME-CTA PTR-AFTER-IA TEXT-AFTER-PTR TEXT-15-MEMBER TEXT-15-FIRST MEMBER-EXCL NUM DONE
 start 12:00:02
 channel 9 fsi=28
 channel 11 fsi=29
 book 0x123450 fsn=3 number=2
 book 0x12345D fsn=12 number=4
-book 0x333331 number=1
+book 0x333331 number=1 fsn=1
+book 0x055551 number=1
 book 0x110000 fsn=5
 book 0x210001 fsn=9
 run 120
-@0 tempgroup:0x123450 0x12345D 0x333331,alpha,,group text on two channels
+@0 tempgroup:0x123450 0x12345D 0x333331 0x055551,alpha,,group text on two channels
+@2! 0x055551,tone,,
 @0 0x110000,alpha,,to 110000 on channel 9 during the call
 @0 0x210001,alpha,,to 210001 on channel 11 during the call
 @1 0x123450,alpha,,member page queued during the call
