@@ -92,6 +92,7 @@ static double start_time;
 #define OPT_LASTNUM_INTERVAL 282
 #define OPT_TEST_SIGNAL	283
 #define OPT_BOOK_SAVE	284
+#define OPT_BAI		285
 
 void print_help(const char *arg0)
 {
@@ -116,6 +117,9 @@ void print_help(const char *arg0)
 	printf("        setting of NEC ERMES pagers)\n");
 	printf("    --pa 0..%d\n", (1 << ERMES_PA_BITS) - 1);
 	printf("        Paging area. (default %d)\n", net.pa);
+	printf("    --bai 0..1\n");
+	printf("        Border area indicator of the system information (ETS 300 133-4 Table 3,\n");
+	printf("        9.3): 1 = this paging area is a border area. (default %d)\n", net.bai);
 	printf("    --fsi 0..%d\n", ERMES_FSI_MAX);
 	printf("        Frequency subset indicator of a channel (ETS 300 133-4 9.2 Fig.18): the\n");
 	printf("        receivers' frequency subset numbers (FSN, fsn= in the book) it carries:\n");
@@ -247,6 +251,7 @@ static void add_options(void)
 	option_add(OPT_COUNTRY, "country", 1);
 	option_add(OPT_OPERATOR, "operator", 1);
 	option_add(OPT_PA, "pa", 1);
+	option_add(OPT_BAI, "bai", 1);
 	option_add(OPT_FSI, "fsi", 1);
 	option_add('y', "type", 1);
 	option_add(OPT_URGENT, "urgent", 0);
@@ -317,6 +322,8 @@ static int handle_options(int short_option, int argi, char **argv)
 		return field_option("operator", argv[argi], ERMES_OPERATOR_BITS, &net.operator);
 	case OPT_PA:
 		return field_option("PA", argv[argi], ERMES_PA_BITS, &net.pa);
+	case OPT_BAI:
+		return field_option("BAI", argv[argi], 1, &net.bai);
 	case OPT_FSI:
 	{
 		int count;

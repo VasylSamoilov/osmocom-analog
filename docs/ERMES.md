@@ -116,6 +116,7 @@ with must match.
 | `--operator` | 3    | 0..7  | 2       | system information, every batch       |
 | `--pa`       | 6    | 0..63 | 0       | system information (paging area)      |
 | `--fsi`      | 5    | 0..30 | 30 (one channel) | system information (see Several channels) |
+| `--bai`      | 1    | 0..1  | 0       | system information: border area indicator (Table 3, §9.3), 1 = a border area |
 
 Zone and country together are the 3-digit country number of ITU-T E.212
 annex A: the first digit is the zone, the last two the country (§5.3.1.1).
@@ -123,7 +124,10 @@ The defaults, 2-1-2 and paging area 0, are the factory setting of NEC ERMES
 pagers, so a pager as delivered locks without options. The values may be
 given in decimal or 0x hex.
 
-Not settable, always 0: the border area indicator (BAI, §9.3). The external
+The border area indicator (BAI) is the paging area's, the same in every
+batch (`--bai`); what a receiver does with it is §9.3, and a locking
+receiver locks to a channel only with BAI 0 in all subsequences (§9.5.2
+p.31), so with 1 it acts as a non-locking one. The external
 traffic indicator (ETI, §9.4) is 1 in a batch with a visitor's initial
 address (see Visiting receivers), else 0.
 
