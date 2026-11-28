@@ -52,6 +52,8 @@ typedef struct ermes_page_opts {
 						 * a longer numeric or alphanumeric message is sent as
 						 * a long message in parts of this many; 0 = off */
 	int			last_number;	/* type "lastnum": the latest message number again */
+	int			alert_given;	/* alert= / priority= on the line: not the receiver's ... */
+	int			priority_given;	/* ... from the book */
 	int			external;	/* opid=: a visiting receiver (EB = 1) ... */
 	int			opid;		/* ... of this home operator (13 bits) */
 } ermes_page_opts_t;

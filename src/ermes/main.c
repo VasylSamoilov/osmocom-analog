@@ -369,6 +369,8 @@ static int handle_options(int short_option, int argi, char **argv)
 		snprintf(opt, sizeof(opt), "%s=%s", key, argv[argi]);
 		if (ermes_parse_page_opts(opt, &ermes_default_opts) < 0)
 			return -EINVAL;
+		/* a default, not a line's own: the receiver's priority (book) goes first */
+		ermes_default_opts.priority_given = 0;
 		break;
 	}
 	case OPT_GROUP_FIG16:

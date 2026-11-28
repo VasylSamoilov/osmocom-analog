@@ -36,6 +36,20 @@ static ermes_subscriber_t *book;
 static int book_count, book_size;
 static int loaded;
 
+/* no profile: no restriction */
+static void profile_init(ermes_subscriber_t *s)
+{
+	s->type = -1;
+	s->maxlen = -1;
+	s->alert = -1;
+	s->priority = -1;
+	s->priorities = 0;
+	s->umi = -1;
+	s->charsets = 0;
+}
+
+static const char *const type_names[] = { "tone", "numeric", "alpha", "transparent" };
+
 static ermes_subscriber_t *add(uint32_t local_address, int opid)
 {
 	if (book_count == book_size) {
@@ -55,6 +69,7 @@ static ermes_subscriber_t *add(uint32_t local_address, int opid)
 	book[book_count].fsn = -1;
 	book[book_count].hnl = -1;
 	book[book_count].enl = -1;
+	profile_init(&book[book_count]);
 	return &book[book_count++];
 }
 
@@ -92,6 +107,66 @@ static int set(ermes_subscriber_t *s, const char *key, const char *val)
 	/* a visiting receiver's line: part of the key */
 	if (!strcasecmp(key, "opid"))
 		return ermes_parse_opid(val, &s->opid);
+	/* the profile (-3 Table 62 p.153) */
+	if (!strcasecmp(key, "type")) {
+		for (v = 0; v < 4; v++) {
+			if (!strcasecmp(val, type_names[v])) {
+				s->type = v;
+				return 0;
+			}
+		}
+		return -1;
+	}
+	if (!strcasecmp(key, "maxlen") || !strcasecmp(key, "alert") || !strcasecmp(key, "priority")
+	 || !strcasecmp(key, "umi")) {
+		long max = !strcasecmp(key, "maxlen") ? 65535 : !strcasecmp(key, "alert") ? 7
+			 : !strcasecmp(key, "priority") ? 3 : 1;
+		long min = (!strcasecmp(key, "maxlen") || !strcasecmp(key, "priority")) ? 1 : 0;
+
+		v = strtol(val, &end, 10);
+		if (end == val || *end || v < min || v > max)
+			return -1;
+		if (!strcasecmp(key, "maxlen"))
+			s->maxlen = v;
+		else if (!strcasecmp(key, "alert"))
+			s->alert = v;
+		else if (!strcasecmp(key, "priority"))
+			s->priority = v;
+		else
+			s->umi = v;
+		return 0;
+	}
+	if (!strcasecmp(key, "priorities")) {
+		/* the digits of the levels, "23" */
+		int mask = 0;
+
+		for (end = (char *)val; *end; end++) {
+			if (*end < '1' || *end > '3')
+				return -1;
+			mask |= 1 << (*end - '0');
+		}
+		if (!mask)
+			return -1;
+		s->priorities = mask;
+		return 0;
+	}
+	if (!strcasecmp(key, "charsets")) {
+		/* indicators 1..31, "5" or "1,5" */
+		uint32_t mask = 0;
+		const char *p = val;
+
+		while (*p) {
+			v = strtol(p, &end, 10);
+			if (end == p || v < 1 || v > 31 || (*end && *end != ','))
+				return -1;
+			mask |= 1u << v;
+			p = *end ? end + 1 : end;
+		}
+		if (!mask)
+			return -1;
+		s->charsets = mask;
+		return 0;
+	}
 	if (!strcasecmp(key, "lastnum")) {
 		v = strtol(val, &end, 10);
 		if (end == val || *end || v < 0 || v > 1)
@@ -158,16 +233,17 @@ int ermes_book_set(uint32_t local_address, const char *settings)
 		copy.local_address = local_address;
 		copy.fsn = -1;
 		copy.hnl = copy.enl = -1;
+		profile_init(&copy);
 	}
 	for (tok = strtok_r(buf, " \t\r\n", &save); tok; tok = strtok_r(NULL, " \t\r\n", &save)) {
 		eq = strchr(tok, '=');
 		if (!eq) {
-			LOGP(DERMES, LOGL_ERROR, "Book setting \"%s\" is not key=value (number, fsn, hnl, enl, lastnum, opid).\n", tok);
+			LOGP(DERMES, LOGL_ERROR, "Book setting \"%s\" is not key=value (number, fsn, hnl, enl, lastnum, type, maxlen, alert, priority, priorities, umi, charsets, opid).\n", tok);
 			return -1;
 		}
 		*eq = '\0';
 		if (set(&copy, tok, eq + 1) < 0) {
-			LOGP(DERMES, LOGL_ERROR, "Bad book setting %s=%s (number 0..31, fsn 0..15, hnl/enl 0..5, lastnum 0..1).\n", tok, eq + 1);
+			LOGP(DERMES, LOGL_ERROR, "Bad book setting %s=%s (number 0..31, fsn 0..15, hnl/enl 0..5, lastnum 0..1, type tone|numeric|alpha|transparent, maxlen 1..65535, alert 0..7, priority 1..3, priorities e.g. 23, umi 0..1, charsets e.g. 5 or 1,5).\n", tok, eq + 1);
 			return -1;
 		}
 	}
@@ -206,6 +282,7 @@ static void parse_line(char *line, const char *file, int lineno)
 	copy.opid = -1;
 	copy.fsn = -1;
 	copy.hnl = copy.enl = -1;
+	profile_init(&copy);
 	while ((tok = strtok_r(NULL, " \t\r\n", &save))) {
 		val = strchr(tok, '=');
 		if (!val) {
@@ -330,6 +407,36 @@ int ermes_book_save(void)
 			fprintf(fp, " enl=%d", book[i].enl);
 		if (book[i].lastnum)
 			fprintf(fp, " lastnum=1");
+		if (book[i].type >= 0)
+			fprintf(fp, " type=%s", type_names[book[i].type]);
+		if (book[i].maxlen >= 0)
+			fprintf(fp, " maxlen=%d", book[i].maxlen);
+		if (book[i].alert >= 0)
+			fprintf(fp, " alert=%d", book[i].alert);
+		if (book[i].priority >= 0)
+			fprintf(fp, " priority=%d", book[i].priority);
+		if (book[i].priorities) {
+			int p;
+
+			fprintf(fp, " priorities=");
+			for (p = 1; p <= 3; p++) {
+				if (book[i].priorities & (1 << p))
+					fprintf(fp, "%d", p);
+			}
+		}
+		if (book[i].umi >= 0)
+			fprintf(fp, " umi=%d", book[i].umi);
+		if (book[i].charsets) {
+			int c, first = 1;
+
+			fprintf(fp, " charsets=");
+			for (c = 1; c < 32; c++) {
+				if (book[i].charsets & (1u << c)) {
+					fprintf(fp, "%s%d", first ? "" : ",", c);
+					first = 0;
+				}
+			}
+		}
 		fprintf(fp, "\n");
 	}
 	rc = (fflush(fp) || fsync(fileno(fp))) ? -1 : 0;
