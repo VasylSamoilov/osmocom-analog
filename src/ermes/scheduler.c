@@ -741,6 +741,26 @@ static double long_gap_max(const ermes_msg_t *m)
 	return gap * 60.0 + 60.0;
 }
 
+/* 1 if the next submessage of a long message under way must go in this batch: its next chance (the
+ * next batch of its type in an active cycle of the receiver) would begin more than long_gap_max
+ * after the submessage before (-4 §10.4 p.34). Such a submessage goes ahead of the new pages (user,
+ * 2026-11-28); the group entries and a rest running on still come first. */
+static int long_due(const ermes_msg_t *m, const ermes_t *ermes, double net_now)
+{
+	uint64_t b;
+
+	if (m->group || !m->long_total || !m->long_sent || m->long_sent >= m->long_total)
+		return 0;
+	/* the same batch type comes again 16 time slots later; the first in an active cycle */
+	for (b = ermes->batch_abs + ERMES_BATCHES; b < ermes->batch_abs + ERMES_BATCHES * ERMES_SUBSEQUENCES * ERMES_CYCLES; b += ERMES_BATCHES) {
+		int cycle = (b / (ERMES_BATCHES * ERMES_SUBSEQUENCES)) % ERMES_CYCLES;
+
+		if (ermes_book_active_cycle(m->page.local_address, ERMES_PAGE_OPID(&m->page), cycle))
+			break;
+	}
+	return net_now + (ermes_batch_time(b) - ermes_batch_time(ermes->batch_abs)) - m->long_last > long_gap_max(m);
+}
+
 /* Automatic retransmission of the last message number (ETS 300 133-2 §4.3.1.3.3 p.20: "assumed to
  * take place during low traffic time", optional, per subscriber, "only ... when the message number
  * is provided"; -3 §6.1.3.12 p.41: a flag in the receiver's record, "the last message number may
@@ -1178,9 +1198,12 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 	 * nothing runs on while a call has entries on the channel */
 	whole = rest_room != INT_MAX;
 #endif
-	for (prio = ERMES_PRIORITY_HIGH; prio <= ERMES_PRIORITY_LOW; prio++) {
+	/* (prio 0: the submessages that must go now, long_due) */
+	for (prio = 0; prio <= ERMES_PRIORITY_LOW; prio++) {
 		for (m = ermes_queue.head; m && n < MAX_PAGES; m = m->next) {
-			if (m->group || m->priority != prio || ermes_address_batch(m->page.local_address) != t.batch)
+			if (m->group || ermes_address_batch(m->page.local_address) != t.batch)
+				continue;
+			if (prio ? (m->priority != prio || long_due(m, ermes, net_now)) : !long_due(m, ermes, net_now))
 				continue;
 			/* only on a channel whose frequency subset has the receiver's FSN (§9.2) */
 			if (!fsn_on_channel(ermes, m->page.local_address, ERMES_PAGE_OPID(&m->page)))
