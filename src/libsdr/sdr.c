@@ -671,8 +671,7 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 	/* channels on a backend: no device */
 	if (sdr_config->backend) {
 		/* the main loop still makes the TX samples, the backend's rings are short */
-		if (tx_frequency)
-			sdr_priority_radio();
+		sdr_priority_radio(tx_frequency != NULL);
 		if (sdr_open_backend(sdr, tx_frequency, rx_frequency, am, channels, paging_frequency, samplerate, buffer_size, bandwidth, max_deviation, max_modulation, modulation_index) < 0)
 			goto error;
 		return sdr;
@@ -1164,15 +1163,15 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 		     rx_center_frequency / 1e6, sdr_config->rx_upconverter / 1e6, actual_rx_center / 1e6);
 	}
 
-	/* the radio path's priority (sdr_priority.c), before the device is opened: the threads the
-	 * driver starts and libsdr's TX and RX threads inherit it from this (the main) thread. Only
-	 * when it transmits: the TX buffer is what must not run dry (an RX-only run has the RX
-	 * ring; and osmocalibrate analyses in its main thread, for seconds) */
-	if (tx_center_frequency != 0.0
-	 && (sdr_config->uhd || sdr_config->soapy || sdr_config->rpitx || sdr_config->rtl
-	  || sdr_config->tx_uhd || sdr_config->tx_soapy || sdr_config->tx_rpitx
-	  || sdr_config->rx_uhd || sdr_config->rx_soapy || sdr_config->rx_rtl))
-		sdr_priority_radio();
+	/* the radio path's priority (sdr_priority.c), checked at every start with a device (one
+	 * log line), before the device is opened: the threads the driver starts and libsdr's TX
+	 * and RX threads inherit it from this (the main) thread. Raised only when it transmits:
+	 * the TX buffer is what must not run dry (an RX-only run has the RX ring; and
+	 * osmocalibrate analyses in its main thread, for seconds) */
+	if (sdr_config->uhd || sdr_config->soapy || sdr_config->rpitx || sdr_config->rtl
+	 || sdr_config->tx_uhd || sdr_config->tx_soapy || sdr_config->tx_rpitx
+	 || sdr_config->rx_uhd || sdr_config->rx_soapy || sdr_config->rx_rtl)
+		sdr_priority_radio(tx_center_frequency != 0.0);
 
 	/* Reset per-direction driver tracking */
 	tx_driver = 0;

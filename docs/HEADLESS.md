@@ -100,6 +100,12 @@ music towards the mobile.
 5. **Operations front ends.** TUI first (replaces the built-in panel), web
    later; one front end can serve several apps (NMT and POCSAG on one Pi).
 
+## Real-time priority (headless servers too)
+
+A headless app often shares its machine with other work. Every app that talks to a live radio checks its priority at the start and logs one line: what it got, and if that is less than real-time, how to allow it. The way to allow it is the group `usrp` (`sudo groupadd usrp; sudo usermod -aG usrp $USER`, then log in again), or `sudo setcap cap_sys_nice+ep <program>` after each build.
+
+The TX feed must not be delayed; decoding may lag, because it buffers. On 2026-11-28 a main-loop stall of 82 ms under build load underran the TX, and a pager missed a group call. The reasons, the measurements and the thread map are in `docs/SDR-BACKEND.md`, "Real-time priority".
+
 ## Open decisions
 
 - Test peer: own program, or an answer mode inside the app (step 2)?
