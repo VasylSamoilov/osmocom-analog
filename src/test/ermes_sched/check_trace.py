@@ -115,8 +115,10 @@ RULES = {
            "left out only when it would not fit even with every message of a lower rank taken out (the "
            "rest running on, the group entries without slack, due ones of a higher place: spacing, then "
            "priority), and then the scheduler says so (due-pushed)",
-    "NO-STARVE": "USER (2026-11-28, aging): a message left out of 4 batches of its type it could go in "
-                 "(scheduler.c ERMES_AGED_DUE) is due: as DUE",
+    "NO-STARVE": "USER (2026-11-29, aging): a message left out of 4 batches of its type it could go in "
+                 "(scheduler.c ERMES_AGED_STEP) goes up one priority class (3 -> 2 -> 1), again after 4 more; "
+                 "in a class the aged ones before the fresh ones: an aged message left out would not have "
+                 "fitted even without the messages below it (fresh ones of its class now, lower classes)",
     "VISITOR-PRIO": "STD -2 §4.3.2.1 p.21: level 1 traffic receives level 2 when routed to a visited network "
                     "(a visitor, EB 1, is never queued with priority 1)",
     "DEFERRED-PRIO": "STD -2 §4.3.6.2 p.32, §4.3.2.1 p.22: when deferred delivery is activated, priority 1 "
@@ -854,12 +856,13 @@ def check(sc, lines, allow_refused=False):
     # The rank of what may be in a batch, highest first: the rest of a message running on, the
     # group entries without slack (stage 1, a pointer or text at the end of its +15 window), the
     # messages DUE (a submessage at its spacing limit first, then by priority), the group entries
-    # with slack, the other messages by priority, the automatic lastnums (fillers). A message left
-    # out that would have fitted, with every message of a lower rank in that batch taken out (K
-    # counted again for the initial addresses), is a violation: PACK (it fitted in the room left
-    # unused), PRIO (a lower priority took its room), DUE / NO-STARVE (one due took no precedence).
-    # Size order inside a priority is the scheduler's heuristic: not checked.
-    N_AGED = 4      # left out of so many batches of its type: due (scheduler.c ERMES_AGED_DUE)
+    # with slack, the other messages by priority class (aging: up one class per 4 batches left out;
+    # in a class the aged ones first), the automatic lastnums (fillers). A message left out that
+    # would have fitted, with every message of a lower rank in that batch taken out (K counted again
+    # for the initial addresses), is a violation: PACK (it fitted in the room left unused), PRIO (a
+    # lower priority took its room), NO-STARVE (an aged one: the fresh ones of its class or lower
+    # took its room), DUE (one due took no precedence).
+    N_AGED = 4      # left out of so many batches of its type: up one class (scheduler.c ERMES_AGED_STEP)
     first_ia_ch = {}    # (call, ch) -> b of its first initial address there
     for (cid, xla), s1 in stage1_at.items():
         key = (cid, stage1_ch[(cid, xla)])
@@ -894,7 +897,7 @@ def check(sc, lines, allow_refused=False):
     aged_b = {}
 
     def own_due(e, b):
-        """(due, at its spacing limit, only by aging)"""
+        """(due, at its spacing limit, -)"""
         q, f, t, wk = e
         if wk[0] == "sub":
             qla = int(q["la"], 16)
@@ -902,8 +905,6 @@ def check(sc, lines, allow_refused=False):
             # due one chance early: the chance after the next one would be too late (user)
             if seconds(next_chance(q, next_chance(q, b))) - seconds(wk[1]) > lim:
                 return (True, True, False)
-        if aged.get((q["id"], f), 0) >= N_AGED:
-            return (True, False, True)
         if wk[0] == "first" and seconds(next_chance(q, b)) > deadline(q):
             return (True, False, False)
         return (False, False, False)
@@ -963,9 +964,13 @@ def check(sc, lines, allow_refused=False):
                         and (o[0]["prio"], o[0]["id"]) < (e[0]["prio"], e[0]["id"])):
                     ds[id(o)] = [True, False, False]
 
+        def steps(e):
+            """aging: the classes it went up"""
+            return aged.get((e[0]["id"], e[1]), 0) // N_AGED
+
         def rank(e):
             d = ds[id(e)]
-            return (0 if d[0] else 1, 0 if d[1] else 1, e[0]["prio"], e[0]["id"])
+            return (0 if d[0] else 1, 0 if d[1] else 1, max(1, e[0]["prio"] - steps(e)), -steps(e), e[0]["id"])
 
         cands = []
         for e in elig:
@@ -1006,7 +1011,7 @@ def check(sc, lines, allow_refused=False):
                     r = TOP
             else:
                 ws = [e for e in here if e[0]["id"] == m["id"]]
-                r = rank(ws[0]) if ws else (1, 1, m.get("prio", 2), m["id"])
+                r = rank(ws[0]) if ws else (1, 1, m.get("prio", 2), 0, m["id"])
                 if r[0] == 0:
                     due_sent.add((b, ch))
             mrank.append(r)
@@ -1020,8 +1025,9 @@ def check(sc, lines, allow_refused=False):
             if x == FILLER:
                 return True
             if qr[0] == 0:
-                return x == SLACK or x[0] == 1 or (x[1], x[2]) > (qr[1], qr[2])
-            return x[0] == 1 and x[2] > qr[2]
+                return x == SLACK or x[0] == 1 or (x[1], x[2], x[3]) > (qr[1], qr[2], qr[3])
+            # (a lower class now, or its class with fewer steps of aging)
+            return x[0] == 1 and (x[2], x[3]) > (qr[2], qr[3])
 
         usedw = 9 * bt["k"] - bt["idle"]
         for e in cands:
@@ -1029,10 +1035,10 @@ def check(sc, lines, allow_refused=False):
             qla = int(q["la"], 16)
             qr = rank(e)
             d = ds[id(e)]
-            rule = ("NO-STARVE" if d[2] else "DUE") if d[0] else None
+            rule = "DUE" if d[0] else None
             c(rule or "PACK")
             if not d[0]:
-                c("PRIO")
+                c("NO-STARVE" if steps(e) else "PRIO")
             best = None
             for removing in (False, True):
                 gone = [m for m, r in zip(bt["msgs"], mrank) if removing and lower(r, qr)]
@@ -1055,6 +1061,9 @@ def check(sc, lines, allow_refused=False):
                 if rule:
                     v(rule, b, ch, f"{q['kind']} {q['id']} to {q['la']} due now ({q['cw']} codewords) left out, "
                       f"{room} free" + (f" without {len(gone)} of a lower rank" if removing else ""))
+                elif removing and steps(e):
+                    v("NO-STARVE", b, ch, f"{q['kind']} {q['id']} to {q['la']} (priority {q['prio']}, aged to {qr[2]}, "
+                      f"{q['cw']} codewords) left out, {room} free without {len(gone)} below it")
                 elif removing:
                     v("PRIO", b, ch, f"{q['kind']} {q['id']} to {q['la']} (priority {q['prio']}, {q['cw']} codewords) "
                       f"left out, {room} free without {len(gone)} of a lower priority")

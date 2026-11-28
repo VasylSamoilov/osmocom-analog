@@ -2,8 +2,9 @@
 # is filled each subsequence by four priority 1 pages of 39 codewords (the fourth, the highest
 # address, runs on).
 # - Aging: a priority 2 page of 109 codewords to a lower address (it can't run on behind them) is
-#   left out of four A batches, then it is due and goes first (rel 64) - a large one is not starved
-#   by a stream of others (NO-STARVE; mutate_check.py moves it on: caught).
+#   left out of four A batches, then it goes up to priority class 1, before the fresh priority 1
+#   pages (rel 64) - a large one is not starved by a stream of others (NO-STARVE; mutate_check.py
+#   moves it on: caught).
 # - Delivery deadline: a priority 1 page of 27 codewords to a receiver with HNL 2 (it listens in
 #   cycles 0, 4, ...) queued in subsequence 3 of cycle 0: left out at rel 48 (the larger ones
 #   first), at rel 64 its next chance would be 4 minutes on, past its 1 minute (-2 §6.2.6 p.42): due,

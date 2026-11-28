@@ -811,13 +811,15 @@ static int long_due(const ermes_msg_t *m, const ermes_t *ermes, double net_now)
  * in this batch are taken - a submessage due (long_due: its spacing limit, -4 §10.4 p.34), a
  * message at its delivery deadline (-2 §6.2.6 p.41-42: priority 1 within 1 min for less than
  * 2 800 bits, 2 within 2.5 min, 3 within 24 h, from the first batch it may go in: this is its
- * last chance before the deadline, or the deadline is past), and one left out of
- * ERMES_AGED_DUE batches of its type already (aging: a large one is never starved by a stream of
- * small ones). The group entries without slack (their 12 s window, §10.8.2) still come first; the
- * ones with slack wait for the due messages (group_defer_for_due). The due ones go by priority;
- * one that does not fit even so is an overload: said once, traced ("due-pushed"). docs/ERMES.md,
- * "Filling a batch". */
-#define ERMES_AGED_DUE		4	/* 4 batches of its type: 48 s at HNL 0, less than the
+ * last chance before the deadline, or the deadline is past). The group entries without slack
+ * (their 12 s window, §10.8.2) still come first; the ones with slack wait for the due messages
+ * (group_defer_for_due). The due ones go by priority, a submessage at its spacing limit first; one
+ * that does not fit even so is an overload: said once, traced ("due-pushed"). Aging (user,
+ * 2026-11-29): a message left out of ERMES_AGED_STEP batches of its type it could have gone in
+ * goes up one priority class (3 -> 2 -> 1), again after as many more; in a class the aged ones
+ * before the fresh ones - a large one is not starved by a stream of small ones, and fresh priority
+ * 1 traffic is passed only by one that has climbed to class 1. docs/ERMES.md, "Filling a batch". */
+#define ERMES_AGED_STEP		4	/* 4 batches of its type: 48 s at HNL 0, less than the
 					 * 150 s deadline of priority 2, and three chances to be
 					 * packed with others first */
 #define ERMES_DEADLINE_P1_S	60.0	/* -2 §6.2.6 p.42: priority 1 (home, < 2 800 bits) */
@@ -844,8 +846,6 @@ static int msg_due(const ermes_msg_t *m, const ermes_t *ermes, double net_now)
 {
 	if (long_due(m, ermes, net_now))
 		return 1;
-	if (m->aged >= ERMES_AGED_DUE)
-		return 1;
 	/* its first transmission (a long message: its first submessage) at the deadline: the next
 	 * chance would begin after it */
 	if (!m->sent && m->elig_net > 0.0 && ermes_batch_time(long_next_chance(m, ermes->batch_abs)) > msg_deadline(m))
@@ -861,6 +861,8 @@ typedef struct cand {
 	int		spacing;	/* due: a submessage at its spacing limit (an air
 					 * interface limit, as the group entries' window: these
 					 * go first among the due ones) */
+	int		steps;		/* aging: classes it went up (ERMES_AGED_STEP each) */
+	int		prio;		/* its priority class now: its priority, steps up, 1 at most */
 	int		words;
 	int		listed;		/* its index in the batch's list, -1 none */
 } cand_t;
@@ -906,8 +908,11 @@ static int cand_cmp(const void *a, const void *b)
 		return y->due - x->due;
 	if (x->spacing != y->spacing)
 		return y->spacing - x->spacing;
-	if (x->m->priority != y->m->priority)
-		return x->m->priority - y->m->priority;
+	if (x->prio != y->prio)
+		return x->prio - y->prio;
+	/* (in a class the aged ones first) */
+	if (x->steps != y->steps)
+		return y->steps - x->steps;
 	return x->m->id - y->m->id;
 }
 
@@ -941,6 +946,10 @@ static int collect_cands(ermes_t *ermes, const ermes_batch_time_t *t, double net
 		c->words = ermes_message_words(&c->page);
 		c->due = msg_due(m, ermes, net_now);
 		c->spacing = long_due(m, ermes, net_now);
+		c->steps = m->aged / ERMES_AGED_STEP;
+		c->prio = m->priority - c->steps;
+		if (c->prio < ERMES_PRIORITY_HIGH)
+			c->prio = ERMES_PRIORITY_HIGH;
 	}
 	/* (the ones before a due one are before every due one after it: one pass; 2 = pulled. Only
 	 * for one whose number is given now - a later submessage or a retransmission has its own) */
@@ -1436,7 +1445,7 @@ static int group_defer_for_due(ermes_t *ermes, const ermes_batch_time_t *t, erme
 	int i, j, nia = 0, need = 0, due = 0, room, cap0;
 
 	/* the messages due in this batch (msg_due: a submessage at its spacing limit, a message at
-	 * its delivery deadline, an aged one) */
+	 * its delivery deadline) */
 	for (i = 0; i < ncand; i++) {
 		if (!cand[i].due)
 			continue;
@@ -1498,7 +1507,7 @@ static int group_defer_for_due(ermes_t *ermes, const ermes_batch_time_t *t, erme
 		LOGP_CHAN(DERMES, LOGL_NOTICE, "Group call (CTAP %d): %s waits a batch for a message due now (earliest deadline first)\n",
 			  slot[i], ermes_print_address(pages[i].local_address));
 		TRACE_EVENT("entry-deferred", msgs[i], slot[i], pages[i].local_address,
-			    "a message due now (a submessage at its spacing limit, one at its delivery deadline or aged) goes first; this entry can still go in the next batch (earliest deadline first)");
+			    "a message due now (a submessage at its spacing limit, one at its delivery deadline) goes first; this entry can still go in the next batch (earliest deadline first)");
 		for (j = i; j < n - 1; j++) {
 			pages[j] = pages[j + 1];
 			msgs[j] = msgs[j + 1];
@@ -1754,8 +1763,8 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 			  ermes_batch_name(t.batch), ermes->carry.count);
 
 	/* aging: a message left out of a batch it could have gone in (it did not fit) counts the batch
-	 * (once per time slot over the channels); ERMES_AGED_DUE of them make it due. One due and
-	 * left out all the same: an overload, said once per message */
+	 * (once per time slot over the channels); each ERMES_AGED_STEP of them take it up a priority
+	 * class. One due and left out all the same: an overload, said once per message */
 	for (c = 0; c < ncand; c++) {
 		int st;
 
@@ -1778,7 +1787,7 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 				m->pushed_said = 1;
 				LOGP_CHAN(DERMES, LOGL_NOTICE, "Overload: %s (%s, due now: %s) did not fit in batch %c, it waits; the batch is full of messages that go before it (the rest of one running on, group entries without slack, due ones of a higher priority)\n",
 					  ermes_print_address(m->page.local_address), ermes_priority_name(m->priority),
-					  long_due(m, ermes, net_now) ? "its submessage spacing limit" : (m->aged > ERMES_AGED_DUE) ? "left out of earlier batches" : "its delivery deadline",
+					  long_due(m, ermes, net_now) ? "its submessage spacing limit" : "its delivery deadline, or before one to its receiver that is",
 					  ermes_batch_name(t.batch));
 			}
 			TRACE_EVENT("due-pushed", m, -1, m->page.local_address, "due now, did not fit: the batch is full of messages that go before it");

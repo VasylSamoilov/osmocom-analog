@@ -140,7 +140,8 @@ typedef struct ermes_msg {
 	double			elig_net;	/* network time of the first batch it was not held by
 						 * at= (the delivery deadline counts from it); 0 = not yet */
 	int			aged;		/* batches of its type it was left out of since it last
-						 * went (or became eligible): ERMES_AGED_DUE makes it due */
+						 * went (or became eligible): each ERMES_AGED_STEP takes
+						 * it up a priority class (scheduler.c) */
 	uint64_t		aged_slot;	/* the time slot counted last (once per slot, not per
 						 * channel) */
 	int			pushed_said;	/* the overload of a due one said */

@@ -630,15 +630,20 @@ batch goes there"); the order on the air stays as above.
      (a batch of its type in a cycle it listens in, in its `cycle=`/`ssn=`)
      begins after the deadline, or the deadline is past (a receiver with HNL 2
      may have no chance within a minute: then at its first one). Retransmissions
-     and later submessages have no deadline;
-   - aged: left out of 4 batches of its type it could have gone in (counted
-     once per time slot over the channels; 48 s at HNL 0, less than the
-     priority 2 deadline, three chances to be packed with others first).
+     and later submessages have no deadline.
    One due whose number is given now makes the earlier ones to its receiver due
    too (their numbers come first).
 4. The group entries with slack (they wait a batch when the due messages need
    their room: `entry-deferred`).
-5. The other messages by priority, then as they came.
+5. The other messages by priority class, in a class the aged ones first, then
+   as they came. Aging (user, 2026-11-29): a message left out of 4 batches of
+   its type it could have gone in (counted once per time slot over the
+   channels; 48 s at HNL 0, less than the priority 2 deadline) goes up one
+   priority class (3 -> 2 -> 1), again after 4 more. No jump to the front: fresh
+   priority 1 traffic is passed only by one that has climbed to class 1, and
+   then only as an aged one of that class. A large message is not starved by a
+   stream of small ones of its class, and a lower class does not wait for ever
+   behind a higher one.
 6. The automatic lastnums, in the room left (fillers).
 
 A message that does not fit (nor may run on) steps aside: the ones after it
@@ -657,7 +662,7 @@ the packing departs from it where a message can't go.
 
 The checker (`src/test/ermes_sched/check_trace.py`) holds the scheduler to
 it: a message left out must not fit even with every one of a lower rank in
-that batch taken out (PACK, PRIO, DUE, NO-STARVE); size order is not checked.
+that batch taken out (PACK, PRIO, DUE, NO-STARVE).
 
 ## Message formats
 
