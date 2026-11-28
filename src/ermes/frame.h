@@ -86,8 +86,10 @@ typedef struct ermes_page {
 	int			last;		/* placed last in its batch (FIFO last=1), not in the
 						 * ascending order of local address */
 	int			whole;		/* only whole in this batch, never running on into the
-						 * next (a group call is on: the next batches are for its
-						 * stages); one that does not fit waits */
+						 * next; one that does not fit waits */
+	int			rest_max;	/* > 0: it may run on only if its rest for the next
+						 * batch is at most this many codewords (the room the
+						 * next batch keeps for group call stages); 0 = any */
 } ermes_page_t;
 
 /* Supplementary system information for this batch (§5.3.2 p.16-18) */

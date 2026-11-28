@@ -1427,7 +1427,7 @@ static void test_group_traffic(void)
 	ermes_page_t pages[8], fill[2];
 	ermes_carry_t carry = { .count = 0 };
 	const ermes_rx_msg_t *m;
-	int taken[2], rc, chars;
+	int taken[2], rc, chars, i;
 	uint32_t cta = ermes_cta(3);
 
 	/* stage 2 to a member and stage 3, then two pages to others: initial addresses of the pages
@@ -1502,6 +1502,16 @@ static void test_group_traffic(void)
 	pages[1].whole = 0;
 	rc = fill_built(pages, 2, NULL, 0, taken, &carry);
 	CHECK(rc == 2 && carry.count > 0, "the same page runs on when no call is on (rc %d, carry %d)", rc, carry.count);
+	/* rest_max: the room the next batch keeps for stages; a longer rest waits, a shorter runs on */
+	i = carry.count;
+	carry.count = 0;
+	pages[1].rest_max = i - 1;
+	rc = fill_built(pages, 2, NULL, 0, taken, &carry);
+	CHECK(rc == 1 && carry.count == 0, "a rest of %d over rest_max %d: the page waits (rc %d)", i, i - 1, rc);
+	pages[1].rest_max = i;
+	rc = fill_built(pages, 2, NULL, 0, taken, &carry);
+	CHECK(rc == 2 && carry.count == i, "a rest of %d within rest_max %d: runs on (rc %d)", i, i, rc);
+	pages[1].rest_max = 0;
 	carry.count = 0;
 
 	/* a lastnum filler in a group call's batch: with stage 1 and with stage 3 */

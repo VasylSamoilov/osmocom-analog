@@ -446,11 +446,14 @@ never pushed out or delayed - by other traffic or by another call (ours, on
 top of the standard): a call starts only when the stages of all calls on each
 of its channels fit in one batch even in the worst case (a text too long for
 one batch runs on and is alone on its channel); a page that does not fit
-waits for a later batch; while a call has entries on a channel no other
-message runs on there (a rest comes first in a batch and could leave no room
-for a stage); and a call starts in a batch with the rest of another message
-only if that rest ends there with room for the initial addresses (otherwise
-it waits, and nothing else runs on there meanwhile).
+waits for a later batch; a message to another receiver may run on into the
+next batch while a call is on, but only with a rest short enough that the
+next batch keeps room for the calls' entries there (a rest comes first in a
+batch and could push a stage out of its +15 window) - a longer one waits, in
+that batch only; a member with open entries never runs on; and a call starts
+in a batch with the rest of another message only if that rest ends there
+with room for the initial addresses of all calls starting there (otherwise
+it waits, and nothing else runs on on that channel until it can start).
 
 **Members.** A group call's entries come before anything else to its members:
 from the call's start until the batch after the one where the text has gone

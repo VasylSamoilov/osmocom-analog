@@ -232,8 +232,10 @@ static void next_slot(ermes_t *ermes)
  *
  * In a batch: the rest of a message from the batch before first (§10.5; the builder), then the
  * group entries (the older call first), then the pages to other receivers by priority in the room
- * left, then the automatic lastnums; a page that does not fit waits, and while a call has a part on
- * the channel no other message runs on into the next batch (page.whole). On the air the order is
+ * left, then the automatic lastnums; a page that does not fit waits. While a call has a part on
+ * the channel a message to another receiver runs on into the next batch only with a rest that
+ * leaves the next batch room for the calls' entries (group_rest_room, page.rest_max; a longer one
+ * waits, that batch only); a member with open entries never runs on. On the air the order is
  * as always (frame.c): initial addresses descending, messages ascending - a pointer among the
  * others by its member's address, the texts to the CTAs (eighteen ones and the pointer: the
  * highest) last, by CTAP, before only a last=1 page; a receiver searching stops only at a higher
@@ -803,19 +805,31 @@ static int lastnum_fillers(ermes_t *ermes, const ermes_batch_time_t *t, double n
 	return n;
 }
 
-/* 1 if a running call has entries left on this channel (no other message runs on meanwhile) */
-static int group_on_channel(const ermes_t *ermes)
+/* The room (codewords) the next batch of this channel has for the rest of a message that would run
+ * on from this one, with the worst-case entries of the running calls there kept free (their
+ * initial addresses and group_load words, as group_admits counts them); INT_MAX: no call has
+ * entries on the channel, any rest. A rest longer than this would push a due stage to a later
+ * batch, possibly out of its +15 window: such a message does not run on in this batch, it waits
+ * (per batch; other messages may run on as usual). */
+static int group_rest_room(const ermes_t *ermes)
 {
-	int c;
+	int c, ia = 0, words = 0, any = 0;
 
 	for (c = 0; c < ERMES_CTAP_COUNT; c++) {
 		ctap_slot_t *s = &ctap_table[c];
 		const group_part_t *p;
 
-		if (s->state != ERMES_CTAP_FREE && (p = slot_part(s, ermes)) && p->text != TEXT_SENT)
-			return 1;
+		if (s->state == ERMES_CTAP_FREE || !(p = slot_part(s, ermes)) || p->text == TEXT_SENT)
+			continue;
+		any = 1;
+		ia += p->members;
+		words += p->words;
 	}
-	return 0;
+	if (!any)
+		return INT_MAX;
+	if (ia > ERMES_MAX_IA)
+		ia = ERMES_MAX_IA;
+	return ermes_max_codeblocks((ermes->slot + 1) % ERMES_BATCHES, ia) * ERMES_CODEBLOCK_CW - words;
 }
 
 /* The group entries of this batch on this channel, the older call first: stage 1 of its members
@@ -1041,7 +1055,7 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 	struct timeval tv;
 	double now, net_now;
 	int group_slot[MAX_PAGES];
-	int n = 0, nfill = 0, sent, i, carried, prio, ahead, ngroup, whole;
+	int n = 0, nfill = 0, sent, i, carried, prio, ahead, ngroup, whole, rest_room;
 
 	/* a base station test signal (ETS 300 133-6 §6): the stream only, no batches, no UTC grid */
 	if (ermes_test_signal) {
@@ -1081,10 +1095,11 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 	 * pages take the room they leave */
 	n = group_pages(ermes, &t, msgs, pages, group_slot, MAX_PAGES);
 	ngroup = n;
-	/* while a call has entries on this channel (or waits for a rest here to end), no other
-	 * message runs on into the next batch: a rest comes first in a batch and could leave no room
-	 * for a stage */
-	whole = group_on_channel(ermes) || ermes->group_waits_carry;
+	/* a message runs on into the next batch only with a rest that leaves the next batch room for
+	 * the running calls' entries there (a rest comes first in a batch, §10.5); none while a call
+	 * waits to start for the rest of a message here to end (no chain of run-ons ahead of it) */
+	rest_room = group_rest_room(ermes);
+	whole = ermes->group_waits_carry || rest_room <= 0;
 	for (prio = ERMES_PRIORITY_HIGH; prio <= ERMES_PRIORITY_LOW; prio++) {
 		for (m = ermes_queue.head; m && n < MAX_PAGES; m = m->next) {
 			if (m->group || m->priority != prio || ermes_address_batch(m->page.local_address) != t.batch)
@@ -1136,7 +1151,10 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 			}
 			msgs[n] = m;
 			pages[n] = m->page;
-			pages[n].whole = whole;
+			/* a member with open group entries (its long message going on): never runs on,
+			 * it would be busy past its entries */
+			pages[n].whole = whole || (!m->page.external && in_group_call(m->page.local_address));
+			pages[n].rest_max = (rest_room == INT_MAX) ? 0 : rest_room;
 			/* a retransmission keeps the number of its first transmission */
 			if (m->page.last_number)
 				pages[n].number = ermes_number_peek(m->page.local_address, ERMES_PAGE_OPID(&m->page), ahead - 1);

@@ -541,12 +541,12 @@ int ermes_build_batch_fill(const ermes_network_t *net, const ermes_batch_time_t 
 		/* runs on: the header and at least one data word here, the rest in the next batches. It
 		 * is the last message of the batch, so (in ascending order, below) only when no message
 		 * of a higher local address is placed; otherwise it waits for a later batch. A page
-		 * marked whole (other traffic while a group call is on) never runs on: it waits */
+		 * marked whole never runs on, one with rest_max only with a rest that short: it waits */
 		for (j = 0, k = 1; j < nplaced; j++) {
 			if (goes_after(&pages[placed[j].page], &pages[i]))
 				k = 0;
 		}
-		if (carry && room >= 3 && k && !pages[i].whole) {
+		if (carry && room >= 3 && k && !pages[i].whole && (!pages[i].rest_max || nwhole - room <= pages[i].rest_max)) {
 			memcpy(stage + nstage, whole, room * sizeof(uint32_t));
 			placed[nplaced].page = i;
 			placed[nplaced].off = nstage;
