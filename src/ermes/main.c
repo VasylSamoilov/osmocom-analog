@@ -93,6 +93,7 @@ static double start_time;
 #define OPT_TEST_SIGNAL	283
 #define OPT_BOOK_SAVE	284
 #define OPT_BAI		285
+#define OPT_LASTNUM_TTL	286
 
 void print_help(const char *arg0)
 {
@@ -186,7 +187,12 @@ void print_help(const char *arg0)
 	printf("    --lastnum-interval %.0f..%.0f\n", ERMES_LASTNUM_INTERVAL_MIN_S, ERMES_LASTNUM_INTERVAL_MAX_S);
 	printf("        A receiver with lastnum=1 in the book gets its latest message number\n");
 	printf("        again by itself (ETS 300 133-2 4.3.1.3.3) this many seconds after its\n");
-	printf("        last page, when the queue is empty (low traffic). (default %.0f)\n", ermes_lastnum_interval);
+	printf("        last page: as filler, in a batch of its type while it listens, only in\n");
+	printf("        room the pages left (its initial address must not cost a codeblock).\n");
+	printf("        A page to it waiting cancels it. (default %.0f)\n", ermes_lastnum_interval);
+	printf("    --lastnum-ttl %.0f..%.0f\n", ERMES_LASTNUM_TTL_MIN_S, ERMES_LASTNUM_TTL_MAX_S);
+	printf("        Seconds a due automatic lastnum waits for room from its first chance;\n");
+	printf("        then it is dropped (logged) until the next interval. (default %.0f)\n", ermes_lastnum_ttl);
 	printf("    --test-signal <name> | list\n");
 	printf("        Send a test data stream of ETS 300 133-6 6 (base station conformance:\n");
 	printf("        signalling frequencies, symbol shaping, centre frequency, symbol rate,\n");
@@ -267,6 +273,7 @@ static void add_options(void)
 	option_add(OPT_UTC_RELOCK, "utc-relock", 1);
 	option_add(OPT_SUBMESSAGE, "submessage", 1);
 	option_add(OPT_LASTNUM_INTERVAL, "lastnum-interval", 1);
+	option_add(OPT_LASTNUM_TTL, "lastnum-ttl", 1);
 	option_add(OPT_TEST_SIGNAL, "test-signal", 1);
 	option_add(OPT_BOOK_SAVE, "book-save", 1);
 	option_add(OPT_YEAR_FROM, "year-from", 1);
@@ -439,6 +446,18 @@ static int handle_options(int short_option, int argi, char **argv)
 			return -EINVAL;
 		}
 		ermes_lastnum_interval = v;
+		break;
+	}
+	case OPT_LASTNUM_TTL:
+	{
+		char *end;
+		double v = strtod(argv[argi], &end);
+
+		if (end == argv[argi] || *end || v < ERMES_LASTNUM_TTL_MIN_S || v > ERMES_LASTNUM_TTL_MAX_S) {
+			fprintf(stderr, "--lastnum-ttl: %.0f..%.0f seconds\n", ERMES_LASTNUM_TTL_MIN_S, ERMES_LASTNUM_TTL_MAX_S);
+			return -EINVAL;
+		}
+		ermes_lastnum_ttl = v;
 		break;
 	}
 	case OPT_SSI_HOLD:

@@ -411,11 +411,43 @@ static uint32_t page_ia(const ermes_page_t *page)
 	return ermes_initial_address(page->local_address);
 }
 
+/* A whole message as codewords: header, OPID and AIF (if any), data, closing delimiter. Returns
+ * the number of codewords, -1 on a character that can't be coded. */
+static int message_words(const ermes_page_t *page, uint32_t *whole)
+{
+	uint32_t hdr[2], aif[3], data[ERMES_MAX_MSG_WORDS];
+	int nd, na, j, nwhole = 0;
+
+	nd = ermes_data_words(page, data, ERMES_MAX_MSG_WORDS);
+	if (nd < 0)
+		return -1;
+	ermes_header_words(page, hdr);
+	whole[nwhole++] = ermes_bch_encode(hdr[0]);
+	whole[nwhole++] = ermes_bch_encode(hdr[1]);
+	/* EB = 1: the home operator's identity first, 13 bits; the AIF (if any) right after it;
+	 * trailing zeros to a codeword (§5.5.2 p.22); then the data */
+	na = ermes_aif_words(page, aif);
+	for (j = 0; j < na; j++)
+		whole[nwhole++] = ermes_bch_encode(aif[j]);
+	for (j = 0; j < nd; j++)
+		whole[nwhole++] = ermes_bch_encode(data[j]);
+	whole[nwhole++] = ERMES_MD;
+	return nwhole;
+}
+
 int ermes_build_batch(const ermes_network_t *net, const ermes_batch_time_t *t, const ermes_ssi_t *ssi,
 		      const ermes_page_t *pages, int num_pages, ermes_carry_t *carry, uint8_t *bits)
 {
+	return ermes_build_batch_fill(net, t, ssi, pages, num_pages, NULL, 0, NULL, carry, bits);
+}
+
+int ermes_build_batch_fill(const ermes_network_t *net, const ermes_batch_time_t *t, const ermes_ssi_t *ssi,
+			   const ermes_page_t *real, int num_pages, const ermes_page_t *fill, int num_fill,
+			   int *fill_taken, ermes_carry_t *carry, uint8_t *bits)
+{
 	uint32_t msg[MAX_MSG_WORDS];	/* message partition codewords before interleaving */
 	uint32_t whole[ERMES_MAX_MSG_WORDS + 6];	/* header 2, OPID and AIF 3, data, delimiter 1 */
+	ermes_page_t pages[ERMES_MAX_IA];	/* the real pages, then the fillers */
 	int order[ERMES_MAX_IA];	/* the pages with an initial address in this batch */
 	uint32_t stage[MAX_MSG_WORDS];	/* the messages of this batch, in the order they were taken */
 	struct {
@@ -428,6 +460,16 @@ int ermes_build_batch(const ermes_network_t *net, const ermes_batch_time_t *t, c
 		return -1;
 	if (num_pages > ERMES_MAX_IA)
 		num_pages = ERMES_MAX_IA;
+	if (num_fill > ERMES_MAX_IA - num_pages)
+		num_fill = ERMES_MAX_IA - num_pages;
+	if (num_fill < 0 || !fill_taken)
+		num_fill = 0;
+	if (num_pages)
+		memcpy(pages, real, num_pages * sizeof(pages[0]));
+	for (i = 0; i < num_fill; i++) {
+		pages[num_pages + i] = fill[i];
+		fill_taken[i] = 0;
+	}
 
 	nmsg = 0;
 	sent = 0;
@@ -457,9 +499,6 @@ int ermes_build_batch(const ermes_network_t *net, const ermes_batch_time_t *t, c
 	 * pointer (--group-fig16). The pages are taken in the order given (priority, then arrival);
 	 * the order on the air is set below. */
 	for (i = 0; i < num_pages; i++) {
-		uint32_t hdr[2], data[ERMES_MAX_MSG_WORDS];
-		int nd;
-
 		ia = !pages[i].no_ia && !ermes_is_cta(pages[i].local_address);
 		if (ia && ermes_address_batch(pages[i].local_address) != t->batch)
 			return -1;
@@ -474,25 +513,9 @@ int ermes_build_batch(const ermes_network_t *net, const ermes_batch_time_t *t, c
 			sent++;
 			continue;
 		}
-		nd = ermes_data_words(&pages[i], data, ERMES_MAX_MSG_WORDS);
-		if (nd < 0)
+		nwhole = message_words(&pages[i], whole);
+		if (nwhole < 0)
 			return -1;
-		ermes_header_words(&pages[i], hdr);
-		nwhole = 0;
-		whole[nwhole++] = ermes_bch_encode(hdr[0]);
-		whole[nwhole++] = ermes_bch_encode(hdr[1]);
-		/* EB = 1: the home operator's identity first, 13 bits; the AIF (if any) right after
-		 * it; trailing zeros to a codeword (§5.5.2 p.22); then the data */
-		{
-			uint32_t aif[3];
-			int na = ermes_aif_words(&pages[i], aif);
-
-			for (j = 0; j < na; j++)
-				whole[nwhole++] = ermes_bch_encode(aif[j]);
-		}
-		for (j = 0; j < nd; j++)
-			whole[nwhole++] = ermes_bch_encode(data[j]);
-		whole[nwhole++] = ERMES_MD;
 		/* one more initial address takes room from the message partition */
 		cap = ermes_max_codeblocks(t->slot, nia + ia) * ERMES_CODEBLOCK_CW;
 		room = cap - nmsg;
@@ -529,6 +552,41 @@ int ermes_build_batch(const ermes_network_t *net, const ermes_batch_time_t *t, c
 			sent++;
 		}
 		break;
+	}
+
+	/* Fillers (the automatic lastnum): only in the room the real pages left, never at their cost.
+	 * Not when a real page was left out or runs on into the next batch (the run-on message is the
+	 * last one), not when the batch carries on a message that does not end here, and not in a
+	 * batch that gets a PAD (no initial address of its own: a group call's stage 2 or 3, or the
+	 * rest of a message alone) - the filler's initial address would take the PAD's place. Each
+	 * needs: an initial address that does not cost a codeblock (Table 1 p.13: K <= (149 - I -
+	 * J)/9, J = 9 - MOD(4 + I, 9); one more initial address replaces an APT while J > 1, with J = 1
+	 * it starts a new set of nine and K goes down), and its whole message (header, OPID if any,
+	 * delimiter) in the codewords still free. The ones that do not fit are left out; a shorter one
+	 * after them may still go. */
+	if (num_fill && sent == num_pages && !(carry && carry->count) && !(nia == 0 && (nmsg > 1 || carried))) {
+		for (i = num_pages; i < num_pages + num_fill && nia < ERMES_MAX_IA; i++) {
+			if (pages[i].no_ia || pages[i].ia_only || pages[i].group_pointer || pages[i].last
+			 || ermes_is_cta(pages[i].local_address)
+			 || ermes_address_batch(pages[i].local_address) != t->batch)
+				continue;	/* not a filler: never sent as one */
+			if (ermes_max_codeblocks(t->slot, nia + 1) != ermes_max_codeblocks(t->slot, nia))
+				break;	/* J = 1: the same for every filler */
+			nwhole = message_words(&pages[i], whole);
+			if (nwhole < 0)
+				continue;
+			room = ermes_max_codeblocks(t->slot, nia + 1) * ERMES_CODEBLOCK_CW - nmsg;
+			if (nwhole > room)
+				continue;
+			memcpy(stage + nstage, whole, nwhole * sizeof(uint32_t));
+			placed[nplaced].page = i;
+			placed[nplaced].off = nstage;
+			placed[nplaced++].len = nwhole;
+			nstage += nwhole;
+			nmsg += nwhole;
+			order[nia++] = i;
+			fill_taken[i - num_pages] = 1;
+		}
 	}
 
 	/* the messages in ascending order of local address (several of one address in the order they

@@ -269,14 +269,35 @@ Automatic: a receiver with `lastnum=1` in the book gets the same `lastnum`
 page from the network by itself (ETS 300 133-2 §4.3.1.3.3 p.20, an optional
 service "assumed to take place during low traffic time"; -3 §6.1.3.12 p.41:
 a flag in the receiver's record, interval and low traffic set by the
-operator). Ours: low traffic = the network's queue is empty (no page
-waiting, no retransmission or long message under way, no group call); then
-a subscribed receiver whose last page was `--lastnum-interval` seconds ago
-(default 3600, 60..86400; counted from the start for one not paged since)
-gets a `lastnum` page, priority 3, one a batch, and again every interval
-while it gets nothing else. A receiver with no number yet gets none
-("only when the message number is provided"). The log says
-`Low traffic: ... is sent again`.
+operator; -3 Table E.8 Note 6 p.247: not for group calls). Ours: low
+traffic = the room a batch has spare. Each batch is made of the real
+traffic first, as always (pages, group call stages, run-on messages, PAD);
+then, as filler, a lastnum goes in for each receiver that is due and fits:
+
+- due: `lastnum=1`, a number given ("only when the message number is
+  provided"), and `--lastnum-interval` seconds (default 3600, 60..86400)
+  since its last page or lastnum (counted from the start for one not paged
+  since);
+- this batch is its batch type, on a channel of its frequency subset, in a
+  cycle it listens in (HNL/ENL): the same checks as its pages;
+- it fits: its initial address must not cost a codeblock (-4 Table 1 p.13:
+  one more initial address replaces an APT, free while J > 1; with J = 1, at
+  4, 13, ... initial addresses, it would take a codeblock: no), and its
+  header (with the OPID for a visitor) and delimiter must fit in the free
+  codewords of the message partition;
+- not in a batch of a group call, not in a batch with a PAD (a group call
+  stage or the rest of a message alone), not when a message runs on into the
+  next batch or a page did not fit.
+
+Several may go in one batch, the longest overdue first; on the air they
+take their places as any message (initial addresses descending, messages
+ascending, a `last=1` page still last). One that does not fit stays
+pending; `--lastnum-ttl` seconds (default 600, 10..86400) after its first
+chance (a batch it could have gone in) it is dropped with one log line and
+tried again after the next interval. A page to the receiver waiting (also a
+retransmission waiting for its time, or a group call it is in) cancels it:
+the page carries the number; a page held by `at=`, `cycle=` or `ssn=` does
+not. The log says `Automatic lastnum sent to ...` (or `... dropped`).
 
 ### Messages over several batches
 

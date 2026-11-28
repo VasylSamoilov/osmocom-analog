@@ -479,8 +479,12 @@ static void test_continuation(void)
 static ermes_rx_msg_t rx_got[RX_MAX];
 static int rx_ngot, rx_nbatch, rx_verbose;
 
+static ermes_rx_batch_t rx_first;	/* the first batch received */
+
 static void rx_batch_cb(void __attribute__((unused)) *priv, const ermes_rx_batch_t *b)
 {
+	if (!rx_nbatch)
+		rx_first = *b;
 	rx_nbatch++;
 	if (rx_verbose)
 		printf("  batch %c cycle %d ssn %d: country %d op %d ETI %d FSI %d, I %d J %d/%d K %d, %d corrected, %d in error, %d unreadable, fill %d%s%s\n",
@@ -1224,6 +1228,145 @@ static void test_last(void)
 	printf("last in batch done\n");
 }
 
+/* The automatic lastnum as filler (ermes_build_batch_fill): a batch of batch type A, slot 0 on
+ * channel 9, built with these pages and fillers, through the receiver. Returns the pages sent. */
+static int fill_built(const ermes_page_t *pages, int num, const ermes_page_t *fill, int nfill, int *taken,
+		      ermes_carry_t *carry)
+{
+	ermes_batch_time_t t = { .cycle = 30, .ssn = 0 };
+	ermes_ssi_t ssi = { .ssit = 1, .ssif = 0 };
+	int rc;
+
+	for (t.slot = 0; ermes_channel_batch(9, t.slot) != 0; t.slot++)
+		;
+	t.batch = 0;
+	conf_pos = 0;
+	rc = ermes_build_batch_fill(&conf_net, &t, &ssi, pages, num, fill, nfill, taken, carry, conf_stream);
+	conf_pos = ermes_batch_length(t.slot) * 30;
+	conf_run(0);
+	return rc;
+}
+
+static ermes_page_t lastnum_page(uint32_t la, int number)
+{
+	ermes_page_t p = { .local_address = la, .number = number, .category = ERMES_CAT_TONE, .last_number = 1 };
+
+	return p;
+}
+
+/* data codewords of an alpha page with this many characters */
+static int alpha_words(int chars)
+{
+	static char text[1024];
+	static uint32_t w[ERMES_MAX_MSG_WORDS];
+	ermes_page_t p = { .local_address = 0x200000, .number = 1, .category = ERMES_CAT_ALPHA, .text = text };
+
+	memset(text, 'x', chars);
+	text[chars] = '\0';
+	return ermes_data_words(&p, w, ERMES_MAX_MSG_WORDS);
+}
+
+static void test_lastnum_fill(void)
+{
+	static char text[1024];
+	ermes_page_t pages[8], fill[4];
+	ermes_carry_t carry = { .count = 0 };
+	const ermes_rx_msg_t *m;
+	int taken[4], rc, i, chars, free_words;
+
+	/* an idle batch: the lastnum fills it; I 0 -> 1 replaces an APT (J 5 -> 4), K stays 16 */
+	fill[0] = lastnum_page(0x318E40, 5);
+	rc = fill_built(NULL, 0, fill, 1, taken, NULL);
+	m = rx_find(0x318E40, ERMES_RX_LAST_NUMBER);
+	CHECK(rc == 0 && taken[0] && m && m->number == 5 && rx_first.ia_count == 1 && rx_first.codeblocks == 16,
+	      "lastnum fills an idle batch (taken %d, I %d, K %d)", taken[0], rx_first.ia_count, rx_first.codeblocks);
+
+	/* three pages: the fourth initial address is still free (J 2 -> 1, K 16) */
+	for (i = 0; i < 4; i++) {
+		memset(&pages[i], 0, sizeof(pages[i]));
+		pages[i].local_address = 0x010000 * (i + 1);	/* batch A */
+		pages[i].number = 1;
+		pages[i].category = ERMES_CAT_TONE;
+	}
+	rc = fill_built(pages, 3, fill, 1, taken, NULL);
+	CHECK(rc == 3 && taken[0] && rx_find(0x318E40, ERMES_RX_LAST_NUMBER) && rx_first.ia_count == 4 && rx_first.codeblocks == 16,
+	      "lastnum as the 4th initial address (taken %d, I %d, K %d)", taken[0], rx_first.ia_count, rx_first.codeblocks);
+	/* four pages: J = 1, a fifth initial address would start nine more (J 9, K 15): left out */
+	rc = fill_built(pages, 4, fill, 1, taken, NULL);
+	CHECK(rc == 4 && !taken[0] && !rx_find(0x318E40, ERMES_RX_LAST_NUMBER) && rx_first.ia_count == 4 && rx_first.codeblocks == 16,
+	      "no lastnum when J = 1 would cost a codeblock (taken %d, I %d, K %d)", taken[0], rx_first.ia_count, rx_first.codeblocks);
+
+	/* the message partition full: one alpha page leaving 2 codewords (a lastnum needs header 2 and
+	 * its delimiter), then one leaving 3. K 16 = 144 codewords: leading delimiter 1, header 2,
+	 * data, delimiter 1 */
+	for (free_words = 2; free_words <= 3; free_words++) {
+		for (chars = 1; chars < 1000 && 144 - (4 + alpha_words(chars)) != free_words; chars++)
+			;
+		memset(text, 'x', chars);
+		text[chars] = '\0';
+		memset(&pages[0], 0, sizeof(pages[0]));
+		pages[0].local_address = 0x200000;
+		pages[0].number = 1;
+		pages[0].category = ERMES_CAT_ALPHA;
+		pages[0].text = text;
+		rc = fill_built(pages, 1, fill, 1, taken, &carry);
+		CHECK(rc == 1 && carry.count == 0 && taken[0] == (free_words == 3)
+		      && !!rx_find(0x318E40, ERMES_RX_LAST_NUMBER) == (free_words == 3) && rx_find(0x200000, ERMES_RX_MESSAGE),
+		      "%d codewords free: lastnum %s (%d characters)", free_words, taken[0] ? "taken" : "left out", chars);
+	}
+	/* with 3 free a visitor's lastnum (OPID: 4 codewords) is left out, a home one after it goes */
+	fill[1] = fill[0];
+	fill[0] = lastnum_page(0x100000, 7);
+	fill[0].external = 1;
+	fill[0].opid = (2 << 10) | (1 << 3) | 3;
+	rc = fill_built(pages, 1, fill, 2, taken, &carry);
+	CHECK(rc == 1 && !taken[0] && taken[1] && !rx_find(0x100000, ERMES_RX_LAST_NUMBER) && rx_find(0x318E40, ERMES_RX_LAST_NUMBER),
+	      "the visitor's 4 codewords left out, the 3 of the next taken");
+
+	/* a page that runs on: the batch has no room, no lastnum */
+	memset(text, 'x', 600);
+	text[600] = '\0';
+	carry.count = 0;
+	rc = fill_built(pages, 1, &fill[1], 1, taken, &carry);
+	CHECK(rc == 1 && carry.count > 0 && !taken[0], "no lastnum when a message runs on");
+	/* the rest of it alone in the next batch (a PAD batch): none either */
+	rc = fill_built(NULL, 0, &fill[1], 1, taken, &carry);
+	CHECK(rc == 0 && !taken[0] && !rx_find(0x318E40, ERMES_RX_LAST_NUMBER), "no lastnum in a PAD batch (rest of a message)");
+	carry.count = 0;
+	/* a group call's stage 2 alone (PAD): none */
+	memset(&pages[0], 0, sizeof(pages[0]));
+	pages[0].local_address = 0x200000;
+	pages[0].number = 2;
+	pages[0].group_pointer = 1;
+	pages[0].no_ia = 1;
+	rc = fill_built(pages, 1, &fill[1], 1, taken, NULL);
+	CHECK(rc == 1 && !taken[0] && rx_first.ia_count == 1 && rx_first.ia[0] == 0x3FFFF, "no lastnum in a PAD batch (group stage 2)");
+
+	/* two lastnums and a page: initial addresses descending, messages ascending (§5.4 p.18; ours) */
+	fill[0] = lastnum_page(0x318E40, 5);	/* the longest overdue first */
+	fill[1] = lastnum_page(0x100000, 9);
+	memset(&pages[0], 0, sizeof(pages[0]));
+	pages[0].local_address = 0x200000;
+	pages[0].number = 1;
+	pages[0].category = ERMES_CAT_ALPHA;
+	pages[0].text = "real";
+	rc = fill_built(pages, 1, fill, 2, taken, NULL);
+	CHECK(rc == 1 && taken[0] && taken[1] && rx_first.ia_count == 3
+	      && rx_first.ia[0] == 0x318E4 && rx_first.ia[1] == 0x20000 && rx_first.ia[2] == 0x10000,
+	      "initial addresses descending (I %d)", rx_first.ia_count);
+	CHECK(rx_ngot == 3 && rx_got[0].local_address == 0x100000 && rx_got[0].kind == ERMES_RX_LAST_NUMBER && rx_got[0].number == 9
+	      && rx_got[1].local_address == 0x200000 && rx_got[1].kind == ERMES_RX_MESSAGE
+	      && rx_got[2].local_address == 0x318E40 && rx_got[2].kind == ERMES_RX_LAST_NUMBER && rx_got[2].number == 5
+	      && !rx_first.not_ascending,
+	      "messages ascending: two lastnums around a page (%d messages)", rx_ngot);
+	/* a last=1 page stays last, behind the lastnum of a higher address */
+	pages[0].last = 1;
+	rc = fill_built(pages, 1, fill, 1, taken, NULL);
+	CHECK(rc == 1 && taken[0] && rx_ngot == 2 && rx_got[0].local_address == 0x318E40 && rx_got[1].local_address == 0x200000,
+	      "last=1 page stays behind the lastnum");
+	printf("lastnum filler done\n");
+}
+
 /* Base station test signals (ETS 300 133-6 §6 p.9-10) */
 static void test_test_signals(void)
 {
@@ -1353,6 +1496,7 @@ int main(void)
 	test_long();
 	test_test_signals();
 	test_last();
+	test_lastnum_fill();
 	if (failed) {
 		printf("%d check(s) FAILED\n", failed);
 		return 1;
