@@ -58,8 +58,25 @@ extern const char *ermes_book_old_numbers;
 /* the entry of a receiver: local address and home operator (-1 = ours) */
 ermes_subscriber_t *ermes_book_find(uint32_t local_address, int opid, int create);
 
-/* Write the book to its file. 0 or -1 (logged) */
+/* Write the book to its file, atomically (a temporary file in its directory, then renamed over
+ * it). 0 or -1 (logged) */
 int ermes_book_save(void);
+
+/* --book-save: when the book is written. delayed: at most every ERMES_BOOK_SAVE_DELAY_S when it
+ * changed, and at exit; exit: only at exit; off: never (kept in memory only) */
+enum ermes_book_save_mode {
+	ERMES_BOOK_SAVE_DELAYED,
+	ERMES_BOOK_SAVE_EXIT,
+	ERMES_BOOK_SAVE_OFF,
+};
+#define ERMES_BOOK_SAVE_DELAY_S	10.0
+extern enum ermes_book_save_mode ermes_book_save_mode;
+/* the book changed (a number given, a book line set) */
+void ermes_book_changed(void);
+/* now and then, the wall clock in s: a delayed save when due */
+void ermes_book_tick(double now);
+/* at exit: the last save */
+void ermes_book_exit(void);
 
 /* FIFO type "book": "number=5 fsn=8" set for one receiver, saved; empty: the entry is logged */
 int ermes_book_set(uint32_t local_address, const char *settings);

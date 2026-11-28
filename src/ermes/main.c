@@ -91,6 +91,7 @@ static double start_time;
 #define OPT_SUBMESSAGE	281
 #define OPT_LASTNUM_INTERVAL 282
 #define OPT_TEST_SIGNAL	283
+#define OPT_BOOK_SAVE	284
 
 void print_help(const char *arg0)
 {
@@ -210,6 +211,10 @@ void print_help(const char *arg0)
 	printf("        receiver's frequency subset number (see --fsi). The program rewrites it.\n");
 	printf("        Without it, the numbers of an earlier ermes_numbers file are taken over.\n");
 	printf("        (default ~/.osmocom/analog/ermes_book)\n");
+	printf("    --book-save delayed | exit | off\n");
+	printf("        When the book is written (a new file renamed over it): delayed = at\n");
+	printf("        most every %.0f s when it changed, and at exit; exit = only at exit;\n", ERMES_BOOK_SAVE_DELAY_S);
+	printf("        off = never (the numbers are lost at exit). (default delayed)\n");
 	printf("    --fifo <path>\n");
 	printf("        Named pipe for pages, one per line as --page. (default %s)\n", MSG_SEND_DEFAULT);
 	printf("    FIFO protocol (as flex and pocsag):\n");
@@ -255,6 +260,7 @@ static void add_options(void)
 	option_add(OPT_SUBMESSAGE, "submessage", 1);
 	option_add(OPT_LASTNUM_INTERVAL, "lastnum-interval", 1);
 	option_add(OPT_TEST_SIGNAL, "test-signal", 1);
+	option_add(OPT_BOOK_SAVE, "book-save", 1);
 	option_add(OPT_YEAR_FROM, "year-from", 1);
 	option_add('M', "message", 1);
 	option_add(OPT_PAGE, "page", 1);
@@ -377,6 +383,18 @@ static int handle_options(int short_option, int argi, char **argv)
 			ermes_utc_relock = 2;
 		else {
 			fprintf(stderr, "--utc-relock: off, dry or on\n");
+			return -EINVAL;
+		}
+		break;
+	case OPT_BOOK_SAVE:
+		if (!strcasecmp(argv[argi], "delayed"))
+			ermes_book_save_mode = ERMES_BOOK_SAVE_DELAYED;
+		else if (!strcasecmp(argv[argi], "exit"))
+			ermes_book_save_mode = ERMES_BOOK_SAVE_EXIT;
+		else if (!strcasecmp(argv[argi], "off"))
+			ermes_book_save_mode = ERMES_BOOK_SAVE_OFF;
+		else {
+			fprintf(stderr, "--book-save: delayed, exit or off\n");
 			return -EINVAL;
 		}
 		break;
@@ -529,6 +547,8 @@ static void myhandler(void)
 	msg_fifo_read(&msg_fifo);
 	while ((line = msg_fifo_line(&msg_fifo)))
 		ermes_msg_send(line);
+	/* wall clock: a wave run is not paced */
+	ermes_book_tick(now_s());
 
 	if (msg_fifo_batch_end(&msg_fifo, ermes_idle() && !num_start_pages, 2.0))
 		quit = 1;
@@ -674,6 +694,8 @@ int main(int argc, char *argv[])
 	main_mobile_loop("ermes", &quit, myhandler, station_id);
 
 fail:
+	/* the book's last save (--book-save delayed or exit) */
+	ermes_book_exit();
 	msg_fifo_close(&msg_fifo);
 	while (sender_head)
 		ermes_destroy(sender_head);

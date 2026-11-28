@@ -45,6 +45,6 @@ int ermes_number_next(uint32_t local_address, int opid)
 	if (!s)
 		return 1;
 	s->number = (s->number % LAST_NUMBER) + 1;
-	ermes_book_save();
+	ermes_book_changed();
 	return s->number;
 }
