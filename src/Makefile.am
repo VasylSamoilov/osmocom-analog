@@ -25,8 +25,6 @@ SUBDIRS = \
 	libfilter \
 	libpll \
 	libchannelizer \
-	libfastmath \
-	libiqringbuf \
 	libcalibrate \
 	libwave \
 	libfft \

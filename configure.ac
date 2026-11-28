@@ -97,8 +97,6 @@ AC_CONFIG_FILES([src/liblogging/Makefile
     src/libfilter/Makefile
     src/libpll/Makefile
     src/libchannelizer/Makefile
-    src/libfastmath/Makefile
-    src/libiqringbuf/Makefile
     src/libwave/Makefile
     src/libfft/Makefile
     src/libsound/Makefile

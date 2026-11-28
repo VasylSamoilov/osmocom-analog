@@ -825,8 +825,8 @@ Rule (user): the refactor's point is one shared SDR path for all components. Gui
 | Library | Used by (2026-11-27) | Plan |
 |---|---|---|
 | libchannelizer (2026-11-23: pfb bank, halfband, resamp, fftc, channelizer) | libsdr for every program | **Keep, it's the core.** **Rename to `libchannels`** (user 2026-11-27): its own commit after slice 2 and the deletions; directory, Makefiles, includes and docs, no code change |
-| libiqringbuf | nobody (only linked by osmocalibrate) | delete |
-| libfastmath | only libcalibrate (the old NCO) | delete after slice 2 |
+| libiqringbuf | nobody | **deleted 2026-11-28** |
+| libfastmath | nobody (libcalibrate's old NCO is gone) | **deleted 2026-11-28** |
 | libpolyphase | libcalibrate (old path), radio (osmoradio) | radio onto `libchannelizer/resamp.c` (measure CPU and audio), then delete |
 | libfft vs `libchannelizer/fftc.c` | old: all programs and displays; new: the bank | two FFTs: measure, keep one |
 | libsamplerate | all programs (audio ↔ DSP rate) | keep; later check whether `resamp.c` covers it |
