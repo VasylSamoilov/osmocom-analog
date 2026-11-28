@@ -21,6 +21,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <errno.h>
+#include <unistd.h>
 #include "../liblogging/logging.h"
 #include "frame.h"
 #include "book.h"
@@ -174,7 +176,7 @@ int ermes_book_set(uint32_t local_address, const char *settings)
 	if (!s)
 		return -1;
 	*s = copy;
-	ermes_book_save();
+	ermes_book_changed();
 	if (s->fsn >= 0)
 		LOGP(DERMES, LOGL_NOTICE, "Book: %s number=%d fsn=%d\n", ermes_book_name(s->local_address, s->opid), s->number, s->fsn);
 	else
@@ -253,7 +255,7 @@ static void load(void)
 	if (ermes_book_old_numbers && load_file(ermes_book_old_numbers) == 0) {
 		LOGP(DERMES, LOGL_NOTICE, "Message numbers of %d receiver(s) taken over from '%s' into the subscriber book '%s'.\n",
 		     book_count, ermes_book_old_numbers, ermes_book_file);
-		ermes_book_save();
+		ermes_book_changed();
 	}
 }
 
@@ -275,16 +277,43 @@ ermes_subscriber_t *ermes_book_entry(int i)
 	return (i >= 0 && i < book_count) ? &book[i] : NULL;
 }
 
+enum ermes_book_save_mode ermes_book_save_mode = ERMES_BOOK_SAVE_DELAYED;
+static int dirty;
+static double last_save = -1e9;
+
+void ermes_book_changed(void)
+{
+	dirty = 1;
+}
+
+void ermes_book_tick(double now)
+{
+	if (!dirty || ermes_book_save_mode != ERMES_BOOK_SAVE_DELAYED || now - last_save < ERMES_BOOK_SAVE_DELAY_S)
+		return;
+	last_save = now;
+	ermes_book_save();
+}
+
+void ermes_book_exit(void)
+{
+	if (dirty && ermes_book_save_mode != ERMES_BOOK_SAVE_OFF)
+		ermes_book_save();
+}
+
 int ermes_book_save(void)
 {
+	char tmp[1024];
 	FILE *fp;
-	int i;
+	int i, rc;
 
 	if (!ermes_book_file)
 		return 0;
-	fp = fopen(ermes_book_file, "w");
+	/* a crash or a full disk while writing leaves the old book: the new one is written beside it
+	 * and renamed over it (rename is atomic in a directory) */
+	snprintf(tmp, sizeof(tmp), "%s.tmp", ermes_book_file);
+	fp = fopen(tmp, "w");
 	if (!fp) {
-		LOGP(DERMES, LOGL_ERROR, "Cannot write the subscriber book '%s'.\n", ermes_book_file);
+		LOGP(DERMES, LOGL_ERROR, "Cannot write the subscriber book '%s' (%s).\n", tmp, strerror(errno));
 		return -1;
 	}
 	fprintf(fp, "# ERMES subscriber book: one receiver per line, <local address> key=value ...\n");
@@ -303,6 +332,15 @@ int ermes_book_save(void)
 			fprintf(fp, " lastnum=1");
 		fprintf(fp, "\n");
 	}
-	fclose(fp);
+	rc = (fflush(fp) || fsync(fileno(fp))) ? -1 : 0;
+	if (fclose(fp))
+		rc = -1;
+	if (rc < 0 || rename(tmp, ermes_book_file) < 0) {
+		LOGP(DERMES, LOGL_ERROR, "Cannot write the subscriber book '%s' (%s); the old one is kept.\n",
+		     ermes_book_file, strerror(errno));
+		unlink(tmp);
+		return -1;
+	}
+	dirty = 0;
 	return 0;
 }

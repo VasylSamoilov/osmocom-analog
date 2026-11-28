@@ -519,6 +519,14 @@ must know, one line each:
 0x318E40 number=26 fsn=8
 ```
 
+The network keeps it in memory and writes it as `--book-save` says:
+`delayed` (default) at most every 10 s when it changed (a number given, a
+`book` line) and at exit; `exit` only at exit; `off` never (the numbers of
+the run are lost). It is written to `<book>.tmp` and renamed over the book,
+so a crash or a full disk leaves the old one whole. A book edited by hand
+while the network runs is overwritten at its next save: stop it first, or
+use the FIFO `book` command.
+
 - `number`: the last message number sent (1..31). The pager checks the
   sequence and reports missing messages, so it is kept across runs.
 - `fsn`: the receiver's frequency subset number (0..15, below). Without it a
@@ -532,7 +540,7 @@ must know, one line each:
   of the last message number (see Message numbers). Missing: 0.
 
 While the network runs, the FIFO type `book` changes an entry, with the same
-`key=value` pairs in the options field; the file is saved at once:
+`key=value` pairs in the options field (saved as `--book-save` says):
 
 ```
 nec-C63900,book,number=5 fsn=8
