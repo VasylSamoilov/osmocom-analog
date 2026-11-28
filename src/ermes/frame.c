@@ -577,8 +577,8 @@ int ermes_build_batch_fill(const ermes_network_t *net, const ermes_batch_time_t 
 	 * with a group call's stages (2 and 3 are messages of the individual form, -4 §10.3 p.32) and
 	 * in a batch that would get a PAD (no initial address of its own: stage 2 or 3, or the rest of
 	 * a message): the filler's initial address then takes the PAD's place. The PAD is only there
-	 * "to occupy start of address partition" (-5 §7.8 Fig.4 p.17: PADs next to a real initial
-	 * address; Fig.16 p.23); a real initial address occupies it as well. Each needs: an initial
+	 * "to occupy start of address partition" (-5 §7.1.2 Fig.4 p.17: PADs next to a real initial
+	 * address; §7.8 Fig.16 p.23); a real initial address occupies it as well. Each needs: an initial
 	 * address that does not cost a codeblock (Table 1 p.13: K <= (149 - I - J)/9, J = 9 - MOD(4 +
 	 * I, 9); one more initial address replaces an APT while J > 1, with J = 1 it starts a new set
 	 * of nine and K goes down; I 0 -> 1 in place of the PAD never does), and its whole message
@@ -628,8 +628,8 @@ int ermes_build_batch_fill(const ermes_network_t *net, const ermes_batch_time_t 
 
 	/* a batch with a message (or the rest of one) but no initial address gets a PAD: an initial
 	 * address of eighteen ones (the group initial address: the highest, nobody's own), as in the
-	 * receiver tests (-5 §7.8 p.17 "PAD: an initial address ... used to occupy start of address
-	 * partition", Fig.16 "4*PAD ... GROUP MESSAGE"; TBR 7 p.27). Receivers and decoders such as
+	 * receiver tests (-5 §7.1.2 Fig.4 p.17 "PAD: an initial address ... used to occupy start of
+	 * address partition", §7.8 Fig.16 p.23 "4*PAD ... GROUP MESSAGE"; TBR 7 p.27). Receivers and decoders such as
 	 * PDW skip the message partition of a batch with no initial address: group calls (stage 2 and
 	 * 3) and continued messages (§10.5) were lost there. It costs no room: with 0 or 1 initial
 	 * address the address partition is the same 9 codewords. Any other initial address (a page

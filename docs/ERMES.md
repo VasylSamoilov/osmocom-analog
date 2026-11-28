@@ -289,7 +289,7 @@ then, as filler, a lastnum goes in for each receiver that is due and fits:
   the individual form, -4 §10.3 p.32) and in a batch that would get a PAD
   (a stage 2 or 3, or the rest of a message, with no initial address): the
   lastnum's initial address takes the PAD's place - the PAD only occupies
-  the address partition (-5 §7.8 Fig.4 p.17 has PADs next to a real
+  the address partition (-5 §7.1.2 Fig.4 p.17 has PADs next to a real
   initial address), a real one does the same; not when a message runs on
   into the next batch or a page did not fit;
 - never to a member of a group call from the call's start until its text is
