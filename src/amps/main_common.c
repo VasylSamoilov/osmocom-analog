@@ -1659,6 +1659,7 @@ fail:
 }
 
 
+#ifdef HAVE_SDR
 /* Full-duplex application: reject TX-only or RX-only modes, but allow split devices */
 int sdr_check_separate_device_support(int tx_only, int rx_only, int split_mode)
 {
@@ -1667,3 +1668,4 @@ int sdr_check_separate_device_support(int tx_only, int rx_only, int split_mode)
 		return -1;
 	return 0;
 }
+#endif

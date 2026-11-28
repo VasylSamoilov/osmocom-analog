@@ -1360,7 +1360,7 @@ long sdr_rx_settle(void *inst, double settle_sec)
 int sdr_set_rx_rate(void *inst, int rate)
 {
 	sdr_t *sdr = (sdr_t *)inst;
-	double t0 = get_time(), bw;
+	double t0 = get_time();
 	int rc = -ENOTSUP, running;
 	const char *why = NULL;
 
@@ -1389,7 +1389,9 @@ int sdr_set_rx_rate(void *inst, int rate)
 		while (sdr->thread_read.exit == 0)
 			usleep(1000);
 	}
-	bw = sdr_config->bandwidth_given ? 0.0 : (double)rate;
+#if defined(HAVE_UHD) || defined(HAVE_SOAPY) || defined(HAVE_RTLSDR)
+	double bw = sdr_config->bandwidth_given ? 0.0 : (double)rate;
+#endif
 #ifdef HAVE_UHD
 	if (rx_driver == 1)
 		rc = uhd_set_rx_rate((double)rate, bw);
@@ -1588,7 +1590,6 @@ static void *sdr_write_child(void *arg)
 		LOGP(DSDR, LOGL_NOTICE, "WRITE_THREAD: filter bank engine, up to %d samples per block, device %.1f ms ahead\n",
 		     eng_chunk, 1000.0 * eng_target / sdr->tx_rate);
 	}
-	int out_samples;
 
 	while (sdr->thread_write.running) {
 		if (sdr->use_engine) {
@@ -1633,7 +1634,6 @@ static void *sdr_write_child(void *arg)
 				}
 			}
 			sdr_status_tx_iq_accumulate(sdr->thread_write.buffer2, num);
-			out_samples = num;
 			goto send_it;
 		}
 		/* Check how much data is available in ring buffer */
@@ -1692,7 +1692,6 @@ static void *sdr_write_child(void *arg)
 		printf("Thread found %d samples in write buffer and forwards them to SDR.\n", num);
 #endif
 		out = sdr->thread_write.out;
-		out_samples = num;	/* SDR rate samples to send */
 
 		for (s = 0, ss = 0; s < num; s++) {
 			sdr->thread_write.buffer2[ss++] = sdr->thread_write.buffer[out];
@@ -1703,18 +1702,19 @@ static void *sdr_write_child(void *arg)
 
 send_it:
 		/* send() blocks until the hardware is ready, acting as the
-		 * pacemaker that keeps data flowing at the exact SDR rate. */
+		 * pacemaker that keeps data flowing at the exact SDR rate;
+		 * num = SDR rate samples to send */
 #ifdef HAVE_UHD
 		if (tx_driver == 1)
-			uhd_send(sdr->thread_write.buffer2, out_samples);
+			uhd_send(sdr->thread_write.buffer2, num);
 #endif
 #ifdef HAVE_SOAPY
 		if (tx_driver == 2)
-			soapy_send(sdr->thread_write.buffer2, out_samples);
+			soapy_send(sdr->thread_write.buffer2, num);
 #endif
 #ifdef HAVE_RPITX
 		if (tx_driver == 3)
-			rpitx_send(sdr->thread_write.buffer2, out_samples);
+			rpitx_send(sdr->thread_write.buffer2, num);
 #endif
 		pace_samples += num;
 
@@ -2587,7 +2587,9 @@ int sdr_fatal(void)
 }
 
 static sdr_clock_status_t clock_status;
+#ifdef HAVE_UHD
 static double clock_polled;
+#endif
 
 void sdr_clock_poll(void)
 {
@@ -2828,14 +2830,17 @@ int sdr_query_caps(sdr_caps_t *caps)
 
 	/* Query RX device capabilities */
 	if (caps->has_rx) {
+#if defined(HAVE_UHD) || defined(HAVE_SOAPY) || defined(HAVE_RTLSDR)
 		const char *rx_args = sdr_config->split_mode ?
 			sdr_config->rx_device_args : sdr_config->device_args;
+#endif
+#if defined(HAVE_UHD) || defined(HAVE_SOAPY)
 		int rx_channel = sdr_config->split_mode && sdr_config->rx_channel_given ?
 			sdr_config->rx_channel : sdr_config->channel;
-		int rx_is_uhd = sdr_config->split_mode ? sdr_config->rx_uhd : sdr_config->uhd;
-		int rx_is_soapy = sdr_config->split_mode ? sdr_config->rx_soapy : sdr_config->soapy;
+#endif
 
 #ifdef HAVE_UHD
+		int rx_is_uhd = sdr_config->split_mode ? sdr_config->rx_uhd : sdr_config->uhd;
 		if (rx_is_uhd) {
 			if (uhd_query_freq_range(rx_args, 0, rx_channel,
 						 &caps->rx_freq_min, &caps->rx_freq_max) < 0) {
@@ -2849,6 +2854,7 @@ int sdr_query_caps(sdr_caps_t *caps)
 		}
 #endif
 #ifdef HAVE_SOAPY
+		int rx_is_soapy = sdr_config->split_mode ? sdr_config->rx_soapy : sdr_config->soapy;
 		if (rx_is_soapy) {
 			if (soapy_query_freq_range(rx_args, SOAPY_SDR_RX, rx_channel,
 						   &caps->rx_freq_min, &caps->rx_freq_max) < 0) {
@@ -2874,14 +2880,15 @@ int sdr_query_caps(sdr_caps_t *caps)
 
 	/* Query TX device capabilities */
 	if (caps->has_tx) {
+#if defined(HAVE_UHD) || defined(HAVE_SOAPY)
 		const char *tx_args = sdr_config->split_mode ?
 			sdr_config->tx_device_args : sdr_config->device_args;
 		int tx_channel = sdr_config->split_mode && sdr_config->tx_channel_given ?
 			sdr_config->tx_channel : sdr_config->channel;
-		int tx_is_uhd = sdr_config->split_mode ? sdr_config->tx_uhd : sdr_config->uhd;
-		int tx_is_soapy = sdr_config->split_mode ? sdr_config->tx_soapy : sdr_config->soapy;
+#endif
 
 #ifdef HAVE_UHD
+		int tx_is_uhd = sdr_config->split_mode ? sdr_config->tx_uhd : sdr_config->uhd;
 		if (tx_is_uhd) {
 			if (uhd_query_freq_range(tx_args, 1, tx_channel,
 						 &caps->tx_freq_min, &caps->tx_freq_max) < 0) {
@@ -2895,6 +2902,7 @@ int sdr_query_caps(sdr_caps_t *caps)
 		}
 #endif
 #ifdef HAVE_SOAPY
+		int tx_is_soapy = sdr_config->split_mode ? sdr_config->tx_soapy : sdr_config->soapy;
 		if (tx_is_soapy) {
 			if (soapy_query_freq_range(tx_args, SOAPY_SDR_TX, tx_channel,
 						   &caps->tx_freq_min, &caps->tx_freq_max) < 0) {
