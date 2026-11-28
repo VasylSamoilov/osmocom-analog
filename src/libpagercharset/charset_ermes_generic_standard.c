@@ -16,6 +16,8 @@
  *
  * ETS 300 133-2 ed.2 (November 1997) Annex B, Table B.3 p.47-48: "The ERMES character set
  * for alphanumeric paging", 128 codes, each given by name and ISO 10646 row/column.
+ * The basic set of editions 1 and 2 of ETS 300 133-4, sent without an indication (types alpha
+ * and alpha2 of the ERMES program).
  * 0x11 DC1 is the End Of Message character (ETS 300 133-4 §5.5.4) and 0x1B ESCAPE a
  * control: no glyph. LF (0x0A) and CR (0x0D) are the controls of B.2.
  *

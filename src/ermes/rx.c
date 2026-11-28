@@ -154,6 +154,8 @@ static uint32_t text_hash(const char *s)
 	return h;
 }
 
+static int long_find(const ermes_rx_t *rx, const ermes_rx_msg_t *m);
+
 /* message numbers of a receiver: a repeat (-5 §7.7) or numbers skipped (-5 §8.2) */
 static void numbers(ermes_rx_t *rx, ermes_rx_msg_t *m)
 {
@@ -162,9 +164,11 @@ static void numbers(ermes_rx_t *rx, ermes_rx_msg_t *m)
 
 	if (!m->number || m->kind == ERMES_RX_GROUP || m->kind == ERMES_RX_OTHER)
 		return;
-	/* a long message's number counts once, at its first submessage (AIT 000 or 110, -4 §10.4):
-	 * other messages may come between its submessages with the next numbers (n, n+1, n) */
-	if (m->kind == ERMES_RX_LONG || (m->kind == ERMES_RX_SUBMESSAGE && m->ait != 0 && m->ait != 6))
+	/* a long message's number counts once, at its first submessage (AIT 000 or 110, -4 §10.4; in
+	 * edition 1 an AIT 001 that begins one): other messages may come between its submessages
+	 * with the next numbers (n, n+1, n) */
+	if (m->kind == ERMES_RX_LONG || (m->kind == ERMES_RX_SUBMESSAGE && m->ait != ERMES_AIT_LONG_FIRST
+	 && m->ait != ERMES_AIT_LONG_CS_FIRST && long_find(rx, m) < ERMES_RX_LONG_SLOTS))
 		return;
 	rx->seen_clock++;
 	for (i = 0; i < 256; i++) {
@@ -360,8 +364,10 @@ static void long_report(ermes_rx_t *rx, ermes_rx_batch_t *b, int s, const char *
 	m.parts = rx->lng[s].parts;
 	m.long_bits = rx->lng[s].total;
 	m.long_why = why;
+	m.edition = (rx->lng[s].begun_ait == ERMES_AIT_LONG_OTHER) ? 1 : 2;
 	m.text[0] = '\0';
-	if (!rx->lng[s].first)
+	/* begun with AIT 101: an ed.2 message whose first part is missing */
+	if (!rx->lng[s].first && rx->lng[s].begun_ait != ERMES_AIT_LONG_OTHER)
 		text_append(&m, &len, "<..>");
 	/* the runs of bits between lost submessages, each decoded as a text */
 	for (run = 0; run <= rx->lng[s].gaps; run++) {
@@ -412,6 +418,19 @@ static void long_report(ermes_rx_t *rx, ermes_rx_batch_t *b, int s, const char *
 		rx->msg_cb(rx->priv, b, &m);
 }
 
+/* the long message under way of a submessage's receiver and number; ERMES_RX_LONG_SLOTS none */
+static int long_find(const ermes_rx_t *rx, const ermes_rx_msg_t *m)
+{
+	int s;
+
+	for (s = 0; s < ERMES_RX_LONG_SLOTS; s++) {
+		if (rx->lng[s].used && rx->lng[s].la == m->local_address && rx->lng[s].opid == m->opid
+		 && rx->lng[s].number == m->number)
+			break;
+	}
+	return s;
+}
+
 /* a submessage: its message bits to its receiver's long message; data: the information words after
  * the header (and OPID, AIF) */
 static void long_part(ermes_rx_t *rx, ermes_rx_batch_t *b, const ermes_rx_msg_t *m, const uint32_t *data, const int8_t *err)
@@ -422,12 +441,10 @@ static void long_part(ermes_rx_t *rx, ermes_rx_batch_t *b, const ermes_rx_msg_t 
 	/* "all shall have the same message number" (§10.4 p.33): a long message is its receiver's
 	 * submessages of one number. Several of a receiver may be under way at once (their
 	 * submessages alternating, on air 2026-11-28), each with its link counter; a submessage of
-	 * another number is another message and ends none of them. */
-	for (s = 0; s < ERMES_RX_LONG_SLOTS; s++) {
-		if (rx->lng[s].used && rx->lng[s].la == m->local_address && rx->lng[s].opid == m->opid
-		 && rx->lng[s].number == m->number)
-			break;
-	}
+	 * another number is another message and ends none of them. An AIT 001 part continues the
+	 * one of its number under way (begun with AIT 000 in edition 2, with 001 in edition 1), else
+	 * it begins one in the form of edition 1 (AIT 001 in all, -4 ed.1 §11.4 p.30). */
+	s = long_find(rx, m);
 	/* a first submessage of the same number: a new message, the one before did not end */
 	if (s < ERMES_RX_LONG_SLOTS && first) {
 		long_report(rx, b, s, "a new first submessage with its number came before its end");
@@ -454,6 +471,7 @@ static void long_part(ermes_rx_t *rx, ermes_rx_batch_t *b, const ermes_rx_msg_t 
 		rx->lng[s].alert = m->alert;
 		rx->lng[s].character_set = m->character_set;
 		rx->lng[s].first = first;
+		rx->lng[s].begun_ait = m->ait;
 		rx->lng[s].total = m->link_counter;
 		rx->lng[s].expect = m->link_counter;
 		rx->lng[s].parts = 0;
@@ -469,8 +487,10 @@ static void long_part(ermes_rx_t *rx, ermes_rx_batch_t *b, const ermes_rx_msg_t 
 	rx->lng[s].expect = m->link_counter - counted;
 	if (rx->lng[s].expect > 0)
 		return;
-	if (!rx->lng[s].first)
-		long_report(rx, b, s, "its first submessage was not received");
+	/* begun with AIT 001: the form of edition 1, whole (an ed.2 one whose first part was lost
+	 * looks the same); begun with AIT 101: ed.2 only, its first part (110) lost */
+	if (!rx->lng[s].first && rx->lng[s].begun_ait != ERMES_AIT_LONG_OTHER)
+		long_report(rx, b, s, "its first submessage (AIT 110) was not received");
 	else if (rx->lng[s].gaps)
 		long_report(rx, b, s, "a submessage was not received");
 	else
@@ -569,7 +589,10 @@ static void message(ermes_rx_t *rx, ermes_rx_batch_t *b, const uint32_t *info, c
 			goto report;
 		}
 		if (m.ait == ERMES_AIT_MISC && m.ain == 0x2 && bit + 11 <= n * ERMES_INFO_BITS) {
-			/* Table 15 AIN 0010, Fig.13: UMI 1, ALERT 3, character set 5, category 2 */
+			/* Table 15 AIN 0010, Fig.13 p.22: UMI 1, ALERT 3, character set 5, category 2.
+			 * Always this form of edition 2: edition 1 has a 5 bit AIF there but no sets
+			 * ("for future definition", -4 ed.1 §6.5.1.2.3 p.19), so no ed.1 network sends
+			 * it meaningfully */
 			uint32_t aif = get_bits(info, bit, 11);
 
 			bit += 11;
@@ -1029,6 +1052,10 @@ const char *ermes_rx_msg_str(const ermes_rx_msg_t *m)
 		if (m->character_set >= 0) {
 			len = strlen(extra);
 			snprintf(extra + len, sizeof(extra) - len, ", character set %d", m->character_set);
+		}
+		if (m->kind == ERMES_RX_LONG && m->edition == 1) {
+			len = strlen(extra);
+			snprintf(extra + len, sizeof(extra) - len, ", edition 1 form (AIT 001 in all)");
 		}
 		snprintf(buf, sizeof(buf), "message to %s number %d, %s%s%s%s, %s, alert %d%s", who, m->number,
 			 cat[m->category & 3], m->text[0] ? " \"" : "", m->text, m->text[0] ? "\"" : "",

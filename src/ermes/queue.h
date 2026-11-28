@@ -41,7 +41,9 @@ typedef struct ermes_page_opts {
 	enum ermes_category	category;
 	int			urgent;		/* UMI */
 	int			alert;		/* 0..7 */
-	const struct pager_charset *charset;	/* alphanumeric codepage, NULL = --charset */
+	const struct pager_charset *charset;	/* alphanumeric codepage, NULL = --charset (alpha2)
+						 * or the basic set (alpha) */
+	int			ed2;		/* type alpha2/numeric2: an edition 2 payload */
 	int			priority;	/* ERMES_PRIORITY_* */
 	int			retransmit;	/* transmissions after the first, same number */
 	int			retransmit_window; /* seconds from the first to the last transmission:
@@ -76,6 +78,13 @@ const char *ermes_priority_name(int priority);
 /* defaults of the sources (command line) */
 extern ermes_page_opts_t ermes_default_opts;
 extern const struct pager_charset *ermes_charset;
+
+/* A page type: tone, numeric, alpha, transparent (edition 1 payloads, safe for every pager), or
+ * numeric2, alpha2, transparent2 (edition 2 payloads: an optional character set with its 11 bit
+ * indication, a long message with AIT 000/110 first; for receivers with edition=2 in the book).
+ * 0, or -1 if not one */
+int ermes_type_from_name(const char *name, enum ermes_category *category, int *ed2);
+const char *ermes_type_name(enum ermes_category category, int ed2);
 
 struct ermes;
 

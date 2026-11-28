@@ -57,6 +57,8 @@ typedef struct ermes_subscriber {
 	int		priorities;	/* ... and the ones a calling party may choose: bit n = n */
 	int		umi;		/* urgent message indication subscribed 0/1 */
 	uint32_t	charsets;	/* additional character sets it has: bit n = indicator n */
+	int		edition;	/* ETS 300 133-4 edition the receiver is built to, 1 (default)
+					 * or 2: types alpha2/numeric2 (ed.2 payloads) only to 2 */
 } ermes_subscriber_t;
 
 /* the i-th entry of the book, NULL past the end */

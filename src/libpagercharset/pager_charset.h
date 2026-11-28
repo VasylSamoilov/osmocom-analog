@@ -105,6 +105,9 @@ const struct pager_charset *pager_charset_lookup(const char *protocol, const cha
 /* Print the "vendor-model-charset" keys of the codepages of a protocol. */
 void pager_charset_list_protocol(const char *protocol);
 
+/* The i-th codepage of a protocol (0, 1, ...), NULL past the last. */
+const struct pager_charset *pager_charset_protocol_entry(const char *protocol, int i);
+
 /* Print the table of a codepage: one line a code, its glyph and the aliases
  * accepted on TX; a code without a glyph is shown as <0xNN>. */
 void pager_charset_print(const struct pager_charset *cs);
@@ -175,7 +178,7 @@ extern const struct pager_charset pager_charset_golay_generic_generic_ascii;
  * protocol, not a codepage) --- */
 
 extern const struct pager_charset pager_charset_ermes_generic_generic_standard;
-extern const struct pager_charset pager_charset_ermes_generic_generic_cyrillic;	/* 00101, -2 B.13 */
+extern const struct pager_charset pager_charset_ermes_generic_generic_cyrillic;	/* 00101, -2 B.13 (ed.2) */
 
 /* --- Built-in FLEX codepages (7-bit, 128 codes) --- */
 

@@ -242,6 +242,19 @@ void pager_charset_list_protocol(const char *protocol)
 	}
 }
 
+const struct pager_charset *pager_charset_protocol_entry(const char *protocol, int n)
+{
+	int i;
+
+	for (i = 0; registry[i]; i++) {
+		if (protocol && strcasecmp(registry[i]->protocol, protocol))
+			continue;
+		if (!n--)
+			return registry[i];
+	}
+	return NULL;
+}
+
 /* A glyph for the table: LF, CR and space by name */
 static const char *print_glyph(const char *glyph)
 {

@@ -20,6 +20,10 @@
  * Ukrainian (Є І Ї Ґ є і ї ґ), Byelorussian (Ў ў) and Serbian/Macedonian letters. Sent with the
  * indication AII 1, AIT 100, AIN 0010 (ETS 300 133-4 Table 15 p.22).
  *
+ * (ed.2) An edition 2 feature: the 11 bit indication is ETS 300 133-4 ed.2 (1997) Fig.13; edition
+ * 1 (1992) has a 5 bit AIF there and no sets defined. The ERMES program sends it only with the
+ * type alpha2 (to receivers with edition=2 in its book).
+ *
  * 0x11 DC1 is the End Of Message character (B.14 note 1) and 0x1B ESCAPE a control: no glyph,
  * as in the standard set. LF (0x0A) and CR (0x0D) as there. No "$", "&", "@", "_" and no Latin
  * letters: the table has none, and no look-alike aliases are taken (a Latin letter has no code).

@@ -4,12 +4,18 @@
 # with priority 2 (rule DEFERRED-PRIO), last=1
 # (the last message of its batch), a visiting receiver (EB 1, OPID after the header, -4 §5.5.2 p.22,
 # default ENL 010 = every 4th cycle, Table 19 p.36), transparent data (not supported: refused), a
-# lastnum by FIFO, a page to a receiver no channel carries (refused).
+# lastnum by FIFO, a page to a receiver no channel carries (refused). Edition 2 payloads (-4 ed.2
+# Table 15 / §10.4 against ed.1 §6.5.1.2.3 / §11.4): alpha2 to a receiver of edition 1 (not in the
+# book, or edition=1) refused, to one with edition=2 sent; an optional set (Cyrillic) on type alpha
+# refused (alpha2 only); charset= on numeric refused (alphanumeric only); a long alpha (edition 1
+# form, AIT 001 in all) sent.
 # Rules: NUM IA-PER-MSG MSG-ASC HNL FSN KEYS VISITOR-PRIO DEFERRED-PRIO REFUSED DONE
 start-slot 0 0 0
 channel 1 fsi=28
 book 0x00FFF3 fsn=12
 book 0x000311 priority=1
+book 0x000621 edition=1
+book 0x000631 edition=2
 run 400
 @0 0x000101,alpha,retransmit=2 retransmit_window=60,repeated twice with its number
 @0 0x000201,alpha,atb=40,deferred to time slot 40
@@ -19,5 +25,11 @@ run 400
 @0 0x00F001,alpha,,higher address than the last=1 page
 @0 0x044441,alpha,opid=2-1-3,visitor default ENL
 @0! 0x000501,transparent,,0101
+@0! 0x000611,alpha2,,edition 2 payload to a receiver not in the book: refused
+@0! 0x000621,alpha2,,edition 2 payload to an edition=1 receiver: refused
+@0 0x000631,alpha2,,edition 2 payload to an edition=2 receiver
+@0! 0x000641,alpha,charset=generic-generic-cyrillic,ПРИВЕТ on alpha: refused (alpha2 only)
+@0! 0x000651,numeric,charset=generic-generic-standard,123
+@0 0x000661,alpha,submessage=10,a long alpha in the form of edition 1
 @2 0x000101,lastnum,,
 @3! 0x00FFF3,alpha,,to FSN 12 on an FSI 28 channel

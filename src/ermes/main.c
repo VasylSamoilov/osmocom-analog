@@ -136,9 +136,9 @@ void print_help(const char *arg0)
 	printf("        Test modes, to study receivers (not for a network):\n");
 	printf("          alternate       zone/hour/date and day/month/year by turns every batch\n");
 	printf("          strict, pairs   0000 0001 ... / 0000 0000 0001 0001 ... every batch\n");
-	printf("          cycle           the 13 types of edition 2 5.3.2.1, one a batch (network\n");
-	printf("                          version 02.01, reserved ones zero): edition 1 pagers\n");
-	printf("                          cannot use it\n");
+	printf("          cycle           (ed.2) the 13 types of edition 2 5.3.2.1, one a batch\n");
+	printf("                          (network version 02.01, reserved ones zero): edition 1\n");
+	printf("                          pagers cannot use it\n");
 	printf("          zone-hour-date, day-month-year   only that type in every batch\n");
 	printf("    --ssi-hold <subsequences>\n");
 	printf("        With --ssi hold: subsequences each type is held. (default 1, as the real\n");
@@ -162,9 +162,9 @@ void print_help(const char *arg0)
 	printf("        Run the network clock from this local time at start instead of the\n");
 	printf("        system clock: the minute (cycle), subsequences and the time, date and\n");
 	printf("        year in the SSI follow it. (default: the system clock)\n");
-	printf(" -y --type tone | numeric | alpha\n");
-	printf("        Type of pages without a type. (default %s)\n",
-	       ermes_category_name(ermes_default_opts.category));
+	printf(" -y --type tone | numeric | alpha | numeric2 | alpha2\n");
+	printf("        Type of pages without a type (see the FIFO types). (default %s)\n",
+	       ermes_type_name(ermes_default_opts.category, ermes_default_opts.ed2));
 	printf("    --urgent\n");
 	printf("        Pages are urgent (UMI, Table 9) unless their line says urgent=0.\n");
 	printf("    --alert 0..%d\n", (1 << ERMES_ALERT_BITS) - 1);
@@ -183,7 +183,11 @@ void print_help(const char *arg0)
 	printf("        Pages without submessage= that are longer than this many characters\n");
 	printf("        (numeric: digits, in steps of %d) are sent as long messages (ETS 300\n", ERMES_SUBMESSAGE_DIGITS);
 	printf("        133-4 10.4): in submessages of at most this many, one in each batch of\n");
-	printf("        the receiver, all with one message number. 0 = off. (default %d)\n", ermes_default_opts.submessage);
+	printf("        the receiver, all with one message number and the link counter. Types\n");
+	printf("        alpha, numeric: the form of edition 1, AIT 001 in all (ed.1 11.4); an\n");
+	printf("        edition 1 pager (NEC PA3E6-1A) shows each part as a message of its own.\n");
+	printf("        alpha2, numeric2: the form of edition 2, AIT 000 (110) first. 0 = off.\n");
+	printf("        (default %d)\n", ermes_default_opts.submessage);
 	printf("    --lastnum-interval %.0f..%.0f\n", ERMES_LASTNUM_INTERVAL_MIN_S, ERMES_LASTNUM_INTERVAL_MAX_S);
 	printf("        A receiver with lastnum=1 in the book gets its latest message number\n");
 	printf("        again by itself (ETS 300 133-2 4.3.1.3.3) this many seconds after its\n");
@@ -210,7 +214,10 @@ void print_help(const char *arg0)
 	printf(" -M --message \"...\"\n");
 	printf("        Text of pages without a text (console, FIFO lines without text).\n");
 	printf("    --charset <vendor-model-charset> | list\n");
-	printf("        Codepage of alphanumeric messages. (default %s-%s-%s)\n",
+	printf("        Codepage of alphanumeric messages without charset=: the standard's basic\n");
+	printf("        set or a pager codepage (no indication: alpha and alpha2), or one of the\n");
+	printf("        standard's optional sets (ed.2, with its 11 bit indication: alpha2 only;\n");
+	printf("        alpha then sends the basic set). See 'list'. (default %s-%s-%s)\n",
 	       ermes_charset->vendor, ermes_charset->model, ermes_charset->charset);
 	printf("    --charset-print <vendor-model-charset>\n");
 	printf("        Show the table of a codepage.\n");
@@ -227,7 +234,9 @@ void print_help(const char *arg0)
 	printf("        receiver's frequency subset number (see --fsi; with several channels a\n");
 	printf("        receiver without it is refused); hnl/enl=0..5; lastnum=1;\n");
 	printf("        the profile: type=tone|numeric|alpha|transparent maxlen= alert= priority=\n");
-	printf("        priorities= umi= charsets= (see ERMES.md). The program rewrites it.\n");
+	printf("        priorities= umi= charsets= edition=1|2 (the edition of ETS 300 133-4 the\n");
+	printf("        receiver is built to: alpha2/numeric2 only to edition=2; default 1, also\n");
+	printf("        for a receiver not in the book) (see ERMES.md). The program rewrites it.\n");
 	printf("        Without it, the numbers of an earlier ermes_numbers file are taken over.\n");
 	printf("        (default ~/.osmocom/analog/ermes_book)\n");
 	printf("    --book-save delayed | exit | off\n");
@@ -241,13 +250,20 @@ void print_help(const char *arg0)
 	printf("          address  local address (decimal or 0x hex) or nec-<label code>;\n");
 	printf("                   tempgroup:<address> <address> ... : a group call, the\n");
 	printf("                   message sent once through a common temporary address\n");
-	printf("          type     tone|numeric|alpha (empty: -y)\n");
+	printf("          type     tone|numeric|alpha: edition 1 payloads, for every pager\n");
+	printf("                   (the basic character set, long messages with AIT 001 in\n");
+	printf("                   all); numeric2|alpha2: edition 2 payloads (ETS 300 133-4\n");
+	printf("                   1997: optional sets with their indication, long messages\n");
+	printf("                   with AIT 000/110 first), only to receivers with edition=2\n");
+	printf("                   in the book; lastnum; empty: -y. (transparent and\n");
+	printf("                   transparent2 are not supported)\n");
 	printf("          options  space-separated key=value pairs:\n");
 	printf("                   priority=1-3  urgent=0|1  alert=0-7\n");
-	printf("                   charset=<vendor-model-charset>\n");
+	printf("                   charset=<vendor-model-charset> (alpha, alpha2 only; an\n");
+	printf("                   optional set of the standard: alpha2 only)\n");
 	printf("                   retransmit=0-%d  retransmit_window=1-%d (seconds)\n",
 	       ERMES_RETRANSMIT_MAX, ERMES_RETRANSMIT_WINDOW_MAX_S);
-	printf("                   submessage=0-%d (characters, long message)\n", ERMES_SUBMESSAGE_MAX);
+	printf("                   submessage=0-%d (characters, long message, both forms)\n", ERMES_SUBMESSAGE_MAX);
 	printf("                   cycle=0-59  ssn=0-4  last=0|1  at=HH:MM[:SS]\n");
 	printf("          message  the rest of the line, commas included\n");
 	printf("        Example: nec-C63900,alpha,priority=1 urgent=1 alert=3,Call home, now\n");
@@ -359,9 +375,9 @@ static int handle_options(int short_option, int argi, char **argv)
 		break;
 	}
 	case 'y':
-		if (ermes_category_from_name(argv[argi], &ermes_default_opts.category) < 0
+		if (ermes_type_from_name(argv[argi], &ermes_default_opts.category, &ermes_default_opts.ed2) < 0
 		 || ermes_default_opts.category == ERMES_CAT_TRANSPARENT) {
-			fprintf(stderr, "Given type is not tone, numeric or alpha.\n");
+			fprintf(stderr, "Given type is not tone, numeric, alpha, numeric2 or alpha2.\n");
 			return -EINVAL;
 		}
 		break;
@@ -517,8 +533,28 @@ static int handle_options(int short_option, int argi, char **argv)
 		break;
 	case OPT_CHARSET:
 		if (!strcasecmp(argv[argi], "list")) {
-			printf("ERMES codepages:\n");
-			pager_charset_list_protocol(PROTOCOL);
+			const struct pager_charset *cs;
+			int i, csi;
+
+			/* two kinds: the standard's sets by their indicator (-4 Table 15 AIN 0010):
+			 * 00000 the basic set of both editions (-2 B.3), sent without an indication,
+			 * the others optional, ed.2, with it; and pager codepages (a pager's own glyphs
+			 * for the 7 bit codes, as in POCSAG and FLEX), no indication */
+			printf("ERMES codepages (alphanumeric only; numeric has its own fixed set):\n");
+			for (i = 0; (cs = pager_charset_protocol_entry(PROTOCOL, i)); i++) {
+				csi = ermes_charset_indicator(cs);
+				if (!csi)
+					printf("  %s-%s-%s  the standard's basic set 00000 (editions 1 and 2):\n"
+					       "        alpha and alpha2, no indication sent\n", cs->vendor, cs->model, cs->charset);
+				else if (csi > 0)
+					printf("  %s-%s-%s  (ed.2) the standard's optional set %d%d%d%d%d:\n"
+					       "        alpha2 only, sent with the 11 bit indication\n",
+					       cs->vendor, cs->model, cs->charset, (csi >> 4) & 1, (csi >> 3) & 1,
+					       (csi >> 2) & 1, (csi >> 1) & 1, csi & 1);
+				else
+					printf("  %s-%s-%s  pager codepage (the pager's own glyphs for the 7 bit\n"
+					       "        codes): alpha and alpha2, no indication sent\n", cs->vendor, cs->model, cs->charset);
+			}
 			return 0;
 		}
 		ermes_charset = pager_charset_lookup(PROTOCOL, argv[argi]);
