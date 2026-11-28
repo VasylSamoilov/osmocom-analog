@@ -435,6 +435,13 @@ static int message_words(const ermes_page_t *page, uint32_t *whole)
 	return nwhole;
 }
 
+int ermes_message_words(const ermes_page_t *page)
+{
+	uint32_t whole[ERMES_MAX_MSG_WORDS + 6];
+
+	return message_words(page, whole);
+}
+
 int ermes_build_batch(const ermes_network_t *net, const ermes_batch_time_t *t, const ermes_ssi_t *ssi,
 		      const ermes_page_t *pages, int num_pages, ermes_carry_t *carry, uint8_t *bits)
 {
@@ -548,6 +555,8 @@ int ermes_build_batch_fill(const ermes_network_t *net, const ermes_batch_time_t 
 			nmsg += room;
 			memcpy(carry->cw, whole + room, (nwhole - room) * sizeof(uint32_t));
 			carry->count = nwhole - room;
+			carry->local_address = pages[i].local_address;
+			carry->external = pages[i].external;
 			if (ia)
 				order[nia++] = i;
 			sent++;

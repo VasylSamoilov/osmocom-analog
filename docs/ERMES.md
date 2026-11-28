@@ -340,8 +340,15 @@ lines without it) sends a numeric or alphanumeric message longer than `n`
 characters as a long message, in parts of `n` characters (numeric: digits,
 rounded down to a multiple of 9 = two codewords). One submessage goes in
 each batch of the receiver's type, that is every 12 s in the cycles it
-listens to; while one is under way the receiver gets nothing else (its
-messages wait). The standard's limit between two submessages, the
+listens to. §10.4 p.33 asks only that they are "sent in order" and "all
+shall have the same message number", each "treated in the same way as a
+message": other messages to the receiver go between them with their own
+numbers (n, n+1, n), also a group call's entries. Whether the NEC PA3E6-1A
+takes that is open (TEST_BACKLOG L2); `--long-exclusive` is the fallback:
+while a long message is under way its receiver gets nothing else (its pages
+wait, a group call gets it only after the last submessage, if in time). Our
+decoder counts a long message's number once, at its first submessage. The
+standard's limit between two submessages, the
 receiver's active-cycle period plus one minute (§10.4 p.34), is checked and
 an error logged if exceeded. Not with `retransmit` and not for group calls
 (refused). The text limit stays 1023 bytes.
@@ -379,71 +386,93 @@ One message to several pagers, as flex (a space-separated address list):
 tempgroup:nec-C63900 0x00001C 0x000127,alpha,,Meeting at 10
 ```
 
-The message is sent once (ETS 300 133-4 §10.3), in three stages, one per
-batch, one after another for each member:
+The message is sent once per channel (ETS 300 133-4 §10.3 p.32), in three
+stages:
 
-1. its initial address alone, in its own batch; a group member then searches
-   "in subsequent batches" (§10.3), unlike an individual call, which also
-   looks in the current one (§10.2);
-2. in the next batch, a short header to it: its own next message number and a
-   pointer (CTAP 0..15) to a common temporary address (CTA, eighteen ones and
-   the pointer);
-3. in the batch after the last member's stage 2, the text once to the CTA,
-   with message number 0, ended as any message; every member files it under
-   the number it was given. The call ends there.
+1. each member's initial address alone, in its own batch; a group member then
+   searches "in subsequent batches" (§10.3), unlike an individual call, which
+   also looks in the current one (§10.2);
+2. in a later batch (the next one if it can), a short header to it: its own
+   next message number and a pointer (CTAP 0..15) to a common temporary
+   address (CTA, eighteen ones and the pointer);
+3. after the last pointer on that channel, in a later batch, the text once to
+   the CTA, with message number 0, ended as any message; every member files it
+   under the number it was given.
 
 With `--group-fig16` stage 2 goes with stage 1: the pointer with the member's
 initial address in its own batch, as the receiver test of group calls has it
-(ETS 300 133-5 §7.8 Fig.16), and the text in the batch after the last member.
+(ETS 300 133-5 §7.8 Fig.16), and the text in a batch after the last member.
 Observed with the NEC PA3E6-1A: the group text arrived with both layouts.
 
-The members search 12 s from the start of the batch with their initial
-address (§10.8.2 p.35), counted in batches: 16 batches are a subsequence,
-exactly 12 s (batch P is longer than the others, but any 16 in a row hold
-each type once). A message for a member (its pointer, the text) must begin
-in one of the 15 batches after its initial address's batch (+16 begins at
-12 s: too late), the text within 15 batches of the first member's. A call
-starts at a time slot from which its stages fit that way; a group whose
-members' batch types are spread over more than 14 batches in a row is
-refused (split it). For one pager in batch A: A, B, C. Members in A and N:
-the text goes at +15 from A, the last batch the A member still searches.
+**Pointers.** The 16 CTAPs are one table for the network. A call takes a
+free one when it starts and keeps it on every channel that carries its
+members: "All receivers of a group shall receive the same CTA", "used ...
+only for a single group call" (§10.3). It is free again from the 16th batch
+after the start of the batch with the last member's initial address (the last
+one that got it): "Further group messages re-using the same CTAP should not be
+started within 12 seconds of the transmission of the beginning of the batch
+containing the initial address of the last member of the previous group"
+(§10.8.2 p.35; no earlier reallocation here). With all 16 in use a call
+waits. So up to 16 calls run at once, on one channel or several. Each CTAP
+goes free, addressing (pointers or a text to send), message (a text runs on),
+hold (all texts out, the members may still search), free; the log shows every
+change with its time slot.
 
-Each channel sends one group call at a time; other traffic goes on
-meanwhile, as in the standard's example (-4 §10.3 Fig.21 p.33: the stages
-in batches F, I, K of a channel in use). In each batch the stages go first,
-then the pages to other receivers by priority in the room left, then the
-automatic lastnums in what is still spare. A stage is never pushed out or
-delayed by other traffic: a page that does not fit waits for a later batch,
-and while a call is on (and while its text runs on) no other message runs
-on into the next batch - the rest of a message comes first in a batch
-(§10.5) and could leave no room for a stage. For the same reason a call
-starts only in a batch with no rest of a message running on; that is the
-only wait for other traffic, since a stage could not go in such a batch
-anyway. A call waits for an individual page to one of its members that came
-before it (and for a member's long message under way); pages to other
-receivers never hold it.
+**The 12 s.** The members search 12 s from the start of the batch with their
+initial address (§10.8.2), counted in batches: 16 batches are a subsequence,
+exactly 12 s (batch P is longer than the others, but any 16 in a row hold
+each type once). A message for a member (its pointer, the text) must begin in
+one of the 15 batches after its initial address's batch (+16 begins at 12 s:
+too late); the text on a channel within 15 batches of the first initial
+address there. A call starts at a time slot from which its stages fit that
+way; a group whose members' batch types are spread over more than 14 batches
+in a row is refused (split it). For one pager in batch A: A, B, C. Members in
+A and N: the text goes at +15 from A, the last batch the A member still
+searches.
+
+**Channels.** Each member is bound at the start to the first channel that
+carries its FSN; its stages go there, and the text once on each channel
+with members. A member no channel carries is left out with a notice, the call
+goes to the others (ETS 300 133-2 p.25). At most 32 members (a limit of this
+program, not of the standard); `retransmit=` is refused for group calls.
+
+**With other traffic.** Other messages go on during calls, as in the
+standard's example (-4 §10.3 Fig.21 p.33: the stages in batches F, I, K of a
+channel in use). A batch takes: the rest of a message running on from the
+batch before (§10.5: what has started finishes first), then the group entries
+(the older call first), then the pages to other receivers by priority in the
+room left, then the automatic lastnums in what is still spare. A stage is
+never pushed out or delayed - by other traffic or by another call (ours, on
+top of the standard): a call starts only when the stages of all calls on each
+of its channels fit in one batch even in the worst case (a text too long for
+one batch runs on and is alone on its channel); a page that does not fit
+waits for a later batch; while a call has entries on a channel no other
+message runs on there (a rest comes first in a batch and could leave no room
+for a stage); and a call starts in a batch with the rest of another message
+only if that rest ends there with room for the initial addresses (otherwise
+it waits, and nothing else runs on there meanwhile).
+
+**Members.** A group call's entries come before anything else to its members:
+from the call's start until the batch after the one where the text has gone
+out on its channel (also when it runs on) a member gets no other page and no
+automatic lastnum (dropped; the pointer carries a number). A receiver is in
+one call at a time: in a second call it waits for the first. A call starts
+when at least one member is free; a member busy then (the rest of a message
+to it running on, an earlier call's entries, an earlier waiting call; with
+`--long-exclusive` also its long message) gets its initial address and
+pointer when it is free, if its pointer and then the text can still begin by
++15 on its channel; otherwise it is dropped from the call with one log line
+("bad luck"), no other try, the call goes on for the others (user decision,
+best effort). A long message under way to a member goes on between the
+entries (see Long messages).
 
 On the air the messages stay in ascending local address (see Order of
 messages): a member's pointer goes among the others by its own address, the
-text to the CTA (eighteen ones, the highest) after all of them except a
-`last=1` page. A member searching for its address or the CTA stops only at a
-higher one, so it reaches both; that this holds for the NEC PA3E6-1A with
-other messages in the stage batches is not tested on air yet (TEST_BACKLOG
-G5).
-
-The members get no other message (no page, no automatic lastnum) from the
-call's start until the batch after the one where the text ends (also when
-the text runs on into further batches); from then on they take other
-messages again. The pointer itself is held until the 16th batch after the
-last member's initial address ("should not be started within 12 seconds of
-the transmission of the beginning of the batch containing the initial
-address of the last member", §10.8.2), then free for another call. The 16
-pointers of a channel each go: free, addressing, message (the text runs on
-into further batches), hold, free; the log shows every change. A member is served by the channel that carries its FSN; all members
-get the same CTAP, on every channel (§10.3). A member no channel carries is
-left out with a notice, the call goes to the others (ETS 300 133-2 p.25). At
-most 32 members (a limit of this program, not of the standard); `retransmit=`
-is refused for group calls.
+texts to the CTAs (eighteen ones and the pointer: the highest) after all of
+them, by CTAP, before only a `last=1` page. A member searching for its address
+or the CTA stops only at a higher one, so it reaches both; that this holds for
+the NEC PA3E6-1A with other messages in the stage batches is not tested on air
+yet (TEST_BACKLOG G5, G6).
 
 A batch that carries a pointer (stage 2), the text (stage 3) or the rest of a
 long message continued from the batch before (§10.5) has no initial address

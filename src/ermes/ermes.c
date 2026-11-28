@@ -206,7 +206,6 @@ int ermes_create(const char *kanal, int channel, const char *device, int use_sdr
 		return rc;
 	}
 	ermes->channel = channel;
-	ermes->group_ctap = -1;	/* no group call; all CTAPs free (calloc) */
 	ermes->net = *net;
 
 	/* a sample value of 1.0 is the outer deviation */

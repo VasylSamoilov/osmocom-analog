@@ -28,33 +28,17 @@
 #include "rx.h"
 #include "dsp.h"
 
-/* A common temporary address pointer (CTAP) of a channel: free -> addressing (stage 1 and 2: the
- * members get their initial address and the pointer, each in its batch, or with --group-fig16
- * both in one) -> message (stage 3 runs on into further batches) -> hold (the members may still
- * search, §10.8.2: no reuse until 12 s after the last member's batch) -> free */
+/* A common temporary address pointer (CTAP), one table for the network (scheduler.c): free ->
+ * addressing (the members get their initial address and pointer on their channels, the text
+ * waits for them) -> message (a text runs on into further batches) -> hold (all texts sent, the
+ * members may still search, §10.8.2: no reuse until 16 batches after the last member's initial
+ * address) -> free */
 enum ermes_ctap_state {
 	ERMES_CTAP_FREE = 0,
 	ERMES_CTAP_ADDRESSING,
 	ERMES_CTAP_MESSAGE,
 	ERMES_CTAP_HOLD,
 };
-
-typedef struct ermes_ctap_slot {
-	enum ermes_ctap_state	state;
-	ermes_msg_t		*msg;		/* the group call (addressing) */
-	int			members;	/* its receivers on this channel */
-	int			ia_left;	/* whose stage 1 (initial address) is still to send */
-	int			left;		/* whose stage 2 (pointer) is still to send */
-	uint64_t		last_pointer_at;	/* the batch of the last stage 2 (scheduler), 0 = none */
-	/* the batches (ermes->batch_abs + 1, 0 = none) of the first and the last member's initial
-	 * address: the members' search counted in batches (§10.8.2, ermes_group_searching) */
-	uint64_t		first_ia, last_ia;
-	double			first;		/* network time of the first one (log text only); the
-						 * hold ends 16 batches after last_ia */
-	/* its receivers on this channel: they get no other message while it is addressing or
-	 * message; in hold they do */
-	uint32_t		member[ERMES_GROUP_MAX_MEMBERS];
-} ermes_ctap_slot_t;
 
 const char *ermes_ctap_state_name(enum ermes_ctap_state state);
 
@@ -91,11 +75,9 @@ typedef struct ermes {
 	uint8_t			batch_bits[ERMES_BATCH_CW_LAST * ERMES_CW_BITS];
 	ermes_carry_t		carry;			/* rest of a message running on into the next batches */
 
-	/* group calls (§10.3): the 16 common temporary address pointers of this channel, each a
-	 * state machine (scheduler.c); one call is addressed at a time */
-	ermes_ctap_slot_t	ctap[ERMES_CTAP_COUNT];
-	int			group_ctap;		/* the slot of the call being sent, -1 = none */
-	int			ctap_next;		/* where the search for a free one starts */
+	/* group calls (§10.3): the CTAP table is the network's (scheduler.c); here only: a call
+	 * waits for the rest of a message on this channel to end (no other message runs on) */
+	int			group_waits_carry;
 
 	/* receiver: what the channel carries (our own transmission, or another network) */
 	ermes_rx_t		rx;

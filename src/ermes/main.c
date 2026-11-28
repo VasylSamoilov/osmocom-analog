@@ -94,6 +94,7 @@ static double start_time;
 #define OPT_BOOK_SAVE	284
 #define OPT_BAI		285
 #define OPT_LASTNUM_TTL	286
+#define OPT_LONG_EXCLUSIVE 287
 
 void print_help(const char *arg0)
 {
@@ -201,6 +202,12 @@ void print_help(const char *arg0)
 	printf("    --group-fig16\n");
 	printf("        A group call's pointer goes with the member's initial address in its own\n");
 	printf("        batch (ETS 300 133-5 7.8 Fig.16), not alone in the batch after.\n");
+	printf("    --long-exclusive\n");
+	printf("        While a long message (submessage=) is under way, its receiver gets\n");
+	printf("        nothing else until the last submessage (no page, no group call entry).\n");
+	printf("        Off: other messages go between the submessages with their own numbers\n");
+	printf("        (ETS 300 133-4 10.4 sets only their order and their one number); a\n");
+	printf("        fallback if a pager can't take that. (default off)\n");
 	printf(" -M --message \"...\"\n");
 	printf("        Text of pages without a text (console, FIFO lines without text).\n");
 	printf("    --charset <vendor-model-charset> | list\n");
@@ -269,6 +276,7 @@ static void add_options(void)
 	option_add(OPT_RETRANSMIT, "retransmit", 1);
 	option_add(OPT_RETRANSMIT_WINDOW, "retransmit-window", 1);
 	option_add(OPT_GROUP_FIG16, "group-fig16", 0);
+	option_add(OPT_LONG_EXCLUSIVE, "long-exclusive", 0);
 	option_add(OPT_TX_LATENCY, "tx-latency", 1);
 	option_add(OPT_UTC_RELOCK, "utc-relock", 1);
 	option_add(OPT_SUBMESSAGE, "submessage", 1);
@@ -392,6 +400,9 @@ static int handle_options(int short_option, int argi, char **argv)
 	}
 	case OPT_GROUP_FIG16:
 		ermes_group_fig16 = 1;
+		break;
+	case OPT_LONG_EXCLUSIVE:
+		ermes_long_exclusive = 1;
 		break;
 	case OPT_UTC_RELOCK:
 		if (!strcasecmp(argv[argi], "off"))
