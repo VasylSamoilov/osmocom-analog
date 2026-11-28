@@ -83,6 +83,8 @@ typedef struct ermes_page {
 	int			sub_from;	/* the first of them (0 = the first submessage) */
 	int			sub_total;	/* the data bits of the whole message (link counter
 						 * = sub_total - sub_from) */
+	int			last;		/* placed last in its batch (FIFO last=1), not in the
+						 * ascending order of local address */
 } ermes_page_t;
 
 /* Supplementary system information for this batch (§5.3.2 p.16-18) */
