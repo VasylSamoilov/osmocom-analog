@@ -119,6 +119,22 @@ int ermes_batch_offset(int slot)
 	return slot * ERMES_BATCH_CW;
 }
 
+uint64_t ermes_batch_cw(uint64_t batch_abs)
+{
+	return (batch_abs / ERMES_BATCHES) * ERMES_SUBSEQUENCE_CW + ermes_batch_offset(batch_abs % ERMES_BATCHES);
+}
+
+uint64_t ermes_cw_batch(uint64_t cw)
+{
+	uint64_t ssn = cw / ERMES_SUBSEQUENCE_CW;
+	int slot = (cw % ERMES_SUBSEQUENCE_CW) / ERMES_BATCH_CW;
+
+	/* (the long last slot: its 36 extra codewords would give a 17th) */
+	if (slot >= ERMES_BATCHES)
+		slot = ERMES_BATCHES - 1;
+	return ssn * ERMES_BATCHES + slot;
+}
+
 int ermes_apt_count(int num_ia)
 {
 	return 9 - ((4 + num_ia) % 9);

@@ -492,7 +492,7 @@ static int handle_options(int short_option, int argi, char **argv)
 			}
 			tm.tm_isdst = -1;
 			t = mktime(&tm);
-			ermes_clock_offset = (double)t - (double)time(NULL);
+			ermes_clock_offset = (double)t - (double)(time_t)ermes_system_time();
 		}
 		break;
 	case OPT_SSI:
@@ -569,10 +569,7 @@ static int handle_options(int short_option, int argi, char **argv)
 
 static double now_s(void)
 {
-	struct timeval tv;
-
-	gettimeofday(&tv, NULL);
-	return tv.tv_sec + tv.tv_usec / 1e6;
+	return ermes_system_time();
 }
 
 static void myhandler(void)
