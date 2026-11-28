@@ -939,7 +939,7 @@ The details for each test are in `TEST_BACKLOG.md`.
 - Handover sent to the osmocom-refactor session: fast-forward master 18c9be9 → ermes 78c70c7 (91 commits), not pushed.
 - **Later on 2026-11-28, done** (345c15c … 3f315f8):
   - **B leftovers:** the real trim on the B210, the ERMES cycle re-lock (`--utc-relock`), the NMT need on the fake SDR.
-  - **E libsdr fixes:** the device table, -0.60 offset, LO centred above MCR / 4, Soapy offset rule, RTL true centre, `tune_result` log.
+  - **E libsdr fixes:** the device table, -0.60 offset, LO centred above MCR / 4, Soapy offset rule, RTL true centre computed (its NCO off: not verified at 950 MHz), `tune_result` log.
   - **D:** libiqringbuf, libfastmath and libpolyphase deleted; osmoradio on resamp; libfft kept next to fftc; libchannelizer renamed libchannels.
 - **Open from these:**
   - RTL carrier against frame timing at 3 frequencies (needs longer runs or a better antenna; E);
