@@ -137,6 +137,13 @@ typedef struct ermes_msg {
 	int			long_total;	/* ... of the message's bits, 0 = not a long message */
 	int			long_sent;	/* bits sent in the submessages so far */
 	double			long_last;	/* network time of the last submessage */
+	double			elig_net;	/* network time of the first batch it was not held by
+						 * at= (the delivery deadline counts from it); 0 = not yet */
+	int			aged;		/* batches of its type it was left out of since it last
+						 * went (or became eligible): ERMES_AGED_DUE makes it due */
+	uint64_t		aged_slot;	/* the time slot counted last (once per slot, not per
+						 * channel) */
+	int			pushed_said;	/* the overload of a due one said */
 } ermes_msg_t;
 
 /* Submessage sizes (§10.4, §5.5.4 p.23): numeric in 9 digits = 2 codewords (the first and

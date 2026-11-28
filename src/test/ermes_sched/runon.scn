@@ -2,7 +2,8 @@
 # the same procedure; a continuation one subsequence or more later would have to be a long message).
 # A 1000-character message to batch O: in its first O batch a page to a higher address queued before
 # it keeps it from running on (a run-on must be the last message, ascending order), and the page to a
-# lower address queued after it waits behind it (head of the line); in its next O
+# lower address queued after it goes past it (it steps aside, docs/ERMES.md "Filling a batch"); in
+# its next O
 # batch the rest of another message fills the batch; in the one after it runs on through P (slot 15,
 # 190 codewords) into A of the next subsequence (slot 14 -> 15 -> 0). A 900-character message to N
 # runs on through O and P; the pages to N queued after it go in the next N batch.

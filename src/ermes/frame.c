@@ -564,10 +564,43 @@ int ermes_build_batch(const ermes_network_t *net, const ermes_batch_time_t *t, c
 	return ermes_build_batch_fill(net, t, ssi, pages, num_pages, NULL, 0, NULL, carry, bits);
 }
 
+static int build(const ermes_network_t *net, const ermes_batch_time_t *t, const ermes_ssi_t *ssi,
+		 const ermes_page_t *real, int num_pages, int pack, int ngroup, const ermes_page_t *fill,
+		 int num_fill, int *fill_taken, int *status, ermes_carry_t *carry, uint8_t *bits);
+
 int ermes_build_batch_fill(const ermes_network_t *net, const ermes_batch_time_t *t, const ermes_ssi_t *ssi,
 			   const ermes_page_t *real, int num_pages, const ermes_page_t *fill, int num_fill,
 			   int *fill_taken, ermes_carry_t *carry, uint8_t *bits)
 {
+	return build(net, t, ssi, real, num_pages, 0, 0, fill, num_fill, fill_taken, NULL, carry, bits);
+}
+
+int ermes_build_batch_pack(const ermes_network_t *net, const ermes_batch_time_t *t, const ermes_ssi_t *ssi,
+			   const ermes_page_t *real, int num_pages, int ngroup, const ermes_page_t *fill,
+			   int num_fill, int *fill_taken, int *status, ermes_carry_t *carry, uint8_t *bits)
+{
+	return build(net, t, ssi, real, num_pages, 1, ngroup, fill, num_fill, fill_taken, status, carry, bits);
+}
+
+/* (pack) the receivers held in this batch: a page to one of them is not looked at */
+static int held_find(const ermes_page_t *held, int nheld, const ermes_page_t *p)
+{
+	int i;
+
+	for (i = 0; i < nheld; i++) {
+		if (held[i].local_address == p->local_address && held[i].external == p->external
+		 && (!p->external || held[i].opid == p->opid))
+			return 1;
+	}
+	return 0;
+}
+
+static int build(const ermes_network_t *net, const ermes_batch_time_t *t, const ermes_ssi_t *ssi,
+		 const ermes_page_t *real, int num_pages, int pack, int ngroup, const ermes_page_t *fill,
+		 int num_fill, int *fill_taken, int *status, ermes_carry_t *carry, uint8_t *bits)
+{
+	ermes_page_t held[ERMES_MAX_IA];	/* (pack) receivers held: their later pages wait */
+	int nheld = 0;
 	uint32_t msg[MAX_MSG_WORDS];	/* message partition codewords before interleaving */
 	uint32_t whole[ERMES_MAX_MSG_WORDS + 6];	/* header 2, OPID and AIF 3, data, delimiter 1 */
 	ermes_page_t pages[ERMES_MAX_IA];	/* the real pages, then the fillers */
@@ -589,6 +622,12 @@ int ermes_build_batch_fill(const ermes_network_t *net, const ermes_batch_time_t 
 		num_fill = 0;
 	if (num_pages)
 		memcpy(pages, real, num_pages * sizeof(pages[0]));
+	if (!pack || ngroup > num_pages)
+		ngroup = pack ? num_pages : 0;
+	if (status) {
+		for (i = 0; i < given && i < ERMES_MAX_IA; i++)
+			status[i] = ERMES_PACK_NONE;
+	}
 	for (i = 0; i < num_fill; i++) {
 		pages[num_pages + i] = fill[i];
 		fill_taken[i] = 0;
@@ -631,13 +670,30 @@ int ermes_build_batch_fill(const ermes_network_t *net, const ermes_batch_time_t 
 			return -1;
 		if (ia && nia == ERMES_MAX_IA)
 			break;
+		/* (pack) a receiver held: its later pages wait (their numbers follow) */
+		if (pack && i >= ngroup && held_find(held, nheld, &pages[i])) {
+			status[i] = ERMES_PACK_HELD;
+			continue;
+		}
 		/* stage 1 of a group call: the initial address alone; the receiver searches the
 		 * subsequent batches (§10.3) */
 		if (pages[i].ia_only) {
-			if (nmsg > ermes_max_codeblocks(t->slot, nia + 1) * ERMES_CODEBLOCK_CW)
-				break;
+			if (nmsg > ermes_max_codeblocks(t->slot, nia + 1) * ERMES_CODEBLOCK_CW) {
+				if (!pack)
+					break;
+				/* the group entries a prefix, as before; another page steps aside */
+				if (i < ngroup) {
+					i = ngroup - 1;
+					continue;
+				}
+				status[i] = ERMES_PACK_ASIDE;
+				held[nheld++] = pages[i];
+				continue;
+			}
 			order[nia++] = i;
 			sent++;
+			if (status)
+				status[i] = ERMES_PACK_TAKEN;
 			continue;
 		}
 		nwhole = message_words(&pages[i], whole);
@@ -656,6 +712,12 @@ int ermes_build_batch_fill(const ermes_network_t *net, const ermes_batch_time_t 
 			if (ia)
 				order[nia++] = i;
 			sent++;
+			if (status)
+				status[i] = ERMES_PACK_TAKEN;
+			/* (pack) nothing more to its receiver after last=1 (its number would go on the
+			 * air after a higher one) or an exclusive one */
+			if (pack && i >= ngroup && (pages[i].last || pages[i].exclusive))
+				held[nheld++] = pages[i];
 			continue;
 		}
 		/* runs on: the header and at least one data word here, the rest in the next batches. It
@@ -681,8 +743,34 @@ int ermes_build_batch_fill(const ermes_network_t *net, const ermes_batch_time_t 
 				order[nia++] = i;
 			sent++;
 			runs_on = i;
+			if (status)
+				status[i] = ERMES_PACK_TAKEN;
+			/* (nothing more to its receiver: it is the last one, their numbers follow) */
+			if (pack && i >= ngroup)
+				held[nheld++] = pages[i];
+			break;	/* the last message: the batch is full */
 		}
-		break;
+		if (!pack)
+			break;
+		/* (pack) it steps aside; the group entries stay a prefix (group_sent) */
+		if (i < ngroup) {
+			i = ngroup - 1;
+			continue;
+		}
+		status[i] = ERMES_PACK_ASIDE;
+		held[nheld++] = pages[i];
+	}
+	/* (pack) after a message that runs on the batch is full: the pages not looked at were left out
+	 * there (held if their receiver is) */
+	if (pack && runs_on >= 0) {
+		for (i = (runs_on + 1 > ngroup) ? runs_on + 1 : ngroup; i < num_pages; i++) {
+			if (held_find(held, nheld, &pages[i])) {
+				status[i] = ERMES_PACK_HELD;
+				continue;
+			}
+			status[i] = ERMES_PACK_ASIDE;
+			held[nheld++] = pages[i];
+		}
 	}
 
 	/* Fillers (the automatic lastnum): only in the room the real pages left, never at their cost.

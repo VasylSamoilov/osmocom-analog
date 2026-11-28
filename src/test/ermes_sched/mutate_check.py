@@ -285,9 +285,37 @@ def prio_late(t):
     src, m = first(t, lambda b, x: x["id"] == q["id"])
     ia = next(x for x in src["ia"] if x["id"] == m["id"])
     move_msg(t, src, m, batch(t, src["b"] + 16, src["ch"]), ia)
+    # (and its room taken - by the lower priorities, as far as the trace tells: none left unused.
+    # Room left unused is PACK; this one fits only without the lower ones)
+    src["idle"] = 0
 
 
 mut("plain_pages", "PRIO", prio_late)
+
+
+def pack_left_out(t):
+    # a page that fitted moved to the next batch of its type: left out with the room unused
+    src, m = first(t, lambda b, x: x["kind"] == "page" and b["idle"] > x["cw"] + 9)
+    ia = next(x for x in src["ia"] if x["id"] == m["id"])
+    move_msg(t, src, m, batch(t, src["b"] + 16, src["ch"]), ia)
+
+
+mut("plain_pages", "PACK", pack_left_out)
+
+
+def move_id_on(qid):
+    # the message qid one subsequence later (the next batch of its type)
+    def f(t):
+        src, m = first(t, lambda b, x: x["id"] == qid and x["kind"] in ("page", "sub"))
+        ia = next(x for x in src["ia"] if x["id"] == m["id"])
+        move_msg(t, src, m, batch(t, src["b"] + 16, src["ch"]), ia)
+    return f
+
+
+# the aged priority 2 page (id 1) and the priority 1 page at its delivery deadline (id 18) of
+# due_aging left out where they were due
+mut("due_aging", "NO-STARVE", move_id_on(1))
+mut("due_aging", "DUE", move_id_on(18))
 mut("options", "VISITOR-PRIO", lambda t: next(o for o in t if o["type"] == "queued" and o["ext"]).update(prio=1))
 mut("idle_hour", "ETI", lambda t: next(b for b in batches(t) if b["eti"]).update(eti=0))
 mut("idle_hour", "SI-NET", lambda t: batches(t)[5].update(bai=0))

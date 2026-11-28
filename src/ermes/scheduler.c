@@ -18,6 +18,7 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 #include <math.h>
@@ -806,6 +807,159 @@ static int long_due(const ermes_msg_t *m, const ermes_t *ermes, double net_now)
 	return ermes_batch_time(n2) - m->long_last > long_gap_max(m);
 }
 
+/* What should go in a batch goes there (user, 2026-11-28): before the packing, the messages DUE
+ * in this batch are taken - a submessage due (long_due: its spacing limit, -4 §10.4 p.34), a
+ * message at its delivery deadline (-2 §6.2.6 p.41-42: priority 1 within 1 min for less than
+ * 2 800 bits, 2 within 2.5 min, 3 within 24 h, from the first batch it may go in: this is its
+ * last chance before the deadline, or the deadline is past), and one left out of
+ * ERMES_AGED_DUE batches of its type already (aging: a large one is never starved by a stream of
+ * small ones). The group entries without slack (their 12 s window, §10.8.2) still come first; the
+ * ones with slack wait for the due messages (group_defer_for_due). The due ones go by priority;
+ * one that does not fit even so is an overload: said once, traced ("due-pushed"). docs/ERMES.md,
+ * "Filling a batch". */
+#define ERMES_AGED_DUE		4	/* 4 batches of its type: 48 s at HNL 0, less than the
+					 * 150 s deadline of priority 2, and three chances to be
+					 * packed with others first */
+#define ERMES_DEADLINE_P1_S	60.0	/* -2 §6.2.6 p.42: priority 1 (home, < 2 800 bits) */
+#define ERMES_DEADLINE_P1_BITS	2800
+#define ERMES_DEADLINE_P2_S	150.0	/* priority 2, PNC-I = PNC-H = PNC-T (ours) */
+#define ERMES_DEADLINE_P3_S	86400.0	/* priority 3 */
+
+static double msg_deadline(const ermes_msg_t *m)
+{
+	if (m->priority == ERMES_PRIORITY_HIGH) {
+		int bits = m->long_total ? m->long_total : ermes_message_bits(&m->page);
+
+		if (!m->page.external && bits < ERMES_DEADLINE_P1_BITS)
+			return m->elig_net + ERMES_DEADLINE_P1_S;
+		return m->elig_net + ERMES_DEADLINE_P2_S;
+	}
+	if (m->priority == ERMES_PRIORITY_NORMAL)
+		return m->elig_net + ERMES_DEADLINE_P2_S;
+	return m->elig_net + ERMES_DEADLINE_P3_S;
+}
+
+/* 1 if the message is due in this batch (above): it may go in it (checked by the caller) */
+static int msg_due(const ermes_msg_t *m, const ermes_t *ermes, double net_now)
+{
+	if (long_due(m, ermes, net_now))
+		return 1;
+	if (m->aged >= ERMES_AGED_DUE)
+		return 1;
+	/* its first transmission (a long message: its first submessage) at the deadline: the next
+	 * chance would begin after it */
+	if (!m->sent && m->elig_net > 0.0 && ermes_batch_time(long_next_chance(m, ermes->batch_abs)) > msg_deadline(m))
+		return 1;
+	return 0;
+}
+
+/* the individual messages that may go in this batch, each with its page as it would be sent */
+typedef struct cand {
+	ermes_msg_t	*m;
+	ermes_page_t	page;
+	int		due;
+	int		spacing;	/* due: a submessage at its spacing limit (an air
+					 * interface limit, as the group entries' window: these
+					 * go first among the due ones) */
+	int		words;
+	int		listed;		/* its index in the batch's list, -1 none */
+} cand_t;
+
+#define MAX_CANDS	4096
+static cand_t cands[MAX_CANDS];
+
+/* the checks of a message for this batch (not its place in it) */
+static int msg_eligible(const ermes_msg_t *m, const ermes_t *ermes, const ermes_batch_time_t *t, double net_now)
+{
+	if (m->group || ermes_address_batch(m->page.local_address) != t->batch)
+		return 0;
+	/* only on a channel whose frequency subset has the receiver's FSN (§9.2) */
+	if (!fsn_on_channel(ermes, m->page.local_address, ERMES_PAGE_OPID(&m->page)))
+		return 0;
+	/* only in a cycle the receiver listens in (-4 §11.4: HNL at home, ENL abroad) */
+	if (!ermes_book_active_cycle(m->page.local_address, ERMES_PAGE_OPID(&m->page), t->cycle))
+		return 0;
+	/* a member of a group call gets nothing else until the text has gone out on its channel -
+	 * except the next submessage of a long message under way to it (it goes on between the
+	 * entries; with --long-exclusive the member is busy and gets its entries after the last
+	 * one, if in time) */
+	if (!m->page.external && in_group_call(m->page.local_address) && !(m->long_total && m->long_sent))
+		return 0;
+	/* a retransmission waits for its time */
+	if (m->sent && m->next_time > net_now)
+		return 0;
+	/* the FIFO's cycle=, ssn= and at= (deferred delivery) */
+	if ((m->cycle >= 0 && t->cycle != m->cycle) || (m->ssn >= 0 && t->ssn != m->ssn) || m->at > net_now)
+		return 0;
+	/* with --long-exclusive a receiver with a long message under way gets nothing else */
+	if (long_busy(m))
+		return 0;
+	return 1;
+}
+
+/* the order the batch takes them in: the due ones first, then by priority, then as they came */
+static int cand_cmp(const void *a, const void *b)
+{
+	const cand_t *x = a, *y = b;
+
+	if (x->due != y->due)
+		return y->due - x->due;
+	if (x->spacing != y->spacing)
+		return y->spacing - x->spacing;
+	if (x->m->priority != y->m->priority)
+		return x->m->priority - y->m->priority;
+	return x->m->id - y->m->id;
+}
+
+/* The candidates of this batch, due ones marked, in the order they are taken. One due makes the
+ * earlier ones to its receiver due as well (its number comes after theirs). Returns how many. */
+static int collect_cands(ermes_t *ermes, const ermes_batch_time_t *t, double net_now)
+{
+	ermes_msg_t *m;
+	int n = 0, i, j;
+
+	for (m = ermes_queue.head; m && n < MAX_CANDS; m = m->next) {
+		cand_t *c;
+
+		if (!msg_eligible(m, ermes, t, net_now))
+			continue;
+		c = &cands[n++];
+		c->m = m;
+		c->page = m->page;
+		c->listed = -1;
+		/* the next submessage of a long message; the later ones keep the number of the first
+		 * (§10.4) */
+		if (m->long_total) {
+			c->page.number = 1;
+			c->page.sub_from = m->long_sent;
+			c->page.sub_bits = m->long_total - m->long_sent;
+			if (c->page.sub_bits > m->long_part)
+				c->page.sub_bits = m->long_part;
+			c->page.sub_total = m->long_total;
+		} else if (c->page.number < 0)
+			c->page.number = 1;
+		c->words = ermes_message_words(&c->page);
+		c->due = msg_due(m, ermes, net_now);
+		c->spacing = long_due(m, ermes, net_now);
+	}
+	/* (the ones before a due one are before every due one after it: one pass; 2 = pulled. Only
+	 * for one whose number is given now - a later submessage or a retransmission has its own) */
+	for (i = 0; i < n; i++) {
+		if (cands[i].due != 1 || cands[i].m->sent)
+			continue;
+		for (j = 0; j < n; j++) {
+			if (!cands[j].due && same_receiver(&cands[j].m->page, &cands[i].m->page)
+			 && (cands[j].m->priority < cands[i].m->priority
+			  || (cands[j].m->priority == cands[i].m->priority && cands[j].m->id < cands[i].m->id)))
+				cands[j].due = 2;
+		}
+	}
+	for (i = 0; i < n; i++)
+		cands[i].due = !!cands[i].due;
+	qsort(cands, n, sizeof(cands[0]), cand_cmp);
+	return n;
+}
+
 /* Codewords (with initial addresses counted) the next time slot of this channel must keep free for
  * the submessages whose last chance it is (-4 §10.4 p.34: the spacing "shall not exceed"): a rest
  * that would run on into it may leave this much, no more. *ia gets their initial addresses. */
@@ -999,6 +1153,20 @@ static int group_rest_room(const ermes_t *ermes, const ermes_page_t *pages, cons
 			}
 			if (ptr_now)
 				continue;	/* its pointer goes out now */
+			/* one whose initial address can't go in the next batch and is too late after
+			 * it is dropped there (group_pages, "bad luck"): then the text may be due in
+			 * the next batch (seed 1062: a rest of 226 codewords ran on into it and the text
+			 * went at +16) */
+			if (!g->ia_at[i] && !ia_now && p->first_ia
+			 && !(ermes_address_batch(g->member[i]) == type1 && ermes_book_active_cycle(g->member[i], -1, cycle1)
+			      && !member_busy(g->member[i], s->seq))) {
+				int off = (ermes_address_batch(g->member[i]) - type1 + ERMES_BATCHES) % ERMES_BATCHES;
+
+				if (!off)
+					off = ERMES_BATCHES;
+				if (!ermes_group_searching((long long)(batch_id(ermes) + 1 + off + (ermes_group_fig16 ? 1 : 2) - p->first_ia)))
+					continue;
+			}
 			open++;
 			if (g->ia_at[i] || ia_now) {
 				any = 1;
@@ -1262,29 +1430,21 @@ static double relock_step(ermes_t *ermes)
  * initial address (its member's own batch) and an entry at its last chance stay ahead. Returns the
  * number of entries left in pages[] (the deferred ones taken out, logged). */
 static int group_defer_for_due(ermes_t *ermes, const ermes_batch_time_t *t, ermes_msg_t **msgs, ermes_page_t *pages,
-			       int *slot, int n, double net_now)
+			       int *slot, int n, const cand_t *cand, int ncand)
 {
 	uint64_t now = batch_id(ermes);
-	const ermes_msg_t *m;
 	int i, j, nia = 0, need = 0, due = 0, room, cap0;
 
-	for (m = ermes_queue.head; m; m = m->next) {
-		ermes_page_t p;
-
-		if (m->group || ermes_address_batch(m->page.local_address) != t->batch || !long_due(m, ermes, net_now)
-		 || !fsn_on_channel(ermes, m->page.local_address, ERMES_PAGE_OPID(&m->page))
-		 || !ermes_book_active_cycle(m->page.local_address, ERMES_PAGE_OPID(&m->page), t->cycle)
-		 || (m->cycle >= 0 && m->cycle != t->cycle) || (m->ssn >= 0 && m->ssn != t->ssn))
+	/* the messages due in this batch (msg_due: a submessage at its spacing limit, a message at
+	 * its delivery deadline, an aged one) */
+	for (i = 0; i < ncand; i++) {
+		if (!cand[i].due)
 			continue;
-		p = m->page;
-		p.number = 1;
-		p.sub_from = m->long_sent;
-		p.sub_bits = (m->long_total - m->long_sent < m->long_part) ? m->long_total - m->long_sent : m->long_part;
-		p.sub_total = m->long_total;
-		need += ermes_message_words(&p);
+		need += cand[i].words;
 		nia++;
 		due++;
 	}
+	(void)t;
 	/* a text that runs on (its rest comes first in the next batch, §10.5) waits while the next
 	 * batch is a submessage's last chance and the text can still begin in a later batch */
 	if (n) {
@@ -1335,10 +1495,10 @@ static int group_defer_for_due(ermes_t *ermes, const ermes_batch_time_t *t, erme
 		if (!slack)
 			continue;
 		need -= ermes_message_words(&pages[i]);
-		LOGP_CHAN(DERMES, LOGL_NOTICE, "Group call (CTAP %d): %s waits a batch for a submessage due now (earliest deadline first)\n",
+		LOGP_CHAN(DERMES, LOGL_NOTICE, "Group call (CTAP %d): %s waits a batch for a message due now (earliest deadline first)\n",
 			  slot[i], ermes_print_address(pages[i].local_address));
 		TRACE_EVENT("entry-deferred", msgs[i], slot[i], pages[i].local_address,
-			    "a submessage at its last chance goes first; this entry can still go in the next batch (earliest deadline first)");
+			    "a message due now (a submessage at its spacing limit, one at its delivery deadline or aged) goes first; this entry can still go in the next batch (earliest deadline first)");
 		for (j = i; j < n - 1; j++) {
 			pages[j] = pages[j + 1];
 			msgs[j] = msgs[j + 1];
@@ -1420,12 +1580,12 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 	ermes_batch_time_t t;
 	ermes_ssi_t ssi;
 	ermes_page_t pages[MAX_PAGES], fill[MAX_PAGES];
-	ermes_msg_t *msgs[MAX_PAGES], *m, *next_m;
+	ermes_msg_t *msgs[MAX_PAGES], *m;
 	ermes_subscriber_t *fill_who[MAX_PAGES];
-	int fill_taken[MAX_PAGES];
+	int fill_taken[MAX_PAGES], status[MAX_PAGES];
 	double now, net_now;
 	int group_slot[MAX_PAGES];
-	int n = 0, nfill = 0, sent, sent_group, i, carried, prio, ahead, ngroup, whole, rest_room;
+	int n = 0, nfill = 0, sent, sent_group, i, c, ncand, looked, carried, ahead, ngroup, whole, rest_room;
 
 	/* a base station test signal (ETS 300 133-6 §6): the stream only, no batches, no UTC grid */
 	if (ermes_test_signal) {
@@ -1450,10 +1610,11 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 	t.batch = ermes_channel_batch(ermes->channel, ermes->slot);
 	ermes_ssi_select(&ermes->net, &t, (time_t)network_time(ermes), &ermes->ssit_next, &ssi);
 
-	/* the pages of this batch type, highest priority first, then in the order they came (head
-	 * of the line in each priority class, ETS 300 133-3 §13.5.5.2 p.174). Each gets the next
-	 * number of its address in this order (several of one address follow on); the numbers are
-	 * taken only for the pages that are sent. */
+	/* the pages of this batch type: the group entries, the messages due now, then the others by
+	 * priority (the order of ETS 300 133-3 §13.5.5.2 p.174's example queue: by priority class,
+	 * in each as they came); one that does not fit steps aside (docs/ERMES.md, "Filling a
+	 * batch"). Each gets the next number of its address in this order (several of one address
+	 * follow on); the numbers are taken only for the pages that are sent. */
 	/* times of transmissions are network time, from the samples: it runs at the speed of the
 	 * output, faster than the wall clock when only a wave file is written. The arrival of a page
 	 * is wall clock (the source does not know the network time). */
@@ -1461,10 +1622,16 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 	net_now = network_time(ermes);
 	ctap_update(ermes);
 	group_start_pass(ermes);
+	/* the delivery deadline counts from the first batch a message may go in (not held by at=) */
+	for (m = ermes_queue.head; m; m = m->next) {
+		if (!m->group && m->elig_net <= 0.0 && !(m->at > net_now))
+			m->elig_net = net_now;
+	}
 	/* the group entries first (after the rest of a message running on, the builder): the other
-	 * pages take the room they leave */
+	 * pages take the room they leave; the ones with slack wait for the messages due now */
 	n = group_pages(ermes, &t, msgs, pages, group_slot, MAX_PAGES);
-	n = group_defer_for_due(ermes, &t, msgs, pages, group_slot, n, net_now);
+	ncand = collect_cands(ermes, &t, net_now);
+	n = group_defer_for_due(ermes, &t, msgs, pages, group_slot, n, cands, ncand);
 	n = group_drop_unfit(ermes, &t, msgs, pages, group_slot, n);
 	ngroup = n;
 	/* a new message runs on into the next batch only with a rest that leaves the next batch room
@@ -1482,83 +1649,46 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 			whole = 1;
 	}
 #endif
-	/* (prio 0: the submessages that must go now, long_due) */
-	for (prio = 0; prio <= ERMES_PRIORITY_LOW; prio++) {
-		for (m = ermes_queue.head; m && n < MAX_PAGES; m = next_m) {
-			next_m = m->next;
-			if (m->group || ermes_address_batch(m->page.local_address) != t.batch)
-				continue;
-			if (prio ? (m->priority != prio || long_due(m, ermes, net_now)) : !long_due(m, ermes, net_now))
-				continue;
-			/* only on a channel whose frequency subset has the receiver's FSN (§9.2) */
-			if (!fsn_on_channel(ermes, m->page.local_address, ERMES_PAGE_OPID(&m->page)))
-				continue;
-			/* only in a cycle the receiver listens in (-4 §11.4: HNL at home, ENL abroad) */
-			if (!ermes_book_active_cycle(m->page.local_address, ERMES_PAGE_OPID(&m->page), t.cycle))
-				continue;
-			/* a member of a group call gets nothing else until the text has gone out on its
-			 * channel - except the next submessage of a long message under way to it (it
-			 * goes on between the entries; with --long-exclusive the member is busy and gets
-			 * its entries after the last one, if in time) */
-			if (!m->page.external && in_group_call(m->page.local_address) && !(m->long_total && m->long_sent))
-				continue;
-			/* a retransmission waits for its time */
-			if (m->sent && m->next_time > net_now)
-				continue;
-			/* the FIFO's cycle=, ssn= and at= (deferred delivery) */
-			if ((m->cycle >= 0 && t.cycle != m->cycle) || (m->ssn >= 0 && t.ssn != m->ssn) || m->at > net_now)
-				continue;
-			/* with --long-exclusive a receiver with a long message under way gets nothing
-			 * else, also not in the batch that has a submessage of it */
-			if (long_busy(m))
-				continue;
-			/* after a last=1 page to it nothing more to it in the batch: it would go on the
-			 * air before it with a higher number (§10.2: the numbers go up) */
-			for (i = 0; i < n; i++) {
-				if (((ermes_long_exclusive && msgs[i]->long_total) || pages[i].last) && same_receiver(&pages[i], &m->page))
-					break;
-			}
-			if (i < n)
-				continue;
-			/* any number of messages to one receiver in a batch (§10.2), as room allows; the
-			 * ones before it take the numbers ahead of it */
-			for (ahead = 0, i = 0; i < n; i++) {
-				if (pages[i].local_address == m->page.local_address
-				 && ERMES_PAGE_OPID(&pages[i]) == ERMES_PAGE_OPID(&m->page))
-					ahead += (msgs[i]->page.number < 0 && !msgs[i]->page.last_number);
-			}
-			/* lastnum: the latest number, including new ones before it in this batch; none
-			 * sent yet: nothing to repeat */
-			if (m->page.last_number && !ermes_number_peek(m->page.local_address, ERMES_PAGE_OPID(&m->page), ahead - 1)) {
-				LOGP_CHAN(DERMES, LOGL_ERROR, "No message was sent to %s yet: no latest message number to send.\n",
-					  ermes_print_address(m->page.local_address));
-				TRACE_EVENT("dropped", m, -1, m->page.local_address, "lastnum: no message sent to it yet, no latest number");
-				/* (only this item: the other pages of the batch go on, user 2026-11-28) */
-				ermes_queue_remove(&ermes_queue, m);
-				continue;
-			}
-			msgs[n] = m;
-			pages[n] = m->page;
-			/* a member with open group entries (its long message going on): never runs on,
-			 * it would be busy past its entries */
-			pages[n].whole = whole || (!m->page.external && in_group_call(m->page.local_address));
-			pages[n].rest_max = (rest_room == INT_MAX) ? 0 : rest_room;
-			/* a retransmission keeps the number of its first transmission */
-			if (m->page.last_number)
-				pages[n].number = ermes_number_peek(m->page.local_address, ERMES_PAGE_OPID(&m->page), ahead - 1);
-			else if (m->page.number < 0)
-				pages[n].number = ermes_number_peek(m->page.local_address, ERMES_PAGE_OPID(&m->page), ahead);
-			/* the next submessage of a long message; the later ones keep the number of the
-			 * first (§10.4) */
-			if (m->long_total) {
-				pages[n].sub_from = m->long_sent;
-				pages[n].sub_bits = m->long_total - m->long_sent;
-				if (pages[n].sub_bits > m->long_part)
-					pages[n].sub_bits = m->long_part;
-				pages[n].sub_total = m->long_total;
-			}
-			n++;
+	/* the individual messages in the order collect_cands() gave: the due ones, then by priority,
+	 * then as they came. The builder takes each that fits; one that does not steps aside (the
+	 * later ones to its receiver wait with it: their numbers follow its) */
+	for (c = 0; c < ncand && n < MAX_PAGES; c++) {
+		m = cands[c].m;
+		/* any number of messages to one receiver in a batch (§10.2), as room allows; the ones
+		 * before it take the numbers ahead of it */
+		for (ahead = 0, i = 0; i < n; i++) {
+			if (pages[i].local_address == m->page.local_address
+			 && ERMES_PAGE_OPID(&pages[i]) == ERMES_PAGE_OPID(&m->page))
+				ahead += (msgs[i]->page.number < 0 && !msgs[i]->page.last_number);
 		}
+		/* lastnum: the latest number, including new ones before it in this batch; none sent
+		 * yet: nothing to repeat */
+		if (m->page.last_number && !ermes_number_peek(m->page.local_address, ERMES_PAGE_OPID(&m->page), ahead - 1)) {
+			LOGP_CHAN(DERMES, LOGL_ERROR, "No message was sent to %s yet: no latest message number to send.\n",
+				  ermes_print_address(m->page.local_address));
+			TRACE_EVENT("dropped", m, -1, m->page.local_address, "lastnum: no message sent to it yet, no latest number");
+			/* (only this item: the other pages of the batch go on, user 2026-11-28) */
+			ermes_queue_remove(&ermes_queue, m);
+			cands[c].m = NULL;
+			continue;
+		}
+		msgs[n] = m;
+		pages[n] = cands[c].page;
+		/* a member with open group entries (its long message going on): never runs on, it
+		 * would be busy past its entries */
+		pages[n].whole = whole || (!m->page.external && in_group_call(m->page.local_address));
+		pages[n].rest_max = (rest_room == INT_MAX) ? 0 : rest_room;
+		/* with --long-exclusive nothing more to its receiver in the batch after a submessage */
+		pages[n].exclusive = ermes_long_exclusive && m->long_total;
+		/* a retransmission keeps the number of its first transmission; a later submessage
+		 * the number of the first (§10.4) */
+		pages[n].number = m->page.number;
+		if (m->page.last_number)
+			pages[n].number = ermes_number_peek(m->page.local_address, ERMES_PAGE_OPID(&m->page), ahead - 1);
+		else if (m->page.number < 0)
+			pages[n].number = ermes_number_peek(m->page.local_address, ERMES_PAGE_OPID(&m->page), ahead);
+		cands[c].listed = n;
+		n++;
 	}
 
 	/* the automatic lastnums due, as filler in the room the batch has spare */
@@ -1570,8 +1700,18 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 	 * group entries */
 	seed_rotate(pages, msgs, group_slot, n, ngroup);
 #endif
+	/* (the rest of a message alone fills it: nothing was looked at) */
+	looked = carried <= ermes_max_codeblocks(t.slot, 0) * ERMES_CODEBLOCK_CW;
+#ifdef TEST_SEED_PAGE_FIRST
+	/* (the seeded build as before the packing: the first ones that fit, a prefix) */
 	sent = ermes_build_batch_fill(&ermes->net, &t, &ssi, pages, n, fill, nfill, fill_taken, &ermes->carry,
 				      ermes->batch_bits);
+	for (i = 0; i < n; i++)
+		status[i] = (sent >= 0 && i < sent) ? ERMES_PACK_TAKEN : ERMES_PACK_NONE;
+#else
+	sent = ermes_build_batch_pack(&ermes->net, &t, &ssi, pages, n, ngroup, fill, nfill, fill_taken, status,
+				      &ermes->carry, ermes->batch_bits);
+#endif
 	if (sent < 0) {
 		LOGP_CHAN(DERMES, LOGL_ERROR, "Failed to build batch %c, sending it idle.\n", ermes_batch_name(t.batch));
 		ermes->carry.count = 0;
@@ -1579,17 +1719,21 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 		n = 0;
 		ngroup = 0;
 		nfill = 0;
+		looked = 0;
 	}
 #ifdef TEST_SEED_PAGE_FIRST
 	if (ermes_trace_batch)
 		ermes_trace_batch(ermes, &t, pages, msgs, group_slot, n, 0, fill, nfill, ermes_frame_layout);
 	seed_rotate(pages, msgs, group_slot, n, n - ngroup);
 	sent_group = (sent > n - ngroup) ? sent - (n - ngroup) : 0;
-	sent = ngroup + ((sent < n - ngroup) ? sent : n - ngroup);
+	for (i = 0; i < n; i++)
+		status[i] = (i < sent_group || (i >= ngroup && i - ngroup < sent - sent_group)) ? ERMES_PACK_TAKEN : ERMES_PACK_NONE;
 #else
 	if (ermes_trace_batch)
 		ermes_trace_batch(ermes, &t, pages, msgs, group_slot, n, ngroup, fill, nfill, ermes_frame_layout);
-	sent_group = (sent < ngroup) ? sent : ngroup;
+	/* (the group entries a prefix) */
+	for (sent_group = 0; sent_group < ngroup && status[sent_group] == ERMES_PACK_TAKEN; sent_group++)
+		;
 #endif
 	for (i = 0; i < nfill; i++) {
 		ermes_subscriber_t *s = fill_who[i];
@@ -1609,12 +1753,45 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 		LOGP_CHAN(DERMES, LOGL_INFO, "The last message of batch %c runs on into the next batch (%d codewords)\n",
 			  ermes_batch_name(t.batch), ermes->carry.count);
 
-	/* the builder sends the first pages given: the stages, then the others */
+	/* aging: a message left out of a batch it could have gone in (it did not fit) counts the batch
+	 * (once per time slot over the channels); ERMES_AGED_DUE of them make it due. One due and
+	 * left out all the same: an overload, said once per message */
+	for (c = 0; c < ncand; c++) {
+		int st;
+
+		m = cands[c].m;
+		if (!m)
+			continue;
+		st = (cands[c].listed >= 0) ? status[cands[c].listed] : (looked ? ERMES_PACK_ASIDE : ERMES_PACK_NONE);
+		if (st == ERMES_PACK_TAKEN) {
+			m->aged = 0;
+			continue;
+		}
+		if (st != ERMES_PACK_ASIDE)
+			continue;
+		if (m->aged_slot != ermes->batch_abs + 1) {
+			m->aged_slot = ermes->batch_abs + 1;
+			m->aged++;
+		}
+		if (cands[c].due) {
+			if (!m->pushed_said) {
+				m->pushed_said = 1;
+				LOGP_CHAN(DERMES, LOGL_NOTICE, "Overload: %s (%s, due now: %s) did not fit in batch %c, it waits; the batch is full of messages that go before it (the rest of one running on, group entries without slack, due ones of a higher priority)\n",
+					  ermes_print_address(m->page.local_address), ermes_priority_name(m->priority),
+					  long_due(m, ermes, net_now) ? "its submessage spacing limit" : (m->aged > ERMES_AGED_DUE) ? "left out of earlier batches" : "its delivery deadline",
+					  ermes_batch_name(t.batch));
+			}
+			TRACE_EVENT("due-pushed", m, -1, m->page.local_address, "due now, did not fit: the batch is full of messages that go before it");
+		}
+	}
+	/* the builder's choice: the stages (a prefix), then the others it took */
 	if (ngroup)
 		group_sent(ermes, &t, pages, group_slot, ngroup, sent_group, net_now);
-	for (i = ngroup; i < sent; i++) {
+	for (i = ngroup; i < n; i++) {
 		char when[64];
 
+		if (status[i] != ERMES_PACK_TAKEN)
+			continue;
 		m = msgs[i];
 		/* the batch builder sends the first pages given (on the air in ascending order of
 		 * local address; several to one address keep the order of their numbers) */
