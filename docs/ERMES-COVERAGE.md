@@ -227,8 +227,8 @@ Code and tests:
 On air and hardware:
 - B210: check the real-time priority (517f5f5, the UHD status lock, libwave) and an ERMES run with
   the NTP helper on. Needs the user in the group `usrp` (README, "Real-time priority").
-- NTP: the clean timing series `~/.cache/sdrangel-rp-ermes/ntp/fake/series2.sh` (helper on against
-  off, on an idle PC). The probe for an unsynchronised kernel without the timesyncd mark is untested.
+- NTP: the clean timing series is done (2026-11-29: no effect, SDR-CLOCK-CALIBRATION.md section B).
+  The probe for an unsynchronised kernel without the timesyncd mark is untested.
   glibc older than 2.34 has no `closefrom()`.
 - rpitx on the Pi: `--sdr-tx-rpitx` alone (TX only) and the rpitx-only build are not tried with
   librpitx. `--with-rpitx` builds without rpitx and says nothing when librpitx is missing.

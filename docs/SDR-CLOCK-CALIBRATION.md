@@ -537,7 +537,24 @@ Parked: PLMN (SIB1), other SDRs (section E).
     | stall | 1128916 | 5.80 ms | 233 | 1 | 44.2 ms | 0 | unknown (NTP helper disabled) |
 
     - The 233 passes over 2 ms are ERMES building its batches, in every run, with and without the helper. No TX underflow in any run, all exit 0, no child left after the series.
-    - **Not a clean timing comparison:** prod1 shared the CPU with a `make check`, and from the busy run on the series ran at nice 19 beside an on-air ERMES test on the B210. The longest passes (4.3–12.7 ms) scatter with that load in both arms (off1 7.6 ms without any helper). Within that, the helper shows no effect: off 4.83 / 7.59 ms, prod2 4.93 ms, hang 4.34 ms. A clean interleaved series (`ntp/fake/series2.sh`: 3 × prod / off, then the stress cases, then a run under strace showing which thread calls `clock_adjtime` and spawns) is written but not run.
+    - **Not a clean timing comparison:** prod1 shared the CPU with a `make check`, and from the busy run on the series ran at nice 19 beside an on-air ERMES test on the B210. The longest passes (4.3–12.7 ms) scatter with that load in both arms (off1 7.6 ms without any helper). Within that, the helper shows no effect: off 4.83 / 7.59 ms, prod2 4.93 ms, hang 4.34 ms. The clean series below settles it.
+    - **The clean series (2026-11-29, 7cba154, `ntp/fake/series2.sh 180`, idle PC, nothing else running):** 3 × production and 3 × no helper, interleaved, then the stress cases, 180 s each. Output in `ntp/fake/series2-7cba154.out`.
+
+      | Run | Passes | Longest | Over 2 ms | Over 5 ms | Ahead of the air (min) | Underflows |
+      |---|---|---|---|---|---|---|
+      | prod1 | 1120294 | 8.87 ms | 234 | 141 | 41.12 ms | 0 |
+      | off1 | 1119407 | 7.47 ms | 234 | 120 | 42.53 ms | 0 |
+      | prod2 | 1118151 | 8.81 ms | 234 | 117 | 41.17 ms | 0 |
+      | off2 | 1119925 | 8.75 ms | 234 | 119 | 41.23 ms | 0 |
+      | prod3 | 1119361 | 8.72 ms | 234 | 75 | 41.27 ms | 0 |
+      | off3 | 1117219 | 8.87 ms | 234 | 92 | 41.12 ms | 0 |
+      | busy (every 5 s) | 1118148 | 8.81 ms | 234 | 118 | 41.18 ms | 0 |
+      | hang (every 5 s) | 1118852 | 8.92 ms | 234 | 100 | 41.07 ms | 0 |
+      | flood (every 5 s) | 1121845 | 7.69 ms | 234 | 145 | 42.31 ms | 0 |
+      | stall | 1121632 | 8.83 ms | 234 | 125 | 41.15 ms | 0 |
+
+      The helper has no measurable effect. Production: longest 8.72-8.87 ms, 75-141 passes over 5 ms. No helper: 7.47-8.87 ms, 92-120. The two ranges overlap, and the stress cases fall within them too. No underflow, no child left behind.
+    - **Strace (40 s, the same binary):** the main thread makes one `clone3` (it starts the helper) and nothing else. `clock_adjtime`, the `clone3` of the spawns and `wait4`/`waitid` are all in the helper thread. The two `execve` are its `timedatectl` children.
     - **No NTP call on the main loop** in the source: `ntp_adjtime`, `access()` of the timesyncd file and the spawns are only in `clock_ntp.c`'s thread (grep); the monitor and ERMES call only `clock_ntp_get()` (an atomic check and a trylock).
 
 ### Results (B210 30AA038, internal reference, ERMES ch 9 169.625 MHz, TX gain 50 into the RX loop, RX gain 10)
@@ -651,7 +668,7 @@ Parked: PLMN (SIB1), other SDRs (section E).
   - a control call hanging on a really broken transport (TEST_TX_FAIL only fails the sends; the join would wait for UHD's own control timeout);
   - the NMT need on a real NMT-900 TX (only on the fake SDR; no NMT-900 TX on the bench).
 - **The re-lock without calibration** is only as good as NTP (about 28 ms with timesyncd's measured bound here).
-- **The NTP helper:** the clean timing series and the strace run (`ntp/fake/series2.sh`) not run yet; no run on the B210 with it; a non-glibc or glibc < 2.34 build has no closefrom (the child then inherits the descriptors until it exits). A better time source (chrony to a near server, GPS PPS) or the calibrated `--sdr-ppm` is what keeps ±2 ms.
+- **The NTP helper:** the clean timing series and the strace run done (2026-11-29, no effect, all NTP work in the helper thread; section B); no run on the B210 with it; a non-glibc or glibc < 2.34 build has no closefrom (the child then inherits the descriptors until it exits). A better time source (chrony to a near server, GPS PPS) or the calibrated `--sdr-ppm` is what keeps ±2 ms.
 - **The RX time-stamp pair** is the least-delay packet of each second. Its scatter (0.08 ms) is 3–4 × the bracketed read's. It could take a longer window with the trend removed, but that's not needed while NTP's bound dominates.
 - **Longer recordings:**
   - The NTP series covers 1.1 h (2 timesyncd polls of 34 min). A longer one would show timesyncd's frequency steps.
