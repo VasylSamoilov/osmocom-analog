@@ -35,8 +35,6 @@
 
 #define INFO(cw)	((cw) >> (ERMES_CW_BITS - ERMES_INFO_BITS))
 
-static const char numeric_chars[] = "0123456789/ U-.%";
-
 void ermes_rx_init(ermes_rx_t *rx, int channel, const struct pager_charset *charset, void *priv,
 		   ermes_rx_batch_cb_t batch_cb, ermes_rx_msg_cb_t msg_cb)
 {
@@ -235,7 +233,7 @@ static void decode_text(ermes_rx_t *rx, ermes_rx_msg_t *m, const uint32_t *info,
 			state = bits_state(err, bit, ERMES_NUMERIC_BITS);
 			if (len < ERMES_RX_TEXT - 1) {
 				m->char_state[len] = state;
-				m->text[len++] = (state == 2) ? '?' : numeric_chars[get_bits(info, bit, ERMES_NUMERIC_BITS)];
+				m->text[len++] = (state == 2) ? '?' : ermes_numeric_char(get_bits(info, bit, ERMES_NUMERIC_BITS));
 			}
 		}
 		/* trailing fill (spaces) */
@@ -346,16 +344,14 @@ static void text_append(ermes_rx_msg_t *m, int *len, const char *s)
 	*len += l;
 }
 
-static void numbers(ermes_rx_t *rx, ermes_rx_msg_t *m);
-
-/* report the long message of slot s and free it; why: NULL = complete */
+/* report the long message of slot s and free it; why: NULL = complete. (Its number was counted
+ * at its first submessage, numbers().) */
 static void long_report(ermes_rx_t *rx, ermes_rx_batch_t *b, int s, const char *why)
 {
 	static uint32_t w[LONG_WORDS];
 	static int8_t e[LONG_WORDS];
 	static ermes_rx_msg_t m, part;
-	struct bitwriter_rx { int n; } bw;
-	int run, from, to, k, len = 0, st, nw;
+	int run, from, to, k, len = 0, st, nw, nb;
 
 	memset(&m, 0, sizeof(m));
 	m.kind = ERMES_RX_LONG;
@@ -383,23 +379,26 @@ static void long_report(ermes_rx_t *rx, ermes_rx_batch_t *b, int s, const char *
 			text_append(&m, &len, "<..>");
 		memset(w, 0, sizeof(w));
 		memset(e, 0, sizeof(e));
-		for (bw.n = 0, k = from; k < to; k++, bw.n++) {
-			w[bw.n / ERMES_INFO_BITS] |= (uint32_t)(rx->lng[s].bits[k] & 1) << (ERMES_INFO_BITS - 1 - bw.n % ERMES_INFO_BITS);
+		/* the run's bits into words again (nb: bits written), each word's state from its bits'
+		 * (-1 bad, 1 corrected) */
+		for (nb = 0, k = from; k < to; k++, nb++) {
+			w[nb / ERMES_INFO_BITS] |= (uint32_t)(rx->lng[s].bits[k] & 1) << (ERMES_INFO_BITS - 1 - nb % ERMES_INFO_BITS);
 			st = rx->lng[s].bits[k] >> 1;
 			if (st == 2)
-				e[bw.n / ERMES_INFO_BITS] = -1;
-			else if (st == 1 && e[bw.n / ERMES_INFO_BITS] == 0)
-				e[bw.n / ERMES_INFO_BITS] = 1;
+				e[nb / ERMES_INFO_BITS] = -1;
+			else if (st == 1 && e[nb / ERMES_INFO_BITS] == 0)
+				e[nb / ERMES_INFO_BITS] = 1;
 		}
-		/* the end as on the air: alphanumeric EOM and EOM fill, numeric space fill */
+		/* the end as on the air: alphanumeric EOM and EOM fill, numeric space (Table B.1 code
+		 * 1011) fill (-4 §5.5.4 p.23) */
 		{
 			int code = (m.category == ERMES_CAT_ALPHA) ? ERMES_EOM : 0xB;
 			int width = (m.category == ERMES_CAT_ALPHA) ? ERMES_ALPHA_BITS : ERMES_NUMERIC_BITS;
 
-			for (k = 0; k < width || bw.n % ERMES_INFO_BITS; k++, bw.n++)
-				w[bw.n / ERMES_INFO_BITS] |= (uint32_t)((code >> (width - 1 - k % width)) & 1) << (ERMES_INFO_BITS - 1 - bw.n % ERMES_INFO_BITS);
+			for (k = 0; k < width || nb % ERMES_INFO_BITS; k++, nb++)
+				w[nb / ERMES_INFO_BITS] |= (uint32_t)((code >> (width - 1 - k % width)) & 1) << (ERMES_INFO_BITS - 1 - nb % ERMES_INFO_BITS);
 		}
-		nw = bw.n / ERMES_INFO_BITS;
+		nw = nb / ERMES_INFO_BITS;
 		memset(&part, 0, sizeof(part));
 		part.category = m.category;
 		part.character_set = m.character_set;
@@ -412,7 +411,6 @@ static void long_report(ermes_rx_t *rx, ermes_rx_batch_t *b, int s, const char *
 	if (why && rx->lng[s].expect > 0)
 		text_append(&m, &len, "<..>");
 	rx->lng[s].used = 0;
-	numbers(rx, &m);
 	rx->messages++;
 	if (why)
 		rx->incomplete++;
@@ -599,14 +597,14 @@ static void message(ermes_rx_t *rx, ermes_rx_batch_t *b, const uint32_t *info, c
 			m.kind = ERMES_RX_LAST_NUMBER;
 			goto report;
 		}
-		if (m.ait == ERMES_AIT_MISC && m.ain == 0x2 && bit + 11 <= n * ERMES_INFO_BITS) {
+		if (m.ait == ERMES_AIT_MISC && m.ain == ERMES_AIN_CHARSET && bit + ERMES_AIF_CHARSET_BITS <= n * ERMES_INFO_BITS) {
 			/* Table 15 AIN 0010, Fig.13 p.22: UMI 1, ALERT 3, character set 5, category 2.
 			 * Always this form of edition 2: edition 1 has a 5 bit AIF there but no sets
 			 * ("for future definition", -4 ed.1 §6.5.1.2.3 p.19), so no ed.1 network sends
 			 * it meaningfully */
-			uint32_t aif = get_bits(info, bit, 11);
+			uint32_t aif = get_bits(info, bit, ERMES_AIF_CHARSET_BITS);
 
-			bit += 11;
+			bit += ERMES_AIF_CHARSET_BITS;
 			m.urgent = (aif >> 10) & 1;
 			m.alert = (aif >> 7) & 7;
 			m.character_set = (aif >> 2) & 31;
@@ -616,10 +614,14 @@ static void message(ermes_rx_t *rx, ermes_rx_batch_t *b, const uint32_t *info, c
 				group_members(rx, &m, ia_bit);
 			goto text;
 		}
-		if (m.ait == 0 || m.ait == 1 || m.ait == 5 || m.ait == 6) {
-			/* §10.4, Table 11 p.20: AIN = urgent and alert type; AIF = category 2, length 16
-			 * (with an additional character set, AIT 110/101: character set 5, reserved 2) */
-			len = (m.ait == 0 || m.ait == 1) ? 18 : 25;
+		if (m.ait == ERMES_AIT_LONG_FIRST || m.ait == ERMES_AIT_LONG_OTHER
+		 || m.ait == ERMES_AIT_LONG_CS_OTHER || m.ait == ERMES_AIT_LONG_CS_FIRST) {
+			/* §10.4, §5.5.1.2.1 Table 10/11 p.20: AIN = urgent and alert type; AIF =
+			 * category 2, link counter 16 (with an additional character set, AIT 110/101:
+			 * character set 5, reserved 2) */
+			len = ERMES_CATEGORY_BITS + ERMES_LINK_COUNTER_BITS;
+			if (m.ait == ERMES_AIT_LONG_CS_OTHER || m.ait == ERMES_AIT_LONG_CS_FIRST)
+				len += ERMES_CSI_BITS + 2;
 			if (bit + len > n * ERMES_INFO_BITS) {
 				m.kind = ERMES_RX_OTHER;
 				goto report;
@@ -627,10 +629,10 @@ static void message(ermes_rx_t *rx, ermes_rx_batch_t *b, const uint32_t *info, c
 			m.kind = ERMES_RX_SUBMESSAGE;
 			m.urgent = (m.ain >> 3) & 1;
 			m.alert = m.ain & 7;
-			m.category = get_bits(info, bit, 2);
-			m.link_counter = get_bits(info, bit + 2, 16);
-			if (len == 25)
-				m.character_set = get_bits(info, bit + 18, 5);
+			m.category = get_bits(info, bit, ERMES_CATEGORY_BITS);
+			m.link_counter = get_bits(info, bit + ERMES_CATEGORY_BITS, ERMES_LINK_COUNTER_BITS);
+			if (m.ait == ERMES_AIT_LONG_CS_OTHER || m.ait == ERMES_AIT_LONG_CS_FIRST)
+				m.character_set = get_bits(info, bit + ERMES_CATEGORY_BITS + ERMES_LINK_COUNTER_BITS, ERMES_CSI_BITS);
 			bit += len;
 			goto text;
 		}
