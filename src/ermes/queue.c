@@ -180,7 +180,15 @@ static ermes_msg_t *new_msg(uint32_t local_address, const ermes_page_opts_t *opt
 	m->page.opid = opts->opid;
 	m->page.text = m->text;
 	m->page.charset = opts->charset ? opts->charset : ermes_charset;
-	nd = ermes_data_words(&m->page, data, ERMES_MAX_MSG_WORDS);
+	/* a codepage is sent with its character set indicator (-4 Table 15 AIN 0010): only the sets
+	 * of -2 Annex B have one */
+	if (category == ERMES_CAT_ALPHA && ermes_charset_indicator(m->page.charset) < 0) {
+		LOGP(DERMES, LOGL_ERROR, "Codepage %s-%s-%s has no character set indicator (ETS 300 133-2 Annex B).\n",
+		     m->page.charset->vendor, m->page.charset->model, m->page.charset->charset);
+		free(m);
+		return NULL;
+	}
+	nd =ermes_data_words(&m->page, data, ERMES_MAX_MSG_WORDS);
 	if (nd < 0) {
 		LOGP(DERMES, LOGL_ERROR, "Message \"%s\" can't be sent as %s: a character without a code.\n",
 		     text, ermes_category_name(category));

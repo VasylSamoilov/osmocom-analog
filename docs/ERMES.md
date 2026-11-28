@@ -386,6 +386,14 @@ protocols.
 - `--charset <name>` sets the codepage of alphanumeric pages.
 - `charset=<name>` in a line sets it for that page.
 
+Every codepage has its character set indicator (ETS 300 133-2 Annex B, 5 bits).
+An alphanumeric page in an additional set (not 00000) is sent with the
+indication: AII 1, AIT 100, AIN 0010 in the header, and the AIF of -4 Fig.13
+p.22 (UMI 1, alert 3, indicator 5, category 2 bits, zeros to a codeword) after
+it; for a visiting receiver right after its 13-bit OPID (§5.5.2). A page in
+the standard set (00000) has no indication: every alphanumeric receiver has
+it (-2 B.2 p.46), and the header stays the plain one of Fig.11.
+
 The standard table has ASCII letters, digits and most signs, LF and CR, and
 `@ £ $ ¥ è é ù ì ò ç Ø ø Å å Δ Φ Γ Λ Ω Π ψ Σ θ Ξ Æ æ ß É ¤ ¡ Ä Ö Ñ Ü § ¿ ä ö
 ñ ü à`. It has no `~`, `{`, `}`, `[`, `]`, `\`, `^`, `_`, `` ` `` or `|`, and no

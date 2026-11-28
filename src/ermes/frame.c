@@ -104,6 +104,39 @@ uint32_t ermes_ssi_word(const ermes_ssi_t *ssi)
 	return w;
 }
 
+/* The character sets of ETS 300 133-2 Annex B with their indicator (-4 Table 15 AIN 0010 p.22) */
+static const struct {
+	const struct pager_charset	*cs;
+	int				csi;
+} charset_indicators[] = {
+	{ &pager_charset_ermes_generic_generic_standard, 0 },	/* Table B.3 p.47 */
+};
+
+int ermes_charset_indicator(const struct pager_charset *cs)
+{
+	size_t i;
+
+	if (!cs)
+		return 0;
+	for (i = 0; i < sizeof(charset_indicators) / sizeof(charset_indicators[0]); i++) {
+		if (charset_indicators[i].cs == cs)
+			return charset_indicators[i].csi;
+	}
+	return -1;
+}
+
+/* The character set indicator a page sends: an alphanumeric page in an additional set (not 00000,
+ * the basic set every alphanumeric receiver has, -2 B.2 p.46); 0 = none sent */
+static int page_csi(const ermes_page_t *page)
+{
+	int csi;
+
+	if (page->category != ERMES_CAT_ALPHA || page->group_pointer || page->last_number || page->ia_only)
+		return 0;
+	csi = ermes_charset_indicator(page->charset);
+	return (csi > 0) ? csi : 0;
+}
+
 /* Fig.10 p.18: local address | message number, external bit, AII, VIF; Fig.11 p.19 VIF with
  * AII = 0: RSVD, paging category, UMI, alert. 36 bits = two information words; the first is
  * the 18 MSBs of the local address = the initial address. */
@@ -124,6 +157,12 @@ void ermes_header_words(const ermes_page_t *page, uint32_t info[2])
 		field(&h, 1, FLAG_BITS);
 		field(&h, ERMES_AIT_MISC, ERMES_AIT_BITS);
 		field(&h, ERMES_AIN_LAST_NUMBER, ERMES_AIN_BITS);
+	} else if (page_csi(page)) {
+		/* §5.5.1.2.3 Table 15 p.22: AII 1, AIT 100, AIN 0010, the character set for the
+		 * message; category, UMI and alert go in the AIF (Fig.13) */
+		field(&h, 1, FLAG_BITS);
+		field(&h, ERMES_AIT_MISC, ERMES_AIT_BITS);
+		field(&h, ERMES_AIN_CHARSET, ERMES_AIN_BITS);
 	} else {
 		field(&h, 0, FLAG_BITS);	/* AII: no additional information */
 		field(&h, 0, FLAG_BITS);	/* RSVD */
@@ -134,6 +173,35 @@ void ermes_header_words(const ermes_page_t *page, uint32_t info[2])
 
 	info[0] = (h >> ERMES_INFO_BITS) & ((1u << ERMES_INFO_BITS) - 1);
 	info[1] = h & ((1u << ERMES_INFO_BITS) - 1);
+}
+
+int ermes_aif_words(const ermes_page_t *page, uint32_t info[2])
+{
+	uint64_t w = 0;
+	int bits = 0, csi = page_csi(page), n;
+
+	if (page->external) {
+		field(&w, page->opid, ERMES_OPID_BITS);
+		bits += ERMES_OPID_BITS;
+	}
+	if (csi) {
+		/* Fig.13 p.22: UMI 1, ALERT 3, character set indicator 5, paging category 2 */
+		field(&w, page->urgent, FLAG_BITS);
+		field(&w, page->alert, ERMES_ALERT_BITS);
+		field(&w, csi, ERMES_CSI_BITS);
+		field(&w, page->category, ERMES_CATEGORY_BITS);
+		bits += ERMES_AIF_CHARSET_BITS;
+	}
+	/* "Trailing binary zeros shall be added to the OPID or AIF in order to complete a codeword"
+	 * (§5.5.2 p.22) */
+	n = (bits + ERMES_INFO_BITS - 1) / ERMES_INFO_BITS;
+	w <<= n * ERMES_INFO_BITS - bits;
+	if (n == 2) {
+		info[0] = (w >> ERMES_INFO_BITS) & ((1u << ERMES_INFO_BITS) - 1);
+		info[1] = w & ((1u << ERMES_INFO_BITS) - 1);
+	} else if (n == 1)
+		info[0] = w & ((1u << ERMES_INFO_BITS) - 1);
+	return n;
 }
 
 /* Numeric paging: one fixed set of 16 characters, 4 bits each, code = position
@@ -272,7 +340,7 @@ int ermes_build_batch(const ermes_network_t *net, const ermes_batch_time_t *t, c
 		      const ermes_page_t *pages, int num_pages, ermes_carry_t *carry, uint8_t *bits)
 {
 	uint32_t msg[MAX_MSG_WORDS];	/* message partition codewords before interleaving */
-	uint32_t whole[ERMES_MAX_MSG_WORDS + 4];	/* header 2, OPID 1, data, delimiter 1 */
+	uint32_t whole[ERMES_MAX_MSG_WORDS + 5];	/* header 2, OPID and AIF 2, data, delimiter 1 */
 	int order[ERMES_MAX_IA];	/* the pages with an initial address in this batch */
 	uint32_t stage[MAX_MSG_WORDS];	/* the messages of this batch, in the order they were taken */
 	struct {
@@ -338,10 +406,15 @@ int ermes_build_batch(const ermes_network_t *net, const ermes_batch_time_t *t, c
 		nwhole = 0;
 		whole[nwhole++] = ermes_bch_encode(hdr[0]);
 		whole[nwhole++] = ermes_bch_encode(hdr[1]);
-		/* EB = 1: the home operator's identity first, 13 bits and trailing zeros to a codeword
-		 * (§5.5.2), then the AIF (if any) and the data */
-		if (pages[i].external)
-			whole[nwhole++] = ermes_bch_encode((uint32_t)pages[i].opid << (ERMES_INFO_BITS - ERMES_OPID_BITS));
+		/* EB = 1: the home operator's identity first, 13 bits; the AIF (if any) right after
+		 * it; trailing zeros to a codeword (§5.5.2 p.22); then the data */
+		{
+			uint32_t aif[2];
+			int na = ermes_aif_words(&pages[i], aif);
+
+			for (j = 0; j < na; j++)
+				whole[nwhole++] = ermes_bch_encode(aif[j]);
+		}
 		for (j = 0; j < nd; j++)
 			whole[nwhole++] = ermes_bch_encode(data[j]);
 		whole[nwhole++] = ERMES_MD;
@@ -617,6 +690,11 @@ const char *ermes_page_str(const ermes_page_t *page)
 		size_t len = strlen(buf);
 
 		snprintf(buf + len, sizeof(buf) - len, ", visiting receiver of operator %s (EB 1)", ermes_opid_str(page->opid));
+	}
+	if (page_csi(page)) {
+		size_t len = strlen(buf);
+
+		snprintf(buf + len, sizeof(buf) - len, ", character set %d (AIT 100 AIN 0010)", page_csi(page));
 	}
 	return buf;
 }

@@ -362,6 +362,23 @@ static void test_frame(void)
 			CHECK(cw[i] == ERMES_MD, "idle codeblock %d word %d", n, i);
 	}
 
+	/* the basic set (00000) sends no indication: the header stays AII 0 (-4 Table 15, -2 B.2) */
+	{
+		ermes_page_t a = { .local_address = 0x318E40, .number = 4, .category = ERMES_CAT_ALPHA, .text = "A",
+				   .charset = &pager_charset_ermes_generic_generic_standard, .alert = 3 };
+		uint32_t h[2], aif[2];
+
+		CHECK(ermes_charset_indicator(&pager_charset_ermes_generic_generic_standard) == 0, "B.3 indicator 0");
+		CHECK(ermes_charset_indicator(&pager_charset_pocsag_generic_generic_ascii) == -1, "no indicator for a POCSAG codepage");
+		ermes_header_words(&a, h);
+		CHECK(h[0] == 0x318E4 && h[1] == bits("0000 00100 0 0 0 10 0 011"), "B.3 header %05x", h[1]);
+		CHECK(ermes_aif_words(&a, aif) == 0, "B.3: no AIF");
+		/* EB = 1 alone: the OPID and zeros to the codeword (§5.5.2 p.22) */
+		a.external = 1;
+		a.opid = (2 << 10) | (1 << 3) | 3;
+		CHECK(ermes_aif_words(&a, aif) == 1 && aif[0] == bits("010 0000001 011 00000"), "EB OPID word %05x", aif[0]);
+	}
+
 	/* a page for another batch type is refused, the last slot has 190 words */
 	CHECK(ermes_build_batch(&net, &t, &ssi, &pages[1], 1, NULL, b) == -1, "wrong batch refused");
 	t.slot = 15; t.batch = 1;

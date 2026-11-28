@@ -101,6 +101,9 @@ static inline int ermes_address_batch(uint32_t local_address)
 #define ERMES_AIT_CTAP		0x7	/* Table 10: 111 common temporary address pointers */
 #define ERMES_AIT_MISC		0x4	/* Table 10: 100 miscellaneous (Table 15) */
 #define ERMES_AIN_LAST_NUMBER	0x1	/* Table 15: 0001 retransmission of latest message number */
+#define ERMES_AIN_CHARSET	0x2	/* Table 15: 0010 character set for associated message */
+#define ERMES_CSI_BITS		5	/* Fig.13 p.22: character set indicator, 00000 = Table B.3 */
+#define ERMES_AIF_CHARSET_BITS	11	/* Fig.13 p.22: UMI 1, ALERT 3, CSI 5, category 2 */
 #define ERMES_CTAP_COUNT	16
 static inline int ermes_is_cta(uint32_t local_address)
 {
