@@ -1205,7 +1205,7 @@ static double relock_step(ermes_t *ermes)
 	double interval = (double)ermes_batch_length(ermes->slot) * ERMES_CW_BITS / ERMES_BIT_RATE;
 	double skew = 0.0;
 #ifdef HAVE_SDR
-	double elapsed, prior, eps, step;
+	double elapsed, prior, step;
 	clock_fit_t utc;
 	int dry;
 #endif
@@ -1222,7 +1222,7 @@ static double relock_step(ermes_t *ermes)
 	grid.relock_cw = ermes->cw_sent;
 	grid.relock_s = -skew * interval;
 #ifdef HAVE_SDR
-	if (!ermes_utc_relock || sample_clock_active() || clock_monitor_utc(&utc, &eps, &prior) < 0)
+	if (!ermes_utc_relock || sample_clock_active() || clock_monitor_utc(&utc, &prior) < 0)
 		return grid.relock_s;
 	prior -= skew;
 	if (!grid.relock_init) {
@@ -1230,7 +1230,7 @@ static double relock_step(ermes_t *ermes)
 		grid.relock_init = 1;
 	}
 	elapsed = network_time(ermes) - grid.clock_start;
-	step = clock_grid_decide(&grid.cg, utc.n ? &utc : NULL, eps, prior, elapsed, interval);
+	step = clock_grid_decide(&grid.cg, utc.n ? &utc : NULL, prior, elapsed, interval);
 	dry = (ermes_utc_relock == 1);
 	if (!dry)
 		grid.relock_s += step;

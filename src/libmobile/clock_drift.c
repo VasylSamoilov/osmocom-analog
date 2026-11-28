@@ -29,6 +29,60 @@
 #define DEVICE_JUMP_PPM	200e-6
 #define READ_JITTER_S	1e-3
 
+void clock_eps_init(clock_eps_t *w)
+{
+	memset(w, 0, sizeof(*w));
+}
+
+static int eps_idx(const clock_eps_t *w, int back)	/* back 0: the newest */
+{
+	return (w->head - 1 - back + 2 * CLOCK_EPS_VALUES) % CLOCK_EPS_VALUES;
+}
+
+void clock_eps_add(clock_eps_t *w, double t, double eps, long long id)
+{
+	int k;
+
+	if (w->n) {
+		k = eps_idx(w, 0);
+		if (w->id[k] == id) {
+			/* the same exchange read again */
+			if (eps > w->eps[k])
+				w->eps[k] = eps;
+			return;
+		}
+	}
+	w->t[w->head] = t;
+	w->eps[w->head] = eps;
+	w->id[w->head] = id;
+	w->head = (w->head + 1) % CLOCK_EPS_VALUES;
+	if (w->n < CLOCK_EPS_VALUES)
+		w->n++;
+}
+
+double clock_eps_bound(const clock_eps_t *w, double t)
+{
+	double bound = 0.0, until = INFINITY;
+	int i, k, kept = 0;
+
+	/* newest first; 'until' = when the next (newer) value came, the end of this one's time in
+	 * force */
+	for (i = 0; i < w->n; i++) {
+		k = eps_idx(w, i);
+		if (w->t[k] > t) {
+			until = w->t[k];
+			continue;	/* not yet in force at t */
+		}
+		if (kept >= 2 && until <= t - CLOCK_EPS_WINDOW_S)
+			break;	/* this one and all older ones ended before the period */
+		kept++;
+		if (w->eps[k] > bound)
+			bound = w->eps[k];
+		until = w->t[k];
+	}
+	return bound;
+}
+
 void clock_drift_init(clock_drift_t *cd)
 {
 	memset(cd, 0, sizeof(*cd));
@@ -39,7 +93,7 @@ static int idx(const clock_drift_t *cd, int back)	/* back 0: the newest */
 	return (cd->head - 1 - back + 2 * CLOCK_DRIFT_POINTS) % CLOCK_DRIFT_POINTS;
 }
 
-int clock_drift_add(clock_drift_t *cd, double raw, double device, double utc, int ntp)
+int clock_drift_add(clock_drift_t *cd, double raw, double device, double utc, int ntp, double eps)
 {
 	int rc = 0, last;
 
@@ -68,6 +122,7 @@ int clock_drift_add(clock_drift_t *cd, double raw, double device, double utc, in
 	cd->t[cd->head] = raw;
 	cd->d_raw[cd->head] = device - raw;
 	cd->d_utc[cd->head] = device - utc;
+	cd->eps[cd->head] = eps;
 	cd->head = (cd->head + 1) % CLOCK_DRIFT_POINTS;
 	if (cd->n < CLOCK_DRIFT_POINTS)
 		cd->n++;
@@ -125,7 +180,12 @@ int clock_drift_fit_raw(const clock_drift_t *cd, clock_fit_t *f)
 
 int clock_drift_fit_utc(const clock_drift_t *cd, clock_fit_t *f)
 {
-	return fit(cd, cd->d_utc, cd->utc_n, f);
+	if (fit(cd, cd->d_utc, cd->utc_n, f) < 0)
+		return -1;
+	/* NTP's error at each end as it was then */
+	f->eps_first = cd->eps[idx(cd, cd->utc_n - 1)];
+	f->eps_last = cd->eps[idx(cd, 0)];
+	return 0;
 }
 
 double clock_drift_utc_walk(const clock_drift_t *cd)
@@ -135,11 +195,11 @@ double clock_drift_utc_walk(const clock_drift_t *cd)
 	return cd->d_utc[idx(cd, 0)] - cd->d_utc[idx(cd, cd->utc_n - 1)];
 }
 
-double clock_fit_utc_bound(const clock_fit_t *f, double eps)
+double clock_fit_utc_bound(const clock_fit_t *f)
 {
 	if (f->n < 3 || f->span <= 0.0)
 		return INFINITY;
-	return (3.0 * f->se + 2.0 * eps / f->span) * 1e6;
+	return (3.0 * f->se + (f->eps_first + f->eps_last) / f->span) * 1e6;
 }
 
 void clock_trim_init(clock_trim_t *tr)
@@ -150,7 +210,7 @@ void clock_trim_init(clock_trim_t *tr)
 	tr->min_interval = 600.0;
 }
 
-double clock_trim_decide(clock_trim_t *tr, const clock_fit_t *utc, double eps, double static_ppm, double now)
+double clock_trim_decide(clock_trim_t *tr, const clock_fit_t *utc, double static_ppm, double now)
 {
 	double r, bound, step;
 	int sign;
@@ -158,7 +218,7 @@ double clock_trim_decide(clock_trim_t *tr, const clock_fit_t *utc, double eps, d
 	if (utc->n < 3 || utc->span < tr->min_span)
 		return 0.0;
 	r = utc->slope * 1e6 + static_ppm + tr->applied;
-	bound = clock_fit_utc_bound(utc, eps);
+	bound = clock_fit_utc_bound(utc);
 	tr->residual = r;
 	tr->bound = bound;
 	if (tr->steps && now - tr->last_t < tr->min_interval)
@@ -194,12 +254,12 @@ void clock_grid_init(clock_grid_t *g, double prior_rate)
 	g->rate_bound = INFINITY;
 }
 
-double clock_grid_decide(clock_grid_t *g, const clock_fit_t *utc, double eps, double prior_rate, double elapsed, double interval)
+double clock_grid_decide(clock_grid_t *g, const clock_fit_t *utc, double prior_rate, double elapsed, double interval)
 {
 	double bound, d, diff, max;
 
 	if (utc && utc->n >= 3 && utc->span >= g->min_span) {
-		bound = clock_fit_utc_bound(utc, eps);
+		bound = clock_fit_utc_bound(utc);
 		/* only a better estimate replaces the one in use */
 		if (bound < g->rate_bound) {
 			g->rate_bound = bound;

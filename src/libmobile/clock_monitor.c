@@ -88,9 +88,9 @@ static struct {
 	double		last_point, last_check, last_own;
 	int		warned_carrier, warned_utc, trim_failed;
 	int		ntp;		/* NTP synchronised with an error bound */
-	double		eps;		/* the bound used (s) */
-	double		eps_now;	/* the newest one */
-	double		eps_run;	/* timesyncd: the largest in the UTC run */
+	double		eps;		/* the bound in force now (s): the largest of the period */
+	double		eps_now;	/* the newest value */
+	clock_eps_t	ew;		/* NTP's values over the period (clock_drift.h) */
 	clock_ntp_t	ntps;		/* the NTP helper's copy */
 	int		ntp_shown_state, ntp_shown_source;
 	double		first_check, last_ntp_line;
@@ -107,17 +107,25 @@ static double mono_now(void)
 	return ts.tv_sec + ts.tv_nsec / 1e9;
 }
 
-/* The bound uses NTP's error at both ends of the span. The kernel's estimate (chrony, ntpd) is
- * taken as it comes. timesyncd's is the error of its last exchange; its jitter (29 ms here)
- * says a lucky small offset can follow a large one, so the largest of the UTC run is used (reset
- * when the run restarts). That also covers the drift between its polls: each exchange's offset
- * is what the clock ran off since the last one; no frequency × time term is added (timesyncd
- * reports no error of its frequency). */
+static double raw_now(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
+	return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+/* The bound uses NTP's error at both ends of the span, each as it was in force then (kept with
+ * the point). Both sources, the kernel's estimate (chrony, ntpd) and timesyncd's error of its
+ * last exchange, go the same way: the largest value in force within the last hour, at least the
+ * last two (clock_eps_bound(), CLOCK_EPS_WINDOW_S: why). That also covers the drift between
+ * timesyncd's polls: each exchange's offset is what the clock ran off since the last one; no
+ * frequency × time term is added (timesyncd reports no error of its frequency). */
 static void eps_update(void)
 {
-	cm.eps = cm.eps_now;
-	if (cm.ntps.source == CLOCK_NTP_SRC_TIMESYNCD && cm.eps_run > cm.eps)
-		cm.eps = cm.eps_run;
+	cm.eps = cm.ntp ? clock_eps_bound(&cm.ew, raw_now()) : 0.0;
+	if (cm.eps < cm.eps_now)
+		cm.eps = cm.eps_now;
 }
 
 /* the NTP helper's copy (never waits; a busy lock: the copy kept) */
@@ -127,6 +135,10 @@ static int ntp_now(void)
 
 	cm.ntp = (cm.ntps.state == CLOCK_NTP_SYNC && cm.ntps.eps >= 0.0);
 	cm.eps_now = !cm.ntp ? 0.0 : (cm.ntps.eps < NTP_EPS_MIN) ? NTP_EPS_MIN : cm.ntps.eps;
+	/* a value: one exchange - timesyncd's by its time, the kernel's each new read */
+	if (cm.ntp && rc == 1)
+		clock_eps_add(&cm.ew, raw_now(), cm.eps_now,
+			      (cm.ntps.source == CLOCK_NTP_SRC_TIMESYNCD && cm.ntps.have_ts) ? cm.ntps.ts.dest_utc : -(long long)cm.ntps.seq);
 	eps_update();
 	return rc;
 }
@@ -219,7 +231,7 @@ static void status_line(int level, const char *why)
 
 	clock_ntp_describe(&cm.ntps, ntp_text, sizeof(ntp_text));
 	if (cm.ntp && cm.eps > cm.eps_now)
-		snprintf(run_eps, sizeof(run_eps), "; the bound uses the run's largest, %.1f ms", cm.eps * 1e3);
+		snprintf(run_eps, sizeof(run_eps), "; the bound uses the largest of the last hour, %.1f ms", cm.eps * 1e3);
 	if (!isnan(cm.st.temperature))
 		snprintf(temp, sizeof(temp), ", %.1f °C", cm.st.temperature);
 	if (clock_drift_fit_raw(&cm.cd, &raw) < 0) {
@@ -229,7 +241,7 @@ static void status_line(int level, const char *why)
 	}
 	have_utc = (clock_drift_fit_utc(&cm.cd, &utc) == 0);
 	if (have_utc) {
-		bound = clock_fit_utc_bound(&utc, cm.eps);
+		bound = clock_fit_utc_bound(&utc);
 		r = utc.slope * 1e6 + cm.static_ppm + cm.tr.applied;
 		snprintf(utc_text, sizeof(utc_text), ", against NTP's UTC %+.3f ppm ± %.3f over %.0f s",
 			 utc.slope * 1e6, bound, utc.span);
@@ -268,7 +280,7 @@ static void evaluate(double now)
 
 	if (clock_drift_fit_utc(&cm.cd, &utc) < 0)
 		return;
-	bound = clock_fit_utc_bound(&utc, cm.eps);
+	bound = clock_fit_utc_bound(&utc);
 	r = utc.slope * 1e6 + cm.static_ppm + cm.tr.applied;
 	if (cm.need && cm.need_ppm > 0.0 && cm.carrier > 0.0 && !cm.warned_carrier && fabs(r) - bound > cm.need_ppm) {
 		if (!own_line_allowed(now))
@@ -291,7 +303,7 @@ static void evaluate(double now)
 	}
 	if (!cm.trim_mode || cm.trim_failed || (cm.last_own && now - cm.last_own < OWN_LINE_EVERY_S))
 		return;
-	step = clock_trim_decide(&cm.tr, &utc, cm.eps, cm.static_ppm, cm.cd.t[(cm.cd.head + CLOCK_DRIFT_POINTS - 1) % CLOCK_DRIFT_POINTS]);
+	step = clock_trim_decide(&cm.tr, &utc, cm.static_ppm, cm.cd.t[(cm.cd.head + CLOCK_DRIFT_POINTS - 1) % CLOCK_DRIFT_POINTS]);
 	if (step == 0.0)
 		return;
 	cm.last_own = now;
@@ -384,19 +396,16 @@ void clock_monitor_poll(void)
 		clock_drift_init(&cm.cd);
 		cm.src = src;
 		cm.last_seq = 0;
-		cm.eps_run = 0.0;
 	}
 	if (p->seq == cm.last_seq || (cm.cd.n && p->raw - cm.last_point < POINT_EVERY_S - 0.5))
 		return;
 	cm.last_seq = p->seq;
 	cm.last_point = p->raw;
-	rc = clock_drift_add(&cm.cd, p->raw, p->device, p->system, cm.ntp);
-	/* timesyncd's largest error in this UTC run (eps_update) */
-	if (rc || !cm.cd.utc_n)
-		cm.eps_run = 0.0;
-	if (cm.ntp && cm.eps_now > cm.eps_run)
-		cm.eps_run = cm.eps_now;
+	/* the point keeps the bound in force now: the span's ends each use their own. The period
+	 * is time only: a restarted UTC run (a step, sync lost) does not clear it, so a good value
+	 * after the restart does not hide a bad one of the last hour */
 	eps_update();
+	rc = clock_drift_add(&cm.cd, p->raw, p->device, p->system, cm.ntp, cm.eps);
 	if (rc == 2)
 		LOGP(DSDR, LOGL_NOTICE, "Clock: the device time jumped; its drift is measured again from now.\n");
 	else if (rc == 1)
@@ -429,12 +438,11 @@ void clock_monitor_stop(void)
 	cm.on = 0;
 }
 
-int clock_monitor_utc(clock_fit_t *utc, double *eps, double *prior_rate)
+int clock_monitor_utc(clock_fit_t *utc, double *prior_rate)
 {
 	if (!cm.on)
 		return -1;
 	*prior_rate = -cm.static_ppm * 1e-6;
-	*eps = cm.eps;
 	if (!cm.started || clock_drift_fit_utc(&cm.cd, utc) < 0)
 		utc->n = 0;
 	return 0;
