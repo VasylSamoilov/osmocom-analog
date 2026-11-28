@@ -60,7 +60,7 @@ void sdr_config_init(void)
 	sdr_config->tune_args = "";
 	sdr_config->timestamps = 1;
 	sdr_config->rpitx_ratio = RPITX_DEFAULT_RATIO;
-	sdr_config->rtl_correction = 1;
+	sdr_config->rtl_correction = -1;	/* not given: by the librtlsdr version */
 	sdr_config->filter_bank = -1;
 	sdr_config->iq_status = 1;
 
@@ -228,7 +228,10 @@ void sdr_config_print_help(void)
 	printf("        move the stream back by what its centre is off the frequency asked for\n");
 	printf("        (the tuner's PLL grid, up to 330 Hz at 900 MHz; docs/SDR-CLOCK-\n");
 	printf("        CALIBRATION.md E); --sdr-rx-rtl and SoapySDR alike. Other tuners and\n");
-	printf("        libraries are left as they are. (default = 1)\n");
+	printf("        libraries are left as they are. Not given: on with librtlsdr up to\n");
+	printf("        2.0.3 (the version it was verified with), off with a newer or unknown\n");
+	printf("        one (it may correct the offset itself; check with osmocalibrate,\n");
+	printf("        carrier against frame timing). 1 forces it on with any version.\n");
 #endif
 	printf("\nUpconverter options:\n");
 	printf("    --sdr-upconverter <Hz>\n");

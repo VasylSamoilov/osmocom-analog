@@ -360,6 +360,8 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 						rtl_centre_usb_strings(lib, (unsigned)atoi(index), m, p);
 					why = rtl_centre_refused(lib, tuner, m, p, &inst->rtl.v4);
 					inst->rtl.allowed = !why;
+					if (!why)
+						rtl_centre_version(&inst->rtl, lib);
 					if (why)
 						LOGP(DSOAPY, LOGL_NOTICE, "RTL-SDR: %s, the stream's centre is not corrected (the PLL grid's error stays, up to 330 Hz at 900 MHz)\n", why);
 					SoapySDRKwargs_clear(&info);

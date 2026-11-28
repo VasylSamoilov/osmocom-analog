@@ -62,3 +62,15 @@ double sdr_device_bandwidth(const sdr_device_rule_t *r, double rate, double span
  * centre is that x (1 + its error), as the tuner, the DDC and the rate share the crystal).
  * docs/SDR-FRONTENDS.md, "Tuning accuracy". */
 double sdr_rtl_centre(double frequency, double bandwidth);
+
+/* The librtlsdr version from the real file name of the library loaded (librtlsdr.so.2.0.3 ->
+ * 2, 0, 3); 0 if the name carries none. The quarter step (sdr_rtl_centre()) is measured with
+ * 2.0.3: a newer library may correct it itself, so the correction is applied by default only up
+ * to that version; unknown counts as newer. */
+#define SDR_RTL_VERIFIED_MAJOR	2
+#define SDR_RTL_VERIFIED_MINOR	0
+#define SDR_RTL_VERIFIED_PATCH	3
+int sdr_rtl_lib_version(const char *path, int version[3]);
+/* the correction on? setting: --sdr-rtl-correction (-1 not given, 0, 1); version_known and
+ * version[]: as above */
+int sdr_rtl_correction_on(int setting, int version_known, const int version[3]);
