@@ -41,6 +41,7 @@
 #include "get_time.h"
 #include "clock_monitor.h"
 #include "clock_ntp.h"
+#include "radio_priority.h"
 #ifdef HAVE_SDR
 #include "../libsdr/sdr.h"
 #include "../libsdr/sdr_config.h"
@@ -1051,6 +1052,17 @@ void main_mobile_loop(const char *name, int *quit, void (*myhandler)(void), cons
 	if (rc < 0) {
 		fprintf(stderr, "Failed to create call control instance. Quitting!\n");
 		return;
+	}
+
+	/* the sound card to the radio: the TX feed's priority, checked at the start (one log line;
+	 * an SDR does it in sdr_open(), docs/SDR-BACKEND.md "Real-time priority") */
+	if (!use_sdr && !batch && !sender_audio_none() && !iq_wave_is_active()) {
+		int mode = RADIO_PRIORITY_RT;
+#ifdef HAVE_SDR
+		if (sdr_config)
+			mode = sdr_config->realtime;
+#endif
+		radio_priority_start(DSENDER, "sound card", mode, 1);
 	}
 
 	/* open audio */

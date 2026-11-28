@@ -37,6 +37,18 @@ page drops its text: give `alpha` or `numeric` for a page with text.
 Options can also go in `~/.osmocom/analog/ermes.conf`, one per line, as for
 the other programs.
 
+### Real-time priority
+
+At the start the program logs its priority, for example `Radio priority (SDR): normal - the process may not raise it ...`. Below real-time, grant the right once:
+
+```
+sudo groupadd usrp; sudo usermod -aG usrp $USER     # then log in again
+```
+
+UHD's `/etc/security/limits.d/uhd.conf` gives the group `usrp` rtprio 99. Without UHD installed, add `@usrp - rtprio 20` to `/etc/security/limits.d/osmocom-analog.conf`. The other way is `sudo setcap cap_sys_nice+ep $(which ermes)`, again after every build.
+
+Why it matters: the TX buffer is about 48 ms. On 2026-11-28, other load on the PC stalled the main loop for 82 ms, the TX underran, and the NEC missed a group call. With real-time priority, a loaded PC ran as an idle one does. `--sdr-realtime off` turns it off. The details, the measurements and what each thread gets are in `docs/SDR-BACKEND.md`, "Real-time priority".
+
 ## Paging a pager: the short way
 
 1. Find the pager's address: the code on its label (NEC: `CODE C63900`).

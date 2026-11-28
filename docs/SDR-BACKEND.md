@@ -71,24 +71,44 @@ Each driver's options exist only when the program is built with it (configure
 
 Why not SoapySDR for the RTL: the same librtlsdr calls (section E), less CPU (no second ring and conversion thread in SoapyRTLSDR), and libsdr knows exactly what was set. `--sdr-rx-soapy` / `--sdr-soapy driver=rtlsdr` keep working, with the same centre correction.
 
-## Thread priorities (`sdr_priority.c`, `--sdr-realtime rt|nice|off`)
+## Real-time priority (`--sdr-realtime rt|nice|off`)
 
-Best effort, not a real-time system. The aim is that ordinary load on the PC, such as a parallel build, does not delay the TX feed. The TX buffer is about 48 ms (UHD).
+**Why.** On 2026-11-28 the ERMES network was on air on the B210 while parallel builds ran on the same PC. During a group call ("G5 run2", a 499-character text), one pass of the main loop took 82 ms; before the scheduler rework it was at most 3.6 ms. The TX buffer is only about 48 ms (UHD), so it ran dry: "SDR TX underrun (30.8 ms behind)". The underrun hit exactly the batches that carried the group call's initial address and pointer, and the NEC pager missed the call.
 
-`sdr_open()` raises the main thread before it opens the device, when a device driver or a backend is given and the run transmits. An RX-only run (osmocalibrate, a receiver) stays normal: its RX ring holds the samples, and osmocalibrate analyses in its main thread for seconds at a time. Every thread created afterwards inherits the priority: the driver's own threads, and libsdr's TX and RX threads.
+Two things delayed that pass:
+- The main loop waited for the disk: the subscriber book's `fsync()` (now in a thread of its own, `book.c`).
+- The main loop waited for a CPU: under load, a pass ran much longer than the CPU time it used.
 
-The mode is set by `--sdr-realtime` (default `rt`):
+The rule that follows: **TX must not be delayed; decoding may lag, because it buffers.** Everything that feeds TX has to keep up with the device: the main loop that makes the TX samples, libsdr's TX thread and the driver's streaming. The RX device must still be drained in time. The decoding behind it can wait: libsdr's RX ring holds about 0.8 s. This is best effort, not a real-time system. The aim is that ordinary load, such as a parallel build, does not delay the TX feed.
+
+**Measured** on the B210 loopback (ERMES channel 9, the G5 run2 lines three times, 60 s per run). The load was 16 compilers at once (98 % CPU, load average 7-15). The figures are the longest main loop pass, and the number of passes over 5 ms:
+
+| Binary | Rights | Idle | Under load |
+|---|---|---|---|
+| 6a5e8f4 (before) | none | 9.2 ms, 4 (all book saves) | 12.6 ms, 46 |
+| now | none (normal priority) | 3.6 ms, 0 | 9.6 ms, 28 |
+| now | CAP_SYS_NICE (SCHED_FIFO 10) | - | 4.6 ms, 0 |
+
+None of these runs had a TX underrun: that load wrote no files, and the old binary still had the book save in its loop. The on-air 82 ms needed both at once. Without the right, other load still stretches the passes; with it, a loaded PC runs as an idle one does.
+
+**The check at every start.** Every process that talks to a live radio checks its priority at the start and logs one line saying what it got:
+- **Through `sdr_open()`:** every driver (UHD, SoapySDR, RTL-SDR, rpitx) and a backend client. The check runs in the main thread before the device is opened, so the driver's threads and libsdr's TX and RX threads inherit the priority.
+- **The sound card path:** `main_mobile_loop()`, before the sound card is opened.
+- **A run that transmits** is raised as `--sdr-realtime` asks and as far as the process may.
+- **An RX-only run** (osmocalibrate, a receiver) stays at normal priority and says why. Its RX buffer holds the samples, and osmocalibrate analyses in its main thread for seconds at a time.
+- **Less than real-time:** the line gives the recommendation (below).
+- **A missing right never stops the start.**
+
+The modes of `--sdr-realtime` (default `rt`; the sound card path always tries `rt`):
 - **`rt`:** SCHED_FIFO priority 10. That is above every normal thread and below the kernel's interrupt threads (50) and PipeWire (about 88). The process needs CAP_SYS_NICE or an rtprio limit; with a lower rtprio limit, that limit is used. If neither is there, it falls back to `nice`.
 - **`nice`:** nice -10 (or down to what RLIMIT_NICE allows). If that is not allowed either, the priority stays normal.
 - **`off`:** normal priority.
 
-One log line says what was got and how to allow more. A missing right never stops the start.
+**How to grant the right** (what the log line recommends):
+1. **The group (preferred):** `sudo groupadd usrp; sudo usermod -aG usrp $USER`, then log in again. UHD's package ships `/etc/security/limits.d/uhd.conf` with `@usrp - rtprio 99`, but does not create the group. Without UHD installed, add the line `@usrp - rtprio 20` to `/etc/security/limits.d/osmocom-analog.conf`.
+2. **The capability:** `sudo setcap cap_sys_nice+ep <program>`. Do it again after every build: the file is replaced. A program with a capability ignores `LD_LIBRARY_PATH`.
 
-To allow real-time priority, do one of these:
-- `sudo setcap cap_sys_nice+ep <program>`. Do it again after every build: the file is replaced. A binary with a capability ignores `LD_LIBRARY_PATH`.
-- Set an rtprio limit in `/etc/security/limits.conf`. UHD's package ships `@usrp - rtprio 99` in `/etc/security/limits.d/uhd.conf`, but does not create the group: `sudo groupadd usrp; sudo usermod -aG usrp <user>`. Log in again afterwards.
-
-What each thread gets, in order of importance:
+**What each thread gets**, in order of importance:
 
 | Thread | Priority | Why |
 |---|---|---|
@@ -102,12 +122,7 @@ What each thread gets, in order of importance:
 
 Seen with SCHED_FIFO on the B210 (UHD 4.8, `ps -L -o cls,rtprio`): the main thread, libsdr's TX and RX threads, UHD's `libusb_event` and `uhd_log` at FIFO 10, inherited. Two unnamed UHD threads at RR 50: UHD raises them itself (`set_thread_priority_safe()`) once the process may. `uhd_ctl` stays at TS (normal), the NTP helper at IDLE.
 
-Measured on the B210 loopback (ERMES channel 9, a 499-character group call and pages, 60 s per run, 16 compilers as the load, load average 7-15). The figures are the longest main loop pass and the number of passes over 5 ms:
-- 6a5e8f4: 12.6 ms and 46.
-- Now, without rights: 9.6 ms and 28.
-- Now, SCHED_FIFO: 4.6 ms and 0. Idle is 3.6 ms and 0.
-
-None of these runs had a TX underrun. That load wrote no files.
+The code: `src/libmobile/radio_priority.h` (the check and its log line, used by both paths), `src/libsdr/sdr_priority.c` (the SDR's call).
 
 The old `-r/--realtime <prio>` (libmobile, SCHED_RR for the main thread from the start of the loop) still applies on top of this when it is given.
 
