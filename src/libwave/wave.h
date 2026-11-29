@@ -74,6 +74,7 @@ typedef struct wave_play_opts {
 	int		loop;		/* play the file again and again without a gap */
 	int		iq;		/* I/Q: a file must have 2 channels (no mono to both) */
 	int		skip_bad;	/* a list: a bad entry is left out (logged with its gap) instead of ending the stream */
+	int		block;		/* wave_read() waits for the data, as wave_set_blocking() does, for this reader only */
 	/* a headerless file (or "-" = stdin) of raw samples, if raw is set */
 	const struct sample_raw *raw;
 	int		raw_samplerate;	/* 0: *samplerate_p */
@@ -151,6 +152,12 @@ char *wave_name_append(char *names, const char *name);
  * file's). *source: where the names are from (NULL: not set yet, or inherited: replaced); a copy of the
  * variable (radio's station from the defaults) sets its *source to NULL, so it never grows a shared string */
 const char *wave_name_option(const char *names, char **argv, int argi, char ***source);
+/* 1 if the name is a list (see above) */
+int wave_name_is_list(const char *name);
+/* What an SDR program's IQ recording name tells (SDR#, HDSDR, SDR++, GQRX, exact patterns only): the centre
+ * frequency (Hz), the rate (S/s, GQRX) and the raw sample type ("cf32", GQRX); 0 / "" for what it does not
+ * tell. 1 if the name is one of them, else 0. */
+int wave_iq_name_info(const char *name, double *centre, int *rate, char *type, size_t type_size);
 /* WAV (RIFF, RIFX, RF64, BW64, 'auxi' centre frequency), AIFF/AIFC, SDRangel .sdriq, SigMF (the -meta, the -data
  * or the base name), or headerless (opts->raw); channels mapped by opts (NULL = default: same number of channels,
  * or a mono file to all of the caller's channels) */

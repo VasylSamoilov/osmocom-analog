@@ -2657,6 +2657,12 @@ static int stations_sdr_open(void **sdr_p, int any_rx, int any_tx)
 		double centre = stations_centre();
 		sdr_engine_t *e;
 
+		/* a device with its own centre (an IQ file): the stations are offsets from it */
+		if (sdr_device_centre(0, &centre) == 0 && any_tx) {
+			fprintf(stderr, "Several stations on an IQ file device: it has no TX (the TX file device comes next), leave -T out.\n");
+			return -EINVAL;
+		}
+
 		LOGP(DSDR, LOGL_NOTICE, "%d stations on one SDR, centre %.6f MHz\n", num_stations, centre / 1e6);
 		/* the usable band of the device (libsdr's table, as sdr.c), no
 		 * filter is perfect; beyond it a band aliases */
@@ -2779,7 +2785,9 @@ int main(int argc, char *argv[])
 	/* several stations in-process: the SDR rate is not one station's IQ
 	 * rate (sdr_configure() takes the rate given as the SDR rate when
 	 * none is set): it is given, it must hold them all */
-	if (num_stations > 1 && !sdr_config->backend && !sdr_config->samplerate && !sdr_config->rx_samplerate && !sdr_config->tx_samplerate) {
+	/* (an IQ file device: its rate) */
+	if (num_stations > 1 && !sdr_config->backend && !sdr_config->samplerate && !sdr_config->rx_samplerate && !sdr_config->tx_samplerate
+	 && !sdr_config->rx_file) {
 		double lo = stations[0].frequency, hi = lo;
 
 		for (si = 1; si < num_stations; si++) {
@@ -2929,10 +2937,22 @@ int main(int argc, char *argv[])
 		 * Use 100us when TX is active to keep the buffer fed.
 		 * In RX-only mode, use 250us to reduce ring buffer pressure
 		 * and avoid SDR-side overflow on high sample rate devices. */
-		if (any_tx)
+		/* an IQ file read fast: no sleep (its samples are there as fast as they are taken) */
+		if (sdr_file_fast())
+			;
+		else if (any_tx)
 			usleep(100);
 		else
 			usleep(250);
+		/* an IQ file device: played out (exit 0), or failed */
+		if (sdr_finished()) {
+			LOGP(DSDR, LOGL_NOTICE, "The IQ file has been read, quitting.\n");
+			break;
+		}
+		if (sdr_fatal()) {
+			exit_rc = sdr_fatal();
+			break;
+		}
 
 		if (num_stations > 1) {
 			/* each station in turn; the SDR's RX status (raw ring,

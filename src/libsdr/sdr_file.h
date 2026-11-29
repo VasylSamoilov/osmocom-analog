@@ -1,0 +1,32 @@
+#ifndef SDR_FILE_H
+#define SDR_FILE_H
+
+/* An IQ file (or list) as the RX device: its centre frequency and rate are the device's,
+ * the channels are offsets from that centre (docs/SDR-BACKEND.md, IQ file device). */
+
+/* open it (sdr_configure(): the rate is needed before the channels are made); 0 or -errno, logged */
+int sdr_file_rx_open(void);
+/* opened */
+int sdr_file_rx_active(void);
+/* the file's centre frequency (Hz) and rate (S/s) */
+double sdr_file_rx_centre(void);
+int sdr_file_rx_rate(void);
+/* the time of its first sample (s since 1970 UTC), 0 if not known */
+double sdr_file_rx_start_time(void);
+/* --sdr-file-pace fast */
+int sdr_file_fast(void);
+/* the first sample now (real time pacing starts here) */
+void sdr_file_rx_start(void);
+/* up to max samples (interleaved float): what is due (real time) or max (fast);
+ * 0: none now (or the end has passed) */
+int sdr_file_rx_receive(float *buff, int max);
+/* the stream and its drain are out (exit 0); a failure (exit 1) */
+int sdr_file_rx_ended(void);
+int sdr_file_rx_failed(void);
+void sdr_file_rx_close(void);
+/* fast: the samples read advance the program's clock (libmobile's sample clock, ...) */
+void sdr_file_set_clock(void (*advance)(int samples, int samplerate));
+/* fast: the program took samples at its DSP rate (its thread): the clock advanced by them */
+void sdr_file_clock_advance(int samples, int samplerate);
+
+#endif

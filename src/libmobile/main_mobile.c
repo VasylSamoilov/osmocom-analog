@@ -65,6 +65,8 @@ int num_device = 0;
 const char *dsp_device[MAX_SENDER] = { "hw:0,0" };
 int allow_sdr = 1;
 int use_sdr = 0;
+
+static int start_time_given;	/* --start-time */
 /* not 0: the program ends with it (main_mobile_exit), e.g. a broken SDR */
 static int main_mobile_exit_code = 0;
 /* the loop got as far as running (its checks passed, audio or SDR open and started) */
@@ -807,6 +809,7 @@ int main_mobile_handle_options(int short_option, int argi, char **argv)
 		break;
 	case OPT_START_TIME:
 		sample_clock_set_start(atof(argv[argi]));
+		start_time_given = 1;
 		break;
 	case OPT_REC_SPLIT_TIME:
 		if (wave_rec_option(WAVE_REC_OPT_SPLIT_TIME, argv[argi]) < 0)
@@ -1071,15 +1074,11 @@ void main_mobile_loop(const char *name, int *quit, void (*myhandler)(void), cons
 	rc = sdr_configure(dsp_samplerate);
 	if (rc < 0)
 		return;
-	/* If IQ wave options were given but no SDR driver was selected,
-	 * route them to the IQ wave virtual device instead. */
+	/* IQ recordings without an SDR: the IQ wave virtual device (reading a file: --sdr-rx-file,
+	 * the IQ file device) */
 	if (!use_sdr && sdr_config) {
-		if (sdr_config->read_iq_rx_wave)
-			iq_read_rx_wave = sdr_config->read_iq_rx_wave;
 		if (sdr_config->write_iq_rx_wave)
 			iq_write_rx_wave = sdr_config->write_iq_rx_wave;
-		if (sdr_config->read_iq_tx_wave)
-			iq_read_tx_wave = sdr_config->read_iq_tx_wave;
 		if (sdr_config->write_iq_tx_wave)
 			iq_write_tx_wave = sdr_config->write_iq_tx_wave;
 	}
@@ -1092,6 +1091,16 @@ void main_mobile_loop(const char *name, int *quit, void (*myhandler)(void), cons
 	 * call side). */
 	/* (headless stays real time, as with the socket it had before) */
 	batch = (iq_wave_is_active() || sender_audio_none()) && !use_sdr && !use_osmocc_sock && !headless;
+#ifdef HAVE_SDR
+	/* an IQ file device read as fast as the channels take it: the same, its samples advance the
+	 * clock (from the file's start time, unless --start-time) */
+	if (use_sdr && sdr_file_fast()) {
+		batch = 1;
+		if (sdr_file_rx_start_time() > 0.0 && !start_time_given)
+			sample_clock_set_start(sdr_file_rx_start_time());
+		sdr_file_set_clock(sample_clock_advance);
+	}
+#endif
 	/* the WAV files (IQ and audio) wait instead of dropping samples */
 	if (batch)
 		wave_set_blocking(1);
@@ -1198,6 +1207,12 @@ void main_mobile_loop(const char *name, int *quit, void (*myhandler)(void), cons
 		 * channels and the device closed), the exit code tells why */
 		if (use_sdr && !main_mobile_exit_code && (main_mobile_exit_code = sdr_fatal())) {
 			LOGP(DSENDER, LOGL_ERROR, "The SDR cannot go on, quitting with exit code %d.\n", main_mobile_exit_code);
+			*quit = 1;
+			break;
+		}
+		/* an IQ file device played out: the normal end (exit 0) */
+		if (use_sdr && sdr_finished()) {
+			LOGP(DSENDER, LOGL_NOTICE, "The IQ file has been read, quitting.\n");
 			*quit = 1;
 			break;
 		}

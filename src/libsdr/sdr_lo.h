@@ -33,7 +33,7 @@ int sdr_uhd_lo_fits(double rate);
 /* What a device's stream carries (docs/SDR-FRONTENDS.md, "Usable fraction" and "Analog
  * bandwidth"): the first rule that matches - UHD by the API, Soapy by a substring of the device
  * args (driver=...), rpitx by the API, else "unknown" */
-enum sdr_api { SDR_API_UHD = 1, SDR_API_SOAPY = 2, SDR_API_RPITX = 3, SDR_API_RTL = 4 };
+enum sdr_api { SDR_API_UHD = 1, SDR_API_SOAPY = 2, SDR_API_RPITX = 3, SDR_API_RTL = 4, SDR_API_FILE = 5 };
 typedef struct sdr_device_rule {
 	const char	*name;
 	int		api;

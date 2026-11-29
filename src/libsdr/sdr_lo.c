@@ -97,6 +97,9 @@ static const sdr_device_rule_t device_rules[] = {
 	{ "Airspy", SDR_API_SOAPY, "airspy", 0.40, 0.0, 0.0, 0.0, 0.0, 0, 0 },
 	/* rpitx makes its carrier itself: as before (0.375) */
 	{ "rpitx", SDR_API_RPITX, NULL, 0.375, 0.0, 0.0, 0.0, 0.0, 0, 0 },
+	/* an IQ file (sdr_file.c): the whole band to the rate's edges (what the recorder's filter left is
+	 * the recording's; the outer 10 % noticed) */
+	{ "IQ file", SDR_API_FILE, NULL, 0.50, 0.0, 0.0, 0.0, 0.0, 0, 0 },
 	{ "unknown device", 0, NULL, 0.35, 0.0, 0.0, 0.0, 0.0, 0, 0 },
 };
 
