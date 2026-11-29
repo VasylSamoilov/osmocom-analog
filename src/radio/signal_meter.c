@@ -176,9 +176,11 @@ double signal_meter_get_noise_floor(const signal_meter_t *sm)
     return (sm && sm->ext_nf_valid) ? sm->ext_nf_db : SIGNAL_METER_NO_VALUE;
 }
 
+/* the SNR in dB (>= 0), or -1.0 while no noise floor is known (radio.c's
+ * stereo blend takes < 0 as unknown, 0 as a real 0 dB: forced mono) */
 double signal_meter_get_snr(const signal_meter_t *sm)
 {
-    if (!sm || !sm->valid || !sm->ext_nf_valid) return 0.0;
+    if (!sm || !sm->valid || !sm->ext_nf_valid) return -1.0;
     double signal_dbfs;
     if (sm->ext_signal_valid)
         signal_dbfs = sm->ext_signal_dbfs;
