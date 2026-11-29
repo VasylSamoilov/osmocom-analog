@@ -173,8 +173,14 @@ int wave_parse_channel_map(wave_play_opts_t *opts, const char *text, int channel
 /* Open and check the file played after the current one(s) ends, without a gap. Same rate and channels
  * needed (else refused). The file's samples follow in 'left' when the current one ends. */
 int wave_set_next(wave_play_t *play, const char *filename);
-/* loop: the last file again and again, each copy opened in advance (off: a copy already opened still plays) */
+/* loop: the last file again and again, each copy opened in advance (off: a copy already opened still plays);
+ * a list: the whole list again from the top at its end, gapless (a glob or .m3u read again as it is then;
+ * a list from stdin, @-, is read once: refused with a notice); a list that stopped on an error does not loop */
 void wave_set_loop(wave_play_t *play, int on);
+/* why the playback is where it is: 0 playing (more to read, a loop, a list going on), 1 ended normally (the
+ * last file read; skipped bad entries of --read-skip-bad count as normal), -errno ended on an error (a bad
+ * list entry without --read-skip-bad, a read error, a loop's file that cannot be opened again) */
+int wave_play_status(wave_play_t *play);
 /* number of files opened in advance that are not being played yet */
 int wave_next_pending(wave_play_t *play);
 /* the file being played */
