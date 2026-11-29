@@ -12436,6 +12436,8 @@ static inline double iir_lpf_step(rds_iir_filter_t *f, double input)
  * Differential decoding: output_bit = (current_symbol XOR previous_symbol)
  * This recovers the original data regardless of absolute carrier phase.
  */
+#define FRAME_FIRST_DECISION	100	/* dumps (50 bits): the wrong frame counts a transition at about every data change */
+
 static int rds_biphase_decode(rds_decoder_t *rds, double acc)
 {
 	int bit_decoded = 0;
@@ -12453,7 +12455,9 @@ static int rds_biphase_decode(rds_decoder_t *rds, double acc)
 		rds->total_errors[rds->biphase_counter % 2]++;
 	}
 
-	if ((rds->biphase_counter % 2) == rds->reading_frame) {
+	if (rds->frame_settled && (rds->biphase_counter % 2) == rds->reading_frame && rds->frame_skip)
+		rds->frame_skip = 0;
+	else if (rds->frame_settled && (rds->biphase_counter % 2) == rds->reading_frame) {
 		/* Symbol decision: use dominant polarity of the pair */
 		double symbol_sum = acc + rds->prev_integral;
 		int sum_sign = (symbol_sum >= 0) ? 1 : -1;
@@ -12476,12 +12480,22 @@ static int rds_biphase_decode(rds_decoder_t *rds, double acc)
 		bit_decoded = 1;
 	}
 	
-	/* Auto-phase alignment (every ~0.67 sec) */
-	if (rds->biphase_counter == 0) {
+	/* Auto-phase alignment (every ~0.67 sec), the first one early: no
+	 * bits before it. A bit given in the wrong frame is clean on a clean
+	 * signal (half a symbol early); a block sync acquired on such bits
+	 * slipped by one when the frame changed, because the change from 0
+	 * to 1 gave the same pair's bit twice (the next pair starts one dump
+	 * after the last bit). That pair is skipped now; the change from 1 to
+	 * 0 leaves three dumps to the next bit and loses none. */
+	if (rds->biphase_counter == 0 || (!rds->frame_settled && rds->biphase_counter == FRAME_FIRST_DECISION)) {
 		/* Prefer frame with FEWER errors */
 		if (rds->total_errors[1 - rds->reading_frame] < rds->total_errors[rds->reading_frame]) {
 			rds->reading_frame = 1 - rds->reading_frame;
-			rds->sig_frame_flips++;		}
+			rds->sig_frame_flips++;
+			if (rds->frame_settled && rds->reading_frame == 1)
+				rds->frame_skip = 1;
+		}
+		rds->frame_settled = 1;
 		/* Snapshot error counts before reset */
 		rds->sig_biphase_err[0] = rds->total_errors[0];
 		rds->sig_biphase_err[1] = rds->total_errors[1];
