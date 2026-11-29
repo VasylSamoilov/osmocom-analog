@@ -3453,9 +3453,14 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 				}
 			}
 
-			/* Filter stereo channels to match bandwidth */
-			iir_process(&radio->rx_lp_sum, samples[0], signal_num);
-			iir_process(&radio->rx_lp_diff, samples[1], signal_num);
+			/* the audio band: the polyphase resampler stops it linearly (flat to
+			 * 15 kHz, stopped before the pilot); these two IIRs only for the linear
+			 * resampler, which has no such filter (they peaked +0.75 dB at 8 kHz and
+			 * drooped -4.3 dB at 14 kHz) */
+			if (!radio->use_polyphase) {
+				iir_process(&radio->rx_lp_sum, samples[0], signal_num);
+				iir_process(&radio->rx_lp_diff, samples[1], signal_num);
+			}
 
 			/* DEBUG: Track levels after stereo decode */
 #ifdef AUDIO_DEBUG
