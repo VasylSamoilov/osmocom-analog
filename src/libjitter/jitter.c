@@ -89,6 +89,19 @@
 
 static int unnamed_count = 1;
 
+/* report what the buffer did to the audio, totals since it was created */
+static void jitter_report(jitter_t *jb)
+{
+	LOGP(DJITTER, LOGL_NOTICE, "%s Audio not passed as it came: %llu samples (%.1f ms) filled in %llu gaps, frames dropped %llu late %llu double, window moved %llu to the future %llu to the past (totals).\n",
+		jb->name,
+		(unsigned long long)jb->stat_conceal, (double)jb->stat_conceal * jb->sample_duration * 1000.0,
+		(unsigned long long)jb->stat_conceal_runs,
+		(unsigned long long)jb->stat_drop_late, (unsigned long long)jb->stat_drop_double,
+		(unsigned long long)jb->stat_shift_early, (unsigned long long)jb->stat_shift_late);
+	jb->stat_pending = false;
+	jb->stat_timer = 0.0;
+}
+
 /* create jitter buffer */
 int jitter_create(jitter_t *jb, const char *name, double samplerate, double target_window_duration, double max_window_duration, uint32_t window_flags)
 {
@@ -153,6 +166,8 @@ void jitter_destroy(jitter_t *jb)
 {
 	jitter_reset(jb);
 
+	if (jb->stat_pending)
+		jitter_report(jb);
 	LOGP(DJITTER, LOGL_INFO, "%s Destroying jitter buffer.\n", jb->name);
 }
 
@@ -278,6 +293,8 @@ void jitter_save(jitter_t *jb, jitter_frame_t *jf)
 		/* found double entry */
 		if (offset_timestamp == 0) {
 			LOGP(DJITTER, LOGL_DEBUG, "%s Dropping double packet (timestamp = %u)\n", jb->name, jf->timestamp);
+			jb->stat_drop_double++;
+			jb->stat_pending = true;
 			jitter_frame_free(jf);
 			return;
 		}
@@ -298,6 +315,8 @@ void jitter_save(jitter_t *jb, jitter_frame_t *jf)
 
 	/* if frame is too early (delay ceases), shift window to the future */
 	if (offset_timestamp > jb->max_window_size) {
+		jb->stat_shift_early++;
+		jb->stat_pending = true;
 		if ((jb->window_flags & JITTER_FLAG_LATENCY)) {
 			LOGP(DJITTER, LOGL_DEBUG, "%s Frame too early: Shift jitter buffer to the future, to make the frame fit to the end. (offset_sequence(%d) > max_window_size(%d))\n", jb->name, offset_timestamp, jb->max_window_size);
 			/* shift window so it fits to the end of window */
@@ -317,6 +336,8 @@ void jitter_save(jitter_t *jb, jitter_frame_t *jf)
 
 	/* is frame is too late, shift window to the past. */
 	if (offset_timestamp < 0) {
+		jb->stat_shift_late++;
+		jb->stat_pending = true;
 		if ((jb->window_flags & JITTER_FLAG_LATENCY)) {
 			LOGP(DJITTER, LOGL_DEBUG, "%s Frame too late: Shift jitter buffer to the past, and add target window size. (offset_sequence(%d) < 0)\n", jb->name, offset_timestamp);
 			/* shift window so frame fits to the start of window + half of target delay */
@@ -387,6 +408,8 @@ jitter_frame_t *jitter_load(jitter_t *jb)
 		/* detach and free */
 		jb->frame_list = jf->next;
 		jitter_frame_free(jf);
+		jb->stat_drop_late++;
+		jb->stat_pending = true;
 	}
 
 	/* next frame in the future */
@@ -409,6 +432,11 @@ void jitter_advance(jitter_t *jb, uint32_t offset)
 
 	/* increment timer to check delay */
 	jb->delay_counter += jb->sample_duration * (double)offset;
+
+	/* report at most once a second of audio */
+	jb->stat_timer += jb->sample_duration * (double)offset;
+	if (jb->stat_pending && jb->stat_timer >= 1.0)
+		jitter_report(jb);
 }
 
 /* load samples from jitter buffer
@@ -482,6 +510,14 @@ copy_chunk:
 #ifdef HEAVY_DEBUG
 		LOGP(DJITTER, LOGL_DEBUG, "%s concealing %d samples: from invalid sample buffer.\n", jb->name, offset);
 #endif
+		/* count gaps once the stream runs (not the silence before the first frame) */
+		if (jb->window_valid) {
+			jb->stat_conceal += offset;
+			if (!jb->in_conceal)
+				jb->stat_conceal_runs++;
+			jb->in_conceal = true;
+			jb->stat_pending = true;
+		}
 		/* advance jitter buffer */
 		jitter_advance(jb, offset);
 		/* if there is no buffer, allocate 20ms, filled with 0 */
@@ -517,6 +553,7 @@ copy_chunk:
 #ifdef HEAVY_DEBUG
 	LOGP(DJITTER, LOGL_DEBUG, "%s loading new frame to sample buffer.\n", jb->name);
 #endif
+	jb->in_conceal = false;
 	/* get data from frame */
 	jitter_frame_get(jf, &decoder, &decoder_priv, &payload, &payload_len, NULL, NULL, NULL, NULL);
 	/* free previous buffer */
