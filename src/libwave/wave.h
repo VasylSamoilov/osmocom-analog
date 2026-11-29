@@ -1,10 +1,40 @@
 
+/* sample encodings of a file (the bytes decode and encode with libsample's sample_raw) */
+enum wave_encoding {
+	WAVE_ENC_NONE = 0,
+	WAVE_ENC_PCM_U8,	/* unsigned 8 bit */
+	WAVE_ENC_PCM_S8,	/* signed 8 bit (AIFF) */
+	WAVE_ENC_PCM_16,	/* signed 16 bit */
+	WAVE_ENC_PCM_24,	/* signed 24 bit */
+	WAVE_ENC_PCM_32,	/* signed 32 bit */
+	WAVE_ENC_FLOAT_32,	/* IEEE float */
+	WAVE_ENC_FLOAT_64,	/* IEEE double */
+	WAVE_ENC_ALAW,		/* G.711 A-law */
+	WAVE_ENC_ULAW,		/* G.711 mu-law */
+	WAVE_ENC_PCM_24IN32,	/* signed 24 bit in 32 (SDRangel .sdriq) */
+};
+
+/* containers to write */
+enum wave_container_type {
+	WAVE_CONT_WAV = 0,	/* WAV, RF64 past 4 GB */
+	WAVE_CONT_RAW,		/* no header: the samples as raw (sample_raw_t) gives */
+	WAVE_CONT_SDRIQ,	/* SDRangel .sdriq: 2 channels, 16 bit or 24 bit (in 32) */
+	WAVE_CONT_SIGMF,	/* SigMF: <name>.sigmf-meta and <name>.sigmf-data */
+};
+
+#define WAVE_MAX_CHANNELS	64
+#define WAVE_MAP_MIX		-1	/* map entry: average of all file channels */
+#define WAVE_SEGMENTS		64	/* files queued (being played, read, opened in advance) */
+
+struct sample_raw;		/* libsample/sample_raw.h */
+struct wave_rec_priv;
+
 typedef struct wave_rec {
 	FILE		*fp;
 	int		channels;
 	double		max_deviation;
 	int		samplerate;
-	uint32_t	written;	/* how much samples written */
+	uint64_t	written;	/* how much samples written */
 	/* thread stuff */
 	pthread_t	tid;		/* file io thread id */
 	int		finish;		/* indicates end of thread */
@@ -12,27 +42,130 @@ typedef struct wave_rec {
 	int		buffer_size;	/* size of buffer in bytes */
 	int		buffer_readp;	/* read pointer to next byte in buffer */
 	int		buffer_writep;	/* write pointer to next byte in buffer */
+	/* format */
+	enum wave_encoding encoding;
+	int		bytes;		/* bytes per sample of one channel */
+	int		stream;		/* pipe or other non-seekable file: sizes 0xFFFFFFFF, no seek back */
+	int		trailer;	/* empty 'cue ' and 'LIST' after the data (as wave_create_record always wrote) */
+	int		fact;		/* 'fact' chunk (not PCM) */
+	uint64_t	overflows;	/* samples dropped (buffer full), logged when written */
+	uint64_t	data_bytes;	/* bytes the thread has written to the file */
+	struct wave_rec_priv *priv;	/* container, sample coding, metadata */
 } wave_rec_t;
 
+/* record options (all zero = as wave_create_record(): WAV, PCM 16 bit) */
+typedef struct wave_rec_opts {
+	enum wave_container_type container;
+	enum wave_encoding encoding;	/* WAVE_ENC_PCM_16 (default), _PCM_U8, _PCM_S8 (not WAV), _PCM_24, _PCM_24IN32 (.sdriq),
+					 * _PCM_32, _FLOAT_32, _FLOAT_64, _ALAW, _ULAW */
+	int		big;		/* raw, SigMF: big endian samples */
+	const struct sample_raw *raw;	/* raw: the samples (type, offset, scale, byte order, rounding); replaces encoding/big */
+	int		iq;		/* SigMF: complex (the channels I/Q pairs) */
+	double		centre_freq;	/* Hz, 0 = not known (WAV: then no 'auxi' chunk) */
+	double		start_time;	/* seconds since 1970 (UTC), 0 = now */
+	int		legacy16;	/* WAV 16 bit as wave_create_record(): /32767, truncated (else 2^(n-1), nearest) */
+} wave_rec_opts_t;
+
+/* playback options (all zero = as wave_create_playback()) */
+typedef struct wave_play_opts {
+	int		map_set;	/* use map[] */
+	int		map[WAVE_MAX_CHANNELS]; /* caller channel c <- file channel map[c] (0..) or WAVE_MAP_MIX */
+	int		loop;		/* play the file again and again without a gap */
+	int		iq;		/* I/Q: a file must have 2 channels (no mono to both) */
+	int		legacy16;	/* 16 bit PCM WAV as wave_create_playback(): /32767 (else /32768, as all other ones) */
+	/* a headerless file (or "-" = stdin) of raw samples, if raw is set */
+	const struct sample_raw *raw;
+	int		raw_samplerate;	/* 0: *samplerate_p */
+	int		raw_channels;	/* 0: *channels_p */
+} wave_play_opts_t;
+
+struct wave_play_priv;
+
 typedef struct wave_play {
-	FILE		*fp;
+	FILE		*fp;		/* not NULL while open (the first file, open until destroyed) */
 	int		channels;
 	double		max_deviation;
-	uint32_t	left;		/* how much samples left */
+	uint32_t	left;		/* how much samples left (current file; at most UINT32_MAX, also while not known) */
 	/* thread stuff */
 	pthread_t	tid;		/* file io thread id */
 	int		finish;		/* indicates end of thread */
-	uint8_t		*buffer;	/* buffer to store sample data */
+	uint8_t		*buffer;	/* buffer to store the file's bytes */
 	int		buffer_size;	/* size of buffer in bytes */
 	int		buffer_readp;	/* read pointer to next byte in buffer */
 	int		buffer_writep;	/* write pointer to next byte in buffer */
+	struct wave_play_priv *priv;	/* format, files read in advance */
 } wave_play_t;
 
 /* Blocking: a write waits for room and a read waits for the data instead of
  * dropping samples or returning silence (batch runs, paced by the CPU). */
 void wave_set_blocking(int on);
+/* WAV, PCM 16 bit. Every WAV written has a JUNK chunk reserved: past 4 GB it becomes 'ds64' of an
+ * RF64 file (EBU Tech 3306). A pipe or other non-seekable file gets sizes 0xFFFFFFFF (streamed). */
 int wave_create_record(wave_rec_t *rec, const char *filename, int samplerate, int channels, double max_deviation);
+/* the same in other containers and encodings; filename "-" is stdout (not SigMF) */
+int wave_create_record_opts(wave_rec_t *rec, const char *filename, int samplerate, int channels, double max_deviation, const wave_rec_opts_t *opts);
+/* encoding by name: "u8", "s8", "s16", "s24", "s24in32", "s32", "f32", "f64", "alaw", "ulaw"; WAVE_ENC_NONE if unknown */
+enum wave_encoding wave_parse_encoding(const char *name);
+const char *wave_encoding_name(enum wave_encoding e);
+int wave_encoding_bytes(enum wave_encoding e);
+/* container by the file name: .sdriq, .sigmf-meta/.sigmf-data/.sigmf, else WAV */
+enum wave_container_type wave_container_of_name(const char *filename);
+/* Rotation: the recording goes on in a new file, switched by the file thread at an exact sample (nothing lost
+ * or doubled, the caller never waits); the old file is finished (sizes, RF64, auxi stop time).
+ * File names: with splitting on at the start (wave_rec_set_split_defaults()), the name is a template for
+ * every file, the first one too: strftime codes (time of the file's first sample, local) and %n (its number,
+ * 1 = the first); without % "-%n" goes before the extension. Such files never overwrite one (-1, -2 ...
+ * added). Without splitting the name is the file's (overwritten as always); a later split, wave_rec_next()
+ * or SIGHUP takes the next names from the template (rec-2.wav ...). A pipe/stdout recording is never split.
+ * next: the next file now (at the end of the samples written so far) or at the recording's frame at_frame;
+ * filename NULL: by the pattern. */
+int wave_rec_next(wave_rec_t *rec, const char *filename, uint64_t at_frame);
+/* split by time (seconds, 0 = not) and/or size (bytes of samples, 0 = not); align: files start at multiples of
+ * seconds on the clock; pattern NULL: as derived from the name */
+int wave_rec_split(wave_rec_t *rec, const char *pattern, double seconds, uint64_t bytes, int align);
+/* the same for every recording created after it (the --rec-split-* options) */
+void wave_rec_set_split_defaults(double seconds, uint64_t bytes, int align);
+/* every recording: a new file at its next block (SIGHUP; async signal safe) */
+void wave_rec_rotate_all(void);
+/* sizes: k, M, G, T = 1000 based, Ki, Mi, Gi, Ti = 1024 based (as GNU coreutils), decimals allowed (3.5Gi);
+ * durations: seconds, or with s, m, h (5m) */
+int wave_parse_size(const char *text, uint64_t *bytes);
+int wave_parse_duration(const char *text, double *seconds);
+/* the shared options of the apps: --rec-split-time <time>, --rec-split-size <size>, --rec-split-align */
+enum { WAVE_REC_OPT_SPLIT_TIME, WAVE_REC_OPT_SPLIT_SIZE, WAVE_REC_OPT_SPLIT_ALIGN };
+int wave_rec_option(int which, const char *arg);
+void wave_rec_print_help(void);
 int wave_create_playback(wave_play_t *play, const char *filename, int *samplerate_p, int *channels_p, double max_deviation);
+/* WAV (RIFF, RIFX, RF64, BW64, 'auxi' centre frequency), AIFF/AIFC, SDRangel .sdriq, SigMF (the -meta, the -data
+ * or the base name), or headerless (opts->raw); channels mapped by opts (NULL = default: same number of channels,
+ * or a mono file to all of the caller's channels) */
+int wave_create_playback_opts(wave_play_t *play, const char *filename, int *samplerate_p, int *channels_p, double max_deviation, const wave_play_opts_t *opts);
+/* parse a channel map: "mix", "<n>" (file channel n to all) or "<n>,<m>,..." (one per caller channel), 1 based */
+int wave_parse_channel_map(wave_play_opts_t *opts, const char *text, int channels);
+/* Open and check the file played after the current one(s) ends, without a gap. Same rate and channels
+ * needed (else refused). The file's samples follow in 'left' when the current one ends. */
+int wave_set_next(wave_play_t *play, const char *filename);
+/* loop: the last file again and again, each copy opened in advance (off: a copy already opened still plays) */
+void wave_set_loop(wave_play_t *play, int on);
+/* number of files opened in advance that are not being played yet */
+int wave_next_pending(wave_play_t *play);
+/* the file being played */
+typedef struct wave_info {
+	char		container[32];	/* "RIFF WAVE", "RF64 WAVE", "AIFC 'sowt'", "SigMF", "raw" ... */
+	enum wave_encoding encoding;
+	const char	*encoding_name;
+	int		big;		/* samples big endian */
+	int		samplerate;
+	int		channels;	/* of the file */
+	int64_t		frames;		/* samples per channel, -1 if not known (streamed) */
+	int64_t		left;		/* samples left, -1 if not known */
+	double		centre_freq;	/* Hz, 0 if not known */
+	double		start_time;	/* seconds since 1970 (UTC), 0 if not known */
+} wave_info_t;
+int wave_get_info(wave_play_t *play, wave_info_t *info);
+/* a recording's state, while it runs or after wave_destroy_record(): 0 ok, -EIO a write failed (the file
+ * is incomplete), -ENOSPC stopped on a full disk (the file is finished); dropped: samples lost (buffer full) */
+int wave_rec_status(const wave_rec_t *rec, uint64_t *dropped);
 int wave_read(wave_play_t *play, sample_t **samples, int length);
 int wave_write(wave_rec_t *rec, sample_t **samples, int length);
 void wave_destroy_record(wave_rec_t *rec);
