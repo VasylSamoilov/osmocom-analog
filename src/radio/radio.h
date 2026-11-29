@@ -23,6 +23,46 @@ typedef struct radio_resamp {
 	long		dropped;		/* a caller's bug: logged once */
 } radio_resamp_t;
 
+/* FM TX at the audio rate (radio.c), on sum and difference before the
+ * upsampling: pre-emphasis and the 15 kHz band limit as one linear-phase FIR
+ * (1 + j w tau up to 15.8 kHz, Kaiser window: within 0.002 dB of it to 15
+ * kHz, -92 dB at 16.6 kHz where the difference signal would land on the RDS
+ * band), then the look-ahead limiter on its output (true peak: |sum| +
+ * |diff| interpolated 4 times, the audio part's peak in the multiplex, kept
+ * below the clip level), so the clipper gets nothing */
+#define RADIO_TXF_TAPS	161
+typedef struct radio_txf {
+	double		h[RADIO_TXF_TAPS];
+	sample_t	x[2][2 * RADIO_TXF_TAPS];	/* input rings, twice for a linear read */
+	int		pos;
+} radio_txf_t;
+
+#define RADIO_TXLIM_MAX	2048
+#define RADIO_TXLIM_DQ	(RADIO_TXLIM_MAX + 2)
+#define RADIO_TP_OS	4		/* true peak: interpolation factor ... */
+#define RADIO_TP_TAPS	8		/* ... and taps per phase */
+typedef struct radio_txlim {
+	int		d;			/* look-ahead, audio samples */
+	int		dly;			/* the signal's delay: d + the detector's */
+	double		target;
+	double		rel_alpha;
+	double		tp_h[RADIO_TP_OS][RADIO_TP_TAPS];
+	double		tp_x[2][2 * RADIO_TP_TAPS];
+	int		tp_pos;
+	sample_t	dl[2][RADIO_TXLIM_MAX + RADIO_TP_TAPS];	/* delay lines */
+	int		dl_pos;
+	double		hist[RADIO_TXLIM_MAX];	/* the sliding minimum, for the box average */
+	int		pos;
+	double		box;
+	double		dq_val[RADIO_TXLIM_DQ];	/* monotonic deque: sliding minimum */
+	long		dq_idx[RADIO_TXLIM_DQ];
+	int		dq_head, dq_tail;
+	long		n;
+	double		g;
+	double		g_min;			/* the least gain */
+	long		limited;		/* samples with gain < 1 */
+} radio_txlim_t;
+
 enum modulation {
 	MODULATION_NONE = 0,
 	MODULATION_FM,
@@ -148,6 +188,10 @@ typedef struct radio {
 	double		rx_pilot_phase;		/* current phase of rx mixer (legacy, kept for TX) */
 	pll_t		rx_pilot_pll;		/* PLL for 19 kHz pilot tracking */
 	iir_filter_t	tx_dc_removal[2];	/* AM/FM DC level removal */
+	radio_txf_t	*tx_fir;		/* FM: pre-emphasis + band limit at the audio rate (NULL: AM) */
+	radio_txlim_t	*tx_lim;		/* FM: the limiter after it */
+	long		tx_clipper_hits;	/* FM: samples above the clip level going into the clipper */
+	long		tx_mpx_clipped;		/* FM: samples the multiplex safety limit cut */
 	sample_t	tx_dc_prev_x[2], tx_dc_prev_y[2]; /* Manual DC filter state */
 	iir_filter_t	tx_am_bw_limit;		/* AM bandwidth limiter */
 	iir_filter_t	rx_lp_pilot_I;		/* low pass filter for pilot tone extraction (legacy) */

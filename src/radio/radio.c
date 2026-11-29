@@ -1449,6 +1449,196 @@ static int radio_resamp_process(radio_resamp_t *rs, const sample_t *in_l, const 
 	return k;
 }
 
+/* zeroth order modified Bessel function of the first kind (Kaiser window) */
+static double radio_bessel_i0(double x)
+{
+	double sum = 1.0, term = 1.0;
+
+	for (int k = 1; k < 60; k++) {
+		term *= (x / (2.0 * k)) * (x / (2.0 * k));
+		sum += term;
+		if (term < sum * 1e-15)
+			break;
+	}
+	return sum;
+}
+
+/* FM TX: pre-emphasis + 15 kHz band limit (radio.h), designed at the audio
+ * rate fs: the response 1 + j 2 pi f tau (tau 0: 1) up to the band edge, 0
+ * above, sampled on 8192 points, its impulse response windowed (Kaiser,
+ * beta 6.76: 70 dB); 1 at 1 kHz, as libemphasis */
+static radio_txf_t *radio_txf_create(double fs, double time_constant_us, double audio_bandwidth)
+{
+	radio_txf_t *f = calloc(1, sizeof(*f));
+	const int nfft = 8192, n = RADIO_TXF_TAPS;
+	/* the band edge 0.8 kHz above the audio band (the window's transition
+	 * is +-0.8 kHz): flat to it, stopped 1.6 kHz above (15 kHz broadcast:
+	 * 15.8, -92 dB from 16.6 kHz; NFM -B 3000: 3.8 kHz) */
+	double tau = time_constant_us / 1e6, fb = audio_bandwidth + 800.0, c = (n - 1) / 2.0, re = 0.0, im = 0.0, g;
+	int kmax, i, k;
+
+	if (!f)
+		return NULL;
+	if (fb > 0.42 * fs)
+		fb = 0.42 * fs;	/* a low audio rate: below its Nyquist */
+	kmax = (int)(fb * nfft / fs);
+	for (i = 0; i < n; i++) {
+		double s = 0.0, x = (i - c) / c;
+
+		for (k = 0; k <= kmax; k++) {
+			double a = 2.0 * M_PI * (k * fs / nfft) * tau, th = 2.0 * M_PI * k * (i - c) / nfft;
+
+			s += ((k == 0) ? 1.0 : 2.0) * (cos(th) - a * sin(th));
+		}
+		f->h[i] = s / nfft * radio_bessel_i0(6.76 * sqrt(1.0 - x * x)) / radio_bessel_i0(6.76);
+	}
+	for (i = 0; i < n; i++) {
+		re += f->h[i] * cos(2.0 * M_PI * 1000.0 / fs * i);
+		im -= f->h[i] * sin(2.0 * M_PI * 1000.0 / fs * i);
+	}
+	g = sqrt(re * re + im * im);
+	for (i = 0; i < n; i++)
+		f->h[i] /= g;
+	return f;
+}
+
+/* s0 (sum), s1 (diff, NULL in mono) in place */
+static void radio_txf_process(radio_txf_t *f, sample_t *s0, sample_t *s1, int num)
+{
+	const int n = RADIO_TXF_TAPS;
+	int i, k;
+
+	for (i = 0; i < num; i++) {
+		double y0 = 0.0, y1 = 0.0;
+		const sample_t *x0, *x1;
+
+		f->x[0][f->pos] = f->x[0][f->pos + n] = s0[i];
+		if (s1)
+			f->x[1][f->pos] = f->x[1][f->pos + n] = s1[i];
+		if (++f->pos == n)
+			f->pos = 0;
+		/* newest at pos - 1 + n, older below */
+		x0 = &f->x[0][f->pos - 1 + n];
+		x1 = &f->x[1][f->pos - 1 + n];
+		for (k = 0; k < n; k++)
+			y0 += f->h[k] * x0[-k];
+		s0[i] = y0;
+		if (s1) {
+			for (k = 0; k < n; k++)
+				y1 += f->h[k] * x1[-k];
+			s1[i] = y1;
+		}
+	}
+}
+
+/* the limiter (radio.h): look-ahead 5 ms, release rel_s; the true-peak
+ * detector a 4 times interpolating windowed sinc, 32 taps (4 x 8) */
+static radio_txlim_t *radio_txlim_create(double fs, double target, double rel_s)
+{
+	radio_txlim_t *l = calloc(1, sizeof(*l));
+	const int nt = RADIO_TP_OS * RADIO_TP_TAPS;
+	double h[RADIO_TP_OS * RADIO_TP_TAPS], c = (nt - 1) / 2.0;
+	int i, p;
+
+	if (!l)
+		return NULL;
+	l->d = (int)(fs * 0.005);
+	if (l->d < 1)
+		l->d = 1;
+	if (l->d > RADIO_TXLIM_MAX)
+		l->d = RADIO_TXLIM_MAX;
+	l->dly = l->d + RADIO_TP_TAPS / 2;	/* the detector's delay: half its window */
+	l->target = target;
+	l->rel_alpha = 1.0 - exp(-1.0 / (rel_s * fs));
+	l->g = l->g_min = 1.0;
+	l->box = l->d;
+	for (i = 0; i < l->d; i++)
+		l->hist[i] = 1.0;
+	/* interpolation low-pass at 4 fs, cut at 0.45 fs, gain 4 (zero stuffing) */
+	for (i = 0; i < nt; i++) {
+		double t = i - c, x = t / (c + 1.0);
+		double s = 2.0 * 0.45 / RADIO_TP_OS * ((t == 0.0) ? 1.0 : sin(M_PI * 0.9 / RADIO_TP_OS * t) / (M_PI * 0.9 / RADIO_TP_OS * t));
+
+		h[i] = RADIO_TP_OS * s * radio_bessel_i0(6.0 * sqrt(1.0 - x * x)) / radio_bessel_i0(6.0);
+	}
+	for (p = 0; p < RADIO_TP_OS; p++)
+		for (i = 0; i < RADIO_TP_TAPS; i++)
+			l->tp_h[p][i] = h[i * RADIO_TP_OS + p];
+	return l;
+}
+
+/* s0 (sum), s1 (diff, NULL in mono) in place */
+static void radio_txlim_process(radio_txlim_t *l, sample_t *s0, sample_t *s1, int num)
+{
+	const int nt = RADIO_TP_TAPS, d = l->d, dly = l->dly;
+	int i, k, p;
+
+	for (i = 0; i < num; i++) {
+		double lev = 0.0, r, m, gb;
+		const double *x0, *x1;
+		sample_t o0, o1;
+
+		/* true peak of |sum| + |diff| over the 4 interpolated points */
+		l->tp_x[0][l->tp_pos] = l->tp_x[0][l->tp_pos + nt] = s0[i];
+		l->tp_x[1][l->tp_pos] = l->tp_x[1][l->tp_pos + nt] = s1 ? s1[i] : 0.0;
+		if (++l->tp_pos == nt)
+			l->tp_pos = 0;
+		x0 = &l->tp_x[0][l->tp_pos - 1 + nt];
+		x1 = &l->tp_x[1][l->tp_pos - 1 + nt];
+		for (p = 0; p < RADIO_TP_OS; p++) {
+			double a = 0.0, b = 0.0;
+
+			for (k = 0; k < nt; k++) {
+				a += l->tp_h[p][k] * x0[-k];
+				b += l->tp_h[p][k] * x1[-k];
+			}
+			if (fabs(a) + fabs(b) > lev)
+				lev = fabs(a) + fabs(b);
+		}
+		r = (lev > l->target) ? l->target / lev : 1.0;
+		/* the least gain over the last d + 1 samples (monotonic deque) */
+		while (l->dq_tail != l->dq_head && l->dq_val[(l->dq_tail + RADIO_TXLIM_DQ - 1) % RADIO_TXLIM_DQ] >= r)
+			l->dq_tail = (l->dq_tail + RADIO_TXLIM_DQ - 1) % RADIO_TXLIM_DQ;
+		l->dq_val[l->dq_tail] = r;
+		l->dq_idx[l->dq_tail] = l->n;
+		l->dq_tail = (l->dq_tail + 1) % RADIO_TXLIM_DQ;
+		while (l->dq_idx[l->dq_head] <= l->n - (d + 1))
+			l->dq_head = (l->dq_head + 1) % RADIO_TXLIM_DQ;
+		m = l->dq_val[l->dq_head];
+		/* averaged over d: the gain is down when the sample needing it
+		 * leaves the delay line (d, plus the detector's delay) */
+		l->box += m - l->hist[l->pos];
+		l->hist[l->pos] = m;
+		if (++l->pos == d)
+			l->pos = 0;
+		if ((l->n & 0xfffff) == 0) {
+			/* the running sum anew now and then (rounding) */
+			l->box = 0.0;
+			for (k = 0; k < d; k++)
+				l->box += l->hist[k];
+		}
+		gb = l->box / d;
+		if (gb < l->g)
+			l->g = gb;
+		else
+			l->g += (gb - l->g) * l->rel_alpha;
+		if (l->g < l->g_min)
+			l->g_min = l->g;
+		if (l->g < 0.9999)
+			l->limited++;
+		o0 = l->dl[0][l->dl_pos];
+		o1 = l->dl[1][l->dl_pos];
+		l->dl[0][l->dl_pos] = s0[i];
+		l->dl[1][l->dl_pos] = s1 ? s1[i] : 0.0;
+		if (++l->dl_pos == dly)
+			l->dl_pos = 0;
+		s0[i] = o0 * l->g;
+		if (s1)
+			s1[i] = o1 * l->g;
+		l->n++;
+	}
+}
+
 int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency, const char *tx_wave_file, const char *rx_wave_file, const char *tx_audiodev, const char *rx_audiodev, enum modulation modulation, double bandwidth, double deviation, double modulation_index, double time_constant_us, double volume, int stereo, int rds, int rds2, int sca_67k, int sca_92k, int rds_debug, int rds_verbose, int am_compandor, int fm_compandor, int rds_force_rbds, const radio_opts_t *opts)
 {
 	int rc = -EINVAL;
@@ -1534,13 +1724,12 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 		 *
 		 * Stereo: composite = sum + pilot + diff*sin(2*theta) + rds*sin(3*theta).
 		 *   Sum and diff are on different subcarriers (baseband vs 38 kHz).
-		 *   Worst-case instantaneous: sum + diff + pilot + rds.
-		 *   To keep composite <= 1.0 would require clip = (1-pilot-rds)/2 = 0.42,
-		 *   which is far too aggressive. The ITU standard allows stereo composite
-		 *   to exceed +/-75 kHz momentarily -- this is inherent to pilot-tone stereo.
-		 *   We clip each channel at audio_budget, same as mono. The composite may
-		 *   briefly exceed 1.0 when sum and diff peak simultaneously, but this is
-		 *   standard-compliant and all receivers handle it. */
+		 *   Worst-case instantaneous: |sum| + |diff| + pilot + rds. BS.450
+		 *   2.2.3.5: the deviation may under no circumstances exceed +-75 kHz.
+		 *   So the limiter at the audio rate keeps |sum| + |diff| (the audio
+		 *   part's peak) below audio_budget, and the multiplex's audio part is
+		 *   held there as a last guard (radio_tx); the clipper per channel
+		 *   at audio_budget is left nothing (counted). */
 		clip_level = audio_budget;
 
 		/* Layer 2: Scale volume so 1kHz reference stays below clip threshold.
@@ -1870,27 +2059,19 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 	/* init emphasis */
 	if (radio->emphasis) {
 		double tau = time_constant_us / 1e6;
+		/* TX: the pre-emphasis is in the audio-rate FIR (radio_txf);
+		 * here the RX de-emphasis (restores the flat response) */
 		if (fm_fast_math_enabled()) {
-			/* Initialize separate TX and RX emphasis filters to prevent state corruption */
-			/* TX filters: pre-emphasis (boosts high frequencies before transmission) */
-			init_emphasis_fast(&radio->fm_emphasis_fast_tx[0], radio->signal_samplerate, tau, 12000.0);
-			/* RX filters: de-emphasis (restores flat frequency response after reception) */
 			init_emphasis_fast(&radio->fm_emphasis_fast_rx[0], radio->signal_samplerate, tau, 12000.0);
 			/* Initialize RX DC blocking filter (30 Hz cutoff - low enough to preserve bass) */
 			init_dc_filter_fast(&radio->rx_dc_filter[0], radio->signal_samplerate, DC_CUTOFF);
 			if (radio->stereo) {
-				init_emphasis_fast(&radio->fm_emphasis_fast_tx[1], radio->signal_samplerate, tau, 12000.0);
 				init_emphasis_fast(&radio->fm_emphasis_fast_rx[1], radio->signal_samplerate, tau, 12000.0);
 				init_dc_filter_fast(&radio->rx_dc_filter[1], radio->signal_samplerate, DC_CUTOFF);
 			}
 		} else {
-			/* time constant - convert from us to seconds */
-			/* TX filters: pre-emphasis */
-			init_emphasis(&radio->fm_emphasis_tx[0], radio->signal_samplerate, timeconstant2cutoff(time_constant_us), DC_CUTOFF, radio->audio_bandwidth);
-			/* RX filters: de-emphasis */
 			init_emphasis(&radio->fm_emphasis_rx[0], radio->signal_samplerate, timeconstant2cutoff(time_constant_us), DC_CUTOFF, radio->audio_bandwidth);
 			if (radio->stereo) {
-				init_emphasis(&radio->fm_emphasis_tx[1], radio->signal_samplerate, timeconstant2cutoff(time_constant_us), DC_CUTOFF, radio->audio_bandwidth);
 				init_emphasis(&radio->fm_emphasis_rx[1], radio->signal_samplerate, timeconstant2cutoff(time_constant_us), DC_CUTOFF, radio->audio_bandwidth);
 			}
 		}
@@ -1915,7 +2096,7 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 		radio->fm_compandor = fm_compandor;
 		if (fm_compandor) {
 			compandor_init();
-			setup_compandor(&radio->fm_compandor_state, radio->signal_samplerate, 1.0, 50.0);
+			setup_compandor(&radio->fm_compandor_state, radio->tx_audio_samplerate, 1.0, 50.0);	/* runs at the audio rate */
 			LOGP(DRADIO, LOGL_INFO, "FM compandor enabled (attack=1ms, recovery=50ms)\n");
 		}
 
@@ -2106,6 +2287,22 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 		goto error;
 	}
 
+	/* FM TX at the audio rate (radio.h): pre-emphasis + band limit, the
+	 * limiter: target 0.98 of the clip level (the true peak is
+	 * interpolated, the upsampling adds a little), release 10 ms (swept
+	 * 2 - 100 ms: shorter is better on transients - harpsichord ODG -0.16
+	 * at 2 ms, -0.22 at 10, -0.59 at 100 - longer on bass under limiting -
+	 * products -23.3, -25.2, -28.7 dB) */
+	if (radio->modulation == MODULATION_FM && radio->tx_audio_mode) {
+		radio->tx_fir = radio_txf_create(radio->tx_audio_samplerate, radio->emphasis ? time_constant_us : 0.0, radio->audio_bandwidth);
+		radio->tx_lim = radio_txlim_create(radio->tx_audio_samplerate, radio->clip_level * 0.98, 0.010);
+		if (!radio->tx_fir || !radio->tx_lim) {
+			LOGP(DRADIO, LOGL_ERROR, "No memory!!\n");
+			rc = -ENOMEM;
+			goto error;
+		}
+	}
+
 	/* signal buffers - separate TX and RX to prevent any potential race conditions */
 	radio->signal_buffer_size = buffer_size;
 	/* TX signal buffer: 3 channels (mono/stereo + temp) */
@@ -2155,6 +2352,13 @@ error:
 
 void radio_exit(radio_t *radio)
 {
+	if (radio->tx_lim && (radio->tx_lim->limited || radio->tx_clipper_hits || radio->tx_mpx_clipped))
+		LOGP(DRADIO, LOGL_NOTICE, "FM TX: limiter %ld samples below gain 1 (least %.3f), clipper %ld samples, multiplex limit %ld\n",
+		     radio->tx_lim->limited, radio->tx_lim->g_min, radio->tx_clipper_hits, radio->tx_mpx_clipped);
+	free(radio->tx_fir);
+	radio->tx_fir = NULL;
+	free(radio->tx_lim);
+	radio->tx_lim = NULL;
 	if (radio->audio_buffer) {
 		free(radio->audio_buffer);
 		radio->audio_buffer = NULL;
@@ -2569,6 +2773,18 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 		}
 	}
 
+	/* FM at the audio rate (radio.h): the compandor (an option), the
+	 * pre-emphasis with the 15 kHz band limit, the limiter last */
+	if (radio->tx_fir) {
+		if (radio->fm_compandor) {
+			compress_audio(&radio->fm_compandor_state, audio_samples[0], audio_num);
+			if (radio->stereo)
+				compress_audio(&radio->fm_compandor_state, audio_samples[1], audio_num);
+		}
+		radio_txf_process(radio->tx_fir, audio_samples[0], radio->stereo ? audio_samples[1] : NULL, audio_num);
+		radio_txlim_process(radio->tx_lim, audio_samples[0], radio->stereo ? audio_samples[1] : NULL, audio_num);
+	}
+
 #if 0 /* TX debug: Stage 3 */
 	/* === TX DEBUG: Stage 3 - After DC removal + volume === */
 	if (tx_debug_this_call) {
@@ -2603,35 +2819,27 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 	 * and modulate */
 	switch (radio->modulation) {
 	case MODULATION_FM:
-		/* Apply FM compandor (audio compressor) if enabled -- before pre-emphasis.
-		 * This raises average modulation depth to match commercial broadcast
-		 * loudness. Placed before pre-emphasis so the compressor sees flat
-		 * audio, not boosted HF. */
-		if (radio->fm_compandor) {
-			compress_audio(&radio->fm_compandor_state, signal_samples[0], signal_num);
-			if (radio->stereo)
-				compress_audio(&radio->fm_compandor_state, signal_samples[1], signal_num);
-		}
-
-		if (radio->emphasis) {
-			/* Use TX-only filters for pre-emphasis */
-			if (fm_fast_math_enabled())
-				pre_emphasis_fast(&radio->fm_emphasis_fast_tx[0], signal_samples[0], signal_num);
-			else
-				pre_emphasis(&radio->fm_emphasis_tx[0], signal_samples[0], signal_num);
-		}
-
+		/* compandor, pre-emphasis, band limit and limiter ran at the
+		 * audio rate (radio.h); the clipper stays as a guard, counted
+		 * (the limiter leaves it nothing) */
+		for (i = 0; i < signal_num; i++)
+			if (fabs(signal_samples[0][i]) > radio->clip_level)
+				radio->tx_clipper_hits++;
 		clipper_process(signal_samples[0], signal_num);
-		
+
 		if (radio->stereo) {
-			if (radio->emphasis) {
-				/* Use TX-only filters for pre-emphasis */
-				if (fm_fast_math_enabled())
-					pre_emphasis_fast(&radio->fm_emphasis_fast_tx[1], signal_samples[1], signal_num);
-				else
-					pre_emphasis(&radio->fm_emphasis_tx[1], signal_samples[1], signal_num);
-			}
+			for (i = 0; i < signal_num; i++)
+				if (fabs(signal_samples[1][i]) > radio->clip_level)
+					radio->tx_clipper_hits++;
 			clipper_process(signal_samples[1], signal_num);
+		} else {
+			/* mono: the audio held at the clip level (BS.450 2.2.3.5:
+			 * never beyond +-75 kHz; RDS is added within its budget) */
+			for (i = 0; i < signal_num; i++)
+				if (fabs(signal_samples[0][i]) > radio->clip_level) {
+					signal_samples[0][i] = (signal_samples[0][i] > 0.0) ? radio->clip_level : -radio->clip_level;
+					radio->tx_mpx_clipped++;
+				}
 		}
 
 #if 0 /* TX debug: Stage 5 - clipper */
@@ -2659,19 +2867,24 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 			for (i = 0; i < signal_num; i++) {
 				/* Add pilot tone only if Stereo */
 				if (radio->stereo) {
-					/* Add pilot (19 kHz) and stereo diff (38 kHz) */
+					/* pilot (19 kHz) and the difference on 38 kHz */
+					double s19, s38, sc_cos, a;
+
 					if (fm_fast_math_enabled()) {
-						double sc_sin, sc_cos;
-						/* 19 kHz pilot */
-						fm_fast_sincos(phase * (65536.0 / (2.0 * M_PI)), &sc_sin, &sc_cos);
-						signal_samples[0][i] += sc_sin * radio->pilot_level;
-						/* 38 kHz stereo subcarrier (2x pilot) */
-						fm_fast_sincos(phase * 2.0 * (65536.0 / (2.0 * M_PI)), &sc_sin, &sc_cos);
-						signal_samples[0][i] += signal_samples[1][i] * sc_sin;
+						fm_fast_sincos(phase * (65536.0 / (2.0 * M_PI)), &s19, &sc_cos);
+						fm_fast_sincos(phase * 2.0 * (65536.0 / (2.0 * M_PI)), &s38, &sc_cos);
 					} else {
-						signal_samples[0][i] += sin(phase) * radio->pilot_level;
-						signal_samples[0][i] += signal_samples[1][i] * sin(phase * 2);
+						s19 = sin(phase);
+						s38 = sin(phase * 2);
 					}
+					/* the audio part of the multiplex held at the clip
+					 * level (BS.450 2.2.3.5: never beyond +-75 kHz) */
+					a = signal_samples[0][i] + signal_samples[1][i] * s38;
+					if (fabs(a) > radio->clip_level) {
+						a = (a > 0.0) ? radio->clip_level : -radio->clip_level;
+						radio->tx_mpx_clipped++;
+					}
+					signal_samples[0][i] = a + s19 * radio->pilot_level;
 				}
 				
 				phase += phasestep;
