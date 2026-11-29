@@ -76,6 +76,8 @@ typedef struct station {
 	/* Signal meter (file-scope so tune callback can access it) */
 	signal_meter_t *meter;
 	int spectral_freq_idx;	/* index of our registered frequency in spectral measurement */
+	double level_cal;	/* FM: dBm of the channel at 0 dBFS (station_level_dbf()) */
+	int level_cal_set;
 
 	double frequency;
 	int dsp_samplerate;
@@ -1818,6 +1820,32 @@ static void paging_pipe_handler(station_t *s)
 	}
 }
 
+/* The signal level for the XDR client (dBf = dBm + 120). FM: the channel's
+ * power (time domain, dBFS) plus an offset set once, at the first known CNR:
+ * the noise (power - CNR) taken as thermal noise in 200 kHz with an 8 dB
+ * noise figure (-113 dBm). Relative values are exact; the absolute value is
+ * an estimate, too low where the antenna noise is above that (it is here).
+ * Before: the spectral meter's signal over a noise floor measured partly in
+ * the channel filter's stop band (101.5 MHz: "46.5 dBf" for a 21 dB CNR).
+ * Not FM: the spectral meter as before. */
+static double station_level_dbf(station_t *s)
+{
+	double p = signal_meter_get_raw_dbfs(s->meter), cnr = s->radio.rx_cnr.cnr_db;
+
+	if (s->radio.modulation != MODULATION_FM)
+		return signal_meter_get_level_dbf(s->meter);
+	if (p <= SIGNAL_METER_NO_VALUE + 1.0)
+		return SIGNAL_METER_NO_VALUE;
+	if (!s->level_cal_set) {
+		if (cnr < 0.0)
+			return SIGNAL_METER_NO_VALUE;
+		s->level_cal = (-174.0 + 10.0 * log10(200e3) + 8.0) - (p - cnr);
+		s->level_cal_set = 1;
+		LOGP(DRADIO, LOGL_INFO, "Signal level: 0 dBFS = %.1f dBm (estimated from the noise at CNR %.1f dB)\n", s->level_cal, cnr);
+	}
+	return p + s->level_cal + 120.0;
+}
+
 /* Start a station after the options and the SDR configuration: its radio,
  * meter, RDS files, paging, protocol servers and buffer. s->iq_rate is set.
  * The SDR is not open yet (sdr = NULL). Returns < 0 on error (the caller
@@ -2195,7 +2223,7 @@ static int station_poll(station_t *s, void *sdr)
 		 * station's own needs its spectral measurement (one per
 		 * process today, docs/RADIO-STATIONS.md) */
 		if (s->xdr_enabled) {
-			double sig = signal_meter_get_level_dbf(s->meter);
+			double sig = station_level_dbf(s);
 			/* stereo playing (the blend above 0), not only present (pilot locked) */
 			int is_stereo = s->radio.stereo && s->radio.rx_pilot_locked && !s->radio.rx_forced_mono && s->radio.rx_stereo_blend > 0.0;
 			rds_server_update_signal(&s->xdr_srv,
@@ -2251,7 +2279,7 @@ static int station_poll(station_t *s, void *sdr)
 
 		/* Feed signal level to XDR-GTK for periodic S reports */
 		if (s->xdr_enabled) {
-			double sig = signal_meter_get_level_dbf(s->meter);
+			double sig = station_level_dbf(s);
 			/* stereo playing (the blend above 0), not only present (pilot locked) */
 			int is_stereo = s->radio.stereo && s->radio.rx_pilot_locked && !s->radio.rx_forced_mono && s->radio.rx_stereo_blend > 0.0;
 			rds_server_update_signal(&s->xdr_srv,
