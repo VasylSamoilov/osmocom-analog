@@ -361,14 +361,15 @@ static const rds_field_def_t rds_group_15b_fields[] = {
 };
 
 /* ============================================================
- * Parity Check Matrix (IEC 62106 Annex B - Syndrome calc)
+ * Parity Check Matrix (EN 50067 Annex B, Figure B.3, row by row)
  *
  * Used for syndrome calculation in decoder.
- * Each entry corresponds to one bit position (25 down to 0).
+ * Row k is block bit 25 - k: bits 25..10 = data m15..m0, bits 9..0 =
+ * checkword c9..c0 (the order of transmission, MSB first).
  * ============================================================ */
 
 static const uint32_t rds_parity_check_matrix[26] = {
-	0x200,  /* bit 25 (MSB of data) */
+	0x200,  /* bit 25 = m15 (MSB of data) */
 	0x100,
 	0x080,
 	0x040,
@@ -377,8 +378,8 @@ static const uint32_t rds_parity_check_matrix[26] = {
 	0x008,
 	0x004,
 	0x002,
-	0x001,  /* bit 16 (LSB of data) */
-	0x2DC,  /* bit 15 (MSB of checkword) - IEC 62106 Table B.1 */
+	0x001,  /* bit 16 = m6 */
+	0x2DC,  /* bit 15 = m5 */
 	0x16E,
 	0x0B7,
 	0x287,
@@ -393,7 +394,7 @@ static const uint32_t rds_parity_check_matrix[26] = {
 	0x0F7,
 	0x2A7,
 	0x38F,
-	0x31B   /* bit 0 (LSB of checkword) */
+	0x31B   /* bit 0 = c0 (LSB of checkword) */
 };
 
 /* ============================================================
