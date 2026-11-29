@@ -2761,6 +2761,11 @@ int main(int argc, char *argv[])
 	if (num_stations > 1 && stations_refused() < 0)
 		return -EINVAL;
 
+	/* one FM station on its own band: the band's linear-phase channel filter
+	 * (sdr_set_rx_band_filter() below) replaces the FM demodulator's IIR */
+	if (num_stations == 1 && st->rx && st->modulation == MODULATION_FM)
+		st->radio_opts.rx_band_filtered = 1;
+
 	for (si = 0; si < num_stations; si++) {
 		station_log(&stations[si]);
 		rc = station_init(&stations[si], sdr);
@@ -2802,6 +2807,13 @@ int main(int argc, char *argv[])
 		sdr = sdr_open(0, NULL, tx_frequencies, rx_frequencies, am, 0, 0.0, st->iq_rate, st->buffer_size, 1.0, 0.0, 0.0, 0.0);
 		if (!sdr)
 			goto error;
+		if (st->radio_opts.rx_band_filtered) {
+			/* flat over the station's band (+-baseband extent, 90 %), stopped from 120 %:
+			 * +-115 / 154 kHz for stereo + RDS (synthetic: separation 58-75 dB) */
+			double half = st->radio.baseband_extent;
+			if (sdr_set_rx_band_filter(sdr, 0.9 * half, 1.2 * half) < 0)
+				goto error;
+		}
 		sdr_start(sdr);
 
 		/* Configure spectral measurement - center matches SDR tuned frequency */

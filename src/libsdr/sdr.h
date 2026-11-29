@@ -57,6 +57,7 @@ double sdr_get_tx_ppm(void);
 int sdr_set_tx_ppm(double ppm);
 double sdr_set_rx_trim(void *inst, int channel, double hz);
 void sdr_set_rx_bandwidth(void *inst, int channel, double hz);
+int sdr_set_rx_band_filter(void *inst, double pass_hz, double stop_hz);
 void calibrate_bias(void);
 int sdr_get_samplerate(void *inst);
 int sdr_set_rx_frequency(double frequency);
