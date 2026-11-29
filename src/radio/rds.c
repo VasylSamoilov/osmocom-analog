@@ -4879,7 +4879,7 @@ void rds_encoder_process(rds_encoder_t *rds, sample_t *samples, int num,
 			
 			/* 
 			 * Convert to bipolar NRZ for pulse shaping.
-			 * IEC 62106 S2.2: DBPSK uses +/-1 symbol levels.
+			 * EN 50067 1.6 (differential coding) and 1.7 (biphase symbols): +/-1 levels.
 			 * Polarity choice is arbitrary (either works due to differential encoding).
 			 */
 			rds->bit_history[0] = rds->last_diff_bit ? -1 : 1;
@@ -12421,7 +12421,7 @@ static inline double iir_lpf_step(rds_iir_filter_t *f, double input)
 	return out;
 }
 
-/* Differential Biphase Decoding (IEC 62106 S2.2)
+/* Differential Biphase Decoding (EN 50067 1.6 and 1.7)
  *
  * DBPSK demodulation with automatic phase alignment.
  *
@@ -12712,9 +12712,10 @@ void rds_decoder_reset(rds_decoder_t *rds)
 }
 
 /* RDS codec, bits to groups: one received bit into the block synchroniser
- * (search: a syndrome hit SYNC_THRESHOLD times at the same position;
- * flywheel: a block every 26 bits, lost after SYNC_LOSS_GROUPS groups
- * without a good block), the error correction and the group assembly; a
+ * (search: more than SYNC_THRESHOLD syndrome hits at the same position,
+ * from at least two different blocks; flywheel: a block every 26 bits,
+ * lost after SYNC_LOSS_GROUPS groups without a good block or with 43 of
+ * the last 45 blocks not exact), the error correction and the group assembly; a
  * complete group to rds_decode_group(). The one path of the demodulated
  * bits (rds_decoder_process) and of bitstream files (rds_decoder_feed_bit). */
 static void rds_block_valid(rds_decoder_t *rds, uint32_t reg);
