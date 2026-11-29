@@ -77,6 +77,7 @@ int resamp_init_band(resamp_t *r, int in_rate, int out_rate, double pass_hz, dou
 	n = (int)ceil((atten - 7.95) / (2.285 * dw)) + 1;
 	if (!(n & 1))
 		n++;
+	r->taps = n;
 	/* a multiple of P: equal phases; the extra taps are zero */
 	r->len = (n + r->p - 1) / r->p;
 	taps = r->len * r->p;
@@ -134,7 +135,7 @@ int resamp_need(const resamp_t *r, int m)
 	return (int)(((long long)r->phase + (long long)(m - 1) * r->q) / r->p) + 1;
 }
 
-/* outputs with phase + k q < n p */
+/* outputs with phase + k q < n p (none for a phase of n p or more) */
 int resamp_gives(const resamp_t *r, int n)
 {
 	long long lim = (long long)n * r->p - r->phase;
@@ -147,6 +148,25 @@ int resamp_gives(const resamp_t *r, int n)
 int resamp_max_out(const resamp_t *r)
 {
 	return (r->p + r->q - 1) / r->q;
+}
+
+/* the centre of h: (taps - 1) / 2 at the upsampled rate */
+double resamp_delay(const resamp_t *r)
+{
+	return (r->taps - 1) / 2.0 / r->p;
+}
+
+/* outputs at phase + k q: a larger phase takes them later in the input
+ * (a phase of p or more first takes inputs without output) */
+void resamp_shift(resamp_t *r, int units)
+{
+	if (units > 0)
+		r->phase += units;
+}
+
+void resamp_align(resamp_t *r)
+{
+	resamp_shift(r, (r->taps - 1) / 2);
 }
 
 int resamp_process(resamp_t *r, sample_t in_i, sample_t in_q, sample_t *out_i, sample_t *out_q)

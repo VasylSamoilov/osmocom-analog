@@ -30,6 +30,7 @@ typedef struct resamp {
 	int		ptr;		/* ring position */
 	double		*buf_i, *buf_q;	/* ring of len input samples, stored twice */
 	int		phase;		/* output position within the current input, in 1/p input samples */
+	int		taps;		/* of the filter designed (odd; its centre is the delay) */
 } resamp_t;
 
 int resamp_init(resamp_t *r, int in_rate, int out_rate);
@@ -46,5 +47,16 @@ int resamp_max_out(const resamp_t *r);
 int resamp_need(const resamp_t *r, int m);
 /* output samples that n more input samples give */
 int resamp_gives(const resamp_t *r, int n);
+
+/* Delay and alignment. The filter is linear phase: output k (from 0) is the
+ * input signal at time (k q - delay p) / p input samples, delay in input
+ * samples (the filter's centre, (taps - 1) / 2 of 1/p input samples). */
+double resamp_delay(const resamp_t *r);
+/* the outputs that follow taken units / p input samples later (units >= 0):
+ * the delay less by that */
+void resamp_shift(resamp_t *r, int units);
+/* before the first input: the delay taken out, output k is the input at
+ * time k q / p (exactly; the first outputs come once their centre is in) */
+void resamp_align(resamp_t *r);
 
 #endif /* _RESAMP_H */
