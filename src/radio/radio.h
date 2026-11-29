@@ -217,6 +217,9 @@ typedef struct radio {
 	iir_filter_t	tx_dc_removal[2];	/* AM/FM DC level removal */
 	radio_cnr_t	rx_cnr;			/* FM RX: carrier-to-noise from the multiplex */
 	int		rx_cnr_log;		/* samples since its last log line */
+	resamp_t	rx_chan_filt;		/* FM: linear-phase channel filter of the station's I/Q, when
+						 * the band is not filtered so already (several stations) */
+	int		rx_chan_filt_on;
 	radio_txf_t	*tx_fir;		/* FM: pre-emphasis + band limit at the audio rate (NULL: AM) */
 	radio_txlim_t	*tx_lim;		/* FM: the limiter after it */
 	long		tx_clipper_hits;	/* FM: samples above the clip level going into the clipper */
