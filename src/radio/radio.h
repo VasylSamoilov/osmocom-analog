@@ -3,6 +3,7 @@
 #include "../libfm/fm.h"
 #include "../libam/am.h"
 #include "../libchannels/resamp.h"
+#include "../libchannels/asrc.h"
 #include "../libcompandor/compandor.h"
 #include "../libpll/pll.h"
 #include "rds.h"
@@ -217,6 +218,11 @@ typedef struct radio {
 	iir_filter_t	tx_dc_removal[2];	/* AM/FM DC level removal */
 	radio_cnr_t	rx_cnr;			/* FM RX: carrier-to-noise from the multiplex */
 	int		rx_cnr_log;		/* samples since its last log line */
+	asrc_t		rx_asrc;		/* RX audio to the sound card: the SDR clock to the card's */
+	int		rx_asrc_on;
+	sample_t	*rx_asrc_buf[2];	/* its output */
+	int		rx_asrc_buf_size;
+	double		rx_asrc_log;		/* seconds since its last log line */
 	struct radio_conceal {			/* a gap in the RX audio to the sound card: a fade from the */
 		sample_t	last;		/* last sample delivered to silence (not the jitter buffer's */
 		double		gain;		/* repetition of its last frame: a buzz) */
