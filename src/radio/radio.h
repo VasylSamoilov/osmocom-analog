@@ -131,7 +131,10 @@ typedef struct afc_state {
 /* Station settings that are not radio_init() parameters (were file
  * statics in radio.c: one set per station now). radio_opts_init() gives
  * the defaults; radio_init() copies them into the radio. */
-enum { RX_STEREO_AUTO = 0, RX_STEREO_FULL, RX_STEREO_MONO };
+/* FM stereo reception: AUTO = high blend (the difference above 3 kHz faded out
+ * as the CNR falls), BLEND = the whole difference scaled, FULL, MONO */
+enum { RX_STEREO_AUTO = 0, RX_STEREO_FULL, RX_STEREO_MONO, RX_STEREO_BLEND };
+#define RADIO_HB_TAPS	255	/* high blend: linear-phase 3 kHz low-pass at 48 kHz (odd) */
 
 typedef struct radio_opts {
 	int		polyphase;		/* polyphase resampler instead of the linear one */
@@ -145,7 +148,7 @@ typedef struct radio_opts {
 	int		rds_ct;			/* Clock-Time groups */
 	int		tx, rx;			/* the station sends / receives: its RDS encoder / decoder
 						 * (neither set: from the SDR's TX-only / RX-only mode) */
-	int		rx_stereo_mode;		/* --rx-stereo: RX_STEREO_AUTO (blend from the CNR), _FULL, _MONO */
+	int		rx_stereo_mode;		/* --rx-stereo: RX_STEREO_AUTO (high blend), _BLEND, _FULL, _MONO */
 	int		rx_band_filtered;	/* the SDR filters the channel (linear phase): the FM
 						 * demodulator without its own I/Q filter */
 } radio_opts_t;
@@ -227,6 +230,11 @@ typedef struct radio {
 	double		rx_pilot_mag_avg;	/* IIR-smoothed pilot magnitude for threshold decisions */
 	double		rx_stereo_blend;	/* stereo blend factor from the CNR: 1.0=full stereo, 0.0=mono */
 	double		rx_blend_hold;		/* seconds before the blend may rise again */
+	double		rx_blend_cnr;		/* the control's effective CNR (dB) */
+	double		rx_blend_lo, rx_blend_hi; /* the difference below / above 3 kHz (0 .. 1) */
+	double		rx_hb_h[RADIO_HB_TAPS];	/* high blend low-pass (audio rate) */
+	sample_t	rx_hb_m[RADIO_HB_TAPS - 1], rx_hb_d[RADIO_HB_TAPS - 1]; /* sum / difference history */
+	int		rx_hb_init;
 	double		rx_input_snr_db;	/* external RF SNR estimate from signal meter */
 	int		rx_pilot_locked;	/* 1 = pilot locked, 0 = mono fallback */
 	int		rx_forced_mono;		/* 1 = force mono (B1 command), 0 = auto */
@@ -281,6 +289,8 @@ void rds_flip_rtplus_toggle(radio_t *radio);     /* key '3': flip item_toggle */
 
 /* Force mono mode (B1 command from XDR-GTK) */
 void radio_set_forced_mono(radio_t *radio, int forced);
+void radio_set_stereo_mode(radio_t *radio, int mode);
+const char *radio_stereo_mode_name(int mode);
 void radio_set_rx_snr(radio_t *radio, double snr_db);
 
 /* AFC control */

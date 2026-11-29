@@ -356,6 +356,13 @@ static void radio_setting_cb(const char *name, int val, void *arg)
 		/* B0 = auto stereo, B1 = forced mono */
 		radio_set_forced_mono(ctx->radio, val != 0);
 	}
+	if (name[0] == 'G' && ctx->radio->stereo) {
+		/* G<iMS><cEQ> (fm-dx-webserver): iMS on = highblend, off = blend; a
+		 * mode given on the command line (stereo, mono) is not changed */
+		int ims = (val / 10) % 10;
+		if (ctx->radio->opts.rx_stereo_mode == RX_STEREO_AUTO || ctx->radio->opts.rx_stereo_mode == RX_STEREO_BLEND)
+			radio_set_stereo_mode(ctx->radio, ims ? RX_STEREO_AUTO : RX_STEREO_BLEND);
+	}
 }
 
 static void radio_tx_tune_cb(int freq_khz, void *arg)
@@ -804,12 +811,16 @@ static void print_help(const char *arg0)
 	printf("        Larger values = slower but more stable tracking.\n");
 	printf("    --afc-max <Hz>\n");
 	printf("        Maximum AFC correction in Hz (default 5000).\n");
-	printf("    --rx-stereo auto | stereo | mono\n");
-	printf("        FM stereo reception (with -S). auto (default): the stereo blends to mono\n");
-	printf("        as the signal gets worse (the carrier-to-noise ratio measured in the\n");
-	printf("        multiplex: full stereo from 42 dB, mono at 35 dB and below, toward mono\n");
-	printf("        in 0.1 s, back after 3 s hold within 2 s, 3 dB hysteresis). stereo: full\n");
-	printf("        stereo whenever the pilot is locked. mono: always mono.\n");
+	printf("    --rx-stereo stereo | blend | highblend | mono\n");
+	printf("        FM stereo reception (with -S), from the signal quality (the carrier-to-\n");
+	printf("        noise ratio measured in the multiplex). stereo: full stereo whenever the\n");
+	printf("        pilot is locked, no blend. blend: the stereo fades to mono as the signal\n");
+	printf("        gets worse, full stereo from 42 dB, mono at 35 dB and below. highblend\n");
+	printf("        (default): the same, but the stereo above 3 kHz (most of the audible\n");
+	printf("        hiss) goes faster, gone at 38.5 dB. mono: always mono. Toward mono in\n");
+	printf("        0.1 s, back after a 3 s hold within 2 s, 1 dB hysteresis. Also at run\n");
+	printf("        time: key 'o' (this order), the web interface's iMS (on: highblend,\n");
+	printf("        off: blend) and its mono button.\n");
 	wave_rec_print_help();
 	logging_print_help();
 	sdr_config_print_help();
@@ -1446,14 +1457,16 @@ static int handle_options(int short_option, int argi, char **argv)
 		if (st->afc_tc_ms > 10000.0) st->afc_tc_ms = 10000.0;
 		break;
 	case OPT_RX_STEREO:
-		if (!strcasecmp(argv[argi], "auto"))
-			st->radio_opts.rx_stereo_mode = RX_STEREO_AUTO;
-		else if (!strcasecmp(argv[argi], "stereo"))
+		if (!strcasecmp(argv[argi], "stereo"))
 			st->radio_opts.rx_stereo_mode = RX_STEREO_FULL;
+		else if (!strcasecmp(argv[argi], "blend"))
+			st->radio_opts.rx_stereo_mode = RX_STEREO_BLEND;
+		else if (!strcasecmp(argv[argi], "highblend"))
+			st->radio_opts.rx_stereo_mode = RX_STEREO_AUTO;
 		else if (!strcasecmp(argv[argi], "mono"))
 			st->radio_opts.rx_stereo_mode = RX_STEREO_MONO;
 		else {
-			fprintf(stderr, "--rx-stereo: auto, stereo or mono, not '%s'\n", argv[argi]);
+			fprintf(stderr, "--rx-stereo: stereo, blend, highblend or mono, not '%s'\n", argv[argi]);
 			return -EINVAL;
 		}
 		break;
@@ -3011,6 +3024,15 @@ next_char:
 			goto next_char;
 		case 'b':
 			calibrate_bias();
+			goto next_char;
+		case 'o':
+			/* FM stereo mode: stereo, blend, highblend, mono, ... */
+			if (st->rx && st->stereo) {
+				static const int order[4] = { RX_STEREO_FULL, RX_STEREO_BLEND, RX_STEREO_AUTO, RX_STEREO_MONO };
+				int k;
+				for (k = 0; k < 4 && order[k] != st->radio.opts.rx_stereo_mode; k++);
+				radio_set_stereo_mode(&st->radio, order[(k + 1) % 4]);
+			}
 			goto next_char;
 		case 'd':
 			/* dump RDS status */
