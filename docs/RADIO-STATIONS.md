@@ -460,9 +460,13 @@ paging case runs 12 s
    - opts5c: the 5 wide stations at 1.92 MS/s are still refused (no bank
      fits).
 
-   Seen in both apps alike: with zero noise the receiver loses about 64
-   RDS groups during the encoder's start-up warmup (with noise none). Open,
-   to find next.
+   Seen in both apps alike: with zero noise the receiver lost about 64
+   RDS groups during the encoder's start-up warmup (with noise none).
+   Found and fixed in the RDS decoder (2026-11-29): the biphase reading
+   frame changed after sync and gave one bit twice (cf3dcec), and the
+   block sync's acquisition and loss rules let a one-bit-shifted block C
+   hold the false lock (a5afd3b, b0429cf, 0518133; EN 50067 Annex C and
+   M.2.1.5.2).
 7. Per-station retune.
 8. B210 run (cable loopback) (done, 2026-11-26, the user allowed the
    radio): b210_multi.sh (~/.cache/sdrangel-rp-rates/lo), the four
