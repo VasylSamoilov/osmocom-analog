@@ -107,6 +107,7 @@ typedef struct sender {
 } sender_t;
 
 extern sender_t *sender_head;
+extern int sender_start_failed;
 extern int cant_recover;
 extern int check_channel;
 

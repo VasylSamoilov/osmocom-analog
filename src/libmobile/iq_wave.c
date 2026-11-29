@@ -36,16 +36,13 @@
  * channels of one run share the same time. */
 static void *iq_wave_clock_owner = NULL;
 
-/* Global config — set from main_mobile option parsing */
-const char *iq_read_rx_wave = NULL;
+/* Global config — set from main_mobile option parsing (reading an IQ file: --sdr-rx-file, libsdr) */
 const char *iq_write_rx_wave = NULL;
-const char *iq_read_tx_wave = NULL;
 const char *iq_write_tx_wave = NULL;
 
 int iq_wave_is_active(void)
 {
-	return (iq_read_rx_wave || iq_write_rx_wave ||
-		iq_read_tx_wave || iq_write_tx_wave);
+	return (iq_write_rx_wave || iq_write_tx_wave);
 }
 
 /* Per-channel state for FM/AM demod/mod */
@@ -71,9 +68,7 @@ typedef struct iq_wave {
 	struct iq_wave_chan *chan;
 
 	/* IQ wave file I/O */
-	wave_play_t	wave_rx_play;	/* IQ RX playback */
 	wave_rec_t	wave_rx_rec;	/* IQ RX recording */
-	wave_play_t	wave_tx_play;	/* IQ TX playback */
 	wave_rec_t	wave_tx_rec;	/* IQ TX recording */
 
 	/* scratch buffers for IQ ↔ baseband conversion */
@@ -87,10 +82,6 @@ typedef struct iq_wave {
 	/* TX timing: track how many samples have been written vs read */
 	int		tx_write_pos;
 	int		tx_read_pos;
-
-	/* RX EOF flag and padding */
-	int		rx_eof;
-	int		rx_pad_remaining;	/* padding samples after EOF */
 } iq_wave_t;
 
 void *iq_wave_open(int direction, const char *audiodev, double *tx_frequency,
@@ -199,24 +190,6 @@ void *iq_wave_open(int direction, const char *audiodev, double *tx_frequency,
 			goto error;
 		}
 	}
-	if (iq_read_rx_wave) {
-		int iq_samplerate = samplerate;
-		int iq_channels = 2;
-		wave_play_opts_t opts = { .iq = 1 };
-		rc = wave_create_playback_opts(&iq->wave_rx_play, iq_read_rx_wave,
-					  &iq_samplerate, &iq_channels, 1.0, &opts);
-		if (rc < 0) {
-			LOGP(DSDR, LOGL_ERROR, "Failed to open IQ RX wave file!\n");
-			goto error;
-		}
-		if (iq_samplerate != samplerate) {
-			LOGP(DSDR, LOGL_ERROR, "IQ RX wave sample rate %d does not match DSP rate %d!\n",
-			     iq_samplerate, samplerate);
-			goto error;
-		}
-		LOGP(DSDR, LOGL_NOTICE, "Reading IQ RX from: %s (rate=%d)\n",
-		     iq_read_rx_wave, iq_samplerate);
-	}
 	if (iq_write_tx_wave) {
 		rc = wave_create_record(&iq->wave_tx_rec, iq_write_tx_wave,
 					samplerate, 2, 1.0);
@@ -225,20 +198,6 @@ void *iq_wave_open(int direction, const char *audiodev, double *tx_frequency,
 			goto error;
 		}
 	}
-	if (iq_read_tx_wave) {
-		int iq_samplerate = samplerate;
-		int iq_channels = 2;
-		wave_play_opts_t opts = { .iq = 1 };
-		rc = wave_create_playback_opts(&iq->wave_tx_play, iq_read_tx_wave,
-					  &iq_samplerate, &iq_channels, 1.0, &opts);
-		if (rc < 0) {
-			LOGP(DSDR, LOGL_ERROR, "Failed to open IQ TX wave file!\n");
-			goto error;
-		}
-		LOGP(DSDR, LOGL_NOTICE, "Reading IQ TX from: %s (rate=%d)\n",
-		     iq_read_tx_wave, iq_samplerate);
-	}
-
 	if (!iq_wave_clock_owner)
 		iq_wave_clock_owner = iq;
 
@@ -267,9 +226,7 @@ void iq_wave_close(void *inst)
 		iq_wave_clock_owner = NULL;
 
 	/* destroy wave files */
-	wave_destroy_playback(&iq->wave_rx_play);
 	wave_destroy_record(&iq->wave_rx_rec);
-	wave_destroy_playback(&iq->wave_tx_play);
 	wave_destroy_record(&iq->wave_tx_rec);
 
 	/* destroy per-channel demod/mod */
@@ -303,58 +260,13 @@ int iq_wave_read(void *inst, sample_t **samples, int num, int channels,
 	iq_wave_t *iq = (iq_wave_t *)inst;
 	float *buff = iq->iq_buff;
 	sample_t *spl_list[2] = { iq->wavespl0, iq->wavespl1 };
-	int count, c, s, ss;
+	int c, s, ss;
 
 	if (num > iq->buffer_size)
 		num = iq->buffer_size;
 
-	/* read IQ samples from wave file */
-	if (iq->wave_rx_play.fp || iq->rx_eof) {
-		if (iq->rx_eof) {
-			/* EOF already hit - feed silence padding so decoder
-			 * can finish processing the last frame */
-			if (iq->rx_pad_remaining <= 0) {
-				LOGP(DSDR, LOGL_NOTICE, "IQ RX padding exhausted, quitting.\n");
-				return -EPERM;
-			}
-			count = (num < iq->rx_pad_remaining) ? num : iq->rx_pad_remaining;
-			memset(spl_list[0], 0, count * sizeof(sample_t));
-			memset(spl_list[1], 0, count * sizeof(sample_t));
-			iq->rx_pad_remaining -= count;
-			num = count;
-			goto demod;
-		}
-		count = wave_read(&iq->wave_rx_play, spl_list, num);
-		if (count == 0 && iq->wave_rx_play.left == 0) {
-			/* File exhausted - start padding with silence for
-			 * one FLEX frame (1.875s) so the decoder can finish
-			 * processing any partially-received frame */
-			iq->rx_eof = 1;
-			iq->rx_pad_remaining = iq->samplerate * 2;
-			LOGP(DSDR, LOGL_NOTICE, "IQ RX wave EOF - padding %d samples for decoder flush.\n",
-			     iq->rx_pad_remaining);
-			count = (num < iq->rx_pad_remaining) ? num : iq->rx_pad_remaining;
-			memset(spl_list[0], 0, count * sizeof(sample_t));
-			memset(spl_list[1], 0, count * sizeof(sample_t));
-			iq->rx_pad_remaining -= count;
-			num = count;
-			goto demod;
-		}
-		if (count == 0) {
-			/* buffer temporarily empty, return silence */
-			return 0;
-		}
-		num = count;
-		/* interleave into float IQ buffer */
-demod:
-		for (s = 0, ss = 0; s < num; s++) {
-			buff[ss++] = (float)spl_list[0][s];
-			buff[ss++] = (float)spl_list[1][s];
-		}
-	} else {
-		/* no RX wave file — return silence */
-		memset(buff, 0, num * 2 * sizeof(float));
-	}
+	/* nothing is received (an IQ file to read: --sdr-rx-file, the IQ file device) */
+	memset(buff, 0, num * 2 * sizeof(float));
 
 	/* record raw IQ if requested */
 	if (iq->wave_rx_rec.fp) {
@@ -423,16 +335,6 @@ int iq_wave_write(void *inst, sample_t **samples, uint8_t **power, int num,
 			spl_list[1][s] = buff[ss++];
 		}
 		wave_write(&iq->wave_tx_rec, spl_list, num);
-	}
-
-	/* replace IQ from playback file if requested */
-	if (iq->wave_tx_play.fp) {
-		sample_t *spl_list[2] = { iq->wavespl0, iq->wavespl1 };
-		wave_read(&iq->wave_tx_play, spl_list, num);
-		for (s = 0, ss = 0; s < num; s++) {
-			buff[ss++] = (float)spl_list[0][s];
-			buff[ss++] = (float)spl_list[1][s];
-		}
 	}
 
 	iq->tx_write_pos += num;

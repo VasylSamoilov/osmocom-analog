@@ -71,6 +71,7 @@ static int start_time_given;	/* --start-time */
 static int main_mobile_exit_code = 0;
 /* the loop got as far as running (its checks passed, audio or SDR open and started) */
 static int main_mobile_ran = 0;
+static int main_mobile_loop_entered = 0;	/* main_mobile_loop() called (its start may fail) */
 int dsp_samplerate = 48000;
 double dsp_interval = 1.0;
 int dsp_buffer = 50;
@@ -349,6 +350,9 @@ void main_mobile_exit(void)
 	 * cleanup, the channels and the device, is done before this call) */
 	if (main_mobile_exit_code)
 		exit(main_mobile_exit_code);
+	/* the start failed (a transceiver, the SDR, the audio, a recording that exists ...): exit 1 */
+	if (sender_start_failed || (main_mobile_loop_entered && !main_mobile_ran))
+		exit(1);
 }
 
 void main_mobile_set_number_check_valid(const char *(*check_valid)(const char *))
@@ -993,6 +997,8 @@ void main_mobile_loop(const char *name, int *quit, void (*myhandler)(void), cons
 	int c;
 	int rc;
 	int batch, no_tty;
+
+	main_mobile_loop_entered = 1;
 
 	if (!got_init) {
 		fprintf(stderr, "main_mobile_init was not called, please fix!\n");
