@@ -200,7 +200,7 @@ static void nco_block_iq(channelizer_t *ch, const float *iq, sample_t *i, sample
 
 int channelizer_rx_need(const channelizer_t *ch, int want)
 {
-	int m = want - ch->fifo_len, s, n;
+	int m = want - ch->fifo_len + ch->skip, s, n;
 
 	if (m <= 0)
 		return 0;
@@ -242,6 +242,10 @@ int channelizer_rx_process(channelizer_t *ch, const float *iq, int n, int want, 
 	 * straight to the caller, the rest kept */
 	if (ch->offset == 0.0 && ch->hb_stages == 0 && !ch->use_resamp) {
 		for (s = 0; s < n; s++) {
+			if (ch->skip) {
+				ch->skip--;
+				continue;
+			}
 			if (give < want) {
 				out_i[give] = iq[2 * s];
 				out_q[give] = iq[2 * s + 1];
@@ -282,8 +286,12 @@ int channelizer_rx_process(channelizer_t *ch, const float *iq, int n, int want, 
 		wq = ch->work2_q;
 		count = r;
 	}
-	/* to the caller up to want, the rest kept */
+	/* to the caller up to want, the rest kept (aligned: the first dropped) */
 	for (s = 0; s < count; s++) {
+		if (ch->skip) {
+			ch->skip--;
+			continue;
+		}
 		if (give < want) {
 			out_i[give] = wi[s];
 			out_q[give] = wq[s];
@@ -328,9 +336,160 @@ int channelizer_tx_process(channelizer_t *ch, const sample_t *in_i, const sample
 		t = aq; aq = bq; bq = t;
 	}
 	nco_block(ch, ai, aq, count);
+	/* aligned: the first dropped */
+	if (ch->skip) {
+		st = (ch->skip < count) ? ch->skip : count;
+		ch->skip -= st;
+		ai += st;
+		aq += st;
+		count -= st;
+	}
 	for (s = 0; s < count; s++) {
 		iq[2 * s] += ai[s];
 		iq[2 * s + 1] += aq[s];
 	}
 	return count;
+}
+
+/*
+ * delay and alignment
+ */
+
+#define DELAY_OUT	4096	/* samples at the lower rate looked at: far more than any stage's delay */
+#define DELAY_BLOCK	4096
+
+/* the centroid (in output samples) of the response to an impulse at input
+ * sample 0, through a channelizer of the same rates, the resampler's phase
+ * moved by shift (an impulse response of linear phase stages: its centroid
+ * is its delay) */
+static double measure(const channelizer_t *ref, int shift)
+{
+	channelizer_t ch;
+	sample_t *oi = NULL, *oq = NULL, *ii = NULL, *iq0 = NULL;
+	float *buf = NULL;
+	double s = 0.0, sk = 0.0;
+	long long got = 0, limit, fed = 0;
+	int want, n, i;
+
+	if (init_common(&ch, ref->sdr_rate, ref->dsp_rate, 0.0, 0.0, DELAY_BLOCK, ref->tx) < 0)
+		return NAN;
+	if (ch.use_resamp)
+		resamp_shift(&ch.resamp, shift);
+	want = ref->tx ? channelizer_tx_max(&ch, DELAY_BLOCK) : DELAY_BLOCK;
+	oi = calloc(want, sizeof(*oi));
+	oq = calloc(want, sizeof(*oq));
+	ii = calloc(DELAY_BLOCK, sizeof(*ii));
+	iq0 = calloc(DELAY_BLOCK, sizeof(*iq0));
+	buf = calloc(2 * (size_t)want, sizeof(*buf));
+	if (!oi || !oq || !ii || !iq0 || !buf) {
+		s = 0.0;
+		goto out;
+	}
+	limit = ref->tx ? (long long)DELAY_OUT * ref->sdr_rate / ref->dsp_rate : DELAY_OUT;
+	while (got < limit) {
+		if (ref->tx) {
+			ii[0] = (fed == 0) ? 1.0 : 0.0;
+			memset(buf, 0, 2 * (size_t)want * sizeof(*buf));
+			n = channelizer_tx_process(&ch, ii, iq0, DELAY_BLOCK, buf);
+			for (i = 0; i < n; i++) {
+				s += buf[2 * i];
+				sk += (double)(got + i) * buf[2 * i];
+			}
+		} else {
+			memset(buf, 0, 2 * (size_t)DELAY_BLOCK * sizeof(*buf));
+			if (fed == 0)
+				buf[0] = 1.0;
+			n = channelizer_rx_process(&ch, buf, DELAY_BLOCK, want, oi, oq);
+			for (i = 0; i < n; i++) {
+				s += oi[i];
+				sk += (double)(got + i) * oi[i];
+			}
+		}
+		fed += DELAY_BLOCK;
+		got += n;
+	}
+out:
+	free(oi);
+	free(oq);
+	free(ii);
+	free(iq0);
+	free(buf);
+	channelizer_exit(&ch);
+	return (s != 0.0) ? sk / s : NAN;
+}
+
+double channelizer_delay(const channelizer_t *ch)
+{
+	double d = measure(ch, ch->align_shift);
+
+	/* RX: the zeros put in first are a delay of whole SDR samples */
+	if (!ch->tx)
+		d += (double)ch->align_prefix * ch->dsp_rate / ch->sdr_rate;
+	return d - ch->align_skip;
+}
+
+double channelizer_align(channelizer_t *ch)
+{
+	double d, frac, step;
+	int shift = 0, z = 0, skip;
+
+	d = measure(ch, 0);
+	if (!isfinite(d))
+		return NAN;
+	/* the resampler's phase: shift / p of its input later, its outputs are
+	 * shift / q of its output samples earlier in the signal; RX its outputs
+	 * are the channel's, TX 2^k SDR samples each */
+	if (ch->use_resamp) {
+		step = ch->tx ? (double)(1 << ch->hb_stages) / ch->resamp.q : 1.0 / ch->resamp.q;
+		frac = d - floor(d);
+		shift = (int)lround(frac / step);
+		/* RX: a whole output sample (q) is the drop's */
+		if (shift > 0 && (ch->tx || shift < ch->resamp.q)) {
+			resamp_shift(&ch->resamp, shift);
+			ch->align_shift = shift;
+			d = measure(ch, shift);
+			if (!isfinite(d))
+				return NAN;
+		}
+	}
+	/* RX: zeros first, a whole SDR sample is dsp / sdr of an output; up to
+	 * the next whole output sample */
+	if (!ch->tx) {
+		frac = d - floor(d);
+		z = (int)lround((1.0 - frac) * ch->sdr_rate / ch->dsp_rate);
+		if (z >= (int)lround((double)ch->sdr_rate / ch->dsp_rate))
+			z = 0;
+		d += (double)z * ch->dsp_rate / ch->sdr_rate;
+	}
+	skip = (int)lround(d);
+	if (skip < 0)
+		skip = 0;
+	ch->skip = ch->align_skip = skip;
+	if (z) {
+		float *zero = calloc(2 * (size_t)ch->max_block, sizeof(*zero));
+		int n;
+
+		if (!zero)
+			return NAN;
+		ch->align_prefix = z;
+		/* the outputs they give are the first, dropped */
+		while (z > 0) {
+			n = (z > ch->max_block) ? ch->max_block : z;
+			channelizer_rx_process(ch, zero, n, 0, NULL, NULL);
+			z -= n;
+		}
+		free(zero);
+		/* the NCO's phase 0 at the first input sample (zeros do not care) */
+		ch->nco_i = 1.0;
+		ch->nco_q = 0.0;
+	}
+	/* TX: the NCO shifts after the stages, its phase 0 at the first output
+	 * given (its sample 'skip') */
+	if (ch->tx && skip) {
+		double phi = -2.0 * M_PI * ch->offset / ch->sdr_rate * skip;
+
+		ch->nco_i = cos(phi);
+		ch->nco_q = sin(phi);
+	}
+	return d - skip;
 }

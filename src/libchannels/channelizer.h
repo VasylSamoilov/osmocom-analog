@@ -54,6 +54,11 @@ typedef struct channelizer {
 	sample_t	*work2_i, *work2_q;
 	sample_t	*fifo_i, *fifo_q;	/* RX: output samples kept for the next call */
 	int		fifo_len, fifo_size;
+	/* alignment (channelizer_align(); all 0 without) */
+	int		skip;			/* first output samples still to drop */
+	int		align_skip;		/* dropped in all */
+	int		align_shift;		/* the resampler's phase moved by */
+	int		align_prefix;		/* RX: zero SDR rate samples put in before the input */
 } channelizer_t;
 
 /* max_block: RX most SDR rate samples per call, TX most DSP rate samples per
@@ -78,5 +83,21 @@ int channelizer_rx_need(const channelizer_t *ch, int want);
  * have room for channelizer_tx_max(ch, n). */
 int channelizer_tx_process(channelizer_t *ch, const sample_t *in_i, const sample_t *in_q, int n, float *iq);
 int channelizer_tx_max(const channelizer_t *ch, int n);
+
+/* Delay and alignment. The stages are linear phase: output k (from 0) is the
+ * input signal at time k - delay, in output samples (RX: DSP rate, TX: SDR
+ * rate), the shift to or from 0 Hz aside. The delay is measured (an impulse
+ * through a channelizer of the same rates and alignment), with what
+ * channelizer_align() did. */
+double channelizer_delay(const channelizer_t *ch);
+/* After init, before the first sample: the delay taken out, output sample k
+ * is the input at time k (RX: input sample k * sdr / dsp, TX: DSP sample
+ * k * dsp / sdr). The whole output samples dropped, the fraction by the
+ * resampler's phase and (RX) whole SDR rate samples of zeros put in first;
+ * the NCO's phase 0 at time 0 (TX: at the first output given). Returns the
+ * delay left (a fraction of an output sample: RX within half an SDR sample,
+ * TX within half of the resampler's step), or NAN if it cannot be measured.
+ * Without it, the channelizer works as before. */
+double channelizer_align(channelizer_t *ch);
 
 #endif /* _CHANNELIZER_H */
