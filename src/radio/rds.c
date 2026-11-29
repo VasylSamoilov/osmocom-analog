@@ -12488,7 +12488,8 @@ static int rds_biphase_decode(rds_decoder_t *rds, double acc)
 	 * to 1 gave the same pair's bit twice (the next pair starts one dump
 	 * after the last bit). That pair is skipped now; the change from 1 to
 	 * 0 leaves three dumps to the next bit and loses none. */
-	if (rds->biphase_counter == 0 || (!rds->frame_settled && rds->biphase_counter == FRAME_FIRST_DECISION)) {
+	if ((rds->frame_settled && rds->biphase_counter == 0)
+	 || (!rds->frame_settled && rds->biphase_counter == FRAME_FIRST_DECISION)) {
 		/* Prefer frame with FEWER errors */
 		if (rds->total_errors[1 - rds->reading_frame] < rds->total_errors[rds->reading_frame]) {
 			rds->reading_frame = 1 - rds->reading_frame;
