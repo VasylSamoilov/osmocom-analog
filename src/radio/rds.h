@@ -2687,6 +2687,8 @@ typedef struct rds_decoder {
 	int		biphase_counter;	/* Counter for phase ambiguity check */
 	int		reading_frame;		/* 0 or 1 (phase alignment) */
 	int		total_errors[2];	/* Error counters for both phases */
+	int		frame_settled;		/* the first frame decision made: bits from then on */
+	int		frame_skip;		/* a 0 -> 1 frame change: the next pair would repeat the bit just given */
 	
 	/* Bit recovery */
 	int		last_diff_bit;		/* Last differential bit for decoding */
