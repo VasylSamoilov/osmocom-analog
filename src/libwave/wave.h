@@ -1,4 +1,6 @@
 
+#include <sys/types.h>	/* dev_t */
+
 /* sample encodings of a file (the bytes decode and encode with libsample's sample_raw) */
 enum wave_encoding {
 	WAVE_ENC_NONE = 0,
@@ -132,7 +134,7 @@ void wave_rec_rotate_all(void);
 int wave_parse_size(const char *text, uint64_t *bytes);
 int wave_parse_duration(const char *text, double *seconds);
 /* the shared options of the apps: --rec-split-time <time>, --rec-split-size <size>, --rec-split-align */
-enum { WAVE_REC_OPT_SPLIT_TIME, WAVE_REC_OPT_SPLIT_SIZE, WAVE_REC_OPT_SPLIT_ALIGN };
+enum { WAVE_REC_OPT_SPLIT_TIME, WAVE_REC_OPT_SPLIT_SIZE, WAVE_REC_OPT_SPLIT_ALIGN, WAVE_REC_OPT_NO_SPACE_CHECK };
 int wave_rec_option(int which, const char *arg);
 void wave_rec_print_help(void);
 int wave_create_playback(wave_play_t *play, const char *filename, int *samplerate_p, int *channels_p, double max_deviation);
@@ -163,6 +165,33 @@ typedef struct wave_info {
 	double		start_time;	/* seconds since 1970 (UTC), 0 if not known */
 } wave_info_t;
 int wave_get_info(wave_play_t *play, wave_info_t *info);
+/*
+ * Free space. A check before writing, grouped per filesystem, and an estimate of how long it lasts while
+ * recording (the rates of all recordings on one filesystem summed). --no-space-check turns both off (a
+ * compressing or network filesystem); an actual full disk or write error still ends the program.
+ */
+#define WAVE_SPACE_MARGIN	(64ULL << 20)	/* kept free: refused below it, a recording stops below it */
+typedef struct wave_space_req {
+	const char	*path;		/* file to write; a new file: its folder is checked; "-" or a pipe: not known */
+	uint64_t	bytes;		/* total size with the container overhead, 0 = not known (streaming) */
+	double		bytes_per_s;	/* for the estimate of how long it lasts */
+} wave_space_req_t;
+/* logs "<needed> needed, <free> free on <mount>" (known sizes) or "<free> free on <mount>, lasts ~h:mm at
+ * <rate> MB/s" (streaming) per filesystem; -ENOSPC if one has less than needed + WAVE_SPACE_MARGIN; 0 if off */
+int wave_space_check(const wave_space_req_t *req, int n);
+/* bytes besides the samples: WAV (RIFF, JUNK/ds64, fmt, fact, auxi if centre_freq, pad, legacy: the empty
+ * chunks after the data), .sdriq 32, SigMF its .sigmf-meta (at most 1024), raw 0 */
+uint64_t wave_container_overhead(enum wave_container_type container, enum wave_encoding encoding, int channels, double centre_freq, uint64_t data_bytes, int legacy);
+/* free bytes, filesystem and mount point of where path is (or will be); -ENOTSUP: stdout or a pipe.
+ * Test hook: the environment variable WAVE_TEST_FREE=<size> gives the free space. */
+int wave_space_free(const char *path, uint64_t *free_bytes, dev_t *dev, char *mount, size_t mount_size);
+void wave_space_estimate_log(int level, const char *mount, uint64_t free_bytes, double bytes_per_s);
+/* "12.3 GB": 1000 based, as wave_parse_size() */
+const char *wave_space_text(char *buf, size_t size, uint64_t bytes);
+/* on (default) / off (--no-space-check) */
+void wave_space_check_set(int on);
+int wave_space_check_is_on(void);
+
 /* A failed recording (full disk, write error) is critical: fn is called once from the file thread (as a
  * signal handler: only set the main loop's quit flag); the program shuts down normally and its exit status
  * is made 1 at exit (atexit). The file is finished as far as it was written. */

@@ -89,6 +89,12 @@ struct wave_rec_priv {
 	uint64_t	split_base;	/* after a failed split: the next automatic one counts from here */
 	int		split_failures;
 	int		in_overflow;	/* wave_write(): dropping samples now */
+	/* free space */
+	int		space_on;	/* registered: the estimate and its warnings */
+	dev_t		space_dev;
+	char		space_mount[256];
+	int		space_warned;	/* 1: under 1 h, 2: under 10 min, 3: under 1 min */
+	double		space_info_at;	/* recording time of the next estimate at INFO */
 	uint64_t	disk_next;	/* pos of the next free space check */
 	int		stream_warned;
 };
@@ -223,6 +229,9 @@ int wave_rec_option(int which, const char *arg)
 	case WAVE_REC_OPT_SPLIT_ALIGN:
 		split_align_default = 1;
 		return 0;
+	case WAVE_REC_OPT_NO_SPACE_CHECK:
+		wave_space_check_set(0);
+		return 0;
 	}
 	return -EINVAL;
 }
@@ -251,6 +260,12 @@ void wave_rec_print_help(void)
 	printf("    --rec-split-align\n");
 	printf("        The files start at multiples of --rec-split-time of the clock (300 s:\n");
 	printf("        :00, :05, :10 ...).\n");
+	printf("    --no-space-check\n");
+	printf("        Each recording logs how long the free space lasts at the rate of all\n");
+	printf("        recordings on that filesystem, warns at 1 h, 10 min and 1 min left, and\n");
+	printf("        stops (the program ends) when less than 64 MiB are free. This turns it\n");
+	printf("        off (compressing or network filesystems); a write that fails still ends\n");
+	printf("        the program.\n");
 }
 
 void wave_rec_rotate_all(void)
@@ -749,13 +764,50 @@ static void fatal(wave_rec_t *rec, int error)
 }
 
 /* free space on the file's disk; below the margin the recording ends with its file finished */
+/* the free space checked each WAVE_DISK_CHECK bytes, at least every 10 s of samples */
+static uint64_t disk_step(wave_rec_t *rec)
+{
+	uint64_t ten_s = (uint64_t)rec->samplerate * frame_bytes(rec) * 10;
+
+	return (ten_s < WAVE_DISK_CHECK) ? ten_s : WAVE_DISK_CHECK;
+}
+
 static int disk_full(wave_rec_t *rec)
 {
+	struct wave_rec_priv *priv = rec->priv;
 	struct statvfs sv;
+	uint64_t free_bytes, test;
+	double rate, left, t;
+	char a[32];
 
-	if (rec->stream || fstatvfs(fileno(rec->fp), &sv) < 0)
+	/* --no-space-check: only an actual write error ends it */
+	if (rec->stream || !wave_space_check_is_on() || fstatvfs(fileno(rec->fp), &sv) < 0)
 		return 0;
-	return (uint64_t)sv.f_bavail * sv.f_frsize < WAVE_DISK_MARGIN;
+	free_bytes = (uint64_t)sv.f_bavail * sv.f_frsize;
+	/* test hook: the free space given, less what was written since */
+	if (getenv("WAVE_TEST_FREE") && wave_parse_size(getenv("WAVE_TEST_FREE"), &test) == 0)
+		free_bytes = (test > priv->pos) ? test - priv->pos : 0;
+	if (free_bytes < WAVE_DISK_MARGIN)
+		return 1;
+	/* how long it lasts at the rates of all recordings on this filesystem */
+	if (priv->space_on) {
+		rate = wave_space_rate(priv->space_dev);
+		if (rate > 0) {
+			left = (free_bytes - WAVE_DISK_MARGIN) / rate;
+			t = (double)(priv->pos / frame_bytes(rec)) / rec->samplerate;
+			if ((left < 60.0 && priv->space_warned < 3) || (left < 600.0 && priv->space_warned < 2) || (left < 3600.0 && priv->space_warned < 1)) {
+				priv->space_warned = (left < 60.0) ? 3 : (left < 600.0) ? 2 : 1;
+				LOGP(DWAVE, LOGL_NOTICE, "WAVE file: free space lasts less than %s: %s free on %s.\n",
+					(left < 60.0) ? "1 min" : (left < 600.0) ? "10 min" : "1 h", wave_space_text(a, sizeof(a), free_bytes), priv->space_mount);
+			}
+			/* every 10 min of recording */
+			if (t >= priv->space_info_at) {
+				wave_space_estimate_log(LOGL_INFO, priv->space_mount, free_bytes, rate);
+				priv->space_info_at = t + 600.0;
+			}
+		}
+	}
+	return 0;
 }
 
 static void *record_child(void *arg)
@@ -769,7 +821,7 @@ static void *record_child(void *arg)
 	/* auxiliary (a file, not the radio): not the radio path's priority it inherited */
 	radio_priority_normal();
 	priv->rotate_seen = __atomic_load_n(&rotate_count, __ATOMIC_RELAXED);
-	priv->disk_next = WAVE_DISK_CHECK;
+	priv->disk_next = disk_step(rec);
 	while (1) {
 		readp = rec->buffer_readp;
 		writep = __atomic_load_n(&rec->buffer_writep, __ATOMIC_ACQUIRE);
@@ -823,7 +875,7 @@ static void *record_child(void *arg)
 		}
 		/* low disk: stop cleanly */
 		if (priv->pos >= priv->disk_next) {
-			priv->disk_next = priv->pos + WAVE_DISK_CHECK;
+			priv->disk_next = priv->pos + disk_step(rec);
 			if (disk_full(rec)) {
 				LOGP(DWAVE, LOGL_ERROR, "Less than %llu MB free on the disk: recording to '%s' stopped (%.3f s in it).\n",
 					WAVE_DISK_MARGIN >> 20, priv->name, (double)(rec->data_bytes / frame_bytes(rec)) / rec->samplerate);
@@ -864,6 +916,8 @@ static void record_free(wave_rec_t *rec)
 	free(rec->buffer);
 	rec->buffer = NULL;
 	if (priv) {
+		if (priv->space_on)
+			wave_space_unregister(rec);
 		free(priv->pattern);
 		free(priv->split_name);
 		free(priv->req_name);
@@ -964,6 +1018,22 @@ static int record_open(wave_rec_t *rec, const char *filename, int samplerate, in
 	rec->stream = stream;
 	if (stream)
 		rec->trailer = 0;
+
+	/* how long the free space lasts (the rates of all recordings on this filesystem) */
+	if (!stream && wave_space_check_is_on()) {
+		uint64_t free_bytes;
+		if (wave_space_free(priv->name, &free_bytes, &priv->space_dev, priv->space_mount, sizeof(priv->space_mount)) == 0) {
+			double rate, left;
+			wave_space_register(rec, priv->space_dev, (double)samplerate * rec->bytes * channels);
+			priv->space_on = 1;
+			priv->space_info_at = 600.0;
+			rate = wave_space_rate(priv->space_dev);
+			wave_space_estimate_log(LOGL_NOTICE, priv->space_mount, free_bytes, rate);
+			/* the warnings when it crosses 1 h, 10 min, 1 min: the ones already under at the start are not */
+			left = (free_bytes > WAVE_DISK_MARGIN) ? (free_bytes - WAVE_DISK_MARGIN) / rate : 0.0;
+			priv->space_warned = (left < 60.0) ? 3 : (left < 600.0) ? 2 : (left < 3600.0) ? 1 : 0;
+		}
+	}
 
 	rec->buffer_size = wave_ring_size(samplerate, rec->bytes * channels);
 	rec->buffer = calloc(rec->buffer_size, 1);
