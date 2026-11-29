@@ -289,6 +289,7 @@ static double running_median(const float *values, int count)
 static void *calib_sdr;		/* libsdr instance, the whole band (channels = 0) */
 static int calib_sdr_chunk;	/* its buffer_size: most samples per sdr_read() */
 static int calib_rate;		/* its rate (sleeps while the ring fills) */
+static int calib_ended;		/* the input (an IQ file) has ended */
 
 void calibrate_set_sdr(void *sdr, int buffer_size)
 {
@@ -310,6 +311,12 @@ static int receive_iq(float *buffer, int max_samples)
 	if (max_samples <= 0)
 		return 0;
 	got = sdr_read(calib_sdr, (sample_t **)(void *)buffer, max_samples, 0, NULL);
+	/* an IQ file device played out: no more samples, the run ends with what it has */
+	if (got <= 0 && sdr_finished()) {
+		if (!calib_ended)
+			LOGP(DSDR, LOGL_NOTICE, "The IQ file has ended: the calibration ends with what is measured.\n");
+		calib_ended = 1;
+	}
 	return (got < 0) ? 0 : got;
 }
 
@@ -411,6 +418,8 @@ static int receive_iq_blocking(float *buffer, int max_samples)
 			idle = 0.0;
 			continue;
 		}
+		if (calib_ended)
+			break;
 		double wait = (calib_rate > 0) ? (double)(max_samples - total) / calib_rate : 0.001;
 		if (wait > 0.02)
 			wait = 0.02;
@@ -1517,7 +1526,8 @@ static int measure_window(int max_rate, calibrate_config_t *config,
 		double tc = cpu_sec(CLOCK_THREAD_CPUTIME_ID);
 		int got = receive_iq_blocking(band, block);
 		if (got <= 0) {
-			LOGP(DSDR, LOGL_ERROR, "No samples from the SDR\n");
+			if (!calib_ended)
+				LOGP(DSDR, LOGL_ERROR, "No samples from the SDR\n");
 			rc = -EIO;
 			break;
 		}
@@ -1844,7 +1854,8 @@ static int measure_window_lte(int max_rate, calibrate_config_t *config, double c
 			break;
 		int got = receive_iq_blocking(band, block);
 		if (got <= 0) {
-			LOGP(DSDR, LOGL_ERROR, "No samples from the SDR\n");
+			if (!calib_ended)
+				LOGP(DSDR, LOGL_ERROR, "No samples from the SDR\n");
 			rc = -EIO;
 			break;
 		}
@@ -2223,6 +2234,11 @@ static int calibrate_lte_band(int *samplerate, calibrate_config_t *config, const
 		return 0;
 	}
 	while (!*stop) {
+		/* an IQ file that has ended: nothing more to measure */
+		if (calib_ended) {
+			*stop = 1;
+			break;
+		}
 		arfcn_power_t *ents[SDR_ENGINE_MAX_CHAIN];
 		int first = -1, k = 0, pk;
 		double centre = 0.0;
@@ -2368,6 +2384,11 @@ int calibrate_auto(int samplerate, calibrate_config_t *config, calibrate_result_
 		}
 		since_confirmed = 0;
 		while (!stop) {
+			/* an IQ file that has ended: nothing more to measure */
+			if (calib_ended) {
+				stop = 1;
+				break;
+			}
 			arfcn_power_t *ents[SDR_ENGINE_MAX_CHAN];
 			int k = 0, i, first = -1;
 
@@ -2379,15 +2400,27 @@ int calibrate_auto(int samplerate, calibrate_config_t *config, calibrate_result_
 			if (first < 0 || result->num_cells >= CALIB_MAX_CELLS)
 				break;
 			double centre = window_centre(list, n, first, reach, per_window);
-			fixed_centre(&centre);
+			/* a fixed centre (an IQ file): what is out of its reach never comes in; the file's
+			 * DC is the recorder's (a carrier there was at its LO, e.g. a B210 with its offset),
+			 * no guard: what the file has is measured */
+			int fixed = fixed_centre(&centre);
+			double guard = fixed ? 0.0 : DC_GUARD_HZ;
+
+			if (fixed) {
+				for (i = 0; i < n; i++)
+					if (!list[i].done && fabs(list[i].freq - centre) > reach)
+						list[i].done = 1;
+			}
 			/* the strongest first, then the next strongest in reach */
 			for (i = first; i < n && k < per_window && result->num_cells + k < CALIB_MAX_CELLS; i++) {
 				if (list[i].done || fabs(list[i].freq - centre) > reach
-				 || fabs(list[i].freq - centre) < DC_GUARD_HZ)
+				 || fabs(list[i].freq - centre) < guard)
 					continue;
 				ents[k++] = &list[i];
 				list[i].done = 1;
 			}
+			if (!k)
+				continue;
 			int rc = measure_window(samplerate, config, centre, ents, k,
 						&result->cells[result->num_cells],
 						meter.done ? NULL : &meter, t_start, start_info);
