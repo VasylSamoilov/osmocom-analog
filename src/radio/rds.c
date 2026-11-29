@@ -13126,7 +13126,10 @@ void rds_decoder_process(rds_decoder_t *rds, sample_t *samples, int num,
 	(void)pilot_phase;
 	(void)pilot_phasestep;
 	int i;
-	const double FC_TOLERANCE = 12.0;
+	/* the subcarrier's range: 57 kHz +-6 Hz is the standard's, but real
+	 * stations send their RDS 14 Hz low (their encoder not locked to the
+	 * pilot); receive tolerant */
+	const double FC_TOLERANCE = 50.0;
 	const int n1 = rds->fe_n1, n2 = rds->fe_n2;
 	const double nco_step = 2.0 * M_PI * rds->fe_d / rds->samplerate;
 
