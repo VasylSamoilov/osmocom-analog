@@ -37,6 +37,10 @@ int resamp_init(resamp_t *r, int in_rate, int out_rate);
 /* the same with own band edges (Hz): flat to pass_hz, atten from stop_hz on
  * (what folds or images onto 0 .. pass_hz must lie beyond stop_hz) */
 int resamp_init_band(resamp_t *r, int in_rate, int out_rate, double pass_hz, double stop_hz, double atten);
+/* no rate change (P = Q = 1): a linear phase low-pass of the same design at
+ * rate, flat to pass_hz, atten from stop_hz on; one output per input
+ * (resamp_process() returns 1), delay resamp_delay() */
+int resamp_init_filter(resamp_t *r, int rate, double pass_hz, double stop_hz, double atten);
 void resamp_exit(resamp_t *r);
 
 /* One input sample; writes 0 or more output samples (at most
