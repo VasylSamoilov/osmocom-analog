@@ -2663,10 +2663,7 @@ static int stations_sdr_open(void **sdr_p, int any_rx, int any_tx)
 		sdr_engine_t *e;
 
 		/* a device with its own centre (an IQ file): the stations are offsets from it */
-		if (sdr_device_centre(0, &centre) == 0 && any_tx) {
-			fprintf(stderr, "Several stations on an IQ file device: it has no TX (the TX file device comes next), leave -T out.\n");
-			return -EINVAL;
-		}
+		sdr_device_centre(0, &centre);
 
 		LOGP(DSDR, LOGL_NOTICE, "%d stations on one SDR, centre %.6f MHz\n", num_stations, centre / 1e6);
 		/* the usable band of the device (libsdr's table, as sdr.c), no
@@ -2961,7 +2958,7 @@ int main(int argc, char *argv[])
 			usleep(250);
 		/* an IQ file device: played out (exit 0), or failed */
 		if (sdr_finished()) {
-			LOGP(DSDR, LOGL_NOTICE, "The IQ file has been read, quitting.\n");
+			LOGP(DSDR, LOGL_NOTICE, "The IQ file device has ended (read, or the time written), quitting.\n");
 			break;
 		}
 		if (sdr_fatal()) {

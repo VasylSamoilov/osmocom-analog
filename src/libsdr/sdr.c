@@ -480,6 +480,7 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 	double bandwidth;
 	double tx_center_frequency = 0.0, rx_center_frequency = 0.0;
 	int rx_file = sdr_file_rx_active();	/* the RX device is an IQ file: its centre, no LO plan */
+	int tx_file = (sdr_config->tx_file != NULL);	/* the TX device is an IQ file: no LO plan, no DC */
 	int rc;
 	int c;
 
@@ -565,6 +566,10 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 			memset(&sdr->lo_rx, 0, sizeof(sdr->lo_rx));
 			rx_fits = 1;
 		}
+		if (tx_file) {
+			memset(&sdr->lo_tx, 0, sizeof(sdr->lo_tx));
+			tx_fits = 1;
+		}
 		/* the channel placement below moves a program's own channels off the DC (a narrow
 		 * strip, under 2 kHz on the B210), a band program's band too; a backend's clients and
 		 * osmoradio's stations stay where they are asked to be */
@@ -572,7 +577,7 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 			LOGP(DSDR, LOGL_NOTICE, "TX: %d S/s is above the master clock / 4 of the device (%s): no LO offset, the LO in the middle of the band (its DC: a few kHz at the centre frequency, keep channels off it; the IQ mirror of a strong channel about 42 dB down on the other side).\n", sdr->tx_rate, sdr->rule_tx->name);
 		if (!rx_given && rx_frequency && !rx_fits)
 			LOGP(DSDR, LOGL_NOTICE, "RX: %d S/s is above the master clock / 4 of the device (%s): no LO offset, the LO in the middle of the band (its DC: a few kHz at the centre frequency, keep channels off it; the IQ mirror of a strong channel about 42 dB down on the other side).\n", sdr->rx_rate, sdr->rule_rx->name);
-		if (tx_frequency)
+		if (tx_frequency && !tx_file)
 			LOGP(DSDR, LOGL_INFO, "TX: LO offset %.0f Hz%s (%s)%s\n", sdr->lo_tx.lo_offset,
 			     sdr_tx_is_rpitx() ? "" : (sdr->lo_tx.lo_outside ? ": the LO outside the band sent" : ": the DC in the band sent, kept off the channels"),
 			     sdr_tx_is_rpitx() ? "rpitx: no LO" : (tx_given ? "given" : "automatic"),
@@ -582,7 +587,7 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 			     sdr->lo_rx.lo_outside ? ": the LO outside the band received" : ": the DC in the band received, kept off the channels",
 			     rx_given ? "given" : "automatic",
 			     sdr->lo_rx.band_no_room ? "; no room to move the band off the DC, it stays at the centre" : "");
-		if (sdr->lo_tx.band_no_room || sdr->lo_rx.band_no_room)
+		if ((sdr->lo_tx.band_no_room && !sdr_config->rx_only) || (sdr->lo_rx.band_no_room && !sdr_config->tx_only))
 			LOGP(DSDR, LOGL_NOTICE, "The band (%d S/s) is too wide for the SDR rate to move it off the DC: the DC is in the middle of it. A higher SDR rate, or an LO offset the device applies, avoids that.\n", samplerate);
 	}
 
@@ -827,6 +832,9 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 		 * rpitx makes the carrier directly, it has no DC offset */
 		if (channels == 1 && !sdr->paging_channel && sdr_tx_is_rpitx()) {
 			LOGP(DSDR, LOGL_INFO, "rpitx: the carrier is the channel frequency.\n");
+		} else if (tx_file) {
+			/* an IQ file: no DC to keep off, the centre in the middle of the channels */
+			LOGP(DSDR, LOGL_INFO, "TX: the IQ file's centre %.6f MHz, in the middle of the channels.\n", tx_center_frequency / 1e6);
 		} else if (channels == 1 && !sdr->paging_channel) {
 			/* simple: just move off the center by two times half of the bandwidth */
 			tx_center_frequency -= 2.0 * bandwidth / 2.0;
@@ -1219,12 +1227,6 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 	tx_driver = 0;
 	rx_driver = 0;
 
-	if (rx_file) {
-		/* the IQ file is the RX device (sdr_configure() allows no other device with it) */
-		if (rx_frequency)
-			rx_driver = 8;
-		file_sdr = sdr;
-	} else
 	if (sdr_config->split_mode) {
 		/* Split mode: open TX and RX devices independently, possibly with different drivers */
 #ifdef HAVE_UHD
@@ -1327,6 +1329,16 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 		}
 #endif
 	}
+	/* an IQ file as a direction's device (the other one live, split mode, or a file too) */
+	if (rx_file && rx_frequency) {
+		rx_driver = 8;
+		file_sdr = sdr;
+	}
+	if (tx_file && tx_frequency) {
+		if (sdr_file_tx_open(sdr->tx_rate, tx_center_frequency) < 0)
+			goto error;
+		tx_driver = 8;
+	}
 
 	/* Initialize SDR status monitoring */
 	sdr_status_init(channels, 1.0);
@@ -1422,6 +1434,9 @@ long sdr_rx_settle(void *inst, double settle_sec)
 	int avail, last = 0;
 
 	if (!sdr || !sdr->thread_read.buffer)
+		return 0;
+	/* an IQ file: a retune is a new offset, nothing to settle, nothing dropped */
+	if (rx_driver == 8)
 		return 0;
 	while (1) {
 		/* the ring's samples so far: dropped (the read side owns out) */
@@ -1680,6 +1695,17 @@ static void *sdr_write_child(void *arg)
 	while (sdr->thread_write.running) {
 		if (sdr->use_engine) {
 			num = eng_chunk;
+			/* a TX file written fast: only what the program has made (no silence put in) */
+			if (tx_driver == 8 && sdr_file_fast()) {
+				int room = sdr_engine_tx_room(&sdr->engine);
+
+				if (room < eng_step) {
+					usleep(100);
+					continue;
+				}
+				if (room < num)
+					num = room / eng_step * eng_step;
+			}
 			if (!sdr_tx_device_paced()) {
 				int want = 0;
 #ifdef HAVE_UHD
@@ -1793,6 +1819,9 @@ send_it:
 		if (tx_driver == 3)
 			rpitx_send(sdr->thread_write.buffer2, num);
 #endif
+		/* an IQ file: written at the rate's time (real time) or at once (fast) */
+		if (tx_driver == 8)
+			sdr_file_tx_send(sdr->thread_write.buffer2, num);
 		pace_samples += num;
 
 		/* Device TX events and pacing check, every 100 ms */
@@ -2080,6 +2109,11 @@ int sdr_start(void *inst)
 		sdr_file_rx_start();
 		rc = 0;
 	}
+	if (tx_driver == 8) {
+		sdr_file_tx_start();
+		if (rx_driver == 0 || rx_driver == 8)
+			rc = 0;
+	}
 	if (rc < 0)
 		return rc;
 
@@ -2172,6 +2206,8 @@ void sdr_close(void *inst)
 #endif
 	if (rx_driver == 8)
 		sdr_file_rx_close();
+	if (tx_driver == 8)
+		sdr_file_tx_close();
 	file_sdr = NULL;
 
 	tx_driver = 0;
@@ -2327,6 +2363,9 @@ int sdr_write(void *inst, sample_t **samples, uint8_t **power, int num, enum pag
 			for (c = 0; c < channels && c < SDR_STATUS_MAX_CHANNELS; c++)
 				chan_tx_freq[c] = sdr->chan[c].tx_frequency;
 			sdr_status_tx_accumulate(NULL, 0, power, num, channels, sdr->amplitude, chan_tx_freq);
+			/* a TX file read fast without an RX file: the clock follows what is sent */
+			if (tx_driver == 8 && rx_driver != 8)
+				sdr_file_clock_advance(num, sdr->samplerate);
 			return num;
 		}
 		sent = total;
@@ -2415,6 +2454,9 @@ int sdr_write(void *inst, sample_t **samples, uint8_t **power, int num, enum pag
 		sdr->thread_write.in = in;
 	}
 
+	/* a TX file written fast without an RX file: the clock follows what is sent */
+	if (tx_driver == 8 && rx_driver != 8)
+		sdr_file_clock_advance(num, sdr->samplerate);
 	/* the caller counts in DSP rate samples */
 	return num;
 }
@@ -2659,7 +2701,10 @@ void sdr_server_poll(void *inst)
  * should end with, 0: it works */
 int sdr_finished(void)
 {
-	return rx_driver == 8 && sdr_file_rx_ended() && !sdr_file_rx_failed();
+	/* the RX file played out (it ends a run), else a TX file at its --sdr-file-seconds */
+	if (rx_driver == 8)
+		return sdr_file_rx_ended() && !sdr_file_rx_failed();
+	return tx_driver == 8 && sdr_file_tx_ended();
 }
 
 int sdr_device_centre(int tx, double *centre)
@@ -2756,6 +2801,9 @@ static int sdr_tx_device_paced(void)
 	if (tx_driver == 3)
 		return rpitx_tx_device_paced();
 #endif
+	/* an IQ file: its write waits for the samples' time (or the program, fast) */
+	if (tx_driver == 8)
+		return 1;
 	return 0;
 }
 

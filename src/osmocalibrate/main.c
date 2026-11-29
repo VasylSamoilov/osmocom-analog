@@ -775,6 +775,13 @@ int main(int argc, char *argv[])
 			open_centre = 0.5 * (config.bands[b].f_lo + config.bands[b].f_hi);
 			break;
 		}
+	/* an IQ file device: its centre (the windows are offsets in its band, the rest out of reach) */
+	{
+		double c;
+
+		if (sdr_device_centre(0, &c) == 0)
+			open_centre = c;
+	}
 	if (rate_given && dev->max_rate && samplerate > dev->max_rate) {
 		fprintf(stderr, "--sdr-samplerate %d: above %.2f MS/s on %s: %s. Use %.2f MS/s or less.\n",
 			samplerate, dev->max_rate / 1e6, dev->name, dev->why, dev->max_rate / 1e6);

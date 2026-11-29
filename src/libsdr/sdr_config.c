@@ -129,8 +129,21 @@ void sdr_config_print_help(void)
 	printf("        the file (auxi, .sdriq, SigMF), else from its name (SDR#, HDSDR, SDR++,\n");
 	printf("        GQRX), else --sdr-file-centre; none: an error. The channels are offsets\n");
 	printf("        from it, anywhere in the file's band (centre +- rate / 2). The rate is\n");
-	printf("        the file's. Nothing is sent (RX only). At the end the program stops\n");
-	printf("        (exit 0), the last samples decoded.\n");
+	printf("        the file's. --sdr-ppm: the recorder's crystal error (not corrected when\n");
+	printf("        it recorded): the centre scaled by it. At the end the program stops\n");
+	printf("        (exit 0), the last samples decoded. Without a TX device nothing is\n");
+	printf("        sent (RX only); a live TX device with it: --sdr-tx-uhd, --sdr-tx-soapy,\n");
+	printf("        --sdr-tx-rpitx (its rate:\n");
+	printf("        --sdr-tx-samplerate, else --sdr-samplerate, else the DSP rate).\n");
+	printf("    --sdr-tx-file <file>\n");
+	printf("        An IQ file is the TX device: every channel at its offset, their sum\n");
+	printf("        (scaled so it does not clip) with its centre frequency and start time:\n");
+	printf("        WAV 16 bit with auxi (--sdr-file-format cf32: float), .sdriq, SigMF\n");
+	printf("        (.sigmf-data), or raw by the extension (.cs16, .cf32, .cu8 ...). The\n");
+	printf("        rate: the RX file's, else --sdr-samplerate, else the DSP rate. Without an\n");
+	printf("        RX device nothing is received (TX only); a live RX device with it:\n");
+	printf("        --sdr-rx-uhd, --sdr-rx-soapy, --sdr-rx-rtl. A file to transmit on a\n");
+	printf("        live device: osmoconvert -i <file> -o sdr.\n");
 	printf("    --sdr-file-centre <Hz>\n");
 	printf("        The IQ file's centre frequency; wins over the file's (logged).\n");
 	printf("    --sdr-file-format <type>\n");
@@ -143,7 +156,8 @@ void sdr_config_print_help(void)
 	printf("    --sdr-file-loop\n");
 	printf("        At the end the file (or list) again, without a gap.\n");
 	printf("    --sdr-file-seconds <time>\n");
-	printf("        Only this much of the file (seconds, or with s, m, h).\n");
+	printf("        Only this much of the RX file (seconds, or with s, m, h); a TX file\n");
+	printf("        without an RX file: this much is written, then the program stops.\n");
 	printf("    --sdr-swap-links\n");
 	printf("        Swap RX and TX frequencies for loopback tests over the air.\n");
 	printf("    --sdr-timestamps 1 | 0\n");
@@ -382,6 +396,7 @@ void sdr_config_print_hotkeys(void)
 #define	OPT_SDR_FILE_PACE	1564
 #define	OPT_SDR_FILE_LOOP	1565
 #define	OPT_SDR_FILE_SECONDS	1566
+#define	OPT_SDR_TX_FILE		1567
 
 void sdr_config_add_options(void)
 {
@@ -458,6 +473,7 @@ void sdr_config_add_options(void)
 	option_add(OPT_SDR_IQ_STATUS, "sdr-iq-status", 1);
 	option_add(OPT_SDR_REALTIME, "sdr-realtime", 1);
 	option_add(OPT_SDR_RX_FILE, "sdr-rx-file", 1);
+	option_add(OPT_SDR_TX_FILE, "sdr-tx-file", 1);
 	option_add(OPT_SDR_FILE_CENTRE, "sdr-file-centre", 1);
 	option_add(OPT_SDR_FILE_FORMAT, "sdr-file-format", 1);
 	option_add(OPT_SDR_FILE_PACE, "sdr-file-pace", 1);
@@ -479,8 +495,8 @@ static const struct { int opt; const char *name; } rx_hw_options[] = {
 	{ OPT_SDR_TUNE_ARGS, "--sdr-tune-args" }, { OPT_SDR_LO_OFFSET, "--sdr-lo-offset" }, { OPT_SDR_BANDWIDTH, "--sdr-bandwidth" },
 	{ OPT_SDR_RX_ANTENNA, "--sdr-rx-antenna" }, { OPT_SDR_CLOCK_SOURCE, "--sdr-clock-source" }, { OPT_SDR_RX_GAIN, "--sdr-rx-gain" },
 	{ OPT_SDR_TIMESTAMPS, "--sdr-timestamps" }, { OPT_SDR_RX_BANDWIDTH, "--sdr-rx-bandwidth" }, { OPT_SDR_RX_LO_OFFSET, "--sdr-rx-lo-offset" },
-	{ OPT_SDR_UPCONVERTER, "--sdr-upconverter" }, { OPT_SDR_RX_UPCONVERTER, "--sdr-rx-upconverter" }, { OPT_SDR_PPM, "--sdr-ppm" },
-	{ OPT_SDR_RX_PPM, "--sdr-rx-ppm" }, { OPT_SDR_CLOCK_TRIM, "--sdr-clock-trim" }, { OPT_SDR_RTL_CORRECTION, "--sdr-rtl-correction" },
+	{ OPT_SDR_UPCONVERTER, "--sdr-upconverter" }, { OPT_SDR_RX_UPCONVERTER, "--sdr-rx-upconverter" },
+	{ OPT_SDR_CLOCK_TRIM, "--sdr-clock-trim" }, { OPT_SDR_RTL_CORRECTION, "--sdr-rtl-correction" },
 	{ OPT_SDR_RTL_BIAS_TEE, "--sdr-rtl-bias-tee" }, { OPT_SDR_RTL_DIRECT_SAMPLING, "--sdr-rtl-direct-sampling" },
 };
 
@@ -577,6 +593,10 @@ int sdr_config_handle_options(int short_option, int argi, char **argv)
 	case OPT_SDR_RX_FILE:
 		/* more than once: a list; the command line replaces the config file's */
 		sdr_config->rx_file = wave_name_option(sdr_config->rx_file, argv, argi, &rx_file_source);
+		use_sdr = 1;
+		break;
+	case OPT_SDR_TX_FILE:
+		sdr_config->tx_file = options_strdup(argv[argi]);
 		use_sdr = 1;
 		break;
 	case OPT_SDR_FILE_CENTRE:
@@ -866,47 +886,104 @@ int sdr_configure(int samplerate)
 		return 1;
 	}
 
-	/* an IQ file as the RX device (sdr_file.c): its rate, its centre; what is sent goes nowhere */
-	if (sdr_config->rx_file) {
-		int rc;
+	/* an IQ file as a direction's device (sdr_file.c): RX its rate and centre, TX the summed band with
+	 * its centre; the other direction a file too, none, or live (split: --sdr-tx-uhd ... / --sdr-rx-rtl ...) */
+	if (sdr_config->rx_file || sdr_config->tx_file) {
+		int rx_live = sdr_config->rx_uhd || sdr_config->rx_soapy || sdr_config->rx_rtl
+			|| (sdr_config->rx_device_args && sdr_config->rx_device_args[0]);
+		int tx_live = sdr_config->tx_uhd || sdr_config->tx_soapy
+#ifdef HAVE_RPITX
+			|| sdr_config->tx_rpitx
+#endif
+			|| (sdr_config->tx_device_args && sdr_config->tx_device_args[0]);
+		static int logged;
+		int rc, rate;
 
 		if (sdr_config->backend) {
-			fprintf(stderr, "--sdr-rx-file is the device: no --sdr-backend with it\n");
+			fprintf(stderr, "An IQ file device (--sdr-rx-file, --sdr-tx-file) is the device: no --sdr-backend with it\n");
 			exit(1);
 		}
-		if (have_unified_driver || have_split_driver || (sdr_config->rx_device_args && sdr_config->rx_device_args[0])
-		 || (sdr_config->tx_device_args && sdr_config->tx_device_args[0])) {
-			fprintf(stderr, "--sdr-rx-file is the RX device: no other SDR device with it (a live TX device with an RX file comes later)\n");
+		if (have_unified_driver) {
+			fprintf(stderr, "With an IQ file device the live one is given by its direction: --sdr-tx-uhd, --sdr-tx-soapy, --sdr-tx-rpitx (TX) or --sdr-rx-uhd, --sdr-rx-soapy, --sdr-rx-rtl (RX)\n");
 			exit(1);
 		}
-		if (sdr_config->tx_only) {
-			fprintf(stderr, "--sdr-rx-file receives: not with --sdr-tx-only\n");
+		if ((sdr_config->rx_file && rx_live) || (sdr_config->tx_file && tx_live)) {
+			fprintf(stderr, "One device per direction: --sdr-rx-file and a live RX device, or --sdr-tx-file and a live TX device, are two\n");
 			exit(1);
 		}
-		if (sdr_config->write_iq_tx_wave)
-			LOGP(DSDR, LOGL_NOTICE, "IQ file device: there is no TX, --write-iq-tx-wave does nothing.\n");
-		rc = sdr_file_rx_open();
-		if (rc < 0)
-			exit(1);
-		if (sdr_config->sdr_samplerate_given && sdr_config->samplerate != sdr_file_rx_rate() && !sdr_config->file_format) {
-			fprintf(stderr, "--sdr-samplerate %d: the IQ file has %d S/s\n", sdr_config->samplerate, sdr_file_rx_rate());
+		if (sdr_config->file_fast && (rx_live || tx_live)) {
+			fprintf(stderr, "--sdr-file-pace fast: not with a live device (it has its own pace)\n");
 			exit(1);
 		}
-		if (sdr_config->hw_ignored)
+		if ((sdr_config->rx_file && sdr_config->tx_only) || (sdr_config->tx_file && sdr_config->rx_only)) {
+			fprintf(stderr, "--sdr-rx-file receives, --sdr-tx-file sends: not with --sdr-tx-only / --sdr-rx-only of their direction\n");
+			exit(1);
+		}
+		if (sdr_config->rx_file) {
+			rc = sdr_file_rx_open();
+			if (rc < 0)
+				exit(1);
+			/* a rate given for the file (raw: its rate, read above) */
+			if (!sdr_config->file_format && ((!tx_live && sdr_config->sdr_samplerate_given && sdr_config->samplerate != sdr_file_rx_rate())
+			 || (sdr_config->rx_samplerate && sdr_config->rx_samplerate != sdr_file_rx_rate()))) {
+				fprintf(stderr, "The IQ file has %d S/s, not the rate given (--sdr-samplerate / --sdr-rx-samplerate)\n", sdr_file_rx_rate());
+				exit(1);
+			}
+		}
+		if (sdr_config->hw_ignored && !rx_live && !logged)
 			LOGP(DSDR, LOGL_NOTICE, "IQ file device: ignored (device settings): %s.\n", sdr_config->hw_ignored);
-		LOGP(DSDR, LOGL_NOTICE, "IQ file device: no TX device, what the program sends is not made (RX only).\n");
-		sdr_config->split_mode = 0;
-		sdr_config->rx_only = 1;
-		sdr_config->samplerate = sdr_file_rx_rate();
-		sdr_config->sdr_samplerate_given = 1;
-		sdr_config->bandwidth = (double)sdr_config->samplerate;
+		/* fast: the recordings (the TX file too) wait for the disk instead of dropping */
+		if (sdr_config->file_fast)
+			wave_set_blocking(1);
+		sdr_config->clock_trim = (rx_live || tx_live) ? sdr_config->clock_trim : 0;
 		sdr_config->auto_selection_done = 1;
-		sdr_config->clock_trim = 0;
-		if (sdr_config->samplerate < samplerate) {
-			fprintf(stderr, "The IQ file's rate %d S/s is below the DSP rate %d S/s (-s)\n", sdr_config->samplerate, samplerate);
-			exit(1);
+		if (!rx_live && !tx_live) {
+			/* files only (a direction without a file: none) */
+			sdr_config->split_mode = 0;
+			if (!sdr_config->tx_file) {
+				if (!logged)
+					LOGP(DSDR, LOGL_NOTICE, "IQ file device: no TX device, what the program sends is not made (RX only).\n");
+				sdr_config->rx_only = 1;
+			}
+			if (!sdr_config->rx_file) {
+				if (!logged)
+					LOGP(DSDR, LOGL_NOTICE, "IQ file device: no RX device, nothing is received (TX only).\n");
+				sdr_config->tx_only = 1;
+			}
+			if (sdr_config->rx_file && sdr_config->write_iq_tx_wave && !sdr_config->tx_file && !logged)
+				LOGP(DSDR, LOGL_NOTICE, "IQ file device: there is no TX, --write-iq-tx-wave does nothing.\n");
+			/* the rate: the RX file's (the TX file the same), else the one given, else the DSP rate */
+			rate = sdr_config->rx_file ? sdr_file_rx_rate() : (sdr_config->sdr_samplerate_given ? sdr_config->samplerate : samplerate);
+			sdr_config->samplerate = rate;
+			sdr_config->sdr_samplerate_given = 1;
+			sdr_config->bandwidth = (double)rate;
+			logged = 1;
+			if (rate < samplerate) {
+				fprintf(stderr, "The IQ file's rate %d S/s is below the DSP rate %d S/s (-s)\n", rate, samplerate);
+				exit(1);
+			}
+			return 1;
 		}
-		return 1;
+		/* one direction live: split mode; the live device's rate is --sdr-tx-samplerate /
+		 * --sdr-rx-samplerate, else --sdr-samplerate, else the DSP rate (not queried) */
+		sdr_config->split_mode = 1;
+		rate = sdr_config->sdr_samplerate_given ? sdr_config->samplerate : samplerate;
+		if (sdr_config->rx_file) {
+			sdr_config->rx_samplerate = sdr_file_rx_rate();
+			if (!sdr_config->tx_samplerate)
+				sdr_config->tx_samplerate = rate;
+		} else {
+			if (!sdr_config->rx_samplerate)
+				sdr_config->rx_samplerate = rate;
+			if (!sdr_config->tx_samplerate)
+				sdr_config->tx_samplerate = rate;
+		}
+		sdr_config->samplerate = rate;
+		if (!logged)
+			LOGP(DSDR, LOGL_NOTICE, "IQ file device for %s, live device for %s (%d S/s).\n", sdr_config->rx_file ? "RX" : "TX",
+			     sdr_config->rx_file ? "TX" : "RX", sdr_config->rx_file ? sdr_config->tx_samplerate : sdr_config->rx_samplerate);
+		logged = 1;
+		/* on: the live device's checks below */
 	}
 
 	/* no sdr selected -> return 0 */
@@ -941,13 +1018,13 @@ int sdr_configure(int samplerate)
 	 * tx_only with tx-specific driver (e.g., --sdr-tx-soapy) since that's a valid use case
 	 * for RX-only or TX-only SDR devices like RTL-SDR. */
 	if (sdr_config->split_mode) {
-		/* Check if we have actual split devices (both TX and RX specified) */
-		int have_tx_device = sdr_config->tx_device_args || sdr_config->tx_uhd || sdr_config->tx_soapy
+		/* Check if we have actual split devices (both TX and RX specified; an IQ file is one) */
+		int have_tx_device = sdr_config->tx_device_args || sdr_config->tx_uhd || sdr_config->tx_soapy || sdr_config->tx_file
 #ifdef HAVE_RPITX
 			|| sdr_config->tx_rpitx
 #endif
 			;
-		int have_rx_device = sdr_config->rx_device_args || sdr_config->rx_uhd || sdr_config->rx_soapy || sdr_config->rx_rtl;
+		int have_rx_device = sdr_config->rx_device_args || sdr_config->rx_uhd || sdr_config->rx_soapy || sdr_config->rx_rtl || sdr_config->rx_file;
 
 		/* a device that can only receive (RTL) or only send (rpitx) alone is
 		 * an RX-only or TX-only SDR */
@@ -1450,7 +1527,7 @@ const sdr_device_rule_t *sdr_config_device_rule(int tx)
 		args = sdr_config->tx_device_args;
 	if (split && !tx && sdr_config->rx_device_args)
 		args = sdr_config->rx_device_args;
-	if (!tx && sdr_config->rx_file)
+	if ((!tx && sdr_config->rx_file) || (tx && sdr_config->tx_file))
 		api = SDR_API_FILE;
 	else if (tx && (sdr_config->rpitx || sdr_config->tx_rpitx))
 		api = SDR_API_RPITX;

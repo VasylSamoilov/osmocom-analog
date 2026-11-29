@@ -712,7 +712,10 @@ static int open_sdr(int tx)
 	double f = frequency;
 	int rc;
 
-	if (frequency <= 0.0) {
+	/* an IQ file device as the input: its centre (-f: a band at that offset in it) */
+	if (!tx && f <= 0.0)
+		sdr_device_centre(0, &f);
+	if (f <= 0.0) {
 		fprintf(stderr, "The SDR needs its centre frequency (-f).\n");
 		return -EINVAL;
 	}
@@ -799,7 +802,11 @@ static int read_input(sample_t **s, int max)
 			return -EIO;
 		}
 		if (got == 0) {
-			usleep(sdr_interval * 1000.0);
+			/* an IQ file device (--sdr-rx-file) played out: the end of the input */
+			if (sdr_finished())
+				return -1;
+			if (!sdr_file_fast())
+				usleep(sdr_interval * 1000.0);
 			return 0;
 		}
 		for (i = 0; i < got; i++) {

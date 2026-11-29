@@ -822,6 +822,27 @@ static void tx_chain(sdr_engine_t *e, sdr_group_t *g, float *iq, int n)
 	memmove(g->tx_fifo, g->tx_fifo + 2 * n, sizeof(float) * 2 * g->tx_fifo_len);
 }
 
+/* SDR samples the TX thread can make now from rows every group has written (a file written as fast as
+ * the program makes it: no silence for rows not made yet); a few rows kept for the filters' rounding */
+int sdr_engine_tx_room(sdr_engine_t *e)
+{
+	int j, room = e->max_block;
+
+	adopt(e, 1);
+	for (j = 0; j < e->tx_n; j++) {
+		sdr_group_t *g = e->tx_list[j];
+		int have = ring_fill_dev(&g->tx_ring) - 4;
+		long n;
+
+		if (have <= 0)
+			return 0;
+		n = (long)((double)have * e->tx_rate / g->dsp_rate);
+		if (n < room)
+			room = (int)n;
+	}
+	return room;
+}
+
 void sdr_engine_tx_produce(sdr_engine_t *e, float *iq, int n)
 {
 	int frames = n / e->bank_tx.d, j, k, c, need;

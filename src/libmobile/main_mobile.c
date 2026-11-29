@@ -1223,7 +1223,7 @@ void main_mobile_loop(const char *name, int *quit, void (*myhandler)(void), cons
 		}
 		/* an IQ file device played out: the normal end (exit 0) */
 		if (use_sdr && sdr_finished()) {
-			LOGP(DSENDER, LOGL_NOTICE, "The IQ file has been read, quitting.\n");
+			LOGP(DSENDER, LOGL_NOTICE, "The IQ file device has ended (read, or the time written), quitting.\n");
 			*quit = 1;
 			break;
 		}

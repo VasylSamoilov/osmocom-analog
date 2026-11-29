@@ -264,6 +264,25 @@ void wave_list_close(struct wave_list *l)
  * (Here and not in a file of its own: linked wherever the lists are.)
  */
 
+int wave_list_first(const char *name, char *first, size_t size)
+{
+	struct wave_list *l;
+	const char *n;
+	int rc, number;
+
+	/* stdin is read once: not here */
+	if (!strcmp(name, "@-") || strstr(name, "\n@-"))
+		return -EINVAL;
+	l = wave_list_open(name, &rc);
+	if (!l)
+		return rc;
+	n = wave_list_next(l, &number);
+	if (n)
+		snprintf(first, size, "%s", n);
+	wave_list_close(l);
+	return n ? 0 : -ENOENT;
+}
+
 /* n digits at p: their value, p moved on; -1 if not */
 static long long digits(const char **p, int min, int max)
 {

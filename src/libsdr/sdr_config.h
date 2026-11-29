@@ -91,6 +91,7 @@ typedef struct sdr_config {
 	double		rx_auto_bandwidth;	/* RX device auto-selected IF bandwidth */
 	/* An IQ file (or list) as the RX device (sdr_file.c) */
 	const char	*rx_file;		/* --sdr-rx-file, one name per line */
+	const char	*tx_file;		/* --sdr-tx-file */
 	double		file_centre;		/* --sdr-file-centre (Hz) */
 	int		file_centre_given;
 	const char	*file_format;		/* --sdr-file-format: raw samples of this type */

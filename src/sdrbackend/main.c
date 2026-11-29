@@ -159,6 +159,16 @@ int main(int argc, char *argv[])
 		fprintf(stderr, "Select the device (--sdr-uhd or --sdr-soapy ...), use '-h' for help.\n");
 		return 1;
 	}
+	/* an IQ file as the RX device: its centre (the clients' channels are offsets from it) */
+	{
+		double c;
+
+		if (sdr_device_centre(0, &c) == 0) {
+			if (rx_centre != 0.0 && fabs(rx_centre - c) >= 0.5)
+				LOGP(DSDR, LOGL_NOTICE, "RX: the centre is the IQ file's %.6f MHz, not %.6f MHz (--rx).\n", c / 1e6, rx_centre / 1e6);
+			rx_centre = c;
+		}
+	}
 	if (tx_centre == 0.0 && rx_centre == 0.0) {
 		fprintf(stderr, "Give the centre frequencies (--tx and / or --rx), use '-h' for help.\n");
 		return 1;
@@ -204,6 +214,11 @@ int main(int argc, char *argv[])
 		/* RX status (clipping, DC, overflow) from the raw ring, which
 		 * holds 4 x --buffer: drain it well within that */
 		sdr_server_poll(sdr);
+		/* an IQ file device played out: the end (the programs lose their channels) */
+		if (sdr_finished()) {
+			LOGP(DSDR, LOGL_NOTICE, "The IQ file has been read.\n");
+			break;
+		}
 		usleep(buffer_ms * 1000 / 2);
 	}
 
