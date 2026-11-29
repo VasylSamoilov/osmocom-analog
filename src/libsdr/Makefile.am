@@ -16,6 +16,7 @@ libsdr_a_SOURCES = \
 	sdr_lo.c \
 	sdr_status.c \
 	sdr_priority.c \
+	sdr_file.c \
 	rtl_centre.c
 
 AM_CPPFLAGS += -DHAVE_SDR

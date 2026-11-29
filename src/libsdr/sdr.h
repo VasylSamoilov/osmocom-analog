@@ -11,6 +11,14 @@ int sdr_read(void *inst, sample_t **samples, int num, int channels, double *rf_l
 int sdr_get_tosend(void *inst, int buffer_size);
 /* the SDR cannot go on (TX transport broken): the program's exit code, 0: works */
 int sdr_fatal(void);
+/* an IQ file device (--sdr-rx-file) has played out (its last samples through the channels): end, exit 0 */
+int sdr_finished(void);
+/* a device whose centre frequency is fixed (an IQ file: its centre); 0, or -ENODEV: the caller places it */
+int sdr_device_centre(int tx, double *centre);
+/* --sdr-file-pace fast: the main loop does not sleep, its clock follows the samples (sdr_file_set_clock()) */
+int sdr_file_fast(void);
+void sdr_file_set_clock(void (*advance)(int samples, int samplerate));
+double sdr_file_rx_start_time(void);
 
 /* The device time and the system clocks at (nearly) the same moment. Without PPS the device time
  * is not UTC: it counts from when UHD set it at the start, so the pairs give the device clock's

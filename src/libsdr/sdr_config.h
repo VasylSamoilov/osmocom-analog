@@ -26,10 +26,8 @@ typedef struct sdr_config {
 	const char	*tx_antenna,		/* list/override antennas */
 			*rx_antenna;
 	const char	*clock_source;		/* list/override clock source */
-	const char	*write_iq_tx_wave;	/* wave recording and playback */
+	const char	*write_iq_tx_wave;	/* wave recording of what the device sends / receives */
 	const char	*write_iq_rx_wave;
-	const char	*read_iq_tx_wave;
-	const char	*read_iq_rx_wave;
 	int		swap_links;		/* swap DL and UL frequency */
 	int		timestamps;		/* use time stamps when transmitting */
 	/* Split device mode (mutually exclusive with unified mode above) */
@@ -91,6 +89,15 @@ typedef struct sdr_config {
 	/* Auto-selected IF bandwidth from device query (0 = use samplerate) */
 	double		tx_auto_bandwidth;	/* TX device auto-selected IF bandwidth */
 	double		rx_auto_bandwidth;	/* RX device auto-selected IF bandwidth */
+	/* An IQ file (or list) as the RX device (sdr_file.c) */
+	const char	*rx_file;		/* --sdr-rx-file, one name per line */
+	double		file_centre;		/* --sdr-file-centre (Hz) */
+	int		file_centre_given;
+	const char	*file_format;		/* --sdr-file-format: raw samples of this type */
+	int		file_fast;		/* --sdr-file-pace fast */
+	int		file_loop;		/* --sdr-file-loop */
+	double		file_seconds;		/* --sdr-file-seconds, 0: all */
+	const char	*hw_ignored;		/* device options given that a file device ignores (their names) */
 } sdr_config_t;
 
 /* Sample rate information from device query */

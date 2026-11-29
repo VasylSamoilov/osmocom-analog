@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <ctype.h>
 #include <errno.h>
 #include <glob.h>
 #include <limits.h>
@@ -248,4 +249,102 @@ void wave_list_close(struct wave_list *l)
 		free(l->items[i]);
 	free(l->items);
 	free(l);
+}
+
+/*
+ * What an SDR program's IQ recording name tells (wave_iq_name_info(), wave.h)
+ *
+ * Only the exact patterns of the programs (their sources, checked 2026-11), never a number guessed
+ * from a name:
+ *  SDR#    SDRSharp_<yyyyMMdd>_<HHmmss>Z_<f>kHz_IQ.wav (open source: kHz truncated; newer ones Hz)
+ *  HDSDR   HDSDR_<yyyyMMdd>_<HHmmss>Z_<f>kHz_RF.wav (closed source: names seen, 'z' too)
+ *  SDR++   baseband_<f>Hz_<HH>-<mm>-<ss>_<dd>-<MM>-<yyyy>.wav (its default template, centre in Hz)
+ *  GQRX    gqrx_<yyyyMMdd>_<HHmmss>_<f>_<rate>_fc.raw (Hz, S/s; complex float 32, little endian)
+ * The audio recordings (SDR# _AF, HDSDR _AF / _IF, SDR++ audio_) are not IQ of the centre: not taken.
+ * (Here and not in a file of its own: linked wherever the lists are.)
+ */
+
+/* n digits at p: their value, p moved on; -1 if not */
+static long long digits(const char **p, int min, int max)
+{
+	long long v = 0;
+	int n = 0;
+
+	while (isdigit((unsigned char)**p) && n < max) {
+		v = v * 10 + (**p - '0');
+		(*p)++;
+		n++;
+	}
+	if (n < min || isdigit((unsigned char)**p))
+		return -1;
+	return v;
+}
+
+static int lit(const char **p, const char *s)
+{
+	size_t n = strlen(s);
+
+	if (strncmp(*p, s, n))
+		return 0;
+	*p += n;
+	return 1;
+}
+
+/* yyyyMMdd_HHmmss */
+static int stamp(const char **p)
+{
+	return digits(p, 8, 8) >= 0 && lit(p, "_") && digits(p, 6, 6) >= 0;
+}
+
+int wave_iq_name_info(const char *name, double *centre, int *rate, char *type, size_t type_size)
+{
+	const char *base = strrchr(name, '/'), *p;
+	long long f, r;
+
+	*centre = 0.0;
+	*rate = 0;
+	if (type_size)
+		type[0] = '\0';
+	base = base ? base + 1 : name;
+
+	/* SDR# */
+	p = base;
+	if (lit(&p, "SDRSharp_") && stamp(&p) && lit(&p, "Z_") && (f = digits(&p, 1, 18)) >= 0) {
+		if (lit(&p, "kHz_IQ.wav") && !*p) {
+			*centre = f * 1e3;
+			return 1;
+		}
+		if (lit(&p, "Hz_IQ.wav") && !*p) {
+			*centre = (double)f;
+			return 1;
+		}
+	}
+	/* HDSDR */
+	p = base;
+	if (lit(&p, "HDSDR_") && stamp(&p) && (lit(&p, "Z_") || lit(&p, "z_")) && (f = digits(&p, 1, 18)) >= 0
+	 && lit(&p, "kHz_RF.wav") && !*p) {
+		*centre = f * 1e3;
+		return 1;
+	}
+	/* SDR++ (the default template) */
+	p = base;
+	if (lit(&p, "baseband_") && (f = digits(&p, 1, 18)) >= 0 && lit(&p, "Hz_")
+	 && digits(&p, 2, 2) >= 0 && lit(&p, "-") && digits(&p, 2, 2) >= 0 && lit(&p, "-") && digits(&p, 2, 2) >= 0 && lit(&p, "_")
+	 && digits(&p, 2, 2) >= 0 && lit(&p, "-") && digits(&p, 2, 2) >= 0 && lit(&p, "-") && digits(&p, 4, 4) >= 0
+	 && lit(&p, ".wav") && !*p) {
+		*centre = (double)f;
+		return 1;
+	}
+	/* GQRX */
+	p = base;
+	if (lit(&p, "gqrx_") && stamp(&p) && lit(&p, "_") && (f = digits(&p, 1, 18)) >= 0 && lit(&p, "_")
+	 && (r = digits(&p, 1, 10)) > 0 && lit(&p, "_fc.") && (!strcmp(p, "raw") || !strcmp(p, "sigmf-data"))) {
+		*centre = (double)f;
+		*rate = (int)r;
+		/* raw: complex float 32 (the SigMF one says it in its -meta) */
+		if (!strcmp(p, "raw") && type_size)
+			snprintf(type, type_size, "cf32");
+		return 1;
+	}
+	return 0;
 }

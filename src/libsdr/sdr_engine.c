@@ -651,6 +651,27 @@ static void adopt(sdr_engine_t *e, int tx)
 		e->rx_bins_n = c;
 }
 
+/* SDR samples the RX thread can feed now without a group's ring dropping (a file read as fast as the
+ * channels take it); a few rows kept for the filters' rounding */
+int sdr_engine_rx_room(sdr_engine_t *e)
+{
+	int j, room = e->max_block;
+
+	adopt(e, 0);
+	for (j = 0; j < e->rx_n; j++) {
+		sdr_group_t *g = e->rx_list[j];
+		int space = ring_space_dev(&g->rx_ring) - 4;
+		long n;
+
+		if (space <= 0)
+			return 0;
+		n = (long)((double)space * e->rx_rate / g->dsp_rate);
+		if (n < room)
+			room = (int)n;
+	}
+	return room;
+}
+
 void sdr_engine_rx_feed(sdr_engine_t *e, const float *iq, int n)
 {
 	int frames, j, k, c, s, out;

@@ -44,10 +44,11 @@ enum paging_signal;
 #include "rtl.h"
 #endif
 #include "rpitx.h"
+#include "sdr_file.h"
 #include "../libwave/wave.h"
 
 static int got_init = 0;
-static char **read_iq_rx_source, **read_iq_tx_source;	/* where the names are from (config file, command line) */
+static char **rx_file_source;	/* where the names are from (config file, command line) */
 extern int use_sdr;
 sdr_config_t *sdr_config = NULL;
 
@@ -114,13 +115,35 @@ void sdr_config_print_help(void)
 	printf("    --sdr-tx-gain <gain>\n");
 	printf("        SDR device's TX gain in dB (default = %.1f)\n", sdr_config->tx_gain);
 	printf("    --write-iq-rx-wave <file>\n");
-	printf("        Write received IQ data to given wave file.\n");
+	printf("        Record what the device receives (IQ at the SDR rate), with its centre\n");
+	printf("        frequency and start time: WAV (auxi), .sdriq or SigMF by the name;\n");
+	printf("        --sdr-rx-file reads it back.\n");
 	printf("    --write-iq-tx-wave <file>\n");
-	printf("        Write transmitted IQ data to given wave file.\n");
-	printf("    --read-iq-rx-wave <file>\n");
-	printf("        Replace received IQ data by given wave file.\n");
-	printf("    --read-iq-tx-wave <file>\n");
-	printf("        Replace transmitted IQ data by given wave file.\n");
+	printf("        Record what the device sends, the same way. (To send a file:\n");
+	printf("        osmoconvert -i <file> -o sdr.)\n");
+	printf("    --sdr-rx-file <file>\n");
+	printf("        An IQ recording is the RX device (no SDR): WAV/RF64 (auxi), SDRangel\n");
+	printf("        .sdriq, SigMF, or raw samples (--sdr-file-format). More than once, a\n");
+	printf("        glob in quotes, a .m3u or @<file>: a list, read without gaps (each with\n");
+	printf("        the same rate and centre). Its centre frequency is the device's: from\n");
+	printf("        the file (auxi, .sdriq, SigMF), else from its name (SDR#, HDSDR, SDR++,\n");
+	printf("        GQRX), else --sdr-file-centre; none: an error. The channels are offsets\n");
+	printf("        from it, anywhere in the file's band (centre +- rate / 2). The rate is\n");
+	printf("        the file's. Nothing is sent (RX only). At the end the program stops\n");
+	printf("        (exit 0), the last samples decoded.\n");
+	printf("    --sdr-file-centre <Hz>\n");
+	printf("        The IQ file's centre frequency; wins over the file's (logged).\n");
+	printf("    --sdr-file-format <type>\n");
+	printf("        Raw IQ samples of this type: cu8, cs8, cs16, cs16be, cs24, cs32, cf32,\n");
+	printf("        cf64 ... (their rate: --sdr-samplerate; a GQRX name gives both).\n");
+	printf("    --sdr-file-pace real | fast\n");
+	printf("        real: the samples at their rate, as from a device; fast: as fast as\n");
+	printf("        the channels take them, the program's clock follows the samples (from\n");
+	printf("        the file's start time). (default = real)\n");
+	printf("    --sdr-file-loop\n");
+	printf("        At the end the file (or list) again, without a gap.\n");
+	printf("    --sdr-file-seconds <time>\n");
+	printf("        Only this much of the file (seconds, or with s, m, h).\n");
 	printf("    --sdr-swap-links\n");
 	printf("        Swap RX and TX frequencies for loopback tests over the air.\n");
 	printf("    --sdr-timestamps 1 | 0\n");
@@ -302,8 +325,6 @@ void sdr_config_print_hotkeys(void)
 #define	OPT_SDR_BANDWIDTH	1513
 #define	OPT_WRITE_IQ_RX_WAVE	1514
 #define	OPT_WRITE_IQ_TX_WAVE	1515
-#define	OPT_READ_IQ_RX_WAVE	1516
-#define	OPT_READ_IQ_TX_WAVE	1517
 #define	OPT_SDR_SWAP_LINKS	1518
 #define	OPT_SDR_TIMESTAMPS	1519
 /* Split device options */
@@ -355,6 +376,12 @@ void sdr_config_print_hotkeys(void)
 #define	OPT_SDR_RTL_BIAS_TEE	1558
 #define	OPT_SDR_RTL_DIRECT_SAMPLING 1559
 #define	OPT_SDR_REALTIME	1560
+#define	OPT_SDR_RX_FILE		1561
+#define	OPT_SDR_FILE_CENTRE	1562
+#define	OPT_SDR_FILE_FORMAT	1563
+#define	OPT_SDR_FILE_PACE	1564
+#define	OPT_SDR_FILE_LOOP	1565
+#define	OPT_SDR_FILE_SECONDS	1566
 
 void sdr_config_add_options(void)
 {
@@ -382,8 +409,6 @@ void sdr_config_add_options(void)
 	option_add(OPT_SDR_TX_GAIN, "sdr-tx-gain", 1);
 	option_add(OPT_WRITE_IQ_RX_WAVE, "write-iq-rx-wave", 1);
 	option_add(OPT_WRITE_IQ_TX_WAVE, "write-iq-tx-wave", 1);
-	option_add(OPT_READ_IQ_RX_WAVE, "read-iq-rx-wave", 1);
-	option_add(OPT_READ_IQ_TX_WAVE, "read-iq-tx-wave", 1);
 	option_add(OPT_SDR_SWAP_LINKS, "sdr-swap-links", 0);
 	option_add(OPT_SDR_TIMESTAMPS, "sdr-timestamps", 1);
 	/* Split device options */
@@ -432,6 +457,12 @@ void sdr_config_add_options(void)
 	option_add(OPT_SDR_BACKEND, "sdr-backend", 1);
 	option_add(OPT_SDR_IQ_STATUS, "sdr-iq-status", 1);
 	option_add(OPT_SDR_REALTIME, "sdr-realtime", 1);
+	option_add(OPT_SDR_RX_FILE, "sdr-rx-file", 1);
+	option_add(OPT_SDR_FILE_CENTRE, "sdr-file-centre", 1);
+	option_add(OPT_SDR_FILE_FORMAT, "sdr-file-format", 1);
+	option_add(OPT_SDR_FILE_PACE, "sdr-file-pace", 1);
+	option_add(OPT_SDR_FILE_LOOP, "sdr-file-loop", 0);
+	option_add(OPT_SDR_FILE_SECONDS, "sdr-file-seconds", 1);
 #ifdef HAVE_RTLSDR
 	option_add(OPT_SDR_RX_RTL, "sdr-rx-rtl", 0);
 	option_add(OPT_SDR_RTL_BIAS_TEE, "sdr-rtl-bias-tee", 1);
@@ -442,8 +473,37 @@ void sdr_config_add_options(void)
 #endif
 }
 
+/* the RX device's options: an IQ file has no such settings (logged once by sdr_configure()) */
+static const struct { int opt; const char *name; } rx_hw_options[] = {
+	{ OPT_SDR_CHANNEL, "--sdr-channel" }, { OPT_SDR_DEVICE_ARGS, "--sdr-device-args" }, { OPT_SDR_STREAM_ARGS, "--sdr-stream-args" },
+	{ OPT_SDR_TUNE_ARGS, "--sdr-tune-args" }, { OPT_SDR_LO_OFFSET, "--sdr-lo-offset" }, { OPT_SDR_BANDWIDTH, "--sdr-bandwidth" },
+	{ OPT_SDR_RX_ANTENNA, "--sdr-rx-antenna" }, { OPT_SDR_CLOCK_SOURCE, "--sdr-clock-source" }, { OPT_SDR_RX_GAIN, "--sdr-rx-gain" },
+	{ OPT_SDR_TIMESTAMPS, "--sdr-timestamps" }, { OPT_SDR_RX_BANDWIDTH, "--sdr-rx-bandwidth" }, { OPT_SDR_RX_LO_OFFSET, "--sdr-rx-lo-offset" },
+	{ OPT_SDR_UPCONVERTER, "--sdr-upconverter" }, { OPT_SDR_RX_UPCONVERTER, "--sdr-rx-upconverter" }, { OPT_SDR_PPM, "--sdr-ppm" },
+	{ OPT_SDR_RX_PPM, "--sdr-rx-ppm" }, { OPT_SDR_CLOCK_TRIM, "--sdr-clock-trim" }, { OPT_SDR_RTL_CORRECTION, "--sdr-rtl-correction" },
+	{ OPT_SDR_RTL_BIAS_TEE, "--sdr-rtl-bias-tee" }, { OPT_SDR_RTL_DIRECT_SAMPLING, "--sdr-rtl-direct-sampling" },
+};
+
+static void note_rx_hw_option(int opt)
+{
+	static char names[512];
+	int i;
+
+	for (i = 0; i < (int)(sizeof(rx_hw_options) / sizeof(rx_hw_options[0])); i++) {
+		if (rx_hw_options[i].opt != opt || strstr(names, rx_hw_options[i].name))
+			continue;
+		if (strlen(names) + strlen(rx_hw_options[i].name) + 3 < sizeof(names)) {
+			if (names[0])
+				strcat(names, ", ");
+			strcat(names, rx_hw_options[i].name);
+		}
+		sdr_config->hw_ignored = names;
+	}
+}
+
 int sdr_config_handle_options(int short_option, int argi, char **argv)
 {
+	note_rx_hw_option(short_option);
 	switch (short_option) {
 	case OPT_SDR_UHD:
 #ifdef HAVE_UHD
@@ -514,12 +574,36 @@ int sdr_config_handle_options(int short_option, int argi, char **argv)
 	case OPT_WRITE_IQ_TX_WAVE:
 		sdr_config->write_iq_tx_wave = options_strdup(argv[argi]);
 		break;
-	case OPT_READ_IQ_RX_WAVE:
+	case OPT_SDR_RX_FILE:
 		/* more than once: a list; the command line replaces the config file's */
-		sdr_config->read_iq_rx_wave = wave_name_option(sdr_config->read_iq_rx_wave, argv, argi, &read_iq_rx_source);
+		sdr_config->rx_file = wave_name_option(sdr_config->rx_file, argv, argi, &rx_file_source);
+		use_sdr = 1;
 		break;
-	case OPT_READ_IQ_TX_WAVE:
-		sdr_config->read_iq_tx_wave = wave_name_option(sdr_config->read_iq_tx_wave, argv, argi, &read_iq_tx_source);
+	case OPT_SDR_FILE_CENTRE:
+		sdr_config->file_centre = atof(argv[argi]);
+		sdr_config->file_centre_given = 1;
+		break;
+	case OPT_SDR_FILE_FORMAT:
+		sdr_config->file_format = options_strdup(argv[argi]);
+		break;
+	case OPT_SDR_FILE_PACE:
+		if (!strcmp(argv[argi], "real"))
+			sdr_config->file_fast = 0;
+		else if (!strcmp(argv[argi], "fast"))
+			sdr_config->file_fast = 1;
+		else {
+			fprintf(stderr, "--sdr-file-pace: real or fast\n");
+			return -EINVAL;
+		}
+		break;
+	case OPT_SDR_FILE_LOOP:
+		sdr_config->file_loop = 1;
+		break;
+	case OPT_SDR_FILE_SECONDS:
+		if (wave_parse_duration(argv[argi], &sdr_config->file_seconds) < 0 || sdr_config->file_seconds <= 0.0) {
+			fprintf(stderr, "--sdr-file-seconds: a duration (seconds, or with s, m, h)\n");
+			return -EINVAL;
+		}
 		break;
 	case OPT_SDR_SWAP_LINKS:
 		sdr_config->swap_links = 1;
@@ -778,6 +862,49 @@ int sdr_configure(int samplerate)
 		if (have_unified_driver || have_split_driver) {
 			fprintf(stderr, "--sdr-backend: the backend owns the device, do not select a driver as well\n");
 			exit(0);
+		}
+		return 1;
+	}
+
+	/* an IQ file as the RX device (sdr_file.c): its rate, its centre; what is sent goes nowhere */
+	if (sdr_config->rx_file) {
+		int rc;
+
+		if (sdr_config->backend) {
+			fprintf(stderr, "--sdr-rx-file is the device: no --sdr-backend with it\n");
+			exit(1);
+		}
+		if (have_unified_driver || have_split_driver || (sdr_config->rx_device_args && sdr_config->rx_device_args[0])
+		 || (sdr_config->tx_device_args && sdr_config->tx_device_args[0])) {
+			fprintf(stderr, "--sdr-rx-file is the RX device: no other SDR device with it (a live TX device with an RX file comes later)\n");
+			exit(1);
+		}
+		if (sdr_config->tx_only) {
+			fprintf(stderr, "--sdr-rx-file receives: not with --sdr-tx-only\n");
+			exit(1);
+		}
+		if (sdr_config->write_iq_tx_wave)
+			LOGP(DSDR, LOGL_NOTICE, "IQ file device: there is no TX, --write-iq-tx-wave does nothing.\n");
+		rc = sdr_file_rx_open();
+		if (rc < 0)
+			exit(1);
+		if (sdr_config->sdr_samplerate_given && sdr_config->samplerate != sdr_file_rx_rate() && !sdr_config->file_format) {
+			fprintf(stderr, "--sdr-samplerate %d: the IQ file has %d S/s\n", sdr_config->samplerate, sdr_file_rx_rate());
+			exit(1);
+		}
+		if (sdr_config->hw_ignored)
+			LOGP(DSDR, LOGL_NOTICE, "IQ file device: ignored (device settings): %s.\n", sdr_config->hw_ignored);
+		LOGP(DSDR, LOGL_NOTICE, "IQ file device: no TX device, what the program sends is not made (RX only).\n");
+		sdr_config->split_mode = 0;
+		sdr_config->rx_only = 1;
+		sdr_config->samplerate = sdr_file_rx_rate();
+		sdr_config->sdr_samplerate_given = 1;
+		sdr_config->bandwidth = (double)sdr_config->samplerate;
+		sdr_config->auto_selection_done = 1;
+		sdr_config->clock_trim = 0;
+		if (sdr_config->samplerate < samplerate) {
+			fprintf(stderr, "The IQ file's rate %d S/s is below the DSP rate %d S/s (-s)\n", sdr_config->samplerate, samplerate);
+			exit(1);
 		}
 		return 1;
 	}
@@ -1323,7 +1450,9 @@ const sdr_device_rule_t *sdr_config_device_rule(int tx)
 		args = sdr_config->tx_device_args;
 	if (split && !tx && sdr_config->rx_device_args)
 		args = sdr_config->rx_device_args;
-	if (tx && (sdr_config->rpitx || sdr_config->tx_rpitx))
+	if (!tx && sdr_config->rx_file)
+		api = SDR_API_FILE;
+	else if (tx && (sdr_config->rpitx || sdr_config->tx_rpitx))
 		api = SDR_API_RPITX;
 	else if (!tx && (split ? sdr_config->rx_rtl : sdr_config->rtl))
 		api = SDR_API_RTL;

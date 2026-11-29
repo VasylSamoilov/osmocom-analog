@@ -43,6 +43,7 @@
 /* Batch runs: wait instead of dropping samples or returning silence, and let
  * the file threads poll often, so the CPU is the only limit. */
 volatile int wave_blocking = 0;
+#define BLOCKING(priv) (wave_blocking || (priv)->block)
 
 #define WAVE_LEFT_UNKNOWN	((uint64_t)INT64_MAX) /* 'left' while the length is not known */
 
@@ -128,6 +129,7 @@ struct wave_play_priv {
 	struct wave_list *list;
 	int		list_done;
 	int		skip_bad;	/* a bad entry is left out (else the stream stops there) */
+	int		block;		/* this reader waits for the data (as wave_set_blocking(), for it alone) */
 	uint64_t	list_frames;	/* frames of the files posted so far (for the gap a skipped one leaves) */
 	int		samplerate;	/* of the first file, all must match */
 	int		file_channels;
@@ -896,7 +898,7 @@ static void *playback_child(void *arg)
 		}
 		if (priv->tseg == post) {
 			/* all read, wait for a next file */
-			usleep((wave_blocking) ? WAVE_POLL_US_BLOCKING : WAVE_POLL_US);
+			usleep(BLOCKING(priv) ? WAVE_POLL_US_BLOCKING : WAVE_POLL_US);
 			continue;
 		}
 		seg = &priv->seg[priv->tseg % WAVE_SEGMENTS];
@@ -920,7 +922,7 @@ static void *playback_child(void *arg)
 		writep = play->buffer_writep;
 		space = (size + readp - writep - 1) % size - priv->pend;
 		if (space <= 0) {
-			usleep((wave_blocking) ? WAVE_POLL_US_BLOCKING : WAVE_POLL_US);
+			usleep(BLOCKING(priv) ? WAVE_POLL_US_BLOCKING : WAVE_POLL_US);
 			continue;
 		}
 		/* only read up to the end of buffer and of the data */
@@ -1124,6 +1126,7 @@ int wave_create_playback_opts(wave_play_t *play, const char *filename, int *samp
 	priv->seg[0].fmt = fmt;
 	priv->post = 1;
 	priv->loop = (opts) ? opts->loop : 0;
+	priv->block = (opts) ? opts->block : 0;
 	play->priv = priv;
 	if (priv->loop && !loop_possible(play))
 		priv->loop = 0;
@@ -1373,7 +1376,7 @@ int wave_read(wave_play_t *play, sample_t **samples, int length)
 		/* the current file has finished */
 		if (priv->left == 0 && !next_segment(play)) {
 			/* batch: a loop's next copy is being opened */
-			if (wave_blocking && more_coming(priv)) {
+			if (BLOCKING(priv) && more_coming(priv)) {
 				usleep(WAVE_POLL_US_BLOCKING);
 				continue;
 			}
@@ -1387,7 +1390,7 @@ int wave_read(wave_play_t *play, sample_t **samples, int length)
 		cap = (play->buffer_size - 1) / priv->seg[priv->rseg % WAVE_SEGMENTS].fmt.frame - 1;
 		/* batch: wait for the file thread to read the samples asked for, so
 		 * no silence is put in that is not in the file */
-		while (wave_blocking && to_read < want && (uint64_t)to_read < priv->left && to_read < cap) {
+		while (BLOCKING(priv) && to_read < want && (uint64_t)to_read < priv->left && to_read < cap) {
 			usleep(WAVE_POLL_US_BLOCKING);
 			to_read = frames_available(play);
 		}
@@ -1406,7 +1409,7 @@ int wave_read(wave_play_t *play, sample_t **samples, int length)
 		priv->left -= to_read;
 
 		/* underrun: the rest is silence, as before (batch: more than the ring holds, go on) */
-		if (to_read < want && priv->left && !wave_blocking)
+		if (to_read < want && priv->left && !BLOCKING(priv))
 			break;
 	}
 	if (priv) {
