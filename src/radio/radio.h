@@ -218,6 +218,7 @@ typedef struct radio {
 	iir_filter_t	tx_dc_removal[2];	/* AM/FM DC level removal */
 	radio_cnr_t	rx_cnr;			/* FM RX: carrier-to-noise from the multiplex */
 	int		rx_cnr_log;		/* samples since its last log line */
+	int		tx_wave_ended;		/* the TX audio file or list ended (said once) */
 	asrc_t		rx_asrc;		/* RX audio to the sound card: the SDR clock to the card's */
 	int		rx_asrc_on;
 	sample_t	*rx_asrc_buf[2];	/* its output */
