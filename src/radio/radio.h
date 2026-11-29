@@ -217,6 +217,11 @@ typedef struct radio {
 	iir_filter_t	tx_dc_removal[2];	/* AM/FM DC level removal */
 	radio_cnr_t	rx_cnr;			/* FM RX: carrier-to-noise from the multiplex */
 	int		rx_cnr_log;		/* samples since its last log line */
+	struct radio_conceal {			/* a gap in the RX audio to the sound card: a fade from the */
+		sample_t	last;		/* last sample delivered to silence (not the jitter buffer's */
+		double		gain;		/* repetition of its last frame: a buzz) */
+		int		active;
+	} rx_conceal[2];
 	resamp_t	rx_chan_filt;		/* FM: linear-phase channel filter of the station's I/Q, when
 						 * the band is not filtered so already (several stations) */
 	int		rx_chan_filt_on;
