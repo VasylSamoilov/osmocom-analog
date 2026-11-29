@@ -13229,7 +13229,9 @@ void rds_decoder_process(rds_decoder_t *rds, sample_t *samples, int num,
 		/* 4. Bit Clock Recovery (SDRangel approach)
 		 * Use direct 1187.5 Hz oscillator, NOT derived from subcarrier.
 		 * This eliminates PLL drift accumulation that caused bit rate errors. */
-		rds->clock_phi += 2.0 * M_PI * RDS_BITRATE / rds->fe_rate;
+		/* the bit clock is the subcarrier / 48 (IEC 62106-1 4.7): from
+		 * the tracked subcarrier, also for a station off 57 kHz */
+		rds->clock_phi += 2.0 * M_PI * (rds->freq_subcarrier / 48.0) / rds->fe_rate;
 		
 		/* Clock phase recovery: align to baseband zero crossings */
 		int curr_sign = (bb_i >= 0) ? 1 : -1;

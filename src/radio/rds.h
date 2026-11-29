@@ -2679,7 +2679,7 @@ typedef struct rds_decoder {
 	/* Tunable State */
 	double		phase_subcarrier;	/* Current subcarrier phase (0..2pi) */
 
-	/* Clock Recovery (direct 1187.5 Hz oscillator) */
+	/* Clock Recovery (1/48 of the tracked subcarrier) */
 	double		clock_phi;		/* Bit clock phase (0..2pi) */
 	int		prev_clock_bit;		/* Previous clock level (+1/-1) */
 	double		prev_bb_sample;		/* Previous baseband sample (for zero cross) */
