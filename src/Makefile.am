@@ -72,6 +72,7 @@ SUBDIRS += \
 	dcf77 \
 	mate \
 	osmocalibrate \
+	osmoconvert \
 	sdrbackend
 
 if HAVE_ALSA
