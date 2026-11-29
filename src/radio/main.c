@@ -2558,11 +2558,13 @@ static int stations_refused(void)
 				fprintf(stderr, "Station %d and %d: different TMC tables (one set per osmoradio), use '-h' for help!\n", i + 1, j + 1);
 				bad = 1;
 			}
-			if (((a->rx && b->rx) || (a->tx && b->tx)) && fabs(a->frequency - b->frequency) < a->baseband_extent + b->baseband_extent) {
-				fprintf(stderr, "Station %d (%.4f MHz) and %d (%.4f MHz): their bands overlap (%.0f / %.0f kHz wide), use '-h' for help!\n",
-					i + 1, a->frequency / 1e6, j + 1, b->frequency / 1e6, 2.0 * a->baseband_extent / 1e3, 2.0 * b->baseband_extent / 1e3);
-				bad = 1;
-			}
+			/* overlapping bands: a note, not refused - each receiving station
+			 * filters its own channel out of the band; sending stations add up
+			 * (as neighbouring transmitters do) */
+			if (((a->rx && b->rx) || (a->tx && b->tx)) && fabs(a->frequency - b->frequency) < a->baseband_extent + b->baseband_extent)
+				LOGP(DRADIO, LOGL_NOTICE, "Station %d (%.4f MHz) and %d (%.4f MHz): their bands partly overlap (%.0f / %.0f kHz wide)%s\n",
+				     i + 1, a->frequency / 1e6, j + 1, b->frequency / 1e6, 2.0 * a->baseband_extent / 1e3, 2.0 * b->baseband_extent / 1e3,
+				     (a->tx && b->tx) ? ": the sent spectra overlap" : "");
 		}
 	}
 	return bad ? -EINVAL : 0;
