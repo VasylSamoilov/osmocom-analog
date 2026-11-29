@@ -739,7 +739,7 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 	}
 	if (tx_frequency && sdr_config->read_iq_tx_wave) {
 		int two = 2, rate = sdr->tx_rate;
-		wave_play_opts_t iq = { .iq = 1, .legacy16 = 1 };
+		wave_play_opts_t iq = { .iq = 1 };
 		rc = wave_create_playback_opts(&sdr->wave_tx_play, sdr_config->read_iq_tx_wave, &rate, &two, 1.0, &iq);
 		if (rc < 0) {
 			LOGP(DSDR, LOGL_ERROR, "Failed to create TX WAVE playback instance!\n");
@@ -1135,7 +1135,7 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 	}
 	if (rx_frequency && sdr_config->read_iq_rx_wave) {
 		int two = 2, rate = sdr->rx_rate;
-		wave_play_opts_t iq = { .iq = 1, .legacy16 = 1 };
+		wave_play_opts_t iq = { .iq = 1 };
 		rc = wave_create_playback_opts(&sdr->wave_rx_play, sdr_config->read_iq_rx_wave, &rate, &two, 1.0, &iq);
 		if (rc < 0) {
 			LOGP(DSDR, LOGL_ERROR, "Failed to create RX WAVE playback instance (the file must have the SDR RX rate %d S/s)!\n", sdr->rx_rate);

@@ -32,19 +32,11 @@
  * The u8 and s8 defaults are the drivers' conventions, not measured on the
  * devices (to be measured later).
  *
- * To integers, two rules:
- *  - nearest (default): round to the nearest code (half away from zero),
- *    clipped to the code range (u8 0 .. 255, s8 -128 .. 127, s16 -32768 ..
- *    32767, ...). With an offset and a scale that map codes to distinct values
- *    (|scale| >= 1) every code converts back to itself.
- *  - trunc: v * scale truncated toward zero, clipped to +-(2^(n-1)-1), then the
- *    offset (rounded) added. Only for the legacy preset.
+ * To integers: round to the nearest code (half away from zero), clipped to
+ * the code range (u8 0 .. 255, s8 -128 .. 127, s16 -32768 .. 32767, ...).
+ * With an offset and a scale that map codes to distinct values (|scale| >= 1)
+ * every code converts back to itself.
  * f32 and f64 are not clipped. NaN gives the middle code (0), counted as clipped.
- *
- * Legacy preset (sample_raw_init_legacy16()): s16, scale 32767, trunc. What
- * libwave has always read and written for 16 bit PCM WAV, bit identical; used
- * by wave_create_record(), wave_create_playback() and the _opts functions with
- * legacy16 set (libsdr's and libmobile's IQ files), for 16 bit PCM WAV only.
  */
 
 #ifndef _SAMPLE_RAW_H
@@ -75,14 +67,12 @@ enum sample_raw_type {
 #define SAMPLE_RAW_S16_SCALE	32768.0
 #define SAMPLE_RAW_S24_SCALE	8388608.0
 #define SAMPLE_RAW_S32_SCALE	2147483648.0
-#define SAMPLE_RAW_S16_LEGACY_SCALE 32767.0	/* libwave's 16 bit WAV, always */
 
 typedef struct sample_raw {
 	enum sample_raw_type type;
 	double		offset;		/* the code of 0.0 (integer types) */
 	double		scale;		/* codes per 1.0 (integer types) */
 	int		big;		/* big endian */
-	int		trunc;		/* to integers by libwave's rule (see above) */
 } sample_raw_t;
 
 /* "cu8", "cs8", "cs16", "cf32" (IQ: iq = 1), "s16", "f32" (audio: iq = 0);
@@ -98,8 +88,6 @@ const char *sample_raw_name(enum sample_raw_type type, int iq);
 int sample_raw_bytes(enum sample_raw_type type);
 /* the type with its default offset and scale, little endian, nearest */
 void sample_raw_init(sample_raw_t *raw, enum sample_raw_type type);
-/* s16, scale 32767, truncated: libwave's 16 bit PCM WAV as it has always been (little endian) */
-void sample_raw_init_legacy16(sample_raw_t *raw);
 
 /* num samples of channels interleaved values <-> one array per channel;
  * encode returns the number of values clipped */
