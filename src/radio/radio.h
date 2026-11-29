@@ -63,6 +63,25 @@ typedef struct radio_txlim {
 	long		limited;		/* samples with gain < 1 */
 } radio_txlim_t;
 
+/* FM RX: carrier-to-noise from the demodulated multiplex itself (radio.c),
+ * for every RX path (no SDR noise floor needed): the noise density in two
+ * bands without programme (around 62 kHz, above RDS; around 100 kHz),
+ * normalised by f^2 (FM noise rises so), the lower of the two (an SCA
+ * subcarrier may fill one), calibrated to the CNR in 200 kHz */
+#define RADIO_CNR_BANDS	2
+typedef struct radio_cnr {
+	int		on;
+	double		rot_re[RADIO_CNR_BANDS], rot_im[RADIO_CNR_BANDS];	/* phasor step */
+	double		ph_re[RADIO_CNR_BANDS], ph_im[RADIO_CNR_BANDS];	/* phasor */
+#define RADIO_CNR_POLES	4
+	double		lp_re[RADIO_CNR_BANDS][RADIO_CNR_POLES], lp_im[RADIO_CNR_BANDS][RADIO_CNR_POLES];	/* 4 one-poles in cascade */
+	double		lp_a[RADIO_CNR_BANDS];
+	double		pow[RADIO_CNR_BANDS];				/* smoothed |.|^2 */
+	double		pow_a;
+	double		norm[RADIO_CNR_BANDS];				/* to a density / f^2 */
+	double		cnr_db;		/* the estimate (dB in 200 kHz), < 0: not yet */
+} radio_cnr_t;
+
 enum modulation {
 	MODULATION_NONE = 0,
 	MODULATION_FM,
@@ -188,6 +207,8 @@ typedef struct radio {
 	double		rx_pilot_phase;		/* current phase of rx mixer (legacy, kept for TX) */
 	pll_t		rx_pilot_pll;		/* PLL for 19 kHz pilot tracking */
 	iir_filter_t	tx_dc_removal[2];	/* AM/FM DC level removal */
+	radio_cnr_t	rx_cnr;			/* FM RX: carrier-to-noise from the multiplex */
+	int		rx_cnr_log;		/* samples since its last log line */
 	radio_txf_t	*tx_fir;		/* FM: pre-emphasis + band limit at the audio rate (NULL: AM) */
 	radio_txlim_t	*tx_lim;		/* FM: the limiter after it */
 	long		tx_clipper_hits;	/* FM: samples above the clip level going into the clipper */
