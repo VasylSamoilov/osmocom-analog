@@ -84,6 +84,7 @@
 /* Apply HF attenuation mostly on quiet passages (where hiss is audible). */
 #define STEREO_QUIET_RMS_LOW	0.12
 #define STEREO_QUIET_RMS_HIGH	0.45
+#define RX_FM_OUTPUT_LEVEL	0.5	/* the full deviation at -6 dBFS (headroom) */
 #define STEREO_HF_GAIN_TC_FALL_S 0.35
 #define STEREO_HF_GAIN_TC_RISE_S 1.20
 /* Smooth stereo control to avoid audible "pulsation":
@@ -3753,38 +3754,21 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 		/* samples[0] already contains sum, nothing to do */
 	}
 	if (radio->stereo && radio->rx_audio_channels == 2) {
-		/* FM Stereo Matrix Decoding with Level Compensation
-		 * 
-		 * sum = L+R (mono-compatible, 0-15 kHz)
-		 * diff = L-R (DSB-SC on 38 kHz subcarrier, half amplitude after demod)
-		 * 
-		 * Stereo decode: L = sum/2 + diff, R = sum/2 - diff
-		 * For center-panned content (L=R, diff=0): L = R = sum/2
-		 * 
-		 * Mono output: L = R = sum = L+R
-		 * For center-panned: L = R = 2*original (coherent sum)
-		 * 
-		 * This creates a 6 dB loudness difference (mono louder than stereo).
-		 * Industry standard is to apply +3 dB gain compensation to stereo
-		 * output to match perceived loudness with mono. This is a compromise:
-		 * - +6 dB would match perfectly for center-panned content
-		 * - +3 dB (sqrt(2) ~= 1.414) is standard for typical music with panning
-		 * 
-		 * Reference: ITU-R BS.412, typical FM receiver design practice
-		 */
-#define STEREO_LEVEL_COMP	1.414	/* +3 dB = sqrt(2), industry standard */
-		
+		/* The stereo matrix (BS.450): the multiplex carries M = (L + R) / 2
+		 * and S = (L - R) / 2 on 38 kHz; the product with the 38 kHz
+		 * carrier gives diff = S / 2. So L = M + 2 diff, R = M - 2 diff,
+		 * at the level of mono (L = R = M): no step when stereo comes or
+		 * goes (before: (M / 2 +- diff) * 1.414, 2.9 dB quieter in stereo). */
 		if (radio->rx_pilot_locked && !radio->rx_forced_mono) {
-			/* True stereo decode with level compensation */
 			double sum, diff;
 			for (i = 0; i < audio_num; i++) {
 				sum = samples[0][i];
 				diff = samples[1][i];
-				samples[0][i] = (sum / 2.0 + diff) * STEREO_LEVEL_COMP;  /* L */
-				samples[1][i] = (sum / 2.0 - diff) * STEREO_LEVEL_COMP;  /* R */
+				samples[0][i] = sum + 2.0 * diff;	/* L */
+				samples[1][i] = sum - 2.0 * diff;	/* R */
 			}
 		} else {
-			/* Mono fallback - clone sum to both channels (no compensation needed) */
+			/* mono: the sum on both channels */
 			for (i = 0; i < audio_num; i++)
 				samples[1][i] = samples[0][i];
 		}
@@ -3793,6 +3777,18 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 		/* mono to stereo: clone channel */
 		for (i = 0; i < audio_num; i++)
 			samples[1][i] = samples[0][i];
+	}
+
+	/* FM output level: a channel at the full deviation (75 kHz) is -6 dBFS,
+	 * mono and stereo alike - stations over-modulate (101.5 MHz: +2.7 dB
+	 * peaks over 75 kHz in 140 s), the file or stream must not clip */
+	if (radio->modulation == MODULATION_FM) {
+		for (i = 0; i < audio_num; i++)
+			samples[0][i] *= RX_FM_OUTPUT_LEVEL;
+		if (radio->rx_audio_channels == 2) {
+			for (i = 0; i < audio_num; i++)
+				samples[1][i] *= RX_FM_OUTPUT_LEVEL;
+		}
 	}
 
 #ifdef AUDIO_DEBUG
