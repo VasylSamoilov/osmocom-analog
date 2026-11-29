@@ -2196,7 +2196,8 @@ static int station_poll(station_t *s, void *sdr)
 		 * process today, docs/RADIO-STATIONS.md) */
 		if (s->xdr_enabled) {
 			double sig = signal_meter_get_level_dbf(s->meter);
-			int is_stereo = s->radio.stereo && s->radio.rx_pilot_locked && !s->radio.rx_forced_mono;
+			/* stereo playing (the blend above 0), not only present (pilot locked) */
+			int is_stereo = s->radio.stereo && s->radio.rx_pilot_locked && !s->radio.rx_forced_mono && s->radio.rx_stereo_blend > 0.0;
 			rds_server_update_signal(&s->xdr_srv,
 				(sig > SIGNAL_METER_NO_VALUE) ? sig : -100.0,
 				is_stereo,
@@ -2251,7 +2252,8 @@ static int station_poll(station_t *s, void *sdr)
 		/* Feed signal level to XDR-GTK for periodic S reports */
 		if (s->xdr_enabled) {
 			double sig = signal_meter_get_level_dbf(s->meter);
-			int is_stereo = s->radio.stereo && s->radio.rx_pilot_locked && !s->radio.rx_forced_mono;
+			/* stereo playing (the blend above 0), not only present (pilot locked) */
+			int is_stereo = s->radio.stereo && s->radio.rx_pilot_locked && !s->radio.rx_forced_mono && s->radio.rx_stereo_blend > 0.0;
 			rds_server_update_signal(&s->xdr_srv,
 				(sig > SIGNAL_METER_NO_VALUE) ? sig : -100.0,
 				is_stereo,
