@@ -196,6 +196,11 @@ static void print_help(const char *arg0)
 	printf(" -n --samples <n>\n");
 	printf("        Stop after n input samples (default: at the end of the input, or\n");
 	printf("        Ctrl-C).\n");
+	printf("    --no-space-check\n");
+	printf("        No free space check (libwave): by default a conversion of known length\n");
+	printf("        that would not fit (per filesystem, with a margin) is refused before\n");
+	printf("        writing; streaming logs how long the space lasts. A full disk while\n");
+	printf("        running always ends with exit 1.\n");
 	printf("    --cu8-centre <code>, --cu8-scale <codes>, --cs8-scale <codes>\n");
 	printf("        The 8 bit codes: value = (code - centre) / scale. Defaults: cu8 centre\n");
 	printf("        %.1f, scale %.0f (as libsdr's RTL driver), cs8 scale %.0f; the drivers'\n", SAMPLE_RAW_U8_OFFSET, SAMPLE_RAW_U8_SCALE, SAMPLE_RAW_S8_SCALE);
@@ -258,6 +263,7 @@ static void print_help(const char *arg0)
 #define OPT_CU8_SCALE	601
 #define OPT_CS8_SCALE	602
 #define OPT_WAV_ENC	603
+#define OPT_NO_SPACE	604
 
 static void add_options(void)
 {
@@ -282,6 +288,7 @@ static void add_options(void)
 	option_add(OPT_CU8_SCALE, "cu8-scale", 1);
 	option_add(OPT_CS8_SCALE, "cs8-scale", 1);
 	option_add(OPT_WAV_ENC, "wav-encoding", 1);
+	option_add(OPT_NO_SPACE, "no-space-check", 0);
 #ifdef HAVE_SDR
 	sdr_config_add_options();
 #endif
@@ -468,6 +475,9 @@ static int handle_options(int short_option, int argi, char **argv)
 			fprintf(stderr, "--wav-encoding: s16, s24, s32, u8, f32, f64, alaw or ulaw (libwave), not '%s'\n", argv[argi]);
 			return -EINVAL;
 		}
+		break;
+	case OPT_NO_SPACE:
+		wave_rec_option(WAVE_REC_OPT_NO_SPACE_CHECK, NULL);
 		break;
 	default:
 #ifdef HAVE_SDR
@@ -1136,6 +1146,63 @@ static int do_probe(void)
 	return 0;
 }
 
+/* the input samples to come: the file's, at most -n; -1 not known */
+static long long input_length(void)
+{
+	struct stat st;
+	long long n = -1;
+
+	switch (in.kind) {
+	case EP_RAW:
+		if (!fstat(fileno(in.fp), &st) && S_ISREG(st.st_mode))
+			n = (long long)st.st_size / (sample_raw_bytes(in.fmt.type) * in.channels);
+		break;
+	case EP_WAV:
+		n = in.wave_frames;
+		break;
+	default:
+		break;
+	}
+	if (max_samples >= 0 && (n < 0 || max_samples < n))
+		n = max_samples;
+	return n;
+}
+
+/* every output's size (known length) or rate (streaming), checked per
+ * filesystem by libwave: refused if it will not fit */
+static int space_check(void)
+{
+	wave_space_req_t req[MAX_OUT];
+	long long n = input_length(), len;
+	int o, k = 0, frame;
+	uint64_t data;
+
+	for (o = 0; o < num_out; o++) {
+		endpoint_t *ep = &out[o];
+
+		if (ep->kind == EP_SDR)
+			continue;
+		frame = ep->channels * ((ep->kind == EP_WAV) ? wave_encoding_bytes(wav_encoding) : sample_raw_bytes(ep->fmt.type));
+		req[k].path = ep->path;
+		req[k].bytes_per_s = (double)ep->rate * frame;
+		req[k].bytes = 0;
+		if (n >= 0) {
+			len = out_length(n, in.rate, ep->rate);
+			data = (uint64_t)len * frame;
+			req[k].bytes = data;
+			if (ep->kind == EP_WAV)
+				req[k].bytes += wave_container_overhead(WAVE_CONT_WAV, wav_encoding, ep->channels, 0.0, data, 0);
+			/* a size of 0: as streaming for libwave, nothing to check */
+		}
+		k++;
+	}
+	if (wave_space_check(req, k) == -ENOSPC) {
+		fprintf(stderr, "Not enough free space for the output%s (see above; --no-space-check to write anyway).\n", (k > 1) ? "s" : "");
+		return -ENOSPC;
+	}
+	return 0;
+}
+
 /* one block of input samples (after the channels and the gain) through
  * every route */
 static resamp_t rs;
@@ -1453,6 +1520,10 @@ int main(int argc, char *argv[])
 			goto exit;
 		}
 	}
+
+	/* free space (libwave), before anything is written */
+	if (space_check() < 0)
+		goto exit;
 
 	/* outputs */
 	for (o = 0; o < num_out; o++) {
