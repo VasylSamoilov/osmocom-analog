@@ -86,9 +86,6 @@
 #define STEREO_QUIET_RMS_HIGH	0.45
 #define STEREO_HF_GAIN_TC_FALL_S 0.35
 #define STEREO_HF_GAIN_TC_RISE_S 1.20
-/* Mild post-deemphasis audio HF shaping to reduce gritty/harsh texture
- * that can remain in both mono and stereo with noisy SDR front-ends. */
-#define RX_OUTPUT_HICUT_BW	13500.0
 /* Smooth stereo control to avoid audible "pulsation":
  * - cap: fast reduction on bad quality, slow recovery
  * - blend: fast collapse to mono, slower stereo return */
@@ -2073,8 +2070,6 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 	iir_lowpass_init(&radio->rx_lp_sum, STEREO_BW, radio->signal_samplerate, 2);
 	iir_lowpass_init(&radio->rx_lp_diff, STEREO_BW, radio->signal_samplerate, 2);
 	iir_lowpass_init(&radio->rx_lp_diff_low, STEREO_DIFF_LOW_BW, radio->signal_samplerate, 2);
-	iir_lowpass_init(&radio->rx_out_hicut[0], RX_OUTPUT_HICUT_BW, radio->rx_audio_samplerate, 2);
-	iir_lowpass_init(&radio->rx_out_hicut[1], RX_OUTPUT_HICUT_BW, radio->rx_audio_samplerate, 2);
 
 	/* init sample rate conversion, use complete bandwidth for resample filter */
 	/* 
@@ -3798,13 +3793,6 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 		/* mono to stereo: clone channel */
 		for (i = 0; i < audio_num; i++)
 			samples[1][i] = samples[0][i];
-	}
-
-	/* Final RX FM anti-harsh shaping at audio rate (mono + stereo). */
-	if (radio->modulation == MODULATION_FM && audio_num > 0) {
-		iir_process(&radio->rx_out_hicut[0], samples[0], audio_num);
-		if (radio->rx_audio_channels == 2)
-			iir_process(&radio->rx_out_hicut[1], samples[1], audio_num);
 	}
 
 #ifdef AUDIO_DEBUG
