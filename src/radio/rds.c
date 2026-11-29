@@ -12541,7 +12541,7 @@ static void rds_decoder_init_dsp(rds_decoder_t *rds, double samplerate)
 
 	/* Filter Coefficients */
 	/* 2400 Hz LPF */
-	double alpha_2400 = (2.0 * M_PI * 2400.0) / samplerate;
+	double alpha_2400 = (2.0 * M_PI * 2400.0) / (samplerate / rds->pre_dec_n);
 	rds->filter_2400_i.a[0] = alpha_2400;
 	rds->filter_2400_q.a[0] = alpha_2400;
 
