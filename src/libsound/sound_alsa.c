@@ -47,7 +47,7 @@ typedef struct sound {
 #endif
 } sound_t;
 
-static int set_hw_params(snd_pcm_t *handle, int samplerate, int *channels)
+static int set_hw_params(snd_pcm_t *handle, int samplerate, int wanted, int *channels)
 {
 	snd_pcm_hw_params_t *hw_params = NULL;
 	int rc;
@@ -95,8 +95,18 @@ static int set_hw_params(snd_pcm_t *handle, int samplerate, int *channels)
 		goto error;
 	}
 
-	*channels = 1;
-	rc = snd_pcm_hw_params_set_channels(handle, hw_params, *channels);
+	/* the channels asked for first (a device that does 1 and 2, as the
+	 * ALSA loopback, gave a stereo program 1: mono, unless the other side
+	 * had opened it with 2 first), then 1, then 2 */
+	rc = -EINVAL;
+	if (wanted >= 1) {
+		*channels = wanted;
+		rc = snd_pcm_hw_params_set_channels(handle, hw_params, *channels);
+	}
+	if (rc < 0) {
+		*channels = 1;
+		rc = snd_pcm_hw_params_set_channels(handle, hw_params, *channels);
+	}
 	if (rc < 0) {
 		*channels = 2;
 		rc = snd_pcm_hw_params_set_channels(handle, hw_params, *channels);
@@ -142,7 +152,7 @@ static int dev_open(sound_t *sound)
 		return (rc_play < 0) ? rc_play : rc_rec;
 
 	if (sound->direction == SOUND_DIR_PLAY || sound->direction == SOUND_DIR_DUPLEX) {
-		rc = set_hw_params(sound->phandle, sound->samplerate, &sound->pchannels);
+		rc = set_hw_params(sound->phandle, sound->samplerate, sound->channels, &sound->pchannels);
 		if (rc < 0) {
 			LOGP(DSOUND, LOGL_ERROR, "Failed to set playback hw params\n");
 			return rc;
@@ -161,7 +171,7 @@ static int dev_open(sound_t *sound)
 	}
 
 	if (sound->direction == SOUND_DIR_REC || sound->direction == SOUND_DIR_DUPLEX) {
-		rc = set_hw_params(sound->chandle, sound->samplerate, &sound->cchannels);
+		rc = set_hw_params(sound->chandle, sound->samplerate, sound->channels, &sound->cchannels);
 		if (rc < 0) {
 			LOGP(DSOUND, LOGL_ERROR, "Failed to set capture hw params\n");
 			return rc;
