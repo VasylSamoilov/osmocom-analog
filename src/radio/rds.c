@@ -3439,8 +3439,9 @@ static void rds_build_group_15b(rds_encoder_t *rds, uint8_t *group)
 	/* Block C: PI repeat (offset C' -- version-B group) */
 	blocks[2] = rds_build_block(rds->pi, RDS_OFFSET_Cp);
 
-	/* Block D: identical payload to block B (Fig 39: same TP/PTY/TA/MS/DI/seg), offset D */
-	blocks[3] = rds_build_block(b2 & 0x07FF, RDS_OFFSET_D);
+	/* Block D: block B again, the group type code included (Fig 39: group
+	 * type code, B0, TP, PTY, TA, M/S, DI, segment), offset D */
+	blocks[3] = rds_build_block(b2, RDS_OFFSET_D);
 
 	rds_group_pack(blocks, group, 0);
 
