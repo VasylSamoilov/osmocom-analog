@@ -243,6 +243,8 @@ void wave_rec_print_help(void)
 	printf("        keeps its name, the next ones come from the template (rec-001.wav ...).\n");
 	printf("        A recording into a pipe or to stdout (-) is never split: a pipe carries\n");
 	printf("        exactly one stream.\n");
+	printf("        A full disk or a write error ends the program (exit status 1); the file\n");
+	printf("        is finished as far as it was written.\n");
 	printf("    --rec-split-size <size>\n");
 	printf("        ... or when a file reaches this size: k, M, G = 1000, Ki, Mi, Gi = 1024\n");
 	printf("        (4G, 3.5Gi).\n");
@@ -699,6 +701,53 @@ static void check_split(wave_rec_t *rec, uint64_t ring_pos)
 		open_next(rec);
 }
 
+/*
+ * a failed recording ends the program: the handler (the app's main loop flag) is called once, the exit
+ * status is made non-zero at exit
+ */
+
+static void (*fatal_handler)(int error);
+static int fatal_error;		/* atomic: the first failure */
+static int atexit_done;
+
+static void wave_atexit(void)
+{
+	int err = __atomic_load_n(&fatal_error, __ATOMIC_ACQUIRE);
+
+	if (!err)
+		return;
+	/* everything has been shut down normally (main returned or exit()): the status says it failed */
+	fflush(NULL);
+	_exit(1);
+}
+
+void wave_set_fatal_handler(void (*fn)(int error))
+{
+	fatal_handler = fn;
+	if (!atexit_done) {
+		atexit_done = 1;
+		atexit(wave_atexit);
+	}
+	/* failed before: now */
+	if (fn && __atomic_load_n(&fatal_error, __ATOMIC_ACQUIRE))
+		fn(__atomic_load_n(&fatal_error, __ATOMIC_ACQUIRE));
+}
+
+int wave_fatal_error(void)
+{
+	return __atomic_load_n(&fatal_error, __ATOMIC_ACQUIRE);
+}
+
+static void fatal(wave_rec_t *rec, int error)
+{
+	int expected = 0;
+
+	LOGP(DWAVE, LOGL_ERROR, "Recording to '%s' failed (%s)%s\n", rec->priv->name,
+		(error == -ENOSPC) ? "disk full" : "write error", (fatal_handler) ? ": the program ends." : ".");
+	if (__atomic_compare_exchange_n(&fatal_error, &expected, error, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) && fatal_handler)
+		fatal_handler(error);
+}
+
 /* free space on the file's disk; below the margin the recording ends with its file finished */
 static int disk_full(wave_rec_t *rec)
 {
@@ -764,10 +813,12 @@ static void *record_child(void *arg)
 		if (readp == rec->buffer_size)
 			readp = 0;
 		__atomic_store_n(&rec->buffer_readp, readp, __ATOMIC_RELEASE);
-		/* quit on error */
+		/* quit on error: the program ends (critical) */
 		if (len != to_write) {
-			LOGP(DWAVE, LOGL_ERROR, "Failed to write to recording WAVE file! (errno %d)\n", errno);
+			int err = errno;
+			LOGP(DWAVE, LOGL_ERROR, "Failed to write to recording WAVE file '%s'! (errno %d: %s)\n", priv->name, err, strerror(err));
 			__atomic_store_n(&rec->finish, FINISH_FAILED, __ATOMIC_RELEASE);
+			fatal(rec, (err == ENOSPC) ? -ENOSPC : -EIO);
 			return NULL;
 		}
 		/* low disk: stop cleanly */
@@ -779,6 +830,7 @@ static void *record_child(void *arg)
 				finish_output(rec, rec->fp, rec->data_bytes, priv->file_start, rec->stream);
 				__atomic_store_n(&rec->fp, NULL, __ATOMIC_RELEASE);
 				__atomic_store_n(&rec->finish, FINISH_DISK, __ATOMIC_RELEASE);
+				fatal(rec, -ENOSPC);
 				return NULL;
 			}
 		}

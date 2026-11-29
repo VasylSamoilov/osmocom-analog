@@ -4,4 +4,5 @@ noinst_LIBRARIES = libsample.a
 
 libsample_a_SOURCES = \
 	sample.c \
-	sample_raw.c
+	sample_raw.c \
+	sample_fpu.c

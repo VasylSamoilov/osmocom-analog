@@ -163,6 +163,12 @@ typedef struct wave_info {
 	double		start_time;	/* seconds since 1970 (UTC), 0 if not known */
 } wave_info_t;
 int wave_get_info(wave_play_t *play, wave_info_t *info);
+/* A failed recording (full disk, write error) is critical: fn is called once from the file thread (as a
+ * signal handler: only set the main loop's quit flag); the program shuts down normally and its exit status
+ * is made 1 at exit (atexit). The file is finished as far as it was written. */
+void wave_set_fatal_handler(void (*fn)(int error));
+/* 0, or the first failure: -ENOSPC (disk full), -EIO (write error) */
+int wave_fatal_error(void);
 /* a recording's state, while it runs or after wave_destroy_record(): 0 ok, -EIO a write failed (the file
  * is incomplete), -ENOSPC stopped on a full disk (the file is finished); dropped: samples lost (buffer full) */
 int wave_rec_status(const wave_rec_t *rec, uint64_t *dropped);

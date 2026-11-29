@@ -52,6 +52,7 @@ enum paging_signal;
 #include "rigctl_server.h"
 #include "signal_meter.h"
 #include "../libmobile/mcc.h"
+#include "../libsample/sample_fpu.h"
 
 #define RDS_PAGING_PIPE_DEFAULT "/tmp/rds_paging_send"
 
@@ -480,6 +481,12 @@ static void rds_group_callback(const uint16_t blocks[4], const uint8_t status[4]
 		rds_server_send_group(ctx->rdsspy_srv, blocks, status);
 	if (ctx->asciig_srv)
 		rds_server_send_group(ctx->asciig_srv, blocks, status);
+}
+
+/* a recording failed (disk full, write error): the program ends, the exit status is 1 */
+static void wave_fatal(int __attribute__((unused)) error)
+{
+	quit = 1;
 }
 
 static void sighandler(int sigset)
@@ -2645,6 +2652,10 @@ int main(int argc, char *argv[])
 	loglevel = LOGL_NOTICE;
 	logging_init();
 
+	/* denormals off for the DSP, here before any thread starts (threads inherit it): filters decaying
+	 * into silence (end of an IQ file, a muted device) run many times slower with them */
+	sample_fpu_denormals_off();
+
 	sdr_config_init();
 	station_defaults(st);
 
@@ -2805,6 +2816,7 @@ int main(int argc, char *argv[])
 	}
 
 	/* catch signals */
+	wave_set_fatal_handler(wave_fatal);
 	signal(SIGINT, sighandler);
 	signal(SIGHUP, sighandler);
 	signal(SIGTERM, sighandler);
