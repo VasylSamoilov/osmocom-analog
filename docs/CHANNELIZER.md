@@ -58,7 +58,9 @@ libchannelizer until 2026-11-28 -, libsdr/sdr.c):
   sdr_read() takes exactly the input the channelizers need for the requested
   DSP samples. channels = 0 (osmoradio, tv, dcf77): one channelizer at 0 Hz
   over the usable band.
-- IQ recordings (--write/read-iq-rx/tx-wave) are at the SDR rate.
+- IQ recordings (--write-iq-rx/tx-wave) are at the SDR rate, with the
+  device's centre; an IQ file as the device (--sdr-rx-file, --sdr-tx-file,
+  docs/SDR-BACKEND.md) reads and writes them.
 - Refused with a message: SDR rate below the DSP rate, a channel wider than
   0.8 of the DSP rate, a channel outside the SDR band.
 - The paging channel has its own synthesizer; a channel switched to it feeds

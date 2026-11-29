@@ -433,8 +433,10 @@ paging case runs 12 s
    dcf77 (band programs, no test here: their rates and the shift only
    logged); SoapySDR devices with a tuning stage (the offset applied: the
    band is moved too, harmless) - none here; SDR-rate IQ recordings made
-   with a centred band (--read-iq-*-wave) now play with the band shifted
-   on SoapySDR.
+   with a centred band (the old --read-iq-*-wave) played with the band
+   shifted on SoapySDR. That option is gone: recordings play through the
+   IQ file device (--sdr-rx-file, its centre from the file, the stations
+   offsets from it, docs/SDR-BACKEND.md).
 6. The wide bank (done, 2026-11-29). In-process, `stations_bank_rate()`
    in main.c decides from the station list. The filter banks are made for
    the widest station's rate, and every station goes on them, when:
