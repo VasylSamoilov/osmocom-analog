@@ -103,6 +103,7 @@ struct wave_rec_priv {
 static double split_seconds_default;
 static uint64_t split_bytes_default;
 static int split_align_default;
+static int overwrite_ok;	/* --overwrite: an output that exists is replaced (else refused) */
 static unsigned rotate_count;	/* atomic (lock free: async signal safe) */
 
 static double now_time(void)
@@ -235,8 +236,38 @@ int wave_rec_option(int which, const char *arg)
 	case WAVE_REC_OPT_READ_SKIP_BAD:
 		wave_skip_bad_default = 1;
 		return 0;
+	case WAVE_REC_OPT_OVERWRITE:
+		overwrite_ok = 1;
+		return 0;
 	}
 	return -EINVAL;
+}
+
+static int exists_file(const char *name)
+{
+	struct stat st;
+
+	return stat(name, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+int wave_output_check(const char *filename, enum wave_container_type container)
+{
+	char meta[NAME_MAX_LEN], data[NAME_MAX_LEN];
+	const char *name = filename;
+
+	/* stdout, a pipe, a FIFO, a device (/dev/null): no file to lose */
+	if (overwrite_ok || !strcmp(filename, "-"))
+		return 0;
+	if (container == WAVE_CONT_SIGMF) {
+		if (sigmf_names(filename, meta, data, sizeof(meta)) < 0)
+			return 0;	/* the open says why */
+		name = exists_file(meta) ? meta : exists_file(data) ? data : NULL;
+	} else if (!exists_file(filename))
+		name = NULL;
+	if (!name)
+		return 0;
+	LOGP(DWAVE, LOGL_ERROR, "'%s' exists: give --overwrite to replace it.\n", name);
+	return -EEXIST;
 }
 
 void wave_rec_print_help(void)
@@ -250,7 +281,7 @@ void wave_rec_print_help(void)
 	printf("        file's first sample (rec-%%05n-%%Y%%m%%d-%%H%%M%%S.wav). Without %%, -%%03n goes\n");
 	printf("        before the extension (rec.wav: rec-000.wav, rec-001.wav ...). These files\n");
 	printf("        never overwrite one (-1, -2 ... added on a clash). Without splitting the\n");
-	printf("        name is the file's name, written as given (an existing file overwritten).\n");
+	printf("        name is the file's name, as given (an existing one: see --overwrite).\n");
 	printf("        SIGHUP: a new file now; for a recording without splitting the first file\n");
 	printf("        keeps its name, the next ones come from the template (rec-001.wav ...).\n");
 	printf("        A recording into a pipe or to stdout (-) is never split: a pipe carries\n");
@@ -270,6 +301,10 @@ void wave_rec_print_help(void)
 	printf("        one stream without gaps (same rate and channels). A file that cannot be\n");
 	printf("        read or does not fit ends the stream there; with this option it is left\n");
 	printf("        out (logged, with the gap it leaves) and the next one follows.\n");
+	printf("    --overwrite\n");
+	printf("        A file to write that exists is refused (an error before anything is\n");
+	printf("        written); this replaces it. Pipes, FIFOs, devices and stdout are written\n");
+	printf("        to anyway; the files of splitting never overwrite one.\n");
 	printf("    --no-space-check\n");
 	printf("        Each recording logs how long the free space lasts at the rate of all\n");
 	printf("        recordings on that filesystem, warns at 1 h, 10 min and 1 min left, and\n");
@@ -1015,8 +1050,14 @@ static int record_open(wave_rec_t *rec, const char *filename, int samplerate, in
 			record_free(rec);
 			return -EINVAL;
 		}
-	} else
+	} else {
 		snprintf(priv->name, sizeof(priv->name), "%s", filename);
+		/* the name as given: one that exists is not replaced unless --overwrite */
+		if (wave_output_check(priv->name, priv->container) < 0) {
+			record_free(rec);
+			return -EEXIST;
+		}
+	}
 
 	rec->fp = open_output(rec, priv->name, priv->start_time, &stream, 0);
 	if (!rec->fp) {

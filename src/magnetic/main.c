@@ -72,6 +72,8 @@ static void print_help(const char *arg0)
 	printf("        Give audio device sample rate in Hz. (default = %d)\n", dsp_samplerate);
 	printf(" -w --write-wave <filename>\n");
 	printf("        Output sound as wave file\n");
+	printf("    --overwrite\n");
+	printf("        Replace the wave file if it exists (else refused).\n");
 	printf("\nMagnetic card simulator options:\n");
 	printf(" -B --baud-rate <baud>\n");
 	printf("        Playback baud rate (default = %d)\n", baudrate);
@@ -82,6 +84,8 @@ static void print_help(const char *arg0)
 	printf("\n'service': BSA44 service card (to unlock phone after battery replacement)\n");
 }
 
+#define OPT_OVERWRITE	1990
+
 static void add_options(void)
 {
 	option_add('h', "help", 0);
@@ -89,6 +93,7 @@ static void add_options(void)
 	option_add('a', "audio-device", 1);
 	option_add('s', "samplerate", 1);
 	option_add('w', "write-wave", 1);
+	option_add(OPT_OVERWRITE, "overwrite", 0);
 	option_add('B', "baud-rate", 1);
 	option_add('S', "sicherung", 1);
 };
@@ -118,6 +123,9 @@ static int handle_options(int short_option, int argi, char **argv)
 		break;
 	case 'w':
 		wave_file = options_strdup(argv[argi]);
+		break;
+	case OPT_OVERWRITE:
+		wave_rec_option(WAVE_REC_OPT_OVERWRITE, NULL);
 		break;
 	case 'B':
 		baudrate = atoi(argv[argi]);

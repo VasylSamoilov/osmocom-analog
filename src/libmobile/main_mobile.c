@@ -602,6 +602,7 @@ void main_mobile_print_hotkeys(void)
 #define	OPT_REC_SPLIT_ALIGN	1023
 #define	OPT_NO_SPACE_CHECK	1024
 #define	OPT_READ_SKIP_BAD	1025
+#define	OPT_OVERWRITE		1026
 #define	OPT_LIMESDR		1100
 #define	OPT_LIMESDR_MINI	1101
 #define	OPT_ECHO_SUPPRESSOR	2000
@@ -658,6 +659,7 @@ void main_mobile_add_options(void)
 	option_add(OPT_REC_SPLIT_ALIGN, "rec-split-align", 0);
 	option_add(OPT_NO_SPACE_CHECK, "no-space-check", 0);
 	option_add(OPT_READ_SKIP_BAD, "read-skip-bad", 0);
+	option_add(OPT_OVERWRITE, "overwrite", 0);
 	option_add(OPT_ECHO_SUPPRESSOR, "echo-suppressor", 0);
 	option_add(OPT_ECHO_THRESHOLD, "echo-threshold", 1);
 	option_add(OPT_ECHO_ATTENUATION, "echo-attenuation", 1);
@@ -824,6 +826,9 @@ int main_mobile_handle_options(int short_option, int argi, char **argv)
 		break;
 	case OPT_NO_SPACE_CHECK:
 		wave_rec_option(WAVE_REC_OPT_NO_SPACE_CHECK, NULL);
+		break;
+	case OPT_OVERWRITE:
+		wave_rec_option(WAVE_REC_OPT_OVERWRITE, NULL);
 		break;
 	case OPT_READ_SKIP_BAD:
 		wave_rec_option(WAVE_REC_OPT_READ_SKIP_BAD, NULL);

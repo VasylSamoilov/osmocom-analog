@@ -152,7 +152,11 @@ static void print_help(const char *arg0)
 	printf("        Sample rate of sound device (default = '%d')\n", dsp_samplerate);
 	printf(" -w --write-tx-wave <file>\n");
 	printf("        Write audio to given wave file also.\n");
+	printf("    --overwrite\n");
+	printf("        Replace the wave file if it exists (else refused).\n");
 }
+
+#define OPT_OVERWRITE	1990
 
 static void add_options(void)
 {
@@ -160,6 +164,7 @@ static void add_options(void)
 	option_add('a', "audio-device", 1);
 	option_add('s', "samplerate", 1);
 	option_add('w', "write-tx-wave", 1);
+	option_add(OPT_OVERWRITE, "overwrite", 0);
 }
 
 static int handle_options(int short_option, int __attribute__((unused)) argi, char **argv)
@@ -176,6 +181,9 @@ static int handle_options(int short_option, int __attribute__((unused)) argi, ch
 		break;
 	case 'w':
 		write_tx_wave = strdup(argv[argi]);
+		break;
+	case OPT_OVERWRITE:
+		wave_rec_option(WAVE_REC_OPT_OVERWRITE, NULL);
 		break;
 	default:
 		return -EINVAL;

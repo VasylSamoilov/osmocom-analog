@@ -72,6 +72,7 @@ void display_measurements_update(dispmeasparam_t __attribute__((unused)) *param,
 
 #define OPT_METERING	1000
 #define OPT_COIN_BOX	1001
+#define OPT_OVERWRITE	1990
 
 static void print_help(const char *arg0)
 {
@@ -93,6 +94,8 @@ static void print_help(const char *arg0)
 	printf("        Sample rate of sound device (default = '%d')\n", dsp_samplerate);
 	printf(" -w --write-tx-wave <file>\n");
 	printf("        Write audio to given wave file also.\n");
+	printf("    --overwrite\n");
+	printf("        Replace the wave file if it exists (else refused).\n");
 	printf(" -g --gebuehenimpuls\n");
 	printf(" -g --metering\n");
 	printf("        Indicate to base station that we have a charge meter on board.\n");
@@ -109,6 +112,7 @@ static void add_options(void)
 	option_add('a', "audio-device", 1);
 	option_add('s', "samplerate", 1);
 	option_add('w', "write-tx-wave", 1);
+	option_add(OPT_OVERWRITE, "overwrite", 0);
 	option_add('g', "gebuehrenimpuls", 0);
 	option_add(OPT_METERING, "metering", 0);
 	option_add('m', "muenztelefon", 0);
@@ -132,6 +136,9 @@ static int handle_options(int short_option, int __attribute__((unused)) argi, ch
 		break;
 	case 'w':
 		write_tx_wave = options_strdup(argv[argi]);
+		break;
+	case OPT_OVERWRITE:
+		wave_rec_option(WAVE_REC_OPT_OVERWRITE, NULL);
 		break;
 	case 'g':
 	case OPT_METERING:
