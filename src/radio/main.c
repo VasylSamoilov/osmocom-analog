@@ -2877,10 +2877,12 @@ int main(int argc, char *argv[])
 		/* a band per station; the spectral measurement is one station's */
 		rc = stations_sdr_open(&sdr, any_rx, any_tx);
 		if (rc < 0) {
+			fprintf(stderr, "The SDR (several stations) could not be opened (see above), exiting.\n");
 			exit_rc = 1;
 			goto error;
 		}
 		if (sdr && sdr_start(sdr) < 0) {
+			fprintf(stderr, "The SDR (several stations) did not start (see above), exiting.\n");
 			exit_rc = 1;
 			goto error;
 		}
@@ -2893,6 +2895,7 @@ int main(int argc, char *argv[])
 		/* the SDR not opened or started: an error exit, as with several stations */
 		sdr = sdr_open(0, NULL, tx_frequencies, rx_frequencies, am, 0, 0.0, st->iq_rate, st->buffer_size, 1.0, 0.0, 0.0, 0.0);
 		if (!sdr) {
+			fprintf(stderr, "The SDR could not be opened (see above), exiting.\n");
 			exit_rc = 1;
 			goto error;
 		}
@@ -2901,11 +2904,13 @@ int main(int argc, char *argv[])
 			 * +-115 / 154 kHz for stereo + RDS (synthetic: separation 58-75 dB) */
 			double half = st->radio.baseband_extent;
 			if (sdr_set_rx_band_filter(sdr, 0.9 * half, 1.2 * half) < 0) {
+				fprintf(stderr, "The SDR's RX band filter could not be set (see above), exiting.\n");
 				exit_rc = 1;
 				goto error;
 			}
 		}
 		if (sdr_start(sdr) < 0) {
+			fprintf(stderr, "The SDR did not start (see above), exiting.\n");
 			exit_rc = 1;
 			goto error;
 		}
