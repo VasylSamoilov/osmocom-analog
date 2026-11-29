@@ -43,9 +43,7 @@ int iq_wave_read(void *inst, sample_t **samples, int num, int channels,
 int iq_wave_get_tosend(void *inst, int buffer_size);
 
 /* Global config — set from main_mobile option parsing */
-extern const char *iq_read_rx_wave;
 extern const char *iq_write_rx_wave;
-extern const char *iq_read_tx_wave;
 extern const char *iq_write_tx_wave;
 
 /* Returns 1 if any IQ wave option is set */

@@ -1885,7 +1885,7 @@ static int station_init(station_t *s, void *sdr)
 	rc = radio_init(&s->radio, s->buffer_size, s->iq_rate, s->frequency, s->tx_wave_file, s->rx_wave_file, (s->tx) ? s->tx_audiodev : NULL, (s->rx) ? s->rx_audiodev : NULL, s->modulation, s->bandwidth, s->deviation, s->modulation_index, s->time_constant_us, s->volume, s->stereo, s->rds, s->rds2, s->sca_67k, s->sca_92k, s->rds_debug, s->rds_verbose, s->am_compandor, s->fm_compandor, s->rds_force_rbds, &s->radio_opts);
 	if (rc < 0) {
 		station_eprintf("Failed to initialize radio with given options, exitting!\n");
-		exit(0);
+		exit(1);
 	}
 
 	/* Configure AFC if enabled */
@@ -2880,28 +2880,38 @@ int main(int argc, char *argv[])
 		/* a band per station; the spectral measurement is one station's */
 		rc = stations_sdr_open(&sdr, any_rx, any_tx);
 		if (rc < 0) {
-			exit_rc = 1;	/* (one station: 0 on an SDR error, as before) */
+			exit_rc = 1;
 			goto error;
 		}
-		if (sdr)
-			sdr_start(sdr);
+		if (sdr && sdr_start(sdr) < 0) {
+			exit_rc = 1;
+			goto error;
+		}
 	} else {
 		double tx_frequencies[1], rx_frequencies[1];
 		int am[1];
 		tx_frequencies[0] = st->frequency;
 		rx_frequencies[0] = st->frequency;
 		am[0] = 0;
+		/* the SDR not opened or started: an error exit, as with several stations */
 		sdr = sdr_open(0, NULL, tx_frequencies, rx_frequencies, am, 0, 0.0, st->iq_rate, st->buffer_size, 1.0, 0.0, 0.0, 0.0);
-		if (!sdr)
+		if (!sdr) {
+			exit_rc = 1;
 			goto error;
+		}
 		if (st->radio_opts.rx_band_filtered) {
 			/* flat over the station's band (+-baseband extent, 90 %), stopped from 120 %:
 			 * +-115 / 154 kHz for stereo + RDS (synthetic: separation 58-75 dB) */
 			double half = st->radio.baseband_extent;
-			if (sdr_set_rx_band_filter(sdr, 0.9 * half, 1.2 * half) < 0)
+			if (sdr_set_rx_band_filter(sdr, 0.9 * half, 1.2 * half) < 0) {
+				exit_rc = 1;
 				goto error;
+			}
 		}
-		sdr_start(sdr);
+		if (sdr_start(sdr) < 0) {
+			exit_rc = 1;
+			goto error;
+		}
 
 		/* Configure spectral measurement - center matches SDR tuned frequency */
 		sdr_spectral_configure(sdr_get_samplerate(sdr), st->frequency);

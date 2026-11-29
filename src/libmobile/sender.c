@@ -40,6 +40,7 @@
 //#define DEBUG_TIME_CONSUMPTION
 
 sender_t *sender_head = NULL;
+int sender_start_failed = 0;	/* a transceiver could not be made: the program's start failed */
 static sender_t **sender_tailp = &sender_head;
 int cant_recover = 0;
 int check_channel = 1;
@@ -228,6 +229,8 @@ int sender_create(sender_t *sender, const char *kanal, double sendefrequenz, dou
 	return 0;
 error:
 	sender_destroy(sender);
+	/* the program ends with exit 1 (main_mobile_exit()) */
+	sender_start_failed = 1;
 
 	return rc;
 }
