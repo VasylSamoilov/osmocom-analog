@@ -12388,6 +12388,46 @@ group14_done:
 	}
 }
 
+/* I0, the modified Bessel function of order 0 (the Kaiser window) */
+static double rds_bessel_i0(double x)
+{
+	double sum = 1.0, term = 1.0;
+
+	for (int k = 1; k < 50; k++) {
+		term *= (x / (2.0 * k)) * (x / (2.0 * k));
+		sum += term;
+		if (term < sum * 1e-12)
+			break;
+	}
+	return sum;
+}
+
+/* A Kaiser-window low-pass FIR (Kaiser's formulas): cutoff fc, transition
+ * width tw (both Hz), stop-band attenuation atten_db, at rate fs; odd
+ * length, unity gain at 0 Hz. Returns the number of taps (at most max). */
+static int rds_kaiser_lowpass(double *h, int max, double fc, double tw, double atten_db, double fs)
+{
+	double beta = (atten_db > 50.0) ? 0.1102 * (atten_db - 8.7) : 0.5842 * pow(atten_db - 21.0, 0.4) + 0.07886 * (atten_db - 21.0);
+	int n = (int)ceil((atten_db - 7.95) / (14.36 * tw / fs)) + 1;
+	double sum = 0.0;
+
+	if (n > max)
+		n = max;
+	n |= 1;
+	if (n > max)
+		n -= 2;
+	for (int k = 0; k < n; k++) {
+		double t = k - (n - 1) / 2.0, x = 2.0 * t / (n - 1);
+		double s = (t == 0.0) ? 2.0 * fc / fs : sin(2.0 * M_PI * fc / fs * t) / (M_PI * t);
+
+		h[k] = s * rds_bessel_i0(beta * sqrt(1.0 - x * x)) / rds_bessel_i0(beta);
+		sum += h[k];
+	}
+	for (int k = 0; k < n; k++)
+		h[k] /= sum;
+	return n;
+}
+
 /* Simple 1-pole IIR Low Pass Filter step (RC equivalent) */
 /* General-purpose IIR filter step (Direct Form II Transposed)
  * Supports 1st through 5th order.
@@ -12531,28 +12571,50 @@ static void rds_decoder_init_dsp(rds_decoder_t *rds, double samplerate)
 	 * instantaneous oscillations of the baseband signal.
 	 */
 	rds->agc_gain = 1e-4;  /* Initial power estimate (will converge quickly) */
-	rds->agc_alpha = 2.0 * M_PI * 50.0 / samplerate;
-	if (rds->agc_alpha > 0.01) rds->agc_alpha = 0.01;  /* Clamp for very low sample rates */
 
-	/* Pre-decimation: integer stride to ~200 kHz before per-sample DSP.
-	 * N = floor(sr / 200000), clamped to >= 1. No anti-alias LPF needed:
-	 * FM baseband above 100 kHz is noise floor; internal 2.4 kHz LPF rejects aliases. */
-	rds->pre_dec_n = (int)(samplerate / 200000.0);
-	if (rds->pre_dec_n < 1) rds->pre_dec_n = 1;
-
-	/* Filter Coefficients */
-	/* 2400 Hz LPF */
-	double alpha_2400 = (2.0 * M_PI * 2400.0) / (samplerate / rds->pre_dec_n);
-	rds->filter_2400_i.a[0] = alpha_2400;
-	rds->filter_2400_q.a[0] = alpha_2400;
-
-	/* PLL Loop Filter (~54 Hz BW scaled) */
+	/* the front end (rds.h): about 30 kHz after it */
+	rds->fe_d = (int)(samplerate / 30000.0 + 0.5);
+	if (rds->fe_d < 1)
+		rds->fe_d = 1;
+	rds->fe_rate = samplerate / rds->fe_d;
 	{
-		double alpha_pll = 0.054 * (250000.0 / samplerate);
-		/* Clamp alpha to sane range */
-		if (alpha_pll > 1.0) alpha_pll = 1.0;
-		if (alpha_pll < 0.001) alpha_pll = 0.001;
-		rds->filter_pll.a[0] = alpha_pll;
+		/* band-pass: 57 kHz +-3.6 kHz kept, what folds onto it at
+		 * fe_rate (from fe_rate - 3.6 kHz off 57 kHz on) 80 dB down */
+		double tw = rds->fe_rate - 2.0 * 3600.0;
+		int n = rds_kaiser_lowpass(rds->fe_g_re, RDS_FE_MAX1, rds->fe_rate / 2.0, tw, 80.0, samplerate);
+		double w = 2.0 * M_PI * RDS_SUBCARRIER / samplerate;
+
+		/* g[k] = h[k] e^(j w k), k the age of the input sample: the
+		 * output is e^(j w t) times the band at baseband */
+		for (int k = 0; k < n; k++) {
+			double h = rds->fe_g_re[k];
+			rds->fe_g_re[k] = h * cos(w * k);
+			rds->fe_g_im[k] = h * sin(w * k);
+		}
+		rds->fe_n1 = n;
+		/* low-pass at fe_rate: 2.4 kHz kept, 60 dB down from 3.4 kHz */
+		rds->fe_n2 = rds_kaiser_lowpass(rds->fe_h2, RDS_FE_MAX2, 2900.0, 1000.0, 60.0, rds->fe_rate);
+	}
+
+	/* The loop constants, per baseband sample (fe_rate) now.
+	 * AGC: as it ran per sample of the old stride (1 of every
+	 * floor(sr / 200 kHz) input samples), the same bandwidth in Hz.
+	 * Costas loop: the old one (about 2500 rad/s per unit error, error
+	 * low-pass about 1 kHz) oscillates with the low-pass FIR's 1.8 ms
+	 * delay; a loop gain of 250 /s with a 100 Hz error low-pass is in the
+	 * middle of the range that decodes (200 - 400 /s, measured on real
+	 * captures; the subcarrier is locked to the station's pilot, only
+	 * the receiver's clock error is tracked). */
+	{
+		int stride = (int)(samplerate / 200000.0);
+		if (stride < 1) stride = 1;
+		double r = (samplerate / stride) / rds->fe_rate;	/* old steps per new one */
+		double agc = 2.0 * M_PI * 50.0 / samplerate;
+		if (agc > 0.01) agc = 0.01;
+
+		rds->agc_alpha = 1.0 - pow(1.0 - agc, r);
+		rds->filter_pll.a[0] = 1.0 - exp(-2.0 * M_PI * 100.0 / rds->fe_rate);
+		rds->pll_beta = 250.0 / rds->fe_rate;
 	}
 
 	rds->status_interval = samplerate * 30.0;  /* Status dump every 30 seconds */
@@ -12961,49 +13023,64 @@ void rds_decoder_process(rds_decoder_t *rds, sample_t *samples, int num,
 	(void)pilot_phase;
 	(void)pilot_phasestep;
 	int i;
-	const int N = rds->pre_dec_n;  /* Input stride: process 1 of every N samples */
-	const double PLL_BETA = 0.02 * (250000.0 / rds->samplerate); /* Normalized Costas gain */
 	const double FC_TOLERANCE = 12.0;
+	const int n1 = rds->fe_n1, n2 = rds->fe_n2;
+	const double nco_step = 2.0 * M_PI * rds->fe_d / rds->samplerate;
 
-	/* Phase step per processed sample (accounts for stride) */
-	double pll_step_base = 2.0 * M_PI * N / rds->samplerate;
-
-	for (i = 0; i < num; i += N) {
-		rds->status_timer += N;
-		rds->signal_debug_timer += N;
+	for (i = 0; i < num; i++) {
+		/* 1. Front end (rds.h): the band-pass at 57 kHz, every fe_d
+		 * input samples */
+		rds->fe_x[rds->fe_pos1] = rds->fe_x[rds->fe_pos1 + n1] = samples[i];
+		if (++rds->fe_pos1 == n1)
+			rds->fe_pos1 = 0;
+		if (++rds->fe_ph < rds->fe_d)
+			continue;
+		rds->fe_ph = 0;
+		rds->status_timer += rds->fe_d;
+		rds->signal_debug_timer += rds->fe_d;
 
 		/* Track input signal level */
 		double abs_input = fabs(samples[i]);
 		if (abs_input > rds->sig_input_peak) rds->sig_input_peak = abs_input;
 		rds->sig_input_sum += abs_input;
 		rds->sig_sample_count++;
-		
-		/* 1. Subcarrier Oscillator & Downmix */
-		rds->phase_subcarrier += pll_step_base * rds->freq_subcarrier;
-		/* 
-		   NOTE: We do NOT wrap phase_subcarrier here (e.g. fmod 2PI).
-		   We let it grow monotonically so that the derived clock phase
-		   (phase / 48) remains continuous.
-		*/
-		
-		double sc_sin, sc_cos;
-		if (fm_fast_math_enabled()) {
-			/* Subtract wrap instead of fmod - keeps phase in [0, 2pi].
-			 * Valid as long as samplerate > 57kHz (always true).
-			 * ~3.5x faster than fmod. */
-			if (rds->phase_subcarrier >= 2.0 * M_PI)
-				rds->phase_subcarrier -= 2.0 * M_PI;
-			fm_fast_sincos(rds->phase_subcarrier * (65536.0 / (2.0 * M_PI)), &sc_sin, &sc_cos);
-		} else {
-			sincos(rds->phase_subcarrier, &sc_sin, &sc_cos);
+
+		double z_re = 0.0, z_im = 0.0;
+		{
+			const double *x = &rds->fe_x[rds->fe_pos1 - 1 + n1];	/* the newest, older below */
+
+			for (int k = 0; k < n1; k++) {
+				z_re += rds->fe_g_re[k] * x[-k];
+				z_im += rds->fe_g_im[k] * x[-k];
+			}
 		}
-		double bb_i = samples[i] * sc_cos;
-		double bb_q = samples[i] * sc_sin;
-		
-		/* 2. Filter I/Q (2400 Hz) */
-		bb_i = iir_lpf_step(&rds->filter_2400_i, bb_i);
-		bb_q = iir_lpf_step(&rds->filter_2400_q, bb_q);
-		
+
+		/* the subcarrier NCO: baseband = e^(-j phase) z; I = LPF(x cos),
+		 * Q = LPF(x sin) */
+		rds->phase_subcarrier += nco_step * rds->freq_subcarrier;
+		rds->phase_subcarrier = fmod(rds->phase_subcarrier, 2.0 * M_PI);
+		if (rds->phase_subcarrier < 0.0)
+			rds->phase_subcarrier += 2.0 * M_PI;
+		double sc_sin, sc_cos;
+		sincos(rds->phase_subcarrier, &sc_sin, &sc_cos);
+		double bb_i = z_re * sc_cos + z_im * sc_sin;
+		double bb_q = z_re * sc_sin - z_im * sc_cos;
+
+		/* 2. the 2.4 kHz low-pass */
+		rds->fe_bi[rds->fe_pos2] = rds->fe_bi[rds->fe_pos2 + n2] = bb_i;
+		rds->fe_bq[rds->fe_pos2] = rds->fe_bq[rds->fe_pos2 + n2] = bb_q;
+		if (++rds->fe_pos2 == n2)
+			rds->fe_pos2 = 0;
+		{
+			const double *xi = &rds->fe_bi[rds->fe_pos2 - 1 + n2], *xq = &rds->fe_bq[rds->fe_pos2 - 1 + n2];
+
+			bb_i = bb_q = 0.0;
+			for (int k = 0; k < n2; k++) {
+				bb_i += rds->fe_h2[k] * xi[-k];
+				bb_q += rds->fe_h2[k] * xq[-k];
+			}
+		}
+
 		/* 2b. Signal level tracking for debug/diagnostics */
 		{
 			double power = bb_i * bb_i + bb_q * bb_q;
@@ -13036,8 +13113,8 @@ void rds_decoder_process(rds_decoder_t *rds, sample_t *samples, int num,
 		}
 		
 		/* Update PLL (for subcarrier tracking only, not bit clock) */
-		rds->phase_subcarrier -= PLL_BETA * d_phi_sc;
-		rds->freq_subcarrier  -= 0.5 * PLL_BETA * d_phi_sc;
+		rds->phase_subcarrier -= rds->pll_beta * d_phi_sc;
+		rds->freq_subcarrier  -= 0.5 * rds->pll_beta * d_phi_sc;
 		
 		/* Clamp subcarrier freq */
 		if (rds->freq_subcarrier > 57000.0 + FC_TOLERANCE) rds->freq_subcarrier = 57000.0 + FC_TOLERANCE;
@@ -13046,7 +13123,7 @@ void rds_decoder_process(rds_decoder_t *rds, sample_t *samples, int num,
 		/* 4. Bit Clock Recovery (SDRangel approach)
 		 * Use direct 1187.5 Hz oscillator, NOT derived from subcarrier.
 		 * This eliminates PLL drift accumulation that caused bit rate errors. */
-		rds->clock_phi += (2.0 * M_PI * RDS_BITRATE * N) / rds->samplerate;
+		rds->clock_phi += 2.0 * M_PI * RDS_BITRATE / rds->fe_rate;
 		
 		/* Clock phase recovery: align to baseband zero crossings */
 		int curr_sign = (bb_i >= 0) ? 1 : -1;
@@ -13066,8 +13143,8 @@ void rds_decoder_process(rds_decoder_t *rds, sample_t *samples, int num,
 		int lo_clock = (rds->clock_phi < M_PI) ? 1 : -1;
 		rds->prev_bb_sample = bb_i;
 
-		/* 5. Decimation & Symbol Processing (decimate by 8 like SDRangel) */
-		if (++rds->decimate_counter % 8 == 0) {
+		/* 5. Symbol processing (at fe_rate, about 30 kHz) */
+		{
 			/* Integrate & dump */
 			rds->integrator += bb_i * lo_clock;
 			

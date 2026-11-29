@@ -2647,16 +2647,27 @@ typedef struct rds_decoder {
 	/* DSP continuity: the demodulator goes on through a new station */
 	double		freq_subcarrier;	/* Current locked frequency (~57000 Hz) */
 	rds_iir_filter_t	filter_pll;	/* Loop filter for PLL */
-	rds_iir_filter_t	filter_2400_i;	/* 2.4kHz LPF for I */
-	rds_iir_filter_t	filter_2400_q;	/* 2.4kHz LPF for Q */
 	/* AGC for Costas PLL (normalizes baseband level so error signal is meaningful) */
 	double		agc_gain;		/* Current AGC gain */
 	double		agc_alpha;		/* AGC smoothing constant */
-	/* Pre-decimation: integer stride to reduce per-sample DSP work.
-	 * No anti-alias LPF needed: FM baseband above 100 kHz is noise floor
-	 * (pilot=19k, stereo=38k, RDS=57k, SCA=67/92k). The internal 2.4 kHz
-	 * LPF and Costas PLL reject any aliased noise. */
-	int		pre_dec_n;		/* Stride factor (sr / 200kHz, min 1) */
+	double		pll_beta;		/* Costas gain per baseband sample */
+	/* Front end: the band around 57 kHz to baseband at about 30 kHz
+	 * (fe_rate) without aliasing - the MPX above the RDS band (noise rising
+	 * with frequency, up to half the input rate) would fold onto it. A
+	 * complex band-pass FIR at 57 kHz, computed every fe_d input samples
+	 * only, then the subcarrier NCO at fe_rate and a 2.4 kHz low-pass FIR
+	 * there (the RDS spectrum ends at 2375 Hz, EN 50067 1.6; the stereo
+	 * difference signal ends 4 kHz below 57 kHz). */
+#define RDS_FE_MAX1	512
+#define RDS_FE_MAX2	256
+	int		fe_d, fe_n1, fe_n2;
+	double		fe_rate;
+	double		fe_g_re[RDS_FE_MAX1], fe_g_im[RDS_FE_MAX1];	/* band-pass, newest sample first */
+	double		fe_h2[RDS_FE_MAX2];				/* low-pass at fe_rate */
+	double		fe_x[2 * RDS_FE_MAX1];				/* input ring, twice for a linear read */
+	int		fe_pos1, fe_ph;
+	double		fe_bi[2 * RDS_FE_MAX2], fe_bq[2 * RDS_FE_MAX2];
+	int		fe_pos2;
 
 	/*
 	 * Everything above is kept by rds_decoder_reset() (a retune: a new
@@ -2673,7 +2684,6 @@ typedef struct rds_decoder {
 	int		prev_clock_bit;		/* Previous clock level (+1/-1) */
 	double		prev_bb_sample;		/* Previous baseband sample (for zero cross) */
 	double		integrator;		/* Integrate-and-dump accumulator */
-	int		decimate_counter;	/* Decimation counter (per-instance) */
 
 	/* PLL Lock Detection (RdsSurveyor2-style) */
 	double		lock_sum_i;		/* Running sum of |bb_i| at symbol dumps */
