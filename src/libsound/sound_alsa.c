@@ -22,6 +22,7 @@
 #include <math.h>
 #include <alsa/asoundlib.h>
 #include "../libsample/sample.h"
+#include "../libsample/sample_raw.h"
 #include "../liblogging/logging.h"
 #ifdef HAVE_MOBILE
 #include "../libmobile/sender.h"
@@ -228,7 +229,7 @@ void *sound_open(int direction, const char *audiodev, double __attribute__((unus
 	sound->direction = direction;
 	sound->channels = channels;
 	sound->samplerate = samplerate;
-	sound->spl_deviation = max_deviation / 32767.0;
+	sound->spl_deviation = max_deviation / 32768.0;	/* full scale 2^15, both ways */
 #ifdef HAVE_MOBILE
 	sound->paging_phaseshift = 1.0 / ((double)samplerate / 1000.0);
 #endif
@@ -339,10 +340,12 @@ static void gen_paging_tone(sound_t *sound, int16_t *samples, int length, enum p
 int sound_write(void *inst, sample_t **samples, uint8_t __attribute__((unused)) **power, int num, enum paging_signal __attribute__((unused)) *paging_signal, int __attribute__((unused)) *on, int channels)
 {
 	sound_t *sound = (sound_t *)inst;
-	double spl_deviation = sound->spl_deviation;
+	/* to the nearest code, full scale 32768 (sample_raw.h, the one conversion
+	 * of the tree; before: truncated toward zero, clipped to -32767) */
+	double scale = 1.0 / sound->spl_deviation;
 	int32_t value;
 	int16_t buff[num << 1];
-	int rc;
+	int rc, clipped = 0;
 	int i, ii;
 
 	if (sound->direction != SOUND_DIR_PLAY && sound->direction != SOUND_DIR_DUPLEX)
@@ -355,52 +358,27 @@ int sound_write(void *inst, sample_t **samples, uint8_t __attribute__((unused)) 
 			int16_t paging[num << 1];
 			gen_paging_tone(sound, paging, num, paging_signal[0], on[0]);
 			for (i = 0, ii = 0; i < num; i++) {
-				value = samples[0][i] / spl_deviation;
-				if (value > 32767)
-					value = 32767;
-				else if (value < -32767)
-					value = -32767;
-				buff[ii++] = value;
+				buff[ii++] = sample_round_clip(samples[0][i] * scale, -32768, 32767, &clipped);
 				buff[ii++] = paging[i];
 			}
 		} else
 #endif
 		if (channels == 2) {
 			for (i = 0, ii = 0; i < num; i++) {
-				value = samples[0][i] / spl_deviation;
-				if (value > 32767)
-					value = 32767;
-				else if (value < -32767)
-					value = -32767;
-				buff[ii++] = value;
-				value = samples[1][i] / spl_deviation;
-				if (value > 32767)
-					value = 32767;
-				else if (value < -32767)
-					value = -32767;
-				buff[ii++] = value;
+				buff[ii++] = sample_round_clip(samples[0][i] * scale, -32768, 32767, &clipped);
+				buff[ii++] = sample_round_clip(samples[1][i] * scale, -32768, 32767, &clipped);
 			}
 		} else {
 			for (i = 0, ii = 0; i < num; i++) {
-				value = samples[0][i] / spl_deviation;
-				if (value > 32767)
-					value = 32767;
-				else if (value < -32767)
-					value = -32767;
+				value = sample_round_clip(samples[0][i] * scale, -32768, 32767, &clipped);
 				buff[ii++] = value;
 				buff[ii++] = value;
 			}
 		}
 	} else {
 		/* one channel */
-		for (i = 0, ii = 0; i < num; i++) {
-			value = samples[0][i] / spl_deviation;
-			if (value > 32767)
-				value = 32767;
-			else if (value < -32767)
-				value = -32767;
-			buff[ii++] = value;
-		}
+		for (i = 0, ii = 0; i < num; i++)
+			buff[ii++] = sample_round_clip(samples[0][i] * scale, -32768, 32767, &clipped);
 	}
 	rc = snd_pcm_writei(sound->phandle, buff, num);
 

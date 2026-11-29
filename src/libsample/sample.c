@@ -17,8 +17,10 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <stddef.h>
 #include <stdint.h>
 #include "sample.h"
+#include "sample_raw.h"
 
 /*
  * A regular voice conversation takes place at this factor below the full range
@@ -41,72 +43,47 @@ static double int_16_1mw_level = 0.7079; /* dBm0, 3dBm below full 16 bit range *
  * envelope is network dependent.
  */
 
+/* To int16: the one conversion of the tree (sample_raw.h), full scale 32768
+ * (2^15, as sox, ffmpeg, G.711 and the WAV world), to the nearest code,
+ * clipped to [-32768, 32767]. Before: * 32767, truncated toward zero (a
+ * 2-code dead zone around 0, +6 dB quantisation noise), clipped to -32767. */
+
 /* sample conversion relative to SPEECH level */
 void samples_to_int16_speech(int16_t *spl, sample_t *samples, int length)
 {
-	int32_t value;
-
-	while (length--) {
-		value = *samples++ * int_16_speech_level * 32767.0;
-		if (value > 32767.0)
-			*spl++ = 32767;
-		else if (value < -32767.0)
-			*spl++ = -32767;
-		else
-			*spl++ = (uint16_t)value;
-	}
+	sample_to_int16(spl, samples, length, int_16_speech_level * 32768.0, NULL);
 }
 
 void int16_to_samples_speech(sample_t *samples, int16_t *spl, int length)
 {
 	while (length--) {
-		*samples++ = (double)(*spl++) / 32767.0 / int_16_speech_level;
+		*samples++ = (double)(*spl++) / 32768.0 / int_16_speech_level;
 	}
 }
 
 /* sample conversion relative to 1mW level */
 void samples_to_int16_1mw(int16_t *spl, sample_t *samples, int length)
 {
-	int32_t value;
-
-	while (length--) {
-		value = *samples++ * int_16_1mw_level * 32767.0;
-		if (value > 32767.0)
-			*spl++ = 32767;
-		else if (value < -32767.0)
-			*spl++ = -32767;
-		else
-			*spl++ = (uint16_t)value;
-	}
+	sample_to_int16(spl, samples, length, int_16_1mw_level * 32768.0, NULL);
 }
 
 void int16_to_samples_1mw(sample_t *samples, int16_t *spl, int length)
 {
 	while (length--) {
-		*samples++ = (double)(*spl++) / 32767.0 / int_16_1mw_level;
+		*samples++ = (double)(*spl++) / 32768.0 / int_16_1mw_level;
 	}
 }
 
 /* sample conversion relative to full scale (3mW) level */
 void samples_to_int16_fullscale(int16_t *spl, sample_t *samples, int length)
 {
-	int32_t value;
-
-	while (length--) {
-		value = *samples++ * 32767.0;
-		if (value > 32767.0)
-			*spl++ = 32767;
-		else if (value < -32767.0)
-			*spl++ = -32767;
-		else
-			*spl++ = (uint16_t)value;
-	}
+	sample_to_int16(spl, samples, length, 32768.0, NULL);
 }
 
 void int16_to_samples_fullscale(sample_t *samples, int16_t *spl, int length)
 {
 	while (length--) {
-		*samples++ = (double)(*spl++) / 32767.0;
+		*samples++ = (double)(*spl++) / 32768.0;
 	}
 }
 
