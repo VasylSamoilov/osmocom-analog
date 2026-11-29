@@ -801,6 +801,12 @@ static void print_help(const char *arg0)
 	printf("        Larger values = slower but more stable tracking.\n");
 	printf("    --afc-max <Hz>\n");
 	printf("        Maximum AFC correction in Hz (default 5000).\n");
+	printf("    --rx-stereo auto | stereo | mono\n");
+	printf("        FM stereo reception (with -S). auto (default): the stereo blends to mono\n");
+	printf("        as the signal gets worse (the carrier-to-noise ratio measured in the\n");
+	printf("        multiplex: full stereo from 42 dB, mono at 35 dB and below, toward mono\n");
+	printf("        in 0.1 s, back after 3 s hold within 2 s, 3 dB hysteresis). stereo: full\n");
+	printf("        stereo whenever the pilot is locked. mono: always mono.\n");
 	wave_rec_print_help();
 	logging_print_help();
 	sdr_config_print_help();
@@ -854,6 +860,7 @@ static void print_help(const char *arg0)
 #define OPT_REC_SPLIT_SIZE	1136
 #define OPT_REC_SPLIT_ALIGN	1137
 #define OPT_NO_SPACE_CHECK	1138
+#define OPT_RX_STEREO		1140
 
 /* The station kinds (the modulation) an option belongs to
  * (docs/RADIO-STATIONS.md): a default (config file, before the first -f)
@@ -979,6 +986,7 @@ static void add_options(void)
 	opt(OPT_AFC, "afc", 0, KIND_FM);
 	opt(OPT_AFC_TC, "afc-tc", 1, KIND_FM);
 	opt(OPT_AFC_MAX, "afc-max", 1, KIND_FM);
+	opt(OPT_RX_STEREO, "rx-stereo", 1, KIND_FM);
 	opt(OPT_REC_SPLIT_TIME, "rec-split-time", 1, KIND_PROCESS);
 	opt(OPT_REC_SPLIT_SIZE, "rec-split-size", 1, KIND_PROCESS);
 	opt(OPT_REC_SPLIT_ALIGN, "rec-split-align", 0, KIND_PROCESS);
@@ -1061,6 +1069,7 @@ static int station_kind_options(station_t *s, const station_t *p)
 		s->rds_paging_scan_to = p->rds_paging_scan_to;
 		s->radio_opts.rds_paging_preset = p->radio_opts.rds_paging_preset;
 		s->radio_opts.rds_rx_paging = p->radio_opts.rds_rx_paging;
+		s->radio_opts.rx_stereo_mode = p->radio_opts.rx_stereo_mode;
 		s->rds_paging_scan_type = p->rds_paging_scan_type;
 		s->rds_hexrds_file = p->rds_hexrds_file;
 		s->rds_bitstream_file = p->rds_bitstream_file;
@@ -1425,6 +1434,18 @@ static int handle_options(int short_option, int argi, char **argv)
 		st->afc_tc_ms = atof(argv[argi]);
 		if (st->afc_tc_ms < 10.0) st->afc_tc_ms = 10.0;
 		if (st->afc_tc_ms > 10000.0) st->afc_tc_ms = 10000.0;
+		break;
+	case OPT_RX_STEREO:
+		if (!strcasecmp(argv[argi], "auto"))
+			st->radio_opts.rx_stereo_mode = RX_STEREO_AUTO;
+		else if (!strcasecmp(argv[argi], "stereo"))
+			st->radio_opts.rx_stereo_mode = RX_STEREO_FULL;
+		else if (!strcasecmp(argv[argi], "mono"))
+			st->radio_opts.rx_stereo_mode = RX_STEREO_MONO;
+		else {
+			fprintf(stderr, "--rx-stereo: auto, stereo or mono, not '%s'\n", argv[argi]);
+			return -EINVAL;
+		}
 		break;
 	case OPT_AFC_MAX:
 		st->afc_max_hz = atof(argv[argi]);
