@@ -2197,9 +2197,27 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 		rc = fm_mod_init(&radio->fm_mod, radio->signal_samplerate, 0.0, 1.0);
 		if (rc < 0)
 			goto error;
-		/* the channel filter: linear phase in the SDR's band (main.c), else the
-		 * demodulator's IIR (its phase costs stereo separation: 37 dB instead of 58+) */
-		rc = fm_demod_init(&radio->fm_demod, radio->signal_samplerate, 0.0, radio->opts.rx_band_filtered ? 0.0 : radio->rf_bandwidth);
+		/* the channel filter, linear phase: in the SDR's band (one station,
+		 * main.c), else here on the station's I/Q (several stations: the filter
+		 * bank's or the chain's band is wider); never the demodulator's IIR (its
+		 * phase cost stereo separation: 37 dB instead of 58+). Flat to 90 % of the
+		 * baseband extent, stopped from 120 % (within 0.45 of the rate). */
+		if (!radio->opts.rx_band_filtered) {
+			double stop = 1.2 * radio->baseband_extent, pass = 0.9 * radio->baseband_extent;
+			if (stop > 0.45 * radio->signal_samplerate)
+				stop = 0.45 * radio->signal_samplerate;
+			if (pass > 0.75 * stop)
+				pass = 0.75 * stop;
+			rc = resamp_init_filter(&radio->rx_chan_filt, (int)radio->signal_samplerate, pass, stop, 100.0);
+			if (rc < 0) {
+				LOGP(DRADIO, LOGL_ERROR, "Channel filter %.0f / %.0f Hz at %.0f Hz: no design\n", pass, stop, radio->signal_samplerate);
+				goto error;
+			}
+			radio->rx_chan_filt_on = 1;
+			LOGP(DRADIO, LOGL_INFO, "Channel filter: flat to +-%.0f kHz, stopped from +-%.0f kHz (linear phase, %d taps)\n",
+			     pass / 1e3, stop / 1e3, radio->rx_chan_filt.taps);
+		}
+		rc = fm_demod_init(&radio->fm_demod, radio->signal_samplerate, 0.0, 0.0);
 		if (rc < 0)
 			goto error;
 		
@@ -2479,6 +2497,10 @@ void radio_exit(radio_t *radio)
 	radio->tx_fir = NULL;
 	free(radio->tx_lim);
 	radio->tx_lim = NULL;
+	if (radio->rx_chan_filt_on) {
+		resamp_exit(&radio->rx_chan_filt);
+		radio->rx_chan_filt_on = 0;
+	}
 	if (radio->audio_buffer) {
 		free(radio->audio_buffer);
 		radio->audio_buffer = NULL;
@@ -3205,6 +3227,15 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 
 	switch (radio->modulation) {
 	case MODULATION_FM:
+		/* the station's channel filter (several stations; one station: in the band) */
+		if (radio->rx_chan_filt_on) {
+			for (i = 0; i < signal_num; i++) {
+				sample_t oi, oq;
+				resamp_process(&radio->rx_chan_filt, baseband[i * 2], baseband[i * 2 + 1], &oi, &oq);
+				baseband[i * 2] = oi;
+				baseband[i * 2 + 1] = oq;
+			}
+		}
 		fm_demodulate_complex(&radio->fm_demod, samples[0], signal_num, baseband, radio->I_buffer, radio->Q_buffer);
 		for (i = 0; i < signal_num; i++)
 			samples[0][i] /= radio->fm_deviation;
