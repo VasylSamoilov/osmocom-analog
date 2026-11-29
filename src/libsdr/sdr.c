@@ -2078,42 +2078,57 @@ static void *sdr_read_child(void *arg)
 int sdr_start(void *inst)
 {
 	sdr_t *sdr = (sdr_t *)inst;
-	int rc = -EINVAL;
+	int rc = 0, r;
 
 	/* on a backend: its device threads run already */
 	if (sdr->use_client)
 		return 0;
 
+	/* every direction's device started; any failure fails the start, each one logged */
+	if (!tx_driver && !rx_driver) {
+		LOGP(DSDR, LOGL_ERROR, "SDR start: no device is open (neither TX nor RX).\n");
+		return -EINVAL;
+	}
 #ifdef HAVE_UHD
-	if (tx_driver == 1 || rx_driver == 1)
-		rc = uhd_start();
+	if (tx_driver == 1 || rx_driver == 1) {
+		r = uhd_start();
+		if (r < 0) {
+			LOGP(DSDR, LOGL_ERROR, "SDR start: UHD streaming did not start (%d).\n", r);
+			rc = r;
+		}
+	}
 #endif
 #ifdef HAVE_SOAPY
-	if (tx_driver == 2 || rx_driver == 2)
-		rc = soapy_start();
+	if (tx_driver == 2 || rx_driver == 2) {
+		r = soapy_start();
+		if (r < 0) {
+			LOGP(DSDR, LOGL_ERROR, "SDR start: SoapySDR streaming did not start (%d).\n", r);
+			rc = r;
+		}
+	}
 #endif
 #ifdef HAVE_RTLSDR
 	if (rx_driver == 4) {
-		int r = rtl_start();
-
-		/* alone it decides; with a TX driver only its failure counts */
-		if (r || tx_driver == 0)
+		r = rtl_start();
+		if (r < 0) {
+			LOGP(DSDR, LOGL_ERROR, "SDR start: the RTL-SDR's reading did not start (%d).\n", r);
 			rc = r;
+		}
 	}
 #endif
 #ifdef HAVE_RPITX
-	if (tx_driver == 3)
-		rc = rpitx_start();
+	if (tx_driver == 3) {
+		r = rpitx_start();
+		if (r < 0) {
+			LOGP(DSDR, LOGL_ERROR, "SDR start: rpitx did not start (%d).\n", r);
+			rc = r;
+		}
+	}
 #endif
-	if (rx_driver == 8) {
+	if (rx_driver == 8)
 		sdr_file_rx_start();
-		rc = 0;
-	}
-	if (tx_driver == 8) {
+	if (tx_driver == 8)
 		sdr_file_tx_start();
-		if (rx_driver == 0 || rx_driver == 8)
-			rc = 0;
-	}
 	if (rc < 0)
 		return rc;
 
