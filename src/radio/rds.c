@@ -12918,6 +12918,7 @@ static void rds_decoder_bit(rds_decoder_t *rds, int bit)
 				rds->blocks[block_index] = data;
 				rds->blocks_ok++;
 				rds->prev_wrong_offset = 0;
+				rds->pending_flip = 0;
 				rds->block_hist = 0;
 				rds->block_hist_n = 0;
 				/* this group's status: the blocks before it not
@@ -13226,11 +13227,10 @@ void rds_decoder_process(rds_decoder_t *rds, sample_t *samples, int num,
 		if (rds->freq_subcarrier > 57000.0 + FC_TOLERANCE) rds->freq_subcarrier = 57000.0 + FC_TOLERANCE;
 		if (rds->freq_subcarrier < 57000.0 - FC_TOLERANCE) rds->freq_subcarrier = 57000.0 - FC_TOLERANCE;
 
-		/* 4. Bit Clock Recovery (SDRangel approach)
-		 * Use direct 1187.5 Hz oscillator, NOT derived from subcarrier.
-		 * This eliminates PLL drift accumulation that caused bit rate errors. */
-		/* the bit clock is the subcarrier / 48 (IEC 62106-1 4.7): from
-		 * the tracked subcarrier, also for a station off 57 kHz */
+		/* 4. Bit clock recovery: the clock is the subcarrier / 48 (IEC
+		 * 62106-1 4.7), from the tracked subcarrier frequency (a station
+		 * off 57 kHz sends its bits off 1187.5 Hz by as much / 48); the
+		 * phase from the baseband's zero crossings */
 		rds->clock_phi += 2.0 * M_PI * (rds->freq_subcarrier / 48.0) / rds->fe_rate;
 		
 		/* Clock phase recovery: align to baseband zero crossings */
