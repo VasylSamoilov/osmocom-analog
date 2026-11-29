@@ -853,6 +853,7 @@ static void print_help(const char *arg0)
 #define OPT_REC_SPLIT_TIME	1135
 #define OPT_REC_SPLIT_SIZE	1136
 #define OPT_REC_SPLIT_ALIGN	1137
+#define OPT_NO_SPACE_CHECK	1138
 
 /* The station kinds (the modulation) an option belongs to
  * (docs/RADIO-STATIONS.md): a default (config file, before the first -f)
@@ -981,6 +982,7 @@ static void add_options(void)
 	opt(OPT_REC_SPLIT_TIME, "rec-split-time", 1, KIND_PROCESS);
 	opt(OPT_REC_SPLIT_SIZE, "rec-split-size", 1, KIND_PROCESS);
 	opt(OPT_REC_SPLIT_ALIGN, "rec-split-align", 0, KIND_PROCESS);
+	opt(OPT_NO_SPACE_CHECK, "no-space-check", 0, KIND_PROCESS);
         sdr_config_add_options();
 }
 
@@ -1229,6 +1231,9 @@ static int handle_options(int short_option, int argi, char **argv)
 		break;
 	case OPT_REC_SPLIT_ALIGN:
 		wave_rec_option(WAVE_REC_OPT_SPLIT_ALIGN, NULL);
+		break;
+	case OPT_NO_SPACE_CHECK:
+		wave_rec_option(WAVE_REC_OPT_NO_SPACE_CHECK, NULL);
 		break;
 	case OPT_RDS_PAGING:
 		st->rds_paging = 1;

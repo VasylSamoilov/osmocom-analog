@@ -597,6 +597,7 @@ void main_mobile_print_hotkeys(void)
 #define	OPT_REC_SPLIT_TIME	1021
 #define	OPT_REC_SPLIT_SIZE	1022
 #define	OPT_REC_SPLIT_ALIGN	1023
+#define	OPT_NO_SPACE_CHECK	1024
 #define	OPT_LIMESDR		1100
 #define	OPT_LIMESDR_MINI	1101
 #define	OPT_ECHO_SUPPRESSOR	2000
@@ -651,6 +652,7 @@ void main_mobile_add_options(void)
 	option_add(OPT_REC_SPLIT_TIME, "rec-split-time", 1);
 	option_add(OPT_REC_SPLIT_SIZE, "rec-split-size", 1);
 	option_add(OPT_REC_SPLIT_ALIGN, "rec-split-align", 0);
+	option_add(OPT_NO_SPACE_CHECK, "no-space-check", 0);
 	option_add(OPT_ECHO_SUPPRESSOR, "echo-suppressor", 0);
 	option_add(OPT_ECHO_THRESHOLD, "echo-threshold", 1);
 	option_add(OPT_ECHO_ATTENUATION, "echo-attenuation", 1);
@@ -812,6 +814,9 @@ int main_mobile_handle_options(int short_option, int argi, char **argv)
 		break;
 	case OPT_REC_SPLIT_ALIGN:
 		wave_rec_option(WAVE_REC_OPT_SPLIT_ALIGN, NULL);
+		break;
+	case OPT_NO_SPACE_CHECK:
+		wave_rec_option(WAVE_REC_OPT_NO_SPACE_CHECK, NULL);
 		break;
 #ifdef HAVE_SDR
 	case OPT_LIMESDR:
