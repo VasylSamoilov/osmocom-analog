@@ -128,6 +128,11 @@ struct wave_play_priv {
 	/* a list of files (wave_list.h), read as the stream goes on */
 	struct wave_list *list;
 	int		list_done;
+	char		*list_name;	/* as given: a loop opens it again */
+	int		list_loop;	/* read the list again from the top when it ends */
+	int		list_good;	/* a file of this round was read (else no new round: nothing to loop) */
+	int		list_round;
+	int		end_error;	/* the stream ended on an error (-errno): a bad entry, a read error */
 	int		skip_bad;	/* a bad entry is left out (else the stream stops there) */
 	int		block;		/* this reader waits for the data (as wave_set_blocking(), for it alone) */
 	uint64_t	list_frames;	/* frames of the files posted so far (for the gap a skipped one leaves) */
@@ -813,6 +818,8 @@ static int post_segment(struct wave_play_priv *priv, FILE *fp, const char *filen
 	return 0;
 }
 
+static void set_end_error(struct wave_play_priv *priv, int rc);
+
 /* thread: the file being read again, opened in advance */
 static void loop_rearm(struct wave_play_priv *priv)
 {
@@ -827,14 +834,23 @@ static void loop_rearm(struct wave_play_priv *priv)
 	fp = open_file(name, &f, priv, (priv->has_raw) ? &priv->raw_in : NULL, &rc);
 	if (!fp) {
 		LOGP(DWAVE, LOGL_ERROR, "Failed to open WAVE file '%s' again, no more loops.\n", name);
+		set_end_error(priv, rc);
 		__atomic_store_n(&priv->loop, 0, __ATOMIC_RELAXED);
 	} else if (post_segment(priv, fp, name, &f, 0) < 0)
 		close_fp(fp); /* queue full (short files): later */
 	free(name);
 }
 
+/* the stream ends on an error (wave_play_status()): the first one counts */
+static void set_end_error(struct wave_play_priv *priv, int rc)
+{
+	int none = 0;
+
+	__atomic_compare_exchange_n(&priv->end_error, &none, (rc < 0) ? rc : -EIO, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+}
+
 /* a bad list entry: skipped (logged with the gap it leaves) or the stream stops there; 0: skipped */
-static int list_bad(struct wave_play_priv *priv, const char *name, int number)
+static int list_bad(struct wave_play_priv *priv, const char *name, int number, int rc)
 {
 	if (priv->skip_bad) {
 		LOGP(DWAVE, LOGL_NOTICE, "List entry %d '%s' skipped: a gap, its samples are missing after sample %llu of the stream.\n",
@@ -842,11 +858,24 @@ static int list_bad(struct wave_play_priv *priv, const char *name, int number)
 		return 0;
 	}
 	LOGP(DWAVE, LOGL_ERROR, "The list stops at entry %d '%s' (see above; --read-skip-bad goes on with the next).\n", number, name);
+	set_end_error(priv, rc);
 	__atomic_store_n(&priv->list_done, 1, __ATOMIC_RELEASE);
 	return -1;
 }
 
-/* thread: the next file of the list, opened in advance */
+/* a list read again: not one from stdin (read once) */
+static int list_loop_possible(struct wave_play_priv *priv)
+{
+	const char *n = priv->list_name;
+
+	if (n && (!strcmp(n, "@-") || !strncmp(n, "@-\n", 3) || strstr(n, "\n@-"))) {
+		LOGP(DWAVE, LOGL_NOTICE, "WAVE list: the names from stdin (@-) are read once, it cannot loop: no loop.\n");
+		return 0;
+	}
+	return n != NULL;
+}
+
+/* thread: the next file of the list, opened in advance; at its end the list again (a loop) */
 static void list_feed(struct wave_play_priv *priv)
 {
 	struct wave_format f;
@@ -855,21 +884,37 @@ static void list_feed(struct wave_play_priv *priv)
 	int number, rc;
 
 	name = wave_list_next(priv->list, &number);
+	if (!name && __atomic_load_n(&priv->list_loop, __ATOMIC_RELAXED) && priv->list_good) {
+		/* the next round, gapless: the list (glob, .m3u ...) from the top, as it is now */
+		wave_list_close(priv->list);
+		priv->list = wave_list_open(priv->list_name, &rc);
+		priv->list_good = 0;
+		priv->list_round++;
+		if (priv->list) {
+			LOGP(DWAVE, LOGL_NOTICE, "WAVE list '%s' again (round %d).\n", priv->list_name, priv->list_round + 1);
+			name = wave_list_next(priv->list, &number);
+		} else {
+			LOGP(DWAVE, LOGL_ERROR, "WAVE list '%s' cannot be read again, no more loops.\n", priv->list_name);
+			set_end_error(priv, rc);
+		}
+	}
 	if (!name) {
 		__atomic_store_n(&priv->list_done, 1, __ATOMIC_RELEASE);
 		return;
 	}
 	fp = open_file(name, &f, priv, (priv->has_raw) ? &priv->raw_in : NULL, &rc);
 	if (!fp) {
-		list_bad(priv, name, number);
+		list_bad(priv, name, number, rc);
 		return;
 	}
 	if (post_segment(priv, fp, name, &f, number) < 0) {
 		LOGP(DWAVE, LOGL_ERROR, "WAVE error: Too many files queued, '%s' refused\n", name);
 		close_fp(fp);
+		set_end_error(priv, -ENOBUFS);
 		__atomic_store_n(&priv->list_done, 1, __ATOMIC_RELEASE);
 		return;
 	}
+	priv->list_good = 1;
 	if (f.frames != WAVE_FRAMES_UNKNOWN)
 		priv->list_frames += f.frames;
 }
@@ -938,8 +983,15 @@ static void *playback_child(void *arg)
 		if (len < (size_t)to_read && ferror(seg->fp) && errno == EINTR) {
 			clearerr(seg->fp);
 			to_read = len;
-		} else if (len < (size_t)to_read && ferror(seg->fp))
-			LOGP(DWAVE, LOGL_ERROR, "Failed to read from playback WAVE file! (errno %d)\n", errno);
+		} else if (len < (size_t)to_read && ferror(seg->fp)) {
+			int e = errno;
+
+			LOGP(DWAVE, LOGL_ERROR, "Failed to read from playback WAVE file! (errno %d)\n", e);
+			/* the stream ends here, on an error: no loop, no further files */
+			set_end_error(priv, -(e ? e : EIO));
+			__atomic_store_n(&priv->loop, 0, __ATOMIC_RELAXED);
+			__atomic_store_n(&priv->list_done, 1, __ATOMIC_RELEASE);
+		}
 		priv->pend += len;
 		if (priv->tremain != WAVE_FRAMES_UNKNOWN)
 			priv->tremain -= len;
@@ -1020,6 +1072,7 @@ int wave_create_playback_opts(wave_play_t *play, const char *filename, int *samp
 	struct wave_raw_in rin;
 	struct wave_list *list = NULL;
 	char first[PATH_MAX];
+	const char *list_name = filename;
 	int skip_bad = wave_skip_bad_default || (opts && opts->skip_bad), number = 0;
 
 	memset(play, 0, sizeof(*play));
@@ -1130,13 +1183,18 @@ int wave_create_playback_opts(wave_play_t *play, const char *filename, int *samp
 	play->priv = priv;
 	if (priv->loop && !loop_possible(play))
 		priv->loop = 0;
-	/* a list: the thread opens its next files as the stream goes on (no loop) */
+	/* a list: the thread opens its next files as the stream goes on; a loop reads the list again
+	 * from the top when it ends (not one from stdin) */
 	if (list) {
 		priv->list = list;
+		priv->list_name = strdup(list_name);
 		priv->skip_bad = skip_bad;
 		priv->seg[0].list_number = number;
 		priv->list_frames = (fmt.frames == WAVE_FRAMES_UNKNOWN) ? 0 : fmt.frames;
+		priv->list_good = 1;
 		priv->loop = 0;
+		if (opts && opts->loop && list_loop_possible(priv))
+			priv->list_loop = 1;
 	}
 
 	play->channels = *channels_p;
@@ -1218,10 +1276,41 @@ int wave_set_next(wave_play_t *play, const char *filename)
 	return 0;
 }
 
+static int more_coming(struct wave_play_priv *priv);
+
 void wave_set_loop(wave_play_t *play, int on)
 {
-	if (play->priv && (!on || loop_possible(play)))
-		__atomic_store_n(&play->priv->loop, on, __ATOMIC_RELAXED);
+	struct wave_play_priv *priv = play->priv;
+
+	if (!priv)
+		return;
+	/* a list: the whole list again at its end (gapless); one that ended normally starts its next
+	 * round now, one that stopped on an error does not */
+	if (priv->list_name) {
+		if (on && !list_loop_possible(priv))
+			return;
+		__atomic_store_n(&priv->list_loop, on, __ATOMIC_RELAXED);
+		if (on && __atomic_load_n(&priv->list_done, __ATOMIC_ACQUIRE) && !__atomic_load_n(&priv->end_error, __ATOMIC_ACQUIRE)
+		 && !priv->finished_logged)
+			__atomic_store_n(&priv->list_done, 0, __ATOMIC_RELEASE);
+		return;
+	}
+	if (!on || loop_possible(play))
+		__atomic_store_n(&priv->loop, on, __ATOMIC_RELAXED);
+}
+
+int wave_play_status(wave_play_t *play)
+{
+	struct wave_play_priv *priv = play->priv;
+	int e;
+
+	if (!priv)
+		return -EINVAL;
+	/* not at the end yet (more to read, a loop, a list going on) */
+	if (!priv->finished_logged || more_coming(priv))
+		return 0;
+	e = __atomic_load_n(&priv->end_error, __ATOMIC_ACQUIRE);
+	return (e < 0) ? e : 1;
 }
 
 int wave_next_pending(wave_play_t *play)
@@ -1447,6 +1536,7 @@ void wave_destroy_playback(wave_play_t *play)
 		}
 		pthread_mutex_destroy(&priv->lock);
 		wave_list_close(priv->list);
+		free(priv->list_name);
 		free(priv);
 		play->priv = NULL;
 	}
