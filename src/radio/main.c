@@ -2850,7 +2850,7 @@ int main(int argc, char *argv[])
 
 	/* one FM station on its own band: the band's linear-phase channel filter
 	 * (sdr_set_rx_band_filter() below) replaces the FM demodulator's IIR */
-	if (num_stations == 1 && st->rx && st->modulation == MODULATION_FM)
+	if (num_stations == 1 && st->rx && st->modulation == MODULATION_FM && !sdr_config->backend)
 		st->radio_opts.rx_band_filtered = 1;
 
 	for (si = 0; si < num_stations; si++) {
