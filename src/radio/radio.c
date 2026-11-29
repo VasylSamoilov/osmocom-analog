@@ -60,13 +60,17 @@
 #define PILOT_COOLDOWN_S	0.1	/* seconds before next transition allowed */
 /* Stereo blend from the signal quality: the multiplex CNR (rx_cnr). Measured
  * (stereo against mono audio quality over the CNR, ideal BS.450 chain): full
- * stereo is better above ~40 dB, mono below ~32 dB; no partial optimum. Full
- * stereo from 42 dB, mono at 35 dB and below, linear between; toward mono fast
- * (attack), back to stereo only after a hold and slowly (release), and with
- * 3 dB more CNR than going down (hysteresis): steady reception does not bounce. */
+ * stereo is better above ~40 dB, mono below ~32 dB. The control runs on an
+ * effective CNR: down at once (attack), up only after a hold, slowly (release)
+ * and to 1 dB below the measured CNR (hysteresis: steady reception does not
+ * bounce; it was 3 dB on a 7 dB ramp, which held the blend far below its
+ * curve). From it: blend: the whole difference, full stereo from 42 dB, mono at
+ * 35 dB, linear between; highblend: the difference below 3 kHz the same, above
+ * 3 kHz faster (full at 42 dB, gone at 38.5 dB). */
 #define RX_BLEND_CNR_STEREO	42.0
 #define RX_BLEND_CNR_MONO	35.0
-#define RX_BLEND_HYST_DB	3.0
+#define RX_BLEND_CNR_HF_MONO	38.5	/* highblend: the difference above 3 kHz gone */
+#define RX_BLEND_HYST_DB	1.0
 #define RX_BLEND_ATTACK_S	0.1
 #define RX_BLEND_HOLD_S		3.0
 #define RX_BLEND_RELEASE_S	2.0
@@ -1265,6 +1269,26 @@ void radio_set_forced_mono(radio_t *radio, int forced)
 	LOGP(DRADIO, LOGL_INFO, "Forced mono: %s\n", forced ? "ON" : "OFF");
 }
 
+const char *radio_stereo_mode_name(int mode)
+{
+	switch (mode) {
+	case RX_STEREO_AUTO: return "highblend";
+	case RX_STEREO_BLEND: return "blend";
+	case RX_STEREO_FULL: return "stereo";
+	case RX_STEREO_MONO: return "mono";
+	}
+	return "?";
+}
+
+/* --rx-stereo at run time (key, XDR); the blend control goes on from where it is */
+void radio_set_stereo_mode(radio_t *radio, int mode)
+{
+	if (mode == radio->opts.rx_stereo_mode)
+		return;
+	radio->opts.rx_stereo_mode = mode;
+	LOGP(DRADIO, LOGL_NOTICE, "FM stereo reception: %s\n", radio_stereo_mode_name(mode));
+}
+
 void radio_set_rx_snr(radio_t *radio, double snr_db)
 {
 	if (!radio)
@@ -1509,6 +1533,60 @@ static double radio_bessel_i0(double x)
 			break;
 	}
 	return sum;
+}
+
+/* High blend (FM RX, audio rate): the difference through a linear-phase low-pass
+ * at RX_HB_CUT (Kaiser, -6 dB there), crossfaded with the unfiltered difference
+ * by q (1 = full stereo, 0 = stereo only below the cut); sum and difference are
+ * delayed by the filter's half length in every mode, so the matrix stays
+ * aligned and a mode change does not jump. Measured (ideal chain, CNR 34-42 dB,
+ * ITU-R 468 weighted): at the cut 3 kHz the hiss is +12.8 dB over mono against
+ * +19.8 dB full stereo and +13.9 dB for the whole difference at 50 %, with the
+ * full separation kept below 2 kHz (the 50 % blend: 9.5 dB everywhere); chosen
+ * by ear on 101.5 MHz at CNR 21 dB and 107.9 MHz at 40 dB. */
+#define RX_HB_CUT	3000.0
+#define RX_HB_BETA	7.0	/* ~70 dB stop band */
+static void radio_hb_init(radio_t *radio)
+{
+	int n = RADIO_HB_TAPS, m = (n - 1) / 2, k;
+	double fc = RX_HB_CUT / radio->rx_audio_samplerate, sum = 0.0;
+
+	for (k = 0; k < n; k++) {
+		double t = k - m, r = (double)(k - m) / m;
+		double s = (t == 0.0) ? 2.0 * fc : sin(2.0 * M_PI * fc * t) / (M_PI * t);
+		radio->rx_hb_h[k] = s * radio_bessel_i0(RX_HB_BETA * sqrt(1.0 - r * r)) / radio_bessel_i0(RX_HB_BETA);
+		sum += radio->rx_hb_h[k];
+	}
+	for (k = 0; k < n; k++)
+		radio->rx_hb_h[k] /= sum;	/* unity at 0 Hz */
+	memset(radio->rx_hb_m, 0, sizeof(radio->rx_hb_m));
+	memset(radio->rx_hb_d, 0, sizeof(radio->rx_hb_d));
+	radio->rx_hb_init = 1;
+}
+
+/* m: sum, d: difference (num samples, in place): both delayed by (taps - 1) / 2;
+ * d = lo * low(d) + hi * (d - low(d)); the low-pass only when lo != hi */
+static void radio_hb_process(radio_t *radio, sample_t *m, sample_t *d, int num, double lo, double hi)
+{
+	int n = RADIO_HB_TAPS, h = n - 1, half = h / 2, i, k;
+	sample_t xm[h + num], xd[h + num];
+
+	memcpy(xm, radio->rx_hb_m, sizeof(sample_t) * h);
+	memcpy(xm + h, m, sizeof(sample_t) * num);
+	memcpy(xd, radio->rx_hb_d, sizeof(sample_t) * h);
+	memcpy(xd + h, d, sizeof(sample_t) * num);
+	for (i = 0; i < num; i++) {
+		double low = 0.0, dd = xd[i + half];
+		if (lo != hi) {
+			for (k = 0; k < n; k++)
+				low += radio->rx_hb_h[k] * xd[i + k];
+			d[i] = lo * low + hi * (dd - low);
+		} else
+			d[i] = lo * dd;
+		m[i] = xm[i + half];
+	}
+	memcpy(radio->rx_hb_m, xm + num, sizeof(sample_t) * h);
+	memcpy(radio->rx_hb_d, xd + num, sizeof(sample_t) * h);
 }
 
 /* FM TX: pre-emphasis + 15 kHz band limit (radio.h), designed at the audio
@@ -1982,6 +2060,10 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 		radio->rx_audio_samplerate = 48000;
 		radio->rx_audio_channels = (stereo) ? 2 : 1;
 	}
+	/* FM stereo: the blend at the audio rate (radio_hb_process()) */
+	if (modulation == MODULATION_FM && stereo)
+		radio_hb_init(radio);
+	radio->rx_blend_cnr = RX_BLEND_CNR_MONO;
 
 	/* check if sample rate is too low (only for linear resampler - polyphase handles any ratio) */
 	if (!radio->opts.polyphase) {
@@ -3342,15 +3424,17 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 					dbg_accum = 0.0;
 					LOGP(DRADIO, LOGL_DEBUG,
 					     "Stereo PLL: mag=%.4f avg=%.4f freq_err=%.1fHz pll_lock=%d "
-					     "stereo=%d blend=%.0f%% cnr=%.1fdB hold=%.1fs "
+					     "stereo=%d blend=%.0f%% hf=%.0f%% cnr=%.1fdB eff=%.1fdB hold=%.1fs "
 					     "above=%.0fms below=%.0fms cooldown=%.0fms\n",
 					     pilot_mag,
 					     radio->rx_pilot_mag_avg,
 					     freq_error_hz,
 					     pll_locked,
 					     radio->rx_pilot_locked,
-					     radio->rx_stereo_blend * 100.0,
+					     radio->rx_blend_lo * 100.0,
+					     radio->rx_blend_hi * 100.0,
 					     radio->rx_cnr.cnr_db,
+					     radio->rx_blend_cnr,
 					     (radio->rx_blend_hold > 0.0) ? radio->rx_blend_hold : 0.0,
 					     radio->rx_pilot_above_samples / radio->signal_samplerate * 1000.0,
 					     radio->rx_pilot_below_samples / radio->signal_samplerate * 1000.0,
@@ -3420,43 +3504,44 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 			audio_debug_stage(&g_rx_debug, RX_STAGE_STEREO_DECODE, samples[1], signal_num);
 #endif
 
-			/* Stereo blend (RX_BLEND_*): the difference scaled from the CNR; mono
-			 * without pilot lock, when forced, and while the CNR is not known yet */
+			/* Stereo blend (RX_BLEND_*): the control here, applied at the audio
+			 * rate (radio_hb_process()); mono without pilot lock, when forced, in
+			 * mono mode and while the CNR is not known yet */
 			{
 				double dt = (double)signal_num / radio->signal_samplerate, cnr = radio->rx_cnr.cnr_db;
-				double down, up, b = radio->rx_stereo_blend, a;
+				double c = radio->rx_blend_cnr, a, lo, hi;
+				int mode = radio->opts.rx_stereo_mode;
 
-				if (!radio->rx_pilot_locked || radio->rx_forced_mono || radio->opts.rx_stereo_mode == RX_STEREO_MONO) {
-					b = 0.0;
+				if (!radio->rx_pilot_locked || radio->rx_forced_mono || mode == RX_STEREO_MONO || (mode != RX_STEREO_FULL && cnr < 0.0)) {
+					lo = hi = 0.0;
+					c = RX_BLEND_CNR_MONO;	/* from mono again, after the hold */
 					radio->rx_blend_hold = RX_BLEND_HOLD_S;
-				} else if (radio->opts.rx_stereo_mode == RX_STEREO_FULL) {
-					b = 1.0;	/* full stereo whenever the pilot is locked, no blend */
-				} else if (cnr < 0.0) {
-					b = 0.0;
-					radio->rx_blend_hold = RX_BLEND_HOLD_S;
+				} else if (mode == RX_STEREO_FULL) {
+					lo = hi = 1.0;	/* full stereo whenever the pilot is locked, no blend */
 				} else {
-					down = (cnr - RX_BLEND_CNR_MONO) / (RX_BLEND_CNR_STEREO - RX_BLEND_CNR_MONO);
-					up = (cnr - RX_BLEND_HYST_DB - RX_BLEND_CNR_MONO) / (RX_BLEND_CNR_STEREO - RX_BLEND_CNR_MONO);
-					down = (down < 0.0) ? 0.0 : (down > 1.0) ? 1.0 : down;
-					up = (up < 0.0) ? 0.0 : (up > 1.0) ? 1.0 : up;
-					if (down < b) {
-						/* worse: toward mono now, then hold */
+					if (cnr < c) {
+						/* worse: down now, then hold */
 						a = dt / RX_BLEND_ATTACK_S;
-						b += ((a > 1.0) ? 1.0 : a) * (down - b);
+						c += ((a > 1.0) ? 1.0 : a) * (cnr - c);
 						radio->rx_blend_hold = RX_BLEND_HOLD_S;
 					} else if (radio->rx_blend_hold > 0.0) {
 						radio->rx_blend_hold -= dt;
-					} else if (up > b) {
-						/* better (by the hysteresis), after the hold: slowly to stereo */
+					} else if (cnr - RX_BLEND_HYST_DB > c) {
+						/* better, after the hold: slowly up */
 						a = dt / RX_BLEND_RELEASE_S;
-						b += ((a > 1.0) ? 1.0 : a) * (up - b);
+						c += ((a > 1.0) ? 1.0 : a) * (cnr - RX_BLEND_HYST_DB - c);
 					}
+					lo = (c - RX_BLEND_CNR_MONO) / (RX_BLEND_CNR_STEREO - RX_BLEND_CNR_MONO);
+					hi = (c - RX_BLEND_CNR_HF_MONO) / (RX_BLEND_CNR_STEREO - RX_BLEND_CNR_HF_MONO);
+					lo = (lo < 0.0) ? 0.0 : (lo > 1.0) ? 1.0 : lo;
+					hi = (hi < 0.0) ? 0.0 : (hi > 1.0) ? 1.0 : hi;
+					if (mode == RX_STEREO_BLEND)
+						hi = lo;
 				}
-				radio->rx_stereo_blend = b;
-				if (b < 1.0) {
-					for (i = 0; i < signal_num; i++)
-						samples[1][i] *= b;
-				}
+				radio->rx_blend_cnr = c;
+				radio->rx_blend_lo = lo;
+				radio->rx_blend_hi = hi;
+				radio->rx_stereo_blend = lo;
 			}
 		}
 		/* Snapshot mono-equivalent channel before RX deemphasis. */
@@ -3572,6 +3657,10 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 		                  radio->stereo && !radio->rx_forced_mono);
 	}
 #endif
+
+	/* FM stereo blend on the difference (the control in the stereo section) */
+	if (radio->rx_hb_init && audio_num > 0)
+		radio_hb_process(radio, samples[0], samples[1], audio_num, radio->rx_blend_lo, radio->rx_blend_hi);
 
 	/* apply volume (multiply, not divide!) */
 	if (radio->volume != 1.0) {
