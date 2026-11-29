@@ -53,7 +53,7 @@ struct wave_raw_in {
 	int		channels;
 };
 
-void wave_raw_of(sample_raw_t *raw, enum wave_encoding e, int big, int legacy);
+void wave_raw_of(sample_raw_t *raw, enum wave_encoding e, int big);
 enum wave_encoding wave_encoding_of(enum sample_raw_type t);
 
 static inline uint16_t get16(const uint8_t *p, int big)

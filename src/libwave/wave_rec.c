@@ -983,9 +983,7 @@ static int record_open(wave_rec_t *rec, const char *filename, int samplerate, in
 	} else {
 		if (priv->container == WAVE_CONT_SDRIQ && encoding == WAVE_ENC_PCM_24)
 			encoding = WAVE_ENC_PCM_24IN32; /* SDRangel's 24 bit */
-		wave_raw_of(&priv->raw, encoding, (opts && (priv->container == WAVE_CONT_RAW || priv->container == WAVE_CONT_SIGMF)) ? opts->big : 0,
-			/* 16 bit PCM WAV as always: wave_create_record(), or asked for */
-			priv->container == WAVE_CONT_WAV && (legacy || opts->legacy16));
+		wave_raw_of(&priv->raw, encoding, (opts && (priv->container == WAVE_CONT_RAW || priv->container == WAVE_CONT_SIGMF)) ? opts->big : 0);
 	}
 	rec->encoding = encoding;
 	rec->bytes = wave_encoding_bytes(encoding);
@@ -1175,7 +1173,7 @@ int wave_write(wave_rec_t *rec, sample_t **samples, int length)
 
 	for (i = 0; i < to_write; i++) {
 		for (c = 0; c < rec->channels; c++) {
-			/* 16 bit: as wave_write() always did, samples / max_deviation * 32767 truncated */
+			/* samples / max_deviation, the nearest code (16 bit: * 32768) */
 			sample_raw_encode_value(raw, tmp, samples[c][i] / max_deviation);
 			for (b = 0; b < rec->bytes; b++) {
 				buffer[wp] = tmp[b];

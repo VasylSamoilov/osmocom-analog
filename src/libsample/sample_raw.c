@@ -139,7 +139,6 @@ void sample_raw_init(sample_raw_t *raw, enum sample_raw_type type)
 	raw->offset = 0.0;
 	raw->scale = 1.0;
 	raw->big = 0;
-	raw->trunc = 0;
 	switch (type) {
 	case SAMPLE_RAW_U8:
 		raw->offset = SAMPLE_RAW_U8_OFFSET;
@@ -164,13 +163,6 @@ void sample_raw_init(sample_raw_t *raw, enum sample_raw_type type)
 	case SAMPLE_RAW_F64:
 		break;
 	}
-}
-
-void sample_raw_init_legacy16(sample_raw_t *raw)
-{
-	sample_raw_init(raw, SAMPLE_RAW_S16);
-	raw->scale = SAMPLE_RAW_S16_LEGACY_SCALE;
-	raw->trunc = 1;
 }
 
 /* G.711 as the ITU-T reference (G.191 STL g711.c), 16 bit linear values */
@@ -269,32 +261,9 @@ static inline void put32(uint8_t *p, uint32_t v, int big)
 /* the nearest code from lo to hi: the one shared conversion (sample_raw.h) */
 #define round_clip sample_round_clip
 
-/* libwave's rule: v * scale truncated, clipped to +-max, then the offset */
-static inline long trunc_clip(double t, long max, double offset, int *clipped)
+/* the code of an integer type: the nearest, clipped */
+static inline long to_code(const sample_raw_t *raw, double v, long lo, long hi, int *clipped)
 {
-	long r;
-
-	if (t != t) {
-		(*clipped)++;
-		return lround(offset);
-	}
-	/* in double first: the conversion of a value past 32 bit would overflow */
-	if (t > (double)max) {
-		(*clipped)++;
-		r = max;
-	} else if (t < -(double)max) {
-		(*clipped)++;
-		r = -max;
-	} else
-		r = (int32_t)t;
-	return r + lround(offset);
-}
-
-/* the code of an integer type, by the rule of raw */
-static inline long to_code(const sample_raw_t *raw, double v, long lo, long hi, long max, int *clipped)
-{
-	if (raw->trunc)
-		return trunc_clip(v * raw->scale, max, raw->offset, clipped);
 	return round_clip(v * raw->scale + raw->offset, lo, hi, clipped);
 }
 
@@ -349,13 +318,13 @@ static inline void encode_one(const sample_raw_t *raw, uint8_t *p, double v, int
 
 	switch (raw->type) {
 	case SAMPLE_RAW_U8:
-		p[0] = to_code(raw, v, 0, 255, 127, clipped);
+		p[0] = to_code(raw, v, 0, 255, clipped);
 		break;
 	case SAMPLE_RAW_S8:
-		p[0] = (uint8_t)(int8_t)to_code(raw, v, -128, 127, 127, clipped);
+		p[0] = (uint8_t)(int8_t)to_code(raw, v, -128, 127, clipped);
 		break;
 	case SAMPLE_RAW_S16:
-		c = to_code(raw, v, -32768, 32767, 32767, clipped);
+		c = to_code(raw, v, -32768, 32767, clipped);
 		if (raw->big) {
 			p[0] = (uint16_t)c >> 8;
 			p[1] = c;
@@ -365,7 +334,7 @@ static inline void encode_one(const sample_raw_t *raw, uint8_t *p, double v, int
 		}
 		break;
 	case SAMPLE_RAW_S24:
-		c = to_code(raw, v, -8388608, 8388607, 8388607, clipped);
+		c = to_code(raw, v, -8388608, 8388607, clipped);
 		if (raw->big) {
 			p[0] = c >> 16;
 			p[1] = c >> 8;
@@ -377,11 +346,11 @@ static inline void encode_one(const sample_raw_t *raw, uint8_t *p, double v, int
 		}
 		break;
 	case SAMPLE_RAW_S24IN32:
-		c = to_code(raw, v, -8388608, 8388607, 8388607, clipped);
+		c = to_code(raw, v, -8388608, 8388607, clipped);
 		put32(p, (uint32_t)c, raw->big);
 		break;
 	case SAMPLE_RAW_S32:
-		c = to_code(raw, v, -2147483648L, 2147483647L, 2147483647L, clipped);
+		c = to_code(raw, v, -2147483648L, 2147483647L, clipped);
 		put32(p, (uint32_t)c, raw->big);
 		break;
 	case SAMPLE_RAW_F32:
@@ -402,7 +371,7 @@ static inline void encode_one(const sample_raw_t *raw, uint8_t *p, double v, int
 	case SAMPLE_RAW_ALAW:
 	case SAMPLE_RAW_ULAW:
 		/* the linear 16 bit value, then companded */
-		c = to_code(raw, v, -32768, 32767, 32767, clipped);
+		c = to_code(raw, v, -32768, 32767, clipped);
 		p[0] = (raw->type == SAMPLE_RAW_ALAW) ? lin2alaw(c) : lin2ulaw(c);
 		break;
 	}

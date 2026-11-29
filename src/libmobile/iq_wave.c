@@ -202,7 +202,7 @@ void *iq_wave_open(int direction, const char *audiodev, double *tx_frequency,
 	if (iq_read_rx_wave) {
 		int iq_samplerate = samplerate;
 		int iq_channels = 2;
-		wave_play_opts_t opts = { .iq = 1, .legacy16 = 1 };
+		wave_play_opts_t opts = { .iq = 1 };
 		rc = wave_create_playback_opts(&iq->wave_rx_play, iq_read_rx_wave,
 					  &iq_samplerate, &iq_channels, 1.0, &opts);
 		if (rc < 0) {
@@ -228,7 +228,7 @@ void *iq_wave_open(int direction, const char *audiodev, double *tx_frequency,
 	if (iq_read_tx_wave) {
 		int iq_samplerate = samplerate;
 		int iq_channels = 2;
-		wave_play_opts_t opts = { .iq = 1, .legacy16 = 1 };
+		wave_play_opts_t opts = { .iq = 1 };
 		rc = wave_create_playback_opts(&iq->wave_tx_play, iq_read_tx_wave,
 					  &iq_samplerate, &iq_channels, 1.0, &opts);
 		if (rc < 0) {

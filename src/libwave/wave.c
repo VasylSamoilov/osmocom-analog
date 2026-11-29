@@ -124,7 +124,6 @@ struct wave_play_priv {
 	FILE		*first_fp;	/* play->fp, closed when destroyed */
 	struct wave_raw_in raw_in;	/* headerless files: next ones the same */
 	int		has_raw;
-	int		legacy;		/* 16 bit PCM WAV as always: /32767 (sample_raw's legacy preset) */
 	/* a list of files (wave_list.h), read as the stream goes on */
 	struct wave_list *list;
 	int		list_done;
@@ -176,17 +175,11 @@ static const struct {
 #define RAW_MAP ((int)(sizeof(raw_map) / sizeof(raw_map[0])))
 
 /* the samples of a file in this encoding: full scale 2^(n-1), nearest (sample_raw's defaults);
- * 8 bit unsigned as WAV and sox: (u - 128) / 128. legacy (16 bit PCM WAV of the existing callers):
- * sample_raw's legacy preset, /32767 and truncated, bit identical with what libwave always did. */
-void wave_raw_of(sample_raw_t *raw, enum wave_encoding e, int big, int legacy)
+ * 8 bit unsigned as WAV and sox: (u - 128) / 128 */
+void wave_raw_of(sample_raw_t *raw, enum wave_encoding e, int big)
 {
 	int i;
 
-	if (legacy && e == WAVE_ENC_PCM_16) {
-		sample_raw_init_legacy16(raw);
-		raw->big = big;
-		return;
-	}
 	sample_raw_init(raw, SAMPLE_RAW_S16);
 	for (i = 0; i < RAW_MAP; i++) {
 		if (raw_map[i].e == e)
@@ -714,7 +707,7 @@ static void close_fp(FILE *fp)
 }
 
 /* open and parse; checked against the first file if priv is given */
-static FILE *open_file(const char *filename, struct wave_format *f, struct wave_play_priv *priv, const struct wave_raw_in *raw_in, int legacy, int *rc_p)
+static FILE *open_file(const char *filename, struct wave_format *f, struct wave_play_priv *priv, const struct wave_raw_in *raw_in, int *rc_p)
 {
 	FILE *fp;
 	uint64_t rest;
@@ -761,7 +754,7 @@ static FILE *open_file(const char *filename, struct wave_format *f, struct wave_
 		rc = parse_file(fp, f);
 check:
 	if (rc == 0 && !raw_in)
-		wave_raw_of(&f->raw, f->encoding, f->big, legacy && f->container <= WAVE_C_BW64); /* legacy: WAV only */
+		wave_raw_of(&f->raw, f->encoding, f->big);
 	if (rc == 0 && f->samplerate <= 0) {
 		LOGP(DWAVE, LOGL_ERROR, "WAVE error: The file has no sample rate!\n");
 		rc = -EINVAL;
@@ -829,7 +822,7 @@ static void loop_rearm(struct wave_play_priv *priv)
 	pthread_mutex_lock(&priv->lock);
 	name = strdup(priv->seg[(priv->post - 1) % WAVE_SEGMENTS].name);
 	pthread_mutex_unlock(&priv->lock);
-	fp = open_file(name, &f, priv, (priv->has_raw) ? &priv->raw_in : NULL, priv->legacy, &rc);
+	fp = open_file(name, &f, priv, (priv->has_raw) ? &priv->raw_in : NULL, &rc);
 	if (!fp) {
 		LOGP(DWAVE, LOGL_ERROR, "Failed to open WAVE file '%s' again, no more loops.\n", name);
 		__atomic_store_n(&priv->loop, 0, __ATOMIC_RELAXED);
@@ -864,7 +857,7 @@ static void list_feed(struct wave_play_priv *priv)
 		__atomic_store_n(&priv->list_done, 1, __ATOMIC_RELEASE);
 		return;
 	}
-	fp = open_file(name, &f, priv, (priv->has_raw) ? &priv->raw_in : NULL, priv->legacy, &rc);
+	fp = open_file(name, &f, priv, (priv->has_raw) ? &priv->raw_in : NULL, &rc);
 	if (!fp) {
 		list_bad(priv, name, number);
 		return;
@@ -1050,7 +1043,7 @@ int wave_create_playback_opts(wave_play_t *play, const char *filename, int *samp
 			}
 			snprintf(first, sizeof(first), "%s", name);
 			/* stdin is the list: no sample input */
-			play->fp = (!strcmp(name, "-")) ? NULL : open_file(name, &fmt, NULL, (opts && opts->raw) ? &rin : NULL, (!opts || opts->legacy16), &rc);
+			play->fp = (!strcmp(name, "-")) ? NULL : open_file(name, &fmt, NULL, (opts && opts->raw) ? &rin : NULL, &rc);
 			if (play->fp)
 				break;
 			if (!skip_bad) {
@@ -1062,7 +1055,7 @@ int wave_create_playback_opts(wave_play_t *play, const char *filename, int *samp
 		}
 		filename = first;
 	} else {
-		play->fp = open_file(filename, &fmt, NULL, (opts && opts->raw) ? &rin : NULL, (!opts || opts->legacy16), &rc);
+		play->fp = open_file(filename, &fmt, NULL, (opts && opts->raw) ? &rin : NULL, &rc);
 		if (!play->fp)
 			return rc;
 	}
@@ -1125,7 +1118,6 @@ int wave_create_playback_opts(wave_play_t *play, const char *filename, int *samp
 		priv->raw_in = rin;
 		priv->has_raw = 1;
 	}
-	priv->legacy = (!opts || opts->legacy16);
 	priv->seg[0].fp = play->fp;
 	priv->first_fp = play->fp;
 	priv->seg[0].name = strdup(filename);
@@ -1209,7 +1201,7 @@ int wave_set_next(wave_play_t *play, const char *filename)
 
 	if (!play->fp || !priv)
 		return -EINVAL;
-	fp = open_file(filename, &fmt, priv, (priv->has_raw) ? &priv->raw_in : NULL, priv->legacy, &rc);
+	fp = open_file(filename, &fmt, priv, (priv->has_raw) ? &priv->raw_in : NULL, &rc);
 	if (!fp)
 		return rc;
 	rc = post_segment(priv, fp, filename, &fmt, 0);

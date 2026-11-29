@@ -61,11 +61,10 @@ typedef struct wave_rec_opts {
 	enum wave_encoding encoding;	/* WAVE_ENC_PCM_16 (default), _PCM_U8, _PCM_S8 (not WAV), _PCM_24, _PCM_24IN32 (.sdriq),
 					 * _PCM_32, _FLOAT_32, _FLOAT_64, _ALAW, _ULAW */
 	int		big;		/* raw, SigMF: big endian samples */
-	const struct sample_raw *raw;	/* raw: the samples (type, offset, scale, byte order, rounding); replaces encoding/big */
+	const struct sample_raw *raw;	/* raw: the samples (type, offset, scale, byte order); replaces encoding/big */
 	int		iq;		/* SigMF: complex (the channels I/Q pairs) */
 	double		centre_freq;	/* Hz, 0 = not known (WAV: then no 'auxi' chunk) */
 	double		start_time;	/* seconds since 1970 (UTC), 0 = now */
-	int		legacy16;	/* WAV 16 bit as wave_create_record(): /32767, truncated (else 2^(n-1), nearest) */
 } wave_rec_opts_t;
 
 /* playback options (all zero = as wave_create_playback()) */
@@ -74,7 +73,6 @@ typedef struct wave_play_opts {
 	int		map[WAVE_MAX_CHANNELS]; /* caller channel c <- file channel map[c] (0..) or WAVE_MAP_MIX */
 	int		loop;		/* play the file again and again without a gap */
 	int		iq;		/* I/Q: a file must have 2 channels (no mono to both) */
-	int		legacy16;	/* 16 bit PCM WAV as wave_create_playback(): /32767 (else /32768, as all other ones) */
 	int		skip_bad;	/* a list: a bad entry is left out (logged with its gap) instead of ending the stream */
 	/* a headerless file (or "-" = stdin) of raw samples, if raw is set */
 	const struct sample_raw *raw;
