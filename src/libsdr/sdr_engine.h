@@ -198,6 +198,8 @@ double sdr_engine_tx_scale(const sdr_engine_t *e);
 void sdr_engine_rx_feed(sdr_engine_t *e, const float *iq, int n);
 /* SDR samples that fit into every group's RX ring now (RX thread) */
 int sdr_engine_rx_room(sdr_engine_t *e);
+/* SDR samples that every group's TX rows cover now (TX thread) */
+int sdr_engine_tx_room(sdr_engine_t *e);
 void sdr_engine_tx_produce(sdr_engine_t *e, float *iq, int n);
 /* SDR samples per TX bank frame (sdr_engine_tx_produce() wants multiples) */
 int sdr_engine_tx_step(const sdr_engine_t *e);

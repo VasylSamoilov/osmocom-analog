@@ -158,6 +158,8 @@ char *wave_name_append(char *names, const char *name);
 const char *wave_name_option(const char *names, char **argv, int argi, char ***source);
 /* 1 if the name is a list (see above) */
 int wave_name_is_list(const char *name);
+/* the name of a list's first file (not of "@-": stdin is read once); 0 or -errno */
+int wave_list_first(const char *name, char *first, size_t size);
 /* What an SDR program's IQ recording name tells (SDR#, HDSDR, SDR++, GQRX, exact patterns only): the centre
  * frequency (Hz), the rate (S/s, GQRX) and the raw sample type ("cf32", GQRX); 0 / "" for what it does not
  * tell. 1 if the name is one of them, else 0. */

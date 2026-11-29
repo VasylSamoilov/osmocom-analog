@@ -100,12 +100,14 @@ int sdr_file_rx_open(void)
 
 	if (f.open)
 		return 0;
-	/* the name: SDR#, HDSDR, SDR++, GQRX recordings (the first of a list) */
+	/* the name: SDR#, HDSDR, SDR++, GQRX recordings (the first file of a list: of a glob, a .m3u ...) */
 	{
-		char first[4096];
+		char first[4096], file[4096];
 		const char *e = strchr(sdr_config->rx_file, '\n');
 
 		snprintf(first, sizeof(first), "%.*s", e ? (int)(e - sdr_config->rx_file) : (int)sizeof(first) - 1, sdr_config->rx_file);
+		if (wave_name_is_list(first) && wave_list_first(first, file, sizeof(file)) == 0)
+			snprintf(first, sizeof(first), "%s", file);
 		wave_iq_name_info(first, &name_centre, &name_rate, name_type, sizeof(name_type));
 	}
 	/* raw: the type given, else the name's (GQRX) */
@@ -150,6 +152,19 @@ int sdr_file_rx_open(void)
 		sdr_file_rx_close();
 		return -EINVAL;
 	}
+	/* --sdr-ppm (--sdr-rx-ppm): the recorder's crystal error; its LO was that much off, so the
+	 * file's true centre is the nominal one scaled (its rate the same, a few Hz per MHz of offset) */
+	{
+		double ppm = (sdr_config->rx_ppm != 0.0) ? sdr_config->rx_ppm : sdr_config->ppm;
+
+		if (ppm != 0.0) {
+			double c = f.centre * (1.0 + ppm / 1e6);
+
+			LOGP(DSDR, LOGL_NOTICE, "IQ file: the recorder's error %+.3f ppm: centre %.6f MHz -> %.6f MHz (%+.1f Hz).\n",
+			     ppm, f.centre / 1e6, c / 1e6, c - f.centre);
+			f.centre = c;
+		}
+	}
 	if (sdr_config->file_seconds > 0.0)
 		f.limit = (uint64_t)(sdr_config->file_seconds * f.rate + 0.5);
 	f.info_at = (uint64_t)(INFO_SECONDS * f.rate);
@@ -184,7 +199,161 @@ double sdr_file_rx_start_time(void)
 
 int sdr_file_fast(void)
 {
-	return sdr_config && sdr_config->rx_file && sdr_config->file_fast;
+	return sdr_config && (sdr_config->rx_file || sdr_config->tx_file) && sdr_config->file_fast;
+}
+
+/*
+ * TX: the summed band (every channel shifted to its offset, scaled so the sum does not clip) into a
+ * file with its centre and start time, as a device would send it.
+ */
+static struct {
+	int		open;
+	wave_rec_t	rec;
+	sample_raw_t	raw;
+	int		rate;
+	uint64_t	written, limit;
+	struct timespec	t0;
+	int		started;
+	sample_t	*i, *q;
+	int		max;
+} t;
+
+/* raw samples by the extension (.cs16, .cf32, .cu8 ...: sample_raw's names) */
+static int raw_of_name(const char *name, sample_raw_t *raw)
+{
+	const char *ext = strrchr(name, '.');
+	int iq = 1;
+
+	if (!ext || strchr(ext, '/'))
+		return -1;
+	if (sample_raw_parse_name(ext + 1, raw, &iq) < 0 || !iq)
+		return -1;
+	return 0;
+}
+
+int sdr_file_tx_open(int rate, double centre)
+{
+	const char *name = sdr_config->tx_file;
+	wave_rec_opts_t o;
+	int rc;
+
+	if (t.open)
+		return 0;
+	memset(&o, 0, sizeof(o));
+	o.iq = 1;
+	o.centre_freq = centre;
+	if (raw_of_name(name, &t.raw) == 0) {
+		/* raw: the type of its extension (--sdr-file-format: another one) */
+		if (sdr_config->file_format) {
+			int iq = 1;
+
+			if (sample_raw_parse_name(sdr_config->file_format, &t.raw, &iq) < 0 || !iq) {
+				LOGP(DSDR, LOGL_ERROR, "TX IQ file: '%s' is not an IQ sample type (cs16, cf32 ...).\n", sdr_config->file_format);
+				return -EINVAL;
+			}
+		}
+		o.container = WAVE_CONT_RAW;
+		o.raw = &t.raw;
+	} else {
+		o.container = wave_container_of_name(name);
+		/* --sdr-file-format: the encoding (cf32: float 32 ...; 'c' for IQ) */
+		if (sdr_config->file_format) {
+			const char *f = sdr_config->file_format;
+
+			o.encoding = wave_parse_encoding((f[0] == 'c') ? f + 1 : f);
+			if (o.encoding == WAVE_ENC_NONE) {
+				LOGP(DSDR, LOGL_ERROR, "TX IQ file: '%s' is no encoding of the container (cs16, cs24, cs32, cf32, cf64, cu8 ...).\n", f);
+				return -EINVAL;
+			}
+		}
+	}
+	rc = wave_create_record_opts(&t.rec, name, rate, 2, 1.0, &o);
+	if (rc < 0) {
+		LOGP(DSDR, LOGL_ERROR, "TX IQ file '%s' cannot be written (see above).\n", name);
+		return rc;
+	}
+	t.open = 1;
+	t.rate = rate;
+	if (sdr_config->file_seconds > 0.0 && !sdr_config->rx_file)
+		t.limit = (uint64_t)(sdr_config->file_seconds * rate + 0.5);
+	LOGP(DSDR, LOGL_NOTICE, "IQ file as the TX device: '%s', %d S/s, centre %.6f MHz, %s%s.\n", name, rate, centre / 1e6,
+	     sdr_config->file_fast ? "as fast as the program makes it" : "in real time", t.limit ? ", limited" : "");
+	return 0;
+}
+
+void sdr_file_tx_start(void)
+{
+	clock_gettime(CLOCK_MONOTONIC, &t.t0);
+	t.started = 1;
+}
+
+void sdr_file_tx_send(const float *buff, int num)
+{
+	int s;
+
+	if (!t.open || num <= 0)
+		return;
+	if (t.limit && t.written >= t.limit)
+		return;
+	if (num > t.max) {
+		free(t.i);
+		free(t.q);
+		t.i = calloc(num, sizeof(*t.i));
+		t.q = calloc(num, sizeof(*t.q));
+		if (!t.i || !t.q) {
+			t.max = 0;
+			return;
+		}
+		t.max = num;
+	}
+	/* real time: these samples' time first (the device's pace) */
+	if (!sdr_config->file_fast) {
+		struct timespec ts;
+		double at;
+
+		if (!t.started)
+			sdr_file_tx_start();
+		at = (double)t.written / t.rate;
+		ts.tv_sec = t.t0.tv_sec + (time_t)at;
+		ts.tv_nsec = t.t0.tv_nsec + (long)((at - (double)(time_t)at) * 1e9);
+		if (ts.tv_nsec >= 1000000000L) {
+			ts.tv_sec++;
+			ts.tv_nsec -= 1000000000L;
+		}
+		clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL);
+	}
+	if (t.limit && t.written + num > t.limit)
+		num = (int)(t.limit - t.written);
+	for (s = 0; s < num; s++) {
+		t.i[s] = buff[2 * s];
+		t.q[s] = buff[2 * s + 1];
+	}
+	{
+		sample_t *spl[2] = { t.i, t.q };
+
+		wave_write(&t.rec, spl, num);
+	}
+	t.written += num;
+	if (t.limit && t.written >= t.limit)
+		LOGP(DSDR, LOGL_NOTICE, "TX IQ file: %.3f s written, the time given.\n", (double)t.written / t.rate);
+}
+
+int sdr_file_tx_ended(void)
+{
+	return t.open && t.limit && t.written >= t.limit;
+}
+
+void sdr_file_tx_close(void)
+{
+	if (t.open) {
+		wave_destroy_record(&t.rec);
+		LOGP(DSDR, LOGL_NOTICE, "TX IQ file: %.3f s (%llu samples) written.\n", (double)t.written / t.rate, (unsigned long long)t.written);
+	}
+	t.open = 0;
+	free(t.i);
+	free(t.q);
+	t.i = t.q = NULL;
+	t.max = 0;
 }
 
 void sdr_file_set_clock(void (*advance)(int samples, int samplerate))

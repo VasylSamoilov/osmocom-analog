@@ -24,6 +24,14 @@ int sdr_file_rx_receive(float *buff, int max);
 int sdr_file_rx_ended(void);
 int sdr_file_rx_failed(void);
 void sdr_file_rx_close(void);
+/* TX: the summed band into a file (--sdr-tx-file) with its centre; 0 or -errno */
+int sdr_file_tx_open(int rate, double centre);
+void sdr_file_tx_start(void);
+/* num SDR rate samples (interleaved float): at their time (real time) or at once (fast) */
+void sdr_file_tx_send(const float *buff, int num);
+/* --sdr-file-seconds written (a TX file without an RX file) */
+int sdr_file_tx_ended(void);
+void sdr_file_tx_close(void);
 /* fast: the samples read advance the program's clock (libmobile's sample clock, ...) */
 void sdr_file_set_clock(void (*advance)(int samples, int samplerate));
 /* fast: the program took samples at its DSP rate (its thread): the clock advanced by them */

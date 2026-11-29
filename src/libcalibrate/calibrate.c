@@ -423,6 +423,13 @@ static int receive_iq_blocking(float *buffer, int max_samples)
 }
 
 /* Retune SDR RX to new center frequency */
+/* a device whose centre is fixed (an IQ file): every scan step and window there, the carriers are
+ * offsets in its band (what is outside it is not in reach) */
+static int fixed_centre(double *centre)
+{
+	return sdr_device_centre(0, centre) == 0;
+}
+
 static int retune_rx(double frequency)
 {
 	/* sdr_open() applies the upconverter, sdr_set_rx_frequency() does not
@@ -594,6 +601,10 @@ static int scan_range(int samplerate, const char *name, double band_lo, double b
 	double scan_end = band_hi + SCAN_MARGIN_HZ;
 	int num_steps = (int)ceil((scan_end - scan_start) / step_hz);
 	if (num_steps < 1) num_steps = 1;
+	double fixed;
+	int is_fixed = fixed_centre(&fixed);
+	if (is_fixed)
+		num_steps = 1;
 
 	int fft_size = SCAN_FFT_SIZE;
 	int frames_want = (int)ceil(SCAN_AVG_SEC * samplerate / fft_size);
@@ -635,7 +646,9 @@ static int scan_range(int samplerate, const char *name, double band_lo, double b
 		double center = scan_start + step_hz / 2.0 + s * step_hz;
 
 		center = floor(center / SCAN_GRID_HZ) * SCAN_GRID_HZ + SCAN_GRID_OFF;
-		if (spec_covered(center - usable_bw / 2.0, center + usable_bw / 2.0) > 0.9)
+		if (is_fixed)
+			center = fixed;
+		else if (spec_covered(center - usable_bw / 2.0, center + usable_bw / 2.0) > 0.9)
 			continue;
 		done_steps++;
 
@@ -2231,6 +2244,7 @@ static int calibrate_lte_band(int *samplerate, calibrate_config_t *config, const
 		 * on its (empty) DC subcarrier */
 		if (LTE_LO_OFF_HZ + 100e3 <= lreach)
 			centre += LTE_LO_OFF_HZ;
+		fixed_centre(&centre);
 		{
 			int kk = 0;
 
@@ -2365,6 +2379,7 @@ int calibrate_auto(int samplerate, calibrate_config_t *config, calibrate_result_
 			if (first < 0 || result->num_cells >= CALIB_MAX_CELLS)
 				break;
 			double centre = window_centre(list, n, first, reach, per_window);
+			fixed_centre(&centre);
 			/* the strongest first, then the next strongest in reach */
 			for (i = first; i < n && k < per_window && result->num_cells + k < CALIB_MAX_CELLS; i++) {
 				if (list[i].done || fabs(list[i].freq - centre) > reach
