@@ -962,6 +962,7 @@ void radio_opts_init(radio_opts_t *opts)
 	memset(opts, 0, sizeof(*opts));
 	opts->rds_ct = 1;	/* Clock-Time enabled */
 	opts->rds_rx_paging = RDS_RX_PAGING_AUTO;
+	opts->polyphase = 1;	/* the flat resampler (--linear-resampler: the older one) */
 }
 
 /* Apply current RDS preset to encoder (for runtime switching) */
@@ -1343,7 +1344,7 @@ double radio_afc_get_freq_error(radio_t *radio)
 static int radio_resamp_init(radio_resamp_t *rs, double in_rate, double out_rate)
 {
 	int in = (int)lround(in_rate), out = (int)lround(out_rate);
-	double low = (in < out) ? in : out, pass = 15000.0;
+	double low = (in < out) ? in : out, pass = 15000.0, stop;
 
 	memset(rs, 0, sizeof(*rs));
 	rs->in_rate = in;
@@ -1354,7 +1355,13 @@ static int radio_resamp_init(radio_resamp_t *rs, double in_rate, double out_rate
 	}
 	if (pass > 0.4 * low)
 		pass = 0.4 * low;
-	if (resamp_init_band(&rs->r, in, out, pass, 0.5 * low, 80.0) < 0)
+	/* down (RX): stopped from 18.5 kHz, before the 19 kHz pilot (the
+	 * audio would carry it otherwise: -59 dB in mono, 11 dB more than the
+	 * linear resampler); up (TX): from half the audio rate */
+	stop = 0.5 * low;
+	if (in > out && stop > 18500.0 && pass < 18500.0)
+		stop = 18500.0;
+	if (resamp_init_band(&rs->r, in, out, pass, stop, 80.0) < 0)
 		return -EINVAL;
 	rs->init = 1;
 	if (resamp_max_out(&rs->r) > RADIO_RESAMP_CARRY) {
@@ -1429,6 +1436,13 @@ static int radio_resamp_process(radio_resamp_t *rs, const sample_t *in_l, const 
 				rs->carry_l[rs->carry_n] = ol[j];
 				rs->carry_r[rs->carry_n] = orr[j];
 				rs->carry_n++;
+			} else {
+				/* not reached: the callers give no more input than
+				 * their output takes (TX: radio_resamp_need(), RX: the
+				 * buffer sized by radio_resamp_out_bound()); a caller
+				 * that does is a bug, said once, counted */
+				if (!rs->dropped++)
+					LOGP(DRADIO, LOGL_ERROR, "Resampler: more output than the caller takes, samples dropped, please fix!\n");
 			}
 		}
 	}
@@ -1746,14 +1760,14 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 			rc = -EINVAL;
 			LOGP(DRADIO, LOGL_ERROR, "You have selected a signal processing sample rate of %.0f. Your audio sample rate is %.0f.\n", radio->signal_samplerate, radio->tx_audio_samplerate);
 			LOGP(DRADIO, LOGL_ERROR, "Please select a sample rate that is higher or equal the audio sample rate!\n");
-			LOGP(DRADIO, LOGL_ERROR, "Or use --polyphase-resampler for bidirectional sample rate conversion.\n");
+			LOGP(DRADIO, LOGL_ERROR, "Or leave out --linear-resampler (the polyphase one converts both ways).\n");
 			goto error;
 		}
 		if (radio->rx_audio_samplerate > radio->signal_samplerate) {
 			rc = -EINVAL;
 			LOGP(DRADIO, LOGL_ERROR, "You have selected a signal processing sample rate of %.0f. Your audio sample rate is %.0f.\n", radio->signal_samplerate, radio->rx_audio_samplerate);
 			LOGP(DRADIO, LOGL_ERROR, "Please select a sample rate that is higher or equal the audio sample rate!\n");
-			LOGP(DRADIO, LOGL_ERROR, "Or use --polyphase-resampler for bidirectional sample rate conversion.\n");
+			LOGP(DRADIO, LOGL_ERROR, "Or leave out --linear-resampler (the polyphase one converts both ways).\n");
 			goto error;
 		}
 	}
@@ -2375,7 +2389,7 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 		}
 #endif
 		(void)wave_got;
-		
+
 		if (!radio->wave_tx_play.left) {
 			int rc;
 			int _samplerate = 0;

@@ -238,7 +238,7 @@ static void station_defaults(station_t *s)
 	s->rds_paging_rpc = 4;
 	s->rds_paging_scan_type = 1;
 	s->channelizer_rate = 0;
-	s->use_polyphase = 0;
+	s->use_polyphase = 1;	/* flat; --linear-resampler for the older one */
 	s->use_afc = 0;
 	s->afc_tc_ms = 300.0;
 	s->afc_max_hz = 5000.0;
@@ -774,8 +774,11 @@ static void print_help(const char *arg0)
 	printf("        IQ rate the SDR's channelizer delivers to the radio (Hz). Default: the lowest\n");
 	printf("        SDR rate / 2^k that holds the signal, if the SDR rate is above the DSP rate.\n");
 	printf("    --polyphase-resampler\n");
-	printf("        Use polyphase FIR resampler for audio/signal rate conversion.\n");
-	printf("        Enables bidirectional sample rate conversion with better quality.\n");
+	printf("        Polyphase FIR resampler between the audio and the signal rate: flat to\n");
+	printf("        15 kHz, 80 dB from half the audio rate on (default).\n");
+	printf("    --linear-resampler\n");
+	printf("        The older resampler instead: IIR low-pass (+3 dB at 10 kHz, 15 kHz\n");
+	printf("        cut-off) and linear interpolation.\n");
 	printf("    --limesdr\n");
 	printf("        Auto-select several required options for LimeSDR\n");
 	printf("    --limesdr-mini\n");
@@ -835,6 +838,7 @@ static void print_help(const char *arg0)
 #define OPT_RDS_ECC		1131
 #define OPT_RDS_PAGING_13A	1132
 #define OPT_RDS_RX_PAGING	1133
+#define OPT_LINEAR_RESAMPLER	1134
 
 /* The station kinds (the modulation) an option belongs to
  * (docs/RADIO-STATIONS.md): a default (config file, before the first -f)
@@ -930,6 +934,7 @@ static void add_options(void)
 	opt(OPT_CALL_SIGN, "call-sign", 1, KIND_FM);
 	opt(OPT_PI, "pi", 1, KIND_FM);
 	opt(OPT_POLYPHASE, "polyphase-resampler", 0, KIND_ALL);
+	opt(OPT_LINEAR_RESAMPLER, "linear-resampler", 0, KIND_ALL);
 	opt(OPT_RBDS, "rbds", 0, KIND_FM);
 	opt(OPT_RDS_PAGING, "rds-paging", 1, KIND_FM);
 	opt(OPT_RDS_PAGING_FIFO, "rds-paging-fifo", 1, KIND_FM);
@@ -1193,6 +1198,9 @@ static int handle_options(int short_option, int argi, char **argv)
 		break;
 	case OPT_POLYPHASE:
 		st->use_polyphase = 1;
+		break;
+	case OPT_LINEAR_RESAMPLER:
+		st->use_polyphase = 0;
 		break;
 	case OPT_RDS_PAGING:
 		st->rds_paging = 1;

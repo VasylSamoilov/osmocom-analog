@@ -20,6 +20,7 @@ typedef struct radio_resamp {
 	int		bypass;			/* the same rate: copied */
 	int		carry_n, carry_pos;
 	sample_t	carry_l[RADIO_RESAMP_CARRY], carry_r[RADIO_RESAMP_CARRY];
+	long		dropped;		/* a caller's bug: logged once */
 } radio_resamp_t;
 
 enum modulation {
