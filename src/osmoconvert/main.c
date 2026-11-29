@@ -56,6 +56,7 @@ extern int sdr_rx_overflow;
 
 #define BLOCK		4096	/* most input samples per turn (files, pipes) */
 #define MAX_OUT		16	/* outputs (ranges) */
+#define RANGE_STOP	1.25	/* a range's channel filter: stopped from 1.25 x its pass edge */
 #define DELAY_OUT	4096	/* output samples: far more than any filter's delay */
 
 #define EXIT_ERROR	1
@@ -103,6 +104,7 @@ typedef struct range {
 	double		offset;		/* centre from the input's centre, Hz */
 	int		rate;		/* its sample rate */
 	double		bandwidth;	/* passed, Hz */
+	int		filtered;	/* narrower than the stages: the channel filter */
 	int		placed;		/* folded: at 'place' in the output band */
 	double		place;
 	channelizer_t	rx, tx;
@@ -219,10 +221,14 @@ static void print_help(const char *arg0)
 	printf("        Gain (default 0). Integer types clip at their codes (counted).\n");
 	printf(" -x --range <offset>,<rate>[,<bandwidth>][@<place>]\n");
 	printf("        Cut the range at <offset> Hz from the input's centre out of an IQ input\n");
-	printf("        (libchannels' channelizer: shifted to 0 Hz, filtered to <bandwidth>,\n");
-	printf("        default 0.8 of <rate>, at <rate> samples per second). Without @: to its\n");
-	printf("        own output (the next -o, in order), at <rate>. With @<place>: all ranges\n");
-	printf("        folded into the one output, each at <place> Hz from its centre, at -R.\n");
+	printf("        (libchannels' channelizer: shifted to 0 Hz, at <rate> samples per second,\n");
+	printf("        <bandwidth> passed, default and at most 0.8 of <rate>). Narrower than that:\n");
+	printf("        its linear phase channel filter, flat to <bandwidth> / 2, stopped (100 dB)\n");
+	printf("        from 1.25 x that, at most from 0.4 of <rate> (where the stages before it\n");
+	printf("        are alias free; a bandwidth near 0.8 of the rate makes it long).\n");
+	printf("        Without @: to its own output (the next -o, in order), at <rate>. With\n");
+	printf("        @<place>: all ranges folded into the one output, each at <place> Hz from\n");
+	printf("        its centre, at -R.\n");
 	printf(" -p --probe\n");
 	printf("        Print what the libraries report about the input, then exit.\n");
 	printf("\nThe rate conversion is libchannels' polyphase resampler: flat to 0.4, stopped\n");
@@ -924,9 +930,21 @@ static long long out_length(long long n, int from, int to)
 
 static int range_init(range_t *r, int idx, int block)
 {
+	double pass = r->bandwidth / 2.0, stop = CHANNELIZER_PASS * r->rate;
 	int rc;
 
-	rc = channelizer_rx_init(&r->rx, in.rate, r->rate, r->offset, r->bandwidth, block);
+	/* a narrower band than the stages pass (0.4 of the rate): the
+	 * channelizer's channel filter, flat to half the bandwidth, stopped
+	 * from a quarter more (as 0.4 / 0.5 of the resampler), at most from
+	 * 0.4 of the rate (where the stages before it are alias free, on
+	 * halfbands only too) */
+	r->filtered = (pass < stop - 0.5);
+	if (r->filtered && RANGE_STOP * pass < stop)
+		stop = RANGE_STOP * pass;
+	if (r->filtered)
+		rc = channelizer_rx_init_filter(&r->rx, in.rate, r->rate, r->offset, r->bandwidth, block, pass, stop, 0.0);
+	else
+		rc = channelizer_rx_init(&r->rx, in.rate, r->rate, r->offset, r->bandwidth, block);
 	if (rc < 0) {
 		fprintf(stderr, "Range %d: %s\n", idx + 1, channelizer_error());
 		return rc;
@@ -963,6 +981,8 @@ static int range_init(range_t *r, int idx, int block)
 		fprintf(stderr, "Range %d: its delay could not be measured.\n", idx + 1);
 		return -EINVAL;
 	}
+	if (r->filtered)
+		LOGP(DDSP, LOGL_INFO, "Range %d: channel filter flat to +-%.0f Hz, stopped from +-%.0f Hz.\n", idx + 1, pass, stop);
 	LOGP(DDSP, LOGL_INFO, "Range %d: %+.0f Hz, %.0f Hz wide, %d Hz%s: delay taken out, %+.4f samples left.\n",
 	     idx + 1, r->offset, r->bandwidth, r->rate, r->placed ? " (folded)" : "", r->delay);
 	return 0;
