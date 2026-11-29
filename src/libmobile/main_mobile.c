@@ -28,6 +28,7 @@
 #include <termios.h>
 #include <errno.h>
 #include "../libsample/sample.h"
+#include "../libsample/sample_fpu.h"
 #include "../liblogging/logging.h"
 #include "sender.h"
 #include "iq_wave.h"
@@ -951,6 +952,14 @@ static int get_char()
 		return -1;
 }
 
+/* a recording failed (disk full, write error): the loop ends, the exit status is 1 */
+static int *wave_quit;
+static void wave_fatal(int __attribute__((unused)) error)
+{
+	if (wave_quit)
+		*wave_quit = 1;
+}
+
 /* Loop through all transceiver instances of one network. */
 void main_mobile_loop(const char *name, int *quit, void (*myhandler)(void), const char *station_id)
 {
@@ -969,6 +978,14 @@ void main_mobile_loop(const char *name, int *quit, void (*myhandler)(void), cons
 		fprintf(stderr, "main_mobile_init was not called, please fix!\n");
 		abort();
 	}
+
+	/* the DSP runs in this thread (and the ones created from it): denormals off, a filter decaying into
+	 * silence is many times slower with them */
+	sample_fpu_denormals_off();
+
+	/* a failed recording ends the program */
+	wave_quit = quit;
+	wave_set_fatal_handler(wave_fatal);
 
 	/* station id preset */
 	if (station_id)
