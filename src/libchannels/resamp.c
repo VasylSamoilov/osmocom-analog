@@ -57,13 +57,30 @@ int resamp_init(resamp_t *r, int in_rate, int out_rate)
 	return resamp_init_band(r, in_rate, out_rate, RESAMP_PASS * low, RESAMP_STOP * low, RESAMP_ATTEN_DB);
 }
 
+static int design(resamp_t *r, int in_rate, int out_rate, double pass_hz, double stop_hz, double atten);
+
 int resamp_init_band(resamp_t *r, int in_rate, int out_rate, double pass_hz, double stop_hz, double atten)
+{
+	if (in_rate == out_rate) {
+		memset(r, 0, sizeof(*r));
+		return -EINVAL;
+	}
+	return design(r, in_rate, out_rate, pass_hz, stop_hz, atten);
+}
+
+/* P = Q = 1: one output per input, the same Kaiser design */
+int resamp_init_filter(resamp_t *r, int rate, double pass_hz, double stop_hz, double atten)
+{
+	return design(r, rate, rate, pass_hz, stop_hz, atten);
+}
+
+static int design(resamp_t *r, int in_rate, int out_rate, double pass_hz, double stop_hz, double atten)
 {
 	double beta, fc, dw, sum = 0.0, hi, *h;
 	int g, n, k, taps, ph, j;
 
 	memset(r, 0, sizeof(*r));
-	if (in_rate <= 0 || out_rate <= 0 || in_rate == out_rate || pass_hz <= 0.0 || stop_hz <= pass_hz)
+	if (in_rate <= 0 || out_rate <= 0 || pass_hz <= 0.0 || stop_hz <= pass_hz)
 		return -EINVAL;
 	g = gcd(in_rate, out_rate);
 	r->p = out_rate / g;

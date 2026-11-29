@@ -23,12 +23,22 @@ const char *channelizer_error(void)
 	return error_text;
 }
 
-static int init_common(channelizer_t *ch, int sdr_rate, int dsp_rate, double offset, double bandwidth, int max_block, int tx)
+static int init_common(channelizer_t *ch, int sdr_rate, int dsp_rate, double offset, double bandwidth, int max_block, int tx,
+		       double pass, double stop, double atten)
 {
 	int k = 0, s, rc = -ENOMEM, work;
 
 	memset(ch, 0, sizeof(*ch));
 	error_text[0] = '\0';
+	if (pass || stop) {
+		if (pass <= 0.0 || stop <= pass || stop > dsp_rate / 2.0) {
+			snprintf(error_text, sizeof(error_text), "the channel filter %.0f / %.0f Hz needs 0 < pass < stop <= %.0f Hz (half the DSP rate)", pass, stop, dsp_rate / 2.0);
+			return -EINVAL;
+		}
+		ch->filt_pass = pass;
+		ch->filt_stop = stop;
+		ch->filt_atten = (atten > 0.0) ? atten : RESAMP_ATTEN_DB;
+	}
 	if (sdr_rate <= 0 || dsp_rate <= 0 || sdr_rate < dsp_rate) {
 		snprintf(error_text, sizeof(error_text), "the SDR rate %d must be at least the DSP rate %d", sdr_rate, dsp_rate);
 		return -EINVAL;
@@ -90,9 +100,20 @@ static int init_common(channelizer_t *ch, int sdr_rate, int dsp_rate, double off
 		ch->hb_stages++;
 	}
 	if (ch->use_resamp) {
-		rc = tx ? resamp_init(&ch->resamp, dsp_rate, ch->mid_rate) : resamp_init(&ch->resamp, ch->mid_rate, dsp_rate);
+		/* with a channel filter: its band edges (the stage is the filter) */
+		if (ch->filt_stop)
+			rc = tx ? resamp_init_band(&ch->resamp, dsp_rate, ch->mid_rate, ch->filt_pass, ch->filt_stop, ch->filt_atten)
+				: resamp_init_band(&ch->resamp, ch->mid_rate, dsp_rate, ch->filt_pass, ch->filt_stop, ch->filt_atten);
+		else
+			rc = tx ? resamp_init(&ch->resamp, dsp_rate, ch->mid_rate) : resamp_init(&ch->resamp, ch->mid_rate, dsp_rate);
 		if (rc < 0)
 			goto fail;
+	} else if (ch->filt_stop) {
+		/* no resampler: an own stage at the DSP rate */
+		rc = resamp_init_filter(&ch->filt, dsp_rate, ch->filt_pass, ch->filt_stop, ch->filt_atten);
+		if (rc < 0)
+			goto fail;
+		ch->use_filt = 1;
 	}
 
 	/* block buffers: the largest number of samples at any stage */
@@ -130,12 +151,26 @@ fail_text:
 
 int channelizer_rx_init(channelizer_t *ch, int sdr_rate, int dsp_rate, double offset, double bandwidth, int max_block)
 {
-	return init_common(ch, sdr_rate, dsp_rate, offset, bandwidth, max_block, 0);
+	return init_common(ch, sdr_rate, dsp_rate, offset, bandwidth, max_block, 0, 0.0, 0.0, 0.0);
 }
 
 int channelizer_tx_init(channelizer_t *ch, int sdr_rate, int dsp_rate, double offset, double bandwidth, int max_block)
 {
-	return init_common(ch, sdr_rate, dsp_rate, offset, bandwidth, max_block, 1);
+	return init_common(ch, sdr_rate, dsp_rate, offset, bandwidth, max_block, 1, 0.0, 0.0, 0.0);
+}
+
+int channelizer_rx_init_filter(channelizer_t *ch, int sdr_rate, int dsp_rate, double offset, double bandwidth, int max_block, double pass_hz, double stop_hz, double atten_db)
+{
+	if (pass_hz <= 0.0 && stop_hz <= 0.0)
+		stop_hz = -1.0;	/* refused: a filter is asked for */
+	return init_common(ch, sdr_rate, dsp_rate, offset, bandwidth, max_block, 0, pass_hz, stop_hz, atten_db);
+}
+
+int channelizer_tx_init_filter(channelizer_t *ch, int sdr_rate, int dsp_rate, double offset, double bandwidth, int max_block, double pass_hz, double stop_hz, double atten_db)
+{
+	if (pass_hz <= 0.0 && stop_hz <= 0.0)
+		stop_hz = -1.0;
+	return init_common(ch, sdr_rate, dsp_rate, offset, bandwidth, max_block, 1, pass_hz, stop_hz, atten_db);
 }
 
 void channelizer_exit(channelizer_t *ch)
@@ -147,6 +182,8 @@ void channelizer_exit(channelizer_t *ch)
 			halfband_exit(&ch->hb[s]);
 	if (ch->use_resamp)
 		resamp_exit(&ch->resamp);
+	if (ch->use_filt)
+		resamp_exit(&ch->filt);
 	free(ch->work_i);
 	free(ch->work_q);
 	free(ch->work2_i);
@@ -240,7 +277,7 @@ int channelizer_rx_process(channelizer_t *ch, const float *iq, int n, int want, 
 
 	/* nothing to do (SDR rate = DSP rate, centred): the input, deinterleaved
 	 * straight to the caller, the rest kept */
-	if (ch->offset == 0.0 && ch->hb_stages == 0 && !ch->use_resamp) {
+	if (ch->offset == 0.0 && ch->hb_stages == 0 && !ch->use_resamp && !ch->use_filt) {
 		for (s = 0; s < n; s++) {
 			if (ch->skip) {
 				ch->skip--;
@@ -286,6 +323,11 @@ int channelizer_rx_process(channelizer_t *ch, const float *iq, int n, int want, 
 		wq = ch->work2_q;
 		count = r;
 	}
+	/* the channel filter at the DSP rate: one output per input, in place */
+	if (ch->use_filt) {
+		for (s = 0; s < count; s++)
+			resamp_process(&ch->filt, wi[s], wq[s], wi + s, wq + s);
+	}
 	/* to the caller up to want, the rest kept (aligned: the first dropped) */
 	for (s = 0; s < count; s++) {
 		if (ch->skip) {
@@ -327,6 +369,10 @@ int channelizer_tx_process(channelizer_t *ch, const sample_t *in_i, const sample
 		memcpy(ai, in_i, n * sizeof(*ai));
 		memcpy(aq, in_q, n * sizeof(*aq));
 		count = n;
+		/* the channel filter at the DSP rate: one output per input, in place */
+		if (ch->use_filt)
+			for (s = 0; s < n; s++)
+				resamp_process(&ch->filt, ai[s], aq[s], ai + s, aq + s);
 	}
 	/* halfbands from the DSP side: hb[0] next to the resampler */
 	for (st = 0; st < ch->hb_stages; st++) {
@@ -371,7 +417,7 @@ static double measure(const channelizer_t *ref, int shift)
 	long long got = 0, limit, fed = 0;
 	int want, n, i;
 
-	if (init_common(&ch, ref->sdr_rate, ref->dsp_rate, 0.0, 0.0, DELAY_BLOCK, ref->tx) < 0)
+	if (init_common(&ch, ref->sdr_rate, ref->dsp_rate, 0.0, 0.0, DELAY_BLOCK, ref->tx, ref->filt_pass, ref->filt_stop, ref->filt_atten) < 0)
 		return NAN;
 	if (ch.use_resamp)
 		resamp_shift(&ch.resamp, shift);

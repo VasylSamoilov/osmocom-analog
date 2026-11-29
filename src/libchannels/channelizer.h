@@ -54,6 +54,10 @@ typedef struct channelizer {
 	sample_t	*work2_i, *work2_q;
 	sample_t	*fifo_i, *fifo_q;	/* RX: output samples kept for the next call */
 	int		fifo_len, fifo_size;
+	/* channel filter (channelizer_*_init_filter(); 0 without) */
+	double		filt_pass, filt_stop, filt_atten;
+	int		use_filt;		/* own stage at the DSP rate (no resampler to fold it into) */
+	resamp_t	filt;
 	/* alignment (channelizer_align(); all 0 without) */
 	int		skip;			/* first output samples still to drop */
 	int		align_skip;		/* dropped in all */
@@ -65,6 +69,18 @@ typedef struct channelizer {
  * call. Returns 0, or <0 with a reason in channelizer_error(). */
 int channelizer_rx_init(channelizer_t *ch, int sdr_rate, int dsp_rate, double offset, double bandwidth, int max_block);
 int channelizer_tx_init(channelizer_t *ch, int sdr_rate, int dsp_rate, double offset, double bandwidth, int max_block);
+/* The same with a channel filter: linear phase, flat to pass_hz, atten_db
+ * (0: RESAMP_ATTEN_DB) from stop_hz on (each side of the channel's centre;
+ * pass_hz < stop_hz <= dsp_rate / 2). With a resampler stage it is that
+ * stage (its band edges, no extra cost but its length); without (halfbands
+ * only, or SDR rate = DSP rate) an own stage at the DSP rate, the lowest
+ * rate it can run at (RX after the decimation, TX before the
+ * interpolation). The stages before it protect 0 .. 0.4 of the DSP rate
+ * (halfbands only) or 0 .. 0.5 (with the resampler) from aliases: a stop
+ * edge above 0.4 of the DSP rate on halfbands only lets aliases into the
+ * transition band. Without it (channelizer_rx_init()) nothing changes. */
+int channelizer_rx_init_filter(channelizer_t *ch, int sdr_rate, int dsp_rate, double offset, double bandwidth, int max_block, double pass_hz, double stop_hz, double atten_db);
+int channelizer_tx_init_filter(channelizer_t *ch, int sdr_rate, int dsp_rate, double offset, double bandwidth, int max_block, double pass_hz, double stop_hz, double atten_db);
 const char *channelizer_error(void);
 void channelizer_exit(channelizer_t *ch);
 
