@@ -1535,6 +1535,28 @@ static double radio_bessel_i0(double x)
 	return sum;
 }
 
+/* A gap in the RX audio to the sound card (the jitter buffer has nothing: a
+ * stall, or the two clocks apart): from the last sample delivered to silence
+ * with a 2 ms time constant, then silence. The jitter buffer's own fill
+ * (conceal NULL) repeats its last frame: measured, the last 17 ms again and
+ * again, a buzz. Called per piece of the gap, in order. */
+static void radio_conceal_fade(uint8_t *spl, int len, void *priv)
+{
+	struct radio_conceal *c = (struct radio_conceal *)priv;
+	sample_t *s = (sample_t *)spl;
+	double k = exp(-1.0 / (0.002 * 48000.0));
+	int i;
+
+	if (!c->active) {
+		c->active = 1;
+		c->gain = 1.0;
+	}
+	for (i = 0; i < len; i++) {
+		c->gain *= k;
+		s[i] = c->last * c->gain;
+	}
+}
+
 /* High blend (FM RX, audio rate): the difference through a linear-phase low-pass
  * at RX_HB_CUT (Kaiser, -6 dB there), crossfaded with the unfiltered difference
  * by q (1 = full stereo, 0 = stereo only below the cut); sum and difference are
@@ -3778,6 +3800,7 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 		}
 	}
 	if ((radio->rx_audio_mode & AUDIO_MODE_AUDIODEV)) {
+		int ch;
 		audio_num = sound_get_tosend(radio->rx_sound, radio->signal_buffer_size);
 		if (audio_num < 0) {
 			LOGP(DDSP, LOGL_ERROR, "Failed to get number of samples in buffer (rc = %d)!\n", audio_num);
@@ -3789,10 +3812,14 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 			if (audio_num < 0)
 				return 0;
 		}
-		jitter_load_samples(&radio->rx_dejitter[0], (uint8_t *)samples[0], audio_num, sizeof(*samples), NULL, NULL);
-		if (radio->rx_audio_channels == 2)
-			jitter_load_samples(&radio->rx_dejitter[1], (uint8_t *)samples[1], audio_num, sizeof(*samples), NULL, NULL);
-		// printf("channels=%d num=%d\n", radio->rx_audio_channels, audio_num);
+		for (ch = 0; ch < radio->rx_audio_channels && ch < 2; ch++) {
+			jitter_load_samples(&radio->rx_dejitter[ch], (uint8_t *)samples[ch], audio_num, sizeof(*samples), radio_conceal_fade, &radio->rx_conceal[ch]);
+			/* out of a gap (or none): the next one fades from here */
+			if (!radio->rx_dejitter[ch].in_conceal && audio_num > 0) {
+				radio->rx_conceal[ch].active = 0;
+				radio->rx_conceal[ch].last = samples[ch][audio_num - 1];
+			}
+		}
 		audio_num = sound_write(radio->rx_sound, samples, NULL, audio_num, NULL, NULL, radio->rx_audio_channels);
 		if (audio_num < 0) {
 			LOGP(DRADIO, LOGL_ERROR, "Failed to write to sound device (rc = %d)!\n", audio_num);
