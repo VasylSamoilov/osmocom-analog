@@ -2714,6 +2714,9 @@ typedef struct rds_decoder {
 						* only with two different ones in their sequence (EN 50067
 						* Annex C.1.1), never on one block repeated (a one-bit shifted
 						* block can pass as C, and a carousel repeats it every group) */
+	int		prev_wrong_offset;	/* the block before had another block's valid syndrome:
+						 * then this one is not corrected towards the expected one
+						 * if it has too (the flywheel a block off) */
 	long		bit_time;              /* Global bit counter */
 	int		nb_ok;                 /* Valid blocks in current group */
 	int		nb_unsync;             /* Consecutive groups with no valid blocks */
