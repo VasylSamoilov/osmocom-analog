@@ -1990,6 +1990,11 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 		}
 		radio->tx_audio_samplerate = _samplerate;
 		radio->tx_audio_mode = AUDIO_MODE_WAVEFILE;
+		/* the file or the list loops without a gap (each copy or round opened
+		 * in advance; before: reopened at its end, 11-20 ms of silence each
+		 * time, and a list stopped on a bad entry reopened with the same
+		 * error every round) */
+		wave_set_loop(&radio->wave_tx_play, 1);
 		LOGP(DRADIO, LOGL_INFO, "TX audio mode: WAVEFILE (%s, %d Hz, %d ch)\n", tx_wave_file, _samplerate, radio->tx_audio_channels);
 	} else if (tx_audiodev) {
 #ifdef HAVE_ALSA
@@ -2774,14 +2779,16 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 #endif
 		(void)wave_got;
 
-		if (!radio->wave_tx_play.left) {
-			int rc;
-			int _samplerate = 0;
-			wave_destroy_playback(&radio->wave_tx_play);
-			rc = wave_create_playback(&radio->wave_tx_play, radio->tx_wave_file, &_samplerate, &radio->tx_audio_channels, 1.0);
-			if (rc < 0) {
-				LOGP(DRADIO, LOGL_ERROR, "Failed to re-open wave file.\n");
-				return rc;
+		/* the loop ended: a list from stdin read once, or an error (a bad
+		 * entry, a read error): said once, silence from then on */
+		if (!radio->wave_tx_play.left && !radio->tx_wave_ended) {
+			int st = wave_play_status(&radio->wave_tx_play);
+			if (st != 0) {
+				radio->tx_wave_ended = 1;
+				if (st < 0)
+					LOGP(DRADIO, LOGL_ERROR, "TX audio '%s' stopped on an error (%s): silence from now on\n", radio->tx_wave_file, strerror(-st));
+				else
+					LOGP(DRADIO, LOGL_NOTICE, "TX audio '%s' ended: silence from now on\n", radio->tx_wave_file);
 			}
 		}
 		break;
