@@ -23,6 +23,7 @@
 #include <string.h>
 #include <strings.h>
 #include <errno.h>
+#include <limits.h>
 #include <unistd.h>
 #include <pthread.h>
 #include <sys/types.h>
@@ -33,6 +34,7 @@
 #include "../libmobile/radio_priority.h"
 #include "wave.h"
 #include "wave_int.h"
+#include "wave_list.h"
 
 /* NOTE: No locking required for writing and reading buffer pointers, since 'int' is atomic on >=32 bit machines.
  * Playback: the pointers and the segment state are stored with release and loaded with acquire, so a
@@ -47,6 +49,36 @@ volatile int wave_blocking = 0;
 void wave_set_blocking(int on)
 {
 	wave_blocking = on;
+}
+
+/* --read-skip-bad */
+int wave_skip_bad_default;
+
+const char *wave_name_option(const char *names, char **argv, int argi, char ***source)
+{
+	/* a new source (or none yet): replaces; the same: adds */
+	if (*source != argv || !names) {
+		/* ours from the other source (not inherited): drop */
+		if (*source)
+			free((char *)names);
+		*source = argv;
+		return wave_name_append(NULL, argv[argi]);
+	}
+	/* the same source: names are the ones this call made for this variable, grown in place */
+	return wave_name_append((char *)names, argv[argi]);
+}
+
+char *wave_name_append(char *names, const char *name)
+{
+	size_t l = (names) ? strlen(names) : 0;
+	char *n = realloc(names, l + strlen(name) + 2);
+
+	if (!n)
+		return names;
+	if (l)
+		n[l++] = '\n';
+	strcpy(n + l, name);
+	return n;
 }
 
 /* bytes for 2 s, bounded */
@@ -74,6 +106,7 @@ struct wave_seg {
 	FILE		*fp;
 	char		*name;
 	unsigned	num;		/* segment number */
+	int		list_number;	/* its number in a list, 0 if none */
 	struct wave_format fmt;
 	uint64_t	final;		/* frames put in the ring, valid when done */
 	int		done;		/* the thread has put all of the file in the ring */
@@ -92,6 +125,11 @@ struct wave_play_priv {
 	struct wave_raw_in raw_in;	/* headerless files: next ones the same */
 	int		has_raw;
 	int		legacy;		/* 16 bit PCM WAV as always: /32767 (sample_raw's legacy preset) */
+	/* a list of files (wave_list.h), read as the stream goes on */
+	struct wave_list *list;
+	int		list_done;
+	int		skip_bad;	/* a bad entry is left out (else the stream stops there) */
+	uint64_t	list_frames;	/* frames of the files posted so far (for the gap a skipped one leaves) */
 	int		samplerate;	/* of the first file, all must match */
 	int		file_channels;
 	int		map[WAVE_MAX_CHANNELS];
@@ -106,6 +144,7 @@ struct wave_play_priv {
 };
 
 static void sync_left(wave_play_t *play);
+static int more_coming(struct wave_play_priv *priv);
 
 const char *wave_encoding_name(enum wave_encoding e)
 {
@@ -751,7 +790,7 @@ check:
 }
 
 /* queue an opened file behind the ones being played */
-static int post_segment(struct wave_play_priv *priv, FILE *fp, const char *filename, const struct wave_format *f)
+static int post_segment(struct wave_play_priv *priv, FILE *fp, const char *filename, const struct wave_format *f, int list_number)
 {
 	struct wave_seg *seg;
 	unsigned post;
@@ -769,6 +808,7 @@ static int post_segment(struct wave_play_priv *priv, FILE *fp, const char *filen
 	free(seg->name);
 	seg->name = strdup(filename);
 	seg->num = post;
+	seg->list_number = list_number;
 	seg->fp = fp;
 	seg->fmt = *f;
 	seg->final = 0;
@@ -793,9 +833,50 @@ static void loop_rearm(struct wave_play_priv *priv)
 	if (!fp) {
 		LOGP(DWAVE, LOGL_ERROR, "Failed to open WAVE file '%s' again, no more loops.\n", name);
 		__atomic_store_n(&priv->loop, 0, __ATOMIC_RELAXED);
-	} else if (post_segment(priv, fp, name, &f) < 0)
+	} else if (post_segment(priv, fp, name, &f, 0) < 0)
 		close_fp(fp); /* queue full (short files): later */
 	free(name);
+}
+
+/* a bad list entry: skipped (logged with the gap it leaves) or the stream stops there; 0: skipped */
+static int list_bad(struct wave_play_priv *priv, const char *name, int number)
+{
+	if (priv->skip_bad) {
+		LOGP(DWAVE, LOGL_NOTICE, "List entry %d '%s' skipped: a gap, its samples are missing after sample %llu of the stream.\n",
+			number, name, (unsigned long long)priv->list_frames);
+		return 0;
+	}
+	LOGP(DWAVE, LOGL_ERROR, "The list stops at entry %d '%s' (see above; --read-skip-bad goes on with the next).\n", number, name);
+	__atomic_store_n(&priv->list_done, 1, __ATOMIC_RELEASE);
+	return -1;
+}
+
+/* thread: the next file of the list, opened in advance */
+static void list_feed(struct wave_play_priv *priv)
+{
+	struct wave_format f;
+	const char *name;
+	FILE *fp;
+	int number, rc;
+
+	name = wave_list_next(priv->list, &number);
+	if (!name) {
+		__atomic_store_n(&priv->list_done, 1, __ATOMIC_RELEASE);
+		return;
+	}
+	fp = open_file(name, &f, priv, (priv->has_raw) ? &priv->raw_in : NULL, priv->legacy, &rc);
+	if (!fp) {
+		list_bad(priv, name, number);
+		return;
+	}
+	if (post_segment(priv, fp, name, &f, number) < 0) {
+		LOGP(DWAVE, LOGL_ERROR, "WAVE error: Too many files queued, '%s' refused\n", name);
+		close_fp(fp);
+		__atomic_store_n(&priv->list_done, 1, __ATOMIC_RELEASE);
+		return;
+	}
+	if (f.frames != WAVE_FRAMES_UNKNOWN)
+		priv->list_frames += f.frames;
 }
 
 static void *playback_child(void *arg)
@@ -811,6 +892,11 @@ static void *playback_child(void *arg)
 	radio_priority_normal();
 	while (!__atomic_load_n(&play->finish, __ATOMIC_ACQUIRE)) {
 		post = __atomic_load_n(&priv->post, __ATOMIC_ACQUIRE);
+		/* a list: two files opened ahead of the one being read (memory bounded for any list) */
+		if (priv->list && !priv->list_done && post - priv->tseg <= 2 && post - __atomic_load_n(&priv->rseg, __ATOMIC_ACQUIRE) < WAVE_SEGMENTS) {
+			list_feed(priv);
+			continue;
+		}
 		if (__atomic_load_n(&priv->loop, __ATOMIC_RELAXED) && post - priv->tseg <= 1 && post - __atomic_load_n(&priv->rseg, __ATOMIC_ACQUIRE) < WAVE_SEGMENTS) {
 			loop_rearm(priv);
 			continue;
@@ -937,6 +1023,9 @@ int wave_create_playback_opts(wave_play_t *play, const char *filename, int *samp
 	char text[WAVE_MAX_CHANNELS * 4 + 8];
 	int rc = -EINVAL, c;
 	struct wave_raw_in rin;
+	struct wave_list *list = NULL;
+	char first[PATH_MAX];
+	int skip_bad = wave_skip_bad_default || (opts && opts->skip_bad), number = 0;
 
 	memset(play, 0, sizeof(*play));
 	play->max_deviation = max_deviation;
@@ -946,9 +1035,37 @@ int wave_create_playback_opts(wave_play_t *play, const char *filename, int *samp
 		rin.samplerate = (opts->raw_samplerate) ? opts->raw_samplerate : *samplerate_p;
 		rin.channels = (opts->raw_channels) ? opts->raw_channels : *channels_p;
 	}
-	play->fp = open_file(filename, &fmt, NULL, (opts && opts->raw) ? &rin : NULL, (!opts || opts->legacy16), &rc);
-	if (!play->fp)
-		return rc;
+	/* a list: its first file that can be read (or the first, if bad entries stop it) */
+	if (wave_name_is_list(filename)) {
+		const char *name;
+		list = wave_list_open(filename, &rc);
+		if (!list)
+			return rc;
+		while (1) {
+			name = wave_list_next(list, &number);
+			if (!name) {
+				LOGP(DWAVE, LOGL_ERROR, "WAVE error: No file to read in '%s'!\n", filename);
+				wave_list_close(list);
+				return -ENOENT;
+			}
+			snprintf(first, sizeof(first), "%s", name);
+			/* stdin is the list: no sample input */
+			play->fp = (!strcmp(name, "-")) ? NULL : open_file(name, &fmt, NULL, (opts && opts->raw) ? &rin : NULL, (!opts || opts->legacy16), &rc);
+			if (play->fp)
+				break;
+			if (!skip_bad) {
+				LOGP(DWAVE, LOGL_ERROR, "The list stops at entry %d '%s' (see above; --read-skip-bad goes on with the next).\n", number, name);
+				wave_list_close(list);
+				return (rc < 0) ? rc : -EINVAL;
+			}
+			LOGP(DWAVE, LOGL_NOTICE, "List entry %d '%s' skipped.\n", number, name);
+		}
+		filename = first;
+	} else {
+		play->fp = open_file(filename, &fmt, NULL, (opts && opts->raw) ? &rin : NULL, (!opts || opts->legacy16), &rc);
+		if (!play->fp)
+			return rc;
+	}
 	rc = -EINVAL;
 
 	if (*channels_p == 0)
@@ -1018,6 +1135,14 @@ int wave_create_playback_opts(wave_play_t *play, const char *filename, int *samp
 	play->priv = priv;
 	if (priv->loop && !loop_possible(play))
 		priv->loop = 0;
+	/* a list: the thread opens its next files as the stream goes on (no loop) */
+	if (list) {
+		priv->list = list;
+		priv->skip_bad = skip_bad;
+		priv->seg[0].list_number = number;
+		priv->list_frames = (fmt.frames == WAVE_FRAMES_UNKNOWN) ? 0 : fmt.frames;
+		priv->loop = 0;
+	}
 
 	play->channels = *channels_p;
 	priv->left = (fmt.frames == WAVE_FRAMES_UNKNOWN) ? WAVE_LEFT_UNKNOWN : fmt.frames;
@@ -1071,6 +1196,7 @@ error:
 		close_fp(play->fp);
 		play->fp = NULL;
 	}
+	wave_list_close(list);
 	return rc;
 }
 
@@ -1086,7 +1212,7 @@ int wave_set_next(wave_play_t *play, const char *filename)
 	fp = open_file(filename, &fmt, priv, (priv->has_raw) ? &priv->raw_in : NULL, priv->legacy, &rc);
 	if (!fp)
 		return rc;
-	rc = post_segment(priv, fp, filename, &fmt);
+	rc = post_segment(priv, fp, filename, &fmt, 0);
 	if (rc < 0) {
 		LOGP(DWAVE, LOGL_ERROR, "WAVE error: Too many files queued, '%s' refused\n", filename);
 		close_fp(fp);
@@ -1135,11 +1261,17 @@ int wave_get_info(wave_play_t *play, wave_info_t *info)
 }
 
 
+/* a loop, or a list with files still to come: the stream has not ended */
+static int more_coming(struct wave_play_priv *priv)
+{
+	return __atomic_load_n(&priv->loop, __ATOMIC_RELAXED) || (priv->list && !__atomic_load_n(&priv->list_done, __ATOMIC_ACQUIRE));
+}
+
 static void sync_left(wave_play_t *play)
 {
 	play->left = (play->priv->left > UINT32_MAX) ? UINT32_MAX : play->priv->left;
-	/* looping does not end: the next copy not read yet is an underrun */
-	if (!play->left && __atomic_load_n(&play->priv->loop, __ATOMIC_RELAXED))
+	/* looping or a list does not end: the next file not read yet is an underrun */
+	if (!play->left && more_coming(play->priv))
 		play->left = UINT32_MAX;
 }
 
@@ -1174,7 +1306,7 @@ static int next_segment(wave_play_t *play)
 	if (!__atomic_load_n(&seg->done, __ATOMIC_ACQUIRE) || priv->consumed < seg->final)
 		return 0;
 	if (__atomic_load_n(&priv->post, __ATOMIC_ACQUIRE) - priv->rseg <= 1) {
-		if (!priv->finished_logged && !__atomic_load_n(&priv->loop, __ATOMIC_RELAXED)) {
+		if (!priv->finished_logged && !more_coming(priv)) {
 			priv->finished_logged = 1;
 			if (seg->fmt.frames != WAVE_FRAMES_UNKNOWN && seg->final < seg->fmt.frames)
 				LOGP(DWAVE, LOGL_NOTICE, "*** Finished reading WAVE file. (short read)\n");
@@ -1189,7 +1321,10 @@ static int next_segment(wave_play_t *play)
 	seg = &priv->seg[priv->rseg % WAVE_SEGMENTS];
 	priv->left = (seg->fmt.frames == WAVE_FRAMES_UNKNOWN) ? WAVE_LEFT_UNKNOWN : seg->fmt.frames;
 	sync_left(play);
-	LOGP(DWAVE, LOGL_DEBUG, "*** Continue with WAVE file %s.\n", seg->name);
+	if (seg->list_number)
+		LOGP(DWAVE, LOGL_NOTICE, "*** Reading WAVE file from %s (%d of the list).\n", seg->name, seg->list_number);
+	else
+		LOGP(DWAVE, LOGL_DEBUG, "*** Continue with WAVE file %s.\n", seg->name);
 	return 1;
 }
 
@@ -1246,7 +1381,7 @@ int wave_read(wave_play_t *play, sample_t **samples, int length)
 		/* the current file has finished */
 		if (priv->left == 0 && !next_segment(play)) {
 			/* batch: a loop's next copy is being opened */
-			if (wave_blocking && __atomic_load_n(&priv->loop, __ATOMIC_RELAXED)) {
+			if (wave_blocking && more_coming(priv)) {
 				usleep(WAVE_POLL_US_BLOCKING);
 				continue;
 			}
@@ -1316,6 +1451,7 @@ void wave_destroy_playback(wave_play_t *play)
 			free(priv->seg[i].name);
 		}
 		pthread_mutex_destroy(&priv->lock);
+		wave_list_close(priv->list);
 		free(priv);
 		play->priv = NULL;
 	}

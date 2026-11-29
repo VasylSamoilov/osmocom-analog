@@ -13,6 +13,7 @@
 #define WAVE_RING_MIN		4096
 
 extern volatile int wave_blocking;
+extern int wave_skip_bad_default;	/* --read-skip-bad */
 extern const char *wave_container_name[];
 int wave_ring_size(int samplerate, int frame);
 

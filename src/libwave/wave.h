@@ -75,6 +75,7 @@ typedef struct wave_play_opts {
 	int		loop;		/* play the file again and again without a gap */
 	int		iq;		/* I/Q: a file must have 2 channels (no mono to both) */
 	int		legacy16;	/* 16 bit PCM WAV as wave_create_playback(): /32767 (else /32768, as all other ones) */
+	int		skip_bad;	/* a list: a bad entry is left out (logged with its gap) instead of ending the stream */
 	/* a headerless file (or "-" = stdin) of raw samples, if raw is set */
 	const struct sample_raw *raw;
 	int		raw_samplerate;	/* 0: *samplerate_p */
@@ -134,10 +135,24 @@ void wave_rec_rotate_all(void);
 int wave_parse_size(const char *text, uint64_t *bytes);
 int wave_parse_duration(const char *text, double *seconds);
 /* the shared options of the apps: --rec-split-time <time>, --rec-split-size <size>, --rec-split-align */
-enum { WAVE_REC_OPT_SPLIT_TIME, WAVE_REC_OPT_SPLIT_SIZE, WAVE_REC_OPT_SPLIT_ALIGN, WAVE_REC_OPT_NO_SPACE_CHECK };
+enum { WAVE_REC_OPT_SPLIT_TIME, WAVE_REC_OPT_SPLIT_SIZE, WAVE_REC_OPT_SPLIT_ALIGN, WAVE_REC_OPT_NO_SPACE_CHECK, WAVE_REC_OPT_READ_SKIP_BAD };
 int wave_rec_option(int which, const char *arg);
 void wave_rec_print_help(void);
+/* Reading: a file name may be a list of files, read as one stream without gaps (the next ones opened in advance,
+ * as the stream goes on: memory bounded for any list; each logged as it starts): several names one per line
+ * (an option given more than once: wave_name_append()), a glob pattern (* ? [, quoted for the shell) that is no
+ * existing file (the matches, sorted), a .m3u or .m3u8 file, "@<file>" or "@-" (the names from stdin) - one
+ * name per line, '#' lines and empty lines left out, relative names relative to the list's folder. A file with
+ * another rate or number of channels, or that cannot be read, ends the stream there (logged); with skip_bad
+ * (--read-skip-bad) it is left out, logged with the gap it leaves. */
 int wave_create_playback(wave_play_t *play, const char *filename, int *samplerate_p, int *channels_p, double max_deviation);
+/* names: the names so far (NULL: none, malloc'ed) and one more, one per line; the result replaces names */
+char *wave_name_append(char *names, const char *name);
+/* A reading option (argv[argi]) given more than once: within one source (the same argv: the config file or
+ * the command line) the names add up to a list, a new source replaces them (the command line the config
+ * file's). *source: where the names are from (NULL: not set yet, or inherited: replaced); a copy of the
+ * variable (radio's station from the defaults) sets its *source to NULL, so it never grows a shared string */
+const char *wave_name_option(const char *names, char **argv, int argi, char ***source);
 /* WAV (RIFF, RIFX, RF64, BW64, 'auxi' centre frequency), AIFF/AIFC, SDRangel .sdriq, SigMF (the -meta, the -data
  * or the base name), or headerless (opts->raw); channels mapped by opts (NULL = default: same number of channels,
  * or a mono file to all of the caller's channels) */
