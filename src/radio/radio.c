@@ -39,7 +39,6 @@
 #define DC_CUTOFF	30.0 // Wikipedia: UKW-Rundfunk
 #define STEREO_BW	15000.0
 #define PILOT_FREQ	19000.0
-#define PILOT_BW	5.0
 #define PHASE_ERROR_TOLERANCE	3.0	/* ITU-R BS.450-4 S2.2.2.5: +/-3deg */
 #define PHASE_ERROR_AVG_SAMPLES	10000	/* samples to average for phase error */
 
@@ -59,41 +58,19 @@
 #define PILOT_ACQUIRE_S		0.2	/* 200 ms continuous above thr to lock  */
 #define PILOT_LOSS_S		0.2	/* 200 ms continuous below thr to unlock */
 #define PILOT_COOLDOWN_S	0.1	/* seconds before next transition allowed */
-/* Noise-aware stereo blend cap.
- * Strong L-R energy relative to L+R often correlates with stereo hiss in quiet
- * passages; cap blend there to improve perceived quieting like FM receivers. */
-#define STEREO_QUALITY_LOW	1.2
-#define STEREO_QUALITY_HIGH	3.0
-#define STEREO_BLEND_CAP_MIN	0.10
-/* Additional cap from RF SNR estimate (dB). */
-#define SNR_FORCE_MONO_DB	14.0
-#define SNR_BLEND_LOW_DB	20.0
-#define SNR_BLEND_HIGH_DB	38.0
-/* Keep floor effectively disabled; mono-like quieting is preferred unless
- * signal quality is truly exceptional. */
-#define SNR_CAP_FLOOR_DB	80.0
-#define SNR_CAP_FLOOR_VALUE	0.95
-/* Content-cap is only trusted in very poor SNR conditions. */
-#define CONTENT_CAP_ENABLE_MAX_SNR_DB	14.0
-/* Stereo side-channel HF suppression (receiver-style hiss reduction):
- * only the high-band of L-R is attenuated based on SNR. */
-#define STEREO_DIFF_LOW_BW	3500.0
-#define STEREO_HF_GAIN_MIN	0.40
-#define STEREO_HF_GAIN_LOW_DB	28.0
-#define STEREO_HF_GAIN_HIGH_DB	42.0
-/* Apply HF attenuation mostly on quiet passages (where hiss is audible). */
-#define STEREO_QUIET_RMS_LOW	0.12
-#define STEREO_QUIET_RMS_HIGH	0.45
+/* Stereo blend from the signal quality: the multiplex CNR (rx_cnr). Measured
+ * (stereo against mono audio quality over the CNR, ideal BS.450 chain): full
+ * stereo is better above ~40 dB, mono below ~32 dB; no partial optimum. Full
+ * stereo from 42 dB, mono at 35 dB and below, linear between; toward mono fast
+ * (attack), back to stereo only after a hold and slowly (release), and with
+ * 3 dB more CNR than going down (hysteresis): steady reception does not bounce. */
+#define RX_BLEND_CNR_STEREO	42.0
+#define RX_BLEND_CNR_MONO	35.0
+#define RX_BLEND_HYST_DB	3.0
+#define RX_BLEND_ATTACK_S	0.1
+#define RX_BLEND_HOLD_S		3.0
+#define RX_BLEND_RELEASE_S	2.0
 #define RX_FM_OUTPUT_LEVEL	0.5	/* the full deviation at -6 dBFS (headroom) */
-#define STEREO_HF_GAIN_TC_FALL_S 0.35
-#define STEREO_HF_GAIN_TC_RISE_S 1.20
-/* Smooth stereo control to avoid audible "pulsation":
- * - cap: fast reduction on bad quality, slow recovery
- * - blend: fast collapse to mono, slower stereo return */
-#define STEREO_CAP_TC_FALL_S	0.12
-#define STEREO_CAP_TC_RISE_S	0.90
-#define STEREO_BLEND_TC_FALL_S	0.08
-#define STEREO_BLEND_TC_RISE_S	0.35
 /* AFC stabilization:
  * - deadband prevents chasing tiny/noisy offsets
  * - slew limit prevents runaway on weak/noisy stations */
@@ -1841,16 +1818,8 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 	radio->volume = volume;
 	radio->clip_level = clip_level;
 	radio->stereo = stereo;
-	radio->rx_noise_blend_cap = 1.0;
 	radio->rx_input_snr_db = -1.0;
-	radio->rx_blend_quality = 0.0;
-	radio->rx_blend_cap_content = 1.0;
-	radio->rx_blend_cap_snr = 1.0;
-	radio->rx_blend_cap_floor = 0.0;
-	radio->rx_stereo_hf_gain = 1.0;
-	radio->rx_diag_sum_rms = 0.0;
-	radio->rx_diag_diff_rms_pre = 0.0;
-	radio->rx_diag_diff_rms_post = 0.0;
+	radio->rx_blend_hold = RX_BLEND_HOLD_S;
 	radio->rds = rds;
 	radio->rds2 = rds2;
 	radio->sca_67k = sca_67k;
@@ -2063,14 +2032,10 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 	         50.0 / radio->signal_samplerate,
 	         0.01);
 
-	/* Legacy stereo decoding filters (kept for fallback/comparison) */
-	iir_lowpass_init(&radio->rx_lp_pilot_I, PILOT_BW, radio->signal_samplerate, 2);
-        iir_lowpass_init(&radio->rx_lp_pilot_Q, PILOT_BW, radio->signal_samplerate, 2);
 	if (radio->modulation == MODULATION_FM)
 		radio_cnr_init(&radio->rx_cnr, radio->signal_samplerate);
 	iir_lowpass_init(&radio->rx_lp_sum, STEREO_BW, radio->signal_samplerate, 2);
 	iir_lowpass_init(&radio->rx_lp_diff, STEREO_BW, radio->signal_samplerate, 2);
-	iir_lowpass_init(&radio->rx_lp_diff_low, STEREO_DIFF_LOW_BW, radio->signal_samplerate, 2);
 
 	/* init sample rate conversion, use complete bandwidth for resample filter */
 	/* 
@@ -3375,14 +3340,9 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 				dbg_accum += signal_num;
 				if (dbg_accum >= radio->signal_samplerate) {
 					dbg_accum = 0.0;
-					double pre_db = 20.0 * log10((radio->rx_diag_diff_rms_pre + 1e-12) /
-					                            (radio->rx_diag_sum_rms + 1e-12));
-					double post_db = 20.0 * log10((radio->rx_diag_diff_rms_post + 1e-12) /
-					                             (radio->rx_diag_sum_rms + 1e-12));
 					LOGP(DRADIO, LOGL_DEBUG,
 					     "Stereo PLL: mag=%.4f avg=%.4f freq_err=%.1fHz pll_lock=%d "
-					     "stereo=%d blend=%.0f%% cap=%.0f%% snr=%.1fdB q=%.2f c_cont=%.0f%% c_snr=%.0f%% c_floor=%.0f%% "
-					     "hf=%.0f%% sum_rms=%.4f diff_pre=%.4f(%.1fdB) diff_post=%.4f(%.1fdB) "
+					     "stereo=%d blend=%.0f%% cnr=%.1fdB hold=%.1fs "
 					     "above=%.0fms below=%.0fms cooldown=%.0fms\n",
 					     pilot_mag,
 					     radio->rx_pilot_mag_avg,
@@ -3390,16 +3350,8 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 					     pll_locked,
 					     radio->rx_pilot_locked,
 					     radio->rx_stereo_blend * 100.0,
-					     radio->rx_noise_blend_cap * 100.0,
-					     radio->rx_input_snr_db,
-					     radio->rx_blend_quality,
-					     radio->rx_blend_cap_content * 100.0,
-					     radio->rx_blend_cap_snr * 100.0,
-					     radio->rx_blend_cap_floor * 100.0,
-					     radio->rx_stereo_hf_gain * 100.0,
-					     radio->rx_diag_sum_rms,
-					     radio->rx_diag_diff_rms_pre, pre_db,
-					     radio->rx_diag_diff_rms_post, post_db,
+					     radio->rx_cnr.cnr_db,
+					     (radio->rx_blend_hold > 0.0) ? radio->rx_blend_hold : 0.0,
 					     radio->rx_pilot_above_samples / radio->signal_samplerate * 1000.0,
 					     radio->rx_pilot_below_samples / radio->signal_samplerate * 1000.0,
 					     (radio->rx_pilot_cooldown > 0.0 ? radio->rx_pilot_cooldown : 0.0) / radio->signal_samplerate * 1000.0);
@@ -3468,165 +3420,42 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 			audio_debug_stage(&g_rx_debug, RX_STAGE_STEREO_DECODE, samples[1], signal_num);
 #endif
 
-			/* Stereo blend: gradually reduce separation as signal weakens.
-			 * Uses smoothed pilot magnitude (100ms TC) for gradual transitions.
-			 * Full stereo above BLEND_HIGH, full mono below BLEND_LOW.
-			 * Thresholds are optimistic - prefer stereo when possible.
-			 * Requires pilot lock to enable any stereo (prevents noise decode). */
-#define STEREO_BLEND_HIGH	0.07	/* Full stereo above this pilot level */
-#define STEREO_BLEND_LOW	0.02	/* Full mono below this pilot level */
+			/* Stereo blend (RX_BLEND_*): the difference scaled from the CNR; mono
+			 * without pilot lock, when forced, and while the CNR is not known yet */
 			{
-				double sum_e = 0.0, diff_e = 0.0;
-				double quality, content_cap, cap_target, snr_cap = 1.0, floor_cap = 0.0;
-				for (i = 0; i < signal_num; i++) {
-					double s0 = samples[0][i];
-					double d0 = samples[1][i];
-					sum_e += s0 * s0;
-					diff_e += d0 * d0;
-				}
-				quality = sqrt((sum_e + 1e-12) / (diff_e + 1e-12));
-				radio->rx_diag_sum_rms = sqrt((sum_e + 1e-12) / (signal_num + 1e-12));
-				radio->rx_diag_diff_rms_pre = sqrt((diff_e + 1e-12) / (signal_num + 1e-12));
-				if (quality <= STEREO_QUALITY_LOW) {
-					content_cap = STEREO_BLEND_CAP_MIN;
-				} else if (quality >= STEREO_QUALITY_HIGH) {
-					content_cap = 1.0;
+				double dt = (double)signal_num / radio->signal_samplerate, cnr = radio->rx_cnr.cnr_db;
+				double down, up, b = radio->rx_stereo_blend, a;
+
+				if (!radio->rx_pilot_locked || radio->rx_forced_mono || radio->opts.rx_stereo_mode == RX_STEREO_MONO) {
+					b = 0.0;
+					radio->rx_blend_hold = RX_BLEND_HOLD_S;
+				} else if (radio->opts.rx_stereo_mode == RX_STEREO_FULL) {
+					b = 1.0;	/* full stereo whenever the pilot is locked, no blend */
+				} else if (cnr < 0.0) {
+					b = 0.0;
+					radio->rx_blend_hold = RX_BLEND_HOLD_S;
 				} else {
-					double t = (quality - STEREO_QUALITY_LOW) /
-					           (STEREO_QUALITY_HIGH - STEREO_QUALITY_LOW);
-					content_cap = STEREO_BLEND_CAP_MIN + t * (1.0 - STEREO_BLEND_CAP_MIN);
-				}
-				cap_target = 1.0;
-				if (radio->rx_input_snr_db >= 0.0) {
-					if (radio->rx_input_snr_db <= SNR_FORCE_MONO_DB)
-						snr_cap = 0.0;
-					else if (radio->rx_input_snr_db <= SNR_BLEND_LOW_DB)
-						snr_cap = STEREO_BLEND_CAP_MIN;
-					else if (radio->rx_input_snr_db >= SNR_BLEND_HIGH_DB)
-						snr_cap = 1.0;
-					else {
-						double t = (radio->rx_input_snr_db - SNR_BLEND_LOW_DB) /
-						           (SNR_BLEND_HIGH_DB - SNR_BLEND_LOW_DB);
-						snr_cap = STEREO_BLEND_CAP_MIN + t * (1.0 - STEREO_BLEND_CAP_MIN);
+					down = (cnr - RX_BLEND_CNR_MONO) / (RX_BLEND_CNR_STEREO - RX_BLEND_CNR_MONO);
+					up = (cnr - RX_BLEND_HYST_DB - RX_BLEND_CNR_MONO) / (RX_BLEND_CNR_STEREO - RX_BLEND_CNR_MONO);
+					down = (down < 0.0) ? 0.0 : (down > 1.0) ? 1.0 : down;
+					up = (up < 0.0) ? 0.0 : (up > 1.0) ? 1.0 : up;
+					if (down < b) {
+						/* worse: toward mono now, then hold */
+						a = dt / RX_BLEND_ATTACK_S;
+						b += ((a > 1.0) ? 1.0 : a) * (down - b);
+						radio->rx_blend_hold = RX_BLEND_HOLD_S;
+					} else if (radio->rx_blend_hold > 0.0) {
+						radio->rx_blend_hold -= dt;
+					} else if (up > b) {
+						/* better (by the hysteresis), after the hold: slowly to stereo */
+						a = dt / RX_BLEND_RELEASE_S;
+						b += ((a > 1.0) ? 1.0 : a) * (up - b);
 					}
-					cap_target = snr_cap;
 				}
-				/* Content cap only in very poor SNR (program-dependent otherwise). */
-				if (radio->rx_input_snr_db < 0.0 ||
-				    radio->rx_input_snr_db <= CONTENT_CAP_ENABLE_MAX_SNR_DB) {
-					if (cap_target > content_cap)
-						cap_target = content_cap;
-				} else {
-					/* Hide content-cap metric when disabled to avoid confusion in logs. */
-					content_cap = 1.0;
-				}
-				if (radio->rx_pilot_locked && !radio->rx_forced_mono &&
-				    radio->rx_input_snr_db >= SNR_CAP_FLOOR_DB) {
-					floor_cap = SNR_CAP_FLOOR_VALUE;
-					if (cap_target < floor_cap)
-						cap_target = floor_cap;
-				}
-				radio->rx_blend_quality = quality;
-				radio->rx_blend_cap_content = content_cap;
-				radio->rx_blend_cap_snr = snr_cap;
-				radio->rx_blend_cap_floor = floor_cap;
-
-				/* Smooth cap to avoid rapid toggling around thresholds. */
-				{
-					double cap_alpha;
-					double tc = (cap_target < radio->rx_noise_blend_cap) ?
-					            STEREO_CAP_TC_FALL_S : STEREO_CAP_TC_RISE_S;
-					cap_alpha = (double)signal_num / (tc * radio->signal_samplerate);
-					if (cap_alpha > 1.0)
-						cap_alpha = 1.0;
-					if (cap_alpha < 0.0)
-						cap_alpha = 0.0;
-					radio->rx_noise_blend_cap += cap_alpha * (cap_target - radio->rx_noise_blend_cap);
-				}
-
-				double blend_target = 1.0;
-				if (!radio->rx_pilot_locked || radio->rx_forced_mono) {
-					blend_target = 0.0;
-				} else if (radio->rx_pilot_mag_avg < STEREO_BLEND_HIGH) {
-					/* Gradual blend based on pilot magnitude */
-					blend_target = (radio->rx_pilot_mag_avg - STEREO_BLEND_LOW) 
-					      / (STEREO_BLEND_HIGH - STEREO_BLEND_LOW);
-					if (blend_target < 0.0) blend_target = 0.0;
-					if (blend_target > 1.0) blend_target = 1.0;
-				}
-				if (blend_target > radio->rx_noise_blend_cap)
-					blend_target = radio->rx_noise_blend_cap;
-
-				/* Smooth final blend (fast down, slower up) to avoid breathing. */
-				{
-					double blend_alpha;
-					double tc = (blend_target < radio->rx_stereo_blend) ?
-					            STEREO_BLEND_TC_FALL_S : STEREO_BLEND_TC_RISE_S;
-					blend_alpha = (double)signal_num / (tc * radio->signal_samplerate);
-					if (blend_alpha > 1.0)
-						blend_alpha = 1.0;
-					if (blend_alpha < 0.0)
-						blend_alpha = 0.0;
-					radio->rx_stereo_blend += blend_alpha * (blend_target - radio->rx_stereo_blend);
-				}
-
-				/* Apply blend to diff channel */
-				if (radio->rx_stereo_blend < 1.0) {
+				radio->rx_stereo_blend = b;
+				if (b < 1.0) {
 					for (i = 0; i < signal_num; i++)
-						samples[1][i] *= radio->rx_stereo_blend;
-				}
-
-				/* HF-only L-R suppression: keep low-band stereo mostly intact,
-				 * attenuate only high-band side-channel hiss by SNR. */
-				{
-					double hf_gain_target, hf_gain_base;
-					double quiet_factor = 0.0;
-					if (radio->rx_input_snr_db < 0.0 || radio->rx_input_snr_db >= STEREO_HF_GAIN_HIGH_DB)
-						hf_gain_base = 1.0;
-					else if (radio->rx_input_snr_db <= STEREO_HF_GAIN_LOW_DB)
-						hf_gain_base = STEREO_HF_GAIN_MIN;
-					else {
-						double t = (radio->rx_input_snr_db - STEREO_HF_GAIN_LOW_DB) /
-						           (STEREO_HF_GAIN_HIGH_DB - STEREO_HF_GAIN_LOW_DB);
-						hf_gain_base = STEREO_HF_GAIN_MIN + t * (1.0 - STEREO_HF_GAIN_MIN);
-					}
-					/* Quiet-gate: apply HF attenuation mostly when program level is low.
-					 * Keep max gate effect below 100% to avoid "crispy"/over-processed highs. */
-					if (radio->rx_diag_sum_rms <= STEREO_QUIET_RMS_LOW)
-						quiet_factor = 1.0;
-					else if (radio->rx_diag_sum_rms >= STEREO_QUIET_RMS_HIGH)
-						quiet_factor = 0.0;
-					else
-						quiet_factor = (STEREO_QUIET_RMS_HIGH - radio->rx_diag_sum_rms) /
-						               (STEREO_QUIET_RMS_HIGH - STEREO_QUIET_RMS_LOW);
-					quiet_factor *= 0.70;
-					hf_gain_target = 1.0 - quiet_factor * (1.0 - hf_gain_base);
-					/* Smooth gain to avoid breathing artifacts. */
-					{
-						double tc = (hf_gain_target < radio->rx_stereo_hf_gain) ?
-						            STEREO_HF_GAIN_TC_FALL_S : STEREO_HF_GAIN_TC_RISE_S;
-						double a = (double)signal_num / (tc * radio->signal_samplerate);
-						if (a > 1.0) a = 1.0;
-						if (a < 0.0) a = 0.0;
-						radio->rx_stereo_hf_gain += a * (hf_gain_target - radio->rx_stereo_hf_gain);
-					}
-
-					/* samples[2] is scratch here: low-band extract of diff */
-					memcpy(samples[2], samples[1], sizeof(*samples[1]) * signal_num);
-					iir_process(&radio->rx_lp_diff_low, samples[2], signal_num);
-					for (i = 0; i < signal_num; i++) {
-						double low = samples[2][i];
-						double high = samples[1][i] - low;
-						samples[1][i] = low + high * radio->rx_stereo_hf_gain;
-					}
-				}
-				{
-					double post_e = 0.0;
-					for (i = 0; i < signal_num; i++) {
-						double d1 = samples[1][i];
-						post_e += d1 * d1;
-					}
-					radio->rx_diag_diff_rms_post = sqrt((post_e + 1e-12) / (signal_num + 1e-12));
+						samples[1][i] *= b;
 				}
 			}
 		}
@@ -3739,7 +3568,7 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 		                  fm_post_peak, fm_post_rms, fm_post_hf,
 		                  out_peak, out_rms, out_hf,
 		                  radio->signal_samplerate, radio->rx_audio_samplerate,
-		                  radio->rx_stereo_blend, radio->rx_stereo_hf_gain,
+		                  radio->rx_stereo_blend, 1.0,
 		                  radio->stereo && !radio->rx_forced_mono);
 	}
 #endif
