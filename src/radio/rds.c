@@ -9378,6 +9378,88 @@ static int rds_correct_errors(uint32_t block, int expected_offset, uint32_t *cor
 }
 
 
+/* Soft correction of the block just received (rds->bit_time its last bit):
+ * a wrong symbol flips two adjacent bits (differential decoding), symbol j
+ * (0 the one before the block's first bit, 26 its last) the bits j - 1 and
+ * j of the block (counted from its first). Up to two of the block's
+ * weakest symbols are flipped, the result must have exactly the syndrome
+ * of the expected offset; not when many symbols are weak (noise, not an
+ * error burst), when a flipped symbol is not weak, or when another
+ * candidate is about as likely. *flip_last: symbol 26 flipped, so the next
+ * block's first bit is flipped too. */
+#define rds_soft_k		7	/* the weakest symbols tried */
+#define rds_soft_max_rel	0.8	/* a flipped symbol below this (of the mean strength) */
+#define rds_soft_gate_rel	0.35	/* a weak symbol for the gate ... */
+#define rds_soft_gate_n		8	/* ... and at most this many in the block */
+#define rds_soft_margin		0.15	/* the second candidate this much less likely (sum of strengths) */
+
+static int rds_soft_correct(rds_decoder_t *rds, uint32_t block, uint16_t want, uint32_t *out, int *flip_last)
+{
+	static uint32_t mask[27];
+	static uint16_t syn[27];
+	static int init;
+	int idx[27], n = 0, weak = 0, k, a, b;
+	float rel[27];
+	uint16_t s0 = rds_syndrome_calc(block) ^ want;
+	double best = 1e9, second = 1e9;
+	uint32_t best_mask = 0;
+	int best_last = 0;
+
+	if (!init) {
+		for (int j = 0; j < 27; j++) {
+			/* bit j - 1 and j of the block, bit i from its first at register bit 25 - i */
+			uint32_t m = 0;
+			if (j >= 1) m |= 1U << (26 - j);
+			if (j <= 25) m |= 1U << (25 - j);
+			mask[j] = m;
+			syn[j] = rds_syndrome_calc(m);
+		}
+		init = 1;
+	}
+	for (int j = 0; j < 27; j++) {
+		rel[j] = rds->sym_rel[(rds->bit_time - 26 + j) & 63];
+		if (rel[j] < rds_soft_gate_rel)
+			weak++;
+		idx[n++] = j;
+	}
+	if (weak > rds_soft_gate_n)
+		return 0;
+	/* the k weakest */
+	k = (int)rds_soft_k;
+	for (a = 0; a < k; a++)
+		for (b = a + 1; b < 27; b++)
+			if (rel[idx[b]] < rel[idx[a]]) {
+				int t = idx[a]; idx[a] = idx[b]; idx[b] = t;
+			}
+	for (a = 0; a < k; a++) {
+		if (rel[idx[a]] > rds_soft_max_rel)
+			break;
+		for (b = a; b < k; b++) {
+			uint16_t s;
+			double cost;
+
+			if (b > a && rel[idx[b]] > rds_soft_max_rel)
+				break;
+			s = syn[idx[a]] ^ ((b > a) ? syn[idx[b]] : 0);
+			if (s != s0)
+				continue;
+			cost = rel[idx[a]] + ((b > a) ? rel[idx[b]] : 0.0);
+			if (cost < best) {
+				second = best;
+				best = cost;
+				best_mask = mask[idx[a]] ^ ((b > a) ? mask[idx[b]] : 0);
+				best_last = (idx[a] == 26) || (b > a && idx[b] == 26);
+			} else if (cost < second)
+				second = cost;
+		}
+	}
+	if (best >= 1e9 || second - best < rds_soft_margin)
+		return 0;
+	*out = block ^ best_mask;
+	*flip_last = best_last;
+	return 1;
+}
+
 /* Check syndrome for block offset detection */
 static int rds_check_syndrome(uint32_t block, uint16_t *offset_out)
 {
@@ -12518,6 +12600,7 @@ static int rds_biphase_decode(rds_decoder_t *rds, double acc)
 		rds->last_diff_bit = sum_sign;
 		
 		rds->curr_bit = raw_bit;
+		rds->curr_soft = confidence;
 		bit_decoded = 1;
 	}
 	
@@ -12860,6 +12943,13 @@ static void rds_decoder_bit(rds_decoder_t *rds, int bit)
 	rds->bit_count_in_block = 0; /* Reset for next block */
 	rds->blocks_received++;
 
+	/* the block before was corrected in its last symbol: that symbol is
+	 * this block's first bit's older one */
+	if (rds->pending_flip) {
+		rds->shift_reg ^= 1U << 25;
+		rds->pending_flip = 0;
+	}
+
 	uint16_t offset = 0;
 	int valid_syndrome = rds_check_syndrome(rds->shift_reg, &offset);
 
@@ -12900,7 +12990,19 @@ static void rds_decoder_bit(rds_decoder_t *rds, int bit)
 		    (rds->group_mask & (1 << 1)) &&
 		    (rds->blocks[1] & RDS_B2_VERSION_MASK))
 			fec_offset = 4; /* C' table */
-		if (rds_correct_errors(rds->shift_reg, fec_offset, &corrected_block)) {
+		static const uint16_t want_syndrome[5] = { RDS_SYNDROME_A, RDS_SYNDROME_B, RDS_SYNDROME_C, RDS_SYNDROME_D, RDS_SYNDROME_Cp };
+		int flip_last = 0;
+		int ok;
+
+		/* demodulated bits: by their soft values; bitstream input: the
+		 * burst table */
+		if (rds->have_soft) {
+			ok = rds_soft_correct(rds, rds->shift_reg, want_syndrome[fec_offset], &corrected_block, &flip_last);
+			if (ok)
+				rds->pending_flip = flip_last;
+		} else
+			ok = rds_correct_errors(rds->shift_reg, fec_offset, &corrected_block);
+		if (ok) {
 			/* FEC succeeded */
 			rds->blocks[rds->block_idx] = (corrected_block >> 10) & 0xFFFF;
 			rds->group_mask |= (1 << rds->block_idx);
@@ -13012,6 +13114,7 @@ static void rds_block_next(rds_decoder_t *rds)
  * Used for binary .rds bitstream files (raw RDS bits, MSB first). */
 void rds_decoder_feed_bit(rds_decoder_t *rds, int bit)
 {
+	rds->have_soft = 0;
 	rds_decoder_bit(rds, bit);
 }
 
@@ -13184,7 +13287,13 @@ void rds_decoder_process(rds_decoder_t *rds, sample_t *samples, int num,
 					/* Got Bit */
 					rds->sig_bits_period++;
 
-					/* the codec: blocks, error correction, groups */
+					/* its soft value, then the codec: blocks,
+					 * error correction, groups */
+					if (rds->sym_mean <= 0.0)
+						rds->sym_mean = rds->curr_soft;
+					rds->sym_mean += (rds->curr_soft - rds->sym_mean) / 64.0;
+					rds->sym_rel[(rds->bit_time + 1) & 63] = (rds->sym_mean > 0.0) ? rds->curr_soft / rds->sym_mean : 1.0;
+					rds->have_soft = 1;
 					rds_decoder_bit(rds, rds->curr_bit);
 				}
 				rds->integrator = 0;

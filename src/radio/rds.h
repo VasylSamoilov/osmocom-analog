@@ -2693,6 +2693,7 @@ typedef struct rds_decoder {
 	
 	/* Biphase Decoding */
 	int		curr_bit;		/* Current raw bit */
+	double		curr_soft;		/* its newer symbol's strength (|pair sum|) */
 	double		prev_integral;		/* Previous integral value */
 	int		biphase_counter;	/* Counter for phase ambiguity check */
 	int		reading_frame;		/* 0 or 1 (phase alignment) */
@@ -2732,6 +2733,15 @@ typedef struct rds_decoder {
 						 * then this one is not corrected towards the expected one
 						 * if it has too (the flywheel a block off) */
 	long		bit_time;              /* Global bit counter */
+	/* Soft values of the demodulated bits (rds_decoder_process; not for
+	 * bitstream input): per bit the strength of its newer symbol (the
+	 * biphase pair sum) over a running mean, at bit_time & 63. A wrong
+	 * symbol flips two adjacent bits (the differential decoding), so a
+	 * block that fails is corrected by flipping its weakest symbols. */
+	int		have_soft;		/* the bits come with soft values */
+	float		sym_rel[64];
+	double		sym_mean;		/* running mean of the symbol strength */
+	int		pending_flip;		/* the last symbol of the block before was flipped: so is this block's first bit */
 	int		nb_ok;                 /* Valid blocks in current group */
 	int		nb_unsync;             /* Consecutive groups with no valid blocks */
 
