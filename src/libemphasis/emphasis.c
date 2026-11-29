@@ -102,6 +102,13 @@ int init_emphasis(emphasis_t *state, int samplerate, double cut_off, double cut_
 	de_emphasis(state, test_samples, test_num);
 	state->d.amp = 1.0 / get_level(test_samples, test_num);
 
+	/* the calibration left the filters in the state of its sine: start
+	 * from rest (else the first samples ring with it) */
+	state->p.x_last = 0.0;
+	memset(state->p.lp.z1, 0, sizeof(state->p.lp.z1));
+	memset(state->p.lp.z2, 0, sizeof(state->p.lp.z2));
+	state->d.y_last = 0.0;
+
 	free(test_samples);
 
 	return 0;
