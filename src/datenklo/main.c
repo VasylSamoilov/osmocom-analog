@@ -117,6 +117,8 @@ static void print_help(const char *arg0)
         printf("        Write received audio to given wave file.\n");
         printf("    --write-tx-wave <file>\n");
         printf("        Write transmitted audio to given wave file.\n");
+        printf("    --overwrite\n");
+        printf("        Replace a wave file to write if it exists (else refused).\n");
         printf("    --read-rx-wave <file>\n");
         printf("        Replace received audio by given wave file.\n");
         printf("    --read-tx-wave <file>\n");
@@ -129,6 +131,7 @@ static void print_help(const char *arg0)
 #define	OPT_READ_TX_WAVE	1004
 #define	OPT_MNCC_NAME		1006
 #define	OPT_FAST_MATH		1007
+#define	OPT_OVERWRITE		1990
 
 static void add_options(void)
 {
@@ -146,6 +149,7 @@ static void add_options(void)
 	option_add('l', "loopback", 1);
 	option_add(OPT_WRITE_RX_WAVE, "write-rx-wave", 1);
 	option_add(OPT_WRITE_TX_WAVE, "write-tx-wave", 1);
+	option_add(OPT_OVERWRITE, "overwrite", 0);
 	option_add(OPT_READ_RX_WAVE, "read-rx-wave", 1);
 	option_add(OPT_READ_TX_WAVE, "read-tx-wave", 1);
 	option_add(OPT_FAST_MATH, "fast-math", 0);
@@ -224,6 +228,9 @@ static int handle_options(int short_option, int argi, char **argv)
 		break;
 	case OPT_WRITE_TX_WAVE:
 		write_tx_wave = options_strdup(argv[argi]);
+		break;
+	case OPT_OVERWRITE:
+		wave_rec_option(WAVE_REC_OPT_OVERWRITE, NULL);
 		break;
 	case OPT_READ_RX_WAVE:
 		read_rx_wave = options_strdup(argv[argi]);

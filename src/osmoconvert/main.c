@@ -198,6 +198,9 @@ static void print_help(const char *arg0)
 	printf(" -n --samples <n>\n");
 	printf("        Stop after n input samples (default: at the end of the input, or\n");
 	printf("        Ctrl-C).\n");
+	printf("    --overwrite\n");
+	printf("        An output file that exists is refused (exit 1, nothing written); this\n");
+	printf("        replaces it. stdout, pipes, FIFOs and devices are written to anyway.\n");
 	printf("    --no-space-check\n");
 	printf("        No free space check (libwave): by default a conversion of known length\n");
 	printf("        that would not fit (per filesystem, with a margin) is refused before\n");
@@ -270,6 +273,7 @@ static void print_help(const char *arg0)
 #define OPT_CS8_SCALE	602
 #define OPT_WAV_ENC	603
 #define OPT_NO_SPACE	604
+#define OPT_OVERWRITE	605
 
 static void add_options(void)
 {
@@ -295,6 +299,7 @@ static void add_options(void)
 	option_add(OPT_CS8_SCALE, "cs8-scale", 1);
 	option_add(OPT_WAV_ENC, "wav-encoding", 1);
 	option_add(OPT_NO_SPACE, "no-space-check", 0);
+	option_add(OPT_OVERWRITE, "overwrite", 0);
 #ifdef HAVE_SDR
 	sdr_config_add_options();
 #endif
@@ -484,6 +489,9 @@ static int handle_options(int short_option, int argi, char **argv)
 		break;
 	case OPT_NO_SPACE:
 		wave_rec_option(WAVE_REC_OPT_NO_SPACE_CHECK, NULL);
+		break;
+	case OPT_OVERWRITE:
+		wave_rec_option(WAVE_REC_OPT_OVERWRITE, NULL);
 		break;
 	default:
 #ifdef HAVE_SDR
@@ -1541,6 +1549,15 @@ int main(int argc, char *argv[])
 		}
 	}
 
+	/* an output file that exists: refused unless --overwrite (libwave), before anything is written */
+	for (o = 0; o < num_out; o++) {
+		endpoint_t *ep = &out[o];
+
+		if (ep->kind == EP_SDR || !strcmp(ep->path, "-"))
+			continue;
+		if (wave_output_check(ep->path, (ep->kind == EP_WAV) ? WAVE_CONT_WAV : WAVE_CONT_RAW) < 0)
+			goto exit;
+	}
 	/* free space (libwave), before anything is written */
 	if (space_check() < 0)
 		goto exit;

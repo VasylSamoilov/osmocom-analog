@@ -134,7 +134,11 @@ void wave_rec_rotate_all(void);
 int wave_parse_size(const char *text, uint64_t *bytes);
 int wave_parse_duration(const char *text, double *seconds);
 /* the shared options of the apps: --rec-split-time <time>, --rec-split-size <size>, --rec-split-align */
-enum { WAVE_REC_OPT_SPLIT_TIME, WAVE_REC_OPT_SPLIT_SIZE, WAVE_REC_OPT_SPLIT_ALIGN, WAVE_REC_OPT_NO_SPACE_CHECK, WAVE_REC_OPT_READ_SKIP_BAD };
+enum { WAVE_REC_OPT_SPLIT_TIME, WAVE_REC_OPT_SPLIT_SIZE, WAVE_REC_OPT_SPLIT_ALIGN, WAVE_REC_OPT_NO_SPACE_CHECK, WAVE_REC_OPT_READ_SKIP_BAD,
+	WAVE_REC_OPT_OVERWRITE };
+/* an output file (SigMF: its -meta and -data) that exists: -EEXIST, logged ("give --overwrite"), unless
+ * --overwrite; stdout ("-"), pipes, FIFOs and devices are no files to lose: 0 */
+int wave_output_check(const char *filename, enum wave_container_type container);
 int wave_rec_option(int which, const char *arg);
 void wave_rec_print_help(void);
 /* Reading: a file name may be a list of files, read as one stream without gaps (the next ones opened in advance,

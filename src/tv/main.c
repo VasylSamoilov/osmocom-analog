@@ -116,6 +116,8 @@ static void print_help(const char *arg0)
 	printf("        Give sample rate in Hertz.\n");
 	printf(" -w --wave-file <filename>\n");
 	printf("        Output to wave file instead of SDR\n");
+	printf("    --overwrite\n");
+	printf("        Replace the wave file if it exists (else refused).\n");
 	printf(" -r --realtime <prio>\n");
 	printf("        Set prio: 0 to disable, 99 for maximum (default = %d)\n", rt_prio);
 	printf("\nsignal options:\n");
@@ -148,6 +150,7 @@ static void print_help(const char *arg0)
 
 #define OPT_LIMESDR		1100
 #define OPT_LIMESDR_MINI	1101
+#define OPT_OVERWRITE		1990
 
 static void add_options(void)
 {
@@ -156,6 +159,7 @@ static void add_options(void)
 	option_add('c', "channel", 1);
 	option_add('s', "samplerate", 1);
 	option_add('w', "wave-file", 1);
+	option_add(OPT_OVERWRITE, "overwrite", 0);
 	option_add('r', "realtime", 1);
 	option_add('F', "fbas", 1);
 	option_add('T', "tone", 1);
@@ -197,6 +201,9 @@ static int handle_options(int short_option, int argi, char **argv)
 		break;
 	case 'w':
 		wave_file = options_strdup(argv[argi]);
+		break;
+	case OPT_OVERWRITE:
+		wave_rec_option(WAVE_REC_OPT_OVERWRITE, NULL);
 		break;
 	case 'r':
 		rt_prio = atoi(argv[argi]);
