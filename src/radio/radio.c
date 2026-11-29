@@ -2150,7 +2150,9 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 		rc = fm_mod_init(&radio->fm_mod, radio->signal_samplerate, 0.0, 1.0);
 		if (rc < 0)
 			goto error;
-		rc = fm_demod_init(&radio->fm_demod, radio->signal_samplerate, 0.0, radio->rf_bandwidth);
+		/* the channel filter: linear phase in the SDR's band (main.c), else the
+		 * demodulator's IIR (its phase costs stereo separation: 37 dB instead of 58+) */
+		rc = fm_demod_init(&radio->fm_demod, radio->signal_samplerate, 0.0, radio->opts.rx_band_filtered ? 0.0 : radio->rf_bandwidth);
 		if (rc < 0)
 			goto error;
 		

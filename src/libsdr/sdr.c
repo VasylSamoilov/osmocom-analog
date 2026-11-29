@@ -2742,6 +2742,31 @@ static void apply_rx_bandwidth(sdr_t *sdr, int channel)
 	}
 }
 
+/* A band receiver (channels = 0): a linear-phase channel filter on the band,
+ * flat to pass_hz, stopped from stop_hz (each side of the centre). Without it
+ * the band is as wide as its rate allows (halfbands pass 0.4 of the rate: a
+ * neighbour 200 kHz away at 480 kHz passes). Call after sdr_open(), before
+ * sdr_start(). Main thread. */
+int sdr_set_rx_band_filter(void *inst, double pass_hz, double stop_hz)
+{
+	sdr_t *sdr = (sdr_t *)inst;
+	int rc;
+
+	if (!sdr || !sdr->band_rx_init)
+		return -EINVAL;
+	channelizer_exit(&sdr->band_rx);
+	sdr->band_rx_init = 0;
+	rc = channelizer_rx_init_filter(&sdr->band_rx, sdr->rx_rate, sdr->samplerate, sdr->lo_rx.band_shift, 2.0 * CHANNELIZER_PASS * sdr->samplerate, sdr->rx_max_in, pass_hz, stop_hz, 0.0);
+	if (rc < 0) {
+		LOGP(DSDR, LOGL_ERROR, "RX band filter: %s\n", channelizer_error());
+		return rc;
+	}
+	sdr->band_rx_init = 1;
+	sdr->band_rx_pass = 0;
+	LOGP(DSDR, LOGL_INFO, "RX band filter: flat to +-%.0f kHz, stopped from +-%.0f kHz (linear phase)\n", pass_hz / 1e3, stop_hz / 1e3);
+	return 0;
+}
+
 /* RX channel filter bandwidth of one channel (Hz, both sidebands), for a
  * decoder that hunts with a wide filter and receives with a narrow one
  * (AFC); 0 = the channel's own (Carson) bandwidth. Limited (see

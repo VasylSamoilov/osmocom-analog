@@ -308,9 +308,13 @@ int fm_demod_init(fm_demod_t *demod, double samplerate, double offset, double ba
 		demod->rot = 2 * M_PI * -offset / samplerate;
 	demod->rot_base = demod->rot;
 
-	/* use fourth order (2 iter) filter, since it is as fast as second order (1 iter) filter */
-	iir_lowpass_init(&demod->lp[0], bandwidth / 2.0, samplerate, 2);
-	iir_lowpass_init(&demod->lp[1], bandwidth / 2.0, samplerate, 2);
+	/* use fourth order (2 iter) filter, since it is as fast as second order (1 iter) filter;
+	 * bandwidth 0: no filter here (the caller filters the channel, e.g. linear phase
+	 * before an FM stereo multiplex, where this filter's phase costs separation) */
+	if (bandwidth > 0.0) {
+		iir_lowpass_init(&demod->lp[0], bandwidth / 2.0, samplerate, 2);
+		iir_lowpass_init(&demod->lp[1], bandwidth / 2.0, samplerate, 2);
+	}
 
 	return 0;
 }
@@ -327,7 +331,7 @@ void fm_demod_set_bandwidth(fm_demod_t *demod, double bandwidth)
 	iir_filter_t f;
 	int i;
 
-	if (!(bandwidth > 0.0) || bandwidth / 2.0 >= demod->samplerate / 2.0)
+	if (!(bandwidth > 0.0) || bandwidth / 2.0 >= demod->samplerate / 2.0 || demod->lp[0].iter == 0)
 		return;
 	iir_lowpass_init(&f, bandwidth / 2.0, demod->samplerate, 2);
 	for (i = 0; i < 2; i++) {
@@ -480,8 +484,10 @@ void fm_demodulate_complex(fm_demod_t *demod, sample_t *frequency, int length, f
 		Q[s] = i * _sin + q * _cos;
 	}
 	demod->phase = phase;
-	iir_process(&demod->lp[0], I, length);
-	iir_process(&demod->lp[1], Q, length);
+	if (demod->lp[0].iter) {
+		iir_process(&demod->lp[0], I, length);
+		iir_process(&demod->lp[1], Q, length);
+	}
 	last_phase = demod->last_phase;
 	for (s = 0; s < length; s++) {
 		if (fast_math)

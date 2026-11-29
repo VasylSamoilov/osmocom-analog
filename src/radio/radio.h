@@ -143,6 +143,8 @@ typedef struct radio_opts {
 	int		rds_ct;			/* Clock-Time groups */
 	int		tx, rx;			/* the station sends / receives: its RDS encoder / decoder
 						 * (neither set: from the SDR's TX-only / RX-only mode) */
+	int		rx_band_filtered;	/* the SDR filters the channel (linear phase): the FM
+						 * demodulator without its own I/Q filter */
 } radio_opts_t;
 
 void radio_opts_init(radio_opts_t *opts);
