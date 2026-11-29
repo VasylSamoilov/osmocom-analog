@@ -2070,6 +2070,14 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 		}
 		jitter_create(&radio->rx_dejitter[0], "left", radio->rx_audio_samplerate, 0.050, 0.500, JITTER_FLAG_NONE);
 		jitter_create(&radio->rx_dejitter[1], "right", radio->rx_audio_samplerate, 0.050, 0.500, JITTER_FLAG_NONE);
+		/* the SDR's clock to the sound card's: the ASRC holds the jitter buffer
+		 * at its 50 ms (before: it ran empty or full and jumped) */
+		rc = asrc_init(&radio->rx_asrc, radio->rx_audio_channels, radio->rx_audio_samplerate, 0.050 * radio->rx_audio_samplerate, 0.0, 0.0);
+		if (rc < 0) {
+			LOGP(DRADIO, LOGL_ERROR, "Failed to init the RX audio clock converter!\n");
+			goto error;
+		}
+		radio->rx_asrc_on = 1;
 		radio->rx_audio_mode |= AUDIO_MODE_AUDIODEV;
 #else
 		rc = -ENOTSUP;
@@ -2578,6 +2586,14 @@ void radio_exit(radio_t *radio)
 	jitter_destroy(&radio->tx_dejitter[1]);
 	jitter_destroy(&radio->rx_dejitter[0]);
 	jitter_destroy(&radio->rx_dejitter[1]);
+	if (radio->rx_asrc_on) {
+		LOGP(DRADIO, LOGL_INFO, "RX audio clock: %+.1f ppm against the sound card, %d re-centres\n", asrc_ppm(&radio->rx_asrc), radio->rx_asrc.recentres);
+		asrc_exit(&radio->rx_asrc);
+		radio->rx_asrc_on = 0;
+	}
+	free(radio->rx_asrc_buf[0]);
+	free(radio->rx_asrc_buf[1]);
+	radio->rx_asrc_buf[0] = radio->rx_asrc_buf[1] = NULL;
 	if (radio->tx_audio_mode == AUDIO_MODE_TESTTONE) {
 		free(radio->testtone[0]);
 		radio->tx_audio_mode = AUDIO_MODE_NONE;
@@ -3786,17 +3802,35 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 		wave_write(&radio->wave_rx_rec, samples, audio_num);
 #ifdef HAVE_ALSA
 	if ((radio->rx_audio_mode & AUDIO_MODE_AUDIODEV) && audio_num > 0) {
-		jf = jitter_frame_alloc(NULL, NULL, (uint8_t *)samples[0], audio_num * sizeof(*(samples[0])), 0, radio->rx_sequence[0], radio->rx_timestamp[0], 123);
-		if (jf)
-			jitter_save(&radio->rx_dejitter[0], jf);
-		radio->rx_sequence[0] += 1;
-		radio->rx_timestamp[0] += audio_num;
-		if (radio->rx_audio_channels == 2) {
-			jf = jitter_frame_alloc(NULL, NULL, (uint8_t *)samples[1], audio_num * sizeof(*(samples[1])), 0, radio->rx_sequence[1], radio->rx_timestamp[1], 123);
+		/* the SDR's clock to the sound card's (ASRC), then the jitter buffer */
+		sample_t *card[2] = { samples[0], samples[1] };
+		int card_num = audio_num;
+		if (radio->rx_asrc_on) {
+			int max = asrc_max_out(&radio->rx_asrc, audio_num), ch;
+			if (max > radio->rx_asrc_buf_size) {
+				for (ch = 0; ch < 2; ch++)
+					radio->rx_asrc_buf[ch] = realloc(radio->rx_asrc_buf[ch], sizeof(sample_t) * max);
+				radio->rx_asrc_buf_size = max;
+			}
+			card[0] = radio->rx_asrc_buf[0];
+			card[1] = radio->rx_asrc_buf[1];
+			card_num = asrc_process(&radio->rx_asrc, samples, audio_num, card, max);
+			if (card_num < 0)
+				card_num = 0;
+		}
+		if (card_num > 0) {
+			jf = jitter_frame_alloc(NULL, NULL, (uint8_t *)card[0], card_num * sizeof(*(card[0])), 0, radio->rx_sequence[0], radio->rx_timestamp[0], 123);
 			if (jf)
-				jitter_save(&radio->rx_dejitter[1], jf);
-			radio->rx_sequence[1] += 1;
-			radio->rx_timestamp[1] += audio_num;
+				jitter_save(&radio->rx_dejitter[0], jf);
+			radio->rx_sequence[0] += 1;
+			radio->rx_timestamp[0] += card_num;
+			if (radio->rx_audio_channels == 2) {
+				jf = jitter_frame_alloc(NULL, NULL, (uint8_t *)card[1], card_num * sizeof(*(card[1])), 0, radio->rx_sequence[1], radio->rx_timestamp[1], 123);
+				if (jf)
+					jitter_save(&radio->rx_dejitter[1], jf);
+				radio->rx_sequence[1] += 1;
+				radio->rx_timestamp[1] += card_num;
+			}
 		}
 	}
 	if ((radio->rx_audio_mode & AUDIO_MODE_AUDIODEV)) {
@@ -3818,6 +3852,20 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 			if (!radio->rx_dejitter[ch].in_conceal && audio_num > 0) {
 				radio->rx_conceal[ch].active = 0;
 				radio->rx_conceal[ch].last = samples[ch][audio_num - 1];
+			}
+		}
+		/* the fill after the card took its part: the newest sample's end less
+		 * the jitter buffer's read position (exact also after a window move) */
+		if (radio->rx_asrc_on && radio->rx_dejitter[0].window_valid) {
+			struct timespec ts;
+			double fill = (double)(int32_t)(radio->rx_timestamp[0] - radio->rx_dejitter[0].window_timestamp);
+			clock_gettime(CLOCK_MONOTONIC, &ts);
+			asrc_update(&radio->rx_asrc, fill, ts.tv_sec + ts.tv_nsec * 1e-9);
+			radio->rx_asrc_log += (double)audio_num / radio->rx_audio_samplerate;
+			if (radio->rx_asrc_log >= 10.0) {
+				radio->rx_asrc_log = 0.0;
+				LOGP(DRADIO, LOGL_INFO, "RX audio clock: %+.1f ppm against the sound card, buffer %.1f ms (target %.0f), %d re-centres\n",
+				     asrc_ppm(&radio->rx_asrc), fill * 1000.0 / radio->rx_audio_samplerate, 50.0, radio->rx_asrc.recentres);
 			}
 		}
 		audio_num = sound_write(radio->rx_sound, samples, NULL, audio_num, NULL, NULL, radio->rx_audio_channels);
