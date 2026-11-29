@@ -1449,6 +1449,79 @@ static int radio_resamp_process(radio_resamp_t *rs, const sample_t *in_l, const 
 	return k;
 }
 
+/* FM RX carrier-to-noise from the multiplex (radio.h). Band centres and
+ * the corners of 4 cascaded one-pole low-passes (63.5 kHz +-0.8: 4 kHz
+ * from the RDS band's edge, below RDS2's 66.5 kHz, 56 dB down at 4 kHz
+ * off; 100 kHz +-2); the cascade's (complex) noise bandwidth is 0.98 x
+ * its corner. RADIO_CNR_K maps the density (MPX normalised to the
+ * deviation, per Hz, / f^2) to the CNR in 200 kHz, calibrated on files with
+ * a known CNR (white noise added to the IQ). */
+#define RADIO_CNR_K	-153.8	/* calibrated: CNR 10 .. 60 dB within 0.3 dB, ideal and our TX alike */
+static void radio_cnr_init(radio_cnr_t *c, double fs)
+{
+	static const double fc[RADIO_CNR_BANDS] = { 63500.0, 100000.0 }, bw[RADIO_CNR_BANDS] = { 800.0, 2000.0 };
+
+	memset(c, 0, sizeof(*c));
+	c->cnr_db = -1.0;
+	for (int b = 0; b < RADIO_CNR_BANDS; b++) {
+		double f = fc[b];
+
+		if (f + 2.0 * bw[b] > 0.5 * fs)
+			f = 0.0;	/* the rate does not reach it: unused */
+		c->rot_re[b] = cos(2.0 * M_PI * f / fs);
+		c->rot_im[b] = sin(2.0 * M_PI * f / fs);
+		c->ph_re[b] = 1.0;
+		c->lp_a[b] = 1.0 - exp(-2.0 * M_PI * bw[b] / fs);
+		c->norm[b] = (f > 0.0) ? 1.0 / (0.98 * bw[b] * f * f) : 0.0;
+	}
+	c->pow_a = 1.0 - exp(-1.0 / (0.2 * fs));
+	c->on = 1;
+}
+
+static void radio_cnr_process(radio_cnr_t *c, const sample_t *x, int n)
+{
+	double d, dmin = 0.0;
+	int b, i;
+
+	for (b = 0; b < RADIO_CNR_BANDS; b++) {
+		double pr = c->ph_re[b], pi = c->ph_im[b], rr = c->rot_re[b], ri = c->rot_im[b];
+		double *lr = c->lp_re[b], *li = c->lp_im[b], a = c->lp_a[b], p = c->pow[b], pa = c->pow_a;
+
+		if (c->norm[b] == 0.0)
+			continue;
+		for (i = 0; i < n; i++) {
+			double t = pr * rr - pi * ri, yr, yi;
+			int k;
+
+			pi = pr * ri + pi * rr;
+			pr = t;
+			/* x e^(-j w t), low-passed 4 times, its power smoothed */
+			yr = x[i] * pr;
+			yi = -x[i] * pi;
+			for (k = 0; k < RADIO_CNR_POLES; k++) {
+				lr[k] += a * (yr - lr[k]);
+				li[k] += a * (yi - li[k]);
+				yr = lr[k];
+				yi = li[k];
+			}
+			p += pa * (yr * yr + yi * yi - p);
+		}
+		/* the phasor back to unit length (once per block) */
+		{
+			double m = sqrt(pr * pr + pi * pi);
+
+			pr /= m;
+			pi /= m;
+		}
+		c->ph_re[b] = pr; c->ph_im[b] = pi; c->pow[b] = p;
+		d = p * c->norm[b];
+		if (d > 0.0 && (dmin == 0.0 || d < dmin))
+			dmin = d;
+	}
+	if (dmin > 0.0)
+		c->cnr_db = RADIO_CNR_K - 10.0 * log10(dmin);
+}
+
 /* zeroth order modified Bessel function of the first kind (Kaiser window) */
 static double radio_bessel_i0(double x)
 {
@@ -1995,6 +2068,8 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 	/* Legacy stereo decoding filters (kept for fallback/comparison) */
 	iir_lowpass_init(&radio->rx_lp_pilot_I, PILOT_BW, radio->signal_samplerate, 2);
         iir_lowpass_init(&radio->rx_lp_pilot_Q, PILOT_BW, radio->signal_samplerate, 2);
+	if (radio->modulation == MODULATION_FM)
+		radio_cnr_init(&radio->rx_cnr, radio->signal_samplerate);
 	iir_lowpass_init(&radio->rx_lp_sum, STEREO_BW, radio->signal_samplerate, 2);
 	iir_lowpass_init(&radio->rx_lp_diff, STEREO_BW, radio->signal_samplerate, 2);
 	iir_lowpass_init(&radio->rx_lp_diff_low, STEREO_DIFF_LOW_BW, radio->signal_samplerate, 2);
@@ -3088,7 +3163,15 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 		fm_demodulate_complex(&radio->fm_demod, samples[0], signal_num, baseband, radio->I_buffer, radio->Q_buffer);
 		for (i = 0; i < signal_num; i++)
 			samples[0][i] /= radio->fm_deviation;
-		
+		if (radio->rx_cnr.on) {
+			radio_cnr_process(&radio->rx_cnr, samples[0], signal_num);
+			radio->rx_cnr_log += signal_num;
+			if (radio->rx_cnr_log >= radio->signal_samplerate) {
+				radio->rx_cnr_log = 0;
+				LOGP(DRADIO, LOGL_INFO, "RX quality: CNR %.1f dB\n", radio->rx_cnr.cnr_db);
+			}
+		}
+
 		/* DEBUG: Track levels after FM demod */
 #ifdef AUDIO_DEBUG
 		audio_debug_stage(&g_rx_debug, RX_STAGE_FM_DEMOD, samples[0], signal_num);
