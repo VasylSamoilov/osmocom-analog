@@ -129,6 +129,8 @@ static int swap = 0;
 static double gain_db = 0.0;
 static long long max_samples = -1;
 static double frequency = 0.0;
+static double in_centre = 0.0;	/* the input's centre frequency (an SDR's, a file's metadata), 0: not known */
+static double in_start = 0.0;	/* its first sample's time (s since 1970), 0: now */
 static int probe = 0;
 static enum wave_encoding wav_encoding = WAVE_ENC_PCM_16;
 static char wav_stdout[32];	/* a WAV to stdout: the kept descriptor by name */
@@ -646,6 +648,8 @@ static int open_wave_input(int iq)
 	in.wave_frames = -1;
 	if (wave_get_info(&in.play, &info) == 0) {
 		in.wave_frames = info.frames;
+		in_centre = info.centre_freq;
+		in_start = info.start_time;
 		LOGP(DWAVE, LOGL_INFO, "%s: %s, %s, %d Hz, %d channel(s), %lld samples\n", in.path, info.container,
 		     info.encoding_name ? info.encoding_name : "?", info.samplerate, info.channels, (long long)info.frames);
 		if (iq && info.channels != 2) {
@@ -735,6 +739,12 @@ static int open_sdr(int tx)
 	if (!sdr) {
 		fprintf(stderr, "Failed to open the SDR.\n");
 		return -EIO;
+	}
+	/* the input's centre and start for the outputs' metadata (an IQ file device: its start time,
+	 * else now) */
+	if (!tx) {
+		in_centre = f;
+		in_start = sdr_file_rx_start_time();
 	}
 	rc = sdr_start(sdr);
 	if (rc < 0) {
@@ -1591,6 +1601,12 @@ int main(int argc, char *argv[])
 
 			memset(&ropts, 0, sizeof(ropts));
 			ropts.encoding = wav_encoding;
+			/* IQ: the centre (the input's, a range's its own; folded ones: none) and the start time
+			 * (WAV auxi) */
+			if (in_centre > 0.0 && ep->channels == 2 && !folded) {
+				ropts.centre_freq = in_centre + ((num_range) ? range[o].offset : 0.0);
+				ropts.start_time = in_start;
+			}
 			rc = wave_create_record_opts(&ep->rec, wav_stdout[0] ? wav_stdout : ep->path, ep->rate, ep->channels, 1.0, &ropts);
 			if (rc < 0) {
 				fprintf(stderr, "Cannot write the WAV '%s'.\n", ep->path);

@@ -748,6 +748,15 @@ int main(int argc, char *argv[])
 		fprintf(stderr, "No SDR selected. Use --sdr-soapy or --sdr-uhd.\n");
 		return 1;
 	}
+	/* an IQ file device: its rate is the one (as given; nothing to query, no other rate) */
+	{
+		double c;
+
+		if (sdr_device_centre(0, &c) == 0) {
+			rate_given = 1;
+			samplerate = sdr_config->samplerate;
+		}
+	}
 
 	const device_rule_t *dev = device_rule();
 	const sdr_device_rule_t *usable = sdr_config_device_rule(0);

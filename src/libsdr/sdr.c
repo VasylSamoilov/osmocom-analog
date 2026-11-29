@@ -458,7 +458,7 @@ buffers:
 
 /* an IQ file: f +- half within the file's band (centre +- rate / 2), else an error naming its edges;
  * the outer 10 % (the recorder's filter) and the file's DC (the recorder's LO) noticed */
-static int file_band_check(const char *what, double f, double half)
+static int file_band_check(const char *what, double f, double half, int notices)
 {
 	double c = sdr_file_rx_centre(), r = sdr_file_rx_rate(), lo = c - r / 2.0, hi = c + r / 2.0;
 
@@ -467,9 +467,21 @@ static int file_band_check(const char *what, double f, double half)
 		     what, f / 1e6, 2.0 * half / 1e3, lo / 1e6, hi / 1e6, c / 1e6, r);
 		return -EINVAL;
 	}
-	if (fabs(f - c) + half > 0.4 * r)
+	/* once per frequency (a program that opens again, or retunes, does not repeat them) */
+	{
+		static double noticed[16];
+		static int n_noticed;
+		int i;
+
+		for (i = 0; i < n_noticed; i++)
+			if (fabs(noticed[i] - f) < 0.5)
+				notices = 0;
+		if (notices && n_noticed < 16)
+			noticed[n_noticed++] = f;
+	}
+	if (notices && fabs(f - c) + half > 0.4 * r)
 		LOGP(DSDR, LOGL_NOTICE, "%s %.6f MHz: in the outer 10 %% of the IQ file's band (the recorder's filter may roll off there).\n", what, f / 1e6);
-	if (fabs(f - c) < half)
+	if (notices && fabs(f - c) < half)
 		LOGP(DSDR, LOGL_NOTICE, "%s %.6f MHz: the IQ file's centre (its DC, the recorder's LO) is in it.\n", what, f / 1e6);
 	return 0;
 }
@@ -951,7 +963,7 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 
 		rx_center_frequency = sdr_file_rx_centre();
 		sdr->lo_rx.band_shift = rx_frequency[0] - rx_center_frequency;
-		if (file_band_check("RX", rx_frequency[0], half) < 0)
+		if (file_band_check("RX", rx_frequency[0], half, 1) < 0)
 			goto error;
 		LOGP(DSDR, LOGL_INFO, "RX: the band at %.6f MHz, %+.1f kHz off the IQ file's centre %.6f MHz\n",
 		     rx_frequency[0] / 1e6, sdr->lo_rx.band_shift / 1e3, rx_center_frequency / 1e6);
@@ -981,7 +993,7 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 			if (rx_high_frequency < rx_center_frequency)
 				rx_high_frequency = rx_center_frequency;
 			for (c = 0; c < channels; c++) {
-				if (file_band_check("RX channel", sdr->chan[c].rx_frequency, bandwidth / 2.0) < 0)
+				if (file_band_check("RX channel", sdr->chan[c].rx_frequency, bandwidth / 2.0, 1) < 0)
 					goto error;
 			}
 		} else
@@ -1385,7 +1397,13 @@ int sdr_set_rx_frequency(double freq)
 			LOGP(DSDR, LOGL_ERROR, "Cannot set the RX frequency: the channels of an IQ file are where they were opened.\n");
 			return -EINVAL;
 		}
-		if (file_band_check("RX", freq, CHANNELIZER_PASS * sdr->samplerate) < 0)
+		/* the same offset: nothing to do (a retune per window of osmocalibrate) */
+		if (fabs(freq - sdr_file_rx_centre() - sdr->lo_rx.band_shift) < 0.5) {
+			rx_retune_done = get_time();
+			return 0;
+		}
+		/* the notices (the outer 10 %, the DC) once per frequency, the error always */
+		if (file_band_check("RX", freq, CHANNELIZER_PASS * sdr->samplerate, 1) < 0)
 			return -EINVAL;
 		channelizer_exit(&sdr->band_rx);
 		rc = channelizer_rx_init(&sdr->band_rx, sdr->rx_rate, sdr->samplerate, freq - sdr_file_rx_centre(), 2.0 * CHANNELIZER_PASS * sdr->samplerate, sdr->rx_max_in);
