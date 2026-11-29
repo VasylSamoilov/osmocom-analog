@@ -484,8 +484,11 @@ static void rds_group_callback(const uint16_t blocks[4], const uint8_t status[4]
 
 static void sighandler(int sigset)
 {
-	if (sigset == SIGHUP)
+	/* SIGHUP: every recording goes on in a new file (log rotation) */
+	if (sigset == SIGHUP) {
+		wave_rec_rotate_all();
 		return;
+	}
 	if (sigset == SIGPIPE)
 		return;
 
@@ -791,6 +794,7 @@ static void print_help(const char *arg0)
 	printf("        Larger values = slower but more stable tracking.\n");
 	printf("    --afc-max <Hz>\n");
 	printf("        Maximum AFC correction in Hz (default 5000).\n");
+	wave_rec_print_help();
 	logging_print_help();
 	sdr_config_print_help();
 }
@@ -839,6 +843,9 @@ static void print_help(const char *arg0)
 #define OPT_RDS_PAGING_13A	1132
 #define OPT_RDS_RX_PAGING	1133
 #define OPT_LINEAR_RESAMPLER	1134
+#define OPT_REC_SPLIT_TIME	1135
+#define OPT_REC_SPLIT_SIZE	1136
+#define OPT_REC_SPLIT_ALIGN	1137
 
 /* The station kinds (the modulation) an option belongs to
  * (docs/RADIO-STATIONS.md): a default (config file, before the first -f)
@@ -964,6 +971,9 @@ static void add_options(void)
 	opt(OPT_AFC, "afc", 0, KIND_FM);
 	opt(OPT_AFC_TC, "afc-tc", 1, KIND_FM);
 	opt(OPT_AFC_MAX, "afc-max", 1, KIND_FM);
+	opt(OPT_REC_SPLIT_TIME, "rec-split-time", 1, KIND_PROCESS);
+	opt(OPT_REC_SPLIT_SIZE, "rec-split-size", 1, KIND_PROCESS);
+	opt(OPT_REC_SPLIT_ALIGN, "rec-split-align", 0, KIND_PROCESS);
         sdr_config_add_options();
 }
 
@@ -1201,6 +1211,17 @@ static int handle_options(int short_option, int argi, char **argv)
 		break;
 	case OPT_LINEAR_RESAMPLER:
 		st->use_polyphase = 0;
+		break;
+	case OPT_REC_SPLIT_TIME:
+		if (wave_rec_option(WAVE_REC_OPT_SPLIT_TIME, argv[argi]) < 0)
+			return -EINVAL;
+		break;
+	case OPT_REC_SPLIT_SIZE:
+		if (wave_rec_option(WAVE_REC_OPT_SPLIT_SIZE, argv[argi]) < 0)
+			return -EINVAL;
+		break;
+	case OPT_REC_SPLIT_ALIGN:
+		wave_rec_option(WAVE_REC_OPT_SPLIT_ALIGN, NULL);
 		break;
 	case OPT_RDS_PAGING:
 		st->rds_paging = 1;

@@ -497,6 +497,7 @@ void main_mobile_print_help(const char *arg0, const char *ext_usage)
 	printf("        Batch runs (all samples from and to IQ files): the time of the first\n");
 	printf("        sample, in seconds since 1970 UTC (default: now). The same time gives\n");
 	printf("        the same output on every run (frame numbers, date and time sent).\n");
+	wave_rec_print_help();
 	printf("    --mobile-tones 0 | 1\n");
 	printf("        Tones towards the mobile phone (the mirror of --tones): ringback tone while the\n");
 	printf("        network alerts without audio, and the tone of the cause (busy, congestion, ...)\n");
@@ -592,6 +593,9 @@ void main_mobile_print_hotkeys(void)
 #define	OPT_FAST_MATH		1010
 #define	OPT_NO_L16		1011
 #define	OPT_START_TIME		1020
+#define	OPT_REC_SPLIT_TIME	1021
+#define	OPT_REC_SPLIT_SIZE	1022
+#define	OPT_REC_SPLIT_ALIGN	1023
 #define	OPT_LIMESDR		1100
 #define	OPT_LIMESDR_MINI	1101
 #define	OPT_ECHO_SUPPRESSOR	2000
@@ -643,6 +647,9 @@ void main_mobile_add_options(void)
 	option_add(OPT_READ_RX_WAVE, "read-rx-wave", 1);
 	option_add(OPT_READ_TX_WAVE, "read-tx-wave", 1);
 	option_add(OPT_START_TIME, "start-time", 1);
+	option_add(OPT_REC_SPLIT_TIME, "rec-split-time", 1);
+	option_add(OPT_REC_SPLIT_SIZE, "rec-split-size", 1);
+	option_add(OPT_REC_SPLIT_ALIGN, "rec-split-align", 0);
 	option_add(OPT_ECHO_SUPPRESSOR, "echo-suppressor", 0);
 	option_add(OPT_ECHO_THRESHOLD, "echo-threshold", 1);
 	option_add(OPT_ECHO_ATTENUATION, "echo-attenuation", 1);
@@ -794,6 +801,17 @@ int main_mobile_handle_options(int short_option, int argi, char **argv)
 	case OPT_START_TIME:
 		sample_clock_set_start(atof(argv[argi]));
 		break;
+	case OPT_REC_SPLIT_TIME:
+		if (wave_rec_option(WAVE_REC_OPT_SPLIT_TIME, argv[argi]) < 0)
+			return -EINVAL;
+		break;
+	case OPT_REC_SPLIT_SIZE:
+		if (wave_rec_option(WAVE_REC_OPT_SPLIT_SIZE, argv[argi]) < 0)
+			return -EINVAL;
+		break;
+	case OPT_REC_SPLIT_ALIGN:
+		wave_rec_option(WAVE_REC_OPT_SPLIT_ALIGN, NULL);
+		break;
 #ifdef HAVE_SDR
 	case OPT_LIMESDR:
 		if (allow_sdr) {
@@ -899,8 +917,11 @@ static volatile sig_atomic_t clock_report_asked;
 
 void sighandler(int sigset)
 {
-	if (sigset == SIGHUP)
+	/* SIGHUP: every recording goes on in a new file (log rotation) */
+	if (sigset == SIGHUP) {
+		wave_rec_rotate_all();
 		return;
+	}
 	if (sigset == SIGPIPE)
 		return;
 	if (sigset == SIGUSR1) {
