@@ -2714,6 +2714,10 @@ typedef struct rds_decoder {
 						* only with two different ones in their sequence (EN 50067
 						* Annex C.1.1), never on one block repeated (a one-bit shifted
 						* block can pass as C, and a carousel repeats it every group) */
+	uint64_t	block_hist;		/* the last blocks, 1 = not received exactly (syndrome not
+						 * zero for its offset): sync lost at 43 of the last 45
+						 * (EN 50067 Annex M.2.1.5.2) */
+	int		block_hist_n;		/* blocks in it since sync (up to 45) */
 	int		prev_wrong_offset;	/* the block before had another block's valid syndrome:
 						 * then this one is not corrected towards the expected one
 						 * if it has too (the flywheel a block off) */

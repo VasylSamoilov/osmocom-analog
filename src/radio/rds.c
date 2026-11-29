@@ -12770,6 +12770,8 @@ static void rds_decoder_bit(rds_decoder_t *rds, int bit)
 				rds->blocks[block_index] = data;
 				rds->blocks_ok++;
 				rds->prev_wrong_offset = 0;
+				rds->block_hist = 0;
+				rds->block_hist_n = 0;
 				/* this group's status: the blocks before it not
 				 * received, it valid (no other group's left over) */
 				memset(rds->block_status, RDS_STATUS_NONE, sizeof(rds->block_status));
@@ -12893,6 +12895,16 @@ static void rds_block_lost(rds_decoder_t *rds, int valid_syndrome, uint16_t offs
 /* after a block: the next one, the group at its end, sync loss, BER */
 static void rds_block_next(rds_decoder_t *rds)
 {
+	/* Annex M.2.1.5.2: 43 of the last 45 blocks not received exactly
+	 * (corrected ones count as not) - the sync is lost */
+	rds->block_hist = (rds->block_hist << 1) | (rds->block_status[rds->block_idx] != RDS_STATUS_VALID);
+	if (rds->block_hist_n < 45)
+		rds->block_hist_n++;
+	if (rds->block_hist_n == 45 && __builtin_popcountll(rds->block_hist & ((1ULL << 45) - 1)) >= 43) {
+		LOGP(DRADIO, LOGL_NOTICE, "RDS SYNC: Lost Sync (43 of the last 45 blocks not received exactly)\n");
+		rds->synced = 0;
+	}
+
 	/* Always advance expected block index */
 	rds->block_idx = (rds->block_idx + 1) & 0x03;
 
