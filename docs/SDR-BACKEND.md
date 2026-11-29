@@ -48,6 +48,7 @@ Each driver's options exist only when the program is built with it (configure
 | SoapySDR (`soapy.c`) | `--sdr-soapy` | `--sdr-tx-soapy`, `--sdr-rx-soapy` | SoapySDR (pkg-config) |
 | rpitx (`rpitx.c`), TX only | `--sdr-rpitx` (kept for old command lines) | `--sdr-tx-rpitx` | librpitx (Raspberry Pi) |
 | RTL-SDR on librtlsdr (`rtl.c`), RX only | - | `--sdr-rx-rtl` | dlopen() only: `librtlsdr.so.0` is loaded at run time, no -dev package needed |
+| IQ file (`sdr_file.c`) | `--sdr-rx-file`, `--sdr-tx-file` (one file per direction, or both) | with a live device for the other direction | always (libwave) |
 
 **One-directional devices.**
 - `--sdr-rx-rtl` alone is an RX-only SDR; `--sdr-tx-rpitx` alone is a TX-only one. `sdr_configure()` sets `--sdr-rx-only` / `--sdr-tx-only` for them and runs them as the unified device.
@@ -70,6 +71,21 @@ Each driver's options exist only when the program is built with it (configure
 - **Lost samples:** the async reader's ring is 8 M samples. Samples lost when it is full are handed over as a gap and zero-filled, so the time line stays.
 
 Why not SoapySDR for the RTL: the same librtlsdr calls (section E), less CPU (no second ring and conversion thread in SoapyRTLSDR), and libsdr knows exactly what was set. `--sdr-rx-soapy` / `--sdr-soapy driver=rtlsdr` keep working, with the same centre correction.
+
+### IQ file device (`--sdr-rx-file`, `--sdr-tx-file`)
+
+The file is the device, as SDRangel's FileInput / FileOutput: every program (osmoradio with one or several stations, the libmobile apps, osmocalibrate, osmo-sdr-backend, osmoconvert `-i sdr`) runs on recordings without hardware. The channel side does not know whether the device is live or a file: the channels are offsets from the file's centre, anywhere in its band, through the same per-channel chains and filter bank.
+
+- **Centre frequency (RX):** from the file (WAV/RF64 `auxi`, SDRangel `.sdriq` header, SigMF `captures[0]` `core:frequency`); else from its name, exact patterns only: SDR# `SDRSharp_<date>_<time>Z_<f>kHz_IQ.wav` (and `<f>Hz`), HDSDR `HDSDR_<date>_<time>Z_<f>kHz_RF.wav`, SDR++ `baseband_<f>Hz_<HH-mm-ss>_<dd-MM-yyyy>.wav` (its default template), GQRX `gqrx_<date>_<time>_<f>_<rate>_fc.raw` (also the rate and cf32); else `--sdr-file-centre <Hz>`; none of these: an error, never a guess. `--sdr-file-centre` wins over the file's (logged with both). Of a list (glob, `.m3u`) the first file's name. `--sdr-ppm` (`--sdr-rx-ppm`): the recorder's uncorrected crystal error, the centre scaled by it.
+- **Band:** a channel must fit in centre ± rate / 2, else an error naming the band's edges; the outer 10 % (the recorder's filter) and a channel over the file's DC (the recorder's LO, a spike on rtl_sdr and SDR# recordings) are noticed. No LO offset plan and no DC avoidance for a file.
+- **Rate:** the file's (a raw file: `--sdr-file-format <type>` and `--sdr-samplerate`, or a GQRX name). `--sdr-samplerate` that differs is an error. The TX file: the RX file's rate, else `--sdr-samplerate`, else the DSP rate.
+- **Containers:** what libwave reads (WAV, RF64, BW64, AIFF, `.sdriq`, SigMF, raw `sample_raw` types); a list (the option more than once, a glob in quotes, `.m3u`, `@file`) is read without gaps, each entry with the same rate and centre (another centre ends the stream, exit 1; `--read-skip-bad` leaves bad entries out). The TX file by its extension: `.wav` 16 bit with `auxi` (`--sdr-file-format cf32`: float), `.sigmf-data` (and `-meta`), `.sdriq`, raw `.cs16`, `.cf32`, `.cu8` ...
+- **TX:** each channel modulated and shifted to its offset, the sum scaled as the engine does (it does not clip), written with its centre (the middle of the channels; several osmoradio stations on an RX file: the RX file's centre) and the start time.
+- **Pacing:** `--sdr-file-pace real` (default): the samples at their rate, as from a device. `fast`: as fast as the channels take them (the RX thread waits for room in the rings, the TX thread for rows the program made: nothing dropped, no silence put in); the program's clock follows the samples (libmobile's sample clock, from the file's start time unless `--start-time`). Not with a live device.
+- **End:** the RX file played out, zeros for the filters' delay (0.5 s and the rings), then the program stops with exit 0 (`sdr_finished()`). `--sdr-file-loop`: the file or list again, gapless. `--sdr-file-seconds <time>`: only that much (a TX file without an RX file: that much written, then the end).
+- **Other direction:** none (the RX file alone: what is sent is not made; the TX file alone: nothing received), a file too, or live in split mode (`--sdr-rx-file` with `--sdr-tx-uhd` / `--sdr-tx-soapy` / `--sdr-tx-rpitx`, or `--sdr-tx-file` with `--sdr-rx-uhd` / `--sdr-rx-soapy` / `--sdr-rx-rtl`; the live device's rate `--sdr-tx/rx-samplerate`, else `--sdr-samplerate`, else the DSP rate, not queried; not tested on hardware yet).
+- **Device options** (gain, antenna, bandwidth, LO offset, the RTL's, upconverter, time stamps) are noticed and ignored for a file.
+- **Recording a live device:** `--write-iq-rx-wave` / `--write-iq-tx-wave` write the device's centre and start time (container by the name), so `--sdr-rx-file` reads them back. To send a file on a live device: `osmoconvert -i <file> -o sdr`. The old `--read-iq-rx-wave` (a live device's samples replaced, the offsets from the device's planned centre, not the file's) and `--read-iq-tx-wave` are gone.
 
 ## Real-time priority (`--sdr-realtime rt|nice|off`)
 
