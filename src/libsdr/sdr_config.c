@@ -44,8 +44,10 @@ enum paging_signal;
 #include "rtl.h"
 #endif
 #include "rpitx.h"
+#include "../libwave/wave.h"
 
 static int got_init = 0;
+static char **read_iq_rx_source, **read_iq_tx_source;	/* where the names are from (config file, command line) */
 extern int use_sdr;
 sdr_config_t *sdr_config = NULL;
 
@@ -513,10 +515,11 @@ int sdr_config_handle_options(int short_option, int argi, char **argv)
 		sdr_config->write_iq_tx_wave = options_strdup(argv[argi]);
 		break;
 	case OPT_READ_IQ_RX_WAVE:
-		sdr_config->read_iq_rx_wave = options_strdup(argv[argi]);
+		/* more than once: a list; the command line replaces the config file's */
+		sdr_config->read_iq_rx_wave = wave_name_option(sdr_config->read_iq_rx_wave, argv, argi, &read_iq_rx_source);
 		break;
 	case OPT_READ_IQ_TX_WAVE:
-		sdr_config->read_iq_tx_wave = options_strdup(argv[argi]);
+		sdr_config->read_iq_tx_wave = wave_name_option(sdr_config->read_iq_tx_wave, argv, argi, &read_iq_tx_source);
 		break;
 	case OPT_SDR_SWAP_LINKS:
 		sdr_config->swap_links = 1;

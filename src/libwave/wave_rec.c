@@ -232,6 +232,9 @@ int wave_rec_option(int which, const char *arg)
 	case WAVE_REC_OPT_NO_SPACE_CHECK:
 		wave_space_check_set(0);
 		return 0;
+	case WAVE_REC_OPT_READ_SKIP_BAD:
+		wave_skip_bad_default = 1;
+		return 0;
 	}
 	return -EINVAL;
 }
@@ -260,6 +263,13 @@ void wave_rec_print_help(void)
 	printf("    --rec-split-align\n");
 	printf("        The files start at multiples of --rec-split-time of the clock (300 s:\n");
 	printf("        :00, :05, :10 ...).\n");
+	printf("    --read-skip-bad\n");
+	printf("        A file name to read may be a list: a glob pattern in quotes ('rec-*.wav',\n");
+	printf("        sorted), a .m3u/.m3u8 file, @<file> or @- (the names from stdin), one name\n");
+	printf("        per line, # lines left out, relative to the list's folder. The files are\n");
+	printf("        one stream without gaps (same rate and channels). A file that cannot be\n");
+	printf("        read or does not fit ends the stream there; with this option it is left\n");
+	printf("        out (logged, with the gap it leaves) and the next one follows.\n");
 	printf("    --no-space-check\n");
 	printf("        Each recording logs how long the free space lasts at the rate of all\n");
 	printf("        recordings on that filesystem, warns at 1 h, 10 min and 1 min left, and\n");

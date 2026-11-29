@@ -7,4 +7,5 @@ libwave_a_SOURCES = \
 	wave_rec.c \
 	wave_sdriq.c \
 	wave_sigmf.c \
-	wave_space.c
+	wave_space.c \
+	wave_list.c
