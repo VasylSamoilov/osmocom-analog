@@ -2610,24 +2610,29 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 	case AUDIO_MODE_AUDIODEV:
 		rc = sound_read(radio->tx_sound, audio_samples, radio->audio_buffer_size, radio->tx_audio_channels, NULL);
 		if (rc < 0) {
-			LOGP(DRADIO, LOGL_ERROR, "Failed to read from sound device (rc = %d)!\n", audio_num);
-			if (rc == -EPIPE)
-				LOGP(DRADIO, LOGL_ERROR, "Trying to recover.\n");
-			else
+			LOGP(DRADIO, LOGL_ERROR, "Failed to read from sound device (rc = %d)!\n", rc);
+			if (rc != -EPIPE)
 				return 0;
+			/* device reopened: nothing read this time, the jitter buffer bridges it */
+			LOGP(DRADIO, LOGL_ERROR, "Trying to recover.\n");
+			rc = 0;
 		}
-		jf = jitter_frame_alloc(NULL, NULL, (uint8_t *)audio_samples[0], rc * sizeof(*(audio_samples[0])), 0, radio->tx_sequence[0], radio->tx_timestamp[0], 123);
-		if (jf)
-			jitter_save(&radio->tx_dejitter[0], jf);
-		radio->tx_sequence[0] += 1;
-		radio->tx_timestamp[0] += rc;
+		if (rc > 0) {
+			jf = jitter_frame_alloc(NULL, NULL, (uint8_t *)audio_samples[0], rc * sizeof(*(audio_samples[0])), 0, radio->tx_sequence[0], radio->tx_timestamp[0], 123);
+			if (jf)
+				jitter_save(&radio->tx_dejitter[0], jf);
+			radio->tx_sequence[0] += 1;
+			radio->tx_timestamp[0] += rc;
+		}
 		jitter_load_samples(&radio->tx_dejitter[0], (uint8_t *)audio_samples[0], audio_num, sizeof(*(audio_samples[0])), NULL, NULL);
 		if (radio->tx_audio_channels == 2) {
-			jf = jitter_frame_alloc(NULL, NULL, (uint8_t *)audio_samples[1], rc * sizeof(*(audio_samples[1])), 0, radio->tx_sequence[1], radio->tx_timestamp[1], 123);
-			if (jf)
-				jitter_save(&radio->tx_dejitter[1], jf);
-			radio->tx_sequence[1] += 1;
-			radio->tx_timestamp[1] += rc;
+			if (rc > 0) {
+				jf = jitter_frame_alloc(NULL, NULL, (uint8_t *)audio_samples[1], rc * sizeof(*(audio_samples[1])), 0, radio->tx_sequence[1], radio->tx_timestamp[1], 123);
+				if (jf)
+					jitter_save(&radio->tx_dejitter[1], jf);
+				radio->tx_sequence[1] += 1;
+				radio->tx_timestamp[1] += rc;
+			}
 			jitter_load_samples(&radio->tx_dejitter[1], (uint8_t *)audio_samples[1], audio_num, sizeof(*(audio_samples[1])), NULL, NULL);
 		}
 		break;
@@ -3753,9 +3758,12 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 		audio_num = sound_get_tosend(radio->rx_sound, radio->signal_buffer_size);
 		if (audio_num < 0) {
 			LOGP(DDSP, LOGL_ERROR, "Failed to get number of samples in buffer (rc = %d)!\n", audio_num);
-			if (audio_num == -EPIPE)
-				LOGP(DRADIO, LOGL_ERROR, "Trying to recover.\n");
-			else
+			if (audio_num != -EPIPE)
+				return 0;
+			/* device reopened: ask again how much it takes (an empty buffer) */
+			LOGP(DRADIO, LOGL_ERROR, "Trying to recover.\n");
+			audio_num = sound_get_tosend(radio->rx_sound, radio->signal_buffer_size);
+			if (audio_num < 0)
 				return 0;
 		}
 		jitter_load_samples(&radio->rx_dejitter[0], (uint8_t *)samples[0], audio_num, sizeof(*samples), NULL, NULL);
