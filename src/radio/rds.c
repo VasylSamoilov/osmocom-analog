@@ -12769,6 +12769,7 @@ static void rds_decoder_bit(rds_decoder_t *rds, int bit)
 				uint16_t data = (rds->shift_reg >> 10) & 0xFFFF;
 				rds->blocks[block_index] = data;
 				rds->blocks_ok++;
+				rds->prev_wrong_offset = 0;
 				/* this group's status: the blocks before it not
 				 * received, it valid (no other group's left over) */
 				memset(rds->block_status, RDS_STATUS_NONE, sizeof(rds->block_status));
@@ -12795,9 +12796,30 @@ static void rds_decoder_bit(rds_decoder_t *rds, int bit)
 	uint16_t offset = 0;
 	int valid_syndrome = rds_check_syndrome(rds->shift_reg, &offset);
 
-	if (valid_syndrome && (int)offset == rds->block_idx) {
+	/* block 3: C in a version A group, C' in a version B group (EN 50067
+	 * 2.4), when block B of this group says which */
+	if (valid_syndrome && rds->block_idx == 2 && (rds->group_mask & (1 << 1))) {
+		uint16_t want = (rds->blocks[1] & RDS_B2_VERSION_MASK) ? RDS_SYNDROME_Cp : RDS_SYNDROME_C;
+
+		if (rds_syndrome_calc(rds->shift_reg) != want)
+			offset = 5;	/* the other one: not this group's */
+	}
+
+	int wrong_offset = valid_syndrome && (int)offset != rds->block_idx;
+
+	if (!wrong_offset && valid_syndrome) {
 		/* Valid Match */
 		rds_block_valid(rds, rds->shift_reg);
+	} else if (wrong_offset && rds->prev_wrong_offset) {
+		/* a valid block, but another one, and the block before it was
+		 * another one as well (or C / C' of the other group version):
+		 * no error correction towards the expected one. The code has
+		 * bursts of 1 - 2 bits between offsets (C and D, A and B, A and
+		 * D, B and C'): with the flywheel a block off every block is
+		 * another one, and it "corrected" them each group and kept the
+		 * sync. A single such block is an error burst in the right
+		 * place, corrected as before (random errors: as often right). */
+		rds_block_lost(rds, valid_syndrome, offset);
 	} else {
 		/* Mismatch or Invalid - Try FEC */
 		uint32_t corrected_block;
@@ -12824,6 +12846,7 @@ static void rds_decoder_bit(rds_decoder_t *rds, int bit)
 			rds_block_lost(rds, valid_syndrome, offset);
 		}
 	}
+	rds->prev_wrong_offset = wrong_offset;
 
 	rds_block_next(rds);
 }
@@ -12845,9 +12868,10 @@ static void rds_block_lost(rds_decoder_t *rds, int valid_syndrome, uint16_t offs
 {
 	if (rds->debug) {
 		if (valid_syndrome)
-			LOGP(DRADIO, LOGL_DEBUG, "RDS SYNC: Block %c wrong offset (expected %c got %c) reg=%07X freq=%.2f clk_phi=%.4f\n",
-			     'A'+rds->block_idx, 'A'+rds->block_idx, 'A'+offset, rds->shift_reg,
-			     rds->freq_subcarrier, rds->clock_phi);
+			LOGP(DRADIO, LOGL_DEBUG, "RDS SYNC: Block %c wrong offset (expected %c got %s) reg=%07X freq=%.2f clk_phi=%.4f\n",
+			     'A'+rds->block_idx, 'A'+rds->block_idx,
+			     (offset == 5) ? "C/C' of the other group version" : (const char *[]){ "A", "B", "C", "D" }[offset & 3],
+			     rds->shift_reg, rds->freq_subcarrier, rds->clock_phi);
 		else
 			LOGP(DRADIO, LOGL_DEBUG, "RDS SYNC: Block %c no valid syndrome, FEC failed, reg=%07X freq=%.2f clk_phi=%.4f bit_in_blk=%d\n",
 			     'A'+rds->block_idx, rds->shift_reg,
