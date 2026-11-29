@@ -53,6 +53,17 @@ typedef struct jitter {
 	int spl_len;			/* total buffer size */
 	bool spl_valid;			/* if buffer has valid frame (not repeated) */
 
+	/* what the buffer did to the audio (never silent: reported at NOTICE, at most once a second of audio) */
+	uint64_t stat_conceal;		/* samples filled in (no frame there) */
+	uint64_t stat_conceal_runs;	/* gaps filled in */
+	uint64_t stat_drop_late;	/* frames dropped, they came after their time */
+	uint64_t stat_drop_double;	/* frames dropped, a second copy of a timestamp */
+	uint64_t stat_shift_early;	/* window moved to the future (frames ahead of the window) */
+	uint64_t stat_shift_late;	/* window moved to the past (a frame behind the window) */
+	bool in_conceal;		/* inside a gap */
+	bool stat_pending;		/* something new since the last report */
+	double stat_timer;		/* audio time since the last report (seconds) */
+
 } jitter_t;
 
 int jitter_create(jitter_t *jb, const char *name, double samplerate, double target_window_duration, double max_window_duration, uint32_t window_flags);
