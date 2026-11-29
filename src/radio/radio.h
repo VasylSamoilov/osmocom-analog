@@ -220,7 +220,6 @@ typedef struct radio {
 	iir_filter_t	rx_lp_sum;		/* filter sum signal of stereo */
 	iir_filter_t	rx_lp_diff;		/* filter differential signal of stereo */
 	iir_filter_t	rx_lp_diff_low;		/* low-band extract for L-R HF suppression */
-	iir_filter_t	rx_out_hicut[2];	/* gentle post-deemphasis anti-harsh filter */
 	double		rx_pll_freq_offset;	/* tracked phase offset (rad) for stereo demod (legacy) */
 	double		rx_pilot_mag;		/* pilot tone magnitude (0=no signal, ~0.1 on lock) */
 	double		rx_pilot_mag_avg;	/* IIR-smoothed pilot magnitude for threshold decisions */
