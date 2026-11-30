@@ -96,6 +96,10 @@ struct wave_rec_priv {
 	int		space_warned;	/* 1: under 1 h, 2: under 10 min, 3: under 1 min */
 	double		space_info_at;	/* recording time of the next estimate at INFO */
 	uint64_t	replaced;	/* bytes of the file --overwrite replaced (the test hook's free space) */
+	int		map_n;		/* a channel map: the file's channels, each from map[] (a program channel or
+					 * WAVE_MAP_MIX), of prog_channels written; 0: none */
+	int		map[WAVE_MAX_CHANNELS];
+	int		prog_channels;
 	uint64_t	disk_next;	/* pos of the next free space check */
 	int		stream_warned;
 };
@@ -105,6 +109,7 @@ static double split_seconds_default;
 static uint64_t split_bytes_default;
 static int split_align_default;
 static int overwrite_ok;	/* --overwrite: an output that exists is replaced (else refused) */
+static char *write_channels_default;	/* --write-channels: the map of every audio recording */
 static unsigned rotate_count;	/* atomic (lock free: async signal safe) */
 
 static double now_time(void)
@@ -240,8 +245,62 @@ int wave_rec_option(int which, const char *arg)
 	case WAVE_REC_OPT_OVERWRITE:
 		overwrite_ok = 1;
 		return 0;
+	case WAVE_REC_OPT_READ_CHANNELS: {
+		int map[WAVE_MAX_CHANNELS], n = wave_parse_write_map(arg, WAVE_MAX_CHANNELS, map), i;
+
+		/* "mix", one channel to all, or one per channel (the count is checked at the open) */
+		for (i = 0; n > 1 && i < n; i++)
+			if (map[i] == WAVE_MAP_MIX)
+				n = -1;
+		if (n < 0) {
+			fprintf(stderr, "--read-channels: mix, <n> or <n>,<m>,... (file channels, 1 based), not '%s'\n", arg);
+			return -EINVAL;
+		}
+		wave_read_channels_default = strdup(arg);
+		return 0;
+	}
+	case WAVE_REC_OPT_WRITE_CHANNELS: {
+		int map[WAVE_MAX_CHANNELS];
+
+		if (wave_parse_write_map(arg, WAVE_MAX_CHANNELS, map) < 0) {
+			fprintf(stderr, "--write-channels: a list of mix or <n> (program channels, 1 based), one per file channel, not '%s'\n", arg);
+			return -EINVAL;
+		}
+		write_channels_default = strdup(arg);
+		return 0;
+	}
 	}
 	return -EINVAL;
+}
+
+int wave_parse_write_map(const char *text, int channels, int *map)
+{
+	const char *p = text;
+	int n = 0;
+
+	while (*p) {
+		if (n == WAVE_MAX_CHANNELS)
+			return -EINVAL;
+		if (!strncmp(p, "mix", 3)) {
+			map[n++] = WAVE_MAP_MIX;
+			p += 3;
+		} else {
+			char *end;
+			long v = strtol(p, &end, 10);
+
+			if (end == p || v < 1 || v > channels)
+				return -EINVAL;
+			map[n++] = (int)v - 1;
+			p = end;
+		}
+		if (*p == ',') {
+			p++;
+			if (!*p)
+				return -EINVAL;
+		} else if (*p)
+			return -EINVAL;
+	}
+	return (n) ? n : -EINVAL;
 }
 
 static int exists_file(const char *name)
@@ -307,6 +366,16 @@ void wave_rec_print_help(void)
 	printf("        one stream without gaps (same rate and channels). A file that cannot be\n");
 	printf("        read or does not fit ends the stream there; with this option it is left\n");
 	printf("        out (logged, with the gap it leaves) and the next one follows.\n");
+	printf("    --read-channels mix | <n> | <n>,<m>,...\n");
+	printf("        Every audio file read: the program's channels from the file's (1 based):\n");
+	printf("        mix = all of them mixed, <n> = file channel n to every channel, <n>,<m>\n");
+	printf("        = one file channel per program channel (2,1 swaps). (default: the same\n");
+	printf("        channels, a mono file to all) Not for I/Q files.\n");
+	printf("    --write-channels <map>\n");
+	printf("        Every audio file written: one entry per file channel, mix (all of the\n");
+	printf("        program's channels mixed) or <n> (program channel n): mix = mono of a\n");
+	printf("        stereo signal, 2 = its right channel, 2,1 swapped, 1,1 mono to both.\n");
+	printf("        (default: the program's channels) Not for I/Q files.\n");
 	printf("    --overwrite\n");
 	printf("        A file to write that exists is refused (an error before anything is\n");
 	printf("        written); this replaces it. Pipes, FIFOs, devices and stdout are written\n");
@@ -994,6 +1063,8 @@ static int record_open(wave_rec_t *rec, const char *filename, int samplerate, in
 	int rc, sigmf_ok, stream;
 	struct stat st;
 
+	int map[WAVE_MAX_CHANNELS], map_n = 0, c;
+
 	if (!opts)
 		opts = &zero_opts;
 	encoding = (opts->encoding) ? opts->encoding : WAVE_ENC_PCM_16;
@@ -1005,9 +1076,38 @@ static int record_open(wave_rec_t *rec, const char *filename, int samplerate, in
 		LOGP(DWAVE, LOGL_ERROR, "WAVE error: Cannot write %d channel(s) at %d Hz!\n", channels, samplerate);
 		return -EINVAL;
 	}
+	/* the file's channels: the caller's map, else --write-channels (audio, not I/Q), else the program's */
+	if (opts->map_n) {
+		map_n = opts->map_n;
+		memcpy(map, opts->map, sizeof(map));
+	} else if (write_channels_default && !opts->iq) {
+		map_n = wave_parse_write_map(write_channels_default, channels, map);
+		if (map_n < 0) {
+			LOGP(DWAVE, LOGL_ERROR, "WAVE error: --write-channels '%s' does not fit the %d channel(s) written to '%s'.\n",
+				write_channels_default, channels, filename);
+			return -EINVAL;
+		}
+	}
+	if (map_n) {
+		if (map_n > WAVE_MAX_CHANNELS)
+			return -EINVAL;
+		for (c = 0; c < map_n; c++) {
+			if (map[c] != WAVE_MAP_MIX && (map[c] < 0 || map[c] >= channels)) {
+				LOGP(DWAVE, LOGL_ERROR, "WAVE error: Channel map wants channel %d, but %d channel(s) are written to '%s'.\n",
+					map[c] + 1, channels, filename);
+				return -EINVAL;
+			}
+		}
+		rec->channels = map_n;
+	}
 	priv = rec->priv = calloc(1, sizeof(*priv));
 	if (!priv)
 		return -ENOMEM;
+	if (map_n) {
+		priv->map_n = map_n;
+		memcpy(priv->map, map, sizeof(map));
+		priv->prog_channels = channels;
+	}
 	pthread_mutex_init(&priv->lock, NULL);
 	priv->legacy = legacy;
 	priv->container = (opts) ? opts->container : WAVE_CONT_WAV;
@@ -1231,8 +1331,23 @@ int wave_write(wave_rec_t *rec, sample_t **samples, int length)
 
 	for (i = 0; i < to_write; i++) {
 		for (c = 0; c < rec->channels; c++) {
+			sample_t v;
+
+			/* a channel map: the file's channel from a program channel, or the mean of them all */
+			if (rec->priv->map_n) {
+				int m = rec->priv->map[c], k;
+
+				if (m == WAVE_MAP_MIX) {
+					v = 0.0;
+					for (k = 0; k < rec->priv->prog_channels; k++)
+						v += samples[k][i];
+					v /= rec->priv->prog_channels;
+				} else
+					v = samples[m][i];
+			} else
+				v = samples[c][i];
 			/* samples / max_deviation, the nearest code (16 bit: * 32768) */
-			sample_raw_encode_value(raw, tmp, samples[c][i] / max_deviation);
+			sample_raw_encode_value(raw, tmp, v / max_deviation);
 			for (b = 0; b < rec->bytes; b++) {
 				buffer[wp] = tmp[b];
 				wp = (wp + 1) % size;

@@ -67,6 +67,9 @@ typedef struct wave_rec_opts {
 	double		start_time;	/* seconds since 1970 (UTC), 0 = now */
 	uint64_t	frames;		/* the recording's length if known (a whole file converted; its space checked
 					 * before: no streaming estimate), 0 = not known */
+	int		map_n;		/* a channel map: the file's channels (0: none; --write-channels then, not
+					 * for iq), each from map[]: a caller channel (0..) or WAVE_MAP_MIX */
+	int		map[WAVE_MAX_CHANNELS];
 } wave_rec_opts_t;
 
 /* playback options (all zero = as wave_create_playback()) */
@@ -137,7 +140,10 @@ int wave_parse_size(const char *text, uint64_t *bytes);
 int wave_parse_duration(const char *text, double *seconds);
 /* the shared options of the apps: --rec-split-time <time>, --rec-split-size <size>, --rec-split-align */
 enum { WAVE_REC_OPT_SPLIT_TIME, WAVE_REC_OPT_SPLIT_SIZE, WAVE_REC_OPT_SPLIT_ALIGN, WAVE_REC_OPT_NO_SPACE_CHECK, WAVE_REC_OPT_READ_SKIP_BAD,
-	WAVE_REC_OPT_OVERWRITE };
+	WAVE_REC_OPT_OVERWRITE, WAVE_REC_OPT_READ_CHANNELS, WAVE_REC_OPT_WRITE_CHANNELS };
+/* a record channel map: each file channel from "mix" (all channels mixed) or "<n>" (channel n, 1 based, of
+ * channels), comma separated; into map[] (WAVE_MAP_MIX or 0 based); the number of file channels or -EINVAL */
+int wave_parse_write_map(const char *text, int channels, int *map);
 /* an output file (SigMF: its -meta and -data) that exists: -EEXIST, logged ("give --overwrite"), unless
  * --overwrite; stdout ("-"), pipes, FIFOs and devices are no files to lose: 0 */
 int wave_output_check(const char *filename, enum wave_container_type container);

@@ -885,6 +885,8 @@ static void print_help(const char *arg0)
 #define OPT_NO_SPACE_CHECK	1138
 #define OPT_READ_SKIP_BAD	1139
 #define OPT_OVERWRITE		1141
+#define OPT_READ_CHANNELS	1143
+#define OPT_WRITE_CHANNELS	1144
 #define OPT_RX_SOFT_MUTE	1142
 #define OPT_RX_STEREO		1140
 
@@ -1020,6 +1022,8 @@ static void add_options(void)
 	opt(OPT_NO_SPACE_CHECK, "no-space-check", 0, KIND_PROCESS);
 	opt(OPT_READ_SKIP_BAD, "read-skip-bad", 0, KIND_PROCESS);
 	opt(OPT_OVERWRITE, "overwrite", 0, KIND_PROCESS);
+	opt(OPT_READ_CHANNELS, "read-channels", 1, KIND_PROCESS);
+	opt(OPT_WRITE_CHANNELS, "write-channels", 1, KIND_PROCESS);
         sdr_config_add_options();
 }
 
@@ -1278,6 +1282,14 @@ static int handle_options(int short_option, int argi, char **argv)
 		break;
 	case OPT_OVERWRITE:
 		wave_rec_option(WAVE_REC_OPT_OVERWRITE, NULL);
+		break;
+	case OPT_READ_CHANNELS:
+		if (wave_rec_option(WAVE_REC_OPT_READ_CHANNELS, argv[argi]) < 0)
+			return -EINVAL;
+		break;
+	case OPT_WRITE_CHANNELS:
+		if (wave_rec_option(WAVE_REC_OPT_WRITE_CHANNELS, argv[argi]) < 0)
+			return -EINVAL;
 		break;
 	case OPT_READ_SKIP_BAD:
 		wave_rec_option(WAVE_REC_OPT_READ_SKIP_BAD, NULL);
