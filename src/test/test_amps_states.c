@@ -686,6 +686,18 @@ static void test_abb_alert(void)
 	CHECK(amps_tx_frame_focc(cc) == t && t->state == TRANS_ABB_ALERT_SEND, "the FOCC sends it");
 	amps_tx_frame_focc(cc);
 	CHECK(!cc->trans_list, "sent once, done (the phone confirms on the RECC)");
+	{
+		uint32_t min1;
+		uint16_t min2;
+
+		/* the idle phone's confirmations (Abbreviated Alert, Message Waiting) and the PCI answer:
+		 * logged by name ("confirmed by"; the log shows them), no transaction */
+		amps_number2min(NUMBER, &min1, &min2);
+		amps_rx_recc(cc, 1, 0, 0, 0x12345678, min1, min2, 0, 1, 1, NULL, 0, 0, 0, 0);
+		amps_rx_recc(cc, 1, 0, 0, 0x12345678, min1, min2, 3, 0, 5, NULL, 0, 0, 0, 0);
+		amps_rx_recc(cc, 1, 0, 1, 0x12345678, min1, min2, 0, 4, 26, NULL, 0, 0, 0, 0);
+		CHECK(!cc->trans_list && !vc->trans_list, "the confirmations: logged, no transaction");
+	}
 	sender_head = &vc->sender;
 	vc->sender.next = NULL;
 	free(cc);

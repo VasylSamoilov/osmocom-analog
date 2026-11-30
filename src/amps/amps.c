@@ -2513,6 +2513,20 @@ reject:
 		LOGP_CHAN(DAMPS, LOGL_INFO, "%s from %s (ESN = %s)\n",
 			amps_table4_name(msg_type, ordq, order), callerid, esn_to_string(esn));
 	} else
+	if ((order == 5 && ordq == 0) || (order == 1 && ordq == 1 && msg_type == 0)) {
+		/* an idle phone confirms Message Waiting / Abbreviated Alert of the FOCC through system
+		 * access (553-A 2.6.2.3, PDF p.59 [43]); the confirmation carries the order's fields */
+		LOGP_CHAN(DAMPS, LOGL_INFO, "%s confirmed by %s (ESN = %s)\n",
+			(order == 5) ? "Message Waiting" : "Abbreviated Alert", callerid, esn_to_string(esn));
+	} else
+	if (order == 26 && ordq == 4 && msg_type == 0) {
+		/* 11010 / 100 / 00000 (Table 3.7.1-1, PDF p.109 [93]): the confirmation of our Protocol
+		 * Capability Indicator order, or the phone's protocol capability registration - the same
+		 * code; MPCI is the answer either way. (After a confirmation the phone awaits a message
+		 * for 5 s, 2.6.3.8, then goes back to idle: nothing else needed.) */
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Protocol Capability Indicator (confirmation or registration) from %s: %s (ESN = %s)\n",
+			callerid, amps_mpci(mpci), esn_to_string(esn));
+	} else
 		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Unsupported RECC messages: ORDER: %d ORDQ: %d MSG TYPE: %d (See Table 4 of specs.)\n", order, ordq, msg_type);
 }
 
