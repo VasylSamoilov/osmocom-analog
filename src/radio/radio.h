@@ -150,6 +150,7 @@ typedef struct radio_opts {
 	int		tx, rx;			/* the station sends / receives: its RDS encoder / decoder
 						 * (neither set: from the SDR's TX-only / RX-only mode) */
 	int		rx_stereo_mode;		/* --rx-stereo: RX_STEREO_AUTO (high blend), _BLEND, _FULL, _MONO */
+	double		rx_soft_mute_db;	/* --rx-soft-mute: FM, the most it turns down (dB), 0: off */
 	int		rx_band_filtered;	/* the SDR filters the channel (linear phase): the FM
 						 * demodulator without its own I/Q filter */
 } radio_opts_t;
@@ -250,6 +251,12 @@ typedef struct radio {
 	double		rx_pilot_mag_avg;	/* IIR-smoothed pilot magnitude for threshold decisions */
 	double		rx_stereo_blend;	/* stereo blend factor from the CNR: 1.0=full stereo, 0.0=mono */
 	double		rx_blend_hold;		/* seconds before the blend may rise again */
+	double		rx_mute_cnr;		/* soft mute: its effective CNR (dB; the blend's dynamics) */
+	double		rx_mute_hold;		/* seconds before it may rise again */
+	double		rx_mute_gain;		/* the gain now (1: none), ramped per audio block */
+	double		rx_mute_target;		/* the gain the control asks for */
+	int		rx_mute_on;		/* on (FM, depth > 0), switched at run time (key 'u') */
+	int		rx_mute_wide;		/* its table: the channel filter flat to >= 100 kHz (stereo) */
 	double		rx_blend_cnr;		/* the control's effective CNR (dB) */
 	double		rx_blend_lo, rx_blend_hi; /* the difference below / above 3 kHz (0 .. 1) */
 	double		rx_hb_h[RADIO_HB_TAPS];	/* high blend low-pass (audio rate) */
@@ -310,6 +317,7 @@ void rds_flip_rtplus_toggle(radio_t *radio);     /* key '3': flip item_toggle */
 /* Force mono mode (B1 command from XDR-GTK) */
 void radio_set_forced_mono(radio_t *radio, int forced);
 void radio_set_stereo_mode(radio_t *radio, int mode);
+void radio_set_soft_mute(radio_t *radio, int on);
 const char *radio_stereo_mode_name(int mode);
 void radio_set_rx_snr(radio_t *radio, double snr_db);
 

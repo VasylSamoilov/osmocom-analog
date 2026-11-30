@@ -821,6 +821,12 @@ static void print_help(const char *arg0)
 	printf("        0.1 s, back after a 3 s hold within 2 s, 1 dB hysteresis. Also at run\n");
 	printf("        time: key 'o' (this order), the web interface's iMS (on: highblend,\n");
 	printf("        off: blend) and its mono button.\n");
+	printf("    --rx-soft-mute <dB> | off\n");
+	printf("        FM reception: below a carrier-to-noise ratio of 15 dB the audio is\n");
+	printf("        turned down by as much as the hiss rose (it stays at its level there),\n");
+	printf("        near the FM threshold (10 dB, the clicks begin) by 6 dB, at most by\n");
+	printf("        this much (default 20 dB; 0 or off: off). The same timing as the blend.\n");
+	printf("        Also at run time: key 'u' (on / off).\n");
 	wave_rec_print_help();
 	logging_print_help();
 	sdr_config_print_help();
@@ -876,6 +882,7 @@ static void print_help(const char *arg0)
 #define OPT_NO_SPACE_CHECK	1138
 #define OPT_READ_SKIP_BAD	1139
 #define OPT_OVERWRITE		1141
+#define OPT_RX_SOFT_MUTE	1142
 #define OPT_RX_STEREO		1140
 
 /* The station kinds (the modulation) an option belongs to
@@ -1003,6 +1010,7 @@ static void add_options(void)
 	opt(OPT_AFC_TC, "afc-tc", 1, KIND_FM);
 	opt(OPT_AFC_MAX, "afc-max", 1, KIND_FM);
 	opt(OPT_RX_STEREO, "rx-stereo", 1, KIND_FM);
+	opt(OPT_RX_SOFT_MUTE, "rx-soft-mute", 1, KIND_FM);
 	opt(OPT_REC_SPLIT_TIME, "rec-split-time", 1, KIND_PROCESS);
 	opt(OPT_REC_SPLIT_SIZE, "rec-split-size", 1, KIND_PROCESS);
 	opt(OPT_REC_SPLIT_ALIGN, "rec-split-align", 0, KIND_PROCESS);
@@ -1088,6 +1096,7 @@ static int station_kind_options(station_t *s, const station_t *p)
 		s->radio_opts.rds_paging_preset = p->radio_opts.rds_paging_preset;
 		s->radio_opts.rds_rx_paging = p->radio_opts.rds_rx_paging;
 		s->radio_opts.rx_stereo_mode = p->radio_opts.rx_stereo_mode;
+		s->radio_opts.rx_soft_mute_db = p->radio_opts.rx_soft_mute_db;
 		s->rds_paging_scan_type = p->rds_paging_scan_type;
 		s->rds_hexrds_file = p->rds_hexrds_file;
 		s->rds_bitstream_file = p->rds_bitstream_file;
@@ -1475,6 +1484,19 @@ static int handle_options(int short_option, int argi, char **argv)
 			return -EINVAL;
 		}
 		break;
+	case OPT_RX_SOFT_MUTE:
+	{
+		char *end;
+		double db = strtod(argv[argi], &end);
+		if (!strcasecmp(argv[argi], "off"))
+			db = 0.0;
+		else if (end == argv[argi] || *end || db < 0.0 || db > 60.0) {
+			fprintf(stderr, "--rx-soft-mute: the most it turns down, 0 .. 60 dB (0 or off: off), not '%s'\n", argv[argi]);
+			return -EINVAL;
+		}
+		st->radio_opts.rx_soft_mute_db = db;
+		break;
+	}
 	case OPT_AFC_MAX:
 		st->afc_max_hz = atof(argv[argi]);
 		if (st->afc_max_hz < 100.0) st->afc_max_hz = 100.0;
@@ -3072,6 +3094,11 @@ next_char:
 				for (k = 0; k < 4 && order[k] != st->radio.opts.rx_stereo_mode; k++);
 				radio_set_stereo_mode(&st->radio, order[(k + 1) % 4]);
 			}
+			goto next_char;
+		case 'u':
+			/* FM soft mute on / off */
+			if (st->rx)
+				radio_set_soft_mute(&st->radio, !st->radio.rx_mute_on);
 			goto next_char;
 		case 'd':
 			/* dump RDS status */
