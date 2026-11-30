@@ -432,6 +432,48 @@ static void test_dc_offset(void)
 	CHECK(off >= on - 4, "the phone 2.09 kHz off: as many received as on frequency");
 }
 
+/* The phase of the dotting: 8 zero crossings one bit apart, each late by e[k] bits (the newest e[7]),
+ * placed between two samples. The bit clock is set at the newest crossing to how late it is
+ * against the grid that fits all 8 best: e[7] - mean(e), plus half a bit (the decision comes half
+ * a bit after the crossing in the middle of a bit). Divided by 7 instead of 8, e[7] - the mean of
+ * the other 7, it is off by (e[7] - mean(e)) / 7. */
+static void test_dotting_phase(void)
+{
+	static const double e[8] = { 0.0, 0.10, -0.05, 0.20, 0.0, -0.10, 0.05, 0.30 };
+	static sample_t samples[2000];
+	amps_t *amps = control_channel();
+	double bit = (double)rate / 10000.0, t = 0.0, mean = 0.0, f = 0.0, expect;
+	int k, n = 0, i, s;
+
+	for (k = 0; k < 8; k++)
+		mean += e[k] / 8.0;
+	for (i = 0; i < 2000; i++)
+		samples[i] = 0.0;
+	/* crossing k at sample t = 3.3 + (k + e[k]) bits: the sample before it -f, the one after 1 - f,
+	 * so the line between them crosses at t; between the crossings +-1 */
+	for (k = 0; k < 8; k++) {
+		int sign = (k & 1) ? -1 : 1;	/* the first crossing from - to + */
+
+		t = 3.3 * bit + (k + e[k]) * bit;
+		s = (int)t;
+		f = t - s;
+		for (; n < s; n++)
+			samples[n] = -sign;
+		samples[n++] = -sign * f;
+		samples[n++] = sign * (1.0 - f);
+	}
+	for (i = 0; i < n; i++)
+		sender_receive(&amps->sender, samples + i, 1, NAN);
+	/* this sample is 1 - f after the newest crossing */
+	expect = 0.5 + (e[7] - mean) + (1.0 - f) / bit;
+	printf("  bit count %.6f, expected %.6f\n", amps->fsk_rx_bitcount, expect);
+	/* the DC filter ahead moves the crossings a little (< 0.01 bit); by 7: 0.035 bit off */
+	CHECK(amps->fsk_rx_sync == FSK_SYNC_DOTTING && fabs(amps->fsk_rx_bitcount - expect) < 0.01,
+		"the dotting sets the clock to the newest crossing against the grid of all 8");
+	dsp_cleanup_sender(amps);
+	free(amps);
+}
+
 /* 48 kHz, 4.8 samples per bit (with whole samples a fifth of the bits was wrong without noise) */
 static void test_rate_48k(void)
 {
@@ -492,6 +534,7 @@ int main(int argc, char *argv[])
 	test_rvc();
 	test_bit_errors();
 	test_dc_offset();
+	test_dotting_phase();
 	test_rate_48k();
 
 	if (failures) {

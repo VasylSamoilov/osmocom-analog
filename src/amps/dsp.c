@@ -175,6 +175,7 @@ static const char *lvm_str(lvm_t *m, char *buf)
 #define CUT_OFF_HIGHPASS	300.0   /* cut off frequency for high pass filter to remove dc level from sound card / sample */
 #define BEST_QUALITY		0.68	/* Best possible RX quality */
 #define FSK_TRACK_GAIN		0.1	/* how far a zero crossing in the middle of a bit pulls the bit clock in a frame */
+#define FSK_DOTTING_CROSSINGS	8	/* zero crossings, one bit apart, that are a dotting */
 #define COMFORT_NOISE		0.02	/* audio level of comfort noise (relative to speech level) */
 /* SAT level thresholds with hysteresis (relative to nominal=1.0) */
 #define SAT_LEVEL_HIGH		0.50	/* threshold to detect SAT (from no SAT state) */
@@ -1051,7 +1052,7 @@ static void fsk_rx_dotting(amps_t *amps, double _elapsed)
 	 */
 	average = 0.0;
 	elapsed = 0.0;
-	for (i = 1; i < 8; i++) {
+	for (i = 1; i < FSK_DOTTING_CROSSINGS; i++) {
 		elapsed += amps->fsk_rx_dotting_elapsed[--pos];
 		offset = elapsed - (double)i;
 		if (offset >= 0.5 || offset <= -0.5) {
@@ -1062,7 +1063,12 @@ static void fsk_rx_dotting(amps_t *amps, double _elapsed)
 		}
 		average += offset;
 	}
-	average /= (double)i;
+	/* The sum of the 7 offsets e0 - e(-i) (e: how late each crossing is against whole bits)
+	 * divided by the 8 crossings is e0 - (the mean of all 8): how late the newest crossing is
+	 * against the bit grid that fits the 8 best (least squares). Divided by 7 it would be e0 -
+	 * the mean of the 7 others, 7 % more jitter (sigma * sqrt(1/7) against sqrt(1/8)) and a phone's
+	 * clock error counted 4 instead of 3.5 bits (SDRangel 7b851c712 changed it to 7). */
+	average /= (double)FSK_DOTTING_CROSSINGS;
 
 	amps->fsk_rx_dotting_life = 12;
 
