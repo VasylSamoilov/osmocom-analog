@@ -14,6 +14,7 @@ libmobile_a_SOURCES = \
 	audio_none.c \
 	msg_fifo.c \
 	afc.c \
+	rx_offset.c \
 	clock_drift.c \
 	clock_ntp_parse.c \
 	clock_ntp.c \

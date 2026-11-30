@@ -131,6 +131,14 @@ typedef struct sdr_chan {
 	double		rx_data_hz;	/* DATA: the signal's half width (Hz) */
 	double		rx_tol_ppm, rx_tol_hz;	/* DATA: the phone's frequency tolerance (its standard) */
 	double		rx_fir_trans;	/* stop - pass (Hz), fixed: the length */
+	/* the demodulated frequency's history in 1 ms bins (sdr_rx_burst_offset()) */
+	float		*rx_off_sum;	/* RX_OFF_BINS sums (Hz), NULL: none kept */
+	int		rx_off_bin;	/* the bin being filled */
+	int		rx_off_in;	/* samples in it */
+	int		rx_off_len;	/* samples per bin */
+	int		rx_off_bins;	/* bins filled, at most RX_OFF_BINS */
+	long long	rx_off_total;	/* bins ever filled */
+	long long	rx_off_last;	/* ... when the last burst was taken */
 } sdr_chan_t;
 
 typedef struct sdr {
@@ -376,6 +384,7 @@ sdr_engine_t *sdr_server_engine(void *inst)
  * speech THD at full deviation -74 dB against -30 dB (test_fm_channel_filter).
  */
 #define RX_FIR_ATTEN	100.0
+#define RX_OFF_BINS	4096	/* the demodulated frequency's history: 1 ms bins (sdr_rx_burst_offset()) */
 #define RX_FIR_TRANS	0.3	/* the transition (stop - pass), factor of the Carson bandwidth / 2 */
 /* our own frequency's uncertainty (ppm) when --sdr-ppm-accuracy is not given:
  * with --sdr-ppm (a calibrated device) and without. docs/SDR-CLOCK-CALIBRATION.md:
@@ -460,12 +469,16 @@ static void rx_fir_log(const sdr_chan_t *ch, int c, double pass, double stop, in
 	const char *why;
 	double own = rx_own_ppm(&why);
 
-	if (ch->rx_shape == SDR_RX_SHAPE_DATA)
+	if (ch->rx_shape == SDR_RX_SHAPE_DATA) {
+		int given = sdr_config && sdr_config->rx_tol_given;
+		double f = fabs(ch->rx_frequency) * 1e-6;
+		double tol = ((given) ? sdr_config->rx_tol_hz : ch->rx_tol_hz) + ((given) ? sdr_config->rx_tol_ppm : ch->rx_tol_ppm) * f;
+
 		LOGP(DSDR, LOGL_INFO, "RX channel %d: linear channel filter (data), flat to +-%.0f Hz: data %.0f Hz + the phone's "
-		     "tolerance %.2f ppm + %.0f Hz + ours %.2f ppm (%s); stopped from +-%.0f Hz, %d taps (delay %.3f ms)\n",
-		     c, pass, ch->rx_data_hz, (sdr_config && sdr_config->rx_tol_given) ? sdr_config->rx_tol_ppm : ch->rx_tol_ppm,
-		     (sdr_config && sdr_config->rx_tol_given) ? sdr_config->rx_tol_hz : ch->rx_tol_hz, own, why,
+		     "tolerance %.0f Hz%s + ours %.0f Hz (%.2f ppm, %s); stopped from +-%.0f Hz, %d taps (delay %.3f ms)\n",
+		     c, pass, ch->rx_data_hz, tol, (given) ? " (--sdr-rx-tolerance)" : "", own * f, own, why,
 		     stop, ch->rx_fir.taps, 1000.0 * resamp_delay(&ch->rx_fir) / rate);
+	}
 	else
 		LOGP(DSDR, LOGL_INFO, "RX channel %d: linear channel filter, flat to +-%.0f Hz, stopped from +-%.0f Hz, %d taps (delay %.3f ms)\n",
 		     c, pass, stop, ch->rx_fir.taps, 1000.0 * resamp_delay(&ch->rx_fir) / rate);
@@ -549,6 +562,11 @@ int sdr_set_rx_shape(void *inst, int channel, int shape, double data_hz, double 
 		ch->rx_shape = SDR_RX_SHAPE_IIR;
 		return -EINVAL;
 	}
+	/* a data channel's bursts give the carrier offset (sdr_rx_burst_offset()) */
+	if (shape == SDR_RX_SHAPE_DATA && !ch->rx_off_sum) {
+		ch->rx_off_len = sdr->samplerate / 1000;
+		ch->rx_off_sum = calloc(RX_OFF_BINS, sizeof(*ch->rx_off_sum));
+	}
 	return 0;
 }
 
@@ -569,6 +587,64 @@ double sdr_rx_channel_delay(void *inst, int channel)
 	if (!sdr || channel < 0 || channel >= sdr->channels || !sdr->chan[channel].rx_fir_on)
 		return 0.0;
 	return resamp_delay(&sdr->chan[channel].rx_fir);
+}
+
+/*
+ * The carrier offset of a burst a decoder received (libmobile/rx_offset.c):
+ * the mean of the demodulated frequency over the burst, plus the channel's
+ * trim. The data signals have no DC (FFSK, Manchester), so the mean is the
+ * carrier's offset. A ring of 1 ms means keeps the last RX_OFF_BINS ms.
+ */
+
+static void rx_off_feed(sdr_chan_t *ch, const sample_t *f, int n)
+{
+	int s;
+
+	for (s = 0; s < n; s++) {
+		if (ch->rx_off_in == 0)
+			ch->rx_off_sum[ch->rx_off_bin] = 0.0f;
+		ch->rx_off_sum[ch->rx_off_bin] += f[s];
+		if (++ch->rx_off_in == ch->rx_off_len) {
+			ch->rx_off_sum[ch->rx_off_bin] /= (float)ch->rx_off_len;
+			ch->rx_off_in = 0;
+			ch->rx_off_bin = (ch->rx_off_bin + 1) % RX_OFF_BINS;
+			if (ch->rx_off_bins < RX_OFF_BINS)
+				ch->rx_off_bins++;
+			ch->rx_off_total++;
+		}
+	}
+}
+
+/* the burst that ended now (the decoder has just decoded it), duration_s
+ * long: its carrier offset (Hz, from the channel's frequency) over its middle
+ * 80 % (the decoder's own delay and the filter's shift the window a little).
+ * 0 or -EINVAL (no history: not a data channel's linear filter, an AM
+ * channel, too short or too long, or the
+ * window overlaps the last burst's: words of one message decoded at once).
+ * Main thread. */
+int sdr_rx_burst_offset(void *inst, int channel, double duration_s, double *hz)
+{
+	sdr_t *sdr = (sdr_t *)inst;
+	sdr_chan_t *ch;
+	int bins, skip, use, i;
+	double sum = 0.0;
+
+	if (!sdr || channel < 0 || channel >= sdr->channels || sdr->chan[channel].am)
+		return -EINVAL;
+	ch = &sdr->chan[channel];
+	/* kept for a data channel's linear filter only (sdr_set_rx_shape()) */
+	if (!ch->rx_off_sum)
+		return -EINVAL;
+	bins = (int)(duration_s * 1000.0);
+	skip = bins / 10;
+	use = bins - 2 * skip;
+	if (use < 5 || bins >= ch->rx_off_bins || ch->rx_off_total - ch->rx_off_last < bins)
+		return -EINVAL;
+	ch->rx_off_last = ch->rx_off_total;
+	for (i = skip; i < skip + use; i++)
+		sum += ch->rx_off_sum[(ch->rx_off_bin - 1 - i + 2 * RX_OFF_BINS) % RX_OFF_BINS];
+	*hz = sum / use + ch->rx_trim;
+	return 0;
 }
 
 static void apply_rx_bandwidth(sdr_t *sdr, int channel);
@@ -2515,6 +2591,8 @@ void sdr_close(void *inst)
 					if (sdr->chan[c].rx_fir_on)
 						resamp_exit(&sdr->chan[c].rx_fir);
 					sdr->chan[c].rx_fir_on = 0;
+					free(sdr->chan[c].rx_off_sum);
+					sdr->chan[c].rx_off_sum = NULL;
 					am_mod_exit(&sdr->chan[c].am_mod);
 					am_demod_exit(&sdr->chan[c].am_demod);
 				}
@@ -2774,7 +2852,7 @@ int sdr_read(void *inst, sample_t **samples, int num, int channels, double *rf_l
 	/* SDR rate IQ from the ring: exactly what num DSP samples need (the
 	 * same for every channel: same rates, same stages), or what is there */
 	__sync_synchronize();
-	avail = ((sdr->thread_read.in - sdr->thread_read.out + sdr->thread_read.buffer_size) % sdr->thread_read.buffer_size) / 2;
+	avail =((sdr->thread_read.in - sdr->thread_read.out + sdr->thread_read.buffer_size) % sdr->thread_read.buffer_size) / 2;
 	if (channels && sdr->use_engine) {
 		/* the channels come from the engine; the raw ring only feeds the
 		 * status and the displays: take what is there */
@@ -2841,8 +2919,11 @@ int sdr_read(void *inst, sample_t **samples, int num, int channels, double *rf_l
 				rf_level_db[c] = NAN;
 			if (ch->am)
 				am_demodulate_complex(&ch->am_demod, samples[c], n, sdr->modbuff, sdr->modbuff_I, sdr->modbuff_Q, sdr->modbuff_carrier);
-			else
+			else {
 				fm_demodulate_complex(&ch->fm_demod, samples[c], n, sdr->modbuff, sdr->modbuff_I, sdr->modbuff_Q);
+				if (ch->rx_off_sum)
+					rx_off_feed(ch, samples[c], n);
+			}
 			sender_t *sender = get_sender_by_empfangsfrequenz(ch->rx_frequency);
 			if (!sender || !n)
 				continue;

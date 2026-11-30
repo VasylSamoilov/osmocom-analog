@@ -17,6 +17,7 @@ noinst_PROGRAMS = \
 	test_v27scrambler \
 	test_channelizer \
 	test_fm_channel_filter \
+	test_rx_offset \
 	test_echo_analysis \
 	test_echo_analysis_edge_cases \
 	test_echo_analysis_final_checkpoint \
@@ -296,6 +297,11 @@ test_fm_channel_filter_LDADD = \
 	$(top_builddir)/src/libchannels/libchannels.a \
 	$(top_builddir)/src/libsample/libsample.a \
 	-lm
+
+# the estimate only (objects of its own, without the SDR glue)
+test_rx_offset_SOURCES = test_rx_offset.c ../libmobile/rx_offset.c
+test_rx_offset_CPPFLAGS = $(AM_CPPFLAGS) -DRX_OFFSET_TEST
+test_rx_offset_LDADD = -lm
 
 test_channelizer_SOURCES = test_channelizer.c
 
