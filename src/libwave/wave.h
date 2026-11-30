@@ -22,6 +22,7 @@ enum wave_container_type {
 	WAVE_CONT_RAW,		/* no header: the samples as raw (sample_raw_t) gives */
 	WAVE_CONT_SDRIQ,	/* SDRangel .sdriq: 2 channels, 16 bit or 24 bit (in 32) */
 	WAVE_CONT_SIGMF,	/* SigMF: <name>.sigmf-meta and <name>.sigmf-data */
+	WAVE_CONT_FLAC,		/* FLAC (libFLAC loaded at run time): 16 or 24 bit, 1..8 channels */
 };
 
 #define WAVE_MAX_CHANNELS	64
