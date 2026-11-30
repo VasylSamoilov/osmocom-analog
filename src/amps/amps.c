@@ -3402,7 +3402,7 @@ int amps_silent_page(const char *number)
 {
 	sender_t *sender;
 	amps_t *amps;
-	transaction_t *trans;
+	transaction_t *trans = NULL;	/* no transceiver: no transaction */
 	uint32_t min1;
 	uint16_t min2;
 
