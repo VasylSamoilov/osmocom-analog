@@ -1,4 +1,7 @@
 
+/* the cut-off of the DC filter ahead of FSK and SAT/ST detection (amps_create(), estate) */
+#define AMPS_RX_DC_CUT_OFF	100.0
+
 void dsp_init(void);
 int dsp_init_sender(amps_t *amps, int tolerant);
 void dsp_cleanup_sender(amps_t *amps);

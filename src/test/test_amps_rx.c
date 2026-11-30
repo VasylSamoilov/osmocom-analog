@@ -185,7 +185,7 @@ static int rate = 96000;
 /* the phone's carrier off by this (Hz) */
 static double offset_hz = 0.0;
 /* the DC filter ahead of the FSK, as amps_create() sets it */
-static double dc_cut_off = CUT_OFF_HIGHPASS_DEFAULT;
+static double dc_cut_off = AMPS_RX_DC_CUT_OFF;
 
 static amps_t *control_channel(void)
 {
@@ -405,7 +405,7 @@ static void test_bit_errors(void)
 }
 
 /* The phone 2.09 kHz off frequency (553-A 2.1.1.2: +-2.5 ppm at 835 MHz), no de-emphasis (a sound
- * card): a constant in the demodulated signal. The DC filter (always) takes it out: as many
+ * card): a constant in the demodulated signal. The DC filter (always, 100 Hz) takes it out: as many
  * registrations received in noise as on frequency. Without it (only with de-emphasis): 156 of 200
  * against 179. */
 static void test_dc_offset(void)
