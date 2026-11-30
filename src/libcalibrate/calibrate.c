@@ -291,6 +291,7 @@ static void *calib_sdr;		/* libsdr instance, the whole band (channels = 0) */
 static int calib_sdr_chunk;	/* its buffer_size: most samples per sdr_read() */
 static int calib_rate;		/* its rate (sleeps while the ring fills) */
 static int calib_ended;		/* the input (an IQ file) has ended */
+static int calib_failed_rate;	/* the rate use_rate() could not set (the stop reason's) */
 
 void calibrate_set_sdr(void *sdr, int buffer_size)
 {
@@ -381,9 +382,51 @@ static int use_rate(calibrate_config_t *config, int rate)
 		return calib_rate;
 	if (config->set_rate(rate) < 0) {
 		LOGP(DSDR, LOGL_ERROR, "Changing the SDR rate to %d S/s failed\n", rate);
+		calib_failed_rate = rate;
 		return -EIO;
 	}
 	return calib_rate;
+}
+
+/* the first reason a run ends early is the one reported */
+static void set_stop(calibrate_result_t *result, int reason, int rate)
+{
+	if (result->stop_reason)
+		return;
+	result->stop_reason = reason;
+	result->stop_rate = rate;
+}
+
+/* a window or a scan ended with -EIO / -ENXIO: the file's end, a rate refused, or no samples */
+static void set_stop_io(calibrate_result_t *result)
+{
+	if (calib_ended)
+		set_stop(result, CALIB_STOP_FILE, 0);
+	else if (calib_failed_rate)
+		set_stop(result, CALIB_STOP_RATE, calib_failed_rate);
+	else
+		set_stop(result, CALIB_STOP_SAMPLES, 0);
+}
+
+const char *calibrate_stop_text(const calibrate_result_t *result, char *buf, int size)
+{
+	switch (result->stop_reason) {
+	case CALIB_STOP_RATE:
+		snprintf(buf, size, "the SDR's rate could not be set to %d S/s", result->stop_rate);
+		break;
+	case CALIB_STOP_REOPEN:
+		snprintf(buf, size, "reopening the SDR at %d S/s failed", result->stop_rate);
+		break;
+	case CALIB_STOP_SAMPLES:
+		snprintf(buf, size, "no samples from the SDR");
+		break;
+	case CALIB_STOP_FILE:
+		snprintf(buf, size, "the IQ file ended");
+		break;
+	default:
+		snprintf(buf, size, "%s", "");
+	}
+	return buf;
 }
 
 /* the narrowest rate (max_rate / 2^k, at least 1 MS/s) whose usable part
@@ -2164,7 +2207,8 @@ static int choose_rate(calibrate_config_t *config, cpu_meter_t *m, int *samplera
 		     config->set_rate ? "changing the rate" : "reopening the SDR");
 		rc = config->set_rate ? config->set_rate(best) : config->reopen(best);
 		if (rc < 0) {
-			LOGP(DSDR, LOGL_ERROR, "Reopening the SDR at %d S/s failed\n", best);
+			LOGP(DSDR, LOGL_ERROR, "%s the SDR at %d S/s failed\n", config->set_rate ? "Setting" : "Reopening", best);
+			calib_failed_rate = best;
 			return rc;
 		}
 		*samplerate = best;
@@ -2226,8 +2270,10 @@ static int calibrate_lte_band(int *samplerate, calibrate_config_t *config, const
 
 	if (n <= 0) {
 		/* the SDR's rate cannot be set: the run ends (not an empty band) */
-		if (n == -EIO)
+		if (n == -EIO) {
+			set_stop(result, CALIB_STOP_RATE, calib_failed_rate);
 			*stop = 1;
+		}
 		free(list);
 		return 0;
 	}
@@ -2251,6 +2297,7 @@ static int calibrate_lte_band(int *samplerate, calibrate_config_t *config, const
 			if (config->reopen(r) < 0) {
 				LOGP(DSDR, LOGL_ERROR, "Reopening the SDR at %d S/s failed\n", r);
 				free(list);
+				set_stop(result, CALIB_STOP_REOPEN, r);
 				*stop = 1;
 				return -EIO;
 			}
@@ -2311,6 +2358,7 @@ static int calibrate_lte_band(int *samplerate, calibrate_config_t *config, const
 			continue;
 		int rc = measure_window_lte(lte_max, config, centre, ents, k, result, prior_ppm(result, config));
 		if (rc == -EIO) {
+			set_stop_io(result);
 			*stop = 1;
 			break;
 		}
@@ -2372,6 +2420,7 @@ int calibrate_auto(int samplerate, calibrate_config_t *config, calibrate_result_
 
 	memset(result, 0, sizeof(*result));
 	result->samplerate = samplerate;
+	calib_failed_rate = 0;
 	if (capacity < 1 && any_gsm) {
 		LOGP(DSDR, LOGL_ERROR, "%d S/s is too narrow for a GSM channel\n", samplerate);
 		return -EINVAL;
@@ -2415,6 +2464,7 @@ int calibrate_auto(int samplerate, calibrate_config_t *config, calibrate_result_
 		if (n == -EIO) {
 			/* the SDR's rate cannot be set: the run ends */
 			free(list);
+			set_stop(result, CALIB_STOP_RATE, calib_failed_rate);
 			stop = 1;
 			break;
 		}
@@ -2472,6 +2522,7 @@ int calibrate_auto(int samplerate, calibrate_config_t *config, calibrate_result_
 			} else if (rc == -ENXIO) {
 				/* the rate could not be set: no cells written */
 				k = 0;
+				set_stop(result, CALIB_STOP_RATE, calib_failed_rate);
 				stop = 1;
 				break;
 			} else if (rc < 0 && rc != -EIO)
@@ -2480,6 +2531,7 @@ int calibrate_auto(int samplerate, calibrate_config_t *config, calibrate_result_
 			if (k)
 				result->windows++;
 			if (rc == -EIO) {
+				set_stop_io(result);
 				stop = 1;
 				break;
 			}
@@ -2487,6 +2539,7 @@ int calibrate_auto(int samplerate, calibrate_config_t *config, calibrate_result_
 			if (meter.done && !meter.applied) {
 				meter.applied = 1;
 				if (choose_rate(config, &meter, &samplerate, start_info, list, n) < 0) {
+					set_stop(result, config->set_rate ? CALIB_STOP_RATE : CALIB_STOP_REOPEN, calib_failed_rate);
 					stop = 1;
 					break;
 				}
@@ -2532,6 +2585,8 @@ int calibrate_auto(int samplerate, calibrate_config_t *config, calibrate_result_
 	result->cpu_per_channel = meter.per_channel;
 	result->cpu_transport = meter.transport;
 	spec_exit();
+	if (calib_ended)
+		set_stop(result, CALIB_STOP_FILE, 0);
 	evaluate(result, config);
 	if (!result->time_to_result)
 		result->time_to_result = now_sec() - t_start;
