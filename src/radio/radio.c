@@ -70,10 +70,17 @@
 #define RX_BLEND_CNR_STEREO	42.0
 #define RX_BLEND_CNR_MONO	35.0
 #define RX_BLEND_CNR_HF_MONO	38.5	/* highblend: the difference above 3 kHz gone */
-#define RX_BLEND_HYST_DB	1.0
-#define RX_BLEND_ATTACK_S	0.1
-#define RX_BLEND_HOLD_S		3.0
-#define RX_BLEND_RELEASE_S	2.0
+/* The controls' timing: NXP TEF668X (car radio tuner) defaults, User Manual
+ * Rev. 1.6, cmd 40/60/70 'slow' attack and decay; first order, no hold, no
+ * hysteresis (it has neither). Before: one timing for all, 0.1 s attack, a
+ * 3 s hold, 2 s release, 1 dB hysteresis: the soft mute came back in ~3.7 s
+ * (the TEF's in 0.5 s). */
+#define RX_STEREO_ATTACK_S	1.0	/* stereo blend (cmd 60) */
+#define RX_STEREO_RELEASE_S	4.0
+#define RX_HIBLEND_ATTACK_S	0.5	/* high blend (cmd 70) */
+#define RX_HIBLEND_RELEASE_S	2.0
+#define RX_MUTE_ATTACK_S	0.12	/* soft mute (cmd 40) */
+#define RX_MUTE_RELEASE_S	0.5
 /* FM soft mute: below RX_SOFT_MUTE_START the audio is turned down by what the
  * hiss rose (so the hiss stays at its level there), at most --rx-soft-mute.
  * Measured (ideal BS.450 TX, white noise at the CNR in 200 kHz, our RX, mono,
@@ -83,8 +90,7 @@
  * (17), 10 -36.0 (111), 9 -32.1 (754), 8 -26.9 (2760), 6 -18.1. Mono
  * reception (flat to +-81 kHz, the threshold ~2 dB lower): 15 -42.1, 13
  * -40.1, 12 -39.1, 11 -38.0, 10 -37.0, 9 -35.8 (9), 8 -34.2 (107), 7 -31.4
- * (634), 6 -27.8 (1963), 5 -23.3. The control: the blend's attack, hold,
- * release and hysteresis. */
+ * (634), 6 -27.8 (1963), 5 -23.3. */
 #define RX_SOFT_MUTE_DEFAULT_DB	20.0
 #define RX_SOFT_MUTE_START	15.0
 #define RX_SOFT_MUTE_POINTS	8
@@ -95,29 +101,13 @@ static const double rx_soft_mute_narrow[RX_SOFT_MUTE_POINTS][2] = {
 	{ 15.0, 0.0 }, { 13.0, 2.0 }, { 11.0, 4.1 }, { 9.0, 6.3 }, { 8.0, 7.9 }, { 7.0, 10.7 }, { 6.0, 14.3 }, { 5.0, 18.8 },
 };
 
-/* The effective CNR of the blend and the soft mute (c, the hold *hold): down
- * toward a worse CNR in RX_BLEND_ATTACK_S; up only after the CNR was better by
- * more than RX_BLEND_HYST_DB for RX_BLEND_HOLD_S, then within
- * RX_BLEND_RELEASE_S. Before, the hold restarted only below c, which follows
- * the estimate's dips: in a long bad spell the estimate lies just above c and
- * the hold ran out, so the return of a good signal went up at once. */
-static double radio_cnr_control(double c, double *hold, double cnr, double dt)
+/* An effective CNR (c) following the estimate: toward a worse one with the
+ * attack time constant, toward a better one with the release's (first order) */
+static double radio_cnr_control(double c, double cnr, double dt, double attack, double release)
 {
-	double a;
+	double a = dt / ((cnr < c) ? attack : release);
 
-	if (cnr < c) {
-		a = dt / RX_BLEND_ATTACK_S;
-		c += ((a > 1.0) ? 1.0 : a) * (cnr - c);
-		*hold = RX_BLEND_HOLD_S;
-	} else if (cnr - RX_BLEND_HYST_DB <= c) {
-		*hold = RX_BLEND_HOLD_S;	/* not better: the hold starts again */
-	} else if (*hold > 0.0) {
-		*hold -= dt;
-	} else {
-		a = dt / RX_BLEND_RELEASE_S;
-		c += ((a > 1.0) ? 1.0 : a) * (cnr - RX_BLEND_HYST_DB - c);
-	}
-	return c;
+	return c + ((a > 1.0) ? 1.0 : a) * (cnr - c);
 }
 
 /* the attenuation (dB, >= 0) at an effective CNR, at most max_db; wide: the
@@ -1364,7 +1354,6 @@ void radio_set_soft_mute(radio_t *radio, int on)
 		return;
 	radio->rx_mute_on = on;
 	radio->rx_mute_cnr = RX_SOFT_MUTE_START;
-	radio->rx_mute_hold = 0.0;
 	LOGP(DRADIO, LOGL_NOTICE, "FM soft mute: %s\n", on ? "on" : "off");
 }
 
@@ -2016,7 +2005,6 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 	radio->clip_level = clip_level;
 	radio->stereo = stereo;
 	radio->rx_input_snr_db = -1.0;
-	radio->rx_blend_hold = RX_BLEND_HOLD_S;
 	radio->rds = rds;
 	radio->rds2 = rds2;
 	radio->sca_67k = sca_67k;
@@ -2203,7 +2191,7 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 	/* FM stereo: the blend at the audio rate (radio_hb_process()) */
 	if (modulation == MODULATION_FM && stereo)
 		radio_hb_init(radio);
-	radio->rx_blend_cnr = RX_BLEND_CNR_MONO;
+	radio->rx_blend_cnr = radio->rx_hiblend_cnr = RX_BLEND_CNR_MONO;
 	/* soft mute: none until the CNR is known */
 	radio->rx_mute_cnr = RX_SOFT_MUTE_START;
 	radio->rx_mute_gain = radio->rx_mute_target = 1.0;
@@ -3437,17 +3425,16 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 			if (radio->rx_cnr_log >= radio->signal_samplerate) {
 				radio->rx_cnr_log = 0;
 				if (radio->rx_mute_on)
-					LOGP(DRADIO, LOGL_INFO, "RX quality: CNR %.1f dB, soft mute %.1f dB (its CNR %.1f, hold %.1f s)\n", radio->rx_cnr.cnr_db,
-					     20.0 * log10(radio->rx_mute_target), radio->rx_mute_cnr, radio->rx_mute_hold);
+					LOGP(DRADIO, LOGL_INFO, "RX quality: CNR %.1f dB, soft mute %.1f dB (its CNR %.1f)\n", radio->rx_cnr.cnr_db,
+					     20.0 * log10(radio->rx_mute_target), radio->rx_mute_cnr);
 				else
 					LOGP(DRADIO, LOGL_INFO, "RX quality: CNR %.1f dB\n", radio->rx_cnr.cnr_db);
 			}
-			/* soft mute: the control (the blend's dynamics: down in 0.1 s,
-			 * up after a 3 s hold within 2 s, 1 dB hysteresis); the gain is
-			 * ramped at the audio rate */
+			/* soft mute: the control (RX_MUTE_*: down 120 ms, up 500 ms);
+			 * the gain is ramped at the audio rate */
 			if (radio->rx_mute_on && radio->rx_cnr.cnr_db >= 0.0) {
 				double dt = (double)signal_num / radio->signal_samplerate, cnr = radio->rx_cnr.cnr_db;
-				double c = radio_cnr_control(radio->rx_mute_cnr, &radio->rx_mute_hold, cnr, dt);
+				double c = radio_cnr_control(radio->rx_mute_cnr, cnr, dt, RX_MUTE_ATTACK_S, RX_MUTE_RELEASE_S);
 
 				/* above the start it does nothing: no need to follow higher */
 				if (c > RX_SOFT_MUTE_START)
@@ -3665,7 +3652,7 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 					dbg_accum = 0.0;
 					LOGP(DRADIO, LOGL_DEBUG,
 					     "Stereo PLL: mag=%.4f avg=%.4f freq_err=%.1fHz pll_lock=%d "
-					     "stereo=%d blend=%.0f%% hf=%.0f%% cnr=%.1fdB eff=%.1fdB hold=%.1fs "
+					     "stereo=%d blend=%.0f%% hf=%.0f%% cnr=%.1fdB eff=%.1fdB hf eff=%.1fdB "
 					     "above=%.0fms below=%.0fms cooldown=%.0fms\n",
 					     pilot_mag,
 					     radio->rx_pilot_mag_avg,
@@ -3676,7 +3663,7 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 					     radio->rx_blend_hi * 100.0,
 					     radio->rx_cnr.cnr_db,
 					     radio->rx_blend_cnr,
-					     (radio->rx_blend_hold > 0.0) ? radio->rx_blend_hold : 0.0,
+					     radio->rx_hiblend_cnr,
 					     radio->rx_pilot_above_samples / radio->signal_samplerate * 1000.0,
 					     radio->rx_pilot_below_samples / radio->signal_samplerate * 1000.0,
 					     (radio->rx_pilot_cooldown > 0.0 ? radio->rx_pilot_cooldown : 0.0) / radio->signal_samplerate * 1000.0);
@@ -3750,25 +3737,29 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 			 * mono mode and while the CNR is not known yet */
 			{
 				double dt = (double)signal_num / radio->signal_samplerate, cnr = radio->rx_cnr.cnr_db;
-				double c = radio->rx_blend_cnr, lo, hi;
+				double c = radio->rx_blend_cnr, ch = radio->rx_hiblend_cnr, lo, hi;
 				int mode = radio->opts.rx_stereo_mode;
 
 				if (!radio->rx_pilot_locked || radio->rx_forced_mono || mode == RX_STEREO_MONO || (mode != RX_STEREO_FULL && cnr < 0.0)) {
 					lo = hi = 0.0;
-					c = RX_BLEND_CNR_MONO;	/* from mono again, after the hold */
-					radio->rx_blend_hold = RX_BLEND_HOLD_S;
+					c = ch = RX_BLEND_CNR_MONO;	/* from mono again */
 				} else if (mode == RX_STEREO_FULL) {
 					lo = hi = 1.0;	/* full stereo whenever the pilot is locked, no blend */
 				} else {
-					c = radio_cnr_control(c, &radio->rx_blend_hold, cnr, dt);
+					/* the stereo blend (the difference below 3 kHz, all of it
+					 * in blend mode) and the high blend each with its timing */
+					c = radio_cnr_control(c, cnr, dt, RX_STEREO_ATTACK_S, RX_STEREO_RELEASE_S);
+					ch = radio_cnr_control(ch, cnr, dt, RX_HIBLEND_ATTACK_S, RX_HIBLEND_RELEASE_S);
 					lo = (c - RX_BLEND_CNR_MONO) / (RX_BLEND_CNR_STEREO - RX_BLEND_CNR_MONO);
-					hi = (c - RX_BLEND_CNR_HF_MONO) / (RX_BLEND_CNR_STEREO - RX_BLEND_CNR_HF_MONO);
+					hi = (ch - RX_BLEND_CNR_HF_MONO) / (RX_BLEND_CNR_STEREO - RX_BLEND_CNR_HF_MONO);
 					lo = (lo < 0.0) ? 0.0 : (lo > 1.0) ? 1.0 : lo;
 					hi = (hi < 0.0) ? 0.0 : (hi > 1.0) ? 1.0 : hi;
-					if (mode == RX_STEREO_BLEND)
+					/* above 3 kHz never more stereo than below */
+					if (mode == RX_STEREO_BLEND || hi > lo)
 						hi = lo;
 				}
 				radio->rx_blend_cnr = c;
+				radio->rx_hiblend_cnr = ch;
 				radio->rx_blend_lo = lo;
 				radio->rx_blend_hi = hi;
 				radio->rx_stereo_blend = lo;
