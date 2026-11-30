@@ -210,6 +210,8 @@ int sdr_engine_tx_step(const sdr_engine_t *e);
 int sdr_engine_group_read(sdr_group_t *g, sample_t **out_i, sample_t **out_q, int num);
 int sdr_engine_group_write(sdr_group_t *g, sample_t **in_i, sample_t **in_q, int num);
 int sdr_engine_group_tosend(sdr_group_t *g);
+/* RX rows not read yet: the most of any group (an IQ file's end waits for 0) */
+int sdr_engine_rx_pending(sdr_engine_t *e);
 
 /* program side on a view (in-process: the group's port; a client of the
  * backend: its mapped view). attach checks the view (magic, version, sizes

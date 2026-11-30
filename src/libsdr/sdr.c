@@ -3109,6 +3109,12 @@ void sdr_server_poll(void *inst)
 		sdr->thread_read.out = (out + 2 * take) % sdr->thread_read.buffer_size;
 		sdr_status_rx_accumulate(sdr->rx_lin, take);
 	}
+	/* an IQ file: played out when all of it is in, the raw ring is empty
+	 * (above) and every group's rows are read (the programs read them
+	 * from their ports, not through sdr_read) */
+	if (rx_file_all_in && !rx_file_drained && sdr->use_engine && !sdr->use_client
+	 && sdr_engine_rx_pending(&sdr->engine) == 0)
+		rx_file_drained = 1;
 	if (sdr_rx_overflow) {
 		LOGP(DSDR, LOGL_ERROR, "SDR RX overflow!\n");
 		sdr_rx_overflow = 0;

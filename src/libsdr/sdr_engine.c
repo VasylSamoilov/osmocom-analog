@@ -978,3 +978,21 @@ int sdr_engine_group_tosend(sdr_group_t *g)
 {
 	return sdr_port_tosend(&g->port);
 }
+
+int sdr_engine_rx_pending(sdr_engine_t *e)
+{
+	int j, n, most = 0;
+
+	pthread_mutex_lock(&e->lock);
+	for (j = 0; j < SDR_ENGINE_MAX_GROUPS; j++) {
+		sdr_group_t *g = e->groups[j];
+
+		if (!g || !g->port.n_rx)
+			continue;
+		n = sdr_ring_fill(&g->port.rx);
+		if (n > most)
+			most = n;
+	}
+	pthread_mutex_unlock(&e->lock);
+	return most;
+}
