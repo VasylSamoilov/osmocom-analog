@@ -1535,8 +1535,8 @@ static void fvc_order_resume(amps_t *amps, transaction_t *trans, enum amps_trans
  * when it ends. Two detectors show it: the slow one (amps_rx_signaling_tone(), 6 blocks of 66.7 ms:
  * measured 355-422 ms after the phone turns the tone on, so most of a flash) times and classifies
  * it; the fast one (the gate, amps_rx_st_gate(), 2 blocks of 20 ms: mean 36 ms, at most 46) only holds the
- * orders. The order goes when both are off; a gate the slow detector never confirms (a blip) lets
- * the order go when it closes. One whose message has started is sent to its end; the order that
+ * orders. The order goes when both are off; a gate the slow detector never confirms lets the order
+ * go when it closes (a blip) or 0.5 s after it opened (st_gate_timeout()). One whose message has started is sent to its end; the order that
  * still ends a flash is one started up to 65 ms before the tone (the SDR's TX buffer, -b 50 ms, and
  * the dotting, sync and first word, 15 ms) to the gate's onset after it (at most 46 ms). Measured
  * (test_amps_states, the DSP): audits every 150 ms killed 200 of 200 flashes with the slow detector
@@ -1578,6 +1578,29 @@ int amps_st_gate_wanted(amps_t *amps)
 	return trans && trans_task_state(trans) == TRANS_CALL;
 }
 
+/*
+ * A gate the slow detector does not confirm in time is not a signaling tone (a weak 10 kHz tone or
+ * noise above the fast detector's thresholds, level 0.15 quality 0.70, below the slow one's, 0.20
+ * 0.80): the orders go. The slow detector needs 6 blocks of 66.7 ms with the tone (SIG_DETECT_COUNT):
+ * at most 7 blocks, 467 ms, after the tone starts (the first block barely touched); measured
+ * 355-422 ms (test_amps_states). The gate opens 20 ms after the tone at the earliest (2 blocks of
+ * 20 ms, the first partly). So the slow detector confirms a real tone at most 447 ms after the gate
+ * opens; with margin 500 ms. A flash is not affected: the slow detector times it from its own start.
+ */
+#define ST_GATE_CONFIRM_TIME	0,500000
+
+static void st_gate_timeout(void *data)
+{
+	transaction_t *trans = data;
+	amps_t *amps = trans->amps;
+
+	if (!trans->st_gate || trans->st_start_time != 0.0)
+		return;
+	LOGP_CHAN(DAMPS, LOGL_NOTICE, "Signaling tone of the fast detector not confirmed by the slow one within 0.5 s: not a tone, the orders go\n");
+	trans->st_gate = 0;
+	fvc_order_release_hold(amps, trans);
+}
+
 /* the fast ST detector: the tone on holds the orders not started yet (fvc_order_hold()); off,
  * they go unless the slow detector still shows it. As amps_rx_signaling_tone(): a tone without SAT
  * is not taken (553-A 3.6.4). */
@@ -1592,10 +1615,13 @@ void amps_rx_st_gate(amps_t *amps, int tone)
 			return;
 		LOGP_CHAN(DAMPS, LOGL_DEBUG, "Signaling tone seen by the fast detector: orders wait\n");
 		trans->st_gate = 1;
+		osmo_timer_setup(&trans->st_gate_timer, st_gate_timeout, trans);
+		osmo_timer_schedule(&trans->st_gate_timer, ST_GATE_CONFIRM_TIME);
 		return;
 	}
 	if (!trans->st_gate)
 		return;
+	osmo_timer_del(&trans->st_gate_timer);
 	trans->st_gate = 0;
 	LOGP_CHAN(DAMPS, LOGL_DEBUG, "Signaling tone off for the fast detector%s\n",
 		(trans->st_start_time == 0.0) ? " (the slow one did not see it)" : "");

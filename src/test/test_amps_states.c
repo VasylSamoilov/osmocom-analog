@@ -815,11 +815,14 @@ static double flash_gauss(void)
 	return sqrt(-2.0 * log(u1)) * cos(2.0 * M_PI * u2);
 }
 
+/* the level of the tone (of the 8 kHz deviation) */
+static double flash_st_level = 1.0;
+
 /* a voice channel with a call, its DSP, SAT received; the tone [st_on, st_on + st_len) (the phone
  * ends it at a kill), orders: audits at audit_first + k * audit_period (period 0: one) until end */
 static void flash_run(double st_on, double st_len, double audit_first, double audit_period, double end, struct flash_run *r)
 {
-	const double sat_amp = 2000.0 / 2900.0, st_amp = 8000.0 / 2900.0, noise = 0.05 * 8000.0 / 2900.0;
+	const double sat_amp = 2000.0 / 2900.0, st_amp = flash_st_level * 8000.0 / 2900.0, noise = 0.05 * 8000.0 / 2900.0;
 	amps_t *d = calloc(1, sizeof(*d));
 	transaction_t *t;
 	sample_t spl[FLASH_BLOCK];
@@ -835,7 +838,10 @@ static void flash_run(double st_on, double st_len, double audit_first, double au
 	r->slow_onset = r->gate_onset = -1.0;
 	d->sender.samplerate = FLASH_RATE;
 	d->sender.kanal = "357";
-	display_measurements_init(&d->sender.dispmeas, FLASH_RATE, d->sender.kanal);
+	/* not display_measurements_init(): it links the channel into the display's list for good, a
+	 * channel freed after each run left the list pointing into freed memory (the display is set up
+	 * by the voice channel of setup(); the measurements of a run are not freed) */
+	d->sender.dispmeas.kanal = d->sender.kanal;
 	d->chan_type = CHAN_TYPE_VC;
 	d->sat = 0;
 	d->si.vmac = 4;
@@ -1013,6 +1019,25 @@ static void test_flash_dsp(void)
 	}
 	printf("  FLASHSTAT an 80 ms blip, the audit 70 ms into it: %d of 20 held to its end and sent, no flash\n", k);
 	CHECK(k == 20, "a blip: the order waits for its end, then goes; no flash");
+
+	/* a steady weak 10 kHz tone (level 0.17: the fast detector's threshold is 0.15, the slow one's
+	 * 0.20), the audit 100 ms into it: it waits 0.5 s from the gate, then goes; no flash */
+	k = 0;
+	flash_st_level = 0.17;
+	for (n = 0; n < 20; n++) {
+		double on = 0.8 + random() / 2147483648.0 * 0.15;
+
+		flash_run(on, 10.0, on + 0.100, 0.0, on + 1.5, &r);
+		if (n == 0)
+			printf("  FLASHSTAT a steady weak tone: the gate at %.0f ms, the slow detector %s, the order at %.0f ms\n",
+				r.gate_onset * 1000.0, (r.slow_onset < 0.0) ? "never" : "sees it", r.orders ? r.first_order * 1000.0 : -1.0);
+		if (r.gate_onset >= 0.0 && r.slow_onset < 0.0 && r.orders == 1 && !r.valid
+		 && r.first_order >= r.gate_onset + 0.495 && r.first_order < r.gate_onset + 0.530)
+			k++;
+	}
+	flash_st_level = 1.0;
+	printf("  FLASHSTAT a steady weak tone, only the fast detector sees it: %d of 20 orders sent 0.5 s after the gate, no flash\n", k);
+	CHECK(k == 20, "a tone only the fast detector sees: the order goes 0.5 s after the gate; no flash");
 
 	loglevel = saved_loglevel;
 }
