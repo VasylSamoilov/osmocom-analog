@@ -1677,8 +1677,9 @@ const char *flex_print_message(const char *message, int message_length)
 	int i, pos;
 
 	for (i = 0, pos = 0; i < message_length; i++) {
-		if (message[i] >= 0 && message[i] <= 31)
-			sym = ctrl_names[(int)message[i]];
+		/* as a byte: char is unsigned on ARM (the >= 0 test was always true there) */
+		if ((unsigned char)message[i] <= 31)
+			sym = ctrl_names[(unsigned char)message[i]];
 		else if (message[i] == 127)
 			sym = del_name;
 		else {
