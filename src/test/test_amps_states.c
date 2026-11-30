@@ -20,6 +20,7 @@
 #include "../amps/amps.h"
 #include "../amps/frame.h"
 #include "../amps/dsp.h"
+#include "../libtime/get_time.h"
 
 /* what amps_main.c gives the AMPS library */
 const int tacs = 0;
@@ -179,6 +180,53 @@ static void test_call(void)
 	CHECK(trans->st_start_time != 0.0, "the tone during the order is timed as in the call");
 }
 
+/* TIA/EIA-553-A 2.6.4.4 (PDF p.75 [printed 59]): an order received while the phone sends a flash ends the flash, the
+ * flash is then not valid (on air: audits back to back, the user's flash never came). In the call an
+ * order waits while the phone's signaling tone is on, and goes at its end. One whose message has
+ * started is sent to its end. On the sample clock (the flash timed as 400 ms). */
+static void test_flash_order_wait(void)
+{
+	printf("Orders in the conversation while the phone sends its signaling tone\n");
+	sample_clock_set_start(1000.0);
+	sample_clock_start();
+	setup(TRANS_CALL);
+	amps_rx_signaling_tone(vc, 1, 1.0);	/* the flash starts */
+	CHECK(amps_audit_order(NUMBER) == 0, "audit taken during the flash");
+	send_frames();
+	CHECK(trans->state == TRANS_CALL_AUDIT && !went_through[TRANS_CALL_AUDIT_SEND] && vc->dsp_mode == DSP_MODE_AUDIO_RX_AUDIO_TX,
+		"it waits: not sent, voice on the FVC");
+	sample_clock_advance(38400, 96000);	/* 400 ms */
+	amps_rx_signaling_tone(vc, 0, 1.0);	/* the flash ends */
+	CHECK(vc->dsp_mode == DSP_MODE_AUDIO_RX_FRAME_TX, "at the end of the flash it goes");
+	send_frames();
+	CHECK(went_through[TRANS_CALL_AUDIT_SEND] && trans->state == TRANS_CALL && vc->dsp_mode == DSP_MODE_AUDIO_RX_AUDIO_TX,
+		"sent, back to the call");
+
+	/* Send Called-Address the same way */
+	amps_rx_signaling_tone(vc, 1, 1.0);
+	CHECK(amps_send_called_address(NUMBER) == 0, "send called-address taken during the tone");
+	send_frames();
+	CHECK(!went_through[TRANS_CALL_DIGITS_REQUEST_SEND], "Order 8 waits for the end of the tone");
+	sample_clock_advance(38400, 96000);
+	amps_rx_signaling_tone(vc, 0, 1.0);
+	send_frames();
+	CHECK(went_through[TRANS_CALL_DIGITS_REQUEST_SEND] && trans->state == TRANS_CALL, "then it is sent");
+
+	/* an order whose message has started goes to its end */
+	CHECK(amps_audit_order(NUMBER) == 0, "audit taken");
+	{
+		char bits[2000];
+
+		amps_encode_frame_fvc(vc, bits);
+	}
+	CHECK(trans->state == TRANS_CALL_AUDIT_SEND, "its message started");
+	amps_rx_signaling_tone(vc, 1, 1.0);
+	send_frames();
+	CHECK(trans->state == TRANS_CALL, "the tone came on while it was sent: sent to its end");
+	sample_clock_advance(38400, 96000);
+	amps_rx_signaling_tone(vc, 0, 1.0);
+}
+
 int main(void)
 {
 	dsp_init();
@@ -190,6 +238,7 @@ int main(void)
 	test_alert_wait();
 	test_call();
 	test_busy();
+	test_flash_order_wait();
 
 	if (failures) {
 		printf("%d check(s) failed\n", failures);

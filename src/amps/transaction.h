@@ -108,6 +108,7 @@ typedef struct transaction {
 	struct amps		*prekey_vc;		/* voice channel keyed before the designation, not yet in use */
 	int			release_cause;		/* the network released during the designation: release on the VC */
 	int			order_confirmed;	/* the mobile confirmed the order while it was still being sent */
+	int			order_held;		/* an FVC order waits while the mobile's ST is on in Conversation */
 	int			dtx;			/* if set, DTX is used with this call */
 	double			st_start_time;		/* time when ST was first detected */
 	double			flash_time;		/* time when last flash was detected (for auto Order 8) */

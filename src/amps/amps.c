@@ -481,7 +481,8 @@ static void flash_timer_callback(void *data);
  * - FIFO "flashtest,<list>": a new list, from its first entry;
  * - FIFO "orderburst,<number>,<seconds>": audit orders back to back for that long, at most 4 s (a
  *   flash in it: a valid order received while processing a flash ends it, the flash is not valid,
- *   2.6.4.4 PDF p.75 [59]); an Order 8 due waits for the end of the burst;
+ *   2.6.4.4 PDF p.75 [59]); the audits are not held for the phone's signaling tone (they are the
+ *   probe), an Order 8 due waits for the end of the burst;
  * - every event is logged with "FLASHTEST" and its time after the end of the last flash.
  */
 #define FLASH_TEST_MAX	32
@@ -904,6 +905,8 @@ static void amps_release(transaction_t *trans, uint8_t cause)
  * Conversation (2.6.4.4). The order interrupts that task only on the forward channel: the
  * mobile's signaling tone (alert confirmation, answer, flash, release) and the timers keep their
  * meaning in it, and win over the order. When the order is sent, the task goes on.
+ * The orders only sent in Conversation (Send Called-Address, Disable DTMF, PCI, Parameter Update,
+ * Serial Number, Local Control) are orders of that task too: they go back to it themselves.
  */
 static int fvc_order_state(enum amps_trans_state state)
 {
@@ -916,6 +919,38 @@ static int fvc_order_state(enum amps_trans_state state)
 	case TRANS_CALL_FLASH_INFO_SEND:
 	case TRANS_CALL_MWI:
 	case TRANS_CALL_MWI_SEND:
+	case TRANS_CALL_DIGITS_REQUEST:
+	case TRANS_CALL_DIGITS_REQUEST_SEND:
+	case TRANS_CALL_DISABLE_DTMF:
+	case TRANS_CALL_DISABLE_DTMF_SEND:
+	case TRANS_CALL_PCI_QUERY:
+	case TRANS_CALL_PCI_QUERY_SEND:
+	case TRANS_CALL_PARAM_UPDATE:
+	case TRANS_CALL_PARAM_UPDATE_SEND:
+	case TRANS_CALL_ESN_REQUEST:
+	case TRANS_CALL_ESN_REQUEST_SEND:
+	case TRANS_CALL_LOCAL_CONTROL:
+	case TRANS_CALL_LOCAL_CONTROL_SEND:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* an FVC order being sent (its message started) */
+static int fvc_order_sending(enum amps_trans_state state)
+{
+	switch (state) {
+	case TRANS_CALL_AUDIT_SEND:
+	case TRANS_CALL_CHANGE_POWER_SEND:
+	case TRANS_CALL_FLASH_INFO_SEND:
+	case TRANS_CALL_MWI_SEND:
+	case TRANS_CALL_DIGITS_REQUEST_SEND:
+	case TRANS_CALL_DISABLE_DTMF_SEND:
+	case TRANS_CALL_PCI_QUERY_SEND:
+	case TRANS_CALL_PARAM_UPDATE_SEND:
+	case TRANS_CALL_ESN_REQUEST_SEND:
+	case TRANS_CALL_LOCAL_CONTROL_SEND:
 		return 1;
 	default:
 		return 0;
@@ -978,6 +1013,44 @@ static void fvc_order_resume(amps_t *amps, transaction_t *trans, enum amps_trans
 		return;
 	LOGP_CHAN(DAMPS, LOGL_INFO, "The order cut short goes again (%s)\n", trans_short_state_name(order));
 	fvc_order_start(amps, trans, order);
+}
+
+/*
+ * In Conversation an order waits while the phone's signaling tone is on: TIA/EIA-553-A 2.6.4.4
+ * (PDF p.75 [59]): "If a valid order (one that is not ignored) is received while processing a flash, the
+ * flash shall be terminated immediately and the order shall be processed. Flashes so terminated
+ * are not considered valid." On air (2026-11-30) audit orders back to back while the user pressed
+ * SEND: no flash came at all. The ST is on for a flash (400 ms) or a release (1.8 s); the order goes
+ * when it ends (amps_rx_signaling_tone()). One whose message has started when the ST comes on is
+ * sent to its end: the ST is detected some 130 ms after the phone turns it on (on air: 0.27 s of a
+ * 0.4 s flash), an order lasts 103 ms (11 words), it was received before the ST was seen.
+ * Returns 1 when the order waits (the FVC goes back to voice until then).
+ */
+static int fvc_order_hold(amps_t *amps, transaction_t *trans)
+{
+	/* TEST ONLY: the order burst of --flash-test is the probe of an order during a flash */
+	if (flash_test.burst_until != 0.0)
+		return 0;
+	if (!fvc_order_state(trans->state) || fvc_order_sending(trans->state)
+	 || trans_task_state(trans) != TRANS_CALL || trans->st_start_time == 0.0)
+		return 0;
+	if (!trans->order_held)
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Order waits: the phone sends its signaling tone (a flash, 553-A 2.6.4.4: an order would end it)\n");
+	trans->order_held = 1;
+	amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
+	return 1;
+}
+
+/* the ST is off: an order waiting for it goes */
+static void fvc_order_release_hold(amps_t *amps, transaction_t *trans)
+{
+	if (!trans->order_held)
+		return;
+	trans->order_held = 0;
+	if (!fvc_order_state(trans->state))
+		return;
+	LOGP_CHAN(DAMPS, LOGL_INFO, "The signaling tone is off, the order that waited goes\n");
+	amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_FRAME_TX, 0);
 }
 
 /* the tasks an order may interrupt: ringing_only for one the mobile ignores while waiting for
@@ -1080,9 +1153,12 @@ void amps_rx_signaling_tone(amps_t *amps, int tone, double quality)
 						call_up_release(trans->callref, CAUSE_NORMAL);
 					destroy_transaction(trans);
 					amps_go_idle(amps);
+					break;
 				} else {
 					LOGP_CHAN(DAMPS, LOGL_NOTICE, "ST Pulse too short (%.4f s) - ignored\n", duration);
 				}
+				/* the call goes on: an order that waited for the ST to end goes */
+				fvc_order_release_hold(amps, trans);
 			}
 		}
 		break;
@@ -5202,6 +5278,9 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 
 	trans = amps->trans_list;
 	if (!trans)
+		return NULL;
+
+	if (fvc_order_hold(amps, trans))
 		return NULL;
 
 	switch (trans->state) {
