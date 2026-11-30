@@ -123,6 +123,14 @@ typedef struct sdr_chan {
 	double		rx_trim;	/* RX frequency trim of the demodulator (Hz), set by the decoder */
 	double		rx_bandwidth_req;	/* RX channel filter asked by the decoder (Hz), 0 = not asked (Carson) */
 	double		rx_bandwidth;	/* RX channel filter set (Hz), 0 = never changed */
+	/* FM: the linear-phase channel filter (sdr_set_rx_shape(), --sdr-rx-channel-filter) */
+	resamp_t	rx_fir;
+	int		rx_fir_on;
+	int		rx_shape;	/* SDR_RX_SHAPE_* */
+	double		rx_carson;	/* the channel's own bandwidth (Hz, both sidebands) */
+	double		rx_data_hz;	/* DATA: the signal's half width (Hz) */
+	double		rx_tol_ppm, rx_tol_hz;	/* DATA: the phone's frequency tolerance (its standard) */
+	double		rx_fir_trans;	/* stop - pass (Hz), fixed: the length */
 } sdr_chan_t;
 
 typedef struct sdr {
@@ -348,6 +356,241 @@ sdr_engine_t *sdr_server_engine(void *inst)
  * banks; this program exchanges DSP rate samples with it through the
  * shared view, the same as engine mode in-process. The TX level of every
  * channel is the backend's (1 / its most channels, docs/SDR-BACKEND.md). */
+/*
+ * The FM channels' filter: libfm's IIR at half the Carson bandwidth, or
+ * linear phase (libchannels' Kaiser design, 100 dB) on the IQ after the
+ * demodulator's shift (its trim), by the channel's shape (sdr_set_rx_shape(),
+ * from the program; --sdr-rx-channel-filter overrides):
+ * - CARSON (voice, a pager's channel with AFC): flat to the bandwidth asked
+ *   / 2 (Carson; the AFC asks wider while hunting);
+ * - DATA (a control channel without AFC): flat to the data signal's half
+ *   width + the offset its carrier
+ *   may have: the phone's tolerance (its standard) + our own frequency's
+ *   uncertainty (--sdr-ppm-accuracy; 5 ppm uncalibrated, 0.1 ppm with
+ *   --sdr-ppm; or measured: sdr_set_rx_uncertainty()).
+ * Stopped a transition of 0.3 of the Carson half width further. The length is
+ * the one of that transition: every width has it (a narrower design is padded),
+ * so the delay ((taps - 1) / 2 samples) never changes and a change keeps the
+ * samples in the filter (no step). Measured (lib1 A/B, threshold, offsets up to
+ * the standard's): NMT FFSK and AMPS RECC decode up to 5x what the IIR does,
+ * speech THD at full deviation -74 dB against -30 dB (test_fm_channel_filter).
+ */
+#define RX_FIR_ATTEN	100.0
+#define RX_FIR_TRANS	0.3	/* the transition (stop - pass), factor of the Carson bandwidth / 2 */
+/* our own frequency's uncertainty (ppm) when --sdr-ppm-accuracy is not given:
+ * with --sdr-ppm (a calibrated device) and without. docs/SDR-CLOCK-CALIBRATION.md:
+ * calibrated within 0.03 ppm against towers, an RTL drifts ~0.03 between
+ * sessions (0.1: margin); uncalibrated the B210's TCXO was 4.39 ppm off (5) */
+#define SDR_PPM_ACCURACY_CALIBRATED	0.1
+#define SDR_PPM_ACCURACY_UNCALIBRATED	5.0
+
+static double rx_measured_ppm = -1.0;	/* sdr_set_rx_uncertainty(), < 0: none */
+
+/* our own frequency's uncertainty (ppm), and why */
+static double rx_own_ppm(const char **why)
+{
+	if (rx_measured_ppm >= 0.0) {
+		*why = "measured from the received bursts";
+		return rx_measured_ppm;
+	}
+	if (sdr_config && sdr_config->ppm_accuracy >= 0.0) {
+		*why = "--sdr-ppm-accuracy";
+		return sdr_config->ppm_accuracy;
+	}
+	if (sdr_config && sdr_config->ppm_given) {
+		*why = "calibrated: --sdr-ppm";
+		return SDR_PPM_ACCURACY_CALIBRATED;
+	}
+	*why = "not calibrated: --sdr-ppm from recalibrate narrows it";
+	return SDR_PPM_ACCURACY_UNCALIBRATED;
+}
+
+/* the edges for a bandwidth asked (both sidebands, CARSON) or the data width
+ * with the offsets (DATA); at most 0.45 of the rate, the pass then keeps the
+ * transition (and the length) where it can */
+static void rx_fir_edges(const sdr_chan_t *ch, double bw, int rate, double *pass, double *stop)
+{
+	const char *why;
+
+	if (sdr_config && sdr_config->rx_chan_stop > 0.0) {
+		/* A/B (--sdr-rx-channel-filter linear:<pass>,<stop>): fixed factors */
+		*stop = sdr_config->rx_chan_stop * bw / 2.0;
+		*pass = sdr_config->rx_chan_pass * bw / 2.0;
+		if (*stop > 0.45 * rate)
+			*stop = 0.45 * rate;
+		if (*pass > 0.75 * *stop)
+			*pass = 0.75 * *stop;
+		return;
+	}
+	if (ch->rx_shape == SDR_RX_SHAPE_DATA) {
+		double f = fabs(ch->rx_frequency) * 1e-6;
+		double tol_ppm = ch->rx_tol_ppm, tol_hz = ch->rx_tol_hz;
+
+		if (sdr_config && sdr_config->rx_tol_given) {
+			tol_ppm = sdr_config->rx_tol_ppm;
+			tol_hz = sdr_config->rx_tol_hz;
+		}
+		*pass = ch->rx_data_hz + tol_hz + (tol_ppm + rx_own_ppm(&why)) * f;
+		/* a wider bandwidth asked (not by the data programs) is kept */
+		if (*pass < bw / 2.0 && bw > ch->rx_carson)
+			*pass = bw / 2.0;
+	} else
+		*pass = bw / 2.0;
+	*stop = *pass + ch->rx_fir_trans;
+	if (*stop > 0.45 * rate) {
+		*stop = 0.45 * rate;
+		if (*pass > *stop - ch->rx_fir_trans)
+			*pass = *stop - ch->rx_fir_trans;
+		if (*pass < 0.5 * *stop)
+			*pass = 0.5 * *stop;
+	}
+}
+
+static void rx_fir_process(void *priv, sample_t *I, sample_t *Q, int length)
+{
+	resamp_t *r = priv;
+	int s;
+
+	for (s = 0; s < length; s++)
+		resamp_process(r, I[s], Q[s], I + s, Q + s);
+}
+
+static void rx_fir_log(const sdr_chan_t *ch, int c, double pass, double stop, int rate)
+{
+	const char *why;
+	double own = rx_own_ppm(&why);
+
+	if (ch->rx_shape == SDR_RX_SHAPE_DATA)
+		LOGP(DSDR, LOGL_INFO, "RX channel %d: linear channel filter (data), flat to +-%.0f Hz: data %.0f Hz + the phone's "
+		     "tolerance %.2f ppm + %.0f Hz + ours %.2f ppm (%s); stopped from +-%.0f Hz, %d taps (delay %.3f ms)\n",
+		     c, pass, ch->rx_data_hz, (sdr_config && sdr_config->rx_tol_given) ? sdr_config->rx_tol_ppm : ch->rx_tol_ppm,
+		     (sdr_config && sdr_config->rx_tol_given) ? sdr_config->rx_tol_hz : ch->rx_tol_hz, own, why,
+		     stop, ch->rx_fir.taps, 1000.0 * resamp_delay(&ch->rx_fir) / rate);
+	else
+		LOGP(DSDR, LOGL_INFO, "RX channel %d: linear channel filter, flat to +-%.0f Hz, stopped from +-%.0f Hz, %d taps (delay %.3f ms)\n",
+		     c, pass, stop, ch->rx_fir.taps, 1000.0 * resamp_delay(&ch->rx_fir) / rate);
+}
+
+/* the linear filter on a channel (its shape set), instead of the IIR */
+static int rx_fir_start(sdr_t *sdr, int c)
+{
+	sdr_chan_t *ch = &sdr->chan[c];
+	double pass, stop;
+	int rc;
+
+	ch->rx_fir_trans = RX_FIR_TRANS * ch->rx_carson / 2.0;
+	rx_fir_edges(ch, ch->rx_carson, sdr->samplerate, &pass, &stop);
+	/* the length of the transition, whatever the width */
+	rc = resamp_init_filter_taps(&ch->rx_fir, sdr->samplerate, pass, stop, RX_FIR_ATTEN, 0);
+	if (rc < 0) {
+		LOGP(DSDR, LOGL_ERROR, "RX channel %d: no linear channel filter (%.0f / %.0f Hz at %d S/s), the IIR kept\n", c, pass, stop, sdr->samplerate);
+		return rc;
+	}
+	ch->rx_fir_on = 1;
+	ch->rx_bandwidth = ch->rx_carson;
+	fm_demod_set_filter(&ch->fm_demod, rx_fir_process, &ch->rx_fir);
+	rx_fir_log(ch, c, pass, stop, sdr->samplerate);
+	return 0;
+}
+
+/* an FM channel's demodulator with libfm's IIR; --sdr-rx-channel-filter
+ * linear: the linear one at Carson (a program's shape changes it) */
+static int rx_fm_init(sdr_t *sdr, int c, int samplerate, double bandwidth)
+{
+	sdr_chan_t *ch = &sdr->chan[c];
+	int rc;
+
+	ch->rx_carson = bandwidth;
+	ch->rx_shape = SDR_RX_SHAPE_IIR;
+	rc = fm_demod_init(&ch->fm_demod, samplerate, 0.0, bandwidth);
+	if (rc < 0 || bandwidth <= 0.0 || !sdr_config || sdr_config->rx_chan_filter != SDR_RX_FILTER_LINEAR)
+		return rc;
+	ch->rx_shape = SDR_RX_SHAPE_CARSON;
+	return rx_fir_start(sdr, c);
+}
+
+/* the shape of an FM channel's filter (SDR_RX_SHAPE_*): DATA with the data
+ * signal's half width and the phone's tolerance (ppm of the frequency + Hz).
+ * --sdr-rx-channel-filter iir keeps the IIR, linear makes IIR channels CARSON.
+ * After sdr_open(), before sdr_start(). Main thread. */
+int sdr_set_rx_shape(void *inst, int channel, int shape, double data_hz, double tol_ppm, double tol_hz)
+{
+	sdr_t *sdr = (sdr_t *)inst;
+	sdr_chan_t *ch;
+
+	if (!sdr || channel < 0 || channel >= sdr->channels || !sdr->chan[channel].rx_init || sdr->chan[channel].am)
+		return -EINVAL;
+	ch = &sdr->chan[channel];
+	if (sdr_config && sdr_config->rx_chan_filter == SDR_RX_FILTER_IIR)
+		return 0;
+	if (shape == SDR_RX_SHAPE_IIR) {
+		if (sdr_config && sdr_config->rx_chan_filter == SDR_RX_FILTER_LINEAR)
+			return 0;	/* forced linear: stays CARSON */
+		if (ch->rx_fir_on) {
+			fm_demod_set_filter(&ch->fm_demod, NULL, NULL);
+			resamp_exit(&ch->rx_fir);
+			ch->rx_fir_on = 0;
+		}
+		ch->rx_shape = shape;
+		return 0;
+	}
+	if (ch->rx_carson <= 0.0)
+		return -EINVAL;
+	ch->rx_shape = shape;
+	ch->rx_data_hz = data_hz;
+	ch->rx_tol_ppm = tol_ppm;
+	ch->rx_tol_hz = tol_hz;
+	if (ch->rx_fir_on) {
+		resamp_exit(&ch->rx_fir);
+		ch->rx_fir_on = 0;
+	}
+	if (rx_fir_start(sdr, channel) < 0) {
+		fm_demod_set_filter(&ch->fm_demod, NULL, NULL);
+		ch->rx_shape = SDR_RX_SHAPE_IIR;
+		return -EINVAL;
+	}
+	return 0;
+}
+
+/* is the channel's filter the linear one */
+int sdr_rx_channel_linear(void *inst, int channel)
+{
+	sdr_t *sdr = (sdr_t *)inst;
+
+	if (!sdr || channel < 0 || channel >= sdr->channels)
+		return 0;
+	return sdr->chan[channel].rx_fir_on;
+}
+
+double sdr_rx_channel_delay(void *inst, int channel)
+{
+	sdr_t *sdr = (sdr_t *)inst;
+
+	if (!sdr || channel < 0 || channel >= sdr->channels || !sdr->chan[channel].rx_fir_on)
+		return 0.0;
+	return resamp_delay(&sdr->chan[channel].rx_fir);
+}
+
+static void apply_rx_bandwidth(sdr_t *sdr, int channel);
+
+/* our own frequency's uncertainty, measured (ppm; < 0: back to the default):
+ * the DATA channels' width follows. Main thread. */
+void sdr_set_rx_uncertainty(void *inst, double ppm)
+{
+	sdr_t *sdr = (sdr_t *)inst;
+	int c;
+
+	rx_measured_ppm = ppm;
+	if (!sdr)
+		return;
+	for (c = 0; c < sdr->channels; c++) {
+		if (!sdr->chan[c].rx_fir_on || sdr->chan[c].rx_shape != SDR_RX_SHAPE_DATA)
+			continue;
+		sdr->chan[c].rx_bandwidth = -1.0;	/* recomputed */
+		apply_rx_bandwidth(sdr, c);
+	}
+}
+
 static int sdr_open_backend(sdr_t *sdr, double *tx_frequency, double *rx_frequency, int *am, int channels, double paging_frequency, int samplerate, int buffer_size, double bandwidth, double max_deviation, double max_modulation, double modulation_index)
 {
 	double tx_f[SDR_ENGINE_MAX_CHAN], rx_f[SDR_ENGINE_MAX_CHAN];
@@ -420,7 +663,7 @@ static int sdr_open_backend(sdr_t *sdr, double *tx_frequency, double *rx_frequen
 		if (am[c])
 			rc = am_demod_init(&sdr->chan[c].am_demod, samplerate, 0.0, bandwidth / 2.0, 1.0 / modulation_index);
 		else
-			rc = fm_demod_init(&sdr->chan[c].fm_demod, samplerate, 0.0, bandwidth);
+			rc = rx_fm_init(sdr, c, samplerate, bandwidth);
 		if (rc < 0)
 			return rc;
 		sdr->chan[c].rx_offset = rx_f[c] - sdr->client.rx_centre;
@@ -1063,7 +1306,7 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 			if (am[c])
 				rc = am_demod_init(&sdr->chan[c].am_demod, samplerate, 0.0, bandwidth / 2.0, 1.0 / modulation_index); /* bandwidth is only one side band */
 			else
-				rc = fm_demod_init(&sdr->chan[c].fm_demod, samplerate, 0.0, bandwidth); /* bandwidth are deviation and both sidebands */
+				rc = rx_fm_init(sdr, c, samplerate, bandwidth); /* bandwidth are deviation and both sidebands */
 			if (rc < 0)
 				goto error;
 			sdr->chan[c].rx_offset = rx_offset;
@@ -2269,6 +2512,9 @@ void sdr_close(void *inst)
 				fm_mod_exit(&sdr->chan[c].fm_mod);
 				if (c < sdr->channels) {
 					fm_demod_exit(&sdr->chan[c].fm_demod);
+					if (sdr->chan[c].rx_fir_on)
+						resamp_exit(&sdr->chan[c].rx_fir);
+					sdr->chan[c].rx_fir_on = 0;
 					am_mod_exit(&sdr->chan[c].am_mod);
 					am_demod_exit(&sdr->chan[c].am_demod);
 				}
@@ -2896,7 +3142,20 @@ static void apply_rx_bandwidth(sdr_t *sdr, int channel)
 	if (hz > 0.8 * sdr->samplerate)
 		hz = 0.8 * sdr->samplerate;
 	if (hz != ch->rx_bandwidth) {
-		fm_demod_set_bandwidth(&ch->fm_demod, hz);
+		if (ch->rx_fir_on) {
+			double pass, stop;
+
+			/* the same length (delay), the samples in it kept */
+			rx_fir_edges(ch, hz, sdr->samplerate, &pass, &stop);
+			if (resamp_filter_change(&ch->rx_fir, sdr->samplerate, pass, stop, RX_FIR_ATTEN) < 0) {
+				LOGP(DSDR, LOGL_NOTICE, "RX channel %d: the channel filter cannot be %.0f Hz wide in %d taps: kept\n", channel, hz, ch->rx_fir.taps);
+				return;
+			}
+			/* a DATA channel's width follows our uncertainty */
+			if (ch->rx_shape == SDR_RX_SHAPE_DATA && ch->rx_bandwidth < 0.0)
+				rx_fir_log(ch, channel, pass, stop, sdr->samplerate);
+		} else
+			fm_demod_set_bandwidth(&ch->fm_demod, hz);
 		ch->rx_bandwidth = hz;
 	}
 }

@@ -67,6 +67,7 @@ void sdr_config_init(void)
 	sdr_config->rtl_correction = -1;	/* not given: by the librtlsdr version */
 	sdr_config->filter_bank = -1;
 	sdr_config->iq_status = 1;
+	sdr_config->ppm_accuracy = -1.0;	/* not given: SDR_PPM_ACCURACY_* (sdr.c) */
 
 	got_init = 1;
 }
@@ -194,6 +195,21 @@ void sdr_config_print_help(void)
 	printf("        IQ level, peak and clipping counters over every SDR sample (the\n");
 	printf("        status). They cost ~4 %% of a core at 10 MS/s on a PC, more on a\n");
 	printf("        small board. (default = on)\n");
+	printf("    --sdr-rx-channel-filter auto | iir | linear | linear:<pass>,<stop>\n");
+	printf("        The FM channels' filter before the demodulator. auto: by the channel's\n");
+	printf("        type from the program: linear phase where measured better (voice at\n");
+	printf("        Carson, data channels without AFC as wide as the data and the offset\n");
+	printf("        their carrier may have, pagers with AFC), else libfm's IIR at half the\n");
+	printf("        Carson bandwidth. iir / linear: that one on every channel. linear:<pass>,\n");
+	printf("        <stop>: fixed edges, factors of half the bandwidth (measurements).\n");
+	printf("        (default = auto)\n");
+	printf("    --sdr-rx-tolerance <Hz> | <ppm>ppm\n");
+	printf("        The frequency error a phone's carrier may have (its standard): a data\n");
+	printf("        channel's linear filter passes it. (default = the program's, see the log)\n");
+	printf("    --sdr-ppm-accuracy <ppm>\n");
+	printf("        How exact our own frequency is: a data channel's linear filter passes\n");
+	printf("        that too. (default = 0.1 with --sdr-ppm, else 5.0, or measured from the\n");
+	printf("        bursts received, see the log)\n");
 	printf("    --sdr-realtime rt | nice | off\n");
 	printf("        The priority of the threads on the radio path of a run that transmits\n");
 	printf("        (the main loop making the TX samples, TX/RX streaming, the device\n");
@@ -397,6 +413,9 @@ void sdr_config_print_hotkeys(void)
 #define	OPT_SDR_FILE_LOOP	1565
 #define	OPT_SDR_FILE_SECONDS	1566
 #define	OPT_SDR_TX_FILE		1567
+#define	OPT_SDR_RX_CHAN_FILTER	1568
+#define	OPT_SDR_RX_TOLERANCE	1569
+#define	OPT_SDR_PPM_ACCURACY	1570
 
 void sdr_config_add_options(void)
 {
@@ -472,6 +491,9 @@ void sdr_config_add_options(void)
 	option_add(OPT_SDR_BACKEND, "sdr-backend", 1);
 	option_add(OPT_SDR_IQ_STATUS, "sdr-iq-status", 1);
 	option_add(OPT_SDR_REALTIME, "sdr-realtime", 1);
+	option_add(OPT_SDR_RX_CHAN_FILTER, "sdr-rx-channel-filter", 1);
+	option_add(OPT_SDR_RX_TOLERANCE, "sdr-rx-tolerance", 1);
+	option_add(OPT_SDR_PPM_ACCURACY, "sdr-ppm-accuracy", 1);
 	option_add(OPT_SDR_RX_FILE, "sdr-rx-file", 1);
 	option_add(OPT_SDR_TX_FILE, "sdr-tx-file", 1);
 	option_add(OPT_SDR_FILE_CENTRE, "sdr-file-centre", 1);
@@ -696,6 +718,49 @@ int sdr_config_handle_options(int short_option, int argi, char **argv)
 		sdr_config->backend = options_strdup(argv[argi]);
 		use_sdr = 1;
 		break;
+	case OPT_SDR_RX_CHAN_FILTER: {
+		double p, s;
+		char *end;
+
+		if (!strcmp(argv[argi], "auto"))
+			sdr_config->rx_chan_filter = SDR_RX_FILTER_AUTO;
+		else if (!strcmp(argv[argi], "iir"))
+			sdr_config->rx_chan_filter = SDR_RX_FILTER_IIR;
+		else if (!strcmp(argv[argi], "linear"))
+			sdr_config->rx_chan_filter = SDR_RX_FILTER_LINEAR;
+		else if (!strncmp(argv[argi], "linear:", 7) && (p = strtod(argv[argi] + 7, &end)) > 0.0 && *end == ','
+		      && (s = strtod(end + 1, &end)) > p && !*end) {
+			/* fixed edges as factors of the bandwidth / 2 (measurements) */
+			sdr_config->rx_chan_filter = SDR_RX_FILTER_LINEAR;
+			sdr_config->rx_chan_pass = p;
+			sdr_config->rx_chan_stop = s;
+		} else {
+			fprintf(stderr, "--sdr-rx-channel-filter: 'auto', 'iir', 'linear' or 'linear:<pass>,<stop>', not '%s'\n", argv[argi]);
+			return -EINVAL;
+		}
+		break;
+	}
+	case OPT_SDR_RX_TOLERANCE: {
+		double v;
+		char *end;
+
+		v = strtod(argv[argi], &end);
+		if (end == argv[argi] || v < 0.0 || (*end && strcasecmp(end, "ppm") && strcasecmp(end, "hz"))) {
+			fprintf(stderr, "--sdr-rx-tolerance: <Hz> or <ppm>ppm, not '%s'\n", argv[argi]);
+			return -EINVAL;
+		}
+		sdr_config->rx_tol_ppm = (!strcasecmp(end, "ppm")) ? v : 0.0;
+		sdr_config->rx_tol_hz = (!strcasecmp(end, "ppm")) ? 0.0 : v;
+		sdr_config->rx_tol_given = 1;
+		break;
+	}
+	case OPT_SDR_PPM_ACCURACY:
+		sdr_config->ppm_accuracy = atof(argv[argi]);
+		if (sdr_config->ppm_accuracy < 0.0) {
+			fprintf(stderr, "--sdr-ppm-accuracy: not negative\n");
+			return -EINVAL;
+		}
+		break;
 	case OPT_SDR_REALTIME:
 		if (!strcmp(argv[argi], "rt"))
 			sdr_config->realtime = SDR_PRIORITY_RT;
@@ -830,12 +895,14 @@ int sdr_config_handle_options(int short_option, int argi, char **argv)
 		sdr_config->ppm = atof(argv[argi]);
 		sdr_config->tx_ppm = sdr_config->ppm;
 		sdr_config->rx_ppm = sdr_config->ppm;
+		sdr_config->ppm_given = 1;
 		break;
 	case OPT_SDR_TX_PPM:
 		sdr_config->tx_ppm = atof(argv[argi]);
 		break;
 	case OPT_SDR_RX_PPM:
 		sdr_config->rx_ppm = atof(argv[argi]);
+		sdr_config->ppm_given = 1;
 		break;
 	case OPT_SDR_CLOCK_TRIM:
 		if (!strcasecmp(argv[argi], "off"))
