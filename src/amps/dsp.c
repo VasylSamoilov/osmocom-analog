@@ -67,6 +67,13 @@
  * more errors than only quarter regions of the regions. Especially this is
  * true with NBFM receivers that are normally not sufficient for AMPS signals.
  *
+ * The window lies between the samples: the zero crossings of the dotting are
+ * placed between their two samples (linear), so is the moment the bit is
+ * decided, and each quarter bit is the mean of 8 points between the samples.
+ * With whole samples a bit of 4.8 samples at 48 kHz had quarters of 1 and 2
+ * samples and 20 % of the bits wrong without noise; between the samples 48 kHz
+ * receives as well as 96 kHz.
+ *
  * As soon as a sync pattern is detected, the polarity of the pattern is used
  * to decode the following frame bits with correct polarity.  During reception
  * of the frame bits, no sync and no dotting sequnece is searched or detected.
@@ -329,7 +336,6 @@ int dsp_init_sender(amps_t *amps, int tolerant)
 	sample_t *spl;
 	int i;
 	int rc;
-	int half;
 
 	/* attack (3ms) and recovery time (13.5ms) according to amps specs */
 	setup_compandor(&amps->cstate, 8000, 3.0, 13.5);
@@ -367,14 +373,10 @@ int dsp_init_sender(amps_t *amps, int tolerant)
 	}
 	amps->fsk_tx_buffer = spl;
 
-	amps->fsk_rx_window_length = ceil(amps->fsk_bitduration); /* buffer holds one bit (rounded up) */
-	half = amps->fsk_rx_window_length >> 1;
-	amps->fsk_rx_window_begin = half >> 1;
-	amps->fsk_rx_window_half = half;
-	amps->fsk_rx_window_end = amps->fsk_rx_window_length - (half >> 1);
-	LOGP(DDSP, LOGL_DEBUG, "Bit window length: %d\n", amps->fsk_rx_window_length);
-	LOGP(DDSP, LOGL_DEBUG, " -> Samples in window to analyse level left of edge: %d..%d\n", amps->fsk_rx_window_begin, amps->fsk_rx_window_half - 1);
-	LOGP(DDSP, LOGL_DEBUG, " -> Samples in window to analyse level right of edge: %d..%d\n", amps->fsk_rx_window_half, amps->fsk_rx_window_end - 1);
+	/* the buffer holds the window (3/4 bit back from the moment of the decision, up to one sample
+	 * before the newest sample) and the sample after it for the interpolation */
+	amps->fsk_rx_window_length = ceil(amps->fsk_bitduration) + 2;
+	LOGP(DDSP, LOGL_DEBUG, "Bit window length: %d samples\n", amps->fsk_rx_window_length);
 	spl = calloc(amps->fsk_rx_window_length, sizeof(*amps->fsk_rx_window));
 	if (!spl) {
 		LOGP(DDSP, LOGL_ERROR, "No memory!\n");
@@ -824,41 +826,57 @@ again:
 
 static void fsk_rx_frame_done(amps_t *amps);
 
-static void fsk_rx_bit(amps_t *amps, sample_t *spl, int len, int pos, int begin, int half, int end)
+/* the received signal 'back' samples before the newest one, between the samples: linear */
+static double fsk_rx_at(amps_t *amps, double back)
+{
+	int len = amps->fsk_rx_window_length;
+	int n = (int)back;
+	int p0 = amps->fsk_rx_window_pos - 1 - n, p1 = p0 - 1;
+	double s0, s1;
+
+	while (p0 < 0)
+		p0 += len;
+	while (p1 < 0)
+		p1 += len;
+	s0 = amps->fsk_rx_window[p0];
+	s1 = amps->fsk_rx_window[p1];
+	return s0 + (s1 - s0) * (back - n);
+}
+
+/* points of the mean of a quarter bit */
+#define FSK_RX_QUARTER_POINTS	8
+
+/* decide one bit: the moment of the decision lies 'back' samples before the newest sample */
+static void fsk_rx_bit(amps_t *amps, double back)
 {
 	int i;
-	double first, second;
+	double first, second, s, quarter = amps->fsk_bitduration / 4.0;
 	int bit;
-	double max = 0, min = 0;
+	double max, min;
 
-	/* decode one bit. subtract the first half from the second half.
-	 * the result shows the direction of the bit change: 1 == positive.
+	/* decode one bit. subtract the first quarter from the second quarter around the zero crossing
+	 * in the middle of the bit (half a bit before the decision): the mean of the quarter bit after
+	 * it (1/4..1/2 bit back) minus the one before it (1/2..3/4 bit back). The result shows the
+	 * direction of the bit change: 1 == positive.
 	 */
-	pos -= begin; /* possible wrap is handled below */
 	second = first = 0;
-	for (i = begin; i < half; i++) {
-		if (--pos < 0)
-			pos += len;
-//printf("second %d: %d\n", pos, spl[pos]);
-		second += spl[pos];
-		if (i == 0 || spl[pos] > max)
-			max = spl[pos];
-		if (i == 0 || spl[pos] < min)
-			min = spl[pos];
+	max = min = fsk_rx_at(amps, back + quarter);
+	for (i = 0; i < FSK_RX_QUARTER_POINTS; i++) {
+		s = fsk_rx_at(amps, back + quarter * (1.0 + (i + 0.5) / FSK_RX_QUARTER_POINTS));
+		second += s;
+		if (s > max)
+			max = s;
+		if (s < min)
+			min = s;
+		s = fsk_rx_at(amps, back + quarter * (2.0 + (i + 0.5) / FSK_RX_QUARTER_POINTS));
+		first += s;
+		if (s > max)
+			max = s;
+		if (s < min)
+			min = s;
 	}
-	second /= (half - begin);
-	for (i = half; i < end; i++) {
-		if (--pos < 0)
-			pos += len;
-//printf("first %d: %d\n", pos, spl[pos]);
-		first += spl[pos];
-		if (spl[pos] > max)
-			max = spl[pos];
-		if (spl[pos] < min)
-			min = spl[pos];
-	}
-	first /= (end - half);
-//printf("first = %d second = %d\n", first, second);
+	second /= FSK_RX_QUARTER_POINTS;
+	first /= FSK_RX_QUARTER_POINTS;
 	/* get bit */
 	if (second > first)
 		bit = 1;
@@ -1054,7 +1072,9 @@ static void fsk_rx_dotting(amps_t *amps, double _elapsed)
 #endif
 		amps->fsk_rx_sync = FSK_SYNC_DOTTING;
 		amps->fsk_rx_dotting_average = fabs(average);
-		amps->fsk_rx_bitcount = 0.5 + average;
+		/* 0.5 + average at the crossing; the bit count here is the one of the sample before
+		 * this one, the crossing came fsk_rx_crossing of a sample after that */
+		amps->fsk_rx_bitcount = 0.5 + average - amps->fsk_rx_crossing * amps->fsk_bitstep;
 		if (amps->si.acc_type.bis)
 			amps->channel_busy = 1;
 	}
@@ -1072,17 +1092,15 @@ static void fsk_rx_sample(amps_t *amps, sample_t sample)
 	if (amps->fsk_rx_window_pos == amps->fsk_rx_window_length)
 		amps->fsk_rx_window_pos = 0;
 	if (amps->fsk_rx_sync != FSK_SYNC_POSITIVE && amps->fsk_rx_sync != FSK_SYNC_NEGATIVE) {
-		/* check for change in polarity */
-		if (amps->fsk_rx_last_sample <= 0) {
-			if (sample > 0) {
-				fsk_rx_dotting(amps, amps->fsk_rx_elapsed);
-				amps->fsk_rx_elapsed = 0.0;
-			}
-		} else {
-			if (sample <= 0) {
-				fsk_rx_dotting(amps, amps->fsk_rx_elapsed);
-				amps->fsk_rx_elapsed = 0.0;
-			}
+		/* check for change in polarity: where between the last sample and this one (linear);
+		 * the time since the last change from that point to this one */
+		if ((amps->fsk_rx_last_sample <= 0) != (sample <= 0)) {
+			double f = amps->fsk_rx_last_sample / (amps->fsk_rx_last_sample - sample);
+			double elapsed = amps->fsk_rx_elapsed + (f - amps->fsk_rx_crossing) * amps->fsk_bitstep;
+
+			amps->fsk_rx_crossing = f;
+			fsk_rx_dotting(amps, elapsed);
+			amps->fsk_rx_elapsed = 0.0;
 		}
 	} else if ((amps->fsk_rx_last_sample <= 0) != (sample <= 0)) {
 		/* In a frame the bit clock follows the data: a zero crossing in the middle of a bit comes
@@ -1105,13 +1123,8 @@ static void fsk_rx_sample(amps_t *amps, sample_t sample)
 		amps->fsk_rx_bitcount += amps->fsk_bitstep;
 		if (amps->fsk_rx_bitcount >= 1.0) {
 			amps->fsk_rx_bitcount -= 1.0;
-			fsk_rx_bit(amps,
-				amps->fsk_rx_window,
-				amps->fsk_rx_window_length,
-				amps->fsk_rx_window_pos,
-				amps->fsk_rx_window_begin,
-				amps->fsk_rx_window_half,
-				amps->fsk_rx_window_end);
+			/* the bit count passed 1 that much before this sample */
+			fsk_rx_bit(amps, amps->fsk_rx_bitcount * amps->fsk_bitduration);
 		}
 	}
 }
