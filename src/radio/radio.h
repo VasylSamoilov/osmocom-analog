@@ -80,7 +80,9 @@ typedef struct radio_cnr {
 	double		pow[RADIO_CNR_BANDS];				/* smoothed |.|^2 */
 	double		pow_a;
 	double		norm[RADIO_CNR_BANDS];				/* to a density / f^2 */
-	double		cnr_db;		/* the estimate (dB in 200 kHz), < 0: not yet */
+	double		cnr_db;		/* the estimate (dB in 200 kHz), -1 before the first */
+	int		valid;		/* there is an estimate (on noise alone it is ~0 dB and
+					 * can be below: the sign does not tell) */
 } radio_cnr_t;
 
 enum modulation {

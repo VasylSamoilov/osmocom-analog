@@ -1603,8 +1603,10 @@ static void radio_cnr_process(radio_cnr_t *c, const sample_t *x, int n)
 		if (d > 0.0 && (dmin == 0.0 || d < dmin))
 			dmin = d;
 	}
-	if (dmin > 0.0)
+	if (dmin > 0.0) {
 		c->cnr_db = RADIO_CNR_K - 10.0 * log10(dmin);
+		c->valid = 1;
+	}
 }
 
 /* zeroth order modified Bessel function of the first kind (Kaiser window) */
@@ -3432,7 +3434,7 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 			}
 			/* soft mute: the control (RX_MUTE_*: down 120 ms, up 500 ms);
 			 * the gain is ramped at the audio rate */
-			if (radio->rx_mute_on && radio->rx_cnr.cnr_db >= 0.0) {
+			if (radio->rx_mute_on && radio->rx_cnr.valid) {
 				double dt = (double)signal_num / radio->signal_samplerate, cnr = radio->rx_cnr.cnr_db;
 				double c = radio_cnr_control(radio->rx_mute_cnr, cnr, dt, RX_MUTE_ATTACK_S, RX_MUTE_RELEASE_S);
 
@@ -3740,7 +3742,7 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 				double c = radio->rx_blend_cnr, ch = radio->rx_hiblend_cnr, lo, hi;
 				int mode = radio->opts.rx_stereo_mode;
 
-				if (!radio->rx_pilot_locked || radio->rx_forced_mono || mode == RX_STEREO_MONO || (mode != RX_STEREO_FULL && cnr < 0.0)) {
+				if (!radio->rx_pilot_locked || radio->rx_forced_mono || mode == RX_STEREO_MONO || (mode != RX_STEREO_FULL && !radio->rx_cnr.valid)) {
 					lo = hi = 0.0;
 					c = ch = RX_BLEND_CNR_MONO;	/* from mono again */
 				} else if (mode == RX_STEREO_FULL) {
