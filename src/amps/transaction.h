@@ -125,6 +125,8 @@ typedef struct transaction {
 	struct osmo_timer_list	waiting_timer;		/* a waiting call is not answered in time */
 	tones_t			cw_tone;		/* the call waiting tone towards the mobile */
 	int			recall;			/* the mobile is rung for its held call (callref), it is resumed on answer */
+	int			maintenance;		/* a Maintenance order in the call: the phone waits for its user's
+							 * answer (553-A 2.6.4.4 p.60), the call goes on without a new answer */
 	int			page_retry;		/* current number of paging (re)try */
 	uint32_t		min1;			/* current station ID (2 values) */
 	uint16_t		min2;
