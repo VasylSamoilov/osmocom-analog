@@ -76,7 +76,7 @@ static void print_help(const char *arg0)
 	printf("      --band <list>       Bands, comma separated (default 900):\n");
 	printf("                          GSM (3GPP TS 45.005): 450, 480, 750, 850, 900 (P-GSM),\n");
 	printf("                          e900, r900, 1800, 1900; gsm = all of them;\n");
-	printf("                          LTE (3GPP TS 36.101): lte1 .. lte88; lte = all;\n");
+	printf("                          LTE (3GPP TS 36.101): lte1 .. lte106; lte = all;\n");
 	printf("                          all = every GSM and LTE band the SDR reaches.\n");
 	printf("                          A band named that the SDR (with --sdr-rx-upconverter)\n");
 	printf("                          does not reach is refused.\n");
@@ -243,10 +243,17 @@ static int handle_options(int short_option, int argi, char **argv)
 	case 'h':
 		print_help(argv[0]);
 		return 0;
-	case 'v':
-		parse_logging_opt(argv[argi]);
+	case 'v': {
+		int rc = parse_logging_opt(argv[argi]);
+
+		/* a bad level: exit 1; 'list' shown: exit 0 (as every program) */
+		if (rc < 0)
+			return -EINVAL;
+		if (rc > 0)
+			return 0;
 		config.verbosity = 2;
 		break;
+	}
 	case 'q':
 		config.verbosity = 0;
 		break;
@@ -254,9 +261,17 @@ static int handle_options(int short_option, int argi, char **argv)
 		if (parse_bands(argv[argi]) < 0)
 			return -EINVAL;
 		break;
-	case OPT_TIMEOUT:
-		config.timeout_sec = atof(argv[argi]);
+	case OPT_TIMEOUT: {
+		char *end;
+
+		config.timeout_sec = strtod(argv[argi], &end);
+		/* the first window measures the cost for CALIB_TIMEOUT_MIN_SEC */
+		if (end == argv[argi] || *end || !(config.timeout_sec >= CALIB_TIMEOUT_MIN_SEC)) {
+			fprintf(stderr, "--timeout: seconds, at least %.0f, not '%s'\n", CALIB_TIMEOUT_MIN_SEC, argv[argi]);
+			return -EINVAL;
+		}
 		break;
+	}
 	case OPT_NUM_CHANNELS:
 		if (!strcasecmp(argv[argi], "auto")) {
 			config.num_channels = 0;
@@ -285,13 +300,18 @@ static int handle_options(int short_option, int argi, char **argv)
 	case OPT_FULL:
 		config.full = 1;
 		break;
-	case OPT_ARFCN:
-		config.forced_arfcn = atoi(argv[argi]);
-		if (config.forced_arfcn <= 0) {
+	case OPT_ARFCN: {
+		char *end;
+		long v = strtol(argv[argi], &end, 10);
+
+		/* ARFCN 0 is one (E-GSM, R-GSM): -1 is 'not set' */
+		if (end == argv[argi] || *end || v < 0 || v > 1023) {
 			fprintf(stderr, "Invalid ARFCN: %s\n", argv[argi]);
 			return -EINVAL;
 		}
+		config.forced_arfcn = (int)v;
 		break;
+	}
 	case OPT_CONFIRM:
 		config.confirm = 1;
 		break;
@@ -725,11 +745,11 @@ int main(int argc, char *argv[])
 
 	if (!band_given)
 		req_add(CALIB_GSM, GSM_BAND_900, 1);
-	if (config.forced_arfcn > 0 && (num_req != 1 || req[0].system != CALIB_GSM)) {
+	if (config.forced_arfcn >= 0 && (num_req != 1 || req[0].system != CALIB_GSM)) {
 		fprintf(stderr, "--arfcn requires one GSM --band\n");
 		return 1;
 	}
-	if (config.forced_arfcn > 0) {
+	if (config.forced_arfcn >= 0) {
 		double ff = arfcn_to_freq(config.forced_arfcn, req[0].id);
 		if (ff == 0.0) {
 			fprintf(stderr, "ARFCN %d is invalid for selected band %s\n",
@@ -770,7 +790,7 @@ int main(int argc, char *argv[])
 	config.lte_timing = (ppm_from >= 0) ? ppm_from : dev->lte_timing;
 	if (bands_in_reach() < 0)
 		return 1;
-	if (config.forced_arfcn > 0) {
+	if (config.forced_arfcn >= 0) {
 		double ff = arfcn_to_freq(config.forced_arfcn, req[0].id);
 
 		if (ff < config.bands[0].f_lo - 1.0 || ff > config.bands[0].f_hi + 1.0) {
@@ -802,13 +822,13 @@ int main(int argc, char *argv[])
 		/* the widest the device and the bus carry; one ARFCN needs no more
 		 * than 1 MS/s, a band no more than its span */
 		sdr_rate_widest_t w;
-		double want = (config.forced_arfcn > 0) ? 1e6 : wanted_span() / 0.8;
+		double want = (config.forced_arfcn >= 0) ? 1e6 : wanted_span() / 0.8;
 
 		/* the device's own rule, if any; else the widest, and the CPU
 		 * budget picks a narrower one once the cost is measured */
 		if (max_auto && want > max_auto)
 			want = max_auto;
-		if (config.forced_arfcn <= 0) {
+		if (config.forced_arfcn < 0) {
 			config.reopen = reopen_sdr;
 			config.set_rate = set_rate_sdr;
 		}
@@ -931,7 +951,7 @@ int main(int argc, char *argv[])
 		else
 			printf("  %.3f ppm: %d tower%s agree%s (spread %.3f ppm)\n", total_ppm, result.num_agree,
 			       (result.num_agree == 1) ? "" : "s", (result.num_agree == 1) ? "s" : "", result.spread_ppm);
-		if (!config.full && config.forced_arfcn <= 0 && result.num_agree < config.towers)
+		if (!config.full && config.forced_arfcn < 0 && result.num_agree < config.towers)
 			printf("  only %d of the %d agreeing towers asked for (--towers): %s\n",
 			       result.num_agree, config.towers,
 			       result.stopped_weak ? "the weaker carriers left out after a row without one (--full measures all)" : "no more confirmed carriers found");

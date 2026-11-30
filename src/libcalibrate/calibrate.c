@@ -106,7 +106,8 @@
 #define LTE_MAX_SEC     4.0     /* most time per carrier */
 #define LTE_TIMING_STD  0.02    /* timing ppm wanted (lte_timing) */
 #define LTE_TIMING_MAX_SEC 12.0
-#define GSM_TIMING_MAX_SEC 10.0 /* SCH decoding for the timing (lte_timing) */
+#define GSM_TIMING_MAX_SEC 10.0 /* SCH decoding for the timing (a confirmed carrier, and lte_timing) */
+#define GSM_TIMING_POINTS 12    /* SCH timing points for a settled timing */
 
 static int calib_timing;	/* config->lte_timing: GSM too from the frame timing */
 #define LTE_ALIAS_MIN   3.0     /* cfo_alias_margin below: weight LTE_LOW_WEIGHT */
@@ -121,7 +122,7 @@ static int calib_timing;	/* config->lte_timing: GSM too from the frame timing */
 /* channels measured in the first window, before the cost per channel is known */
 #define FIRST_WINDOW_CHANNELS 3
 /* the CPU measurement: after this long in the first window */
-#define CPU_MEASURE_SEC 1.0
+#define CPU_MEASURE_SEC CALIB_TIMEOUT_MIN_SEC
 
 /* ARFCN scan result */
 typedef struct {
@@ -387,7 +388,10 @@ static int use_rate(calibrate_config_t *config, int rate)
 
 /* the narrowest rate (max_rate / 2^k, at least 1 MS/s) whose usable part
  * holds the window's channels (each half_need either side of its centre) */
-static int window_rate(calibrate_config_t *config, int max_rate, double centre, arfcn_power_t **ents, int n, double half_need)
+static int gsm_channel_rate(int samplerate);
+
+/* lte: the channels at LTE_DSP, else at the GSM channel rate of the SDR rate */
+static int window_rate(calibrate_config_t *config, int max_rate, double centre, arfcn_power_t **ents, int n, double half_need, int lte)
 {
 	double need = 0.0;
 	int r = max_rate;
@@ -396,8 +400,12 @@ static int window_rate(calibrate_config_t *config, int max_rate, double centre, 
 		if (fabs(ents[c]->freq - centre) > need)
 			need = fabs(ents[c]->freq - centre);
 	need += half_need;
+	/* not below the rates with a filter bank for more channels than the
+	 * per-channel chain takes (SDR_ENGINE_MAX_CHAIN): the window's group
+	 * would be refused */
 	if (config->window_stage & CALIB_STAGE_RATE)
-		while (!(r % 2) && r / 2 >= 1000000 && usable_half(r / 2) >= need)
+		while (!(r % 2) && r / 2 >= 1000000 && usable_half(r / 2) >= need
+		    && (n <= SDR_ENGINE_MAX_CHAIN || sdr_engine_bins(r / 2, lte ? LTE_DSP : gsm_channel_rate(r / 2), n) > 0))
 			r /= 2;
 	return use_rate(config, r);
 }
@@ -842,7 +850,7 @@ static int band_candidates(int samplerate, const calib_band_t *band, calibrate_c
 		return -EINVAL;
 
 	/* one ARFCN asked for: no scan */
-	if (config->forced_arfcn > 0) {
+	if (config->forced_arfcn >= 0) {
 		arfcn_power_t *one = calloc(1, sizeof(*one));
 
 		if (!one)
@@ -867,9 +875,13 @@ static int band_candidates(int samplerate, const calib_band_t *band, calibrate_c
 		free(list);
 		return -ENOMEM;
 	}
-	/* the scan at the widest rate (fewer steps) */
-	if (use_rate(config, samplerate) < 0)
+	/* the scan at the widest rate (fewer steps); the rate cannot be set:
+	 * the run stops (-EIO), not an empty band */
+	if (use_rate(config, samplerate) < 0) {
+		free(scan);
+		free(list);
 		return -EIO;
+	}
 	int rc = scan_range(samplerate, gsm_band_name(gsm_band), band->f_lo - CHANNEL_SPACING, band->f_hi + CHANNEL_SPACING,
 			    config->verbosity);
 	int num_scanned = 0, before = 0;
@@ -1339,6 +1351,12 @@ static int budget_at(const cpu_meter_t *m, double cpu_percent, int rate)
 	return (int)floor(free / c);
 }
 
+/* the frame timing settled: enough SCH points, its spread at most LTE_TIMING_STD */
+static int timing_settled(const gsm_cell_ident_t *id)
+{
+	return id->timing_points >= GSM_TIMING_POINTS && id->timing_std_ppm > 0.0 && id->timing_std_ppm <= LTE_TIMING_STD;
+}
+
 static void cell_result(wchan_t *w)
 {
 	calibrate_cell_t *cell = w->cell;
@@ -1387,10 +1405,16 @@ static void cell_result(wchan_t *w)
 	}
 	cell->stddev_hz = stddev;
 	cell->snr_db = snr_sum / w->nmeas;
-	LOGP(DSDR, LOGL_INFO, "  %s ARFCN %d: %d measurements, %+.2f Hz (%.3f ppm), stddev %.1f Hz, SNR %.1f dB, %s; frame timing %.4f +- %.4f ppm (%d SCH)\n",
-	     gsm_band_name(gsm_band), cell->arfcn, w->nmeas, avg, cell->carrier_ppm, stddev,
-	     cell->snr_db, cell->confirmed ? "confirmed" : (cell->decoded ? "NOT confirmed" : "identity not decoded"),
-	     cell->ident.timing_ppm, cell->ident.timing_std_ppm, cell->ident.timing_points);
+	if (timing_settled(&cell->ident))
+		LOGP(DSDR, LOGL_INFO, "  %s ARFCN %d: %d measurements, %+.2f Hz (%.3f ppm), stddev %.1f Hz, SNR %.1f dB, %s; frame timing %.4f +- %.4f ppm (%d SCH)\n",
+		     gsm_band_name(gsm_band), cell->arfcn, w->nmeas, avg, cell->carrier_ppm, stddev,
+		     cell->snr_db, cell->confirmed ? "confirmed" : (cell->decoded ? "NOT confirmed" : "identity not decoded"),
+		     cell->ident.timing_ppm, cell->ident.timing_std_ppm, cell->ident.timing_points);
+	else
+		LOGP(DSDR, LOGL_INFO, "  %s ARFCN %d: %d measurements, %+.2f Hz (%.3f ppm), stddev %.1f Hz, SNR %.1f dB, %s; frame timing not settled (%d SCH)\n",
+		     gsm_band_name(gsm_band), cell->arfcn, w->nmeas, avg, cell->carrier_ppm, stddev,
+		     cell->snr_db, cell->confirmed ? "confirmed" : (cell->decoded ? "NOT confirmed" : "identity not decoded"),
+		     cell->ident.timing_points);
 }
 
 /* Measure the carriers ents[0..n-1] (all within the window of 'centre').
@@ -1403,9 +1427,11 @@ static int measure_window(int max_rate, calibrate_config_t *config,
 	(void)start_info;
 	/* the window's rate: the narrowest that holds its channels (not in
 	 * the cost probe, which measures at the rate opened) */
-	int samplerate = meter ? use_rate(config, max_rate) : window_rate(config, max_rate, centre, ents, n, CHANNEL_SPACING / 2.0);
+	int samplerate = meter ? use_rate(config, max_rate) : window_rate(config, max_rate, centre, ents, n, CHANNEL_SPACING / 2.0, 0);
+	/* the rate cannot be set: nothing measured, no cell written (the run
+	 * stops, as on -EIO) */
 	if (samplerate < 0)
-		return -EIO;
+		return -ENXIO;
 	int dsp = gsm_channel_rate(samplerate);
 	int block = calib_block_samples(samplerate);
 	/* the bank from 4 channels: measured at 8 MS/s, DSP 500 k (one
@@ -1567,12 +1593,12 @@ static int measure_window(int max_rate, calibrate_config_t *config,
 					ch->cell->confirmed = 1;
 					ch->cell->confirm_sec = el;
 				}
-				/* the RTL: the frame timing needs SCH over seconds */
-				int timing_done = !config->lte_timing
-					|| (ch->sch.ident.timing_points >= 12 && ch->sch.ident.timing_std_ppm > 0.0
-					    && ch->sch.ident.timing_std_ppm <= LTE_TIMING_STD);
+				/* the frame timing settled (SCH over seconds): the RTL's
+				 * result, else the carrier's cross-check; a confirmed
+				 * carrier waits for it up to GSM_TIMING_MAX_SEC */
+				int timing_done = timing_settled(&ch->sch.ident);
 				if ((gsm_sch_confirmed(&ch->sch) && (!config->decode_bcch || ch->sch.ident.have_ci) && timing_done)
-				 || el > (config->lte_timing ? GSM_TIMING_MAX_SEC : config->decode_timeout_sec)) {
+				 || el > ((config->lte_timing || gsm_sch_confirmed(&ch->sch)) ? GSM_TIMING_MAX_SEC : config->decode_timeout_sec)) {
 					ch->dec = DEC_DONE;
 					LOGP(DSDR, LOGL_INFO, "  ARFCN %d identity decoding ended after %.2f s: %s\n",
 					     ch->entry->arfcn, el, gsm_sch_confirmed(&ch->sch) ? "confirmed" : "NOT confirmed");
@@ -1697,9 +1723,13 @@ static int lte_done(const lte_cell_t *lc, const calibrate_config_t *config, doub
 }
 
 /* the cells of a carrier into the result */
-static void lte_result(const lte_cell_t *lc, const arfcn_power_t *ent, const calibrate_config_t *config,
-		       calibrate_result_t *r, double t)
+/* returns the confirmed cells written: new ones, and an unconfirmed one of a
+ * raster neighbour replaced (it lies before the ones this call adds) */
+static int lte_result(const lte_cell_t *lc, const arfcn_power_t *ent, const calibrate_config_t *config,
+		      calibrate_result_t *r, double t)
 {
+	int confirmed = 0;
+
 	for (int i = 0; i < lte_cell_count(lc) && r->num_cells < CALIB_MAX_CELLS; i++) {
 		const lte_cell_info_t *ci = lte_cell_get(lc, i);
 		calibrate_cell_t *cell = &r->cells[r->num_cells];
@@ -1763,8 +1793,11 @@ static void lte_result(const lte_cell_t *lc, const arfcn_power_t *ent, const cal
 		     ent->band, ent->arfcn, ci->pci, cell->confirmed ? "confirmed" : "NOT confirmed", ci->n_rb, ci->ports,
 		     ci->cfo_hz, ci->cfo_std_hz, cell->carrier_ppm, ci->cfo_alias_margin, ci->timing_ppm, ci->timing_std_ppm,
 		     ci->rsrp_dbfs, ci->sinr_db);
+		if (cell->confirmed)
+			confirmed++;
 		r->num_cells++;
 	}
+	return confirmed;
 }
 
 /* Measure the LTE carriers ents[0..n-1] in the window of 'centre'; the cells
@@ -1773,7 +1806,7 @@ static void lte_result(const lte_cell_t *lc, const arfcn_power_t *ent, const cal
 static int measure_window_lte(int max_rate, calibrate_config_t *config, double centre, arfcn_power_t **ents, int n,
 			      calibrate_result_t *result, double prior)
 {
-	int samplerate = window_rate(config, max_rate, centre, ents, n, CALIB_LTE_HALF_HZ);
+	int samplerate = window_rate(config, max_rate, centre, ents, n, CALIB_LTE_HALF_HZ, 1);
 	if (samplerate < 0)
 		return -EIO;
 	int block = calib_block_samples(samplerate);
@@ -1880,10 +1913,7 @@ static int measure_window_lte(int max_rate, calibrate_config_t *config, double c
 
 				done[c] = 1;
 				left--;
-				lte_result(&lc[c], ents[c], config, result, tc);
-				for (int k = before; k < result->num_cells; k++)
-					if (result->cells[k].confirmed)
-						confirmed++;
+				confirmed += lte_result(&lc[c], ents[c], config, result, tc);
 				if (result->num_cells == before && config->verbosity >= 2)
 					LOGP(DSDR, LOGL_INFO, "  EARFCN %d: no cell (%.2f s)\n", ents[c]->arfcn, tc);
 			}
@@ -1891,11 +1921,12 @@ static int measure_window_lte(int max_rate, calibrate_config_t *config, double c
 	}
 	for (c = 0; c < n; c++)
 		if (!done[c])
-			lte_result(&lc[c], ents[c], config, result, (double)rows_total / LTE_DSP);
+			confirmed += lte_result(&lc[c], ents[c], config, result, (double)rows_total / LTE_DSP);
 	LOGP(DSDR, LOGL_INFO, "LTE window at %.3f MHz done after %.1f s, %d confirmed\n", centre / 1e6, now_sec() - t0, confirmed);
 	rc = (rc < 0) ? rc : confirmed;
 out:
-	for (c = 0; lc && c < n; c++)
+	/* lc_ok NULL after a failed allocation: no cell was initialised */
+	for (c = 0; lc && lc_ok && c < n; c++)
 		if (lc_ok[c])
 			lte_cell_exit(&lc[c]);
 	if (eng_ok)
@@ -2171,7 +2202,7 @@ static int stop_needs_lte(const calibrate_result_t *r, const calibrate_config_t 
 			else
 				want_lte = 1;
 		}
-	if (!want_gsm || !want_lte || config->forced_arfcn > 0)
+	if (!want_gsm || !want_lte || config->forced_arfcn >= 0)
 		return 0;
 	for (int i = 0; i < r->num_cells; i++)
 		if (r->cells[i].agrees && r->cells[i].weight >= 1.0) {
@@ -2194,6 +2225,9 @@ static int calibrate_lte_band(int *samplerate, calibrate_config_t *config, const
 	double lreach;
 
 	if (n <= 0) {
+		/* the SDR's rate cannot be set: the run ends (not an empty band) */
+		if (n == -EIO)
+			*stop = 1;
 		free(list);
 		return 0;
 	}
@@ -2378,6 +2412,12 @@ int calibrate_auto(int samplerate, calibrate_config_t *config, calibrate_result_
 			continue;
 		}
 		n = band_candidates(samplerate, cb, config, result, &list);
+		if (n == -EIO) {
+			/* the SDR's rate cannot be set: the run ends */
+			free(list);
+			stop = 1;
+			break;
+		}
 		if (n <= 0) {
 			free(list);
 			continue;
@@ -2429,6 +2469,11 @@ int calibrate_auto(int samplerate, calibrate_config_t *config, calibrate_result_
 				for (i = 0; i < k; i++)
 					ents[i]->done = 0;
 				k = 0;
+			} else if (rc == -ENXIO) {
+				/* the rate could not be set: no cells written */
+				k = 0;
+				stop = 1;
+				break;
 			} else if (rc < 0 && rc != -EIO)
 				break;
 			result->num_cells += k;
@@ -2464,7 +2509,7 @@ int calibrate_auto(int samplerate, calibrate_config_t *config, calibrate_result_
 				since_confirmed = any ? 0 : since_confirmed + k;
 			}
 			int agree = evaluate(result, config);
-			if (!config->full && agree >= ((config->forced_arfcn > 0) ? 1 : config->towers)) {
+			if (!config->full && agree >= ((config->forced_arfcn >= 0) ? 1 : config->towers)) {
 				if (stop_needs_lte(result, config)) {
 					/* enough GSM: on to LTE, the other GSM bands left out */
 					LOGP(DSDR, LOGL_NOTICE, "%d towers agree, all GSM: the LTE bands next (towers of both kinds when both are asked for)\n", agree);

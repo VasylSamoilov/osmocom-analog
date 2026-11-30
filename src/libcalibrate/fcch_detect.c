@@ -309,8 +309,31 @@ int fcch_detect_init(fcch_detect_t *det, double sample_rate)
 	return 0;
 }
 
+static int process_piece(fcch_detect_t *det, const float *iq_in, int num_samples,
+			 double *offset, double *snr_db);
+
+/* A block longer than the scan buffer (50 ms at 480 kS/s: 24000 samples) in
+ * pieces of at most half of it, scanned after each: no sample dropped, none
+ * joined to a sample it does not follow. The rest of a block after a
+ * detection is left (the caller resets the detector then). */
 int fcch_detect_process(fcch_detect_t *det, const float *iq_in, int num_samples,
 			double *offset, double *snr_db)
+{
+	int piece, done = 0;
+
+	while (done < num_samples) {
+		piece = num_samples - done;
+		if (piece > FCCH_SCAN_BUF_SAMPLES / 2)
+			piece = FCCH_SCAN_BUF_SAMPLES / 2;
+		if (process_piece(det, iq_in + 2 * done, piece, offset, snr_db) > 0)
+			return 1;
+		done += piece;
+	}
+	return 0;
+}
+
+static int process_piece(fcch_detect_t *det, const float *iq_in, int num_samples,
+			 double *offset, double *snr_db)
 {
 	if (num_samples <= 0)
 		return 0;

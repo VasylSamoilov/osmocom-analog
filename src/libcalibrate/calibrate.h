@@ -73,6 +73,9 @@ typedef struct calib_band {
 /* towers agree if their offsets are within this (GSM base stations: +-0.05
  * ppm each, 3GPP TS 45.010) */
 #define CALIB_AGREE_PPM         0.1
+/* the first window measures the cost per channel this long: a window's
+ * time (--timeout) is at least that */
+#define CALIB_TIMEOUT_MIN_SEC   1.0
 
 /* One measured carrier: its offset and its identity */
 typedef struct {
@@ -129,13 +132,13 @@ typedef struct {
 	int num_bands;
 	int lte_timing;             /* LTE: the frame timing ppm, not the carrier's
 	                             * (a tuner whose LO is off its setting: RTL) */
-	double timeout_sec;        /* most time per window */
+	double timeout_sec;        /* most time per window (at least CALIB_TIMEOUT_MIN_SEC) */
 	int verbosity;              /* 0=quiet, 1=normal, 2=debug */
 	int num_channels;           /* channels per window, 0 = as the CPU budget allows */
 	double cpu_percent;         /* CPU budget for the channels, % of one core */
 	int towers;                 /* stop after this many agreeing confirmed towers */
 	int full;                   /* measure every carrier found */
-	int forced_arfcn;           /* >0: only this ARFCN */
+	int forced_arfcn;           /* >= 0: only this ARFCN (0 is one: E-GSM, R-GSM); -1 none */
 	int confirm;                /* 1=use only carriers whose SCH identity decodes */
 	double decode_timeout_sec;  /* time allowed for the identity decoding */
 	int decode_bcch;            /* also decode BCCH System Information */
