@@ -79,6 +79,7 @@
 #define SCAN_AVG_SEC    0.02    /* and at least this long (LTE: PSS/SSS/PBCH every 5 ms) */
 #define SCAN_SETTLE_MS  50      /* ms after a retune returned to discard (B210: 5.5 ms measured; other devices buffer more) */
 #define SCAN_RES_HZ     25e3    /* cells of the spectrum kept */
+#define GSM_PEAK_SHARE_MAX 0.6  /* a channel with more of its power in one cell is a line, not GSM */
 #define SCAN_COH_SEC    0.04    /* LTE: the 10 ms repetition measured over this */
 #define SCAN_DC_HZ      10e3    /* the receiver's DC strip, left out */
 #define SCAN_MARGIN_HZ  0.7e6   /* scanned beyond the band's outer carriers */
@@ -647,6 +648,25 @@ static double spec_db(double a, double b)
 	return 10.0 * log10(s / n * (b - a) + 1e-30);
 }
 
+/* the share of the power in [a, b] its strongest cell holds (0..1), NAN if not measured: a CW
+ * spur sits in one 25 kHz cell (near 1), a GSM carrier (GMSK) spreads over ~150 kHz (~0.2) */
+static double spec_peak_share(double a, double b)
+{
+	int i0 = spec_cell(a), i1 = spec_cell(b), n = 0;
+	double s = 0.0, m = 0.0;
+
+	for (int i = i0; i >= 0 && i <= i1; i++)
+		if (spec.pow[i] >= 0.0f) {
+			s += spec.pow[i];
+			if (spec.pow[i] > m)
+				m = spec.pow[i];
+			n++;
+		}
+	if (!n || s <= 0.0)
+		return NAN;
+	return m / s;
+}
+
 /* the median cell in [a, b] as the power of the whole width (dBFS), NAN if
  * not measured: an LTE carrier's centre 6 RB fill it, a GSM carrier (200
  * kHz of 1080) does not move it */
@@ -996,11 +1016,22 @@ static int band_candidates(int samplerate, const calib_band_t *band, calibrate_c
 	int n = 0;
 	for (int i = 0; i < num_scanned && scan[i].power_db >= threshold; i++) {
 		int near = 0;
+		double share = spec_peak_share(scan[i].freq - CHANNEL_SPACING / 2.0, scan[i].freq + CHANNEL_SPACING / 2.0);
+
+		LOGP(DSDR, LOGL_DEBUG, "  ARFCN %4d: %.2f of the channel's power in its strongest 25 kHz cell\n", scan[i].arfcn, share);
 		for (int j = 0; j < n; j++)
 			if (fabs(scan[i].freq - list[j].freq) <= CHANNEL_SPACING + 1.0)
 				near = 1;
-		if (!near)
-			list[n++] = scan[i];
+		if (near)
+			continue;
+		/* a narrow line, not a GSM carrier: not measured (each costs 2-4 s of FCCH search in an
+		 * empty band). Measured: CW spurs 0.99-1.00, a GSM carrier 0.22 (gsm_950.2 capture). */
+		if (share > GSM_PEAK_SHARE_MAX) {
+			LOGP(DSDR, LOGL_INFO, "  ARFCN %4d  %.3f MHz  %+.1f dBFS: a narrow line (%.2f of its power in one 25 kHz cell), not a carrier\n",
+			     scan[i].arfcn, scan[i].freq / 1e6, scan[i].power_db, share);
+			continue;
+		}
+		list[n++] = scan[i];
 	}
 	LOGP(DSDR, LOGL_INFO, "%s: %d ARFCNs scanned, noise floor %.1f dBFS, %d carriers to measure\n",
 	     gsm_band_name(gsm_band), num_scanned, noise_floor, n);
