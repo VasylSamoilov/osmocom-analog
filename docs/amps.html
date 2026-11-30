@@ -14,6 +14,7 @@
 	<li><a href="#history">History</a>
 	<li><a href="#howitworks">How it works</a>
 	<li><a href="#basestation">Setup of a base station</a>
+	<li><a href="#controlfifo">Control FIFO commands</a>
 </ul>
 
 <p class="toppic">
@@ -492,6 +493,224 @@ transaction.c:163 info   : Destroying transaction for subscriber '617XXXXXXX'
 transaction.c:245 info   : Transaction state CALL RELEASE SEND -&gt; IDLE
 amps.c:632 info   : Entering IDLE state, sending Overhead/Filler frames on combined control &amp; paging &amp; voice channel.
 dsp.c:909 info   : Change mode to FOCC
+
+</pre>
+
+<p class="toppic">
+<a name="controlfifo"></a>
+Control FIFO commands
+</p>
+
+<p>
+While it runs, the amps program reads commands from a named pipe (FIFO).
+Its path is set with <b>--control-fifo &lt;path&gt;</b>, the default is <b>/tmp/amps_control</b>; <b>--control-fifo none</b> opens no FIFO.
+If another running amps already reads the FIFO, the new one runs without a FIFO.
+Write one command per line, and one line per write:
+</p>
+
+<pre>
+
+echo "alert,6175551234" &gt; /tmp/amps_control
+echo "power,6175551234,3" &gt; /tmp/amps_control
+
+</pre>
+
+<p>
+<ul>
+	<li>Fields are separated by commas, without spaces. The command name may be written in upper or lower case. Extra fields are ignored.
+	<li>&lt;number&gt; is the phone's 10-digit MIN (NPA-NXX-XXXX), digits only. Any other length is refused.
+	<li>Numbers are read with atoi(): a typing error reads as 0 (for example 'power' then goes to level 0, maximum power, and 'olc' to mask 0, which bars all access classes).
+	<li>Only the first line of one write is taken; send further commands with further writes. A line is at most 255 characters.
+	<li>FVC = forward voice channel (the phone is on its voice channel, ringing or in a call), FOCC = forward control channel (the phone is idle or setting up a call).
+	<li>Order numbers are the order codes of TIA/EIA-553-A Table 3.7.1-1 (PDF pages 108-109 of docs/amps-index; the printed page number is the PDF page minus 16). The section/page references below use PDF pages.
+	<li>A command the phone is not in the right state for is refused with a log line that names the state; nothing is sent.
+</ul>
+</p>
+
+<p>
+<b>Standard orders (TIA/EIA-553-A)</b>
+</p>
+
+<pre>
+
+alert,&lt;number&gt;          Alert (order 1, ORDQ 0) on the FVC, in a call or in
+                        Waiting for Order: the phone rings again (2.6.4.4 p.76),
+                        its signaling tone is the confirmation.
+abbalert,&lt;number&gt;       Abbreviated Alert (order 1, ORDQ 1) on the FVC, in a
+                        call. 553-A defines it only for the idle phone on the
+                        FOCC (2.6.2.3 p.59); in a call the phone ignores it
+                        (2.6.4.4 p.77 "any other order"). The base then waits
+                        for signaling tone and after the alert timeout sends a
+                        full Alert, so the phone rings.
+release,&lt;number&gt;        Release (order 3) on the FVC, while ringing, in Waiting
+                        for Order or in a call: ends the call.
+reorder,&lt;number&gt;        Reorder (order 4) on the FOCC, only while a mobile-
+                        originated call is set up, before the phone is sent to a
+                        voice channel: fast busy, the phone goes idle
+                        (2.6.3.8 p.67).
+intercept,&lt;number&gt;      Intercept (order 9), same as reorder: intercept tone.
+mwi,&lt;number&gt;,&lt;count&gt;[,&lt;type&gt;]
+                        Message Waiting (order 5), MSG_TYPE = count 0-31
+                        (0 = no messages), ORDQ = type (default 0). On the FOCC
+                        when the phone is idle (2.6.2.3 p.59), on the FVC while
+                        ringing or in a call (2.6.4.3.2 p.73-74, 2.6.4.4 p.76).
+                        The phone confirms. 553-A has ORDQ 0 only; type 1 (SMS)
+                        and 2 (fax) are reserved codes there.
+stopalert,&lt;number&gt;      Stop Alert (order 6) on the FVC while ringing: the phone
+                        stops ringing, turns its signaling tone off (the
+                        confirmation) and stays on the channel in Waiting for
+                        Order (2.6.4.3.2 p.73).
+audit,&lt;number&gt;          Audit (order 7): on the FOCC when the phone is idle
+                        (2.6.2.3 p.59), on the FVC while ringing or in a call
+                        (p.73, p.76). The order confirmation is logged.
+digits,&lt;number&gt;         Send Called-Address (order 8) on the FVC, in a call. The
+                        phone sends the digits only if the order arrives within
+                        10 s after the end of its last flash, else it ignores it
+                        (2.6.4.4 p.76). The digits are logged.
+maintenance,&lt;number&gt;    Maintenance (order 10) on the FVC, in a call. The phone
+                        turns its signaling tone on and enters Waiting for
+                        Answer, as if alerted but without ringing (2.6.4.4
+                        p.76). For an idle phone use silentpage.
+power,&lt;number&gt;,&lt;level&gt;  Change Power (order 11), ORDQ = level 0 (maximum) to 7
+                        (minimum), out of range clamped, on the FVC while
+                        ringing or in a call. The confirmation is logged.
+retry,&lt;number&gt;,&lt;pos&gt;[,&lt;pos&gt;...][,last]
+                        Directed Retry (order 12) on the FOCC, only while the
+                        phone sets up a call (page response or origination, not
+                        yet on a voice channel). 1 to 6 channel positions
+                        (CHANPOS) 1-127, the phone works out the channels
+                        (2.6.3.8 p.66-67). 'last': last try (ORDQ 1), else
+                        ORDQ 0.
+paramupdate,&lt;number&gt;    Parameter Update (order 15, ORDQ 0) on the FVC, in a
+                        call: the phone increments COUNTs-p and confirms (2.6.4.4
+                        p.77). COUNTs-p belongs to authentication, this base
+                        does not keep it.
+esn,&lt;number&gt;            Serial Number Request (order 15, ORDQ 1) on the FVC, in a
+                        call: the phone answers with its ESN (2.6.4.4 p.76),
+                        which is logged.
+flash,&lt;number&gt;,&lt;text&gt;[,&lt;pi&gt;,&lt;si&gt;]
+                        Flash With Info (order 18) on the FVC while ringing or
+                        in a call: shows the text (e.g. a second caller). Text
+                        up to 33 characters, no comma. PI 0 allowed (default),
+                        1 restricted, 2 not available; SI 0 user, not screened,
+                        1 passed, 2 failed, 3 network (default). Out-of-range
+                        PI/SI take the default. The confirmation is logged.
+pci,&lt;number&gt;            Protocol Capability Indicator (order 26, ORDQ 4): on the
+                        FOCC when the phone is idle, on the FVC in a call. The
+                        reply (MSPC, MSCAP) is logged (2.6.2.3 p.59, 2.6.4.4
+                        p.76). Most phones tested do not reply.
+local,&lt;number&gt;,&lt;code&gt;   Local Control (order 30), MSG_TYPE = code 0-31, on the
+                        FVC in a call. The meaning is defined by the phone's
+                        maker (2.6.4.4 p.76).
+
+</pre>
+
+<p>
+<b>Extended features</b>
+</p>
+
+<pre>
+
+handoff,&lt;number&gt;[,&lt;channel&gt;]
+                        Handoff on the FVC, in a call: a control message with the
+                        new channel (CHAN), not an order code. Without a channel
+                        a free voice channel of the same system is taken. The
+                        phone confirms with 50 ms of signaling tone and tunes to
+                        the new channel (2.6.4.4 p.75-76).
+rescan,&lt;number&gt;         Directed Retry whose channel positions are worked out
+                        from the control channels in use and the dedicated
+                        control channels of the system. Same states as retry.
+silentpage,&lt;number&gt;     For an idle phone: page, voice channel, Maintenance,
+                        Release. Tests the phone without ringing; logs SUCCESS or
+                        FAILED.
+
+</pre>
+
+<p>
+<b>Overhead system parameters</b>
+</p>
+
+<p>
+These change the overhead of every control channel; they take effect on the next overhead train.
+The same values can be given at start with -S.
+</p>
+
+<pre>
+
+olc,&lt;mask&gt;              Overload Control global action (ACT 1000, p.113): 16-bit
+                        mask, bit i = access overload class i allowed. Hex with
+                        0x, a leading 0 reads as octal. olc,0xFFFF: all classes;
+                        olc,0x00FF: classes 8-15 barred.
+accattempt,&lt;maxbusy&gt;,&lt;maxsztr&gt;
+                        Access Attempt Parameters (ACT 1010, p.114): retry
+                        limits for a busy reverse control channel and for
+                        seizure failures, 0-15 each.
+newacc,&lt;channel&gt;        New Access Channel Set (ACT 0110, p.113): access channel
+                        0-2047 (clamped).
+sdcc,&lt;sdcc1&gt;,&lt;sdcc2&gt;    Supplementary Digital Color Code in the control-filler
+                        message (p.117-118), 0-3 each; 0,0 switches SDCC off.
+bscap,&lt;0-7&gt;             BSCAP, core analog protocol version, in the Access Type
+                        Parameters message (ACT 1001, p.113).
+bspc,&lt;0-15&gt;             BSPC, advanced protocol capability version, same message.
+
+accattempt, sdcc, bscap and bspc keep only the low bits of a larger value
+(16 becomes 0), they do not clamp.
+
+</pre>
+
+<p>
+<b>Experimental (not in TIA/EIA-553-A)</b>
+</p>
+
+<pre>
+
+flashcri,&lt;number&gt;,&lt;E1&gt;[,&lt;E2&gt;...]   charging rate, up to 8 elements of 4 digits
+flashtci,&lt;number&gt;,&lt;R1&gt;[,&lt;R2&gt;...]   total charges, up to 4 rows of 4 digits
+alertcri,&lt;number&gt;,&lt;E1&gt;[,&lt;E2&gt;...]
+alerttci,&lt;number&gt;,&lt;R1&gt;[,&lt;R2&gt;...]
+
+</pre>
+
+<p>
+These were meant as Flash With Info (order 18) and Alert With Info (order 17) with ORDQ 1 (CRI) or 2 (TCI).
+553-A defines these orders with ORDQ 0 only, the value mapping is unknown.
+As the code is now, they go out as a plain Flash With Info (with the text of the last flash command) and a plain Alert: ORDQ is set back to 0 when the order is sent.
+</p>
+
+<p>
+<b>TEST ONLY</b>
+</p>
+
+<p>
+These are for testing phones, not for service.
+</p>
+
+<pre>
+
+flashtest,&lt;s|off&gt;[,&lt;s|off&gt;...]
+                        For --flash-test (the test of how a phone takes Send
+                        Called-Address after a flash, kept for testing future
+                        phones): a new list of delays (0-60 s, or 'off') of Send
+                        Called-Address after each of the next flashes, at most
+                        32. It switches the flash test on.
+orderburst,&lt;number&gt;,&lt;seconds&gt;
+                        With --flash-test, in a call: audit orders back to back
+                        for 0 &lt; seconds &lt;= 4. The base sends no SAT while it
+                        sends data (3.4.1.2, PDF p.93) and the phone turns its
+                        transmitter off after 5 s without SAT (2.6.4.1, PDF
+                        p.70).
+disabledtmf,&lt;number&gt;    Disable DTMF (order 22, 10110) on the FVC, in a call.
+                        553-A defines it only as "the disable DTMF order is used
+                        by a base station to indicate to the mobile station that
+                        it shall disable its DTMF tone generator" (definitions,
+                        p.22) and lists it among the subscriber authentication
+                        orders (Table 3.7.1-1 p.109; signaling message encryption
+                        2.3.12.2 p.49). The phone confirms and keeps DTMF off
+                        until it has sent the called address after the next Send
+                        Called-Address (2.6.4.4 p.76). This base has no
+                        authentication; on air a Motorola without
+                        authentication ignored it (no confirmation, DTMF tones
+                        stayed).
 
 </pre>
 

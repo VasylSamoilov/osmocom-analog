@@ -46,39 +46,117 @@
 /* ============================================================
  * AMPS Control FIFO - Runtime Command Interface
  * ============================================================
- * Named pipe at /tmp/amps_control for sending orders to active calls.
- * Commands are case-insensitive, comma-separated.
+ * Named pipe, path set by --control-fifo (default /tmp/amps_control).
+ * One command per line, one line per write (the rest of a read is
+ * dropped), at most 255 characters. Fields are comma-separated, no
+ * spaces; the command name is case-insensitive; extra fields are
+ * ignored. <number> is the 10-digit MIN (NPA-NXX-XXXX), digits only.
+ * Numbers go through atoi(): a typo reads as 0.
+ * Orders: TIA/EIA-553-A Table 3.7.1-1 (PDF p.108-109). Pages below are
+ * PDF pages of docs/amps-index (printed page = PDF page - 16).
+ * Channel: FVC = forward voice channel (phone on its voice channel),
+ * FOCC = forward control channel (phone idle or in call set-up).
  *
- * STANDARD ORDERS (TIA/EIA-553-A):
- *   alert,<number>              Ring mobile (Order 1, ORDQ=0)
- *   abbalert,<number>           Feature reminder tone (Order 1, ORDQ=1)
- *   release,<number>            Terminate call (Order 3)
- *   reorder,<number>            Fast busy tone (Order 4)
- *   mwi,<number>,<count>[,type] Voicemail indicator (Order 5)
- *                               count: 0-31, type: 0=voice,1=SMS,2=fax
- *   stopalert,<number>          Stop ringing (Order 6)
- *   digits,<number>             Request dialed digits (Order 8)
- *   intercept,<number>          Number cannot be completed (Order 9)
- *   maintenance,<number>        Silent test (Order 10)
- *   power,<number>,<level>      Adjust TX power (Order 11), level: 0-7
- *   retry,<number>,<ch1>[,...]  Redirect to other CC (Order 12)
- *   esn,<number>                Request ESN (Order 15)
- *   local,<number>,<code>       Vendor-specific (Order 30), code: 0-31
+ * STANDARD ORDERS (553-A Table 3.7.1-1):
+ *   alert,<number>          Alert, Order 1 ORDQ 0, FVC, in a call or
+ *                           Waiting for Order: rings; ST = confirmation
+ *   abbalert,<number>       Abbreviated Alert, Order 1 ORDQ 1, FVC, in
+ *                           a call. 553-A defines it for the idle phone
+ *                           on the FOCC only (2.6.2.3 p.59); in a call
+ *                           the phone ignores it (2.6.4.4 p.77), the
+ *                           base then waits for ST and after the alert
+ *                           timeout sends a full Alert
+ *   release,<number>        Release, Order 3, FVC, ringing/in a call
+ *   reorder,<number>        Reorder, Order 4, FOCC, only in MO set-up
+ *                           before the voice channel (2.6.3.8 p.67)
+ *   mwi,<number>,<count>[,<type>]
+ *                           Message Waiting, Order 5, MSG_TYPE=count
+ *                           0-31 (0 = none), ORDQ=type (default 0);
+ *                           FOCC when idle, FVC ringing/in a call.
+ *                           553-A has ORDQ 0 only: type 1 (SMS) and
+ *                           2 (fax) are reserved codes there
+ *   stopalert,<number>      Stop Alert, Order 6, FVC, while ringing
+ *   audit,<number>          Audit, Order 7, FOCC when idle, FVC
+ *                           ringing/in a call; reply = confirmation
+ *   digits,<number>         Send Called-Address, Order 8, FVC, in a
+ *                           call; answered only within 10 s of a
+ *                           flash (2.6.4.4 p.76)
+ *   intercept,<number>      Intercept, Order 9, FOCC, only in MO set-up
+ *   maintenance,<number>    Maintenance, Order 10, FVC, in a call; the
+ *                           phone turns ST on, enters Waiting for Answer
+ *   power,<number>,<level>  Change Power, Order 11, ORDQ=level 0-7
+ *                           (clamped), FVC, ringing/in a call
+ *   retry,<number>,<pos>[,<pos>...][,last]
+ *                           Directed Retry, Order 12, ORDQ 0 (1 with
+ *                           'last'), FOCC, only in set-up; 1-6 CHANPOS
+ *                           1-127 (2.6.3.8 p.66-67)
+ *   paramupdate,<number>    Parameter Update, Order 15 ORDQ 0, FVC, in
+ *                           a call; COUNTs-p (auth) not tracked here
+ *   esn,<number>            Serial Number Request, Order 15 ORDQ 1,
+ *                           FVC, in a call; reply carries the ESN
+ *   flash,<number>,<text>[,<pi>,<si>]
+ *                           Flash With Info, Order 18 ORDQ 0, FVC,
+ *                           ringing/in a call; text <= 33 chars, no
+ *                           comma; pi 0-2 (else 0), si 0-3 (else 3)
+ *   pci,<number>            Protocol Capability Indicator, Order 26
+ *                           ORDQ 4, FOCC when idle, FVC in a call
+ *   local,<number>,<code>   Local Control, Order 30, MSG_TYPE=code
+ *                           0-31, FVC, in a call; vendor-defined
  *
- * EXTENDED FEATURES:
- *   flash,<number>,<msg>[,pi,si]  In-call Caller ID (Order 18)
- *   pci,<number>                  Query Protocol Capability
- *   audit,<number>                Audit mobile (Order 7)
- *   paramupdate,<number>          Parameter Update: bump mobile COUNTs-p (Order 15 ORDQ=0, FVC, decode/log scaffold)
- *   handoff,<number>[,channel]    Transfer to different VC
- *   rescan,<number>               Auto-calculated Directed Retry
- *   silentpage,<number>           Page + Maintenance (no ring)
+ * EXTENDED FEATURES (built on the orders above):
+ *   handoff,<number>[,<channel>]
+ *                           Handoff (control message with CHAN, not an
+ *                           order code), FVC, in a call; no channel:
+ *                           a free voice channel of the same system
+ *   rescan,<number>         Directed Retry with CHANPOS worked out from
+ *                           the channels in use; same states as retry
+ *   silentpage,<number>     Idle phone: page, voice channel,
+ *                           Maintenance, Release; logs SUCCESS/FAILED
  *
- * EXPERIMENTAL (non-standard):
- *   flashcri,<number>,<data>    Flash with Charging Rate (Order 18, ORDQ=1)
- *   flashtci,<number>,<data>    Flash with Total Charges (Order 18, ORDQ=2)
- *   alertcri,<number>,<data>    Alert with Charging Rate (Order 17, ORDQ=1)
- *   alerttci,<number>,<data>    Alert with Total Charges (Order 17, ORDQ=2)
+ * OVERHEAD / SYSTEM PARAMETERS (every control channel, next train):
+ *   olc,<mask>              Overload Control (ACT 1000, p.113), 16-bit
+ *                           mask, bit i = class i allowed; 0x.. hex,
+ *                           leading 0 octal
+ *   accattempt,<maxbusy>,<maxsztr>
+ *                           Access Attempt (ACT 1010, p.114), 0-15
+ *                           each (masked, not clamped)
+ *   newacc,<channel>        New Access Channel Set (ACT 0110, p.113),
+ *                           0-2047 (clamped)
+ *   sdcc,<sdcc1>,<sdcc2>    Supplementary DCC in the control-filler
+ *                           (p.117-118), 0-3 each (masked); 0,0 = off
+ *   bscap,<0-7>             BSCAP, Access Type Parameters (ACT 1001,
+ *                           p.113), masked
+ *   bspc,<0-15>             BSPC, same message, masked
+ *
+ * EXPERIMENTAL (not in 553-A, data from the original code, unverified):
+ *   flashcri,<number>,<E1>[,<E2>...]   up to 8 elements of 4 digits
+ *   flashtci,<number>,<R1>[,<R2>...]   up to 4 rows of 4 digits
+ *   alertcri,<number>,<E1>[,<E2>...]
+ *   alerttci,<number>,<R1>[,<R2>...]
+ *   Meant as Flash With Info (18) / Alert With Info (17) ORDQ 1 (CRI)
+ *   and 2 (TCI). NOTE: the FVC order code sets ORDQ 0 again
+ *   (TRANS_CALL_FLASH_INFO, TRANS_CALL_MT_ALERT in amps.c), so today
+ *   flashcri/flashtci send a plain Flash With Info (last flash text)
+ *   and alertcri/alerttci a plain Alert.
+ *
+ * TEST ONLY:
+ *   flashtest,<s|off>[,<s|off>...]
+ *                           --flash-test: delays (0-60 s) of Send
+ *                           Called-Address after each next flash, at
+ *                           most 32; switches the flash test on
+ *   orderburst,<number>,<seconds>
+ *                           --flash-test, in a call: audit orders back
+ *                           to back, 0 < seconds <= 4: no SAT during
+ *                           data (3.4.1.2, PDF p.93), the phone turns
+ *                           off after 5 s without SAT (2.6.4.1, PDF
+ *                           p.70)
+ *   disabledtmf,<number>    Disable DTMF, Order 22 (10110), FVC, in a
+ *                           call. 553-A lists it under Subscriber
+ *                           Authentication (Table 3.7.1-1 p.109; 2.3.12.2
+ *                           p.49); the phone confirms and mutes DTMF up
+ *                           to its next called address (2.6.4.4 p.76).
+ *                           This base has no authentication; on air a
+ *                           Motorola without it ignored the order.
  *
  * Examples:
  *   echo "alert,5551234567" > /tmp/amps_control
@@ -284,90 +362,70 @@ void print_help(const char *arg0)
 	printf("                 04-06=OtherPatterns, 07-11=PBXPatterns\n");
 	printf("    --amps-prefix <prefix>\n");
 	printf("        Give prefix for alerting parameters. (default = '%s')\n", mobile_amps_param_prefix);
-	printf("\nAMPS Control FIFO (/tmp/amps_control):\n");
-	printf("    Flash With Info (In-Call Caller ID):\n");
-	printf("        echo \"flash,<number>,<message>[,<pi>,<si>]\" > /tmp/amps_control\n");
-	printf("        Example: echo \"flash,1234567890,John Doe\" > /tmp/amps_control\n");
-	printf("        PI: 0=Allowed(Default), 1=Restricted, 2=NotAvail\n");
-	printf("        SI: 0=Unscreened, 1=Passed, 2=Failed, 3=Network(Default)\n");
-	printf("    Protocol Capability Indicator (PCI) Query:\n");
-	printf("        echo \"pci,<number>\" > /tmp/amps_control\n");
-	printf("        Example: echo \"pci,1234567890\" > /tmp/amps_control\n");
-	printf("        Response shows MSPC (protocol version) and MSCAP (analog capability)\n");
-	printf("        NOTE: Most phones tested do not reply to PCI query\n");
-	printf("    Audit Order:\n");
-	printf("        echo \"audit,<number>\" > /tmp/amps_control\n");
-	printf("        Example: echo \"audit,1234567890\" > /tmp/amps_control\n");
-	printf("    Parameter Update Order (COUNTs-p, FVC, decode/log scaffold):\n");
-	printf("        echo \"paramupdate,<number>\" > /tmp/amps_control\n");
-	printf("        Sends Order 15 (ORDQ=0) in an active call; mobile bumps COUNTs-p.\n");
-	printf("        Auth parameter -- this base does not track or compare it.\n");
-	printf("    Alert Order (Ring Mobile Station):\n");
-	printf("        echo \"alert,<number>\" > /tmp/amps_control\n");
-	printf("        Example: echo \"alert,1234567890\" > /tmp/amps_control\n");
-	printf("        Sends Order 1 (ORDQ=0) to ring the mobile station during active call\n");
-	printf("    Abbreviated Alert Order (Feature Reminder Tone):\n");
-	printf("        echo \"abbalert,<number>\" > /tmp/amps_control\n");
-	printf("        Example: echo \"abbalert,1234567890\" > /tmp/amps_control\n");
-	printf("        Sends Order 1 (ORDQ=1) for feature reminder tones\n");
-	printf("    Release Order (Terminate Call):\n");
-	printf("        echo \"release,<number>\" > /tmp/amps_control\n");
-	printf("        Example: echo \"release,1234567890\" > /tmp/amps_control\n");
-	printf("        Sends Order 3 to force call termination\n");
-	printf("    Reorder Order (Fast Busy Tone):\n");
-	printf("        echo \"reorder,<number>\" > /tmp/amps_control\n");
-	printf("        Example: echo \"reorder,1234567890\" > /tmp/amps_control\n");
-	printf("        Sends Order 4 - mobile plays fast busy (all circuits busy)\n");
-	printf("    Message Waiting Indicator:\n");
-	printf("        echo \"mwi,<number>,<count>[,<type>]\" > /tmp/amps_control\n");
-	printf("        Example: echo \"mwi,1234567890,3,0\" > /tmp/amps_control\n");
-	printf("        Sends Order 5 - count: 0-31, type: 0=voice, 1=SMS, 2=fax\n");
-	printf("    Stop Alert Order (Stop Ringing):\n");
-	printf("        echo \"stopalert,<number>\" > /tmp/amps_control\n");
-	printf("        Example: echo \"stopalert,1234567890\" > /tmp/amps_control\n");
-	printf("        Sends Order 6 - stops ringing but keeps channel\n");
-	printf("    Intercept Order (Number Cannot Be Completed):\n");
-	printf("        echo \"intercept,<number>\" > /tmp/amps_control\n");
-	printf("        Example: echo \"intercept,1234567890\" > /tmp/amps_control\n");
-	printf("        Sends Order 9 - mobile plays intercept tone (invalid number)\n");
-	printf("    Send Called-Address Order (Request Dialed Digits):\n");
-	printf("        echo \"digits,<number>\" > /tmp/amps_control\n");
-	printf("        Example: echo \"digits,1234567890\" > /tmp/amps_control\n");
-	printf("        Sends Order 8 - requests mobile to send dialed digits\n");
-	printf("    Maintenance Order (Silent Test):\n");
-	printf("        echo \"maintenance,<number>\" > /tmp/amps_control\n");
-	printf("        Example: echo \"maintenance,1234567890\" > /tmp/amps_control\n");
-	printf("        Sends Order 10 - mobile confirms with ST but doesn't ring\n");
-	printf("        NOTE: Requires active call - use 'silentpage' for idle mobiles\n");
-	printf("    Silent Page (Page + Maintenance):\n");
-	printf("        echo \"silentpage,<number>\" > /tmp/amps_control\n");
-	printf("        Example: echo \"silentpage,1234567890\" > /tmp/amps_control\n");
-	printf("        Pages idle mobile, assigns channel, sends Maintenance, releases\n");
-	printf("        Tests mobile RF path without ringing - logs SUCCESS or FAILED\n");
-	printf("    Change Power Order:\n");
-	printf("        echo \"power,<number>,<level>\" > /tmp/amps_control\n");
-	printf("        Example: echo \"power,1234567890,3\" > /tmp/amps_control\n");
-	printf("        Sends Order 11 - level: 0-7 (0=max power, 7=min power)\n");
-	printf("    Serial Number Request (ESN Verification):\n");
-	printf("        echo \"esn,<number>\" > /tmp/amps_control\n");
-	printf("        Example: echo \"esn,1234567890\" > /tmp/amps_control\n");
-	printf("        Sends Order 15 - requests mobile to send ESN for verification\n");
-	printf("    Disable DTMF Order:\n");
-	printf("        echo \"disabledtmf,<number>\" > /tmp/amps_control\n");
-	printf("        Example: echo \"disabledtmf,1234567890\" > /tmp/amps_control\n");
-	printf("        Sends Order 22 - mutes mobile's DTMF tones until Called-Address sent\n");
-	printf("        Use before Order 8 (digits) to prevent far-end hearing DTMF\n");
-	printf("        DTMF auto-enables after mobile sends Called-Address response\n");
-	printf("    Local Control Order (Vendor-Specific):\n");
-	printf("        echo \"local,<number>,<code>\" > /tmp/amps_control\n");
-	printf("        Example: echo \"local,1234567890,5\" > /tmp/amps_control\n");
-	printf("        Sends Order 30 - code: 0-31 (manufacturer-defined)\n");
-	printf("        WARNING: Highly vendor-specific, meaning depends on mobile manufacturer\n");
-	printf("    Handoff (Voice Channel Transfer):\n");
-	printf("        echo \"handoff,<number>,<channel>\" > /tmp/amps_control\n");
-	printf("        Example: echo \"handoff,1234567890,335\" > /tmp/amps_control\n");
-	printf("        Transfers active call to different voice channel\n");
-	printf("        Mobile sends 50ms ST, tunes to new channel, continues call\n");
+	/*      -                                                                             - */
+	printf("\nAMPS Control FIFO (path: --control-fifo, default %s):\n", AMPS_CONTROL_FIFO_DEFAULT);
+	printf("    echo \"<command>,<args>\" > %s   (one command per write)\n", AMPS_CONTROL_FIFO_DEFAULT);
+	printf("    Fields comma-separated, no spaces. <number>: the 10-digit MIN.\n");
+	printf("    Numbers are read with atoi(): a typo reads as 0. Extra fields ignored.\n");
+	printf("    FVC: on the voice channel (ringing / in a call); FOCC: control channel.\n");
+	printf("    Order numbers: TIA/EIA-553-A Table 3.7.1-1.\n");
+	printf("  Standard orders:\n");
+	printf("    alert,<number>        Alert (1): ring again, in a call (FVC)\n");
+	printf("    abbalert,<number>     Abbreviated Alert (1, ORDQ 1), in a call. 553-A has\n");
+	printf("                          it for idle phones only: phones ignore it in a call,\n");
+	printf("                          then the base sends a full Alert (rings)\n");
+	printf("    release,<number>      Release (3): end the call, ringing or in a call\n");
+	printf("    reorder,<number>      Reorder (4): fast busy, FOCC, MO set-up only\n");
+	printf("    intercept,<number>    Intercept (9): intercept tone, FOCC, MO set-up only\n");
+	printf("    mwi,<number>,<count>[,<type>]\n");
+	printf("                          Message Waiting (5): count 0-31 (0 = none), FOCC\n");
+	printf("                          when idle, FVC ringing/in a call. type = ORDQ:\n");
+	printf("                          0 voice (default); 1 SMS, 2 fax are not in 553-A\n");
+	printf("    stopalert,<number>    Stop Alert (6): stop ringing, keep the channel\n");
+	printf("    audit,<number>        Audit (7): phone confirms; FOCC idle, FVC in call\n");
+	printf("    digits,<number>       Send Called-Address (8), in a call: the phone sends\n");
+	printf("                          the digits only within 10 s after a flash\n");
+	printf("    maintenance,<number>  Maintenance (10), in a call: phone turns ST on and\n");
+	printf("                          waits for answer as if alerted, no ring\n");
+	printf("    power,<number>,<level>\n");
+	printf("                          Change Power (11): level 0 (max) - 7 (min),\n");
+	printf("                          clamped, FVC ringing/in a call\n");
+	printf("    retry,<number>,<pos>[,<pos>...][,last]\n");
+	printf("                          Directed Retry (12), FOCC, during set-up: 1-6\n");
+	printf("                          CHANPOS 1-127; 'last' = last try (ORDQ 1)\n");
+	printf("    paramupdate,<number>  Parameter Update (15, ORDQ 0), in a call; COUNTs-p\n");
+	printf("                          is an auth parameter, not tracked by this base\n");
+	printf("    esn,<number>          Serial Number Request (15, ORDQ 1), in a call: the\n");
+	printf("                          phone answers with its ESN (logged)\n");
+	printf("    flash,<number>,<text>[,<pi>,<si>]\n");
+	printf("                          Flash With Info (18): text up to 33 characters,\n");
+	printf("                          no comma; ringing/in a call. PI 0 Allowed\n");
+	printf("                          (default), 1 Restricted, 2 NotAvail; SI 0\n");
+	printf("                          Unscreened, 1 Passed, 2 Failed, 3 Network (dflt)\n");
+	printf("    pci,<number>          Protocol Capability Indicator (26, ORDQ 4): FOCC\n");
+	printf("                          when idle, FVC in a call; reply MSPC/MSCAP logged.\n");
+	printf("                          Most phones tested do not reply\n");
+	printf("    local,<number>,<code> Local Control (30): code 0-31, vendor-defined,\n");
+	printf("                          in a call\n");
+	printf("  Extended features:\n");
+	printf("    handoff,<number>[,<channel>]\n");
+	printf("                          Hand the call to another voice channel of this\n");
+	printf("                          base (none given: a free one of the same system)\n");
+	printf("    rescan,<number>       Directed Retry with CHANPOS from the channels in\n");
+	printf("                          use, during set-up (as retry)\n");
+	printf("    silentpage,<number>   Idle phone: page, voice channel, Maintenance,\n");
+	printf("                          Release, no ring; logs SUCCESS or FAILED\n");
+	printf("  Overhead system parameters (all control channels, next overhead train):\n");
+	printf("    olc,<mask>            Overload Control: bit i = access class i allowed,\n");
+	printf("                          16 bits; 0x.. hex, leading 0 octal. olc,0xFFFF:\n");
+	printf("                          all; olc,0x00FF: bar classes 8-15\n");
+	printf("    accattempt,<maxbusy>,<maxsztr>\n");
+	printf("                          Access Attempt retry limits, 0-15 each\n");
+	printf("    newacc,<channel>      New Access Channel Set: access channel 0-2047\n");
+	printf("    sdcc,<sdcc1>,<sdcc2>  Supplementary DCC, 0-3 each (0,0 = SDCC off)\n");
+	printf("    bscap,<0-7>           BSCAP (core analog protocol version)\n");
+	printf("    bspc,<0-15>           BSPC (advanced protocol capability version)\n");
+	printf("                          (accattempt, sdcc, bscap, bspc: higher values wrap)\n");
 	/* CRI/TCI commands are experimental - value mapping is unknown.
 	 * Data structures were provided by Andreas Eversberg but no documentation
 	 * reference is available to verify how mobile stations interpret the BCD values.
@@ -375,33 +433,30 @@ void print_help(const char *arg0)
 	 * TESTING NOTE: Phones tested confirm the order (send Order Confirmation)
 	 * but do not display anything. Some show a generic "Call Waiting" message
 	 * as if it were a normal Flash With Info with no actual data displayed.
-	 *
-	 * Uncomment below if you want to experiment with these commands.
-	 *
-	printf("    Flash With CRI (Charging Rate Indication) - EXPERIMENTAL:\n");
-	printf("        echo \"flashcri,<number>,<cri_data>\" > /tmp/amps_control\n");
-	printf("        cri_data: E1,E2,E3,... (up to 8 elements, 4 digits each)\n");
-	printf("        WARNING: Value mapping unknown, may not work with real mobiles\n");
-	printf("    Flash With TCI (Total Charging Information) - EXPERIMENTAL:\n");
-	printf("        echo \"flashtci,<number>,<tci_data>\" > /tmp/amps_control\n");
-	printf("        tci_data: R1,R2,R3,R4 (up to 4 rows, 4 digits each)\n");
-	printf("        WARNING: Value mapping unknown, may not work with real mobiles\n");
-	printf("    Alert With CRI/TCI - EXPERIMENTAL:\n");
-	printf("        echo \"alertcri,<number>,<cri_data>\" > /tmp/amps_control\n");
-	printf("        echo \"alerttci,<number>,<tci_data>\" > /tmp/amps_control\n");
-	printf("        WARNING: Value mapping unknown, may not work with real mobiles\n");
-	*/
-	printf("    Overhead system parameters (runtime, all control channels):\n");
-	printf("        echo \"olc,<16-bit mask>\" > /tmp/amps_control\n");
-	printf("        Overload Control: bit i = access overload class i permitted.\n");
-	printf("        e.g. olc,0xFFFF = all allowed; olc,0x00FF = bar classes 8-15 (load shedding).\n");
-	printf("        echo \"accattempt,<maxbusy>,<maxsztr>\" > /tmp/amps_control\n");
-	printf("        Access Attempt retry limits, each 0-15 (busy / seizure-reject).\n");
-	printf("        echo \"newacc,<channel>\" > /tmp/amps_control\n");
-	printf("        New Access Channel Set: redirect mobiles to access channel 0-2047.\n");
-	printf("        echo \"sdcc,<sdcc1>,<sdcc2>\" > /tmp/amps_control\n");
-	printf("        Supplementary Digital Color Code, each 0-3 (0,0 disables SDCC).\n");
-	printf("        All take effect on the next overhead train.\n");
+	 * (By the code: the FVC order states set ORDQ 0 again, so these send a
+	 * plain Flash With Info / Alert; see the header comment of this file.)
+	 */
+	printf("  Experimental (not in TIA/EIA-553-A, value mapping unknown):\n");
+	printf("    flashcri,<number>,<E1>[,<E2>...]   up to 8 elements of 4 digits\n");
+	printf("    flashtci,<number>,<R1>[,<R2>...]   up to 4 rows of 4 digits\n");
+	printf("    alertcri,<number>,<E1>[,<E2>...]\n");
+	printf("    alerttci,<number>,<R1>[,<R2>...]\n");
+	printf("                          Meant as Flash/Alert With Info, ORDQ 1 (CRI) or 2\n");
+	printf("                          (TCI); they go out as a plain Flash With Info /\n");
+	printf("                          Alert today (ORDQ set to 0 on sending)\n");
+	printf("  TEST ONLY (for testing phones, not for service):\n");
+	printf("    flashtest,<s|off>[,<s|off>...]\n");
+	printf("                          --flash-test: a new list of Send Called-Address\n");
+	printf("                          delays (0-60 s) after the next flashes, at most\n");
+	printf("                          32; also switches the flash test on\n");
+	printf("    orderburst,<number>,<seconds>\n");
+	printf("                          --flash-test, in a call: audit orders back to back\n");
+	printf("                          for 0 < seconds <= 4 (no SAT during data, the\n");
+	printf("                          phone turns off after 5 s without SAT); sent\n");
+	printf("                          also while the phone's ST is on (a flash)\n");
+	printf("    disabledtmf,<number>  Disable DTMF (22), in a call. 553-A puts it with\n");
+	printf("                          subscriber authentication, which this base lacks;\n");
+	printf("                          on air a phone without it ignored the order\n");
 	main_mobile_print_station_id();
 	main_mobile_print_hotkeys();
 }
@@ -1068,7 +1123,7 @@ static void amps_myhandler(void)
 				apply_overhead_runtime(is_bscap ? "BSCAP" : "BSPC", &ov);
 				fprintf(stderr, "%s set to %d\n", is_bscap ? "BSCAP" : "BSPC", val);
 			} else {
-				fprintf(stderr, "Unknown command '%s', use 'flash', 'pci', 'audit', 'paramupdate', 'alert', 'abbalert', 'release', 'reorder', 'mwi', 'stopalert', 'intercept', 'power', 'esn', 'local', 'handoff', 'retry', 'rescan', 'olc', 'accattempt', 'newacc', 'sdcc', 'bscap' or 'bspc'\n", cmd);
+				fprintf(stderr, "Unknown command '%s', use 'flash', 'pci', 'audit', 'paramupdate', 'alert', 'abbalert', 'release', 'reorder', 'mwi', 'stopalert', 'intercept', 'power', 'esn', 'local', 'handoff', 'retry', 'rescan', 'olc', 'accattempt', 'newacc', 'sdcc', 'bscap', 'bspc', 'digits', 'maintenance', 'silentpage', 'disabledtmf', 'flashcri', 'flashtci', 'alertcri', 'alerttci', 'flashtest' or 'orderburst' (see -h)\n", cmd);
 			}
 		}
 	}
