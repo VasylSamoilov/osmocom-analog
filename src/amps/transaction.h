@@ -131,6 +131,8 @@ typedef struct transaction {
 	uint32_t		esn;			/* ESN */
 	uint8_t			msg_type;		/* message type (3 values) */
 	uint8_t			ordq;
+	uint8_t			info_ordq;		/* Alert / Flash With Info: 0 characters (553-A), 1 CRI, 2 TCI (not in
+							 * 553-A: ORDQ 1/2 reserved there; FIFO test commands flashcri ...) */
 	uint8_t			order;
 	uint16_t		chan;			/* channel to assign */
 	int			alert_retry;		/* current number of alter order (re)try */

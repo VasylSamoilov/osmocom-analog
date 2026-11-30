@@ -133,11 +133,11 @@
  *   flashtci,<number>,<R1>[,<R2>...]   up to 4 rows of 4 digits
  *   alertcri,<number>,<E1>[,<E2>...]
  *   alerttci,<number>,<R1>[,<R2>...]
- *   Meant as Flash With Info (18) / Alert With Info (17) ORDQ 1 (CRI)
- *   and 2 (TCI). NOTE: the FVC order code sets ORDQ 0 again
- *   (TRANS_CALL_FLASH_INFO, TRANS_CALL_MT_ALERT in amps.c), so today
- *   flashcri/flashtci send a plain Flash With Info (last flash text)
- *   and alertcri/alerttci a plain Alert.
+ *   Flash With Info (18) / Alert With Info (17) with ORDQ 1 (CRI) or
+ *   2 (TCI): 553-A has ORDQ 000 only for both (Table 3.7.1-1, PDF
+ *   p.108 [92]; the rest reserved), a test of what a phone does with
+ *   them (trans->info_ordq; test_amps_states). alertcri / alerttci in a
+ *   call ring the phone, as an Alert does.
  *
  * TEST ONLY:
  *   flashtest,<s|off>[,<s|off>...]
@@ -433,17 +433,16 @@ void print_help(const char *arg0)
 	 * TESTING NOTE: Phones tested confirm the order (send Order Confirmation)
 	 * but do not display anything. Some show a generic "Call Waiting" message
 	 * as if it were a normal Flash With Info with no actual data displayed.
-	 * (By the code: the FVC order states set ORDQ 0 again, so these send a
-	 * plain Flash With Info / Alert; see the header comment of this file.)
+	 * (ORDQ 1 / 2 are reserved in 553-A: a test; see the header comment of this file.)
 	 */
 	printf("  Experimental (not in TIA/EIA-553-A, value mapping unknown):\n");
 	printf("    flashcri,<number>,<E1>[,<E2>...]   up to 8 elements of 4 digits\n");
 	printf("    flashtci,<number>,<R1>[,<R2>...]   up to 4 rows of 4 digits\n");
 	printf("    alertcri,<number>,<E1>[,<E2>...]\n");
 	printf("    alerttci,<number>,<R1>[,<R2>...]\n");
-	printf("                          Meant as Flash/Alert With Info, ORDQ 1 (CRI) or 2\n");
-	printf("                          (TCI); they go out as a plain Flash With Info /\n");
-	printf("                          Alert today (ORDQ set to 0 on sending)\n");
+	printf("                          Flash/Alert With Info with ORDQ 1 (CRI) or 2 (TCI):\n");
+	printf("                          reserved in 553-A, a test of the phone (alert*: it\n");
+	printf("                          rings, also in a call)\n");
 	printf("  TEST ONLY (for testing phones, not for service):\n");
 	printf("    flashtest,<s|off>[,<s|off>...]\n");
 	printf("                          --flash-test: a new list of Send Called-Address\n");
