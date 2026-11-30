@@ -128,6 +128,8 @@ static int num_range, folded;
 static const char *out_type_name;
 static int out_rate, out_channels;
 static enum map map = MAP_AUTO;
+static const char *map_text;	/* -m as a numeric map (mix, <n>, <n>,<m>), resolved with the input */
+static int both_src;		/* MAP_BOTH: the input channel to both outputs */
 static int swap = 0;
 static double gain_db = 0.0;
 static long long max_samples = -1;
@@ -222,7 +224,10 @@ static void print_help(const char *arg0)
 	printf("        Channels: keep (as many out as in), mix (two to one, (L + R) / 2),\n");
 	printf("        left / right (two to one: L or I / R or Q), both (one audio channel to\n");
 	printf("        two, the same on both). Default: keep; one to two audio channels: both;\n");
-	printf("        two to one must be given. One channel to IQ is refused.\n");
+	printf("        two to one must be given. One channel to IQ is refused. Also as the\n");
+	printf("        programs' --read-channels / --write-channels: one entry per output\n");
+	printf("        channel, mix or an input channel (1 based): 1 = left, 2 = right,\n");
+	printf("        2,1 = swapped, 1,1 = left to both, mix.\n");
 	printf(" -s --swap\n");
 	printf("        Swap the two channels (I and Q, or left and right).\n");
 	printf(" -g --gain <dB>\n");
@@ -457,8 +462,16 @@ static int handle_options(int short_option, int argi, char **argv)
 		else if (!strcasecmp(argv[argi], "both"))
 			map = MAP_BOTH;
 		else {
-			fprintf(stderr, "--map: keep, mix, left, right or both, not '%s'\n", argv[argi]);
-			return -EINVAL;
+			/* the numeric map of the programs' --read-channels / --write-channels: one entry per
+			 * output channel, mix or an input channel (1 based); resolved with the input */
+			int m[WAVE_MAX_CHANNELS];
+
+			if (wave_parse_write_map(argv[argi], 2, m) < 0) {
+				fprintf(stderr, "--map: keep, mix, left, right, both, or <n>[,<m>] (input channels, 1 based), not '%s'\n", argv[argi]);
+				return -EINVAL;
+			}
+			map_text = options_strdup(argv[argi]);
+			map = MAP_AUTO;
 		}
 		break;
 	case 's':
@@ -1510,6 +1523,28 @@ int main(int argc, char *argv[])
 			out[o].rate = range[o].rate;
 	} else {
 		out[0].rate = out_rate;
+		/* -m <n>[,<m>]: one entry per output channel (the same as the programs' --write-channels) */
+		if (map_text) {
+			int m[WAVE_MAX_CHANNELS], k = wave_parse_write_map(map_text, in.channels, m);
+
+			if (k == 1 && m[0] == WAVE_MAP_MIX && in.channels == 2)
+				map = MAP_MIX;
+			else if (k == 1 && m[0] != WAVE_MAP_MIX)
+				map = (in.channels == 1) ? MAP_KEEP : (m[0] == 0) ? MAP_LEFT : MAP_RIGHT;
+			else if (k == 2 && m[0] >= 0 && m[1] >= 0 && m[0] == m[1]) {
+				map = MAP_BOTH;
+				both_src = m[0];
+			} else if (k == 2 && in.channels == 2 && m[0] >= 0 && m[1] >= 0) {
+				map = MAP_KEEP;
+				if (m[0] == 1)
+					swap = !swap;
+			} else {
+				fprintf(stderr, "--map %s does not fit %d input channel(s) (1 or 2 out: mix, <n>, <n>,<m>).\n", map_text, in.channels);
+				goto exit;
+			}
+			if (!out_channels && !out[0].channels)
+				out_channels = k;
+		}
 		if (!out[0].channels) {
 			if (out_channels)
 				out[0].channels = out_channels;
@@ -1536,7 +1571,7 @@ int main(int argc, char *argv[])
 	}
 	if ((map == MAP_KEEP && in.channels != mid_channels)
 	 || ((map == MAP_MIX || map == MAP_LEFT || map == MAP_RIGHT) && (in.channels != 2 || mid_channels != 1))
-	 || (map == MAP_BOTH && (in.channels != 1 || mid_channels != 2))) {
+	 || (map == MAP_BOTH && ((in.channels != 1 && !map_text) || mid_channels != 2))) {
 		fprintf(stderr, "--map does not fit %d channel(s) in, %d out (keep: as many; mix, left, right: 2 to 1; both: 1 to 2).\n", in.channels, mid_channels);
 		goto exit;
 	}
@@ -1705,7 +1740,7 @@ int main(int argc, char *argv[])
 				mbuf[0][i] = ibuf[1][i] * gain;
 				break;
 			case MAP_BOTH:
-				mbuf[0][i] = mbuf[1][i] = ibuf[0][i] * gain;
+				mbuf[0][i] = mbuf[1][i] = ibuf[both_src][i] * gain;
 				break;
 			default:
 				mbuf[0][i] = src0[i] * gain;

@@ -181,18 +181,20 @@ void *iq_wave_open(int direction, const char *audiodev, double *tx_frequency,
 		}
 	}
 
-	/* open IQ wave files */
+	/* open IQ wave files (I/Q: no --write-channels map) */
+	wave_rec_opts_t iq_opts = { .iq = 1 };
+
 	if (iq_write_rx_wave) {
-		rc = wave_create_record(&iq->wave_rx_rec, iq_write_rx_wave,
-					samplerate, 2, 1.0);
+		rc = wave_create_record_opts(&iq->wave_rx_rec, iq_write_rx_wave,
+					samplerate, 2, 1.0, &iq_opts);
 		if (rc < 0) {
 			LOGP(DSDR, LOGL_ERROR, "Failed to create IQ RX wave recording!\n");
 			goto error;
 		}
 	}
 	if (iq_write_tx_wave) {
-		rc = wave_create_record(&iq->wave_tx_rec, iq_write_tx_wave,
-					samplerate, 2, 1.0);
+		rc = wave_create_record_opts(&iq->wave_tx_rec, iq_write_tx_wave,
+					samplerate, 2, 1.0, &iq_opts);
 		if (rc < 0) {
 			LOGP(DSDR, LOGL_ERROR, "Failed to create IQ TX wave recording!\n");
 			goto error;

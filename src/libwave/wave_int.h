@@ -14,6 +14,7 @@
 
 extern volatile int wave_blocking;
 extern int wave_skip_bad_default;	/* --read-skip-bad */
+extern char *wave_read_channels_default;	/* --read-channels: the map of every audio file read */
 extern const char *wave_container_name[];
 int wave_ring_size(int samplerate, int frame);
 

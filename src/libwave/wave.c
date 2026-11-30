@@ -54,6 +54,7 @@ void wave_set_blocking(int on)
 
 /* --read-skip-bad */
 int wave_skip_bad_default;
+char *wave_read_channels_default;
 
 const char *wave_name_option(const char *names, char **argv, int argi, char ***source)
 {
@@ -1074,9 +1075,31 @@ int wave_create_playback_opts(wave_play_t *play, const char *filename, int *samp
 	char first[PATH_MAX];
 	const char *list_name = filename;
 	int skip_bad = wave_skip_bad_default || (opts && opts->skip_bad), number = 0;
+	wave_play_opts_t with_map;
 
 	memset(play, 0, sizeof(*play));
 	play->max_deviation = max_deviation;
+	/* --read-channels: for an audio file of a caller without a map of its own; a caller that takes the
+	 * file's channels (0) gets the map's: one per entry, mix or <n> one */
+	if (wave_read_channels_default && (!opts || (!opts->map_set && !opts->iq)) && *channels_p == 0) {
+		int m[WAVE_MAX_CHANNELS];
+
+		*channels_p = wave_parse_write_map(wave_read_channels_default, WAVE_MAX_CHANNELS, m);
+		if (*channels_p < 1)
+			*channels_p = 0;
+	}
+	if (wave_read_channels_default && (!opts || (!opts->map_set && !opts->iq)) && *channels_p > 0) {
+		if (opts)
+			with_map = *opts;
+		else
+			memset(&with_map, 0, sizeof(with_map));
+		if (wave_parse_channel_map(&with_map, wave_read_channels_default, *channels_p) < 0) {
+			LOGP(DWAVE, LOGL_ERROR, "WAVE error: --read-channels '%s' does not fit the %d channel(s) read from '%s'.\n",
+				wave_read_channels_default, *channels_p, filename);
+			return -EINVAL;
+		}
+		opts = &with_map;
+	}
 
 	if (opts && opts->raw) {
 		rin.raw = *opts->raw;
