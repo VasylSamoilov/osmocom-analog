@@ -154,13 +154,17 @@ int sdr_file_rx_open(void)
 		return -EINVAL;
 	}
 	f.nominal = f.centre;
-	/* --sdr-ppm (--sdr-rx-ppm): the recorder's crystal error; its LO was that much off, so the
-	 * file's true centre is the nominal one scaled (its rate the same, a few Hz per MHz of offset) */
+	/* --sdr-ppm (--sdr-rx-ppm): the recorder's crystal error, as a live device takes it: a live
+	 * device is asked for N * (1 + ppm) to receive N (uhd.c, soapy.c, rtl.c), so it receives its
+	 * request / (1 + ppm); a recorder asked for the nominal centre without the correction received
+	 * nominal / (1 + ppm) (its rate the same, a few Hz per MHz of offset). With the value
+	 * recalibrate gives for the recorder the file's carriers come out where they are (a GSM
+	 * capture 4.389 ppm off: --sdr-ppm 4.4 left -0.01 ppm; multiplied it left +8.79, twice) */
 	{
 		double ppm = (sdr_config->rx_ppm != 0.0) ? sdr_config->rx_ppm : sdr_config->ppm;
 
 		if (ppm != 0.0) {
-			double c = f.centre * (1.0 + ppm / 1e6);
+			double c = f.centre / (1.0 + ppm / 1e6);
 
 			LOGP(DSDR, LOGL_NOTICE, "IQ file: the recorder's error %+.3f ppm: centre %.6f MHz -> %.6f MHz (%+.1f Hz).\n",
 			     ppm, f.centre / 1e6, c / 1e6, c - f.centre);
