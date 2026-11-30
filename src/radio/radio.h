@@ -228,7 +228,12 @@ typedef struct radio {
 		sample_t	last;		/* last sample delivered to silence (not the jitter buffer's */
 		double		gain;		/* repetition of its last frame: a buzz) */
 		int		active;
-	} rx_conceal[2];
+	} rx_conceal[2], tx_conceal[2];
+	asrc_t		tx_asrc;		/* TX audio from the sound card: the card's clock to the SDR's */
+	int		tx_asrc_on;
+	sample_t	*tx_asrc_buf[2];	/* its output */
+	int		tx_asrc_buf_size;
+	double		tx_asrc_log;		/* seconds since its last log line */
 	resamp_t	rx_chan_filt;		/* FM: linear-phase channel filter of the station's I/Q, when
 						 * the band is not filtered so already (several stations) */
 	int		rx_chan_filt_on;
