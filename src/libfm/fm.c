@@ -323,6 +323,15 @@ void fm_demod_exit(fm_demod_t __attribute__ ((unused)) *demod)
 {
 }
 
+/* The channel filter applied by the caller instead of the IIR (after the
+ * shift of the offset and trim, before the demodulation): in place on I, Q.
+ * NULL: the IIR (if init had a bandwidth). */
+void fm_demod_set_filter(fm_demod_t *demod, void (*filter)(void *priv, sample_t *I, sample_t *Q, int length), void *priv)
+{
+	demod->filter = filter;
+	demod->filter_priv = priv;
+}
+
 /* Change the bandwidth (2 * (deviation + modulation)) of the channel
  * filter while receiving: new coefficients, the filter state is kept. For
  * a decoder that hunts wide and receives narrow (AFC). */
@@ -484,7 +493,9 @@ void fm_demodulate_complex(fm_demod_t *demod, sample_t *frequency, int length, f
 		Q[s] = i * _sin + q * _cos;
 	}
 	demod->phase = phase;
-	if (demod->lp[0].iter) {
+	if (demod->filter)
+		demod->filter(demod->filter_priv, I, Q, length);
+	else if (demod->lp[0].iter) {
 		iir_process(&demod->lp[0], I, length);
 		iir_process(&demod->lp[1], Q, length);
 	}

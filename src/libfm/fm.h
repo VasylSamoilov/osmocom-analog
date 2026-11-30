@@ -40,6 +40,10 @@ typedef struct fm_demod {
 	double rot_base;	/* base rotation (from init offset, before AFC) */
 	double last_phase;	/* last phase of FM (used to demodulate) */
 	iir_filter_t lp[2];	/* filters received IQ signal */
+	/* the caller's channel filter instead (fm_demod_set_filter()): on the
+	 * IQ after the shift, before the demodulation */
+	void (*filter)(void *priv, sample_t *I, sample_t *Q, int length);
+	void *filter_priv;
 	/* AFC (Automatic Frequency Control) - FLL on IQ before lowpass.
 	 * Measures carrier offset from IQ phase differences, then adjusts
 	 * the IQ mixer to re-center the signal before the lowpass filter. */
@@ -66,6 +70,10 @@ int fm_demod_init(fm_demod_t *demod, double samplerate, double offset, double ba
 void fm_demod_exit(fm_demod_t *demod);
 void fm_demod_set_offset(fm_demod_t *demod, double offset_hz);
 void fm_demod_set_bandwidth(fm_demod_t *demod, double bandwidth);
+/* the channel filter: the caller's (e.g. linear phase, libchannels), on the
+ * IQ after the shift (offset, AFC), in place; for a demodulator made with
+ * bandwidth 0 (no filter of its own). NULL: none. */
+void fm_demod_set_filter(fm_demod_t *demod, void (*filter)(void *priv, sample_t *I, sample_t *Q, int length), void *priv);
 void fm_demod_afc_enable(fm_demod_t *demod, double time_constant_s, double max_correction_hz);
 void fm_demod_afc_set_deadband(fm_demod_t *demod, double deadband_hz);
 void fm_demod_afc_disable(fm_demod_t *demod);
