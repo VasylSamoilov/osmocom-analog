@@ -30,5 +30,10 @@ struct sender;
  * the RX channels that follow it (rx_offset_follow) are centred on it and
  * the data filters narrowed. tol_ppm: the phone's tolerance (the gate). */
 void rx_offset_burst(struct sender *sender, double duration_s, double tol_ppm);
+/* the same for a modulation whose mean frequency over the burst is not 0 (NRZ FSK: C-Netz):
+ * mod_mean_hz, the decoded symbols' mean times their deviation over the window's middle 80 %
+ * (sdr_rx_burst_offset()), is taken off the reading; lag_s: the burst ended that long before the
+ * newest sample the SDR gave (the decoder found its end inside the block), so the window sits on it */
+void rx_offset_burst_mod(struct sender *sender, double duration_s, double tol_ppm, double mod_mean_hz, double lag_s);
 
 #endif

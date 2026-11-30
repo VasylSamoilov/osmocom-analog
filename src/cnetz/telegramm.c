@@ -26,6 +26,7 @@
 #include <string.h>
 #include <errno.h>
 #include <math.h>
+#include "../libmobile/rx_offset.h"
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
 #include "cnetz.h"
@@ -1484,6 +1485,7 @@ void cnetz_decode_telegramm(cnetz_t *cnetz, const char *bits, double level, doub
 	int i;
 	int block;
 	int bit_errors;
+	const char *air = bits;	/* the 150 bits as they came, in time order (the polarity taken out) */
 
 	bits = deinterleave(bits);
 	bits = decode(bits, &bit_errors);
@@ -1503,6 +1505,26 @@ void cnetz_decode_telegramm(cnetz_t *cnetz, const char *bits, double level, doub
 	LOGP_CHAN(DDSP, LOGL_INFO, "RF level: %.1f dB RX Level: %.0f%% Standard deviation: %.0f%% Sync Time: %.2f (TS %.2f) %s\n", cnetz->rf_level_db, fabs(level) / cnetz->fsk_deviation * 100.0, stddev / fabs(level) * 100.0, sync_time, sync_time / 396.0, (level < 0) ? "NEGATIVE (phone's mode)" : "POSITIVE (base station's mode)");
 	if (bit_errors)
 		LOGP_CHAN(DDSP, LOGL_INFO, " -> Frame has %d bit errors.\n", bit_errors);
+
+	/* the telegram's carrier offset (its 150 bits at 5280 Bd): NRZ FSK is not balanced, the mean
+	 * frequency over the burst is the carrier's plus the deviation times the bits' mean; that is
+	 * taken off (the middle 80 % of the bits, as sdr_rx_burst_offset() averages; the deviation
+	 * as received: 2.5 kHz times the RX level; on air a bit's sign is the sync's polarity) */
+	{
+		int ones = 0, n = 0;
+		double mean, dev_hz;
+
+		for (i = 15; i < 135; i++, n++)
+			if (air[i] == '1')
+				ones++;
+		mean = (2.0 * ones - n) / n;
+		dev_hz = CNETZ_RX_DATA_HZ * fabs(level) / cnetz->fsk_deviation;
+		/* the telegram ended where the decoder is in its block (+ half its bit window): the
+		 * SDR's history goes on to the block's end */
+		rx_offset_burst_mod(&cnetz->sender, 150.0 / 5280.0, CNETZ_RX_TOL_PPM,
+				    CNETZ_RX_BIT_SIGN * ((level < 0) ? -1.0 : 1.0) * mean * dev_hz,
+				    (double)(cnetz->fsk_demod.block_left + cnetz->fsk_demod.bit_buffer_half) / cnetz->sender.samplerate);
+	}
 
 	disassemble_telegramm(&telegramm, bits, si.authentifikationsbit);
 	opcode = telegramm.opcode;

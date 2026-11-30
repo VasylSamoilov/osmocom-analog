@@ -28,6 +28,8 @@ typedef struct fsk_fm_demod {
 	sample_t	*bit_buffer_spl;	/* samples ring buffer */
 	int		bit_buffer_len;		/* number of samples in ring buffer */
 	int		bit_buffer_half;	/* half of ring buffer */
+	int		block_left;		/* samples of the block being processed after this one (a
+						 * telegram's end within it: the received offset's window) */
 	int		bit_buffer_pos;		/* current position to write next sample */
 	double		level_threshold;	/* threshold for detection of next level change */
 	double		bits_per_sample;	/* duration of one sample in bits */

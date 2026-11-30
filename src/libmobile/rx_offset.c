@@ -128,6 +128,11 @@ static struct rx_offset_sdr *sdr_of(void *audio)
 
 void rx_offset_burst(sender_t *sender, double duration_s, double tol_ppm)
 {
+	rx_offset_burst_mod(sender, duration_s, tol_ppm, 0.0, 0.0);
+}
+
+void rx_offset_burst_mod(sender_t *sender, double duration_s, double tol_ppm, double mod_mean_hz, double lag_s)
+{
 	sender_t *master = sender->master ? sender->master : sender, *inst;
 	struct rx_offset_sdr *s;
 	int channel = sender_channel(sender);
@@ -136,8 +141,10 @@ void rx_offset_burst(sender_t *sender, double duration_s, double tol_ppm)
 	/* an SDR only (its demodulator), not a wave file's samples */
 	if (!master->audio || master->audio_open != sdr_open || master->wave_rx_play.fp || channel < 0 || f <= 0.0)
 		return;
-	if (sdr_rx_burst_offset(master->audio, channel, duration_s, &hz) < 0)
+	if (sdr_rx_burst_offset_at(master->audio, channel, duration_s, lag_s, &hz) < 0)
 		return;
+	/* the modulation's own mean over the window (NRZ data is not balanced): not the carrier's */
+	hz -= mod_mean_hz;
 	s = sdr_of(master->audio);
 	if (!s)
 		return;
@@ -195,6 +202,12 @@ void rx_offset_burst(sender_t *sender, double duration_s, double tol_ppm)
 }
 #else
 void rx_offset_burst(sender_t __attribute__((unused)) *sender, double __attribute__((unused)) duration_s, double __attribute__((unused)) tol_ppm)
+{
+}
+
+void rx_offset_burst_mod(sender_t __attribute__((unused)) *sender, double __attribute__((unused)) duration_s,
+			 double __attribute__((unused)) tol_ppm, double __attribute__((unused)) mod_mean_hz,
+			 double __attribute__((unused)) lag_s)
 {
 }
 #endif
