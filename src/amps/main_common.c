@@ -41,6 +41,7 @@
 #include "frame.h"
 #include "stations.h"
 #include "main.h"
+#include "control_fifo.h"
 
 /* ============================================================
  * AMPS Control FIFO - Runtime Command Interface
@@ -84,7 +85,8 @@
  *   echo "power,5551234567,3" > /tmp/amps_control
  *   echo "flash,5551234567,Hello World,0,3" > /tmp/amps_control
  * ============================================================ */
-#define AMPS_CONTROL_FIFO "/tmp/amps_control"
+static const char *control_fifo = AMPS_CONTROL_FIFO_DEFAULT;	/* --control-fifo, NULL: none */
+static struct stat control_fifo_stat;
 static int control_fd = -1;
 
 /* settings */
@@ -268,6 +270,10 @@ void print_help(const char *arg0)
 	printf("        the list); without it: 1 s after every flash. Events logged with\n");
 	printf("        'FLASHTEST'. FIFO: flashtest,<list> (a new list),\n");
 	printf("        orderburst,<number>,<seconds> (audit orders back to back).\n");
+	printf("    --control-fifo <path> | none\n");
+	printf("        The control FIFO (commands below), default '%s'.\n", AMPS_CONTROL_FIFO_DEFAULT);
+	printf("        One another running amps reads is left to it: this one runs\n");
+	printf("        without a FIFO then. 'none': no FIFO (replays, tests).\n");
 	printf("\nDialing Prefixes:\n");
 	printf("        You can configure alerting parameters per call by prefixing the number:\n");
 	printf("        +%s[PI][SI][Pitch][Cadence]xxxxxxxxxx  (or %s...)\n", mobile_amps_param_prefix, mobile_amps_param_prefix);
@@ -1071,6 +1077,7 @@ static void amps_myhandler(void)
 #define OPT_PREFIX 256
 #define OPT_NETWORK_TIMEOUT 257
 #define OPT_FLASH_TEST 258
+#define OPT_CONTROL_FIFO 259
 
 static void add_options(void)
 {
@@ -1085,6 +1092,7 @@ static void add_options(void)
 	option_add(OPT_PREFIX, "amps-prefix", 1);
 	option_add(OPT_NETWORK_TIMEOUT, "network-timeout", 1);
 	option_add(OPT_FLASH_TEST, "flash-test", 1);
+	option_add(OPT_CONTROL_FIFO, "control-fifo", 1);
 }
 
 static int handle_options(int short_option, int argi, char **argv)
@@ -1264,6 +1272,9 @@ static int handle_options(int short_option, int argi, char **argv)
 			fprintf(stderr, "--flash-test: give seconds (0..60) or 'off', separated by ',' (at most 32)\n");
 			return -EINVAL;
 		}
+		break;
+	case OPT_CONTROL_FIFO:
+		control_fifo = (!strcmp(argv[argi], "none")) ? NULL : argv[argi];
 		break;
 	default:
 		return main_mobile_handle_options(short_option, argi, argv);
@@ -1647,27 +1658,25 @@ int main_amps_tacs(const char *name, int argc, char *argv[], const char *toneset
 			printf("Base station on channel %s ready (%s), please tune transmitter to %.4f MHz and receiver to %.4f MHz. (%.3f MHz offset)\n", kanal[i], chan_type_long_name(chan_type[i]), amps_channel2freq(atoi(kanal[i]), 0) / 1e6, amps_channel2freq(atoi(kanal[i]), 1) / 1e6, amps_channel2freq(atoi(kanal[i]), 2) / 1e6);
 	}
 
-	/* Create AMPS Control FIFO */
-	unlink(AMPS_CONTROL_FIFO);
-	rc = mkfifo(AMPS_CONTROL_FIFO, 0666);
-	if (rc < 0) {
-		fprintf(stderr, "Failed to create Control FIFO '%s'!\n", AMPS_CONTROL_FIFO);
-		goto fail;
-	} else {
-		control_fd = open(AMPS_CONTROL_FIFO, O_RDONLY | O_NONBLOCK);
-		if (control_fd < 0) {
-			fprintf(stderr, "Failed to open Control FIFO '%s'!\n", AMPS_CONTROL_FIFO);
+	/* Create AMPS Control FIFO (not one another live amps reads: it runs without one then) */
+	if (control_fifo) {
+		rc = control_fifo_open(control_fifo, &control_fifo_stat);
+		if (rc == -EBUSY) {
+			fprintf(stderr, "Control FIFO '%s' is in use by another amps: this one runs without a FIFO (give --control-fifo <path>).\n", control_fifo);
+		} else if (rc < 0) {
+			fprintf(stderr, "Failed to create Control FIFO '%s': %s!\n", control_fifo, strerror(-rc));
 			goto fail;
-		}
+		} else
+			control_fd = rc;
 	}
 
 	main_mobile_loop(name, &quit, amps_myhandler, station_id);
 
 fail:
-	/* FIFO cleanup */
-	if (control_fd > 0)
-		close(control_fd);
-	unlink(AMPS_CONTROL_FIFO);
+	/* FIFO cleanup: the path only if it is still ours */
+	if (control_fd >= 0)
+		control_fifo_close(control_fd, control_fifo, &control_fifo_stat);
+	control_fd = -1;
 
 	/* destroy transceiver instance */
 	while (sender_head)
