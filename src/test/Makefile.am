@@ -19,6 +19,7 @@ noinst_PROGRAMS = \
 	test_fm_channel_filter \
 	test_rx_offset \
 	test_wave_record \
+	test_calibrate_window \
 	test_echo_analysis \
 	test_echo_analysis_edge_cases \
 	test_echo_analysis_final_checkpoint \
@@ -303,6 +304,32 @@ test_fm_channel_filter_LDADD = \
 test_rx_offset_SOURCES = test_rx_offset.c ../libmobile/rx_offset.c
 test_rx_offset_CPPFLAGS = $(AM_CPPFLAGS) -DRX_OFFSET_TEST
 test_rx_offset_LDADD = -lm
+
+test_calibrate_window_SOURCES = test_calibrate_window.c
+test_calibrate_window_LDADD = \
+	$(top_builddir)/src/libcalibrate/libcalibrate.a \
+	$(top_builddir)/src/libsdr/libsdr.a \
+	$(top_builddir)/src/liboptions/liboptions.a \
+	$(top_builddir)/src/libwave/libwave.a \
+	$(top_builddir)/src/libsample/libsample.a \
+	$(top_builddir)/src/libchannels/libchannels.a \
+	$(top_builddir)/src/libclipper/libclipper.a \
+	$(top_builddir)/src/libcompandor/libcompandor.a \
+	$(top_builddir)/src/libfm/libfm.a \
+	$(top_builddir)/src/libam/libam.a \
+	$(top_builddir)/src/libemphasis/libemphasis.a \
+	$(top_builddir)/src/libsamplerate/libsamplerate.a \
+	$(top_builddir)/src/libjitter/libjitter.a \
+	$(top_builddir)/src/libfilter/libfilter.a \
+	$(top_builddir)/src/libdisplay/libdisplay.a \
+	$(top_builddir)/src/libfft/libfft.a \
+	$(top_builddir)/src/liblogging/liblogging.a \
+	$(LIBOSMOCORE_LIBS) \
+	$(LIBOSMOCC_LIBS) \
+	$(UHD_LIBS) \
+	$(SOAPY_LIBS) \
+	$(RPITX_LIBS) \
+	-lm -ldl -lpthread
 
 test_wave_record_SOURCES = test_wave_record.c
 test_wave_record_LDADD = \

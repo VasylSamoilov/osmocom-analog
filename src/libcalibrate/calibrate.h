@@ -188,6 +188,12 @@ void calibrate_set_sdr(void *sdr, int buffer_size);
 int calibrate_auto(int samplerate, calibrate_config_t *config, calibrate_result_t *result,
 		   const char *start_info);
 
+/* a measuring window's SDR rate (no SDR needed; test_calibrate_window): the narrowest
+ * max_rate / 2^k at which n channels reaching need Hz from the centre fit (usable band, and a
+ * filter bank for more than the per-channel chain's channels) */
+int calibrate_window_fits(int r, double need, int n, int lte);
+int calibrate_window_rate(int max_rate, double need, int n, int lte);
+
 /* why the run ended early, in words ("" if it did not; buf: size bytes) */
 const char *calibrate_stop_text(const calibrate_result_t *result, char *buf, int size);
 

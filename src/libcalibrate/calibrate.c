@@ -433,6 +433,25 @@ const char *calibrate_stop_text(const calibrate_result_t *result, char *buf, int
  * holds the window's channels (each half_need either side of its centre) */
 static int gsm_channel_rate(int samplerate);
 
+/* a window of n channels reaching need Hz from its centre fits at rate r: at least 1 MS/s, the
+ * usable band holds it, and more channels than the per-channel chain takes (SDR_ENGINE_MAX_CHAIN)
+ * have a filter bank at r (else the window's group would be refused) */
+int calibrate_window_fits(int r, double need, int n, int lte)
+{
+	return r >= 1000000 && usable_half(r) >= need
+	    && (n <= SDR_ENGINE_MAX_CHAIN || sdr_engine_bins(r, lte ? LTE_DSP : gsm_channel_rate(r), n) > 0);
+}
+
+/* the window's rate: max_rate / 2^k, the narrowest that fits (calibrate_window_fits()) */
+int calibrate_window_rate(int max_rate, double need, int n, int lte)
+{
+	int r = max_rate;
+
+	while (!(r % 2) && calibrate_window_fits(r / 2, need, n, lte))
+		r /= 2;
+	return r;
+}
+
 /* lte: the channels at LTE_DSP, else at the GSM channel rate of the SDR rate */
 static int window_rate(calibrate_config_t *config, int max_rate, double centre, arfcn_power_t **ents, int n, double half_need, int lte)
 {
@@ -443,13 +462,8 @@ static int window_rate(calibrate_config_t *config, int max_rate, double centre, 
 		if (fabs(ents[c]->freq - centre) > need)
 			need = fabs(ents[c]->freq - centre);
 	need += half_need;
-	/* not below the rates with a filter bank for more channels than the
-	 * per-channel chain takes (SDR_ENGINE_MAX_CHAIN): the window's group
-	 * would be refused */
 	if (config->window_stage & CALIB_STAGE_RATE)
-		while (!(r % 2) && r / 2 >= 1000000 && usable_half(r / 2) >= need
-		    && (n <= SDR_ENGINE_MAX_CHAIN || sdr_engine_bins(r / 2, lte ? LTE_DSP : gsm_channel_rate(r / 2), n) > 0))
-			r /= 2;
+		r = calibrate_window_rate(max_rate, need, n, lte);
 	return use_rate(config, r);
 }
 
