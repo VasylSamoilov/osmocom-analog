@@ -81,6 +81,7 @@ AC_SUBST([RPITX_LIBS])
 
 AC_CONFIG_FILES([src/liblogging/Makefile
     src/liboptions/Makefile
+    src/libtime/Makefile
     src/libmobile/Makefile
     src/libecho/Makefile
     src/libdisplay/Makefile

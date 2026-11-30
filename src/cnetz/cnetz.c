@@ -146,7 +146,7 @@
 #include "../liblogging/logging.h"
 #include "../libmobile/call.h"
 #include "../libmobile/cause.h"
-#include "../libmobile/get_time.h"
+#include "../libtime/get_time.h"
 #include "../libmobile/console.h"
 #include <osmocom/cc/message.h>
 #include "cnetz.h"

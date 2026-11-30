@@ -39,7 +39,7 @@
 #include "../libtones/tones.h"
 #include <osmocom/cc/g711.h>
 #include "console.h"
-#include "get_time.h"
+#include "../libtime/get_time.h"
 #include "clock_monitor.h"
 #include "clock_ntp.h"
 #include "radio_priority.h"

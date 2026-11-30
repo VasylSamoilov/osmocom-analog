@@ -31,6 +31,7 @@
 #include "../liblogging/logging.h"
 #include "../libfm/fm.h"
 #include "../libmobile/mcc.h"
+#include "../libtime/get_time.h"	/* the times of RDS data: the sample clock from a file */
 
 
 /* Forward declaration for encoder loopback verification */
@@ -608,7 +609,7 @@ static void rds_af_method_b_add_to_history(rds_decoder_t *rds)
 			memmove(&dec->history[1], &dec->history[0], 
 			        i * sizeof(rds_af_method_b_history_t));
 			dec->history[0] = tmp;
-			dec->history[0].timestamp = time(NULL);
+			dec->history[0].timestamp = get_time_t();
 			return;
 		}
 	}
@@ -628,7 +629,7 @@ static void rds_af_method_b_add_to_history(rds_decoder_t *rds)
 	memcpy(dec->history[0].af_is_regional, dec->af_is_regional, 
 	       sizeof(dec->af_is_regional));
 	memcpy(dec->history[0].af_status, dec->af_status, sizeof(dec->af_status));
-	dec->history[0].timestamp = time(NULL);
+	dec->history[0].timestamp = get_time_t();
 	dec->history[0].complete = 1;
 }
 
@@ -661,7 +662,7 @@ static void rds_af_decode_complete(rds_decoder_t *rds)
 			afd->last_good_count = afd->received_count;
 			memcpy(afd->last_good_freq, afd->freq, sizeof(afd->freq));
 			memcpy(afd->last_good_type, afd->type, sizeof(afd->type));
-			afd->last_good_time = time(NULL);
+			afd->last_good_time = get_time_t();
 			if (rds->verbose)
 				LOGP(DRADIO, LOGL_INFO, "RDS 0A: AF Method A complete, %d freqs saved as last good\n",
 				     afd->received_count);
@@ -761,7 +762,7 @@ static void rds_af_decode_complete(rds_decoder_t *rds)
 			afd->last_good_count = afd->received_count;
 			memcpy(afd->last_good_freq, afd->freq, sizeof(afd->freq));
 			memcpy(afd->last_good_type, afd->type, sizeof(afd->type));
-			afd->last_good_time = time(NULL);
+			afd->last_good_time = get_time_t();
 			if (rds->verbose)
 				LOGP(DRADIO, LOGL_INFO, "RDS 0A: AF Method A complete, %d freqs saved as last good\n",
 				     afd->received_count);
@@ -1188,7 +1189,7 @@ static void rds_paging_clock_sync(rds_encoder_t *rds)
 	time_t now;
 	uint64_t ms;
 
-	clock_gettime(CLOCK_REALTIME, &ts);
+	get_realtime(&ts);
 	now = ts.tv_sec + rds->ct_correction;
 	ms = (uint64_t)(now % 60) * 1000 + ts.tv_nsec / 1000000;
 	pag->clk_groups = ms * 1000 / RDS_PAGING_GROUP_US;
@@ -1370,7 +1371,7 @@ static int rds_paging_queue_scan(rds_paging_queue_t *q, int on_air)
 		rds_paging_msg_t *m;
 
 		for (m = q->queue_head; m; m = m->next)
-			if (m->next_send_time <= time(NULL) &&
+			if (m->next_send_time <= get_time_t() &&
 			    q->ops.fits(q->ops.arg, m->address, m->ngroups ? m->ngroups : groups, NULL))
 				eligible++;
 	}
@@ -1402,7 +1403,7 @@ static int rds_paging_queue_scan(rds_paging_queue_t *q, int on_air)
 
 	/* Progress every 60 s: addresses completed (not merely queued) */
 	{
-		time_t now = time(NULL);
+		time_t now = get_time_t();
 
 		if (now - q->scan_log_time >= 60) {
 			uint32_t total = q->scan_end - q->scan_from;
@@ -1532,7 +1533,7 @@ static void rds_paging_sent(rds_encoder_t *rds, int complete)
 static rds_paging_msg_t *rds_paging_queue_take(rds_paging_queue_t *q)
 {
 	rds_paging_msg_t *msg = q->queue_head;
-	time_t now = time(NULL);
+	time_t now = get_time_t();
 
 	if (!msg)
 		return NULL;
@@ -1636,7 +1637,7 @@ static void rds_paging_queue_done(rds_paging_queue_t *q, rds_paging_msg_t *msg)
 		/* Re-enqueue for retransmission */
 		msg->repeats_left--;
 		msg->is_repeat = 1;  /* R=1 for subsequent transmissions */
-		msg->next_send_time = time(NULL) + msg->repeat_interval;
+		msg->next_send_time = get_time_t() + msg->repeat_interval;
 		rds_paging_enqueue(q, msg);
 	} else {
 		free(msg);
@@ -1949,7 +1950,7 @@ static void rds_paging_queue_scan_start(rds_paging_queue_t *q, uint32_t from, ui
 	q->scan_from = from;
 	q->scan_next = from;
 	q->scan_end = to + 1;
-	q->scan_start_time = time(NULL);
+	q->scan_start_time = get_time_t();
 	q->scan_log_time = q->scan_start_time;
 	q->scan_type = type;
 	/* Alpha: 4 characters fit one data group (EN 50067 M.2.1.6.4, Fig. M.5:
@@ -3099,7 +3100,7 @@ static void rds_build_group_4a(rds_encoder_t *rds, uint8_t *group)
 {
 	uint32_t blocks[4] = {0};
 	uint16_t b2, b3, b4;
-	time_t now = time(NULL) + rds->ct_correction;
+	time_t now = get_time_t() + rds->ct_correction;
 	struct tm *t = gmtime(&now);
 	
 	/* Calculate MJD using helper function */
@@ -4275,7 +4276,7 @@ static void rds_generate_group(rds_encoder_t *rds)
 	 * PPS or an RTC interrupt), which is outside the scope of software TX.
 	 * Rate: 1 group per minute. */
 	if (rds->ct_enabled) {
-		time_t now = time(NULL) + rds->ct_correction;
+		time_t now = get_time_t() + rds->ct_correction;
 		struct tm t_now_buf, t_last_buf;
 
 		/* Use reentrant gmtime_r if available, or just copy immediately.
@@ -4761,7 +4762,7 @@ int rds_encoder_init(rds_encoder_t *rds, double samplerate, uint16_t pi,
 	rds->ms = 1;  /* Music */
 	
 	/* Detect system timezone offset and set default local_offset */
-	time_t t_init = time(NULL);
+	time_t t_init = get_time_t();
 	struct tm *lt_init = localtime(&t_init);
 #if defined(__GLIBC__) || defined(__linux__)
 	rds->local_offset = lt_init->tm_gmtoff / 1800; /* Seconds / 1800 = half-hours */
@@ -7927,7 +7928,7 @@ int8_t rds_enc_get_ct_local_offset(const rds_encoder_t *rds)
 void rds_enc_set_ct_correction(rds_encoder_t *rds, time_t seconds)
 {
 	if (!rds) return;
-	time_t result = time(NULL) + seconds;
+	time_t result = get_time_t() + seconds;
 	if (result < 0) {
 		LOGP(DRADIO, LOGL_ERROR, "RDS: CT correction %ld would produce negative unix timestamp\n", (long)seconds);
 		return;
@@ -9575,7 +9576,7 @@ static void rds_decode_rtplus(rds_decoder_t *rds, const uint16_t *blocks,
 		}
 	}
 	
-	rtplus->timestamp = time(NULL);
+	rtplus->timestamp = get_time_t();
 	
 	if (rds->verbose && rtplus->tag_count > 0) {
 		const char *oda_name = (oda && oda->aid == RDS_ODA_AID_ERT_PLUS) ? "eRT+" : "RT+";
@@ -9675,7 +9676,7 @@ static void rds_decode_ert(rds_decoder_t *rds, const uint16_t *blocks,
 	
 	/* Add NUL terminator */
 	ert->ert[RDS_ERT_LENGTH] = '\0';
-	ert->timestamp = time(NULL);
+	ert->timestamp = get_time_t();
 	
 	if (rds->debug)
 		LOGP(DRADIO, LOGL_DEBUG, "RDS eRT: seg=%d pos=%d-%d encoding=%s direction=%s\n",
@@ -11031,7 +11032,7 @@ static void rds_decode_group(rds_decoder_t *rds)
 				else unsetenv("TZ");
 				tzset();
 #endif
-				time_t sys_now = time(NULL);
+				time_t sys_now = get_time_t();
 				rds->ct_utc_timestamp = rx_utc;
 				rds->ct_rx_sys_time = sys_now;
 
@@ -11132,7 +11133,7 @@ static void rds_decode_group(rds_decoder_t *rds)
 
 		/* Check timeout on partial messages */
 		if (pd->assembling && pd->timeout_sec > 0) {
-			time_t now = time(NULL);
+			time_t now = get_time_t();
 			if (now - pd->assembly_start > pd->timeout_sec) {
 				if (rds->verbose)
 					LOGP(DRADIO, LOGL_NOTICE, "RDS 7A: reassembly timeout, discarding partial message\n");
@@ -11149,7 +11150,7 @@ static void rds_decode_group(rds_decoder_t *rds)
 			pd->address = addr;
 			pd->msg_type = RDS_PAGING_INTLFUNC;
 			pd->assembling = 1;
-			pd->assembly_start = time(NULL);
+			pd->assembly_start = get_time_t();
 			pd->msg_len = 0;
 			pd->last_ni = 1;
 			pd->last_country_code = ((b4 >> 4) & 0xF) * 100 + (b4 & 0xF) * 10;
@@ -11166,7 +11167,7 @@ static void rds_decode_group(rds_decoder_t *rds)
 			pd->address = addr;
 			pd->msg_type = RDS_PAGING_INTL15;
 			pd->assembling = 1;
-			pd->assembly_start = time(NULL);
+			pd->assembly_start = get_time_t();
 			pd->msg_len = 0;
 			pd->last_ni = 1;
 			pd->last_country_code = ((b4 >> 4) & 0xF) * 100 + (b4 & 0xF) * 10;
@@ -11203,7 +11204,7 @@ static void rds_decode_group(rds_decoder_t *rds)
 			pd->address = addr;
 			pd->msg_type = RDS_PAGING_NUM10;
 			pd->assembling = 1;
-			pd->assembly_start = time(NULL);
+			pd->assembly_start = get_time_t();
 			pd->msg_len = 0;
 			rds_paging_bcd_decode(nib, 2, pd->msg_buf, sizeof(pd->msg_buf));
 			pd->msg_len = 2;
@@ -11276,7 +11277,7 @@ static void rds_decode_group(rds_decoder_t *rds)
 			pd->address = addr;
 			pd->msg_type = RDS_PAGING_NUM18;
 			pd->assembling = 1;
-			pd->assembly_start = time(NULL);
+			pd->assembly_start = get_time_t();
 			pd->msg_len = 0;
 			rds_paging_bcd_decode(nib, 2, pd->msg_buf, sizeof(pd->msg_buf));
 			pd->msg_len = 2;
@@ -11386,7 +11387,7 @@ static void rds_decode_group(rds_decoder_t *rds)
 			uint8_t mt = (ctrl >> RDS_PAGING_CTRL_MT_SHIFT) & 0x03;
 			pd->address = addr;
 			pd->assembling = 1;
-			pd->assembly_start = time(NULL);
+			pd->assembly_start = get_time_t();
 			pd->msg_len = 0;
 			pd->overflow_logged = 0;
 			pd->expected_psac = RDS_7A_PSAC_ALPHA_DATA_FIRST;
@@ -11927,7 +11928,7 @@ group14_done:
 			oda->aid = aid;
 			oda->message = oda_message;
 			oda->registered = 1;
-			oda->timestamp = time(NULL);
+			oda->timestamp = get_time_t();
 			
 			if (is_new && rds->oda_app_count < 32)
 				rds->oda_app_count++;
@@ -14229,7 +14230,7 @@ static void rds_rx_app_group(void *arg, const uint16_t blocks[4], const uint8_t 
 		struct tm *tm;
 		int i;
 
-		gettimeofday(&tv, NULL);
+		get_timeval(&tv);
 		tm = localtime(&tv.tv_sec);
 
 		for (i = 0; i < 4; i++) {

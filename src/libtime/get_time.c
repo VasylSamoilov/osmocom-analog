@@ -89,6 +89,23 @@ void get_realtime(struct timespec *ts)
 	clock_gettime(CLOCK_REALTIME, ts);
 }
 
+time_t get_time_t(void)
+{
+	struct timespec ts;
+
+	get_realtime(&ts);
+	return ts.tv_sec;
+}
+
+void get_timeval(struct timeval *tv)
+{
+	struct timespec ts;
+
+	get_realtime(&ts);
+	tv->tv_sec = ts.tv_sec;
+	tv->tv_usec = ts.tv_nsec / 1000;
+}
+
 double get_time(void)
 {
 	static struct timespec tv;

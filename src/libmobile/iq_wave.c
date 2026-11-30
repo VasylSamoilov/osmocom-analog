@@ -29,7 +29,7 @@
 #include "../libfm/fm.h"
 #include "../libam/am.h"
 #include "../libsound/sound.h"
-#include "get_time.h"
+#include "../libtime/get_time.h"
 #include "iq_wave.h"
 
 /* The instance whose samples advance the sample clock (the first opened):

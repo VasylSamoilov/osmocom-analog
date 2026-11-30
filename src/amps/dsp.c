@@ -84,7 +84,7 @@
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
 #include "../libmobile/call.h"
-#include "../libmobile/get_time.h"
+#include "../libtime/get_time.h"
 #include "amps.h"
 #include "frame.h"
 #include "dsp.h"

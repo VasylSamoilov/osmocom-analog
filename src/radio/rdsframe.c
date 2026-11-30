@@ -19,6 +19,7 @@
 #include "rdsframe.h"
 #include "rds.h"
 #include "../liblogging/logging.h"
+#include "../libtime/get_time.h"
 
 /* ============================================================
  * IEC 62106:2018 Section Reference Key
@@ -572,7 +573,7 @@ void rds_group_decode(const uint16_t blocks[4], const uint8_t block_status[4],
 	memset(frame, 0, sizeof(*frame));
 	for (i = 0; i < 4; i++) {
 		frame->block_status[i] = block_status[i];
-		frame->block_time[i] = time(NULL);
+		frame->block_time[i] = get_time_t();
 	}
 
 	/* Block A: PI (always) */

@@ -9,7 +9,6 @@ libmobile_a_SOURCES = \
 	console.c \
 	testton.c \
 	cause.c \
-	get_time.c \
 	main_mobile.c \
 	iq_wave.c \
 	audio_none.c \
