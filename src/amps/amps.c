@@ -93,8 +93,18 @@ _Static_assert(AMPS_ORDER_MESSAGE_ENCRYPTION == AMPS_ORDER_DISABLE_DTMF + 1,
 					 * + 300 ms TX/RX round trip (SDR) */
 #define ANSWER_TO	60,0		/* max time to wait for answer */
 #define RELEASE_TIMER	5,0		/* max time to send release messages */
-#define ST_FLASH_MIN	0.2		/* min duration for flash (200ms) */
-#define ST_FLASH_MAX	0.8		/* max duration for flash (800ms) */
+/* The ST durations of the conversation as the slow detector measures them (amps_rx_signaling_tone()):
+ * both edges are taken at the end of a block of 66.7 ms (sat_decode(), on with 6 blocks, off with 4),
+ * so a duration is a whole number of blocks. The phone's flash, 400 ms (553-A 2.6.4.4, PDF p.75
+ * [59]), measures 4 or 5 blocks (0.267, 0.333 s): on air 0.2645-0.3350 s (onair1/3/4/5), replays of
+ * those 0.25-0.35 s (a file run takes its samples in chunks); the release, 1.8 s (2.6.4.5), 25 or 26
+ * blocks: on air 1.664-1.731 s, replays 1.65 s. Taken: a flash 3 to 6.75 blocks (0.2-0.45 s), a
+ * release from 21 blocks (1.4 s); between, neither (logged, ignored: a phone that releases turns
+ * off its transmitter after the tone, the SAT is lost, the call is released by that). */
+#define ST_FLASH_MIN	0.2		/* min duration for flash (3 blocks) */
+#define ST_FLASH_MAX	0.45		/* max duration for flash */
+#define ST_RELEASE_MIN	1.4		/* min duration for the release in the conversation */
+#define ST_RELEASE_CONFIRM_MIN	0.8	/* the release confirmed by the mobile (after our release order) */
 #define ST_RELEASE_TIME	3,0		/* fallback only: the release is taken when the ST
 					 * ends (longer than a flash). TIA/EIA-553-A 2.6.4.5:
 					 * the mobile sends ST for 1.8 s, then turns off its
@@ -597,7 +607,14 @@ static void called_address_rx(amps_t *amps, transaction_t *trans, const char *di
 	}
 }
 
-/* no called address of the flash came in time */
+/*
+ * No called address of the flash came in time: the flash is not acted on. The phone answers Send
+ * Called-Address only within 10 s of its last valid flash (553-A 2.6.4.4, PDF p.76 [60]), and a
+ * flash an order reached is not valid (PDF p.75 [59]); so its answer, even without digits, is its
+ * proof that it took the flash, and without one the base station does nothing: better a flash
+ * missed than the calls switched while the phone thinks nothing happened. (A flash the phone
+ * dropped late can still measure as a flash here: test_amps_states.)
+ */
 static void flash_answer_timeout(void *data)
 {
 	transaction_t *trans = data;
@@ -605,8 +622,9 @@ static void flash_answer_timeout(void *data)
 
 	if (!trans->flash_pending)
 		return;
-	LOGP_CHAN(DAMPS, LOGL_INFO, "No called address of the flash\n");
-	flash_action(amps, trans, NULL);
+	trans->flash_pending = 0;
+	LOGP_CHAN(DAMPS, LOGL_NOTICE, "Flash not confirmed by the phone (no answer to Send Called-Address within %.3f s): no action\n",
+		o8_reply_time());
 }
 
 /*
@@ -951,7 +969,8 @@ static void flash_two_calls(amps_t *amps, transaction_t *trans)
 
 /*
  * What a flash does (the user's decision; 553-A leaves it to the system: a flash is a request for
- * "special processing", PDF p.18 [2]), by its called address (digits: NULL none came):
+ * "special processing", PDF p.18 [2]), by its called address, the phone's answer to Send
+ * Called-Address (only then: flash_answer_timeout()):
  * - one call, no new digits (none, empty, a number of its calls): the flash to the network (hookflash)
  * - one call, new digits: a second call to them, the first held
  * - two calls, no new digits: flash_two_calls(); new digits: not acted on (at most two calls)
@@ -1692,7 +1711,10 @@ void amps_rx_signaling_tone(amps_t *amps, int tone, double quality)
 				trans->st_start_time = 0.0;
 				osmo_timer_del(&trans->timer);
 				
-				if (duration >= ST_FLASH_MIN && duration <= ST_FLASH_MAX) {
+				if (duration >= ST_FLASH_MIN && duration <= ST_FLASH_MAX && !trans->sat_detected) {
+					/* SAT before (at the start) and after: a flash of the phone on its channel */
+					LOGP_CHAN(DAMPS, LOGL_NOTICE, "ST of a flash's length (%.4f s), no SAT at its end: not a flash, ignored\n", duration);
+				} else if (duration >= ST_FLASH_MIN && duration <= ST_FLASH_MAX) {
 					LOGP_CHAN(DAMPS, LOGL_NOTICE, "*** Hook-Flash Detected (duration %.4f s) ***\n", duration);
 					/* what the flash does depends on its called address (flash_action()) */
 					trans->flash_pending = 1;
@@ -1713,8 +1735,10 @@ void amps_rx_signaling_tone(amps_t *amps, int tone, double quality)
 							osmo_timer_del(&trans->flash_timer);
 							LOGP_CHAN(DAMPS, LOGL_NOTICE, "FLASHTEST flash #%d end (ST %.3f s): no Order 8 (entry %d of %d)\n",
 								flash_test.flashes, duration, flash_test.next, flash_test.num);
-							/* no called address will come */
-							flash_action(amps, trans, NULL);
+							/* no called address will come: the phone does not confirm the
+							 * flash, it does nothing (flash_answer_timeout()) */
+							trans->flash_pending = 0;
+							LOGP_CHAN(DAMPS, LOGL_NOTICE, "Flash not confirmed by the phone (no Send Called-Address): no action\n");
 						} else {
 							osmo_timer_schedule(&trans->flash_timer, (int)d, (int)((d - (int)d) * 1e6));
 							LOGP_CHAN(DAMPS, LOGL_NOTICE, "FLASHTEST flash #%d end (ST %.3f s): Order 8 in %.3f s (entry %d of %d)\n",
@@ -1724,10 +1748,13 @@ void amps_rx_signaling_tone(amps_t *amps, int tone, double quality)
 						osmo_timer_schedule(&trans->flash_timer, 1, 0);  /* 1 second delay */
 						LOGP_CHAN(DAMPS, LOGL_INFO, "Flash timer started - will send Order 8 in 1 second\n");
 					}
-				} else if (duration > ST_FLASH_MAX) {
+				} else if (duration >= ST_RELEASE_MIN) {
 					LOGP_CHAN(DAMPS, LOGL_NOTICE, "*** ST Duration (%.4f s) > Flash Max - Interpreting as Release ***\n", duration);
 					mobile_released(amps, trans);
 					break;
+				} else if (duration > ST_FLASH_MAX) {
+					LOGP_CHAN(DAMPS, LOGL_NOTICE, "ST of %.4f s: neither a flash (%.2f-%.2f s) nor a release (from %.2f s), ignored\n",
+						duration, ST_FLASH_MIN, ST_FLASH_MAX, ST_RELEASE_MIN);
 				} else {
 					LOGP_CHAN(DAMPS, LOGL_NOTICE, "ST Pulse too short (%.4f s) - ignored\n", duration);
 				}
@@ -1747,7 +1774,7 @@ void amps_rx_signaling_tone(amps_t *amps, int tone, double quality)
 				trans->st_start_time = get_time();
 			break;
 		}
-		if (trans->st_start_time == 0.0 || get_time() - trans->st_start_time < ST_FLASH_MAX) {
+		if (trans->st_start_time == 0.0 || get_time() - trans->st_start_time < ST_RELEASE_CONFIRM_MIN) {
 			trans->st_start_time = 0.0;
 			break;
 		}

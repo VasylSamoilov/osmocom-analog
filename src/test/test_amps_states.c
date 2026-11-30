@@ -423,7 +423,9 @@ static void flash_with(const char *digits)
 }
 
 /* The flash of a mobile with one call, by its called address: new digits make a second call (the
- * first held), none or the number of its call is the flash to the network as before. */
+ * first held), none or the number of its call is the flash to the network as before. No answer to
+ * Send Called-Address: the phone did not take the flash (553-A 2.6.4.4, PDF p.75-76 [59-60]),
+ * nothing is done. */
 static void test_flash_new_call(void)
 {
 	int ref;
@@ -433,18 +435,19 @@ static void test_flash_new_call(void)
 	sample_clock_start();
 	call_to_555();
 	flash_with(NULL);
-	CHECK(flash_count == 1 && setup_count == 0, "no called address: the flash to the network");
+	CHECK(flash_count == 0 && setup_count == 0 && !trans->flash_pending && trans->leg[0].state != LEG_HELD,
+		"no called address: the flash not confirmed by the phone, nothing done");
 	flash_with("");
-	CHECK(flash_count == 2 && setup_count == 0, "SEND alone (no digits): the flash to the network");
+	CHECK(flash_count == 1 && setup_count == 0, "SEND alone (no digits): the flash to the network");
 	flash_with("555");
-	CHECK(flash_count == 3 && setup_count == 0, "the number of its call: the flash to the network");
+	CHECK(flash_count == 2 && setup_count == 0, "the number of its call: the flash to the network");
 
 	flash_with("2345");
 	ref = trans->leg[1].callref;
 	CHECK(setup_count == 1 && !strcmp(setup_dialing, "2345") && ref > 0, "new digits: a second call to them");
 	CHECK(trans->leg[1].state == LEG_SETUP && trans->leg[0].state == LEG_HELD && hold_state[1] == 1,
 		"the first call held (the network told), the second one heard");
-	CHECK(flash_count == 3, "no flash to the network");
+	CHECK(flash_count == 2, "no flash to the network");
 	call_down_answer(ref, NULL);
 	CHECK(trans->leg[1].state == LEG_ACTIVE, "the second call answered");
 	call_down_release(ref, CAUSE_NORMAL);
@@ -501,6 +504,9 @@ static void test_flash_two_calls(void)
 	CHECK(amps_leg_add(trans, 7, LEG_WAITING, LEG_ACTIVE, "6789") == 0, "a waiting call, answered");
 	amps_leg_set(trans, 0, LEG_HELD);
 	flash_with(NULL);
+	CHECK(trans->leg[0].state == LEG_HELD && trans->leg[1].state == LEG_ACTIVE,
+		"a flash the phone does not confirm (no called address): the lines stay");
+	flash_with("");
 	CHECK(trans->leg[0].state == LEG_ACTIVE && trans->leg[1].state == LEG_HELD && hold_state[1] == 0 && hold_state[7] == 1,
 		"a flash: back to the first, the second held");
 	flash_with("6789");
@@ -536,6 +542,9 @@ static void test_call_waiting(void)
 	CHECK(tone > 1000, "the call waiting tone towards the mobile");
 	CHECK(call_down_setup(41, "1111", TYPE_SUBSCRIBER, NUMBER) == -CAUSE_BUSY, "a third call: busy");
 	flash_with(NULL);
+	CHECK(answer_ref == 0 && trans->leg[1].state == LEG_ALERTING && trans->leg[0].state != LEG_HELD,
+		"a flash the phone does not confirm: the waiting call not answered");
+	flash_with("");
 	CHECK(answer_ref == 40 && trans->leg[1].state == LEG_ACTIVE && trans->leg[0].state == LEG_HELD && hold_state[1] == 1,
 		"a flash answers it, the first held");
 	memset(out, 0, sizeof(out));
@@ -1042,6 +1051,44 @@ static void test_flash_dsp(void)
 	loglevel = saved_loglevel;
 }
 
+/* the phone's tone of the given length in the conversation, SAT at its end or not */
+static void st_of(double seconds, int sat_at_end)
+{
+	setup(TRANS_CALL);
+	vc->state = STATE_BUSY;
+	amps_rx_signaling_tone(vc, 1, 1.0);
+	advance(seconds);
+	trans->sat_detected = sat_at_end;
+	amps_rx_signaling_tone(vc, 0, 1.0);
+}
+
+/* The ST durations the slow detector measures (whole blocks of 66.7 ms): a flash (400 ms) 0.2-0.45 s
+ * (on air 0.2645-0.3350 s), a release (1.8 s) from 1.4 s (on air 1.664-1.731 s), between neither;
+ * a flash with SAT at its start and its end only. */
+static void test_flash_window(void)
+{
+	printf("The signaling tone's length in the conversation\n");
+	sample_clock_set_start(6000.0);
+	sample_clock_start();
+	st_of(0.2667, 1);
+	CHECK(trans->flash_pending, "4 blocks (0.267 s): a flash");
+	st_of(0.3333, 1);
+	CHECK(trans->flash_pending, "5 blocks (0.333 s): a flash");
+	st_of(0.15, 1);
+	CHECK(!trans->flash_pending && vc->trans_list == trans && trans->state == TRANS_CALL, "0.15 s: nothing");
+	st_of(0.6, 1);
+	CHECK(!trans->flash_pending && vc->trans_list == trans && trans->state == TRANS_CALL, "0.6 s: neither a flash nor a release");
+	st_of(1.0, 1);
+	CHECK(!trans->flash_pending && vc->trans_list == trans && trans->state == TRANS_CALL, "1.0 s: neither a flash nor a release");
+	st_of(0.3, 0);
+	CHECK(!trans->flash_pending && vc->trans_list == trans && trans->state == TRANS_CALL, "a flash's length without SAT at its end: not a flash");
+	st_of(1.6667, 1);
+	CHECK(vc->trans_list == NULL || vc->trans_list->state != TRANS_CALL, "25 blocks (1.667 s): the release");
+	while (vc->trans_list)
+		destroy_transaction(vc->trans_list);
+	vc->state = STATE_IDLE;
+}
+
 int main(void)
 {
 	dsp_init();
@@ -1057,6 +1104,7 @@ int main(void)
 	test_flash_order_wait();
 	test_flash_called_address();
 	test_flash_dsp();
+	test_flash_window();
 	test_state_names();
 	test_control_fifo();
 	test_sat_before_assignment();
