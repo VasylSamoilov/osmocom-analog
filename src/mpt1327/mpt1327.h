@@ -1,5 +1,6 @@
 #include "../libsquelch/squelch.h"
 #include "../libfsk/fsk.h"
+#include "../libfilter/iir_filter.h"
 #include "../libmobile/sender.h"
 
 enum mpt1327_band {
@@ -99,6 +100,14 @@ typedef struct mpt1327_unit {
  * (1.5 kHz deviation + 1 kHz) and a radio unit's frequency tolerance (+-1.2 kHz) */
 #define MPT1327_RX_DATA_HZ	2500.0
 #define MPT1327_RX_TOL_HZ	1200.0
+/* the received audio's high pass ahead of the FFSK demodulator: a carrier offset is DC in the
+ * audio; past ~2.3 kHz it outgrew the 1.5 kHz FFSK and its remainder (at -1500 Hz in the tone
+ * demodulator) broke the bits: nothing decoded from 2.5 kHz off, even at 30 dB. Chosen by A/B
+ * (lib1x, 5 seeds, of 1405 at 6 dB, centred / 2 kHz / 3.3 kHz off): none 1006 / 21 / 0; 4th order
+ * 300 Hz (NMT's) 959 / 917 / 163; 2nd 300 Hz 978 / 934 / 236; 4th 150 Hz 998 / 960 / 292; 2nd
+ * 150 Hz 1005 / 960 / 327 (no cost centred; settles within a few bits of a burst's preamble) */
+#define MPT1327_RX_HP_ORDER	2
+#define MPT1327_RX_HP_HZ	150.0
 
 typedef struct mpt1327 {
 	sender_t		sender;
@@ -129,6 +138,7 @@ typedef struct mpt1327 {
 	enum dsp_mode		dsp_mode;		/* current mode: audio, durable tone 0 or 1, paging */
 	fsk_mod_t		fsk_mod;		/* fsk processing */
 	fsk_demod_t		fsk_demod;
+	iir_filter_t		rx_hp_filter[MPT1327_RX_HP_ORDER / 2];	/* Butterworth: the received offset's DC out */
 	uint16_t		sync_word;		/* current sync word for channel */
 	uint16_t		rx_sync;		/* shift register to detect sync */
 	int			rx_in_sync;		/* if we are in sync and receive bits */
