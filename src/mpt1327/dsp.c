@@ -80,6 +80,7 @@ int dsp_init_sender(mpt1327_t *mpt1327, double squelch_db)
 		LOGP_CHAN(DDSP, LOGL_ERROR, "FSK init failed!\n");
 		return -EINVAL;
 	}
+	iir_butterworth_highpass_init(mpt1327->rx_hp_filter, MPT1327_RX_HP_HZ, mpt1327->sender.samplerate, MPT1327_RX_HP_ORDER);
 
 	mpt1327->dmp_frame_level = display_measurements_add(&mpt1327->sender.dispmeas, "Frame Level", "%.1f %% (last)", DISPLAY_MEAS_LAST, DISPLAY_MEAS_LEFT, 0.0, 150.0, 100.0);
 	mpt1327->dmp_frame_quality = display_measurements_add(&mpt1327->sender.dispmeas, "Frame Quality", "%.1f %% (last)", DISPLAY_MEAS_LAST, DISPLAY_MEAS_LEFT, 0.0, 100.0, 100.0);
@@ -206,7 +207,8 @@ void sender_receive(sender_t *sender, sample_t *samples, int length, double __at
 		return;
 	}
 
-	/* fsk signal */
+	/* the carrier offset's DC out (MPT1327_RX_HP_HZ), then the fsk signal */
+	iir_butterworth_process(mpt1327->rx_hp_filter, MPT1327_RX_HP_ORDER, samples, length);
 	fsk_demod_receive(&mpt1327->fsk_demod, samples, length);
 
 	/* on traffic channel mute and indicate signal strength */
