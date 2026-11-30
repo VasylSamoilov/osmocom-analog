@@ -182,6 +182,8 @@ static int modulate(sample_t *out, const char *bits, int count, double samplerat
 
 /* the DSP rate of the channels (96 kHz, the default of the program) */
 static int rate = 96000;
+/* the phone's carrier off by this (Hz) */
+static double offset_hz = 0.0;
 /* the DC filter ahead of the FSK, as amps_create() sets it */
 static double dc_cut_off = CUT_OFF_HIGHPASS_DEFAULT;
 
@@ -235,6 +237,9 @@ static void receive_noise(const char *bits, int count, double ppm, double noise)
 		samples[n++] = 0;
 	for (i = 0; i < n && noise > 0.0; i++)
 		samples[i] += noise * sqrt(rate / 96000.0) * 8000.0 / 2900.0 * gauss();
+	/* the phone off frequency: a constant in the demodulated signal */
+	for (i = 0; i < n && offset_hz != 0.0; i++)
+		samples[i] += offset_hz / 2900.0;
 	recc_count = 0;
 	recc_min1 = recc_min2 = recc_esn = 0;
 	frame_next = 41;
@@ -399,6 +404,34 @@ static void test_bit_errors(void)
 	CHECK(bits_seen > 100000 && (double)bit_errors / bits_seen < 0.0038, "noise 0.3 of the deviation: less than 0.38 % of the bits wrong");
 }
 
+/* The phone 2.09 kHz off frequency (553-A 2.1.1.2: +-2.5 ppm at 835 MHz), no de-emphasis (a sound
+ * card): a constant in the demodulated signal. The DC filter (always) takes it out: as many
+ * registrations received in noise as on frequency. Without it (only with de-emphasis): 156 of 200
+ * against 179. */
+static void test_dc_offset(void)
+{
+	uint64_t w[3];
+	char bits[1024];
+	int n, k, on = 0, off = 0;
+
+	registration(w);
+	n = recc_bits(bits, w, 3);
+	srandom(1);
+	for (k = 0; k < 200; k++) {
+		receive_noise(bits, n, 30.0, 0.3);
+		on += registration_received();
+	}
+	srandom(1);
+	offset_hz = 2090.0;
+	for (k = 0; k < 200; k++) {
+		receive_noise(bits, n, 30.0, 0.3);
+		off += registration_received();
+	}
+	offset_hz = 0.0;
+	printf("  on frequency %d, 2.09 kHz off %d of 200 received\n", on, off);
+	CHECK(off >= on - 4, "the phone 2.09 kHz off: as many received as on frequency");
+}
+
 /* 48 kHz, 4.8 samples per bit (with whole samples a fifth of the bits was wrong without noise) */
 static void test_rate_48k(void)
 {
@@ -446,6 +479,8 @@ int main(int argc, char *argv[])
 	if (argc > 1 && !strcmp(argv[1], "measure")) {
 		if (argc > 2)
 			rate = atoi(argv[2]);
+		if (argc > 3)
+			offset_hz = atof(argv[3]);
 		measure();
 		return 0;
 	}
@@ -456,6 +491,7 @@ int main(int argc, char *argv[])
 	test_clock();
 	test_rvc();
 	test_bit_errors();
+	test_dc_offset();
 	test_rate_48k();
 
 	if (failures) {
