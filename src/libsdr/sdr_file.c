@@ -485,6 +485,14 @@ int sdr_file_rx_ended(void)
 	return f.ended;
 }
 
+/* set by the read thread before the first zero of the drain goes into the ring */
+int64_t sdr_file_rx_length(void)
+{
+	if (!f.open || (f.drain_left < 0 && !f.ended))
+		return -1;
+	return (int64_t)f.delivered;
+}
+
 int sdr_file_rx_failed(void)
 {
 	return f.ended && f.failed;

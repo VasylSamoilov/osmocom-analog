@@ -43,6 +43,7 @@ typedef struct sender sender_t;
 #ifdef HAVE_SDR
 #include "../libsdr/sdr_config.h"
 #include "../libsdr/sdr.h"
+#include "../libsdr/sdr_file.h"
 #endif
 
 /* Globals required by linked libraries */
@@ -57,6 +58,7 @@ extern int sdr_rx_overflow;
 #define BLOCK		4096	/* most input samples per turn (files, pipes) */
 #define MAX_OUT		16	/* outputs (ranges) */
 #define RANGE_STOP	1.25	/* a range's channel filter: stopped from 1.25 x its pass edge */
+#define RANGE_MIN_TRANS	0.05	/* ... and its transition at least this of the rate, else none */
 #define DELAY_OUT	4096	/* output samples: far more than any filter's delay */
 
 #define EXIT_ERROR	1
@@ -105,6 +107,7 @@ typedef struct range {
 	int		rate;		/* its sample rate */
 	double		bandwidth;	/* passed, Hz */
 	int		filtered;	/* narrower than the stages: the channel filter */
+	int		unfiltered_notice; /* narrower, but too close to the stages' band for one */
 	int		placed;		/* folded: at 'place' in the output band */
 	double		place;
 	channelizer_t	rx, tx;
@@ -230,7 +233,9 @@ static void print_help(const char *arg0)
 	printf("        <bandwidth> passed, default and at most 0.8 of <rate>). Narrower than that:\n");
 	printf("        its linear phase channel filter, flat to <bandwidth> / 2, stopped (100 dB)\n");
 	printf("        from 1.25 x that, at most from 0.4 of <rate> (where the stages before it\n");
-	printf("        are alias free; a bandwidth near 0.8 of the rate makes it long).\n");
+	printf("        are alias free). Its transition is at least 0.05 of <rate>: above 0.7\n");
+	printf("        of <rate> no channel filter, the stages' own band (flat to 0.4 of\n");
+	printf("        <rate>, wider than asked; a notice says so).\n");
 	printf("        Without @: to its own output (the next -o, in order), at <rate>. With\n");
 	printf("        @<place>: all ranges folded into the one output, each at <place> Hz from\n");
 	printf("        its centre, at -R.\n");
@@ -723,7 +728,7 @@ static int open_sdr(int tx)
 		fprintf(stderr, "The SDR needs its centre frequency (-f).\n");
 		return -EINVAL;
 	}
-	/* 100 ms per read / write, the read thread's sleep as osmocalibrate */
+	/* 100 ms per read / write, the read thread's sleep as recalibrate */
 	sdr_buffer_size = rate / 10;
 	if (sdr_buffer_size < 1)
 		sdr_buffer_size = 1;
@@ -810,6 +815,24 @@ static int read_input(sample_t **s, int max)
 		if (got < 0) {
 			fprintf(stderr, "SDR read failed: %s\n", strerror(-got));
 			return -EIO;
+		}
+		/* an IQ file device (--sdr-rx-file): its samples, not the zeros
+		 * it drains with after the end (for decoders); its length is
+		 * known before the first of them is read (at the DSP rate here:
+		 * the SDR rate unless given otherwise) */
+		if (got > 0 && sdr_file_rx_active()) {
+			int64_t len = sdr_file_rx_length();
+
+			if (len >= 0) {
+				if (in.rate != sdr_file_rx_rate())
+					len = llround((double)len * in.rate / sdr_file_rx_rate());
+				if (count_in + got > len)
+					got = (len > count_in) ? (int)(len - count_in) : 0;
+				if (got == 0) {
+					in.eof = 1;
+					return -1;
+				}
+			}
 		}
 		if (got == 0) {
 			/* an IQ file device (--sdr-rx-file) played out: the end of the input */
@@ -966,6 +989,13 @@ static int range_init(range_t *r, int idx, int block)
 	r->filtered = (pass < stop - 0.5);
 	if (r->filtered && RANGE_STOP * pass < stop)
 		stop = RANGE_STOP * pass;
+	/* a transition under RANGE_MIN_TRANS of the rate makes the filter
+	 * thousands of taps long (bandwidth above 0.7 of the rate): none, the
+	 * stages' own band (flat to 0.4 of the rate, wider than asked) */
+	if (r->filtered && stop - pass < RANGE_MIN_TRANS * r->rate) {
+		r->filtered = 0;
+		r->unfiltered_notice = 1;
+	}
 	if (r->filtered)
 		rc = channelizer_rx_init_filter(&r->rx, in.rate, r->rate, r->offset, r->bandwidth, block, pass, stop, 0.0);
 	else
@@ -974,6 +1004,9 @@ static int range_init(range_t *r, int idx, int block)
 		fprintf(stderr, "Range %d: %s\n", idx + 1, channelizer_error());
 		return rc;
 	}
+	if (r->unfiltered_notice)
+		LOGP(DDSP, LOGL_NOTICE, "Range %d: bandwidth %.0f Hz is within the stages' own band (flat to %.0f Hz, stopped from %.0f Hz): no channel filter (it would need a transition under %.2f of the rate).\n",
+		     idx + 1, r->bandwidth, CHANNELIZER_PASS * r->rate, (r->rx.use_resamp ? RESAMP_STOP : 1.0 - CHANNELIZER_PASS) * r->rate, RANGE_MIN_TRANS);
 	r->rx_on = 1;
 	r->rmax = (int)((long long)block * r->rate / in.rate) + 64;
 	r->ri = calloc(r->rmax, sizeof(*r->ri));
@@ -1119,6 +1152,14 @@ static int do_probe(void)
 				printf("seconds: %.6f\n", (double)info.frames / info.samplerate);
 			} else
 				printf("samples: not known (streamed)\n");
+			if (info.centre_freq != 0.0)
+				printf("centre: %.0f Hz\n", info.centre_freq);
+			else
+				printf("centre: not known\n");
+			if (info.start_time != 0.0)
+				printf("start: %.3f (s since 1970, UTC)\n", info.start_time);
+			else
+				printf("start: not known\n");
 		} else
 			printf("info: not known (wave_get_info failed)\n");
 		wave_destroy_playback(&in.play);
@@ -1236,7 +1277,8 @@ static int space_check(void)
 			data = (uint64_t)len * frame;
 			req[k].bytes = data;
 			if (ep->kind == EP_WAV)
-				req[k].bytes += wave_container_overhead(WAVE_CONT_WAV, wav_encoding, ep->channels, 0.0, data, 0);
+				req[k].bytes += wave_container_overhead(WAVE_CONT_WAV, wav_encoding, ep->channels,
+					(in_centre > 0.0 && ep->channels == 2 && !folded) ? in_centre : 0.0, data, 0);
 			/* a size of 0: as streaming for libwave, nothing to check */
 		}
 		k++;
@@ -1607,6 +1649,9 @@ int main(int argc, char *argv[])
 				ropts.centre_freq = in_centre + ((num_range) ? range[o].offset : 0.0);
 				ropts.start_time = in_start;
 			}
+			/* a whole file converted: its length known (its space checked above), no streaming estimate */
+			if (input_length() > 0)
+				ropts.frames = (uint64_t)out_length(input_length(), in.rate, ep->rate);
 			rc = wave_create_record_opts(&ep->rec, wav_stdout[0] ? wav_stdout : ep->path, ep->rate, ep->channels, 1.0, &ropts);
 			if (rc < 0) {
 				fprintf(stderr, "Cannot write the WAV '%s'.\n", ep->path);
