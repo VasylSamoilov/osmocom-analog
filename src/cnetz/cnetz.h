@@ -63,6 +63,13 @@ struct clock_speed {
 	int			num[4];			/* total num of values so far */
 };
 
+/* the RX channel filter of the organisation channel (sender_set_rx_shape()): the FSK's half
+ * width - the 2.5 kHz deviation (lib1x A/B at 2 dB: 3.0 kHz 680, 3.5 kHz 608, 4.5 kHz 447,
+ * Carson 145 of 1000; deviation + half the bit rate decodes less near the threshold) - and a
+ * phone's frequency tolerance */
+#define CNETZ_RX_DATA_HZ	2500.0
+#define CNETZ_RX_TOL_PPM	1.0
+
 /* instance of cnetz sender */
 struct cnetz {
 	sender_t		sender;
