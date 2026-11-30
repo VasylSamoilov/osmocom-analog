@@ -809,11 +809,61 @@ static int leg_known_number(transaction_t *trans, const char *digits)
 }
 
 /*
+ * A flash (without new digits) of a mobile with two calls, by how the second one came (as the US
+ * networks did, three-way calling against call waiting):
+ * - made by the mobile (flash with digits): answered: the conference of the three; in the
+ *   conference: the last one added is dropped, back to the first; not answered yet: it is given up,
+ *   back to the first
+ * - waiting (came in): the mobile goes from the one to the other, the other held
+ * The decision is here only (flash_action()).
+ */
+static void flash_two_calls(amps_t *amps, transaction_t *trans)
+{
+	struct amps_leg *second = &trans->leg[1];
+
+	if (second->origin == LEG_DIALED) {
+		if (second->state == LEG_CONF) {
+			LOGP_CHAN(DAMPS, LOGL_INFO, "Flash in the conference: the last call added is dropped\n");
+			amps_leg_clear(trans, 1, CAUSE_NORMAL);
+			amps_leg_set(trans, 0, LEG_ACTIVE);
+			return;
+		}
+		if (second->state == LEG_SETUP) {
+			LOGP_CHAN(DAMPS, LOGL_INFO, "Flash before the second call is answered: it is given up, back to the first\n");
+			amps_leg_clear(trans, 1, CAUSE_NORMAL);
+			amps_leg_set(trans, 0, LEG_ACTIVE);
+			call_up_hold(trans->callref, 0);
+			return;
+		}
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Flash: the conference of both calls\n");
+		amps_leg_set(trans, 0, LEG_CONF);
+		amps_leg_set(trans, 1, LEG_CONF);
+		call_up_hold(trans->callref, 0);
+		call_up_hold(second->callref, 0);
+		return;
+	}
+	/* waiting call (answered): from the one to the other */
+	if (trans->leg[0].state == LEG_HELD) {
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Flash: back to the first call, the second held\n");
+		amps_leg_set(trans, 1, LEG_HELD);
+		call_up_hold(second->callref, 1);
+		amps_leg_set(trans, 0, LEG_ACTIVE);
+		call_up_hold(trans->callref, 0);
+	} else {
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Flash: to the second call, the first held\n");
+		amps_leg_set(trans, 0, LEG_HELD);
+		call_up_hold(trans->callref, 1);
+		amps_leg_set(trans, 1, LEG_ACTIVE);
+		call_up_hold(second->callref, 0);
+	}
+}
+
+/*
  * What a flash does (the user's decision; 553-A leaves it to the system: a flash is a request for
  * "special processing", PDF p.18 [2]), by its called address (digits: NULL none came):
  * - one call, no new digits (none, empty, a number of its calls): the flash to the network (hookflash)
  * - one call, new digits: a second call to them, the first held
- * - two calls: (the next commit)
+ * - two calls, no new digits: flash_two_calls(); new digits: not acted on (at most two calls)
  */
 static void flash_action(amps_t *amps, transaction_t *trans, const char *digits)
 {
@@ -847,7 +897,7 @@ static void flash_action(amps_t *amps, transaction_t *trans, const char *digits)
 		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Flash with new digits '%s' while two calls exist: not acted on\n", digits);
 		return;
 	}
-	LOGP_CHAN(DAMPS, LOGL_INFO, "Flash with two calls: not acted on (yet)\n");
+	flash_two_calls(amps, trans);
 }
 
 static double flash_test_since(void)
