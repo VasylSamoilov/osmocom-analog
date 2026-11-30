@@ -142,6 +142,7 @@ typedef struct transaction {
 	struct osmo_timer_list		timer;			/* for varous timeouts */
 	struct osmo_timer_list		flash_timer;		/* timer for auto Order 8 after flash */
 	struct osmo_timer_list		flash_answer_timer;	/* the called address of the flash is due */
+	struct osmo_timer_list		st_gate_timer;		/* the slow detector confirms the gate (amps.c) */
 	int			flash_pending;		/* a flash waits for its called address to be acted on */
 	int			sat_detected;		/* state if we detected SAT */
 	int			sat_fade_armed;		/* the timer runs as the SAT fade timer */
