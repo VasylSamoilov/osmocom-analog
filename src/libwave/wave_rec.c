@@ -34,6 +34,9 @@
 #include "../libmobile/radio_priority.h"
 #include "wave.h"
 #include "wave_int.h"
+#ifdef HAVE_FLAC
+#include "wave_flac.h"
+#endif
 
 #define WAVE_WRITE_CHUNK	(1 << 20)	/* written in pieces, so room comes back while the disk is slow */
 #ifndef WAVE_RIFF_LIMIT
@@ -100,6 +103,7 @@ struct wave_rec_priv {
 					 * WAVE_MAP_MIX), of prog_channels written; 0: none */
 	int		map[WAVE_MAX_CHANNELS];
 	int		prog_channels;
+	uint64_t	frames;		/* the length if known (wave_rec_opts.frames; FLAC's estimate), 0: not */
 	uint64_t	disk_next;	/* pos of the next free space check */
 	int		stream_warned;
 };
@@ -149,6 +153,8 @@ enum wave_container_type wave_container_of_name(const char *filename)
 		return WAVE_CONT_SDRIQ;
 	if (sigmf_name(filename))
 		return WAVE_CONT_SIGMF;
+	if (ends_with(filename, ".flac"))
+		return WAVE_CONT_FLAC;
 	return WAVE_CONT_WAV;
 }
 
@@ -337,6 +343,12 @@ int wave_output_check(const char *filename, enum wave_container_type container)
 
 void wave_rec_print_help(void)
 {
+#ifdef HAVE_FLAC
+	printf("    (Audio files to write: a name ending in .flac is FLAC, 16 or 24 bit, up\n");
+	printf("    to 8 channels; libFLAC is loaded when used. FLAC audio is read as any\n");
+	printf("    other file. FLAC is for audio only: IQ files and recordings are WAV/RF64,\n");
+	printf("    .sdriq, SigMF or raw.)\n");
+#endif
 	printf("    --rec-split-time <time>\n");
 	printf("        Every recording (audio, IQ, MPX) goes on in a new file after this time:\n");
 	printf("        seconds, or with s, m, h (300, 5m, 1h). With splitting, the file name given\n");
@@ -355,7 +367,8 @@ void wave_rec_print_help(void)
 	printf("        is finished as far as it was written.\n");
 	printf("    --rec-split-size <size>\n");
 	printf("        ... or when a file reaches this size: k, M, G = 1000, Ki, Mi, Gi = 1024\n");
-	printf("        (4G, 3.5Gi).\n");
+	printf("        (4G, 3.5Gi). FLAC: the size of the samples (as WAV), the files are\n");
+	printf("        smaller.\n");
 	printf("    --rec-split-align\n");
 	printf("        The files start at multiples of --rec-split-time of the clock (300 s:\n");
 	printf("        :00, :05, :10 ...).\n");
@@ -607,6 +620,24 @@ static FILE *open_output(wave_rec_t *rec, const char *filename, double start, in
 	}
 	/* a pipe (or other file that cannot seek): the header is written now, the sizes not known */
 	*stream_p = (fstat(fileno(fp), &st) < 0 || !S_ISREG(st.st_mode));
+	if (priv->container == WAVE_CONT_FLAC) {
+#ifdef HAVE_FLAC
+		/* FLAC: the PCM written into libFLAC's encoder (its header at the close, if the file can seek) */
+		FILE *enc = wave_flac_open_write(fp, rec->channels, rec->bytes * 8, rec->samplerate, priv->frames);
+
+		if (!enc) {
+			if (fp != stdout)
+				fclose(fp);
+			return NULL;
+		}
+		return enc;
+#else
+		LOGP(DWAVE, LOGL_ERROR, "'%s': built without FLAC support (--with-flac, libFLAC).\n", filename);
+		if (fp != stdout)
+			fclose(fp);
+		return NULL;
+#endif
+	}
 	if (priv->container == WAVE_CONT_WAV)
 		len = make_header(rec, header, 0, 0, start);
 	if (priv->container == WAVE_CONT_SDRIQ) {
@@ -899,9 +930,15 @@ static int disk_full(wave_rec_t *rec)
 	uint64_t free_bytes, test;
 	double rate, left, t;
 	char a[32];
+	int fd = fileno(rec->fp);
 
+#ifdef HAVE_FLAC
+	/* FLAC: its file (the PCM rate an upper bound of what it writes) */
+	if (fd < 0)
+		fd = wave_flac_fileno(rec->fp);
+#endif
 	/* --no-space-check: only an actual write error ends it */
-	if (rec->stream || !wave_space_check_is_on() || fstatvfs(fileno(rec->fp), &sv) < 0)
+	if (rec->stream || !wave_space_check_is_on() || fd < 0 || fstatvfs(fd, &sv) < 0)
 		return 0;
 	free_bytes = (uint64_t)sv.f_bavail * sv.f_frsize;
 	/* test hook: the free space given, and what an overwritten file freed, less what was written since */
@@ -1108,9 +1145,13 @@ static int record_open(wave_rec_t *rec, const char *filename, int samplerate, in
 		memcpy(priv->map, map, sizeof(map));
 		priv->prog_channels = channels;
 	}
+	priv->frames = (opts) ? opts->frames : 0;
 	pthread_mutex_init(&priv->lock, NULL);
 	priv->legacy = legacy;
 	priv->container = (opts) ? opts->container : WAVE_CONT_WAV;
+	/* a name *.flac is FLAC (the programs' recordings ask for WAV, the default) */
+	if (priv->container == WAVE_CONT_WAV && ends_with(filename, ".flac"))
+		priv->container = WAVE_CONT_FLAC;
 	priv->centre_freq = (opts) ? opts->centre_freq : 0.0;
 	priv->start_time = (opts && opts->start_time) ? opts->start_time : now_time();
 	priv->split_pos = SPLIT_NONE;
@@ -1136,10 +1177,28 @@ static int record_open(wave_rec_t *rec, const char *filename, int samplerate, in
 	if (!rec->bytes
 	 || (priv->container == WAVE_CONT_WAV && (encoding == WAVE_ENC_PCM_S8 || encoding == WAVE_ENC_PCM_24IN32))
 	 || (priv->container == WAVE_CONT_SDRIQ && (channels != 2 || (encoding != WAVE_ENC_PCM_16 && encoding != WAVE_ENC_PCM_24IN32)))
-	 || (priv->container == WAVE_CONT_SIGMF && (!sigmf_ok || (opts->iq && (channels & 1))))) {
+	 || (priv->container == WAVE_CONT_SIGMF && (!sigmf_ok || (opts->iq && (channels & 1))))
+	 || (priv->container == WAVE_CONT_FLAC && ((encoding != WAVE_ENC_PCM_16 && encoding != WAVE_ENC_PCM_24) || rec->channels > 8))) {
 		LOGP(DWAVE, LOGL_ERROR, "WAVE error: Cannot write %s with %d channel(s) in this container!\n", wave_encoding_name(encoding), channels);
 		record_free(rec);
 		return -EINVAL;
+	}
+	/* FLAC: libFLAC there and the rate one it holds, before the file is created (or an old one replaced) */
+	if (priv->container == WAVE_CONT_FLAC) {
+		if (opts && opts->iq) {
+			LOGP(DWAVE, LOGL_ERROR, "'%s': " WAVE_FLAC_AUDIO_ONLY "\n", filename);
+			record_free(rec);
+			return -EINVAL;
+		}
+#ifdef HAVE_FLAC
+		if (wave_flac_check_write(rec->channels, rec->bytes * 8, samplerate) < 0) {
+#else
+		{
+			LOGP(DWAVE, LOGL_ERROR, "'%s': built without FLAC support (--with-flac, libFLAC).\n", filename);
+#endif
+			record_free(rec);
+			return -EINVAL;
+		}
 	}
 	rec->fact = (priv->container == WAVE_CONT_WAV && encoding != WAVE_ENC_PCM_U8 && encoding != WAVE_ENC_PCM_16
 		&& encoding != WAVE_ENC_PCM_24 && encoding != WAVE_ENC_PCM_32);
@@ -1219,7 +1278,7 @@ static int record_open(wave_rec_t *rec, const char *filename, int samplerate, in
 	LOGP(DWAVE, LOGL_NOTICE, "*** Writing WAVE file to %s.\n", priv->name);
 	LOGP(DWAVE, LOGL_DEBUG, "WAVE file: %s, %s, %d Hz, %d channel(s)%s, buffer %d bytes (%.3f s)\n",
 		wave_container_name[(priv->container == WAVE_CONT_RAW) ? WAVE_C_RAW : (priv->container == WAVE_CONT_SDRIQ) ? WAVE_C_SDRIQ
-			: (priv->container == WAVE_CONT_SIGMF) ? WAVE_C_SIGMF : WAVE_C_RIFF],
+			: (priv->container == WAVE_CONT_SIGMF) ? WAVE_C_SIGMF : (priv->container == WAVE_CONT_FLAC) ? WAVE_C_FLAC : WAVE_C_RIFF],
 		wave_encoding_name(encoding), samplerate, channels,
 		(rec->stream && priv->container == WAVE_CONT_WAV) ? ", streamed (sizes 0xFFFFFFFF)" : "", rec->buffer_size,
 		(double)rec->buffer_size / (rec->bytes * channels) / samplerate);

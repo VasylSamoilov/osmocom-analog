@@ -28,7 +28,11 @@ enum wave_container {
 	WAVE_C_RAW,
 	WAVE_C_SDRIQ,
 	WAVE_C_SIGMF,
+	WAVE_C_FLAC,
 };
+
+/* FLAC holds audio only: I/Q (the IQ file device, IQ recordings) refused */
+#define WAVE_FLAC_AUDIO_ONLY	"FLAC is for audio; IQ: WAV/RF64, .sdriq, SigMF or raw."
 
 /* how the bytes of a file are decoded */
 struct wave_format {
@@ -45,6 +49,8 @@ struct wave_format {
 	double		centre_freq;	/* Hz, 0 if not known (auxi, .sdriq, SigMF) */
 	double		start_time;	/* seconds since 1970 (UTC), 0 if not known */
 	sample_raw_t	raw;		/* how the samples decode (libsample) */
+	uint8_t		head[12];	/* parse_file(): the first bytes (a FLAC file: 1 is returned) */
+	int		bits;		/* FLAC: the file's bits per sample */
 };
 
 /* a headerless file: what its samples are */

@@ -117,7 +117,7 @@ void sdr_config_print_help(void)
 	printf("    --write-iq-rx-wave <file>\n");
 	printf("        Record what the device receives (IQ at the SDR rate), with its centre\n");
 	printf("        frequency and start time: WAV (auxi), .sdriq or SigMF by the name;\n");
-	printf("        --sdr-rx-file reads it back.\n");
+	printf("        --sdr-rx-file reads it back. (Not FLAC: it is for audio.)\n");
 	printf("    --write-iq-tx-wave <file>\n");
 	printf("        Record what the device sends, the same way. (To send a file:\n");
 	printf("        osmoconvert -i <file> -o sdr.)\n");

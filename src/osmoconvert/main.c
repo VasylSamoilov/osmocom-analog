@@ -95,6 +95,7 @@ typedef struct endpoint {
 	wave_play_t		play;
 	wave_rec_t		rec;
 	int			wave_open;
+	int			flac;		/* output: FLAC (type flac, .flac) */
 	long long		wave_frames;	/* input: the samples the file has, -1 not known */
 	int			eof;
 	long long		made;		/* output: samples written */
@@ -170,9 +171,9 @@ static void print_help(const char *arg0)
 	printf("\nInput and output:\n");
 	printf(" -i --input <file> | - | sdr\n");
 	printf(" -o --output <file> | - | sdr\n");
-	printf("        A file (its type from -t / -T, else from its extension: .wav or a raw\n");
-	printf("        type's name, .cu8, .cs16be ...), - for stdin / stdout (raw types; WAV\n");
-	printf("        to stdout too, streamed),\n");
+	printf("        A file (its type from -t / -T, else from its extension: .wav, .flac or\n");
+	printf("        a raw type's name, .cu8, .cs16be ...), - for stdin / stdout (raw types;\n");
+	printf("        WAV and FLAC to stdout too, streamed),\n");
 	printf("        or sdr: the SDR (receive as input, transmit as output, IQ), the device\n");
 	printf("        from the SDR options below. -o once per range (-x) cut to its own\n");
 	printf("        output; several outputs are files.\n");
@@ -188,6 +189,8 @@ static void print_help(const char *arg0)
 	printf("        (libsample's names: also cs24in32, u8 / s8 audio, \"le\".)\n");
 	printf("        wav   WAV file: in, every container and encoding libwave reads (IQ: 2\n");
 	printf("              channels, I first); out, in --wav-encoding\n");
+	printf("        flac  FLAC file, audio only, not IQ (libFLAC, loaded when used): in,\n");
+	printf("              as wav; out, s16 or s24 (--wav-encoding), up to 8 channels\n");
 	printf("        -T is the type of every output.\n");
 	printf(" -r --in-rate <Hz>\n");
 	printf("        Sample rate of a raw input (needed). WAV: the file's (if given, it\n");
@@ -582,8 +585,10 @@ static int resolve_kind(endpoint_t *ep, const char *name, int input)
 		}
 		name = dot + 1;
 	}
-	if (!strcasecmp(name, "wav")) {
-		/* libwave writes a WAV to a pipe (streamed), reads one from files */
+	if (!strcasecmp(name, "wav") || !strcasecmp(name, "flac")) {
+		/* libwave writes a WAV to a pipe (streamed), reads one from files; FLAC the same way (libwave
+		 * finds it by its magic when reading) */
+		ep->flac = !strcasecmp(name, "flac");
 		if (input && !strcmp(ep->path, "-")) {
 			fprintf(stderr, "A WAV input only from a file (as libwave reads now), not stdin.\n");
 			return -EINVAL;
@@ -1507,6 +1512,13 @@ int main(int argc, char *argv[])
 		fprintf(stderr, "One channel to IQ is not supported: IQ has two (I and Q).\n");
 		goto exit;
 	}
+	/* FLAC is for audio: no IQ into it (an IQ input: its type, an SDR, or a file with a centre frequency) */
+	for (o = 0; o < num_out; o++) {
+		if (out[o].flac && (need_iq || ep_is_iq(&in) || in_centre > 0.0)) {
+			fprintf(stderr, "'%s': FLAC is for audio; IQ: WAV/RF64, .sdriq, SigMF or raw.\n", out[o].path);
+			goto exit;
+		}
+	}
 
 	/* output rates and channels */
 	if (out[0].kind == EP_SDR) {
@@ -1678,6 +1690,8 @@ int main(int argc, char *argv[])
 
 			memset(&ropts, 0, sizeof(ropts));
 			ropts.encoding = wav_encoding;
+			if (ep->flac)
+				ropts.container = WAVE_CONT_FLAC;
 			/* IQ: the centre (the input's, a range's its own; folded ones: none) and the start time
 			 * (WAV auxi) */
 			if (in_centre > 0.0 && ep->channels == 2 && !folded) {

@@ -35,6 +35,9 @@
 #include "wave.h"
 #include "wave_int.h"
 #include "wave_list.h"
+#ifdef HAVE_FLAC
+#include "wave_flac.h"
+#endif
 
 /* NOTE: No locking required for writing and reading buffer pointers, since 'int' is atomic on >=32 bit machines.
  * Playback: the pointers and the segment state are stored with release and loaded with acquire, so a
@@ -100,7 +103,7 @@ int wave_ring_size(int samplerate, int frame)
  */
 
 const char *wave_container_name[] = { "RIFF WAVE", "RIFX WAVE (big endian)", "RF64 WAVE", "BW64 WAVE", "AIFF", "AIFC",
-	"raw", "SDRangel .sdriq", "SigMF" };
+	"raw", "SDRangel .sdriq", "SigMF", "FLAC" };
 #define container_name wave_container_name
 
 /* a file, opened and parsed in advance, its data being read into the ring */
@@ -139,6 +142,7 @@ struct wave_play_priv {
 	uint64_t	list_frames;	/* frames of the files posted so far (for the gap a skipped one leaves) */
 	int		samplerate;	/* of the first file, all must match */
 	int		file_channels;
+	int		iq;		/* I/Q: no FLAC (audio only), also a next file of a list */
 	int		map[WAVE_MAX_CHANNELS];
 	int		identity;	/* map is caller channel c <- file channel c */
 	int		has_mix;
@@ -647,6 +651,11 @@ static int parse_file(FILE *fp, struct wave_format *f)
 	}
 	if (!memcmp(hdr, "FORM", 4) && (!memcmp(hdr + 8, "AIFF", 4) || !memcmp(hdr + 8, "AIFC", 4)))
 		return parse_aiff(fp, hdr, f);
+	/* FLAC: decoded by libFLAC (wave_flac.c), its first bytes given back to it */
+	if (!memcmp(hdr, "fLaC", 4)) {
+		memcpy(f->head, hdr, 12);
+		return 1;
+	}
 	if (memcmp(hdr, "RIFF", 4) && memcmp(hdr, "RIFX", 4) && memcmp(hdr, "RF64", 4) && memcmp(hdr, "BW64", 4)) {
 		/* SDRangel .sdriq: no magic, its header CRC */
 		if (!read_n(fp, hdr + 12, SDRIQ_HEADER - 12) && sdriq_check(hdr))
@@ -700,7 +709,18 @@ static void log_format(int level, const struct wave_format *f)
 static int loop_possible(wave_play_t *play)
 {
 	struct stat st;
+	int regular;
 
+#ifdef HAVE_FLAC
+	/* a FLAC stream: its file */
+	if (wave_flac_stream(play->fp, &regular)) {
+		if (regular)
+			return 1;
+		LOGP(DWAVE, LOGL_NOTICE, "WAVE file: a pipe is one stream, it cannot loop: no loop.\n");
+		return 0;
+	}
+#endif
+	(void)regular;
 	if (play->fp == stdin || fstat(fileno(play->fp), &st) < 0 || !S_ISREG(st.st_mode)) {
 		LOGP(DWAVE, LOGL_NOTICE, "WAVE file: a pipe is one stream, it cannot loop: no loop.\n");
 		return 0;
@@ -760,6 +780,30 @@ static FILE *open_file(const char *filename, struct wave_format *f, struct wave_
 		}
 	} else
 		rc = parse_file(fp, f);
+	if (rc == 1) {
+#ifdef HAVE_FLAC
+		/* FLAC: the stream read is its decoded PCM (16, 24 or 32 bit little endian) */
+		struct wave_flac_info fi;
+		FILE *pcm = wave_flac_open_read(fp, f->head, 12, &fi);
+
+		if (!pcm) {
+			rc = -EINVAL;
+		} else {
+			fp = pcm;
+			f->container = WAVE_C_FLAC;
+			f->bits = fi.bits;
+			f->encoding = (fi.bytes == 2) ? WAVE_ENC_PCM_16 : (fi.bytes == 3) ? WAVE_ENC_PCM_24 : WAVE_ENC_PCM_32;
+			f->bytes = fi.bytes;
+			f->channels = fi.channels;
+			f->samplerate = fi.samplerate;
+			f->frame = f->bytes * f->channels;
+			f->frames = (fi.frames) ? fi.frames : WAVE_FRAMES_UNKNOWN;			rc = 0;
+		}
+#else
+		LOGP(DWAVE, LOGL_ERROR, "WAVE error: '%s' is FLAC, built without FLAC support (--with-flac, libFLAC).\n", filename);
+		rc = -EINVAL;
+#endif
+	}
 check:
 	if (rc == 0 && !raw_in)
 		wave_raw_of(&f->raw, f->encoding, f->big);
@@ -778,6 +822,9 @@ check:
 			rc = -EINVAL;
 		} else if (f->frames == 0) {
 			LOGP(DWAVE, LOGL_ERROR, "WAVE error: Next file '%s' has no samples: refused\n", filename);
+			rc = -EINVAL;
+		} else if (priv->iq && f->container == WAVE_C_FLAC) {
+			LOGP(DWAVE, LOGL_ERROR, "WAVE error: '%s': " WAVE_FLAC_AUDIO_ONLY "\n", filename);
 			rc = -EINVAL;
 		}
 	}
@@ -1151,6 +1198,10 @@ int wave_create_playback_opts(wave_play_t *play, const char *filename, int *samp
 		rc = -ENOMEM;
 		goto error;
 	}
+	if (opts && opts->iq && fmt.container == WAVE_C_FLAC) {
+		LOGP(DWAVE, LOGL_ERROR, "WAVE error: '%s': " WAVE_FLAC_AUDIO_ONLY "\n", filename);
+		goto error;
+	}
 	if (opts && opts->iq && fmt.channels != 2) {
 		LOGP(DWAVE, LOGL_ERROR, "WAVE error: An I/Q file needs 2 channels (I and Q), this one has %d!\n", fmt.channels);
 		goto error;
@@ -1192,6 +1243,7 @@ int wave_create_playback_opts(wave_play_t *play, const char *filename, int *samp
 	pthread_mutex_init(&priv->lock, NULL);
 	priv->samplerate = fmt.samplerate;
 	priv->file_channels = fmt.channels;
+	priv->iq = (opts && opts->iq);
 	if (opts && opts->raw) {
 		priv->raw_in = rin;
 		priv->has_raw = 1;
