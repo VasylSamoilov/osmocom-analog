@@ -110,6 +110,8 @@ static inline void put64(uint8_t *p, uint64_t v, int big)
 
 /* wave_space.c: the recordings running per filesystem, their rates summed for the estimate */
 void wave_space_register(const void *rec, dev_t dev, double bytes_per_s);
+/* --overwrite given (wave_rec.c) */
+int wave_overwrite_is_on(void);
 void wave_space_unregister(const void *rec);
 double wave_space_rate(dev_t dev);
 
