@@ -21,6 +21,10 @@
 #include "../amps/frame.h"
 #include "../amps/dsp.h"
 #include "../libtime/get_time.h"
+#include "../amps/control_fifo.h"
+#include <errno.h>
+#include <unistd.h>
+#include <sys/stat.h>
 
 /* what amps_main.c gives the AMPS library */
 const int tacs = 0;
@@ -227,6 +231,40 @@ static void test_flash_order_wait(void)
 	amps_rx_signaling_tone(vc, 0, 1.0);
 }
 
+/* The control FIFO: one another process reads is not taken (a replay broke a live run's FIFO), a
+ * leftover is replaced, at the end only our own is removed. In a directory of the test. */
+static void test_control_fifo(void)
+{
+	char dir[] = "./test_amps_fifo_XXXXXX", path[64];
+	struct stat st1, st2;
+	int fd1, fd2;
+
+	printf("The control FIFO\n");
+	if (!mkdtemp(dir)) {
+		CHECK(0, "a directory for the test");
+		return;
+	}
+	snprintf(path, sizeof(path), "%s/control", dir);
+	fd1 = control_fifo_open(path, &st1);
+	CHECK(fd1 >= 0, "the first amps opens it");
+	fd2 = control_fifo_open(path, &st2);
+	CHECK(fd2 == -EBUSY, "a second one finds it in use and leaves it");
+	control_fifo_close(-1, path, &st2);
+	CHECK(access(path, F_OK) == 0, "the first one's FIFO is still there");
+	/* the first one gone without cleanup (a crash): a leftover without a reader */
+	close(fd1);
+	fd2 = control_fifo_open(path, &st2);
+	CHECK(fd2 >= 0, "a leftover is replaced");
+	/* the path taken by another one meanwhile: not removed at our end */
+	unlink(path);
+	fd1 = control_fifo_open(path, &st1);
+	control_fifo_close(fd2, path, &st2);
+	CHECK(access(path, F_OK) == 0, "at the end another one's FIFO stays");
+	control_fifo_close(fd1, path, &st1);
+	CHECK(access(path, F_OK) != 0, "our own is removed");
+	rmdir(dir);
+}
+
 /* the sample clock and the timers on by this */
 static void advance(double seconds)
 {
@@ -320,6 +358,7 @@ int main(void)
 	test_busy();
 	test_flash_order_wait();
 	test_flash_called_address();
+	test_control_fifo();
 
 	if (failures) {
 		printf("%d check(s) failed\n", failures);
