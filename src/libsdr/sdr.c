@@ -628,9 +628,17 @@ static void rx_off_feed(sdr_chan_t *ch, const sample_t *f, int n)
  * Main thread. */
 int sdr_rx_burst_offset(void *inst, int channel, double duration_s, double *hz)
 {
+	return sdr_rx_burst_offset_at(inst, channel, duration_s, 0.0, hz);
+}
+
+/* the same for a burst that ended lag_s before the newest sample (a decoder that finds the end
+ * of its burst inside a block already in the history): for data whose mean is not 0 (NRZ) the
+ * window must sit on the burst */
+int sdr_rx_burst_offset_at(void *inst, int channel, double duration_s, double lag_s, double *hz)
+{
 	sdr_t *sdr = (sdr_t *)inst;
 	sdr_chan_t *ch;
-	int bins, skip, use, i;
+	int bins, skip, use, i, lag;
 	double sum = 0.0;
 
 	if (!sdr || channel < 0 || channel >= sdr->channels || sdr->chan[channel].am)
@@ -642,10 +650,13 @@ int sdr_rx_burst_offset(void *inst, int channel, double duration_s, double *hz)
 	bins = (int)(duration_s * 1000.0);
 	skip = bins / 10;
 	use = bins - 2 * skip;
-	if (use < 5 || bins >= ch->rx_off_bins || ch->rx_off_total - ch->rx_off_last < bins)
+	lag = (int)(lag_s * 1000.0 + 0.5);
+	if (lag < 0)
+		lag = 0;
+	if (use < 5 || bins + lag >= ch->rx_off_bins || ch->rx_off_total - ch->rx_off_last < bins + lag)
 		return -EINVAL;
 	ch->rx_off_last = ch->rx_off_total;
-	for (i = skip; i < skip + use; i++)
+	for (i = lag + skip; i < lag + skip + use; i++)
 		sum += ch->rx_off_sum[(ch->rx_off_bin - 1 - i + 2 * RX_OFF_BINS) % RX_OFF_BINS];
 	*hz = sum / use + ch->rx_trim;
 	return 0;

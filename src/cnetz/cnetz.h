@@ -69,6 +69,10 @@ struct clock_speed {
  * phone's frequency tolerance */
 #define CNETZ_RX_DATA_HZ	2500.0
 #define CNETZ_RX_TOL_PPM	1.0
+/* a '1' bit's frequency (+1: above the carrier) as the telegram's bits come in a positive sync:
+ * measured, the base's TX read back centred at 30 dB, per telegram: +1 reads -17 .. +42 Hz
+ * (median +23), -1 -92 .. -363 (median -211); without the bits' mean -70 .. -770 */
+#define CNETZ_RX_BIT_SIGN	1.0
 
 /* instance of cnetz sender */
 struct cnetz {

@@ -564,6 +564,7 @@ void fsk_fm_demod(fsk_fm_demod_t *fsk, sample_t *samples, int length)
 	for (i = 0; i < length; i++) {
 		/* samples == NULL, if no processing is wanted, then just count bit time */
 		if (samples) {
+			fsk->block_left = length - 1 - i;
 			fsk->bit_buffer_spl[fsk->bit_buffer_pos++] = samples[i];
 			if (fsk->bit_buffer_pos == fsk->bit_buffer_len)
 				fsk->bit_buffer_pos = 0;
