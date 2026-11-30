@@ -76,6 +76,7 @@ static int sender_select_audio(sender_t *sender, int use_sdr)
 		sender->audio_get_tosend = sdr_get_tosend;
 		sender->audio_set_rx_trim = sdr_set_rx_trim;
 		sender->audio_set_rx_bandwidth = sdr_set_rx_bandwidth;
+		sender->audio_set_rx_shape = sdr_set_rx_shape;
 		return 0;
 	}
 #endif
@@ -235,6 +236,8 @@ error:
 	return rc;
 }
 
+static void apply_rx_shape(sender_t *sender);
+
 int sender_open_audio(int buffer_size, double interval)
 {
 	sender_t *master, *inst;
@@ -303,6 +306,10 @@ int sender_open_audio(int buffer_size, double interval)
 			LOGP(DSENDER, LOGL_ERROR, "No device for transceiver!\n");
 			return -EIO;
 		}
+		/* the channel filters' shapes the programs set */
+		for (inst = master; inst; inst = inst->slave)
+			if (inst->rx_shape != SENDER_RX_SHAPE_IIR)
+				apply_rx_shape(inst);
 	}
 
 #ifdef HAVE_SDR
@@ -379,6 +386,36 @@ double sender_set_rx_trim(sender_t *sender, double hz)
 	if (!inst)
 		return 0.0;
 	return master->audio_set_rx_trim(master->audio, channel, hz);
+}
+
+/* this sender's channel of its device (0 = the master's), -1 if not found */
+int sender_channel(sender_t *sender)
+{
+	sender_t *master = sender->master ? sender->master : sender, *inst;
+	int channel = 0;
+
+	for (inst = master; inst && inst != sender; inst = inst->slave)
+		channel++;
+	return (inst) ? channel : -1;
+}
+
+static void apply_rx_shape(sender_t *sender)
+{
+	sender_t *master = sender->master ? sender->master : sender;
+	int channel = sender_channel(sender);
+
+	if (!master->audio || !master->audio_set_rx_shape || master->wave_rx_play.fp || channel < 0)
+		return;
+	master->audio_set_rx_shape(master->audio, channel, sender->rx_shape, sender->rx_data_hz, sender->rx_tol_ppm, sender->rx_tol_hz);
+}
+
+void sender_set_rx_shape(sender_t *sender, int shape, double data_hz, double tol_ppm, double tol_hz)
+{
+	sender->rx_shape = shape;
+	sender->rx_data_hz = data_hz;
+	sender->rx_tol_ppm = tol_ppm;
+	sender->rx_tol_hz = tol_hz;
+	apply_rx_shape(sender);
 }
 
 /* RX channel filter bandwidth (Hz, both sidebands) of this sender's channel,
