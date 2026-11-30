@@ -18,6 +18,7 @@ noinst_PROGRAMS = \
 	test_channelizer \
 	test_fm_channel_filter \
 	test_rx_offset \
+	test_wave_record \
 	test_echo_analysis \
 	test_echo_analysis_edge_cases \
 	test_echo_analysis_final_checkpoint \
@@ -302,6 +303,15 @@ test_fm_channel_filter_LDADD = \
 test_rx_offset_SOURCES = test_rx_offset.c ../libmobile/rx_offset.c
 test_rx_offset_CPPFLAGS = $(AM_CPPFLAGS) -DRX_OFFSET_TEST
 test_rx_offset_LDADD = -lm
+
+test_wave_record_SOURCES = test_wave_record.c
+test_wave_record_LDADD = \
+	$(top_builddir)/src/libwave/libwave.a \
+	$(top_builddir)/src/libsample/libsample.a \
+	$(top_builddir)/src/liblogging/liblogging.a \
+	$(LIBOSMOCORE_LIBS) \
+	$(LIBOSMOCC_LIBS) \
+	-lm -ldl -lpthread
 
 test_channelizer_SOURCES = test_channelizer.c
 
