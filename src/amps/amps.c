@@ -1240,6 +1240,21 @@ int amps_create(const char *kanal, enum amps_chan_type chan_type, const char *de
 		goto error;
 	}
 
+	/* the RX channel filter (SDR, libsdr "The FM channels' filter"): a control
+	 * channel's RECC (+-8 kHz Manchester, AMPS; +-6.4 kHz TACS) as wide as its
+	 * data (the deviation + 1 kHz) and the offset a phone may have (553-A
+	 * 2.1.1.2: +-2.5 ppm) + our own frequency's uncertainty; voice channels
+	 * and the combined one at Carson. lib1 A/B (AMPS, the phone's RECC from
+	 * the 24 Nov capture, 5 seeds, messages of 150): 7 dB 2.2 kHz off 131
+	 * against the IIR's 64, 5 dB 81 against 18; centred once the offset is
+	 * measured (rx_offset.c) 135 / 95 against 82 / 20. */
+	if (chan_type == CHAN_TYPE_CC || chan_type == CHAN_TYPE_PC || chan_type == CHAN_TYPE_CC_PC)
+		sender_set_rx_shape(&amps->sender, SENDER_RX_SHAPE_DATA, ((!tacs) ? 8000.0 : 6400.0) + 1000.0, AMPS_RX_TOL_PPM, 0.0);
+	else
+		sender_set_rx_shape(&amps->sender, SENDER_RX_SHAPE_CARSON, 0.0, 0.0, 0.0);
+	/* every channel centred on the received carriers' offset */
+	amps->sender.rx_offset_follow = 1;
+
 	amps->chan_type = chan_type;
 	memcpy(&amps->si, si, sizeof(amps->si));
 	amps->sat = sat;
