@@ -392,6 +392,7 @@ void destroy_transaction(transaction_t *trans)
 	osmo_timer_del(&trans->timer);
 	osmo_timer_del(&trans->flash_timer);
 	osmo_timer_del(&trans->flash_answer_timer);
+	osmo_timer_del(&trans->waiting_timer);
 
 	/* a second call of the network ends with the transaction */
 	amps_leg_clear(trans, 1, CAUSE_NORMAL);

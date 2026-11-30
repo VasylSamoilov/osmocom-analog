@@ -809,6 +809,89 @@ static int leg_known_number(transaction_t *trans, const char *digits)
 }
 
 /*
+ * Call waiting (the user's decision; 553-A has no call waiting): a call to a mobile that is in a call
+ * (one only) is not busy: the network is told it alerts, the mobile hears the call waiting tone
+ * (libtones TONES_TONE_CW, American: 300 ms every 10 s) and gets Flash With Info with the caller's
+ * number in the call (553-A 2.6.4.4, PDF p.76 [60]: the mobile confirms it and stays in the call;
+ * 3.6.5, PDF p.103 [87]: a second set of character information goes with Flash With Info). A flash
+ * answers it (the first held). Not answered within the alerting time: no answer towards its caller.
+ */
+#define WAITING_TO	60,0		/* as ANSWER_TO, the alerting time of a call to the mobile */
+
+static enum amps_trans_state trans_task_state(transaction_t *trans);
+static int fvc_order_allowed(transaction_t *trans, int ringing_only);
+static void fvc_order_start(amps_t *amps, transaction_t *trans, enum amps_trans_state order_state);
+
+static tones_data_t cw_tones;
+static int cw_tones_init;
+
+/* the call waiting tone added to the audio towards the mobile, while a call waits */
+void amps_legs_cw_tone(transaction_t *trans, sample_t *samples, int n)
+{
+	int16_t spl[n];
+	sample_t tone[n];
+	int i;
+
+	if (!trans->leg[1].callref || trans->leg[1].state != LEG_ALERTING || !trans->cw_tone.data)
+		return;
+	memset(spl, 0, sizeof(spl));
+	tones_read_tone(&trans->cw_tone, spl, n);
+	int16_to_samples_speech(tone, spl, n);
+	for (i = 0; i < n; i++)
+		samples[i] += tone[i];
+}
+
+static void waiting_timeout(void *data)
+{
+	transaction_t *trans = data;
+	amps_t *amps = trans->amps;
+
+	if (!trans->leg[1].callref || trans->leg[1].state != LEG_ALERTING)
+		return;
+	LOGP_CHAN(DAMPS, LOGL_NOTICE, "The waiting call (%s) is not answered: no answer towards its caller\n", trans->leg[1].number);
+	amps_leg_clear(trans, 1, CAUSE_NOANSWER);
+}
+
+/* a call to a mobile in a call: waiting (0), or not possible (<0: busy) */
+static int call_waiting(transaction_t *trans, int callref, const char *caller_id)
+{
+	amps_t *amps = trans->amps;
+
+	if (trans->leg[1].callref || trans_task_state(trans) != TRANS_CALL || amps->state != STATE_BUSY)
+		return -CAUSE_BUSY;
+	if (amps_leg_add(trans, callref, LEG_WAITING, LEG_ALERTING, caller_id) < 0)
+		return -CAUSE_BUSY;
+	LOGP_CHAN(DAMPS, LOGL_INFO, "Call to the mobile in a call: waiting (tone, Flash With Info '%s')\n", caller_id);
+	call_up_alerting(callref);
+	if (!cw_tones_init && tones_init(&cw_tones, "american", TONES_TDATA_SLIN16HOST) == 0)
+		cw_tones_init = 1;
+	if (cw_tones_init)
+		tones_set_tone(&cw_tones, &trans->cw_tone, TONES_TONE_CW);
+	osmo_timer_setup(&trans->waiting_timer, waiting_timeout, trans);
+	osmo_timer_schedule(&trans->waiting_timer, WAITING_TO);
+	/* the caller's number on the display of a phone that has one */
+	if (caller_id[0] && fvc_order_allowed(trans, 1)) {
+		strncpy(amps->tx_fvc_flashinfo, caller_id, sizeof(amps->tx_fvc_flashinfo) - 1);
+		amps->tx_fvc_flashinfo[sizeof(amps->tx_fvc_flashinfo) - 1] = '\0';
+		amps->tx_fvc_flashinfo_pi = 0;
+		amps->tx_fvc_flashinfo_si = 3;
+		fvc_order_start(amps, trans, TRANS_CALL_FLASH_INFO);
+	}
+	return 0;
+}
+
+/* a flash answers the waiting call, the first held */
+static void waiting_answer(amps_t *amps, transaction_t *trans)
+{
+	LOGP_CHAN(DAMPS, LOGL_INFO, "Flash: the waiting call answered, the first held\n");
+	osmo_timer_del(&trans->waiting_timer);
+	amps_leg_set(trans, 0, LEG_HELD);
+	call_up_hold(trans->callref, 1);
+	amps_leg_set(trans, 1, LEG_ACTIVE);
+	call_up_answer(trans->leg[1].callref, amps_min2number(trans->min1, trans->min2));
+}
+
+/*
  * A flash (without new digits) of a mobile with two calls, by how the second one came (as the US
  * networks did, three-way calling against call waiting):
  * - made by the mobile (flash with digits): answered: the conference of the three; in the
@@ -842,7 +925,11 @@ static void flash_two_calls(amps_t *amps, transaction_t *trans)
 		call_up_hold(second->callref, 0);
 		return;
 	}
-	/* waiting call (answered): from the one to the other */
+	/* waiting call: answered by the flash, then from the one to the other */
+	if (second->state == LEG_ALERTING) {
+		waiting_answer(amps, trans);
+		return;
+	}
 	if (trans->leg[0].state == LEG_HELD) {
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Flash: back to the first call, the second held\n");
 		amps_leg_set(trans, 1, LEG_HELD);
@@ -2303,7 +2390,7 @@ reject:
  */
 
 /* Call control starts call towards mobile station. */
-int call_down_setup(int callref, const char __attribute__((unused)) *caller_id, enum number_type __attribute__((unused)) caller_type, const char *dialing)
+int call_down_setup(int callref, const char *caller_id, enum number_type caller_type, const char *dialing)
 {
 	sender_t *sender;
 	amps_t *amps;
@@ -2337,6 +2424,15 @@ int call_down_setup(int callref, const char __attribute__((unused)) *caller_id, 
 			break;
 	}
 	if (sender) {
+		char cid[34];
+
+		/* a mobile in a call: the call waits (call_waiting()), else busy */
+		if (caller_type == TYPE_INTERNATIONAL)
+			snprintf(cid, sizeof(cid), "+%s", caller_id ? caller_id : "");
+		else
+			snprintf(cid, sizeof(cid), "%s", caller_id ? caller_id : "");
+		if (call_waiting(trans, callref, cid) == 0)
+			return 0;
 		LOGP(DAMPS, LOGL_NOTICE, "Outgoing call to busy number, rejecting!\n");
 		return -CAUSE_BUSY;
 	}
