@@ -32,6 +32,7 @@
 #include "../libmobile/cause.h"
 #include "../libtime/get_time.h"
 #include "../libmobile/console.h"
+#include "../libmobile/rx_offset.h"
 #include <osmocom/cc/message.h>
 #include "../libpagercharset/pager_charset.h"
 #include "nmt.h"
@@ -436,6 +437,22 @@ int nmt_create(int nmt_system, const char *country, const char *kanal, enum nmt_
 		LOGP(DNMT, LOGL_ERROR, "Failed to init transceiver process!\n");
 		goto error;
 	}
+
+	/* the RX channel filter (SDR, libsdr "The FM channels' filter"): a calling
+	 * channel's FFSK (+-3.5 kHz, 1200 Bd) as wide as its data and the offset
+	 * a phone may have: NMT-450 MS +-2.5 kHz (NMT 450-3 2.2.3.3), NMT-900 MS
+	 * +-1.0 kHz (NMT 900-3 2.2.3.3.1b), + our own frequency's uncertainty;
+	 * traffic channels (speech) and combined ones at Carson. lib1 A/B at the
+	 * threshold (4 dB, 5 seeds, frames of 1085): NMT-450 2.55 kHz off 588
+	 * against the IIR's 575, NMT-900 1.1 kHz off 876 against 665; centred
+	 * once the offset is measured (rx_offset.c) 761 / 898 against 669. */
+	nmt->rx_tol_hz = (nmt_system == 900) ? 1000.0 : 2500.0;
+	if (chan_type == CHAN_TYPE_CC || chan_type == CHAN_TYPE_CCA || chan_type == CHAN_TYPE_CCB)
+		sender_set_rx_shape(&nmt->sender, SENDER_RX_SHAPE_DATA, NMT_RX_DATA_HZ, 0.0, nmt->rx_tol_hz);
+	else
+		sender_set_rx_shape(&nmt->sender, SENDER_RX_SHAPE_CARSON, 0.0, 0.0, 0.0);
+	/* every channel centred on the received carriers' offset */
+	nmt->sender.rx_offset_follow = 1;
 
 	osmo_timer_setup(&nmt->timer, nmt_timeout, nmt);
 	nmt->sysinfo.system = nmt_system;
@@ -3018,6 +3035,9 @@ void nmt_receive_frame(nmt_t *nmt, const char *bits, double quality, double leve
 		LOGP_CHAN(DNMT, (nmt->sender.loopback) ? LOGL_NOTICE : LOGL_DEBUG, "Received invalid frame.\n");
 		return;
 	}
+
+	/* the frame's carrier offset (166 bits at 1200 Bd) */
+	rx_offset_burst(&nmt->sender, 166.0 / 1200.0, nmt->rx_tol_hz / nmt->sender.empfangsfrequenz * 1e6);
 
 	/* frame counter */
 	nmt->rx_frame_count += frames_elapsed;

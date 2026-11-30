@@ -52,6 +52,7 @@ enum sat_freq_class {
 };
 
 #define FSK_MAX_BITS		1032	/* maximum number of bits to process (FVC with dotting+sync) */
+#define AMPS_RX_TOL_PPM		2.5	/* a mobile's carrier tolerance (553-A 2.1.1.2): the RX channel filter */
 
 struct amps {
 	sender_t		sender;

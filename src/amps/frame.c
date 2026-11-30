@@ -29,6 +29,7 @@
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
 #include "../libtime/get_time.h"
+#include "../libmobile/rx_offset.h"
 #include "amps.h"
 #include "dsp.h"
 #include "frame.h"
@@ -4725,8 +4726,11 @@ static int amps_decode_bits_recc(amps_t *amps, const char *bits, int first)
 	}
 	}
 
-	if (voted_ok)
+	if (voted_ok) {
+		/* the word's carrier offset (its 5 repeats, 240 bits) */
+		rx_offset_burst(&amps->sender, 240.0 * amps->fsk_bitduration / (double)amps->sender.samplerate, AMPS_RX_TOL_PPM);
 		return amps_decode_word_recc(amps, voted, first);
+	}
 	return 0;
 }
 

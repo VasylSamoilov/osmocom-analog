@@ -111,8 +111,13 @@ typedef struct nmt_sysinfo {
 const char *nmt_dir_name(enum nmt_direction dir);
 const char *nmt_linesignal_name(uint8_t signal, int to_ms);
 
+/* a calling channel's FFSK, its half width for the RX channel filter: 3.5 kHz
+ * deviation + 1 kHz (lib1: the best width without offset, 0.5 of Carson / 2) */
+#define NMT_RX_DATA_HZ	4500.0
+
 struct nmt {
 	sender_t		sender;
+	double			rx_tol_hz;	/* a phone's frequency tolerance (450/900, the RX filter) */
 	nmt_sysinfo_t		sysinfo;
 	compandor_t		cstate;
 	dtmf_enc_t		dtmf;
