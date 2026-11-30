@@ -941,6 +941,7 @@ void amps_go_idle(amps_t *amps)
 {
 	int frame_length;
 
+	amps->sat_before_assignment = 0.0;
 	if (amps->state == STATE_IDLE)
 		return;
 
@@ -1466,10 +1467,44 @@ static void adjust_vmac(transaction_t *trans)
 	}
 }
 
+/* a transaction elsewhere keyed this voice channel for its assignment */
+static int amps_prekeyed(amps_t *vc)
+{
+	sender_t *sender;
+	transaction_t *trans;
+
+	for (sender = sender_head; sender; sender = sender->next)
+		for (trans = ((amps_t *)sender)->trans_list; trans; trans = trans->next)
+			if (trans->prekey_vc == vc)
+				return 1;
+	return 0;
+}
+
+/* the transaction is on its voice channel now: the SAT seen there before */
+static void assigned_vc_sat(amps_t *amps)
+{
+	double quality = amps->sat_before_assignment;
+
+	amps->sat_before_assignment = 0.0;
+	if (quality > 0.0) {
+		LOGP_CHAN(DAMPS, LOGL_INFO, "The SAT seen before the assignment was out\n");
+		amps_rx_sat(amps, 1, quality);
+	}
+}
+
 void amps_rx_sat(amps_t *amps, int tone, double quality)
 {
 	transaction_t *trans = amps->trans_list;
 	if (trans == NULL) {
+		/* A voice channel keyed for an assignment still being sent: the phone takes the first
+		 * repeat of the designation it decodes and comes over, the transaction moves here when
+		 * the designation is out (and one TX buffer later on air). Its SAT is kept for then
+		 * (assigned_vc_sat()), the detector reports it only once. Seen in replays at 48 kHz. */
+		if (amps_prekeyed(amps)) {
+			LOGP_CHAN(DAMPS, LOGL_INFO, "SAT %s on the voice channel before the assignment is out: kept for it\n", tone ? "detected" : "lost");
+			amps->sat_before_assignment = (tone) ? ((quality > 0.0) ? quality : 1e-6) : 0.0;
+			return;
+		}
 		LOGP_CHAN(DAMPS, LOGL_ERROR, "SAT signal without transaction, please fix!\n");
 		return;
 	}
@@ -5220,6 +5255,7 @@ again:
 			/* timer and other things are processed at assign_voice_channel() */
 			trans_new_state(trans, TRANS_CALL_MO_ASSIGN_CONFIRM);
 			amps_set_dsp_mode(vc, DSP_MODE_AUDIO_RX_SILENCE_TX, 0);
+			assigned_vc_sat(vc);
 		}
 		return NULL;
 	case TRANS_CALL_MT_ASSIGN:
@@ -5242,6 +5278,7 @@ again:
 			/* timer and other things are processed at assign_voice_channel() */
 			trans_new_state(trans, TRANS_CALL_MT_ASSIGN_CONFIRM);
 			amps_set_dsp_mode(vc, DSP_MODE_AUDIO_RX_SILENCE_TX, 0);
+			assigned_vc_sat(vc);
 		}
 		return NULL;
 	case TRANS_PAGE:
@@ -5358,6 +5395,7 @@ again:
 			LOGP_CHAN(DAMPS, LOGL_INFO, "Silent Page: assignment complete, waiting for SAT\n");
 			trans_new_state(trans, TRANS_SILENT_PAGE_ASSIGN_CONFIRM);
 			amps_set_dsp_mode(vc, DSP_MODE_AUDIO_RX_SILENCE_TX, 0);
+			assigned_vc_sat(vc);
 		}
 		return NULL;
 	default:

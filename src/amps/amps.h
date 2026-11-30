@@ -82,6 +82,7 @@ struct amps {
 
 	/* RF level monitoring (for diagnostics, not squelch - AMPS uses SAT for that) */
 	double			rf_level_db;		/* current RF level in dB */
+	double			sat_before_assignment;	/* SAT quality seen on this voice channel before its assignment was out, 0: none */
 	double			rf_level_sum;		/* sum for averaging */
 	int			rf_level_count;		/* sample count for averaging */
 
