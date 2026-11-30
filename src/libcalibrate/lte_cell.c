@@ -825,7 +825,12 @@ static void update_info(lte_cell_t *lc, lte_track_t *tr)
 		if (lc->carrier_hz > 0 && ci->timing_points >= REG_MIN) {
 			/* timing: allow 0.02 ppm between the cell's clock and the frame timing */
 			double tsd = sqrt(ci->timing_std_ppm * ci->timing_std_ppm + 0.02 * 0.02) * 1e-6 * lc->carrier_hz;
-			double tres = ci->timing_ppm * 1e-6 * lc->carrier_hz - tr->cfo_fixed;
+			/* the carrier's offset the timing predicts: the clock's error less the LO
+			 * correction applied (--sdr-ppm scales the LO, not the rate: the timing still
+			 * has all of it; calibrate.c: ppm_offset = timing - rx_ppm). Without it a
+			 * corrected SDR's coarse value moved by applied * f (8 kHz at 1835 MHz, 4.4 ppm):
+			 * a wrong 200 Hz alias. */
+			double tres = (ci->timing_ppm - lc->applied_ppm) * 1e-6 * lc->carrier_hz - tr->cfo_fixed;
 			double w1 = 1.0 / (csd * csd), w2 = 1.0 / (tsd * tsd);
 			coarse = (coarse * w1 + tres * w2) / (w1 + w2);
 			csd = sqrt(1.0 / (w1 + w2));

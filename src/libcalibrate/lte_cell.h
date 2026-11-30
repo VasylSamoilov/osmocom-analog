@@ -86,6 +86,8 @@ typedef struct lte_cell {
 	int		debug;		/* print search and offset stages to stderr */
 	/* search parameters */
 	double		carrier_hz;	/* carrier frequency (0: unknown) */
+	double		applied_ppm;	/* the LO correction applied (--sdr-ppm; set after lte_cell_init()):
+					 * the timing sees the whole clock error, the carrier only the rest */
 	double		cfo_center, cfo_max;
 	/* sample buffer at 1.92 MS/s */
 	float complex	*buf;

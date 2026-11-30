@@ -232,6 +232,10 @@ static void synth_frame(const synth_t *sy, float complex *out)
 	}
 }
 
+/* an SDR whose LO is corrected (--sdr-ppm, synth_applied_ppm) at a known carrier
+ * (synth_carrier_hz): the timing still sees the whole clock error, the carrier only the rest */
+static double synth_carrier_hz, synth_applied_ppm;
+
 /* run a synthetic cell through lte_cell; drift_ppm makes the sample clock
  * differ (the module is told a slightly wrong input rate) */
 static void synth_run(const char *name, synth_t *sy, int frames, double cfo, double drift_ppm, double snr_db,
@@ -281,7 +285,11 @@ static void synth_run(const char *name, synth_t *sy, int frames, double cfo, dou
 	}
 	/* the carrier frequency is known where offset and drift belong to one
 	 * clock */
-	lte_cell_init(&lc, 1.92e6, (drift_ppm != 0 && fabs(cfo / drift_ppm) > 1e8) ? cfo / (drift_ppm * 1e-6) : 0, 0, 40000);
+	if (synth_carrier_hz > 0) {
+		lte_cell_init(&lc, 1.92e6, synth_carrier_hz, 0, 40000);
+		lc.applied_ppm = synth_applied_ppm;
+	} else
+		lte_cell_init(&lc, 1.92e6, (drift_ppm != 0 && fabs(cfo / drift_ppm) > 1e8) ? cfo / (drift_ppm * 1e-6) : 0, 0, 40000);
 	t = cpu_now();
 	for (pos = 0; pos < nout; pos += 19200)
 		lte_cell_process(&lc, iq + 2 * pos, (nout - pos < 19200) ? nout - pos : 19200);
@@ -416,6 +424,13 @@ static void selftest(void)
 	sy.pci = 151;
 	synth_run("FDD ext CP 2 ports 10 dB", &sy, 30, 100, 2, 10, 1);
 	sy.ext_cp = 0;
+	/* --sdr-ppm 4.4 on an SDR 4.39 ppm off at 1835 MHz: the carrier is -18.35 Hz off, the timing
+	 * still 4.39 ppm; the alias check used the timing's whole 8.06 kHz (a wrong 200 Hz alias) */
+	sy.pci = 88;
+	synth_carrier_hz = 1835e6;
+	synth_applied_ppm = 4.4;
+	synth_run("FDD --sdr-ppm applied", &sy, 30, (4.39 - 4.4) * 1e-6 * 1835e6, 4.39, 10, 1);
+	synth_carrier_hz = synth_applied_ppm = 0;
 	sy.pci = 302;
 	synth_run("FDD -8 dB (weak)", &sy, 50, 5000, 0, -8, 0);
 	/* noise only */
