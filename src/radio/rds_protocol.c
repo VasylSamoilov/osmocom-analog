@@ -61,6 +61,7 @@
 #include <math.h>
 #include "../liblogging/logging.h"
 #include "../libfft/fft.h"
+#include "../libtime/get_time.h"	/* CT: the program's time (the sample clock from a file) */
 #include "rds_protocol.h"
 #include "rds.h"
 #include "rds_tables.h"
@@ -1841,7 +1842,7 @@ static void uecp_handle_request(rds_server_t *srv, const uint8_t *data, int len)
 		break;
 	case UECP_MEC_RTC: {
 		/* Return current (corrected) time + local offset */
-		time_t now = time(NULL) + rds_enc_get_ct_correction(enc);
+		time_t now = get_time_t() + rds_enc_get_ct_correction(enc);
 		struct tm *t = gmtime(&now);
 		if (t) {
 			resp[rlen++] = (uint8_t)(t->tm_year % 100);  /* year 00-99 */
@@ -2552,7 +2553,7 @@ static void uecp_process_mec(rds_server_t *srv, uint8_t mec,
 			else unsetenv("TZ");
 			tzset();
 #endif
-			time_t sys_now = time(NULL);
+			time_t sys_now = get_time_t();
 			time_t correction = rx_utc - sys_now;
 			rds_enc_set_ct_correction(enc, correction);
 
@@ -3617,7 +3618,7 @@ static void asciig_process_cmd(rds_server_t *srv, const char *line, int len)
 			return;
 		}
 		long corr = atol(val);
-		time_t result = time(NULL) + (time_t)corr;
+		time_t result = get_time_t() + (time_t)corr;
 		if (result < 0) {
 			LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: CTCORR=%ld would produce negative timestamp\n", corr);
 			asciig_reply(srv, '-');

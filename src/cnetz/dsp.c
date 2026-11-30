@@ -28,7 +28,7 @@
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
 #include "../libmobile/call.h"
-#include "../libmobile/get_time.h"
+#include "../libtime/get_time.h"
 #include "cnetz.h"
 #include "sysinfo.h"
 #include "telegramm.h"

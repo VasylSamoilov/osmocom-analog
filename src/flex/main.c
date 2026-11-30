@@ -34,7 +34,7 @@
 #include "../libmobile/main_mobile.h"
 #include "../liboptions/options.h"
 #include "../libfm/fm.h"
-#include "../libmobile/get_time.h"
+#include "../libtime/get_time.h"
 #include "../libmobile/msg_fifo.h"
 #include "flex.h"
 #include "frame.h"

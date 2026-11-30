@@ -23,7 +23,7 @@
 #include <string.h>
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
-#include "../libmobile/get_time.h"
+#include "../libtime/get_time.h"
 #include "nmt.h"
 
 /* The speech path is closed for 200 ms from the start of a DMS frame (NMT Doc

@@ -28,7 +28,7 @@
 #include <inttypes.h>
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
-#include "../libmobile/get_time.h"
+#include "../libtime/get_time.h"
 #include "amps.h"
 #include "dsp.h"
 #include "frame.h"

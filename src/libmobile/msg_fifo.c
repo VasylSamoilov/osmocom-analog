@@ -25,7 +25,7 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include "../liblogging/logging.h"
-#include "get_time.h"
+#include "../libtime/get_time.h"
 #include "msg_fifo.h"
 
 /* The named pipe at fifo_path, or the file of command lines (read as the

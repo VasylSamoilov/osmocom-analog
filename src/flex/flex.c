@@ -35,7 +35,7 @@
 #include "../libmobile/cause.h"
 #include "../libmobile/main_mobile.h"
 #include <osmocom/cc/message.h>
-#include "../libmobile/get_time.h"
+#include "../libtime/get_time.h"
 #include "flex.h"
 #include "frame.h"
 #include "dsp.h"

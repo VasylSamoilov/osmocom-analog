@@ -55,7 +55,7 @@
 #include <time.h>
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
-#include "../libmobile/get_time.h"
+#include "../libtime/get_time.h"
 #include "../libmobile/clock_monitor.h"
 #include "../libmobile/clock_ntp.h"
 #include "../ermes/ermes.h"

@@ -3,6 +3,7 @@ AUTOMAKE_OPTIONS = foreign
 SUBDIRS = \
 	liblogging \
 	liboptions \
+	libtime \
 	libmobile \
 	libdisplay \
 	libsample \

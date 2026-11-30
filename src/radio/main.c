@@ -53,6 +53,7 @@ enum paging_signal;
 #include "signal_meter.h"
 #include "../libmobile/mcc.h"
 #include "../libsample/sample_fpu.h"
+#include "../libtime/get_time.h"
 
 #define RDS_PAGING_PIPE_DEFAULT "/tmp/rds_paging_send"
 
@@ -2752,6 +2753,20 @@ static int stations_sdr_open(void **sdr_p, int any_rx, int any_tx)
 	return 0;
 }
 
+/* An IQ file read fast (--sdr-file-pace fast): the program's time is its
+ * samples, from the file's start time (libtime's sample clock, as the libmobile
+ * programs): RDS times (hexrds, RDS Spy, CT, AF, RT+ ...) are the recording's,
+ * not the run's. Before the SDR starts, so its first samples count. */
+static void file_sample_clock(void)
+{
+	if (!sdr_file_fast())
+		return;
+	if (sdr_file_rx_start_time() > 0.0)
+		sample_clock_set_start(sdr_file_rx_start_time());
+	sdr_file_set_clock(sample_clock_advance);
+	sample_clock_start();
+}
+
 int main(int argc, char *argv[])
 {
 	int rc, argi, si, any_rx = 0, any_tx = 0, num_started = 0, exit_rc = 0;
@@ -2905,6 +2920,7 @@ int main(int argc, char *argv[])
 			exit_rc = 1;
 			goto error;
 		}
+		file_sample_clock();
 		if (sdr && sdr_start(sdr) < 0) {
 			fprintf(stderr, "The SDR (several stations) did not start (see above), exiting.\n");
 			exit_rc = 1;
@@ -2933,6 +2949,7 @@ int main(int argc, char *argv[])
 				goto error;
 			}
 		}
+		file_sample_clock();
 		if (sdr_start(sdr) < 0) {
 			fprintf(stderr, "The SDR did not start (see above), exiting.\n");
 			exit_rc = 1;

@@ -39,7 +39,7 @@
 #include "../liboptions/options.h"
 #include "../libmobile/call.h"
 #include "../libmobile/cause.h"
-#include "../libmobile/get_time.h"
+#include "../libtime/get_time.h"
 #include "../libmobile/console.h"
 #include <osmocom/core/timer.h>
 #include <osmocom/core/utils.h>

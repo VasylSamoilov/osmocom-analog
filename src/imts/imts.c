@@ -43,7 +43,7 @@
 #include <osmocom/core/timer.h>
 #include "../libmobile/call.h"
 #include "../libmobile/cause.h"
-#include "../libmobile/get_time.h"
+#include "../libtime/get_time.h"
 #include <osmocom/cc/message.h>
 #include "imts.h"
 #include "dsp.h"

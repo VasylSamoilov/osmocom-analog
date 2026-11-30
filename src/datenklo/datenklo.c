@@ -39,7 +39,7 @@
 #include "../libwave/wave.h"
 #include "../libdisplay/display.h"
 #include "../liblogging/logging.h"
-#include "../libmobile/get_time.c"
+#include "../libtime/get_time.h"
 #include "device.h"
 #include "am791x.h"
 #include "uart.h"

@@ -15,6 +15,7 @@ osmordstest_SOURCES = \
 osmordstest_LDADD = \
 	$(COMMON_LA) \
 	librds.a \
+	$(top_builddir)/src/libtime/libtime.a \
 	$(top_builddir)/src/libfm/libfm.a \
 	$(top_builddir)/src/libfilter/libfilter.a \
 	$(top_builddir)/src/liblogging/liblogging.a \
@@ -38,6 +39,7 @@ osmoradio_SOURCES = \
 osmoradio_LDADD = \
 	$(COMMON_LA) \
 	librds.a \
+	$(top_builddir)/src/libtime/libtime.a \
 	$(top_builddir)/src/liboptions/liboptions.a \
 	$(top_builddir)/src/libwave/libwave.a \
 	$(top_builddir)/src/libsample/libsample.a \
