@@ -50,6 +50,10 @@ typedef struct sender {
 	int			(*audio_get_tosend)(void *, int);
 	double			(*audio_set_rx_trim)(void *, int, double);	/* SDR only: RX frequency trim of a channel */
 	void			(*audio_set_rx_bandwidth)(void *, int, double);	/* SDR only: RX filter of a channel */
+	int			(*audio_set_rx_shape)(void *, int, int, double, double, double);	/* SDR only: RX filter shape */
+	/* the RX channel filter's shape (sender_set_rx_shape()), applied when the SDR opens */
+	int			rx_shape;
+	double			rx_data_hz, rx_tol_ppm, rx_tol_hz;
 	int			samplerate;
 	samplerate_t		srstate;		/* sample rate conversion state */
 	double			rx_gain;		/* factor of level to apply on RX samples */
@@ -117,6 +121,16 @@ void sender_destroy(sender_t *sender);
 void sender_set_fm(sender_t *sender, double max_deviation, double max_modulation, double speech_deviation, double max_display);
 double sender_set_rx_trim(sender_t *sender, double hz);
 void sender_set_rx_bandwidth(sender_t *sender, double hz);
+/* The RX channel filter's shape of this sender's channel (SDR only, libsdr's
+ * SDR_RX_SHAPE_*; the same numbers): IIR (default), CARSON (linear, flat to
+ * half the bandwidth: voice, a pager with AFC), DATA (linear, flat to the data
+ * signal's half width data_hz + the phone's tolerance tol_ppm of the frequency
+ * + tol_hz + our own frequency's uncertainty). Before or after the SDR opens. */
+#define SENDER_RX_SHAPE_IIR	0
+#define SENDER_RX_SHAPE_CARSON	1
+#define SENDER_RX_SHAPE_DATA	2
+void sender_set_rx_shape(sender_t *sender, int shape, double data_hz, double tol_ppm, double tol_hz);
+int sender_channel(sender_t *sender);
 void sender_set_am(sender_t *sender, double max_modulation, double speech_deviation, double max_display, double modulation_index);
 int sender_open_audio(int buffer_size, double interval);
 int sender_start_audio(void);
