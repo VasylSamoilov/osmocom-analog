@@ -112,6 +112,12 @@ typedef struct transaction {
 	int			dtx;			/* if set, DTX is used with this call */
 	double			st_start_time;		/* time when ST was first detected */
 	double			flash_time;		/* time when last flash was detected (for auto Order 8) */
+	double			o8_start;		/* Send Called-Address: its message started (get_time()) */
+	double			o8_end;			/* its message generated */
+	double			o8_flash_time;		/* the flash (flash_time) it asks the digits of, 0: none (no flash, or after its 10 s) */
+	int			o8_answered;		/* its called address came */
+	char			flash_digits[33];	/* the called address of the last flash ("": none dialled) */
+	int			flash_digits_count;	/* how many flashes gave their called address */
 	uint8_t			current_vmac;		/* current VMAC value (0-7) */
 	uint8_t			max_vmac;		/* maximum VMAC allowed (from ms_power/limit) */
 	double			sat_level_avg;		/* running average of SAT level */

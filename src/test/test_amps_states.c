@@ -227,6 +227,86 @@ static void test_flash_order_wait(void)
 	amps_rx_signaling_tone(vc, 0, 1.0);
 }
 
+/* the sample clock and the timers on by this */
+static void advance(double seconds)
+{
+	sample_clock_advance((int)(seconds * 96000.0 + 0.5), 96000);
+	osmo_timers_prepare();
+	osmo_timers_update();
+}
+
+/* a flash of 400 ms of the phone in the call */
+static void flash(void)
+{
+	amps_rx_signaling_tone(vc, 1, 1.0);
+	advance(0.4);
+	amps_rx_signaling_tone(vc, 0, 1.0);
+}
+
+/* the phone's called address on the RVC */
+static void called_address(const char *digits)
+{
+	amps_rx_recc(vc, 0, 0, 0, 0, 0, 0, 0, 0, 0, digits, 0, 0, 0, 0);
+}
+
+/* TIA/EIA-553-A 2.6.4.4 (PDF p.76 [printed 60]): the phone answers Send Called-Address only within 10 s of the end of
+ * its last valid flash. A called address is the flash's digits only as the answer to that order,
+ * within the time an answer takes (the SDR's TX and RX latency, the phone's 100 ms, 4 words on
+ * air); else it is logged, not acted on. */
+static void test_flash_called_address(void)
+{
+	int n;
+
+	printf("The called address of a flash\n");
+	sample_clock_set_start(2000.0);
+	sample_clock_start();
+	setup(TRANS_CALL);
+	vc->state = STATE_BUSY;
+	flash();
+	advance(1.0);	/* Order 8 one second after the flash */
+	CHECK(trans->state == TRANS_CALL_DIGITS_REQUEST, "Send Called-Address after the flash");
+	send_frames();
+	n = trans->flash_digits_count;
+	advance(0.13);	/* as on air */
+	called_address("2345");
+	CHECK(trans->flash_digits_count == n + 1 && !strcmp(trans->flash_digits, "2345"), "its answer: the digits of the flash");
+	advance(0.5);
+	called_address("2345");
+	CHECK(trans->flash_digits_count == n + 1, "a second one: not acted on");
+
+	/* the answer later than an answer takes */
+	flash();
+	advance(1.0);
+	send_frames();
+	advance(0.7);
+	called_address("3456");
+	CHECK(trans->flash_digits_count == n + 1, "an answer 0.7 s after the order: not acted on");
+
+	/* Send Called-Address 12 s after the flash: the phone ignores it, an answer is not taken */
+	flash();
+	advance(1.0);	/* the timer's Order 8 after 1 s, answered by nothing */
+	send_frames();
+	advance(11.0);
+	CHECK(amps_send_called_address(NUMBER) == 0, "Send Called-Address 12 s after the flash");
+	send_frames();
+	advance(0.13);
+	called_address("4567");
+	CHECK(trans->flash_digits_count == n + 1, "its answer: not acted on (the phone would not send it)");
+
+	/* without a flash */
+	setup(TRANS_CALL);
+	vc->state = STATE_BUSY;
+	CHECK(amps_send_called_address(NUMBER) == 0, "Send Called-Address without a flash");
+	send_frames();
+	advance(0.13);
+	called_address("5678");
+	CHECK(trans->flash_digits_count == 0, "an answer: not acted on");
+	/* none asked for at all */
+	called_address("6789");
+	CHECK(trans->flash_digits_count == 0, "a called address not asked for: not acted on");
+	vc->state = STATE_IDLE;
+}
+
 int main(void)
 {
 	dsp_init();
@@ -239,6 +319,7 @@ int main(void)
 	test_call();
 	test_busy();
 	test_flash_order_wait();
+	test_flash_called_address();
 
 	if (failures) {
 		printf("%d check(s) failed\n", failures);

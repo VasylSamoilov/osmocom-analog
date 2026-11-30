@@ -496,6 +496,97 @@ static struct {
 	int		o8_waiting;		/* the Order 8 of a flash waits for the order being sent */
 } flash_test;
 
+/*
+ * The called address after a flash (TIA/EIA-553-A 2.6.4.4, PDF p.76 [60]): the phone sends it only in answer
+ * to Send Called-Address "received within 10 seconds of the completion of the last valid flash",
+ * else it ignores the order. On air (2026-11-30, a Motorola) it never sent one unasked, not at 12 s,
+ * not without a flash. So a called address is the flash's digits only as the answer to an Order 8
+ * that reached the phone within the 10 s of the flash (as the base sees the flash end), arriving
+ * within the time a reply takes after that order. Anything else is logged with its digits, not
+ * acted on.
+ */
+#define FLASH_DIGITS_WINDOW	10.0	/* s: 553-A 2.6.4.4 PDF p.76 [60] */
+#define MS_ORDER_REACTION	0.100	/* s: 553-A 2.6.4.4 PDF p.75 [59] "Within 100 ms of the receipt of any of the
+					 * orders listed below, the mobile station shall compare SCCs to
+					 * the PSCC"; no other time is given for the answer (our bound) */
+#define CALLED_ADDRESS_BITS_MAX	(101 + 11 + 48 + 4 * (37 + 11 + 48) + 3 * 5 * (37 + 11 + 48))
+					/* the longest called address, 4 words (2.7.2, figure 2.7.2-1): 1984 bits */
+#define SDR_RX_PACKET_MAX	0.0082	/* s: a device's RX packet (UHD: 2040 samples at 250 kS/s and more) */
+
+/* TX latency: the SDR's TX ring is kept at the buffer (-b, libsdr sdr_get_tosend()) */
+static double tx_latency(void)
+{
+	return dsp_buffer / 1000.0;
+}
+
+/* RX latency: a device packet, then the main loop takes it (-i) */
+static double rx_latency(void)
+{
+	return SDR_RX_PACKET_MAX + dsp_interval / 1000.0;
+}
+
+/* the reply to Send Called-Address arrives at most this long after the order is generated: the
+ * order on air one TX latency later, the phone's reaction, the reply on air, the RX latency.
+ * About 0.36 s with the defaults (-b 50, -i 1); measured on air: 0.13 s (one word). */
+static double o8_reply_time(void)
+{
+	return tx_latency() + MS_ORDER_REACTION + (double)CALLED_ADDRESS_BITS_MAX / (double)((!tacs) ? 10000 : 8000) + rx_latency();
+}
+
+/* Send Called-Address starts: does it reach the phone within the 10 s of the last flash? */
+static void o8_starts(amps_t *amps, transaction_t *trans)
+{
+	trans->o8_start = get_time();
+	trans->o8_end = 0.0;
+	trans->o8_flash_time = 0.0;
+	trans->o8_answered = 0;
+	if (trans->flash_time == 0.0) {
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Send Called-Address without a flash: the phone ignores it (553-A 2.6.4.4)\n");
+		return;
+	}
+	if (trans->o8_start + tx_latency() > trans->flash_time + FLASH_DIGITS_WINDOW) {
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Send Called-Address %.1f s after the flash: the phone ignores it after %.0f s (553-A 2.6.4.4)\n",
+			trans->o8_start - trans->flash_time, FLASH_DIGITS_WINDOW);
+		return;
+	}
+	trans->o8_flash_time = trans->flash_time;
+}
+
+/* a called address on the voice channel: the flash's digits, or logged as not acted on */
+static void called_address_rx(amps_t *amps, transaction_t *trans, const char *dialing)
+{
+	double now = get_time();
+
+	if (!dialing)
+		dialing = "";
+	if (trans->o8_end == 0.0) {
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Called address '%s' not acted on: no Send Called-Address asked for it\n", dialing);
+		return;
+	}
+	if (trans->o8_answered) {
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Called address '%s' not acted on: the Send Called-Address was answered already\n", dialing);
+		return;
+	}
+	if (trans->o8_flash_time == 0.0) {
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Called address '%s' not acted on: the Send Called-Address was not within the 10 s of a flash\n", dialing);
+		return;
+	}
+	if (now > trans->o8_end + o8_reply_time()) {
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Called address '%s' not acted on: %.3f s after Send Called-Address, the answer comes within %.3f s\n",
+			dialing, now - trans->o8_end, o8_reply_time());
+		return;
+	}
+	/* taken once */
+	trans->o8_answered = 1;
+	snprintf(trans->flash_digits, sizeof(trans->flash_digits), "%s", dialing);
+	trans->flash_digits_count++;
+	if (dialing[0])
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Called address of the flash: '%s' (%.3f s after Send Called-Address)\n", dialing, now - trans->o8_end);
+	else
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Called address of the flash: no digits (%.3f s after Send Called-Address)\n", now - trans->o8_end);
+	/* the digits are logged only (a call with them: not yet) */
+}
+
 static double flash_test_since(void)
 {
 	return (flash_test.flash_end != 0.0) ? get_time() - flash_test.flash_end : -1.0;
@@ -1607,22 +1698,19 @@ void amps_rx_recc(amps_t *amps, uint8_t t, uint8_t scm, uint8_t mpci, uint32_t e
 	 */
 	if (amps->state == STATE_BUSY && t == 0) {
 		trans = amps->trans_list;
-		if (trans && trans->state == TRANS_CALL) {
-			/* This is the response to our Send Called-Address order */
-			if (flash_test.on)
-				LOGP_CHAN(DAMPS, LOGL_NOTICE, "FLASHTEST called address '%s' (%.3f s after the last flash end)\n", dialing ? dialing : "", flash_test_since());
-			if (dialing && dialing[0]) {
-				LOGP_CHAN(DAMPS, LOGL_INFO, "Received Called Address response: digits='%s'\n", dialing);
-			} else {
-				LOGP_CHAN(DAMPS, LOGL_INFO, "Received Called Address response: no digits (abbreviated response)\n");
-			}
-			osmo_timer_del(&trans->timer);  /* Cancel timeout if any */
-			/* Already in TRANS_CALL, just log the digits */
+		if (flash_test.on)
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "FLASHTEST called address '%s' (%.3f s after the last flash end)\n", dialing ? dialing : "", flash_test_since());
+		if (trans && trans_task_state(trans) == TRANS_CALL) {
+			/* the reply to Send Called-Address: the 5 s timer of the reply ends (with SAT
+			 * the timeout only logs, the call goes on) */
+			if (trans->state == TRANS_CALL && trans->o8_end != 0.0)
+				osmo_timer_del(&trans->timer);
+			called_address_rx(amps, trans, dialing);
 			return;
 		}
-		if (flash_test.on)
-			LOGP_CHAN(DAMPS, LOGL_NOTICE, "FLASHTEST called address '%s' while %s, not taken (%.3f s after the last flash end)\n",
-				dialing ? dialing : "", trans ? trans_short_state_name(trans->state) : "no transaction", flash_test_since());
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Called address '%s' not acted on: the phone is not in the conversation (%s)\n",
+			dialing ? dialing : "", trans ? trans_short_state_name(trans->state) : "no transaction");
+		return;
 	}
 
 	/* check if we are busy, so we ignore all signaling */
@@ -5507,9 +5595,11 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 		trans->msg_type = 0;
 		trans->ordq = 0;    /* ORDQ=0 for Send Called-Address */
 		trans->order = 8;   /* Order 8 = Send Called-Address */
+		o8_starts(amps, trans);
 		trans_new_state(trans, TRANS_CALL_DIGITS_REQUEST_SEND);
 		return trans;
 	case TRANS_CALL_DIGITS_REQUEST_SEND:
+		trans->o8_end = get_time();
 		/* Send Called-Address sent - wait for response
 		 * Per TIA/EIA-553-A: Mobile responds with Called Address message
 		 * containing dialed digits. Response handled in amps_rx_recc().
