@@ -69,12 +69,9 @@
  *   release,<number>        Release, Order 3, FVC, ringing/in a call
  *   reorder,<number>        Reorder, Order 4, FOCC, only in MO set-up
  *                           before the voice channel (2.6.3.8 p.67)
- *   mwi,<number>,<count>[,<type>]
- *                           Message Waiting, Order 5, MSG_TYPE=count
- *                           0-31 (0 = none), ORDQ=type (default 0);
- *                           FOCC when idle, FVC ringing/in a call.
- *                           553-A has ORDQ 0 only: type 1 (SMS) and
- *                           2 (fax) are reserved codes there
+ *   mwi,<number>,<count>    Message Waiting, Order 5, ORDQ 0, MSG_TYPE =
+ *                           count 0-31 (0 = none; 553-A Table 3.7.1-1);
+ *                           FOCC when idle, FVC ringing/in a call
  *   stopalert,<number>      Stop Alert, Order 6, FVC, while ringing
  *   audit,<number>          Audit, Order 7, FOCC when idle, FVC
  *                           ringing/in a call; reply = confirmation
@@ -377,10 +374,8 @@ void print_help(const char *arg0)
 	printf("    release,<number>      Release (3): end the call, ringing or in a call\n");
 	printf("    reorder,<number>      Reorder (4): fast busy, FOCC, MO set-up only\n");
 	printf("    intercept,<number>    Intercept (9): intercept tone, FOCC, MO set-up only\n");
-	printf("    mwi,<number>,<count>[,<type>]\n");
-	printf("                          Message Waiting (5): count 0-31 (0 = none), FOCC\n");
-	printf("                          when idle, FVC ringing/in a call. type = ORDQ:\n");
-	printf("                          0 voice (default); 1 SMS, 2 fax are not in 553-A\n");
+	printf("    mwi,<number>,<count>  Message Waiting (5): count 0-31 (0 = none), FOCC\n");
+	printf("                          when idle, FVC ringing/in a call\n");
 	printf("    stopalert,<number>    Stop Alert (6): stop ringing, keep the channel\n");
 	printf("    audit,<number>        Audit (7): phone confirms; FOCC idle, FVC in call\n");
 	printf("    digits,<number>       Send Called-Address (8), in a call: the phone sends\n");
@@ -690,27 +685,22 @@ static void amps_myhandler(void)
 				if (rc < 0)
 					fprintf(stderr, "Reorder order failed: %d\n", rc);
 			} else if (strcasecmp(cmd, "mwi") == 0) {
-				/* Parse: mwi,number,count[,type]
-				 * Send Message Waiting Order (Order 5) - voicemail indicator
-				 * count: 0-31 (31 = unknown count)
-				 * type: 0=voice (default), 1=SMS, 2=fax
+				/* Parse: mwi,number,count
+				 * Send Message Waiting Order (Order 5, ORDQ 0) - the count of messages
+				 * count: 0-31 (0 = none); 553-A has no type (ORDQ 1, 2 reserved)
 				 * Requirements: 6.1, 6.2, 6.3, 6.4, 6.5
 				 */
-				char *count_str, *type_str;
-				int count, type = 0;
+				char *count_str;
+				int count;
 				number = strsep(&p, ",");
 				count_str = strsep(&p, ",");
-				type_str = strsep(&p, ",");
-				if (!number || !count_str) {
-					fprintf(stderr, "Usage: mwi,<number>,<count>[,<type>]\n");
-					fprintf(stderr, "  count: 0-31 (31 = unknown count)\n");
-					fprintf(stderr, "  type: 0=voice (default), 1=SMS, 2=fax\n");
+				if (!number || !count_str || p) {
+					fprintf(stderr, "Usage: mwi,<number>,<count>\n");
+					fprintf(stderr, "  count: 0-31 (0 = none); no type: 553-A has ORDQ 0 only\n");
 					return;
 				}
 				count = atoi(count_str);
-				if (type_str && type_str[0])
-					type = atoi(type_str);
-				rc = amps_mwi(number, count, type);
+				rc = amps_mwi(number, count);
 				if (rc < 0)
 					fprintf(stderr, "Message Waiting order failed: %d\n", rc);
 			} else if (strcasecmp(cmd, "stopalert") == 0) {

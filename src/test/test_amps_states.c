@@ -167,7 +167,7 @@ static void test_ringing_answer_during_order(void)
 {
 	printf("Message waiting while ringing, the phone answers while it is sent\n");
 	setup(TRANS_CALL_MT_ANSWER_WAIT);
-	CHECK(amps_mwi(NUMBER, 3, 0) == 0, "message waiting taken while ringing");
+	CHECK(amps_mwi(NUMBER, 3) == 0, "message waiting taken while ringing");
 	CHECK(trans->state == TRANS_CALL_MWI, "the order goes on the FVC");
 	amps_rx_signaling_tone(vc, 0, 1.0);	/* ST off with SAT: answered */
 	CHECK(trans->state == TRANS_CALL_MWI && trans->order_return_state == TRANS_CALL,
@@ -183,7 +183,7 @@ static void test_busy(void)
 
 	printf("Message waiting to a phone in another procedure\n");
 	setup(TRANS_CALL_MT_ASSIGN_CONFIRM);
-	CHECK(amps_mwi(NUMBER, 1, 0) == -CAUSE_BUSY, "busy");
+	CHECK(amps_mwi(NUMBER, 1) == -CAUSE_BUSY, "busy");
 	for (t = vc->trans_list; t; t = t->next)
 		n++;
 	CHECK(n == 1, "no second transaction for the same phone");
@@ -256,7 +256,7 @@ static void test_alert_wait(void)
 	/* the alert timer runs out while an order is sent: the alert again, then the order */
 	setup(TRANS_CALL_MT_ALERT_CONFIRM);
 	trans->alert_retry = 1;
-	CHECK(amps_mwi(NUMBER, 1, 0) == 0, "message waiting taken");
+	CHECK(amps_mwi(NUMBER, 1) == 0, "message waiting taken");
 	transaction_timeout(trans);
 	CHECK(trans->state == TRANS_CALL_MT_ALERT, "the alert timeout during the order: the alert again");
 	send_frames();

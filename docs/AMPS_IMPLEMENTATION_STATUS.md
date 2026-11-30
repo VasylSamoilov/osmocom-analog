@@ -1536,7 +1536,7 @@ Each row: ORDER(binary) ORDQ MSG_TYPE | Function | status vs src/amps/.
 108 | T3.7.1-1 | 00001/001/00000 Abbreviated Alert | partial | Y | Y | Y | IMPLEMENTED | `abbalert,<number>` Order 1 ORDQ=1 (main_common.c:53)
 108 | T3.7.1-1 | 00011/000/00000 Release | partial | Y | Y | Y | IMPLEMENTED | `release` Order 3 (main_common.c:54); trans->order=3 (amps.c:804)
 108 | T3.7.1-1 | 00100/000/00000 Reorder | partial | Y | Y | Y | IMPLEMENTED | `reorder` Order 4 (main_common.c:55); TRANS_CALL_REORDER (transaction.h:30)
-108 | T3.7.1-1 | 00101/000/XXXXX Message Waiting (Type field = # of msgs) | partial | Y | Y | Y | IMPLEMENTED | `mwi,<number>,<count>[,type]` Order 5 (main_common.c:56-57); MSG_TYPE carries count
+108 | T3.7.1-1 | 00101/000/XXXXX Message Waiting (Type field = # of msgs) | partial | Y | Y | Y | IMPLEMENTED | `mwi,<number>,<count>` Order 5, ORDQ 0 (amps_mwi()); MSG_TYPE carries count
 108 | T3.7.1-1 | 00110/000/00000 Stop Alert | partial | Y | Y | Y | IMPLEMENTED | `stopalert` Order 6 (main_common.c:58); TRANS_CALL_STOP_ALERT (transaction.h:34)
 108 | T3.7.1-1 | 00111/000/00000 Audit | partial | Y | Y | Y | IMPLEMENTED | `audit` Order 2 (main_common.c:71); amps_audit_order() (amps.h:270); TRANS_CALL_AUDIT
 108 | T3.7.1-1 | 01000/000/00000 Send Called-address | partial | Y | Y | Y | IMPLEMENTED | `digits,<number>` Order 8 (main_common.c:59) requests dialed digits
