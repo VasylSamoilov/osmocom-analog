@@ -67,7 +67,7 @@ void sdr_config_init(void)
 	sdr_config->rtl_correction = -1;	/* not given: by the librtlsdr version */
 	sdr_config->filter_bank = -1;
 	sdr_config->iq_status = 1;
-	sdr_config->ppm_accuracy = -1.0;	/* not given: SDR_PPM_ACCURACY_* (sdr.c) */
+	sdr_config->ppm_accuracy = -1.0;	/* not given: SDR_PPM_ACCURACY_DEFAULT (sdr.c) */
 
 	got_init = 1;
 }
@@ -208,8 +208,9 @@ void sdr_config_print_help(void)
 	printf("        channel's linear filter passes it. (default = the program's, see the log)\n");
 	printf("    --sdr-ppm-accuracy <ppm>\n");
 	printf("        How exact our own frequency is: a data channel's linear filter passes\n");
-	printf("        that too. (default = 0.1 with --sdr-ppm, else 5.0, or measured from the\n");
-	printf("        bursts received, see the log)\n");
+	printf("        that too. (default = 5.0, with or without --sdr-ppm: calibration sets\n");
+	printf("        the tuning, not the tolerances; then measured from the bursts received,\n");
+	printf("        see the log)\n");
 	printf("    --sdr-realtime rt | nice | off\n");
 	printf("        The priority of the threads on the radio path of a run that transmits\n");
 	printf("        (the main loop making the TX samples, TX/RX streaming, the device\n");

@@ -93,7 +93,7 @@ typedef struct sdr_config {
 	double		rx_tol_ppm, rx_tol_hz;	/* --sdr-rx-tolerance */
 	int		rx_tol_given;
 	int		ppm_given;		/* --sdr-ppm / --sdr-rx-ppm given */
-	double		ppm_accuracy;		/* --sdr-ppm-accuracy, < 0: not given (the default by ppm_given) */
+	double		ppm_accuracy;		/* --sdr-ppm-accuracy, < 0: not given (the default, 5 ppm) */
 	/* Bandwidth hint for auto rate selection */
 	double		bandwidth_hint;		/* Total required bandwidth (Hz) */
 	int		bandwidth_hint_set;	/* Flag: bandwidth hint was provided */
