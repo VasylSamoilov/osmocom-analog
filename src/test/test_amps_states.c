@@ -231,6 +231,43 @@ static void test_flash_order_wait(void)
 	amps_rx_signaling_tone(vc, 0, 1.0);
 }
 
+/* The phone takes the first repeat of the voice channel designation it decodes and comes over; the
+ * transaction moves to the voice channel when the designation is out. The phone's SAT there before
+ * that (the detector reports it once) is kept and confirms the channel when the transaction comes
+ * (it was dropped: "SAT signal without transaction", then no SAT for 5 s, the call released). */
+static void test_sat_before_assignment(void)
+{
+	amps_t *cc = calloc(1, sizeof(*cc));
+	transaction_t *t;
+	uint32_t min1;
+	uint16_t min2;
+
+	printf("SAT on the voice channel before the assignment is out\n");
+	while (vc->trans_list)
+		destroy_transaction(vc->trans_list);
+	vc->state = STATE_IDLE;
+	cc->sender.samplerate = 96000;
+	cc->sender.kanal = "353";
+	display_measurements_init(&cc->sender.dispmeas, 96000, cc->sender.kanal);
+	cc->chan_type = CHAN_TYPE_CC_PC;
+	cc->state = STATE_IDLE;
+	cc->sender.next = &vc->sender;
+	sender_head = &cc->sender;
+	amps_number2min(NUMBER, &min1, &min2);
+	t = create_transaction(cc, TRANS_CALL_MO_ASSIGN, min1, min2, 0, 0, 0, 0, 356);
+	t->callref = 1;
+	CHECK(amps_tx_frame_focc(cc) == t && t->prekey_vc == vc, "the designation is sent, the voice channel keyed");
+	amps_rx_sat(vc, 1, 0.9);	/* the phone is there already */
+	CHECK(vc->trans_list == NULL && vc->sat_before_assignment > 0.0, "its SAT before the transaction: kept");
+	amps_tx_frame_focc(cc);	/* the designation is out */
+	CHECK(vc->trans_list == t && t->state == TRANS_CALL, "the transaction comes: the SAT confirms the channel, the call");
+	destroy_transaction(t);
+	sender_head = &vc->sender;
+	vc->sender.next = NULL;
+	vc->state = STATE_IDLE;
+	free(cc);
+}
+
 /* every state has a short name (the status display, the logs): audit, change power, flash with info,
  * PCI were "<invalid transaction state>" */
 static void test_state_names(void)
@@ -374,6 +411,7 @@ int main(void)
 	test_flash_called_address();
 	test_state_names();
 	test_control_fifo();
+	test_sat_before_assignment();
 
 	if (failures) {
 		printf("%d check(s) failed\n", failures);
