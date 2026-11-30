@@ -250,14 +250,13 @@ typedef struct radio {
 	double		rx_pilot_mag;		/* pilot tone magnitude (0=no signal, ~0.1 on lock) */
 	double		rx_pilot_mag_avg;	/* IIR-smoothed pilot magnitude for threshold decisions */
 	double		rx_stereo_blend;	/* stereo blend factor from the CNR: 1.0=full stereo, 0.0=mono */
-	double		rx_blend_hold;		/* seconds before the blend may rise again */
-	double		rx_mute_cnr;		/* soft mute: its effective CNR (dB; the blend's dynamics) */
-	double		rx_mute_hold;		/* seconds before it may rise again */
+	double		rx_mute_cnr;		/* soft mute: its effective CNR (dB) */
 	double		rx_mute_gain;		/* the gain now (1: none), ramped per audio block */
 	double		rx_mute_target;		/* the gain the control asks for */
 	int		rx_mute_on;		/* on (FM, depth > 0), switched at run time (key 'u') */
 	int		rx_mute_wide;		/* its table: the channel filter flat to >= 100 kHz (stereo) */
-	double		rx_blend_cnr;		/* the control's effective CNR (dB) */
+	double		rx_blend_cnr;		/* the stereo blend's effective CNR (dB) */
+	double		rx_hiblend_cnr;		/* the high blend's (above 3 kHz) */
 	double		rx_blend_lo, rx_blend_hi; /* the difference below / above 3 kHz (0 .. 1) */
 	double		rx_hb_h[RADIO_HB_TAPS];	/* high blend low-pass (audio rate) */
 	sample_t	rx_hb_m[RADIO_HB_TAPS - 1], rx_hb_d[RADIO_HB_TAPS - 1]; /* sum / difference history */
