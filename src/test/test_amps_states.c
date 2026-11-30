@@ -410,6 +410,49 @@ static void test_flash_new_call(void)
 	vc->state = STATE_IDLE;
 }
 
+/* A flash with two calls: a second call the mobile made: the conference, then dropping the last one
+ * added; not answered yet: given up. A waiting call (answered): from the one to the other. New digits
+ * with two calls: not acted on. */
+static void test_flash_two_calls(void)
+{
+	int ref;
+
+	printf("A flash with two calls\n");
+	sample_clock_set_start(4000.0);
+	sample_clock_start();
+	call_to_555();
+	flash_with("2345");
+	ref = trans->leg[1].callref;
+	flash_with("");
+	CHECK(trans->leg[1].callref == 0 && trans->leg[0].state == LEG_ACTIVE && release_count[ref] == 1 && hold_state[1] == 0,
+		"the second call not answered yet: given up, back to the first");
+
+	flash_with("2345");
+	ref = trans->leg[1].callref;
+	call_down_answer(ref, NULL);
+	flash_with("4567");
+	CHECK(setup_count == 2 && trans->leg[1].callref == ref, "new digits with two calls: not acted on");
+	flash_with("");
+	CHECK(trans->leg[0].state == LEG_CONF && trans->leg[1].state == LEG_CONF && hold_state[1] == 0 && hold_state[ref] == 0,
+		"answered: the conference of both (the first resumed)");
+	flash_with("555");
+	CHECK(trans->leg[1].callref == 0 && release_count[ref] == 1 && trans->leg[0].state == LEG_ACTIVE,
+		"a flash in the conference: the last one added dropped");
+	CHECK(flash_count == 0, "no flash to the network");
+
+	/* a waiting call, answered: from the one to the other */
+	CHECK(amps_leg_add(trans, 7, LEG_WAITING, LEG_ACTIVE, "6789") == 0, "a waiting call, answered");
+	amps_leg_set(trans, 0, LEG_HELD);
+	flash_with(NULL);
+	CHECK(trans->leg[0].state == LEG_ACTIVE && trans->leg[1].state == LEG_HELD && hold_state[1] == 0 && hold_state[7] == 1,
+		"a flash: back to the first, the second held");
+	flash_with("6789");
+	CHECK(trans->leg[0].state == LEG_HELD && trans->leg[1].state == LEG_ACTIVE && hold_state[1] == 1 && hold_state[7] == 0,
+		"a flash (the number of the second): to the second, the first held");
+	amps_leg_clear(trans, 1, 0);
+	vc->state = STATE_IDLE;
+}
+
 static void test_sat_before_assignment(void)
 {
 	amps_t *cc = calloc(1, sizeof(*cc));
@@ -589,6 +632,7 @@ int main(void)
 	test_sat_before_assignment();
 	test_legs_audio();
 	test_flash_new_call();
+	test_flash_two_calls();
 
 	if (failures) {
 		printf("%d check(s) failed\n", failures);
