@@ -139,8 +139,9 @@ const char *print_message(const char *message, int message_length)
 
 	/* i is input counter, ii is output counter */
 	for (i = 0, ii = 0; i < message_length; i++) {
-		if (message[i] >= 0 && message[i] <= 31)
-			c = ctrl_char[(int)message[i]];
+		/* as a byte: char is unsigned on ARM (the >= 0 test was always true there) */
+		if ((unsigned char)message[i] <= 31)
+			c = ctrl_char[(unsigned char)message[i]];
 		else if (message[i] == 127)
 			c = del_char;
 		else {
@@ -178,8 +179,8 @@ static const char *print_message_status(const char *message, const uint8_t *stat
 				message_print[ii++] = '?';
 			continue;
 		}
-		if (message[i] >= 0 && message[i] <= 31)
-			c = ctrl_char[(int)message[i]];
+		if ((unsigned char)message[i] <= 31)
+			c = ctrl_char[(unsigned char)message[i]];
 		else if (message[i] == 127)
 			c = del_char;
 		else {
