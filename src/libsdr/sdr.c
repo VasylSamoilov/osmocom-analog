@@ -3192,8 +3192,13 @@ static void apply_rx_bandwidth(sdr_t *sdr, int channel);
  * lowpass (fm_demod_set_offset()), so the channel filter follows the signal.
  * For a decoder that measures the carrier offset (AFC). Applies to the
  * samples demodulated from the next sdr_read() on. Limited so the channel
- * stays in the usable DSP band (0.4 of the DSP rate each side); returns the
- * trim set. Main thread (as sdr_read()). */
+ * stays in the usable DSP band (0.4 of the DSP rate each side, the
+ * channelizer's flat part); returns the trim set. Main thread (as sdr_read()).
+ * With the IIR the whole Carson band is kept inside; with the linear filter
+ * its flat part (what the decoder uses): a data channel's is much narrower
+ * than Carson (AMPS at 48 kHz: +-1.2 kHz of trim with Carson, +-8 kHz with the
+ * data filter's flat part; uncalibrated, 6.4 kHz off, 7 dB CNR: 62 -> 105 of
+ * 150 RECC words; the stop edge instead: 48, the filter is wide then). */
 double sdr_set_rx_trim(void *inst, int channel, double hz)
 {
 	sdr_t *sdr = (sdr_t *)inst;
@@ -3201,7 +3206,13 @@ double sdr_set_rx_trim(void *inst, int channel, double hz)
 
 	if (!sdr || channel < 0 || channel >= sdr->channels || !sdr->chan[channel].rx_init || sdr->chan[channel].am)
 		return 0.0;
-	max = 0.4 * sdr->samplerate - sdr->bandwidth / 2.0;
+	if (sdr->chan[channel].rx_fir_on) {
+		double pass, stop;
+
+		rx_fir_edges(&sdr->chan[channel], sdr->chan[channel].rx_carson, sdr->samplerate, &pass, &stop);
+		max = 0.4 * sdr->samplerate - pass;
+	} else
+		max = 0.4 * sdr->samplerate - sdr->bandwidth / 2.0;
 	if (max < 0.0)
 		max = 0.0;
 	if (hz > max)
