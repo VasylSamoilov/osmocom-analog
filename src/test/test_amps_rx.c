@@ -2,7 +2,7 @@
  *
  * A registration (words A, B and C) as a phone sends it on the RECC is made here (dotting, sync,
  * coded DCC, each word 5 times, Manchester with the ramp of dsp.c) and given to sender_receive()
- * of a control channel at 96 kHz. What the frame layer decoded is read from the channel
+ * of a control channel at 96 kHz (the same again at 48 kHz). What the frame layer decoded is read from the channel
  * (rx_recc_min1, ...); amps_rx_recc(), the call processing, is replaced by a counter (link with
  * --wrap=amps_rx_recc).
  *
@@ -399,6 +399,18 @@ static void test_bit_errors(void)
 	CHECK(bits_seen > 100000 && (double)bit_errors / bits_seen < 0.0038, "noise 0.3 of the deviation: less than 0.38 % of the bits wrong");
 }
 
+/* 48 kHz, 4.8 samples per bit (with whole samples a fifth of the bits was wrong without noise) */
+static void test_rate_48k(void)
+{
+	printf("The same at 48 kHz\n");
+	rate = 48000;
+	test_clean();
+	test_vote();
+	test_clock();
+	test_rvc();
+	rate = 96000;
+}
+
 /* test_amps_rx measure [<rate>]: registrations received out of 200 in noise and with clock
  * offsets, the bit errors of the frames before the vote */
 static void measure(void)
@@ -444,6 +456,7 @@ int main(int argc, char *argv[])
 	test_clock();
 	test_rvc();
 	test_bit_errors();
+	test_rate_48k();
 
 	if (failures) {
 		printf("%d check(s) failed\n", failures);
