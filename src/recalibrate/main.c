@@ -911,15 +911,27 @@ int main(int argc, char *argv[])
 
 	double applied_ppm = sdr_config->rx_ppm;
 
+	char stop_text[128];
+
+	/* why the run ended early (the SDR's rate, a reopen, no samples, the file's end), if it did */
+	calibrate_stop_text(&result, stop_text, sizeof(stop_text));
 	if (rc < 0 || !result.valid) {
+		/* a stop that came before any tower was confirmed is the reason, not "no tower" */
+		const char *why = (rc == -EINVAL) ? NULL : (result.num_towers) ? NULL : (stop_text[0]) ? stop_text : NULL;
+
 		if (!json_output) {
-			fprintf(stderr, "Calibration failed: %s\n", (rc == -EINVAL) ? "see above" :
+			fprintf(stderr, "Calibration failed: %s\n", (rc == -EINVAL) ? "see above" : (why) ? why :
 				result.num_towers ? "the confirmed towers disagree, none agrees with another" : "no confirmed tower");
+			if (!why && stop_text[0] && rc != -EINVAL)
+				fprintf(stderr, "  (the run stopped: %s)\n", stop_text);
 			for (int c = 0; c < result.num_cells; c++)
 				print_cell_text(&result.cells[c], applied_ppm);
 		} else {
-			printf("{\"success\": false, \"error\": \"%s\", \"carriers\": [",
-			       (rc == -EINVAL) ? "invalid setting" : result.num_towers ? "towers disagree" : "no confirmed tower");
+			printf("{\"success\": false, \"error\": \"%s\", ",
+			       (rc == -EINVAL) ? "invalid setting" : (why) ? why : result.num_towers ? "towers disagree" : "no confirmed tower");
+			if (stop_text[0])
+				printf("\"stopped\": \"%s\", ", stop_text);
+			printf("\"carriers\": [");
 			for (int c = 0; c < result.num_cells; c++)
 				print_cell_json(&result.cells[c], applied_ppm, c > 0);
 			printf("]}\n");
@@ -939,6 +951,8 @@ int main(int argc, char *argv[])
 		       result.num_towers, result.num_agree, result.disagree ? "true" : "false", result.spread_ppm);
 		printf("\"rx_gain_db\": %.1f, \"samplerate\": %d, \"channels_per_window\": %d, \"time_s\": %.1f, ",
 		       sdr_config->rx_gain, result.samplerate, result.channels_per_window, result.time_to_result);
+		if (stop_text[0])
+			printf("\"stopped\": \"%s\", ", stop_text);
 		printf("\"carriers\": [");
 		for (int c = 0; c < result.num_cells; c++)
 			print_cell_json(&result.cells[c], applied_ppm, c > 0);
@@ -954,6 +968,7 @@ int main(int argc, char *argv[])
 		if (!config.full && config.forced_arfcn < 0 && result.num_agree < config.towers)
 			printf("  only %d of the %d agreeing towers asked for (--towers): %s\n",
 			       result.num_agree, config.towers,
+			       (stop_text[0]) ? stop_text :
 			       result.stopped_weak ? "the weaker carriers left out after a row without one (--full measures all)" : "no more confirmed carriers found");
 		if (applied_ppm != 0.0)
 			printf("  (residual %+.3f with --sdr-ppm %.3f applied)\n", result.ppm_offset, applied_ppm);

@@ -105,6 +105,15 @@ typedef struct {
 	} lte;
 } calibrate_cell_t;
 
+/* why a run ended before it measured what it set out to (calibrate_result_t.stop_reason) */
+enum calib_stop {
+	CALIB_STOP_NONE = 0,
+	CALIB_STOP_RATE,            /* the SDR's rate could not be set (stop_rate) */
+	CALIB_STOP_REOPEN,          /* reopening the SDR at another rate failed (stop_rate) */
+	CALIB_STOP_SAMPLES,         /* no samples from the SDR */
+	CALIB_STOP_FILE,            /* the IQ file has ended (not an error: what is measured is kept) */
+};
+
 /* Result of a run */
 typedef struct {
 	int valid;                  /* a result (enough agreeing towers, or what there is) */
@@ -121,6 +130,8 @@ typedef struct {
 	double cpu_transport;       /* share of one core for the reading threads */
 	int windows;
 	int stopped_weak;           /* the weaker carriers left out (none confirmed in a row) */
+	int stop_reason;            /* why the run ended early (enum calib_stop), 0: it did not */
+	int stop_rate;              /* the SDR rate of CALIB_STOP_RATE / CALIB_STOP_REOPEN */
 	double lte_idle_sec;        /* LTE: idle between windows to stay within --cpu */
 	calibrate_cell_t cells[CALIB_MAX_CELLS]; /* carriers measured, in order */
 	int num_cells;
@@ -176,6 +187,9 @@ void calibrate_set_sdr(void *sdr, int buffer_size);
  * cost per channel is measured (the rate, the bus load). */
 int calibrate_auto(int samplerate, calibrate_config_t *config, calibrate_result_t *result,
 		   const char *start_info);
+
+/* why the run ended early, in words ("" if it did not; buf: size bytes) */
+const char *calibrate_stop_text(const calibrate_result_t *result, char *buf, int size);
 
 /* Utility: Convert ARFCN to downlink frequency (Hz) */
 double arfcn_to_freq(int arfcn, int gsm_band);
