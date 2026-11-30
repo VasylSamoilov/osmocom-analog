@@ -73,14 +73,16 @@ _Static_assert(AMPS_ORDER_DISABLE_DTMF == 0x16,
 _Static_assert(AMPS_ORDER_MESSAGE_ENCRYPTION == AMPS_ORDER_DISABLE_DTMF + 1,
 	"Message Encryption is the code immediately after Disable DTMF");
 
-#define SAT_TO1		5,0		/* 5 sec to detect after setup */
+#define SAT_TO1_S	5		/* 5 sec to detect after setup */
+#define SAT_TO1		SAT_TO1_S,0
 /* Base-side mirror of the mobile station's fade timer. Per TIA/EIA-553-A
  * 2.6.4.1 "Loss of radio link continuity" (PDF p.70), the mobile monitors
  * the fade timing status (2.4.1.3, p.34): while SAT is absent or does not
  * match SCCr the fade timer runs, and when it reaches 5 seconds the mobile
  * drops the call. We arm the same 5 s so the base tears down in step with
  * the mobile instead of waiting indefinitely for a mobile that has gone. */
-#define SAT_TO2		5,0		/* 5 sec losing/mismatched SAT until abort (TIA/EIA-553-A 2.6.4.1) */
+#define SAT_TO2_S	5		/* 5 sec losing/mismatched SAT until abort (TIA/EIA-553-A 2.6.4.1) */
+#define SAT_TO2		SAT_TO2_S,0
 #define PAGE_TRIES	2		/* how many times to page the phone */
 #define PAGE_TO1	8,0		/* max time to wait for paging reply */
 #define PAGE_TO2	4,0		/* max time to wait for last paging reply */
@@ -4962,7 +4964,8 @@ void transaction_timeout(void *data)
 		break;
 	case TRANS_CALL_MO_ASSIGN_CONFIRM:
 	case TRANS_CALL_MT_ASSIGN_CONFIRM:
-		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Timeout after %ld seconds not receiving initial SAT signal.\n", trans->timer.timeout.tv_sec);
+		/* (timer.timeout is the time it ran out, not its duration) */
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Timeout after %d seconds not receiving initial SAT signal.\n", SAT_TO1_S);
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Release call towards network.\n");
 		amps_release(amps->trans_list, CAUSE_TEMPFAIL);
 		break;
@@ -4989,7 +4992,7 @@ void transaction_timeout(void *data)
 			break;
 		}
 		/* Otherwise this is SAT timeout */
-		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Timeout after %ld seconds loosing SAT signal.\n", trans->timer.timeout.tv_sec);
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Timeout after %d seconds losing SAT signal.\n", SAT_TO2_S);
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Release call towards network.\n");
 		amps_release(amps->trans_list, CAUSE_TEMPFAIL);
 		break;
@@ -5023,7 +5026,7 @@ void transaction_timeout(void *data)
 		 * transmitter off when it gets no order within 5 s (2.6.4.3.1) */
 		if (trans->sat_detected)
 			break;
-		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Timeout after %ld seconds loosing SAT signal.\n", trans->timer.timeout.tv_sec);
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Timeout after %d seconds losing SAT signal.\n", SAT_TO2_S);
 		amps_release(trans, CAUSE_TEMPFAIL);
 		break;
 	case TRANS_PAGE_REPLY:
