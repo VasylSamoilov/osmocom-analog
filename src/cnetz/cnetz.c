@@ -379,6 +379,15 @@ int cnetz_create(const char *kanal_name, enum cnetz_chan_type chan_type, const c
 		goto error;
 	}
 
+	/* the RX channel filter (SDR, libsdr "The FM channels' filter"): the organisation channel's
+	 * FSK (5280 Bd, +-2.5 kHz) as wide as its data and the offset a phone may have (1 ppm) + our
+	 * own frequency's uncertainty. Speech and combined channels keep the IIR: the linear filter
+	 * at Carson decoded fewer telegrams there (2 dB: 141 vs 190; docs/RX-FILTER-FINDINGS.md). No
+	 * received-offset self-calibration yet: C-Netz's NRZ telegrams carry DC, a burst's offset
+	 * reads biased (-70 .. -770 Hz centred) until the bits' own mean is taken out. */
+	if (chan_type == CHAN_TYPE_OGK)
+		sender_set_rx_shape(&cnetz->sender, SENDER_RX_SHAPE_DATA, CNETZ_RX_DATA_HZ, CNETZ_RX_TOL_PPM, 0.0);
+
 	cnetz->chan_type = chan_type;
 	cnetz->challenge_valid = challenge_valid;
 	cnetz->challenge = challenge;
