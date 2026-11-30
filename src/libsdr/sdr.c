@@ -2839,6 +2839,55 @@ int sdr_write(void *inst, sample_t **samples, uint8_t **power, int num, enum pag
 	return num;
 }
 
+/* The ADC level, as observations and recommendations (the gain is the
+ * operator's): clipping hurts every channel, a level near full scale
+ * leaves no room for a stronger signal. Each is told when it starts, every
+ * 10 s while it lasts, and when it ends. Call it after a status snapshot
+ * (snap: one was taken now). */
+#define RX_NEAR_FULL_DBFS	-3.0	/* peak above it: near full scale */
+#define RX_NEAR_FULL_HYST_DB	1.0	/* ends below RX_NEAR_FULL_DBFS by this */
+#define RX_LEVEL_REPEAT_S	10.0
+static void sdr_rx_level_notice(int snap, double now)
+{
+	static int clipping = 0, near_full = 0;
+	static double clip_report = 0.0, near_report = 0.0;
+	const sdr_rx_status_t *rx = &sdr_status_get()->rx;
+	double peak, peak_db, rms_db;
+
+	if (!snap || !rx->valid || rx->sample_count <= 0)
+		return;
+	peak = (rx->peak_i > rx->peak_q) ? rx->peak_i : rx->peak_q;
+	peak_db = (peak > 0.0) ? 20.0 * log10(peak) : -120.0;
+	rms_db = (rx->rms > 0.0) ? 20.0 * log10(rx->rms) : -120.0;
+
+	if (rx->clip_soft > 0) {
+		if (!clipping || now - clip_report >= RX_LEVEL_REPEAT_S) {
+			LOGP(DSDR, LOGL_NOTICE, "RX clipping: %.2f %% of the samples near full scale (%.2f %% at the ADC rail), rms %.1f dBFS, DC %.3f / %.3f: the gain is too high for this signal, a lower --sdr-rx-gain is recommended.\n",
+			     100.0 * rx->clip_soft / rx->sample_count, 100.0 * rx->clip_hard / rx->sample_count,
+			     rms_db, rx->dc_offset_i, rx->dc_offset_q);
+			clip_report = now;
+		}
+		clipping = 1;
+		near_full = 0;	/* clipping says more; told again when it ends */
+		return;
+	}
+	if (clipping) {
+		LOGP(DSDR, LOGL_NOTICE, "RX clipping ended (peak %.1f dBFS).\n", peak_db);
+		clipping = 0;
+	}
+	if (peak_db > RX_NEAR_FULL_DBFS) {
+		if (!near_full || now - near_report >= RX_LEVEL_REPEAT_S) {
+			LOGP(DSDR, LOGL_NOTICE, "RX level near full scale: peak %.1f dBFS (%.1f dB headroom), rms %.1f dBFS: a stronger signal will clip, a lower --sdr-rx-gain leaves room.\n",
+			     peak_db, -peak_db, rms_db);
+			near_report = now;
+		}
+		near_full = 1;
+	} else if (near_full && peak_db < RX_NEAR_FULL_DBFS - RX_NEAR_FULL_HYST_DB) {
+		LOGP(DSDR, LOGL_NOTICE, "RX level below %.0f dBFS again (peak %.1f dBFS).\n", RX_NEAR_FULL_DBFS, peak_db);
+		near_full = 0;
+	}
+}
+
 int sdr_read(void *inst, sample_t **samples, int num, int channels, double *rf_level_db)
 {
 	sdr_t *sdr = (sdr_t *)inst;
@@ -3016,7 +3065,11 @@ int sdr_read(void *inst, sample_t **samples, int num, int channels, double *rf_l
 
 	/* IQ level, status, IQ and spectrum display of the SDR rate IQ */
 	sdr_status_rx_accumulate(lin, used);
-	sdr_status_snapshot(get_time());
+	{
+		double now = get_time();
+
+		sdr_rx_level_notice(sdr_status_snapshot(now), now);
+	}
 	sdr_spectral_snapshot(get_time());
 	display_iq(lin, used);
 	display_spectrum(lin, used);
@@ -3060,25 +3113,11 @@ void sdr_server_poll(void *inst)
 		LOGP(DSDR, LOGL_ERROR, "SDR RX overflow!\n");
 		sdr_rx_overflow = 0;
 	}
-	/* ADC clipping hurts every program's channels: tell the operator when
-	 * it starts, every 10 s while it lasts, and when it ends */
+	/* the ADC level hurts every program's channels: tell the operator */
 	{
-		static int clipping = 0;
-		static double clip_report = 0.0;
 		double now = get_time();
-		const sdr_rx_status_t *rx = &sdr_status_get()->rx;
 
-		if (sdr_status_snapshot(now) && rx->valid && rx->sample_count > 0) {
-			if (rx->clip_soft > 0 && (!clipping || now - clip_report >= 10.0)) {
-				LOGP(DSDR, LOGL_NOTICE, "RX clipping: %.2f %% of the samples near full scale (%.2f %% at the ADC rail), rms %.1f dBFS, DC %.3f / %.3f: lower --sdr-rx-gain.\n",
-				     100.0 * rx->clip_soft / rx->sample_count, 100.0 * rx->clip_hard / rx->sample_count,
-				     (rx->rms > 0.0) ? 20.0 * log10(rx->rms) : -120.0, rx->dc_offset_i, rx->dc_offset_q);
-				clip_report = now;
-			}
-			if (!rx->clip_soft && clipping)
-				LOGP(DSDR, LOGL_NOTICE, "RX clipping ended.\n");
-			clipping = (rx->clip_soft > 0);
-		}
+		sdr_rx_level_notice(sdr_status_snapshot(now), now);
 	}
 }
 
