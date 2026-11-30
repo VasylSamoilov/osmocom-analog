@@ -2774,11 +2774,11 @@ int main(int argc, char *argv[])
 	add_options();
 	rc = options_config_file(argc, argv, "~/.osmocom/analog/radio.conf", handle_options);
 	if (rc < 0)
-		return 0;
+		return 1;	/* a bad config file: nothing started */
 	options_from_command_line = 1;
 	argi = options_command_line(argc, argv, handle_options);
 	if (argi <= 0)
-		return argi;
+		return (argi < 0) ? 1 : 0;	/* a bad option: 1; the help: 0 */
 	/* no -f on the command line: the station is the defaults */
 	if (!num_stations) {
 		stations[0] = station_default;
