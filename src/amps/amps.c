@@ -5265,11 +5265,13 @@ int amps_directed_retry(const char *number, int *channels, int num_channels, int
  * 2. Priority 2: Add all configured CC_PC and CC_PC_VC (combined) channels  
  * 3. Priority 3: Fill remaining slots with dedicated CC range channels
  *
- * Per TIA/EIA-553-A Section 2.6.3.9:
- * - If serving-system enabled (S=1):  Channel = FIRSTCHAs + 1 - CHANPOS
+ * Not the standard's Rescan (a global action to all phones, 3.6.2.1): a Directed Retry to one.
+ * Per TIA/EIA-553-A (PDF p.67 [51], read on the page):
+ * - serving-system status enabled (System A): Channel = FIRSTCHAs + 1 - CHANPOS
  *   So: CHANPOS = FIRSTCHAs + 1 - Channel
- * - If serving-system disabled (S=0): Channel = FIRSTCHAs - 1 + CHANPOS
+ * - serving-system status disabled (System B): Channel = FIRSTCHAs - 1 + CHANPOS
  *   So: CHANPOS = Channel - FIRSTCHAs + 1
+ * (the status is the system, not the serial number bit S; FIRSTCHAs with CPA and N, p.55 [39])
  *
  * Parameters:
  *   number: AMPS phone number (10 digits)
@@ -5284,7 +5286,7 @@ int amps_rescan(const char *number)
 	transaction_t *trans = NULL;
 	uint32_t min1;
 	uint16_t min2;
-	int s_bit = 0;  /* serving-system status */
+	int s_bit = 0;  /* serving-system status: enabled = System A (553-A PDF p.55 [39]) */
 	int firstcha = 0;
 	int chanpos[6];
 	int added_channels[6];  /* Track which channels we've added */
@@ -5317,7 +5319,6 @@ int amps_rescan(const char *number)
 		    amps->chan_type == CHAN_TYPE_CC_PC ||
 		    amps->chan_type == CHAN_TYPE_CC_PC_VC) {
 			cc_amps = amps;
-			s_bit = amps->si.word2.s;
 			break;
 		}
 	}
@@ -5339,24 +5340,28 @@ int amps_rescan(const char *number)
 	
 	LOGP(DAMPS, LOGL_NOTICE, "=== Rescan Analysis for '%s' ===\n", number);
 	LOGP(DAMPS, LOGL_NOTICE, "Excluding channel %d (current/sending CC)\n", current_channel);
-	LOGP(DAMPS, LOGL_NOTICE, "Serving-system status (S): %d (%s)\n", s_bit, 
-		s_bit ? "enabled/home" : "disabled/roaming");
 
-	/* Determine FIRSTCHA based on band
-	 * Per TIA/EIA-553-A:
-	 * - System A: FIRSTCHA=333
-	 * - System B: FIRSTCHA=334
-	 */
+	/* FIRSTCHA and the CHANPOS direction (553-A: control channel boundaries PDF p.55 [39];
+	 * directed retry's channels p.67 [51]):
+	 * the serving-system status is enabled on System A, disabled on System B (not the serial
+	 * number bit S: that was used before, so CHANPOS ran the wrong way whenever S did not match
+	 * the system). FIRSTCHA: the first dedicated control channel, A 333 (834.990 MHz) / B 334
+	 * (835.020 MHz), with CPA = 0 moved past the N paging channels (A: - N, B: + N). The
+	 * phone's channel: A FIRSTCHA + 1 - CHANPOS, B FIRSTCHA - 1 + CHANPOS. */
 	if (band[0] == 'A') {
 		cc_start = 313;
 		cc_end = 333;
-		firstcha = 333;
-		LOGP(DAMPS, LOGL_NOTICE, "System A detected, FIRSTCHA=%d\n", firstcha);
+		s_bit = 1;
+		firstcha = 333 - ((cc_amps->si.word2.cpa) ? 0 : cc_amps->si.word2.n_1 + 1);
+		LOGP(DAMPS, LOGL_NOTICE, "System A (serving-system status enabled), FIRSTCHA=%d (CPA %d, N %d)\n",
+			firstcha, cc_amps->si.word2.cpa, cc_amps->si.word2.n_1 + 1);
 	} else if (band[0] == 'B') {
 		cc_start = 334;
 		cc_end = 354;
-		firstcha = 334;
-		LOGP(DAMPS, LOGL_NOTICE, "System B detected, FIRSTCHA=%d\n", firstcha);
+		s_bit = 0;
+		firstcha = 334 + ((cc_amps->si.word2.cpa) ? 0 : cc_amps->si.word2.n_1 + 1);
+		LOGP(DAMPS, LOGL_NOTICE, "System B (serving-system status disabled), FIRSTCHA=%d (CPA %d, N %d)\n",
+			firstcha, cc_amps->si.word2.cpa, cc_amps->si.word2.n_1 + 1);
 	} else {
 		LOGP(DAMPS, LOGL_ERROR, "Rescan: unknown band '%s' for channel %d\n", band, first_cc_chan);
 		return -CAUSE_INVALNUMBER;
