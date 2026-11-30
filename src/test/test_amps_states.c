@@ -747,6 +747,49 @@ static void test_maintenance(void)
 	trans = NULL;
 }
 
+/* rescan (a Directed Retry): CHANPOS by the system (553-A PDF p.67 [51]: serving-system status
+ * enabled = System A: channel = FIRSTCHA + 1 - CHANPOS; disabled = B: FIRSTCHA - 1 + CHANPOS;
+ * FIRSTCHA A 333 / B 334 with CPA = 1, p.55 [39]). It took the direction from the serial number
+ * bit S: with S against the system the second channel came out at CHANPOS 0 (dropped). */
+static void rescan_on(const char *kanal, int s, int want_first_chan, int want_second_chan)
+{
+	amps_t *cc = calloc(1, sizeof(*cc));
+	transaction_t *t;
+	uint32_t min1;
+	uint16_t min2;
+	char text[160];
+	int first = 0, second = 0;
+
+	cc->sender.samplerate = 96000;
+	cc->sender.kanal = (char *)kanal;
+	cc->chan_type = CHAN_TYPE_CC_PC;
+	cc->si.word2.cpa = 1;
+	cc->si.word2.n_1 = 0;
+	cc->si.word2.s = s;
+	sender_head = &cc->sender;
+	amps_number2min(NUMBER, &min1, &min2);
+	t = create_transaction(cc, TRANS_PAGE_REPLY, min1, min2, 0, 0, 0, 0, 0);
+	if (amps_rescan(NUMBER) == 0 && t->retry_num_channels >= 2) {
+		int a = (kanal[0] == '3' && atoi(kanal) <= 333);	/* System A */
+
+		first = a ? 333 + 1 - t->retry_channels[0] : 334 - 1 + t->retry_channels[0];
+		second = a ? 333 + 1 - t->retry_channels[1] : 334 - 1 + t->retry_channels[1];
+	}
+	snprintf(text, sizeof(text), "rescan from channel %s (S=%d): the phone's channels %d, %d (want %d, %d)",
+		kanal, s, first, second, want_first_chan, want_second_chan);
+	CHECK(first == want_first_chan && second == want_second_chan, text);
+	destroy_transaction(t);
+	sender_head = &vc->sender;
+	free(cc);
+}
+
+static void test_rescan(void)
+{
+	printf("rescan: the Directed Retry's channel positions by the system\n");
+	rescan_on("353", 1, 334, 335);	/* System B, S against it */
+	rescan_on("320", 0, 313, 314);	/* System A, S against it (313-333 upwards; before: negative) */
+}
+
 static void test_sat_before_assignment(void)
 {
 	amps_t *cc = calloc(1, sizeof(*cc));
@@ -1260,6 +1303,7 @@ int main(void)
 	test_recall();
 	test_abb_alert();
 	test_maintenance();
+	test_rescan();
 
 	if (failures) {
 		printf("%d check(s) failed\n", failures);

@@ -711,7 +711,7 @@ MS NXTREGs-p cycle/compare algorithm; Rescan Message → re-enter Initialization
 
 PAGE | SECTION | REQUIREMENT (short) | DECODED | ENCODED | ACTED-ON | COMMAND | STATUS | EVIDENCE
 58 | §2.6.2.1(8) | NXTREGs-p review/compare vs REGIDs+REGINCR, 2^20 wrap, autonomous-reg trigger | N-A | N-A | N-A | N | NOT-APPLICABLE(mobile-side) | MS registration-timer arithmetic
-58 | §2.6.2.1(9) | Rescan Message → MS exits task, enters Initialization | N-A | Y | Y | Y | IMPLEMENTED | rescan_global_action frame.c:376; amps_rescan() amps.c:4014 (Directed Retry w/ CHANPOS calc); rescan,<number> command main_common.c:882-899
+58 | §2.6.2.1(9) | Rescan Message → MS exits task, enters Initialization | Y | N | N-A | N | NOT SENT | rescan_global_action frame.c:376 decodes it only; the rescan,<number> command (amps_rescan()) is a Directed Retry to one phone, not this global action
 58 | §2.6.2.1(10) | Any Other / Reserved Message: count for NAWC, do not execute | N-A | N-A | N-A | N | NOT-APPLICABLE(mobile-side) | MS NAWC-counting rule
 
 ---
@@ -1281,7 +1281,7 @@ Row format: PAGE | SECTION | REQUIREMENT | DECODED | ENCODED | ACTED-ON | COMMAN
 95 | 3.6.2.1 | Registration increment — REGINCR global action (§2.6.3.11) | N-A | Y | Y | Y | IMPLEMENTED | registration_increment_global_action frame.c:390 (REGINCR 12 bits); si->reg_incr.regincr sysinfo.c:87; -S regincr main_common.c:106
 95 | 3.6.2.1 | Registration ID message — require NXTREG<=given to register | N-A | Y | Y | N | IMPLEMENTED | SYSINFO_REG_ID always in train sysinfo.c:132; si->reg_id.regid=1000 sysinfo.c (reg_id word)
 95 | 3.6.2.1 | Location Area message — identifies location area of this CC | N-A | Y | Y | Y | IMPLEMENTED | location_area_global_action frame.c:405 (PUREG/PDREG/LREG/LOCAID); si->loc_area sysinfo.c:90-96; -S locaid main_common.c:109
-95 | 3.6.2.1 | Rescan — force MS to Initialization Task + rescan dedicated CCs | N-A | Y | Y | Y | IMPLEMENTED | rescan_global_action frame.c:376; amps_rescan() amps.h:287; FIFO "rescan,<number>" main_common.c:72
+95 | 3.6.2.1 | Rescan — force MS to Initialization Task + rescan dedicated CCs | Y | N | N-A | N | NOT SENT | rescan_global_action frame.c:376 decodes it only; FIFO "rescan,<number>" is a Directed Retry (amps_rescan()), not this global action
 95 | 3.6.2.1 | RAND1_A — 16 MSB of 32-bit RAND (auth) | partial | Y | partial | N | DECODE-ONLY | AMPS_IE_RAND1_A frame.c:2305 / frame.h:160 (defined IE); auth flow not run so RAND not actively used
 95 | 3.6.2.1 | RAND1_B — 16 LSB of 32-bit RAND (auth) | partial | Y | partial | N | DECODE-ONLY | AMPS_IE_RAND1_B frame.h:161 (defined IE); auth flow not implemented
 95 | 3.6.2.2 | Page: send MS control message (§3.7.1.1); home 1- or 2-word, roaming 2-word | N-A | Y | Y | Y | IMPLEMENTED | word1_abbreviated_address_word frame.c:162 (1-word page) + abbreviated_address_word frame.c:654 (2-word); page logic amps.c (PAGE_TRIES/PAGE_TO amps.c)
