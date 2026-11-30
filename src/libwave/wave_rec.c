@@ -95,6 +95,7 @@ struct wave_rec_priv {
 	char		space_mount[256];
 	int		space_warned;	/* 1: under 1 h, 2: under 10 min, 3: under 1 min */
 	double		space_info_at;	/* recording time of the next estimate at INFO */
+	uint64_t	replaced;	/* bytes of the file --overwrite replaced (the test hook's free space) */
 	uint64_t	disk_next;	/* pos of the next free space check */
 	int		stream_warned;
 };
@@ -248,6 +249,11 @@ static int exists_file(const char *name)
 	struct stat st;
 
 	return stat(name, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+int wave_overwrite_is_on(void)
+{
+	return overwrite_ok;
 }
 
 int wave_output_check(const char *filename, enum wave_container_type container)
@@ -829,9 +835,11 @@ static int disk_full(wave_rec_t *rec)
 	if (rec->stream || !wave_space_check_is_on() || fstatvfs(fileno(rec->fp), &sv) < 0)
 		return 0;
 	free_bytes = (uint64_t)sv.f_bavail * sv.f_frsize;
-	/* test hook: the free space given, less what was written since */
-	if (getenv("WAVE_TEST_FREE") && wave_parse_size(getenv("WAVE_TEST_FREE"), &test) == 0)
+	/* test hook: the free space given, and what an overwritten file freed, less what was written since */
+	if (getenv("WAVE_TEST_FREE") && wave_parse_size(getenv("WAVE_TEST_FREE"), &test) == 0) {
+		test += priv->replaced;
 		free_bytes = (test > priv->pos) ? test - priv->pos : 0;
+	}
 	if (free_bytes < WAVE_DISK_MARGIN)
 		return 1;
 	/* how long it lasts at the rates of all recordings on this filesystem */
@@ -1057,6 +1065,8 @@ static int record_open(wave_rec_t *rec, const char *filename, int samplerate, in
 			record_free(rec);
 			return -EEXIST;
 		}
+		if (stat(priv->name, &st) == 0 && S_ISREG(st.st_mode))
+			priv->replaced = (uint64_t)st.st_size;
 	}
 
 	rec->fp = open_output(rec, priv->name, priv->start_time, &stream, 0);
@@ -1077,10 +1087,17 @@ static int record_open(wave_rec_t *rec, const char *filename, int samplerate, in
 			priv->space_on = 1;
 			priv->space_info_at = 600.0;
 			rate = wave_space_rate(priv->space_dev);
-			wave_space_estimate_log(LOGL_NOTICE, priv->space_mount, free_bytes, rate);
-			/* the warnings when it crosses 1 h, 10 min, 1 min: the ones already under at the start are not */
-			left = (free_bytes > WAVE_DISK_MARGIN) ? (free_bytes - WAVE_DISK_MARGIN) / rate : 0.0;
-			priv->space_warned = (left < 60.0) ? 3 : (left < 600.0) ? 2 : (left < 3600.0) ? 1 : 0;
+			if (opts && opts->frames) {
+				/* a length known (a whole file converted): the caller checked its space before;
+				 * no streaming estimate, no warnings (the full disk still ends it) */
+				priv->space_info_at = 1e300;
+				priv->space_warned = 3;
+			} else {
+				wave_space_estimate_log(LOGL_NOTICE, priv->space_mount, free_bytes, rate);
+				/* the warnings when it crosses 1 h, 10 min, 1 min: the ones already under at the start are not */
+				left = (free_bytes > WAVE_DISK_MARGIN) ? (free_bytes - WAVE_DISK_MARGIN) / rate : 0.0;
+				priv->space_warned = (left < 60.0) ? 3 : (left < 600.0) ? 2 : (left < 3600.0) ? 1 : 0;
+			}
 		}
 	}
 

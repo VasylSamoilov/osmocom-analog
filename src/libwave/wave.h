@@ -65,6 +65,8 @@ typedef struct wave_rec_opts {
 	int		iq;		/* SigMF: complex (the channels I/Q pairs) */
 	double		centre_freq;	/* Hz, 0 = not known (WAV: then no 'auxi' chunk) */
 	double		start_time;	/* seconds since 1970 (UTC), 0 = now */
+	uint64_t	frames;		/* the recording's length if known (a whole file converted; its space checked
+					 * before: no streaming estimate), 0 = not known */
 } wave_rec_opts_t;
 
 /* playback options (all zero = as wave_create_playback()) */

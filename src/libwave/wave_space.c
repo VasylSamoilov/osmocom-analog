@@ -153,7 +153,7 @@ int wave_space_check(const wave_space_req_t *req, int n)
 	struct group {
 		dev_t		dev;
 		char		mount[PATH_MAX];
-		uint64_t	needed, free;
+		uint64_t	needed, free, freed;
 		double		rate;
 		int		streaming;
 	} *g;
@@ -185,13 +185,27 @@ int wave_space_check(const wave_space_req_t *req, int n)
 		}
 		g[k].needed += req[i].bytes;
 		g[k].rate += req[i].bytes_per_s;
+		/* a file that --overwrite replaces: its space comes free (the same filesystem: its name) */
+		if (wave_overwrite_is_on()) {
+			struct stat st;
+
+			if (stat(req[i].path, &st) == 0 && S_ISREG(st.st_mode)) {
+				g[k].free += (uint64_t)st.st_size;
+				g[k].freed += (uint64_t)st.st_size;
+			}
+		}
 		if (!req[i].bytes)
 			g[k].streaming = 1;
 	}
 	for (k = 0; k < ng; k++) {
 		if (g[k].needed) {
-			LOGP(DWAVE, LOGL_NOTICE, "%s needed, %s free on %s.\n", wave_space_text(a, sizeof(a), g[k].needed),
-				wave_space_text(b, sizeof(b), g[k].free), g[k].mount);
+			if (g[k].freed)
+				LOGP(DWAVE, LOGL_NOTICE, "%s needed, %s free on %s (%s of it the files --overwrite replaces).\n",
+					wave_space_text(a, sizeof(a), g[k].needed), wave_space_text(b, sizeof(b), g[k].free), g[k].mount,
+					wave_space_text(c, sizeof(c), g[k].freed));
+			else
+				LOGP(DWAVE, LOGL_NOTICE, "%s needed, %s free on %s.\n", wave_space_text(a, sizeof(a), g[k].needed),
+					wave_space_text(b, sizeof(b), g[k].free), g[k].mount);
 			if (g[k].needed + WAVE_SPACE_MARGIN > g[k].free) {
 				LOGP(DWAVE, LOGL_ERROR, "Not enough space on %s: %s needed (and a margin of %s), %s free.\n", g[k].mount,
 					wave_space_text(a, sizeof(a), g[k].needed), wave_space_text(c, sizeof(c), WAVE_SPACE_MARGIN),
