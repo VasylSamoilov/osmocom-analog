@@ -76,6 +76,7 @@
 #include "../libmobile/call.h"
 #include "../libmobile/cause.h"
 #include "../libmobile/console.h"
+#include "../libmobile/rx_offset.h"
 #include <osmocom/cc/message.h>
 #include "mpt1327.h"
 #include "dsp.h"
@@ -643,6 +644,16 @@ int mpt1327_create(enum mpt1327_band band, const char *kanal, enum mpt1327_chan_
 		LOGP(DANETZ, LOGL_ERROR, "Failed to init signal processing!\n");
 		goto error;
 	}
+
+	/* the RX channel filter (SDR, libsdr "The FM channels' filter"): a control channel's FFSK
+	 * (1200 Bd, 1200/1800 Hz, 1.5 kHz deviation) as wide as its data and the offset a radio
+	 * unit may have (+-1.2 kHz) + our own frequency's uncertainty. Traffic and combined
+	 * channels keep the IIR: the linear filter at Carson decoded fewer codewords there
+	 * (6 dB: 581 vs 659 of 1405; docs/RX-FILTER-FINDINGS.md). */
+	if (chan_type == CHAN_TYPE_CC)
+		sender_set_rx_shape(&mpt1327->sender, SENDER_RX_SHAPE_DATA, MPT1327_RX_DATA_HZ, 0.0, MPT1327_RX_TOL_HZ);
+	/* every channel centred on the received carriers' offset (the codewords' self-calibration) */
+	mpt1327->sender.rx_offset_follow = 1;
 
 	/* timers */
 	osmo_timer_setup(&mpt1327->timer, mpt1327_timeout, mpt1327);
@@ -1510,6 +1521,10 @@ void mpt1327_receive_codeword(mpt1327_t *mpt1327, uint64_t bits, double quality,
 		mpt1327_reset_sync(mpt1327); /* message complete */
 		return;
 	}
+
+	/* the codeword's carrier offset (64 bits at 1200 Bd): the received offset (libmobile
+	 * rx_offset.c: adapt the RX side, detect, advise) */
+	rx_offset_burst(&mpt1327->sender, 64.0 / 1200.0, MPT1327_RX_TOL_HZ / mpt1327->sender.empfangsfrequenz * 1e6);
 
 	/* count if we have data words */
 	if (mpt1327->rx_sched.data_num)
