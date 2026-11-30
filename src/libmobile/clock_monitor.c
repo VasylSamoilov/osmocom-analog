@@ -209,10 +209,10 @@ static void start_line(void)
 				 (cm.need_ppm > 0.0) ? " and" : "", n->utc_ms, n->utc_ref);
 		/* what NTP can never confirm (in the history's 5.7 h): say what can */
 		if (cm.ntp && cm.need_ppm > 0.0 && 2.0 * cm.eps / (CLOCK_DRIFT_POINTS * POINT_EVERY_S) * 1e6 > cm.need_ppm)
-			snprintf(hint, sizeof(hint), " NTP (±%.0f ms) can't confirm ±%.2f ppm: calibrate against towers (osmocalibrate gives the --sdr-ppm).",
+			snprintf(hint, sizeof(hint), " NTP (±%.0f ms) can't confirm ±%.2f ppm: calibrate against towers (recalibrate gives the --sdr-ppm).",
 				 cm.eps * 1e3, cm.need_ppm);
 		else if (cm.need_ppm > 0.0 && cm.static_ppm == 0.0 && strcasecmp(cm.st.clock_source, "gpsdo"))
-			snprintf(hint, sizeof(hint), " No --sdr-ppm: a free-running reference can be ppm off; osmocalibrate gives the correction.");
+			snprintf(hint, sizeof(hint), " No --sdr-ppm: a free-running reference can be ppm off; recalibrate gives the correction.");
 	}
 	LOGP(DSDR, LOGL_INFO, "Clock: reference %s%s, time source %s%s%s; the PC's clock: NTP %s%s%s; --sdr-ppm %+.3f, trim %s.%s The drift is measured from now (the status: kill -USR1 %d).\n",
 	     cm.st.clock_source, lock_text(cm.st.ref_locked, " locked", " NOT LOCKED"),
@@ -286,7 +286,7 @@ static void evaluate(double now)
 		if (!own_line_allowed(now))
 			return;
 		cm.warned_carrier = 1;
-		LOGP(DSDR, LOGL_NOTICE, "Clock: the %s carrier is %+.0f Hz off (%+.2f ppm ± %.2f against NTP's UTC over %.0f min), beyond the ±%.0f Hz it needs. Calibrate (osmocalibrate gives the --sdr-ppm) or use a disciplined reference (GPSDO, a good 10 MHz)%s.\n",
+		LOGP(DSDR, LOGL_NOTICE, "Clock: the %s carrier is %+.0f Hz off (%+.2f ppm ± %.2f against NTP's UTC over %.0f min), beyond the ±%.0f Hz it needs. Calibrate (recalibrate gives the --sdr-ppm) or use a disciplined reference (GPSDO, a good 10 MHz)%s.\n",
 		     cm.need->title, r * cm.carrier / 1e6, r, bound, utc.span / 60.0, cm.need_ppm * cm.carrier / 1e6,
 		     cm.trim_mode ? "; the trim steers it slowly" : "");
 		return;

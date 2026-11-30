@@ -31,7 +31,7 @@ retune runs: 3 ms within a band, 100-120 ms to another band), so the next
 
 You get libsdr's read thread (the device is drained while the program
 works), timestamps and gap filling, the device options (antenna, clock,
-`--sdr-ppm`, upconverter), status and displays. Example: osmocalibrate had
+`--sdr-ppm`, upconverter), status and displays. Example: recalibrate had
 its own `uhd_receive()` and a channelizer per ARFCN, which caused RX
 overflows during its setup pauses and grew linearly in CPU; it moved to
 `sdr_open` (80145d8) and the bank (2026-11-27).
@@ -63,7 +63,7 @@ Each driver's options exist only when the program is built with it (configure
   - Only the R820T and the RTL-SDR Blog V4's R828D with osmocom librtlsdr 2.0.2 or later are corrected. Anything else (the Blog's own library, older osmocom, another R828D) is left as it is, with a NOTICE, even with `1`.
   - Not given, it depends on the library's version, read from the real file name of the librtlsdr loaded (`dladdr()` + `realpath()`, e.g. `librtlsdr.so.2.0.3`):
     - up to 2.0.3, the version the quarter step was measured with: on;
-    - newer or unknown: off, with a WARNING. Upstream may correct the offset itself, and it would then be corrected twice. Check with osmocalibrate (carrier against frame timing) and give `--sdr-rtl-correction 1` if needed.
+    - newer or unknown: off, with a WARNING. Upstream may correct the offset itself, and it would then be corrected twice. Check with recalibrate (carrier against frame timing) and give `--sdr-rtl-correction 1` if needed.
 - **Bias tee:** `--sdr-rtl-bias-tee 0|1` (default 0). `rtlsdr_set_bias_tee()` is called with it at every open, so the port is off unless asked for. Measure 0 V on the antenna port before cabling it to another device. The Linux DVB driver must be blacklisted, because it switches the bias tee on itself (section E, "Prerequisite").
 - **HF:** `--sdr-rtl-direct-sampling 1|2` for sticks with the direct-sampling input. The tuner is off and there is no correction. The Blog V4 upconverts HF itself (from 0.5 MHz).
 - **LO offset:** not possible (no tuning stage after the LO). One given is reported and not used; the channel placement keeps the DC off the channels, as for Soapy devices without one.
@@ -74,7 +74,7 @@ Why not SoapySDR for the RTL: the same librtlsdr calls (section E), less CPU (no
 
 ### IQ file device (`--sdr-rx-file`, `--sdr-tx-file`)
 
-The file is the device, as SDRangel's FileInput / FileOutput: every program (osmoradio with one or several stations, the libmobile apps, osmocalibrate, osmo-sdr-backend, osmoconvert `-i sdr`) runs on recordings without hardware. The channel side does not know whether the device is live or a file: the channels are offsets from the file's centre, anywhere in its band, through the same per-channel chains and filter bank.
+The file is the device, as SDRangel's FileInput / FileOutput: every program (osmoradio with one or several stations, the libmobile apps, recalibrate, osmo-sdr-backend, osmoconvert `-i sdr`) runs on recordings without hardware. The channel side does not know whether the device is live or a file: the channels are offsets from the file's centre, anywhere in its band, through the same per-channel chains and filter bank.
 
 - **Centre frequency (RX):** from the file (WAV/RF64 `auxi`, SDRangel `.sdriq` header, SigMF `captures[0]` `core:frequency`); else from its name, exact patterns only: SDR# `SDRSharp_<date>_<time>Z_<f>kHz_IQ.wav` (and `<f>Hz`), HDSDR `HDSDR_<date>_<time>Z_<f>kHz_RF.wav`, SDR++ `baseband_<f>Hz_<HH-mm-ss>_<dd-MM-yyyy>.wav` (its default template), GQRX `gqrx_<date>_<time>_<f>_<rate>_fc.raw` (also the rate and cf32); else `--sdr-file-centre <Hz>`; none of these: an error, never a guess. `--sdr-file-centre` wins over the file's (logged with both). Of a list (glob, `.m3u`) the first file's name. `--sdr-ppm` (`--sdr-rx-ppm`): the recorder's uncorrected crystal error, the centre scaled by it.
 - **Band:** a channel must fit in centre ± rate / 2, else an error naming the band's edges; the outer 10 % (the recorder's filter) and a channel over the file's DC (the recorder's LO, a spike on rtl_sdr and SDR# recordings) are noticed. No LO offset plan and no DC avoidance for a file.
@@ -111,7 +111,7 @@ None of these runs had a TX underrun: that load wrote no files, and the old bina
 - **Through `sdr_open()`:** every driver (UHD, SoapySDR, RTL-SDR, rpitx) and a backend client. The check runs in the main thread before the device is opened, so the driver's threads and libsdr's TX and RX threads inherit the priority.
 - **The sound card path:** `main_mobile_loop()`, before the sound card is opened.
 - **A run that transmits** is raised as `--sdr-realtime` asks and as far as the process may.
-- **An RX-only run** (osmocalibrate, a receiver) stays at normal priority and says why. Its RX buffer holds the samples, and osmocalibrate analyses in its main thread for seconds at a time.
+- **An RX-only run** (recalibrate, a receiver) stays at normal priority and says why. Its RX buffer holds the samples, and recalibrate analyses in its main thread for seconds at a time.
 - **Less than real-time:** the line gives the recommendation (below).
 - **A missing right never stops the start.**
 
@@ -565,7 +565,7 @@ rate. It is also used with more wide stations than the chain takes (4 per
 direction), if a bank fits. Otherwise the 48 k bank plus the chain, as
 before. A second bank beside the 48 k one (path b) costs more than one
 wide bank with few narrow stations (bench_wide), so it is not built. The
-shared stage is left to osmocalibrate: it is receive only, and saves a few
+shared stage is left to recalibrate: it is receive only, and saves a few
 % only for stations close together. On the backend the operator gives the
 same with `osmo-sdr-backend --dsp-rate 480000`.
 

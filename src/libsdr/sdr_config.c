@@ -281,7 +281,7 @@ void sdr_config_print_help(void)
 	printf("        CALIBRATION.md E); --sdr-rx-rtl and SoapySDR alike. Other tuners and\n");
 	printf("        libraries are left as they are. Not given: on with librtlsdr up to\n");
 	printf("        2.0.3 (the version it was verified with), off with a newer or unknown\n");
-	printf("        one (it may correct the offset itself; check with osmocalibrate,\n");
+	printf("        one (it may correct the offset itself; check with recalibrate,\n");
 	printf("        carrier against frame timing). 1 forces it on with any version.\n");
 #endif
 	printf("\nUpconverter options:\n");
@@ -296,7 +296,7 @@ void sdr_config_print_help(void)
 	printf("    --sdr-ppm <correction>\n");
 	printf("        Error of the crystal oscillator in PPM (parts per million): positive\n");
 	printf("        when it is slow (the frequencies asked for are raised by as much),\n");
-	printf("        negative when it is fast; the value osmocalibrate prints. The carrier\n");
+	printf("        negative when it is fast; the value recalibrate prints. The carrier\n");
 	printf("        only, not the sample rate. Applies to both TX and RX, or unified device.\n");
 	printf("    --sdr-tx-ppm <correction>\n");
 	printf("        PPM correction for TX device (split mode only).\n");

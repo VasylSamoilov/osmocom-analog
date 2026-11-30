@@ -125,4 +125,4 @@ DSP band), Pi measurements, the backend design.
 ## Open
 
 - Pi 4 CPU (RTL-SDR RX).
-- Over the air: wide channel spacing (AMPS), osmoradio, osmocalibrate.
+- Over the air: wide channel spacing (AMPS), osmoradio, recalibrate.

@@ -2,10 +2,10 @@ AM_CPPFLAGS = -Wall -Wextra -g $(all_includes)
 
 if HAVE_SDR
 
-bin_PROGRAMS = osmocalibrate
+bin_PROGRAMS = recalibrate
 
-osmocalibrate_SOURCES = main.c
-osmocalibrate_LDADD = \
+recalibrate_SOURCES = main.c
+recalibrate_LDADD = \
 	$(top_builddir)/src/libcalibrate/libcalibrate.a \
 	$(top_builddir)/src/libsdr/libsdr.a \
 	$(top_builddir)/src/liboptions/liboptions.a \
@@ -30,7 +30,7 @@ osmocalibrate_LDADD = \
 	-lm
 
 if HAVE_ALSA
-osmocalibrate_LDADD += \
+recalibrate_LDADD += \
 	$(top_builddir)/src/libsound/libsound.a \
 	$(ALSA_LIBS)
 endif

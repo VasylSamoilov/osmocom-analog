@@ -1,10 +1,10 @@
-/* osmocalibrate - Fast automatic SDR clock calibration
+/* recalibrate - Fast automatic SDR clock calibration
  *
- * GSM base stations as the reference: the band's carriers, measured in
- * windows of as many channels as the CPU budget allows, each confirmed as a
- * cell by its decoded identity; the result when enough towers agree.
+ * GSM and LTE base stations as the reference: the band's carriers, measured
+ * in windows of as many channels as the CPU budget allows, each confirmed as
+ * a cell by its decoded identity; the result when enough towers agree.
  * Uses the common sdr_config option infrastructure shared with all other
- * osmocom-analog tools.
+ * tools of this tree. (Was osmocalibrate: renamed, it uses no Osmocom stack.)
  *
  * (C) 2026 by Vasyl Samoilov <vasyl.samoilov@gmail.com>
  * All Rights Reserved
@@ -855,7 +855,7 @@ int main(int argc, char *argv[])
 		}
 		if (nb > 12)
 			snprintf(list + strlen(list), sizeof(list) - strlen(list), " and %d more", nb - 12);
-		printf("osmocalibrate - SDR clock calibration, %s, %s\n", list, start_info);
+		printf("recalibrate - SDR clock calibration, %s, %s\n", list, start_info);
 		if (config.lte_timing)
 			printf("  (%s: LTE ppm from the frame timing, the crystal alone; its carrier offset carries the tuner's PLL step)\n",
 			       dev->name);

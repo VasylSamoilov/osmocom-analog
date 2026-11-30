@@ -152,7 +152,7 @@ the "83 % effective BW" Ettus wrote in `hb47.coe`. Beyond that it falls
 fast: 24 dB at 0.45, 6 dB at the edge. For 80 dB (a weak channel next
 to strong ones) only +-0.27 Fs is clean. The CIC droop is smooth and the
 same every time: a level correction can take it out (it matters for
-osmocalibrate's power readings, not for decoding).
+recalibrate's power readings, not for decoding).
 
 At D = 1 the AD9361 FIR is the last filter: very flat and clean to
 +-0.45 Fs. The 16-bit coefficient quantisation limits it to about 79 dB.
@@ -555,7 +555,7 @@ Most of this table is fixed since: a per-device table in `sdr_lo.c`, the -0.60 o
 | unknown | 0.35 | - |
 
 The channel bank should take the fraction from a per-device table, not one
-constant, and osmocalibrate's scan step (`calibrate.c:603`) should use the
+constant, and recalibrate's scan step (`calibrate.c:603`) should use the
 same table. Near the edge a channel is still decoded, but its power
 reading needs the droop correction (B210: the CIC+HB droop is known
 exactly; RTL: the fixed FIR is known exactly).
@@ -638,7 +638,7 @@ Offline (no radio):
 1. Put the coefficient model (CIC + `hb47`, `hb127`, LMS7002M HB1/HB2, RTL
    FIR) into `src/test/` as a table check of the usable fraction per
    device, so the table and the code agree.
-2. osmocalibrate captures of a GSM band at two centre frequencies 0.2 Fs
+2. recalibrate captures of a GSM band at two centre frequencies 0.2 Fs
    apart: a real carrier moves by 0.2 Fs, an alias moves the other way or
    not at all (the HB9AJG method). Gives the alias level near the edges
    with real strong signals.

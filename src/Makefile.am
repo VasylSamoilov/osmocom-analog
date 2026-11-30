@@ -70,7 +70,7 @@ SUBDIRS += \
 	fuvst \
 	dcf77 \
 	mate \
-	osmocalibrate \
+	recalibrate \
 	osmoconvert \
 	sdrbackend
 
