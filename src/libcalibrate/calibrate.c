@@ -2316,6 +2316,9 @@ static int calibrate_lte_band(int *samplerate, calibrate_config_t *config, const
 			      calibrate_result_t *result, double t_start, int *stop)
 {
 	arfcn_power_t *list;
+	/* the band's CPU (--cpu) from its start: the candidate scan at the wide rate and a reopen
+	 * count too (they started after them before, so the idle after a window owed them nothing) */
+	double t_band = now_sec(), c_band = cpu_sec(CLOCK_PROCESS_CPUTIME_ID);
 	int n = lte_candidates(*samplerate, cb, config, result, &list), since = 0, i;
 	double lreach;
 
@@ -2356,7 +2359,6 @@ static int calibrate_lte_band(int *samplerate, calibrate_config_t *config, const
 		}
 		lte_max = *samplerate;
 	}
-	double t_band = now_sec(), c_band = cpu_sec(CLOCK_PROCESS_CPUTIME_ID);
 
 	lreach = usable_half(lte_max) - CALIB_LTE_HALF_HZ;
 	if (lreach < 0.0) {
