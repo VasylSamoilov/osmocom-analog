@@ -85,11 +85,9 @@ int uart_tx_bit(uart_t *uart)
 			return 1;
 		/* all bits after data are stop bits */
 		uart->tx_data |= 0xffffffff << uart->data_bits;
-		/* calculate parity */
-		if (uart->parity)
-			parity = calc_parity(uart->tx_data, uart->data_bits, uart->parity);
-		/* add parity bit */
+		/* calculate and add parity bit */
 		if (uart->parity) {
+			parity = calc_parity(uart->tx_data, uart->data_bits, uart->parity);
 			/* erase bit for parity */
 			uart->tx_data ^= 1 << uart->data_bits;
 			/* put parity bit */
