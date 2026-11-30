@@ -4154,21 +4154,23 @@ int amps_local_control(const char *number, int code)
 }
 
 /*
- * Send Disable DTMF Order on FVC
+ * Send Disable DTMF Order on FVC (Order 22, 10110) - TEST ONLY (FIFO "disabledtmf")
  *
- * Per TIA/EIA-553-A Section 2.6.4.4:
- * The Disable DTMF order tells the mobile station to disable its DTMF tone
- * generator. The mobile confirms with a digital Order Confirmation message.
- *
- * The DTMF generator remains disabled until the Called Address Message
- * (in response to the next Send Called-Address order) has been completely
- * transmitted. There is NO explicit "Enable DTMF" order - re-enable is automatic.
- *
- * Typical workflow:
- * 1. BS sends Disable DTMF (Order 22) -> Mobile disables DTMF tones
- * 2. User dials digits on keypad (no tones heard by far-end)
- * 3. BS sends Send Called-Address (Order 8) -> Mobile sends digits
- * 4. Mobile completes Called-Address transmission -> DTMF auto-enables
+ * TIA/EIA-553-A (page images; PDF pages, printed in brackets):
+ * - definition, p.22 [6]: "The disable DTMF order is used by a base station to indicate to the
+ *   mobile station that it shall disable its DTMF tone generator." No purpose is given.
+ * - Table 3.7.1-1, p.109 [93]: 10110/000/00000 "Disable DTMF Order", in the block "[Base station
+ *   initiated messages only - Subscriber Authentication]", next to Message Encryption Mode.
+ * - the mobile, 2.6.4.4 p.76 [60]: send an order confirmation, then disable the DTMF generator
+ *   until the called address is sent after the next Send Called-Address. There is no order
+ *   to enable it again.
+ * - 2.3.12.2 p.49 [33]: FVC and RVC signaling messages may be encrypted, per call (Message
+ *   Encryption Mode Order); the list of encrypted messages is Appendix A (ITAR, not available).
+ * Our inference, not stated by the standard: digits typed in a call go out as clear DTMF audio;
+ * with DTMF disabled they go as a called-address message after the flash, which can be encrypted.
+ * osmocom has no authentication and no encryption, so this order is only a test.
+ * On air (2026-11-30) a Motorola without authentication (registration "Authentication Word C not
+ * included") ignored it: no confirmation, its DTMF tones stayed.
  *
  * Parameters:
  *   number: AMPS phone number (10 digits)
@@ -4208,7 +4210,7 @@ int amps_disable_dtmf(const char *number)
 	}
 
 	LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Disable DTMF Order (Order 22) to '%s'\n", number);
-	LOGP_CHAN(DAMPS, LOGL_NOTICE, ">>> Disable DTMF Order: Mobile will mute DTMF tones until Called-Address sent\n");
+	LOGP_CHAN(DAMPS, LOGL_NOTICE, ">>> Disable DTMF Order (test): a phone that takes it confirms and mutes its DTMF until its next called address; phones without authentication may ignore it\n");
 
 	/* Set order parameters */
 	trans->chan = 0;
