@@ -73,6 +73,10 @@ int sdr_rx_overflow = 0;
 static int tx_driver;  /* 0=none, 1=uhd, 2=soapy, 3=rpitx */
 static double tx_band_shift, rx_band_shift;	/* the band (channels = 0) above the device's centre: retune keeps it */
 static int rx_driver;  /* 0=none, 1=uhd, 2=soapy, 4=rtl (librtlsdr), 8=IQ file (sdr_file.c) */
+/* an IQ file's end: every sample of it handed to the ring (the read thread),
+ * then all of them read (sdr_read()): a run ends there (sdr_finished()), not
+ * when the file is read while the ring still holds its last blocks */
+static volatile int rx_file_all_in, rx_file_drained;
 static void *file_sdr;	/* the instance on an IQ file (its band retuned by sdr_set_rx_frequency()) */
 
 /* rpitx sends the phase of the IQ signal on one carrier (see rpitx.c):
@@ -2374,6 +2378,11 @@ static void *sdr_read_child(void *arg)
 		} else {
 			thr_zero_space++;
 		}
+		/* an IQ file's last samples (its drain) are in the ring / the engine */
+		if (rx_driver == 8 && sdr_file_rx_ended() && !rx_file_all_in) {
+			__sync_synchronize();
+			rx_file_all_in = 1;
+		}
 
 		thr_dbg_cnt++;
 		if (thr_timer == 0.0) thr_timer = get_time();
@@ -2822,7 +2831,7 @@ int sdr_read(void *inst, sample_t **samples, int num, int channels, double *rf_l
 {
 	sdr_t *sdr = (sdr_t *)inst;
 	float *lin = sdr->rx_lin;
-	int count = 0, avail, need, take, used = 0, out;
+	int count = 0, avail, need, take, used = 0, out, all_in;
 	int c, s;
 
 	/* on a backend: once a second, is it still there? Gone: the program
@@ -2849,6 +2858,8 @@ int sdr_read(void *inst, sample_t **samples, int num, int channels, double *rf_l
 		abort();
 	}
 
+	/* an IQ file all in the ring before this read: a short read is its end */
+	all_in = rx_file_all_in;
 	/* SDR rate IQ from the ring: exactly what num DSP samples need (the
 	 * same for every channel: same rates, same stages), or what is there */
 	__sync_synchronize();
@@ -2862,6 +2873,8 @@ int sdr_read(void *inst, sample_t **samples, int num, int channels, double *rf_l
 	if (need > sdr->rx_max_in)
 		need = sdr->rx_max_in;
 	take = (avail < need) ? avail : need;
+	if (all_in && take < need && !(channels && sdr->use_engine))
+		rx_file_drained = 1;
 	out = sdr->thread_read.out;
 	/* the band passes unchanged: straight from the ring to the caller, the
 	 * status and the displays below see the same samples there */
@@ -2885,6 +2898,8 @@ int sdr_read(void *inst, sample_t **samples, int num, int channels, double *rf_l
 			double now = get_time();
 
 			rows = sdr_port_read(sdr->port, sdr->eng_i, sdr->eng_q, num);
+			if (all_in && rows < num)
+				rx_file_drained = 1;
 			/* the engine's faults, once a second when they change */
 			if (now - sdr->eng_report >= 1.0) {
 				long missing = sdr->port->view->tx_missing, dropped = sdr->port->view->rx_dropped;
@@ -3063,7 +3078,7 @@ int sdr_finished(void)
 {
 	/* the RX file played out (it ends a run), else a TX file at its --sdr-file-seconds */
 	if (rx_driver == 8)
-		return sdr_file_rx_ended() && !sdr_file_rx_failed();
+		return sdr_file_rx_ended() && !sdr_file_rx_failed() && rx_file_drained;
 	return tx_driver == 8 && sdr_file_tx_ended();
 }
 
