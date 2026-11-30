@@ -170,7 +170,9 @@ static const char *lvm_str(lvm_t *m, char *buf)
 #define SAT_DETECT_COUNT	5	/* number of measures to detect SAT signal (66.7 ms each, ~333 ms) */
 #define SAT_LOST_COUNT		5	/* number of measures to loose SAT signal (66.7 ms each, ~333 ms) */
 #define SAT_FREQ_CHANGE_COUNT	5	/* number of measures for SAT frequency change (66.7 ms each, ~333 ms) */
-#define SIG_DETECT_COUNT	6	/* number of measures to detect Signaling Tone */
+#define SIG_DETECT_COUNT	4	/* number of measures to detect Signaling Tone (267 ms; 6 = 400 ms
+					 * missed flashes of 400 ms (553-A 2.6.4.4) a little weak or short;
+					 * test_amps_states, no more tones from speech in 4 recordings) */
 #define SIG_LOST_COUNT		4	/* number of measures to loose Signaling Tone */
 #define CUT_OFF_HIGHPASS	300.0   /* cut off frequency for high pass filter to remove dc level from sound card / sample */
 #define BEST_QUALITY		0.68	/* Best possible RX quality */
@@ -399,6 +401,7 @@ int dsp_init_sender(amps_t *amps, int tolerant)
 	 * we half our bandwidth, so that other supervisory signals will be canceled out completely by goertzel filter
 	 */
 	amps->sat_samples = (int)((double)amps->sender.samplerate * (1.0 / (SAT_BANDWIDTH / 2.0)) + 0.5);
+	amps->st_length = 0.0;		/* only at the slow detector's loss of the tone (at least a block) */
 	spl = calloc(amps->sat_samples, sizeof(*spl));
 	if (!spl) {
 		LOGP(DDSP, LOGL_ERROR, "No memory!\n");
@@ -1336,12 +1339,19 @@ static void sat_decode(amps_t *amps, sample_t *samples, int length)
 		sig_detect_threshold = 1;
 	}
 	
+	/* The tone's length from the blocks, not from the detection times: it is detected after
+	 * sig_detect_threshold blocks with the tone and lost after SIG_LOST_COUNT without, so those
+	 * times are the length minus 2 blocks (a flash of 400 ms read 267 ms) and they follow the
+	 * program's clock (a file run steps it per read). From the first block with the tone to the
+	 * first without: the length to +-1 block, on the samples. */
+	amps->sig_block++;
 	/* Added SIG_LEVEL check to prevent spurious detection from low-level noise/spurs */
 	if (sig_quality > SIG_QUALITY && sig_level > SIG_LEVEL) {
 		if (amps->sig_detected == 0) {
 			amps->sig_detect_count++;
 			if (amps->sig_detect_count >= sig_detect_threshold) {
 				amps->sig_detected = 1;
+				amps->sig_on_block = amps->sig_block - (uint64_t)(sig_detect_threshold - 1);
 				amps->sig_detect_count = 0;
 				LOGP_CHAN(DDSP, LOGL_DEBUG, "Signaling Tone detected with level=%.0f%%, quality=%.0f%%.\n", sig_level * 100.0, sig_quality * 100.0);
 				amps_rx_signaling_tone(amps, 1, sig_quality);
@@ -1352,10 +1362,14 @@ static void sat_decode(amps_t *amps, sample_t *samples, int length)
 		if (amps->sig_detected == 1) {
 			amps->sig_detect_count++;
 			if (amps->sig_detect_count == SIG_LOST_COUNT) {
+				uint64_t off_block = amps->sig_block - (uint64_t)(SIG_LOST_COUNT - 1);
+
 				amps->sig_detected = 0;
 				amps->sig_detect_count = 0;
-				LOGP_CHAN(DDSP, LOGL_DEBUG, "Signaling Tone lost.\n");
+				amps->st_length = (double)(off_block - amps->sig_on_block) * (double)amps->sat_samples / (double)amps->sender.samplerate;
+				LOGP_CHAN(DDSP, LOGL_DEBUG, "Signaling Tone lost (%.3f s long).\n", amps->st_length);
 				amps_rx_signaling_tone(amps, 0, 0.0);
+				amps->st_length = 0.0;
 			}
 		} else
 			amps->sig_detect_count = 0;
@@ -1367,7 +1381,7 @@ static void sat_decode(amps_t *amps, sample_t *samples, int length)
  * In the conversation (gate mode) it only tells amps_rx_st_gate() that the tone is on or off: FVC
  * orders wait while it is on (fvc_order_hold()). The flash and the release are still classified by
  * the slow detector (sat_decode()); the fast one sees the tone some 35 ms after it starts (at most
- * 46 ms), the slow one some 390 ms after (6 blocks of 66.7 ms), measured in test_amps_states.
+ * 46 ms), the slow one some 255 ms after (4 blocks of 66.7 ms), measured in test_amps_states.
  */
 static void fast_st_decode(amps_t *amps, sample_t *samples, int length)
 {

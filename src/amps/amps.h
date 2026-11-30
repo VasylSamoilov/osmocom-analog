@@ -230,6 +230,9 @@ struct amps {
 	double			sat_goertzel_levels[3];	/* levels of all 3 SAT frequencies */
 	int			sig_detected;		/* current detection state flag (delayed detection) */
 	int			sig_detect_count;	/* current number of consecutive detections/losses */
+	uint64_t		sig_block;		/* blocks of the slow detector so far */
+	uint64_t		sig_on_block;		/* the first block of the tone now detected */
+	double			st_length;		/* the tone's length in the samples (s), valid at its loss, else 0 */
 	/* Fast ST detection for handoff (smaller window, more frequent checks) */
 	goertzel_t		fast_st_goertzel[2];	/* ST and noise reference for fast detection */
 	sample_t		*fast_st_buffer;	/* buffer for fast ST detection */
