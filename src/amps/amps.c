@@ -554,6 +554,8 @@ static void o8_starts(amps_t *amps, transaction_t *trans)
 	trans->o8_flash_time = trans->flash_time;
 }
 
+static void flash_action(amps_t *amps, transaction_t *trans, const char *digits);
+
 /* a called address on the voice channel: the flash's digits, or logged as not acted on */
 static void called_address_rx(amps_t *amps, transaction_t *trans, const char *dialing)
 {
@@ -586,7 +588,22 @@ static void called_address_rx(amps_t *amps, transaction_t *trans, const char *di
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Called address of the flash: '%s' (%.3f s after Send Called-Address)\n", dialing, now - trans->o8_end);
 	else
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Called address of the flash: no digits (%.3f s after Send Called-Address)\n", now - trans->o8_end);
-	/* the digits are logged only (a call with them: not yet) */
+	if (trans->flash_pending) {
+		osmo_timer_del(&trans->flash_answer_timer);
+		flash_action(amps, trans, dialing);
+	}
+}
+
+/* no called address of the flash came in time */
+static void flash_answer_timeout(void *data)
+{
+	transaction_t *trans = data;
+	amps_t *amps = trans->amps;
+
+	if (!trans->flash_pending)
+		return;
+	LOGP_CHAN(DAMPS, LOGL_INFO, "No called address of the flash\n");
+	flash_action(amps, trans, NULL);
 }
 
 /*
@@ -760,6 +777,77 @@ void amps_legs_up_audio(transaction_t *trans, sample_t *spl)
 		if (leg_heard(trans, i))
 			call_up_audio(amps_leg_callref(trans, i), spl, 160);
 	}
+}
+
+/* the other party of a leg */
+static const char *leg_number(transaction_t *trans, int i)
+{
+	if (i == 0 && !trans->leg[0].number[0])
+		return (trans->dialing[0]) ? trans->dialing : trans->caller_id;
+	return trans->leg[i].number;
+}
+
+/* digits that are a call of the mobile already (on air the phone sent the number of its call on SEND
+ * alone): the last digits the same (a number with or without its prefix) */
+static int leg_known_number(transaction_t *trans, const char *digits)
+{
+	int i, n, m;
+
+	for (i = 0; i < 2; i++) {
+		const char *number = leg_number(trans, i);
+
+		if (!amps_leg_callref(trans, i) || !number[0])
+			continue;
+		n = strlen(number);
+		m = strlen(digits);
+		if (n >= m && !strcmp(number + n - m, digits))
+			return 1;
+		if (m > n && !strcmp(digits + m - n, number))
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * What a flash does (the user's decision; 553-A leaves it to the system: a flash is a request for
+ * "special processing", PDF p.18 [2]), by its called address (digits: NULL none came):
+ * - one call, no new digits (none, empty, a number of its calls): the flash to the network (hookflash)
+ * - one call, new digits: a second call to them, the first held
+ * - two calls: (the next commit)
+ */
+static void flash_action(amps_t *amps, transaction_t *trans, const char *digits)
+{
+	int new_digits = (digits && digits[0] && !leg_known_number(trans, digits));
+	const char *callerid = amps_min2number(trans->min1, trans->min2);
+	char esn_text[16];
+	int callref;
+
+	trans->flash_pending = 0;
+	if (!trans->leg[1].callref) {
+		if (!new_digits) {
+			LOGP_CHAN(DAMPS, LOGL_INFO, "Flash without new digits: the flash to the network\n");
+			if (trans->callref)
+				call_up_flash(trans->callref);
+			return;
+		}
+		sprintf(esn_text, "%u", trans->esn);
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Flash with new digits '%s': a second call, the first held\n", digits);
+		callref = call_up_setup(callerid, digits, OSMO_CC_NETWORK_AMPS_ESN, esn_text);
+		if (callref <= 0 || amps_leg_add(trans, callref, LEG_DIALED, LEG_SETUP, digits) < 0) {
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "The second call could not be made\n");
+			if (callref > 0)
+				call_up_release(callref, CAUSE_TEMPFAIL);
+			return;
+		}
+		amps_leg_set(trans, 0, LEG_HELD);
+		call_up_hold(trans->callref, 1);
+		return;
+	}
+	if (new_digits) {
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Flash with new digits '%s' while two calls exist: not acted on\n", digits);
+		return;
+	}
+	LOGP_CHAN(DAMPS, LOGL_INFO, "Flash with two calls: not acted on (yet)\n");
 }
 
 static double flash_test_since(void)
@@ -1386,8 +1474,8 @@ void amps_rx_signaling_tone(amps_t *amps, int tone, double quality)
 				
 				if (duration >= ST_FLASH_MIN && duration <= ST_FLASH_MAX) {
 					LOGP_CHAN(DAMPS, LOGL_NOTICE, "*** Hook-Flash Detected (duration %.4f s) ***\n", duration);
-					if (trans->callref)
-						call_up_flash(trans->callref);
+					/* what the flash does depends on its called address (flash_action()) */
+					trans->flash_pending = 1;
 					/* Start timer to auto-send Order 8 after ~1 second
 					 * This gives user time to dial digits on the mobile
 					 */
@@ -1405,6 +1493,8 @@ void amps_rx_signaling_tone(amps_t *amps, int tone, double quality)
 							osmo_timer_del(&trans->flash_timer);
 							LOGP_CHAN(DAMPS, LOGL_NOTICE, "FLASHTEST flash #%d end (ST %.3f s): no Order 8 (entry %d of %d)\n",
 								flash_test.flashes, duration, flash_test.next, flash_test.num);
+							/* no called address will come */
+							flash_action(amps, trans, NULL);
 						} else {
 							osmo_timer_schedule(&trans->flash_timer, (int)d, (int)((d - (int)d) * 1e6));
 							LOGP_CHAN(DAMPS, LOGL_NOTICE, "FLASHTEST flash #%d end (ST %.3f s): Order 8 in %.3f s (entry %d of %d)\n",
@@ -2243,8 +2333,43 @@ int call_down_setup(int callref, const char __attribute__((unused)) *caller_id, 
 	return 0;
 }
 
-void call_down_answer(int __attribute__((unused)) callref, struct timeval __attribute__((unused)) *tv_meter)
+void call_down_answer(int callref, struct timeval __attribute__((unused)) *tv_meter)
 {
+	transaction_t *trans;
+	int i;
+
+	/* the second call made by the mobile is answered */
+	i = amps_leg_of_callref(callref, &trans);
+	if (i >= 0 && trans->leg[i].state == LEG_SETUP)
+		amps_leg_set(trans, i, LEG_ACTIVE);
+}
+
+/* the network ended the second call (leg 1), or the first one (leg 0) while there is a second: the
+ * mobile goes on with the other one */
+static void leg_released(transaction_t *trans, int i)
+{
+	amps_t *amps = trans->amps;
+	enum leg_state other;
+
+	if (i == 1) {
+		amps_leg_clear(trans, 1, 0);
+		LOGP_CHAN(DAMPS, LOGL_INFO, "The second call ended, back to the first\n");
+	} else {
+		/* the second call becomes the call of the transaction */
+		LOGP_CHAN(DAMPS, LOGL_INFO, "The first call ended, the second one goes on\n");
+		trans->callref = trans->leg[1].callref;
+		trans->leg[0] = trans->leg[1];
+		trans->leg[0].jitter_init = 0;
+		jitter_reset(&amps->sender.dejitter);
+		trans->leg[1].callref = 0;
+		amps_leg_clear(trans, 1, 0);
+		if (trans->leg[0].state == LEG_SETUP)
+			return;
+	}
+	other = trans->leg[0].state;
+	amps_leg_set(trans, 0, LEG_ACTIVE);
+	if (other == LEG_HELD)
+		call_up_hold(trans->callref, 0);
 }
 
 /* Call control sends PROCEEDING - network accepted the call setup.
@@ -2313,6 +2438,19 @@ void call_down_disconnect(int callref, int cause)
 
 	LOGP(DAMPS, LOGL_INFO, "Call has been disconnected by network.\n");
 
+	/* a call of a mobile that has two: one it hears keeps its tones, else it ends */
+	{
+		int i = amps_leg_of_callref(callref, &trans);
+
+		if (i >= 0 && trans->leg[1].callref) {
+			if (trans_task_state(trans) == TRANS_CALL && (trans->leg[i].state == LEG_SETUP || trans->leg[i].state == LEG_ACTIVE || trans->leg[i].state == LEG_NONE))
+				return;
+			call_up_release(callref, cause);
+			leg_released(trans, i);
+			return;
+		}
+	}
+
 	for (sender = sender_head; sender; sender = sender->next) {
 		amps = (amps_t *) sender;
 		/* search transaction for this callref */
@@ -2345,6 +2483,16 @@ void call_down_release(int callref, int cause)
 	transaction_t *trans;
 
 	LOGP(DAMPS, LOGL_INFO, "Call has been released by network, releasing call.\n");
+
+	/* a call of a mobile that has two: the mobile goes on with the other one */
+	{
+		int i = amps_leg_of_callref(callref, &trans);
+
+		if (i >= 0 && trans->leg[1].callref && trans_task_state(trans) == TRANS_CALL) {
+			leg_released(trans, i);
+			return;
+		}
+	}
 
 	for (sender = sender_head; sender; sender = sender->next) {
 		amps = (amps_t *) sender;
@@ -5816,6 +5964,11 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 		return trans;
 	case TRANS_CALL_DIGITS_REQUEST_SEND:
 		trans->o8_end = get_time();
+		/* the flash waits for its called address until an answer is due */
+		if (trans->flash_pending) {
+			osmo_timer_setup(&trans->flash_answer_timer, flash_answer_timeout, trans);
+			osmo_timer_schedule(&trans->flash_answer_timer, (int)o8_reply_time(), (int)((o8_reply_time() - (int)o8_reply_time()) * 1e6));
+		}
 		/* Send Called-Address sent - wait for response
 		 * Per TIA/EIA-553-A: Mobile responds with Called Address message
 		 * containing dialed digits. Response handled in amps_rx_recc().
