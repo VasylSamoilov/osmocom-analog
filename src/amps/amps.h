@@ -292,6 +292,15 @@ int amps_send_called_address(const char *number);
 /* TEST ONLY (--flash-test, see amps.c flash_test) */
 int amps_flash_test_set(const char *list);
 int amps_flash_test_burst(const char *number, double seconds);
+/* the calls of a mobile station (transaction.h struct amps_leg) */
+const char *leg_state_name(enum leg_state state);
+int amps_leg_callref(transaction_t *trans, int i);
+int amps_leg_of_callref(int callref, transaction_t **transp);
+void amps_leg_set(transaction_t *trans, int i, enum leg_state state);
+int amps_leg_add(transaction_t *trans, int callref, enum leg_origin origin, enum leg_state state, const char *number);
+void amps_leg_clear(transaction_t *trans, int i, int cause);
+void amps_legs_mix_down(transaction_t *trans, const sample_t *a, const sample_t *b, sample_t *out, int n);
+void amps_legs_up_audio(transaction_t *trans, sample_t *spl);
 int amps_maintenance(const char *number);
 int amps_silent_page(const char *number);
 int amps_change_power_order(const char *number, int level);
