@@ -137,6 +137,18 @@ static int debug = 0;
 #include "dsp.h"
 #include "telegramm.h"
 
+/* The level demodulator (SDR) decided a bit by the sign of the demodulated frequency: a carrier
+ * offset is DC there, and from ~1 kHz (0.4 of the 2.5 kHz deviation) the zero crossings were lost
+ * - nothing decoded, even at 30 dB, so an uncalibrated SDR never got a first telegram. NRZ has low
+ * frequencies of its own (runs of equal bits): no high pass. Instead a slicer: the high and the low
+ * level follow the samples above and below the decision level, which is their middle - the
+ * offset, whatever the bits' mean. */
+#define FSK_SLICE_BITS	16.0
+/* the slicer's level is used only where it is the offset, not its jitter in the noise: below 0.2 of
+ * the deviation 0, from 0.4 all of it, linear between */
+#define FSK_SLICE_FROM	0.2
+#define FSK_SLICE_FULL	0.4
+
 int fsk_fm_init(fsk_fm_demod_t *fsk, cnetz_t *cnetz, int samplerate, double bitrate, enum demod_type demod)
 {
 	int len, half;
@@ -173,6 +185,8 @@ int fsk_fm_init(fsk_fm_demod_t *fsk, cnetz_t *cnetz, int samplerate, double bitr
 	fsk->bit_buffer_len = len;
 	fsk->bit_buffer_half = half;
 	fsk->bits_per_sample = bitrate / (double)samplerate;
+	/* the slicer (FSK_DEMOD_LEVEL): high and low follow within ~4 bits */
+	fsk->slice_a = fsk->bits_per_sample / FSK_SLICE_BITS;
 
 	fsk->speech_size = samplerate * 60 / bitrate + 10; /* 60 bits duration, add 10 to be safe */
 	fsk->speech_buffer = calloc(fsk->speech_size, sizeof(fsk->speech_buffer[0]));
@@ -492,8 +506,15 @@ static inline void find_change_level(fsk_fm_demod_t *fsk)
 	int change_positive = -1;
 	sample_t s;
 
-	/* get bit in the middle of the buffer */
+	/* get bit in the middle of the buffer, against the slicer's level (the carrier offset) */
 	s = fsk->bit_buffer_spl[(fsk->bit_buffer_pos + fsk->bit_buffer_half) % fsk->bit_buffer_len];
+	{
+		double dev = fsk->cnetz->fsk_deviation, m = fabs(fsk->slice), w;
+
+		w = (dev > 0.0) ? (m / dev - FSK_SLICE_FROM) / (FSK_SLICE_FULL - FSK_SLICE_FROM) : 1.0;
+		if (w > 0.0)
+			s -= fsk->slice * ((w < 1.0) ? w : 1.0);
+	}
 
 	/* just sample first bit in distributed mode */
 	if (fsk->cnetz->dsp_mode == DSP_MODE_SPK_V && fsk->bit_count == 0) {
@@ -565,6 +586,12 @@ void fsk_fm_demod(fsk_fm_demod_t *fsk, sample_t *samples, int length)
 		/* samples == NULL, if no processing is wanted, then just count bit time */
 		if (samples) {
 			fsk->block_left = length - 1 - i;
+			/* the slicer's levels (FSK_SLICE_BITS) */
+			if (samples[i] > fsk->slice)
+				fsk->slice_hi += fsk->slice_a * (samples[i] - fsk->slice_hi);
+			else
+				fsk->slice_lo += fsk->slice_a * (samples[i] - fsk->slice_lo);
+			fsk->slice = (fsk->slice_hi + fsk->slice_lo) / 2.0;
 			fsk->bit_buffer_spl[fsk->bit_buffer_pos++] = samples[i];
 			if (fsk->bit_buffer_pos == fsk->bit_buffer_len)
 				fsk->bit_buffer_pos = 0;

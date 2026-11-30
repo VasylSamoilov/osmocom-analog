@@ -32,6 +32,9 @@ typedef struct fsk_fm_demod {
 						 * telegram's end within it: the received offset's window) */
 	int		bit_buffer_pos;		/* current position to write next sample */
 	double		level_threshold;	/* threshold for detection of next level change */
+	double		slice_hi, slice_lo;	/* the level demodulator's high and low levels, tracked */
+	double		slice;			/* its decision level: their middle (a carrier offset's DC) */
+	double		slice_a;		/* tracking per sample (~4 bits) */
 	double		bits_per_sample;	/* duration of one sample in bits */
 	double		next_bit;		/* count time to detect bits */
 	int		bit_count;		/* counts bits, to match 4 bits at distributed signaling */
