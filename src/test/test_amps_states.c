@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <stdbool.h>
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
@@ -296,6 +297,40 @@ static void test_flash_order_wait(void)
 	CHECK(trans->state == TRANS_CALL, "the tone came on while it was sent: sent to its end");
 	sample_clock_advance(38400, 96000);
 	amps_rx_signaling_tone(vc, 0, 1.0);
+
+	/* the fast detector's gate (amps_rx_st_gate()): an order waits while it is open; a gate the
+	 * slow detector never confirms (a blip) lets it go when it closes, no flash */
+	trans->flash_pending = 0;
+	amps_rx_st_gate(vc, 1);
+	CHECK(amps_audit_order(NUMBER) == 0, "audit taken while the gate is open");
+	send_frames();
+	CHECK(trans->state == TRANS_CALL_AUDIT && !went_through[TRANS_CALL_AUDIT_SEND] && vc->dsp_mode == DSP_MODE_AUDIO_RX_AUDIO_TX,
+		"it waits for the gate");
+	sample_clock_advance(7680, 96000);	/* 80 ms */
+	amps_rx_st_gate(vc, 0);
+	CHECK(vc->dsp_mode == DSP_MODE_AUDIO_RX_FRAME_TX, "the gate closes, the slow detector never saw the tone: it goes");
+	send_frames();
+	CHECK(went_through[TRANS_CALL_AUDIT_SEND] && trans->state == TRANS_CALL && !trans->flash_pending, "sent, no flash");
+
+	/* both: it goes when both are off */
+	amps_rx_st_gate(vc, 1);
+	CHECK(amps_audit_order(NUMBER) == 0, "audit taken while the gate is open");
+	send_frames();
+	amps_rx_signaling_tone(vc, 1, 1.0);
+	amps_rx_st_gate(vc, 0);
+	CHECK(trans->state == TRANS_CALL_AUDIT && vc->dsp_mode == DSP_MODE_AUDIO_RX_AUDIO_TX,
+		"the gate closes, the slow detector still shows the tone: it waits");
+	sample_clock_advance(38400, 96000);
+	amps_rx_signaling_tone(vc, 0, 1.0);
+	CHECK(vc->dsp_mode == DSP_MODE_AUDIO_RX_FRAME_TX, "the slow detector's tone off: it goes");
+	send_frames();
+	CHECK(went_through[TRANS_CALL_AUDIT_SEND] && trans->state == TRANS_CALL, "sent, back to the call");
+
+	/* a gate without SAT is not taken (553-A 3.6.4) */
+	trans->sat_detected = 0;
+	amps_rx_st_gate(vc, 1);
+	CHECK(!trans->st_gate, "no gate without SAT");
+	trans->sat_detected = 1;
 }
 
 /* The phone takes the first repeat of the voice channel designation it decodes and comes over; the
@@ -747,6 +782,241 @@ static void test_flash_called_address(void)
 	vc->state = STATE_IDLE;
 }
 
+/*
+ * The phone's flash through the DSP of a voice channel: SAT (5970 Hz) always, the signaling tone
+ * (10 kHz) for 400 ms (553-A 2.6.4.4, PDF p.75 [printed 59]), a little noise; the samples go to
+ * sender_receive() in blocks of 1 ms on the sample clock. The FVC is the frame encoder, a frame
+ * (1032 bits, 103.2 ms) taken when the one before is out. An order "reaches the phone" when its
+ * first word does: on air FLASH_TX_LATENCY later (the SDR's TX buffer, -b 50 ms), plus the dotting,
+ * sync and the word (152 bits). If that is while the phone sends its signaling tone, the phone ends
+ * the flash at once (the tone off) and the flash is not valid ("killed").
+ */
+#define FLASH_RATE		96000
+#define FLASH_BLOCK		96		/* 1 ms */
+#define FLASH_TX_LATENCY	0.050
+#define FLASH_WORD1_START	(112.0 / 10000.0)	/* dotting 101 + sync 11 */
+#define FLASH_WORD1_END		(152.0 / 10000.0)	/* + the word, 40 bits */
+#define FLASH_ST_LENGTH		0.400
+
+struct flash_run {
+	int killed;		/* an order's first word reached the phone during its tone */
+	int valid;		/* the base station took a flash (the slow detector, flash_pending) */
+	int orders;		/* orders started */
+	int orders_in_gate;	/* orders started while the fast detector showed the tone */
+	double first_order;	/* the first order's start, after the tone's start */
+	double slow_onset;	/* the slow detector's tone on, after the tone's start (-1: never) */
+	double gate_onset;	/* the fast detector's (amps->fast_st_detected), after the tone's start */
+};
+
+static double flash_gauss(void)
+{
+	double u1 = (random() + 1.0) / 2147483649.0, u2 = random() / 2147483648.0;
+
+	return sqrt(-2.0 * log(u1)) * cos(2.0 * M_PI * u2);
+}
+
+/* a voice channel with a call, its DSP, SAT received; the tone [st_on, st_on + st_len) (the phone
+ * ends it at a kill), orders: audits at audit_first + k * audit_period (period 0: one) until end */
+static void flash_run(double st_on, double st_len, double audit_first, double audit_period, double end, struct flash_run *r)
+{
+	const double sat_amp = 2000.0 / 2900.0, st_amp = 8000.0 / 2900.0, noise = 0.05 * 8000.0 / 2900.0;
+	amps_t *d = calloc(1, sizeof(*d));
+	transaction_t *t;
+	sample_t spl[FLASH_BLOCK];
+	char bits[2000];
+	uint32_t min1;
+	uint16_t min2;
+	sender_t *head_saved = sender_head;
+	double t0, now, st_off = st_on + st_len, next_audit = audit_first, tx_free = 0.0;
+	double sat_phase = random() / 2147483648.0 * 2.0 * M_PI, st_phase = random() / 2147483648.0 * 2.0 * M_PI;
+	int i, msg_active = 0;
+
+	memset(r, 0, sizeof(*r));
+	r->slow_onset = r->gate_onset = -1.0;
+	d->sender.samplerate = FLASH_RATE;
+	d->sender.kanal = "357";
+	display_measurements_init(&d->sender.dispmeas, FLASH_RATE, d->sender.kanal);
+	d->chan_type = CHAN_TYPE_VC;
+	d->sat = 0;
+	d->si.vmac = 4;
+	init_samplerate(&d->sender.srstate, 8000.0, (double)FLASH_RATE, 3400.0);
+	init_emphasis(&d->estate, FLASH_RATE, CUT_OFF_EMPHASIS_DEFAULT, AMPS_RX_DC_CUT_OFF, CUT_OFF_LOWPASS_DEFAULT);
+	init_emphasis(&d->estate_rx, 8000, CUT_OFF_EMPHASIS_DEFAULT, CUT_OFF_HIGHPASS_DEFAULT, CUT_OFF_LOWPASS_DEFAULT);
+	iir_notch_init(&d->rx_notch_filter, 6000.0, FLASH_RATE, 2, 10.0);
+	iir_highpass_init(&d->rx_hpf, 300.0, FLASH_RATE, 1);
+	iir_highpass_init(&d->rx_voice_hpf, 300.0, 8000, 2);
+	iir_lowpass_init(&d->rx_voice_lpf, 3400.0, 8000, 2);
+	if (dsp_init_sender(d, 0) < 0) {
+		printf("dsp_init_sender failed\n");
+		exit(1);
+	}
+	sender_head = &d->sender;
+	amps_number2min(NUMBER, &min1, &min2);
+	t = create_transaction(d, TRANS_CALL, min1, min2, 0, 0, 0, 0, 357);
+	t->sat_detected = 1;
+	amps_set_dsp_mode(d, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
+
+	t0 = get_time();
+	for (now = 0.0; now < end; now = get_time() - t0) {
+		/* the network's orders */
+		if (next_audit >= 0.0 && now >= next_audit) {
+			amps_audit_order(NUMBER);
+			next_audit = (audit_period > 0.0) ? next_audit + audit_period : -1.0;
+		}
+		/* the FVC: the next frame when the one before is out */
+		if (d->dsp_mode == DSP_MODE_AUDIO_RX_FRAME_TX && now >= tx_free) {
+			if (amps_encode_frame_fvc(d, bits) == 0) {
+				tx_free = now + strlen(bits) / 10000.0;
+				if (!msg_active) {
+					double w0 = now + FLASH_TX_LATENCY + FLASH_WORD1_START, w1 = now + FLASH_TX_LATENCY + FLASH_WORD1_END;
+
+					if (!r->orders)
+						r->first_order = now - st_on;
+					r->orders++;
+					if (d->fast_st_detected)
+						r->orders_in_gate++;
+					if (w0 < st_off && w1 > st_on) {
+						r->killed = 1;
+						/* the phone ends the flash, it processes the order */
+						if (w1 < st_off)
+							st_off = (w1 > st_on) ? w1 : st_on;
+					}
+				}
+				msg_active = 1;
+			} else
+				msg_active = 0;
+		} else if (d->dsp_mode != DSP_MODE_AUDIO_RX_FRAME_TX)
+			msg_active = 0;
+		/* the phone */
+		for (i = 0; i < FLASH_BLOCK; i++) {
+			double ts = now + (double)i / FLASH_RATE;
+
+			spl[i] = sat_amp * sin(sat_phase) + noise * flash_gauss();
+			sat_phase += 2.0 * M_PI * 5970.0 / FLASH_RATE;
+			if (ts >= st_on && ts < st_off)
+				spl[i] += st_amp * sin(st_phase);
+			st_phase += 2.0 * M_PI * 10000.0 / FLASH_RATE;
+		}
+		sample_clock_advance(FLASH_BLOCK, FLASH_RATE);
+		sender_receive(&d->sender, spl, FLASH_BLOCK, NAN);
+		osmo_timers_prepare();
+		osmo_timers_update();
+		if (d->trans_list != t)
+			break;	/* released */
+		if (r->slow_onset < 0.0 && t->st_start_time != 0.0)
+			r->slow_onset = t->st_start_time - t0 - st_on;
+		if (r->gate_onset < 0.0 && d->fast_st_detected)
+			r->gate_onset = get_time() - t0 - st_on;
+		if (t->flash_pending)
+			r->valid = 1;
+	}
+
+	while (d->trans_list)
+		destroy_transaction(d->trans_list);
+	dsp_cleanup_sender(d);
+	free(d);
+	sender_head = head_saved;
+}
+
+/* Audits every 150 ms (as on air 2026-11-30) and a flash at a random time: how many flashes an
+ * order kills, how many the base station takes; then one audit at a random time around a flash
+ * (normal traffic: an audit every 5 s, the kill probability is that fraction times 1.9 s / 5 s);
+ * a blip of the tone (80 ms, the fast detector sees it, the slow one does not): the order waits
+ * and goes when it ends, no flash. */
+static void test_flash_dsp(void)
+{
+	struct flash_run r;
+	int n, k, killed, valid, orders_in_gate, gate_n, slow_n;
+	double gate_sum, gate_max, slow_sum, slow_min, slow_max;
+	const int trials = 200;
+	int saved_loglevel = loglevel;
+
+	printf("A flash through the DSP while the network sends orders\n");
+	sample_clock_set_start(3000.0);
+	sample_clock_start();
+	loglevel = LOGL_ERROR;
+	srandom(21);
+
+	killed = valid = orders_in_gate = gate_n = slow_n = 0;
+	gate_sum = gate_max = slow_sum = slow_max = 0.0;
+	slow_min = 99.0;
+	for (n = 0; n < trials; n++) {
+		double on = 0.8 + random() / 2147483648.0 * 0.15;
+
+		flash_run(on, FLASH_ST_LENGTH, 0.5 + random() / 2147483648.0 * 0.15, 0.150, on + 1.0, &r);
+		killed += r.killed;
+		valid += r.valid;
+		orders_in_gate += r.orders_in_gate;
+		if (r.gate_onset >= 0.0) {
+			gate_n++;
+			gate_sum += r.gate_onset;
+			if (r.gate_onset > gate_max)
+				gate_max = r.gate_onset;
+		}
+		if (r.slow_onset >= 0.0) {
+			slow_n++;
+			slow_sum += r.slow_onset;
+			if (r.slow_onset > slow_max)
+				slow_max = r.slow_onset;
+			if (r.slow_onset < slow_min)
+				slow_min = r.slow_onset;
+		}
+	}
+	printf("  FLASHSTAT audits every 150 ms: %d of %d flashes killed, %d taken by the base station; tone seen by the fast detector in %d (mean %.0f ms, max %.0f ms), by the slow one in %d (%.0f..%.0f ms, mean %.0f ms); orders started in the gate %d\n",
+		killed, trials, valid, gate_n, gate_n ? gate_sum / gate_n * 1000.0 : 0.0, gate_max * 1000.0,
+		slow_n, slow_n ? slow_min * 1000.0 : 0.0, slow_max * 1000.0, slow_n ? slow_sum / slow_n * 1000.0 : 0.0, orders_in_gate);
+	CHECK(orders_in_gate == 0, "no order starts while the fast detector shows the tone");
+	CHECK(killed <= trials * 85 / 100, "audits every 150 ms: at most 85 % of flashes killed");
+	CHECK(valid >= trials / 5, "audits every 150 ms: at least 20 % of flashes taken");
+
+	/* one audit from 0.2 s before to 0.5 s after the start of the tone (an order outside cannot
+	 * reach the phone during it) */
+	killed = valid = slow_n = gate_n = 0;
+	slow_sum = slow_max = gate_sum = gate_max = 0.0;
+	slow_min = 99.0;
+	for (n = 0; n < 2 * trials; n++) {
+		double on = 0.8 + random() / 2147483648.0 * 0.15;
+
+		flash_run(on, FLASH_ST_LENGTH, on - 0.2 + random() / 2147483648.0 * 0.7, 0.0, on + 1.0, &r);
+		killed += r.killed;
+		valid += r.valid;
+		if (!r.killed && r.slow_onset >= 0.0) {
+			slow_n++;
+			slow_sum += r.slow_onset;
+			if (r.slow_onset > slow_max)
+				slow_max = r.slow_onset;
+			if (r.slow_onset < slow_min)
+				slow_min = r.slow_onset;
+		}
+		if (!r.killed && r.gate_onset >= 0.0) {
+			gate_n++;
+			gate_sum += r.gate_onset;
+			if (r.gate_onset > gate_max)
+				gate_max = r.gate_onset;
+		}
+	}
+	printf("  FLASHSTAT one audit within 0.7 s of a flash: %d of %d killed, %d taken; an audit every 5 s: %.1f %% of flashes killed\n",
+		killed, 2 * trials, valid, (double)killed / (2 * trials) * 0.7 / 5.0 * 100.0);
+	printf("  FLASHSTAT the whole tone (not killed): the slow detector sees it in %d, %.0f..%.0f ms (mean %.0f ms), the fast one in %d (mean %.0f ms, max %.0f ms)\n",
+		slow_n, slow_n ? slow_min * 1000.0 : 0.0, slow_max * 1000.0, slow_n ? slow_sum / slow_n * 1000.0 : 0.0,
+		gate_n, gate_n ? gate_sum / gate_n * 1000.0 : 0.0, gate_max * 1000.0);
+	CHECK((double)killed / (2 * trials) * 0.7 / 5.0 < 0.04, "an audit every 5 s: fewer than 4 % of flashes killed");
+
+	/* a blip: the audit 70 ms into it (the fast detector has seen it) */
+	k = 0;
+	for (n = 0; n < 20; n++) {
+		double on = 0.8 + random() / 2147483648.0 * 0.15;
+
+		flash_run(on, 0.080, on + 0.070, 0.0, on + 1.0, &r);
+		if (!r.killed && r.orders == 1 && r.first_order >= 0.080 && r.first_order < 0.200 && !r.valid && r.slow_onset < 0.0)
+			k++;
+	}
+	printf("  FLASHSTAT an 80 ms blip, the audit 70 ms into it: %d of 20 held to its end and sent, no flash\n", k);
+	CHECK(k == 20, "a blip: the order waits for its end, then goes; no flash");
+
+	loglevel = saved_loglevel;
+}
+
 int main(void)
 {
 	dsp_init();
@@ -761,6 +1031,7 @@ int main(void)
 	test_busy();
 	test_flash_order_wait();
 	test_flash_called_address();
+	test_flash_dsp();
 	test_state_names();
 	test_control_fifo();
 	test_sat_before_assignment();

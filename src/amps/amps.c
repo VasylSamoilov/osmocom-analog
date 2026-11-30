@@ -1532,9 +1532,15 @@ static void fvc_order_resume(amps_t *amps, transaction_t *trans, enum amps_trans
  * flash shall be terminated immediately and the order shall be processed. Flashes so terminated
  * are not considered valid." On air (2026-11-30) audit orders back to back while the user pressed
  * SEND: no flash came at all. The ST is on for a flash (400 ms) or a release (1.8 s); the order goes
- * when it ends (amps_rx_signaling_tone()). One whose message has started when the ST comes on is
- * sent to its end: the ST is detected some 130 ms after the phone turns it on (on air: 0.27 s of a
- * 0.4 s flash), an order lasts 103 ms (11 words), it was received before the ST was seen.
+ * when it ends. Two detectors show it: the slow one (amps_rx_signaling_tone(), 6 blocks of 66.7 ms:
+ * measured 355-422 ms after the phone turns the tone on, so most of a flash) times and classifies
+ * it; the fast one (the gate, amps_rx_st_gate(), 2 blocks of 20 ms: mean 36 ms, at most 46) only holds the
+ * orders. The order goes when both are off; a gate the slow detector never confirms (a blip) lets
+ * the order go when it closes. One whose message has started is sent to its end; the order that
+ * still ends a flash is one started up to 65 ms before the tone (the SDR's TX buffer, -b 50 ms, and
+ * the dotting, sync and first word, 15 ms) to the gate's onset after it (at most 46 ms). Measured
+ * (test_amps_states, the DSP): audits every 150 ms killed 200 of 200 flashes with the slow detector
+ * alone, 137 of 200 with the gate; an audit every 5 s 8.5 % of flashes against 1.7 %.
  * Returns 1 when the order waits (the FVC goes back to voice until then).
  */
 static int fvc_order_hold(amps_t *amps, transaction_t *trans)
@@ -1543,7 +1549,7 @@ static int fvc_order_hold(amps_t *amps, transaction_t *trans)
 	if (flash_test.burst_until != 0.0)
 		return 0;
 	if (!fvc_order_state(trans->state) || fvc_order_sending(trans->state)
-	 || trans_task_state(trans) != TRANS_CALL || trans->st_start_time == 0.0)
+	 || trans_task_state(trans) != TRANS_CALL || (trans->st_start_time == 0.0 && !trans->st_gate))
 		return 0;
 	if (!trans->order_held)
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Order waits: the phone sends its signaling tone (a flash, 553-A 2.6.4.4: an order would end it)\n");
@@ -1552,16 +1558,48 @@ static int fvc_order_hold(amps_t *amps, transaction_t *trans)
 	return 1;
 }
 
-/* the ST is off: an order waiting for it goes */
+/* the ST is off (both detectors): an order waiting for it goes */
 static void fvc_order_release_hold(amps_t *amps, transaction_t *trans)
 {
-	if (!trans->order_held)
+	if (!trans->order_held || trans->st_gate || trans->st_start_time != 0.0)
 		return;
 	trans->order_held = 0;
 	if (!fvc_order_state(trans->state))
 		return;
 	LOGP_CHAN(DAMPS, LOGL_INFO, "The signaling tone is off, the order that waited goes\n");
 	amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_FRAME_TX, 0);
+}
+
+/* the fast ST detector runs as the gate of the orders in the conversation only (dsp.c) */
+int amps_st_gate_wanted(amps_t *amps)
+{
+	transaction_t *trans = amps->trans_list;
+
+	return trans && trans_task_state(trans) == TRANS_CALL;
+}
+
+/* the fast ST detector: the tone on holds the orders not started yet (fvc_order_hold()); off,
+ * they go unless the slow detector still shows it. As amps_rx_signaling_tone(): a tone without SAT
+ * is not taken (553-A 3.6.4). */
+void amps_rx_st_gate(amps_t *amps, int tone)
+{
+	transaction_t *trans = amps->trans_list;
+
+	if (!trans)
+		return;
+	if (tone) {
+		if (trans_task_state(trans) != TRANS_CALL || !trans->sat_detected)
+			return;
+		LOGP_CHAN(DAMPS, LOGL_DEBUG, "Signaling tone seen by the fast detector: orders wait\n");
+		trans->st_gate = 1;
+		return;
+	}
+	if (!trans->st_gate)
+		return;
+	trans->st_gate = 0;
+	LOGP_CHAN(DAMPS, LOGL_DEBUG, "Signaling tone off for the fast detector%s\n",
+		(trans->st_start_time == 0.0) ? " (the slow one did not see it)" : "");
+	fvc_order_release_hold(amps, trans);
 }
 
 /* the tasks an order may interrupt: ringing_only for one the mobile ignores while waiting for
