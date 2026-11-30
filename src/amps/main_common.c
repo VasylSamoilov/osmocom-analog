@@ -1436,8 +1436,9 @@ int main_amps_tacs(const char *name, int argc, char *argv[], const char *toneset
 	if (jtacs)
 		sid = 1;
 
-	/* override default */
-	dsp_samplerate = 96000;
+	/* override default: 48 kHz holds the channel (2 * (8 + 10) kHz, TACS 2 * (9.5 + 9.5) kHz),
+	 * the bit windows lie between the samples (dsp.c) */
+	dsp_samplerate = 48000;
 
 	main_mobile_init("0123456789", number_lengths, number_prefixes, NULL, toneset);
 
