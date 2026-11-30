@@ -1287,7 +1287,7 @@ Row format: PAGE | SECTION | REQUIREMENT | DECODED | ENCODED | ACTED-ON | COMMAN
 95 | 3.6.2.2 | Page: send MS control message (§3.7.1.1); home 1- or 2-word, roaming 2-word | N-A | Y | Y | Y | IMPLEMENTED | word1_abbreviated_address_word frame.c:162 (1-word page) + abbreviated_address_word frame.c:654 (2-word); page logic amps.c (PAGE_TRIES/PAGE_TO amps.c)
 95 | 3.6.2.3 | Order: 2-word MS control message carries orders/confirmations (§3.7.1.2) | N-A | Y | Y | Y | IMPLEMENTED | ORDER(5)+ORDQ(3) fields frame.c:181-182; order codes pinned amps.c:69-71; tx_focc_order/ordq amps.h:169-170
 95 | 3.6.2.3 | Order: Abbreviated Alert | N-A | Y | Y | Y | IMPLEMENTED | TRANS_CALL_ABB_ALERT (Order 1 ORDQ=1) transaction.h:40; amps_abbreviated_alert() amps.h:272; FIFO abbalert main_common.c:53
-95 | 3.6.2.3 | Order: Audit | N-A | Y | Y | Y | IMPLEMENTED | TRANS_CALL_AUDIT (Order 2) transaction.h:26; amps_audit_order() amps.h:270; FIFO audit main_common.c:70
+95 | 3.6.2.3 | Order: Audit | N-A | Y | Y | Y | IMPLEMENTED | TRANS_CALL_AUDIT (Order 7 = 00111, Table 3.7.1-1); amps_audit_order() amps.h:270; FIFO audit main_common.c:70
 95 | 3.6.2.3 | Order: Base Station Challenge order confirmation | partial | Y | partial | N | DECODE-ONLY | word3_base_station_challenge_order_confirmation_word frame.c:246 (defined); auth challenge flow not run
 95 | 3.6.2.3 | Order: Local control (Order 30) | N-A | Y | Y | Y | IMPLEMENTED | TRANS_CALL_LOCAL_CONTROL transaction.h:48-49; amps_local_control() amps.h:283
 95 | 3.6.2.3 | Order: Message Waiting (Order 5) | N-A | Y | Y | Y | IMPLEMENTED | TRANS_CALL_MWI transaction.h:32-33; FIFO order main_common.c
@@ -1538,7 +1538,7 @@ Each row: ORDER(binary) ORDQ MSG_TYPE | Function | status vs src/amps/.
 108 | T3.7.1-1 | 00100/000/00000 Reorder | partial | Y | Y | Y | IMPLEMENTED | `reorder` Order 4 (main_common.c:55); TRANS_CALL_REORDER (transaction.h:30)
 108 | T3.7.1-1 | 00101/000/XXXXX Message Waiting (Type field = # of msgs) | partial | Y | Y | Y | IMPLEMENTED | `mwi,<number>,<count>` Order 5, ORDQ 0 (amps_mwi()); MSG_TYPE carries count
 108 | T3.7.1-1 | 00110/000/00000 Stop Alert | partial | Y | Y | Y | IMPLEMENTED | `stopalert` Order 6 (main_common.c:58); TRANS_CALL_STOP_ALERT (transaction.h:34)
-108 | T3.7.1-1 | 00111/000/00000 Audit | partial | Y | Y | Y | IMPLEMENTED | `audit` Order 2 (main_common.c:71); amps_audit_order() (amps.h:270); TRANS_CALL_AUDIT
+108 | T3.7.1-1 | 00111/000/00000 Audit | partial | Y | Y | Y | IMPLEMENTED | `audit` Order 7; amps_audit_order() (amps.h:270); TRANS_CALL_AUDIT
 108 | T3.7.1-1 | 01000/000/00000 Send Called-address | partial | Y | Y | Y | IMPLEMENTED | `digits,<number>` Order 8 (main_common.c:59) requests dialed digits
 108 | T3.7.1-1 | 01001/000/00000 Intercept | partial | Y | Y | Y | IMPLEMENTED | `intercept` Order 9 (main_common.c:60)
 108 | T3.7.1-1 | 01010/000/00000 Maintenance | partial | Y | Y | Y | IMPLEMENTED | `maintenance` Order 10 (main_common.c:61); silentpage uses it

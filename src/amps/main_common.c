@@ -756,7 +756,7 @@ static void amps_myhandler(void)
 			} else if (strcasecmp(cmd, "maintenance") == 0) {
 				/* Parse: maintenance,number
 				 * Send Maintenance Order (Order 10, ORDQ=0)
-				 * Silent test - mobile confirms with ST but doesn't ring
+				 * the mobile confirms with ST and waits for its user's answer (2.6.4.4)
 				 * Requirements: 11.1, 11.2, 11.3, 11.4
 				 */
 				number = strsep(&p, ",");
@@ -869,7 +869,7 @@ static void amps_myhandler(void)
 					fprintf(stderr, "Alert With TCI failed: %d\n", rc);
 			} else if (strcasecmp(cmd, "esn") == 0) {
 				/* Parse: esn,number
-				 * Send Serial Number Request (Order 15, ORDQ=0)
+				 * Send Serial Number Request (Order 15, ORDQ=1; Table 3.7.1-1 p.109)
 				 * Requests mobile to send its ESN for verification
 				 * Requirements: 15.1, 15.2, 15.3, 15.4
 				 */

@@ -2554,8 +2554,9 @@ struct amps_table4_def {
 	{ "10101", "001", "00000", "SSD Update Order Confirmation with success indication" },
 	{ "10111", "000", "00000", "Message Encryption Mode Order Confirmation with disable indication" },
 	{ "10111", "001", "00000", "Message Encryption Mode Order Confirmation with enable indication" },
-	/* Handoff Order (ORDER=14) - analog voice channel handoff */
-	{ "01110", "000", "00000", "Handoff" },
+	/* (no "Handoff" order: 553-A's handoff is the mobile station control message's word 1 with
+	 * SCC != 11, its VMAC and CHAN, without an ORDER field (3.7.2.1, PDF p.121 [105]); 01110/000/
+	 * 00000 is not in Table 3.7.1-1, reserved) */
 	/* Reserved entries for completeness */
 	{ "01111", "100", "00000", "Reserved (Parameter Update)" },
 	/* Power-up Registration (ORDER=13, ORDQ=3, MSG_TYPE=2) - some phones use this */
