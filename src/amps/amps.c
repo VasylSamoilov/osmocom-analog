@@ -1800,6 +1800,7 @@ void amps_rx_signaling_tone(amps_t *amps, int tone, double quality)
 	case TRANS_CALL_MT_ALERT_CONFIRM:
 		if (tone) {
 			osmo_timer_del(&trans->timer);
+			trans->info_ordq = 0;	/* an alertcri / alerttci is confirmed */
 			/* a recall: its call is up already, the held party is not told the mobile rings */
 			if (!trans->recall)
 				call_up_alerting(trans->callref);
@@ -3099,6 +3100,7 @@ int amps_flash_with_info(const char *number, const char *message, int pi, int si
 	amps->tx_fvc_flashinfo[sizeof(amps->tx_fvc_flashinfo) - 1] = '\0';
 	amps->tx_fvc_flashinfo_pi = pi;
 	amps->tx_fvc_flashinfo_si = si;
+	trans->info_ordq = 0;	/* characters (553-A), not a CRI/TCI left from before */
 
 	fvc_order_start(amps, trans, TRANS_CALL_FLASH_INFO);
 
@@ -3267,7 +3269,7 @@ int amps_flash_with_cri(const char *number, const char *cri_data)
 	/* Set order parameters */
 	trans->chan = 0;
 	trans->msg_type = 0;
-	trans->ordq = 1;       /* ORDQ=1 for CRI */
+	trans->info_ordq = 1;  /* ORDQ=1 for CRI (TRANS_CALL_FLASH_INFO sends it) */
 	trans->order = 18;     /* Order 18 = Flash With Info */
 
 	/* Set transaction state to trigger FVC transmission */
@@ -3336,7 +3338,7 @@ int amps_flash_with_tci(const char *number, const char *tci_data)
 	/* Set order parameters */
 	trans->chan = 0;
 	trans->msg_type = 0;
-	trans->ordq = 2;       /* ORDQ=2 for TCI */
+	trans->info_ordq = 2;  /* ORDQ=2 for TCI (TRANS_CALL_FLASH_INFO sends it) */
 	trans->order = 18;     /* Order 18 = Flash With Info */
 
 	/* Set transaction state to trigger FVC transmission */
@@ -3420,7 +3422,7 @@ int amps_alert_with_cri(const char *number, const char *cri_data)
 	/* Set order parameters */
 	trans->chan = 0;
 	trans->msg_type = 0;
-	trans->ordq = 1;       /* ORDQ=1 for CRI */
+	trans->info_ordq = 1;  /* ORDQ=1 for CRI (TRANS_CALL_MT_ALERT sends it) */
 	trans->order = 17;     /* Order 17 = Alert With Info */
 
 	/* Use existing MT_ALERT states which handle ST confirmation */
@@ -3506,7 +3508,7 @@ int amps_alert_with_tci(const char *number, const char *tci_data)
 	/* Set order parameters */
 	trans->chan = 0;
 	trans->msg_type = 0;
-	trans->ordq = 2;       /* ORDQ=2 for TCI */
+	trans->info_ordq = 2;  /* ORDQ=2 for TCI (TRANS_CALL_MT_ALERT sends it) */
 	trans->order = 17;     /* Order 17 = Alert With Info */
 
 	/* Use existing MT_ALERT states which handle ST confirmation */
@@ -6098,15 +6100,16 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 		trans->vmac_grace_count = 75; /* SAT measurements (66.7 ms each, ~5 s) without power adjustment */
 		return NULL;
 	case TRANS_CALL_FLASH_INFO:
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Flash With Info order\n");
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Flash With Info order (ORDQ %d)\n", trans->info_ordq);
 		trans->chan = 0;
 		trans->msg_type = 0;
-		trans->ordq = 0;
+		trans->ordq = trans->info_ordq;	/* 0 characters; 1 CRI, 2 TCI (flashcri / flashtci) */
 		trans->order = 18;  /* Flash With Info */
 		trans_new_state(trans, TRANS_CALL_FLASH_INFO_SEND);
 		return trans;
 	case TRANS_CALL_FLASH_INFO_SEND:
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Flash With Info sent\n");
+		trans->info_ordq = 0;
 		fvc_order_done(amps, trans);
 		return NULL;
 	case TRANS_CALL_PCI_QUERY:
@@ -6455,7 +6458,13 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 		 * the system shall send an Alert order to provide backwards compatibility for
 		 * ANSI EIA/TIA 553 (1989) mobile stations.
 		 */
-		if ((amps->send_callerid || trans->recall) && trans->alert_retry == 1 && trans->caller_id[0]) {
+		if (trans->info_ordq) {
+			/* alertcri / alerttci: Alert With Info with CRI (1) or TCI (2), every try */
+			LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Alert With Info (order 17) with %s (ORDQ %d)\n",
+				  (trans->info_ordq == 1) ? "CRI" : "TCI", trans->info_ordq);
+			trans->ordq = trans->info_ordq;
+			trans->order = 17;
+		} else if ((amps->send_callerid || trans->recall) && trans->alert_retry == 1 && trans->caller_id[0]) {
 			LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Alert With Info (order 17) with caller ID\n");
 			trans->order = 17;
 		} else {

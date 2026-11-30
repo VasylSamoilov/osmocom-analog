@@ -672,9 +672,9 @@ alerttci,&lt;number&gt;,&lt;R1&gt;[,&lt;R2&gt;...]
 </pre>
 
 <p>
-These were meant as Flash With Info (order 18) and Alert With Info (order 17) with ORDQ 1 (CRI) or 2 (TCI).
-553-A defines these orders with ORDQ 0 only, the value mapping is unknown.
-As the code is now, they go out as a plain Flash With Info (with the text of the last flash command) and a plain Alert: ORDQ is set back to 0 when the order is sent.
+They send Flash With Info (order 18) and Alert With Info (order 17) with ORDQ 1 (CRI) or 2 (TCI).
+553-A defines these orders with ORDQ 0 only (Table 3.7.1-1, the other codes reserved), so this is a test of what a phone does with them; the value mapping is unknown.
+alertcri and alerttci ring the phone, also in a call, as an Alert does.
 </p>
 
 <p>

@@ -206,6 +206,35 @@ static void test_ringing_order_back(void)
 	CHECK(trans->state == TRANS_CALL_MT_ANSWER_WAIT, "back to ringing after flash with info");
 }
 
+/* The FIFO test commands flashcri / flashtci / alertcri / alerttci send Flash / Alert With Info with
+ * ORDQ 1 (CRI) / 2 (TCI) - not in 553-A (Table 3.7.1-1, PDF p.108 [92]: ORDQ 000 only, the rest
+ * reserved), a test tool. They were reset to ORDQ 0 by the order's state (alertcri even sent a
+ * plain Alert). A Flash With Info after them is characters again (ORDQ 0). */
+static void test_cri_tci(void)
+{
+	printf("Flash / Alert With Info with CRI / TCI (test commands, ORDQ 1 / 2)\n");
+	setup(TRANS_CALL);
+	CHECK(amps_flash_with_cri(NUMBER, "1234,5678") == 0, "flashcri taken in the call");
+	send_frames();
+	CHECK(vc->tx_fvc_order == 18 && vc->tx_fvc_ordq == 1, "Flash With Info sent with ORDQ 1 (CRI)");
+	CHECK(amps_flash_with_tci(NUMBER, "1111,2222") == 0, "flashtci taken in the call");
+	send_frames();
+	CHECK(vc->tx_fvc_order == 18 && vc->tx_fvc_ordq == 2, "Flash With Info sent with ORDQ 2 (TCI)");
+	CHECK(amps_flash_with_info(NUMBER, "Hi", 0, 3) == 0, "flash with info taken in the call");
+	send_frames();
+	CHECK(vc->tx_fvc_order == 18 && vc->tx_fvc_ordq == 0, "then a Flash With Info with characters: ORDQ 0");
+	setup(TRANS_CALL);
+	CHECK(amps_alert_with_cri(NUMBER, "1234") == 0, "alertcri taken in the call");
+	send_frames();
+	CHECK(vc->tx_fvc_order == 17 && vc->tx_fvc_ordq == 1, "Alert With Info sent with ORDQ 1 (CRI), not a plain Alert");
+	setup(TRANS_CALL);
+	CHECK(amps_alert_with_tci(NUMBER, "1111") == 0, "alerttci taken in the call");
+	send_frames();
+	CHECK(vc->tx_fvc_order == 17 && vc->tx_fvc_ordq == 2, "Alert With Info sent with ORDQ 2 (TCI)");
+	amps_rx_signaling_tone(vc, 1, 1.0);	/* the phone confirms: it rings */
+	CHECK(trans->info_ordq == 0, "confirmed: the next alert is an ordinary one");
+}
+
 static void test_alert_wait(void)
 {
 	printf("The alert not confirmed yet (Waiting for Order)\n");
@@ -1125,6 +1154,7 @@ int main(void)
 	printf("AMPS orders on the voice channel in the tasks of the mobile station\n");
 	test_ringing_answer_during_order();
 	test_ringing_order_back();
+	test_cri_tci();
 	test_alert_wait();
 	test_call();
 	test_busy();
