@@ -57,7 +57,7 @@ int resamp_init(resamp_t *r, int in_rate, int out_rate)
 	return resamp_init_band(r, in_rate, out_rate, RESAMP_PASS * low, RESAMP_STOP * low, RESAMP_ATTEN_DB);
 }
 
-static int design(resamp_t *r, int in_rate, int out_rate, double pass_hz, double stop_hz, double atten);
+static int design(resamp_t *r, int in_rate, int out_rate, double pass_hz, double stop_hz, double atten, int min_taps);
 
 int resamp_init_band(resamp_t *r, int in_rate, int out_rate, double pass_hz, double stop_hz, double atten)
 {
@@ -65,19 +65,52 @@ int resamp_init_band(resamp_t *r, int in_rate, int out_rate, double pass_hz, dou
 		memset(r, 0, sizeof(*r));
 		return -EINVAL;
 	}
-	return design(r, in_rate, out_rate, pass_hz, stop_hz, atten);
+	return design(r, in_rate, out_rate, pass_hz, stop_hz, atten, 0);
+}
+
+/* the filter's own length, or taps (odd) if longer: the same delay for
+ * every band, (taps - 1) / 2 */
+int resamp_init_filter_taps(resamp_t *r, int rate, double pass_hz, double stop_hz, double atten, int taps)
+{
+	if (taps > 0 && !(taps & 1))
+		taps++;
+	return design(r, rate, rate, pass_hz, stop_hz, atten, taps);
+}
+
+/* new band edges for a filter (P = Q = 1) of the same length, its window
+ * kept: no step in the signal, the delay unchanged. -EINVAL (nothing
+ * changed) if the band needs more taps than it has. */
+int resamp_filter_change(resamp_t *r, int rate, double pass_hz, double stop_hz, double atten)
+{
+	resamp_t n;
+	int rc;
+
+	if (r->p != 1 || r->q != 1 || !r->h)
+		return -EINVAL;
+	rc = design(&n, rate, rate, pass_hz, stop_hz, atten, r->taps);
+	if (rc < 0)
+		return rc;
+	if (n.taps != r->taps || n.len != r->len) {
+		resamp_exit(&n);
+		return -EINVAL;
+	}
+	memcpy(r->h, n.h, r->len * sizeof(*r->h));
+	resamp_exit(&n);
+	return 0;
 }
 
 /* P = Q = 1: one output per input, the same Kaiser design */
 int resamp_init_filter(resamp_t *r, int rate, double pass_hz, double stop_hz, double atten)
 {
-	return design(r, rate, rate, pass_hz, stop_hz, atten);
+	return design(r, rate, rate, pass_hz, stop_hz, atten, 0);
 }
 
-static int design(resamp_t *r, int in_rate, int out_rate, double pass_hz, double stop_hz, double atten)
+/* min_taps: at least so many taps, the filter centred in them (zeros each
+ * side: the delay (min_taps - 1) / 2), 0: its own length */
+static int design(resamp_t *r, int in_rate, int out_rate, double pass_hz, double stop_hz, double atten, int min_taps)
 {
 	double beta, fc, dw, sum = 0.0, hi, *h;
-	int g, n, k, taps, ph, j;
+	int g, n, k, taps, ph, j, total, off = 0;
 
 	memset(r, 0, sizeof(*r));
 	if (in_rate <= 0 || out_rate <= 0 || pass_hz <= 0.0 || stop_hz <= pass_hz)
@@ -94,9 +127,14 @@ static int design(resamp_t *r, int in_rate, int out_rate, double pass_hz, double
 	n = (int)ceil((atten - 7.95) / (2.285 * dw)) + 1;
 	if (!(n & 1))
 		n++;
-	r->taps = n;
+	total = n;
+	if (min_taps > n) {
+		total = min_taps;
+		off = (min_taps - n) / 2;
+	}
+	r->taps = total;
 	/* a multiple of P: equal phases; the extra taps are zero */
-	r->len = (n + r->p - 1) / r->p;
+	r->len = (total + r->p - 1) / r->p;
 	taps = r->len * r->p;
 
 	h = calloc(taps, sizeof(*h));
@@ -113,12 +151,12 @@ static int design(resamp_t *r, int in_rate, int out_rate, double pass_hz, double
 		double x = (n > 1) ? 2.0 * k / (n - 1) - 1.0 : 0.0;
 		double w = bessel_i0(beta * sqrt(1.0 - x * x)) / bessel_i0(beta);
 
-		h[k] = sinc * w;
-		sum += h[k];
+		h[k + off] = sinc * w;
+		sum += h[k + off];
 	}
 	/* unity gain at 0 Hz: zero stuffing by P loses P */
 	for (k = 0; k < n; k++)
-		h[k] *= r->p / sum;
+		h[k + off] *= r->p / sum;
 	/* one contiguous row per phase, in the order of the window (oldest
 	 * first): row[ph][len-1-j] = h[j P + ph] */
 	for (ph = 0; ph < r->p; ph++)

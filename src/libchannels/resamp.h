@@ -41,6 +41,14 @@ int resamp_init_band(resamp_t *r, int in_rate, int out_rate, double pass_hz, dou
  * rate, flat to pass_hz, atten from stop_hz on; one output per input
  * (resamp_process() returns 1), delay resamp_delay() */
 int resamp_init_filter(resamp_t *r, int rate, double pass_hz, double stop_hz, double atten);
+/* the same, at least taps long (odd; the filter centred, zeros each side):
+ * the delay (taps - 1) / 2 whatever the band, for a filter whose band
+ * changes (resamp_filter_change()) */
+int resamp_init_filter_taps(resamp_t *r, int rate, double pass_hz, double stop_hz, double atten, int taps);
+/* new band edges for such a filter: the same length, its window (the
+ * samples in it) kept, no step in the signal, the delay unchanged. 0, or
+ * -EINVAL and nothing changed if the band needs more taps than it has. */
+int resamp_filter_change(resamp_t *r, int rate, double pass_hz, double stop_hz, double atten);
 void resamp_exit(resamp_t *r);
 
 /* One input sample; writes 0 or more output samples (at most

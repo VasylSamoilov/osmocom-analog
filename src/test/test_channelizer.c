@@ -834,9 +834,69 @@ out:
 	free(ai); free(aq); free(bi); free(bq);
 }
 
+/* a channel filter of a fixed length (libsdr's linear FM channel filter): a
+ * narrow band padded to the length of the narrowest, the delay the same;
+ * new edges while a tone runs through it: no step in the output */
+static void test_filter_change(void)
+{
+	resamp_t r, nat;
+	int rate = 48000, n = 48000, s, change = 24000, taps;
+	double delay0, peak_step = 0.0, f = 1000.0, amp_after = 0.0, prev_i = 0.0, prev_q = 0.0;
+	sample_t oi, oq;
+
+	printf("Channel filter of a fixed length, new edges while running:\n");
+	if (resamp_init_filter(&nat, rate, 5700.0, 7400.0, 100.0) < 0
+	 || resamp_init_filter_taps(&r, rate, 5700.0, 7400.0, 100.0, 0) < 0) {
+		printf("  init failed\n");
+		failures++;
+		return;
+	}
+	taps = r.taps;
+	check(r.taps == nat.taps, "own length without padding (taps)", r.taps, "");
+	resamp_exit(&nat);
+	delay0 = resamp_delay(&r);
+	/* wider edges, the same length */
+	check(resamp_filter_change(&r, rate, 7700.0, 9400.0, 100.0) == 0 && r.taps == taps
+	      && resamp_delay(&r) == delay0, "wider band: same taps and delay (1 = yes)",
+	      r.taps == taps && resamp_delay(&r) == delay0, "");
+	/* a band that needs more taps is refused, nothing changed */
+	check(resamp_filter_change(&r, rate, 7700.0, 7900.0, 100.0) < 0 && r.taps == taps,
+	      "narrower transition refused (1 = yes)", r.taps == taps, "");
+	resamp_exit(&r);
+	/* padded: a wide band in the length of a narrow one */
+	resamp_init_filter_taps(&r, rate, 9000.0, 11000.0, 100.0, taps);
+	check(r.taps == taps && resamp_delay(&r) == delay0, "padded to the narrow one's length (1 = yes)",
+	      r.taps == taps && resamp_delay(&r) == delay0, "");
+	resamp_exit(&r);
+	/* a 1 kHz tone (in both pass bands): the edges change mid-stream, the
+	 * output's sample-to-sample step stays that of the tone */
+	resamp_init_filter_taps(&r, rate, 5700.0, 7400.0, 100.0, 0);
+	for (s = 0; s < n; s++) {
+		if (s == change)
+			resamp_filter_change(&r, rate, 7700.0, 9400.0, 100.0);
+		resamp_process(&r, cos(2 * M_PI * f * s / rate), sin(2 * M_PI * f * s / rate), &oi, &oq);
+		if (s > 2 * taps) {
+			double d = hypot(oi - prev_i, oq - prev_q);
+
+			if (d > peak_step)
+				peak_step = d;
+		}
+		if (s > change + 2 * taps)
+			amp_after = hypot(oi, oq);
+		prev_i = oi;
+		prev_q = oq;
+	}
+	/* a unit tone at 1 kHz moves 2 * sin(pi f / rate) per sample */
+	check(peak_step < 2.0 * sin(M_PI * f / rate) * 1.001, "largest step / the tone's own step",
+	      peak_step / (2.0 * sin(M_PI * f / rate)), "");
+	check(fabs(amp_after - 1.0) < 1e-3, "tone level after the change", amp_after, "");
+	resamp_exit(&r);
+}
+
 int main(void)
 {
 	printf("=== libchannels tests ===\n\n");
+	test_filter_change();
 	test_halfband();
 	test_rx_identity(1000000);
 	test_rx_identity(2400000);
