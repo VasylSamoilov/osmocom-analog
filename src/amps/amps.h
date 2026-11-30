@@ -237,6 +237,7 @@ struct amps {
 	int			fast_st_pos;		/* current position in fast ST buffer */
 	int			fast_st_detected;	/* fast ST detection flag */
 	int			fast_st_count;		/* consecutive fast ST detections */
+	int			fast_st_mode;		/* 0 off, 1 handoff (amps_rx_signaling_tone()), 2 gate (amps_rx_st_gate()), -1 reset */
 
 	transaction_t		*trans_list;		/* list of transactions */
 
@@ -266,6 +267,8 @@ int amps_create(const char *kanal, enum amps_chan_type chan_type, const char *de
 void amps_destroy(sender_t *sender);
 void amps_go_idle(amps_t *amps);
 void amps_rx_signaling_tone(amps_t *amps, int tone, double quality);
+int amps_st_gate_wanted(amps_t *amps);
+void amps_rx_st_gate(amps_t *amps, int tone);
 void amps_rx_sat(amps_t *amps, int tone, double quality);
 void amps_rx_sat_level(amps_t *amps, double quality);
 void amps_rx_sat_mismatch(amps_t *amps, enum sat_state expected, enum sat_state detected);

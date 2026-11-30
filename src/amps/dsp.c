@@ -1364,6 +1364,10 @@ static void sat_decode(amps_t *amps, sample_t *samples, int length)
 
 /* Fast ST detection for handoff - runs every 20ms instead of 66ms
  * This is specifically designed to catch the 50ms ST during handoff
+ * In the conversation (gate mode) it only tells amps_rx_st_gate() that the tone is on or off: FVC
+ * orders wait while it is on (fvc_order_hold()). The flash and the release are still classified by
+ * the slow detector (sat_decode()); the fast one sees the tone some 35 ms after it starts (at most
+ * 46 ms), the slow one some 390 ms after (6 blocks of 66.7 ms), measured in test_amps_states.
  */
 static void fast_st_decode(amps_t *amps, sample_t *samples, int length)
 {
@@ -1382,9 +1386,10 @@ static void fast_st_decode(amps_t *amps, sample_t *samples, int length)
 	if (sig_quality < 0)
 		sig_quality = 0;
 	
-	LOGP_CHAN(DDSP, LOGL_DEBUG, "Fast ST: level=%.0f%% quality=%.0f%%\n", 
-	          sig_level * 100.0, sig_quality * 100.0);
-	
+	if (amps->fast_st_mode == 1)
+		LOGP_CHAN(DDSP, LOGL_DEBUG, "Fast ST: level=%.0f%% quality=%.0f%%\n",
+		          sig_level * 100.0, sig_quality * 100.0);
+
 	/* Fast ST detection - lower thresholds for quick detection */
 	if (sig_quality > 0.70 && sig_level > 0.15) {
 		if (amps->fast_st_detected == 0) {
@@ -1393,7 +1398,11 @@ static void fast_st_decode(amps_t *amps, sample_t *samples, int length)
 			if (amps->fast_st_count >= 2) {
 				amps->fast_st_detected = 1;
 				amps->fast_st_count = 0;
-				LOGP_CHAN(DDSP, LOGL_NOTICE, "Fast ST detected! level=%.0f%% quality=%.0f%%\n", 
+				if (amps->fast_st_mode == 2) {
+					amps_rx_st_gate(amps, 1);
+					return;
+				}
+				LOGP_CHAN(DDSP, LOGL_NOTICE, "Fast ST detected! level=%.0f%% quality=%.0f%%\n",
 				          sig_level * 100.0, sig_quality * 100.0);
 				amps_rx_signaling_tone(amps, 1, sig_quality);
 			}
@@ -1407,6 +1416,10 @@ static void fast_st_decode(amps_t *amps, sample_t *samples, int length)
 			if (amps->fast_st_count >= 2) {
 				amps->fast_st_detected = 0;
 				amps->fast_st_count = 0;
+				if (amps->fast_st_mode == 2) {
+					amps_rx_st_gate(amps, 0);
+					return;
+				}
 				LOGP_CHAN(DDSP, LOGL_DEBUG, "Fast ST lost.\n");
 				amps_rx_signaling_tone(amps, 0, 0.0);
 			}
@@ -1424,11 +1437,21 @@ static void sender_receive_audio(amps_t *amps, sample_t *samples, int length)
 	int i;
 	int use_fast_st = 0;
 	
-	/* Check if we should use fast ST detection (during handoff) */
+	/* Check if we should use fast ST detection (during handoff; in the conversation as the gate of
+	 * the FVC orders) */
 	if (trans && trans->state == TRANS_CALL_HANDOFF_SEND) {
 		use_fast_st = 1;
+	} else if (amps_st_gate_wanted(amps))
+		use_fast_st = 2;
+	/* a new mode (or a reset, sat_reset()) starts the detector afresh; a gate left open is closed */
+	if (use_fast_st != amps->fast_st_mode) {
+		amps->fast_st_detected = 0;
+		amps->fast_st_count = 0;
+		amps->fast_st_pos = 0;
+		amps->fast_st_mode = use_fast_st;
+		amps_rx_st_gate(amps, 0);
 	}
-	
+
 	/* Fast ST detection during handoff - process raw samples BEFORE the delay buffer
 	 * This gives us the most recent samples for quick ST detection
 	 */
@@ -2125,6 +2148,7 @@ static void sat_reset(amps_t *amps, const char *reason)
 	amps->fast_st_detected = 0;
 	amps->fast_st_count = 0;
 	amps->fast_st_pos = 0;
+	amps->fast_st_mode = -1;	/* set again (and a gate closed) with the next samples */
 }
 
 void amps_set_dsp_mode(amps_t *amps, enum dsp_mode mode, int frame_length)
