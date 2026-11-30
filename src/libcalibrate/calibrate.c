@@ -1959,6 +1959,7 @@ static int measure_window_lte(int max_rate, calibrate_config_t *config, double c
 			rc = -ENOMEM;
 			goto out;
 		}
+		lc[c].applied_ppm = sdr_config->rx_ppm;	/* the timing's prediction of the carrier: less this */
 		lc_ok[c] = 1;
 	}
 	LOGP(DSDR, LOGL_INFO, "LTE window at %.3f MHz: EARFCN %d..%d (band %d, %s, %d Hz each), offset searched %s\n",
