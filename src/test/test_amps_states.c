@@ -1048,6 +1048,34 @@ static void test_flash_dsp(void)
 	printf("  FLASHSTAT a steady weak tone, only the fast detector sees it: %d of 20 orders sent 0.5 s after the gate, no flash\n", k);
 	CHECK(k == 20, "a tone only the fast detector sees: the order goes 0.5 s after the gate; no flash");
 
+	/* flashes of 400 ms and a little off it, no orders, the tone at full level and at 0.3 (just above
+	 * the slow detector's 0.20): all taken. With 6 blocks to detect (before): 400 ms at 0.3 40 of 50,
+	 * 367 ms at full level 42 of 50, 333 ms 20 of 50; 550 ms at full level 22 of 50 (the length
+	 * read 2 blocks short, the window then 0.45 s) */
+	{
+		static const double lens[] = { 0.333, 0.367, 0.400, 0.467, 0.550 };
+		static const double lvls[] = { 1.0, 0.3 };
+		int li, lv, all = 1;
+
+		for (lv = 0; lv < 2; lv++) {
+			flash_st_level = lvls[lv];
+			for (li = 0; li < (int)(sizeof(lens) / sizeof(lens[0])); li++) {
+				k = 0;
+				for (n = 0; n < 20; n++) {
+					double on = 0.8 + random() / 2147483648.0 * 0.15;
+
+					flash_run(on, lens[li], -1.0, 0.0, on + 1.2, &r);
+					k += r.valid;
+				}
+				printf("  FLASHSTAT the tone at level %.1f, %.0f ms: %d of 20 flashes taken\n", lvls[lv], lens[li] * 1000.0, k);
+				if (k < 20)
+					all = 0;
+			}
+		}
+		flash_st_level = 1.0;
+		CHECK(all, "flashes of 333-550 ms, the tone at full level and at 0.3: all taken");
+	}
+
 	loglevel = saved_loglevel;
 }
 
@@ -1062,28 +1090,27 @@ static void st_of(double seconds, int sat_at_end)
 	amps_rx_signaling_tone(vc, 0, 1.0);
 }
 
-/* The ST durations the slow detector measures (whole blocks of 66.7 ms): a flash (400 ms) 0.2-0.45 s
- * (on air 0.2645-0.3350 s), a release (1.8 s) from 1.4 s (on air 1.664-1.731 s), between neither;
- * a flash with SAT at its start and its end only. */
+/* The ST lengths (the tone's, to +-1 block of 66.7 ms): a flash (400 ms) 0.25-0.65 s, a release
+ * (1.8 s) from 1.5 s, between neither; a flash with SAT at its start and its end only. */
 static void test_flash_window(void)
 {
 	printf("The signaling tone's length in the conversation\n");
 	sample_clock_set_start(6000.0);
 	sample_clock_start();
-	st_of(0.2667, 1);
-	CHECK(trans->flash_pending, "4 blocks (0.267 s): a flash");
 	st_of(0.3333, 1);
-	CHECK(trans->flash_pending, "5 blocks (0.333 s): a flash");
-	st_of(0.15, 1);
-	CHECK(!trans->flash_pending && vc->trans_list == trans && trans->state == TRANS_CALL, "0.15 s: nothing");
-	st_of(0.6, 1);
-	CHECK(!trans->flash_pending && vc->trans_list == trans && trans->state == TRANS_CALL, "0.6 s: neither a flash nor a release");
-	st_of(1.0, 1);
-	CHECK(!trans->flash_pending && vc->trans_list == trans && trans->state == TRANS_CALL, "1.0 s: neither a flash nor a release");
-	st_of(0.3, 0);
+	CHECK(trans->flash_pending, "a 400 ms flash a block short (0.333 s): a flash");
+	st_of(0.4667, 1);
+	CHECK(trans->flash_pending, "a 400 ms flash a block long (0.467 s): a flash");
+	st_of(0.2, 1);
+	CHECK(!trans->flash_pending && vc->trans_list == trans && trans->state == TRANS_CALL, "0.2 s: nothing");
+	st_of(0.8, 1);
+	CHECK(!trans->flash_pending && vc->trans_list == trans && trans->state == TRANS_CALL, "0.8 s: neither a flash nor a release");
+	st_of(1.3, 1);
+	CHECK(!trans->flash_pending && vc->trans_list == trans && trans->state == TRANS_CALL, "1.3 s: neither a flash nor a release");
+	st_of(0.4, 0);
 	CHECK(!trans->flash_pending && vc->trans_list == trans && trans->state == TRANS_CALL, "a flash's length without SAT at its end: not a flash");
-	st_of(1.6667, 1);
-	CHECK(vc->trans_list == NULL || vc->trans_list->state != TRANS_CALL, "25 blocks (1.667 s): the release");
+	st_of(1.7333, 1);
+	CHECK(vc->trans_list == NULL || vc->trans_list->state != TRANS_CALL, "a 1.8 s release a block short (1.733 s): the release");
 	while (vc->trans_list)
 		destroy_transaction(vc->trans_list);
 	vc->state = STATE_IDLE;

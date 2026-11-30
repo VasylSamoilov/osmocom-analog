@@ -89,22 +89,22 @@ _Static_assert(AMPS_ORDER_MESSAGE_ENCRYPTION == AMPS_ORDER_DISABLE_DTMF + 1,
 #define ALERT_TRIES	3		/* how many times to alert the phone */
 #define ALERT_TO	0,900000	/* max time to wait for ST confirm, started after the order is generated:
 					 * 100 ms mobile reaction (TIA/EIA-553-A 2.6.4.3.1)
-					 * + 467 ms ST detection (SIG_DETECT_COUNT + 1 window of 66.7 ms)
+					 * + 333 ms ST detection (SIG_DETECT_COUNT + 1 window of 66.7 ms)
 					 * + 300 ms TX/RX round trip (SDR) */
 #define ANSWER_TO	60,0		/* max time to wait for answer */
 #define RELEASE_TIMER	5,0		/* max time to send release messages */
-/* The ST durations of the conversation as the slow detector measures them (amps_rx_signaling_tone()):
- * both edges are taken at the end of a block of 66.7 ms (sat_decode(), on with 6 blocks, off with 4),
- * so a duration is a whole number of blocks. The phone's flash, 400 ms (553-A 2.6.4.4, PDF p.75
- * [59]), measures 4 or 5 blocks (0.267, 0.333 s): on air 0.2645-0.3350 s (onair1/3/4/5), replays of
- * those 0.25-0.35 s (a file run takes its samples in chunks); the release, 1.8 s (2.6.4.5), 25 or 26
- * blocks: on air 1.664-1.731 s, replays 1.65 s. Taken: a flash 3 to 6.75 blocks (0.2-0.45 s), a
- * release from 21 blocks (1.4 s); between, neither (logged, ignored: a phone that releases turns
- * off its transmitter after the tone, the SAT is lost, the call is released by that). */
-#define ST_FLASH_MIN	0.2		/* min duration for flash (3 blocks) */
-#define ST_FLASH_MAX	0.45		/* max duration for flash */
-#define ST_RELEASE_MIN	1.4		/* min duration for the release in the conversation */
-#define ST_RELEASE_CONFIRM_MIN	0.8	/* the release confirmed by the mobile (after our release order) */
+/* The ST lengths of the conversation, from the slow detector's blocks of 66.7 ms (sat_decode(): the
+ * first block with the tone to the first without, so the tone's length to +-1 block, on the samples;
+ * amps->st_length). The phone's flash is 400 ms (553-A 2.6.4.4, PDF p.75 [59]; 3.6.4.4, p.103
+ * [87]), the release 1.8 s (2.6.4.5); 553-A gives no tolerance. Before (the detection times, 2 blocks
+ * short) the 15 flashes on air read 0.265-0.335 s, the releases 1.664-1.731 s. Taken: a flash
+ * 0.25-0.65 s (a 400 ms flash reads 0.333-0.467 s; a block and more of slack each side), a release
+ * from 1.5 s; between, neither (logged, ignored: a phone that releases turns off its transmitter
+ * after the tone, the SAT is lost, the call is released by that). */
+#define ST_FLASH_MIN	0.25		/* min length of a flash */
+#define ST_FLASH_MAX	0.65		/* max length of a flash */
+#define ST_RELEASE_MIN	1.5		/* min length of the release in the conversation */
+#define ST_RELEASE_CONFIRM_MIN	0.9	/* the release confirmed by the mobile (after our release order) */
 #define ST_RELEASE_TIME	3,0		/* fallback only: the release is taken when the ST
 					 * ends (longer than a flash). TIA/EIA-553-A 2.6.4.5:
 					 * the mobile sends ST for 1.8 s, then turns off its
@@ -1600,11 +1600,12 @@ int amps_st_gate_wanted(amps_t *amps)
 /*
  * A gate the slow detector does not confirm in time is not a signaling tone (a weak 10 kHz tone or
  * noise above the fast detector's thresholds, level 0.15 quality 0.70, below the slow one's, 0.20
- * 0.80): the orders go. The slow detector needs 6 blocks of 66.7 ms with the tone (SIG_DETECT_COUNT):
- * at most 7 blocks, 467 ms, after the tone starts (the first block barely touched); measured
- * 355-422 ms (test_amps_states). The gate opens 20 ms after the tone at the earliest (2 blocks of
- * 20 ms, the first partly). So the slow detector confirms a real tone at most 447 ms after the gate
- * opens; with margin 500 ms. A flash is not affected: the slow detector times it from its own start.
+ * 0.80): the orders go. The slow detector needs 4 blocks of 66.7 ms with the tone (SIG_DETECT_COUNT):
+ * at most 5 blocks, 333 ms, after the tone starts (the first block barely touched); measured
+ * 222-288 ms (test_amps_states; with 6 blocks it was 355-422 ms, the 500 ms derived from those). The
+ * gate opens 20 ms after the tone at the earliest (2 blocks of 20 ms, the first partly). So the slow
+ * detector confirms a real tone at most 313 ms after the gate opens; 500 ms kept, more margin. A
+ * flash is not affected: the slow detector times it from its own start.
  */
 #define ST_GATE_CONFIRM_TIME	0,500000
 
@@ -1661,6 +1662,13 @@ static int fvc_order_allowed(transaction_t *trans, int ringing_only)
 /*
  * receive signaling
  */
+/* the length of the tone just lost: the slow detector's, on the samples (dsp.c sat_decode()); else
+ * (the fast detector of the handoff, a test calling directly) from its detection on the clock */
+static double st_length(amps_t *amps, transaction_t *trans)
+{
+	return (amps->st_length > 0.0) ? amps->st_length : get_time() - trans->st_start_time;
+}
+
 void amps_rx_signaling_tone(amps_t *amps, int tone, double quality)
 {
 	transaction_t *trans = amps->trans_list;
@@ -1704,8 +1712,8 @@ void amps_rx_signaling_tone(amps_t *amps, int tone, double quality)
 		} else {
 			/* ST Lost during active call */
 			if (trans->st_start_time != 0.0) {
-				double duration = get_time() - trans->st_start_time;
-				
+				double duration = st_length(amps, trans);
+
 				LOGP_CHAN(DAMPS, LOGL_DEBUG, "Signaling Tone duration: %.4f s\n", duration);
 				
 				trans->st_start_time = 0.0;
@@ -1774,11 +1782,11 @@ void amps_rx_signaling_tone(amps_t *amps, int tone, double quality)
 				trans->st_start_time = get_time();
 			break;
 		}
-		if (trans->st_start_time == 0.0 || get_time() - trans->st_start_time < ST_RELEASE_CONFIRM_MIN) {
+		if (trans->st_start_time == 0.0 || st_length(amps, trans) < ST_RELEASE_CONFIRM_MIN) {
 			trans->st_start_time = 0.0;
 			break;
 		}
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Release confirmed by the mobile (ST %.1f s), turning off.\n", get_time() - trans->st_start_time);
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Release confirmed by the mobile (ST %.1f s), turning off.\n", st_length(amps, trans));
 		trans->st_start_time = 0.0;
 		osmo_timer_del(&trans->timer);
 		if (trans->callref)
