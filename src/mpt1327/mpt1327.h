@@ -95,6 +95,11 @@ typedef struct mpt1327_unit {
 	uint32_t		callref;		/* PBX/PSTN link to call control */
 } mpt1327_unit_t;
 
+/* the RX channel filter of a control channel (sender_set_rx_shape()): the FFSK's half width
+ * (1.5 kHz deviation + 1 kHz) and a radio unit's frequency tolerance (+-1.2 kHz) */
+#define MPT1327_RX_DATA_HZ	2500.0
+#define MPT1327_RX_TOL_HZ	1200.0
+
 typedef struct mpt1327 {
 	sender_t		sender;
 	enum mpt1327_band	band;
