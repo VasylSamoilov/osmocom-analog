@@ -124,6 +124,7 @@ typedef struct transaction {
 	struct amps_leg		leg[2];			/* leg 0: callref above; leg 1: a second call */
 	struct osmo_timer_list	waiting_timer;		/* a waiting call is not answered in time */
 	tones_t			cw_tone;		/* the call waiting tone towards the mobile */
+	int			recall;			/* the mobile is rung for its held call (callref), it is resumed on answer */
 	int			page_retry;		/* current number of paging (re)try */
 	uint32_t		min1;			/* current station ID (2 values) */
 	uint16_t		min2;

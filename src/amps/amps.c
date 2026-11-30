@@ -555,6 +555,9 @@ static void o8_starts(amps_t *amps, transaction_t *trans)
 }
 
 static void flash_action(amps_t *amps, transaction_t *trans, const char *digits);
+static void mobile_released(amps_t *amps, transaction_t *trans);
+static void recall_on_vc(amps_t *amps, transaction_t *trans);
+static void recall_answered(amps_t *amps, transaction_t *trans);
 
 /* a called address on the voice channel: the flash's digits, or logged as not acted on */
 static void called_address_rx(amps_t *amps, transaction_t *trans, const char *dialing)
@@ -670,7 +673,8 @@ void amps_leg_set(transaction_t *trans, int i, enum leg_state state)
 
 	if (trans->leg[i].state == state)
 		return;
-	LOGP_CHAN(DAMPS, LOGL_INFO, "Call %d (%s): %s -> %s\n", i + 1, trans->leg[i].number,
+	LOGP_CHAN(DAMPS, LOGL_INFO, "Call %d (%s): %s -> %s\n", i + 1,
+		(i == 0 && !trans->leg[0].number[0]) ? ((trans->dialing[0]) ? trans->dialing : trans->caller_id) : trans->leg[i].number,
 		leg_state_name(trans->leg[i].state), leg_state_name(state));
 	trans->leg[i].state = state;
 }
@@ -1643,10 +1647,7 @@ void amps_rx_signaling_tone(amps_t *amps, int tone, double quality)
 					}
 				} else if (duration > ST_FLASH_MAX) {
 					LOGP_CHAN(DAMPS, LOGL_NOTICE, "*** ST Duration (%.4f s) > Flash Max - Interpreting as Release ***\n", duration);
-					if (trans->callref)
-						call_up_release(trans->callref, CAUSE_NORMAL);
-					destroy_transaction(trans);
-					amps_go_idle(amps);
+					mobile_released(amps, trans);
 					break;
 				} else {
 					LOGP_CHAN(DAMPS, LOGL_NOTICE, "ST Pulse too short (%.4f s) - ignored\n", duration);
@@ -1685,7 +1686,9 @@ void amps_rx_signaling_tone(amps_t *amps, int tone, double quality)
 	case TRANS_CALL_MT_ALERT_CONFIRM:
 		if (tone) {
 			osmo_timer_del(&trans->timer);
-			call_up_alerting(trans->callref);
+			/* a recall: its call is up already, the held party is not told the mobile rings */
+			if (!trans->recall)
+				call_up_alerting(trans->callref);
 			amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
 			trans_new_state(trans, TRANS_CALL_MT_ANSWER_WAIT);
 			osmo_timer_schedule(&trans->timer, ANSWER_TO);
@@ -1827,7 +1830,10 @@ void amps_rx_signaling_tone(amps_t *amps, int tone, double quality)
 				osmo_timer_del(&trans->timer);
 				if (!trans->sat_detected)
 					osmo_timer_schedule(&trans->timer, SAT_TO1);
-				call_up_answer(trans->callref, amps_min2number(trans->min1, trans->min2));
+				if (trans->recall)
+					recall_answered(amps, trans);
+				else
+					call_up_answer(trans->callref, amps_min2number(trans->min1, trans->min2));
 				trans_new_state(trans, TRANS_CALL);
 				fvc_order_resume(amps, trans, cut);
 			} else {
@@ -2513,9 +2519,91 @@ static void leg_released(transaction_t *trans, int i)
 			return;
 	}
 	other = trans->leg[0].state;
+	if (other == LEG_HELD) {
+		/* the call the mobile talked to ended, the other one is held: ring the mobile for it */
+		recall_on_vc(amps, trans);
+		return;
+	}
 	amps_leg_set(trans, 0, LEG_ACTIVE);
-	if (other == LEG_HELD)
-		call_up_hold(trans->callref, 0);
+}
+
+/*
+ * Recall of a held call (the user's decision, PBX style):
+ * - the call the mobile talks to ends (the network), the other one is held: the mobile, still on its
+ *   voice channel, is rung with Alert With Info with the held party's number (553-A 2.6.4.4, PDF
+ *   p.76 [60]: Alert or Alert With Info in the conversation: signaling tone on, Waiting for Answer;
+ *   3.6.4.4, PDF p.102 [86]); its answer (tone off) resumes the held call;
+ * - the user presses END with a held call: the other one is released, the mobile goes back to the
+ *   control channel (2.6.4.5, PDF p.77 [61]) and is paged for the held call (no other way after a
+ *   release), Alert With Info with its number, the answer resumes it.
+ * Not answered (the alerting time): the held call is released.
+ */
+static void recall_on_vc(amps_t *amps, transaction_t *trans)
+{
+	LOGP_CHAN(DAMPS, LOGL_INFO, "Recall: the mobile is rung for its held call (%s)\n", leg_number(trans, 0));
+	snprintf(trans->caller_id, sizeof(trans->caller_id), "%s", leg_number(trans, 0));
+	trans->recall = 1;
+	trans->alert_retry = 1;
+	osmo_timer_del(&trans->timer);
+	trans_new_state(trans, TRANS_CALL_MT_ALERT);
+	amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_FRAME_TX, 0);
+}
+
+/* the mobile answered the recall: its held call goes on */
+static void recall_answered(amps_t *amps, transaction_t *trans)
+{
+	LOGP_CHAN(DAMPS, LOGL_INFO, "Recall answered: the held call resumed\n");
+	trans->recall = 0;
+	amps_leg_set(trans, 0, LEG_ACTIVE);
+	call_up_hold(trans->callref, 0);
+}
+
+/* the mobile released (ST longer than a flash): its calls end; a held one with another one is
+ * recalled by a page */
+static void mobile_released(amps_t *amps, transaction_t *trans)
+{
+	int held = -1, i;
+	int held_ref;
+	char held_number[33];
+	uint32_t min1 = trans->min1;
+	uint16_t min2 = trans->min2;
+	amps_t *pc;
+	transaction_t *page;
+
+	if (trans->leg[1].callref) {
+		for (i = 0; i < 2; i++)
+			if (trans->leg[i].state == LEG_HELD)
+				held = i;
+	}
+	if (held < 0) {
+		if (trans->callref)
+			call_up_release(trans->callref, CAUSE_NORMAL);
+		destroy_transaction(trans);
+		amps_go_idle(amps);
+		return;
+	}
+	/* the other call ends, the held one is kept for the page */
+	held_ref = amps_leg_callref(trans, held);
+	snprintf(held_number, sizeof(held_number), "%s", leg_number(trans, held));
+	call_up_release(amps_leg_callref(trans, 1 - held), CAUSE_NORMAL);
+	trans->callref = 0;
+	trans->leg[1].callref = 0;
+	destroy_transaction(trans);
+	amps_go_idle(amps);
+	LOGP(DAMPS, LOGL_INFO, "The mobile released with a held call (%s): it is paged for it\n", held_number);
+	pc = search_pc();
+	page = (pc) ? create_transaction(pc, TRANS_PAGE, min1, min2, 0, 0, 0, 0, 0) : NULL;
+	if (!page) {
+		LOGP(DAMPS, LOGL_NOTICE, "No paging channel for the recall: the held call is released\n");
+		call_up_release(held_ref, CAUSE_NOCHANNEL);
+		return;
+	}
+	page->callref = held_ref;
+	page->page_retry = 1;
+	page->recall = 1;
+	snprintf(page->caller_id, sizeof(page->caller_id), "%s", held_number);
+	snprintf(page->leg[0].number, sizeof(page->leg[0].number), "%s", held_number);
+	page->leg[0].state = LEG_HELD;
 }
 
 /* Call control sends PROCEEDING - network accepted the call setup.
@@ -5482,10 +5570,7 @@ void transaction_timeout(void *data)
 			LOGP_CHAN(DAMPS, LOGL_NOTICE, "*** Signaling Tone held longer than a flash - Releasing call ***\n");
 			trans->st_start_time = 0.0;
 			/* Release call */
-			if (trans->callref)
-				call_up_release(trans->callref, CAUSE_NORMAL);
-			destroy_transaction(trans);
-			amps_go_idle(amps);
+			mobile_released(amps, trans);
 			break;
 		}
 		/* With SAT present it is not the fade timer but the wait for
@@ -6256,11 +6341,11 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 		 * the system shall send an Alert order to provide backwards compatibility for
 		 * ANSI EIA/TIA 553 (1989) mobile stations.
 		 */
-		if (amps->send_callerid && trans->alert_retry == 1 && trans->caller_id[0]) {
+		if ((amps->send_callerid || trans->recall) && trans->alert_retry == 1 && trans->caller_id[0]) {
 			LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Alert With Info (order 17) with caller ID\n");
 			trans->order = 17;
 		} else {
-			if (amps->send_callerid && trans->alert_retry > 1 && trans->caller_id[0]) {
+			if ((amps->send_callerid || trans->recall) && trans->alert_retry > 1 && trans->caller_id[0]) {
 				LOGP_CHAN(DAMPS, LOGL_INFO, "No confirmation for Alert With Info order, sending Alert order for backwards compatibility with ANSI EIA/TIA 553 (1989) mobile stations\n");
 			} else {
 				LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Alert order\n");
