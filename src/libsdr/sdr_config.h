@@ -1,6 +1,11 @@
 #ifndef SDR_CONFIG_H
 #define SDR_CONFIG_H
 
+/* the FM channels' filter before the demodulator (--sdr-rx-channel-filter) */
+#define SDR_RX_FILTER_AUTO	0	/* by the channel's shape from the program (sdr_set_rx_shape()), else the IIR */
+#define SDR_RX_FILTER_IIR	1	/* libfm's IIR low-pass at Carson / 2 everywhere (non-linear phase) */
+#define SDR_RX_FILTER_LINEAR	2	/* linear phase (libchannels) everywhere: Carson where no shape is set */
+
 typedef struct sdr_config {
 	int		uhd,			/* select UHD API */
 			soapy;			/* select Soapy SDR API */
@@ -80,6 +85,15 @@ typedef struct sdr_config {
 	int		rtl_bias_tee;		/* --sdr-rtl-bias-tee: 5 V on the antenna port (default 0: off) */
 	int		rtl_direct_sampling;	/* --sdr-rtl-direct-sampling: 0 off, 1 I, 2 Q branch (HF) */
 	int		realtime;		/* --sdr-realtime: enum sdr_priority_mode (sdr_priority.h), 0 = rt */
+	int		rx_chan_filter;		/* --sdr-rx-channel-filter: SDR_RX_FILTER_AUTO (default), _IIR, _LINEAR */
+	double		rx_chan_pass, rx_chan_stop;	/* ... linear:<pass>,<stop> (measurements): fixed edges, factors of the bandwidth / 2 */
+	/* a data channel's linear filter passes the carrier's possible offset: the phone's
+	 * tolerance (the program's, from its standard; --sdr-rx-tolerance overrides it)
+	 * + our own frequency's uncertainty (--sdr-ppm-accuracy) */
+	double		rx_tol_ppm, rx_tol_hz;	/* --sdr-rx-tolerance */
+	int		rx_tol_given;
+	int		ppm_given;		/* --sdr-ppm / --sdr-rx-ppm given */
+	double		ppm_accuracy;		/* --sdr-ppm-accuracy, < 0: not given (the default by ppm_given) */
 	/* Bandwidth hint for auto rate selection */
 	double		bandwidth_hint;		/* Total required bandwidth (Hz) */
 	int		bandwidth_hint_set;	/* Flag: bandwidth hint was provided */

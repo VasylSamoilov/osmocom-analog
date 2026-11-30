@@ -65,6 +65,21 @@ double sdr_get_tx_ppm(void);
 int sdr_set_tx_ppm(double ppm);
 double sdr_set_rx_trim(void *inst, int channel, double hz);
 void sdr_set_rx_bandwidth(void *inst, int channel, double hz);
+/* The FM channels' filter shape (sdr.c "The FM channels' filter"): the IIR
+ * (default), linear flat to the bandwidth asked / 2 (Carson: voice, a pager
+ * with AFC), linear for data (its half width + the phone's tolerance + our own
+ * uncertainty). From the program per channel, after sdr_open(). */
+#define SDR_RX_SHAPE_IIR	0
+#define SDR_RX_SHAPE_CARSON	1
+#define SDR_RX_SHAPE_DATA	2
+int sdr_set_rx_shape(void *inst, int channel, int shape, double data_hz, double tol_ppm, double tol_hz);
+int sdr_rx_channel_linear(void *inst, int channel);
+/* our own frequency's uncertainty, measured (ppm; < 0: the default again): DATA widths follow */
+void sdr_set_rx_uncertainty(void *inst, double ppm);
+/* the delay a channel's linear filter adds (DSP rate samples), constant; 0
+ * with the IIR (its delay depends on the frequency, ~1/(2 pi f_c) at low
+ * frequencies, as always) */
+double sdr_rx_channel_delay(void *inst, int channel);
 int sdr_set_rx_band_filter(void *inst, double pass_hz, double stop_hz);
 void calibrate_bias(void);
 int sdr_get_samplerate(void *inst);
