@@ -292,7 +292,7 @@ int amps_alert_order(const char *number);
 int amps_abbreviated_alert(const char *number);
 int amps_release_order(const char *number);
 int amps_reorder(const char *number);
-int amps_mwi(const char *number, int count, int type);
+int amps_mwi(const char *number, int count);
 int amps_stopalert(const char *number);
 int amps_intercept(const char *number);
 int amps_send_called_address(const char *number);

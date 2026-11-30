@@ -549,13 +549,12 @@ reorder,&lt;number&gt;        Reorder (order 4) on the FOCC, only while a mobile
                         voice channel: fast busy, the phone goes idle
                         (2.6.3.8 p.67).
 intercept,&lt;number&gt;      Intercept (order 9), same as reorder: intercept tone.
-mwi,&lt;number&gt;,&lt;count&gt;[,&lt;type&gt;]
-                        Message Waiting (order 5), MSG_TYPE = count 0-31
-                        (0 = no messages), ORDQ = type (default 0). On the FOCC
+mwi,&lt;number&gt;,&lt;count&gt;
+                        Message Waiting (order 5, ORDQ 0), MSG_TYPE = count 0-31
+                        (0 = no messages; Table 3.7.1-1 p.108). On the FOCC
                         when the phone is idle (2.6.2.3 p.59), on the FVC while
                         ringing or in a call (2.6.4.3.2 p.73-74, 2.6.4.4 p.76).
-                        The phone confirms. 553-A has ORDQ 0 only; type 1 (SMS)
-                        and 2 (fax) are reserved codes there.
+                        The phone confirms.
 stopalert,&lt;number&gt;      Stop Alert (order 6) on the FVC while ringing: the phone
                         stops ringing, turns its signaling tone off (the
                         confirmation) and stays on the channel in Waiting for

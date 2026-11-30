@@ -3865,21 +3865,21 @@ int amps_reorder(const char *number)
  * Send Message Waiting Order (Order 5) to subscriber
  *
  * This order notifies the mobile station that messages are waiting.
- * The MSG_TYPE field indicates the number of messages (0-30, or 31 for unknown).
+ * 553-A Table 3.7.1-1 (PDF p.108 [92]): order 00101, ORDQ 000 only (other ORDQ codes reserved),
+ * the message type field is the number of messages (5 bits, 0 = none); no "unknown" value.
  * The mobile typically displays an indicator icon.
  *
  * No confirmation is expected from the mobile station.
  *
  * Parameters:
  *   number: AMPS phone number (10 digits)
- *   count: Number of messages waiting (0-31, 31 = unknown count)
- *   type: Message type (0=voice, 1=SMS, 2=fax)
+ *   count: Number of messages waiting (0-31)
  *
  * Requirements: 6.1, 6.2, 6.3, 6.4, 6.5
  *
  * Returns 0 on success, negative error code on failure.
  */
-int amps_mwi(const char *number, int count, int type)
+int amps_mwi(const char *number, int count)
 {
 	sender_t *sender;
 	amps_t *amps = NULL;
@@ -3894,10 +3894,6 @@ int amps_mwi(const char *number, int count, int type)
 	/* Validate parameters */
 	if (count < 0 || count > 31) {
 		LOGP(DAMPS, LOGL_NOTICE, "MWI: invalid count %d (must be 0-31)\n", count);
-		return -EINVAL;
-	}
-	if (type < 0 || type > 2) {
-		LOGP(DAMPS, LOGL_NOTICE, "MWI: invalid type %d (must be 0-2)\n", type);
 		return -EINVAL;
 	}
 
@@ -3932,16 +3928,15 @@ int amps_mwi(const char *number, int count, int type)
 		}
 
 		/* Create transaction for FOCC MWI */
-		trans = create_transaction(amps, TRANS_MWI, min1, min2, 0, count, type, 5, 0);
+		trans = create_transaction(amps, TRANS_MWI, min1, min2, 0, count, 0, 5, 0);
 		if (!trans) {
 			LOGP(DAMPS, LOGL_ERROR, "MWI: Failed to create transaction\n");
 			return -CAUSE_TEMPFAIL;
 		}
 
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Message Waiting (Order 5, ORDQ=%d) to '%s' on FOCC: count=%d\n",
-			type, number, count);
-		LOGP_CHAN(DAMPS, LOGL_NOTICE, ">>> MWI %s: %d message(s) waiting\n",
-			(type == 0) ? "Voice" : (type == 1) ? "SMS" : "Fax", count);
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Message Waiting (Order 5) to '%s' on FOCC: count=%d\n",
+			number, count);
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, ">>> MWI: %d message(s) waiting\n", count);
 
 		/* Transaction is already in TRANS_MWI state, FOCC handler will pick it up */
 		return 0;
@@ -3949,19 +3944,19 @@ int amps_mwi(const char *number, int count, int type)
 
 	/* Subscriber is on voice channel - send MWI on FVC */
 	if (trans->state == TRANS_CALL) {
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Message Waiting (Order 5, ORDQ=%d) to '%s' on FVC (active call): count=%d\n",
-			type, number, count);
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Message Waiting (Order 5) to '%s' on FVC (active call): count=%d\n",
+			number, count);
 	} else {
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Message Waiting (Order 5, ORDQ=%d) to '%s' on FVC (alerting): count=%d\n",
-			type, number, count);
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Message Waiting (Order 5) to '%s' on FVC (alerting): count=%d\n",
+			number, count);
 	}
 	LOGP_CHAN(DAMPS, LOGL_NOTICE, ">>> %s - Mobile will show message waiting indicator (%d messages)\n",
-		amps_table4_name(count, type, 5), count);
+		amps_table4_name(count, 0, 5), count);
 
 	/* Set order parameters */
 	trans->chan = 0;
 	trans->msg_type = count;  /* MSG_TYPE carries the message count */
-	trans->ordq = type;       /* ORDQ carries the message type (0=voice, 1=SMS, 2=fax) */
+	trans->ordq = 0;          /* 553-A: ORDQ 000 only */
 	trans->order = 5;         /* Order 5 = Message Waiting */
 
 	/* the mobile confirms it and stays in its task; the order returns to that task */
