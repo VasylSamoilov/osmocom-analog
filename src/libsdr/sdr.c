@@ -378,8 +378,9 @@ sdr_engine_t *sdr_server_engine(void *inst)
  * - DATA (a control channel without AFC): flat to the data signal's half
  *   width + the offset its carrier
  *   may have: the phone's tolerance (its standard) + our own frequency's
- *   uncertainty (--sdr-ppm-accuracy; 5 ppm uncalibrated, 0.1 ppm with
- *   --sdr-ppm; or measured: sdr_set_rx_uncertainty()).
+ *   uncertainty (--sdr-ppm-accuracy; else 5 ppm, with or without --sdr-ppm:
+ *   calibration sets the tuning, not the tolerances; then measured from the
+ *   received bursts: sdr_set_rx_uncertainty()).
  * Stopped a transition of 0.3 of the Carson half width further. The length is
  * the one of that transition: every width has it (a narrower design is padded),
  * so the delay ((taps - 1) / 2 samples) never changes and a change keeps the
@@ -390,12 +391,14 @@ sdr_engine_t *sdr_server_engine(void *inst)
 #define RX_FIR_ATTEN	100.0
 #define RX_OFF_BINS	4096	/* the demodulated frequency's history: 1 ms bins (sdr_rx_burst_offset()) */
 #define RX_FIR_TRANS	0.3	/* the transition (stop - pass), factor of the Carson bandwidth / 2 */
-/* our own frequency's uncertainty (ppm) when --sdr-ppm-accuracy is not given:
- * with --sdr-ppm (a calibrated device) and without. docs/SDR-CLOCK-CALIBRATION.md:
- * calibrated within 0.03 ppm against towers, an RTL drifts ~0.03 between
- * sessions (0.1: margin); uncalibrated the B210's TCXO was 4.39 ppm off (5) */
-#define SDR_PPM_ACCURACY_CALIBRATED	0.1
-#define SDR_PPM_ACCURACY_UNCALIBRATED	5.0
+/* our own frequency's uncertainty (ppm) when --sdr-ppm-accuracy is not given and
+ * nothing is measured yet: the same with --sdr-ppm or without (the user's rule:
+ * calibration sets the starting point - the tuning - not the tolerances). A
+ * narrower start for a calibrated SDR cut a radio far beyond its standard's
+ * tolerance and no burst came to widen it (MPT1327 3.3 kHz off: 0 of 1405, C-Netz
+ * 2.8 kHz: 0); the received bursts narrow it (rx_measured_ppm) either way.
+ * Uncalibrated the B210's TCXO was 4.39 ppm off (5). */
+#define SDR_PPM_ACCURACY_DEFAULT	5.0
 
 static double rx_measured_ppm = -1.0;	/* sdr_set_rx_uncertainty(), < 0: none */
 
@@ -410,12 +413,8 @@ static double rx_own_ppm(const char **why)
 		*why = "--sdr-ppm-accuracy";
 		return sdr_config->ppm_accuracy;
 	}
-	if (sdr_config && sdr_config->ppm_given) {
-		*why = "calibrated: --sdr-ppm";
-		return SDR_PPM_ACCURACY_CALIBRATED;
-	}
-	*why = "not calibrated: --sdr-ppm from recalibrate narrows it";
-	return SDR_PPM_ACCURACY_UNCALIBRATED;
+	*why = "the default until the received bursts measure it";
+	return SDR_PPM_ACCURACY_DEFAULT;
 }
 
 /* the edges for a bandwidth asked (both sidebands, CARSON) or the data width
