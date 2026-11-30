@@ -413,8 +413,14 @@ static void test_flash_new_call(void)
 	call_down_answer(ref, NULL);
 	CHECK(trans->leg[1].state == LEG_ACTIVE, "the second call answered");
 	call_down_release(ref, CAUSE_NORMAL);
-	CHECK(trans->leg[1].callref == 0 && trans->leg[0].state == LEG_ACTIVE && hold_state[1] == 0,
-		"the second call ends: back to the first (resumed)");
+	CHECK(trans->leg[1].callref == 0 && trans->recall && trans->state == TRANS_CALL_MT_ALERT,
+		"the second call ends: the mobile is rung for the first (held)");
+	send_frames();
+	amps_rx_signaling_tone(vc, 1, 1.0);	/* it rings */
+	advance(2.0);
+	amps_rx_signaling_tone(vc, 0, 1.0);	/* answered */
+	CHECK(trans->state == TRANS_CALL && trans->leg[0].state == LEG_ACTIVE && hold_state[1] == 0 && !trans->recall,
+		"answered: back to the first (resumed)");
 
 	/* the first one ends while the second is there: the mobile goes on with the second */
 	flash_with("3456");
@@ -514,6 +520,70 @@ static void test_call_waiting(void)
 	call_down_release(43, CAUSE_NORMAL);
 	CHECK(trans->leg[1].callref == 0 && trans->leg[0].state == LEG_ACTIVE && hold_state[1] == 0, "the caller gives up: gone, the call goes on");
 	vc->state = STATE_IDLE;
+}
+
+/* Recall of a held call: the call the mobile talks to ends: the mobile is rung on its voice channel
+ * (Alert With Info, the held party's number), the answer resumes the held call, not answered: it is
+ * released; END with a held call: the other one released, the mobile paged for the held one. */
+static void test_recall(void)
+{
+	amps_t *cc = calloc(1, sizeof(*cc));
+	transaction_t *t;
+	int ref;
+
+	printf("Recall of a held call\n");
+	sample_clock_set_start(6000.0);
+	sample_clock_start();
+	call_to_555();
+	flash_with("2345");
+	ref = trans->leg[1].callref;
+	call_down_answer(ref, NULL);
+	answer_ref = 0;
+	call_down_release(ref, CAUSE_NORMAL);
+	CHECK(trans->recall && trans->state == TRANS_CALL_MT_ALERT && !strcmp(trans->caller_id, "555"),
+		"the active call ends, the other held: the mobile is rung for it");
+	send_frames();
+	CHECK(trans->order == 17, "Alert With Info (the held party's number)");
+	amps_rx_signaling_tone(vc, 1, 1.0);
+	advance(3.0);
+	amps_rx_signaling_tone(vc, 0, 1.0);
+	CHECK(trans->state == TRANS_CALL && hold_state[1] == 0 && answer_ref == 0, "answered: the held call resumed (no new answer)");
+
+	/* not answered */
+	flash_with("3456");
+	ref = trans->leg[1].callref;
+	call_down_answer(ref, NULL);
+	call_down_release(ref, CAUSE_NORMAL);
+	send_frames();
+	amps_rx_signaling_tone(vc, 1, 1.0);
+	advance(61.0);
+	CHECK(release_count[1] == 1, "not answered: the held call released");
+
+	/* END with a held call: paged */
+	call_to_555();
+	cc->sender.samplerate = 96000;
+	cc->sender.kanal = "353";
+	cc->chan_type = CHAN_TYPE_CC_PC;
+	cc->state = STATE_IDLE;
+	cc->sender.next = &vc->sender;
+	sender_head = &cc->sender;
+	flash_with("4567");
+	ref = trans->leg[1].callref;
+	call_down_answer(ref, NULL);
+	amps_rx_signaling_tone(vc, 1, 1.0);	/* END: the release tone */
+	advance(1.9);
+	amps_rx_signaling_tone(vc, 0, 1.0);
+	t = cc->trans_list;
+	CHECK(release_count[ref] == 1 && release_count[1] == 0, "END: the other call released, the held one kept");
+	CHECK(t && t->state == TRANS_PAGE && t->callref == 1 && t->recall && !strcmp(t->caller_id, "555"),
+		"the mobile is paged for the held call (its number)");
+	if (t)
+		destroy_transaction(t);
+	sender_head = &vc->sender;
+	vc->sender.next = NULL;
+	vc->state = STATE_IDLE;
+	free(cc);
+	trans = NULL;
 }
 
 static void test_sat_before_assignment(void)
@@ -698,6 +768,7 @@ int main(void)
 	test_flash_new_call();
 	test_flash_two_calls();
 	test_call_waiting();
+	test_recall();
 
 	if (failures) {
 		printf("%d check(s) failed\n", failures);
