@@ -355,8 +355,12 @@ int dsp_init_sender(amps_t *amps, int tolerant)
 		(!tacs) ? AMPS_SPEECH_DEVIATION : TACS_SPEECH_DEVIATION,
 		(!tacs) ? AMPS_MAX_DISPLAY : TACS_MAX_DISPLAY);
 
-	if (amps->sender.samplerate < 96000) {
-		LOGP(DDSP, LOGL_ERROR, "Sample rate must be at least 96000 Hz to process FSK and SAT signals.\n");
+	/* The channel is 2 * (8 + 10) kHz wide (the SDR's filter): 48 kHz holds it. The bit windows lie
+	 * between the samples, so 4.8 samples per bit decode as well as 9.6 (measured with noise: the
+	 * same registrations received, fewer bit errors); the FSK sent at 48 kHz has its aliases 41 dB
+	 * below it in the channel. Not measured below 48 kHz. */
+	if (amps->sender.samplerate < 48000) {
+		LOGP(DDSP, LOGL_ERROR, "Sample rate must be at least 48000 Hz to process FSK and SAT signals.\n");
 		return -EINVAL;
 	}
 
