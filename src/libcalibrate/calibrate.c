@@ -1545,9 +1545,15 @@ static int measure_window(int max_rate, calibrate_config_t *config,
 
 	LOGP(DSDR, LOGL_INFO, "Window at %.3f MHz: %d carriers (%s, %d Hz each, set up in %.0f ms)\n",
 	     centre / 1e6, n, use_bank ? "filter bank" : "per-channel chain", dsp, t_design * 1e3);
-	for (c = 0; c < n; c++)
-		LOGP(DSDR, LOGL_INFO, "  ARFCN %d %.3f MHz %+.0f kHz, scan %.1f dBFS\n",
-		     ents[c]->arfcn, ents[c]->freq / 1e6, offs[c] / 1e3, ents[c]->power_db);
+	for (c = 0; c < n; c++) {
+		/* a forced ARFCN (--arfcn) is not scanned: no level (NAN) */
+		if (isnan(ents[c]->power_db))
+			LOGP(DSDR, LOGL_INFO, "  ARFCN %d %.3f MHz %+.0f kHz, forced (not scanned)\n",
+			     ents[c]->arfcn, ents[c]->freq / 1e6, offs[c] / 1e3);
+		else
+			LOGP(DSDR, LOGL_INFO, "  ARFCN %d %.3f MHz %+.0f kHz, scan %.1f dBFS\n",
+			     ents[c]->arfcn, ents[c]->freq / 1e6, offs[c] / 1e3, ents[c]->power_db);
+	}
 
 	rc = retune_rx(centre);
 	if (rc < 0) {
