@@ -261,6 +261,13 @@ void print_help(const char *arg0)
 	printf("    --network-timeout <seconds>\n");
 	printf("        Timeout waiting for network PROCEEDING before sending Reorder.\n");
 	printf("        Valid range: 1-5 seconds (default = %d). Per TIA/EIA-553-A max is 5s.\n", network_timeout);
+	printf("    --flash-test <seconds|off>[,<seconds|off>...]\n");
+	printf("        TEST ONLY, kept for testing how future phones take Send\n");
+	printf("        Called-Address after a flash (on air). Send Called-Address after the\n");
+	printf("        n-th flash the n-th time after its end, or none ('off', and after\n");
+	printf("        the list); without it: 1 s after every flash. Events logged with\n");
+	printf("        'FLASHTEST'. FIFO: flashtest,<list> (a new list),\n");
+	printf("        orderburst,<number>,<seconds> (audit orders back to back).\n");
 	printf("\nDialing Prefixes:\n");
 	printf("        You can configure alerting parameters per call by prefixing the number:\n");
 	printf("        +%s[PI][SI][Pitch][Cadence]xxxxxxxxxx  (or %s...)\n", mobile_amps_param_prefix, mobile_amps_param_prefix);
@@ -674,6 +681,15 @@ static void amps_myhandler(void)
 				rc = amps_intercept(number);
 				if (rc < 0)
 					fprintf(stderr, "Intercept order failed: %d\n", rc);
+			} else if (strcasecmp(cmd, "flashtest") == 0) {
+				/* TEST ONLY: flashtest,<list> - a new --flash-test list */
+				if (!p || !p[0] || amps_flash_test_set(p) < 0)
+					fprintf(stderr, "Usage: flashtest,<seconds|off>[,<seconds|off>...]\n");
+			} else if (strcasecmp(cmd, "orderburst") == 0) {
+				/* TEST ONLY: orderburst,<number>,<seconds> - audit orders back to back */
+				number = strsep(&p, ",");
+				if (!number || !p || amps_flash_test_burst(number, atof(p)) < 0)
+					fprintf(stderr, "Usage: orderburst,<number>,<seconds> (with --flash-test, in a call)\n");
 			} else if (strcasecmp(cmd, "digits") == 0) {
 				/* Parse: digits,number
 				 * Send Called-Address Request (Order 8, ORDQ=0)
@@ -1054,6 +1070,7 @@ static void amps_myhandler(void)
 
 #define OPT_PREFIX 256
 #define OPT_NETWORK_TIMEOUT 257
+#define OPT_FLASH_TEST 258
 
 static void add_options(void)
 {
@@ -1067,6 +1084,7 @@ static void add_options(void)
 	option_add('O', "tolerant", 0);
 	option_add(OPT_PREFIX, "amps-prefix", 1);
 	option_add(OPT_NETWORK_TIMEOUT, "network-timeout", 1);
+	option_add(OPT_FLASH_TEST, "flash-test", 1);
 }
 
 static int handle_options(int short_option, int argi, char **argv)
@@ -1240,6 +1258,12 @@ static int handle_options(int short_option, int argi, char **argv)
 		network_timeout = atoi(argv[argi]);
 		if (network_timeout < 1) network_timeout = 1;
 		if (network_timeout > 5) network_timeout = 5;
+		break;
+	case OPT_FLASH_TEST:
+		if (amps_flash_test_set(argv[argi]) < 0) {
+			fprintf(stderr, "--flash-test: give seconds (0..60) or 'off', separated by ',' (at most 32)\n");
+			return -EINVAL;
+		}
 		break;
 	default:
 		return main_mobile_handle_options(short_option, argi, argv);

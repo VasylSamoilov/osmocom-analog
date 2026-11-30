@@ -472,6 +472,67 @@ static void amps_new_state(amps_t *amps, enum amps_state new_state)
 /* Forward declaration for flash timer callback */
 static void flash_timer_callback(void *data);
 
+/*
+ * TEST ONLY (--flash-test): how a phone takes Send Called-Address (Order 8) after a flash
+ * (TIA/EIA-553-A 2.6.4.4, PDF p.75-76 [printed 59-60]), for an on-air run. Without the option nothing changes: Order 8
+ * one second after each flash. With it:
+ * - the Order 8 after the n-th flash goes the n-th delay of the list after the end of the flash
+ *   (as detected), or not at all ("off", and after the end of the list);
+ * - FIFO "flashtest,<list>": a new list, from its first entry;
+ * - FIFO "orderburst,<number>,<seconds>": audit orders back to back for that long, at most 4 s (a
+ *   flash in it: a valid order received while processing a flash ends it, the flash is not valid,
+ *   2.6.4.4 PDF p.75 [59]); an Order 8 due waits for the end of the burst;
+ * - every event is logged with "FLASHTEST" and its time after the end of the last flash.
+ */
+#define FLASH_TEST_MAX	32
+static struct {
+	int		on;
+	double		delay[FLASH_TEST_MAX];	/* seconds after the end of the flash, < 0: no Order 8 */
+	int		num, next;		/* entries, the next one to use */
+	int		flashes;		/* flashes seen */
+	double		flash_end;		/* get_time() at the end of the last flash, 0: none yet */
+	double		burst_until;		/* audit orders back to back until then, 0: none */
+	int		o8_waiting;		/* the Order 8 of a flash waits for the order being sent */
+} flash_test;
+
+static double flash_test_since(void)
+{
+	return (flash_test.flash_end != 0.0) ? get_time() - flash_test.flash_end : -1.0;
+}
+
+/* "1,8,12,off": the delays of Order 8 after each flash; returns 0, -EINVAL */
+int amps_flash_test_set(const char *list)
+{
+	char *dup, *p, *e;
+	int n = 0;
+
+	dup = p = strdup(list);
+	while ((e = strsep(&p, ","))) {
+		if (n == FLASH_TEST_MAX) {
+			free(dup);
+			return -EINVAL;
+		}
+		if (!strcasecmp(e, "off"))
+			flash_test.delay[n++] = -1.0;
+		else {
+			char *end;
+			double d = strtod(e, &end);
+
+			if (end == e || *end || d < 0.0 || d > 60.0) {
+				free(dup);
+				return -EINVAL;
+			}
+			flash_test.delay[n++] = d;
+		}
+	}
+	free(dup);
+	flash_test.on = 1;
+	flash_test.num = n;
+	flash_test.next = 0;
+	LOGP(DAMPS, LOGL_NOTICE, "FLASHTEST: Order 8 after the next %d flash(es): %s (then none)\n", n, list);
+	return 0;
+}
+
 static struct amps_channels {
 	enum amps_chan_type chan_type;
 	const char *short_name;
@@ -943,6 +1004,10 @@ void amps_rx_signaling_tone(amps_t *amps, int tone, double quality)
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Detected Signaling Tone with quality=%.0f.\n", quality * 100.0);
 	else
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Lost Signaling Tone signal\n");
+	if (flash_test.on)
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, "FLASHTEST ST %s (%.3f s after the last flash end, task %s, %s)\n", tone ? "on" : "off",
+			flash_test_since(), trans_short_state_name(trans_task_state(trans)),
+			fvc_order_state(trans->state) ? "an order being sent" : "no order being sent");
 
 	/* during an FVC order the tone means what it means in the task the order interrupted; a change
 	 * of the task (answer, alert confirmed) cuts the order short, it goes again in the new task */
@@ -984,8 +1049,27 @@ void amps_rx_signaling_tone(amps_t *amps, int tone, double quality)
 					 */
 					trans->flash_time = get_time();
 					osmo_timer_setup(&trans->flash_timer, flash_timer_callback, trans);
-					osmo_timer_schedule(&trans->flash_timer, 1, 0);  /* 1 second delay */
-					LOGP_CHAN(DAMPS, LOGL_INFO, "Flash timer started - will send Order 8 in 1 second\n");
+					if (flash_test.on) {
+						/* TEST ONLY: the next delay of the list */
+						double d = (flash_test.next < flash_test.num) ? flash_test.delay[flash_test.next] : -1.0;
+
+						flash_test.flash_end = get_time();
+						flash_test.flashes++;
+						if (flash_test.next < flash_test.num)
+							flash_test.next++;
+						if (d < 0.0) {
+							osmo_timer_del(&trans->flash_timer);
+							LOGP_CHAN(DAMPS, LOGL_NOTICE, "FLASHTEST flash #%d end (ST %.3f s): no Order 8 (entry %d of %d)\n",
+								flash_test.flashes, duration, flash_test.next, flash_test.num);
+						} else {
+							osmo_timer_schedule(&trans->flash_timer, (int)d, (int)((d - (int)d) * 1e6));
+							LOGP_CHAN(DAMPS, LOGL_NOTICE, "FLASHTEST flash #%d end (ST %.3f s): Order 8 in %.3f s (entry %d of %d)\n",
+								flash_test.flashes, duration, d, flash_test.next, flash_test.num);
+						}
+					} else {
+						osmo_timer_schedule(&trans->flash_timer, 1, 0);  /* 1 second delay */
+						LOGP_CHAN(DAMPS, LOGL_INFO, "Flash timer started - will send Order 8 in 1 second\n");
+					}
 				} else if (duration > ST_FLASH_MAX) {
 					LOGP_CHAN(DAMPS, LOGL_NOTICE, "*** ST Duration (%.4f s) > Flash Max - Interpreting as Release ***\n", duration);
 					if (trans->callref)
@@ -1445,6 +1529,8 @@ void amps_rx_recc(amps_t *amps, uint8_t t, uint8_t scm, uint8_t mpci, uint32_t e
 		trans = amps->trans_list;
 		if (trans && trans->state == TRANS_CALL) {
 			/* This is the response to our Send Called-Address order */
+			if (flash_test.on)
+				LOGP_CHAN(DAMPS, LOGL_NOTICE, "FLASHTEST called address '%s' (%.3f s after the last flash end)\n", dialing ? dialing : "", flash_test_since());
 			if (dialing && dialing[0]) {
 				LOGP_CHAN(DAMPS, LOGL_INFO, "Received Called Address response: digits='%s'\n", dialing);
 			} else {
@@ -1454,6 +1540,9 @@ void amps_rx_recc(amps_t *amps, uint8_t t, uint8_t scm, uint8_t mpci, uint32_t e
 			/* Already in TRANS_CALL, just log the digits */
 			return;
 		}
+		if (flash_test.on)
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "FLASHTEST called address '%s' while %s, not taken (%.3f s after the last flash end)\n",
+				dialing ? dialing : "", trans ? trans_short_state_name(trans->state) : "no transaction", flash_test_since());
 	}
 
 	/* check if we are busy, so we ignore all signaling */
@@ -3298,6 +3387,47 @@ int amps_send_called_address(const char *number)
 	return 0;
 }
 
+/* TEST ONLY (--flash-test): audit orders back to back for the given seconds (see flash_test) */
+int amps_flash_test_burst(const char *number, double seconds)
+{
+	sender_t *sender;
+	amps_t *amps = NULL;
+	transaction_t *trans = NULL;
+	uint32_t min1;
+	uint16_t min2;
+
+	if (!flash_test.on) {
+		LOGP(DAMPS, LOGL_NOTICE, "orderburst: only with --flash-test\n");
+		return -EINVAL;
+	}
+	/* No SAT while data is sent (553-A 3.4.1.2 PDF p.93 [77]); after 5 s without valid SAT the
+	 * phone turns off its transmitter (2.6.4.1 PDF p.70 [54], fade timing 2.4.1.3). On air an 8 s burst: the phone
+	 * stopped after 5.5 s. So at most 4 s. */
+	if (amps_number2min(number, &min1, &min2) < 0 || !(seconds > 0.0) || seconds > 4.0) {
+		LOGP(DAMPS, LOGL_NOTICE, "orderburst: 0 < seconds <= 4 (no SAT during the orders: the phone turns off after 5 s)\n");
+		return -EINVAL;
+	}
+	for (sender = sender_head; sender; sender = sender->next) {
+		amps = (amps_t *) sender;
+		trans = search_transaction_number(amps, min1, min2);
+		if (trans)
+			break;
+	}
+	if (!trans || trans->state != TRANS_CALL) {
+		LOGP(DAMPS, LOGL_NOTICE, "orderburst: subscriber '%s' not in a call\n", number);
+		return -CAUSE_BUSY;
+	}
+	flash_test.burst_until = get_time() + seconds;
+	LOGP_CHAN(DAMPS, LOGL_NOTICE, "FLASHTEST order burst starts: audit orders back to back for %.1f s (%.3f s after the last flash end)\n",
+		seconds, flash_test_since());
+	trans->chan = 0;
+	trans->msg_type = 0;
+	trans->ordq = 0;
+	trans->order = 7;
+	fvc_order_start(amps, trans, TRANS_CALL_AUDIT);
+	return 0;
+}
+
 /*
  * Maintenance Order (Order 10)
  *
@@ -4604,8 +4734,23 @@ static void flash_timer_callback(void *data)
 	transaction_t *trans = data;
 	amps_t *amps = trans->amps;
 
+	if (flash_test.burst_until != 0.0 && get_time() > flash_test.burst_until + 2.0) {
+		/* TEST ONLY: the burst was cut short (not ended by its last audit) */
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, "FLASHTEST order burst cut short\n");
+		flash_test.burst_until = 0.0;
+	}
+	if (flash_test.on && (fvc_order_state(trans->state) || flash_test.burst_until != 0.0)) {
+		/* TEST ONLY: an order burst runs: Order 8 after its end */
+		if (!flash_test.o8_waiting)
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "FLASHTEST Order 8 due (%.3f s after the flash end), waits for the end of the order burst\n", flash_test_since());
+		flash_test.o8_waiting = 1;
+		osmo_timer_schedule(&trans->flash_timer, 0, 10000);
+		return;
+	}
+	flash_test.o8_waiting = 0;
+
 	if (trans->state != TRANS_CALL) {
-		LOGP_CHAN(DAMPS, LOGL_DEBUG, "Flash timer fired but not in CALL state, ignoring\n");
+		LOGP_CHAN(DAMPS, flash_test.on ? LOGL_NOTICE : LOGL_DEBUG, "Flash timer fired but not in CALL state, ignoring\n");
 		return;
 	}
 
@@ -5109,6 +5254,15 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 	case TRANS_CALL_AUDIT_SEND:
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Audit Order sent\n");
 		fvc_order_done(amps, trans);
+		if (flash_test.burst_until != 0.0) {
+			/* TEST ONLY: the burst goes on until its end (an Order 8 waits for it) */
+			if (get_time() < flash_test.burst_until && trans->state == TRANS_CALL)
+				fvc_order_start(amps, trans, TRANS_CALL_AUDIT);
+			else {
+				LOGP_CHAN(DAMPS, LOGL_NOTICE, "FLASHTEST order burst ends (%.3f s after the last flash end)\n", flash_test_since());
+				flash_test.burst_until = 0.0;
+			}
+		}
 		return NULL;
 	case TRANS_CALL_PARAM_UPDATE:
 		/* Parameter Update Order (Order 15, ORDQ=0) on FVC.
@@ -5264,6 +5418,8 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 		 * Mobile responds with Called Address message (T=0 on RVC)
 		 */
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Send Called-Address order (Order 8, ORDQ=0)\n");
+		if (flash_test.on)
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "FLASHTEST Order 8 starts (%.3f s after the last flash end)\n", flash_test_since());
 		trans->chan = 0;
 		trans->msg_type = 0;
 		trans->ordq = 0;    /* ORDQ=0 for Send Called-Address */
@@ -5278,6 +5434,8 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 		 * Use AUDIO_RX mode to receive the RVC response while sending silence.
 		 */
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Send Called-Address order sent, waiting for digits response\n");
+		if (flash_test.on)
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "FLASHTEST Order 8 generated (%.3f s after the last flash end; on air one TX buffer later)\n", flash_test_since());
 		osmo_timer_schedule(&trans->timer, 5, 0);  /* 5 second timeout */
 		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
 		trans_new_state(trans, TRANS_CALL);  /* Return to call state, response handled asynchronously */

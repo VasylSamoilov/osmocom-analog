@@ -287,6 +287,9 @@ int amps_mwi(const char *number, int count, int type);
 int amps_stopalert(const char *number);
 int amps_intercept(const char *number);
 int amps_send_called_address(const char *number);
+/* TEST ONLY (--flash-test, see amps.c flash_test) */
+int amps_flash_test_set(const char *list);
+int amps_flash_test_burst(const char *number, double seconds);
 int amps_maintenance(const char *number);
 int amps_silent_page(const char *number);
 int amps_change_power_order(const char *number, int level);
