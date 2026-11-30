@@ -589,6 +589,179 @@ static void called_address_rx(amps_t *amps, transaction_t *trans, const char *di
 	/* the digits are logged only (a call with them: not yet) */
 }
 
+/*
+ * The calls of a mobile station (struct amps_leg, transaction.h): leg 0 is the call it was assigned
+ * for (the transaction's callref), leg 1 a second one. Which of them the mobile hears and talks to:
+ * leg 0 unless held; leg 1 while it is made (its ringback), active or in the conference. In the
+ * conference both are heard and each gets the mobile and the other one.
+ */
+const char *leg_state_name(enum leg_state state)
+{
+	switch (state) {
+	case LEG_NONE: return "none";
+	case LEG_SETUP: return "setup";
+	case LEG_ALERTING: return "waiting";
+	case LEG_ACTIVE: return "active";
+	case LEG_HELD: return "held";
+	case LEG_CONF: return "conference";
+	}
+	return "invalid";
+}
+
+int amps_leg_callref(transaction_t *trans, int i)
+{
+	return (i == 0) ? trans->callref : trans->leg[i].callref;
+}
+
+/* the leg of a callref, its transaction in *transp; -1: none */
+int amps_leg_of_callref(int callref, transaction_t **transp)
+{
+	sender_t *sender;
+	transaction_t *trans;
+	int i;
+
+	if (!callref)
+		return -1;
+	for (sender = sender_head; sender; sender = sender->next) {
+		for (trans = ((amps_t *)sender)->trans_list; trans; trans = trans->next) {
+			for (i = 0; i < 2; i++) {
+				if (amps_leg_callref(trans, i) == callref) {
+					*transp = trans;
+					return i;
+				}
+			}
+		}
+	}
+	return -1;
+}
+
+/* the leg is heard by the mobile (its audio goes to the mobile) */
+static int leg_heard(transaction_t *trans, int i)
+{
+	struct amps_leg *leg = &trans->leg[i];
+
+	if (!amps_leg_callref(trans, i))
+		return 0;
+	if (i == 0)
+		return leg->state != LEG_HELD && leg->state != LEG_ALERTING;
+	return leg->state == LEG_SETUP || leg->state == LEG_ACTIVE || leg->state == LEG_CONF;
+}
+
+void amps_leg_set(transaction_t *trans, int i, enum leg_state state)
+{
+	amps_t *amps = trans->amps;
+
+	if (trans->leg[i].state == state)
+		return;
+	LOGP_CHAN(DAMPS, LOGL_INFO, "Call %d (%s): %s -> %s\n", i + 1, trans->leg[i].number,
+		leg_state_name(trans->leg[i].state), leg_state_name(state));
+	trans->leg[i].state = state;
+}
+
+/* a second call of the mobile: made by it (LEG_DIALED, its setup), or waiting (LEG_WAITING) */
+int amps_leg_add(transaction_t *trans, int callref, enum leg_origin origin, enum leg_state state, const char *number)
+{
+	struct amps_leg *leg = &trans->leg[1];
+	amps_t *amps = trans->amps;
+	int rc;
+
+	if (leg->callref)
+		return -EBUSY;
+	memset(leg, 0, sizeof(*leg));
+	rc = jitter_create(&leg->dejitter, amps->sender.kanal, 8000, JITTER_AUDIO);
+	if (rc < 0)
+		return rc;
+	leg->jitter_init = 1;
+	leg->callref = callref;
+	leg->origin = origin;
+	snprintf(leg->number, sizeof(leg->number), "%s", number ? number : "");
+	LOGP_CHAN(DAMPS, LOGL_INFO, "Second call (%s, %s)\n", leg->number, (origin == LEG_DIALED) ? "dialled by the mobile" : "waiting");
+	leg->state = LEG_NONE;
+	amps_leg_set(trans, 1, state);
+	return 0;
+}
+
+/* the second call ends; a cause > 0 releases it towards the network */
+void amps_leg_clear(transaction_t *trans, int i, int cause)
+{
+	struct amps_leg *leg = &trans->leg[i];
+
+	if (i != 1)
+		return;
+	if (leg->callref && cause > 0)
+		call_up_release(leg->callref, cause);
+	if (leg->jitter_init)
+		jitter_destroy(&leg->dejitter);
+	memset(leg, 0, sizeof(*leg));
+}
+
+/* audio of a leg towards the mobile into its ring (for the other leg in the conference) */
+static void leg_ring_put(struct amps_leg *leg, const sample_t *spl, int n)
+{
+	int i;
+
+	for (i = 0; i < n; i++) {
+		leg->ring[leg->ring_in] = spl[i];
+		leg->ring_in = (leg->ring_in + 1) % LEG_SPL_RING;
+		if (leg->ring_in == leg->ring_out)
+			leg->ring_out = (leg->ring_out + 1) % LEG_SPL_RING;
+	}
+}
+
+static void leg_ring_get(struct amps_leg *leg, sample_t *spl, int n)
+{
+	int i;
+
+	for (i = 0; i < n; i++) {
+		if (leg->ring_out == leg->ring_in) {
+			spl[i] = 0;
+			continue;
+		}
+		spl[i] = leg->ring[leg->ring_out];
+		leg->ring_out = (leg->ring_out + 1) % LEG_SPL_RING;
+	}
+}
+
+/* towards the mobile: the audio of the legs it hears (a: leg 0, b: leg 1, 8 kHz), summed into out */
+void amps_legs_mix_down(transaction_t *trans, const sample_t *a, const sample_t *b, sample_t *out, int n)
+{
+	int i, h0 = leg_heard(trans, 0), h1 = leg_heard(trans, 1);
+
+	for (i = 0; i < n; i++)
+		out[i] = (h0 ? a[i] : 0.0) + ((h1 && b) ? b[i] : 0.0);
+	if (trans->leg[0].state == LEG_CONF && trans->leg[1].state == LEG_CONF) {
+		leg_ring_put(&trans->leg[0], a, n);
+		leg_ring_put(&trans->leg[1], b, n);
+	}
+}
+
+/* from the mobile (160 samples at 8 kHz): to the legs it talks to; in the conference each leg gets
+ * the mobile and the other leg */
+void amps_legs_up_audio(transaction_t *trans, sample_t *spl)
+{
+	sample_t other[160], mix[160];
+	int i, j;
+
+	if (!trans->leg[1].callref) {
+		if (trans->leg[0].state != LEG_HELD)
+			call_up_audio(trans->callref, spl, 160);
+		return;
+	}
+	if (trans->leg[0].state == LEG_CONF && trans->leg[1].state == LEG_CONF) {
+		for (i = 0; i < 2; i++) {
+			leg_ring_get(&trans->leg[1 - i], other, 160);
+			for (j = 0; j < 160; j++)
+				mix[j] = spl[j] + other[j];
+			call_up_audio(amps_leg_callref(trans, i), mix, 160);
+		}
+		return;
+	}
+	for (i = 0; i < 2; i++) {
+		if (leg_heard(trans, i))
+			call_up_audio(amps_leg_callref(trans, i), spl, 160);
+	}
+}
+
 static double flash_test_since(void)
 {
 	return (flash_test.flash_end != 0.0) ? get_time() - flash_test.flash_end : -1.0;

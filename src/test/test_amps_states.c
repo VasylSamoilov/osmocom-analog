@@ -52,6 +52,22 @@ static int failures;
 
 #define NUMBER "2162177526"
 
+/* the audio of the mobile towards the network: per callref the last frame's first sample (link with
+ * --wrap=call_up_audio) */
+#define MAX_REF 8
+static double up_audio[MAX_REF];
+static int up_audio_count[MAX_REF];
+
+void __wrap_call_up_audio(int callref, sample_t *samples, int count);
+void __wrap_call_up_audio(int callref, sample_t *samples, int count)
+{
+	(void)count;
+	if (callref > 0 && callref < MAX_REF) {
+		up_audio[callref] = samples[0];
+		up_audio_count[callref]++;
+	}
+}
+
 /* a voice channel with the phone's transaction in a state */
 static amps_t *vc;
 static transaction_t *trans;
@@ -235,6 +251,62 @@ static void test_flash_order_wait(void)
  * transaction moves to the voice channel when the designation is out. The phone's SAT there before
  * that (the detector reports it once) is kept and confirms the channel when the transaction comes
  * (it was dropped: "SAT signal without transaction", then no SAT for 5 s, the call released). */
+/* Two calls of one mobile (call 1 = leg 0, call 2 = leg 1): the mobile hears the calls it talks to,
+ * a held one is not heard and gets nothing, a waiting one is not heard yet; in the conference each
+ * call gets the mobile and the other call. */
+static void test_legs_audio(void)
+{
+	sample_t a[160], b[160], out[160], mob[160];
+	int i;
+	uint8_t payload[320];
+	jitter_frame_t *jf;
+
+	printf("Two calls of a mobile: the audio\n");
+	setup(TRANS_CALL);
+	trans->callref = 1;
+	for (i = 0; i < 160; i++) {
+		a[i] = 1.0;
+		b[i] = 2.0;
+		mob[i] = 0.5;
+	}
+	amps_legs_mix_down(trans, a, b, out, 160);
+	CHECK(out[0] == 1.0, "one call: it is heard");
+	memset(up_audio_count, 0, sizeof(up_audio_count));
+	amps_legs_up_audio(trans, mob);
+	CHECK(up_audio_count[1] == 1 && up_audio[1] == 0.5, "one call: it gets the mobile");
+
+	CHECK(amps_leg_add(trans, 2, LEG_DIALED, LEG_SETUP, "2345") == 0, "a second call made");
+	CHECK(amps_leg_add(trans, 3, LEG_WAITING, LEG_ALERTING, "3456") < 0, "a third one: refused");
+	amps_leg_set(trans, 0, LEG_HELD);
+	amps_legs_mix_down(trans, a, b, out, 160);
+	CHECK(out[0] == 2.0, "the first held, the second made: only the second heard (its ringback)");
+	memset(up_audio_count, 0, sizeof(up_audio_count));
+	amps_legs_up_audio(trans, mob);
+	CHECK(up_audio_count[1] == 0 && up_audio_count[2] == 1, "the mobile talks to the second only");
+
+	amps_leg_set(trans, 0, LEG_NONE);
+	amps_leg_set(trans, 1, LEG_ALERTING);
+	amps_legs_mix_down(trans, a, b, out, 160);
+	CHECK(out[0] == 1.0, "a waiting call: not heard");
+
+	amps_leg_set(trans, 0, LEG_CONF);
+	amps_leg_set(trans, 1, LEG_CONF);
+	amps_legs_mix_down(trans, a, b, out, 160);
+	CHECK(out[0] == 3.0, "the conference: both heard");
+	memset(up_audio_count, 0, sizeof(up_audio_count));
+	amps_legs_up_audio(trans, mob);
+	CHECK(up_audio[1] == 2.5 && up_audio[2] == 1.5, "the conference: each call gets the mobile and the other call");
+
+	/* the network's audio of the second call goes to its own buffer (unlocked by a first load) */
+	memset(payload, 0, sizeof(payload));
+	jitter_load_samples(&trans->leg[1].dejitter, payload, 160, 2, jitter_conceal_s16, NULL);
+	call_down_audio(NULL, NULL, 2, 1, 1, 160, 1234, payload, sizeof(payload));
+	jf = trans->leg[1].dejitter.frame_list;
+	CHECK(jf != NULL, "the network's audio of the second call: to its buffer");
+	amps_leg_clear(trans, 1, 0);
+	CHECK(trans->leg[1].callref == 0, "the second call cleared");
+}
+
 static void test_sat_before_assignment(void)
 {
 	amps_t *cc = calloc(1, sizeof(*cc));
@@ -412,6 +484,7 @@ int main(void)
 	test_state_names();
 	test_control_fifo();
 	test_sat_before_assignment();
+	test_legs_audio();
 
 	if (failures) {
 		printf("%d check(s) failed\n", failures);

@@ -673,8 +673,20 @@ again:
 
 		{
 			int16_t spl[input_num];
+			transaction_t *trans = amps->trans_list;
+
 			jitter_load_samples(&sender->dejitter, (uint8_t *)spl, input_num, sizeof(*spl), jitter_conceal_s16, NULL);
 			int16_to_samples_speech(samples, spl, input_num);
+			/* the calls the mobile hears (a second call, held, a conference: amps.c legs) */
+			if (trans && trans->leg[1].callref) {
+				sample_t a[input_num], b[input_num];
+
+				memcpy(a, samples, sizeof(a));
+				jitter_load_samples(&trans->leg[1].dejitter, (uint8_t *)spl, input_num, sizeof(*spl), jitter_conceal_s16, NULL);
+				int16_to_samples_speech(b, spl, input_num);
+				amps_legs_mix_down(trans, a, b, samples, input_num);
+			} else if (trans && trans->leg[0].state == LEG_HELD)
+				memset(samples, 0, sizeof(*samples) * input_num);
 		}
 		lvm_add(&lv_tx[LT_NETWORK], samples, input_num);
 
@@ -2036,7 +2048,7 @@ static void sender_receive_audio(amps_t *amps, sample_t *samples, int length)
 			if (pos == 160) {
 				if (amps->dtx_state == 0)
 					comfort_noise(spl, 160);
-				call_up_audio(trans->callref, spl, 160);
+				amps_legs_up_audio(trans, spl);
 				pos = 0;
 			}
 		}
@@ -2170,22 +2182,21 @@ void amps_set_dsp_mode(amps_t *amps, enum dsp_mode mode, int frame_length)
 /* Receive audio from call instance. */
 void call_down_audio(void *decoder, void *decoder_priv, int callref, uint16_t sequence, uint8_t marker, uint32_t timestamp, uint32_t ssrc, uint8_t *payload, int payload_len)
 {
-	sender_t *sender;
+	transaction_t *trans;
 	amps_t *amps;
+	int leg;
 
-	for (sender = sender_head; sender; sender = sender->next) {
-		amps = (amps_t *) sender;
-		if (amps->trans_list && amps->trans_list->callref == callref)
-			break;
-	}
-	if (!sender)
+	/* the call (leg 0 or a second one) of a mobile station on its voice channel */
+	leg = amps_leg_of_callref(callref, &trans);
+	if (leg < 0 || trans != trans->amps->trans_list)
 		return;
+	amps = trans->amps;
 
 	if (amps->dsp_mode == DSP_MODE_AUDIO_RX_AUDIO_TX) {
 		jitter_frame_t *jf;
 		jf = jitter_frame_alloc(decoder, decoder_priv, payload, payload_len, marker, sequence, timestamp, ssrc);
 		if (jf)
-			jitter_save(&amps->sender.dejitter, jf);
+			jitter_save((leg == 0) ? &amps->sender.dejitter : &trans->leg[1].dejitter, jf);
 	}
 }
 

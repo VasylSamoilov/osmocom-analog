@@ -392,6 +392,9 @@ void destroy_transaction(transaction_t *trans)
 	osmo_timer_del(&trans->timer);
 	osmo_timer_del(&trans->flash_timer);
 
+	/* a second call of the network ends with the transaction */
+	amps_leg_clear(trans, 1, CAUSE_NORMAL);
+
 	/* a voice channel keyed for this call that it never got to: key it off again */
 	if (trans->prekey_vc && trans->prekey_vc->state == STATE_IDLE && !trans->prekey_vc->trans_list)
 		amps_set_dsp_mode(trans->prekey_vc, DSP_MODE_OFF, 0);

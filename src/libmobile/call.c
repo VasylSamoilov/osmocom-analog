@@ -955,6 +955,30 @@ void call_up_flash(int callref)
 	osmo_cc_ll_msg(ep, callref, msg);
 }
 
+/* The radio system holds or resumes one call of a mobile station that has more than one (call
+ * waiting, a second call made by the mobile, a conference): the network is notified (osmo-cc NOTIFY
+ * user suspended / resumed, as call_up_flash's fallback), for this call only. */
+void call_up_hold(int callref, int held)
+{
+	process_t *process;
+	osmo_cc_msg_t *msg;
+
+	if (!callref)
+		return;
+	process = get_process(callref);
+	if (!process) {
+		LOGP(DCALL, LOGL_ERROR, "Hold/resume but no process for callref %d\n", callref);
+		return;
+	}
+	if (process->remote_on_hold == !!held)
+		return;
+	LOGP(DCALL, LOGL_INFO, "%s the call (callref=%d)\n", held ? "Holding" : "Resuming", callref);
+	process->remote_on_hold = !!held;
+	msg = osmo_cc_new_msg(OSMO_CC_MSG_NOTIFY_REQ);
+	osmo_cc_add_ie_notify(msg, held ? OSMO_CC_NOTIFY_USER_SUSPENDED : OSMO_CC_NOTIFY_USER_RESUMED);
+	osmo_cc_ll_msg(ep, callref, msg);
+}
+
 /* Transceiver indicates DTMF digit detected from mobile. */
 void call_up_dtmf(int callref, char digit)
 {

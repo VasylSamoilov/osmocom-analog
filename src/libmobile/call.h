@@ -40,6 +40,7 @@ double call_tone_seconds(int cycle_samples, int samplerate);
 void call_up_early(int callref);
 void call_up_answer(int callref, const char *connect_id);
 void call_up_flash(int callref);
+void call_up_hold(int callref, int held);
 void call_up_release(int callref, int cause);
 void call_up_dtmf(int callref, char digit);
 void call_tone_recall(int callref, int on);
