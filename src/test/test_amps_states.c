@@ -58,6 +58,41 @@ static int failures;
 static double up_audio[MAX_REF];
 static int up_audio_count[MAX_REF];
 
+/* call control (linked with --wrap): what the base station tells the network */
+static int setup_count, next_callref = 2, hold_state[MAX_REF], flash_count, release_count[MAX_REF];
+static char setup_dialing[33];
+
+int __wrap_call_up_setup(const char *callerid, const char *dialing, uint8_t network, const char *network_id);
+int __wrap_call_up_setup(const char *callerid, const char *dialing, uint8_t network, const char *network_id)
+{
+	(void)callerid; (void)network; (void)network_id;
+	setup_count++;
+	snprintf(setup_dialing, sizeof(setup_dialing), "%s", dialing);
+	return next_callref++;
+}
+
+void __wrap_call_up_hold(int callref, int held);
+void __wrap_call_up_hold(int callref, int held)
+{
+	if (callref > 0 && callref < MAX_REF)
+		hold_state[callref] = held;
+}
+
+void __wrap_call_up_flash(int callref);
+void __wrap_call_up_flash(int callref)
+{
+	(void)callref;
+	flash_count++;
+}
+
+void __wrap_call_up_release(int callref, int cause);
+void __wrap_call_up_release(int callref, int cause)
+{
+	(void)cause;
+	if (callref > 0 && callref < MAX_REF)
+		release_count[callref]++;
+}
+
 void __wrap_call_up_audio(int callref, sample_t *samples, int count);
 void __wrap_call_up_audio(int callref, sample_t *samples, int count)
 {
@@ -307,6 +342,74 @@ static void test_legs_audio(void)
 	CHECK(trans->leg[1].callref == 0, "the second call cleared");
 }
 
+static void advance(double seconds);
+static void flash(void);
+static void called_address(const char *digits);
+
+/* a mobile in a call on its voice channel, call 1 to 555 (callref 1), on the sample clock */
+static void call_to_555(void)
+{
+	setup(TRANS_CALL);
+	vc->state = STATE_BUSY;
+	trans->callref = 1;
+	strcpy(trans->dialing, "555");
+	memset(hold_state, 0, sizeof(hold_state));
+	memset(release_count, 0, sizeof(release_count));
+	setup_count = flash_count = 0;
+}
+
+/* a flash, Order 8 one second later, its answer 0.13 s after it (digits NULL: none) */
+static void flash_with(const char *digits)
+{
+	flash();
+	advance(1.0);
+	send_frames();
+	advance(0.13);
+	if (digits)
+		called_address(digits);
+	else
+		advance(1.0);
+}
+
+/* The flash of a mobile with one call, by its called address: new digits make a second call (the
+ * first held), none or the number of its call is the flash to the network as before. */
+static void test_flash_new_call(void)
+{
+	int ref;
+
+	printf("A flash with one call\n");
+	sample_clock_set_start(3000.0);
+	sample_clock_start();
+	call_to_555();
+	flash_with(NULL);
+	CHECK(flash_count == 1 && setup_count == 0, "no called address: the flash to the network");
+	flash_with("");
+	CHECK(flash_count == 2 && setup_count == 0, "SEND alone (no digits): the flash to the network");
+	flash_with("555");
+	CHECK(flash_count == 3 && setup_count == 0, "the number of its call: the flash to the network");
+
+	flash_with("2345");
+	ref = trans->leg[1].callref;
+	CHECK(setup_count == 1 && !strcmp(setup_dialing, "2345") && ref > 0, "new digits: a second call to them");
+	CHECK(trans->leg[1].state == LEG_SETUP && trans->leg[0].state == LEG_HELD && hold_state[1] == 1,
+		"the first call held (the network told), the second one heard");
+	CHECK(flash_count == 3, "no flash to the network");
+	call_down_answer(ref, NULL);
+	CHECK(trans->leg[1].state == LEG_ACTIVE, "the second call answered");
+	call_down_release(ref, CAUSE_NORMAL);
+	CHECK(trans->leg[1].callref == 0 && trans->leg[0].state == LEG_ACTIVE && hold_state[1] == 0,
+		"the second call ends: back to the first (resumed)");
+
+	/* the first one ends while the second is there: the mobile goes on with the second */
+	flash_with("3456");
+	ref = trans->leg[1].callref;
+	call_down_answer(ref, NULL);
+	call_down_release(1, CAUSE_NORMAL);
+	CHECK(trans->callref == ref && trans->leg[1].callref == 0 && trans->state == TRANS_CALL,
+		"the first call ends: the second goes on as the call");
+	vc->state = STATE_IDLE;
+}
+
 static void test_sat_before_assignment(void)
 {
 	amps_t *cc = calloc(1, sizeof(*cc));
@@ -485,6 +588,7 @@ int main(void)
 	test_control_fifo();
 	test_sat_before_assignment();
 	test_legs_audio();
+	test_flash_new_call();
 
 	if (failures) {
 		printf("%d check(s) failed\n", failures);

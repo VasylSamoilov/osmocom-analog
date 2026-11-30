@@ -392,7 +392,7 @@ test_amps_states_SOURCES = test_amps_states.c ../amps/amps_stations.c ../amps/am
 
 test_amps_states_LDADD = $(test_amps_rx_LDADD)
 
-test_amps_states_LDFLAGS = -Wl,--wrap=call_up_audio
+test_amps_states_LDFLAGS = -Wl,--wrap=call_up_audio -Wl,--wrap=call_up_setup -Wl,--wrap=call_up_hold -Wl,--wrap=call_up_flash -Wl,--wrap=call_up_release
 
 test_ermes_code_SOURCES = test_ermes_code.c ../ermes/code.c ../ermes/frame.c ../ermes/rx.c ../ermes/dsp.c
 

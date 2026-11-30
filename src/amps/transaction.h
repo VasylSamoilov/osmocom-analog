@@ -137,6 +137,8 @@ typedef struct transaction {
 	enum amps_trans_state	pending_order;		/* an FVC order cut short by the alert timer, sent again after the alert (TRANS_NULL: none) */
 	struct osmo_timer_list		timer;			/* for varous timeouts */
 	struct osmo_timer_list		flash_timer;		/* timer for auto Order 8 after flash */
+	struct osmo_timer_list		flash_answer_timer;	/* the called address of the flash is due */
+	int			flash_pending;		/* a flash waits for its called address to be acted on */
 	int			sat_detected;		/* state if we detected SAT */
 	int			sat_fade_armed;		/* the timer runs as the SAT fade timer */
 	struct amps		*prekey_vc;		/* voice channel keyed before the designation, not yet in use */
