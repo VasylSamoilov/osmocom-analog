@@ -2205,8 +2205,10 @@ send_it:
 
 				/* After the device buffers are filled, a device paced
 				 * send() drains at the sample rate. Much faster means
-				 * send() does not block and TX is not paced at all. */
-				if (sdr_tx_device_paced() && now - pace_start > 5.0 && rate > 1.5 * sdr->tx_rate)
+				 * send() does not block and TX is not paced at all.
+				 * (An IQ file written fast follows the program, not the rate.) */
+				if (sdr_tx_device_paced() && !(tx_driver == 8 && sdr_config->file_fast)
+				 && now - pace_start > 5.0 && rate > 1.5 * sdr->tx_rate)
 					LOGP(DSDR, LOGL_ERROR, "SDR TX: send() drains %.0f samples/s, expected %d: driver send() is not blocking, TX is unpaced\n",
 					     rate, sdr->tx_rate);
 				pace_samples = 0;
