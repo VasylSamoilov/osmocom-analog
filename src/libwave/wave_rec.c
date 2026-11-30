@@ -973,7 +973,7 @@ static void *record_child(void *arg)
 {
 	wave_rec_t *rec = (wave_rec_t *)arg;
 	struct wave_rec_priv *priv = rec->priv;
-	int to_write, to_end, len, readp, writep, avail;
+	int to_write, to_end, len, readp, writep, avail, stop;
 	struct timespec t0, t1;
 	double t, longest = 0.0;
 
@@ -982,6 +982,10 @@ static void *record_child(void *arg)
 	priv->rotate_seen = __atomic_load_n(&rotate_count, __ATOMIC_RELAXED);
 	priv->disk_next = disk_step(rec);
 	while (1) {
+		/* the stop before the write pointer: wave_destroy_record() sets it after the last
+		 * wave_write(), so this write pointer has that write's samples. (Loaded after it, a
+		 * stale write pointer and a stop of later dropped the last block: LIB-13.) */
+		stop = __atomic_load_n(&rec->finish, __ATOMIC_ACQUIRE);
 		readp = rec->buffer_readp;
 		writep = __atomic_load_n(&rec->buffer_writep, __ATOMIC_ACQUIRE);
 		/* how much data is in buffer */
@@ -998,7 +1002,7 @@ static void *record_child(void *arg)
 				to_write = priv->split_pos - priv->pos;
 		}
 		if (to_write == 0) {
-			if (__atomic_load_n(&rec->finish, __ATOMIC_ACQUIRE) && avail == 0)
+			if (stop && avail == 0)
 				break;
 			usleep((wave_blocking) ? WAVE_POLL_US_BLOCKING : WAVE_POLL_US);
 			continue;
