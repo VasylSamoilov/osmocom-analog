@@ -231,6 +231,20 @@ static void test_flash_order_wait(void)
 	amps_rx_signaling_tone(vc, 0, 1.0);
 }
 
+/* every state has a short name (the status display, the logs): audit, change power, flash with info,
+ * PCI were "<invalid transaction state>" */
+static void test_state_names(void)
+{
+	int s, bad = 0;
+
+	for (s = 0; s <= TRANS_SILENT_PAGE_MAINTENANCE_SEND; s++)
+		if (!strcmp(trans_short_state_name(s), "<invalid transaction state>")) {
+			printf("  state %d has no short name\n", s);
+			bad++;
+		}
+	CHECK(bad == 0, "every transaction state has a short name");
+}
+
 /* The control FIFO: one another process reads is not taken (a replay broke a live run's FIFO), a
  * leftover is replaced, at the end only our own is removed. In a directory of the test. */
 static void test_control_fifo(void)
@@ -358,6 +372,7 @@ int main(void)
 	test_busy();
 	test_flash_order_wait();
 	test_flash_called_address();
+	test_state_names();
 	test_control_fifo();
 
 	if (failures) {
