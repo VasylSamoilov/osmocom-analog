@@ -16,6 +16,7 @@ noinst_PROGRAMS = \
 	test_hagelbarger \
 	test_v27scrambler \
 	test_channelizer \
+	test_fm_channel_filter \
 	test_echo_analysis \
 	test_echo_analysis_edge_cases \
 	test_echo_analysis_final_checkpoint \
@@ -284,6 +285,16 @@ test_sdr_engine_LDADD = \
 	$(top_builddir)/src/libchannels/libchannels.a \
 	$(top_builddir)/src/libsample/libsample.a \
 	-lpthread \
+	-lm
+
+test_fm_channel_filter_SOURCES = test_fm_channel_filter.c
+
+test_fm_channel_filter_LDADD = \
+	$(COMMON_LA) \
+	$(top_builddir)/src/libfm/libfm.a \
+	$(top_builddir)/src/libfilter/libfilter.a \
+	$(top_builddir)/src/libchannels/libchannels.a \
+	$(top_builddir)/src/libsample/libsample.a \
 	-lm
 
 test_channelizer_SOURCES = test_channelizer.c
