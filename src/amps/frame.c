@@ -3980,10 +3980,10 @@ static int amps_decode_word_recc(amps_t *amps, uint64_t word, int first)
 			 */
 			LOGP_CHAN(DFRAME, LOGL_INFO, "Received Parameter Update Order Confirmation (Order=15 ORDQ=0)\n");
 		} else if (frame->ie[AMPS_IE_ORDER] == 22) {
-			/* Order 22 = Disable DTMF confirmation
-			 * Per TIA/EIA-553-A Section 2.6.4.4:
-			 * Mobile confirms with digital Order Confirmation message.
-			 * DTMF generator is now disabled until Called-Address Message is sent.
+			/* Order 22 = Disable DTMF confirmation (a test order, see amps_disable_dtmf())
+			 * TIA/EIA-553-A 2.6.4.4 (PDF p.76): the mobile confirms with an order
+			 * confirmation, then its DTMF generator is off until it sends its called
+			 * address after the next Send Called-Address.
 			 */
 			LOGP_CHAN(DFRAME, LOGL_INFO, "Received RVC Order Confirmation: Disable DTMF (Order=22 ORDQ=%d)\n",
 				(int)frame->ie[AMPS_IE_ORDQ]);
