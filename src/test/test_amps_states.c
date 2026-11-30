@@ -698,6 +698,15 @@ static void test_abb_alert(void)
 		amps_rx_recc(cc, 1, 0, 1, 0x12345678, min1, min2, 0, 4, 26, NULL, 0, 0, 0, 0);
 		CHECK(!cc->trans_list && !vc->trans_list, "the confirmations: logged, no transaction");
 	}
+	/* pci to an idle phone: on the paging channel, not the first channel of the list (a VC here) */
+	vc->sender.next = &cc->sender;
+	cc->sender.next = NULL;
+	sender_head = &vc->sender;
+	CHECK(amps_pci_query(NUMBER) == 0 && cc->trans_list && cc->trans_list->state == TRANS_PCI && !vc->trans_list,
+		"pci to an idle phone: on the control channel, also with a voice channel first");
+	CHECK(amps_pci_query(NUMBER) == -CAUSE_BUSY && !vc->trans_list, "a second pci while the first is pending: busy");
+	while (cc->trans_list)
+		destroy_transaction(cc->trans_list);
 	sender_head = &vc->sender;
 	vc->sender.next = NULL;
 	free(cc);

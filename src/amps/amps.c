@@ -4513,23 +4513,21 @@ int amps_pci_query(const char *number)
 			break;
 	}
 
-	/* If transaction exists, it must be in a valid state */
-	if (trans && trans->state != TRANS_CALL &&
-	    trans->state != TRANS_CALL_PCI_QUERY &&
-	    trans->state != TRANS_CALL_PCI_QUERY_SEND) {
-		LOGP(DAMPS, LOGL_NOTICE, "PCI Query: subscriber '%s' busy (state=%d)\n", 
-			number, trans->state);
+	/* in a call (FVC) or idle (FOCC); a query still pending, or another procedure, is busy (a
+	 * pending one became a FOCC query on the voice channel before) */
+	if (trans && trans->state != TRANS_CALL) {
+		LOGP(DAMPS, LOGL_NOTICE, "PCI Query: subscriber '%s' busy (state %s)\n",
+			number, trans_short_state_name(trans->state));
 		return -CAUSE_BUSY;
 	}
 
 	/* If no transaction, create one for FOCC PCI query */
 	if (!trans) {
-		/* Use the first AMPS instance to send the FOCC message */
-		if (sender_head)
-			amps = (amps_t *) sender_head;
-		else {
-			LOGP(DAMPS, LOGL_ERROR, "No AMPS instance found for PCI Query\n");
-			return -CAUSE_TEMPFAIL;
+		/* on a paging channel (the first configured channel may be a voice channel) */
+		amps = search_pc();
+		if (!amps) {
+			LOGP(DAMPS, LOGL_ERROR, "PCI Query: no paging channel\n");
+			return -CAUSE_NOCHANNEL;
 		}
 
 		trans = create_transaction(amps, TRANS_PCI, min1, min2, 0, 0, 4, 26, 0);
