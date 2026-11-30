@@ -2071,7 +2071,7 @@ void sender_receive(sender_t *sender, sample_t *samples, int length, double rf_l
 	 * (-d, forced with an SDR). Without it a phone off frequency (553-A 2.1.1.2, PDF p.27 [11]:
 	 * +-2.5 ppm, 2.1 kHz at 835 MHz) shifts the zero crossings the bit clock is taken from;
 	 * measured (SDR path model, 8 dB CNR, a 2.09 kHz offset): 1409 of 2000 registrations received
-	 * without the filter, 1483 with it (300 Hz). */
+	 * without the filter, 1511 with it (100 Hz, AMPS_RX_DC_CUT_OFF). */
 	dc_filter(&amps->estate, samples, length);
 
 	switch (amps->dsp_mode) {

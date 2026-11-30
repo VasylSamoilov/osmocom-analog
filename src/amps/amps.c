@@ -753,8 +753,12 @@ int amps_create(const char *kanal, enum amps_chan_type chan_type, const char *de
 	amps->pre_emphasis = pre_emphasis;
 	amps->de_emphasis = de_emphasis;
 
-	/* the AMPS uses a frequency rage of 300..3000 Hz, but we still use the default low pass filter, which is not too far above */
-	rc = init_emphasis(&amps->estate, samplerate, CUT_OFF_EMPHASIS_DEFAULT, CUT_OFF_HIGHPASS_DEFAULT, CUT_OFF_LOWPASS_DEFAULT);
+	/* estate: only its high pass, the DC filter ahead of FSK and SAT/ST detection (dsp.c
+	 * sender_receive). At 100 Hz, not the 300 Hz of the voice: with a phone 2.09 kHz off frequency
+	 * (553-A 2.1.1.2: +-2.5 ppm) and noise, 1511 of 2000 registrations received against 1483 with
+	 * 300 Hz, and with the phone on frequency as many as without a filter (1620), 300 Hz loses some
+	 * (1598); 30 Hz is too slow for the 3 ms of RECC dotting (1427). */
+	rc = init_emphasis(&amps->estate, samplerate, CUT_OFF_EMPHASIS_DEFAULT, AMPS_RX_DC_CUT_OFF, CUT_OFF_LOWPASS_DEFAULT);
 	if (rc < 0)
 		goto error;
 
