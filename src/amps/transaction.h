@@ -1,5 +1,6 @@
 
 #include "auth.h"
+#include "../libtones/tones.h"
 
 enum amps_trans_state {
 	TRANS_NULL = 0,
@@ -121,6 +122,8 @@ typedef struct transaction {
 	amps_t			*amps;			/* pointer to amps instance */
 	int			callref;		/* call reference (leg 0) */
 	struct amps_leg		leg[2];			/* leg 0: callref above; leg 1: a second call */
+	struct osmo_timer_list	waiting_timer;		/* a waiting call is not answered in time */
+	tones_t			cw_tone;		/* the call waiting tone towards the mobile */
 	int			page_retry;		/* current number of paging (re)try */
 	uint32_t		min1;			/* current station ID (2 values) */
 	uint16_t		min2;

@@ -22,6 +22,7 @@
 #include "../amps/dsp.h"
 #include "../libtime/get_time.h"
 #include "../amps/control_fifo.h"
+#include <osmocom/cc/g711.h>
 #include <errno.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -54,7 +55,7 @@ static int failures;
 
 /* the audio of the mobile towards the network: per callref the last frame's first sample (link with
  * --wrap=call_up_audio) */
-#define MAX_REF 8
+#define MAX_REF 64
 static double up_audio[MAX_REF];
 static int up_audio_count[MAX_REF];
 
@@ -76,6 +77,21 @@ void __wrap_call_up_hold(int callref, int held)
 {
 	if (callref > 0 && callref < MAX_REF)
 		hold_state[callref] = held;
+}
+
+static int alerting_ref, answer_ref;
+
+void __wrap_call_up_alerting(int callref);
+void __wrap_call_up_alerting(int callref)
+{
+	alerting_ref = callref;
+}
+
+void __wrap_call_up_answer(int callref, const char *connect_id);
+void __wrap_call_up_answer(int callref, const char *connect_id)
+{
+	(void)connect_id;
+	answer_ref = callref;
 }
 
 void __wrap_call_up_flash(int callref);
@@ -453,6 +469,53 @@ static void test_flash_two_calls(void)
 	vc->state = STATE_IDLE;
 }
 
+/* Call waiting: a call to the mobile in a call waits (the network told it alerts, the tone, Flash
+ * With Info with the caller's number), a flash answers it (the first held), a third one is busy; not
+ * answered in time: no answer; the caller gives up: gone. */
+static void test_call_waiting(void)
+{
+	sample_t out[2400];
+	int i, tone = 0;
+
+	printf("Call waiting\n");
+	sample_clock_set_start(5000.0);
+	sample_clock_start();
+	call_to_555();
+	alerting_ref = answer_ref = 0;
+	CHECK(call_down_setup(40, "6789", TYPE_SUBSCRIBER, NUMBER) == 0, "a call to the mobile in a call: taken (not busy)");
+	CHECK(trans->leg[1].callref == 40 && trans->leg[1].origin == LEG_WAITING && trans->leg[1].state == LEG_ALERTING && alerting_ref == 40,
+		"it waits, the network is told it alerts");
+	CHECK(trans->state == TRANS_CALL_FLASH_INFO && !strcmp(vc->tx_fvc_flashinfo, "6789"), "Flash With Info with the caller's number");
+	send_frames();
+	memset(out, 0, sizeof(out));
+	amps_legs_cw_tone(trans, out, 2400);
+	for (i = 0; i < 2400; i++)
+		if (out[i] != 0.0)
+			tone++;
+	CHECK(tone > 1000, "the call waiting tone towards the mobile");
+	CHECK(call_down_setup(41, "1111", TYPE_SUBSCRIBER, NUMBER) == -CAUSE_BUSY, "a third call: busy");
+	flash_with(NULL);
+	CHECK(answer_ref == 40 && trans->leg[1].state == LEG_ACTIVE && trans->leg[0].state == LEG_HELD && hold_state[1] == 1,
+		"a flash answers it, the first held");
+	memset(out, 0, sizeof(out));
+	amps_legs_cw_tone(trans, out, 2400);
+	CHECK(out[100] == 0.0 && out[1000] == 0.0, "no tone after the answer");
+	amps_leg_clear(trans, 1, 0);
+
+	/* not answered in time */
+	call_to_555();
+	call_down_setup(42, "6789", TYPE_SUBSCRIBER, NUMBER);
+	send_frames();
+	advance(61.0);
+	CHECK(trans->leg[1].callref == 0 && release_count[42] == 1, "not answered within 60 s: released (no answer)");
+	/* the caller gives up */
+	call_down_setup(43, "6789", TYPE_SUBSCRIBER, NUMBER);
+	send_frames();
+	call_down_release(43, CAUSE_NORMAL);
+	CHECK(trans->leg[1].callref == 0 && trans->leg[0].state == LEG_ACTIVE && hold_state[1] == 0, "the caller gives up: gone, the call goes on");
+	vc->state = STATE_IDLE;
+}
+
 static void test_sat_before_assignment(void)
 {
 	amps_t *cc = calloc(1, sizeof(*cc));
@@ -618,6 +681,7 @@ int main(void)
 {
 	dsp_init();
 	init_frame();
+	g711_init();	/* the tones (call waiting), as call control does */
 
 	printf("AMPS orders on the voice channel in the tasks of the mobile station\n");
 	test_ringing_answer_during_order();
@@ -633,6 +697,7 @@ int main(void)
 	test_legs_audio();
 	test_flash_new_call();
 	test_flash_two_calls();
+	test_call_waiting();
 
 	if (failures) {
 		printf("%d check(s) failed\n", failures);

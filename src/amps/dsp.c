@@ -685,6 +685,7 @@ again:
 				jitter_load_samples(&trans->leg[1].dejitter, (uint8_t *)spl, input_num, sizeof(*spl), jitter_conceal_s16, NULL);
 				int16_to_samples_speech(b, spl, input_num);
 				amps_legs_mix_down(trans, a, b, samples, input_num);
+				amps_legs_cw_tone(trans, samples, input_num);
 			} else if (trans && trans->leg[0].state == LEG_HELD)
 				memset(samples, 0, sizeof(*samples) * input_num);
 		}

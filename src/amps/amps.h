@@ -301,6 +301,7 @@ int amps_leg_add(transaction_t *trans, int callref, enum leg_origin origin, enum
 void amps_leg_clear(transaction_t *trans, int i, int cause);
 void amps_legs_mix_down(transaction_t *trans, const sample_t *a, const sample_t *b, sample_t *out, int n);
 void amps_legs_up_audio(transaction_t *trans, sample_t *spl);
+void amps_legs_cw_tone(transaction_t *trans, sample_t *samples, int n);
 int amps_maintenance(const char *number);
 int amps_silent_page(const char *number);
 int amps_change_power_order(const char *number, int level);
