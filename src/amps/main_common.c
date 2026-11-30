@@ -379,7 +379,8 @@ void print_help(const char *arg0)
 	printf("    digits,<number>       Send Called-Address (8), in a call: the phone sends\n");
 	printf("                          the digits only within 10 s after a flash\n");
 	printf("    maintenance,<number>  Maintenance (10), in a call: phone turns ST on and\n");
-	printf("                          waits for answer as if alerted, no ring\n");
+	printf("                          waits for its user's answer (65 s); the answer is\n");
+	printf("                          the call again, no answer: the phone drops it\n");
 	printf("    power,<number>,<level>\n");
 	printf("                          Change Power (11): level 0 (max) - 7 (min),\n");
 	printf("                          clamped, FVC ringing/in a call\n");

@@ -567,8 +567,12 @@ digits,&lt;number&gt;         Send Called-Address (order 8) on the FVC, in a cal
                         (2.6.4.4 p.76). The digits are logged.
 maintenance,&lt;number&gt;    Maintenance (order 10) on the FVC, in a call. The phone
                         turns its signaling tone on and enters Waiting for
-                        Answer, as if alerted but without ringing (2.6.4.4
-                        p.76). For an idle phone use silentpage.
+                        Answer (2.6.4.4 p.76): the tone stays on until its user
+                        answers (the call again, the network not told) or its
+                        alert timer (65 s, 2.6.4.3.2 p.73) turns its transmitter
+                        off (the call is released). Whether the phone rings
+                        there is not said in 553-A. Not confirmed: the call goes
+                        on. For an idle phone use silentpage.
 power,&lt;number&gt;,&lt;level&gt;  Change Power (order 11), ORDQ = level 0 (maximum) to 7
                         (minimum), out of range clamped, on the FVC while
                         ringing or in a call. The confirmation is logged.

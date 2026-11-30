@@ -1831,14 +1831,18 @@ void amps_rx_signaling_tone(amps_t *amps, int tone, double quality)
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Signaling tone %s while Waiting for Order, ignored.\n", tone ? "on" : "off");
 		break;
 	case TRANS_CALL_MAINTENANCE_SEND:
-		/* Maintenance order ST confirmation
-		 * Per TIA/EIA-553-A: Mobile turns on ST for 500ms to confirm
-		 * Unlike Alert, Maintenance doesn't ring - just confirms operation
-		 */
+		/* Maintenance in the conversation (553-A 2.6.4.4, PDF p.76 [60]): the phone turns on its
+		 * signaling tone, waits 500 ms and enters Waiting for Answer (2.6.4.3.2, p.73 [57]): the
+		 * tone stays on until its user answers (tone off: the conversation again) or its alert
+		 * timer (65 s) turns its transmitter off. The base follows it there; the answer goes back
+		 * to the call without a new answer to the network. (Before: back to the call at the
+		 * tone's start, the tone of the waiting phone then timed as a release.) */
 		if (tone) {
 			osmo_timer_del(&trans->timer);
-			LOGP_CHAN(DAMPS, LOGL_INFO, "Maintenance order confirmed by ST - mobile station operational\n");
-			trans_new_state(trans, TRANS_CALL);
+			LOGP_CHAN(DAMPS, LOGL_INFO, "Maintenance order confirmed by ST: the phone waits for its user's answer\n");
+			trans->maintenance = 1;
+			trans_new_state(trans, TRANS_CALL_MT_ANSWER_WAIT);
+			osmo_timer_schedule(&trans->timer, ANSWER_TO);
 			amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
 		}
 		break;
@@ -1945,7 +1949,11 @@ void amps_rx_signaling_tone(amps_t *amps, int tone, double quality)
 				osmo_timer_del(&trans->timer);
 				if (!trans->sat_detected)
 					osmo_timer_schedule(&trans->timer, SAT_TO1);
-				if (trans->recall)
+				if (trans->maintenance) {
+					/* the call is up: the Maintenance order's waiting ends */
+					LOGP_CHAN(DAMPS, LOGL_INFO, "Answered after the Maintenance order: back to the call\n");
+					trans->maintenance = 0;
+				} else if (trans->recall)
 					recall_answered(amps, trans);
 				else
 					call_up_answer(trans->callref, amps_min2number(trans->min1, trans->min2));
@@ -2069,6 +2077,8 @@ void amps_rx_sat(amps_t *amps, int tone, double quality)
 	 && trans->state != TRANS_SILENT_PAGE_ASSIGN_CONFIRM
 	 && trans->state != TRANS_SILENT_PAGE_MAINTENANCE
 	 && trans->state != TRANS_SILENT_PAGE_MAINTENANCE_SEND
+	 && trans->state != TRANS_CALL_MAINTENANCE
+	 && trans->state != TRANS_CALL_MAINTENANCE_SEND
 	 && trans->state != TRANS_CALL) {
 		LOGP_CHAN(DAMPS, LOGL_ERROR, "SAT signal without active call, please fix!\n");
 		return;
@@ -4354,7 +4364,7 @@ int amps_maintenance(const char *number)
 	}
 
 	LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Maintenance Order (Order 10, ORDQ=0) to '%s'\n", number);
-	LOGP_CHAN(DAMPS, LOGL_NOTICE, ">>> %s - Silent test (mobile confirms with ST, no ring)\n",
+	LOGP_CHAN(DAMPS, LOGL_NOTICE, ">>> %s - the mobile confirms with ST and waits for its user's answer\n",
 		amps_table4_name(0, 0, 10));
 
 	/* Set order parameters */
@@ -5714,8 +5724,23 @@ void transaction_timeout(void *data)
 		}
 		break;
 	case TRANS_CALL_MT_ANSWER_WAIT:
-		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Alerting timeout, destroying transaction\n");
+		if (trans->maintenance)
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "No answer after the Maintenance order: the phone turns its transmitter off "
+				  "(its alert timer, 553-A 2.6.4.3.2), releasing the call\n");
+		else
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "Alerting timeout, destroying transaction\n");
 		amps_release(trans, CAUSE_NOANSWER);
+		break;
+	case TRANS_CALL_MAINTENANCE_SEND:
+		/* the fade timer (SAT lost) or no confirmation (no signaling tone) */
+		if (trans->sat_fade_armed && !trans->sat_detected) {
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "Timeout after %d seconds losing SAT signal.\n", SAT_TO2_S);
+			amps_release(trans, CAUSE_TEMPFAIL);
+			break;
+		}
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Maintenance order not confirmed (no signaling tone): back to the call\n");
+		trans_new_state(trans, TRANS_CALL);
+		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
 		break;
 	case TRANS_CALL_STOP_ALERT_CONFIRM:
 	case TRANS_CALL_WAIT_ORDER:

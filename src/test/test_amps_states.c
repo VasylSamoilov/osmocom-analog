@@ -691,6 +691,41 @@ static void test_abb_alert(void)
 	free(cc);
 }
 
+/* Maintenance in the call (553-A 2.6.4.4, PDF p.76 [60]): the phone turns on its signaling tone and
+ * waits for its user's answer (Waiting for Answer, 2.6.4.3.2, p.73 [57]); the answer (tone off) is
+ * the call again, without a new answer to the network. Without a confirmation the call goes on.
+ * Before: back to the call at the tone's start (then its long tone timed as a release), and without
+ * a confirmation the state stayed (silence on the FVC). */
+static void test_maintenance(void)
+{
+	printf("Maintenance order in the call\n");
+	sample_clock_set_start(7000.0);
+	sample_clock_start();
+	setup(TRANS_CALL);
+	vc->state = STATE_BUSY;
+	trans->callref = 1;
+	answer_ref = 0;
+	CHECK(amps_maintenance(NUMBER) == 0, "maintenance taken in the call");
+	send_frames();
+	CHECK(trans->state == TRANS_CALL_MAINTENANCE_SEND, "sent, waiting for the tone");
+	amps_rx_signaling_tone(vc, 1, 1.0);
+	CHECK(trans->state == TRANS_CALL_MT_ANSWER_WAIT && trans->maintenance, "the tone: the phone waits for its user");
+	advance(5.0);
+	CHECK(trans->state == TRANS_CALL_MT_ANSWER_WAIT, "still waiting after 5 s (no release from the long tone)");
+	amps_rx_signaling_tone(vc, 0, 1.0);	/* answered: tone off, SAT on */
+	CHECK(trans->state == TRANS_CALL && !trans->maintenance && answer_ref == 0, "answered: the call again, no new answer");
+
+	CHECK(amps_maintenance(NUMBER) == 0, "maintenance again");
+	send_frames();
+	advance(1.0);	/* no tone within the alert timeout */
+	CHECK(trans->state == TRANS_CALL && vc->dsp_mode == DSP_MODE_AUDIO_RX_AUDIO_TX,
+		"not confirmed: back to the call with audio");
+	while (vc->trans_list)
+		destroy_transaction(vc->trans_list);
+	vc->state = STATE_IDLE;
+	trans = NULL;
+}
+
 static void test_sat_before_assignment(void)
 {
 	amps_t *cc = calloc(1, sizeof(*cc));
@@ -1203,6 +1238,7 @@ int main(void)
 	test_call_waiting();
 	test_recall();
 	test_abb_alert();
+	test_maintenance();
 
 	if (failures) {
 		printf("%d check(s) failed\n", failures);
