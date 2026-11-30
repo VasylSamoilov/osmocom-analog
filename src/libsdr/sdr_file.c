@@ -39,6 +39,7 @@ static struct {
 	int		has_raw;
 	int		rate;
 	double		centre;
+	double		nominal;	/* the centre before --sdr-ppm, as the entries say it */
 	double		start_time;
 	uint64_t	limit;		/* --sdr-file-seconds in samples, 0: none */
 	uint64_t	delivered;	/* of the file (not the drain) */
@@ -152,6 +153,7 @@ int sdr_file_rx_open(void)
 		sdr_file_rx_close();
 		return -EINVAL;
 	}
+	f.nominal = f.centre;
 	/* --sdr-ppm (--sdr-rx-ppm): the recorder's crystal error; its LO was that much off, so the
 	 * file's true centre is the nominal one scaled (its rate the same, a few Hz per MHz of offset) */
 	{
@@ -400,9 +402,10 @@ static void check_entry(void)
 	f.info_at = f.delivered + (uint64_t)(INFO_SECONDS * f.rate);
 	if (sdr_config->file_centre_given || wave_get_info(&f.play, &info) < 0 || info.centre_freq == 0.0)
 		return;
-	if (fabs(info.centre_freq - f.centre) >= 0.5) {
+	/* nominal with nominal: --sdr-ppm scales the stream's centre, not what the entries say */
+	if (fabs(info.centre_freq - f.nominal) >= 0.5) {
 		LOGP(DSDR, LOGL_ERROR, "IQ file: an entry of the list has the centre %.6f MHz, the stream's is %.6f MHz: the stream ends here.\n",
-		     info.centre_freq / 1e6, f.centre / 1e6);
+		     info.centre_freq / 1e6, f.nominal / 1e6);
 		f.failed = 1;
 	}
 }
