@@ -3565,6 +3565,10 @@ decode:
 
 /* get word from data bits and call decoder function
  * return 1 if we expect more frames */
+/* RVC: the longest wait for the next word of a message (one word block is 48 ms, the time of the
+ * main loop's blocks on top) */
+#define RVC_NEXT_WORD_MAX	0.25
+
 static int amps_decode_word_recc(amps_t *amps, uint64_t word, int first)
 {
 	struct def_word *w = NULL;
@@ -3595,32 +3599,58 @@ static int amps_decode_word_recc(amps_t *amps, uint64_t word, int first)
 
 	LOGP_CHAN(DFRAME, LOGL_DEBUG, "RECC/RVC Raw Decode: Word=0x%012lx F=%d NAWC=%d ChanType=%d\n", word, f, nawc, amps->chan_type);
 
-	if (first) {
+	/* The words of a message (TIA/EIA-553-A 2.7.1.1 PDF p.81 [65], 2.7.2.1 PDF p.88 [72]): F is 1 in the first word
+	 * and 0 in the others, NAWC the number of words still to come. A word that does not fit (a
+	 * continuation word with F=1 on the RECC, one with F=0 where no message is coming, one whose NAWC
+	 * is not one less than the one before) means a word of the message was lost or is not the
+	 * phone's: the message is dropped, not taken with words missing or out of place (on the RVC a
+	 * called address of two words whose first word was lost was taken as the digits of the second).
+	 * The standard sets no rule for the base station; this is its message format. On the RECC the
+	 * words follow the first without a sync, on the RVC each word has its own (first is 0 there). */
+	/* On the RVC the next word of a message follows its word within one word block (5 repeats of
+	 * 37 + 11 + 48 bits, 48 ms; on air 50 ms). A word whose message waited longer for it (its word
+	 * lost, the burst ended) belongs to another message: its first word was lost. Not by bits:
+	 * get_time() moves in the blocks the main loop processes (up to 50 ms). */
+	if (is_rvc && f == 0 && amps->rx_recc_nawc > 0 && get_time() - amps->rx_recc_word_time > RVC_NEXT_WORD_MAX) {
+		LOGP_CHAN(DFRAME, LOGL_NOTICE, "The message waiting for its next word is dropped: %.0f ms without a word\n",
+			(get_time() - amps->rx_recc_word_time) * 1000.0);
+		amps->rx_recc_nawc = 0;
+		amps->rx_recc_word_count = 0;
+		amps->rx_rvc_esn_pending = 0;
+	}
+	amps->rx_recc_word_time = get_time();
+
+	if (first || (is_rvc && f == 1)) {
+		if (f == 0) {
+			LOGP_CHAN(DFRAME, LOGL_NOTICE, "Received first word, but F bit is not set.\n");
+			amps->rx_recc_nawc = 0;
+			return 0;
+		}
 		memset(amps->rx_recc_dialing, 0, sizeof(amps->rx_recc_dialing));
 		amps->rx_recc_word_count = 0;
 		amps->rx_recc_nawc = nawc;
 		amps->rx_recc_auth_present = 0;
-		if (f == 0) {
-			LOGP_CHAN(DFRAME, LOGL_NOTICE, "Received first word, but F bit is not set.\n");
-			return 0;
-		}
+		amps->rx_recc_words[0] = word;
+		amps->rx_recc_words_num = 1;
+	} else if (f == 1 || amps->rx_recc_nawc == 0 || nawc != amps->rx_recc_nawc - 1) {
+		char words[8 * 15 + 1] = "";
+		int i;
+
+		for (i = 0; i < amps->rx_recc_words_num && amps->rx_recc_nawc > 0; i++)
+			sprintf(words + i * 15, "0x%012" PRIx64 " ", amps->rx_recc_words[i]);
+		if (amps->rx_recc_nawc == 0)
+			LOGP_CHAN(DFRAME, LOGL_NOTICE, "Dropping word 0x%012" PRIx64 " (F=%d NAWC=%d): no message is coming (its first word lost)\n", word, f, nawc);
+		else
+			LOGP_CHAN(DFRAME, LOGL_NOTICE, "Dropping the message %s: the next word 0x%012" PRIx64 " has F=%d NAWC=%d, F=0 NAWC=%d due\n",
+				words, word, f, nawc, amps->rx_recc_nawc - 1);
+		amps->rx_recc_nawc = 0;
+		amps->rx_recc_word_count = 0;
+		amps->rx_rvc_esn_pending = 0;
+		return 0;
 	} else {
-		/* Reverse Voice Channel (RVC) messages are often repeated for redundancy.
-		 * Any word with F=1 is the start of a new message (or repetition).
-		 * If we were expecting a continuation (F=0) but get F=1, the previous message is incomplete/lost.
-		 * We must reset and process this new word.
-		 */
-		if (f == 1) {
-			// LOGP_CHAN(DFRAME, LOGL_DEBUG, "Received F=1 word while in continuation mode. Resetting/Starting new message.\n");
-			amps->rx_recc_word_count = 0;
-			amps->rx_recc_nawc = nawc;
-			/* Proceed as first word */
-		} else {
-			amps->rx_recc_nawc--;
-			if (amps->rx_recc_nawc != nawc) {
-				LOGP_CHAN(DFRAME, LOGL_NOTICE, "Received additional word with NAWC mismatch!\n");
-			}
-		}
+		amps->rx_recc_nawc--;
+		if (amps->rx_recc_words_num < 8)
+			amps->rx_recc_words[amps->rx_recc_words_num++] = word;
 	}
 
 	msg_count = amps->rx_recc_word_count;

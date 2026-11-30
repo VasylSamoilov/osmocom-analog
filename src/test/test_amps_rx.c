@@ -2,7 +2,7 @@
  *
  * A registration (words A, B and C) as a phone sends it on the RECC is made here (dotting, sync,
  * coded DCC, each word 5 times, Manchester with the ramp of dsp.c) and given to sender_receive()
- * of a control channel at 96 kHz (the same again at 48 kHz). What the frame layer decoded is read from the channel
+ * of a control channel at 96 kHz (the same again at 48 kHz). The program's time is the sample clock. What the frame layer decoded is read from the channel
  * (rx_recc_min1, ...); amps_rx_recc(), the call processing, is replaced by a counter (link with
  * --wrap=amps_rx_recc).
  *
@@ -21,6 +21,7 @@
 #include "../amps/amps.h"
 #include "../amps/frame.h"
 #include "../amps/dsp.h"
+#include "../libtime/get_time.h"
 
 /* what amps_main.c gives the AMPS library */
 const int tacs = 0;
@@ -51,17 +52,19 @@ static int recc_count;
 static uint32_t recc_min1, recc_esn;
 static uint16_t recc_min2;
 static uint8_t recc_order, recc_ordq;
+static char recc_dialing[64];
 
 void __wrap_amps_rx_recc(amps_t *amps, uint8_t t, uint8_t scm, uint8_t mpci, uint32_t esn, uint32_t min1, uint16_t min2, uint8_t msg_type, uint8_t ordq, uint8_t order, const char *dialing, uint8_t mspc, uint8_t mscap, uint8_t sdcc1, uint8_t sdcc2);
 void __wrap_amps_rx_recc(amps_t *amps, uint8_t t, uint8_t scm, uint8_t mpci, uint32_t esn, uint32_t min1, uint16_t min2, uint8_t msg_type, uint8_t ordq, uint8_t order, const char *dialing, uint8_t mspc, uint8_t mscap, uint8_t sdcc1, uint8_t sdcc2)
 {
-	(void)amps; (void)t; (void)scm; (void)mpci; (void)msg_type; (void)dialing; (void)mspc; (void)mscap; (void)sdcc1; (void)sdcc2;
+	(void)amps; (void)t; (void)scm; (void)mpci; (void)msg_type; (void)mspc; (void)mscap; (void)sdcc1; (void)sdcc2;
 	recc_count++;
 	recc_min1 = min1;
 	recc_min2 = min2;
 	recc_esn = esn;
 	recc_order = order;
 	recc_ordq = ordq;
+	snprintf(recc_dialing, sizeof(recc_dialing), "%s", dialing ? dialing : "");
 }
 
 /* a release order of the phone on the voice channel */
@@ -212,6 +215,18 @@ static amps_t *control_channel(void)
 	return amps;
 }
 
+/* the samples through the DSP in blocks of 10 ms, the program's time (the sample clock) with them */
+static void rx(amps_t *amps, sample_t *samples, int n)
+{
+	int i, block = rate / 100, len;
+
+	for (i = 0; i < n; i += len) {
+		len = (n - i < block) ? n - i : block;
+		sample_clock_advance(len, rate);
+		sender_receive(&amps->sender, samples + i, len, NAN);
+	}
+}
+
 /* gaussian noise */
 static double gauss(void)
 {
@@ -243,8 +258,7 @@ static void receive_noise(const char *bits, int count, double ppm, double noise)
 	recc_count = 0;
 	recc_min1 = recc_min2 = recc_esn = 0;
 	frame_next = 41;
-	for (i = 0; i < n; i += block)
-		sender_receive(&amps->sender, samples + i, (n - i < block) ? n - i : block, NAN);
+	rx(amps, samples, n);
 	dsp_cleanup_sender(amps);
 	free(amps);
 }
@@ -351,8 +365,7 @@ static void receive_rvc_messages(int repeats, int wrong_mask, int messages)
 	}
 	release_count = 0;
 	sent_bits = NULL;
-	for (i = 0; i < s; i += rate / 100)
-		sender_receive(&amps->sender, samples + i, (s - i < rate / 100) ? s - i : rate / 100, NAN);
+	rx(amps, samples, s);
 	amps->trans_list = NULL;
 	dsp_cleanup_sender(amps);
 	free(amps);
@@ -377,6 +390,112 @@ static void test_rvc(void)
 	/* three repeats only, one of them wrong: the vote of the 3 */
 	receive_rvc(3, 0x02);
 	CHECK(release_count == 1, "RVC: a message of 3 repeats");
+}
+
+/* an RVC called-address word: F NAWC(2) T=0 and 8 digits (0 is 10, 0000 no digit) */
+static uint64_t rvc_digits_word(int f, int nawc, const char *d)
+{
+	uint64_t m = ((uint64_t)f << 35) | ((uint64_t)nawc << 33);
+	int i, len = strlen(d);
+
+	for (i = 0; i < 8; i++)
+		m |= (uint64_t)((i < len) ? ((d[i] == '0') ? 10 : d[i] - '0') : 0) << (28 - 4 * i);
+	return reverse_word(m);
+}
+
+/* an RVC message of the given words, each 5 repeats after its own dotting and sync (101 bits of
+ * dotting before the very first), sent 'messages' times 1 s apart on the same channel; the repeats
+ * in kill_mask[message] (bit 5 * word + repeat) with the same bit wrong (3 of a word: its vote
+ * fails) */
+static void receive_rvc_words_n(const uint64_t *w, int words, const uint32_t *kill_mask, int messages)
+{
+	static sample_t samples[400000];
+	static char bits[3000];
+	amps_t *amps = control_channel();
+	transaction_t trans;
+	int n, i, r, b, s = 0, k, m;
+
+	memset(&trans, 0, sizeof(trans));
+	trans.callref = 1;
+	trans.state = TRANS_CALL;
+	amps->trans_list = &trans;
+	amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_FRAME_TX, 0);
+	for (m = 0; m < messages; m++) {
+		n = 0;
+		for (k = 0; k < words; k++) {
+			for (r = 0; r < 5; r++) {
+				for (i = 0; i < ((k == 0 && r == 0) ? 101 : 37); i++)
+					bits[n++] = (i & 1) ? 0 : 1;
+				for (i = 10; i >= 0; i--)
+					bits[n++] = (0x712 >> i) & 1;
+				for (b = 47; b >= 0; b--)
+					bits[n++] = (w[k] >> b) & 1;
+				if (kill_mask[m] & (1u << (k * 5 + r)))
+					bits[n - 48 + 20] ^= 1;
+			}
+		}
+		for (i = 0; i < ((m == 0) ? rate / 100 : rate); i++)
+			samples[s++] = 0;
+		s += modulate(samples + s, bits, n, (double)rate, 0.0);
+	}
+	for (i = 0; i < rate / 10; i++)
+		samples[s++] = 0;
+	recc_count = 0;
+	recc_dialing[0] = '\0';
+	sent_bits = NULL;
+	rx(amps, samples, s);
+	amps->trans_list = NULL;
+	dsp_cleanup_sender(amps);
+	free(amps);
+}
+
+static void receive_rvc_words(const uint64_t *w, int words, uint32_t kill_mask)
+{
+	receive_rvc_words_n(w, words, &kill_mask, 1);
+}
+
+/* The words of a message after the first: F=0 and NAWC one less than the word before (TIA/EIA-553-A
+ * 2.7.1.1, 2.7.2.1), else the message is dropped, not taken with a word missing. */
+static void test_nawc(void)
+{
+	uint64_t w[3];
+	char bits[1024];
+	int n;
+	const uint32_t splice[2] = { 0x7 << 5, 0x7 };
+
+	printf("Messages of more than one word\n");
+	w[0] = rvc_digits_word(1, 1, "12345678");
+	w[1] = rvc_digits_word(0, 0, "9012");
+	receive_rvc_words(w, 2, 0);
+	CHECK(recc_count == 1 && !strcmp(recc_dialing, "123456789012"), "RVC: a called address of two words");
+	receive_rvc_words(w, 2, 0x7);
+	CHECK(recc_count == 0, "RVC: its first word lost: nothing (was taken as '9012')");
+	receive_rvc_words(w, 2, 0x7 << 5);
+	CHECK(recc_count == 0, "RVC: its second word lost: nothing");
+	/* on one channel: the second word of a message lost, a second later the first word of the next
+	 * one: the first word of the one and the second of the other are no message */
+	receive_rvc_words_n(w, 2, splice, 2);
+	CHECK(recc_count == 0, "RVC: word 1 of one message and word 2 of the next a second later: nothing");
+	w[1] = rvc_digits_word(0, 1, "9012");
+	w[2] = rvc_digits_word(0, 0, "34");
+	receive_rvc_words(w, 3, 0);
+	CHECK(recc_count == 0, "RVC: the second word with the NAWC of the first: dropped");
+
+	/* RECC: registration, word B with NAWC 2 (1 due), word C with F=1 */
+	registration(w);
+	w[1] = reverse_word((2ull << 32) | (3ull << 24) | (13ull << 19) | TEST_MIN2);
+	n = recc_bits(bits, w, 3);
+	receive(bits, n, 0.0);
+	CHECK(recc_count == 0, "RECC: a word with the wrong NAWC: dropped");
+	registration(w);
+	w[2] = reverse_word((1ull << 35) | TEST_ESN);
+	n = recc_bits(bits, w, 3);
+	receive(bits, n, 0.0);
+	CHECK(recc_count == 0, "RECC: a word after the first with F=1: dropped");
+	registration(w);
+	n = recc_bits(bits, w, 3);
+	receive(bits, n, 0.0);
+	CHECK(registration_received(), "RECC: the right words still received");
 }
 
 /* The bit windows between the samples (the zero crossings of the dotting and the moment of each
@@ -462,8 +581,10 @@ static void test_dotting_phase(void)
 		samples[n++] = -sign * f;
 		samples[n++] = sign * (1.0 - f);
 	}
-	for (i = 0; i < n; i++)
+	for (i = 0; i < n; i++) {
+		sample_clock_advance(1, rate);
 		sender_receive(&amps->sender, samples + i, 1, NAN);
+	}
 	/* this sample is 1 - f after the newest crossing */
 	expect = 0.5 + (e[7] - mean) + (1.0 - f) / bit;
 	printf("  bit count %.6f, expected %.6f\n", amps->fsk_rx_bitcount, expect);
@@ -517,6 +638,9 @@ int main(int argc, char *argv[])
 {
 	dsp_init();
 	init_frame();
+	/* the program's time follows the samples (as in a replay of a file) */
+	sample_clock_set_start(1000.0);
+	sample_clock_start();
 
 	if (argc > 1 && !strcmp(argv[1], "measure")) {
 		if (argc > 2)
@@ -535,6 +659,7 @@ int main(int argc, char *argv[])
 	test_bit_errors();
 	test_dc_offset();
 	test_dotting_phase();
+	test_nawc();
 	test_rate_48k();
 
 	if (failures) {
