@@ -566,7 +566,9 @@ typedef struct device_rule {
 
 static const device_rule_t device_rules[] = {
 	{ "UHD (B200/B210)", 1, NULL, 0, 0, NULL, 0 },
-	/* the R820T's PLL step is in the carrier offset (docs/SDR-FRONTENDS.md) */
+	/* LTE from the frame timing: the crystal alone, whatever the tuner's LO does (the R820T's
+	 * quarter SDM step is corrected by libsdr up to librtlsdr 2.0.3, --sdr-rtl-correction;
+	 * docs/SDR-FRONTENDS.md) */
 	{ "RTL-SDR", 0, "rtlsdr", 0, 0, NULL, 1 },
 	{ "LimeSDR", 0, "lime", 0, 0, NULL, 0 },
 	/* unknown */
@@ -784,9 +786,11 @@ int main(int argc, char *argv[])
 
 	config.usable_fraction = usable->usable_fraction;
 	config.usable_max_hz = usable->usable_max_hz;
-	/* the RTL's R820T lands off the LO set (PLL step, up to +-0.5 ppm at
-	 * 900 MHz, per frequency): its carrier offsets carry that; the LTE
-	 * frame timing is the crystal only */
+	/* the RTL's R820T lands off the LO set (a quarter SDM step, up to +-0.5 ppm
+	 * at 900 MHz, per frequency): libsdr corrects it (f44ba01; on up to
+	 * librtlsdr 2.0.3, --sdr-rtl-correction), then carrier and timing agree
+	 * within ~0.02 ppm; uncorrected the carrier offsets carry it. The LTE
+	 * frame timing is the crystal only either way */
 	config.lte_timing = (ppm_from >= 0) ? ppm_from : dev->lte_timing;
 	if (bands_in_reach() < 0)
 		return 1;
@@ -877,7 +881,7 @@ int main(int argc, char *argv[])
 			snprintf(list + strlen(list), sizeof(list) - strlen(list), " and %d more", nb - 12);
 		printf("recalibrate - SDR clock calibration, %s, %s\n", list, start_info);
 		if (config.lte_timing)
-			printf("  (%s: LTE ppm from the frame timing, the crystal alone; its carrier offset carries the tuner's PLL step)\n",
+			printf("  (%s: LTE ppm from the frame timing, the crystal alone, independent of the tuner's LO step)\n",
 			       dev->name);
 	}
 
