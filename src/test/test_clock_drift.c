@@ -241,7 +241,7 @@ static void synthetic(int recorded)
 	check(s.grid_past0_ms < 0.5, "grid re-lock: never moved past UTC");
 	check(fabs(s.grid_end_ms) < 2.0 * s.eps * 1e3 + 1.0, "grid re-lock: within NTP's error (2 eps) at the end");
 
-	/* calibrated (osmocalibrate): 4.4 ppm slow, --sdr-ppm 4.4 */
+	/* calibrated (recalibrate): 4.4 ppm slow, --sdr-ppm 4.4 */
 	BASE("calibrated");
 	s.rate_ppm = -4.4;
 	s.static_ppm = 4.4;

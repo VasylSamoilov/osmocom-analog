@@ -74,7 +74,7 @@ void rtl_centre_version(rtl_centre_t *c, void *lib)
 			snprintf(v, sizeof(v), "%d.%d.%d", version[0], version[1], version[2]);
 		else
 			snprintf(v, sizeof(v), "(version unknown)");
-		LOGP(DSDR, LOGL_NOTICE, "WARNING: librtlsdr %s is newer than the version the R82xx LO offset was verified with (%d.%d.%d): correction off; check with osmocalibrate (carrier vs frame timing) and enable with --sdr-rtl-correction 1 if needed\n",
+		LOGP(DSDR, LOGL_NOTICE, "WARNING: librtlsdr %s is newer than the version the R82xx LO offset was verified with (%d.%d.%d): correction off; check with recalibrate (carrier vs frame timing) and enable with --sdr-rtl-correction 1 if needed\n",
 		     v, SDR_RTL_VERIFIED_MAJOR, SDR_RTL_VERIFIED_MINOR, SDR_RTL_VERIFIED_PATCH);
 	}
 }

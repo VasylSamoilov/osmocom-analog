@@ -140,7 +140,7 @@ AC_CONFIG_FILES([src/liblogging/Makefile
     src/dcf77/Makefile
     src/mate/Makefile
     src/libcalibrate/Makefile
-    src/osmocalibrate/Makefile
+    src/recalibrate/Makefile
     src/osmoconvert/Makefile
     src/sdrbackend/Makefile
     src/test/Makefile

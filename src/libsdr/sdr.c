@@ -1229,7 +1229,7 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 	 * log line), before the device is opened: the threads the driver starts and libsdr's TX
 	 * and RX threads inherit it from this (the main) thread. Raised only when it transmits:
 	 * the TX buffer is what must not run dry (an RX-only run has the RX ring; and
-	 * osmocalibrate analyses in its main thread, for seconds) */
+	 * recalibrate analyses in its main thread, for seconds) */
 	if (sdr_config->uhd || sdr_config->soapy || sdr_config->rpitx || sdr_config->rtl
 	 || sdr_config->tx_uhd || sdr_config->tx_soapy || sdr_config->tx_rpitx
 	 || sdr_config->rx_uhd || sdr_config->rx_soapy || sdr_config->rx_rtl)
@@ -1397,7 +1397,7 @@ int sdr_set_rx_frequency(double freq)
 			LOGP(DSDR, LOGL_ERROR, "Cannot set the RX frequency: the channels of an IQ file are where they were opened.\n");
 			return -EINVAL;
 		}
-		/* the same offset: nothing to do (a retune per window of osmocalibrate) */
+		/* the same offset: nothing to do (a retune per window of recalibrate) */
 		if (fabs(freq - sdr_file_rx_centre() - sdr->lo_rx.band_shift) < 0.5) {
 			rx_retune_done = get_time();
 			return 0;

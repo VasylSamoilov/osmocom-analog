@@ -36,7 +36,7 @@ Additionally the following communication services are implemented:
  * ERMES paging transmitter / receiver (see docs/ERMES.md)
  * Mobitex (prototype: broadcasts the base station identity only)
  * FM broadcast radio with stereo and RDS (osmoradio, see docs/OSMORADIO.md)
- * SDR clock calibration from GSM FCCH (osmocalibrate)
+ * SDR clock calibration from GSM and LTE base stations (recalibrate)
 
 USE AT YOUR OWN RISK!
 

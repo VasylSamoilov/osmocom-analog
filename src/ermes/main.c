@@ -170,7 +170,7 @@ void print_help(const char *arg0)
 	printf("        Keep the cycles on UTC (ETS 300 133-4 §12.4: within ±2 ms) while the\n");
 	printf("        device's clock drifts: before each batch the timing moves by at most\n");
 	printf("        30 µs (a tenth of a symbol), never inside a batch. The drift is the\n");
-	printf("        device's rate from --sdr-ppm (calibrated: osmocalibrate) plus what the\n");
+	printf("        device's rate from --sdr-ppm (calibrated: recalibrate) plus what the\n");
 	printf("        clock monitor finds certain against NTP. dry: only logs what it would\n");
 	printf("        do. SDR only. (default off)\n");
 	printf("    --clock \"YYYY-MM-DD HH:MM:SS\"\n");

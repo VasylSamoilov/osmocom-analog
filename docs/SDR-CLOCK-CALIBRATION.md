@@ -1,7 +1,7 @@
 # SDR clock and calibration: what we know, what to do
 
 Written 2026-11-27 so the research survives. Two topics:
-- **A. Calibration**: osmocalibrate, GSM and LTE towers as the frequency reference.
+- **A. Calibration**: recalibrate, GSM and LTE towers as the frequency reference.
 - **B. Time and clock monitoring**: the clock status, the drift measurement, and correction.
 
 Afterwards, A and B get merged, then the `ermes` branch goes back to the osmocom-refactor session.
@@ -15,8 +15,8 @@ Repo: `~/projects/osmocom-analog-ermes`, branch `ermes`. Build: `~/.cache/sdrang
 | Measurement | Internal TCXO | External ref ("built-in GPS") | RTL-SDR (R820T TCXO) |
 |---|---|---|---|
 | kalibrate-uhd/-rtl, GSM-900 ch 76 | +4.168 kHz = 4.39 ppm slow (±6 Hz) | +14.023 kHz = 14.76 ppm slow | +312 Hz = -0.33 ppm |
-| osmocalibrate (af61683), ch 76 / 103 / 49 | 4.392 / 4.389 / 4.471 ppm | 14.761 ppm (ch 76) | not run |
-| osmocalibrate, GSM-1800 ch 715 | 4.403 ppm | - | - |
+| recalibrate (af61683), ch 76 / 103 / 49 | 4.392 / 4.389 / 4.471 ppm | 14.761 ppm (ch 76) | not run |
+| recalibrate, GSM-1800 ch 715 | 4.403 ppm | - | - |
 | Error at 169.625 MHz (ERMES ch 9) | ≈ -745 Hz (the standard allows ±200 Hz) | ≈ -2.5 kHz | ≈ -56 Hz |
 
 - **Towers, all confirmed by their decoded ID:**
@@ -68,9 +68,9 @@ Repo: `~/projects/osmocom-analog-ermes`, branch `ermes`. Build: `~/.cache/sdrang
 | `~/.cache/sdrangel-rp-kal/kalibrate-uhd/src/kal` | GSM offset with the B210 | `-s GSM900 -g 85 -A 1` to scan, `-c 76 -b GSM900 -g 85 -A 1 [-x]` to measure. Slow, several minutes per band |
 | `~/.cache/sdrangel-rp-kal/kalibrate-rtl/src/kal` | GSM offset with the RTL | `-c 76 -b GSM900 -g 40` |
 | `~/.cache/sdrangel-rp-kal/LTE-Cell-Scanner-jx/build/src/CellSearch` | LTE cell search, RTL | AGPL-3, so don't copy its code |
-| osmocalibrate | our own, about 12 s per tower | `--sdr-uhd --band 900 --arfcn 76 --sdr-rx-gain 50 --sdr-rx-antenna RX2` |
+| recalibrate | our own, about 12 s per tower | `--sdr-uhd --band 900 --arfcn 76 --sdr-rx-gain 50 --sdr-rx-antenna RX2` |
 
-## A. Calibration (osmocalibrate): plan and state
+## A. Calibration (recalibrate): plan and state
 
 ### Done
 
@@ -94,8 +94,8 @@ Rewrite the frame and keep the proven modules: `fcch_detect.c`, `gsm_sch.c`, `gs
 
 1. **I/O swap only**: `sdr_open(channels = 0)`, `sdr_read`, `sdr_set_rx_frequency`. Delete `calibrate_sdr.c`. **DONE, 80145d8.**
    - **Result:** ppm within 0.003 of old on all runs. 76: 4.395, 103: 4.392, 715: 4.404, external: 14.765, `--sdr-ppm 4.4` residual 0.011.
-   - **Overflow/gap lines:** 0 new vs 2–4 per old run. Logs in `~/.cache/sdrangel-rp-ermes/calib-runs/`; old binary at `~/.cache/sdrangel-rp-ermes/osmocalibrate.old`.
-   - **Overflow cause:** osmocalibrate's own pauses with nothing read: 84–88 ms of filter and channel setup at the start of phase 2 (`calibrate.c` about 1712–1751), and 121 ms from start to the first read on 1800. The B210 buffers about 60 ms, so the excess was lost. libsdr's read thread drains the device meanwhile (0.8 s ring). **Not a libsdr or refactor bug.**
+   - **Overflow/gap lines:** 0 new vs 2–4 per old run. Logs in `~/.cache/sdrangel-rp-ermes/calib-runs/`; old binary at `~/.cache/sdrangel-rp-ermes/recalibrate.old`.
+   - **Overflow cause:** recalibrate's own pauses with nothing read: 84–88 ms of filter and channel setup at the start of phase 2 (`calibrate.c` about 1712–1751), and 121 ms from start to the first read on 1800. The B210 buffers about 60 ms, so the excess was lost. libsdr's read thread drains the device meanwhile (0.8 s ring). **Not a libsdr or refactor bug.**
    - **CPU +20–25 %** (1.46 → 1.80 s per 11 s run). Cause not measured; the read thread copies, and the band channelizer runs with no stage. Slice 2 must find and remove it (perf), per [[cpu-budget-perf]].
    - **Open for slice 2:**
      - The flush after a retune: the backlog is now kept in the ring, so after a band change (121 ms) the first samples may be from before the LO settled. Drop by device time, or by a count from the retune.
@@ -124,7 +124,7 @@ Rewrite the frame and keep the proven modules: `fcch_detect.c`, `gsm_sch.c`, `gs
    - **The fix, and what each part saves** (instructions / cycles, mean of 2):
      - libsdr passes the band through (sdr_rate = dsp_rate, no shift): -0.36 G / -0.13 G.
      - The ring copy as memcpy: -0.31 G / -0.26 G.
-     - The IQ counters off in osmocalibrate (`--sdr-iq-status on` turns them back on): -0.47 G / -0.12 G.
+     - The IQ counters off in recalibrate (`--sdr-iq-status on` turns them back on): -0.47 G / -0.12 G.
      - libchannelizer skips the NCO for a centred channel (bit-exact, tested): -0.06 G / about 0.
      - No second ring.
      - **Total:** 5.95 G / 3.58 G old, 7.02 / 4.43 s1, 5.46 / 3.41 new.
@@ -164,7 +164,7 @@ Rewrite the frame and keep the proven modules: `fcch_detect.c`, `gsm_sch.c`, `gs
    - **ARFCN 49** (operator C, BSIC b3, LAC L3, CI C3) reads 4.42–5.43 ppm through the day, the same in every window position (tested at -3.1, -2.5, -0.1 and +3.1 MHz). The tower itself is off and drifting, and is flagged as disagreeing. A channelizer test with a synthetic tone at -3.1 MHz is exact.
    - **ARFCN 103, +2.4 Hz vs old:** this channel's FCCH offsets have σ 4–9 Hz and an outlier family about -1.6 kHz off (the bench: plain mean 4087 Hz, trimmed 4197 Hz). 2.4 Hz is about 1.6 standard errors, and new runs among themselves spread ±3 Hz. That is estimator noise on a noisy channel, not a tuning error. Both paths tune exactly to 955.600000 MHz (UHD log).
    - **Overflows at 16 and 32 MS/s** (instrumented, then the instrumentation removed; patch in `s2/overflow_trace.patch`):
-     1. The read thread's idle sleep was the `sdr_open` interval of 1 ms. UHD's receive buffer, computed from UHD's B200 defaults (not read back), is 16 × 2040 samples: 2.0 ms at 16 MS/s, 1.0 ms at 32 MS/s. **Fixed:** osmocalibrate passes half a packet as the interval.
+     1. The read thread's idle sleep was the `sdr_open` interval of 1 ms. UHD's receive buffer, computed from UHD's B200 defaults (not read back), is 16 × 2040 samples: 2.0 ms at 16 MS/s, 1.0 ms at 32 MS/s. **Fixed:** recalibrate passes half a packet as the interval.
      2. At 32 MS/s a single `uhd_receive()` (timeout 0) sometimes blocks 1.12–1.16 ms inside UHD:
         - The ring was nearly empty, there were no page faults, and only a few involuntary switches.
         - The next call reports the overflow.
@@ -177,7 +177,7 @@ Rewrite the frame and keep the proven modules: `fcch_detect.c`, `gsm_sch.c`, `gs
          - ARFCN 76 at 1 MS/s: 0.76–1.05 ms mean with 16 frames, 0.76–0.93 ms with 50.
          - ERMES on air (`-k 9`, 960 kS/s, 45 s, TX+RX loopback): 0.70 ms with 16 frames, 0.67 ms with 48.
        - **TX advance:** 47.9 ms in both. 54 and 55 batches decoded, no fault lines.
-       - The read-thread interval rule stays per program (osmocalibrate passes its own). libsdr is unchanged there: at ERMES's 960 kS/s the rule gives the same 1 ms, and above 1 MS/s it would add wakeups not measured for the other programs.
+       - The read-thread interval rule stays per program (recalibrate passes its own). libsdr is unchanged there: at ERMES's 960 kS/s the rule gives the same 1 ms, and above 1 MS/s it would add wakeups not measured for the other programs.
        - Priority and pinning: not done.
    - **Band-scan CPU, the user's go (7f2b980, 64e4346):**
      - **Bank tail:** a halfband instead of the rational resampler where the bin rate is 4 × the DSP rate. Same band edges, 105 dB. Worst alias -122/-116 dB against -106/-104 dB with the resampler. Separation at 10 channels, 8 MS/s: 55.4 → 49.7 % of a core. Other rates keep the resampler, and `test_sdr_engine` output is identical.
@@ -199,7 +199,7 @@ Rewrite the frame and keep the proven modules: `fcch_detect.c`, `gsm_sch.c`, `gs
    - **Open:**
      - Band scans still cost 3–4× old's cycles, for 2–4 towers instead of 1. The 900 start costs about 5 s: the scan, a 1 s probe at 16 MS/s, and the reopen of about 3 s. Changing the rate without a reopen would need a libsdr rate call.
      - **A per-channel DSP rate below 500 k: tried 2026-11-28, does not pay, not committed.**
-       - **Method:** offline, one 12 s capture at 8 MS/s around 952.5 MHz with ARFCNs 76, 99 and 103 (the capture is deleted). `s2/bench/bench_rate.c` runs libsdr's engine plus fcch_detect and gsm_sch as osmocalibrate does.
+       - **Method:** offline, one 12 s capture at 8 MS/s around 952.5 MHz with ARFCNs 76, 99 and 103 (the capture is deleted). `s2/bench/bench_rate.c` runs libsdr's engine plus fcch_detect and gsm_sch as recalibrate does.
 
          | DSP rate | Chain, 3 channels: separation / detection per channel | Bank, 4 channels: separation | 76 / 99 / 103 ppm (sd Hz) | SCH good / BCCH good |
          |---|---|---|---|---|
@@ -213,7 +213,7 @@ Rewrite the frame and keep the proven modules: `fcch_detect.c`, `gsm_sch.c`, `gs
        - **Why it does not pay:**
          - The cost is at the SDR rate (the NCO and first halfbands, and the bank), not at the DSP rate.
          - Detection barely changes (2.5 → 2.1 % per channel).
-         - osmocalibrate mostly runs the chain with 3 channels.
+         - recalibrate mostly runs the chain with 3 channels.
          - The spread grows (99: sd 3.0 → 6.6 Hz at 320 k), and below 320 k 103 fails.
      - **RTL is mostly drift:** s1 read -0.40 yesterday and -0.895 today; HEAD reads -0.975 to -1.08 today, 0.1–0.2 ppm from s1 (one run each). The confirmed offset is not verified against kalibrate-rtl today.
      - The generic-code inventory (what moves to libsdr) is in the slice 2 report.
@@ -321,7 +321,7 @@ Rewrite the frame and keep the proven modules: `fcch_detect.c`, `gsm_sch.c`, `gs
      - **SIB1/PLMN for LTE:** not done.
      - **The sign of `--sdr-ppm` subtracted from the timing ppm** follows the carrier convention; it is unverified (B.4 is still open).
      - **Halfband work buffers** grow to the block size (50 ms at the SDR rate), allocated in the feeding thread on the first block.
-5. **DONE 2026-11-28 (the user's order).** Commits: 15fbdb4 (libsdr), 3f53012 and 9424726 (osmocalibrate). Work files in `~/.cache/sdrangel-rp-ermes/s3/`: `ab_out.txt`, `gt/`, `coh_c.py`, `fake/rate/`, `bench/bench_shared.c`.
+5. **DONE 2026-11-28 (the user's order).** Commits: 15fbdb4 (libsdr), 3f53012 and 9424726 (recalibrate). Work files in `~/.cache/sdrangel-rp-ermes/s3/`: `ab_out.txt`, `gt/`, `coh_c.py`, `fake/rate/`, `bench/bench_shared.c`.
    - **libsdr `sdr_set_rx_rate()`, no reopen.**
      - Scope: a band receiver whose band passes unchanged (channels = 0, DSP rate = SDR rate, no LO offset), RX only, at most the rate it was opened at. Its buffers and UHD's `num_recv_frames` are sized for that rate.
      - Steps: the read thread is stopped, then the stream is stopped and drained. Rate and analog bandwidth are set. On UHD the frequency is set again (the master clock may move); on Soapy, time stamps stay only where ns per sample is an integer. The stream starts again and the ring is emptied; `sdr_rx_settle()` counts from the change.
@@ -353,7 +353,7 @@ Rewrite the frame and keep the proven modules: `fcch_detect.c`, `gsm_sch.c`, `gs
        - Differential PSS: no frequency selectivity.
        - PSS repetition at 5 ms: cells 3575 and 1500 send the PSS alternately, coherence 0.40 at 5 ms against 0.97 at 10 ms.
      - **Today's ground truth** (blind scan, `lte_cell` on every EARFCN of 17 captures of 0.2 s, bands 1/3/7/8/40, at 08:30 EET; captures deleted): 125, 250, 499, 1275, 1500, 3025, 3575, 3676, 39498.
-       - Absent against yesterday 23:00: 39300 (but osmocalibrate found it at 08:37 and 08:45).
+       - Absent against yesterday 23:00: 39300 (but recalibrate found it at 08:37 and 08:45).
        - New: 250 (PCI p7, 10 MHz).
      - **Offline** (`coh_c.py`, the same rules, on the same captures): the coherence alone gives 250, 499, 1500, 3025, 3575, 3676 (6 of 9). 125 (SINR 2.7 dB), 1275 (0 dB) and 39498 (-4.6 dB) barely repeat above the noise.
      - **On air, `--band lte1,lte3,lte7,lte8,lte40 --full`:**
@@ -390,7 +390,7 @@ Rewrite the frame and keep the proven modules: `fcch_detect.c`, `gsm_sch.c`, `gs
    - Quality: RSRP, RSRQ, SINR.
    - LTE-Cell-Scanner and srsRAN are AGPL-3: reimplement from 3GPP TS 36.211/36.212, using the scanner's logic as a guide.
    - Not tested yet: Soapy, the RTL (reference -0.33 ppm), and the `--channelizer` path.
-   - **LTE results (2026-11-27, commit 1d63033, module only, not yet in osmocalibrate):**
+   - **LTE results (2026-11-27, commit 1d63033, module only, not yet in recalibrate):**
      - **Code:** `src/libcalibrate/lte_cell.c/.h` (search, tracking, MIB, offset, quality), `lte_phy.c/.h` (PSS, SSS, CRS, Gold, CRC-16, tail-biting Viterbi, rate matching, MIB fields), `lte_bands.c/.h` (36.101 Table 5.7.3-1, all bands), `src/test/test_lte_cell.c` (self test plus captures).
        - Written from the 3GPP texts in `~/.cache/sdrangel-rp-ermes/lte/spec/`. No library code.
        - Input: one carrier at 1.92 MS/s from the SDR layer (sdr_engine or libchannelizer). No radio access, no resampler.
@@ -414,7 +414,7 @@ Rewrite the frame and keep the proven modules: `fcch_detect.c`, `gsm_sch.c`, `gs
        - **Band 8 does have LTE** (3575, 3676): the "no LTE in band 8" line above is wrong.
        - Bands 20, 28 and 38 had no cell.
        - **39498 is a second carrier, not a fold.** In one capture centred at 2375 MHz both carriers decode, with the same SFN and frame starts 0.03 µs apart (one synchronised TDD site). The spectrum is flat from 2361 to 2387 MHz (two contiguous 20 MHz carriers, 19.8 MHz apart), and RSRP and SINR differ. Its earlier +0.047 ppm was the 100 Hz alias bug, fixed before the commit; centred on it, it reads 4.4241 ppm.
-     - **Agreement** (2 s captures at 7.68 MS/s, LO 2 MHz off the carrier, EARFCN cut out by libchannelizer; GSM ch 76 with `osmocalibrate.old` in the same session, before and after):
+     - **Agreement** (2 s captures at 7.68 MS/s, LO 2 MHz off the carrier, EARFCN cut out by libchannelizer; GSM ch 76 with `recalibrate.old` in the same session, before and after):
 
        | Clock | GSM ch 76 | LTE (5 cells / 4 bands, internal; 3 cells, external) | Frame timing drift |
        |---|---|---|---|
@@ -442,7 +442,7 @@ Rewrite the frame and keep the proven modules: `fcch_detect.c`, `gsm_sch.c`, `gs
        - For a band scan, pick candidates by power first (as for GSM), and use a ppm prior (from GSM or the first cell) to narrow `cfo_max`.
      - **Not done:**
        - SIB1 / PLMN.
-       - Integration into osmocalibrate (slice 2 owns `calibrate.c`).
+       - Integration into recalibrate (slice 2 owns `calibrate.c`).
        - Soapy and the sdr_engine path (the module takes the same IQ).
        - The slot-to-slot bias source on weak cells (10–20 Hz) is not understood; the 5 ms stage makes it harmless.
        - libcalibrate.a did not build at commit time, because of the other agent's `calibrate.c` work in progress. The lte objects and test_lte_cell build without warnings through automake.
@@ -451,7 +451,7 @@ Rewrite the frame and keep the proven modules: `fcch_detect.c`, `gsm_sch.c`, `gs
 **Part A closed 2026-11-28.** Commits:
 - af61683, 80145d8, e51b83a, d098423, f29423b, 24b38ff, ef00f4e, f2b73d4, 7f2b980, 64e4346: GSM, slice 1–2, the RX buffer;
 - 1d63033: the LTE module;
-- 99ebf58, 32e12f8, 910f166, 15fbdb4, 3f53012, 9424726: all bands, LTE in osmocalibrate, the rate change without reopen, the shared stage, window rates.
+- 99ebf58, 32e12f8, 910f166, 15fbdb4, 3f53012, 9424726: all bands, LTE in recalibrate, the rate change without reopen, the shared stage, window rates.
 
 Accepted limits:
 - Weak LTE cells (SINR ≤ 3 dB) come and go between runs.
@@ -472,7 +472,7 @@ Parked: PLMN (SIB1), other SDRs (section E).
 - **8e51667, libsdr: the control thread (`uhd.c`).**
   - **Locks.** `uhd_ctl_lock` is held around every control call while the device is open: the thread's reads, and `uhd_set_rx_frequency`, `uhd_set_tx_frequency`, `uhd_set_rx_rate` and the new `uhd_set_tx_ppm` from any thread. It is held for one call at a time, so a retune waits for one read at most.
   - **Results** go to a cache under a second lock, `uhd_status_lock`, which is held only for a struct copy. The main loop (`sdr_clock_poll()`, once a second) only copies, so it never waits on USB.
-  - **Lifecycle.** The thread starts at the success exits of `uhd_open()`: after the TX probe, also after the USB-reset reopen, and for RX-only opens (osmocalibrate) too. It is stopped and joined first thing in `uhd_close()`, which is also the exit-3 path. It is stopped at the start of a second `uhd_open()`. It waits on a condition variable, so the join is immediate, and it leaves the device alone once TX is dead. All signals are blocked in it.
+  - **Lifecycle.** The thread starts at the success exits of `uhd_open()`: after the TX probe, also after the USB-reset reopen, and for RX-only opens (recalibrate) too. It is stopped and joined first thing in `uhd_close()`, which is also the exit-3 path. It is stopped at the start of a second `uhd_open()`. It waits on a condition variable, so the join is immediate, and it leaves the device alone once TX is dead. All signals are blocked in it.
   - **What it reads.** `ref_locked` every 1 s. Every 10 s: `gps_locked`, the temperature and the device time (bracketed by REALTIME and RAW). The temperature is the `temp` sensor of the RX or TX frontend or the motherboard, whichever exists; on the B210 that is the AD9361, 37–40 °C here. Without a sensor it is NAN.
   - **Lock changes** are counted in the thread. The main loop logs one line when the counters change, at most once a second.
   - **RX time stamps.** `uhd_receive()` reads RAW and REALTIME after every recv (two vDSO calls). Each second, the packet end with the least delay goes to the status as a pair (no control call). The status carries both pairs; the monitor prefers the RX one while it is fresh (under 5 s old).
@@ -490,7 +490,7 @@ Parked: PLMN (SIB1), other SDRs (section E).
 
     Other programs get the status but no needs.
   - **The start line** (one line): reference, lock, time source, temperature, NTP state, the needs, `--sdr-ppm`, the trim mode. It adds a hint where needed:
-    - no `--sdr-ppm`: osmocalibrate gives one;
+    - no `--sdr-ppm`: recalibrate gives one;
     - a need NTP can never confirm in 5.7 h (NMT's 0.26 ppm): calibrate against towers.
   - **Warnings** (NOTICE, once each) only when certainly violated:
     - **Carrier:** |error| − bound > need.
@@ -504,7 +504,7 @@ Parked: PLMN (SIB1), other SDRs (section E).
     - Against the last direction it needs twice the bound.
     - `dry` logs "would trim by X ppm (… Hz) to Y"; `on` calls `sdr_set_tx_ppm()`.
   - **ERMES** uses the shared NTP state (now the NTP helper's copy, below).
-  - **`--sdr-ppm` help fixed:** positive means a slow crystal, the value osmocalibrate prints (see the sign check below).
+  - **`--sdr-ppm` help fixed:** positive means a slow crystal, the value recalibrate prints (see the sign check below).
   - **`src/test/test_clock_drift`:** synthetic cases, `--ntp <recorded series>` and `--replay <clock log>`.
 - **The NTP helper (2026-11-28, `clock_ntp.c/.h`, `clock_ntp_parse.c/.h`; work files `~/.cache/sdrangel-rp-ermes/ntp/`).** The 5 ms assumed for timesyncd is gone; timesyncd's own numbers replace it.
   - **What timesyncd gives here** (systemd 257, `2.debian.pool.ntp.org`, stratum 1, poll 34 min 8 s). The kernel stays `STA_UNSYNC` (status 0x2041, esterror 0) all the time, also across a poll, so the kernel path never takes a timesyncd clock (no flapping). `timedatectl show-timesync` gives NTPMessage (Leap, Stratum, Precision, RootDelay, RootDispersion, the four timestamps, Ignored, PacketCount, Jitter), PollIntervalUSec, ServerName/Address and Frequency (2^-16 ppm). Its timestamps print as dates to the second only (no option gives more without D-Bus), so offset and delay come from `timedatectl timesync-status`, which prints them to the µs (computed from the same timestamps). The destination timestamp gives the exchange's age; PacketCount in both says the two outputs are of one exchange.
@@ -577,7 +577,7 @@ Parked: PLMN (SIB1), other SDRs (section E).
   - Every run exited 0 on SIGINT.
 - **Exit-3 path** (`-DTEST_TX_FAIL=1` build, sends fail from 5 s): "TX writes failed for 2 s … exit code 3". The main loop quits, the thread is joined, and the process exits 3 without hanging; the radio is off.
 - **Retune and rate change with the thread running:**
-  - `osmocalibrate --band all`: 46 retunes and RX rate changes. Each rate change took 52.8–54.5 ms, against 54.1–54.8 ms before.
+  - `recalibrate --band all`: 46 retunes and RX rate changes. Each rate change took 52.8–54.5 ms, against 54.1–54.8 ms before.
   - No overflow or gap.
   - Result 4.371 ppm, 5 towers agree (spread 0.028).
   - 30 s and 38 % CPU, against 21.8 s and 28 % in the earlier note. That's more towers and bands scanned this time (GSM-450/750 energy, 5 towers), not the thread: the per-change cost is the same.
@@ -607,7 +607,7 @@ Parked: PLMN (SIB1), other SDRs (section E).
   - **The recorded NTP:** what is left after its line (the PC crystal, +44.8 ppm against NTP) is only 0.18 ms rms, 0.41 ms peak in 1.1 h. The 5 ms then assumed was very conservative against that scatter; the bound timesyncd now gives (13.9 ms) is more so, since NTP can't tell a path asymmetry from an offset: half the 19–22 ms round trip is in it. It costs time, not correctness.
   - **With the measured 13.9 ms** (case "uncalibrated, timesyncd 13.9 ms", synthetic NTP): the first step after 1.86 h (0.74 h with 5 ms), 22 steps in 5.5 h (29), no reversal, never past 0. The other cases keep their 5 ms (they test the decision, not the PC).
 - **Sign of `--sdr-ppm` (B.4) on the air.**
-  - **The RTL:** warmed 10 min at 169.5 MHz. GSM ch 76 frame timing read +0.498 ppm before and +0.520 after (osmocalibrate's sign).
+  - **The RTL:** warmed 10 min at 169.5 MHz. GSM ch 76 frame timing read +0.498 ppm before and +0.520 after (recalibrate's sign).
   - **The ERMES carrier:** 20 s RTL captures. The four nominal levels (±1562.5 / ±4687.5 Hz) fitted to the FM histogram; the plain mean is biased by the idle symbol mix.
 
     | Run | Carrier (RTL raw) | RTL's 0.50–0.52 ppm taken out |
@@ -617,8 +617,8 @@ Parked: PLMN (SIB1), other SDRs (section E).
     | A2, no `--sdr-ppm` | -702 Hz | about -788 Hz |
 
   - **The sign is right:** `--sdr-ppm +4.4` raises the carrier by 740 Hz (745 by the plain mean), against 746 expected, and the error goes from about -790 to about -50 Hz. A1 and A2 repeat to 0.1 Hz.
-  - **So positive `--sdr-ppm` means a slow crystal,** as osmocalibrate prints it. The code (`f × (1 + ppm)`, the same in uhd.c, soapy.c and rpitx) was right; the help text was reversed and is fixed. Only UHD was measured on the air.
-  - **The absolute value** is 45 Hz further off than osmocalibrate's 4.371 ppm (-741 Hz) predicts. That is the RTL: its R820T PLL step at 169.5 MHz is unknown (section E), and its timing ppm moved 0.02 during the test.
+  - **So positive `--sdr-ppm` means a slow crystal,** as recalibrate prints it. The code (`f × (1 + ppm)`, the same in uhd.c, soapy.c and rpitx) was right; the help text was reversed and is fixed. Only UHD was measured on the air.
+  - **The absolute value** is 45 Hz further off than recalibrate's 4.371 ppm (-741 Hz) predicts. That is the RTL: its R820T PLL step at 169.5 MHz is unknown (section E), and its timing ppm moved 0.02 during the test.
   - Files: `clk/sign.sh`, `cap_*.u8`, `sign_levels.txt`, `rtlcal_*.log`.
 - **The real trim on the B210 (2026-11-28, `rest/trim1.log`).** A build with `-DTEST_TRIM_EVERY_S=3` (test hook in `clock_monitor.c`, and in `ermes.c` a line per received batch with the levels' DC in Hz). Quiet for 60 s, then 39 calls of `sdr_set_tx_ppm()` 3 s apart in 0.1 ppm steps, a triangle between -0.5 and +0.5 ppm, during ERMES TX into the RX loop, 3 min.
   - **The step lands, in the DSP only:** UHD's `tune_result` gives the DSP frequency moving 16.96–16.97 Hz per step and the RF LO the same in all 39 (169090974.941 Hz; no "moved the RF LO" line).
@@ -654,7 +654,7 @@ Parked: PLMN (SIB1), other SDRs (section E).
     - Uncorrected: 1.46 ms/min = 24.3 ppm, the 24.4 expected. Corrected: flat within 0.25 ms. The constant (-0.5 / -1.4 ms) is the start's lock, where the receive delay sits; it varies per run.
     - All 635 / 634 batches with 0 codewords in error (the steps sit at batch starts). The main loop's longest pass 3.64 / 3.65 ms, as without.
 - **The NMT need (fake SDR; `rest/nmtfake/`).** No NMT-900 run on the B210: the radio rule allows TX on ERMES ch 9 only. So `nmt -N 900 -k 100` ran on `fake_sdr.c` with `fake_clock.c`, a device clock running -50 ppm against the PC's UTC (fast to show the warning), 6 min.
-  - **The start line:** "NMT-900 needs the carrier within ±0.26 ppm … NTP (±5 ms) can't confirm ±0.26 ppm: calibrate against towers (osmocalibrate gives the --sdr-ppm)".
+  - **The start line:** "NMT-900 needs the carrier within ±0.26 ppm … NTP (±5 ms) can't confirm ±0.26 ppm: calibrate against towers (recalibrate gives the --sdr-ppm)".
   - **SIGUSR1 at 3 min:** -50.00 ppm ± 58.8 over 170 s, "not known yet".
   - **At 4 min the warning:** "the NMT-900 carrier is -46876 Hz off (-50.00 ppm ± 47.62 against NTP's UTC over 4 min), beyond the ±244 Hz it needs. Calibrate … or use a disciplined reference". The end line: "NOT within the need".
   - **With the real -4.4 ppm** the same warning needs |rate| - bound > 0.26, i.e. about 40 min with the 5 ms then assumed, about 1.9 h with timesyncd's measured 13.9 ms (2·13.9 ms / 4.14 ppm). The start line now says "NTP (±14 ms) can't confirm …".
@@ -717,7 +717,7 @@ Parked: PLMN (SIB1), other SDRs (section E).
 | Method | Result |
 |---|---|
 | kalibrate-rtl, ch 76 (carrier) | -0.33 ppm (+312 Hz) |
-| osmocalibrate, ch 76, via Soapy (carrier) | -0.40 ppm |
+| recalibrate, ch 76, via Soapy (carrier) | -0.40 ppm |
 | own FCCH fit (carrier) | -0.93 ppm |
 | LTE carrier | -1.23 / -1.13 ppm |
 | LTE frame timing (crystal only) | -1.03 / -1.01 ppm |
@@ -782,7 +782,7 @@ The full text is `osmocom-analog-ermes/docs/SDR-FRONTENDS.md` (untracked, to com
 
 **Tests from the research:**
 - the coefficient model as a unit test of the per-device table;
-- osmocalibrate at two centres 0.2 Fs apart, to tell aliases from real carriers;
+- recalibrate at two centres 0.2 Fs apart, to tell aliases from real carriers;
 - a B210 loopback tone sweep across ±0.7 Fs (decimation, offset, analog bandwidth);
 - one B210 run at 20 MS/s with the automatic offset, to confirm point 2;
 - the same sweep with the RTL and a Lime as receiver.
@@ -800,7 +800,7 @@ Commits: 0c34b92 (`tune_result` log), 19a34c3 (the device table and the LO plan)
   - `sdr_config.c`: the rate selection, now bandwidth / (2 × fraction);
   - `sdr_lo.c`: the band's room;
   - `radio/main.c`: several stations on one SDR;
-  - osmocalibrate: its own usable-part table moved here; it keeps only the rate and ppm rules.
+  - recalibrate: its own usable-part table moved here; it keeps only the rate and ppm rules.
 
   | Device (match) | Usable each side | Analog bandwidth, LO at the centre |
   |---|---|---|
@@ -864,7 +864,7 @@ Commits: 0c34b92 (`tune_result` log), 19a34c3 (the device table and the LO plan)
     - The tone's apparent offset, with a linear trend taken out (the RTL warming, +5.5 Hz per centre): 16.8 Hz rms, worst 29 Hz.
     - With the predicted error added: 3.6 Hz rms, worst 7.7 Hz.
     - Both 46 Hz jumps of the prediction show in the measurement.
-- **osmocalibrate on the RTL, carrier against frame timing, with the NCO (on in that build) and without** (`rest/rtl/t*_*.log`, `--ppm-from timing`, 105–129 SCH each, timing ± 0.02 ppm; GSM-900, tuner bandwidth 1.024 MHz):
+- **recalibrate on the RTL, carrier against frame timing, with the NCO (on in that build) and without** (`rest/rtl/t*_*.log`, `--ppm-from timing`, 105–129 SCH each, timing ± 0.02 ppm; GSM-900, tuner bandwidth 1.024 MHz):
 
   | ARFCN (window centre, computed error) | Run | Carrier - timing |
   |---|---|---|
@@ -878,7 +878,7 @@ Commits: 0c34b92 (`tune_result` log), 19a34c3 (the device table and the LO plan)
     - SoapyRTLSDR not passing the bandwidth as assumed (the IF depends on it);
     - another PLL path at mix divider 2;
     - drift within the runs.
-  - **Hence the NCO stays off.** Open: the tone grid at 900 MHz needs a source other than the B210 (its TX is only on ch 9), or osmocalibrate at a fixed warm temperature, several runs per ARFCN.
+  - **Hence the NCO stays off.** Open: the tone grid at 900 MHz needs a source other than the B210 (its TX is only on ch 9), or recalibrate at a fixed warm temperature, several runs per ARFCN.
   - LTE band 20 was not received with the RTL's antenna; ARFCN 122/103 were not confirmed.
 - **ERMES at 960 kS/s on UHD with the new build** (`rest/uhd960new.log`, 30 s): LO offset -576000 Hz (-0.60 × the rate), analog bandwidth 2.112 MHz, 34 batches with 0 codewords in error.
 - **osmoradio stereo with different tones in L and R** (400 / 1300 Hz from a wave file, `-S --polyphase-resampler`, TX and RX on the fake SDR): the old and the new build give the same per-channel result. But in this setup both tones come out in both channels in both builds (no separation in the harness), so a swapped channel would not show here. The code hands L as I and R as Q and takes them back in that order.
@@ -891,7 +891,7 @@ Commits: 0c34b92 (`tune_result` log), 19a34c3 (the device table and the LO plan)
 - the fallback in `sdr_calculate_optimal_rate()`;
 - `sdr.c` moving a single channel off the DC when the LO is outside anyway (minor);
 - a LimeSDR, HackRF or Pluto check (none on the bench).
-- Also found: `uhd_set_rx_frequency()` / `uhd_set_tx_frequency()` (retunes, osmocalibrate) tune with the AUTO policy, so a retune drops the LO offset and puts the LO at the centre. Left as it is; to look at with the rate rules.
+- Also found: `uhd_set_rx_frequency()` / `uhd_set_tx_frequency()` (retunes, recalibrate) tune with the AUTO policy, so a retune drops the LO offset and puts the LO at the centre. Left as it is; to look at with the rate rules.
 
 ### RTL: why the NCO did not close, and the fix (2026-11-28, evening)
 
@@ -946,7 +946,7 @@ Work files: `~/.cache/sdrangel-rp-ermes/rtl/` (`gsmgrid.py`, `tone169.py`, `tone
   - At mix divider 2 the same quarter is 109.9 Hz = 0.116 ppm at 950 MHz, against the 0.12–0.14 found there.
 - **Fix (f44ba01):** `lo_real = 2·xtal·(vco_div + 0.25)/65536/mix_div` when sdm ≠ 0. With sdm = 0 the SDM is off; that case is not measured and gets nothing added.
 
-**The comparison** (`cmp2` + `cmp4`, the fixed formula). Same warm RTL, arms interleaved ABCD / DCBA per round, osmocalibrate `--ppm-from timing`:
+**The comparison** (`cmp2` + `cmp4`, the fixed formula). Same warm RTL, arms interleaved ABCD / DCBA per round, recalibrate `--ppm-from timing`:
 - GSM-900 ARFCN 76 at 1.024 MS/s;
 - LTE band 8, two cells (3575, 3676) at 1.92 MS/s;
 - ARFCN 99 did not confirm in these runs;
@@ -961,7 +961,7 @@ Work files: `~/.cache/sdrangel-rp-ermes/rtl/` (`gsmgrid.py`, `tone169.py`, `tone
 | Before the fix (`cmp1`), B / C | -0.128 ± 0.006 / -0.133 ± 0.008 | all -0.12 .. -0.14 | | 0 |
 
 - **Overflows** are counted from the logs:
-  - `sdr.c`'s "SDR RX overflow!" (ERROR, printed by `sdr_read()`, which osmocalibrate uses);
+  - `sdr.c`'s "SDR RX overflow!" (ERROR, printed by `sdr_read()`, which recalibrate uses);
   - SoapyRTLSDR's "O";
   - the direct path's gap, which sets the same flag.
 
@@ -977,8 +977,8 @@ Work files: `~/.cache/sdrangel-rp-ermes/rtl/` (`gsmgrid.py`, `tone169.py`, `tone
 
   | Binary | Rate | Result | Time to result |
   |---|---|---|---|
-  | `osmocalibrate.old` | 1.0 MS/s (not exact, +0.027 ppm) | carrier 0.491 ppm | 27.4 s |
-  | `osmocalibrate.s1` | 1.0 MS/s (not exact, +0.027 ppm) | carrier 0.497 ppm | 26.1 s |
+  | `recalibrate.old` | 1.0 MS/s (not exact, +0.027 ppm) | carrier 0.491 ppm | 27.4 s |
+  | `recalibrate.s1` | 1.0 MS/s (not exact, +0.027 ppm) | carrier 0.497 ppm | 26.1 s |
   | new, no NCO | 2.56 MS/s (exact) | timing 0.443 ppm; its carrier 0.347 | 12.6 s |
   | new, NCO | 2.56 MS/s (exact) | timing 0.457 ppm; its carrier 0.438 | 12.7 s |
 
@@ -1000,7 +1000,7 @@ Work files: `~/.cache/sdrangel-rp-ermes/rtl/` (`gsmgrid.py`, `tone169.py`, `tone
 
   | RTL centre | Mix divider | sdm | Expected | Measured e_c - e_s | In Hz |
   |---|---|---|---|---|---|
-  | 950 MHz (GSM / LTE) | 2 | ≠ 0 | 109.9 Hz | carrier = timing within ±0.015 ppm with it (osmocalibrate above) | about 110 ± 14 |
+  | 950 MHz (GSM / LTE) | 2 | ≠ 0 | 109.9 Hz | carrier = timing within ±0.015 ppm with it (recalibrate above) | about 110 ± 14 |
   | 452.000 MHz | 4 | 41734 | 54.93 Hz (0.1215 ppm) | +0.1124 ± 0.0034 ppm (rounds 0.1195 / 0.1124 / 0.1053, falling) | 50.8 |
   | 300.000 MHz | 8 | 59164 | 27.47 Hz (0.0916 ppm) | +0.0910 ± 0.0001 ppm | 27.3 |
   | 169.628 MHz | 16 | ≠ 0 | 13.73 Hz (0.0809 ppm) | +0.0805 ± 0.0000 ppm | 13.65 |
@@ -1014,7 +1014,7 @@ Work files: `~/.cache/sdrangel-rp-ermes/rtl/` (`gsmgrid.py`, `tone169.py`, `tone
 - **Just above integer-N** (sdm 228 of 65536, one point): the LO is not steady. The common phase wanders, so each tone's fitted frequency differs and the mean moves by about 0.3 ppm per 20 s. Seen once only.
   - Likely the SDM's fractional spurs or an unsteady lock close to an integer.
   - Not handled in code. Such a centre (sdm within a few hundred of 0 or 65536) would be worth avoiding for calibration; whether it hurts reception is not checked.
-- **osmocalibrate**, 4 rounds interleaved, carrier - timing:
+- **recalibrate**, 4 rounds interleaved, carrier - timing:
 
   | Cell | NCO off (`OSMO_RTL_NCO=0`) | NCO on (default) |
   |---|---|---|
@@ -1027,7 +1027,7 @@ Work files: `~/.cache/sdrangel-rp-ermes/rtl/` (`gsmgrid.py`, `tone169.py`, `tone
 **The correction by librtlsdr version (user's decision).** The quarter step is reported upstream; a fixed librtlsdr would be corrected twice.
 - **Rule** (`sdr_rtl_correction_on()`, `rtl_centre_version()`, both paths):
   - without `--sdr-rtl-correction`, the correction is on only for librtlsdr up to 2.0.3, the version it was measured with;
-  - a newer or unknown version: off, with one WARNING at open saying to check with osmocalibrate and give `--sdr-rtl-correction 1`;
+  - a newer or unknown version: off, with one WARNING at open saying to check with recalibrate and give `--sdr-rtl-correction 1`;
   - `1` forces it with any version; the Blog-library and pre-2.0.2 refusals stay.
 - **The version** comes from the real file name of the library loaded: `dladdr()` on `rtlsdr_open`, then `realpath()`, e.g. `/usr/lib/x86_64-linux-gnu/librtlsdr.so.2.0.3`. A name without three numbers counts as unknown.
 - **Checked:**
@@ -1071,7 +1071,7 @@ Work files: `~/.cache/sdrangel-rp-ermes/rtl/` (`gsmgrid.py`, `tone169.py`, `tone
 - dividers 32 and 64 (below about 55 MHz of LO) are not measured;
 - the near-integer instability is one point only;
 - another R828D (16 MHz reference) and the V4 below 28.8 MHz: not corrected;
-- osmocalibrate still says "its carrier offset carries the tuner's PLL step", which is now wrong in the default case (follow-up outside libsdr). Its `--ppm-from timing` default on an RTL stays right in every case. The line is right only with `OSMO_RTL_NCO=0` or a refused driver.
+- recalibrate still says "its carrier offset carries the tuner's PLL step", which is now wrong in the default case (follow-up outside libsdr). Its `--ppm-from timing` default on an RTL stays right in every case. The line is right only with `OSMO_RTL_NCO=0` or a refused driver.
 
 ### Tests to do
 
@@ -1119,8 +1119,8 @@ Rule (user): the refactor's point is one shared SDR path for all components. Gui
 
 **libfft vs fftc (2026-11-28, `rest/bench/fftbench.c`):**
 - **Speed:** fftc is 4.6–6.2× faster at 2^7..2^14 and 10× at 2^16. The results agree to 1e-11 relative, apart from libfft's 1/N scaling of the forward transform.
-- **Decision: both kept for now.** libfft has 15 call sites in 9 files: displays, `sdr_status`, osmoradio's RDS scan, `ssbfilt`, `fcch_detect`, `lte_cell`, osmocalibrate. They pass a size per call (`m`) and rely on its sign and 1/N conventions, so each would need its own plan object, or a cache of plans in a wrapper (a thread-safety question for the displays and the status thread).
-- **What switching would save:** CPU only where the FFT is a real share of the work (osmocalibrate's scans, the LTE search). Elsewhere a few µs per display frame.
+- **Decision: both kept for now.** libfft has 15 call sites in 9 files: displays, `sdr_status`, osmoradio's RDS scan, `ssbfilt`, `fcch_detect`, `lte_cell`, recalibrate. They pass a size per call (`m`) and rely on its sign and 1/N conventions, so each would need its own plan object, or a cache of plans in a wrapper (a thread-safety question for the displays and the status thread).
+- **What switching would save:** CPU only where the FFT is a real share of the work (recalibrate's scans, the LTE search). Elsewhere a few µs per display frame.
 - **The risk:** every calibration result (FCCH, LTE CFO/timing) would need re-validating on the air.
 - **Next step, if wanted:** move the heavy users (`calibrate.c` scan, `lte_cell.c`) to fftc with their own plans, measured as for the resampler, then retire libfft.
 
