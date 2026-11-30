@@ -949,8 +949,8 @@ void call_up_flash(int callref)
 		LOGP(DCALL, LOGL_DEBUG, "Retrieving remote party from hold (RESUMED)\n");
 	}
 
-	/* Use NOTIFY_REQ to send towards SIP endpoint (REQ = request to lower layer) */
-	msg = osmo_cc_new_msg(OSMO_CC_MSG_NOTIFY_REQ);
+	/* we are the lower layer: towards the network only _IND/_CNF pass (libosmo-cc drops a _REQ) */
+	msg = osmo_cc_new_msg(OSMO_CC_MSG_NOTIFY_IND);
 	osmo_cc_add_ie_notify(msg, notify_type);
 	osmo_cc_ll_msg(ep, callref, msg);
 }
@@ -974,7 +974,7 @@ void call_up_hold(int callref, int held)
 		return;
 	LOGP(DCALL, LOGL_INFO, "%s the call (callref=%d)\n", held ? "Holding" : "Resuming", callref);
 	process->remote_on_hold = !!held;
-	msg = osmo_cc_new_msg(OSMO_CC_MSG_NOTIFY_REQ);
+	msg = osmo_cc_new_msg(OSMO_CC_MSG_NOTIFY_IND);
 	osmo_cc_add_ie_notify(msg, held ? OSMO_CC_NOTIFY_USER_SUSPENDED : OSMO_CC_NOTIFY_USER_RESUMED);
 	osmo_cc_ll_msg(ep, callref, msg);
 }
