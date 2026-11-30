@@ -956,12 +956,13 @@ void call_up_flash(int callref)
 }
 
 /* The radio system holds or resumes one call of a mobile station that has more than one (call
- * waiting, a second call made by the mobile, a conference): the network is notified (osmo-cc NOTIFY
- * user suspended / resumed, as call_up_flash's fallback), for this call only. */
+ * waiting, a second call made by the mobile, a conference): the state is kept here, the network is
+ * not told. A NOTIFY user suspended / resumed would reach osmo-cc-sip-endpoint, which sends both as
+ * a SIP INFO hookflash (Signal=!): the far end would see a flash on the held call at hold and again
+ * at resume. Until the endpoint has a real SIP hold (re-INVITE a=sendonly), nothing goes out. */
 void call_up_hold(int callref, int held)
 {
 	process_t *process;
-	osmo_cc_msg_t *msg;
 
 	if (!callref)
 		return;
@@ -972,11 +973,8 @@ void call_up_hold(int callref, int held)
 	}
 	if (process->remote_on_hold == !!held)
 		return;
-	LOGP(DCALL, LOGL_INFO, "%s the call (callref=%d)\n", held ? "Holding" : "Resuming", callref);
+	LOGP(DCALL, LOGL_INFO, "%s the call (callref=%d), the network not told\n", held ? "Holding" : "Resuming", callref);
 	process->remote_on_hold = !!held;
-	msg = osmo_cc_new_msg(OSMO_CC_MSG_NOTIFY_IND);
-	osmo_cc_add_ie_notify(msg, held ? OSMO_CC_NOTIFY_USER_SUSPENDED : OSMO_CC_NOTIFY_USER_RESUMED);
-	osmo_cc_ll_msg(ep, callref, msg);
 }
 
 /* Transceiver indicates DTMF digit detected from mobile. */
