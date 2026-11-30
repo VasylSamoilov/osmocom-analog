@@ -190,7 +190,7 @@ int main(int argc, char *argv[])
 	add_options();
 	argi = options_command_line(argc, argv, handle_options);
 	if (argi <= 0)
-		return argi;
+		return (argi < 0) ? 1 : 0;	/* a bad option: 1; the help: 0 */
 
 	/* inits */
 	fm_init(fast_math);
