@@ -116,6 +116,7 @@ struct amps {
 	/* rx detection of bits and sync */
 	sample_t		fsk_rx_last_sample;	/* last sample (for level change detection) */
 	double			fsk_rx_elapsed;		/* bit duration since last level change */
+	double			fsk_rx_crossing;	/* where between its two samples the last level change was (0..1) */
 	enum fsk_rx_sync	fsk_rx_sync;		/* sync state */
 	uint16_t		fsk_rx_sync_register;	/* shift register to detect sync word */
 	int			fsk_rx_sync_tolerant;	/* be more tolerant to sync */
@@ -129,11 +130,8 @@ struct amps {
 	/* the ex buffer holds the duration of one bit, and wraps every
 	 * bit. */
 	double			fsk_rx_bitcount;	/* counts the bit. if it reaches or exceeds 1, the bit is complete and the next bit starts */
-	sample_t		*fsk_rx_window;		/* rx buffer for one bit */
+	sample_t		*fsk_rx_window;		/* rx buffer for one bit and two samples */
 	int			fsk_rx_window_length;	/* length of rx buffer */
-	int			fsk_rx_window_half;	/* half of length of rx buffer */
-	int			fsk_rx_window_begin;	/* where to begin detecting level */
-	int			fsk_rx_window_end;	/* where to end detecting level */
 	int			fsk_rx_window_pos;	/* current position in buffer */
 	/* the rx buffer received one frame until rx length */
 	char			fsk_rx_frame[FSK_MAX_BITS + 1];	/* +1 because 0-termination */

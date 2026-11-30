@@ -74,6 +74,30 @@ void __wrap_amps_rx_release_order(amps_t *amps, uint8_t ordq)
 	release_count++;
 }
 
+/* the bits of each RECC frame before the vote against the ones sent (link with
+ * --wrap=amps_decode_frame): the first frame (DCC and word A) after the 30 dotting and the 11 sync
+ * bits, the next words after it */
+static const char *sent_bits;
+static int frame_next;
+static long bit_errors, bits_seen;
+
+int __real_amps_decode_frame(amps_t *amps, const char *bits, int count, double level, double quality, int negative);
+int __wrap_amps_decode_frame(amps_t *amps, const char *bits, int count, double level, double quality, int negative);
+int __wrap_amps_decode_frame(amps_t *amps, const char *bits, int count, double level, double quality, int negative)
+{
+	int i;
+
+	if (count == 247)
+		frame_next = 41;
+	if (sent_bits && frame_next + count <= 41 + 247 + 2 * 240) {
+		for (i = 0; i < count; i++)
+			bit_errors += ((bits[i] & 1) != sent_bits[frame_next + i]);
+		bits_seen += count;
+	}
+	frame_next += count;
+	return __real_amps_decode_frame(amps, bits, count, level, quality, negative);
+}
+
 /* BCH (48,36) / (40,28) parity, as frame.c */
 static uint16_t bch(uint64_t value, int length)
 {
@@ -156,21 +180,26 @@ static int modulate(sample_t *out, const char *bits, int count, double samplerat
 	return n;
 }
 
+/* the DSP rate of the channels (96 kHz, the default of the program) */
+static int rate = 96000;
+/* the DC filter ahead of the FSK, as amps_create() sets it */
+static double dc_cut_off = CUT_OFF_HIGHPASS_DEFAULT;
+
 static amps_t *control_channel(void)
 {
 	amps_t *amps = calloc(1, sizeof(*amps));
 
-	amps->sender.samplerate = 96000;
+	amps->sender.samplerate = rate;
 	amps->sender.kanal = "334";
-	display_measurements_init(&amps->sender.dispmeas, 96000, amps->sender.kanal);
+	display_measurements_init(&amps->sender.dispmeas, rate, amps->sender.kanal);
 	amps->chan_type = CHAN_TYPE_CC_PC;
 	amps->si.word2.s = 1;
 	/* the audio path of a voice channel, as amps_create() */
-	init_samplerate(&amps->sender.srstate, 8000.0, 96000.0, 3400.0);
-	init_emphasis(&amps->estate, 96000, CUT_OFF_EMPHASIS_DEFAULT, CUT_OFF_HIGHPASS_DEFAULT, CUT_OFF_LOWPASS_DEFAULT);
+	init_samplerate(&amps->sender.srstate, 8000.0, (double)rate, 3400.0);
+	init_emphasis(&amps->estate, rate, CUT_OFF_EMPHASIS_DEFAULT, dc_cut_off, CUT_OFF_LOWPASS_DEFAULT);
 	init_emphasis(&amps->estate_rx, 8000, CUT_OFF_EMPHASIS_DEFAULT, CUT_OFF_HIGHPASS_DEFAULT, CUT_OFF_LOWPASS_DEFAULT);
-	iir_notch_init(&amps->rx_notch_filter, 6000.0, 96000, 2, 10.0);
-	iir_highpass_init(&amps->rx_hpf, 300.0, 96000, 1);
+	iir_notch_init(&amps->rx_notch_filter, 6000.0, rate, 2, 10.0);
+	iir_highpass_init(&amps->rx_hpf, 300.0, rate, 1);
 	iir_highpass_init(&amps->rx_voice_hpf, 300.0, 8000, 2);
 	iir_lowpass_init(&amps->rx_voice_lpf, 3400.0, 8000, 2);
 	if (dsp_init_sender(amps, 0) < 0) {
@@ -190,24 +219,27 @@ static double gauss(void)
 }
 
 /* the bits through the DSP of a new control channel, with silence before and after, noise of
- * the given rms (relative to the FSK deviation) on all */
+ * the given rms (relative to the FSK deviation, at 96 kHz: the same noise density at every rate)
+ * on all */
 static void receive_noise(const char *bits, int count, double ppm, double noise)
 {
 	static sample_t samples[96000];
 	amps_t *amps = control_channel();
-	int n = 0, i;
+	int n = 0, i, block = rate / 100;
 
-	for (i = 0; i < 960 + (int)(random() % 97); i++)
+	for (i = 0; i < block + (int)(random() % 97); i++)
 		samples[n++] = 0;
-	n += modulate(samples + n, bits, count, 96000.0, ppm);
-	for (i = 0; i < 960; i++)
+	sent_bits = bits;
+	n += modulate(samples + n, bits, count, (double)rate, ppm);
+	for (i = 0; i < block; i++)
 		samples[n++] = 0;
 	for (i = 0; i < n && noise > 0.0; i++)
-		samples[i] += noise * 8000.0 / 2900.0 * gauss();
+		samples[i] += noise * sqrt(rate / 96000.0) * 8000.0 / 2900.0 * gauss();
 	recc_count = 0;
 	recc_min1 = recc_min2 = recc_esn = 0;
-	for (i = 0; i < n; i += 960)
-		sender_receive(&amps->sender, samples + i, (n - i < 960) ? n - i : 960, NAN);
+	frame_next = 41;
+	for (i = 0; i < n; i += block)
+		sender_receive(&amps->sender, samples + i, (n - i < block) ? n - i : block, NAN);
 	dsp_cleanup_sender(amps);
 	free(amps);
 }
@@ -306,15 +338,16 @@ static void receive_rvc_messages(int repeats, int wrong_mask, int messages)
 
 	s = 0;
 	for (r = 0; r < messages; r++) {
-		for (i = 0; i < 960; i++)
+		for (i = 0; i < rate / 100; i++)
 			samples[s++] = 0;
-		s += modulate(samples + s, bits, n, 96000.0, 0.0);
-		for (i = 0; i < 9600; i++)
+		s += modulate(samples + s, bits, n, (double)rate, 0.0);
+		for (i = 0; i < rate / 10; i++)
 			samples[s++] = 0;
 	}
 	release_count = 0;
-	for (i = 0; i < s; i += 960)
-		sender_receive(&amps->sender, samples + i, (s - i < 960) ? s - i : 960, NAN);
+	sent_bits = NULL;
+	for (i = 0; i < s; i += rate / 100)
+		sender_receive(&amps->sender, samples + i, (s - i < rate / 100) ? s - i : rate / 100, NAN);
 	amps->trans_list = NULL;
 	dsp_cleanup_sender(amps);
 	free(amps);
@@ -341,7 +374,33 @@ static void test_rvc(void)
 	CHECK(release_count == 1, "RVC: a message of 3 repeats");
 }
 
-/* test_amps_rx measure: registrations received out of 200 in noise and with clock offsets */
+/* The bit windows between the samples (the zero crossings of the dotting and the moment of each
+ * decision placed between two samples, the quarter bits means of 8 points): fewer bit errors in
+ * noise at 96 kHz. 200 registrations, noise 0.3 of the deviation: 0.42 % of the bits wrong with the
+ * windows of whole samples, 0.33 % between them. The windows alone: the DC filter ahead set to 1 Hz
+ * (this white noise model, without the channel filter of the SDR path, counts any high pass
+ * against the bits, see test_dc_offset()). */
+static void test_bit_errors(void)
+{
+	uint64_t w[3];
+	char bits[1024];
+	int n, k;
+	double cut_off = dc_cut_off;
+
+	registration(w);
+	n = recc_bits(bits, w, 3);
+	srandom(1);
+	bit_errors = bits_seen = 0;
+	dc_cut_off = 1.0;
+	for (k = 0; k < 200; k++)
+		receive_noise(bits, n, 30.0, 0.3);
+	dc_cut_off = cut_off;
+	printf("  bit errors in noise: %.5f of %ld bits\n", (double)bit_errors / bits_seen, bits_seen);
+	CHECK(bits_seen > 100000 && (double)bit_errors / bits_seen < 0.0038, "noise 0.3 of the deviation: less than 0.38 % of the bits wrong");
+}
+
+/* test_amps_rx measure [<rate>]: registrations received out of 200 in noise and with clock
+ * offsets, the bit errors of the frames before the vote */
 static void measure(void)
 {
 	static const double noises[] = { 0.3, 0.4, 0.5, 0.6 };
@@ -356,11 +415,13 @@ static void measure(void)
 	for (j = 0; j < 3; j++) {
 		for (i = 0; i < 4; i++) {
 			ok = 0;
+			bit_errors = bits_seen = 0;
 			for (k = 0; k < 200; k++) {
 				receive_noise(bits, n, ppms[j], noises[i]);
 				ok += registration_received();
 			}
-			printf("MEASURE ppm %5.0f noise %.1f of the deviation: %3d of 200 received\n", ppms[j], noises[i], ok);
+			printf("MEASURE %d Hz ppm %5.0f noise %.1f of the deviation: %3d of 200 received, bit errors %.5f\n",
+				rate, ppms[j], noises[i], ok, bits_seen ? (double)bit_errors / bits_seen : 0.0);
 		}
 	}
 }
@@ -371,6 +432,8 @@ int main(int argc, char *argv[])
 	init_frame();
 
 	if (argc > 1 && !strcmp(argv[1], "measure")) {
+		if (argc > 2)
+			rate = atoi(argv[2]);
 		measure();
 		return 0;
 	}
@@ -380,6 +443,7 @@ int main(int argc, char *argv[])
 	test_vote();
 	test_clock();
 	test_rvc();
+	test_bit_errors();
 
 	if (failures) {
 		printf("%d check(s) failed\n", failures);
