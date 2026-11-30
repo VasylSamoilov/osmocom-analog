@@ -54,6 +54,7 @@ typedef struct sender {
 	/* the RX channel filter's shape (sender_set_rx_shape()), applied when the SDR opens */
 	int			rx_shape;
 	double			rx_data_hz, rx_tol_ppm, rx_tol_hz;
+	int			rx_offset_follow;	/* trimmed onto the received carriers' offset (rx_offset.c) */
 	int			samplerate;
 	samplerate_t		srstate;		/* sample rate conversion state */
 	double			rx_gain;		/* factor of level to apply on RX samples */

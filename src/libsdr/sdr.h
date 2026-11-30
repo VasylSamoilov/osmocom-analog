@@ -76,6 +76,8 @@ int sdr_set_rx_shape(void *inst, int channel, int shape, double data_hz, double 
 int sdr_rx_channel_linear(void *inst, int channel);
 /* our own frequency's uncertainty, measured (ppm; < 0: the default again): DATA widths follow */
 void sdr_set_rx_uncertainty(void *inst, double ppm);
+/* the carrier offset (Hz) of the burst a decoder has just received, duration_s long */
+int sdr_rx_burst_offset(void *inst, int channel, double duration_s, double *hz);
 /* the delay a channel's linear filter adds (DSP rate samples), constant; 0
  * with the IIR (its delay depends on the frequency, ~1/(2 pi f_c) at low
  * frequencies, as always) */
