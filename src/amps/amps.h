@@ -144,6 +144,9 @@ struct amps {
 	/* RECC frame states */
 	int			rx_recc_nawc;		/* counts down received words */
 	int			rx_recc_word_count;	/* counts up received words */
+	uint64_t		rx_recc_words[8];	/* the words of the message being received (for the log) */
+	int			rx_recc_words_num;	/* how many of them */
+	double			rx_recc_word_time;	/* get_time() when its last word was taken */
 	uint8_t			rx_recc_t;		/* T field: 1=Origination, 0=Paging Response */
 	uint32_t		rx_recc_min1;		/* mobile id */
 	uint16_t		rx_recc_min2;
