@@ -659,6 +659,38 @@ static void test_recall(void)
 	trans = NULL;
 }
 
+/* Abbreviated Alert (order 1, ORDQ 1): 553-A has it for an idle phone on the FOCC (2.6.2.3, PDF
+ * p.59 [43]); in the conversation the phone ignores it (2.6.4.4, p.77 [61]). It was sent on the FVC
+ * in a call, and a full Alert after its timeout rang the phone. */
+static void test_abb_alert(void)
+{
+	amps_t *cc = calloc(1, sizeof(*cc));
+	transaction_t *t;
+
+	printf("Abbreviated Alert: an idle phone's order on the FOCC\n");
+	cc->sender.samplerate = 96000;
+	cc->sender.kanal = "353";
+	cc->chan_type = CHAN_TYPE_CC_PC;
+	cc->state = STATE_IDLE;
+	cc->sender.next = &vc->sender;
+	sender_head = &cc->sender;
+	setup(TRANS_CALL);
+	CHECK(amps_abbreviated_alert(NUMBER) == -CAUSE_BUSY && trans->state == TRANS_CALL && !cc->trans_list,
+		"in a call: refused, nothing sent");
+	destroy_transaction(trans);
+	trans = NULL;
+	CHECK(amps_abbreviated_alert(NUMBER) == 0, "idle: taken");
+	t = cc->trans_list;
+	CHECK(t && t->state == TRANS_ABB_ALERT && t->order == 1 && t->ordq == 1 && !vc->trans_list,
+		"on the control channel: order 1, ORDQ 1");
+	CHECK(amps_tx_frame_focc(cc) == t && t->state == TRANS_ABB_ALERT_SEND, "the FOCC sends it");
+	amps_tx_frame_focc(cc);
+	CHECK(!cc->trans_list, "sent once, done (the phone confirms on the RECC)");
+	sender_head = &vc->sender;
+	vc->sender.next = NULL;
+	free(cc);
+}
+
 static void test_sat_before_assignment(void)
 {
 	amps_t *cc = calloc(1, sizeof(*cc));
@@ -1170,6 +1202,7 @@ int main(void)
 	test_flash_two_calls();
 	test_call_waiting();
 	test_recall();
+	test_abb_alert();
 
 	if (failures) {
 		printf("%d check(s) failed\n", failures);

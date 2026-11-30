@@ -60,12 +60,10 @@
  * STANDARD ORDERS (553-A Table 3.7.1-1):
  *   alert,<number>          Alert, Order 1 ORDQ 0, FVC, in a call or
  *                           Waiting for Order: rings; ST = confirmation
- *   abbalert,<number>       Abbreviated Alert, Order 1 ORDQ 1, FVC, in
- *                           a call. 553-A defines it for the idle phone
- *                           on the FOCC only (2.6.2.3 p.59); in a call
- *                           the phone ignores it (2.6.4.4 p.77), the
- *                           base then waits for ST and after the alert
- *                           timeout sends a full Alert
+ *   abbalert,<number>       Abbreviated Alert, Order 1 ORDQ 1, FOCC, to an
+ *                           idle phone (2.6.2.3 p.59; it confirms on the
+ *                           RECC); refused for a phone in a call (it
+ *                           ignores it there, 2.6.4.4 p.77) or busy
  *   release,<number>        Release, Order 3, FVC, ringing/in a call
  *   reorder,<number>        Reorder, Order 4, FOCC, only in MO set-up
  *                           before the voice channel (2.6.3.8 p.67)
@@ -368,9 +366,9 @@ void print_help(const char *arg0)
 	printf("    Order numbers: TIA/EIA-553-A Table 3.7.1-1.\n");
 	printf("  Standard orders:\n");
 	printf("    alert,<number>        Alert (1): ring again, in a call (FVC)\n");
-	printf("    abbalert,<number>     Abbreviated Alert (1, ORDQ 1), in a call. 553-A has\n");
-	printf("                          it for idle phones only: phones ignore it in a call,\n");
-	printf("                          then the base sends a full Alert (rings)\n");
+	printf("    abbalert,<number>     Abbreviated Alert (1, ORDQ 1): a short reminder tone,\n");
+	printf("                          FOCC, idle phones only (refused in a call, where\n");
+	printf("                          553-A has the phone ignore it)\n");
 	printf("    release,<number>      Release (3): end the call, ringing or in a call\n");
 	printf("    reorder,<number>      Reorder (4): fast busy, FOCC, MO set-up only\n");
 	printf("    intercept,<number>    Intercept (9): intercept tone, FOCC, MO set-up only\n");
