@@ -44,8 +44,8 @@ enum amps_trans_state {
 	TRANS_CALL_INTERCEPT_SEND,	/* sending Intercept order (Order 9), sending */
 	TRANS_CALL_MAINTENANCE,		/* sending Maintenance order (Order 10), waiting to send */
 	TRANS_CALL_MAINTENANCE_SEND,	/* sending Maintenance order (Order 10), waiting for ST */
-	TRANS_CALL_ABB_ALERT,		/* sending Abbreviated Alert (Order 1, ORDQ=1), waiting to send */
-	TRANS_CALL_ABB_ALERT_SEND,	/* sending Abbreviated Alert (Order 1, ORDQ=1), waiting for ST */
+	TRANS_ABB_ALERT,		/* Abbreviated Alert (Order 1, ORDQ=1) on FOCC to an idle phone, waiting to send */
+	TRANS_ABB_ALERT_SEND,		/* Abbreviated Alert on FOCC, sending */
 	TRANS_CALL_ESN_REQUEST,		/* sending ESN request (Order 15), waiting to send */
 	TRANS_CALL_ESN_REQUEST_SEND,	/* sending ESN request (Order 15), waiting for response */
 	TRANS_CALL_ESN_REPLY,		/* ESN response received (Order 15) */

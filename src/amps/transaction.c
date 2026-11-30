@@ -139,10 +139,10 @@ static const char *trans_state_name(int state)
 		return "MAINTENANCE";
 	case TRANS_CALL_MAINTENANCE_SEND:
 		return "MAINTENANCE SEND";
-	case TRANS_CALL_ABB_ALERT:
-		return "ABBREVIATED ALERT";
-	case TRANS_CALL_ABB_ALERT_SEND:
-		return "ABBREVIATED ALERT SEND";
+	case TRANS_ABB_ALERT:
+		return "FOCC ABBREVIATED ALERT";
+	case TRANS_ABB_ALERT_SEND:
+		return "FOCC ABBREVIATED ALERT SEND";
 	case TRANS_CALL_ESN_REQUEST:
 		return "ESN REQUEST";
 	case TRANS_CALL_ESN_REQUEST_SEND:
@@ -277,8 +277,8 @@ const char *trans_short_state_name(int state)
 	case TRANS_CALL_MAINTENANCE:
 	case TRANS_CALL_MAINTENANCE_SEND:
 		return "MAINT";
-	case TRANS_CALL_ABB_ALERT:
-	case TRANS_CALL_ABB_ALERT_SEND:
+	case TRANS_ABB_ALERT:
+	case TRANS_ABB_ALERT_SEND:
 		return "ABBALRT";
 	case TRANS_CALL_ESN_REQUEST:
 	case TRANS_CALL_ESN_REQUEST_SEND:

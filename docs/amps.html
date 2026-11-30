@@ -536,12 +536,11 @@ echo "power,6175551234,3" &gt; /tmp/amps_control
 alert,&lt;number&gt;          Alert (order 1, ORDQ 0) on the FVC, in a call or in
                         Waiting for Order: the phone rings again (2.6.4.4 p.76),
                         its signaling tone is the confirmation.
-abbalert,&lt;number&gt;       Abbreviated Alert (order 1, ORDQ 1) on the FVC, in a
-                        call. 553-A defines it only for the idle phone on the
-                        FOCC (2.6.2.3 p.59); in a call the phone ignores it
-                        (2.6.4.4 p.77 "any other order"). The base then waits
-                        for signaling tone and after the alert timeout sends a
-                        full Alert, so the phone rings.
+abbalert,&lt;number&gt;       Abbreviated Alert (order 1, ORDQ 1) on the FOCC to an
+                        idle phone: a short reminder tone; the phone confirms
+                        on the RECC (2.6.2.3 p.59). Refused for a phone in a
+                        call, which would ignore it (2.6.4.4 p.77 "any other
+                        order"), or in another procedure.
 release,&lt;number&gt;        Release (order 3) on the FVC, while ringing, in Waiting
                         for Order or in a call: ends the call.
 reorder,&lt;number&gt;        Reorder (order 4) on the FOCC, only while a mobile-

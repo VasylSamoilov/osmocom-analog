@@ -3588,11 +3588,13 @@ int amps_alert_order(const char *number)
 }
 
 /*
- * Send Abbreviated Alert order to mobile station during active call
+ * Send Abbreviated Alert order to an idle mobile station (FOCC)
  *
- * This order (Order 1, ORDQ=1) causes the mobile station to play a brief
- * feature reminder tone instead of a full ring. The mobile responds with
- * ST (Signaling Tone) confirmation.
+ * Order 1, ORDQ 1 (Table 3.7.1-1, PDF p.108 [92]): a brief reminder tone instead of a ring.
+ * 553-A defines it for an idle phone on the FOCC (2.6.2.3, PDF p.59 [43]: it answers with an
+ * order confirmation on the RECC; 3.6.2.3, p.95 [79]). In the conversation task it is not among
+ * the orders a phone takes, "any other order: ignore" (2.6.4.4, PDF p.75-77 [59-61]): refused
+ * there (before, it was sent on the FVC and a full Alert followed its timeout: the phone rang).
  *
  * Parameters:
  *   number: AMPS phone number (10 digits)
@@ -3604,7 +3606,7 @@ int amps_alert_order(const char *number)
 int amps_abbreviated_alert(const char *number)
 {
 	sender_t *sender;
-	amps_t *amps;
+	amps_t *amps = NULL;
 	transaction_t *trans = NULL;
 	uint32_t min1;
 	uint16_t min2;
@@ -3621,31 +3623,26 @@ int amps_abbreviated_alert(const char *number)
 			break;
 	}
 
-	if (!trans) {
-		LOGP(DAMPS, LOGL_NOTICE, "Abbreviated Alert: subscriber '%s' not found or not in call\n", number);
-		return -CAUSE_OUTOFORDER;
-	}
-
-	/* Verify subscriber is in active call state */
-	if (trans->state != TRANS_CALL) {
-		LOGP(DAMPS, LOGL_NOTICE, "Abbreviated Alert: subscriber '%s' not in active call (state=%d)\n", 
-			number, trans->state);
+	/* a phone in a call ignores it, one in another procedure is busy */
+	if (trans) {
+		LOGP(DAMPS, LOGL_NOTICE, "Abbreviated Alert: subscriber '%s' not idle (state %s): an idle phone's order only "
+		     "(553-A 2.6.2.3; in a call the phone ignores it)\n", number, trans_short_state_name(trans->state));
 		return -CAUSE_BUSY;
 	}
 
-	LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Abbreviated Alert (Order 1, ORDQ=1) to '%s'\n", number);
+	amps = search_pc();
+	if (!amps) {
+		LOGP(DAMPS, LOGL_ERROR, "Abbreviated Alert: no paging channel\n");
+		return -CAUSE_NOCHANNEL;
+	}
+	trans = create_transaction(amps, TRANS_ABB_ALERT, min1, min2, 0, 0, 1, 1, 0);
+	if (!trans) {
+		LOGP(DAMPS, LOGL_ERROR, "Abbreviated Alert: failed to create transaction\n");
+		return -CAUSE_TEMPFAIL;
+	}
+	LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Abbreviated Alert (Order 1, ORDQ=1) to '%s' on FOCC\n", number);
 	LOGP_CHAN(DAMPS, LOGL_NOTICE, ">>> %s - Mobile will play brief feature reminder tone\n",
 		amps_table4_name(0, 1, 1));
-
-	/* Set order parameters in transaction */
-	trans->chan = 0;
-	trans->msg_type = 0;
-	trans->ordq = 1;       /* ORDQ=1 for abbreviated alert */
-	trans->order = 1;      /* Order 1 = Alert */
-
-	/* Transition state and switch DSP mode */
-	trans_new_state(trans, TRANS_CALL_ABB_ALERT);
-	amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_FRAME_TX, 0);
 
 	return 0;
 }
@@ -5985,6 +5982,16 @@ again:
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Message Waiting order sent on FOCC\n");
 		destroy_transaction(trans);
 		goto again;
+	case TRANS_ABB_ALERT:
+		/* Abbreviated Alert (Order 1, ORDQ 1) to an idle phone: 553-A 2.6.2.3 (PDF p.59 [43]), it
+		 * answers with an order confirmation on the RECC; 3.6.2.3 (p.95 [79]) a FOCC order */
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Abbreviated Alert (Order=1, ORDQ=1) on FOCC\n");
+		trans_new_state(trans, TRANS_ABB_ALERT_SEND);
+		return trans;
+	case TRANS_ABB_ALERT_SEND:
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Abbreviated Alert sent on FOCC\n");
+		destroy_transaction(trans);
+		goto again;
 	case TRANS_DIRECTED_RETRY:
 		/* Directed Retry Order (Order 12) on FOCC
 		 * This is a 4-word message:
@@ -6160,24 +6167,6 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Parameter Update Order sent\n");
 		trans_new_state(trans, TRANS_CALL);
 		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
-		return NULL;
-	case TRANS_CALL_ABB_ALERT:
-		/* Abbreviated Alert (Order 1, ORDQ=1) - feature reminder tone
-		 * Requirements: 3.3, 3.6
-		 */
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Abbreviated Alert order (ORDQ=1)\n");
-		trans->chan = 0;
-		trans->msg_type = 0;
-		trans->ordq = 1;    /* ORDQ=1 for abbreviated alert */
-		trans->order = 1;   /* Order 1 = Alert */
-		trans_new_state(trans, TRANS_CALL_ABB_ALERT_SEND);
-		return trans;
-	case TRANS_CALL_ABB_ALERT_SEND:
-		/* Abbreviated Alert sent, wait for ST confirmation */
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Abbreviated Alert sent, waiting for ST confirmation\n");
-		osmo_timer_schedule(&trans->timer, ALERT_TO);
-		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_SILENCE_TX, 0);
-		trans_new_state(trans, TRANS_CALL_MT_ALERT_CONFIRM);
 		return NULL;
 	case TRANS_CALL_RELEASE:
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Release order (Order 3, ORDQ=%d) to mobile station\n", trans->ordq);
