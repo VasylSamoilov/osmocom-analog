@@ -155,6 +155,9 @@ typedef struct radio_opts {
 	double		rx_soft_mute_db;	/* --rx-soft-mute: FM, the most it turns down (dB), 0: off */
 	int		rx_band_filtered;	/* the SDR filters the channel (linear phase): the FM
 						 * demodulator without its own I/Q filter */
+	int		tx_frequency_only;	/* the transmitter takes each IQ sample's phase step only
+						 * (rpitx): FM needs the rate for its instantaneous
+						 * frequency and the multiplex, not for the whole RF band */
 } radio_opts_t;
 
 void radio_opts_init(radio_opts_t *opts);
@@ -212,6 +215,8 @@ typedef struct radio {
 	dc_filter_fast_t rx_dc_filter[2];	/* RX DC blocking filter */
 	double		fm_deviation;		/* deviation of fm signal */
 	fm_mod_t	fm_mod;			/* FM modulation */
+	double		tx_zoh_a;		/* frequency-only TX: the inverse-sinc's side tap (0: off) */
+	sample_t	tx_zoh_x1, tx_zoh_x2;	/* its last two multiplex samples */
 	fm_demod_t	fm_demod;		/* FM modulation */
 	double		pilot_phasestep;	/* phase change of pilot tone for each sample */
 	double		pilot_level;		/* pilot injection level (0.10 standard, 0.09 compandor) */

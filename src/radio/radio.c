@@ -2060,6 +2060,24 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 	/* Derive RF bandwidth and required sample rate from baseband_extent */
 	radio->rf_bandwidth = 2.0 * radio->baseband_extent;
 	radio->required_samplerate = radio->rf_bandwidth / 0.75;  /* 25% filter margin */
+	/* a frequency-only transmitter (rpitx: the phase step of each IQ sample, librpitx sets the PLL
+	 * to it) sends FM exactly while the instantaneous frequency stays inside +-rate/2 and the
+	 * multiplex is below rate/2: the deviation (the limiter holds it, pilot and RDS included) and
+	 * the multiplex's top, each 10 % from rate/2. The RF band is the transmitter's, not the
+	 * samples'. Broadcast stereo + RDS: 165 kS/s (pifmrds runs 228 kS/s) instead of 360. */
+	if (opts && opts->tx_frequency_only && modulation == MODULATION_FM) {
+		double top = radio->baseband_extent - deviation;	/* the multiplex's highest frequency */
+
+		radio->required_samplerate = 2.0 * 1.1 * ((deviation > top) ? deviation : top);
+		/* the hold's inverse (radio_tx()): H(f) = 1 + 2a (1 - cos(2 pi f / rate)) = 1 / sinc(f / rate)
+		 * at 38 kHz */
+		{
+			double u = M_PI * 38000.0 / (double)samplerate;
+			double inv_sinc = u / sin(u);
+
+			radio->tx_zoh_a = (inv_sinc - 1.0) / (2.0 * (1.0 - cos(2.0 * u)));
+		}
+	}
 
 	if (tx_wave_file) {
 		/* open wave file */
@@ -3287,6 +3305,22 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 		}
 #endif
 
+		/* a frequency-only transmitter (rpitx) holds each sample's frequency for a sample
+		 * period: the multiplex reaches the air through that hold, sin(x)/x, -0.4 dB at 38 kHz
+		 * at 228 kS/s - L-R weaker than L+R, separation at most ~33 dB (measured 31 on air).
+		 * The inverse: [-a, 1 + 2a, -a] (one sample of delay), exact at 38 kHz, within 0.1 %
+		 * at 19 kHz and 0.2 dB at 57 kHz (radio_init()). */
+		if (radio->tx_zoh_a > 0.0) {
+			double a = radio->tx_zoh_a;
+
+			for (int i = 0; i < signal_num; i++) {
+				sample_t x = signal_samples[0][i];
+
+				signal_samples[0][i] = (1.0 + 2.0 * a) * radio->tx_zoh_x1 - a * (x + radio->tx_zoh_x2);
+				radio->tx_zoh_x2 = radio->tx_zoh_x1;
+				radio->tx_zoh_x1 = x;
+			}
+		}
 		fm_modulate_complex(&radio->fm_mod, signal_samples[0], signal_power, signal_num, baseband);
 		break;
 	case MODULATION_AM_DSB:

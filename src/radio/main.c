@@ -1918,6 +1918,10 @@ static int station_init(station_t *s, void *sdr)
 	/* its RDS encoder / decoder by its own directions, not the SDR's mode */
 	s->radio_opts.tx = s->tx;
 	s->radio_opts.rx = s->rx;
+	/* rpitx sends each IQ sample's phase step: one station's FM is exact at the rate its
+	 * deviation and multiplex need (radio_init()); several stations on rpitx are its two-carrier
+	 * approximation and keep the IQ band's rule */
+	s->radio_opts.tx_frequency_only = s->tx && num_stations <= 1 && sdr_config && (sdr_config->rpitx || sdr_config->tx_rpitx);
 
 	rc = radio_init(&s->radio, s->buffer_size, s->iq_rate, s->frequency, s->tx_wave_file, s->rx_wave_file, (s->tx) ? s->tx_audiodev : NULL, (s->rx) ? s->rx_audiodev : NULL, s->modulation, s->bandwidth, s->deviation, s->modulation_index, s->time_constant_us, s->volume, s->stereo, s->rds, s->rds2, s->sca_67k, s->sca_92k, s->rds_debug, s->rds_verbose, s->am_compandor, s->fm_compandor, s->rds_force_rbds, &s->radio_opts);
 	if (rc < 0) {
