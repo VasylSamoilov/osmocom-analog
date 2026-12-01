@@ -2283,14 +2283,17 @@ static int choose_rate(calibrate_config_t *config, cpu_meter_t *m, int *samplera
 	return 0;
 }
 
-/* Towers of both kinds when both are asked for: the agreeing towers so far
- * are all GSM (or all LTE) while the run has bands of the other kind left
- * to scan: not yet a result. A run whose other kind finds nothing ends with
- * what it has ("only n of"). */
+/* Towers of both kinds when both are asked for (bands named, both_kinds):
+ * the agreeing towers so far are all GSM (or all LTE) while the run has
+ * bands of the other kind left to scan: not yet a result. A run whose other
+ * kind finds nothing ends with what it has ("only n of"). Without bands
+ * named (every band in reach): enough towers of any kind end it. */
 static int stop_needs_lte(const calibrate_result_t *r, const calibrate_config_t *config)
 {
 	int gsm = 0, lte = 0, want_gsm = 0, want_lte = 0;
 
+	if (!config->both_kinds)
+		return 0;
 	for (int b = 0; b < config->num_bands; b++)
 		if (config->bands[b].scan) {
 			if (config->bands[b].system == CALIB_GSM)
@@ -2308,6 +2311,63 @@ static int stop_needs_lte(const calibrate_result_t *r, const calibrate_config_t 
 				lte = 1;
 		}
 	return !(gsm && lte);
+}
+
+/* LTE candidates on a confirmed GSM carrier last: no LTE carrier covers one
+ * (an operator's GSM and LTE carriers do not overlap, except GSM-LTE
+ * spectrum sharing), so they are tried only while towers are still
+ * missing. A peak's candidates (its raster neighbours) stay together.
+ * Returns how many were moved. */
+static int lte_gsm_last(arfcn_power_t *list, int n, const calibrate_result_t *result)
+{
+	arfcn_power_t *tmp;
+	char *on;
+	int i, c, k = 0, moved = 0, maxpk = 0;
+
+	for (i = 0; i < n; i++)
+		if (list[i].peak > maxpk)
+			maxpk = list[i].peak;
+	on = calloc(maxpk + 1, 1);
+	tmp = calloc(n, sizeof(*tmp));
+	if (!on || !tmp) {
+		free(on);
+		free(tmp);
+		return 0;
+	}
+	for (i = 0; i < n; i++)
+		for (c = 0; c < result->num_cells; c++)
+			if (result->cells[c].system == CALIB_GSM && result->cells[c].confirmed
+			 && fabs(result->cells[c].freq_hz - list[i].freq) < LTE_6RB_HZ + 100e3)
+				on[list[i].peak] = 1;
+	for (i = 0; i < n; i++)
+		if (!on[list[i].peak])
+			tmp[k++] = list[i];
+	for (i = 0; i < n; i++)
+		if (on[list[i].peak]) {
+			tmp[k++] = list[i];
+			moved++;
+		}
+	memcpy(list, tmp, n * sizeof(*list));
+	free(on);
+	free(tmp);
+	return moved;
+}
+
+/* the progress after a band (shown at the default verbosity): what the run
+ * has so far */
+static void progress(const char *name, calibrate_result_t *result, const calibrate_config_t *config, double t_start)
+{
+	int agree = evaluate(result, config), confirmed = 0;
+
+	for (int i = 0; i < result->num_cells; i++)
+		if (result->cells[i].confirmed)
+			confirmed++;
+	/* absolute, as the result: what is measured on top of the --sdr-ppm applied */
+	if (agree)
+		LOGP(DSDR, LOGL_NOTICE, "%s done: %d towers confirmed so far, %d agree at %+.3f ppm (%.0f s)\n",
+		     name, confirmed, agree, result->ppm_offset + sdr_config->rx_ppm, now_sec() - t_start);
+	else
+		LOGP(DSDR, LOGL_NOTICE, "%s done: %d towers confirmed so far (%.0f s)\n", name, confirmed, now_sec() - t_start);
 }
 
 /* An LTE band: its peaks, strongest first, a window each (the peak's
@@ -2331,6 +2391,12 @@ static int calibrate_lte_band(int *samplerate, calibrate_config_t *config, const
 		}
 		free(list);
 		return 0;
+	}
+	{
+		int moved = lte_gsm_last(list, n, result);
+
+		if (moved)
+			LOGP(DSDR, LOGL_INFO, "LTE band %d: %d of %d candidates on confirmed GSM carriers: tried last\n", cb->id, moved, n);
 	}
 	/* the windows' rate: the chain costs at the SDR rate, the scan was
 	 * done at the widest */
@@ -2505,8 +2571,16 @@ int calibrate_auto(int samplerate, calibrate_config_t *config, calibrate_result_
 		if (!cb->scan || (gsm_enough && cb->system == CALIB_GSM))
 			continue;
 		if (cb->system == CALIB_LTE) {
+			int nc = result->num_cells;
+			char name[24];
+
 			if (calibrate_lte_band(&samplerate, config, cb, result, t_start, &stop) < 0)
 				break;
+			/* a band that measured something */
+			if (result->num_cells > nc) {
+				snprintf(name, sizeof(name), "LTE band %d", band);
+				progress(name, result, config, t_start);
+			}
 			capacity = rate_capacity(samplerate);
 			reach = window_reach(samplerate);
 			result->samplerate = samplerate;
@@ -2633,6 +2707,7 @@ int calibrate_auto(int samplerate, calibrate_config_t *config, calibrate_result_
 			}
 		}
 		free(list);
+		progress(gsm_band_name(band), result, config, t_start);
 	}
 
 	result->channels_per_window = config->num_channels ? config->num_channels : per_window;

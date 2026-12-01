@@ -33,6 +33,7 @@ typedef struct sender sender_t;
 #include "../libsdr/sdr_config.h"
 #include "../libsdr/sdr.h"
 #include "../libsdr/sdr_lo.h"
+#include "../libsdr/sdr_cal.h"
 #include "../liblogging/logging.h"
 #include "../liboptions/options.h"
 
@@ -44,6 +45,7 @@ int use_sdr = 0;
 static calibrate_config_t config;
 static int json_output = 0;
 static int ppm_from = -1;	/* --ppm-from: -1 the device's rule, 0 carrier, 1 timing */
+static int no_store = 0;	/* --no-store: the result is not added to the calibration store */
 
 /* Custom option IDs (above 512 to avoid collision with sdr_config) */
 enum {
@@ -61,6 +63,7 @@ enum {
 	OPT_NO_BCCH,
 	OPT_WINDOW_STAGE,
 	OPT_PPM_FROM,
+	OPT_NO_STORE,
 };
 
 static void print_help(const char *arg0)
@@ -73,7 +76,7 @@ static void print_help(const char *arg0)
 	printf("  -h, --help              Show this help\n");
 	printf("  -v, --verbose <level>   Set verbosity (default: 5)\n");
 	printf("  -q, --quiet             Quiet mode (only output result)\n");
-	printf("      --band <list>       Bands, comma separated (default 900):\n");
+	printf("      --band <list>       Bands, comma separated (default all; with --arfcn 900):\n");
 	printf("                          GSM (3GPP TS 45.005): 450, 480, 750, 850, 900 (P-GSM),\n");
 	printf("                          e900, r900, 1800, 1900; gsm = all of them;\n");
 	printf("                          LTE (3GPP TS 36.101): lte1 .. lte106; lte = all;\n");
@@ -105,6 +108,13 @@ static void print_help(const char *arg0)
 	printf("      --no-bcch           Decode only the SCH, not the System Information\n");
 	printf("                          (MCC, MNC, LAC, cell identity)\n");
 	printf("  -j, --json              Output in JSON format\n");
+	printf("      --no-store          Do not add the result to the device's calibration\n");
+	printf("                          store (by default it is, as the device's newest\n");
+	printf("                          correction; see --sdr-no-calibration). Stored only\n");
+	printf("                          when the towers agree; the newest %d kept per device.\n", SDR_CAL_KEEP);
+	printf("                          A crystal drifts while it warms up (an RTL-SDR on a\n");
+	printf("                          Pi: 1.85 ppm in its first 15 minutes): calibrate\n");
+	printf("                          after 15 - 30 minutes of running.\n");
 	printf("\nThe SDR rate is the widest the device and its USB link carry (with a\n");
 	printf("margin), no wider than the band; --sdr-samplerate sets it.\n");
 	sdr_config_print_help();
@@ -136,6 +146,7 @@ static void add_options(void)
 	option_add(OPT_WINDOW_STAGE, "window-stage", 1);
 	option_add(OPT_PPM_FROM, "ppm-from", 1);
 	option_add('j', "json", 0);
+	option_add(OPT_NO_STORE, "no-store", 0);
 	sdr_config_add_options();
 }
 
@@ -355,6 +366,9 @@ static int handle_options(int short_option, int argi, char **argv)
 	case 'j':
 		json_output = 1;
 		break;
+	case OPT_NO_STORE:
+		no_store = 1;
+		break;
 	default:
 		return sdr_config_handle_options(short_option, argi, argv);
 	}
@@ -465,6 +479,64 @@ static double lte_bw_mhz(int n_rb)
 	case 100: return 20;
 	}
 	return 0;
+}
+
+/* the result into the device's calibration store (sdr_cal.h): the absolute
+ * ppm, how it was measured (GSM / LTE, carrier / timing), where (the mean
+ * frequency of the agreeing towers) and how well (their spread, one tower:
+ * its spread in ppm). Not when the towers disagree, with --no-store, or
+ * without a device identity (an IQ file). text: one line for the report,
+ * path: the file ("" not stored) */
+static void store_result(const calibrate_result_t *r, double ppm, char *text, size_t tsize, char *path, size_t psize)
+{
+	char driver[32], id[128];
+	sdr_cal_entry_t e;
+	int c, n = 0, gsm = 0, lte = 0, timing = 0, rc;
+	double f = 0.0, one_std = -1.0;
+
+	path[0] = '\0';
+	if (no_store) {
+		snprintf(text, tsize, "(not stored: --no-store)");
+		return;
+	}
+	if (r->disagree) {
+		snprintf(text, tsize, "(not stored: %d tower(s) disagree)", r->disagree);
+		return;
+	}
+	if (sdr_cal_rx_device(driver, sizeof(driver), id, sizeof(id)) < 0) {
+		snprintf(text, tsize, "(not stored: no device identity, e.g. an IQ file)");
+		return;
+	}
+	for (c = 0; c < r->num_cells; c++) {
+		const calibrate_cell_t *cell = &r->cells[c];
+
+		if (!cell->agrees)
+			continue;
+		n++;
+		f += cell->freq_hz;
+		if (cell->system == CALIB_LTE)
+			lte = 1;
+		else
+			gsm = 1;
+		if (cell->lte.timing)
+			timing = 1;
+		if (cell->freq_hz > 0.0)
+			one_std = cell->stddev_hz / cell->freq_hz * 1e6;
+	}
+	sdr_cal_entry_init(&e);
+	e.ppm = ppm;
+	snprintf(e.method, sizeof(e.method), "%s-%s", (gsm && lte) ? "gsm+lte" : (lte) ? "lte" : "gsm", (timing) ? "timing" : "carrier");
+	e.freq_hz = (n) ? f / n : 0.0;
+	e.uncert_ppm = (n > 1) ? r->spread_ppm : one_std;
+	snprintf(e.by, sizeof(e.by), "recalibrate");
+	rc = sdr_cal_append(driver, id, &e);
+	sdr_cal_path(driver, id, path, psize);
+	if (rc < 0) {
+		snprintf(text, tsize, "(not stored: %s: %s)", path, strerror(-rc));
+		path[0] = '\0';
+		return;
+	}
+	snprintf(text, tsize, "Stored as the device's correction: %s", path);
 }
 
 static void print_lte_text(const calibrate_cell_t *cell, double applied_ppm)
@@ -745,8 +817,17 @@ int main(int argc, char *argv[])
 	if (rc <= 0)
 		return (rc < 0) ? 1 : 0;
 
-	if (!band_given)
+	/* every band the SDR reaches (a user need not know theirs); one
+	 * ARFCN alone: GSM-900 */
+	/* bands named with both kinds: towers of both; every band (the
+	 * default): enough of any kind end the run */
+	config.both_kinds = band_given;
+	if (!band_given && config.forced_arfcn >= 0)
 		req_add(CALIB_GSM, GSM_BAND_900, 1);
+	else if (!band_given) {
+		req_all(CALIB_GSM);
+		req_all(CALIB_LTE);
+	}
 	if (config.forced_arfcn >= 0 && (num_req != 1 || req[0].system != CALIB_GSM)) {
 		fprintf(stderr, "--arfcn requires one GSM --band\n");
 		return 1;
@@ -946,9 +1027,13 @@ int main(int argc, char *argv[])
 	}
 
 	double total_ppm = result.ppm_offset + applied_ppm;
+	char stored[800] = "", stored_path[700] = "";
+
+	store_result(&result, total_ppm, stored, sizeof(stored), stored_path, sizeof(stored_path));
 
 	if (json_output) {
 		printf("{\"success\": true, \"ppm\": %.6f, ", total_ppm);
+		printf("\"stored\": \"%s\", ", stored_path);
 		if (applied_ppm != 0.0)
 			printf("\"applied_ppm\": %.6f, \"residual_ppm\": %.6f, ", applied_ppm, result.ppm_offset);
 		printf("\"towers\": %d, \"agree\": %d, \"disagree\": %s, \"spread_ppm\": %.6f, ",
@@ -981,6 +1066,7 @@ int main(int argc, char *argv[])
 		printf("  Levels in dBFS at RX gain %.1f dB.\n", sdr_config->rx_gain);
 		printf("\nTo apply this correction:\n");
 		printf("  --sdr-ppm %.1f\n", total_ppm);
+		printf("  %s\n", stored);
 	}
 
 	fflush(stdout);
