@@ -32,7 +32,8 @@ fixed drive level while the signal is there.
 
 | option | rpitx meaning |
 |---|---|
-| `--sdr-tx-gain` | not used: the GPIO drive level is always the maximum (7, 16 mA), the most useful signal of a tiny transmitter. Measured with librpitx's iqdmasync (relative to level 7): -25.6, -14.6, -10.1, -8.1, -3.3, -2.2, -0.8, 0 dB; two channels at a B210: level 0 22 / 15 dB SINAD, level 7 24 / 21 dB |
+| `--sdr-tx-gain` | not used (a notice); the GPIO drive level is `--sdr-rpitx-drive` |
+| `--sdr-rpitx-drive` | 0 .. 7 (2 .. 16 mA), default 7, the most useful signal of a tiny transmitter. Measured on our backend (2026-12-01, B210 at gain 25, not compressed, 169.625 MHz carrier): level 0 -16.1 dB, 1 -10.1 dB relative to 7. Earlier with librpitx's iqdmasync: -25.6, -14.6, -10.1, -8.1, -3.3, -2.2, -0.8, 0 dB. Two channels at a B210: level 0 22 / 15 dB SINAD, level 7 24 / 21 dB |
 | `--sdr-samplerate` | 10000 .. 200000 S/s; up to 250000 without carrier keying |
 | `--sdr-tx-ppm` | crystal correction on top of librpitx's own (it takes the NTP frequency correction when NTP is synced); without NTP needed: ±50 ppm is 23 kHz at 460 MHz |
 | `--sdr-rpitx-ratio` | level of the second channel, below 1 |

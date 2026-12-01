@@ -1281,7 +1281,50 @@ be used for any transmitter that doesn't have a receiver or range or some pairs"
 - **Check of the composition (RTL, one tower, back to back):** nothing applied +0.198, stored
   +0.272 applied -> +0.211 absolute, nothing applied +0.194: within 0.015 ppm.
 
-### Slice 2: transmitters calibrated by a calibrated receiver (planned after slice 1)
+### Slice 2: transmitters calibrated by a calibrated receiver
+
+**Step 1 measured (2026-12-01): the Pi (rpitx, drive 1, NTP running) against the B210 (gain 25,
+its stored +4.446 ppm applied; sample clock corrected in the analysis).** Test signal (FM, no
+pre-emphasis, 29.4 s, a WAV through `osmoradio -T --sdr-tx-rpitx -r`): 5 s silence (the carrier),
+5 s 1 kHz at 50 % deviation, tones 100 Hz - 15 kHz 1.2 s each, 11 s of a 127-chip m-sequence
+(127 chips/s, the 1 s period). Scripts `~/.cache/sdrangel-rp-rds/txcal/` (gen.py, ana.py, lvl.py).
+
+| MHz | carrier ppm (+ = slow) | wander, 0.5 s means | sample clock ppm (PN) | deviation | response 100 Hz - 15 kHz |
+|---|---|---|---|---|---|
+| 90.2 (run 1 / 2) | +0.244 / +0.014 | 0.137 / 0.133 | +0.01 / -0.07 | 50.0 % | +-0.04 dB |
+| 169.625 | -0.035 | 0.007 | -0.12 | 50.0 % | +-0.03 dB |
+| 433.92 | +0.023 | 0.008 | -0.12 | 50.0 % | +-0.04 dB |
+| 463.000 | +0.020 | 0.008 | -0.12 | 50.0 % | +-0.04 dB |
+
+- The carrier is right within the reference's own uncertainty: librpitx corrects it from NTP
+  (systemd-timesyncd: frequency -11.8 ppm, so the crystal is ~12 ppm off). The sample clock is
+  corrected too, to -0.12 ppm. Without NTP both would be ~12 ppm off: then a stored value matters.
+- 90.2 MHz: the carrier wanders 20x more (0.13 ppm within 0.5 s) with 2 - 5x the FM noise
+  (740 - 790 Hz rms), twice: rpitx's synthesis there (to confirm with a second receiver).
+- Deviation and response exact: rpitx FM itself is accurate.
+- PN timing: residual 0.0 - 1.1 us rms over 9 periods (the precise sample clock figure).
+- Drive (169.625 MHz carrier, not compressed): 0 = -16.1 dB, 1 = -10.1 dB vs 7.
+- Harmonics at drive 1 (approximate, antenna response): 2f -23 dBc, 3f -20 dBc: a band filter
+  before any antenna.
+
+**Step 2 design (agreed 2026-12-01):**
+
+1. **Test signal definition** in libcalibrate (generator and analyser share it): silence,
+   1 kHz, a tone sweep, PN keying, and a short data frame about once a second with the sender's
+   clocks (CLOCK_MONOTONIC_RAW, CLOCK_REALTIME, NTP's frequency and offset from adjtimex). From
+   them: the sender's raw crystal and NTP's correction, its absolute time error against the
+   receiver's NTP time, the delay from software to antenna, gaps (underruns).
+2. **Generator in osmoradio** (a test-signal source, live, so the clock frames are current): any
+   TX device osmoradio drives (rpitx under sudo, B210, SoapySDR). FM first.
+3. **Analyser in recalibrate** (a TX measure mode, e.g. `--measure-tx <freq,...> --store-as <id>`):
+   receive-only, the receiver calibrated by towers (its stored value); reports all of the table
+   above, harmonics on request; stores the carrier ppm under the sender's identity (method
+   tx-carrier, per frequency when it depends on it) only when meaningful.
+4. **Host clock in every recalibrate run** (free): the SDR's sample count against
+   CLOCK_MONOTONIC_RAW gives the host crystal's ppm, adjtimex gives NTP's correction. On a Pi
+   the same crystal drives rpitx: it predicts rpitx's error before anything is sent.
+
+Earlier plan text:
 
 For any transmitter that cannot calibrate itself: TX-only devices (rpitx), a device whose RX does
 not cover its TX frequency, separate TX/RX devices (`--sdr-tx-*` + `--sdr-rx-*`, two clocks). The
