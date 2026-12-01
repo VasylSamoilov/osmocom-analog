@@ -2931,12 +2931,14 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 		break;
 	case MODULATION_AM_DSB:
 		iir_lowpass_init(&radio->tx_am_bw_limit, radio->audio_bandwidth, radio->signal_samplerate, 1);
-		/* modulation index 0.0 = no envelope, bias 1.0
-		 * modulation index 1.0 = envelope +-0.5, bias 0.5
-		 * modulation index 0.5 = envelope +-0.25, bias 0.75
+		/* the modulation index is the depth at full scale (audio 1.0): envelope =
+		 * bias + gain x audio, depth gain / bias = I, the peak envelope bias + gain = 1:
+		 *   I 1.0: bias 0.5, envelope +-0.5 (as before)
+		 *   I 0.5: bias 0.667, +-0.333 (before: bias 0.75, +-0.25 - a depth of 33 %, while
+		 *   the receiver divides by I: a round trip of -3.5 dB)
 		 */
 		{
-			double gain = modulation_index / 2.0;
+			double gain = modulation_index / (1.0 + modulation_index);
 			double bias = 1.0 - gain;
 			rc = am_mod_init(&radio->am_mod, radio->signal_samplerate, 0.0, gain, bias);
 			if (rc < 0)
@@ -3004,7 +3006,8 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 		}
 	}
 	/* two-way AM: the envelope demodulator's gain at 1 kHz (its I/Q and carrier filters: +0.5 dB
-	 * at 3 kHz) taken out: 60 % AM of 1 kHz through a copy, its output against 0.6 */
+	 * at 3 kHz) taken out: the reference (60 % of the rated, -I) at 1 kHz through a copy, its
+	 * output (the demodulator divides by -I) against 0.6 */
 	if (radio->two_way && radio->modulation == MODULATION_AM_DSB) {
 		int n = (int)(radio->signal_samplerate * 0.5), k;
 		sample_t *a = malloc(sizeof(*a) * n * 4);
@@ -3014,7 +3017,7 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 
 		if (a && bb) {
 			for (k = 0; k < n; k++) {
-				bb[2 * k] = 0.5 * (1.0 + 0.6 * sin(2.0 * M_PI * 1000.0 * k / radio->signal_samplerate));
+				bb[2 * k] = 0.5 * (1.0 + 0.6 * modulation_index * sin(2.0 * M_PI * 1000.0 * k / radio->signal_samplerate));
 				bb[2 * k + 1] = 0.0;
 			}
 			am_demodulate_complex(&d, a, n, bb, a + n, a + 2 * n, a + 3 * n);

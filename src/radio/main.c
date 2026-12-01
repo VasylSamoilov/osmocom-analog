@@ -634,6 +634,8 @@ static void print_help(const char *arg0)
 	printf("        Give deviation of frequency modulated signal. (default %.0f)\n", st->deviation);
 	printf(" -I --modulation-index 0..1\n");
 	printf("        Give modulation index of amplitude modulated signal. (default %.0f)\n", st->modulation_index);
+	printf("        The depth at the rated level (full scale; two-way: -14.6 dBFS), the\n");
+	printf("        receiver divides by it: a round trip is the same at any index.\n");
 	printf(" -C --compandor\n");
 	printf("        Enable audio compressor for AM to improve modulation depth.\n");
 	printf("        Uses 2:1 compression with 5ms attack, 200ms recovery.\n");
