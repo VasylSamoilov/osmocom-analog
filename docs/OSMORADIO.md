@@ -195,6 +195,32 @@ Measured (IQ files, NFM 2.5 kHz / 3 kHz):
 | Squelch blocking (tight, 300–3000 Hz at rated deviation) | no drop (limit 10 dB) |
 | CTCSS opening with the squelch on | unchanged (0.19–0.21 s) |
 
+## Carrier squelch (AM)
+
+`--squelch <dB>` also sets the AM carrier squelch on AM (DSB) stations; there
+the number is the carrier-to-noise in the channel. `--rx-am-squelch
+mode=carrier,open=<dB>,close=<dB>` sets it by settings. Off by default.
+
+- The carrier is the channel's I/Q low-passed to 100 Hz. The noise is taken
+  from the quietest of up to four 1 kHz bands just outside the audio band,
+  averaged over 200 ms.
+- It opens after 30 ms above the threshold. It closes after 60 ms below the
+  closing threshold (a fade), or at once when the carrier falls 20 dB below its
+  level (a transmitter unkeying). The envelope demodulator divides by the
+  carrier, so without that it would blow the noise up to full scale.
+- No input (I/Q of zeros) counts as closed.
+- AM output is muted for its first 50 ms while the carrier estimate settles.
+
+Measured:
+
+| Check | Result |
+|---|---|
+| Synthetic estimate against known carrier-to-noise | within 0.9 dB from 30 to 0 dB |
+| Attack | 35 ms |
+| Closing at a carrier drop | 15 ms |
+| Closing in a 30 dB/s fade | 540 ms |
+| Real airband recording (sigidwiki AM IQ, 64 kS/s, 8-bit) | carrier-to-noise 40–45 dB; its 2.5 s carrier gap silent (full scale before); clipped samples 0 (868 before); the start no longer full scale |
+
 ## Audio levels
 
 `--audio-level auto | two-way | full-scale` (default auto).

@@ -1236,6 +1236,31 @@ int radio_rx_squelch_apply(radio_t *radio, const fmsql_cfg_t *c, char *err, size
 	return rc;
 }
 
+int radio_rx_am_squelch_apply(radio_t *radio, const amsql_cfg_t *c, char *err, size_t len)
+{
+	const char *bad = NULL;
+	int rc;
+
+	if (err && len)
+		err[0] = '\0';
+	rc = amsql_cfg_check(c, &bad);
+	if (rc < 0) {
+		radio_err(err, len, "RX AM squelch: %s is not valid", bad ? bad : "a setting");
+		return rc;
+	}
+	if (c->mode != AMSQL_OFF && !radio->rx_amsql_init) {
+		radio_err(err, len, "RX AM squelch: needs AM (DSB) with room for noise bands beside the channel");
+		return -EINVAL;
+	}
+	if (!radio->rx_amsql_init)
+		return 0;
+	rc = amsql_apply(&radio->rx_amsql, c);
+	if (rc == 0 && c->mode != AMSQL_OFF)
+		LOGP(DRADIO, LOGL_NOTICE, "RX AM squelch: carrier, opens at %.1f dB carrier-to-noise in the channel, closes below %.1f (%d noise bands)\n",
+		     c->open_db, c->close_db, radio->rx_amsql.st.bands);
+	return rc;
+}
+
 void radio_rx_record_status_line(radio_t *radio, char *buf, size_t len)
 {
 	msgrec_status_t s;
@@ -2669,8 +2694,23 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 			radio->rx_sql_init = 1;
 		radio->rx_sql_gain = 1.0;
 	}
-	if (radio->opts.rx_sql.mode != FMSQL_OFF && radio_receives(radio)) {
+	/* --squelch sets both: each to its own modulation */
+	if (radio->opts.rx_sql.mode != FMSQL_OFF && modulation == MODULATION_FM && radio_receives(radio)) {
 		if (radio_rx_squelch_apply(radio, &radio->opts.rx_sql, NULL, 0) < 0) {
+			rc = -EINVAL;
+			goto error;
+		}
+	}
+	/* AM (DSB): the carrier squelch (libamsql); the output muted for its first 50 ms (the
+	 * demodulator divides by its carrier estimate, which starts from 0: full scale noise) */
+	if (modulation == MODULATION_AM_DSB) {
+		if (amsql_init(&radio->rx_amsql, radio->signal_samplerate, radio->audio_bandwidth) == 0)
+			radio->rx_amsql_init = 1;
+		radio->rx_amsql_gain = 1.0;
+		radio->rx_am_settle = (int)(0.050 * radio->signal_samplerate);
+	}
+	if (radio->opts.rx_amsql.mode != AMSQL_OFF && modulation == MODULATION_AM_DSB && radio_receives(radio)) {
+		if (radio_rx_am_squelch_apply(radio, &radio->opts.rx_amsql, NULL, 0) < 0) {
 			rc = -EINVAL;
 			goto error;
 		}
@@ -3263,6 +3303,10 @@ void radio_exit(radio_t *radio)
 	if (radio->rx_sql_init) {
 		fmsql_exit(&radio->rx_sql);
 		radio->rx_sql_init = 0;
+	}
+	if (radio->rx_amsql_init) {
+		amsql_exit(&radio->rx_amsql);
+		radio->rx_amsql_init = 0;
 	}
 	if (radio->tx_item_open) {
 		wave_destroy_playback(&radio->tx_item_play);
@@ -4672,7 +4716,33 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 		 * frequency error, so AFC is not practical with envelope detection.
 		 * SAM approach: PLL locks to carrier, provides coherent demodulation
 		 * and frequency error estimate. See SDRangel's AM demod PLL option. */
+		/* the carrier squelch on the channel's I/Q (its noise bands beside the channel) */
+		if (radio->rx_amsql_init && radio->rx_amsql.cfg.mode != AMSQL_OFF) {
+			amsql_process(&radio->rx_amsql, baseband, signal_num);
+			if (radio->rx_amsql.st.seq != radio->rx_amsql_seq) {
+				radio->rx_amsql_seq = radio->rx_amsql.st.seq;
+				if (radio->rx_amsql.st.open && !radio->rx_amsql_was_open)
+					LOGP(DRADIO, LOGL_INFO, "RX AM squelch open (carrier-to-noise %.1f dB)\n", radio->rx_amsql.st.cnr_db);
+				else if (!radio->rx_amsql.st.open && radio->rx_amsql_was_open)
+					LOGP(DRADIO, LOGL_INFO, "RX AM squelch closed (carrier-to-noise %.1f dB, opened %lu times)\n",
+					     radio->rx_amsql.st.cnr_db, radio->rx_amsql.st.opens);
+				radio->rx_amsql_was_open = radio->rx_amsql.st.open;
+			}
+			radio->rx_amsql_log += signal_num;
+			if (radio->rx_amsql_log >= radio->signal_samplerate) {
+				radio->rx_amsql_log = 0;
+				LOGP(DRADIO, LOGL_DEBUG, "RX AM squelch: carrier-to-noise %.1f dB, %s\n", radio->rx_amsql.st.cnr_db,
+				     radio->rx_amsql.st.open ? "open" : "closed");
+			}
+		}
 		am_demodulate_complex(&radio->am_demod, samples[0], signal_num, baseband, radio->I_buffer, radio->Q_buffer, radio->carrier_buffer);
+		/* the start: muted while the carrier estimate settles */
+		if (radio->rx_am_settle > 0) {
+			int k = (radio->rx_am_settle < signal_num) ? radio->rx_am_settle : signal_num;
+
+			memset(samples[0], 0, sizeof(sample_t) * k);
+			radio->rx_am_settle -= k;
+		}
 		break;
 	case MODULATION_AM_USB:
 	case MODULATION_AM_LSB:
@@ -4798,6 +4868,16 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 						samples[ch][i] *= g0 + step * (i + 1);
 			radio->rx_sql_gain = g1;
 		}
+	}
+
+	/* the AM carrier squelch's gate (ramped per block) */
+	if (radio->rx_amsql_init && radio->rx_amsql.cfg.mode != AMSQL_OFF && audio_num > 0) {
+		double g0 = radio->rx_amsql_gain, g1 = radio->rx_amsql.st.open ? 1.0 : 0.0, step = (g1 - g0) / audio_num;
+
+		if (g0 != 1.0 || g1 != 1.0)
+			for (i = 0; i < audio_num; i++)
+				samples[0][i] *= g0 + step * (i + 1);
+		radio->rx_amsql_gain = g1;
 	}
 
 	/* FM soft mute: the gain from where it was to the control's target, linear

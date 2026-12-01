@@ -44,6 +44,7 @@ osmoradio_LDADD = \
 	$(top_builddir)/src/libtxctl/libtxctl.a \
 	$(top_builddir)/src/libmsgrec/libmsgrec.a \
 	$(top_builddir)/src/libfmsql/libfmsql.a \
+	$(top_builddir)/src/libamsql/libamsql.a \
 	$(top_builddir)/src/libsettings/libsettings.a \
 	$(top_builddir)/src/libtime/libtime.a \
 	$(top_builddir)/src/liboptions/liboptions.a \
