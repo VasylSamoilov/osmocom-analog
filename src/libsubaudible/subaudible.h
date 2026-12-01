@@ -117,4 +117,93 @@ double subaud_enc_tail(subaud_enc_t *e);
 /* add the signal to buf (n samples) */
 void subaud_enc_add(subaud_enc_t *e, double *buf, int n);
 
+/*
+ * Decoder: the demodulated audio (any rate; levels in Hz with rated_hz as the encoder), low-
+ * passed at 300 Hz and decimated to ~1 kHz; decisions are ratios against the power below
+ * 300 Hz, so they do not depend on the level.
+ *   CTCSS  opens when the tone is coherent over a window and within +-1.5 % of the wanted one
+ *          (decodes +-0.5 %; the nearest neighbour, 3.4 % away, stays out within its own +-0.5 %:
+ *          Table 64), the window and a confirmation inside the attack time (250 ms, 25000/f ms
+ *          below 100 Hz: 3.4.2); a phase jump > 90 degrees (the reverse burst) closes at once
+ *          (within 50 ms: 3.4.9); its loss within 250 ms (3.4.3).
+ *   DCS    its own 200 Hz low-pass (speech at 400 Hz passes the 300 Hz one at -10 dB), an
+ *          envelope slicer (both sides decay alike, 120 ms: a carrier offset does not matter),
+ *          a bit clock on the edges (closed: every crossing pulls hard; open: only crossings
+ *          near the edge expected, gently), the last 23 bits against the word in the sense(s)
+ *          wanted: opens on an exact word (350 ms allowed: 173 ms measured), stays open on
+ *          words with up to 2 bits wrong, closes on the turn-off code (134.4 Hz over 20 ms: the
+ *          data's spectrum has its null there) or when no word came for 26 bits.
+ *   any    reports what is heard (the strongest of the 39 tones; a Table 4 word twice in a row -
+ *          its aliases, the word shifted, can show as well); the audio is not held.
+ *   off    nothing decoded; the audio is not held.
+ */
+typedef struct subaud_dec_cfg {
+	int		mode;		/* off, ctcss, dcs, any */
+	double		ctcss_hz;
+	int		dcs_code;
+	int		dcs_sense;	/* a, b, either */
+} subaud_dec_cfg_t;
+extern const setting_t subaud_dec_settings[];
+
+typedef struct subaud_dec_status {
+	unsigned long	seq;		/* counts the changes of this status */
+	int		open;		/* the audio may pass (off / any: always 1) */
+	double		heard_hz;	/* a CTCSS tone heard, 0 none */
+	int		heard_code, heard_sense;	/* a DCS word heard, code -1 none */
+	double		level_hz;	/* its deviation, 0 none */
+	double		freq_err;	/* CTCSS: the tone's offset, relative */
+	unsigned long	opens, bursts, turnoffs;	/* counters */
+} subaud_dec_status_t;
+
+typedef struct subaud_biquad {
+	double		b0, b1, b2, a1, a2, z1, z2;
+} subaud_biquad_t;
+
+#define SUBAUD_DEC_BLOCK_S	0.010	/* the decisions' step */
+#define SUBAUD_DEC_HIST		64	/* blocks kept */
+
+typedef struct subaud_dec {
+	double		rate, rated_hz;
+	subaud_dec_cfg_t cfg;
+	subaud_dec_status_t st;
+	/* the front end; the DCS path's own 200 Hz low-pass (its energy is below; speech at 400 Hz
+	 * passes the 300 Hz one at -10 dB) */
+	subaud_biquad_t	lp[2], dlp[2];
+	int		dec, dec_n;
+	double		fs;
+	int		blk_len, blk_n;
+	double		blk_pow, pow_avg;
+	/* the tones watched: a mixer each, 10 ms blocks */
+	int		ntones;
+	double		tone_hz[SUBAUD_CTCSS_NUM + 2];
+	double		tone_ph[SUBAUD_CTCSS_NUM + 2], tone_re[SUBAUD_CTCSS_NUM + 2], tone_im[SUBAUD_CTCSS_NUM + 2];	double		hre[SUBAUD_CTCSS_NUM + 2][SUBAUD_DEC_HIST], him[SUBAUD_CTCSS_NUM + 2][SUBAUD_DEC_HIST];
+	double		hpow[SUBAUD_DEC_HIST];
+	int		hist_pos, hist_n;
+	int		win, confirm, good;	/* blocks of the window, needed in a row, in a row now */
+	int		lost;		/* blocks without the tone (open) */
+	double		hold;		/* s: after a reverse burst, not again until the tone goes */
+	double		last_ph;	/* the wanted tone's phase over the last blocks */
+	int		have_ph;
+	/* DCS */
+	double		env_hi, env_lo, env_k, last_y;
+	int		env_set;	/* the envelope started */
+	double		bit_ph;
+	uint32_t	reg;
+	int		since_word, nbits;
+	int		any_code, any_sense, any_at;
+	int		any_last[SUBAUD_DCS_NUM][2];	/* any: the bit each word was last seen at */
+	int		primed;		/* the filters set to the first sample (a carrier offset) */
+	int		turnoff_idx;	/* the 134.4 Hz mixer's index */
+} subaud_dec_t;
+
+void subaud_dec_init(subaud_dec_t *d, double rate, double rated_hz);
+void subaud_dec_cfg_defaults(subaud_dec_cfg_t *c);
+int subaud_dec_cfg_check(const subaud_dec_cfg_t *c, const char **bad);
+int subaud_dec_apply(subaud_dec_t *d, const subaud_dec_cfg_t *c);
+void subaud_dec_get_cfg(const subaud_dec_t *d, subaud_dec_cfg_t *c);
+void subaud_dec_get_status(const subaud_dec_t *d, subaud_dec_status_t *s);
+void subaud_dec_reset(subaud_dec_t *d);
+void subaud_dec_reset_counters(subaud_dec_t *d);
+void subaud_dec_process(subaud_dec_t *d, const double *x, int n);
+
 #endif
