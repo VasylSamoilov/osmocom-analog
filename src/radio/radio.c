@@ -2050,6 +2050,45 @@ static void radio_txf_process(radio_txf_t *f, sample_t *s0, sample_t *s1, int nu
 	}
 }
 
+/* two-way SSB RX: no carrier gives the level, so the received peak envelope is taken as the
+ * rated (1.0, deviation units): an AGC - instant attack, hold 1 s, then 10 dB/s back up;
+ * its gain at most what keeps the noise floor (the least of a 50 ms mean, rising 1 dB/s) 20 dB
+ * below the rated, so pauses do not lift the noise. A steady tone comes back at the rated,
+ * speech (its peaks near the rated by the TX scaler) as it was sent. */
+#define SSB_AGC_HOLD_S		1.0
+#define SSB_AGC_DECAY_DB_S	10.0
+#define SSB_AGC_FLOOR_RISE_DB_S	1.0
+#define SSB_AGC_FLOOR_BELOW	0.1	/* the noise floor at most -20 dB of the rated */
+static void radio_ssb_agc(radio_t *radio, sample_t *audio, const sample_t *I, const sample_t *Q, int num)
+{
+	double fs = radio->signal_samplerate;
+	double decay = pow(10.0, -SSB_AGC_DECAY_DB_S / 20.0 / fs), rise = pow(10.0, SSB_AGC_FLOOR_RISE_DB_S / 20.0 / fs);
+	double avg_a = 1.0 / (0.050 * fs), scale = 0.7 * M_SQRT2 * radio->am_demod.gain;
+	int i;
+
+	for (i = 0; i < num; i++) {
+		/* the envelope in the audio's scale ((I + Q) x 0.7 x gain: its peak |z| x 0.99 x gain) */
+		double env = sqrt(I[i] * I[i] + Q[i] * Q[i]) * scale, g;
+
+		if (env > radio->ssb_pk) {
+			radio->ssb_pk = env;
+			radio->ssb_hold = (int)(SSB_AGC_HOLD_S * fs);
+		} else if (radio->ssb_hold > 0)
+			radio->ssb_hold--;
+		else
+			radio->ssb_pk *= decay;
+		radio->ssb_avg += (env - radio->ssb_avg) * avg_a;
+		if (radio->ssb_avg < radio->ssb_floor || radio->ssb_floor <= 0.0)
+			radio->ssb_floor = radio->ssb_avg;
+		else
+			radio->ssb_floor *= rise;
+		g = (radio->ssb_pk > 0.0) ? 1.0 / radio->ssb_pk : 0.0;
+		if (radio->ssb_floor > 0.0 && g > SSB_AGC_FLOOR_BELOW / radio->ssb_floor)
+			g = SSB_AGC_FLOOR_BELOW / radio->ssb_floor;
+		audio[i] *= g;
+	}
+}
+
 /* the limiter (radio.h): look-ahead 5 ms, release rel_s; the true-peak
  * detector a 4 times interpolating windowed sinc, 32 taps (4 x 8) */
 static radio_txlim_t *radio_txlim_create(double fs, double target, double rel_s)
@@ -2362,10 +2401,8 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 	radio->tx_level_gain = radio->two_way ? RADIO_REF_FRACTION / RADIO_REF_LEVEL : 1.0;
 	radio->tx_live_gain = radio->tx_level_gain;
 	radio->tx_item_gain = 1.0;
-	if (radio->two_way && (modulation == MODULATION_AM_USB || modulation == MODULATION_AM_LSB))
-		radio->rx_level_gain = 1.0;	/* SSB RX: no carrier to refer to - its level control comes next */
-	else if (radio->two_way)
-		radio->rx_level_gain = RADIO_REF_LEVEL / RADIO_REF_FRACTION;
+	if (radio->two_way)
+		radio->rx_level_gain = RADIO_REF_LEVEL / RADIO_REF_FRACTION;	/* SSB: after its AGC */
 	else
 		radio->rx_level_gain = (modulation == MODULATION_FM) ? RX_FM_OUTPUT_LEVEL : 1.0;
 	LOGP(DRADIO, LOGL_NOTICE, "Audio level: %s\n", radio->two_way ?
@@ -4564,6 +4601,8 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 	case MODULATION_AM_LSB:
 		/* Use Product Detection (SSB) */
 		am_demodulate_ssb(&radio->am_demod, samples[0], signal_num, baseband, radio->I_buffer, radio->Q_buffer);
+		if (radio->two_way)
+			radio_ssb_agc(radio, samples[0], radio->I_buffer, radio->Q_buffer, signal_num);
 		break;
 	default:
 		break;
