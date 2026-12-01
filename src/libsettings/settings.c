@@ -33,10 +33,19 @@ static double take(const setting_t *s, const void *cfg)
 	return (s->type == SETTING_DOUBLE) ? *(const double *)p : (double)*(const int *)p;
 }
 
+static void put_text(const setting_t *s, void *cfg, const char *text)
+{
+	snprintf((char *)cfg + s->offset, (size_t)s->max, "%s", text ? text : "");
+}
+
 void settings_defaults(const setting_t *table, void *cfg)
 {
-	for (; table->name; table++)
-		put(table, cfg, table->def);
+	for (; table->name; table++) {
+		if (table->type == SETTING_STRING)
+			put_text(table, cfg, table->def_text);
+		else
+			put(table, cfg, table->def);
+	}
 }
 
 static int choices_n(const setting_t *s)
@@ -76,6 +85,16 @@ int setting_parse(const setting_t *s, void *cfg, const char *text, char *notice,
 
 	if (notice && len)
 		notice[0] = '\0';
+	if (s->type == SETTING_STRING) {
+		/* the whole text fits, or nothing changes */
+		if (strlen(text) >= (size_t)s->max) {
+			if (notice)
+				snprintf(notice, len, "%s: longer than %d characters", s->name, (int)s->max - 1);
+			return -ERANGE;
+		}
+		put_text(s, cfg, text);
+		return 0;
+	}
 	switch (s->type) {
 	case SETTING_BOOL:
 		if (!strcasecmp(text, "1") || !strcasecmp(text, "on") || !strcasecmp(text, "yes") || !strcasecmp(text, "true"))
@@ -179,6 +198,10 @@ int settings_parse_list(const setting_t *table, void *cfg, const char *list, voi
 
 int setting_format(const setting_t *s, const void *cfg, char *buf, size_t len)
 {
+	if (s->type == SETTING_STRING) {
+		snprintf(buf, len, "%s", (const char *)cfg + s->offset);
+		return 0;
+	}
 	fmt_value(s, take(s, cfg), buf, len);
 	return 0;
 }
@@ -190,9 +213,14 @@ void settings_help(const setting_t *table, const char *prefix)
 	for (; table->name; table++) {
 		char d[32], lo[32], hi[32];
 
-		fmt_value(table, table->def, d, sizeof(d));
+		if (table->type == SETTING_STRING)
+			snprintf(d, sizeof(d), "%s", table->def_text ? table->def_text : "none");
+		else
+			fmt_value(table, table->def, d, sizeof(d));
 		printf("    %s%s", prefix ? prefix : "", table->name);
-		if (table->type == SETTING_ENUM) {
+		if (table->type == SETTING_STRING) {
+			printf(" <text>");
+		} else if (table->type == SETTING_ENUM) {
 			printf(" ");
 			for (int i = 0; table->choices[i]; i++)
 				printf("%s%s", i ? "|" : "", table->choices[i]);
