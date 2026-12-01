@@ -28,6 +28,8 @@ SUBDIRS = \
 	libcalibrate \
 	libsettings \
 	libsubaudible \
+	libtxctl \
+	libmsgrec \
 	libwave \
 	libfft \
 	libclipper \

@@ -255,7 +255,21 @@ noinst_PROGRAMS += \
 	test_sdr_cal
 endif
 
-noinst_PROGRAMS += test_testsig test_subaudible test_subaudible_dec
+noinst_PROGRAMS += test_testsig test_subaudible test_subaudible_dec test_txctl test_msgrec
+
+test_txctl_SOURCES = test_txctl.c
+
+test_txctl_LDADD = \
+	$(top_builddir)/src/libtxctl/libtxctl.a \
+	$(top_builddir)/src/libsettings/libsettings.a \
+	-lm
+
+test_msgrec_SOURCES = test_msgrec.c
+
+test_msgrec_LDADD = \
+	$(top_builddir)/src/libmsgrec/libmsgrec.a \
+	$(top_builddir)/src/libsettings/libsettings.a \
+	-lm
 
 test_subaudible_dec_SOURCES = test_subaudible_dec.c
 
