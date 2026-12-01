@@ -228,7 +228,7 @@ static double pll_rate(double carrier, int samplerate, int bcm2711)
 	return f * best;
 }
 
-int rpitx_open(double tx_frequency, double rate, double tx_gain)
+int rpitx_open(double tx_frequency, double rate, double tx_gain, int drive)
 {
 	int samplerate = (int)rate;
 	double boundary;
@@ -262,12 +262,16 @@ int rpitx_open(double tx_frequency, double rate, double tx_gain)
 		return -1;
 	}
 
-	/* The GPIO drive level is always the highest (7 = 16 mA): the Pi's own signal is tiny, the most useful
-	 * signal is the full drive, and nothing is gained by less (two channels at level 0: 22 / 15 dB SINAD at
-	 * a B210, at level 7: 24 / 21 dB). --sdr-tx-gain is not used. */
-	pad = 7;
+	/* The GPIO drive level: the highest (7 = 16 mA) unless --sdr-rpitx-drive asks for less (a strong
+	 * signal next to the receivers). Not --sdr-tx-gain: its default 0 would be the weakest level (two
+	 * channels at level 0: 22 / 15 dB SINAD at a B210, at level 7: 24 / 21 dB). */
+	if (drive < 0 || drive > 7) {
+		LOGP(DSDR, LOGL_ERROR, "rpitx drive level %d is out of range: 0 .. 7\n", drive);
+		return -1;
+	}
+	pad = drive;
 	if (tx_gain != 0.0)
-		LOGP(DSDR, LOGL_NOTICE, "rpitx: the drive level is fixed at its maximum (7), --sdr-tx-gain %.1f is not used\n", tx_gain);
+		LOGP(DSDR, LOGL_NOTICE, "rpitx: --sdr-tx-gain %.1f is not used, the drive level is --sdr-rpitx-drive (%ld)\n", tx_gain, pad);
 
 	rt.samplerate = samplerate;
 	rt.pad = (int)pad;

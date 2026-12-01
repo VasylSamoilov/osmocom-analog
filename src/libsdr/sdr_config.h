@@ -13,6 +13,7 @@ typedef struct sdr_config {
 	 * the same in every file that includes this header */
 	int		rpitx;			/* select rpitx API (Raspberry Pi GPIO TX) */
 	double		rpitx_ratio;		/* --sdr-rpitx-ratio, level of the second carrier */
+	int		rpitx_drive;		/* --sdr-rpitx-drive, GPIO4 drive level 0..7 */
 	int		channel;		/* channel number */
 	const char	*device_args,		/* arguments */
 			*stream_args,
