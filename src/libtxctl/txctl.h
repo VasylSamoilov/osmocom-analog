@@ -66,6 +66,7 @@ typedef struct txctl_item {
 	char		name[TXCTL_NAME_MAX];
 	int64_t		at;		/* earliest start (samples), -1: as soon as possible */
 	int64_t		len;		/* samples (a file: its length, or less if the schedule says) */
+	double		gain;		/* a file: the caller's gain for it (its scaler; 1: as is) */
 	unsigned long	id;
 } txctl_item_t;
 
@@ -93,6 +94,7 @@ typedef struct txctl_out {
 	int		close;		/* the file before ends: close it (before open) */
 	const char	*name;		/* open: the file */
 	int64_t		file_len;	/* open: samples to play (the rest is cut) */
+	double		file_gain;	/* open: the gain given with it */
 } txctl_out_t;
 
 typedef struct txctl {
@@ -128,9 +130,9 @@ void txctl_reset_counters(txctl_t *t);
 int txctl_key(txctl_t *t);
 int txctl_unkey(txctl_t *t);
 /* len: the file's length in samples (the caller read it, and checked the file fits) */
-int txctl_play(txctl_t *t, const char *name, int64_t len);
+int txctl_play(txctl_t *t, const char *name, int64_t len, double gain);
 /* at: samples (time base), name NULL: live audio for len; a file: len 0 its length (file_len) */
-int txctl_schedule(txctl_t *t, int64_t at, int64_t len, const char *name, int64_t file_len);
+int txctl_schedule(txctl_t *t, int64_t at, int64_t len, const char *name, int64_t file_len, double gain);
 int txctl_clear(txctl_t *t);
 
 /* one block of n samples: what to do for it (decided at its start), then the time moves on */
