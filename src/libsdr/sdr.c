@@ -58,6 +58,7 @@ enum paging_signal;
 #include "sdr_lo.h"
 #include "sdr_backend.h"
 #include "sdr_priority.h"
+#include "sdr_cal.h"
 
 /* enable to debug buffer handling */
 //#define DEBUG_BUFFER
@@ -307,6 +308,18 @@ static double usable_half(const sdr_t *sdr, int tx)
  * at least 1.4 MHz), else the bandwidth configured (the rate, or one the device lists).
  * Only the UHD, SoapySDR and RTL-SDR opens set an analog bandwidth (rpitx has none). */
 #if defined(HAVE_UHD) || defined(HAVE_SOAPY) || defined(HAVE_RTLSDR)
+#ifdef HAVE_RPITX
+/* the calibration store: rpitx is the Pi itself, named by the board's serial */
+static void rpitx_cal_device(void)
+{
+	char serial[64] = "";
+
+	if (sdr_cal_board_serial(serial, sizeof(serial)) < 0)
+		serial[0] = '\0';
+	sdr_cal_device("rpitx", serial, NULL, 1, 0);
+}
+#endif
+
 static double lo_bandwidth(const char *dir, double bw, int given, const sdr_lo_plan_t *p, int rate, const sdr_device_rule_t *rule, double span)
 {
 	double need = rate + 2.0 * fabs(p->lo_offset);
@@ -1571,6 +1584,8 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 	/* Reset per-direction driver tracking */
 	tx_driver = 0;
 	rx_driver = 0;
+	/* the calibration store: the drivers report their devices as they open them */
+	sdr_cal_reset();
 
 	if (sdr_config->split_mode) {
 		/* Split mode: open TX and RX devices independently, possibly with different drivers */
@@ -1593,6 +1608,8 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 #ifdef HAVE_RPITX
 		if (sdr_config->tx_rpitx) {
 			double rpitx_freq = actual_tx_center;
+
+			rpitx_cal_device();
 			if (sdr_config->tx_ppm != 0.0) {
 				rpitx_freq = actual_tx_center * (1.0 + sdr_config->tx_ppm / 1e6);
 				LOGP(DSDR, LOGL_INFO, "Applying TX PPM correction %.3f for rpitx: %.0f Hz -> %.0f Hz\n", sdr_config->tx_ppm, actual_tx_center, rpitx_freq);
@@ -1654,6 +1671,8 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 #ifdef HAVE_RPITX
 		if (sdr_config->rpitx) {
 			double rpitx_freq = actual_tx_center;
+
+			rpitx_cal_device();
 			if (sdr_config->tx_ppm != 0.0) {
 				rpitx_freq = actual_tx_center * (1.0 + sdr_config->tx_ppm / 1e6);
 				LOGP(DSDR, LOGL_INFO, "Applying TX PPM correction %.3f for rpitx: %.0f Hz -> %.0f Hz\n", sdr_config->tx_ppm, actual_tx_center, rpitx_freq);

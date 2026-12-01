@@ -50,6 +50,7 @@
 #include <SoapySDR/Errors.h>
 #include "soapy.h"
 #include "sdr_config.h"
+#include "sdr_cal.h"
 #include "sdr_status.h"
 #include "sdr_lo.h"
 #include "rtl_centre.h"
@@ -302,6 +303,30 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 	if (rc < 0) {
 		free(inst);
 		return rc;
+	}
+
+	/* the calibration store: the device's serial (and an RTL stick's USB
+	 * port when its serial is generic), found before the device is opened
+	 * and tuned (sdr_cal.h) */
+	{
+		char serial[128] = "", port[64] = "";
+		SoapySDRKwargs *found;
+		size_t n_found = 0;
+
+		found = SoapySDRDevice_enumerate(&device_args, &n_found);
+		if (found && n_found > 0) {
+			const char *s = SoapySDRKwargs_get(&found[0], "serial");
+			const char *d = SoapySDRKwargs_get(&found[0], "driver");
+
+			if (s)
+				snprintf(serial, sizeof(serial), "%s", s);
+			if (d && !strcmp(d, "rtlsdr") && sdr_cal_serial_generic(serial)
+			 && sdr_cal_rtl_port(serial, port, sizeof(port)) < 0)
+				port[0] = '\0';
+		}
+		if (found)
+			SoapySDRKwargsList_clear(found, n_found);
+		sdr_cal_device("soapy", serial, port, tx_frequency != 0.0, rx_frequency != 0.0);
 	}
 
 	/* create SoapySDR device */

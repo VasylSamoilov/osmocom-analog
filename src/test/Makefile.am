@@ -251,8 +251,17 @@ noinst_PROGRAMS += \
 	test_sdr_engine \
 	test_sdr_backend \
 	test_sdr_bands \
-	test_sdr_lo
+	test_sdr_lo \
+	test_sdr_cal
 endif
+
+test_sdr_cal_SOURCES = test_sdr_cal.c
+
+test_sdr_cal_LDADD = \
+	$(top_builddir)/src/libsdr/libsdr.a \
+	$(top_builddir)/src/liblogging/liblogging.a \
+	$(LIBOSMOCORE_LIBS) \
+	-lm
 
 test_sdr_engine_SOURCES = test_sdr_engine.c
 

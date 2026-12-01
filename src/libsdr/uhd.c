@@ -38,6 +38,7 @@
 #include "../libsample/sample.h"
 #include "sdr.h"
 #include "sdr_config.h"
+#include "sdr_cal.h"
 #include "sdr_priority.h"
 #include "../liblogging/logging.h"
 #include "../liboptions/options.h"
@@ -588,6 +589,32 @@ static int uhd_open_device(size_t channel, const char *_device_args, const char 
 			uhd_close();
 			return -EINVAL;
 		}
+	}
+
+	/* the calibration store: the device's serial, before it is tuned (sdr_cal.h) */
+	{
+		char serial[64] = "";
+
+		if (rx_frequency) {
+			uhd_usrp_rx_info_t info;
+
+			memset(&info, 0, sizeof(info));
+			if (!uhd_usrp_get_rx_info(inst->usrp, channel, &info)) {
+				if (info.mboard_serial)
+					snprintf(serial, sizeof(serial), "%s", info.mboard_serial);
+				uhd_usrp_rx_info_free(&info);
+			}
+		} else if (tx_frequency) {
+			uhd_usrp_tx_info_t info;
+
+			memset(&info, 0, sizeof(info));
+			if (!uhd_usrp_get_tx_info(inst->usrp, channel, &info)) {
+				if (info.mboard_serial)
+					snprintf(serial, sizeof(serial), "%s", info.mboard_serial);
+				uhd_usrp_tx_info_free(&info);
+			}
+		}
+		sdr_cal_device("uhd", serial, NULL, tx_frequency != 0.0, rx_frequency != 0.0);
 	}
 
 	/* apply PPM frequency correction (UHD has no native PPM API, adjust frequencies manually) */

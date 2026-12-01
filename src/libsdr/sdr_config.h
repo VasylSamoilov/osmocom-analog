@@ -94,6 +94,9 @@ typedef struct sdr_config {
 	double		rx_tol_ppm, rx_tol_hz;	/* --sdr-rx-tolerance */
 	int		rx_tol_given;
 	int		ppm_given;		/* --sdr-ppm / --sdr-rx-ppm given */
+	int		tx_ppm_given, rx_ppm_given;	/* --sdr-ppm (both), --sdr-tx-ppm, --sdr-rx-ppm: wins over the calibration store */
+	int		no_calibration;		/* --sdr-no-calibration: the store is not read */
+	const char	*calibration_id;	/* --sdr-calibration-id: the device's name in the store */
 	double		ppm_accuracy;		/* --sdr-ppm-accuracy, < 0: not given (the default, 5 ppm) */
 	/* Bandwidth hint for auto rate selection */
 	double		bandwidth_hint;		/* Total required bandwidth (Hz) */
