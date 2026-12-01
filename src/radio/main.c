@@ -581,8 +581,16 @@ static void print_help(const char *arg0)
 	printf("        received WAV sent again gives what was received); live audio and\n");
 	printf("        files pass a look-ahead scaler (a smooth gain, down before a peak\n");
 	printf("        passes the rated, back up in %.1f s, never above 1: no clipping).\n", 1.5);
-	printf("        full-scale (auto for FM broadcast and wider AM): 0 dBFS = the rated\n");
-	printf("        deviation / 100 %% AM on TX; RX FM -6 dBFS, AM 0 dBFS.\n");
+	printf("        am-broadcast (auto for AM wider than 3.5 kHz): 1 kHz at -18 dBFS (EBU R68\n");
+	printf("        alignment) is 30 %% (NRSC-1, IEC 60315-3 reference modulation), 100 %% at\n");
+	printf("        -7.5 dBFS, both ways (US 125 %% peaks at -5.6 dBFS); the scaler holds\n");
+	printf("        negative peaks at 100 %%, positive at --am-positive-peak.\n");
+	printf("        full-scale (auto for FM broadcast): 0 dBFS = the rated deviation /\n");
+	printf("        100 %% AM on TX; RX FM -6 dBFS, AM 0 dBFS.\n");
+	printf("    --am-positive-peak <percent>\n");
+	printf("        AM broadcast: positive peaks up to this, 100 .. 125 (default 100;\n");
+	printf("        125: US, 47 CFR 73.1570). The carrier is set so the peak envelope stays\n");
+	printf("        within the transmitter's range.\n");
 	printf("    --squelch off | <SINAD dB>\n");
 	printf("        FM (mono): the noise squelch, opening at this SINAD (closing 3 dB\n");
 	printf("        below). TIA-603-E 3.1.13: threshold below 8, preset below 12, tight\n");
@@ -984,6 +992,7 @@ static void print_help(const char *arg0)
 #define OPT_RX_SQUELCH		1158
 #define OPT_SQUELCH		1159
 #define OPT_RX_AM_SQUELCH	1160
+#define OPT_AM_POSITIVE_PEAK	1161
 
 /* The station kinds (the modulation) an option belongs to
  * (docs/RADIO-STATIONS.md): a default (config file, before the first -f)
@@ -1067,6 +1076,7 @@ static void add_options(void)
 	opt(OPT_RX_SQUELCH, "rx-squelch", 1, KIND_FM);
 	opt(OPT_SQUELCH, "squelch", 1, KIND_FM | KIND_AM);
 	opt(OPT_RX_AM_SQUELCH, "rx-am-squelch", 1, KIND_AM);
+	opt(OPT_AM_POSITIVE_PEAK, "am-positive-peak", 1, KIND_AM);
 	opt('w', "rx-wave-file", 1, KIND_ALL);
 	opt('a', "audio-device", 1, KIND_ALL);
 	opt('M', "modulation", 1, KIND_ALL);
@@ -1376,8 +1386,17 @@ static int handle_options(int short_option, int argi, char **argv)
 			st->radio_opts.audio_level = RADIO_LEVEL_TWO_WAY;
 		else if (!strcasecmp(argv[argi], "full-scale"))
 			st->radio_opts.audio_level = RADIO_LEVEL_FULL_SCALE;
+		else if (!strcasecmp(argv[argi], "am-broadcast"))
+			st->radio_opts.audio_level = RADIO_LEVEL_AM_BROADCAST;
 		else {
-			fprintf(stderr, "--audio-level: auto, two-way or full-scale\n");
+			fprintf(stderr, "--audio-level: auto, two-way, am-broadcast or full-scale\n");
+			return -EINVAL;
+		}
+		break;
+	case OPT_AM_POSITIVE_PEAK:
+		st->radio_opts.am_positive_peak = atof(argv[argi]);
+		if (st->radio_opts.am_positive_peak < 100.0 || st->radio_opts.am_positive_peak > 125.0) {
+			fprintf(stderr, "--am-positive-peak: 100 .. 125 (%%; 125: US, 47 CFR 73.1570)\n");
 			return -EINVAL;
 		}
 		break;

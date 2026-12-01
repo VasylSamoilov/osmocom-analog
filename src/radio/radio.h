@@ -31,6 +31,9 @@
 #define RADIO_LEVEL_AUTO	0
 #define RADIO_LEVEL_TWO_WAY	1
 #define RADIO_LEVEL_FULL_SCALE	2
+#define RADIO_LEVEL_AM_BROADCAST 3	/* AM (DSB) broadcast: 1 kHz at -18 dBFS (EBU R68 alignment) is 30 %
+					 * (the reference modulation), 100 % at -7.5 dBFS, both ways; auto for
+					 * AM wider than 3.5 kHz; positive peaks to 100 % or up to 125 % (US) */
 
 /* --polyphase-resampler: libchannels' rational resampler (resamp.c), both audio channels in
  * one (left as I, right as Q); what one input gives beyond what a call takes is carried to the
@@ -69,6 +72,7 @@ typedef struct radio_txlim {
 	int		dly;			/* the signal's delay: d + the detector's */
 	double		target;
 	double		rel_alpha;
+	double		pos_scale;		/* positive peaks may reach this times the target (0 / 1: as negative) */
 	double		tp_h[RADIO_TP_OS][RADIO_TP_TAPS];
 	double		tp_x[2][2 * RADIO_TP_TAPS];
 	int		tp_pos;
@@ -193,7 +197,8 @@ typedef struct radio_opts {
 	 * pattern; the items queued at the start ("play <file>" / "schedule <when>,<s>[,<file>]") */
 	txctl_cfg_t	tx_ctl;
 	msgrec_cfg_t	rx_rec;
-	int		audio_level;		/* --audio-level: RADIO_LEVEL_AUTO, _TWO_WAY, _FULL_SCALE */
+	int		audio_level;		/* --audio-level: RADIO_LEVEL_AUTO, _TWO_WAY, _FULL_SCALE, _AM_BROADCAST */
+	double		am_positive_peak;	/* --am-positive-peak: AM broadcast's positive peaks (%, 100 .. 125) */
 	fmsql_cfg_t	rx_sql;			/* --rx-squelch: the FM noise squelch */
 	amsql_cfg_t	rx_amsql;		/* --rx-am-squelch: the AM carrier squelch */
 	const char	*tx_start[RADIO_TX_START_MAX];
@@ -258,6 +263,10 @@ typedef struct radio {
 	double		tx_item_gain;		/* the file playing: its scaler */
 	/* the audio level convention (RADIO_LEVEL_*) */
 	int		two_way;
+	int		am_broadcast;		/* AM broadcast levels (radio.h) */
+	int		scaled;			/* two-way or AM broadcast: the scaled conventions */
+	double		ref_fraction;		/* the reference's fraction of the rated (0.6 / 0.3) */
+	double		am_pos_peak;		/* AM broadcast: positive peaks to this (1.0 .. 1.25) */
 	double		tx_level_gain;		/* audio -> deviation units (1.0 = rated) */
 	radio_txlim_t	*tx_scaler;		/* the look-ahead scaler at the signal rate (NULL: none) */
 	double		tx_live_gain;		/* the live source's: the level gain, its scaler (-r) */
