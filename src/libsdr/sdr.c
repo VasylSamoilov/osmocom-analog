@@ -2254,9 +2254,153 @@ send_it:
 	return NULL;
 }
 
+/* The host's crystal against the SDR's sample clock (sdr_rx_clock_fit()): the read thread counts
+ * the samples (device time = count / rate) against CLOCK_MONOTONIC_RAW when each read returns.
+ * A read returns late by the USB and scheduling delay, which only adds: of each second the read
+ * with the least delay is a point. A segment (one rate, a continuous count) starts with the
+ * thread (an open, a rate change) and when the least delay jumps (samples lost unseen); the fit
+ * has one slope for all segments. Not for an IQ file (no live clock). */
+#define RXCLK_POINTS	8192
+#define RXCLK_SETTLE_S	2.0	/* a segment's first seconds left out (the stream starting) */
+#define RXCLK_JUMP_S	2e-3	/* least delay jumping more: a new segment */
+static struct { double dev, raw; int seg; } rxclk[RXCLK_POINTS];
+static int rxclk_n, rxclk_seg;
+static pthread_mutex_t rxclk_lock = PTHREAD_MUTEX_INITIALIZER;
+
+typedef struct {
+	int		on;
+	double		rate, count, t0;	/* the segment: its rate, samples, start (raw) */
+	double		bucket, best_d, best_dev, best_raw, last_d;
+	int		have_best, have_last;
+} rxclk_state_t;
+
+static double raw_now(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
+	return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+static void rxclk_start(rxclk_state_t *c, double rate)
+{
+	memset(c, 0, sizeof(*c));
+	c->on = (rx_driver != 8 && rate > 0.0);
+	c->rate = rate;
+	c->t0 = raw_now();
+	pthread_mutex_lock(&rxclk_lock);
+	rxclk_seg++;
+	pthread_mutex_unlock(&rxclk_lock);
+}
+
+/* got samples (and lost ones the driver knows of) at the end of a read */
+static void rxclk_feed(rxclk_state_t *c, long got)
+{
+	double raw, dev, d;
+
+	if (!c->on || got <= 0)
+		return;
+	raw = raw_now();
+	c->count += got;
+	dev = c->count / c->rate;
+	d = raw - dev;
+	if (raw - c->t0 < RXCLK_SETTLE_S)
+		return;
+	if (!c->have_best || d < c->best_d) {
+		c->best_d = d;
+		c->best_dev = dev;
+		c->best_raw = raw;
+		c->have_best = 1;
+	}
+	if (c->bucket == 0.0)
+		c->bucket = raw;
+	if (raw - c->bucket < 1.0)
+		return;
+	pthread_mutex_lock(&rxclk_lock);
+	if (c->have_last && fabs(c->best_d - c->last_d) > RXCLK_JUMP_S)
+		rxclk_seg++;
+	if (rxclk_n < RXCLK_POINTS) {
+		rxclk[rxclk_n].dev = c->best_dev;
+		rxclk[rxclk_n].raw = c->best_raw;
+		rxclk[rxclk_n].seg = rxclk_seg;
+		rxclk_n++;
+	}
+	pthread_mutex_unlock(&rxclk_lock);
+	c->last_d = c->best_d;
+	c->have_last = 1;
+	c->have_best = 0;
+	c->bucket = raw;
+}
+
+/* The host's CLOCK_MONOTONIC_RAW against the SDR's sample clock: (raw seconds per device second
+ * - 1) in ppm, its standard error, the time spanned, the points. 0, or -ENODATA (too few). */
+int sdr_rx_clock_fit(double *ppm, double *se_ppm, double *span_s, int *points)
+{
+	double sxy = 0.0, sxx = 0.0, sr = 0.0, lo = 0.0, hi = 0.0;
+	int i, j, n = 0, nseg = 0, rc = -ENODATA;
+
+	pthread_mutex_lock(&rxclk_lock);
+	/* per segment: deviations from its means (one intercept each, one slope) */
+	for (i = 0; i < rxclk_n; i = j) {
+		double md = 0.0, mr = 0.0;
+		int k;
+
+		for (j = i; j < rxclk_n && rxclk[j].seg == rxclk[i].seg; j++) {
+			md += rxclk[j].dev;
+			mr += rxclk[j].raw;
+		}
+		if (j - i < 2)
+			continue;
+		md /= j - i;
+		mr /= j - i;
+		for (k = i; k < j; k++) {
+			sxy += (rxclk[k].dev - md) * (rxclk[k].raw - mr);
+			sxx += (rxclk[k].dev - md) * (rxclk[k].dev - md);
+		}
+		if (!n || rxclk[i].raw < lo)
+			lo = rxclk[i].raw;
+		if (!n || rxclk[j - 1].raw > hi)
+			hi = rxclk[j - 1].raw;
+		n += j - i;
+		nseg++;
+	}
+	if (n - nseg >= 4 && sxx > 0.0) {
+		double s = sxy / sxx;
+
+		/* the residuals for the standard error */
+		for (i = 0; i < rxclk_n; i = j) {
+			double md = 0.0, mr = 0.0;
+			int k;
+
+			for (j = i; j < rxclk_n && rxclk[j].seg == rxclk[i].seg; j++) {
+				md += rxclk[j].dev;
+				mr += rxclk[j].raw;
+			}
+			if (j - i < 2)
+				continue;
+			md /= j - i;
+			mr /= j - i;
+			for (k = i; k < j; k++) {
+				double e = (rxclk[k].raw - mr) - s * (rxclk[k].dev - md);
+
+				sr += e * e;
+			}
+		}
+		*ppm = (s - 1.0) * 1e6;
+		*se_ppm = sqrt(sr / (n - nseg - 1) / sxx) * 1e6;
+		*span_s = hi - lo;
+		*points = n;
+		rc = 0;
+	}
+	pthread_mutex_unlock(&rxclk_lock);
+	return rc;
+}
+
 static void *sdr_read_child(void *arg)
 {
 	sdr_t *sdr = (sdr_t *)arg;
+	rxclk_state_t rxclk_st;
+	long rxclk_lost = 0;
 	int num, count = 0;
 	int space, in;
 	int s, ss;
@@ -2272,6 +2416,8 @@ static void *sdr_read_child(void *arg)
 		sdr->thread_read.exit = 1;
 		return NULL;
 	}
+	/* the host clock against the sample count: a segment per thread (sdr_rx_clock_fit()) */
+	rxclk_start(&rxclk_st, sdr->rx_rate);
 
 	/* DEBUG: track thread activity */
 	static int thr_dbg_cnt = 0;
@@ -2347,6 +2493,8 @@ static void *sdr_read_child(void *arg)
 					 * continuous), then the packet, into the channels */
 					long gap = sdr_rx_take_gap();
 
+					if (gap > 0)
+						rxclk_lost += gap;
 					while (gap > 0) {
 						int n = (gap > sdr->rx_max_in) ? sdr->rx_max_in : (int)gap;
 
@@ -2367,6 +2515,8 @@ static void *sdr_read_child(void *arg)
 				{
 					long gap = sdr_rx_take_gap();
 
+					if (gap > 0)
+						rxclk_lost += gap;
 					if (gap > 0) {
 						long room = num - count;	/* free ring space after this packet */
 						long fill_n = (gap < room) ? gap : room;
@@ -2413,6 +2563,12 @@ static void *sdr_read_child(void *arg)
 		if (rx_driver == 8 && sdr_file_rx_ended() && !rx_file_all_in) {
 			__sync_synchronize();
 			rx_file_all_in = 1;
+		}
+
+		/* the host clock: the samples of this read (and those lost before it) */
+		if (got > 0) {
+			rxclk_feed(&rxclk_st, got + rxclk_lost);
+			rxclk_lost = 0;
 		}
 
 		thr_dbg_cnt++;
