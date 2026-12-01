@@ -1,6 +1,7 @@
 /* Subaudible signalling for land mobile FM: CTCSS and DCS (subaudible.h, ANSI/TIA-603-E) */
 
 #include <string.h>
+#include <stddef.h>
 #include <math.h>
 #include <errno.h>
 #include "subaudible.h"
@@ -26,7 +27,7 @@ const int subaud_dcs[SUBAUD_DCS_NUM] = {
 int subaud_ctcss_index(double hz)
 {
 	for (int i = 0; i < SUBAUD_CTCSS_NUM; i++)
-		if (subaud_ctcss[i] > 0.0 && fabs(subaud_ctcss[i] - hz) < 0.05)
+		if (fabs(subaud_ctcss[i] - hz) < 0.05)
 			return i;
 	return -1;
 }
@@ -63,103 +64,183 @@ double subaud_std_level(double rated_hz, double *min_hz, double *max_hz)
 	return std;
 }
 
-void subaud_enc_init(subaud_enc_t *e, double rate)
+/*
+ * The encoder's settings
+ */
+
+static const char *const enc_modes[] = { "off", "ctcss", "dcs", NULL };
+static const char *const bursts[] = { "off", "120", "180", NULL };
+static const char *const enc_senses[] = { "a", "b", NULL };
+
+static int valid_tone(double v)
 {
-	memset(e, 0, sizeof(*e));
-	e->rate = rate;
+	return subaud_ctcss_index(v) >= 0;
 }
 
-void subaud_enc_set_level(subaud_enc_t *e, double level)
+static int valid_code(double v)
 {
-	e->level = (level < 0.0) ? 0.0 : level;
+	return subaud_dcs_index((int)v) >= 0;
 }
 
-int subaud_enc_set_ctcss(subaud_enc_t *e, double hz, int burst)
+const setting_t subaud_enc_settings[] = {
+	{ "mode", SETTING_ENUM, offsetof(subaud_enc_cfg_t, mode), SUBAUD_OFF, 0, 0, enc_modes, NULL,
+	  SETTING_REFUSE, SETTING_LIVE, NULL, "subaudible signalling sent: off, a CTCSS tone or a DCS code" },
+	{ "ctcss", SETTING_DOUBLE, offsetof(subaud_enc_cfg_t, ctcss_hz), 67.0, SUBAUD_TONE_MIN, SUBAUD_TONE_MAX, NULL, valid_tone,
+	  SETTING_WARN, SETTING_LIVE, " Hz", "the CTCSS tone (TIA-603-E Table 2: 39 tones 67.0 .. 250.3 Hz; others with a notice)" },
+	{ "burst", SETTING_ENUM, offsetof(subaud_enc_cfg_t, burst), SUBAUD_BURST_180, 0, 0, bursts, NULL,
+	  SETTING_REFUSE, SETTING_LIVE, NULL, "CTCSS reverse burst at the end: off, 120 (degrees, 180 ms) or 180 (degrees, 150 ms)" },
+	{ "dcs", SETTING_OCTAL, offsetof(subaud_enc_cfg_t, dcs_code), 0023, 0, 0777, NULL, valid_code,
+	  SETTING_WARN, SETTING_LIVE, NULL, "the DCS code, octal (Table 4: 83 codes; others with a notice: they alias)" },
+	{ "dcs-sense", SETTING_ENUM, offsetof(subaud_enc_cfg_t, dcs_sense), SUBAUD_SENSE_A, 0, 0, enc_senses, NULL,
+	  SETTING_REFUSE, SETTING_LIVE, NULL, "DCS sense: a (normal) or b (inverted, \"i\")" },
+	{ "level", SETTING_DOUBLE, offsetof(subaud_enc_cfg_t, level_hz), 500.0, 0.0, 2500.0, NULL, NULL,
+	  SETTING_REFUSE, SETTING_LIVE, " Hz", "the tone / code deviation (standard 350 / 400 / 500 Hz for 2.5 / 4 / 5 kHz)" },
+	{ NULL },
+};
+
+/*
+ * The encoder
+ */
+
+static void enc_bump(subaud_enc_t *e)
 {
-	if (subaud_ctcss_index(hz) < 0 || subaud_enc_set_burst(e, burst) < 0)
-		return -EINVAL;
-	/* the phase goes on: no step when the tone changes */
-	e->freq = hz;
-	e->mode = SUBAUD_CTCSS;
-	e->tail = 0;
-	return 0;
+	e->st.seq++;
 }
 
-int subaud_enc_set_dcs(subaud_enc_t *e, int code, int inverted)
+void subaud_enc_cfg_defaults(subaud_enc_cfg_t *c, double rated_hz)
 {
-	if (subaud_dcs_index(code) < 0)
-		return -EINVAL;
-	if (e->mode == SUBAUD_DCS && e->tail == 0) {
-		/* the word being sent ends first */
-		e->next_code = code;
-		e->next_inverted = inverted;
-		e->code_pending = 1;
-		return 0;
-	}
+	settings_defaults(subaud_enc_settings, c);
+	c->level_hz = subaud_std_level(rated_hz, NULL, NULL);
+}
+
+int subaud_enc_cfg_check(const subaud_enc_cfg_t *c, const char **bad)
+{
+	const char *b = NULL;
+
+	if (c->mode != SUBAUD_OFF && c->mode != SUBAUD_CTCSS && c->mode != SUBAUD_DCS)
+		b = "mode";
+	else if (c->ctcss_hz < SUBAUD_TONE_MIN || c->ctcss_hz > SUBAUD_TONE_MAX)
+		b = "ctcss";
+	else if (c->burst < SUBAUD_BURST_OFF || c->burst > SUBAUD_BURST_180)
+		b = "burst";
+	else if (c->dcs_code < 0 || c->dcs_code > 0777)
+		b = "dcs";
+	else if (c->dcs_sense != SUBAUD_SENSE_A && c->dcs_sense != SUBAUD_SENSE_B)
+		b = "dcs-sense";
+	else if (!(c->level_hz >= 0.0 && c->level_hz <= 2500.0))
+		b = "level";
+	if (bad)
+		*bad = b;
+	return b ? -EINVAL : 0;
+}
+
+static void enc_level_status(subaud_enc_t *e)
+{
+	double lo, hi;
+
+	subaud_std_level(e->rated_hz, &lo, &hi);
+	e->st.level_standard = (e->cfg.level_hz >= lo - 1e-6 && e->cfg.level_hz <= hi + 1e-6);
+}
+
+static void enc_start_word(subaud_enc_t *e, int code, int sense)
+{
 	e->code = code;
-	e->inverted = inverted;
+	e->sense = sense;
 	e->word = subaud_dcs_word(code);
 	e->bitpos = 0.0;
 	e->last_level = 0.0;
-	e->code_pending = 0;
-	e->mode = SUBAUD_DCS;
-	e->tail = 0;
+	e->st.pending = 0;
+	e->st.dcs_code = code;
+	e->st.dcs_sense = sense;
+}
+
+void subaud_enc_init(subaud_enc_t *e, double rate, double rated_hz)
+{
+	memset(e, 0, sizeof(*e));
+	e->rate = rate;
+	e->rated_hz = rated_hz;
+	subaud_enc_cfg_defaults(&e->cfg, rated_hz);
+	enc_level_status(e);
+}
+
+int subaud_enc_apply(subaud_enc_t *e, const subaud_enc_cfg_t *c)
+{
+	subaud_enc_cfg_t old = e->cfg;
+	int rc = subaud_enc_cfg_check(c, NULL);
+
+	if (rc < 0)
+		return rc;
+	e->cfg = *c;
+	enc_level_status(e);
+	/* a tail running or done: this is a new transmission */
+	if (e->st.tail) {
+		e->st.tail = 0;
+		e->tail_left = 0.0;
+	}
+	if (c->mode != old.mode || e->st.mode != c->mode) {
+		/* another mode: at once (a tone keeps its phase) */
+		if (c->mode == SUBAUD_DCS)
+			enc_start_word(e, c->dcs_code, c->dcs_sense);
+		e->st.mode = c->mode;
+	} else if (c->mode == SUBAUD_DCS && (c->dcs_code != e->code || c->dcs_sense != e->sense)) {
+		/* the word being sent ends first */
+		e->next_code = c->dcs_code;
+		e->next_sense = c->dcs_sense;
+		e->st.pending = 1;
+	} else if (c->mode == SUBAUD_DCS)
+		e->st.pending = 0;	/* back to what is being sent */
+	enc_bump(e);
 	return 0;
 }
 
-void subaud_enc_off(subaud_enc_t *e)
+void subaud_enc_get_cfg(const subaud_enc_t *e, subaud_enc_cfg_t *c)
 {
-	e->mode = SUBAUD_OFF;
-	e->tail = 0;
-	e->code_pending = 0;
+	*c = e->cfg;
 }
 
-int subaud_enc_set_burst(subaud_enc_t *e, int burst)
+void subaud_enc_get_status(const subaud_enc_t *e, subaud_enc_status_t *s)
 {
-	if (burst != SUBAUD_BURST_OFF && burst != SUBAUD_BURST_120 && burst != SUBAUD_BURST_180)
-		return -EINVAL;
-	e->burst = burst;
-	return 0;
+	*s = e->st;
 }
 
 void subaud_enc_reset(subaud_enc_t *e)
 {
-	double rate = e->rate, level = e->level;
-
-	subaud_enc_init(e, rate);
-	e->level = level;
+	/* the working state from its start; the settings as they are */
+	e->phase = 0.0;
+	e->tail_left = 0.0;
+	e->st.tail = 0;
+	e->st.mode = e->cfg.mode;
+	if (e->cfg.mode == SUBAUD_DCS)
+		enc_start_word(e, e->cfg.dcs_code, e->cfg.dcs_sense);
+	else
+		e->st.pending = 0;
+	enc_bump(e);
 }
 
-void subaud_enc_get(const subaud_enc_t *e, subaud_enc_info_t *info)
+void subaud_enc_reset_counters(subaud_enc_t *e)
 {
-	memset(info, 0, sizeof(*info));
-	info->mode = e->mode;
-	info->level = e->level;
-	info->ctcss_hz = e->freq;
-	info->burst = e->burst;
-	info->dcs_code = e->code;
-	info->dcs_inverted = e->inverted;
-	info->pending = e->code_pending;
-	info->pending_code = e->next_code;
-	info->pending_inverted = e->next_inverted;
-	info->tail = e->tail;
+	e->st.tails = 0;
+	enc_bump(e);
 }
 
 double subaud_enc_tail(subaud_enc_t *e)
 {
-	if (e->tail)
+	if (e->st.tail)
 		return 0.0;
-	if (e->mode == SUBAUD_CTCSS && e->burst != SUBAUD_BURST_OFF) {
-		e->phase += (e->burst == SUBAUD_BURST_180) ? 0.5 : 1.0 / 3.0;
-		e->tail_left = (e->burst == SUBAUD_BURST_180) ? 0.150 : 0.180;
-	} else if (e->mode == SUBAUD_DCS) {
+	if (e->st.mode == SUBAUD_CTCSS && e->cfg.burst != SUBAUD_BURST_OFF) {
+		e->phase += (e->cfg.burst == SUBAUD_BURST_180) ? 0.5 : 1.0 / 3.0;
+		e->tail_left = (e->cfg.burst == SUBAUD_BURST_180) ? 0.150 : 0.180;
+	} else if (e->st.mode == SUBAUD_DCS) {
 		e->phase = 0.0;
 		e->tail_left = SUBAUD_TURNOFF_S;
 	} else {
-		e->tail = 2;
+		e->st.tail = 2;
+		enc_bump(e);
 		return 0.0;
 	}
-	e->tail = 1;
+	e->st.tail = 1;
+	e->st.tails++;
+	enc_bump(e);
 	return e->tail_left;
 }
 
@@ -167,27 +248,28 @@ static double bit_level(const subaud_enc_t *e, int k)
 {
 	double v = ((e->word >> k) & 1) ? 1.0 : -1.0;
 
-	return e->inverted ? -v : v;
+	return (e->sense == SUBAUD_SENSE_B) ? -v : v;
 }
 
 void subaud_enc_add(subaud_enc_t *e, double *buf, int n)
 {
-	double dt = 1.0 / e->rate;
+	double dt = 1.0 / e->rate, amp = e->cfg.level_hz / e->rated_hz;
 
 	for (int i = 0; i < n; i++) {
 		double v = 0.0;
 
-		if (e->tail == 2 || e->mode == SUBAUD_OFF)
+		if (e->st.tail == 2 || e->st.mode == SUBAUD_OFF)
 			continue;
-		if (e->tail == 1) {
+		if (e->st.tail == 1) {
 			e->tail_left -= dt;
 			if (e->tail_left < 0.0) {
-				e->tail = 2;
+				e->st.tail = 2;
+				enc_bump(e);
 				continue;
 			}
 		}
-		if (e->mode == SUBAUD_CTCSS || (e->mode == SUBAUD_DCS && e->tail == 1)) {
-			double f = (e->mode == SUBAUD_CTCSS) ? e->freq : SUBAUD_TURNOFF_HZ;
+		if (e->st.mode == SUBAUD_CTCSS || (e->st.mode == SUBAUD_DCS && e->st.tail == 1)) {
+			double f = (e->st.mode == SUBAUD_CTCSS) ? e->cfg.ctcss_hz : SUBAUD_TURNOFF_HZ;
 
 			v = sin(2.0 * M_PI * e->phase);
 			e->phase += f * dt;
@@ -205,14 +287,16 @@ void subaud_enc_add(subaud_enc_t *e, double *buf, int n)
 			if (e->bitpos >= SUBAUD_DCS_BITS) {
 				e->bitpos -= SUBAUD_DCS_BITS;
 				e->last_level = bit_level(e, SUBAUD_DCS_BITS - 1);
-				if (e->code_pending) {
-					e->code = e->next_code;
-					e->inverted = e->next_inverted;
-					e->word = subaud_dcs_word(e->code);
-					e->code_pending = 0;
+				if (e->st.pending) {
+					double keep = e->bitpos, last = e->last_level;
+
+					enc_start_word(e, e->next_code, e->next_sense);
+					e->bitpos = keep;
+					e->last_level = last;
+					enc_bump(e);
 				}
 			}
 		}
-		buf[i] += e->level * v;
+		buf[i] += amp * v;
 	}
 }

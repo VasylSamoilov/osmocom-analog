@@ -2,7 +2,7 @@
  * by ANSI/TIA-603-E-2016:
  *
  *   CTCSS  the 39 code frequencies of Table 2 (1.3.5.2; the 11 others in common use, 159.8 ..
- *          254.1 Hz, are not in it); encoder within +-0.3 % (3.4.12),
+ *          254.1 Hz, are not in it: taken with a notice); encoder within +-0.3 % (3.4.12),
  *          distortion < 5 % (3.4.13); reverse burst (1.3.5.4): the phase advanced 180 degrees
  *          for 150 ms, or 120 degrees for 180 ms, before the carrier goes.
  *   DCS    134.4 +- 0.4 bit/s NRZ (1.3.5.5); a 23-bit word repeated: 11 Golay (23,12) check
@@ -13,14 +13,18 @@
  *   Level  350 / 400 / 500 Hz for a rated system deviation of 2.5 / 4 / 5 kHz (Tables 3, 5),
  *          allowed 350 - 600 / 400 - 800 / 500 - 1000 Hz (Table 75).
  *
- * Changes while running: a new tone keeps the phase (no step); a new code starts at the next
- * word boundary; another mode starts at once. Amplitudes are in units of the deviation the
- * caller scales by (1.0 = its full deviation). */
+ * The control API pattern (libsettings/settings.h, docs/TODO.md LIB-19): a config struct and its
+ * settings table; cfg_defaults / cfg_check / apply / get_cfg / get_status / reset /
+ * reset_counters; actions by name (the encoder's tail). Changes while running: a new tone keeps
+ * the phase (no step), a new code or sense starts at the next word boundary, another mode at
+ * once. Amplitudes: the caller's samples are in units of its rated deviation (1.0 = rated_hz).
+ */
 
 #ifndef _SUBAUDIBLE_H
 #define _SUBAUDIBLE_H
 
 #include <stdint.h>
+#include "../libsettings/settings.h"
 
 #define SUBAUD_CTCSS_NUM	39
 extern const double subaud_ctcss[SUBAUD_CTCSS_NUM];
@@ -33,6 +37,8 @@ extern const int subaud_dcs[SUBAUD_DCS_NUM];		/* the codes as numbers (octal 023
 #define SUBAUD_TURNOFF_S	0.180	/* within 150 - 200 ms */
 #define SUBAUD_DCS_EDGE		0.5	/* a bit change: raised cosine over this much of a bit (the
 					 * spectrum below 300 Hz) */
+#define SUBAUD_TONE_MIN		60.0	/* any tone the encoder / decoder takes (Table 2: 67 - 250.3) */
+#define SUBAUD_TONE_MAX		260.0
 
 /* the standard tone nearest hz, its index; -1 none within 0.05 Hz */
 int subaud_ctcss_index(double hz);
@@ -47,6 +53,7 @@ enum subaud_mode {
 	SUBAUD_OFF = 0,
 	SUBAUD_CTCSS,
 	SUBAUD_DCS,
+	SUBAUD_ANY,		/* decoder only: report what is heard, the audio not held */
 };
 
 enum subaud_burst {
@@ -55,48 +62,57 @@ enum subaud_burst {
 	SUBAUD_BURST_180,	/* +180 degrees for 150 ms */
 };
 
+enum subaud_sense {
+	SUBAUD_SENSE_A = 0,	/* normal: a 1 = plus shift */
+	SUBAUD_SENSE_B,		/* inverted ("i") */
+	SUBAUD_SENSE_EITHER,	/* decoder only */
+};
+
+/*
+ * Encoder
+ */
+typedef struct subaud_enc_cfg {
+	int		mode;		/* off, ctcss, dcs */
+	double		ctcss_hz;
+	int		burst;		/* the reverse burst at the end (CTCSS) */
+	int		dcs_code;
+	int		dcs_sense;	/* a, b */
+	double		level_hz;	/* deviation of the tone / code */
+} subaud_enc_cfg_t;
+extern const setting_t subaud_enc_settings[];
+
+typedef struct subaud_enc_status {
+	unsigned long	seq;		/* counts the changes of this status */
+	int		mode;		/* what is sent now */
+	int		dcs_code, dcs_sense;	/* the word being sent */
+	int		pending;	/* a new code / sense waits for the word's end */
+	int		tail;		/* 0 none, 1 running, 2 done (silent until a reset or apply) */
+	unsigned long	tails;		/* counter: tails sent */
+	int		level_standard;	/* the level within the standard's range for the deviation */
+} subaud_enc_status_t;
+
 typedef struct subaud_enc {
-	double		rate;		/* samples/s */
-	double		level;		/* amplitude (1.0 = the caller's full deviation) */
-	int		mode;
-	/* CTCSS */
-	double		freq, phase;	/* phase in cycles */
-	int		burst;
-	/* DCS */
-	int		code, inverted;
-	int		next_code, next_inverted, code_pending;
+	double		rate, rated_hz;
+	subaud_enc_cfg_t cfg;
+	subaud_enc_status_t st;
+	double		phase;		/* cycles */
+	int		code, sense, next_code, next_sense;
 	uint32_t	word;
-	double		bitpos;		/* bits into the word (0 .. 23) */
-	double		last_level;	/* the level of the bit before (for the edge) */
-	/* the tail: reverse burst or turn-off code, then silence */
-	int		tail;		/* 0 none, 1 running, 2 done */
-	double		tail_left;	/* s */
+	double		bitpos, last_level;
+	double		tail_left;
 } subaud_enc_t;
 
-void subaud_enc_init(subaud_enc_t *e, double rate);
-void subaud_enc_set_level(subaud_enc_t *e, double level);
-/* 0, or -EINVAL (not a standard tone / code) */
-int subaud_enc_set_ctcss(subaud_enc_t *e, double hz, int burst);
-int subaud_enc_set_dcs(subaud_enc_t *e, int code, int inverted);
-void subaud_enc_off(subaud_enc_t *e);
-/* the reverse burst alone (CTCSS), 0 or -EINVAL */
-int subaud_enc_set_burst(subaud_enc_t *e, int burst);
-/* back to the start: off, phase and word from their beginning, no tail; rate and level stay */
+/* rate: samples/s; rated_hz: the deviation of a sample of 1.0 (the levels' scale) */
+void subaud_enc_init(subaud_enc_t *e, double rate, double rated_hz);
+void subaud_enc_cfg_defaults(subaud_enc_cfg_t *c, double rated_hz);
+int subaud_enc_cfg_check(const subaud_enc_cfg_t *c, const char **bad);
+int subaud_enc_apply(subaud_enc_t *e, const subaud_enc_cfg_t *c);
+void subaud_enc_get_cfg(const subaud_enc_t *e, subaud_enc_cfg_t *c);
+void subaud_enc_get_status(const subaud_enc_t *e, subaud_enc_status_t *s);
 void subaud_enc_reset(subaud_enc_t *e);
-
-/* what the encoder does now (the getter of every setting) */
-typedef struct subaud_enc_info {
-	int		mode;		/* SUBAUD_OFF, _CTCSS, _DCS */
-	double		level;
-	double		ctcss_hz;	/* the tone (also when off: the last one set, 0 none) */
-	int		burst;
-	int		dcs_code, dcs_inverted;	/* the code being sent */
-	int		pending;	/* a new code waits for the word's end */
-	int		pending_code, pending_inverted;
-	int		tail;		/* 0 none, 1 running, 2 done (silent) */
-} subaud_enc_info_t;
-void subaud_enc_get(const subaud_enc_t *e, subaud_enc_info_t *info);
-/* the end of a transmission: the reverse burst / the turn-off code; its length (s), 0: none */
+void subaud_enc_reset_counters(subaud_enc_t *e);
+/* action: the end of a transmission, the reverse burst / the turn-off code; its length (s), 0:
+ * none (then silent at once) */
 double subaud_enc_tail(subaud_enc_t *e);
 /* add the signal to buf (n samples) */
 void subaud_enc_add(subaud_enc_t *e, double *buf, int n);
