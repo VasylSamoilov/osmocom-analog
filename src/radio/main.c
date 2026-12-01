@@ -572,6 +572,17 @@ static void print_help(const char *arg0)
 	printf("    --rx-subaudible <name>=<value>[,...]\n");
 	printf("        The CTCSS / DCS squelch (mode any: report what is heard):\n");
 	settings_help(subaud_dec_settings, "      ");
+	printf("    --audio-level auto | two-way | full-scale\n");
+	printf("        The audio's level in WAV files and sound cards (default auto).\n");
+	printf("        two-way (auto for walkie-talkies: FM below 15 kHz deviation without\n");
+	printf("        stereo / RDS / SCA, AM up to 3.5 kHz audio, SSB): the telephone level\n");
+	printf("        of the network programs - 1 kHz at -19 dBFS (-16 dBm0) is 60 %% of the\n");
+	printf("        rated deviation / 60 %% AM, the rated at -14.6 dBFS, both ways (a\n");
+	printf("        received WAV sent again gives what was received); live audio and\n");
+	printf("        files pass a look-ahead scaler (a smooth gain, down before a peak\n");
+	printf("        passes the rated, back up in %.1f s, never above 1: no clipping).\n", 1.5);
+	printf("        full-scale (auto for FM broadcast and wider AM): 0 dBFS = the rated\n");
+	printf("        deviation / 100 %% AM on TX; RX FM -6 dBFS, AM 0 dBFS.\n");
 	printf("    --tx-always\n");
 	printf("        The carrier on all the time with the audio source (-r, -a, the test\n");
 	printf("        tone or signal), as before batches; the same as --tx-control always=on.\n");
@@ -952,6 +963,7 @@ static void print_help(const char *arg0)
 #define OPT_TX_PLAY		1154
 #define OPT_TX_SCHEDULE		1155
 #define OPT_RX_RECORD		1156
+#define OPT_AUDIO_LEVEL		1157
 
 /* The station kinds (the modulation) an option belongs to
  * (docs/RADIO-STATIONS.md): a default (config file, before the first -f)
@@ -1031,6 +1043,7 @@ static void add_options(void)
 	opt(OPT_TX_PLAY, "tx-play", 1, KIND_ALL);
 	opt(OPT_TX_SCHEDULE, "tx-schedule", 1, KIND_ALL);
 	opt(OPT_RX_RECORD, "rx-record", 1, KIND_FM);
+	opt(OPT_AUDIO_LEVEL, "audio-level", 1, KIND_ALL);
 	opt('w', "rx-wave-file", 1, KIND_ALL);
 	opt('a', "audio-device", 1, KIND_ALL);
 	opt('M', "modulation", 1, KIND_ALL);
@@ -1302,6 +1315,18 @@ static int handle_options(int short_option, int argi, char **argv)
 	}
 	case OPT_TX_ALWAYS:
 		st->radio_opts.tx_ctl.always = 1;
+		break;
+	case OPT_AUDIO_LEVEL:
+		if (!strcasecmp(argv[argi], "auto"))
+			st->radio_opts.audio_level = RADIO_LEVEL_AUTO;
+		else if (!strcasecmp(argv[argi], "two-way"))
+			st->radio_opts.audio_level = RADIO_LEVEL_TWO_WAY;
+		else if (!strcasecmp(argv[argi], "full-scale"))
+			st->radio_opts.audio_level = RADIO_LEVEL_FULL_SCALE;
+		else {
+			fprintf(stderr, "--audio-level: auto, two-way or full-scale\n");
+			return -EINVAL;
+		}
 		break;
 	case OPT_TX_CONTROL:
 		if (settings_parse_list(txctl_settings, &st->radio_opts.tx_ctl, argv[argi], option_notice) < 0)

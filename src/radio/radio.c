@@ -136,6 +136,17 @@ static double rx_soft_mute_db(double cnr, double max_db, int wide)
 	return (db > max_db) ? max_db : db;
 }
 #define RX_FM_OUTPUT_LEVEL	0.5	/* the full deviation at -6 dBFS (headroom) */
+/* the two-way level convention (radio.h) */
+#define RADIO_REF_LEVEL		(SPEECH_LEVEL * 0.7079)	/* -16 dBm0 in a WAV (libsample: 0 dBm0 = 0.7079) */
+#define RADIO_REF_FRACTION	0.6	/* of the rated deviation / 100 % AM: TIA-603-E's standard test modulation */
+#define RADIO_TWO_WAY_MAX_DEV	15000.0	/* NFM: deviation below this */
+#define RADIO_TWO_WAY_MAX_AM_BW	3500.0	/* AM: audio bandwidth up to this (walkie-talkie, airband, CB) */
+#define RADIO_SCALER_RELEASE_S	1.5	/* two-way: the scaler's way back up (live and files) */
+/* the scaler's target (of the limit); it runs at the signal rate, after the upsampling (at the
+ * audio rate the upsampling of 8 kHz speech overshot it: 16 of 48 runs clipped) */
+#define RADIO_SCALER_TARGET	0.98
+/* the soft clipper bends from here (libclipper: the clip level, at most 0.99): counted from it */
+#define RADIO_CLIP_KNEE(r)	(((r)->clip_level < 0.99) ? (r)->clip_level : 0.99)
 /* AFC stabilization:
  * - deadband prevents chasing tiny/noisy offsets
  * - slew limit prevents runaway on weak/noisy stations */
@@ -1082,7 +1093,7 @@ int radio_tx_play(radio_t *radio, const char *file, char *err, size_t len)
 	rc = radio_tx_file_len(radio, file, &n, err, len);
 	if (rc < 0)
 		return rc;
-	rc = txctl_play(&radio->txctl, file, n);
+	rc = txctl_play(&radio->txctl, file, n, 1.0);
 	if (rc < 0)
 		radio_err(err, len, "TX: '%s' not queued (%s)", file, strerror(-rc));
 	else
@@ -1116,7 +1127,7 @@ int radio_tx_schedule(radio_t *radio, const char *when, double seconds, const ch
 	}
 	/* the wall clock once: from now in samples sent */
 	at = radio->txctl.st.now + (int64_t)llround(in * radio->signal_samplerate);
-	rc = txctl_schedule(&radio->txctl, at, (int64_t)llround(seconds * radio->signal_samplerate), file, n);
+	rc = txctl_schedule(&radio->txctl, at, (int64_t)llround(seconds * radio->signal_samplerate), file, n, 1.0);
 	if (rc < 0)
 		radio_err(err, len, "TX schedule: not queued (%s)", strerror(-rc));
 	else
@@ -2151,6 +2162,7 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 {
 	int rc = -EINVAL;
 	double clip_level = 1.0;  /* clipper threshold, reduced for pilot/RDS headroom */
+	double volume_given;	/* -v as given (two-way: no broadcast volume scaling) */
 
 	/* 
 	 * FM COMPOSITE MODULATION BUDGET -- Zero Over-Deviation Design
@@ -2181,6 +2193,7 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 	 *   50us: G(1kHz)=1.046, G(5kHz)=2.62, G(15kHz)=7.13
 	 *   75us: G(1kHz)=1.097, G(5kHz)=3.75, G(15kHz)=10.5
 	 */
+	volume_given = volume;
 	{
 		double pilot_level = 0.0;
 		double rds_level = 0.0;
@@ -2276,6 +2289,7 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 		radio_opts_init(&radio->opts);
 	radio->buffer_size = buffer_size;
 	radio->volume = volume;
+	radio->volume_given = volume_given;
 	radio->clip_level = clip_level;
 	radio->stereo = stereo;
 	radio->rx_input_snr_db = -1.0;
@@ -2328,6 +2342,35 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 		LOGP(DRADIO, LOGL_ERROR, "Wrong modulation, please fix!\n");
 		goto error;
 	}
+
+	/* the audio level convention (radio.h): two-way for walkie-talkies (NFM, narrow AM, SSB),
+	 * full scale for FM broadcast and wide AM (until AM broadcast's standard is checked) */
+	if (radio->opts.audio_level == RADIO_LEVEL_TWO_WAY)
+		radio->two_way = 1;
+	else if (radio->opts.audio_level == RADIO_LEVEL_FULL_SCALE)
+		radio->two_way = 0;
+	else if (modulation == MODULATION_FM)
+		radio->two_way = (deviation < RADIO_TWO_WAY_MAX_DEV && !stereo && !rds && !rds2 && !sca_67k && !sca_92k);
+	else if (modulation == MODULATION_AM_DSB)
+		radio->two_way = (bandwidth <= RADIO_TWO_WAY_MAX_AM_BW);
+	else
+		radio->two_way = 1;	/* SSB */
+	/* two-way: the TX filter is 1 at 1 kHz already, the scaler keeps the headroom: the volume as
+	 * given (not broadcast's scaling by the pre-emphasis at 1 kHz: -0.4 dB at 50 us) */
+	if (radio->two_way)
+		radio->volume = radio->volume_given;
+	radio->tx_level_gain = radio->two_way ? RADIO_REF_FRACTION / RADIO_REF_LEVEL : 1.0;
+	radio->tx_live_gain = radio->tx_level_gain;
+	radio->tx_item_gain = 1.0;
+	if (radio->two_way && (modulation == MODULATION_AM_USB || modulation == MODULATION_AM_LSB))
+		radio->rx_level_gain = 1.0;	/* SSB RX: no carrier to refer to - its level control comes next */
+	else if (radio->two_way)
+		radio->rx_level_gain = RADIO_REF_LEVEL / RADIO_REF_FRACTION;
+	else
+		radio->rx_level_gain = (modulation == MODULATION_FM) ? RX_FM_OUTPUT_LEVEL : 1.0;
+	LOGP(DRADIO, LOGL_NOTICE, "Audio level: %s\n", radio->two_way ?
+	     "two-way (1 kHz at -19 dBFS = -16 dBm0 is 60 % of the rated deviation / modulation; the rated at -14.6 dBFS, both ways)" :
+	     (modulation == MODULATION_FM) ? "full scale (0 dBFS = the rated deviation on TX, -6 dBFS on RX)" : "full scale (0 dBFS = 100 % both ways)");
 
 	/* Derive RF bandwidth and required sample rate from baseband_extent */
 	radio->rf_bandwidth = 2.0 * radio->baseband_extent;
@@ -2567,11 +2610,6 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 		rc_off.on = 0;
 		msgrec_apply(&radio->rx_rec, &rc_off);
 	}
-	for (int i = 0; i < radio->opts.tx_start_n; i++) {
-		rc = radio_tx_queue_text(radio, radio->opts.tx_start[i], NULL, 0);
-		if (rc < 0)
-			goto error;
-	}
 	if (radio_sends(radio)) {
 		if (radio->opts.tx_ctl.always)
 			LOGP(DRADIO, LOGL_NOTICE, "TX: the carrier on all the time (--tx-always)\n");
@@ -2710,6 +2748,35 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 			init_emphasis(&radio->fm_emphasis_rx[0], radio->signal_samplerate, timeconstant2cutoff(time_constant_us), DC_CUTOFF, radio->audio_bandwidth);
 			if (radio->stereo) {
 				init_emphasis(&radio->fm_emphasis_rx[1], radio->signal_samplerate, timeconstant2cutoff(time_constant_us), DC_CUTOFF, radio->audio_bandwidth);
+			}
+		}
+		/* two-way: the de-emphasis at 1 kHz taken out (the fast one is 1 at DC: -0.4 dB at
+		 * 1 kHz for 50 us), so the reference comes back at its level; measured on a copy */
+		if (radio->two_way) {
+			int n = (int)(radio->signal_samplerate * 0.2), k;
+			sample_t *t = malloc(sizeof(*t) * n);
+			double peak = 0.0;
+
+			if (t) {
+				for (k = 0; k < n; k++)
+					t[k] = sin(2.0 * M_PI * 1000.0 * k / radio->signal_samplerate);
+				if (fm_fast_math_enabled()) {
+					emphasis_fast_t e = radio->fm_emphasis_fast_rx[0];
+
+					de_emphasis_fast(&e, t, n);
+				} else {
+					emphasis_t e = radio->fm_emphasis_rx[0];
+
+					de_emphasis(&e, t, n);
+				}
+				for (k = n / 2; k < n; k++)
+					if (fabs(t[k]) > peak)
+						peak = fabs(t[k]);
+				free(t);
+				if (peak > 0.1) {
+					radio->rx_level_gain /= peak;
+					LOGP(DRADIO, LOGL_INFO, "Two-way: the de-emphasis is %+.2f dB at 1 kHz, taken out\n", 20.0 * log10(peak));
+				}
 			}
 		}
 	}
@@ -2897,7 +2964,60 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 	default:
 		break;
 	}
-	
+
+	/* two-way AM / SSB: the TX band limit (one pole: -0.46 dB at 1 kHz for 3 kHz) taken out at
+	 * 1 kHz, so the reference gives 60 %; one pole never overshoots: the peaks stay within the
+	 * scaler's limit. Measured on a copy. */
+	if (radio->two_way && radio->modulation != MODULATION_FM) {
+		int n = (int)(radio->signal_samplerate * 0.2), k;
+		sample_t *t = malloc(sizeof(*t) * n);
+		iir_filter_t f = radio->tx_am_bw_limit;
+		double peak = 0.0;
+
+		if (t) {
+			for (k = 0; k < n; k++)
+				t[k] = sin(2.0 * M_PI * 1000.0 * k / radio->signal_samplerate);
+			iir_process(&f, t, n);
+			for (k = n / 2; k < n; k++)
+				if (fabs(t[k]) > peak)
+					peak = fabs(t[k]);
+			free(t);
+			if (peak > 0.1) {
+				radio->tx_level_gain /= peak;
+				radio->tx_live_gain /= peak;
+				LOGP(DRADIO, LOGL_INFO, "Two-way: the TX band limit is %+.2f dB at 1 kHz, taken out\n", 20.0 * log10(peak));
+			}
+		}
+	}
+	/* two-way AM: the envelope demodulator's gain at 1 kHz (its I/Q and carrier filters: +0.5 dB
+	 * at 3 kHz) taken out: 60 % AM of 1 kHz through a copy, its output against 0.6 */
+	if (radio->two_way && radio->modulation == MODULATION_AM_DSB) {
+		int n = (int)(radio->signal_samplerate * 0.5), k;
+		sample_t *a = malloc(sizeof(*a) * n * 4);
+		float *bb = malloc(sizeof(*bb) * n * 2);
+		am_demod_t d = radio->am_demod;
+		double re = 0.0, im = 0.0, amp;
+
+		if (a && bb) {
+			for (k = 0; k < n; k++) {
+				bb[2 * k] = 0.5 * (1.0 + 0.6 * sin(2.0 * M_PI * 1000.0 * k / radio->signal_samplerate));
+				bb[2 * k + 1] = 0.0;
+			}
+			am_demodulate_complex(&d, a, n, bb, a + n, a + 2 * n, a + 3 * n);
+			for (k = n / 2; k < n; k++) {
+				re += a[k] * cos(2.0 * M_PI * 1000.0 * k / radio->signal_samplerate);
+				im += a[k] * sin(2.0 * M_PI * 1000.0 * k / radio->signal_samplerate);
+			}
+			amp = 2.0 * sqrt(re * re + im * im) / (n - n / 2) / 0.6;
+			if (amp > 0.1) {
+				radio->rx_level_gain /= amp;
+				LOGP(DRADIO, LOGL_INFO, "Two-way: the AM demodulator is %+.2f dB at 1 kHz, taken out\n", 20.0 * log10(amp));
+			}
+		}
+		free(a);
+		free(bb);
+	}
+
 	if (radio->tx_audio_mode)
 		LOGP(DRADIO, LOGL_INFO, "Bandwidth of audio source is %.0f Hz.\n", radio->tx_audio_samplerate / 2.0);
 	if (radio->rx_audio_mode)
@@ -2947,14 +3067,42 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 	 * 2 - 100 ms: shorter is better on transients - harpsichord ODG -0.16
 	 * at 2 ms, -0.22 at 10, -0.59 at 100 - longer on bass under limiting -
 	 * products -23.3, -25.2, -28.7 dB) */
+	radio->tx_time_constant_us = (radio->modulation == MODULATION_FM && radio->emphasis) ? time_constant_us : 0.0;
 	if (radio->modulation == MODULATION_FM && radio->tx_audio_mode) {
-		radio->tx_fir = radio_txf_create(radio->tx_audio_samplerate, radio->emphasis ? time_constant_us : 0.0, radio->audio_bandwidth);
+		radio->tx_fir = radio_txf_create(radio->tx_audio_samplerate, radio->tx_time_constant_us, radio->audio_bandwidth);
 		radio->tx_lim = radio_txlim_create(radio->tx_audio_samplerate, radio->clip_level * 0.98, 0.010);
 		if (!radio->tx_fir || !radio->tx_lim) {
 			LOGP(DRADIO, LOGL_ERROR, "No memory!!\n");
 			rc = -ENOMEM;
 			goto error;
 		}
+	}
+	/* two-way (FM, AM, SSB): the scaler instead of the limiter - the same look-ahead true-peak
+	 * gain, slow back up (no gain riding on speech), at the signal rate after the upsampling
+	 * (nothing after it can overshoot), before the clip (never acts) and the CTCSS / DCS (its
+	 * target leaves their share, radio_tx()) */
+	if (radio->two_way && radio->tx_audio_mode) {
+		radio->tx_scaler = radio_txlim_create(radio->signal_samplerate, RADIO_SCALER_TARGET, RADIO_SCALER_RELEASE_S);
+		if (!radio->tx_scaler) {
+			LOGP(DRADIO, LOGL_ERROR, "No memory!!\n");
+			rc = -ENOMEM;
+			goto error;
+		}
+	}
+
+	/* the live source two-way: the test tone at the reference (60 %), the test signal as it is
+	 * (in deviation units); files and sound cards at the level convention, the scaler keeps
+	 * them within the limit (no clipping); then the start's queue */
+	if (radio->two_way) {
+		if (radio->tx_audio_mode == AUDIO_MODE_TESTTONE)
+			radio->tx_live_gain = RADIO_REF_FRACTION;
+		else if (radio->tx_audio_mode == AUDIO_MODE_TESTSIG)
+			radio->tx_live_gain = 1.0;
+	}
+	for (int i = 0; i < radio->opts.tx_start_n; i++) {
+		rc = radio_tx_queue_text(radio, radio->opts.tx_start[i], NULL, 0);
+		if (rc < 0)
+			goto error;
 	}
 
 	/* signal buffers - separate TX and RX to prevent any potential race conditions */
@@ -3012,9 +3160,14 @@ void radio_exit(radio_t *radio)
 		wave_destroy_playback(&radio->tx_item_play);
 		radio->tx_item_open = 0;
 	}
-	if (radio->tx_lim && (radio->tx_lim->limited || radio->tx_clipper_hits || radio->tx_mpx_clipped))
+	if (radio->tx_scaler)
+		LOGP(DRADIO, LOGL_NOTICE, "TX two-way: scaler %ld samples below gain 1 (least %.3f), clipper %ld samples, multiplex limit %ld\n",
+		     radio->tx_scaler->limited, radio->tx_scaler->g_min, radio->tx_clipper_hits, radio->tx_mpx_clipped);
+	else if (radio->tx_lim && (radio->tx_lim->limited || radio->tx_clipper_hits || radio->tx_mpx_clipped))
 		LOGP(DRADIO, LOGL_NOTICE, "FM TX: limiter %ld samples below gain 1 (least %.3f), clipper %ld samples, multiplex limit %ld\n",
 		     radio->tx_lim->limited, radio->tx_lim->g_min, radio->tx_clipper_hits, radio->tx_mpx_clipped);
+	free(radio->tx_scaler);
+	radio->tx_scaler = NULL;
 	free(radio->tx_fir);
 	radio->tx_fir = NULL;
 	free(radio->tx_lim);
@@ -3278,8 +3431,10 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 			LOGP(DRADIO, LOGL_ERROR, "TX: '%s' cannot be played now: left out\n", ko.name);
 			txctl_file_failed(&radio->txctl);
 			ko.src = TXCTL_SRC_NONE;
-		} else
+		} else {
 			radio->tx_item_open = 1;
+			radio->tx_item_gain = ko.file_gain;
+		}
 	}
 	if (ko.keyup && radio->modulation == MODULATION_FM)
 		subaud_enc_reset(&radio->tx_subaud);	/* a new transmission: the tone / code from its start */
@@ -3446,6 +3601,17 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 		memset(audio_samples[0], 0, sizeof(sample_t) * audio_num);
 		memset(audio_samples[1], 0, sizeof(sample_t) * audio_num);
 	}
+	/* the level convention (radio.h): the audio in deviation units (1.0 = rated) */
+	{
+		double g = (ko.src == TXCTL_SRC_FILE) ? radio->tx_level_gain * radio->tx_item_gain :
+			   (ko.src == TXCTL_SRC_LIVE) ? radio->tx_live_gain : 1.0;
+
+		if (g != 1.0)
+			for (i = 0; i < audio_num; i++) {
+				audio_samples[0][i] *= g;
+				audio_samples[1][i] *= g;
+			}
+	}
 
 #if 0 /* TX debug: boundary pop detection */
 	/* === TX DEBUG: Check EVERY call for inter-block boundary pops === */
@@ -3597,7 +3763,9 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 				compress_audio(&radio->fm_compandor_state, audio_samples[1], audio_num);
 		}
 		radio_txf_process(radio->tx_fir, audio_samples[0], radio->stereo ? audio_samples[1] : NULL, audio_num);
-		radio_txlim_process(radio->tx_lim, audio_samples[0], radio->stereo ? audio_samples[1] : NULL, audio_num);
+		/* two-way: the scaler instead, at the signal rate (below) */
+		if (!radio->tx_scaler)
+			radio_txlim_process(radio->tx_lim, audio_samples[0], radio->stereo ? audio_samples[1] : NULL, audio_num);
 	}
 
 #if 0 /* TX debug: Stage 3 */
@@ -3619,6 +3787,24 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 			samplerate_upsample(&radio->tx_resampler[1], audio_samples[1], audio_num, signal_samples[1], signal_num);
 	}
 
+	/* two-way: the scaler (radio.h) on what is modulated, its limit the rated deviation less the
+	 * CTCSS / DCS share, or 100 % AM / the SSB peak: the clips after it never act */
+	if (radio->tx_scaler) {
+		double lim = (radio->modulation == MODULATION_FM) ? radio->clip_level : 1.0;
+
+		if (radio->modulation == MODULATION_FM) {
+			subaud_enc_cfg_t sc;
+			subaud_enc_status_t ss;
+
+			subaud_enc_get_cfg(&radio->tx_subaud, &sc);
+			subaud_enc_get_status(&radio->tx_subaud, &ss);
+			if (ss.mode != SUBAUD_OFF && ss.tail != 2)
+				lim -= sc.level_hz / radio->fm_deviation;
+		}
+		radio->tx_scaler->target = lim * RADIO_SCALER_TARGET;
+		radio_txlim_process(radio->tx_scaler, signal_samples[0], NULL, signal_num);
+	}
+
 	/* prepare baseband; the carrier off ramps down in this block (the modulator's ramp) */
 	memset(baseband, 0, sizeof(float) * 2 * signal_num);
 	memset(signal_power, ko.carrier ? 1 : 0, signal_num);
@@ -3638,7 +3824,7 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 		 * audio rate (radio.h); the clipper stays as a guard, counted
 		 * (the limiter leaves it nothing) */
 		for (i = 0; i < signal_num; i++)
-			if (fabs(signal_samples[0][i]) > radio->clip_level)
+			if (fabs(signal_samples[0][i]) > RADIO_CLIP_KNEE(radio))
 				radio->tx_clipper_hits++;
 		clipper_process(signal_samples[0], signal_num);
 
@@ -3807,7 +3993,10 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 		/* Apply compandor (audio compressor) if enabled - before clipping */
 		if (radio->am_compandor)
 			compress_audio(&radio->am_compandor_state, signal_samples[0], signal_num);
-		/* also clip to prevent overshooting after audio filtering */
+		/* also clip to prevent overshooting after audio filtering (counted) */
+		for (i = 0; i < signal_num; i++)
+			if (fabs(signal_samples[0][i]) > RADIO_CLIP_KNEE(radio))
+				radio->tx_clipper_hits++;
 		clipper_process(signal_samples[0], signal_num);
 		iir_process(&radio->tx_am_bw_limit, signal_samples[0], signal_num);
 		/* Debug: show peak audio level going into AM modulator */
@@ -3825,13 +4014,19 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 		am_modulate_complex(&radio->am_mod, signal_samples[0], signal_power, signal_num, baseband);
 		break;
 	case MODULATION_AM_USB:
-		/* also clip to prevent overshooting after audio filtering */
+		/* also clip to prevent overshooting after audio filtering (counted) */
+		for (i = 0; i < signal_num; i++)
+			if (fabs(signal_samples[0][i]) > RADIO_CLIP_KNEE(radio))
+				radio->tx_clipper_hits++;
 		clipper_process(signal_samples[0], signal_num);
 		iir_process(&radio->tx_am_bw_limit, signal_samples[0], signal_num);
 		am_modulate_ssb(&radio->am_mod, signal_samples[0], signal_power, signal_num, baseband, 1);
 		break;
 	case MODULATION_AM_LSB:
-		/* also clip to prevent overshooting after audio filtering */
+		/* also clip to prevent overshooting after audio filtering (counted) */
+		for (i = 0; i < signal_num; i++)
+			if (fabs(signal_samples[0][i]) > RADIO_CLIP_KNEE(radio))
+				radio->tx_clipper_hits++;
 		clipper_process(signal_samples[0], signal_num);
 		iir_process(&radio->tx_am_bw_limit, signal_samples[0], signal_num);
 		am_modulate_ssb(&radio->am_mod, signal_samples[0], signal_power, signal_num, baseband, 0);
@@ -4510,15 +4705,16 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 			samples[1][i] = samples[0][i];
 	}
 
-	/* FM output level: a channel at the full deviation (75 kHz) is -6 dBFS,
-	 * mono and stereo alike - stations over-modulate (101.5 MHz: +2.7 dB
-	 * peaks over 75 kHz in 140 s), the file or stream must not clip */
-	if (radio->modulation == MODULATION_FM) {
+	/* the output level (radio.h): broadcast FM at the full deviation (75 kHz) -6 dBFS, mono
+	 * and stereo alike - stations over-modulate (101.5 MHz: +2.7 dB peaks over 75 kHz in
+	 * 140 s), the file or stream must not clip; two-way the rated at -14.6 dBFS, the same as
+	 * TX (a received WAV sent again gives what was received) */
+	if (radio->rx_level_gain != 1.0) {
 		for (i = 0; i < audio_num; i++)
-			samples[0][i] *= RX_FM_OUTPUT_LEVEL;
+			samples[0][i] *= radio->rx_level_gain;
 		if (radio->rx_audio_channels == 2) {
 			for (i = 0; i < audio_num; i++)
-				samples[1][i] *= RX_FM_OUTPUT_LEVEL;
+				samples[1][i] *= radio->rx_level_gain;
 		}
 	}
 

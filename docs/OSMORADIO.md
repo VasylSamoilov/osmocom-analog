@@ -164,6 +164,39 @@ Live control over rigctl:
   settings.
 - `\rx_record_status` gives the current state.
 
+## Audio levels
+
+`--audio-level auto | two-way | full-scale` (default auto).
+
+**Two-way** is the default for walkie-talkie modes: NFM (deviation below 15 kHz,
+no stereo/RDS/SCA), AM with up to 3.5 kHz audio, and SSB. It uses the same
+telephone level as the network programs (`libsample`: 0 dBm0 = −3 dBFS), in
+both directions:
+
+| In the WAV / sound card | Deviation or modulation |
+|---|---|
+| 1 kHz at −19 dBFS (−16 dBm0, the reference) | 60 % of the rated deviation, or 60 % AM (TIA-603-E standard test modulation) |
+| −14.6 dBFS | the rated deviation / 100 % AM (the limit) |
+
+- A received message's WAV played again goes out at the deviation it was
+  received at (measured: within 0.1 dB at the 99.9 % level).
+- Live audio and files pass a look-ahead scaler at the signal rate. It is a
+  smooth gain: it goes down before a peak would pass the limit and comes back
+  up in 1.5 s, never above 1. Nothing is clipped. Audio that fits passes
+  unchanged.
+- Measured clean: 48 FM runs of ITU P.862 speech (8 and 48 kHz, CTCSS/DCS,
+  with and without pre-emphasis), plus AM and USB. The clipper and the
+  multiplex limit counted 0 samples (the exit log line
+  `TX two-way: scaler ...`).
+- At 1 kHz the pre-emphasis and de-emphasis, the AM band limit and the AM
+  demodulator are each taken out, so the reference comes back at −19.0 dBFS.
+- SSB receive still has no level reference: it has no carrier, and its level
+  control is still to come.
+
+**Full scale** is the default for FM broadcast (its own calibration) and wider
+AM (to be checked against the AM broadcast standard). Transmit: 0 dBFS = the
+rated deviation or 100 % AM. Receive: FM at −6 dBFS, AM at 0 dBFS.
+
 ## Key Options
 
 | Option | Description |

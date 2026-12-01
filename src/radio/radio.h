@@ -16,6 +16,20 @@
 
 #define RADIO_TX_START_MAX	32	/* --tx-play / --tx-schedule items at the start */
 
+/* The audio level convention (--audio-level).
+ * Two-way (walkie-talkies: NFM up to 15 kHz deviation, AM up to 3.5 kHz audio): the telephone
+ * level of the network programs (libsample: 0 dBm0 = -3 dBFS); the 1 kHz reference at -16 dBm0
+ * (-19 dBFS) is 60 % of the rated deviation or 60 % AM (TIA-603-E's standard test modulation);
+ * the rated deviation / 100 % AM at -14.6 dBFS, the same both ways: a received WAV sent again
+ * gives what was received. Live audio and files pass a look-ahead scaler: a smooth gain, down
+ * before a peak would pass the limit, back up slowly, never above 1 (no clipping; what fits
+ * passes as it is).
+ * Full scale (FM broadcast, its own calibration; wider AM until its standard is checked):
+ * 0 dBFS = the rated deviation / 100 % AM on TX; RX FM at -6 dBFS. */
+#define RADIO_LEVEL_AUTO	0
+#define RADIO_LEVEL_TWO_WAY	1
+#define RADIO_LEVEL_FULL_SCALE	2
+
 /* --polyphase-resampler: libchannels' rational resampler (resamp.c), both audio channels in
  * one (left as I, right as Q); what one input gives beyond what a call takes is carried to the
  * next, so a call gives exactly the number of samples asked for */
@@ -177,6 +191,7 @@ typedef struct radio_opts {
 	 * pattern; the items queued at the start ("play <file>" / "schedule <when>,<s>[,<file>]") */
 	txctl_cfg_t	tx_ctl;
 	msgrec_cfg_t	rx_rec;
+	int		audio_level;		/* --audio-level: RADIO_LEVEL_AUTO, _TWO_WAY, _FULL_SCALE */
 	const char	*tx_start[RADIO_TX_START_MAX];
 	int		tx_start_n;
 } radio_opts_t;
@@ -236,6 +251,15 @@ typedef struct radio {
 	int64_t		tx_on_at;		/* keyed at (samples sent) */
 	wave_play_t	tx_item_play;
 	int		tx_item_open;
+	double		tx_item_gain;		/* the file playing: its scaler */
+	/* the audio level convention (RADIO_LEVEL_*) */
+	int		two_way;
+	double		tx_level_gain;		/* audio -> deviation units (1.0 = rated) */
+	radio_txlim_t	*tx_scaler;		/* the look-ahead scaler at the signal rate (NULL: none) */
+	double		tx_live_gain;		/* the live source's: the level gain, its scaler (-r) */
+	double		rx_level_gain;		/* deviation units -> audio */
+	double		tx_time_constant_us;	/* the pre-emphasis in use (0: none) */
+	double		volume_given;		/* -v as given */
 	/* the received messages: one per opening of the squelch (CTCSS / DCS for now) */
 	msgrec_t	rx_rec;
 	int		rx_rec_active;		/* the squelch open: a message is being recorded */
