@@ -2742,6 +2742,16 @@ typedef struct rds_decoder {
 	float		sym_rel[64];
 	double		sym_mean;		/* running mean of the symbol strength */
 	int		pending_flip;		/* the last symbol of the block before was flipped: so is this block's first bit */
+	/* Clock slip by one bit (EN 50067 M.2.1.5.1): a lost block A is
+	 * looked for one bit earlier and one bit later, with the PI known */
+	uint32_t	reg_prev;		/* shift_reg one bit ago (a block that ended a bit early) */
+	uint16_t	slip_pi;		/* the PI of the last block A received exactly */
+	int		slip_pi_known;
+	int		slip_wait;		/* block A lost: one more bit to see it a bit late */
+	int		slip_wait_valid;	/* ... its syndrome and offset as lost, if not */
+	uint16_t	slip_wait_offset;
+	int		slip_wait_wrong;
+	long		slips;			/* clock slips corrected */
 	int		nb_ok;                 /* Valid blocks in current group */
 	int		nb_unsync;             /* Consecutive groups with no valid blocks */
 
