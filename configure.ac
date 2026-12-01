@@ -149,6 +149,7 @@ AC_CONFIG_FILES([src/liblogging/Makefile
     src/libsettings/Makefile
     src/libtxctl/Makefile
     src/libmsgrec/Makefile
+    src/libfmsql/Makefile
     src/recalibrate/Makefile
     src/osmoconvert/Makefile
     src/sdrbackend/Makefile
