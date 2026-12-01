@@ -272,7 +272,8 @@ void sdr_config_print_help(void)
 	printf("        (default = %.2f)\n", sdr_config->rpitx_ratio);
 	printf("    --sdr-rpitx-drive <0..7>\n");
 	printf("        GPIO4 drive level, 0 = 2 mA .. 7 = 16 mA. Less for a receiver next\n");
-	printf("        to the Pi; the pin still switches fully, so it is a coarse step.\n");
+	printf("        to the Pi; the pin still switches fully, so it is a coarse step\n");
+	printf("        (measured: 0 = -16 dB, 1 = -10 dB relative to 7).\n");
 	printf("        (default = %d)\n", sdr_config->rpitx_drive);
 #endif
 #ifdef HAVE_RTLSDR
