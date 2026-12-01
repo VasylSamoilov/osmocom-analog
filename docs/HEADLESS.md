@@ -123,8 +123,8 @@ same:
 - Test peer: own program, or an answer mode inside the app (step 2)?
 - Call phone: contribute to `osmo-cc-alsa-endpoint` (upstream), or our own
   console program?
-- Status interface: own socket, or Osmo-CC messages of a new kind? Osmo-CC
-  carries calls only; the panel's data is not calls.
+- Status interface: **decided (user, 2026-12-01): its own socket, never over
+  Osmo-CC.** Osmo-CC carries calls only; the panel's data is not calls.
 - Several apps on one machine: with default ports the apps pair with each
   other. Tried: two headless POCSAG apps took 4200 and 4201 and attached to
   each other as peers, so NMT next to POCSAG would hand its calls to the
