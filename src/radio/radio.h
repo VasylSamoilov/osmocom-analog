@@ -14,6 +14,7 @@
 #include "../libtxctl/txctl.h"
 #include "../libmsgrec/msgrec.h"
 #include "../libfmsql/fmsql.h"
+#include "../libamsql/amsql.h"
 
 #define RADIO_TX_START_MAX	32	/* --tx-play / --tx-schedule items at the start */
 
@@ -194,6 +195,7 @@ typedef struct radio_opts {
 	msgrec_cfg_t	rx_rec;
 	int		audio_level;		/* --audio-level: RADIO_LEVEL_AUTO, _TWO_WAY, _FULL_SCALE */
 	fmsql_cfg_t	rx_sql;			/* --rx-squelch: the FM noise squelch */
+	amsql_cfg_t	rx_amsql;		/* --rx-am-squelch: the AM carrier squelch */
 	const char	*tx_start[RADIO_TX_START_MAX];
 	int		tx_start_n;
 } radio_opts_t;
@@ -273,6 +275,13 @@ typedef struct radio {
 	unsigned long	rx_sql_seq;		/* its status logged up to this change */
 	int		rx_sql_was_open;
 	int		rx_sql_log;		/* samples since its last debug line */
+	/* the AM carrier squelch (libamsql), AM (DSB): its gate on the audio */
+	amsql_t		rx_amsql;
+	int		rx_amsql_init;
+	double		rx_amsql_gain;
+	unsigned long	rx_amsql_seq;
+	int		rx_amsql_was_open, rx_amsql_log;
+	int		rx_am_settle;		/* AM RX: samples muted at the start (the carrier estimate settles) */
 	/* the received messages: one per opening of the squelch (CTCSS / DCS or the noise squelch) */
 	msgrec_t	rx_rec;
 	int		rx_rec_active;		/* the squelch open: a message is being recorded */
@@ -436,5 +445,6 @@ void radio_tx_status_line(radio_t *radio, char *buf, size_t len);
 int radio_rx_record_apply(radio_t *radio, const msgrec_cfg_t *c, char *err, size_t len);
 /* the FM noise squelch's settings (refused if it could not be set up) */
 int radio_rx_squelch_apply(radio_t *radio, const fmsql_cfg_t *c, char *err, size_t len);
+int radio_rx_am_squelch_apply(radio_t *radio, const amsql_cfg_t *c, char *err, size_t len);
 void radio_rx_record_status_line(radio_t *radio, char *buf, size_t len);
 

@@ -590,6 +590,11 @@ static void print_help(const char *arg0)
 	printf("        decoder starts anew when the carrier goes. Messages (--rx-record) are\n");
 	printf("        cut by it without a tone. Off by default. Noise alone reads up to\n");
 	printf("        about 6.4 dB: below 8 dB it may open on noise.\n");
+	printf("        AM (DSB): the carrier squelch, the number its carrier-to-noise in\n");
+	printf("        the channel (dB): the carrier against the noise beside the channel.\n");
+	printf("    --rx-am-squelch <name>=<value>[,...]\n");
+	printf("        The AM carrier squelch by settings:\n");
+	settings_help(amsql_settings, "      ");
 	printf("    --rx-squelch <name>=<value>[,...]\n");
 	printf("        The same by settings (live: rigctl \\set_squelch, \\get_squelch):\n");
 	settings_help(fmsql_settings, "      ");
@@ -978,6 +983,7 @@ static void print_help(const char *arg0)
 #define OPT_AUDIO_LEVEL		1157
 #define OPT_RX_SQUELCH		1158
 #define OPT_SQUELCH		1159
+#define OPT_RX_AM_SQUELCH	1160
 
 /* The station kinds (the modulation) an option belongs to
  * (docs/RADIO-STATIONS.md): a default (config file, before the first -f)
@@ -1059,7 +1065,8 @@ static void add_options(void)
 	opt(OPT_RX_RECORD, "rx-record", 1, KIND_FM);
 	opt(OPT_AUDIO_LEVEL, "audio-level", 1, KIND_ALL);
 	opt(OPT_RX_SQUELCH, "rx-squelch", 1, KIND_FM);
-	opt(OPT_SQUELCH, "squelch", 1, KIND_FM);
+	opt(OPT_SQUELCH, "squelch", 1, KIND_FM | KIND_AM);
+	opt(OPT_RX_AM_SQUELCH, "rx-am-squelch", 1, KIND_AM);
 	opt('w', "rx-wave-file", 1, KIND_ALL);
 	opt('a', "audio-device", 1, KIND_ALL);
 	opt('M', "modulation", 1, KIND_ALL);
@@ -1348,8 +1355,20 @@ static int handle_options(int short_option, int argi, char **argv)
 				 (atof(argv[argi]) > 3.0) ? atof(argv[argi]) - 3.0 : 0.0);
 		if (settings_parse_list(fmsql_settings, &st->radio_opts.rx_sql, list, option_notice) < 0)
 			return -EINVAL;
+		/* AM: the carrier squelch at this carrier-to-noise (the mode named carrier) */
+		if (!strcasecmp(argv[argi], "off"))
+			snprintf(list, sizeof(list), "mode=off");
+		else
+			snprintf(list, sizeof(list), "mode=carrier,close=0,open=%s,close=%.1f", argv[argi],
+				 (atof(argv[argi]) > 3.0) ? atof(argv[argi]) - 3.0 : 0.0);
+		if (settings_parse_list(amsql_settings, &st->radio_opts.rx_amsql, list, option_notice) < 0)
+			return -EINVAL;
 		break;
 	}
+	case OPT_RX_AM_SQUELCH:
+		if (settings_parse_list(amsql_settings, &st->radio_opts.rx_amsql, argv[argi], option_notice) < 0)
+			return -EINVAL;
+		break;
 	case OPT_AUDIO_LEVEL:
 		if (!strcasecmp(argv[argi], "auto"))
 			st->radio_opts.audio_level = RADIO_LEVEL_AUTO;
