@@ -2750,9 +2750,18 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 				init_emphasis(&radio->fm_emphasis_rx[1], radio->signal_samplerate, timeconstant2cutoff(time_constant_us), DC_CUTOFF, radio->audio_bandwidth);
 			}
 		}
-		/* two-way: the de-emphasis at 1 kHz taken out (the fast one is 1 at DC: -0.4 dB at
-		 * 1 kHz for 50 us), so the reference comes back at its level; measured on a copy */
-		if (radio->two_way) {
+	}
+	/* two-way FM RX: the audio band (-B), 8th order; its 1 kHz gain is taken out below with the
+	 * de-emphasis' */
+	if (radio->two_way && radio->modulation == MODULATION_FM && !radio->stereo) {
+		iir_lowpass_init(&radio->rx_audio_lp, radio->audio_bandwidth, radio->signal_samplerate, 4);
+		radio->rx_audio_lp_on = 1;
+	}
+	if (radio->two_way && radio->modulation == MODULATION_FM) {
+		/* two-way: the de-emphasis and the audio band at 1 kHz taken out (the fast one is 1 at
+		 * DC: -0.4 dB at 1 kHz for 50 us), so the reference comes back at its level; measured
+		 * on a copy */
+		{
 			int n = (int)(radio->signal_samplerate * 0.2), k;
 			sample_t *t = malloc(sizeof(*t) * n);
 			double peak = 0.0;
@@ -2760,14 +2769,19 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 			if (t) {
 				for (k = 0; k < n; k++)
 					t[k] = sin(2.0 * M_PI * 1000.0 * k / radio->signal_samplerate);
-				if (fm_fast_math_enabled()) {
+				if (radio->emphasis && fm_fast_math_enabled()) {
 					emphasis_fast_t e = radio->fm_emphasis_fast_rx[0];
 
 					de_emphasis_fast(&e, t, n);
-				} else {
+				} else if (radio->emphasis) {
 					emphasis_t e = radio->fm_emphasis_rx[0];
 
 					de_emphasis(&e, t, n);
+				}
+				if (radio->rx_audio_lp_on) {
+					iir_filter_t f = radio->rx_audio_lp;
+
+					iir_process(&f, t, n);
 				}
 				for (k = n / 2; k < n; k++)
 					if (fabs(t[k]) > peak)
@@ -2775,7 +2789,7 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 				free(t);
 				if (peak > 0.1) {
 					radio->rx_level_gain /= peak;
-					LOGP(DRADIO, LOGL_INFO, "Two-way: the de-emphasis is %+.2f dB at 1 kHz, taken out\n", 20.0 * log10(peak));
+					LOGP(DRADIO, LOGL_INFO, "Two-way: the de-emphasis and audio band are %+.2f dB at 1 kHz, taken out\n", 20.0 * log10(peak));
 				}
 			}
 		}
@@ -4517,6 +4531,10 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 				}
 			}
 		}
+		/* two-way: the audio band only (above it the discriminator's noise rises with f^2:
+		 * 4 - 8 kHz was louder than all the noise in the band) */
+		if (radio->rx_audio_lp_on)
+			iir_process(&radio->rx_audio_lp, samples[0], signal_num);
 		/* DEBUG: Track levels after de-emphasis */
 #ifdef AUDIO_DEBUG
 		audio_debug_stage(&g_rx_debug, RX_STAGE_DEEMPHASIS, samples[0], signal_num);
