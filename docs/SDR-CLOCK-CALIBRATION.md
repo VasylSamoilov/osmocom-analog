@@ -1250,6 +1250,36 @@ be used for any transmitter that doesn't have a receiver or range or some pairs"
   apply the ppm when they tune, right after opening.
 - Tests: unit test of the store (write, read, sign, history, precedence, sudo home); on the B210:
   recalibrate -> file -> osmoradio picks it up.
+- **History limit:** the newest 100 entries per device; older ones dropped when one is added
+  (rewritten beside the file and renamed over it). Comments stay.
+- **Default bands:** `recalibrate` searches every GSM and LTE band the SDR reaches (`--band all`;
+  a user need not know their bands); with `--arfcn` GSM-900. It stops after 3 agreeing towers.
+
+**Done and measured (2026-12-01), RTL-SDR (R820T, generic serial) on the Pi 4, GSM-900, gain 40:**
+
+- Identity: the generic serial `00000001` -> USB port `1-1.4`, file `rtl-usb-1-1.4`, the notice
+  how to give it a serial. The Pi's kernel DVB driver held the stick: unloaded and blacklisted
+  (`/etc/modprobe.d/blacklist-rtl-dvb.conf`, as on the PC).
+- The store applied and composed right: run 1 (nothing stored) -1.682 ppm, stored; run 2 applied
+  -1.682 and measured a residual of +0.178 -> -1.504 absolute (not doubled), not stored (a tower
+  disagreed); run 3 residual +0.377 -> -1.305, stored.
+- **Warm-up drift:** the stick, plugged in cold, went -1.68 -> -1.50 -> -1.31 -> ~-0.2 -> +0.17 ppm
+  in 15 minutes (1.85 ppm); runs during the fastest drift had towers disagree and were not stored
+  (the check does what it is for). Calibrate an RTL after 15 - 30 minutes of running.
+- Time: GSM-900 alone 20 s; `--band all` (34 bands out of the RTL's 24 - 1766 MHz skipped, GSM
+  first, then LTE) 92 s to 4 agreeing towers (spread 0.062 ppm), but 588 s once: GSM agreed after
+  33 s, then 322 LTE tries (mostly on GSM carriers and narrow peaks, "0 confirmed") because
+  towers of both kinds were wanted, and the one LTE tower disagreed (the stick drifting).
+- **So (user: "no signal - move along"):** without `--band` (every band) enough agreeing towers
+  of any kind end the run; both kinds only when bands of both are named. LTE candidates on a
+  confirmed GSM carrier are tried last (GSM and LTE share bands but not frequencies, except
+  GSM-LTE spectrum sharing). A progress line per band at the default verbosity (towers so far,
+  absolute ppm, time). Default run: Pi + RTL 38 s (was 92 - 588 s); B210 18 s, 4 towers at
+  +4.416 ppm (stored +4.446, residual -0.030).
+- **B210 `--full`:** +4.446 ppm, 26 towers agree within 0.072 ppm over GSM-900 and LTE bands 1, 3,
+  7, 8, 40 (0.9 - 2.6 GHz: flat, the crystal), 467 s; stored as `uhd-30AA038`.
+- **Check of the composition (RTL, one tower, back to back):** nothing applied +0.198, stored
+  +0.272 applied -> +0.211 absolute, nothing applied +0.194: within 0.015 ppm.
 
 ### Slice 2: transmitters calibrated by a calibrated receiver (planned after slice 1)
 
