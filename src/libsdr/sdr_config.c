@@ -324,6 +324,16 @@ void sdr_config_print_help(void)
 	printf("        PPM correction for TX device (split mode only).\n");
 	printf("    --sdr-rx-ppm <correction>\n");
 	printf("        PPM correction for RX device (split mode only).\n");
+	printf("    Calibration store: without these, a device's newest stored measurement\n");
+	printf("    (recalibrate stores them) is its correction, logged with its age; the\n");
+	printf("    tuning only. One file per device in ~/.config/osmocom/calibration/\n");
+	printf("    (under sudo the user's; $OSMOCOM_CALIBRATION_DIR), named by its serial,\n");
+	printf("    or its USB port when the serial is not unique.\n");
+	printf("    --sdr-no-calibration\n");
+	printf("        Do not read the calibration store.\n");
+	printf("    --sdr-calibration-id <name>\n");
+	printf("        The device's name in the store, instead of its serial (one device;\n");
+	printf("        not with split TX / RX devices).\n");
 	printf("\nClock monitor (UHD: the device clock against the PC's and NTP's UTC):\n");
 	printf("    --sdr-clock-trim off | dry | on\n");
 	printf("        Steer the TX carrier by the drift against NTP's UTC, very slowly: steps of\n");
@@ -423,6 +433,8 @@ void sdr_config_print_hotkeys(void)
 #define	OPT_SDR_RX_CHAN_FILTER	1568
 #define	OPT_SDR_RX_TOLERANCE	1569
 #define	OPT_SDR_PPM_ACCURACY	1570
+#define	OPT_SDR_NO_CALIBRATION	1572
+#define	OPT_SDR_CALIBRATION_ID	1573
 
 void sdr_config_add_options(void)
 {
@@ -493,6 +505,8 @@ void sdr_config_add_options(void)
 	option_add(OPT_SDR_PPM, "sdr-ppm", 1);
 	option_add(OPT_SDR_TX_PPM, "sdr-tx-ppm", 1);
 	option_add(OPT_SDR_RX_PPM, "sdr-rx-ppm", 1);
+	option_add(OPT_SDR_NO_CALIBRATION, "sdr-no-calibration", 0);
+	option_add(OPT_SDR_CALIBRATION_ID, "sdr-calibration-id", 1);
 	option_add(OPT_SDR_CLOCK_TRIM, "sdr-clock-trim", 1);
 	option_add(OPT_SDR_CLOCK_LOG, "sdr-clock-log", 1);
 	option_add(OPT_SDR_FILTER_BANK, "sdr-filter-bank", 1);
@@ -916,13 +930,26 @@ int sdr_config_handle_options(int short_option, int argi, char **argv)
 		sdr_config->tx_ppm = sdr_config->ppm;
 		sdr_config->rx_ppm = sdr_config->ppm;
 		sdr_config->ppm_given = 1;
+		sdr_config->tx_ppm_given = sdr_config->rx_ppm_given = 1;
 		break;
 	case OPT_SDR_TX_PPM:
 		sdr_config->tx_ppm = atof(argv[argi]);
+		sdr_config->tx_ppm_given = 1;
 		break;
 	case OPT_SDR_RX_PPM:
 		sdr_config->rx_ppm = atof(argv[argi]);
 		sdr_config->ppm_given = 1;
+		sdr_config->rx_ppm_given = 1;
+		break;
+	case OPT_SDR_NO_CALIBRATION:
+		sdr_config->no_calibration = 1;
+		break;
+	case OPT_SDR_CALIBRATION_ID:
+		if (!argv[argi][0]) {
+			fprintf(stderr, "--sdr-calibration-id needs a name\n");
+			return -EINVAL;
+		}
+		sdr_config->calibration_id = options_strdup(argv[argi]);
 		break;
 	case OPT_SDR_CLOCK_TRIM:
 		if (!strcasecmp(argv[argi], "off"))
@@ -1207,6 +1234,12 @@ int sdr_configure(int samplerate)
 				sdr_config->ppm = sdr_config->tx_ppm;
 			sdr_config->tx_device_args = NULL;
 		}
+	}
+
+	/* one name for one device: with split TX / RX devices it would mix their calibrations */
+	if (sdr_config->split_mode && sdr_config->calibration_id) {
+		fprintf(stderr, "--sdr-calibration-id names one device; with split TX / RX devices each is found by its serial (or USB port).\n");
+		return -EINVAL;
 	}
 
 	/* Per-device split options require split_mode */

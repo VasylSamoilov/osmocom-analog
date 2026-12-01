@@ -22,6 +22,7 @@
 #include <unistd.h>
 #include "../liblogging/logging.h"
 #include "sdr_config.h"
+#include "sdr_cal.h"
 #include "rtl_centre.h"
 #include "rtl.h"
 
@@ -256,6 +257,17 @@ int rtl_open(const char *device_args, double frequency, double rate, double gain
 		return -ENOMEM;
 	r_head = r_tail = 0;
 	lost_samples = 0;
+	/* the calibration store: the stick's serial, else its USB port, before
+	 * it is tuned (sdr_cal.h) */
+	{
+		char serial[256] = "", port[64] = "";
+
+		if (L.get_usb_strings(dev, m, p, serial))
+			serial[0] = '\0';
+		if (sdr_cal_serial_generic(serial) && sdr_cal_rtl_port(serial, port, sizeof(port)) < 0)
+			port[0] = '\0';
+		sdr_cal_device("rtl", serial, port, 0, 1);
+	}
 	rx_ppm = sdr_config->rx_ppm;
 	if (L.set_sample_rate(dev, (uint32_t)rate)) {
 		LOGP(DSDR, LOGL_ERROR, "RTL-SDR: rate %.0f S/s refused (225001..300000 or 900001..3200000)\n", rate);
