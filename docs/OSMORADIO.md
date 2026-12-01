@@ -256,9 +256,32 @@ both directions:
 - In two-way FM the receiver passes only the audio band (`-B`, 8th order).
   Above it, the discriminator's noise rises with frequency.
 
-**Full scale** is the default for FM broadcast (its own calibration) and wider
-AM (to be checked against the AM broadcast standard). Transmit: 0 dBFS = the
-rated deviation or 100 % AM. Receive: FM at −6 dBFS, AM at 0 dBFS.
+**AM broadcast** is the default for AM wider than 3.5 kHz audio
+(`--audio-level am-broadcast`). No standard maps dBFS to modulation depth, so
+it joins two standard anchors:
+
+| In the WAV | Modulation | Source |
+|---|---|---|
+| 1 kHz at −18 dBFS (the alignment level) | 30 % (the reference modulation) | EBU R68; NRSC-1-C 8.6.4, IEC 60315-3 |
+| −9 dBFS (the permitted maximum level) | 84 % | ITU-R BS.645 |
+| −7.5 dBFS | 100 % | |
+| −5.6 dBFS | US positive peaks, 125 % | 47 CFR 73.1570 |
+
+- The mapping is the same in both directions.
+- The scaler holds negative peaks at 100 %. Positive peaks are held at 100 %,
+  or up to 125 % with `--am-positive-peak 125`; then the carrier is set lower,
+  so the peak envelope stays in range.
+- Measured:
+  - the reference: 29.9 % sent, back at −18.00 dBFS (also at `-I 0.8`);
+  - full-scale music and loud speech: negative peaks to −98 %, positive to 98 %
+    or 122.5 %, nothing clipped;
+  - a real US station (1390 kHz, Zenodo 3893374, positive peaks to 108 %),
+    8 minutes received: peaks around −4 dBFS, RMS −17 dBFS, nothing clipped
+    except 7 samples where a static impulse reached about +490 % (a noise
+    blanker's job). With 0 dBFS = 100 % it clipped 0.44 % of the samples.
+
+**Full scale** is the default for FM broadcast (its own calibration). Transmit:
+0 dBFS = the rated deviation or 100 % AM. Receive: FM at −6 dBFS, AM at 0 dBFS.
 
 ## Key Options
 
