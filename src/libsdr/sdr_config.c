@@ -64,6 +64,7 @@ void sdr_config_init(void)
 	sdr_config->tune_args = "";
 	sdr_config->timestamps = 1;
 	sdr_config->rpitx_ratio = RPITX_DEFAULT_RATIO;
+	sdr_config->rpitx_drive = RPITX_DEFAULT_DRIVE;
 	sdr_config->rtl_correction = -1;	/* not given: by the librtlsdr version */
 	sdr_config->filter_bank = -1;
 	sdr_config->iq_status = 1;
@@ -259,7 +260,7 @@ void sdr_config_print_help(void)
 	printf("    --sdr-tx-rpitx\n");
 	printf("        Use rpitx driver for TX device (Raspberry Pi GPIO, TX-only)\n");
 	printf("    rpitx notes:\n");
-	printf("        --sdr-tx-gain is the GPIO4 drive level 0..7 (2..16 mA).\n");
+	printf("        --sdr-tx-gain is not used (see --sdr-rpitx-drive).\n");
 	printf("        Sample rate 10000..250000 S/s (192000 measured best for two channels).\n");
 	printf("        One or two FM channels (two are experimental). AM channels only get\n");
 	printf("        the carrier keyed.\n");
@@ -269,6 +270,10 @@ void sdr_config_print_help(void)
 	printf("        channel), second the one that is keyed on and off (traffic/voice):\n");
 	printf("        when the first one keys off, the second one gets a short glitch.\n");
 	printf("        (default = %.2f)\n", sdr_config->rpitx_ratio);
+	printf("    --sdr-rpitx-drive <0..7>\n");
+	printf("        GPIO4 drive level, 0 = 2 mA .. 7 = 16 mA. Less for a receiver next\n");
+	printf("        to the Pi; the pin still switches fully, so it is a coarse step.\n");
+	printf("        (default = %d)\n", sdr_config->rpitx_drive);
 #endif
 #ifdef HAVE_RTLSDR
 	printf("    --sdr-rx-rtl\n");
@@ -396,6 +401,7 @@ void sdr_config_print_hotkeys(void)
 #define	OPT_SDR_RX_PPM		1549
 #ifdef HAVE_RPITX
 #define	OPT_SDR_RPITX_RATIO	1550
+#define	OPT_SDR_RPITX_DRIVE	1571
 #endif
 #define	OPT_SDR_FILTER_BANK	1551
 #define	OPT_SDR_BACKEND		1552
@@ -481,6 +487,7 @@ void sdr_config_add_options(void)
 #ifdef HAVE_RPITX
 	option_add(OPT_SDR_TX_RPITX, "sdr-tx-rpitx", 0);
 	option_add(OPT_SDR_RPITX_RATIO, "sdr-rpitx-ratio", 1);
+	option_add(OPT_SDR_RPITX_DRIVE, "sdr-rpitx-drive", 1);
 #endif
 	/* PPM frequency correction */
 	option_add(OPT_SDR_PPM, "sdr-ppm", 1);
@@ -848,6 +855,18 @@ int sdr_config_handle_options(int short_option, int argi, char **argv)
 			return -EINVAL;
 		}
 		break;
+	case OPT_SDR_RPITX_DRIVE:
+	{
+		char *end;
+		long l = strtol(argv[argi], &end, 10);
+
+		if (end == argv[argi] || *end || l < 0 || l > 7) {
+			fprintf(stderr, "--sdr-rpitx-drive must be 0 .. 7\n");
+			return -EINVAL;
+		}
+		sdr_config->rpitx_drive = (int)l;
+		break;
+	}
 #endif
 	case OPT_SDR_RX_UHD:
 #ifdef HAVE_UHD

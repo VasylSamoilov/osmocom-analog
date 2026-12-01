@@ -1597,7 +1597,7 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 				rpitx_freq = actual_tx_center * (1.0 + sdr_config->tx_ppm / 1e6);
 				LOGP(DSDR, LOGL_INFO, "Applying TX PPM correction %.3f for rpitx: %.0f Hz -> %.0f Hz\n", sdr_config->tx_ppm, actual_tx_center, rpitx_freq);
 			}
-			rc = rpitx_open(rpitx_freq, (double)sdr_config->tx_samplerate, sdr_config->tx_gain);
+			rc = rpitx_open(rpitx_freq, (double)sdr_config->tx_samplerate, sdr_config->tx_gain, sdr_config->rpitx_drive);
 			if (rc)
 				goto error;
 			tx_driver = 3;
@@ -1658,7 +1658,7 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 				rpitx_freq = actual_tx_center * (1.0 + sdr_config->tx_ppm / 1e6);
 				LOGP(DSDR, LOGL_INFO, "Applying TX PPM correction %.3f for rpitx: %.0f Hz -> %.0f Hz\n", sdr_config->tx_ppm, actual_tx_center, rpitx_freq);
 			}
-			rc = rpitx_open(rpitx_freq, (double)sdr_config->samplerate, sdr_config->tx_gain);
+			rc = rpitx_open(rpitx_freq, (double)sdr_config->samplerate, sdr_config->tx_gain, sdr_config->rpitx_drive);
 			if (rc)
 				goto error;
 			tx_driver = 3;

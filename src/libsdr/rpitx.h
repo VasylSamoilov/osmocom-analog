@@ -23,8 +23,10 @@
 /* Two carriers on one rpitx: the second one gets this level relative to the
  * first, see rpitx.c. */
 #define RPITX_DEFAULT_RATIO	0.6
+/* GPIO4 drive level 0..7 (2..16 mA): the strongest unless asked */
+#define RPITX_DEFAULT_DRIVE	7
 
-int rpitx_open(double tx_frequency, double rate, double tx_gain);
+int rpitx_open(double tx_frequency, double rate, double tx_gain, int drive);
 int rpitx_start(void);
 int rpitx_send(float *buff, int num);
 void rpitx_close(void);
