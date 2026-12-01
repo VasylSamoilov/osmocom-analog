@@ -261,6 +261,7 @@ test_subaudible_SOURCES = test_subaudible.c
 
 test_subaudible_LDADD = \
 	$(top_builddir)/src/libsubaudible/libsubaudible.a \
+	$(top_builddir)/src/libsettings/libsettings.a \
 	-lm
 
 test_testsig_SOURCES = test_testsig.c

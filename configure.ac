@@ -146,6 +146,7 @@ AC_CONFIG_FILES([src/liblogging/Makefile
     src/mate/Makefile
     src/libcalibrate/Makefile
     src/libsubaudible/Makefile
+    src/libsettings/Makefile
     src/recalibrate/Makefile
     src/osmoconvert/Makefile
     src/sdrbackend/Makefile

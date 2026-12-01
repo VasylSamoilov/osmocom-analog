@@ -26,6 +26,7 @@ SUBDIRS = \
 	libpll \
 	libchannels \
 	libcalibrate \
+	libsettings \
 	libsubaudible \
 	libwave \
 	libfft \

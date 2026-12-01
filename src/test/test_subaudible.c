@@ -1,10 +1,12 @@
-/* test of the subaudible signalling encoder (libsubaudible) against ANSI/TIA-603-E: the DCS
- * words of Table 4, the tones of Table 2, frequency, distortion, level, bit rate, the tails,
- * and changes while running (no step) */
+/* test of libsubaudible against ANSI/TIA-603-E (the DCS words of Table 4, the tones of Table 2,
+ * frequency, distortion, level, bit rate, the tails) and of the control API pattern (the
+ * settings table and its range policies, check / apply / get_cfg / get_status / reset /
+ * reset_counters, changes while running without a step) */
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 #include <math.h>
 #include "../libsubaudible/subaudible.h"
 
@@ -103,12 +105,43 @@ static void tone_measure(const double *x, int n, double f0, double *f, double *a
 	*thd = sqrt(fmax(tot - *amp * *amp / 2.0, 0.0)) / (*amp / sqrt(2.0));
 }
 
+/* an encoder at RATE whose samples are in Hz (rated 1 Hz: amplitude = level_hz) */
+static void enc_start(subaud_enc_t *e, int mode, double hz, int burst, int code, int sense, double level)
+{
+	subaud_enc_cfg_t c;
+
+	subaud_enc_init(e, RATE, 1.0);
+	subaud_enc_cfg_defaults(&c, 2500.0);
+	c.mode = mode;
+	c.ctcss_hz = hz;
+	c.burst = burst;
+	c.dcs_code = code;
+	c.dcs_sense = sense;
+	c.level_hz = level;
+	subaud_enc_apply(e, &c);
+}
+
+static int bit_at(const double *x, int k)
+{
+	return x[(int)((k + 0.75) / SUBAUD_DCS_RATE * RATE)] > 0.0;
+}
+
+static int silent(const double *x, int n)
+{
+	for (int i = 0; i < n; i++)
+		if (x[i] != 0.0)
+			return 0;
+	return 1;
+}
+
 int main(void)
 {
-	char what[200];
-	int i, k, n;
-	double *x;
+	char what[200], note[200], txt[32];
+	int i, k, n = (int)(4.0 * RATE);
+	double *x = calloc(n, sizeof(*x));
 	subaud_enc_t e;
+	subaud_enc_cfg_t c;
+	subaud_enc_status_t s;
 
 	printf("DCS code words (Table 4):\n");
 	{
@@ -126,11 +159,9 @@ int main(void)
 		check(ok, "all 83 words as the standard prints them, the code list the same");
 	}
 
-	printf("CTCSS tones (Table 2):\n");
+	printf("CTCSS tones (Table 2), levels (Tables 3, 5, 75):\n");
 	check(SUBAUD_CTCSS_NUM == 39 && subaud_ctcss[0] == 67.0 && subaud_ctcss[38] == 250.3, "39 tones, 67.0 .. 250.3 Hz");
 	check(subaud_ctcss_index(100.0) == 12 && subaud_ctcss_index(159.8) < 0, "100.0 is one, 159.8 (not in Table 2) is not");
-
-	printf("Levels (Tables 3, 5, 75):\n");
 	{
 		double lo, hi;
 
@@ -138,8 +169,36 @@ int main(void)
 		check(subaud_std_level(5000, &lo, &hi) == 500 && lo == 500 && hi == 1000, "5 kHz: 500 Hz (500 - 1000)");
 	}
 
-	n = (int)(4.0 * RATE);
-	x = calloc(n, sizeof(*x));
+	printf("The settings table and its range policies:\n");
+	{
+		const setting_t *st;
+		int rc;
+
+		subaud_enc_cfg_defaults(&c, 2500.0);
+		check(c.mode == SUBAUD_OFF && c.ctcss_hz == 67.0 && c.burst == SUBAUD_BURST_180 && c.dcs_code == 0023 && c.level_hz == 350.0,
+		      "defaults: off, 67.0 Hz, burst 180, DCS 023, the level of 2.5 kHz (350 Hz)");
+		st = setting_find(subaud_enc_settings, "ctcss");
+		rc = setting_parse(st, &c, "88.5", note, sizeof(note));
+		check(rc == 0 && c.ctcss_hz == 88.5 && !note[0], "ctcss 88.5: taken, no notice");
+		rc = setting_parse(st, &c, "159.8", note, sizeof(note));
+		snprintf(what, sizeof(what), "ctcss 159.8 (not in Table 2): warn policy, taken (\"%.60s\")", note);
+		check(rc == 0 && c.ctcss_hz == 159.8 && note[0], what);
+		rc = setting_parse(st, &c, "40", note, sizeof(note));
+		check(rc == 0 && note[0], "ctcss 40 (below 60): warned, taken; check() refuses it");
+		check(subaud_enc_cfg_check(&c, NULL) < 0, "... cfg_check: refused (out of the encoder's 60 .. 260 Hz)");
+		c.ctcss_hz = 88.5;
+		rc = setting_parse(setting_find(subaud_enc_settings, "level"), &c, "3000", note, sizeof(note));
+		check(rc == -ERANGE && c.level_hz == 350.0, "level 3000: refuse policy, -ERANGE, the field unchanged");
+		rc = setting_parse(setting_find(subaud_enc_settings, "dcs"), &c, "754", note, sizeof(note));
+		setting_format(setting_find(subaud_enc_settings, "dcs"), &c, txt, sizeof(txt));
+		check(rc == 0 && c.dcs_code == 0754 && !strcmp(txt, "754"), "dcs 754: octal in, octal out");
+		rc = setting_parse(setting_find(subaud_enc_settings, "dcs"), &c, "089", note, sizeof(note));
+		check(rc == -EINVAL, "dcs 089: not octal, -EINVAL");
+		rc = setting_parse(setting_find(subaud_enc_settings, "mode"), &c, "DCS", note, sizeof(note));
+		check(rc == 0 && c.mode == SUBAUD_DCS, "mode DCS (any case): the enum");
+		rc = setting_parse(setting_find(subaud_enc_settings, "mode"), &c, "tone", note, sizeof(note));
+		check(rc == -EINVAL, "mode tone: not a choice, -EINVAL");
+	}
 
 	printf("CTCSS encoder (3.4.12: +-0.3 %%, 3.4.13: < 5 %%):\n");
 	{
@@ -149,9 +208,7 @@ int main(void)
 		for (i = 0; i < SUBAUD_CTCSS_NUM; i++) {
 			double f, a, thd;
 
-			subaud_enc_init(&e, RATE);
-			subaud_enc_set_level(&e, 0.14);
-			subaud_enc_set_ctcss(&e, subaud_ctcss[i], SUBAUD_BURST_180);
+			enc_start(&e, SUBAUD_CTCSS, subaud_ctcss[i], SUBAUD_BURST_180, 0023, 0, 0.14);
 			memset(x, 0, n * sizeof(*x));
 			subaud_enc_add(&e, x, n);
 			tone_measure(x, n, subaud_ctcss[i], &f, &a, &thd);
@@ -168,27 +225,26 @@ int main(void)
 		check(ok_d, what);
 	}
 
-	printf("CTCSS: a new tone while running, the reverse burst:\n");
+	printf("CTCSS: a new tone while running (apply), the reverse burst (action):\n");
 	{
-		double maxstep = 0.0;
+		double maxstep = 0.0, len;
+		int last = 0;
 
-		subaud_enc_init(&e, RATE);
-		subaud_enc_set_level(&e, 1.0);
-		subaud_enc_set_ctcss(&e, 100.0, SUBAUD_BURST_180);
+		enc_start(&e, SUBAUD_CTCSS, 100.0, SUBAUD_BURST_180, 0023, 0, 1.0);
 		memset(x, 0, n * sizeof(*x));
 		subaud_enc_add(&e, x, 1234);
-		subaud_enc_set_ctcss(&e, 250.3, SUBAUD_BURST_180);
+		subaud_enc_get_cfg(&e, &c);
+		c.ctcss_hz = 250.3;
+		subaud_enc_apply(&e, &c);
 		subaud_enc_add(&e, x + 1234, 2000);
 		for (i = 1; i < 3234; i++)
 			maxstep = fmax(maxstep, fabs(x[i] - x[i - 1]));
 		snprintf(what, sizeof(what), "100 -> 250.3 Hz mid-way: no step (largest change %.4f, a 250 Hz tone's %.4f)", maxstep,
 			 2.0 * M_PI * 250.3 / RATE);
 		check(maxstep <= 2.0 * M_PI * 250.3 / RATE * 1.001, what);
-
-		double len = subaud_enc_tail(&e);
+		len = subaud_enc_tail(&e);
 		memset(x, 0, n * sizeof(*x));
 		subaud_enc_add(&e, x, n);
-		int last = 0;
 		for (i = 0; i < n; i++)
 			if (x[i] != 0.0)
 				last = i;
@@ -198,118 +254,107 @@ int main(void)
 
 	printf("DCS encoder (1.3.5.5: 134.4 +- 0.4 bit/s, 3.4.15: droop < 30 %%, 1.3.5.6):\n");
 	{
-		/* the bits back by sampling mid-bit: the word, LSB first, repeated */
+		uint32_t w = subaud_dcs_word(0023), w2 = subaud_dcs_word(0754);
 		int ok = 1, inv_ok = 1;
+		double minrun = 1.0;
 
-		subaud_enc_init(&e, RATE);
-		subaud_enc_set_level(&e, 1.0);
-		subaud_enc_set_dcs(&e, 0023, 0);
+		enc_start(&e, SUBAUD_DCS, 67.0, 0, 0023, SUBAUD_SENSE_A, 1.0);
 		memset(x, 0, n * sizeof(*x));
 		subaud_enc_add(&e, x, n);
-		uint32_t w = subaud_dcs_word(0023);
 		for (k = 0; k < 4 * 23; k++) {
-			int s = (int)((k + 0.75) / SUBAUD_DCS_RATE * RATE);
-
-			if ((x[s] > 0.0) != (int)((w >> (k % 23)) & 1))
+			if (bit_at(x, k) != (int)((w >> (k % 23)) & 1))
 				ok = 0;
+			minrun = fmin(minrun, fabs(x[(int)((k + 0.75) / SUBAUD_DCS_RATE * RATE)]));
 		}
 		check(ok, "023: four words sampled at 134.4 bit/s, LSB first: the bits exact");
-		/* no droop: a run of equal bits stays at full level (direct coupling) */
-		double minrun = 1.0;
-		for (k = 0; k < 4 * 23; k++) {
-			int s = (int)((k + 0.75) / SUBAUD_DCS_RATE * RATE);
-
-			minrun = fmin(minrun, fabs(x[s]));
-		}
 		snprintf(what, sizeof(what), "level at every bit's end at least %.3f of full (droop %.1f %%)", minrun, (1.0 - minrun) * 100.0);
 		check(minrun > 0.7, what);
 
-		subaud_enc_init(&e, RATE);
-		subaud_enc_set_level(&e, 1.0);
-		subaud_enc_set_dcs(&e, 0023, 1);
+		enc_start(&e, SUBAUD_DCS, 67.0, 0, 0023, SUBAUD_SENSE_B, 1.0);
 		memset(x, 0, n * sizeof(*x));
 		subaud_enc_add(&e, x, n);
-		for (k = 0; k < 23; k++) {
-			int s = (int)((k + 0.75) / SUBAUD_DCS_RATE * RATE);
-
-			if ((x[s] > 0.0) == (int)((w >> k) & 1))
+		for (k = 0; k < 23; k++)
+			if (bit_at(x, k) == (int)((w >> k) & 1))
 				inv_ok = 0;
-		}
-		check(inv_ok, "023 inverted (sense B): every bit the other way");
+		check(inv_ok, "023 sense b (inverted): every bit the other way");
 
-		/* a new code waits for the word's end */
-		subaud_enc_init(&e, RATE);
-		subaud_enc_set_level(&e, 1.0);
-		subaud_enc_set_dcs(&e, 0023, 0);
+		/* a new code by apply waits for the word's end; get_cfg has it, get_status shows pending */
+		enc_start(&e, SUBAUD_DCS, 67.0, 0, 0023, SUBAUD_SENSE_A, 1.0);
 		memset(x, 0, n * sizeof(*x));
 		subaud_enc_add(&e, x, 500);
-		subaud_enc_set_dcs(&e, 0754, 0);
+		subaud_enc_get_cfg(&e, &c);
+		c.dcs_code = 0754;
+		subaud_enc_apply(&e, &c);
+		subaud_enc_get_cfg(&e, &c);
+		subaud_enc_get_status(&e, &s);
+		check(c.dcs_code == 0754 && s.dcs_code == 0023 && s.pending, "754 applied mid-word: get_cfg 754 (asked), get_status 023 sending, pending");
 		subaud_enc_add(&e, x + 500, n - 500);
-		uint32_t w2 = subaud_dcs_word(0754);
 		ok = 1;
-		for (k = 0; k < 2 * 23; k++) {
-			int s = (int)((k + 0.75) / SUBAUD_DCS_RATE * RATE);
-			uint32_t ww = (k < 23) ? w : w2;
-
-			if ((x[s] > 0.0) != (int)((ww >> (k % 23)) & 1))
+		for (k = 0; k < 2 * 23; k++)
+			if (bit_at(x, k) != (int)((((k < 23) ? w : w2) >> (k % 23)) & 1))
 				ok = 0;
-		}
-		check(ok, "023 -> 754 mid-word: 023's word ends, 754 starts on the boundary");
+		subaud_enc_get_status(&e, &s);
+		check(ok && s.dcs_code == 0754 && !s.pending, "023's word ends, 754 starts on the boundary; status follows");
 
-		double len = subaud_enc_tail(&e);
+		double len = subaud_enc_tail(&e), f, a, thd;
+		int last = 0;
+
 		memset(x, 0, n * sizeof(*x));
 		subaud_enc_add(&e, x, n);
-		double f, a, thd;
 		tone_measure(x, (int)(0.15 * RATE), SUBAUD_TURNOFF_HZ, &f, &a, &thd);
-		int last = 0;
 		for (i = 0; i < n; i++)
 			if (x[i] != 0.0)
 				last = i;
 		snprintf(what, sizeof(what), "turn-off code: %.2f Hz for %.0f ms (134.4 +- 0.5 Hz, 150 - 200 ms)", f, last / RATE * 1000.0);
 		check(fabs(f - 134.4) < 0.5 && len >= 0.150 && len <= 0.200 && fabs(last / RATE - len) < 0.001, what);
 	}
-	check(subaud_enc_set_dcs(&e, 0024, 0) < 0 && subaud_enc_set_ctcss(&e, 159.8, 0) < 0, "a code / tone not in the standard: refused");
 
-	printf("Getters, reset, off:\n");
+	printf("check / apply / status / reset / reset_counters / off:\n");
 	{
-		subaud_enc_info_t in;
+		const char *bad = NULL;
+		unsigned long seq;
 
-		subaud_enc_init(&e, RATE);
-		subaud_enc_set_level(&e, 0.14);
-		subaud_enc_set_ctcss(&e, 88.5, SUBAUD_BURST_120);
-		subaud_enc_get(&e, &in);
-		check(in.mode == SUBAUD_CTCSS && in.ctcss_hz == 88.5 && in.burst == SUBAUD_BURST_120 && in.level == 0.14 && in.tail == 0,
-		      "CTCSS 88.5, burst 120, level: read back");
-		check(subaud_enc_set_burst(&e, 7) < 0 && subaud_enc_set_burst(&e, SUBAUD_BURST_OFF) == 0, "the burst alone: a wrong one refused, off taken");
-		subaud_enc_set_dcs(&e, 0023, 0);
-		memset(x, 0, n * sizeof(*x));
-		subaud_enc_add(&e, x, 100);
-		subaud_enc_set_dcs(&e, 0754, 1);
-		subaud_enc_get(&e, &in);
-		check(in.mode == SUBAUD_DCS && in.dcs_code == 0023 && !in.dcs_inverted && in.pending && in.pending_code == 0754 && in.pending_inverted,
-		      "DCS 023 sending, 754 inverted pending: read back");
+		enc_start(&e, SUBAUD_CTCSS, 88.5, SUBAUD_BURST_120, 0023, 0, 0.14);
+		subaud_enc_get_cfg(&e, &c);
+		c.burst = 7;
+		check(subaud_enc_cfg_check(&c, &bad) < 0 && bad && !strcmp(bad, "burst"), "a wrong burst: check names the field");
+		check(subaud_enc_apply(&e, &c) < 0, "... apply refuses it");
+		subaud_enc_get_cfg(&e, &c);
+		check(c.burst == SUBAUD_BURST_120 && c.ctcss_hz == 88.5, "... nothing changed");
+
 		subaud_enc_tail(&e);
-		subaud_enc_get(&e, &in);
-		check(in.tail == 1, "the tail running: read back");
+		subaud_enc_get_status(&e, &s);
+		seq = s.seq;
+		check(s.tail == 1 && s.tails == 1, "the tail action: running, counted");
 		subaud_enc_reset(&e);
-		subaud_enc_get(&e, &in);
+		subaud_enc_get_status(&e, &s);
+		subaud_enc_get_cfg(&e, &c);
 		memset(x, 0, n * sizeof(*x));
 		subaud_enc_add(&e, x, 1000);
-		int silent = 1;
-		for (i = 0; i < 1000; i++)
-			if (x[i] != 0.0)
-				silent = 0;
-		check(in.mode == SUBAUD_OFF && in.tail == 0 && !in.pending && in.level == 0.14 && silent, "reset: off, nothing pending, the level kept, silent");
-		subaud_enc_set_ctcss(&e, 100.0, SUBAUD_BURST_180);
-		subaud_enc_off(&e);
+		check(s.tail == 0 && s.mode == SUBAUD_CTCSS && c.ctcss_hz == 88.5 && c.burst == SUBAUD_BURST_120 && !silent(x, 1000) && s.tails == 1
+		      && s.seq > seq, "reset: the tail gone, the settings kept, sending again; the counter kept; seq moved");
+		subaud_enc_reset_counters(&e);
+		subaud_enc_get_status(&e, &s);
+		subaud_enc_get_cfg(&e, &c);
+		check(s.tails == 0 && c.ctcss_hz == 88.5 && s.mode == SUBAUD_CTCSS, "reset_counters: the counter 0, nothing else");
+
+		c.mode = SUBAUD_OFF;
+		subaud_enc_apply(&e, &c);
 		memset(x, 0, n * sizeof(*x));
 		subaud_enc_add(&e, x, 1000);
-		silent = 1;
-		for (i = 0; i < 1000; i++)
-			if (x[i] != 0.0)
-				silent = 0;
-		subaud_enc_get(&e, &in);
-		check(in.mode == SUBAUD_OFF && silent && in.ctcss_hz == 100.0, "off: silent, the last tone still readable");
+		subaud_enc_get_cfg(&e, &c);
+		check(silent(x, 1000) && c.ctcss_hz == 88.5, "mode off (a value): silent, the tone still in the settings");
+
+		c.mode = SUBAUD_CTCSS;
+		c.level_hz = 0.14;
+		subaud_enc_apply(&e, &c);
+		subaud_enc_get_status(&e, &s);
+		check(!s.level_standard, "a level outside the standard's range: status says so");
+		subaud_enc_init(&e, RATE, 2500.0);
+		subaud_enc_cfg_defaults(&c, 2500.0);
+		subaud_enc_apply(&e, &c);
+		subaud_enc_get_status(&e, &s);
+		check(s.level_standard, "the default level at 2.5 kHz: within the standard");
 	}
 
 	free(x);
