@@ -3809,6 +3809,9 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 	if (radio->tx_scaler) {
 		double lim = (radio->modulation == MODULATION_FM) ? radio->clip_level : 1.0;
 
+		/* the AM compandor before the scaler (after it, it lifted the audio into the clip) */
+		if (radio->modulation == MODULATION_AM_DSB && radio->am_compandor)
+			compress_audio(&radio->am_compandor_state, signal_samples[0], signal_num);
 		if (radio->modulation == MODULATION_FM) {
 			subaud_enc_cfg_t sc;
 			subaud_enc_status_t ss;
@@ -4007,8 +4010,9 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 		fm_modulate_complex(&radio->fm_mod, signal_samples[0], signal_power, signal_num, baseband);
 		break;
 	case MODULATION_AM_DSB:
-		/* Apply compandor (audio compressor) if enabled - before clipping */
-		if (radio->am_compandor)
+		/* Apply compandor (audio compressor) if enabled - before clipping (two-way: before
+		 * the scaler, above) */
+		if (radio->am_compandor && !radio->tx_scaler)
 			compress_audio(&radio->am_compandor_state, signal_samples[0], signal_num);
 		/* also clip to prevent overshooting after audio filtering (counted) */
 		for (i = 0; i < signal_num; i++)
