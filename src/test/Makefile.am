@@ -255,7 +255,13 @@ noinst_PROGRAMS += \
 	test_sdr_cal
 endif
 
-noinst_PROGRAMS += test_testsig
+noinst_PROGRAMS += test_testsig test_subaudible
+
+test_subaudible_SOURCES = test_subaudible.c
+
+test_subaudible_LDADD = \
+	$(top_builddir)/src/libsubaudible/libsubaudible.a \
+	-lm
 
 test_testsig_SOURCES = test_testsig.c
 
