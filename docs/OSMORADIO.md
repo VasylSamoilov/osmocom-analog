@@ -190,8 +190,14 @@ both directions:
   `TX two-way: scaler ...`).
 - At 1 kHz the pre-emphasis and de-emphasis, the AM band limit and the AM
   demodulator are each taken out, so the reference comes back at −19.0 dBFS.
-- SSB receive still has no level reference: it has no carrier, and its level
-  control is still to come.
+- SSB has no carrier to set the level, so the receiver uses an AGC. It takes
+  the received peak envelope as the rated level (instant attack, 1 s hold,
+  then 10 dB/s back up). Speech comes back about as it was sent, at any
+  receive level. A steady tone comes back at the rated level, not at 60 %.
+  With no signal at all, the noise comes up to the rated level; keeping that
+  quiet is a squelch's job.
+- In two-way FM the receiver passes only the audio band (`-B`, 8th order).
+  Above it, the discriminator's noise rises with frequency.
 
 **Full scale** is the default for FM broadcast (its own calibration) and wider
 AM (to be checked against the AM broadcast standard). Transmit: 0 dBFS = the
