@@ -164,6 +164,37 @@ Live control over rigctl:
   settings.
 - `\rx_record_status` gives the current state.
 
+## Noise squelch (FM, mono)
+
+`--squelch <SINAD dB> | off`, or `--rx-squelch mode=noise,open=<dB>,close=<dB>`.
+Live over rigctl: `\set_squelch <name> <value>` and `\get_squelch` (which also
+returns the SINAD now and whether it is open). Off by default.
+
+It works like a two-way receiver's squelch:
+- The discriminator's noise falls as a carrier comes up. The squelch measures
+  it in a band between the transmitters' audio edge (`-B` + 800 Hz) and the flat
+  part of the channel filter (3.8–4.95 kHz for 2.5 kHz deviation, 3 kHz audio).
+- With FM's noise shape and the receiver's de-emphasis, that gives the SINAD of
+  the received audio for the standard test modulation. So the thresholds are in
+  the standard's own unit. TIA-603-E 3.1.13: threshold below 8 dB, preset below
+  12 dB, tight above 15 dB.
+- No input (I/Q of zeros) counts as closed.
+- With CTCSS/DCS set, their gate decides alone, so they still open below 8 / 10
+  dB SINAD (TIA-603-E 3.4.1). When the carrier goes, their decoder starts anew.
+- `--rx-record` cuts messages by the squelch when no tone is set.
+
+Measured (IQ files, NFM 2.5 kHz / 3 kHz):
+
+| Check | Result |
+|---|---|
+| SINAD estimate against SINAD measured on the output | within 0.5 dB from 33 down to 11 dB, with or without 50 µs emphasis; below that (FM threshold) it reads high |
+| Attack, signal 12 dB above reference sensitivity | 49–69 ms (limit 150) |
+| Closing | 89–109 ms (limit 250) |
+| Noise alone, 30 min, open at 10 or 6 dB | no openings. Noise alone reads up to 6.4 dB, so keep the threshold at 8 dB or above |
+| Near the threshold, 10 s | no chatter |
+| Squelch blocking (tight, 300–3000 Hz at rated deviation) | no drop (limit 10 dB) |
+| CTCSS opening with the squelch on | unchanged (0.19–0.21 s) |
+
 ## Audio levels
 
 `--audio-level auto | two-way | full-scale` (default auto).

@@ -13,6 +13,7 @@
 #include "../libsubaudible/subaudible.h"
 #include "../libtxctl/txctl.h"
 #include "../libmsgrec/msgrec.h"
+#include "../libfmsql/fmsql.h"
 
 #define RADIO_TX_START_MAX	32	/* --tx-play / --tx-schedule items at the start */
 
@@ -192,6 +193,7 @@ typedef struct radio_opts {
 	txctl_cfg_t	tx_ctl;
 	msgrec_cfg_t	rx_rec;
 	int		audio_level;		/* --audio-level: RADIO_LEVEL_AUTO, _TWO_WAY, _FULL_SCALE */
+	fmsql_cfg_t	rx_sql;			/* --rx-squelch: the FM noise squelch */
 	const char	*tx_start[RADIO_TX_START_MAX];
 	int		tx_start_n;
 } radio_opts_t;
@@ -264,11 +266,19 @@ typedef struct radio {
 	int		ssb_hold;
 	iir_filter_t	rx_audio_lp;		/* two-way FM RX: the audio band (-B) */
 	int		rx_audio_lp_on;
-	/* the received messages: one per opening of the squelch (CTCSS / DCS for now) */
+	/* the FM noise squelch (libfmsql): its gate on the audio when no CTCSS / DCS decides */
+	fmsql_t		rx_sql;
+	int		rx_sql_init;		/* initialized (FM mono, a noise band fits) */
+	double		rx_sql_gain;		/* the gate now (0 .. 1), ramped per block */
+	unsigned long	rx_sql_seq;		/* its status logged up to this change */
+	int		rx_sql_was_open;
+	int		rx_sql_log;		/* samples since its last debug line */
+	/* the received messages: one per opening of the squelch (CTCSS / DCS or the noise squelch) */
 	msgrec_t	rx_rec;
 	int		rx_rec_active;		/* the squelch open: a message is being recorded */
 	double		rx_rec_heard_hz, rx_rec_level_hz, rx_rec_freq_err; /* what was heard at its start */
 	int		rx_rec_code, rx_rec_sense;
+	double		rx_rec_sinad;		/* the noise squelch's SINAD at its start */
 	double		rx_rec_cnr_sum;		/* the CNR over it (blocks with an estimate) */
 	long		rx_rec_cnr_n;
 	double		rx_rec_cnr_min;
@@ -424,5 +434,7 @@ int radio_tx_apply(radio_t *radio, const txctl_cfg_t *c, char *err, size_t len);
 void radio_tx_status_line(radio_t *radio, char *buf, size_t len);
 /* the recording needs a squelch (CTCSS / DCS for now): refused without one */
 int radio_rx_record_apply(radio_t *radio, const msgrec_cfg_t *c, char *err, size_t len);
+/* the FM noise squelch's settings (refused if it could not be set up) */
+int radio_rx_squelch_apply(radio_t *radio, const fmsql_cfg_t *c, char *err, size_t len);
 void radio_rx_record_status_line(radio_t *radio, char *buf, size_t len);
 
