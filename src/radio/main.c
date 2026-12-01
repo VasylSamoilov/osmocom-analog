@@ -559,6 +559,12 @@ static void print_help(const char *arg0)
 	printf("        I will inform you, if this bandwidth is too low.\n");
 	printf(" -r --tx-wave-file <filename>\n");
 	printf("        Input transmitted audio from wave file\n");
+	printf("    --tx-test-signal\n");
+	printf("        Transmit the transmitter test signal instead of audio, a 32 s cycle:\n");
+	printf("        silence (the carrier), 1 kHz at half deviation, tones 100 Hz - 15 kHz,\n");
+	printf("        a 1 s PN sequence (the audio clock), and frames with the clock time\n");
+	printf("        and NTP's state when each was made. recalibrate measures it from a\n");
+	printf("        calibrated receiver. With -E 0 for FM (pre-emphasis off: flat).\n");
 	printf(" -w --rx-wave-file <filename>\n");
 	printf("        Output received audio to wave file\n");
 	printf(" -a --audio-device hw:<card>,<device>\n");
@@ -897,6 +903,7 @@ static void print_help(const char *arg0)
 #define OPT_RX_STEREO		1140
 #define OPT_RX_BLEND		1145
 #define OPT_RX_BLEND_TIME	1146
+#define OPT_TX_TEST_SIGNAL	1147
 
 /* The station kinds (the modulation) an option belongs to
  * (docs/RADIO-STATIONS.md): a default (config file, before the first -f)
@@ -966,6 +973,7 @@ static void add_options(void)
 	opt('f', "frequency", 1, KIND_ALL);
 	opt('s', "samplerate", 1, KIND_ALL);
 	opt('r', "tx-wave-file", 1, KIND_ALL);
+	opt(OPT_TX_TEST_SIGNAL, "tx-test-signal", 0, KIND_ALL);
 	opt('w', "rx-wave-file", 1, KIND_ALL);
 	opt('a', "audio-device", 1, KIND_ALL);
 	opt('M', "modulation", 1, KIND_ALL);
@@ -1119,6 +1127,7 @@ static int station_kind_options(station_t *s, const station_t *p)
 		s->radio_opts.rx_blend_hf_mono = p->radio_opts.rx_blend_hf_mono;
 		s->radio_opts.rx_blend_attack_s = p->radio_opts.rx_blend_attack_s;
 		s->radio_opts.rx_blend_release_s = p->radio_opts.rx_blend_release_s;
+		s->radio_opts.tx_test_signal = p->radio_opts.tx_test_signal;
 		s->rds_paging_scan_type = p->rds_paging_scan_type;
 		s->rds_hexrds_file = p->rds_hexrds_file;
 		s->rds_bitstream_file = p->rds_bitstream_file;
@@ -1181,6 +1190,9 @@ static int handle_options(int short_option, int argi, char **argv)
 	case 'r':
 		/* more than once: a list; the command line replaces the config file's */
 		st->tx_wave_file = wave_name_option(st->tx_wave_file, argv, argi, &st->tx_wave_source);
+		break;
+	case OPT_TX_TEST_SIGNAL:
+		st->radio_opts.tx_test_signal = 1;
 		break;
 	case 'w':
 		st->rx_wave_file = options_strdup(argv[argi]);

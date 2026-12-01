@@ -9,9 +9,11 @@ libcalibrate_a_SOURCES = \
 	gsm_bands.c \
 	lte_bands.c \
 	lte_phy.c \
-	lte_cell.c
+	lte_cell.c \
+	testsig.c
 
 noinst_HEADERS = \
+	testsig.h \
 	calibrate.h \
 	fcch_detect.h \
 	gsm_sch.h \

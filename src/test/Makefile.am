@@ -255,6 +255,14 @@ noinst_PROGRAMS += \
 	test_sdr_cal
 endif
 
+noinst_PROGRAMS += test_testsig
+
+test_testsig_SOURCES = test_testsig.c
+
+test_testsig_LDADD = \
+	$(top_builddir)/src/libcalibrate/libcalibrate.a \
+	-lm
+
 test_sdr_cal_SOURCES = test_sdr_cal.c
 
 test_sdr_cal_LDADD = \
