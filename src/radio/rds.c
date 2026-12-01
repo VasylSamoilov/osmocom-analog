@@ -12868,11 +12868,13 @@ void rds_decoder_reset(rds_decoder_t *rds)
 static void rds_block_valid(rds_decoder_t *rds, uint32_t reg);
 static void rds_block_lost(rds_decoder_t *rds, int valid_syndrome, uint16_t offset);
 static void rds_block_next(rds_decoder_t *rds);
+static int rds_slip_block_a(const rds_decoder_t *rds, uint32_t reg);
 
 static void rds_decoder_bit(rds_decoder_t *rds, int bit)
 {
 	rds_bit_received(rds, bit);
 
+	rds->reg_prev = rds->shift_reg;
 	rds->shift_reg = ((rds->shift_reg << 1) | (bit & 1)) & 0x3FFFFFF;	rds->bit_count++;
 	rds->bit_count_in_block++;
 	rds->bit_time++;
@@ -12939,6 +12941,24 @@ static void rds_decoder_bit(rds_decoder_t *rds, int bit)
 		return;
 	}
 
+	/* block A lost a bit ago: does it end here, a bit late? (M.2.1.5.1) */
+	if (rds->slip_wait) {
+		rds->slip_wait = 0;
+		if (rds_slip_block_a(rds, rds->shift_reg)) {
+			rds->slips++;
+			LOGP(DRADIO, LOGL_NOTICE, "RDS SYNC: Clock slip, one bit (block A a bit late), corrected\n");
+			rds_block_valid(rds, rds->shift_reg);
+			rds->bit_count_in_block = 0;	/* block B from the next bit */
+			rds->prev_wrong_offset = 0;
+		} else {
+			/* no: lost where it was, this bit is block B's first */
+			rds_block_lost(rds, rds->slip_wait_valid, rds->slip_wait_offset);
+			rds->prev_wrong_offset = rds->slip_wait_wrong;
+		}
+		rds_block_next(rds);
+		return;
+	}
+
 	/* Synced Mode: Flywheel - only check at expected boundaries */
 	if (rds->bit_count_in_block < 26)
 		return;
@@ -12965,6 +12985,7 @@ static void rds_decoder_bit(rds_decoder_t *rds, int bit)
 	}
 
 	int wrong_offset = valid_syndrome && (int)offset != rds->block_idx;
+	int lost = 0;
 
 	if (!wrong_offset && valid_syndrome) {
 		/* Valid Match */
@@ -12978,7 +12999,7 @@ static void rds_decoder_bit(rds_decoder_t *rds, int bit)
 		 * another one, and it "corrected" them each group and kept the
 		 * sync. A single such block is an error burst in the right
 		 * place, corrected as before (random errors: as often right). */
-		rds_block_lost(rds, valid_syndrome, offset);
+		lost = 1;
 	} else {
 		/* Mismatch or Invalid - Try FEC */
 		uint32_t corrected_block;
@@ -13013,13 +13034,39 @@ static void rds_decoder_bit(rds_decoder_t *rds, int bit)
 			rds->nb_ok++;
 			rds->errors = 0;
 			rds->sig_blocks_fec_period++;
-		} else {
-			rds_block_lost(rds, valid_syndrome, offset);
-		}
+		} else
+			lost = 1;
 	}
+	if (lost && rds->block_idx == 0 && rds->slip_pi_known) {
+		/* block A lost: a clock slip of one bit? (EN 50067 M.2.1.5.1)
+		 * It ended a bit ago: received exactly there, the PI known */
+		if (rds_slip_block_a(rds, rds->reg_prev)) {
+			rds->slips++;
+			LOGP(DRADIO, LOGL_NOTICE, "RDS SYNC: Clock slip, one bit (block A a bit early), corrected\n");
+			rds_block_valid(rds, rds->reg_prev);
+			rds->bit_count_in_block = 1;	/* the last bit: block B's first */
+			rds->prev_wrong_offset = 0;
+			rds_block_next(rds);
+			return;
+		}
+		/* it ends with the next bit: decided there */
+		rds->slip_wait = 1;
+		rds->slip_wait_valid = valid_syndrome;
+		rds->slip_wait_offset = offset;
+		rds->slip_wait_wrong = wrong_offset;
+		return;
+	}
+	if (lost)
+		rds_block_lost(rds, valid_syndrome, offset);
 	rds->prev_wrong_offset = wrong_offset;
 
 	rds_block_next(rds);
+}
+
+/* the PI block received exactly at this place: syndrome A and the PI known */
+static int rds_slip_block_a(const rds_decoder_t *rds, uint32_t reg)
+{
+	return rds_syndrome_calc(reg) == RDS_SYNDROME_A && ((reg >> 10) & 0xFFFF) == rds->slip_pi;
 }
 
 /* the expected block received without error (reg: its 26 bits) */
@@ -13028,6 +13075,11 @@ static void rds_block_valid(rds_decoder_t *rds, uint32_t reg)
 	rds->blocks[rds->block_idx] = (reg >> 10) & 0xFFFF;
 	rds->group_mask |= (1 << rds->block_idx);
 	rds->block_status[rds->block_idx] = RDS_STATUS_VALID;
+	/* the PI for the clock slip check: received exactly */
+	if (rds->block_idx == 0) {
+		rds->slip_pi = rds->blocks[0];
+		rds->slip_pi_known = 1;
+	}
 	rds->blocks_ok++;
 	rds->nb_ok++;
 	rds->errors = 0;
