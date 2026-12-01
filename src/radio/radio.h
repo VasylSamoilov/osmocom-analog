@@ -10,6 +10,7 @@
 #include "sca.h"
 #include "audio_debug.h"
 #include "../libcalibrate/testsig.h"
+#include "../libsubaudible/subaudible.h"
 
 /* --polyphase-resampler: libchannels' rational resampler (resamp.c), both audio channels in
  * one (left as I, right as Q); what one input gives beyond what a call takes is carried to the
@@ -158,6 +159,11 @@ typedef struct radio_opts {
 	double		rx_blend_stereo, rx_blend_mono, rx_blend_hf_mono; /* --rx-blend: CNR (dB) of full stereo, mono, no stereo above 3 kHz */
 	double		rx_blend_attack_s, rx_blend_release_s; /* --rx-blend-time: toward mono, toward stereo (s) */
 	int		tx_test_signal;		/* --tx-test-signal: the transmitter test signal as the audio */
+	/* CTCSS / DCS (libsubaudible, the LIB-19 pattern): the settings from the options; the level
+	 * from the deviation unless given */
+	subaud_enc_cfg_t tx_subaud;
+	int		tx_subaud_level_given;
+	subaud_dec_cfg_t rx_subaud;
 	int		rx_band_filtered;	/* the SDR filters the channel (linear phase): the FM
 						 * demodulator without its own I/Q filter */
 	int		tx_frequency_only;	/* the transmitter takes each IQ sample's phase step only
@@ -204,6 +210,15 @@ typedef struct radio {
 	int		testtone_length;
 	int		testtone_pos;
 	testsig_t	testsig;		/* --tx-test-signal */
+	/* CTCSS / DCS: the encoder at the signal rate (after the voice's limiter, before the
+	 * deviation), the voice's 300 Hz high-pass while it sends; the decoder on the discriminator
+	 * (before de-emphasis), the received audio's high-pass and gate while it decodes */
+	subaud_enc_t	tx_subaud;
+	subaud_hp_t	tx_subaud_hp[2];
+	subaud_dec_t	rx_subaud;
+	subaud_hp_t	rx_subaud_hp[2];
+	double		rx_subaud_gain;		/* the gate now (0 .. 1), ramped per block */
+	unsigned long	rx_subaud_seq;		/* the decoder's status logged up to this change */
 	dispwav_t	dispwav[2];		/* display wave form */
 	/* signal stage */
 	double		signal_samplerate;

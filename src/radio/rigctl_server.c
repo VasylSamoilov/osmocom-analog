@@ -942,6 +942,81 @@ static void cmd_get_split_freq(rigctl_server_t *srv, rigctl_client_t *c)
 /* I - Set split TX frequency
  * Sets the TX frequency independently of RX (enables split mode).
  * Frequency is expected as user-visible (upconverter offset will be applied). */
+/* CTCSS / DCS (Hamlib: a tone in tenths of Hz, a code as its octal digits, 0 none): the radio's
+ * encoder (tx) or decoder (rx) settings, read or changed through their settings table and
+ * apply, live (the control API pattern) */
+static void cmd_get_subaud(rigctl_server_t *srv, rigctl_client_t *c, int dcs, int rx)
+{
+	int mode, code;
+	double hz;
+
+	if (!srv->radio || srv->radio->modulation != MODULATION_FM) {
+		tx_write_str(c, "0\n");
+		return;
+	}
+	if (rx) {
+		subaud_dec_cfg_t dc;
+
+		subaud_dec_get_cfg(&srv->radio->rx_subaud, &dc);
+		mode = dc.mode;
+		hz = dc.ctcss_hz;
+		code = dc.dcs_code;
+	} else {
+		subaud_enc_cfg_t ec;
+
+		subaud_enc_get_cfg(&srv->radio->tx_subaud, &ec);
+		mode = ec.mode;
+		hz = ec.ctcss_hz;
+		code = ec.dcs_code;
+	}
+	if (dcs)
+		tx_printf(c, "%o\n", (mode == SUBAUD_DCS) ? code : 0);
+	else
+		tx_printf(c, "%d\n", (mode == SUBAUD_CTCSS) ? (int)floor(hz * 10.0 + 0.5) : 0);
+}
+
+static void subaud_notice(const char *text)
+{
+	LOGP(DRADIO, LOGL_NOTICE, "rigctl: %s\n", text);
+}
+
+static void cmd_set_subaud(rigctl_server_t *srv, rigctl_client_t *c, int dcs, int rx, const char *arg)
+{
+	char list[96];
+	long v;
+	int rc;
+
+	if (!arg || !*arg || !srv->radio || srv->radio->modulation != MODULATION_FM) {
+		tx_write_str(c, "RPRT 1\n");
+		return;
+	}
+	v = strtol(arg, NULL, 10);
+	if (v <= 0)
+		snprintf(list, sizeof(list), "mode=off");
+	else if (dcs)
+		snprintf(list, sizeof(list), "mode=dcs,dcs=%ld", v);	/* its digits are the octal code */
+	else
+		snprintf(list, sizeof(list), "mode=ctcss,ctcss=%.1f", v / 10.0);
+	if (rx) {
+		subaud_dec_cfg_t dc;
+
+		subaud_dec_get_cfg(&srv->radio->rx_subaud, &dc);
+		rc = settings_parse_list(subaud_dec_settings, &dc, list, subaud_notice);
+		if (rc == 0)
+			rc = subaud_dec_apply(&srv->radio->rx_subaud, &dc);
+	} else {
+		subaud_enc_cfg_t ec;
+
+		subaud_enc_get_cfg(&srv->radio->tx_subaud, &ec);
+		rc = settings_parse_list(subaud_enc_settings, &ec, list, subaud_notice);
+		if (rc == 0)
+			rc = subaud_enc_apply(&srv->radio->tx_subaud, &ec);
+	}
+	if (rc == 0)
+		LOGP(DRADIO, LOGL_NOTICE, "rigctl: %s %s: %s\n", rx ? "RX" : "TX", dcs ? "DCS" : "CTCSS", list);
+	tx_write_str(c, (rc == 0) ? "RPRT 0\n" : "RPRT 1\n");
+}
+
 static void cmd_set_split_freq(rigctl_server_t *srv, rigctl_client_t *c, const char *arg)
 {
 	double user_freq, sdr_freq;
@@ -1157,33 +1232,18 @@ static void process_command(rigctl_server_t *srv, rigctl_client_t *c,
 			cmd_dump_caps(srv, c);
 			return;
 		case 'd':
-			/* Get DCS code - we don't use tone squelch, return 0
-			 * TODO: DCS (Digital Coded Squelch) implementation
-			 * - DCS uses 23-bit digital codes for selective calling
-			 * - Common codes: 023, 025, 026, 031, 032, etc.
-			 * - Requires: DCS encoder/decoder in audio path
-			 * - Used for: repeater access, group calling
-			 * - Implementation: Add DCS detector to FM demodulator */
-			tx_write_str(c, "0\n");
+			/* the DCS code sent (Hamlib: its octal digits as a number), 0 none */
+			cmd_get_subaud(srv, c, 1, 0);
 			return;
 		case 'D':
-			/* Set DCS code - accept but ignore (see TODO above) */
-			tx_write_str(c, "RPRT 0\n");
+			cmd_set_subaud(srv, c, 1, 0, nargs > 1 ? args[1] : NULL);
 			return;
 		case 'c':
-			/* Get CTCSS tone - we don't use tone squelch, return 0
-			 * TODO: CTCSS (Continuous Tone-Coded Squelch System) implementation
-			 * - CTCSS uses sub-audible tones (67.0-254.1 Hz) for selective calling
-			 * - Also known as PL (Private Line) or tone squelch
-			 * - Requires: CTCSS tone generator and detector
-			 * - Used for: repeater access, interference rejection
-			 * - Implementation: Add Goertzel filter or FFT-based tone detector
-			 *   to FM demodulator, tone generator to FM modulator */
-			tx_write_str(c, "0\n");
+			/* the CTCSS tone sent (Hamlib: tenths of Hz), 0 none */
+			cmd_get_subaud(srv, c, 0, 0);
 			return;
 		case 'C':
-			/* Set CTCSS tone - accept but ignore (see TODO above) */
-			tx_write_str(c, "RPRT 0\n");
+			cmd_set_subaud(srv, c, 0, 0, nargs > 1 ? args[1] : NULL);
 			return;
 		case 'q':
 		case 'Q':
@@ -1195,6 +1255,15 @@ static void process_command(rigctl_server_t *srv, rigctl_client_t *c,
 	}
 
 	/* Extended commands */
+	/* the CTCSS / DCS squelch (receive): tone in tenths of Hz, code as its octal digits */
+	if (!strcmp(args[0], "\\get_ctcss_sql") || !strcmp(args[0], "\\get_dcs_sql")) {
+		cmd_get_subaud(srv, c, args[0][5] == 'd', 1);
+		return;
+	}
+	if (!strcmp(args[0], "\\set_ctcss_sql") || !strcmp(args[0], "\\set_dcs_sql")) {
+		cmd_set_subaud(srv, c, args[0][5] == 'd', 1, nargs > 1 ? args[1] : NULL);
+		return;
+	}
 	if (strcmp(args[0], "\\chk_vfo") == 0) {
 		tx_write_str(c, "0\n");
 		return;

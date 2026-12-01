@@ -137,6 +137,46 @@ int setting_parse(const setting_t *s, void *cfg, const char *text, char *notice,
 	return 0;
 }
 
+int settings_parse_list(const setting_t *table, void *cfg, const char *list, void (*notice)(const char *text))
+{
+	char buf[512], *tok, *save = NULL, note[256];
+
+	snprintf(buf, sizeof(buf), "%s", list);
+	for (tok = strtok_r(buf, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {
+		char *eq = strchr(tok, '=');
+		const setting_t *s;
+		int rc;
+
+		if (!eq) {
+			if (notice) {
+				snprintf(note, sizeof(note), "'%s': name=value expected", tok);
+				notice(note);
+			}
+			return -EINVAL;
+		}
+		*eq = '\0';
+		s = setting_find(table, tok);
+		if (!s) {
+			if (notice) {
+				snprintf(note, sizeof(note), "'%s': no such setting", tok);
+				notice(note);
+			}
+			return -EINVAL;
+		}
+		rc = setting_parse(s, cfg, eq + 1, note, sizeof(note));
+		if (rc == -EINVAL && notice) {
+			char val[300];
+
+			snprintf(val, sizeof(val), "%s: '%s' is not a value of it", s->name, eq + 1);
+			notice(val);
+		} else if (note[0] && notice)
+			notice(note);
+		if (rc < 0)
+			return rc;
+	}
+	return 0;
+}
+
 int setting_format(const setting_t *s, const void *cfg, char *buf, size_t len)
 {
 	fmt_value(s, take(s, cfg), buf, len);
@@ -161,6 +201,6 @@ void settings_help(const setting_t *table, const char *prefix)
 			fmt_value(table, table->max, hi, sizeof(hi));
 			printf(" %s..%s%s", lo, hi, table->unit ? table->unit : "");
 		}
-		printf(" (default %s; %s)\n        %s\n", d, apply[table->apply], table->help ? table->help : "");
+		printf(" (default %s; %s)\n    %s    %s\n", d, apply[table->apply], prefix ? prefix : "", table->help ? table->help : "");
 	}
 }

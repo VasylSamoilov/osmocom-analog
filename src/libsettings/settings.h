@@ -64,6 +64,10 @@ void settings_defaults(const setting_t *table, void *cfg);
 /* parse text into the field: 0 (notice[0] set when clamped / warned), -EINVAL (not a value
  * of its type), -ERANGE (refused); notice: a line for the log or the caller */
 int setting_parse(const setting_t *s, void *cfg, const char *text, char *notice, size_t len);
+/* "name=value,name=value ..." into cfg (each through setting_parse); notice() gets every notice
+ * (clamped / warned) and the error; 0, or the first error (-EINVAL unknown name or value,
+ * -ERANGE refused): the fields before it are set */
+int settings_parse_list(const setting_t *table, void *cfg, const char *list, void (*notice)(const char *text));
 /* the field as text (as setting_parse reads it) */
 int setting_format(const setting_t *s, const void *cfg, char *buf, size_t len);
 /* a help line per setting: name, type / choices, range, default, unit, help */

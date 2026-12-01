@@ -1007,6 +1007,8 @@ void radio_opts_init(radio_opts_t *opts)
 	opts->rx_blend_hf_mono = RX_BLEND_CNR_HF_MONO;
 	opts->rx_blend_attack_s = RX_STEREO_ATTACK_S;
 	opts->rx_blend_release_s = RX_STEREO_RELEASE_S;
+	subaud_enc_cfg_defaults(&opts->tx_subaud, 5000.0);
+	subaud_dec_cfg_defaults(&opts->rx_subaud);
 }
 
 /* Apply current RDS preset to encoder (for runtime switching) */
@@ -2234,6 +2236,46 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 	radio->rx_mute_gain = radio->rx_mute_target = 1.0;
 	radio->rx_mute_on = (modulation == MODULATION_FM && radio->opts.rx_soft_mute_db > 0.0);
 
+	/* CTCSS / DCS (FM): the encoder and decoder in units of the deviation; the level from it
+	 * unless given (TIA-603-E Tables 3, 5) */
+	if (modulation == MODULATION_FM) {
+		subaud_enc_cfg_t tc = radio->opts.tx_subaud;
+
+		if (!radio->opts.tx_subaud_level_given)
+			tc.level_hz = subaud_std_level(radio->fm_deviation, NULL, NULL);
+		subaud_enc_init(&radio->tx_subaud, radio->signal_samplerate, radio->fm_deviation);
+		subaud_dec_init(&radio->rx_subaud, radio->signal_samplerate, radio->fm_deviation);
+		if (subaud_enc_apply(&radio->tx_subaud, &tc) < 0 || subaud_dec_apply(&radio->rx_subaud, &radio->opts.rx_subaud) < 0) {
+			rc = -EINVAL;
+			LOGP(DRADIO, LOGL_ERROR, "CTCSS / DCS: the settings are not valid\n");
+			goto error;
+		}
+		for (int ch = 0; ch < 2; ch++) {
+			subaud_hp_init(&radio->tx_subaud_hp[ch], radio->tx_audio_samplerate);
+			subaud_hp_init(&radio->rx_subaud_hp[ch], radio->rx_audio_samplerate);
+		}
+		radio->rx_subaud_gain = (radio->opts.rx_subaud.mode == SUBAUD_CTCSS || radio->opts.rx_subaud.mode == SUBAUD_DCS) ? 0.0 : 1.0;
+		if (tc.mode != SUBAUD_OFF) {
+			subaud_enc_status_t s;
+
+			subaud_enc_get_status(&radio->tx_subaud, &s);
+			if (tc.mode == SUBAUD_CTCSS)
+				LOGP(DRADIO, LOGL_NOTICE, "TX CTCSS %.1f Hz at %.0f Hz deviation%s, reverse burst %s\n", tc.ctcss_hz, tc.level_hz,
+				     s.level_standard ? "" : " (outside TIA-603-E's range for this deviation)",
+				     (const char *[]){ "off", "120 degrees", "180 degrees" }[tc.burst]);
+			else
+				LOGP(DRADIO, LOGL_NOTICE, "TX DCS %03o%s at %.0f Hz deviation%s\n", tc.dcs_code, tc.dcs_sense ? "i" : "", tc.level_hz,
+				     s.level_standard ? "" : " (outside TIA-603-E's range for this deviation)");
+		}
+		if (radio->opts.rx_subaud.mode == SUBAUD_CTCSS)
+			LOGP(DRADIO, LOGL_NOTICE, "RX CTCSS %.1f Hz: the audio only with it\n", radio->opts.rx_subaud.ctcss_hz);
+		else if (radio->opts.rx_subaud.mode == SUBAUD_DCS)
+			LOGP(DRADIO, LOGL_NOTICE, "RX DCS %03o%s: the audio only with it\n", radio->opts.rx_subaud.dcs_code,
+			     (const char *[]){ "", "i", " (either sense)" }[radio->opts.rx_subaud.dcs_sense]);
+		else if (radio->opts.rx_subaud.mode == SUBAUD_ANY)
+			LOGP(DRADIO, LOGL_NOTICE, "RX CTCSS / DCS: reporting what is heard\n");
+	}
+
 	/* check if sample rate is too low (only for linear resampler - polyphase handles any ratio) */
 	if (!radio->opts.polyphase) {
 		if (radio->tx_audio_samplerate > radio->signal_samplerate) {
@@ -3148,6 +3190,18 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 		}
 	}
 
+	/* CTCSS / DCS sent: the voice above 300 Hz (clear of them) */
+	if (radio->modulation == MODULATION_FM) {
+		subaud_enc_status_t ss;
+
+		subaud_enc_get_status(&radio->tx_subaud, &ss);
+		if (ss.mode != SUBAUD_OFF) {
+			subaud_hp_process(&radio->tx_subaud_hp[0], audio_samples[0], audio_num);
+			if (radio->stereo)
+				subaud_hp_process(&radio->tx_subaud_hp[1], audio_samples[1], audio_num);
+		}
+	}
+
 	/* FM at the audio rate (radio.h): the compandor (an option), the
 	 * pre-emphasis with the 15 kHz band limit, the limiter last */
 	if (radio->tx_fir) {
@@ -3209,12 +3263,24 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 			clipper_process(signal_samples[1], signal_num);
 		} else {
 			/* mono: the audio held at the clip level (BS.450 2.2.3.5:
-			 * never beyond +-75 kHz; RDS is added within its budget) */
+			 * never beyond +-75 kHz; RDS is added within its budget);
+			 * a CTCSS tone / DCS code takes its share off the voice and is
+			 * added after it (never beyond the rated deviation: TIA-603-E
+			 * 3.4.10), not pre-emphasized */
+			subaud_enc_cfg_t sc;
+			subaud_enc_status_t ss;
+			double clip = radio->clip_level;
+
+			subaud_enc_get_cfg(&radio->tx_subaud, &sc);
+			subaud_enc_get_status(&radio->tx_subaud, &ss);
+			if (ss.mode != SUBAUD_OFF && ss.tail != 2)
+				clip -= sc.level_hz / radio->fm_deviation;
 			for (i = 0; i < signal_num; i++)
-				if (fabs(signal_samples[0][i]) > radio->clip_level) {
-					signal_samples[0][i] = (signal_samples[0][i] > 0.0) ? radio->clip_level : -radio->clip_level;
+				if (fabs(signal_samples[0][i]) > clip) {
+					signal_samples[0][i] = (signal_samples[0][i] > 0.0) ? clip : -clip;
 					radio->tx_mpx_clipped++;
 				}
+			subaud_enc_add(&radio->tx_subaud, signal_samples[0], signal_num);
 		}
 
 #if 0 /* TX debug: Stage 5 - clipper */
@@ -3483,6 +3549,15 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 		fm_demodulate_complex(&radio->fm_demod, samples[0], signal_num, baseband, radio->I_buffer, radio->Q_buffer);
 		for (i = 0; i < signal_num; i++)
 			samples[0][i] /= radio->fm_deviation;
+		/* CTCSS / DCS: decoded from the discriminator (in units of the deviation, before the
+		 * de-emphasis); its gate on the audio below */
+		{
+			subaud_dec_cfg_t dc;
+
+			subaud_dec_get_cfg(&radio->rx_subaud, &dc);
+			if (dc.mode != SUBAUD_OFF)
+				subaud_dec_process(&radio->rx_subaud, samples[0], signal_num);
+		}
 		if (radio->rx_cnr.on) {
 			radio_cnr_process(&radio->rx_cnr, samples[0], signal_num);
 			radio->rx_cnr_log += signal_num;
@@ -3952,6 +4027,44 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 	/* FM stereo blend on the difference (the control in the stereo section) */
 	if (radio->rx_hb_init && audio_num > 0)
 		radio_hb_process(radio, samples[0], samples[1], audio_num, radio->rx_blend_lo, radio->rx_blend_hi);
+
+	/* CTCSS / DCS decoded: the tone / code out of the audio (300 Hz high-pass) and the audio
+	 * only while it is heard (the gate from where it was to open / closed, linear over the
+	 * block: no click) */
+	if (radio->modulation == MODULATION_FM && audio_num > 0) {
+		subaud_dec_cfg_t dc;
+		subaud_dec_status_t ds;
+
+		subaud_dec_get_cfg(&radio->rx_subaud, &dc);
+		if (dc.mode != SUBAUD_OFF) {
+			int ch, nch = radio->stereo ? 2 : 1;
+			double g0 = radio->rx_subaud_gain, g1, step;
+
+			subaud_dec_get_status(&radio->rx_subaud, &ds);
+			/* what changed (an opening, a closing, another tone / code heard) */
+			if (ds.seq != radio->rx_subaud_seq) {
+				radio->rx_subaud_seq = ds.seq;
+				if (ds.heard_hz > 0.0)
+					LOGP(DRADIO, LOGL_INFO, "RX CTCSS %.1f Hz heard (%.0f Hz deviation, %+.2f %%)%s\n", ds.heard_hz, ds.level_hz,
+					     ds.freq_err * 100.0, (dc.mode == SUBAUD_ANY) ? "" : ", audio on");
+				else if (ds.heard_code >= 0)
+					LOGP(DRADIO, LOGL_INFO, "RX DCS %03o%s heard%s\n", ds.heard_code, ds.heard_sense ? "i" : "",
+					     (dc.mode == SUBAUD_ANY) ? " (or an alias of it)" : ", audio on");
+				else if (dc.mode != SUBAUD_ANY && !ds.open)
+					LOGP(DRADIO, LOGL_INFO, "RX CTCSS / DCS: not heard, audio off (opened %lu times, reverse bursts %lu, turn-off codes %lu)\n",
+					     ds.opens, ds.bursts, ds.turnoffs);
+			}
+			g1 = ds.open ? 1.0 : 0.0;
+			step = (g1 - g0) / audio_num;
+			for (ch = 0; ch < nch; ch++) {
+				subaud_hp_process(&radio->rx_subaud_hp[ch], samples[ch], audio_num);
+				if (g0 != 1.0 || g1 != 1.0)
+					for (i = 0; i < audio_num; i++)
+						samples[ch][i] *= g0 + step * (i + 1);
+			}
+			radio->rx_subaud_gain = g1;
+		}
+	}
 
 	/* FM soft mute: the gain from where it was to the control's target, linear
 	 * over the block (no step); at 1 nothing is touched */

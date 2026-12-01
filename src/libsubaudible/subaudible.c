@@ -6,6 +6,9 @@
 #include <errno.h>
 #include "subaudible.h"
 
+static void biquad_lp(subaud_biquad_t *f, double fc, double fs, double q);
+static double biquad(subaud_biquad_t *f, double x);
+
 /* Table 2 */
 const double subaud_ctcss[SUBAUD_CTCSS_NUM] = {
 	67.0, 69.3, 71.9, 74.4, 77.0, 79.7, 82.5, 85.4, 88.5, 91.5,
@@ -148,7 +151,6 @@ static void enc_start_word(subaud_enc_t *e, int code, int sense)
 	e->sense = sense;
 	e->word = subaud_dcs_word(code);
 	e->bitpos = 0.0;
-	e->last_level = 0.0;
 	e->st.pending = 0;
 	e->st.dcs_code = code;
 	e->st.dcs_sense = sense;
@@ -159,6 +161,10 @@ void subaud_enc_init(subaud_enc_t *e, double rate, double rated_hz)
 	memset(e, 0, sizeof(*e));
 	e->rate = rate;
 	e->rated_hz = rated_hz;
+	/* 6th order Butterworth */
+	biquad_lp(&e->lp[0], SUBAUD_DCS_LP_HZ, rate, 0.5176);
+	biquad_lp(&e->lp[1], SUBAUD_DCS_LP_HZ, rate, 0.7071);
+	biquad_lp(&e->lp[2], SUBAUD_DCS_LP_HZ, rate, 1.9319);
 	subaud_enc_cfg_defaults(&e->cfg, rated_hz);
 	enc_level_status(e);
 }
@@ -276,23 +282,16 @@ void subaud_enc_add(subaud_enc_t *e, double *buf, int n)
 			if (e->phase >= 1.0)
 				e->phase -= floor(e->phase);
 		} else {
-			int k = (int)e->bitpos;
-			double frac = e->bitpos - k, now = bit_level(e, k);
-			double before = k ? bit_level(e, k - 1) : e->last_level;
-
-			v = now;
-			if (frac < SUBAUD_DCS_EDGE && before != now)
-				v = before + (now - before) * (0.5 - 0.5 * cos(M_PI * frac / SUBAUD_DCS_EDGE));
+			/* NRZ through the low-pass (DC passes: no droop) */
+			v = biquad(&e->lp[2], biquad(&e->lp[1], biquad(&e->lp[0], bit_level(e, (int)e->bitpos))));
 			e->bitpos += SUBAUD_DCS_RATE * dt;
 			if (e->bitpos >= SUBAUD_DCS_BITS) {
 				e->bitpos -= SUBAUD_DCS_BITS;
-				e->last_level = bit_level(e, SUBAUD_DCS_BITS - 1);
 				if (e->st.pending) {
-					double keep = e->bitpos, last = e->last_level;
+					double keep = e->bitpos;
 
 					enc_start_word(e, e->next_code, e->next_sense);
 					e->bitpos = keep;
-					e->last_level = last;
 					enc_bump(e);
 				}
 			}
@@ -353,6 +352,32 @@ static double biquad(subaud_biquad_t *f, double x)
 	f->z1 = f->b1 * x - f->a1 * y + f->z2;
 	f->z2 = f->b2 * x - f->a2 * y;
 	return y;
+}
+
+static void biquad_hp(subaud_biquad_t *f, double fc, double fs, double q)
+{
+	double w = 2.0 * M_PI * fc / fs, al = sin(w) / (2.0 * q), c = cos(w), a0 = 1.0 + al;
+
+	f->b0 = (1.0 + c) / 2.0 / a0;
+	f->b1 = -(1.0 + c) / a0;
+	f->b2 = f->b0;
+	f->a1 = -2.0 * c / a0;
+	f->a2 = (1.0 - al) / a0;
+	f->z1 = f->z2 = 0.0;
+}
+
+void subaud_hp_init(subaud_hp_t *h, double rate)
+{
+	static const double q[4] = { 0.5098, 0.6013, 0.9000, 2.5629 };	/* 8th order Butterworth */
+
+	for (int k = 0; k < 4; k++)
+		biquad_hp(&h->f[k], 300.0, rate, q[k]);
+}
+
+void subaud_hp_process(subaud_hp_t *h, double *x, int n)
+{
+	for (int i = 0; i < n; i++)
+		x[i] = biquad(&h->f[3], biquad(&h->f[2], biquad(&h->f[1], biquad(&h->f[0], x[i]))));
 }
 
 static void dec_bump(subaud_dec_t *d)
