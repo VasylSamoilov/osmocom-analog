@@ -583,6 +583,16 @@ static void print_help(const char *arg0)
 	printf("        passes the rated, back up in %.1f s, never above 1: no clipping).\n", 1.5);
 	printf("        full-scale (auto for FM broadcast and wider AM): 0 dBFS = the rated\n");
 	printf("        deviation / 100 %% AM on TX; RX FM -6 dBFS, AM 0 dBFS.\n");
+	printf("    --squelch off | <SINAD dB>\n");
+	printf("        FM (mono): the noise squelch, opening at this SINAD (closing 3 dB\n");
+	printf("        below). TIA-603-E 3.1.13: threshold below 8, preset below 12, tight\n");
+	printf("        above 15 dB. With CTCSS / DCS their gate decides alone (3.4.1); the\n");
+	printf("        decoder starts anew when the carrier goes. Messages (--rx-record) are\n");
+	printf("        cut by it without a tone. Off by default. Noise alone reads up to\n");
+	printf("        about 6.4 dB: below 8 dB it may open on noise.\n");
+	printf("    --rx-squelch <name>=<value>[,...]\n");
+	printf("        The same by settings (live: rigctl \\set_squelch, \\get_squelch):\n");
+	settings_help(fmsql_settings, "      ");
 	printf("    --tx-always\n");
 	printf("        The carrier on all the time with the audio source (-r, -a, the test\n");
 	printf("        tone or signal), as before batches; the same as --tx-control always=on.\n");
@@ -966,6 +976,8 @@ static void print_help(const char *arg0)
 #define OPT_TX_SCHEDULE		1155
 #define OPT_RX_RECORD		1156
 #define OPT_AUDIO_LEVEL		1157
+#define OPT_RX_SQUELCH		1158
+#define OPT_SQUELCH		1159
 
 /* The station kinds (the modulation) an option belongs to
  * (docs/RADIO-STATIONS.md): a default (config file, before the first -f)
@@ -1046,6 +1058,8 @@ static void add_options(void)
 	opt(OPT_TX_SCHEDULE, "tx-schedule", 1, KIND_ALL);
 	opt(OPT_RX_RECORD, "rx-record", 1, KIND_FM);
 	opt(OPT_AUDIO_LEVEL, "audio-level", 1, KIND_ALL);
+	opt(OPT_RX_SQUELCH, "rx-squelch", 1, KIND_FM);
+	opt(OPT_SQUELCH, "squelch", 1, KIND_FM);
 	opt('w', "rx-wave-file", 1, KIND_ALL);
 	opt('a', "audio-device", 1, KIND_ALL);
 	opt('M', "modulation", 1, KIND_ALL);
@@ -1318,6 +1332,24 @@ static int handle_options(int short_option, int argi, char **argv)
 	case OPT_TX_ALWAYS:
 		st->radio_opts.tx_ctl.always = 1;
 		break;
+	case OPT_RX_SQUELCH:
+		if (settings_parse_list(fmsql_settings, &st->radio_opts.rx_sql, argv[argi], option_notice) < 0)
+			return -EINVAL;
+		break;
+	case OPT_SQUELCH:
+	{
+		/* off, or the opening SINAD (closing 3 dB below) */
+		char list[96];
+
+		if (!strcasecmp(argv[argi], "off"))
+			snprintf(list, sizeof(list), "mode=off");
+		else
+			snprintf(list, sizeof(list), "mode=noise,close=0,open=%s,close=%.1f", argv[argi],
+				 (atof(argv[argi]) > 3.0) ? atof(argv[argi]) - 3.0 : 0.0);
+		if (settings_parse_list(fmsql_settings, &st->radio_opts.rx_sql, list, option_notice) < 0)
+			return -EINVAL;
+		break;
+	}
 	case OPT_AUDIO_LEVEL:
 		if (!strcasecmp(argv[argi], "auto"))
 			st->radio_opts.audio_level = RADIO_LEVEL_AUTO;

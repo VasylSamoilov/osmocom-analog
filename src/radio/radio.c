@@ -1199,8 +1199,8 @@ int radio_rx_record_apply(radio_t *radio, const msgrec_cfg_t *c, char *err, size
 		return rc;
 	}
 	subaud_dec_get_cfg(&radio->rx_subaud, &dc);
-	if (c->on && (radio->modulation != MODULATION_FM || dc.mode == SUBAUD_OFF)) {
-		radio_err(err, len, "RX record: a message is a squelch's opening: it needs CTCSS / DCS (--rx-subaudible; a carrier squelch comes later)");
+	if (c->on && (radio->modulation != MODULATION_FM || (dc.mode == SUBAUD_OFF && radio->rx_sql.cfg.mode == FMSQL_OFF))) {
+		radio_err(err, len, "RX record: a message is a squelch's opening: it needs CTCSS / DCS (--ctcss, --dcs, --rx-subaudible) or the noise squelch (--squelch, --rx-squelch)");
 		return -EINVAL;
 	}
 	rc = msgrec_apply(&radio->rx_rec, c);
@@ -1208,6 +1208,31 @@ int radio_rx_record_apply(radio_t *radio, const msgrec_cfg_t *c, char *err, size
 		radio->rx_rec_active = 0;
 	if (rc == 0 && c->on)
 		LOGP(DRADIO, LOGL_NOTICE, "RX record: each message into %s (the newest %d kept)\n", radio->rx_rec.st.dir, c->keep);
+	return rc;
+}
+
+int radio_rx_squelch_apply(radio_t *radio, const fmsql_cfg_t *c, char *err, size_t len)
+{
+	const char *bad = NULL;
+	int rc;
+
+	if (err && len)
+		err[0] = '\0';
+	rc = fmsql_cfg_check(c, &bad);
+	if (rc < 0) {
+		radio_err(err, len, "RX squelch: %s is not valid", bad ? bad : "a setting");
+		return rc;
+	}
+	if (c->mode != FMSQL_OFF && !radio->rx_sql_init) {
+		radio_err(err, len, "RX squelch: needs mono FM with room for a noise band above the audio (-B + 800 Hz .. 0.9 x (-D + -B))");
+		return -EINVAL;
+	}
+	if (!radio->rx_sql_init)
+		return 0;
+	rc = fmsql_apply(&radio->rx_sql, c);
+	if (rc == 0 && c->mode != FMSQL_OFF)
+		LOGP(DRADIO, LOGL_NOTICE, "RX squelch: noise, opens at %.1f dB SINAD, closes below %.1f (noise band %.0f .. %.0f Hz)\n",
+		     c->open_db, c->close_db, radio->rx_sql.st.band_lo, radio->rx_sql.st.band_hi);
 	return rc;
 }
 
@@ -1231,7 +1256,13 @@ static void radio_rx_record(radio_t *radio, sample_t **samples, int audio_num)
 		return;
 	subaud_dec_get_cfg(&radio->rx_subaud, &dc);
 	subaud_dec_get_status(&radio->rx_subaud, &ds);
-	open = (dc.mode == SUBAUD_ANY) ? (ds.heard_hz > 0.0 || ds.heard_code >= 0) : (dc.mode != SUBAUD_OFF && ds.open);
+	/* the tone / code squelch decides when set; else the noise squelch */
+	if (dc.mode == SUBAUD_CTCSS || dc.mode == SUBAUD_DCS)
+		open = ds.open;
+	else if (radio->rx_sql.cfg.mode != FMSQL_OFF)
+		open = radio->rx_sql.st.open;
+	else
+		open = (dc.mode == SUBAUD_ANY) && (ds.heard_hz > 0.0 || ds.heard_code >= 0);
 	if (open && !radio->rx_rec_active) {
 		radio->rx_rec_active = 1;
 		radio->rx_rec_heard_hz = ds.heard_hz;
@@ -1239,6 +1270,7 @@ static void radio_rx_record(radio_t *radio, sample_t **samples, int audio_num)
 		radio->rx_rec_sense = ds.heard_sense;
 		radio->rx_rec_level_hz = ds.level_hz;
 		radio->rx_rec_freq_err = ds.freq_err;
+		radio->rx_rec_sinad = radio->rx_sql.st.sinad_db;
 		radio->rx_rec_cnr_sum = 0.0;
 		radio->rx_rec_cnr_n = 0;
 		radio->rx_rec_cnr_min = 1e9;
@@ -1258,7 +1290,10 @@ static void radio_rx_record(radio_t *radio, sample_t **samples, int audio_num)
 		double freq = radio->frequency_p ? *radio->frequency_p : radio->frequency;
 
 		n = snprintf(f, sizeof(f), "\"frequency_hz\": %.0f,\n  \"modulation\": \"fm\",\n  \"deviation_hz\": %.0f,\n  \"squelch\": \"%s\"",
-			     freq, radio->fm_deviation, (const char *[]){ "off", "ctcss", "dcs", "any" }[dc.mode]);
+			     freq, radio->fm_deviation, (dc.mode == SUBAUD_CTCSS || dc.mode == SUBAUD_DCS) ? (dc.mode == SUBAUD_CTCSS ? "ctcss" : "dcs") :
+			     (radio->rx_sql.cfg.mode != FMSQL_OFF) ? "noise" : "any");
+		if (radio->rx_sql.cfg.mode != FMSQL_OFF)
+			n += snprintf(f + n, sizeof(f) - n, ",\n  \"sinad_db_at_start\": %.1f", radio->rx_rec_sinad);
 		if (radio->rx_rec_heard_hz > 0.0)
 			n += snprintf(f + n, sizeof(f) - n, ",\n  \"ctcss_hz\": %.1f,\n  \"ctcss_error_percent\": %.2f", radio->rx_rec_heard_hz,
 				      radio->rx_rec_freq_err * 100.0);
@@ -2626,6 +2661,21 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 			LOGP(DRADIO, LOGL_NOTICE, "RX CTCSS / DCS: reporting what is heard\n");
 	}
 
+	/* the FM noise squelch (libfmsql), mono FM: its noise band between the transmitters' audio
+	 * edge (-B + 800 Hz) and the channel filter's flat part (0.9 of the baseband extent) */
+	if (modulation == MODULATION_FM && !radio->stereo) {
+		if (fmsql_init(&radio->rx_sql, radio->signal_samplerate, radio->audio_bandwidth, 0.9 * radio->baseband_extent,
+			       (time_constant_us > 0.0) ? time_constant_us : 0.0) == 0)
+			radio->rx_sql_init = 1;
+		radio->rx_sql_gain = 1.0;
+	}
+	if (radio->opts.rx_sql.mode != FMSQL_OFF && radio_receives(radio)) {
+		if (radio_rx_squelch_apply(radio, &radio->opts.rx_sql, NULL, 0) < 0) {
+			rc = -EINVAL;
+			goto error;
+		}
+	}
+
 	/* the transmitter's keying (libtxctl): off until something is to be sent, then in batches;
 	 * the received messages (libmsgrec) */
 	radio->frequency = frequency;
@@ -3210,6 +3260,10 @@ void radio_exit(radio_t *radio)
 {
 	/* a message being recorded is kept; a file being sent closed */
 	msgrec_exit(&radio->rx_rec);
+	if (radio->rx_sql_init) {
+		fmsql_exit(&radio->rx_sql);
+		radio->rx_sql_init = 0;
+	}
 	if (radio->tx_item_open) {
 		wave_destroy_playback(&radio->tx_item_play);
 		radio->tx_item_open = 0;
@@ -4196,6 +4250,29 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 			subaud_dec_get_cfg(&radio->rx_subaud, &dc);
 			if (dc.mode != SUBAUD_OFF)
 				subaud_dec_process(&radio->rx_subaud, samples[0], signal_num);
+			/* the noise squelch from the same discriminator and the I/Q it was fed; when the
+			 * carrier goes, the tone / code decoder starts anew (no leftover from the last
+			 * transmission at the next) */
+			if (radio->rx_sql_init && radio->rx_sql.cfg.mode != FMSQL_OFF) {
+				fmsql_process(&radio->rx_sql, samples[0], baseband, signal_num);
+				radio->rx_sql_log += signal_num;
+				if (radio->rx_sql_log >= radio->signal_samplerate) {
+					radio->rx_sql_log = 0;
+					LOGP(DRADIO, LOGL_DEBUG, "RX squelch: SINAD %.1f dB, %s\n", radio->rx_sql.st.sinad_db, radio->rx_sql.st.open ? "open" : "closed");
+				}
+				if (radio->rx_sql.st.seq != radio->rx_sql_seq) {
+					radio->rx_sql_seq = radio->rx_sql.st.seq;
+					if (radio->rx_sql.st.open && !radio->rx_sql_was_open)
+						LOGP(DRADIO, LOGL_INFO, "RX squelch open (SINAD %.1f dB)\n", radio->rx_sql.st.sinad_db);
+					else if (!radio->rx_sql.st.open && radio->rx_sql_was_open) {
+						LOGP(DRADIO, LOGL_INFO, "RX squelch closed (SINAD %.1f dB, opened %lu times)\n", radio->rx_sql.st.sinad_db,
+						     radio->rx_sql.st.opens);
+						if (dc.mode != SUBAUD_OFF)
+							subaud_dec_reset(&radio->rx_subaud);
+					}
+					radio->rx_sql_was_open = radio->rx_sql.st.open;
+				}
+			}
 		}
 		if (radio->rx_cnr.on) {
 			radio_cnr_process(&radio->rx_cnr, samples[0], signal_num);
@@ -4708,6 +4785,18 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 						samples[ch][i] *= g0 + step * (i + 1);
 			}
 			radio->rx_subaud_gain = g1;
+		}
+		/* the noise squelch's gate when no tone / code decides (TIA-603-E 3.4.1: with CTCSS /
+		 * CDCSS the opening is theirs, below 8 / 10 dB SINAD) */
+		if (radio->rx_sql_init && radio->rx_sql.cfg.mode != FMSQL_OFF && dc.mode != SUBAUD_CTCSS && dc.mode != SUBAUD_DCS) {
+			int ch, nch = radio->stereo ? 2 : 1;
+			double g0 = radio->rx_sql_gain, g1 = radio->rx_sql.st.open ? 1.0 : 0.0, step = (g1 - g0) / audio_num;
+
+			if (g0 != 1.0 || g1 != 1.0)
+				for (ch = 0; ch < nch; ch++)
+					for (i = 0; i < audio_num; i++)
+						samples[ch][i] *= g0 + step * (i + 1);
+			radio->rx_sql_gain = g1;
 		}
 	}
 

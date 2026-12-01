@@ -1361,6 +1361,44 @@ static void process_command(rigctl_server_t *srv, rigctl_client_t *c,
 		return;
 	}
 	/* the keying: settings, actions, status */
+	if (srv->radio && (!strcmp(args[0], "\\set_squelch") || !strcmp(args[0], "\\get_squelch"))) {
+		/* the noise squelch: \set_squelch <name> <value>, \get_squelch [<name>] (+ sinad / open) */
+		fmsql_cfg_t qc;
+		char v[64], list[160];
+		const setting_t *s;
+		int rc;
+
+		fmsql_get_cfg(&srv->radio->rx_sql, &qc);
+		if (args[0][1] == 's') {
+			if (nargs < 3) {
+				reply_rc(c, -EINVAL);
+				return;
+			}
+			snprintf(list, sizeof(list), "%s=%s", args[1], args[2]);
+			rc = settings_parse_list(fmsql_settings, &qc, list, subaud_notice);
+			if (rc == 0)
+				rc = radio_rx_squelch_apply(srv->radio, &qc, NULL, 0);
+			reply_rc(c, rc);
+			return;
+		}
+		if (nargs > 1 && strcmp(args[1], "?")) {
+			s = setting_find(fmsql_settings, args[1]);
+			if (!s) {
+				reply_rc(c, -EINVAL);
+				return;
+			}
+			setting_format(s, &qc, v, sizeof(v));
+			tx_printf(c, "%s\n", v);
+			return;
+		}
+		for (s = fmsql_settings; s->name; s++) {
+			setting_format(s, &qc, v, sizeof(v));
+			tx_printf(c, "%s=%s\n", s->name, v);
+		}
+		tx_printf(c, "open_now=%d\nsinad=%.1f\nopens=%lu\n", srv->radio->rx_sql.st.open, srv->radio->rx_sql.st.sinad_db,
+			  srv->radio->rx_sql.st.opens);
+		return;
+	}
 	if (!strcmp(args[0], "\\set_tx") || !strcmp(args[0], "\\set_rx_record")) {
 		cmd_set_table(srv, c, args[0][5] == 'r', nargs > 1 ? args[1] : NULL, nargs > 2 ? args[2] : NULL);
 		return;
