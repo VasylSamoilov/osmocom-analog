@@ -149,6 +149,8 @@ typedef struct {
 	double cpu_percent;         /* CPU budget for the channels, % of one core */
 	int towers;                 /* stop after this many agreeing confirmed towers */
 	int full;                   /* measure every carrier found */
+	int both_kinds;             /* the bands were named: towers of GSM and LTE when both are asked for
+	                             * (0: enough agreeing towers of any kind end the run) */
 	int forced_arfcn;           /* >= 0: only this ARFCN (0 is one: E-GSM, R-GSM); -1 none */
 	int confirm;                /* 1=use only carriers whose SCH identity decodes */
 	double decode_timeout_sec;  /* time allowed for the identity decoding */
