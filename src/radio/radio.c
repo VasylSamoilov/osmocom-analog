@@ -2086,7 +2086,16 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 		}
 	}
 
-	if (tx_wave_file) {
+	if (radio->opts.tx_test_signal) {
+		/* the transmitter test signal (libcalibrate/testsig.h), made live (its frames carry the
+		 * clocks when they are made), the same on both channels in stereo */
+		radio->tx_audio_samplerate = 48000;
+		radio->tx_audio_channels = (radio->stereo) ? 2 : 1;
+		testsig_init(&radio->testsig, radio->tx_audio_samplerate);
+		radio->tx_audio_mode = AUDIO_MODE_TESTSIG;
+		LOGP(DRADIO, LOGL_NOTICE, "TX audio: the transmitter test signal (a %.0f s cycle: silence, 1 kHz, tones, PN, clock frames)%s\n",
+		     TESTSIG_CYCLE_S, (time_constant_us > 0.0 && modulation == MODULATION_FM) ? "; with pre-emphasis on (-E 0 sends it flat)" : "");
+	} else if (tx_wave_file) {
 		/* open wave file */
 		int _samplerate = 0;
 		radio->tx_audio_channels = 0;
@@ -2992,6 +3001,17 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 			audio_samples[0][i] = radio->testtone[0][radio->testtone_pos];
 			audio_samples[1][i] = radio->testtone[1][radio->testtone_pos];
 			radio->testtone_pos = (radio->testtone_pos + 1) % radio->testtone_length;
+		}
+		break;
+	case AUDIO_MODE_TESTSIG:
+		for (i = 0; i < audio_num; ) {
+			float buf[1024];
+			int n = (audio_num - i > 1024) ? 1024 : audio_num - i, k;
+
+			testsig_render(&radio->testsig, buf, n);
+			for (k = 0; k < n; k++)
+				audio_samples[0][i + k] = audio_samples[1][i + k] = buf[k];
+			i += n;
 		}
 		break;
 	default:

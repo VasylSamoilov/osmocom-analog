@@ -9,6 +9,7 @@
 #include "rds.h"
 #include "sca.h"
 #include "audio_debug.h"
+#include "../libcalibrate/testsig.h"
 
 /* --polyphase-resampler: libchannels' rational resampler (resamp.c), both audio channels in
  * one (left as I, right as Q); what one input gives beyond what a call takes is carried to the
@@ -98,6 +99,7 @@ enum audio_mode {
 	AUDIO_MODE_WAVEFILE = 1,
 	AUDIO_MODE_AUDIODEV = 2,
 	AUDIO_MODE_TESTTONE = 4,
+	AUDIO_MODE_TESTSIG = 5,		/* --tx-test-signal (libcalibrate/testsig.h) */
 };
 
 /* AFC (Automatic Frequency Control) state for FM
@@ -155,6 +157,7 @@ typedef struct radio_opts {
 	double		rx_soft_mute_db;	/* --rx-soft-mute: FM, the most it turns down (dB), 0: off */
 	double		rx_blend_stereo, rx_blend_mono, rx_blend_hf_mono; /* --rx-blend: CNR (dB) of full stereo, mono, no stereo above 3 kHz */
 	double		rx_blend_attack_s, rx_blend_release_s; /* --rx-blend-time: toward mono, toward stereo (s) */
+	int		tx_test_signal;		/* --tx-test-signal: the transmitter test signal as the audio */
 	int		rx_band_filtered;	/* the SDR filters the channel (linear phase): the FM
 						 * demodulator without its own I/Q filter */
 	int		tx_frequency_only;	/* the transmitter takes each IQ sample's phase step only
@@ -200,6 +203,7 @@ typedef struct radio {
 	sample_t	*testtone[2];		/* test tone sample */
 	int		testtone_length;
 	int		testtone_pos;
+	testsig_t	testsig;		/* --tx-test-signal */
 	dispwav_t	dispwav[2];		/* display wave form */
 	/* signal stage */
 	double		signal_samplerate;

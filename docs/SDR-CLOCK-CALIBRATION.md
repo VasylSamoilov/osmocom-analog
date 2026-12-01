@@ -1307,6 +1307,15 @@ pre-emphasis, 29.4 s, a WAV through `osmoradio -T --sdr-tx-rpitx -r`): 5 s silen
 - Harmonics at drive 1 (approximate, antenna response): 2f -23 dBc, 3f -20 dBc: a band filter
   before any antenna.
 
+**State (2026-12-01, user: stop here):** with NTP the Pi's carrier is already right (librpitx
+corrects it), and so are the hosts here; a stored TX correction matters only without NTP, rarely.
+Done: point 4 (e623e11: the host's crystal and NTP's correction in every recalibrate run; PC
++44.51 +- 0.63 ppm against NTP's +44.379, Pi -11.22 +- 2.31 against -11.778) and the generator of
+points 1 - 2 (`--tx-test-signal`, libcalibrate/testsig.c, test_testsig; unit-tested, not yet on
+the air in its live form). Not built: the analyser (point 3); the analysis is the Python scripts in
+`~/.cache/sdrangel-rp-rds/txcal/` (they read the earlier WAV signal: its PN period was 0.99748 s,
+the generator's is 1 s).
+
 **Step 2 design (agreed 2026-12-01):**
 
 1. **Test signal definition** in libcalibrate (generator and analyser share it): silence,

@@ -39,6 +39,7 @@ osmoradio_SOURCES = \
 osmoradio_LDADD = \
 	$(COMMON_LA) \
 	librds.a \
+	$(top_builddir)/src/libcalibrate/libcalibrate.a \
 	$(top_builddir)/src/libtime/libtime.a \
 	$(top_builddir)/src/liboptions/liboptions.a \
 	$(top_builddir)/src/libwave/libwave.a \
