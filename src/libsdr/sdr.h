@@ -62,6 +62,10 @@ int sdr_clock_status(sdr_clock_status_t *status);
 /* the TX carrier's ppm correction now (--sdr-ppm, then a trim: the clock monitor), and a new one:
  * the carrier only (the NCO, the RF LO stays), 0 or <0 (not supported by the device) */
 double sdr_get_tx_ppm(void);
+/* the host's CLOCK_MONOTONIC_RAW against the SDR's sample clock, from the RX stream (live
+ * devices): (raw seconds per sample-clock second - 1) in ppm, its standard error, the span, the
+ * points; 0 or -ENODATA */
+int sdr_rx_clock_fit(double *ppm, double *se_ppm, double *span_s, int *points);
 int sdr_set_tx_ppm(double ppm);
 double sdr_set_rx_trim(void *inst, int channel, double hz);
 void sdr_set_rx_bandwidth(void *inst, int channel, double hz);

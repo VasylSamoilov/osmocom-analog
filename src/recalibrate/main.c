@@ -25,6 +25,8 @@ typedef struct sender sender_t;
 #include <errno.h>
 #include <unistd.h>
 #include <time.h>
+#include <math.h>
+#include <sys/timex.h>
 #include <sys/resource.h>
 
 #include "../libcalibrate/calibrate.h"
@@ -1028,6 +1030,20 @@ int main(int argc, char *argv[])
 
 	double total_ppm = result.ppm_offset + applied_ppm;
 	char stored[800] = "", stored_path[700] = "";
+	/* the host's crystal, free: the SDR's sample clock (now known: total_ppm, + = slow) against
+	 * CLOCK_MONOTONIC_RAW over the run, and what NTP corrects of it (the kernel's frequency) */
+	double host_fit = 0.0, host_se = 0.0, host_span = 0.0, host_ppm = NAN, ntp_ppm = NAN;
+	int host_points = 0;
+
+	if (sdr_rx_clock_fit(&host_fit, &host_se, &host_span, &host_points) == 0) {
+		struct timex tx;
+
+		/* raw = true (1 - host), samples = true (1 - device): host = device - (raw/samples - 1) */
+		host_ppm = total_ppm - host_fit;
+		memset(&tx, 0, sizeof(tx));
+		if (ntp_adjtime(&tx) >= 0)
+			ntp_ppm = tx.freq / 65536.0;	/* + makes the system clock run faster */
+	}
 
 	store_result(&result, total_ppm, stored, sizeof(stored), stored_path, sizeof(stored_path));
 
@@ -1042,6 +1058,11 @@ int main(int argc, char *argv[])
 		       sdr_config->rx_gain, result.samplerate, result.channels_per_window, result.time_to_result);
 		if (stop_text[0])
 			printf("\"stopped\": \"%s\", ", stop_text);
+		if (!isnan(host_ppm)) {
+			printf("\"host_clock_ppm\": %.3f, \"host_clock_se_ppm\": %.3f, \"host_clock_span_s\": %.0f, ", host_ppm, host_se, host_span);
+			if (!isnan(ntp_ppm))
+				printf("\"ntp_freq_ppm\": %.3f, \"system_clock_ppm\": %.3f, ", ntp_ppm, host_ppm - ntp_ppm);
+		}
 		printf("\"carriers\": [");
 		for (int c = 0; c < result.num_cells; c++)
 			print_cell_json(&result.cells[c], applied_ppm, c > 0);
@@ -1064,6 +1085,12 @@ int main(int argc, char *argv[])
 		for (int c = 0; c < result.num_cells; c++)
 			print_cell_text(&result.cells[c], applied_ppm);
 		printf("  Levels in dBFS at RX gain %.1f dB.\n", sdr_config->rx_gain);
+		if (!isnan(host_ppm)) {
+			printf("  Host clock: its crystal %+.2f ppm +- %.2f (+ = slow; %d points over %.0f s)", host_ppm, host_se, host_points, host_span);
+			if (!isnan(ntp_ppm))
+				printf(", NTP corrects %+.3f ppm: system clock %+.2f ppm", ntp_ppm, host_ppm - ntp_ppm);
+			printf("\n");
+		}
 		printf("\nTo apply this correction:\n");
 		printf("  --sdr-ppm %.1f\n", total_ppm);
 		printf("  %s\n", stored);
