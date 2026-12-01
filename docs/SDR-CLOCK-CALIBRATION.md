@@ -1221,6 +1221,51 @@ questions) - not fixed, for the user. Open: the reference model (2.) and the com
 - **Parked side bug (2026-11-28):** `--headless` with `-a none --write-tx-wave --fifo-file` runs unpaced but does not end when all pages are sent (libmobile: headless is not batch mode); the wave grew 590 MB in 3 min. Offline runs: leave `--headless` out.
 - **Parked side bugs**, other protocols: FLEX/RDS wall clock, AMPS REGID, FuVSt Q = 1, C-Netz help.
 
+## F. Calibration store and calibrating transmitters (plan agreed 2026-12-01)
+
+The user's idea: "recalibrate rtl-sdr, save calibration data and history that osmocom can pick up,
+then transmit with rpitx so recalibrate can pick it up and calibrate rpitx; some signal good for
+calibration across multiple frequencies; calibration curve?", and: "pi is a good tx example but can
+be used for any transmitter that doesn't have a receiver or range or some pairs".
+
+### Slice 1: the store (recalibrate writes, every program reads)
+
+- **One file per device**, `~/.config/osmocom/calibration/<driver>-<id>`. Under `sudo` (rpitx) the
+  invoking user's home, not root's.
+- **Plain text, one line per measurement, appended** (the history stays): time (UTC), ppm,
+  method (GSM/LTE carrier or timing, TX loop), frequency, uncertainty, temperature if known. No
+  JSON: nothing in the tree reads it, and lines are as easy for SDRangel to read later.
+- **The absolute ppm** is stored (the measurement plus what was already applied), with the sign of
+  `--sdr-ppm` (positive = slow crystal, see B): a second run does not add onto the first.
+- **At start** the newest entry is the default `--sdr-ppm`, logged with where it came from and its
+  age; a warning when older than 30 days. **Tuning only:** it never narrows a filter or tolerance
+  (bdbe093, the user's rule). `--sdr-ppm` given wins; `--sdr-no-calibration` ignores the store.
+- **Device identity** (user: serial first, no guessing):
+  - the serial when it is unique (B210, SoapySDR devices; rpitx: the Pi's board serial);
+  - a generic serial (RTL `00000001`, empty): the USB port path (e.g. `3-2.1`), with one log line
+    that the calibration is tied to that port and how to give the stick a serial
+    (`rtl_eeprom -s <name>`); two sticks with the same generic serial: no store, say why;
+  - `--sdr-calibration-id <name>` always wins.
+- The identity is found before the device is opened (enumeration, sysfs), because the drivers
+  apply the ppm when they tune, right after opening.
+- Tests: unit test of the store (write, read, sign, history, precedence, sudo home); on the B210:
+  recalibrate -> file -> osmoradio picks it up.
+
+### Slice 2: transmitters calibrated by a calibrated receiver (planned after slice 1)
+
+For any transmitter that cannot calibrate itself: TX-only devices (rpitx), a device whose RX does
+not cover its TX frequency, separate TX/RX devices (`--sdr-tx-*` + `--sdr-rx-*`, two clocks). The
+TX sends a known signal (a carrier with slow known keying: carrier and timing ppm) stepping over
+several frequencies; a calibrated receiver measures it with recalibrate and stores the result under
+the TX device's entry (for the Pi: measured on the PC, the file copied to the Pi). Gives its ppm
+(rpitx: C.17 / C.18) and a curve over frequency (flat = crystal; slope or steps = PLL / fractional
+divider); the history gives it over time and temperature (RTL warm-up ~0.2 ppm/min).
+
+### Slice 3: recalibrate the RTL
+
+With the E quirks (PLL grid + NCO, clean rates, DVB driver blacklist check, measure after warm-up).
+Waits for the SDRangel session's audio tests, which use the RTL.
+
 ## State 2026-11-28
 
 - A and B are done on `ermes`. 78c70c7 commits SDR-FRONTENDS.md.
