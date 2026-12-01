@@ -260,6 +260,8 @@ typedef struct radio {
 	double		rx_level_gain;		/* deviation units -> audio */
 	double		tx_time_constant_us;	/* the pre-emphasis in use (0: none) */
 	double		volume_given;		/* -v as given */
+	iir_filter_t	rx_audio_lp;		/* two-way FM RX: the audio band (-B) */
+	int		rx_audio_lp_on;
 	/* the received messages: one per opening of the squelch (CTCSS / DCS for now) */
 	msgrec_t	rx_rec;
 	int		rx_rec_active;		/* the squelch open: a message is being recorded */
