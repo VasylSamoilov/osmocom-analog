@@ -30,6 +30,7 @@ SUBDIRS = \
 	libsubaudible \
 	libtxctl \
 	libmsgrec \
+	libfmsql \
 	libwave \
 	libfft \
 	libclipper \

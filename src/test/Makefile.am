@@ -255,7 +255,15 @@ noinst_PROGRAMS += \
 	test_sdr_cal
 endif
 
-noinst_PROGRAMS += test_testsig test_subaudible test_subaudible_dec test_txctl test_msgrec
+noinst_PROGRAMS += test_testsig test_subaudible test_subaudible_dec test_txctl test_msgrec test_fmsql
+
+test_fmsql_SOURCES = test_fmsql.c
+
+test_fmsql_LDADD = \
+	$(top_builddir)/src/libfmsql/libfmsql.a \
+	$(top_builddir)/src/libfilter/libfilter.a \
+	$(top_builddir)/src/libsettings/libsettings.a \
+	-lm
 
 test_txctl_SOURCES = test_txctl.c
 
