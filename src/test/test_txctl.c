@@ -57,6 +57,16 @@ static void run(txctl_t *t, long until_ms, ev_t *e, int give_tail)
 	}
 }
 
+static int play(txctl_t *t, const char *name, int64_t len)
+{
+	return txctl_play(t, name, len, 1.0);
+}
+
+static int sched(txctl_t *t, int64_t at, int64_t len, const char *name, int64_t file_len)
+{
+	return txctl_schedule(t, at, len, name, file_len, 1.0);
+}
+
 static void fresh(txctl_t *t, ev_t *e, double batch, double gap, int longer, int key)
 {
 	txctl_cfg_t c;
@@ -103,7 +113,7 @@ int main(void)
 
 	/* a file: played once, then the tail and off */
 	fresh(&t, &e, 5, 0, TXCTL_LONG_TRIM, 0);
-	txctl_play(&t, "a.wav", 3000);
+	play(&t,"a.wav", 3000);
 	run(&t, 6000, &e, 1);
 	snprintf(line, sizeof(line), "play 3 s: open at %ld, close at %ld, tail at %ld, off at %ld ms", e.open[0], e.close[0], e.tail[0], e.off[0]);
 	check(e.open[0] == 0 && e.close[0] == 3000 && e.tail[0] == 3000 && e.off[0] == 3150 && e.file_ms == 3000 && e.live_ms == 0, line);
@@ -111,64 +121,64 @@ int main(void)
 	/* two files 3 s + 3 s in batches of 5 s: the second does not fit, waits for the next batch
 	 * (back to back: the carrier off for one block) */
 	fresh(&t, &e, 5, 0, TXCTL_LONG_TRIM, 0);
-	txctl_play(&t, "a.wav", 3000);
-	txctl_play(&t, "b.wav", 3000);
+	play(&t,"a.wav", 3000);
+	play(&t,"b.wav", 3000);
 	run(&t, 9000, &e, 1);
 	snprintf(line, sizeof(line), "3 s + 3 s, batch 5 s: batches at %ld and %ld ms, off at %ld and %ld", e.on[0], e.on[1], e.off[0], e.off[1]);
 	check(e.non == 2 && e.on[1] == 3160 && e.off[0] == 3150 && e.off[1] == 6310 && t.st.batches == 2, line);
 
 	/* two files 2 s + 2 s in a batch of 5 s: one batch */
 	fresh(&t, &e, 5, 0, TXCTL_LONG_TRIM, 0);
-	txctl_play(&t, "a.wav", 2000);
-	txctl_play(&t, "b.wav", 2000);
+	play(&t,"a.wav", 2000);
+	play(&t,"b.wav", 2000);
 	run(&t, 6000, &e, 1);
 	snprintf(line, sizeof(line), "2 s + 2 s, batch 5 s: one batch, opens at %ld, %ld, tail at %ld", e.open[0], e.open[1], e.tail[0]);
 	check(e.non == 1 && e.open[1] == 2000 && e.tail[0] == 4000 && e.nclose == 2, line);
 
 	/* the gap between batches */
 	fresh(&t, &e, 5, 2, TXCTL_LONG_TRIM, 0);
-	txctl_play(&t, "a.wav", 3000);
-	txctl_play(&t, "b.wav", 3000);
+	play(&t,"a.wav", 3000);
+	play(&t,"b.wav", 3000);
 	run(&t, 12000, &e, 1);
 	snprintf(line, sizeof(line), "gap 2 s: second batch at %ld ms (3150 + 2000)", e.on[1]);
 	check(e.on[1] == 5150, line);
 
 	/* longer than a batch: trim / extend */
 	fresh(&t, &e, 5, 0, TXCTL_LONG_TRIM, 0);
-	txctl_play(&t, "long.wav", 8000);
+	play(&t,"long.wav", 8000);
 	run(&t, 10000, &e, 1);
 	snprintf(line, sizeof(line), "8 s file, batch 5 s, trim: cut at %ld ms, trimmed %lu", e.close[0], t.st.trimmed);
 	check(e.close[0] == 5000 && e.tail[0] == 5000 && t.st.trimmed == 1, line);
 	fresh(&t, &e, 5, 0, TXCTL_LONG_EXTEND, 0);
-	txctl_play(&t, "long.wav", 8000);
+	play(&t,"long.wav", 8000);
 	run(&t, 10000, &e, 1);
 	snprintf(line, sizeof(line), "8 s file, batch 5 s, extend: ends at %ld ms", e.close[0]);
 	check(e.close[0] == 8000 && e.tail[0] == 8000 && t.st.trimmed == 0, line);
 
 	/* a long file behind a short one: waits for the next batch, then trimmed */
 	fresh(&t, &e, 5, 0, TXCTL_LONG_TRIM, 0);
-	txctl_play(&t, "a.wav", 1000);
-	txctl_play(&t, "long.wav", 8000);
+	play(&t,"a.wav", 1000);
+	play(&t,"long.wav", 8000);
 	run(&t, 10000, &e, 1);
 	snprintf(line, sizeof(line), "1 s then 8 s: batches at %ld and %ld, the long one cut at %ld", e.on[0], e.on[1], e.close[1]);
 	check(e.non == 2 && e.on[1] == 1160 && e.close[1] == 6160, line);
 
 	/* schedule: live at +2 s for 4 s, a file at +7 s */
 	fresh(&t, &e, 10, 0, TXCTL_LONG_TRIM, 0);
-	txctl_schedule(&t, 2000, 4000, NULL, 0);
-	txctl_schedule(&t, 7000, 0, "c.wav", 1500);
+	sched(&t,2000, 4000, NULL, 0);
+	sched(&t,7000, 0, "c.wav", 1500);
 	run(&t, 10000, &e, 1);
 	snprintf(line, sizeof(line), "schedule live 2 s + 4 s, file at 7 s: on %ld, tail %ld; on %ld, close %ld", e.on[0], e.tail[0], e.on[1], e.close[0]);
 	check(e.on[0] == 2000 && e.tail[0] == 6000 && e.on[1] == 7000 && e.close[0] == 8500, line);
 	/* a schedule's duration shorter than the file */
 	fresh(&t, &e, 10, 0, TXCTL_LONG_TRIM, 0);
-	txctl_schedule(&t, 1000, 500, "c.wav", 1500);
+	sched(&t,1000, 500, "c.wav", 1500);
 	run(&t, 3000, &e, 1);
 	check(e.open[0] == 1000 && e.close[0] == 1500, "schedule a file for 0.5 s: cut at 1500 ms");
 
 	/* unkey: a file cut, the tail */
 	fresh(&t, &e, 10, 0, TXCTL_LONG_TRIM, 0);
-	txctl_play(&t, "a.wav", 5000);
+	play(&t,"a.wav", 5000);
 	run(&t, 2000, &e, 1);
 	txctl_unkey(&t);
 	run(&t, 4000, &e, 1);
@@ -187,7 +197,7 @@ int main(void)
 	/* key=on: the carrier all the time, a file in turn, no tail; then off: the tail */
 	fresh(&t, &e, 5, 0, TXCTL_LONG_TRIM, 1);
 	run(&t, 1000, &e, 1);
-	txctl_play(&t, "a.wav", 2000);
+	play(&t,"a.wav", 2000);
 	run(&t, 20000, &e, 1);
 	check(e.non == 1 && e.ntail == 0 && e.carrier_ms == 20000 && e.open[0] == 1000 && e.close[0] == 3000, "key=on: 20 s carrier, the file 1 .. 3 s, no tail");
 	txctl_get_cfg(&t, &c);
@@ -199,8 +209,8 @@ int main(void)
 
 	/* reset: off at once, queue empty, counters kept */
 	fresh(&t, &e, 10, 0, TXCTL_LONG_TRIM, 0);
-	txctl_play(&t, "a.wav", 5000);
-	txctl_play(&t, "b.wav", 5000);
+	play(&t,"a.wav", 5000);
+	play(&t,"b.wav", 5000);
 	run(&t, 1000, &e, 1);
 	txctl_reset(&t);
 	run(&t, 2000, &e, 1);
@@ -208,18 +218,29 @@ int main(void)
 
 	/* a failed file */
 	fresh(&t, &e, 10, 0, TXCTL_LONG_TRIM, 0);
-	txctl_play(&t, "gone.wav", 5000);
+	play(&t,"gone.wav", 5000);
 	run(&t, 100, &e, 1);
 	txctl_file_failed(&t);
 	run(&t, 1000, &e, 1);
 	check(e.close[0] == 100 && e.tail[0] == 100 && t.st.dropped == 1, "a failed file: closed, the tail");
 
+	/* a file's gain reaches the caller with its open */
+	{
+		txctl_out_t o;
+
+		fresh(&t, &e, 10, 0, TXCTL_LONG_TRIM, 0);
+		txctl_play(&t, "q.wav", 1000, 0.25);
+		txctl_step(&t, BLK, &o);
+		check(o.open && o.file_gain == 0.25, "a file's gain (0.25) given with its open");
+		check(txctl_play(&t, "q.wav", 1000, -1.0) == -EINVAL, "a negative gain: -EINVAL");
+	}
+
 	/* the queue's limit, bad items */
 	fresh(&t, &e, 10, 0, TXCTL_LONG_TRIM, 0);
 	for (int i = 0; i < TXCTL_QUEUE_MAX; i++)
-		txctl_play(&t, "a.wav", 1000);
-	check(txctl_play(&t, "a.wav", 1000) == -ENOSPC, "queue full: -ENOSPC");
-	check(txctl_play(&t, "", 1000) == -EINVAL && txctl_play(&t, "a", 0) == -EINVAL, "bad item: -EINVAL");
+		play(&t,"a.wav", 1000);
+	check(play(&t,"a.wav", 1000) == -ENOSPC, "queue full: -ENOSPC");
+	check(play(&t,"", 1000) == -EINVAL && play(&t,"a", 0) == -EINVAL, "bad item: -EINVAL");
 
 	/* settings */
 	txctl_cfg_defaults(&c);

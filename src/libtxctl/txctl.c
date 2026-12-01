@@ -171,11 +171,11 @@ int txctl_unkey(txctl_t *t)
 	return 0;
 }
 
-static int enqueue(txctl_t *t, int file, const char *name, int64_t at, int64_t len)
+static int enqueue(txctl_t *t, int file, const char *name, int64_t at, int64_t len, double gain)
 {
 	txctl_item_t *it;
 
-	if (len <= 0)
+	if (len <= 0 || !(gain >= 0.0))
 		return -EINVAL;
 	if (file && (!name || !*name || strlen(name) >= TXCTL_NAME_MAX))
 		return -EINVAL;
@@ -188,17 +188,18 @@ static int enqueue(txctl_t *t, int file, const char *name, int64_t at, int64_t l
 		snprintf(it->name, sizeof(it->name), "%s", name);
 	it->at = at;
 	it->len = len;
+	it->gain = gain;
 	it->id = ++t->next_id;
 	bump(t);
 	return 0;
 }
 
-int txctl_play(txctl_t *t, const char *name, int64_t len)
+int txctl_play(txctl_t *t, const char *name, int64_t len, double gain)
 {
-	return enqueue(t, 1, name, -1, len);
+	return enqueue(t, 1, name, -1, len, gain);
 }
 
-int txctl_schedule(txctl_t *t, int64_t at, int64_t len, const char *name, int64_t file_len)
+int txctl_schedule(txctl_t *t, int64_t at, int64_t len, const char *name, int64_t file_len, double gain)
 {
 	if (at < 0)
 		return -EINVAL;
@@ -207,9 +208,9 @@ int txctl_schedule(txctl_t *t, int64_t at, int64_t len, const char *name, int64_
 			return -EINVAL;
 		if (len <= 0 || len > file_len)
 			len = file_len;
-		return enqueue(t, 1, name, at, len);
+		return enqueue(t, 1, name, at, len, gain);
 	}
-	return enqueue(t, 0, NULL, at, len);
+	return enqueue(t, 0, NULL, at, len, 1.0);
 }
 
 int txctl_clear(txctl_t *t)
@@ -301,6 +302,7 @@ static int next_item(txctl_t *t, txctl_out_t *o, int first)
 	o->open = 1;
 	o->name = t->st.file;
 	o->file_len = len;
+	o->file_gain = it->gain;
 	t->file_until = now + len;
 	t->st.files++;
 	dequeue(t, i);
