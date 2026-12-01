@@ -3206,7 +3206,7 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 	sample_t *signal_samples[3];
 	uint8_t *signal_power;
 	txctl_out_t ko;
-	int src_mode;
+	int src_mode, off;
 #if 0 /* TX debug */
 	int tx_debug_this_call;
 #endif
@@ -3300,13 +3300,11 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 			LOGP(DRADIO, LOGL_NOTICE, "TX off (%.2f s on; %d queued)\n", (double)(ks.now - signal_num - radio->tx_on_at) / radio->signal_samplerate,
 			     ks.queued);
 	}
-	/* off (not the block that ramps it down): nothing sent, nothing processed; a sound card is
-	 * still read (its buffer and clock follow) */
-	if (!ko.carrier && !radio->tx_carrier_prev) {
-#ifdef HAVE_ALSA
-		if (radio->tx_audio_mode == AUDIO_MODE_AUDIODEV)
-			sound_read(radio->tx_sound, audio_samples, radio->audio_buffer_size, radio->tx_audio_channels, NULL);
-#endif
+	/* off (not the block that ramps it down): nothing sent, nothing processed; a sound card's
+	 * path still runs (its clock converter and jitter buffer follow the card: no old audio at
+	 * the next key-up), its audio dropped */
+	off = (!ko.carrier && !radio->tx_carrier_prev);
+	if (off && radio->tx_audio_mode != AUDIO_MODE_AUDIODEV) {
 		memset(baseband, 0, sizeof(float) * 2 * signal_num);
 		return signal_num;
 	}
@@ -3428,6 +3426,11 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 	default:
 		LOGP(DRADIO, LOGL_ERROR, "Wrong audio mode, please fix!\n");
 		return -EINVAL;
+	}
+	if (off) {
+		/* the sound card read: nothing sent */
+		memset(baseband, 0, sizeof(float) * 2 * signal_num);
+		return signal_num;
 	}
 	/* a file played once, or silence (the tail, a sound card's audio not sent) */
 	if (ko.src == TXCTL_SRC_FILE && radio->tx_item_open)
