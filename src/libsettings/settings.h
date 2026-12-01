@@ -30,6 +30,7 @@ enum setting_type {
 	SETTING_OCTAL,		/* int, written and read in octal (DCS codes) */
 	SETTING_DOUBLE,		/* double */
 	SETTING_ENUM,		/* int: the index into choices */
+	SETTING_STRING,		/* char[max] (min 0): a name, a path; the default is def_text */
 };
 
 /* out of range (min .. max, or not accepted by valid()) */
@@ -56,6 +57,7 @@ typedef struct setting {
 	enum setting_range range;
 	enum setting_apply apply;
 	const char	*unit, *help;
+	const char	*def_text;	/* SETTING_STRING: the default (NULL: empty) */
 } setting_t;
 
 /* the table ends with a setting whose name is NULL */

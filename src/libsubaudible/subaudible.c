@@ -87,17 +87,17 @@ static int valid_code(double v)
 
 const setting_t subaud_enc_settings[] = {
 	{ "mode", SETTING_ENUM, offsetof(subaud_enc_cfg_t, mode), SUBAUD_OFF, 0, 0, enc_modes, NULL,
-	  SETTING_REFUSE, SETTING_LIVE, NULL, "subaudible signalling sent: off, a CTCSS tone or a DCS code" },
+	  SETTING_REFUSE, SETTING_LIVE, NULL, "subaudible signalling sent: off, a CTCSS tone or a DCS code", NULL },
 	{ "ctcss", SETTING_DOUBLE, offsetof(subaud_enc_cfg_t, ctcss_hz), 67.0, SUBAUD_TONE_MIN, SUBAUD_TONE_MAX, NULL, valid_tone,
-	  SETTING_WARN, SETTING_LIVE, " Hz", "the CTCSS tone (TIA-603-E Table 2: 39 tones 67.0 .. 250.3 Hz; others with a notice)" },
+	  SETTING_WARN, SETTING_LIVE, " Hz", "the CTCSS tone (TIA-603-E Table 2: 39 tones 67.0 .. 250.3 Hz; others with a notice)", NULL },
 	{ "burst", SETTING_ENUM, offsetof(subaud_enc_cfg_t, burst), SUBAUD_BURST_180, 0, 0, bursts, NULL,
-	  SETTING_REFUSE, SETTING_LIVE, NULL, "CTCSS reverse burst at the end: off, 120 (degrees, 180 ms) or 180 (degrees, 150 ms)" },
+	  SETTING_REFUSE, SETTING_LIVE, NULL, "CTCSS reverse burst at the end: off, 120 (degrees, 180 ms) or 180 (degrees, 150 ms)", NULL },
 	{ "dcs", SETTING_OCTAL, offsetof(subaud_enc_cfg_t, dcs_code), 0023, 0, 0777, NULL, valid_code,
-	  SETTING_WARN, SETTING_LIVE, NULL, "the DCS code, octal (Table 4: 83 codes; others with a notice: they alias)" },
+	  SETTING_WARN, SETTING_LIVE, NULL, "the DCS code, octal (Table 4: 83 codes; others with a notice: they alias)", NULL },
 	{ "dcs-sense", SETTING_ENUM, offsetof(subaud_enc_cfg_t, dcs_sense), SUBAUD_SENSE_A, 0, 0, enc_senses, NULL,
-	  SETTING_REFUSE, SETTING_LIVE, NULL, "DCS sense: a (normal) or b (inverted, \"i\")" },
+	  SETTING_REFUSE, SETTING_LIVE, NULL, "DCS sense: a (normal) or b (inverted, \"i\")", NULL },
 	{ "level", SETTING_DOUBLE, offsetof(subaud_enc_cfg_t, level_hz), 500.0, 0.0, 2500.0, NULL, NULL,
-	  SETTING_REFUSE, SETTING_LIVE, " Hz", "the tone / code deviation (standard 350 / 400 / 500 Hz for 2.5 / 4 / 5 kHz)" },
+	  SETTING_REFUSE, SETTING_LIVE, " Hz", "the tone / code deviation (standard 350 / 400 / 500 Hz for 2.5 / 4 / 5 kHz)", NULL },
 	{ NULL },
 };
 
@@ -309,13 +309,13 @@ static const char *const dec_senses[] = { "a", "b", "either", NULL };
 
 const setting_t subaud_dec_settings[] = {
 	{ "mode", SETTING_ENUM, offsetof(subaud_dec_cfg_t, mode), SUBAUD_OFF, 0, 0, dec_modes, NULL,
-	  SETTING_REFUSE, SETTING_LIVE, NULL, "subaudible squelch: off, a CTCSS tone, a DCS code, or any (report what is heard)" },
+	  SETTING_REFUSE, SETTING_LIVE, NULL, "subaudible squelch: off, a CTCSS tone, a DCS code, or any (report what is heard)", NULL },
 	{ "ctcss", SETTING_DOUBLE, offsetof(subaud_dec_cfg_t, ctcss_hz), 67.0, SUBAUD_TONE_MIN, SUBAUD_TONE_MAX, NULL, valid_tone,
-	  SETTING_WARN, SETTING_LIVE, " Hz", "the CTCSS tone (TIA-603-E Table 2; others with a notice)" },
+	  SETTING_WARN, SETTING_LIVE, " Hz", "the CTCSS tone (TIA-603-E Table 2; others with a notice)", NULL },
 	{ "dcs", SETTING_OCTAL, offsetof(subaud_dec_cfg_t, dcs_code), 0023, 0, 0777, NULL, valid_code,
-	  SETTING_WARN, SETTING_LIVE, NULL, "the DCS code, octal (Table 4; others with a notice)" },
+	  SETTING_WARN, SETTING_LIVE, NULL, "the DCS code, octal (Table 4; others with a notice)", NULL },
 	{ "dcs-sense", SETTING_ENUM, offsetof(subaud_dec_cfg_t, dcs_sense), SUBAUD_SENSE_A, 0, 0, dec_senses, NULL,
-	  SETTING_REFUSE, SETTING_LIVE, NULL, "DCS sense accepted: a (normal), b (inverted) or either" },
+	  SETTING_REFUSE, SETTING_LIVE, NULL, "DCS sense accepted: a (normal), b (inverted) or either", NULL },
 	{ NULL },
 };
 
