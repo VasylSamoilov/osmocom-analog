@@ -603,6 +603,7 @@ static void print_help(const char *arg0)
 	printf("        a 1 s PN sequence (the audio clock), and frames with the clock time\n");
 	printf("        and NTP's state when each was made. recalibrate measures it from a\n");
 	printf("        calibrated receiver. With -E 0 for FM (pre-emphasis off: flat).\n");
+	printf("        Needs --tx-always (not started without it: batches would cut it).\n");
 	printf(" -w --rx-wave-file <filename>\n");
 	printf("        Output received audio to wave file\n");
 	printf(" -a --audio-device hw:<card>,<device>\n");

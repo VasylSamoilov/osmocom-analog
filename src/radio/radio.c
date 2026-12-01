@@ -2351,6 +2351,13 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 		}
 	}
 
+	if (radio->opts.tx_test_signal && radio_sends(radio) && !radio->opts.tx_ctl.always) {
+		/* a measurement signal sent in batches is cut: not started without the carrier on all the
+		 * time (the user's choice: refuse, not switch it on) */
+		rc = -EINVAL;
+		LOGP(DRADIO, LOGL_ERROR, "--tx-test-signal needs --tx-always (the test signal is sent all the time, not in batches)\n");
+		goto error;
+	}
 	if (radio->opts.tx_test_signal) {
 		/* the transmitter test signal (libcalibrate/testsig.h), made live (its frames carry the
 		 * clocks when they are made), the same on both channels in stereo */
