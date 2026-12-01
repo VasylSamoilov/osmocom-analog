@@ -153,6 +153,8 @@ typedef struct radio_opts {
 						 * (neither set: from the SDR's TX-only / RX-only mode) */
 	int		rx_stereo_mode;		/* --rx-stereo: RX_STEREO_AUTO (high blend), _BLEND, _FULL, _MONO */
 	double		rx_soft_mute_db;	/* --rx-soft-mute: FM, the most it turns down (dB), 0: off */
+	double		rx_blend_stereo, rx_blend_mono, rx_blend_hf_mono; /* --rx-blend: CNR (dB) of full stereo, mono, no stereo above 3 kHz */
+	double		rx_blend_attack_s, rx_blend_release_s; /* --rx-blend-time: toward mono, toward stereo (s) */
 	int		rx_band_filtered;	/* the SDR filters the channel (linear phase): the FM
 						 * demodulator without its own I/Q filter */
 	int		tx_frequency_only;	/* the transmitter takes each IQ sample's phase step only
@@ -264,6 +266,7 @@ typedef struct radio {
 	int		rx_mute_wide;		/* its table: the channel filter flat to >= 100 kHz (stereo) */
 	double		rx_blend_cnr;		/* the stereo blend's effective CNR (dB) */
 	double		rx_hiblend_cnr;		/* the high blend's (above 3 kHz) */
+	double		rx_blend_tgt;		/* the CNR both follow: moved when the CNR leaves its dead band */
 	double		rx_blend_lo, rx_blend_hi; /* the difference below / above 3 kHz (0 .. 1) */
 	double		rx_hb_h[RADIO_HB_TAPS];	/* high blend low-pass (audio rate) */
 	sample_t	rx_hb_m[RADIO_HB_TAPS - 1], rx_hb_d[RADIO_HB_TAPS - 1]; /* sum / difference history */

@@ -816,13 +816,19 @@ static void print_help(const char *arg0)
 	printf("        FM stereo reception (with -S), from the signal quality (the carrier-to-\n");
 	printf("        noise ratio measured in the multiplex). stereo: full stereo whenever the\n");
 	printf("        pilot is locked, no blend. blend: the stereo fades to mono as the signal\n");
-	printf("        gets worse, full stereo from 42 dB, mono at 35 dB and below. highblend\n");
-	printf("        (default): the same, but the stereo above 3 kHz (most of the audible\n");
-	printf("        hiss) goes faster, gone at 38.5 dB. mono: always mono. Timing (time\n");
-	printf("        constants, as NXP's TEF668X car radio tuners): the blend toward mono 1 s,\n");
-	printf("        back 4 s; above 3 kHz 0.5 s and 2 s. Also at run\n");
-	printf("        time: key 'o' (this order), the web interface's iMS (on: highblend,\n");
-	printf("        off: blend) and its mono button.\n");
+	printf("        gets worse, full stereo from 22 dB, mono at 16 dB and below (--rx-blend).\n");
+	printf("        highblend (default): the same, but the stereo above 3 kHz (most of the\n");
+	printf("        audible hiss) goes faster, gone at 19 dB. mono: always mono. It starts\n");
+	printf("        at full stereo when the pilot locks, then follows the CNR when it moves\n");
+	printf("        more than 1 dB (--rx-blend-time). Also at run time: key 'o' (this\n");
+	printf("        order), the web interface's iMS (on: highblend, off: blend) and its\n");
+	printf("        mono button.\n");
+	printf("    --rx-blend <stereo dB>,<mono dB>[,<above 3 kHz mono dB>]\n");
+	printf("        The CNR of full stereo, of mono and (highblend) where the stereo above\n");
+	printf("        3 kHz is gone (default 22,16,19). Measured audio SNR (A-weighted, 1 kHz\n");
+	printf("        at 90 %% deviation): stereo about CNR + 15.5 dB, mono about CNR + 38 dB.\n");
+	printf("    --rx-blend-time <to mono s>,<to stereo s>\n");
+	printf("        The blend's time constants (default 2,5); above 3 kHz half of them.\n");
 	printf("    --rx-soft-mute <dB> | off\n");
 	printf("        FM reception: below a carrier-to-noise ratio of 15 dB the audio is\n");
 	printf("        turned down by as much as the hiss rose (it stays at its level there),\n");
@@ -889,6 +895,8 @@ static void print_help(const char *arg0)
 #define OPT_WRITE_CHANNELS	1144
 #define OPT_RX_SOFT_MUTE	1142
 #define OPT_RX_STEREO		1140
+#define OPT_RX_BLEND		1145
+#define OPT_RX_BLEND_TIME	1146
 
 /* The station kinds (the modulation) an option belongs to
  * (docs/RADIO-STATIONS.md): a default (config file, before the first -f)
@@ -1015,6 +1023,8 @@ static void add_options(void)
 	opt(OPT_AFC_TC, "afc-tc", 1, KIND_FM);
 	opt(OPT_AFC_MAX, "afc-max", 1, KIND_FM);
 	opt(OPT_RX_STEREO, "rx-stereo", 1, KIND_FM);
+	opt(OPT_RX_BLEND, "rx-blend", 1, KIND_FM);
+	opt(OPT_RX_BLEND_TIME, "rx-blend-time", 1, KIND_FM);
 	opt(OPT_RX_SOFT_MUTE, "rx-soft-mute", 1, KIND_FM);
 	opt(OPT_REC_SPLIT_TIME, "rec-split-time", 1, KIND_PROCESS);
 	opt(OPT_REC_SPLIT_SIZE, "rec-split-size", 1, KIND_PROCESS);
@@ -1104,6 +1114,11 @@ static int station_kind_options(station_t *s, const station_t *p)
 		s->radio_opts.rds_rx_paging = p->radio_opts.rds_rx_paging;
 		s->radio_opts.rx_stereo_mode = p->radio_opts.rx_stereo_mode;
 		s->radio_opts.rx_soft_mute_db = p->radio_opts.rx_soft_mute_db;
+		s->radio_opts.rx_blend_stereo = p->radio_opts.rx_blend_stereo;
+		s->radio_opts.rx_blend_mono = p->radio_opts.rx_blend_mono;
+		s->radio_opts.rx_blend_hf_mono = p->radio_opts.rx_blend_hf_mono;
+		s->radio_opts.rx_blend_attack_s = p->radio_opts.rx_blend_attack_s;
+		s->radio_opts.rx_blend_release_s = p->radio_opts.rx_blend_release_s;
 		s->rds_paging_scan_type = p->rds_paging_scan_type;
 		s->rds_hexrds_file = p->rds_hexrds_file;
 		s->rds_bitstream_file = p->rds_bitstream_file;
@@ -1499,6 +1514,36 @@ static int handle_options(int short_option, int argi, char **argv)
 			return -EINVAL;
 		}
 		break;
+	case OPT_RX_BLEND:
+	{
+		double v[3];
+		int n;
+
+		v[2] = NAN;
+		n = sscanf(argv[argi], "%lf,%lf,%lf", &v[0], &v[1], &v[2]);
+		if (n == 2)
+			v[2] = (v[0] + v[1]) / 2.0;	/* between, as the defaults */
+		if (n < 2 || v[0] <= v[1] || v[0] > 80.0 || v[1] < 0.0 || v[2] < v[1] || v[2] > v[0]) {
+			fprintf(stderr, "--rx-blend: <stereo dB>,<mono dB>[,<above 3 kHz mono dB>], stereo above mono, the third between, not '%s'\n", argv[argi]);
+			return -EINVAL;
+		}
+		st->radio_opts.rx_blend_stereo = v[0];
+		st->radio_opts.rx_blend_mono = v[1];
+		st->radio_opts.rx_blend_hf_mono = v[2];
+		break;
+	}
+	case OPT_RX_BLEND_TIME:
+	{
+		double a, r;
+
+		if (sscanf(argv[argi], "%lf,%lf", &a, &r) != 2 || a < 0.01 || a > 60.0 || r < 0.01 || r > 60.0) {
+			fprintf(stderr, "--rx-blend-time: <to mono s>,<to stereo s>, 0.01 .. 60, not '%s'\n", argv[argi]);
+			return -EINVAL;
+		}
+		st->radio_opts.rx_blend_attack_s = a;
+		st->radio_opts.rx_blend_release_s = r;
+		break;
+	}
 	case OPT_RX_SOFT_MUTE:
 	{
 		char *end;
