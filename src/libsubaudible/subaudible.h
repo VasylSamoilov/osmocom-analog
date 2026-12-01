@@ -35,8 +35,11 @@ extern const int subaud_dcs[SUBAUD_DCS_NUM];		/* the codes as numbers (octal 023
 #define SUBAUD_DCS_BITS		23
 #define SUBAUD_TURNOFF_HZ	134.4
 #define SUBAUD_TURNOFF_S	0.180	/* within 150 - 200 ms */
-#define SUBAUD_DCS_EDGE		0.5	/* a bit change: raised cosine over this much of a bit (the
-					 * spectrum below 300 Hz) */
+#define SUBAUD_DCS_LP_HZ	160.0	/* the NRZ through a 6th order Butterworth low-pass: -33 dB at
+					 * 300 Hz, its third lobe (269 - 403 Hz) out of the voice band
+					 * (raised-cosine edges over half a bit left the code ~21 dB
+					 * above the floor in the received audio's pauses, a 4th
+					 * order Bessel at 200 Hz ~20 dB: 93 % of it at 200 - 400 Hz) */
 #define SUBAUD_TONE_MIN		60.0	/* any tone the encoder / decoder takes (Table 2: 67 - 250.3) */
 #define SUBAUD_TONE_MAX		260.0
 
@@ -68,6 +71,10 @@ enum subaud_sense {
 	SUBAUD_SENSE_EITHER,	/* decoder only */
 };
 
+typedef struct subaud_biquad {
+	double		b0, b1, b2, a1, a2, z1, z2;
+} subaud_biquad_t;
+
 /*
  * Encoder
  */
@@ -98,7 +105,8 @@ typedef struct subaud_enc {
 	double		phase;		/* cycles */
 	int		code, sense, next_code, next_sense;
 	uint32_t	word;
-	double		bitpos, last_level;
+	double		bitpos;
+	subaud_biquad_t	lp[3];		/* the NRZ's low-pass */
 	double		tail_left;
 } subaud_enc_t;
 
@@ -155,10 +163,6 @@ typedef struct subaud_dec_status {
 	unsigned long	opens, bursts, turnoffs;	/* counters */
 } subaud_dec_status_t;
 
-typedef struct subaud_biquad {
-	double		b0, b1, b2, a1, a2, z1, z2;
-} subaud_biquad_t;
-
 #define SUBAUD_DEC_BLOCK_S	0.010	/* the decisions' step */
 #define SUBAUD_DEC_HIST		64	/* blocks kept */
 
@@ -195,6 +199,17 @@ typedef struct subaud_dec {
 	int		primed;		/* the filters set to the first sample (a carrier offset) */
 	int		turnoff_idx;	/* the 134.4 Hz mixer's index */
 } subaud_dec_t;
+
+/* The voice's 300 Hz high-pass (8th order Butterworth: -28 dB at 200 Hz, -48 dB at 150 Hz; a
+ * male voice's fundamental through a 4th order one corrupted DCS): on the transmitted voice
+ * while a tone or code is sent (it stays clear of them), on the received audio while one is
+ * decoded (the tone out of the speaker; TIA-603-E 3.4.8 allows extra attenuation below
+ * 500 Hz) */
+typedef struct subaud_hp {
+	subaud_biquad_t	f[4];
+} subaud_hp_t;
+void subaud_hp_init(subaud_hp_t *h, double rate);
+void subaud_hp_process(subaud_hp_t *h, double *x, int n);
 
 void subaud_dec_init(subaud_dec_t *d, double rate, double rated_hz);
 void subaud_dec_cfg_defaults(subaud_dec_cfg_t *c);

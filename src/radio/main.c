@@ -559,6 +559,19 @@ static void print_help(const char *arg0)
 	printf("        I will inform you, if this bandwidth is too low.\n");
 	printf(" -r --tx-wave-file <filename>\n");
 	printf("        Input transmitted audio from wave file\n");
+	printf("    --ctcss <Hz>\n");
+	printf("        FM (land mobile): send this CTCSS tone and open the audio only on it\n");
+	printf("        (TIA-603-E: 39 tones 67.0 .. 250.3 Hz), the same as --tx-subaudible\n");
+	printf("        mode=ctcss,ctcss=<Hz> with --rx-subaudible mode=ctcss,ctcss=<Hz>.\n");
+	printf("    --dcs <code>[i]\n");
+	printf("        The same with a DCS code (octal, TIA-603-E: 83 codes; i: inverted).\n");
+	printf("    --tx-subaudible <name>=<value>[,...]\n");
+	printf("        The CTCSS / DCS sent (changeable while running; the level follows the\n");
+	printf("        deviation, -D, unless given):\n");
+	settings_help(subaud_enc_settings, "      ");
+	printf("    --rx-subaudible <name>=<value>[,...]\n");
+	printf("        The CTCSS / DCS squelch (mode any: report what is heard):\n");
+	settings_help(subaud_dec_settings, "      ");
 	printf("    --tx-test-signal\n");
 	printf("        Transmit the transmitter test signal instead of audio, a 32 s cycle:\n");
 	printf("        silence (the carrier), 1 kHz at half deviation, tones 100 Hz - 15 kHz,\n");
@@ -904,6 +917,10 @@ static void print_help(const char *arg0)
 #define OPT_RX_BLEND		1145
 #define OPT_RX_BLEND_TIME	1146
 #define OPT_TX_TEST_SIGNAL	1147
+#define OPT_TX_SUBAUDIBLE	1148
+#define OPT_RX_SUBAUDIBLE	1149
+#define OPT_CTCSS		1150
+#define OPT_DCS			1151
 
 /* The station kinds (the modulation) an option belongs to
  * (docs/RADIO-STATIONS.md): a default (config file, before the first -f)
@@ -974,6 +991,10 @@ static void add_options(void)
 	opt('s', "samplerate", 1, KIND_ALL);
 	opt('r', "tx-wave-file", 1, KIND_ALL);
 	opt(OPT_TX_TEST_SIGNAL, "tx-test-signal", 0, KIND_ALL);
+	opt(OPT_TX_SUBAUDIBLE, "tx-subaudible", 1, KIND_FM);
+	opt(OPT_RX_SUBAUDIBLE, "rx-subaudible", 1, KIND_FM);
+	opt(OPT_CTCSS, "ctcss", 1, KIND_FM);
+	opt(OPT_DCS, "dcs", 1, KIND_FM);
 	opt('w', "rx-wave-file", 1, KIND_ALL);
 	opt('a', "audio-device", 1, KIND_ALL);
 	opt('M', "modulation", 1, KIND_ALL);
@@ -1128,6 +1149,9 @@ static int station_kind_options(station_t *s, const station_t *p)
 		s->radio_opts.rx_blend_attack_s = p->radio_opts.rx_blend_attack_s;
 		s->radio_opts.rx_blend_release_s = p->radio_opts.rx_blend_release_s;
 		s->radio_opts.tx_test_signal = p->radio_opts.tx_test_signal;
+		s->radio_opts.tx_subaud = p->radio_opts.tx_subaud;
+		s->radio_opts.tx_subaud_level_given = p->radio_opts.tx_subaud_level_given;
+		s->radio_opts.rx_subaud = p->radio_opts.rx_subaud;
 		s->rds_paging_scan_type = p->rds_paging_scan_type;
 		s->rds_hexrds_file = p->rds_hexrds_file;
 		s->rds_bitstream_file = p->rds_bitstream_file;
@@ -1150,6 +1174,12 @@ static int station_kind_options(station_t *s, const station_t *p)
 		s->am_compandor = p->am_compandor;
 	}
 	return 0;
+}
+
+/* a notice of a setting's value (clamped, warned, refused) on the command line */
+static void option_notice(const char *text)
+{
+	fprintf(stderr, "%s\n", text);
 }
 
 static int handle_options(int short_option, int argi, char **argv)
@@ -1194,6 +1224,46 @@ static int handle_options(int short_option, int argi, char **argv)
 	case OPT_TX_TEST_SIGNAL:
 		st->radio_opts.tx_test_signal = 1;
 		break;
+	case OPT_TX_SUBAUDIBLE:
+		if (settings_parse_list(subaud_enc_settings, &st->radio_opts.tx_subaud, argv[argi], option_notice) < 0)
+			return -EINVAL;
+		if (strstr(argv[argi], "level="))
+			st->radio_opts.tx_subaud_level_given = 1;
+		break;
+	case OPT_RX_SUBAUDIBLE:
+		if (settings_parse_list(subaud_dec_settings, &st->radio_opts.rx_subaud, argv[argi], option_notice) < 0)
+			return -EINVAL;
+		break;
+	case OPT_CTCSS:
+	{
+		/* both ways: the tone sent and the squelch */
+		char list[96];
+
+		snprintf(list, sizeof(list), "mode=ctcss,ctcss=%s", argv[argi]);
+		if (settings_parse_list(subaud_enc_settings, &st->radio_opts.tx_subaud, list, option_notice) < 0
+		 || settings_parse_list(subaud_dec_settings, &st->radio_opts.rx_subaud, list, NULL) < 0)
+			return -EINVAL;
+		break;
+	}
+	case OPT_DCS:
+	{
+		/* both ways; a trailing i / n: the sense (inverted / normal) */
+		char code[16], list[96];
+		size_t l;
+		int inv = 0;
+
+		snprintf(code, sizeof(code), "%s", argv[argi]);
+		l = strlen(code);
+		if (l && (code[l - 1] == 'i' || code[l - 1] == 'I' || code[l - 1] == 'n' || code[l - 1] == 'N')) {
+			inv = (code[l - 1] == 'i' || code[l - 1] == 'I');
+			code[l - 1] = '\0';
+		}
+		snprintf(list, sizeof(list), "mode=dcs,dcs=%s,dcs-sense=%s", code, inv ? "b" : "a");
+		if (settings_parse_list(subaud_enc_settings, &st->radio_opts.tx_subaud, list, option_notice) < 0
+		 || settings_parse_list(subaud_dec_settings, &st->radio_opts.rx_subaud, list, NULL) < 0)
+			return -EINVAL;
+		break;
+	}
 	case 'w':
 		st->rx_wave_file = options_strdup(argv[argi]);
 		break;
