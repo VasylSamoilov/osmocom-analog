@@ -41,6 +41,8 @@ osmoradio_LDADD = \
 	librds.a \
 	$(top_builddir)/src/libcalibrate/libcalibrate.a \
 	$(top_builddir)/src/libsubaudible/libsubaudible.a \
+	$(top_builddir)/src/libtxctl/libtxctl.a \
+	$(top_builddir)/src/libmsgrec/libmsgrec.a \
 	$(top_builddir)/src/libsettings/libsettings.a \
 	$(top_builddir)/src/libtime/libtime.a \
 	$(top_builddir)/src/liboptions/liboptions.a \
