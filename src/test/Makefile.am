@@ -255,7 +255,15 @@ noinst_PROGRAMS += \
 	test_sdr_cal
 endif
 
-noinst_PROGRAMS += test_testsig test_subaudible test_subaudible_dec test_txctl test_msgrec test_fmsql
+noinst_PROGRAMS += test_testsig test_subaudible test_subaudible_dec test_txctl test_msgrec test_fmsql test_amsql
+
+test_amsql_SOURCES = test_amsql.c
+
+test_amsql_LDADD = \
+	$(top_builddir)/src/libamsql/libamsql.a \
+	$(top_builddir)/src/libfilter/libfilter.a \
+	$(top_builddir)/src/libsettings/libsettings.a \
+	-lm
 
 test_fmsql_SOURCES = test_fmsql.c
 

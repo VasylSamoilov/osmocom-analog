@@ -31,6 +31,7 @@ SUBDIRS = \
 	libtxctl \
 	libmsgrec \
 	libfmsql \
+	libamsql \
 	libwave \
 	libfft \
 	libclipper \
