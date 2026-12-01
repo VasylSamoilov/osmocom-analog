@@ -79,6 +79,91 @@ For testing or recording:
 osmoradio -f 103600000 --rx -M fm --stereo --rds -W /tmp/recording.wav ...
 ```
 
+## Transmitting: keying, batches, files, schedules
+
+The transmitter is off until there is something to send. Then it sends a
+batch: the carrier on, the audio, the tail (CTCSS reverse burst or DCS
+turn-off code, if one is sent) and the carrier off. Time is counted in samples
+sent, so a run into an IQ file gives the same batches at any speed.
+
+- **Live keying:** rigctl `T 1` sends the audio source (`-r`, `-a`, the test
+  tone or signal) for one batch from that moment. Another `T 1` before the
+  batch closes moves its end to that moment plus one batch again. `T 0` ends
+  it now (tail, carrier off). The batch length is the time-out.
+- **A file once:** `--tx-play <file>` or rigctl `\tx_play <file>`. It must be
+  at the transmitter's audio rate (`-r`'s; 48000 Hz with `-a`). Queued files
+  share a batch while they fit. One that doesn't fit waits for the next batch.
+  A file longer than a whole batch is cut at the batch end (`long=trim`), or
+  the batch lasts as long as the file (`long=extend`).
+- **A schedule:** `--tx-schedule <when>,<seconds>[,<file>]` or rigctl
+  `\tx_schedule <when> <seconds> [<file>]`. `<when>` is one of:
+  - `+<seconds>` (from now);
+  - `HH:MM[:SS]` (the next one, local time);
+  - `YYYY-MM-DDTHH:MM[:SS]`;
+  - `@<unix seconds>`.
+- **All the time (the old behaviour):** `--tx-always`. Live:
+  `\set_tx always on`; `T 0` turns it off.
+
+Settings (`--tx-control name=value,...`, live: `\set_tx <name> <value>`,
+`\get_tx [<name>]`):
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `always` | off | the carrier on all the time with the live audio |
+| `batch` | 10 s | a batch's length (1 to 3600 s) |
+| `gap` | 0 s | the pause between batches (0: back to back) |
+| `long` | trim | a file longer than a batch: `trim` or `extend` |
+
+Other rigctl commands:
+
+| Command | What it does |
+|---|---|
+| `t` | 1 while the carrier is on |
+| `\tx_status` | one line: state, keyed, since, what plays, time left, queued, counters |
+| `\tx_clear` | empties the queue |
+| `\tx_reset` | carrier off now, no tail, queue emptied |
+| `\tx_reset_counters` | sets the counters to zero |
+
+Example: a 4 s message every time `T 1` comes, CTCSS 88.5 Hz, the audio from
+a sound card:
+
+```bash
+osmoradio -f 446006250 -M fm -D 2500 -B 3000 -a hw:1,0 --ctcss 88.5 \
+  --tx-control batch=4 --rigctl-server 127.0.0.1:4532 ...
+```
+
+## Received messages (FM, CTCSS / DCS squelch)
+
+`--rx-record on[,dir=...,keep=...,min=...,max=...]` saves each received
+message, from the squelch opening to its closing, as two files: a WAV and a
+JSON file. The JSON holds:
+
+- the start and end time (UTC) and the duration;
+- the frequency, modulation, deviation and squelch;
+- the CTCSS tone heard and its error, or the DCS code;
+- its deviation;
+- the CNR, when it is measured.
+
+Files are named `<UTC time>Z-<number>.wav` / `.json`, and only complete
+messages appear. Defaults:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `dir` | `~/.local/share/osmocom/messages` | where the files go |
+| `keep` | 100 | the newest kept, older ones deleted |
+| `min` | 0 s | a shorter message is deleted |
+| `max` | 600 s | a longer one goes on in a new part |
+
+In an IQ file read fast, times are the file's (its start time plus samples).
+It needs `--ctcss`, `--dcs` or `--rx-subaudible`. A carrier squelch is planned.
+
+Live control over rigctl:
+
+- `U RECORD 1|0` turns recording on or off; `u RECORD` reads it.
+- `\set_rx_record <name> <value>` and `\get_rx_record` change and read the
+  settings.
+- `\rx_record_status` gives the current state.
+
 ## Key Options
 
 | Option | Description |

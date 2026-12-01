@@ -572,6 +572,31 @@ static void print_help(const char *arg0)
 	printf("    --rx-subaudible <name>=<value>[,...]\n");
 	printf("        The CTCSS / DCS squelch (mode any: report what is heard):\n");
 	settings_help(subaud_dec_settings, "      ");
+	printf("    --tx-always\n");
+	printf("        The carrier on all the time with the audio source (-r, -a, the test\n");
+	printf("        tone or signal), as before batches; the same as --tx-control always=on.\n");
+	printf("        Without it the transmitter is off until there is something to send:\n");
+	printf("        a key (rigctl T 1: the source for a batch from then; again before it\n");
+	printf("        closes: a batch from then again), a file (--tx-play, rigctl\n");
+	printf("        \\tx_play) or a schedule. A batch ends with the CTCSS reverse burst or\n");
+	printf("        the DCS turn-off code, then the carrier off.\n");
+	printf("    --tx-control <name>=<value>[,...]\n");
+	printf("        The keying (changeable while running: rigctl \\set_tx):\n");
+	settings_help(txctl_settings, "      ");
+	printf("    --tx-play <file>\n");
+	printf("        Send the file once (queued; more than once: one after the other,\n");
+	printf("        batched). The transmitter's audio rate (-r's, 48000 for -a).\n");
+	printf("    --tx-schedule <when>,<seconds>[,<file>]\n");
+	printf("        Send the source (or the file, cut at <seconds>, 0: all of it) at\n");
+	printf("        <when>: +<seconds> from the start, HH:MM[:SS] (the next one, local),\n");
+	printf("        YYYY-MM-DDTHH:MM[:SS] (local) or @<unix seconds>. The time from then\n");
+	printf("        on is counted in samples sent.\n");
+	printf("    --rx-record on | off | <name>=<value>[,...]\n");
+	printf("        FM: each received message (an opening of the CTCSS / DCS squelch) into\n");
+	printf("        <time>Z-<number>.wav and .json (when, how long, the frequency, the\n");
+	printf("        tone or code heard, its deviation and error, the CNR), the newest\n");
+	printf("        kept (changeable while running: rigctl \\set_rx_record, U RECORD):\n");
+	settings_help(msgrec_settings, "      ");
 	printf("    --tx-test-signal\n");
 	printf("        Transmit the transmitter test signal instead of audio, a 32 s cycle:\n");
 	printf("        silence (the carrier), 1 kHz at half deviation, tones 100 Hz - 15 kHz,\n");
@@ -921,6 +946,11 @@ static void print_help(const char *arg0)
 #define OPT_RX_SUBAUDIBLE	1149
 #define OPT_CTCSS		1150
 #define OPT_DCS			1151
+#define OPT_TX_ALWAYS		1152
+#define OPT_TX_CONTROL		1153
+#define OPT_TX_PLAY		1154
+#define OPT_TX_SCHEDULE		1155
+#define OPT_RX_RECORD		1156
 
 /* The station kinds (the modulation) an option belongs to
  * (docs/RADIO-STATIONS.md): a default (config file, before the first -f)
@@ -940,7 +970,7 @@ static struct {
 	int short_option;
 	const char *name;
 	int kinds;
-} opt_table[80];
+} opt_table[128];
 static int opt_table_num;
 
 static void opt(int short_option, const char *long_option, int parameter_count, int kinds)
@@ -995,6 +1025,11 @@ static void add_options(void)
 	opt(OPT_RX_SUBAUDIBLE, "rx-subaudible", 1, KIND_FM);
 	opt(OPT_CTCSS, "ctcss", 1, KIND_FM);
 	opt(OPT_DCS, "dcs", 1, KIND_FM);
+	opt(OPT_TX_ALWAYS, "tx-always", 0, KIND_ALL);
+	opt(OPT_TX_CONTROL, "tx-control", 1, KIND_ALL);
+	opt(OPT_TX_PLAY, "tx-play", 1, KIND_ALL);
+	opt(OPT_TX_SCHEDULE, "tx-schedule", 1, KIND_ALL);
+	opt(OPT_RX_RECORD, "rx-record", 1, KIND_FM);
 	opt('w', "rx-wave-file", 1, KIND_ALL);
 	opt('a', "audio-device", 1, KIND_ALL);
 	opt('M', "modulation", 1, KIND_ALL);
@@ -1261,6 +1296,42 @@ static int handle_options(int short_option, int argi, char **argv)
 		snprintf(list, sizeof(list), "mode=dcs,dcs=%s,dcs-sense=%s", code, inv ? "b" : "a");
 		if (settings_parse_list(subaud_enc_settings, &st->radio_opts.tx_subaud, list, option_notice) < 0
 		 || settings_parse_list(subaud_dec_settings, &st->radio_opts.rx_subaud, list, NULL) < 0)
+			return -EINVAL;
+		break;
+	}
+	case OPT_TX_ALWAYS:
+		st->radio_opts.tx_ctl.always = 1;
+		break;
+	case OPT_TX_CONTROL:
+		if (settings_parse_list(txctl_settings, &st->radio_opts.tx_ctl, argv[argi], option_notice) < 0)
+			return -EINVAL;
+		break;
+	case OPT_TX_PLAY:
+	case OPT_TX_SCHEDULE:
+	{
+		/* queued at the start, in the order given (checked then: the rate, the time) */
+		char text[TXCTL_NAME_MAX + 64];
+
+		if (st->radio_opts.tx_start_n == RADIO_TX_START_MAX) {
+			fprintf(stderr, "More than %d --tx-play / --tx-schedule\n", RADIO_TX_START_MAX);
+			return -EINVAL;
+		}
+		snprintf(text, sizeof(text), "%s %s", (short_option == OPT_TX_PLAY) ? "play" : "schedule", argv[argi]);
+		st->radio_opts.tx_start[st->radio_opts.tx_start_n++] = options_strdup(text);
+		break;
+	}
+	case OPT_RX_RECORD:
+	{
+		/* "on" / "off" first (alone or before the settings), or the settings */
+		char list[512];
+		const char *comma = strchr(argv[argi], ',');
+		size_t first = comma ? (size_t)(comma - argv[argi]) : strlen(argv[argi]);
+
+		if (!memchr(argv[argi], '=', first))
+			snprintf(list, sizeof(list), "on=%s", argv[argi]);
+		else
+			snprintf(list, sizeof(list), "%s", argv[argi]);
+		if (settings_parse_list(msgrec_settings, &st->radio_opts.rx_rec, list, option_notice) < 0)
 			return -EINVAL;
 		break;
 	}
@@ -2055,6 +2126,8 @@ static int station_init(station_t *s, void *sdr)
 		station_eprintf("Failed to initialize radio with given options, exitting!\n");
 		exit(1);
 	}
+	/* a received message's frequency follows a retune */
+	s->radio.frequency_p = &s->frequency;
 
 	/* Configure AFC if enabled */
 	if (s->use_afc && s->modulation == MODULATION_FM) {

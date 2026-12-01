@@ -656,6 +656,8 @@ static void cmd_get_func(rigctl_server_t *srv, rigctl_client_t *c, const char *a
 		int rec = 0;
 		if (srv->cb.is_recording)
 			rec = srv->cb.is_recording(srv->cb.arg);
+		else if (srv->radio)
+			rec = srv->radio->rx_rec.cfg.on;	/* the received messages */
 		tx_printf(c, "%d\n", rec);
 	} else if (strcasecmp(arg, "RDS") == 0) {
 		tx_printf(c, "%d\n", srv->rds_enabled);
@@ -693,6 +695,14 @@ static void cmd_set_func(rigctl_server_t *srv, rigctl_client_t *c,
 			rc = srv->cb.start_recording(srv->cb.arg);
 		else if (!val && srv->cb.stop_recording)
 			rc = srv->cb.stop_recording(srv->cb.arg);
+		else if (srv->radio) {
+			/* the received messages on / off */
+			msgrec_cfg_t mc;
+
+			msgrec_get_cfg(&srv->radio->rx_rec, &mc);
+			mc.on = val ? 1 : 0;
+			rc = radio_rx_record_apply(srv->radio, &mc, NULL, 0);
+		}
 		tx_printf(c, "RPRT %d\n", rc < 0 ? 1 : 0);
 	} else if (strcasecmp(arg1, "RDS") == 0) {
 		srv->rds_enabled = val ? 1 : 0;
@@ -887,28 +897,30 @@ static void cmd_get_ptt(rigctl_server_t *srv, rigctl_client_t *c)
 {
 	int ptt = srv->ptt;
 
-	/* Use callback if available */
+	/* Use callback if available; else the radio's keying: the carrier on */
 	if (srv->cb.get_ptt)
 		ptt = srv->cb.get_ptt(srv->cb.arg);
+	else if (srv->radio)
+		ptt = srv->radio->txctl.st.keyed;
 
 	tx_printf(c, "%d\n", ptt);
 }
 
-/* T - Set PTT
- * TODO: Implement proper PTT control
- * Currently returns error as PTT switching is not implemented.
- * Full implementation requires:
- * - Callback to radio/SDR to switch TX/RX
- * - GPIO control for hardware PTT line (if applicable)
- * - Proper sequencing (antenna relay before TX power)
- * - TX timeout timer for safety
- */
+static void cmd_set_ptt_radio(rigctl_server_t *srv, rigctl_client_t *c, const char *arg);
+
+/* T - Set PTT: the radio's keying (radio_tx_key: 1 a batch of the live audio from now, again
+ * before it closes: from then; 0 the batch ends: the tail, the carrier off). The batch's length
+ * is the time-out. A callback, if set, instead. */
 static void cmd_set_ptt(rigctl_server_t *srv, rigctl_client_t *c, const char *arg)
 {
 	int ptt;
 
 	if (!arg || !*arg) {
 		tx_write_str(c, "RPRT 1\n");
+		return;
+	}
+	if (!srv->cb.set_ptt && srv->radio) {
+		cmd_set_ptt_radio(srv, c, arg);
 		return;
 	}
 
@@ -1015,6 +1027,90 @@ static void cmd_set_subaud(rigctl_server_t *srv, rigctl_client_t *c, int dcs, in
 	if (rc == 0)
 		LOGP(DRADIO, LOGL_NOTICE, "rigctl: %s %s: %s\n", rx ? "RX" : "TX", dcs ? "DCS" : "CTCSS", list);
 	tx_write_str(c, (rc == 0) ? "RPRT 0\n" : "RPRT 1\n");
+}
+
+/* The transmitter's keying and the received messages (the LIB-19 pattern, radio.h): settings by
+ * name through their tables, actions, a status line. "RPRT 0" or "RPRT -<errno>" with the
+ * reason logged */
+static void reply_rc(rigctl_client_t *c, int rc)
+{
+	tx_printf(c, "RPRT %d\n", (rc < 0) ? rc : 0);
+}
+
+static void cmd_set_table(rigctl_server_t *srv, rigctl_client_t *c, int rx, const char *name, const char *value)
+{
+	char list[300];
+	int rc;
+
+	if (!srv->radio || !name || !value) {
+		reply_rc(c, -EINVAL);
+		return;
+	}
+	snprintf(list, sizeof(list), "%s=%s", name, value);
+	if (rx) {
+		msgrec_cfg_t mc;
+
+		msgrec_get_cfg(&srv->radio->rx_rec, &mc);
+		rc = settings_parse_list(msgrec_settings, &mc, list, subaud_notice);
+		if (rc == 0)
+			rc = radio_rx_record_apply(srv->radio, &mc, NULL, 0);
+	} else {
+		txctl_cfg_t tc;
+
+		txctl_get_cfg(&srv->radio->txctl, &tc);
+		rc = settings_parse_list(txctl_settings, &tc, list, subaud_notice);
+		if (rc == 0)
+			rc = radio_tx_apply(srv->radio, &tc, NULL, 0);
+	}
+	if (rc == 0)
+		LOGP(DRADIO, LOGL_NOTICE, "rigctl: %s %s\n", rx ? "RX record" : "TX control", list);
+	reply_rc(c, rc);
+}
+
+static void cmd_get_table(rigctl_server_t *srv, rigctl_client_t *c, int rx, const char *name)
+{
+	const setting_t *table = rx ? msgrec_settings : txctl_settings, *s;
+	msgrec_cfg_t mc;
+	txctl_cfg_t tc;
+	const void *cfg;
+	char v[300];
+
+	if (!srv->radio) {
+		reply_rc(c, -EINVAL);
+		return;
+	}
+	msgrec_get_cfg(&srv->radio->rx_rec, &mc);
+	txctl_get_cfg(&srv->radio->txctl, &tc);
+	cfg = rx ? (const void *)&mc : (const void *)&tc;
+	if (!name || !strcmp(name, "?")) {
+		/* all: name=value per line */
+		for (s = table; s->name; s++) {
+			setting_format(s, cfg, v, sizeof(v));
+			tx_printf(c, "%s=%s\n", s->name, v);
+		}
+		return;
+	}
+	s = setting_find(table, name);
+	if (!s) {
+		reply_rc(c, -EINVAL);
+		return;
+	}
+	setting_format(s, cfg, v, sizeof(v));
+	tx_printf(c, "%s\n", v);
+}
+
+static void cmd_set_ptt_radio(rigctl_server_t *srv, rigctl_client_t *c, const char *arg)
+{
+	int rc;
+
+	if (!srv->radio || !arg || !*arg) {
+		reply_rc(c, -EINVAL);
+		return;
+	}
+	rc = radio_tx_key(srv->radio, atoi(arg) != 0, NULL, 0);
+	if (rc == 0)
+		srv->ptt = atoi(arg) != 0;
+	reply_rc(c, rc);
 }
 
 static void cmd_set_split_freq(rigctl_server_t *srv, rigctl_client_t *c, const char *arg)
@@ -1262,6 +1358,53 @@ static void process_command(rigctl_server_t *srv, rigctl_client_t *c,
 	}
 	if (!strcmp(args[0], "\\set_ctcss_sql") || !strcmp(args[0], "\\set_dcs_sql")) {
 		cmd_set_subaud(srv, c, args[0][5] == 'd', 1, nargs > 1 ? args[1] : NULL);
+		return;
+	}
+	/* the keying: settings, actions, status */
+	if (!strcmp(args[0], "\\set_tx") || !strcmp(args[0], "\\set_rx_record")) {
+		cmd_set_table(srv, c, args[0][5] == 'r', nargs > 1 ? args[1] : NULL, nargs > 2 ? args[2] : NULL);
+		return;
+	}
+	if (!strcmp(args[0], "\\get_tx") || !strcmp(args[0], "\\get_rx_record")) {
+		cmd_get_table(srv, c, args[0][5] == 'r', nargs > 1 ? args[1] : NULL);
+		return;
+	}
+	if (srv->radio && (!strcmp(args[0], "\\tx_status") || !strcmp(args[0], "\\rx_record_status"))) {
+		char line[600];
+
+		if (args[0][1] == 't')
+			radio_tx_status_line(srv->radio, line, sizeof(line));
+		else
+			radio_rx_record_status_line(srv->radio, line, sizeof(line));
+		tx_printf(c, "%s\n", line);
+		return;
+	}
+	if (srv->radio && !strcmp(args[0], "\\tx_play")) {
+		reply_rc(c, (nargs > 1) ? radio_tx_play(srv->radio, args[1], NULL, 0) : -EINVAL);
+		return;
+	}
+	if (srv->radio && !strcmp(args[0], "\\tx_schedule")) {
+		/* <when> <seconds> [<file>] */
+		reply_rc(c, (nargs > 2) ? radio_tx_schedule(srv->radio, args[1], atof(args[2]), (nargs > 3) ? args[3] : NULL, NULL, 0) : -EINVAL);
+		return;
+	}
+	if (srv->radio && !strcmp(args[0], "\\tx_clear")) {
+		reply_rc(c, txctl_clear(&srv->radio->txctl));
+		return;
+	}
+	if (srv->radio && !strcmp(args[0], "\\tx_reset")) {
+		txctl_reset(&srv->radio->txctl);
+		reply_rc(c, 0);
+		return;
+	}
+	if (srv->radio && !strcmp(args[0], "\\tx_reset_counters")) {
+		txctl_reset_counters(&srv->radio->txctl);
+		reply_rc(c, 0);
+		return;
+	}
+	if (srv->radio && !strcmp(args[0], "\\rx_record_reset_counters")) {
+		msgrec_reset_counters(&srv->radio->rx_rec);
+		reply_rc(c, 0);
 		return;
 	}
 	if (strcmp(args[0], "\\chk_vfo") == 0) {

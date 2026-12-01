@@ -19,6 +19,7 @@
 
 #define _GNU_SOURCE
 #include <stdio.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,6 +31,7 @@
 #include "../liblogging/logging.h"
 #include "../libclipper/clipper.h"
 #include "../libsdr/sdr_config.h"
+#include "../libtime/get_time.h"
 #include "radio.h"
 #include "rds_tables.h"
 #include "../libfm/fm.h"
@@ -1009,6 +1011,267 @@ void radio_opts_init(radio_opts_t *opts)
 	opts->rx_blend_release_s = RX_STEREO_RELEASE_S;
 	subaud_enc_cfg_defaults(&opts->tx_subaud, 5000.0);
 	subaud_dec_cfg_defaults(&opts->rx_subaud);
+	txctl_cfg_defaults(&opts->tx_ctl);
+	msgrec_cfg_defaults(&opts->rx_rec);
+}
+
+/*
+ * The transmitter's keying (libtxctl) and the received messages (libmsgrec)
+ */
+
+static void radio_err(char *err, size_t len, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+static void radio_err(char *err, size_t len, const char *fmt, ...)
+{
+	char buf[512];
+	va_list ap;
+
+	va_start(ap, fmt);
+	vsnprintf(buf, sizeof(buf), fmt, ap);
+	va_end(ap);
+	LOGP(DRADIO, LOGL_NOTICE, "%s\n", buf);
+	if (err && len)
+		snprintf(err, len, "%s", buf);
+}
+
+int radio_tx_key(radio_t *radio, int on, char *err, size_t len)
+{
+	if (err && len)
+		err[0] = '\0';
+	if (on)
+		return txctl_key(&radio->txctl);
+	if (radio->txctl.cfg.always) {
+		txctl_cfg_t c = radio->txctl.cfg;
+
+		c.always = 0;
+		txctl_apply(&radio->txctl, &c);
+		radio_err(err, len, "TX: always off (unkeyed)");
+	}
+	return txctl_unkey(&radio->txctl);
+}
+
+/* a file to send: the transmitter's audio rate, 1 or 2 channels; its length in signal samples */
+static int radio_tx_file_len(radio_t *radio, const char *file, int64_t *len, char *err, size_t elen)
+{
+	wave_play_t p;
+	wave_info_t info;
+	int rate = (int)radio->tx_audio_samplerate, ch = radio->tx_audio_channels, rc;
+
+	memset(&p, 0, sizeof(p));
+	rc = wave_create_playback(&p, file, &rate, &ch, 1.0);
+	if (rc < 0) {
+		radio_err(err, elen, "TX: '%s' cannot be played (%s; the transmitter takes %.0f Hz)", file, strerror(-rc), radio->tx_audio_samplerate);
+		return rc;
+	}
+	rc = wave_get_info(&p, &info);
+	wave_destroy_playback(&p);
+	if (rc < 0 || info.frames <= 0) {
+		radio_err(err, elen, "TX: '%s': its length is not known", file);
+		return -EINVAL;
+	}
+	*len = (int64_t)llround((double)info.frames * radio->signal_samplerate / radio->tx_audio_samplerate);
+	return 0;
+}
+
+int radio_tx_play(radio_t *radio, const char *file, char *err, size_t len)
+{
+	int64_t n;
+	int rc;
+
+	if (err && len)
+		err[0] = '\0';
+	rc = radio_tx_file_len(radio, file, &n, err, len);
+	if (rc < 0)
+		return rc;
+	rc = txctl_play(&radio->txctl, file, n);
+	if (rc < 0)
+		radio_err(err, len, "TX: '%s' not queued (%s)", file, strerror(-rc));
+	else
+		LOGP(DRADIO, LOGL_NOTICE, "TX: '%s' (%.1f s) queued\n", file, n / radio->signal_samplerate);
+	return rc;
+}
+
+int radio_tx_schedule(radio_t *radio, const char *when, double seconds, const char *file, char *err, size_t len)
+{
+	double in;
+	int64_t n = 0, at;
+	int rc;
+
+	if (err && len)
+		err[0] = '\0';
+	/* the program's time (the sample clock in a run from and to files) */
+	rc = txctl_parse_when(when, get_time(), &in);
+	if (rc < 0) {
+		radio_err(err, len, "TX schedule: '%s' is %s (+<seconds>, HH:MM[:SS], YYYY-MM-DDTHH:MM[:SS] or @<unix seconds>)", when,
+			  (rc == -ERANGE) ? "in the past" : "not a time");
+		return rc;
+	}
+	if (!(seconds >= 0.0) || (!file && !(seconds > 0.0))) {
+		radio_err(err, len, "TX schedule: how long (seconds) is missing");
+		return -EINVAL;
+	}
+	if (file) {
+		rc = radio_tx_file_len(radio, file, &n, err, len);
+		if (rc < 0)
+			return rc;
+	}
+	/* the wall clock once: from now in samples sent */
+	at = radio->txctl.st.now + (int64_t)llround(in * radio->signal_samplerate);
+	rc = txctl_schedule(&radio->txctl, at, (int64_t)llround(seconds * radio->signal_samplerate), file, n);
+	if (rc < 0)
+		radio_err(err, len, "TX schedule: not queued (%s)", strerror(-rc));
+	else
+		LOGP(DRADIO, LOGL_NOTICE, "TX: %s in %.1f s for %.1f s queued\n", file ? file : "live audio", in,
+		     (file && seconds <= 0.0) ? n / radio->signal_samplerate : seconds);
+	return rc;
+}
+
+int radio_tx_queue_text(radio_t *radio, const char *text, char *err, size_t len)
+{
+	char buf[TXCTL_NAME_MAX + 64], *a, *b, *save = NULL;
+
+	if (!strncmp(text, "play ", 5))
+		return radio_tx_play(radio, text + 5, err, len);
+	if (!strncmp(text, "schedule ", 9)) {
+		snprintf(buf, sizeof(buf), "%s", text + 9);
+		a = strtok_r(buf, ",", &save);
+		b = strtok_r(NULL, ",", &save);
+		if (!a || !b) {
+			radio_err(err, len, "TX schedule: '%s': <when>,<seconds>[,<file>] expected", text + 9);
+			return -EINVAL;
+		}
+		return radio_tx_schedule(radio, a, atof(b), (save && *save) ? save : NULL, err, len);
+	}
+	radio_err(err, len, "TX: '%s': play or schedule expected", text);
+	return -EINVAL;
+}
+
+int radio_tx_apply(radio_t *radio, const txctl_cfg_t *c, char *err, size_t len)
+{
+	const char *bad = NULL;
+	int rc = txctl_cfg_check(c, &bad);
+
+	if (err && len)
+		err[0] = '\0';
+	if (rc < 0) {
+		radio_err(err, len, "TX control: %s is not valid", bad ? bad : "a setting");
+		return rc;
+	}
+	return txctl_apply(&radio->txctl, c);
+}
+
+static const char *const txctl_state_names[] = { "idle", "on", "tail", "gap", "always" };
+
+void radio_tx_status_line(radio_t *radio, char *buf, size_t len)
+{
+	txctl_status_t s;
+	double r = radio->signal_samplerate;
+
+	txctl_get_status(&radio->txctl, &s);
+	snprintf(buf, len, "state=%s keyed=%d since=%.2f src=%s file=%s left=%.2f queued=%d next_in=%.2f batches=%lu files=%lu trimmed=%lu dropped=%lu",
+		 txctl_state_names[s.state], s.keyed, (s.now - s.since) / r,
+		 (const char *[]){ "none", "live", "file" }[s.src], s.file[0] ? s.file : "-",
+		 (s.left >= 0) ? s.left / r : -1.0, s.queued, (s.next_at >= 0) ? (s.next_at - s.now) / r : -1.0,
+		 s.batches, s.files, s.trimmed, s.dropped);
+}
+
+int radio_rx_record_apply(radio_t *radio, const msgrec_cfg_t *c, char *err, size_t len)
+{
+	const char *bad = NULL;
+	subaud_dec_cfg_t dc;
+	int rc;
+
+	if (err && len)
+		err[0] = '\0';
+	rc = msgrec_cfg_check(c, &bad);
+	if (rc < 0) {
+		radio_err(err, len, "RX record: %s is not valid", bad ? bad : "a setting");
+		return rc;
+	}
+	subaud_dec_get_cfg(&radio->rx_subaud, &dc);
+	if (c->on && (radio->modulation != MODULATION_FM || dc.mode == SUBAUD_OFF)) {
+		radio_err(err, len, "RX record: a message is a squelch's opening: it needs CTCSS / DCS (--rx-subaudible; a carrier squelch comes later)");
+		return -EINVAL;
+	}
+	rc = msgrec_apply(&radio->rx_rec, c);
+	if (rc == 0 && !c->on)
+		radio->rx_rec_active = 0;
+	if (rc == 0 && c->on)
+		LOGP(DRADIO, LOGL_NOTICE, "RX record: each message into %s (the newest %d kept)\n", radio->rx_rec.st.dir, c->keep);
+	return rc;
+}
+
+void radio_rx_record_status_line(radio_t *radio, char *buf, size_t len)
+{
+	msgrec_status_t s;
+
+	msgrec_get_status(&radio->rx_rec, &s);
+	snprintf(buf, len, "on=%d recording=%d name=%s length=%.2f dir=%s messages=%lu short=%lu deleted=%lu errors=%lu",
+		 radio->rx_rec.cfg.on, s.recording, s.name[0] ? s.name : "-", s.length_s, s.dir, s.messages, s.short_dropped, s.deleted, s.errors);
+}
+
+/* the received message: opens with the squelch, closes with it; its data */
+static void radio_rx_record(radio_t *radio, sample_t **samples, int audio_num)
+{
+	subaud_dec_cfg_t dc;
+	subaud_dec_status_t ds;
+	int open;
+
+	if (!radio->rx_rec.cfg.on || radio->modulation != MODULATION_FM)
+		return;
+	subaud_dec_get_cfg(&radio->rx_subaud, &dc);
+	subaud_dec_get_status(&radio->rx_subaud, &ds);
+	open = (dc.mode == SUBAUD_ANY) ? (ds.heard_hz > 0.0 || ds.heard_code >= 0) : (dc.mode != SUBAUD_OFF && ds.open);
+	if (open && !radio->rx_rec_active) {
+		radio->rx_rec_active = 1;
+		radio->rx_rec_heard_hz = ds.heard_hz;
+		radio->rx_rec_code = ds.heard_code;
+		radio->rx_rec_sense = ds.heard_sense;
+		radio->rx_rec_level_hz = ds.level_hz;
+		radio->rx_rec_freq_err = ds.freq_err;
+		radio->rx_rec_cnr_sum = 0.0;
+		radio->rx_rec_cnr_n = 0;
+		radio->rx_rec_cnr_min = 1e9;
+		/* the program's time: an IQ file's own (its start time + samples) when read fast */
+		msgrec_open(&radio->rx_rec, get_time());
+	}
+	if (radio->rx_rec_active && radio->rx_cnr.on && radio->rx_cnr.valid) {
+		radio->rx_rec_cnr_sum += radio->rx_cnr.cnr_db;
+		radio->rx_rec_cnr_n++;
+		if (radio->rx_cnr.cnr_db < radio->rx_rec_cnr_min)
+			radio->rx_rec_cnr_min = radio->rx_cnr.cnr_db;
+	}
+	if (radio->rx_rec_active && (open || radio->rx_rec.fp)) {
+		/* the fields so far (a part split at max gets them) */
+		char f[MSGREC_FIELDS_MAX];
+		int n;
+		double freq = radio->frequency_p ? *radio->frequency_p : radio->frequency;
+
+		n = snprintf(f, sizeof(f), "\"frequency_hz\": %.0f,\n  \"modulation\": \"fm\",\n  \"deviation_hz\": %.0f,\n  \"squelch\": \"%s\"",
+			     freq, radio->fm_deviation, (const char *[]){ "off", "ctcss", "dcs", "any" }[dc.mode]);
+		if (radio->rx_rec_heard_hz > 0.0)
+			n += snprintf(f + n, sizeof(f) - n, ",\n  \"ctcss_hz\": %.1f,\n  \"ctcss_error_percent\": %.2f", radio->rx_rec_heard_hz,
+				      radio->rx_rec_freq_err * 100.0);
+		if (radio->rx_rec_code >= 0 && radio->rx_rec_heard_hz <= 0.0)
+			n += snprintf(f + n, sizeof(f) - n, ",\n  \"dcs\": \"%03o%s\"", radio->rx_rec_code, radio->rx_rec_sense ? "i" : "");
+		if (radio->rx_rec_level_hz > 0.0)
+			n += snprintf(f + n, sizeof(f) - n, ",\n  \"subaudible_deviation_hz\": %.0f", radio->rx_rec_level_hz);
+		if (radio->rx_rec_cnr_n > 0)
+			snprintf(f + n, sizeof(f) - n, ",\n  \"cnr_db\": %.1f,\n  \"cnr_min_db\": %.1f", radio->rx_rec_cnr_sum / radio->rx_rec_cnr_n,
+				 radio->rx_rec_cnr_min);
+		if (open) {
+			msgrec_write(&radio->rx_rec, samples, audio_num);
+			if (!radio->rx_rec.fp || radio->rx_rec.st.length_s < 0.5 || (radio->rx_rec.frames % (uint64_t)radio->rx_rec.rate) < (uint64_t)audio_num)
+				msgrec_set_fields(&radio->rx_rec, f);
+		} else {
+			msgrec_status_t s;
+
+			msgrec_close(&radio->rx_rec, f);
+			msgrec_get_status(&radio->rx_rec, &s);
+			LOGP(DRADIO, LOGL_NOTICE, "RX message %s: %.1f s\n", s.name, s.length_s);
+		}
+	}
+	if (!open)
+		radio->rx_rec_active = 0;
 }
 
 /* Apply current RDS preset to encoder (for runtime switching) */
@@ -2276,6 +2539,40 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 			LOGP(DRADIO, LOGL_NOTICE, "RX CTCSS / DCS: reporting what is heard\n");
 	}
 
+	/* the transmitter's keying (libtxctl): off until something is to be sent, then in batches;
+	 * the received messages (libmsgrec) */
+	radio->frequency = frequency;
+	txctl_init(&radio->txctl, radio->signal_samplerate);
+	if (radio_tx_apply(radio, &radio->opts.tx_ctl, NULL, 0) < 0) {
+		rc = -EINVAL;
+		goto error;
+	}
+	msgrec_init(&radio->rx_rec, radio->rx_audio_samplerate, radio->rx_audio_channels, "osmoradio");
+	if (radio->opts.rx_rec.on && radio_receives(radio)) {
+		if (radio_rx_record_apply(radio, &radio->opts.rx_rec, NULL, 0) < 0) {
+			rc = -EINVAL;
+			goto error;
+		}
+	} else {
+		/* off: its other settings kept for an "on" later */
+		msgrec_cfg_t rc_off = radio->opts.rx_rec;
+
+		rc_off.on = 0;
+		msgrec_apply(&radio->rx_rec, &rc_off);
+	}
+	for (int i = 0; i < radio->opts.tx_start_n; i++) {
+		rc = radio_tx_queue_text(radio, radio->opts.tx_start[i], NULL, 0);
+		if (rc < 0)
+			goto error;
+	}
+	if (radio_sends(radio)) {
+		if (radio->opts.tx_ctl.always)
+			LOGP(DRADIO, LOGL_NOTICE, "TX: the carrier on all the time (--tx-always)\n");
+		else
+			LOGP(DRADIO, LOGL_NOTICE, "TX: off until there is something to send (rigctl T 1, --tx-play, --tx-schedule; batches of %.0f s%s), --tx-always: on all the time\n",
+			     radio->opts.tx_ctl.batch_s, radio->opts.tx_ctl.gap_s > 0.0 ? ", a gap between them" : "");
+	}
+
 	/* check if sample rate is too low (only for linear resampler - polyphase handles any ratio) */
 	if (!radio->opts.polyphase) {
 		if (radio->tx_audio_samplerate > radio->signal_samplerate) {
@@ -2702,6 +2999,12 @@ error:
 
 void radio_exit(radio_t *radio)
 {
+	/* a message being recorded is kept; a file being sent closed */
+	msgrec_exit(&radio->rx_rec);
+	if (radio->tx_item_open) {
+		wave_destroy_playback(&radio->tx_item_play);
+		radio->tx_item_open = 0;
+	}
 	if (radio->tx_lim && (radio->tx_lim->limited || radio->tx_clipper_hits || radio->tx_mpx_clipped))
 		LOGP(DRADIO, LOGL_NOTICE, "FM TX: limiter %ld samples below gain 1 (least %.3f), clipper %ld samples, multiplex limit %ld\n",
 		     radio->tx_lim->limited, radio->tx_lim->g_min, radio->tx_clipper_hits, radio->tx_mpx_clipped);
@@ -2902,6 +3205,8 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 	sample_t *audio_samples[2];
 	sample_t *signal_samples[3];
 	uint8_t *signal_power;
+	txctl_out_t ko;
+	int src_mode;
 #if 0 /* TX debug */
 	int tx_debug_this_call;
 #endif
@@ -2948,8 +3253,72 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 	signal_samples[2] = radio->tx_signal_buffer + radio->signal_buffer_size * 2;
 	signal_power = radio->signal_power_buffer;
 
+	/* the keying (libtxctl): the carrier, what is sent (the live source, a file, silence),
+	 * the tail at a batch's end (a reverse burst / turn-off code), decided per block */
+	txctl_step(&radio->txctl, signal_num, &ko);
+	if (ko.close && radio->tx_item_open) {
+		wave_destroy_playback(&radio->tx_item_play);
+		radio->tx_item_open = 0;
+	}
+	if (ko.open) {
+		int rate = (int)radio->tx_audio_samplerate, ch = radio->tx_audio_channels;
+		wave_play_opts_t po;
+
+		memset(&po, 0, sizeof(po));
+		po.block = 1;	/* read in advance; a read waits for it (no gap at the start) */
+		memset(&radio->tx_item_play, 0, sizeof(radio->tx_item_play));
+		if (wave_create_playback_opts(&radio->tx_item_play, ko.name, &rate, &ch, 1.0, &po) < 0) {
+			LOGP(DRADIO, LOGL_ERROR, "TX: '%s' cannot be played now: left out\n", ko.name);
+			txctl_file_failed(&radio->txctl);
+			ko.src = TXCTL_SRC_NONE;
+		} else
+			radio->tx_item_open = 1;
+	}
+	if (ko.keyup && radio->modulation == MODULATION_FM)
+		subaud_enc_reset(&radio->tx_subaud);	/* a new transmission: the tone / code from its start */
+	if (ko.tail) {
+		double tail_s = 0.0;
+
+		if (radio->modulation == MODULATION_FM)
+			tail_s = subaud_enc_tail(&radio->tx_subaud);
+		ko.carrier = txctl_tail(&radio->txctl, (int64_t)llround(tail_s * radio->signal_samplerate));
+	}
+	if (radio->txctl.st.seq != radio->txctl_seq) {
+		txctl_status_t ks;
+
+		radio->txctl_seq = radio->txctl.st.seq;
+		txctl_get_status(&radio->txctl, &ks);
+		if (ko.keyup) {
+			radio->tx_on_at = ks.now - signal_num;
+			LOGP(DRADIO, LOGL_NOTICE, "TX on (batch %lu): %s%s\n", ks.batches, (ks.src == TXCTL_SRC_FILE) ? "playing " : "live audio",
+			     (ks.src == TXCTL_SRC_FILE) ? ks.file : "");
+		} else if (ko.open && ks.src == TXCTL_SRC_FILE)
+			LOGP(DRADIO, LOGL_NOTICE, "TX: playing %s\n", ks.file);
+		if (ko.tail)
+			LOGP(DRADIO, LOGL_INFO, "TX: the tail\n");
+		if (!ko.carrier && radio->tx_carrier_prev)
+			LOGP(DRADIO, LOGL_NOTICE, "TX off (%.2f s on; %d queued)\n", (double)(ks.now - signal_num - radio->tx_on_at) / radio->signal_samplerate,
+			     ks.queued);
+	}
+	/* off (not the block that ramps it down): nothing sent, nothing processed; a sound card is
+	 * still read (its buffer and clock follow) */
+	if (!ko.carrier && !radio->tx_carrier_prev) {
+#ifdef HAVE_ALSA
+		if (radio->tx_audio_mode == AUDIO_MODE_AUDIODEV)
+			sound_read(radio->tx_sound, audio_samples, radio->audio_buffer_size, radio->tx_audio_channels, NULL);
+#endif
+		memset(baseband, 0, sizeof(float) * 2 * signal_num);
+		return signal_num;
+	}
+	radio->tx_carrier_prev = ko.carrier;
+	/* the live source is read only while it is sent (a file goes on where it stopped); a sound
+	 * card always */
+	src_mode = (ko.src == TXCTL_SRC_LIVE || radio->tx_audio_mode == AUDIO_MODE_AUDIODEV) ? (int)radio->tx_audio_mode : -1;
+
 	/* get audio to be sent */
-	switch (radio->tx_audio_mode) {
+	switch (src_mode) {
+	case -1:
+		break;
 	case AUDIO_MODE_WAVEFILE:
 	{
 		int wave_got = wave_read(&radio->wave_tx_play, audio_samples, audio_num);
@@ -3059,6 +3428,13 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 	default:
 		LOGP(DRADIO, LOGL_ERROR, "Wrong audio mode, please fix!\n");
 		return -EINVAL;
+	}
+	/* a file played once, or silence (the tail, a sound card's audio not sent) */
+	if (ko.src == TXCTL_SRC_FILE && radio->tx_item_open)
+		wave_read(&radio->tx_item_play, audio_samples, audio_num);
+	else if (ko.src != TXCTL_SRC_LIVE) {
+		memset(audio_samples[0], 0, sizeof(sample_t) * audio_num);
+		memset(audio_samples[1], 0, sizeof(sample_t) * audio_num);
 	}
 
 #if 0 /* TX debug: boundary pop detection */
@@ -3233,9 +3609,9 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 			samplerate_upsample(&radio->tx_resampler[1], audio_samples[1], audio_num, signal_samples[1], signal_num);
 	}
 
-	/* prepare baseband */
+	/* prepare baseband; the carrier off ramps down in this block (the modulator's ramp) */
 	memset(baseband, 0, sizeof(float) * 2 * signal_num);
-	memset(signal_power, 1, signal_num);
+	memset(signal_power, ko.carrier ? 1 : 0, signal_num);
 
 #if 0 /* TX debug: Stage 4 */
 	/* === TX DEBUG: Stage 4 - After upsample === */
@@ -4151,6 +4527,9 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 	/* store received audio */
 	if ((radio->rx_audio_mode & AUDIO_MODE_WAVEFILE))
 		wave_write(&radio->wave_rx_rec, samples, audio_num);
+	/* a message per opening of the squelch: its audio and data */
+	if (audio_num > 0)
+		radio_rx_record(radio, samples, audio_num);
 #ifdef HAVE_ALSA
 	if ((radio->rx_audio_mode & AUDIO_MODE_AUDIODEV) && audio_num > 0) {
 		/* the SDR's clock to the sound card's (ASRC), then the jitter buffer */

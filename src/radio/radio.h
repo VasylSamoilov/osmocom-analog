@@ -11,6 +11,10 @@
 #include "audio_debug.h"
 #include "../libcalibrate/testsig.h"
 #include "../libsubaudible/subaudible.h"
+#include "../libtxctl/txctl.h"
+#include "../libmsgrec/msgrec.h"
+
+#define RADIO_TX_START_MAX	32	/* --tx-play / --tx-schedule items at the start */
 
 /* --polyphase-resampler: libchannels' rational resampler (resamp.c), both audio channels in
  * one (left as I, right as Q); what one input gives beyond what a call takes is carried to the
@@ -169,6 +173,12 @@ typedef struct radio_opts {
 	int		tx_frequency_only;	/* the transmitter takes each IQ sample's phase step only
 						 * (rpitx): FM needs the rate for its instantaneous
 						 * frequency and the multiplex, not for the whole RF band */
+	/* the transmitter's keying (libtxctl) and the received messages (libmsgrec), the LIB-19
+	 * pattern; the items queued at the start ("play <file>" / "schedule <when>,<s>[,<file>]") */
+	txctl_cfg_t	tx_ctl;
+	msgrec_cfg_t	rx_rec;
+	const char	*tx_start[RADIO_TX_START_MAX];
+	int		tx_start_n;
 } radio_opts_t;
 
 void radio_opts_init(radio_opts_t *opts);
@@ -219,6 +229,23 @@ typedef struct radio {
 	subaud_hp_t	rx_subaud_hp[2];
 	double		rx_subaud_gain;		/* the gate now (0 .. 1), ramped per block */
 	unsigned long	rx_subaud_seq;		/* the decoder's status logged up to this change */
+	/* the transmitter's keying: the carrier on in the block before, a file played once */
+	txctl_t		txctl;
+	unsigned long	txctl_seq;		/* its status logged up to this change */
+	int		tx_carrier_prev;
+	int64_t		tx_on_at;		/* keyed at (samples sent) */
+	wave_play_t	tx_item_play;
+	int		tx_item_open;
+	/* the received messages: one per opening of the squelch (CTCSS / DCS for now) */
+	msgrec_t	rx_rec;
+	int		rx_rec_active;		/* the squelch open: a message is being recorded */
+	double		rx_rec_heard_hz, rx_rec_level_hz, rx_rec_freq_err; /* what was heard at its start */
+	int		rx_rec_code, rx_rec_sense;
+	double		rx_rec_cnr_sum;		/* the CNR over it (blocks with an estimate) */
+	long		rx_rec_cnr_n;
+	double		rx_rec_cnr_min;
+	const double	*frequency_p;		/* the station's frequency (Hz, follows a retune), or NULL */
+	double		frequency;		/* at the start */
 	dispwav_t	dispwav[2];		/* display wave form */
 	/* signal stage */
 	double		signal_samplerate;
@@ -355,4 +382,19 @@ void radio_afc_set_time_constant(radio_t *radio, double tc_seconds);
 void radio_afc_set_max_correction(radio_t *radio, double max_hz);
 double radio_afc_get_correction(radio_t *radio);
 double radio_afc_get_freq_error(radio_t *radio);
+
+/* The transmitter's keying and the received messages, on the LIB-19 pattern: the command line,
+ * rigctl and the keyboard take these (the DSP thread). 0 or -errno; err: a line for the caller
+ * (also logged) */
+int radio_tx_key(radio_t *radio, int on, char *err, size_t len);	/* on: key, off: unkey (and always=off) */
+int radio_tx_play(radio_t *radio, const char *file, char *err, size_t len);
+int radio_tx_schedule(radio_t *radio, const char *when, double seconds, const char *file, char *err, size_t len);
+/* "play <file>" or "schedule <when>,<seconds>[,<file>]" (the start's items) */
+int radio_tx_queue_text(radio_t *radio, const char *text, char *err, size_t len);
+int radio_tx_apply(radio_t *radio, const txctl_cfg_t *c, char *err, size_t len);
+/* one line: state, keyed, since, what plays, left, queued, counters */
+void radio_tx_status_line(radio_t *radio, char *buf, size_t len);
+/* the recording needs a squelch (CTCSS / DCS for now): refused without one */
+int radio_rx_record_apply(radio_t *radio, const msgrec_cfg_t *c, char *err, size_t len);
+void radio_rx_record_status_line(radio_t *radio, char *buf, size_t len);
 
