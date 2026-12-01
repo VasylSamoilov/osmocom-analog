@@ -129,15 +129,21 @@ static void wav_header(FILE *fp, int rate, int channels, uint64_t frames)
 }
 
 /* <part's start, UTC>Z-<message number>; a part of the same message keeps the number */
+/* a time to whole ms (all of a message's times: the name, start, start_unix agree) */
+static long long to_ms(double t)
+{
+	return (long long)llround(t * 1000.0);
+}
+
 static void base_name(const msgrec_t *m, char *out, size_t len)
 {
-	time_t t = (time_t)floor(m->part_start);
+	long long ms = to_ms(m->part_start);
+	time_t t = (time_t)(ms / 1000);
 	struct tm tm;
-	int ms = (int)floor((m->part_start - floor(m->part_start)) * 1000.0);
 
 	gmtime_r(&t, &tm);
 	snprintf(out, len, "%04d%02d%02dT%02d%02d%02d.%03dZ-%06lu", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
-		 tm.tm_hour, tm.tm_min, tm.tm_sec, ms, m->number);
+		 tm.tm_hour, tm.tm_min, tm.tm_sec, (int)(ms % 1000), m->number);
 }
 
 static int open_part(msgrec_t *m)
@@ -177,7 +183,7 @@ int msgrec_open(msgrec_t *m, double start_unix)
 		return 0;
 	if (m->fp)
 		msgrec_close(m, m->fields);
-	m->start_unix = floor(start_unix * 1000.0) / 1000.0;	/* to the ms, as in the name */
+	m->start_unix = floor(start_unix * 1000.0) / 1000.0;	/* to the ms (to_ms() rounds it back exactly) */
 	m->part = 1;
 	m->number++;
 	free(m->fields);
@@ -238,12 +244,13 @@ static void trim(msgrec_t *m)
 
 static void iso_time(double t, char *out, size_t len)
 {
-	time_t s = (time_t)floor(t);
+	long long ms = to_ms(t);
+	time_t s = (time_t)(ms / 1000);
 	struct tm tm;
 
 	gmtime_r(&s, &tm);
 	snprintf(out, len, "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min,
-		 tm.tm_sec, (int)floor((t - floor(t)) * 1000.0));
+		 tm.tm_sec, (int)(ms % 1000));
 }
 
 /* the open part ends: kept (renamed, its JSON) or deleted (too short) */
@@ -280,7 +287,8 @@ static int close_part(msgrec_t *m, const char *fields, int more)
 	if (fp) {
 		fprintf(fp, "{\n  \"program\": \"%s\",\n  \"message\": %lu,\n  \"part\": %d,\n  \"more\": %s,\n", m->program ? m->program : "",
 			m->number, m->part, more ? "true" : "false");
-		fprintf(fp, "  \"start\": \"%s\",\n  \"end\": \"%s\",\n  \"start_unix\": %.3f,\n  \"duration_s\": %.3f,\n", t0, t1, start, len);
+		fprintf(fp, "  \"start\": \"%s\",\n  \"end\": \"%s\",\n  \"start_unix\": %lld.%03lld,\n  \"duration_s\": %.3f,\n", t0, t1,
+			to_ms(start) / 1000, to_ms(start) % 1000, len);
 		fprintf(fp, "  \"audio\": \"%s.wav\",\n  \"sample_rate\": %d,\n  \"channels\": %d", m->st.name, (int)m->rate, m->channels);
 		if (fields && fields[0])
 			fprintf(fp, ",\n  %s", fields);
