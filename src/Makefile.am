@@ -32,6 +32,7 @@ SUBDIRS = \
 	libmsgrec \
 	libfmsql \
 	libamsql \
+	libsca \
 	libwave \
 	libfft \
 	libclipper \
