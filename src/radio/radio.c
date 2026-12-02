@@ -1275,6 +1275,320 @@ void radio_rx_record_status_line(radio_t *radio, char *buf, size_t len)
 		 radio->rx_rec.cfg.on, s.recording, s.name[0] ? s.name : "-", s.length_s, s.dir, s.messages, s.short_dropped, s.deleted, s.errors);
 }
 
+/* ---- SCA subcarriers (libsca): TX after RDS into the multiplex, RX from it where RDS is decoded */
+
+#define RADIO_SCA_AUDIO_RATE	48000	/* RX audio, and TX without a file */
+#define RADIO_SCA_LOG_S		10.0	/* a status line per subcarrier this often (RX) */
+
+static int radio_sca_buf(struct radio_sca *s, int n)
+{
+	if (n > s->buf_size) {
+		sample_t *b = realloc(s->buf, n * sizeof(*b));
+
+		if (!b)
+			return -ENOMEM;
+		s->buf = b;
+		s->buf_size = n;
+	}
+	return 0;
+}
+
+static const char *radio_sca_chan_name(int ch)
+{
+	return (ch == SCA_CH_LEFT) ? "left" : (ch == SCA_CH_RIGHT) ? "right" : "mono";
+}
+
+static void radio_sca_exit(radio_t *radio)
+{
+	int k;
+
+	for (k = 0; k < SCA_MAX; k++) {
+		struct radio_sca *s = &radio->sca[k];
+
+		if (s->tx_on) {
+			sca_tx_status_t st;
+
+			sca_tx_get_status(&s->tx, &st);
+			if (st.limited)
+				LOGP(DRADIO, LOGL_NOTICE, "SCA %.0f Hz TX: scaler %lu samples below gain 1 (least %.3f), peak %.3f of the rated deviation\n",
+				     s->tx.cfg.freq, st.limited, st.gain_min, st.peak);
+			sca_tx_exit(&s->tx);
+			s->tx_on = 0;
+		}
+		if (s->rx_on) {
+			sca_rx_exit(&s->rx);
+			s->rx_on = 0;
+		}
+		if (s->play_open) {
+			wave_destroy_playback(&s->play);
+			s->play_open = 0;
+		}
+		if (s->rec_open) {
+			wave_destroy_record(&s->rec);
+			s->rec_open = 0;
+		}
+		free(s->buf);
+		s->buf = NULL;
+		s->buf_size = 0;
+	}
+}
+
+static int radio_sca_init(radio_t *radio)
+{
+	int k, rc;
+
+	for (k = 0; k < radio->sca_n; k++) {
+		const sca_cfg_t *c = &radio->opts.sca[k];
+		struct radio_sca *s = &radio->sca[k];
+		char src[200], dst[200];
+		int fa = RADIO_SCA_AUDIO_RATE;
+
+		snprintf(src, sizeof(src), "-");
+		snprintf(dst, sizeof(dst), "-");
+		if (radio_sends(radio)) {
+			if (c->tx_dev[0]) {
+				LOGP(DRADIO, LOGL_ERROR, "SCA %.0f Hz: tx-dev (a sound card per subcarrier) is not there yet; use tx-file or tone\n", c->freq);
+				return -EINVAL;
+			}
+			if (c->tx_file[0]) {
+				int rate = 0, ch = 0;
+
+				memset(&s->play, 0, sizeof(s->play));
+				rc = wave_create_playback(&s->play, c->tx_file, &rate, &ch, 1.0);
+				if (rc < 0) {
+					LOGP(DRADIO, LOGL_ERROR, "SCA %.0f Hz: tx-file '%s' cannot be played (%s)\n", c->freq, c->tx_file, strerror(-rc));
+					return rc;
+				}
+				s->play_open = 1;
+				s->play_channels = ch;
+				wave_set_loop(&s->play, 1);
+				fa = rate;
+				snprintf(src, sizeof(src), "file %s (%d Hz, %d ch, %s, in a loop)", c->tx_file, rate, ch, radio_sca_chan_name(c->tx_ch));
+			}
+			if (c->tone > 0.0)
+				snprintf(src, sizeof(src), "tone %.0f Hz at %.1f dBFS", c->tone, c->tone_db);
+			else if (!c->tx_file[0])
+				snprintf(src, sizeof(src), "silence (no tx-file or tone)");
+			rc = sca_tx_init(&s->tx, fa, radio->signal_samplerate, c);
+			if (rc < 0) {
+				LOGP(DRADIO, LOGL_ERROR, "SCA %.0f Hz: TX cannot be set up at %d Hz audio / %.0f Hz signal (the audio rate must exceed 2 x (deviation + 5 kHz))\n",
+				     c->freq, fa, radio->signal_samplerate);
+				return rc;
+			}
+			s->tx_on = 1;
+		}
+		if (radio_receives(radio)) {
+			if (c->rx_dev[0]) {
+				LOGP(DRADIO, LOGL_ERROR, "SCA %.0f Hz: rx-dev (a sound card per subcarrier) is not there yet; use rx-file\n", c->freq);
+				return -EINVAL;
+			}
+			rc = sca_rx_init(&s->rx, radio->signal_samplerate, RADIO_SCA_AUDIO_RATE, c);
+			if (rc < 0) {
+				LOGP(DRADIO, LOGL_ERROR, "SCA %.0f Hz: RX cannot be set up at %.0f Hz signal\n", c->freq, radio->signal_samplerate);
+				return rc;
+			}
+			s->rx_on = 1;
+			if (c->rx_file[0]) {
+				rc = wave_create_record(&s->rec, c->rx_file, RADIO_SCA_AUDIO_RATE, 1, 1.0);
+				if (rc < 0) {
+					LOGP(DRADIO, LOGL_ERROR, "SCA %.0f Hz: rx-file '%s' cannot be written\n", c->freq, c->rx_file);
+					return rc;
+				}
+				s->rec_open = 1;
+				snprintf(dst, sizeof(dst), "file %s", c->rx_file);
+			}
+		}
+		{
+			char emph[32];
+
+			if (c->emph_us > 0.0)
+				snprintf(emph, sizeof(emph), "%.0f us", c->emph_us);
+			else
+				snprintf(emph, sizeof(emph), "flat");
+			LOGP(DRADIO, LOGL_NOTICE, "SCA %.0f Hz %s: +-%.0f Hz, %.1f %%, audio %.0f Hz, emphasis %s; TX %s; RX %s (squelch %s)\n",
+			     c->freq, c->mode == SCA_ON ? "on" : "off", c->deviation, c->injection, c->audio_bw, emph,
+			     s->tx_on ? src : "-", s->rx_on ? dst : "-", c->sql == FMSQL_NOISE ? "noise" : "off");
+		}
+	}
+	return 0;
+}
+
+/* the subcarriers into the multiplex (n samples, units of the rated deviation) */
+static void radio_sca_tx(radio_t *radio, sample_t *mpx, int n)
+{
+	sample_t *ch[WAVE_MAX_CHANNELS];
+	int k, i, c;
+
+	for (k = 0; k < radio->sca_n; k++) {
+		struct radio_sca *s = &radio->sca[k];
+		const sample_t *audio = NULL;
+		int need;
+
+		if (!s->tx_on || s->tx.cfg.mode != SCA_ON)
+			continue;
+		need = sca_tx_need(&s->tx, n);
+		if (s->play_open && s->tx.cfg.tone <= 0.0 && need > 0) {
+			int nc = s->play_channels;
+
+			if (radio_sca_buf(s, need * (nc + 1)) < 0)
+				continue;
+			for (c = 0; c < nc; c++)
+				ch[c] = s->buf + (c + 1) * need;
+			wave_read(&s->play, ch, need);
+			/* the channel asked for, or all mixed */
+			for (i = 0; i < need; i++) {
+				if (nc == 1)
+					s->buf[i] = ch[0][i];
+				else if (s->tx.cfg.tx_ch == SCA_CH_LEFT)
+					s->buf[i] = ch[0][i];
+				else if (s->tx.cfg.tx_ch == SCA_CH_RIGHT)
+					s->buf[i] = ch[1][i];
+				else {
+					double m = 0.0;
+
+					for (c = 0; c < nc; c++)
+						m += ch[c][i];
+					s->buf[i] = m / nc;
+				}
+			}
+			audio = s->buf;
+		}
+		sca_tx_process(&s->tx, audio, need, mpx, n);
+	}
+}
+
+static void radio_sca_log(radio_t *radio, struct radio_sca *s, int level)
+{
+	sca_rx_status_t st;
+
+	(void)radio;
+	sca_rx_get_status(&s->rx, &st);
+	LOGP(DRADIO, level, "SCA %.0f Hz RX: %s, SINAD %.1f dB, offset %+.1f Hz, deviation %.0f Hz rms / %.0f peak, injection %.1f %%\n",
+	     s->rx.cfg.freq, st.open ? "open" : "closed", st.sinad_db, st.offset_hz, st.dev_rms, st.dev_peak, st.injection);
+}
+
+/* the subcarriers from the multiplex (n samples, units of the rated deviation) */
+static void radio_sca_rx(radio_t *radio, const sample_t *mpx, int n)
+{
+	int k, na;
+
+	for (k = 0; k < radio->sca_n; k++) {
+		struct radio_sca *s = &radio->sca[k];
+		int was_open = s->rx.st.open;
+
+		if (!s->rx_on || s->rx.cfg.mode != SCA_ON)
+			continue;
+		if (radio_sca_buf(s, sca_rx_max_out(&s->rx, n)) < 0)
+			continue;
+		na = sca_rx_process(&s->rx, mpx, n, s->buf);
+		if (s->rec_open && na > 0) {
+			sample_t *one[1] = { s->buf };
+
+			wave_write(&s->rec, one, na);
+		}
+		if (s->rx.st.open != was_open)
+			radio_sca_log(radio, s, LOGL_NOTICE);
+		s->log_at += (double)n / radio->signal_samplerate;
+		if (s->log_at >= RADIO_SCA_LOG_S) {
+			s->log_at = 0.0;
+			radio_sca_log(radio, s, LOGL_INFO);
+		}
+	}
+}
+
+int radio_sca_apply(radio_t *radio, int idx, const sca_cfg_t *c, char *err, size_t len)
+{
+	sca_cfg_t all[SCA_MAX], *old;
+	const char *bad = NULL;
+	double total = 0.0, other_lo = 0.0, other_hi = 0.0;
+	char why[256];
+	int k, rc;
+
+	if (err && len)
+		err[0] = '\0';
+	if (idx < 0 || idx >= radio->sca_n) {
+		radio_err(err, len, "SCA: no subcarrier %d (there are %d)", idx, radio->sca_n);
+		return -EINVAL;
+	}
+	old = &radio->opts.sca[idx];
+	rc = sca_cfg_check(c, &bad);
+	if (rc < 0) {
+		radio_err(err, len, "SCA: %s is not valid", bad ? bad : "a setting");
+		return rc;
+	}
+	if (strcmp(c->tx_dev, old->tx_dev) || strcmp(c->tx_file, old->tx_file) || strcmp(c->rx_dev, old->rx_dev) || strcmp(c->rx_file, old->rx_file)) {
+		radio_err(err, len, "SCA: tx-dev, tx-file, rx-dev and rx-file are set at the start only");
+		return -EINVAL;
+	}
+	memcpy(all, radio->opts.sca, sizeof(all));
+	all[idx] = *c;
+	for (k = 0; k < radio->sca_n; k++)
+		if (all[k].mode == SCA_ON)
+			total += all[k].injection / 100.0;
+	if (total > radio->sca_total + 1e-9) {
+		radio_err(err, len, "SCA: the subcarriers would take %.1f %%, the main programme was set up for %.1f %% (more needs a restart)",
+			  total * 100.0, radio->sca_total * 100.0);
+		return -ERANGE;
+	}
+	if (radio->rds) {
+		other_lo = 54600.0;
+		other_hi = 59400.0;
+	}
+	if (radio->rds2)
+		other_hi = 78400.0;
+	if (sca_budget_check(radio->opts.sca_std, radio->stereo, radio->rds_level * 100.0, other_lo, other_hi, 0.0, all, radio->sca_n, why, sizeof(why)) < 0) {
+		radio_err(err, len, "SCA: %s", why);
+		return -ERANGE;
+	}
+	if (radio->sca[idx].tx_on && (rc = sca_tx_apply(&radio->sca[idx].tx, c)) < 0) {
+		radio_err(err, len, "SCA %.0f Hz: TX cannot take it", c->freq);
+		return rc;
+	}
+	if (radio->sca[idx].rx_on && (rc = sca_rx_apply(&radio->sca[idx].rx, c)) < 0) {
+		radio_err(err, len, "SCA %.0f Hz: RX cannot take it", c->freq);
+		return rc;
+	}
+	*old = *c;
+	if ((radio->rds || radio->rds2) && sca_rds_too_close(c))
+		LOGP(DRADIO, LOGL_NOTICE, "SCA %.0f Hz: +-%.0f Hz beside RDS takes RDS's upper half into its channel: about 17 dB SINAD at full deviation (+-%.0f Hz: 47 dB)\n",
+		     c->freq, c->deviation, SCA_DEV_RDS);
+	LOGP(DRADIO, LOGL_NOTICE, "SCA %d: %.0f Hz %s, +-%.0f Hz, %.1f %%, audio %.0f Hz, emphasis %.0f us, squelch %s %.1f / %.1f dB, tone %.0f Hz\n",
+	     idx, c->freq, c->mode == SCA_ON ? "on" : "off", c->deviation, c->injection, c->audio_bw, c->emph_us,
+	     c->sql == FMSQL_NOISE ? "noise" : "off", c->sql_open, c->sql_close, c->tone);
+	return 0;
+}
+
+void radio_sca_status_line(radio_t *radio, int idx, char *buf, size_t len)
+{
+	struct radio_sca *s;
+	sca_tx_status_t t;
+	sca_rx_status_t r;
+	const sca_cfg_t *c;
+
+	if (idx < 0 || idx >= radio->sca_n) {
+		snprintf(buf, len, "none");
+		return;
+	}
+	s = &radio->sca[idx];
+	c = &radio->opts.sca[idx];
+	memset(&t, 0, sizeof(t));
+	memset(&r, 0, sizeof(r));
+	if (s->tx_on)
+		sca_tx_get_status(&s->tx, &t);
+	if (s->rx_on)
+		sca_rx_get_status(&s->rx, &r);
+	snprintf(buf, len, "index=%d freq=%.0f mode=%s dev=%.0f inj=%.1f tx=%d rx=%d open=%d sinad=%.1f offset=%.1f dev_rms=%.0f dev_peak=%.0f inj_meas=%.2f "
+		 "tx_peak=%.3f tx_limited=%lu tx_gain_min=%.3f",
+		 idx, c->freq, c->mode == SCA_ON ? "on" : "off", c->deviation, c->injection, s->tx_on, s->rx_on, r.open, r.sinad_db, r.offset_hz,
+		 r.dev_rms, r.dev_peak, r.injection, t.peak, t.limited, t.gain_min);
+}
+
+void radio_sca_reset_counters(radio_t *radio, int idx)
+{
+	if (idx >= 0 && idx < radio->sca_n && radio->sca[idx].tx_on)
+		sca_tx_reset_counters(&radio->sca[idx].tx);
+}
+
 /* the received message: opens with the squelch, closes with it; its data */
 static void radio_rx_record(radio_t *radio, sample_t **samples, int audio_num)
 {
@@ -2265,7 +2579,7 @@ static void radio_txlim_process(radio_txlim_t *l, sample_t *s0, sample_t *s1, in
 	}
 }
 
-int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency, const char *tx_wave_file, const char *rx_wave_file, const char *tx_audiodev, const char *rx_audiodev, enum modulation modulation, double bandwidth, double deviation, double modulation_index, double time_constant_us, double volume, int stereo, int rds, int rds2, int sca_67k, int sca_92k, int rds_debug, int rds_verbose, int am_compandor, int fm_compandor, int rds_force_rbds, const radio_opts_t *opts)
+int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency, const char *tx_wave_file, const char *rx_wave_file, const char *tx_audiodev, const char *rx_audiodev, enum modulation modulation, double bandwidth, double deviation, double modulation_index, double time_constant_us, double volume, int stereo, int rds, int rds2, int rds_debug, int rds_verbose, int am_compandor, int fm_compandor, int rds_force_rbds, const radio_opts_t *opts)
 {
 	int rc = -EINVAL;
 	double clip_level = 1.0;  /* clipper threshold, reduced for pilot/RDS headroom */
@@ -2307,6 +2621,8 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 		double audio_matrix_peak = 1.0;  /* mono FM: full scale */
 		double preemph_gain_1k = 1.0;    /* no emphasis: unity */
 		double audio_budget, volume_scale;
+		double sca_total = 0.0, bonus = 0.0;
+		int k;
 
 		if (stereo) {
 			pilot_level = 0.10;       /* 10% pilot */
@@ -2342,8 +2658,26 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 			preemph_gain_1k = sqrt(1.0 + (omega_1k * tau) * (omega_1k * tau));
 		}
 
-		/* Audio budget = what's left after pilot + RDS */
-		audio_budget = 1.0 - pilot_level - rds_level;
+		/* SCA subcarriers take their injection from the main programme; with --sca-overmod
+		 * the total may rise 0.5 % per 1 % of the subcarriers' injection (RDS included, it
+		 * is one under 73.319), to 110 % (47 CFR 73.1570(b)(2)) */
+		if (opts && modulation == MODULATION_FM) {
+			for (k = 0; k < opts->sca_n; k++)
+				if (opts->sca[k].mode == SCA_ON)
+					sca_total += opts->sca[k].injection / 100.0;
+			if (opts->sca_overmod && sca_total > 0.0) {
+				bonus = 0.5 * (sca_total + rds_level);
+				if (bonus > 0.10)
+					bonus = 0.10;
+			}
+		}
+
+		/* Audio budget = what's left after pilot + RDS + SCA */
+		audio_budget = 1.0 + bonus - pilot_level - rds_level - sca_total;
+		if (sca_total > 0.0)
+			LOGP(DRADIO, LOGL_NOTICE, "FM modulation budget: SCA %.1f %%%s, the main programme %.1f %%\n",
+			     sca_total * 100.0, bonus > 0.0 ? " (total up to 100 % + 0.5 x the subcarriers, 73.1570(b)(2))" : "",
+			     audio_budget * 100.0);
 
 		/* Layer 1: Set clipper threshold.
 		 *
@@ -2402,8 +2736,15 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 	radio->rx_input_snr_db = -1.0;
 	radio->rds = rds;
 	radio->rds2 = rds2;
-	radio->sca_67k = sca_67k;
-	radio->sca_92k = sca_92k;
+	if (modulation == MODULATION_FM) {
+		int k;
+
+		radio->rds_level = (rds || rds2) ? RDS_INJECTION_NRSC * 2.0 * 0.5 : 0.0;
+		for (k = 0; k < radio->opts.sca_n; k++)
+			if (radio->opts.sca[k].mode == SCA_ON)
+				radio->sca_total += radio->opts.sca[k].injection / 100.0;
+		radio->sca_n = radio->opts.sca_n;
+	}
 	radio->tx_wave_file = tx_wave_file;
 	radio->modulation = modulation;
 	radio->signal_samplerate = samplerate;
@@ -2433,11 +2774,32 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 			radio->baseband_extent = deviation + 60000.0;  /* RDS at 57 kHz +/- 2.4 kHz */
 		if (radio->rds2)
 			radio->baseband_extent = deviation + 80000.0;  /* RDS2 additional subcarriers */
-		/* SCA extends bandwidth further */
-		if (radio->sca_67k)
-			radio->baseband_extent = deviation + 75000.0;  /* SCA at 67 kHz */
-		if (radio->sca_92k)
-			radio->baseband_extent = deviation + 100000.0; /* SCA at 92 kHz */
+		/* SCA extends bandwidth further: up to its filters' stop edges */
+		{
+			char err[256];
+			double other_lo = 0.0, other_hi = 0.0;
+			int k;
+
+			for (k = 0; k < radio->sca_n; k++)
+				if (radio->opts.sca[k].mode == SCA_ON && deviation + sca_extent(&radio->opts.sca[k]) > radio->baseband_extent)
+					radio->baseband_extent = deviation + sca_extent(&radio->opts.sca[k]);
+			/* the rules: RDS at 57 +-2.4 kHz, RDS2's streams at 66.5 .. 76 kHz +-2.4 */
+			if (rds) {
+				other_lo = 54600.0;
+				other_hi = 59400.0;
+			}
+			if (rds2)
+				other_hi = 78400.0;
+			if (radio->sca_n && radio->opts.sca_overmod && radio->opts.sca_std == SCA_STD_ITU) {
+				LOGP(DRADIO, LOGL_ERROR, "SCA: --sca-overmod is the FCC's (73.1570(b)(2)); ITU-R BS.450 never lets the deviation pass 75 kHz\n");
+				goto error;
+			}
+			if (radio->sca_n && sca_budget_check(radio->opts.sca_std, stereo, radio->rds_level * 100.0, other_lo, other_hi, 0.0,
+							     radio->opts.sca, radio->sca_n, err, sizeof(err)) < 0) {
+				LOGP(DRADIO, LOGL_ERROR, "SCA: %s\n", err);
+				goto error;
+			}
+		}
 		break;
 	case MODULATION_AM_DSB:
 	case MODULATION_AM_USB:
@@ -2459,7 +2821,7 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 	else if (radio->opts.audio_level == RADIO_LEVEL_AM_BROADCAST)
 		radio->am_broadcast = (modulation == MODULATION_AM_DSB);
 	else if (modulation == MODULATION_FM)
-		radio->two_way = (deviation < RADIO_TWO_WAY_MAX_DEV && !stereo && !rds && !rds2 && !sca_67k && !sca_92k);
+		radio->two_way = (deviation < RADIO_TWO_WAY_MAX_DEV && !stereo && !rds && !rds2 && !radio->sca_n);
 	else if (modulation == MODULATION_AM_DSB) {
 		radio->two_way = (bandwidth <= RADIO_TWO_WAY_MAX_AM_BW);
 		radio->am_broadcast = !radio->two_way;
@@ -3075,10 +3437,11 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 			 * See rds.c for stub implementation.
 			 */
 		}
-		/* Initialize SCA encoder/decoder if enabled */
-		if (sca_67k || sca_92k) {
-			sca_encoder_init(&radio->sca_enc, radio->signal_samplerate, sca_67k, sca_92k);
-			sca_decoder_init(&radio->sca_dec, radio->signal_samplerate, sca_67k, sca_92k);
+		/* SCA subcarriers: each its own source / output */
+		if (radio->sca_n) {
+			rc = radio_sca_init(radio);
+			if (rc < 0)
+				goto error;
 		}
 		break;
 	case MODULATION_AM_DSB:
@@ -3328,6 +3691,7 @@ error:
 
 void radio_exit(radio_t *radio)
 {
+	radio_sca_exit(radio);
 	/* a message being recorded is kept; a file being sent closed */
 	msgrec_exit(&radio->rx_rec);
 	if (radio->rx_sql_init) {
@@ -4125,6 +4489,9 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 				 */
 			}
 		}
+		/* SCA subcarriers: their injection is outside the audio budget (radio_init) */
+		if (radio->sca_n)
+			radio_sca_tx(radio, signal_samples[0], signal_num);
 		for (i = 0; i < signal_num; i++)
 			signal_samples[0][i] *= radio->fm_deviation;
 
@@ -4563,7 +4930,10 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 			rds_decoder_process(&radio->rds_dec, samples[0], signal_num,
 			                    rds_pilot_phase, pll_freq);
 		}
-		
+		/* SCA subcarriers from the multiplex (units of the rated deviation) */
+		if (radio->sca_n)
+			radio_sca_rx(radio, samples[0], signal_num);
+
 		if (radio->stereo) {
 			/*
 			 * FM STEREO - Post-processing

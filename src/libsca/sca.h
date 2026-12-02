@@ -17,7 +17,8 @@
  *   ITU-R BS.450-4 2.2.3: a supplementary programme's instantaneous frequency within 53 .. 76 kHz,
  *     all supplementary signals at most 10 % of the baseband, the total never above 75 kHz.
  *   Practice (McMartin SCA application note): 67 kHz, +-6 kHz deviation, 9.5 .. 10 % injection,
- *     5 kHz audio; +-4 kHz for 4 dB less crosstalk. No pre-emphasis is fixed anywhere (real
+ *     5 kHz audio; +-4 kHz for 4 dB less crosstalk. Beside RDS 67k runs at +-4 kHz here (measured,
+ *     sca_beside_rds). No pre-emphasis is fixed anywhere (real
  *     stations measured from flat to ~150 us): a setting, flat by default.
  * Levels: the audio in units of the rated deviation (1.0 = 0 dBFS = the rated deviation, as the
  * main programme of FM broadcast); the receiver gives it back at RX_LEVEL (-6 dBFS, as the main
@@ -71,6 +72,12 @@ extern const setting_t sca_settings[];
 
 /* the defaults; freq 92 kHz and up (above 75 kHz): +-5 kHz, so the sidebands end before 99 kHz */
 void sca_cfg_defaults(sca_cfg_t *c, double freq);
+/* RDS at 57 kHz beside a subcarrier below 75 kHz: at +-6 kHz RDS's upper half is in its channel
+ * (a full-deviation tone 17 dB SINAD measured, +-4 kHz 47 dB, sca.c). sca_rds_too_close: the
+ * deviation is above SCA_DEV_RDS; sca_beside_rds: the default deviation set to it (1 if changed) */
+#define SCA_DEV_RDS	4000.0
+int sca_rds_too_close(const sca_cfg_t *c);
+int sca_beside_rds(sca_cfg_t *c);
 int sca_cfg_check(const sca_cfg_t *c, const char **bad);
 /* "67k", "92k" or Hz: 0 and *hz, or -EINVAL */
 int sca_parse_freq(const char *text, double *hz);
@@ -79,6 +86,8 @@ int sca_parse_freq(const char *text, double *hz);
  * at 57 kHz lives beside 67 kHz) */
 void sca_tx_band(const sca_cfg_t *c, double *lo, double *hi);
 void sca_inst_band(const sca_cfg_t *c, double *lo, double *hi);
+/* the highest multiplex frequency TX and RX need (the filters' stop edges, Hz) */
+double sca_extent(const sca_cfg_t *c);
 
 /* All subcarriers of a station against the rules: stereo (the main programme), other_pct: other
  * subcarriers' injection (RDS: its %, its band other_lo .. other_hi, 0 .. 0 none), above75_pct:

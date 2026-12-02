@@ -1399,6 +1399,63 @@ static void process_command(rigctl_server_t *srv, rigctl_client_t *c,
 			  srv->radio->rx_sql.st.opens);
 		return;
 	}
+	if (srv->radio && (!strcmp(args[0], "\\set_sca") || !strcmp(args[0], "\\get_sca"))) {
+		/* a subcarrier: \set_sca <n> <name> <value>, \get_sca <n> [<name>] */
+		sca_cfg_t sc;
+		char v[SCA_NAME_MAX + 8], list[SCA_NAME_MAX + 80];
+		const setting_t *s;
+		int idx, rc;
+
+		if (nargs < 2 || (idx = atoi(args[1])) < 0 || idx >= srv->radio->sca_n) {
+			reply_rc(c, -EINVAL);
+			return;
+		}
+		sc = srv->radio->opts.sca[idx];
+		if (args[0][1] == 's') {
+			if (nargs < 4) {
+				reply_rc(c, -EINVAL);
+				return;
+			}
+			snprintf(list, sizeof(list), "%s=%s", args[2], args[3]);
+			rc = settings_parse_list(sca_settings, &sc, list, subaud_notice);
+			if (rc == 0)
+				rc = radio_sca_apply(srv->radio, idx, &sc, NULL, 0);
+			reply_rc(c, rc);
+			return;
+		}
+		if (nargs > 2 && strcmp(args[2], "?")) {
+			s = setting_find(sca_settings, args[2]);
+			if (!s) {
+				reply_rc(c, -EINVAL);
+				return;
+			}
+			setting_format(s, &sc, v, sizeof(v));
+			tx_printf(c, "%s\n", v);
+			return;
+		}
+		for (s = sca_settings; s->name; s++) {
+			setting_format(s, &sc, v, sizeof(v));
+			tx_printf(c, "%s=%s\n", s->name, v);
+		}
+		return;
+	}
+	if (srv->radio && (!strcmp(args[0], "\\sca_status") || !strcmp(args[0], "\\sca_reset_counters"))) {
+		char line[600];
+		int idx = (nargs > 1) ? atoi(args[1]) : 0;
+
+		if (idx < 0 || idx >= srv->radio->sca_n) {
+			reply_rc(c, -EINVAL);
+			return;
+		}
+		if (args[0][5] == 'r') {
+			radio_sca_reset_counters(srv->radio, idx);
+			reply_rc(c, 0);
+			return;
+		}
+		radio_sca_status_line(srv->radio, idx, line, sizeof(line));
+		tx_printf(c, "%s\n", line);
+		return;
+	}
 	if (!strcmp(args[0], "\\set_tx") || !strcmp(args[0], "\\set_rx_record")) {
 		cmd_set_table(srv, c, args[0][5] == 'r', nargs > 1 ? args[1] : NULL, nargs > 2 ? args[2] : NULL);
 		return;

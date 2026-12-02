@@ -27,11 +27,17 @@
 #define SCA_RX_PASS_GUARD 3000.0	/* the RX channel filter: flat to deviation + this */
 #endif
 #ifndef SCA_RX_STOP_GUARD
-#define SCA_RX_STOP_GUARD 5000.0	/* stopped from deviation + this */
+#define SCA_RX_STOP_GUARD 4000.0	/* stopped from deviation + this (below 75 kHz: RDS beside it) */
+#endif
+#ifndef SCA_RX_STOP_GUARD_HI
+#define SCA_RX_STOP_GUARD_HI 5000.0	/* above 75 kHz (92k: nothing to keep out, 4 kHz costs 2 dB) */
 #endif
 /* (test_sca sweep, 1 kHz at full deviation, 67k +-6 kHz: TX / RX guards 2 / 2 kHz SINAD 39.6 dB,
- * 3 / 3 kHz 52.3 dB; RDS band-limited to +-2.4 kHz at 57 kHz stays 76 dB under the rated level
- * in the 67k receiver with 3 kHz, the 67k transmitter puts -49 dB re 100 % onto it either way) */
+ * 3 / 3 kHz 52.3 dB; the 67k transmitter puts -49 dB re 100 % onto RDS's band either way.
+ * osmoradio's multiplex (busy stereo test signal, RDS 6.7 %), RX pass / stop guards against the
+ * 67k SINAD, +-6 kHz with RDS / without, +-4 kHz with / without: 3 / 5 kHz 16.5 / 49.2, 36.8 /
+ * 49.1; 3 / 4 kHz 17.0 / 47.2, 47.0 / 47.1; 1.5 / 3 kHz 31.8 / 34.0, 33.9 / 33.9. RDS's upper
+ * half is in the +-6 kHz channel: no filter helps it, so +-4 kHz beside RDS (SCA_DEV_RDS)) */
 #define SCA_FILT_ATTEN	80.0		/* dB */
 #define SCA_AUDIO_STOP	1.3		/* the audio low-pass: stopped from audio_bw x this */
 #define SCA_LIM_AHEAD_S	0.005		/* the scaler: look-ahead */
@@ -90,6 +96,19 @@ void sca_cfg_defaults(sca_cfg_t *c, double freq)
 		c->freq = freq;
 	if (c->freq > 75000.0)
 		c->deviation = 5000.0;
+}
+
+int sca_rds_too_close(const sca_cfg_t *c)
+{
+	return c->freq < 75000.0 && c->deviation > SCA_DEV_RDS;
+}
+
+int sca_beside_rds(sca_cfg_t *c)
+{
+	if (!sca_rds_too_close(c))
+		return 0;
+	c->deviation = SCA_DEV_RDS;
+	return 1;
 }
 
 int sca_cfg_check(const sca_cfg_t *c, const char **bad)
@@ -163,6 +182,13 @@ void sca_inst_band(const sca_cfg_t *c, double *lo, double *hi)
 {
 	*lo = c->freq - c->deviation;
 	*hi = c->freq + c->deviation;
+}
+
+double sca_extent(const sca_cfg_t *c)
+{
+	double tx = SCA_STOP_GUARD, rx = (c->freq > 75000.0) ? SCA_RX_STOP_GUARD_HI : SCA_RX_STOP_GUARD;
+
+	return c->freq + c->deviation + ((tx > rx) ? tx : rx);
 }
 
 int sca_budget_check(int std, int stereo, double other_pct, double other_lo, double other_hi, double above75_pct,
@@ -519,7 +545,7 @@ int sca_rx_init(sca_rx_t *r, double fs, double fa, const sca_cfg_t *c)
 	r->fa = fa;
 	r->cfg = *c;
 	pass = c->deviation + SCA_RX_PASS_GUARD;
-	stop = c->deviation + SCA_RX_STOP_GUARD;
+	stop = c->deviation + ((c->freq > 75000.0) ? SCA_RX_STOP_GUARD_HI : SCA_RX_STOP_GUARD);
 	if (c->freq + stop >= fs / 2.0 || stop >= fa / 2.0)
 		return -EINVAL;
 	nco_init(&r->nco_re, &r->nco_im, &r->rot_re, &r->rot_im, &r->nco_n, c->freq, fs);

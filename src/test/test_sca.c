@@ -240,7 +240,9 @@ static double main_busy(double t)
 }
 
 /* RDS-like: 57 kHz DSB of 1187.5 bit/s biphase, band-limited to +-2.4 kHz as the standard's
- * shaping (made at 48 kHz, band-limited while brought up to the signal rate), 4 % */
+ * shaping (made at 48 kHz, band-limited while brought up to the signal rate), rds_amp (osmoradio
+ * sends 6.7 %: +-5 kHz) */
+static double rds_amp = 5000.0 / 75000.0;
 static resamp_t rds_up;
 static double rds_buf_i[SCA_CARRY];
 static int rds_avail, rds_pos;
@@ -272,7 +274,7 @@ static double rds_like(double t)
 		rds_pos = 0;
 		rds_n48++;
 	}
-	return 0.04 * rds_buf_i[rds_pos++] * sin(2 * M_PI * 57000 * t);
+	return rds_amp * rds_buf_i[rds_pos++] * sin(2 * M_PI * 57000 * t);
 }
 
 static double noise_sigma;
@@ -443,24 +445,41 @@ int main(void)
 		free(au);
 		sca_tx_exit(&tx[0]);
 		sca_rx_exit(&rx);
-		sca_tx_init(&tx[0], FA, fs, &c);
-		sca_rx_init(&rx, fs, FA, &c);
-		rds_like_init(fs);
-		mpx = make_mpx(fs, 1.3, tx, 1, hzs, dbs, rds_like, &n);
-		au = receive(&rx, mpx, n, &na);
+		/* RDS beside a live 67k (1 kHz at full deviation, the worst case): at +-6 kHz RDS's
+		 * upper half is in its channel (osmoradio's multiplex: 17 dB), at +-4 kHz (the default
+		 * beside RDS, sca_beside_rds) it is not (47 dB) */
 		{
-			double p = 0.0;
+			sca_cfg_t c4 = c;
+			double s6, s4;
+			int changed = sca_beside_rds(&c4);
 
-			spectrum(mpx, n, fs);
-			for (i = (int)(0.3 * FA); i < na; i++)
-				p += au[i] * au[i];
-			p = 10.0 * log10(p / (na - (int)(0.3 * FA)) / (SCA_RX_LEVEL * SCA_RX_LEVEL / 2.0));
-			check(p < -50.0, "RDS (54.6 .. 59.4 kHz: %.1f dB re 100 %%) into 67k: %.1f dB re the rated level (< -50)", band_db(54600.0, 59400.0), p);
+			check(sca_rds_too_close(&c) && changed && c4.deviation == SCA_DEV_RDS && !sca_rds_too_close(&c4)
+			      && !sca_rds_too_close(&c92), "beside RDS: 67k +-6 kHz too close, set to +-%.0f Hz; 92k left", c4.deviation);
+			for (int pass = 0; pass < 2; pass++) {
+				const sca_cfg_t *cc = pass ? &c4 : &c;
+
+				sca_tx_init(&tx[0], FA, fs, cc);
+				sca_rx_init(&rx, fs, FA, cc);
+				rds_like_init(fs);
+				hzs[0] = 1000.0;
+				dbs[0] = 0.0;
+				mpx = make_mpx(fs, 2.3, tx, 1, hzs, dbs, rds_like, &n);
+				au = receive(&rx, mpx, n, &na);
+				tone_fit(au + (int)(1.0 * FA), na - (int)(1.0 * FA), FA, 1000.0, &amp, &rest);
+				if (pass)
+					s4 = 20.0 * log10(amp / sqrt(2.0) / rest);
+				else
+					s6 = 20.0 * log10(amp / sqrt(2.0) / rest);
+				if (!pass)
+					spectrum(mpx, n, fs);
+				free(mpx);
+				free(au);
+				sca_tx_exit(&tx[0]);
+				sca_rx_exit(&rx);
+			}
+			check(s4 > 40.0 && s4 > s6 + 10.0, "RDS 6.7 %% beside 67k at full deviation: +-6 kHz SINAD %.1f dB, +-4 kHz %.1f dB (> 40, 10 dB better)", s6, s4);
 		}
-		free(mpx);
-		free(au);
-		sca_tx_exit(&tx[0]);
-		sca_rx_exit(&rx);
+		hzs[0] = 0.0;
 
 		/* both subcarriers: each receiver hears only its own */
 		sca_tx_init(&tx[0], FA, fs, &c);

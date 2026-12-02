@@ -126,8 +126,6 @@ typedef struct station {
 	int rds_debug;
 	int rds_verbose;
 	int rds_force_rbds;
-	int sca_67k;
-	int sca_92k;
 	int am_compandor;
 	int fm_compandor;
 	int rds_paging;
@@ -866,10 +864,23 @@ static void print_help(const char *arg0)
 	printf("        Set RBDS Call Sign (e.g. WNYC) to automatically configure PI code.\n");
 	printf("    --pi <HEX>\n");
 	printf("        Set RDS PI code (hexadecimal), overriding preset or call sign.\n");
-	printf("    --sca-67k\n");
-	printf("        Enable 67 kHz SCA (Subsidiary Communications) subcarrier.\n");
-	printf("    --sca-92k\n");
-	printf("        Enable 92 kHz SCA (Subsidiary Communications) subcarrier.\n");
+	printf("    --sca <67k|92k|Hz>[,<name>=<value>...]\n");
+	printf("        An SCA subcarrier (FM, up to %d, each its own audio): TX from a WAV file\n", SCA_MAX);
+	printf("        (in a loop) or a tone, RX into a WAV file. 0 dBFS = the rated deviation,\n");
+	printf("        received at -6 dBFS. Its injection comes off the main programme; the\n");
+	printf("        subcarriers are checked against --sca-standard. Live: rigctl\n");
+	printf("        \\set_sca <n> <name> <value>, \\get_sca <n>, \\sca_status <n>. Settings:\n");
+	settings_help(sca_settings, "      ");
+	printf("    --sca-67k / --sca-92k\n");
+	printf("        The same as --sca 67k / --sca 92k (67 kHz: +-6 kHz, +-4 kHz with RDS;\n");
+	printf("        92 kHz: +-5 kHz; 10 %%).\n");
+	printf("    --sca-standard fcc|itu\n");
+	printf("        fcc (default, 47 CFR 73.319): 20 .. 99 kHz mono / 53 .. 99 kHz stereo,\n");
+	printf("        30 %% / 20 %% together, above 75 kHz 10 %%. itu (BS.450): 53 .. 76 kHz,\n");
+	printf("        10 %% together.\n");
+	printf("    --sca-overmod\n");
+	printf("        FCC: the total may rise 0.5 %% per 1 %% of subcarrier injection, to\n");
+	printf("        110 %% (47 CFR 73.1570(b)(2)). Off: the total stays at 100 %%.\n");
 	printf("    --fast-math\n");
 	printf("        Use fast math approximation for slow CPU / ARM based systems.\n");
 	printf("    --channelizer-rate <rate>\n");
@@ -993,6 +1004,9 @@ static void print_help(const char *arg0)
 #define OPT_SQUELCH		1159
 #define OPT_RX_AM_SQUELCH	1160
 #define OPT_AM_POSITIVE_PEAK	1161
+#define OPT_SCA			1162
+#define OPT_SCA_STANDARD	1163
+#define OPT_SCA_OVERMOD		1164
 
 /* The station kinds (the modulation) an option belongs to
  * (docs/RADIO-STATIONS.md): a default (config file, before the first -f)
@@ -1096,6 +1110,9 @@ static void add_options(void)
 	opt(OPT_RDS_VERBOSE, "rds-verbose", 0, KIND_FM);
 	opt(OPT_SCA_67K, "sca-67k", 0, KIND_FM);
 	opt(OPT_SCA_92K, "sca-92k", 0, KIND_FM);
+	opt(OPT_SCA, "sca", 1, KIND_FM);
+	opt(OPT_SCA_STANDARD, "sca-standard", 1, KIND_FM);
+	opt(OPT_SCA_OVERMOD, "sca-overmod", 0, KIND_FM);
 	opt(OPT_FAST_MATH, "fast-math", 0, KIND_PROCESS);
 	opt(OPT_CHANNELIZER_RATE, "channelizer-rate", 1, KIND_ALL);
 	opt(OPT_LIMESDR, "limesdr", 0, KIND_PROCESS);
@@ -1204,8 +1221,11 @@ static int station_kind_options(station_t *s, const station_t *p)
 		s->rds_debug = p->rds_debug;
 		s->rds_verbose = p->rds_verbose;
 		s->rds_force_rbds = p->rds_force_rbds;
-		s->sca_67k = p->sca_67k;
-		s->sca_92k = p->sca_92k;
+		memcpy(s->radio_opts.sca, p->radio_opts.sca, sizeof(s->radio_opts.sca));
+		memcpy(s->radio_opts.sca_dev_given, p->radio_opts.sca_dev_given, sizeof(s->radio_opts.sca_dev_given));
+		s->radio_opts.sca_n = p->radio_opts.sca_n;
+		s->radio_opts.sca_std = p->radio_opts.sca_std;
+		s->radio_opts.sca_overmod = p->radio_opts.sca_overmod;
 		s->radio_opts.rds_callsign = p->radio_opts.rds_callsign;
 		s->rds_pi_opt = p->rds_pi_opt;
 		s->radio_opts.rds_pi = p->radio_opts.rds_pi;
@@ -1508,10 +1528,60 @@ static int handle_options(int short_option, int argi, char **argv)
 		st->rds_force_rbds = 1;
 		break;
 	case OPT_SCA_67K:
-		st->sca_67k = 1;
-		break;
 	case OPT_SCA_92K:
-		st->sca_92k = 1;
+	case OPT_SCA:
+	{
+		/* <67k|92k|Hz>[,<name>=<value>...]: the defaults for the frequency, then the settings */
+		char head[32];
+		const char *text = (short_option == OPT_SCA_67K) ? "67k" : (short_option == OPT_SCA_92K) ? "92k" : argv[argi];
+		const char *comma = strchr(text, ',');
+		size_t hl = comma ? (size_t)(comma - text) : strlen(text);
+		sca_cfg_t *c;
+		const char *bad = NULL;
+		double hz;
+
+		if (st->radio_opts.sca_n == SCA_MAX) {
+			fprintf(stderr, "--sca: at most %d subcarriers\n", SCA_MAX);
+			return -EINVAL;
+		}
+		if (hl >= sizeof(head)) {
+			fprintf(stderr, "--sca: '%s': the frequency first (67k, 92k or Hz)\n", text);
+			return -EINVAL;
+		}
+		memcpy(head, text, hl);
+		head[hl] = '\0';
+		if (sca_parse_freq(head, &hz) < 0) {
+			fprintf(stderr, "--sca: '%s' is not a frequency (67k, 92k or Hz)\n", head);
+			return -EINVAL;
+		}
+		c = &st->radio_opts.sca[st->radio_opts.sca_n];
+		sca_cfg_defaults(c, hz);
+		if (comma && comma[1] && settings_parse_list(sca_settings, c, comma + 1, option_notice) < 0)
+			return -EINVAL;
+		if (sca_cfg_check(c, &bad) < 0) {
+			fprintf(stderr, "--sca %s: %s is not valid\n", head, bad ? bad : "a setting");
+			return -EINVAL;
+		}
+		/* dev= among the settings (not tx-dev= / rx-dev=) */
+		st->radio_opts.sca_dev_given[st->radio_opts.sca_n] = 0;
+		for (const char *p = comma; p; p = strchr(p + 1, ','))
+			if (!strncasecmp(p + 1, "dev=", 4))
+				st->radio_opts.sca_dev_given[st->radio_opts.sca_n] = 1;
+		st->radio_opts.sca_n++;
+		break;
+	}
+	case OPT_SCA_STANDARD:
+		if (!strcasecmp(argv[argi], "fcc"))
+			st->radio_opts.sca_std = SCA_STD_FCC;
+		else if (!strcasecmp(argv[argi], "itu"))
+			st->radio_opts.sca_std = SCA_STD_ITU;
+		else {
+			fprintf(stderr, "--sca-standard: fcc or itu\n");
+			return -EINVAL;
+		}
+		break;
+	case OPT_SCA_OVERMOD:
+		st->radio_opts.sca_overmod = 1;
 		break;
 	case OPT_FAST_MATH:
 		fast_math = 1;
@@ -2219,7 +2289,7 @@ static int station_init(station_t *s, void *sdr)
 	 * approximation and keep the IQ band's rule */
 	s->radio_opts.tx_frequency_only = s->tx && num_stations <= 1 && sdr_config && (sdr_config->rpitx || sdr_config->tx_rpitx);
 
-	rc = radio_init(&s->radio, s->buffer_size, s->iq_rate, s->frequency, s->tx_wave_file, s->rx_wave_file, (s->tx) ? s->tx_audiodev : NULL, (s->rx) ? s->rx_audiodev : NULL, s->modulation, s->bandwidth, s->deviation, s->modulation_index, s->time_constant_us, s->volume, s->stereo, s->rds, s->rds2, s->sca_67k, s->sca_92k, s->rds_debug, s->rds_verbose, s->am_compandor, s->fm_compandor, s->rds_force_rbds, &s->radio_opts);
+	rc = radio_init(&s->radio, s->buffer_size, s->iq_rate, s->frequency, s->tx_wave_file, s->rx_wave_file, (s->tx) ? s->tx_audiodev : NULL, (s->rx) ? s->rx_audiodev : NULL, s->modulation, s->bandwidth, s->deviation, s->modulation_index, s->time_constant_us, s->volume, s->stereo, s->rds, s->rds2, s->rds_debug, s->rds_verbose, s->am_compandor, s->fm_compandor, s->rds_force_rbds, &s->radio_opts);
 	if (rc < 0) {
 		station_eprintf("Failed to initialize radio with given options, exitting!\n");
 		exit(1);
@@ -2797,6 +2867,22 @@ static void station_signal(void)
 		/* FM broadcast with stereo/RDS needs more bandwidth */
 		if (st->rds || st->rds2) audio_bw = 60000.0;
 		else if (st->stereo) audio_bw = 53000.0;
+		/* SCA subcarriers: beside RDS 67k at +-4 kHz unless dev= was given (measured:
+		 * libsca/sca.c); up to their filters' stop edges */
+		for (int k = 0; k < st->radio_opts.sca_n; k++) {
+			sca_cfg_t *c = &st->radio_opts.sca[k];
+
+			if (!(st->rds || st->rds2))
+				continue;
+			if (!st->radio_opts.sca_dev_given[k] && sca_beside_rds(c))
+				LOGP(DRADIO, LOGL_NOTICE, "SCA %.0f Hz: +-%.0f Hz beside RDS (the default; dev= sets it)\n", c->freq, c->deviation);
+			else if (sca_rds_too_close(c))
+				LOGP(DRADIO, LOGL_NOTICE, "SCA %.0f Hz: +-%.0f Hz beside RDS takes RDS's upper half into its channel: about 17 dB SINAD at full deviation (+-%.0f Hz: 47 dB)\n",
+				     c->freq, c->deviation, SCA_DEV_RDS);
+		}
+		for (int k = 0; k < st->radio_opts.sca_n; k++)
+			if (st->radio_opts.sca[k].mode == SCA_ON && sca_extent(&st->radio_opts.sca[k]) > audio_bw)
+				audio_bw = sca_extent(&st->radio_opts.sca[k]);
 		baseband_extent = st->deviation + audio_bw;
 	} else {
 		/* AM: baseband_extent = audio bandwidth */
