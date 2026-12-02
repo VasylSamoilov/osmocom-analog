@@ -158,17 +158,29 @@ int setting_parse(const setting_t *s, void *cfg, const char *text, char *notice,
 
 int settings_parse_list(const setting_t *table, void *cfg, const char *list, void (*notice)(const char *text))
 {
-	char buf[512], *tok, *save = NULL, note[256];
+	char buf[512], *tok, *end, note[256];
 
 	snprintf(buf, sizeof(buf), "%s", list);
-	for (tok = strtok_r(buf, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {
+	for (tok = buf; tok && *tok; tok = end) {
 		char *eq = strchr(tok, '=');
 		const setting_t *s;
 		int rc;
 
-		if (!eq) {
+		/* the next name=value: a piece without '=' belongs to this value (a sound card
+		 * hw:Loopback,1,0) */
+		for (end = strchr(tok, ','); end; end = strchr(end + 1, ',')) {
+			char *next = strchr(end + 1, ','), *e2 = strchr(end + 1, '=');
+
+			if (end[1] == '\0' || end[1] == ',' || (e2 && (!next || e2 < next)))
+				break;
+		}
+		if (end)
+			*end++ = '\0';
+		if (!*tok)
+			continue;
+		if (!eq || (end && eq >= end)) {
 			if (notice) {
-				snprintf(note, sizeof(note), "'%s': name=value expected", tok);
+				snprintf(note, sizeof(note), "'%.200s': name=value expected", tok);
 				notice(note);
 			}
 			return -EINVAL;
@@ -177,7 +189,7 @@ int settings_parse_list(const setting_t *table, void *cfg, const char *list, voi
 		s = setting_find(table, tok);
 		if (!s) {
 			if (notice) {
-				snprintf(note, sizeof(note), "'%s': no such setting", tok);
+				snprintf(note, sizeof(note), "'%.200s': no such setting", tok);
 				notice(note);
 			}
 			return -EINVAL;
