@@ -1280,6 +1280,8 @@ void radio_rx_record_status_line(radio_t *radio, char *buf, size_t len)
 #define RADIO_SCA_AUDIO_RATE	48000	/* RX audio, and TX without a file */
 #define RADIO_SCA_LOG_S		10.0	/* a status line per subcarrier this often (RX) */
 
+static void radio_conceal_fade(uint8_t *spl, int len, void *priv);
+
 static int radio_sca_buf(struct radio_sca *s, int n)
 {
 	if (n > s->buf_size) {
@@ -1296,6 +1298,155 @@ static int radio_sca_buf(struct radio_sca *s, int n)
 static const char *radio_sca_chan_name(int ch)
 {
 	return (ch == SCA_CH_LEFT) ? "left" : (ch == SCA_CH_RIGHT) ? "right" : "mono";
+}
+
+/* a subcarrier's sound card: opened once a way (another subcarrier on it shares it); the main
+ * programme's card cannot be opened twice */
+static int radio_sca_card_open(radio_t *radio, const char *name, int play, const char *main_dev)
+{
+	struct radio_sca_card *cd;
+	int k;
+
+	for (k = 0; k < radio->sca_card_n; k++)
+		if (radio->sca_card[k].play == play && !strcmp(radio->sca_card[k].name, name))
+			return k;
+	if (main_dev && !strcmp(main_dev, name)) {
+		LOGP(DRADIO, LOGL_ERROR, "SCA: '%s' is the main programme's %s device (-a): a card is opened once, give the subcarrier another\n",
+		     name, play ? "playback" : "capture");
+		return -EBUSY;
+	}
+#ifdef HAVE_ALSA
+	cd = &radio->sca_card[radio->sca_card_n];
+	memset(cd, 0, sizeof(*cd));
+	snprintf(cd->name, sizeof(cd->name), "%s", name);
+	cd->play = play;
+	for (cd->channels = 2; cd->channels >= 1; cd->channels--) {
+		cd->sound = sound_open(play ? SOUND_DIR_PLAY : SOUND_DIR_REC, name, NULL, NULL, NULL, cd->channels, 0.0, RADIO_SCA_AUDIO_RATE,
+				       radio->buffer_size, 1.0, 1.0, 0.0, 2.0);
+		if (cd->sound)
+			break;
+	}
+	if (!cd->sound) {
+		LOGP(DRADIO, LOGL_ERROR, "SCA: the sound card '%s' cannot be opened for %s\n", name, play ? "playback" : "capture");
+		return -EIO;
+	}
+	LOGP(DRADIO, LOGL_NOTICE, "SCA: sound card '%s' for %s, %d channel(s), %d Hz\n", name, play ? "RX (playback)" : "TX (capture)", cd->channels,
+	     RADIO_SCA_AUDIO_RATE);
+	return radio->sca_card_n++;
+#else
+	(void)cd;
+	LOGP(DRADIO, LOGL_ERROR, "SCA: no sound card support compiled in ('%s')\n", name);
+	return -ENOTSUP;
+#endif
+}
+
+static int radio_sca_link_init(struct radio_sca_link *l, int card)
+{
+	int rc;
+
+	memset(l, 0, sizeof(*l));
+	l->card = card;
+	rc = asrc_init(&l->asrc, 1, RADIO_SCA_AUDIO_RATE, 0.050 * RADIO_SCA_AUDIO_RATE, 0.0, 0.0);
+	if (rc < 0)
+		return rc;
+	l->asrc_on = 1;
+	rc = jitter_create(&l->dejitter, "sca", RADIO_SCA_AUDIO_RATE, 0.050, 0.500, JITTER_FLAG_NONE);
+	if (rc < 0)
+		return rc;
+	l->jitter_on = 1;
+	return 0;
+}
+
+static void radio_sca_link_exit(struct radio_sca_link *l, double freq, const char *way)
+{
+	if (l->asrc_on) {
+		LOGP(DRADIO, LOGL_INFO, "SCA %.0f Hz %s audio clock: %+.1f ppm against the sound card, %d re-centres\n", freq, way, asrc_ppm(&l->asrc),
+		     l->asrc.recentres);
+		asrc_exit(&l->asrc);
+	}
+	if (l->jitter_on)
+		jitter_destroy(&l->dejitter);
+	free(l->abuf);
+	memset(l, 0, sizeof(*l));
+	l->card = -1;
+}
+
+/* the fill after the audio was taken (the newest sample's end less the read position): the
+ * ASRC holds it at 50 ms */
+static void radio_sca_link_update(struct radio_sca_link *l, int taken, double freq, const char *way)
+{
+	struct timespec ts;
+	double fill;
+
+	if (!l->dejitter.window_valid)
+		return;
+	fill = (double)(int32_t)(l->ts - l->dejitter.window_timestamp);
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	asrc_update(&l->asrc, fill, ts.tv_sec + ts.tv_nsec * 1e-9);
+	l->log_s += (double)taken / RADIO_SCA_AUDIO_RATE;
+	if (l->log_s >= 10.0) {
+		l->log_s = 0.0;
+		LOGP(DRADIO, LOGL_INFO, "SCA %.0f Hz %s audio clock: %+.1f ppm against the sound card, buffer %.1f ms (target 50), %d re-centres\n",
+		     freq, way, asrc_ppm(&l->asrc), fill * 1000.0 / RADIO_SCA_AUDIO_RATE, l->asrc.recentres);
+	}
+}
+
+/* n samples (mono) through the link's ASRC into its jitter buffer */
+static void radio_sca_link_save(struct radio_sca_link *l, sample_t *in, int n)
+{
+	sample_t *src[1] = { in }, *dst[1];
+	jitter_frame_t *jf;
+	int max, m;
+
+	if (n <= 0)
+		return;
+	max = asrc_max_out(&l->asrc, n);
+	if (max > l->abuf_size) {
+		sample_t *b = realloc(l->abuf, max * sizeof(*b));
+
+		if (!b)
+			return;
+		l->abuf = b;
+		l->abuf_size = max;
+	}
+	dst[0] = l->abuf;
+	m = asrc_process(&l->asrc, src, n, dst, max);
+	if (m <= 0)
+		return;
+	jf = jitter_frame_alloc(NULL, NULL, (uint8_t *)l->abuf, m * sizeof(*l->abuf), 0, l->seq, l->ts, 123);
+	if (jf)
+		jitter_save(&l->dejitter, jf);
+	l->seq++;
+	l->ts += m;
+}
+
+/* n samples out of the link's jitter buffer (a gap fades to silence) */
+static void radio_sca_link_load(struct radio_sca_link *l, sample_t *out, int n)
+{
+	if (n <= 0)
+		return;
+	jitter_load_samples(&l->dejitter, (uint8_t *)out, n, sizeof(*out), radio_conceal_fade, &l->conceal);
+	if (!l->dejitter.in_conceal) {
+		l->conceal.active = 0;
+		l->conceal.last = out[n - 1];
+	}
+}
+
+static int radio_sca_card_buf(struct radio_sca_card *cd, int n)
+{
+	int c;
+
+	if (n <= cd->buf_size)
+		return 0;
+	for (c = 0; c < 2; c++) {
+		sample_t *b = realloc(cd->buf[c], n * sizeof(*b));
+
+		if (!b)
+			return -ENOMEM;
+		cd->buf[c] = b;
+	}
+	cd->buf_size = n;
+	return 0;
 }
 
 static void radio_sca_exit(radio_t *radio)
@@ -1330,13 +1481,33 @@ static void radio_sca_exit(radio_t *radio)
 		free(s->buf);
 		s->buf = NULL;
 		s->buf_size = 0;
+		if (s->tx_link.card >= 0 && s->tx_link.asrc_on)
+			radio_sca_link_exit(&s->tx_link, s->tx.cfg.freq, "TX");
+		if (s->rx_link.card >= 0 && s->rx_link.asrc_on)
+			radio_sca_link_exit(&s->rx_link, s->rx.cfg.freq, "RX");
 	}
+	for (k = 0; k < radio->sca_card_n; k++) {
+		struct radio_sca_card *cd = &radio->sca_card[k];
+
+#ifdef HAVE_ALSA
+		if (cd->sound)
+			sound_close(cd->sound);
+#endif
+		cd->sound = NULL;
+		free(cd->buf[0]);
+		free(cd->buf[1]);
+		cd->buf[0] = cd->buf[1] = NULL;
+		cd->buf_size = 0;
+	}
+	radio->sca_card_n = 0;
 }
 
-static int radio_sca_init(radio_t *radio)
+static int radio_sca_init(radio_t *radio, const char *main_tx_dev, const char *main_rx_dev)
 {
 	int k, rc;
 
+	for (k = 0; k < SCA_MAX; k++)
+		radio->sca[k].tx_link.card = radio->sca[k].rx_link.card = -1;
 	for (k = 0; k < radio->sca_n; k++) {
 		const sca_cfg_t *c = &radio->opts.sca[k];
 		struct radio_sca *s = &radio->sca[k];
@@ -1346,9 +1517,18 @@ static int radio_sca_init(radio_t *radio)
 		snprintf(src, sizeof(src), "-");
 		snprintf(dst, sizeof(dst), "-");
 		if (radio_sends(radio)) {
-			if (c->tx_dev[0]) {
-				LOGP(DRADIO, LOGL_ERROR, "SCA %.0f Hz: tx-dev (a sound card per subcarrier) is not there yet; use tx-file or tone\n", c->freq);
+			if (c->tx_dev[0] && c->tx_file[0]) {
+				LOGP(DRADIO, LOGL_ERROR, "SCA %.0f Hz: tx-dev or tx-file, not both\n", c->freq);
 				return -EINVAL;
+			}
+			if (c->tx_dev[0]) {
+				rc = radio_sca_card_open(radio, c->tx_dev, 0, main_tx_dev);
+				if (rc < 0)
+					return rc;
+				rc = radio_sca_link_init(&s->tx_link, rc);
+				if (rc < 0)
+					return rc;
+				snprintf(src, sizeof(src), "sound card %s (%s)", c->tx_dev, radio_sca_chan_name(c->tx_ch));
 			}
 			if (c->tx_file[0]) {
 				int rate = 0, ch = 0;
@@ -1367,8 +1547,8 @@ static int radio_sca_init(radio_t *radio)
 			}
 			if (c->tone > 0.0)
 				snprintf(src, sizeof(src), "tone %.0f Hz at %.1f dBFS", c->tone, c->tone_db);
-			else if (!c->tx_file[0])
-				snprintf(src, sizeof(src), "silence (no tx-file or tone)");
+			else if (!c->tx_file[0] && !c->tx_dev[0])
+				snprintf(src, sizeof(src), "silence (no tx-dev, tx-file or tone)");
 			rc = sca_tx_init(&s->tx, fa, radio->signal_samplerate, c);
 			if (rc < 0) {
 				LOGP(DRADIO, LOGL_ERROR, "SCA %.0f Hz: TX cannot be set up at %d Hz audio / %.0f Hz signal (the audio rate must exceed 2 x (deviation + 5 kHz))\n",
@@ -1379,8 +1559,12 @@ static int radio_sca_init(radio_t *radio)
 		}
 		if (radio_receives(radio)) {
 			if (c->rx_dev[0]) {
-				LOGP(DRADIO, LOGL_ERROR, "SCA %.0f Hz: rx-dev (a sound card per subcarrier) is not there yet; use rx-file\n", c->freq);
-				return -EINVAL;
+				rc = radio_sca_card_open(radio, c->rx_dev, 1, main_rx_dev);
+				if (rc < 0)
+					return rc;
+				rc = radio_sca_link_init(&s->rx_link, rc);
+				if (rc < 0)
+					return rc;
 			}
 			rc = sca_rx_init(&s->rx, radio->signal_samplerate, RADIO_SCA_AUDIO_RATE, c);
 			if (rc < 0) {
@@ -1395,8 +1579,11 @@ static int radio_sca_init(radio_t *radio)
 					return rc;
 				}
 				s->rec_open = 1;
-				snprintf(dst, sizeof(dst), "file %s", c->rx_file);
 			}
+			snprintf(dst, sizeof(dst), "%s%s%s%s%s%s", c->rx_file[0] ? "file " : "", c->rx_file, c->rx_file[0] && c->rx_dev[0] ? " and " : "",
+				 c->rx_dev[0] ? "sound card " : "", c->rx_dev, c->rx_dev[0] ? (c->rx_ch == SCA_CH_LEFT ? " (left)" : c->rx_ch == SCA_CH_RIGHT ? " (right)" : " (both channels)") : "");
+			if (!dst[0])
+				snprintf(dst, sizeof(dst), "measured only (no rx-dev or rx-file)");
 		}
 		{
 			char emph[32];
@@ -1419,14 +1606,56 @@ static void radio_sca_tx(radio_t *radio, sample_t *mpx, int n)
 	sample_t *ch[WAVE_MAX_CHANNELS];
 	int k, i, c;
 
+#ifdef HAVE_ALSA
+	/* the cards: read once, each subcarrier on it gets its channel (or the mix) through its
+	 * ASRC into its jitter buffer */
+	for (c = 0; c < radio->sca_card_n; c++) {
+		struct radio_sca_card *cd = &radio->sca_card[c];
+		int got, max = (int)((double)n * RADIO_SCA_AUDIO_RATE / radio->signal_samplerate) * 4 + 4800;
+
+		if (cd->play || radio_sca_card_buf(cd, max) < 0)
+			continue;
+		got = sound_read(cd->sound, cd->buf, cd->buf_size, cd->channels, NULL);
+		if (got < 0) {
+			LOGP(DRADIO, LOGL_ERROR, "SCA: reading the sound card '%s' failed (%d)%s\n", cd->name, got, got == -EPIPE ? ", recovering" : "");
+			continue;
+		}
+		for (k = 0; k < radio->sca_n; k++) {
+			struct radio_sca *s = &radio->sca[k];
+
+			if (!s->tx_on || s->tx_link.card != c || got <= 0 || radio_sca_buf(s, got) < 0)
+				continue;
+			for (i = 0; i < got; i++) {
+				if (cd->channels == 1 || s->tx.cfg.tx_ch == SCA_CH_LEFT)
+					s->buf[i] = cd->buf[0][i];
+				else if (s->tx.cfg.tx_ch == SCA_CH_RIGHT)
+					s->buf[i] = cd->buf[1][i];
+				else
+					s->buf[i] = 0.5 * (cd->buf[0][i] + cd->buf[1][i]);
+			}
+			radio_sca_link_save(&s->tx_link, s->buf, got);
+		}
+	}
+#endif
+
 	for (k = 0; k < radio->sca_n; k++) {
 		struct radio_sca *s = &radio->sca[k];
 		const sample_t *audio = NULL;
 		int need;
 
-		if (!s->tx_on || s->tx.cfg.mode != SCA_ON)
+		if (!s->tx_on)
 			continue;
 		need = sca_tx_need(&s->tx, n);
+		if (s->tx_link.card >= 0 && need > 0) {
+			/* taken also while off or on the tone: the card's buffer runs on */
+			if (radio_sca_buf(s, need) < 0)
+				continue;
+			radio_sca_link_load(&s->tx_link, s->buf, need);
+			radio_sca_link_update(&s->tx_link, need, s->tx.cfg.freq, "TX");
+			audio = s->buf;
+		}
+		if (s->tx.cfg.mode != SCA_ON)
+			continue;
 		if (s->play_open && s->tx.cfg.tone <= 0.0 && need > 0) {
 			int nc = s->play_channels;
 
@@ -1486,6 +1715,8 @@ static void radio_sca_rx(radio_t *radio, const sample_t *mpx, int n)
 
 			wave_write(&s->rec, one, na);
 		}
+		if (s->rx_link.card >= 0)
+			radio_sca_link_save(&s->rx_link, s->buf, na);
 		if (s->rx.st.open != was_open)
 			radio_sca_log(radio, s, LOGL_NOTICE);
 		s->log_at += (double)n / radio->signal_samplerate;
@@ -1494,6 +1725,39 @@ static void radio_sca_rx(radio_t *radio, const sample_t *mpx, int n)
 			radio_sca_log(radio, s, LOGL_INFO);
 		}
 	}
+#ifdef HAVE_ALSA
+	/* the cards: what each takes, from every subcarrier on it (its channel, or both), summed */
+	for (int c = 0; c < radio->sca_card_n; c++) {
+		struct radio_sca_card *cd = &radio->sca_card[c];
+		int tosend, i;
+
+		if (!cd->play)
+			continue;
+		tosend = sound_get_tosend(cd->sound, radio->signal_buffer_size);
+		if (tosend == -EPIPE)
+			tosend = sound_get_tosend(cd->sound, radio->signal_buffer_size);
+		if (tosend <= 0 || radio_sca_card_buf(cd, tosend) < 0)
+			continue;
+		memset(cd->buf[0], 0, tosend * sizeof(sample_t));
+		memset(cd->buf[1], 0, tosend * sizeof(sample_t));
+		for (k = 0; k < radio->sca_n; k++) {
+			struct radio_sca *s = &radio->sca[k];
+
+			if (!s->rx_on || s->rx_link.card != c || radio_sca_buf(s, tosend) < 0)
+				continue;
+			radio_sca_link_load(&s->rx_link, s->buf, tosend);
+			radio_sca_link_update(&s->rx_link, tosend, s->rx.cfg.freq, "RX");
+			for (i = 0; i < tosend; i++) {
+				if (cd->channels == 1 || s->rx.cfg.rx_ch != SCA_CH_RIGHT)
+					cd->buf[0][i] += s->buf[i];
+				if (cd->channels == 2 && s->rx.cfg.rx_ch != SCA_CH_LEFT)
+					cd->buf[1][i] += s->buf[i];
+			}
+		}
+		if (sound_write(cd->sound, cd->buf, NULL, tosend, NULL, NULL, cd->channels) < 0)
+			LOGP(DRADIO, LOGL_ERROR, "SCA: writing to the sound card '%s' failed\n", cd->name);
+	}
+#endif
 }
 
 int radio_sca_apply(radio_t *radio, int idx, const sca_cfg_t *c, char *err, size_t len)
@@ -3439,7 +3703,7 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 		}
 		/* SCA subcarriers: each its own source / output */
 		if (radio->sca_n) {
-			rc = radio_sca_init(radio);
+			rc = radio_sca_init(radio, tx_audiodev, rx_audiodev);
 			if (rc < 0)
 				goto error;
 		}
@@ -3834,6 +4098,14 @@ int radio_start(radio_t __attribute__((unused)) *radio)
 		rc = sound_start(radio->tx_sound);
 		if (rc < 0) {
 			LOGP(DRADIO, LOGL_ERROR, "Failed to start transmitting to audio device..\n");
+			return rc;
+		}
+	}
+	/* the subcarriers' cards */
+	for (int k = 0; k < radio->sca_card_n; k++) {
+		rc = sound_start(radio->sca_card[k].sound);
+		if (rc < 0) {
+			LOGP(DRADIO, LOGL_ERROR, "SCA: the sound card '%s' did not start\n", radio->sca_card[k].name);
 			return rc;
 		}
 	}

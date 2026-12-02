@@ -310,6 +310,13 @@ int main(void)
 	      && c.deviation == 4000.0 && c.injection == 8.0 && c.emph_us == 75.0 && !strcmp(c.tx_dev, "hw:1") && c.tx_ch == SCA_CH_LEFT && c.rx_ch == SCA_CH_RIGHT,
 	      "parse dev, inj, emph, tx-dev, tx-ch, rx-ch");
 	check(settings_parse_list(sca_settings, &c, "freq=120000", NULL) == -ERANGE, "freq 120 kHz refused");
+	sca_cfg_defaults(&c, 67000.0);
+	check(settings_parse_list(sca_settings, &c, "tx-dev=hw:Loopback,1,0,tx-ch=right,rx-dev=plughw:2,0,inj=7,", NULL) == 0
+	      && !strcmp(c.tx_dev, "hw:Loopback,1,0") && c.tx_ch == SCA_CH_RIGHT && !strcmp(c.rx_dev, "plughw:2,0") && c.injection == 7.0,
+	      "a card name with commas: tx-dev '%s', rx-dev '%s'", c.tx_dev, c.rx_dev);
+	check(settings_parse_list(sca_settings, &c, "4000,dev=5000", NULL) == -EINVAL && settings_parse_list(sca_settings, &c, "dev=5000,,inj=8", NULL) == 0
+	      && c.deviation == 5000.0 && c.injection == 8.0, "a leading piece without '=' refused, an empty one skipped");
+	sca_cfg_defaults(&c, 67000.0);
 	{
 		double hz;
 

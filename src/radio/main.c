@@ -865,9 +865,12 @@ static void print_help(const char *arg0)
 	printf("    --pi <HEX>\n");
 	printf("        Set RDS PI code (hexadecimal), overriding preset or call sign.\n");
 	printf("    --sca <67k|92k|Hz>[,<name>=<value>...]\n");
-	printf("        An SCA subcarrier (FM, up to %d, each its own audio): TX from a WAV file\n", SCA_MAX);
-	printf("        (in a loop) or a tone, RX into a WAV file. 0 dBFS = the rated deviation,\n");
-	printf("        received at -6 dBFS. Its injection comes off the main programme; the\n");
+	printf("        An SCA subcarrier (FM, up to %d, each its own audio): TX from a sound card\n", SCA_MAX);
+	printf("        (its left, right or both mixed), a WAV file (in a loop) or a tone; RX to\n");
+	printf("        a sound card (left, right or both) and / or a WAV file. Subcarriers may\n");
+	printf("        share a card (one on the left, one on the right); not the -a card. A\n");
+	printf("        card name may have commas: tx-dev=hw:1,0,tx-ch=left. 0 dBFS = the rated\n");
+	printf("        deviation, received at -6 dBFS. Its injection comes off the main programme; the\n");
 	printf("        subcarriers are checked against --sca-standard. Live: rigctl\n");
 	printf("        \\set_sca <n> <name> <value>, \\get_sca <n>, \\sca_status <n>. Settings:\n");
 	settings_help(sca_settings, "      ");

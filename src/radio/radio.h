@@ -404,8 +404,35 @@ typedef struct radio {
 		int		buf_size;
 		unsigned long	log_seq;	/* the RX squelch logged up to this change */
 		double		log_at;		/* the last status line (s of signal) */
+		/* a sound card each way (radio_sca_card): its channel (left, right, mono: the
+		 * mix on TX / both on RX) through an own ASRC (the card's clock to the SDR's and
+		 * back) and jitter buffer, as the main programme's audio */
+		struct radio_sca_link {
+			int		card;		/* index in sca_card[] (-1 none) */
+			asrc_t		asrc;
+			int		asrc_on;
+			jitter_t	dejitter;
+			int		jitter_on;
+			uint16_t	seq;
+			uint32_t	ts;
+			struct radio_conceal conceal;
+			sample_t	*abuf;		/* the ASRC's output */
+			int		abuf_size;
+			double		log_s;
+		} tx_link, rx_link;
 	} sca[SCA_MAX];
 	int		sca_n;
+	/* the subcarriers' sound cards, each opened once a way (2 channels, or 1 if it has
+	 * only one), read / written once a block */
+	struct radio_sca_card {
+		char		name[SCA_NAME_MAX];
+		int		play;		/* 0: capture (TX), 1: playback (RX) */
+		void		*sound;
+		int		channels;
+		sample_t	*buf[2];
+		int		buf_size;
+	} sca_card[2 * SCA_MAX];
+	int		sca_card_n;
 	double		sca_total;		/* the subcarriers' injection (multiplex units) */
 	double		rds_level;		/* RDS's share of the budget (multiplex units) */
 	am_mod_t	am_mod;			/* AM modulation */
