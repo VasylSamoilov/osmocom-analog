@@ -2465,18 +2465,31 @@ static void radio_chan_filter_edges(const radio_t *radio, double *pass, double *
  * channel filter's flat part (flat: its edge, Hz): the noise at f in the
  * multiplex comes from the I/Q at +-f, a filter there lowers it and the
  * estimate read high (mono reception, flat to 81 kHz: 22 dB at a CNR of 9,
- * from the 100 kHz band). */
+ * from the 100 kHz band). reach: the flat edge a band needs.
+ *
+ * SCA subcarriers (67 kHz, 92 kHz) fill 63.5 and 100 kHz, foreign ones
+ * too (the receiver does not know them): measured 32 dB at a CNR of 40
+ * (mono, 67k + 92k), 52 dB at 60 (stereo, 67k +-6 + 92k). Hence the
+ * lowest of more bands: 45 kHz (no stereo: nothing there), 79.5 kHz +-0.5
+ * (between 67k +-6 and 92k +-6, 78 .. 81 kHz free), 106.5 kHz (3.5 kHz
+ * above 92k's 103 kHz). The new ones need about 10 kHz more than f + 2 x
+ * the corner: at a deviation of 75 kHz the carrier swings, the noise at
+ * +-f comes from further out (79.5 kHz at an 81 kHz edge read 1.5 dB high,
+ * 106.5 kHz at 115 kHz 1.6 dB). */
 #define RADIO_CNR_K	-153.8	/* calibrated: CNR 10 .. 60 dB within 0.3 dB, ideal and our TX alike */
 static void radio_cnr_init(radio_cnr_t *c, double fs, double flat)
 {
-	static const double fc[RADIO_CNR_BANDS] = { 63500.0, 100000.0 }, bw[RADIO_CNR_BANDS] = { 800.0, 2000.0 };
+	static const double fc[RADIO_CNR_BANDS] = { 45000.0, 63500.0, 79500.0, 100000.0, 106500.0 };
+	static const double bw[RADIO_CNR_BANDS] = { 800.0, 800.0, 500.0, 2000.0, 800.0 };
+	static const double reach[RADIO_CNR_BANDS] = { 46600.0, 65100.0, 90000.0, 104000.0, 118000.0 };
 
 	memset(c, 0, sizeof(*c));
 	c->cnr_db = -1.0;
 	for (int b = 0; b < RADIO_CNR_BANDS; b++) {
 		double f = fc[b];
 
-		if (f + 2.0 * bw[b] > 0.5 * fs || f + 2.0 * bw[b] > flat)
+		c->band_db[b] = -1.0;
+		if (f + 2.0 * bw[b] > 0.5 * fs || reach[b] > flat)
 			f = 0.0;	/* the rate or the channel filter does not reach it: unused */
 		c->rot_re[b] = cos(2.0 * M_PI * f / fs);
 		c->rot_im[b] = sin(2.0 * M_PI * f / fs);
@@ -2486,7 +2499,9 @@ static void radio_cnr_init(radio_cnr_t *c, double fs, double flat)
 	}
 	c->pow_a = 1.0 - exp(-1.0 / (0.2 * fs));
 	/* no band within reach (narrow FM): no estimate, no soft mute */
-	c->on = (c->norm[0] > 0.0 || c->norm[1] > 0.0);
+	for (int b = 0; b < RADIO_CNR_BANDS; b++)
+		if (c->norm[b] > 0.0)
+			c->on = 1;
 }
 
 static void radio_cnr_process(radio_cnr_t *c, const sample_t *x, int n)
@@ -2526,6 +2541,7 @@ static void radio_cnr_process(radio_cnr_t *c, const sample_t *x, int n)
 		}
 		c->ph_re[b] = pr; c->ph_im[b] = pi; c->pow[b] = p;
 		d = p * c->norm[b];
+		c->band_db[b] = (d > 0.0) ? RADIO_CNR_K - 10.0 * log10(d) : -1.0;
 		if (d > 0.0 && (dmin == 0.0 || d < dmin))
 			dmin = d;
 	}
@@ -5012,6 +5028,9 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 					     20.0 * log10(radio->rx_mute_target), radio->rx_mute_cnr);
 				else
 					LOGP(DRADIO, LOGL_INFO, "RX quality: CNR %.1f dB\n", radio->rx_cnr.cnr_db);
+				LOGP(DRADIO, LOGL_DEBUG, "RX quality: CNR per band 45k %.1f, 63.5k %.1f, 79.5k %.1f, 100k %.1f, 106.5k %.1f dB (-1: unused)\n",
+				     radio->rx_cnr.band_db[0], radio->rx_cnr.band_db[1], radio->rx_cnr.band_db[2], radio->rx_cnr.band_db[3],
+				     radio->rx_cnr.band_db[4]);
 			}
 			/* soft mute: the control (RX_MUTE_*: down 120 ms, up 500 ms);
 			 * the gain is ramped at the audio rate */

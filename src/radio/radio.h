@@ -91,11 +91,12 @@ typedef struct radio_txlim {
 } radio_txlim_t;
 
 /* FM RX: carrier-to-noise from the demodulated multiplex itself (radio.c),
- * for every RX path (no SDR noise floor needed): the noise density in two
- * bands without programme (around 62 kHz, above RDS; around 100 kHz),
- * normalised by f^2 (FM noise rises so), the lower of the two (an SCA
- * subcarrier may fill one), calibrated to the CNR in 200 kHz */
-#define RADIO_CNR_BANDS	2
+ * for every RX path (no SDR noise floor needed): the noise density in
+ * bands without programme (45 kHz without stereo, 63.5 kHz above RDS,
+ * 79.5 kHz between the SCA subcarriers, 100 kHz, 106.5 kHz above them),
+ * normalised by f^2 (FM noise rises so), the lowest of them (stereo or a
+ * subcarrier fills some), calibrated to the CNR in 200 kHz */
+#define RADIO_CNR_BANDS	5
 typedef struct radio_cnr {
 	int		on;
 	double		rot_re[RADIO_CNR_BANDS], rot_im[RADIO_CNR_BANDS];	/* phasor step */
@@ -107,6 +108,7 @@ typedef struct radio_cnr {
 	double		pow_a;
 	double		norm[RADIO_CNR_BANDS];				/* to a density / f^2 */
 	double		cnr_db;		/* the estimate (dB in 200 kHz), -1 before the first */
+	double		band_db[RADIO_CNR_BANDS];	/* each band's own (-1: unused) */
 	int		valid;		/* there is an estimate (on noise alone it is ~0 dB and
 					 * can be below: the sign does not tell) */
 } radio_cnr_t;
