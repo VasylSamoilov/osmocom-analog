@@ -31,7 +31,6 @@ bin_PROGRAMS += \
 osmoradio_SOURCES = \
 	radio.c \
 	audio_debug.c \
-	sca.c \
 	rds_protocol.c \
 	rigctl_server.c \
 	signal_meter.c \
@@ -45,6 +44,8 @@ osmoradio_LDADD = \
 	$(top_builddir)/src/libmsgrec/libmsgrec.a \
 	$(top_builddir)/src/libfmsql/libfmsql.a \
 	$(top_builddir)/src/libamsql/libamsql.a \
+	$(top_builddir)/src/libsca/libsca.a \
+	$(top_builddir)/src/libfmsql/libfmsql.a \
 	$(top_builddir)/src/libsettings/libsettings.a \
 	$(top_builddir)/src/libtime/libtime.a \
 	$(top_builddir)/src/liboptions/liboptions.a \

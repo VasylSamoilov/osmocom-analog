@@ -7,7 +7,7 @@
 #include "../libcompandor/compandor.h"
 #include "../libpll/pll.h"
 #include "rds.h"
-#include "sca.h"
+#include "../libsca/sca.h"
 #include "audio_debug.h"
 #include "../libcalibrate/testsig.h"
 #include "../libsubaudible/subaudible.h"
@@ -201,6 +201,12 @@ typedef struct radio_opts {
 	double		am_positive_peak;	/* --am-positive-peak: AM broadcast's positive peaks (%, 100 .. 125) */
 	fmsql_cfg_t	rx_sql;			/* --rx-squelch: the FM noise squelch */
 	amsql_cfg_t	rx_amsql;		/* --rx-am-squelch: the AM carrier squelch */
+	/* SCA subcarriers (libsca, FM broadcast): --sca, --sca-67k, --sca-92k */
+	sca_cfg_t	sca[SCA_MAX];
+	int		sca_dev_given[SCA_MAX];	/* dev= given (else +-4 kHz beside RDS, sca_beside_rds) */
+	int		sca_n;
+	int		sca_std;		/* --sca-standard: SCA_STD_FCC (default), _ITU */
+	int		sca_overmod;		/* --sca-overmod: 47 CFR 73.1570(b)(2), up to 110 % */
 	const char	*tx_start[RADIO_TX_START_MAX];
 	int		tx_start_n;
 } radio_opts_t;
@@ -384,11 +390,24 @@ typedef struct radio {
 	rds_decoder_t	rds_dec;		/* RDS decoder state */
 	rds_rx_app_t	rds_app;		/* its application side: files, display, servers */
 	rds_tx_app_t	rds_tx_app;		/* the encoder's: TX monitor, paging display */
-	/* SCA encoder/decoder */
-	sca_encoder_t	sca_enc;		/* SCA encoder state */
-	sca_decoder_t	sca_dec;		/* SCA decoder state */
-	int		sca_67k;		/* 67 kHz SCA enabled */
-	int		sca_92k;		/* 92 kHz SCA enabled */
+	/* SCA subcarriers: TX into the multiplex after RDS, RX from the multiplex where RDS is
+	 * decoded; each its own audio (a file / tone now, a sound card later) */
+	struct radio_sca {
+		sca_tx_t	tx;
+		sca_rx_t	rx;
+		int		tx_on, rx_on;
+		wave_play_t	play;		/* TX: the file, in a loop */
+		int		play_open, play_channels;
+		wave_rec_t	rec;		/* RX: the file */
+		int		rec_open;
+		sample_t	*buf;		/* audio of a block */
+		int		buf_size;
+		unsigned long	log_seq;	/* the RX squelch logged up to this change */
+		double		log_at;		/* the last status line (s of signal) */
+	} sca[SCA_MAX];
+	int		sca_n;
+	double		sca_total;		/* the subcarriers' injection (multiplex units) */
+	double		rds_level;		/* RDS's share of the budget (multiplex units) */
 	am_mod_t	am_mod;			/* AM modulation */
 	am_demod_t	am_demod;		/* AM modulation */
 	/* AM compandor (audio compressor for better modulation depth) */
@@ -411,7 +430,7 @@ typedef struct radio {
 	afc_state_t	afc;
 } radio_t;
 
-int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency, const char *tx_wave_file, const char *rx_wave_file, const char *tx_audiodev, const char *rx_audiodev, enum modulation modulation, double bandwidth, double deviation, double modulation_index, double time_constant, double volume, int stereo, int rds, int rds2, int sca_67k, int sca_92k, int rds_debug, int rds_verbose, int am_compandor, int fm_compandor, int rds_force_rbds, const radio_opts_t *opts);
+int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency, const char *tx_wave_file, const char *rx_wave_file, const char *tx_audiodev, const char *rx_audiodev, enum modulation modulation, double bandwidth, double deviation, double modulation_index, double time_constant, double volume, int stereo, int rds, int rds2, int rds_debug, int rds_verbose, int am_compandor, int fm_compandor, int rds_force_rbds, const radio_opts_t *opts);
 void radio_exit(radio_t *radio);
 int radio_start(radio_t *radio);
 int radio_tx(radio_t *radio, float *baseband, int num);
@@ -456,4 +475,10 @@ int radio_rx_record_apply(radio_t *radio, const msgrec_cfg_t *c, char *err, size
 int radio_rx_squelch_apply(radio_t *radio, const fmsql_cfg_t *c, char *err, size_t len);
 int radio_rx_am_squelch_apply(radio_t *radio, const amsql_cfg_t *c, char *err, size_t len);
 void radio_rx_record_status_line(radio_t *radio, char *buf, size_t len);
+/* SCA subcarrier idx (0 ..): the live settings (injection, squelch, tone ...; frequency,
+ * deviation, bandwidth, emphasis set it up again; the sources / outputs only at the start),
+ * refused against the rules (sca_budget_check) as at the start */
+int radio_sca_apply(radio_t *radio, int idx, const sca_cfg_t *c, char *err, size_t len);
+void radio_sca_status_line(radio_t *radio, int idx, char *buf, size_t len);
+void radio_sca_reset_counters(radio_t *radio, int idx);
 
