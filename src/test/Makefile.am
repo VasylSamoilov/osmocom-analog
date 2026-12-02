@@ -255,7 +255,17 @@ noinst_PROGRAMS += \
 	test_sdr_cal
 endif
 
-noinst_PROGRAMS += test_testsig test_subaudible test_subaudible_dec test_txctl test_msgrec test_fmsql test_amsql
+noinst_PROGRAMS += test_testsig test_subaudible test_subaudible_dec test_txctl test_msgrec test_fmsql test_amsql test_sca
+
+test_sca_SOURCES = test_sca.c
+
+test_sca_LDADD = \
+	$(top_builddir)/src/libsca/libsca.a \
+	$(top_builddir)/src/libfmsql/libfmsql.a \
+	$(top_builddir)/src/libchannels/libchannels.a \
+	$(top_builddir)/src/libfilter/libfilter.a \
+	$(top_builddir)/src/libsettings/libsettings.a \
+	-lm
 
 test_amsql_SOURCES = test_amsql.c
 
