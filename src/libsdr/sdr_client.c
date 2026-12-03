@@ -137,8 +137,96 @@ int sdr_client_alive(sdr_client_t *c)
 		return 0;
 	if (poll(&p, 1, 0) <= 0)
 		return 1;
-	/* readable: closed (0) or an error; the backend sends nothing else */
+	/* readable: closed (0), an error, or an air time message (left for sdr_air_recv()) */
 	if (p.revents & (POLLHUP | POLLERR))
 		return 0;
 	return recv(c->sock, &b, 1, MSG_PEEK | MSG_DONTWAIT) != 0;
+}
+
+/*
+ * air time
+ */
+
+int sdr_air_connect(const char *socket_name, char *error, int error_len)
+{
+	struct sockaddr_un a;
+	socklen_t len;
+	int s;
+
+	if (sdr_backend_addr(socket_name, &a, &len) < 0) {
+		snprintf(error, error_len, "socket name '%s' empty or too long", socket_name);
+		return -EINVAL;
+	}
+	s = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+	if (s < 0 || connect(s, (struct sockaddr *)&a, len) < 0) {
+		snprintf(error, error_len, "SDR backend '%s': %s", socket_name, strerror(errno));
+		if (s >= 0)
+			close(s);
+		return -EIO;
+	}
+	return s;
+}
+
+int sdr_air_send(int sock, int type, double freq, int ms, const char *name)
+{
+	sdr_air_msg_t m;
+
+	memset(&m, 0, sizeof(m));
+	m.magic = SDR_AIR_MAGIC;
+	m.proto = SDR_BACKEND_PROTO;
+	m.type = type;
+	m.freq = freq;
+	m.ms = ms;
+	if (name)
+		snprintf(m.name, sizeof(m.name), "%s", name);
+	if (send(sock, &m, sizeof(m), MSG_NOSIGNAL) != sizeof(m))
+		return -errno;
+	return 0;
+}
+
+int sdr_air_recv(int sock, sdr_air_msg_t *m, int timeout_ms)
+{
+	struct pollfd p = { sock, POLLIN, 0 };
+	ssize_t n;
+
+	for (;;) {
+		int rc = poll(&p, 1, timeout_ms);
+
+		if (rc < 0 && errno == EINTR)
+			continue;
+		if (rc <= 0)
+			return rc;
+		n = recv(sock, m, sizeof(*m), MSG_DONTWAIT);
+		if (n == 0)
+			return -EPIPE;
+		if (n < 0)
+			return (errno == EAGAIN) ? 0 : -errno;
+		/* only well formed air time messages; anything else is skipped */
+		if (n == sizeof(*m) && m->magic == SDR_AIR_MAGIC && m->proto == SDR_BACKEND_PROTO) {
+			m->name[sizeof(m->name) - 1] = '\0';
+			m->holder[sizeof(m->holder) - 1] = '\0';
+			m->text[sizeof(m->text) - 1] = '\0';
+			return 1;
+		}
+	}
+}
+
+const char *sdr_air_type_name(int type)
+{
+	switch (type) {
+	case SDR_AIR_CLAIM: return "claim";
+	case SDR_AIR_RELEASE: return "release";
+	case SDR_AIR_FORCE: return "force release";
+	case SDR_AIR_STATUS: return "status";
+	case SDR_AIR_QUEUED: return "queued";
+	case SDR_AIR_GRANTED: return "granted";
+	case SDR_AIR_RELEASED: return "released";
+	case SDR_AIR_ENDED: return "ended";
+	case SDR_AIR_REVOKED: return "revoked";
+	case SDR_AIR_DONE: return "done";
+	case SDR_AIR_REFUSED: return "refused";
+	case SDR_AIR_ENTRY: return "entry";
+	case SDR_AIR_END: return "end";
+	}
+	return "?";
 }

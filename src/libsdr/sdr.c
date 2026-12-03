@@ -28,6 +28,7 @@ enum paging_signal;
 #include <limits.h>
 #define __USE_GNU
 #include <pthread.h>
+extern char *program_invocation_short_name;	/* glibc */
 #include <unistd.h>
 #include "../libsample/sample.h"
 #include "../libfm/fm.h"
@@ -716,7 +717,8 @@ static int sdr_open_backend(sdr_t *sdr, double *tx_frequency, double *rx_frequen
 		rx_f[c] = rx_frequency[c];
 	/* rings as in engine mode: 4 buffers; TX kept at one buffer (the
 	 * device's advance is the backend's) */
-	rc = sdr_client_open(&sdr->client, sdr_config->backend, "osmocom-analog", samplerate, nrx, rx_f, ntx, tx_f,
+	/* the program's name (pocsag, nmt, ...) in the backend's log and air time status */
+	rc = sdr_client_open(&sdr->client, sdr_config->backend, program_invocation_short_name, samplerate, nrx, rx_f, ntx, tx_f,
 			     (int)ceil(4.0 * buffer_size * 1000.0 / samplerate) + 10, buffer_size, err, sizeof(err));
 	if (rc < 0) {
 		LOGP(DSDR, LOGL_ERROR, "%s\n", err);
