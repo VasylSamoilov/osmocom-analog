@@ -65,6 +65,7 @@ void sdr_config_init(void)
 	sdr_config->timestamps = 1;
 	sdr_config->rpitx_ratio = RPITX_DEFAULT_RATIO;
 	sdr_config->rpitx_drive = RPITX_DEFAULT_DRIVE;
+	sdr_config->rpitx_keying = 1;
 	sdr_config->rtl_correction = -1;	/* not given: by the librtlsdr version */
 	sdr_config->filter_bank = -1;
 	sdr_config->iq_status = 1;
@@ -275,6 +276,12 @@ void sdr_config_print_help(void)
 	printf("        to the Pi; the pin still switches fully, so it is a coarse step\n");
 	printf("        (measured: 0 = -16 dB, 1 = -10 dB relative to 7).\n");
 	printf("        (default = %d)\n", sdr_config->rpitx_drive);
+	printf("    --sdr-rpitx-keying 1 | 0\n");
+	printf("        1: the carrier is keyed on and off by the IQ level. 0: once on, the\n");
+	printf("        carrier stays on; where the IQ level is low (a burst's ramp, a guard\n");
+	printf("        period) the frequency is held. For a carrier that never stops (a GSM\n");
+	printf("        BCCH carrier).\n");
+	printf("        (default = %d)\n", sdr_config->rpitx_keying);
 #endif
 #ifdef HAVE_RTLSDR
 	printf("    --sdr-rx-rtl\n");
@@ -285,6 +292,10 @@ void sdr_config_print_help(void)
 	printf("        --sdr-rx-gain <dB> (not given or 0: the tuner's automatic gain); the\n");
 	printf("        rate and bandwidth as for every device. Via SoapySDR it works too\n");
 	printf("        (--sdr-rx-soapy, driver=rtlsdr), with more CPU.\n");
+	printf("    --sdr-rtl-buffer <ms>\n");
+	printf("        The length of one USB transfer, in ms of samples. Shorter: less\n");
+	printf("        latency (a program that answers in time, a transceiver), more\n");
+	printf("        transfers. (default: 131072 samples, as SoapyRTLSDR)\n");
 	printf("    --sdr-rtl-bias-tee 0 | 1\n");
 	printf("        5 V DC on the antenna port (bias tee) for an active antenna or LNA.\n");
 	printf("        WARNING: never into a TX output, a loopback cable, an attenuator or a\n");
@@ -436,6 +447,8 @@ void sdr_config_print_hotkeys(void)
 #define	OPT_SDR_PPM_ACCURACY	1570
 #define	OPT_SDR_NO_CALIBRATION	1572
 #define	OPT_SDR_CALIBRATION_ID	1573
+#define	OPT_SDR_RPITX_KEYING	1574
+#define	OPT_SDR_RTL_BUFFER	1575
 
 void sdr_config_add_options(void)
 {
@@ -501,6 +514,7 @@ void sdr_config_add_options(void)
 	option_add(OPT_SDR_TX_RPITX, "sdr-tx-rpitx", 0);
 	option_add(OPT_SDR_RPITX_RATIO, "sdr-rpitx-ratio", 1);
 	option_add(OPT_SDR_RPITX_DRIVE, "sdr-rpitx-drive", 1);
+	option_add(OPT_SDR_RPITX_KEYING, "sdr-rpitx-keying", 1);
 #endif
 	/* PPM frequency correction */
 	option_add(OPT_SDR_PPM, "sdr-ppm", 1);
@@ -527,6 +541,7 @@ void sdr_config_add_options(void)
 #ifdef HAVE_RTLSDR
 	option_add(OPT_SDR_RX_RTL, "sdr-rx-rtl", 0);
 	option_add(OPT_SDR_RTL_BIAS_TEE, "sdr-rtl-bias-tee", 1);
+	option_add(OPT_SDR_RTL_BUFFER, "sdr-rtl-buffer", 1);
 	option_add(OPT_SDR_RTL_DIRECT_SAMPLING, "sdr-rtl-direct-sampling", 1);
 #endif
 #if defined(HAVE_RTLSDR) || defined(HAVE_SOAPY)
@@ -882,6 +897,9 @@ int sdr_config_handle_options(int short_option, int argi, char **argv)
 		sdr_config->rpitx_drive = (int)l;
 		break;
 	}
+	case OPT_SDR_RPITX_KEYING:
+		sdr_config->rpitx_keying = !!atoi(argv[argi]);
+		break;
 #endif
 	case OPT_SDR_RX_UHD:
 #ifdef HAVE_UHD
@@ -911,6 +929,13 @@ int sdr_config_handle_options(int short_option, int argi, char **argv)
 		break;
 	case OPT_SDR_RTL_BIAS_TEE:
 		sdr_config->rtl_bias_tee = !!atoi(argv[argi]);
+		break;
+	case OPT_SDR_RTL_BUFFER:
+		sdr_config->rtl_buffer_ms = atof(argv[argi]);
+		if (sdr_config->rtl_buffer_ms < 0.0 || sdr_config->rtl_buffer_ms > 1000.0) {
+			fprintf(stderr, "--sdr-rtl-buffer must be 0 .. 1000 ms\n");
+			return -EINVAL;
+		}
 		break;
 	case OPT_SDR_RTL_DIRECT_SAMPLING:
 		sdr_config->rtl_direct_sampling = atoi(argv[argi]);

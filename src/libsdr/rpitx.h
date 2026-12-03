@@ -32,5 +32,11 @@ int rpitx_send(float *buff, int num);
 void rpitx_close(void);
 int rpitx_get_tosend(int buffer_size);
 int rpitx_tx_device_paced(void);
+/* 1: key the carrier by the IQ level (default); 0: once on, it stays on, the
+ * frequency held where the level is low */
+void rpitx_set_keying(int keying);
+/* samples written and not on the air yet (the DMA ring and the PCM FIFO),
+ * -1 while the DMA is not running; from the writing thread only */
+int rpitx_tx_queued(void);
 
 #endif /* RPITX_H */
