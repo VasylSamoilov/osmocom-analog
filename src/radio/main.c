@@ -43,6 +43,7 @@ enum paging_signal;
 #include "../libsdr/sdr_engine.h"
 #include "../libsdr/sdr_bands.h"
 #include "../libsdr/sdr_lo.h"
+#include "../libsdr/sdr_file.h"
 #include "../liboptions/options.h"
 #include <osmocom/cc/misc.h>
 #include "radio.h"
@@ -253,6 +254,14 @@ int use_sdr = 0;
 int num_kanal = 1; /* only one channel used for debugging */
 int rt_prio = 0;
 int fast_math = 0;
+
+/* the multiplex as a file (one station): --mpx-in, --mpx-channel, --mpx-scale, --write-rx-mpx,
+ * --write-tx-mpx, --mpx-rate */
+static const char *mpx_in_file = NULL, *mpx_rx_out = NULL, *mpx_tx_out = NULL;
+static int mpx_channel = 1, mpx_rate = 0;
+static double mpx_scale = 75000.0;
+/* given (an MPX file changes their defaults only) */
+static int rx_stereo_given = 0, rx_soft_mute_given = 0;
 
 sender_t *get_sender_by_empfangsfrequenz(double __attribute__((unused)) freq) { return NULL; }
 
@@ -884,6 +893,26 @@ static void print_help(const char *arg0)
 	printf("    --sca-overmod\n");
 	printf("        FCC: the total may rise 0.5 %% per 1 %% of subcarrier injection, to\n");
 	printf("        110 %% (47 CFR 73.1570(b)(2)). Off: the total stays at 100 %%.\n");
+	printf("    --mpx-in <file>\n");
+	printf("        FM broadcast RX from a multiplex file (the demodulated signal: stereo,\n");
+	printf("        RDS, subcarriers) instead of an SDR: WAV, FLAC, a list, or raw samples\n");
+	printf("        (--sdr-file-format f32, s16 ... and --sdr-samplerate). Read at its own\n");
+	printf("        rate, which must hold the multiplex (a 92 kHz subcarrier: above 204 kHz).\n");
+	printf("        --sdr-file-pace, --sdr-file-loop and --sdr-file-seconds apply. One station,\n");
+	printf("        RX only; no noise squelch and no AFC (no I/Q). Soft mute off and the\n");
+	printf("        stereo full unless given (the CNR's level is the file's).\n");
+	printf("    --mpx-channel <n>\n");
+	printf("        Its channel (1 ..; default 1). SDR# 'IQ' recordings of the multiplex: 2.\n");
+	printf("    --mpx-scale <Hz>\n");
+	printf("        The deviation a full scale sample stands for, in and out (default\n");
+	printf("        75000: 1.0 = 100 %%). The pilot measured is logged: a check of it.\n");
+	printf("    --write-rx-mpx <file>\n");
+	printf("        The received multiplex into a file (after the discriminator; float WAV,\n");
+	printf("        one channel, --mpx-scale). With --mpx-in: as read.\n");
+	printf("    --write-tx-mpx <file>\n");
+	printf("        The transmitted multiplex into a file (as the modulator takes it).\n");
+	printf("    --mpx-rate <Hz>\n");
+	printf("        The rate of those files (default the signal rate; 192000 is common).\n");
 	printf("    --fast-math\n");
 	printf("        Use fast math approximation for slow CPU / ARM based systems.\n");
 	printf("    --channelizer-rate <rate>\n");
@@ -1010,6 +1039,12 @@ static void print_help(const char *arg0)
 #define OPT_SCA			1162
 #define OPT_SCA_STANDARD	1163
 #define OPT_SCA_OVERMOD		1164
+#define OPT_MPX_IN		1165
+#define OPT_MPX_CHANNEL		1166
+#define OPT_MPX_SCALE		1167
+#define OPT_WRITE_RX_MPX	1168
+#define OPT_WRITE_TX_MPX	1169
+#define OPT_MPX_RATE		1170
 
 /* The station kinds (the modulation) an option belongs to
  * (docs/RADIO-STATIONS.md): a default (config file, before the first -f)
@@ -1116,6 +1151,12 @@ static void add_options(void)
 	opt(OPT_SCA, "sca", 1, KIND_FM);
 	opt(OPT_SCA_STANDARD, "sca-standard", 1, KIND_FM);
 	opt(OPT_SCA_OVERMOD, "sca-overmod", 0, KIND_FM);
+	opt(OPT_MPX_IN, "mpx-in", 1, KIND_PROCESS);
+	opt(OPT_MPX_CHANNEL, "mpx-channel", 1, KIND_PROCESS);
+	opt(OPT_MPX_SCALE, "mpx-scale", 1, KIND_PROCESS);
+	opt(OPT_WRITE_RX_MPX, "write-rx-mpx", 1, KIND_PROCESS);
+	opt(OPT_WRITE_TX_MPX, "write-tx-mpx", 1, KIND_PROCESS);
+	opt(OPT_MPX_RATE, "mpx-rate", 1, KIND_PROCESS);
 	opt(OPT_FAST_MATH, "fast-math", 0, KIND_PROCESS);
 	opt(OPT_CHANNELIZER_RATE, "channelizer-rate", 1, KIND_ALL);
 	opt(OPT_LIMESDR, "limesdr", 0, KIND_PROCESS);
@@ -1586,6 +1627,36 @@ static int handle_options(int short_option, int argi, char **argv)
 	case OPT_SCA_OVERMOD:
 		st->radio_opts.sca_overmod = 1;
 		break;
+	case OPT_MPX_IN:
+		mpx_in_file = options_strdup(argv[argi]);
+		break;
+	case OPT_MPX_CHANNEL:
+		mpx_channel = atoi(argv[argi]);
+		if (mpx_channel < 1 || mpx_channel > 8) {
+			fprintf(stderr, "--mpx-channel: 1 .. 8\n");
+			return -EINVAL;
+		}
+		break;
+	case OPT_MPX_SCALE:
+		mpx_scale = atof(argv[argi]);
+		if (!(mpx_scale >= 1000.0 && mpx_scale <= 1000000.0)) {
+			fprintf(stderr, "--mpx-scale: the deviation of full scale, 1000 .. 1000000 Hz\n");
+			return -EINVAL;
+		}
+		break;
+	case OPT_WRITE_RX_MPX:
+		mpx_rx_out = options_strdup(argv[argi]);
+		break;
+	case OPT_WRITE_TX_MPX:
+		mpx_tx_out = options_strdup(argv[argi]);
+		break;
+	case OPT_MPX_RATE:
+		mpx_rate = atoi(argv[argi]);
+		if (mpx_rate < 32000 || mpx_rate > 2000000) {
+			fprintf(stderr, "--mpx-rate: 32000 .. 2000000 Hz\n");
+			return -EINVAL;
+		}
+		break;
 	case OPT_FAST_MATH:
 		fast_math = 1;
 		break;
@@ -1837,6 +1908,7 @@ static int handle_options(int short_option, int argi, char **argv)
 			fprintf(stderr, "--rx-stereo: stereo, blend, highblend or mono, not '%s'\n", argv[argi]);
 			return -EINVAL;
 		}
+		rx_stereo_given = 1;
 		break;
 	case OPT_RX_BLEND:
 	{
@@ -1879,6 +1951,7 @@ static int handle_options(int short_option, int argi, char **argv)
 			return -EINVAL;
 		}
 		st->radio_opts.rx_soft_mute_db = db;
+		rx_soft_mute_given = 1;
 		break;
 	}
 	case OPT_AFC_MAX:
@@ -2667,6 +2740,17 @@ static int station_poll(station_t *s, void *sdr)
 				(sig > SIGNAL_METER_NO_VALUE) ? sig : -100.0);
 		}
 		signal_meter_update_cpu(s->meter);
+	} else if (s->rx && s->radio.opts.mpx_in) {
+		/* the multiplex from a file (as I): what is due (real time) or a buffer (fast) */
+		got = sdr_file_rx_receive(s->sendbuff, s->buffer_size);
+		if (got > 0) {
+			sdr_file_clock_advance(got, s->iq_rate);
+			got = radio_rx(&s->radio, s->sendbuff, got);
+			if (got < 0)
+				return -1;
+		}
+		if (s->rigctl_enabled)
+			rigctl_server_set_signal(&s->rigctl_srv, -100.0);
 	} else if (s->rx) {
 		got = sdr_read(sdr, (void *)s->sendbuff, s->buffer_size, 0, NULL);
 		/* Feed raw IQ into scan engine if active (FFT-based, no retuning needed
@@ -2907,7 +2991,7 @@ static void station_signal(void)
 		if (st->channelizer_rate == 0 && sdr_config && sdr_config->samplerate > st->dsp_samplerate)
 			st->iq_rate = sdr_calculate_optimal_rate(sdr_config->samplerate, baseband_extent);
 
-		if (sdr_config)
+		if (sdr_config && !mpx_in_file)
 			LOGP(DSDR, LOGL_NOTICE, "Channelizer: SDR=%d Hz -> IQ=%d Hz (rf_bw=%.1f kHz, signal=%.1f kHz)\n",
 			     sdr_config->samplerate, st->iq_rate,
 			     2.0 * baseband_extent / 1000.0, st->dsp_samplerate / 1000.0);
@@ -3216,6 +3300,12 @@ int main(int argc, char *argv[])
 	station_log(NULL);
 	st = &stations[0];
 
+	/* the multiplex as a file: one FM station (before the SDR's checks) */
+	if ((mpx_in_file || mpx_rx_out || mpx_tx_out) && (num_stations > 1 || st->modulation != MODULATION_FM)) {
+		fprintf(stderr, "--mpx-in, --write-rx-mpx, --write-tx-mpx: one FM station\n");
+		return -EINVAL;
+	}
+
 	/* global inits */
 	fm_init(fast_math);
 	am_init(fast_math);
@@ -3244,21 +3334,60 @@ int main(int argc, char *argv[])
 			(hi - lo + 2 * 240000.0) / 0.75, lo / 1e6, hi / 1e6);
 		return -EINVAL;
 	}
-	rc = sdr_configure(st->iq_rate);
-	if (rc < 0)
-		return rc;
-	if (rc == 0) {
-		fprintf(stderr, "Please select SDR, use '-h' for help!\n");
-		exit(0);
+	/* the multiplex as a file: one FM station; read from it, no SDR */
+	if (mpx_in_file || mpx_rx_out || mpx_tx_out) {
+		st->radio_opts.mpx_scale = mpx_scale;
+		st->radio_opts.mpx_rx_out = mpx_rx_out;
+		st->radio_opts.mpx_tx_out = mpx_tx_out;
+		st->radio_opts.mpx_out_rate = mpx_rate;
 	}
-
-	for (si = 0; si < num_stations; si++) {
-		st = &stations[si];
+	if (mpx_in_file) {
+		if (st->tx || !st->rx) {
+			fprintf(stderr, "--mpx-in: RX only (-R), it is what was received\n");
+			return -EINVAL;
+		}
+		if (sdr_config->rx_file || sdr_config->tx_file || sdr_config->backend) {
+			fprintf(stderr, "--mpx-in is the input: no SDR, IQ file or SDR backend with it\n");
+			return -EINVAL;
+		}
+		if (st->use_afc || st->radio_opts.rx_sql.mode != FMSQL_OFF) {
+			fprintf(stderr, "--mpx-in: no AFC and no noise squelch (they need the I/Q)\n");
+			return -EINVAL;
+		}
+		st->radio_opts.mpx_in = 1;
+		/* the CNR's level is the file's (--mpx-scale): soft mute off, the stereo full, unless given */
+		if (!rx_stereo_given)
+			st->radio_opts.rx_stereo_mode = RX_STEREO_FULL;
+		if (!rx_soft_mute_given)
+			st->radio_opts.rx_soft_mute_db = 0.0;
+		sdr_config->rx_file = mpx_in_file;
+		sdr_config->rx_file_real = mpx_channel;
+		if (sdr_file_rx_open() < 0)
+			return -EINVAL;
+		/* fast: the recordings wait for the disk instead of dropping (as the IQ file device) */
+		if (sdr_config->file_fast)
+			wave_set_blocking(1);
 		station_log(st);
 		station_signal();
+		station_log(NULL);
+		st->iq_rate = sdr_file_rx_rate();
+	} else {
+		rc = sdr_configure(st->iq_rate);
+		if (rc < 0)
+			return rc;
+		if (rc == 0) {
+			fprintf(stderr, "Please select SDR, use '-h' for help!\n");
+			exit(0);
+		}
+
+		for (si = 0; si < num_stations; si++) {
+			st = &stations[si];
+			station_log(st);
+			station_signal();
+		}
+		station_log(NULL);
+		st = &stations[0];
 	}
-	station_log(NULL);
-	st = &stations[0];
 
 	/* Keep SDR direction flags in sync with radio app direction flags.
 	 * Without this, --rx / --tx still leaves the opposite SDR path enabled,
@@ -3329,6 +3458,9 @@ int main(int argc, char *argv[])
 			exit_rc = 1;
 			goto error;
 		}
+	} else if (mpx_in_file) {
+		/* the multiplex file is the input: no SDR (its time: the file's, read fast) */
+		file_sample_clock();
 	} else {
 		double tx_frequencies[1], rx_frequencies[1];
 		int am[1];
@@ -3408,6 +3540,13 @@ int main(int argc, char *argv[])
 		/* an IQ file device: played out (exit 0), or failed */
 		if (sdr_finished()) {
 			LOGP(DSDR, LOGL_NOTICE, "The IQ file device has ended (read, or the time written), quitting.\n");
+			break;
+		}
+		/* the multiplex file read (and its drain), or failed */
+		if (mpx_in_file && sdr_file_rx_ended()) {
+			LOGP(DSDR, LOGL_NOTICE, "The multiplex file has ended, quitting.\n");
+			if (sdr_file_rx_failed())
+				exit_rc = 1;
 			break;
 		}
 		if (sdr_fatal()) {
@@ -3582,6 +3721,8 @@ error:
 		sdr_bands_close(&bands);
 	if (sdr)
 		sdr_close(sdr);
+	if (mpx_in_file)
+		sdr_file_rx_close();
 	for (si = 0; si < num_started; si++) {
 		station_log(&stations[si]);
 		station_exit(&stations[si]);

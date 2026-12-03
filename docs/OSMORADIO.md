@@ -374,6 +374,74 @@ TX → IQ file with white noise at a CNR (in 200 kHz) → RX:
   106.5 kHz), so subcarriers, our own or a station's we do not decode, do not
   lower it: within 0.5 dB from 10 to 60 dB.
 
+## The multiplex as a file (FM)
+
+The multiplex is the demodulated FM signal before the stereo decoder: the
+main programme, the pilot, the stereo subband, RDS and subcarriers. osmoradio
+reads it from a file instead of an SDR, and writes what it receives or sends:
+
+```
+# RX from a multiplex recording: stereo, RDS, a 67 kHz subcarrier
+osmoradio -R -f 98500000 -M fm -S --rds --mpx-in mpx.flac \
+    --sca 67k,rx-file=sca67.wav -w audio.wav --sdr-file-pace fast
+
+# write the received multiplex (192 kHz, float) while listening
+osmoradio --sdr-uhd -f 98500000 -M fm -R -S --rds \
+    --write-rx-mpx rx_mpx.wav --mpx-rate 192000
+```
+
+| Option | |
+|---|---|
+| `--mpx-in <file>` | the input: WAV, FLAC, a list (`.m3u`, `@file`, a glob), or raw samples (`--sdr-file-format`, `--sdr-samplerate`) |
+| `--mpx-channel <n>` | its channel, default 1 |
+| `--mpx-scale <Hz>` | the deviation a full-scale sample stands for, in and out (default 75000) |
+| `--write-rx-mpx <file>` | the received multiplex, after the discriminator |
+| `--write-tx-mpx <file>` | the sent multiplex, as the modulator takes it |
+| `--mpx-rate <Hz>` | the written files' rate (default the signal rate) |
+
+- **Input.** The file is read at its own rate, which must hold everything
+  decoded: stereo needs more than 2 × 53 kHz, RDS 2 × 60 kHz, a 92k
+  subcarrier 2 × 102 kHz (192 kHz files cannot carry it). `--sdr-file-pace`,
+  `--sdr-file-loop` and `--sdr-file-seconds` apply, as for an IQ file. The end
+  of the file ends the run, after the IQ file's drain (0.5 s of zeros and the
+  buffers, for the filters' delay): outputs are that much longer.
+- **What is off.** The channel filter, the FM demodulator, the noise squelch
+  and AFC (they need I/Q); one station, RX only. Soft mute is off and stereo is
+  full unless `--rx-stereo` / `--rx-soft-mute` are given: the CNR meter sees
+  the file's noise at the level `--mpx-scale` gives it.
+- **The level.** A recording's full scale is often not 75 kHz. The pilot is
+  logged every second (`Multiplex file: pilot 9.0 %`): stations send 8–10 %,
+  so this shows whether `--mpx-scale` is right. Subcarriers and RDS do not
+  depend on it, the audio level and stereo detection do.
+- **Output.** One-channel float WAV, full scale = `--mpx-scale`; peaks above it
+  are kept, not clipped. The recording carries the station's frequency and the
+  time of its first sample (an IQ file's time when one is read), so a file
+  written from a recording and read back keeps that recording's time stamps.
+- **Two-channel recordings.** Some SDR programs record the multiplex as a
+  two-channel "IQ" file with the multiplex in the second channel:
+  `--mpx-channel 2`.
+
+Measured:
+
+- **Round trip.** IQ file → RX, writing the multiplex → that file with
+  `--mpx-in`: audio and 67k subcarrier identical to the last bit of the 16-bit
+  outputs (118 / 106 dB below the signal), RDS groups identical, time stamps
+  within 1 ms.
+- **Against libsca alone** on the same multiplex: the 67k output identical to
+  1 LSB, on our clean signal and on a real recording whose 67k is near the FM
+  threshold (there 7 clicks beyond full scale, which osmoradio clips).
+- **redsea's test files.** `mpx-testfile-yksi.flac`: PI 0x6201, PTY Serious
+  classical, PS, 5 whole groups (redsea: 2 whole of 7). `rds2-minirds-192k.flac`:
+  stream 0 as redsea's measured groups, pilot 4.5 %. RDS2 streams 1–3 are not
+  decoded (osmoradio has no RDS2 receiver).
+- **redsea on our files.** RX multiplex at 480 kHz and at 192 kHz: 147 / 148
+  groups from a 14 s recording (osmoradio's own decoder: 146), the TX
+  multiplex 92 groups in 8 s; only the first and last incomplete.
+- **A real recording** at 192 kHz (two-channel, the multiplex in channel 2):
+  pilot 1.7 % at the default scale, not locked; with `--mpx-scale 385000`
+  9.5 %, stereo locked, RDS decoded.
+- Without these options the RX and TX output is unchanged (byte for byte).
+
 ## Key Options
 
 | Option | Description |

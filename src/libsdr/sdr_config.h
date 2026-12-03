@@ -109,6 +109,9 @@ typedef struct sdr_config {
 	double		rx_auto_bandwidth;	/* RX device auto-selected IF bandwidth */
 	/* An IQ file (or list) as the RX device (sdr_file.c) */
 	const char	*rx_file;		/* --sdr-rx-file, one name per line */
+	int		rx_file_real;		/* the RX file is a real signal, this channel of it (1 ..; a program's
+						 * own input, osmoradio --mpx-in: read with sdr_file_rx_*() alone, no
+						 * centre, as I with Q = 0), 0: IQ */
 	const char	*tx_file;		/* --sdr-tx-file */
 	double		file_centre;		/* --sdr-file-centre (Hz) */
 	int		file_centre_given;
