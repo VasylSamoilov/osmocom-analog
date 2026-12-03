@@ -1,7 +1,8 @@
 # Headless apps, operations outside (proposal)
 
-Status: proposal, 2026-11-22. Step 1 (`--headless`) is done, the rest is
-open for decisions.
+Status: proposal, 2026-11-22. Step 1 (`--headless`) is done. Decided
+2026-12-03: headless becomes the default, and operations move into a
+standalone console app that works through the control API (see "Decided").
 
 ## Three domains
 
@@ -84,21 +85,28 @@ music towards the mobile.
    imply `-o`. They keep the internal call control without its terminal
    line and open no socket; `-o` still offers it (paging by a call from a
    PBX). Headless stays real time on IQ files, as before.
-2. **Test peer outside.** Echo, echo analysis, loopback and test tone as an
-   Osmo-CC endpoint of their own (a small program, or a mode of the call phone),
-   so a headless app can be tested the same way as with a real call. The
+2. **Test peer outside.** Echo, echo analysis, loopback and the test music
+   (`testton.c`; silence or a speech file as test switches) as an Osmo-CC
+   endpoint of their own (a small program, or a mode of the call phone), so a
+   headless app can be tested the same way as with a real call. The
    alternative is keeping them inside the app (`call.c`) as an answer mode.
-3. **Call phone outside.** Use `osmo-cc-alsa-endpoint`, add what is missing
-   (or lift `console.c` into a program of its own). After that the built-in
-   console could be left out of builds.
+   This is for the cellular networks only: pagers have no call and no audio
+   peer, their test functions stay inside the app as a special mode.
+3. **Call phone outside**, as part of the standalone console (step 5): calls
+   over Osmo-CC, everything else over the control API. Whether it reuses
+   `osmo-cc-alsa-endpoint` is open. After that the built-in console can be
+   left out of builds.
 4. **Status and control interface.** A local socket (lines of JSON, one
    event or command per line): channels and their state, registrations
    (what `console_inscription` reports), call states, measurements; commands
    for the internal tools (info dump, scheduler dump, bias calibration). This
    is what a TUI, web page or GUI would use; the IQ/spectrum/wave views would
    stay terminal-only or get raw data later.
-5. **Operations front ends.** TUI first (replaces the built-in panel), web
-   later; one front end can serve several apps (NMT and POCSAG on one Pi).
+5. **The console, a standalone app.** It uses only the control API (the
+   status/control socket of step 4, settings / status / actions as every
+   component defines them), no private hooks into the apps; one console can
+   serve several apps (NMT and POCSAG on one Pi). Designed anew, not today's
+   built-in panel moved out: a design proposal comes first.
 
 ## Real-time priority (headless servers too)
 
@@ -118,13 +126,23 @@ same:
 | 2 | The start failed: the FIFO, a channel, the audio or the SDR could not be opened or started (the log says why). |
 | 3 | The SDR's transmit path broke while running: stopped, the device left as it is for investigation (`docs/SDR-BACKEND.md`). |
 
+## Decided
+
+- Status interface (2026-12-01): its own socket, never over Osmo-CC.
+  Osmo-CC carries calls only; the panel's data is not calls.
+- Headless is the default (2026-12-03). The built-in console stays only
+  until the standalone console replaces it.
+- The console is a standalone app working through the control API, with a
+  new design (2026-12-03).
+- Pagers keep their test functions inside the app as a special mode
+  (2026-12-03).
+
 ## Open decisions
 
-- Test peer: own program, or an answer mode inside the app (step 2)?
-- Call phone: contribute to `osmo-cc-alsa-endpoint` (upstream), or our own
-  console program?
-- Status interface: **decided (user, 2026-12-01): its own socket, never over
-  Osmo-CC.** Osmo-CC carries calls only; the panel's data is not calls.
+- Test peer for the cellular networks: own program, or an answer mode
+  inside the app (step 2)?
+- Call phone: reuse `osmo-cc-alsa-endpoint` (upstream) inside the console,
+  or our own code?
 - Several apps on one machine: with default ports the apps pair with each
   other. Tried: two headless POCSAG apps took 4200 and 4201 and attached to
   each other as peers, so NMT next to POCSAG would hand its calls to the
@@ -133,8 +151,6 @@ same:
 - Without a peer, `-o` logs `OsmoCC-Socket failed` every two seconds or so
   (7 times in 14 s). Pagers no longer open the socket when headless (no
   `-o`), so a pager with only `--fifo` input logs nothing of it.
-- Built-in console: keep it as the default for people who run the apps by
-  hand, or make headless the default once steps 2 and 3 are there?
 
 ## Keeping upstream merges easy
 
