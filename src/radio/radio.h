@@ -209,6 +209,13 @@ typedef struct radio_opts {
 	int		sca_n;
 	int		sca_std;		/* --sca-standard: SCA_STD_FCC (default), _ITU */
 	int		sca_overmod;		/* --sca-overmod: 47 CFR 73.1570(b)(2), up to 110 % */
+	/* the multiplex as a file (FM broadcast): --mpx-in (RX from it, no I/Q, no demodulator),
+	 * --write-rx-mpx / --write-tx-mpx (the RX after the discriminator, the TX before the
+	 * modulator); full scale = mpx_scale Hz of deviation */
+	int		mpx_in;
+	double		mpx_scale;		/* --mpx-scale (Hz, default 75000) */
+	const char	*mpx_rx_out, *mpx_tx_out;
+	int		mpx_out_rate;		/* --mpx-rate (0: the signal rate) */
 	const char	*tx_start[RADIO_TX_START_MAX];
 	int		tx_start_n;
 } radio_opts_t;
@@ -437,6 +444,18 @@ typedef struct radio {
 	int		sca_card_n;
 	double		sca_total;		/* the subcarriers' injection (multiplex units) */
 	double		rds_level;		/* RDS's share of the budget (multiplex units) */
+	/* the multiplex into a file: [0] RX, [1] TX (--write-rx-mpx, --write-tx-mpx) */
+	struct radio_mpx_out {
+		int		open;		/* wanted (the name checked) */
+		int		created;	/* the file, at the first samples (their time its start) */
+		const char	*name;
+		int		rate;
+		wave_rec_t	rec;
+		resamp_t	rs;		/* to --mpx-rate */
+		int		rs_on;
+		sample_t	*buf;
+		int		buf_size;
+	} mpx_out[2];
 	am_mod_t	am_mod;			/* AM modulation */
 	am_demod_t	am_demod;		/* AM modulation */
 	/* AM compandor (audio compressor for better modulation depth) */

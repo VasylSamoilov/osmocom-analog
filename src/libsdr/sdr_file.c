@@ -65,18 +65,24 @@ static int play_open(int *rate_p)
 	int ch = 2, rc;
 
 	memset(&opts, 0, sizeof(opts));
-	opts.iq = 1;
+	opts.iq = !sdr_config->rx_file_real;
 	opts.block = 1;		/* never a silence that is not in the file */
 	opts.loop = sdr_config->file_loop && !is_list(sdr_config->rx_file);
+	if (sdr_config->rx_file_real) {
+		/* a real signal: one channel of the file, as I */
+		ch = 1;
+		opts.map_set = 1;
+		opts.map[0] = sdr_config->rx_file_real - 1;
+	}
 	if (f.has_raw) {
 		opts.raw = &f.raw;
 		opts.raw_samplerate = *rate_p;
-		opts.raw_channels = 2;
+		opts.raw_channels = sdr_config->rx_file_real ? 1 : 2;
 	}
 	rc = wave_create_playback_opts(&f.play, sdr_config->rx_file, rate_p, &ch, 1.0, &opts);
 	if (rc < 0)
 		return rc;
-	if (ch != 2) {
+	if (ch != (sdr_config->rx_file_real ? 1 : 2)) {
 		wave_destroy_playback(&f.play);
 		return -EINVAL;
 	}
@@ -116,8 +122,11 @@ int sdr_file_rx_open(void)
 		const char *t = sdr_config->file_format ? sdr_config->file_format : name_type;
 		int iq = 1;
 
-		if (sample_raw_parse_name(t, &f.raw, &iq) < 0 || !iq) {
-			LOGP(DSDR, LOGL_ERROR, "IQ file: '%s' is not an IQ sample type (cu8, cs8, cs16, cs16be, cs24, cs32, cf32, cf64 ...).\n", t);
+		if (sample_raw_parse_name(t, &f.raw, &iq) < 0 || iq != !sdr_config->rx_file_real) {
+			if (sdr_config->rx_file_real)
+				LOGP(DSDR, LOGL_ERROR, "File: '%s' is not a real sample type (u8, s8, s16, s16be, s24, s32, f32, f64 ...).\n", t);
+			else
+				LOGP(DSDR, LOGL_ERROR, "IQ file: '%s' is not an IQ sample type (cu8, cs8, cs16, cs16be, cs24, cs32, cf32, cf64 ...).\n", t);
 			return -EINVAL;
 		}
 		f.has_raw = 1;
@@ -129,7 +138,10 @@ int sdr_file_rx_open(void)
 	}
 	rc = play_open(&rate);
 	if (rc < 0) {
-		LOGP(DSDR, LOGL_ERROR, "IQ file '%s': cannot be read as IQ (see above; IQ: 2 channels).\n", one_name());
+		if (sdr_config->rx_file_real)
+			LOGP(DSDR, LOGL_ERROR, "File '%s': its channel %d cannot be read (see above).\n", one_name(), sdr_config->rx_file_real);
+		else
+			LOGP(DSDR, LOGL_ERROR, "IQ file '%s': cannot be read as IQ (see above; IQ: 2 channels).\n", one_name());
 		return rc;
 	}
 	f.open = 1;
@@ -137,6 +149,17 @@ int sdr_file_rx_open(void)
 	memset(&info, 0, sizeof(info));
 	wave_get_info(&f.play, &info);
 	f.start_time = info.start_time;
+	/* a real signal: no centre, no recorder's error */
+	if (sdr_config->rx_file_real) {
+		if (sdr_config->file_seconds > 0.0)
+			f.limit = (uint64_t)(sdr_config->file_seconds * f.rate + 0.5);
+		f.info_at = UINT64_MAX;
+		LOGP(DSDR, LOGL_NOTICE, "File as the input: '%s', %s, %d S/s, channel %d of it, %s%s%s.\n", one_name(),
+		     info.container[0] ? info.container : (f.has_raw ? "raw" : "?"), f.rate, sdr_config->rx_file_real,
+		     sdr_config->file_fast ? "as fast as it is taken" : "in real time",
+		     sdr_config->file_loop ? ", looped" : "", f.limit ? ", limited" : "");
+		return 0;
+	}
 	/* the centre: --sdr-file-centre, else the metadata, else the name; never a guess */
 	if (sdr_config->file_centre_given) {
 		f.centre = sdr_config->file_centre;
@@ -459,7 +482,7 @@ int sdr_file_rx_receive(float *buff, int max)
 		}
 		for (s = 0; s < got; s++) {
 			buff[2 * s] = f.i[s];
-			buff[2 * s + 1] = f.q[s];
+			buff[2 * s + 1] = sdr_config->rx_file_real ? 0.0f : f.q[s];
 		}
 		f.delivered += got;
 		if (got && f.delivered >= f.info_at)

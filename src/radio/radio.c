@@ -27,6 +27,9 @@
 #include <time.h>
 #include <errno.h>
 #include <pthread.h>
+#include <unistd.h>
+#include <libgen.h>
+#include <limits.h>
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
 #include "../libclipper/clipper.h"
@@ -1020,6 +1023,7 @@ void radio_opts_init(radio_opts_t *opts)
 	opts->rds_rx_paging = RDS_RX_PAGING_AUTO;
 	opts->polyphase = 1;	/* the flat resampler (--linear-resampler: the older one) */
 	opts->rx_soft_mute_db = RX_SOFT_MUTE_DEFAULT_DB;
+	opts->mpx_scale = 75000.0;
 	opts->rx_blend_stereo = RX_BLEND_CNR_STEREO;
 	opts->rx_blend_mono = RX_BLEND_CNR_MONO;
 	opts->rx_blend_hf_mono = RX_BLEND_CNR_HF_MONO;
@@ -2442,6 +2446,127 @@ static int radio_resamp_process(radio_resamp_t *rs, const sample_t *in_l, const 
 	return k;
 }
 
+/* The multiplex into a file (--write-rx-mpx [0], --write-tx-mpx [1]): float WAV, one channel,
+ * full scale = --mpx-scale (Hz of deviation; a click or an overshoot above it is kept, not
+ * clipped), at --mpx-rate (resampled, flat to 0.45 of it, 100 dB from its half) or the signal
+ * rate. */
+static int radio_mpx_out_open(radio_t *radio, int idx, const char *name)
+{
+	struct radio_mpx_out *o = &radio->mpx_out[idx];
+	int rate = radio->opts.mpx_out_rate ? radio->opts.mpx_out_rate : (int)radio->signal_samplerate;
+	wave_rec_opts_t w;
+	int rc;
+
+	memset(&w, 0, sizeof(w));
+	w.container = wave_container_of_name(name);
+	w.encoding = WAVE_ENC_FLOAT_32;
+	if (rate != (int)radio->signal_samplerate) {
+		/* the lower of the two rates sets the band (down: the file's; up: the images) */
+		double low = (rate < radio->signal_samplerate) ? rate : radio->signal_samplerate;
+
+		if (rate > 4 * (int)radio->signal_samplerate
+		 || resamp_init_band(&o->rs, (int)radio->signal_samplerate, rate, 0.45 * low, 0.5 * low, 100.0) < 0) {
+			LOGP(DRADIO, LOGL_ERROR, "MPX file '%s': no resampler %.0f -> %d Hz\n", name, radio->signal_samplerate, rate);
+			return -EINVAL;
+		}
+		o->rs_on = 1;
+	}
+	/* created at the first samples (radio_mpx_out_write()): its start is their time (a file's
+	 * recording time when one is read, the clock then runs from it); here only checked */
+	rc = wave_output_check(name, w.container);
+	/* its directory now: a wrong path ends the start, not a run later */
+	if (rc == 0 && strcmp(name, "-")) {
+		char path[PATH_MAX], *dir;
+
+		snprintf(path, sizeof(path), "%s", name);
+		dir = dirname(path);
+		if (access(dir, W_OK | X_OK) < 0) {
+			rc = -errno;
+			LOGP(DRADIO, LOGL_ERROR, "MPX file '%s': its directory '%s' cannot be written (%s)\n", name, dir, strerror(errno));
+		}
+	}
+	if (rc < 0) {
+		if (o->rs_on)
+			resamp_exit(&o->rs);
+		o->rs_on = 0;
+		return rc;
+	}
+	o->name = name;
+	o->rate = rate;
+	o->open = 1;
+	LOGP(DRADIO, LOGL_NOTICE, "%s multiplex to '%s': %d Hz, float, full scale = %.1f kHz deviation\n", idx ? "TX" : "RX", name, rate,
+	     radio->opts.mpx_scale / 1e3);
+	return 0;
+}
+
+/* mpx: in units of the rated deviation (radio_rx() after the discriminator, radio_tx() before
+ * the modulator) */
+static void radio_mpx_out_write(radio_t *radio, int idx, const sample_t *mpx, int n)
+{
+	struct radio_mpx_out *o = &radio->mpx_out[idx];
+	double g = radio->fm_deviation / radio->opts.mpx_scale;
+	int need = o->rs_on ? n * resamp_max_out(&o->rs) + 1 : n, m = 0, i, c;
+
+	if (!o->open || n <= 0)
+		return;
+	if (!o->created) {
+		wave_rec_opts_t w;
+
+		memset(&w, 0, sizeof(w));
+		w.container = wave_container_of_name(o->name);
+		w.encoding = WAVE_ENC_FLOAT_32;
+		/* RX: the clock has advanced past these samples (their reader did it); TX: they are
+		 * sent from now */
+		w.start_time = get_time() - (idx ? 0.0 : (double)n / radio->signal_samplerate);
+		/* WAV: its 'auxi' chunk keeps the time, with the station's frequency (as other
+		 * programs' demodulated recordings) */
+		w.centre_freq = radio->frequency_p ? *radio->frequency_p : radio->frequency;
+		if (wave_create_record_opts(&o->rec, o->name, o->rate, 1, 1.0, &w) < 0) {
+			LOGP(DRADIO, LOGL_ERROR, "MPX file '%s': cannot create it, not written\n", o->name);
+			o->open = 0;
+			return;
+		}
+		o->created = 1;
+	}
+	if (need > o->buf_size) {
+		sample_t *b = realloc(o->buf, need * sizeof(*b));
+
+		if (!b)
+			return;
+		o->buf = b;
+		o->buf_size = need;
+	}
+	for (i = 0; i < n; i++) {
+		if (o->rs_on) {
+			sample_t oi[64], oq[64];
+
+			c = resamp_process(&o->rs, mpx[i] * g, 0.0, oi, oq);
+			for (int k = 0; k < c && m < o->buf_size; k++)
+				o->buf[m++] = oi[k];
+		} else
+			o->buf[m++] = mpx[i] * g;
+	}
+	{
+		sample_t *spl[1] = { o->buf };
+
+		wave_write(&o->rec, spl, m);
+	}
+}
+
+static void radio_mpx_out_close(radio_t *radio)
+{
+	for (int idx = 0; idx < 2; idx++) {
+		struct radio_mpx_out *o = &radio->mpx_out[idx];
+
+		if (o->created)
+			wave_destroy_record(&o->rec);
+		if (o->rs_on)
+			resamp_exit(&o->rs);
+		free(o->buf);
+		memset(o, 0, sizeof(*o));
+	}
+}
+
 /* FM RX: the channel filter's edges (linear phase): flat to 90 % of the
  * baseband extent, stopped from 120 % (within 0.45 of the rate). The SDR's
  * band filter (one station, main.c) has the same 90 / 120 %. */
@@ -3139,6 +3264,9 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 	/* Derive RF bandwidth and required sample rate from baseband_extent */
 	radio->rf_bandwidth = 2.0 * radio->baseband_extent;
 	radio->required_samplerate = radio->rf_bandwidth / 0.75;  /* 25% filter margin */
+	/* the multiplex from a file: its own rate, the multiplex's top below the half */
+	if (opts && opts->mpx_in && modulation == MODULATION_FM)
+		radio->required_samplerate = 2.0 * (radio->baseband_extent - deviation);
 	/* a frequency-only transmitter (rpitx: the phase step of each IQ sample, librpitx sets the PLL
 	 * to it) sends FM exactly while the instantaneous frequency stays inside +-rate/2 and the
 	 * multiplex is below rate/2: the deviation (the limiter holds it, pilot and RDS included) and
@@ -3355,7 +3483,7 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 
 	/* the FM noise squelch (libfmsql), mono FM: its noise band between the transmitters' audio
 	 * edge (-B + 800 Hz) and the channel filter's flat part (0.9 of the baseband extent) */
-	if (modulation == MODULATION_FM && !radio->stereo) {
+	if (modulation == MODULATION_FM && !radio->stereo && !radio->opts.mpx_in) {	/* (it needs the I/Q) */
 		if (fmsql_init(&radio->rx_sql, radio->signal_samplerate, radio->audio_bandwidth, 0.9 * radio->baseband_extent,
 			       (time_constant_us > 0.0) ? time_constant_us : 0.0) == 0)
 			radio->rx_sql_init = 1;
@@ -3429,6 +3557,12 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 			goto error;
 		}
 	}
+	if (radio->opts.mpx_in && radio->signal_samplerate <= radio->required_samplerate) {
+		rc = -EINVAL;
+		LOGP(DRADIO, LOGL_ERROR, "The multiplex file has %.0f Hz: too low for the multiplex up to %.1f kHz (stereo, RDS, subcarriers); "
+		     "its half must be above it.\n", radio->signal_samplerate, radio->required_samplerate / 2e3);
+		goto error;
+	}
 	if (radio->signal_samplerate < radio->required_samplerate) {
 		rc = -EINVAL;
 		LOGP(DRADIO, LOGL_ERROR, "Signal sample rate %.0f Hz too low for %.0f kHz RF bandwidth.\n",
@@ -3464,6 +3598,8 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 	if (radio->modulation == MODULATION_FM) {
 		double pass, stop;
 		radio_chan_filter_edges(radio, &pass, &stop);
+		if (radio->opts.mpx_in)
+			pass = radio->signal_samplerate / 2.0;	/* no channel filter: the file's band */
 		radio_cnr_init(&radio->rx_cnr, radio->signal_samplerate, pass);
 		radio->rx_mute_wide = (pass >= 100000.0);
 	}
@@ -3596,7 +3732,7 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 		 * bank's or the chain's band is wider); never the demodulator's IIR (its
 		 * phase cost stereo separation: 37 dB instead of 58+). Flat to 90 % of the
 		 * baseband extent, stopped from 120 % (within 0.45 of the rate). */
-		if (!radio->opts.rx_band_filtered) {
+		if (!radio->opts.rx_band_filtered && !radio->opts.mpx_in) {
 			double stop, pass;
 			radio_chan_filter_edges(radio, &pass, &stop);
 			rc = resamp_init_filter(&radio->rx_chan_filt, (int)radio->signal_samplerate, pass, stop, 100.0);
@@ -3608,10 +3744,10 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 			LOGP(DRADIO, LOGL_INFO, "Channel filter: flat to +-%.0f kHz, stopped from +-%.0f kHz (linear phase, %d taps)\n",
 			     pass / 1e3, stop / 1e3, radio->rx_chan_filt.taps);
 		}
-		rc = fm_demod_init(&radio->fm_demod, radio->signal_samplerate, 0.0, 0.0);
+		rc = radio->opts.mpx_in ? 0 : fm_demod_init(&radio->fm_demod, radio->signal_samplerate, 0.0, 0.0);
 		if (rc < 0)
 			goto error;
-		
+
 		/* Initialize AFC for mono FM (disabled by default, enable with --afc) */
 		memset(&radio->afc, 0, sizeof(radio->afc));
 		radio->afc.time_constant_s = 0.3;      /* 300ms IIR time constant */
@@ -3720,6 +3856,17 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 		/* SCA subcarriers: each its own source / output */
 		if (radio->sca_n) {
 			rc = radio_sca_init(radio, tx_audiodev, rx_audiodev);
+			if (rc < 0)
+				goto error;
+		}
+		/* the multiplex into files */
+		if (radio->opts.mpx_rx_out && radio_receives(radio)) {
+			rc = radio_mpx_out_open(radio, 0, radio->opts.mpx_rx_out);
+			if (rc < 0)
+				goto error;
+		}
+		if (radio->opts.mpx_tx_out && radio_sends(radio)) {
+			rc = radio_mpx_out_open(radio, 1, radio->opts.mpx_tx_out);
 			if (rc < 0)
 				goto error;
 		}
@@ -3972,6 +4119,7 @@ error:
 void radio_exit(radio_t *radio)
 {
 	radio_sca_exit(radio);
+	radio_mpx_out_close(radio);
 	/* a message being recorded is kept; a file being sent closed */
 	msgrec_exit(&radio->rx_rec);
 	if (radio->rx_sql_init) {
@@ -4780,6 +4928,9 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 		/* SCA subcarriers: their injection is outside the audio budget (radio_init) */
 		if (radio->sca_n)
 			radio_sca_tx(radio, signal_samples[0], signal_num);
+		/* the multiplex into a file (--write-tx-mpx): as the modulator takes it */
+		if (radio->mpx_out[1].open)
+			radio_mpx_out_write(radio, 1, signal_samples[0], signal_num);
 		for (i = 0; i < signal_num; i++)
 			signal_samples[0][i] *= radio->fm_deviation;
 
@@ -4983,9 +5134,20 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 				baseband[i * 2 + 1] = oq;
 			}
 		}
-		fm_demodulate_complex(&radio->fm_demod, samples[0], signal_num, baseband, radio->I_buffer, radio->Q_buffer);
-		for (i = 0; i < signal_num; i++)
-			samples[0][i] /= radio->fm_deviation;
+		if (radio->opts.mpx_in) {
+			/* the multiplex from a file (I; full scale = --mpx-scale Hz of deviation) */
+			double g = radio->opts.mpx_scale / radio->fm_deviation;
+
+			for (i = 0; i < signal_num; i++)
+				samples[0][i] = baseband[i * 2] * g;
+		} else {
+			fm_demodulate_complex(&radio->fm_demod, samples[0], signal_num, baseband, radio->I_buffer, radio->Q_buffer);
+			for (i = 0; i < signal_num; i++)
+				samples[0][i] /= radio->fm_deviation;
+		}
+		/* the multiplex into a file (--write-rx-mpx): as the discriminator gives it */
+		if (radio->mpx_out[0].open)
+			radio_mpx_out_write(radio, 0, samples[0], signal_num);
 		/* CTCSS / DCS: decoded from the discriminator (in units of the deviation, before the
 		 * de-emphasis); its gate on the audio below */
 		{
@@ -5031,6 +5193,10 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 				LOGP(DRADIO, LOGL_DEBUG, "RX quality: CNR per band 45k %.1f, 63.5k %.1f, 79.5k %.1f, 100k %.1f, 106.5k %.1f dB (-1: unused)\n",
 				     radio->rx_cnr.band_db[0], radio->rx_cnr.band_db[1], radio->rx_cnr.band_db[2], radio->rx_cnr.band_db[3],
 				     radio->rx_cnr.band_db[4]);
+				/* a multiplex file: its level is --mpx-scale's; the pilot (stations 8 .. 10 %) checks it */
+				if (radio->opts.mpx_in && radio->stereo)
+					LOGP(DRADIO, LOGL_INFO, "Multiplex file: pilot %.2f %% (at --mpx-scale %.0f Hz)%s\n", 100.0 * radio->rx_pilot_mag_avg,
+					     radio->opts.mpx_scale, radio->rx_pilot_locked ? "" : ", not locked");
 			}
 			/* soft mute: the control (RX_MUTE_*: down 120 ms, up 500 ms);
 			 * the gain is ramped at the audio rate */
