@@ -283,6 +283,97 @@ it joins two standard anchors:
 **Full scale** is the default for FM broadcast (its own calibration). Transmit:
 0 dBFS = the rated deviation or 100 % AM. Receive: FM at −6 dBFS, AM at 0 dBFS.
 
+## SCA subcarriers (FM)
+
+An SCA subcarrier is a narrow FM channel inside the multiplex, above the
+stereo and RDS bands (67 kHz and 92 kHz in practice). osmoradio sends and
+receives up to 4, each with its own audio:
+
+```
+# TX: stereo + RDS, a 67 kHz subcarrier from a WAV file
+osmoradio --sdr-uhd -f 98500000 -M fm -T --tx-always -S --rds -a hw:0,0 \
+    --sca 67k,tx-file=reading.wav
+
+# RX: two subcarriers on one sound card, 67k left, 92k right
+osmoradio --sdr-uhd -f 98500000 -M fm -R \
+    --sca 67k,rx-dev=hw:Loopback,0,0,rx-ch=left \
+    --sca 92k,rx-dev=hw:Loopback,0,0,rx-ch=right
+```
+
+`--sca <67k|92k|Hz>[,<name>=<value>...]` (`--sca-67k` and `--sca-92k` are the
+same as `--sca 67k` and `--sca 92k`). `osmoradio -h` lists all settings. The
+main ones:
+
+| Setting | Default | |
+|---|---|---|
+| `dev` | 67k ±6 kHz (±4 kHz beside RDS), 92k ±5 kHz | rated deviation = 0 dBFS |
+| `inj` | 10 % | injection, % of 75 kHz (live) |
+| `bw` | 5000 Hz | audio bandwidth |
+| `emph` | 0 (flat) | pre- / de-emphasis in µs. There is no standard: real stations measured flat to about 150 µs |
+| `sql`, `open`, `close` | noise, 12 / 8 dB | RX noise squelch by the subcarrier's SINAD (libfmsql) |
+| `tx-dev`, `tx-ch` | none, mono | TX audio from a sound card: its left, right, or both mixed |
+| `tx-file` | none | TX audio from a WAV file, in a loop |
+| `tone`, `tone-db` | 0, −6 dBFS | a test tone instead of the audio (live) |
+| `rx-dev`, `rx-ch` | none, mono | RX audio to a sound card: left, right, or both |
+| `rx-file` | none | RX audio to a WAV file |
+
+- **Sound cards.** Each subcarrier may have its own card and channel. Two
+  subcarriers may share a card (one left, one right). The card given with
+  `-a` cannot be used. Each card is opened once and has its own resampler for
+  clock drift, as the main audio has. Card names may contain commas
+  (`rx-dev=hw:Loopback,0,0,rx-ch=left`).
+- **Levels.** As the main programme: 0 dBFS = the rated deviation on TX,
+  received at −6 dBFS.
+- **Beside RDS.** A 67k at ±6 kHz puts its upper half onto RDS (57 kHz ±2.4)
+  and RDS's upper half falls inside the 67k channel: 67k SINAD 16.5 dB. With
+  `--rds` the 67k default is therefore ±4 kHz: 47 dB, RDS without errors.
+  `dev=` overrides it (with a notice).
+- **The rules.** `--sca-standard fcc|itu` (default fcc).
+  - fcc (47 CFR 73.319): 20–99 kHz without stereo, 53–99 kHz with it;
+    30 % / 20 % injection together; above 75 kHz at most 10 %.
+  - itu (BS.450): 53–76 kHz, 10 % together.
+  - The injection is taken from the main programme's share of the 100 %.
+  - `--sca-overmod` (FCC 73.1570(b)(2)): the total may rise 0.5 % per 1 % of
+    subcarrier injection, to 110 %. Not with itu.
+- **Live, over rigctl.**
+  - `\set_sca <n> <name> <value>` and `\get_sca <n> [name]` change and read
+    the settings. Rules are checked again; the total injection cannot rise above
+    the start's. Sound cards and files are fixed at start.
+  - `\sca_status <n>` gives the RX state: open or closed, SINAD, carrier offset,
+    deviation, injection.
+  - `\sca_reset_counters <n>` resets its counters.
+
+Measured quality, wideband PESQ (P.862.2, 1 to 4.5, male / female EBU SQAM
+speech). Without noise the 5 kHz audio bandwidth sets the limit: a 5 kHz
+low-pass alone gives 4.27 / 3.57.
+
+TX → IQ file with white noise at a CNR (in 200 kHz) → RX:
+
+| CNR | 67k beside stereo + RDS (±4 kHz) | 67k / 92k, mono |
+|---|---|---|
+| no noise | 4.08 / 3.17 | 4.34 / 3.70 (both) |
+| 60 dB | 2.85 / 2.14 | 3.19 / 2.34, 2.83 / 2.12 |
+| 50 dB | 1.94 / 1.63 | 2.26 / 1.84, 1.91 / 1.61 |
+| 40 dB | 1.30 / 1.16 | 1.48 / 1.29, 1.28 / 1.15 |
+| 30 dB | 1.08 / 1.05 | 1.12 / 1.07, 1.08 / 1.05 |
+
+- A 10 % subcarrier has its own carrier-to-noise about 14 dB below the
+  station's (46 dB at a CNR of 60), and its noise falls 10 dB per 10 dB of CNR. Good subcarrier
+  speech needs a strong signal: CNR 50–60 dB or more. The squelch stayed open
+  down to CNR 30.
+- **A real programme, synthetic RF.** Four real broadcast multiplex
+  recordings (192 kHz) were FM-modulated again, with our 67k and 92k speech
+  added.
+  - osmoradio scores the same as an ideal FM demodulator, to within 0.01.
+  - 67k and 92k: as without the programme (4.33 / 3.69).
+- **B210, TX looped to RX by cable** (TX gain 40, RX 10, one osmoradio doing
+  TX and RX): CNR 34–36 dB, SINAD 24–30 dB, injection received 9.9 %, PESQ as
+  in the table at that CNR. RDS: 1363 blocks, none bad, beside the 67k.
+- **The CNR meter** (soft mute, stereo blend) measures noise in bands where
+  subcarriers may sit. It takes the cleanest of five (45, 63.5, 79.5, 100,
+  106.5 kHz), so subcarriers, our own or a station's we do not decode, do not
+  lower it: within 0.5 dB from 10 to 60 dB.
+
 ## Key Options
 
 | Option | Description |
