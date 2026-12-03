@@ -156,4 +156,32 @@ typedef struct sdr_caps {
  * Returns 0 on success, -1 on error */
 int sdr_query_caps(sdr_caps_t *caps);
 
+
+/*
+ * The sample timeline, band mode (sdr_open() with channels = 0): which sample
+ * is at the antenna when, against the host's CLOCK_MONOTONIC_RAW. A position
+ * counts DSP rate samples from sdr_start(): those sdr_read() returned (RX), or
+ * those sdr_write() took (TX). Lost RX samples come as zeros, so a position is
+ * a time. A line, not a reading: the read and write threads measure it all
+ * the time (sdr_timeline.h); a position p is at the antenna at
+ *
+ *     raw + (p - pos) / rate
+ *
+ * With the device's fixed delays in it (tuner, ADC, DAC, pin), the same at
+ * every run: a program measures them once (a loop back) and adds them.
+ * RX: every live device and IQ files. TX: devices that say what they still
+ * hold (rpitx; an IQ file written at the rate's time); -ENOTSUP for others.
+ * 0, -EAGAIN (not known yet: the first readings), -ENOTSUP.
+ */
+typedef struct sdr_timeline {
+	double		pos;		/* a position (DSP samples) */
+	double		raw;		/* when it is at the antenna (CLOCK_MONOTONIC_RAW, s) */
+	double		rate;		/* DSP samples per raw second (the device's clock against the host's) */
+	int		points;		/* the measurement's points (one a window) */
+	unsigned long	resets;		/* times it started again (samples lost unseen, the device restarted) */
+} sdr_timeline_t;
+int sdr_rx_timeline(void *inst, sdr_timeline_t *tl);
+int sdr_tx_timeline(void *inst, sdr_timeline_t *tl);
+double sdr_raw_time(void);	/* CLOCK_MONOTONIC_RAW now, s */
+
 #endif /* SDR_H */

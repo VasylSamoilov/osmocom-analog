@@ -14,6 +14,7 @@ typedef struct sdr_config {
 	int		rpitx;			/* select rpitx API (Raspberry Pi GPIO TX) */
 	double		rpitx_ratio;		/* --sdr-rpitx-ratio, level of the second carrier */
 	int		rpitx_drive;		/* --sdr-rpitx-drive, GPIO4 drive level 0..7 */
+	int		rpitx_keying;		/* --sdr-rpitx-keying: 1 key the carrier by the IQ level (default), 0 once on it stays on */
 	int		channel;		/* channel number */
 	const char	*device_args,		/* arguments */
 			*stream_args,
@@ -85,6 +86,7 @@ typedef struct sdr_config {
 	int		rtl_correction;		/* --sdr-rtl-correction: the stream's centre corrected (RTL, also via Soapy); -1 not given: by the librtlsdr version */
 	int		rtl_bias_tee;		/* --sdr-rtl-bias-tee: 5 V on the antenna port (default 0: off) */
 	int		rtl_direct_sampling;	/* --sdr-rtl-direct-sampling: 0 off, 1 I, 2 Q branch (HF) */
+	double		rtl_buffer_ms;		/* --sdr-rtl-buffer: one USB transfer (ms of samples), 0: the default (as SoapyRTLSDR) */
 	int		realtime;		/* --sdr-realtime: enum sdr_priority_mode (sdr_priority.h), 0 = rt */
 	int		rx_chan_filter;		/* --sdr-rx-channel-filter: SDR_RX_FILTER_AUTO (default), _IIR, _LINEAR */
 	double		rx_chan_pass, rx_chan_stop;	/* ... linear:<pass>,<stop> (measurements): fixed edges, factors of the bandwidth / 2 */

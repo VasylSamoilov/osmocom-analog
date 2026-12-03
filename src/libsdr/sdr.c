@@ -60,6 +60,7 @@ extern char *program_invocation_short_name;	/* glibc */
 #include "sdr_backend.h"
 #include "sdr_priority.h"
 #include "sdr_cal.h"
+#include "sdr_timeline.h"
 
 /* enable to debug buffer handling */
 //#define DEBUG_BUFFER
@@ -95,6 +96,30 @@ static int sdr_tx_is_rpitx(void)
 /* Forward declaration for timing function used by threads */
 static double get_time(void);
 static void *sdr_read_child(void *arg);
+
+/* The streams' timelines (sdr_rx_timeline(), sdr_tx_timeline()): the SDR rate
+ * samples counted by the read and the write thread since they started, against
+ * the host clock (sdr_timeline.h). RX: when each read returns (late only). TX:
+ * after each send, what the driver still holds, if it can tell. */
+static sdr_tl_t tl_rx, tl_tx;
+#define TL_RX_WINDOW	0.25	/* s */
+#define TL_TX_WINDOW	0.1
+#define TL_RX_JUMP	2e-3	/* as RXCLK_JUMP_S */
+#define TL_TX_JUMP	0.5e-3
+#define TL_RX_SETTLE	0.5
+
+/* samples sent to the TX device and not on the air yet, -1 not known */
+static int sdr_tx_queued(void)
+{
+#ifdef HAVE_RPITX
+	if (tx_driver == 3)
+		return rpitx_tx_queued();
+#endif
+	/* an IQ file written at the rate's time: on the air when written */
+	if (tx_driver == 8 && !sdr_file_fast())
+		return 0;
+	return -1;
+}
 
 typedef struct sdr_thread {
 	int use;
@@ -1620,6 +1645,7 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 			if (rc)
 				goto error;
 			tx_driver = 3;
+			rpitx_set_keying(sdr_config->rpitx_keying);
 		}
 #endif
 #ifdef HAVE_UHD
@@ -1683,6 +1709,7 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 			if (rc)
 				goto error;
 			tx_driver = 3;
+			rpitx_set_keying(sdr_config->rpitx_keying);
 		}
 #endif
 #ifdef HAVE_RTLSDR
@@ -2018,6 +2045,9 @@ static void *sdr_write_child(void *arg)
 	int max_fill_diag = 0;
 	int min_fill_diag = INT_MAX;
 	int split_mode = sdr_config && sdr_config->split_mode;
+	double tl_count = 0.0;	/* SDR rate samples sent */
+
+	sdr_tl_init(&tl_tx, sdr->tx_rate, 0, TL_TX_WINDOW, TL_TX_JUMP, 0.0);
 
 	/* Device TX event counters and send() drain rate */
 	unsigned long ev_underflow = 0, ev_seq_error = 0, ev_time_error = 0;
@@ -2195,6 +2225,15 @@ send_it:
 		if (tx_driver == 8)
 			sdr_file_tx_send(sdr->thread_write.buffer2, num);
 		pace_samples += num;
+
+		/* the timeline: the sample sent last minus what the device holds is on the air now */
+		tl_count += num;
+		{
+			int queued = sdr_tx_queued();
+
+			if (queued >= 0)
+				sdr_tl_feed(&tl_tx, tl_count - queued, sdr_tl_raw_now());
+		}
 
 		/* Device TX events and pacing check, every 100 ms */
 		{
@@ -2420,6 +2459,8 @@ static void *sdr_read_child(void *arg)
 	}
 	/* the host clock against the sample count: a segment per thread (sdr_rx_clock_fit()) */
 	rxclk_start(&rxclk_st, sdr->rx_rate);
+	double tl_count = 0.0;	/* SDR rate samples received (and lost, as zeros) */
+	sdr_tl_init(&tl_rx, sdr->rx_rate, 1, TL_RX_WINDOW, TL_RX_JUMP, TL_RX_SETTLE);
 
 	/* DEBUG: track thread activity */
 	static int thr_dbg_cnt = 0;
@@ -2569,6 +2610,8 @@ static void *sdr_read_child(void *arg)
 
 		/* the host clock: the samples of this read (and those lost before it) */
 		if (got > 0) {
+			tl_count += got + rxclk_lost;
+			sdr_tl_feed(&tl_rx, tl_count, sdr_tl_raw_now());
 			rxclk_feed(&rxclk_st, got + rxclk_lost);
 			rxclk_lost = 0;
 		}
@@ -3735,3 +3778,87 @@ int sdr_query_caps(sdr_caps_t *caps)
 }
 
 
+
+/*
+ * The sample timeline (band mode, channels = 0), see sdr.h
+ */
+
+double sdr_raw_time(void)
+{
+	return sdr_tl_raw_now();
+}
+
+/* the band channelizers' delays, measured once (an impulse each time) */
+static double band_rx_delay(sdr_t *sdr)
+{
+	static double d;
+	static void *for_ch;
+
+	if (!sdr->band_rx_init || sdr->band_rx_pass)
+		return 0.0;
+	if (for_ch != &sdr->band_rx) {
+		d = channelizer_delay(&sdr->band_rx);
+		if (isnan(d))
+			d = 0.0;
+		for_ch = &sdr->band_rx;
+	}
+	return d;
+}
+
+static double band_tx_delay(sdr_t *sdr)
+{
+	static double d;
+	static void *for_ch;
+
+	if (!sdr->band_tx_init)
+		return 0.0;
+	if (for_ch != &sdr->band_tx) {
+		d = channelizer_delay(&sdr->band_tx);
+		if (isnan(d))
+			d = 0.0;
+		for_ch = &sdr->band_tx;
+	}
+	return d;
+}
+
+int sdr_rx_timeline(void *inst, sdr_timeline_t *tl)
+{
+	sdr_t *sdr = (sdr_t *)inst;
+	sdr_tl_line_t l;
+	double ratio;
+
+	if (!sdr || sdr->channels || sdr->band_client || sdr->use_engine)
+		return -ENOTSUP;
+	if (sdr_tl_get(&tl_rx, &l) < 0)
+		return -EAGAIN;
+	/* DSP output k is the input at time k - delay (DSP samples): SDR sample (k - delay) / ratio */
+	ratio = (double)sdr->samplerate / sdr->rx_rate;
+	tl->pos = l.n0 * ratio + band_rx_delay(sdr);
+	tl->raw = l.raw0;
+	tl->rate = l.rate * ratio;
+	tl->points = l.points;
+	tl->resets = l.resets;
+	return 0;
+}
+
+int sdr_tx_timeline(void *inst, sdr_timeline_t *tl)
+{
+	sdr_t *sdr = (sdr_t *)inst;
+	sdr_tl_line_t l;
+	double ratio;
+
+	if (!sdr || sdr->channels || sdr->band_client || sdr->use_engine)
+		return -ENOTSUP;
+	if (sdr_tx_queued() < 0 && !tl_tx.line.valid)
+		return (tx_driver == 3 || tx_driver == 8) ? -EAGAIN : -ENOTSUP;
+	if (sdr_tl_get(&tl_tx, &l) < 0)
+		return -EAGAIN;
+	/* SDR output m is the input at time m - delay (SDR samples): DSP sample (m - delay) * ratio */
+	ratio = (double)sdr->samplerate / sdr->tx_rate;
+	tl->pos = (l.n0 - band_tx_delay(sdr)) * ratio;
+	tl->raw = l.raw0;
+	tl->rate = l.rate * ratio;
+	tl->points = l.points;
+	tl->resets = l.resets;
+	return 0;
+}

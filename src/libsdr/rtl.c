@@ -206,7 +206,25 @@ static volatile int reader_done;
 static void *reader(void *arg)
 {
 	(void)arg;
-	L.read_async(dev, cb, NULL, ASYNC_BUFS, ASYNC_LEN);
+	uint32_t len = ASYNC_LEN, bufs = ASYNC_BUFS;
+
+	/* --sdr-rtl-buffer: shorter transfers (less latency), in whole 512 byte
+	 * USB packets; more of them in flight, so the stream has the same room */
+	if (sdr_config->rtl_buffer_ms > 0.0 && centre.rate > 0.0) {
+		len = (uint32_t)(centre.rate * 2.0 * sdr_config->rtl_buffer_ms / 1000.0 + 511.0) / 512 * 512;
+		if (len < 512)
+			len = 512;
+		if (len > ASYNC_LEN)
+			len = ASYNC_LEN;
+		bufs = (uint32_t)((double)ASYNC_BUFS * ASYNC_LEN / len / 4.0);
+		if (bufs < ASYNC_BUFS)
+			bufs = ASYNC_BUFS;
+		if (bufs > 128)
+			bufs = 128;
+		LOGP(DSDR, LOGL_INFO, "RTL-SDR: USB transfers of %u samples (%.1f ms), %u in flight\n",
+		     len / 2, 1000.0 * len / 2.0 / centre.rate, bufs);
+	}
+	L.read_async(dev, cb, NULL, bufs, len);
 	reader_done = 1;
 	return NULL;
 }

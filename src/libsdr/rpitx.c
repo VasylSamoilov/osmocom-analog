@@ -80,6 +80,7 @@ static struct rpitx {
 
 	/* conversion */
 	int		carrier_on;
+	int		no_keying;
 	int		prev_valid;
 	float		prev_i, prev_q;
 	float		last_freq;
@@ -344,7 +345,15 @@ static void convert(const float *buff, int num)
 		i = buff[s * 2];
 		q = buff[s * 2 + 1];
 		m2 = i * i + q * q;
-		if (rt.carrier_on) {
+		if (rt.carrier_on && rt.no_keying) {
+			/* stays on: a low level holds the frequency, the phase
+			 * goes on from the last sample that had one */
+			if (m2 < off2) {
+				rt.level[s] = on_level;
+				rt.freq[s] = rt.last_freq;
+				continue;
+			}
+		} else if (rt.carrier_on) {
 			if (m2 < off2)
 				rt.carrier_on = 0;
 		} else {
@@ -503,4 +512,19 @@ int rpitx_get_tosend(int buffer_size)
 int rpitx_tx_device_paced(void)
 {
 	return rt.open;
+}
+
+void rpitx_set_keying(int keying)
+{
+	rt.no_keying = !keying;
+}
+
+/* PCM_FIFO_DEPTH in rpitx_dma.cpp: the samples between the DMA and the pin */
+#define RPITX_PCM_FIFO	64
+
+int rpitx_tx_queued(void)
+{
+	if (!rt.open || !rt.running || !rpitx_dma_started())
+		return -1;
+	return rt.fifo - 1 - rpitx_dma_free() + RPITX_PCM_FIFO;
 }
