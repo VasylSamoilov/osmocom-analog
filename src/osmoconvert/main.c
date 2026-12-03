@@ -701,10 +701,11 @@ static int configure_sdr(int rate, int tx)
 		fprintf(stderr, "No SDR selected: give the SDR driver (--sdr-uhd, --sdr-soapy, --sdr-rx-rtl ...).\n");
 		return -EINVAL;
 	}
-	/* rpitx is not linear IQ: it sends the phase as the carrier's frequency, on / off keyed */
+	/* rpitx is not linear IQ: it sends the phase as the carrier's frequency, on / off
+	 * keyed (libsdr/rpitx.c). That is exact for a constant-envelope input (FM, GMSK and
+	 * the like) and only the phase of anything else. Allowed, with a notice. */
 	if (sdr_config->rpitx || sdr_config->tx_rpitx) {
-		fprintf(stderr, "rpitx does not send IQ (only the phase, as the frequency of its carrier, keyed on and off): not an output of this converter.\n");
-		return -EINVAL;
+		fprintf(stderr, "rpitx: only the phase of the IQ is sent (the carrier's frequency, on / off keyed). Exact for a constant-envelope signal (FM, GMSK), lossy for amplitude.\n");
 	}
 	if (sdr_config->backend) {
 		fprintf(stderr, "--sdr-backend carries channels, not the band: not supported here.\n");

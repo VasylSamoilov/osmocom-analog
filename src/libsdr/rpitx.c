@@ -62,7 +62,7 @@
 #include "../liblogging/logging.h"
 
 #define RPITX_MIN_RATE		10000
-#define RPITX_MAX_RATE		250000	/* 2 control blocks per sample as ngfmdmasync, pifmrds runs 228000 */
+#define RPITX_MAX_RATE		300000	/* 2 control blocks per sample as ngfmdmasync, pifmrds runs 228000; 270833 for GSM C0 (1 sps, always-on carrier, no keying) */
 #define RPITX_MIN_FREQUENCY	5e3
 #define RPITX_MAX_FREQUENCY	1500e6
 #define RPITX_FIFO_TIME		0.08	/* sendiq: 16000 samples at 200 kS/s */
