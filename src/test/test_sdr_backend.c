@@ -173,6 +173,248 @@ static void *device(void __attribute__((unused)) *arg)
 	return NULL;
 }
 
+/*
+ * air time
+ */
+
+#define AIR_F	100000.0	/* the shared TX frequency (offset from the centre 0) */
+
+/* the next air time message on sock is of this type (within ms) */
+static int expect(int sock, int type, int ms, sdr_air_msg_t *m)
+{
+	sdr_air_msg_t own;
+
+	if (!m)
+		m = &own;
+	if (sdr_air_recv(sock, m, ms) <= 0) {
+		printf("    (expected '%s', got nothing)\n", sdr_air_type_name(type));
+		return 0;
+	}
+	if (m->type != type) {
+		printf("    (expected '%s', got '%s' %s)\n", sdr_air_type_name(type), sdr_air_type_name(m->type), m->text);
+		return 0;
+	}
+	return 1;
+}
+
+/* the status entry of AIR_F (0: none) */
+static int air_entry(int sock, sdr_air_msg_t *e)
+{
+	sdr_air_msg_t m;
+	int found = 0;
+
+	sdr_air_send(sock, SDR_AIR_STATUS, 0.0, 0, "T");
+	while (sdr_air_recv(sock, &m, 1000) > 0 && m.type == SDR_AIR_ENTRY)
+		if (fabs(m.freq - AIR_F) < 1.0) {
+			*e = m;
+			found = 1;
+		}
+	return found;
+}
+
+/* the clients send a tone each (on[i]: or silence) for ms, their RX drained;
+ * returns the level (dB) of tone[n - 1] (the last client's) received by client 0 over the last half */
+static double pump(sdr_client_t **c, int n, const int *on, const double *tone, int ms)
+{
+	static sample_t ti[2000], tq[2000], ri[2000], rq[2000];
+	sample_t *tip[1] = { ti }, *tqp[1] = { tq }, *rip[1] = { ri }, *rqp[1] = { rq };
+	int cap = DSP * ms / 1000, got0 = 0, i, s;
+	double complex *y = calloc(cap + 2000, sizeof(*y));
+	static long t[8];
+	double start = now(), lv;
+
+	while (now() - start < ms / 1000.0) {
+		for (i = 0; i < n; i++) {
+			int k = sdr_port_tosend(&c[i]->port), got;
+
+			if (k > 2000)
+				k = 2000;
+			for (s = 0; s < k; s++, t[i]++) {
+				double complex z = on[i] ? c[i]->tx_scale * cexp(2 * M_PI * I * tone[i] / DSP * t[i]) : 0;
+
+				ti[s] = creal(z);
+				tq[s] = cimag(z);
+			}
+			sdr_port_write(&c[i]->port, tip, tqp, k);
+			got = sdr_port_read(&c[i]->port, rip, rqp, 2000);
+			if (i == 0)
+				for (s = 0; s < got && got0 < cap; s++)
+					y[got0++] = (ri[s] + I * rq[s]) / c[0]->tx_scale;
+		}
+		usleep(2000);
+	}
+	lv = (got0 > 100) ? level(y + got0 / 2, got0 - got0 / 2, tone[n - 1] / DSP) : -999.0;
+	free(y);
+	return lv;
+}
+
+static void air_tests(void)
+{
+	sdr_client_t ca, cb, *cs[2] = { &ca, &cb };
+	sdr_air_msg_t m, e;
+	char err[256];
+	double f = AIR_F, t0, lv;
+	double tones[2] = { 1000.0, -2000.0 };
+	int on_both[2] = { 1, 1 }, on_b[2] = { 0, 1 };
+	int ts, ok;
+
+	printf("Air time: two programs with TX on %.0f kHz, a tool:\n", AIR_F / 1e3);
+	if (sdr_client_open(&ca, sock_name, "A", DSP, 1, &f, 1, &f, 200, DSP / 50, err, sizeof(err)) < 0
+	 || sdr_client_open(&cb, sock_name, "B", DSP, 1, &f, 1, &f, 200, DSP / 50, err, sizeof(err)) < 0
+	 || (ts = sdr_air_connect(sock_name, err, sizeof(err))) < 0) {
+		printf("  %s\n", err);
+		failures++;
+		return;
+	}
+	/* claims, queue, release, force release */
+	sdr_air_send(ca.sock, SDR_AIR_CLAIM, AIR_F, 0, NULL);
+	check(expect(ca.sock, SDR_AIR_GRANTED, 1000, &m) && m.ms == 0, "A claims a free frequency: granted until released", 0, "");
+	sdr_air_send(cb.sock, SDR_AIR_CLAIM, AIR_F + 50.0, 0, NULL);
+	ok = expect(cb.sock, SDR_AIR_QUEUED, 1000, &m);
+	check(ok && m.position == 1 && !strncmp(m.holder, "A/", 2), "B claims it (50 Hz off: the same): queued, position 1, holder A", m.position, "");
+	sdr_air_send(ca.sock, SDR_AIR_CLAIM, AIR_F, 0, NULL);
+	check(expect(ca.sock, SDR_AIR_REFUSED, 1000, NULL), "A claims again: refused", 0, "");
+	ok = air_entry(ts, &e);
+	check(ok && !strncmp(e.holder, "A/", 2) && e.waiting == 1 && e.tx_programs == 2, "status: holder A, 1 waiting, 2 programs with TX on it",
+	      e.tx_programs, "");
+	sdr_air_send(ca.sock, SDR_AIR_RELEASE, AIR_F, 0, NULL);
+	check(expect(ca.sock, SDR_AIR_RELEASED, 1000, NULL), "A releases: released", 0, "");
+	check(expect(cb.sock, SDR_AIR_GRANTED, 1000, NULL), "B: granted next", 0, "");
+	sdr_air_send(ts, SDR_AIR_FORCE, AIR_F, 0, "T");
+	check(expect(ts, SDR_AIR_DONE, 1000, NULL), "the tool force releases: done", 0, "");
+	ok = expect(cb.sock, SDR_AIR_REVOKED, 1000, &m);
+	check(ok && !strncmp(m.name, "T/", 2), "B: revoked, by the tool", 0, "");
+	sdr_air_send(ts, SDR_AIR_FORCE, AIR_F, 0, "T");
+	check(expect(ts, SDR_AIR_REFUSED, 1000, NULL), "force release of a free frequency: refused", 0, "");
+	sdr_air_send(ts, SDR_AIR_RELEASE, AIR_F, 0, "T");
+	check(expect(ts, SDR_AIR_REFUSED, 1000, NULL), "release of what is not held: refused", 0, "");
+	sdr_air_send(ca.sock, SDR_AIR_CLAIM, AIR_F, 150, NULL);
+	t0 = now();
+	ok = expect(ca.sock, SDR_AIR_GRANTED, 1000, &m) && m.ms == 150;
+	ok = ok && expect(ca.sock, SDR_AIR_ENDED, 1000, NULL);
+	check(ok && now() - t0 >= 0.150 && now() - t0 < 0.200, "A claims 150 ms: granted, ran out after (s)", now() - t0, "s");
+
+	/* taking turns as they should: A sends, its ring drains, releases; B is granted and sends;
+	 * nothing may be counted or logged as sending without the grant or at once */
+	{
+		double u0, o0;
+
+		air_entry(ts, &e);
+		u0 = e.unclaimed_s;
+		o0 = e.overlap_s;
+		sdr_air_send(ca.sock, SDR_AIR_CLAIM, AIR_F, 0, NULL);
+		ok = expect(ca.sock, SDR_AIR_GRANTED, 1000, NULL);
+		sdr_air_send(cb.sock, SDR_AIR_CLAIM, AIR_F, 0, NULL);
+		ok = ok && expect(cb.sock, SDR_AIR_QUEUED, 1000, NULL);
+		pump(cs, 2, (int [2]){ 1, 0 }, tones, 300);
+		pump(cs, 2, (int [2]){ 0, 0 }, tones, 50);	/* the ring (20 ms) drained, then at once the release */
+		sdr_air_send(ca.sock, SDR_AIR_RELEASE, AIR_F, 0, NULL);
+		ok = ok && expect(ca.sock, SDR_AIR_RELEASED, 1000, NULL) && expect(cb.sock, SDR_AIR_GRANTED, 1000, NULL);
+		pump(cs, 2, (int [2]){ 0, 1 }, tones, 300);
+		pump(cs, 2, (int [2]){ 0, 0 }, tones, 200);
+		sdr_air_send(cb.sock, SDR_AIR_RELEASE, AIR_F, 0, NULL);
+		ok = ok && expect(cb.sock, SDR_AIR_RELEASED, 1000, NULL);
+		air_entry(ts, &e);
+		check(ok && e.unclaimed_s == u0 && e.overlap_s == o0, "A then B, each in its grant: nothing counted (s)", e.unclaimed_s - u0, "s");
+	}
+
+	/* log only: A holds, both send; the mixer sends both */
+	sdr_air_send(ca.sock, SDR_AIR_CLAIM, AIR_F, 0, NULL);
+	expect(ca.sock, SDR_AIR_GRANTED, 1000, NULL);
+	pump(cs, 2, on_b, tones, 300);	/* rings filled */
+	lv = pump(cs, 2, on_both, tones, 600);	/* A listens for B's tone */
+	air_entry(ts, &e);
+	check(e.sending == 2, "both send while A holds: 2 sending", e.sending, "");
+	check(e.unclaimed_s > 0.4 && e.unclaimed_s < 0.95, "sent without the grant (B, s), counted", e.unclaimed_s, "s");
+	check(e.overlap_s > 0.4 && e.overlap_s < 0.95, "sent at once (s), counted", e.overlap_s, "s");
+	check(fabs(lv) < 0.1, "B's tone (no grant) received by A in full: nothing muted (dB)", lv, "dB");
+	pump(cs, 2, (int [2]){ 0, 0 }, tones, 400);
+	air_entry(ts, &e);
+	check(e.sending == 0, "both silent: 0 sending", e.sending, "");
+
+	/* the holder goes: the next queued gets it */
+	sdr_air_send(cb.sock, SDR_AIR_CLAIM, AIR_F, 0, NULL);
+	expect(cb.sock, SDR_AIR_QUEUED, 1000, NULL);
+	sdr_client_close(&ca);
+	check(expect(cb.sock, SDR_AIR_GRANTED, 1000, NULL), "A (holder) leaves: B granted", 0, "");
+	sdr_air_send(cb.sock, SDR_AIR_RELEASE, AIR_F, 0, NULL);
+	expect(cb.sock, SDR_AIR_RELEASED, 1000, NULL);
+	/* B alone, nothing claimed: not watched, nothing counted */
+	air_entry(ts, &e);
+	{
+		double before = e.unclaimed_s;
+		int i, watched = 0;
+
+		pump(&cs[1], 1, (int [1]){ 1 }, tones, 300);
+		air_entry(ts, &e);
+		for (i = 0; i < SDR_ENGINE_MAX_GROUPS; i++)
+			if (engine.groups[i] && engine.groups[i]->n_tx && engine.groups[i]->tx_watch[0])
+				watched++;
+		check(watched == 0 && e.unclaimed_s == before && e.sending == 0, "B alone, no claim: not watched, nothing counted", watched, "");
+	}
+	sdr_client_close(&cb);
+	close(ts);
+}
+
+/* the check is read only: the same samples out with channels watched or not */
+static void air_identical(void)
+{
+	sdr_engine_t e1, e2;
+	sdr_group_t *g1, *g2;
+	double off[2] = { -200000.0, 300000.0 };
+	sample_t ti[2][4000], tq[2][4000];
+	sample_t *tip[2] = { ti[0], ti[1] }, *tqp[2] = { tq[0], tq[1] };
+	float *o1 = malloc(sizeof(float) * 2 * BLOCK), *o2 = malloc(sizeof(float) * 2 * BLOCK);
+	int blk, s, k, same = 1, loud = 0, seen = 0, quiet = 0;
+	long t = 0;
+
+	printf("Air time check is read only:\n");
+	if (sdr_engine_init(&e1, 0, FS, DSP, NMAX, BLOCK) < 0 || sdr_engine_init(&e2, 0, FS, DSP, NMAX, BLOCK) < 0) {
+		printf("  %s\n", sdr_engine_error());
+		failures++;
+		return;
+	}
+	g1 = sdr_engine_group_add(&e1, DSP, 0, NULL, 2, off, 200, DSP / 50);
+	g2 = sdr_engine_group_add(&e2, DSP, 0, NULL, 2, off, 200, DSP / 50);
+	g2->tx_watch[0] = g2->tx_watch[1] = 1;
+	for (blk = 0; blk < 200; blk++) {
+		int n = sdr_engine_group_tosend(g1);
+
+		if (n > 4000)
+			n = 4000;
+		for (s = 0; s < n; s++, t++)
+			for (k = 0; k < 2; k++) {
+				/* a burst with silence between: the check sees both */
+				double a = ((t / 4800) % 2) ? 0.0 : 0.1;
+
+				ti[k][s] = a * cos(2 * M_PI * (700.0 + 500 * k) / DSP * t);
+				tq[k][s] = a * sin(2 * M_PI * (700.0 + 500 * k) / DSP * t);
+			}
+		sdr_engine_group_write(g1, tip, tqp, n);
+		sdr_engine_group_write(g2, tip, tqp, n);
+		sdr_engine_tx_produce(&e1, o1, BLOCK);
+		sdr_engine_tx_produce(&e2, o2, BLOCK);
+		if (memcmp(o1, o2, sizeof(float) * 2 * BLOCK))
+			same = 0;
+		for (s = 0; s < 2 * BLOCK; s++)
+			if (o1[s] != 0.0f) {
+				loud++;
+				break;
+			}
+		if (g2->tx_seen[0])
+			seen++;
+		else
+			quiet++;
+		g2->tx_seen[0] = g2->tx_seen[1] = 0;
+	}
+	check(same && loud > 50, "200 blocks, two channels watched vs not: bit identical (blocks not silent)", loud, "");
+	check(seen > 50 && quiet > 50, "the check saw the bursts and the silences (blocks seen)", seen, "");
+	sdr_engine_exit(&e1);
+	sdr_engine_exit(&e2);
+	free(o1);
+	free(o2);
+}
+
 static pid_t spawn(const char *name, double freq, double tone, double other, int ms, int mode)
 {
 	pid_t p = fork();
@@ -246,6 +488,10 @@ int main(void)
 	 * long (the device would fall behind, UHD time stamps late) */
 	check(block_max < 0.002, "longest device block (1 ms of samples) while programs joined and left", block_max * 1e3, "ms");
 
+	air_tests();
+	for (i = 0; i < 300 && sdr_backend_groups(b); i++)
+		usleep(10000);
+
 	/* the backend goes while a program is registered */
 	printf("Backend stops while a program is registered:\n");
 	device_run = 0;
@@ -266,6 +512,8 @@ int main(void)
 	device_run = 0;
 	pthread_join(tid, NULL);
 	sdr_engine_exit(&engine);
+
+	air_identical();
 
 	printf("\n%s: %d failure(s)\n", failures ? "FAILED" : "PASSED", failures);
 	return failures ? 1 : 0;

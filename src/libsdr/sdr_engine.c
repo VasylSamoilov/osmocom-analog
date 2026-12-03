@@ -782,6 +782,18 @@ static void tx_take(sdr_group_t *g, int need)
 	g->view->tx_rows += take;
 	if (take < need && g->view->tx_rows)
 		g->view->tx_missing += need - take;
+	/* air time: is a watched channel sending (any sample not zero)? Read only */
+	for (k = 0; k < g->n_tx; k++) {
+		const sample_t *si = g->tx_in_i + k * g->tx_max, *sq = g->tx_in_q + k * g->tx_max;
+
+		if (!g->tx_watch[k] || g->tx_seen[k])
+			continue;
+		for (s = 0; s < take; s++)
+			if (si[s] != 0 || sq[s] != 0) {
+				__atomic_store_n(&g->tx_seen[k], 1, __ATOMIC_RELAXED);
+				break;
+			}
+	}
 }
 
 /* a chain group: exactly n SDR samples added to iq; its channelizers make

@@ -344,6 +344,87 @@ the backend going). End to end: RTL-SDR RX only as the clock with the
 POCSAG test transmission as RX IQ, `pocsag --sdr-backend`: 6/6 messages;
 the client ends within 1 s when the backend stops.
 
+## Several programs on one frequency
+
+Any program may send anything on any frequency; the backend adds every TX
+channel and sends the sum, whatever it is, overlapping or not (decided
+2026-12-03). Nothing is refused for sharing a frequency.
+
+RX: every program that registers a frequency gets its own channel of the
+same signal. Tried offline (2026-12-03): one recording with a POCSAG, a
+Golay and a FLEX burst one after another on 466.230 MHz, the backend playing
+it as its RX device (960 kS/s; 240 kS/s is too low for its filter bank),
+`pocsag -R`, `flexpager` and `golay -R` registered at once: each decoded
+its own test page in every run checked (5), none decoded the other
+protocols' bursts as pages. Extras vary from run to run, with and without
+air time alike: `pocsag` two tone pages to RIC 7 (BER 3 %) where its burst
+ends and the recording falls silent, in 4 of 6 runs with air time and 1 of
+3 before it (alone on the file directly: none); `golay` a second, partial
+copy in 2 of 9 runs (alone directly: also).
+
+## Air time
+
+Who may send on a TX frequency, so that the programs can take turns. It is
+cooperative: the backend still sends everything; it keeps the claims and
+grants, and logs and counts who sends without the grant and who sends at
+the same time as another. Nothing is muted.
+
+| message | from | what |
+|---|---|---|
+| claim | a program or a tool | air time on a frequency, for a length in ms or until released; free: granted at once, else queued (first come, first served) |
+| grant | backend | to the first queued: one holder per frequency; a length running out ends it (ended) and the next one gets it |
+| release | the holder, or one queued | the grant or the place in the queue given back |
+| force release | anyone (the operator) | the holder's grant taken away (revoked, with who did it), the next one gets it |
+| status | anyone | per frequency: holder, length, queue, programs with TX on it, who sends now, counters |
+
+- Frequencies within 100 Hz are the same. A program that ends or crashes
+  loses its grants and its place in the queues.
+- Messages (`sdr_air_msg_t`, `libsdr/sdr_backend.h`) go both ways on the
+  program's registration connection, or on a connection of their own (a
+  tool, `sdr_air_connect()`); protocol 2 (programs built for 1 are
+  refused).
+- Watched: a TX channel on a frequency that two or more programs send on,
+  or that has a grant or a claim. The TX thread then notes whether a block
+  of it is not silent (read only: the samples out are bit identical,
+  tested); the control thread looks every 20 ms and runs the grants'
+  lengths. Sending without the grant and sending at once are decided and
+  counted only on blocks seen (the time since the last one seen: a device
+  block may be longer than a tick), so a holder that stops and releases is
+  not blamed afterwards; "sending" in the status and the stop line hold
+  100 ms after the last block. A program alone on its frequency without
+  claims is not watched: no check, no tick, no log.
+- Grants run on the backend's clock; a program's samples go on air one ring
+  later (its TX target plus the device's advance). A holder releases after
+  its ring has drained (else its last samples count as sent without the
+  grant); a timed claim includes that latency.
+- Log: a grant, its end (released, ran out, force released, holder left);
+  a program sending without the grant (start, then how long, when it stops
+  or leaves); two or more sending at once (start, how long).
+- Programs register with their own name (`pocsag/1`: name and slot).
+
+`osmo-sdr-airtime [--socket <name>] [--name <name>] status | claim <MHz> [<ms>] | force-release <MHz>`:
+the claim waits for the grant and holds it for the length or until CTRL+c,
+then releases it (exit 3 when revoked).
+
+Tests: `test_sdr_backend` (claim, queue, refusals, release to the next,
+force release, a length running out at 0.161 s for 150 ms with the 20 ms
+tick; A then B each sending in its grant, the release 50 ms after the last
+samples (the ring holds 20 ms): nothing counted (the first version, which
+decided on the 100 ms hold, counted 0.072 s here); sending without the
+grant and at once counted while the other's tone still arrives in full,
+the holder leaving, a lone program not watched, the check bit identical on
+blocks with bursts and silences). Offline with the programs (IQ file device): `pocsag`
+once alone, then the tool holding 466.230 MHz while two `pocsag` sent
+0.3 s apart: both logged as sending without air time, 2.29 s counted, 1.00 s
+at once, the force release logged; the backend's TX file: the lone page
+decoded, the two that overlapped not (sent, collided).
+
+Open: the programs do not claim yet (pagers would claim per burst, and
+release when their ring has drained); FLEX's fixed frames (a repeating
+grant), grants in air time (device samples) instead of the backend's
+clock, priorities, claims for a later time, and enforcement are not there;
+the operator's force release goes over the control API when it exists.
+
 ## Steps
 
 1. TX and RX banks into libchannels (then libchannelizer) with tests in `test_channelizer`

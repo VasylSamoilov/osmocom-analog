@@ -118,6 +118,11 @@ typedef struct sdr_group {
 	/* adoption by the device threads */
 	volatile int	rx_on, tx_on;		/* adopted by the RX / TX thread */
 	volatile int	leaving;		/* remove requested */
+	/* air time (backend): a TX channel watched (set by the backend) gets
+	 * tx_seen set by the TX thread when a block of it is not silent; the
+	 * backend takes it back to 0. Unwatched: no check at all. */
+	volatile int32_t tx_watch[SDR_ENGINE_MAX_CHAN];
+	volatile int32_t tx_seen[SDR_ENGINE_MAX_CHAN];
 	/* work */
 	sample_t	*tx_in_i, *tx_in_q;	/* one channel's DSP samples for a pull */
 	sample_t	*rx_out_i, *rx_out_q;	/* one channel's DSP samples of a block */

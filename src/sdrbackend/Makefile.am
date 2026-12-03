@@ -2,7 +2,15 @@ AM_CPPFLAGS = -Wall -Wextra -Wmissing-prototypes -g $(all_includes)
 
 if HAVE_SDR
 
-bin_PROGRAMS = osmo-sdr-backend
+bin_PROGRAMS = osmo-sdr-backend osmo-sdr-airtime
+
+osmo_sdr_airtime_SOURCES = airtime.c
+osmo_sdr_airtime_LDADD = \
+	$(top_builddir)/src/libsdr/libsdr.a \
+	$(top_builddir)/src/libchannels/libchannels.a \
+	$(top_builddir)/src/libsample/libsample.a \
+	-lpthread \
+	-lm
 
 osmo_sdr_backend_SOURCES = main.c
 osmo_sdr_backend_LDADD = \

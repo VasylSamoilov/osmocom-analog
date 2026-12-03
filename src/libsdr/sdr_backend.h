@@ -24,7 +24,7 @@
 #include "sdr_engine.h"
 
 #define SDR_BACKEND_MAGIC	0x4b424453	/* "SDBK" */
-#define SDR_BACKEND_PROTO	1
+#define SDR_BACKEND_PROTO	2		/* 2: air time messages */
 #define SDR_BACKEND_MAX_RING_MS	2000
 
 /* program -> backend */
@@ -48,6 +48,55 @@ typedef struct sdr_backend_ans {
 	double		tx_scale;	/* TX amplitude of every channel */
 	double		rx_centre, tx_centre;	/* the SDR's frequencies (Hz) */
 } sdr_backend_ans_t;
+
+/*
+ * Air time (docs/SDR-BACKEND.md, "Air time"): who may send on a TX frequency,
+ * cooperative. The backend mixes and sends everything as before; it only
+ * keeps the claims and grants and logs and counts who sends without a grant
+ * and who sends at the same time as another. Messages go both ways on the
+ * same connection, after the registration or without one (a tool: status,
+ * claims, force release). One holder per frequency, the others queued, first
+ * come first served. Frequencies within SDR_AIR_TOL_HZ are the same.
+ */
+#define SDR_AIR_MAGIC		0x52494153	/* "SAIR" */
+#define SDR_AIR_TOL_HZ		100.0
+
+enum sdr_air_type {
+	/* program -> backend */
+	SDR_AIR_CLAIM = 1,	/* freq, ms (0: until released), name if not registered */
+	SDR_AIR_RELEASE,	/* freq: the grant or the queued claim given back */
+	SDR_AIR_FORCE,		/* freq: the holder's grant taken away (operator) */
+	SDR_AIR_STATUS,		/* every frequency known: one ENTRY each, then END */
+	/* backend -> program */
+	SDR_AIR_QUEUED = 16,	/* freq, position (1 = next), holder */
+	SDR_AIR_GRANTED,	/* freq, ms, t (UTC of the grant) */
+	SDR_AIR_RELEASED,	/* freq: the release done */
+	SDR_AIR_ENDED,		/* freq: a grant's length ran out */
+	SDR_AIR_REVOKED,	/* freq: force released, by name */
+	SDR_AIR_DONE,		/* freq: a force release done */
+	SDR_AIR_REFUSED,	/* text: why */
+	SDR_AIR_ENTRY,		/* status of one frequency */
+	SDR_AIR_END,		/* end of the status */
+};
+
+typedef struct sdr_air_msg {
+	uint32_t	magic, proto;
+	int32_t		type;
+	int32_t		ms;		/* grant length, 0: until released */
+	double		freq;		/* Hz */
+	double		t;		/* UTC (s) of a grant */
+	char		name[32];	/* requester (a tool), or who forced */
+	/* status (ENTRY), QUEUED */
+	char		holder[32];	/* "" = free */
+	int32_t		position, waiting;	/* queue position / length */
+	int32_t		tx_programs;	/* registered programs with a TX channel on it */
+	int32_t		sending;	/* of them sending now */
+	int64_t		grants, ended, forced;
+	double		held_s;		/* the holder's grant so far */
+	double		unclaimed_s;	/* sent without the grant, all programs */
+	double		overlap_s;	/* two or more sending at once */
+	char		text[160];	/* REFUSED: the reason; ENTRY: the queue and the senders */
+} sdr_air_msg_t;
 
 /* the socket address of a name ('@name': abstract namespace) */
 struct sockaddr_un;
@@ -78,5 +127,14 @@ int sdr_client_open(sdr_client_t *c, const char *socket_name, const char *name, 
 void sdr_client_close(sdr_client_t *c);
 /* 0 if the backend is gone (the connection closed) */
 int sdr_client_alive(sdr_client_t *c);
+
+/* air time, on a registered client's socket (c->sock) or on one of its own
+ * (sdr_air_connect(), a tool): send a request; receive a message within
+ * timeout_ms (0: only what is there, -1: wait): 1 got one, 0 none, < 0 the
+ * connection closed */
+int sdr_air_connect(const char *socket_name, char *error, int error_len);
+int sdr_air_send(int sock, int type, double freq, int ms, const char *name);
+int sdr_air_recv(int sock, sdr_air_msg_t *m, int timeout_ms);
+const char *sdr_air_type_name(int type);
 
 #endif /* _SDR_BACKEND_H */
