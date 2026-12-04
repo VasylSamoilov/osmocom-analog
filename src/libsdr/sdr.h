@@ -1,7 +1,12 @@
 #ifndef SDR_H
 #define SDR_H
 
+/* C++ (a program that includes this, e.g. osmo-trx) declares an enum only with its type */
+#ifdef __cplusplus
+enum paging_signal : unsigned int;
+#else
 enum paging_signal;
+#endif
 
 int sdr_start(void *inst);
 void *sdr_open(int direction, const char *audiodev, double *tx_frequency, double *rx_frequency, int *am, int channels, double paging_frequency, int samplerate, int buffer_size, double interval, double max_deviation, double max_modulation, double modulation_index);
