@@ -18,6 +18,10 @@
  * - late only (RX): a read returns after its last sample was received, by the
  *   USB and scheduling delay, which only adds. Of each window the reading
  *   with the least delay is a point.
+ * - late only (TX, a device paced by a blocking send()): a send returns once
+ *   the device took the samples, so the samples it still holds (at most its
+ *   buffer, a constant) are on the air no earlier than then. The count sent
+ *   is a late reading too, with the device's buffer in its fixed delay.
  * - around the truth (TX): the device says how many samples it still holds
  *   (a DMA position, a FIFO fill), read next to the clock. Of each window the
  *   mean is a point.
@@ -75,6 +79,9 @@ double sdr_tl_raw_now(void);
 void sdr_tl_init(sdr_tl_t *tl, double nominal, int late_only, double window, double jump, double settle);
 /* the sample n was at the antenna at raw (late_only: at raw or before) */
 void sdr_tl_feed(sdr_tl_t *tl, double n, double raw);
+/* start again: the stream lost or held samples unseen (a TX underflow);
+ * the line stays until the next point */
+void sdr_tl_restart(sdr_tl_t *tl);
 /* the line now: 0, or -EAGAIN (no point yet) */
 int sdr_tl_get(sdr_tl_t *tl, sdr_tl_line_t *line);
 

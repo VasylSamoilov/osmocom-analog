@@ -175,7 +175,10 @@ int sdr_query_caps(sdr_caps_t *caps);
  * With the device's fixed delays in it (tuner, ADC, DAC, pin), the same at
  * every run: a program measures them once (a loop back) and adds them.
  * RX: every live device and IQ files. TX: devices that say what they still
- * hold (rpitx; an IQ file written at the rate's time); -ENOTSUP for others.
+ * hold (rpitx; an IQ file written at the rate's time), UHD with time stamps
+ * (the device's clock), and every device paced by a blocking send() (UHD or
+ * SoapySDR without time stamps, any split): when the sends return, with the
+ * device's buffer in it as a fixed delay (delay_unknown). -ENOTSUP for others.
  * 0, -EAGAIN (not known yet: the first readings), -ENOTSUP.
  */
 typedef struct sdr_timeline {
@@ -184,6 +187,9 @@ typedef struct sdr_timeline {
 	double		rate;		/* DSP samples per raw second (the device's clock against the host's) */
 	int		points;		/* the measurement's points (one a window) */
 	unsigned long	resets;		/* times it started again (samples lost unseen, the device restarted) */
+	int		same_clock;	/* RX and TX on one device: one oscillator, their rates are one */
+	int		delay_unknown;	/* TX: a fixed delay not in it, other at each run (the device's
+					 * buffer, the line from a blocking send()): a loop back measures it */
 } sdr_timeline_t;
 int sdr_rx_timeline(void *inst, sdr_timeline_t *tl);
 int sdr_tx_timeline(void *inst, sdr_timeline_t *tl);
