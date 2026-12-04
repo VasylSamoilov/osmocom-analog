@@ -513,7 +513,7 @@ SdrDevice::LoopbackResult SdrDevice::loopback_measure(bool log)
 		std::lock_guard<std::mutex> lr(rx_lock);
 		/* RX that is in the ring, its TX all written long ago */
 		t = rx_end - LB_N - 1;
-		if (t - 1 < ts_initial)
+		if (t - 1 < (long long)ts_initial)
 			return res;
 		for (i = 0; i < LB_N; i++) {
 			long long a = (t + i - 1) % RX_RING, b = (t + i) % RX_RING;
