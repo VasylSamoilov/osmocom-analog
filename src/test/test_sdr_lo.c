@@ -190,6 +190,18 @@ int main(void)
 			check(sdr_rtl_correction_on(cases[i].setting, cases[i].known, v) == cases[i].on, cases[i].what);
 		}
 	}
+	printf("\n=== a SoapySDR driver's LO offset read back (docs/SOAPY-DRIVERS.md) ===\n");
+	{
+		double f = 938.8e6, off = -1.15e6;
+
+		check(sdr_lo_offset_applied(f, off, f + off, f), "UHD: RF at f+off, the DSP back to f: applied");
+		check(!sdr_lo_offset_applied(f, off, f, f), "LMS7 / LimeNG: OFFSET dropped, RF at f: not applied");
+		check(!sdr_lo_offset_applied(f, off, f + off, f + off), "Pluto / bladeRF / HackRF: the LO moved, nothing compensates: not applied");
+		check(!sdr_lo_offset_applied(f, off, f + off, f + off + 0.01), "XTRX: BB read back as a fraction, the total at f+off: not applied");
+		check(!sdr_lo_offset_applied(f, off, NAN, f), "a getter that throws (NAN): not applied");
+		check(sdr_lo_offset_applied(f, off, f + off + 500.0, f + 50.0), "within the tolerances (RF 1 kHz, total 100 Hz): applied");
+	}
+
 	printf("\n%s: %d failure(s)\n", failures ? "FAILED" : "PASSED", failures);
 	return failures ? 1 : 0;
 }

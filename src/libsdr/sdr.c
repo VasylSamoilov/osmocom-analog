@@ -914,6 +914,32 @@ static int file_band_check(const char *what, double f, double half, int notices)
 	return 0;
 }
 
+/* SoapySDR: the directions planned again without an LO offset, which the
+ * device did not apply (1 TX, 2 RX), and whether sdr_open() opens again */
+static int sdr_lo_refused, sdr_lo_retry;
+
+#ifdef HAVE_SOAPY
+/* after soapy_open(): an LO offset the band was planned with but the device
+ * did not apply (soapy.c read it back) leaves the DC where the plan does not
+ * expect it: -EAGAIN, to open again, planned without */
+static int soapy_lo_check(sdr_t *sdr)
+{
+	int m = soapy_lo_dropped(), need = 0;
+
+	if ((m & 1) && sdr->lo_tx.lo_offset != 0.0 && !(sdr_lo_refused & 1))
+		need |= 1;
+	if ((m & 2) && sdr->lo_rx.lo_offset != 0.0 && !(sdr_lo_refused & 2))
+		need |= 2;
+	if (!need)
+		return 0;
+	sdr_lo_refused |= need;
+	sdr_lo_retry = 1;
+	LOGP(DSDR, LOGL_NOTICE, "The device did not apply the %s LO offset the band was planned with: opening it again, planned without one\n",
+	     (need == 3) ? "TX and RX" : (need == 1) ? "TX" : "RX");
+	return -EAGAIN;
+}
+#endif
+
 static void *sdr_open_internal(int direction, const char *device, double *tx_frequency, double *rx_frequency, int *am, int channels, double paging_frequency, int samplerate, int buffer_size, double interval, double max_deviation, double max_modulation, double modulation_index)
 {
 	sdr_t *sdr;
@@ -1013,6 +1039,12 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 		int rx_rtl = split ? sdr_config->rx_rtl : sdr_config->rtl;
 		int rx_applies = !rx_rtl && (rx_uhd || rx_given || rx_wide);
 		int tx_fits = !sdr->rule_tx->uhd_mcr || sdr_uhd_lo_fits(sdr->tx_rate);
+		/* a SoapySDR device that did not apply the offset at the last open:
+		 * planned without (sdr_open()) */
+		if (sdr_lo_refused & 1)
+			tx_given = tx_applies = 0;
+		if (sdr_lo_refused & 2)
+			rx_given = rx_applies = 0;
 		int rx_fits = !sdr->rule_rx->uhd_mcr || sdr_uhd_lo_fits(sdr->rx_rate);
 
 		sdr_lo_plan(&sdr->lo_tx, sdr->tx_rate, tx_given, tx_off, tx_applies, sdr_tx_is_rpitx(), band, tx_fits, sdr_usable_half(sdr->rule_tx, sdr->tx_rate));
@@ -1698,6 +1730,8 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 #ifdef HAVE_SOAPY
 		if (sdr_config->tx_soapy) {
 			rc = soapy_open(sdr_config->tx_channel, sdr_config->tx_device_args, sdr_config->tx_stream_args, sdr_config->tx_tune_args, sdr_config->tx_antenna, NULL, sdr_config->tx_clock_source, actual_tx_center, 0.0, sdr->lo_tx.lo_offset, (double)sdr_config->tx_samplerate, sdr_config->tx_gain, 0.0, lo_bandwidth("TX", sdr_config->tx_bandwidth, sdr_config->tx_bandwidth_given || sdr_config->bandwidth_given, &sdr->lo_tx, sdr->tx_rate, sdr->rule_tx, sdr->span_tx), sdr_config->timestamps);
+			if (!rc)
+				rc = soapy_lo_check(sdr);
 			if (rc)
 				goto error;
 			tx_driver = 2;
@@ -1730,6 +1764,8 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 #ifdef HAVE_SOAPY
 		if (sdr_config->rx_soapy) {
 			rc = soapy_open(sdr_config->rx_channel, sdr_config->rx_device_args, sdr_config->rx_stream_args, sdr_config->rx_tune_args, NULL, sdr_config->rx_antenna, sdr_config->rx_clock_source, 0.0, actual_rx_center, sdr->lo_rx.lo_offset, (double)sdr_config->rx_samplerate, 0.0, sdr_config->rx_gain, lo_bandwidth("RX", sdr_config->rx_bandwidth, sdr_config->rx_bandwidth_given || sdr_config->bandwidth_given, &sdr->lo_rx, sdr->rx_rate, sdr->rule_rx, sdr->span_rx), sdr_config->timestamps);
+			if (!rc)
+				rc = soapy_lo_check(sdr);
 			if (rc)
 				goto error;
 			rx_driver = 2;
@@ -1759,6 +1795,8 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 #ifdef HAVE_SOAPY
 		if (sdr_config->soapy) {
 			rc = soapy_open(sdr_config->channel, sdr_config->device_args, sdr_config->stream_args, sdr_config->tune_args, sdr_config->tx_antenna, sdr_config->rx_antenna, sdr_config->clock_source, actual_tx_center, actual_rx_center, (actual_rx_center != 0.0) ? sdr->lo_rx.lo_offset : sdr->lo_tx.lo_offset, sdr_config->samplerate, sdr_config->tx_gain, sdr_config->rx_gain, unified_bandwidth(sdr, actual_tx_center != 0.0, actual_rx_center != 0.0), sdr_config->timestamps);
+			if (!rc)
+				rc = soapy_lo_check(sdr);
 			if (rc)
 				goto error;
 			if (actual_tx_center != 0.0)
@@ -1820,7 +1858,23 @@ error:
 
 void *sdr_open(int direction, const char *audiodev, double *tx_frequency, double *rx_frequency, int *am, int channels, double paging_frequency, int samplerate, int buffer_size, double interval, double max_deviation, double max_modulation, double modulation_index)
 {
-	return sdr_open_internal(direction, audiodev, tx_frequency, rx_frequency, am, channels, paging_frequency, samplerate, buffer_size, interval, max_deviation, max_modulation, modulation_index);
+	void *p;
+
+	sdr_lo_refused = 0;
+	sdr_lo_retry = 0;
+#ifdef HAVE_SOAPY
+	soapy_lo_dropped_clear();
+#endif
+	p = sdr_open_internal(direction, audiodev, tx_frequency, rx_frequency, am, channels, paging_frequency, samplerate, buffer_size, interval, max_deviation, max_modulation, modulation_index);
+	if (!p && sdr_lo_retry) {
+		/* once more, the band planned without the LO offset the device did not apply */
+		sdr_lo_retry = 0;
+#ifdef HAVE_SOAPY
+		soapy_lo_dropped_clear();
+#endif
+		p = sdr_open_internal(direction, audiodev, tx_frequency, rx_frequency, am, channels, paging_frequency, samplerate, buffer_size, interval, max_deviation, max_modulation, modulation_index);
+	}
+	return p;
 }
 
 double bias_I, bias_Q; /* calculated bias */

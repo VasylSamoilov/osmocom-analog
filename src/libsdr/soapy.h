@@ -13,6 +13,8 @@ int soapy_get_tosend(int buffer_size);
 int soapy_tx_device_paced(void);
 long soapy_rx_take_gap(void);
 int soapy_tx_dev_next(double *t);
+int soapy_lo_dropped(void);
+void soapy_lo_dropped_clear(void);
 int soapy_rx_dev_next(double *t);
 void soapy_tx_poll_events(unsigned long *underflow, unsigned long *seq_error, unsigned long *time_error);
 
