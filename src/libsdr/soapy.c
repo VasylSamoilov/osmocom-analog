@@ -48,6 +48,7 @@
 #include <SoapySDR/Device.h>
 #include <SoapySDR/Formats.h>
 #include <SoapySDR/Errors.h>
+#include <SoapySDR/Time.h>
 #include "soapy.h"
 #include "sdr_config.h"
 #include "sdr_cal.h"
@@ -70,10 +71,17 @@ typedef struct soapy_instance {
 	SoapySDRStream		*txStream;
 	SoapySDRStream		*rxStream;
 	double			samplerate;
-	long long		Ns_per_sample;
-	long long		rx_timeNs;
+	long long		rx_timeNs;	/* time_base + the ticks' time (SoapySDR_ticksToTimeNs) */
 	long long		tx_timeNs;
+	long long		rx_tick;	/* the next RX sample, in samples since time_base */
+	long long		tx_tick;	/* the next TX sample */
+	long long		time_base;	/* ns: the device time of tick 0 (its first RX time stamp) */
+	long long		tx_anchor;	/* ns: tx_timeNs = tx_anchor + the time of tx_tick */
 	int			use_time_stamps;
+	int			hw_time;	/* the driver's RX time stamps: 0 being checked, 1 follow the
+						 * samples (used), -1 do not (software clock) */
+	int			hw_reads, hw_match;	/* the check: reads, those whose time stamp
+						 * followed the samples */
 	int			rx_valid;
 	int			tx_valid;
 	int			software_clock;
@@ -157,12 +165,35 @@ static long long get_software_time_ns(soapy_instance_t *inst)
 	       (inst->software_base_ts.tv_sec * 1000000000LL + inst->software_base_ts.tv_nsec);
 }
 
-/* Convert sample count to nanoseconds using actual samplerate.
- * This avoids truncation drift at rates where 1e9 / samplerate is fractional
- * (e.g. 1024000 sps). */
-static long long samples_to_ns(const soapy_instance_t *inst, int samples)
+/* samples <-> ns at the instance's rate, SoapySDR's own conversion (exact at
+ * any rate, no whole number of ns per sample needed) */
+static long long ticks_ns(const soapy_instance_t *inst, long long ticks)
 {
-	return (long long)llround(((double)samples * 1e9) / inst->samplerate);
+	return SoapySDR_ticksToTimeNs(ticks, inst->samplerate);
+}
+
+static long long ns_ticks(const soapy_instance_t *inst, long long ns)
+{
+	return SoapySDR_timeNsToTicks(ns, inst->samplerate);
+}
+
+/* the driver's RX time stamps are used only if they follow the samples read:
+ * this many reads checked, at least HW_CHECK_OK of them within a sample */
+#define HW_CHECK_READS	64
+#define HW_CHECK_OK	56
+
+/* TX time: an anchor and the samples since, so it carries no rounding */
+static void tx_time_set(soapy_instance_t *inst, long long anchor_ns, long long tick)
+{
+	inst->tx_anchor = anchor_ns;
+	inst->tx_tick = tick;
+	inst->tx_timeNs = anchor_ns + ticks_ns(inst, tick);
+}
+
+static void tx_time_advance(soapy_instance_t *inst, long long samples)
+{
+	inst->tx_tick += samples;
+	inst->tx_timeNs = inst->tx_anchor + ticks_ns(inst, inst->tx_tick);
 }
 
 static void init_software_clock(soapy_instance_t *inst)
@@ -277,12 +308,10 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 		return -ENOMEM;
 	}
 
+	/* time stamps at any rate: time is counted in samples and converted
+	 * by SoapySDR_ticksToTimeNs(); the driver's are used once they are seen
+	 * to follow the samples (soapy_receive()) */
 	inst->use_time_stamps = timestamps;
-	if (inst->use_time_stamps && (1000000000LL % (long long)rate)) {
-		LOGP(DSOAPY, LOGL_NOTICE, "Sample rate %.0f does not map to integer ns/sample; disabling hardware timestamp arithmetic and using software timing.\n", rate);
-		inst->use_time_stamps = 0;
-	}
-	inst->Ns_per_sample = 1000000000LL / (long long)rate;
 	inst->samplerate = rate;
 
 	/* parsing ARGS */
@@ -360,16 +389,13 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 		}
 	}
 
-	/* Detect RTL-SDR and force software clock.
-	 * RTL-SDR reports SOAPY_SDR_HAS_TIME flag but the "timestamps" are actually
-	 * USB buffer byte positions, not nanosecond timestamps. This causes false
-	 * overflow detection. Force software clock for reliable timing. */
+	/* RTL-SDR: the centre correction. (Its time stamps need no exception:
+	 * SoapyRTLSDR up to 0.3.3 counts bytes, twice the samples, which the
+	 * check in soapy_receive() finds and leaves; later ones count samples.) */
 	{
 		char *driver_key = SoapySDRDevice_getDriverKey(inst->sdr);
 		if (driver_key) {
 			if (strcasecmp(driver_key, "RTLSDR") == 0) {
-				LOGP(DSOAPY, LOGL_NOTICE, "RTL-SDR detected: forcing software clock (hardware timestamps unreliable)\n");
-				inst->use_time_stamps = 0;
 				/* the centre correction (rtl_centre.c): the tuner from SoapyRTLSDR's
 				 * hardware key ("R820T", "R828D", ...), the library SoapyRTLSDR loaded,
 				 * the EEPROM strings by the stick's index */
@@ -525,6 +551,11 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 			soapy_close();
 			return -EINVAL;
 		}
+		/* the rate the driver reports (some read the hardware back, some echo
+		 * what was asked): time is counted at it */
+		if (got_rate != rate)
+			LOGP(DSOAPY, LOGL_INFO, "RX rate %.6f Hz (asked %.0f)\n", got_rate, rate);
+		inst->samplerate = got_rate;
 
 		if (rx_gain) {
 			/* a given gain is a fixed gain: switch automatic gain off, the
@@ -679,6 +710,11 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 			soapy_close();
 			return -EINVAL;
 		}
+		/* the rate the driver reports (some read the hardware back, some echo
+		 * what was asked): time is counted at it */
+		if (got_rate != rate)
+			LOGP(DSOAPY, LOGL_INFO, "TX rate %.6f Hz (asked %.0f)\n", got_rate, rate);
+		inst->samplerate = got_rate;
 
 		if (tx_gain) {
 			/* set gain */
@@ -873,15 +909,12 @@ int soapy_set_rx_rate(double rate, double bandwidth)
 	}
 	if (bandwidth > 0.0 && SoapySDRDevice_setBandwidth(inst->sdr, SOAPY_SDR_RX, 0, bandwidth) != 0)
 		LOGP(DSOAPY, LOGL_NOTICE, "Failed to set RX bandwidth to %.0f Hz\n", bandwidth);
-	inst->samplerate = rate;
+	inst->samplerate = (got_rate > 0.0 && fabs(got_rate - rate) <= 1.0) ? got_rate : rate;
 	inst->rx_valid = 0;
 	inst->rx_gap = 0;
-	/* as at the open: time stamps only for an integer ns per sample */
-	if (inst->use_time_stamps && (1000000000LL % (long long)rate)) {
-		LOGP(DSOAPY, LOGL_NOTICE, "Sample rate %.0f does not map to integer ns/sample; disabling hardware timestamp arithmetic and using software timing.\n", rate);
-		inst->use_time_stamps = 0;
-	}
-	inst->Ns_per_sample = 1000000000LL / (long long)rate;
+	/* time stamps checked again at the new rate */
+	if (inst->hw_time > 0)
+		inst->hw_time = 0;
 	if (bandwidth > 0.0)
 		inst->rtl.bw = bandwidth;
 	soapy_rtl_update(inst);
@@ -1025,8 +1058,8 @@ int soapy_send(float *buff, int num)
 		return 0;
 
 	if (!send_logged) {
-		LOGP(DSOAPY, LOGL_NOTICE, "SOAPY_SEND: num=%d samplerate=%.0f Ns_per_sample=%lld\n",
-		     num, soapy_tx_inst->samplerate, soapy_tx_inst->Ns_per_sample);
+		LOGP(DSOAPY, LOGL_NOTICE, "SOAPY_SEND: num=%d samplerate=%.6f%s\n",
+		     num, soapy_tx_inst->samplerate, (soapy_tx_inst->use_time_stamps && soapy_rx_inst && soapy_rx_inst->hw_time > 0) ? ", timed (the device's clock)" : "");
 		send_logged = 1;
 	}
 
@@ -1041,7 +1074,7 @@ int soapy_send(float *buff, int num)
 		/* write TX stream */
 		buffs_ptr[0] = buff;
 		/* In split mode, don't use hardware timestamps - we use software clock */
-		if (soapy_tx_inst->use_time_stamps && !split_mode)
+		if (soapy_tx_inst->use_time_stamps && !split_mode && soapy_rx_inst && soapy_rx_inst->hw_time > 0)
 			flags |= SOAPY_SDR_HAS_TIME;
 		count = SoapySDRDevice_writeStream(soapy_tx_inst->sdr, soapy_tx_inst->txStream, buffs_ptr, chunk, &flags, soapy_tx_inst->tx_timeNs, 1000000);
 #if TEST_TX_FAIL
@@ -1071,7 +1104,7 @@ int soapy_send(float *buff, int num)
 			LOGP(DSOAPY, LOGL_ERROR, "SDR TX: tosend() was not called before, please fix!\n");
 		else {
 			pthread_mutex_lock(&soapy_tx_inst->timestamp_mutex);
-			soapy_tx_inst->tx_timeNs += samples_to_ns(soapy_tx_inst, count);
+			tx_time_advance(soapy_tx_inst, count);
 			pthread_mutex_unlock(&soapy_tx_inst->timestamp_mutex);
 		}
 		/* increment transmit counters */
@@ -1087,7 +1120,7 @@ int soapy_send(float *buff, int num)
 	if (num > 0) {
 		if (soapy_tx_inst->tx_valid) {
 			pthread_mutex_lock(&soapy_tx_inst->timestamp_mutex);
-			soapy_tx_inst->tx_timeNs += samples_to_ns(soapy_tx_inst, num);
+			tx_time_advance(soapy_tx_inst, num);
 			pthread_mutex_unlock(&soapy_tx_inst->timestamp_mutex);
 		}
 		soapy_tx_inst->tx_dropped += num;
@@ -1151,7 +1184,7 @@ int soapy_receive(float *buff, int max)
 		/* Check if hardware timestamps are available */
 		int has_hw_time = (flags & SOAPY_SDR_HAS_TIME) != 0;
 		
-		if (split_mode || !soapy_rx_inst->use_time_stamps || !has_hw_time) {
+		if (split_mode || !soapy_rx_inst->use_time_stamps || !has_hw_time || soapy_rx_inst->hw_time < 0) {
 			/* AMPS/UHD-style software timing:
 			 * Keep a monotonic sample-derived RX time in software mode and
 			 * avoid wall-clock overflow inference (too sensitive with USB SDRs). */
@@ -1167,34 +1200,65 @@ int soapy_receive(float *buff, int max)
 
 			if (!soapy_rx_inst->rx_valid) {
 				soapy_rx_inst->rx_timeNs = 0;
+				soapy_rx_inst->rx_tick = 0;
+				soapy_rx_inst->time_base = 0;
 				soapy_rx_inst->rx_valid = 1;
-				LOGP(DSOAPY, LOGL_NOTICE, "RX INIT (software clock): count=%d Ns_per_sample=%lld samplerate=%.0f\n",
-				     count, soapy_rx_inst->Ns_per_sample, soapy_rx_inst->samplerate);
+				LOGP(DSOAPY, LOGL_NOTICE, "RX INIT (software clock): count=%d samplerate=%.6f\n",
+				     count, soapy_rx_inst->samplerate);
 			}
 
-			soapy_rx_inst->rx_timeNs += samples_to_ns(soapy_rx_inst, count);
+			soapy_rx_inst->rx_tick += count;
+			soapy_rx_inst->rx_timeNs = soapy_rx_inst->time_base + ticks_ns(soapy_rx_inst, soapy_rx_inst->rx_tick);
 			sdr_status_hw_rx_accumulate(buff, count);
 			return count;
 		}
 		/* else: use hardware timeNs from device */
 		
-		/* process RX time stamp */
-		if (!soapy_rx_inst->rx_valid) {
-			soapy_rx_inst->rx_timeNs = timeNs;
-			soapy_rx_inst->rx_valid = 1;
-			LOGP(DSOAPY, LOGL_NOTICE, "RX INIT: first_timeNs=%lld count=%d Ns_per_sample=%lld samplerate=%.0f\n",
-			     timeNs, count, soapy_rx_inst->Ns_per_sample, soapy_rx_inst->samplerate);
-		}
+		/* process RX time stamp: in samples since the first one */
 		pthread_mutex_lock(&soapy_rx_inst->timestamp_mutex);
-		long long expected_advance = samples_to_ns(soapy_rx_inst, count);
-		/* Gap in whole samples: per-chunk ns rounding gives small
-		 * mismatches that are not lost samples. */
-		long long lost = llround((double)(timeNs - soapy_rx_inst->rx_timeNs) * soapy_rx_inst->samplerate / 1e9);
-		if (lost != 0) {
+		if (!soapy_rx_inst->rx_valid) {
+			soapy_rx_inst->time_base = timeNs;
+			soapy_rx_inst->rx_tick = 0;
+			soapy_rx_inst->rx_valid = 1;
+			soapy_rx_inst->hw_reads = soapy_rx_inst->hw_match = 0;
+			LOGP(DSOAPY, LOGL_INFO, "RX INIT: first_timeNs=%lld count=%d samplerate=%.6f\n",
+			     timeNs, count, soapy_rx_inst->samplerate);
+		}
+		long long dev = ns_ticks(soapy_rx_inst, timeNs - soapy_rx_inst->time_base);
+		long long lost = dev - soapy_rx_inst->rx_tick;
+
+		if (soapy_rx_inst->hw_time == 0) {
+			/* Do the driver's time stamps follow the samples read? (A
+			 * driver may count something else, e.g. bytes, or report a
+			 * time that does not move.) Checked over the first reads. */
+			soapy_rx_inst->hw_reads++;
+			if (llabs(lost) <= 1)
+				soapy_rx_inst->hw_match++;
+			if (soapy_rx_inst->hw_reads >= HW_CHECK_READS) {
+				if (soapy_rx_inst->hw_match >= HW_CHECK_OK) {
+					soapy_rx_inst->hw_time = 1;
+					LOGP(DSOAPY, LOGL_NOTICE, "SDR RX: the driver's time stamps follow the samples (%d of %d reads): used, at %.6f S/s\n",
+					     soapy_rx_inst->hw_match, soapy_rx_inst->hw_reads, soapy_rx_inst->samplerate);
+				} else {
+					soapy_rx_inst->hw_time = -1;
+					soapy_rx_inst->use_time_stamps = 0;
+					if (soapy_tx_inst == soapy_rx_inst)
+						soapy_tx_inst->tx_valid = 0;
+					LOGP(DSOAPY, LOGL_NOTICE, "SDR RX: the driver's time stamps do not follow the samples (%d of %d reads, the last %lld samples off): not used, the samples counted instead\n",
+					     soapy_rx_inst->hw_match, soapy_rx_inst->hw_reads, lost);
+					pthread_mutex_unlock(&soapy_rx_inst->timestamp_mutex);
+					init_software_clock(soapy_rx_inst);
+					soapy_rx_inst->rx_tick = count;
+					soapy_rx_inst->time_base = 0;
+					soapy_rx_inst->rx_timeNs = ticks_ns(soapy_rx_inst, count);
+					sdr_status_hw_rx_accumulate(buff, count);
+					return count;
+				}
+			}
+		} else if (lost != 0) {
 			if (rx_debug_count < 20) {
-				LOGP(DSOAPY, LOGL_ERROR, "SDR RX overflow: expected=%lld actual=%lld diff=%lld (%lld samples) count=%d expected_adv=%lld Ns_per_sample=%lld\n",
-				     soapy_rx_inst->rx_timeNs, timeNs, timeNs - soapy_rx_inst->rx_timeNs, lost, count,
-				     expected_advance, soapy_rx_inst->Ns_per_sample);
+				LOGP(DSOAPY, LOGL_ERROR, "SDR RX overflow: %lld samples (time stamp %lld ns, expected %lld)\n",
+				     lost, timeNs, soapy_rx_inst->time_base + ticks_ns(soapy_rx_inst, soapy_rx_inst->rx_tick));
 				rx_debug_count++;
 			}
 			sdr_rx_overflow = 1;
@@ -1203,7 +1267,8 @@ int soapy_receive(float *buff, int max)
 			if (lost > 0 && lost <= (long long)soapy_rx_inst->samplerate * 10)
 				soapy_rx_inst->rx_gap += lost;
 		}
-		soapy_rx_inst->rx_timeNs = timeNs + expected_advance;
+		soapy_rx_inst->rx_tick = dev + count;
+		soapy_rx_inst->rx_timeNs = soapy_rx_inst->time_base + ticks_ns(soapy_rx_inst, soapy_rx_inst->rx_tick);
 		pthread_mutex_unlock(&soapy_rx_inst->timestamp_mutex);
 
 		/* Raw RX sample diagnostics via status objects */
@@ -1211,6 +1276,35 @@ int soapy_receive(float *buff, int max)
 	}
 
 	return count;
+}
+
+/* The device time (s) of the next TX sample, timed TX on the driver's time
+ * stamps only: 0, or -1 */
+int soapy_tx_dev_next(double *t)
+{
+	soapy_instance_t *tx = soapy_tx_inst, *rx = soapy_rx_inst;
+
+	if (!tx || !rx || tx != rx || !tx->txStream || !tx->use_time_stamps || rx->hw_time <= 0 || !tx->tx_valid
+	 || (sdr_config && sdr_config->split_mode))
+		return -1;
+	pthread_mutex_lock(&tx->timestamp_mutex);
+	*t = tx->tx_timeNs / 1e9;
+	pthread_mutex_unlock(&tx->timestamp_mutex);
+	return 0;
+}
+
+/* The device time (s) of the next RX sample (after the last read), when the
+ * driver's time stamps are used: 0, or -1 */
+int soapy_rx_dev_next(double *t)
+{
+	soapy_instance_t *rx = soapy_rx_inst;
+
+	if (!rx || !rx->rxStream || !rx->use_time_stamps || rx->hw_time <= 0 || !rx->rx_valid || rx->software_clock)
+		return -1;
+	pthread_mutex_lock(&rx->timestamp_mutex);
+	*t = rx->rx_timeNs / 1e9;
+	pthread_mutex_unlock(&rx->timestamp_mutex);
+	return 0;
 }
 
 /* Return and clear the number of RX samples lost before the last packet
@@ -1240,14 +1334,14 @@ int soapy_get_tosend(int buffer_size)
 	/* Split mode with software clock: independent timing based on wall clock.
 	 * 
 	 * tx_time tracks how much time we've "sent" - when we send N samples,
-	 * tx_time advances by N/Ns_per_sample nanoseconds.
+	 * tx_time advances by their time.
 	 * 
 	 * The goal is to keep tx_time ahead of now by buffer_duration.
 	 * tosend = how many samples needed to reach that goal.
 	 */
 	if (sdr_config && sdr_config->split_mode && soapy_tx_inst->software_clock) {
 		long long now_ns = get_software_time_ns(soapy_tx_inst);
-		long long buffer_duration_ns = (long long)buffer_size * soapy_tx_inst->Ns_per_sample;
+		long long buffer_duration_ns = ticks_ns(soapy_tx_inst, buffer_size);
 		long long target_tx_time_ns;
 		static int underrun_count = 0;
 		
@@ -1255,7 +1349,7 @@ int soapy_get_tosend(int buffer_size)
 		 * Set tx_timeNs = now, target is now + buffer_duration.
 		 * This means we need buffer_size samples to reach target. */
 		if (!soapy_tx_inst->tx_valid) {
-			soapy_tx_inst->tx_timeNs = now_ns;
+			tx_time_set(soapy_tx_inst, now_ns, 0);
 			soapy_tx_inst->tx_valid = 1;
 			LOGP(DSOAPY, LOGL_INFO, "SPLIT TX init: now_ns=%lld tx_timeNs=%lld target_headroom=%.3fms\n",
 			     now_ns, now_ns, (double)buffer_duration_ns / 1000000.0);
@@ -1264,10 +1358,10 @@ int soapy_get_tosend(int buffer_size)
 		}
 		
 		/* Target: tx_timeNs should be (now + buffer_duration) ahead.
-		 * tosend = (target - tx_time) / Ns_per_sample
+		 * tosend = the samples of (target - tx_time)
 		 */
 		target_tx_time_ns = now_ns + buffer_duration_ns;
-		tosend = (int)((target_tx_time_ns - soapy_tx_inst->tx_timeNs) / soapy_tx_inst->Ns_per_sample);
+		tosend = (int)ns_ticks(soapy_tx_inst, target_tx_time_ns - soapy_tx_inst->tx_timeNs);
 		
 		if (debug_count++ < 50 || (debug_count % 1000) == 0) {
 			double ahead_ms = (double)(soapy_tx_inst->tx_timeNs - now_ns) / 1000000.0;
@@ -1299,19 +1393,23 @@ int soapy_get_tosend(int buffer_size)
 	/* if no RX time stamp is set, we must wait until we receive a valid time stamp */
 	if (!soapy_rx_inst || !soapy_rx_inst->rx_valid)
 		return 0;
+	/* the driver's time stamps still being checked: TX waits (timed or not
+	 * is decided then; a moment, HW_CHECK_READS reads) */
+	if (soapy_rx_inst->use_time_stamps && !soapy_rx_inst->software_clock && soapy_rx_inst->hw_time == 0)
+		return 0;
 
 	/* RX time stamp is valid the first time, set the TX time stamp in advance */
 	if (!soapy_tx_inst->tx_valid) {
-		soapy_tx_inst->tx_timeNs = soapy_rx_inst->rx_timeNs + buffer_size * soapy_tx_inst->Ns_per_sample;
+		tx_time_set(soapy_tx_inst, soapy_rx_inst->rx_timeNs, buffer_size);
 		soapy_tx_inst->tx_valid = 1;
-		LOGP(DSOAPY, LOGL_DEBUG, "TX init: rx_timeNs=%lld tx_timeNs=%lld Ns_per_sample=%lld buffer_size=%d\n",
-		     soapy_rx_inst->rx_timeNs, soapy_tx_inst->tx_timeNs, soapy_tx_inst->Ns_per_sample, buffer_size);
+		LOGP(DSOAPY, LOGL_DEBUG, "TX init: rx_timeNs=%lld tx_timeNs=%lld buffer_size=%d\n",
+		     soapy_rx_inst->rx_timeNs, soapy_tx_inst->tx_timeNs, buffer_size);
 		return 0;
 	}
 
 	/* we check how advance our transmitted time stamp is */
 	pthread_mutex_lock(&soapy_tx_inst->timestamp_mutex);
-	tosend = buffer_size - (soapy_tx_inst->tx_timeNs - soapy_rx_inst->rx_timeNs) / soapy_tx_inst->Ns_per_sample;
+	tosend = buffer_size - (int)ns_ticks(soapy_tx_inst, soapy_tx_inst->tx_timeNs - soapy_rx_inst->rx_timeNs);
 
 	/* With TX time stamps, a packet stamped in the past is late and the
 	 * device drops it: producing more samples cannot catch up, because
@@ -1323,12 +1421,12 @@ int soapy_get_tosend(int buffer_size)
 	 * behind (> 2x buffer = can't recover). */
 	if (soapy_tx_inst->use_time_stamps && tosend > buffer_size) {
 		LOGP(DSOAPY, LOGL_ERROR, "SDR TX late (%d samples behind), resync.\n", tosend - buffer_size);
-		soapy_tx_inst->tx_timeNs = soapy_rx_inst->rx_timeNs + buffer_size * soapy_tx_inst->Ns_per_sample;
+		tx_time_set(soapy_tx_inst, soapy_rx_inst->rx_timeNs, buffer_size);
 		tosend = buffer_size;
 	} else if (tosend > buffer_size * 2) {
 		LOGP(DSOAPY, LOGL_ERROR, "SDR TX underrun, resync.\n");
 		if (!soapy_tx_inst->use_time_stamps) {
-			soapy_tx_inst->tx_timeNs = soapy_rx_inst->rx_timeNs;
+			tx_time_set(soapy_tx_inst, soapy_rx_inst->rx_timeNs, 0);
 		}
 		tosend = buffer_size;
 	} else if (tosend > buffer_size) {
