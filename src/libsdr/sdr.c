@@ -113,6 +113,8 @@ static volatile int tl_tx_sent;
  * least delay (it only adds), both system clocks read with it: a pair for the
  * clock monitor (sdr_clock_status()), as UHD's RX time stamps give. */
 #define RX_PAIR_WINDOW	1.0	/* s */
+#define SDR_MAX_PHASES	4096	/* the rate resampler's phases at most (live: its design time) */
+
 static int sdr_one_device(void);
 static int rx_pair_w;		/* reads in the window (read thread) */
 static double rx_pair_start, rx_pair_d, rx_pair_dev, rx_pair_raw, rx_pair_sys;
@@ -952,6 +954,22 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 	if (sdr->tx_rate < samplerate || sdr->rx_rate < samplerate) {
 		LOGP(DSDR, LOGL_ERROR, "The SDR sample rate (TX %d, RX %d) must be at least the DSP sample rate %d (-s).\n", sdr->tx_rate, sdr->rx_rate, samplerate);
 		goto error;
+	}
+	/* a live radio: a resampler of many phases takes seconds and a GB to
+	 * design (1083333 against 270833: 5 s, 1.1 GB a direction; osmo-bts
+	 * gave up on osmo-trx meanwhile). Refused, naming a rate that does.
+	 * (osmoconvert, offline, may take its time.) */
+	for (int d = 0; d < 2; d++) {
+		int r = d ? sdr->rx_rate : sdr->tx_rate;
+		int ph = channelizer_phases(r, samplerate);
+
+		if (ph > SDR_MAX_PHASES) {
+			int m = (int)((double)r / samplerate + 0.5);
+
+			LOGP(DSDR, LOGL_ERROR, "%s: the SDR rate %d and the DSP rate %d have no small ratio (the resampler would need %d phases, at most %d): an SDR rate of a whole multiple of the DSP rate (%d) does.\n",
+			     d ? "RX" : "TX", r, samplerate, ph, SDR_MAX_PHASES, (m < 1 ? 1 : m) * samplerate);
+			goto error;
+		}
 	}
 	if (sdr->tx_rate % samplerate)
 		LOGP(DSDR, LOGL_NOTICE, "TX: SDR rate %d is not an integer multiple of the DSP rate %d: rational resampling (an integer multiple is cheaper).\n", sdr->tx_rate, samplerate);
