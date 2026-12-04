@@ -35,13 +35,20 @@
   TX moved 0.2 samples a minute). The loop back searches +-25 ms and tells
   slot and frame (a multiframe). B210 numbers in the commits.
   Open:
-  - [ ] A split of two devices: not run yet (the Pi's RTL over SoapyRemote
-    as RX with the B210 TX; or a B210 with sdr_one_device() forced to 0).
-  - [ ] SoapySDR (driver=uhd) measures -5038 samples (TX before its stamp),
-    where a line from send() can only be late: the frame was picked
-    clearly (the frames next to it 1.3-2.7 % lower) and the startup
-    measurement aligns to -8, but nothing independent has confirmed the
-    frame. Check: a phone registering (a frame off breaks the RACH's FN).
+  - [x] A split of two devices (2026-12-04): B210 TX + an RTL-SDR RX on its
+    own crystal (RX clock +46 ppm against the TX's +40), loop back through
+    the air: 13492, 13502, 13481 samples at 3 restarts (p5..p95 +-20),
+    every reading unique, no underflow, no late, no resync; startup
+    measurement: -16.5 after (UHD TX), +2.5 (SoapySDR TX). The two lines'
+    rates are fitted apart (no same_clock), so it is noisier than one
+    device (+-20 against +-7): a longer rate fit would help.
+  - [ ] SoapySDR (driver=uhd) TX measures -5038 samples (TX before its
+    stamp), where a line from send() should only be late. Consistent: with
+    the RTL as RX -5059, as UHD TX moved 13505 -> 13492 (the RX's own
+    latency), so the frame is not an alias of one receiver; what in the
+    SoapySDR TX path is 18.5 ms off UHD's is not known (send() returning
+    late by that much?). The startup measurement takes it out either way.
+    A phone registering would confirm it end to end.
   - [ ] The send() line's alignment is noisy by about +-10 samples at 4 sps
     (p5..p95), the stamped one +-0.01: a longer window or a slower servo.
   - [ ] SdrDevice at an SDR rate that is no whole multiple of the DSP rate
