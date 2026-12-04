@@ -29,6 +29,9 @@ void sdr_lo_plan(sdr_lo_plan_t *p, int sdr_rate, int given, double offset, int l
  * per direction), a multiplier of 2 taken as 1; above MCRmax / 4 (15.36 MS/s) the decimation is
  * 1 and the AD9361 output is the stream: an LO offset outside it cannot be shifted back */
 int sdr_uhd_lo_fits(double rate);
+/* A driver's LO offset read back: applied (1) when its RF LO is at
+ * frequency + offset (1 kHz) and the total still at frequency (100 Hz) */
+int sdr_lo_offset_applied(double frequency, double offset, double rf, double total);
 
 /* What a device's stream carries (docs/SDR-FRONTENDS.md, "Usable fraction" and "Analog
  * bandwidth"): the first rule that matches - UHD by the API, Soapy by a substring of the device

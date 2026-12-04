@@ -77,6 +77,9 @@ typedef struct soapy_instance {
 	long long		tx_tick;	/* the next TX sample */
 	long long		time_base;	/* ns: the device time of tick 0 (its first RX time stamp) */
 	long long		tx_anchor;	/* ns: tx_timeNs = tx_anchor + the time of tx_tick */
+	SoapySDRKwargs		tune_args;	/* the user's, kept for every retune */
+	size_t			channel;
+	double			lo_off[2];	/* the LO offset per direction (SOAPY_SDR_TX, _RX), 0 when not applied */
 	int			use_time_stamps;
 	int			hw_time;	/* the driver's RX time stamps: 0 being checked, 1 follow the
 						 * samples (used), -1 do not (software clock) */
@@ -294,12 +297,24 @@ static int has_tuning_stage(SoapySDRDevice *sdr, int direction, size_t channel)
 	return found;
 }
 
-static void check_lo_offset(SoapySDRDevice *sdr, int direction, size_t channel, double frequency, double lo_offset)
+/* the directions whose LO offset was asked but not applied (1 TX, 2 RX) */
+static int soapy_lo_dropped_mask;
+
+int soapy_lo_dropped(void)
+{
+	return soapy_lo_dropped_mask;
+}
+
+void soapy_lo_dropped_clear(void)
+{
+	soapy_lo_dropped_mask = 0;
+}
+
+static void log_components(SoapySDRDevice *sdr, int direction, size_t channel, double frequency)
 {
 	const char *dir = (direction == SOAPY_SDR_RX) ? "RX" : "TX";
 	char **names, list[256] = "";
 	size_t length = 0, i;
-	double rf;
 
 	names = SoapySDRDevice_listFrequencies(sdr, direction, channel, &length);
 	for (i = 0; i < length; i++) {
@@ -309,19 +324,81 @@ static void check_lo_offset(SoapySDRDevice *sdr, int direction, size_t channel, 
 	}
 	SoapySDRStrings_clear(&names, length);
 	LOGP(DSOAPY, LOGL_INFO, "%s frequency %.0f Hz, components: %s\n", dir, frequency, list[0] ? list : "(none listed)");
-	if (lo_offset == 0.0)
-		return;
-	rf = SoapySDRDevice_getFrequencyComponent(sdr, direction, channel, "RF");
-	/* applied: the RF LO moved by the offset and the total is still on frequency (checked by the caller) */
-	if (fabs(rf - (frequency + lo_offset)) < 1000.0 && has_tuning_stage(sdr, direction, channel))
-		LOGP(DSOAPY, LOGL_INFO, "%s LO offset %.0f Hz applied by the device (RF at %.0f Hz): its DC spike is outside our band.\n", dir, lo_offset, rf);
-	else
-		LOGP(DSOAPY, LOGL_NOTICE, "%s LO offset %.0f Hz accepted but NOT applied by the driver (RF at %.0f Hz, wanted %.0f Hz): the DC spike stays at the center frequency, our channel placement keeps it off the channels.\n", dir, lo_offset, rf, frequency + lo_offset);
+}
+
+static int soapy_set_freq(soapy_instance_t *inst, int direction, double frequency, double offset)
+{
+	SoapySDRKwargs args;
+	size_t i;
+	int rc;
+
+	memset(&args, 0, sizeof(args));
+	for (i = 0; i < inst->tune_args.size; i++)
+		SoapySDRKwargs_set(&args, inst->tune_args.keys[i], inst->tune_args.vals[i]);
+	if (offset != 0.0) {
+		char val[32];
+
+		snprintf(val, sizeof(val), "%.0f", offset);
+		SoapySDRKwargs_set(&args, "OFFSET", val);
+	}
+	rc = SoapySDRDevice_setFrequency(inst->sdr, direction, inst->channel, frequency, &args);
+	SoapySDRKwargs_clear(&args);
+	return rc;
+}
+
+/* Tune one direction, with its LO offset if the device applies it: the
+ * driver gets OFFSET (the standard tune arg), and the offset counts as
+ * applied only when the components read back so (sdr_lo_offset_applied():
+ * the RF LO moved by it, the total on frequency). Otherwise it is tuned
+ * again without (the LO on the carrier, its DC at the centre), the offset
+ * is 0 from then on, and soapy_lo_dropped() says so. 0, or -errno. */
+static int soapy_tune(soapy_instance_t *inst, int direction, double frequency)
+{
+	const char *dir = (direction == SOAPY_SDR_RX) ? "RX" : "TX";
+	double *off = &inst->lo_off[direction == SOAPY_SDR_RX];
+	double got;
+
+	if (*off != 0.0 && !has_tuning_stage(inst->sdr, direction, inst->channel)) {
+		/* Without a stage after the RF LO, SoapySDR puts the offset's
+		 * remainder into the next component: an RTL-SDR got RF 1 MHz off
+		 * and CORR (its PPM correction) = 1000000, "PLL not locked". */
+		LOGP(DSOAPY, LOGL_NOTICE, "%s: the device has no tuning stage after its RF LO: LO offset %.0f Hz not used, its DC at the centre\n", dir, *off);
+		*off = 0.0;
+		soapy_lo_dropped_mask |= (direction == SOAPY_SDR_RX) ? 2 : 1;
+	}
+	if (soapy_set_freq(inst, direction, frequency, *off) != 0) {
+		LOGP(DSOAPY, LOGL_ERROR, "Failed to set %s frequency to %.0f Hz\n", dir, frequency);
+		return -EIO;
+	}
+	if (*off != 0.0) {
+		double rf = SoapySDRDevice_getFrequencyComponent(inst->sdr, direction, inst->channel, "RF");
+		double total = SoapySDRDevice_getFrequency(inst->sdr, direction, inst->channel);
+
+		if (sdr_lo_offset_applied(frequency, *off, rf, total)) {
+			LOGP(DSOAPY, LOGL_INFO, "%s LO offset %.0f Hz applied by the device (RF at %.0f Hz, the total %.0f Hz)\n", dir, *off, rf, total);
+		} else {
+			LOGP(DSOAPY, LOGL_NOTICE, "%s LO offset %.0f Hz not applied by the driver (RF at %.0f Hz, the total %.0f Hz; wanted %.0f and %.0f): tuned without it, its DC at the centre\n",
+			     dir, *off, rf, total, frequency + *off, frequency);
+			*off = 0.0;
+			soapy_lo_dropped_mask |= (direction == SOAPY_SDR_RX) ? 2 : 1;
+			if (soapy_set_freq(inst, direction, frequency, 0.0) != 0) {
+				LOGP(DSOAPY, LOGL_ERROR, "Failed to set %s frequency to %.0f Hz\n", dir, frequency);
+				return -EIO;
+			}
+		}
+	}
+	got = SoapySDRDevice_getFrequency(inst->sdr, direction, inst->channel);
+	if (readback_off(direction == SOAPY_SDR_RX ? "RX frequency" : "TX frequency", got, frequency, 100.0)) {
+		LOGP(DSOAPY, LOGL_ERROR, "Given %s frequency %.0f Hz is not supported, got %.0f Hz\n", dir, frequency, got);
+		return -EINVAL;
+	}
+	log_components(inst->sdr, direction, inst->channel, frequency);
+	return 0;
 }
 
 int soapy_open(size_t channel, const char *_device_args, const char *_stream_args, const char *_tune_args, const char *tx_antenna, const char *rx_antenna, const char *clock_source, double tx_frequency, double rx_frequency, double lo_offset, double rate, double tx_gain, double rx_gain, double bandwidth, int timestamps)
 {
-	double got_frequency, got_rate, got_gain, got_bandwidth;
+	double got_rate, got_gain, got_bandwidth;
 	const char *got_antenna, *got_clock;
 	size_t num_channels;
 	SoapySDRKwargs device_args;
@@ -396,27 +473,11 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 		return -EIO;
 	}
 
-	/* LO offset: only for a device with a tuning stage after the RF LO (BB, DSP, NCO, ...). Without one,
-	 * SoapySDR puts the rest of the offset into the next component: an RTL-SDR got RF 1 MHz off and
-	 * CORR (its PPM correction) = 1000000, "PLL not locked", no reception. Then we tune plainly; the DC
-	 * spike stays at the center frequency, which our channel placement keeps off the channels. */
-	if (lo_offset) {
-		int ok = 1;
-
-		if (rx_frequency && !has_tuning_stage(inst->sdr, SOAPY_SDR_RX, channel))
-			ok = 0;
-		if (tx_frequency && !has_tuning_stage(inst->sdr, SOAPY_SDR_TX, channel))
-			ok = 0;
-		if (ok) {
-			char val[32];
-			snprintf(val, sizeof(val), "%.0f", lo_offset);
-			val[sizeof(val) - 1] = '\0';
-			SoapySDRKwargs_set(&tune_args, "OFFSET", val);
-		} else {
-			LOGP(DSOAPY, LOGL_NOTICE, "The device has no tuning stage after its RF LO: LO offset %.0f Hz not used. Its DC spike stays at the center frequency, our channel placement keeps it off the channels.\n", lo_offset);
-			lo_offset = 0.0;
-		}
-	}
+	/* the tune args kept for retunes; the LO offset per direction (soapy_tune()) */
+	inst->tune_args = tune_args;
+	inst->channel = channel;
+	inst->lo_off[0] = tx_frequency ? lo_offset : 0.0;
+	inst->lo_off[1] = rx_frequency ? lo_offset : 0.0;
 
 	/* RTL-SDR: the centre correction. (Its time stamps need no exception:
 	 * SoapyRTLSDR up to 0.3.3 counts bytes, twice the samples, which the
@@ -618,22 +679,12 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 			rx_frequency += 1.0;
 
 		/* set frequency */
-		if (SoapySDRDevice_setFrequency(inst->sdr, SOAPY_SDR_RX, channel, rx_frequency, &tune_args) != 0) {
-			LOGP(DSOAPY, LOGL_ERROR, "Failed to set RX frequency to %.0f Hz\n", rx_frequency);
+		rc = soapy_tune(inst, SOAPY_SDR_RX, rx_frequency);
+		if (rc) {
 			assign_instance_for_cleanup(inst, tx_frequency, rx_frequency);
 			soapy_close();
-			return -EIO;
+			return rc;
 		}
-
-		/* see what frequency actually is */
-		got_frequency = SoapySDRDevice_getFrequency(inst->sdr, SOAPY_SDR_RX, channel);
-		if (readback_off("RX frequency", got_frequency, rx_frequency, 100.0)) {
-			LOGP(DSOAPY, LOGL_ERROR, "Given RX frequency %.0f Hz is not supported, try %.0f Hz\n", rx_frequency, got_frequency);
-			assign_instance_for_cleanup(inst, tx_frequency, rx_frequency);
-			soapy_close();
-			return -EINVAL;
-		}
-		check_lo_offset(inst->sdr, SOAPY_SDR_RX, channel, rx_frequency, lo_offset);
 
 		/* set bandwidth */
 		if (bandwidth > 0.0) {
@@ -767,22 +818,12 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 		}
 
 		/* set frequency */
-		if (SoapySDRDevice_setFrequency(inst->sdr, SOAPY_SDR_TX, channel, tx_frequency, &tune_args) != 0) {
-			LOGP(DSOAPY, LOGL_ERROR, "Failed to set TX frequency to %.0f Hz\n", tx_frequency);
+		rc = soapy_tune(inst, SOAPY_SDR_TX, tx_frequency);
+		if (rc) {
 			assign_instance_for_cleanup(inst, tx_frequency, rx_frequency);
 			soapy_close();
-			return -EIO;
+			return rc;
 		}
-
-		/* see what frequency actually is */
-		got_frequency = SoapySDRDevice_getFrequency(inst->sdr, SOAPY_SDR_TX, channel);
-		if (readback_off("TX frequency", got_frequency, tx_frequency, 100.0)) {
-			LOGP(DSOAPY, LOGL_ERROR, "Given TX frequency %.0f Hz is not supported, try %.0f Hz\n", tx_frequency, got_frequency);
-			assign_instance_for_cleanup(inst, tx_frequency, rx_frequency);
-			soapy_close();
-			return -EINVAL;
-		}
-		check_lo_offset(inst->sdr, SOAPY_SDR_TX, channel, tx_frequency, lo_offset);
 
 		/* set bandwidth */
 		if (bandwidth > 0.0) {
@@ -902,6 +943,7 @@ void soapy_close(void)
 			soapy_tx_inst->sdr = NULL;
 			pthread_mutex_destroy(&soapy_tx_inst->timestamp_mutex);
 		}
+		SoapySDRKwargs_clear(&soapy_tx_inst->tune_args);
 		free(soapy_tx_inst);
 	}
 	if (soapy_rx_inst && soapy_rx_inst != soapy_tx_inst) {
@@ -916,6 +958,7 @@ void soapy_close(void)
 			soapy_rx_inst->sdr = NULL;
 			pthread_mutex_destroy(&soapy_rx_inst->timestamp_mutex);
 		}
+		SoapySDRKwargs_clear(&soapy_rx_inst->tune_args);
 		free(soapy_rx_inst);
 	}
 	soapy_tx_inst = soapy_rx_inst = NULL;
@@ -962,9 +1005,9 @@ int soapy_set_rx_rate(double rate, double bandwidth)
 int soapy_set_rx_frequency(double frequency)
 {
 	soapy_instance_t *inst = soapy_rx_inst;
-	SoapySDRKwargs tune_args;
 	double got_frequency;
 	double corrected;
+	int rc;
 
 	if (!inst || !inst->sdr) {
 		LOGP(DSOAPY, LOGL_ERROR, "Cannot set frequency: no device open\n");
@@ -976,18 +1019,11 @@ int soapy_set_rx_frequency(double frequency)
 	if (inst->ppm_manual_rx != 0.0)
 		corrected = frequency * (1.0 + inst->ppm_manual_rx / 1e6);
 
-	memset(&tune_args, 0, sizeof(tune_args));
-
-	if (SoapySDRDevice_setFrequency(inst->sdr, SOAPY_SDR_RX, 0, corrected, &tune_args) != 0) {
-		LOGP(DSOAPY, LOGL_ERROR, "Failed to set RX frequency to %.0f Hz\n", frequency);
-		return -EIO;
-	}
-
-	got_frequency = SoapySDRDevice_getFrequency(inst->sdr, SOAPY_SDR_RX, 0);
-	if (readback_off("frequency (retune)", got_frequency, corrected, 100.0)) {
-		LOGP(DSOAPY, LOGL_ERROR, "Given RX frequency %.0f Hz is not supported, got %.0f Hz\n", frequency, got_frequency);
-		return -EINVAL;
-	}
+	/* with the tune args and the LO offset of the open */
+	rc = soapy_tune(inst, SOAPY_SDR_RX, corrected);
+	if (rc)
+		return rc;
+	got_frequency = SoapySDRDevice_getFrequency(inst->sdr, SOAPY_SDR_RX, inst->channel);
 	inst->rtl.freq = corrected;
 	soapy_rtl_update(inst);
 
@@ -998,9 +1034,9 @@ int soapy_set_rx_frequency(double frequency)
 int soapy_set_tx_frequency(double frequency)
 {
 	soapy_instance_t *inst = soapy_tx_inst;
-	SoapySDRKwargs tune_args;
 	double got_frequency;
 	double corrected;
+	int rc;
 
 	if (!inst || !inst->sdr) {
 		LOGP(DSOAPY, LOGL_ERROR, "Cannot set TX frequency: no device open\n");
@@ -1012,18 +1048,11 @@ int soapy_set_tx_frequency(double frequency)
 	if (inst->ppm_manual_tx != 0.0)
 		corrected = frequency * (1.0 + inst->ppm_manual_tx / 1e6);
 
-	memset(&tune_args, 0, sizeof(tune_args));
-
-	if (SoapySDRDevice_setFrequency(inst->sdr, SOAPY_SDR_TX, 0, corrected, &tune_args) != 0) {
-		LOGP(DSOAPY, LOGL_ERROR, "Failed to set TX frequency to %.0f Hz\n", frequency);
-		return -EIO;
-	}
-
-	got_frequency = SoapySDRDevice_getFrequency(inst->sdr, SOAPY_SDR_TX, 0);
-	if (readback_off("frequency (retune)", got_frequency, corrected, 100.0)) {
-		LOGP(DSOAPY, LOGL_ERROR, "Given TX frequency %.0f Hz is not supported, got %.0f Hz\n", frequency, got_frequency);
-		return -EINVAL;
-	}
+	/* with the tune args and the LO offset of the open */
+	rc = soapy_tune(inst, SOAPY_SDR_TX, corrected);
+	if (rc)
+		return rc;
+	got_frequency = SoapySDRDevice_getFrequency(inst->sdr, SOAPY_SDR_TX, inst->channel);
 
 	LOGP(DSOAPY, LOGL_INFO, "TX frequency set to %.0f Hz\n", got_frequency);
 	return 0;

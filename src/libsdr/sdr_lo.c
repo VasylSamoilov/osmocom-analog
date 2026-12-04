@@ -46,6 +46,13 @@ int sdr_uhd_lo_fits(double rate)
 	return rate * 4.0 <= UHD_MCR_MAX + 0.5;
 }
 
+int sdr_lo_offset_applied(double frequency, double offset, double rf, double total)
+{
+	if (!isfinite(rf) || !isfinite(total))
+		return 0;
+	return fabs(rf - (frequency + offset)) < 1000.0 && fabs(total - frequency) <= 100.0;
+}
+
 void sdr_lo_plan(sdr_lo_plan_t *p, int sdr_rate, int given, double offset, int lo_applies, int no_lo, int band_rate, int lo_fits, double usable_half)
 {
 	p->lo_offset = 0.0;
