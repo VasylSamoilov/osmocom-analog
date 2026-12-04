@@ -9,6 +9,10 @@ These are the configurations that ran (2026-12):
 | `osmo-trx-sdr-b210.cfg` | An Ettus B210 through libsdr (UHD for RX and TX: the TX timeline comes from the device clock). 4 sps. Add `--sdr-device-args serial=...` for one device of several. |
 | `osmo-trx-sdr-iq-files.cfg` | No hardware: RX from an IQ file, looped (`rx.cf32`, complex float32 at 1083333 S/s, centred on the uplink), TX into `tx.cf32`. |
 
+**A device without TX time stamps needs `--trx-startup-measure`** (or a measured `--trx-timing-adj`): UHD with `--sdr-timestamps 0`, SoapySDR at a GSM rate (its time stamps need a whole number of ns per sample), a Pluto, any split of two devices. libsdr then paces TX by the device's send() and knows when it goes on air only up to the device's buffer, a fixed delay it cannot read: 12.5 ms on a B210 (13505 samples at 4 sps, the same at every start). Only a loop back measures it; without one the TX is that far off the RX. The RX must hear our TX for it (an antenna near, or a cable with an attenuator). UHD with time stamps (the default) is exact without it.
+
+At 1 sps the SDR rate should be a whole multiple of the DSP rate (270833 S/s: 1083332, not 1083333): a rational resampler between them stalled osmo-trx's clock on a B210.
+
 osmo-trx-sdr is built from osmo-trx with `./configure --with-libsdr=<a built osmocom-analog tree>`; in this tree `contrib/osmo-trx/build.sh` does it from the subtree `contrib/osmo-trx/osmo-trx` (after osmocom-analog's own build). The VTY (4237) and CTRL (4236) ports are osmo-trx's defaults: a second osmo-trx on the same host needs its own (`line vty` / `bind 127.0.0.1 <port>`, `ctrl` / `bind 127.0.0.1 <port>`) and its own `base-port`. The libsdr device options go on the `dev-args` line, together with the device's own options:
 
 | option | what |

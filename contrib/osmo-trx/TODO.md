@@ -26,7 +26,30 @@
   true, -0.67 Hz, confirmed (before: 1 true, 4 false, -13551 Hz, not
   confirmed); over-the-air and 1 sps recordings unchanged. Live B210 against
   real towers: 5 confirmed (255-01, 255-03) agree at +4.398 ppm (spread 0.007).
-- [ ] UHD / SoapySDR TX timeline (sdr_tx_timeline() is -ENOTSUP there).
+- [x] UHD / SoapySDR TX timeline (2026-12-04): UHD stamped from the device
+  clock; every UHD/SoapySDR TX paced by send() (no time stamps, splits)
+  from when the sends return (late only, the device's buffer a fixed delay,
+  restarted on an underflow; sdr_timeline_t same_clock, delay_unknown).
+  Unstamped UHD is paced by send() now (it ran dry ~80/s). UHD time stamps
+  at the rate the device runs (a B210 runs 0.003 ppm under 1083333: stamped
+  TX moved 0.2 samples a minute). The loop back searches +-25 ms and tells
+  slot and frame (a multiframe). B210 numbers in the commits.
+  Open:
+  - [ ] A split of two devices: not run yet (the Pi's RTL over SoapyRemote
+    as RX with the B210 TX; or a B210 with sdr_one_device() forced to 0).
+  - [ ] SoapySDR (driver=uhd) measures -5038 samples (TX before its stamp),
+    where a line from send() can only be late: the frame was picked
+    clearly (the frames next to it 1.3-2.7 % lower) and the startup
+    measurement aligns to -8, but nothing independent has confirmed the
+    frame. Check: a phone registering (a frame off breaks the RACH's FN).
+  - [ ] The send() line's alignment is noisy by about +-10 samples at 4 sps
+    (p5..p95), the stamped one +-0.01: a longer window or a slower servo.
+  - [ ] SdrDevice at an SDR rate that is no whole multiple of the DSP rate
+    (B210 1083333 at 1 sps): osmo-trx's clock stops within seconds.
+  - [ ] Channel mode with unstamped UHD (paced by send() now): one analog
+    program run, underflows and latency checked.
+  - [ ] cnetz -M on a B210: its "Clock: RX=" sign against the clock
+    monitor's (which recommends -S).
 - [ ] libsdr log categories registered with osmo-trx's logging.
 - [ ] RX gain / TX power from osmo-trx at run time.
 - [ ] **Persistent calibration can hurt operations.** libsdr loads
