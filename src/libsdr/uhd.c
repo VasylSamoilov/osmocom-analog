@@ -1729,12 +1729,15 @@ int uhd_send(float *buff, int num)
 	return sent;
 }
 
-/* TX has no device time reference (TX-only or split mode). The host clock
- * must not pace TX then: it drifts against the USRP sample clock and drains
- * the device FIFO. Pacing is done by send() backpressure instead. */
+/* TX has no device time reference (TX-only or split mode), or is sent
+ * without time stamps (--sdr-timestamps 0, or the RX has none). The host
+ * clock, or the RX count, must not pace TX then: the device plays each
+ * sample as it comes, so TX counted ahead of it is not ahead in the device,
+ * which runs dry (underflows, each one moves TX later). Pacing is done by
+ * send() backpressure instead: the device's buffer stays full. */
 int uhd_tx_device_paced(void)
 {
-	return uhd_tx_inst && uhd_tx_inst->tx_streamer && uhd_tx_inst->software_clock;
+	return uhd_tx_inst && uhd_tx_inst->tx_streamer && (uhd_tx_inst->software_clock || !uhd_tx_inst->tx_timestamps);
 }
 
 /* Collect pending TX async events without blocking, add them to the counters. */

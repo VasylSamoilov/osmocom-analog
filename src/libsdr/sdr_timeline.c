@@ -184,6 +184,19 @@ void sdr_tl_feed(sdr_tl_t *tl, double n, double raw)
 	pthread_mutex_unlock(&tl->lock);
 }
 
+void sdr_tl_restart(sdr_tl_t *tl)
+{
+	if (tl->nominal == 0.0)
+		return;
+	pthread_mutex_lock(&tl->lock);
+	tl->np = 0;
+	tl->head = 0;
+	tl->have_last = 0;
+	tl->w_count = 0;
+	tl->line.resets++;
+	pthread_mutex_unlock(&tl->lock);
+}
+
 int sdr_tl_get(sdr_tl_t *tl, sdr_tl_line_t *line)
 {
 	if (tl->nominal == 0.0)

@@ -102,6 +102,10 @@ static void *sdr_read_child(void *arg);
  * the host clock (sdr_timeline.h). RX: when each read returns (late only). TX:
  * after each send, what the driver still holds, if it can tell. */
 static sdr_tl_t tl_rx, tl_tx;
+/* TX paced by a blocking send() and the device cannot say what it holds
+ * (UHD and SoapySDR without TX time stamps, any split): when each send
+ * returns, late only as RX; a TX underflow starts it again */
+static volatile int tl_tx_sent;
 #define TL_RX_WINDOW	0.25	/* s */
 #define TL_TX_WINDOW	0.1
 #define TL_RX_JUMP	2e-3	/* as RXCLK_JUMP_S */
@@ -2058,6 +2062,7 @@ static void *sdr_write_child(void *arg)
 	double tl_count = 0.0;	/* SDR rate samples sent */
 
 	sdr_tl_init(&tl_tx, sdr->tx_rate, 0, TL_TX_WINDOW, TL_TX_JUMP, 0.0);
+	tl_tx_sent = 0;
 
 	/* Device TX event counters and send() drain rate */
 	unsigned long ev_underflow = 0, ev_seq_error = 0, ev_time_error = 0;
@@ -2243,6 +2248,16 @@ send_it:
 
 			if (queued >= 0)
 				sdr_tl_feed(&tl_tx, tl_count - queued, sdr_tl_raw_now());
+			else if (sdr_tx_device_paced() && !(tx_driver == 8 && sdr_file_fast())) {
+				/* the device took them: those it still holds (its
+				 * buffer, a constant) on the air no earlier */
+				if (!tl_tx_sent) {
+					sdr_tl_init(&tl_tx, sdr->tx_rate, 1, TL_TX_WINDOW, TL_RX_JUMP, TL_RX_SETTLE);
+					tl_tx_sent = 1;
+					LOGP(DSDR, LOGL_INFO, "SDR TX timeline: from the blocking send() (the device's buffer a fixed delay in it)\n");
+				}
+				sdr_tl_feed(&tl_tx, tl_count, sdr_tl_raw_now());
+			}
 		}
 #ifdef HAVE_UHD
 		if (tx_driver == 1) {
@@ -2253,6 +2268,8 @@ send_it:
 				__sync_synchronize();
 				tx_dev0_valid = 1;
 			}
+			else
+				tx_dev0_valid = 0;	/* time stamps off since: no device clock line */
 		}
 #endif
 
@@ -2278,6 +2295,9 @@ send_it:
 					soapy_tx_poll_events(&u, &sq, &te);
 #endif
 				ev_underflow += u;
+				/* the device ran dry and went on later: the samples after it are late by as much, unseen */
+				if (u && tl_tx_sent)
+					sdr_tl_restart(&tl_tx);
 				ev_seq_error += sq;
 				ev_time_error += te;
 			}
@@ -3853,6 +3873,12 @@ static double band_tx_delay(sdr_t *sdr)
 	return d;
 }
 
+/* RX and TX on one device: one oscillator clocks both */
+static int sdr_one_device(void)
+{
+	return tx_driver && tx_driver == rx_driver && !(sdr_config && sdr_config->split_mode);
+}
+
 int sdr_rx_timeline(void *inst, sdr_timeline_t *tl)
 {
 	sdr_t *sdr = (sdr_t *)inst;
@@ -3870,6 +3896,8 @@ int sdr_rx_timeline(void *inst, sdr_timeline_t *tl)
 	tl->rate = l.rate * ratio;
 	tl->points = l.points;
 	tl->resets = l.resets;
+	tl->same_clock = sdr_one_device();
+	tl->delay_unknown = 0;
 	return 0;
 }
 
@@ -3909,10 +3937,16 @@ int sdr_tx_timeline(void *inst, sdr_timeline_t *tl)
 		tl->rate = l.rate * sdr->tx_rate / sdr->rx_rate * ratio;
 		tl->points = l.points;
 		tl->resets = l.resets;
+		tl->same_clock = 1;
+		tl->delay_unknown = 0;
 		return 0;
 	}
-	if (sdr_tx_queued() < 0 && !tl_tx.line.valid)
-		return (tx_driver == 3 || tx_driver == 8) ? -EAGAIN : -ENOTSUP;
+	if (sdr_tx_queued() < 0 && !tl_tx_sent) {
+		if (tx_driver == 3 || tx_driver == 8)
+			return -EAGAIN;
+		/* a blocking send() paces it: its line comes with the first sends */
+		return sdr->threads && sdr_tx_device_paced() ? -EAGAIN : -ENOTSUP;
+	}
 	if (sdr_tl_get(&tl_tx, &l) < 0)
 		return -EAGAIN;
 	/* SDR output m is the input at time m - delay (SDR samples): DSP sample (m - delay) * ratio */
@@ -3922,5 +3956,7 @@ int sdr_tx_timeline(void *inst, sdr_timeline_t *tl)
 	tl->rate = l.rate * ratio;
 	tl->points = l.points;
 	tl->resets = l.resets;
+	tl->same_clock = sdr_one_device();
+	tl->delay_unknown = tl_tx_sent;
 	return 0;
 }
