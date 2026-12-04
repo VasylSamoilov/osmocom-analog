@@ -1384,6 +1384,14 @@ void Transceiver::driveTxFIFO()
   if (mOn) {
     //radioClock->wait(); // wait until clock updates
     LOGC(DTRXCLK, DEBUG) << "radio clock " << radioClock->get();
+    /* the device's minimum rose (a delay it measured once streaming): at
+     * once, not a frame an underrun */
+    if (mRadioInterface->getWindowType() == RadioDevice::TX_WINDOW_USRP1 &&
+        mTransmitLatency < mRadioInterface->minLatency()) {
+      mTransmitLatency = mRadioInterface->minLatency();
+      LOGC(DTRXCLK, NOTICE) << "latency raised to the device's minimum: " << mTransmitLatency;
+      mLatencyUpdateTime = radioClock->get();
+    }
     while (radioClock->get() + mTransmitLatency > mTransmitDeadlineClock) {
       // if underrun, then we're not providing bursts to radio/USRP fast
       //   enough.  Need to increase latency by one GSM frame.
