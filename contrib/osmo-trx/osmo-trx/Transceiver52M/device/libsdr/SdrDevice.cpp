@@ -56,7 +56,7 @@ int use_sdr = 0;	/* set by libsdr's options when a device is given */
 #define SERVO_MAX	2e-5		/* the most the TX step leaves the clock ratio (20 ppm): a glitch of a timeline moves our TX slowly */
 #define SERVO_RESYNC	2000.0		/* samples off: jump there */
 #define TL_FULL_POINTS	150		/* a timeline's points when full (libsdr's SDR_TL_POINTS) */
-#define SERVO_SLOW_S	10.0		/* s: a TX line from send() and an RX line, both fitted to host
+#define SERVO_SLOW_S	30.0		/* s: a TX line from send() and an RX line, both fitted to host
 					 * times, are noisy by some samples a window: averaged this long */
 #define REPORT_S	10.0
 
