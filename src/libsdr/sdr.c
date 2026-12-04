@@ -2116,6 +2116,8 @@ static void *sdr_write_child(void *arg)
 	int min_fill_diag = INT_MAX;
 	int split_mode = sdr_config && sdr_config->split_mode;
 	double tl_count = 0.0;	/* SDR rate samples sent */
+	double send_t0 = 0.0, tx_start = 0.0;	/* raw time: this send() called, the first one */
+	double tx_hold = -1.0;	/* samples a device paced by send() holds (its buffer); -1: not known yet */
 
 	sdr_tl_init(&tl_tx, sdr->tx_rate, 0, TL_TX_WINDOW, TL_TX_JUMP, 0.0);
 	tl_tx_sent = 0;
@@ -2291,6 +2293,9 @@ send_it:
 		/* send() blocks until the hardware is ready, acting as the
 		 * pacemaker that keeps data flowing at the exact SDR rate;
 		 * num = SDR rate samples to send */
+		send_t0 = sdr_tl_raw_now();
+		if (tx_start == 0.0)
+			tx_start = send_t0;
 #ifdef HAVE_UHD
 		if (tx_driver == 1)
 			uhd_send(sdr->thread_write.buffer2, num);
@@ -2321,12 +2326,32 @@ send_it:
 				 * SoapySDR only: rpitx says what it holds (a moment
 				 * at the start it cannot yet), an IQ file is written
 				 * at the rate's time */
+				double now = sdr_tl_raw_now();
+
+				/* The device's buffer: what send() took before it
+				 * first blocked (half a chunk's time) beyond what the
+				 * time since the first send() played out. A B210 holds
+				 * 63230 samples at 1083333 S/s (58 ms, 12.7 frames);
+				 * taken as unknown, the loop back found an alias 10
+				 * frames off (FCCH and SCH repeat every 10), the cell
+				 * heard RACH but no SDCCH. After an underflow the
+				 * buffer fills to the same depth: measured once. */
+				if (tx_hold < 0.0 && now - send_t0 > 0.5 * num / sdr->tx_rate) {
+					tx_hold = tl_count - (now - tx_start) * sdr->tx_rate;
+					if (tx_hold < 0.0)
+						tx_hold = 0.0;
+					LOGP(DSDR, LOGL_NOTICE, "SDR TX: the device holds %.0f samples (%.1f ms) of what send() gave it\n",
+					     tx_hold, 1000.0 * tx_hold / sdr->tx_rate);
+				}
+				if (tx_hold < 0.0)
+					goto fed;
 				if (!tl_tx_sent) {
 					sdr_tl_init(&tl_tx, sdr->tx_rate, 1, TL_TX_WINDOW, TL_RX_JUMP, TL_RX_SETTLE);
 					tl_tx_sent = 1;
-					LOGP(DSDR, LOGL_INFO, "SDR TX timeline: from the blocking send() (the device's buffer a fixed delay in it)\n");
+					LOGP(DSDR, LOGL_INFO, "SDR TX timeline: from the blocking send(), minus what the device holds\n");
 				}
-				sdr_tl_feed(&tl_tx, tl_count, sdr_tl_raw_now());
+				sdr_tl_feed(&tl_tx, tl_count - tx_hold, now);
+fed:				;
 			}
 		}
 #ifdef HAVE_UHD
