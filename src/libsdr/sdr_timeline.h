@@ -23,6 +23,8 @@
  *   mean is a point.
  * The line is fitted through the points of the last SDR_TL_POINTS windows
  * (one rate, least squares); with a few points only, at the nominal rate.
+ * Late only: through the half of the points least late against it (the
+ * lower edge; a run of late windows does not tilt it).
  * A point that steps by more than 'jump' against the one before (samples lost
  * unseen, a device that started again) starts the line again.
  *

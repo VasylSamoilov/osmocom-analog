@@ -9,6 +9,7 @@
  * (at your option) any later version.
  */
 
+#include <stdlib.h>
 #include <string.h>
 #include <errno.h>
 #include <math.h>
@@ -50,26 +51,67 @@ void sdr_tl_init(sdr_tl_t *tl, double nominal, int late_only, double window, dou
 	pthread_mutex_unlock(&tl->lock);
 }
 
+/* least squares through the points marked in use: the mean point and the
+ * rate (the nominal one, if it cannot be told) */
+static void fit_ls(const sdr_tl_t *tl, const char *use, double *mn, double *mr, double *rate)
+{
+	double sxy = 0.0, sxx = 0.0;
+	int i, n = 0;
+
+	*mn = *mr = 0.0;
+	for (i = 0; i < tl->np; i++) {
+		if (!use[i])
+			continue;
+		*mn += tl->pn[i];
+		*mr += tl->praw[i];
+		n++;
+	}
+	*mn /= n;
+	*mr /= n;
+	*rate = tl->nominal;
+	if (n < SDR_TL_FIT_MIN)
+		return;
+	for (i = 0; i < tl->np; i++) {
+		if (!use[i])
+			continue;
+		sxy += (tl->pn[i] - *mn) * (tl->praw[i] - *mr);
+		sxx += (tl->pn[i] - *mn) * (tl->pn[i] - *mn);
+	}
+	/* a slope more than 500 ppm off is not a crystal: keep the nominal rate */
+	if (sxx > 0.0 && sxy > 0.0 && fabs(sxx / sxy / tl->nominal - 1.0) < 500e-6)
+		*rate = sxx / sxy;
+}
+
+static int cmp_double(const void *a, const void *b)
+{
+	double x = *(const double *)a, y = *(const double *)b;
+
+	return (x > y) - (x < y);
+}
+
 /* the line through the points (locked) */
 static void fit(sdr_tl_t *tl)
 {
-	double mn = 0.0, mr = 0.0, sxy = 0.0, sxx = 0.0, rate = tl->nominal;
-	int i, last = (tl->head + SDR_TL_POINTS - 1) % SDR_TL_POINTS;
+	double mn, mr, rate, d[SDR_TL_POINTS], s[SDR_TL_POINTS], med;
+	char use[SDR_TL_POINTS];
+	int i, pass, last = (tl->head + SDR_TL_POINTS - 1) % SDR_TL_POINTS;
 
-	for (i = 0; i < tl->np; i++) {
-		mn += tl->pn[i];
-		mr += tl->praw[i];
-	}
-	mn /= tl->np;
-	mr /= tl->np;
-	if (tl->np >= SDR_TL_FIT_MIN) {
+	memset(use, 1, sizeof(use));
+	fit_ls(tl, use, &mn, &mr, &rate);
+	/* late only: a point is late by its read's delay, never early; a few
+	 * late windows in a row (the host busy) would tilt the line. The line
+	 * is the lower edge: fitted again through the half that is least late
+	 * against it (twice: the first fit had the late ones in it) */
+	for (pass = 0; tl->late_only && tl->np >= 2 * SDR_TL_FIT_MIN && pass < 2; pass++) {
 		for (i = 0; i < tl->np; i++) {
-			sxy += (tl->pn[i] - mn) * (tl->praw[i] - mr);
-			sxx += (tl->pn[i] - mn) * (tl->pn[i] - mn);
+			d[i] = tl->praw[i] - (mr + (tl->pn[i] - mn) / rate);
+			s[i] = d[i];
 		}
-		/* a slope more than 500 ppm off is not a crystal: keep the nominal rate */
-		if (sxx > 0.0 && sxy > 0.0 && fabs(sxx / sxy / tl->nominal - 1.0) < 500e-6)
-			rate = sxx / sxy;
+		qsort(s, tl->np, sizeof(double), cmp_double);
+		med = s[tl->np / 2];
+		for (i = 0; i < tl->np; i++)
+			use[i] = (d[i] <= med);
+		fit_ls(tl, use, &mn, &mr, &rate);
 	}
 	/* the line through the mean point at that rate, given at the newest point */
 	tl->line.n0 = tl->pn[last];
