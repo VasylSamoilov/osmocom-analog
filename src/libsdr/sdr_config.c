@@ -337,12 +337,17 @@ void sdr_config_print_help(void)
 	printf("    --sdr-rx-ppm <correction>\n");
 	printf("        PPM correction for RX device (split mode only).\n");
 	printf("    Calibration store: without these, a device's newest stored measurement\n");
-	printf("    (recalibrate stores them) is its correction, logged with its age; the\n");
-	printf("    tuning only. One file per device in ~/.config/osmocom/calibration/\n");
+	printf("    (recalibrate stores them) is shown with its age and the option that\n");
+	printf("    gives it; it is the correction only with --sdr-calibration-apply (the\n");
+	printf("    tuning only). One file per device in ~/.config/osmocom/calibration/\n");
 	printf("    (under sudo the user's; $OSMOCOM_CALIBRATION_DIR), named by its serial,\n");
 	printf("    or its USB port when the serial is not unique.\n");
 	printf("    --sdr-no-calibration\n");
 	printf("        Do not read the calibration store.\n");
+	printf("    --sdr-calibration-apply\n");
+	printf("        Use the stored correction. Without it, it is only shown, with the\n");
+	printf("        option that gives it (a stored value may be stale, or measured\n");
+	printf("        against another of our own devices).\n");
 	printf("    --sdr-calibration-id <name>\n");
 	printf("        The device's name in the store, instead of its serial (one device;\n");
 	printf("        not with split TX / RX devices).\n");
@@ -449,6 +454,7 @@ void sdr_config_print_hotkeys(void)
 #define	OPT_SDR_CALIBRATION_ID	1573
 #define	OPT_SDR_RPITX_KEYING	1574
 #define	OPT_SDR_RTL_BUFFER	1575
+#define	OPT_SDR_CALIBRATION_APPLY 1576
 
 void sdr_config_add_options(void)
 {
@@ -521,6 +527,7 @@ void sdr_config_add_options(void)
 	option_add(OPT_SDR_TX_PPM, "sdr-tx-ppm", 1);
 	option_add(OPT_SDR_RX_PPM, "sdr-rx-ppm", 1);
 	option_add(OPT_SDR_NO_CALIBRATION, "sdr-no-calibration", 0);
+	option_add(OPT_SDR_CALIBRATION_APPLY, "sdr-calibration-apply", 0);
 	option_add(OPT_SDR_CALIBRATION_ID, "sdr-calibration-id", 1);
 	option_add(OPT_SDR_CLOCK_TRIM, "sdr-clock-trim", 1);
 	option_add(OPT_SDR_CLOCK_LOG, "sdr-clock-log", 1);
@@ -969,6 +976,9 @@ int sdr_config_handle_options(int short_option, int argi, char **argv)
 		break;
 	case OPT_SDR_NO_CALIBRATION:
 		sdr_config->no_calibration = 1;
+		break;
+	case OPT_SDR_CALIBRATION_APPLY:
+		sdr_config->calibration_apply = 1;
 		break;
 	case OPT_SDR_CALIBRATION_ID:
 		if (!argv[argi][0]) {

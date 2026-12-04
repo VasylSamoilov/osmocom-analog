@@ -586,15 +586,23 @@ void sdr_cal_device(const char *driver, const char *serial, const char *port, in
 		LOGP(DSDR, LOGL_ERROR, "Calibration: cannot read %s: %s\n", path, strerror(-rc));
 		return;
 	}
+	gmtime_r(&e.time, &tm);
+	strftime(when, sizeof(when), "%Y-%m-%d %H:%M UTC", &tm);
+	age_text(e.time, age, sizeof(age));
+	/* a stored correction is shown; it is used only when asked for: it may
+	 * be stale, or measured against another of our own devices */
+	if (!sdr_config->calibration_apply) {
+		LOGP(DSDR, LOGL_NOTICE, "Calibration stored for %s %s: %s %.3f (%s%s%s, %s, %s; %s), not applied: give that option, or --sdr-calibration-apply.\n",
+		     driver, id, (want_tx && want_rx) ? "--sdr-ppm" : (want_tx) ? "--sdr-tx-ppm" : "--sdr-rx-ppm", e.ppm,
+		     (e.method[0]) ? e.method : "method unknown", (e.by[0]) ? " by " : "", e.by, when, age, path);
+		return;
+	}
 	if (want_tx)
 		sdr_config->tx_ppm = e.ppm;
 	if (want_rx)
 		sdr_config->rx_ppm = e.ppm;
 	if (want_tx && want_rx)
 		sdr_config->ppm = e.ppm;
-	gmtime_r(&e.time, &tm);
-	strftime(when, sizeof(when), "%Y-%m-%d %H:%M UTC", &tm);
-	age_text(e.time, age, sizeof(age));
 	LOGP(DSDR, LOGL_NOTICE, "Calibration: --sdr-ppm %.3f%s from %s (%s%s%s, %s, %s; the tuning only).\n",
 	     e.ppm, (want_tx && want_rx) ? "" : (want_tx) ? " (TX)" : " (RX)", path,
 	     (e.method[0]) ? e.method : "method unknown", (e.by[0]) ? " by " : "", e.by, when, age);
