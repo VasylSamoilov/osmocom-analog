@@ -42,21 +42,32 @@
     measurement: -16.5 after (UHD TX), +2.5 (SoapySDR TX). The two lines'
     rates are fitted apart (no same_clock), so it is noisier than one
     device (+-20 against +-7): a longer rate fit would help.
-  - [ ] SoapySDR (driver=uhd) TX measures -5038 samples (TX before its
-    stamp), where a line from send() should only be late. Consistent: with
-    the RTL as RX -5059, as UHD TX moved 13505 -> 13492 (the RX's own
-    latency), so the frame is not an alias of one receiver; what in the
-    SoapySDR TX path is 18.5 ms off UHD's is not known (send() returning
-    late by that much?). The startup measurement takes it out either way.
-    A phone registering would confirm it end to end.
-  - [ ] The send() line's alignment is noisy by about +-10 samples at 4 sps
-    (p5..p95), the stamped one +-0.01: a longer window or a slower servo.
-  - [ ] SdrDevice at an SDR rate that is no whole multiple of the DSP rate
-    (B210 1083333 at 1 sps): osmo-trx's clock stops within seconds.
-  - [ ] Channel mode with unstamped UHD (paced by send() now): one analog
-    program run, underflows and latency checked.
-  - [ ] cnetz -M on a B210: its "Clock: RX=" sign against the clock
-    monitor's (which recommends -S).
+  - [x] SoapySDR (driver=uhd) TX measured -5038 samples, UHD +13505 (same
+    B210; SoapyUHD calls UHD's send() as it is). The send() calls' times: UHD
+    took 63290 samples before it blocked, SoapySDR 44734 - the difference,
+    18556, is the offset's. libsdr sent SoapySDR 1 ms chunks (1083), UHD
+    its MTU (2040): UHD sends a packet a call and the B210 holds packets,
+    so smaller ones held 17 ms less. SoapySDR gets its MTU now as well:
+    13508, as UHD.
+  - [ ] After --trx-startup-measure the send() line settles some samples
+    off 0 (30 s servo): one device -0.3 (UHD), -18 (SoapySDR), a split -25
+    (+-20); the check itself passed at +-5. The measurement runs while the
+    lines are not full yet: measuring once they are full would take it out.
+  - [x] The send() line's alignment was noisy by about +-10 samples at 4 sps
+    (p5..p95; stamped +-0.01). SdrDevice follows it over 30 s now (was
+    10): one device +-3..5, a split +-11 (one run each; was +-20).
+  - [x] SdrDevice at an SDR rate with no small ratio to the DSP rate (B210
+    1083333 at 1 sps): the resampler's design (1083333 phases) outlasted
+    osmo-bts' wait, the cell stopped. libchannels refuses more than 4096
+    phases now, naming a rate that does (1083332).
+  - [x] Channel mode with unstamped UHD (paced by send() now): ERMES on a
+    B210, --sdr-timestamps 0, 200 s: no TX device events (underflow, seq,
+    time), its own 259 batches decoded off the air without a codeword in
+    error; latency the 50 ms ring and the B210's 12.5 ms.
+  - [x] cnetz -M on a B210: Clock RX=-6.2 TX=-6.1 ppm (4 min), the monitor
+    -4.8 ppm against UTC (hours, earlier): both slow. -C takes -M's value as
+    it is: with -C -6.2,-6.1 it read -1.6 (towards 0; -M needs hours to
+    settle). The monitor named -S (C-Netz's --sysinfo): -C now.
 - [ ] libsdr log categories registered with osmo-trx's logging.
 - [ ] RX gain / TX power from osmo-trx at run time.
 - [ ] **Persistent calibration can hurt operations.** libsdr loads

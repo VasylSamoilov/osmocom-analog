@@ -2109,8 +2109,10 @@ static void *sdr_write_child(void *arg)
 	long pace_samples = 0;
 
 	/* The ring holds SDR rate IQ (sdr_write() synthesizes the channels).
-	 * Chunk size: UHD: the hardware MTU, so send() blocks as the
-	 * pacemaker; others: about 1 ms. */
+	 * Chunk size: UHD and SoapySDR: the stream's MTU, so send() blocks as
+	 * the pacemaker and each packet is full (a device's TX buffer counts
+	 * packets: smaller ones hold less time, a B210 via SoapySDR sent 1 ms
+	 * chunks and held 17 ms less than by UHD); others: about 1 ms. */
 	int tx_chunk = 0;
 #ifdef HAVE_UHD
 	if (tx_driver == 1) {
@@ -2118,6 +2120,15 @@ static void *sdr_write_child(void *arg)
 		if (mtu > 0) {
 			tx_chunk = mtu;
 			LOGP(DSDR, LOGL_NOTICE, "WRITE_THREAD: UHD MTU=%d samples, tx_chunk=%d samples\n", mtu, tx_chunk);
+		}
+	}
+#endif
+#ifdef HAVE_SOAPY
+	if (tx_driver == 2) {
+		int mtu = soapy_get_tx_mtu();
+		if (mtu > 0) {
+			tx_chunk = mtu;
+			LOGP(DSDR, LOGL_NOTICE, "WRITE_THREAD: SoapySDR MTU=%d samples, tx_chunk=%d samples\n", mtu, tx_chunk);
 		}
 	}
 #endif
