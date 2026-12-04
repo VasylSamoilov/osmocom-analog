@@ -22,6 +22,8 @@ int uhd_clock_status(struct sdr_clock_status *st);
 double uhd_get_tx_ppm(void);
 int uhd_set_tx_ppm(double ppm);
 long uhd_rx_take_gap(void);
+int uhd_tx_dev_next(double *t);
+int uhd_rx_dev_next(double *t);
 void uhd_tx_poll_events(unsigned long *underflow, unsigned long *seq_error, unsigned long *time_error);
 
 int uhd_set_rx_frequency(double frequency);

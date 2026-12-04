@@ -108,6 +108,16 @@ static sdr_tl_t tl_rx, tl_tx;
 #define TL_TX_JUMP	0.5e-3
 #define TL_RX_SETTLE	0.5
 
+/*
+ * One device clock for RX and TX (UHD with time stamped TX): the device time
+ * of each stream's sample 0, from the device time of its next sample and the
+ * samples counted. TX sample c is on the air at tx_dev0 + c / tx rate, RX
+ * sample m at rx_dev0 + m / rx rate: exact, no host clock in it. A TX
+ * underrun moves tx_dev0 (the time of the samples dropped passes).
+ */
+static volatile double tx_dev0, rx_dev0;
+static volatile int tx_dev0_valid, rx_dev0_valid;
+
 /* samples sent to the TX device and not on the air yet, -1 not known */
 static int sdr_tx_queued(void)
 {
@@ -2234,6 +2244,17 @@ send_it:
 			if (queued >= 0)
 				sdr_tl_feed(&tl_tx, tl_count - queued, sdr_tl_raw_now());
 		}
+#ifdef HAVE_UHD
+		if (tx_driver == 1) {
+			double t;
+
+			if (uhd_tx_dev_next(&t) == 0) {
+				tx_dev0 = t - tl_count / sdr->tx_rate;
+				__sync_synchronize();
+				tx_dev0_valid = 1;
+			}
+		}
+#endif
 
 		/* Device TX events and pacing check, every 100 ms */
 		{
@@ -2612,6 +2633,17 @@ static void *sdr_read_child(void *arg)
 		if (got > 0) {
 			tl_count += got + rxclk_lost;
 			sdr_tl_feed(&tl_rx, tl_count, sdr_tl_raw_now());
+#ifdef HAVE_UHD
+			if (rx_driver == 1) {
+				double t;
+
+				if (uhd_rx_dev_next(&t) == 0) {
+					rx_dev0 = t - tl_count / sdr->rx_rate;
+					__sync_synchronize();
+					rx_dev0_valid = 1;
+				}
+			}
+#endif
 			rxclk_feed(&rxclk_st, got + rxclk_lost);
 			rxclk_lost = 0;
 		}
@@ -3849,6 +3881,22 @@ int sdr_tx_timeline(void *inst, sdr_timeline_t *tl)
 
 	if (!sdr || sdr->channels || sdr->band_client || sdr->use_engine)
 		return -ENOTSUP;
+	/* one device clock: the TX sample on the air with RX sample n0 of the RX line */
+	if (tx_driver == 1 && rx_driver == 1 && tx_dev0_valid && rx_dev0_valid) {
+		double c;
+
+		if (sdr_tl_get(&tl_rx, &l) < 0)
+			return -EAGAIN;
+		/* tx_dev0 + c / tx_rate = rx_dev0 + n0 / rx_rate */
+		c = (rx_dev0 + l.n0 / sdr->rx_rate - tx_dev0) * sdr->tx_rate;
+		ratio = (double)sdr->samplerate / sdr->tx_rate;
+		tl->pos = (c - band_tx_delay(sdr)) * ratio;
+		tl->raw = l.raw0;
+		tl->rate = l.rate * sdr->tx_rate / sdr->rx_rate * ratio;
+		tl->points = l.points;
+		tl->resets = l.resets;
+		return 0;
+	}
 	if (sdr_tx_queued() < 0 && !tl_tx.line.valid)
 		return (tx_driver == 3 || tx_driver == 8) ? -EAGAIN : -ENOTSUP;
 	if (sdr_tl_get(&tl_tx, &l) < 0)
