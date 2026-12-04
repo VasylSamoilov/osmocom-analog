@@ -2286,9 +2286,12 @@ send_it:
 
 			if (queued >= 0)
 				sdr_tl_feed(&tl_tx, tl_count - queued, sdr_tl_raw_now());
-			else if (sdr_tx_device_paced() && !(tx_driver == 8 && sdr_file_fast())) {
+			else if ((tx_driver == 1 || tx_driver == 2) && sdr_tx_device_paced()) {
 				/* the device took them: those it still holds (its
-				 * buffer, a constant) on the air no earlier */
+				 * buffer, a constant) on the air no earlier. UHD and
+				 * SoapySDR only: rpitx says what it holds (a moment
+				 * at the start it cannot yet), an IQ file is written
+				 * at the rate's time */
 				if (!tl_tx_sent) {
 					sdr_tl_init(&tl_tx, sdr->tx_rate, 1, TL_TX_WINDOW, TL_RX_JUMP, TL_RX_SETTLE);
 					tl_tx_sent = 1;
