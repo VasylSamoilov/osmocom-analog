@@ -13,6 +13,8 @@ These are the configurations that ran (2026-12):
 
 At 1 sps the SDR rate should be a whole multiple of the DSP rate (270833 S/s: 1083332, not 1083333): a rational resampler between them stalled osmo-trx's clock on a B210.
 
+An RTL-SDR through SoapySDR (SoapyRTLSDR) reads in 120 ms chunks by default; `--sdr-rx-stream-args bufflen=32768` makes them smaller and cuts osmo-trx's latency from 52 to 30 frames (split B210 TX + RTL RX, measured 2026-12-04; with it no late samples from the start). The native RTL driver (`--sdr-rx-rtl`, its buffer `--sdr-rtl-buffer`) does not need it.
+
 osmo-trx-sdr is built from osmo-trx with `./configure --with-libsdr=<a built osmocom-analog tree>`; in this tree `contrib/osmo-trx/build.sh` does it from the subtree `contrib/osmo-trx/osmo-trx` (after osmocom-analog's own build). The VTY (4237) and CTRL (4236) ports are osmo-trx's defaults: a second osmo-trx on the same host needs its own (`line vty` / `bind 127.0.0.1 <port>`, `ctrl` / `bind 127.0.0.1 <port>`) and its own `base-port`. The libsdr device options go on the `dev-args` line, together with the device's own options:
 
 | option | what |
