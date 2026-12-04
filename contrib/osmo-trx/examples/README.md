@@ -9,7 +9,7 @@ These are the configurations that ran (2026-12):
 | `osmo-trx-sdr-b210.cfg` | An Ettus B210 through libsdr (UHD for RX and TX: the TX timeline comes from the device clock). 4 sps. Add `--sdr-device-args serial=...` for one device of several. |
 | `osmo-trx-sdr-iq-files.cfg` | No hardware: RX from an IQ file, looped (`rx.cf32`, complex float32 at 1083333 S/s, centred on the uplink), TX into `tx.cf32`. |
 
-osmo-trx-sdr is built from osmo-trx with `./configure --with-libsdr=<a built osmocom-analog tree>`. The libsdr device options go on the `dev-args` line, together with the device's own options:
+osmo-trx-sdr is built from osmo-trx with `./configure --with-libsdr=<a built osmocom-analog tree>`; in this tree `contrib/osmo-trx/build.sh` does it from the subtree `contrib/osmo-trx/osmo-trx` (after osmocom-analog's own build). The VTY (4237) and CTRL (4236) ports are osmo-trx's defaults: a second osmo-trx on the same host needs its own (`line vty` / `bind 127.0.0.1 <port>`, `ctrl` / `bind 127.0.0.1 <port>`) and its own `base-port`. The libsdr device options go on the `dev-args` line, together with the device's own options:
 
 | option | what |
 |---|---|
