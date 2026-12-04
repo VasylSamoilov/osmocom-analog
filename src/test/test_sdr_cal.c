@@ -60,10 +60,12 @@ static int lines_of(const char *name)
 	return n;
 }
 
-/* a fresh configuration: nothing given */
+/* a fresh configuration: nothing given but --sdr-calibration-apply (the
+ * cases below test what is applied; the default, only shown, has its own) */
 static void config_reset(void)
 {
 	memset(sdr_config, 0, sizeof(*sdr_config));
+	sdr_config->calibration_apply = 1;
 	sdr_cal_reset();
 }
 
@@ -160,7 +162,13 @@ int main(void)
 	printf("Which ppm wins:\n");
 	config_reset();
 	sdr_cal_device("uhd", "TESTSERIAL", NULL, 1, 1);
-	check(sdr_config->tx_ppm == -4.45 && sdr_config->rx_ppm == -4.45 && sdr_config->ppm == -4.45, "nothing given: the stored one, TX and RX");
+	check(sdr_config->tx_ppm == -4.45 && sdr_config->rx_ppm == -4.45 && sdr_config->ppm == -4.45, "--sdr-calibration-apply: the stored one, TX and RX");
+	config_reset();
+	sdr_config->calibration_apply = 0;
+	sdr_cal_device("uhd", "TESTSERIAL", NULL, 1, 1);
+	check(sdr_config->tx_ppm == 0.0 && sdr_config->rx_ppm == 0.0 && sdr_config->ppm == 0.0
+	      && sdr_cal_rx_device(driver, sizeof(driver), id, sizeof(id)) == 0 && !strcmp(id, "TESTSERIAL"),
+	      "nothing given (the default): only shown, nothing applied, the identity known");
 	config_reset();
 	sdr_config->ppm = sdr_config->tx_ppm = sdr_config->rx_ppm = 3.0;
 	sdr_config->tx_ppm_given = sdr_config->rx_ppm_given = 1;
