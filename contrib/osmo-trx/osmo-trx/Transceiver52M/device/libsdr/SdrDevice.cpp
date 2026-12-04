@@ -72,6 +72,7 @@ int use_sdr = 0;	/* set by libsdr's options when a device is given */
 
 /* the startup measurement */
 #define SU_SETTLE	0.5		/* s after a retune */
+#define SU_FULL_WAIT	120.0		/* s at most for the timelines to fill before measuring */
 #define SU_READINGS	7		/* of the last SU_RECENT good readings that agree: their median */
 #define SU_RECENT	12
 #define SU_TRIES	160		/* readings at most (0.25 s apart): the timelines settle first (~15 s) */
@@ -763,6 +764,31 @@ void SdrDevice::startup_measure()
 		*m_df = dfs[dfs.size() / 2];
 		return true;
 	};
+
+	/* the timelines full first: while they fill, the lower edge of a line
+	 * fitted to host times still moves (by 20..45 samples at 4 sps after a
+	 * measurement taken early, a send() line and an RTL-SDR's RX) */
+	{
+		double t0 = sdr_raw_time();
+		sdr_timeline_t rxl, txl;
+		bool full = false;
+
+		while (running && sdr_raw_time() - t0 < SU_FULL_WAIT) {
+			/* -ENOTSUP: no such line (nothing to wait for); -EAGAIN: not yet */
+			int rrc = sdr_rx_timeline(sdr, &rxl);
+			int trc = sdr_tx_timeline(sdr, &txl);
+			bool rx_full = rrc == -ENOTSUP || (rrc == 0 && rxl.points >= TL_FULL_POINTS);
+			bool tx_full = trc == -ENOTSUP || (trc == 0 && (!txl.delay_unknown || txl.points >= TL_FULL_POINTS));
+
+			if ((full = rx_full && tx_full))
+				break;
+			sleep_s(0.5);
+		}
+		if (!running)
+			return;
+		LOGC(DDEV, NOTICE) << "libsdr startup: the timelines " << (full ? "full" : "not full yet") << " after "
+				   << sdr_raw_time() - t0 << " s; measuring";
+	}
 
 	ul = rx_freq;
 	LOGC(DDEV, NOTICE) << "libsdr startup: the RX listens to our TX on " << tx_freq << " Hz";
