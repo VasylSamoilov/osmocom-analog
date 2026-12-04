@@ -62,10 +62,14 @@ static const struct clock_need {
 	const char	*utc_ref;
 	double		carrier_hz;	/* the carrier within ±Hz (0: none) */
 	double		carrier_ppm;	/* or ±ppm (0: none) */
+	double		rate_ppm;	/* its symbol clock (the sample clock) within ±ppm (0: none) */
+	const char	*rate_option;	/* the program's option that corrects it */
 } needs[] = {
-	{ "ermes", "ERMES", 0.0, 2.0, "ETS 300 133-4 §12.4", 200.0, 0.0 },
-	{ "nmt", "NMT-900", 800e6, 0.0, NULL, 0.0, 0.26 },
-	{ NULL, NULL, 0.0, 0.0, NULL, 0.0, 0.0 }
+	{ "ermes", "ERMES", 0.0, 2.0, "ETS 300 133-4 §12.4", 200.0, 0.0, 0.0, NULL },
+	{ "nmt", "NMT-900", 800e6, 0.0, NULL, 0.0, 0.26, 0.0, NULL },
+	/* the phones expect the 2.4 s cycle of the base stations' slots within ±1 ppm */
+	{ "cnetz", "C-Netz", 0.0, 0.0, NULL, 0.0, 0.0, 1.0, "-S" },
+	{ NULL, NULL, 0.0, 0.0, NULL, 0.0, 0.0, 0.0, NULL }
 };
 
 /* NTP's error at least (s); timesyncd's is measured (clock_ntp.c), none is assumed */
@@ -86,7 +90,7 @@ static struct {
 	int		started, src;
 	unsigned long	last_seq;
 	double		last_point, last_check, last_own;
-	int		warned_carrier, warned_utc, trim_failed;
+	int		warned_carrier, warned_utc, warned_rate, trim_failed;
 	int		ntp;		/* NTP synchronised with an error bound */
 	double		eps;		/* the bound in force now (s): the largest of the period */
 	double		eps_now;	/* the newest value */
@@ -292,6 +296,16 @@ static void evaluate(double now)
 		return;
 	}
 	lower = fabs(utc.slope) * 1e6 - bound;
+	/* the device's sample clock is the protocol's symbol clock: the program corrects it with its
+	 * own option (a value it has already is not known here); said, not applied */
+	if (cm.need && cm.need->rate_ppm > 0.0 && !cm.warned_rate && lower > cm.need->rate_ppm) {
+		if (!own_line_allowed(now))
+			return;
+		cm.warned_rate = 1;
+		LOGP(DSDR, LOGL_NOTICE, "Clock: the device runs %+.2f ppm ± %.2f against NTP's UTC (over %.0f min), %s needs its clock within ±%.1f ppm: %s %+.2f,%+.2f corrects it (unless it is given already).\n",
+		     utc.slope * 1e6, bound, utc.span / 60.0, cm.need->title, cm.need->rate_ppm, cm.need->rate_option, utc.slope * 1e6, utc.slope * 1e6);
+		return;
+	}
 	if (cm.need && cm.need->utc_ms > 0.0 && !cm.warned_utc && lower > 0.0) {
 		if (!own_line_allowed(now))
 			return;

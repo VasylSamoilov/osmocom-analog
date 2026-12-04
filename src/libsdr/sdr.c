@@ -107,6 +107,44 @@ static sdr_tl_t tl_rx, tl_tx;
  * returns, late only as RX; a TX underflow starts it again */
 static volatile int tl_tx_sent;
 #define TL_RX_WINDOW	0.25	/* s */
+
+/* The clock status of a device that gives no device time (all but UHD): the
+ * RX stream's samples counted are its time. Of each second the read with the
+ * least delay (it only adds), both system clocks read with it: a pair for the
+ * clock monitor (sdr_clock_status()), as UHD's RX time stamps give. */
+#define RX_PAIR_WINDOW	1.0	/* s */
+static int sdr_one_device(void);
+static int rx_pair_w;		/* reads in the window (read thread) */
+static double rx_pair_start, rx_pair_d, rx_pair_dev, rx_pair_raw, rx_pair_sys;
+static pthread_mutex_t rx_pair_lock = PTHREAD_MUTEX_INITIALIZER;
+static sdr_clock_pair_t rx_pair;	/* the last window's (rx_pair_lock) */
+
+static void rx_pair_feed(double dev, double raw, double sys)
+{
+	double d = raw - dev;
+
+	if (rx_pair_w == 0) {
+		rx_pair_start = raw;
+		rx_pair_d = d + 1.0;
+	}
+	rx_pair_w++;
+	if (d < rx_pair_d) {
+		rx_pair_d = d;
+		rx_pair_dev = dev;
+		rx_pair_raw = raw;
+		rx_pair_sys = sys;
+	}
+	if (raw - rx_pair_start < RX_PAIR_WINDOW)
+		return;
+	pthread_mutex_lock(&rx_pair_lock);
+	rx_pair.seq++;
+	rx_pair.device = rx_pair_dev;
+	rx_pair.raw = rx_pair_raw;
+	rx_pair.system = rx_pair_sys;
+	rx_pair.uncertainty = 0.0;
+	pthread_mutex_unlock(&rx_pair_lock);
+	rx_pair_w = 0;
+}
 #define TL_TX_WINDOW	0.1
 #define TL_RX_JUMP	2e-3	/* as RXCLK_JUMP_S */
 #define TL_TX_JUMP	0.5e-3
@@ -2502,6 +2540,7 @@ static void *sdr_read_child(void *arg)
 	rxclk_start(&rxclk_st, sdr->rx_rate);
 	double tl_count = 0.0;	/* SDR rate samples received (and lost, as zeros) */
 	sdr_tl_init(&tl_rx, sdr->rx_rate, 1, TL_RX_WINDOW, TL_RX_JUMP, TL_RX_SETTLE);
+	rx_pair_w = 0;
 
 	/* DEBUG: track thread activity */
 	static int thr_dbg_cnt = 0;
@@ -2652,7 +2691,14 @@ static void *sdr_read_child(void *arg)
 		/* the host clock: the samples of this read (and those lost before it) */
 		if (got > 0) {
 			tl_count += got + rxclk_lost;
-			sdr_tl_feed(&tl_rx, tl_count, sdr_tl_raw_now());
+			{
+				double raw = sdr_tl_raw_now();
+				struct timespec rt;
+
+				clock_gettime(CLOCK_REALTIME, &rt);
+				sdr_tl_feed(&tl_rx, tl_count, raw);
+				rx_pair_feed(tl_count / sdr->rx_rate, raw, rt.tv_sec + rt.tv_nsec / 1e9);
+			}
 #ifdef HAVE_UHD
 			if (rx_driver == 1) {
 				double t;
@@ -3438,13 +3484,33 @@ static double clock_polled;
 
 void sdr_clock_poll(void)
 {
+	/* no device time (not UHD): the RX stream's count is the device's clock */
+	if (tx_driver != 1 && rx_driver != 1) {
+		sdr_clock_status_t now;
+
+		/* IQ files: no device; split: the RX device's clock is not the TX's */
+		if (!rx_driver || rx_driver == 8 || (tx_driver && !sdr_one_device()))
+			return;
+		memset(&now, 0, sizeof(now));
+		pthread_mutex_lock(&rx_pair_lock);
+		now.rx_time = rx_pair;
+		pthread_mutex_unlock(&rx_pair_lock);
+		if (!now.rx_time.seq)
+			return;
+		now.valid = 1;
+		snprintf(now.clock_source, sizeof(now.clock_source), "the device's own");
+		snprintf(now.time_source, sizeof(now.time_source), "the RX samples counted");
+		now.ref_locked = -1;
+		now.gps_locked = -1;
+		now.temperature = NAN;
+		clock_status = now;
+		return;
+	}
 #ifdef HAVE_UHD
 	sdr_clock_status_t now;
 	struct timespec ts;
 	double t;
 
-	if (tx_driver != 1 && rx_driver != 1)
-		return;
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	t = ts.tv_sec + ts.tv_nsec / 1e9;
 	if (t - clock_polled < 1.0)
