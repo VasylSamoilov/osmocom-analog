@@ -1886,6 +1886,24 @@ int uhd_receive(float *buff, int max)
 	return count;
 }
 
+/* The device time of the next TX sample (time stamped TX only): 0, or -1 */
+int uhd_tx_dev_next(double *t)
+{
+	if (!uhd_tx_inst || !uhd_tx_inst->tx_timestamps || (uhd_tx_inst->tx_time_secs == 0 && uhd_tx_inst->tx_time_fract_sec == 0.0))
+		return -1;
+	*t = (double)uhd_tx_inst->tx_time_secs + uhd_tx_inst->tx_time_fract_sec;
+	return 0;
+}
+
+/* The device time of the next RX sample (after the last packet): 0, or -1 */
+int uhd_rx_dev_next(double *t)
+{
+	if (!uhd_rx_inst || !uhd_rx_inst->rx_dev_valid)
+		return -1;
+	*t = uhd_rx_inst->rx_dev_next;
+	return 0;
+}
+
 /* Return and clear the number of RX samples lost before the last packet. */
 long uhd_rx_take_gap(void)
 {
