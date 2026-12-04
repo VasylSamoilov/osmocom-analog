@@ -350,6 +350,8 @@ void SdrDevice::produce_tx(float *iq, int num)
 
 	rrc = sdr_rx_timeline(sdr, &rxl);
 	trc = sdr_tx_timeline(sdr, &txl);
+	if (trc == 0)
+		tx_lead = txl.lead;
 	tx_timeline_rc = trc;
 	if (rrc == 0 && trc == 0) {
 		/* when our next sample is at the antenna, and the RX position then */
