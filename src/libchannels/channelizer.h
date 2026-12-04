@@ -35,6 +35,7 @@
 #include "resamp.h"
 
 #define CHANNELIZER_MAX_HB	16
+#define CHANNELIZER_MAX_PHASES	4096	/* the resampler's phases at most (the reduced ratio's larger term) */
 #define CHANNELIZER_PASS	0.4	/* usable part of the DSP rate (each side) */
 #define CHANNELIZER_ATTEN_DB	105.0	/* every halfband stage */
 

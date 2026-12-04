@@ -72,6 +72,28 @@ static int init_common(channelizer_t *ch, int sdr_rate, int dsp_rate, double off
 		k++;
 	ch->mid_rate = sdr_rate >> k;
 	ch->use_resamp = (ch->mid_rate != dsp_rate);
+	/* the resampler has a phase for each output sample of the rates' ratio
+	 * reduced: rates with no small ratio (1083333 and 270833: 1083333
+	 * phases) need millions of taps, a design of minutes. Refused, with a
+	 * rate that does */
+	if (ch->use_resamp) {
+		int a = ch->mid_rate, b = dsp_rate, phases;
+
+		while (b) {
+			int t = a % b;
+
+			a = b;
+			b = t;
+		}
+		phases = ((ch->mid_rate > dsp_rate) ? ch->mid_rate : dsp_rate) / a;
+		if (phases > CHANNELIZER_MAX_PHASES) {
+			int m = (int)((double)sdr_rate / dsp_rate + 0.5);
+
+			snprintf(error_text, sizeof(error_text), "the SDR rate %d and the DSP rate %d have no small ratio (the resampler would need %d phases, at most %d): an SDR rate of a whole multiple of the DSP rate (%d) does",
+				 sdr_rate, dsp_rate, phases, CHANNELIZER_MAX_PHASES, (m < 1 ? 1 : m) * dsp_rate);
+			return -EINVAL;
+		}
+	}
 
 	/* Each halfband for its stage (channel at 0 Hz). Stage s (RX: from the
 	 * SDR side) has the higher rate sdr_rate / 2^s; it must keep 0 .. W
