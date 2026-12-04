@@ -106,6 +106,7 @@ static sdr_tl_t tl_rx, tl_tx;
  * (UHD and SoapySDR without TX time stamps, any split): when each send
  * returns, late only as RX; a TX underflow starts it again */
 static volatile int tl_tx_sent;
+static volatile double tl_tx_lead;	/* s: what a device paced by send() holds (sdr_timeline_t lead) */
 #define TL_RX_WINDOW	0.25	/* s */
 
 /* The clock status of a device that gives no device time (all but UHD): the
@@ -2121,6 +2122,7 @@ static void *sdr_write_child(void *arg)
 
 	sdr_tl_init(&tl_tx, sdr->tx_rate, 0, TL_TX_WINDOW, TL_TX_JUMP, 0.0);
 	tl_tx_sent = 0;
+	tl_tx_lead = 0.0;
 
 	/* Device TX event counters and send() drain rate */
 	unsigned long ev_underflow = 0, ev_seq_error = 0, ev_time_error = 0;
@@ -2342,6 +2344,7 @@ send_it:
 						tx_hold = 0.0;
 					LOGP(DSDR, LOGL_NOTICE, "SDR TX: the device holds %.0f samples (%.1f ms) of what send() gave it\n",
 					     tx_hold, 1000.0 * tx_hold / sdr->tx_rate);
+					tl_tx_lead = tx_hold / sdr->tx_rate;
 				}
 				if (tx_hold < 0.0)
 					goto fed;
@@ -4021,6 +4024,7 @@ int sdr_rx_timeline(void *inst, sdr_timeline_t *tl)
 	tl->resets = l.resets;
 	tl->same_clock = sdr_one_device();
 	tl->delay_unknown = 0;
+	tl->lead = 0.0;
 	return 0;
 }
 
@@ -4062,6 +4066,7 @@ int sdr_tx_timeline(void *inst, sdr_timeline_t *tl)
 		tl->resets = l.resets;
 		tl->same_clock = 1;
 		tl->delay_unknown = 0;
+		tl->lead = 0.0;
 		return 0;
 	}
 	if (sdr_tx_queued() < 0 && !tl_tx_sent) {
@@ -4081,5 +4086,6 @@ int sdr_tx_timeline(void *inst, sdr_timeline_t *tl)
 	tl->resets = l.resets;
 	tl->same_clock = sdr_one_device();
 	tl->delay_unknown = tl_tx_sent;
+	tl->lead = tl_tx_sent ? tl_tx_lead : 0.0;
 	return 0;
 }
