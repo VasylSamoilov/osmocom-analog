@@ -737,6 +737,13 @@ static int uhd_open_device(size_t channel, const char *_device_args, const char 
 			uhd_close();
 			return -EINVAL;
 		}
+		/* the device time of a sample: the rate the device runs at, not the
+		 * one asked for (a B210 at 1083333 S/s runs 0.003 ppm slower: TX
+		 * stamped at the asked rate moves 0.2 samples a minute) */
+		if (got_rate != rate) {
+			LOGP(DUHD, LOGL_INFO, "TX rate %.6f Hz, asked for %.6f Hz (%+.4f ppm): time stamps at the rate the device runs\n", got_rate, rate, (got_rate / rate - 1.0) * 1e6);
+			inst->samplerate = got_rate;
+		}
 
 		/* set gain */
 		error = uhd_usrp_set_tx_gain(inst->usrp, tx_gain, channel, "");
@@ -961,6 +968,13 @@ static int uhd_open_device(size_t channel, const char *_device_args, const char 
 			uhd_tx_inst = uhd_rx_inst = inst;
 			uhd_close();
 			return -EINVAL;
+		}
+		/* the device time of a sample: the rate the device runs at, not the
+		 * one asked for (a B210 at 1083333 S/s runs 0.003 ppm slower: TX
+		 * stamped at the asked rate moves 0.2 samples a minute) */
+		if (got_rate != rate) {
+			LOGP(DUHD, LOGL_INFO, "RX rate %.6f Hz, asked for %.6f Hz (%+.4f ppm): time stamps at the rate the device runs\n", got_rate, rate, (got_rate / rate - 1.0) * 1e6);
+			inst->samplerate = got_rate;
 		}
 
 		/* set gain */
@@ -1430,7 +1444,7 @@ static int set_rx_rate(double rate, double bandwidth)
 		else
 			log_tune("RX", "rate change", &tune_result);
 	}
-	inst->samplerate = rate;
+	inst->samplerate = got_rate;	/* the rate it runs at (see the open) */
 	inst->rx_dev_valid = 0;
 	inst->rx_gap = 0;
 	stream_cmd.stream_mode = UHD_STREAM_MODE_START_CONTINUOUS;
