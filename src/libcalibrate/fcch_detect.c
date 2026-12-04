@@ -150,6 +150,28 @@ static int detect_tone_from_segment(fcch_detect_t *det, const float *iq, int n,
 	return 1;
 }
 
+/* the power of one tone (Hz) in n samples */
+static double tone_power(const float *iq, int n, double hz, double sample_rate)
+{
+	double re = 0.0, im = 0.0, w = -2.0 * M_PI * hz / sample_rate;
+
+	for (int k = 0; k < n; k++) {
+		double xr, xi, c = cos(w * k), s = sin(w * k);
+
+		iq_at(iq, k, &xr, &xi);
+		re += xr * c - xi * s;
+		im += xr * s + xi * c;
+	}
+	return (re * re + im * im) / n;
+}
+
+/* FCCH_REPEAT_MAX: the FCCH is one timeslot (TS0, every 10 frames). The
+ * standard dummy burst, on every idle timeslot, has a regular stretch the
+ * detector takes for a tone (GSM_RATE / 16 below the FCCH); it is there a
+ * timeslot before and after as well, as a spur is. A tone with at least this
+ * part of its power a timeslot away is not an FCCH. */
+#define FCCH_REPEAT_MAX	0.5
+
 static int scan_for_fcch(fcch_detect_t *det, double *offset, double *snr_db,
 			 int *consumed_samples)
 {
@@ -259,6 +281,22 @@ static int scan_for_fcch(fcch_detect_t *det, double *offset, double *snr_db,
 					}
 					if (!sch_ok)
 						continue;
+
+					/* the same tone a timeslot before or after: dummy bursts, a spur */
+					{
+						double p0 = tone_power(s + sidx * 2, y_len, phz, det->sample_rate), pn = -1.0;
+
+						if (sidx - frame_len >= 0)
+							pn = tone_power(s + (sidx - frame_len) * 2, y_len, phz, det->sample_rate);
+						if (sidx + frame_len + y_len <= s_len)
+							pn = fmax(pn, tone_power(s + (sidx + frame_len) * 2, y_len, phz, det->sample_rate));
+						if (pn < 0.0 || pn > FCCH_REPEAT_MAX * p0) {
+							/* repeats, or no neighbour to tell yet */
+							if (pn >= 0.0)
+								det->bursts_rejected++;
+							continue;
+						}
+					}
 
 					if (offset) *offset = off;
 					if (snr_db) *snr_db = snr;
