@@ -34,6 +34,11 @@ int rpitx_dma_open(double frequency, int samplerate, int fifo_size, int pad_leve
  * jumps by XOSC / divider. Returns 1 and the frequency of the boundary. */
 int rpitx_dma_crosses_boundary(double frequency, double span, double *boundary);
 
+/* After open: the crystal correction (ppm) the PLL was set with. librpitx
+ * takes it from the kernel's NTP frequency when it opens (0 if NTP is not
+ * synchronized); a correction that comes later is ours to add. */
+double rpitx_dma_ppm(void);
+
 /* Write samples, block until all are in the DMA FIFO. The blocking follows the
  * DMA read position, so this call is the sample clock of the transmitter.
  * freq: frequency offset from the carrier in Hz per sample.

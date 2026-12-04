@@ -38,5 +38,9 @@ void rpitx_set_keying(int keying);
 /* samples written and not on the air yet (the DMA ring and the PCM FIFO),
  * -1 while the DMA is not running; from the writing thread only */
 int rpitx_tx_queued(void);
+/* our carrier's error as estimated, against the start (ppm): its correction's
+ * moves minus the crystal's as measured (between certain fits only); 0, -1
+ * not open */
+int rpitx_tx_freq_error(double *ppm);
 
 #endif /* RPITX_H */

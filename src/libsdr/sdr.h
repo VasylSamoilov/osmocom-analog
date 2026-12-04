@@ -188,5 +188,11 @@ typedef struct sdr_timeline {
 int sdr_rx_timeline(void *inst, sdr_timeline_t *tl);
 int sdr_tx_timeline(void *inst, sdr_timeline_t *tl);
 double sdr_raw_time(void);	/* CLOCK_MONOTONIC_RAW now, s */
+/* our TX carrier's error as estimated now, up to a constant (ppm, + = above
+ * its frequency; rpitx: its correction's moves since the start minus the
+ * Pi's crystal's, as measured against NTP's time). What locks to our TX
+ * (phones) moves with it: a receiver on another crystal moves its
+ * expectation by its changes. 0, -EAGAIN (no estimate yet) or -ENOTSUP. */
+int sdr_tx_freq_error(void *inst, double *ppm);
 
 #endif /* SDR_H */

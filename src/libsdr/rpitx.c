@@ -55,10 +55,13 @@
 #include <string.h>
 #include <math.h>
 #include <time.h>
+#include <sys/timex.h>
 #include <signal.h>
 #include <unistd.h>
 #include "rpitx.h"
 #include "rpitx_dma.h"
+#include "sdr_follow.h"
+#include "sdr_crystal.h"
 #include "../liblogging/logging.h"
 
 #define RPITX_MIN_RATE		10000
@@ -70,6 +73,37 @@
 #define RPITX_LEVEL_ON		0.10	/* |IQ| that keys the carrier on */
 #define RPITX_LEVEL_OFF		0.05	/* |IQ| that keys it off (hysteresis) */
 #define RPITX_REPORT_INTERVAL	10.0	/* seconds */
+/*
+ * The carrier comes from the Pi's crystal through the PLL. librpitx sets the
+ * PLL once, at open, corrected by the kernel's NTP frequency of that moment.
+ * That frequency is NTP's control loop, not a measurement: systemd-timesyncd
+ * started again moved it from -10.4 to -3.8 ppm (the crystal had not moved),
+ * and it takes hours to come back. So we measure the crystal ourselves:
+ * CLOCK_MONOTONIC_RAW against NTP's time (sdr_crystal.c), and once that is
+ * certain (RPITX_CRYSTAL_BOUND) the carrier follows it, by an offset on our
+ * frequency samples, slowly (RPITX_NTP_SLEW): never a jump, phones and our RX
+ * stay locked. Before that (or when it is less certain again, past
+ * RPITX_CRYSTAL_RELEASE: NTP's error estimate grows with its poll), a carrier
+ * outside the measurement's bound moves to the bound's edge: towards the
+ * truth, and not past it as far as the bound holds (it rests on NTP's own
+ * error estimate; NTP not synchronized at the start: the PLL is not
+ * corrected at all; a crystal warming up). A change of more than RPITX_JUMP
+ * is held until it stays for RPITX_JUMP_CONFIRM.
+ */
+#define RPITX_NTP_INTERVAL	10.0	/* s between looks at the measurement */
+#define RPITX_NTP_SLEW		0.002	/* ppm/s the carrier follows it (~2 Hz/s at 1 GHz) */
+#define RPITX_NTP_MAX		100.0	/* ppm: more is not a crystal's error, not followed */
+#define RPITX_NTP_LOG		0.05	/* ppm: a change of the target that is logged */
+#define RPITX_NTP_RANGE		30.0	/* ppm the carrier may follow away from the PLL's setting */
+#define RPITX_CRYSTAL_BOUND	1.0	/* ppm: the measurement is followed when this certain (a worst
+					 * case: NTP's time error against us at the ends; timesyncd's
+					 * 1 ms: 35 min, chrony's 0.3 ms: 10 min, chrony's 8 ms (its
+					 * sources disagree): 4.5 h; it narrows on over hours) */
+#define RPITX_CRYSTAL_RELEASE	1.5	/* ppm: once followed, held only when less certain than this */
+#define RPITX_CRYSTAL_SPAN	600.0	/* s: and over at least this long */
+#define RPITX_NTP_ERROR_ADVICE	0.002	/* s: NTP's estimated error beyond which better NTP is recommended (~1.1 h) */
+#define RPITX_JUMP		1.0	/* ppm: a change this large is held ... */
+#define RPITX_JUMP_CONFIRM	600.0	/* s: ... until it stays this long */
 
 static struct rpitx {
 	int		open;
@@ -101,7 +135,166 @@ static struct rpitx {
 	long		underruns_total;
 	long		dry_reported;
 	long		dry_seen;
+
+	/* the crystal correction from NTP */
+	double		tx_frequency;
+	sdr_follow_t	follow;		/* start: librpitx's (in the PLL), target: NTP's estimate */
+	int		ntp_synced;
+	int		ntp_range_logged;
+	sdr_crystal_t	crystal;	/* the Pi's crystal against NTP's time */
+	sdr_crystal_fit_t cfit;		/* its last fit (cfit_ok) */
+	int		cfit_ok, certain;
+	unsigned long	slews_logged, restarts_logged;
+	/* the crystal as far as it is known to have moved: the PLL's start
+	 * correction, plus the measurement's changes between certain fits */
+	double		crystal_track, cert_last;
+	int		cert_have;
+	double		eps_logged;	/* NTP's error last told (s) */
+	int		eps_given;
+	double		jump_cand, jump_since;	/* a large change held (jump_since 0: none) */
+	double		logged_target;
+	double		ntp_range;	/* ppm from follow.start, the PLL boundary kept clear */
+	double		t_ntp;
+	float		ntp_hz;		/* (follow.now - follow.start) as Hz on the carrier */
 } rt;
+
+/* the kernel's NTP frequency (the crystal's error, ppm) and whether NTP is
+ * synchronized; -1 if it cannot be read */
+static int ntp_read(double *ppm, int *synced)
+{
+	struct timex tx;
+	int state;
+
+	memset(&tx, 0, sizeof(tx));
+	state = ntp_adjtime(&tx);
+	if (state < 0)
+		return -1;
+	*ppm = (double)tx.freq / 65536.0;
+	*synced = (state != TIME_ERROR) && !(tx.status & STA_UNSYNC);
+	return 0;
+}
+
+/* NTP's own error estimate decides how long the crystal takes to be known
+ * (the bound: its error at both ends over the span). It is the user's NTP,
+ * whatever servers it has: told, with what it costs, when it changes much */
+static void ntp_error_log(void)
+{
+	double eps = rt.crystal.eps_now, e = (eps > 0.0) ? eps : SDR_CRYSTAL_EPS_SNTP;
+	double hours = 2.0 * e / (RPITX_CRYSTAL_BOUND * 1e-6) / 3600.0;
+
+	if (!rt.crystal.synced)
+		return;
+	if (rt.eps_logged != 0.0 && e < 2.0 * rt.eps_logged && e > 0.5 * rt.eps_logged && (eps > 0.0) == rt.eps_given)
+		return;
+	rt.eps_logged = e;
+	rt.eps_given = (eps > 0.0);
+	if (eps <= 0.0)
+		LOGP(DSDR, LOGL_NOTICE, "rpitx: NTP does not say its time error (systemd-timesyncd does not): %.1f ms assumed, the crystal is known to +-%.1f ppm after %.1f h of measurement at the least. chrony or ntpd say it\n",
+		     e * 1e3, RPITX_CRYSTAL_BOUND, hours);
+	else if (e > RPITX_NTP_ERROR_ADVICE)
+		LOGP(DSDR, LOGL_NOTICE, "rpitx: NTP estimates its time error %.1f ms: the crystal is known to +-%.1f ppm only after %.1f h of measurement at the least; until then the carrier keeps its correction, moved only to the measurement's bound. NTP servers that agree with each other and are near (one on the LAN, a GPS reference; 'chronyc sourcestats' shows how they disagree) make that shorter\n",
+		     e * 1e3, RPITX_CRYSTAL_BOUND, hours);
+	else
+		LOGP(DSDR, LOGL_NOTICE, "rpitx: NTP estimates its time error %.2f ms: the crystal is known to +-%.1f ppm after %.1f h of measurement at the least\n",
+		     e * 1e3, RPITX_CRYSTAL_BOUND, hours);
+}
+
+/* measure the crystal now and then, move the carrier's correction towards it */
+static void ntp_follow(double now)
+{
+	sdr_crystal_fit_t f;
+	double e;
+	int certain;
+
+	sdr_crystal_poll(&rt.crystal);
+	if (rt.t_ntp != 0.0 && now - rt.t_ntp < RPITX_NTP_INTERVAL)
+		goto step;
+	rt.t_ntp = now;
+	if (rt.crystal.synced != rt.ntp_synced)
+		LOGP(DSDR, rt.crystal.synced ? LOGL_NOTICE : LOGL_ERROR, "rpitx: NTP %s\n",
+		     rt.crystal.synced ? "is synchronized: the Pi's crystal is measured against its time"
+				       : "is not synchronized: the measurement of the crystal starts again when it is, the carrier keeps its correction");
+	rt.ntp_synced = rt.crystal.synced;
+	ntp_error_log();
+	rt.cfit_ok = (sdr_crystal_get(&rt.crystal, &f) == 0);
+	if (!rt.cfit_ok) {
+		rt.cert_have = 0;
+		goto step;
+	}
+	rt.cfit = f;
+	/* certain at RPITX_CRYSTAL_BOUND; once certain, not any more beyond
+	 * RPITX_CRYSTAL_RELEASE (NTP's error estimate moves with its poll) */
+	certain = (f.span >= RPITX_CRYSTAL_SPAN && f.bound <= (rt.certain ? RPITX_CRYSTAL_RELEASE : RPITX_CRYSTAL_BOUND));
+	if (rt.crystal.slews != rt.slews_logged) {
+		LOGP(DSDR, LOGL_NOTICE, "rpitx: NTP slews the time more than %.1f ppm off the measured crystal (the kernel's frequency %+.3f ppm): left out of the measurement while it does\n",
+		     SDR_CRYSTAL_SLEWING, rt.crystal.kernel_ppm);
+		rt.slews_logged = rt.crystal.slews;
+	}
+	if (rt.crystal.restarts != rt.restarts_logged) {
+		LOGP(DSDR, LOGL_NOTICE, "rpitx: the measurement of the crystal started again (NTP lost or stepped the time, or slewed for longer than %.0f s)\n",
+		     SDR_CRYSTAL_SLEWING_MAX);
+		rt.restarts_logged = rt.crystal.restarts;
+	}
+	if (certain != rt.certain)
+		LOGP(DSDR, LOGL_NOTICE, "rpitx: the Pi's crystal against NTP's time: %+.3f +- %.3f ppm over %.0f s, %d segment(s) (the kernel's frequency %+.3f ppm): %s\n",
+		     f.ppm, f.bound, f.span, f.segments, rt.crystal.kernel_ppm,
+		     certain ? "certain, the carrier follows it" : "not certain any more, the carrier holds");
+	rt.certain = certain;
+	/* the crystal's moves, as told by certain fits one after the other
+	 * (not across a time not certain: the measurement's own changes there
+	 * are not the crystal's) */
+	if (certain && rt.cert_have)
+		rt.crystal_track += f.ppm - rt.cert_last;
+	rt.cert_have = certain;
+	rt.cert_last = f.ppm;
+	e = f.ppm;
+	if (!certain) {
+		/* not certain: still the crystal is within the bound (as far as
+		 * NTP's error estimate holds); a carrier outside it (NTP was not
+		 * synchronized at the start, the crystal warmed up) moves to its
+		 * edge, not past what is measured */
+		double cur = rt.follow.have_target ? rt.follow.target : rt.follow.now;
+
+		if (f.span < RPITX_CRYSTAL_SPAN || fabs(cur - e) <= f.bound)
+			goto step;
+		e = (cur < e) ? e - f.bound : e + f.bound;
+		if (fabs(e - cur) < RPITX_NTP_LOG)
+			goto step;
+	}
+	if (fabs(e) > rt.follow.max || fabs(e - rt.follow.start) > rt.ntp_range) {
+		if (!rt.ntp_range_logged)
+			LOGP(DSDR, LOGL_ERROR, "rpitx: the Pi's crystal measured %+.3f ppm, %.1f ppm from the PLL's setting, more than the carrier may follow (%.1f ppm): not followed; start again\n",
+			     e, e - rt.follow.start, rt.ntp_range);
+		rt.ntp_range_logged = 1;
+		goto step;
+	}
+	/* a large change: only when it stays */
+	if (rt.follow.have_target && fabs(e - rt.follow.target) > RPITX_JUMP) {
+		if (rt.jump_since == 0.0 || fabs(e - rt.jump_cand) > f.bound + RPITX_CRYSTAL_BOUND) {
+			LOGP(DSDR, LOGL_NOTICE, "rpitx: the Pi's crystal measured %+.3f ppm, %+.3f from the carrier's target: held until it stays %.0f s\n",
+			     e, e - rt.follow.target, RPITX_JUMP_CONFIRM);
+			rt.jump_cand = e;
+			rt.jump_since = now;
+			goto step;
+		}
+		if (now - rt.jump_since < RPITX_JUMP_CONFIRM)
+			goto step;
+		LOGP(DSDR, LOGL_NOTICE, "rpitx: the Pi's crystal stayed at %+.3f ppm for %.0f s: the carrier follows\n", e, now - rt.jump_since);
+	}
+	rt.jump_since = 0.0;
+	sdr_follow_estimate(&rt.follow, e, 1);
+	if (fabs(e - rt.logged_target) >= RPITX_NTP_LOG) {
+		LOGP(DSDR, LOGL_NOTICE, "rpitx: the Pi's crystal %+.3f +- %.3f ppm (%d points over %.0f s, %d segment(s); the kernel's frequency %+.3f): the carrier follows %s%+.3f ppm at %.3f ppm/s, %+.0f Hz over %.0f s\n",
+		     f.ppm, f.bound, f.n, f.span, f.segments, rt.crystal.kernel_ppm, certain ? "it, " : "to the bound's edge, ", e,
+		     RPITX_NTP_SLEW, rt.tx_frequency * (e - rt.follow.now) * 1e-6, fabs(e - rt.follow.now) / RPITX_NTP_SLEW);
+		rt.logged_target = e;
+	}
+step:
+	sdr_follow_step(&rt.follow, now);
+	/* the PLL has the start's correction in it: the rest, as an offset
+	 * (Hz). librpitx divides by (1 - ppm): F (1 - p0) / (1 - p) ~ F (1 + p - p0) */
+	rt.ntp_hz = (float)(rt.tx_frequency * (rt.follow.now - rt.follow.start) * 1e-6);
+}
 
 static double get_time(void)
 {
@@ -280,7 +473,7 @@ int rpitx_open(double tx_frequency, double rate, double tx_gain, int drive)
 	if (rt.fifo < RPITX_MIN_FIFO)
 		rt.fifo = RPITX_MIN_FIFO;
 
-	LOGP(DSDR, LOGL_NOTICE, "rpitx: %.6f MHz on GPIO4, %d S/s, frequency + keying, drive level %d, FIFO %d samples (%.0f ms)\n",
+	LOGP(DSDR, LOGL_NOTICE, "rpitx: %.6f MHz on GPIO4, %d S/s, drive level %d, FIFO %d samples (%.0f ms)\n",
 	     tx_frequency / 1e6, samplerate, rt.pad, rt.fifo, 1000.0 * rt.fifo / samplerate);
 
 	install_stop_handlers();
@@ -292,6 +485,35 @@ int rpitx_open(double tx_frequency, double rate, double tx_gain, int drive)
 	/* librpitx may round the FIFO size */
 	rt.fifo = rpitx_dma_fifo_size();
 
+	/* the crystal correction: librpitx's from NTP, at open */
+	{
+		double ppm = 0.0;
+		int synced = 0, rc = ntp_read(&ppm, &synced);
+
+		rt.tx_frequency = tx_frequency;
+		sdr_follow_init(&rt.follow, rpitx_dma_ppm(), RPITX_NTP_SLEW, RPITX_NTP_MAX);
+		rt.ntp_synced = synced;
+		rt.ntp_range_logged = 0;
+		rt.t_ntp = 0.0;
+		rt.ntp_hz = 0.0f;
+		sdr_crystal_init(&rt.crystal);
+		rt.cfit_ok = rt.certain = 0;
+		rt.slews_logged = rt.restarts_logged = 0;
+		rt.crystal_track = rt.follow.start;
+		rt.cert_have = 0;
+		rt.eps_logged = 0.0;
+		rt.jump_since = 0.0;
+		rt.logged_target = rt.follow.start;
+		if (rc < 0)
+			LOGP(DSDR, LOGL_ERROR, "rpitx: cannot read the NTP state; the carrier is corrected by %+.3f ppm\n", rt.follow.start);
+		else if (!synced)
+			LOGP(DSDR, LOGL_ERROR, "rpitx: NTP is NOT synchronized: the carrier is corrected by %+.3f ppm only (NTP's estimate now %+.3f ppm). The Pi's crystal is often 10-30 ppm off (%.0f-%.0f kHz here), too far for phones; wait for NTP (timedatectl) or give --sdr-tx-ppm. Once NTP synchronizes, the carrier follows it slowly.\n",
+			     rt.follow.start, ppm, tx_frequency * 10e-9, tx_frequency * 30e-9);
+		else
+			LOGP(DSDR, LOGL_NOTICE, "rpitx: NTP synchronized, the kernel's frequency %+.3f ppm: the PLL corrected by %+.3f ppm (%+.0f Hz). The crystal is measured against NTP's time; once certain (+-%.1f ppm, %.0f s at least) the carrier follows it at %.3f ppm/s\n",
+			     ppm, rt.follow.start, tx_frequency * rt.follow.start * 1e-6, RPITX_CRYSTAL_BOUND, RPITX_CRYSTAL_SPAN, RPITX_NTP_SLEW);
+	}
+
 	/* our frequency samples reach up to +-samplerate/2 */
 	if (rpitx_dma_crosses_boundary(tx_frequency, samplerate / 2.0, &boundary)) {
 		LOGP(DSDR, LOGL_ERROR, "rpitx cannot transmit around %.6f MHz: the PLL multiplier steps at %.6f MHz, within +-%.0f kHz of the carrier, where the carrier would jump. Use other channels or a lower sample rate.\n",
@@ -299,6 +521,15 @@ int rpitx_open(double tx_frequency, double rate, double tx_gain, int drive)
 		rpitx_dma_close();
 		remove_stop_handlers();
 		return -1;
+	}
+	/* how far the carrier may follow NTP, the boundary kept clear */
+	rt.ntp_range = RPITX_NTP_RANGE;
+	if (rpitx_dma_crosses_boundary(tx_frequency, samplerate / 2.0 + tx_frequency * RPITX_NTP_RANGE * 1e-6, &boundary)) {
+		rt.ntp_range = (fabs(boundary - tx_frequency) - samplerate / 2.0) / tx_frequency * 1e6 - 1.0;
+		if (rt.ntp_range < 0.0)
+			rt.ntp_range = 0.0;
+		LOGP(DSDR, LOGL_NOTICE, "rpitx: the PLL multiplier steps at %.6f MHz: the carrier follows NTP by at most %.1f ppm\n",
+		     boundary / 1e6, rt.ntp_range);
 	}
 
 	rt.open = 1;
@@ -399,6 +630,15 @@ static void report(double now)
 	     1000.0 * rt.min_fill / rt.samplerate, 1000.0 * rt.max_block,
 	     rt.underruns, 1000.0 * rt.underrun_time, rt.underruns_total,
 	     dry - rt.dry_reported);
+	if (rt.cfit_ok)
+		LOGP(DSDR, LOGL_INFO, "rpitx: crystal correction %+.3f ppm (PLL %+.3f, followed since %+.3f = %+.1f Hz); the crystal against NTP's time %+.3f +- %.3f ppm over %.0f s, %d segment(s)%s, %d points left out (%s), the kernel's frequency %+.3f, NTP %s\n",
+		     rt.follow.now, rt.follow.start, rt.follow.now - rt.follow.start, rt.ntp_hz,
+		     rt.cfit.ppm, rt.cfit.bound, rt.cfit.span, rt.cfit.segments, rt.cfit.one_level ? " at one level (NTP slews back and forth)" : "", rt.cfit.left_out, rt.certain ? "followed" : "not certain",
+		     rt.crystal.kernel_ppm, rt.ntp_synced ? "synchronized" : "NOT synchronized");
+	else
+		LOGP(DSDR, LOGL_INFO, "rpitx: crystal correction %+.3f ppm (PLL %+.3f, followed since %+.3f = %+.1f Hz); the crystal not measured yet, NTP %s\n",
+		     rt.follow.now, rt.follow.start, rt.follow.now - rt.follow.start, rt.ntp_hz,
+		     rt.ntp_synced ? "synchronized" : "NOT synchronized");
 	rt.dry_reported = dry;
 	rt.t_report = now;
 	rt.samples_report = 0;
@@ -441,6 +681,11 @@ int rpitx_send(float *buff, int num)
 	convert(buff, num);
 
 	t0 = get_time();
+	ntp_follow(t0);
+	if (rt.ntp_hz != 0.0f) {
+		for (int s = 0; s < num; s++)
+			rt.freq[s] += rt.ntp_hz;
+	}
 	if (rpitx_dma_started()) {
 		/* fill level now, the lowest point between our writes */
 		fill = rt.fifo - rpitx_dma_free();
@@ -521,6 +766,17 @@ void rpitx_set_keying(int keying)
 
 /* PCM_FIFO_DEPTH in rpitx_dma.cpp: the samples between the DMA and the pin */
 #define RPITX_PCM_FIFO	64
+
+/* the carrier's error as NTP estimates the crystal (ppm, + = high): the
+ * correction now minus NTP's newest estimate; -1 if not open, -2 before NTP
+ * gave one */
+int rpitx_tx_freq_error(double *ppm)
+{
+	if (!rt.open)
+		return -1;
+	*ppm = rt.follow.now - rt.crystal_track;
+	return 0;
+}
 
 int rpitx_tx_queued(void)
 {

@@ -79,6 +79,8 @@ public:
 	long ran_dry;		/* times the DMA reached the terminator while we ran */
 
 	uint32_t ring_size(void) { return ring; }
+	/* the crystal correction the PLL was set with (librpitx: from NTP) */
+	double ppm(void) { return clk_ppm; }
 
 	keyed_fm_dma(uint64_t frequency, uint32_t rate, int channel, uint32_t fifo_size)
 		: bufferdma(channel, fifo_size + 1, 2, 1), samplerate(rate), last_on(false),
@@ -307,6 +309,11 @@ extern "C" void rpitx_dma_write(const float *freq, const float *level, int num)
 {
 	if (tx)
 		tx->set_samples(freq, level, num);
+}
+
+extern "C" double rpitx_dma_ppm(void)
+{
+	return tx ? tx->ppm() : 0.0;
 }
 
 extern "C" int rpitx_dma_free(void)
