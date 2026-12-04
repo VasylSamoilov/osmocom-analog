@@ -165,6 +165,32 @@ static long long get_software_time_ns(soapy_instance_t *inst)
 	       (inst->software_base_ts.tv_sec * 1000000000LL + inst->software_base_ts.tv_nsec);
 }
 
+/* A setting read back: 1 the driver reports another value, 0 the same (or
+ * nothing it can report: a getter that throws gives NAN through the C API;
+ * logged once a what, the value is then taken as set) */
+static int readback_off(const char *what, double got, double want, double tol)
+{
+	static char logged[16][32];
+	int i;
+
+	if (isfinite(got))
+		return fabs(got - want) > tol;
+	for (i = 0; i < 16 && logged[i][0]; i++) {
+		if (!strcmp(logged[i], what))
+			return 0;
+	}
+	if (i < 16)
+		snprintf(logged[i], sizeof(logged[i]), "%s", what);
+	LOGP(DSOAPY, LOGL_NOTICE, "%s: the driver does not report it back; taken as set (%g)\n", what, want);
+	return 0;
+}
+
+/* a name a driver reports, NULL as "" */
+static const char *soapy_str(const char *s)
+{
+	return s ? s : "";
+}
+
 /* samples <-> ns at the instance's rate, SoapySDR's own conversion (exact at
  * any rate, no whole number of ns per sample needed) */
 static long long ticks_ns(const soapy_instance_t *inst, long long ticks)
@@ -181,6 +207,9 @@ static long long ns_ticks(const soapy_instance_t *inst, long long ns)
  * this many reads checked, at least HW_CHECK_OK of them within a sample */
 #define HW_CHECK_READS	64
 #define HW_CHECK_OK	56
+
+/* TX stream status reads a poll: more is a status that does not clear */
+#define SOAPY_STATUS_MAX	256
 
 /* TX time: an anchor and the samples since, so it carries no rounding */
 static void tx_time_set(soapy_instance_t *inst, long long anchor_ns, long long tick)
@@ -459,7 +488,7 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 			return -EIO;
 		}
 		got_clock = SoapySDRDevice_getClockSource(inst->sdr);
-		if (!!strcasecmp(clock_source, got_clock)) {
+		if (!!strcasecmp(clock_source, soapy_str(got_clock))) {
 			LOGP(DSOAPY, LOGL_NOTICE, "Given clock source '%s' was accepted, but driver claims to use '%s'\n", clock_source, got_clock);
 			assign_instance_for_cleanup(inst, tx_frequency, rx_frequency);
 			soapy_close();
@@ -527,7 +556,7 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 				return -EIO;
 			}
 			got_antenna = SoapySDRDevice_getAntenna(inst->sdr, SOAPY_SDR_RX, channel);
-			if (!!strcasecmp(rx_antenna, got_antenna)) {
+			if (!!strcasecmp(rx_antenna, soapy_str(got_antenna))) {
 				LOGP(DSOAPY, LOGL_NOTICE, "Given RX antenna '%s' was accepted, but driver claims to use '%s'\n", rx_antenna, got_antenna);
 				assign_instance_for_cleanup(inst, tx_frequency, rx_frequency);
 				soapy_close();
@@ -545,7 +574,7 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 
 		/* see what rate actually is */
 		got_rate = SoapySDRDevice_getSampleRate(inst->sdr, SOAPY_SDR_RX, channel);
-		if (fabs(got_rate - rate) > 1.0) {
+		if (readback_off("RX rate", got_rate, rate, 1.0)) {
 			LOGP(DSOAPY, LOGL_ERROR, "Given RX rate %.3f Hz is not supported, try %.3f Hz\n", rate, got_rate);
 			assign_instance_for_cleanup(inst, tx_frequency, rx_frequency);
 			soapy_close();
@@ -553,6 +582,8 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 		}
 		/* the rate the driver reports (some read the hardware back, some echo
 		 * what was asked): time is counted at it */
+		if (!isfinite(got_rate) || got_rate <= 0.0)
+			got_rate = rate;
 		if (got_rate != rate)
 			LOGP(DSOAPY, LOGL_INFO, "RX rate %.6f Hz (asked %.0f)\n", got_rate, rate);
 		inst->samplerate = got_rate;
@@ -576,7 +607,7 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 
 			/* see what gain actually is */
 			got_gain = SoapySDRDevice_getGain(inst->sdr, SOAPY_SDR_RX, channel);
-			if (fabs(got_gain - rx_gain) > 0.001) {
+			if (readback_off("RX gain", got_gain, rx_gain, 0.001)) {
 				LOGP(DSOAPY, LOGL_NOTICE, "Given RX gain %.3f is not supported, we use %.3f\n", rx_gain, got_gain);
 				rx_gain = got_gain;
 			}
@@ -596,7 +627,7 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 
 		/* see what frequency actually is */
 		got_frequency = SoapySDRDevice_getFrequency(inst->sdr, SOAPY_SDR_RX, channel);
-		if (fabs(got_frequency - rx_frequency) > 100.0) {
+		if (readback_off("RX frequency", got_frequency, rx_frequency, 100.0)) {
 			LOGP(DSOAPY, LOGL_ERROR, "Given RX frequency %.0f Hz is not supported, try %.0f Hz\n", rx_frequency, got_frequency);
 			assign_instance_for_cleanup(inst, tx_frequency, rx_frequency);
 			soapy_close();
@@ -615,7 +646,7 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 
 		/* see what bandwidth actually is */
 		got_bandwidth = SoapySDRDevice_getBandwidth(inst->sdr, SOAPY_SDR_RX, channel);
-		if (fabs(got_bandwidth - bandwidth) > 100.0) {
+		if (readback_off("RX bandwidth", got_bandwidth, bandwidth, 100.0)) {
 			LOGP(DSOAPY, LOGL_NOTICE, "Given RX bandwidth %.0f Hz is not supported by device (got %.0f Hz), continuing anyway\n", bandwidth, got_bandwidth);
 		}
 		}
@@ -686,7 +717,7 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 				return -EIO;
 			}
 			got_antenna = SoapySDRDevice_getAntenna(inst->sdr, SOAPY_SDR_TX, channel);
-			if (!!strcasecmp(tx_antenna, got_antenna)) {
+			if (!!strcasecmp(tx_antenna, soapy_str(got_antenna))) {
 				LOGP(DSOAPY, LOGL_NOTICE, "Given TX antenna '%s' was accepted, but driver claims to use '%s'\n", tx_antenna, got_antenna);
 				assign_instance_for_cleanup(inst, tx_frequency, rx_frequency);
 				soapy_close();
@@ -704,7 +735,7 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 
 		/* see what rate actually is */
 		got_rate = SoapySDRDevice_getSampleRate(inst->sdr, SOAPY_SDR_TX, channel);
-		if (fabs(got_rate - rate) > 1.0) {
+		if (readback_off("TX rate", got_rate, rate, 1.0)) {
 			LOGP(DSOAPY, LOGL_ERROR, "Given TX rate %.3f Hz is not supported, try %.3f Hz\n", rate, got_rate);
 			assign_instance_for_cleanup(inst, tx_frequency, rx_frequency);
 			soapy_close();
@@ -712,6 +743,8 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 		}
 		/* the rate the driver reports (some read the hardware back, some echo
 		 * what was asked): time is counted at it */
+		if (!isfinite(got_rate) || got_rate <= 0.0)
+			got_rate = rate;
 		if (got_rate != rate)
 			LOGP(DSOAPY, LOGL_INFO, "TX rate %.6f Hz (asked %.0f)\n", got_rate, rate);
 		inst->samplerate = got_rate;
@@ -727,7 +760,7 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 
 			/* see what gain actually is */
 			got_gain = SoapySDRDevice_getGain(inst->sdr, SOAPY_SDR_TX, channel);
-			if (fabs(got_gain - tx_gain) > 0.001) {
+			if (readback_off("TX gain", got_gain, tx_gain, 0.001)) {
 				LOGP(DSOAPY, LOGL_NOTICE, "Given TX gain %.3f is not supported, we use %.3f\n", tx_gain, got_gain);
 				tx_gain = got_gain;
 			}
@@ -743,7 +776,7 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 
 		/* see what frequency actually is */
 		got_frequency = SoapySDRDevice_getFrequency(inst->sdr, SOAPY_SDR_TX, channel);
-		if (fabs(got_frequency - tx_frequency) > 100.0) {
+		if (readback_off("TX frequency", got_frequency, tx_frequency, 100.0)) {
 			LOGP(DSOAPY, LOGL_ERROR, "Given TX frequency %.0f Hz is not supported, try %.0f Hz\n", tx_frequency, got_frequency);
 			assign_instance_for_cleanup(inst, tx_frequency, rx_frequency);
 			soapy_close();
@@ -762,7 +795,7 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 
 		/* see what bandwidth actually is */
 		got_bandwidth = SoapySDRDevice_getBandwidth(inst->sdr, SOAPY_SDR_TX, channel);
-		if (fabs(got_bandwidth - bandwidth) > 100.0) {
+		if (readback_off("TX bandwidth", got_bandwidth, bandwidth, 100.0)) {
 			LOGP(DSOAPY, LOGL_NOTICE, "Given TX bandwidth %.0f Hz is not supported by device (got %.0f Hz), continuing anyway\n", bandwidth, got_bandwidth);
 		}
 		}
@@ -903,13 +936,13 @@ int soapy_set_rx_rate(double rate, double bandwidth)
 		return -EIO;
 	}
 	got_rate = SoapySDRDevice_getSampleRate(inst->sdr, SOAPY_SDR_RX, 0);
-	if (fabs(got_rate - rate) > 1.0) {
+	if (readback_off("RX rate", got_rate, rate, 1.0)) {
 		LOGP(DSOAPY, LOGL_ERROR, "Given RX rate %.0f Hz is not supported, got %.0f Hz\n", rate, got_rate);
 		return -EINVAL;
 	}
 	if (bandwidth > 0.0 && SoapySDRDevice_setBandwidth(inst->sdr, SOAPY_SDR_RX, 0, bandwidth) != 0)
 		LOGP(DSOAPY, LOGL_NOTICE, "Failed to set RX bandwidth to %.0f Hz\n", bandwidth);
-	inst->samplerate = (got_rate > 0.0 && fabs(got_rate - rate) <= 1.0) ? got_rate : rate;
+	inst->samplerate = (isfinite(got_rate) && got_rate > 0.0 && fabs(got_rate - rate) <= 1.0) ? got_rate : rate;
 	inst->rx_valid = 0;
 	inst->rx_gap = 0;
 	/* time stamps checked again at the new rate */
@@ -951,7 +984,7 @@ int soapy_set_rx_frequency(double frequency)
 	}
 
 	got_frequency = SoapySDRDevice_getFrequency(inst->sdr, SOAPY_SDR_RX, 0);
-	if (fabs(got_frequency - corrected) > 100.0) {
+	if (readback_off("frequency (retune)", got_frequency, corrected, 100.0)) {
 		LOGP(DSOAPY, LOGL_ERROR, "Given RX frequency %.0f Hz is not supported, got %.0f Hz\n", frequency, got_frequency);
 		return -EINVAL;
 	}
@@ -987,7 +1020,7 @@ int soapy_set_tx_frequency(double frequency)
 	}
 
 	got_frequency = SoapySDRDevice_getFrequency(inst->sdr, SOAPY_SDR_TX, 0);
-	if (fabs(got_frequency - corrected) > 100.0) {
+	if (readback_off("frequency (retune)", got_frequency, corrected, 100.0)) {
 		LOGP(DSOAPY, LOGL_ERROR, "Given TX frequency %.0f Hz is not supported, got %.0f Hz\n", frequency, got_frequency);
 		return -EINVAL;
 	}
@@ -1011,6 +1044,13 @@ int soapy_tx_device_paced(void)
 /* Collect pending TX stream status events without blocking, add them to the counters. */
 void soapy_tx_poll_events(unsigned long *underflow, unsigned long *seq_error, unsigned long *time_error)
 {
+	/* Each status read is an event, until the driver has none pending. A
+	 * driver whose status does not clear (LimeSuiteNG: the same at every
+	 * read) never drains: a poll that does not drain within SOAPY_STATUS_MAX
+	 * reads counts one event of each kind it saw, not every read (logged
+	 * once). */
+	static int level_logged;
+	unsigned long n_under = 0, n_time = 0;
 	size_t chan_mask;
 	int flags, rc, i;
 	long long time_ns;
@@ -1019,22 +1059,34 @@ void soapy_tx_poll_events(unsigned long *underflow, unsigned long *seq_error, un
 	if (!soapy_tx_inst || !soapy_tx_inst->txStream || soapy_tx_inst->tx_status_unsupported)
 		return;
 
-	for (i = 0; i < 256; i++) {
+	for (i = 0; i < SOAPY_STATUS_MAX; i++) {
 		chan_mask = 0;
 		flags = 0;
 		time_ns = 0;
 		rc = SoapySDRDevice_readStreamStatus(soapy_tx_inst->sdr, soapy_tx_inst->txStream, &chan_mask, &flags, &time_ns, 0);
-		if (rc == SOAPY_SDR_UNDERFLOW)
-			(*underflow)++;
-		else if (rc == SOAPY_SDR_TIME_ERROR)
-			(*time_error)++;
-		else if (rc == SOAPY_SDR_NOT_SUPPORTED) {
+		if (rc == SOAPY_SDR_NOT_SUPPORTED) {
 			LOGP(DSOAPY, LOGL_NOTICE, "SDR TX: driver does not report stream status, no underflow counter\n");
 			soapy_tx_inst->tx_status_unsupported = 1;
 			break;
-		} else
+		}
+		if (rc == SOAPY_SDR_UNDERFLOW)
+			n_under++;
+		else if (rc == SOAPY_SDR_TIME_ERROR)
+			n_time++;
+		else
 			break;	/* timeout (nothing pending) or other status */
 	}
+	if (i == SOAPY_STATUS_MAX) {
+		if (!level_logged) {
+			level_logged = 1;
+			LOGP(DSOAPY, LOGL_NOTICE, "SDR TX: the driver's stream status does not clear (%d reads in a row): counted once a poll while it stays\n",
+			     SOAPY_STATUS_MAX);
+		}
+		n_under = !!n_under;
+		n_time = !!n_time;
+	}
+	*underflow += n_under;
+	*time_error += n_time;
 }
 
 /* the TX stream's MTU (samples a packet holds), 0: no TX stream */
@@ -1089,6 +1141,19 @@ int soapy_send(float *buff, int num)
 				count = SOAPY_SDR_STREAM_ERROR;
 		}
 #endif
+		/* 0 or a timeout: no room yet (a driver may return at once
+		 * instead of blocking): again, until 1 s has passed without room */
+		if (count == 0 || count == SOAPY_SDR_TIMEOUT) {
+			double wait_start = soapy_mono_time();
+
+			while ((count == 0 || count == SOAPY_SDR_TIMEOUT) && soapy_mono_time() - wait_start < 1.0) {
+				usleep(100);
+				flags = 0;
+				if (soapy_tx_inst->use_time_stamps && !split_mode && soapy_rx_inst && soapy_rx_inst->hw_time > 0)
+					flags |= SOAPY_SDR_HAS_TIME;
+				count = SoapySDRDevice_writeStream(soapy_tx_inst->sdr, soapy_tx_inst->txStream, buffs_ptr, chunk, &flags, soapy_tx_inst->tx_timeNs, 100000);
+			}
+		}
 		if (count <= 0) {
 			LOGP(DSOAPY, LOGL_DEBUG, "Failed to write to TX streamer (error=%d)\n", count);
 			soapy_tx_write_failed(soapy_tx_inst, count);
