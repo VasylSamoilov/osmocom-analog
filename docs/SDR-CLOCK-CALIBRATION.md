@@ -1237,8 +1237,11 @@ be used for any transmitter that doesn't have a receiver or range or some pairs"
   JSON: nothing in the tree reads it, and lines are as easy for SDRangel to read later.
 - **The absolute ppm** is stored (the measurement plus what was already applied), with the sign of
   `--sdr-ppm` (positive = slow crystal, see B): a second run does not add onto the first.
-- **At start** the newest entry is the default `--sdr-ppm`, logged with where it came from and its
-  age; a warning when older than 30 days. **Tuning only:** it never narrows a filter or tolerance
+- **At start** the newest entry is shown: its value, age, method and the option that gives it. It
+  is used (as the default `--sdr-ppm`) only with `--sdr-calibration-apply` (088a888, user's
+  decision 2026-12-04: a stored value may be stale, or measured against another of our own
+  devices; applied without asking it moved a transmitter kHz off). A warning when older than 30
+  days. **Tuning only:** it never narrows a filter or tolerance
   (bdbe093, the user's rule). `--sdr-ppm` given wins; `--sdr-no-calibration` ignores the store.
 - **Device identity** (user: serial first, no guessing):
   - the serial when it is unique (B210, SoapySDR devices; rpitx: the Pi's board serial);
@@ -1249,7 +1252,7 @@ be used for any transmitter that doesn't have a receiver or range or some pairs"
 - The identity is found before the device is opened (enumeration, sysfs), because the drivers
   apply the ppm when they tune, right after opening.
 - Tests: unit test of the store (write, read, sign, history, precedence, sudo home); on the B210:
-  recalibrate -> file -> osmoradio picks it up.
+  recalibrate -> file -> osmoradio picks it up (since 088a888 with `--sdr-calibration-apply`).
 - **History limit:** the newest 100 entries per device; older ones dropped when one is added
   (rewritten beside the file and renamed over it). Comments stay.
 - **Default bands:** `recalibrate` searches every GSM and LTE band the SDR reaches (`--band all`;
