@@ -105,7 +105,9 @@ class SdrDevice : public RadioDevice {
 	 * device's buffer the startup measurement found: TX that much earlier) */
 	GSM::Time minLatency() override
 	{
-		double adj = timing_adj;
+		/* plus the device's buffer behind a blocking send() (libsdr
+		 * measures it once streaming): written that much earlier */
+		double adj = timing_adj + tx_lead * dsp_rate;
 		int extra = adj > 0.0 ? (int)std::ceil(adj / (1250.0 * tx_sps)) : 0;
 
 		return GSM::Time(latency_frames + extra, 0);
@@ -161,6 +163,7 @@ class SdrDevice : public RadioDevice {
 	double tx_err = 0.0, tx_err_max = 0.0;
 	unsigned long tx_late = 0, tx_late_reported = 0, tx_resyncs = 0;
 	std::atomic<bool> tx_underrun{ false };
+	std::atomic<double> tx_lead{ 0.0 };	/* s: libsdr's TX lead (sdr_timeline_t) */
 	int tx_timeline_rc = 0;
 	bool tx_delay_warned = false;
 	unsigned long tx_line_resets = 0;	/* the RX and TX lines' restarts */
