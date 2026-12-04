@@ -68,7 +68,7 @@ static const struct clock_need {
 	{ "ermes", "ERMES", 0.0, 2.0, "ETS 300 133-4 §12.4", 200.0, 0.0, 0.0, NULL },
 	{ "nmt", "NMT-900", 800e6, 0.0, NULL, 0.0, 0.26, 0.0, NULL },
 	/* the phones expect the 2.4 s cycle of the base stations' slots within ±1 ppm */
-	{ "cnetz", "C-Netz", 0.0, 0.0, NULL, 0.0, 0.0, 1.0, "-S" },
+	{ "cnetz", "C-Netz", 0.0, 0.0, NULL, 0.0, 0.0, 1.0, "-C" },
 	{ NULL, NULL, 0.0, 0.0, NULL, 0.0, 0.0, 0.0, NULL }
 };
 
