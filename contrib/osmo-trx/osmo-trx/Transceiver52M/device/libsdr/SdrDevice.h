@@ -17,6 +17,7 @@
 #pragma once
 
 #include <atomic>
+#include <cmath>
 #include <condition_variable>
 #include <mutex>
 #include <string>
@@ -100,7 +101,15 @@ class SdrDevice : public RadioDevice {
 	std::string getTxAntenna(size_t chan = 0) override { return ""; }
 
 	bool requiresRadioAlign() override { return false; }
-	GSM::Time minLatency() override { return GSM::Time(latency_frames, 0); }
+	/* the frames osmo-trx must be ahead, and the TX timing on top (a TX
+	 * device's buffer the startup measurement found: TX that much earlier) */
+	GSM::Time minLatency() override
+	{
+		double adj = timing_adj;
+		int extra = adj > 0.0 ? (int)std::ceil(adj / (1250.0 * tx_sps)) : 0;
+
+		return GSM::Time(latency_frames + extra, 0);
+	}
 	double getSampleRate() override { return dsp_rate; }
 
 	void rxFreqOffset(double hz, double ci, size_t chan = 0) override;
@@ -153,6 +162,9 @@ class SdrDevice : public RadioDevice {
 	unsigned long tx_late = 0, tx_late_reported = 0, tx_resyncs = 0;
 	std::atomic<bool> tx_underrun{ false };
 	int tx_timeline_rc = 0;
+	bool tx_delay_warned = false;
+	unsigned long tx_line_resets = 0;	/* the RX and TX lines' restarts */
+	int tx_trc_prev = -1;
 
 	double report_time = 0.0;
 	bool loopback = false;		/* --trx-loopback-measure: RX hears our TX */
