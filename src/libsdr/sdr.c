@@ -2357,11 +2357,20 @@ send_it:
 fed:				;
 			}
 		}
-#ifdef HAVE_UHD
-		if (tx_driver == 1) {
+#if defined(HAVE_UHD) || defined(HAVE_SOAPY)
+		if (tx_driver == 1 || tx_driver == 2) {
 			double t;
+			int rc = -1;
 
-			if (uhd_tx_dev_next(&t) == 0) {
+#ifdef HAVE_UHD
+			if (tx_driver == 1)
+				rc = uhd_tx_dev_next(&t);
+#endif
+#ifdef HAVE_SOAPY
+			if (tx_driver == 2)
+				rc = soapy_tx_dev_next(&t);
+#endif
+			if (rc == 0) {
 				tx_dev0 = t - tl_count / sdr->tx_rate;
 				__sync_synchronize();
 				tx_dev0_valid = 1;
@@ -2759,11 +2768,20 @@ static void *sdr_read_child(void *arg)
 				sdr_tl_feed(&tl_rx, tl_count, raw);
 				rx_pair_feed(tl_count / sdr->rx_rate, raw, rt.tv_sec + rt.tv_nsec / 1e9);
 			}
-#ifdef HAVE_UHD
-			if (rx_driver == 1) {
+#if defined(HAVE_UHD) || defined(HAVE_SOAPY)
+			if (rx_driver == 1 || rx_driver == 2) {
 				double t;
+				int rc = -1;
 
-				if (uhd_rx_dev_next(&t) == 0) {
+#ifdef HAVE_UHD
+				if (rx_driver == 1)
+					rc = uhd_rx_dev_next(&t);
+#endif
+#ifdef HAVE_SOAPY
+				if (rx_driver == 2)
+					rc = soapy_rx_dev_next(&t);
+#endif
+				if (rc == 0) {
 					rx_dev0 = t - tl_count / sdr->rx_rate;
 					__sync_synchronize();
 					rx_dev0_valid = 1;
@@ -4051,7 +4069,7 @@ int sdr_tx_timeline(void *inst, sdr_timeline_t *tl)
 	if (!sdr || sdr->channels || sdr->band_client || sdr->use_engine)
 		return -ENOTSUP;
 	/* one device clock: the TX sample on the air with RX sample n0 of the RX line */
-	if (tx_driver == 1 && rx_driver == 1 && tx_dev0_valid && rx_dev0_valid) {
+	if (((tx_driver == 1 && rx_driver == 1) || (tx_driver == 2 && rx_driver == 2 && sdr_one_device())) && tx_dev0_valid && rx_dev0_valid) {
 		double c;
 
 		if (sdr_tl_get(&tl_rx, &l) < 0)
