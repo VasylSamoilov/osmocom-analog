@@ -288,6 +288,62 @@ static double running_median(const float *values, int count)
 	return med;
 }
 
+/*
+ * The FCCH of a channel: the detections grouped by frequency (a gap of more
+ * than DOMINANT_GAP_HZ starts a new group), the group with the strongest one.
+ * Besides the FCCH, the detector can find a weaker tone of the same cell: the
+ * standard dummy burst on idle timeslots has a regular stretch, a tone
+ * GSM_RATE / 16 (16.9 kHz) below the FCCH, ~6.6 dB weaker (seen with
+ * osmo-trx's 4 sps modulation). Averaged in, it pulls the offset by kHz and
+ * the SCH is searched at the wrong frequency. Marks the members in 'use'
+ * (if not NULL); returns their median.
+ */
+#define DOMINANT_GAP_HZ	1000.0
+
+static double dominant_offset(const float *offsets, const float *snrs, int count, char *use)
+{
+	int i, j, *idx, best_lo = 0, best_hi = 0;
+	float best_snr = -1e9f;
+	double med;
+
+	if (count <= 0)
+		return 0.0;
+	idx = malloc(count * sizeof(int));
+	if (!idx)
+		return running_median(offsets, count);
+	/* by offset (insertion: count is small) */
+	for (i = 0; i < count; i++) {
+		int v = i;
+
+		for (j = i; j > 0 && offsets[idx[j - 1]] > offsets[v]; j--)
+			idx[j] = idx[j - 1];
+		idx[j] = v;
+	}
+	for (i = 0; i < count; ) {
+		float top = snrs[idx[i]];
+
+		for (j = i + 1; j < count && offsets[idx[j]] - offsets[idx[j - 1]] <= DOMINANT_GAP_HZ; j++)
+			if (snrs[idx[j]] > top)
+				top = snrs[idx[j]];
+		if (top > best_snr) {
+			best_snr = top;
+			best_lo = i;
+			best_hi = j;
+		}
+		i = j;
+	}
+	if (use) {
+		memset(use, 0, count);
+		for (i = best_lo; i < best_hi; i++)
+			use[idx[i]] = 1;
+	}
+	j = best_hi - best_lo;
+	med = (j % 2) ? offsets[idx[best_lo + j / 2]]
+		      : 0.5 * ((double)offsets[idx[best_lo + j / 2 - 1]] + offsets[idx[best_lo + j / 2]]);
+	free(idx);
+	return med;
+}
+
 static void *calib_sdr;		/* libsdr instance, the whole band (channels = 0) */
 static int calib_sdr_chunk;	/* its buffer_size: most samples per sdr_read() */
 static int calib_rate;		/* its rate (sleeps while the ring fills) */
@@ -1459,13 +1515,35 @@ static void cell_result(wchan_t *w)
 		return;
 	}
 
-	int trim = (w->nmeas > 2 * AVG_THRESHOLD) ? AVG_THRESHOLD : 0;
+	/* the FCCH only: a weaker tone of the cell (dummy bursts) left out */
+	float offs[AVG_COUNT], snrs[AVG_COUNT];
+	char use[AVG_COUNT];
+	int nuse = 0;
+
+	dominant_offset(w->offsets, w->snrs, w->nmeas, use);
+	for (int i = 0; i < w->nmeas; i++) {
+		if (!use[i])
+			continue;
+		offs[nuse] = w->offsets[i];
+		snrs[nuse] = w->snrs[i];
+		nuse++;
+	}
+	if (nuse < w->nmeas)
+		LOGP(DSDR, LOGL_INFO, "  %s ARFCN %d: %d of %d FCCH used, the others a weaker tone elsewhere (dummy bursts)\n",
+		     gsm_band_name(gsm_band), cell->arfcn, nuse, w->nmeas);
+	cell->num_measurements = nuse;
+	if (nuse < 3) {
+		LOGP(DSDR, LOGL_INFO, "  %s ARFCN %d: %d FCCH, no result\n", gsm_band_name(gsm_band), cell->arfcn, nuse);
+		return;
+	}
+
+	int trim = (nuse > 2 * AVG_THRESHOLD) ? AVG_THRESHOLD : 0;
 	double stddev;
 	float sorted[AVG_COUNT];
-	memcpy(sorted, w->offsets, w->nmeas * sizeof(float));
-	double avg = trimmed_mean(sorted, w->nmeas, trim, &stddev);
+	memcpy(sorted, offs, nuse * sizeof(float));
+	double avg = trimmed_mean(sorted, nuse, trim, &stddev);
 	double cluster_offset, cluster_stddev;
-	if (estimate_high_snr_cluster(w->offsets, w->snrs, w->nmeas, &cluster_offset, &cluster_stddev)) {
+	if (estimate_high_snr_cluster(offs, snrs, nuse, &cluster_offset, &cluster_stddev)) {
 		/* the dominant high-SNR cluster when it is clearly tighter */
 		if (cluster_stddev > 0.0 && (stddev <= 0.0 || cluster_stddev < stddev * 0.8)) {
 			avg = cluster_offset;
@@ -1473,8 +1551,8 @@ static void cell_result(wchan_t *w)
 		}
 	}
 	double snr_sum = 0.0;
-	for (int i = 0; i < w->nmeas; i++)
-		snr_sum += w->snrs[i];
+	for (int i = 0; i < nuse; i++)
+		snr_sum += snrs[i];
 	cell->hz_offset = avg;
 	cell->ppm_offset = avg / cell->freq_hz * 1e6;
 	cell->carrier_ppm = cell->ppm_offset;
@@ -1492,15 +1570,15 @@ static void cell_result(wchan_t *w)
 			cell->weight = 0.0;	/* no timing: not in the result */
 	}
 	cell->stddev_hz = stddev;
-	cell->snr_db = snr_sum / w->nmeas;
+	cell->snr_db = snr_sum / nuse;
 	if (timing_settled(&cell->ident))
 		LOGP(DSDR, LOGL_INFO, "  %s ARFCN %d: %d measurements, %+.2f Hz (%.3f ppm), stddev %.1f Hz, SNR %.1f dB, %s; frame timing %.4f +- %.4f ppm (%d SCH)\n",
-		     gsm_band_name(gsm_band), cell->arfcn, w->nmeas, avg, cell->carrier_ppm, stddev,
+		     gsm_band_name(gsm_band), cell->arfcn, nuse, avg, cell->carrier_ppm, stddev,
 		     cell->snr_db, cell->confirmed ? "confirmed" : (cell->decoded ? "NOT confirmed" : "identity not decoded"),
 		     cell->ident.timing_ppm, cell->ident.timing_std_ppm, cell->ident.timing_points);
 	else
 		LOGP(DSDR, LOGL_INFO, "  %s ARFCN %d: %d measurements, %+.2f Hz (%.3f ppm), stddev %.1f Hz, SNR %.1f dB, %s; frame timing not settled (%d SCH)\n",
-		     gsm_band_name(gsm_band), cell->arfcn, w->nmeas, avg, cell->carrier_ppm, stddev,
+		     gsm_band_name(gsm_band), cell->arfcn, nuse, avg, cell->carrier_ppm, stddev,
 		     cell->snr_db, cell->confirmed ? "confirmed" : (cell->decoded ? "NOT confirmed" : "identity not decoded"),
 		     cell->ident.timing_points);
 }
@@ -1681,7 +1759,7 @@ static int measure_window(int max_rate, calibrate_config_t *config,
 				ch->cell->decoded = 1;
 			}
 			if (ch->dec == DEC_RUN) {
-				gsm_sch_process(&ch->sch, ciq, rows, running_median(ch->offsets, ch->nmeas));
+				gsm_sch_process(&ch->sch, ciq, rows, dominant_offset(ch->offsets, ch->snrs, ch->nmeas, NULL));
 				el = now_sec() - ch->dec_start;
 				if (gsm_sch_confirmed(&ch->sch) && !ch->cell->confirmed) {
 					ch->cell->confirmed = 1;
