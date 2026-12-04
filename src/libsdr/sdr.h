@@ -190,6 +190,9 @@ typedef struct sdr_timeline {
 	int		same_clock;	/* RX and TX on one device: one oscillator, their rates are one */
 	int		delay_unknown;	/* TX: a fixed delay not in it, other at each run (the device's
 					 * buffer, the line from a blocking send()): a loop back measures it */
+	double		lead;		/* TX: s a sample is handed to the device before it is on the
+					 * air (the buffer measured behind a blocking send()): what is
+					 * written must be at least that much ahead; 0: not known */
 } sdr_timeline_t;
 int sdr_rx_timeline(void *inst, sdr_timeline_t *tl);
 int sdr_tx_timeline(void *inst, sdr_timeline_t *tl);
