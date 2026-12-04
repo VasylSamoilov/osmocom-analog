@@ -1,0 +1,208 @@
+Source: osmo-trx
+Section: net
+Priority: optional
+Maintainer: Osmocom team <openbsc@lists.osmocom.org>
+Build-Depends: debhelper (>= 10),
+               autotools-dev,
+               autoconf-archive,
+               pkg-config,
+               dh-autoreconf,
+               libuhd-dev,
+               libboost-all-dev,
+               libfftw3-dev,
+               libtalloc-dev,
+               libusrp-dev,
+               liblimesuite-dev,
+               libbladerf-dev,
+               libosmocore-dev (>= 1.10.0),
+               osmo-gsm-manuals-dev (>= 1.6.0),
+               doxygen
+Standards-Version: 3.9.6
+Vcs-Browser: https://gitea.osmocom.org/cellular-infrastructure/osmo-trx
+Vcs-Git: https://gitea.osmocom.org/cellular-infrastructure/osmo-trx
+Homepage: https://projects.osmocom.org/projects/osmotrx
+
+Package: osmo-trx
+Depends: osmo-trx-uhd
+Architecture: all
+Description: Metapackage for osmo-trx-uhd
+
+Package: osmo-trx-dbg
+Architecture: any
+Section: debug
+Priority: extra
+Depends: osmo-trx-uhd (= ${binary:Version}),
+         osmo-trx-usrp1 (= ${binary:Version}),
+         osmo-trx-lms (= ${binary:Version}),
+         osmo-trx-ipc (= ${binary:Version}),
+         ${misc:Depends}
+Description: Debug symbols for the osmo-trx-*
+ Make debugging possible
+
+Package: libosmo-trx0
+Section: libs
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Multi-Arch: same
+Description: Osmocom TRX protocol (TRXC/TRXD) library
+ The libosmo-trx library implements the TRXC/TRXD (OpenBTS-style TRX)
+ protocol, spoken over UDP sockets between a transceiver (e.g. OsmoTRX)
+ and L1 software (e.g. OsmoBTS): message codecs, a TRXC client command
+ queue engine, and osmo_io based socket endpoint management.
+
+Package: libosmo-trx-dev
+Section: libdevel
+Architecture: any
+Depends: ${misc:Depends},
+         libosmocore-dev,
+         libosmo-trx0 (= ${binary:Version})
+Multi-Arch: same
+Description: Development headers for the Osmocom TRX protocol library
+ The libosmo-trx library implements the TRXC/TRXD (OpenBTS-style TRX)
+ protocol, spoken over UDP sockets between a transceiver (e.g. OsmoTRX)
+ and L1 software (e.g. OsmoBTS): message codecs, a TRXC client command
+ queue engine, and osmo_io based socket endpoint management.
+ .
+ This package contains the development files needed for developing with
+ the libosmo-trx library.
+
+Package: libosmo-trx-doc
+Architecture: all
+Section: doc
+Depends: ${misc:Depends},
+         libosmo-trx0,
+         libjs-jquery
+Description: Documentation for the Osmocom TRX protocol library
+ The libosmo-trx library implements the TRXC/TRXD (OpenBTS-style TRX)
+ protocol, spoken over UDP sockets between a transceiver (e.g. OsmoTRX)
+ and L1 software (e.g. OsmoBTS): message codecs, a TRXC client command
+ queue engine, and osmo_io based socket endpoint management.
+ .
+ This package contains the documentation for the libosmo-trx library.
+
+Package: libosmo-trx-dbg
+Section: debug
+Architecture: any
+Priority: extra
+Depends: libosmo-trx0 (= ${binary:Version}), ${misc:Depends}
+Multi-Arch: same
+Description: Debug symbols for the Osmocom TRX protocol library
+ The libosmo-trx library implements the TRXC/TRXD (OpenBTS-style TRX)
+ protocol, spoken over UDP sockets between a transceiver (e.g. OsmoTRX)
+ and L1 software (e.g. OsmoBTS): message codecs, a TRXC client command
+ queue engine, and osmo_io based socket endpoint management.
+ .
+ This package contains the debug symbols for the library.
+
+Package: osmo-trx-uhd
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: SDR transceiver that implements Layer 1 of a GSM BTS (UHD)
+ OsmoTRX is a software-defined radio transceiver that implements the Layer 1
+ physical layer of a BTS comprising the following 3GPP specifications:
+ .
+ TS 05.01 "Physical layer on the radio path"
+ TS 05.02 "Multiplexing and Multiple Access on the Radio Path"
+ TS 05.04 "Modulation"
+ TS 05.10 "Radio subsystem synchronization"
+ .
+ In this context, BTS is "Base transceiver station". It's the stations that
+ connect mobile phones to the mobile network.
+ .
+ 3GPP is the "3rd Generation Partnership Project" which is the collaboration
+ between different telecommunication associations for developing new
+ generations of mobile phone networks. (post-2G/GSM)
+
+Package: osmo-trx-usrp1
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: SDR transceiver that implements Layer 1 of a GSM BTS (USRP1)
+ OsmoTRX is a software-defined radio transceiver that implements the Layer 1
+ physical layer of a BTS comprising the following 3GPP specifications:
+ .
+ TS 05.01 "Physical layer on the radio path"
+ TS 05.02 "Multiplexing and Multiple Access on the Radio Path"
+ TS 05.04 "Modulation"
+ TS 05.10 "Radio subsystem synchronization"
+ .
+ In this context, BTS is "Base transceiver station". It's the stations that
+ connect mobile phones to the mobile network.
+ .
+ 3GPP is the "3rd Generation Partnership Project" which is the collaboration
+ between different telecommunication associations for developing new
+ generations of mobile phone networks. (post-2G/GSM)
+
+Package: osmo-trx-lms
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: SDR transceiver that implements Layer 1 of a GSM BTS (LimeSuite)
+ OsmoTRX is a software-defined radio transceiver that implements the Layer 1
+ physical layer of a BTS comprising the following 3GPP specifications:
+ .
+ TS 05.01 "Physical layer on the radio path"
+ TS 05.02 "Multiplexing and Multiple Access on the Radio Path"
+ TS 05.04 "Modulation"
+ TS 05.10 "Radio subsystem synchronization"
+ .
+ In this context, BTS is "Base transceiver station". It's the stations that
+ connect mobile phones to the mobile network.
+ .
+ 3GPP is the "3rd Generation Partnership Project" which is the collaboration
+ between different telecommunication associations for developing new
+ generations of mobile phone networks. (post-2G/GSM)
+
+Package: osmo-trx-ipc
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: SDR transceiver that implements Layer 1 of a GSM BTS (generic IPC)
+ OsmoTRX is a software-defined radio transceiver that implements the Layer 1
+ physical layer of a BTS comprising the following 3GPP specifications:
+ .
+ TS 05.01 "Physical layer on the radio path"
+ TS 05.02 "Multiplexing and Multiple Access on the Radio Path"
+ TS 05.04 "Modulation"
+ TS 05.10 "Radio subsystem synchronization"
+ .
+ In this context, BTS is "Base transceiver station". It's the stations that
+ connect mobile phones to the mobile network.
+ .
+ 3GPP is the "3rd Generation Partnership Project" which is the collaboration
+ between different telecommunication associations for developing new
+ generations of mobile phone networks. (post-2G/GSM)
+
+Package: osmo-trx-ms-blade
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: MS side transceiver (bladeRF)
+ OsmoTRX is a software-defined radio transceiver that implements the Layer 1
+ physical layer of a BTS comprising the following 3GPP specifications:
+ .
+ TS 05.01 "Physical layer on the radio path"
+ TS 05.02 "Multiplexing and Multiple Access on the Radio Path"
+ TS 05.04 "Modulation"
+ TS 05.10 "Radio subsystem synchronization"
+ .
+ In this context, BTS is "Base transceiver station". It's the stations that
+ connect mobile phones to the mobile network.
+ .
+ 3GPP is the "3rd Generation Partnership Project" which is the collaboration
+ between different telecommunication associations for developing new
+ generations of mobile phone networks. (post-2G/GSM)
+
+Package: osmo-trx-proxy
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: Virtual TRX endpoint proxy for testing without SDR hardware
+ osmo-trx-proxy speaks the TRXC/TRXD protocol on one or more virtual TRX
+ endpoints, simulating an RF path (path loss, ToA, C/I) between them instead
+ of driving actual SDR hardware. It allows testing L1 software (e.g.
+ OsmoBTS) or MS-side stacks (e.g. osmocom-bb/trxcon) without a radio.
+
+Package: osmo-trx-doc
+Architecture: all
+Section: doc
+Priority: optional
+Depends: ${misc:Depends}
+Description: ${misc:Package} PDF documentation
+ Various manuals: user manual, VTY reference manual and/or
+ protocol/interface manuals.

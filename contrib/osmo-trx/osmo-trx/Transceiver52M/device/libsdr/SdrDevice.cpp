@@ -1,0 +1,969 @@
+/*
+ * osmo-trx device on osmocom-analog's libsdr, see SdrDevice.h
+ *
+ * SPDX-License-Identifier: AGPL-3.0+
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Affero General Public License for more details.
+ */
+
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <cmath>
+#include <complex>
+#include <cstring>
+#include <sstream>
+#include <unistd.h>
+
+#include "Logger.h"
+#include "SdrDevice.h"
+
+#ifdef HAVE_CONFIG_H
+#include "config.h"
+#endif
+
+extern "C" {
+#include "libsample/sample.h"
+#include "libsdr/sdr.h"
+#include "libsdr/sdr_config.h"
+#include "liboptions/options.h"
+
+/* what libsdr asks of its program (osmocom-analog's programs have them in libmobile) */
+typedef struct sender sender_t;
+sender_t *get_sender_by_empfangsfrequenz(double freq);
+sender_t *get_sender_by_empfangsfrequenz(double freq) { return NULL; }
+void osmo_cc_set_log_cat(int cc_log_cat);
+void osmo_cc_set_log_cat(int cc_log_cat) {}
+int use_sdr = 0;	/* set by libsdr's options when a device is given */
+}
+
+/* the DSP rate: the GSM symbol rate (1625000 / 6) times tx-sps = rx-sps (1 or 4);
+ * libsdr has one DSP rate for both directions. rpitx: 1, its pin changes the
+ * frequency once per DMA sample (at most ~300 kS/s), more would only be thrown away. */
+#define GSM_SYMBOL_RATE	(1625000.0 / 6.0)
+#define RX_RING		(1 << 21)	/* samples: ~1.9 s */
+#define TX_RING		(1 << 20)	/* samples: ~0.97 s */
+#define BUFFER_MS	30.0		/* the TX lead (libsdr keeps this much queued), RX read size */
+#define SERVO_GAIN	0.05		/* of the TX position error taken out per block */
+#define SERVO_MAX	2e-5		/* the most the TX step leaves the clock ratio (20 ppm): a glitch of a timeline moves our TX slowly */
+#define SERVO_RESYNC	2000.0		/* samples off: jump there */
+#define REPORT_S	10.0
+
+/* our own options in dev-args, beside libsdr's */
+#define OPT_TRX_TIMING_ADJ	0x7101
+#define OPT_TRX_LATENCY		0x7102
+#define OPT_TRX_RSSI_OFFSET	0x7103
+#define OPT_TRX_LOOPBACK	0x7104
+#define OPT_TRX_RX_FREQ		0x7105
+#define OPT_TRX_BUFFER		0x7106
+#define OPT_TRX_AFC		0x7107
+#define OPT_TRX_STARTUP		0x7108
+
+/* the startup measurement */
+#define SU_SETTLE	0.5		/* s after a retune */
+#define SU_READINGS	7		/* of the last SU_RECENT good readings that agree: their median */
+#define SU_RECENT	12
+#define SU_TRIES	160		/* readings at most (0.25 s apart): the timelines settle first (~15 s) */
+#define SU_OK_SYMBOLS	2.0		/* the check: our TX this close to its stamps */
+/* the lag of our TX (loop back, symbols) that puts a phone's bursts where
+ * osmo-trx looks for them: at 4 sps 0 (an access burst then arrives +3
+ * symbols in its slot), at 1 sps osmo-trx's own timing differs (no
+ * downsampler; cf. the B2XX_TIMING_1SPS / _4_4SPS offsets of its UHD
+ * device): +11 puts it at +3 too (measured: TOA = lag - 8 symbols) */
+#define SU_LAG_1SPS	11.0
+#define SU_LAG_4SPS	0.0
+#define SU_ROUNDS	3		/* checks at most (each one moves the timing by what it found) */
+#define SU_MIN_RHO	0.5		/* correlation of a good reading */
+#define SU_SERVO	0.5		/* s: the new timing on the air (a step) */
+
+/* AFC: the bursts' frequency offsets move the RX trim */
+#define AFC_MIN_CI	6.0		/* dB: bursts below are not used */
+#define AFC_MAX_EST	8000.0		/* Hz: an estimate beyond is not a burst of ours */
+#define AFC_BATCH	32		/* bursts: their median is one step */
+#define AFC_GAIN	0.5		/* of the median per step */
+#define AFC_HOLD	0.2		/* s after a step: bursts still received with the trim before */
+#define AFC_LOG_STEP	50.0		/* Hz: the trim is logged when it moved this much */
+
+/* loopback: RX samples against the TX samples of the same timestamps */
+#define LB_N_SYMBOLS	4096		/* symbols correlated (~15 ms, 3 TDMA frames: an idle C0 has more than dummy bursts in there) */
+#define LB_LAG		2500		/* +- samples searched (~2.3 ms) */
+#define LB_INTERVAL	1.0		/* s */
+
+static SdrDevice *the_device;
+static double opt_timing_adj, opt_rssi_offset;
+static int opt_latency = -1;
+static bool opt_loopback;
+static double opt_rx_freq;
+static double opt_buffer_ms;
+static double opt_afc;
+static bool opt_startup;
+
+static int handle_option(int short_option, int argi, char **argv)
+{
+	switch (short_option) {
+	case OPT_TRX_TIMING_ADJ:
+		opt_timing_adj = atof(argv[argi]);
+		return 1;
+	case OPT_TRX_LATENCY:
+		opt_latency = atoi(argv[argi]);
+		return 1;
+	case OPT_TRX_RSSI_OFFSET:
+		opt_rssi_offset = atof(argv[argi]);
+		return 1;
+	case OPT_TRX_LOOPBACK:
+		opt_loopback = true;
+		return 1;
+	case OPT_TRX_RX_FREQ:
+		opt_rx_freq = atof(argv[argi]);
+		return 1;
+	case OPT_TRX_BUFFER:
+		opt_buffer_ms = atof(argv[argi]);
+		return 1;
+	case OPT_TRX_AFC:
+		opt_afc = atof(argv[argi]);
+		return 1;
+	case OPT_TRX_STARTUP:
+		opt_startup = true;
+		return 1;
+	default:
+		return sdr_config_handle_options(short_option, argi, argv);
+	}
+}
+
+SdrDevice::SdrDevice(InterfaceType iface, const struct trx_cfg *cfg)
+	: RadioDevice(iface, cfg), dsp_rate((int)(GSM_SYMBOL_RATE * cfg->tx_sps))
+{
+	buffer_size = (int)(dsp_rate * BUFFER_MS / 1000.0);
+	rx_ring.resize(2 * RX_RING);
+	tx_ring.resize(2 * TX_RING);
+}
+
+SdrDevice::~SdrDevice()
+{
+	stop();
+	the_device = nullptr;
+}
+
+int SdrDevice::open()
+{
+	std::vector<std::string> words;
+	std::vector<char *> argv;
+	std::istringstream in(charp2str(cfg->dev_args));
+	std::string w;
+	int rc;
+
+	if (the_device) {
+		LOGC(DDEV, ERROR) << "libsdr: one device per process";
+		return -1;
+	}
+	the_device = this;
+
+	sdr_config_init();
+	sdr_config_add_options();
+	option_add(OPT_TRX_TIMING_ADJ, "trx-timing-adj", 1);
+	option_add(OPT_TRX_LATENCY, "trx-latency", 1);
+	option_add(OPT_TRX_RSSI_OFFSET, "trx-rssi-offset", 1);
+	option_add(OPT_TRX_LOOPBACK, "trx-loopback-measure", 0);
+	option_add(OPT_TRX_RX_FREQ, "trx-rx-freq", 1);
+	option_add(OPT_TRX_BUFFER, "trx-buffer-ms", 1);
+	option_add(OPT_TRX_AFC, "trx-afc", 1);
+	option_add(OPT_TRX_STARTUP, "trx-startup-measure", 0);
+
+	/* dev-args: libsdr's command line options */
+	words.push_back("osmo-trx-sdr");
+	while (in >> w)
+		words.push_back(w);
+	for (auto &s : words)
+		argv.push_back(&s[0]);
+	argv.push_back(nullptr);
+	LOGC(DDEV, NOTICE) << "libsdr options: " << charp2str(cfg->dev_args);
+	rc = options_command_line((int)words.size(), argv.data(), handle_option);
+	if (rc <= 0) {
+		LOGC(DDEV, FATAL) << "libsdr: bad dev-args (see the libsdr options: osmocom-analog's --help)";
+		return -1;
+	}
+	if (rc < (int)words.size()) {
+		LOGC(DDEV, FATAL) << "libsdr: dev-args has '" << words[rc] << "', not an option";
+		return -1;
+	}
+	timing_adj = opt_timing_adj;
+	rssi_offset = opt_rssi_offset;
+	if (opt_latency > 0)
+		latency_frames = opt_latency;
+	loopback = opt_loopback;
+	rx_freq_force = opt_rx_freq;
+	if (opt_buffer_ms > 0.0)
+		buffer_size = (int)(dsp_rate * opt_buffer_ms / 1000.0);
+	afc_range = std::max(0.0, opt_afc);
+	startup = opt_startup;
+
+	/* libsdr ends the program on a setting it cannot use */
+	rc = sdr_configure(dsp_rate);
+	if (rc <= 0) {
+		LOGC(DDEV, FATAL) << "libsdr: no SDR selected in dev-args (--sdr-uhd, --sdr-soapy, --sdr-tx-rpitx, --sdr-rx-rtl, --sdr-rx-file ...)";
+		return -1;
+	}
+	if (sdr_config->tx_only || sdr_config->rx_only) {
+		LOGC(DDEV, FATAL) << "libsdr: a transceiver needs RX and TX (no --sdr-tx-only / --sdr-rx-only)";
+		return -1;
+	}
+	rx_gain = sdr_config->rx_gain;
+	/* the phones lock to our TX: a TX correction moves the uplink as well */
+	if (sdr_config->tx_ppm_given && !sdr_config->rx_ppm_given && sdr_config->tx_ppm != 0.0 && !startup)
+		LOGC(DDEV, NOTICE) << "libsdr: --sdr-tx-ppm " << sdr_config->tx_ppm
+				   << " moves the phones' uplink by as much, but no --sdr-rx-ppm is given: give the RX"
+				      " device's own correction plus that (--trx-loopback-measure measures it)";
+
+	if (afc_range > 0.0)
+		LOGC(DDEV, NOTICE) << "libsdr AFC: the RX follows the received bursts, at most +-" << afc_range << " Hz";
+	LOGC(DDEV, NOTICE) << "libsdr: DSP rate " << dsp_rate << " S/s, SDR rate " << sdr_config->samplerate
+			   << " S/s, TX timing adjust " << timing_adj << " samples, latency " << latency_frames
+			   << " frames";
+	return NORMAL;
+}
+
+bool SdrDevice::start()
+{
+	double tx_f = tx_freq, rx_f = rx_freq;
+	int i, rc;
+
+	if (running)
+		return true;
+	if (tx_f <= 0.0 || rx_f <= 0.0) {
+		LOGC(DDEV, ERROR) << "libsdr: no TX / RX frequency before the start";
+		return false;
+	}
+
+	sdr = sdr_open(0, NULL, &tx_f, &rx_f, NULL, 0, 0.0, dsp_rate, buffer_size, 1.0, 0.0, 0.0, 0.0);
+	if (!sdr) {
+		LOGC(DDEV, ERROR) << "libsdr: failed to open the SDR";
+		return false;
+	}
+	rc = sdr_start(sdr);
+	if (rc < 0) {
+		LOGC(DDEV, ERROR) << "libsdr: failed to start the SDR: " << strerror(-rc);
+		sdr_close(sdr);
+		sdr = nullptr;
+		return false;
+	}
+
+	rx_end = 0;
+	tx_begin = tx_end = -1;
+	tx_pos = 0;
+	tx_locked = false;
+	tx_late = tx_late_reported = tx_resyncs = 0;
+	report_time = 0.0;
+	{
+		std::lock_guard<std::mutex> l(afc_lock);
+		afc_trim = afc_logged = 0.0;
+		afc_est.clear();
+		afc_turn = 0.0;
+		afc_phase = 0.0;
+	}
+	tx_err_ref_pending = true;
+	tx_err_have = false;
+	tx_corr_hz = 0.0;
+	/* the turn moves as slowly as our carrier follows NTP (rpitx: 0.002 ppm/s) */
+	sdr_follow_init(&tx_turn, 0.0, TX_TURN_SLEW, 100.0);
+	running = true;
+	thread = std::thread(&SdrDevice::pump, this);
+
+	/* the first samples: their position is the initial timestamp */
+	for (i = 0; i < 500; i++) {
+		{
+			std::lock_guard<std::mutex> l(rx_lock);
+			if (rx_end > 0)
+				break;
+		}
+		usleep(10000);
+	}
+	{
+		std::lock_guard<std::mutex> l(rx_lock);
+		if (rx_end <= 0) {
+			LOGC(DDEV, ERROR) << "libsdr: nothing received in 5 s";
+			running = false;
+		}
+		ts_initial = rx_end;
+	}
+	if (!running) {
+		thread.join();
+		sdr_close(sdr);
+		sdr = nullptr;
+		return false;
+	}
+	LOGC(DDEV, NOTICE) << "libsdr: started, initial timestamp " << ts_initial;
+	if (startup && !loopback_busy.exchange(true)) {
+		startup_active = true;
+		std::thread([this] {
+			startup_measure();
+			startup_active = false;
+			loopback_busy = false;
+		}).detach();
+	}
+	return true;
+}
+
+bool SdrDevice::stop()
+{
+	if (!running && !sdr)
+		return true;
+	running = false;
+	rx_cond.notify_all();
+	if (thread.joinable())
+		thread.join();
+	/* a loop back measurement still reading the rings */
+	while (loopback_busy)
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	if (sdr) {
+		/* rpitx: plays out what is queued and switches the carrier off */
+		sdr_close(sdr);
+		sdr = nullptr;
+	}
+	return true;
+}
+
+/* the TX samples for the next num DSP samples sdr_write() takes */
+void SdrDevice::produce_tx(float *iq, int num)
+{
+	sdr_timeline_t rxl, txl;
+	int rrc, trc, i;
+	double target = 0.0, slope = 1.0;
+	bool have = false;
+
+	rrc = sdr_rx_timeline(sdr, &rxl);
+	trc = sdr_tx_timeline(sdr, &txl);
+	tx_timeline_rc = trc;
+	if (rrc == 0 && trc == 0) {
+		/* when our next sample is at the antenna, and the RX position then */
+		double air = txl.raw + ((double)tx_pos - txl.pos) / txl.rate;
+
+		target = rxl.pos + (air - rxl.raw) * rxl.rate + timing_adj;
+		slope = rxl.rate / txl.rate;
+		have = true;
+	} else if (rrc == 0 && trc == -ENOTSUP) {
+		/* the TX device cannot say when: one device for both (one
+		 * clock), the TX lead is libsdr's buffer; placed once */
+		double air = sdr_raw_time() + (double)buffer_size / dsp_rate;
+
+		target = rxl.pos + (air - rxl.raw) * rxl.rate + timing_adj;
+		have = true;
+	}
+
+	if (!have) {
+		memset(iq, 0, sizeof(float) * 2 * num);
+		tx_locked = false;
+		return;
+	}
+	if (!tx_locked || std::fabs(target - tx_p) > SERVO_RESYNC) {
+		if (tx_locked)
+			tx_resyncs++;
+		tx_p = target;
+		tx_step = slope;
+		tx_locked = true;
+		tx_adj_applied = timing_adj;
+	} else if (timing_adj != tx_adj_applied) {
+		/* a new timing (the startup measurement): one step, not slewed */
+		tx_p += timing_adj - tx_adj_applied;
+		tx_adj_applied = timing_adj;
+	} else if (trc == 0) {
+		double corr = SERVO_GAIN * (target - tx_p) / num;
+
+		if (corr > SERVO_MAX)
+			corr = SERVO_MAX;
+		if (corr < -SERVO_MAX)
+			corr = -SERVO_MAX;
+		tx_step = slope + corr;
+	}
+	tx_err = target - tx_p;
+	if (std::fabs(tx_err) > tx_err_max)
+		tx_err_max = std::fabs(tx_err);
+
+	std::lock_guard<std::mutex> l(tx_lock);
+	for (i = 0; i < num; i++) {
+		long long k = (long long)std::floor(tx_p);
+		double f = tx_p - (double)k;
+
+		if (tx_end >= 0 && k >= tx_begin && k >= tx_end - TX_RING && k + 1 < tx_end) {
+			const float *a = &tx_ring[2 * (k % TX_RING)], *b = &tx_ring[2 * ((k + 1) % TX_RING)];
+
+			if (tx_sps == 1) {
+				/* 1 sps: the phase turns up to 90 degrees from sample to
+				 * sample (GMSK), a straight line between the IQ points
+				 * would bend it: magnitude and phase in between */
+				double pa = std::atan2(a[1], a[0]), pb = std::atan2(b[1], b[0]);
+				double dp = std::remainder(pb - pa, 2.0 * M_PI);
+				double ma = std::hypot(a[0], a[1]), mb = std::hypot(b[0], b[1]);
+				double m = ma + f * (mb - ma), p = pa + f * dp;
+
+				iq[2 * i] = (float)(m * std::cos(p));
+				iq[2 * i + 1] = (float)(m * std::sin(p));
+			} else {
+				iq[2 * i] = (float)(a[0] + f * (b[0] - a[0]));
+				iq[2 * i + 1] = (float)(a[1] + f * (b[1] - a[1]));
+			}
+		} else {
+			iq[2 * i] = iq[2 * i + 1] = 0.0f;
+			/* not written yet: osmo-trx is late */
+			if (tx_end >= 0 && k + 1 >= tx_end)
+				tx_late++;
+		}
+		tx_p += tx_step;
+	}
+}
+
+/* a received burst's frequency offset (osmo-trx, from the training sequence) */
+void SdrDevice::rxFreqOffset(double hz, double ci, size_t chan)
+{
+	double now, med, f, ppm;
+
+	if (afc_range <= 0.0 || startup_active || ci < AFC_MIN_CI || std::fabs(hz) > AFC_MAX_EST)
+		return;
+	now = sdr_raw_time();
+	std::lock_guard<std::mutex> l(afc_lock);
+	afc_bursts++;
+	if (now < afc_hold_until)
+		return;
+	afc_est.push_back((float)hz);
+	if (afc_est.size() < AFC_BATCH)
+		return;
+	std::nth_element(afc_est.begin(), afc_est.begin() + AFC_BATCH / 2, afc_est.end());
+	med = afc_est[AFC_BATCH / 2];
+	afc_est.clear();
+	afc_trim = std::max(-afc_range, std::min(afc_range, afc_trim + AFC_GAIN * med));
+	afc_turn = afc_trim;
+	afc_hold_until = now + AFC_HOLD;
+	afc_steps++;
+	if (afc_steps > 1 && std::fabs(afc_trim - afc_logged) < AFC_LOG_STEP)
+		return;
+	afc_logged = afc_trim;
+	f = rx_freq > 0.0 ? rx_freq : 1.0;
+	ppm = sdr_config->rx_ppm + afc_trim / f * 1e6;
+	LOGC(DDEV, NOTICE) << "libsdr AFC: the bursts are " << med << " Hz off, RX trim now " << afc_trim
+			   << " Hz (as --sdr-rx-ppm " << ppm << ")"
+			   << (std::fabs(afc_trim) >= afc_range ? ": at the --trx-afc limit" : "");
+}
+
+void SdrDevice::report(double now)
+{
+	sdr_timeline_t rxl, txl;
+	std::ostringstream os;
+
+	os << "libsdr:";
+	if (sdr_rx_timeline(sdr, &rxl) == 0)
+		os << " RX clock " << (rxl.rate / dsp_rate - 1.0) * 1e6 << " ppm (" << rxl.points << " points, "
+		   << rxl.resets << " restarts)";
+	else
+		os << " RX clock not known yet";
+	if (tx_timeline_rc == 0 && sdr_tx_timeline(sdr, &txl) == 0)
+		os << ", TX clock " << (txl.rate / dsp_rate - 1.0) * 1e6 << " ppm (" << txl.points << " points, "
+		   << txl.resets << " restarts)";
+	else if (tx_timeline_rc == -ENOTSUP)
+		os << ", TX on the RX clock (the device has no TX timeline)";
+	else
+		os << ", TX clock not known yet";
+	os << ", TX step " << (tx_step - 1.0) * 1e6 << " ppm, error " << tx_err << " (max " << tx_err_max
+	   << ") samples, late " << tx_late - tx_late_reported << ", resyncs " << tx_resyncs << ", RX overruns "
+	   << rx_overruns;
+	if (afc_range > 0.0) {
+		std::lock_guard<std::mutex> l(afc_lock);
+
+		os << ", AFC trim " << afc_trim << " Hz (" << afc_bursts << " bursts, " << afc_steps << " steps)";
+	}
+	if (tx_err_have)
+		os << ", our TX's estimated error " << tx_err_now << " ppm, the RX turned with it by " << tx_corr_hz
+		   << " Hz since the reference " << tx_err_ref << " ppm";
+	if (tx_late != tx_late_reported || tx_resyncs)
+		LOGC(DDEV, NOTICE) << os.str();
+	else
+		LOGC(DDEV, INFO) << os.str();
+	tx_late_reported = tx_late;
+	tx_err_max = 0.0;
+	report_time = now;
+}
+
+/*
+ * Loopback measurement (--trx-loopback-measure; the RX tuned to the TX
+ * frequency, e.g. ul-freq-override, through a cable): what is received at
+ * timestamp T against what osmo-trx sent stamped T. Correlated on the
+ * frequency (FM discriminator, the mean taken out), so the TX and RX clocks'
+ * frequency errors do not matter. The lag is how much later than its stamp
+ * our TX arrives on the RX timeline: TX and RX path together, which is the
+ * time of arrival error a phone's uplink would have. --trx-timing-adj -lag
+ * takes it out.
+ */
+SdrDevice::LoopbackResult SdrDevice::loopback_measure(bool log)
+{
+	LoopbackResult res;
+	const int LB_N = LB_N_SYMBOLS * tx_sps;
+	std::vector<float> drx(LB_N), dtx(LB_N + 2 * LB_LAG);
+	std::vector<std::complex<float>> crx(LB_N), ctx(LB_N + 2 * LB_LAG);
+	long long t;
+	int i, l, best = 0;
+	double c, best_c = -1.0, c_m = 0.0, c_p = 0.0, e_rx = 0.0, e_tx = 0.0, m;
+
+	{
+		std::lock_guard<std::mutex> lr(rx_lock);
+		/* RX that is in the ring, its TX all written long ago */
+		t = rx_end - LB_N - 1;
+		if (t - 1 < ts_initial)
+			return res;
+		for (i = 0; i < LB_N; i++) {
+			long long a = (t + i - 1) % RX_RING, b = (t + i) % RX_RING;
+			float ai = rx_ring[2 * a], aq = rx_ring[2 * a + 1], bi = rx_ring[2 * b], bq = rx_ring[2 * b + 1];
+
+			drx[i] = std::atan2(bq * ai - bi * aq, bi * ai + bq * aq);
+			crx[i] = std::complex<float>(bi, bq);
+		}
+	}
+	{
+		std::lock_guard<std::mutex> lt(tx_lock);
+		if (tx_begin < 0 || t - LB_LAG - 1 < tx_begin || t + LB_N + LB_LAG > tx_end || t + LB_N + LB_LAG - tx_end < -TX_RING)
+			return res;
+		for (i = 0; i < LB_N + 2 * LB_LAG; i++) {
+			long long a = (t - LB_LAG + i - 1) % TX_RING, b = (t - LB_LAG + i) % TX_RING;
+			float ai = tx_ring[2 * a], aq = tx_ring[2 * a + 1], bi = tx_ring[2 * b], bq = tx_ring[2 * b + 1];
+
+			dtx[i] = std::atan2(bq * ai - bi * aq, bi * ai + bq * aq);
+			ctx[i] = std::complex<float>(bi, bq);
+		}
+	}
+	m = 0.0;
+	for (i = 0; i < LB_N; i++)
+		m += drx[i];
+	m /= LB_N;
+	for (i = 0; i < LB_N; i++) {
+		drx[i] -= m;
+		e_rx += drx[i] * drx[i];
+	}
+	m = 0.0;
+	for (i = 0; i < LB_N + 2 * LB_LAG; i++)
+		m += dtx[i];
+	m /= LB_N + 2 * LB_LAG;
+	for (i = 0; i < LB_N + 2 * LB_LAG; i++)
+		dtx[i] -= m;
+	for (i = 0; i < LB_N; i++)
+		e_tx += dtx[LB_LAG + i] * dtx[LB_LAG + i];
+	if (e_rx <= 0.0 || e_tx <= 0.0)
+		return res;
+	/* RX at t + i is the TX of t + i - lag: lag > 0, the TX arrives late */
+	std::vector<double> cc(2 * LB_LAG + 1);
+	for (l = -LB_LAG; l <= LB_LAG; l++) {
+		c = 0.0;
+		for (i = 0; i < LB_N; i++)
+			c += drx[i] * dtx[LB_LAG + i - l];
+		cc[l + LB_LAG] = c;
+		if (c > best_c) {
+			best_c = c;
+			best = l;
+		}
+	}
+	/* the peak between samples (a parabola through it and its neighbours) */
+	double frac = 0.0;
+	if (best > -LB_LAG && best < LB_LAG) {
+		c_m = cc[best - 1 + LB_LAG];
+		c_p = cc[best + 1 + LB_LAG];
+		double den = c_m - 2.0 * best_c + c_p;
+		if (den < 0.0)
+			frac = 0.5 * (c_m - c_p) / den;
+	}
+	double lag = best + frac, rho = best_c / std::sqrt(e_rx * e_tx);
+	/* an idle C0 is the same dummy burst in slot after slot: a window
+	 * correlates nearly as well a slot or a frame away. Such a peak changes
+	 * from window to window, the true one does not (the startup measurement
+	 * takes the readings that agree) */
+	double second = 0.0;
+	for (l = -LB_LAG; l <= LB_LAG; l++)
+		if (std::abs(l - best) > 8 * (int)tx_sps)
+			second = std::max(second, cc[l + LB_LAG]);
+	bool unique = best_c > 0.0 && second < 0.8 * best_c;
+	res.lag = lag;
+	res.rho = rho;
+	res.unique = unique;
+	res.valid = rho >= 0.3;
+	if (log)
+		LOGC(DDEV, NOTICE) << "libsdr loopback: TX arrives " << lag << " samples (" << lag / dsp_rate * 1e6
+			   << " us, " << lag / tx_sps << " symbols) after its timestamp, correlation " << rho
+			   << (rho < 0.3 ? " (weak: is the RX on the TX frequency?)" : "")
+			   << (rho >= 0.3 && !unique ? " (ambiguous: a peak as high a slot away; idle bursts only)" : "");
+	/* the frequency: what the RX hears against what we sent (the mean
+	 * phase step). Phones follow our TX, so their uplink is off from the
+	 * RX by as much (in ppm): a correction for the RX tuning */
+	if (res.valid) {
+		/* RX times the conjugate of the TX it carries (aligned by best):
+		 * the data and the phase jumps between bursts cancel, what is left
+		 * turns at the frequency offset. Its turn from block to block */
+		const int nb = 256, bl = LB_N / nb;	/* +-dsp_rate / (2 bl) unambiguous: +-8.5 kHz */
+		std::complex<double> p[nb], acc = 0.0;
+
+		for (int k = 0; k < nb; k++) {
+			p[k] = 0.0;
+			for (i = k * bl; i < (k + 1) * bl; i++)
+				p[k] += std::complex<double>(crx[i]) * std::conj(std::complex<double>(ctx[LB_LAG + i - best]));
+		}
+		for (int k = 1; k < nb; k++)
+			acc += p[k] * std::conj(p[k - 1]);
+		double df = std::arg(acc) / bl * dsp_rate / (2.0 * M_PI);
+		double f = rx_freq > 0.0 ? rx_freq : tx_freq;
+		double ppm = sdr_config->rx_ppm + df / f * 1e6;
+
+		res.df = df;
+		if (log)
+			LOGC(DDEV, NOTICE) << "libsdr loopback: the RX hears our TX " << (df >= 0 ? "+" : "") << df
+				   << " Hz off: --sdr-rx-ppm " << ppm << " would centre it (now "
+				   << sdr_config->rx_ppm << ")";
+	}
+	return res;
+}
+
+void SdrDevice::startup_measure()
+{
+	std::vector<double> lags, dfs;
+	double best_rho = 0.0, lag, df, lag2 = 0.0, df2 = 0.0, ul, trim;
+	bool ok = false;
+	int tries;
+
+	auto sleep_s = [this](double s) {
+		for (int i = 0; i < (int)(s * 100) && running; i++)
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	};
+	/* readings until SU_READINGS agree on the lag (within a symbol: a peak
+	 * of repeating idle slots is elsewhere each time); their medians;
+	 * false: not heard */
+	auto measure = [&](double *m_lag, double *m_df) {
+		std::vector<LoopbackResult> all;
+
+		lags.clear();
+		dfs.clear();
+		for (tries = 0; tries < SU_TRIES && running && (int)lags.size() < SU_READINGS; tries++) {
+			LoopbackResult r = loopback_measure(false);
+
+			best_rho = std::max(best_rho, r.rho);
+			if (r.valid && r.rho >= SU_MIN_RHO)
+				all.push_back(r);
+			/* the recent ones: while the timelines settle (after the
+			 * start, after a new timing) the lag still moves */
+			if ((int)all.size() > SU_RECENT)
+				all.erase(all.begin());
+			/* the biggest group that agrees */
+			lags.clear();
+			dfs.clear();
+			for (auto &a : all) {
+				std::vector<double> l, d;
+
+				for (auto &b : all) {
+					if (std::fabs(b.lag - a.lag) <= tx_sps) {
+						l.push_back(b.lag);
+						d.push_back(b.df);
+					}
+				}
+				if (l.size() > lags.size()) {
+					lags = l;
+					dfs = d;
+				}
+			}
+			sleep_s(0.25);
+		}
+		if ((int)lags.size() < SU_READINGS)
+			return false;
+		std::sort(lags.begin(), lags.end());
+		std::sort(dfs.begin(), dfs.end());
+		*m_lag = lags[lags.size() / 2];
+		*m_df = dfs[dfs.size() / 2];
+		return true;
+	};
+
+	ul = rx_freq;
+	LOGC(DDEV, NOTICE) << "libsdr startup: the RX listens to our TX on " << tx_freq << " Hz";
+	if (sdr_set_rx_frequency(tx_freq) < 0) {
+		LOGC(DDEV, ERROR) << "libsdr startup: cannot tune the RX to our TX; the given timing and frequency stay";
+		return;
+	}
+	sleep_s(SU_SETTLE);
+	if (!measure(&lag, &df)) {
+		LOGC(DDEV, ERROR) << "libsdr startup: the RX does not hear our TX (best correlation " << best_rho
+				  << ", " << lags.size() << " of " << tries << " readings agree"
+				  << "); the given timing (--trx-timing-adj " << timing_adj << ") and frequency stay";
+		sdr_set_rx_frequency(rx_freq);
+		return;
+	}
+	LOGC(DDEV, NOTICE) << "libsdr startup: our TX arrives " << lag << " samples (" << lag / tx_sps
+			   << " symbols) after its stamp (spread " << lags.back() - lags.front()
+			   << "), the RX hears it " << df << " Hz off (spread " << dfs.back() - dfs.front() << " Hz)";
+	/* the timing, then a check; a check off moves it again (the lag may
+	 * still settle after the first move) */
+	const double want = (tx_sps == 1 ? SU_LAG_1SPS : SU_LAG_4SPS) * tx_sps;
+
+	for (int round = 1; round <= SU_ROUNDS && running; round++) {
+		timing_adj = timing_adj + lag - want;
+		LOGC(DDEV, NOTICE) << "libsdr startup: the TX timing now " << timing_adj
+				   << " samples (as --trx-timing-adj); checking";
+		sleep_s(SU_SERVO);
+		if (!measure(&lag2, &df2)) {
+			LOGC(DDEV, ERROR) << "libsdr startup: no check measurement (best correlation " << best_rho << ")";
+			break;
+		}
+		ok = std::fabs(lag2 - want) <= SU_OK_SYMBOLS * tx_sps;
+		LOGC(DDEV, NOTICE) << "libsdr startup check " << round << ": our TX arrives " << lag2 << " samples ("
+				   << lag2 / tx_sps << " symbols) after its stamp, wanted " << want / tx_sps << " symbols: "
+				   << (ok ? "OK" : round < SU_ROUNDS ? "again" : "NOT on its stamps");
+		if (ok)
+			break;
+		lag = lag2;
+	}
+
+	/* back on the uplink, the trim of what we measured (in ppm, as the
+	 * phones follow our TX) */
+	sdr_set_rx_frequency(rx_freq);
+	if (ok)
+		df = df2;	/* the latest */
+	trim = df * (ul > 0.0 ? ul : tx_freq) / tx_freq;
+	if (afc_range > 0.0)
+		trim = std::max(-afc_range, std::min(afc_range, trim));
+	{
+		std::lock_guard<std::mutex> l(afc_lock);
+		afc_trim = afc_logged = trim;
+		afc_est.clear();
+		afc_hold_until = sdr_raw_time() + SU_SETTLE;
+		afc_turn = trim;
+	}
+	/* the trim was measured against our TX as it is now */
+	tx_err_ref_pending = true;
+	LOGC(DDEV, NOTICE) << "libsdr startup: the RX back on " << rx_freq << " Hz, trim " << trim
+			   << " Hz (as --sdr-rx-ppm " << sdr_config->rx_ppm + trim / (ul > 0.0 ? ul : tx_freq) * 1e6
+			   << ")" << (afc_range > 0.0 ? ", the AFC follows from there" : "");
+}
+
+/* the only thread on libsdr: RX into the ring, TX from osmo-trx's stream */
+void SdrDevice::pump()
+{
+	std::vector<float> rx(2 * buffer_size), tx(2 * buffer_size);
+	long long last_late = 0;
+
+	while (running) {
+		int n, tosend, i;
+		bool idle = true;
+
+		n = sdr_read(sdr, (sample_t **)(void *)rx.data(), buffer_size, 0, NULL);
+		if (n < 0) {
+			LOGC(DDEV, ERROR) << "libsdr: read failed (" << n << ")";
+			break;
+		}
+		if (n > 0) {
+			std::lock_guard<std::mutex> l(rx_lock);
+			double c, trim = afc_turn;
+
+			/* our TX's crystal correction moved since the reference: the
+			 * phones with it (not while the RX listens to our TX itself) */
+			if (startup_active)
+				tx_corr_hz = 0.0;
+			else if (sdr_tx_freq_error(sdr, &c) == 0) {
+				if (tx_err_ref_pending.exchange(false)) {
+					/* the RX trim was measured without the turn */
+					tx_err_ref = c;
+					sdr_follow_init(&tx_turn, 0.0, TX_TURN_SLEW, 100.0);
+					LOGC(DDEV, NOTICE) << "libsdr: the RX reference for our TX's estimated error " << c
+							   << " ppm: the RX turns by its changes (the phones follow our TX)";
+				}
+				tx_err_have = true;
+				tx_err_now = c;
+				/* never a step: the estimate may move at once (a measured
+				 * crystal move), the carrier and the phones only slowly */
+				sdr_follow_estimate(&tx_turn, c - tx_err_ref, 1);
+				tx_corr_hz = sdr_follow_step(&tx_turn, sdr_raw_time()) * 1e-6 * rx_freq;
+			}
+			trim += tx_corr_hz;
+
+			/* AFC: turned down by the trim */
+			if (trim != 0.0 || afc_phase != 0.0) {
+				std::complex<double> z = std::polar(1.0, afc_phase);
+				std::complex<double> r = std::polar(1.0, -2.0 * M_PI * trim / dsp_rate);
+
+				for (i = 0; i < n; i++) {
+					std::complex<double> v = std::complex<double>(rx[2 * i], rx[2 * i + 1]) * z;
+
+					rx[2 * i] = (float)v.real();
+					rx[2 * i + 1] = (float)v.imag();
+					z *= r;
+				}
+				afc_phase = std::remainder(afc_phase - 2.0 * M_PI * trim / dsp_rate * n, 2.0 * M_PI);
+			}
+			for (i = 0; i < n; i++) {
+				long long k = (rx_end + i) % RX_RING;
+				float vi = rx[2 * i] * 32767.0f, vq = rx[2 * i + 1] * 32767.0f;
+
+				rx_ring[2 * k] = (short)std::max(-32767.0f, std::min(32767.0f, vi));
+				rx_ring[2 * k + 1] = (short)std::max(-32767.0f, std::min(32767.0f, vq));
+			}
+			rx_end += n;
+			idle = false;
+		}
+		if (n > 0)
+			rx_cond.notify_all();
+
+		tosend = sdr_get_tosend(sdr, buffer_size);
+		if (tosend > buffer_size)
+			tosend = buffer_size;
+		if (tosend > 0) {
+			produce_tx(tx.data(), tosend);
+			sdr_write(sdr, (sample_t **)(void *)tx.data(), NULL, tosend, NULL, NULL, 0);
+			tx_pos += tosend;
+			idle = false;
+		}
+		if ((long long)tx_late != last_late) {
+			last_late = tx_late;
+			tx_underrun = true;
+		}
+
+		double now = sdr_raw_time();
+		if (report_time == 0.0)
+			report_time = now;
+		if (now - report_time >= REPORT_S)
+			report(now);
+		/* the correlation is heavy (a slow CPU): its own thread, so it
+		 * does not hold up what it measures */
+		if (loopback && now - loopback_time >= LB_INTERVAL && !loopback_busy.exchange(true)) {
+			loopback_time = now;
+			std::thread([this] {
+				loopback_measure(true);
+				loopback_busy = false;
+			}).detach();
+		}
+		if (idle)
+			usleep(500);
+	}
+	running = false;
+	rx_cond.notify_all();
+}
+
+int SdrDevice::readSamples(std::vector<short *> &bufs, int len, bool *overrun, TIMESTAMP timestamp, bool *underrun)
+{
+	long long ts = (long long)timestamp;
+	int i;
+
+	*overrun = false;
+	if (underrun)
+		*underrun = false;
+	if (bufs.size() != 1)
+		return -1;
+
+	std::unique_lock<std::mutex> l(rx_lock);
+	if (!rx_cond.wait_for(l, std::chrono::seconds(2), [&] { return rx_end >= ts + len || !running; })) {
+		LOGC(DDEV, ERROR) << "libsdr: no RX samples for 2 s";
+		return 0;
+	}
+	if (!running)
+		return 0;
+	if (ts < rx_end - RX_RING) {
+		*overrun = true;
+		rx_overruns++;
+		memset(bufs[0], 0, sizeof(short) * 2 * len);
+		return len;
+	}
+	for (i = 0; i < len; i++) {
+		long long k = (ts + i) % RX_RING;
+
+		bufs[0][2 * i] = rx_ring[2 * k];
+		bufs[0][2 * i + 1] = rx_ring[2 * k + 1];
+	}
+	return len;
+}
+
+int SdrDevice::writeSamples(std::vector<short *> &bufs, int len, bool *underrun, TIMESTAMP timestamp)
+{
+	long long ts = (long long)timestamp, k;
+	const float scale = 1.0f / (float)fullScaleInputValue();
+	int i;
+
+	if (bufs.size() != 1)
+		return -1;
+	{
+		std::lock_guard<std::mutex> l(tx_lock);
+
+		/* a gap: zeros */
+		if (tx_end >= 0 && ts > tx_end) {
+			for (k = std::max(tx_end, ts - TX_RING); k < ts; k++)
+				tx_ring[2 * (k % TX_RING)] = tx_ring[2 * (k % TX_RING) + 1] = 0.0f;
+		}
+		for (i = 0; i < len; i++) {
+			k = (ts + i) % TX_RING;
+			tx_ring[2 * k] = bufs[0][2 * i] * scale;
+			tx_ring[2 * k + 1] = bufs[0][2 * i + 1] * scale;
+		}
+		if (tx_begin < 0)
+			tx_begin = ts;
+		if (ts + len > tx_end)
+			tx_end = ts + len;
+	}
+	*underrun = tx_underrun.exchange(false);
+	return len;
+}
+
+bool SdrDevice::setTxFreq(double wFreq, size_t chan)
+{
+	if (chan) {
+		LOGC(DDEV, ALERT) << "Requested non-existent channel " << chan;
+		return false;
+	}
+	LOGCHAN(chan, DDEV, NOTICE) << "Setting Tx Freq to " << wFreq << " Hz";
+	if (sdr && sdr_set_tx_frequency(wFreq) < 0)
+		return false;
+	tx_freq = wFreq;
+	return true;
+}
+
+bool SdrDevice::setRxFreq(double wFreq, size_t chan)
+{
+	if (chan) {
+		LOGC(DDEV, ALERT) << "Requested non-existent channel " << chan;
+		return false;
+	}
+	if (rx_freq_force > 0.0)
+		wFreq = rx_freq_force;	/* --trx-rx-freq (a loop back) */
+	LOGCHAN(chan, DDEV, NOTICE) << "Setting Rx Freq to " << wFreq << " Hz";
+	if (sdr && sdr_set_rx_frequency(wFreq) < 0)
+		return false;
+	rx_freq = wFreq;
+	return true;
+}
+
+double SdrDevice::setRxGain(double dB, size_t chan)
+{
+	/* libsdr's --sdr-rx-gain in dev-args sets it; at the open only */
+	if (!sdr) {
+		LOGC(DDEV, INFO) << "libsdr: RX gain is --sdr-rx-gain (" << rx_gain << " dB), not " << dB;
+	}
+	return rx_gain;
+}
+
+double SdrDevice::setPowerAttenuation(int atten, size_t chan)
+{
+	/* the whole attenuation is ours: no digital scaling (rpitx sends only
+	 * the phase); the TX level is the device's (--sdr-tx-gain, --sdr-rpitx-drive) */
+	tx_atten = atten;
+	return atten;
+}
+
+RadioDevice *RadioDevice::make(InterfaceType type, const struct trx_cfg *cfg)
+{
+	if (cfg->tx_sps != cfg->rx_sps) {
+		LOGC(DDEV, ERROR) << "libsdr: one DSP rate for both directions, tx-sps must be rx-sps (1 or 4)";
+		return NULL;
+	}
+	if (type != NORMAL || cfg->num_chans != 1) {
+		LOGC(DDEV, ERROR) << "libsdr: one channel, no multi-ARFCN";
+		return NULL;
+	}
+	if (cfg->offset != 0.0) {
+		LOGC(DDEV, ERROR) << "libsdr: no lo_offset (use --sdr-lo-offset in dev-args)";
+		return NULL;
+	}
+	return new SdrDevice(type, cfg);
+}
