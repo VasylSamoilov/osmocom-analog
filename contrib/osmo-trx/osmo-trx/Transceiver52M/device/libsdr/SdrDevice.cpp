@@ -59,6 +59,9 @@ int use_sdr = 0;	/* set by libsdr's options when a device is given */
 #define SERVO_SLOW_S	30.0		/* s: a TX line from send() and an RX line, both fitted to host
 					 * times, are noisy by some samples a window: averaged this long */
 #define REPORT_S	10.0
+/* s: the window of the RX wait's maximum (two kept: a lower one taken
+ * after one to two windows) */
+#define RX_WAIT_WINDOW	30.0
 
 /* our own options in dev-args, beside libsdr's */
 #define OPT_TRX_TIMING_ADJ	0x7101
@@ -502,7 +505,9 @@ void SdrDevice::report(double now)
 		os << ", TX clock not known yet";
 	os << ", TX step " << (tx_step - 1.0) * 1e6 << " ppm, error " << tx_err << " (max " << tx_err_max
 	   << ") samples, late " << tx_late - tx_late_reported << ", resyncs " << tx_resyncs << ", RX overruns "
-	   << rx_overruns;
+	   << rx_overruns << ", RX behind the antenna up to " << rx_wait_max * 1e3 << " ms (min latency "
+	   << minLatency().FN() << " frames)";
+	rx_wait_max = 0.0;
 	if (afc_range > 0.0) {
 		std::lock_guard<std::mutex> l(afc_lock);
 
@@ -867,6 +872,30 @@ void SdrDevice::pump()
 		if (n < 0) {
 			LOGC(DDEV, ERROR) << "libsdr: read failed (" << n << ")";
 			break;
+		}
+		if (n > 0) {
+			sdr_timeline_t rxl;
+			double now_w = sdr_raw_time();
+
+			/* how far behind the antenna what we have received runs,
+			 * just before this delivery (USB chunks, the driver's
+			 * buffers): osmo-trx's clock is that much late */
+			if (sdr_rx_timeline(sdr, &rxl) == 0 && rxl.points >= 2) {
+				double w = (rxl.pos + (now_w - rxl.raw) * rxl.rate - (double)rx_end) / dsp_rate;
+
+				if (rx_wait_t0 == 0.0)
+					rx_wait_t0 = now_w;
+				if (now_w - rx_wait_t0 >= RX_WAIT_WINDOW) {
+					rx_wait_prev = rx_wait_cur;
+					rx_wait_cur = 0.0;
+					rx_wait_t0 = now_w;
+				}
+				if (w > rx_wait_cur)
+					rx_wait_cur = w;
+				if (w > rx_wait_max)
+					rx_wait_max = w;
+				rx_wait = std::max(rx_wait_cur, rx_wait_prev);
+			}
 		}
 		if (n > 0) {
 			std::lock_guard<std::mutex> l(rx_lock);
