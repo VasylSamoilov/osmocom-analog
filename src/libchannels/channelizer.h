@@ -35,7 +35,6 @@
 #include "resamp.h"
 
 #define CHANNELIZER_MAX_HB	16
-#define CHANNELIZER_MAX_PHASES	4096	/* the resampler's phases at most (the reduced ratio's larger term) */
 #define CHANNELIZER_PASS	0.4	/* usable part of the DSP rate (each side) */
 #define CHANNELIZER_ATTEN_DB	105.0	/* every halfband stage */
 
@@ -68,6 +67,7 @@ typedef struct channelizer {
 
 /* max_block: RX most SDR rate samples per call, TX most DSP rate samples per
  * call. Returns 0, or <0 with a reason in channelizer_error(). */
+int channelizer_phases(int sdr_rate, int dsp_rate);
 int channelizer_rx_init(channelizer_t *ch, int sdr_rate, int dsp_rate, double offset, double bandwidth, int max_block);
 int channelizer_tx_init(channelizer_t *ch, int sdr_rate, int dsp_rate, double offset, double bandwidth, int max_block);
 /* The same with a channel filter: linear phase, flat to pass_hz, atten_db
