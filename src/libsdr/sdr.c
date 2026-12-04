@@ -3873,6 +3873,20 @@ int sdr_rx_timeline(void *inst, sdr_timeline_t *tl)
 	return 0;
 }
 
+int sdr_tx_freq_error(void *inst, double *ppm)
+{
+	(void)inst;
+#ifdef HAVE_RPITX
+	if (tx_driver == 3) {
+		int rc = rpitx_tx_freq_error(ppm);
+
+		return (rc == 0) ? 0 : (rc == -2) ? -EAGAIN : -ENOTSUP;
+	}
+#endif
+	(void)ppm;
+	return -ENOTSUP;
+}
+
 int sdr_tx_timeline(void *inst, sdr_timeline_t *tl)
 {
 	sdr_t *sdr = (sdr_t *)inst;
