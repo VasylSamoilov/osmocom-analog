@@ -7,6 +7,7 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 int soapy_start(void);
 void soapy_close(void);
 int soapy_send(float *buff, int num);
+int soapy_get_tx_mtu(void);
 int soapy_receive(float *buff, int max);
 int soapy_get_tosend(int buffer_size);
 int soapy_tx_device_paced(void);

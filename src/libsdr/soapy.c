@@ -1004,6 +1004,14 @@ void soapy_tx_poll_events(unsigned long *underflow, unsigned long *seq_error, un
 	}
 }
 
+/* the TX stream's MTU (samples a packet holds), 0: no TX stream */
+int soapy_get_tx_mtu(void)
+{
+	if (!soapy_tx_inst || !soapy_tx_inst->txStream)
+		return 0;
+	return soapy_tx_inst->tx_samps_per_buff;
+}
+
 int soapy_send(float *buff, int num)
 {
     	const void *buffs_ptr[1];
