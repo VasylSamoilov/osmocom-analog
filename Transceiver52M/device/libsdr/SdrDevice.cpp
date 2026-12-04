@@ -55,6 +55,9 @@ int use_sdr = 0;	/* set by libsdr's options when a device is given */
 #define SERVO_GAIN	0.05		/* of the TX position error taken out per block */
 #define SERVO_MAX	2e-5		/* the most the TX step leaves the clock ratio (20 ppm): a glitch of a timeline moves our TX slowly */
 #define SERVO_RESYNC	2000.0		/* samples off: jump there */
+#define TL_FULL_POINTS	150		/* a timeline's points when full (libsdr's SDR_TL_POINTS) */
+#define SERVO_SLOW_S	10.0		/* s: a TX line from send() and an RX line, both fitted to host
+					 * times, are noisy by some samples a window: averaged this long */
 #define REPORT_S	10.0
 
 /* our own options in dev-args, beside libsdr's */
@@ -94,7 +97,13 @@ int use_sdr = 0;	/* set by libsdr's options when a device is given */
 
 /* loopback: RX samples against the TX samples of the same timestamps */
 #define LB_N_SYMBOLS	4096		/* symbols correlated (~15 ms, 3 TDMA frames: an idle C0 has more than dummy bursts in there) */
-#define LB_LAG		2500		/* +- samples searched (~2.3 ms) */
+#define LB_FRAMES	51		/* TDMA frames correlated to tell the slot and the frame: a multiframe
+					 * (an idle C0 differs from frame to frame only in TS0: FCCH, SCH, BCCH) */
+#define LB_FINE_SYMBOLS	625		/* +- symbols the peak is searched (more than a slot) */
+#define LB_UNIQUE	0.01		/* unique: the next best slot this much (of the best) below it (an idle
+					 * C0 over a multiframe: the frames next to it 2-3 % below) */
+#define LB_LAG_S	0.025		/* s searched either way: a TX device's buffer (no time stamps; a B210: 12 ms)
+					 * can be some ms, more than a slot (577 us) */
 #define LB_INTERVAL	1.0		/* s */
 
 static SdrDevice *the_device;
@@ -336,7 +345,7 @@ void SdrDevice::produce_tx(float *iq, int num)
 	sdr_timeline_t rxl, txl;
 	int rrc, trc, i;
 	double target = 0.0, slope = 1.0;
-	bool have = false;
+	bool have = false, slow = false;
 
 	rrc = sdr_rx_timeline(sdr, &rxl);
 	trc = sdr_tx_timeline(sdr, &txl);
@@ -346,8 +355,18 @@ void SdrDevice::produce_tx(float *iq, int num)
 		double air = txl.raw + ((double)tx_pos - txl.pos) / txl.rate;
 
 		target = rxl.pos + (air - rxl.raw) * rxl.rate + timing_adj;
-		slope = rxl.rate / txl.rate;
+		/* one oscillator: the two lines' rates differ by their noise only */
+		slope = txl.same_clock ? 1.0 : rxl.rate / txl.rate;
+		/* slowly once both lines are full (before, their first points
+		 * still move them: followed at once) */
+		slow = txl.delay_unknown && txl.points >= TL_FULL_POINTS && rxl.points >= TL_FULL_POINTS;
 		have = true;
+		if (txl.delay_unknown && !tx_delay_warned) {
+			tx_delay_warned = true;
+			if (!startup)
+				LOGC(DDEV, NOTICE) << "libsdr: the TX device's buffer adds a delay not known before (TX "
+						      "paced by its send(), no time stamps): --trx-startup-measure measures it";
+		}
 	} else if (rrc == 0 && trc == -ENOTSUP) {
 		/* the TX device cannot say when: one device for both (one
 		 * clock), the TX lead is libsdr's buffer; placed once */
@@ -362,7 +381,15 @@ void SdrDevice::produce_tx(float *iq, int num)
 		tx_locked = false;
 		return;
 	}
-	if (!tx_locked || std::fabs(target - tx_p) > SERVO_RESYNC) {
+	/* a line that started again (samples lost unseen, an underflow), or
+	 * TX on a line now that was placed without one: the slow servo would
+	 * take long, so at once */
+	unsigned long line_resets = (rrc == 0 ? rxl.resets : 0) + (trc == 0 ? txl.resets : 0);
+	bool new_line = trc == 0 && (line_resets != tx_line_resets || tx_trc_prev != 0);
+
+	tx_line_resets = line_resets;
+	tx_trc_prev = trc;
+	if (!tx_locked || std::fabs(target - tx_p) > SERVO_RESYNC || (slow && new_line)) {
 		if (tx_locked)
 			tx_resyncs++;
 		tx_p = target;
@@ -374,7 +401,7 @@ void SdrDevice::produce_tx(float *iq, int num)
 		tx_p += timing_adj - tx_adj_applied;
 		tx_adj_applied = timing_adj;
 	} else if (trc == 0) {
-		double corr = SERVO_GAIN * (target - tx_p) / num;
+		double corr = (slow ? (double)num / (SERVO_SLOW_S * dsp_rate) : SERVO_GAIN) * (target - tx_p) / num;
 
 		if (corr > SERVO_MAX)
 			corr = SERVO_MAX;
@@ -464,7 +491,8 @@ void SdrDevice::report(double now)
 		os << " RX clock not known yet";
 	if (tx_timeline_rc == 0 && sdr_tx_timeline(sdr, &txl) == 0)
 		os << ", TX clock " << (txl.rate / dsp_rate - 1.0) * 1e6 << " ppm (" << txl.points << " points, "
-		   << txl.resets << " restarts)";
+		   << txl.resets << " restarts" << (txl.delay_unknown ? ", from send()" : "")
+		   << (txl.same_clock ? ", one oscillator" : "") << ")";
 	else if (tx_timeline_rc == -ENOTSUP)
 		os << ", TX on the RX clock (the device has no TX timeline)";
 	else
@@ -502,33 +530,41 @@ void SdrDevice::report(double now)
 SdrDevice::LoopbackResult SdrDevice::loopback_measure(bool log)
 {
 	LoopbackResult res;
-	const int LB_N = LB_N_SYMBOLS * tx_sps;
-	std::vector<float> drx(LB_N), dtx(LB_N + 2 * LB_LAG);
-	std::vector<std::complex<float>> crx(LB_N), ctx(LB_N + 2 * LB_LAG);
-	long long t;
+	const int LB_N = LB_N_SYMBOLS * tx_sps;		/* the short window (the peak) */
+	const int LB_N2 = LB_FRAMES * 1250 * tx_sps;	/* the long one (which slot) */
+	const int LB_LAG = (int)(LB_LAG_S * dsp_rate);
+	const int LB_FINE = LB_FINE_SYMBOLS * tx_sps;
+	const double slot = 156.25 * tx_sps;
+	/* RX: the long window t2 .. t2 + LB_N2, the short one its last LB_N (from off);
+	 * TX: what may be on air in either, LB_LAG either way (index 0: t2 - LB_LAG) */
+	std::vector<float> drx(LB_N2), dtx(LB_N2 + 2 * LB_LAG);
+	std::vector<std::complex<float>> crx(LB_N), ctx(LB_N2 + 2 * LB_LAG);
+	long long t2;
 	int i, l, best = 0;
 	double c, best_c = -1.0, c_m = 0.0, c_p = 0.0, e_rx = 0.0, e_tx = 0.0, m;
+	const int off = LB_N2 - LB_N;	/* the short window in the long one */
 
 	{
 		std::lock_guard<std::mutex> lr(rx_lock);
 		/* RX that is in the ring, its TX all written long ago */
-		t = rx_end - LB_N - 1;
-		if (t - 1 < (long long)ts_initial)
+		t2 = rx_end - LB_N2 - 1;
+		if (t2 - 1 < (long long)ts_initial)
 			return res;
-		for (i = 0; i < LB_N; i++) {
-			long long a = (t + i - 1) % RX_RING, b = (t + i) % RX_RING;
+		for (i = 0; i < LB_N2; i++) {
+			long long a = (t2 + i - 1) % RX_RING, b = (t2 + i) % RX_RING;
 			float ai = rx_ring[2 * a], aq = rx_ring[2 * a + 1], bi = rx_ring[2 * b], bq = rx_ring[2 * b + 1];
 
 			drx[i] = std::atan2(bq * ai - bi * aq, bi * ai + bq * aq);
-			crx[i] = std::complex<float>(bi, bq);
+			if (i >= off)
+				crx[i - off] = std::complex<float>(bi, bq);
 		}
 	}
 	{
 		std::lock_guard<std::mutex> lt(tx_lock);
-		if (tx_begin < 0 || t - LB_LAG - 1 < tx_begin || t + LB_N + LB_LAG > tx_end || t + LB_N + LB_LAG - tx_end < -TX_RING)
+		if (tx_begin < 0 || t2 - LB_LAG - 1 < tx_begin || t2 + LB_N2 + LB_LAG > tx_end || t2 + LB_N2 + LB_LAG - tx_end < -TX_RING)
 			return res;
-		for (i = 0; i < LB_N + 2 * LB_LAG; i++) {
-			long long a = (t - LB_LAG + i - 1) % TX_RING, b = (t - LB_LAG + i) % TX_RING;
+		for (i = 0; i < LB_N2 + 2 * LB_LAG; i++) {
+			long long a = (t2 - LB_LAG + i - 1) % TX_RING, b = (t2 - LB_LAG + i) % TX_RING;
 			float ai = tx_ring[2 * a], aq = tx_ring[2 * a + 1], bi = tx_ring[2 * b], bq = tx_ring[2 * b + 1];
 
 			dtx[i] = std::atan2(bq * ai - bi * aq, bi * ai + bq * aq);
@@ -536,30 +572,40 @@ SdrDevice::LoopbackResult SdrDevice::loopback_measure(bool log)
 		}
 	}
 	m = 0.0;
-	for (i = 0; i < LB_N; i++)
+	for (i = 0; i < LB_N2; i++)
 		m += drx[i];
-	m /= LB_N;
-	for (i = 0; i < LB_N; i++) {
+	m /= LB_N2;
+	for (i = 0; i < LB_N2; i++)
 		drx[i] -= m;
+	for (i = off; i < LB_N2; i++)
 		e_rx += drx[i] * drx[i];
-	}
 	m = 0.0;
-	for (i = 0; i < LB_N + 2 * LB_LAG; i++)
+	for (i = 0; i < LB_N2 + 2 * LB_LAG; i++)
 		m += dtx[i];
-	m /= LB_N + 2 * LB_LAG;
-	for (i = 0; i < LB_N + 2 * LB_LAG; i++)
+	m /= LB_N2 + 2 * LB_LAG;
+	for (i = 0; i < LB_N2 + 2 * LB_LAG; i++)
 		dtx[i] -= m;
-	for (i = 0; i < LB_N; i++)
-		e_tx += dtx[LB_LAG + i] * dtx[LB_LAG + i];
+	/* the TX of RX sample t2 + i at lag l: dtx[LB_LAG + i - l]; energies by prefix sums,
+	 * each lag against its own TX stretch (a busy one must not win for that) */
+	std::vector<double> etx(LB_N2 + 2 * LB_LAG + 1, 0.0);
+	for (i = 0; i < LB_N2 + 2 * LB_LAG; i++)
+		etx[i + 1] = etx[i] + dtx[i] * dtx[i];
+	auto e_at = [&](int from, int n, int l) { return etx[LB_LAG + from - l + n] - etx[LB_LAG + from - l]; };
+	e_tx = e_at(off, LB_N, 0);
 	if (e_rx <= 0.0 || e_tx <= 0.0)
 		return res;
-	/* RX at t + i is the TX of t + i - lag: lag > 0, the TX arrives late */
-	std::vector<double> cc(2 * LB_LAG + 1);
-	for (l = -LB_LAG; l <= LB_LAG; l++) {
+	/* 1. the peak, within a slot or so: RX at t2 + i is the TX of t2 + i - lag
+	 * (lag > 0: the TX arrives late). An idle C0 is the same dummy burst
+	 * slot after slot, so this is the true lag or one some slots away */
+	std::vector<double> cc(2 * LB_FINE + 1);
+	for (l = -LB_FINE; l <= LB_FINE; l++) {
+		double el = e_at(off, LB_N, l);
+
 		c = 0.0;
 		for (i = 0; i < LB_N; i++)
-			c += drx[i] * dtx[LB_LAG + i - l];
-		cc[l + LB_LAG] = c;
+			c += drx[off + i] * dtx[LB_LAG + off + i - l];
+		c = el > 0.0 ? c * std::sqrt(e_tx / el) : 0.0;
+		cc[l + LB_FINE] = c;
 		if (c > best_c) {
 			best_c = c;
 			best = l;
@@ -567,23 +613,60 @@ SdrDevice::LoopbackResult SdrDevice::loopback_measure(bool log)
 	}
 	/* the peak between samples (a parabola through it and its neighbours) */
 	double frac = 0.0;
-	if (best > -LB_LAG && best < LB_LAG) {
-		c_m = cc[best - 1 + LB_LAG];
-		c_p = cc[best + 1 + LB_LAG];
+	if (best > -LB_FINE && best < LB_FINE) {
+		c_m = cc[best - 1 + LB_FINE];
+		c_p = cc[best + 1 + LB_FINE];
 		double den = c_m - 2.0 * best_c + c_p;
 		if (den < 0.0)
 			frac = 0.5 * (c_m - c_p) / den;
 	}
-	double lag = best + frac, rho = best_c / std::sqrt(e_rx * e_tx);
-	/* an idle C0 is the same dummy burst in slot after slot: a window
-	 * correlates nearly as well a slot or a frame away. Such a peak changes
-	 * from window to window, the true one does not (the startup measurement
-	 * takes the readings that agree) */
-	double second = 0.0;
-	for (l = -LB_LAG; l <= LB_LAG; l++)
-		if (std::abs(l - best) > 8 * (int)tx_sps)
-			second = std::max(second, cc[l + LB_LAG]);
-	bool unique = best_c > 0.0 && second < 0.8 * best_c;
+	double rho = best_c / std::sqrt(e_rx * e_tx);
+	/* 2. which slot: the peak and its copies a whole number of slots away,
+	 * over LB_FRAMES frames (an FCCH in them, and TS0 other in every frame:
+	 * only the true one fits all of it) */
+	double e_rx2 = 0.0;
+	for (i = 0; i < LB_N2; i++)
+		e_rx2 += drx[i] * drx[i];
+	double c2_best = -1.0, c2_second = -1.0;
+	int lag_best = best, k_lo = (int)std::ceil((-LB_LAG + 1 - best) / slot), k_hi = (int)std::floor((LB_LAG - 1 - best) / slot);
+	for (int k = k_lo; k <= k_hi; k++) {
+		/* slots are 157 and 156 symbols (156.25 on average): a copy is
+		 * within a sample of k slots away, the best of the three */
+		int lk0 = (int)std::lround(best + k * slot), lk_best = lk0;
+		double c_k = -1.0;
+
+		for (int lk = lk0 - 1; lk <= lk0 + 1; lk++) {
+			double el;
+
+			if (lk <= -LB_LAG || lk >= LB_LAG)
+				continue;
+			el = e_at(0, LB_N2, lk);
+			if (el <= 0.0)
+				continue;
+			c = 0.0;
+			for (i = 0; i < LB_N2; i++)
+				c += drx[i] * dtx[LB_LAG + i - lk];
+			c /= std::sqrt(e_rx2 * el);
+			if (c > c_k) {
+				c_k = c;
+				lk_best = lk;
+			}
+		}
+		if (c_k < 0.0)
+			continue;
+		c = c_k;
+		if (c > c2_best) {
+			c2_second = c2_best;
+			c2_best = c;
+			lag_best = lk_best;
+		} else if (c > c2_second)
+			c2_second = c;
+	}
+	double lag = lag_best + frac;
+	best = lag_best;
+	/* unique: the next slot's copy clearly below (the readings that agree
+	 * are taken anyway: the startup measurement) */
+	bool unique = c2_best > 0.0 && c2_second < c2_best * (1.0 - LB_UNIQUE);
 	res.lag = lag;
 	res.rho = rho;
 	res.unique = unique;
@@ -591,8 +674,9 @@ SdrDevice::LoopbackResult SdrDevice::loopback_measure(bool log)
 	if (log)
 		LOGC(DDEV, NOTICE) << "libsdr loopback: TX arrives " << lag << " samples (" << lag / dsp_rate * 1e6
 			   << " us, " << lag / tx_sps << " symbols) after its timestamp, correlation " << rho
+			   << " (over " << LB_FRAMES << " frames " << c2_best << ", the next slot's " << c2_second << ")"
 			   << (rho < 0.3 ? " (weak: is the RX on the TX frequency?)" : "")
-			   << (rho >= 0.3 && !unique ? " (ambiguous: a peak as high a slot away; idle bursts only)" : "");
+			   << (rho >= 0.3 && !unique ? " (ambiguous: another slot fits nearly as well)" : "");
 	/* the frequency: what the RX hears against what we sent (the mean
 	 * phase step). Phones follow our TX, so their uplink is off from the
 	 * RX by as much (in ppm): a correction for the RX tuning */
@@ -606,7 +690,7 @@ SdrDevice::LoopbackResult SdrDevice::loopback_measure(bool log)
 		for (int k = 0; k < nb; k++) {
 			p[k] = 0.0;
 			for (i = k * bl; i < (k + 1) * bl; i++)
-				p[k] += std::complex<double>(crx[i]) * std::conj(std::complex<double>(ctx[LB_LAG + i - best]));
+				p[k] += std::complex<double>(crx[i]) * std::conj(std::complex<double>(ctx[LB_LAG + off + i - best]));
 		}
 		for (int k = 1; k < nb; k++)
 			acc += p[k] * std::conj(p[k - 1]);
