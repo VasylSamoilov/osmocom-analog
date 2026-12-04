@@ -49,17 +49,25 @@
     its MTU (2040): UHD sends a packet a call and the B210 holds packets,
     so smaller ones held 17 ms less. SoapySDR gets its MTU now as well:
     13508, as UHD.
-  - [ ] After --trx-startup-measure the send() line settles some samples
-    off 0 (30 s servo): one device -0.3 (UHD), -18 (SoapySDR), a split -25
-    (+-20); the check itself passed at +-5. The measurement runs while the
-    lines are not full yet: measuring once they are full would take it out.
+  - [x] After --trx-startup-measure the send() line settled 20..45 samples
+    off 0: measured while the timelines filled. It waits for them now.
+  - [ ] A split (two crystals) still wanders after the startup measurement:
+    +4 median, -6..+21 (B210 TX, RTL-SDR RX, 5 min). The ratio of two
+    lines' rates, each fitted to host times.
+  - [ ] Channel-mode SoapySDR sends MTU-sized TX chunks now: ERMES via
+    SoapySDR on a B210, 150 s: no TX events, 192 of 194 of its own batches
+    clean (2 with a codeword in error, TX gain 0 over the air; via UHD 0 of
+    259). Other SoapySDR devices (larger MTUs, capped by the ring) untried.
   - [x] The send() line's alignment was noisy by about +-10 samples at 4 sps
     (p5..p95; stamped +-0.01). SdrDevice follows it over 30 s now (was
-    10): one device +-3..5, a split +-11 (one run each; was +-20).
+    10), and the startup measurement waits for full timelines (~39 s).
+    After it (5 min, one run each): UHD unstamped +0.3 (-1.1..+2.2),
+    SoapySDR +0.4 (-2.5..+2.8).
   - [x] SdrDevice at an SDR rate with no small ratio to the DSP rate (B210
-    1083333 at 1 sps): the resampler's design (1083333 phases) outlasted
-    osmo-bts' wait, the cell stopped. libchannels refuses more than 4096
-    phases now, naming a rate that does (1083332).
+    1083333 at 1 sps): the resampler's design (1083333 phases: 69 million
+    taps, 5 s and 1.1 GB a direction) outlasted osmo-bts' wait, the cell
+    stopped. libsdr's open refuses more than 4096 phases now, naming a rate
+    that does (1083332); osmoconvert (offline) still converts them.
   - [x] Channel mode with unstamped UHD (paced by send() now): ERMES on a
     B210, --sdr-timestamps 0, 200 s: no TX device events (underflow, seq,
     time), its own 259 batches decoded off the air without a codeword in
