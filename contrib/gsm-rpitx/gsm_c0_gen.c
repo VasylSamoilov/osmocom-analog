@@ -38,6 +38,10 @@
 #include "../../src/libcalibrate/fcch_detect.h"
 #include "../../src/libcalibrate/gsm_sch.h"
 
+/* liblogging calls this to set the call control library's log category;
+ * recalibrate stubs it the same way. Weak: linking libosmocc overrides it */
+__attribute__((weak)) void osmo_cc_set_log_cat(int __attribute__((unused)) cc_log_cat) {}
+
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
@@ -277,7 +281,10 @@ int main(int argc, char **argv)
 	uint8_t *u8 = malloc(2 * nsamp);
 	for (long n = 0; n < 2 * nsamp; n++) {
 		double v = iq[n] * 127.0 + 127.5;
-		if (v < 0) v = 0; if (v > 255) v = 255;
+		if (v < 0)
+			v = 0;
+		if (v > 255)
+			v = 255;
 		u8[n] = (uint8_t)v;
 	}
 	fwrite(u8, 1, 2 * nsamp, fp);
