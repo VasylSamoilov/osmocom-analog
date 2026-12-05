@@ -10,8 +10,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <math.h>
 #include "../../src/libcalibrate/fcch_detect.h"
 #include "../../src/libcalibrate/gsm_sch.h"
+
+#define OFFSET_NEAR_HZ	200.0	/* FCCH readings this close to the locked offset move it */
+#define OFFSET_FOLLOW	0.1	/* by this share of their difference */
+#define OFFSET_FREE_S	2.0	/* s without a good SCH: the lock is given up */
 
 /* liblogging calls this to set the call control library's log category;
  * recalibrate stubs it the same way. Weak: linking libosmocc overrides it */
@@ -37,8 +42,17 @@ int main(int argc, char **argv)
 	int16_t *s16 = malloc(sizeof(int16_t) * 2 * chunk);
 	fcch_detect_t det;
 	gsm_sch_t sch;
-	double offset = 0.0, snr = 0.0, osum = 0.0;
-	int fcch_hits = 0, have_offset = 0;
+	/* the frequency offset given to the SCH decoder. It finds the FCCH
+	 * tone over a 140-symbol window and needs the offset within ~200 Hz;
+	 * the detector's single readings scatter by hundreds of Hz on a weak
+	 * or wide (1.92 MS/s RTL-SDR) recording, and a running mean of them
+	 * walked 400 Hz off a real cell in 3 s: no SCH attempts any more. So:
+	 * the offset locks on the first SCH decoded with it and moves slowly
+	 * with the readings near it only; without an SCH for a while it is
+	 * free again and takes the latest reading */
+	double offset = 0.0, snr = 0.0;
+	int fcch_hits = 0, have_offset = 0, locked = 0;
+	double o_min = 0.0, o_max = 0.0, last_good_t = 0.0;
 	long long pos = 0;
 	gsm_cell_ident_t prev;
 	double next_report = interval;
@@ -63,15 +77,25 @@ int main(int argc, char **argv)
 			break;
 		double o, s;
 		if (fcch_detect_process(&det, iq, num, &o, &s)) {
+			if (!fcch_hits || o < o_min)
+				o_min = o;
+			if (!fcch_hits || o > o_max)
+				o_max = o;
 			fcch_hits++;
-			osum += o;
-			offset = osum / fcch_hits;	/* the mean of all FCCH readings so far */
 			snr = s;
+			if (locked && pos / rate - last_good_t > OFFSET_FREE_S)
+				locked = 0;	/* lost: search anew */
+			if (!locked)
+				offset = o;
+			else if (fabs(o - offset) < OFFSET_NEAR_HZ)
+				offset += OFFSET_FOLLOW * (o - offset);
 			have_offset = 1;
 		}
 		if (have_offset) {
 			gsm_sch_process(&sch, iq, num, offset);
 			if (sch.ident.sch_good > good_before) {
+				locked = 1;
+				last_good_t = pos / rate;
 				snr_sum += sch.ident.snr_db;
 				snr_n++;
 				snr_all += sch.ident.snr_db;
@@ -97,6 +121,8 @@ int main(int argc, char **argv)
 	       100.0 * id->sch_bad / (id->sch_good + id->sch_bad + 1e-9),
 	       id->bcch_good, id->bcch_bad, 100.0 * id->bcch_bad / (id->bcch_good + id->bcch_bad + 1e-9),
 	       id->bsic, id->si_count[0], id->si_count[1], id->si_count[2], id->si_count[3], id->si_count[4]);
+	if (fcch_hits)
+		printf("FCCH frequency readings %+.0f .. %+.0f Hz, the SCH decoder followed %+.0f Hz\n", o_min, o_max, offset);
 	if (snr_all_n)
 		printf("SCH training residual SNR, mean over %d good SCH: %.1f dB\n", snr_all_n, snr_all / snr_all_n);
 	if (id->timing_points)
