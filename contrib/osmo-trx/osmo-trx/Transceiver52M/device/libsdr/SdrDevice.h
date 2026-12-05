@@ -170,6 +170,7 @@ class SdrDevice : public RadioDevice {
 	 * line), the largest of this and the last RX_WAIT_WINDOW */
 	std::atomic<double> rx_wait{ 0.0 };
 	double rx_wait_cur = 0.0, rx_wait_prev = 0.0, rx_wait_t0 = 0.0, rx_wait_max = 0.0;
+	double rep_prev_t = 0.0, rep_prev_nrx = 0.0, rep_prev_ntx = 0.0;	/* report(): the lines last time */
 	int tx_timeline_rc = 0;
 	bool tx_delay_warned = false;
 	unsigned long tx_line_resets = 0;	/* the RX and TX lines' restarts */
