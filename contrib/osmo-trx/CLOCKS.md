@@ -120,11 +120,51 @@ reopen a slow version of the same gap.
   model and wandered 0.1 ppm during the call. The right long-term signal is
   the uplink arrival time the BTS measures, or the loopback lag; either keeps
   the RX ratio on the phones' clock instead of on the model.
-- Downlink quality is now the weak side: the phone reported quality 5 to 6
-  of 7 at a strong level. That is rpitx's noise floor and phase error
-  (21.6 dB in-channel SNR, 3 % of windows above 25 degrees RMS phase error;
-  gsm_dl_verify sees 11 to 16 % of SCH bad against 2 % for an ideal waveform
-  at the same noise). Separate from the timing and next in line.
+- Downlink quality is now the weak side; see the next section.
+
+## The downlink quality: what the phone hears, and why
+
+During the call that held, the phone reported downlink RXQUAL 5 to 6 at a
+strong level (-47 to -58 dBm); the speech was intelligible but garbled at
+times. RXQUAL is the phone's estimate of the raw bit error rate, before the
+channel decoder:
+
+| RXQUAL | raw bit errors |
+|---|---|
+| 0 | under 0.2 % |
+| 1 | 0.2 to 0.4 % |
+| 2 | 0.4 to 0.8 % |
+| 3 | 0.8 to 1.6 % |
+| 4 | 1.6 to 3.2 % |
+| 5 | 3.2 to 6.4 % |
+| 6 | 6.4 to 12.8 % |
+| 7 | over 12.8 % |
+
+So 5 to 9 % of the bits arrived wrong; the software phone (B210, osmocom-bb)
+measured 5.2 % on the same cell. Networks hand a call over at about 4 to 5.
+At 5 the speech codec's protected bits mostly survive; at 6 whole speech
+frames fail their check and are replaced or muted: the garbling.
+
+This is inherited from rpitx, which is a clock generator whose PLL divider
+is rewritten once per sample, not a modulator. rpitx playing a generated
+file, without osmo-trx, shows the same damage as the live cell:
+
+- Phase error 14.8 degrees RMS while modulating, 3 % of the windows above
+  25 degrees, random in time, no slips, flat frequency response. GSM allows
+  5 degrees RMS and 20 degrees peak.
+- It is not the noise floor: the in-channel SNR is 21.6 dB, and an ideal
+  waveform with that noise added has 2 % of its SCH bad where rpitx has 11
+  to 16 % (gsm_dl_verify). The damage is the phase error.
+- The unmodulated carrier measures 8.6 degrees: a part of the error is the
+  PLL's own, a part comes with the modulation.
+
+What may be gained is the part that comes with the modulation. At one
+sample per symbol the PLL jumps in frequency once per symbol with nothing
+shaping the phase in between; two samples per symbol (541666 S/s, above
+rpitx.c's RPITX_MAX_RATE of 300000) was started as an experiment and
+reverted without a result. Whether it helps is not established. The 8.6
+degrees of the bare carrier are a floor software does not remove: RXQUAL 3
+to 4 is the most to expect from this hardware, not 0.
 
 ## Tools
 
