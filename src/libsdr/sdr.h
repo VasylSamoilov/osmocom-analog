@@ -203,5 +203,6 @@ double sdr_raw_time(void);	/* CLOCK_MONOTONIC_RAW now, s */
  * (phones) moves with it: a receiver on another crystal moves its
  * expectation by its changes. 0, -EAGAIN (no estimate yet) or -ENOTSUP. */
 int sdr_tx_freq_error(void *inst, double *ppm);
+int sdr_tx_rate_error(void *inst, double *ppm);
 
 #endif /* SDR_H */

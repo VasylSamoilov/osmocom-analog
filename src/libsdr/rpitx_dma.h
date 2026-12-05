@@ -38,6 +38,7 @@ int rpitx_dma_crosses_boundary(double frequency, double span, double *boundary);
  * takes it from the kernel's NTP frequency when it opens (0 if NTP is not
  * synchronized); a correction that comes later is ours to add. */
 double rpitx_dma_ppm(void);
+double rpitx_dma_pace_error(void);
 
 /* Write samples, block until all are in the DMA FIFO. The blocking follows the
  * DMA read position, so this call is the sample clock of the transmitter.

@@ -4122,6 +4122,19 @@ int sdr_tx_freq_error(void *inst, double *ppm)
 	return -ENOTSUP;
 }
 
+/* how far the TX device's sample clock is off its rate against its own
+ * carrier (ppm, + is fast); rpitx only, else -ENOTSUP */
+int sdr_tx_rate_error(void *inst, double *ppm)
+{
+	(void)inst;
+#ifdef HAVE_RPITX
+	if (tx_driver == 3)
+		return rpitx_tx_rate_error(ppm) == 0 ? 0 : -ENOTSUP;
+#endif
+	(void)ppm;
+	return -ENOTSUP;
+}
+
 int sdr_tx_timeline(void *inst, sdr_timeline_t *tl)
 {
 	sdr_t *sdr = (sdr_t *)inst;

@@ -484,6 +484,8 @@ int rpitx_open(double tx_frequency, double rate, double tx_gain, int drive)
 	}
 	/* librpitx may round the FIFO size */
 	rt.fifo = rpitx_dma_fifo_size();
+	LOGP(DSDR, LOGL_NOTICE, "rpitx: the samples are paced %+.3f ppm off %d S/s (the PCM clock divider's 12 bit fraction)\n",
+	     rpitx_dma_pace_error(), samplerate);
 
 	/* the crystal correction: librpitx's from NTP, at open */
 	{
@@ -775,6 +777,14 @@ int rpitx_tx_freq_error(double *ppm)
 	if (!rt.open)
 		return -1;
 	*ppm = rt.follow.now - rt.crystal_track;
+	return 0;
+}
+
+int rpitx_tx_rate_error(double *ppm)
+{
+	if (!rt.open)
+		return -1;
+	*ppm = rpitx_dma_pace_error() - (rt.follow.now - rt.follow.start);
 	return 0;
 }
 
