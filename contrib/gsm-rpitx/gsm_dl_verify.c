@@ -12,6 +12,10 @@
 #include <stdint.h>
 #include "../../src/libcalibrate/fcch_detect.h"
 #include "../../src/libcalibrate/gsm_sch.h"
+
+/* liblogging calls this to set the call control library's log category;
+ * recalibrate stubs it the same way. Weak: linking libosmocc overrides it */
+__attribute__((weak)) void osmo_cc_set_log_cat(int __attribute__((unused)) cc_log_cat) {}
 #include "../../src/liblogging/logging.h"
 
 
