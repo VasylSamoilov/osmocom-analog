@@ -18,6 +18,10 @@
 
 /* fewer points: the nominal rate (the fit's slope is not good yet) */
 #define SDR_TL_FIT_MIN	8
+/* sdr_tl_continue(): new points before the line continues on them (late only:
+ * the lower edge needs 2 * SDR_TL_FIT_MIN; more for a steadier edge, the line
+ * before is extrapolated meanwhile, 1 ppm off: 10 us over 10 s at most) */
+#define SDR_TL_CONT_POINTS	40
 
 double sdr_tl_raw_now(void)
 {
@@ -46,6 +50,8 @@ void sdr_tl_init(sdr_tl_t *tl, double nominal, int late_only, double window, dou
 	tl->np = 0;
 	tl->head = 0;
 	tl->have_last = 0;
+	tl->cont_pending = 0;
+	tl->cont_shift = 0.0;
 	memset(&tl->line, 0, sizeof(tl->line));
 	tl->line.resets = resets;
 	pthread_mutex_unlock(&tl->lock);
@@ -113,6 +119,29 @@ static void fit(sdr_tl_t *tl)
 			use[i] = (d[i] <= med);
 		fit_ls(tl, use, &mn, &mr, &rate);
 	}
+	if (tl->cont_pending) {
+		double shift;
+
+		/* the line before, until the new points have their own fit (the
+		 * count of resets is this stream's, not the copy's) */
+		if (tl->np < SDR_TL_CONT_POINTS) {
+			unsigned long resets = tl->line.resets;
+
+			tl->line = tl->cont_line;
+			tl->line.resets = resets;
+			return;
+		}
+		/* onto the line before: at the newest point, where it says the
+		 * stream is against where the new readings say */
+		shift = tl->cont_line.raw0 + (tl->pn[last] - tl->cont_line.n0) / tl->cont_line.rate
+			- (mr + (tl->pn[last] - mn) / rate);
+		for (i = 0; i < tl->np; i++)
+			tl->praw[i] += shift;
+		tl->cont_shift += shift;
+		tl->last_d += shift;
+		mr += shift;
+		tl->cont_pending = 0;
+	}
 	/* the line through the mean point at that rate, given at the newest point */
 	tl->line.n0 = tl->pn[last];
 	tl->line.raw0 = mr + (tl->pn[last] - mn) / rate;
@@ -154,13 +183,13 @@ void sdr_tl_feed(sdr_tl_t *tl, double n, double raw)
 	if (raw - tl->w_start < tl->window)
 		return;
 
-	/* the window's point */
+	/* the window's point (shifted onto the line continued, sdr_tl_continue()) */
 	if (tl->late_only) {
 		pn = tl->w_best_n;
-		praw = tl->w_best_raw;
+		praw = tl->w_best_raw + tl->cont_shift;
 	} else {
 		pn = tl->w_best_n + tl->w_sum_n / tl->w_count;
-		praw = tl->w_best_raw + tl->w_sum_raw / tl->w_count;
+		praw = tl->w_best_raw + tl->w_sum_raw / tl->w_count + tl->cont_shift;
 	}
 	pd = praw - pn / tl->nominal;
 	tl->w_count = 0;
@@ -172,6 +201,9 @@ void sdr_tl_feed(sdr_tl_t *tl, double n, double raw)
 		tl->np = 0;
 		tl->head = 0;
 		tl->line.resets++;
+		/* the stream itself stepped: the line before (sdr_tl_continue())
+		 * is not this stream's any more */
+		tl->cont_pending = 0;
 	}
 	tl->last_d = pd;
 	tl->have_last = 1;
@@ -193,7 +225,26 @@ void sdr_tl_restart(sdr_tl_t *tl)
 	tl->head = 0;
 	tl->have_last = 0;
 	tl->w_count = 0;
+	tl->cont_pending = 0;
 	tl->line.resets++;
+	pthread_mutex_unlock(&tl->lock);
+}
+
+void sdr_tl_continue(sdr_tl_t *tl)
+{
+	if (tl->nominal == 0.0)
+		return;
+	pthread_mutex_lock(&tl->lock);
+	/* no line yet: nothing to continue, the points so far go (their delivery
+	 * is not the one from now on) */
+	if (tl->line.valid) {
+		tl->cont_line = tl->line;
+		tl->cont_pending = 1;
+	}
+	tl->np = 0;
+	tl->head = 0;
+	tl->have_last = 0;
+	tl->w_count = 0;
 	pthread_mutex_unlock(&tl->lock);
 }
 

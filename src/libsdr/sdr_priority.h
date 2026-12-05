@@ -19,5 +19,6 @@ void sdr_priority_radio(int tx);
 
 /* the calling thread is auxiliary (control, clock, saving files): back to normal priority */
 #define sdr_priority_normal()	radio_priority_normal()
+#define sdr_priority_streaming()	radio_priority_streaming()
 
 #endif

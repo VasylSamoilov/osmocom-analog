@@ -30,7 +30,9 @@
  * Late only: through the half of the points least late against it (the
  * lower edge; a run of late windows does not tilt it).
  * A point that steps by more than 'jump' against the one before (samples lost
- * unseen, a device that started again) starts the line again.
+ * unseen, a device that started again) starts the line again. A smaller step
+ * that a program announces (sdr_tl_continue(): an RX retune) is a change of
+ * the delivery, not of the stream: the line continues through it.
  *
  * The line has the device's fixed delays in it (the RX tuner and ADC, the TX
  * DAC or pin): constant, so a program measures them once (a loop back) and
@@ -72,6 +74,11 @@ typedef struct sdr_tl {
 	double		last_d;
 	int		have_last;
 	sdr_tl_line_t	line;
+	/* sdr_tl_continue(): the line before, kept until the new points fit; the
+	 * shift that puts the new readings on it (s, added to every reading) */
+	int		cont_pending;
+	sdr_tl_line_t	cont_line;
+	double		cont_shift;
 } sdr_tl_t;
 
 double sdr_tl_raw_now(void);
@@ -82,6 +89,12 @@ void sdr_tl_feed(sdr_tl_t *tl, double n, double raw);
 /* start again: the stream lost or held samples unseen (a TX underflow);
  * the line stays until the next point */
 void sdr_tl_restart(sdr_tl_t *tl);
+/* the stream goes on, its delivery changes (an RX retune: measured on an
+ * RTL-SDR, no sample lost, the USB transfers 50 us earlier or later against the
+ * count from then on): the line continues. The readings from now on are put on
+ * it once there are enough of them for their own fit; until then the line
+ * before is given (extrapolated). The line's fixed delay absorbs the change. */
+void sdr_tl_continue(sdr_tl_t *tl);
 /* the line now: 0, or -EAGAIN (no point yet) */
 int sdr_tl_get(sdr_tl_t *tl, sdr_tl_line_t *line);
 

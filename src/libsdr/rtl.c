@@ -24,6 +24,7 @@
 #include "sdr_config.h"
 #include "sdr_cal.h"
 #include "rtl_centre.h"
+#include "sdr_priority.h"
 #include "rtl.h"
 
 extern int sdr_rx_overflow;
@@ -206,6 +207,7 @@ static volatile int reader_done;
 static void *reader(void *arg)
 {
 	(void)arg;
+	sdr_priority_streaming();
 	uint32_t len = ASYNC_LEN, bufs = ASYNC_BUFS;
 
 	/* --sdr-rtl-buffer: shorter transfers (less latency), in whole 512 byte

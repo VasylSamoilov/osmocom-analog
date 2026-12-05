@@ -120,6 +120,8 @@ The modes of `--sdr-realtime` (default `rt`; the sound card path always tries `r
 - **`nice`:** nice -10 (or down to what RLIMIT_NICE allows). If that is not allowed either, the priority stays normal.
 - **`off`:** normal priority.
 
+**The streaming threads sit two above the base** (SCHED_FIFO 12 with the default): the device driver's reader (RTL-SDR: the thread running `rtlsdr_read_async()`), libsdr's RX and TX threads, and a program's sample pump (osmo-trx's `SdrDevice`). Equals under SCHED_FIFO do not preempt each other, so a DSP thread computing for 100 ms at the base priority would hold the core and delay a delivery by that much. With the streaming threads above, when a sample is delivered or taken does not depend on the DSP's load. Heavy auxiliary work (osmo-trx's loopback correlation, ~0.1 s of CPU a reading on a Pi 4) runs at normal priority (`radio_priority_normal()`), and must not hold a lock the streaming threads take while it computes.
+
 **How to grant the right** (what the log line recommends):
 1. **The group (preferred):** `sudo groupadd usrp; sudo usermod -aG usrp $USER`, then log in again. UHD's package ships `/etc/security/limits.d/uhd.conf` with `@usrp - rtprio 99`, but does not create the group. Without UHD installed, add the line `@usrp - rtprio 20` to `/etc/security/limits.d/osmocom-analog.conf`.
 2. **The capability:** `sudo setcap cap_sys_nice+ep <program>`. Do it again after every build: the file is replaced. A program with a capability ignores `LD_LIBRARY_PATH`.
