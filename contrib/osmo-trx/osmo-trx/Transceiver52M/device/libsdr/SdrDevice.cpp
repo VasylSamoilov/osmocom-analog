@@ -54,12 +54,31 @@ int use_sdr = 0;	/* set by libsdr's options when a device is given */
 #define RX_RING		(1 << 21)	/* samples: ~1.9 s */
 #define TX_RING		(1 << 20)	/* samples: ~0.97 s */
 #define BUFFER_MS	30.0		/* the TX lead (libsdr keeps this much queued), RX read size */
-#define SERVO_GAIN	0.05		/* of the TX position error taken out per block */
-#define SERVO_MAX	2e-5		/* the most the TX step leaves the clock ratio (20 ppm): a glitch of a timeline moves our TX slowly */
+/* The clocks. A phone takes its timebase from the carrier it locks to and
+ * re-tracks the downlink bursts only slowly (measured: half-symbol steps every
+ * ~1.9 s, ~0.7 ppm at most); a symbol clock off the carrier by more walks its
+ * receive window and its uplink away. Measured with the cell at a 2 ppm
+ * mismatch (B210 recording, BTS uplink measurements): the uplink arrival
+ * walked -0.6 symbol/s, the phone lost the downlink after ~14 s (RXQUAL 7),
+ * the uplink left the detection window at -7 symbols, radio link timeout. So:
+ * - The symbol rate on the air is exact: the Transceiver counts a GSM clock
+ *   (GSM_SYMBOL_RATE * sps) while the devices run at the integer dsp_rate
+ *   (270833 vs 270833.333: 1.23 ppm by itself). The TX takes tx_base osmo-trx
+ *   samples per device sample, a constant: the TX device and the carrier share
+ *   one oscillator (rpitx: the Pi's), so this alone makes them agree.
+ * - The RX adapts: its device's clock (an RTL-SDR's crystal) is resampled onto
+ *   the GSM clock by the ratio the frequency trim measures (the phones' carrier
+ *   is our TX's; how far off the RX hears it is how far off its clock is).
+ * - The TX position (where our bursts sit against the RX stream) is set at
+ *   startup and only corrected for a long-term drift: the lines it is measured
+ *   against refit by +-5 samples, and the TX must not follow that on the air. */
+#define SERVO_GAIN	0.05		/* of the TX position error taken out per block (lines not full yet) */
+#define SERVO_MAX	5e-8		/* the most the TX step leaves tx_base (0.05 ppm) while the lines fill */
+#define RX_SERVO_MAX	1.0		/* ppm the RX ring's clock ratio may be moved from the measured one:
+					 * the crystals drift as they warm (0.45 ppm in 8 min measured) */
 #define SERVO_RESYNC	2000.0		/* samples off: jump there */
 #define TL_FULL_POINTS	150		/* a timeline's points when full (libsdr's SDR_TL_POINTS) */
-#define SERVO_SLOW_S	30.0		/* s: a TX line from send() and an RX line, both fitted to host
-					 * times, are noisy by some samples a window: averaged this long */
+#define SERVO_SLOW_S	300.0		/* s: the position error averaged this long before it moves the rate */
 #define REPORT_S	10.0
 /* s: the window of the RX wait's maximum (two kept: a lower one taken
  * after one to two windows) */
@@ -74,6 +93,7 @@ int use_sdr = 0;	/* set by libsdr's options when a device is given */
 #define OPT_TRX_BUFFER		0x7106
 #define OPT_TRX_AFC		0x7107
 #define OPT_TRX_STARTUP		0x7108
+#define OPT_TRX_NO_RESAMPLE	0x7109	/* debug: the RX samples 1:1, no GSM clock */
 
 /* the startup measurement */
 #define SU_SETTLE	0.5		/* s after a retune */
@@ -92,6 +112,8 @@ int use_sdr = 0;	/* set by libsdr's options when a device is given */
 #define SU_ROUNDS	3		/* checks at most (each one moves the timing by what it found) */
 #define SU_MIN_RHO	0.5		/* correlation of a good reading */
 #define SU_SERVO	0.5		/* s: the new timing on the air (a step) */
+#define SU_SLOPE_MAX	0.02		/* samples/s of lag drift (0.07 ppm) the startup takes out of the RX clock ratio */
+#define SU_SLOPE_GAIN	0.6		/* of the slope per step (the full slope overshot: -1.16, +0.82, -0.56 .. ppm) */
 
 /* AFC: the bursts' frequency offsets move the RX trim */
 #define AFC_MIN_CI	6.0		/* dB: bursts below are not used */
@@ -121,6 +143,7 @@ static double opt_rx_freq;
 static double opt_buffer_ms;
 static double opt_afc;
 static bool opt_startup;
+static bool opt_no_resample;
 
 static int handle_option(int short_option, int argi, char **argv)
 {
@@ -149,6 +172,9 @@ static int handle_option(int short_option, int argi, char **argv)
 	case OPT_TRX_STARTUP:
 		opt_startup = true;
 		return 1;
+	case OPT_TRX_NO_RESAMPLE:
+		opt_no_resample = true;
+		return 1;
 	default:
 		return sdr_config_handle_options(short_option, argi, argv);
 	}
@@ -158,6 +184,10 @@ SdrDevice::SdrDevice(InterfaceType iface, const struct trx_cfg *cfg)
 	: RadioDevice(iface, cfg), dsp_rate((int)(GSM_SYMBOL_RATE * cfg->tx_sps))
 {
 	buffer_size = (int)(dsp_rate * BUFFER_MS / 1000.0);
+	/* the GSM clock against the devices' integer rate */
+	tx_base = GSM_SYMBOL_RATE * cfg->tx_sps / dsp_rate;
+	tx_step = tx_base;
+	rx_step = dsp_rate / (GSM_SYMBOL_RATE * cfg->tx_sps);
 	rx_ring.resize(2 * RX_RING);
 	tx_ring.resize(2 * TX_RING);
 }
@@ -192,6 +222,7 @@ int SdrDevice::open()
 	option_add(OPT_TRX_BUFFER, "trx-buffer-ms", 1);
 	option_add(OPT_TRX_AFC, "trx-afc", 1);
 	option_add(OPT_TRX_STARTUP, "trx-startup-measure", 0);
+	option_add(OPT_TRX_NO_RESAMPLE, "trx-no-rx-resample", 0);
 
 	/* dev-args: libsdr's command line options */
 	words.push_back("osmo-trx-sdr");
@@ -295,9 +326,18 @@ bool SdrDevice::start()
 	}
 
 	rx_end = 0;
+	rx_dev_total = 0;
+	rx_in_pos = 0.0;
+	rx_prev_have = false;
 	tx_begin = tx_end = -1;
 	tx_pos = 0;
 	tx_locked = false;
+	tx_step = tx_base;
+	tx_target_bias = 0.0;
+	tx_bias_pending = false;
+	su_ratio_ppm = 0.0;
+	su_have = false;
+	rx_servo_ppm = 0.0;
 	tx_late = tx_late_reported = tx_resyncs = 0;
 	report_time = 0.0;
 	{
@@ -375,8 +415,12 @@ void SdrDevice::produce_tx(float *iq, int num)
 {
 	sdr_timeline_t rxl, txl;
 	int rrc, trc, i;
-	double target = 0.0, slope = 1.0;
+	double target = 0.0;
 	bool have = false, slow = false;
+	/* the RX device position when our next sample is at the antenna, as the
+	 * GSM clock the rings count in (the resampler's line: the pump keeps
+	 * rx_in_pos and rx_end together, this runs on the pump) */
+	auto rx_gsm = [this](double dev_pos) { return (double)rx_end + (dev_pos - rx_in_pos) / rx_step; };
 
 	rrc = sdr_rx_timeline(sdr, &rxl);
 	trc = sdr_tx_timeline(sdr, &txl);
@@ -387,18 +431,14 @@ void SdrDevice::produce_tx(float *iq, int num)
 		/* when our next sample is at the antenna, and the RX position then */
 		double air = txl.raw + ((double)tx_pos - txl.pos) / txl.rate;
 
-		target = rxl.pos + (air - rxl.raw) * rxl.rate + timing_adj;
-		/* one oscillator: the two lines' rates differ by their noise only */
-		slope = txl.same_clock ? 1.0 : rxl.rate / txl.rate;
+		target = rx_gsm(rxl.pos + (air - rxl.raw) * rxl.rate) + timing_adj - tx_target_bias;
 		/* slowly once both lines are full (before, their first points
-		 * still move them: followed at once). Slowly whenever the two
-		 * lines meet only through the host's clock: a TX line from send(),
-		 * or two devices (rpitx and an RTL-SDR: the RTL's line is fitted
-		 * to when USB delivered, noisy by some samples a window; followed
-		 * at once, our TX moves on the air with every refit of it, +-3
-		 * symbols over a minute and +16 after a retune, measured) */
-		slow = (txl.delay_unknown || !txl.same_clock) && txl.points >= TL_FULL_POINTS &&
-		       rxl.points >= TL_FULL_POINTS;
+		 * still move them: followed at once). The rate is tx_base, the
+		 * two lines' ratio is not used: an RX line fitted to when USB
+		 * delivered is noisy by 0.3 ppm a window (measured, sd of 118
+		 * reports; range -1.65..+0.38 ppm), and our TX followed it on
+		 * the air */
+		slow = txl.points >= TL_FULL_POINTS && rxl.points >= TL_FULL_POINTS;
 		have = true;
 		if (txl.delay_unknown && !tx_delay_warned) {
 			tx_delay_warned = true;
@@ -411,7 +451,7 @@ void SdrDevice::produce_tx(float *iq, int num)
 		 * clock), the TX lead is libsdr's buffer; placed once */
 		double air = sdr_raw_time() + (double)buffer_size / dsp_rate;
 
-		target = rxl.pos + (air - rxl.raw) * rxl.rate + timing_adj;
+		target = rx_gsm(rxl.pos + (air - rxl.raw) * rxl.rate) + timing_adj - tx_target_bias;
 		have = true;
 	}
 
@@ -432,21 +472,42 @@ void SdrDevice::produce_tx(float *iq, int num)
 		if (tx_locked)
 			tx_resyncs++;
 		tx_p = target;
-		tx_step = slope;
+		tx_step = tx_base;
 		tx_locked = true;
 		tx_adj_applied = timing_adj;
 	} else if (timing_adj != tx_adj_applied) {
 		/* a new timing (the startup measurement): one step, not slewed */
 		tx_p += timing_adj - tx_adj_applied;
 		tx_adj_applied = timing_adj;
+	} else if (tx_bias_pending.exchange(false)) {
+		/* the startup measurement put our TX where the RX hears it on its
+		 * stamps; the lines (a model of the host's clock, the USB delivery)
+		 * say otherwise by some samples. The measurement is the truth: the
+		 * servo holds this position and follows only what moves from here */
+		tx_target_bias += target - tx_p;
+		LOGC(DDEV, NOTICE) << "libsdr: the TX position measured, the lines' model is " << target - tx_p
+				   << " samples off it: held at the measurement";
+	} else if (trc == 0 && slow) {
+		/* the TX keeps its rate (the carrier's clock); a position error
+		 * that lasts is the RX ring's clock against ours (the resampler's
+		 * ratio off, the crystals warming): the RX adapts, slowly */
+		double corr = (target - tx_p) / (SERVO_SLOW_S * dsp_rate) * 1e6;
+
+		if (corr > RX_SERVO_MAX)
+			corr = RX_SERVO_MAX;
+		if (corr < -RX_SERVO_MAX)
+			corr = -RX_SERVO_MAX;
+		rx_servo_ppm = -corr;
+		tx_step = tx_base;	/* whatever the fill left */
 	} else if (trc == 0) {
-		double corr = (slow ? (double)num / (SERVO_SLOW_S * dsp_rate) : SERVO_GAIN) * (target - tx_p) / num;
+		/* the lines not full yet: the TX follows them (they still move) */
+		double corr = SERVO_GAIN * (target - tx_p) / num;
 
 		if (corr > SERVO_MAX)
 			corr = SERVO_MAX;
 		if (corr < -SERVO_MAX)
 			corr = -SERVO_MAX;
-		tx_step = slope + corr;
+		tx_step = tx_base + corr;
 	}
 	tx_err = target - tx_p;
 	if (std::fabs(tx_err) > tx_err_max)
@@ -536,8 +597,10 @@ void SdrDevice::report(double now)
 		os << ", TX on the RX clock (the device has no TX timeline)";
 	else
 		os << ", TX clock not known yet";
-	os << ", TX step " << (tx_step - 1.0) * 1e6 << " ppm, error " << tx_err << " (max " << tx_err_max
-	   << ") samples, late " << tx_late - tx_late_reported << ", resyncs " << tx_resyncs << ", RX overruns "
+	os << ", TX rate " << (tx_base - 1.0) * 1e6 << " ppm (the GSM clock)" << (tx_step != tx_base ? " following the lines" : "")
+	   << ", RX clock ratio " << rx_ratio << " ppm (" << (su_have ? "measured " : "the trim ") << su_ratio_ppm
+	   << ", servo " << rx_servo_ppm << ") on " << (1.0 / rx_step - 1.0) * 1e6 - rx_ratio
+	   << ", error " << tx_err << " (max " << tx_err_max << ") samples, late " << tx_late - tx_late_reported << ", resyncs " << tx_resyncs << ", RX overruns "
 	   << rx_overruns << ", RX behind the antenna up to " << rx_wait_max * 1e3 << " ms (min latency "
 	   << minLatency().FN() << " frames)";
 	rx_wait_max = 0.0;
@@ -857,12 +920,40 @@ void SdrDevice::startup_measure()
 					std::sort(d.begin(), d.end());
 					med_lag.push_back(l[l.size() / 2]);
 					med_df.push_back(d[d.size() / 2]);
+					/* the RX clock against ours, for the resampler now: first
+					 * from the frequency (a proxy: the TX's pacing sits some
+					 * 0.3 ppm off its PLL), then from the lag's own slope */
+					if (!su_have) {
+						su_ratio_ppm = med_df.back() / tx_freq * 1e6;
+						su_have = true;
+					}
 				} else {
 					med_lag.clear();
 					med_df.clear();
 				}
 				group.clear();
 				if ((int)med_lag.size() >= SU_STEADY) {
+					/* the lag's slope over the last medians: the RX ring
+					 * against our TX; taken out of the ratio, then steady anew */
+					const int n = SU_STEADY;
+					double sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0;
+
+					for (int j = 0; j < n; j++) {
+						double x = j * SU_GROUP * 0.25, y = med_lag[med_lag.size() - n + j];
+
+						sx += x; sy += y; sxx += x * x; sxy += x * y;
+					}
+					double slope = (n * sxy - sx * sy) / (n * sxx - sx * sx);	/* samples / s */
+
+					if (std::fabs(slope) > SU_SLOPE_MAX) {
+						su_ratio_ppm = su_ratio_ppm - SU_SLOPE_GAIN * slope / dsp_rate * 1e6;
+						LOGC(DDEV, NOTICE) << "libsdr startup: our TX drifts " << slope << " samples/s in the RX ("
+								   << slope / dsp_rate * 1e6 << " ppm): the RX clock ratio now " << su_ratio_ppm << " ppm";
+						med_lag.clear();
+						med_df.clear();
+						sleep_s(0.25);
+						continue;
+					}
 					auto first = med_lag.end() - SU_STEADY;
 					auto mm = std::minmax_element(first, med_lag.end());
 
@@ -954,24 +1045,31 @@ void SdrDevice::startup_measure()
 	sdr_set_rx_frequency(rx_freq);
 	if (ok)
 		df = df2;	/* the latest */
-	/* not applied: how far off our TX is heard through rpitx's spurs and
-	 * phase noise scatters by hundreds of Hz from run to run (-634 .. +451
-	 * Hz measured, the RTL-SDR's own crystal error is within 1 ppm = 900 Hz
-	 * of that): the phones lock to our TX and the uplink arrives where it
-	 * does; a trim would be a guess. Logged, as the --sdr-rx-ppm it would be */
+	/* applied: the phones lock to our TX, so how far off the RX hears our TX
+	 * is how far off it will hear them. The figure differs by hundreds of Hz
+	 * from run to run and moves ~1 Hz/s while the Pi warms (138, 418, 597 Hz
+	 * measured in one morning): a stored value would be a guess, this run's
+	 * measurement is the truth of the moment, and --trx-afc follows the
+	 * phones from here. Without it, 600 Hz off: the access bursts (41-bit
+	 * correlation) decoded at C/I 6-9 dB, the normal bursts (148 symbols,
+	 * a third of a turn) came out at 17-100 % bit errors, calls failed */
 	trim = df * (ul > 0.0 ? ul : tx_freq) / tx_freq;
+	if (afc_range > 0.0)
+		trim = std::max(-afc_range, std::min(afc_range, trim));
 	{
 		std::lock_guard<std::mutex> l(afc_lock);
-		afc_trim = afc_logged = 0.0;
+		afc_trim = afc_logged = trim;
 		afc_est.clear();
 		afc_hold_until = sdr_raw_time() + SU_SETTLE;
-		afc_turn = 0.0;
+		afc_turn = trim;
 	}
 	/* the trim was measured against our TX as it is now */
 	tx_err_ref_pending = true;
-	LOGC(DDEV, NOTICE) << "libsdr startup: the RX back on " << rx_freq << " Hz; our TX was heard " << trim
-			   << " Hz off there (as --sdr-rx-ppm " << sdr_config->rx_ppm + trim / (ul > 0.0 ? ul : tx_freq) * 1e6
-			   << "), not applied" << (afc_range > 0.0 ? "; the AFC starts from 0" : "");
+	if (ok)
+		tx_bias_pending = true;
+	LOGC(DDEV, NOTICE) << "libsdr startup: the RX back on " << rx_freq << " Hz, trim " << trim
+			   << " Hz (as --sdr-rx-ppm " << sdr_config->rx_ppm + trim / (ul > 0.0 ? ul : tx_freq) * 1e6
+			   << ")" << (afc_range > 0.0 ? ", the AFC follows from there" : ": fixed, no --trx-afc");
 }
 
 /* the only thread on libsdr: RX into the ring, TX from osmo-trx's stream */
@@ -998,7 +1096,7 @@ void SdrDevice::pump()
 			 * just before this delivery (USB chunks, the driver's
 			 * buffers): osmo-trx's clock is that much late */
 			if (sdr_rx_timeline(sdr, &rxl) == 0 && rxl.points >= 2) {
-				double w = (rxl.pos + (now_w - rxl.raw) * rxl.rate - (double)rx_end) / dsp_rate;
+				double w = (rxl.pos + (now_w - rxl.raw) * rxl.rate - (double)rx_dev_total) / dsp_rate;
 
 				if (rx_wait_t0 == 0.0)
 					rx_wait_t0 = now_w;
@@ -1053,14 +1151,73 @@ void SdrDevice::pump()
 				}
 				afc_phase = std::remainder(afc_phase - 2.0 * M_PI * trim / dsp_rate * n, 2.0 * M_PI);
 			}
-			for (i = 0; i < n; i++) {
-				long long k = (rx_end + i) % RX_RING;
-				float vi = rx[2 * i] * 32767.0f, vq = rx[2 * i + 1] * 32767.0f;
+			/* onto the GSM clock: the trim says how far the phones' carrier
+			 * (our TX's) is above the RX's, which is how far the RX device's
+			 * clock is below theirs; the RX samples are taken that much
+			 * faster, by a line between neighbours (at 4 sps: at most a
+			 * 0.7 dB droop at the channel's edge, a delay otherwise; at 1
+			 * sps the nearer sample) */
+			{
+				double f = rx_freq > 0.0 ? rx_freq : tx_freq;
+
+				/* the ratio the startup measured (while it measures too:
+				 * else the lag it watches drifts and never settles), the
+				 * trim as a proxy without one; the servo's correction on
+				 * top. Not the trim's changes: a phone with a poor AFC (the
+				 * software phone) dragged the trim by 0.84 ppm */
+				if (startup_active || su_have)
+					rx_ratio = (double)su_ratio_ppm;
+				else
+					rx_ratio = f > 0.0 ? trim / f * 1e6 : 0.0;
+				if (!startup_active)
+					rx_ratio += rx_servo_ppm;
+				rx_step = dsp_rate / (GSM_SYMBOL_RATE * tx_sps) * (1.0 - rx_ratio * 1e-6);
+				if (opt_no_resample)	/* debug */
+					rx_step = 1.0;
+			}
+			if (!rx_prev_have) {
+				rx_prev_i = rx[0];
+				rx_prev_q = rx[1];
+				rx_prev_have = true;
+				rx_in_pos = 0.0;
+			}
+			/* device samples rx_dev_total - 1 (rx_prev) .. rx_dev_total + n - 1 are at hand */
+			while (std::floor(rx_in_pos) + 1 <= (double)(rx_dev_total + n - 1)) {
+				double fl = std::floor(rx_in_pos);
+				long long k0 = (long long)fl - rx_dev_total;	/* -1: rx_prev */
+				double fr = rx_in_pos - fl;
+				float a_i = k0 < 0 ? rx_prev_i : rx[2 * k0], a_q = k0 < 0 ? rx_prev_q : rx[2 * k0 + 1];
+				float b_i = rx[2 * (k0 + 1)], b_q = rx[2 * (k0 + 1) + 1];
+				float vi, vq;
+				long long k = rx_end % RX_RING;
+
+				if (tx_sps == 1) {
+					/* 1 sps: a sample is a symbol; nothing in between is
+					 * the signal (a line between the IQ points bends the
+					 * GMSK phase, a line in phase and magnitude is not its
+					 * trajectory either): the nearer sample. One sample is
+					 * dropped or repeated per 1/ratio samples (every ~0.5
+					 * s at 2 ppm): one burst in ~1000 shifted by a symbol */
+					if (fr < 0.5) {
+						vi = a_i * 32767.0f;
+						vq = a_q * 32767.0f;
+					} else {
+						vi = b_i * 32767.0f;
+						vq = b_q * 32767.0f;
+					}
+				} else {
+					vi = (a_i + (b_i - a_i) * (float)fr) * 32767.0f;
+					vq = (a_q + (b_q - a_q) * (float)fr) * 32767.0f;
+				}
 
 				rx_ring[2 * k] = (short)std::max(-32767.0f, std::min(32767.0f, vi));
 				rx_ring[2 * k + 1] = (short)std::max(-32767.0f, std::min(32767.0f, vq));
+				rx_end++;
+				rx_in_pos += rx_step;
 			}
-			rx_end += n;
+			rx_prev_i = rx[2 * (n - 1)];
+			rx_prev_q = rx[2 * (n - 1) + 1];
+			rx_dev_total += n;
 			idle = false;
 		}
 		if (n > 0)

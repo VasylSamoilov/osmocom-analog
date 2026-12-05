@@ -149,8 +149,17 @@ class SdrDevice : public RadioDevice {
 	std::mutex rx_lock;
 	std::condition_variable rx_cond;
 	std::vector<short> rx_ring;	/* interleaved IQ */
-	long long rx_end = 0;		/* positions received */
+	long long rx_end = 0;		/* positions received (the GSM clock, see rx_step) */
 	unsigned long rx_overruns = 0;
+	/* the RX resampler: the device's samples (its own clock, at dsp_rate
+	 * nominal) onto the GSM clock the Transceiver counts in, which is our
+	 * TX carrier's clock (the phones lock to it) */
+	long long rx_dev_total = 0;	/* device samples taken from libsdr */
+	double rx_in_pos = 0.0;		/* device position of the next output sample */
+	double rx_step = 1.0;		/* device samples per output sample */
+	double rx_ratio = 0.0;		/* the trim as a clock ratio: the phones' carrier above the RX's, in ppm */
+	float rx_prev_i = 0.0f, rx_prev_q = 0.0f;	/* the device sample before this chunk */
+	bool rx_prev_have = false;
 
 	/* TX: osmo-trx's samples by their timestamp */
 	std::mutex tx_lock;
@@ -161,7 +170,10 @@ class SdrDevice : public RadioDevice {
 	bool tx_locked = false;
 	double tx_p = 0.0;
 	double tx_step = 1.0;
+	double tx_base = 1.0;		/* osmo-trx samples per device sample: the exact symbol rate on the air */
 	double tx_adj_applied = 0.0;	/* the timing_adj tx_p has in it */
+	double tx_target_bias = 0.0;	/* samples the lines' target is off the measured position */
+	std::atomic<bool> tx_bias_pending{ false };
 	double tx_err = 0.0, tx_err_max = 0.0;
 	unsigned long tx_late = 0, tx_late_reported = 0, tx_resyncs = 0;
 	std::atomic<bool> tx_underrun{ false };
@@ -183,6 +195,9 @@ class SdrDevice : public RadioDevice {
 	double rx_freq_force = 0.0;	/* --trx-rx-freq */
 	bool startup = false;		/* --trx-startup-measure */
 	std::atomic<bool> startup_active{ false };	/* the RX is on our TX frequency */
+	std::atomic<double> su_ratio_ppm{ 0.0 };	/* the RX clock against ours as the measurement hears it */
+	std::atomic<bool> su_have{ false };		/* measured (the pump resamples by it) */
+	double rx_servo_ppm = 0.0;			/* the slow servo's correction of the ratio (pump) */
 
 	/* AFC (--trx-afc <Hz>): the RX samples are turned by the received
 	 * bursts' frequency offset, at most that much */
