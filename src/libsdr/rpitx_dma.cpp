@@ -81,6 +81,19 @@ public:
 	uint32_t ring_size(void) { return ring; }
 	/* the crystal correction the PLL was set with (librpitx: from NTP) */
 	double ppm(void) { return clk_ppm; }
+	/* the pace the PCM clock really has against the rate asked for (ppm):
+	 * its divider has a 12 bit fraction, cut off, not rounded, read back
+	 * from the registers; PLLD as librpitx takes it */
+	double pace_error_ppm(void)
+	{
+		uint32_t v = pcmgpio::clk.gpioreg[PCMCLK_DIV];
+		double div = (double)((v >> 12) & 0xfff) + (double)(v & 0xfff) / 4096.0;
+		int prediv = (int)((pcmgpio::gpioreg[PCM_MODE_A] >> 10) & 0x3ff) + 1;
+
+		if (div < 2.0)
+			return 0.0;
+		return ((double)pcmgpio::Pllfrequency / (prediv * div) / samplerate - 1.0) * 1e6;
+	}
 
 	keyed_fm_dma(uint64_t frequency, uint32_t rate, int channel, uint32_t fifo_size)
 		: bufferdma(channel, fifo_size + 1, 2, 1), samplerate(rate), last_on(false),
@@ -314,6 +327,11 @@ extern "C" void rpitx_dma_write(const float *freq, const float *level, int num)
 extern "C" double rpitx_dma_ppm(void)
 {
 	return tx ? tx->ppm() : 0.0;
+}
+
+extern "C" double rpitx_dma_pace_error(void)
+{
+	return tx ? tx->pace_error_ppm() : 0.0;
 }
 
 extern "C" int rpitx_dma_free(void)

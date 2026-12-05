@@ -42,5 +42,6 @@ int rpitx_tx_queued(void);
  * moves minus the crystal's as measured (between certain fits only); 0, -1
  * not open */
 int rpitx_tx_freq_error(double *ppm);
+int rpitx_tx_rate_error(double *ppm);
 
 #endif /* RPITX_H */
