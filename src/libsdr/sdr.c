@@ -1942,6 +1942,11 @@ int sdr_set_rx_frequency(double freq)
 #endif
 		LOGP(DSDR, LOGL_ERROR, "Cannot set RX frequency: no SDR backend active\n");
 	rx_retune_done = get_time();
+	/* the stream goes on through the retune, its deliveries may not (an
+	 * RTL-SDR's USB transfers: 50 us against the count, measured): the RX
+	 * timeline continues, so what is placed by it (a TX) does not move */
+	if (rc == 0)
+		sdr_tl_continue(&tl_rx);
 	return rc;
 }
 
@@ -2164,6 +2169,8 @@ static void *sdr_write_child(void *arg)
 
 	/* Diagnostics for split mode */
 	int diag_count = 0;
+
+	sdr_priority_streaming();
 	int empty_count = 0;
 	int total_samples = 0;
 	double last_diag_time = 0.0;
@@ -2648,6 +2655,7 @@ static void *sdr_read_child(void *arg)
 	int space, in;
 	int s, ss;
 
+	sdr_priority_streaming();
 	/* The ring takes the SDR rate IQ as received; sdr_read() channelizes it. */
 	sample_t *wav_i = calloc(sdr->rx_max_in, sizeof(*wav_i));
 	sample_t *wav_q = calloc(sdr->rx_max_in, sizeof(*wav_q));

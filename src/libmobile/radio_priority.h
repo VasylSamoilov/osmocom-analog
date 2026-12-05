@@ -153,4 +153,21 @@ static inline void radio_priority_normal(void)
 		setpriority(PRIO_PROCESS, (id_t)tid, 0);
 }
 
+/* The calling thread streams samples (the device driver's reader, libsdr's RX and TX
+ * threads): two above the base, over the main loop and the DSP, so that when a sample is
+ * delivered or taken does not depend on their load (equals under SCHED_FIFO do not preempt
+ * each other: a DSP thread that computes for 100 ms holds the core that long). The line
+ * fitted to the deliveries (sdr_timeline.h) places a TX by them. */
+static inline void radio_priority_streaming(void)
+{
+	struct sched_param sp;
+	int policy, max;
+
+	if (pthread_getschedparam(pthread_self(), &policy, &sp) || (policy != SCHED_FIFO && policy != SCHED_RR))
+		return;
+	max = sched_get_priority_max(policy);
+	sp.sched_priority = (sp.sched_priority + 2 <= max) ? sp.sched_priority + 2 : max;
+	pthread_setschedparam(pthread_self(), policy, &sp);
+}
+
 #endif
