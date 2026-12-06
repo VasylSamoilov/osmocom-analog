@@ -42,7 +42,17 @@
 #define VOICE_HIGHPASS	300.0
 #define VOICE_LOWPASS	3300.0
 #define VOICE_LP_ORDER	8
-#define VOICE_COMPRESS_REF	0.5	/* --voice-compress: unchanged at this part of the deviation */
+/* Voice levels (the GSC documents give none): the 1 kHz reference tone at
+ * SPEECH_LEVEL (-16 dBFS) is 2.5 kHz deviation, in the TX file and in the
+ * recording alike (round trip 0 dB). Normal speech (-26 dBFS active level)
+ * peaks at about -10 dBFS: just under 5 kHz, below the limiter. Loud
+ * speech may go a little over the data's 4.5 kHz: the limiter holds the
+ * peaks at 5.0 kHz by its gain (look-ahead, no clipping). */
+#define VOICE_SPEECH_DEVIATION	2500.0
+#define VOICE_MAX_DEVIATION	5000.0
+#define VOICE_FULL_SCALE	(VOICE_SPEECH_DEVIATION / SPEECH_LEVEL)	/* 15.8 kHz */
+#define VOICE_LIMIT_LOOKAHEAD	0.002	/* s */
+#define VOICE_LIMIT_RELEASE	0.050	/* s */
 /* Voice timeout in seconds: the longest documented pager timeout (OPTRX, 50 s;
  * DIMENSION 1000 has 20 s, Motorola GSC manual, Code Word Automatic Reset) */
 #define VOICE_TIMEOUT	50
@@ -282,6 +292,68 @@ static void golay_afc_preamble(gsc_t *gsc, uint16_t value, int inverted)
 	gsc->rx_dc = dc;
 	gsc->rx_dc_held = 1;
 	afc_measured(&gsc->afc, dc);
+}
+
+/* Voice TX limiter: peaks at VOICE_MAX_DEVIATION by the gain, no clipping */
+static void voice_tx_limit_init(gsc_t *gsc)
+{
+	int i, L = (int)(VOICE_LIMIT_LOOKAHEAD * gsc->sender.samplerate + 0.5);
+
+	if (L < 1)
+		L = 1;
+	if (L > GSC_LIMIT_MAX)
+		L = GSC_LIMIT_MAX;
+	gsc->lim_len = L;
+	/* sample value 1.0 is the deviation given to sender_set_fm() */
+	gsc->lim_limit = VOICE_MAX_DEVIATION / gsc->sender.max_deviation;
+	for (i = 0; i <= L; i++)
+		gsc->lim_env[i] = 1.0;
+	for (i = 0; i < L; i++) {
+		gsc->lim_min[i] = 1.0;
+		gsc->lim_delay[i] = 0.0;
+	}
+	gsc->lim_sum = L;
+	gsc->lim_gain_env = 1.0;
+	gsc->lim_release = 1.0 - exp(-1.0 / (VOICE_LIMIT_RELEASE * gsc->sender.samplerate));
+	gsc->lim_pos = gsc->lim_epos = 0;
+	gsc->lim_hits = 0;
+	gsc->lim_samples = 0;
+}
+
+static void voice_tx_limit(gsc_t *gsc, sample_t *samples, int length)
+{
+	int L = gsc->lim_len, s, k;
+
+	for (s = 0; s < length; s++) {
+		double x = samples[s], a = fabs(x), need, env, m, g;
+
+		/* the gain this sample needs, recovering with the release */
+		need = (a > gsc->lim_limit) ? gsc->lim_limit / a : 1.0;
+		env = gsc->lim_gain_env + (1.0 - gsc->lim_gain_env) * gsc->lim_release;
+		if (need < env)
+			env = need;
+		gsc->lim_gain_env = env;
+		/* its minimum over the last L + 1 samples ... */
+		gsc->lim_env[gsc->lim_epos] = env;
+		gsc->lim_epos = (gsc->lim_epos + 1) % (L + 1);
+		m = 1.0;
+		for (k = 0; k <= L; k++) {
+			if (gsc->lim_env[k] < m)
+				m = gsc->lim_env[k];
+		}
+		/* ... averaged over L: the gain of the sample L before */
+		gsc->lim_sum += m - gsc->lim_min[gsc->lim_pos];
+		gsc->lim_min[gsc->lim_pos] = m;
+		g = gsc->lim_sum / L;
+		if (g > 1.0)
+			g = 1.0;
+		if (g < 0.9999)
+			gsc->lim_hits++;
+		gsc->lim_samples++;
+		samples[s] = gsc->lim_delay[gsc->lim_pos] * g;
+		gsc->lim_delay[gsc->lim_pos] = x;
+		gsc->lim_pos = (gsc->lim_pos + 1) % L;
+	}
 }
 
 /* Record voice samples: they reach the file GSC_VOICE_HOLD samples later */
@@ -572,7 +644,7 @@ static void rx_enter_voice(gsc_t *gsc, const gsc_rx_msg_t *msg)
 		iir_butterworth_highpass_init(gsc->voice_rx_hp, VOICE_HIGHPASS, gsc->sender.samplerate, 2);
 		iir_butterworth_lowpass_init(gsc->voice_rx_lp, VOICE_LOWPASS, gsc->sender.samplerate, VOICE_LP_ORDER);
 		gsc->voice_rec_hold_len = 0;
-		rc = wave_create_record(&gsc->voice_rec, gsc->voice_filename, gsc->voice_rec_rate, 1, gsc->fsk_deviation);
+		rc = wave_create_record(&gsc->voice_rec, gsc->voice_filename, gsc->voice_rec_rate, 1, VOICE_FULL_SCALE / gsc->sender.max_deviation);
 		if (rc < 0) {
 			LOGP_CHAN(DDSP, LOGL_ERROR, "Failed to create voice recording '%s'.\n", gsc->voice_filename);
 			gsc->voice_recording = 0;
@@ -1398,39 +1470,26 @@ again:
 			}
 		}
 		samplerate_upsample(&gsc->wave_tx_upsample, wave_samples[0], wave_num, samples, length);
-		/* voice band, limited to the deviation, then the limiter's
-		 * harmonics removed by the same low-pass again */
-		iir_butterworth_process(gsc->voice_tx_lp, VOICE_LP_ORDER, samples, length);
-		/* 2:1 syllabic compression, unchanged at half the deviation:
+		/* 2:1 syllabic compression, unchanged at the reference level:
 		 * quiet speech modulates harder (the pager does not expand) */
 		if (gsc->voice_compress) {
-			double ref = gsc->fsk_deviation * VOICE_COMPRESS_REF;
-
 			for (s = 0; s < length; s++)
-				samples[s] /= ref;
+				samples[s] *= gsc->sender.max_deviation / VOICE_SPEECH_DEVIATION;
 			compress_audio(&gsc->voice_comp, samples, length);
 			for (s = 0; s < length; s++)
-				samples[s] *= ref;
+				samples[s] *= VOICE_SPEECH_DEVIATION / gsc->sender.max_deviation;
 		}
-		for (s = 0; s < length; s++) {
-			if (samples[s] > gsc->fsk_deviation)
-				samples[s] = gsc->fsk_deviation;
-			else if (samples[s] < -gsc->fsk_deviation)
-				samples[s] = -gsc->fsk_deviation;
-		}
+		/* voice band (also the compressor's products), twice for a steep
+		 * edge, then the peaks held at the maximum deviation by the
+		 * limiter's gain (slow: its products stay near the voice band) */
+		iir_butterworth_process(gsc->voice_tx_lp, VOICE_LP_ORDER, samples, length);
 		iir_butterworth_process(gsc->voice_tx_lp2, VOICE_LP_ORDER, samples, length);
-		/* the low-pass rings on clipped peaks (up to +28 %): they are
-		 * clipped again, a little, so the deviation is never exceeded */
-		for (s = 0; s < length; s++) {
-			if (samples[s] > gsc->fsk_deviation)
-				samples[s] = gsc->fsk_deviation;
-			else if (samples[s] < -gsc->fsk_deviation)
-				samples[s] = -gsc->fsk_deviation;
-		}
+		voice_tx_limit(gsc, samples, length);
 		/* the carrier is on during the voice (was left to the buffer) */
 		memset(power, 1, length);
 		if (!gsc->wave_tx_play.left) {
-			LOGP_CHAN(DDSP, LOGL_INFO, "Voice message sent.\n");
+			LOGP_CHAN(DDSP, LOGL_INFO, "Voice message sent (limiter reduced %.2f %% of it).\n",
+				(gsc->lim_samples) ? 100.0 * gsc->lim_hits / gsc->lim_samples : 0.0);
 			wave_destroy_playback(&gsc->wave_tx_play);
 			return;
 		}
@@ -1446,7 +1505,7 @@ again:
 		if (bit == 2) {
 			if (gsc->wave_tx_filename[0]) {
 				gsc->wave_tx_samplerate = gsc->wave_tx_channels = 0;
-				rc = wave_create_playback(&gsc->wave_tx_play, gsc->wave_tx_filename, &gsc->wave_tx_samplerate, &gsc->wave_tx_channels, gsc->fsk_deviation);
+				rc = wave_create_playback(&gsc->wave_tx_play, gsc->wave_tx_filename, &gsc->wave_tx_samplerate, &gsc->wave_tx_channels, VOICE_FULL_SCALE / gsc->sender.max_deviation);
 				if (rc < 0) {
 					gsc->wave_tx_play.left = 0;
 					LOGP_CHAN(DDSP, LOGL_ERROR, "Failed to open wave file '%s' for voice message.\n", gsc->wave_tx_filename);
@@ -1456,6 +1515,7 @@ again:
 					init_samplerate(&gsc->wave_tx_upsample, gsc->wave_tx_samplerate, gsc->sender.samplerate, 0);
 					iir_butterworth_lowpass_init(gsc->voice_tx_lp, VOICE_LOWPASS, gsc->sender.samplerate, VOICE_LP_ORDER);
 					iir_butterworth_lowpass_init(gsc->voice_tx_lp2, VOICE_LOWPASS, gsc->sender.samplerate, VOICE_LP_ORDER);
+					voice_tx_limit_init(gsc);
 					if (gsc->voice_compress) {
 						/* attack and recovery as NMT and AMPS */
 						compandor_init();

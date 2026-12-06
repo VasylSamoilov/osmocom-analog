@@ -110,9 +110,9 @@ void print_help(const char *arg0)
 	printf("        (address, -y type, -M message), transmit, then exit.\n");
 	printf("        Implies -T. No interactive console needed.\n");
 	printf("    --voice-compress\n");
-	printf("        Voice pages: compress the voice 2:1 (syllabic, unchanged at half the\n");
-	printf("        deviation) before the limiter, so quiet speech modulates harder. The\n");
-	printf("        pager does not expand: the voice sounds compressed (default off).\n");
+	printf("        Voice pages: compress the voice 2:1 (syllabic, unchanged at -16 dBFS),\n");
+	printf("        so quiet speech modulates harder: clearer in noise, a little worse on\n");
+	printf("        a clean signal (the pager does not expand). Default off.\n");
 	printf("    --interleave-after <seconds>\n");
 	printf("        A tone-only page is sent in the 2 s alert time of a voice page of\n");
 	printf("        the same preamble only once it has waited this long in the queue\n");

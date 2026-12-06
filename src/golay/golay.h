@@ -49,6 +49,7 @@ enum rx_state {
  * (detected about 0.25 s after it began) */
 #define GSC_VOICE_REC_RATE	16000	/* about: the DSP rate divided by an integer */
 #define GSC_VOICE_HOLD		(32000 * 3 / 10)	/* 0.3 s at up to 32 kHz */
+#define GSC_LIMIT_MAX		512			/* voice TX limiter look-ahead, samples */
 
 #define GSC_NBS_LOCK_BITS	80	/* bits the pattern locks on */
 #define GSC_NBS_LOCK_MISSES	10	/* bits off the pattern allowed in them: 2 bit errors */
@@ -168,7 +169,17 @@ typedef struct gsc {
 	wave_play_t		wave_tx_play;		/* wave playback */
 	samplerate_t		wave_tx_upsample;	/* wave upsampler */
 	iir_filter_t		voice_tx_lp[4];		/* voice TX: low-pass before the limiter, Butterworth order 8 */
-	iir_filter_t		voice_tx_lp2[4];	/* voice TX: the same after the limiter */
+	iir_filter_t		voice_tx_lp2[4];	/* voice TX: the same again (steeper edge) */
+	/* voice TX look-ahead limiter: the audio delayed by lim_len samples;
+	 * its gain the mean over lim_len of the minimum over lim_len + 1 of
+	 * the needed gain (with release), so a peak is at most the limit */
+	sample_t		lim_delay[GSC_LIMIT_MAX];
+	double			lim_env[GSC_LIMIT_MAX + 1];
+	double			lim_min[GSC_LIMIT_MAX];
+	double			lim_sum, lim_gain_env, lim_release, lim_limit;
+	int			lim_len, lim_pos, lim_epos;
+	int			lim_hits;		/* samples the limiter reduced (logged at the end) */
+	int			lim_samples;		/* samples through the limiter */
 	int			voice_compress;		/* voice TX: 2:1 syllabic compressor before the limiter */
 	compandor_t		voice_comp;
 
