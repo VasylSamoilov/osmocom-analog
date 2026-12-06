@@ -3810,9 +3810,10 @@ static int queue_batch_group(gsc_t *gsc, gsc_msg_t *msgs, int count, gsc_msg_t *
 	 * Batch slots are blocks of 121 bits: an address, a data block, a repeated
 	 * start code or a fill comma (S2.1, S2.6: a data block has the length of an
 	 * address block and takes its place in the batch). A batch holds 16 slots
-	 * after its start code. A message started in it runs on to its end (S2.1),
-	 * the next address then extends the batch with the start code, without a
-	 * new preamble (Motorola GSC manual, Figure 6-2, extended batch mode). */
+	 * after its start code. A message started in it runs on to its end (S2.1).
+	 * Normal: the next address starts a new batch with a preamble (S2.2).
+	 * Extended: it extends the batch with the start code, without a new
+	 * preamble (Motorola GSC manual, Figure 6-2, extended batch mode). */
 	msg_index = 0;
 	slots_used = 0;
 	for (cur = msgs; cur != NULL; cur = cur->next) {
@@ -3828,7 +3829,17 @@ static int queue_batch_group(gsc_t *gsc, gsc_msg_t *msgs, int count, gsc_msg_t *
 		mark = gsc->bit_num;
 		mark_slots = slots_used;
 
-		/* Extended batch: the start code follows the 16 slots of the batch */
+		/* Normal batch: after its 16 slots the rest starts a new batch with
+		 * a preamble (Rep. 900-2 S2.2, p10) */
+		if (slots_used >= 16 && gsc->batching_mode != BATCHING_EXTENDED) {
+			*rest = cur;
+			LOGP(DGOLAY, LOGL_INFO, "Batch of 16 slots full at message %d/%d, the rest goes in a new batch.\n",
+			     msg_index + 1, count);
+			break;
+		}
+
+		/* Extended batch: the start code follows the 16 slots of the batch
+		 * (Motorola GSC manual, Figure 6-2) */
 		if (slots_used >= 16) {
 			slots_used = 0;
 			LOGP(DGOLAY, LOGL_DEBUG, "Encoding repeated start code for extended batch.\n");
