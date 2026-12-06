@@ -290,6 +290,7 @@ typedef struct pocsag {
 	int			rx_batch_confirmed;	/* its sync codeword confirmed the batch before */
 	int			rx_batch_preamble;	/* a preamble came before the transmission's sync */
 	int			rx_batch_missed;	/* the sync codeword before this batch was missed */
+	int			rx_batch_whole;		/* the last batch decoded was taken to its end */
 	struct pocsag_preamble_track rx_preamble; /* of the locked decoder's bits */
 
 	/* auto-detection state for baud rate and polarity */
