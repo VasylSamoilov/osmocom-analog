@@ -107,6 +107,12 @@ void sender_send(sender_t *sender, sample_t *samples, uint8_t *power, int length
 	ermes_t *ermes = (ermes_t *) sender;
 	int nbits, count;
 
+	/* receiver only: the carrier off, no batches */
+	if (!ermes->tx_on) {
+		memset(samples, 0, length * sizeof(*samples));
+		memset(power, 0, length);
+		return;
+	}
 	while (length) {
 		if (ermes->tx_buffer_pos == ermes->tx_buffer_length) {
 			nbits = ermes_scheduler_next_batch(ermes);
@@ -135,6 +141,8 @@ void sender_receive(sender_t *sender, sample_t *samples, int length, double __at
 {
 	ermes_t *ermes = (ermes_t *)sender;
 
+	if (!ermes->rx_on)
+		return;
 	ermes_dsp_rx_samples(&ermes->rx_dsp, samples, length);
 }
 
@@ -193,7 +201,7 @@ static void rx_message(void *priv, const ermes_rx_batch_t *b, const ermes_rx_msg
 	LOGP_CHAN(DERMES, LOGL_NOTICE, "Received in batch %c: %s\n", 'A' + b->batch, ermes_rx_msg_str(m));
 }
 
-int ermes_create(const char *kanal, int channel, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, double polarity, const ermes_network_t *net, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback)
+int ermes_create(const char *kanal, int channel, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double polarity, const ermes_network_t *net, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback)
 {
 	ermes_t *ermes;
 	double frequency = ermes_channel_frequency(channel);
@@ -213,6 +221,8 @@ int ermes_create(const char *kanal, int channel, const char *device, int use_sdr
 	}
 	ermes->channel = channel;
 	ermes->net = *net;
+	ermes->tx_on = tx;
+	ermes->rx_on = rx;
 
 	/* a sample value of 1.0 is the outer deviation */
 	sender_set_fm(&ermes->sender, ERMES_DEVIATION_HZ, ERMES_SYMBOL_RATE, ERMES_DEVIATION_HZ, MAX_DISPLAY);

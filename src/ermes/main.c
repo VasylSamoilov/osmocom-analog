@@ -49,6 +49,9 @@ static const char *msg_send_path = MSG_SEND_DEFAULT;
 static const char *msg_send_file = NULL;
 static msg_fifo_t msg_fifo;
 
+static int tx = 0;		/* we transmit */
+static int rx = 0;		/* we receive */
+
 /* per channel, in the order of -k: polarity (-P) and frequency subset indicator (--fsi) */
 static double polarity[MAX_SENDER];
 static int num_polarity = 0;
@@ -112,6 +115,12 @@ void print_help(const char *arg0)
 	printf("        channel 8 is -k 9 here (a NEC PA3E6-1A home channel 8 = 169.625 MHz).\n");
 	printf("        Several -k: one network on several channels, one clock, one queue; each\n");
 	printf("        channel carries the pages of the receivers of its frequency subset (--fsi).\n");
+	printf(" -T --tx\n");
+	printf("        Transmit the ERMES network on the given channels. (default)\n");
+	printf(" -R --rx\n");
+	printf("        Receive ERMES on the given channels (decode another network or our own).\n");
+	printf("        If none of the options -T nor -R is given, only transmitter is enabled;\n");
+	printf("        -R alone takes no pages. Loopback: both.\n");
 	printf(" -P --polarity normal | inverted\n");
 	printf("        Normal: dibit 10 = +%.1f Hz (ETS 300 133-4 Table 17). Once per -k, in\n", ERMES_DEVIATION_HZ);
 	printf("        the same order (one: all channels). The standard has normal only; inverted\n");
@@ -311,6 +320,8 @@ void print_help(const char *arg0)
 static void add_options(void)
 {
 	main_mobile_add_options();
+	option_add('T', "tx", 0);
+	option_add('R', "rx", 0);
 	option_add('P', "polarity", 1);
 	option_add(OPT_ZONE, "zone", 1);
 	option_add(OPT_COUNTRY, "country", 1);
@@ -368,6 +379,12 @@ static int field_option(const char *name, const char *arg, int bits, int *value)
 static int handle_options(int short_option, int argi, char **argv)
 {
 	switch (short_option) {
+	case 'T':
+		tx = 1;
+		break;
+	case 'R':
+		rx = 1;
+		break;
 	case 'P':
 		if (num_polarity == MAX_SENDER) {
 			fprintf(stderr, "More than %d -P given.\n", MAX_SENDER);
@@ -722,6 +739,17 @@ int main(int argc, char *argv[])
 		}
 	}
 
+	/* TX is default, both in loopback */
+	if (!tx && !rx)
+		tx = 1;
+	if (loopback)
+		tx = rx = 1;
+	ermes_tx = tx;
+	if (!tx && (ermes_test_signal || num_start_pages)) {
+		fprintf(stderr, "--test-signal and --page need the transmitter (-T).\n");
+		return EXIT_USAGE;
+	}
+
 	if (!num_kanal) {
 		printf("Give a channel (-k 1..%d), use '-k list' to list them.\n\n", ERMES_CHANNELS);
 		print_help(argv[0]);
@@ -816,7 +844,7 @@ int main(int argc, char *argv[])
 		ermes_network_t chan_net = net;
 
 		chan_net.fsi = chan_fsi[i];
-		rc = ermes_create(kanal[i], channel[i], dsp_device[i], use_sdr, dsp_samplerate, rx_gain, tx_gain, chan_polarity[i], &chan_net, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, loopback);
+		rc = ermes_create(kanal[i], channel[i], dsp_device[i], use_sdr, dsp_samplerate, rx_gain, tx_gain, tx, rx, chan_polarity[i], &chan_net, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, loopback);
 		if (rc < 0) {
 			fprintf(stderr, "Failed to create \"Sender\" instance. Quitting!\n");
 			goto fail;

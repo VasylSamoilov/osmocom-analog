@@ -54,6 +54,8 @@ extern double ermes_lastnum_ttl;
  * (NULL = normal operation); no pages */
 struct ermes_test_signal;
 extern const struct ermes_test_signal *ermes_test_signal;
+/* 0: receiver only (-R without -T), no pages */
+extern int ermes_tx;
 #define ERMES_LASTNUM_INTERVAL_S	3600.0
 #define ERMES_LASTNUM_INTERVAL_MIN_S	60.0
 #define ERMES_LASTNUM_INTERVAL_MAX_S	86400.0

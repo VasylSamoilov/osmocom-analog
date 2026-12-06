@@ -82,9 +82,10 @@ typedef struct ermes {
 	ermes_dsp_rx_t		rx_dsp;
 	int			rx_version;		/* the I1 version the network announced (SSIT 0010),
 							 * -1 none seen yet: logged when it changes */
+	int			tx_on, rx_on;		/* we transmit (-T), we receive (-R) */
 } ermes_t;
 
-int ermes_create(const char *kanal, int channel, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, double polarity, const ermes_network_t *net, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback);
+int ermes_create(const char *kanal, int channel, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double polarity, const ermes_network_t *net, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback);
 void ermes_destroy(sender_t *sender);
 
 /* 1 if nothing is queued */
