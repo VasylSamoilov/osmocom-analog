@@ -553,6 +553,9 @@ void pocsag_destroy(sender_t *sender)
 
 	LOGP(DPOCSAG, LOGL_DEBUG, "Destroying 'POCSAG' instance for 'Kanal' = %s.\n", sender->kanal);
 
+	/* the input ended: what was received is decoded */
+	dsp_rx_end(pocsag);
+
 	{
 		int p, s, f;
 		for (p = 0; p < POCSAG_NUM_POL; p++)
