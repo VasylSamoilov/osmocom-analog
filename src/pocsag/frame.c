@@ -55,6 +55,9 @@
 #define CODEWORD_SYNC		0x7cd215d8
 #define CODEWORD_IDLE		0x7a89c197
 #define IDLE_BATCHES		2
+/* uncorrectable codewords in a row that end a message (POCSAG Recommendation
+ * 4.4: two) */
+#define RX_MSG_END_BAD_RUN	2
 /* bits corrected an address codeword is taken with (see put_codeword_rx()) */
 #define RX_ADDRESS_MAX_CORRECTED 1
 
@@ -1509,6 +1512,7 @@ static void done_rx_msg(pocsag_t *pocsag, const char *end)
 	int sa, sn, ss;
 	int raw_bytes;
 
+	pocsag->rx_msg_bad_run = 0;
 	if (!pocsag->rx_msg_valid)
 		return;
 
@@ -1818,6 +1822,7 @@ static void put_codeword_rx(pocsag_t *pocsag, uint32_t word, int8_t slot, int8_t
 	uint32_t corrections = 0;
 	int error_bits;
 	const char *bad = lost ? "noise" : "uncorrectable";
+	int ends = 0;
 
 	if (slot < 0 && word == CODEWORD_SYNC) {
 		LOGP_CHAN(DPOCSAG, LOGL_DEBUG, "Received 32 bits of sync pattern 0x%08x.\n", CODEWORD_SYNC);
@@ -1846,6 +1851,10 @@ static void put_codeword_rx(pocsag_t *pocsag, uint32_t word, int8_t slot, int8_t
 	if (rc > RX_ADDRESS_MAX_CORRECTED && !(word & 0x80000000) && word != CODEWORD_IDLE) {
 		LOGP_CHAN(DPOCSAG, LOGL_DEBUG, "Address codeword 0x%08x needed %d corrections, not taken.\n", word, rc);
 		rc = -1;
+		/* it still ends the message before it: the codewords after
+		 * it are another message's */
+		bad = "address (not taken)";
+		ends = 1;
 	}
 
 	/* Update sliding BER window */
@@ -1860,6 +1869,13 @@ static void put_codeword_rx(pocsag_t *pocsag, uint32_t word, int8_t slot, int8_t
 	}
 
 	if (rc < 0) {
+		/* The message ends at two uncorrectable codewords in a row
+		 * (POCSAG Recommendation 4.4); the first is part of it, its
+		 * characters unknown */
+		if (ends || ++pocsag->rx_msg_bad_run >= RX_MSG_END_BAD_RUN) {
+			done_rx_msg(pocsag, bad);
+			return;
+		}
 		/* Uncorrectable — mark all 20 data bits as bad for current codeword */
 		if (pocsag->rx_msg_valid) {
 			if (pocsag->rx_msg_codewords >= RX_MSG_MAX_CODEWORDS) {
@@ -1881,9 +1897,9 @@ static void put_codeword_rx(pocsag_t *pocsag, uint32_t word, int8_t slot, int8_t
 			decode_numeric(pocsag, word, all_data_bits);
 			store_raw_bits(pocsag, word);
 		}
-		done_rx_msg(pocsag, bad);
 		return;
 	}
+	pocsag->rx_msg_bad_run = 0;
 
 	if (word == CODEWORD_IDLE) {
 		done_rx_msg(pocsag, "idle");
