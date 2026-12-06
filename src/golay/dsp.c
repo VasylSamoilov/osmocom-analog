@@ -40,6 +40,9 @@
 /* Voice timeout in seconds: the longest documented pager timeout (OPTRX, 50 s;
  * DIMENSION 1000 has 20 s, Motorola GSC manual, Code Word Automatic Reset) */
 #define VOICE_TIMEOUT	50
+/* Recording starts this much (s) before the 2 s alert time ends: the voice
+ * start is never cut, the carrier before it is quiet */
+#define VOICE_EARLY	0.06	/* measured late by up to 51 ms without it */
 
 /* The polarity of the message sent (it may differ from the instance's); the
  * level on the air stays, the next bit starts from it */
@@ -448,6 +451,14 @@ static void rx_enter_voice(gsc_t *gsc, const gsc_rx_msg_t *msg)
 
 	/* 2-second alert pause: pager beeps during this time, audio is not voice yet */
 	gsc->voice_alert_wait = gsc->sender.samplerate * 2;
+	/* counted from the end of the activation code (as the transmitter
+	 * does), not from this decode, which comes bits later */
+	if (msg->voice_ac_end > 0 && msg->voice_ac_end <= gsc->rx_bit_num) {
+		int late = (gsc->rx_bit_num - msg->voice_ac_end) * gsc->fsk_bitduration
+			 + gsc->sender.samplerate * VOICE_EARLY;
+
+		gsc->voice_alert_wait = (late < gsc->voice_alert_wait) ? gsc->voice_alert_wait - late : 0;
+	}
 
 	/* Voice timeout, if neither the turn-off word nor a new preamble comes */
 	gsc->voice_timeout = gsc->sender.samplerate * VOICE_TIMEOUT;

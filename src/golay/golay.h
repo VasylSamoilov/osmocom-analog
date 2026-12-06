@@ -67,6 +67,7 @@ typedef struct gsc_rx_msg {
 	int			alpha_score;		/* content score for alpha interpretation */
 	int			numeric_score;		/* content score for numeric interpretation */
 	int			data_blocks;		/* data blocks the alpha pass read (the message length) */
+	int			voice_ac_end;		/* voice: bit after the activation code in the RX bit buffer (0 = unknown) */
 	int			alpha_fill;		/* trailing fill count in alpha decode */
 	int			numeric_fill;		/* trailing fill count in numeric decode */
 	enum gsc_msg_type	guess_winner;		/* TYPE_ALPHA or TYPE_NUMERIC */
