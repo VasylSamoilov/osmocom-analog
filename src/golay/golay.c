@@ -3760,8 +3760,11 @@ static int queue_interleaved_tones(gsc_t *gsc, int preamble_index, double polari
 /* Encode a group of messages sharing the same preamble index as a single batch.
  * Uses inverted preamble (XOR 0x7FFFFF) to distinguish from individual mode.
  * msgs is a linked list of messages to encode; count is the number of messages.
- * Returns 0 on success, -EOVERFLOW if bitstream exceeds buffer. */
-static int queue_batch_group(gsc_t *gsc, gsc_msg_t *msgs, int count)
+ * Messages that do not fit the bit buffer are not encoded: *rest is set to
+ * the first of them (the list from there on), for the caller to queue again.
+ * Returns the number of messages encoded, -EOVERFLOW if not even the first
+ * one fits. */
+static int queue_batch_group(gsc_t *gsc, gsc_msg_t *msgs, int count, gsc_msg_t **rest)
 {
 	int preamble;
 	uint16_t word1, word2;
@@ -3777,6 +3780,7 @@ static int queue_batch_group(gsc_t *gsc, gsc_msg_t *msgs, int count)
 	gsc_msg_t *cur;
 
 	queue_reset(gsc);
+	*rest = NULL;
 
 	if (!msgs || count <= 0)
 		return -EINVAL;
@@ -3812,11 +3816,17 @@ static int queue_batch_group(gsc_t *gsc, gsc_msg_t *msgs, int count)
 	msg_index = 0;
 	slots_used = 0;
 	for (cur = msgs; cur != NULL; cur = cur->next) {
+		int mark, mark_slots;
+
 		/* Defensive: skip voice messages (should never be in a batch group) */
 		if (cur->type == TYPE_VOICE) {
 			LOGP(DGOLAY, LOGL_NOTICE, "Skipping voice message '%s' in batch group (voice is always individual).\n", cur->address);
 			continue;
 		}
+
+		/* where this message starts, to take it back if it does not fit */
+		mark = gsc->bit_num;
+		mark_slots = slots_used;
 
 		/* Extended batch: the start code follows the 16 slots of the batch */
 		if (slots_used >= 16) {
@@ -3950,14 +3960,26 @@ static int queue_batch_group(gsc_t *gsc, gsc_msg_t *msgs, int count)
 		}
 
 		slots_used += (gsc->bit_num - message_start) / 121;
-		msg_index++;
 
-		/* Check buffer overflow mid-batch */
-		if (gsc->bit_overflow) {
-			LOGP(DGOLAY, LOGL_ERROR, "Batch bitstream (%d bits) overflows buffer (%d bits) at message %d/%d.\n",
-			     gsc->bit_num, (int)sizeof(gsc->bit), msg_index, count);
-			return -EOVERFLOW;
+		/* The message and the comma fill of the batch after it must fit
+		 * the buffer, else it is taken back and stays queued with the
+		 * messages after it, for the next batch */
+		if (gsc->bit_overflow
+		 || gsc->bit_num + ((slots_used < 16) ? (16 - slots_used) * 121 : 0) > (int)sizeof(gsc->bit)) {
+			if (msg_index == 0) {
+				LOGP(DGOLAY, LOGL_ERROR, "Batch bitstream (%d bits) overflows buffer (%d bits) with its first message.\n",
+				     gsc->bit_num, (int)sizeof(gsc->bit));
+				return -EOVERFLOW;
+			}
+			gsc->bit_num = mark;
+			gsc->bit_overflow = 0;
+			slots_used = mark_slots;
+			*rest = cur;
+			LOGP(DGOLAY, LOGL_INFO, "Batch full at message %d/%d, the rest stays queued for the next batch.\n",
+			     msg_index + 1, count);
+			break;
 		}
+		msg_index++;
 	}
 
 	/* Per S2.1: "Unfilled batches should be filled out with comma."
@@ -3976,7 +3998,7 @@ static int queue_batch_group(gsc_t *gsc, gsc_msg_t *msgs, int count)
 	LOGP(DGOLAY, LOGL_INFO, "Batch encoded: %d messages, preamble_index=%d, %d bits.\n", msg_index, preamble, gsc->bit_num);
 	if (gsc->protocol_dump)
 		dump_bitstream(gsc, "batch");
-	return 0;
+	return msg_index;
 }
 
 /* get next bit
@@ -3989,6 +4011,37 @@ static int queue_batch_group(gsc_t *gsc, gsc_msg_t *msgs, int count)
  *
  * if there is a voice message, return 2 at the end, to tell the DSP to send voice.
  */
+/* Put messages taken for a batch but not sent back at the front of their
+ * queues, in their order, keeping their enqueue time */
+static void scheduler_requeue_front(gsc_t *gsc, gsc_msg_t *list)
+{
+	gsc_msg_t *prio = NULL, **prio_tail = &prio;
+	gsc_msg_t *norm = NULL, **norm_tail = &norm;
+	gsc_msg_t *next;
+
+	for (; list; list = next) {
+		next = list->next;
+		list->next = NULL;
+		if (list->priority == 1) {
+			*prio_tail = list;
+			prio_tail = &list->next;
+			gsc->priority_count++;
+		} else {
+			*norm_tail = list;
+			norm_tail = &list->next;
+			gsc->normal_count++;
+		}
+	}
+	if (prio) {
+		*prio_tail = gsc->priority_list;
+		gsc->priority_list = prio;
+	}
+	if (norm) {
+		*norm_tail = gsc->msg_list;
+		gsc->msg_list = norm;
+	}
+}
+
 int8_t get_bit(gsc_t *gsc)
 {
 	gsc_msg_t *msg;
@@ -4054,16 +4107,20 @@ next_msg:
 
 		if (count > 1 && gsc->batching_mode != BATCHING_OFF) {
 			/* Multi-message batch: use batch group encoder */
-			gsc->tx_msg_count = count;
-			rc = queue_batch_group(gsc, msg, count);
+			gsc_msg_t *rest;
+
+			rc = queue_batch_group(gsc, msg, count, &rest);
+			gsc->tx_msg_count = (rc >= 0) ? rc : count;
 			if (rc >= 0)
-				LOGP(DGOLAY, LOGL_INFO, "Transmitting batch of %d messages, preamble_index=%d.\n", count, msg->preamble_index);
-			/* Free all messages in the linked list */
-			while (msg) {
+				LOGP(DGOLAY, LOGL_INFO, "Transmitting batch of %d messages, preamble_index=%d.\n", rc, msg->preamble_index);
+			/* Free the encoded messages, queue the rest again */
+			while (msg && msg != rest) {
 				gsc_msg_t *next = msg->next;
 				free(msg);
 				msg = next;
 			}
+			if (rest)
+				scheduler_requeue_front(gsc, rest);
 			if (rc < 0)
 				goto next_msg;
 		} else {
