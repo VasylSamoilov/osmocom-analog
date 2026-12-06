@@ -52,6 +52,7 @@ enum rx_state {
 #define GSC_LIMIT_MAX		512			/* voice TX limiter look-ahead, samples */
 
 #define GSC_NBS_LOCK_BITS	80	/* bits the pattern locks on */
+#define GSC_NBS_FIT_SYMBOLS	240	/* AFC fit on the pattern's last symbols (of AFC_HIST) */
 #define GSC_NBS_LOCK_MISSES	10	/* bits off the pattern allowed in them: 2 bit errors */
 #define GSC_NBS_END_BITS	10	/* consecutive bits off the pattern that end it */
 #define GSC_NBS_HANDOVER	(GSC_NBS_END_BITS + 7) /* last bits passed to the address search */

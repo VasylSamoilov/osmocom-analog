@@ -294,6 +294,53 @@ static void golay_afc_preamble(gsc_t *gsc, uint16_t value, int inverted)
 	afc_measured(&gsc->afc, dc);
 }
 
+/* AFC on the NBS 75 Hz pattern (1,1,1,1,0,0,0,0 at 600 baud; SDRangel fits
+ * it too), once when it ended: its last symbols, up to GSC_NBS_FIT_SYMBOLS,
+ * ended symbols_ago symbols before the newest. The phase is the one the
+ * decided bits (rx_nbs_reg) match best; inverted is the same pattern 4
+ * symbols on, so the polarity does not matter. */
+static void golay_afc_nbs(gsc_t *gsc, int symbols_ago)
+{
+	double levels[GSC_NBS_FIT_SYMBOLS], dc, dev, hunt_dc, hunt_dev;
+	int n = gsc->rx_nbs_run - symbols_ago, best = -1, best_p = 0, p, a, i;
+
+	if (gsc->afc.range <= 0.0 || symbols_ago >= 32)
+		return;
+	if (n > GSC_NBS_FIT_SYMBOLS)
+		n = GSC_NBS_FIT_SYMBOLS;
+	if (n > AFC_HIST - symbols_ago)
+		n = AFC_HIST - symbols_ago;
+	if (n < 32)
+		return;
+	/* the phase from the bits that are still in the register */
+	for (p = 0; p < 8; p++) {
+		int match = 0;
+
+		for (a = symbols_ago; a < 32; a++)
+			match += (((gsc->rx_nbs_reg >> a) & 1) == (((a + p) & 7) < 4));
+		if (match > best) {
+			best = match;
+			best_p = p;
+		}
+	}
+	/* levels[0] is the oldest, symbols_ago + n - 1 symbols ago */
+	for (i = 0; i < n; i++) {
+		a = symbols_ago + n - 1 - i;
+		levels[i] = ((((a + best_p) & 7) < 4) ? 1.0 : -1.0) * gsc->fsk_polarity;
+	}
+	if (!afc_hunt(&gsc->afc, AFC_HUNT_WINDOW, &hunt_dc, &hunt_dev))
+		return;
+	if (!afc_fit(&gsc->afc, levels, n, symbols_ago, hunt_dev, &dc, &dev)) {
+		LOGP_CHAN(DDSP, LOGL_INFO, "AFC: NBS pattern levels do not fit (hunted deviation %.2f), not used.\n", hunt_dev);
+		return;
+	}
+	LOGP_CHAN(DDSP, LOGL_INFO, "AFC (NBS pattern, %d symbols): carrier %+.0f Hz off the demodulator, trim %+.0f Hz -> %+.0f Hz (deviation %.2f).\n",
+		  n, dc * gsc->afc.dev_hz, gsc->afc.trim_block, gsc->afc.trim_block + dc * gsc->afc.dev_hz, fabs(dev));
+	gsc->rx_dc = dc;
+	gsc->rx_dc_held = 1;
+	afc_measured(&gsc->afc, dc);
+}
+
 /* Voice TX limiter: peaks at VOICE_MAX_DEVIATION by the gain, no clipping */
 static void voice_tx_limit_init(gsc_t *gsc)
 {
@@ -707,6 +754,8 @@ static void fsk_receive_bit(gsc_t *gsc, uint8_t bit)
 
 			LOGP_CHAN(DDSP, LOGL_INFO, "RX state: IDLE -> DATA (NBS preamble locked, %d bits).\n",
 				gsc->rx_nbs_run);
+			/* AFC: the pattern before the bits off it that ended it */
+			golay_afc_nbs(gsc, gsc->rx_nbs_off);
 
 			gsc->rx_bit_num = 0;
 			gsc->rx_nbs_locked = 1;
