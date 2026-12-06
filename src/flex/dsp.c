@@ -37,6 +37,9 @@
 #include "scheduler.h"
 #include "../libpagercharset/pager_charset.h"
 
+/* the AFC's hunting room each side of Carson (Hz) */
+#define FLEX_AFC_ROOM	2000.0
+
 /* RX text of the 7-bit characters of an alphanumeric message: the glyphs of
  * the codepage, <0xNN> for a code without one */
 static const char *rx_alpha_text(const char *codes)
@@ -151,6 +154,10 @@ int dsp_init_sender(flex_t *flex, int samplerate, double deviation, double polar
 	sender_set_fm(&flex->sender, deviation, 3200, deviation, MAX_DISPLAY);
 	/* AFC: a sample value of 1.0 is the deviation (Hz) */
 	afc_init(&flex->rx.afc, &flex->sender, flex_afc_range, deviation);
+	/* hunting with offset room each side, receiving at Carson once sync 1
+	 * placed the carrier on the centre (SDRangel's legs, as POCSAG): at
+	 * Carson alone a carrier 4.7 kHz off was cut, 1600 baud lost 2..4 dB */
+	afc_set_filter(&flex->rx.afc, 2.0 * (deviation + 3200.0 + FLEX_AFC_ROOM), 2.0 * (deviation + 3200.0), AFC_NARROW_RESIDUAL);
 
 	/* Size buffer for slowest speed (1600 baud = most samples per word) */
 	max_bitduration = (double)samplerate / 1600.0;
