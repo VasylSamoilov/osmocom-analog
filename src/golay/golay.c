@@ -3999,6 +3999,10 @@ int8_t get_bit(gsc_t *gsc)
 				 * only the AC (comma, AC, bit, complement = 121 bits) as the
 				 * turn-off word, not the tone-only addresses interleaved
 				 * after it (Motorola GSC manual, Figure 6-1) */
+				/* those addresses are inside the 2 s alert time */
+				gsc->voice_alert_bits = gsc->bit_num - (gsc->bit_ac + 121);
+				if (gsc->voice_alert_bits < 0)
+					gsc->voice_alert_bits = 0;
 				gsc->bit_index = gsc->bit_ac;
 				gsc->bit_num = gsc->bit_ac + 121;
 				gsc->bit_ac = 0;
