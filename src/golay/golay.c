@@ -2600,6 +2600,8 @@ address:
 					decoded_value, (unsigned)activation_code);
 				msg->error_count++;
 			}
+			/* the 2 s alert time counts from here */
+			msg->voice_ac_end = pos;
 		}
 
 		msg->type = TYPE_VOICE;
