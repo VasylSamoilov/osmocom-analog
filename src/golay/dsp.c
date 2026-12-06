@@ -746,14 +746,10 @@ static void fsk_receive_bit(gsc_t *gsc, uint8_t bit)
 		else
 			gsc->rx_no_transition = 0;
 
-		/* Silence detection: 48+ consecutive same-value bits means
-		 * the transmitter stopped. On a real radio this may not fire
-		 * (noise produces transitions), but works in loopback. */
-		if (gsc->voice_alert_wait == 0 && gsc->rx_no_transition >= 48) {
-			LOGP_CHAN(DDSP, LOGL_INFO, "RX: voice recording stopped (silence detected).\n");
-			rx_reset_idle(gsc);
-			return;
-		}
+		/* No end on bits without a transition: speech pauses, quiet
+		 * speech and tones at multiples of 600 Hz give them. The voice
+		 * ends by the turn-off word, a new preamble or the timeout (as
+		 * the pager: guide p6, code word automatic reset). */
 
 		/* New preamble: the last 46 bits are a preamble word, and so were
 		 * the 46 bits before them and the 46 before those */
