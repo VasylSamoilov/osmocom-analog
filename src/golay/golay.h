@@ -134,6 +134,7 @@ typedef struct gsc {
 	uint8_t			bit[16384];
 	int			bit_num;
 	int			bit_ac;			/* where activation code starts (voice only). */
+	int			voice_alert_bits;	/* bits sent in the 2 s alert time (interleaved tone-only addresses) */
 	int			bit_index;		/* when playing out */
 	int			bit_overflow;
 

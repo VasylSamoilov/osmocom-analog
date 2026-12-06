@@ -1313,7 +1313,15 @@ again:
 					init_samplerate(&gsc->wave_tx_upsample, gsc->wave_tx_samplerate, gsc->sender.samplerate, VOICE_BANDWIDTH);
 				}
 			}
-			gsc->wait_2_sec = gsc->sender.samplerate * 2.0;
+			/* the 2 s alert time counts from the AC: the tone-only
+			 * addresses interleaved after it are inside it (Motorola
+			 * GSC manual, Figure 6-1), the pause is the rest */
+			{
+				double pause = 2.0 - gsc->voice_alert_bits / 600.0;
+
+				gsc->wait_2_sec = (pause > 0.0) ? gsc->sender.samplerate * pause : 0;
+				gsc->voice_alert_bits = 0;
+			}
 			/* the pause and the voice: the bits after them start anew */
 			fsk_nrz_mod_silence(&gsc->fsk_mod);
 			goto again;
