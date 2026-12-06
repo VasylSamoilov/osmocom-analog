@@ -1218,7 +1218,19 @@ void sender_receive(sender_t *sender, sample_t *samples, int length, double __at
 				gsc->fsk_rx_phase -= gsc->fsk_bitstep / 8.0;
 		}
 
+		/* the bit decided from its mean over the whole bit, from
+		 * transition (phase 0.5) to transition (SDRangel's matched
+		 * filter), not from the one sample at the wrap */
+		gsc->rx_sym_sum += (samples[i] - level) * polarity;
+		gsc->rx_sym_n++;
+
 		gsc->fsk_rx_phase += gsc->fsk_bitstep;
+		if (gsc->rx_sym_pending && gsc->fsk_rx_phase >= 0.5 && gsc->fsk_rx_phase < 1.0) {
+			gsc->rx_sym_pending = 0;
+			fsk_receive_bit(gsc, (gsc->rx_sym_sum > 0.0) ? 1 : 0);
+			gsc->rx_sym_sum = 0.0;
+			gsc->rx_sym_n = 0;
+		}
 		if (gsc->fsk_rx_phase >= 1.0) {
 			gsc->fsk_rx_phase -= 1.0;
 			if (gsc->afc.range > 0.0) {
@@ -1232,7 +1244,8 @@ void sender_receive(sender_t *sender, sample_t *samples, int length, double __at
 				if (!gsc->rx_dc_held && afc_hunt(&gsc->afc, AFC_HUNT_WINDOW, &hunt_dc, &hunt_dev))
 					gsc->rx_dc = hunt_dc;
 			}
-			fsk_receive_bit(gsc, gsc->fsk_rx_dcd_shreg & 1);
+			/* the bit's centre: decided at its end (phase 0.5) */
+			gsc->rx_sym_pending = 1;
 		}
 	}
 }

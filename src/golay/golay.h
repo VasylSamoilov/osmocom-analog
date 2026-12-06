@@ -171,6 +171,9 @@ typedef struct gsc {
 	sample_t		fsk_rx_last_sample;	/* previous sample for zero-crossing */
 	int			fsk_rx_last_bit;	/* last demodulated bit */
 	uint32_t		fsk_rx_dcd_shreg;	/* shift register for transition detection */
+	double			rx_sym_sum;		/* the whole bit (transition to transition), summed */
+	int			rx_sym_n;
+	int			rx_sym_pending;		/* the wrap passed: decide at phase 0.5 */
 	/* AFC (libmobile/afc.c, as SDRangel; only with --afc-range > 0): the
 	 * slicer level is the mean of the last 64 bits while hunting, the
 	 * level fitted to a preamble codeword once one is matched (held until
