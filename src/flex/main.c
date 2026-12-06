@@ -52,6 +52,7 @@ static const char *msg_send_file = NULL;
 static msg_fifo_t msg_fifo;
 
 static int tx = 0;
+static int rx = 0;		/* we receive */
 static double deviation = 4800;
 static double polarity = FLEX_DEFAULT_POLARITY;
 static enum flex_msg_type msg_type = FLEX_MSG_TYPE_AUTO;
@@ -162,6 +163,9 @@ void print_help(const char *arg0)
 	main_mobile_print_help(arg0, "-k <frequency>");
 	printf(" -T --tx\n");
 	printf("        Transmit FLEX signal on given channel. (default)\n");
+	printf(" -R --rx\n");
+	printf("        Receive FLEX signal on given channel, so we are the receiver.\n");
+	printf("        If none of the options -T nor -R is given, only transmitter is enabled.\n");
 	printf(" -D --deviation <KHz>\n");
 	printf("        Choose deviation of FSK signal (default %.0f Hz).\n", deviation);
 	printf(" -P --polarity normal | inverted | positive | negative | 1 | -1\n");
@@ -480,6 +484,7 @@ static void add_options(void)
 {
 	main_mobile_add_options();
 	option_add('T', "tx", 0);
+	option_add('R', "rx", 0);
 	option_add('D', "deviation", 1);
 	option_add('P', "polarity", 1);
 	option_add('y', "type", 1);
@@ -529,6 +534,9 @@ static int handle_options(int short_option, int argi, char **argv)
 	switch (short_option) {
 	case 'T':
 		tx = 1;
+		break;
+	case 'R':
+		rx = 1;
 		break;
 	case 'D':
 		deviation = atof(argv[argi]) * 1000.0;
@@ -2899,8 +2907,12 @@ int main(int argc, char *argv[])
 	}
 
 	/* TX is default */
-	if (!tx)
+	if (!tx && !rx)
 		tx = 1;
+
+	/* TX & RX if loopback */
+	if (loopback)
+		tx = rx = 1;
 
 	/* no TX, no scanning */
 	if (!tx && scan_to > scan_from) {
@@ -2972,7 +2984,7 @@ int main(int argc, char *argv[])
 	/* create transceiver instance */
 	for (i = 0; i < num_kanal; i++) {
 		double frequency = atof(kanal[i]) * 1e6;
-		rc = flex_create(kanal[i], frequency, dsp_device[i], use_sdr, dsp_samplerate, rx_gain, tx_gain, tx, deviation, polarity, msg_type, (scan_to > scan_from) ? "" : message, scan_from, scan_to, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, loopback);
+		rc = flex_create(kanal[i], frequency, dsp_device[i], use_sdr, dsp_samplerate, rx_gain, tx_gain, tx, rx, deviation, polarity, msg_type, (scan_to > scan_from) ? "" : message, scan_from, scan_to, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, loopback);
 		if (rc < 0) {
 			fprintf(stderr, "Failed to create \"Sender\" instance. Quitting!\n");
 			goto fail;
