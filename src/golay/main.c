@@ -94,7 +94,7 @@ void print_help(const char *arg0)
 	printf("        (default \"%s\").\n", message);
 	printf(" -V --voice-dir <path>\n");
 	printf("        Record received voice pages to WAV files in the given directory.\n");
-	printf("        Filenames: golay_voice_page_<timestamp>_<address>.wav\n");
+	printf("        Filenames: golay_voice_page_<timestamp>_<address digits>.wav\n");
 	printf("    --voice-monitor\n");
 	printf("        Also play received voice pages to the audio output device.\n");
 	printf("    --fifo <path>\n");

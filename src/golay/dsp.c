@@ -468,8 +468,20 @@ static void rx_enter_voice(gsc_t *gsc, const gsc_rx_msg_t *msg)
 		/* Ensure output directory exists */
 		mkdir(gsc->voice_dir, 0755);
 
-		snprintf(gsc->voice_filename, sizeof(gsc->voice_filename), "%s/golay_voice_page_%ld_%s.wav",
-			gsc->voice_dir, (long)time(NULL), msg->address);
+		/* the address is its digits; the '/' is only for printing */
+		{
+			char digits[sizeof(msg->address)];
+			const char *a;
+			int n = 0;
+
+			for (a = msg->address; *a && n < (int)sizeof(digits) - 1; a++) {
+				if (*a >= '0' && *a <= '9')
+					digits[n++] = *a;
+			}
+			digits[n] = '\0';
+			snprintf(gsc->voice_filename, sizeof(gsc->voice_filename), "%s/golay_voice_page_%ld_%s.wav",
+				gsc->voice_dir, (long)time(NULL), digits);
+		}
 
 		rc = wave_create_record(&gsc->voice_rec, gsc->voice_filename, 22050, 1, gsc->fsk_deviation);
 		if (rc < 0) {
