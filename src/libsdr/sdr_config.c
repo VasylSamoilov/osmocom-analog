@@ -1862,6 +1862,43 @@ int sdr_select_optimal_rate(double min_bandwidth, double min_if_bw, int dsp_rate
 	return 0;
 }
 
+void sdr_config_directions(int tx, int rx)
+{
+	if (!sdr_config)
+		return;
+	sdr_config->dir_given = 1;
+	sdr_config->dir_tx = tx;
+	sdr_config->dir_rx = rx;
+}
+
+/* sdr_open() calls it, the devices chosen (sdr_configure()) */
+void sdr_config_apply_directions(void)
+{
+	if (!sdr_config || !sdr_config->dir_given)
+		return;
+	/* given (--sdr-tx-only / --sdr-rx-only) or the IQ file device's: they win */
+	if (sdr_config->tx_only || sdr_config->rx_only)
+		return;
+	if (sdr_config->dir_tx && sdr_config->dir_rx)
+		return;
+	if (sdr_config->dir_rx) {
+		sdr_config->rx_only = 1;
+		LOGP(DSDR, LOGL_NOTICE, "RX only (-R): no TX device.\n");
+		return;
+	}
+	/* TX only: the TX takes its time from the RX stream where it is time
+	 * stamped (uhd/soapy_get_tosend()); without the stream it falls back to
+	 * send() pacing without time stamps. Keep the stream there, as a clock. */
+	if (!sdr_config->backend && !sdr_config->split_mode && sdr_config->timestamps
+	 && (sdr_config->uhd || sdr_config->soapy) && !sdr_config->tx_file && !sdr_config->rx_file) {
+		sdr_config->rx_clock_only = 1;
+		LOGP(DSDR, LOGL_NOTICE, "TX only (-T): the RX stream stays as the clock of the time-stamped TX; nothing is received.\n");
+		return;
+	}
+	sdr_config->tx_only = 1;
+	LOGP(DSDR, LOGL_NOTICE, "TX only (-T): no RX device.\n");
+}
+
 /**
  * Set bandwidth hint for auto rate selection
  *

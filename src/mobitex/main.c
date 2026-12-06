@@ -460,6 +460,8 @@ int main(int argc, char *argv[])
 	/* TX & RX if loopback */
 	if (loopback)
 		tx = rx = 1;
+	/* the SDR opens what is used */
+	main_mobile_set_directions(tx, rx);
 
 	/* inits */
 	fm_init(fast_math);

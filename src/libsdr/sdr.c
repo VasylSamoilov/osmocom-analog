@@ -1255,7 +1255,8 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 	 * are registered as one group after their offsets are known (below) */
 	if (channels) {
 		int ntx = channels + (sdr->paging_channel ? 1 : 0);
-		int tx_r = tx_frequency ? sdr->tx_rate : 0, rx_r = rx_frequency ? sdr->rx_rate : 0;
+		/* RX as the clock only: no RX filter bank */
+		int tx_r = tx_frequency ? sdr->tx_rate : 0, rx_r = (rx_frequency && !sdr_config->rx_clock_only) ? sdr->rx_rate : 0;
 
 		if (!sdr_tx_is_rpitx() && sdr_engine_wanted(tx_r, rx_r, samplerate, ntx)) {
 			int max_block = (sdr->rx_max_in > sdr->tx_max_out) ? sdr->rx_max_in : sdr->tx_max_out;
@@ -1532,7 +1533,9 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 		lo_spur_notice("RX", &sdr->lo_rx, rx_center_frequency, sdr->rx_rate, rx_frequency, channels, bandwidth);
 		/* each channel's channelizer takes it from its offset at the SDR rate
 		 * to 0 Hz at the DSP rate, the demodulators work at 0 Hz */
-		for (c = 0; c < channels; c++) {
+		if (sdr_config->rx_clock_only)
+			LOGP(DSDR, LOGL_INFO, "RX: the stream as the TX's clock only: no channels, no demodulators.\n");
+		for (c = 0; c < channels && !sdr_config->rx_clock_only; c++) {
 			double rx_offset = sdr->chan[c].rx_frequency - rx_center_frequency;
 
 			sdr->chan[c].am = am[c];
@@ -1578,7 +1581,7 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 	 * device has none, its programs register theirs) */
 	if (sdr->use_engine && channels) {
 		int ntx = tx_frequency ? channels + (sdr->paging_channel ? 1 : 0) : 0;
-		int nrx = rx_frequency ? channels : 0, nbuf = (ntx > nrx) ? ntx : nrx;
+		int nrx = (rx_frequency && !sdr_config->rx_clock_only) ? channels : 0, nbuf = (ntx > nrx) ? ntx : nrx;
 		double tx_off[SDR_ENGINE_MAX_CHAN], rx_off[SDR_ENGINE_MAX_CHAN];
 
 		if (nbuf > SDR_ENGINE_MAX_CHAN) {
@@ -1637,7 +1640,7 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 			LOGP(DSDR, LOGL_INFO, "RX channel %d: filter bank sub-band %d\n", c, sdr->group->rx[c].bin);
 	}
 
-	if (rx_frequency && !channels && !server_nmax) {
+	if (rx_frequency && !channels && !server_nmax && !sdr_config->rx_clock_only) {
 		/* channels = 0: the whole usable band around the centre to the caller */
 		rc = channelizer_rx_init(&sdr->band_rx, sdr->rx_rate, samplerate, sdr->lo_rx.band_shift, 2.0 * CHANNELIZER_PASS * samplerate, sdr->rx_max_in);
 		if (rc < 0) {
@@ -1862,6 +1865,8 @@ void *sdr_open(int direction, const char *audiodev, double *tx_frequency, double
 
 	sdr_lo_refused = 0;
 	sdr_lo_retry = 0;
+	/* the program's -T / -R (sdr_config_directions()) */
+	sdr_config_apply_directions();
 #ifdef HAVE_SOAPY
 	soapy_lo_dropped_clear();
 #endif
@@ -3371,6 +3376,15 @@ int sdr_read(void *inst, sample_t **samples, int num, int channels, double *rf_l
 	 * on every turn, so this is expected: nothing received. */
 	if (sdr_config && sdr_config->tx_only)
 		return 0;
+
+	/* RX as the TX's clock only: the read thread keeps the time stamps
+	 * coming; what it read is dropped here, nothing is received */
+	if (sdr_config && sdr_config->rx_clock_only) {
+		__sync_synchronize();
+		sdr->thread_read.out = sdr->thread_read.in;
+		__sync_synchronize();
+		return 0;
+	}
 
 	if (num > sdr->buffer_size) {
 		fprintf(stderr, "exceeding maximum size given by sdr->buffer_size, please fix!\n");

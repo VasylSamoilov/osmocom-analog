@@ -745,6 +745,8 @@ int main(int argc, char *argv[])
 	if (loopback)
 		tx = rx = 1;
 	ermes_tx = tx;
+	/* the SDR opens what is used */
+	main_mobile_set_directions(tx, rx);
 	if (!tx && (ermes_test_signal || num_start_pages)) {
 		fprintf(stderr, "--test-signal and --page need the transmitter (-T).\n");
 		return EXIT_USAGE;

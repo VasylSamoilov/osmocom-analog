@@ -2913,6 +2913,8 @@ int main(int argc, char *argv[])
 	/* TX & RX if loopback */
 	if (loopback)
 		tx = rx = 1;
+	/* the SDR opens what is used */
+	main_mobile_set_directions(tx, rx);
 
 	/* no TX, no scanning */
 	if (!tx && scan_to > scan_from) {
