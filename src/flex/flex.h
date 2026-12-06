@@ -972,7 +972,7 @@ typedef struct flex {
 extern double flex_afc_range;	/* --afc-range (Hz), 0 = off */
 
 int flex_create(const char *kanal, double frequency, const char *device, int use_sdr,
-		int samplerate, double rx_gain, double tx_gain, int tx,
+		int samplerate, double rx_gain, double tx_gain, int tx, int rx,
 		double deviation, double polarity, enum flex_msg_type msg_type,
 		const char *message, uint64_t scan_from, uint64_t scan_to,
 		const char *write_rx_wave, const char *write_tx_wave,

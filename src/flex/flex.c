@@ -4201,7 +4201,7 @@ oneshot_done:
 	return 0;
 }
 
-int flex_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, double deviation, double polarity, enum flex_msg_type msg_type, const char *message, uint64_t scan_from, uint64_t scan_to, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback)
+int flex_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double deviation, double polarity, enum flex_msg_type msg_type, const char *message, uint64_t scan_from, uint64_t scan_to, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback)
 {
 	flex_t *flex;
 	int rc;
@@ -4244,10 +4244,9 @@ int flex_create(const char *kanal, double frequency, const char *device, int use
 		flex->scan_start_time = (double)tv.tv_sec + tv.tv_usec / 1e6;
 	}
 
-	/* Enable RX path — always on so we can monitor our own transmission
-	 * (loopback) or receive off-air FLEX signals for debugging.
-	 * State starts at 0 (== RX_STATE_SYNC1) from calloc. */
-	flex->rx.enabled = 1;
+	/* RX path with -R (and in loopback): off-air FLEX signals or our own
+	 * transmission. State starts at 0 (== RX_STATE_SYNC1) from calloc. */
+	flex->rx.enabled = rx;
 	flex->rx.sample_freq = samplerate;
 	flex->rx.baud = 1600;
 
@@ -4273,8 +4272,8 @@ int flex_create(const char *kanal, double frequency, const char *device, int use
 
 	flex_display_status();
 
-	LOGP(DFLEX, LOGL_NOTICE, "Created 'Kanal' %s: samplerate=%d deviation=%.0f polarity=%s tx=%d.\n",
-	     kanal, samplerate, deviation, (polarity < 0) ? "inverted" : "normal", tx);
+	LOGP(DFLEX, LOGL_NOTICE, "Created 'Kanal' %s: samplerate=%d deviation=%.0f polarity=%s tx=%d rx=%d.\n",
+	     kanal, samplerate, deviation, (polarity < 0) ? "inverted" : "normal", tx, rx);
 
 	return 0;
 

@@ -356,7 +356,7 @@ RX: every program that registers a frequency gets its own channel of the
 same signal. Tried offline (2026-12-03): one recording with a POCSAG, a
 Golay and a FLEX burst one after another on 466.230 MHz, the backend playing
 it as its RX device (960 kS/s; 240 kS/s is too low for its filter bank),
-`pocsag -R`, `flexpager` and `golay -R` registered at once: each decoded
+`pocsag -R`, `flexpager -R` and `golay -R` registered at once: each decoded
 its own test page in every run checked (5), none decoded the other
 protocols' bursts as pages. Extras vary from run to run, with and without
 air time alike: `pocsag` two tone pages to RIC 7 (BER 3 %) where its burst
