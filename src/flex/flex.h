@@ -973,6 +973,7 @@ typedef struct flex {
 
 /* Instance lifecycle */
 extern double flex_afc_range;	/* --afc-range (Hz), 0 = off */
+extern int flex_rx_tone_only;	/* --rx-tone-only: print tone-only pages */
 
 int flex_create(const char *kanal, double frequency, const char *device, int use_sdr,
 		int samplerate, double rx_gain, double tx_gain, int tx, int rx,
