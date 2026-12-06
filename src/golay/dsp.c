@@ -513,6 +513,8 @@ static void fsk_receive_bit(gsc_t *gsc, uint8_t bit)
 	int rc;
 
 	memset(&msg, 0, sizeof(msg));
+	/* BCH blocks read from rx_bit[] soft decoded by the reliabilities */
+	gsc_soft_bits(gsc->rx_bit, gsc->rx_bit_mag, (int)sizeof(gsc->rx_bit));
 
 	/* ---- Phase 1: RX_IDLE — scan for first preamble codeword ---- */
 	if (gsc->rx_state == RX_IDLE) {
@@ -539,8 +541,10 @@ static void fsk_receive_bit(gsc_t *gsc, uint8_t bit)
 			gsc->rx_shift_count = 0;
 			gsc->rx_state = RX_DATA;
 
-			for (b = GSC_NBS_HANDOVER - 1; b >= 0; b--)
+			for (b = GSC_NBS_HANDOVER - 1; b >= 0; b--) {
+				gsc->rx_bit_mag[gsc->rx_bit_num] = 1e6;	/* not kept: never a soft candidate */
 				gsc->rx_bit[gsc->rx_bit_num++] = (gsc->rx_nbs_reg >> b) & 1;
+			}
 
 			rx_nbs_reset(gsc);
 			return;
@@ -865,6 +869,7 @@ static void fsk_receive_bit(gsc_t *gsc, uint8_t bit)
 	 * - If rx_polarity_inverted is set (confirmed whole-signal inversion),
 	 *   flip the bit as before.
 	 * - Otherwise, buffer the bit as-is. */
+	gsc->rx_bit_mag[gsc->rx_bit_num] = gsc->rx_cur_mag;
 	if (gsc->rx_batch_candidate)
 		gsc->rx_bit[gsc->rx_bit_num++] = bit;
 	else
@@ -1227,6 +1232,7 @@ void sender_receive(sender_t *sender, sample_t *samples, int length, double __at
 		gsc->fsk_rx_phase += gsc->fsk_bitstep;
 		if (gsc->rx_sym_pending && gsc->fsk_rx_phase >= 0.5 && gsc->fsk_rx_phase < 1.0) {
 			gsc->rx_sym_pending = 0;
+			gsc->rx_cur_mag = (gsc->rx_sym_n > 0) ? fabs(gsc->rx_sym_sum / gsc->rx_sym_n) : 0.0;
 			fsk_receive_bit(gsc, (gsc->rx_sym_sum > 0.0) ? 1 : 0);
 			gsc->rx_sym_sum = 0.0;
 			gsc->rx_sym_n = 0;
