@@ -166,7 +166,7 @@ static int match_preamble(uint16_t value)
  * preamble window). */
 #define PREAMBLE_LOCK_THRESHOLD	3
 
-/* Restart the search for the NBS 1,1,0,0 pattern. */
+/* Restart the search for the NBS 75 Hz pattern. */
 static void rx_nbs_reset(gsc_t *gsc)
 {
 	gsc->rx_nbs_reg = 0;
@@ -180,7 +180,7 @@ static void rx_nbs_reset(gsc_t *gsc)
 	gsc->rx_nbs_off = 0;
 }
 
-/* Feed one bit to the NBS 1,1,0,0 pattern search (see GSC_NBS_LOCK_BITS).
+/* Feed one bit to the NBS 75 Hz pattern search (see GSC_NBS_LOCK_BITS).
  * Returns 1 when a locked pattern has ended: its last bits are the newest
  * GSC_NBS_HANDOVER bits of rx_nbs_reg. */
 static int rx_nbs_bit(gsc_t *gsc, uint8_t bit)
@@ -195,7 +195,9 @@ static int rx_nbs_bit(gsc_t *gsc, uint8_t bit)
 		return 0;
 
 	reg = gsc->rx_nbs_reg;
-	on = (((reg ^ (reg >> 4)) & 1) == 0) && (((reg ^ (reg >> 2)) & 1) == 1);
+	/* 1,1,1,1,0,0,0,0 at 600 baud: the newest bit is opposite to the one
+	 * 4 before it and the last 5 bits change once */
+	on = (((reg ^ (reg >> 4)) & 1) == 1) && __builtin_popcount((reg ^ (reg >> 1)) & 0xf) == 1;
 
 	if (!gsc->rx_nbs_pattern) {
 		/* Locked on the last GSC_NBS_LOCK_BITS bits with few bit errors */
@@ -520,7 +522,8 @@ static void fsk_receive_bit(gsc_t *gsc, uint8_t bit)
 	if (gsc->rx_state == RX_IDLE) {
 		/* ---- NBS preamble detection (§2.5) ----
 		 * Only active when --nbs flag is set.
-		 * The 75 Hz preamble is a 1,1,0,0 repeating pattern at 600 baud,
+		 * The 75 Hz preamble is a 1,1,0,0 repeating pattern at 300 bit/s
+		 * (1,1,1,1,0,0,0,0 at 600 baud),
 		 * in either polarity. It locks on GSC_NBS_LOCK_BITS bits with at
 		 * most GSC_NBS_LOCK_MISSES bits off the pattern, and ends after
 		 * GSC_NBS_END_BITS consecutive bits off it: bit errors within the

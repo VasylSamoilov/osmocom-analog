@@ -3295,12 +3295,17 @@ static int queue_batch_nbs(gsc_t *gsc, const char *address, enum gsc_msg_type ty
 		type == TYPE_NUMERIC ? "numeric" :
 		type == TYPE_VOICE ? "voice" : "tone-only", address);
 
-	/* S2.5: 75 Hz preamble = 1,1,0,0 pattern for at least 1.25s.
-	 * At 600 baud, 1.25s = 750 bits. Use 752 bits (188 x 4) for alignment. */
+	/* S2.5: 75 Hz preamble = 1,1,0,0 pattern at the 300 bit/s word rate
+	 * (Rep. 900-2 p13), i.e. 1,1,1,1,0,0,0,0 at 600 baud, for at least
+	 * 1.25 s = 750 bits. Use 752 bits (94 x 8). */
 	LOGP(DGOLAY, LOGL_DEBUG, "Encoding 75 Hz NBS preamble (752 bits).\n");
-	for (i = 0; i < 188; i++) {
+	for (i = 0; i < 94; i++) {
 		queue_bit(gsc, 1);
 		queue_bit(gsc, 1);
+		queue_bit(gsc, 1);
+		queue_bit(gsc, 1);
+		queue_bit(gsc, 0);
+		queue_bit(gsc, 0);
 		queue_bit(gsc, 0);
 		queue_bit(gsc, 0);
 	}

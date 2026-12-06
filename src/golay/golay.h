@@ -37,13 +37,14 @@ enum rx_state {
 #define GSC_RX_HISTORY_MAX	1024	/* RX messages remembered for duplicates */
 #define GSC_RX_HISTORY_BACKLOG	16	/* of one address and polarity */
 
-/* Non-battery-saver 1,1,0,0 pattern (S2.5). A bit fits the pattern when it
- * equals the bit 4 before and differs from the bit 2 before; a bit error is
- * off the pattern for at most 3 bits, the comma after it at every bit, and
- * random bits fit it with probability 1/4. */
+/* Non-battery-saver 1,1,0,0 pattern at 300 bit/s (S2.5, 75 Hz), received as
+ * 1,1,1,1,0,0,0,0 at 600 baud. A bit fits the pattern when it differs from
+ * the bit 4 before and the last 5 bits change once; a bit error is off the
+ * pattern for at most 5 bits, the comma after it at every bit, and random
+ * bits fit it with probability 1/4. */
 #define GSC_NBS_LOCK_BITS	80	/* bits the pattern locks on */
-#define GSC_NBS_LOCK_MISSES	6	/* bits off the pattern allowed in them: 2 bit errors */
-#define GSC_NBS_END_BITS	8	/* consecutive bits off the pattern that end it */
+#define GSC_NBS_LOCK_MISSES	10	/* bits off the pattern allowed in them: 2 bit errors */
+#define GSC_NBS_END_BITS	10	/* consecutive bits off the pattern that end it */
 #define GSC_NBS_HANDOVER	(GSC_NBS_END_BITS + 7) /* last bits passed to the address search */
 #define GSC_NBS_ADDRESS_SCAN	48	/* bit offsets searched for the first address */
 
