@@ -3405,6 +3405,19 @@ int sdr_read(void *inst, sample_t **samples, int num, int channels, double *rf_l
 		need = channelizer_rx_need(channels ? &sdr->chan[0].rx_ch : &sdr->band_rx, num);
 	if (need > sdr->rx_max_in)
 		need = sdr->rx_max_in;
+	/* an IQ file read fast: the block is what the caller asks for, not
+	 * what the read thread has put in the ring by now (that depends on the
+	 * threads' timing, and a trim set by the decoder would come at another
+	 * sample: runs of the same file would differ, 11 vs 13 POCSAG pages
+	 * at 1 dB) */
+	if (rx_driver == 8 && sdr_file_fast() && !(channels && sdr->use_engine)) {
+		while (avail < need && !rx_file_all_in) {
+			usleep(100);
+			__sync_synchronize();
+			avail = ((sdr->thread_read.in - sdr->thread_read.out + sdr->thread_read.buffer_size) % sdr->thread_read.buffer_size) / 2;
+		}
+		all_in = rx_file_all_in;
+	}
 	take = (avail < need) ? avail : need;
 	if (all_in && take < need && !(channels && sdr->use_engine))
 		rx_file_drained = 1;
