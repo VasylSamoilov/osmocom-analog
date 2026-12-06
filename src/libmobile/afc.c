@@ -91,8 +91,10 @@ int afc_fit(const afc_t *afc, const double *levels, int n, int symbols_ago, doub
 	if (var < 1e-6)
 		return 0;
 	d = (sxl / n - mx * ml) / var;
-	/* false sync guard (SDRangel: 0.6 .. 1.6 of the deviation it hunted) */
-	if (fabs(d) < 0.05 || (dev_expected > 0.0 && (fabs(d) < 0.6 * dev_expected || fabs(d) > 1.6 * dev_expected)))
+	/* false sync guard (SDRangel: 0.6 .. 1.6 of the deviation it hunted);
+	 * the levels are as received, so a negative deviation is a pattern
+	 * that is not there (its inverse matched the noise) */
+	if (d < 0.05 || (dev_expected > 0.0 && (d < 0.6 * dev_expected || d > 1.6 * dev_expected)))
 		return 0;
 	*dc = mx - d * ml;
 	*dev = d;

@@ -799,8 +799,8 @@ int flex_rx_tone_only = 0;	/* --rx-tone-only */
 
 /* Least squares fit of x = dc + dev * l to the 80 symbols of sync 1 that are
  * known now: A and inv.A from the corrected A code, B as received. The
- * register holds raw bits: bit 1 = a low symbol (sym < 2), so l = -1. The
- * polarity flips all l and the sign of dev, not dc. */
+ * register holds raw bits: bit 1 = a low symbol (sym < 2), so l = -1: the
+ * levels as received in either polarity, the fitted deviation positive. */
 static void flex_afc_fit(flex_t *flex, uint32_t corrected)
 {
 	uint32_t a_raw, inv_raw;
@@ -850,9 +850,11 @@ static void flex_dc_refit_fiw(flex_t *flex)
 
 	if (!flex->rx.dc_held)
 		return;
-	/* received LSB first: bit i = symbol i (oldest first), 1 = high */
+	/* received LSB first: bit i = symbol i (oldest first), 1 = high after
+	 * the polarity (sym_rect), so a received low in inverted polarity; the
+	 * history holds the received values: the levels as received */
 	for (i = 0; i < 32; i++)
-		levels[i] = ((flex->rx.fiw_corrected >> i) & 1) ? 1.0 : -1.0;
+		levels[i] = (((flex->rx.fiw_corrected >> i) & 1) ? 1.0 : -1.0) * (flex->rx.polarity ? -1.0 : 1.0);
 	if (!afc_fit(&flex->rx.afc, levels, 32, 0, flex->rx.dc_dev, &dc, &dev))
 		return;
 	LOGP_CHAN(DDSP, LOGL_DEBUG, "RX: DC refit on the FIW: %+.0f -> %+.0f Hz.\n",
