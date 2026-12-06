@@ -139,6 +139,7 @@ int golay_create(const char *kanal, double frequency, const char *device, int us
 	gsc->holdoff_active = 0;
 	memset(&gsc->holdoff_start, 0, sizeof(gsc->holdoff_start));
 	gsc->expiry_seconds = 300;
+	gsc->interleave_after = 5.0;
 	gsc->rx_batch_candidate = 0;
 	gsc->rx_batch_mode = 0;
 
@@ -3640,6 +3641,22 @@ static double msg_pol(gsc_t *gsc, double polarity)
 	return (polarity != 0.0) ? polarity : gsc->fsk_polarity;
 }
 
+/* a tone-only page goes in a voice alert only once it waited
+ * gsc->interleave_after seconds (a network under load), else it is sent
+ * in its own transmission */
+static int msg_overdue(gsc_t *gsc, const gsc_msg_t *msg)
+{
+	struct timespec now;
+	double age;
+
+	if (gsc->interleave_after <= 0.0)
+		return 1;
+	osmo_clock_gettime(CLOCK_MONOTONIC, &now);
+	age = (double)(now.tv_sec - msg->enqueue_time.tv_sec)
+	    + (double)(now.tv_nsec - msg->enqueue_time.tv_nsec) / 1e9;
+	return age >= gsc->interleave_after;
+}
+
 static int queue_interleaved_tones(gsc_t *gsc, int preamble_index, double polarity, int max_tones)
 {
 	gsc_msg_t **msgp, *msg;
@@ -3656,7 +3673,8 @@ static int queue_interleaved_tones(gsc_t *gsc, int preamble_index, double polari
 		msg = *msgp;
 		if (msg->type == TYPE_TONE
 		    && msg->preamble_index == preamble_index
-		    && msg_pol(gsc, msg->polarity) == msg_pol(gsc, polarity)) {
+		    && msg_pol(gsc, msg->polarity) == msg_pol(gsc, polarity)
+		    && msg_overdue(gsc, msg)) {
 			/* Dequeue from priority list */
 			*msgp = msg->next;
 			gsc->priority_count--;
@@ -3706,7 +3724,8 @@ static int queue_interleaved_tones(gsc_t *gsc, int preamble_index, double polari
 		msg = *msgp;
 		if (msg->type == TYPE_TONE
 		    && msg->preamble_index == preamble_index
-		    && msg_pol(gsc, msg->polarity) == msg_pol(gsc, polarity)) {
+		    && msg_pol(gsc, msg->polarity) == msg_pol(gsc, polarity)
+		    && msg_overdue(gsc, msg)) {
 			/* Dequeue from normal list */
 			*msgp = msg->next;
 			gsc->normal_count--;
