@@ -3628,6 +3628,13 @@ static int queue_batch(gsc_t *gsc, const char *address, enum gsc_msg_type type, 
  * Only tone-only messages matching the voice message's preamble index AND polarity are eligible.
  * Each address pair (W1, W2) takes ~0.202s at 600 baud.
  * Returns the number of tone-only addresses interleaved. */
+/* a message's polarity with 0.0 (the instance default) resolved, so a
+ * default and an explicit page of the same polarity match */
+static double msg_pol(gsc_t *gsc, double polarity)
+{
+	return (polarity != 0.0) ? polarity : gsc->fsk_polarity;
+}
+
 static int queue_interleaved_tones(gsc_t *gsc, int preamble_index, double polarity, int max_tones)
 {
 	gsc_msg_t **msgp, *msg;
@@ -3644,7 +3651,7 @@ static int queue_interleaved_tones(gsc_t *gsc, int preamble_index, double polari
 		msg = *msgp;
 		if (msg->type == TYPE_TONE
 		    && msg->preamble_index == preamble_index
-		    && msg->polarity == polarity) {
+		    && msg_pol(gsc, msg->polarity) == msg_pol(gsc, polarity)) {
 			/* Dequeue from priority list */
 			*msgp = msg->next;
 			gsc->priority_count--;
@@ -3694,7 +3701,7 @@ static int queue_interleaved_tones(gsc_t *gsc, int preamble_index, double polari
 		msg = *msgp;
 		if (msg->type == TYPE_TONE
 		    && msg->preamble_index == preamble_index
-		    && msg->polarity == polarity) {
+		    && msg_pol(gsc, msg->polarity) == msg_pol(gsc, polarity)) {
 			/* Dequeue from normal list */
 			*msgp = msg->next;
 			gsc->normal_count--;
