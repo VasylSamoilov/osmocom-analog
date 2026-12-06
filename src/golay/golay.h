@@ -166,6 +166,8 @@ typedef struct gsc {
 	int			wave_tx_channels;
 	wave_play_t		wave_tx_play;		/* wave playback */
 	samplerate_t		wave_tx_upsample;	/* wave upsampler */
+	iir_filter_t		voice_tx_lp[4];		/* voice TX: low-pass before the limiter, Butterworth order 8 */
+	iir_filter_t		voice_tx_lp2[4];	/* voice TX: the same after the limiter */
 
 	/* receive mode */
 	int			rx;			/* receive mode enabled */

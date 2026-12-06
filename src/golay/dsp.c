@@ -42,7 +42,6 @@
 #define VOICE_HIGHPASS	300.0
 #define VOICE_LOWPASS	3300.0
 #define VOICE_LP_ORDER	8
-#define VOICE_BANDWIDTH	3000	/* TX resampler's filter */
 /* Voice timeout in seconds: the longest documented pager timeout (OPTRX, 50 s;
  * DIMENSION 1000 has 20 s, Motorola GSC manual, Code Word Automatic Reset) */
 #define VOICE_TIMEOUT	50
@@ -1392,11 +1391,24 @@ again:
 		sample_t buffer[wave_num * 2], *wave_samples[2] = { buffer, buffer + wave_num };
 		wave_read(&gsc->wave_tx_play, wave_samples, wave_num);
 		if (gsc->wave_tx_channels == 2) {
+			/* the mean of both: full scale stays the deviation */
 			for (s = 0; s < wave_num; s++) {
-				wave_samples[0][s] += wave_samples[1][s];
+				wave_samples[0][s] = (wave_samples[0][s] + wave_samples[1][s]) * 0.5;
 			}
 		}
 		samplerate_upsample(&gsc->wave_tx_upsample, wave_samples[0], wave_num, samples, length);
+		/* voice band, limited to the deviation, then the limiter's
+		 * harmonics removed by the same low-pass again */
+		iir_butterworth_process(gsc->voice_tx_lp, VOICE_LP_ORDER, samples, length);
+		for (s = 0; s < length; s++) {
+			if (samples[s] > gsc->fsk_deviation)
+				samples[s] = gsc->fsk_deviation;
+			else if (samples[s] < -gsc->fsk_deviation)
+				samples[s] = -gsc->fsk_deviation;
+		}
+		iir_butterworth_process(gsc->voice_tx_lp2, VOICE_LP_ORDER, samples, length);
+		/* the carrier is on during the voice (was left to the buffer) */
+		memset(power, 1, length);
 		if (!gsc->wave_tx_play.left) {
 			LOGP_CHAN(DDSP, LOGL_INFO, "Voice message sent.\n");
 			wave_destroy_playback(&gsc->wave_tx_play);
@@ -1420,7 +1432,10 @@ again:
 					LOGP_CHAN(DDSP, LOGL_ERROR, "Failed to open wave file '%s' for voice message.\n", gsc->wave_tx_filename);
 				} else {
 					LOGP_CHAN(DDSP, LOGL_INFO, "Sending wave file '%s' for voice message after 2 seconds.\n", gsc->wave_tx_filename);
-					init_samplerate(&gsc->wave_tx_upsample, gsc->wave_tx_samplerate, gsc->sender.samplerate, VOICE_BANDWIDTH);
+					/* no filter in the resampler: the voice band follows */
+					init_samplerate(&gsc->wave_tx_upsample, gsc->wave_tx_samplerate, gsc->sender.samplerate, 0);
+					iir_butterworth_lowpass_init(gsc->voice_tx_lp, VOICE_LOWPASS, gsc->sender.samplerate, VOICE_LP_ORDER);
+					iir_butterworth_lowpass_init(gsc->voice_tx_lp2, VOICE_LOWPASS, gsc->sender.samplerate, VOICE_LP_ORDER);
 				}
 			}
 			/* the 2 s alert time counts from the AC: the tone-only
