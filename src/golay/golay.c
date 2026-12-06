@@ -206,13 +206,24 @@ static void normalize_input_escapes(char *dst, const char *src, int dstsize)
 static int address_function(const char *address);
 
 /* Create message and add to queue */
-static gsc_msg_t *golay_msg_create(gsc_t __attribute__((unused)) *gsc, const char *address, const char *text, enum gsc_msg_type type)
+static gsc_msg_t *golay_msg_create(gsc_t *gsc, const char *address, const char *text, enum gsc_msg_type type)
 {
 	gsc_msg_t *msg;
 
 	if (address_function(address) < 0) {
 		LOGP(DGOLAY, LOGL_NOTICE, "Address '%s' is not 6 digits, / and the address number 1-4, cannot page!\n", address);
 		return NULL;
+	}
+	/* Motorola GSC guide, Appendix I: "For 'N' Codes - Non-Battery Saver
+	 * Systems G1 G0 should never equal 40 or 90 regardless of value
+	 * assigned to A2 A1 A0." (address: I G1 G0 A2 A1 A0) */
+	if (gsc->nbs) {
+		int g1g0 = (address[1] - '0') * 10 + (address[2] - '0');
+
+		if (g1g0 == 40 || g1g0 == 90) {
+			LOGP(DGOLAY, LOGL_NOTICE, "Address '%s': G1G0 %d is not a code of a non-battery saver (N) system, cannot page!\n", address, g1g0);
+			return NULL;
+		}
 	}
 	if (strlen(text) > sizeof(msg->data) - 1) {
 		LOGP(DGOLAY, LOGL_NOTICE, "Given test is too long, cannot page!\n");
