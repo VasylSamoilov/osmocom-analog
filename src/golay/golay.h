@@ -42,6 +42,12 @@ enum rx_state {
  * the bit 4 before and the last 5 bits change once; a bit error is off the
  * pattern for at most 5 bits, the comma after it at every bit, and random
  * bits fit it with probability 1/4. */
+/* Voice recording: its rate and the samples held back before the file, so
+ * the turn-off word or a new preamble that ends the voice is not recorded
+ * (detected about 0.25 s after it began) */
+#define GSC_VOICE_REC_RATE	22050
+#define GSC_VOICE_HOLD		(GSC_VOICE_REC_RATE * 3 / 10)
+
 #define GSC_NBS_LOCK_BITS	80	/* bits the pattern locks on */
 #define GSC_NBS_LOCK_MISSES	10	/* bits off the pattern allowed in them: 2 bit errors */
 #define GSC_NBS_END_BITS	10	/* consecutive bits off the pattern that end it */
@@ -224,6 +230,9 @@ typedef struct gsc {
 	int			voice_monitor;		/* 1 = also play voice to audio output */
 	wave_rec_t		voice_rec;		/* wave file writer for voice recording */
 	int			voice_recording;	/* 1 = wave file is open and recording */
+	sample_t		voice_rec_hold[GSC_VOICE_HOLD];	/* last recorded samples, not yet in the file */
+	int			voice_rec_hold_len;	/* samples in voice_rec_hold */
+	int			rx_block_left;		/* RX block samples after the bit being decided */
 	int			voice_alert_wait;	/* samples remaining in 2-sec alert pause */
 	int			voice_timeout;		/* samples remaining before the voice timeout */
 	uint8_t			voice_window[121];	/* last 121 bits in the voice state (oldest first) */
