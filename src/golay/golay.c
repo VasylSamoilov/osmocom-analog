@@ -4035,7 +4035,9 @@ static int queue_batch_group(gsc_t *gsc, gsc_msg_t *msgs, int count, gsc_msg_t *
 			LOGP(DGOLAY, LOGL_DEBUG, "Padding %d unfilled batch slots with comma (%d bits each).\n",
 				pad_slots, 121);
 			for (i = 0; i < pad_slots; i++)
-				queue_comma(gsc, 121, 1);
+				/* the comma goes on alternating from the bit
+				 * before (no doubled bit at a slot edge) */
+				queue_comma(gsc, 121, (gsc->bit_num > 0 && gsc->bit_num <= (int)sizeof(gsc->bit)) ? !gsc->bit[gsc->bit_num - 1] : 1);
 		}
 	}
 
