@@ -157,6 +157,7 @@ static const char *oneshot_station_id = "";	/* saved capcode for sweep re-enqueu
 #define OPT_MAX_MSG_NUMBER	3038
 #define OPT_FIFO_FILE		3039
 #define OPT_AFC_RANGE		3040
+#define OPT_RX_TONE_ONLY	3041
 
 void print_help(const char *arg0)
 {
@@ -340,6 +341,11 @@ void print_help(const char *arg0)
 	printf("        sync 1 the offset is measured and the channel's demodulator moved\n");
 	printf("        onto the signal. 0 = off. Correct larger offsets of the SDR with\n");
 	printf("        --sdr-ppm. (default = %.0f)\n", flex_afc_range);
+	printf("    --rx-tone-only\n");
+	printf("        RX: print tone-only pages (addresses after the last vector, as the\n");
+	printf("        standard allows). Off: logged at debug level only, because a\n");
+	printf("        vector word lost to errors makes the addresses after it look like\n");
+	printf("        tone-only pages: false pages, not seen on real networks.\n");
 	printf("    --max-message-number <0-63>\n");
 	printf("        Largest message number of the network (the pagers are set to it):\n");
 	printf("        after it the numbers of a capcode start from 0 again. Default 63.\n");
@@ -525,6 +531,7 @@ static void add_options(void)
 	option_add(OPT_NO_MSG_NUMBERING, "no-message-numbering", 0);
 	option_add(OPT_MAX_MSG_NUMBER, "max-message-number", 1);
 	option_add(OPT_AFC_RANGE, "afc-range", 1);
+	option_add(OPT_RX_TONE_ONLY, "rx-tone-only", 0);
 	option_add(OPT_FIFO, "fifo", 1);
 	option_add(OPT_FIFO_FILE, "fifo-file", 1);
 }
@@ -987,6 +994,9 @@ static int handle_options(int short_option, int argi, char **argv)
 			fprintf(stderr, "--afc-range must be 0 (off) or more Hz.\n");
 			return -EINVAL;
 		}
+		break;
+	case OPT_RX_TONE_ONLY:
+		flex_rx_tone_only = 1;
 		break;
 	case OPT_MAX_MSG_NUMBER:
 		max_message_number = atoi(argv[argi]);

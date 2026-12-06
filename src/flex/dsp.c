@@ -795,6 +795,7 @@ static uint32_t flex_extract_inv_a(uint64_t sync_buf_lo, int polarity)
  */
 
 double flex_afc_range = 5000.0;	/* --afc-range (Hz), 0 = off */
+int flex_rx_tone_only = 0;	/* --rx-tone-only */
 
 /* Least squares fit of x = dc + dev * l to the 80 symbols of sync 1 that are
  * known now: A and inv.A from the corrected A code, B as received. The
@@ -3255,7 +3256,10 @@ parse_phase:
 			 * increment. */
 			if (vec_count >= n_valid_vec_words) {
 				if (capcode == 1) continue;  /* idle artifact */
-				LOGP_CHAN(DDSP, LOGL_NOTICE,
+				/* printed only with --rx-tone-only: a vector word
+				 * lost to errors makes the addresses after it look
+				 * like these (false pages) */
+				LOGP_CHAN(DDSP, flex_rx_tone_only ? LOGL_NOTICE : LOGL_DEBUG,
 					  "RX: %dbps cycle=%u,frame=%u,phase=%c,baud=%d,fsk=%d,polarity=%s%s [%09" PRIu64 "] %c%c TON\n",
 					  bitrate,
 					  flex->rx.fiw_cycle, flex->rx.fiw_frame,
