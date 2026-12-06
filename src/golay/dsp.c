@@ -36,7 +36,13 @@
 #include "dsp.h"
 
 #define MAX_DISPLAY	1.4	/* something above speech level, no emphasis */
-#define VOICE_BANDWIDTH	3000	/* just guessing */
+/* Voice band: 300..3000 Hz (land mobile practice; the GSC documents give
+ * none). Butterworth: high-pass order 2 at 300 Hz (also the DC block),
+ * low-pass order 8 at 3300 Hz (-0.9 dB at 3000 Hz, -84 dB at 11 kHz). */
+#define VOICE_HIGHPASS	300.0
+#define VOICE_LOWPASS	3300.0
+#define VOICE_LP_ORDER	8
+#define VOICE_BANDWIDTH	3000	/* TX resampler's filter */
 /* Voice timeout in seconds: the longest documented pager timeout (OPTRX, 50 s;
  * DIMENSION 1000 has 20 s, Motorola GSC manual, Code Word Automatic Reset) */
 #define VOICE_TIMEOUT	50
@@ -310,13 +316,13 @@ static void voice_rec_write(gsc_t *gsc, sample_t *s, int n)
  * Returns the recorded duration. */
 static double voice_rec_close(gsc_t *gsc, double drop)
 {
-	int keep = gsc->voice_rec_hold_len - (int)(drop * GSC_VOICE_REC_RATE);
+	int keep = gsc->voice_rec_hold_len - (int)(drop * gsc->voice_rec_rate);
 	double dur;
 
 	if (keep < 0)
 		keep = 0;
 	if (drop > 0.0) {
-		int f = GSC_VOICE_REC_RATE / 100, i;
+		int f = gsc->voice_rec_rate / 100, i;
 
 		if (f > keep)
 			f = keep;
@@ -554,14 +560,24 @@ static void rx_enter_voice(gsc_t *gsc, const gsc_rx_msg_t *msg)
 				gsc->voice_dir, (long)time(NULL), digits);
 		}
 
+		/* the recording rate: the DSP rate divided by an integer, so no
+		 * interpolation (48 kHz: 16 kHz) */
+		gsc->voice_dec = (gsc->sender.samplerate + GSC_VOICE_REC_RATE / 2) / GSC_VOICE_REC_RATE;
+		if (gsc->voice_dec < 1)
+			gsc->voice_dec = 1;
+		while (gsc->sender.samplerate / gsc->voice_dec > 32000)
+			gsc->voice_dec++;
+		gsc->voice_rec_rate = gsc->sender.samplerate / gsc->voice_dec;
+		gsc->voice_dec_phase = 0;
+		iir_butterworth_highpass_init(gsc->voice_rx_hp, VOICE_HIGHPASS, gsc->sender.samplerate, 2);
+		iir_butterworth_lowpass_init(gsc->voice_rx_lp, VOICE_LOWPASS, gsc->sender.samplerate, VOICE_LP_ORDER);
 		gsc->voice_rec_hold_len = 0;
-		rc = wave_create_record(&gsc->voice_rec, gsc->voice_filename, GSC_VOICE_REC_RATE, 1, gsc->fsk_deviation);
+		rc = wave_create_record(&gsc->voice_rec, gsc->voice_filename, gsc->voice_rec_rate, 1, gsc->fsk_deviation);
 		if (rc < 0) {
 			LOGP_CHAN(DDSP, LOGL_ERROR, "Failed to create voice recording '%s'.\n", gsc->voice_filename);
 			gsc->voice_recording = 0;
 			gsc->voice_filename[0] = '\0';
 		} else {
-			init_samplerate(&gsc->voice_downsample, GSC_VOICE_REC_RATE, (double)gsc->sender.samplerate, VOICE_BANDWIDTH);
 			gsc->voice_recording = 1;
 			LOGP_CHAN(DDSP, LOGL_INFO, "Voice recording opened: '%s' (waiting 2 sec alert).\n", gsc->voice_filename);
 		}
@@ -1249,15 +1265,24 @@ void sender_receive(sender_t *sender, sample_t *samples, int length, double __at
 				LOGP_CHAN(DDSP, LOGL_INFO, "Voice alert wait complete, recording started for '%s'.\n", gsc->voice_address);
 		}
 
-		/* Write samples to WAV file (skip alert portion, downsample to 22050 Hz) */
-		if (gsc->voice_alert_wait == 0 && gsc->voice_recording && rec_offset < length) {
-			int in_count = length - rec_offset;
-			sample_t downbuf[in_count];
+		/* Voice band filters from the voice page on (settled when the
+		 * recording starts), decimated into the WAV file after the alert */
+		if (gsc->voice_recording) {
+			sample_t buf[length];
+			int i, n = 0;
 
-			memcpy(downbuf, samples + rec_offset, in_count * sizeof(sample_t));
-			int out_count = samplerate_downsample(&gsc->voice_downsample, downbuf, in_count);
-
-			voice_rec_write(gsc, downbuf, out_count);
+			memcpy(buf, samples, length * sizeof(sample_t));
+			iir_butterworth_process(gsc->voice_rx_hp, 2, buf, length);
+			iir_butterworth_process(gsc->voice_rx_lp, VOICE_LP_ORDER, buf, length);
+			if (gsc->voice_alert_wait == 0) {
+				for (i = rec_offset; i < length; i++) {
+					if (gsc->voice_dec_phase-- == 0) {
+						gsc->voice_dec_phase = gsc->voice_dec - 1;
+						buf[n++] = buf[i];
+					}
+				}
+				voice_rec_write(gsc, buf, n);
+			}
 		}
 
 		/* Voice timeout: decrement by buffer length */

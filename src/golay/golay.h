@@ -2,6 +2,7 @@
 #include "../libmobile/sender.h"
 #include "../libmobile/afc.h"
 #include "../libfsk/fsk_nrz.h"
+#include "../libfilter/iir_filter.h"
 #include "../libpagercharset/pager_charset.h"
 
 /* Codepage of the alphanumeric messages (--charset) */
@@ -45,8 +46,8 @@ enum rx_state {
 /* Voice recording: its rate and the samples held back before the file, so
  * the turn-off word or a new preamble that ends the voice is not recorded
  * (detected about 0.25 s after it began) */
-#define GSC_VOICE_REC_RATE	22050
-#define GSC_VOICE_HOLD		(GSC_VOICE_REC_RATE * 3 / 10)
+#define GSC_VOICE_REC_RATE	16000	/* about: the DSP rate divided by an integer */
+#define GSC_VOICE_HOLD		(32000 * 3 / 10)	/* 0.3 s at up to 32 kHz */
 
 #define GSC_NBS_LOCK_BITS	80	/* bits the pattern locks on */
 #define GSC_NBS_LOCK_MISSES	10	/* bits off the pattern allowed in them: 2 bit errors */
@@ -244,7 +245,11 @@ typedef struct gsc {
 	int			voice_preamble_index;	/* preamble of the voice page (for interleaved addresses) */
 	char			voice_address[9];	/* address of current voice message */
 	char			voice_filename[512];	/* path of current voice WAV file */
-	samplerate_t		voice_downsample;	/* resampler: DSP rate -> 8000 Hz */
+	iir_filter_t		voice_rx_hp[1];		/* voice RX: high-pass (and DC block), Butterworth order 2 */
+	iir_filter_t		voice_rx_lp[4];		/* voice RX: low-pass, Butterworth order 8 */
+	int			voice_rec_rate;		/* recording rate: DSP rate / voice_dec */
+	int			voice_dec;		/* decimation factor */
+	int			voice_dec_phase;	/* samples until the next one kept */
 
 	/* --- Scheduler --- */
 	gsc_msg_t		*priority_list;		/* priority queue head (FIFO order) */
