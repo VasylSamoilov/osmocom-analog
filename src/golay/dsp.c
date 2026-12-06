@@ -43,6 +43,10 @@
 /* Recording starts this much (s) before the 2 s alert time ends: the voice
  * start is never cut, the carrier before it is quiet */
 #define VOICE_EARLY	0.06	/* measured late by up to 51 ms without it */
+/* Recorded (s) of the signal that ends the voice when it is detected:
+ * dropped from the recording */
+#define VOICE_DROP_TURNOFF	0.20
+#define VOICE_DROP_PREAMBLE	0.30
 
 /* The polarity of the message sent (it may differ from the instance's); the
  * level on the air stays, the next bit starts from it */
@@ -274,6 +278,63 @@ static void golay_afc_preamble(gsc_t *gsc, uint16_t value, int inverted)
 	afc_measured(&gsc->afc, dc);
 }
 
+/* Record voice samples: they reach the file GSC_VOICE_HOLD samples later */
+static void voice_rec_write(gsc_t *gsc, sample_t *s, int n)
+{
+	int over = gsc->voice_rec_hold_len + n - GSC_VOICE_HOLD;
+
+	if (over > 0) {
+		int from_hold = (over < gsc->voice_rec_hold_len) ? over : gsc->voice_rec_hold_len;
+
+		if (from_hold) {
+			sample_t *p[1] = { gsc->voice_rec_hold };
+
+			wave_write(&gsc->voice_rec, p, from_hold);
+			memmove(gsc->voice_rec_hold, gsc->voice_rec_hold + from_hold, (gsc->voice_rec_hold_len - from_hold) * sizeof(sample_t));
+			gsc->voice_rec_hold_len -= from_hold;
+		}
+		if (over > from_hold) {
+			sample_t *p[1] = { s };
+
+			wave_write(&gsc->voice_rec, p, over - from_hold);
+			s += over - from_hold;
+			n -= over - from_hold;
+		}
+	}
+	memcpy(gsc->voice_rec_hold + gsc->voice_rec_hold_len, s, n * sizeof(sample_t));
+	gsc->voice_rec_hold_len += n;
+}
+
+/* Close the voice recording: the last drop seconds held back are not
+ * written (the signal that ended the voice), the rest fades out in 10 ms.
+ * Returns the recorded duration. */
+static double voice_rec_close(gsc_t *gsc, double drop)
+{
+	int keep = gsc->voice_rec_hold_len - (int)(drop * GSC_VOICE_REC_RATE);
+	double dur;
+
+	if (keep < 0)
+		keep = 0;
+	if (drop > 0.0) {
+		int f = GSC_VOICE_REC_RATE / 100, i;
+
+		if (f > keep)
+			f = keep;
+		for (i = 0; i < f; i++)
+			gsc->voice_rec_hold[keep - f + i] *= (double)(f - i) / (double)f;
+	}
+	if (keep) {
+		sample_t *p[1] = { gsc->voice_rec_hold };
+
+		wave_write(&gsc->voice_rec, p, keep);
+	}
+	gsc->voice_rec_hold_len = 0;
+	dur =(gsc->voice_rec.samplerate > 0) ? (double)gsc->voice_rec.written / gsc->voice_rec.samplerate : 0.0;
+	wave_destroy_record(&gsc->voice_rec);
+	gsc->voice_recording = 0;
+	return dur;
+}
+
 static void rx_reset_idle(gsc_t *gsc)
 {
 	/* the AFC's reception ends (confirmed by a message or two fits) */
@@ -287,9 +348,8 @@ static void rx_reset_idle(gsc_t *gsc)
 	/* Stop any in-progress voice recording */
 	if (gsc->voice_recording) {
 		{
-			double dur = (gsc->voice_rec.samplerate > 0) ? (double)gsc->voice_rec.written / gsc->voice_rec.samplerate : 0.0;
-			wave_destroy_record(&gsc->voice_rec);
-			gsc->voice_recording = 0;
+			double dur = voice_rec_close(gsc, 0.0);
+
 			LOGP_CHAN(DDSP, LOGL_NOTICE, "Voice page ended for address '%s' (%.1fs), saved: %s\n",
 				gsc->voice_address, dur, gsc->voice_filename);
 		}
@@ -494,13 +554,14 @@ static void rx_enter_voice(gsc_t *gsc, const gsc_rx_msg_t *msg)
 				gsc->voice_dir, (long)time(NULL), digits);
 		}
 
-		rc = wave_create_record(&gsc->voice_rec, gsc->voice_filename, 22050, 1, gsc->fsk_deviation);
+		gsc->voice_rec_hold_len = 0;
+		rc = wave_create_record(&gsc->voice_rec, gsc->voice_filename, GSC_VOICE_REC_RATE, 1, gsc->fsk_deviation);
 		if (rc < 0) {
 			LOGP_CHAN(DDSP, LOGL_ERROR, "Failed to create voice recording '%s'.\n", gsc->voice_filename);
 			gsc->voice_recording = 0;
 			gsc->voice_filename[0] = '\0';
 		} else {
-			init_samplerate(&gsc->voice_downsample, 22050, (double)gsc->sender.samplerate, VOICE_BANDWIDTH);
+			init_samplerate(&gsc->voice_downsample, GSC_VOICE_REC_RATE, (double)gsc->sender.samplerate, VOICE_BANDWIDTH);
 			gsc->voice_recording = 1;
 			LOGP_CHAN(DDSP, LOGL_INFO, "Voice recording opened: '%s' (waiting 2 sec alert).\n", gsc->voice_filename);
 		}
@@ -792,9 +853,9 @@ static void fsk_receive_bit(gsc_t *gsc, uint8_t bit)
 
 				/* Stop recording */
 				if (gsc->voice_recording) {
-					double dur = (gsc->voice_rec.samplerate > 0) ? (double)gsc->voice_rec.written / gsc->voice_rec.samplerate : 0.0;
-					wave_destroy_record(&gsc->voice_rec);
-					gsc->voice_recording = 0;
+					/* the comma and 3 preamble words: 166 bits, 0.28 s */
+					double dur = voice_rec_close(gsc, VOICE_DROP_PREAMBLE + (double)gsc->rx_block_left / gsc->sender.samplerate);
+
 					LOGP_CHAN(DDSP, LOGL_NOTICE, "Voice page ended by a new transmission for address '%s' (%.1fs), saved: %s\n", gsc->voice_address, dur, gsc->voice_filename);
 				} else {
 					LOGP_CHAN(DDSP, LOGL_NOTICE, "Voice page ended by a new transmission for address '%s' (not recorded).\n", gsc->voice_address);
@@ -864,9 +925,9 @@ static void fsk_receive_bit(gsc_t *gsc, uint8_t bit)
 				/* Activation code again = turn-off word, end of the voice message */
 				LOGP_CHAN(DDSP, LOGL_INFO, "RX: turn-off word (activation code) detected during voice, stopping recording.\n");
 				if (gsc->voice_recording) {
-					double dur = (gsc->voice_rec.samplerate > 0) ? (double)gsc->voice_rec.written / gsc->voice_rec.samplerate : 0.0;
-					wave_destroy_record(&gsc->voice_rec);
-					gsc->voice_recording = 0;
+					/* the turn-off word: 121 bits, 0.2 s, and the detection */
+					double dur = voice_rec_close(gsc, VOICE_DROP_TURNOFF + (double)gsc->rx_block_left / gsc->sender.samplerate);
+
 					LOGP_CHAN(DDSP, LOGL_NOTICE, "Voice page ended by the turn-off word for address '%s' (%.1fs), saved: %s\n", gsc->voice_address, dur, gsc->voice_filename);
 				} else {
 					LOGP_CHAN(DDSP, LOGL_NOTICE, "Voice page ended by the turn-off word for address '%s' (not recorded).\n", gsc->voice_address);
@@ -1195,8 +1256,8 @@ void sender_receive(sender_t *sender, sample_t *samples, int length, double __at
 
 			memcpy(downbuf, samples + rec_offset, in_count * sizeof(sample_t));
 			int out_count = samplerate_downsample(&gsc->voice_downsample, downbuf, in_count);
-			sample_t *rec_samples[1] = { downbuf };
-			wave_write(&gsc->voice_rec, rec_samples, out_count);
+
+			voice_rec_write(gsc, downbuf, out_count);
 		}
 
 		/* Voice timeout: decrement by buffer length */
@@ -1255,6 +1316,8 @@ void sender_receive(sender_t *sender, sample_t *samples, int length, double __at
 		if (gsc->rx_sym_pending && gsc->fsk_rx_phase >= 0.5 && gsc->fsk_rx_phase < 1.0) {
 			gsc->rx_sym_pending = 0;
 			gsc->rx_cur_mag = (gsc->rx_sym_n > 0) ? fabs(gsc->rx_sym_sum / gsc->rx_sym_n) : 0.0;
+			/* the block's samples after this bit, already recorded */
+			gsc->rx_block_left = length - 1 - i;
 			fsk_receive_bit(gsc, (gsc->rx_sym_sum > 0.0) ? 1 : 0);
 			gsc->rx_sym_sum = 0.0;
 			gsc->rx_sym_n = 0;
