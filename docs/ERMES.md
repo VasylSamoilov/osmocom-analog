@@ -4,7 +4,7 @@
 system information with the time and date, individual pages (tone, numeric,
 alphanumeric), group calls, message numbers, urgent pages, alert types,
 priorities, retransmission and long messages over several batches. One or
-more channels (`-k`) form one network with one queue. Every channel also
+more channels (`-k`) form one network with one queue. With `-R` a channel
 receives and decodes what is on its frequency ("Receiving").
 
 Status: tested on air with an edition 1 pager, the NEC PA3E6-1A (2026-11-28).
@@ -982,9 +982,11 @@ x^20 + x^3 + 1 from all ones (maximal length: the test checks its period
 
 ## Receiving
 
-Every channel also receives: what the SDR hears on its frequency (our own
-transmission, or another network) is decoded and logged. It is a monitor,
-not a pager: every batch and every message, whatever its address.
+With `-R` every channel receives: what the SDR hears on its frequency (our
+own transmission, or another network) is decoded and logged. It is a monitor,
+not a pager: every batch and every message, whatever its address. `-T`
+transmits; neither gives the transmitter only, `-T -R` both (loopback: both);
+`-R` alone takes no pages.
 
 ```
 (chan 9) Received in batch A: message to 0x318E40 number 7, alpha "R1 receiver check one", not urgent, alert 0; complete

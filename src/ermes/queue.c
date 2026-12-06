@@ -479,6 +479,10 @@ int ermes_queue_page(ermes_queue_t *queue, uint32_t local_address, const ermes_p
 		LOGP(DERMES, LOGL_ERROR, "Test signal mode (--test-signal): no pages.\n");
 		return -1;
 	}
+	if (!ermes_tx) {
+		LOGP(DERMES, LOGL_ERROR, "Receiver only (-R without -T): no pages.\n");
+		return -1;
+	}
 	m = new_msg(local_address, opts, text);
 	if (!m)
 		return -1;
@@ -574,6 +578,10 @@ int ermes_queue_group(ermes_queue_t *queue, const uint32_t *members, int num, co
 
 	if (ermes_test_signal) {
 		LOGP(DERMES, LOGL_ERROR, "Test signal mode (--test-signal): no pages.\n");
+		return -1;
+	}
+	if (!ermes_tx) {
+		LOGP(DERMES, LOGL_ERROR, "Receiver only (-R without -T): no pages.\n");
 		return -1;
 	}
 	if (num < 1 || num > ERMES_GROUP_MAX_MEMBERS) {

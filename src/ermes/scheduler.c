@@ -48,6 +48,7 @@ int ermes_long_exclusive = 0;
 double ermes_lastnum_interval = ERMES_LASTNUM_INTERVAL_S;
 double ermes_lastnum_ttl = ERMES_LASTNUM_TTL_S;
 const struct ermes_test_signal *ermes_test_signal = NULL;
+int ermes_tx = 1;
 
 void (*ermes_trace_batch)(const ermes_t *ermes, const ermes_batch_time_t *t, const ermes_page_t *pages,
 			  ermes_msg_t *const *msgs, const int *slot, int n, int ngroup, const ermes_page_t *fill,

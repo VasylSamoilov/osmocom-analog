@@ -1053,7 +1053,7 @@ Work files: `~/.cache/sdrangel-rp-ermes/rtl/` (`gsmgrid.py`, `tone169.py`, `tone
 
   - The same within the run-to-run noise. Overflows logged: none in either.
   - The GSM CPU saving is partly the rate: the RTL driver's list has the exact 0.96 MS/s, which Soapy's list doesn't. At the same 1.92 MS/s (LTE) the CPU is the same. The decoders dominate there.
-- **Split pair** `ermes -k 9 --sdr-tx-uhd --sdr-rx-rtl --sdr-samplerate 960000` (`rtl/ermes_split.log`, 40 s):
+- **Split pair** `ermes -k 9 --sdr-tx-uhd --sdr-rx-rtl --sdr-samplerate 960000` (`rtl/ermes_split.log`, 40 s; today it needs `-T -R` to receive as then):
   - the B210 sent into its loopback, the V4 received by antenna;
   - 46 batches received, 0 codewords in error, no overflow;
   - the main loop's longest pass 3.6 ms.
