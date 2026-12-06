@@ -630,6 +630,9 @@ typedef struct flex {
 		int64_t		pll_phase;		/* phase accumulator */
 		int		pll_locked;		/* 1 = locked to signal */
 		double		pll_zero;		/* DC offset estimate */
+		int		dc_held;		/* pll_zero is sync 1's fit: held to the frame end */
+		double		dc_dev;			/* sync 1's fitted deviation (guard of the refits) */
+		uint32_t	fiw_corrected;		/* the FIW as BCH corrected it (DC refit) */
 		/* AFC (as SDRangel's radio paging demodulator): the levels are
 		 * fitted by least squares to the known sync 1 (A, B, inv.A, 80
 		 * symbols); the carrier offset found moves the channel's
