@@ -1349,8 +1349,75 @@ static uint32_t read_dup_golay(const uint8_t *bits, int *pos)
  *   pos   - pointer to current read position; advanced by 120 on return
  *   bch   - output array of 8 reconstructed 15-bit BCH codewords
  */
+/* the reliabilities of the buffer being decoded (gsc_soft_bits()) */
+static const uint8_t *soft_base;
+static const float *soft_mag;
+static int soft_len;
+
+void gsc_soft_bits(const uint8_t *base, const float *mag, int len)
+{
+	soft_base = base;
+	soft_mag = mag;
+	soft_len = len;
+}
+
+/* Chase decoding of a BCH(15,7) word that hard decoding cannot correct:
+ * flip each combination of its 3 least reliable bits; of the variants the
+ * decoder then corrects, take the one changing the least reliability in
+ * all (flipped + corrected bits). Returns the word to hand on (unchanged
+ * if none). */
+#define BCH_CHASE_BITS	3
+static uint16_t bch_chase(uint16_t cw, const float rel[15])
+{
+	int lrb[BCH_CHASE_BITS], i, j, t;
+	uint16_t best = cw;
+	double best_cost = 1e30;
+
+	if (bch_syndrome[bch_syndrome_calc(cw)] != 0xFFFF)
+		return cw;	/* hard decoding corrects it */
+	/* the least reliable bits */
+	for (i = 0; i < BCH_CHASE_BITS; i++) {
+		int m = -1;
+
+		for (j = 0; j < 15; j++) {
+			int used = 0;
+
+			for (t = 0; t < i; t++)
+				if (lrb[t] == j)
+					used = 1;
+			if (!used && (m < 0 || rel[j] < rel[m]))
+				m = j;
+		}
+		lrb[i] = m;
+	}
+	for (t = 1; t < (1 << BCH_CHASE_BITS); t++) {
+		uint16_t flip = 0, err, word;
+		double cost = 0.0;
+
+		for (i = 0; i < BCH_CHASE_BITS; i++)
+			if (t & (1 << i))
+				flip |= 1 << lrb[i];
+		word = cw ^ flip;
+		err = bch_syndrome[bch_syndrome_calc(word)];
+		if (err == 0xFFFF)
+			continue;
+		/* the bits changed against the received word */
+		for (j = 0; j < 15; j++)
+			if (((flip ^ err) >> j) & 1)
+				cost += rel[j];
+		if (cost < best_cost) {
+			best_cost = cost;
+			best = word ^ err;
+		}
+	}
+	return best;
+}
+
 static void deinterleave_bch(const uint8_t *bits, int *pos, uint16_t bch[8])
 {
+	float rel[8][15];
+	int soft = (soft_mag && bits + *pos >= soft_base && bits + *pos + 120 <= soft_base + soft_len);
+	long off = soft ? (bits + *pos) - soft_base : 0;
 	int p = *pos;
 	int j, k;
 
@@ -1367,12 +1434,26 @@ static void deinterleave_bch(const uint8_t *bits, int *pos, uint16_t bch[8])
 	for (j = 0; j < bch_codeword_bits; j++) {
 		for (k = 0; k < bch_codewords_per_block; k++) {
 			bch[k] |= (uint16_t)(bits[p] & 1) << j;
+			if (soft)
+				rel[k][j] = soft_mag[off + (p - *pos)];
 			p++;
 		}
 	}
 
 	LOGP(DGOLAY, LOGL_DEBUG, "De-interleaved %d BCH codewords from pos %d (%d bits).\n",
 		bch_codewords_per_block, *pos, bch_codeword_bits * bch_codewords_per_block);
+
+	/* soft: a word hard decoding cannot correct, by its bits' reliabilities */
+	if (soft) {
+		for (k = 0; k < bch_codewords_per_block; k++) {
+			uint16_t w = bch_chase(bch[k], rel[k]);
+
+			if (w != bch[k]) {
+				LOGP(DGOLAY, LOGL_DEBUG, "BCH[%d] soft decoded: 0x%04x -> 0x%04x.\n", k, bch[k], w);
+				bch[k] = w;
+			}
+		}
+	}
 
 	*pos = p;
 }

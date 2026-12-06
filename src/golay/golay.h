@@ -163,6 +163,8 @@ typedef struct gsc {
 
 	/* RX bit buffer (mirrors TX bit buffer) */
 	uint8_t			rx_bit[16384];		/* received bit buffer */
+	float			rx_bit_mag[16384];	/* each bit's reliability (|mean| over the bit) */
+	float			rx_cur_mag;		/* the reliability of the bit being received */
 	int			rx_bit_num;		/* number of bits received */
 	int			rx_bit_index;		/* current decode position */
 
@@ -332,6 +334,9 @@ int decode_bch(uint16_t codeword, uint8_t *data);
 int decode_batch(gsc_t *gsc, gsc_rx_msg_t *msg, int force);
 int gsc_decode_tone_address(const uint8_t *bits, int preamble_idx, gsc_rx_msg_t *msg);
 int gsc_is_message_block(const uint8_t *bits);
+/* the reliabilities of a bit buffer (parallel, same index): BCH blocks read
+ * from inside it are soft decoded (Chase); NULL = none */
+void gsc_soft_bits(const uint8_t *base, const float *mag, int len);
 /* Split bit pairs of a word (46 bits) above which the bits are taken for no word */
 #define GSC_MAX_SPLIT_PAIRS	4
 int gsc_split_pairs(const uint8_t *bits);
