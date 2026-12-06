@@ -16,7 +16,10 @@
  * moves the channel's demodulator (sender_set_rx_trim(): its oscillator and
  * its filter, the "leg") onto the signal. A reception confirmed (two fits or
  * a message) keeps its trim as the hunt centre, else the trim goes back to
- * the hunt centre when it ends; without fits the hunt centre decays to 0
+ * the hunt centre when it ends; two unconfirmed receptions in a row whose
+ * steps go the same way move the hunt centre by the smaller step (not in
+ * SDRangel: far off, one fit per reception is the most there is); without
+ * fits the hunt centre decays to 0
  * (exp(-1/30) a second).
  *
  * Units: a sample value of 1.0 is dev_hz of frequency (the decoders get the
@@ -32,6 +35,7 @@ struct sender;	/* sender.h (no include guard there) */
 #define AFC_HUNT_WINDOW		64	/* symbols of the hunting mean */
 #define AFC_OFFSET_ROOM		2000.0	/* hunting filter: room each side of Carson (Hz, SDRangel's leg offset allowance) */
 #define AFC_NARROW_RESIDUAL	300.0	/* narrow once a fit is this close (Hz) */
+#define AFC_PAIR_SECONDS	30	/* two unconfirmed receptions this close confirm each other */
 
 typedef struct afc {
 	struct sender	*sender;
@@ -43,6 +47,8 @@ typedef struct afc {
 	double		pending;	/* DC change from the next block on (sample units) */
 	int		fits;		/* fits in this reception */
 	int		confirmed;	/* this reception confirmed */
+	double		unconfirmed_step;	/* trim step of the last unconfirmed reception (Hz), 0 = none */
+	int		unconfirmed_age;	/* seconds since */
 	long		samples;	/* samples since the last hunt centre decay */
 	double		last_fit_hz;	/* carrier offset of the last fit (Hz) */
 	double		hist[AFC_HIST];	/* raw symbol values (DC included), oldest first from pos */

@@ -143,12 +143,34 @@ void afc_measured(afc_t *afc, double dc)
 
 void afc_release(afc_t *afc, int decoded)
 {
+	double step;
+
 	if (afc->range <= 0.0 || afc->fits == 0)
 		return;
+	step = afc->trim - afc->hunt_centre;
 	if (afc->fits >= 2 || decoded)
 		afc->confirmed = 1;
-	if (afc->confirmed)
+	if (afc->confirmed) {
 		afc->hunt_centre = afc->trim;
+		afc->unconfirmed_step = 0.0;
+	} else if (afc->unconfirmed_step != 0.0 && step * afc->unconfirmed_step > 0.0) {
+		/* one fit each in two receptions, the same way: as two fits in
+		 * one (far off, the hunting filter cuts the carrier, a pattern
+		 * fits rarely and once per reception); by the smaller step */
+		double s = (fabs(step) < fabs(afc->unconfirmed_step)) ? step : afc->unconfirmed_step;
+
+		LOGP(DDSP, LOGL_INFO, "AFC: two receptions agree (%+.0f Hz, %+.0f Hz), hunt centre %+.0f Hz -> %+.0f Hz.\n",
+		     afc->unconfirmed_step, step, afc->hunt_centre, afc->hunt_centre + s);
+		afc->hunt_centre += s;
+		if (afc->hunt_centre > afc->range)
+			afc->hunt_centre = afc->range;
+		if (afc->hunt_centre < -afc->range)
+			afc->hunt_centre = -afc->range;
+		afc->unconfirmed_step = 0.0;
+	} else if (step != 0.0) {
+		afc->unconfirmed_step = step;
+		afc->unconfirmed_age = 0;
+	}
 	afc->fits = 0;
 	afc_set_trim(afc, afc->hunt_centre);
 	/* hunting wide again */
@@ -183,6 +205,9 @@ double afc_block(afc_t *afc, int length, int samplerate)
 		afc->samples += length;
 		if (afc->samples >= samplerate) {
 			afc->samples -= samplerate;
+			/* an unconfirmed step pairs with one soon after only */
+			if (afc->unconfirmed_step != 0.0 && ++afc->unconfirmed_age > AFC_PAIR_SECONDS)
+				afc->unconfirmed_step = 0.0;
 			if (afc->fits == 0 && afc->hunt_centre != 0.0) {
 				afc->hunt_centre *= 0.967216;	/* exp(-1/30) */
 				if (fabs(afc->hunt_centre) < 10.0)
