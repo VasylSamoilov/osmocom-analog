@@ -300,6 +300,7 @@ typedef struct gsc {
 
 	/* --- Non-battery-saver mode (§2.5) --- */
 	int			nbs;			/* 1 = use 75 Hz preamble, no start code */
+	int			tx_keyed;		/* the transmitter is on (a message follows the last one) */
 
 	/* --- NBS RX state --- */
 	uint32_t		rx_nbs_reg;		/* last bits, newest in bit 0, for the 1,1,0,0 pattern */
