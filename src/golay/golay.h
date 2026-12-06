@@ -257,6 +257,7 @@ typedef struct gsc {
 
 	/* --- Message expiry --- */
 	int			expiry_seconds;		/* configurable expiry timeout (default 300) */
+	double			interleave_after;	/* queue wait (s) before a tone-only page goes in a voice alert */
 
 	/* --- RX batch mode disambiguation --- */
 	int			rx_batch_candidate;	/* 1 = inverted preamble seen, awaiting start code check */
