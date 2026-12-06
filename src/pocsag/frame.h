@@ -5,5 +5,5 @@ int pocsag_bch_correct(uint32_t *word, uint32_t *corrections_out);
 int64_t get_codeword(pocsag_t *pocsag);
 void put_codeword(pocsag_t *pocsag, uint32_t word, int8_t slot, int8_t subslot);
 void put_codeword_lost(pocsag_t *pocsag, uint32_t word, int8_t slot, int8_t subslot);
-void put_rx_end(pocsag_t *pocsag);
+void put_rx_end(pocsag_t *pocsag, int whole);
 

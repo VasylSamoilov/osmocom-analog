@@ -257,7 +257,7 @@ static void dsp_rx_afc_release(pocsag_t *pocsag)
 	 * (its batch ended without idle or address) is complete: it confirms
 	 * this reception, not the next one */
 	rx_batch_flush(pocsag, 0);
-	put_rx_end(pocsag);
+	put_rx_end(pocsag, pocsag->rx_batch_whole);
 	afc_release(&pocsag->afc, pocsag->afc_decoded);
 	pocsag->afc_decoded = 0;
 }
@@ -427,6 +427,7 @@ static void rx_batch_start(pocsag_t *pocsag, const struct pocsag_preamble_track 
 	pocsag->rx_batch_number = 0;
 	pocsag->rx_batch_confirmed = 0;
 	pocsag->rx_batch_missed = 0;
+	pocsag->rx_batch_whole = 0;
 	pocsag->rx_batch_preamble = rx_preamble_before(preamble);
 }
 
@@ -465,6 +466,7 @@ static int rx_batch_flush(pocsag_t *pocsag, int confirmed)
 		pocsag->rx_batch_number++;
 		pocsag->rx_batch_confirmed = 1;
 		pocsag->rx_batch_missed = 0;
+		pocsag->rx_batch_whole = (received == 16);
 		return 1;
 	}
 
@@ -500,7 +502,8 @@ static int rx_batch_flush(pocsag_t *pocsag, int confirmed)
 	if (cut > 0)
 		pocsag->rx_batch_number++;
 	pocsag->rx_batch_confirmed = 0;
-	return cut == 16;
+	pocsag->rx_batch_whole = (cut == 16);
+	return pocsag->rx_batch_whole;
 }
 
 /* The sync codeword at the expected position after a batch with up to
@@ -529,7 +532,7 @@ void dsp_rx_end(pocsag_t *pocsag)
 	if (!pocsag->rx)
 		return;
 	rx_batch_flush(pocsag, 0);
-	put_rx_end(pocsag);
+	put_rx_end(pocsag, pocsag->rx_batch_whole);
 }
 
 static void fsk_block_decode(pocsag_t *pocsag, uint8_t bit)

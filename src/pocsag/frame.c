@@ -1499,7 +1499,11 @@ int64_t get_codeword(pocsag_t *pocsag)
 	return word;
 }
 
-static void done_rx_msg(pocsag_t *pocsag)
+/* end: how the message ended (SDRangel's end reasons): "idle" or "address"
+ * (the codeword after it), "uncorrectable" or "noise" (a codeword not
+ * decoded), "batch" (the transmission ended at the end of a whole batch),
+ * "cut" (the signal ended in the batch), "too long" */
+static void done_rx_msg(pocsag_t *pocsag, const char *end)
 {
 	const char *text;
 	int sa, sn, ss;
@@ -1528,13 +1532,13 @@ static void done_rx_msg(pocsag_t *pocsag)
 	/* Log message header with correction stats and BER */
 	LOGP_CHAN(DPOCSAG, LOGL_INFO, "Received message from RIC '%d' / function '%s' / type '%s'"
 		  " / %d baud / %s polarity"
-		  " (%d codewords, %d corrected, %d uncorrectable, BER %.1e)\n",
+		  " (%d codewords, %d corrected, %d uncorrectable, BER %.1e, end %s)\n",
 		  pocsag->rx_msg_ric, pocsag_function_name[pocsag->rx_msg_function],
 		  pocsag_msg_type_name(pocsag->rx_msg_type),
 		  pocsag->rx_baud_locked,
 		  (pocsag->rx_polarity_locked < 0) ? "normal" : "inverted",
 		  pocsag->rx_msg_codewords, pocsag->rx_msg_corrected,
-		  pocsag->rx_msg_uncorrectable, ber);
+		  pocsag->rx_msg_uncorrectable, ber, end);
 
 	if (pocsag->rx_msg_type == POCSAG_MSG_TYPE_TONE) {
 		pocsag->afc_decoded = 1;	/* confirms the AFC's reception */
@@ -1787,10 +1791,11 @@ static void done_rx_msg(pocsag_t *pocsag)
 	}
 }
 
-/* the transmission ended: a message still open is complete */
-void put_rx_end(pocsag_t *pocsag)
+/* the transmission ended: a message still open is complete; whole: the
+ * last batch was taken to its end */
+void put_rx_end(pocsag_t *pocsag, int whole)
 {
-	done_rx_msg(pocsag);
+	done_rx_msg(pocsag, whole ? "batch" : "cut");
 }
 
 static void put_codeword_rx(pocsag_t *pocsag, uint32_t word, int8_t slot, int8_t subslot, int lost);
@@ -1812,6 +1817,7 @@ static void put_codeword_rx(pocsag_t *pocsag, uint32_t word, int8_t slot, int8_t
 	int rc;
 	uint32_t corrections = 0;
 	int error_bits;
+	const char *bad = lost ? "noise" : "uncorrectable";
 
 	if (slot < 0 && word == CODEWORD_SYNC) {
 		LOGP_CHAN(DPOCSAG, LOGL_DEBUG, "Received 32 bits of sync pattern 0x%08x.\n", CODEWORD_SYNC);
@@ -1858,7 +1864,7 @@ static void put_codeword_rx(pocsag_t *pocsag, uint32_t word, int8_t slot, int8_t
 		if (pocsag->rx_msg_valid) {
 			if (pocsag->rx_msg_codewords >= RX_MSG_MAX_CODEWORDS) {
 				LOGP_CHAN(DPOCSAG, LOGL_NOTICE, "Message exceeded %d codewords, truncating.\n", RX_MSG_MAX_CODEWORDS);
-				done_rx_msg(pocsag);
+				done_rx_msg(pocsag, "too long");
 				return;
 			}
 			pocsag->rx_msg_codewords++;
@@ -1875,18 +1881,18 @@ static void put_codeword_rx(pocsag_t *pocsag, uint32_t word, int8_t slot, int8_t
 			decode_numeric(pocsag, word, all_data_bits);
 			store_raw_bits(pocsag, word);
 		}
-		done_rx_msg(pocsag);
+		done_rx_msg(pocsag, bad);
 		return;
 	}
 
 	if (word == CODEWORD_IDLE) {
-		done_rx_msg(pocsag);
+		done_rx_msg(pocsag, "idle");
 		return;
 	}
 
 	if (!(word & 0x80000000)) {
 		/* Address codeword - start of new message */
-		done_rx_msg(pocsag);
+		done_rx_msg(pocsag, "address");
 		pocsag->rx_msg_valid = 1;
 		decode_address(word, slot, &pocsag->rx_msg_ric, &pocsag->rx_msg_function);
 		pocsag->rx_msg_data_length = 0;
@@ -1908,7 +1914,7 @@ static void put_codeword_rx(pocsag_t *pocsag, uint32_t word, int8_t slot, int8_t
 			return;
 		if (pocsag->rx_msg_codewords >= RX_MSG_MAX_CODEWORDS) {
 			LOGP_CHAN(DPOCSAG, LOGL_NOTICE, "Message exceeded %d codewords, truncating.\n", RX_MSG_MAX_CODEWORDS);
-			done_rx_msg(pocsag);
+			done_rx_msg(pocsag, "too long");
 			return;
 		}
 		pocsag->rx_msg_codewords++;
