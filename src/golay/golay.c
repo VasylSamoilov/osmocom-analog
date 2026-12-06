@@ -3325,8 +3325,10 @@ static int queue_batch_nbs(gsc_t *gsc, const char *address, enum gsc_msg_type ty
 	case TYPE_ALPHA:
 		LOGP(DGOLAY, LOGL_DEBUG, "Encoding %d alphanumeric digits.\n", (int)strlen(message));
 		for (i = 0; i == 0 || *message; i++) {
-			if (i == MAX_ADB)
+			if (i == MAX_ADB) {
 				LOGP(DGOLAY, LOGL_NOTICE, "Message overflows %d characters, cropping.\n", MAX_ADB * 8);
+				break;
+			}
 			for (j = 0; *message && j < 8; j++)
 				msg[j] = encode_alpha(*message++);
 			while (j < 8)
@@ -3337,7 +3339,7 @@ static int queue_batch_nbs(gsc_t *gsc, const char *address, enum gsc_msg_type ty
 			bch[3] = calc_bch(((msg[3] >> 3) | (msg[4] << 3)) & 0x7f);
 			bch[4] = calc_bch(((msg[4] >> 4) | (msg[5] << 2)) & 0x7f);
 			bch[5] = calc_bch(((msg[5] >> 5) | (msg[6] << 1)) & 0x7f);
-			contbit = (*message && i < MAX_ADB) ? 1 : 0;
+			contbit = (*message && i + 1 < MAX_ADB) ? 1 : 0;
 			bch[6] = calc_bch((contbit << 6) | msg[7]);
 			checksum = bch[0] + bch[1] + bch[2] + bch[3] + bch[4] + bch[5] + bch[6];
 			bch[7] = calc_bch(checksum & 0x7f);
@@ -3351,8 +3353,10 @@ static int queue_batch_nbs(gsc_t *gsc, const char *address, enum gsc_msg_type ty
 		LOGP(DGOLAY, LOGL_DEBUG, "Encoding %d numeric digits.\n", (int)strlen(message));
 		shifted = 0;
 		for (i = 0; i == 0 || *message; i++) {
-			if (i == MAX_NDB)
+			if (i == MAX_NDB) {
 				LOGP(DGOLAY, LOGL_NOTICE, "Message overflows %d characters, cropping.\n", MAX_NDB * 12);
+				break;
+			}
 			for (j = 0; *message && j < 12; j++) {
 				if (shifted) {
 					digit = shifted & 0xf;
@@ -3375,7 +3379,7 @@ static int queue_batch_nbs(gsc_t *gsc, const char *address, enum gsc_msg_type ty
 			bch[3] = calc_bch(((msg[5] >> 1) | (msg[6] << 3)) & 0x7f);
 			bch[4] = calc_bch((msg[7] | (msg[8] << 4)) & 0x7f);
 			bch[5] = calc_bch(((msg[8] >> 3) | (msg[9] << 1) | (msg[10] << 5)) & 0x7f);
-			contbit = (*message && i < MAX_NDB) ? 1 : 0;
+			contbit = (*message && i + 1 < MAX_NDB) ? 1 : 0;
 			bch[6] = calc_bch((contbit << 6) | (msg[10] >> 2) | (msg[11] << 2));
 			checksum = bch[0] + bch[1] + bch[2] + bch[3] + bch[4] + bch[5] + bch[6];
 			bch[7] = calc_bch(checksum & 0x7f);
@@ -3498,6 +3502,7 @@ static int queue_batch(gsc_t *gsc, const char *address, enum gsc_msg_type type, 
 		for (i = 0; i == 0 || *message; i++) {
 			if (i == MAX_ADB) {
 				LOGP(DGOLAY, LOGL_NOTICE, "Message overflows %d characters, cropping message.\n", MAX_ADB * 8);
+				break;
 			}
 			for (j = 0; *message && j < 8; j++) {
 				msg[j] = encode_alpha(*message++);
@@ -3512,7 +3517,7 @@ static int queue_batch(gsc_t *gsc, const char *address, enum gsc_msg_type type, 
 			bch[3] = calc_bch(((msg[3] >> 3) | (msg[4] << 3)) & 0x7f);
 			bch[4] = calc_bch(((msg[4] >> 4) | (msg[5] << 2)) & 0x7f);
 			bch[5] = calc_bch(((msg[5] >> 5) | (msg[6] << 1)) & 0x7f);
-			if (*message && i < MAX_ADB)
+			if (*message && i + 1 < MAX_ADB)
 				contbit = 1;
 			else
 				contbit = 0;
@@ -3535,6 +3540,7 @@ static int queue_batch(gsc_t *gsc, const char *address, enum gsc_msg_type type, 
 		for (i = 0; i == 0 || *message; i++) {
 			if (i == MAX_NDB) {
 				LOGP(DGOLAY, LOGL_NOTICE, "Message overflows %d characters, cropping message.\n", MAX_NDB * 12);
+				break;
 			}
 			for (j = 0; *message && j < 12; j++) {
 				/* get next digit or shifted digit */
@@ -3562,7 +3568,7 @@ static int queue_batch(gsc_t *gsc, const char *address, enum gsc_msg_type type, 
 			bch[3] = calc_bch(((msg[5] >> 1) | (msg[6] << 3)) & 0x7f);
 			bch[4] = calc_bch((msg[7] | (msg[8] << 4)) & 0x7f);
 			bch[5] = calc_bch(((msg[8] >> 3) | (msg[9] << 1) | (msg[10] << 5)) & 0x7f);
-			if (*message && i < MAX_NDB)
+			if (*message && i + 1 < MAX_NDB)
 				contbit = 1;
 			else
 				contbit = 0;
@@ -3850,6 +3856,7 @@ static int queue_batch_group(gsc_t *gsc, gsc_msg_t *msgs, int count)
 			for (i = 0; i == 0 || *message; i++) {
 				if (i == MAX_ADB) {
 					LOGP(DGOLAY, LOGL_NOTICE, "Message overflows %d characters, cropping message.\n", MAX_ADB * 8);
+					break;
 				}
 				for (j = 0; *message && j < 8; j++) {
 					msg[j] = encode_alpha(*message++);
@@ -3862,7 +3869,7 @@ static int queue_batch_group(gsc_t *gsc, gsc_msg_t *msgs, int count)
 				bch[3] = calc_bch(((msg[3] >> 3) | (msg[4] << 3)) & 0x7f);
 				bch[4] = calc_bch(((msg[4] >> 4) | (msg[5] << 2)) & 0x7f);
 				bch[5] = calc_bch(((msg[5] >> 5) | (msg[6] << 1)) & 0x7f);
-				if (*message && i < MAX_ADB)
+				if (*message && i + 1 < MAX_ADB)
 					contbit = 1;
 				else
 					contbit = 0;
@@ -3885,6 +3892,7 @@ static int queue_batch_group(gsc_t *gsc, gsc_msg_t *msgs, int count)
 			for (i = 0; i == 0 || *message; i++) {
 				if (i == MAX_NDB) {
 					LOGP(DGOLAY, LOGL_NOTICE, "Message overflows %d characters, cropping message.\n", MAX_NDB * 12);
+					break;
 				}
 				for (j = 0; *message && j < 12; j++) {
 					if (shifted) {
@@ -3908,7 +3916,7 @@ static int queue_batch_group(gsc_t *gsc, gsc_msg_t *msgs, int count)
 				bch[3] = calc_bch(((msg[5] >> 1) | (msg[6] << 3)) & 0x7f);
 				bch[4] = calc_bch((msg[7] | (msg[8] << 4)) & 0x7f);
 				bch[5] = calc_bch(((msg[8] >> 3) | (msg[9] << 1) | (msg[10] << 5)) & 0x7f);
-				if (*message && i < MAX_NDB)
+				if (*message && i + 1 < MAX_NDB)
 					contbit = 1;
 				else
 					contbit = 0;
