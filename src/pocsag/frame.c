@@ -55,6 +55,8 @@
 #define CODEWORD_SYNC		0x7cd215d8
 #define CODEWORD_IDLE		0x7a89c197
 #define IDLE_BATCHES		2
+/* bits corrected an address codeword is taken with (see put_codeword_rx()) */
+#define RX_ADDRESS_MAX_CORRECTED 1
 
 /* Initial and growth size for dynamic rx message buffers */
 #define RX_BUF_INIT		256
@@ -1828,6 +1830,15 @@ static void put_codeword_rx(pocsag_t *pocsag, uint32_t word, int8_t slot, int8_t
 	rc = debug_word(&word, slot, &corrections);
 	if (lost) {
 		LOGP_CHAN(DPOCSAG, LOGL_DEBUG, "Codeword 0x%08x taken as noise (lost).\n", word);
+		rc = -1;
+	}
+	/* An address codeword is taken with at most RX_ADDRESS_MAX_CORRECTED
+	 * bits corrected (the pager designer's option, POCSAG Recommendation
+	 * Note 4): a codeword received with 3 or more bit errors is corrected
+	 * to some other codeword, an address half of the time (a false call);
+	 * data codewords keep the code's 2 */
+	if (rc > RX_ADDRESS_MAX_CORRECTED && !(word & 0x80000000) && word != CODEWORD_IDLE) {
+		LOGP_CHAN(DPOCSAG, LOGL_DEBUG, "Address codeword 0x%08x needed %d corrections, not taken.\n", word, rc);
 		rc = -1;
 	}
 
