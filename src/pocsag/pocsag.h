@@ -203,6 +203,7 @@ typedef struct pocsag {
 	int			rx_msg_codewords;	/* total codewords in this message */
 	int			rx_msg_corrected;	/* BCH-corrected codewords */
 	int			rx_msg_uncorrectable;	/* uncorrectable codewords */
+	int			rx_msg_bad_run;		/* uncorrectable codewords in a row at its end */
 
 	/*
 	 * Sliding BER window: tracks error rates over last N codewords.
