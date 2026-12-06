@@ -581,16 +581,20 @@ static const uint16_t word1s[50] = {
 	1575, 3463, 3152, 2572, 1252, 2592, 1552,  835, 1440,  160,
 };
 
-/* Rep. 900-2 Table VII (left column): the code of a character in the
- * codepage, its glyph or an alias (lowercase, '\', '{', '}', LF); a character
- * without one (refused by golay_msg_create) as a space */
-static char encode_alpha(char c)
+/* Rep. 900-2 Table VII (alphanumeric set): the code of the next character
+ * of the text in the codepage, its glyph or an alias (lower case, LF; UTF-8
+ * as the spare's sign), the text advanced past it; a character without one
+ * (refused by golay_msg_create) as a space */
+static char encode_alpha(const char **text)
 {
-	char s[2] = { c, '\0' };
-	const char *p = s;
-	int code = pager_charset_encode(golay_charset, &p);
+	const char *start = *text;
+	int code = pager_charset_encode(golay_charset, text);
 
-	return (code < 0) ? 0x00 : (char)code;
+	if (code < 0) {
+		*text = start + 1;
+		return 0x00;
+	}
+	return (char)code;
 }
 
 /* Rep. 900-2 Table VII (right columns) */
@@ -995,14 +999,23 @@ int reverse_word2(uint16_t w2, int g1g0, int *a2, int *a1, int *a0)
 	return 0;
 }
 
-/* Rep. 900-2 Table VII (left column, inverse mapping): the glyph of a 6-bit
- * code in the codepage (code + 0x20, but 0x3C CR and 0x3F '_'); 0x3E, the
- * NULL fill used for padding, has none and is '\0' */
+/* Rep. 900-2 Table VII (alphanumeric set, inverse mapping): the glyph of a
+ * 6-bit code in the codepage, an ASCII character; '\0' for 0x3E (the
+ * Null/EOM fill) and for a glyph of several bytes (UTF-8: the spare 0x3F
+ * shown as U+00A4, decode_alpha_utf8()) */
 char decode_alpha(uint8_t code)
 {
 	const char *glyph = pager_charset_decode(golay_charset, code & 0x3F);
 
-	return glyph ? glyph[0] : '\0';
+	return (glyph && glyph[0] && !glyph[1]) ? glyph[0] : '\0';
+}
+
+/* the glyph of a code when it is several bytes (UTF-8), or NULL */
+static const char *decode_alpha_utf8(uint8_t code)
+{
+	const char *glyph = pager_charset_decode(golay_charset, code & 0x3F);
+
+	return (glyph && glyph[0] && glyph[1]) ? glyph : NULL;
 }
 
 /* Rep. 900-2 Table VII (right columns, inverse mapping)
@@ -1105,6 +1118,21 @@ static void append_decoded_char(char *buf, int *pos, int size, char c)
 		int n = snprintf(buf + *pos, 7, "<0x%02x>", u);
 		if (n == 6)
 			*pos += 6;
+	}
+}
+
+/* Append a glyph of several bytes (UTF-8) whole, or not */
+static void append_decoded_utf8(char *buf, int *pos, int size, uint8_t code)
+{
+	const char *m = decode_alpha_utf8(code);
+	int n;
+
+	if (!m)
+		return;
+	n = (int)strlen(m);
+	if (*pos + n < size) {
+		memcpy(buf + *pos, m, n);
+		*pos += n;
 	}
 }
 
@@ -2329,6 +2357,8 @@ address:
 									append_decoded_char(msg->alpha_data, &alpha_pos, (int)sizeof(msg->alpha_data), c);
 								else if (ch[j] == 0x3e)
 									msg->alpha_fill++;
+								else
+									append_decoded_utf8(msg->alpha_data, &alpha_pos, (int)sizeof(msg->alpha_data), ch[j]);
 							}
 						}
 					}
@@ -3072,6 +3102,8 @@ decode_done:
 										append_decoded_char(batch_msg.alpha_data, &bm_alpha_pos, (int)sizeof(batch_msg.alpha_data), c);
 									else if (ch[j] == 0x3e)
 										batch_msg.alpha_fill++;
+									else
+										append_decoded_utf8(batch_msg.alpha_data, &bm_alpha_pos, (int)sizeof(batch_msg.alpha_data), ch[j]);
 								}
 							}
 						}
@@ -3350,7 +3382,7 @@ static int queue_batch_nbs(gsc_t *gsc, const char *address, enum gsc_msg_type ty
 				break;
 			}
 			for (j = 0; *message && j < 8; j++)
-				msg[j] = encode_alpha(*message++);
+				msg[j] = encode_alpha(&message);
 			while (j < 8)
 				msg[j++] = 0x3e;
 			bch[0] = calc_bch((msg[0] | (msg[1] << 6)) & 0x7f);
@@ -3525,7 +3557,7 @@ static int queue_batch(gsc_t *gsc, const char *address, enum gsc_msg_type type, 
 				break;
 			}
 			for (j = 0; *message && j < 8; j++) {
-				msg[j] = encode_alpha(*message++);
+				msg[j] = encode_alpha(&message);
 			}
 			/* fill empty characters with NULL */
 			while (j < 8)
@@ -3925,7 +3957,7 @@ static int queue_batch_group(gsc_t *gsc, gsc_msg_t *msgs, int count, gsc_msg_t *
 					break;
 				}
 				for (j = 0; *message && j < 8; j++) {
-					msg[j] = encode_alpha(*message++);
+					msg[j] = encode_alpha(&message);
 				}
 				while (j < 8)
 					msg[j++] = 0x3e;

@@ -17,14 +17,17 @@
  * ITU-R Rep. 900-2 Table VII character set.
  * 6-bit codes (0x00-0x3F), 64 entries.  Uppercase only.
  *
- * The mapping is: displayed_char = code + 0x20 (arithmetic offset),
- * except for special cases:
- *   0x3C = CR (carriage return, not '<')
- *   0x3E = NUL fill (padding, not '>')
- *   0x3F = '_' (0x5F, outside the 0x20-0x5D arithmetic range)
- *
- * No lowercase letters exist in this character set.
- * TX encode: lowercase input is uppercased before lookup.
+ * ASCII with bit 6 not sent: 0x00-0x1F are ASCII 0x20-0x3F, 0x20-0x3F
+ * are the lower case column ASCII 0x60-0x7F, shown in upper case ("the
+ * pagers display the lower case alphas as upper case"), with Table VII's
+ * changes:
+ *   0x20 = '\' (not '`')
+ *   0x3C = CR/LF
+ *   0x3E = Null/EOM (the fill, no glyph)
+ *   0x3F = Spare (no glyph: the currency sign U+00A4 in the decoder's
+ *          text and the encoder's input, one symbol for one code)
+ * '@', '[', ']' and '_' have no code: refused on TX.
+ * TX encode: lower case input is the same code as upper case.
  */
 
 #include "pager_charset.h"
@@ -62,7 +65,7 @@ static const pager_charset_entry entries[64] = {
 	/* 0x1D */ { "=" },        /* =   (0x3D) */
 	/* 0x1E */ { ">" },        /* >   (0x3E) */
 	/* 0x1F */ { "?" },        /* ?   (0x3F) */
-	/* 0x20 */ { "@", "\\" },  /* @   (0x40) — also accepts backslash (lossy) */
+	/* 0x20 */ { "\\" },       /* \   (Table VII, not '`') */
 	/* 0x21 */ { "A", "a" },   /* A   (0x41) */
 	/* 0x22 */ { "B", "b" },   /* B   (0x42) */
 	/* 0x23 */ { "C", "c" },   /* C   (0x43) */
@@ -89,11 +92,11 @@ static const pager_charset_entry entries[64] = {
 	/* 0x38 */ { "X", "x" },   /* X   (0x58) */
 	/* 0x39 */ { "Y", "y" },   /* Y   (0x59) */
 	/* 0x3A */ { "Z", "z" },   /* Z   (0x5A) */
-	/* 0x3B */ { "[", "{" },   /* [   (0x5B) — also accepts { (lossy) */
-	/* 0x3C */ { "\r", "\n" }, /* CR  (special) — also accepts LF */
-	/* 0x3D */ { "]", "}" },   /* ]   (0x5D) — also accepts } (lossy) */
-	/* 0x3E */ { NULL },       /* NUL fill (padding character) */
-	/* 0x3F */ { "_" },        /* _   (0x5F, outside arithmetic range) */
+	/* 0x3B */ { "{" },        /* {   (0x7B) */
+	/* 0x3C */ { "\r", "\n" }, /* CR/LF — also accepts LF */
+	/* 0x3D */ { "}" },        /* }   (0x7D) */
+	/* 0x3E */ { NULL },       /* Null/EOM (the fill) */
+	/* 0x3F */ { "¤" },   /* Spare: no glyph in Table VII, shown (and taken) as the currency sign */
 };
 
 const struct pager_charset pager_charset_golay_generic_generic_ascii = {
