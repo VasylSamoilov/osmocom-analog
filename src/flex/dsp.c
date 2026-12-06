@@ -829,11 +829,34 @@ static void flex_afc_fit(flex_t *flex, uint32_t corrected)
 		LOGP_CHAN(DDSP, LOGL_INFO, "RX: AFC: sync 1 levels do not fit (envelope %.2f), not used.\n", env);
 		return;
 	}
-	/* the fitted DC, held for the frame */
+	/* the fitted DC, held for the frame (SDRangel holds it from sync 1 on) */
 	flex->rx.pll_zero = dc;
+	flex->rx.dc_held = 1;
+	flex->rx.dc_dev = fabs(dev);
 	LOGP_CHAN(DDSP, LOGL_INFO, "RX: AFC: carrier %+.0f Hz off the demodulator, trim %+.0f Hz -> %+.0f Hz (deviation %.2f).\n",
 		  dc * flex->rx.afc.dev_hz, flex->rx.afc.trim_block, flex->rx.afc.trim_block + dc * flex->rx.afc.dev_hz, fabs(dev));
 	afc_measured(&flex->rx.afc, dc);
+}
+
+/* The held DC refitted on the 32 symbols of the FIW as BCH corrected it
+ * (SDRangel refits on every known pattern): follows a drift the AFC did not
+ * make (a recording's receiver) without chasing data. Only with a held DC
+ * (a sync 1 fit), the guard on sync 1's deviation; DC only, no trim. */
+static void flex_dc_refit_fiw(flex_t *flex)
+{
+	double levels[32], dc, dev;
+	int i;
+
+	if (!flex->rx.dc_held)
+		return;
+	/* received LSB first: bit i = symbol i (oldest first), 1 = high */
+	for (i = 0; i < 32; i++)
+		levels[i] = ((flex->rx.fiw_corrected >> i) & 1) ? 1.0 : -1.0;
+	if (!afc_fit(&flex->rx.afc, levels, 32, 0, flex->rx.dc_dev, &dc, &dev))
+		return;
+	LOGP_CHAN(DDSP, LOGL_DEBUG, "RX: DC refit on the FIW: %+.0f -> %+.0f Hz.\n",
+		  flex->rx.pll_zero * flex->rx.afc.dev_hz, dc * flex->rx.afc.dev_hz);
+	flex->rx.pll_zero = dc;
 }
 
 /* The reception ended (back to hunting): keep the trim as the hunt centre
@@ -1135,7 +1158,7 @@ static int flex_rx_decode_fiw(flex_t *flex, uint32_t fiw_raw)
 	/* RX accumulated LSB-first: bits 0-20 = data, 21-30 = ECC, 31 = parity.
 	 * This is the natural layout for the BCH decoder — no bit reversal needed. */
 	int bch_status;
-	data = flex_bch_decode(flex, fiw_raw, &bch_status, NULL);
+	data = flex_bch_decode(flex, fiw_raw, &bch_status, &flex->rx.fiw_corrected);
 	if (data < 0) {
 		LOGP_CHAN(DDSP, LOGL_NOTICE, "RX: FIW BCH decode failed (uncorrectable, raw=0x%08X).\n",
 			  fiw_raw);
@@ -5808,7 +5831,9 @@ static void flex_rx_sym(flex_t *flex, unsigned char sym)
 			 * sync code and compare against the already-established
 			 * mode directly. */
 			flex->rx.sync_a_code = corrected;
-			/* AFC: fit the levels to the known sync 1 */
+			/* AFC: fit the levels to the known sync 1 (each sync 1
+			 * decides again whether its DC is held) */
+			flex->rx.dc_held = 0;
 			flex_afc_fit(flex, corrected);
 			{
 				uint32_t final_sync = (~corrected >> 16) & 0xFFFF;
@@ -5875,9 +5900,12 @@ static void flex_rx_sym(flex_t *flex, unsigned char sym)
 		/* FIW: 32-bit BCH codeword, always 1600/2FSK. */
 		flex->rx.fiw_rawdata = (flex->rx.fiw_rawdata >> 1) |
 				       ((sym_rect > 1) ? 0x80000000U : 0);
+		/* the symbol's value (DC refit on the corrected FIW) */
+		afc_symbol(&flex->rx.afc, flex->rx.sym_raw);
 
 		if (++flex->rx.fiw_count == 32) {
 			if (flex_rx_decode_fiw(flex, flex->rx.fiw_rawdata) == 0) {
+				flex_dc_refit_fiw(flex);
 				flex->rx.baud = flex->rx.sync_baud;
 				flex->rx.sync2_count = 0;
 				flex->rx.sync2_shiftreg = 0;
@@ -6237,7 +6265,8 @@ static int flex_rx_build_symbol(flex_t *flex, double sample)
 	 * The S1 preamble (symmetric 2FSK) provides a reliable DC
 	 * estimate that remains valid for the 1.875s frame duration. */
 	{
-		if (flex->rx.rx_state != RX_STATE_DATA) {
+		/* a fit at sync 1 (AFC): held through FIW and S2 too */
+		if (flex->rx.rx_state == RX_STATE_SYNC1 || (flex->rx.rx_state != RX_STATE_DATA && !flex->rx.dc_held)) {
 			double dc_tau;
 			if (flex->rx.rx_state == RX_STATE_SYNC1)
 				dc_tau = flex->rx.sample_freq * DC_OFFSET_FILTER;
