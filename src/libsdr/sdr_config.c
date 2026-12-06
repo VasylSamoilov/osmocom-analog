@@ -201,9 +201,12 @@ void sdr_config_print_help(void)
 	printf("        The FM channels' filter before the demodulator. auto: by the channel's\n");
 	printf("        type from the program: linear phase where measured better (voice at\n");
 	printf("        Carson, data channels without AFC as wide as the data and the offset\n");
-	printf("        their carrier may have, pagers with AFC), else libfm's IIR at half the\n");
-	printf("        Carson bandwidth. iir / linear: that one on every channel. linear:<pass>,\n");
+	printf("        their carrier may have), else libfm's IIR at half the Carson bandwidth\n");
+	printf("        (pagers too). iir / linear: that one on every channel. linear:<pass>,\n");
 	printf("        <stop>: fixed edges, factors of half the bandwidth (measurements).\n");
+	printf("        Pagers with a neighbour channel 12.5 kHz away: use linear (it holds a\n");
+	printf("        neighbour 20 dB stronger, the IIR not 10 dB; costs ~1 dB of sensitivity\n");
+	printf("        and ~20 %% more CPU).\n");
 	printf("        (default = auto)\n");
 	printf("    --sdr-rx-tolerance <Hz> | <ppm>ppm\n");
 	printf("        The frequency error a phone's carrier may have (its standard): a data\n");
