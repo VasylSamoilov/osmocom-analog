@@ -459,6 +459,8 @@ int main(int argc, char *argv[])
 	/* TX is default */
 	if (!tx && !rx)
 		tx = 1;
+	/* the SDR opens what is used (both in loopback) */
+	main_mobile_set_directions(tx || loopback, rx || loopback);
 
 	/* no TX, no scanning */
 	if (!tx && scan_to > scan_from) {

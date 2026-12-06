@@ -59,6 +59,9 @@ typedef struct sdr_config {
 	/* TX-only / RX-only mode flags */
 	int		tx_only;		/* --sdr-tx-only flag */
 	int		rx_only;		/* --sdr-rx-only flag */
+	/* the program's directions (sdr_config_directions(), its -T / -R) */
+	int		dir_given, dir_tx, dir_rx;
+	int		rx_clock_only;		/* TX only on a time-stamped device: its RX stream is the TX's clock, nothing received */
 	int		filter_bank;		/* --sdr-filter-bank: -1 auto, 0 off, 1 on */
 	const char	*backend;		/* --sdr-backend <socket>: channels on an SDR backend, no device */
 	int		iq_status;		/* --sdr-iq-status: IQ level counters over every SDR sample (1 = on) */
@@ -149,6 +152,14 @@ void sdr_config_print_hotkeys(void);
 void sdr_config_add_options(void);
 int sdr_config_handle_options(int short_option, int argi, char **argv);
 int sdr_configure(int samplerate);
+/* The program's directions (a pager's -T / -R), before sdr_open(): RX only
+ * opens no TX device; TX only opens no RX device, except where the TX is
+ * time stamped (UHD, SoapySDR, one device): there the RX stream stays as
+ * the TX's clock and nothing is received (no channels, no demodulator).
+ * --sdr-tx-only / --sdr-rx-only given, or the IQ file device's own
+ * direction, win. */
+void sdr_config_directions(int tx, int rx);
+void sdr_config_apply_directions(void);
 sdr_mode_t sdr_get_mode(void);
 /* what the device of a direction carries (sdr_lo.h): by the API and the device args */
 struct sdr_device_rule;

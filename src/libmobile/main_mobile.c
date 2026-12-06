@@ -367,6 +367,15 @@ void main_mobile_set_no_calls(void)
 	no_calls = 1;
 }
 
+/* the program's -T / -R: the SDR opens only the directions used
+ * (sdr_config_directions()); after the options, before the loop */
+void main_mobile_set_directions(int __attribute__((unused)) tx, int __attribute__((unused)) rx)
+{
+#ifdef HAVE_SDR
+	sdr_config_directions(tx, rx);
+#endif
+}
+
 /* ask if number is connect */
 int main_mobile_number_ask(const char *number, const char *what)
 {
