@@ -26,6 +26,7 @@
  */
 
 #include <stdio.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -1722,7 +1723,60 @@ int gsc_is_message_block(const uint8_t *bits)
 	return decode_golay(read_dup_golay(bits, &pos), &value) == 0 && value == activation_code;
 }
 
+/* The receiver parses the buffer again every 46 bits until the batch has
+ * ended (dsp.c): a pass that returns -1 unforced is done again later, so
+ * its INFO and NOTICE lines are held and dropped, those of the final pass
+ * (decoded, or forced) are written once. DEBUG lines go out at once. */
+#define DECODE_LOG_LINES	128
+static struct {
+	int level;
+	char text[256];
+} decode_log_line[DECODE_LOG_LINES];
+static int decode_log_count, decode_log_hold;
+
+static void __attribute__((format(printf, 2, 3))) decode_log(int level, const char *fmt, ...)
+{
+	char text[256];
+	va_list ap;
+
+	va_start(ap, fmt);
+	vsnprintf(text, sizeof(text), fmt, ap);
+	va_end(ap);
+	if (!decode_log_hold || level == LOGL_DEBUG) {
+		LOGP(DGOLAY, level, "%s", text);
+		return;
+	}
+	if (decode_log_count < DECODE_LOG_LINES) {
+		decode_log_line[decode_log_count].level = level;
+		memcpy(decode_log_line[decode_log_count].text, text, sizeof(text));
+		decode_log_count++;
+	}
+}
+
+static int decode_batch_pass(gsc_t *gsc, gsc_rx_msg_t *msg, int force);
+
 int decode_batch(gsc_t *gsc, gsc_rx_msg_t *msg, int force)
+{
+	int rc, i;
+
+	decode_log_count = 0;
+	decode_log_hold = 1;
+	rc = decode_batch_pass(gsc, msg, force);
+	decode_log_hold = 0;
+	if (rc == 0 || force) {
+		for (i = 0; i < decode_log_count; i++)
+			LOGP(DGOLAY, decode_log_line[i].level, "%s", decode_log_line[i].text);
+	}
+	decode_log_count = 0;
+	return rc;
+}
+
+/* the parser's log lines through decode_log() */
+#pragma push_macro("LOGP")
+#undef LOGP
+#define LOGP(ss, level, fmt, args...) decode_log(level, fmt, ## args)
+
+static int decode_batch_pass(gsc_t *gsc, gsc_rx_msg_t *msg, int force)
 {
 	const uint8_t *bits = gsc->rx_bit;
 	int pos = 0;
@@ -3242,6 +3296,8 @@ decode_done:
 
 	return 0;
 }
+
+#pragma pop_macro("LOGP")
 
 /* Dump the TX bit buffer to the log, formatted for readability.
  * Groups bits into rows of 46 (one duplicated Golay codeword = 23 bits * 2)
