@@ -3,6 +3,7 @@
 #include "../libmobile/afc.h"
 #include "../libfsk/fsk_nrz.h"
 #include "../libfilter/iir_filter.h"
+#include "../libcompandor/compandor.h"
 #include "../libpagercharset/pager_charset.h"
 
 /* Codepage of the alphanumeric messages (--charset) */
@@ -168,6 +169,8 @@ typedef struct gsc {
 	samplerate_t		wave_tx_upsample;	/* wave upsampler */
 	iir_filter_t		voice_tx_lp[4];		/* voice TX: low-pass before the limiter, Butterworth order 8 */
 	iir_filter_t		voice_tx_lp2[4];	/* voice TX: the same after the limiter */
+	int			voice_compress;		/* voice TX: 2:1 syllabic compressor before the limiter */
+	compandor_t		voice_comp;
 
 	/* receive mode */
 	int			rx;			/* receive mode enabled */

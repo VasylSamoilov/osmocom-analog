@@ -42,6 +42,7 @@
 #define VOICE_HIGHPASS	300.0
 #define VOICE_LOWPASS	3300.0
 #define VOICE_LP_ORDER	8
+#define VOICE_COMPRESS_REF	0.5	/* --voice-compress: unchanged at this part of the deviation */
 /* Voice timeout in seconds: the longest documented pager timeout (OPTRX, 50 s;
  * DIMENSION 1000 has 20 s, Motorola GSC manual, Code Word Automatic Reset) */
 #define VOICE_TIMEOUT	50
@@ -1400,6 +1401,17 @@ again:
 		/* voice band, limited to the deviation, then the limiter's
 		 * harmonics removed by the same low-pass again */
 		iir_butterworth_process(gsc->voice_tx_lp, VOICE_LP_ORDER, samples, length);
+		/* 2:1 syllabic compression, unchanged at half the deviation:
+		 * quiet speech modulates harder (the pager does not expand) */
+		if (gsc->voice_compress) {
+			double ref = gsc->fsk_deviation * VOICE_COMPRESS_REF;
+
+			for (s = 0; s < length; s++)
+				samples[s] /= ref;
+			compress_audio(&gsc->voice_comp, samples, length);
+			for (s = 0; s < length; s++)
+				samples[s] *= ref;
+		}
 		for (s = 0; s < length; s++) {
 			if (samples[s] > gsc->fsk_deviation)
 				samples[s] = gsc->fsk_deviation;
@@ -1407,6 +1419,14 @@ again:
 				samples[s] = -gsc->fsk_deviation;
 		}
 		iir_butterworth_process(gsc->voice_tx_lp2, VOICE_LP_ORDER, samples, length);
+		/* the low-pass rings on clipped peaks (up to +28 %): they are
+		 * clipped again, a little, so the deviation is never exceeded */
+		for (s = 0; s < length; s++) {
+			if (samples[s] > gsc->fsk_deviation)
+				samples[s] = gsc->fsk_deviation;
+			else if (samples[s] < -gsc->fsk_deviation)
+				samples[s] = -gsc->fsk_deviation;
+		}
 		/* the carrier is on during the voice (was left to the buffer) */
 		memset(power, 1, length);
 		if (!gsc->wave_tx_play.left) {
@@ -1436,6 +1456,11 @@ again:
 					init_samplerate(&gsc->wave_tx_upsample, gsc->wave_tx_samplerate, gsc->sender.samplerate, 0);
 					iir_butterworth_lowpass_init(gsc->voice_tx_lp, VOICE_LOWPASS, gsc->sender.samplerate, VOICE_LP_ORDER);
 					iir_butterworth_lowpass_init(gsc->voice_tx_lp2, VOICE_LOWPASS, gsc->sender.samplerate, VOICE_LP_ORDER);
+					if (gsc->voice_compress) {
+						/* attack and recovery as NMT and AMPS */
+						compandor_init();
+						setup_compandor(&gsc->voice_comp, gsc->sender.samplerate, 3.0, 13.5);
+					}
 				}
 			}
 			/* the 2 s alert time counts from the AC: the tone-only

@@ -56,6 +56,7 @@ static int protocol_dump = 0;
 static int nbs_mode = 0;
 static double dedup_window = 60.0;	/* --dedup: RX duplicate window in seconds (0 = off) */
 static double interleave_after = 5.0;	/* --interleave-after: queue wait before a tone-only page goes in a voice alert */
+static int voice_compress = 0;		/* --voice-compress: 2:1 compressor on the voice TX */
 static int oneshot = 0;
 static uint32_t scan_from = 0;
 static uint32_t scan_to = 0;
@@ -108,6 +109,10 @@ void print_help(const char *arg0)
 	printf("        Automatic single message TX: enqueue message from CLI args\n");
 	printf("        (address, -y type, -M message), transmit, then exit.\n");
 	printf("        Implies -T. No interactive console needed.\n");
+	printf("    --voice-compress\n");
+	printf("        Voice pages: compress the voice 2:1 (syllabic, unchanged at half the\n");
+	printf("        deviation) before the limiter, so quiet speech modulates harder. The\n");
+	printf("        pager does not expand: the voice sounds compressed (default off).\n");
 	printf("    --interleave-after <seconds>\n");
 	printf("        A tone-only page is sent in the 2 s alert time of a voice page of\n");
 	printf("        the same preamble only once it has waited this long in the queue\n");
@@ -200,6 +205,7 @@ static void add_options(void)
 	option_add('y', "type", 1);
 	option_add(0x105, "dedup", 1);
 	option_add(0x10a, "interleave-after", 1);
+	option_add(0x10b, "voice-compress", 0);
 	option_add(0x106, "charset", 1);
 	option_add(0x107, "charset-print", 1);
 	option_add(0x109, "afc-range", 1);
@@ -319,6 +325,9 @@ static int handle_options(int short_option, int argi, char **argv)
 			fprintf(stderr, "Dedup window must be >= 0 seconds.\n");
 			return -EINVAL;
 		}
+		break;
+	case 0x10b: /* --voice-compress */
+		voice_compress = 1;
 		break;
 	case 0x10a: /* --interleave-after */
 		interleave_after = atof(argv[argi++]);
@@ -515,6 +524,7 @@ int main(int argc, char *argv[])
 			gsc->protocol_dump = protocol_dump;
 			gsc->rx_dedup_window = dedup_window;
 			gsc->interleave_after = interleave_after;
+			gsc->voice_compress = voice_compress;
 			gsc->nbs = nbs_mode;
 			gsc->default_msg_type = default_msg_type;
 			/* Set up scan mode */
