@@ -33,7 +33,7 @@ enum rx_state {
 #define GSC_GUESS_UNCERTAIN_THRESHOLD 10
 
 #define MAX_ADB		32	/* 256 characters (protocol uses continuation bit, no fixed limit) */
-#define MAX_NDB		2	/* 24 digits */
+#define MAX_NDB		21	/* 252 digits (Rep. 900-2 suggests 24, the continue bit has no limit; data[] holds 256) */
 #define GSC_RX_HISTORY_MAX	1024	/* RX messages remembered for duplicates */
 #define GSC_RX_HISTORY_BACKLOG	16	/* of one address and polarity */
 
@@ -66,6 +66,7 @@ typedef struct gsc_rx_msg {
 	char			numeric_data[MAX_NDB * 12 + 1];	/* numeric interpretation string */
 	int			alpha_score;		/* content score for alpha interpretation */
 	int			numeric_score;		/* content score for numeric interpretation */
+	int			data_blocks;		/* data blocks the alpha pass read (the message length) */
 	int			alpha_fill;		/* trailing fill count in alpha decode */
 	int			numeric_fill;		/* trailing fill count in numeric decode */
 	enum gsc_msg_type	guess_winner;		/* TYPE_ALPHA or TYPE_NUMERIC */
