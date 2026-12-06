@@ -1284,6 +1284,24 @@ void gsc_discriminate(gsc_rx_msg_t *msg)
 		msg->guess_uncertain = 1;
 	}
 
+	/* Over 2 blocks (24 digits, Rep. 900-2's suggested numeric limit) a
+	 * message is most likely alphanumeric: numeric only when clearly
+	 * better and without shifted letters (an alphanumeric message read as
+	 * numeric has them: all 200 of a real recording; long numeric pages
+	 * are digits, space, hyphen, U) */
+	if (msg->guess_winner == TYPE_NUMERIC && msg->data_blocks > 2) {
+		int i, shifted = 0;
+
+		for (i = 0; i < msg->numeric_nibble_count; i++) {
+			if (msg->numeric_nibbles[i] == 0xf)
+				shifted = 1;
+		}
+		if (shifted || msg->numeric_score - msg->alpha_score < GSC_GUESS_UNCERTAIN_THRESHOLD) {
+			msg->guess_winner = TYPE_ALPHA;
+			msg->guess_uncertain = 1;
+		}
+	}
+
 	/* Set backward-compatible fields */
 	msg->type = msg->guess_winner;
 	if (msg->guess_winner == TYPE_ALPHA)
@@ -2323,6 +2341,7 @@ address:
 			}
 
 			msg->alpha_data[alpha_pos] = '\0';
+			msg->data_blocks = i;
 
 			/* Track why the loop exited with contbit still set */
 			if (contbit && !alpha_broke_early) {
@@ -2339,10 +2358,9 @@ address:
 		 * ends where the alpha pass ended. */
 		alpha_end_pos = pos;
 
-		/* If alpha already decoded more chars than numeric can ever
-		 * produce (MAX_NDB * 12 = 24 digits), this is definitively
-		 * alpha. Skip the numeric stage entirely. */
-		if (strlen(msg->alpha_data) > (unsigned)(MAX_NDB * 8)) {
+		/* More blocks than a numeric message can have (MAX_NDB): this is
+		 * definitively alpha. Skip the numeric stage entirely. */
+		if (msg->data_blocks > MAX_NDB) {
 			/* Wait for more data if alpha isn't done yet */
 			if (alpha_need_bits && !force) {
 				return -1;
@@ -2500,11 +2518,8 @@ address:
 		 * If alpha needs more bits, we should keep waiting — alpha
 		 * supports up to MAX_ADB blocks (80 chars) and the message
 		 * may genuinely be that long. The numeric stage hitting its
-		 * MAX_NDB limit (2 blocks / 24 digits) does NOT mean the
-		 * message is complete — it just means numeric can't represent
-		 * more. In fact, if numeric hit its limit with contbit still
-		 * set, the message has more than 2 data blocks, which means
-		 * it's definitely alpha (no numeric message exceeds 2 blocks).
+		 * MAX_NDB limit does NOT mean the message is complete — it
+		 * just means numeric can't represent more.
 		 *
 		 * Wait if alpha needs more bits, unless forced.
 		 * Only proceed immediately if alpha is complete (contbit=0
@@ -2521,12 +2536,8 @@ address:
 
 		/* ============================================================
 		 * Scoring and discrimination: score both interpretations and
-		 * pick the winner using unified scoring (content + fill).
-		 *
-		 * However, if the message has more data blocks than MAX_NDB
-		 * can hold (i.e. numeric hit its block limit with contbit
-		 * still set), the message is definitively alpha — no valid
-		 * numeric message exceeds 2 blocks (24 digits).
+		 * pick the winner using unified scoring (content + fill); over
+		 * 2 blocks numeric must win clearly (gsc_discriminate()).
 		 * ============================================================ */
 		msg->alpha_score = gsc_score_alpha(msg->alpha_codes, msg->alpha_code_count, msg->alpha_fill);
 		msg->numeric_score = gsc_score_numeric(msg->numeric_nibbles, msg->numeric_nibble_count, msg->numeric_fill);
@@ -3064,6 +3075,7 @@ decode_done:
 						}
 					}
 					batch_msg.alpha_data[bm_alpha_pos] = '\0';
+					batch_msg.data_blocks = i;
 
 					/* The alpha pass follows the continue bits through all
 					 * blocks; the message ends there */
@@ -4715,7 +4727,7 @@ int golay_validate_msg(const char *address, enum gsc_msg_type type,
 				digit_count += shifted ? 2 : 1;
 			}
 			if (digit_count > 24)
-				LOGP(DGOLAY, LOGL_NOTICE, "Validation warning: numeric message length %d exceeds default maximum of 24 digits.\n", digit_count);
+				LOGP(DGOLAY, LOGL_NOTICE, "Numeric message of %d digits is longer than the suggested 24 (Rep. 900-2): a pager may not take it, a receiver may take it for alphanumeric.\n", digit_count);
 		} else if (effective_type == TYPE_ALPHA) {
 			int len = (int)strlen(ndata);
 			if (len > 80)
