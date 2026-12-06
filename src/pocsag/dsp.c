@@ -57,6 +57,51 @@ static inline int hamming32(uint32_t a, uint32_t b)
  */
 #define SYNC_MAX_HAMMING	2
 
+/* rx_word_quality() of noise: the lowest a codeword got after the signal
+ * ended (carrier off in the middle of a batch, white noise in the channel at
+ * 10 and 20 dB CNR, 2000..3000 codewords per speed; SDRangel measured
+ * 0.72, 0.59, 0.50 through its demodulator). See rx_word_noise(). */
+#define RX_WORD_NOISE_512	0.69
+#define RX_WORD_NOISE_1200	0.58
+#define RX_WORD_NOISE_2400	0.41
+
+/* SDRangel's sync codeword at the expected position after a batch: up to 2
+ * bit errors, or up to 4 when the symbol values correlate with it */
+#define RX_SOFT_SYNC_ERRORS	4
+#define RX_SOFT_SYNC_CORRELATION 0.7
+/* bits the PLL may slip over a batch: the sync codeword after it is looked
+ * for this many bits around its position */
+#define RX_SYNC_SLIP		2
+
+/* the preamble before a sync codeword (struct pocsag_preamble_track) */
+#define RX_PREAMBLE_LOCK_BITS	32
+#define RX_PREAMBLE_RECENT_BITS	(2 * RX_PREAMBLE_LOCK_BITS)
+
+static void rx_preamble_reset(struct pocsag_preamble_track *t)
+{
+	t->reversals = 0;
+	t->since = RX_PREAMBLE_RECENT_BITS;
+	t->last = -1;
+}
+
+static void rx_preamble_bit(struct pocsag_preamble_track *t, int bit)
+{
+	if (t->last >= 0 && bit != t->last)
+		t->reversals++;
+	else
+		t->reversals = 0;
+	t->last = bit;
+	if (t->reversals >= RX_PREAMBLE_LOCK_BITS)
+		t->since = 0;
+	else if (t->since < RX_PREAMBLE_RECENT_BITS)
+		t->since++;
+}
+
+static int rx_preamble_before(const struct pocsag_preamble_track *t)
+{
+	return t->since < RX_PREAMBLE_RECENT_BITS;
+}
+
 /* Init transceiver instance. */
 int dsp_init_sender(pocsag_t *pocsag, int samplerate, int baudrate, double deviation, double polarity, int auto_baud, int auto_polarity)
 {
@@ -123,6 +168,9 @@ int dsp_init_sender(pocsag_t *pocsag, int samplerate, int baudrate, double devia
 		LOGP_CHAN(DDSP, LOGL_INFO, "RX baud rate: locked to %d.\n", baudrate);
 	}
 	pocsag->rx_baud_count = n;
+	for (i = 0; i < n; i++)
+		rx_preamble_reset(&pocsag->rx_baud[i].preamble);
+	rx_preamble_reset(&pocsag->rx_preamble);
 
 	if (auto_polarity)
 		LOGP_CHAN(DDSP, LOGL_INFO, "RX polarity: auto-detect.\n");
@@ -198,13 +246,17 @@ static void dsp_rx_lock(pocsag_t *pocsag, int baudrate, double polarity)
 	fsk_pll_init(&pocsag->fsk_rx_pll, pocsag->samplerate, baudrate);
 }
 
+static int rx_batch_flush(pocsag_t *pocsag, int confirmed);
+
 /* The transmission ended (in every mode, also with fixed baud rate and
  * polarity, where the scanner is not used): the AFC's reception is
  * confirmed by a message (or two sync words) */
 static void dsp_rx_afc_release(pocsag_t *pocsag)
 {
-	/* a message still open (its batch ended without idle or address) is
-	 * complete: it confirms this reception, not the next one */
+	/* the batch held has no sync codeword after it; a message still open
+	 * (its batch ended without idle or address) is complete: it confirms
+	 * this reception, not the next one */
+	rx_batch_flush(pocsag, 0);
 	put_rx_end(pocsag);
 	afc_release(&pocsag->afc, pocsag->afc_decoded);
 	pocsag->afc_decoded = 0;
@@ -227,6 +279,7 @@ static void dsp_rx_unlock(pocsag_t *pocsag)
 		fsk_pll_reset(&pocsag->rx_baud[i].pll);
 		pocsag->rx_baud[i].word = 0;
 		pocsag->rx_baud[i].word_inv = 0;
+		rx_preamble_reset(&pocsag->rx_baud[i].preamble);
 	}
 }
 
@@ -314,8 +367,174 @@ static void fsk_decode(pocsag_t *pocsag, sample_t *spl, int length);
 /* Count preamble bits preceding a sync word in a 64-bit shift register. */
 static int count_preamble_bits(uint64_t word);
 
+/* Quality of the codeword just received (SDRangel's word quality): the rms
+ * distance of its 32 symbol values from the nearest level, relative to the
+ * level. The level and DC are those of the batch's sync codeword: at the
+ * first codeword of a batch its 32 symbols are the ones before. -1 when not
+ * known (no symbol history of the sync codeword). */
+static double rx_word_quality(pocsag_t *pocsag)
+{
+	const fsk_pll_t *pll = &pocsag->fsk_rx_pll;
+	double e2 = 0.0;
+	int i;
+
+	if (pocsag->fsk_rx_sync == 16) {
+		pocsag->rx_word_level = 0.0;
+		if (pll->sym_hist_n >= 64) {
+			double l = 0.0;
+
+			for (i = 0; i < 32; i++)
+				l += fabs(pll->sym_hist[(pll->sym_hist_pos + FSK_PLL_SYM_HIST - 64 + i) % FSK_PLL_SYM_HIST] - pll->dc_offset);
+			pocsag->rx_word_level = l / 32.0;
+		}
+	}
+	if (pocsag->rx_word_level <= 0.0 || pll->sym_hist_n < 32)
+		return -1.0;
+	for (i = 0; i < 32; i++) {
+		double e = fabs(pll->sym_hist[(pll->sym_hist_pos + FSK_PLL_SYM_HIST - 32 + i) % FSK_PLL_SYM_HIST] - pll->dc_offset) - pocsag->rx_word_level;
+
+		e2 += e * e;
+	}
+	return sqrt(e2 / 32.0) / pocsag->rx_word_level;
+}
+
+/* The lowest rx_word_quality() a codeword of noise gets (the signal gone
+ * after the sync codeword), measured per speed through the receiver */
+static double rx_word_noise(pocsag_t *pocsag)
+{
+	switch (pocsag->rx_baud_locked) {
+	case 512:
+		return RX_WORD_NOISE_512;
+	case 2400:
+		return RX_WORD_NOISE_2400;
+	default:
+		return RX_WORD_NOISE_1200;
+	}
+}
+
+/* A transmission was found: its sync codeword, with a preamble before or not */
+static void rx_batch_start(pocsag_t *pocsag, const struct pocsag_preamble_track *preamble)
+{
+	/* found while a batch was read after a missed sync codeword: that
+	 * batch gives way, the transmission before ended */
+	if (pocsag->rx_batch_missed) {
+		LOGP_CHAN(DDSP, LOGL_INFO, "Batch read after a missed sync codeword dropped (%d codewords): another transmission.\n",
+			  pocsag->rx_batch_count);
+		pocsag->rx_batch_count = 0;
+		dsp_rx_afc_release(pocsag);
+	}
+	pocsag->rx_batch_count = 0;
+	pocsag->rx_batch_number = 0;
+	pocsag->rx_batch_confirmed = 0;
+	pocsag->rx_batch_missed = 0;
+	pocsag->rx_batch_preamble = rx_preamble_before(preamble);
+}
+
+/* a codeword of a batch no sync codeword follows is decipherable when it
+ * decodes and its symbols are better than noise gives (noise passes the
+ * code a quarter of the time) */
+static int rx_batch_decipherable(pocsag_t *pocsag, int k)
+{
+	uint32_t w = pocsag->rx_batch_word[k];
+
+	return pocsag_bch_correct(&w, NULL) >= 0 && pocsag->rx_batch_quality[k] < rx_word_noise(pocsag);
+}
+
+/* The batch held is decoded (SDRangel's POCSAG decoder): confirmed by the
+ * sync codeword one codeword after it, as received. Otherwise (the end of
+ * the transmission, or the signal lost in it) up to the end of the signal
+ * in it: after a confirmed sync codeword whole, a codeword its symbols show
+ * to be noise is lost (never an address); after a sync codeword alone (no
+ * preamble, no batch before) only up to the first codeword that needs a
+ * correction. The codeword the signal was lost in is partly noise, the
+ * code corrects it to some other codeword: corrected codewords before the
+ * cut are not taken. A batch after a missed sync codeword is decoded as one
+ * after a sync codeword alone. Returns 1 when the whole batch was taken
+ * (the signal lasted to its end). */
+static int rx_batch_flush(pocsag_t *pocsag, int confirmed)
+{
+	int received = pocsag->rx_batch_count, cut = 0, lost = 0, alone, k;
+	uint32_t w;
+
+	if (received == 0)
+		return 0;
+	pocsag->rx_batch_count = 0;
+	if (confirmed) {
+		for (k = 0; k < received; k++)
+			put_codeword(pocsag, pocsag->rx_batch_word[k], k >> 1, k & 1);
+		pocsag->rx_batch_number++;
+		pocsag->rx_batch_confirmed = 1;
+		pocsag->rx_batch_missed = 0;
+		return 1;
+	}
+
+	alone = !pocsag->rx_batch_confirmed
+		&& ((pocsag->rx_batch_number == 0 && !pocsag->rx_batch_preamble) || pocsag->rx_batch_missed);
+	for (k = 0; k < received; k++) {
+		if (alone) {
+			w = pocsag->rx_batch_word[k];
+			if (pocsag_bch_correct(&w, NULL) != 0)
+				break;
+		}
+		if (rx_batch_decipherable(pocsag, k))
+			cut = k + 1;
+	}
+	if (pocsag->rx_batch_confirmed)
+		cut = received;
+	while (cut < received && cut > 0) {
+		w = pocsag->rx_batch_word[cut - 1];
+		if (pocsag_bch_correct(&w, NULL) == 0)
+			break;
+		cut--;
+	}
+	for (k = 0; k < cut; k++) {
+		if (rx_batch_decipherable(pocsag, k)) {
+			put_codeword(pocsag, pocsag->rx_batch_word[k], k >> 1, k & 1);
+		} else {
+			put_codeword_lost(pocsag, pocsag->rx_batch_word[k], k >> 1, k & 1);
+			lost++;
+		}
+	}
+	LOGP_CHAN(DDSP, LOGL_INFO, "Batch without a sync codeword after it%s: %d of %d codewords taken, %d of them lost (noise).\n",
+		  alone ? " (sync codeword alone)" : "", cut, received, lost);
+	if (cut > 0)
+		pocsag->rx_batch_number++;
+	pocsag->rx_batch_confirmed = 0;
+	return cut == 16;
+}
+
+/* The sync codeword at the expected position after a batch with up to
+ * RX_SOFT_SYNC_ERRORS bit errors: the values of its symbols (positive = 1)
+ * correlate with it (the bits in error are uncertain ones) */
+static int rx_soft_sync(pocsag_t *pocsag, uint32_t w)
+{
+	const fsk_pll_t *pll = &pocsag->fsk_rx_pll;
+	double corr = 0.0, mag = 0.0;
+	int i;
+
+	if (__builtin_popcount(w ^ CODEWORD_SYNC) > RX_SOFT_SYNC_ERRORS || pll->sym_hist_n < 32)
+		return 0;
+	for (i = 0; i < 32; i++) {
+		double s = pll->sym_hist[(pll->sym_hist_pos + FSK_PLL_SYM_HIST - 32 + i) % FSK_PLL_SYM_HIST] - pll->dc_offset;
+
+		corr += ((CODEWORD_SYNC >> (31 - i)) & 1) ? s : -s;
+		mag += fabs(s);
+	}
+	return mag > 0.0 && corr >= RX_SOFT_SYNC_CORRELATION * mag;
+}
+
+/* The input ended: the batch held, and a message still open */
+void dsp_rx_end(pocsag_t *pocsag)
+{
+	if (!pocsag->rx)
+		return;
+	rx_batch_flush(pocsag, 0);
+	put_rx_end(pocsag);
+}
+
 static void fsk_block_decode(pocsag_t *pocsag, uint8_t bit)
 {
+	rx_preamble_bit(&pocsag->rx_preamble, bit);
 	if (!pocsag->fsk_rx_sync) {
 		pocsag->fsk_rx_word = (pocsag->fsk_rx_word << 1) | bit;
 		pocsag->fsk_rx_bit_count++;
@@ -330,7 +549,10 @@ static void fsk_block_decode(pocsag_t *pocsag, uint8_t bit)
 			uint32_t trial = w;
 			if (pocsag_bch_correct(&trial, NULL) == 0 && trial == CODEWORD_SYNC) {
 				if (pocsag->rx_resync_countdown > 0) {
-					/* Between batches — no preamble expected */
+					/* Between batches — no preamble expected; one
+					 * codeword after the batch (the PLL may have
+					 * slipped bits) it confirms it */
+					rx_batch_flush(pocsag, 1);
 					if (w != CODEWORD_SYNC)
 						LOGP_CHAN(DDSP, LOGL_INFO, "BCH-corrected FSC (0x%08x) at %d baud, %s polarity.\n",
 							  w, pocsag->rx_baud_locked, (pocsag->fsk_polarity < 0) ? "normal" : "inverted");
@@ -340,6 +562,8 @@ static void fsk_block_decode(pocsag_t *pocsag, uint8_t bit)
 				} else {
 					/* First batch — report preamble quality */
 					int preamble = count_preamble_bits(pocsag->fsk_rx_word);
+					rx_batch_flush(pocsag, 0);
+					rx_batch_start(pocsag, &pocsag->rx_preamble);
 					if (w != CODEWORD_SYNC)
 						LOGP_CHAN(DDSP, LOGL_INFO, "BCH-corrected FSC (0x%08x) at %d baud, %s polarity (%d%s preamble bits).\n",
 							  w, pocsag->rx_baud_locked, (pocsag->fsk_polarity < 0) ? "normal" : "inverted",
@@ -373,6 +597,9 @@ static void fsk_block_decode(pocsag_t *pocsag, uint8_t bit)
 					LOGP_CHAN(DDSP, LOGL_INFO, "Inverted FSC in locked mode — flipping to %s polarity (%d%s preamble bits).\n",
 						  (new_pol < 0) ? "normal" : "inverted",
 						  preamble, (preamble >= 31) ? "+" : "");
+					/* another transmission: the batch held has no sync codeword after it */
+					rx_batch_flush(pocsag, 0);
+					rx_batch_start(pocsag, &pocsag->rx_preamble);
 					dsp_rx_lock(pocsag, pocsag->rx_baud_locked, new_pol);
 					pocsag->fsk_rx_pll.last_sample = -pocsag->fsk_rx_pll.last_sample;
 					pocsag->fsk_rx_pll.dc_offset = -pocsag->fsk_rx_pll.dc_offset;
@@ -388,6 +615,66 @@ static void fsk_block_decode(pocsag_t *pocsag, uint8_t bit)
 			}
 		}
 
+		/* No sync codeword found where it is expected, one codeword after
+		 * the batch (SDRangel): one with up to RX_SOFT_SYNC_ERRORS bit
+		 * errors whose symbols correlate with it is taken. Otherwise it
+		 * was missed: the batch is decoded as one no sync codeword
+		 * follows. If the signal lasted to its end (a fade over the sync
+		 * codeword), reception goes on at the expected position, as a
+		 * pager does; two missed in a row, or the signal cut in the
+		 * batch, end the transmission. The PLL can slip a bit or two
+		 * (SDRangel's timing does not): the soft sync codeword is looked
+		 * for within RX_SYNC_SLIP bits of the position, the miss decided
+		 * after them (those bits are the next batch's). */
+		if (!pocsag->fsk_rx_sync && pocsag->rx_resync_countdown > 0
+		 && pocsag->fsk_rx_bit_count >= 32 - RX_SYNC_SLIP && pocsag->fsk_rx_bit_count <= 32 + RX_SYNC_SLIP) {
+			int found = rx_soft_sync(pocsag, w);
+
+			if (!found && pocsag->fsk_rx_bit_count < 32 + RX_SYNC_SLIP)
+				goto countdown;
+			if (found) {
+				LOGP_CHAN(DDSP, LOGL_INFO, "FSC with %d bit errors (0x%08x, symbols correlate) at %d baud.\n",
+					  __builtin_popcount(w ^ CODEWORD_SYNC), w, pocsag->rx_baud_locked);
+				rx_batch_flush(pocsag, 1);
+				{
+					double dc;
+
+					if (pocsag_afc_sync(pocsag, &pocsag->fsk_rx_pll, pocsag->fsk_polarity, 0, &dc))
+						pocsag->fsk_rx_pll.dc_offset = dc * pocsag->fsk_polarity;
+				}
+				put_codeword(pocsag, CODEWORD_SYNC, -1, -1);
+			} else if (!pocsag->rx_batch_missed && rx_batch_flush(pocsag, 0)) {
+				int s;
+
+				LOGP_CHAN(DDSP, LOGL_INFO, "Sync codeword missed (0x%08x), reading on at the expected position.\n", w);
+				pocsag->rx_batch_missed = 1;
+				/* the scanner runs while the batch is read (fsk_decode()) */
+				for (s = 0; s < pocsag->rx_baud_count; s++) {
+					fsk_pll_reset(&pocsag->rx_baud[s].pll);
+					pocsag->rx_baud[s].word = 0;
+					pocsag->rx_baud[s].word_inv = 0;
+					rx_preamble_reset(&pocsag->rx_baud[s].preamble);
+				}
+			} else {
+				rx_batch_flush(pocsag, 0);
+				LOGP_CHAN(DDSP, LOGL_INFO, "Sync codeword missed (0x%08x), the transmission ended.\n", w);
+				pocsag->rx_resync_countdown = 0;
+				if (pocsag->rx_auto_baud || pocsag->rx_auto_polarity)
+					dsp_rx_unlock(pocsag);
+				else
+					dsp_rx_afc_release(pocsag);
+				return;
+			}
+			pocsag->fsk_rx_sync = 16;
+			/* after a miss the bits past the expected position are the
+			 * first of the next batch's first codeword */
+			pocsag->fsk_rx_index = found ? 0 : pocsag->fsk_rx_bit_count - 32;
+			pocsag->rx_resync_countdown = 0;
+			pocsag->fsk_rx_bit_count = 0;
+			return;
+		}
+
+countdown:
 		/* count down resync timeout AFTER FSC checks */
 		if (pocsag->rx_resync_countdown > 0) {
 			/*
@@ -398,7 +685,7 @@ static void fsk_block_decode(pocsag_t *pocsag, uint8_t bit)
 			 * transmission at different speed). Immediately unlock
 			 * to prevent phantom messages from garbage data.
 			 */
-			if (pocsag->fsk_rx_bit_count >= 32) {
+			if (pocsag->fsk_rx_bit_count > 32 + RX_SYNC_SLIP) {
 				uint32_t trial = w;
 				if (pocsag_bch_correct(&trial, NULL) >= 0 && trial != CODEWORD_SYNC) {
 					LOGP_CHAN(DDSP, LOGL_INFO, "Non-FSC codeword (0x%08x) during resync — signal changed, unlocking.\n", trial);
@@ -423,7 +710,18 @@ static void fsk_block_decode(pocsag_t *pocsag, uint8_t bit)
 		pocsag->fsk_rx_word = (pocsag->fsk_rx_word << 1) | bit;
 		if (++pocsag->fsk_rx_index == 32) {
 			pocsag->fsk_rx_index = 0;
-			put_codeword(pocsag, (uint32_t)pocsag->fsk_rx_word, (16 - pocsag->fsk_rx_sync) >> 1, pocsag->fsk_rx_sync & 1);
+			{
+				double q = rx_word_quality(pocsag);
+				int k = pocsag->rx_batch_count;
+
+				LOGP_CHAN(DDSP, LOGL_DEBUG, "Codeword %d quality %.3f level %.3f.\n", 16 - pocsag->fsk_rx_sync, q, pocsag->rx_word_level);
+				/* held until the sync codeword after the batch */
+				if (k < 16) {
+					pocsag->rx_batch_word[k] = (uint32_t)pocsag->fsk_rx_word;
+					pocsag->rx_batch_quality[k] = q;
+					pocsag->rx_batch_count++;
+				}
+			}
 			if (--pocsag->fsk_rx_sync == 0) {
 				/*
 				 * Batch complete. Per POCSAG spec, all batches after
@@ -530,6 +828,7 @@ static int fsk_decode_scan(pocsag_t *pocsag, sample_t *spl, int length, int *con
 			/* shift bit into both normal and inverted 64-bit registers */
 			st->word = (st->word << 1) | bit_val;
 			st->word_inv = (st->word_inv << 1) | (bit_val ^ 1);
+			rx_preamble_bit(&st->preamble, bit_val);
 
 			/*
 			 * Sync detection with tiered acceptance:
@@ -558,6 +857,7 @@ static int fsk_decode_scan(pocsag_t *pocsag, sample_t *spl, int length, int *con
 					  st->baudrate, (polarity < 0) ? "normal" : "inverted",
 					  preamble, (preamble >= 31) ? "+" : "");
 				dsp_rx_lock(pocsag, st->baudrate, polarity);
+				rx_batch_start(pocsag, &st->preamble);
 				fsk_pll_copy_state(&pocsag->fsk_rx_pll, &st->pll);
 				pocsag_afc_lock(pocsag, &st->pll, polarity, 0);
 				pocsag->fsk_rx_word = CODEWORD_SYNC;
@@ -577,6 +877,7 @@ static int fsk_decode_scan(pocsag_t *pocsag, sample_t *spl, int length, int *con
 						  st->baudrate, (polarity < 0) ? "normal" : "inverted",
 						  preamble, (preamble >= 31) ? "+" : "");
 					dsp_rx_lock(pocsag, st->baudrate, polarity);
+					rx_batch_start(pocsag, &st->preamble);
 					fsk_pll_copy_state(&pocsag->fsk_rx_pll, &st->pll);
 					pocsag_afc_lock(pocsag, &st->pll, polarity, 0);
 					pocsag->fsk_rx_word = CODEWORD_SYNC;
@@ -599,6 +900,7 @@ check_inverted:
 						  st->baudrate, (inv_pol < 0) ? "normal" : "inverted",
 						  preamble, (preamble >= 31) ? "+" : "");
 					dsp_rx_lock(pocsag, st->baudrate, inv_pol);
+					rx_batch_start(pocsag, &st->preamble);
 					fsk_pll_copy_state(&pocsag->fsk_rx_pll, &st->pll);
 					/* Flip last_sample and DC offset sign for inverted polarity */
 					pocsag->fsk_rx_pll.last_sample = -pocsag->fsk_rx_pll.last_sample;
@@ -622,6 +924,7 @@ check_inverted:
 							  st->baudrate, (inv_pol < 0) ? "normal" : "inverted",
 							  preamble, (preamble >= 31) ? "+" : "");
 						dsp_rx_lock(pocsag, st->baudrate, inv_pol);
+						rx_batch_start(pocsag, &st->preamble);
 						fsk_pll_copy_state(&pocsag->fsk_rx_pll, &st->pll);
 						pocsag->fsk_rx_pll.last_sample = -pocsag->fsk_rx_pll.last_sample;
 						pocsag->fsk_rx_pll.dc_offset = -pocsag->fsk_rx_pll.dc_offset;
@@ -722,6 +1025,25 @@ static void fsk_decode(pocsag_t *pocsag, sample_t *spl, int length)
 	int consumed;
 
 	while (length > 0) {
+		if (pocsag->fsk_rx_sync && pocsag->rx_batch_missed && (pocsag->rx_auto_baud || pocsag->rx_auto_polarity)) {
+			/* A batch read after a missed sync codeword gives way to
+			 * any sync codeword (a transmission that follows, at any
+			 * speed or polarity, SDRangel): the scanner runs too */
+			int i;
+
+			for (i = 0; i < length; i++) {
+				if (fsk_decode_scan(pocsag, spl + i, 1, &consumed))
+					break;
+				fsk_decode_locked(pocsag, spl + i, 1);
+				if (!pocsag->fsk_rx_sync || !pocsag->rx_batch_missed)
+					break;
+			}
+			if (i >= length)
+				return;
+			spl += i + 1;
+			length -= i + 1;
+			continue;
+		}
 		if (pocsag->fsk_rx_sync) {
 			/* Actively decoding a batch — locked decoder only */
 			fsk_decode_locked(pocsag, spl, length);

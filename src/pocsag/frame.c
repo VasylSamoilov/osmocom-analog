@@ -1791,7 +1791,21 @@ void put_rx_end(pocsag_t *pocsag)
 	done_rx_msg(pocsag);
 }
 
+static void put_codeword_rx(pocsag_t *pocsag, uint32_t word, int8_t slot, int8_t subslot, int lost);
+
 void put_codeword(pocsag_t *pocsag, uint32_t word, int8_t slot, int8_t subslot)
+{
+	put_codeword_rx(pocsag, word, slot, subslot, 0);
+}
+
+/* a codeword of a batch no sync codeword follows that its symbols show to
+ * be noise (SDRangel): taken as undecodable, never an address or data */
+void put_codeword_lost(pocsag_t *pocsag, uint32_t word, int8_t slot, int8_t subslot)
+{
+	put_codeword_rx(pocsag, word, slot, subslot, 1);
+}
+
+static void put_codeword_rx(pocsag_t *pocsag, uint32_t word, int8_t slot, int8_t subslot, int lost)
 {
 	int rc;
 	uint32_t corrections = 0;
@@ -1812,6 +1826,10 @@ void put_codeword(pocsag_t *pocsag, uint32_t word, int8_t slot, int8_t subslot)
 
 	/* Validate/correct codeword. Returns <0 uncorrectable, 0 clean, >0 bits corrected. */
 	rc = debug_word(&word, slot, &corrections);
+	if (lost) {
+		LOGP_CHAN(DPOCSAG, LOGL_DEBUG, "Codeword 0x%08x taken as noise (lost).\n", word);
+		rc = -1;
+	}
 
 	/* Update sliding BER window */
 	error_bits = (rc < 0) ? 32 : __builtin_popcount(corrections);

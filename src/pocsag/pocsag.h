@@ -105,6 +105,15 @@ enum pocsag_state {
 
 struct pocsag;
 
+/* The preamble before a sync codeword (SDRangel): a run of at least one
+ * codeword of reversals that ended at most two codewords of bits before the
+ * sync codeword completed (bit errors in its last bits break the run) */
+struct pocsag_preamble_track {
+	int		reversals;	/* consecutive reversals */
+	int		since;		/* bits since such a run ended, at most 64 */
+	int		last;		/* the last bit */
+};
+
 /* instance of outgoing message */
 typedef struct pocsag_msg {
 	struct pocsag_msg	*next;
@@ -272,6 +281,16 @@ typedef struct pocsag {
 	int			fsk_rx_sync;		/* counts down to next sync */
 	int			fsk_rx_index;		/* counts bits of received codeword */
 	int			fsk_rx_bit_count;	/* bits since last FSC (for non-FSC codeword check) */
+	double			rx_word_level;		/* symbol level of the batch's sync codeword, 0 = unknown */
+	/* the batch received, held until the sync codeword after it confirms it */
+	uint32_t		rx_batch_word[16];
+	double			rx_batch_quality[16];	/* rx_word_quality(), -1 = unknown */
+	int			rx_batch_count;		/* codewords held */
+	int			rx_batch_number;	/* batches decoded in this transmission */
+	int			rx_batch_confirmed;	/* its sync codeword confirmed the batch before */
+	int			rx_batch_preamble;	/* a preamble came before the transmission's sync */
+	int			rx_batch_missed;	/* the sync codeword before this batch was missed */
+	struct pocsag_preamble_track rx_preamble; /* of the locked decoder's bits */
 
 	/* auto-detection state for baud rate and polarity */
 	int			rx_auto_baud;		/* 1 = auto-detect baud rate */
@@ -289,6 +308,7 @@ typedef struct pocsag {
 	 */
 	struct rx_baud_state {
 		int		baudrate;	/* baud rate for this slot */
+		struct pocsag_preamble_track preamble;
 		fsk_pll_t	pll;		/* PLL instance (FLEX-style) */
 		uint64_t	word;		/* 64-bit shift register: upper 32 = history, lower 32 = sync detect */
 		uint64_t	word_inv;	/* same, inverted polarity */
