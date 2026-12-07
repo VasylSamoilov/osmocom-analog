@@ -78,6 +78,7 @@ typedef struct gsc_rx_msg {
 	int			numeric_score;		/* content score for numeric interpretation */
 	int			data_blocks;		/* data blocks the alpha pass read (the message length) */
 	int			voice_ac_end;		/* voice: bit after the activation code in the RX bit buffer (0 = unknown) */
+	int			data_lost;		/* tone: the signal went on after the address without a word (gsc_tone_data_lost()) */
 	int			alpha_fill;		/* trailing fill count in alpha decode */
 	int			numeric_fill;		/* trailing fill count in numeric decode */
 	enum gsc_msg_type	guess_winner;		/* TYPE_ALPHA or TYPE_NUMERIC */
@@ -376,6 +377,15 @@ int gsc_is_message_block(const uint8_t *bits);
 void gsc_soft_bits(const uint8_t *base, const float *mag, int len);
 /* Split bit pairs of a word (46 bits) above which the bits are taken for no word */
 #define GSC_MAX_SPLIT_PAIRS	4
+/* A tone-only page is reported with "data lost?" when the bits after its
+ * address still have at least this part of the address's level (the signal
+ * went on) and the word after the 28 bit comma has more split bit pairs than
+ * GSC_LOST_SPLIT_PAIRS (no next address, start code or preamble): a data
+ * block that did not decode. Measured 2026-12-08 at -3/-2/0 dB: the level
+ * 0.29..0.63 after the end of a transmission, 0.76..1.14 with a signal; the
+ * word 0..7 split pairs (one 11) after a tone page, 7..15 a data block. */
+#define GSC_LOST_LEVEL		0.70
+#define GSC_LOST_SPLIT_PAIRS	6
 int gsc_split_pairs(const uint8_t *bits);
 int reverse_word1(uint16_t w1, int *g1, int *g0);
 int reverse_word2(uint16_t w2, int g1g0, int *a2, int *a1, int *a0);

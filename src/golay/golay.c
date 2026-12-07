@@ -1588,6 +1588,37 @@ static int gsc_tone_skip(const uint8_t *bits, int pos, int total_bits, int force
 	return skip;
 }
 
+/* A tone-only page whose data block was lost? The first block after the
+ * address did not decode, so the page was taken as tone-only. But a tone-only
+ * page is the address alone: after it the transmission ends or the next
+ * address, start code or preamble follows (a duplicated word after the comma).
+ * Lost: the bits after the address keep the address's level (the signal went
+ * on) and no duplicated word follows. pos = the bit after the address word 2.
+ * 0 = no (or not known: no levels, too few bits). */
+static int gsc_tone_data_lost(const uint8_t *bits, int pos, int total_bits)
+{
+	double level_addr = 0.0, level_after = 0.0;
+	int off, i;
+
+	/* the 121 bits after the address received (they hold the word after the comma) */
+	if (!soft_mag || pos + 121 > total_bits)
+		return 0;
+	if (bits + pos - 93 < soft_base || bits + pos + 121 > soft_base + soft_len)
+		return 0;
+	off = bits + pos - soft_base;
+	/* the address: word 1, its 1 bit, word 2 (93 bits) */
+	for (i = 0; i < 93; i++)
+		level_addr += soft_mag[off - 93 + i];
+	/* the 121 bits after it, as long as a data block */
+	for (i = 0; i < 121; i++)
+		level_after += soft_mag[off + i];
+	level_addr /= 93;
+	level_after /= 121;
+	if (level_addr <= 0.0 || level_after < GSC_LOST_LEVEL * level_addr)
+		return 0;
+	return gsc_split_pairs(bits + pos + 28) > GSC_LOST_SPLIT_PAIRS;
+}
+
 /* Every bit of a Golay word is sent twice. Number of the 23 bit pairs of
  * 46 bits whose two bits differ: 0 for a word without errors, about 23 for
  * a comma and about 11 for random bits (voice audio). */
@@ -2715,6 +2746,9 @@ address:
 
 		if (skip < 0)
 			return -1;
+		/* a comma after the address: a tone-only page as some encoders send it */
+		if (skip == 0)
+			msg->data_lost = gsc_tone_data_lost(bits, pos, total_bits);
 		pos += skip;
 
 		msg->type = TYPE_TONE;
@@ -5117,12 +5151,15 @@ void golay_msg_receive(const gsc_rx_msg_t *msg)
 			break;
 		}
 
-		LOGP(DGOLAY, LOGL_NOTICE, "Received %s message for address '%s': '%s' (%s, polarity=%s).\n",
-			type_str, msg->address, msg->data, status_str, pol_str);
+		LOGP(DGOLAY, LOGL_NOTICE, "Received %s message for address '%s': '%s' (%s%s, polarity=%s).\n",
+			type_str, msg->address, msg->data, status_str,
+			(msg->type == TYPE_TONE && msg->data_lost) ? ", data lost?" : "", pol_str);
 
 		fp = fopen("/tmp/golay_msg_received", "a");
 		if (fp) {
-			fprintf(fp, "%s,%s,%s,%s\n", msg->address, type_str, pol_str, msg->data);
+			/* a tone page whose data block was lost: one more field */
+			fprintf(fp, "%s,%s,%s,%s%s\n", msg->address, type_str, pol_str, msg->data,
+				(msg->type == TYPE_TONE && msg->data_lost) ? ",data lost?" : "");
 			fclose(fp);
 		} else {
 			LOGP(DGOLAY, LOGL_ERROR, "Failed to open /tmp/golay_msg_received for writing.\n");
