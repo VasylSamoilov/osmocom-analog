@@ -1588,14 +1588,14 @@ static int gsc_tone_skip(const uint8_t *bits, int pos, int total_bits, int force
 	return skip;
 }
 
-/* A tone-only page whose data block was lost? The first block after the
- * address did not decode, so the page was taken as tone-only. But a tone-only
- * page is the address alone: after it the transmission ends or the next
- * address, start code or preamble follows (a duplicated word after the comma).
- * Lost: the bits after the address keep the address's level (the signal went
- * on) and no duplicated word follows. pos = the bit after the address word 2.
- * 0 = no (or not known: no levels, too few bits). */
-static int gsc_tone_data_lost(const uint8_t *bits, int pos, int total_bits)
+/* What follows an address: a tone-only page is the address alone, after it
+ * the transmission ends or the next address, start code or preamble follows
+ * (a duplicated word after the comma); a data page goes on with its data
+ * block. *level = the level of the 121 bits after the address against the
+ * address's (word 1, its 1 bit, word 2), *split = the split bit pairs of the
+ * word after the 28 bit comma. pos = the bit after the address word 2.
+ * 0 = not known (no levels, too few bits). */
+static int gsc_after_address(const uint8_t *bits, int pos, int total_bits, double *level, int *split)
 {
 	double level_addr = 0.0, level_after = 0.0;
 	int off, i;
@@ -1606,17 +1606,30 @@ static int gsc_tone_data_lost(const uint8_t *bits, int pos, int total_bits)
 	if (bits + pos - 93 < soft_base || bits + pos + 121 > soft_base + soft_len)
 		return 0;
 	off = bits + pos - soft_base;
-	/* the address: word 1, its 1 bit, word 2 (93 bits) */
 	for (i = 0; i < 93; i++)
 		level_addr += soft_mag[off - 93 + i];
-	/* the 121 bits after it, as long as a data block */
+	/* as long as a data block */
 	for (i = 0; i < 121; i++)
 		level_after += soft_mag[off + i];
-	level_addr /= 93;
-	level_after /= 121;
-	if (level_addr <= 0.0 || level_after < GSC_LOST_LEVEL * level_addr)
+	if (level_addr <= 0.0)
 		return 0;
-	return gsc_split_pairs(bits + pos + 28) > GSC_LOST_SPLIT_PAIRS;
+	*level = (level_after / 121) / (level_addr / 93);
+	*split = gsc_split_pairs(bits + pos + 28);
+	return 1;
+}
+
+/* A tone-only page whose data block was lost? The first block after the
+ * address did not decode, so the page was taken as tone-only. Lost: the bits
+ * after the address keep the address's level (the signal went on) and no
+ * duplicated word follows. 0 = no (or not known). */
+static int gsc_tone_data_lost(const uint8_t *bits, int pos, int total_bits)
+{
+	double level;
+	int split;
+
+	if (!gsc_after_address(bits, pos, total_bits, &level, &split))
+		return 0;
+	return level >= GSC_LOST_LEVEL && split > GSC_LOST_SPLIT_PAIRS;
 }
 
 /* Every bit of a Golay word is sent twice. Number of the 23 bit pairs of
@@ -2285,6 +2298,22 @@ address:
 					}
 				} else {
 					LOGP(DGOLAY, LOGL_DEBUG, "BCH probe: decode failed, not a data block.\n");
+				}
+			}
+
+			/* A first block that passed its checksum after a tone-only
+			 * page: the next address, start code or preamble with a few
+			 * bit errors (a duplicated word after the comma), or noise
+			 * after the end of the transmission (the level fell). */
+			if (data_detected) {
+				double level;
+				int split;
+
+				if (gsc_after_address(bits, pos, total_bits, &level, &split)
+				 && (split <= GSC_MAX_SPLIT_PAIRS || level < GSC_LOST_LEVEL)) {
+					LOGP(DGOLAY, LOGL_INFO, "BCH probe: the block passed its checksum, but %s: not a data block.\n",
+						(split <= GSC_MAX_SPLIT_PAIRS) ? "a word follows the comma" : "the signal ended");
+					data_detected = 0;
 				}
 			}
 
