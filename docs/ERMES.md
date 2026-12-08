@@ -739,7 +739,9 @@ What differs (page numbers are the PDF pages of the two editions):
 | Time between submessages | no limit | active-cycle period plus one minute (§10.4 p.34) | kept for both forms (stricter is safe) | 61 min time-out for both |
 | OPID then AIF | "preceded by the OPID" (§6.5.2 p.20) | "immediately follow" (§5.5.2 p.22) | the same bits | - |
 | Message number 00000 with numbering off | group calls only (§6.5.1 p.17) | also "when the message numbering is deactivated" (Table 8 p.19) | **(ed.2)** book `numbering=0` with `--network-version` and `edition=2` (else its pages are refused) | number 00000 on an individual message: no missing-number check |
-| Remote programming (AIT 010), F = 10 | "remove all additional data" (p.19) | "restore default values" (Table 13 p.21) | not sent | shown as other information |
+| Remote programming (AIT 010), F = 10 | "remove all additional data" (p.19) | "restore default values" (Table 13 p.21) | not sent | decoded, both meanings named |
+| Remote programming, F = 00 on a subsequence set | "add" (p.19) | "replace" (Table 13 note 1) | not sent | decoded, both named |
+| Remote programming, zone, country, operator with an initial address or paging area | part of the RIC (p.19) | ignored by the receiver (Table 14 note 1) | not sent | decoded |
 | Channel numbers | n = 0..15 from 169.425 MHz (§9.2 p.23) | n = 1..16 from 169.400 MHz (§8.2 p.25): the same frequencies | `-k` counts as edition 2 | - |
 
 The same in both editions (checked on the pages): the batch structure,
@@ -1024,6 +1026,18 @@ transmits; neither gives the transmitter only, `-T -R` both (loopback: both);
   and their numbers.
 - Visitors (EB, OPID), `lastnum`, long-message parts (category, link
   counter, character set) are named as such.
+- Remote programming (AIT 010, -4 §5.5.1.2.2 p.21, §10.7 p.34) is shown
+  with its fields: the function F and the item, e.g. `remote programming of
+  0x318E40 number 2: add initial address 0x0C639 (with operator 2-8-5: ...)`
+  or `replace subsequence set in the home network, SM 10101 (subsequences 4
+  2 0), HNL 2`. Where the editions differ it says so: F 00 is "add" for all
+  items in ed.1 (p.19) and "replace" for the subsequence sets in ed.2
+  (Table 13 note 1); F 10 "restore default values" was "remove all
+  additional data" in ed.1; the zone, country and operator are ignored by an
+  ed.2 receiver (Table 14 note 1) but part of the RIC added in ed.1. A
+  reserved AIN shows F and the AIN. It is a numbered message (its number is
+  counted like any other). Checked against kobby-ng's `remote` (all five
+  items, add, remove, default), file to file, 2026-12-08.
 - Text: LF, CR, ESC as ␊ ␍ ␛, other codes without a glyph as `<0xNN>`, so a
   line stays one line. The end of message is not shown; if what follows it
   is not the fill, it is shown apart with a WARNING. A character from a

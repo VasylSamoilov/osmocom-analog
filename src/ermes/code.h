@@ -106,6 +106,23 @@ static inline int ermes_address_batch(uint32_t local_address)
 #define ERMES_AIT_LONG_OTHER	0x1	/* ... other submessage */
 #define ERMES_AIT_LONG_CS_OTHER	0x5	/* ... with additional character set, other submessages */
 #define ERMES_AIT_LONG_CS_FIRST	0x6	/* ... with additional character set, first submessage */
+/* Remote programming of pager parameters (§5.5.1.2.2 p.21, §10.7 p.34): AIT 010, AIN = the item
+ * (Table 12), the AIF = F 2 bits (Table 13) and the item's fields (Table 14) */
+#define ERMES_AIT_REMOTE	0x2
+#define ERMES_AIN_REMOTE_IA	0x1	/* an initial address: F + zone, country, operator + IA 18 */
+#define ERMES_AIN_REMOTE_PA	0x2	/* a paging area: F + zone, country, operator + PA 6 */
+#define ERMES_AIN_REMOTE_OPID	0x4	/* an associated operator: F + zone, country, operator */
+#define ERMES_AIN_REMOTE_HOME	0x8	/* subsequence set in the home network: F + SM 5 + HNL 3 */
+#define ERMES_AIN_REMOTE_AWAY	0x7	/* ... outside the home network: F + SM 5 + ENL 3 */
+#define ERMES_REMOTE_F_BITS	2	/* Table 13: 00 add (replace for the sets), 01 remove, 10
+					 * restore defaults (ed.1: remove all additional data), 11
+					 * reserved */
+#define ERMES_REMOTE_F_ADD	0
+#define ERMES_REMOTE_F_REMOVE	1
+#define ERMES_REMOTE_F_DEFAULT	2
+#define ERMES_SM_BITS		5	/* §11.3 p.35: subsequence mask, MSB = subsequence 4 */
+#define ERMES_SM_DEFAULT	0x1F	/* "The default value of SM stored in the pager shall be 11111" */
+#define ERMES_NL_BITS		3	/* HNL, ENL (§11.4 Table 19 p.36) */
 #define ERMES_LINK_COUNTER_BITS	16	/* §10.4 p.33: bits of the message still to be sent */
 #define ERMES_CSI_BITS		5	/* Fig.13 p.22: character set indicator, 00000 = Table B.3 */
 #define ERMES_AIF_CHARSET_BITS	11	/* Fig.13 p.22: UMI 1, ALERT 3, CSI 5, category 2 */
