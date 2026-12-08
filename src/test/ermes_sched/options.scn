@@ -3,7 +3,7 @@
 # refused (-2 §4.3.6.2 p.32, §4.3.2.1 p.22: "cannot be activated"), a book priority 1 with at= sent
 # with priority 2 (rule DEFERRED-PRIO), last=1
 # (the last message of its batch), a visiting receiver (EB 1, OPID after the header, -4 §5.5.2 p.22,
-# default ENL 010 = every 4th cycle, Table 19 p.36), transparent data (not supported: refused), a
+# default ENL 010 = every 4th cycle, Table 19 p.36), transparent data (bits, hex; transparent2 and data that is not bits refused), a
 # lastnum by FIFO, a page to a receiver no channel carries (refused). Edition 2 payloads (-4 ed.2
 # Table 15 / §10.4 against ed.1 §6.5.1.2.3 / §11.4): without a network version (§4.6 p.14) alpha2
 # refused, a group call of it too, even to an edition=2 receiver (with the version: edition2.scn);
@@ -26,7 +26,10 @@ run 400
 @0 0x000401,alpha,last=1,last in its batch
 @0 0x00F001,alpha,,higher address than the last=1 page
 @0 0x044441,alpha,opid=2-1-3,visitor default ENL
-@0! 0x000501,transparent,,0101
+@0 0x000501,transparent,,0101
+@0 0x000511,transparent,,0x6A5
+@0! 0x000521,transparent2,,0101
+@0! 0x000531,transparent,,01x1
 @0! 0x000631,alpha2,,edition 2 payload without --network-version (even to an edition=2 receiver): refused
 @0! 0x000641,alpha,charset=generic-generic-cyrillic,ПРИВІТ on alpha: refused (alpha2 only)
 @0! 0x000651,numeric,charset=generic-generic-standard,123

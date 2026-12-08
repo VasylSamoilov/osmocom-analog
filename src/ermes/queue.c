@@ -112,8 +112,10 @@ int ermes_type_from_name(const char *name, enum ermes_category *category, int *e
 	if (len > 1 && len < sizeof(base) && name[len - 1] == '2') {
 		memcpy(base, name, len - 1);
 		base[len - 1] = '\0';
-		/* not "tone2": a tone page has no payload of an edition */
-		if (ermes_category_from_name(base, category) < 0 || *category == ERMES_CAT_TONE)
+		/* not "tone2", "transparent2": tone has no payload, transparent data is the same in both
+		 * editions (-4 ed.2 §5.5.4 p.23, ed.1 §6.5.3 p.20) */
+		if (ermes_category_from_name(base, category) < 0 || *category == ERMES_CAT_TONE
+		 || *category == ERMES_CAT_TRANSPARENT)
 			return -1;
 		*ed2 = 1;
 		return 0;
@@ -297,6 +299,12 @@ static ermes_msg_t *new_msg(uint32_t local_address, const ermes_page_opts_t *opt
 		m->page.charset = &pager_charset_ermes_generic_generic_standard;
 	}
 	nd =ermes_data_words(&m->page, data, ERMES_MAX_MSG_WORDS);
+	if (nd < 0 && category == ERMES_CAT_TRANSPARENT) {
+		LOGP(DERMES, LOGL_ERROR, "Transparent data \"%s\" is not bits (0 and 1) or hex (0x...), or longer than %d bits.\n",
+		     text, ERMES_MAX_MSG_WORDS * ERMES_INFO_BITS - 1);
+		free(m);
+		return NULL;
+	}
 	if (nd < 0) {
 		LOGP(DERMES, LOGL_ERROR, "Message \"%s\" can't be sent as %s: a character without a code.\n",
 		     text, ermes_category_name(category));
@@ -366,6 +374,10 @@ static ermes_msg_t *new_msg(uint32_t local_address, const ermes_page_opts_t *opt
 			m->long_total = total;
 		}
 	}
+	/* transparent data as a long message: §10.4 allows it (65535 bits), but not where the closing 1
+	 * bit (§5.5.4) goes in a first or intermediate submessage; it goes as one message, run on */
+	if (opts->submessage_given && category == ERMES_CAT_TRANSPARENT)
+		LOGP(DERMES, LOGL_NOTICE, "submessage= is not used for transparent data: sent as one message, run on over the batches (ETS 300 133-4 §10.5).\n");
 	m->cycle = opts->cycle;
 	m->ssn = opts->ssn;
 	m->at = opts->at;
@@ -747,8 +759,8 @@ int ermes_msg_send(const char *line)
 		opts.last_number = 1;
 		opts.category = ERMES_CAT_TONE;
 		opts.ed2 = 0;
-	} else if (field[0] && *field[0] && (ermes_type_from_name(field[0], &opts.category, &opts.ed2) < 0 || opts.category == ERMES_CAT_TRANSPARENT)) {
-		LOGP(DERMES, LOGL_ERROR, "Bad type \"%s\": tone, numeric, alpha, numeric2, alpha2 (edition 2) or lastnum (transparent is not supported).\n", field[0]);
+	} else if (field[0] && *field[0] && ermes_type_from_name(field[0], &opts.category, &opts.ed2) < 0) {
+		LOGP(DERMES, LOGL_ERROR, "Bad type \"%s\": tone, numeric, alpha, transparent, numeric2, alpha2 (edition 2) or lastnum.\n", field[0]);
 		return -1;
 	}
 	if (field[1] && ermes_parse_page_opts(field[1], &opts) < 0)

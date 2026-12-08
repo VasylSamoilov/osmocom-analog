@@ -39,7 +39,7 @@ Checked: the checker rule(s) and the scenarios (`src/test/ermes_sched/*.scn`) th
 | AIT 100 AIN 0010 character set (Fig.13) | §5.5.1.2.3 p.22 | S-enc (alpha2), S-dec | only for a set other than 00000 | edition2 (Cyrillic); options (an optional set on alpha refused); the AIF not in the trace |
 | AIT 111 CTAP pointer; CTA = 18 ones + AIN | §5.5.1.2.4 Table 16 p.22 | S-enc, S-dec | | PTR-AFTER-IA, SAME-CTA, TEXT-NUM0; all group scenarios |
 | EB 1: 13-bit OPID after the header | §5.5.2 p.22, Table 8 p.19 | S-enc, S-dec | `opid=` | HNL with ENL (options, hour_wrap); the OPID bits not in the trace |
-| Data packing, termination and fill (alpha EOM, numeric space, transparent) | §5.5.4 p.22-23 | S-enc (alpha, numeric), S-dec | transparent: NS in the encoder (refused), S-dec | codewords per message only; options shows transparent refused |
+| Data packing, termination and fill (alpha EOM, numeric space, transparent) | §5.5.4 p.22-23 | S-enc, S-dec | transparent: the data, a 1 bit, zeros (Fig.14); decoded up to the last 1 bit | codewords per message only; options (transparent bits and hex queued); file to file both ways against kobby-ng (2026-12-08) |
 | MD before, between and after messages; idle codeblocks of MDs | §5.5.5-5.5.7 p.23 | S-enc, S-dec | | CAPACITY (message codewords + idle + leading MD = 9K), REST (no MD before a rest) |
 | BCH(30,18), interleaving 9 x 30, modulation | §6-§8 (p. from toc) | S-enc, S-dec | `code.c`, `dsp.c` | N/A for the scheduler (test_ermes_code) |
 | FSI/FSN (Fig.18) | §9.2 p.29-30 | S-enc | `code.c` ermes_fsi_has_fsn, book `fsn=` | FSN; group_two_channels, group_spread_channels, mixed_load, options (FSN 12 on FSI 28: refused) |
@@ -66,7 +66,7 @@ Checked: the checker rule(s) and the scenarios (`src/test/ermes_sched/*.scn`) th
 | Feature / rule | Clause, page | Status | Where / why | Checked |
 |---|---|---|---|---|
 | Tone-only, numeric (Table B.1), alphanumeric (Table B.3) | §4.2.1-4.2.3 p.11-12 | S-enc, S-dec | 1023 bytes a message (also the whole of a long message), run on over the batches | plain_pages (codewords, capacity); long_receivers (too long refused) |
-| Transparent data | §4.2.4 p.13 | NS (enc), S-dec | the FIFO refuses the type | REFUSED; options (refusal expected, with the program's reason) |
+| Transparent data | §4.2.4 p.13 | S-enc, S-dec | type `transparent`, bits or 0x hex, one message (run on; no long message: §10.4 does not place the closing 1 bit in a first or intermediate submessage) | options (queued; transparent2 and bad data REFUSED) |
 | Calls above the subscription, too long for the receiver | §4.2 p.11-12 | S-enc | book `type=`, `maxlen=` | not checked (no scenario yet) |
 | One counter 1..31 per RIC; dummy 00000 | §4.3.1.3 p.18 | S-enc | numbering always on | NUM, TEXT-NUM0 |
 | Repetition with the same number within an operator interval | §4.3.1.3.1 p.18 | S-enc | `retransmit=`, `retransmit_window=`, spread evenly (our choice C15) | NUM (same number), DONE (count); options, mixed_load; the spacing not checked |

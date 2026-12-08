@@ -352,7 +352,7 @@ static int text_codes(const ermes_page_t *page, uint8_t *codes, int size, int *w
 	uint32_t h;
 	int i, n;
 
-	if (page->category != ERMES_CAT_NUMERIC && page->category != ERMES_CAT_ALPHA)
+	if (page->category == ERMES_CAT_TONE)
 		return -1;
 	h = hash_bytes(2166136261u, text, strlen(text));
 	h = hash_bytes(h, &cs, sizeof(cs));
@@ -414,12 +414,37 @@ static int text_codes_encode(const ermes_page_t *page, uint8_t *codes, int size,
 				return -1;
 		}
 		return n;
+	case ERMES_CAT_TRANSPARENT:
+		/* an arbitrary bit stream (-2 §4.2.4 p.13), one code per bit: given as bits "0110..." or
+		 * as hex "0x6A..." (4 bits a digit, MSB first); spaces are ignored */
+		*width = 1;
+		n = 0;
+		if (text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) {
+			for (text += 2; *text; text++) {
+				if (*text == ' ')
+					continue;
+				if (!isxdigit((unsigned char)*text) || n + 4 > size)
+					return -1;
+				code = isdigit((unsigned char)*text) ? *text - '0' : (tolower((unsigned char)*text) - 'a' + 10);
+				for (i = 3; i >= 0; i--)
+					codes[n++] = (code >> i) & 1;
+			}
+			return n;
+		}
+		for (; *text; text++) {
+			if (*text == ' ')
+				continue;
+			if ((*text != '0' && *text != '1') || n == size)
+				return -1;
+			codes[n++] = *text - '0';
+		}
+		return n;
 	default:
 		return -1;
 	}
 }
 
-#define MAX_CODES	(ERMES_MAX_MSG_WORDS * ERMES_INFO_BITS / ERMES_NUMERIC_BITS)
+#define MAX_CODES	(ERMES_MAX_MSG_WORDS * ERMES_INFO_BITS)	/* transparent: one per bit */
 
 int ermes_message_bits(const ermes_page_t *page)
 {
@@ -459,6 +484,16 @@ int ermes_data_words(const ermes_page_t *page, uint32_t *info, int max_words)
 		if (page->sub_bits && to < n * width)
 			return (w.nbits % ERMES_INFO_BITS) ? -1 : w.nbits / ERMES_INFO_BITS;
 		if (fill_word(&w, NUMERIC_SPACE, ERMES_NUMERIC_BITS) < 0)
+			return -1;
+		return w.nbits / ERMES_INFO_BITS;
+	}
+	if (page->category == ERMES_CAT_TRANSPARENT) {
+		/* "a single bit set to one shall be appended", then binary zeros fill the codeword
+		 * (§5.5.4 p.23 Fig.14; the same in ed.1 §6.5.3 p.20). Not sent as a long message
+		 * (new_msg): where the 1 goes in a first or intermediate submessage is not said */
+		if (put_bits(&w, 1, 1) < 0)
+			return -1;
+		if (fill_word(&w, 0, 1) < 0)
 			return -1;
 		return w.nbits / ERMES_INFO_BITS;
 	}

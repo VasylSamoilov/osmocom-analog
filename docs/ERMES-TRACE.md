@@ -53,7 +53,7 @@ group).
 ### `refused`
 
 ```json
-{"type":"refused","rel":0,"b":3,"line":14,"text":"0x000501,transparent,,0101","why":"Bad type \"transparent\": tone, numeric, alpha, numeric2, alpha2 (edition 2) or lastnum (transparent is not supported)."}
+{"type":"refused","rel":0,"b":0,"line":31,"text":"0x000521,transparent2,,0101","why":"Bad type \"transparent2\": tone, numeric, alpha, transparent, numeric2, alpha2 (edition 2) or lastnum."}
 ```
 
 `ermes_msg_send` did not queue the line; `why` is the program's last error log line. A scenario
