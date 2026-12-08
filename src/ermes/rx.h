@@ -40,6 +40,8 @@ typedef struct ermes_rx_batch {
 	int		unreadable;	/* runs of codewords between delimiters without a header */
 	int		no_ia;		/* headers whose initial address was not sent in the 12 s before (-4
 					 * §10.8.1): fill or a message nobody searches for, not shown */
+	int		received;	/* codewords received: length, or fewer when the signal ended in
+					 * the batch (ermes_rx_end): a partial batch, decoded up to there */
 } ermes_rx_batch_t;
 
 enum ermes_rx_kind {
@@ -184,6 +186,10 @@ void ermes_rx_init(ermes_rx_t *rx, int channel, const struct pager_charset *char
 		   ermes_rx_batch_cb_t batch_cb, ermes_rx_msg_cb_t msg_cb);
 /* one symbol: two bits, first bit high (00 01 11 10 = lowest to highest deviation) */
 void ermes_rx_dibit(ermes_rx_t *rx, int dibit);
+
+/* the signal ended (no signal, the end of the input, teardown): a batch under way is decoded as
+ * far as it was received (a partial batch), a message running on is flushed, the lock drops */
+void ermes_rx_end(ermes_rx_t *rx);
 void ermes_rx_bit(ermes_rx_t *rx, int bit);
 /* "message to 0x318E40 number 4 alpha ..." */
 const char *ermes_rx_msg_str(const ermes_rx_msg_t *msg);

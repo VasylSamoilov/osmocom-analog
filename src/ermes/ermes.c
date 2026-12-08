@@ -151,13 +151,17 @@ void sender_receive(sender_t *sender, sample_t *samples, int length, double __at
 static void rx_batch(void *priv, const ermes_rx_batch_t *b)
 {
 	ermes_t *ermes = priv;
+	char partial[64] = "";
 
-	LOGP_CHAN(DERMES, LOGL_INFO, "Received batch %c minute %d subsequence %d: %d-%d PA %d FSI %d ETI %d BAI %d SSIT %d, %d initial address(es), %d codeblocks%s%s%s%s [%d bits corrected, %d codewords in error, %d runs without a header, %d messages without an initial address in 12 s (not shown), sync %d bits off]\n",
+	if (b->received < b->length)
+		snprintf(partial, sizeof(partial), ", partial: %d of %d codewords received", b->received, b->length);
+	LOGP_CHAN(DERMES, LOGL_INFO, "Received batch %c minute %d subsequence %d: %d-%d PA %d FSI %d ETI %d BAI %d SSIT %d, %d initial address(es), %d codeblocks%s%s%s%s%s [%d bits corrected, %d codewords in error, %d runs without a header, %d messages without an initial address in 12 s (not shown), sync %d bits off]\n",
 		  'A' + b->batch, b->cycle, b->ssn, b->country, b->operator, b->pa, b->fsi, b->eti, b->bai, b->ssit, b->ia_count, b->codeblocks,
 		  b->si_ok ? "" : ", system information in error",
 		  b->flywheel ? ", no sync (taken on timing)" : "",
 		  b->apt != b->apt_expected ? ", APT count not as the formula" : "",
 		  b->not_ascending ? ", messages not in ascending order" : "",
+		  partial,
 		  b->corrected, b->bad, b->unreadable, b->no_ia, b->sync_errors);
 	/* SSIT 0010: the network's I1 version, MVR1 7 + SVR1 7 bits (ed.2 §5.3.2.4 Fig.9 p.17): an
 	 * edition 2 network of that version (§4.6.1 p.14); logged once, and when it changes */
@@ -253,6 +257,8 @@ void ermes_destroy(sender_t *sender)
 {
 	ermes_t *ermes = (ermes_t *) sender;
 
+	/* a batch under way when the program ends: decoded as far as it came */
+	ermes_rx_end(&ermes->rx);
 	/* the queue is the network's: emptied when the last channel goes */
 	if (!sender_head->next)
 		ermes_queue_flush(&ermes_queue);
