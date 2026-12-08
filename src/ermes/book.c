@@ -28,6 +28,7 @@
 #include "../liblogging/logging.h"
 #include "../libmobile/radio_priority.h"
 #include "frame.h"
+#include "ssi.h"
 #include "book.h"
 
 const char *ermes_book_file = NULL;
@@ -51,6 +52,12 @@ static void profile_init(ermes_subscriber_t *s)
 	s->charsets = 0;
 	s->edition = 1;
 	s->long_messages = 0;
+	s->numbering = 1;
+}
+
+int ermes_book_numbering_off(const ermes_subscriber_t *s)
+{
+	return s && !s->numbering && s->edition >= 2 && ermes_network_version >= ERMES_VERSION_ED2;
 }
 
 static const char *const type_names[] = { "tone", "numeric", "alpha", "transparent" };
@@ -189,6 +196,14 @@ static int set(ermes_subscriber_t *s, const char *key, const char *val)
 		s->edition = v;
 		return 0;
 	}
+	if (!strcasecmp(key, "numbering")) {
+		/* (ed.2) 0: numbering deactivated, the dummy number 00000 (-4 Table 8 p.19) */
+		v = strtol(val, &end, 10);
+		if (end == val || *end || v < 0 || v > 1)
+			return -1;
+		s->numbering = v;
+		return 0;
+	}
 	if (!strcasecmp(key, "lastnum")) {
 		v = strtol(val, &end, 10);
 		if (end == val || *end || v < 0 || v > 1)
@@ -260,12 +275,12 @@ int ermes_book_set(uint32_t local_address, const char *settings)
 	for (tok = strtok_r(buf, " \t\r\n", &save); tok; tok = strtok_r(NULL, " \t\r\n", &save)) {
 		eq = strchr(tok, '=');
 		if (!eq) {
-			LOGP(DERMES, LOGL_ERROR, "Book setting \"%s\" is not key=value (number, fsn, hnl, enl, lastnum, type, maxlen, alert, priority, priorities, umi, charsets, edition, long, opid).\n", tok);
+			LOGP(DERMES, LOGL_ERROR, "Book setting \"%s\" is not key=value (number, fsn, hnl, enl, lastnum, type, maxlen, alert, priority, priorities, umi, charsets, edition, long, numbering, opid).\n", tok);
 			return -1;
 		}
 		*eq = '\0';
 		if (set(&copy, tok, eq + 1) < 0) {
-			LOGP(DERMES, LOGL_ERROR, "Bad book setting %s=%s (number 0..31, fsn 0..15, hnl/enl 0..5, lastnum 0..1, type tone|numeric|alpha|transparent, maxlen 1..65535, alert 0..7, priority 1..3, priorities e.g. 23, umi 0..1, charsets e.g. 5 or 1,5, edition 1..2, long 0..1).\n", tok, eq + 1);
+			LOGP(DERMES, LOGL_ERROR, "Bad book setting %s=%s (number 0..31, fsn 0..15, hnl/enl 0..5, lastnum 0..1, type tone|numeric|alpha|transparent, maxlen 1..65535, alert 0..7, priority 1..3, priorities e.g. 23, umi 0..1, charsets e.g. 5 or 1,5, edition 1..2, long 0..1, numbering 0..1).\n", tok, eq + 1);
 			return -1;
 		}
 	}
@@ -579,6 +594,8 @@ static int book_text(char **text, size_t *len)
 			fprintf(fp, " edition=2");
 		if (book[i].long_messages)
 			fprintf(fp, " long=1");
+		if (!book[i].numbering)
+			fprintf(fp, " numbering=0");
 		fprintf(fp, "\n");
 	}
 	if (fclose(fp)) {

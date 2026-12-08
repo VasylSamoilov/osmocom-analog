@@ -280,7 +280,10 @@ Every page to an address gets the next message number, 1..31, then 1 again
 reports a missing number. The number is given when the page is first sent,
 not when it is queued: the numbers of an address go up on the air whatever
 the priorities. A retransmission keeps its number. The last number of every
-address is kept in the subscriber book across runs.
+address is kept in the subscriber book across runs. **(ed.2)** A receiver
+with `numbering=0` in the book (and `edition=2`, on a network with
+`--network-version`) has its numbering deactivated: everything to it
+carries the dummy number 00000 (-4 Table 8 p.19), and it gets no lastnum.
 
 `nec-C63900,lastnum` sends the receiver its latest message number again: a
 header only, AII 1, AIT 100, AIN 0001 (ETS 300 133-2 §4.3.1.3.3, -4 Table
@@ -722,7 +725,7 @@ What differs (page numbers are the PDF pages of the two editions):
 | Numeric long message: fill in the first and middle submessages | spaces fill every message (§6.5.3 p.20) | no fill there, only in the last (§5.5.4 p.23) | the same bits in both: those submessages end on a codeword (9 digits each), nothing to fill | both |
 | Time between submessages | no limit | active-cycle period plus one minute (§10.4 p.34) | kept for both forms (stricter is safe) | 61 min time-out for both |
 | OPID then AIF | "preceded by the OPID" (§6.5.2 p.20) | "immediately follow" (§5.5.2 p.22) | the same bits | - |
-| Message number 00000 with numbering off | group calls only (§6.5.1 p.17) | also "when the message numbering is deactivated" (Table 8 p.19) | not sent (numbers always on) | - |
+| Message number 00000 with numbering off | group calls only (§6.5.1 p.17) | also "when the message numbering is deactivated" (Table 8 p.19) | **(ed.2)** book `numbering=0` with `--network-version` and `edition=2` (else its pages are refused) | number 00000 on an individual message: no missing-number check |
 | Remote programming (AIT 010), F = 10 | "remove all additional data" (p.19) | "restore default values" (Table 13 p.21) | not sent | shown as other information |
 | Channel numbers | n = 0..15 from 169.425 MHz (§9.2 p.23) | n = 1..16 from 169.400 MHz (§8.2 p.25): the same frequencies | `-k` counts as edition 2 | - |
 
@@ -909,6 +912,7 @@ Table 62 p.153; a key not given = no restriction:
 | `umi` | 0..1 | urgent message indication subscribed (-3 §6.1.2.6 p.38): with 0 an urgent page is sent not urgent, with a notice |
 | `charsets` | e.g. `5` or `1,5` | the additional character sets it has: an alphanumeric page in another one is not delivered; the basic set 00000 always goes |
 | `edition` | 1..2 | the edition of ETS 300 133-4 the receiver is built to: `alpha2`/`numeric2` (edition 2 payloads) go only to `edition=2`; missing, and for a receiver not in the book: 1 (an edition 2 page to it is refused, with why) |
+| `numbering` | 0..1 | **(ed.2)** 0: its message numbering is deactivated, every message to it (pages, submessages, its group call pointers) carries the dummy number 00000 and its `number` stays; no lastnum, automatic or by FIFO (nothing to retransmit). Edition 2 only: "the reserved dummy value may also be used when the message numbering is deactivated" (-4 Table 8 p.19); edition 1 keeps 00000 for group calls (-4 ed.1 §6.5.1 p.17). With `numbering=0` but no `--network-version`, or not `edition=2`, its pages are refused, with why. Missing: 1 |
 
 A group call leaves out the members that can't take its message (type,
 length, character set, edition) and goes on for the others; its alert and priority

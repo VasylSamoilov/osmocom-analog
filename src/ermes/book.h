@@ -62,7 +62,16 @@ typedef struct ermes_subscriber {
 	int		long_messages;	/* 1: it handles long messages (-4 §10.4), an option of a
 					 * receiver (-5 §6.5.1 p.16: "may be capable"); 0 (default):
 					 * a text goes as one message (run-on), submessage= refused */
+	int		numbering;	/* 1 (default): its messages are numbered 1..31; 0: the
+					 * numbering is deactivated, every message carries the dummy
+					 * value 00000 (ed.2 only: -4 Table 8 p.19; edition 1 keeps
+					 * 00000 for group calls, -4 ed.1 §6.5.1 p.17) - with
+					 * --network-version and edition=2, else its pages are
+					 * refused; no lastnum (nothing to retransmit) */
 } ermes_subscriber_t;
+
+/* its numbering is deactivated and may be: book numbering=0, edition=2, an edition 2 network */
+int ermes_book_numbering_off(const ermes_subscriber_t *s);
 
 /* the i-th entry of the book, NULL past the end */
 ermes_subscriber_t *ermes_book_entry(int i);

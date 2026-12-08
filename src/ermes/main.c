@@ -264,7 +264,10 @@ void print_help(const char *arg0)
 	printf("        the profile: type=tone|numeric|alpha|transparent maxlen= alert= priority=\n");
 	printf("        priorities= umi= charsets= edition=1|2 (the edition of ETS 300 133-4 the\n");
 	printf("        receiver is built to: alpha2/numeric2 only to edition=2; default 1, also\n");
-	printf("        for a receiver not in the book); long=0|1 (it handles long messages:\n");
+	printf("        for a receiver not in the book); (ed.2) numbering=0 (its numbering\n");
+	printf("        deactivated: every message carries 00000, no lastnum; only with\n");
+	printf("        --network-version and edition=2, else its pages are refused);\n");
+	printf("        long=0|1 (it handles long messages:\n");
 	printf("        default 0, also for a receiver not in the book); maxlen= (default: the\n");
 	printf("        text limit, %d bytes, one message run on) (see ERMES.md). The program\n", ERMES_MAX_TEXT - 1);
 	printf("        rewrites it.\n");

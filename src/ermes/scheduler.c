@@ -1051,8 +1051,9 @@ static int lastnum_fillers(ermes_t *ermes, const ermes_batch_time_t *t, double n
 	int i, j, n = 0;
 
 	for (i = 0; (s = ermes_book_entry(i)); i++) {
-		/* a common temporary address is no receiver's: never (-3 Table E.8 Note 6 p.247) */
-		if (!s->lastnum || !s->number || ermes_is_cta(s->local_address)) {
+		/* a common temporary address is no receiver's: never (-3 Table E.8 Note 6 p.247); with
+		 * the numbering deactivated there is no number to retransmit */
+		if (!s->lastnum || !s->number || ermes_is_cta(s->local_address) || ermes_book_numbering_off(s)) {
 			s->lastnum_pending = 0;
 			continue;
 		}

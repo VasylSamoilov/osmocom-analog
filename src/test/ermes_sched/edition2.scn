@@ -17,9 +17,9 @@ book 0x066662 edition=2 long=1
 book 0x123450 long=1
 book 0x077773 edition=1
 run 1300
-@0 0x04000A,alpha2,charset=generic-generic-cyrillic,ПРИВЕТ 123
+@0 0x04000A,alpha2,charset=generic-generic-cyrillic,ПРИВІТ 123
 @0 0x123450,alpha,submessage=10,long message in the form of edition 1 to an edition 1 receiver
 @2 0x055551,numeric2,submessage=9,123456789012345678901234567
-@2 0x066662,alpha2,submessage=20 charset=generic-generic-cyrillic,ДЛИННОЕ СООБЩЕНИЕ ИЗ НЕСКОЛЬКИХ ЧАСТЕЙ
+@2 0x066662,alpha2,submessage=20 charset=generic-generic-cyrillic,ДОВГЕ ПОВІДОМЛЕННЯ З КІЛЬКОХ ЧАСТИН
 @2! 0x088884,alpha2,,to a receiver not in the book (edition 1): refused
 @4 tempgroup:0x066662 0x077773,alpha2,,group call alpha2: the edition 1 member 077773 left out

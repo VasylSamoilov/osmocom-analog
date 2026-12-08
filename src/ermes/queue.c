@@ -393,6 +393,19 @@ static int profile_check(ermes_msg_t *m, const ermes_page_opts_t *opts, uint32_t
 		     ermes_category_name(m->page.category), ermes_category_name(m->page.category));
 		return -1;
 	}
+	/* numbering deactivated (book numbering=0): the dummy number 00000 on individual calls is
+	 * edition 2 (-4 Table 8 p.19; edition 1 keeps it for group calls, -4 ed.1 §6.5.1 p.17) */
+	if (s && !s->numbering && !ermes_book_numbering_off(s)) {
+		LOGP(DERMES, LOGL_ERROR, "%s has numbering=0 in its book line: message number 00000 on an individual call is edition 2 (ETS 300 133-4 ed.2 Table 8 p.19), %s; not delivered.\n",
+		     ermes_book_name(local_address, opid),
+		     ermes_network_version < ERMES_VERSION_ED2 ? "not sent without --network-version" : "only to a receiver with edition=2");
+		return -1;
+	}
+	if (m->page.last_number && ermes_book_numbering_off(s)) {
+		LOGP(DERMES, LOGL_ERROR, "%s has its numbering deactivated (book numbering=0): no latest message number to retransmit.\n",
+		     ermes_book_name(local_address, opid));
+		return -1;
+	}
 	if (!s || m->page.last_number)
 		return 0;
 	/* type of receiver: numeric paging is "implemented ... in numeric and alphanumeric

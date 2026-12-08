@@ -28,7 +28,7 @@ run 400
 @0 0x044441,alpha,opid=2-1-3,visitor default ENL
 @0! 0x000501,transparent,,0101
 @0! 0x000631,alpha2,,edition 2 payload without --network-version (even to an edition=2 receiver): refused
-@0! 0x000641,alpha,charset=generic-generic-cyrillic,ПРИВЕТ on alpha: refused (alpha2 only)
+@0! 0x000641,alpha,charset=generic-generic-cyrillic,ПРИВІТ on alpha: refused (alpha2 only)
 @0! 0x000651,numeric,charset=generic-generic-standard,123
 @0 0x000661,alpha,submessage=10,a long alpha in the form of edition 1
 @0! 0x000661,alpha,submessage=10 cycle=5,a long message with cycle=: its parts an hour apart, refused (-4 §10.4 p.34)
