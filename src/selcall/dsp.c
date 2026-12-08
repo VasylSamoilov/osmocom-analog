@@ -237,7 +237,7 @@ int dsp_setup_tones(selcall_t *selcall, const char *code)
 	add_tone(seq, &index, selcall, 0.0, 0.0, TX_LEN_LEAD_IN);
 	for (i = 0; i < n; i++) {
 		LOGP_CHAN(DDSP, LOGL_DEBUG, " -> Adding tone %.1f Hz.\n", sys->freq[symbols[i]]);
-		add_tone(seq, &index, selcall, sys->freq[symbols[i]], 0.0, sys->tone_ms / 1000.0);
+		add_tone(seq, &index, selcall, sys->freq[symbols[i]], 0.0, ((i == 0 && sys->first_ms > 0.0) ? sys->first_ms : sys->tone_ms) / 1000.0);
 	}
 	add_tone(seq, &index, selcall, 0.0, 0.0, TX_LEN_POSTAMBLE);
 
