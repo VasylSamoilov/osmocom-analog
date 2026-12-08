@@ -1,0 +1,22 @@
+# Message numbering deactivated (ETS 300 133-4 ed.2 Table 8 p.19: "The reserved dummy value may
+# also be used when the message numbering is deactivated"; edition 1 keeps 00000 for group calls,
+# -4 ed.1 §6.5.1 p.17): book numbering=0 on an edition 2 receiver of an edition 2 network. Its
+# pages, an alpha2 long message (one number, 00000) and its pointer in a group call carry 00000;
+# its counter stays; no automatic lastnum although lastnum=1 (nothing to retransmit), a FIFO
+# lastnum to it refused. numbering=0 on an edition 1 receiver: its page refused (edition 2 only).
+# The other member of the group is numbered as usual.
+# Rules: NUM SUB IA-PER-MSG MEMBER-EXCL REFUSED DONE
+start-slot 20 0 0
+channel 1
+opt network-version=02.01 lastnum-interval=30 lastnum-ttl=600
+book 0x04000A edition=2 numbering=0 lastnum=1 long=1 number=7
+book 0x055551 edition=2 number=3
+book 0x066662 edition=1 numbering=0
+run 900
+@0 0x04000A,alpha,,first page, number 00000
+@0 0x04000A,numeric,,12345
+@2 0x04000A,alpha2,submessage=20,a long message in parts, one number: the dummy 00000
+@4 tempgroup:0x04000A 0x055551,alpha,,group call: the pointer to 04000A with 00000
+@6 0x055551,alpha,,numbered as usual
+@300! 0x04000A,lastnum,,
+@300! 0x066662,alpha,,numbering=0 on an edition 1 receiver: refused

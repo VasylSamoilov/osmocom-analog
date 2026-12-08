@@ -47,7 +47,8 @@ RULES = {
                     "previous group message has commenced (a pointer to a CTAP before that is a violation)",
     "NUM": "STD -2 §4.3.1.3 p.18, -4 §10.2 p.31: per receiver the message number goes up by one (1..31); "
            "retransmission keeps it (-2 §4.3.1.3.1 p.18); the lastnum carries the latest (-2 §4.3.1.3.3 p.20); "
-           "all submessages one number (-4 §10.4 p.33)",
+           "all submessages one number (-4 §10.4 p.33); a receiver with its numbering deactivated (book "
+           "numbering=0, edition=2, an edition 2 network) gets 00000 on all and no lastnum (-4 Table 8 p.19)",
     "SUB": "STD -4 §10.4 p.33: submessages in order, the link counter the bits still to send, down to the last; "
            "AIT 000/110 on the first only in the form of edition 2 (alpha2, numeric2), 001 in all in that of "
            "edition 1 (alpha, numeric; -4 ed.1 §11.4 p.30)",
@@ -193,6 +194,9 @@ def cycle_gap_max(ia, n):
     return max(b - a for a, b in zip(act, act[1:]))
 
 
+BOOK_DEFAULT = {"number": 0, "hnl": -1, "enl": -1, "fsn": -1, "lastnum": 0, "numbering": 1, "edition": 1}
+
+
 class Scenario:
     def __init__(self, path):
         self.channels = []
@@ -218,10 +222,10 @@ class Scenario:
                     self.channels.append((int(w[1]), fsi))
                 elif w[0] == "book":
                     la = int(w[1], 0)
-                    e = self.book.setdefault(la, {"number": 0, "hnl": -1, "enl": -1, "fsn": -1, "lastnum": 0})
+                    e = self.book.setdefault(la, dict(BOOK_DEFAULT))
                     for t in w[2:]:
                         k, v = t.split("=", 1)
-                        if k in ("number", "hnl", "enl", "fsn", "lastnum"):
+                        if k in ("number", "hnl", "enl", "fsn", "lastnum", "numbering", "edition"):
                             e[k] = int(v)
                 elif w[0] == "opt":
                     for t in w[1:]:
@@ -231,7 +235,12 @@ class Scenario:
             self.channels = [(1, 30)]
 
     def entry(self, la):
-        return self.book.get(la, {"number": 0, "hnl": -1, "enl": -1, "fsn": -1, "lastnum": 0})
+        return self.book.get(la, BOOK_DEFAULT)
+
+    def numbering_off(self, la):
+        """book numbering=0 honoured: edition=2 on an edition 2 network (-4 Table 8 p.19)"""
+        e = self.entry(la)
+        return not e["numbering"] and e["edition"] >= 2 and "network-version" in self.opt
 
     def level(self, la, ext):
         e = self.entry(la)
@@ -701,6 +710,11 @@ def check(sc, lines, allow_refused=False):
         c("NUM")
         key = (la, m.get("ext", 0))
         cur = latest.get(key, sc.entry(la)["number"])
+        if sc.numbering_off(la):
+            # numbering deactivated: the dummy 00000 on everything, no lastnum
+            if k == "lastnum" or m["num"] != 0:
+                v("NUM", b, ch, f"{k} to {m['la']} number {m['num']}: its numbering is deactivated (00000)")
+            continue
         if k == "lastnum":
             if m["num"] != cur:
                 v("NUM", b, ch, f"lastnum to {m['la']} number {m['num']}, the latest is {cur}")

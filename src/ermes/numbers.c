@@ -33,8 +33,12 @@ static int last_number(uint32_t local_address, int opid)
 	return s ? s->number : 0;
 }
 
+/* (a receiver with its numbering deactivated gets the dummy number 00000 every time, and its
+ * counter stays: book numbering=0, ed.2 -4 Table 8 p.19) */
 int ermes_number_peek(uint32_t local_address, int opid, int ahead)
 {
+	if (ermes_book_numbering_off(ermes_book_find(local_address, opid, 0)))
+		return 0;
 	return ((last_number(local_address, opid) + ahead) % LAST_NUMBER) + 1;
 }
 
@@ -44,6 +48,8 @@ int ermes_number_next(uint32_t local_address, int opid)
 
 	if (!s)
 		return 1;
+	if (ermes_book_numbering_off(s))
+		return 0;
 	s->number = (s->number % LAST_NUMBER) + 1;
 	ermes_book_changed();
 	return s->number;
