@@ -39,6 +39,8 @@
 
 /* the AFC's hunting room each side of Carson (Hz) */
 #define FLEX_AFC_ROOM	2000.0
+/* the AFC held after a frame for the next one (s; a frame is 1.875 s) */
+#define FLEX_AFC_HOLD	2.0
 
 /* RX text of the 7-bit characters of an alphanumeric message: the glyphs of
  * the codepage, <0xNN> for a code without one */
@@ -866,6 +868,7 @@ static void flex_dc_refit_fiw(flex_t *flex)
  * if it was confirmed, else go back to the hunt centre */
 static void flex_afc_release(flex_t *flex, int decoded)
 {
+	flex->rx.afc_hold = 0;
 	afc_release(&flex->rx.afc, decoded);
 }
 
@@ -6232,8 +6235,13 @@ static void flex_rx_sym(flex_t *flex, unsigned char sym)
 				  flex->rx.pll_neg_level,
 				  flex->rx.pll_envelope_count);
 			flex_rx_decode_data(flex);
-			/* a frame received: the AFC reception is confirmed */
-			flex_afc_release(flex, 1);
+			/* A frame received: the AFC reception is confirmed. The
+			 * frames of a transmission follow each other: the trim and
+			 * the narrow filter are held for the next one's sync, and
+			 * released FLEX_AFC_HOLD seconds after this frame without
+			 * one (the transmission ended) */
+			flex->rx.afc_hold = 1;
+			flex->rx.afc_hold_left = (long)(FLEX_AFC_HOLD * flex->sender.samplerate);
 			/* Return to sync hunting at 1600 baud / 2FSK */
 			flex->rx.baud = 1600;
 			flex->rx.rx_state = RX_STATE_SYNC1;
@@ -6608,6 +6616,14 @@ void sender_receive(sender_t *sender, sample_t *samples, int length,
 
 	for (i = 0; i < length; i++)
 		flex_rx_demodulate(flex, (double)samples[i]);
+
+	/* the AFC held after a frame: until the next frame's sync, or released */
+	if (flex->rx.afc_hold) {
+		if (flex->rx.rx_state != RX_STATE_SYNC1)
+			flex->rx.afc_hold = 0;
+		else if ((flex->rx.afc_hold_left -= length) < 0)
+			flex_afc_release(flex, 1);
+	}
 
 	/* Exit after RX WAV file is fully consumed (--wav-test mode) */
 	if (flex->wav_test_mode && sender->wave_rx_play.fp &&
