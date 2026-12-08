@@ -220,6 +220,9 @@ typedef struct ermes_batch_layout {
 } ermes_batch_layout_t;
 extern ermes_batch_layout_t *ermes_frame_layout;
 
+/* --eti-always (test): ETI = 1 in every batch, not only with a visitor's initial address (§9.4) */
+extern int ermes_eti_always;
+
 /* Build one batch. pages[] must all belong to this batch type (the initial address is only
  * sent in its own batch, §4.1 p.10). The message partition starts with the carry of the batch
  * before (if any); then the messages of the pages that fit, taken in the order given, each
