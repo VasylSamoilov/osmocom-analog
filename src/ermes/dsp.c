@@ -82,8 +82,23 @@ static void symbol(ermes_dsp_rx_t *dsp, double y)
 	if (dsp->gain > 5.0)
 		dsp->gain = 5.0;
 
+	dsp->hist_dc[dsp->symbols % ERMES_DSP_HIST] = dsp->dc;
 	dsp->symbols++;
 	ermes_rx_dibit(dsp->rx, level_dibit[l]);
+}
+
+void ermes_dsp_rx_offset(const ermes_dsp_rx_t *dsp, int symbols, double *offset_hz)
+{
+	double dc = 0.0;
+	int i;
+
+	if (symbols > ERMES_DSP_HIST)
+		symbols = ERMES_DSP_HIST;
+	if ((uint64_t)symbols > dsp->symbols)
+		symbols = dsp->symbols;
+	for (i = 1; i <= symbols; i++)
+		dc += dsp->hist_dc[(dsp->symbols - i) % ERMES_DSP_HIST];
+	*offset_hz = symbols ? dc / symbols * dsp->polarity * ERMES_DEVIATION_HZ : 0.0;
 }
 
 void ermes_dsp_rx_samples(ermes_dsp_rx_t *dsp, const double *samples, int length)
