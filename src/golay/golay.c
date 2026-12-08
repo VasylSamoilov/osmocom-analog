@@ -3155,6 +3155,21 @@ decode_done:
 					}
 				}
 
+				/* as decode_batch_pass(): a first block that passed its
+				 * checksum after a tone-only address (a word follows the
+				 * comma, or the signal ended) is no data block */
+				if (bm_detected_type == TYPE_ALPHA || bm_detected_type == TYPE_NUMERIC) {
+					double level;
+					int split;
+
+					if (gsc_after_address(bits, batch_pos, total_bits, &level, &split)
+					 && (split <= GSC_MAX_SPLIT_PAIRS || level < GSC_LOST_LEVEL)) {
+						LOGP(DGOLAY, LOGL_INFO, "Batch: the block passed its checksum, but %s: not a data block.\n",
+							(split <= GSC_MAX_SPLIT_PAIRS) ? "a word follows the comma" : "the signal ended");
+						bm_detected_type = TYPE_TONE;
+					}
+				}
+
 				/* The address: 6 digits, / and the address number 1-4 */
 				batch_msg.address[0] = bm_idx;
 				batch_msg.address[1] = '0' + bm_g1;
@@ -3337,6 +3352,9 @@ decode_done:
 
 					if (skip < 0)
 						return -1;
+					/* a comma after the address: a tone-only page as some encoders send it */
+					if (skip == 0)
+						batch_msg.data_lost = gsc_tone_data_lost(bits, batch_pos, total_bits);
 					batch_pos += skip;
 					batch_msg.type = TYPE_TONE;
 				}
