@@ -249,6 +249,8 @@ static ermes_msg_t *new_msg(uint32_t local_address, const ermes_page_opts_t *opt
 			*dc1 = '\0';
 		}
 	}
+	if (category == ERMES_CAT_NUMERIC && !opts->last_number && !m->text[0])
+		LOGP(DERMES, LOGL_NOTICE, "Numeric page with no digits: sent as the header only (ETS 300 133-4 §5.5.4 has no empty numeric message).\n");
 	m->page.local_address = local_address;
 	m->page.category = category;
 	m->page.urgent = opts->urgent;
