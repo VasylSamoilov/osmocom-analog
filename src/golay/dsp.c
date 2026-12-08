@@ -1285,8 +1285,10 @@ static void fsk_receive_bit(gsc_t *gsc, uint8_t bit)
 	 *    decode_batch's batch continuation logic. */
 	{
 		/* A batch is decoded only once it has ended (decode_batch()
-		 * returns -1 until then), so it may fill the whole buffer */
-		const int max_batch_bits = gsc->rx_batch_mode ? (int)sizeof(gsc->rx_bit) - 46 : 4096;
+		 * returns -1 until then), so it may fill the whole buffer; so may
+		 * an NBS transmission: its pages follow each other after the one
+		 * preamble (at 4096 bits, about 7 s, its last pages were lost) */
+		const int max_batch_bits = (gsc->rx_batch_mode || gsc->rx_nbs_locked) ? (int)sizeof(gsc->rx_bit) - 46 : 4096;
 		int do_decode = 0;
 		int trim_trailing = 0;
 		int force_reset = 0;
