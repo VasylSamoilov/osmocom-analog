@@ -14,6 +14,13 @@ What is covered and checked, and what is still open:
 References below are to ETS 300 133-4 (air interface, edition 2, 1997) unless
 another part is named.
 
+The band: 169.4-169.8125 MHz is no longer a paging band in Europe. It is now
+used by short-range devices, social alarms and hearing aids among them.
+Transmit only what a pager on the desk needs: the lowest TX gain that works,
+no antenna (a dummy load or an attenuator), the pager next to the
+transmitter. Local regulations apply. (The note is kobby-ng's, README "Safety
+and the law".)
+
 ## Running
 
 ```
@@ -629,7 +636,10 @@ interface" (-4 §10.7 p.34): type `remote`, the message says what to change
   given after the value (`pa add 17 2-8-3`). An ed.2 receiver ignores
   them (Table 14 note 1); in ed.1 they are part of the RIC added (p.19).
 - The initial address is the 18 bits (0..0x3FFFE; all ones is the common
-  temporary address, refused). SM is five binary digits, subsequence 4
+  temporary address, refused). The receiver's own batch type goes with it:
+  "Further RICs used by this receiver shall be of the same batch type" (-4
+  §4.1 p.10). `0x318E40,remote,,ia add 0x0C639` adds the local address
+  0x0C6390 (batch A, as 0x318E40); the log says which address to page. SM is five binary digits, subsequence 4
   first (§11.3); 00000 is refused (the receiver would never be addressed).
 - It is a numbered message (the next number, like a page), to one
   receiver: `tempgroup:` and `submessage=` are refused. A visitor's (`opid=`)
@@ -1192,10 +1202,40 @@ details.
 | `ERPF` | ERMES REPEAT CALL INDICATION | Yes | how a message sent again with its number (`retransmit=`) is shown |
 | `SYK` | SYNCHRONIZATION RECOVERY | 5 (1..15) | not documented; probably the batches it waits to get sync back |
 | `UNUEND` | Unusual End | Accept | not documented; probably whether a message ending without its proper end is kept |
-| `ATADJE` | Auto Time Adjust | - | only in NEC's later map for the PA3E6-26B (`ERM26EUR.ROM`): the clock from our SSI time |
+| `ATADJE` | Auto Time Adjuster | On | only in NEC's later map for the PA3E6-26B (`ERM26EUR.ROM`, 1996): the clock from our SSI time, switchable; the -1A/-1B map has none (their clock follows the SSI anyway) |
+| `MCF`, `LANG` | receiving language, system language | ERMES (STD) | byte 0x00: ERMES standard, English (UK), Spanish, German, French, Swedish, Norwegian, Italian, Optional 1 / 2 - probably the pager's display and character tables; a lead for pager codepages (none built here) |
 
-NEC's RIH receive-inhibition codes (SOH, HED, INH, CAN, STX) are in the map
-too; their message format is not known.
+More of kobby-ng's notes on the -1B:
+
+- It took the antenna icon, the minutes and the weekday from a network of any
+  operator code, and ignored the hour of SSIT 0000.
+- Its memory's "REMOTE" area (0x2C-0x37, own checksum `RCKS`) held a whole
+  address block, in the same batch type as address 1 and the same as the
+  second ("INF") address: perhaps added over the air by the operator (not
+  confirmed). Their programmer can't write that area back, so remote
+  programming was not tried; kobby-ng's advice for such a pager: a new
+  initial address, undo with `remove` (not `default`, which removes every
+  added address, an operator's service among them), read the pager before
+  and after.
+- Labels: the PA3E6-1A (NEC's default address) reads `CODE C63900`, the
+  first address in NEC's "Tokyo hex" (the local address times 4, 6 hex
+  digits; see Addresses). The -1B they read had a red/white sticker with 6
+  hex digits and `*` (the local address in hex) and an engraved `C` + 6
+  decimal digits + 1 hex digit (the initial address in decimal, then the
+  batch) - not Tokyo hex. On their unit neither was the programmed address.
+
+**Receive inhibition (NEC's feature, not ERMES; a guess, not tested).** The
+map has `RCVINH` "RECEIVING INHIBITION CONTROL" (off on the unit read) and
+five one-byte "RIH codes", ERMES defaults SOH 0x0D, HED 0x68, INH 0x68, CAN
+0x51, STX 0x1B; an inside sticker "68" matches HED/INH. kobby-ng reads it as an
+over-the-air lock for unpaid accounts. Their guess from the names: lock =
+SOH HED INH STX, release = SOH HED CAN STX, as the text of a message to the
+pager's own address (with the defaults `CR h h ESC` and `CR h Q ESC`); `RIN2..1`
+(0x38) would be the latched state of addresses 1 and 2. NEC's POCSAG maps
+have the same codes with other defaults (SOH 0x01, STX 0x02), `RINCHA`
+(sent as control or printable characters) and `RIN` "RIH Format" (Standard /
+Option). Our encoder could send that text as an alphanumeric page (the
+codes with a glyph or as `<0xNN>`); nobody has tried.
 
 ## Scenario: finding a pager's FSN
 
