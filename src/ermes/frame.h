@@ -75,6 +75,14 @@ typedef struct ermes_page {
 	int			last_number;	/* retransmission of the latest message number (-2
 						 * §4.3.1.3.3, -4 Table 15): AII 1, AIT 100, AIN 0001,
 						 * no data; number = the latest one sent to the receiver */
+	struct ermes_remote {	/* remote programming of pager parameters (§5.5.1.2.2 p.21, §10.7
+				 * p.34): AII 1, AIT 010, no data; ain 0 = not one */
+		int		ain;		/* the item, Table 12 (ERMES_AIN_REMOTE_*) */
+		int		f;		/* the function F, Table 13 */
+		int		opid;		/* IA, PA, OPID items: zone, country, operator 13 bits */
+		int		value;		/* IA: the initial address 18 bits; PA: 6 bits */
+		int		sm, nl;		/* the sets: SM 5 bits, HNL/ENL 3 bits */
+	}			remote;
 	int			group_pointer;	/* stage 2 of a group call (§10.3): 1..16 = CTAP 0..15,
 						 * sent as AII 1, AIT 111, AIN = CTAP, no data; 0 = none.
 						 * Without no_ia: with the initial address (stage 1

@@ -606,6 +606,48 @@ group texts (or all of them) and then missed its own pages for minutes, and
 PDW's decoder showed no group message at all. With it both get the full text
 (tested with 40 and 70 characters, one and two members).
 
+### Remote programming
+
+"Suitably equipped receivers may be remotely programmed via the air
+interface" (-4 §10.7 p.34): type `remote`, the message says what to change
+(-4 §5.5.1.2.2 Tables 12-14 p.21):
+
+```
+0x318E40,remote,,ia add 0x0C639              another initial address (Table 12 AIN 0001)
+0x318E40,remote,,pa add 17                   a paging area (AIN 0010)
+0x318E40,remote,,opid add 2-8-3              an associated operator (AIN 0100)
+0x318E40,remote,,home replace 10101 2        subsequence set at home: SM, HNL (AIN 1000)
+0x318E40,remote,opid=2-1-3,away replace 01000 1   outside the home network: SM, ENL (AIN 0111)
+0x318E40,remote,,ia remove 0x0C639           F 01: remove
+0x318E40,remote,,ia default                  F 10: restore the defaults
+```
+
+- The function F (Table 13): `add` (F 00; for the subsequence sets
+  `replace`, note 1 - `add` is taken there too), `remove` (F 01),
+  `default` (F 10).
+- `ia` and `pa` are sent with a zone, country and operator: ours unless
+  given after the value (`pa add 17 2-8-3`). An ed.2 receiver ignores
+  them (Table 14 note 1); in ed.1 they are part of the RIC added (p.19).
+- The initial address is the 18 bits (0..0x3FFFE; all ones is the common
+  temporary address, refused). SM is five binary digits, subsequence 4
+  first (§11.3); 00000 is refused (the receiver would never be addressed).
+- It is a numbered message (the next number, like a page), to one
+  receiver: `tempgroup:` and `submessage=` are refused. A visitor's (`opid=`)
+  has the OPID before the AIF (§5.5.2).
+- Notices, the message is sent: `remove` of a subsequence set ("meaningless
+  ... ignored by the receiver", note 2); to an edition 1 receiver (book, or
+  not in it) `default`, which there means "remove all additional data stored
+  in pager", and F 00 of a set, which there means "add" (ed.1 p.19).
+- The book is not changed: the network can't know the receiver took it.
+  After a `home`/`away` change that the receiver has taken, set its book
+  line (`sm=`, `hnl=` / `esm=`, `enl=`) so its pages go in the cycles and
+  subsequences it then listens in; the log says so.
+- "The basic RIC shall be protected from erasure and corruption" (§10.7):
+  that is the receiver's part.
+
+Checked file to file: all items and functions decoded the same by ours and by
+kobby-ng (`tools/ermes_rx.py`), 2026-12-08. Not tried on a pager.
+
 ## Order of messages in a batch
 
 The initial addresses go highest first (§5.4). For the messages the standard
@@ -739,9 +781,9 @@ What differs (page numbers are the PDF pages of the two editions):
 | Time between submessages | no limit | active-cycle period plus one minute (§10.4 p.34) | kept for both forms (stricter is safe) | 61 min time-out for both |
 | OPID then AIF | "preceded by the OPID" (§6.5.2 p.20) | "immediately follow" (§5.5.2 p.22) | the same bits | - |
 | Message number 00000 with numbering off | group calls only (§6.5.1 p.17) | also "when the message numbering is deactivated" (Table 8 p.19) | **(ed.2)** book `numbering=0` with `--network-version` and `edition=2` (else its pages are refused) | number 00000 on an individual message: no missing-number check |
-| Remote programming (AIT 010), F = 10 | "remove all additional data" (p.19) | "restore default values" (Table 13 p.21) | not sent | decoded, both meanings named |
-| Remote programming, F = 00 on a subsequence set | "add" (p.19) | "replace" (Table 13 note 1) | not sent | decoded, both named |
-| Remote programming, zone, country, operator with an initial address or paging area | part of the RIC (p.19) | ignored by the receiver (Table 14 note 1) | not sent | decoded |
+| Remote programming (AIT 010), F = 10 | "remove all additional data" (p.19) | "restore default values" (Table 13 p.21) | `remote ... default`; a notice to an edition 1 receiver | decoded, both meanings named |
+| Remote programming, F = 00 on a subsequence set | "add" (p.19) | "replace" (Table 13 note 1) | `remote home/away replace`; a notice to an edition 1 receiver | decoded, both named |
+| Remote programming, zone, country, operator with an initial address or paging area | part of the RIC (p.19) | ignored by the receiver (Table 14 note 1) | ours, or the one given | decoded |
 | Channel numbers | n = 0..15 from 169.425 MHz (§9.2 p.23) | n = 1..16 from 169.400 MHz (§8.2 p.25): the same frequencies | `-k` counts as edition 2 | - |
 
 The same in both editions (checked on the pages): the batch structure,

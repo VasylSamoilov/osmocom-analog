@@ -30,6 +30,11 @@ run 400
 @0 0x000511,transparent,,0x6A5
 @0! 0x000521,transparent2,,0101
 @0! 0x000531,transparent,,01x1
+@0 0x000541,remote,,ia add 0x0C639
+@0 0x000541,remote,,home replace 10101 2
+@0 0x044441,remote,opid=2-1-3,away replace 01000 1
+@0! 0x000541,remote,,home replace 00000 2
+@0! tempgroup:0x000541 0x000551,remote,,pa add 3
 @0! 0x000631,alpha2,,edition 2 payload without --network-version (even to an edition=2 receiver): refused
 @0! 0x000641,alpha,charset=generic-generic-cyrillic,ПРИВІТ on alpha: refused (alpha2 only)
 @0! 0x000651,numeric,charset=generic-generic-standard,123

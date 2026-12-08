@@ -222,6 +222,11 @@ int ermes_scheduler_multichannel(void)
 	return sender_head && sender_head->next;
 }
 
+const ermes_network_t *ermes_scheduler_network(void)
+{
+	return &((ermes_t *)sender_head)->net;
+}
+
 /* 1 if this channel may carry pages for the receiver: its FSI has the receiver's FSN (-4 §9.2
  * p.29-30: "All receivers shall be assigned an FSN"; a receiver looks for its messages only on the
  * channels whose FSI covers it). A receiver whose FSN is not known (no fsn= in the book): on the

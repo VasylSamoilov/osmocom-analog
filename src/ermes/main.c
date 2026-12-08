@@ -293,8 +293,12 @@ void print_help(const char *arg0)
 	printf("                   --network-version and to receivers with edition=2 in the\n");
 	printf("                   book; transparent: the message is bits (0110...) or hex\n");
 	printf("                   (0x6A...), sent as one message (no long message);\n");
-	printf("                   lastnum; empty: -y. The decoder reads the payloads of\n");
-	printf("                   both editions always.\n");
+	printf("                   lastnum; remote: remote programming, the message is\n");
+	printf("                   \"<item> <function> [values]\": ia|pa add|remove <value>\n");
+	printf("                   [zone-country-operator], opid add|remove <z-c-o>,\n");
+	printf("                   home|away replace|remove <SM 10101> <HNL|ENL>, <item>\n");
+	printf("                   default (see ERMES.md); empty: -y. The decoder reads\n");
+	printf("                   the payloads of both editions always.\n");
 	printf("          options  space-separated key=value pairs:\n");
 	printf("                   priority=1-3  urgent=0|1  alert=0-7\n");
 	printf("                   charset=<vendor-model-charset> (alpha, alpha2 only; an\n");
