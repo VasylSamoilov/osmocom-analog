@@ -26,7 +26,6 @@
 #define SYNC_BITS	(2 * ERMES_CW_BITS)	/* preamble and SW1 (§5.2) */
 #define HUNT_ERRORS	4	/* bits off in preamble + SW1 to lock: no false locks on noise */
 #define TRACK_ERRORS	12	/* bits off where the next sync is expected */
-#define LOST_BATCHES	2	/* batches in a row without sync and SI before the lock is dropped */
 #define MD_ERRORS	2	/* a delimiter with 3 bits off is "in error" (-5 §7.6 NOTE) */
 #define MD_ERRORS_NO_CODEWORD 4	/* ... but still a delimiter when it is no codeword either */
 #define APT_ERRORS	3
@@ -810,6 +809,8 @@ out:
 }
 
 /* a message that was running on when the lock was lost: reported with <..> for the rest */
+static int batch_length(ermes_rx_t *rx);
+
 static void flush_pending(ermes_rx_t *rx)
 {
 	if (!rx->pending)
@@ -818,8 +819,19 @@ static void flush_pending(ermes_rx_t *rx)
 	message(rx, &rx->last_batch, rx->pend_info, rx->pend_err, rx->pend_words, rx->pend_batches, rx->pend_ia_bit, 1);
 }
 
-/* a whole batch is in rx->bits */
-static void batch(ermes_rx_t *rx)
+/* the lock is gone: a message running on is flushed, the hunt for a sync starts again */
+static void unlock(ermes_rx_t *rx)
+{
+	rx->locked = 0;
+	rx->nbits = 0;
+	rx->length = 0;
+	rx->lost = 0;
+	flush_pending(rx);
+}
+
+/* a batch is in rx->bits: its first 'have' codewords (all of it, or fewer when the signal ended
+ * in it: a partial batch, decoded as far as it was received) */
+static void batch(ermes_rx_t *rx, int have)
 {
 	ermes_rx_batch_t b;
 	uint32_t w, msg[ERMES_BATCH_CW_LAST];
@@ -827,8 +839,16 @@ static void batch(ermes_rx_t *rx)
 
 	memset(&b, 0, sizeof(b));
 	b.length = len;
+	if (have > len)
+		have = len;
+	b.received = have;
 	b.sync_errors = rx->sync_errors;
 	b.flywheel = rx->flywheel;
+	/* no system information in: nothing of the batch to tell */
+	if (have < 5) {
+		unlock(rx);
+		return;
+	}
 
 	/* system information (§5.3, Fig.5): country 7, operator 3, PA 6, ETI 1, BAI 1 / FSI 5,
 	 * cycle 6, SSN 3, batch 4; SSI (§5.3.2): SSIT 4, SSIF 14 */
@@ -866,10 +886,16 @@ static void batch(ermes_rx_t *rx)
 		b.corrected += e;
 	} else
 		b.bad++;
+	/* no sync where the batch was expected and no system information: no batch (the signal is
+	 * gone, or it was never one): not reported, the lock drops */
+	if (b.flywheel && !b.si_ok) {
+		unlock(rx);
+		return;
+	}
 
 	/* address partition (§5.4): initial addresses, then APTs up to a codeblock boundary, so the
 	 * message partition starts at codeword 10, 19, 28, ... (I + J = 5, 14, 23, ...) */
-	for (a = 5; a < len; a++) {
+	for (a = 5; a < have; a++) {
 		w = word_at(rx->bits, a * ERMES_CW_BITS);
 		if (ermes_distance(w, ERMES_APT) <= APT_ERRORS)
 			break;
@@ -894,7 +920,13 @@ static void batch(ermes_rx_t *rx)
 	}
 	b.apt = m - a;
 	b.apt_expected = ermes_apt_count(b.ia_count + b.ia_bad);
-	b.codeblocks = (len - m) / ERMES_CODEBLOCK_CW;
+	if (have < len && a >= have) {
+		/* ended in the address partition: its APTs not received */
+		b.apt = b.apt_expected;
+		m = len;
+	}
+	/* the codeblocks received whole (a partial batch: those before the signal ended) */
+	b.codeblocks = (have > m) ? (have - m) / ERMES_CODEBLOCK_CW : 0;
 
 	/* message partition (§7): codeblocks of 9 interleaved codewords */
 	for (k = 0; k < b.codeblocks; k++)
@@ -924,14 +956,20 @@ static void batch(ermes_rx_t *rx)
 	memcpy(rx->hist[rx->hist_pos].ia, b.ia, b.ia_count * sizeof(b.ia[0]));
 	rx->hist_pos = (rx->hist_pos + 1) % (ERMES_BATCHES + 1);
 
-	/* lost: no sync where expected and no system information */
-	if (rx->flywheel && !b.si_ok) {
-		if (++rx->lost >= LOST_BATCHES) {
-			rx->locked = 0;
-			flush_pending(rx);
-		}
-	} else
-		rx->lost = 0;
+	rx->lost = 0;
+}
+
+void ermes_rx_end(ermes_rx_t *rx)
+{
+	if (!rx->locked)
+		return;
+	/* the batch under way, as far as it came (its length from its SI, else the longest) */
+	if (rx->nbits >= SYNC_BITS) {
+		if (rx->length <= 0)
+			rx->length = (rx->nbits >= 5 * ERMES_CW_BITS && batch_length(rx)) ? batch_length(rx) : ERMES_BATCH_CW_LAST;
+		batch(rx, rx->nbits / ERMES_CW_BITS);
+	}
+	unlock(rx);
 }
 
 /* the length of the batch, once its SI is in */
@@ -998,7 +1036,7 @@ void ermes_rx_bit(ermes_rx_t *rx, int bit)
 		if (sync_distance(rx->shift) <= TRACK_ERRORS) {
 			/* the next batch starts here: a short batch, and its sync is in already */
 			rx->length = ERMES_BATCH_CW;
-			batch(rx);
+			batch(rx, rx->length);
 			if (!rx->locked)
 				return;
 			memmove(rx->bits, rx->bits + ERMES_BATCH_CW * ERMES_CW_BITS, SYNC_BITS);
@@ -1013,7 +1051,7 @@ void ermes_rx_bit(ermes_rx_t *rx, int bit)
 	if (rx->length == -1 && rx->nbits == ERMES_BATCH_CW_LAST * ERMES_CW_BITS)
 		rx->length = ERMES_BATCH_CW_LAST;
 	if (rx->length > 0 && rx->nbits == rx->length * ERMES_CW_BITS) {
-		batch(rx);
+		batch(rx, rx->length);
 		rx->nbits = 0;
 		rx->length = 0;
 	}
