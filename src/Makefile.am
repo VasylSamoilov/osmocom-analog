@@ -69,7 +69,7 @@ SUBDIRS += \
 	flex \
 	ermes \
 	golay \
-	fuenf \
+	selcall \
 	tv \
 	radio \
 	zeitansage \

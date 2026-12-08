@@ -101,9 +101,9 @@ struct log_info_cat log_categories[] = {
 		.description = "ERMES",
 		.color = "\033[1;34m",
 	},
-	[DFUENF] = {
-		.name = "DFUENF",
-		.description = "5-Ton-Folge",
+	[DSELCALL] = {
+		.name = "DSELCALL",
+		.description = "Selective calling",
 		.color = "\033[1;34m",
 	},
 	[DFRAME] = {

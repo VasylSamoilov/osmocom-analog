@@ -1,4 +1,4 @@
-/* 5-Ton-Folge call processing
+/* selcall call processing (today German BOS 5-Ton-Folge)
  *
  * (C) 2021 by Andreas Eversberg <jolly@eversberg.eu>
  * All Rights Reserved
@@ -17,7 +17,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#define CHAN fuenf->sender.kanal
+#define CHAN selcall->sender.kanal
 
 #include <stdio.h>
 #include <stdint.h>
@@ -31,7 +31,7 @@
 #include "../libmobile/cause.h"
 #include <osmocom/cc/message.h>
 #include "../liboptions/options.h"
-#include "fuenf.h"
+#include "selcall.h"
 #include "dsp.h"
 
 void bos_list_channels(void)
@@ -96,13 +96,13 @@ const char *bos_freq2kanal(const char *freq)
 	return options_strdup(freq);
 }
 
-const char *fuenf_state_name[] = {
+const char *selcall_state_name[] = {
 	"IDLE",
 	"RUF",
 	"DURCHSAGE",
 };
 
-const char *fuenf_funktion_name[8] = {
+const char *selcall_funktion_name[8] = {
 	"Ruf",
 	"Feueralarm",
 	"Probealarm",
@@ -123,51 +123,51 @@ const char *bos_number_valid(const char *number)
 	return NULL;
 }
 
-int fuenf_init(void)
+int selcall_init(void)
 {
 	return 0;
 }
 
-void fuenf_exit(void)
+void selcall_exit(void)
 {
 }
 
-static void fuenf_display_status(void)
+static void selcall_display_status(void)
 {
 	sender_t *sender;
-	fuenf_t *fuenf;
+	selcall_t *selcall;
 
 	display_status_start();
 	for (sender = sender_head; sender; sender = sender->next) {
-		fuenf = (fuenf_t *) sender;
-		display_status_channel(fuenf->sender.kanal, NULL, fuenf_state_name[fuenf->state]);
+		selcall = (selcall_t *) sender;
+		display_status_channel(selcall->sender.kanal, NULL, selcall_state_name[selcall->state]);
 	}
 	display_status_end();
 }
 
-static void fuenf_new_state(fuenf_t *fuenf, enum fuenf_state new_state)
+static void selcall_new_state(selcall_t *selcall, enum selcall_state new_state)
 {
-	if (fuenf->state == new_state)
+	if (selcall->state == new_state)
 		return;
-	LOGP_CHAN(DFUENF, LOGL_DEBUG, "State change: %s -> %s\n", fuenf_state_name[fuenf->state], fuenf_state_name[new_state]);
-	fuenf->state = new_state;
-	fuenf_display_status();
+	LOGP_CHAN(DSELCALL, LOGL_DEBUG, "State change: %s -> %s\n", selcall_state_name[selcall->state], selcall_state_name[new_state]);
+	selcall->state = new_state;
+	selcall_display_status();
 }
 
-static int fuenf_scan_or_loopback(fuenf_t *fuenf)
+static int selcall_scan_or_loopback(selcall_t *selcall)
 {
 	char rufzeichen[16];
 
-	if (fuenf->scan_from < fuenf->scan_to) {
-		sprintf(rufzeichen, "%05d", fuenf->scan_from++);
-		LOGP_CHAN(DFUENF, LOGL_NOTICE, "Transmitting ID '%s'.\n", rufzeichen);
-		dsp_setup(fuenf, rufzeichen, fuenf->default_funktion);
+	if (selcall->scan_from < selcall->scan_to) {
+		sprintf(rufzeichen, "%05d", selcall->scan_from++);
+		LOGP_CHAN(DSELCALL, LOGL_NOTICE, "Transmitting ID '%s'.\n", rufzeichen);
+		dsp_setup(selcall, rufzeichen, selcall->default_funktion);
 		return 1;
 	}
 
-	if (fuenf->sender.loopback) {
-		LOGP(DFUENF, LOGL_INFO, "Sending 5-Ton-Ruf for loopback test.\n");
-		dsp_setup(fuenf, "10357", FUENF_FUNKTION_FEUER);
+	if (selcall->sender.loopback) {
+		LOGP(DSELCALL, LOGL_INFO, "Sending 5-Ton-Ruf for loopback test.\n");
+		dsp_setup(selcall, "10357", SELCALL_FUNKTION_FEUER);
 		return 1;
 	}
 
@@ -175,99 +175,99 @@ static int fuenf_scan_or_loopback(fuenf_t *fuenf)
 }
 
 /* Create transceiver instance and link to a list. */
-int fuenf_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum fuenf_funktion funktion, uint32_t scan_from, uint32_t scan_to, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback)
+int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum selcall_funktion funktion, uint32_t scan_from, uint32_t scan_to, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback)
 {
-	fuenf_t *fuenf;
+	selcall_t *selcall;
 	int rc;
 
-	fuenf = calloc(1, sizeof(*fuenf));
-	if (!fuenf) {
-		LOGP(DFUENF, LOGL_ERROR, "No memory!\n");
+	selcall = calloc(1, sizeof(*selcall));
+	if (!selcall) {
+		LOGP(DSELCALL, LOGL_ERROR, "No memory!\n");
 		return -ENOMEM;
 	}
 
-	LOGP(DFUENF, LOGL_DEBUG, "Creating '5-Ton-Folge' instance for 'Kanal' = %s (sample rate %d).\n", kanal, samplerate);
+	LOGP(DSELCALL, LOGL_DEBUG, "Creating '5-Ton-Folge' instance for 'Kanal' = %s (sample rate %d).\n", kanal, samplerate);
 
 	/* init general part of transceiver */
-	rc = sender_create(&fuenf->sender, kanal, frequency, frequency, device, use_sdr, samplerate, rx_gain, tx_gain, 0, 0, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, loopback, PAGING_SIGNAL_NONE);
+	rc = sender_create(&selcall->sender, kanal, frequency, frequency, device, use_sdr, samplerate, rx_gain, tx_gain, 0, 0, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, loopback, PAGING_SIGNAL_NONE);
 	if (rc < 0) {
-		LOGP(DFUENF, LOGL_ERROR, "Failed to init transceiver process!\n");
+		LOGP(DSELCALL, LOGL_ERROR, "Failed to init transceiver process!\n");
 		goto error;
 	}
 
 	/* init audio processing */
-	rc = dsp_init_sender(fuenf, samplerate, max_deviation, signal_deviation);
+	rc = dsp_init_sender(selcall, samplerate, max_deviation, signal_deviation);
 	if (rc < 0) {
-		LOGP(DFUENF, LOGL_ERROR, "Failed to init audio processing!\n");
+		LOGP(DSELCALL, LOGL_ERROR, "Failed to init audio processing!\n");
 		goto error;
 	}
 
-	fuenf->tx = tx;
-	fuenf->rx = rx;
-	fuenf->default_funktion = funktion;
-	fuenf->scan_from = scan_from;
-	fuenf->scan_to = scan_to;
+	selcall->tx = tx;
+	selcall->rx = rx;
+	selcall->default_funktion = funktion;
+	selcall->scan_from = scan_from;
+	selcall->scan_to = scan_to;
 
-	fuenf_display_status();
+	selcall_display_status();
 
-	LOGP(DFUENF, LOGL_NOTICE, "Created 'Kanal' %s\n", kanal);
+	LOGP(DSELCALL, LOGL_NOTICE, "Created 'Kanal' %s\n", kanal);
 
 	/* start scanning, if enabled, otherwise send loopback sequence, if enabled */
-	fuenf_scan_or_loopback(fuenf);
+	selcall_scan_or_loopback(selcall);
 
 	return 0;
 
 error:
-	fuenf_destroy(&fuenf->sender);
+	selcall_destroy(&selcall->sender);
 
 	return rc;
 }
 
 /* Destroy transceiver instance and unlink from list. */
-void fuenf_destroy(sender_t *sender)
+void selcall_destroy(sender_t *sender)
 {
-	fuenf_t *fuenf = (fuenf_t *) sender;
+	selcall_t *selcall = (selcall_t *) sender;
 
-	LOGP(DFUENF, LOGL_DEBUG, "Destroying '5-Ton-Folge' instance for 'Kanal' = %s.\n", sender->kanal);
+	LOGP(DSELCALL, LOGL_DEBUG, "Destroying '5-Ton-Folge' instance for 'Kanal' = %s.\n", sender->kanal);
 
-	dsp_cleanup_sender(fuenf);
-	sender_destroy(&fuenf->sender);
-	free(fuenf);
+	dsp_cleanup_sender(selcall);
+	sender_destroy(&selcall->sender);
+	free(selcall);
 }
 
 /* call sign was transmitted */
-void fuenf_tx_done(fuenf_t *fuenf)
+void selcall_tx_done(selcall_t *selcall)
 {
-	LOGP_CHAN(DFUENF, LOGL_INFO, "Done sending 5-Ton-Ruf.\n");
+	LOGP_CHAN(DSELCALL, LOGL_INFO, "Done sending 5-Ton-Ruf.\n");
 
 	/* start scanning, if enabled, otherwise send loopback sequence, if enabled */
-	if (fuenf_scan_or_loopback(fuenf)) {
+	if (selcall_scan_or_loopback(selcall)) {
 		return;
 	}
 
 	/* go talker state */
-	if (fuenf->callref && fuenf->tx_funktion == FUENF_FUNKTION_RUF) {
-		LOGP_CHAN(DFUENF, LOGL_INFO, "Caller may talk now.\n");
-		fuenf_new_state(fuenf, FUENF_STATE_DURCHSAGE);
+	if (selcall->callref && selcall->tx_funktion == SELCALL_FUNKTION_RUF) {
+		LOGP_CHAN(DSELCALL, LOGL_INFO, "Caller may talk now.\n");
+		selcall_new_state(selcall, SELCALL_STATE_DURCHSAGE);
 		return;
 	}
 
 	/* go idle */
-	fuenf_new_state(fuenf, FUENF_STATE_IDLE);
-	if (fuenf->callref) {
-		LOGP_CHAN(DFUENF, LOGL_INFO, "Releasing call toward network.\n");
-		call_up_release(fuenf->callref, CAUSE_NORMAL);
+	selcall_new_state(selcall, SELCALL_STATE_IDLE);
+	if (selcall->callref) {
+		LOGP_CHAN(DSELCALL, LOGL_INFO, "Releasing call toward network.\n");
+		call_up_release(selcall->callref, CAUSE_NORMAL);
 	}
 }
 
-void fuenf_rx_callsign(fuenf_t *fuenf, const char *callsign)
+void selcall_rx_callsign(selcall_t *selcall, const char *callsign)
 {
-	LOGP_CHAN(DFUENF, LOGL_INFO, "Received 5-Ton-Ruf with call sign '%s'.\n", callsign);
+	LOGP_CHAN(DSELCALL, LOGL_INFO, "Received 5-Ton-Ruf with call sign '%s'.\n", callsign);
 }
 
-void fuenf_rx_function(fuenf_t *fuenf, enum fuenf_funktion funktion)
+void selcall_rx_function(selcall_t *selcall, enum selcall_funktion funktion)
 {
-	LOGP_CHAN(DFUENF, LOGL_INFO, "Received function '%s'.\n", fuenf_funktion_name[funktion]);
+	LOGP_CHAN(DSELCALL, LOGL_INFO, "Received function '%s'.\n", selcall_funktion_name[funktion]);
 }
 
 /* Call control starts call towards transmitter. */
@@ -275,28 +275,28 @@ int call_down_setup(int callref, const char __attribute__((unused)) *caller_id, 
 {
 	char channel = '\0';
 	sender_t *sender;
-	fuenf_t *fuenf;
+	selcall_t *selcall;
 	char rufzeichen[6];
-	enum fuenf_funktion funktion;
+	enum selcall_funktion funktion;
 
 	/* find transmitter */
 	for (sender = sender_head; sender; sender = sender->next) {
 		/* skip channels that are different than requested */
 		if (channel && sender->kanal[0] != channel)
 			continue;
-		fuenf = (fuenf_t *) sender;
-		if (fuenf->state != FUENF_STATE_IDLE)
+		selcall = (selcall_t *) sender;
+		if (selcall->state != SELCALL_STATE_IDLE)
 			continue;
 		/* check if base station cannot transmit */
-		if (!fuenf->tx)
+		if (!selcall->tx)
 			continue;
 		break;
 	}
 	if (!sender) {
 		if (channel)
-			LOGP(DFUENF, LOGL_NOTICE, "Cannot page, because given station not available, rejecting!\n");
+			LOGP(DSELCALL, LOGL_NOTICE, "Cannot page, because given station not available, rejecting!\n");
 		else
-			LOGP(DFUENF, LOGL_NOTICE, "Cannot page, no trasmitting station idle, rejecting!\n");
+			LOGP(DSELCALL, LOGL_NOTICE, "Cannot page, no trasmitting station idle, rejecting!\n");
 		return -CAUSE_NOCHANNEL;
 	}
 
@@ -304,41 +304,41 @@ int call_down_setup(int callref, const char __attribute__((unused)) *caller_id, 
 	rufzeichen[5] = '\0';
 	switch (dialing[5]) {
 	case '0':
-		funktion = FUENF_FUNKTION_RUF;
+		funktion = SELCALL_FUNKTION_RUF;
 		break;
 	case '1':
-		funktion = FUENF_FUNKTION_FEUER;
+		funktion = SELCALL_FUNKTION_FEUER;
 		break;
 	case '2':
-		funktion = FUENF_FUNKTION_PROBE;
+		funktion = SELCALL_FUNKTION_PROBE;
 		break;
 	case '3':
-		funktion = FUENF_FUNKTION_WARNUNG;
+		funktion = SELCALL_FUNKTION_WARNUNG;
 		break;
 	case '4':
-		funktion = FUENF_FUNKTION_ABC;
+		funktion = SELCALL_FUNKTION_ABC;
 		break;
 	case '5':
-		funktion = FUENF_FUNKTION_ENTWARNUNG;
+		funktion = SELCALL_FUNKTION_ENTWARNUNG;
 		break;
 	case '6':
-		funktion = FUENF_FUNKTION_KATASTROPHE;
+		funktion = SELCALL_FUNKTION_KATASTROPHE;
 		break;
 	case '\0':
-		funktion = fuenf->default_funktion;
+		funktion = selcall->default_funktion;
 		break;
 	default:
 		return -CAUSE_INVALNUMBER;
 	}
 
-	LOGP_CHAN(DFUENF, LOGL_INFO, "Sending 5-Ton-Ruf with call sign '%s' and function '%s'.\n", rufzeichen, fuenf_funktion_name[funktion]);
+	LOGP_CHAN(DSELCALL, LOGL_INFO, "Sending 5-Ton-Ruf with call sign '%s' and function '%s'.\n", rufzeichen, selcall_funktion_name[funktion]);
 
-	dsp_setup(fuenf, rufzeichen, funktion);
+	dsp_setup(selcall, rufzeichen, funktion);
 
-	fuenf_new_state(fuenf, FUENF_STATE_RUF);
-	fuenf->callref = callref;
+	selcall_new_state(selcall, SELCALL_STATE_RUF);
+	selcall->callref = callref;
 	/* must answer to hear paging tones. */
-	call_up_answer(fuenf->callref, "");
+	call_up_answer(selcall->callref, "");
 
 	return 0;
 }
@@ -355,13 +355,13 @@ void call_down_proceeding(int __attribute__((unused)) callref)
 static void _release(int __attribute__((unused)) callref, int __attribute__((unused)) cause)
 {
 	sender_t *sender;
-	fuenf_t *fuenf;
+	selcall_t *selcall;
 
-	LOGP(DFUENF, LOGL_INFO, "Call has been disconnected by network.\n");
+	LOGP(DSELCALL, LOGL_INFO, "Call has been disconnected by network.\n");
 
 	for (sender = sender_head; sender; sender = sender->next) {
-		fuenf = (fuenf_t *) sender;
-		if (fuenf->callref == callref)
+		selcall = (selcall_t *) sender;
+		if (selcall->callref == callref)
 			break;
 	}
 	if (!sender) {
@@ -371,9 +371,9 @@ static void _release(int __attribute__((unused)) callref, int __attribute__((unu
         }
 
 	/* remove call. go idle, if talking */
-        fuenf->callref = 0;
-	if (fuenf->state == FUENF_STATE_DURCHSAGE)
-		fuenf_new_state(fuenf, FUENF_STATE_IDLE);
+        selcall->callref = 0;
+	if (selcall->state == SELCALL_STATE_DURCHSAGE)
+		selcall_new_state(selcall, SELCALL_STATE_IDLE);
 }
 
 void call_down_disconnect(int callref, int cause)
