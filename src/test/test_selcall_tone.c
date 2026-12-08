@@ -1,0 +1,165 @@
+/* selcall tone sets: every set encoded and decoded, in noise; no calls from noise
+ *
+ * (C) 2026 by Vasyl Samoilov <vasyl.samoilov@gmail.com>
+ * All Rights Reserved
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include "../selcall/tone.h"
+
+#define MAX_SAMPLES	(TONE_RATE * 20)
+
+static char got[16][TONE_MAX_DIGITS + 1];
+static int num_got;
+
+static void report(void *priv, const struct tone_system *sys, const char *code, double freq_err)
+{
+	(void)priv;
+	(void)sys;
+	(void)freq_err;
+	if (num_got < 16)
+		strcpy(got[num_got++], code);
+}
+
+/* deterministic gaussian noise */
+static unsigned long rng = 1;
+static double gauss(void)
+{
+	double u1, u2;
+
+	rng = rng * 6364136223846793005UL + 1442695040888963407UL;
+	u1 = ((rng >> 11) + 0.5) / 9007199254740992.0;
+	rng = rng * 6364136223846793005UL + 1442695040888963407UL;
+	u2 = ((rng >> 11) + 0.5) / 9007199254740992.0;
+	return sqrt(-2.0 * log(u1)) * cos(2.0 * M_PI * u2);
+}
+
+/* calls of a set at an SNR (0..4 kHz band) and a frequency error; returns how many were read */
+static int run(const struct tone_system *sys, const char *codes[], int num, double snr_db, double ferr)
+{
+	static float spl[MAX_SAMPLES];
+	tone_detector_t det;
+	int symbols[TONE_MAX_DIGITS];
+	int c, i, k, n = 0, ok = 0;
+	double ph = 0.0, sigma = sqrt(0.125 / pow(10.0, snr_db / 10.0));
+
+	n += TONE_RATE / 2;	/* silence */
+	for (c = 0; c < num; c++) {
+		int m = tone_encode(sys, codes[c], symbols, TONE_MAX_DIGITS);
+
+		for (k = 0; k < m; k++) {
+			int len = (int)(sys->tone_ms * TONE_RATE / 1000.0 + 0.5);
+			double f = sys->freq[symbols[k]] * (1.0 + ferr);
+
+			for (i = 0; i < len; i++) {
+				spl[n++] = 0.5 * sin(ph);
+				ph += 2.0 * M_PI * f / TONE_RATE;
+			}
+		}
+		n += (int)((sys->pause_ms > 300.0 ? sys->pause_ms : 300.0) * TONE_RATE / 1000.0);
+	}
+	n += TONE_RATE / 2;
+	for (i = 0; i < n; i++)
+		spl[i] += sigma * gauss();
+
+	num_got = 0;
+	tone_detector_init(&det, sys, report, NULL);
+	tone_detector_process(&det, spl, n);
+	tone_detector_exit(&det);
+	memset(spl, 0, n * sizeof(*spl));
+
+	for (c = 0; c < num; c++) {
+		for (i = 0; i < num_got; i++) {
+			if (!strcasecmp(got[i], codes[c])) {
+				ok++;
+				break;
+			}
+		}
+	}
+	return ok;
+}
+
+int main(void)
+{
+	static float noise[TONE_RATE];
+	int s, i, k, failed = 0, calls;
+
+	for (s = 0; s < tone_num_systems; s++) {
+		const struct tone_system *sys = &tone_systems[s];
+		static char c1[17], c2[17], c3[17], c4[17];
+		const char *codes[4] = { c1, c2, c3, c4 };
+		int n = sys->digits, num = 3, ok20, ok6;
+
+		if (tone_system_check(sys)) {
+			printf("%-14s FAILED: two tones fall into the same RX window\n", sys->name);
+			failed = 1;
+			continue;
+		}
+		/* all digits, all equal (repeats), pairs, the special tones */
+		snprintf(c1, sizeof(c1), "%.*s", n, "1234567890123456");
+		for (i = 0; i < n; i++)
+			c2[i] = '1';
+		c2[n] = '\0';
+		snprintf(c3, sizeof(c3), "%.*s", n, "1223344556677889");
+		k = 0;
+		c4[k++] = '1';
+		for (i = 10; i < TONE_SYMBOLS; i++) {
+			if (i != TONE_REPEAT && sys->freq[i] > 0.0)
+				c4[k++] = 'A' + i - 10;
+		}
+		while (k < n) {
+			c4[k] = '0' + k % 10;
+			k++;
+		}
+		c4[k] = '\0';
+		if (k > 1)
+			num = 4;
+		ok20 = run(sys, codes, num, 20.0, 0.005);
+		ok6 = run(sys, codes, num, 6.0, 0.005);
+		printf("%-14s %3.0f ms: %d calls, read at 20 dB %d, at 6 dB %d\n", sys->name, sys->tone_ms, num, ok20, ok6);
+		if (ok20 != num) {
+			printf("    FAILED: not every call read at 20 dB\n");
+			failed = 1;
+		}
+	}
+
+	/* noise only, 120 s, every set: no call */
+	calls = 0;
+	for (s = 0; s < tone_num_systems; s++) {
+		tone_detector_t det;
+
+		num_got = 0;
+		tone_detector_init(&det, &tone_systems[s], report, NULL);
+		for (k = 0; k < 120; k++) {
+			for (i = 0; i < TONE_RATE; i++)
+				noise[i] = 0.25 * gauss();
+			tone_detector_process(&det, noise, TONE_RATE);
+		}
+		tone_detector_exit(&det);
+		calls += num_got;
+	}
+	printf("noise only, 120 s through every set: %d calls\n", calls);
+	if (calls) {
+		printf("    FAILED: calls from noise\n");
+		failed = 1;
+	}
+
+	printf("%s\n", failed ? "FAILED" : "all passed");
+	return failed;
+}

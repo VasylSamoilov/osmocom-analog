@@ -1,0 +1,74 @@
+/* Selective calling: tone sets and the sequential tone detector */
+
+#ifndef SELCALL_TONE_H
+#define SELCALL_TONE_H
+
+#define TONE_RATE		8000	/* the detector's sample rate */
+#define TONE_HOP		40	/* detector step: at most 5 ms (shorter for short tones) */
+#define TONE_SYMBOLS		16	/* 0-9, A-F (E is the repeat tone) */
+#define TONE_REPEAT		14	/* index of the repeat tone (E) */
+#define TONE_MAX_WINDOW		400	/* detector window, samples (50 ms) */
+#define TONE_MAX_DIGITS		16	/* a sequence */
+
+/* a sequential tone set */
+struct tone_system {
+	const char	*name;		/* option name */
+	const char	*aliases;	/* other names of the same table (comma separated), NULL = none */
+	const char	*title;
+	const char	*source;	/* where the table and the timing come from */
+	double		freq[TONE_SYMBOLS];	/* Hz of 0-9, A-F; 0 = not defined */
+	double		tone_ms;	/* tone period */
+	double		tone_tol_ms;	/* the encoder's tolerance of the tone period */
+	double		pause_ms;	/* between two sequences */
+	int		digits;		/* digits of a call (the RX reports shorter sequences not) */
+	double		accept;		/* RX: frequency error accepted, part of the tone (e.g. 0.015) */
+	double		accept_hz;	/* RX: or this many Hz (if > 0; a source gives Hz) */
+};
+
+/* the RX frequency window of a tone of the set (Hz either side) */
+#define TONE_ACCEPT_HZ(sys, f)	((sys)->accept_hz > 0.0 ? (sys)->accept_hz : (sys)->accept * (f))
+
+extern const struct tone_system tone_systems[];
+extern const int tone_num_systems;
+
+const struct tone_system *tone_system_find(const char *name);
+void tone_system_list(void);
+int tone_system_check(const struct tone_system *sys);
+
+/* the code of a call: 0-9, A-F; to the symbols sent (the second of two equal
+ * digits becomes the repeat tone). Returns the number of symbols, -1 if a
+ * character has no tone in the set. */
+int tone_encode(const struct tone_system *sys, const char *code, int *symbols, int max);
+
+/* detector of one tone set */
+typedef struct tone_detector {
+	const struct tone_system *sys;
+	int		window;			/* samples */
+	int		hop;			/* samples per step */
+	double		cosw[TONE_SYMBOLS], sinw[TONE_SYMBOLS];	/* per sample rotation */
+	float		*win;			/* the window shape */
+	float		buf[TONE_MAX_WINDOW];	/* last samples */
+	int		pos, fill, hop_count;
+	double		last_phase[TONE_SYMBOLS];	/* of the previous step, for the frequency */
+	int		last_valid;
+	/* the symbol in progress */
+	int		run_sym;		/* -1 = none */
+	int		run_steps;		/* its length in steps */
+	double		run_freq_sum;		/* sum of its measured frequencies */
+	int		run_freq_n;
+	int		gap_steps;		/* steps without a symbol since the last one */
+	/* the sequence in progress */
+	int		seq[TONE_MAX_DIGITS];
+	int		seq_len;
+	int		seq_bad;		/* a symbol out of time: the sequence is not taken */
+	double		seq_freq_err;		/* largest frequency error (part of the tone) */
+	/* reporting */
+	void		(*report)(void *priv, const struct tone_system *sys, const char *code, double freq_err);
+	void		*priv;
+} tone_detector_t;
+
+int tone_detector_init(tone_detector_t *det, const struct tone_system *sys, void (*report)(void *priv, const struct tone_system *sys, const char *code, double freq_err), void *priv);
+void tone_detector_exit(tone_detector_t *det);
+void tone_detector_process(tone_detector_t *det, const float *samples, int length);
+
+#endif

@@ -41,6 +41,7 @@ static double signal_deviation = 2400;
 static enum selcall_funktion funktion = SELCALL_FUNKTION_FEUER;
 static uint32_t scan_from = 0;
 static uint32_t scan_to = 0;
+static const struct tone_system *tone_sys = NULL;	/* -Y: one tone set for TX and RX */
 
 void print_help(const char *arg0)
 {
@@ -57,6 +58,13 @@ void print_help(const char *arg0)
 	printf("        | 5 | entwarnung | 6 | katastrophe | 7 | turbo\n");
 	printf("        Choose default function when 5 digit only number is dialed.\n");
 	printf("        (default %d = %s)\n", funktion, selcall_funktion_name[funktion]);
+	printf(" -Y --system <tone set> | list\n");
+	printf("        Sequential tone set to send and receive (e.g. zvei1, ccir1, eea, eia;\n");
+	printf("        'list' shows every set with its tones and sources). A call is the\n");
+	printf("        digits (and the set's special tones A-D, F) dialed; the second of two\n");
+	printf("        equal digits is sent as the repeat tone. Without this option the\n");
+	printf("        German BOS 5-Ton-Folge with its functions (-F) is sent, and the\n");
+	printf("        receiver listens to every set and to BOS at once.\n");
 	printf(" -S --scan <from> <to>\n");
 	printf("        Scan through given IDs once (no repetition). This can be useful to find\n");
 	printf("        the call sign of a vintage receiver. Note that scanning all call signs\n");
@@ -75,6 +83,7 @@ static void add_options(void)
 	option_add('D', "deviation", 1);
 	option_add('F', "funktion", 1);
 	option_add('S', "scan", 2);
+	option_add('Y', "system", 1);
 }
 
 static int handle_options(int short_option, int argi, char **argv)
@@ -142,6 +151,17 @@ static int handle_options(int short_option, int argi, char **argv)
 			return -EINVAL;
 		}
 		break;
+	case 'Y':
+		if (!strcasecmp(argv[argi], "list")) {
+			tone_system_list();
+			return 0;
+		}
+		tone_sys = tone_system_find(argv[argi]);
+		if (!tone_sys) {
+			fprintf(stderr, "Tone set '%s' unknown, use '-Y list' to get the list.\n", argv[argi]);
+			return -EINVAL;
+		}
+		break;
 	case 'S':
 		scan_from = atoi(argv[argi++]);
 		if (scan_from > 99999) {
@@ -161,11 +181,23 @@ static int handle_options(int short_option, int argi, char **argv)
 	return 1;
 }
 
-static const struct number_lengths number_lengths[] = {
+/* what can be dialed: BOS, or a tone set's call (set after the options) */
+static struct number_lengths number_lengths[] = {
 	{ 5, "5-Ton-Folge" },
 	{ 6, "5-Ton-Folge mit Ruf (0) oder Sirenenalarm (1..6)" },
 	{ 0, NULL }
 };
+static char number_digits[TONE_SYMBOLS + 1] = "0123456789";
+
+/* a tone set's call: its digits and special tones only */
+static const char *tone_number_valid(const char *number)
+{
+	int symbols[TONE_MAX_DIGITS];
+
+	if (tone_encode(tone_sys, number, symbols, TONE_MAX_DIGITS) < 0)
+		return "A digit or special tone the tone set does not have";
+	return NULL;
+}
 
 int main(int argc, char *argv[])
 {
@@ -179,7 +211,7 @@ int main(int argc, char *argv[])
 	uses_emphasis = 0;
 
 	/* init mobile interface */
-	main_mobile_init("0123456789", number_lengths, NULL, bos_number_valid, "german");
+	main_mobile_init(number_digits, number_lengths, NULL, bos_number_valid, "german");
 
 	/* handle options / config file */
 	add_options();
@@ -189,6 +221,24 @@ int main(int argc, char *argv[])
 	argi = options_command_line(argc, argv, handle_options);
 	if (argi <= 0)
 		return (argi < 0) ? 1 : 0;	/* a bad option: 1; the help: 0 */
+
+	/* a tone set: its call is dialed (its length; digits and special tones) */
+	if (tone_sys) {
+		static char title[128];
+		int k, d = 10;
+
+		snprintf(title, sizeof(title), "Call (%s)", tone_sys->title);
+		number_lengths[0].digits = tone_sys->digits;
+		number_lengths[0].usage = title;
+		number_lengths[1].digits = 0;
+		number_lengths[1].usage = NULL;
+		for (k = 10; k < TONE_SYMBOLS; k++) {
+			if (k != TONE_REPEAT && tone_sys->freq[k] > 0.0)
+				number_digits[d++] = 'A' + k - 10;
+		}
+		number_digits[d] = '\0';
+		mobile_number_check_valid = tone_number_valid;
+	}
 
 	if (argi < argc) {
 		station_id = argv[argi];
@@ -243,7 +293,7 @@ int main(int argc, char *argv[])
 			printf("Invalid channel '%s', Use '-k list' to get a list of all channels.\n\n", k);
 			goto fail;
 		}
-		rc = selcall_create(k, f, dsp_device[i], use_sdr, dsp_samplerate, rx_gain, tx_gain, tx, rx, max_deviation, signal_deviation, funktion, scan_from, scan_to, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, loopback);
+		rc = selcall_create(k, f, dsp_device[i], use_sdr, dsp_samplerate, rx_gain, tx_gain, tx, rx, max_deviation, signal_deviation, funktion, scan_from, scan_to, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, loopback, tone_sys, tone_sys);
 		if (rc < 0) {
 			fprintf(stderr, "Failed to create \"Sender\" instance. Quitting!\n");
 			goto fail;

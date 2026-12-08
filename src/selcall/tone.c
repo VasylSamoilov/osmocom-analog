@@ -1,0 +1,430 @@
+/* Selective calling: tone sets and the sequential tone detector
+ *
+ * (C) 2026 by Vasyl Samoilov <vasyl.samoilov@gmail.com>
+ * All Rights Reserved
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+/* The tone sets of sequential single-tone selective calling: one tone per
+ * digit, the second of two equal digits sent as the repeat tone (E). Every
+ * value is from a document; where documents differ, each version is its own
+ * set, named by its source. Sources (full list: docs/SELCALL.md):
+ *   ITU-R M.257-3 (10/95) Annex 1, Table 1: CCIR digits, repeat, timing
+ *   TR BOS "Geraete fuer die Funkalarmierung" (03/2000), A 3..A 6, B 5:
+ *     ZVEI-1 digits, repeat, 70 ms, decoder tolerances
+ *   CML CMX7141 datasheet (2013) Tables 10, 11; MX-COM CMX813 (2000) sec. 6.2;
+ *     CML FX203 (1998) Table 1: CCIR, EEA, ZVEI, EIA sets with A-F
+ *   Tait T2000 Programming Application User's Manual (2002) Table 2 p.36
+ *   Midian "Tone signaling charts" p.4: timing and tolerances per set
+ *   Connect Systems Programming Manual (2003) Tables 10-19: paging encoder
+ *   Motorola R2001D maintenance manual 68P81060E20 Table 1-2, Fig. 1-2
+ *
+ * The detector does not depend on the signal level: a step of 5 ms looks at
+ * the last window of samples and takes a tone when it holds most of the
+ * window's energy (a part TONE_DOMINANCE) and stands out from the other
+ * tones of the set; its frequency is measured from the phase advance between
+ * two steps and must be within the set's tolerance. Runs of one tone are
+ * measured in steps and taken as a digit when their length fits the set's
+ * tone period. */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <math.h>
+#include "tone.h"
+
+/* RX: the part of the window's energy in one tone to take it (1.0 = a pure
+ * tone); measured 2026-12-09: a real off-air ZVEI call 0.77..0.87, the
+ * tone changes and noise below */
+#define TONE_DOMINANCE		0.5
+/* RX: the tone's energy against the next strongest of the set */
+#define TONE_SEPARATION		4.0
+/* RX: a run of one tone is measured in steps; to the encoder's tolerance of
+ * the tone period this much is added for the measurement (no source gives a
+ * decoder window for most sets: TR BOS B 5.1 does for ZVEI-1, 50..90 ms) */
+#define TONE_MEASURE_MS		10.0
+/* RX: no tone for this long (or more) ends a sequence */
+#define TONE_END_MS(sys)	((sys)->tone_ms > 30.0 ? (sys)->tone_ms : 30.0)
+
+#define ZVEI_DIGITS	2400.0, 1060.0, 1160.0, 1270.0, 1400.0, 1530.0, 1670.0, 1830.0, 2000.0, 2200.0
+#define DZVEI_DIGITS	2200.0, 970.0, 1060.0, 1160.0, 1270.0, 1400.0, 1530.0, 1670.0, 1830.0, 2000.0
+#define CCIR_DIGITS	1981.0, 1124.0, 1197.0, 1275.0, 1358.0, 1446.0, 1540.0, 1640.0, 1747.0, 1860.0
+
+/*                                                    A       B       C       D       E (repeat) F */
+const struct tone_system tone_systems[] = {
+	{ "zvei1", NULL, "ZVEI-1 (5-tone, Germany; BOS alerting)",
+	  "digits, repeat: TR BOS 03/2000 A 3; 70 ms: A 4.1; decoder +-2 %, not under 50 or over 90 ms: B 5.1; A-F: CMX7141 Tbl 11, CMX813, Tait T2000 Tbl 2",
+	  { ZVEI_DIGITS, 2800.0, 810.0, 970.0, 885.0, 2600.0, 680.0 }, 70.0, 10.0, 140.0, 5, 0.020, 0.0 },
+	{ "zvei2", NULL, "ZVEI-2 (CML, Midian table)",
+	  "CMX7141 Tbl 11 'ZVEI 2', CMX813, Midian p.4 (Tait T2000: B 825); 70 +-15 ms, +-1.5 %: Midian p.4",
+	  { ZVEI_DIGITS, 885.0, 810.0, 740.0, 680.0, 970.0, 2600.0 }, 70.0, 15.0, 140.0, 5, 0.015, 0.0 },
+	{ "zvei2-tait", NULL, "ZVEI-2 (Tait table: B 825 Hz)",
+	  "Tait T2000 Programming Application Tbl 2 'ZVEI-II'; timing as zvei2",
+	  { ZVEI_DIGITS, 885.0, 825.0, 740.0, 680.0, 970.0, 2600.0 }, 70.0, 15.0, 140.0, 5, 0.015, 0.0 },
+	{ "zvei2-wavecom", NULL, "ZVEI-2 (Wavecom table: lowered digits)",
+	  "Wavecom decoder help zvei2.htm (secondary: a monitoring decoder's description); timing as zvei2",
+	  { DZVEI_DIGITS, 2600.0, 2800.0, 810.0, 886.0, 2400.0, 0.0 }, 70.0, 15.0, 140.0, 5, 0.015, 0.0 },
+	{ "zvei3-tait", NULL, "ZVEI-3 (Tait table: ZVEI-1 digits, repeat 970 Hz)",
+	  "Tait T2000 Programming Application Tbl 2 'ZVEI-III'; timing as zvei1",
+	  { ZVEI_DIGITS, 885.0, 810.0, 2800.0, 680.0, 970.0, 2600.0 }, 70.0, 15.0, 140.0, 5, 0.015, 0.0 },
+	{ "pzvei", NULL, "PZVEI",
+	  "CMX813, Tait T2000 Tbl 2, Midian p.4; 70 +-15 ms, +-1.5 %: Midian p.4",
+	  { ZVEI_DIGITS, 970.0, 810.0, 2800.0, 885.0, 2600.0, 680.0 }, 70.0, 15.0, 140.0, 5, 0.015, 0.0 },
+	{ "dzvei", "zvei3,modified-zvei", "DZVEI, depressed ZVEI (= ZVEI-3 of CML; Motorola 'Modified ZVEI')",
+	  "CMX813 p.14 'ZVEI3/DZVEI', Tait T2000 Tbl 2, Midian p.4 DZVEI (A 825, some 885; Midian's own ZVEI3 column: A 885); Motorola R2001D Tbl 1-2 'Modified ZVEI' (digits, R); 70 +-15 ms, +-1.5 %: Midian p.4",
+	  { DZVEI_DIGITS, 825.0, 740.0, 2600.0, 885.0, 2400.0, 680.0 }, 70.0, 15.0, 140.0, 5, 0.015, 0.0 },
+	{ "ccir1", "ccir", "CCIR-1 (100 ms)",
+	  "digits, repeat: ITU-R M.257-3 Tbl 1; A-F: CMX7141 Tbl 11, CMX813, Tait T2000 Tbl 2; 100 +-10 ms: Midian p.4; decode +-1 %: Midian p.4, FX203 p.7",
+	  { CCIR_DIGITS, 2400.0, 930.0, 2247.0, 991.0, 2110.0, 1055.0 }, 100.0, 10.0, 290.0, 5, 0.010, 0.0 },
+	{ "ccir2", NULL, "CCIR-2 (70 ms)",
+	  "table as ccir1; 70 +-15 ms: Midian p.4, Connect p.27, Motorola R2001D 'CCIR (70 ms)'",
+	  { CCIR_DIGITS, 2400.0, 930.0, 2247.0, 991.0, 2110.0, 1055.0 }, 70.0, 15.0, 290.0, 5, 0.010, 0.0 },
+	{ "eea", NULL, "EEA (40 ms; CML table)",
+	  "digits as CCIR; A-F: CMX7141 Tbls 10, 11, CMX813 (C 2247, F 2400; Midian, Tait: eea-tait); 40 +-4 ms: Midian p.4; decode +-1 %: Midian p.4, FX203 p.7",
+	  { CCIR_DIGITS, 1055.0, 930.0, 2247.0, 991.0, 2110.0, 2400.0 }, 40.0, 4.0, 100.0, 5, 0.010, 0.0 },
+	{ "eea-tait", NULL, "EEA (Tait, Midian table: C 2400, F 2247)",
+	  "Tait T2000 Tbl 2, Midian p.4; timing as eea",
+	  { CCIR_DIGITS, 1055.0, 930.0, 2400.0, 991.0, 2110.0, 2247.0 }, 40.0, 4.0, 100.0, 5, 0.010, 0.0 },
+	{ "eia", NULL, "EIA (US 5/6-tone, Motorola 5/6 Tone)",
+	  "CMX7141 Tbl 11, CMX813 pp.13-15 (Midian p.4, Tait Tbl 2: B 2433, D 2292, F 1091), Motorola R2001D Tbl 1-2 (digits, R 459, X 2010); 33 ms: Midian p.4, R2001D Fig. 1-2; decode +-16 Hz: Midian p.4",
+	  { 600.0, 741.0, 882.0, 1023.0, 1164.0, 1305.0, 1446.0, 1587.0, 1728.0, 1869.0, 2151.0, 2435.0, 2010.0, 2295.0, 459.0, 0.0 }, 33.0, 0.5, 100.0, 5, 0.0, 16.0 },
+	{ "natel", NULL, "NATEL",
+	  "Tait T2000 Tbl 2, Midian p.4 (A-F; Wavecom natel.htm differs), Connect p.30 (digits, repeat 1805); 70 ms: Midian, Connect (tolerance: none given, ZVEI's +-1.5 % used)",
+	  { 1633.0, 631.0, 697.0, 770.0, 852.0, 941.0, 1040.0, 1209.0, 1336.0, 1477.0, 1995.0, 571.0, 2205.0, 2437.0, 1805.0, 2694.0 }, 70.0, 15.0, 300.0, 5, 0.015, 0.0 },
+	{ "modat", NULL, "MODAT (Motorola 7-tone ANI/status)",
+	  "Connect p.32, Midian p.4 (9 = 1987.5; Wavecom 1937.5); 40 +-5 ms: Midian (frequency tolerance: none given, 1 % used)",
+	  { 637.5, 787.5, 937.5, 1087.5, 1237.5, 1387.5, 1537.5, 1687.5, 1837.5, 1987.5, 0.0, 0.0, 0.0, 0.0, 487.5, 0.0 }, 40.0, 5.0, 300.0, 7, 0.010, 0.0 },
+	{ "euro", NULL, "EURO (the Eurosignal tone set; the network itself: program eurosignal)",
+	  "Connect p.29, Midian p.4 (digits, repeat); 100 ms (frequency tolerance: none given, 1 % used)",
+	  { 979.8, 903.1, 832.5, 767.4, 707.4, 652.0, 601.0, 554.0, 510.7, 470.8, 0.0, 0.0, 0.0, 0.0, 1062.9, 0.0 }, 100.0, 10.0, 300.0, 6, 0.010, 0.0 },
+};
+
+const int tone_num_systems = sizeof(tone_systems) / sizeof(tone_systems[0]);
+
+static int name_in_list(const char *name, const char *list)
+{
+	size_t len = strlen(name);
+	const char *p = list;
+
+	while (p && *p) {
+		const char *end = strchr(p, ',');
+		size_t n = end ? (size_t)(end - p) : strlen(p);
+
+		if (n == len && !strncasecmp(p, name, n))
+			return 1;
+		p = end ? end + 1 : NULL;
+	}
+	return 0;
+}
+
+const struct tone_system *tone_system_find(const char *name)
+{
+	int i;
+
+	for (i = 0; i < tone_num_systems; i++) {
+		if (!strcasecmp(tone_systems[i].name, name) || name_in_list(name, tone_systems[i].aliases))
+			return &tone_systems[i];
+	}
+	return NULL;
+}
+
+void tone_system_list(void)
+{
+	static const char names[] = "0123456789ABCDEF";
+	int i, k;
+
+	for (i = 0; i < tone_num_systems; i++) {
+		const struct tone_system *sys = &tone_systems[i];
+
+		printf("%s%s%s: %s\n", sys->name, sys->aliases ? " (also " : "", sys->aliases ? sys->aliases : "", sys->title);
+		if (sys->aliases)
+			printf("    (the names after 'also' are the same table)\n");
+		printf("    ");
+		for (k = 0; k < TONE_SYMBOLS; k++) {
+			if (sys->freq[k] > 0.0)
+				printf("%c=%.1f%s ", names[k], sys->freq[k], k == TONE_REPEAT ? "(repeat)" : "");
+		}
+		if (sys->accept_hz > 0.0)
+			printf("\n    %.0f ms, %d digits, RX +-%.0f Hz\n", sys->tone_ms, sys->digits, sys->accept_hz);
+		else
+			printf("\n    %.0f ms, %d digits, RX +-%.1f %%\n", sys->tone_ms, sys->digits, sys->accept * 100.0);
+		printf("    Source: %s\n", sys->source);
+	}
+}
+
+/* the RX windows of a set must not overlap (a tone matches one symbol) */
+int tone_system_check(const struct tone_system *sys)
+{
+	int a, b;
+
+	if (sys->freq[TONE_REPEAT] <= 0.0)
+		return -1;
+	for (a = 0; a < TONE_SYMBOLS; a++) {
+		if (sys->freq[a] <= 0.0)
+			continue;
+		for (b = a + 1; b < TONE_SYMBOLS; b++) {
+			if (sys->freq[b] <= 0.0)
+				continue;
+			if (fabs(sys->freq[a] - sys->freq[b]) <= TONE_ACCEPT_HZ(sys, sys->freq[a]) + TONE_ACCEPT_HZ(sys, sys->freq[b]))
+				return -1;
+		}
+	}
+	return 0;
+}
+
+static int symbol_of(char c)
+{
+	if (c >= '0' && c <= '9')
+		return c - '0';
+	if (c >= 'A' && c <= 'F')
+		return c - 'A' + 10;
+	if (c >= 'a' && c <= 'f')
+		return c - 'a' + 10;
+	return -1;
+}
+
+int tone_encode(const struct tone_system *sys, const char *code, int *symbols, int max)
+{
+	int n = 0, s;
+
+	for (; *code; code++) {
+		s = symbol_of(*code);
+		if (s < 0 || sys->freq[s] <= 0.0 || n == max)
+			return -1;
+		/* the second of two equal digits: the repeat tone */
+		if (n > 0 && symbols[n - 1] == s && s != TONE_REPEAT)
+			s = TONE_REPEAT;
+		symbols[n++] = s;
+	}
+	return n;
+}
+
+int tone_detector_init(tone_detector_t *det, const struct tone_system *sys, void (*report)(void *priv, const struct tone_system *sys, const char *code, double freq_err), void *priv)
+{
+	double spacing = 1e9, win_ms;
+	int a, b, n;
+
+	memset(det, 0, sizeof(*det));
+	det->sys = sys;
+	det->report = report;
+	det->priv = priv;
+	for (a = 0; a < TONE_SYMBOLS; a++) {
+		for (b = a + 1; b < TONE_SYMBOLS; b++) {
+			if (sys->freq[a] > 0.0 && sys->freq[b] > 0.0 && fabs(sys->freq[a] - sys->freq[b]) < spacing)
+				spacing = fabs(sys->freq[a] - sys->freq[b]);
+		}
+	}
+	/* long enough to tell the closest tones apart (1.5 bins of the
+	 * window), short against the tone */
+	win_ms = 1500.0 / spacing;
+	if (win_ms > 0.6 * sys->tone_ms)
+		win_ms = 0.6 * sys->tone_ms;
+	/* steps of at most a twelfth of the tone (5 ms at most): a tone's
+	 * length is measured in steps */
+	det->hop = (int)(sys->tone_ms * TONE_RATE / 1000.0 / 12.0);
+	if (det->hop > TONE_HOP)
+		det->hop = TONE_HOP;
+	if (det->hop < 8)
+		det->hop = 8;
+	n = (int)(win_ms * TONE_RATE / 1000.0);
+	if (n > TONE_MAX_WINDOW)
+		n = TONE_MAX_WINDOW;
+	if (n < 2 * det->hop)
+		n = 2 * det->hop;
+	det->window = n;
+	det->win = calloc(n, sizeof(*det->win));
+	if (!det->win)
+		return -1;
+	for (a = 0; a < n; a++)
+		det->win[a] = 0.5 - 0.5 * cos(2.0 * M_PI * (a + 0.5) / n);
+	for (a = 0; a < TONE_SYMBOLS; a++) {
+		det->cosw[a] = cos(2.0 * M_PI * sys->freq[a] / TONE_RATE);
+		det->sinw[a] = sin(2.0 * M_PI * sys->freq[a] / TONE_RATE);
+	}
+	det->run_sym = -1;
+	return 0;
+}
+
+void tone_detector_exit(tone_detector_t *det)
+{
+	free(det->win);
+	det->win = NULL;
+}
+
+static void sequence_end(tone_detector_t *det)
+{
+	static const char names[] = "0123456789ABCDEF";
+	char code[TONE_MAX_DIGITS + 1];
+	int i, s, prev = -1;
+
+	if (!det->seq_bad && det->seq_len >= det->sys->digits) {
+		for (i = 0; i < det->seq_len; i++) {
+			s = det->seq[i];
+			if (s == TONE_REPEAT) {
+				/* the repeat tone repeats the digit before it */
+				if (prev < 0)
+					break;
+				s = prev;
+			}
+			code[i] = names[s];
+			prev = s;
+		}
+		code[i] = '\0';
+		if (i == det->seq_len)
+			det->report(det->priv, det->sys, code, det->seq_freq_err);
+	}
+	det->seq_len = 0;
+	det->seq_bad = 0;
+	det->seq_freq_err = 0.0;
+}
+
+/* a run of one tone ended (or of no tone, sym < 0) */
+static void run_end(tone_detector_t *det)
+{
+	const struct tone_system *sys = det->sys;
+	/* the tone holds most of the window for its length less about half
+	 * the window: that half is added (measured on the test tones) */
+	double ms = (det->run_steps * det->hop + det->window / 2.0) * 1000.0 / TONE_RATE;
+	double min = sys->tone_ms - sys->tone_tol_ms - TONE_MEASURE_MS;
+	double max = sys->tone_ms + sys->tone_tol_ms + TONE_MEASURE_MS;
+
+	if (det->run_sym < 0)
+		return;
+	/* a short run: a tone change or noise, not a tone of the set */
+	if (ms < min) {
+		/* in a sequence it counts as no tone */
+		det->gap_steps += det->run_steps;
+		return;
+	}
+	if (ms > max || det->seq_len == TONE_MAX_DIGITS) {
+		/* too long for the set: no sequence of this set */
+		det->seq_bad = 1;
+	} else {
+		double err = fabs(det->run_freq_sum / det->run_freq_n / sys->freq[det->run_sym] - 1.0);
+
+		det->seq[det->seq_len++] = det->run_sym;
+		if (err > det->seq_freq_err)
+			det->seq_freq_err = err;
+	}
+	det->gap_steps = 0;
+}
+
+static void step(tone_detector_t *det)
+{
+	const struct tone_system *sys = det->sys;
+	double re[TONE_SYMBOLS], im[TONE_SYMBOLS], energy = 0.0, best_e = 0.0, second_e = 0.0;
+	int k, i, n = det->window, best = -1, sym = -1;
+	double freq = 0.0;
+
+	for (k = 0; k < TONE_SYMBOLS; k++)
+		re[k] = im[k] = 0.0;
+	/* the window, oldest sample first; the phase of each tone from the
+	 * window's start (the frequency is measured from its advance) */
+	for (k = 0; k < TONE_SYMBOLS; k++) {
+		double c = 1.0, s = 0.0, t;
+
+		if (sys->freq[k] <= 0.0)
+			continue;
+		for (i = 0; i < n; i++) {
+			double v = det->buf[(det->pos + i) % n] * det->win[i];
+
+			re[k] += v * c;
+			im[k] -= v * s;
+			t = c * det->cosw[k] - s * det->sinw[k];
+			s = s * det->cosw[k] + c * det->sinw[k];
+			c = t;
+		}
+	}
+	for (i = 0; i < n; i++) {
+		double v = det->buf[(det->pos + i) % n] * det->win[i];
+
+		energy += v * v;
+	}
+	for (k = 0; k < TONE_SYMBOLS; k++) {
+		double e;
+
+		if (sys->freq[k] <= 0.0)
+			continue;
+		e = re[k] * re[k] + im[k] * im[k];
+		if (e > best_e) {
+			second_e = best_e;
+			best_e = e;
+			best = k;
+		} else if (e > second_e)
+			second_e = e;
+	}
+	/* a pure tone: |X|^2 = energy * n / 3 (Hann window) */
+	if (best >= 0 && energy > 0.0 && best_e >= TONE_DOMINANCE * energy * n / 3.0 && best_e >= TONE_SEPARATION * second_e) {
+		/* the window moved by one step: against the reference that
+		 * restarts at each window a tone at the set's frequency
+		 * advances by 2 pi f hop / rate */
+		double ph = atan2(im[best], re[best]);
+
+		if (det->last_valid == best + 1) {
+			double d = ph - det->last_phase[best] - 2.0 * M_PI * sys->freq[best] * det->hop / TONE_RATE;
+
+			d = d - 2.0 * M_PI * floor((d + M_PI) / (2.0 * M_PI));
+			/* a tone off by df turns by 2 pi df hop / rate more */
+			freq = sys->freq[best] + d * TONE_RATE / (2.0 * M_PI * det->hop);
+			if (fabs(freq - sys->freq[best]) <= TONE_ACCEPT_HZ(sys, sys->freq[best]))
+				sym = best;
+		}
+		det->last_phase[best] = ph;
+		det->last_valid = best + 1;
+	} else
+		det->last_valid = 0;
+
+	if (sym == det->run_sym && sym >= 0) {
+		det->run_steps++;
+		det->run_freq_sum += freq;
+		det->run_freq_n++;
+		return;
+	}
+	if (sym == det->run_sym) {
+		/* no tone goes on */
+		det->gap_steps++;
+		if (det->seq_len && det->gap_steps * 1000.0 * det->hop / TONE_RATE >= TONE_END_MS(sys))
+			sequence_end(det);
+		return;
+	}
+	run_end(det);
+	det->run_sym = sym;
+	det->run_steps = 1;
+	det->run_freq_sum = freq;
+	det->run_freq_n = 1;
+	if (sym < 0) {
+		det->gap_steps++;
+		if (det->seq_len && det->gap_steps * 1000.0 * det->hop / TONE_RATE >= TONE_END_MS(sys))
+			sequence_end(det);
+	}
+}
+
+void tone_detector_process(tone_detector_t *det, const float *samples, int length)
+{
+	int i;
+
+	for (i = 0; i < length; i++) {
+		det->buf[det->pos] = samples[i];
+		det->pos = (det->pos + 1) % det->window;
+		if (det->fill < det->window)
+			det->fill++;
+		if (++det->hop_count == det->hop) {
+			det->hop_count = 0;
+			if (det->fill == det->window)
+				step(det);
+		}
+	}
+}
