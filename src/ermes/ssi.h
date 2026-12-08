@@ -31,8 +31,19 @@
 #define ERMES_SSI_CYCLE		-2	/* test: the 13 types of edition 2, one a batch */
 #define ERMES_SSI_STRICT	-3	/* test: 0000 0001 by turns every batch, from a batch counter */
 #define ERMES_SSI_PAIRS		-4	/* test: 0000 0000 0001 0001 ... */
+#define ERMES_SSI_LIST		-6	/* test: the SSITs of --ssi list:..., one a batch, in turn */
 extern int ermes_ssi_hold;
 extern int ermes_ssi_mode;
+/* --ssi list:<t>,<t>,...: the types in turn, each 0..15 */
+#define ERMES_SSI_LIST_MAX	32
+extern int ermes_ssi_list[ERMES_SSI_LIST_MAX];
+extern int ermes_ssi_list_len;
+/* --ssi-field <t>=<field>: a fixed 14 bit field for this type instead of its value; -1 = its
+ * value (the time, the version, zero for a reserved type) */
+extern int ermes_ssi_field[1 << ERMES_SSIT_BITS];
+/* "list:0,1,2" onto ermes_ssi_list; "<t>=<field>" onto ermes_ssi_field. 0 or -1 */
+int ermes_parse_ssi_list(const char *s);
+int ermes_parse_ssi_field(const char *s);
 
 /* --network-version MM.SS (ed.2): the I1 version of the network, (MVR1 << 7) | SVR1 (§5.3.2.4
  * Fig.9 p.17), >= 02.01 (§4.6.1 p.14); 0 = not set: an I1 01.00 network, no version sent (§4.6.2)

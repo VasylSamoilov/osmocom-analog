@@ -102,6 +102,8 @@ static double start_time;
 #define OPT_LASTNUM_TTL	286
 #define OPT_LONG_EXCLUSIVE 287
 #define OPT_NETWORK_VERSION 288
+#define OPT_SSI_FIELD	289
+#define OPT_ETI_ALWAYS	290
 
 void print_help(const char *arg0)
 {
@@ -154,6 +156,14 @@ void print_help(const char *arg0)
 	printf("                          (network version 02.01 or --network-version, reserved\n");
 	printf("                          ones zero): edition 1 pagers cannot use it\n");
 	printf("          zone-hour-date, day-month-year   only that type in every batch\n");
+	printf("          list:<type>,<type>,...   these types (0..15) in turn, one a batch\n");
+	printf("    --ssi-field <type>=<field>\n");
+	printf("        Test: a fixed 14 bit field (0..0x3FFF) for this SSI type (0..15)\n");
+	printf("        instead of its value (the time, the version, zero for a reserved\n");
+	printf("        type). More than once for several types.\n");
+	printf("    --eti-always\n");
+	printf("        Test: ETI = 1 in every batch, not only in those with a visiting\n");
+	printf("        receiver's initial address (9.4).\n");
 	printf("    --network-version MM.SS\n");
 	printf("        (ed.2) The network's I1 version, 02.01 or later (ETS 300 133-4 ed.2\n");
 	printf("        4.6 p.14; 02.00 was never published), sent in the SSI as type 0010 in\n");
@@ -364,6 +374,8 @@ static void add_options(void)
 	option_add(OPT_SSI, "ssi", 1);
 	option_add(OPT_CLOCK, "clock", 1);
 	option_add(OPT_SSI_HOLD, "ssi-hold", 1);
+	option_add(OPT_SSI_FIELD, "ssi-field", 1);
+	option_add(OPT_ETI_ALWAYS, "eti-always", 0);
 	option_add(OPT_FIFO, "fifo", 1);
 	option_add(OPT_FIFO_FILE, "fifo-file", 1);
 }
@@ -599,10 +611,21 @@ static int handle_options(int short_option, int argi, char **argv)
 			ermes_ssi_mode = ERMES_SSIT_ZONE_HOUR_DATE;
 		else if (!strcasecmp(argv[argi], "day-month-year"))
 			ermes_ssi_mode = ERMES_SSIT_DAY_MONTH_YEAR;
+		else if (!strncasecmp(argv[argi], "list:", 5) && !ermes_parse_ssi_list(argv[argi]))
+			ermes_ssi_mode = ERMES_SSI_LIST;
 		else {
-			fprintf(stderr, "Given SSI is not hold, or a test mode: alternate, cycle, strict, pairs, zone-hour-date, day-month-year.\n");
+			fprintf(stderr, "Given SSI is not hold, or a test mode: alternate, cycle, strict, pairs, zone-hour-date, day-month-year, list:<type>,<type>,... (0..15).\n");
 			return -EINVAL;
 		}
+		break;
+	case OPT_SSI_FIELD:
+		if (ermes_parse_ssi_field(argv[argi]) < 0) {
+			fprintf(stderr, "Given SSI field '%s' is not <type 0..15>=<field 0..0x3FFF>.\n", argv[argi]);
+			return -EINVAL;
+		}
+		break;
+	case OPT_ETI_ALWAYS:
+		ermes_eti_always = 1;
 		break;
 	case OPT_CHARSET:
 		if (!strcasecmp(argv[argi], "list")) {

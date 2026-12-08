@@ -891,6 +891,15 @@ version (SSIT 0010: `--network-version`, else 02.01; it does not allow
 `alpha2`/`numeric2`, only `--network-version` does); edition 1 pagers cannot use it (edition 1 has only
 0000 and 0001, -4 ed.1 §6.3.2 p.15). It is a test mode, never the default.
 
+More test settings, to see what a receiver makes of the system information:
+`--ssi list:0,5,1,15` sends these SSI types (0..15) in turn, one a batch;
+`--ssi-field 5=0x1ABC` sends a fixed 14 bit field for that type instead of
+its value (more than once for several types; with any `--ssi` mode);
+`--eti-always` sets ETI in every batch, not only in those with a visitor's
+initial address (§9.4). Checked file to file with kobby-ng's decoder
+(2026-12-08): `list:0,5,1,15` with fields 5=0x1ABC and 0=7 read back as SSIT
+5 0x1ABC, 1 (the date), 15 0x0000, 0 0x0007, ETI 1 in every batch.
+
 By default the network is an I1 version 01.00 network (§4.6): only SSI
 types 0000 and 0001, no version (0010). An edition 2 pager decodes such a
 network's messages as version 01.01 (§4.6.2 p.14), so the edition 2

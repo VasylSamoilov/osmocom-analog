@@ -18,6 +18,7 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include "ssi.h"
 
 /* --ssi: the SSI schedule, ERMES_SSI_HOLD for a network (default), the others for tests (ssi.h) */
@@ -26,6 +27,43 @@ int ermes_ssi_mode = ERMES_SSI_HOLD;
  * minute for tests) */
 int ermes_ssi_hold = 1;
 int ermes_network_version = 0;
+int ermes_ssi_list[ERMES_SSI_LIST_MAX];
+int ermes_ssi_list_len = 0;
+int ermes_ssi_field[1 << ERMES_SSIT_BITS] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+
+int ermes_parse_ssi_list(const char *s)
+{
+	const char *p = s + 5;	/* after "list:" */
+	char *end;
+	long v;
+
+	ermes_ssi_list_len = 0;
+	while (*p) {
+		v = strtol(p, &end, 0);
+		if (end == p || v < 0 || v >= (1 << ERMES_SSIT_BITS) || (*end && *end != ',')
+		 || ermes_ssi_list_len == ERMES_SSI_LIST_MAX)
+			return -1;
+		ermes_ssi_list[ermes_ssi_list_len++] = v;
+		p = *end ? end + 1 : end;
+	}
+	return ermes_ssi_list_len ? 0 : -1;
+}
+
+int ermes_parse_ssi_field(const char *s)
+{
+	char *end;
+	long t, f;
+
+	t = strtol(s, &end, 0);
+	if (end == s || *end != '=' || t < 0 || t >= (1 << ERMES_SSIT_BITS))
+		return -1;
+	s = end + 1;
+	f = strtol(s, &end, 0);
+	if (end == s || *end || f < 0 || f >= (1 << ERMES_SSIF_BITS))
+		return -1;
+	ermes_ssi_field[t] = f;
+	return 0;
+}
 
 int ermes_parse_version(const char *s)
 {
@@ -113,6 +151,11 @@ void ermes_ssi_select(const ermes_network_t *net, const ermes_batch_time_t *t, t
 		ssit = *counter;
 		*counter = (*counter + 1) % ERMES_SSIT_ALLOWED;
 	}
+	if (ssit == ERMES_SSI_LIST) {
+		/* test: the given types in turn, one a batch */
+		ssit = ermes_ssi_list[*counter % ermes_ssi_list_len];
+		*counter = (*counter + 1) % ermes_ssi_list_len;
+	}
 	ssi->ssit = ssit;
 	switch (ssit) {
 	case ERMES_SSIT_ZONE_HOUR_DATE:
@@ -134,4 +177,7 @@ void ermes_ssi_select(const ermes_network_t *net, const ermes_batch_time_t *t, t
 		/* reserved for future definition: no value is defined, all zero */
 		ssi->ssif = 0;
 	}
+	/* test: --ssi-field, a fixed field for this type */
+	if (ermes_ssi_field[ssit] >= 0)
+		ssi->ssif = ermes_ssi_field[ssit];
 }

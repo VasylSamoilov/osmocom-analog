@@ -621,6 +621,7 @@ int ermes_message_words(const ermes_page_t *page)
 }
 
 ermes_batch_layout_t *ermes_frame_layout = NULL;
+int ermes_eti_always = 0;
 
 int ermes_build_batch(const ermes_network_t *net, const ermes_batch_time_t *t, const ermes_ssi_t *ssi,
 		      const ermes_page_t *pages, int num_pages, ermes_carry_t *carry, uint8_t *bits)
@@ -908,7 +909,7 @@ static int build(const ermes_network_t *net, const ermes_batch_time_t *t, const 
 
 	/* system information partition (§5.3): SI, SI, SSI */
 	/* ETI = 1: a visiting receiver's initial address is in this batch (§9.4) */
-	for (i = 0, k = 0; i < nia; i++)
+	for (i = 0, k = ermes_eti_always; i < nia; i++)
 		k |= pages[order[i]].external;
 	if (ermes_frame_layout) {
 		ermes_frame_layout->eti = k;
