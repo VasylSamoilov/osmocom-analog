@@ -30,6 +30,7 @@
 #include "../liblogging/logging.h"
 #include "../libmobile/call.h"
 #include "../libmobile/main_mobile.h"
+#include "../libfm/fm.h"
 #include "../liboptions/options.h"
 #include "selcall.h"
 #include "dsp.h"
@@ -38,9 +39,13 @@ static int tx = 0;		/* we transmit */
 static int rx = 0;		/* we receive */
 static double max_deviation = 4000;
 static double signal_deviation = 2400;
-static enum selcall_funktion funktion = SELCALL_FUNKTION_FEUER;
+static const char *funktion_arg = "feuer";	/* -F, resolved after the options (the plan) */
+static enum selcall_funktion funktion;
+static double siren_f1, siren_f2;
+static enum bos_plan plan = BOS_PLAN_DE;
 static uint32_t scan_from = 0;
 static uint32_t scan_to = 0;
+static int scan_single = 0;
 static const struct tone_system *tone_sys = NULL;	/* -Y: one tone set for TX and RX */
 
 void print_help(const char *arg0)
@@ -54,23 +59,30 @@ void print_help(const char *arg0)
 	printf("        If none of the options -T nor -R is given, only transmitter is enabled.\n");
 	printf(" -D --deviation <KHz>\n");
 	printf("        Choose deviation of FM signal (default %.0f KHz).\n", signal_deviation / 1000.0);
-	printf(" -F --funktion 0 | ruf | 1 | feuer | 2 | probe | 3 | warnung | 4 | abc\n");
-	printf("        | 5 | entwarnung | 6 | katastrophe | 7 | turbo\n");
-	printf("        Choose default function when 5 digit only number is dialed.\n");
-	printf("        (default %d = %s)\n", funktion, selcall_funktion_name[funktion]);
+	printf(" -F --funktion ruf | feuer | probe | warnung | entwarnung | alarm | <f1>+<f2> | list\n");
+	printf("        What follows a BOS call when 5 digits only are dialed: 'ruf' sends the\n");
+	printf("        channel-busy tone and the caller speaks; the others a siren tone of the\n");
+	printf("        plan (--plan), or any two tones (e.g. 675+1240). A 6th dialed digit\n");
+	printf("        chooses it per call: 0 = ruf, 1..5 = the plan's siren tones. 'list'\n");
+	printf("        shows the siren tones with their sources. (default %s)\n", funktion_arg);
+	printf("    --plan de | at\n");
+	printf("        Siren tones of the German (TR BOS) or the Austrian plan (default de).\n");
 	printf(" -Y --system <tone set> | list\n");
 	printf("        Sequential tone set to send and receive (e.g. zvei1, ccir1, eea, eia;\n");
 	printf("        'list' shows every set with its tones and sources). A call is the\n");
 	printf("        digits (and the set's special tones A-D, F) dialed; the second of two\n");
 	printf("        equal digits is sent as the repeat tone. Without this option the\n");
 	printf("        German BOS 5-Ton-Folge with its functions (-F) is sent, and the\n");
-	printf("        receiver listens to every set and to BOS at once.\n");
+	printf("        receiver listens to every set at once (and to the siren tone or the\n");
+	printf("        channel-busy tone after a ZVEI-1 call).\n");
 	printf(" -S --scan <from> <to>\n");
 	printf("        Scan through given IDs once (no repetition). This can be useful to find\n");
-	printf("        the call sign of a vintage receiver. Note that scanning all call signs\n");
-	printf("        from 000000 through 99999 would take about 8.7 days.\n");
-	printf("        If 'turbo' function is selected, only a single 5-tone sequence is sent\n");
-	printf("        per call sign. A full scan would takte about 26.4 hours then.\n");
+	printf("        the call sign of a vintage receiver. Note that scanning all BOS call\n");
+	printf("        signs from 00000 through 99999 would take about 8.7 days.\n");
+	printf("    --scan-single\n");
+	printf("        A test tool, in no standard: the scan sends each BOS call once, with\n");
+	printf("        nothing after it (no repetition, no siren tone): a full scan takes\n");
+	printf("        about 26.4 hours then.\n");
 	main_mobile_print_station_id();
 	main_mobile_print_hotkeys();
 }
@@ -84,6 +96,8 @@ static void add_options(void)
 	option_add('F', "funktion", 1);
 	option_add('S', "scan", 2);
 	option_add('Y', "system", 1);
+	option_add(0x100, "plan", 1);
+	option_add(0x101, "scan-single", 0);
 }
 
 static int handle_options(int short_option, int argi, char **argv)
@@ -105,51 +119,24 @@ static int handle_options(int short_option, int argi, char **argv)
 			max_deviation = signal_deviation;
 		break;
 	case 'F':
-		switch (argv[argi][0]) {
-		case '0':
-		case 'r':
-		case 'R':
-			funktion = SELCALL_FUNKTION_RUF;
-			break;
-		case '1':
-		case 'f':
-		case 'F':
-			funktion = SELCALL_FUNKTION_FEUER;
-			break;
-		case '2':
-		case 'p':
-		case 'P':
-			funktion = SELCALL_FUNKTION_PROBE;
-			break;
-		case '3':
-		case 'w':
-		case 'W':
-			funktion = SELCALL_FUNKTION_WARNUNG;
-			break;
-		case '4':
-		case 'a':
-		case 'A':
-			funktion = SELCALL_FUNKTION_ABC;
-			break;
-		case '5':
-		case 'e':
-		case 'E':
-			funktion = SELCALL_FUNKTION_ENTWARNUNG;
-			break;
-		case '6':
-		case 'k':
-		case 'K':
-			funktion = SELCALL_FUNKTION_KATASTROPHE;
-			break;
-		case '7':
-		case 't':
-		case 'T':
-			funktion = SELCALL_FUNKTION_TURBO;
-			break;
-		default:
-			fprintf(stderr, "Given 'Funktion' is invalid, use '-h' for help.\n");
+		if (!strcasecmp(argv[argi], "list")) {
+			bos_pair_list();
+			return 0;
+		}
+		funktion_arg = options_strdup(argv[argi]);
+		break;
+	case 0x100:
+		if (!strcasecmp(argv[argi], "de"))
+			plan = BOS_PLAN_DE;
+		else if (!strcasecmp(argv[argi], "at"))
+			plan = BOS_PLAN_AT;
+		else {
+			fprintf(stderr, "Plan '%s' unknown: de or at.\n", argv[argi]);
 			return -EINVAL;
 		}
+		break;
+	case 0x101:
+		scan_single = 1;
 		break;
 	case 'Y':
 		if (!strcasecmp(argv[argi], "list")) {
@@ -222,6 +209,16 @@ int main(int argc, char *argv[])
 	if (argi <= 0)
 		return (argi < 0) ? 1 : 0;	/* a bad option: 1; the help: 0 */
 
+	/* what follows a BOS call */
+	if (!strcasecmp(funktion_arg, "ruf") || !strcmp(funktion_arg, "0"))
+		funktion = SELCALL_FUNKTION_RUF;
+	else if (!bos_pair_parse(plan, funktion_arg, &siren_f1, &siren_f2))
+		funktion = SELCALL_FUNKTION_SIRENE;
+	else {
+		fprintf(stderr, "Function '%s' is not one of the %s plan, use '-F list'.\n", funktion_arg, (plan == BOS_PLAN_AT) ? "Austrian" : "German");
+		return 1;
+	}
+
 	/* a tone set: its call is dialed (its length; digits and special tones) */
 	if (tone_sys) {
 		static char title[128];
@@ -293,7 +290,7 @@ int main(int argc, char *argv[])
 			printf("Invalid channel '%s', Use '-k list' to get a list of all channels.\n\n", k);
 			goto fail;
 		}
-		rc = selcall_create(k, f, dsp_device[i], use_sdr, dsp_samplerate, rx_gain, tx_gain, tx, rx, max_deviation, signal_deviation, funktion, scan_from, scan_to, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, loopback, tone_sys, tone_sys);
+		rc = selcall_create(k, f, dsp_device[i], use_sdr, dsp_samplerate, rx_gain, tx_gain, tx, rx, max_deviation, signal_deviation, plan, funktion, siren_f1, siren_f2, scan_from, scan_to, scan_single, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, loopback, tone_sys, tone_sys);
 		if (rc < 0) {
 			fprintf(stderr, "Failed to create \"Sender\" instance. Quitting!\n");
 			goto fail;
