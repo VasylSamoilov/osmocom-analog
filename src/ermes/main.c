@@ -186,7 +186,7 @@ void print_help(const char *arg0)
 	printf("        Run the network clock from this local time at start instead of the\n");
 	printf("        system clock: the minute (cycle), subsequences and the time, date and\n");
 	printf("        year in the SSI follow it. (default: the system clock)\n");
-	printf(" -y --type tone | numeric | alpha | numeric2 | alpha2 (ed.2)\n");
+	printf(" -y --type tone | numeric | alpha | transparent | numeric2 | alpha2 (ed.2)\n");
 	printf("        Type of pages without a type (see the FIFO types). (default %s)\n",
 	       ermes_type_name(ermes_default_opts.category, ermes_default_opts.ed2));
 	printf("    --urgent\n");
@@ -290,9 +290,10 @@ void print_help(const char *arg0)
 	printf("                   300 133-4 1997: optional sets with their indication, long\n");
 	printf("                   messages with AIT 000/110 first), only with\n");
 	printf("                   --network-version and to receivers with edition=2 in the\n");
-	printf("                   book; lastnum; empty: -y. (transparent\n");
-	printf("                   and transparent2 are not supported.) The decoder reads\n");
-	printf("                   the payloads of both editions always.\n");
+	printf("                   book; transparent: the message is bits (0110...) or hex\n");
+	printf("                   (0x6A...), sent as one message (no long message);\n");
+	printf("                   lastnum; empty: -y. The decoder reads the payloads of\n");
+	printf("                   both editions always.\n");
 	printf("          options  space-separated key=value pairs:\n");
 	printf("                   priority=1-3  urgent=0|1  alert=0-7\n");
 	printf("                   charset=<vendor-model-charset> (alpha, alpha2 only; an\n");
@@ -429,9 +430,8 @@ static int handle_options(int short_option, int argi, char **argv)
 		break;
 	}
 	case 'y':
-		if (ermes_type_from_name(argv[argi], &ermes_default_opts.category, &ermes_default_opts.ed2) < 0
-		 || ermes_default_opts.category == ERMES_CAT_TRANSPARENT) {
-			fprintf(stderr, "Given type is not tone, numeric, alpha, numeric2 or alpha2.\n");
+		if (ermes_type_from_name(argv[argi], &ermes_default_opts.category, &ermes_default_opts.ed2) < 0) {
+			fprintf(stderr, "Given type is not tone, numeric, alpha, transparent, numeric2 or alpha2.\n");
 			return -EINVAL;
 		}
 		break;

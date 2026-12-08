@@ -250,9 +250,40 @@ static void decode_text(ermes_rx_t *rx, ermes_rx_msg_t *m, const uint32_t *info,
 	if (m->category != ERMES_CAT_ALPHA && m->category != ERMES_CAT_TRANSPARENT)
 		return;
 	if (m->category == ERMES_CAT_TRANSPARENT) {
-		for (i = 0; i < n && len < ERMES_RX_TEXT - 8; i++)
-			len += snprintf(m->text + len, ERMES_RX_TEXT - len, "%05X ", info[i]);
-		m->text[len ? len - 1 : 0] = '\0';
+		/* the data, then a single 1 bit and binary zeros to the end of the codeword (-4 §5.5.4
+		 * p.23 Fig.14): the data ends before the last 1. Shown as the sender gives it: hex
+		 * "0x6A" when the bits fill whole digits, else bits "0110"; '?' from a codeword in
+		 * error. A codeword in error after the data hides where it ends: INCOMPLETE. */
+		int end = -1, nbits, unit;
+
+		for (bit = total - 1; bit >= 0; bit--) {
+			if (bits_state(err, bit, 1) == 2)
+				break;
+			if (get_bits(info, bit, 1)) {
+				end = bit;
+				break;
+			}
+		}
+		if (end >= 0) {
+			nbits = end;
+			m->eom = 1;
+		} else {
+			nbits = bit + 1;	/* up to the codeword in error (0: no end bit at all) */
+			m->no_eom = 1;
+		}
+		unit = (nbits && !(nbits % 4) && m->eom) ? 4 : 1;
+		if (unit == 4)
+			len = snprintf(m->text, ERMES_RX_TEXT, "0x");
+		for (bit = 0; bit + unit <= nbits && len < ERMES_RX_TEXT - 1 && m->chars < ERMES_RX_TEXT; bit += unit) {
+			state = bits_state(err, bit, unit);
+			code = get_bits(info, bit, unit);
+			m->text[len++] = (state == 2) ? '?' : "0123456789ABCDEF"[code];
+			m->char_state[m->chars++] = state;
+			m->chars_corrected += (state == 1);
+			m->chars_bad += (state == 2);
+		}
+		m->text[len] = '\0';
+		m->data_bits = nbits;
 		return;
 	}
 	/* a monitor, not a pager: characters from a codeword in error are '?' and the text goes on (a
@@ -1103,6 +1134,10 @@ const char *ermes_rx_msg_str(const ermes_rx_msg_t *m)
 		if (m->character_set >= 0) {
 			len = strlen(extra);
 			snprintf(extra + len, sizeof(extra) - len, ", character set %d", m->character_set);
+		}
+		if (m->category == ERMES_CAT_TRANSPARENT && m->kind != ERMES_RX_LONG) {
+			len = strlen(extra);
+			snprintf(extra + len, sizeof(extra) - len, ", %d data bits", m->data_bits);
 		}
 		if (m->kind == ERMES_RX_LONG && m->edition == 1) {
 			len = strlen(extra);

@@ -83,9 +83,8 @@ extern const struct pager_charset *ermes_charset;
 
 /* A page type: tone, numeric, alpha (edition 1 payloads, safe for every pager), or numeric2,
  * alpha2 (edition 2 payloads: an optional character set with its 11 bit indication, a long message
- * with AIT 000/110 first; for receivers with edition=2 in the book). transparent and transparent2
- * are names of the category too but not sent: the callers refuse them. 0, or -1 if not one (also
- * tone2) */
+ * with AIT 000/110 first; for receivers with edition=2 in the book), transparent (bits "0110..." or
+ * hex "0x6A..."). 0, or -1 if not one (also tone2, transparent2: no edition 2 form) */
 int ermes_type_from_name(const char *name, enum ermes_category *category, int *ed2);
 const char *ermes_type_name(enum ermes_category category, int ed2);
 

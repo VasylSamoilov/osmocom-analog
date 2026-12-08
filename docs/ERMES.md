@@ -681,6 +681,7 @@ The paging category is sent in the message header (§5.5.1.1 Table 9).
 | `tone`    | none: an alert only; a text is dropped | - |
 | `numeric` | 4 bits a character (ETS 300 133-2 Table B.1) | spaces fill the last codeword |
 | `alpha`   | 7 bits a character (Table B.3, or `--charset`) | EOM (DC1) and EOM fill (§5.5.4) |
+| `transparent` | the bits given (`0110...` or `0x6A...`) | a single 1 bit, then zeros fill the codeword (§5.5.4 Fig.14) |
 | `numeric2`, `alpha2` | **(ed.2)** as `numeric`, `alpha`, with the edition 2 payloads: an optional character set with its indication, long messages with AIT 000/110 first (see Editions 1 and 2); only with `--network-version` and to receivers with `edition=2` | as above |
 
 Numeric characters, the 16 codes of Table B.1:
@@ -691,8 +692,20 @@ Numeric characters, the 16 codes of Table B.1:
 
 A lowercase `u` is sent as `U`. Any other character refuses the page.
 
-Transparent data (category 11) is part of the standard, but not offered:
-`-y` and the type field refuse it.
+Transparent data (category 11, -2 §4.2.4 p.13: "an arbitrary data
+stream") is type `transparent`. The message is the bits, `0110100101`, or hex,
+`0x6A5` (4 bits a digit, MSB first); spaces are ignored, anything else refuses
+the page. On the air the data is followed by a single 1 bit, and binary zeros
+fill the codeword (-4 §5.5.4 p.23 Fig.14, the same in ed.1 §6.5.3 p.20), so
+there is no `transparent2`. It goes as one message, run on over the batches
+(at most 1023 characters of the message field: 1023 bits, or 4088 in hex).
+`submessage=` is not used for it, with a notice: §10.4 allows a long
+transparent message (65535 bits) but does not say where the closing 1 bit goes
+in a first or intermediate submessage. The decoder shows the data the same
+way: hex when the bits fill whole digits, else bits, and how many there are
+("10 data bits"); the end is the last 1 bit, so a codeword in error after the
+data makes it INCOMPLETE. Checked both ways against kobby-ng (`--data`), file
+to file, 2026-12-08.
 
 Limits: 1023 bytes of text per message (above), numeric characters only in
 numeric pages, codepage characters only in alphanumeric pages.
