@@ -23,6 +23,8 @@ struct tone_system {
 	int		digits;		/* digits of a call (the RX reports shorter sequences not) */
 	double		accept;		/* RX: frequency error accepted, part of the tone (e.g. 0.015) */
 	double		accept_hz;	/* RX: or this many Hz (if > 0; a source gives Hz) */
+	double		first_ms;	/* TX: the first tone this long (0 = as the others) */
+	double		first_min_ms, first_max_ms;	/* RX: a first tone of this length is taken too */
 };
 
 /* the RX frequency window of a tone of the set (Hz either side) */

@@ -86,6 +86,8 @@ the channel-busy tone:
 | eea | CCIR digits; C 2247, F 2400 | 40 ms | CMX7141, CMX813 |
 | eea-tait | CCIR digits; C 2400, F 2247 | 40 ms | Tait T2000, Midian |
 | eia | 600, 741..1869; E 459 | 33 ms | CMX7141, CMX813, Motorola R2001D |
+| eia-tait | as eia, B 2433, D 2292, F 1091 | 33 ms | Tait T2000, Midian (also en.wikipedia "Selcall") |
+| ericsson-c700 | CCIR (Q, T, D, S, R = A-E) | 100 ms, first tone 700 ms (RX 0.3..3 s) | Ericsson C700 Kodningsbeskrivning (1997) 15.1.1, 15.1.2 |
 | natel | 1633, 631..1477; E 1805; A-D, F | 70 ms | Tait T2000, Midian, Connect |
 | modat | 637.5 + 150 n; E 487.5 (7 digits) | 40 ms | Connect, Midian |
 | euro | 979.8..470.8; E 1062.9 (6 digits) | 100 ms | Connect, Midian (the network: program eurosignal) |
@@ -153,7 +155,10 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
 
 ## Limits
 
-- An Ericsson C700 call (700 ms first tone) is not read: framed formats
-  (long first tone, lead-in tones, X slot of Motorola 5/6-tone, maritime
-  M.257 double calls) are a separate mode, not yet done.
+- The one real Ericsson recording (Wikimedia Commons, "repeater opening")
+  also holds 3380, 3600 and 3820 Hz tones that are in no document read;
+  its CCIR reading cannot be checked against it.
+- Not yet done: Motorola 5/6-tone paging framing (690 ms preamble, X
+  slot), maritime M.257 (double calls, all-ships call), REACH, calls of
+  another length than the set's.
 - Two-tone paging and DTMF are next.

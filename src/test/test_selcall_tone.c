@@ -64,7 +64,8 @@ static int run(const struct tone_system *sys, const char *codes[], int num, doub
 		int m = tone_encode(sys, codes[c], symbols, TONE_MAX_DIGITS);
 
 		for (k = 0; k < m; k++) {
-			int len = (int)(sys->tone_ms * TONE_RATE / 1000.0 + 0.5);
+			double ms = (k == 0 && sys->first_ms > 0.0) ? sys->first_ms : sys->tone_ms;
+			int len = (int)(ms * TONE_RATE / 1000.0 + 0.5);
 			double f = sys->freq[symbols[k]] * (1.0 + ferr);
 
 			for (i = 0; i < len; i++) {
