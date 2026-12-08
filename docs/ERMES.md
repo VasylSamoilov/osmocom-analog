@@ -1076,6 +1076,13 @@ transmits; neither gives the transmitter only, `-T -R` both (loopback: both);
   (`-v 6`): system information (with ETI, BAI, SSIT), initial addresses,
   codeblocks, bits corrected, codewords in error, runs without a header,
   headers nobody was addressed for, how far the sync was off.
+- The batch's carrier offset (`carrier -965 Hz`): the mean over its symbols
+  of the level offset the decoder tracks, times the outer deviation (4687.5
+  Hz), with the sign of the carrier; only for a batch found by its sync. A
+  measurement, nothing is corrected by it (no AFC). Checked on our own
+  signal read with the file centre moved: 0, +500, -1000 Hz read +17, +513,
+  -977 Hz (a bias of about +17 Hz); an RTL recording of the B210 read about
+  -960 Hz (2026-12-08).
 - A message counts when its receiver's initial address was sent in the 12 s
   before, from the start of that batch (ETS 300 133-4 §10.8): in the same
   batch, or earlier (a group pointer, a message delayed or after the

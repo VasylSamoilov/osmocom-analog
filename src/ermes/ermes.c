@@ -151,17 +151,23 @@ void sender_receive(sender_t *sender, sample_t *samples, int length, double __at
 static void rx_batch(void *priv, const ermes_rx_batch_t *b)
 {
 	ermes_t *ermes = priv;
-	char partial[64] = "";
+	char partial[64] = "", levels[48] = "";
+	double offset;
 
 	if (b->received < b->length)
 		snprintf(partial, sizeof(partial), ", partial: %d of %d codewords received", b->received, b->length);
-	LOGP_CHAN(DERMES, LOGL_INFO, "Received batch %c minute %d subsequence %d: %d-%d PA %d FSI %d ETI %d BAI %d SSIT %d, %d initial address(es), %d codeblocks%s%s%s%s%s [%d bits corrected, %d codewords in error, %d runs without a header, %d messages without an initial address in 12 s (not shown), sync %d bits off]\n",
+	/* over the batch's symbols, when it was found by its sync (one taken on timing may be noise) */
+	if (!b->flywheel) {
+		ermes_dsp_rx_offset(&ermes->rx_dsp, b->received * ERMES_CW_BITS / 2, &offset);
+		snprintf(levels, sizeof(levels), ", carrier %+.0f Hz", offset);
+	}
+	LOGP_CHAN(DERMES, LOGL_INFO, "Received batch %c minute %d subsequence %d: %d-%d PA %d FSI %d ETI %d BAI %d SSIT %d, %d initial address(es), %d codeblocks%s%s%s%s%s%s [%d bits corrected, %d codewords in error, %d runs without a header, %d messages without an initial address in 12 s (not shown), sync %d bits off]\n",
 		  'A' + b->batch, b->cycle, b->ssn, b->country, b->operator, b->pa, b->fsi, b->eti, b->bai, b->ssit, b->ia_count, b->codeblocks,
 		  b->si_ok ? "" : ", system information in error",
 		  b->flywheel ? ", no sync (taken on timing)" : "",
 		  b->apt != b->apt_expected ? ", APT count not as the formula" : "",
 		  b->not_ascending ? ", messages not in ascending order" : "",
-		  partial,
+		  partial, levels,
 		  b->corrected, b->bad, b->unreadable, b->no_ia, b->sync_errors);
 	/* SSIT 0010: the network's I1 version, MVR1 7 + SVR1 7 bits (ed.2 §5.3.2.4 Fig.9 p.17): an
 	 * edition 2 network of that version (§4.6.1 p.14); logged once, and when it changes */
