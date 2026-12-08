@@ -910,6 +910,24 @@ use the FIFO `book` command.
   cycles (minutes) whose number ends in the same last `hnl`/`enl` bits as its
   initial address; its pages wait for such a minute. Missing: the defaults
   of the standard, HNL 0 (every minute) and ENL 2 (every 4th minute).
+  With HNL or ENL 5 an initial address ending in 00000..11011 is active in
+  two cycles of 60, one ending in 11100..11111 in only one (-4 §11.4 p.36:
+  the cycles are 0..59, so cycle 32 + n exists only for n < 28). Only the
+  cycle whose number equals the initial address modulo 32 is active at every
+  HNL/ENL (0..5): the minute to use when a receiver's HNL is not known
+  (derived from Table 19).
+- `sm` (ours) / `esm` (a visitor's line), five binary digits, subsequence 4
+  first: battery saving at cycle level (-4 §11.3 p.35, "The MSB of SM
+  corresponds to subsequence number 4, the LSB to subsequence number 0"):
+  the receiver is initially addressed only in the subsequences whose bit is
+  1, with its HNL (`sm`) or ENL (`esm`) as the pair of Table 14 (remote
+  programming AIN 1000 / 0111). `sm=00100`: subsequence 2 only. 00000 is
+  refused (never addressed). Missing: 11111, the default of the standard. It
+  gates every initial address (pages, submessages of a long message, a
+  group call's stage 1, the lastnum filler); a message that runs on, a
+  group pointer and text are not initial addresses. `ssn=` outside the mask
+  is refused. (§11.3: "may not be appropriate for certain arrangements of
+  time divided networks".)
 - `lastnum=1`: the receiver is subscribed to the automatic retransmission
   of the last message number (see Message numbers). Missing: 0.
 

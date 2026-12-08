@@ -528,10 +528,17 @@ int ermes_queue_page(ermes_queue_t *queue, uint32_t local_address, const ermes_p
 		LOGP(DERMES, LOGL_NOTICE, "Deferred delivery: the receiver's priority 1 is not used with at= (ETS 300 133-2 §4.3.6.2 p.32): priority 2.\n");
 		m->priority = ERMES_PRIORITY_NORMAL;
 	}
-	/* cycle=: the receiver is initially addressed only in its active cycles (-4 §11.4 p.36) */
-	if (opts->cycle >= 0 && !ermes_book_active_cycle(local_address, opts->external ? opts->opid : -1, opts->cycle)) {
+	/* cycle=, ssn=: the receiver is initially addressed only in its active cycles (-4 §11.4 p.36)
+	 * and subsequences (§11.3 p.35) */
+	if (opts->cycle >= 0 && !ermes_book_active(local_address, opts->external ? opts->opid : -1, opts->cycle, -1)) {
 		LOGP(DERMES, LOGL_ERROR, "%s does not listen in cycle %d (its HNL/ENL, ETS 300 133-4 §11.4 Table 19): not queued.\n",
 		     ermes_print_address(local_address), opts->cycle);
+		free(m);
+		return -1;
+	}
+	if (opts->ssn >= 0 && !ermes_book_active(local_address, opts->external ? opts->opid : -1, -1, opts->ssn)) {
+		LOGP(DERMES, LOGL_ERROR, "%s does not listen in subsequence %d (its subsequence mask, book %s=, ETS 300 133-4 §11.3): not queued.\n",
+		     ermes_print_address(local_address), opts->ssn, opts->external ? "esm" : "sm");
 		free(m);
 		return -1;
 	}
