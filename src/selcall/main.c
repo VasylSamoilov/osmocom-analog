@@ -46,6 +46,7 @@ static enum bos_plan plan = BOS_PLAN_DE;
 static uint32_t scan_from = 0;
 static uint32_t scan_to = 0;
 static int scan_single = 0;
+static struct selcall_squelch squelch = { .open_time = 30.0 };
 static const struct tone_system *tone_sys = NULL;	/* -Y: one tone set for TX and RX */
 
 void print_help(const char *arg0)
@@ -79,6 +80,19 @@ void print_help(const char *arg0)
 	printf("        Scan through given IDs once (no repetition). This can be useful to find\n");
 	printf("        the call sign of a vintage receiver. Note that scanning all BOS call\n");
 	printf("        signs from 00000 through 99999 would take about 8.7 days.\n");
+	printf("    --address <code>\n");
+	printf("        Receive as the called radio (with -R): a call to this code opens the\n");
+	printf("        squelch, the received audio goes to the listener (the console or the\n");
+	printf("        call interface) as an incoming call, listen only. More than once for\n");
+	printf("        more codes. The code is read in the set of -Y, without -Y as ZVEI-1\n");
+	printf("        (BOS). It closes on a --close call, after --open-time, or when the\n");
+	printf("        listener hangs up (Motorola 'Start/Stop Auto-Reset', Tait 'Radio\n");
+	printf("        Monitor Reset').\n");
+	printf("    --close <code>\n");
+	printf("        A call to this code closes the squelch (more than once for more codes).\n");
+	printf("    --open-time <seconds>\n");
+	printf("        The squelch closes this long after the call (the radios' auto reset\n");
+	printf("        timer, programmable there; default %.0f s, TR BOS's speaker time).\n", squelch.open_time);
 	printf("    --scan-single\n");
 	printf("        A test tool, in no standard: the scan sends each BOS call once, with\n");
 	printf("        nothing after it (no repetition, no siren tone): a full scan takes\n");
@@ -98,6 +112,9 @@ static void add_options(void)
 	option_add('Y', "system", 1);
 	option_add(0x100, "plan", 1);
 	option_add(0x101, "scan-single", 0);
+	option_add(0x102, "address", 1);
+	option_add(0x103, "close", 1);
+	option_add(0x104, "open-time", 1);
 }
 
 static int handle_options(int short_option, int argi, char **argv)
@@ -137,6 +154,27 @@ static int handle_options(int short_option, int argi, char **argv)
 		break;
 	case 0x101:
 		scan_single = 1;
+		break;
+	case 0x102:
+		if (squelch.num_address == SELCALL_MAX_ADDRESS) {
+			fprintf(stderr, "At most %d addresses.\n", SELCALL_MAX_ADDRESS);
+			return -EINVAL;
+		}
+		squelch.address[squelch.num_address++] = options_strdup(argv[argi]);
+		break;
+	case 0x103:
+		if (squelch.num_close == SELCALL_MAX_ADDRESS) {
+			fprintf(stderr, "At most %d close codes.\n", SELCALL_MAX_ADDRESS);
+			return -EINVAL;
+		}
+		squelch.close[squelch.num_close++] = options_strdup(argv[argi]);
+		break;
+	case 0x104:
+		squelch.open_time = atof(argv[argi]);
+		if (squelch.open_time < 1.0) {
+			fprintf(stderr, "--open-time: at least 1 s.\n");
+			return -EINVAL;
+		}
 		break;
 	case 'Y':
 		if (!strcasecmp(argv[argi], "list")) {
@@ -290,7 +328,7 @@ int main(int argc, char *argv[])
 			printf("Invalid channel '%s', Use '-k list' to get a list of all channels.\n\n", k);
 			goto fail;
 		}
-		rc = selcall_create(k, f, dsp_device[i], use_sdr, dsp_samplerate, rx_gain, tx_gain, tx, rx, max_deviation, signal_deviation, plan, funktion, siren_f1, siren_f2, scan_from, scan_to, scan_single, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, loopback, tone_sys, tone_sys);
+		rc = selcall_create(k, f, dsp_device[i], use_sdr, dsp_samplerate, rx_gain, tx_gain, tx, rx, max_deviation, signal_deviation, plan, funktion, siren_f1, siren_f2, scan_from, scan_to, scan_single, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, loopback, tone_sys, tone_sys, &squelch);
 		if (rc < 0) {
 			fprintf(stderr, "Failed to create \"Sender\" instance. Quitting!\n");
 			goto fail;
