@@ -156,9 +156,15 @@ static void selcall_new_state(selcall_t *selcall, enum selcall_state new_state)
 
 static int selcall_scan_or_loopback(selcall_t *selcall)
 {
-	char rufzeichen[16];
+	char rufzeichen[TONE_MAX_DIGITS + 1];
 
 	if (selcall->scan_from < selcall->scan_to) {
+		if (selcall->tx_sys) {
+			sprintf(rufzeichen, "%0*u", selcall->tx_sys->digits, selcall->scan_from++);
+			LOGP_CHAN(DSELCALL, LOGL_NOTICE, "Transmitting '%s' (%s).\n", rufzeichen, selcall->tx_sys->name);
+			dsp_setup_tones(selcall, rufzeichen);
+			return 1;
+		}
 		sprintf(rufzeichen, "%05d", selcall->scan_from++);
 		LOGP_CHAN(DSELCALL, LOGL_NOTICE, "Transmitting ID '%s'.\n", rufzeichen);
 		dsp_setup(selcall, rufzeichen, selcall->default_funktion);
@@ -166,6 +172,13 @@ static int selcall_scan_or_loopback(selcall_t *selcall)
 	}
 
 	if (selcall->sender.loopback) {
+		if (selcall->tx_sys) {
+			/* each digit once, a repeat */
+			snprintf(rufzeichen, sizeof(rufzeichen), "%.*s", selcall->tx_sys->digits, "1033456789");
+			LOGP(DSELCALL, LOGL_INFO, "Sending '%s' (%s) for loopback test.\n", rufzeichen, selcall->tx_sys->name);
+			dsp_setup_tones(selcall, rufzeichen);
+			return 1;
+		}
 		LOGP(DSELCALL, LOGL_INFO, "Sending 5-Ton-Ruf for loopback test.\n");
 		dsp_setup(selcall, "10357", SELCALL_FUNKTION_FEUER);
 		return 1;
@@ -175,7 +188,7 @@ static int selcall_scan_or_loopback(selcall_t *selcall)
 }
 
 /* Create transceiver instance and link to a list. */
-int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum selcall_funktion funktion, uint32_t scan_from, uint32_t scan_to, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback)
+int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum selcall_funktion funktion, uint32_t scan_from, uint32_t scan_to, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, const struct tone_system *tx_sys, const struct tone_system *rx_sys)
 {
 	selcall_t *selcall;
 	int rc;
@@ -195,6 +208,11 @@ int selcall_create(const char *kanal, double frequency, const char *device, int 
 		goto error;
 	}
 
+	selcall->tx = tx;
+	selcall->rx = rx;
+	selcall->tx_sys = tx_sys;
+	selcall->rx_sys = rx_sys;
+
 	/* init audio processing */
 	rc = dsp_init_sender(selcall, samplerate, max_deviation, signal_deviation);
 	if (rc < 0) {
@@ -202,8 +220,6 @@ int selcall_create(const char *kanal, double frequency, const char *device, int 
 		goto error;
 	}
 
-	selcall->tx = tx;
-	selcall->rx = rx;
 	selcall->default_funktion = funktion;
 	selcall->scan_from = scan_from;
 	selcall->scan_to = scan_to;
@@ -230,6 +246,8 @@ void selcall_destroy(sender_t *sender)
 
 	LOGP(DSELCALL, LOGL_DEBUG, "Destroying '5-Ton-Folge' instance for 'Kanal' = %s.\n", sender->kanal);
 
+	/* calls still held */
+	selcall_rx_flush(selcall, 1);
 	dsp_cleanup_sender(selcall);
 	sender_destroy(&selcall->sender);
 	free(selcall);
@@ -258,6 +276,81 @@ void selcall_tx_done(selcall_t *selcall)
 		LOGP_CHAN(DSELCALL, LOGL_INFO, "Releasing call toward network.\n");
 		call_up_release(selcall->callref, CAUSE_NORMAL);
 	}
+}
+
+/* a call read by one tone set; held, so the readings of the other sets of
+ * the same call join it */
+void selcall_rx_reading(void *priv, const struct tone_system *sys, const char *code, double freq_err)
+{
+	selcall_t *selcall = priv;
+	struct selcall_rx_reading *r;
+
+	if (selcall->rx_num_reading == SELCALL_RX_MAX)
+		selcall_rx_flush(selcall, 1);
+	r = &selcall->rx_reading[selcall->rx_num_reading++];
+	r->sys = sys;
+	strncpy(r->code, code, sizeof(r->code) - 1);
+	r->code[sizeof(r->code) - 1] = '\0';
+	r->freq_err = freq_err;
+	r->time = selcall->rx_time;
+}
+
+/* the special tones (not digits) in a reading */
+static int specials(const char *code)
+{
+	int n = 0;
+
+	for (; *code; code++)
+		n += (*code < '0' || *code > '9');
+	return n;
+}
+
+/* report the held readings (all, or those whose call is over): one line per
+ * call; readings with fewer special tones first (a call is mostly digits),
+ * then by the order of the sets (the more common first); the same code read
+ * by several sets is one reading with each set named */
+void selcall_rx_flush(selcall_t *selcall, int all)
+{
+	struct selcall_rx_reading *r = selcall->rx_reading;
+	int n = selcall->rx_num_reading, used[SELCALL_RX_MAX] = { 0 };
+	char line[1024];
+	int i, j, len, first;
+
+	if (!n)
+		return;
+	/* the call is over when its first reading is held long enough */
+	if (!all && selcall->rx_time - r[0].time < (long)(SELCALL_RX_HOLD * TONE_RATE))
+		return;
+
+	len = 0;
+	first = 1;
+	while (1) {
+		int best = -1;
+
+		for (i = 0; i < n; i++) {
+			if (used[i])
+				continue;
+			if (best < 0 || specials(r[i].code) < specials(r[best].code)
+			 || (specials(r[i].code) == specials(r[best].code) && r[i].sys < r[best].sys))
+				best = i;
+		}
+		if (best < 0)
+			break;
+		len += snprintf(line + len, sizeof(line) - len, "%s'%s' (%s", first ? "" : "; or ", r[best].code, r[best].sys->name);
+		used[best] = 1;
+		for (j = 0; j < n; j++) {
+			if (!used[j] && !strcmp(r[j].code, r[best].code)) {
+				len += snprintf(line + len, sizeof(line) - len, ", %s", r[j].sys->name);
+				used[j] = 1;
+			}
+		}
+		len += snprintf(line + len, sizeof(line) - len, ", frequency error %.1f %%)", r[best].freq_err * 100.0);
+		if (len >= (int)sizeof(line) - 1)
+			break;
+		first = 0;
+	}
+	LOGP_CHAN(DSELCALL, LOGL_NOTICE, "Received call %s.\n", line);
+	selcall->rx_num_reading = 0;
 }
 
 void selcall_rx_callsign(selcall_t *selcall, const char *callsign)
@@ -298,6 +391,18 @@ int call_down_setup(int callref, const char __attribute__((unused)) *caller_id, 
 		else
 			LOGP(DSELCALL, LOGL_NOTICE, "Cannot page, no trasmitting station idle, rejecting!\n");
 		return -CAUSE_NOCHANNEL;
+	}
+
+	/* a tone set: the dialed code is sent as it is */
+	if (selcall->tx_sys) {
+		LOGP_CHAN(DSELCALL, LOGL_INFO, "Sending call '%s' (%s).\n", dialing, selcall->tx_sys->name);
+		if (dsp_setup_tones(selcall, dialing) < 0)
+			return -CAUSE_INVALNUMBER;
+		selcall_new_state(selcall, SELCALL_STATE_RUF);
+		selcall->callref = callref;
+		/* must answer to hear paging tones. */
+		call_up_answer(selcall->callref, "");
+		return 0;
 	}
 
 	strncpy(rufzeichen, dialing, 5);

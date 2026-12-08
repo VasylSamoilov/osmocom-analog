@@ -135,6 +135,33 @@ int dsp_init_sender(selcall_t *selcall, int samplerate, double max_deviation, do
 	selcall->rx_tone_filter_spl = spl;
 	selcall->rx_tone_filter_size = len;
 
+	/* the tone sets' detectors: the one set given, else every set */
+	if (selcall->rx) {
+		int n = selcall->rx_sys ? 1 : tone_num_systems;
+
+		selcall->rx_det = calloc(n, sizeof(*selcall->rx_det));
+		if (!selcall->rx_det) {
+			LOGP(DDSP, LOGL_ERROR, "No memory!\n");
+			rc = ENOMEM;
+			goto error;
+		}
+		for (i = 0; i < n; i++) {
+			const struct tone_system *sys = selcall->rx_sys ? selcall->rx_sys : &tone_systems[i];
+
+			if (tone_system_check(sys)) {
+				LOGP(DDSP, LOGL_ERROR, "Tone set '%s': two tones fall into the same RX window, please fix!\n", sys->name);
+				rc = EINVAL;
+				goto error;
+			}
+			if (tone_detector_init(&selcall->rx_det[i], sys, selcall_rx_reading, selcall)) {
+				LOGP(DDSP, LOGL_ERROR, "No memory!\n");
+				rc = ENOMEM;
+				goto error;
+			}
+			selcall->rx_num_det = i + 1;
+		}
+	}
+
 	/* display values */
 	selcall->dmp_digit_level = display_measurements_add(&selcall->sender.dispmeas, "Digit Level", "%.0f %%", DISPLAY_MEAS_LAST, DISPLAY_MEAS_LEFT, 0.0, 150.0, 100.0);
 	for (i = 0; i < DSP_NUM_TONES; i++) {
@@ -159,6 +186,15 @@ void dsp_cleanup_sender(selcall_t *selcall)
 	/* free tone buffers */
 	if (selcall->rx_tone_filter_spl)
 		free(selcall->rx_tone_filter_spl);
+
+	if (selcall->rx_det) {
+		int i;
+
+		for (i = 0; i < selcall->rx_num_det; i++)
+			tone_detector_exit(&selcall->rx_det[i]);
+		free(selcall->rx_det);
+		selcall->rx_det = NULL;
+	}
 }
 
 //#define DEBUG_CODER
@@ -408,6 +444,22 @@ void sender_receive(sender_t *sender, sample_t *samples, int length, double __at
 		memcpy(down, samples, sizeof(down)); // copy, so audio will not be corrupted at loopback
 		count = samplerate_downsample(&selcall->sender.srstate, down, length);
 
+		/* the tone sets (8 kHz, as the BOS decoder below) */
+		if (selcall->rx_num_det) {
+			float spl[count];
+
+			for (i = 0; i < count; i++)
+				spl[i] = down[i];
+			for (i = 0; i < selcall->rx_num_det; i++)
+				tone_detector_process(&selcall->rx_det[i], spl, count);
+			selcall->rx_time += count;
+			selcall_rx_flush(selcall, 0);
+		}
+
+		/* BOS (5-Ton-Folge with its functions): when no one set is given */
+		if (selcall->rx_sys)
+			return;
+
 		/* decode digit */
 		digit_decode(selcall, down, count);
 
@@ -538,6 +590,51 @@ int dsp_setup(selcall_t *selcall, const char *rufzeichen, enum selcall_funktion 
 	}
 
 	selcall->tx_funktion = funktion;
+	selcall->tx_seq_length = index;
+	selcall->tx_seq_index = 0;
+	selcall->tx_count = 0.0;
+
+	return index;
+}
+
+/* the sequence of a tone set's call: lead-in (carrier only), the tones,
+ * postamble */
+#define TX_LEN_LEAD_IN		0.300	/* program's choice (receivers' squelch): no source gives one for all sets */
+
+int dsp_setup_tones(selcall_t *selcall, const char *code)
+{
+	const struct tone_system *sys = selcall->tx_sys;
+	tone_seq_t *seq = selcall->tx_seq;
+	int symbols[TONE_MAX_DIGITS];
+	int n, i, index = 0;
+
+	selcall->tx_seq_length = 0;
+
+	n = tone_encode(sys, code, symbols, TONE_MAX_DIGITS);
+	if (n < 1) {
+		LOGP_CHAN(DDSP, LOGL_ERROR, "Call '%s' cannot be sent with tone set '%s' (digits 0-9 and the set's A-D, F, at most %d).\n", code, sys->name, TONE_MAX_DIGITS);
+		return -EINVAL;
+	}
+
+	seq[index].phasestep1 = 0;
+	seq[index].phasestep2 = 0;
+	seq[index].duration = TX_LEN_LEAD_IN;
+	index++;
+	for (i = 0; i < n; i++) {
+		seq[index].phasestep1 = 2.0 * M_PI * sys->freq[symbols[i]] * selcall->sample_duration;
+		seq[index].phasestep2 = 0;
+		seq[index].duration = sys->tone_ms / 1000.0;
+		LOGP_CHAN(DDSP, LOGL_DEBUG, " -> Adding tone %.1f Hz.\n", sys->freq[symbols[i]]);
+		index++;
+	}
+	seq[index].phasestep1 = 0;
+	seq[index].phasestep2 = 0;
+	seq[index].duration = TX_LEN_POSTAMBLE;
+	index++;
+
+	/* a call opens the channel: the caller (call control) talks after it,
+	 * as after a BOS 'Ruf' (selcall_tx_done()) */
+	selcall->tx_funktion = SELCALL_FUNKTION_RUF;
 	selcall->tx_seq_length = index;
 	selcall->tx_seq_index = 0;
 	selcall->tx_count = 0.0;

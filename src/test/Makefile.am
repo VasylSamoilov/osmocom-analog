@@ -24,6 +24,7 @@ noinst_PROGRAMS = \
 	test_echo_analysis_edge_cases \
 	test_echo_analysis_final_checkpoint \
 	test_amps_orders \
+	test_selcall_tone \
 	test_amps_rx \
 	test_amps_states \
 	test_ermes_code \
@@ -462,6 +463,11 @@ test_echo_analysis_final_checkpoint_LDADD = \
 test_amps_orders_SOURCES = test_amps_orders.c
 
 test_amps_orders_LDADD = \
+	-lm
+
+test_selcall_tone_SOURCES = test_selcall_tone.c ../selcall/tone.c
+
+test_selcall_tone_LDADD = \
 	-lm
 
 test_amps_rx_SOURCES = test_amps_rx.c ../amps/amps_stations.c ../amps/amps_image.c

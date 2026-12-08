@@ -1,6 +1,18 @@
 #include "../libmobile/sender.h"
 #include "../libgoertzel/goertzel.h"
 #include "../libfm/fm.h"
+#include "tone.h"
+
+/* calls decoded by the tone sets, held until all sets have spoken (a call
+ * read by several sets is reported once, with each reading) */
+#define SELCALL_RX_HOLD		0.25	/* seconds */
+#define SELCALL_RX_MAX		32
+struct selcall_rx_reading {
+	const struct tone_system *sys;
+	char		code[TONE_MAX_DIGITS + 1];
+	double		freq_err;
+	long		time;		/* RX samples (8 kHz) when it was read */
+};
 
 enum selcall_state {
 	SELCALL_STATE_IDLE = 0,
@@ -84,6 +96,15 @@ typedef struct selcall {
 	int			rx_callsign_count;	/* number of (complete) digits received */
 	enum selcall_funktion	rx_function;		/* received signal */
 	int			rx_function_count;	/* counts duration in samples */
+
+	/* the sequential tone sets (tone.c) */
+	const struct tone_system *tx_sys;		/* TX: this set; NULL = BOS (5-Ton-Folge with its functions) */
+	const struct tone_system *rx_sys;		/* RX: this set only; NULL = every set and BOS */
+	tone_detector_t		*rx_det;		/* RX: the sets' detectors */
+	int			rx_num_det;
+	long			rx_time;		/* RX samples (8 kHz) */
+	struct selcall_rx_reading rx_reading[SELCALL_RX_MAX];
+	int			rx_num_reading;
 } selcall_t;
 
 void bos_list_channels(void);
@@ -92,7 +113,9 @@ const char *bos_freq2kanal(const char *freq);
 const char *bos_number_valid(const char *number);
 int selcall_init(void);
 void selcall_exit(void);
-int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum selcall_funktion funktion, uint32_t scan_from, uint32_t scan_to, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback);
+int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum selcall_funktion funktion, uint32_t scan_from, uint32_t scan_to, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, const struct tone_system *tx_sys, const struct tone_system *rx_sys);
+void selcall_rx_reading(void *priv, const struct tone_system *sys, const char *code, double freq_err);
+void selcall_rx_flush(selcall_t *selcall, int all);
 void selcall_destroy(sender_t *sender);
 void selcall_tx_done(selcall_t *selcall);
 void selcall_rx_callsign(selcall_t *selcall, const char *callsign);
