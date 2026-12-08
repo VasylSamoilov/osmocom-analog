@@ -627,6 +627,51 @@ static void message(ermes_rx_t *rx, ermes_rx_batch_t *b, const uint32_t *info, c
 			m.kind = ERMES_RX_LAST_NUMBER;
 			goto report;
 		}
+		if (m.ait == ERMES_AIT_REMOTE) {
+			/* §5.5.1.2.2 p.21: the AIF (after the OPID with EB = 1) is F (Table 13), then
+			 * by the AIN (Table 14) zone, country, operator and the initial address or the
+			 * paging area, or SM and HNL/ENL. Another AIN is reserved ("to give security to
+			 * the currently allocated AINs"): F only. A numbered message as any other */
+			int need = ERMES_REMOTE_F_BITS;
+
+			m.kind = ERMES_RX_REMOTE;
+			switch (m.ain) {
+			case ERMES_AIN_REMOTE_IA:
+				need += ERMES_OPID_BITS + ERMES_IA_BITS;
+				break;
+			case ERMES_AIN_REMOTE_PA:
+				need += ERMES_OPID_BITS + ERMES_PA_BITS;
+				break;
+			case ERMES_AIN_REMOTE_OPID:
+				need += ERMES_OPID_BITS;
+				break;
+			case ERMES_AIN_REMOTE_HOME:
+			case ERMES_AIN_REMOTE_AWAY:
+				need += ERMES_SM_BITS + ERMES_NL_BITS;
+				break;
+			default:
+				need = 0;
+			}
+			m.remote.f = -1;
+			if (bit + ERMES_REMOTE_F_BITS <= n * ERMES_INFO_BITS && bits_state(err, bit, ERMES_REMOTE_F_BITS) < 2)
+				m.remote.f = get_bits(info, bit, ERMES_REMOTE_F_BITS);
+			if (need && bit + need <= n * ERMES_INFO_BITS && bits_state(err, bit, need) < 2) {
+				int b = bit + ERMES_REMOTE_F_BITS;
+
+				m.remote.known = 1;
+				if (m.ain == ERMES_AIN_REMOTE_HOME || m.ain == ERMES_AIN_REMOTE_AWAY) {
+					m.remote.sm = get_bits(info, b, ERMES_SM_BITS);
+					m.remote.nl = get_bits(info, b + ERMES_SM_BITS, ERMES_NL_BITS);
+				} else {
+					m.remote.opid = get_bits(info, b, ERMES_OPID_BITS);
+					if (m.ain == ERMES_AIN_REMOTE_IA)
+						m.remote.value = get_bits(info, b + ERMES_OPID_BITS, ERMES_IA_BITS);
+					else if (m.ain == ERMES_AIN_REMOTE_PA)
+						m.remote.value = get_bits(info, b + ERMES_OPID_BITS, ERMES_PA_BITS);
+				}
+			}
+			goto report;
+		}
 		if (m.ait == ERMES_AIT_MISC && m.ain == ERMES_AIN_CHARSET && bit + ERMES_AIF_CHARSET_BITS <= n * ERMES_INFO_BITS) {
 			/* Table 15 AIN 0010, Fig.13 p.22: UMI 1, ALERT 3, character set 5, category 2.
 			 * Always this form of edition 2: edition 1 has a 5 bit AIF there but no sets
@@ -1094,11 +1139,85 @@ void ermes_rx_dibit(ermes_rx_t *rx, int dibit)
 	ermes_rx_bit(rx, dibit & 1);
 }
 
+/* "add initial address 0x0C639 (with operator 2-1-2 ...)" (ed.2 Tables 12-14 p.21; ed.1 §6.5.1.2.2
+ * p.18-19: the same fields, F 00 "add" for all items, F 10 "remove all additional data", and the
+ * zone, country and operator part of the RIC added) */
+static void remote_str(const ermes_rx_msg_t *m, char *buf, size_t size)
+{
+	int set = (m->ain == ERMES_AIN_REMOTE_HOME || m->ain == ERMES_AIN_REMOTE_AWAY), len, i;
+	const char *f;
+
+	switch (m->remote.f) {
+	case ERMES_REMOTE_F_ADD:
+		/* ed.2 Table 13 note 1: "replace" for the subsequence sets; ed.1 p.19: "add" for all */
+		f = set ? "replace (ed.1: add)" : "add";
+		break;
+	case ERMES_REMOTE_F_REMOVE:
+		f = "remove";
+		break;
+	case ERMES_REMOTE_F_DEFAULT:
+		f = "restore the default values of the";
+		break;
+	case 3:
+		f = "F 11 (reserved)";
+		break;
+	default:
+		f = "F not received";
+	}
+	switch (m->ain) {
+	case ERMES_AIN_REMOTE_IA:
+		len = snprintf(buf, size, "%s initial address", f);
+		if (m->remote.known && m->remote.f != ERMES_REMOTE_F_DEFAULT)
+			len += snprintf(buf + len, size - len, " 0x%05X", m->remote.value);
+		break;
+	case ERMES_AIN_REMOTE_PA:
+		len = snprintf(buf, size, "%s paging area", f);
+		if (m->remote.known && m->remote.f != ERMES_REMOTE_F_DEFAULT)
+			len += snprintf(buf + len, size - len, " %d", m->remote.value);
+		break;
+	case ERMES_AIN_REMOTE_OPID:
+		len = snprintf(buf, size, "%s associated operator", f);
+		if (m->remote.known && m->remote.f != ERMES_REMOTE_F_DEFAULT)
+			len += snprintf(buf + len, size - len, " %s", ermes_opid_str(m->remote.opid));
+		break;
+	case ERMES_AIN_REMOTE_HOME:
+	case ERMES_AIN_REMOTE_AWAY:
+		len = snprintf(buf, size, "%s subsequence set %s", f,
+			       m->ain == ERMES_AIN_REMOTE_HOME ? "in the home network" : "outside the home network");
+		if (m->remote.known && m->remote.f != ERMES_REMOTE_F_DEFAULT) {
+			len += snprintf(buf + len, size - len, ", SM ");
+			for (i = ERMES_SM_BITS - 1; i >= 0 && len < (int)size - 1; i--)
+				buf[len++] = '0' + ((m->remote.sm >> i) & 1);
+			len += snprintf(buf + len, size - len, " (subsequences");
+			for (i = ERMES_SM_BITS - 1; i >= 0; i--) {
+				if ((m->remote.sm >> i) & 1)
+					len += snprintf(buf + len, size - len, " %d", i);
+			}
+			len += snprintf(buf + len, size - len, "%s), %s %d", m->remote.sm ? "" : " none",
+					m->ain == ERMES_AIN_REMOTE_HOME ? "HNL" : "ENL", m->remote.nl);
+		}
+		break;
+	default:
+		len = snprintf(buf, size, "%s, AIN %d (reserved, Table 12)", f, m->ain);
+	}
+	if (m->remote.known && m->remote.f != ERMES_REMOTE_F_DEFAULT
+	 && (m->ain == ERMES_AIN_REMOTE_IA || m->ain == ERMES_AIN_REMOTE_PA))
+		len += snprintf(buf + len, size - len, " (with operator %s: ignored by an ed.2 receiver, Table 14 note 1; part of the RIC in ed.1, p.19)",
+				ermes_opid_str(m->remote.opid));
+	if (m->remote.f == ERMES_REMOTE_F_DEFAULT)
+		len += snprintf(buf + len, size - len, " (F 10; in ed.1: remove all additional data, -4 ed.1 p.19)");
+	if (set && m->remote.f == ERMES_REMOTE_F_REMOVE)
+		len += snprintf(buf + len, size - len, " (remove is meaningless for a subsequence set: ignored by the receiver, Table 13 note 2)");
+	if (!m->remote.known && m->ain >= 0 && m->remote.f >= 0
+	 && (m->ain == ERMES_AIN_REMOTE_IA || m->ain == ERMES_AIN_REMOTE_PA || m->ain == ERMES_AIN_REMOTE_OPID || set))
+		snprintf(buf + len, size - len, " (its fields not received)");
+}
+
 const char *ermes_rx_msg_str(const ermes_rx_msg_t *m)
 {
 	static char buf[ERMES_RX_TEXT + 512];
 	static const char *cat[] = { "tone", "numeric", "alpha", "transparent" };
-	char who[64], extra[160] = "";
+	char who[64], extra[320] = "";
 	int len, i;
 
 	if (m->kind == ERMES_RX_GROUP)
@@ -1115,6 +1234,10 @@ const char *ermes_rx_msg_str(const ermes_rx_msg_t *m)
 		break;
 	case ERMES_RX_LAST_NUMBER:
 		snprintf(buf, sizeof(buf), "latest message number of %s: %d", who, m->number);
+		break;
+	case ERMES_RX_REMOTE:
+		remote_str(m, extra, sizeof(extra));
+		snprintf(buf, sizeof(buf), "remote programming of %s number %d: %s", who, m->number, extra);
 		break;
 	case ERMES_RX_OTHER:
 		snprintf(buf, sizeof(buf), "message to %s number %d, additional information AIT %d AIN %d", who, m->number, m->ait, m->ain);

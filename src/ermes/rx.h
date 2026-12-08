@@ -51,7 +51,8 @@ enum ermes_rx_kind {
 	ERMES_RX_LAST_NUMBER,	/* AII 1 AIT 100 AIN 0001 (-2 §4.3.1.3.3) */
 	ERMES_RX_SUBMESSAGE,	/* long message part: AII 1 AIT 000/001/110/101, link counter (§10.4) */
 	ERMES_RX_LONG,		/* a long message put together from its submessages (§10.4) */
-	ERMES_RX_OTHER,		/* any other additional information (remote programming, reserved) */
+	ERMES_RX_REMOTE,	/* remote programming: AII 1 AIT 010 (§5.5.1.2.2, §10.7) */
+	ERMES_RX_OTHER,		/* any other additional information (reserved, or cut short) */
 };
 
 typedef struct ermes_rx_msg {
@@ -62,6 +63,13 @@ typedef struct ermes_rx_msg {
 	int		ait, ain;	/* with AII 1 */
 	int		category, urgent, alert;
 	int		link_counter;	/* submessage: bits still to come (§10.4) */
+	struct {		/* remote programming (Tables 12-14 p.21), by the AIN: */
+		int	f;		/* the function F (Table 13) */
+		int	opid;		/* AIN 0001, 0010, 0100: zone, country, operator 13 bits */
+		int	value;		/* AIN 0001: the initial address; 0010: the paging area */
+		int	sm, nl;		/* AIN 1000, 0111: SM and HNL / ENL */
+		int	known;		/* an AIN of Table 12 with its whole AIF received */
+	} remote;
 	int		data_bits;	/* submessage: the message bits it carried (no EOM, no fill) */
 	int		parts;		/* long message: submessages received ... */
 	int		long_bits;	/* ... its bits by the link counter of the first one received */
