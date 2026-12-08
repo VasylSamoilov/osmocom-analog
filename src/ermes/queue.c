@@ -258,6 +258,7 @@ static ermes_msg_t *new_msg(uint32_t local_address, const ermes_page_opts_t *opt
 	m->page.urgent = opts->urgent;
 	m->page.alert = opts->alert;
 	m->page.last_number = opts->last_number;
+	m->page.remote = opts->remote;
 	m->page.external = opts->external;
 	m->page.opid = opts->opid;
 	m->page.text = m->text;
@@ -554,6 +555,22 @@ int ermes_queue_page(ermes_queue_t *queue, uint32_t local_address, const ermes_p
 		free(m);
 		return -1;
 	}
+	/* remote programming: what the edition of the receiver makes of it (-4 ed.1 p.19 against ed.2
+	 * Table 13 p.21), and the book, which says what the network knows of the receiver: not changed
+	 * here (the network can't know the receiver took it) */
+	if (m->page.remote.ain) {
+		const struct ermes_remote *r = &m->page.remote;
+		const ermes_subscriber_t *s = ermes_book_find(local_address, opts->external ? opts->opid : -1, 0);
+		int set = (r->ain == ERMES_AIN_REMOTE_HOME || r->ain == ERMES_AIN_REMOTE_AWAY);
+
+		if ((!s || s->edition < 2) && r->f == ERMES_REMOTE_F_DEFAULT)
+			LOGP(DERMES, LOGL_NOTICE, "Remote programming F 10 to an edition 1 receiver: there it means \"remove all additional data stored in pager\" (ETS 300 133-4 ed.1 p.19), in ed.2 \"restore default values\" (Table 13).\n");
+		if ((!s || s->edition < 2) && set && r->f == ERMES_REMOTE_F_ADD)
+			LOGP(DERMES, LOGL_NOTICE, "Remote programming F 00 of a subsequence set to an edition 1 receiver: there it means \"add\" (ETS 300 133-4 ed.1 p.19), in ed.2 \"replace\" (Table 13 note 1).\n");
+		if (set && r->f != ERMES_REMOTE_F_REMOVE)
+			LOGP(DERMES, LOGL_NOTICE, "The book is not changed: when the receiver has taken it, set its book line (%s=, %s=) so its pages go in the cycles and subsequences it then listens in.\n",
+			     r->ain == ERMES_AIN_REMOTE_HOME ? "sm" : "esm", r->ain == ERMES_AIN_REMOTE_HOME ? "hnl" : "enl");
+	}
 	/* last=1: the standard sets no order of the messages (§5.5); receivers stop searching at a
 	 * message to a higher local address (the NEC PA3E6-1A did, 2026-11-27) */
 	if (opts->last)
@@ -711,6 +728,101 @@ void ermes_queue_remove(ermes_queue_t *queue, ermes_msg_t *msg)
  * Sources: a FIFO or --page line (also the scheduler verification harness)
  */
 
+int ermes_parse_remote(const char *text, const ermes_network_t *net, struct ermes_remote *r)
+{
+	char buf[128], *w[6] = { NULL }, *save = NULL, *end;
+	int n = 0, set, args;
+	long v;
+
+	/* up to 5 words: one more than any form has, so that too many is told */
+	snprintf(buf, sizeof(buf), "%s", text ? text : "");
+	for (w[0] = strtok_r(buf, " ", &save); w[n] && n < 5; w[++n] = strtok_r(NULL, " ", &save))
+		;
+	memset(r, 0, sizeof(*r));
+	if (n < 2)
+		goto usage;
+	if (!strcasecmp(w[0], "ia"))
+		r->ain = ERMES_AIN_REMOTE_IA;
+	else if (!strcasecmp(w[0], "pa"))
+		r->ain = ERMES_AIN_REMOTE_PA;
+	else if (!strcasecmp(w[0], "opid"))
+		r->ain = ERMES_AIN_REMOTE_OPID;
+	else if (!strcasecmp(w[0], "home"))
+		r->ain = ERMES_AIN_REMOTE_HOME;
+	else if (!strcasecmp(w[0], "away"))
+		r->ain = ERMES_AIN_REMOTE_AWAY;
+	else
+		goto usage;
+	set = (r->ain == ERMES_AIN_REMOTE_HOME || r->ain == ERMES_AIN_REMOTE_AWAY);
+	/* F, Table 13: 00 add (for the subsequence sets: replace, note 1), 01 remove, 10 defaults */
+	if (!strcasecmp(w[1], set ? "replace" : "add") || (set && !strcasecmp(w[1], "add")))
+		r->f = ERMES_REMOTE_F_ADD;
+	else if (!strcasecmp(w[1], "remove"))
+		r->f = ERMES_REMOTE_F_REMOVE;
+	else if (!strcasecmp(w[1], "default"))
+		r->f = ERMES_REMOTE_F_DEFAULT;
+	else
+		goto usage;
+	args = n - 2;
+	if (r->f == ERMES_REMOTE_F_DEFAULT) {
+		/* the fields are not acted on: zeros */
+		if (args)
+			goto usage;
+		return 0;
+	}
+	if (set && r->f == ERMES_REMOTE_F_REMOVE)
+		LOGP(DERMES, LOGL_NOTICE, "Remote programming: remove is meaningless for a subsequence set, the receiver ignores it (ETS 300 133-4 Table 13 note 2); sent as asked.\n");
+	switch (r->ain) {
+	case ERMES_AIN_REMOTE_IA:
+	case ERMES_AIN_REMOTE_PA:
+		if (args < 1 || args > 2)
+			goto usage;
+		v = strtol(w[2], &end, 0);
+		if (end == w[2] || *end || v < 0
+		 || v > ((r->ain == ERMES_AIN_REMOTE_IA) ? (long)ERMES_CTA_IA - 1 : (1 << ERMES_PA_BITS) - 1)) {
+			LOGP(DERMES, LOGL_ERROR, "Remote programming: %s %s is not %s.\n", w[0], w[2],
+			     (r->ain == ERMES_AIN_REMOTE_IA) ? "an initial address 0..0x3FFFE (18 bits; all ones is the common temporary address)" : "a paging area 0..63");
+			return -1;
+		}
+		r->value = v;
+		/* the zone, country and operator: ignored by an ed.2 receiver (Table 14 note 1), part of
+		 * the RIC in ed.1 (p.19): ours unless given */
+		r->opid = (net->zone << (ERMES_COUNTRY_BITS + ERMES_OPERATOR_BITS)) | (net->country << ERMES_OPERATOR_BITS) | net->operator;
+		if (args == 2 && ermes_parse_opid(w[3], &r->opid) < 0) {
+			LOGP(DERMES, LOGL_ERROR, "Remote programming: %s is not zone-country-operator.\n", w[3]);
+			return -1;
+		}
+		return 0;
+	case ERMES_AIN_REMOTE_OPID:
+		if (args != 1)
+			goto usage;
+		if (ermes_parse_opid(w[2], &r->opid) < 0) {
+			LOGP(DERMES, LOGL_ERROR, "Remote programming: %s is not zone-country-operator.\n", w[2]);
+			return -1;
+		}
+		return 0;
+	default:
+		if (args != 2)
+			goto usage;
+		/* SM: subsequence 4 first (§11.3); 00000 would never be addressed */
+		if (strlen(w[2]) != ERMES_SM_BITS || strspn(w[2], "01") != ERMES_SM_BITS || !(r->sm = strtol(w[2], NULL, 2))) {
+			LOGP(DERMES, LOGL_ERROR, "Remote programming: SM %s is not five binary digits, subsequence 4 first, not 00000 (ETS 300 133-4 §11.3).\n", w[2]);
+			return -1;
+		}
+		v = strtol(w[3], &end, 10);
+		if (end == w[3] || *end || v < 0 || v > 5) {
+			LOGP(DERMES, LOGL_ERROR, "Remote programming: %s %s is not 0..5 (Table 19).\n", set && r->ain == ERMES_AIN_REMOTE_HOME ? "HNL" : "ENL", w[3]);
+			return -1;
+		}
+		r->nl = v;
+		return 0;
+	}
+usage:
+	LOGP(DERMES, LOGL_ERROR, "Remote programming \"%s\": ia add|remove <initial address> [zone-country-operator], pa add|remove <0..63> [zone-country-operator], opid add|remove <zone-country-operator>, home|away replace|remove <SM 5 binary digits> <HNL|ENL 0..5>, or <item> default.\n",
+	     text ? text : "");
+	return -1;
+}
+
 #define GROUP_PREFIX	"tempgroup:"	/* a group call, as flex */
 
 const char *ermes_default_text = "";
@@ -766,12 +878,28 @@ int ermes_msg_send(const char *line)
 		opts.last_number = 1;
 		opts.category = ERMES_CAT_TONE;
 		opts.ed2 = 0;
+	} else if (field[0] && !strcasecmp(field[0], "remote")) {
+		/* remote programming (-4 §5.5.1.2.2, §10.7): a header and the AIF, no data; the
+		 * operator of ia and pa ours (all channels have the same) unless given */
+		if (group) {
+			LOGP(DERMES, LOGL_ERROR, "Remote programming goes to one receiver (tempgroup: is not used for it).\n");
+			return -1;
+		}
+		if (ermes_parse_remote(field[2], ermes_scheduler_network(), &opts.remote) < 0)
+			return -1;
+		opts.category = ERMES_CAT_TONE;
+		opts.ed2 = 0;
+		field[2] = NULL;
 	} else if (field[0] && *field[0] && ermes_type_from_name(field[0], &opts.category, &opts.ed2) < 0) {
-		LOGP(DERMES, LOGL_ERROR, "Bad type \"%s\": tone, numeric, alpha, transparent, numeric2, alpha2 (edition 2) or lastnum.\n", field[0]);
+		LOGP(DERMES, LOGL_ERROR, "Bad type \"%s\": tone, numeric, alpha, transparent, numeric2, alpha2 (edition 2), lastnum or remote.\n", field[0]);
 		return -1;
 	}
 	if (field[1] && ermes_parse_page_opts(field[1], &opts) < 0)
 		return -1;
+	if (opts.remote.ain && opts.submessage_given) {
+		LOGP(DERMES, LOGL_ERROR, "Remote programming has no message: submessage= is not used.\n");
+		return -1;
+	}
 	if (opts.last_number && (group || opts.retransmit)) {
 		LOGP(DERMES, LOGL_ERROR, "lastnum goes to one receiver, without retransmit.\n");
 		return -1;

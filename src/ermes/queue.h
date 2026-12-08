@@ -54,6 +54,7 @@ typedef struct ermes_page_opts {
 						 * a longer numeric or alphanumeric message is sent as
 						 * a long message in parts of this many; 0 = off */
 	int			last_number;	/* type "lastnum": the latest message number again */
+	struct ermes_remote	remote;		/* type "remote": remote programming (ain 0 = not) */
 	/* placement and time, for a fine-tuned network operation; each checked against the standard */
 	int			cycle;		/* cycle=: only in this cycle (minute) 0..59, -1 = any */
 	int			ssn;		/* ssn=: only in this subsequence 0..4, -1 = any */
@@ -178,6 +179,13 @@ void ermes_queue_remove(ermes_queue_t *queue, ermes_msg_t *msg);
 
 /* Free all messages */
 void ermes_queue_flush(ermes_queue_t *queue);
+
+/* The message of a FIFO line of type "remote" (-4 §5.5.1.2.2 Tables 12-14 p.21): "<item>
+ * <function> [values]": ia add|remove <initial address> [zone-country-operator]; pa add|remove
+ * <0..63> [zone-country-operator]; opid add|remove <zone-country-operator>; home|away
+ * replace|remove <SM, 5 binary digits> <HNL|ENL 0..5>; <item> default. The operator of ia and pa:
+ * ours if not given (net). 0, or -1 (logged) */
+int ermes_parse_remote(const char *text, const ermes_network_t *net, struct ermes_remote *r);
 
 /* Queue a page from a FIFO or --page line, as flex and pocsag: "address,type,options,message"
  * (the message is the rest of the line); the address decimal, 0x hex or nec-<label code>; also

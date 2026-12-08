@@ -169,6 +169,11 @@ void ermes_header_words(const ermes_page_t *page, uint32_t info[2])
 		field(&h, 1, FLAG_BITS);
 		field(&h, ERMES_AIT_MISC, ERMES_AIT_BITS);
 		field(&h, ERMES_AIN_LAST_NUMBER, ERMES_AIN_BITS);
+	} else if (page->remote.ain) {
+		/* §5.5.1.2.2 Table 12 p.21: AII 1, AIT 010, AIN = the item */
+		field(&h, 1, FLAG_BITS);
+		field(&h, ERMES_AIT_REMOTE, ERMES_AIT_BITS);
+		field(&h, page->remote.ain, ERMES_AIN_BITS);
 	} else if (page->sub_bits) {
 		/* §10.4 p.33, §5.5.1.2.1 Table 10/11 p.20: a submessage of a long message, AII 1, AIT
 		 * 000/001 (first/other) or with an additional character set 110/101; AIN = UMI and
@@ -207,7 +212,31 @@ int ermes_aif_words(const ermes_page_t *page, uint32_t info[3])
 		field(&w, page->opid, ERMES_OPID_BITS);
 		bits += ERMES_OPID_BITS;
 	}
-	if (page->sub_bits) {
+	if (page->remote.ain) {
+		/* Table 13/14 p.21 (ed.1 p.19, the same fields): F 2, then zone, country, operator 13
+		 * and the initial address 18 or the paging area 6, or SM 5 and HNL/ENL 3 */
+		field(&w, page->remote.f, ERMES_REMOTE_F_BITS);
+		bits += ERMES_REMOTE_F_BITS;
+		switch (page->remote.ain) {
+		case ERMES_AIN_REMOTE_IA:
+		case ERMES_AIN_REMOTE_PA:
+		case ERMES_AIN_REMOTE_OPID:
+			field(&w, page->remote.opid, ERMES_OPID_BITS);
+			bits += ERMES_OPID_BITS;
+			if (page->remote.ain == ERMES_AIN_REMOTE_IA) {
+				field(&w, page->remote.value, ERMES_IA_BITS);
+				bits += ERMES_IA_BITS;
+			} else if (page->remote.ain == ERMES_AIN_REMOTE_PA) {
+				field(&w, page->remote.value, ERMES_PA_BITS);
+				bits += ERMES_PA_BITS;
+			}
+			break;
+		default:
+			field(&w, page->remote.sm, ERMES_SM_BITS);
+			field(&w, page->remote.nl, ERMES_NL_BITS);
+			bits += ERMES_SM_BITS + ERMES_NL_BITS;
+		}
+	} else if (page->sub_bits) {
 		/* §5.5.1.2.1 p.20: paging category 2, the link counter 16 = the bits of the message
 		 * still to be sent, this submessage's included (§10.4 p.33-34); with an additional
 		 * character set 5 bits for it and 2 reserved */
@@ -229,7 +258,7 @@ int ermes_aif_words(const ermes_page_t *page, uint32_t info[3])
 	}
 	/* "Trailing binary zeros shall be added to the OPID or AIF in order to complete a codeword"
 	 * (§5.5.2 p.22) */
-	n = (bits + ERMES_INFO_BITS - 1) / ERMES_INFO_BITS;	/* at most 13 + 25 = 38 bits: 3 */
+	n = (bits + ERMES_INFO_BITS - 1) / ERMES_INFO_BITS;	/* at most 13 + 2 + 31 = 46 bits: 3 */
 	w <<= n * ERMES_INFO_BITS - bits;
 	for (i = 0; i < n; i++)
 		info[i] = (w >> ((n - 1 - i) * ERMES_INFO_BITS)) & ((1u << ERMES_INFO_BITS) - 1);
@@ -1098,7 +1127,29 @@ const char *ermes_page_str(const ermes_page_t *page)
 			 number, page->group_pointer - 1);
 		return buf;
 	}
-	if (page->last_number)
+	if (page->remote.ain) {
+		const struct ermes_remote *r = &page->remote;
+		static const char *const fn[] = { "add", "remove", "restore the default values of the", "F 11" };
+		int set = (r->ain == ERMES_AIN_REMOTE_HOME || r->ain == ERMES_AIN_REMOTE_AWAY);
+		int len = snprintf(buf, sizeof(buf), "%s, remote programming (AIT 010 AIN %d): %s", number, r->ain,
+				   (set && r->f == ERMES_REMOTE_F_ADD) ? "replace" : fn[r->f & 3]);
+
+		if (r->f == ERMES_REMOTE_F_DEFAULT)
+			snprintf(buf + len, sizeof(buf) - len, " %s", r->ain == ERMES_AIN_REMOTE_IA ? "initial addresses"
+				 : r->ain == ERMES_AIN_REMOTE_PA ? "paging areas" : r->ain == ERMES_AIN_REMOTE_OPID ? "associated operators"
+				 : r->ain == ERMES_AIN_REMOTE_HOME ? "subsequence set in the home network" : "subsequence set outside the home network");
+		else if (r->ain == ERMES_AIN_REMOTE_IA)
+			snprintf(buf + len, sizeof(buf) - len, " initial address 0x%05X (with operator %s)", r->value, ermes_opid_str(r->opid));
+		else if (r->ain == ERMES_AIN_REMOTE_PA)
+			snprintf(buf + len, sizeof(buf) - len, " paging area %d (with operator %s)", r->value, ermes_opid_str(r->opid));
+		else if (r->ain == ERMES_AIN_REMOTE_OPID)
+			snprintf(buf + len, sizeof(buf) - len, " associated operator %s", ermes_opid_str(r->opid));
+		else
+			snprintf(buf + len, sizeof(buf) - len, " subsequence set %s, SM %d%d%d%d%d, %s %d",
+				 r->ain == ERMES_AIN_REMOTE_HOME ? "in the home network" : "outside the home network",
+				 (r->sm >> 4) & 1, (r->sm >> 3) & 1, (r->sm >> 2) & 1, (r->sm >> 1) & 1, r->sm & 1,
+				 r->ain == ERMES_AIN_REMOTE_HOME ? "HNL" : "ENL", r->nl);
+	} else if (page->last_number)
 		snprintf(buf, sizeof(buf), "%s, retransmission of the latest message number",
 			 (page->number < 0) ? "latest number taken when sent" : number);
 	else

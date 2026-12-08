@@ -115,4 +115,8 @@ double ermes_long_gap_max(uint32_t local_address, int opid);
 /* 1 if the network has several channels (then every receiver needs its FSN in the book) */
 int ermes_scheduler_multichannel(void);
 
+/* The network's identity (zone, country, operator: the same on every channel), of the first channel */
+struct ermes_network;
+const struct ermes_network *ermes_scheduler_network(void);
+
 #endif /* ERMES_SCHEDULER_H */
