@@ -24,7 +24,7 @@
 #define TIMING_GAIN	0.02	/* Gardner loop: phase correction per symbol (of the error) */
 #define TIMING_LIMIT	0.05	/* at most this part of a symbol per symbol */
 #define DC_GAIN		0.01	/* decision-directed offset, per symbol */
-#define LEVEL_GAIN	0.005	/* decision-directed outer level, per symbol */
+#define LEVEL_GAIN	0.005	/* outer level from the mean |y - dc|, per symbol */
 
 /* levels lowest to highest, as fractions of the outer deviation, and their dibits (§8.3, the
  * modulator's table) */
@@ -70,11 +70,13 @@ static void symbol(ermes_dsp_rx_t *dsp, double y)
 	dsp->prev = y;
 	dsp->have_mid = 0;
 
-	/* levels: offset and gain follow the decisions */
+	/* levels: the offset follows the decisions; the outer level follows the mean of |y - dc|,
+	 * which is 2/3 of it for the four levels alike (±1/3, ±1), whatever the decisions. (Gain from
+	 * the outer decisions alone locked up: noise before a signal raised it until the signal's
+	 * outer levels sliced as inner ones, and then no outer decision came to bring it back.) */
 	err = v - level_value[l];
 	dsp->dc += DC_GAIN * err * dsp->gain;
-	if (l == 0 || l == 3)
-		dsp->gain += LEVEL_GAIN * (fabs(v) - 1.0) * dsp->gain;
+	dsp->gain += LEVEL_GAIN * (1.5 * fabs(y - dsp->dc) - dsp->gain);
 	if (dsp->gain < 0.2)
 		dsp->gain = 0.2;
 	if (dsp->gain > 5.0)
