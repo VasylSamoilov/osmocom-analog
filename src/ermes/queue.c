@@ -101,6 +101,9 @@ static int int_option(const char *key, const char *val, int min, int max, int *v
 	return 0;
 }
 const struct pager_charset *ermes_charset = &pager_charset_ermes_generic_generic_standard;
+int ermes_max_numeric = ERMES_MAX_NUMERIC_CHARS;
+int ermes_max_alpha = ERMES_MAX_ALPHA_CHARS;
+int ermes_max_transparent = ERMES_MAX_DATA_BITS;
 
 /* the edition 2 types: the category's name with "2" */
 int ermes_type_from_name(const char *name, enum ermes_category *category, int *ed2)
@@ -222,20 +225,22 @@ int ermes_parse_page_opts(const char *options, ermes_page_opts_t *opts)
 static ermes_msg_t *new_msg(uint32_t local_address, const ermes_page_opts_t *opts, const char *text)
 {
 	enum ermes_category category = opts->category;
-	uint32_t data[ERMES_MAX_MSG_WORDS];
+	static uint32_t data[ERMES_MAX_MSG_WORDS];
 	ermes_msg_t *m;
-	int nd;
+	int nd, chars, max;
 
-	if (!text)
+	if (!text || category == ERMES_CAT_TONE)
 		text = "";
 	if (strlen(text) >= ERMES_MAX_TEXT) {
-		LOGP(DERMES, LOGL_ERROR, "Message too long: at most %d bytes (one message run on over the batches, ETS 300 133-4 §10.5; a long message of a receiver with long=1 has the same limit).\n", ERMES_MAX_TEXT - 1);
+		LOGP(DERMES, LOGL_ERROR, "Message text too long: at most %d bytes as given.\n", ERMES_MAX_TEXT - 1);
 		return NULL;
 	}
-	m = calloc(1, sizeof(*m));
+	/* the entry and its text in one allocation */
+	m = calloc(1, sizeof(*m) + strlen(text) + 1);
 	if (!m)
 		return NULL;
-	strcpy(m->text, (category == ERMES_CAT_TONE) ? "" : text);
+	m->text = (char *)(m + 1);
+	strcpy(m->text, text);
 	/* DC1 (raw or <0x11>) is the end of an alphanumeric message (-2 Table B.3 note 1): the text
 	 * ends there, as on the air, and the rest is dropped */
 	if (category == ERMES_CAT_ALPHA) {
@@ -299,10 +304,31 @@ static ermes_msg_t *new_msg(uint32_t local_address, const ermes_page_opts_t *opt
 		/* --charset gave it: for alpha2; alpha keeps to the basic set */
 		m->page.charset = &pager_charset_ermes_generic_generic_standard;
 	}
+	/* the network's maximum message length (-2 §4.2.2-4.2.4): characters, or bits of transparent
+	 * data; the whole of a long message too */
+	if (category != ERMES_CAT_TONE && (chars = ermes_message_bits(&m->page)) >= 0) {
+		const char *what = (category == ERMES_CAT_NUMERIC) ? "numeric characters" : (category == ERMES_CAT_ALPHA) ? "alphanumeric characters" : "bits of transparent data";
+		const char *opt = (category == ERMES_CAT_NUMERIC) ? "--max-numeric" : (category == ERMES_CAT_ALPHA) ? "--max-alpha" : "--max-transparent";
+
+		if (category == ERMES_CAT_NUMERIC) {
+			chars /= ERMES_NUMERIC_BITS;
+			max = ermes_max_numeric;
+		} else if (category == ERMES_CAT_ALPHA) {
+			chars /= ERMES_ALPHA_BITS;
+			max = ermes_max_alpha;
+		} else
+			max = ermes_max_transparent;
+		if (chars > max) {
+			LOGP(DERMES, LOGL_ERROR, "Message of %d %s is longer than the network's maximum of %d (%s; ETS 300 133-2 §4.2): not queued.\n",
+			     chars, what, max, opt);
+			free(m);
+			return NULL;
+		}
+	}
 	nd =ermes_data_words(&m->page, data, ERMES_MAX_MSG_WORDS);
 	if (nd < 0 && category == ERMES_CAT_TRANSPARENT) {
-		LOGP(DERMES, LOGL_ERROR, "Transparent data \"%s\" is not bits (0 and 1) or hex (0x...), or longer than %d bits.\n",
-		     text, ERMES_MAX_MSG_WORDS * ERMES_INFO_BITS - 1);
+		LOGP(DERMES, LOGL_ERROR, "Transparent data \"%.40s%s\" is not bits (0 and 1) or hex (0x...), or longer than %d bits.\n",
+		     text, strlen(text) > 40 ? "..." : "", ERMES_MAX_DATA_BITS);
 		free(m);
 		return NULL;
 	}
@@ -356,8 +382,8 @@ static ermes_msg_t *new_msg(uint32_t local_address, const ermes_page_opts_t *opt
 
 			if (!s || !s->long_messages) {
 				if (opts->submessage_given) {
-					LOGP(DERMES, LOGL_ERROR, "%s does not handle long messages (book long=1 not set; ETS 300 133-5 §6.5.1 p.16: a receiver \"may be capable\"): submessage= refused. Without it the text goes as one message, run on over the batches (at most %d bytes).\n",
-					     ermes_book_name(local_address, opts->external ? opts->opid : -1), ERMES_MAX_TEXT - 1);
+					LOGP(DERMES, LOGL_ERROR, "%s does not handle long messages (book long=1 not set; ETS 300 133-5 §6.5.1 p.16: a receiver \"may be capable\"): submessage= refused. Without it the text goes as one message, run on over the batches.\n",
+					     ermes_book_name(local_address, opts->external ? opts->opid : -1));
 					free(m);
 					return NULL;
 				}
@@ -845,6 +871,10 @@ int ermes_msg_send(const char *line)
 
 	if (!sender_head) {
 		LOGP(DERMES, LOGL_ERROR, "No transmitter.\n");
+		return -1;
+	}
+	if (strlen(line) >= sizeof(buf)) {
+		LOGP(DERMES, LOGL_ERROR, "Line of %d bytes is too long (at most %d).\n", (int)strlen(line), (int)sizeof(buf) - 1);
 		return -1;
 	}
 	snprintf(buf, sizeof(buf), "%s", line);

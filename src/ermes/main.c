@@ -104,6 +104,9 @@ static double start_time;
 #define OPT_NETWORK_VERSION 288
 #define OPT_SSI_FIELD	289
 #define OPT_ETI_ALWAYS	290
+#define OPT_MAX_ALPHA	291
+#define OPT_MAX_NUMERIC	292
+#define OPT_MAX_TRANSPARENT 293
 
 void print_help(const char *arg0)
 {
@@ -213,6 +216,14 @@ void print_help(const char *arg0)
 	printf("    --retransmit-window 1..%d\n", ERMES_RETRANSMIT_WINDOW_MAX_S);
 	printf("        Seconds from the first to the last transmission; the repeats are spread\n");
 	printf("        evenly over it (ETS 300 133-2 4.3.1.3.1). (default %d)\n", ermes_default_opts.retransmit_window);
+	printf("    --max-alpha %d..%d\n", ERMES_MIN_ALPHA_CHARS, ERMES_MAX_ALPHA_CHARS);
+	printf("    --max-numeric %d..%d\n", ERMES_MIN_NUMERIC_CHARS, ERMES_MAX_NUMERIC_CHARS);
+	printf("    --max-transparent 1..%d\n", ERMES_MAX_DATA_BITS);
+	printf("        The network's maximum message length: alphanumeric characters, numeric\n");
+	printf("        characters, bits of transparent data (ETS 300 133-2 4.2.2-4.2.4: the\n");
+	printf("        operator's choice within these ranges). A longer message is refused; a\n");
+	printf("        receiver's own limit is book maxlen=. (default the system maximum,\n");
+	printf("        %d, %d, %d)\n", ERMES_MAX_ALPHA_CHARS, ERMES_MAX_NUMERIC_CHARS, ERMES_MAX_DATA_BITS);
 	printf("    --submessage 0..%d\n", ERMES_SUBMESSAGE_MAX);
 	printf("        Pages without submessage= to receivers with long=1 in the book that are\n");
 	printf("        longer than this many characters (numeric: digits, in steps of %d)\n", ERMES_SUBMESSAGE_DIGITS);
@@ -280,7 +291,7 @@ void print_help(const char *arg0)
 	printf("        --network-version and edition=2, else its pages are refused);\n");
 	printf("        long=0|1 (it handles long messages:\n");
 	printf("        default 0, also for a receiver not in the book); maxlen= (default: the\n");
-	printf("        text limit, %d bytes, one message run on) (see ERMES.md). The program\n", ERMES_MAX_TEXT - 1);
+	printf("        network's, --max-alpha / --max-numeric) (see ERMES.md). The program\n");
 	printf("        rewrites it.\n");
 	printf("        Without it, the numbers of an earlier ermes_numbers file are taken over.\n");
 	printf("        (default ~/.osmocom/analog/ermes_book)\n");
@@ -376,6 +387,9 @@ static void add_options(void)
 	option_add(OPT_SSI_HOLD, "ssi-hold", 1);
 	option_add(OPT_SSI_FIELD, "ssi-field", 1);
 	option_add(OPT_ETI_ALWAYS, "eti-always", 0);
+	option_add(OPT_MAX_ALPHA, "max-alpha", 1);
+	option_add(OPT_MAX_NUMERIC, "max-numeric", 1);
+	option_add(OPT_MAX_TRANSPARENT, "max-transparent", 1);
 	option_add(OPT_FIFO, "fifo", 1);
 	option_add(OPT_FIFO_FILE, "fifo-file", 1);
 }
@@ -627,6 +641,27 @@ static int handle_options(int short_option, int argi, char **argv)
 	case OPT_ETI_ALWAYS:
 		ermes_eti_always = 1;
 		break;
+	case OPT_MAX_ALPHA:
+	case OPT_MAX_NUMERIC:
+	case OPT_MAX_TRANSPARENT:
+	{
+		int lo = (short_option == OPT_MAX_ALPHA) ? ERMES_MIN_ALPHA_CHARS : (short_option == OPT_MAX_NUMERIC) ? ERMES_MIN_NUMERIC_CHARS : 1;
+		int hi = (short_option == OPT_MAX_ALPHA) ? ERMES_MAX_ALPHA_CHARS : (short_option == OPT_MAX_NUMERIC) ? ERMES_MAX_NUMERIC_CHARS : ERMES_MAX_DATA_BITS;
+		char *end;
+		long v = strtol(argv[argi], &end, 10);
+
+		if (end == argv[argi] || *end || v < lo || v > hi) {
+			fprintf(stderr, "Given maximum '%s' is not %d..%d (ETS 300 133-2 4.2).\n", argv[argi], lo, hi);
+			return -EINVAL;
+		}
+		if (short_option == OPT_MAX_ALPHA)
+			ermes_max_alpha = v;
+		else if (short_option == OPT_MAX_NUMERIC)
+			ermes_max_numeric = v;
+		else
+			ermes_max_transparent = v;
+		break;
+	}
 	case OPT_CHARSET:
 		if (!strcasecmp(argv[argi], "list")) {
 			const struct pager_charset *cs;

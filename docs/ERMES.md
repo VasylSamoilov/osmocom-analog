@@ -350,9 +350,9 @@ numbers, with no message shown for the lastnum itself.
 ### Messages over several batches
 
 (This is §10.5, one message continued; for the long-message procedure of
-§10.4 see Long messages below.) A message holds up
-to 1023 bytes of text (UTF-8: a character outside ASCII
-takes 2 or 3 bytes). When it does not fit in its batch, it runs on into the
+§10.4 see Long messages below.) A message holds up to the network's maximum
+(Message length, below: 9000 alphanumeric characters, 16000 digits, 65535
+bits of transparent data by default). When it does not fit in its batch, it runs on into the
 next batches, right after their address partition (§10.5). One batch in time
 slots 0..14 holds about 359 alphanumeric characters, the long last slot 451
 (computed by the batch builder, one address in the batch).
@@ -400,7 +400,7 @@ rounded down to a multiple of 9 = two codewords) - only to a receiver with
 - `long=0`: never a long message. The text goes as one message, run on
   over the batches (§10.5; into the next subsequence when it starts late,
   §10.6 p.34: "the same procedure ... may be used" for adjacent ones), up to
-  the text limit of 1023 bytes, or the receiver's `maxlen`. `--submessage`
+  the network's maximum, or the receiver's `maxlen`. `--submessage`
   does not apply to it; `submessage=` on its line is refused ("does not
   handle long messages ... submessage= refused"). A longer text is refused
   as too long, with the limit: "Messages longer than the maximum message
@@ -416,14 +416,34 @@ rounded down to a multiple of 9 = two codewords) - only to a receiver with
   `submessage=` on a group line is refused. So no member is left out for
   `long=0`.
 
-The limits of one message: the text limit, 1023 bytes, is the default
-maximum; one batch takes about 359 alphanumeric characters (the last slot
-451), so 1023 characters run on over three batches, well within one
-subsequence (16 batches) - the NEC took 500 and 1000 characters whole. The
-standard asks a receiver for at least 400 alphanumeric characters (up to
-9000 with long messages) and 20 numeric digits (up to 16000) (-2 §4.2.2-4.2.3
-p.12): `maxlen=` in the book sets a receiver's own smaller limit. One submessage goes in
-each batch of the receiver's type, that is every 12 s in the cycles it
+#### Message length
+
+"The maximum message length that the ERMES system can support is 16 000
+numeric characters" / "9 000 alphanumeric characters"; "The network operators
+shall provide for a maximum message length between 20 and 16 000" / "between
+400 and 9 000" (-2 §4.2.2-4.2.3 p.12); transparent data up to the link
+counter's 65535 bits (-4 §10.4 p.33; -2 §4.2.4 p.13: "64 kbits"). The
+network's maximum: `--max-alpha 400..9000`, `--max-numeric 20..16000`,
+`--max-transparent 1..65535`, the system maximum by default; a longer message
+is refused with the limit ("not queued"). It holds for one message run on
+over the batches and for the whole of a long message alike. A receiver's
+own smaller limit is `maxlen=` in the book.
+
+One batch takes about 359 alphanumeric characters (the last slot 451): 9000
+characters run on over about 25 batches, more than a subsequence (§10.6:
+continued into the next one right away). Checked file to file (2026-12-08):
+9000 characters, 16000 digits and 65532 bits of transparent data were sent
+and decoded whole (3503, 3558 and 3643 codewords over 25-26 batches), and the
+scheduler (scenario maxlen) runs them with a long message of 9000 characters
+and a page between within its time budget. The NEC PA3E6-1A took 500 and
+1000 characters whole; kobby-ng's PA3E6-1B took 1000, and 3300 sent four
+times overflowed its memory (NEC pagers: what kobby-ng found). The monitor
+logs a received text longer than about 3500 bytes in parts ("part 1 of about
+3"): the log cuts a line at about 4 KiB.
+
+#### Submessages
+
+One submessage goes in each batch of the receiver's type, that is every 12 s in the cycles it
 listens to. §10.4 p.33 asks only that they are "sent in order" and "all
 shall have the same message number", each "treated in the same way as a
 message": other messages to the receiver go between them with their own
@@ -445,8 +465,8 @@ text that would run on into it waits a batch if it can; an error is still
 logged if the limit is ever exceeded. Not with `retransmit` and not for group calls
 (refused). With `cycle=` each submessage waits for that cycle, so they are an
 hour apart: refused unless the receiver listens in one cycle an hour (HNL/ENL 5
-where the hour has one active cycle for it; `ssn=` is fine). The text limit
-stays 1023 bytes.
+where the hour has one active cycle for it; `ssn=` is fine). The whole long
+message keeps to the network's maximum (Message length).
 
 ```
 0x123450,alpha,submessage=40,A text of 120 characters goes in three submessages of 40 ...
@@ -750,7 +770,7 @@ stream") is type `transparent`. The message is the bits, `0110100101`, or hex,
 the page. On the air the data is followed by a single 1 bit, and binary zeros
 fill the codeword (-4 §5.5.4 p.23 Fig.14, the same in ed.1 §6.5.3 p.20), so
 there is no `transparent2`. It goes as one message, run on over the batches
-(at most 1023 characters of the message field: 1023 bits, or 4088 in hex).
+(at most `--max-transparent`, 65535 bits by default).
 `submessage=` is not used for it, with a notice: §10.4 allows a long
 transparent message (65535 bits) but does not say where the closing 1 bit goes
 in a first or intermediate submessage. The decoder shows the data the same
@@ -759,7 +779,7 @@ way: hex when the bits fill whole digits, else bits, and how many there are
 data makes it INCOMPLETE. Checked both ways against kobby-ng (`--data`), file
 to file, 2026-12-08.
 
-Limits: 1023 bytes of text per message (above), numeric characters only in
+Limits: the network's maximum message length (Message length, above), numeric characters only in
 numeric pages, codepage characters only in alphanumeric pages.
 
 ## Editions 1 and 2
@@ -998,7 +1018,7 @@ Table 62 p.153; a key not given = no restriction:
 | Key | Values | What the network does |
 |---|---|---|
 | `type` | `tone` `numeric` `alpha` `transparent` | type of receiver: a page of a higher category is not delivered (numeric paging is in numeric and alphanumeric receivers, alphanumeric in alphanumeric ones, -2 §4.2 p.12) |
-| `maxlen` | 1..65535 characters | subscribed message length: a longer numeric or alphanumeric message (the whole of a long message) is not delivered and the log says it is too long (-2 §4.2.2-4.2.3 p.12). Missing: the text limit, 1023 bytes, one message run on over the batches |
+| `maxlen` | 1..65535 characters | subscribed message length: a longer numeric or alphanumeric message (the whole of a long message) is not delivered and the log says it is too long (-2 §4.2.2-4.2.3 p.12). Missing: the network's maximum (`--max-alpha`, `--max-numeric`; see Message length) |
 | `long` | 0..1 | 1: the receiver handles long messages (-5 §6.5.1 p.16: optional); missing, and for a receiver not in the book: 0 - a text goes as one message, `submessage=` is refused, `--submessage` does not apply (see Long messages). The NEC PA3E6-1A: 0 (tested) |
 | `alert` | 0..7 | alert function: the alert type of pages without `alert=` |
 | `priority` | 1..3 | the receiver's priority: pages without `priority=` |

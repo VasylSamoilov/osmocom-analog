@@ -13,7 +13,9 @@
 #include "frame.h"
 
 #define ERMES_RX_MAX_MEMBERS	32
-#define ERMES_RX_TEXT		4096
+#define ERMES_RX_TEXT		(65536 + 8)	/* bytes of a message's text: 65535 bits of transparent
+						 * data as bits, 16000 digits, 9000 characters as
+						 * glyphs or <0xNN> (ETS 300 133-2 §4.2) */
 #define ERMES_RX_LONG_SLOTS	8	/* long messages put together at a time, by receiver and number */
 #define ERMES_RX_LONG_BITS	65535	/* the link counter's 16 bits (§10.4 p.33) */
 #define ERMES_RX_LONG_GAPS	16

@@ -5,7 +5,8 @@
 # goes as a long message (-4 §10.4); to a long=0 one and to one not in the book as one message,
 # run on over the batches (§10.5); submessage= on a line to a long=0 receiver refused, to a long=1
 # one sent; a group call (never a long message: its text goes once to the CTA, §10.3) of the same
-# text goes whole; a text over the text limit refused (message too long).
+# text goes whole; a text over the network's maximum refused (message too long: 9000 characters
+# and the text before them, -2 §4.2.3).
 # Rules: SUB NUM REFUSED DONE
 start-slot 20 0 0
 channel 1
@@ -19,4 +20,4 @@ run 900
 @1! 0x222220,alpha,submessage=20,submessage= to a long=0 receiver: refused
 @1 0x111110,numeric,submessage=9,123456789012345678901234567
 @2 tempgroup:0x111111 0x222221,alpha,,a group call is never a long message <<300>>
-@3! 0x333330,alpha,,too long <<1100>>
+@3! 0x333330,alpha,,too long <<9000>>

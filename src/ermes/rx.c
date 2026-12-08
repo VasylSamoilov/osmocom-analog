@@ -571,7 +571,7 @@ static void group_members(ermes_rx_t *rx, ermes_rx_msg_t *m, uint64_t start)
 static void message(ermes_rx_t *rx, ermes_rx_batch_t *b, const uint32_t *info, const int8_t *err, int n, int batches,
 		    uint64_t ia_bit, int missing)
 {
-	ermes_rx_msg_t m;
+	static ermes_rx_msg_t m;	/* (its text is up to 64 KiB: not on the stack) */
 	uint64_t h;
 	int i, j, bit, aii, c, len, data_at = -1;
 
