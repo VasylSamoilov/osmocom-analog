@@ -1,0 +1,5 @@
+
+int dsp_init_sender(selcall_t *selcall, int samplerate, double max_deviation, double signal_deviation);
+void dsp_cleanup_sender(selcall_t *selcall);
+int dsp_setup(selcall_t *selcall, const char *callsign, enum selcall_funktion funktion);
+

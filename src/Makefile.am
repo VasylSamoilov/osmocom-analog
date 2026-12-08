@@ -70,7 +70,7 @@ SUBDIRS += \
 	ermes \
 	golay \
 	mobitex \
-	fuenf \
+	selcall \
 	tv \
 	radio \
 	zeitansage \

@@ -2,23 +2,23 @@
 #include "../libgoertzel/goertzel.h"
 #include "../libfm/fm.h"
 
-enum fuenf_state {
-	FUENF_STATE_IDLE = 0,
-	FUENF_STATE_RUF,
-	FUENF_STATE_DURCHSAGE,
+enum selcall_state {
+	SELCALL_STATE_IDLE = 0,
+	SELCALL_STATE_RUF,
+	SELCALL_STATE_DURCHSAGE,
 };
 
-extern const char *fuenf_funktion_name[8];
+extern const char *selcall_funktion_name[8];
 
-enum fuenf_funktion {
-	FUENF_FUNKTION_RUF = 0,
-	FUENF_FUNKTION_FEUER,
-	FUENF_FUNKTION_PROBE,
-	FUENF_FUNKTION_WARNUNG,
-	FUENF_FUNKTION_ABC,
-	FUENF_FUNKTION_ENTWARNUNG,
-	FUENF_FUNKTION_KATASTROPHE,
-	FUENF_FUNKTION_TURBO, /* used for turbo scanning, where only pause and 5 tones are sent */
+enum selcall_funktion {
+	SELCALL_FUNKTION_RUF = 0,
+	SELCALL_FUNKTION_FEUER,
+	SELCALL_FUNKTION_PROBE,
+	SELCALL_FUNKTION_WARNUNG,
+	SELCALL_FUNKTION_ABC,
+	SELCALL_FUNKTION_ENTWARNUNG,
+	SELCALL_FUNKTION_KATASTROPHE,
+	SELCALL_FUNKTION_TURBO, /* used for turbo scanning, where only pause and 5 tones are sent */
 };
 
 enum rx_state {
@@ -38,17 +38,17 @@ typedef struct tone_seq {
 #define DSP_NUM_DIGITS 11
 #define DSP_NUM_TONES 4
 
-/* instance of pocsag transmitter/receiver */
-typedef struct fuenf {
+/* instance of selcall transmitter/receiver */
+typedef struct selcall {
 	sender_t		sender;
 
 	/* system info */
 	int			tx; 			/* can transmit */
 	int			rx;			/* can receive */
-	enum fuenf_funktion	default_funktion;	/* default function, if not given by caller */
+	enum selcall_funktion	default_funktion;	/* default function, if not given by caller */
 
 	/* tx states */
-	enum fuenf_state	state;			/* state (idle, preamble, message) */
+	enum selcall_state	state;			/* state (idle, preamble, message) */
 	uint32_t		scan_from, scan_to;	/* if not equal: scnning mode */
 
 	/* rx states */
@@ -58,7 +58,7 @@ typedef struct fuenf {
 
 	/* TX dsp states */
 	double			sample_duration;	/* length between samples in seconds */
-	enum fuenf_funktion	tx_funktion;
+	enum selcall_funktion	tx_funktion;
 	tone_seq_t		tx_seq[64];		/* transmit tone sequence */
 	int			tx_seq_length;		/* size of current tone sequence */
 	int			tx_seq_index;		/* current tone that is played */
@@ -82,19 +82,19 @@ typedef struct fuenf {
 	double			rx_tone_levels[DSP_NUM_TONES]; /* last detected levels */
 	char			rx_callsign[6];		/* 5 digits + '\0' */
 	int			rx_callsign_count;	/* number of (complete) digits received */
-	enum fuenf_funktion	rx_function;		/* received signal */
+	enum selcall_funktion	rx_function;		/* received signal */
 	int			rx_function_count;	/* counts duration in samples */
-} fuenf_t;
+} selcall_t;
 
 void bos_list_channels(void);
 double bos_kanal2freq(const char *kanal);
 const char *bos_freq2kanal(const char *freq);
 const char *bos_number_valid(const char *number);
-int fuenf_init(void);
-void fuenf_exit(void);
-int fuenf_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum fuenf_funktion funktion, uint32_t scan_from, uint32_t scan_to, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback);
-void fuenf_destroy(sender_t *sender);
-void fuenf_tx_done(fuenf_t *fuenf);
-void fuenf_rx_callsign(fuenf_t *fuenf, const char *callsign);
-void fuenf_rx_function(fuenf_t *fuenf, enum fuenf_funktion funktion);
+int selcall_init(void);
+void selcall_exit(void);
+int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum selcall_funktion funktion, uint32_t scan_from, uint32_t scan_to, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback);
+void selcall_destroy(sender_t *sender);
+void selcall_tx_done(selcall_t *selcall);
+void selcall_rx_callsign(selcall_t *selcall, const char *callsign);
+void selcall_rx_function(selcall_t *selcall, enum selcall_funktion funktion);
 

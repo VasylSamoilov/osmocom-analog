@@ -19,7 +19,7 @@ enum {
 	DFLEX,
 	DGOLAY,
 	DERMES,
-	DFUENF,
+	DSELCALL,
 	DFRAME,
 	DCALL,
 	DDB,

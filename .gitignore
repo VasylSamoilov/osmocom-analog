@@ -40,7 +40,7 @@ src/pocsag/pocsag
 src/flex/flexpager
 src/golay/golay
 src/ermes/ermes
-src/fuenf/5-ton-folge
+src/selcall/selcall
 src/tv/osmotv
 src/radio/osmoradio
 src/radio/osmordstest

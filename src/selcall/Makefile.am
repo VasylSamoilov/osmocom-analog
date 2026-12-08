@@ -1,14 +1,14 @@
 AM_CPPFLAGS = -Wall -Wextra -Wmissing-prototypes -g $(all_includes)
 
 bin_PROGRAMS = \
-	5-ton-folge
+	selcall
 
-5_ton_folge_SOURCES = \
-	fuenf.c \
+selcall_SOURCES = \
+	selcall.c \
 	dsp.c \
 	image.c \
 	main.c
-5_ton_folge_LDADD = \
+selcall_LDADD = \
 	$(COMMON_LA) \
 	$(top_builddir)/src/liboptions/liboptions.a \
 	$(top_builddir)/src/libmobile/libmobile.a \
@@ -34,14 +34,14 @@ bin_PROGRAMS = \
 	-lm
 
 if HAVE_ALSA
-5_ton_folge_LDADD += \
+selcall_LDADD += \
 	$(top_builddir)/src/libsound/libsound.a \
 	$(ALSA_LIBS)
 
 endif
 
 if HAVE_SDR
-5_ton_folge_LDADD += \
+selcall_LDADD += \
 	$(top_builddir)/src/libsdr/libsdr.a \
 	$(top_builddir)/src/libchannels/libchannels.a \
 	$(top_builddir)/src/libam/libam.a \
