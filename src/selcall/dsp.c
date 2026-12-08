@@ -139,6 +139,8 @@ void sender_receive(sender_t *sender, sample_t *samples, int length, double __at
 			selcall->rx_time += count;
 			selcall_rx_flush(selcall, 0);
 		}
+		/* the called radio's open squelch: the audio to the listener */
+		selcall_rx_audio(selcall, down, count);
 	}
 }
 

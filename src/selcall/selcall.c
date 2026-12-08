@@ -178,7 +178,61 @@ static int selcall_scan_or_loopback(selcall_t *selcall)
 }
 
 /* Create transceiver instance and link to a list. */
-int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum bos_plan plan, enum selcall_funktion funktion, double f1, double f2, uint32_t scan_from, uint32_t scan_to, int scan_single, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, const struct tone_system *tx_sys, const struct tone_system *rx_sys)
+/* the squelch of the called radio opens: a call toward the listener */
+static void squelch_open(selcall_t *selcall, const char *code)
+{
+	selcall->rx_open_left = (long)(selcall->squelch.open_time * TONE_RATE);
+	if (selcall->rx_callref) {
+		LOGP_CHAN(DSELCALL, LOGL_INFO, "Call '%s' again: open for %.0f s more.\n", code, selcall->squelch.open_time);
+		return;
+	}
+	strncpy(selcall->rx_open_code, code, sizeof(selcall->rx_open_code) - 1);
+	selcall->rx_open_code[sizeof(selcall->rx_open_code) - 1] = '\0';
+	selcall->rx_audio_pos = 0;
+	selcall->rx_callref = call_up_setup(NULL, code, OSMO_CC_NETWORK_UNDEFINED, "");
+	LOGP_CHAN(DSELCALL, LOGL_NOTICE, "Squelch open: call to '%s' (closes after %.0f s, on a close call, or when the listener hangs up).\n", code, selcall->squelch.open_time);
+}
+
+static void squelch_close(selcall_t *selcall, const char *why)
+{
+	if (!selcall->rx_callref)
+		return;
+	LOGP_CHAN(DSELCALL, LOGL_NOTICE, "Squelch closed (call to '%s'): %s.\n", selcall->rx_open_code, why);
+	call_up_release(selcall->rx_callref, CAUSE_NORMAL);
+	selcall->rx_callref = 0;
+}
+
+static int code_in(const char *code, const char * const *list, int n)
+{
+	int i;
+
+	for (i = 0; i < n; i++) {
+		if (!strcasecmp(code, list[i]))
+			return 1;
+	}
+	return 0;
+}
+
+/* received audio (8 kHz): toward the listener while open */
+void selcall_rx_audio(selcall_t *selcall, const sample_t *samples, int count)
+{
+	int i;
+
+	if (!selcall->rx_callref)
+		return;
+	for (i = 0; i < count; i++) {
+		selcall->rx_audio[selcall->rx_audio_pos++] = samples[i];
+		if (selcall->rx_audio_pos == 160) {
+			call_up_audio(selcall->rx_callref, selcall->rx_audio, 160);
+			selcall->rx_audio_pos = 0;
+		}
+	}
+	selcall->rx_open_left -= count;
+	if (selcall->rx_open_left <= 0)
+		squelch_close(selcall, "auto reset timer");
+}
+
+int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum bos_plan plan, enum selcall_funktion funktion, double f1, double f2, uint32_t scan_from, uint32_t scan_to, int scan_single, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, const struct tone_system *tx_sys, const struct tone_system *rx_sys, const struct selcall_squelch *squelch)
 {
 	selcall_t *selcall;
 	int rc;
@@ -202,6 +256,8 @@ int selcall_create(const char *kanal, double frequency, const char *device, int 
 	selcall->rx = rx;
 	selcall->tx_sys = tx_sys;
 	selcall->rx_sys = rx_sys;
+	if (squelch)
+		selcall->squelch = *squelch;
 
 	/* init audio processing */
 	rc = dsp_init_sender(selcall, samplerate, max_deviation, signal_deviation);
@@ -242,6 +298,7 @@ void selcall_destroy(sender_t *sender)
 
 	/* calls still held */
 	selcall_rx_flush(selcall, 1);
+	squelch_close(selcall, "program ends");
 	dsp_cleanup_sender(selcall);
 	sender_destroy(&selcall->sender);
 	free(selcall);
@@ -292,6 +349,15 @@ void selcall_rx_reading(void *priv, const struct tone_system *sys, const char *c
 	 * tone or channel-busy tone */
 	if (!strcmp(sys->name, "zvei1") && strlen(code) == 5 && strspn(code, "0123456789") == 5)
 		bos_rx_call(&selcall->rx_bos, code);
+
+	/* the called radio: only the reading of its own set (-Y), or of ZVEI-1
+	 * (BOS) without one: in another set the same tones are another code */
+	if (selcall->squelch.num_address && sys == (selcall->rx_sys ? selcall->rx_sys : tone_system_find("zvei1"))) {
+		if (code_in(code, selcall->squelch.close, selcall->squelch.num_close))
+			squelch_close(selcall, "close call");
+		else if (code_in(code, selcall->squelch.address, selcall->squelch.num_address))
+			squelch_open(selcall, code);
+	}
 }
 
 /* what followed a BOS call */
@@ -457,6 +523,16 @@ static void _release(int __attribute__((unused)) callref, int __attribute__((unu
 	selcall_t *selcall;
 
 	LOGP(DSELCALL, LOGL_INFO, "Call has been disconnected by network.\n");
+
+	/* the listener of an open squelch hung up */
+	for (sender = sender_head; sender; sender = sender->next) {
+		selcall = (selcall_t *) sender;
+		if (selcall->rx_callref && selcall->rx_callref == callref) {
+			LOGP_CHAN(DSELCALL, LOGL_NOTICE, "Squelch closed (call to '%s'): the listener hung up.\n", selcall->rx_open_code);
+			selcall->rx_callref = 0;
+			return;
+		}
+	}
 
 	for (sender = sender_head; sender; sender = sender->next) {
 		selcall = (selcall_t *) sender;

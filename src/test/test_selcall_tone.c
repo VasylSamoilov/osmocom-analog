@@ -140,6 +140,35 @@ int main(void)
 		}
 	}
 
+	/* a long tone of one of the set's tones (a whistle; CCIR D is 991 Hz,
+	 * a 1 kHz test tone is within its 1 %) before a call: the call is read */
+	{
+		const struct tone_system *sys = tone_system_find("ccir1");
+		static float spl[TONE_RATE * 4];
+		tone_detector_t det;
+		int symbols[5], m, n = 0;
+		double ph = 0.0;
+
+		for (i = 0; i < 2 * TONE_RATE; i++)
+			spl[n++] = 0.4 * sin(2.0 * M_PI * 1000.0 * i / TONE_RATE);
+		n += TONE_RATE / 2;
+		m = tone_encode(sys, "12345", symbols, 5);
+		for (k = 0; k < m; k++) {
+			for (i = 0; i < (int)(sys->tone_ms * TONE_RATE / 1000.0); i++) {
+				spl[n++] = 0.4 * sin(ph);
+				ph += 2.0 * M_PI * sys->freq[symbols[k]] / TONE_RATE;
+			}
+		}
+		n += TONE_RATE / 2;
+		num_got = 0;
+		tone_detector_init(&det, sys, report, NULL);
+		tone_detector_process(&det, spl, n);
+		tone_detector_exit(&det);
+		printf("a 2 s tone at 1000 Hz before a call: %s\n", (num_got == 1 && !strcmp(got[0], "12345")) ? "call read" : "call LOST");
+		if (num_got != 1 || strcmp(got[0], "12345"))
+			failed = 1;
+	}
+
 	/* noise only, 120 s, every set: no call */
 	calls = 0;
 	for (s = 0; s < tone_num_systems; s++) {

@@ -26,6 +26,21 @@ enum selcall_funktion {
 	SELCALL_FUNKTION_NONE,		/* the call once, nothing after it (a scan's test tool) */
 };
 
+/* the receiver as a called radio: its squelch opens on its own call
+ * (Motorola GM300 Selling Guide sec. 13.1 'Start Auto-Reset': the decode of
+ * a 5-tone sequence starts the auto reset timer and opens the squelch) and
+ * closes on a close sequence ('Stop Auto-Reset', 'Cleardown'; Tait T2000
+ * 'Radio Monitor Reset sequence'), when the timer runs out, or when the
+ * listener hangs up. Listen only. */
+#define SELCALL_MAX_ADDRESS	16
+struct selcall_squelch {
+	int		num_address;
+	const char	*address[SELCALL_MAX_ADDRESS];	/* calls that open */
+	int		num_close;
+	const char	*close[SELCALL_MAX_ADDRESS];	/* calls that close */
+	double		open_time;			/* the auto reset timer (s) */
+};
+
 /* definition for tone sequence */
 typedef struct tone_seq {
 	double	phasestep1, phasestep2;
@@ -69,6 +84,14 @@ typedef struct selcall {
 	struct selcall_rx_reading rx_reading[SELCALL_RX_MAX];
 	int			rx_num_reading;
 	bos_rx_t		rx_bos;			/* RX: what follows a ZVEI-1 call (BOS) */
+
+	/* RX as a called radio */
+	struct selcall_squelch	squelch;
+	int			rx_callref;		/* open: the call toward the listener */
+	char			rx_open_code[TONE_MAX_DIGITS + 1];
+	long			rx_open_left;		/* auto reset timer (8 kHz samples) */
+	sample_t		rx_audio[160];		/* received audio toward the listener */
+	int			rx_audio_pos;
 } selcall_t;
 
 void bos_list_channels(void);
@@ -77,7 +100,8 @@ const char *bos_freq2kanal(const char *freq);
 const char *bos_number_valid(const char *number);
 int selcall_init(void);
 void selcall_exit(void);
-int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum bos_plan plan, enum selcall_funktion funktion, double f1, double f2, uint32_t scan_from, uint32_t scan_to, int scan_single, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, const struct tone_system *tx_sys, const struct tone_system *rx_sys);
+int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum bos_plan plan, enum selcall_funktion funktion, double f1, double f2, uint32_t scan_from, uint32_t scan_to, int scan_single, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, const struct tone_system *tx_sys, const struct tone_system *rx_sys, const struct selcall_squelch *squelch);
+void selcall_rx_audio(selcall_t *selcall, const sample_t *samples, int count);
 void selcall_rx_reading(void *priv, const struct tone_system *sys, const char *code, double freq_err);
 void selcall_rx_bos(void *priv, const char *call, const char *what, double f1, double f2);
 void selcall_rx_flush(selcall_t *selcall, int all);

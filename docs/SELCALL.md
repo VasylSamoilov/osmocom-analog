@@ -32,6 +32,28 @@ tones the channel stays open and the caller talks to the called radio
 (as after a BOS 'Ruf'); hanging up ends it. `-S` scans a range of calls
 (tones only).
 
+## Called radio (selective squelch)
+
+With `-R --address <code>` the receiver is the called radio: a call to
+its code opens the squelch and the received audio goes to the listener
+(the console, or the call interface) as an incoming call. It closes on a
+call to a `--close` code, after `--open-time` seconds (default 30), or
+when the listener hangs up. This is the radios' behaviour as their
+manuals describe it: Motorola GM300 Selling Guide sec. 13.1 ("Start Auto
+Reset decode starts the auto reset timer and opens the squelch so that
+voice messages are heard. Stop Auto Reset decode ('Cleardown' or 'Remote
+Close') ends the auto reset timer and returns the radio to the 'Receive
+Squelch'"), Tait T2000 "Radio Monitor Reset sequence". The timer is
+programmable there; 30 s is TR BOS's speaker time (C 5.4.1). No source
+makes one special tone the reset for all sets, so none is assumed.
+
+    selcall -k 101 -R -Y ccir1 --address 12345 --close 99999 --open-time 20
+
+The code is read in the set of `-Y` only (without `-Y` as ZVEI-1, BOS):
+in another set the same tones are another code. Listen only: the program
+does not transmit while open. Not yet: closing when the carrier ends
+(TR BOS: 30 s + 5 s after it; needs the SDR's signal level).
+
 ## BOS (German 5-Ton-Folge)
 
 Without `-Y` a call is a BOS call (TR BOS "Geraete fuer die

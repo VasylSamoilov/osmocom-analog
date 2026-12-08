@@ -331,6 +331,20 @@ static void run_end(tone_detector_t *det)
 	det->gap_steps = 0;
 }
 
+/* a step without a tone: a gap this long ends the sequence; with none in
+ * progress it clears the mark of a tone too long for the set (a whistle, a
+ * tone in speech), so the next call is read */
+static void gap(tone_detector_t *det)
+{
+	det->gap_steps++;
+	if (det->gap_steps * 1000.0 * det->hop / TONE_RATE < TONE_END_MS(det->sys))
+		return;
+	if (det->seq_len)
+		sequence_end(det);
+	else
+		det->seq_bad = 0;
+}
+
 static void step(tone_detector_t *det)
 {
 	const struct tone_system *sys = det->sys;
@@ -404,9 +418,7 @@ static void step(tone_detector_t *det)
 	}
 	if (sym == det->run_sym) {
 		/* no tone goes on */
-		det->gap_steps++;
-		if (det->seq_len && det->gap_steps * 1000.0 * det->hop / TONE_RATE >= TONE_END_MS(sys))
-			sequence_end(det);
+		gap(det);
 		return;
 	}
 	run_end(det);
@@ -414,11 +426,8 @@ static void step(tone_detector_t *det)
 	det->run_steps = 1;
 	det->run_freq_sum = freq;
 	det->run_freq_n = 1;
-	if (sym < 0) {
-		det->gap_steps++;
-		if (det->seq_len && det->gap_steps * 1000.0 * det->hop / TONE_RATE >= TONE_END_MS(sys))
-			sequence_end(det);
-	}
+	if (sym < 0)
+		gap(det);
 }
 
 void tone_detector_process(tone_detector_t *det, const float *samples, int length)
