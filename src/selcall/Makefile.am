@@ -6,6 +6,7 @@ bin_PROGRAMS = \
 selcall_SOURCES = \
 	selcall.c \
 	tone.c \
+	bos.c \
 	dsp.c \
 	image.c \
 	main.c
@@ -19,7 +20,6 @@ selcall_LDADD = \
 	$(top_builddir)/src/libdtmf/libdtmf.a \
 	$(top_builddir)/src/libtones/libtones.a \
 	$(top_builddir)/src/libdisplay/libdisplay.a \
-	$(top_builddir)/src/libgoertzel/libgoertzel.a \
 	$(top_builddir)/src/libjitter/libjitter.a \
 	$(top_builddir)/src/libsamplerate/libsamplerate.a \
 	$(top_builddir)/src/libemphasis/libemphasis.a \
@@ -30,6 +30,7 @@ selcall_LDADD = \
 	$(top_builddir)/src/libaaimage/libaaimage.a \
 	$(top_builddir)/src/liblogging/liblogging.a \
 	$(top_builddir)/src/libecho/libecho.a \
+	$(top_builddir)/src/libgoertzel/libgoertzel.a \
 	$(LIBOSMOCORE_LIBS) \
 	$(LIBOSMOCC_LIBS) \
 	-lm

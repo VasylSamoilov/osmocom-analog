@@ -32,6 +32,44 @@ tones the channel stays open and the caller talks to the called radio
 (as after a BOS 'Ruf'); hanging up ends it. `-S` scans a range of calls
 (tones only).
 
+## BOS (German 5-Ton-Folge)
+
+Without `-Y` a call is a BOS call (TR BOS "Geraete fuer die
+Funkalarmierung", 03/2000, A 4, A 7, A 8, Anlage 1): 600 ms after keying,
+the 5 ZVEI-1 digits (70 ms each), 600 ms, the digits again, 600 ms, then
+
+- `-F ruf` (or a 6th dialed digit 0): the channel-busy tone, 2600 Hz,
+  5 x 0.8 s with 0.3 s pauses (5.2 s; "5 s +-250 ms intermittierend,
+  z. B. 0,8 s Ton und 0,3 s Pause"), then the caller speaks;
+- a siren tone: two tones at once for 5 s;
+
+and 70 ms. Every tone has the digits' level (A 6.1: within 2 dB).
+
+Siren tones (`-F list`), named only where a document gives them:
+
+| Digit | -F | German plan | Austrian plan |
+|---|---|---|---|
+| 1 | feuer | 675+1240 Hz Feueralarm (TR BOS) | 675+1240 Hz Feuer |
+| 2 | probe | 675+1860 Hz Probealarm (Swissphone, PSE) | 675+1860 Hz Probe |
+| 3 | warnung | 675+825 Hz Warnung der Bevoelkerung (TR BOS) | 675+2280 Hz Warnung |
+| 4 | entwarnung | - | 675+1010 Hz Entwarnung |
+| 5 | alarm | - | 675+825 Hz Alarm |
+
+Austrian plan: utility model AT 8097 U2 (Stranner, 2005) p.2. Any other
+pair is sent with `-F <f1>+<f2>` (e.g. 1240+1860: some German receivers
+take it as ABC-Alarm, but no document says so; the trail of ABC-Alarm,
+Entwarnung 825+1860 and Katastrophenalarm 825+1240 ends at one receiver
+tested by a hobbyist in 2005). `--plan at` chooses the Austrian plan.
+`--scan-single`: a scan sends each call once with nothing after it, a
+test tool to find a receiver's address, in no standard.
+
+The receiver reads the call with the ZVEI-1 set and then listens 8 s
+(TR BOS C 4.6: 6 s + 2 s) for a siren tone, both tones together for 2 s
+(675 +-6, 825 +-6, 1240 +-10 Hz: C 4.6; the others +-10 Hz), or 1 s of
+the channel-busy tone:
+
+    BOS call '12345': siren tone 675+1240 Hz, Feueralarm (DE), Feuer (AT).
+
 ## Tone sets
 
 | Set | Tones | Period | Sources |
@@ -86,8 +124,7 @@ ZVEI-1 that is TR BOS's decoder window, not under 50 or over 90 ms. The
 window is long enough to tell the set's closest tones apart and at most
 0.6 of the tone; the step at most a twelfth of the tone.
 
-The BOS functions (the siren tone pairs after the call) are still decoded
-by the old BOS decoder when no set is given.
+What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
 
 ## Tests (2026-12-09)
 
@@ -102,13 +139,21 @@ by the old BOS decoder when no set is given.
   threshold and digit 1, 1060 Hz, below its band); a ZVEI-1 call with
   siren tone (Wikimedia Commons): '88022' twice (old: none); a CCIR
   baseband clip: 'A12345'.
-- BOS: the TX of -F 0..7 is byte identical to 5-ton-folge; its decoder
-  gives the same lines on a noise ladder (the old decoder loses the call
-  at 10 dB CNR, the tone sets read it down to 3 dB).
+- BOS: every function sent and received (ruf, the siren tones of both
+  plans, a pair by frequencies); the recordings of 5-ton-folge's eight
+  functions read (its ABC, Entwarnung and Katastrophe pairs by their
+  frequencies). Noise ladder (5 seeds): call and function read in every
+  run down to 3 dB CNR, none at 0 dB; 5-ton-folge's decoder read none
+  already at 20 dB.
+- A Wikimedia Commons recording ('Sirenenalarm', ZVEI-1 57253 with
+  675+1240 Hz) is not read: its fifth tone is 105..135 ms long, and TR BOS
+  B 5.1 forbids a receiver to take a tone over 90 ms (5-ton-folge did not
+  read it either). The sigidwiki EURO clip repeats 5 tones without a gap
+  (synthetic, no call).
 
 ## Limits
 
 - An Ericsson C700 call (700 ms first tone) is not read: framed formats
   (long first tone, lead-in tones, X slot of Motorola 5/6-tone, maritime
   M.257 double calls) are a separate mode, not yet done.
-- Two-tone paging, DTMF and the siren pairs by frequency are next.
+- Two-tone paging and DTMF are next.

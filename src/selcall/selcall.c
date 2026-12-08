@@ -102,24 +102,13 @@ const char *selcall_state_name[] = {
 	"DURCHSAGE",
 };
 
-const char *selcall_funktion_name[8] = {
-	"Ruf",
-	"Feueralarm",
-	"Probealarm",
-	"Warnung der Befoelkerung",
-	"ABC-Alarm",
-	"Entwarnung",
-	"Katastrophenalarm",
-	"Turbo-Scanner",
-};
-
 /* check if number is a valid pager ID */
 const char *bos_number_valid(const char *number)
 {
 	/* assume that the number has valid length(s) and digits */
 
-	if (number[5] && (number[5] < '0' || number[5] > '6'))
-		return "Illegal 'Sirenenalarm' digit #6 (Use 1..6 only)";
+	if (number[5] && (number[5] < '0' || number[5] > '5'))
+		return "Illegal digit #6 (0 = Ruf, 1..5 = siren tone, see -F list)";
 	return NULL;
 }
 
@@ -167,7 +156,7 @@ static int selcall_scan_or_loopback(selcall_t *selcall)
 		}
 		sprintf(rufzeichen, "%05d", selcall->scan_from++);
 		LOGP_CHAN(DSELCALL, LOGL_NOTICE, "Transmitting ID '%s'.\n", rufzeichen);
-		dsp_setup(selcall, rufzeichen, selcall->default_funktion);
+		dsp_setup(selcall, rufzeichen, selcall->scan_single ? SELCALL_FUNKTION_NONE : selcall->default_funktion, selcall->default_f1, selcall->default_f2);
 		return 1;
 	}
 
@@ -179,8 +168,9 @@ static int selcall_scan_or_loopback(selcall_t *selcall)
 			dsp_setup_tones(selcall, rufzeichen);
 			return 1;
 		}
+		/* TR BOS C 4: the test call 10357; with Feueralarm */
 		LOGP(DSELCALL, LOGL_INFO, "Sending 5-Ton-Ruf for loopback test.\n");
-		dsp_setup(selcall, "10357", SELCALL_FUNKTION_FEUER);
+		dsp_setup(selcall, "10357", SELCALL_FUNKTION_SIRENE, 675.0, 1240.0);
 		return 1;
 	}
 
@@ -188,7 +178,7 @@ static int selcall_scan_or_loopback(selcall_t *selcall)
 }
 
 /* Create transceiver instance and link to a list. */
-int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum selcall_funktion funktion, uint32_t scan_from, uint32_t scan_to, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, const struct tone_system *tx_sys, const struct tone_system *rx_sys)
+int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum bos_plan plan, enum selcall_funktion funktion, double f1, double f2, uint32_t scan_from, uint32_t scan_to, int scan_single, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, const struct tone_system *tx_sys, const struct tone_system *rx_sys)
 {
 	selcall_t *selcall;
 	int rc;
@@ -220,9 +210,13 @@ int selcall_create(const char *kanal, double frequency, const char *device, int 
 		goto error;
 	}
 
+	selcall->plan = plan;
 	selcall->default_funktion = funktion;
+	selcall->default_f1 = f1;
+	selcall->default_f2 = f2;
 	selcall->scan_from = scan_from;
 	selcall->scan_to = scan_to;
+	selcall->scan_single = scan_single;
 
 	selcall_display_status();
 
@@ -293,6 +287,23 @@ void selcall_rx_reading(void *priv, const struct tone_system *sys, const char *c
 	r->code[sizeof(r->code) - 1] = '\0';
 	r->freq_err = freq_err;
 	r->time = selcall->rx_time;
+
+	/* a ZVEI-1 call of 5 digits may be a BOS call: listen for its siren
+	 * tone or channel-busy tone */
+	if (!strcmp(sys->name, "zvei1") && strlen(code) == 5 && strspn(code, "0123456789") == 5)
+		bos_rx_call(&selcall->rx_bos, code);
+}
+
+/* what followed a BOS call */
+void selcall_rx_bos(void *priv, const char *call, const char *what, double f1, double f2)
+{
+	selcall_t *selcall = priv;
+
+	selcall_rx_flush(selcall, 1);
+	if (f2 > 0.0)
+		LOGP_CHAN(DSELCALL, LOGL_NOTICE, "BOS call '%s': siren tone %.0f+%.0f Hz, %s.\n", call, f1, f2, what);
+	else
+		LOGP_CHAN(DSELCALL, LOGL_NOTICE, "BOS call '%s': %s.\n", call, what);
 }
 
 /* the special tones (not digits) in a reading */
@@ -353,16 +364,6 @@ void selcall_rx_flush(selcall_t *selcall, int all)
 	selcall->rx_num_reading = 0;
 }
 
-void selcall_rx_callsign(selcall_t *selcall, const char *callsign)
-{
-	LOGP_CHAN(DSELCALL, LOGL_INFO, "Received 5-Ton-Ruf with call sign '%s'.\n", callsign);
-}
-
-void selcall_rx_function(selcall_t *selcall, enum selcall_funktion funktion)
-{
-	LOGP_CHAN(DSELCALL, LOGL_INFO, "Received function '%s'.\n", selcall_funktion_name[funktion]);
-}
-
 /* Call control starts call towards transmitter. */
 int call_down_setup(int callref, const char __attribute__((unused)) *caller_id, enum number_type __attribute__((unused)) caller_type, const char *dialing)
 {
@@ -371,6 +372,7 @@ int call_down_setup(int callref, const char __attribute__((unused)) *caller_id, 
 	selcall_t *selcall;
 	char rufzeichen[6];
 	enum selcall_funktion funktion;
+	double f1, f2;
 
 	/* find transmitter */
 	for (sender = sender_head; sender; sender = sender->next) {
@@ -407,38 +409,30 @@ int call_down_setup(int callref, const char __attribute__((unused)) *caller_id, 
 
 	strncpy(rufzeichen, dialing, 5);
 	rufzeichen[5] = '\0';
+	f1 = selcall->default_f1;
+	f2 = selcall->default_f2;
 	switch (dialing[5]) {
 	case '0':
 		funktion = SELCALL_FUNKTION_RUF;
-		break;
-	case '1':
-		funktion = SELCALL_FUNKTION_FEUER;
-		break;
-	case '2':
-		funktion = SELCALL_FUNKTION_PROBE;
-		break;
-	case '3':
-		funktion = SELCALL_FUNKTION_WARNUNG;
-		break;
-	case '4':
-		funktion = SELCALL_FUNKTION_ABC;
-		break;
-	case '5':
-		funktion = SELCALL_FUNKTION_ENTWARNUNG;
-		break;
-	case '6':
-		funktion = SELCALL_FUNKTION_KATASTROPHE;
 		break;
 	case '\0':
 		funktion = selcall->default_funktion;
 		break;
 	default:
-		return -CAUSE_INVALNUMBER;
+		/* a siren tone of the plan */
+		funktion = SELCALL_FUNKTION_SIRENE;
+		if (bos_pair_digit(selcall->plan, dialing[5] - '0', &f1, &f2) < 0) {
+			LOGP_CHAN(DSELCALL, LOGL_NOTICE, "Digit #6 '%c' is no siren tone of the %s plan.\n", dialing[5], (selcall->plan == BOS_PLAN_AT) ? "Austrian" : "German");
+			return -CAUSE_INVALNUMBER;
+		}
 	}
 
-	LOGP_CHAN(DSELCALL, LOGL_INFO, "Sending 5-Ton-Ruf with call sign '%s' and function '%s'.\n", rufzeichen, selcall_funktion_name[funktion]);
+	if (funktion == SELCALL_FUNKTION_SIRENE)
+		LOGP_CHAN(DSELCALL, LOGL_INFO, "Sending 5-Ton-Ruf with call sign '%s' and siren tone %.0f+%.0f Hz (%s).\n", rufzeichen, f1, f2, bos_pair_name(f1, f2));
+	else
+		LOGP_CHAN(DSELCALL, LOGL_INFO, "Sending 5-Ton-Ruf with call sign '%s' (Ruf, speech follows).\n", rufzeichen);
 
-	dsp_setup(selcall, rufzeichen, funktion);
+	dsp_setup(selcall, rufzeichen, funktion, f1, f2);
 
 	selcall_new_state(selcall, SELCALL_STATE_RUF);
 	selcall->callref = callref;
