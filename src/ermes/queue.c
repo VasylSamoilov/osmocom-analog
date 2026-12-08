@@ -567,6 +567,13 @@ int ermes_queue_page(ermes_queue_t *queue, uint32_t local_address, const ermes_p
 			LOGP(DERMES, LOGL_NOTICE, "Remote programming F 10 to an edition 1 receiver: there it means \"remove all additional data stored in pager\" (ETS 300 133-4 ed.1 p.19), in ed.2 \"restore default values\" (Table 13).\n");
 		if ((!s || s->edition < 2) && set && r->f == ERMES_REMOTE_F_ADD)
 			LOGP(DERMES, LOGL_NOTICE, "Remote programming F 00 of a subsequence set to an edition 1 receiver: there it means \"add\" (ETS 300 133-4 ed.1 p.19), in ed.2 \"replace\" (Table 13 note 1).\n");
+		/* the added initial address takes the receiver's own batch type: "Further RICs used by
+		 * this receiver shall be of the same batch type" (-4 §4.1 p.10); the AIF has only the 18
+		 * bits */
+		if (r->ain == ERMES_AIN_REMOTE_IA && r->f == ERMES_REMOTE_F_ADD)
+			LOGP(DERMES, LOGL_NOTICE, "When the receiver has taken it, it answers also to %s: the initial address 0x%05X with its own batch type (ETS 300 133-4 §4.1 p.10: further RICs of the same batch type).\n",
+			     ermes_print_address(((uint32_t)r->value << ERMES_BATCH_BITS) | (local_address & ((1 << ERMES_BATCH_BITS) - 1))),
+			     r->value);
 		if (set && r->f != ERMES_REMOTE_F_REMOVE)
 			LOGP(DERMES, LOGL_NOTICE, "The book is not changed: when the receiver has taken it, set its book line (%s=, %s=) so its pages go in the cycles and subsequences it then listens in.\n",
 			     r->ain == ERMES_AIN_REMOTE_HOME ? "sm" : "esm", r->ain == ERMES_AIN_REMOTE_HOME ? "hnl" : "enl");
