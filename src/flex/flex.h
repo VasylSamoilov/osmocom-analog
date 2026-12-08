@@ -756,6 +756,10 @@ typedef struct flex {
 
 		/* Data state */
 		int		data_count;		/* data symbol counter */
+		/* after a frame the AFC (trim, narrow filter) is held for the
+		 * next one; released when no sync came in this many samples */
+		int		afc_hold;
+		long		afc_hold_left;
 
 		/* Per-phase channel data.
 		 * Each phase is an independent channel with 88 words
