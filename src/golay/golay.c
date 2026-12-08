@@ -1774,27 +1774,33 @@ int gsc_is_message_block(const uint8_t *bits)
 #define DECODE_LOG_LINES	128
 static struct {
 	int level;
-	char text[256];
+	char *text;	/* the whole line (a page's text can be long) */
 } decode_log_line[DECODE_LOG_LINES];
 static int decode_log_count, decode_log_hold;
 
 static void __attribute__((format(printf, 2, 3))) decode_log(int level, const char *fmt, ...)
 {
-	char text[256];
+	char *text;
 	va_list ap;
+	int len;
 
 	va_start(ap, fmt);
-	vsnprintf(text, sizeof(text), fmt, ap);
+	len = vsnprintf(NULL, 0, fmt, ap);
 	va_end(ap);
-	if (!decode_log_hold || level == LOGL_DEBUG) {
-		LOGP(DGOLAY, level, "%s", text);
+	if (len < 0 || !(text = malloc(len + 1)))
+		return;
+	va_start(ap, fmt);
+	vsnprintf(text, len + 1, fmt, ap);
+	va_end(ap);
+	if (!decode_log_hold || level == LOGL_DEBUG || decode_log_count >= DECODE_LOG_LINES) {
+		if (!decode_log_hold || level == LOGL_DEBUG)
+			LOGP(DGOLAY, level, "%s", text);
+		free(text);
 		return;
 	}
-	if (decode_log_count < DECODE_LOG_LINES) {
-		decode_log_line[decode_log_count].level = level;
-		memcpy(decode_log_line[decode_log_count].text, text, sizeof(text));
-		decode_log_count++;
-	}
+	decode_log_line[decode_log_count].level = level;
+	decode_log_line[decode_log_count].text = text;
+	decode_log_count++;
 }
 
 static int decode_batch_pass(gsc_t *gsc, gsc_rx_msg_t *msg, int force);
@@ -1807,9 +1813,10 @@ int decode_batch(gsc_t *gsc, gsc_rx_msg_t *msg, int force)
 	decode_log_hold = 1;
 	rc = decode_batch_pass(gsc, msg, force);
 	decode_log_hold = 0;
-	if (rc == 0 || force) {
-		for (i = 0; i < decode_log_count; i++)
+	for (i = 0; i < decode_log_count; i++) {
+		if (rc == 0 || force)
 			LOGP(DGOLAY, decode_log_line[i].level, "%s", decode_log_line[i].text);
+		free(decode_log_line[i].text);
 	}
 	decode_log_count = 0;
 	return rc;
