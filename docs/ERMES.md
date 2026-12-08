@@ -1151,6 +1151,52 @@ A pager locks to a channel only if its FSI carries the pager's FSN (§9.5.2).
 The channels' subsets must not overlap. `-P` (polarity) is given once, or
 once per channel.
 
+## NEC pagers: what kobby-ng found
+
+kobby-ng (github.com/Emagip/kobby-ng: a Python ERMES network for the NEC
+PA3E6-1B "Kobby", and NEC's programming port) found these; they are its
+authors' results, not tested here. Its `RESEARCH.md`,
+`docs/NEC_PA3E6-1B_CODEPLUG.md` and `docs/PA3E6-1B_SETTINGS.md` have the
+details.
+
+- **The Kobby network:** Infomobile (France), opened 1994, shut down
+  2005-06-30; no ERMES network has been on the air in France since. The
+  network identity read from a pager (zone, country, operator: in kobby-ng's
+  `RESEARCH.md`), paging area check off, home channel 8, FSN 8, all
+  subsequences, HNL 0.
+- **The label address may not be the programmed one:** on their unit the
+  pager answered to another address, set by the operator; only a memory read
+  showed it. Hours of sweeps to the label address got nothing displayed, but
+  the pager's clock set itself from the SSI time: it heard and decoded the
+  network.
+- **On their PA3E6-1B:** a 1000-character message over three batches
+  arrived whole; a 3300-character message sent four times overflowed its
+  memory (scrambled order, a truncated copy, error messages); a repeated
+  number is dropped (repeating a short page is safe, a long one is not); a
+  group call to both of its addresses was filed once, under address 2; a
+  page whose text is `--01` .. `--10` shows preformed message 1-10 (off as
+  delivered); 24 s of network-only batches before a page helped a pager
+  that had been off the network for years. Not known: long messages,
+  remote programming (its memory has a "REMOTE" area), the receive-inhibit
+  message format.
+- **NEC's codeplug settings that change what a transmitter sees** (NEC's
+  names and labels from its UCP v6.71 map `ERM1BV2.ROM`, shared by the -1A
+  and -1B; NEC's defaults):
+
+| Setting | NEC's label | Default | What it does to our pages |
+|---|---|---|---|
+| `HOMPA` | PA CODE USED | No | Yes: the pager also checks the paging area (`1PA`, 0..63); No: any PA (also why a remote `pa` change shows nothing) |
+| `LOCK`, `HOC` | HOME CHANNEL LOCK, HOME CHANNEL SET | None, 8 | with the lock, only the home channel. Home channel 8 is 169.625 MHz, `-k 9` (observed with the PA3E6-1A, Channels above); kobby-ng only guessed HOC 0..15 = channels 1..16 |
+| `CTAF` | GROUP CALL FUNCTION | Yes | No: group calls (CTAP pointers) ignored |
+| `LMF` | LOST CALL INDICATION | Yes | shows a gap in the message numbers (the PA3E6-1A showed "missing 01-02", Message numbers) |
+| `ERPF` | ERMES REPEAT CALL INDICATION | Yes | how a message sent again with its number (`retransmit=`) is shown |
+| `SYK` | SYNCHRONIZATION RECOVERY | 5 (1..15) | not documented; probably the batches it waits to get sync back |
+| `UNUEND` | Unusual End | Accept | not documented; probably whether a message ending without its proper end is kept |
+| `ATADJE` | Auto Time Adjust | - | only in NEC's later map for the PA3E6-26B (`ERM26EUR.ROM`): the clock from our SSI time |
+
+NEC's RIH receive-inhibition codes (SOH, HED, INH, CAN, STX) are in the map
+too; their message format is not known.
+
 ## Scenario: finding a pager's FSN
 
 The FSN is set when the pager is programmed and is often not printed on it.
