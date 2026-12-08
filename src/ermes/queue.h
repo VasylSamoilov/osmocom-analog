@@ -25,7 +25,20 @@
 
 #include "frame.h"
 
-#define ERMES_MAX_TEXT	1024	/* bytes of a message text (UTF-8), terminator included */
+/* Message length (ETS 300 133-2 §4.2.2-4.2.3 p.12: "The maximum message length that the ERMES
+ * system can support is 16 000 numeric characters" / "9 000 alphanumeric characters"; "The network
+ * operators shall provide for a maximum message length between 20 and 16 000" / "between 400 and
+ * 9 000"; transparent data: the link counter's 65 535 bits, -4 §10.4 p.33). The network's limits:
+ * --max-numeric, --max-alpha, --max-transparent, the system maximum by default. */
+#define ERMES_MAX_NUMERIC_CHARS	16000
+#define ERMES_MIN_NUMERIC_CHARS	20
+#define ERMES_MAX_ALPHA_CHARS	9000
+#define ERMES_MIN_ALPHA_CHARS	400
+#define ERMES_MAX_DATA_BITS	65535
+extern int ermes_max_numeric, ermes_max_alpha, ermes_max_transparent;
+/* bytes of a message text as given (UTF-8, <0xNN> codes, hex data), terminator included: room for
+ * the longest message in any form */
+#define ERMES_MAX_TEXT	65536
 
 /* Priority levels (ETS 300 133-2 §4.3.2 p.21-23, §6.2.6 p.42): 1 goes on the air before lower
  * priorities (delay at most 1 min), 2 is the normal level (2.5 min), 3 is for traffic that is not
@@ -122,7 +135,8 @@ typedef struct ermes_msg {
 						 * scheduler verification harness) */
 	ermes_group_t		*group;		/* a group call, NULL = an individual page */
 	ermes_page_t		page;		/* number -1 until the scheduler sends it first */
-	char			text[ERMES_MAX_TEXT];
+	char			*text;		/* in the same allocation, after the entry (free
+						 * frees both) */
 	int			priority;	/* ERMES_PRIORITY_* */
 	double			queued;		/* when it came (s since the epoch, system clock) */
 	int			retransmit;	/* transmissions still to come after this one */

@@ -147,6 +147,7 @@ void sender_receive(sender_t *sender, sample_t *samples, int length, double __at
 }
 
 #define CHAN ermes->sender.kanal
+#define LOG_PART	3500	/* bytes of a received message per log line (the log cuts at ~4 KiB) */
 
 static void rx_batch(void *priv, const ermes_rx_batch_t *b)
 {
@@ -207,8 +208,26 @@ static void rx_batch(void *priv, const ermes_rx_batch_t *b)
 static void rx_message(void *priv, const ermes_rx_batch_t *b, const ermes_rx_msg_t *m)
 {
 	ermes_t *ermes = priv;
+	const char *s = ermes_rx_msg_str(m);
+	int len = strlen(s), parts, part, n;
 
-	LOGP_CHAN(DERMES, LOGL_NOTICE, "Received in batch %c: %s\n", 'A' + b->batch, ermes_rx_msg_str(m));
+	if (len <= LOG_PART) {
+		LOGP_CHAN(DERMES, LOGL_NOTICE, "Received in batch %c: %s\n", 'A' + b->batch, s);
+		return;
+	}
+	/* the log cuts a line at about 4 KiB (and loses its end): a long message (up to 9000 characters,
+	 * ETS 300 133-2 §4.2) in parts, each cut at a character's start (UTF-8) */
+	parts = (len + LOG_PART - 1) / LOG_PART;
+	for (part = 1; *s; part++) {
+		n = strlen(s);
+		if (n > LOG_PART) {
+			n = LOG_PART;
+			while (n > 0 && ((unsigned char)s[n] & 0xC0) == 0x80)
+				n--;
+		}
+		LOGP_CHAN(DERMES, LOGL_NOTICE, "Received in batch %c (part %d of about %d): %.*s\n", 'A' + b->batch, part, parts, n, s);
+		s += n;
+	}
 }
 
 int ermes_create(const char *kanal, int channel, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double polarity, const ermes_network_t *net, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback)

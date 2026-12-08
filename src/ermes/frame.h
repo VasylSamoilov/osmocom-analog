@@ -177,8 +177,9 @@ const char *ermes_ssi_str(const ermes_ssi_t *ssi);
 /* "message number 3, alpha "Hello", not urgent, alert type 0" */
 const char *ermes_page_str(const ermes_page_t *page);
 
-/* Message data words of one message at most: 1023 alphanumeric characters (7 bits) and EOM */
-#define ERMES_MAX_MSG_WORDS	400
+/* Message data words of one message at most: 65 535 bits of transparent data and its closing 1 bit
+ * (more than 9 000 alphanumeric characters and EOM, or 16 000 numeric ones; ETS 300 133-2 §4.2) */
+#define ERMES_MAX_MSG_WORDS	((65535 + 1 + ERMES_INFO_BITS - 1) / ERMES_INFO_BITS)
 
 /* The rest of a message that did not fit in its batch: its codewords, the closing message
  * delimiter included, sent first in the next batches of the channel, immediately after their

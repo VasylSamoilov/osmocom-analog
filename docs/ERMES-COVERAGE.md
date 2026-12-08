@@ -65,7 +65,7 @@ Checked: the checker rule(s) and the scenarios (`src/test/ermes_sched/*.scn`) th
 
 | Feature / rule | Clause, page | Status | Where / why | Checked |
 |---|---|---|---|---|
-| Tone-only, numeric (Table B.1), alphanumeric (Table B.3) | §4.2.1-4.2.3 p.11-12 | S-enc, S-dec | 1023 bytes a message (also the whole of a long message), run on over the batches | plain_pages (codewords, capacity); long_receivers (too long refused) |
+| Tone-only, numeric (Table B.1), alphanumeric (Table B.3) | §4.2.1-4.2.3 p.11-12 | S-enc, S-dec | the network's maximum, default the system's (9000 alphanumeric, 16000 numeric, -2 §4.2.2-4.2.3; `--max-alpha`, `--max-numeric`), also the whole of a long message, run on over the batches; sent and decoded whole at the maxima file to file (2026-12-08) | plain_pages (codewords, capacity); long_receivers (too long refused) |
 | Transparent data | §4.2.4 p.13 | S-enc, S-dec | type `transparent`, bits or 0x hex, one message (run on; no long message: §10.4 does not place the closing 1 bit in a first or intermediate submessage) | options (queued; transparent2 and bad data REFUSED) |
 | Calls above the subscription, too long for the receiver | §4.2 p.11-12 | S-enc | book `type=`, `maxlen=` | not checked (no scenario yet) |
 | One counter 1..31 per RIC; dummy 00000 | §4.3.1.3 p.18 | S-enc | numbering always on | NUM, TEXT-NUM0 |

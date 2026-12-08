@@ -4,7 +4,8 @@
 /* The message FIFO of a transmitter: the command lines written to a named
  * pipe, or read from a file instead (--fifo-file, batch runs on IQ files). */
 
-#define MSG_FIFO_BUFFER	4352
+#define MSG_FIFO_BUFFER	(66 * 1024)	/* a line: an ERMES message of 9000 characters (as <0xNN>
+					 * codes too) or 65535 bits as hex, and its fields */
 
 typedef struct msg_fifo {
 	const char	*fifo_path;	/* named pipe made (NULL when a file is read) */

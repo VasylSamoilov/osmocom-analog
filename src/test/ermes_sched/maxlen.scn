@@ -1,0 +1,14 @@
+# The system's maximum message length (-2 §4.2.2-4.2.3 p.12: "9 000 alphanumeric characters",
+# "16 000 numeric characters"; -4 §10.4 p.33: the link counter's 16 bits): 9000 characters run on
+# over the batches (§10.5), 16000 digits, a long message of 9000 characters in submessages of 1023 to
+# a receiver with long=1, with a short page between; 9001 characters refused.
+# Rules: REST RUNON-LAST CAPACITY IA-PER-MSG NUM SUB SUB-SPACING DONE
+start-slot 0 0 0
+channel 1
+book 0x000202 long=1
+run 900
+@0 0x000101,alpha,,<<9000>>
+@0 0x000303,numeric,,<<16000>>
+@0 0x000202,alpha,submessage=1023,<<9000>>
+@2 0x000505,alpha,,short page while they run
+@0! 0x000404,alpha,,<<9001>>
