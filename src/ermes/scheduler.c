@@ -602,7 +602,8 @@ static int group_try_start(ermes_t *ermes, ermes_msg_t *m, const uint32_t *reser
 			off = (ermes_address_batch(g->member[i]) - ermes_channel_batch(e->channel, e->slot) + ERMES_BATCHES)
 			      % ERMES_BATCHES;
 			cycle = e->cycle + (e->ssn + (e->slot + off) / ERMES_BATCHES) / ERMES_SUBSEQUENCES;
-			busy[i] = !ermes_book_active_cycle(g->member[i], -1, cycle % ERMES_CYCLES);
+			busy[i] = !ermes_book_active(g->member[i], -1, cycle % ERMES_CYCLES,
+						     (e->ssn + (e->slot + off) / ERMES_BATCHES) % ERMES_SUBSEQUENCES);
 		}
 		nfree += !busy[i];
 	}
@@ -752,8 +753,10 @@ double ermes_long_gap_max(uint32_t local_address, int opid)
 {
 	int c, last = -1, gap = 0;
 
+	/* by cycles only, as the clause says: the SM (§11.3) leaves at least one subsequence in every
+	 * active cycle (book sm= 00000 is refused), so a next chance always falls in the next one */
 	for (c = 0; c < 2 * ERMES_CYCLES; c++) {
-		if (!ermes_book_active_cycle(local_address, opid, c % ERMES_CYCLES))
+		if (!ermes_book_active(local_address, opid, c % ERMES_CYCLES, -1))
 			continue;
 		if (last >= 0 && c - last > gap)
 			gap = c - last;
@@ -782,7 +785,7 @@ static uint64_t long_next_chance(const ermes_msg_t *m, uint64_t b)
 		int cycle = (n / (ERMES_BATCHES * ERMES_SUBSEQUENCES)) % ERMES_CYCLES;
 		int ssn = (n / ERMES_BATCHES) % ERMES_SUBSEQUENCES;
 
-		if (ermes_book_active_cycle(m->page.local_address, ERMES_PAGE_OPID(&m->page), cycle)
+		if (ermes_book_active(m->page.local_address, ERMES_PAGE_OPID(&m->page), cycle, ssn)
 		 && (m->cycle < 0 || m->cycle == cycle) && (m->ssn < 0 || m->ssn == ssn))
 			break;
 	}
@@ -879,8 +882,9 @@ static int msg_eligible(const ermes_msg_t *m, const ermes_t *ermes, const ermes_
 	/* only on a channel whose frequency subset has the receiver's FSN (§9.2) */
 	if (!fsn_on_channel(ermes, m->page.local_address, ERMES_PAGE_OPID(&m->page)))
 		return 0;
-	/* only in a cycle the receiver listens in (-4 §11.4: HNL at home, ENL abroad) */
-	if (!ermes_book_active_cycle(m->page.local_address, ERMES_PAGE_OPID(&m->page), t->cycle))
+	/* only in a cycle and subsequence the receiver listens in (-4 §11.4: HNL at home, ENL abroad;
+	 * §11.3: its SM) */
+	if (!ermes_book_active(m->page.local_address, ERMES_PAGE_OPID(&m->page), t->cycle, t->ssn))
 		return 0;
 	/* a member of a group call gets nothing else until the text has gone out on its channel -
 	 * except the next submessage of a long message under way to it (it goes on between the
@@ -987,7 +991,7 @@ static int long_last_chance_words(const ermes_t *ermes, int *ia)
 
 		if (!long_under_way(m) || ermes_address_batch(m->page.local_address) != ermes_channel_batch(ermes->channel, slot1)
 		 || !fsn_on_channel(ermes, m->page.local_address, ERMES_PAGE_OPID(&m->page))
-		 || !ermes_book_active_cycle(m->page.local_address, ERMES_PAGE_OPID(&m->page), cycle1)
+		 || !ermes_book_active(m->page.local_address, ERMES_PAGE_OPID(&m->page), cycle1, ssn1)
 		 || (m->cycle >= 0 && m->cycle != cycle1) || (m->ssn >= 0 && m->ssn != ssn1)
 		 || ermes_batch_time(long_next_chance(m, b1)) - m->long_last <= long_gap_max(m))
 			continue;
@@ -1086,7 +1090,7 @@ static int lastnum_fillers(ermes_t *ermes, const ermes_batch_time_t *t, double n
 		 * cancelled above: its pointer carries a number) */
 		if (ermes_address_batch(s->local_address) != t->batch
 		 || !fsn_on_channel(ermes, s->local_address, s->opid)
-		 || !ermes_book_active_cycle(s->local_address, s->opid, t->cycle))
+		 || !ermes_book_active(s->local_address, s->opid, t->cycle, t->ssn))
 			continue;
 		if (!s->lastnum_pending)
 			s->lastnum_pending = net_now;
@@ -1121,6 +1125,7 @@ static int group_rest_room(const ermes_t *ermes, const ermes_page_t *pages, cons
 	uint64_t b1 = ermes->batch_abs + 1;
 	int slot1 = (ermes->slot + 1) % ERMES_BATCHES, type1 = ermes_channel_batch(ermes->channel, slot1);
 	int cycle1 = (b1 / (ERMES_BATCHES * ERMES_SUBSEQUENCES)) % ERMES_CYCLES;
+	int ssn1 = (b1 / ERMES_BATCHES) % ERMES_SUBSEQUENCES;
 	int c, i, j, ia = 0, words = 0, any = 0, lc_ia, ptrs_now;
 
 	/* only the entries due in the next batch (user, 2026-11-28), not the whole call ahead: the
@@ -1169,7 +1174,7 @@ static int group_rest_room(const ermes_t *ermes, const ermes_page_t *pages, cons
 			 * the next batch (seed 1062: a rest of 226 codewords ran on into it and the text
 			 * went at +16) */
 			if (!g->ia_at[i] && !ia_now && p->first_ia
-			 && !(ermes_address_batch(g->member[i]) == type1 && ermes_book_active_cycle(g->member[i], -1, cycle1)
+			 && !(ermes_address_batch(g->member[i]) == type1 && ermes_book_active(g->member[i], -1, cycle1, ssn1)
 			      && !member_busy(g->member[i], s->seq))) {
 				int off = (ermes_address_batch(g->member[i]) - type1 + ERMES_BATCHES) % ERMES_BATCHES;
 
@@ -1182,7 +1187,7 @@ static int group_rest_room(const ermes_t *ermes, const ermes_page_t *pages, cons
 			if (g->ia_at[i] || ia_now) {
 				any = 1;
 				words += 3;	/* its pointer: header and delimiter (ermes_message_words) */
-			} else if (ermes_address_batch(g->member[i]) == type1 && ermes_book_active_cycle(g->member[i], -1, cycle1)
+			} else if (ermes_address_batch(g->member[i]) == type1 && ermes_book_active(g->member[i], -1, cycle1, ssn1)
 				 && !member_busy(g->member[i], s->seq)) {
 				any = 1;
 				ia++;
@@ -1252,7 +1257,7 @@ static int group_pages(ermes_t *ermes, const ermes_batch_time_t *t, ermes_msg_t 
 				 * then the text can still begin by +15 after the channel's first initial
 				 * address; otherwise it is dropped (best effort, no other try) */
 				if (ermes_address_batch(g->member[i]) != t->batch
-				 || !ermes_book_active_cycle(g->member[i], -1, t->cycle)
+				 || !ermes_book_active(g->member[i], -1, t->cycle, t->ssn)
 				 || member_busy(g->member[i], s->seq)) {
 					off = (ermes_address_batch(g->member[i]) - t->batch + ERMES_BATCHES) % ERMES_BATCHES;
 					if (!off)

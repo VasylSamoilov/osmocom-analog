@@ -56,6 +56,8 @@ RULES = {
                    "cycle to the start of the next (HNL/ENL) plus one minute",
     "HNL": "STD -4 §11.4 p.36 Table 19: initial addresses only in the receiver's active cycles (the HNL (home) / "
            "ENL (visitor, EB 1) LSBs of the cycle number and of the initial address match; defaults 000, 010)",
+    "SM": "STD -4 §11.3 p.35: initial addresses only in the subsequences of the receiver's subsequence mask "
+          "(book sm= at home, esm= a visitor, EB 1; MSB = subsequence 4; default 11111)",
     "FSN": "STD -4 §9.2 p.29-30 Fig.18: a receiver's messages only on a channel whose FSI subset has its FSN",
     # --- OBS ---
     "MSG-ASC": "OBS NEC PA3E6-1A 2026-11-27 (docs/ERMES.md 'Order of messages in a batch'): messages in ascending "
@@ -194,7 +196,8 @@ def cycle_gap_max(ia, n):
     return max(b - a for a, b in zip(act, act[1:]))
 
 
-BOOK_DEFAULT = {"number": 0, "hnl": -1, "enl": -1, "fsn": -1, "lastnum": 0, "numbering": 1, "edition": 1}
+BOOK_DEFAULT = {"number": 0, "hnl": -1, "enl": -1, "sm": 0b11111, "esm": 0b11111, "fsn": -1, "lastnum": 0,
+                "numbering": 1, "edition": 1}
 
 
 class Scenario:
@@ -227,6 +230,8 @@ class Scenario:
                         k, v = t.split("=", 1)
                         if k in ("number", "hnl", "enl", "fsn", "lastnum", "numbering", "edition"):
                             e[k] = int(v)
+                        elif k in ("sm", "esm"):
+                            e[k] = int(v, 2)
                 elif w[0] == "opt":
                     for t in w[1:]:
                         k, v = t.split("=", 1)
@@ -247,6 +252,11 @@ class Scenario:
         if ext:
             return 2 if e["enl"] < 0 else e["enl"]
         return 0 if e["hnl"] < 0 else e["hnl"]
+
+    def sm_ok(self, la, ext, ssn):
+        """-4 §11.3 p.35: bit n of the SM = subsequence n"""
+        e = self.entry(la)
+        return bool((e["esm" if ext else "sm"] >> ssn) & 1)
 
     def fsn_ok(self, la, ch):
         fsn = self.entry(la)["fsn"]
@@ -403,11 +413,13 @@ def check(sc, lines, allow_refused=False):
                 v("IA-DESC", b, ch, f"initial addresses {[hex(x) for x in ias]}")
             for x in bt["ia"]:
                 la = int(x["la"], 16)
-                c("IA-TYPE", "HNL", "FSN")
+                c("IA-TYPE", "HNL", "SM", "FSN")
                 if (la & 0xF) != ord(bt["bt"]) - ord("A") or int(x["ia"], 16) != la >> 4:
                     v("IA-TYPE", b, ch, f"{x['la']} in batch {bt['bt']}")
                 if not active_cycle(la >> 4, sc.level(la, la_ext.get(la, 0)), bt["cycle"]):
                     v("HNL", b, ch, f"{x['la']} initially addressed in cycle {bt['cycle']}")
+                if not sc.sm_ok(la, la_ext.get(la, 0), bt["ssn"]):
+                    v("SM", b, ch, f"{x['la']} initially addressed in subsequence {bt['ssn']}")
                 if not sc.fsn_ok(la, ch):
                     v("FSN", b, ch, f"{x['la']} on channel {ch}")
             newm = [m for m in bt["msgs"] if m["kind"] != "rest"]
@@ -859,7 +871,8 @@ def check(sc, lines, allow_refused=False):
         la = int(q["la"], 16)
         return not ((la & 0xF) != ord(bt["bt"]) - ord("A") or q["at_b"] > b
                     or (q["cycle"] >= 0 and q["cycle"] != bt["cycle"]) or (q["ssn"] >= 0 and q["ssn"] != bt["ssn"])
-                    or not active_cycle(la >> 4, sc.level(la, q["ext"]), bt["cycle"]) or not sc.fsn_ok(la, ch)
+                    or not active_cycle(la >> 4, sc.level(la, q["ext"]), bt["cycle"])
+                    or not sc.sm_ok(la, q["ext"], bt["ssn"]) or not sc.fsn_ok(la, ch)
                     # (a member's call holds it, but not the next submessage of a long message
                     # begun before the call: as MEMBER-EXCL)
                     or any(f <= b <= t and not (q["kind"] == "long" and long_started.get(q["id"], b) < f)
@@ -887,6 +900,7 @@ def check(sc, lines, allow_refused=False):
     def q_chance(q, x):
         qla = int(q["la"], 16)
         return (active_cycle(qla >> 4, sc.level(qla, q["ext"]), (x // 80) % 60)
+                and sc.sm_ok(qla, q["ext"], (x // 16) % 5)
                 and (q["cycle"] < 0 or (x // 80) % 60 == q["cycle"])
                 and (q["ssn"] < 0 or (x // 16) % 5 == q["ssn"]))
 

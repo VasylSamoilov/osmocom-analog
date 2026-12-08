@@ -57,7 +57,7 @@ Checked: the checker rule(s) and the scenarios (`src/test/ermes_sched/*.scn`) th
 | Continuation into the next subsequence; a gap of a subsequence or more must use §10.4 | §10.6 p.34 | S-enc | a rest always continues in the next slot | REST (the next slot, never a gap); runon crosses slot 15 -> slot 0 |
 | Search termination 12 s / PA change | §10.8.1 p.34, §10.8.2 p.35 | S-dec (12 s) | | IA-PER-MSG / PTR-AFTER-IA / TEXT-15 use +15 |
 | Battery saving, batch level (high RIC) | §11.1 p.35 | S-enc | IA order | IA-DESC |
-| Subsequence mask SM | §11.3 p.35 | NS | all subsequences assumed active | - |
+| Subsequence mask SM | §11.3 p.35 | S-enc | book `sm=` (home) / `esm=` (visitor), default 11111; every initial address; `ssn=` outside it refused | SM (every IA); sm (pages, visitor, group stage 1, long submessages, ssn= refused) |
 | HNL/ENL active cycles (Table 19; defaults 000/010) | §11.4 p.36 | S-enc | book `hnl=`/`enl=` | HNL (every IA, stage 1 and fillers included); hour_wrap (HNL 2, 5; ENL 1), options (ENL default 2), long_interleaved, mixed_load |
 | Cycles within ±2 ms of UTC | §12.4 p.37 | S-enc | `--utc-relock` off by default | N/A for the harness (no clock) |
 

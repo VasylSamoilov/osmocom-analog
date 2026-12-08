@@ -35,6 +35,11 @@ typedef struct ermes_subscriber {
 					 * receiver listens only in cycles whose number ends in the
 					 * last HNL (home) / ENL (abroad) bits of its initial address;
 					 * -1 = the default, HNL 0 (all cycles), ENL 2 (every 4th) */
+	int		sm, esm;	/* battery saving at cycle level (-4 §11.3 p.35): the
+					 * subsequences it listens in, bit n = subsequence n (MSB =
+					 * 4), in the home network (sm, with HNL) / outside it (esm,
+					 * with ENL; Table 14 AIN 1000 / 0111); -1 = the default
+					 * 11111 (all) */
 	int		fsn;		/* frequency subset number 0..15 (§9.2), -1 = not known: the
 					 * page goes on the first channel that has room for it */
 	int		lastnum;	/* subscribed to the automatic retransmission of the last
@@ -109,8 +114,10 @@ void ermes_book_exit(void);
 
 /* FIFO type "book": "number=5 fsn=8" set for one receiver, saved; empty: the entry is logged */
 int ermes_book_set(uint32_t local_address, const char *settings);
-/* 1 if the receiver (local address, home operator -1 = ours) listens in this cycle (-4 §11.4) */
-int ermes_book_active_cycle(uint32_t local_address, int opid, int cycle);
+/* 1 if the receiver (local address, home operator -1 = ours) may be initially addressed in this
+ * cycle (its HNL/ENL, -4 §11.4) and subsequence (its SM, §11.3); cycle or ssn -1: any (that level
+ * not checked) */
+int ermes_book_active(uint32_t local_address, int opid, int cycle, int ssn);
 /* "0x318E40" or "0x318E40 opid 2-1-3": for logs */
 const char *ermes_book_name(uint32_t local_address, int opid);
 

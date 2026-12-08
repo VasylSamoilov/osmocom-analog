@@ -260,7 +260,8 @@ void print_help(const char *arg0)
 	printf("        number=1..31: the last message number, kept across runs (a receiver\n");
 	printf("        reports missing messages when the numbers start again); fsn=0..15: the\n");
 	printf("        receiver's frequency subset number (see --fsi; with several channels a\n");
-	printf("        receiver without it is refused); hnl/enl=0..5; lastnum=1;\n");
+	printf("        receiver without it is refused); hnl/enl=0..5; sm/esm=10101 (its\n");
+	printf("        subsequences, 4 first; default 11111); lastnum=1;\n");
 	printf("        the profile: type=tone|numeric|alpha|transparent maxlen= alert= priority=\n");
 	printf("        priorities= umi= charsets= edition=1|2 (the edition of ETS 300 133-4 the\n");
 	printf("        receiver is built to: alpha2/numeric2 only to edition=2; default 1, also\n");

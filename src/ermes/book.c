@@ -81,6 +81,8 @@ static ermes_subscriber_t *add(uint32_t local_address, int opid)
 	book[book_count].fsn = -1;
 	book[book_count].hnl = -1;
 	book[book_count].enl = -1;
+	book[book_count].sm = -1;
+	book[book_count].esm = -1;
 	profile_init(&book[book_count]);
 	return &book[book_count++];
 }
@@ -221,19 +223,41 @@ static int set(ermes_subscriber_t *s, const char *key, const char *val)
 			s->enl = v;
 		return 0;
 	}
+	if (!strcasecmp(key, "sm") || !strcasecmp(key, "esm")) {
+		/* five binary digits, subsequence 4 first (§11.3: "The MSB of SM corresponds to
+		 * subsequence number 4"); 00000 would never be addressed: refused */
+		if (strlen(val) != ERMES_SM_BITS || strspn(val, "01") != ERMES_SM_BITS)
+			return -1;
+		v = strtol(val, NULL, 2);
+		if (!v)
+			return -1;
+		if (!strcasecmp(key, "sm"))
+			s->sm = v;
+		else
+			s->esm = v;
+		return 0;
+	}
 	return -1;
 }
 
-int ermes_book_active_cycle(uint32_t local_address, int opid, int cycle)
+int ermes_book_active(uint32_t local_address, int opid, int cycle, int ssn)
 {
 	ermes_subscriber_t *s = ermes_book_find(local_address, opid, 0);
-	int level, mask;
+	int level, mask, sm;
 
-	/* ours: HNL, default 0; a visitor: ENL, default 2 (Table 19) */
-	if (opid < 0)
+	/* ours: HNL, default 0, and SM; a visitor: ENL, default 2 (Table 19), and the SM outside the
+	 * home network; SM default 11111 (§11.3) */
+	if (opid < 0) {
 		level = (s && s->hnl >= 0) ? s->hnl : 0;
-	else
+		sm = (s && s->sm >= 0) ? s->sm : ERMES_SM_DEFAULT;
+	} else {
 		level = (s && s->enl >= 0) ? s->enl : 2;
+		sm = (s && s->esm >= 0) ? s->esm : ERMES_SM_DEFAULT;
+	}
+	if (ssn >= 0 && !((sm >> ssn) & 1))
+		return 0;
+	if (cycle < 0)
+		return 1;
 	mask = (1 << level) - 1;
 	return (cycle & mask) == (int)((local_address >> ERMES_BATCH_BITS) & mask);
 }
@@ -270,17 +294,18 @@ int ermes_book_set(uint32_t local_address, const char *settings)
 		copy.local_address = local_address;
 		copy.fsn = -1;
 		copy.hnl = copy.enl = -1;
+		copy.sm = copy.esm = -1;
 		profile_init(&copy);
 	}
 	for (tok = strtok_r(buf, " \t\r\n", &save); tok; tok = strtok_r(NULL, " \t\r\n", &save)) {
 		eq = strchr(tok, '=');
 		if (!eq) {
-			LOGP(DERMES, LOGL_ERROR, "Book setting \"%s\" is not key=value (number, fsn, hnl, enl, lastnum, type, maxlen, alert, priority, priorities, umi, charsets, edition, long, numbering, opid).\n", tok);
+			LOGP(DERMES, LOGL_ERROR, "Book setting \"%s\" is not key=value (number, fsn, hnl, enl, sm, esm, lastnum, type, maxlen, alert, priority, priorities, umi, charsets, edition, long, numbering, opid).\n", tok);
 			return -1;
 		}
 		*eq = '\0';
 		if (set(&copy, tok, eq + 1) < 0) {
-			LOGP(DERMES, LOGL_ERROR, "Bad book setting %s=%s (number 0..31, fsn 0..15, hnl/enl 0..5, lastnum 0..1, type tone|numeric|alpha|transparent, maxlen 1..65535, alert 0..7, priority 1..3, priorities e.g. 23, umi 0..1, charsets e.g. 5 or 1,5, edition 1..2, long 0..1, numbering 0..1).\n", tok, eq + 1);
+			LOGP(DERMES, LOGL_ERROR, "Bad book setting %s=%s (number 0..31, fsn 0..15, hnl/enl 0..5, sm/esm 5 binary digits not 00000, lastnum 0..1, type tone|numeric|alpha|transparent, maxlen 1..65535, alert 0..7, priority 1..3, priorities e.g. 23, umi 0..1, charsets e.g. 5 or 1,5, edition 1..2, long 0..1, numbering 0..1).\n", tok, eq + 1);
 			return -1;
 		}
 	}
@@ -319,6 +344,7 @@ static void parse_line(char *line, const char *file, int lineno)
 	copy.opid = -1;
 	copy.fsn = -1;
 	copy.hnl = copy.enl = -1;
+	copy.sm = copy.esm = -1;
 	profile_init(&copy);
 	while ((tok = strtok_r(NULL, " \t\r\n", &save))) {
 		val = strchr(tok, '=');
@@ -558,6 +584,12 @@ static int book_text(char **text, size_t *len)
 			fprintf(fp, " hnl=%d", book[i].hnl);
 		if (book[i].enl >= 0)
 			fprintf(fp, " enl=%d", book[i].enl);
+		if (book[i].sm >= 0)
+			fprintf(fp, " sm=%d%d%d%d%d", (book[i].sm >> 4) & 1, (book[i].sm >> 3) & 1,
+				(book[i].sm >> 2) & 1, (book[i].sm >> 1) & 1, book[i].sm & 1);
+		if (book[i].esm >= 0)
+			fprintf(fp, " esm=%d%d%d%d%d", (book[i].esm >> 4) & 1, (book[i].esm >> 3) & 1,
+				(book[i].esm >> 2) & 1, (book[i].esm >> 1) & 1, book[i].esm & 1);
 		if (book[i].lastnum)
 			fprintf(fp, " lastnum=1");
 		if (book[i].type >= 0)

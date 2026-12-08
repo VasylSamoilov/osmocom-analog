@@ -1,0 +1,25 @@
+# Subsequence masks (-4 §11.3 p.35: "The active subsequences for a particular pager shall be set by
+# the subsequence mask SM (5 bits) stored in the pager"; MSB = subsequence 4; default 11111): book
+# sm= at home, esm= for a visitor (EB 1, with ENL; Table 14 AIN 1000 / 0111). Pages queued in
+# subsequence 0 wait for the receiver's subsequence; a group call's member is initially addressed
+# only in its subsequence too; a long message's submessages each in one; ssn= outside the mask
+# refused; a receiver without sm= in every subsequence.
+# Rules: SM HNL NUM SUB-SPACING DONE
+start-slot 0 0 0
+channel 1
+book 0x000101 sm=00100
+book 0x000201 sm=10000
+book 0x044441 opid=2-1-3 enl=0 esm=01000
+book 0x000302 sm=00010
+book 0x000303 sm=00010
+book 0x000404 sm=00001 long=1
+run 800
+@0 0x000101,alpha,,only in subsequence 2
+@0 0x000201,alpha,,only in subsequence 4
+@0 0x000201,alpha,,again only in subsequence 4
+@0 0x044441,alpha,opid=2-1-3,visitor only in subsequence 3
+@0 0x000501,alpha,,no sm in the book: any subsequence
+@0! 0x000101,alpha,ssn=3,ssn= outside the mask: refused
+@0 0x000101,alpha,ssn=2,ssn= inside the mask
+@2 tempgroup:0x000302 0x000303,alpha,,group call to members of subsequence 1
+@0 0x000404,alpha,submessage=10,a long message to a receiver of subsequence 0: each part initially addressed in subsequence 0 only

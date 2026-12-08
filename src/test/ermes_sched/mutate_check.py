@@ -239,6 +239,14 @@ def inactive_cycle(t):
 
 
 mut("hour_wrap", "HNL", inactive_cycle)
+
+
+def inactive_subsequence(t):
+    bt = next(b for b in batches(t) if any(x["la"] == "0x000101" for x in b["ia"]))
+    bt["ssn"] = 1
+
+
+mut("sm", "SM", inactive_subsequence)
 # (the checker is told channel 9 carries FSN 8-15: the receivers of FSN 0-7 it carried are wrong there)
 mut("group_two_channels", "FSN", lambda t: None, lambda s: s.replace("channel 9 fsi=28", "channel 9 fsi=29"))
 mut("group_overlap", "PAD", lambda t: next(b for b in batches(t) if b["pad"]).update(pad=0, apt=5))
