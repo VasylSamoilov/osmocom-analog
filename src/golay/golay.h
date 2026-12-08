@@ -53,7 +53,11 @@ enum rx_state {
 
 #define GSC_NBS_LOCK_BITS	80	/* bits the pattern locks on */
 #define GSC_NBS_FIT_SYMBOLS	240	/* AFC fit on the pattern's last symbols (of AFC_HIST) */
-#define GSC_NBS_LOCK_MISSES	10	/* bits off the pattern allowed in them: 2 bit errors */
+/* bits off the pattern allowed in them. Measured 2026-12-08, the fewest in
+ * any 0.5 s: noise (360 s) 36, coded GSC traffic 49; NBS 4.6 kHz off (the
+ * hunting filter cuts it until the AFC follows) 18..22 at 7 dB, on
+ * frequency 10 at once (was 10: 2 bit errors) */
+#define GSC_NBS_LOCK_MISSES	24
 #define GSC_NBS_END_BITS	10	/* consecutive bits off the pattern that end it */
 #define GSC_NBS_HANDOVER	(GSC_NBS_END_BITS + 7) /* last bits passed to the address search */
 #define GSC_NBS_ADDRESS_SCAN	48	/* bit offsets searched for the first address */
