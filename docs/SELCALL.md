@@ -40,9 +40,8 @@ reports sequences of n or more (internal loopback of 2, 3, 6, 7, 12 and
 
 ## PTT-ID (ANI)
 
-`--ani <ID>` sends the caller's own ID when the caller's transmission (the
-speech after a call) begins, ends, or both (`--ani-at begin | end | both`,
-default begin: the program's choice). Motorola MaxTrac (RSS 4 features,
+`--ani <ID>` sends the caller's own ID when the caller hangs up, before
+the transmitter goes off (the trailing ANI). Motorola MaxTrac (RSS 4 features,
 pp. 50-52): "The ID of the radio can be transmitted at the beginning of
 the transmission, at the end of a transmission, or at both times"; DTMF ID
 one to eight digits; "Pretime is the delay between the time that the
@@ -54,20 +53,20 @@ the length of the R burst"); "Leading ANI ... sent whenever the PTT is
 pressed, after the specified Lead In Delay"; "Trailing ANI ... sent after
 release of the PTT ... There is no Lead In Delay for trailing ANI".
 
-- `-Y dtmf`: the ID as DTMF; at the beginning 0.5 s after the call
-  (MaxTrac's pretime), at the end when the caller hangs up, at once.
+- `-Y dtmf`: the ID as DTMF, when the caller hangs up, at once.
 - A tone set (`-Y zvei1`, `ccir1`, `modat` (Motorola's 7-tone ANI set) ...):
-  the ID in the set's tones, a call's length; at the beginning after the
-  0.3 s lead-in this program puts before every call, at the end at once.
+  the ID in the set's tones, a call's length, when the caller hangs up.
 
-    selcall -k 101 -Y ccir1 --ani 67890 --ani-at both 12345
-    selcall -k 101 -Y dtmf --ani 5678 --ani-at end 1234
+    selcall -k 101 -Y ccir1 --ani 67890 12345
+    selcall -k 101 -Y dtmf --ani 5678 1234
 
-No document read says in which order a radio sends a selective call and its
-PTT-ID when both open one transmission (the radios send the call and the
-ID on separate key-ups): here the call comes first, the ID when the speech
-begins. A DTMF receiver with MaxTrac's 2.5 s reset duration reads a call
-and the ID 0.5 s after it as one string ('12345678'). Not with the other
+No leading ID: every transmission of this program begins with a selective
+call, and in both documents the leading PTT-ID belongs to the operator's
+own voice transmissions ("whenever the PTT is pressed"), while the
+selective call is its own message (MaxTrac's Call Alert with acknowledge
+and retries). No document gives an order for a call and a PTT-ID in one
+transmission; sent after the call, a DTMF receiver with MaxTrac's 2.5 s
+reset read both as one string ('12345678'). Not with the other
 formats (two-tone, BOS, maritime, 5/6-tone paging): no PTT-ID is
 documented for them (MaxTrac's Quik-Call II has none; its MDC-1200 and STAR
 IDs are data). The Tait "ANI Beep" (tone 6 of the set, 500 ms) is not
@@ -832,12 +831,17 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
 - PTT-ID (test_selcall_tone): a call, 0.3 s, the ID (zvei1, ccir1, modat,
   eia) read as two calls at 20 and 10 dB.
 - PTT-ID: dialed on the console, talked 2..7 s, hung up ('h'), sent to IQ,
-  received: ccir1 '12345' with `--ani 67890 --ani-at both`: '12345',
-  '67890', '67890'; modat '1234567' with `--ani 6988103`: both read;
-  zvei1 `--ani-at end`: '12345', then '67890', which opens `--address
-  67890`; dtmf `--ani 5678 --ani-at end`: '1234', '5678' (opens `--address
-  5678`); `--ani-at both` with 6 s of speech: '12345678' (call and leading
-  ID within the 2.5 s reset), '5678'; with 3 s: one string '123456785678'.
+  received (while the ID was also sent after the call, until it was
+  dropped): ccir1 '12345' with the ID at both ends: '12345', '67890',
+  '67890'; zvei1 at the end: '12345', then '67890', which opens `--address
+  67890`; dtmf `--ani 5678` at the end: '1234', '5678' (opens `--address
+  5678`); dtmf with the ID after the call too, 6 s of speech: '12345678'
+  (call and ID within the 2.5 s reset), '5678'; with 3 s: one string
+  '123456785678' - the reason the ID after the call was dropped. Now
+  (trailing ID only): dtmf '1234' with `--ani 5678`, 6 s talk: '1234',
+  '5678'; hung up 2 s after the call: '12345678' (within MaxTrac's 2.5 s
+  reset, as such a decoder would read it too); ccir1 '12345' with `--ani
+  67890`, 3 s: '12345', '67890'.
   Readings without `-Y` and two-tone counts unchanged.
 - DTMF: internal loopback of all 16 keys read. Offline (libdtmf with these
   settings, MaxTrac timing, 5 x 16 keys): at the TX level all read down to

@@ -51,8 +51,7 @@ static const struct tone_system *tone_sys = NULL;	/* -Y: one tone set for TX and
 static const struct twotone_format *tt_fmt = NULL;	/* -Y: or a two-tone format */
 static const char *tt_plan = NULL;			/* --code-plan */
 static int tt_diagonal = TWOTONE_DIAGONAL_PLAN;		/* --diagonal */
-static const char *ani = NULL;				/* --ani */
-static int ani_begin = 1, ani_end = 0;			/* --ani-at */
+static const char *ani = NULL;				/* --ani (trailing) */
 static int dtmf = 0;					/* -Y dtmf */
 static const struct tone_paging *paging = NULL;		/* -Y: or a 5/6-tone paging framing */
 static int paging_preamble = 0;				/* --preamble */
@@ -122,16 +121,12 @@ void print_help(const char *arg0)
 	printf("        or the series of Quick Call I (A, B, Z). Default: GE for ge99,\n");
 	printf("        REACH for reach-*, A for qc1, Z for subaudible, else B.\n");
 	printf("    --ani <ID>\n");
-	printf("        PTT-ID (ANI): the caller's own ID, sent when the caller's transmission\n");
-	printf("        (the speech after a call) begins and/or ends (--ani-at). With a tone\n");
-	printf("        set (-Y) its tones, as many as a call's (Tait T2000 'ANI Sequence');\n");
-	printf("        with -Y dtmf 1 to 8 DTMF digits (Motorola MaxTrac 'PTT-ID').\n");
-	printf("    --ani-at begin | end | both\n");
-	printf("        Where the ANI is sent: after the call, with the delay of a key-up\n");
-	printf("        (DTMF 0.5 s MaxTrac pretime; tone sets the 0.3 s lead-in), before the\n");
-	printf("        caller speaks; when the caller hangs up, before the transmitter goes\n");
-	printf("        off (no delay); or both (MaxTrac: 'beginning ... end ... or both';\n");
-	printf("        Tait: leading, trailing ANI). Default: begin.\n");
+	printf("        PTT-ID (ANI): the caller's own ID, sent when the caller hangs up,\n");
+	printf("        before the transmitter goes off (trailing ANI: Tait T2000, MaxTrac\n");
+	printf("        'end of a transmission'). With a tone set (-Y) its tones, as many as\n");
+	printf("        a call's (Tait 'ANI Sequence'); with -Y dtmf 1 to 8 DTMF digits\n");
+	printf("        (MaxTrac 'PTT-ID'). No leading ID: every transmission here begins\n");
+	printf("        with a call, a separate message (after it the ID would join it).\n");
 	printf("    --diagonal on | off\n");
 	printf("        Two-tone: a call whose block uses one tone group for both tones and\n");
 	printf("        whose last two digits are equal (the same tone twice) is sent with\n");
@@ -185,7 +180,6 @@ static void add_options(void)
 	option_add(0x108, "dtmf-min", 1);
 	option_add(0x109, "diagonal", 1);
 	option_add(0x10a, "ani", 1);
-	option_add(0x10b, "ani-at", 1);
 	option_add(0x10c, "dual-address", 0);
 }
 
@@ -293,14 +287,6 @@ static int handle_options(int short_option, int argi, char **argv)
 		break;
 	case 0x10c:
 		paging_dual = 1;
-		break;
-	case 0x10b:
-		ani_begin = !strcasecmp(argv[argi], "begin") || !strcasecmp(argv[argi], "both");
-		ani_end = !strcasecmp(argv[argi], "end") || !strcasecmp(argv[argi], "both");
-		if (!ani_begin && !ani_end) {
-			fprintf(stderr, "--ani-at: begin, end or both.\n");
-			return -EINVAL;
-		}
 		break;
 	case 0x107:
 		call_digits = atoi(argv[argi]);
@@ -604,7 +590,7 @@ int main(int argc, char *argv[])
 			printf("Invalid channel '%s', Use '-k list' to get a list of all channels.\n\n", k);
 			goto fail;
 		}
-		rc = selcall_create(k, f, dsp_device[i], use_sdr, dsp_samplerate, rx_gain, tx_gain, tx, rx, max_deviation, signal_deviation, plan, funktion, siren_f1, siren_f2, scan_from, scan_to, scan_single, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, loopback, tone_sys, tone_sys, paging, paging_preamble, paging_dual, tt_fmt, tt_plan, tt_diagonal, dtmf, m257, &squelch, ani, ani_begin, ani_end);
+		rc = selcall_create(k, f, dsp_device[i], use_sdr, dsp_samplerate, rx_gain, tx_gain, tx, rx, max_deviation, signal_deviation, plan, funktion, siren_f1, siren_f2, scan_from, scan_to, scan_single, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, loopback, tone_sys, tone_sys, paging, paging_preamble, paging_dual, tt_fmt, tt_plan, tt_diagonal, dtmf, m257, &squelch, ani);
 		if (rc < 0) {
 			fprintf(stderr, "Failed to create \"Sender\" instance. Quitting!\n");
 			goto fail;

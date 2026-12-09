@@ -629,29 +629,14 @@ static int add_ani(selcall_t *selcall, tone_seq_t *seq, int *index)
 	return 0;
 }
 
-/* the leading ANI: when the caller's transmission (the speech after the
- * call) begins, after the delay of a key-up (MaxTrac "Pretime" 0.5 s;
- * Tait "Leading ANI ... after the specified Lead In Delay"; for the tone
- * sets this program's lead-in) */
-int dsp_append_ani(selcall_t *selcall)
-{
-	tone_seq_t *seq = selcall->tx_seq;
-	int index = selcall->tx_seq_length;
-
-	if (!index)
-		return -EINVAL;
-	/* in place of the call's postamble */
-	if (seq[index - 1].phasestep1 == 0.0 && seq[index - 1].phasestep2 == 0.0)
-		index--;
-	add_tone(seq, &index, selcall, 0.0, 0.0, selcall->dtmf ? DTMF_PRETIME : TX_LEN_LEAD_IN);
-	if (add_ani(selcall, seq, &index) < 0)
-		return -EINVAL;
-	add_tone(seq, &index, selcall, 0.0, 0.0, TX_LEN_POSTAMBLE);
-	selcall->tx_seq_length = index;
-	return index;
-}
-
-/* the trailing ANI: when the caller hangs up, before the transmitter goes
+/* No leading ANI: every transmission of this program begins with a call,
+ * and a leading PTT-ID belongs to the operator's own voice transmissions
+ * (MaxTrac pp. 49-50 "PTT-ID ... Pretime"; Tait T2000 "Leading ANI ... sent
+ * whenever the PTT is pressed"); the selective call is its own message.
+ * After a call it would join the call on the receiver (MaxTrac's 2.5 s
+ * DTMF reset: call 1234 and ID 5678 read '12345678').
+ *
+ * the trailing ANI: when the caller hangs up, before the transmitter goes
  * off, without a delay (Tait: "sent after release of the PTT ... There is
  * no Lead In Delay for trailing ANI transmissions"; MaxTrac: "at the end
  * of a transmission") */
