@@ -107,7 +107,7 @@ int main(void)
 	/* a key again after a gap: two digits */
 	expect("'5' 45 ms twice, 20 ms apart, min 18", run("55", 45.0, 20.0, 1.0, 0.0, 20.0, 18.0), "55");
 	/* MaxTrac's timing (101.4 ms, 50.7 ms) */
-	expect("101.4 ms digits, 50.7 ms apart, min 25", run(keys, 101.4, 50.7, 1.0, 0.0, 20.0, 25.0), keys);
+	expect("101.4 ms digits, 50.7 ms apart, min 30", run(keys, 101.4, 50.7, 1.0, 0.0, 20.0, 30.0), keys);
 	/* a held key: one digit */
 	expect("'5' held 1 s, min 10", run("5", 1000.0, 0.0, 1.0, 0.0, 20.0, 10.0), "5");
 	/* limits: shorter than min, beyond the margin, the twist */

@@ -629,7 +629,7 @@ static double dtmf_reset(selcall_t *selcall)
 	return selcall->dtmf ? SELCALL_DTMF_RESET : SELCALL_DTMF_GAP_ANY;
 }
 
-void selcall_rx_dtmf(void *priv, char digit, dtmf_meas_t __attribute__((unused)) *meas)
+void selcall_rx_dtmf(void *priv, char digit)
 {
 	selcall_t *selcall = priv;
 

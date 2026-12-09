@@ -53,7 +53,7 @@
 
 static void rx_dtmfrx_digit(void *priv, char digit)
 {
-	selcall_rx_dtmf(priv, digit, NULL);
+	selcall_rx_dtmf(priv, digit);
 }
 
 /* Init transceiver instance. */
@@ -76,31 +76,20 @@ int dsp_init_sender(selcall_t *selcall, int samplerate, double max_deviation, do
 	/* DTMF: without -Y with the tone sets, with -Y dtmf alone; the level
 	 * window and frequency margin as jolly's (-30..+6 dB, 3 %: inside
 	 * ITU-T Q.24's operate 1.5..1.8 % and non-operate 3..3.5 %) */
-	if (selcall->rx && selcall->dtmf && selcall_dtmf_min_ms > 0.0) {
-		/* --dtmf-min (with -Y dtmf): fast encoders' 20..30 ms digits, the
-		 * short digits' detector (dtmfrx.c); the same level window,
-		 * margin and twist */
+	/* one detector (dtmfrx.c) in every mode: the shortest digit
+	 * SELCALL_DTMF_MIN_MS, or --dtmf-min for fast
+	 * encoders' 20..30 ms digits; twist up to 10 dB either way (ITU-T Q.24
+	 * Annex A Table A-1: the widest administration's figure, Australian
+	 * 10 dB: real encoder clips have the high tone 7.7..9.2 dB under the
+	 * low one) */
+	if (selcall->rx && (selcall->dtmf || (!selcall->rx_sys && !selcall->tt_fmt))) {
 		selcall->rx_dtmfrx = calloc(1, sizeof(*selcall->rx_dtmfrx));
 		if (!selcall->rx_dtmfrx) {
 			LOGP(DDSP, LOGL_ERROR, "No memory!\n");
 			rc = ENOMEM;
 			goto error;
 		}
-		dtmfrx_init(selcall->rx_dtmfrx, selcall_dtmf_min_ms, 10.0, -30.0, 6.0, DTMF_FREQ_MARGIN_PERCENT_DEFAULT, rx_dtmfrx_digit, selcall);
-	} else
-	if (selcall->rx && (selcall->dtmf || (!selcall->rx_sys && !selcall->tt_fmt))) {
-		if (dtmf_decode_init(&selcall->rx_dtmf, selcall, selcall_rx_dtmf, TONE_RATE, pow(10.0, 6.0 / 20.0), pow(10.0, -30.0 / 20.0), DTMF_FREQ_MARGIN_PERCENT_DEFAULT) < 0) {
-			LOGP(DDSP, LOGL_ERROR, "No memory!\n");
-			rc = ENOMEM;
-			goto error;
-		}
-		selcall->rx_dtmf_init = 1;
-		/* twist up to 10 dB either way (ITU-T Q.24 Annex A Table A-1: the
-		 * widest administration's figure, Australian 10 dB; libdtmf's 8):
-		 * radio paths tilt the tones (real encoder clips: the high tone
-		 * 7.7..9.2 dB under the low one) */
-		selcall->rx_dtmf.forward_twist = pow(10.0, 10.0 / 20.0);
-		selcall->rx_dtmf.reverse_twist = pow(10.0, 10.0 / 20.0);
+		dtmfrx_init(selcall->rx_dtmfrx, (selcall_dtmf_min_ms > 0.0) ? selcall_dtmf_min_ms : SELCALL_DTMF_MIN_MS, 10.0, -30.0, 6.0, SELCALL_DTMF_MARGIN, rx_dtmfrx_digit, selcall);
 	}
 	/* two-tone paging: without -Y with the tone sets, with a two-tone
 	 * format alone */
@@ -202,10 +191,6 @@ void dsp_cleanup_sender(selcall_t *selcall)
 	}
 	free(selcall->tt_rx);
 	selcall->tt_rx = NULL;
-	if (selcall->rx_dtmf_init) {
-		dtmf_decode_exit(&selcall->rx_dtmf);
-		selcall->rx_dtmf_init = 0;
-	}
 	free(selcall->rx_dtmfrx);
 	selcall->rx_dtmfrx = NULL;
 }
@@ -241,19 +226,6 @@ void sender_receive(sender_t *sender, sample_t *samples, int length, double rf_l
 		memcpy(down, samples, sizeof(down)); // copy, so audio will not be corrupted at loopback
 		count = samplerate_downsample(&selcall->sender.srstate, down, length);
 
-		if (selcall->rx_dtmf_init) {
-			sample_t d[count];
-
-			memcpy(d, down, sizeof(d));
-			dtmf_decode(&selcall->rx_dtmf, d, count);
-			if (!selcall->rx_num_det && !selcall->tt_rx)
-				selcall->rx_time += count;
-			/* a digit still held 0.25 s after it was read (a held key,
-			 * not an ID: those are 40..150 ms) */
-			if (selcall->rx_dtmf.detected && selcall->rx_dtmf_num && selcall->rx_time - selcall->rx_dtmf_last > (long)(0.25 * TONE_RATE))
-				selcall->rx_dtmf_long = 1;
-			selcall_rx_dtmf_flush(selcall, 0);
-		}
 		if (selcall->rx_dtmfrx) {
 			float d[count];
 
@@ -262,6 +234,10 @@ void sender_receive(sender_t *sender, sample_t *samples, int length, double rf_l
 			dtmfrx_process(selcall->rx_dtmfrx, d, count);
 			if (!selcall->rx_num_det && !selcall->tt_rx)
 				selcall->rx_time += count;
+			/* a digit still held 0.25 s after it was read (a held key,
+			 * not an ID: those are 40..150 ms) */
+			if (selcall->rx_dtmfrx->detected && selcall->rx_dtmf_num && selcall->rx_time - selcall->rx_dtmf_last > (long)(0.25 * TONE_RATE))
+				selcall->rx_dtmf_long = 1;
 			selcall_rx_dtmf_flush(selcall, 0);
 		}
 		if (selcall->rx_num_det || selcall->tt_rx) {

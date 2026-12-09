@@ -58,7 +58,7 @@ static int paging_preamble = 0;				/* --preamble */
 static int paging_dual = 0;				/* --dual-address */
 static int m257 = 0;					/* -Y m257 */
 static int call_digits = 0;				/* --digits: another call length */
-static double dtmf_min_ms = 0.0;			/* --dtmf-min: shortest DTMF digit (0 = libdtmf's 25 ms) */
+static double dtmf_min_ms = 0.0;			/* --dtmf-min: shortest DTMF digit (0 = SELCALL_DTMF_MIN_MS) */
 
 void print_help(const char *arg0)
 {
@@ -99,10 +99,10 @@ void print_help(const char *arg0)
 	printf("        a call is the 5-digit address, then 1 or 2 (first or second address,\n");
 	printf("        the X tone) if wanted.\n");
 	printf("    --dtmf-min <ms>\n");
-	printf("        With -Y dtmf: the shortest DTMF digit read (10..40 ms; default 25,\n");
-	printf("        ITU-T Q.24 asks 40), by a detector for short digits (13.75 ms window,\n");
-	printf("        length at half amplitude). Fast radio encoders send 20..30 ms digits\n");
-	printf("        (20 ms digits: 12); speech is read as digits more often when it is short.\n");
+	printf("        With -Y dtmf: the shortest DTMF digit read (10..40 ms; default 30;\n");
+	printf("        ITU-T Q.24 asks 40). Fast radio encoders send 20..30 ms digits: use\n");
+	printf("        25 or less for them (20 ms digits: 12); speech is read as digits more\n");
+	printf("        often when it is short.\n");
 	printf("    --digits <n>\n");
 	printf("        With a tone set (-Y): calls of n digits (2..%d) instead of the set's\n", TONE_MAX_DIGITS);
 	printf("        length (e.g. Swissphone pagers: 0..6 tones): dialed, and the shortest\n");

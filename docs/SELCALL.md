@@ -390,14 +390,15 @@ interval, each tone at the level of a selcall tone.
     selcall -k 101 -Y dtmf 1234
     selcall -k 101 -R -Y dtmf --address 1234
 
-The receiver is libdtmf's decoder (as the repeater `jolly`): -30..+6 dB
-level window, 3 % frequency margin (ITU-T Q.24: operate within 1.5..1.8 %,
+The receiver (src/selcall/dtmfrx.c, with and without `-Y`) has the level
+window and margin of the repeater `jolly`'s libdtmf: -30..+6 dB level
+window, 3 % frequency margin (ITU-T Q.24: operate within 1.5..1.8 %,
 not beyond 3..3.5 %), twist up to 10 dB either way (Q.24 Annex A: the
 widest administration's figure, Australian; libdtmf's own is 8 dB: real
 radio encoder clips have the high tone 7.7..9.2 dB under the low one).
-`--dtmf-min <ms>` (with `-Y dtmf`, 10..40) reads digits of that length,
-for fast encoders (20..50 ms digits 5..20 ms apart), with a detector for
-short digits (src/selcall/dtmfrx.c) instead of libdtmf: every 1 ms the
+It reads digits of 30 ms and longer; `--dtmf-min <ms>` (with `-Y dtmf`,
+10..40) sets that length, 25 or less for fast encoders (20..50 ms digits
+5..20 ms apart). Every 1 ms the
 last 13.75 ms are correlated with the eight tones (a rectangular window:
 72.7 Hz bins, the closest tones 73 Hz apart fall on each other's zero); a
 key is a step whose best tone of each group stands 6 dB above the others
@@ -629,10 +630,24 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   new detector: 25 ms 244 / 300 (a fire channel's 'D' tones: 0 / 15, at
   18 ms 13 / 17), 18 ms 419 / 434, 10 ms 1238 / 706 (a siren tape 79 / 1, the
   coast station tape 26 / 1). `-Y dtmf` without `--dtmf-min` and the
-  receiver without `-Y` are libdtmf as before. The 10 dB twist on all 44 real
+  receiver without `-Y` were libdtmf then. The 10 dB twist on all 44 real
   recordings without `-Y`: no new digit from speech; Herkimer's '1011' now
   '10116' (a fifth digit at -7.1 dB twist, 125 ms after the fourth, as a
   tone scanner shows).
+- One DTMF detector (2026-12-09): dtmfrx.c replaces libdtmf in every mode,
+  shortest digit 30 ms. All 148 real recordings, libdtmf / dtmfrx 25 ms /
+  dtmfrx 30 ms: without `-Y` 32 / 27 / 27 readings (Herkimer '040' now
+  '0403', Whelen '461####333' now read, 6 false 3..5-digit bursts on a
+  numbers-station tape gone, nothing else changed); with `-Y dtmf` single
+  digits (the talk-off signature) 163 / 184 / 116, 2..3 digits 22 / 26 /
+  20, 4 and more 31 / 30 / 29. At 30 ms every real ID and code still
+  reads (Herkimer's IDs, TV cue tones '908#' '908*', Whelen, Motorola
+  '1646347904', the EchoLink '1353#'); the fire channel's 'D' tones (25..30
+  ms) need `--dtmf-min 25` (13 read; libdtmf read none). Offline, MaxTrac
+  timing, 5 x 16 keys, at 25 and 30 ms: at the sent level and 20 dB under
+  it all read down to 3 dB SNR (libdtmf: 4 of 5 at 6 dB, none whole at 3
+  dB, 20 dB under), 25 dB under none (the level window); the called radio
+  (dtmf_hi, dtmf_lo IQ) opens on '1234', not '1235'.
 - sigidwiki 5-tone clips (CCIR, EEA, EIA, NATEL, ZVEI-2 ... '91672'): not
   off air (60..80 dB between tones, off-air ones 24..31 dB; no hiss above
   3.4 kHz; 0.0 % frequency error), maybe real equipment recorded from its
@@ -878,6 +893,7 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   I's A, B, Z), GE's group and super group calls as dialed calls (no
   numbering found), Reach's own A-E plan (Midian; it differs from
   Zetron's), the Quick Call II transpond (acknowledge) tone.
-- DTMF: the receiver needs the tones above -30 dB (libdtmf's level
-  window); at -20 dB it needs about 10 dB SNR. No real DTMF selcall (as
+- DTMF: the receiver needs each tone above -30 dB of the signal
+  deviation (its level window; 24 dB under the sent tones); 20 dB under
+  the sent tones it reads at 3 dB SNR, 25 dB under nothing. No real DTMF selcall (as
   opposed to PTT-ID) recording tested yet.
