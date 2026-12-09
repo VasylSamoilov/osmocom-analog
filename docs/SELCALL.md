@@ -476,7 +476,8 @@ the channel-busy tone:
 | zvei2-wavecom | lowered digits; E 2400 | 70 ms | Wavecom decoder help (secondary) |
 | zvei3-tait | ZVEI digits; E 970 | 70 ms | Tait T2000 |
 | pzvei | ZVEI digits; E 2600 | 70 ms | CMX813, Tait T2000, Midian |
-| dzvei (zvei3 of CML) | lowered digits 2200, 970..2000; E 2400 | 70 ms | CMX813, Tait T2000, Midian |
+| dzvei (ZVEI3 of CML) | lowered digits 2200, 970..2000; E 2400 | 70 ms | CMX813, Tait T2000, Midian |
+| zvei3 | DZVEI digits; A 885, E 2400 (no B, C, D, F) | 70 ms | Midian "ZVEI3"; Unication G1 PPS, BTECH/Wouxun CPS "ZVEI3" |
 | modified-zvei | DZVEI digits; A 885, B 810, C 2600, D 2800, E 2400, F 930 | 70 ms | Motorola R-2600 Tbl B-6 "ZVEI MOD" (digits also R2001D) |
 | zvei-french | ZVEI digits; A 885, B 810, C 2600, D 2800, E 970, F 930 | 70 ms | Motorola R-2600 Tbl B-6 "ZVEI FRENCH" |
 | ap369 | 980, 1190..2820; A 770, B 740, E 2960 | 70 ms | Kenwood KPG-28D/32D App. C (Denmark, Sweden) |
