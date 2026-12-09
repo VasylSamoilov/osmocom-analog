@@ -14,6 +14,15 @@ struct twotone_format {
 	const char	*source;
 };
 
+/* the format of subaudible tones (67-203 Hz) under the voice */
+int twotone_format_subaudible(const struct twotone_format *fmt);
+
+/* the subaudible format's TX deviation of a tone (TLE-79 Fig. 2: "+-1 kHz
+ * deviation", the voice +-4 kHz) and the band its receiver measures */
+#define TWOTONE_SUB_DEVIATION	1000.0
+#define TWOTONE_SUB_LOW		55.0
+#define TWOTONE_SUB_HIGH	230.0
+
 /* a tone group: tones 0-9 (Quick Call I series: 0-9, A, B), its diagonal */
 struct twotone_group {
 	const char	*name;
@@ -81,6 +90,8 @@ typedef struct twotone_rx {
 	double		pg_f1[2], pg_f2[2], pg_len[2];
 	int		pg_n;
 	int		strict;		/* beside the other sets: only calls of the tables */
+	int		low_bin, high_bin;	/* the band measured */
+	int		sub;		/* the subaudible band: single tones, energy of the band only */
 	void		(*report)(void *priv, const char *text, int pairs, const double *tone, int num, const double *len);
 	void		*priv;
 } twotone_rx_t;
@@ -89,6 +100,9 @@ typedef struct twotone_rx {
  * pairs and num 4: Quick Call I; num 1: a long tone or a burst), and the
  * length of each step (s; one per tone, Quick Call I one per pair) */
 int twotone_rx_init(twotone_rx_t *rx, int strict, void (*report)(void *priv, const char *text, int pairs, const double *tone, int num, const double *len), void *priv);
+/* measure the subaudible band only (TWOTONE_SUB_LOW..HIGH), single tones,
+ * a tone's part of that band's energy (the voice above it) */
+void twotone_rx_set_subaudible(twotone_rx_t *rx);
 
 /* the tones a call is sent as (format, plan or Quick Call I series); returns
  * the number of tones (2 or 4; 1 or 2 for a group call: one long tone or

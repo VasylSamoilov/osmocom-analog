@@ -63,6 +63,9 @@ int dsp_init_sender(selcall_t *selcall, int samplerate, double max_deviation, do
 	sender_set_fm(&selcall->sender, max_deviation, MAX_MODULATION, signal_deviation, MAX_DISPLAY);
 
 	selcall->sample_duration = 1.0 / (double)samplerate;
+	/* a sample of 1.0 is the signal deviation (a tone at TONE_LEVEL 0.5
+	 * measured 1200 Hz in the IQ at 2400 Hz) */
+	selcall->tx_sub_amp = TWOTONE_SUB_DEVIATION / signal_deviation;
 
 	/* the tone sets' detectors: the one set given, else every set */
 	/* DTMF: without -Y with the tone sets, with -Y dtmf alone; the level
@@ -98,6 +101,10 @@ int dsp_init_sender(selcall_t *selcall, int samplerate, double max_deviation, do
 			goto error;
 		}
 		twotone_rx_init(selcall->tt_rx, !selcall->tt_fmt, selcall_rx_twotone, selcall);
+		/* subaudible: its band only (with -Y only: beside the other sets
+		 * every CTCSS tone would be a long tone) */
+		if (selcall->tt_fmt && twotone_format_subaudible(selcall->tt_fmt))
+			twotone_rx_set_subaudible(selcall->tt_rx);
 	}
 	if (selcall->rx && !selcall->tt_fmt && !selcall->dtmf) {
 		int n = selcall->rx_sys ? 1 : tone_num_systems;
@@ -260,6 +267,7 @@ static void add_tone(tone_seq_t *seq, int *index, selcall_t *selcall, double f1,
 	seq[*index].phasestep1 = 2.0 * M_PI * f1 * selcall->sample_duration;
 	seq[*index].phasestep2 = 2.0 * M_PI * f2 * selcall->sample_duration;
 	seq[*index].duration = duration;
+	seq[*index].amp = TONE_LEVEL;
 	(*index)++;
 }
 
@@ -488,6 +496,13 @@ int dsp_setup_twotone(selcall_t *selcall, const char *code)
 		}
 		add_tone(seq, &index, selcall, tone[0], 0.0, fmt->group);
 	}
+	/* subaudible: the tones at +-1 kHz deviation (TLE-79 Fig. 2) */
+	if (twotone_format_subaudible(fmt)) {
+		int i;
+
+		for (i = 0; i < index; i++)
+			seq[i].amp = selcall->tx_sub_amp;
+	}
 	LOGP_CHAN(DDSP, LOGL_DEBUG, " -> Page '%s': %.1f, %.1f%s Hz.\n", code, tone[0], (n > 1) ? tone[1] : 0.0, (n == 4) ? " ..." : "");
 	add_tone(seq, &index, selcall, 0.0, 0.0, TX_LEN_POSTAMBLE);
 
@@ -641,7 +656,7 @@ static int encode(selcall_t *selcall, sample_t *samples, int length)
 		} else
 			selcall->tx_phase2 = 0.0;
 		selcall->tx_count += selcall->sample_duration;
-		*samples++ = value * TONE_LEVEL;
+		*samples++ = value * seq->amp;
 		count++;
 	}
 

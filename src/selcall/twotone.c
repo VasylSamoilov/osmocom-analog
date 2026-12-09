@@ -67,6 +67,7 @@ const struct twotone_format twotone_formats[] = {
 	{ "plectron-fast", "Plectron fast duotone", 0.75, 0.0, 0.25, 3.0, 0, "Midian p.6, Genave (0.75 + 0.25 s, single tone 3 s); Plectron R-19 Chief manual p.ii: receivers need A at least 600 ms, B at least 250 ms, at most 10 ms between, a single tone 3 s" },
 	{ "plectron-slow", "Plectron slow duotone", 3.0, 0.0, 0.25, 3.0, 0, "Midian p.6, Genave text (B 0.25 s; one Genave example and another encoder: 0.75 s); Plectron's manual names no slow duotone" },
 	{ "qc1", "Motorola Quick Call I (2+2, two tones at once)", 1.25, 0.0, 1.0, 5.0, 1, "Z25 p.8-6 (typical; Midian: 1 s, 200 ms, 1 s)" },
+	{ "subaudible", "Motorola subaudible two-tone (67-203 Hz, under the voice)", 1.0, 0.0, 3.0, 8.0, 0, "Motorola TLE-79 Fig. 2 p.2 (A 1.0 s, B 3.0 s at +-1 kHz deviation, the channel's voice at +-4 kHz), p.7 table (subaudible 1.0 s, 3.0 s, interpage gap 3.0 s; group call 8 s)" },
 };
 const int twotone_num_formats = sizeof(twotone_formats) / sizeof(twotone_formats[0]);
 
@@ -112,6 +113,16 @@ const struct twotone_group twotone_groups[] = {
 	{ "S20", { 1500.0, 1500.0, 1500.0, 1500.0, 1500.0, 1500.0, 1500.0, 1500.0, 1500.0, 1500.0 }, 0.0 },
 	{ "CQ", { 1550.0, 1550.0, 1550.0, 1550.0, 1550.0, 1550.0, 1550.0, 1550.0, 1550.0, 1550.0 }, 0.0 },
 	{ "S22", { 1600.0, 1600.0, 1600.0, 1600.0, 1600.0, 1600.0, 1600.0, 1600.0, 1600.0, 1600.0 }, 0.0 },
+	/* subaudible groups, TLE-79 Tbl 7 (printed p.14): "tone groups 17, 18,
+	 * 19 replaced tone groups 7, 8 & 9 because tone 6B & 2B were too close
+	 * to harmonics of 60 Hz"; group 18 tone 0 (reed 1A) is printed 103.3,
+	 * reed 1A is 103.5 in group 8: 103.5 taken; 19 = 9 in value */
+	{ "7", { 146.2, 202.7, 192.8, 186.2, 179.9, 173.8, 167.9, 162.2, 156.7, 151.4 }, 0.0 },
+	{ "8", { 103.5, 141.3, 136.5, 131.8, 127.3, 123.0, 118.8, 114.8, 110.9, 107.2 }, 0.0 },
+	{ "9", { 67.0, 100.0, 79.7, 94.8, 91.5, 88.5, 85.4, 82.5, 77.0, 71.9 }, 0.0 },
+	{ "17", { 146.2, 202.7, 192.8, 186.2, 69.3, 173.8, 167.9, 162.2, 156.7, 151.4 }, 0.0 },
+	{ "18", { 103.5, 141.3, 136.5, 131.8, 127.3, 123.0, 74.4, 114.8, 110.9, 107.2 }, 0.0 },
+	{ "19", { 67.0, 100.0, 79.7, 94.8, 91.5, 88.5, 85.4, 82.5, 77.0, 71.9 }, 0.0 },
 };
 const int twotone_num_groups = sizeof(twotone_groups) / sizeof(twotone_groups[0]);
 
@@ -146,19 +157,21 @@ static const struct twotone_block metro_ext[] = {
  * contain the same information for prefixes 20 through 79, except the MET
  * code plan"): 20-49, GE codes 60-68 (G1-G3: GE groups A-C, Table 12; 60-68
  * are then GE's blocks 0-8), 50-59 and 70 unused, 71-79 subaudible (groups
- * 17-19, not taken). MET has no 27-30. */
+ * 17-19: sent and read with -Y subaudible). MET has no 27-30. */
 #define MP_20_26 \
 	{ "20", "6", "6" }, { "21", "1", "5" }, { "22", "5", "1" }, { "23", "1", "4" }, { "24", "4", "1" }, \
 	{ "25", "2", "5" }, { "26", "5", "2" }
 #define MP_27_30 \
 	{ "27", "4", "5" }, { "28", "5", "4" }, { "29", "1", "2" }, { "30", "2", "1" }
-#define MP_31_68 \
+#define MP_31_79 \
 	{ "31", "1", "3" }, { "32", "3", "1" }, { "33", "2", "3" }, { "34", "3", "2" }, { "35", "3", "4" }, \
 	{ "36", "4", "3" }, { "37", "3", "5" }, { "38", "5", "3" }, { "39", "3", "3" }, { "40", "6", "1" }, \
 	{ "41", "6", "2" }, { "42", "6", "3" }, { "43", "6", "4" }, { "44", "6", "5" }, { "45", "1", "6" }, \
 	{ "46", "2", "6" }, { "47", "3", "6" }, { "48", "4", "6" }, { "49", "5", "6" }, \
 	{ "60", "GA", "GA" }, { "61", "GB", "GA" }, { "62", "GB", "GB" }, { "63", "GA", "GB" }, { "64", "GC", "GC" }, \
-	{ "65", "GC", "GA" }, { "66", "GC", "GB" }, { "67", "GA", "GC" }, { "68", "GB", "GC" }
+	{ "65", "GC", "GA" }, { "66", "GC", "GB" }, { "67", "GA", "GC" }, { "68", "GB", "GC" }, \
+	{ "71", "17", "18" }, { "72", "17", "19" }, { "73", "18", "17" }, { "74", "19", "17" }, { "75", "18", "19" }, \
+	{ "76", "19", "18" }, { "77", "17", "17" }, { "78", "18", "18" }, { "79", "19", "19" }
 
 /* column MET: prefixes 01-09 pair group 10 with itself or groups 3-6,
  * 10-19 as Metro-Page */
@@ -167,7 +180,7 @@ static const struct twotone_block met_ext[] = {
 	{ "06", "5", "10" }, { "07", "10", "5" }, { "08", "6", "10" }, { "09", "10", "6" },
 	{ "10", "4", "2" }, { "11", "1", "1" }, { "12", "2", "2" }, { "13", "1", "2" }, { "14", "4", "4" },
 	{ "15", "5", "5" }, { "16", "2", "1" }, { "17", "4", "5" }, { "18", "5", "4" }, { "19", "2", "4" },
-	MP_20_26, MP_31_68,
+	MP_20_26, MP_31_79,
 	{ NULL, NULL, NULL }
 };
 
@@ -177,7 +190,7 @@ static const struct twotone_block mp_bw_ext[] = {
 	{ "05", "1", "3" }, { "06", "2", "1" }, { "07", "3", "1" }, { "08", "2", "3" }, { "09", "3", "2" },
 	{ "10", "4", "2" }, { "11", "4", "6" }, { "12", "6", "4" }, { "13", "5", "6" }, { "14", "4", "4" },
 	{ "15", "5", "5" }, { "16", "6", "6" }, { "17", "4", "5" }, { "18", "5", "4" }, { "19", "6", "5" },
-	MP_20_26, MP_27_30, MP_31_68,
+	MP_20_26, MP_27_30, MP_31_79,
 	{ NULL, NULL, NULL }
 };
 static const struct twotone_block mp_cv_ext[] = {
@@ -185,7 +198,7 @@ static const struct twotone_block mp_cv_ext[] = {
 	{ "05", "1", "4" }, { "06", "2", "1" }, { "07", "4", "1" }, { "08", "2", "4" }, { "09", "4", "2" },
 	{ "10", "4", "2" }, { "11", "3", "5" }, { "12", "5", "3" }, { "13", "3", "3" }, { "14", "3", "6" },
 	{ "15", "5", "5" }, { "16", "6", "6" }, { "17", "6", "3" }, { "18", "5", "6" }, { "19", "6", "5" },
-	MP_20_26, MP_27_30, MP_31_68,
+	MP_20_26, MP_27_30, MP_31_79,
 	{ NULL, NULL, NULL }
 };
 static const struct twotone_block mp_du_ext[] = {
@@ -193,7 +206,7 @@ static const struct twotone_block mp_du_ext[] = {
 	{ "05", "5", "5" }, { "06", "2", "1" }, { "07", "5", "1" }, { "08", "2", "5" }, { "09", "5", "2" },
 	{ "10", "4", "2" }, { "11", "3", "4" }, { "12", "4", "3" }, { "13", "3", "3" }, { "14", "4", "4" },
 	{ "15", "3", "6" }, { "16", "6", "6" }, { "17", "6", "3" }, { "18", "4", "6" }, { "19", "6", "4" },
-	MP_20_26, MP_27_30, MP_31_68,
+	MP_20_26, MP_27_30, MP_31_79,
 	{ NULL, NULL, NULL }
 };
 static const struct twotone_block mp_et_ext[] = {
@@ -201,7 +214,7 @@ static const struct twotone_block mp_et_ext[] = {
 	{ "05", "1", "6" }, { "06", "6", "6" }, { "07", "6", "1" }, { "08", "2", "6" }, { "09", "6", "2" },
 	{ "10", "4", "2" }, { "11", "3", "4" }, { "12", "4", "3" }, { "13", "3", "3" }, { "14", "4", "4" },
 	{ "15", "5", "5" }, { "16", "3", "5" }, { "17", "4", "5" }, { "18", "5", "4" }, { "19", "5", "3" },
-	MP_20_26, MP_27_30, MP_31_68,
+	MP_20_26, MP_27_30, MP_31_79,
 	{ NULL, NULL, NULL }
 };
 static const struct twotone_block mp_fs_ext[] = {
@@ -209,7 +222,7 @@ static const struct twotone_block mp_fs_ext[] = {
 	{ "05", "3", "1" }, { "06", "1", "4" }, { "07", "4", "1" }, { "08", "3", "4" }, { "09", "4", "3" },
 	{ "10", "4", "2" }, { "11", "2", "5" }, { "12", "2", "2" }, { "13", "5", "2" }, { "14", "2", "6" },
 	{ "15", "5", "5" }, { "16", "6", "6" }, { "17", "6", "2" }, { "18", "5", "6" }, { "19", "6", "5" },
-	MP_20_26, MP_27_30, MP_31_68,
+	MP_20_26, MP_27_30, MP_31_79,
 	{ NULL, NULL, NULL }
 };
 static const struct twotone_block mp_gr_ext[] = {
@@ -217,7 +230,7 @@ static const struct twotone_block mp_gr_ext[] = {
 	{ "05", "5", "5" }, { "06", "1", "5" }, { "07", "5", "1" }, { "08", "3", "5" }, { "09", "5", "3" },
 	{ "10", "4", "2" }, { "11", "2", "4" }, { "12", "2", "2" }, { "13", "4", "2" }, { "14", "4", "4" },
 	{ "15", "2", "6" }, { "16", "6", "6" }, { "17", "6", "2" }, { "18", "4", "6" }, { "19", "6", "4" },
-	MP_20_26, MP_27_30, MP_31_68,
+	MP_20_26, MP_27_30, MP_31_79,
 	{ NULL, NULL, NULL }
 };
 static const struct twotone_block mp_hq_ext[] = {
@@ -225,7 +238,7 @@ static const struct twotone_block mp_hq_ext[] = {
 	{ "05", "1", "6" }, { "06", "6", "6" }, { "07", "6", "1" }, { "08", "3", "6" }, { "09", "6", "3" },
 	{ "10", "4", "2" }, { "11", "2", "4" }, { "12", "2", "2" }, { "13", "4", "2" }, { "14", "4", "4" },
 	{ "15", "5", "5" }, { "16", "2", "5" }, { "17", "4", "5" }, { "18", "5", "4" }, { "19", "5", "2" },
-	MP_20_26, MP_27_30, MP_31_68,
+	MP_20_26, MP_27_30, MP_31_79,
 	{ NULL, NULL, NULL }
 };
 static const struct twotone_block mp_jp_ext[] = {
@@ -233,7 +246,7 @@ static const struct twotone_block mp_jp_ext[] = {
 	{ "05", "5", "5" }, { "06", "1", "5" }, { "07", "4", "5" }, { "08", "5", "4" }, { "09", "5", "1" },
 	{ "10", "4", "2" }, { "11", "2", "3" }, { "12", "2", "2" }, { "13", "3", "3" }, { "14", "3", "2" },
 	{ "15", "2", "6" }, { "16", "6", "6" }, { "17", "6", "2" }, { "18", "3", "6" }, { "19", "6", "3" },
-	MP_20_26, MP_27_30, MP_31_68,
+	MP_20_26, MP_27_30, MP_31_79,
 	{ NULL, NULL, NULL }
 };
 static const struct twotone_block mp_kn_ext[] = {
@@ -241,7 +254,7 @@ static const struct twotone_block mp_kn_ext[] = {
 	{ "05", "1", "6" }, { "06", "6", "6" }, { "07", "6", "1" }, { "08", "4", "6" }, { "09", "6", "4" },
 	{ "10", "4", "2" }, { "11", "2", "3" }, { "12", "2", "2" }, { "13", "3", "3" }, { "14", "3", "2" },
 	{ "15", "5", "5" }, { "16", "2", "5" }, { "17", "5", "2" }, { "18", "3", "5" }, { "19", "5", "3" },
-	MP_20_26, MP_27_30, MP_31_68,
+	MP_20_26, MP_27_30, MP_31_79,
 	{ NULL, NULL, NULL }
 };
 static const struct twotone_block mp_lm_ext[] = {
@@ -249,7 +262,7 @@ static const struct twotone_block mp_lm_ext[] = {
 	{ "05", "5", "5" }, { "06", "6", "6" }, { "07", "6", "1" }, { "08", "5", "6" }, { "09", "6", "5" },
 	{ "10", "4", "2" }, { "11", "2", "3" }, { "12", "2", "2" }, { "13", "3", "3" }, { "14", "4", "4" },
 	{ "15", "3", "2" }, { "16", "2", "4" }, { "17", "4", "2" }, { "18", "3", "4" }, { "19", "4", "3" },
-	MP_20_26, MP_27_30, MP_31_68,
+	MP_20_26, MP_27_30, MP_31_79,
 	{ NULL, NULL, NULL }
 };
 
@@ -324,7 +337,7 @@ const struct twotone_plan twotone_plans[] = {
 #undef HCA
 	{ "METRO", { NA, NA, NA, NA, NA, NA, NA, NA, NA, NA }, "Motorola TLE-79 Tbl 5 (Metro-Page, 4 digits)", metro_ext, 4, 1 },
 	{ "MET", { NA, NA, NA, NA, NA, NA, NA, NA, NA, NA }, "Motorola TLE-79 Tbl 14 column MET (Metro-Page 1, 2 & S; 4 digits; group 10)", met_ext, 4, 1 },
-#define MP(x) "Motorola TLE-79 Tbl 14 column " x " (Metro-Page 1, 2 & S; 4 digits: prefixes 0x and 1x the two plans, 20-49, GE 60-68)"
+#define MP(x) "Motorola TLE-79 Tbl 14 column " x " (Metro-Page 1, 2 & S; 4 digits: prefixes 0x and 1x the two plans, 20-49, GE 60-68, subaudible 71-79)"
 	{ "MP-BW", { NA, NA, NA, NA, NA, NA, NA, NA, NA, NA }, MP("B/W"), mp_bw_ext, 4, 1 },
 	{ "MP-CV", { NA, NA, NA, NA, NA, NA, NA, NA, NA, NA }, MP("C/V"), mp_cv_ext, 4, 1 },
 	{ "MP-DU", { NA, NA, NA, NA, NA, NA, NA, NA, NA, NA }, MP("D/U"), mp_du_ext, 4, 1 },
@@ -336,6 +349,10 @@ const struct twotone_plan twotone_plans[] = {
 	{ "MP-KN", { NA, NA, NA, NA, NA, NA, NA, NA, NA, NA }, MP("K/N"), mp_kn_ext, 4, 1 },
 	{ "MP-LM", { NA, NA, NA, NA, NA, NA, NA, NA, NA, NA }, MP("L/M"), mp_lm_ext, 4, 1 },
 #undef MP
+	/* TLE-79 Tbl 6 (printed p.14) Subaudible Code Type Plan: Z groups 7,
+	 * 8, 9; AZ groups 17, 18, 9 */
+	{ "Z", { NA, P("7","8"), P("7","9"), P("8","7"), P("9","7"), P("8","9"), P("9","8"), P("7","7"), P("8","8"), P("9","9") }, "Motorola TLE-79 Tbl 6 (subaudible code type Z: groups 7, 8, 9)", NULL, 0, 1 },
+	{ "AZ", { NA, P("17","18"), P("17","9"), P("18","17"), P("9","17"), P("18","9"), P("9","18"), P("17","17"), P("18","18"), P("9","9") }, "Motorola TLE-79 Tbl 6 (subaudible code type AZ: groups 17, 18, 9)", NULL, 0, 1 },
 	{ "PLECTRON", { NA, NA, NA, NA, NA, NA, NA, NA, NA, NA }, "GAI-Tronics IPE2500A pp. 29-30 (4 digits; an encoder's mapping, Plectron has no plan)", plectron_ext, 4, 0 },
 };
 const int twotone_num_plans = sizeof(twotone_plans) / sizeof(twotone_plans[0]);
@@ -543,7 +560,26 @@ int twotone_rx_init(twotone_rx_t *rx, int strict, void (*report)(void *priv, con
 	rx->priv = priv;
 	for (i = 0; i < TWOTONE_RX_WINDOW; i++)
 		rx->win[i] = 0.5 - 0.5 * cos(2.0 * M_PI * (i + 0.5) / TWOTONE_RX_WINDOW);
+	rx->low_bin = TWOTONE_LOW_BIN;
+	rx->high_bin = TWOTONE_HIGH_BIN;
 	return 0;
+}
+
+int twotone_format_subaudible(const struct twotone_format *fmt)
+{
+	return !strcmp(fmt->name, "subaudible");
+}
+
+/* Subaudible paging runs under the voice (TLE-79 Fig. 2: the tones at
+ * +-1 kHz deviation, the voice at +-4 kHz): the tone holds its part of the
+ * band's energy, not of the whole audio; the measurement as above (128 ms,
+ * the phase advance: the closest tones, 67.0 and 69.3 Hz, are 2.3 Hz
+ * apart) */
+void twotone_rx_set_subaudible(twotone_rx_t *rx)
+{
+	rx->sub = 1;
+	rx->low_bin = (int)(TWOTONE_SUB_LOW * TWOTONE_RX_WINDOW / TONE_RATE);
+	rx->high_bin = (int)(TWOTONE_SUB_HIGH * TWOTONE_RX_WINDOW / TONE_RATE);
 }
 
 /* what a measured tone is in the tables: "group 1 tone 4", and the plans'
@@ -666,7 +702,14 @@ static int table_tone(double f)
 }
 
 /* the timing formats a page fits (within 25 %: GE gives +-20 % for tone A) */
-static int formats_of(double l1, double l2, int pairs, char *text, size_t size, int *fam)
+/* the kind of a format: 0 one tone per step, 1 pairs (Quick Call I), 2
+ * subaudible (its own receiver) */
+static int format_kind(const struct twotone_format *f)
+{
+	return twotone_format_subaudible(f) ? 2 : f->pairs;
+}
+
+static int formats_of(double l1, double l2, int kind, char *text, size_t size, int *fam)
 {
 	int i, n = 0;
 	size_t len = strlen(text);
@@ -676,7 +719,7 @@ static int formats_of(double l1, double l2, int pairs, char *text, size_t size, 
 	for (i = 0; i < twotone_num_formats; i++) {
 		const struct twotone_format *f = &twotone_formats[i];
 
-		if (f->pairs != pairs)
+		if (format_kind(f) != kind)
 			continue;
 		if (fabs(l1 / f->first - 1.0) > 0.25 || fabs(l2 / f->second - 1.0) > 0.25)
 			continue;
@@ -694,13 +737,13 @@ static int formats_of(double l1, double l2, int pairs, char *text, size_t size, 
  * pages), and the plans' group calls of its tone: a block of one group,
  * tens = units (TLE-79 p.9; with the diagonal off in the plans that have
  * one), Reach's 0yy (Z15P p.7-13); text appended */
-static void group_calls_of(double f, double len, char *text, size_t size)
+static void group_calls_of(double f, double len, int kind, char *text, size_t size)
 {
 	size_t l = strlen(text);
 	int i, p, h, n = 0, more = 0;
 
 	for (i = 0; i < twotone_num_formats; i++) {
-		if (twotone_formats[i].pairs || !twotone_group_fits(&twotone_formats[i], len))
+		if (format_kind(&twotone_formats[i]) != kind || !twotone_group_fits(&twotone_formats[i], len))
 			continue;
 		l += snprintf(text + l, size - l, "%s%s", n ? ", " : " (group call: ", twotone_formats[i].name);
 		n++;
@@ -762,7 +805,7 @@ static void page_end(twotone_rx_t *rx)
 		int nf_fam[3], np_fam[3], family;
 
 		snprintf(text, sizeof(text), "two-tone page %.1f Hz %.2f s + %.1f Hz %.2f s", rx->pg_f1[0], rx->pg_len[0], rx->pg_f1[1], rx->pg_len[1]);
-		formats_of(rx->pg_len[0], rx->pg_len[1], 0, text, sizeof(text), nf_fam);
+		formats_of(rx->pg_len[0], rx->pg_len[1], rx->sub ? 2 : 0, text, sizeof(text), nf_fam);
 		strncat(text, ":", sizeof(text) - strlen(text) - 1);
 		plans_of(rx->pg_f1[0], rx->pg_f1[1], text, sizeof(text), np_fam);
 		if (plectron_tone(rx->pg_f1[0]) && plectron_tone(rx->pg_f1[1])) {
@@ -846,7 +889,7 @@ static void page_end(twotone_rx_t *rx)
 				rx->report(rx->priv, text, 1, tone, 2, rx->pg_len);
 		} else {
 			snprintf(text, sizeof(text), "long tone %.1f Hz %.2f s", rx->pg_f1[0], rx->pg_len[0]);
-			group_calls_of(tone[0], rx->pg_len[0], text, sizeof(text));
+			group_calls_of(tone[0], rx->pg_len[0], rx->sub ? 2 : 0, text, sizeof(text));
 			if (!rx->strict || (rx->pg_len[0] >= 2.5 && table_tone(tone[0])))
 				rx->report(rx->priv, text, 0, tone, 1, rx->pg_len);
 		}
@@ -868,7 +911,7 @@ static int drop_blip(twotone_rx_t *rx)
 	for (i = 0; i < twotone_num_formats; i++) {
 		const struct twotone_format *f = &twotone_formats[i];
 
-		if (f->pairs == (rx->pg_f2[0] > 0.0) && fabs(rx->pg_len[0] / f->first - 1.0) <= 0.25 && fabs(rx->pg_len[1] / f->second - 1.0) <= 0.25)
+		if (format_kind(f) == (rx->sub ? 2 : (rx->pg_f2[0] > 0.0)) && fabs(rx->pg_len[0] / f->first - 1.0) <= 0.25 && fabs(rx->pg_len[1] / f->second - 1.0) <= 0.25)
 			return 0;
 	}
 	rx->pg_f1[0] = rx->pg_f1[1];
@@ -926,20 +969,23 @@ static void step(twotone_rx_t *rx)
 	for (k = 1; k < n / 2; k++) {
 		p[k] = x[k] * x[k] + y[k] * y[k];
 		ph[k] = atan2(y[k], x[k]);
-		total += p[k];
+		/* subaudible: the band's energy (and its edges' main lobes) */
+		if (!rx->sub || (k >= rx->low_bin - 2 && k <= rx->high_bin + 2))
+			total += p[k];
 	}
 	/* the frequency of a bin's tone from its phase advance over one step */
 #define BIN_FREQ(k) ({ \
 	double d = ph[k] - rx->last_phase[k] - 2.0 * M_PI * (k) * TWOTONE_RX_HOP / n; \
 	d -= 2.0 * M_PI * floor((d + M_PI) / (2.0 * M_PI)); \
 	((k) + d * n / (2.0 * M_PI * TWOTONE_RX_HOP)) * TONE_RATE / n; })
-	/* the strongest tone between 250 and 3800 Hz, its main lobe's part of
-	 * the energy (a pure tone 1.0), then the strongest outside that lobe */
-	for (k = TWOTONE_LOW_BIN; k <= TWOTONE_HIGH_BIN; k++) {
+	/* the strongest tone between 250 and 3800 Hz (subaudible: 55..230 Hz),
+	 * its main lobe's part of the energy (a pure tone 1.0), then the
+	 * strongest outside that lobe */
+	for (k = rx->low_bin; k <= rx->high_bin; k++) {
 		if (a < 0 || p[k] > p[a])
 			a = k;
 	}
-	for (k = TWOTONE_LOW_BIN; k <= TWOTONE_HIGH_BIN; k++) {
+	for (k = rx->low_bin; k <= rx->high_bin; k++) {
 		if (abs(k - a) < 5)
 			continue;
 		if (b < 0 || p[k] > p[b])
@@ -953,7 +999,7 @@ static void step(twotone_rx_t *rx)
 		la /= total;
 		lb /= total;
 	}
-	if (valid && la >= 0.25 && lb >= 0.25 && la + lb >= 0.7) {
+	if (valid && !rx->sub && la >= 0.25 && lb >= 0.25 && la + lb >= 0.7) {
 		fa = BIN_FREQ(a);
 		fb = BIN_FREQ(b);
 		f1 = (fa < fb) ? fa : fb;

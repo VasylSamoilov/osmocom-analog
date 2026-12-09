@@ -49,6 +49,7 @@ struct selcall_squelch {
 typedef struct tone_seq {
 	double	phasestep1, phasestep2;
 	double	duration;
+	double	amp;		/* level of each tone (1.0 = the signal deviation) */
 } tone_seq_t;
 
 /* instance of selcall transmitter/receiver */
@@ -72,6 +73,7 @@ typedef struct selcall {
 
 	/* TX dsp states */
 	double			sample_duration;	/* length between samples in seconds */
+	double			tx_sub_amp;		/* level of a subaudible tone (its deviation) */
 	enum selcall_funktion	tx_funktion;
 	tone_seq_t		tx_seq[400];		/* transmit tone sequence (the all ships call: ~310 pulses) */
 	int			tx_seq_length;		/* size of current tone sequence */
