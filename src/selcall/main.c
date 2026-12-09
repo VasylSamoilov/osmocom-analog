@@ -51,6 +51,8 @@ static const struct tone_system *tone_sys = NULL;	/* -Y: one tone set for TX and
 static const struct twotone_format *tt_fmt = NULL;	/* -Y: or a two-tone format */
 static const char *tt_plan = NULL;			/* --code-plan */
 static int dtmf = 0;					/* -Y dtmf */
+static const struct tone_paging *paging = NULL;		/* -Y: or a 5/6-tone paging framing */
+static int paging_preamble = 0;				/* --preamble */
 
 void print_help(const char *arg0)
 {
@@ -83,6 +85,12 @@ void print_help(const char *arg0)
 	printf("        Or a two-tone paging format (qc2, ge99, nec-a, reach-fast, qc1 ...):\n");
 	printf("        a call is the pager's number in the code plan (--code-plan), 3 digits\n");
 	printf("        (Quick Call I: 4 tones 0-9, A, B of the series).\n");
+	printf("        Or 5/6-tone paging (eia-paging, ccir-paging, zvei-paging, eea-paging):\n");
+	printf("        a call is the 5-digit address, then 1 or 2 (first or second address,\n");
+	printf("        the X tone) if wanted.\n");
+	printf("    --preamble\n");
+	printf("        5/6-tone paging: a call begins with the preamble digit (690 ms; the\n");
+	printf("        pagers' battery save).\n");
 	printf("    --code-plan <plan>\n");
 	printf("        The 1000-call code plan of a two-tone format (Motorola B..W, Y, MT, GE,\n");
 	printf("        REACH), or the series of Quick Call I (A, B, Z). Default: GE for ge99,\n");
@@ -127,6 +135,7 @@ static void add_options(void)
 	option_add(0x103, "close", 1);
 	option_add(0x104, "open-time", 1);
 	option_add(0x105, "code-plan", 1);
+	option_add(0x106, "preamble", 0);
 }
 
 static int handle_options(int short_option, int argi, char **argv)
@@ -196,7 +205,8 @@ static int handle_options(int short_option, int argi, char **argv)
 			return 0;
 		}
 		dtmf = !strcasecmp(argv[argi], "dtmf");
-		tone_sys = dtmf ? NULL : tone_system_find(argv[argi]);
+		paging = tone_paging_find(argv[argi]);
+		tone_sys = dtmf ? NULL : paging ? tone_system_find(paging->set) : tone_system_find(argv[argi]);
 		tt_fmt = (tone_sys || dtmf) ? NULL : twotone_format_find(argv[argi]);
 		if (!tone_sys && !tt_fmt && !dtmf) {
 			fprintf(stderr, "Tone set '%s' unknown, use '-Y list' to get the list.\n", argv[argi]);
@@ -205,6 +215,9 @@ static int handle_options(int short_option, int argi, char **argv)
 		break;
 	case 0x105:
 		tt_plan = options_strdup(argv[argi]);
+		break;
+	case 0x106:
+		paging_preamble = 1;
 		break;
 	case 'S':
 		scan_from = atoi(argv[argi++]);
@@ -304,6 +317,30 @@ int main(int argc, char *argv[])
 		mobile_number_check_valid = tone_number_valid;
 	}
 
+	/* 5/6-tone paging: [p]xxxxx[e] */
+	if (paging_preamble && !paging) {
+		fprintf(stderr, "--preamble needs a 5/6-tone paging format (-Y eia-paging ...).\n");
+		return 1;
+	}
+	if (paging) {
+		static char t1[128], t2[128];
+
+		if (scan_from < scan_to && paging_preamble) {
+			fprintf(stderr, "A scan sends addresses without the preamble digit: no --preamble with -S.\n");
+			return 1;
+		}
+		snprintf(t1, sizeof(t1), "Page (%s)%s", paging->title, paging_preamble ? ": preamble digit, address" : ": address");
+		snprintf(t2, sizeof(t2), "Page (%s)%s, then 1 or 2 (first or second address)", paging->title, paging_preamble ? ": preamble digit, address" : ": address");
+		number_lengths[0].digits = 5 + paging_preamble;
+		number_lengths[0].usage = t1;
+		number_lengths[1].digits = 6 + paging_preamble;
+		number_lengths[1].usage = t2;
+		number_lengths[2].digits = 0;
+		number_lengths[2].usage = NULL;
+		strcpy(number_digits, "0123456789");
+		mobile_number_check_valid = NULL;
+	}
+
 	/* two-tone paging: the pager's number in the code plan */
 	if (tt_plan && !tt_fmt) {
 		fprintf(stderr, "--code-plan needs a two-tone format (-Y).\n");
@@ -396,7 +433,7 @@ int main(int argc, char *argv[])
 			printf("Invalid channel '%s', Use '-k list' to get a list of all channels.\n\n", k);
 			goto fail;
 		}
-		rc = selcall_create(k, f, dsp_device[i], use_sdr, dsp_samplerate, rx_gain, tx_gain, tx, rx, max_deviation, signal_deviation, plan, funktion, siren_f1, siren_f2, scan_from, scan_to, scan_single, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, loopback, tone_sys, tone_sys, tt_fmt, tt_plan, dtmf, &squelch);
+		rc = selcall_create(k, f, dsp_device[i], use_sdr, dsp_samplerate, rx_gain, tx_gain, tx, rx, max_deviation, signal_deviation, plan, funktion, siren_f1, siren_f2, scan_from, scan_to, scan_single, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, loopback, tone_sys, tone_sys, paging, paging_preamble, tt_fmt, tt_plan, dtmf, &squelch);
 		if (rc < 0) {
 			fprintf(stderr, "Failed to create \"Sender\" instance. Quitting!\n");
 			goto fail;
