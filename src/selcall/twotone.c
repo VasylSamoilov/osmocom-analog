@@ -393,11 +393,26 @@ static int tone_index(const struct twotone_group *g, double f)
 	return -1;
 }
 
-static int plans_of(double a, double b, char *text, size_t size, int *n_reach)
+/* the families of plans and timings: Motorola, GE and NEC; Reach; Plectron
+ * (a short page needs its plan and its timing of one family) */
+#define FAMILY_MOT	0
+#define FAMILY_REACH	1
+#define FAMILY_PLECTRON	2
+
+static int family_of(const char *name)
+{
+	if (!strncasecmp(name, "reach", 5))
+		return FAMILY_REACH;
+	if (!strncasecmp(name, "plectron", 8))
+		return FAMILY_PLECTRON;
+	return FAMILY_MOT;
+}
+
+static int plans_of(double a, double b, char *text, size_t size, int *fam)
 {
 	int p, h, n = 0, more = 0;
 
-	*n_reach = 0;
+	fam[0] = fam[1] = fam[2] = 0;
 	size_t len = strlen(text);
 
 	for (p = 0; p < twotone_num_plans; p++) {
@@ -434,8 +449,7 @@ static int plans_of(double a, double b, char *text, size_t size, int *n_reach)
 				x = y;	/* (General Alternate: tone A fixed, 2nd digit = 3rd) */
 			else if (x < 0 || x > 9 || (g1 == g2 && x == y))
 				continue;
-			if (!strcmp(plan->name, "REACH"))
-				(*n_reach)++;
+			fam[family_of(plan->name)]++;
 			if (n == 6) {
 				more++;
 				continue;
@@ -486,13 +500,13 @@ static int table_tone(double f)
 }
 
 /* the timing formats a page fits (within 25 %: GE gives +-20 % for tone A) */
-static int formats_of(double l1, double l2, int pairs, char *text, size_t size, int *n_reach)
+static int formats_of(double l1, double l2, int pairs, char *text, size_t size, int *fam)
 {
 	int i, n = 0;
 	size_t len = strlen(text);
 
-	if (n_reach)
-		*n_reach = 0;
+	if (fam)
+		fam[0] = fam[1] = fam[2] = 0;
 	for (i = 0; i < twotone_num_formats; i++) {
 		const struct twotone_format *f = &twotone_formats[i];
 
@@ -500,8 +514,8 @@ static int formats_of(double l1, double l2, int pairs, char *text, size_t size, 
 			continue;
 		if (fabs(l1 / f->first - 1.0) > 0.25 || fabs(l2 / f->second - 1.0) > 0.25)
 			continue;
-		if (n_reach && !strncmp(f->name, "reach", 5))
-			(*n_reach)++;
+		if (fam)
+			fam[family_of(f->name)]++;
 		len += snprintf(text + len, size - len, "%s%s", n ? ", " : " (", f->name);
 		n++;
 	}
@@ -519,15 +533,15 @@ static void page_end(twotone_rx_t *rx)
 	double tone[4];
 
 	if (rx->pg_n == 2 && rx->pg_f2[0] == 0.0 && rx->pg_f2[1] == 0.0) {
-		int nf, np, nf_reach, np_reach, family;
+		int nf_fam[3], np_fam[3], family;
 
 		snprintf(text, sizeof(text), "two-tone page %.1f Hz %.2f s + %.1f Hz %.2f s", rx->pg_f1[0], rx->pg_len[0], rx->pg_f1[1], rx->pg_len[1]);
-		nf = formats_of(rx->pg_len[0], rx->pg_len[1], 0, text, sizeof(text), &nf_reach);
+		formats_of(rx->pg_len[0], rx->pg_len[1], 0, text, sizeof(text), nf_fam);
 		strncat(text, ":", sizeof(text) - strlen(text) - 1);
-		np = plans_of(rx->pg_f1[0], rx->pg_f1[1], text, sizeof(text), &np_reach);
+		plans_of(rx->pg_f1[0], rx->pg_f1[1], text, sizeof(text), np_fam);
 		if (plectron_tone(rx->pg_f1[0]) && plectron_tone(rx->pg_f1[1])) {
 			strncat(text, "; Plectron tones", sizeof(text) - strlen(text) - 1);
-			np++;
+			np_fam[FAMILY_PLECTRON]++;
 		}
 		/* beside the other sets: two long tones (real pages use tones of
 		 * no table read and other lengths, e.g. B 2 s), or short ones that
@@ -538,10 +552,13 @@ static void page_end(twotone_rx_t *rx)
 		 * 2..3 s; the shortest formats' tones 0.2 and 0.25 s read 0.22..0.28 s,
 		 * less when another tone follows at once) */
 		/* a short page's plan and timing of one family: Reach's timing
-		 * with the Reach plan, the others with the other plans (a beacon's
-		 * 0.2 s tone pairs fit Reach fast's timing and Motorola's MET plan) */
-		family = (nf_reach && np_reach) || (nf - nf_reach && np - np_reach);
-		if (!rx->strict || (rx->pg_len[0] >= 0.75 && rx->pg_len[1] >= 1.5) || (family && rx->pg_len[0] >= 0.18 && rx->pg_len[1] >= 0.18))
+		 * with the Reach plan, Plectron's with Plectron's tones, the others
+		 * with the Motorola and GE plans (a beacon's 0.2 s tone pairs fit
+		 * Reach fast's timing and Motorola's MET plan; an HF tape's 0.32 s
+		 * pair NEC D's timing and Plectron's tones). And no A over 4 s: the
+		 * longest of the formats is 3 s (an HF tape: 9.9 s) */
+		family = (nf_fam[0] && np_fam[0]) || (nf_fam[1] && np_fam[1]) || (nf_fam[2] && np_fam[2]);
+		if (!rx->strict || (rx->pg_len[0] <= 4.0 && ((rx->pg_len[0] >= 0.75 && rx->pg_len[1] >= 1.5) || (family && rx->pg_len[0] >= 0.18 && rx->pg_len[1] >= 0.18))))
 			rx->report(rx->priv, text, 0, rx->pg_f1, 2);
 	} else if (rx->pg_n == 2 && rx->pg_f2[0] > 0.0 && rx->pg_f2[1] > 0.0) {
 		const struct twotone_group *s;
