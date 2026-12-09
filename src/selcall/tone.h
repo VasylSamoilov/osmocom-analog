@@ -81,12 +81,14 @@ typedef struct tone_detector {
 	int		run_steps;		/* its length in steps */
 	double		run_freq_sum;		/* sum of its measured frequencies */
 	int		run_freq_n;
+	double		run_kf_sum;		/* sum of step index (from 0) times frequency: the slope */
 	int		gap_steps;		/* steps without a symbol since the last one */
 	/* the sequence in progress */
 	int		seq[TONE_MAX_DIGITS];
 	int		seq_len;
 	int		seq_bad;		/* a symbol out of time: the sequence is not taken */
 	double		seq_freq_err;		/* largest frequency error (part of the tone) */
+	int		seq_glide_up, seq_glide_down;	/* tones whose frequency moved (TONE_GLIDE) */
 	/* 5/6-tone paging framing (NULL = none) */
 	const struct tone_paging *pg;
 	int		x_sym;			/* the X tone's symbol in the set */
