@@ -51,6 +51,11 @@
 #define TX_LEN_SIGNAL		5.0	/* siren tone (A 7: 5 s +-250 ms) */
 #define FW_FREQ			2600.0	/* repeat tone fw, also the channel-busy tone */
 
+static void rx_dtmfrx_digit(void *priv, char digit)
+{
+	selcall_rx_dtmf(priv, digit, NULL);
+}
+
 /* Init transceiver instance. */
 int dsp_init_sender(selcall_t *selcall, int samplerate, double max_deviation, double signal_deviation)
 {
@@ -71,6 +76,18 @@ int dsp_init_sender(selcall_t *selcall, int samplerate, double max_deviation, do
 	/* DTMF: without -Y with the tone sets, with -Y dtmf alone; the level
 	 * window and frequency margin as jolly's (-30..+6 dB, 3 %: inside
 	 * ITU-T Q.24's operate 1.5..1.8 % and non-operate 3..3.5 %) */
+	if (selcall->rx && selcall->dtmf && selcall_dtmf_min_ms > 0.0) {
+		/* --dtmf-min (with -Y dtmf): fast encoders' 20..30 ms digits, the
+		 * short digits' detector (dtmfrx.c); the same level window,
+		 * margin and twist */
+		selcall->rx_dtmfrx = calloc(1, sizeof(*selcall->rx_dtmfrx));
+		if (!selcall->rx_dtmfrx) {
+			LOGP(DDSP, LOGL_ERROR, "No memory!\n");
+			rc = ENOMEM;
+			goto error;
+		}
+		dtmfrx_init(selcall->rx_dtmfrx, selcall_dtmf_min_ms, 10.0, -30.0, 6.0, DTMF_FREQ_MARGIN_PERCENT_DEFAULT, rx_dtmfrx_digit, selcall);
+	} else
 	if (selcall->rx && (selcall->dtmf || (!selcall->rx_sys && !selcall->tt_fmt))) {
 		if (dtmf_decode_init(&selcall->rx_dtmf, selcall, selcall_rx_dtmf, TONE_RATE, pow(10.0, 6.0 / 20.0), pow(10.0, -30.0 / 20.0), DTMF_FREQ_MARGIN_PERCENT_DEFAULT) < 0) {
 			LOGP(DDSP, LOGL_ERROR, "No memory!\n");
@@ -84,12 +101,6 @@ int dsp_init_sender(selcall_t *selcall, int samplerate, double max_deviation, do
 		 * 7.7..9.2 dB under the low one) */
 		selcall->rx_dtmf.forward_twist = pow(10.0, 10.0 / 20.0);
 		selcall->rx_dtmf.reverse_twist = pow(10.0, 10.0 / 20.0);
-		/* --dtmf-min (with -Y dtmf): fast encoders' 20..30 ms digits; the
-		 * measurement starts at 0.6 of it, as libdtmf's 15 of 25 ms */
-		if (selcall->dtmf && selcall_dtmf_min_ms > 0.0) {
-			selcall->rx_dtmf.time_detect = (int)(selcall_dtmf_min_ms * TONE_RATE / 1000.0);
-			selcall->rx_dtmf.time_meas = (int)(0.6 * selcall_dtmf_min_ms * TONE_RATE / 1000.0);
-		}
 	}
 	/* two-tone paging: without -Y with the tone sets, with a two-tone
 	 * format alone */
@@ -195,6 +206,8 @@ void dsp_cleanup_sender(selcall_t *selcall)
 		dtmf_decode_exit(&selcall->rx_dtmf);
 		selcall->rx_dtmf_init = 0;
 	}
+	free(selcall->rx_dtmfrx);
+	selcall->rx_dtmfrx = NULL;
 }
 
 /* Process received audio stream from radio unit. */
@@ -239,6 +252,16 @@ void sender_receive(sender_t *sender, sample_t *samples, int length, double rf_l
 			 * not an ID: those are 40..150 ms) */
 			if (selcall->rx_dtmf.detected && selcall->rx_dtmf_num && selcall->rx_time - selcall->rx_dtmf_last > (long)(0.25 * TONE_RATE))
 				selcall->rx_dtmf_long = 1;
+			selcall_rx_dtmf_flush(selcall, 0);
+		}
+		if (selcall->rx_dtmfrx) {
+			float d[count];
+
+			for (i = 0; i < count; i++)
+				d[i] = down[i];
+			dtmfrx_process(selcall->rx_dtmfrx, d, count);
+			if (!selcall->rx_num_det && !selcall->tt_rx)
+				selcall->rx_time += count;
 			selcall_rx_dtmf_flush(selcall, 0);
 		}
 		if (selcall->rx_num_det || selcall->tt_rx) {

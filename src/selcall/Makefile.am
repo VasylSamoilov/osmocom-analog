@@ -9,6 +9,7 @@ selcall_SOURCES = \
 	twotone.c \
 	m257.c \
 	bos.c \
+	dtmfrx.c \
 	dsp.c \
 	image.c \
 	main.c

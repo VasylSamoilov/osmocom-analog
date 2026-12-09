@@ -373,9 +373,23 @@ level window, 3 % frequency margin (ITU-T Q.24: operate within 1.5..1.8 %,
 not beyond 3..3.5 %), twist up to 10 dB either way (Q.24 Annex A: the
 widest administration's figure, Australian; libdtmf's own is 8 dB: real
 radio encoder clips have the high tone 7.7..9.2 dB under the low one).
-`--dtmf-min <ms>` (with `-Y dtmf`, 10..40) reads shorter digits than
-libdtmf's 25 ms, for fast encoders (20..30 ms); speech reads as digits
-more often then. With `-Y dtmf` digits make one call until 2.5 s
+`--dtmf-min <ms>` (with `-Y dtmf`, 10..40) reads digits of that length,
+for fast encoders (20..50 ms digits 5..20 ms apart), with a detector for
+short digits (src/selcall/dtmfrx.c) instead of libdtmf: every 1 ms the
+last 13.75 ms are correlated with the eight tones (a rectangular window:
+72.7 Hz bins, the closest tones 73 Hz apart fall on each other's zero); a
+key is a step whose best tone of each group stands 6 dB above the others
+of its group, the two holding at least 0.4 of the window's energy (at
+least 0.7 at the digit's best step); a digit is a run of one key as long as
+`--dtmf-min` at half its amplitude, its tones within the 3 % margin (their
+phase advance over the run) and the 10 dB twist (the run's mean: one
+step's twist beats by +-1.5 dB, the other group's tone leaking into the
+bins), the same level window. A digit ends when another key, none or
+under half its amplitude lasts a quarter of `--dtmf-min`. libdtmf's own
+amplitude beats too (its high group's band ends at 1209 Hz): with the
+high tone 9 dB under, its twist test flickers and short digits are lost.
+A 20 ms digit is 13..18 ms long at half amplitude in the 13.75 ms window:
+`--dtmf-min 12` reads it. With `-Y dtmf` digits make one call until 2.5 s
 pass without one (MaxTrac's decoder "Reset Duration" default), and the
 called radio (`--address`) opens on its ID as soon as its last digit is
 read (unless a longer ID or close code begins with it). Without `-Y` it runs beside
@@ -565,13 +579,34 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   are unchanged (the new sets only add their names to them).
 - sigidwiki DTMF clips of real encoders (all tones ~1.2 % low: the uploads
   look pitch-shifted): Motorola '1646347904' (250 ms rate) read
-  '164634904' (the 7 not in the signal for a tone scanner either; with
-  libdtmf's 8 dB twist only '1', '90'); a "DTMF page" 50/50 read
-  '*C#4D34**' with --dtmf-min 18 (a tone scanner: '*C#4D3**'; the name's
-  S00P0501P99 is no plain DTMF); Whelen 40/20 (20..30 ms digits, high tone
-  9 dB under) only '1##' with --dtmf-min 18; Genave "superfast" 20 ms: not
-  read (a tone scanner finds nothing either); a 78 s DTMF file: codes such
-  as '*006144378265', '#89042337744'. The 10 dB twist on all 44 real
+  '164634904' by libdtmf (`-Y dtmf`), whole with `--dtmf-min` (the 7 is
+  in the signal: 260 ms, 841.8 + 1194.5 Hz, twist -3.4 dB, both groups
+  30 dB above their other tones; libdtmf's high group ends at 1209 Hz); a
+  "DTMF page" 50/50 read '*C#4D34**' (a tone scanner: '*C#4D3**'; the
+  name's S00P0501P99 is no plain DTMF). Fast encoders (2026-12-09; each
+  clip's tone bursts keyed by a 25 ms Hann window in their middle: Genave
+  "superfast" 20/20 and 20/05 '1646347904', 25 ms bursts at the envelope,
+  twist -3.5..-7.9 dB; Whelen 40/20 '461####333', 45..50 ms, twist
+  -5..-9 dB): before, libdtmf with --dtmf-min 18 read Whelen '1##', the
+  Genaves '1' and nothing (with --dtmf-min 10 '166390', '13646390',
+  '61###333'). The short digits' detector with --dtmf-min 18: Whelen
+  '461####333', the Genaves '1704', '13790'; with --dtmf-min 12: all three
+  whole; the "DTMF page", Motorola and the 78 s DTMF file (codes such as
+  '*006144378265', '#89042337744') read the same as with `-Y dtmf`
+  alone. test_selcall_dtmf: the 16 keys as 20 ms digits 5 and 20 ms
+  apart (-9 dB twist, -1.2 %, 20 dB SNR, --dtmf-min 12), 45 ms digits at
+  -9 and +9 dB twist (+-1.2 %, 18), MaxTrac's timing (25), a key twice, a
+  held key: all read; 20 ms digits with 25, 4 % off, -12 dB twist: none;
+  at 10 dB SNR 8 of 10 calls of 20 ms digits whole, 10 of 10 of 45 ms;
+  none from 120 s of noise; internal loopback of the 16 keys with 18 and
+  10 read; the called radio (dtmf_hi, dtmf_lo IQ) opens on '1234', not
+  '1235'. On all real recordings (8 kHz copies of the 19, and the 8 kHz
+  tapes; DTMF IDs, a DTMF jamming tape, 'D' tones of a fire channel and
+  speech), digits read by libdtmf with time_detect at --dtmf-min / by the
+  new detector: 25 ms 244 / 300 (a fire channel's 'D' tones: 0 / 15, at
+  18 ms 13 / 17), 18 ms 419 / 434, 10 ms 1238 / 706 (a siren tape 79 / 1, the
+  coast station tape 26 / 1). `-Y dtmf` without `--dtmf-min` and the
+  receiver without `-Y` are libdtmf as before. The 10 dB twist on all 44 real
   recordings without `-Y`: no new digit from speech; Herkimer's '1011' now
   '10116' (a fifth digit at -7.1 dB twist, 125 ms after the fourth, as a
   tone scanner shows).

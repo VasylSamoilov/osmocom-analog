@@ -101,8 +101,9 @@ void print_help(const char *arg0)
 	printf("        the X tone) if wanted.\n");
 	printf("    --dtmf-min <ms>\n");
 	printf("        With -Y dtmf: the shortest DTMF digit read (10..40 ms; default 25,\n");
-	printf("        ITU-T Q.24 asks 40). Fast radio encoders send 20..30 ms digits; speech\n");
-	printf("        is read as digits more often when it is short.\n");
+	printf("        ITU-T Q.24 asks 40), by a detector for short digits (13.75 ms window,\n");
+	printf("        length at half amplitude). Fast radio encoders send 20..30 ms digits\n");
+	printf("        (20 ms digits: 12); speech is read as digits more often when it is short.\n");
 	printf("    --digits <n>\n");
 	printf("        With a tone set (-Y): calls of n digits (2..%d) instead of the set's\n", TONE_MAX_DIGITS);
 	printf("        length (e.g. Swissphone pagers: 0..6 tones): dialed, and the shortest\n");
