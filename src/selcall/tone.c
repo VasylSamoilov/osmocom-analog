@@ -206,6 +206,15 @@ int tone_paging_dual_decode(const char *reading, int pre, char *number)
 	if (len == (size_t)(6 + pre) && reading[len - 1] == '2' && !((reading[len - 2] - '0') & 1)) {
 		number[len - 2]++;
 		number[len - 1] = '\0';
+		return 0;
+	}
+	/* an odd address without the X tone is no number of dual addressing:
+	 * written as Zetron's extra digit form, first address ('1'), so it is
+	 * not the odd number (the even address and X) */
+	if (len == (size_t)(5 + pre) && ((reading[len - 1] - '0') & 1)) {
+		number[len] = '1';
+		number[len + 1] = '\0';
+		return -1;
 	}
 	return 0;
 }

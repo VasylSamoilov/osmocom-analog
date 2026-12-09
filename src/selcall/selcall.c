@@ -507,7 +507,7 @@ void selcall_rx_reading(void *priv, const struct tone_system *sys, const char *c
 			return;
 	}
 	/* dual addressing: an even address and the X tone is the odd number */
-	if (selcall->paging_dual && sys == selcall->rx_sys && strlen(code) <= TONE_MAX_DIGITS) {
+	if (selcall->paging_dual && sys == selcall->rx_sys && strlen(code) < TONE_MAX_DIGITS) {
 		static char number[TONE_MAX_DIGITS + 1];
 
 		tone_paging_dual_decode(code, selcall->paging_preamble, number);
