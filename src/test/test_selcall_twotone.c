@@ -140,6 +140,7 @@ int main(void)
 		{ "plectron-fast", "PLECTRON", "3456" }, { "plectron-slow", "PLECTRON", "1023" },
 		{ "qc2", "GENERAL", "A27" }, { "qc2", "MODGEN", "635" }, { "qc2", "GENALT", "355" },
 		{ "qc2", "METRO", "1645" }, { "qc2-tone", "MET", "0579" },
+		{ "qc2", "B-ALT", "355" }, { "qc2-tone", "W-ALT", "699" }, { "qc2", "MP-DU", "0579" }, { "qc2", "MP-DU", "6425" },
 		{ "qc1", "A", "1234" }, { "qc1", "Z", "90AB" }, { "qc1", "B", "1212" },
 	};
 	int c, s, strict, failed = 0;
@@ -251,6 +252,78 @@ int main(void)
 		 * (3 s: a page's B whose A was cut off) */
 		if (twotone_group_fits(twotone_format_find("qc2"), 3.0) || !twotone_group_fits(twotone_format_find("qc2"), 8.0)) {
 			printf("FAIL group call length window\n");
+			failed++;
+		}
+	}
+
+	/* TLE-79's examples: Tbl 9 alternate pager B355 (p.10: 1500 Hz, filter
+	 * 160 953.7 Hz); Fig. 4 (p.12), plans D/U: 0579, 0632, 1528, 1957, GE
+	 * 6425; 0533 "a group call ... 8 seconds of tone 3 from tone group 5" */
+	{
+		static const struct {
+			const char *plan, *call;
+			int num;
+			double a, b;
+		} ex[] = {
+			{ "B-ALT", "355", 2, 1500.0, 953.7 },
+			{ "MP-DU", "0579", 2, 810.2, 903.2 }, { "MP-DU", "0632", 2, 669.9, 368.5 },
+			{ "MP-DU", "1528", 2, 296.5, 1395.0 }, { "MP-DU", "1957", 2, 1285.8, 470.5 },
+			{ "MP-DU", "6425", 2, 772.5, 907.5 }, { "MP-DU", "0533", 1, 651.9, 651.9 },
+			{ "B-ALT", "356", -1, 0.0, 0.0 },
+		};
+
+		for (c = 0; c < (int)(sizeof(ex) / sizeof(ex[0])); c++) {
+			double a = 0.0, b = 0.0;
+			int num = twotone_call_tones(twotone_plan_find(ex[c].plan), ex[c].call, TWOTONE_DIAGONAL_PLAN, &a, &b);
+
+			if (num != ex[c].num || (num > 0 && (fabs(a - ex[c].a) > 0.05 || fabs(b - ex[c].b) > 0.05))) {
+				printf("FAIL %s %s: %d %.1f %.1f (want %d %.1f %.1f)\n", ex[c].plan, ex[c].call, num, a, b, ex[c].num, ex[c].a, ex[c].b);
+				failed++;
+			}
+		}
+	}
+
+	/* the two documents agree: Tbl 9's tone B groups are those of the code
+	 * type plans (Zetron 15P Tbls 7-4..7-6, = TLE-79 Tbl 4), Tbl 14's
+	 * prefixes 0x and 1x the paired plans' blocks */
+	{
+		static const char *pairs[][3] = {
+			{ "MP-BW", "B", "W" }, { "MP-CV", "C", "V" }, { "MP-DU", "D", "U" }, { "MP-ET", "E", "T" }, { "MP-FS", "F", "S" },
+			{ "MP-GR", "G", "R" }, { "MP-HQ", "H", "Q" }, { "MP-JP", "J", "P" }, { "MP-KN", "K", "N" }, { "MP-LM", "L", "M" },
+		};
+		int p, h, x, y, bad = 0;
+
+		for (p = 0; p < (int)(sizeof(pairs) / sizeof(pairs[0])); p++) {
+			for (h = 0; h < 20; h++) {
+				for (x = 0; x < 10; x++) {
+					for (y = 0; y < 10; y++) {
+						char mp[16], pl[16], alt[16], name[16];
+						double a1 = 0, b1 = 0, a2 = 0, b2 = 0;
+						int n1, n2;
+
+						snprintf(mp, sizeof(mp), "%02d%d%d", h, x, y);
+						snprintf(pl, sizeof(pl), "%d%d%d", h % 10, x, y);
+						n1 = twotone_call_tones(twotone_plan_find(pairs[p][0]), mp, TWOTONE_DIAGONAL_ON, &a1, &b1);
+						n2 = twotone_call_tones(twotone_plan_find(pairs[p][1 + h / 10]), pl, TWOTONE_DIAGONAL_ON, &a2, &b2);
+						if (n1 != n2 || a1 != a2 || b1 != b2)
+							bad++;
+						/* the alternate plans (first plan of each pair and
+						 * the second: all 20 columns) */
+						if (h >= 10 || x != y || h == 0)
+							continue;
+						snprintf(name, sizeof(name), "%s-ALT", pairs[p][1 + (x & 1)]);
+						snprintf(alt, sizeof(alt), "%d%d%d", h, y, y);
+						snprintf(pl, sizeof(pl), "%d%d%d", h, (y + 1) % 10, y);
+						n1 = twotone_call_tones(twotone_plan_find(name), alt, TWOTONE_DIAGONAL_ON, &a1, &b1);
+						n2 = twotone_call_tones(twotone_plan_find(pairs[p][1 + (x & 1)]), pl, TWOTONE_DIAGONAL_ON, &a2, &b2);
+						if (n1 != 2 || n2 != 2 || b1 != b2)
+							bad++;
+					}
+				}
+			}
+		}
+		if (bad) {
+			printf("FAIL TLE-79 Tbls 9, 14 and the code type plans differ in %d calls\n", bad);
 			failed++;
 		}
 	}

@@ -175,7 +175,7 @@ that uses the same tone group for both tones, group call paging will be
 supported", its length "dur"); GE LBI-38653 p.5 (Motorola format: "Super
 Group Call Format 8 sec Tone B"). `--diagonal off | on` chooses the group
 call or the diagonal (Zetron's "diAG" setting); default off in Motorola's
-own plans GENERAL, MODGEN, METRO, MET (TLE-79 has no diagonal), on in the
+own plans GENERAL, MODGEN, METRO, MET, MP-* (TLE-79 has no diagonal), on in the
 others (Zetron's and GE's tables give one). Reach: 000, 011 .. 099 (above).
 LBI-38653 p.6 Tables 6, 7 number the General plan's group calls with two
 digits (07 = 832.5 Hz, 98 = 496.8 Hz): the same tones as GENERAL 277 and
@@ -214,18 +214,49 @@ A fixed 953.7 or 979.9 Hz, the 2nd digit equals the 3rd), METRO (Table 5,
 Metro-Page, 4 digits), MET (Table 14 column MET, 4 digits, group 10 with
 groups 3-6). Each sends and reads the guide's worked example (635 ->
 669.9 + 433.7 Hz; MODGEN 635 -> 1217.8 + 1285.8; GENALT 355 -> 979.9 +
-746.8; METRO 1645 -> 707.3 + 433.7). Not taken: TLE-79's High Capacity
-Alternate plan (letter prefixes, special A tones 1500/1550/1600 Hz),
-Metro-Page 1, 2 & S for the other plan pairs, the subaudible plans
-(67-203 Hz, under the receiver's band).
+746.8; METRO 1645 -> 707.3 + 433.7).
+
+High Capacity Alternate (TLE-79 Table 9, printed p.15, read from the page
+image): `B-ALT` .. `W-ALT`, the alternate pagers of code types B .. W. The
+guide writes such a pager's code with the code type's letter ("B355");
+here the letter is the plan (`--code-plan B-ALT`, dial 355). The first
+digit picks tone A, one of three tones ("S20 = 1500 Hz, CQ = 1550 Hz, S22 =
+1600 Hz"), and the group of tone B; the 2nd digit equals the 3rd, the
+3rd is tone B's number (p.10: B355 -> 1500 + 953.7 Hz). Each column's
+tone B groups are those of the same code type in Zetron's plans (checked
+in the test, all 20 columns).
+
+Metro-Page 1, 2 & S terminals (TLE-79 Table 14, printed p.16; text
+p.12): `MP-BW`, `MP-CV`, `MP-DU`, `MP-ET`, `MP-FS`, `MP-GR`, `MP-HQ`, `MP-JP`,
+`MP-KN`, `MP-LM` (the paired code plan ROMs) and MET. A call is 4 digits,
+the prefix (2) picks the groups: 00-09 the pair's first plan's blocks,
+10-19 the second's ("Code Plan ROM B/W contains code plan B for prefixes
+00 through 09, prefixes 10 through 19 are used to access code plan W";
+equal to Zetron's plans, checked in the test), 20-49 the same in every
+ROM, 60-68 GE codes (G1, G2, G3: GE groups A, B, C of Table 12, which makes
+60-68 the GE plan's blocks 0-8; "GE codes do not include diagonal tones"),
+71-79 subaudible (groups 17-19: not taken, see Limits). MET has 20-26,
+31-49 and 60-68 too, not 27-30 (its column there is empty; MET 20 was
+missing here before). Group call: "Paging group call is generated whenever
+the last two digits of a pure tone group (1st and 2nd tone from the same
+group) are the same ... 0533 ... 8 seconds of tone 3 from tone group 5"
+(p.12). Fig. 4's examples (plans D/U) send and read: 0579 -> 810.2 +
+903.2, 0632 -> 669.9 + 368.5, 1528 -> 296.5 + 1395.0, 1957 -> 1285.8 +
+470.5, 6425 -> 772.5 + 907.5 Hz, 0533 -> 8 s of 651.9 Hz.
+
+Not taken: the subaudible plans (TLE-79 Tables 6, 7: 67-203 Hz, under
+the receiver's band).
 
 The receiver measures any tone or pair of tones (one FFT every 20 ms,
 128 ms window, the frequency from the phase advance of the tone's bin, to
 a fraction of a Hz) and reports a page by its tones and lengths, the
 formats whose timing it fits (25 %: GE gives +-20 % for A) and every
 plan's call with those tones (a measured tone matches a table tone within
-+-0.3 %: no source gives a decoder window; the closest table tones are
-0.7 % apart):
++-0.3 %: no source gives a decoder window; the closest tones of Motorola's
+groups and series are 0.7 % apart, 349.0 and 346.7 Hz; the alternate
+plans' 1600 Hz is 0.13 % from group 10's 1598.0 Hz, 1550 Hz 0.19 % from
+Reach's 1553, 1500 Hz is one of Reach's: such a tone names the calls of
+both):
 
     Received two-tone page 410.9 Hz 1.00 s + 296.5 Hz 2.98 s (qc2, ge99, nec-a, nec-b): B542, F242, G242, H242.
 
@@ -547,6 +578,16 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   name their group calls (1153.4 Hz 7.38 s: qc2, ge99 ...; E611 ...), the
   report counts of all two-tone recordings and the 19 recordings' 116
   readings are unchanged.
+- TLE-79 Tables 9 and 14 (test_selcall_twotone): the guide's examples
+  above give their tones; every call of the ten Metro-Page ROMs' prefixes
+  00-19 (2000 per ROM) equals the paired plans' call, and every alternate
+  plan's tone B group that of its code type (all 20 columns); B-ALT 355,
+  W-ALT 699, MP-DU 0579 and 6425 read at 20..3 dB SNR in both modes.
+  Dialed, sent to IQ, received: B-ALT 355 (1500.0 + 953.7 Hz), W-ALT 699
+  (1600.1 + 1433.4 Hz), MP-DU 6425 (772.6 + 907.5 Hz, also GE425), MP-DU
+  0533 (8.08 s of 651.9 Hz); each opens `--address` of its code. Report
+  counts of all two-tone recordings and the 19 recordings' 116 readings
+  unchanged.
 - DTMF: internal loopback of all 16 keys read. Offline (libdtmf with these
   settings, MaxTrac timing, 5 x 16 keys): at the TX level all read down to
   3 dB SNR; at -20 dB level 4 of 5 at 6 dB, none complete at 3 dB; no

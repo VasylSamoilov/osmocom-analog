@@ -108,8 +108,9 @@ void print_help(const char *arg0)
 	printf("        5/6-tone paging: a call begins with the preamble digit (690 ms; the\n");
 	printf("        pagers' battery save).\n");
 	printf("    --code-plan <plan>\n");
-	printf("        The 1000-call code plan of a two-tone format (Motorola B..W, Y, MT, GE,\n");
-	printf("        REACH), or the series of Quick Call I (A, B, Z). Default: GE for ge99,\n");
+	printf("        The code plan of a two-tone format (Motorola B..W, Y, MT, GE, REACH,\n");
+	printf("        Motorola's GENERAL, METRO, B-ALT..W-ALT, MP-BW..MP-LM ...; '-Y list'),\n");
+	printf("        or the series of Quick Call I (A, B, Z). Default: GE for ge99,\n");
 	printf("        REACH for reach-*, A for qc1, else B.\n");
 	printf("    --diagonal on | off\n");
 	printf("        Two-tone: a call whose block uses one tone group for both tones and\n");
@@ -117,8 +118,8 @@ void print_help(const char *arg0)
 	printf("        the group's diagonal tone as tone A (on), or is the group call: the\n");
 	printf("        tone alone, as long as the format's group call (off; Zetron 15P\n");
 	printf("        'diAG'). Default: off in Motorola's own plans GENERAL, MODGEN, METRO,\n");
-	printf("        MET (TLE-79 p.9: B255, Metro-Page 1244 = 8 s of tone B), on in the\n");
-	printf("        others.\n");
+	printf("        MET, MP-* (TLE-79 p.9: B255, Metro-Page 1244 = 8 s of tone B), on in\n");
+	printf("        the others.\n");
 	printf(" -S --scan <from> <to>\n");
 	printf("        Scan through given IDs once (no repetition). This can be useful to find\n");
 	printf("        the call sign of a vintage receiver. Note that scanning all BOS call\n");
