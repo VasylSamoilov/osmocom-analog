@@ -339,11 +339,28 @@ static int plans_of(double a, double b, char *text, size_t size)
 	return n + more;
 }
 
-/* a tone of the tables (any group, a diagonal) */
+/* Plectron's tones (Midian p. 4, secondary: "Plectron does not employ code
+ * groups - random selection only"); many US fire pages use them */
+static const double plectron_tones[] = { 282.2, 294.7, 307.8, 321.4, 335.6, 350.5, 366.0, 382.3, 399.2, 416.9, 435.3, 454.6, 474.8, 495.8, 517.8, 540.7, 564.7, 589.7, 615.8, 643.0, 672.0, 701.0, 732.0, 765.0, 799.0, 834.0, 871.0, 910.0, 950.0, 992.0, 1036.0, 1082.0, 1130.0, 1180.0, 1232.0, 1287.0, 1344.0, 1403.0, 1465.0, 1530.0, 1598.0, 1669.0, 1743.0, 1820.0, 1901.0, 1985.0, 2073.0, 2164.0, 2260.0, 2361.0, 2465.0, 2575.0, 2688.0, 2807.0, 2932.0, 3062.0, 3197.0, 3339.0, 3487.0 };
+
+static int plectron_tone(double f)
+{
+	int i;
+
+	for (i = 0; i < (int)(sizeof(plectron_tones) / sizeof(plectron_tones[0])); i++) {
+		if (twotone_match(f, plectron_tones[i]))
+			return 1;
+	}
+	return 0;
+}
+
+/* a tone of the tables (any group, a diagonal, Plectron's) */
 static int table_tone(double f)
 {
 	int i;
 
+	if (plectron_tone(f))
+		return 1;
 	for (i = 0; i < twotone_num_groups; i++) {
 		if (tone_index(&twotone_groups[i], f) >= 0)
 			return 1;
@@ -389,7 +406,15 @@ static void page_end(twotone_rx_t *rx)
 		nf = formats_of(rx->pg_len[0], rx->pg_len[1], 0, text, sizeof(text));
 		strncat(text, ":", sizeof(text) - strlen(text) - 1);
 		np = plans_of(rx->pg_f1[0], rx->pg_f1[1], text, sizeof(text));
-		if (!rx->strict || (nf && np))
+		if (plectron_tone(rx->pg_f1[0]) && plectron_tone(rx->pg_f1[1])) {
+			strncat(text, "; Plectron tones", sizeof(text) - strlen(text) - 1);
+			np++;
+		}
+		/* beside the other sets: two long tones (real pages use tones of
+		 * no table read and other lengths, e.g. B 2 s), or short ones that
+		 * are a table's call in a format's timing (alert beeps after a
+		 * page are short tone pairs too) */
+		if (!rx->strict || (rx->pg_len[0] >= 0.75 && rx->pg_len[1] >= 0.75) || (nf && np))
 			rx->report(rx->priv, text, 0, rx->pg_f1, 2);
 	} else if (rx->pg_n == 2 && rx->pg_f2[0] > 0.0 && rx->pg_f2[1] > 0.0) {
 		const struct twotone_group *s;
