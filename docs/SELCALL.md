@@ -318,8 +318,9 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   dropout split one tone in two, and a 1.36 s tone of the C700 clip).
   A pager (`-Y qc2 --address 542`, FM IQ at 10 dB CNR): B544 does not
   open it, B542 does, 0.15 s into what follows; closes 3.0 s after the
-  carrier ends. CPU: 0.15 % of a core for two-tone alone (50 s recording
-  in 0.08 s).
+  carrier ends. CPU (50 s recording, one core): two-tone alone 0.08 s
+  (0.15 %), DTMF alone 0.06 s, one tone set (zvei1) 0.15 s, without `-Y`
+  (22 sets, BOS, two-tone, DTMF) 1.84 s (3.7 %).
 - Two-tone, real recordings (13 US fire dispatch scanner tapes,
   archive.org, 2016-2020, and a Wikimedia Commons test page, Saline County
   KS 2011; ~6 h; local test only, the tapes are CC BY-ND): every page found
