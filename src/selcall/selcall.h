@@ -11,6 +11,12 @@
  * read by several sets is reported once, with each reading) */
 #define SELCALL_RX_HOLD		0.25	/* seconds */
 #define SELCALL_RX_MAX		32
+/* the called radio: the audio toward the listener is held back this long
+ * (8 kHz samples, 80 ms): the noise squelch closes about 80 ms after the
+ * carrier ends (libfmsql: 60 ms under its close SINAD over a 20 ms window),
+ * the noise of that time is dropped with it (measured: 100 ms cut 20..30 ms
+ * of the carrier's last audio, 80 ms under 10 ms) */
+#define SELCALL_RX_HOLDBACK	640
 struct selcall_rx_reading {
 	const struct tone_system *sys;
 	char		code[TONE_MAX_DIGITS + 1];
@@ -134,6 +140,9 @@ typedef struct selcall {
 	fmsql_t			rx_sql;			/* carrier: the FM noise squelch (SDR input only) */
 	int			rx_sql_init;
 	int			rx_carrier;		/* the carrier is there (the timer waits) */
+	sample_t		rx_hold[SELCALL_RX_HOLDBACK];	/* the audio held back (the noise squelch's closing time) */
+	uint8_t			rx_hold_car[SELCALL_RX_HOLDBACK];	/* the carrier when it came */
+	int			rx_hold_pos;
 } selcall_t;
 
 void bos_list_channels(void);
