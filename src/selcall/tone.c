@@ -402,8 +402,9 @@ int tone_detector_init(tone_detector_t *det, const struct tone_system *sys, void
 		if (sys->freq[a] > 0.0)
 			det->sym_of[det->ns++] = a;
 	}
-	det->rot_c = calloc(n * det->ns, sizeof(*det->rot_c));
-	det->rot_s = calloc(n * det->ns, sizeof(*det->rot_s));
+	/* [sample][TONE_SYMBOLS]: the set's tones first, the rest zero */
+	det->rot_c = calloc(n * TONE_SYMBOLS, sizeof(*det->rot_c));
+	det->rot_s = calloc(n * TONE_SYMBOLS, sizeof(*det->rot_s));
 	if (!det->rot_c || !det->rot_s)
 		return -1;
 	for (b = 0; b < det->ns; b++) {
@@ -411,8 +412,8 @@ int tone_detector_init(tone_detector_t *det, const struct tone_system *sys, void
 		int k = det->sym_of[b];
 
 		for (a = 0; a < n; a++) {
-			det->rot_c[a * det->ns + b] = c;
-			det->rot_s[a * det->ns + b] = s;
+			det->rot_c[a * TONE_SYMBOLS + b] = c;
+			det->rot_s[a * TONE_SYMBOLS + b] = s;
 			t = c * det->cosw[k] - s * det->sinw[k];
 			s = s * det->cosw[k] + c * det->sinw[k];
 			c = t;
@@ -624,12 +625,14 @@ static void step(tone_detector_t *det)
 	/* the phase of each tone from the window's start (the frequency is
 	 * measured from its advance); per tone the sum runs over the samples
 	 * in the same order as ever, the tones inside: one pass */
-	for (j = 0; j < ns; j++)
+	/* all TONE_SYMBOLS slots (the unused ones rotate by zero and are not
+	 * read): a constant count, so the compiler makes it vector code */
+	for (j = 0; j < TONE_SYMBOLS; j++)
 		rr[j] = ri[j] = 0.0;
 	for (i = 0; i < n; i++) {
-		const double v = x[i], *c = det->rot_c + i * ns, *s = det->rot_s + i * ns;
+		const double v = x[i], *c = det->rot_c + i * TONE_SYMBOLS, *s = det->rot_s + i * TONE_SYMBOLS;
 
-		for (j = 0; j < ns; j++) {
+		for (j = 0; j < TONE_SYMBOLS; j++) {
 			rr[j] += v * c[j];
 			ri[j] -= v * s[j];
 		}

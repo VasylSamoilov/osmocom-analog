@@ -749,10 +749,10 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
 - CPU, the tone sets' detector (2026-12-09; perf: 92 % of the time was
   the detector's per-step DFT): the rotation of each tone at each sample
   of the window is computed once at start (the same recursion), the
-  windowed samples once per step, the tones summed in one pass. The whole
-  program without `-Y` on the 50 s recording (perf stat, 3 runs): 2.50 s
-  -> 0.88 s task clock, 26.7 -> 16.1 G instructions; `-Y zvei1` 1.93 ->
-  1.63 G. Results bit-identical: every reading and frequency error on all
+  windowed samples once per step, the tones summed in one pass over all
+  16 slots (a constant count: vector code at -O2). The whole program
+  without `-Y` on the 50 s recording (perf stat, 3 runs): 2.50 s -> 0.68 s
+  task clock (3.7x), 26.7 -> 10.6 G instructions. Results bit-identical: every reading and frequency error on all
   recordings and the three test programs' output byte for byte.
 - Two-tone, real recordings (13 US fire dispatch scanner tapes,
   archive.org, 2016-2020, and a Wikimedia Commons test page, Saline County
