@@ -43,7 +43,7 @@ reports sequences of n or more (internal loopback of 2, 3, 6, 7, 12 and
 `--ani <ID>` sends the caller's own ID when the caller's transmission (the
 speech after a call) begins, ends, or both (`--ani-at begin | end | both`,
 default begin: the program's choice). Motorola MaxTrac (RSS 4 features,
-pp. 48-51): "The ID of the radio can be transmitted at the beginning of
+pp. 50-52): "The ID of the radio can be transmitted at the beginning of
 the transmission, at the end of a transmission, or at both times"; DTMF ID
 one to eight digits; "Pretime is the delay between the time that the
 operator pushes PTT to the time that the ID is transmitted ... default 0.5
@@ -165,8 +165,10 @@ required to be even numbered"): a call is the number alone, [p]xxxxx; an
 even one is sent as it is, an odd one as the even pager's address below it
 (this program's reading of "always even": the odd entry is the even
 pager's second address) and the X tone. The receiver then reports an even
-address with the X tone as the odd number, and `--address` takes the
-number as dialed:
+address with the X tone as the odd number, an odd address without it (no
+number of dual addressing) as [p]xxxxx1 (Zetron's first-address form, so
+that `--address` of that odd number does not open), and `--address`
+takes the number as dialed:
 
     selcall -k 101 -Y eia-paging --dual-address 19757     (19756 and X)
 
@@ -601,7 +603,10 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   open it, B542 does, 0.15 s into what follows; closes 3.0 s after the
   carrier ends. CPU (50 s recording, one core): two-tone alone 0.08 s
   (0.15 %), DTMF alone 0.06 s, one tone set (zvei1) 0.15 s, without `-Y`
-  (22 sets, BOS, two-tone, DTMF) 1.84 s (3.7 %).
+  (22 sets, BOS, two-tone, DTMF) 1.84 s (3.7 %). With the four Kenwood
+  sets the whole program without `-Y` on that recording (48 kHz input,
+  user time, the same build with and without them, six runs each, the
+  machine under load): 3.45 -> 3.86 s, +12 %.
 - Two-tone, real recordings (13 US fire dispatch scanner tapes,
   archive.org, 2016-2020, and a Wikimedia Commons test page, Saline County
   KS 2011; ~6 h; local test only, the tapes are CC BY-ND): every page found
@@ -634,9 +639,11 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   tones of 707.3 and 746.8 Hz with their group calls named; `--address
   1244` and `--address 465 --address 255` open on them; B465's page opens
   `465`, not `--address 255` alone. A 3 s tone alone is no qc2 group call
-  (unit test; through IQ nec-l's 3 s group call 255 paired with the FM
-  noise after key-off, 350 Hz 0.18 s, as on master after any page, and was
-  read as a page). Without `-Y` the real recordings' long tones now
+  (unit test). Through IQ, nec-l's 3 s group call 255 was read as a page
+  of it and a 350 Hz 0.18 s tone: in the received audio a burst (about
+  350 Hz, 0.5 rms against the tone's 0.21) begins 0.15 s after the tone,
+  while the transmitter is still up for the speech; not yet explained
+  (parked). Without `-Y` the real recordings' long tones now
   name their group calls (1153.4 Hz 7.38 s: qc2, ge99 ...; E611 ...), the
   report counts of all two-tone recordings and the 19 recordings' 116
   readings are unchanged.
@@ -658,10 +665,14 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
 - Dual addressing (test_selcall_tone): numbers and pages map both ways
   (12345 -> 12344 + X, 19759 -> 19758 + X, 219757 -> 2 19756 + X, even
   ones unchanged; an odd address with X is no dual page and stays as
-  read). Dialed, sent to IQ, received: eia-paging '19757' read '19757' and
+  read; an odd one without X reads '123451'). A plain eia-paging page to
+  19757 (no dual addressing) is read '197571' by a `--dual-address`
+  receiver and does not open its `--address 19757`. Dialed, sent to IQ, received: eia-paging '19757' read '19757' and
   opens `--address 19757`, '19756' does not; ccir-paging `--preamble`
   '219757' opens `--address 219757`; the same page without
   `--dual-address` reads '2197562'.
+- PTT-ID (test_selcall_tone): a call, 0.3 s, the ID (zvei1, ccir1, modat,
+  eia) read as two calls at 20 and 10 dB.
 - PTT-ID: dialed on the console, talked 2..7 s, hung up ('h'), sent to IQ,
   received: ccir1 '12345' with `--ani 67890 --ani-at both`: '12345',
   '67890', '67890'; modat '1234567' with `--ani 6988103`: both read;

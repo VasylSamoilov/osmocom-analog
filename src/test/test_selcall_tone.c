@@ -226,6 +226,29 @@ int main(void)
 		printf("%-14s preamble and X, with and without: tested\n", pg->name);
 	}
 
+	/* PTT-ID (leading ANI): the call, the 0.3 s lead-in, the caller's ID:
+	 * two calls read, at 20 and 10 dB */
+	{
+		static const char *set_ani[][3] = {
+			{ "zvei1", "12345", "67890" }, { "ccir1", "12345", "67890" }, { "modat", "1234567", "6988103" }, { "eia", "12345", "67890" },
+		};
+		int bad = 0, db;
+
+		for (k = 0; k < (int)(sizeof(set_ani) / sizeof(set_ani[0])); k++) {
+			for (db = 20; db >= 10; db -= 10) {
+				const char *codes[2] = { set_ani[k][1], set_ani[k][2] };
+
+				if (run(tone_system_find(set_ani[k][0]), codes, 2, db, 0.0) != 2) {
+					printf("%-14s call and ANI at %d dB: FAILED (%d calls)\n", set_ani[k][0], db, num_got);
+					bad++;
+				}
+			}
+		}
+		printf("call, 0.3 s, ANI: %s\n", bad ? "FAILED" : "both read");
+		if (bad)
+			failed = 1;
+	}
+
 	/* Zetron's dual addressing (Z15P p.7-5): even numbers single address,
 	 * odd ones the even address and the X tone */
 	{
@@ -250,6 +273,10 @@ int main(void)
 		 * number of the wrong length is no page */
 		tone_paging_dual_decode("123452", 0, number);
 		if (strcmp(number, "123452") || tone_paging_dual_encode("1234", 0, page) >= 0 || tone_paging_dual_encode("123456", 0, page) >= 0)
+			bad++;
+		/* an odd address without X is no dual number (not 12345 = 12344
+		 * and X): read in the extra digit form, first address */
+		if (tone_paging_dual_decode("12345", 0, number) >= 0 || strcmp(number, "123451"))
 			bad++;
 		printf("dual addressing: %s\n", bad ? "FAILED" : "numbers and pages map");
 		if (bad)
