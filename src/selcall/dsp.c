@@ -110,6 +110,11 @@ int dsp_init_sender(selcall_t *selcall, int samplerate, double max_deviation, do
 				goto error;
 			}
 			selcall->rx_num_det = i + 1;
+			if (selcall->paging && tone_detector_set_paging(&selcall->rx_det[i], selcall->paging) < 0) {
+				LOGP(DDSP, LOGL_ERROR, "Paging '%s': its X tone is no tone of set '%s', please fix!\n", selcall->paging->name, sys->name);
+				rc = EINVAL;
+				goto error;
+			}
 		}
 		/* what follows a ZVEI-1 call (BOS) */
 		bos_rx_init(&selcall->rx_bos, selcall_rx_bos, selcall);
@@ -308,6 +313,40 @@ int dsp_setup_tones(selcall_t *selcall, const char *code)
 	int n, i, index = 0;
 
 	selcall->tx_seq_length = 0;
+
+	/* 5/6-tone paging: [p]xxxxx[e] (Zetron 15P p. 7-5) */
+	if (selcall->paging) {
+		const struct tone_paging *pg = selcall->paging;
+		int pre = selcall->paging_preamble, len = strlen(code);
+		char addr[6];
+
+		if (len != 5 + pre && len != 6 + pre) {
+			LOGP_CHAN(DDSP, LOGL_ERROR, "Page '%s': %s5 address digits%s.\n", code, pre ? "the preamble digit, " : "", ", then 1 or 2 (first or second address) if wanted");
+			return -EINVAL;
+		}
+		memcpy(addr, code + pre, 5);
+		addr[5] = '\0';
+		n = tone_encode(sys, addr, symbols, TONE_MAX_DIGITS);
+		if (n != 5 || strspn(code, "0123456789") != (size_t)len || (len == 6 + pre && code[len - 1] != '1' && code[len - 1] != '2')) {
+			LOGP_CHAN(DDSP, LOGL_ERROR, "Page '%s': digits 0-9 only, the last 1 or 2.\n", code);
+			return -EINVAL;
+		}
+		add_tone(seq, &index, selcall, 0.0, 0.0, TX_LEN_LEAD_IN);
+		if (pre) {
+			add_tone(seq, &index, selcall, sys->freq[code[0] - '0'], 0.0, pg->preamble_ms / 1000.0);
+			add_tone(seq, &index, selcall, 0.0, 0.0, pg->gap_ms / 1000.0);
+		}
+		for (i = 0; i < 5; i++)
+			add_tone(seq, &index, selcall, sys->freq[symbols[i]], 0.0, sys->tone_ms / 1000.0);
+		if (len == 6 + pre && code[len - 1] == '2')
+			add_tone(seq, &index, selcall, pg->x_freq, 0.0, pg->x_ms / 1000.0);
+		add_tone(seq, &index, selcall, 0.0, 0.0, TX_LEN_POSTAMBLE);
+		selcall->tx_funktion = SELCALL_FUNKTION_RUF;
+		selcall->tx_seq_length = index;
+		selcall->tx_seq_index = 0;
+		selcall->tx_count = 0.0;
+		return index;
+	}
 
 	n = tone_encode(sys, code, symbols, TONE_MAX_DIGITS);
 	if (n < 1) {

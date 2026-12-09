@@ -81,6 +81,8 @@ typedef struct selcall {
 	/* the sequential tone sets (tone.c) */
 	const struct tone_system *tx_sys;		/* TX: this set; NULL = BOS (5-Ton-Folge with its functions) */
 	const struct tone_system *rx_sys;		/* RX: this set only; NULL = every set */
+	const struct tone_paging *paging;		/* 5/6-tone paging framing of tx_sys (NULL = none) */
+	int			paging_preamble;	/* a call begins with the preamble digit */
 	tone_detector_t		*rx_det;		/* RX: the sets' detectors */
 	int			rx_num_det;
 	long			rx_time;		/* RX samples (8 kHz) */
@@ -120,7 +122,7 @@ const char *bos_freq2kanal(const char *freq);
 const char *bos_number_valid(const char *number);
 int selcall_init(void);
 void selcall_exit(void);
-int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum bos_plan plan, enum selcall_funktion funktion, double f1, double f2, uint32_t scan_from, uint32_t scan_to, int scan_single, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, const struct tone_system *tx_sys, const struct tone_system *rx_sys, const struct twotone_format *tt_fmt, const char *tt_plan, int dtmf, const struct selcall_squelch *squelch);
+int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum bos_plan plan, enum selcall_funktion funktion, double f1, double f2, uint32_t scan_from, uint32_t scan_to, int scan_single, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, const struct tone_system *tx_sys, const struct tone_system *rx_sys, const struct tone_paging *paging, int paging_preamble, const struct twotone_format *tt_fmt, const char *tt_plan, int dtmf, const struct selcall_squelch *squelch);
 void selcall_rx_dtmf(void *priv, char digit, dtmf_meas_t *meas);
 void selcall_rx_dtmf_flush(selcall_t *selcall, int all);
 void selcall_rx_twotone(void *priv, const char *text, int pairs, const double *tone, int num);

@@ -65,6 +65,25 @@ call. Tested (IQ, 3 s timer): a 0.5 s break does not close, the squelch
 closes 3.0 s after the carrier ends, with the end as no signal or as
 noise at 20 and 6 dB CNR.
 
+## 5/6-tone paging
+
+`-Y eia-paging | ccir-paging | zvei-paging | eea-paging`: the 5-digit
+address of a set, framed for pagers (Zetron 15P Table 7-7, "5/6-Tone
+Format" p. 7-5; Motorola R2001D Fig. 1-2 and Midian agree for EIA): with
+`--preamble` a preamble digit first (690 ms, then a 65 ms gap, EEA 100 ms:
+the pagers' battery save), then the 5 tones, then for the second address
+the X tone (EIA 2010 Hz 65 ms, CCIR 2247 Hz 100 ms, ZVEI 2796 Hz 70 ms,
+EEA 1055 Hz 40 ms). A call is dialed as Zetron's capcode: [p]xxxxx[e], e
+1 = first address (no X), 2 = second address (X sent).
+
+    selcall -k 101 -Y eia-paging --preamble 2197562
+
+The receiver reads it as [p]xxxxx and '2' when the X tone followed
+(R2001D's example '2-19756', second address: '2197562'); the preamble
+digit 690 +-24 ms (R2001D) and the X tone by their own lengths. Without
+`-Y` the sets read the address as an ordinary call (the X tone as a 6th
+symbol where it is as long as the digits).
+
 ## Two-tone paging
 
 A two-tone page is tone A, then tone B; the pager opens when it hears its
@@ -259,6 +278,15 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   (0-4 kHz band); at 3 dB all but EIA (33 ms) and MODAT (40 ms), which
   need about 6..10 dB, and VDEW, none of 4 at 6 dB: its digit 1 is 370 Hz,
   and 1 % (no tolerance in its source; the program's choice) is 3.7 Hz.
+- 5/6-tone paging (test_selcall_tone): every framing with and without
+  the preamble and the X tone, an address with a repeat ('19956'), at 20
+  and 6 dB: all read; internal loopback of each read as '197562' and
+  '2197562'.
+- Alert warbles on the US fire tapes (two tones alternating, one a set's
+  repeat tone) read as 'FFFFFFFFF', 'FFFFF', 'DDDDD' (PDZVEI) and '2222222'
+  (NATEL) without `-Y`: such readings (no digit, or one symbol over more
+  than the set's call) are dropped; the 19 other recordings' 116 readings
+  are unchanged.
 - PDZVEI, CCITT, VDEW: the sigidwiki clips (generated, not off air) read
   as their set alone ('91672' for CCITT and VDEW); the CCIR clip 'A12345'
   also reads as PCCIR 'C12345' (PCCIR's C is CCIR's A).
@@ -326,9 +354,10 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
 - The one real Ericsson recording (Wikimedia Commons, "repeater opening")
   also holds 3380, 3600 and 3820 Hz tones that are in no document read;
   its CCIR reading cannot be checked against it.
-- Not yet done: Motorola 5/6-tone paging framing (690 ms preamble, X
-  slot), maritime M.257 (double calls, all-ships call), REACH, calls of
-  another length than the set's.
+- Not yet done: maritime M.257 (double calls, all-ships call), REACH,
+  calls of another length than the set's. 5/6-tone paging: no real
+  recording; Zetron's "dual addressing" (odd pager numbers sent as the
+  even one plus X) is left to the dialer.
 - Two-tone: no real Quick Call I, Reach or 1750 Hz burst recording found
   yet; gaps over 0.6 s between A and B (Zetron's custom two-tone allows
   up to 10 s) split a page. Not done:

@@ -169,6 +169,63 @@ int main(void)
 			failed = 1;
 	}
 
+	/* 5/6-tone paging: with and without the preamble digit and the X
+	 * tone, at 20 and 6 dB; the address has a repeat (R2001D's 2-19756
+	 * with 19956) */
+	for (s = 0; s < tone_num_pagings; s++) {
+		const struct tone_paging *pg = &tone_pagings[s];
+		const struct tone_system *sys = tone_system_find(pg->set);
+		static float spl[TONE_RATE * 4];
+		int pre, x, db, symbols[5];
+
+		for (pre = 0; pre < 2; pre++) {
+			for (x = 0; x < 2; x++) {
+				for (db = 20; db >= 6; db -= 14) {
+					char want[8];
+					tone_detector_t det;
+					double ph = 0.0, sigma = sqrt(0.125 / pow(10.0, db / 10.0));
+					int n = TONE_RATE / 2, m, len;
+
+					memset(spl, 0, sizeof(spl));
+					snprintf(want, sizeof(want), "%s19956%s", pre ? "2" : "", x ? "2" : "");
+					if (pre) {
+						for (i = 0; i < (int)(pg->preamble_ms * TONE_RATE / 1000.0); i++) {
+							spl[n++] = 0.5 * sin(ph);
+							ph += 2.0 * M_PI * sys->freq[2] / TONE_RATE;
+						}
+						n += (int)(pg->gap_ms * TONE_RATE / 1000.0);
+					}
+					m = tone_encode(sys, "19956", symbols, 5);
+					for (k = 0; k <= m; k++) {
+						double f = (k < m) ? sys->freq[symbols[k]] : pg->x_freq;
+
+						if (k == m && !x)
+							break;
+						len = (int)(((k < m) ? sys->tone_ms : pg->x_ms) * TONE_RATE / 1000.0);
+						for (i = 0; i < len; i++) {
+							spl[n++] = 0.5 * sin(ph);
+							ph += 2.0 * M_PI * f / TONE_RATE;
+						}
+					}
+					n += TONE_RATE / 2;
+					for (i = 0; i < n; i++)
+						spl[i] += sigma * gauss();
+					num_got = 0;
+					tone_detector_init(&det, sys, report, NULL);
+					tone_detector_set_paging(&det, pg);
+					tone_detector_process(&det, spl, n);
+					tone_detector_exit(&det);
+					if (num_got != 1 || strcmp(got[0], want)) {
+						printf("%-14s FAILED: '%s' at %d dB read as %s'%s'\n", pg->name, want, db, num_got ? "" : "nothing ", num_got ? got[0] : "");
+						if (db == 20)
+							failed = 1;
+					}
+				}
+			}
+		}
+		printf("%-14s preamble and X, with and without: tested\n", pg->name);
+	}
+
 	/* noise only, 120 s, every set: no call */
 	calls = 0;
 	for (s = 0; s < tone_num_systems; s++) {

@@ -33,6 +33,23 @@ struct tone_system {
 extern const struct tone_system tone_systems[];
 extern const int tone_num_systems;
 
+/* 5/6-tone paging: a set's 5-digit address framed with an optional
+ * preamble digit (battery save) and an optional "2nd address" X tone */
+struct tone_paging {
+	const char	*name;
+	const char	*title;
+	const char	*source;
+	const char	*set;		/* the tone set of the address */
+	double		preamble_ms;	/* the preamble digit */
+	double		gap_ms;		/* after the preamble */
+	double		x_freq;		/* the 2nd address tone */
+	double		x_ms;
+};
+
+extern const struct tone_paging tone_pagings[];
+extern const int tone_num_pagings;
+const struct tone_paging *tone_paging_find(const char *name);
+
 const struct tone_system *tone_system_find(const char *name);
 void tone_system_list(void);
 int tone_system_check(const struct tone_system *sys);
@@ -64,6 +81,12 @@ typedef struct tone_detector {
 	int		seq_len;
 	int		seq_bad;		/* a symbol out of time: the sequence is not taken */
 	double		seq_freq_err;		/* largest frequency error (part of the tone) */
+	/* 5/6-tone paging framing (NULL = none) */
+	const struct tone_paging *pg;
+	int		x_sym;			/* the X tone's symbol in the set */
+	int		pre_sym;		/* the preamble digit read, -1 = none */
+	int		pre_gap_steps;
+	int		x_seen;			/* the X tone after the 5 tones */
 	/* reporting */
 	void		(*report)(void *priv, const struct tone_system *sys, const char *code, double freq_err);
 	void		*priv;
@@ -71,6 +94,9 @@ typedef struct tone_detector {
 
 int tone_detector_init(tone_detector_t *det, const struct tone_system *sys, void (*report)(void *priv, const struct tone_system *sys, const char *code, double freq_err), void *priv);
 void tone_detector_exit(tone_detector_t *det);
+/* read the set's calls framed as 5/6-tone paging: reported as [p]xxxxx[2]
+ * (p the preamble digit if sent, 2 if the X tone followed) */
+int tone_detector_set_paging(tone_detector_t *det, const struct tone_paging *pg);
 void tone_detector_process(tone_detector_t *det, const float *samples, int length);
 
 #endif

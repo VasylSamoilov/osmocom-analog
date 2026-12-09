@@ -188,6 +188,12 @@ static int selcall_scan_or_loopback(selcall_t *selcall)
 			LOGP(DSELCALL, LOGL_INFO, "Sending '%s' (%s, %s) for loopback test.\n", rufzeichen, selcall->tt_fmt->name, selcall->tt_plan);
 			return dsp_setup_twotone(selcall, rufzeichen) >= 0;
 		}
+		if (selcall->paging) {
+			/* R2001D Fig. 1-2's number 2-19756, second address */
+			strcpy(rufzeichen, selcall->paging_preamble ? "2197562" : "197562");
+			LOGP(DSELCALL, LOGL_INFO, "Sending '%s' (%s) for loopback test.\n", rufzeichen, selcall->paging->name);
+			return dsp_setup_tones(selcall, rufzeichen) >= 0;
+		}
 		if (selcall->tx_sys) {
 			/* each digit once, a repeat */
 			snprintf(rufzeichen, sizeof(rufzeichen), "%.*s", selcall->tx_sys->digits, "1033456789");
@@ -279,7 +285,7 @@ void selcall_rx_audio(selcall_t *selcall, const sample_t *samples, int count)
 		squelch_close(selcall, "auto reset timer");
 }
 
-int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum bos_plan plan, enum selcall_funktion funktion, double f1, double f2, uint32_t scan_from, uint32_t scan_to, int scan_single, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, const struct tone_system *tx_sys, const struct tone_system *rx_sys, const struct twotone_format *tt_fmt, const char *tt_plan, int dtmf, const struct selcall_squelch *squelch)
+int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum bos_plan plan, enum selcall_funktion funktion, double f1, double f2, uint32_t scan_from, uint32_t scan_to, int scan_single, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, const struct tone_system *tx_sys, const struct tone_system *rx_sys, const struct tone_paging *paging, int paging_preamble, const struct twotone_format *tt_fmt, const char *tt_plan, int dtmf, const struct selcall_squelch *squelch)
 {
 	selcall_t *selcall;
 	int rc;
@@ -303,6 +309,8 @@ int selcall_create(const char *kanal, double frequency, const char *device, int 
 	selcall->rx = rx;
 	selcall->tx_sys = tx_sys;
 	selcall->rx_sys = rx_sys;
+	selcall->paging = paging;
+	selcall->paging_preamble = paging_preamble;
 	selcall->tt_fmt = tt_fmt;
 	selcall->tt_plan = tt_plan;
 	selcall->dtmf = dtmf;
@@ -387,6 +395,18 @@ void selcall_rx_reading(void *priv, const struct tone_system *sys, const char *c
 	selcall_t *selcall = priv;
 	struct selcall_rx_reading *r;
 
+	/* without -Y (every set at once): an alert warble of two tones, one
+	 * of them a set's repeat tone, reads as one symbol again and again
+	 * (US fire tapes: 'FFFFFFFFF', '2222222', 'DDDDD'): no reading of no
+	 * digit at all, nor of one symbol over more than the set's call */
+	if (!selcall->rx_sys) {
+		size_t len = strlen(code);
+
+		if (strspn(code, "ABCDEF") == len)
+			return;
+		if ((int)len > sys->digits && strspn(code, (char []){ code[0], '\0' }) == len)
+			return;
+	}
 	if (selcall->rx_num_reading == SELCALL_RX_MAX)
 		selcall_rx_flush(selcall, 1);
 	r = &selcall->rx_reading[selcall->rx_num_reading++];

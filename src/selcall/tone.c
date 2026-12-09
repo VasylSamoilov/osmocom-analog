@@ -132,6 +132,32 @@ const struct tone_system tone_systems[] = {
 
 const int tone_num_systems = sizeof(tone_systems) / sizeof(tone_systems[0]);
 
+/* Zetron Model 15P operator's manual, Table 7-7 "Five-Tone Groups and
+ * Timings" and "5/6-Tone Format" (p. 7-5): capcode [p] xxxxx [e], p the
+ * preamble digit (690 ms, then the gap), e 1 = first address, 2 = second
+ * address (the X tone after the 5 tones). Motorola R2001D Fig. 1-2 (EIA
+ * '5/6 Tone': 690 ms preamble, intercall space 64 +-10 ms, 'Tone X slot'
+ * 64 +-10 ms) and Midian p.4 (EIA: 690 ms preamble plus 45 ms gap, for
+ * battery save) agree. */
+const struct tone_paging tone_pagings[] = {
+	{ "eia-paging", "Motorola 5/6-tone paging (EIA tones)", "Zetron 15P Tbl 7-7; Motorola R2001D Fig. 1-2; Midian p.4", "eia", 690.0, 65.0, 2010.0, 65.0 },
+	{ "ccir-paging", "5/6-tone paging, CCIR tones", "Zetron 15P Tbl 7-7", "ccir1", 690.0, 65.0, 2247.0, 100.0 },
+	{ "zvei-paging", "5/6-tone paging, ZVEI tones", "Zetron 15P Tbl 7-7 (X 2796 Hz)", "zvei1", 690.0, 65.0, 2796.0, 70.0 },
+	{ "eea-paging", "5/6-tone paging, EEA tones", "Zetron 15P Tbl 7-7", "eea", 690.0, 100.0, 1055.0, 40.0 },
+};
+const int tone_num_pagings = sizeof(tone_pagings) / sizeof(tone_pagings[0]);
+
+const struct tone_paging *tone_paging_find(const char *name)
+{
+	int i;
+
+	for (i = 0; i < tone_num_pagings; i++) {
+		if (!strcasecmp(tone_pagings[i].name, name))
+			return &tone_pagings[i];
+	}
+	return NULL;
+}
+
 static int name_in_list(const char *name, const char *list)
 {
 	size_t len = strlen(name);
@@ -180,6 +206,12 @@ void tone_system_list(void)
 		else
 			printf("\n    %.0f ms, %d digits, RX +-%.1f %%\n", sys->tone_ms, sys->digits, sys->accept * 100.0);
 		printf("    Source: %s\n", sys->source);
+	}
+	printf("5/6-tone paging (a call is [p]xxxxx[e]: p the preamble digit with --preamble, e 1 = first address, 2 = second: the X tone):\n");
+	for (i = 0; i < tone_num_pagings; i++) {
+		const struct tone_paging *pg = &tone_pagings[i];
+
+		printf("%s: %s: set %s, preamble %.0f ms, gap %.0f ms, X %.0f Hz %.0f ms. Source: %s\n", pg->name, pg->title, pg->set, pg->preamble_ms, pg->gap_ms, pg->x_freq, pg->x_ms, pg->source);
 	}
 }
 
@@ -276,6 +308,20 @@ int tone_detector_init(tone_detector_t *det, const struct tone_system *sys, void
 	return 0;
 }
 
+int tone_detector_set_paging(tone_detector_t *det, const struct tone_paging *pg)
+{
+	int k;
+
+	det->pg = pg;
+	det->pre_sym = -1;
+	det->x_sym = -1;
+	for (k = 0; k < TONE_SYMBOLS; k++) {
+		if (det->sys->freq[k] > 0.0 && fabs(pg->x_freq - det->sys->freq[k]) <= TONE_ACCEPT_HZ(det->sys, det->sys->freq[k]))
+			det->x_sym = k;
+	}
+	return (det->x_sym < 0) ? -1 : 0;
+}
+
 void tone_detector_exit(tone_detector_t *det)
 {
 	free(det->win);
@@ -288,6 +334,38 @@ static void sequence_end(tone_detector_t *det)
 	char code[TONE_MAX_DIGITS + 1];
 	int i, s, prev = -1;
 
+	/* 5/6-tone paging: exactly the 5 address tones */
+	if (det->pg) {
+		if (!det->seq_bad && det->seq_len == 5) {
+			int n = 0;
+
+			if (det->pre_sym >= 0)
+				code[n++] = names[det->pre_sym];
+			for (i = 0; i < 5; i++) {
+				s = det->seq[i];
+				if (s == TONE_REPEAT) {
+					if (prev < 0)
+						break;
+					s = prev;
+				}
+				if (s > 9)
+					break;
+				code[n++] = names[s];
+				prev = s;
+			}
+			if (det->x_seen)
+				code[n++] = '2';
+			code[n] = '\0';
+			if (i == 5)
+				det->report(det->priv, det->sys, code, det->seq_freq_err);
+		}
+		det->pre_sym = -1;
+		det->x_seen = 0;
+		det->seq_len = 0;
+		det->seq_bad = 0;
+		det->seq_freq_err = 0.0;
+		return;
+	}
 	if (!det->seq_bad && det->seq_len >= det->sys->digits) {
 		for (i = 0; i < det->seq_len; i++) {
 			s = det->seq[i];
@@ -321,6 +399,24 @@ static void run_end(tone_detector_t *det)
 
 	if (det->run_sym < 0)
 		return;
+	if (det->pg) {
+		/* the preamble digit (690 +-24 ms: R2001D Fig. 1-2), before the
+		 * address */
+		if (!det->seq_len && det->run_sym <= 9 && fabs(ms - det->pg->preamble_ms) <= 24.0 + TONE_MEASURE_MS) {
+			det->pre_sym = det->run_sym;
+			det->pre_gap_steps = 0;
+			det->seq_bad = 0;
+			det->gap_steps = 0;
+			return;
+		}
+		/* the X tone after the 5 address tones, its own length (the
+		 * set's tolerance; R2001D: the X slot 64 +-10 ms) */
+		if (det->seq_len == 5 && !det->x_seen && det->run_sym == det->x_sym && fabs(ms - det->pg->x_ms) <= sys->tone_tol_ms + TONE_MEASURE_MS) {
+			det->x_seen = 1;
+			det->gap_steps = 0;
+			return;
+		}
+	}
 	/* a short run: a tone change or noise, not a tone of the set */
 	if (ms < min) {
 		/* in a sequence it counts as no tone */
@@ -348,6 +444,11 @@ static void run_end(tone_detector_t *det)
  * tone in speech), so the next call is read */
 static void gap(tone_detector_t *det)
 {
+	/* a preamble digit not followed by the address within twice the
+	 * gap: forgotten */
+	if (det->pg && det->pre_sym >= 0 && !det->seq_len
+	 && ++det->pre_gap_steps * 1000.0 * det->hop / TONE_RATE > 2.0 * det->pg->gap_ms + TONE_MEASURE_MS)
+		det->pre_sym = -1;
 	det->gap_steps++;
 	if (det->gap_steps * 1000.0 * det->hop / TONE_RATE < TONE_END_MS(det->sys))
 		return;
