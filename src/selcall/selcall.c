@@ -201,7 +201,7 @@ static int selcall_scan_or_loopback(selcall_t *selcall)
 		}
 		if (selcall->tx_sys) {
 			/* each digit once, a repeat */
-			snprintf(rufzeichen, sizeof(rufzeichen), "%.*s", selcall->tx_sys->digits, "1033456789");
+			snprintf(rufzeichen, sizeof(rufzeichen), "%.*s", selcall->tx_sys->digits, "1033456789012345");
 			LOGP(DSELCALL, LOGL_INFO, "Sending '%s' (%s) for loopback test.\n", rufzeichen, selcall->tx_sys->name);
 			dsp_setup_tones(selcall, rufzeichen);
 			return 1;
