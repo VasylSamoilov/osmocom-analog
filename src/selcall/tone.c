@@ -506,6 +506,13 @@ static void run_end(tone_detector_t *det)
 	if (ms > max || det->seq_len == TONE_MAX_DIGITS) {
 		/* too long for the set: no sequence of this set */
 		det->seq_bad = 1;
+	} else if (det->seq_len && det->seq[det->seq_len - 1] == det->run_sym) {
+		/* the same tone twice in a row: no encoder sends it (the second
+		 * of two equal digits is the repeat tone); a steady tone at the
+		 * edge of the window, cut into pieces by the measurement crossing
+		 * the edge (a real alert tone of 707.3 Hz read as NATEL '22222':
+		 * digit 2 697 Hz, +1.45 %) */
+		det->seq_bad = 1;
 	} else {
 		double err = fabs(det->run_freq_sum / det->run_freq_n / sys->freq[det->run_sym] - 1.0);
 
