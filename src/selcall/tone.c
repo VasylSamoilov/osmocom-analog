@@ -60,7 +60,8 @@
  * run glides; a sequence of only gliding tones (all the same way) is no
  * call. Measured 2026-12-09 on the 591 readings of every set on the real
  * recordings: a tone's move at most 0.36, all tones of a reading the same
- * way at most 0.04; a slide through EEA's tones 0.88..1.72 in each */
+ * way at most 0.04 (0.13 with the frequency averaged over a window's
+ * length of steps); a slide through EEA's tones 0.88..1.72 in each */
 #define TONE_GLIDE		0.5
 /* RX: no tone for this long (or more) ends a sequence */
 #define TONE_END_MS(sys)	((sys)->tone_ms > 30.0 ? (sys)->tone_ms : 30.0)
@@ -378,6 +379,12 @@ int tone_detector_init(tone_detector_t *det, const struct tone_system *sys, void
 	if (n < 2 * det->hop)
 		n = 2 * det->hop;
 	det->window = n;
+	/* the frequency is the mean of the steps' phase advances over a
+	 * window's length (the phase of windows that do not overlap: their
+	 * noise is independent) */
+	det->lag = (n + det->hop - 1) / det->hop;
+	if (det->lag > TONE_LAG_MAX)
+		det->lag = TONE_LAG_MAX;
 	det->win = calloc(n, sizeof(*det->win));
 	if (!det->win)
 		return -1;
@@ -645,17 +652,34 @@ static void step(tone_detector_t *det)
 
 		if (det->last_valid == best + 1) {
 			double d = ph - det->last_phase[best] - 2.0 * M_PI * sys->freq[best] * det->hop / TONE_RATE;
+			int k, m;
 
 			d = d - 2.0 * M_PI * floor((d + M_PI) / (2.0 * M_PI));
 			/* a tone off by df turns by 2 pi df hop / rate more */
-			freq = sys->freq[best] + d * TONE_RATE / (2.0 * M_PI * det->hop);
+			det->f_hist[det->f_pos] = sys->freq[best] + d * TONE_RATE / (2.0 * M_PI * det->hop);
+			det->f_pos = (det->f_pos + 1) % det->lag;
+			if (det->f_n < det->lag)
+				det->f_n++;
+			/* the mean over the last window's length (fewer at the
+			 * tone's start): one step's advance alone spreads by more
+			 * than the tolerance of the low tones in noise (VDEW 370 Hz
+			 * +-3.7 Hz) */
+			freq = 0.0;
+			for (k = 0, m = det->f_pos; k < det->f_n; k++) {
+				m = (m + det->lag - 1) % det->lag;
+				freq += det->f_hist[m];
+			}
+			freq /= det->f_n;
 			if (fabs(freq - sys->freq[best]) <= TONE_ACCEPT_HZ(sys, sys->freq[best]))
 				sym = best;
-		}
+		} else
+			det->f_n = 0;
 		det->last_phase[best] = ph;
 		det->last_valid = best + 1;
-	} else
+	} else {
 		det->last_valid = 0;
+		det->f_n = 0;
+	}
 
 	if (sym == det->run_sym && sym >= 0) {
 		det->run_steps++;
