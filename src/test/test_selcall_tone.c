@@ -169,6 +169,39 @@ int main(void)
 			failed = 1;
 	}
 
+	/* no call from what real recordings showed: a steady tone at the edge
+	 * of a set's window, cut into pieces by the measurement crossing the
+	 * edge (a 707 Hz alert tone, NATEL's digit 2 697 Hz +1.5 % = 707.5 Hz,
+	 * read as '22222') */
+	{
+		static float spl[TONE_RATE * 4];
+		const struct tone_system *sys = tone_system_find("natel");
+		tone_detector_t det;
+		double ph;
+		int t, n;
+
+		num_got = 0;
+		/* ten times 2.6 s at 15 dB SNR */
+		for (t = 0; t < 10; t++) {
+			memset(spl, 0, sizeof(spl));
+			n = TONE_RATE / 2;
+			ph = 0.0;
+			for (i = 0; i < (int)(2.6 * TONE_RATE); i++) {
+				spl[n++] = 0.5 * sin(ph) + sqrt(0.125 / pow(10.0, 1.5)) * gauss();
+				ph += 2.0 * M_PI * 707.2 / TONE_RATE;
+			}
+			n += TONE_RATE / 2;
+			tone_detector_init(&det, sys, report, NULL);
+			tone_detector_process(&det, spl, n);
+			tone_detector_exit(&det);
+		}
+		printf("a steady 707.2 Hz tone at 15 dB, 2.6 s, 10 times, through natel: %s\n", num_got ? "READ" : "no call");
+		if (num_got) {
+			printf("    FAILED: read %d times, as '%s'\n", num_got, got[0]);
+			failed = 1;
+		}
+	}
+
 	/* 5/6-tone paging: with and without the preamble digit and the X
 	 * tone, at 20 and 6 dB; the address has a repeat (R2001D's 2-19756
 	 * with 19956) */

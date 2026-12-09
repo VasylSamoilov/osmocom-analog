@@ -497,7 +497,10 @@ used). A run of one tone is a digit when its length fits the set's tone
 period with the encoder's tolerance and 10 ms for the measurement; for
 ZVEI-1 that is TR BOS's decoder window, not under 50 or over 90 ms. The
 window is long enough to tell the set's closest tones apart and at most
-0.6 of the tone; the step at most a twelfth of the tone.
+0.6 of the tone; the step at most a twelfth of the tone. The same tone
+twice in a row is no call: encoders send the repeat tone for the second
+of two equal digits (a steady tone at the edge of a set's window is cut
+into pieces of a digit's length where the measurement crosses the edge).
 
 Tones too short for such a window (CCIR at 20 ms: 12 ms cannot part
 73 Hz by energy) are read by the frequency alone: the strongest tone's
@@ -571,8 +574,19 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   the pager (Wikipedia): A 1179.4 Hz, then the pager's own 2360 Hz alert
   cut B (948 Hz, 0.15 s): reported as 1179.4 + 2360.4 Hz. Off-air held
   DTMF keys (1980s tape over HF): single digits with `-Y dtmf`, nothing
-  without. Without `-Y`, still read on these: a NATEL '22222' (an alert
-  warble, exactly a call's length) and an EEA '21ADB' (the DTMF tape).
+  without. Without `-Y`, still read on these: an EEA '21ADB' (the DTMF
+  tape). A NATEL '22222' on the EMT tape is gone (2026-12-09): it was a
+  steady 707.3 Hz tone (the two-tone receiver's long tone of 2.66 s), NATEL
+  digit 2 (697 Hz) +1.45 %, at the edge of the 1.5 % window: the
+  measurement crossed the edge and cut it into five runs of digit 2, no E
+  between them. The same symbol twice in a row now drops the sequence: of
+  the 607 readings of every set on its own (as with `-Y`) over all real
+  recordings it removed 15, each one tone in pieces ('22222', 'DDDDD',
+  'FFFFF', '00000' ...), none a call; without `-Y` only the '22222' (the
+  rest were dropped already); the 19 recordings' 116 readings, the DTMF
+  and two-tone results unchanged.
+  test_selcall_tone: a 707.2 Hz tone at 15 dB, 2.6 s, ten times through
+  NATEL: read 4 times as '22222' before, none now.
   Before the rules above, without `-Y`: siren steps, a drifting tone pair,
   Morse/courtesy tones as long tones and the held key '555' were reported.
 - Maritime: internal loopback of '121330016' read (code, VHF channel 16,
