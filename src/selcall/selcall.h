@@ -5,6 +5,7 @@
 #include "twotone.h"
 #include "m257.h"
 #include "bos.h"
+#include "dtmfrx.h"
 
 /* calls decoded by the tone sets, held until all sets have spoken (a call
  * read by several sets is reported once, with each reading) */
@@ -112,6 +113,7 @@ typedef struct selcall {
 	int			dtmf;
 	dtmf_dec_t		rx_dtmf;
 	int			rx_dtmf_init;
+	dtmfrx_t		*rx_dtmfrx;		/* -Y dtmf --dtmf-min: the short digits' detector */
 	char			rx_dtmf_digits[TONE_MAX_DIGITS + 1];
 	int			rx_dtmf_num;
 	long			rx_dtmf_last;		/* RX time of the last digit */

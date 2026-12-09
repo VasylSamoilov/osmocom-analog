@@ -26,6 +26,7 @@ noinst_PROGRAMS = \
 	test_amps_orders \
 	test_selcall_tone \
 	test_selcall_twotone \
+	test_selcall_dtmf \
 	test_amps_rx \
 	test_amps_states \
 	test_ermes_code \
@@ -469,6 +470,11 @@ test_amps_orders_LDADD = \
 test_selcall_tone_SOURCES = test_selcall_tone.c ../selcall/tone.c
 
 test_selcall_tone_LDADD = \
+	-lm
+
+test_selcall_dtmf_SOURCES = test_selcall_dtmf.c ../selcall/dtmfrx.c
+
+test_selcall_dtmf_LDADD = \
 	-lm
 
 test_selcall_twotone_SOURCES = test_selcall_twotone.c ../selcall/twotone.c
