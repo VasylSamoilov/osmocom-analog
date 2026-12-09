@@ -367,9 +367,11 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   need about 6..10 dB, and VDEW, none of 4 at 6 dB: its digit 1 is 370 Hz,
   and 1 % (no tolerance in its source; the program's choice) is 3.7 Hz.
 - A 16 min HF recording of 2009 (archive.org "Shortwave Snippets 3",
-  public domain: number stations, an "X06 selcall system" segment, SSB):
-  the X06 groups are 5 tones of 100..110 ms, 40 Hz apart (375..815 Hz),
-  a tone set of no table held: not read. Without `-Y` nothing is
+  public domain: number stations, SSB): its 40 Hz-spaced 100 ms tone
+  groups (375..815 Hz) are XPA, a 17-tone MFSK numbers mode (10 Bd), not
+  selective calling; its X06 call (02:54, '463125', six 333 ms tones of
+  815..990 Hz, priyom.org) is an HF/SSB format this program does not read
+  (parked). Without `-Y` nothing is
   reported (before the family rule and the 4 s limit on A: a 0.32 s
   pair as NEC D with Plectron's tones, and a 9.9 s + 2.4 s tone pair).
 - Third search (2026-12-09, local only): a German fire brigade's radio
