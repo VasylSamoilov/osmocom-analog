@@ -143,6 +143,22 @@ const struct tone_system tone_systems[] = {
 	{ "vdew", NULL, "VDEW 5-tone (one secondary source only)",
 	  "Wavecom vdew.htm only (not ZVEI-VDEW, a 1200 Bd FFSK system); digits and repeat only: its D 2300 Hz is 0.9 % from digit 0 2280 Hz (A-C 2000, 2100, 2200 not taken either); 100 ms (frequency tolerance: none given, 1 % used)",
 	  { 2280.0, 370.0, 450.0, 550.0, 675.0, 825.0, 1010.0, 1240.0, 1520.0, 1860.0, 0.0, 0.0, 0.0, 0.0, 2400.0, 0.0 }, 100.0, 10.0, 300.0, 5, 0.010, 0.0, 0.0, 0.0, 0.0 },
+	/* Kenwood KPG-28D/32D programming manual App. C p.108 "Selcall toneset
+	 * standards" (A group, C remote close, E repeat; no F): only where its
+	 * special tones differ from the sets above by more than a decoder's
+	 * tolerance; no timing tolerance given: the base set's */
+	{ "dzvei-kenwood", NULL, "DZVEI (Kenwood table: A 2600, B 2800, C 886, D 810 Hz)",
+	  "Kenwood KPG-28D/32D App. C p.108 'DZVEI' (as Wavecom's zvei2 with C and D swapped); timing as dzvei",
+	  { DZVEI_DIGITS, 2600.0, 2800.0, 886.0, 810.0, 2400.0, 0.0 }, 70.0, 15.0, 140.0, 5, 0.015, 0.0, 0.0, 0.0, 0.0 },
+	{ "pdzvei-kenwood", NULL, "PDZVEI (Kenwood table: D 2800 Hz)",
+	  "Kenwood KPG-28D/32D App. C p.108 'PDZVEI' (A 825, B 886, C 2600, D 2800, E 2400; Midian, Wavecom: D 856); timing as dzvei",
+	  { DZVEI_DIGITS, 825.0, 886.0, 2600.0, 2800.0, 2400.0, 0.0 }, 70.0, 15.0, 140.0, 5, 0.015, 0.0, 0.0, 0.0, 0.0 },
+	{ "zvei2-kenwood", NULL, "ZVEI-2 (Kenwood table: C 2600, D 2800 Hz)",
+	  "Kenwood KPG-28D/32D App. C p.108 'ZVEI2' (A 886, B 810, C 2600, D 2800, E 970; CML, Tait, Midian: C 740, D 680); timing as zvei2",
+	  { ZVEI_DIGITS, 886.0, 810.0, 2600.0, 2800.0, 970.0, 0.0 }, 70.0, 15.0, 140.0, 5, 0.015, 0.0, 0.0, 0.0, 0.0 },
+	{ "kenwood", NULL, "Kenwood's own tone set (the default of its programmable set)",
+	  "Kenwood KPG-28D/32D App. C p.108 'Kenw' (digits 815..1657, A 1939, B 2270, C 2098, D 2457, E 1792), sec. 6.7.5 (programmable); 70 ms; tolerance: none given, ZVEI's +-1.5 % used",
+	  { 815.0, 882.0, 954.0, 1032.0, 1117.0, 1209.0, 1308.0, 1415.0, 1531.0, 1657.0, 1939.0, 2270.0, 2098.0, 2457.0, 1792.0, 0.0 }, 70.0, 15.0, 140.0, 5, 0.015, 0.0, 0.0, 0.0, 0.0 },
 };
 
 const int tone_num_systems = sizeof(tone_systems) / sizeof(tone_systems[0]);

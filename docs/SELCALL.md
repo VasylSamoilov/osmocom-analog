@@ -411,6 +411,10 @@ the channel-busy tone:
 | zvei-french | ZVEI digits; A 885, B 810, C 2600, D 2800, E 970, F 930 | 70 ms | Motorola R-2600 Tbl B-6 "ZVEI FRENCH" |
 | ap369 | 980, 1190..2820; A 770, B 740, E 2960 | 70 ms | Kenwood KPG-28D/32D App. C (Denmark, Sweden) |
 | pdzvei | DZVEI digits; A 825, B 886, C 2600, D 856, E 2400, F 680 | 70 ms | Midian, Wavecom (F: Wavecom only) |
+| dzvei-kenwood | DZVEI digits; A 2600, B 2800, C 886, D 810, E 2400 | 70 ms | Kenwood KPG-28D/32D App. C |
+| pdzvei-kenwood | DZVEI digits; A 825, B 886, C 2600, D 2800, E 2400 | 70 ms | Kenwood KPG-28D/32D App. C |
+| zvei2-kenwood | ZVEI digits; A 886, B 810, C 2600, D 2800, E 970 | 70 ms | Kenwood KPG-28D/32D App. C |
+| kenwood | 815, 882 .. 1657; A 1939, B 2270, C 2098, D 2457, E 1792 | 70 ms | Kenwood KPG-28D/32D App. C ("Kenw", the default of its programmable set, sec. 6.7.5) |
 | ccir1 (ccir) | 1981, 1124..1860; E 2110 | 100 ms | ITU-R M.257-3; CMX7141, CMX813, Tait (A-F) |
 | ccirh, ccirh4 | CCIR digits; A 2400, E 2110 | 20 ms, 40 ms | IFR COM-120C p. 6-11, FM/AM-1200S p. 5-15a (ccirh: with `-Y` only) |
 | pccir | CCIR digits; A 1050, C 2400 | 100 ms | Midian, Wavecom |
@@ -430,7 +434,15 @@ Where documents differ, each version is its own set, named by its source.
 MODAT and EURO have digits and the repeat tone only: their special tones
 are given by one secondary source only. NATEL's special tones are Tait's
 and Midian's (they agree; Wavecom's differ). dzvei is CML's "ZVEI3/DZVEI"
-(CMX813); Midian's own ZVEI3 column differs (A 885 Hz, B-F blank). The
+(CMX813); Midian's own ZVEI3 column differs (A 885 Hz, B-F blank).
+Kenwood's table (KPG-28D/32D programming manual App. C p.108: A group,
+C remote close, E repeat, no F) is taken where its tones differ from a set
+above by more than a decoder's tolerance (`*-kenwood`, `kenwood`). Not
+taken: its ZVEI and PZVEI (D 886 Hz, the others 885), PCCIR (A 1055 Hz,
+Midian and Wavecom 1050: 0.5 %, inside the 1 % window), CCIR, EEA and EIA
+(as ccir1, eea, eia-tait without F); its NATEL specials (A 1633, B 600, C
+1995, D 2205, E 1805, as Wavecom's) because its A is digit 0's tone (1633
+Hz): a set cannot hold one tone for two symbols. The
 tables were checked value by value against the documents (2026-12-09).
 
 Documents:
@@ -638,6 +650,11 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   0533 (8.08 s of 651.9 Hz); each opens `--address` of its code. Report
   counts of all two-tone recordings and the 19 recordings' 116 readings
   unchanged.
+- Kenwood sets (dzvei-kenwood, pdzvei-kenwood, zvei2-kenwood, kenwood):
+  each read at 20 and 6 dB in test_selcall_tone (4 of 4); dialed, sent to
+  IQ, received ('1A2CD', '1D2B3', '12C4D', '1A3B5'). Without `-Y` on all
+  recordings (the 19, two-tone and the other dirs, ~6 h): the same 116
+  readings, the new sets only add their names; no new reading.
 - Dual addressing (test_selcall_tone): numbers and pages map both ways
   (12345 -> 12344 + X, 19759 -> 19758 + X, 219757 -> 2 19756 + X, even
   ones unchanged; an odd address with X is no dual page and stays as
