@@ -337,7 +337,8 @@ beside the other sets every CTCSS tone would be a long tone.
 
     selcall -k 101 -Y subaudible --code-plan AZ 404      (67.0 + 69.3 Hz)
 
-TLE-79 p.4: "Sub-audible cannot be used in any system that uses PL"
+The program warns at start with `-Y subaudible`. TLE-79 p.4:
+"Sub-audible cannot be used in any system that uses PL"
 (there also: subaudible paging is "used to superimpose radio paging on an
 RF channel which is simultaneously serving other communications"): on
 real channels the receiver reports their CTCSS tones as long tones, and a
