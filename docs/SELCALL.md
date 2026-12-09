@@ -200,7 +200,9 @@ the channel-busy tone:
 | zvei3-tait | ZVEI digits; E 970 | 70 ms | Tait T2000 |
 | pzvei | ZVEI digits; E 2600 | 70 ms | CMX813, Tait T2000, Midian |
 | dzvei (zvei3 of CML, modified-zvei) | lowered digits 2200, 970..2000; E 2400 | 70 ms | CMX813, Tait T2000, Midian; Motorola R2001D |
+| pdzvei | DZVEI digits; A 825, B 886, C 2600, D 856, E 2400, F 680 | 70 ms | Midian, Wavecom (F: Wavecom only) |
 | ccir1 (ccir) | 1981, 1124..1860; E 2110 | 100 ms | ITU-R M.257-3; CMX7141, CMX813, Tait (A-F) |
+| pccir | CCIR digits; A 1050, C 2400 | 100 ms | Midian, Wavecom |
 | ccir2 | as ccir1 | 70 ms | Midian, Connect, Motorola R2001D |
 | eea | CCIR digits; C 2247, F 2400 | 40 ms | CMX7141, CMX813 |
 | eea-tait | CCIR digits; C 2400, F 2247 | 40 ms | Tait T2000, Midian |
@@ -210,6 +212,8 @@ the channel-busy tone:
 | natel | 1633, 631..1477; E 1805; A-D, F | 70 ms | Tait T2000, Midian, Connect |
 | modat | 637.5 + 150 n; E 487.5 (7 digits) | 40 ms | Connect, Midian |
 | euro | 979.8..470.8; E 1062.9 (6 digits) | 100 ms | Connect, Midian (the network: program eurosignal) |
+| ccitt | 400, 697..1800; A-D 1900..2200, E 2300 | 100 ms | Wavecom only (secondary, no ITU-T document) |
+| vdew | 2280, 370..1860; E 2400 | 100 ms | Wavecom only (secondary; its D 2300 is 0.9 % from digit 0, so A-D not taken) |
 
 Where documents differ, each version is its own set, named by its source.
 MODAT and EURO have digits and the repeat tone only: their special tones
@@ -252,7 +256,11 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
 - Every set: calls with all its tones, repeats and neighbouring tones,
   encoder to decoder, at 0.5 % frequency error: all decoded at 20 dB SNR
   (0-4 kHz band); at 3 dB all but EIA (33 ms) and MODAT (40 ms), which
-  need about 6..10 dB.
+  need about 6..10 dB, and VDEW, none of 4 at 6 dB: its digit 1 is 370 Hz,
+  and 1 % (no tolerance in its source; the program's choice) is 3.7 Hz.
+- PDZVEI, CCITT, VDEW: the sigidwiki clips (generated, not off air) read
+  as their set alone ('91672' for CCITT and VDEW); the CCIR clip 'A12345'
+  also reads as PCCIR 'C12345' (PCCIR's C is CCIR's A).
 - No calls from 600 s of white noise through all sets, nor from two
   recorded dispatch channels (speech, tones).
 - Real recordings: an off-air ZVEI call (467.55 MHz, sigidwiki): 27 calls
