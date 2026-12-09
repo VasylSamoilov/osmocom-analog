@@ -421,7 +421,12 @@ void selcall_destroy(sender_t *sender)
 	/* calls still held */
 	selcall_rx_flush(selcall, 1);
 	selcall_rx_dtmf_flush(selcall, 1);
-	squelch_close(selcall, "program ends");
+	/* the call control is gone already (call_exit() deleted the endpoint
+	 * with its calls): the open call is only forgotten, not released */
+	if (selcall->rx_callref) {
+		LOGP_CHAN(DSELCALL, LOGL_NOTICE, "Squelch closed (call to '%s'): program ends.\n", selcall->rx_open_code);
+		selcall->rx_callref = 0;
+	}
 	dsp_cleanup_sender(selcall);
 	sender_destroy(&selcall->sender);
 	free(selcall);
