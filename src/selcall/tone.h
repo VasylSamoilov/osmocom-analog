@@ -72,6 +72,11 @@ typedef struct tone_detector {
 	int		hop;			/* samples per step */
 	double		cosw[TONE_SYMBOLS], sinw[TONE_SYMBOLS];	/* per sample rotation */
 	float		*win;			/* the window shape */
+	/* the rotation of each tone at each sample of the window, computed once
+	 * (the same recursion as per step before): [sample][tone] */
+	int		ns;			/* tones of the set (frequency > 0) */
+	int		sym_of[TONE_SYMBOLS];	/* their symbols */
+	double		*rot_c, *rot_s;
 	float		buf[TONE_MAX_WINDOW];	/* last samples */
 	int		pos, fill, hop_count;
 	double		last_phase[TONE_SYMBOLS];	/* of the previous step, for the frequency */

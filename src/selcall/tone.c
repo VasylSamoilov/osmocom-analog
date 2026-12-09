@@ -396,6 +396,28 @@ int tone_detector_init(tone_detector_t *det, const struct tone_system *sys, void
 		det->cosw[a] = cos(2.0 * M_PI * sys->freq[a] / TONE_RATE);
 		det->sinw[a] = sin(2.0 * M_PI * sys->freq[a] / TONE_RATE);
 	}
+	/* each tone's rotation at each sample of the window: the recursion
+	 * the step ran per window, once (the same values in the same order) */
+	for (a = 0; a < TONE_SYMBOLS; a++) {
+		if (sys->freq[a] > 0.0)
+			det->sym_of[det->ns++] = a;
+	}
+	det->rot_c = calloc(n * det->ns, sizeof(*det->rot_c));
+	det->rot_s = calloc(n * det->ns, sizeof(*det->rot_s));
+	if (!det->rot_c || !det->rot_s)
+		return -1;
+	for (b = 0; b < det->ns; b++) {
+		double c = 1.0, s = 0.0, t;
+		int k = det->sym_of[b];
+
+		for (a = 0; a < n; a++) {
+			det->rot_c[a * det->ns + b] = c;
+			det->rot_s[a * det->ns + b] = s;
+			t = c * det->cosw[k] - s * det->sinw[k];
+			s = s * det->cosw[k] + c * det->sinw[k];
+			c = t;
+		}
+	}
 	det->run_sym = -1;
 	return 0;
 }
@@ -418,6 +440,9 @@ void tone_detector_exit(tone_detector_t *det)
 {
 	free(det->win);
 	det->win = NULL;
+	free(det->rot_c);
+	free(det->rot_s);
+	det->rot_c = det->rot_s = NULL;
 }
 
 static void sequence_end(tone_detector_t *det)
@@ -585,30 +610,36 @@ static void step(tone_detector_t *det)
 	int k, i, n = det->window, best = -1, sym = -1;
 	double freq = 0.0;
 
+	double x[TONE_MAX_WINDOW], rr[TONE_SYMBOLS], ri[TONE_SYMBOLS];
+	int ns = det->ns, j, p;
+
 	for (k = 0; k < TONE_SYMBOLS; k++)
 		re[k] = im[k] = 0.0;
-	/* the window, oldest sample first; the phase of each tone from the
-	 * window's start (the frequency is measured from its advance) */
-	for (k = 0; k < TONE_SYMBOLS; k++) {
-		double c = 1.0, s = 0.0, t;
+	/* the window, oldest sample first (the same float product as ever) */
+	for (i = 0, p = det->pos; i < n; i++) {
+		x[i] = det->buf[p] * det->win[i];
+		if (++p == n)
+			p = 0;
+	}
+	/* the phase of each tone from the window's start (the frequency is
+	 * measured from its advance); per tone the sum runs over the samples
+	 * in the same order as ever, the tones inside: one pass */
+	for (j = 0; j < ns; j++)
+		rr[j] = ri[j] = 0.0;
+	for (i = 0; i < n; i++) {
+		const double v = x[i], *c = det->rot_c + i * ns, *s = det->rot_s + i * ns;
 
-		if (sys->freq[k] <= 0.0)
-			continue;
-		for (i = 0; i < n; i++) {
-			double v = det->buf[(det->pos + i) % n] * det->win[i];
-
-			re[k] += v * c;
-			im[k] -= v * s;
-			t = c * det->cosw[k] - s * det->sinw[k];
-			s = s * det->cosw[k] + c * det->sinw[k];
-			c = t;
+		for (j = 0; j < ns; j++) {
+			rr[j] += v * c[j];
+			ri[j] -= v * s[j];
 		}
 	}
-	for (i = 0; i < n; i++) {
-		double v = det->buf[(det->pos + i) % n] * det->win[i];
-
-		energy += v * v;
+	for (j = 0; j < ns; j++) {
+		re[det->sym_of[j]] = rr[j];
+		im[det->sym_of[j]] = ri[j];
 	}
+	for (i = 0; i < n; i++)
+		energy += x[i] * x[i];
 	for (k = 0; k < TONE_SYMBOLS; k++) {
 		double e;
 
