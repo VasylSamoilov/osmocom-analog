@@ -29,9 +29,13 @@
 static double got[4];
 static int num_got, got_n, got_pairs;
 
-static void report(void *priv, const char *text, int pairs, const double *tone, int num)
+static double got_len;
+
+static void report(void *priv, const char *text, int pairs, const double *tone, int num, const double *len)
 {
 	(void)priv;
+	if (num_got == 0)
+		got_len = len[0];
 	if (getenv("VERBOSE"))
 		printf("    %s\n", text);
 	if (num_got++ == 0) {
@@ -70,6 +74,7 @@ static int add(float *spl, int n, double f1, double f2, double sec, double ferr)
 /* one page at an SNR (0..4 kHz band, against one tone at 0.5) and a
  * frequency error; returns 1 when it is read with its tones */
 static int follow;	/* a 1 kHz tone straight after the page (speech, an alert) */
+static int diagonal = TWOTONE_DIAGONAL_PLAN;	/* the same tone twice */
 
 static int run(const struct twotone_format *fmt, const char *plan, const char *call, int strict, double snr_db, double ferr)
 {
@@ -78,7 +83,7 @@ static int run(const struct twotone_format *fmt, const char *plan, const char *c
 	double t[4], sigma = sqrt(0.125 / pow(10.0, snr_db / 10.0));
 	int num, i, n = 0, ok;
 
-	num = twotone_tones(fmt, plan, call, t);
+	num = twotone_tones(fmt, plan, call, diagonal, t);
 	if (num < 0) {
 		printf("  %s %s %s: no call\n", fmt->name, plan, call);
 		return 0;
@@ -166,7 +171,7 @@ int main(void)
 		const struct twotone_format *fmt = twotone_format_find(cases[c].fmt);
 		double t[4];
 
-		if (twotone_tones(fmt, cases[c].plan, cases[c].call, t) != (fmt->pairs ? 4 : 2))
+		if (twotone_tones(fmt, cases[c].plan, cases[c].call, diagonal, t) != (fmt->pairs ? 4 : 2))
 			continue;	/* group calls: one long tone, nothing to keep apart */
 		for (strict = 0; strict < 2; strict++) {
 			if (!run(fmt, cases[c].plan, cases[c].call, strict, 20.0, 0.0)) {
@@ -176,6 +181,79 @@ int main(void)
 		}
 	}
 	follow = 0;
+
+	/* the same tone twice: the group call (one long tone B) or the
+	 * diagonal; the documents' examples: TLE-79 p.9 B465/255 (B = filter 5
+	 * of group 2, 746.8 Hz), C111 (group 1 tone 1), Metro-Page 1244
+	 * (group 2 tone 4, 707.3 Hz, 8 s); LBI-38653 p.6 Motorola group calls
+	 * 07 (832.5 Hz) and 98 (496.8 Hz): GENERAL 277 and 488 */
+	{
+		static const struct {
+			const char *fmt, *plan, *call;
+			int diagonal, num;
+			double a, b;
+		} gc[] = {
+			{ "qc2", "METRO", "1244", TWOTONE_DIAGONAL_PLAN, 1, 707.3, 0.0 },
+			{ "qc2", "GENERAL", "277", TWOTONE_DIAGONAL_PLAN, 1, 832.5, 0.0 },
+			{ "qc2", "GENERAL", "488", TWOTONE_DIAGONAL_PLAN, 1, 496.8, 0.0 },
+			{ "qc2", "MET", "0111", TWOTONE_DIAGONAL_PLAN, 1, 1513.5, 0.0 },
+			{ "qc2", "B", "255", TWOTONE_DIAGONAL_OFF, 1, 746.8, 0.0 },
+			{ "nec-c", "C", "111", TWOTONE_DIAGONAL_OFF, 1, 349.0, 0.0 },
+			{ "reach-slow", "REACH", "044", TWOTONE_DIAGONAL_PLAN, 1, 2437.0, 0.0 },
+			/* the diagonal: Zetron's (first tone) */
+			{ "qc2", "B", "111", TWOTONE_DIAGONAL_PLAN, 2, 569.1, 349.0 },
+			{ "qc2", "METRO", "1244", TWOTONE_DIAGONAL_ON, 2, 979.9, 707.3 },
+			{ "ge99", "GE", "055", TWOTONE_DIAGONAL_PLAN, 2, 742.5, 892.5 },
+			/* other blocks: no group call (B465 is a page) */
+			{ "qc2", "B", "465", TWOTONE_DIAGONAL_OFF, 2, 457.9, 746.8 },
+		};
+		static const struct {
+			const char *fmt, *plan, *call;
+		} none[] = {
+			/* groups 10 and 11 have no diagonal */
+			{ "qc2", "MET", "0111" }, { "qc2", "MET", "0177" },
+		};
+
+		for (c = 0; c < (int)(sizeof(gc) / sizeof(gc[0])); c++) {
+			const struct twotone_format *fmt = twotone_format_find(gc[c].fmt);
+			double t[4];
+			int num;
+
+			diagonal = gc[c].diagonal;
+			num = twotone_tones(fmt, gc[c].plan, gc[c].call, diagonal, t);
+			if (num != gc[c].num || fabs(t[0] - gc[c].a) > 0.05 || (num == 2 && fabs(t[1] - gc[c].b) > 0.05)) {
+				printf("FAIL %s %s %s diagonal %d: %d tones %.1f %.1f (want %d, %.1f %.1f)\n", gc[c].fmt, gc[c].plan, gc[c].call, diagonal, num, t[0], t[1], gc[c].num, gc[c].a, gc[c].b);
+				failed++;
+				continue;
+			}
+			for (strict = 0; strict < 2; strict++) {
+				for (s = 0; s < (int)(sizeof(snrs) / sizeof(snrs[0])); s++) {
+					if (!run(fmt, gc[c].plan, gc[c].call, strict, snrs[s], (s & 1) ? 0.001 : -0.001)
+					 || (num == 1 && !twotone_group_fits(fmt, got_len))) {
+						printf("FAIL %s %s %s diagonal %d %s at %.0f dB (%d reports, %.2f s)\n", gc[c].fmt, gc[c].plan, gc[c].call, diagonal, strict ? "strict" : "any", snrs[s], num_got, got_len);
+						failed++;
+					}
+				}
+			}
+		}
+		/* with the diagonal on, group 10 has none: no such call */
+		diagonal = TWOTONE_DIAGONAL_ON;
+		for (c = 0; c < (int)(sizeof(none) / sizeof(none[0])); c++) {
+			double t[4];
+
+			if (twotone_tones(twotone_format_find("qc2"), none[c].plan, none[c].call, diagonal, t) >= 0) {
+				printf("FAIL %s %s with the diagonal: a call\n", none[c].plan, none[c].call);
+				failed++;
+			}
+		}
+		diagonal = TWOTONE_DIAGONAL_PLAN;
+		/* a group call is not taken for its tone alone at another length
+		 * (3 s: a page's B whose A was cut off) */
+		if (twotone_group_fits(twotone_format_find("qc2"), 3.0) || !twotone_group_fits(twotone_format_find("qc2"), 8.0)) {
+			printf("FAIL group call length window\n");
+			failed++;
+		}
+	}
 
 	/* noise only (120 s): no page */
 	for (strict = 0; strict < 2; strict++) {

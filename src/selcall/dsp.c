@@ -463,7 +463,7 @@ int dsp_setup_twotone(selcall_t *selcall, const char *code)
 
 	selcall->tx_seq_length = 0;
 
-	n = twotone_tones(fmt, selcall->tt_plan, code, tone);
+	n = twotone_tones(fmt, selcall->tt_plan, code, selcall->tt_diagonal, tone);
 	if (n < 0) {
 		LOGP_CHAN(DDSP, LOGL_ERROR, "Page '%s' is no call of %s %s.\n", code, fmt->pairs ? "series" : "code plan", selcall->tt_plan);
 		return -EINVAL;

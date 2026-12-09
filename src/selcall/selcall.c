@@ -315,7 +315,7 @@ void selcall_rx_audio(selcall_t *selcall, const sample_t *samples, int count)
 		squelch_close(selcall, "auto reset timer");
 }
 
-int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum bos_plan plan, enum selcall_funktion funktion, double f1, double f2, uint32_t scan_from, uint32_t scan_to, int scan_single, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, const struct tone_system *tx_sys, const struct tone_system *rx_sys, const struct tone_paging *paging, int paging_preamble, const struct twotone_format *tt_fmt, const char *tt_plan, int dtmf, int m257, const struct selcall_squelch *squelch)
+int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum bos_plan plan, enum selcall_funktion funktion, double f1, double f2, uint32_t scan_from, uint32_t scan_to, int scan_single, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, const struct tone_system *tx_sys, const struct tone_system *rx_sys, const struct tone_paging *paging, int paging_preamble, const struct twotone_format *tt_fmt, const char *tt_plan, int tt_diagonal, int dtmf, int m257, const struct selcall_squelch *squelch)
 {
 	selcall_t *selcall;
 	int rc;
@@ -343,6 +343,7 @@ int selcall_create(const char *kanal, double frequency, const char *device, int 
 	selcall->paging_preamble = paging_preamble;
 	selcall->tt_fmt = tt_fmt;
 	selcall->tt_plan = tt_plan;
+	selcall->tt_diagonal = tt_diagonal;
 	selcall->dtmf = dtmf;
 	selcall->m257 = m257;
 	if (m257) {
@@ -526,13 +527,18 @@ void selcall_rx_reading(void *priv, const struct tone_system *sys, const char *c
 }
 
 /* a page's tones are a code's of the format and plan (Quick Call I: each
- * pair's two tones in any order) */
-static int twotone_is(selcall_t *selcall, const char *code, int pairs, const double *tone, int num)
+ * pair's two tones in any order); a group call (one long tone or pair)
+ * only in the format's group call length: other pagers' tone B (pair) is
+ * the group's tone too (TLE-79 p.9), 3 s of it alone (its A cut off) is
+ * no group call */
+static int twotone_is(selcall_t *selcall, const char *code, int pairs, const double *tone, int num, const double *len)
 {
 	double t[4];
-	int n = twotone_tones(selcall->tt_fmt, selcall->tt_plan, code, t), i;
+	int n = twotone_tones(selcall->tt_fmt, selcall->tt_plan, code, selcall->tt_diagonal, t), i;
 
 	if (n != num || (pairs != selcall->tt_fmt->pairs && num > 1))
+		return 0;
+	if ((n == 1 || (pairs && n == 2)) && !twotone_group_fits(selcall->tt_fmt, len[0]))
 		return 0;
 	if (pairs) {
 		for (i = 0; i < n; i += 2) {
@@ -550,7 +556,7 @@ static int twotone_is(selcall_t *selcall, const char *code, int pairs, const dou
 }
 
 /* a two-tone page (or long tone, tone burst) was received */
-void selcall_rx_twotone(void *priv, const char *text, int pairs, const double *tone, int num)
+void selcall_rx_twotone(void *priv, const char *text, int pairs, const double *tone, int num, const double *len)
 {
 	selcall_t *selcall = priv;
 	int i;
@@ -562,13 +568,13 @@ void selcall_rx_twotone(void *priv, const char *text, int pairs, const double *t
 	if (!selcall->squelch.num_address || !selcall->tt_fmt)
 		return;
 	for (i = 0; i < selcall->squelch.num_close; i++) {
-		if (twotone_is(selcall, selcall->squelch.close[i], pairs, tone, num)) {
+		if (twotone_is(selcall, selcall->squelch.close[i], pairs, tone, num, len)) {
 			squelch_close(selcall, "close call");
 			return;
 		}
 	}
 	for (i = 0; i < selcall->squelch.num_address; i++) {
-		if (twotone_is(selcall, selcall->squelch.address[i], pairs, tone, num)) {
+		if (twotone_is(selcall, selcall->squelch.address[i], pairs, tone, num, len)) {
 			squelch_open(selcall, selcall->squelch.address[i]);
 			return;
 		}

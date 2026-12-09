@@ -162,6 +162,43 @@ for ge99, REACH for reach-*, series A for qc1, else B. Where the plan
 gives the same tone twice, the group's diagonal tone is sent as A (Zetron
 15P: "Diagonal Tone Placement: First Tone or Second Tone"; the first is
 this program's choice); without a diagonal that call does not exist.
+
+Group call: in a block whose two groups are the same, a call with equal
+last digits (the same tone twice) is the group call, the tone alone for
+the format's group call length (qc2 8 s): TLE-79 p.9 (code type: "B465/255",
+the group call 255 is tone 5 of group 2, 746.8 Hz, the individual 465's
+tone B; "C111"; Metro-Page: "1234/1244 ... the same tone is to be generated
+for Tone A and Tone B making it a group call and extended the duration of
+this tone to 8 seconds"), Fig. 2 p.2 ("Group call ... Tone B 8.0 sec");
+Zetron 15P p.5-8 (diagonal disabled: "any 100 call block of this code plan
+that uses the same tone group for both tones, group call paging will be
+supported", its length "dur"); GE LBI-38653 p.5 (Motorola format: "Super
+Group Call Format 8 sec Tone B"). `--diagonal off | on` chooses the group
+call or the diagonal (Zetron's "diAG" setting); default off in Motorola's
+own plans GENERAL, MODGEN, METRO, MET (TLE-79 has no diagonal), on in the
+others (Zetron's and GE's tables give one). Reach: 000, 011 .. 099 (above).
+LBI-38653 p.6 Tables 6, 7 number the General plan's group calls with two
+digits (07 = 832.5 Hz, 98 = 496.8 Hz): the same tones as GENERAL 277 and
+488, not taken as another way to dial them.
+
+    selcall -k 101 -Y qc2 --code-plan METRO 1244             (8 s of 707.3 Hz)
+    selcall -k 101 -Y qc2 --diagonal off 255                 (plan B: 8 s of 746.8 Hz)
+    selcall -k 101 -R -Y qc2 --diagonal off --address 465 --address 255
+
+The receiver names a long tone's group calls: the formats whose group call
+length it fits (25 %, as the pages) and the plans' calls of its tone:
+
+    Received long tone 746.8 Hz 8.08 s (group call: qc2, qc2-tone, ge99): B255, C255, D255, E255, M255, N255 and 9 more.
+
+A pager (`--address`) opens on its group call only when the tone is as
+long as the format's group call (25 %): the group's tone is the other
+pagers' tone B (TLE-79: "only pagers with the same Tone B filter are
+grouped"), and 3 s of it alone (a page whose A was lost) is no group call.
+GE's own group and super group calls (LBI-38653 p.5: tone A, 200 ms, tone
+D 742.5 Hz; tone C, tone D) are two-tone pages ending in the diagonal
+tone; no document read numbers them, so they are not dialed (received as a
+page of their two tones).
+
 Quick Call I sends two tones at once per step, a call is 4 tones of a
 series (0-9, A, B); the same pair twice is its group call, one 5 s pair.
 Plectron has no plan (Midian: "random selection only"); `--code-plan
@@ -492,6 +529,24 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   feed cut away (Erving MA, 1301 s) as a long tone (1232 Hz, Plectron). No
   report from the 19 non-two-tone recordings. A synthetic Commons page
   (code 415) with a gap over 0.6 s is not paired.
+- Group calls (test_selcall_twotone): the documents' examples give their
+  tones (METRO 1244 707.3 Hz, GENERAL 277 832.5 and 488 496.8 Hz as
+  LBI-38653's 07 and 98, MET 0111 1513.5 Hz, B255 746.8 Hz and C111
+  349.0 Hz with `--diagonal off`, REACH 044 2437.0 Hz; with the diagonal B111
+  569.1 + 349.0, METRO 1244 979.9 + 707.3, GE 055 742.5 + 892.5 Hz; B465 is
+  a page in either), each read at 20, 10, 6 and 3 dB SNR in both receiver
+  modes as one tone of the format's group call length; groups 10 and 11
+  have no diagonal (MET 0111 with `--diagonal on`: no call). Dialed, sent
+  to IQ, received: METRO 1244 and B255 (`--diagonal off`) as 8.08 s long
+  tones of 707.3 and 746.8 Hz with their group calls named; `--address
+  1244` and `--address 465 --address 255` open on them; B465's page opens
+  `465`, not `--address 255` alone. A 3 s tone alone is no qc2 group call
+  (unit test; through IQ nec-l's 3 s group call 255 paired with the FM
+  noise after key-off, 350 Hz 0.18 s, as on master after any page, and was
+  read as a page). Without `-Y` the real recordings' long tones now
+  name their group calls (1153.4 Hz 7.38 s: qc2, ge99 ...; E611 ...), the
+  report counts of all two-tone recordings and the 19 recordings' 116
+  readings are unchanged.
 - DTMF: internal loopback of all 16 keys read. Offline (libdtmf with these
   settings, MaxTrac timing, 5 x 16 keys): at the TX level all read down to
   3 dB SNR; at -20 dB level 4 of 5 at 6 dB, none complete at 3 dB; no
@@ -517,8 +572,8 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   yet; gaps over 0.6 s between A and B (Zetron's custom two-tone allows
   up to 10 s) split a page. Not done:
   Bramco and Ledex groups (only an equivalence table: they are Quick Call
-  I's A, B, Z), the super group call (8 s of B)
-  as a dialed call, Reach's own A-E plan (Midian; it differs from
+  I's A, B, Z), GE's group and super group calls as dialed calls (no
+  numbering found), Reach's own A-E plan (Midian; it differs from
   Zetron's), the Quick Call II transpond (acknowledge) tone.
 - DTMF: the receiver needs the tones above -30 dB (libdtmf's level
   window); at -20 dB it needs about 10 dB SNR. No real DTMF selcall (as
