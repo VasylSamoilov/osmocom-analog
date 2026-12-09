@@ -9,6 +9,7 @@
 #define TONE_REPEAT		14	/* index of the repeat tone (E) */
 #define TONE_MAX_WINDOW		400	/* detector window, samples (50 ms) */
 #define TONE_MAX_DIGITS		16	/* a sequence */
+#define TONE_LAG_MAX		16	/* steps of the frequency's mean at most */
 
 /* a sequential tone set */
 struct tone_system {
@@ -75,6 +76,9 @@ typedef struct tone_detector {
 	int		pos, fill, hop_count;
 	double		last_phase[TONE_SYMBOLS];	/* of the previous step, for the frequency */
 	int		last_valid;
+	double		f_hist[TONE_LAG_MAX];	/* the last steps' frequencies of one tone, for their mean */
+	int		f_n, f_pos;		/* how many of them (one tone in a row), next slot */
+	int		lag;			/* steps of a window: the mean's length */
 	int		short_win;		/* the window cannot tell the closest tones apart: by the frequency */
 	/* the symbol in progress */
 	int		run_sym;		/* -1 = none */

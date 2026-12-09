@@ -489,8 +489,10 @@ Documents:
 The receiver does not depend on the signal level: every few ms it looks at
 the last window of audio (8 kHz) and takes a tone when it holds at least
 half the window's energy and stands four times above the set's other tones.
-The tone's frequency is measured from its phase advance between two steps
-and must be within the set's tolerance (ZVEI-1 +-2 %: TR BOS B 5.1; the
+The tone's frequency is measured from its phase advance between two steps,
+averaged over a window's length of steps (windows that do not overlap:
+their noise is independent; fewer at a tone's start), and must be within
+the set's tolerance (ZVEI-1 +-2 %: TR BOS B 5.1; the
 other ZVEI sets +-1.5 %, CCIR and EEA +-1 %, EIA +-16 Hz: Midian, FX203;
 MODAT, EURO and NATEL have none in their sources, 1 % and 1.5 % are
 used). A run of one tone is a digit when its length fits the set's tone
@@ -527,9 +529,20 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
 
 - Every set: calls with all its tones, repeats and neighbouring tones,
   encoder to decoder, at 0.5 % frequency error: all decoded at 20 dB SNR
-  (0-4 kHz band); at 3 dB all but EIA (33 ms) and MODAT (40 ms), which
-  need about 6..10 dB, and VDEW, none of 4 at 6 dB: its digit 1 is 370 Hz,
-  and 1 % (no tolerance in its source; the program's choice) is 3.7 Hz.
+  (0-4 kHz band); at 6 dB all of every set but AP-369 (2 of 4) and CCIRH
+  (3 of 4). Before the frequency was averaged over a window's length of
+  steps (2026-12-09) EIA read 3, MODAT 0, CCITT 3 and VDEW 0 of 4 at 6 dB:
+  one step's phase advance spread by more than the tolerance of their low
+  tones (VDEW digit 1 is 370 Hz, its 1 % 3.7 Hz; MODAT 637.5 Hz +-6.4 Hz).
+  Calls read of 40 (4 calls, 10 noise seeds), before / after, 10, 6, 3 dB:
+  EIA 37/40, 33/40, 24/31; EIA-Tait 40/40, 40/40, 35/38; MODAT 16/40,
+  3/38, 0/18; CCITT 40/40, 40/40, 20/37; VDEW 26/40, 5/39, 0/31; CCIR-2
+  3 dB 39/40; all other sets the same at every SNR, none at 0 dB. The
+  tolerances are unchanged (VDEW's and MODAT's 1 % are still the program's
+  choice: their sources give none). The 116 readings of the 19 recordings,
+  DTMF and two-tone unchanged (reported frequency errors differ by up to
+  0.1 %), no calls from 120 s of noise; CPU of the tone detectors
+  unchanged (540 s tape, all sets: 21.2 s both).
 - A 16 min HF recording of 2009 (archive.org "Shortwave Snippets 3",
   public domain: number stations, SSB): its 40 Hz-spaced 100 ms tone
   groups (375..815 Hz) are XPA, a 17-tone MFSK numbers mode (10 Bd), not
@@ -584,7 +597,8 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   1055, 991, 930 Hz: each tone's frequency moved by 0.88..1.72 of the
   tolerance over its run (the same way in all); in the 591 readings of
   every set on all real recordings a tone moved at most 0.36, all tones of
-  a reading the same way at most 0.04. A reading whose tones all move the
+  a reading the same way at most 0.04 (0.13 once the frequency is averaged
+  over a window's length of steps, below). A reading whose tones all move the
   same way by 0.5 or more is dropped: it removed the '21ADB' (EEA,
   EEA-Tait) only (the 116 readings, DTMF, two-tone unchanged);
   test_selcall_tone: the slide read as '21ADB' before, no call now; the
