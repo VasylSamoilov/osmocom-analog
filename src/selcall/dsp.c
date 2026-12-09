@@ -118,6 +118,9 @@ int dsp_init_sender(selcall_t *selcall, int samplerate, double max_deviation, do
 		}
 		/* what follows a ZVEI-1 call (BOS) */
 		bos_rx_init(&selcall->rx_bos, selcall_rx_bos, selcall);
+		/* maritime: the all ships call */
+		if (selcall->m257)
+			m257_all_ships_init(&selcall->rx_as, selcall_rx_all_ships, selcall);
 	}
 
 	/* the called radio: while the carrier is there its squelch stays
@@ -207,6 +210,10 @@ void sender_receive(sender_t *sender, sample_t *samples, int length, double rf_l
 			dtmf_decode(&selcall->rx_dtmf, d, count);
 			if (!selcall->rx_num_det && !selcall->tt_rx)
 				selcall->rx_time += count;
+			/* a digit still held 0.25 s after it was read (a held key,
+			 * not an ID: those are 40..150 ms) */
+			if (selcall->rx_dtmf.detected && selcall->rx_dtmf_num && selcall->rx_time - selcall->rx_dtmf_last > (long)(0.25 * TONE_RATE))
+				selcall->rx_dtmf_long = 1;
 			selcall_rx_dtmf_flush(selcall, 0);
 		}
 		if (selcall->rx_num_det || selcall->tt_rx) {
@@ -218,6 +225,8 @@ void sender_receive(sender_t *sender, sample_t *samples, int length, double rf_l
 				tone_detector_process(&selcall->rx_det[i], spl, count);
 			if (selcall->rx_num_det)
 				bos_rx_process(&selcall->rx_bos, spl, count);
+			if (selcall->m257)
+				m257_all_ships_process(&selcall->rx_as, spl, count);
 			if (selcall->tt_rx)
 				twotone_rx_process(selcall->tt_rx, spl, count);
 			selcall->rx_time += count;
@@ -313,6 +322,60 @@ int dsp_setup_tones(selcall_t *selcall, const char *code)
 	int n, i, index = 0;
 
 	selcall->tx_seq_length = 0;
+
+	/* maritime (M.257-3): '*' the all ships call; 5 figures the ship's
+	 * code, twice, 900 ms apart (1.1.10, Fig. 1); 9 figures the code and 4
+	 * figures of additional information: code, 350 ms, information,
+	 * 350 ms, code, 350 ms, information (2.4, Fig. 2) */
+	if (selcall->m257) {
+		int len = strlen(code), sym2[4], m, r;
+
+		selcall->tx_funktion = SELCALL_FUNKTION_RUF;
+		add_tone(seq, &index, selcall, 0.0, 0.0, M257_LEAD);
+		if (!strcmp(code, "*")) {
+			/* sec. 3: the eleven tones in turn, 17 ms, at least 5 s */
+			for (i = 0; i * M257_ALL_SHIPS_PULSE < M257_ALL_SHIPS_TIME + 0.2; i++) {
+				if (index >= (int)(sizeof(selcall->tx_seq) / sizeof(selcall->tx_seq[0])) - 1)
+					abort();
+				add_tone(seq, &index, selcall, m257_freq[i % 11], 0.0, M257_ALL_SHIPS_PULSE);
+			}
+			add_tone(seq, &index, selcall, 0.0, 0.0, TX_LEN_POSTAMBLE);
+			selcall->tx_seq_length = index;
+			selcall->tx_seq_index = 0;
+			selcall->tx_count = 0.0;
+			return index;
+		}
+		if ((len != 5 && len != 9) || strspn(code, "0123456789") != (size_t)len) {
+			LOGP_CHAN(DDSP, LOGL_ERROR, "Maritime call '%s': 5 figures (the ship's code), 9 (code and 4 of additional information) or '*' (all ships).\n", code);
+			return -EINVAL;
+		}
+		{
+			char c[6];
+
+			memcpy(c, code, 5);
+			c[5] = '\0';
+			n = tone_encode(sys, c, symbols, 5);
+		}
+		m = 0;
+		if (len == 9)
+			m = tone_encode(sys, code + 5, sym2, 4);
+		for (r = 0; r < 2; r++) {
+			if (r)
+				add_tone(seq, &index, selcall, 0.0, 0.0, (len == 9) ? M257_INFO_INTERVAL : M257_CALL_INTERVAL);
+			for (i = 0; i < n; i++)
+				add_tone(seq, &index, selcall, sys->freq[symbols[i]], 0.0, sys->tone_ms / 1000.0);
+			if (len == 9) {
+				add_tone(seq, &index, selcall, 0.0, 0.0, M257_INFO_INTERVAL);
+				for (i = 0; i < m; i++)
+					add_tone(seq, &index, selcall, sys->freq[sym2[i]], 0.0, sys->tone_ms / 1000.0);
+			}
+		}
+		add_tone(seq, &index, selcall, 0.0, 0.0, TX_LEN_POSTAMBLE);
+		selcall->tx_seq_length = index;
+		selcall->tx_seq_index = 0;
+		selcall->tx_count = 0.0;
+		return index;
+	}
 
 	/* 5/6-tone paging: [p]xxxxx[e] (Zetron 15P p. 7-5) */
 	if (selcall->paging) {

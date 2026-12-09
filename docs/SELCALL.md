@@ -65,6 +65,30 @@ call. Tested (IQ, 3 s timer): a 0.5 s break does not close, the squelch
 closes 3.0 s after the carrier ends, with the end as no signal or as
 noise at 20 and 6 dB CNR.
 
+## Maritime (ITU-R M.257-3)
+
+`-Y m257`: a call is the ship's code (5 figures), sent twice, 900 ms
+apart (Annex 1 1.1.10, Fig. 1); or the code and 4 figures of additional
+information, the coast station or 00 and the VHF channel to reply on
+(2.1, 2.2), sent code, 350 ms, information, 350 ms, code, 350 ms,
+information (2.4, Fig. 2); or `*`, the all ships call: the eleven tones
+in turn, 17 ms each, 5.2 s (3, Fig. 3). Tones of Table 1 (CCIR's), 100 ms,
+1 s after keying (Fig. 1).
+
+    selcall -k 101 -Y m257 121330016
+
+The receiver names the code, its repetition and the information:
+
+    Maritime call '12133' (frequency error 0.1 %).
+    Maritime call '12133': reply on VHF channel 16.
+    Maritime call '12133': repetition.
+
+The all ships call is too fast for the digit detector: over a 200 ms
+window (one turn of the eleven tones) they hold nearly all the energy,
+each about an eleventh (src/selcall/m257.c). It is reported after 2 s
+(sec. 8: a ship tells it by "the multiple actuation" of its decoder) and
+its length at its end. The called ship (`--address`) opens on its code.
+
 ## 5/6-tone paging
 
 `-Y eia-paging | ccir-paging | zvei-paging | eea-paging`: the 5-digit
@@ -139,13 +163,16 @@ plan's call with those tones (a measured tone matches a table tone within
 Pages whose two tones are both Plectron's (Midian p. 4, secondary) say
 "Plectron tones": many US fire pages use them. Also: long tones (group
 calls; over 1.2 s) and 1750 Hz tone bursts (repeater access, IARU Region
-1 VHF Managers Handbook FM.24; +-25 Hz, secondary). Without `-Y` it runs
-beside the tone sets and reports: a page of two tones of at least 0.75 s
-each (real pages use tones of no table read, and other lengths, e.g. B
-2 s), a shorter page only when it is a call of a plan or of Plectron's
-tones in a format's timing (the alert beeps after a page are short tone
-pairs too), a long tone of the tables, a Quick Call I call. With a
-two-tone `-Y` it reports every page by its frequencies. A page ends 0.6 s after
+1 VHF Managers Handbook FM.24; +-25 Hz, secondary), of any length.
+Without `-Y` it runs beside the tone sets and reports: a page of A at
+least 0.75 s and B at least 1.5 s (real pages use tones of no table read,
+and B 2..3 s), a shorter page only when it is a call of a plan or of
+Plectron's tones in a format's timing with both tones at least 0.2 s (the
+alert beeps after a page, siren steps of 0.16..0.18 s and drifting tones
+are tone pairs too), a long tone of the tables of at least 2.5 s (group
+calls 3..8 s; Morse and courtesy tones of 1.4..2.1 s often fall within
+0.3 % of one of the ~200 table tones), a Quick Call I call, a 1750 Hz
+burst. With a two-tone `-Y` it reports every page by its frequencies. A page ends 0.6 s after
 its last tone (twice NEC-A's gap) or when another tone has lasted 0.15 s
 (the voice after a tone-and-voice page). The pager (`--address`) opens on
 its own number of the plan, as in "Called radio" above.
@@ -167,7 +194,8 @@ pass without one (MaxTrac's decoder "Reset Duration" default), and the
 called radio (`--address`) opens on its ID as soon as its last digit is
 read (unless a longer ID or close code begins with it). Without `-Y` it runs beside
 the other sets and reports only bursts: 3 or more digits, each within
-0.5 s of the one before. Speech makes single digits seconds apart
+0.5 s of the one before, none held over 0.25 s (a held key with dropouts
+reads as '555'). Speech makes single digits seconds apart
 (talk-off), an ID sent at key-up (PTT-ID) a digit every ~125 ms (real
 recordings below).
 
@@ -278,6 +306,30 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   (0-4 kHz band); at 3 dB all but EIA (33 ms) and MODAT (40 ms), which
   need about 6..10 dB, and VDEW, none of 4 at 6 dB: its digit 1 is 370 Hz,
   and 1 % (no tolerance in its source; the program's choice) is 3.7 Hz.
+- More real recordings (second search, 2026-12-09; local only): 1750 Hz
+  repeater bursts (Wikimedia Commons, DB0BHV 2016: 1750.0 Hz, 1.5 s and
+  0.35 s merged to 1.90 s; a US video: 1736.1 Hz, 0.8 % low, 1.82 s): read
+  as bursts. The EchoLink DTMF command '1353#' after it (manually keyed,
+  digits 0.24..0.46 s, 0.7 s apart): read with `-Y dtmf`, not without
+  (not a burst). Broadcast cue tones '908#', '908*' (Commons): read. US
+  fire pages (freesound CC0 scanner tape, two Louisiana tapes): read (A
+  cut short by the recordings reported with `-Y` only); long tones
+  1153.4 Hz 4.2 and 7.4 s (Motorola group 6). A Minitor page heard through
+  the pager (Wikipedia): A 1179.4 Hz, then the pager's own 2360 Hz alert
+  cut B (948 Hz, 0.15 s): reported as 1179.4 + 2360.4 Hz. Off-air held
+  DTMF keys (1980s tape over HF): single digits with `-Y dtmf`, nothing
+  without. Without `-Y`, still read on these: a NATEL '22222' (an alert
+  warble, exactly a call's length) and an EEA '21ADB' (the DTMF tape).
+  Before the rules above, without `-Y`: siren steps, a drifting tone pair,
+  Morse/courtesy tones as long tones and the held key '555' were reported.
+- Maritime: internal loopback of '121330016' read (code, VHF channel 16,
+  repetition, channel again). A code sent twice and a 6 s all ships call
+  at 10 dB SNR: code, repetition, all ships call (6.0 s). The all ships
+  detector offline: 6 s read down to 3 dB SNR (4.8 s at 3 dB), none at
+  0 dB; nothing from a CCIR call twice or 120 s of noise. `-Y m257` on the
+  real recordings (off-air ZVEI, CCIR clips, two fire tapes, the DTMF
+  jamming tape, a 1988 repeater tape, ~1.5 h): no all ships call; the
+  CCIR clip's '91672' as a code with its repetitions.
 - 5/6-tone paging (test_selcall_tone): every framing with and without
   the preamble and the X tone, an address with a repeat ('19956'), at 20
   and 6 dB: all read; internal loopback of each read as '197562' and
@@ -311,7 +363,8 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
 - Two-tone (test_selcall_twotone): 19 pages of every format (plans B, C,
   GE, M, W, T, Y, MT, REACH with a group call, Quick Call I series A, Z
   with a group call), +-0.1 % frequency error, at 20, 10, 6 and 3 dB SNR,
-  in both receiver modes: all read with their tones. No page from 120 s
+  in both receiver modes: all read with their tones, but Reach fast
+  (0.2 s tones) without `-Y` at 3 dB (they read under 0.2 s). No page from 120 s
   of noise. Internal loopback of every format: read with its plan's call
   and its format. The 19 real recordings above (5-tone, BOS, dispatch
   speech): no two-tone report without `-Y` (before the strict mode: a
@@ -355,8 +408,9 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
 - The one real Ericsson recording (Wikimedia Commons, "repeater opening")
   also holds 3380, 3600 and 3820 Hz tones that are in no document read;
   its CCIR reading cannot be checked against it.
-- Not yet done: maritime M.257 (double calls, all-ships call), REACH,
-  calls of another length than the set's. 5/6-tone paging: no real
+- Not yet done: REACH 5/6-tone (Midian only), calls of another length
+  than the set's. Maritime: no real recording; M.257's 3 +-2 ms between
+  pulses and 1.5 ms rise are not shaped (the tones follow each other). 5/6-tone paging: no real
   recording; Zetron's "dual addressing" (odd pager numbers sent as the
   even one plus X) is left to the dialer.
 - Two-tone: no real Quick Call I, Reach or 1750 Hz burst recording found

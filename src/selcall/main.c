@@ -53,6 +53,7 @@ static const char *tt_plan = NULL;			/* --code-plan */
 static int dtmf = 0;					/* -Y dtmf */
 static const struct tone_paging *paging = NULL;		/* -Y: or a 5/6-tone paging framing */
 static int paging_preamble = 0;				/* --preamble */
+static int m257 = 0;					/* -Y m257 */
 
 void print_help(const char *arg0)
 {
@@ -85,6 +86,10 @@ void print_help(const char *arg0)
 	printf("        Or a two-tone paging format (qc2, ge99, nec-a, reach-fast, qc1 ...):\n");
 	printf("        a call is the pager's number in the code plan (--code-plan), 3 digits\n");
 	printf("        (Quick Call I: 4 tones 0-9, A, B of the series).\n");
+	printf("        Or m257, maritime selective calling (ITU-R M.257-3): a call is the\n");
+	printf("        ship's code (5 figures, sent twice), the code and 4 figures (the\n");
+	printf("        coast station, or 00 and the VHF channel to reply on), or '*' (the\n");
+	printf("        all ships call).\n");
 	printf("        Or 5/6-tone paging (eia-paging, ccir-paging, zvei-paging, eea-paging):\n");
 	printf("        a call is the 5-digit address, then 1 or 2 (first or second address,\n");
 	printf("        the X tone) if wanted.\n");
@@ -205,8 +210,9 @@ static int handle_options(int short_option, int argi, char **argv)
 			return 0;
 		}
 		dtmf = !strcasecmp(argv[argi], "dtmf");
+		m257 = !strcasecmp(argv[argi], "m257");
 		paging = tone_paging_find(argv[argi]);
-		tone_sys = dtmf ? NULL : paging ? tone_system_find(paging->set) : tone_system_find(argv[argi]);
+		tone_sys = dtmf ? NULL : m257 ? tone_system_find("ccir1") : paging ? tone_system_find(paging->set) : tone_system_find(argv[argi]);
 		tt_fmt = (tone_sys || dtmf) ? NULL : twotone_format_find(argv[argi]);
 		if (!tone_sys && !tt_fmt && !dtmf) {
 			fprintf(stderr, "Tone set '%s' unknown, use '-Y list' to get the list.\n", argv[argi]);
@@ -253,6 +259,16 @@ static const char *tone_number_valid(const char *number)
 
 	if (tone_encode(tone_sys, number, symbols, TONE_MAX_DIGITS) < 0)
 		return "A digit or special tone the tone set does not have";
+	return NULL;
+}
+
+/* maritime: '*' alone, or figures only */
+static const char *m257_number_valid(const char *number)
+{
+	if (!strcmp(number, "*"))
+		return NULL;
+	if (strchr(number, '*'))
+		return "'*' alone is the all ships call; a code has figures only";
 	return NULL;
 }
 
@@ -315,6 +331,20 @@ int main(int argc, char *argv[])
 		}
 		number_digits[d] = '\0';
 		mobile_number_check_valid = tone_number_valid;
+	}
+
+	/* maritime: '*' (all ships), the code (5), code and information (9) */
+	if (m257) {
+		number_lengths[0].digits = 1;
+		number_lengths[0].usage = "'*': the all ships call";
+		number_lengths[1].digits = 5;
+		number_lengths[1].usage = "The ship's code (sent twice)";
+		number_lengths[2].digits = 9;
+		number_lengths[2].usage = "The ship's code, then the coast station (4 figures) or 00 and the VHF channel to reply on";
+		number_lengths[3].digits = 0;
+		number_lengths[3].usage = NULL;
+		strcpy(number_digits, "0123456789*");
+		mobile_number_check_valid = m257_number_valid;
 	}
 
 	/* 5/6-tone paging: [p]xxxxx[e] */
@@ -433,7 +463,7 @@ int main(int argc, char *argv[])
 			printf("Invalid channel '%s', Use '-k list' to get a list of all channels.\n\n", k);
 			goto fail;
 		}
-		rc = selcall_create(k, f, dsp_device[i], use_sdr, dsp_samplerate, rx_gain, tx_gain, tx, rx, max_deviation, signal_deviation, plan, funktion, siren_f1, siren_f2, scan_from, scan_to, scan_single, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, loopback, tone_sys, tone_sys, paging, paging_preamble, tt_fmt, tt_plan, dtmf, &squelch);
+		rc = selcall_create(k, f, dsp_device[i], use_sdr, dsp_samplerate, rx_gain, tx_gain, tx, rx, max_deviation, signal_deviation, plan, funktion, siren_f1, siren_f2, scan_from, scan_to, scan_single, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, loopback, tone_sys, tone_sys, paging, paging_preamble, tt_fmt, tt_plan, dtmf, m257, &squelch);
 		if (rc < 0) {
 			fprintf(stderr, "Failed to create \"Sender\" instance. Quitting!\n");
 			goto fail;
