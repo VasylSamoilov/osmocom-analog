@@ -141,6 +141,7 @@ typedef struct selcall {
 	fmsql_t			rx_sql;			/* carrier: the FM noise squelch (SDR input only) */
 	int			rx_sql_init;
 	int			rx_carrier;		/* the carrier is there (the timer waits) */
+	int			rx_carrier_known;	/* the input tells the carrier (an SDR, not audio) */
 	sample_t		rx_hold[SELCALL_RX_HOLDBACK];	/* the audio held back (the noise squelch's closing time) */
 	uint8_t			rx_hold_car[SELCALL_RX_HOLDBACK];	/* the carrier when it came */
 	int			rx_hold_pos;
