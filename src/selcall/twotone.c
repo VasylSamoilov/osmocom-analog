@@ -315,8 +315,9 @@ static int plans_of(double a, double b, char *text, size_t size)
 			if (y < 0 || y > 9)
 				continue;
 			x = tone_index(g1, a);
-			/* the diagonal stands for the same tone twice */
-			d = (g1->diagonal > 0.0 && fabs(a / g1->diagonal - 1.0) <= TWOTONE_ACCEPT);
+			/* the diagonal stands for the same tone twice: only where
+			 * both tones are of the same group */
+			d = (g1 == g2 && g1->diagonal > 0.0 && fabs(a / g1->diagonal - 1.0) <= TWOTONE_ACCEPT);
 			if (d)
 				x = y;
 			else if (x < 0 || x > 9 || (g1 == g2 && x == y))
@@ -477,6 +478,21 @@ static void page_end(twotone_rx_t *rx)
 	rx->pg_n = 0;
 }
 
+/* Two tones held and a third comes: when the first is far shorter than the
+ * second (under 0.35 of it; the formats' A/B ratio is at least 0.5), it
+ * was a blip before the page (real tape: 0.24 s, then A 1 s, B 3 s); the
+ * second is the page's A. */
+static int drop_blip(twotone_rx_t *rx)
+{
+	if (rx->pg_len[0] >= 0.35 * rx->pg_len[1])
+		return 0;
+	rx->pg_f1[0] = rx->pg_f1[1];
+	rx->pg_f2[0] = rx->pg_f2[1];
+	rx->pg_len[0] = rx->pg_len[1];
+	rx->pg_n = 1;
+	return 1;
+}
+
 /* a run of one tone (or two at once) ended */
 static void run_end(twotone_rx_t *rx)
 {
@@ -495,8 +511,9 @@ static void run_end(twotone_rx_t *rx)
 		len = 0.0;
 	}
 	if (len >= 0.15) {
-		/* a third tone: the page before is over */
-		if (rx->pg_n == 2)
+		/* a third tone: the page before is over (unless its first tone
+		 * was a blip before the page) */
+		if (rx->pg_n == 2 && !drop_blip(rx))
 			page_end(rx);
 		rx->pg_f1[rx->pg_n] = rx->run_sum1 / rx->run_n;
 		rx->pg_f2[rx->pg_n] = (rx->run_f2 > 0.0) ? rx->run_sum2 / rx->run_n : 0.0;
@@ -573,7 +590,8 @@ static void step(twotone_rx_t *rx)
 		/* a third tone (not the second one again): the page is over now,
 		 * not when that tone ends (speech or an alert tone follows) */
 		if (rx->pg_n == 2 && rx->run_steps == (int)ceil(0.15 * TONE_RATE / TWOTONE_RX_HOP)
-		 && !(fabs(rx->run_sum1 / rx->run_n / rx->pg_f1[1] - 1.0) < 0.01 && (rx->run_f2 > 0.0) == (rx->pg_f2[1] > 0.0)))
+		 && !(fabs(rx->run_sum1 / rx->run_n / rx->pg_f1[1] - 1.0) < 0.01 && (rx->run_f2 > 0.0) == (rx->pg_f2[1] > 0.0))
+		 && !drop_blip(rx))
 			page_end(rx);
 	} else {
 		run_end(rx);
