@@ -196,14 +196,16 @@ Pages whose two tones are both Plectron's (Midian p. 4, secondary) say
 "Plectron tones": many US fire pages use them. Also: long tones (group
 calls; over 1.2 s) and 1750 Hz tone bursts (repeater access, IARU Region
 1 VHF Managers Handbook FM.24; +-25 Hz, secondary), of any length.
-Without `-Y` it runs beside the tone sets and reports: a page of A at
-least 0.75 s and B at least 1.5 s (real pages use tones of no table read,
-and B 2..3 s), a shorter page only when it is a call of a plan or of
-Plectron's tones in a format's timing of the same family (Reach's timing
-with the Reach plan, the others with the other plans) with both tones at
-least 0.18 s (the alert beeps after a page, siren steps of 0.16..0.18 s,
-drifting tones and a microwave beacon's 0.2 s tone pairs, which fit Reach
-fast's timing and Motorola's MET plan, are tone pairs too), a long tone of the tables of at least 2.5 s (group
+Without `-Y` it runs beside the tone sets and reports: a page of A 0.75
+to 4 s and B at least 1.5 s (real pages use tones of no table read, and
+B 2..3 s; no format's A is over 3 s), a shorter page only when it is a
+call in a format's timing of the same family (Reach's timing with the
+Reach plan, Plectron's with Plectron's tones, the others with the
+Motorola and GE plans) with both tones at least 0.18 s (the alert beeps
+after a page, siren steps of 0.16..0.18 s, drifting tones, a microwave
+beacon's 0.2 s tone pairs fitting Reach fast's timing and the MET plan,
+an HF recording's 0.32 s pair fitting NEC D's timing and Plectron's tones,
+are tone pairs too), a long tone of the tables of at least 2.5 s (group
 calls 3..8 s; Morse and courtesy tones of 1.4..2.1 s often fall within
 0.3 % of one of the ~200 table tones), a Quick Call I call, a 1750 Hz
 burst. With a two-tone `-Y` it reports every page by its frequencies. A page ends 0.6 s after
@@ -364,6 +366,12 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   (0-4 kHz band); at 3 dB all but EIA (33 ms) and MODAT (40 ms), which
   need about 6..10 dB, and VDEW, none of 4 at 6 dB: its digit 1 is 370 Hz,
   and 1 % (no tolerance in its source; the program's choice) is 3.7 Hz.
+- A 16 min HF recording of 2009 (archive.org "Shortwave Snippets 3",
+  public domain: number stations, an "X06 selcall system" segment, SSB):
+  the X06 groups are 5 tones of 100..110 ms, 40 Hz apart (375..815 Hz),
+  a tone set of no table held: not read. Without `-Y` nothing is
+  reported (before the family rule and the 4 s limit on A: a 0.32 s
+  pair as NEC D with Plectron's tones, and a 9.9 s + 2.4 s tone pair).
 - Third search (2026-12-09, local only): a German fire brigade's radio
   alarm (feuerwehr-naisa.de, unsquelched FM hiss): BOS call '63890', Ruf
   (channel-busy tone), twice. A CCIR call with a 710 ms first tone

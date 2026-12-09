@@ -132,7 +132,9 @@ int main(void)
 		{ "ge99", "GE", "123" }, { "nec-a", "M", "077" }, { "nec-b", "W", "999" }, { "nec-c", "T", "350" },
 		{ "nec-m", "Y", "419" }, { "nec-l", "MT", "605" }, { "nec-d", "B", "731" },
 		{ "reach-fast", "REACH", "542" }, { "reach-slow", "REACH", "917" }, { "reach-slow", "REACH", "033" },
-		{ "plectron-fast", "B", "542" }, { "plectron-slow", "B", "821" },
+		{ "plectron-fast", "PLECTRON", "3456" }, { "plectron-slow", "PLECTRON", "1023" },
+		{ "qc2", "GENERAL", "A27" }, { "qc2", "MODGEN", "635" }, { "qc2", "GENALT", "355" },
+		{ "qc2", "METRO", "1645" }, { "qc2-tone", "MET", "0579" },
 		{ "qc1", "A", "1234" }, { "qc1", "Z", "90AB" }, { "qc1", "B", "1212" },
 	};
 	int c, s, strict, failed = 0;
