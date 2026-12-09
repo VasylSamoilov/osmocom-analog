@@ -507,13 +507,32 @@ int dsp_setup_twotone(selcall_t *selcall, const char *code)
 #define DTMF_TONE		0.1014
 #define DTMF_INTERVAL		0.0507
 
-int dsp_setup_dtmf(selcall_t *selcall, const char *code)
+/* DTMF digits (with the interval between them) */
+static int add_dtmf(selcall_t *selcall, tone_seq_t *seq, int *index, const char *code)
 {
 	static const char keys[] = "123A456B789C*0#D";
 	static const double low[4] = { 697.0, 770.0, 852.0, 941.0 };
 	static const double high[4] = { 1209.0, 1336.0, 1477.0, 1633.0 };
+	int i;
+
+	for (i = 0; code[i]; i++) {
+		const char *k = strchr(keys, toupper((unsigned char)code[i]));
+
+		if (!k) {
+			LOGP_CHAN(DDSP, LOGL_ERROR, "'%c' is no DTMF digit.\n", code[i]);
+			return -EINVAL;
+		}
+		if (i)
+			add_tone(seq, index, selcall, 0.0, 0.0, DTMF_INTERVAL);
+		add_tone(seq, index, selcall, low[(k - keys) / 4], high[(k - keys) % 4], DTMF_TONE);
+	}
+	return 0;
+}
+
+int dsp_setup_dtmf(selcall_t *selcall, const char *code)
+{
 	tone_seq_t *seq = selcall->tx_seq;
-	int i, index = 0, n = strlen(code);
+	int index = 0, n = strlen(code);
 
 	selcall->tx_seq_length = 0;
 	if (n < 1 || n > TONE_MAX_DIGITS) {
@@ -521,17 +540,8 @@ int dsp_setup_dtmf(selcall_t *selcall, const char *code)
 		return -EINVAL;
 	}
 	add_tone(seq, &index, selcall, 0.0, 0.0, DTMF_PRETIME);
-	for (i = 0; i < n; i++) {
-		const char *k = strchr(keys, toupper((unsigned char)code[i]));
-
-		if (!code[i] || !k) {
-			LOGP_CHAN(DDSP, LOGL_ERROR, "'%c' is no DTMF digit.\n", code[i]);
-			return -EINVAL;
-		}
-		if (i)
-			add_tone(seq, &index, selcall, 0.0, 0.0, DTMF_INTERVAL);
-		add_tone(seq, &index, selcall, low[(k - keys) / 4], high[(k - keys) % 4], DTMF_TONE);
-	}
+	if (add_dtmf(selcall, seq, &index, code) < 0)
+		return -EINVAL;
 	add_tone(seq, &index, selcall, 0.0, 0.0, TX_LEN_POSTAMBLE);
 
 	selcall->tx_funktion = SELCALL_FUNKTION_RUF;
@@ -539,6 +549,67 @@ int dsp_setup_dtmf(selcall_t *selcall, const char *code)
 	selcall->tx_seq_index = 0;
 	selcall->tx_count = 0.0;
 
+	return index;
+}
+
+/* PTT-ID (ANI): the caller's own ID, in the tones of the set (Tait T2000
+ * "ANI Sequence", as long as the call) or as DTMF (Motorola MaxTrac
+ * "PTT-ID") */
+static int add_ani(selcall_t *selcall, tone_seq_t *seq, int *index)
+{
+	const struct tone_system *sys = selcall->tx_sys;
+	int symbols[TONE_MAX_DIGITS];
+	int n, i;
+
+	if (selcall->dtmf)
+		return add_dtmf(selcall, seq, index, selcall->ani);
+	n = tone_encode(sys, selcall->ani, symbols, TONE_MAX_DIGITS);
+	if (n < 1)
+		return -EINVAL;
+	for (i = 0; i < n; i++)
+		add_tone(seq, index, selcall, sys->freq[symbols[i]], 0.0, ((i == 0 && sys->first_ms > 0.0) ? sys->first_ms : sys->tone_ms) / 1000.0);
+	return 0;
+}
+
+/* the leading ANI: when the caller's transmission (the speech after the
+ * call) begins, after the delay of a key-up (MaxTrac "Pretime" 0.5 s;
+ * Tait "Leading ANI ... after the specified Lead In Delay"; for the tone
+ * sets this program's lead-in) */
+int dsp_append_ani(selcall_t *selcall)
+{
+	tone_seq_t *seq = selcall->tx_seq;
+	int index = selcall->tx_seq_length;
+
+	if (!index)
+		return -EINVAL;
+	/* in place of the call's postamble */
+	if (seq[index - 1].phasestep1 == 0.0 && seq[index - 1].phasestep2 == 0.0)
+		index--;
+	add_tone(seq, &index, selcall, 0.0, 0.0, selcall->dtmf ? DTMF_PRETIME : TX_LEN_LEAD_IN);
+	if (add_ani(selcall, seq, &index) < 0)
+		return -EINVAL;
+	add_tone(seq, &index, selcall, 0.0, 0.0, TX_LEN_POSTAMBLE);
+	selcall->tx_seq_length = index;
+	return index;
+}
+
+/* the trailing ANI: when the caller hangs up, before the transmitter goes
+ * off, without a delay (Tait: "sent after release of the PTT ... There is
+ * no Lead In Delay for trailing ANI transmissions"; MaxTrac: "at the end
+ * of a transmission") */
+int dsp_setup_ani(selcall_t *selcall)
+{
+	tone_seq_t *seq = selcall->tx_seq;
+	int index = 0;
+
+	selcall->tx_seq_length = 0;
+	if (add_ani(selcall, seq, &index) < 0)
+		return -EINVAL;
+	add_tone(seq, &index, selcall, 0.0, 0.0, TX_LEN_POSTAMBLE);
+	selcall->tx_funktion = SELCALL_FUNKTION_NONE;
+	selcall->tx_seq_length = index;
+	selcall->tx_seq_index = 0;
+	selcall->tx_count = 0.0;
 	return index;
 }
 
