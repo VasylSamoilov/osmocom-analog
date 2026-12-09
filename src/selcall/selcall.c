@@ -148,6 +148,12 @@ static int selcall_scan_or_loopback(selcall_t *selcall)
 	char rufzeichen[TONE_MAX_DIGITS + 1];
 
 	if (selcall->scan_from < selcall->scan_to) {
+		if (selcall->dtmf) {
+			sprintf(rufzeichen, "%u", selcall->scan_from++);
+			LOGP_CHAN(DSELCALL, LOGL_NOTICE, "Transmitting DTMF '%s'.\n", rufzeichen);
+			dsp_setup_dtmf(selcall, rufzeichen);
+			return 1;
+		}
 		if (selcall->tt_fmt) {
 			/* the plan's calls (calls not in the plan skipped) */
 			while (selcall->scan_from < selcall->scan_to) {
@@ -172,6 +178,10 @@ static int selcall_scan_or_loopback(selcall_t *selcall)
 	}
 
 	if (selcall->sender.loopback) {
+		if (selcall->dtmf) {
+			LOGP(DSELCALL, LOGL_INFO, "Sending DTMF '1234567890ABCD*#' for loopback test.\n");
+			return dsp_setup_dtmf(selcall, "1234567890ABCD*#") >= 0;
+		}
 		if (selcall->tt_fmt) {
 			/* Z15P's example call 542 (Quick Call I: 1234) */
 			strcpy(rufzeichen, selcall->tt_fmt->pairs ? "1234" : "542");
@@ -269,7 +279,7 @@ void selcall_rx_audio(selcall_t *selcall, const sample_t *samples, int count)
 		squelch_close(selcall, "auto reset timer");
 }
 
-int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum bos_plan plan, enum selcall_funktion funktion, double f1, double f2, uint32_t scan_from, uint32_t scan_to, int scan_single, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, const struct tone_system *tx_sys, const struct tone_system *rx_sys, const struct twotone_format *tt_fmt, const char *tt_plan, const struct selcall_squelch *squelch)
+int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum bos_plan plan, enum selcall_funktion funktion, double f1, double f2, uint32_t scan_from, uint32_t scan_to, int scan_single, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, const struct tone_system *tx_sys, const struct tone_system *rx_sys, const struct twotone_format *tt_fmt, const char *tt_plan, int dtmf, const struct selcall_squelch *squelch)
 {
 	selcall_t *selcall;
 	int rc;
@@ -295,6 +305,7 @@ int selcall_create(const char *kanal, double frequency, const char *device, int 
 	selcall->rx_sys = rx_sys;
 	selcall->tt_fmt = tt_fmt;
 	selcall->tt_plan = tt_plan;
+	selcall->dtmf = dtmf;
 	if (squelch)
 		selcall->squelch = *squelch;
 
@@ -337,6 +348,7 @@ void selcall_destroy(sender_t *sender)
 
 	/* calls still held */
 	selcall_rx_flush(selcall, 1);
+	selcall_rx_dtmf_flush(selcall, 1);
 	squelch_close(selcall, "program ends");
 	dsp_cleanup_sender(selcall);
 	sender_destroy(&selcall->sender);
@@ -449,6 +461,62 @@ void selcall_rx_twotone(void *priv, const char *text, int pairs, const double *t
 	}
 }
 
+/* a DTMF digit received: digits make one call until 2.5 s pass without one
+ * (Motorola MaxTrac decoder "Reset Duration", default 2.5 s) */
+#define SELCALL_DTMF_RESET	2.5
+/* beside the other sets (no -Y): speech makes single digits (talk-off),
+ * seconds apart, in real recordings; an ID sent at key-up (PTT-ID) is a
+ * burst, a digit every ~125 ms. There a call is 3 or more digits each
+ * within 0.5 s of the one before (program's choice from those
+ * recordings). */
+#define SELCALL_DTMF_GAP_ANY	0.5
+#define SELCALL_DTMF_MIN_ANY	3
+
+static double dtmf_reset(selcall_t *selcall)
+{
+	return selcall->dtmf ? SELCALL_DTMF_RESET : SELCALL_DTMF_GAP_ANY;
+}
+
+void selcall_rx_dtmf(void *priv, char digit, dtmf_meas_t __attribute__((unused)) *meas)
+{
+	selcall_t *selcall = priv;
+
+	if (selcall->rx_dtmf_num && selcall->rx_time - selcall->rx_dtmf_last >= (long)(dtmf_reset(selcall) * TONE_RATE))
+		selcall_rx_dtmf_flush(selcall, 1);
+	if (selcall->rx_dtmf_num == TONE_MAX_DIGITS)
+		selcall_rx_dtmf_flush(selcall, 1);
+	selcall->rx_dtmf_digits[selcall->rx_dtmf_num++] = digit;
+	selcall->rx_dtmf_digits[selcall->rx_dtmf_num] = '\0';
+	selcall->rx_dtmf_last = selcall->rx_time;
+}
+
+void selcall_rx_dtmf_flush(selcall_t *selcall, int all)
+{
+	int i;
+
+	if (!selcall->rx_dtmf_num)
+		return;
+	if (!all && selcall->rx_time - selcall->rx_dtmf_last < (long)(dtmf_reset(selcall) * TONE_RATE))
+		return;
+	if (selcall->dtmf || selcall->rx_dtmf_num >= SELCALL_DTMF_MIN_ANY) {
+		LOGP_CHAN(DSELCALL, LOGL_NOTICE, "Received DTMF '%s'.\n", selcall->rx_dtmf_digits);
+		/* the called radio: its own ID */
+		if (selcall->dtmf && selcall->squelch.num_address) {
+			for (i = 0; i < selcall->squelch.num_close; i++) {
+				if (!strcasecmp(selcall->rx_dtmf_digits, selcall->squelch.close[i]))
+					squelch_close(selcall, "close call");
+			}
+			for (i = 0; i < selcall->squelch.num_address; i++) {
+				if (!strcasecmp(selcall->rx_dtmf_digits, selcall->squelch.address[i])) {
+					squelch_open(selcall, selcall->squelch.address[i]);
+					break;
+				}
+			}
+		}
+	}
+	selcall->rx_dtmf_num = 0;
+}
+
 /* what followed a BOS call */
 void selcall_rx_bos(void *priv, const char *call, const char *what, double f1, double f2)
 {
@@ -548,6 +616,17 @@ int call_down_setup(int callref, const char __attribute__((unused)) *caller_id, 
 		else
 			LOGP(DSELCALL, LOGL_NOTICE, "Cannot page, no trasmitting station idle, rejecting!\n");
 		return -CAUSE_NOCHANNEL;
+	}
+
+	/* DTMF: the dialed digits */
+	if (selcall->dtmf) {
+		LOGP_CHAN(DSELCALL, LOGL_INFO, "Sending DTMF '%s'.\n", dialing);
+		if (dsp_setup_dtmf(selcall, dialing) < 0)
+			return -CAUSE_INVALNUMBER;
+		selcall_new_state(selcall, SELCALL_STATE_RUF);
+		selcall->callref = callref;
+		call_up_answer(selcall->callref, "");
+		return 0;
 	}
 
 	/* two-tone paging: the pager's number in the code plan */
