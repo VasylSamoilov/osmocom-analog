@@ -131,6 +131,26 @@ its last tone (twice NEC-A's gap) or when another tone has lasted 0.15 s
 (the voice after a tone-and-voice page). The pager (`--address`) opens on
 its own number of the plan, as in "Called radio" above.
 
+## DTMF
+
+`-Y dtmf`: a call is 1 to 8 DTMF digits (0-9, A-D, *, #; an ID of one to
+eight digits: Motorola MaxTrac DTMF system), the tones of ITU-T Q.23,
+sent with MaxTrac's defaults: 0.5 s pretime, 101.4 ms tones, 50.7 ms
+interval, each tone at the level of a selcall tone.
+
+    selcall -k 101 -Y dtmf 1234
+    selcall -k 101 -R -Y dtmf --address 1234
+
+The receiver is libdtmf's decoder (as the repeater `jolly`): -30..+6 dB
+level window, 3 % frequency margin (ITU-T Q.24: operate within 1.5..1.8 %,
+not beyond 3..3.5 %). With `-Y dtmf` digits make one call until 2.5 s
+pass without one (MaxTrac's decoder "Reset Duration" default), and the
+called radio (`--address`) opens on its ID. Without `-Y` it runs beside
+the other sets and reports only bursts: 3 or more digits, each within
+0.5 s of the one before. Speech makes single digits seconds apart
+(talk-off), an ID sent at key-up (PTT-ID) a digit every ~125 ms (real
+recordings below).
+
 ## BOS (German 5-Ton-Folge)
 
 Without `-Y` a call is a BOS call (TR BOS "Geraete fuer die
@@ -275,6 +295,14 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   kept, the alert beeps after them dropped; no report from the 19
   non-two-tone recordings. A synthetic Commons page (code 415) with a gap
   over 0.6 s is not paired.
+- DTMF: internal loopback of all 16 keys read. Offline (libdtmf with these
+  settings, MaxTrac timing, 5 x 16 keys): at the TX level all read down to
+  3 dB SNR; at -20 dB level 4 of 5 at 6 dB, none complete at 3 dB; no
+  digit from 120 s of noise. Real recordings without `-Y`: the Herkimer NY
+  tape holds PTT-IDs (60-70 ms tones every 125 ms): '1011', '0403' twice,
+  '040', '25516', '0540' read; before the burst rule speech gave single
+  digits and pairs ('9#', '55', '99', '98') on three tapes, now none
+  (all 19 + 25 recordings).
 
 ## Limits
 
@@ -291,4 +319,7 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   groups (only an equivalence table), the super group call (8 s of B)
   as a dialed call, Reach's own A-E plan (Midian; it differs from
   Zetron's), the Quick Call II transpond (acknowledge) tone.
-- DTMF is next.
+- DTMF: the receiver needs the tones above -30 dB (libdtmf's level
+  window); at -20 dB it needs about 10 dB SNR. No real DTMF selcall (as
+  opposed to PTT-ID) recording tested yet. No PTT-ID sent by the program
+  (the caller's ID at key-up).

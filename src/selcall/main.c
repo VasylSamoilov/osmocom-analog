@@ -50,6 +50,7 @@ static struct selcall_squelch squelch = { .open_time = 30.0 };
 static const struct tone_system *tone_sys = NULL;	/* -Y: one tone set for TX and RX */
 static const struct twotone_format *tt_fmt = NULL;	/* -Y: or a two-tone format */
 static const char *tt_plan = NULL;			/* --code-plan */
+static int dtmf = 0;					/* -Y dtmf */
 
 void print_help(const char *arg0)
 {
@@ -191,11 +192,13 @@ static int handle_options(int short_option, int argi, char **argv)
 		if (!strcasecmp(argv[argi], "list")) {
 			tone_system_list();
 			twotone_list();
+			printf("DTMF (-Y dtmf): ITU-T Q.23 tones; 101.4 ms tones, 50.7 ms interval, 0.5 s pretime (Motorola MaxTrac defaults).\n");
 			return 0;
 		}
-		tone_sys = tone_system_find(argv[argi]);
-		tt_fmt = tone_sys ? NULL : twotone_format_find(argv[argi]);
-		if (!tone_sys && !tt_fmt) {
+		dtmf = !strcasecmp(argv[argi], "dtmf");
+		tone_sys = dtmf ? NULL : tone_system_find(argv[argi]);
+		tt_fmt = (tone_sys || dtmf) ? NULL : twotone_format_find(argv[argi]);
+		if (!tone_sys && !tt_fmt && !dtmf) {
 			fprintf(stderr, "Tone set '%s' unknown, use '-Y list' to get the list.\n", argv[argi]);
 			return -EINVAL;
 		}
@@ -223,7 +226,7 @@ static int handle_options(int short_option, int argi, char **argv)
 }
 
 /* what can be dialed: BOS, or a tone set's call (set after the options) */
-static struct number_lengths number_lengths[] = {
+static struct number_lengths number_lengths[10] = {
 	{ 5, "5-Ton-Folge" },
 	{ 6, "5-Ton-Folge mit Ruf (0) oder Sirenenalarm (1..6)" },
 	{ 0, NULL }
@@ -325,6 +328,21 @@ int main(int argc, char *argv[])
 		mobile_number_check_valid = twotone_number_valid;
 	}
 
+	/* DTMF: an ID of one to eight digits (Motorola MaxTrac) */
+	if (dtmf) {
+		static char titles[8][32];
+
+		for (i = 0; i < 8; i++) {
+			snprintf(titles[i], sizeof(titles[i]), "DTMF call of %d digit%s", i + 1, i ? "s" : "");
+			number_lengths[i].digits = i + 1;
+			number_lengths[i].usage = titles[i];
+		}
+		number_lengths[8].digits = 0;
+		number_lengths[8].usage = NULL;
+		strcpy(number_digits, "0123456789ABCD*#");
+		mobile_number_check_valid = NULL;
+	}
+
 	if (argi < argc) {
 		station_id = argv[argi];
 		rc = main_mobile_number_ask(station_id, "station ID (RIC)");
@@ -378,7 +396,7 @@ int main(int argc, char *argv[])
 			printf("Invalid channel '%s', Use '-k list' to get a list of all channels.\n\n", k);
 			goto fail;
 		}
-		rc = selcall_create(k, f, dsp_device[i], use_sdr, dsp_samplerate, rx_gain, tx_gain, tx, rx, max_deviation, signal_deviation, plan, funktion, siren_f1, siren_f2, scan_from, scan_to, scan_single, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, loopback, tone_sys, tone_sys, tt_fmt, tt_plan, &squelch);
+		rc = selcall_create(k, f, dsp_device[i], use_sdr, dsp_samplerate, rx_gain, tx_gain, tx, rx, max_deviation, signal_deviation, plan, funktion, siren_f1, siren_f2, scan_from, scan_to, scan_single, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, loopback, tone_sys, tone_sys, tt_fmt, tt_plan, dtmf, &squelch);
 		if (rc < 0) {
 			fprintf(stderr, "Failed to create \"Sender\" instance. Quitting!\n");
 			goto fail;

@@ -24,6 +24,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <errno.h>
 #include <math.h>
 #include "../libsample/sample.h"
@@ -64,9 +65,20 @@ int dsp_init_sender(selcall_t *selcall, int samplerate, double max_deviation, do
 	selcall->sample_duration = 1.0 / (double)samplerate;
 
 	/* the tone sets' detectors: the one set given, else every set */
+	/* DTMF: without -Y with the tone sets, with -Y dtmf alone; the level
+	 * window and frequency margin as jolly's (-30..+6 dB, 3 %: inside
+	 * ITU-T Q.24's operate 1.5..1.8 % and non-operate 3..3.5 %) */
+	if (selcall->rx && (selcall->dtmf || (!selcall->rx_sys && !selcall->tt_fmt))) {
+		if (dtmf_decode_init(&selcall->rx_dtmf, selcall, selcall_rx_dtmf, TONE_RATE, pow(10.0, 6.0 / 20.0), pow(10.0, -30.0 / 20.0), DTMF_FREQ_MARGIN_PERCENT_DEFAULT) < 0) {
+			LOGP(DDSP, LOGL_ERROR, "No memory!\n");
+			rc = ENOMEM;
+			goto error;
+		}
+		selcall->rx_dtmf_init = 1;
+	}
 	/* two-tone paging: without -Y with the tone sets, with a two-tone
 	 * format alone */
-	if (selcall->rx && (selcall->tt_fmt || !selcall->rx_sys)) {
+	if (selcall->rx && (selcall->tt_fmt || (!selcall->rx_sys && !selcall->dtmf))) {
 		selcall->tt_rx = calloc(1, sizeof(*selcall->tt_rx));
 		if (!selcall->tt_rx) {
 			LOGP(DDSP, LOGL_ERROR, "No memory!\n");
@@ -75,7 +87,7 @@ int dsp_init_sender(selcall_t *selcall, int samplerate, double max_deviation, do
 		}
 		twotone_rx_init(selcall->tt_rx, !selcall->tt_fmt, selcall_rx_twotone, selcall);
 	}
-	if (selcall->rx && !selcall->tt_fmt) {
+	if (selcall->rx && !selcall->tt_fmt && !selcall->dtmf) {
 		int n = selcall->rx_sys ? 1 : tone_num_systems;
 
 		selcall->rx_det = calloc(n, sizeof(*selcall->rx_det));
@@ -146,6 +158,10 @@ void dsp_cleanup_sender(selcall_t *selcall)
 	}
 	free(selcall->tt_rx);
 	selcall->tt_rx = NULL;
+	if (selcall->rx_dtmf_init) {
+		dtmf_decode_exit(&selcall->rx_dtmf);
+		selcall->rx_dtmf_init = 0;
+	}
 }
 
 /* Process received audio stream from radio unit. */
@@ -179,6 +195,15 @@ void sender_receive(sender_t *sender, sample_t *samples, int length, double rf_l
 		memcpy(down, samples, sizeof(down)); // copy, so audio will not be corrupted at loopback
 		count = samplerate_downsample(&selcall->sender.srstate, down, length);
 
+		if (selcall->rx_dtmf_init) {
+			sample_t d[count];
+
+			memcpy(d, down, sizeof(d));
+			dtmf_decode(&selcall->rx_dtmf, d, count);
+			if (!selcall->rx_num_det && !selcall->tt_rx)
+				selcall->rx_time += count;
+			selcall_rx_dtmf_flush(selcall, 0);
+		}
 		if (selcall->rx_num_det || selcall->tt_rx) {
 			float spl[count];
 
@@ -347,6 +372,48 @@ int dsp_setup_twotone(selcall_t *selcall, const char *code)
 	add_tone(seq, &index, selcall, 0.0, 0.0, TX_LEN_POSTAMBLE);
 
 	/* the caller talks after the page (tone and voice) */
+	selcall->tx_funktion = SELCALL_FUNKTION_RUF;
+	selcall->tx_seq_length = index;
+	selcall->tx_seq_index = 0;
+	selcall->tx_count = 0.0;
+
+	return index;
+}
+
+/* DTMF (ITU-T Q.23 grid); timing: Motorola MaxTrac (PTT-ID pretime
+ * 0.5 s, "TX Tone Duration" 101.4 ms, "TX Tone Interval" 50.7 ms, their
+ * defaults) */
+#define DTMF_PRETIME		0.5
+#define DTMF_TONE		0.1014
+#define DTMF_INTERVAL		0.0507
+
+int dsp_setup_dtmf(selcall_t *selcall, const char *code)
+{
+	static const char keys[] = "123A456B789C*0#D";
+	static const double low[4] = { 697.0, 770.0, 852.0, 941.0 };
+	static const double high[4] = { 1209.0, 1336.0, 1477.0, 1633.0 };
+	tone_seq_t *seq = selcall->tx_seq;
+	int i, index = 0, n = strlen(code);
+
+	selcall->tx_seq_length = 0;
+	if (n < 1 || n > TONE_MAX_DIGITS) {
+		LOGP_CHAN(DDSP, LOGL_ERROR, "DTMF call of 1..%d digits.\n", TONE_MAX_DIGITS);
+		return -EINVAL;
+	}
+	add_tone(seq, &index, selcall, 0.0, 0.0, DTMF_PRETIME);
+	for (i = 0; i < n; i++) {
+		const char *k = strchr(keys, toupper((unsigned char)code[i]));
+
+		if (!code[i] || !k) {
+			LOGP_CHAN(DDSP, LOGL_ERROR, "'%c' is no DTMF digit.\n", code[i]);
+			return -EINVAL;
+		}
+		if (i)
+			add_tone(seq, &index, selcall, 0.0, 0.0, DTMF_INTERVAL);
+		add_tone(seq, &index, selcall, low[(k - keys) / 4], high[(k - keys) % 4], DTMF_TONE);
+	}
+	add_tone(seq, &index, selcall, 0.0, 0.0, TX_LEN_POSTAMBLE);
+
 	selcall->tx_funktion = SELCALL_FUNKTION_RUF;
 	selcall->tx_seq_length = index;
 	selcall->tx_seq_index = 0;
