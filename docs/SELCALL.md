@@ -199,9 +199,11 @@ calls; over 1.2 s) and 1750 Hz tone bursts (repeater access, IARU Region
 Without `-Y` it runs beside the tone sets and reports: a page of A at
 least 0.75 s and B at least 1.5 s (real pages use tones of no table read,
 and B 2..3 s), a shorter page only when it is a call of a plan or of
-Plectron's tones in a format's timing with both tones at least 0.18 s (the
-alert beeps after a page, siren steps of 0.16..0.18 s and drifting tones
-are tone pairs too), a long tone of the tables of at least 2.5 s (group
+Plectron's tones in a format's timing of the same family (Reach's timing
+with the Reach plan, the others with the other plans) with both tones at
+least 0.18 s (the alert beeps after a page, siren steps of 0.16..0.18 s,
+drifting tones and a microwave beacon's 0.2 s tone pairs, which fit Reach
+fast's timing and Motorola's MET plan, are tone pairs too), a long tone of the tables of at least 2.5 s (group
 calls 3..8 s; Morse and courtesy tones of 1.4..2.1 s often fall within
 0.3 % of one of the ~200 table tones), a Quick Call I call, a 1750 Hz
 burst. With a two-tone `-Y` it reports every page by its frequencies. A page ends 0.6 s after
