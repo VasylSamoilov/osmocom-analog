@@ -287,17 +287,40 @@ the prefix (2) picks the groups: 00-09 the pair's first plan's blocks,
 equal to Zetron's plans, checked in the test), 20-49 the same in every
 ROM, 60-68 GE codes (G1, G2, G3: GE groups A, B, C of Table 12, which makes
 60-68 the GE plan's blocks 0-8; "GE codes do not include diagonal tones"),
-71-79 subaudible (groups 17-19: not taken, see Limits). MET has 20-26,
-31-49 and 60-68 too, not 27-30 (its column there is empty; MET 20 was
-missing here before). Group call: "Paging group call is generated whenever
+71-79 subaudible (groups 17-19, below; `-Y subaudible`). MET has 20-26,
+31-49, 60-68 and 71-79 too, not 27-30 (its column there is empty; MET 20
+was missing here before). Group call: "Paging group call is generated whenever
 the last two digits of a pure tone group (1st and 2nd tone from the same
 group) are the same ... 0533 ... 8 seconds of tone 3 from tone group 5"
 (p.12). Fig. 4's examples (plans D/U) send and read: 0579 -> 810.2 +
 903.2, 0632 -> 669.9 + 368.5, 1528 -> 296.5 + 1395.0, 1957 -> 1285.8 +
 470.5, 6425 -> 772.5 + 907.5 Hz, 0533 -> 8 s of 651.9 Hz.
 
-Not taken: the subaudible plans (TLE-79 Tables 6, 7: 67-203 Hz, under
-the receiver's band).
+Subaudible (`-Y subaudible`, TLE-79 read from the page images): the
+tones of Table 7 (printed p.14), groups 7, 8, 9 and 17, 18, 19 ("Tone
+groups 17, 18, 19 replaced tone groups 7, 8 & 9 because tone 6B & 2B were
+too close to harmonics of 60 Hz"; group 18 tone 0, reed 1A, is printed
+103.3 Hz, the same reed is 103.5 in group 8: 103.5 taken; 19 equals 9 in
+value), plans Z (groups 7, 8, 9) and AZ (17, 18, 9) of Table 6, the
+default Z, and Metro-Page prefixes 71-79. Timing: Fig. 2 p.2 and the p.7
+table, A 1.0 s, B 3.0 s, interpage gap 3.0 s; group call 8 s (p.7). Fig. 2
+draws the tones at +-1 kHz deviation under the channel's own voice
+(+-4 kHz); p.12 lists "Sub-audible, two-tone, tone-only (7-second call
+rate)": the program sends the tones alone at 1 kHz deviation (measured in
+the IQ: 1000 Hz at 100 and 132 Hz, 1007 Hz at 67 Hz), then the caller
+talks. The receiver measures 55..230 Hz only, a tone's part of that band's
+energy (the voice above it does not count), single tones; as the other
+receiver, 128 ms FFT, the frequency from the phase advance (the closest
+tones, 67.0 and 69.3 Hz, are 2.3 Hz apart). With `-Y subaudible` only:
+beside the other sets every CTCSS tone would be a long tone.
+
+    selcall -k 101 -Y subaudible --code-plan AZ 404      (67.0 + 69.3 Hz)
+
+TLE-79 p.3: "Sub-audible cannot be used in any system that uses PL": on
+real channels the receiver reports their CTCSS tones as long tones, and a
+CTCSS tone of a table frequency held 6..8 s as a group call (e.g. 107.2 Hz
+7.86 s: Z899's group); a pager (`--address`) of that group call opens on
+it.
 
 The receiver measures any tone or pair of tones (one FFT every 20 ms,
 128 ms window, the frequency from the phase advance of the tone's bin, to
@@ -657,6 +680,19 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   0533 (8.08 s of 651.9 Hz); each opens `--address` of its code. Report
   counts of all two-tone recordings and the 19 recordings' 116 readings
   unchanged.
+- Subaudible (test_selcall_twotone): AZ 404 and MP-BW 7404 (67.0 + 69.3
+  Hz), Z 290, Z 123, AZ 617, MP-DU 7613 (TLE-79 Fig. 4: 19/1 + 18/3 = 100.0
+  + 131.8 Hz) give their tables' tones and are read with them at 20, 10,
+  6 and 3 dB SNR (noise against the tone) at +-0.1 %, the tones at a
+  quarter of voice of 300..3000 Hz through the whole page (Fig. 2's 1 and
+  4 kHz deviation); no page from 120 s of that voice and noise. Dialed,
+  sent to IQ, received: AZ 404 (67.0 + 69.3 Hz), Z 123 (192.9 + 131.8),
+  MP-DU 7613 (100.1 + 131.8), each opens `--address` of its code. On 114
+  real recordings (8 kHz dirs) `-Y subaudible` reports no plan's call as a
+  page; their CTCSS tones as long tones (e.g. 123.1, 114.8, 107.2 Hz), six
+  of 6..8 s as group calls (107.2 Hz 7.86 s opens `--address 899`), and
+  short low pairs (hum, speech: 0.16..0.5 s, "no plan's call"). Two-tone
+  counts and the 19 recordings' readings unchanged.
 - Kenwood sets (dzvei-kenwood, pdzvei-kenwood, zvei2-kenwood, kenwood):
   each read at 20 and 6 dB in test_selcall_tone (4 of 4); dialed, sent to
   IQ, received ('1A2CD', '1D2B3', '12C4D', '1A3B5'). Without `-Y` on all

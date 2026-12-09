@@ -119,7 +119,7 @@ void print_help(const char *arg0)
 	printf("        The code plan of a two-tone format (Motorola B..W, Y, MT, GE, REACH,\n");
 	printf("        Motorola's GENERAL, METRO, B-ALT..W-ALT, MP-BW..MP-LM ...; '-Y list'),\n");
 	printf("        or the series of Quick Call I (A, B, Z). Default: GE for ge99,\n");
-	printf("        REACH for reach-*, A for qc1, else B.\n");
+	printf("        REACH for reach-*, A for qc1, Z for subaudible, else B.\n");
 	printf("    --ani <ID>\n");
 	printf("        PTT-ID (ANI): the caller's own ID, sent when the caller's transmission\n");
 	printf("        (the speech after a call) begins and/or ends (--ani-at). With a tone\n");
@@ -495,7 +495,7 @@ int main(int argc, char *argv[])
 		double t[4];
 
 		if (!tt_plan)
-			tt_plan = tt_fmt->pairs ? "A" : !strcmp(tt_fmt->name, "ge99") ? "GE" : !strncmp(tt_fmt->name, "reach", 5) ? "REACH" : "B";
+			tt_plan = tt_fmt->pairs ? "A" : !strcmp(tt_fmt->name, "ge99") ? "GE" : !strncmp(tt_fmt->name, "reach", 5) ? "REACH" : twotone_format_subaudible(tt_fmt) ? "Z" : "B";
 		if (tt_fmt->pairs ? twotone_tones(tt_fmt, tt_plan, "0123", tt_diagonal, t) < 0 : !twotone_plan_find(tt_plan)) {
 			fprintf(stderr, "%s '%s' unknown, use '-Y list'.\n", tt_fmt->pairs ? "Quick Call I series (A, B, Z)" : "Code plan", tt_plan);
 			return 1;

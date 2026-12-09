@@ -75,6 +75,7 @@ static int add(float *spl, int n, double f1, double f2, double sec, double ferr)
  * frequency error; returns 1 when it is read with its tones */
 static int follow;	/* a 1 kHz tone straight after the page (speech, an alert) */
 static int diagonal = TWOTONE_DIAGONAL_PLAN;	/* the same tone twice */
+static double voice = 1.0;	/* subaudible: the voice over the page (0 = none) */
 
 static int run(const struct twotone_format *fmt, const char *plan, const char *call, int strict, double snr_db, double ferr)
 {
@@ -105,11 +106,34 @@ static int run(const struct twotone_format *fmt, const char *plan, const char *c
 	if (follow)
 		n = add(spl, n, 1000.0, 0.0, 2.0, 0.0);
 	n += TONE_RATE;
+	/* subaudible: the tones at +-1 kHz deviation under voice at +-4 kHz
+	 * (TLE-79 Fig. 2): the tones at a quarter, the voice 300..3000 Hz (200
+	 * sines of random frequency and phase) of peaks about 4 times the tone
+	 * through the whole page; the noise against the tone */
+	if (twotone_format_subaudible(fmt)) {
+		static double vf[200], vp[200];
+		int v;
+
+		for (v = 0; v < 200; v++) {
+			vf[v] = 300.0 + 2700.0 * (0.5 + 0.5 * tanh(gauss()));
+			vp[v] = 2.0 * M_PI * (0.5 + 0.5 * tanh(gauss()));
+		}
+		for (i = 0; i < n; i++) {
+			double s = 0.0;
+
+			for (v = 0; v < 200; v++)
+				s += sin(2.0 * M_PI * vf[v] * i / TONE_RATE + vp[v]);
+			spl[i] = 0.25 * spl[i] + voice * 0.167 * s / 10.0;
+		}
+		sigma *= 0.25;
+	}
 	for (i = 0; i < n; i++)
 		spl[i] += sigma * gauss();
 
 	num_got = 0;
 	twotone_rx_init(&rx, strict, report, NULL);
+	if (twotone_format_subaudible(fmt))
+		twotone_rx_set_subaudible(&rx);
 	twotone_rx_process(&rx, spl, n);
 	/* the page is the (first) report; with a tone after it, that tone can
 	 * be reported too (a long tone) */
@@ -326,6 +350,68 @@ int main(void)
 			printf("FAIL TLE-79 Tbls 9, 14 and the code type plans differ in %d calls\n", bad);
 			failed++;
 		}
+	}
+
+	/* subaudible (TLE-79 Tbls 6, 7; Metro-Page prefixes 71-79): pages under
+	 * voice, with -Y only (not strict: beside the other sets every CTCSS
+	 * tone would be a long tone); AZ 404 and MP-BW 7404 are 67.0 + 69.3 Hz,
+	 * the closest tones (2.3 Hz apart) */
+	{
+		static const struct {
+			const char *plan, *call;
+			double a, b;
+		} sc[] = {
+			{ "AZ", "404", 67.0, 69.3 }, { "Z", "290", 151.4, 67.0 }, { "Z", "123", 192.8, 131.8 },
+			{ "AZ", "617", 100.0, 114.8 }, { "MP-BW", "7404", 67.0, 69.3 }, { "MP-DU", "7613", 100.0, 131.8 },
+		};
+		const struct twotone_format *fmt = twotone_format_find("subaudible");
+		int bad = 0;
+
+		for (c = 0; c < (int)(sizeof(sc) / sizeof(sc[0])); c++) {
+			double t[4];
+
+			if (twotone_tones(fmt, sc[c].plan, sc[c].call, TWOTONE_DIAGONAL_PLAN, t) != 2 || fabs(t[0] - sc[c].a) > 0.05 || fabs(t[1] - sc[c].b) > 0.05) {
+				printf("FAIL subaudible %s %s: tones %.1f %.1f\n", sc[c].plan, sc[c].call, t[0], t[1]);
+				bad++;
+				continue;
+			}
+			for (s = 0; s < (int)(sizeof(snrs) / sizeof(snrs[0])); s++) {
+				if (!run(fmt, sc[c].plan, sc[c].call, 0, snrs[s], (s & 1) ? 0.001 : -0.001)) {
+					printf("FAIL subaudible %s %s under voice at %.0f dB (%d reports)\n", sc[c].plan, sc[c].call, snrs[s], num_got);
+					bad++;
+				}
+			}
+		}
+		/* voice and noise alone, 3 x 40 s: no page */
+		{
+			static float spl[MAX_SAMPLES];
+			static twotone_rx_t rx;
+			static double vf[200], vp[200];
+			int k, i, v;
+
+			num_got = 0;
+			twotone_rx_init(&rx, 0, report, NULL);
+			twotone_rx_set_subaudible(&rx);
+			for (k = 0; k < 3; k++) {
+				for (v = 0; v < 200; v++) {
+					vf[v] = 300.0 + 2700.0 * (0.5 + 0.5 * tanh(gauss()));
+					vp[v] = 2.0 * M_PI * (0.5 + 0.5 * tanh(gauss()));
+				}
+				for (i = 0; i < MAX_SAMPLES; i++) {
+					double x = 0.0;
+
+					for (v = 0; v < 200; v++)
+						x += sin(2.0 * M_PI * vf[v] * i / TONE_RATE + vp[v]);
+					spl[i] = 0.167 * x / 10.0 + 0.05 * gauss();
+				}
+				twotone_rx_process(&rx, spl, MAX_SAMPLES);
+			}
+			if (num_got) {
+				printf("FAIL subaudible: %d reports from 120 s of voice and noise\n", num_got);
+				bad++;
+			}
+		}
+		failed += bad;
 	}
 
 	/* noise only (120 s): no page */
