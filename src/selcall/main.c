@@ -55,6 +55,7 @@ static const struct tone_paging *paging = NULL;		/* -Y: or a 5/6-tone paging fra
 static int paging_preamble = 0;				/* --preamble */
 static int m257 = 0;					/* -Y m257 */
 static int call_digits = 0;				/* --digits: another call length */
+static double dtmf_min_ms = 0.0;			/* --dtmf-min: shortest DTMF digit (0 = libdtmf's 25 ms) */
 
 void print_help(const char *arg0)
 {
@@ -94,6 +95,10 @@ void print_help(const char *arg0)
 	printf("        Or 5/6-tone paging (eia-paging, ccir-paging, zvei-paging, eea-paging):\n");
 	printf("        a call is the 5-digit address, then 1 or 2 (first or second address,\n");
 	printf("        the X tone) if wanted.\n");
+	printf("    --dtmf-min <ms>\n");
+	printf("        With -Y dtmf: the shortest DTMF digit read (10..40 ms; default 25,\n");
+	printf("        ITU-T Q.24 asks 40). Fast radio encoders send 20..30 ms digits; speech\n");
+	printf("        is read as digits more often when it is short.\n");
 	printf("    --digits <n>\n");
 	printf("        With a tone set (-Y): calls of n digits (2..%d) instead of the set's\n", TONE_MAX_DIGITS);
 	printf("        length (e.g. Swissphone pagers: 0..6 tones): dialed, and the shortest\n");
@@ -147,6 +152,7 @@ static void add_options(void)
 	option_add(0x105, "code-plan", 1);
 	option_add(0x106, "preamble", 0);
 	option_add(0x107, "digits", 1);
+	option_add(0x108, "dtmf-min", 1);
 }
 
 static int handle_options(int short_option, int argi, char **argv)
@@ -230,6 +236,13 @@ static int handle_options(int short_option, int argi, char **argv)
 		break;
 	case 0x106:
 		paging_preamble = 1;
+		break;
+	case 0x108:
+		dtmf_min_ms = atof(argv[argi]);
+		if (dtmf_min_ms < 10.0 || dtmf_min_ms > 40.0) {
+			fprintf(stderr, "--dtmf-min: 10 to 40 ms.\n");
+			return -EINVAL;
+		}
 		break;
 	case 0x107:
 		call_digits = atoi(argv[argi]);
@@ -420,6 +433,12 @@ int main(int argc, char *argv[])
 		strcpy(number_digits, tt_fmt->pairs ? "0123456789AB" : "0123456789");
 		mobile_number_check_valid = twotone_number_valid;
 	}
+
+	if (dtmf_min_ms > 0.0 && !dtmf) {
+		fprintf(stderr, "--dtmf-min needs -Y dtmf.\n");
+		return 1;
+	}
+	selcall_dtmf_min_ms = dtmf_min_ms;
 
 	/* DTMF: an ID of one to eight digits (Motorola MaxTrac) */
 	if (dtmf) {

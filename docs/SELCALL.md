@@ -206,7 +206,12 @@ interval, each tone at the level of a selcall tone.
 
 The receiver is libdtmf's decoder (as the repeater `jolly`): -30..+6 dB
 level window, 3 % frequency margin (ITU-T Q.24: operate within 1.5..1.8 %,
-not beyond 3..3.5 %). With `-Y dtmf` digits make one call until 2.5 s
+not beyond 3..3.5 %), twist up to 10 dB either way (Q.24 Annex A: the
+widest administration's figure, Australian; libdtmf's own is 8 dB: real
+radio encoder clips have the high tone 7.7..9.2 dB under the low one).
+`--dtmf-min <ms>` (with `-Y dtmf`, 10..40) reads shorter digits than
+libdtmf's 25 ms, for fast encoders (20..30 ms); speech reads as digits
+more often then. With `-Y dtmf` digits make one call until 2.5 s
 pass without one (MaxTrac's decoder "Reset Duration" default), and the
 called radio (`--address`) opens on its ID as soon as its last digit is
 read (unless a longer ID or close code begins with it). Without `-Y` it runs beside
@@ -332,6 +337,22 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   (0-4 kHz band); at 3 dB all but EIA (33 ms) and MODAT (40 ms), which
   need about 6..10 dB, and VDEW, none of 4 at 6 dB: its digit 1 is 370 Hz,
   and 1 % (no tolerance in its source; the program's choice) is 3.7 Hz.
+- sigidwiki DTMF clips of real encoders (all tones ~1.2 % low: the uploads
+  look pitch-shifted): Motorola '1646347904' (250 ms rate) read
+  '164634904' (the 7 not in the signal for a tone scanner either; with
+  libdtmf's 8 dB twist only '1', '90'); a "DTMF page" 50/50 read
+  '*C#4D34**' with --dtmf-min 18 (a tone scanner: '*C#4D3**'; the name's
+  S00P0501P99 is no plain DTMF); Whelen 40/20 (20..30 ms digits, high tone
+  9 dB under) only '1##' with --dtmf-min 18; Genave "superfast" 20 ms: not
+  read (a tone scanner finds nothing either); a 78 s DTMF file: codes such
+  as '*006144378265', '#89042337744'. The 10 dB twist on all 44 real
+  recordings without `-Y`: no new digit from speech; Herkimer's '1011' now
+  '10116' (a fifth digit at -7.1 dB twist, 125 ms after the fourth, as a
+  tone scanner shows).
+- sigidwiki 5-tone clips (CCIR, EEA, EIA, NATEL, ZVEI-2 ... '91672'): not
+  off air (60..80 dB between tones, off-air ones 24..31 dB; no hiss above
+  3.4 kHz; 0.0 % frequency error), maybe real equipment recorded from its
+  output; origin not stated.
 - More real recordings (second search, 2026-12-09; local only): 1750 Hz
   repeater bursts (Wikimedia Commons, DB0BHV 2016: 1750.0 Hz, 1.5 s and
   0.35 s merged to 1.90 s; a US video: 1736.1 Hz, 0.8 % low, 1.82 s): read
