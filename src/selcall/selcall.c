@@ -148,6 +148,17 @@ static int selcall_scan_or_loopback(selcall_t *selcall)
 	char rufzeichen[TONE_MAX_DIGITS + 1];
 
 	if (selcall->scan_from < selcall->scan_to) {
+		if (selcall->tt_fmt) {
+			/* the plan's calls (calls not in the plan skipped) */
+			while (selcall->scan_from < selcall->scan_to) {
+				sprintf(rufzeichen, "%0*u", selcall->tt_fmt->pairs ? 4 : 3, selcall->scan_from++);
+				if (dsp_setup_twotone(selcall, rufzeichen) >= 0) {
+					LOGP_CHAN(DSELCALL, LOGL_NOTICE, "Transmitting '%s' (%s, %s).\n", rufzeichen, selcall->tt_fmt->name, selcall->tt_plan);
+					return 1;
+				}
+			}
+			return 0;
+		}
 		if (selcall->tx_sys) {
 			sprintf(rufzeichen, "%0*u", selcall->tx_sys->digits, selcall->scan_from++);
 			LOGP_CHAN(DSELCALL, LOGL_NOTICE, "Transmitting '%s' (%s).\n", rufzeichen, selcall->tx_sys->name);
@@ -161,6 +172,12 @@ static int selcall_scan_or_loopback(selcall_t *selcall)
 	}
 
 	if (selcall->sender.loopback) {
+		if (selcall->tt_fmt) {
+			/* Z15P's example call 542 (Quick Call I: 1234) */
+			strcpy(rufzeichen, selcall->tt_fmt->pairs ? "1234" : "542");
+			LOGP(DSELCALL, LOGL_INFO, "Sending '%s' (%s, %s) for loopback test.\n", rufzeichen, selcall->tt_fmt->name, selcall->tt_plan);
+			return dsp_setup_twotone(selcall, rufzeichen) >= 0;
+		}
 		if (selcall->tx_sys) {
 			/* each digit once, a repeat */
 			snprintf(rufzeichen, sizeof(rufzeichen), "%.*s", selcall->tx_sys->digits, "1033456789");
@@ -252,7 +269,7 @@ void selcall_rx_audio(selcall_t *selcall, const sample_t *samples, int count)
 		squelch_close(selcall, "auto reset timer");
 }
 
-int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum bos_plan plan, enum selcall_funktion funktion, double f1, double f2, uint32_t scan_from, uint32_t scan_to, int scan_single, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, const struct tone_system *tx_sys, const struct tone_system *rx_sys, const struct selcall_squelch *squelch)
+int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum bos_plan plan, enum selcall_funktion funktion, double f1, double f2, uint32_t scan_from, uint32_t scan_to, int scan_single, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, const struct tone_system *tx_sys, const struct tone_system *rx_sys, const struct twotone_format *tt_fmt, const char *tt_plan, const struct selcall_squelch *squelch)
 {
 	selcall_t *selcall;
 	int rc;
@@ -276,6 +293,8 @@ int selcall_create(const char *kanal, double frequency, const char *device, int 
 	selcall->rx = rx;
 	selcall->tx_sys = tx_sys;
 	selcall->rx_sys = rx_sys;
+	selcall->tt_fmt = tt_fmt;
+	selcall->tt_plan = tt_plan;
 	if (squelch)
 		selcall->squelch = *squelch;
 
@@ -380,6 +399,56 @@ void selcall_rx_reading(void *priv, const struct tone_system *sys, const char *c
 	}
 }
 
+/* a page's tones are a code's of the format and plan (Quick Call I: each
+ * pair's two tones in any order) */
+static int twotone_is(selcall_t *selcall, const char *code, int pairs, const double *tone, int num)
+{
+	double t[4];
+	int n = twotone_tones(selcall->tt_fmt, selcall->tt_plan, code, t), i;
+
+	if (n != num || (pairs != selcall->tt_fmt->pairs && num > 1))
+		return 0;
+	if (pairs) {
+		for (i = 0; i < n; i += 2) {
+			if (!(twotone_match(tone[i], t[i]) && twotone_match(tone[i + 1], t[i + 1]))
+			 && !(twotone_match(tone[i], t[i + 1]) && twotone_match(tone[i + 1], t[i])))
+				return 0;
+		}
+		return 1;
+	}
+	for (i = 0; i < n; i++) {
+		if (!twotone_match(tone[i], t[i]))
+			return 0;
+	}
+	return 1;
+}
+
+/* a two-tone page (or long tone, tone burst) was received */
+void selcall_rx_twotone(void *priv, const char *text, int pairs, const double *tone, int num)
+{
+	selcall_t *selcall = priv;
+	int i;
+
+	selcall_rx_flush(selcall, 1);
+	LOGP_CHAN(DSELCALL, LOGL_NOTICE, "Received %s.\n", text);
+
+	/* the called radio (pager): its own number in the plan of -Y's format */
+	if (!selcall->squelch.num_address || !selcall->tt_fmt)
+		return;
+	for (i = 0; i < selcall->squelch.num_close; i++) {
+		if (twotone_is(selcall, selcall->squelch.close[i], pairs, tone, num)) {
+			squelch_close(selcall, "close call");
+			return;
+		}
+	}
+	for (i = 0; i < selcall->squelch.num_address; i++) {
+		if (twotone_is(selcall, selcall->squelch.address[i], pairs, tone, num)) {
+			squelch_open(selcall, selcall->squelch.address[i]);
+			return;
+		}
+	}
+}
+
 /* what followed a BOS call */
 void selcall_rx_bos(void *priv, const char *call, const char *what, double f1, double f2)
 {
@@ -479,6 +548,17 @@ int call_down_setup(int callref, const char __attribute__((unused)) *caller_id, 
 		else
 			LOGP(DSELCALL, LOGL_NOTICE, "Cannot page, no trasmitting station idle, rejecting!\n");
 		return -CAUSE_NOCHANNEL;
+	}
+
+	/* two-tone paging: the pager's number in the code plan */
+	if (selcall->tt_fmt) {
+		LOGP_CHAN(DSELCALL, LOGL_INFO, "Sending page '%s' (%s, %s).\n", dialing, selcall->tt_fmt->name, selcall->tt_plan);
+		if (dsp_setup_twotone(selcall, dialing) < 0)
+			return -CAUSE_INVALNUMBER;
+		selcall_new_state(selcall, SELCALL_STATE_RUF);
+		selcall->callref = callref;
+		call_up_answer(selcall->callref, "");
+		return 0;
 	}
 
 	/* a tone set: the dialed code is sent as it is */

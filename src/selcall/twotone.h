@@ -1,0 +1,79 @@
+/* Selective calling: two-tone sequential paging (Quick Call II, GE Type 99,
+ * NEC, Reach, Plectron), Quick Call I (2+2) and single tones */
+
+#ifndef SELCALL_TWOTONE_H
+#define SELCALL_TWOTONE_H
+
+/* a timing of a two-tone page (s) */
+struct twotone_format {
+	const char	*name;
+	const char	*title;
+	double		first, gap, second;	/* individual call */
+	double		group;			/* group call: one long tone (0 = none) */
+	int		pairs;			/* 1: each step two tones at once (Quick Call I) */
+	const char	*source;
+};
+
+/* a tone group: tones 0-9 (Quick Call I series: 0-9, A, B), its diagonal */
+struct twotone_group {
+	const char	*name;
+	double		tone[12];
+	double		diagonal;		/* 0 = none */
+};
+
+/* a 1000-call code plan: per hundreds digit, the first and second group */
+struct twotone_plan {
+	const char	*name;
+	const char	*block[10][2];		/* group names, NULL = block not used */
+	const char	*source;
+};
+
+extern const struct twotone_format twotone_formats[];
+extern const int twotone_num_formats;
+extern const struct twotone_group twotone_groups[];
+extern const int twotone_num_groups;
+extern const struct twotone_plan twotone_plans[];
+extern const int twotone_num_plans;
+
+const struct twotone_format *twotone_format_find(const char *name);
+const struct twotone_plan *twotone_plan_find(const char *name);
+void twotone_list(void);
+
+/* the tones of a 3-digit call in a plan; returns 0, or -1 (no such call).
+ * Equal tones: the group's diagonal as the first tone. */
+int twotone_call_tones(const struct twotone_plan *plan, const char *call, double *a, double *b);
+
+/* RX: tones (and pairs of tones) long enough for a page; reported per
+ * page with the plans and calls they fit */
+#define TWOTONE_RX_M		10
+#define TWOTONE_RX_WINDOW	1024	/* 128 ms at 8 kHz, one FFT */
+#define TWOTONE_RX_HOP		160	/* 20 ms */
+typedef struct twotone_rx {
+	double		last_phase[TWOTONE_RX_WINDOW / 2];
+	int		last_valid;
+	float		win[TWOTONE_RX_WINDOW];
+	float		buf[TWOTONE_RX_WINDOW];
+	int		pos, fill, hop_count;
+	/* the run in progress: one tone (f2 = 0) or two at once */
+	double		run_f1, run_f2, run_sum1, run_sum2;
+	int		run_n, run_steps, gap_steps;
+	/* the page in progress: up to two runs */
+	double		pg_f1[2], pg_f2[2], pg_len[2];
+	int		pg_n;
+	int		strict;		/* beside the other sets: only calls of the tables */
+	void		(*report)(void *priv, const char *text, int pairs, const double *tone, int num);
+	void		*priv;
+} twotone_rx_t;
+
+/* report: the text, and the page's tones in order (num 2: tone A, tone B;
+ * pairs and num 4: Quick Call I; num 1: a long tone or a burst) */
+int twotone_rx_init(twotone_rx_t *rx, int strict, void (*report)(void *priv, const char *text, int pairs, const double *tone, int num), void *priv);
+
+/* the tones a call is sent as (format, plan or Quick Call I series); returns
+ * the number of tones (2 or 4), or -1 */
+int twotone_tones(const struct twotone_format *fmt, const char *plan, const char *call, double *tone);
+/* a measured tone is this table tone */
+int twotone_match(double measured, double table);
+void twotone_rx_process(twotone_rx_t *rx, const float *samples, int length);
+
+#endif

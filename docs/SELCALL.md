@@ -1,8 +1,10 @@
 # selcall: selective calling
 
 `selcall` sends and receives selective calls on an FM channel: the
-sequential tone sets (one tone per digit) and the German BOS 5-Ton-Folge
-with its siren functions. It replaces `5-ton-folge` (src/fuenf).
+sequential tone sets (one tone per digit), the German BOS 5-Ton-Folge
+with its siren functions, and two-tone sequential paging (Motorola Quick
+Call I and II, GE Type 99, NEC, Reach, Plectron). It replaces
+`5-ton-folge` (src/fuenf).
 
 ## Use
 
@@ -62,6 +64,68 @@ input carries no carrier information: there the timer runs from the
 call. Tested (IQ, 3 s timer): a 0.5 s break does not close, the squelch
 closes 3.0 s after the carrier ends, with the end as no signal or as
 noise at 20 and 6 dB CNR.
+
+## Two-tone paging
+
+A two-tone page is tone A, then tone B; the pager opens when it hears its
+A followed by its B. A 1000-call code plan maps the hundreds digit of the
+3-digit pager number to a first and a second tone group; the tens digit
+picks A in the first group, the units digit B in the second (Zetron 15P
+p. 7-3: plan B, pager 542 = block 5 groups 1+3, A 410.8 Hz, B 296.5 Hz).
+
+    selcall -k 101 -Y qc2 542                 (plan B, the default)
+    selcall -k 101 -Y ge99 123                (plan GE: 787.5 + 802.5 Hz)
+    selcall -k 101 -Y qc1 --code-plan Z 90AB  (Quick Call I, series Z)
+    selcall -k 101 -R -Y qc2 --address 542    (the pager: opens on 542)
+
+`-Y list` shows the formats, the plans and the tone groups.
+
+| -Y | A | gap | B | group call | Source |
+|---|---|---|---|---|---|
+| qc2 | 1.0 s | 0 | 3.0 s | 8 s | Zetron 15P Tbl 7-3; GE LBI-38653 p. 5 |
+| qc2-tone | 0.4 s | 0 | 0.8 s | 8 s | Zetron 15P Tbl 7-3 |
+| qc2-bs | 2.7 s | 0 | 0.8 s | - | Midian p. 6 (secondary) |
+| ge99 | 1.0 s | 0 | 3.0 s | 8 s | GE LBI-38653 p. 5 (Midian: B 1.5 s) |
+| nec-a | 1.0 s | 0.3 s | 3.0 s | 6 s | Zetron 15P Tbl 7-3 (Midian: gap 0.25 s) |
+| nec-b, -c, -m, -l, -d | 1.0/1.0/0.4/0.5/0.4 s | 0 | 3.0/1.0/0.8/0.5/0.4 s | 6/4/4/3/3 s | Zetron 15P Tbl 7-3 |
+| reach-fast, -slow | 0.2/2.0 s | 0 | 0.2/0.7 s | 1.4/4.5 s | Zetron 15P Tbl 7-13 |
+| plectron-fast, -slow | 0.75/3.0 s | 0 | 0.25 s | 3 s | Midian p. 6 (secondary) |
+| qc1 | 1.25 s (a pair) | 0 | 1.0 s (a pair) | 5 s | Zetron 25 p. 8-6 (Midian: 1 s, 0.2 s, 1 s) |
+
+Tone groups: Motorola 1-6, 10, 11, A, B, Z and GE A, B, C (Zetron 15P
+Tables 7-1, 7-2; GE LBI-38653 Table 4), Reach Z1-Z5 (Zetron 15P Table
+7-11, named R1-R5 here). Code plans (`--code-plan`): Motorola B..W, Y, MT
+(Zetron 15P Tables 7-4..7-6), GE (LBI-38653 Table 3), REACH (Zetron 15P
+Table 7-12; tens and units swap in every second block, Zetron 25 p. 8-4;
+000, 011 .. 099 are its group calls, one long Z1 tone). Default plan: GE
+for ge99, REACH for reach-*, series A for qc1, else B. Where the plan
+gives the same tone twice, the group's diagonal tone is sent as A (Zetron
+15P: "Diagonal Tone Placement: First Tone or Second Tone"; the first is
+this program's choice); without a diagonal that call does not exist.
+Quick Call I sends two tones at once per step, a call is 4 tones of a
+series (0-9, A, B); the same pair twice is its group call, one 5 s pair.
+Plectron has no plan (Midian: "random selection only"): its pages are
+sent here through a plan and received by their frequencies.
+
+The receiver measures any tone or pair of tones (one FFT every 20 ms,
+128 ms window, the frequency from the phase advance of the tone's bin, to
+a fraction of a Hz) and reports a page by its tones and lengths, the
+formats whose timing it fits (25 %: GE gives +-20 % for A) and every
+plan's call with those tones (a measured tone matches a table tone within
++-0.3 %: no source gives a decoder window; the closest table tones are
+0.7 % apart):
+
+    Received two-tone page 410.9 Hz 1.00 s + 296.5 Hz 2.98 s (qc2, ge99, nec-a, nec-b): B542, F242, G242, H242.
+
+Also: long tones (group calls; over 1.2 s) and 1750 Hz tone bursts
+(repeater access, IARU Region 1 VHF Managers Handbook FM.24; +-25 Hz,
+secondary). Without `-Y` it runs beside the tone sets and reports only
+what the tables hold: a plan's call in a format's timing, a long tone of
+a group, a Quick Call I call. With a two-tone `-Y` it reports every page
+by its frequencies (custom and Plectron tones). A page ends 0.6 s after
+its last tone (twice NEC-A's gap) or when another tone has lasted 0.15 s
+(the voice after a tone-and-voice page). The pager (`--address`) opens on
+its own number of the plan, as in "Called radio" above.
 
 ## BOS (German 5-Ton-Folge)
 
@@ -183,6 +247,18 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   B 5.1 forbids a receiver to take a tone over 90 ms (5-ton-folge did not
   read it either). The sigidwiki EURO clip repeats 5 tones without a gap
   (synthetic, no call).
+- Two-tone (test_selcall_twotone): 19 pages of every format (plans B, C,
+  GE, M, W, T, Y, MT, REACH with a group call, Quick Call I series A, Z
+  with a group call), +-0.1 % frequency error, at 20, 10, 6 and 3 dB SNR,
+  in both receiver modes: all read with their tones. No page from 120 s
+  of noise. Internal loopback of every format: read with its plan's call
+  and its format. The 19 real recordings above (5-tone, BOS, dispatch
+  speech): no two-tone report without `-Y` (before the strict mode: a
+  dropout split one tone in two, and a 1.36 s tone of the C700 clip).
+  A pager (`-Y qc2 --address 542`, FM IQ at 10 dB CNR): B544 does not
+  open it, B542 does, 0.15 s into what follows; closes 3.0 s after the
+  carrier ends. CPU: 0.15 % of a core for two-tone alone (50 s recording
+  in 0.08 s).
 
 ## Limits
 
@@ -192,4 +268,9 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
 - Not yet done: Motorola 5/6-tone paging framing (690 ms preamble, X
   slot), maritime M.257 (double calls, all-ships call), REACH, calls of
   another length than the set's.
-- Two-tone paging and DTMF are next.
+- Two-tone: no real recording tested yet (being searched). Not done:
+  Motorola's "General" 1000-call plans (no table read), Bramco and Ledex
+  groups (only an equivalence table), the super group call (8 s of B)
+  as a dialed call, Reach's own A-E plan (Midian; it differs from
+  Zetron's), the Quick Call II transpond (acknowledge) tone.
+- DTMF is next.

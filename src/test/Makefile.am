@@ -25,6 +25,7 @@ noinst_PROGRAMS = \
 	test_echo_analysis_final_checkpoint \
 	test_amps_orders \
 	test_selcall_tone \
+	test_selcall_twotone \
 	test_amps_rx \
 	test_amps_states \
 	test_ermes_code \
@@ -468,6 +469,12 @@ test_amps_orders_LDADD = \
 test_selcall_tone_SOURCES = test_selcall_tone.c ../selcall/tone.c
 
 test_selcall_tone_LDADD = \
+	-lm
+
+test_selcall_twotone_SOURCES = test_selcall_twotone.c ../selcall/twotone.c
+
+test_selcall_twotone_LDADD = \
+	$(top_builddir)/src/libfft/libfft.a \
 	-lm
 
 test_amps_rx_SOURCES = test_amps_rx.c ../amps/amps_stations.c ../amps/amps_image.c

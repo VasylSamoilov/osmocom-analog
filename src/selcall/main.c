@@ -48,6 +48,8 @@ static uint32_t scan_to = 0;
 static int scan_single = 0;
 static struct selcall_squelch squelch = { .open_time = 30.0 };
 static const struct tone_system *tone_sys = NULL;	/* -Y: one tone set for TX and RX */
+static const struct twotone_format *tt_fmt = NULL;	/* -Y: or a two-tone format */
+static const char *tt_plan = NULL;			/* --code-plan */
 
 void print_help(const char *arg0)
 {
@@ -75,7 +77,15 @@ void print_help(const char *arg0)
 	printf("        equal digits is sent as the repeat tone. Without this option the\n");
 	printf("        German BOS 5-Ton-Folge with its functions (-F) is sent, and the\n");
 	printf("        receiver listens to every set at once (and to the siren tone or the\n");
-	printf("        channel-busy tone after a ZVEI-1 call).\n");
+	printf("        channel-busy tone after a ZVEI-1 call), to two-tone pages, long tones\n");
+	printf("        and 1750 Hz bursts.\n");
+	printf("        Or a two-tone paging format (qc2, ge99, nec-a, reach-fast, qc1 ...):\n");
+	printf("        a call is the pager's number in the code plan (--code-plan), 3 digits\n");
+	printf("        (Quick Call I: 4 tones 0-9, A, B of the series).\n");
+	printf("    --code-plan <plan>\n");
+	printf("        The 1000-call code plan of a two-tone format (Motorola B..W, Y, MT, GE,\n");
+	printf("        REACH), or the series of Quick Call I (A, B, Z). Default: GE for ge99,\n");
+	printf("        REACH for reach-*, A for qc1, else B.\n");
 	printf(" -S --scan <from> <to>\n");
 	printf("        Scan through given IDs once (no repetition). This can be useful to find\n");
 	printf("        the call sign of a vintage receiver. Note that scanning all BOS call\n");
@@ -115,6 +125,7 @@ static void add_options(void)
 	option_add(0x102, "address", 1);
 	option_add(0x103, "close", 1);
 	option_add(0x104, "open-time", 1);
+	option_add(0x105, "code-plan", 1);
 }
 
 static int handle_options(int short_option, int argi, char **argv)
@@ -179,13 +190,18 @@ static int handle_options(int short_option, int argi, char **argv)
 	case 'Y':
 		if (!strcasecmp(argv[argi], "list")) {
 			tone_system_list();
+			twotone_list();
 			return 0;
 		}
 		tone_sys = tone_system_find(argv[argi]);
-		if (!tone_sys) {
+		tt_fmt = tone_sys ? NULL : twotone_format_find(argv[argi]);
+		if (!tone_sys && !tt_fmt) {
 			fprintf(stderr, "Tone set '%s' unknown, use '-Y list' to get the list.\n", argv[argi]);
 			return -EINVAL;
 		}
+		break;
+	case 0x105:
+		tt_plan = options_strdup(argv[argi]);
 		break;
 	case 'S':
 		scan_from = atoi(argv[argi++]);
@@ -221,6 +237,16 @@ static const char *tone_number_valid(const char *number)
 
 	if (tone_encode(tone_sys, number, symbols, TONE_MAX_DIGITS) < 0)
 		return "A digit or special tone the tone set does not have";
+	return NULL;
+}
+
+/* a two-tone page: a call of the code plan (series) */
+static const char *twotone_number_valid(const char *number)
+{
+	double t[4];
+
+	if (twotone_tones(tt_fmt, tt_plan, number, t) < 0)
+		return "No call of the code plan (block not used, or the same tone twice without a diagonal)";
 	return NULL;
 }
 
@@ -273,6 +299,30 @@ int main(int argc, char *argv[])
 		}
 		number_digits[d] = '\0';
 		mobile_number_check_valid = tone_number_valid;
+	}
+
+	/* two-tone paging: the pager's number in the code plan */
+	if (tt_plan && !tt_fmt) {
+		fprintf(stderr, "--code-plan needs a two-tone format (-Y).\n");
+		return 1;
+	}
+	if (tt_fmt) {
+		static char title[128];
+		double t[4];
+
+		if (!tt_plan)
+			tt_plan = tt_fmt->pairs ? "A" : !strcmp(tt_fmt->name, "ge99") ? "GE" : !strncmp(tt_fmt->name, "reach", 5) ? "REACH" : "B";
+		if (twotone_tones(tt_fmt, tt_plan, tt_fmt->pairs ? "0123" : "123", t) < 0 && twotone_tones(tt_fmt, tt_plan, "542", t) < 0) {
+			fprintf(stderr, "%s '%s' unknown, use '-Y list'.\n", tt_fmt->pairs ? "Quick Call I series (A, B, Z)" : "Code plan", tt_plan);
+			return 1;
+		}
+		snprintf(title, sizeof(title), "Page (%s, %s %s)", tt_fmt->title, tt_fmt->pairs ? "series" : "code plan", tt_plan);
+		number_lengths[0].digits = tt_fmt->pairs ? 4 : 3;
+		number_lengths[0].usage = title;
+		number_lengths[1].digits = 0;
+		number_lengths[1].usage = NULL;
+		strcpy(number_digits, tt_fmt->pairs ? "0123456789AB" : "0123456789");
+		mobile_number_check_valid = twotone_number_valid;
 	}
 
 	if (argi < argc) {
@@ -328,7 +378,7 @@ int main(int argc, char *argv[])
 			printf("Invalid channel '%s', Use '-k list' to get a list of all channels.\n\n", k);
 			goto fail;
 		}
-		rc = selcall_create(k, f, dsp_device[i], use_sdr, dsp_samplerate, rx_gain, tx_gain, tx, rx, max_deviation, signal_deviation, plan, funktion, siren_f1, siren_f2, scan_from, scan_to, scan_single, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, loopback, tone_sys, tone_sys, &squelch);
+		rc = selcall_create(k, f, dsp_device[i], use_sdr, dsp_samplerate, rx_gain, tx_gain, tx, rx, max_deviation, signal_deviation, plan, funktion, siren_f1, siren_f2, scan_from, scan_to, scan_single, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, loopback, tone_sys, tone_sys, tt_fmt, tt_plan, &squelch);
 		if (rc < 0) {
 			fprintf(stderr, "Failed to create \"Sender\" instance. Quitting!\n");
 			goto fail;
