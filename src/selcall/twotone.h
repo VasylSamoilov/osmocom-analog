@@ -21,11 +21,21 @@ struct twotone_group {
 	double		diagonal;		/* 0 = none */
 };
 
-/* a 1000-call code plan: per hundreds digit, the first and second group */
+/* a block of a plan given by a prefix (Motorola General's 'A', Metro-Page's
+ * two digits): the first and the second group */
+struct twotone_block {
+	const char	*prefix;
+	const char	*a, *b;
+};
+
+/* a code plan: per hundreds digit the first and second group; a call is
+ * the block's prefix, the tone number of A, that of B */
 struct twotone_plan {
 	const char	*name;
 	const char	*block[10][2];		/* group names, NULL = block not used */
 	const char	*source;
+	const struct twotone_block *ext;	/* more blocks (other prefixes), NULL-terminated */
+	int		digits;			/* call length (0 = 3) */
 };
 
 extern const struct twotone_format twotone_formats[];
@@ -37,6 +47,7 @@ extern const int twotone_num_plans;
 
 const struct twotone_format *twotone_format_find(const char *name);
 const struct twotone_plan *twotone_plan_find(const char *name);
+int twotone_plan_digits(const struct twotone_plan *plan);
 void twotone_list(void);
 
 /* the tones of a 3-digit call in a plan; returns 0, or -1 (no such call).

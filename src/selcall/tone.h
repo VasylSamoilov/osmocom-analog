@@ -70,6 +70,7 @@ typedef struct tone_detector {
 	int		pos, fill, hop_count;
 	double		last_phase[TONE_SYMBOLS];	/* of the previous step, for the frequency */
 	int		last_valid;
+	int		short_win;		/* the window cannot tell the closest tones apart: by the frequency */
 	/* the symbol in progress */
 	int		run_sym;		/* -1 = none */
 	int		run_steps;		/* its length in steps */
