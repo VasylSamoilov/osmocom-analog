@@ -229,6 +229,10 @@ static void squelch_open(selcall_t *selcall, const char *code)
 	strncpy(selcall->rx_open_code, code, sizeof(selcall->rx_open_code) - 1);
 	selcall->rx_open_code[sizeof(selcall->rx_open_code) - 1] = '\0';
 	selcall->rx_audio_pos = 0;
+	/* the audio from now on (what is held back came before the call) */
+	memset(selcall->rx_hold, 0, sizeof(selcall->rx_hold));
+	memset(selcall->rx_hold_car, 0, sizeof(selcall->rx_hold_car));
+	selcall->rx_hold_pos = 0;
 	/* the call came on a carrier */
 	selcall->rx_carrier = 1;
 	selcall->rx_callref = call_up_setup(NULL, code, OSMO_CC_NETWORK_UNDEFINED, "");
@@ -302,9 +306,24 @@ void selcall_rx_audio(selcall_t *selcall, const sample_t *samples, int count)
 	if (!selcall->rx_callref)
 		return;
 	for (i = 0; i < count; i++) {
+		sample_t s = samples[i];
+
 		/* no carrier (the noise squelch): silence, not the FM noise (it
-		 * came 10..15 times the speech's power); the timer runs on */
-		selcall->rx_audio[selcall->rx_audio_pos++] = (selcall->rx_sql_init && !selcall->rx_carrier) ? 0.0 : samples[i];
+		 * came 10..15 times the speech's power); the timer runs on. The
+		 * squelch tells the carrier's end about 80 ms late: the audio is
+		 * held back as long, and what was held when the end was found
+		 * is silence too (it was the noise). */
+		if (selcall->rx_sql_init) {
+			int p = selcall->rx_hold_pos;
+			sample_t out = selcall->rx_hold[p];
+			int car = selcall->rx_hold_car[p];
+
+			selcall->rx_hold[p] = s;
+			selcall->rx_hold_car[p] = selcall->rx_carrier;
+			selcall->rx_hold_pos = (p + 1) % SELCALL_RX_HOLDBACK;
+			s = (car && selcall->rx_carrier) ? out : 0.0;
+		}
+		selcall->rx_audio[selcall->rx_audio_pos++] = s;
 		if (selcall->rx_audio_pos == 160) {
 			call_up_audio(selcall->rx_callref, selcall->rx_audio, 160);
 			selcall->rx_audio_pos = 0;

@@ -104,10 +104,21 @@ call. Tested (IQ, 3 s timer): a 0.5 s break does not close, the squelch
 closes 3.0 s after the carrier ends, with the end as no signal or as
 noise at 20 and 6 dB CNR. While there is no carrier the listener gets
 silence, not the FM noise (it came at 10..15 times the speech's power;
-the timer runs on). Checked with a gdb dprintf on the frames going to
-the call (call_up_audio): 2 s of the 1 kHz after a DTMF ID at its level,
-then silence after about 0.3 s (the noise squelch's closing) until the
-timer closes.
+the timer runs on). The noise squelch tells the carrier's end about 80 ms
+late (60 ms under its close SINAD over a 20 ms window): the audio toward
+the listener is held back 80 ms, and what was held when the end was found
+is silence too (the listener hears the audio 80 ms later, from the call
+on). Checked with gdb on the frames going to the call (call_up_audio, 20 ms
+each; IQ at 10 dB CNR, a DTMF ID and 2 s of 1 kHz, the carrier's end at
+7.105 s): before (2026-12-09), after the tone 4 frames of FM noise
+(70..80 ms, 10..13 dB above the tone) reached the listener, then silence
+until the timer closed; with the hold-back none: the tone to its last
+frame, part of which is silent (-8.7, -9.7 dB instead of -7.7: under
+10 ms of the carrier's last audio cut; a 100 ms hold-back cut 20..30 ms),
+then silence (real-time pacing; with the file read fast, 50 ms blocks,
+2 frames of the tone's end are cut). On the 20 dB, 6 dB and no
+signal ends (a CCIR call, a 0.5 s break, the end) no frame of noise either,
+the timer as before (closes 3 s after the end).
 
 ## Maritime (ITU-R M.257-3)
 
