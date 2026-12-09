@@ -114,6 +114,11 @@ typedef struct selcall {
 	long			rx_dtmf_last;		/* RX time of the last digit */
 	int			rx_dtmf_long;		/* a digit of the call held over 0.25 s */
 
+	/* PTT-ID (ANI): the caller's ID, in the set's tones or DTMF, when the
+	 * caller's transmission begins (after the call) and/or ends (hang-up) */
+	const char		*ani;			/* NULL = none */
+	int			ani_begin, ani_end;
+
 	/* RX as a called radio */
 	struct selcall_squelch	squelch;
 	int			rx_callref;		/* open: the call toward the listener */
@@ -132,7 +137,7 @@ const char *bos_freq2kanal(const char *freq);
 const char *bos_number_valid(const char *number);
 int selcall_init(void);
 void selcall_exit(void);
-int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum bos_plan plan, enum selcall_funktion funktion, double f1, double f2, uint32_t scan_from, uint32_t scan_to, int scan_single, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, const struct tone_system *tx_sys, const struct tone_system *rx_sys, const struct tone_paging *paging, int paging_preamble, const struct twotone_format *tt_fmt, const char *tt_plan, int tt_diagonal, int dtmf, int m257, const struct selcall_squelch *squelch);
+int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum bos_plan plan, enum selcall_funktion funktion, double f1, double f2, uint32_t scan_from, uint32_t scan_to, int scan_single, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, const struct tone_system *tx_sys, const struct tone_system *rx_sys, const struct tone_paging *paging, int paging_preamble, const struct twotone_format *tt_fmt, const char *tt_plan, int tt_diagonal, int dtmf, int m257, const struct selcall_squelch *squelch, const char *ani, int ani_begin, int ani_end);
 void selcall_rx_all_ships(void *priv, double seconds, int end);
 extern double selcall_dtmf_min_ms;	/* --dtmf-min (0 = libdtmf's) */
 void selcall_rx_dtmf(void *priv, char digit, dtmf_meas_t *meas);

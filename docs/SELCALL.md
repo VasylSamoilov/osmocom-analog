@@ -38,6 +38,41 @@ take 0..6 tones, Zetron 5/6): dialed with n digits, and the receiver
 reports sequences of n or more (internal loopback of 2, 3, 6, 7, 12 and
 16 digits read).
 
+## PTT-ID (ANI)
+
+`--ani <ID>` sends the caller's own ID when the caller's transmission (the
+speech after a call) begins, ends, or both (`--ani-at begin | end | both`,
+default begin: the program's choice). Motorola MaxTrac (RSS 4 features,
+pp. 48-51): "The ID of the radio can be transmitted at the beginning of
+the transmission, at the end of a transmission, or at both times"; DTMF ID
+one to eight digits; "Pretime is the delay between the time that the
+operator pushes PTT to the time that the ID is transmitted ... default 0.5
+seconds" (0.1-4.2 s); tone 101.4 ms, interval 50.7 ms. Tait T2000
+Programming Application (2002) pp. 35-37: the selcall "ANI Sequence ...
+transmitted whenever the PTT is pressed", as long as the call ("must match
+the length of the R burst"); "Leading ANI ... sent whenever the PTT is
+pressed, after the specified Lead In Delay"; "Trailing ANI ... sent after
+release of the PTT ... There is no Lead In Delay for trailing ANI".
+
+- `-Y dtmf`: the ID as DTMF; at the beginning 0.5 s after the call
+  (MaxTrac's pretime), at the end when the caller hangs up, at once.
+- A tone set (`-Y zvei1`, `ccir1`, `modat` (Motorola's 7-tone ANI set) ...):
+  the ID in the set's tones, a call's length; at the beginning after the
+  0.3 s lead-in this program puts before every call, at the end at once.
+
+    selcall -k 101 -Y ccir1 --ani 67890 --ani-at both 12345
+    selcall -k 101 -Y dtmf --ani 5678 --ani-at end 1234
+
+No document read says in which order a radio sends a selective call and its
+PTT-ID when both open one transmission (the radios send the call and the
+ID on separate key-ups): here the call comes first, the ID when the speech
+begins. A DTMF receiver with MaxTrac's 2.5 s reset duration reads a call
+and the ID 0.5 s after it as one string ('12345678'). Not with the other
+formats (two-tone, BOS, maritime, 5/6-tone paging): no PTT-ID is
+documented for them (MaxTrac's Quik-Call II has none; its MDC-1200 and STAR
+IDs are data). The Tait "ANI Beep" (tone 6 of the set, 500 ms) is not
+taken.
+
 ## Called radio (selective squelch)
 
 With `-R --address <code>` the receiver is the called radio: a call to
@@ -588,6 +623,14 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   0533 (8.08 s of 651.9 Hz); each opens `--address` of its code. Report
   counts of all two-tone recordings and the 19 recordings' 116 readings
   unchanged.
+- PTT-ID: dialed on the console, talked 2..7 s, hung up ('h'), sent to IQ,
+  received: ccir1 '12345' with `--ani 67890 --ani-at both`: '12345',
+  '67890', '67890'; modat '1234567' with `--ani 6988103`: both read;
+  zvei1 `--ani-at end`: '12345', then '67890', which opens `--address
+  67890`; dtmf `--ani 5678 --ani-at end`: '1234', '5678' (opens `--address
+  5678`); `--ani-at both` with 6 s of speech: '12345678' (call and leading
+  ID within the 2.5 s reset), '5678'; with 3 s: one string '123456785678'.
+  Readings without `-Y` and two-tone counts unchanged.
 - DTMF: internal loopback of all 16 keys read. Offline (libdtmf with these
   settings, MaxTrac timing, 5 x 16 keys): at the TX level all read down to
   3 dB SNR; at -20 dB level 4 of 5 at 6 dB, none complete at 3 dB; no
@@ -618,5 +661,4 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   Zetron's), the Quick Call II transpond (acknowledge) tone.
 - DTMF: the receiver needs the tones above -30 dB (libdtmf's level
   window); at -20 dB it needs about 10 dB SNR. No real DTMF selcall (as
-  opposed to PTT-ID) recording tested yet. No PTT-ID sent by the program
-  (the caller's ID at key-up).
+  opposed to PTT-ID) recording tested yet.
