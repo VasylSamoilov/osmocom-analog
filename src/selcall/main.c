@@ -54,6 +54,7 @@ static int dtmf = 0;					/* -Y dtmf */
 static const struct tone_paging *paging = NULL;		/* -Y: or a 5/6-tone paging framing */
 static int paging_preamble = 0;				/* --preamble */
 static int m257 = 0;					/* -Y m257 */
+static int call_digits = 0;				/* --digits: another call length */
 
 void print_help(const char *arg0)
 {
@@ -93,6 +94,10 @@ void print_help(const char *arg0)
 	printf("        Or 5/6-tone paging (eia-paging, ccir-paging, zvei-paging, eea-paging):\n");
 	printf("        a call is the 5-digit address, then 1 or 2 (first or second address,\n");
 	printf("        the X tone) if wanted.\n");
+	printf("    --digits <n>\n");
+	printf("        With a tone set (-Y): calls of n digits (2..%d) instead of the set's\n", TONE_MAX_DIGITS);
+	printf("        length (e.g. Swissphone pagers: 0..6 tones): dialed, and the shortest\n");
+	printf("        sequence the receiver reports.\n");
 	printf("    --preamble\n");
 	printf("        5/6-tone paging: a call begins with the preamble digit (690 ms; the\n");
 	printf("        pagers' battery save).\n");
@@ -141,6 +146,7 @@ static void add_options(void)
 	option_add(0x104, "open-time", 1);
 	option_add(0x105, "code-plan", 1);
 	option_add(0x106, "preamble", 0);
+	option_add(0x107, "digits", 1);
 }
 
 static int handle_options(int short_option, int argi, char **argv)
@@ -224,6 +230,13 @@ static int handle_options(int short_option, int argi, char **argv)
 		break;
 	case 0x106:
 		paging_preamble = 1;
+		break;
+	case 0x107:
+		call_digits = atoi(argv[argi]);
+		if (call_digits < 2 || call_digits > TONE_MAX_DIGITS) {
+			fprintf(stderr, "--digits: 2 to %d.\n", TONE_MAX_DIGITS);
+			return -EINVAL;
+		}
 		break;
 	case 'S':
 		scan_from = atoi(argv[argi++]);
@@ -313,6 +326,19 @@ int main(int argc, char *argv[])
 	else {
 		fprintf(stderr, "Function '%s' is not one of the %s plan, use '-F list'.\n", funktion_arg, (plan == BOS_PLAN_AT) ? "Austrian" : "German");
 		return 1;
+	}
+
+	/* another call length: a copy of the set */
+	if (call_digits) {
+		static struct tone_system custom;
+
+		if (!tone_sys || paging || m257) {
+			fprintf(stderr, "--digits needs a tone set (-Y zvei1, ccir1 ...).\n");
+			return 1;
+		}
+		custom = *tone_sys;
+		custom.digits = call_digits;
+		tone_sys = &custom;
 	}
 
 	/* a tone set: its call is dialed (its length; digits and special tones) */

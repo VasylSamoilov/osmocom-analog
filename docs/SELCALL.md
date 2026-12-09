@@ -32,7 +32,11 @@ A call is the digits dialed (and the set's special tones A-D, F); the
 second of two equal digits is sent as the repeat tone (E). After the
 tones the channel stays open and the caller talks to the called radio
 (as after a BOS 'Ruf'); hanging up ends it. `-S` scans a range of calls
-(tones only).
+(tones only). A call has the set's length (5 digits; MODAT 7, EURO 6);
+`--digits <n>` (2..16) takes calls of another length (Swissphone pagers
+take 0..6 tones, Zetron 5/6): dialed with n digits, and the receiver
+reports sequences of n or more (internal loopback of 2, 3, 6, 7, 12 and
+16 digits read).
 
 ## Called radio (selective squelch)
 
@@ -408,8 +412,7 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
 - The one real Ericsson recording (Wikimedia Commons, "repeater opening")
   also holds 3380, 3600 and 3820 Hz tones that are in no document read;
   its CCIR reading cannot be checked against it.
-- Not yet done: REACH 5/6-tone (Midian only), calls of another length
-  than the set's. Maritime: no real recording; M.257's 3 +-2 ms between
+- Not yet done: REACH 5/6-tone (Midian only). Maritime: no real recording; M.257's 3 +-2 ms between
   pulses and 1.5 ms rise are not shaped (the tones follow each other). 5/6-tone paging: no real
   recording; Zetron's "dual addressing" (odd pager numbers sent as the
   even one plus X) is left to the dialer.
