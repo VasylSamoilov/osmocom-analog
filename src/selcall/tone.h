@@ -49,6 +49,10 @@ struct tone_paging {
 extern const struct tone_paging tone_pagings[];
 extern const int tone_num_pagings;
 const struct tone_paging *tone_paging_find(const char *name);
+/* Zetron's dual addressing: the dialed number [p]xxxxx to the page sent,
+ * [p]xxxxx[2] (2 = the X tone); a reading back to the number */
+int tone_paging_dual_encode(const char *number, int pre, char *code);
+int tone_paging_dual_decode(const char *reading, int pre, char *number);
 
 const struct tone_system *tone_system_find(const char *name);
 void tone_system_list(void);

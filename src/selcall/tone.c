@@ -162,6 +162,38 @@ const struct tone_paging tone_pagings[] = {
 };
 const int tone_num_pagings = sizeof(tone_pagings) / sizeof(tone_pagings[0]);
 
+/* Zetron 15P p.7-5, "Dual addressing sends single address tones for even
+ * numbered pager entries and sends the extra dual address tone for odd
+ * numbered pager entries. The actual address sent is always even": an odd
+ * number is the second address of the even pager below it */
+int tone_paging_dual_encode(const char *number, int pre, char *code)
+{
+	size_t len = strlen(number);
+
+	if (len != (size_t)(5 + pre) || strspn(number, "0123456789") != len)
+		return -1;
+	strcpy(code, number);
+	if ((number[len - 1] - '0') & 1) {
+		code[len - 1]--;
+		code[len] = '2';
+		code[len + 1] = '\0';
+	}
+	return 0;
+}
+
+int tone_paging_dual_decode(const char *reading, int pre, char *number)
+{
+	size_t len = strlen(reading);
+
+	strcpy(number, reading);
+	/* an even address and the X tone: the odd number above it */
+	if (len == (size_t)(6 + pre) && reading[len - 1] == '2' && !((reading[len - 2] - '0') & 1)) {
+		number[len - 2]++;
+		number[len - 1] = '\0';
+	}
+	return 0;
+}
+
 const struct tone_paging *tone_paging_find(const char *name)
 {
 	int i;

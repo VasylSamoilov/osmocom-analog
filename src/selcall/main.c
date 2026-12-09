@@ -56,6 +56,7 @@ static int ani_begin = 1, ani_end = 0;			/* --ani-at */
 static int dtmf = 0;					/* -Y dtmf */
 static const struct tone_paging *paging = NULL;		/* -Y: or a 5/6-tone paging framing */
 static int paging_preamble = 0;				/* --preamble */
+static int paging_dual = 0;				/* --dual-address */
 static int m257 = 0;					/* -Y m257 */
 static int call_digits = 0;				/* --digits: another call length */
 static double dtmf_min_ms = 0.0;			/* --dtmf-min: shortest DTMF digit (0 = libdtmf's 25 ms) */
@@ -109,6 +110,11 @@ void print_help(const char *arg0)
 	printf("    --preamble\n");
 	printf("        5/6-tone paging: a call begins with the preamble digit (690 ms; the\n");
 	printf("        pagers' battery save).\n");
+	printf("    --dual-address\n");
+	printf("        5/6-tone paging: Zetron's 'dual addressing': a call is the 5-digit\n");
+	printf("        number only; an even number is sent as it is (first address), an odd\n");
+	printf("        one as the even address below it and the X tone (second address).\n");
+	printf("        The receiver reports such a page by the odd number.\n");
 	printf("    --code-plan <plan>\n");
 	printf("        The code plan of a two-tone format (Motorola B..W, Y, MT, GE, REACH,\n");
 	printf("        Motorola's GENERAL, METRO, B-ALT..W-ALT, MP-BW..MP-LM ...; '-Y list'),\n");
@@ -179,6 +185,7 @@ static void add_options(void)
 	option_add(0x109, "diagonal", 1);
 	option_add(0x10a, "ani", 1);
 	option_add(0x10b, "ani-at", 1);
+	option_add(0x10c, "dual-address", 0);
 }
 
 static int handle_options(int short_option, int argi, char **argv)
@@ -282,6 +289,9 @@ static int handle_options(int short_option, int argi, char **argv)
 		break;
 	case 0x10a:
 		ani = options_strdup(argv[argi]);
+		break;
+	case 0x10c:
+		paging_dual = 1;
 		break;
 	case 0x10b:
 		ani_begin = !strcasecmp(argv[argi], "begin") || !strcasecmp(argv[argi], "both");
@@ -457,8 +467,18 @@ int main(int argc, char *argv[])
 		number_lengths[1].usage = t2;
 		number_lengths[2].digits = 0;
 		number_lengths[2].usage = NULL;
+		/* dual addressing: the number only (odd = second address) */
+		if (paging_dual) {
+			snprintf(t1, sizeof(t1), "Page (%s, dual addressing)%s", paging->title, paging_preamble ? ": preamble digit, number (odd: 2nd address)" : ": number (odd: 2nd address)");
+			number_lengths[1].digits = 0;
+			number_lengths[1].usage = NULL;
+		}
 		strcpy(number_digits, "0123456789");
 		mobile_number_check_valid = NULL;
+	}
+	if (paging_dual && !paging) {
+		fprintf(stderr, "--dual-address needs a 5/6-tone paging format (-Y eia-paging ...).\n");
+		return 1;
 	}
 
 	/* two-tone paging: the pager's number in the code plan */
@@ -583,7 +603,7 @@ int main(int argc, char *argv[])
 			printf("Invalid channel '%s', Use '-k list' to get a list of all channels.\n\n", k);
 			goto fail;
 		}
-		rc = selcall_create(k, f, dsp_device[i], use_sdr, dsp_samplerate, rx_gain, tx_gain, tx, rx, max_deviation, signal_deviation, plan, funktion, siren_f1, siren_f2, scan_from, scan_to, scan_single, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, loopback, tone_sys, tone_sys, paging, paging_preamble, tt_fmt, tt_plan, tt_diagonal, dtmf, m257, &squelch, ani, ani_begin, ani_end);
+		rc = selcall_create(k, f, dsp_device[i], use_sdr, dsp_samplerate, rx_gain, tx_gain, tx, rx, max_deviation, signal_deviation, plan, funktion, siren_f1, siren_f2, scan_from, scan_to, scan_single, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, loopback, tone_sys, tone_sys, paging, paging_preamble, paging_dual, tt_fmt, tt_plan, tt_diagonal, dtmf, m257, &squelch, ani, ani_begin, ani_end);
 		if (rc < 0) {
 			fprintf(stderr, "Failed to create \"Sender\" instance. Quitting!\n");
 			goto fail;

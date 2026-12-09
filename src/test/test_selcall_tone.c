@@ -226,6 +226,36 @@ int main(void)
 		printf("%-14s preamble and X, with and without: tested\n", pg->name);
 	}
 
+	/* Zetron's dual addressing (Z15P p.7-5): even numbers single address,
+	 * odd ones the even address and the X tone */
+	{
+		static const struct {
+			const char *number, *page;
+			int pre;
+		} dual[] = {
+			{ "12344", "12344", 0 }, { "12345", "123442", 0 }, { "19759", "197582", 0 },
+			{ "19750", "19750", 0 }, { "219757", "2197562", 1 }, { "219756", "219756", 1 },
+		};
+		char page[16], number[16];
+		int bad = 0;
+
+		for (k = 0; k < (int)(sizeof(dual) / sizeof(dual[0])); k++) {
+			if (tone_paging_dual_encode(dual[k].number, dual[k].pre, page) < 0 || strcmp(page, dual[k].page))
+				bad++;
+			tone_paging_dual_decode(dual[k].page, dual[k].pre, number);
+			if (strcmp(number, dual[k].number))
+				bad++;
+		}
+		/* not of dual addressing: an odd address with X stays as read; a
+		 * number of the wrong length is no page */
+		tone_paging_dual_decode("123452", 0, number);
+		if (strcmp(number, "123452") || tone_paging_dual_encode("1234", 0, page) >= 0 || tone_paging_dual_encode("123456", 0, page) >= 0)
+			bad++;
+		printf("dual addressing: %s\n", bad ? "FAILED" : "numbers and pages map");
+		if (bad)
+			failed = 1;
+	}
+
 	/* noise only, 120 s, every set: no call */
 	calls = 0;
 	for (s = 0; s < tone_num_systems; s++) {

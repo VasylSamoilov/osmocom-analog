@@ -315,7 +315,7 @@ void selcall_rx_audio(selcall_t *selcall, const sample_t *samples, int count)
 		squelch_close(selcall, "auto reset timer");
 }
 
-int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum bos_plan plan, enum selcall_funktion funktion, double f1, double f2, uint32_t scan_from, uint32_t scan_to, int scan_single, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, const struct tone_system *tx_sys, const struct tone_system *rx_sys, const struct tone_paging *paging, int paging_preamble, const struct twotone_format *tt_fmt, const char *tt_plan, int tt_diagonal, int dtmf, int m257, const struct selcall_squelch *squelch, const char *ani, int ani_begin, int ani_end)
+int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum bos_plan plan, enum selcall_funktion funktion, double f1, double f2, uint32_t scan_from, uint32_t scan_to, int scan_single, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, const struct tone_system *tx_sys, const struct tone_system *rx_sys, const struct tone_paging *paging, int paging_preamble, int paging_dual, const struct twotone_format *tt_fmt, const char *tt_plan, int tt_diagonal, int dtmf, int m257, const struct selcall_squelch *squelch, const char *ani, int ani_begin, int ani_end)
 {
 	selcall_t *selcall;
 	int rc;
@@ -341,6 +341,7 @@ int selcall_create(const char *kanal, double frequency, const char *device, int 
 	selcall->rx_sys = rx_sys;
 	selcall->paging = paging;
 	selcall->paging_preamble = paging_preamble;
+	selcall->paging_dual = paging_dual;
 	selcall->tt_fmt = tt_fmt;
 	selcall->tt_plan = tt_plan;
 	selcall->tt_diagonal = tt_diagonal;
@@ -505,12 +506,18 @@ void selcall_rx_reading(void *priv, const struct tone_system *sys, const char *c
 		if ((int)len > sys->digits && strspn(code, (char []){ code[0], '\0' }) == len)
 			return;
 	}
+	/* dual addressing: an even address and the X tone is the odd number */
+	if (selcall->paging_dual && sys == selcall->rx_sys && strlen(code) <= TONE_MAX_DIGITS) {
+		static char number[TONE_MAX_DIGITS + 1];
+
+		tone_paging_dual_decode(code, selcall->paging_preamble, number);
+		code = number;
+	}
 	if (selcall->rx_num_reading == SELCALL_RX_MAX)
 		selcall_rx_flush(selcall, 1);
 	r = &selcall->rx_reading[selcall->rx_num_reading++];
 	r->sys = sys;
-	strncpy(r->code, code, sizeof(r->code) - 1);
-	r->code[sizeof(r->code) - 1] = '\0';
+	snprintf(r->code, sizeof(r->code), "%s", code);
 	r->freq_err = freq_err;
 	r->time = selcall->rx_time;
 
@@ -793,7 +800,16 @@ int call_down_setup(int callref, const char __attribute__((unused)) *caller_id, 
 
 	/* a tone set: the dialed code is sent as it is */
 	if (selcall->tx_sys) {
+		char page[TONE_MAX_DIGITS + 2];
+
 		LOGP_CHAN(DSELCALL, LOGL_INFO, "Sending call '%s' (%s).\n", dialing, selcall->tx_sys->name);
+		/* dual addressing: an odd number is the even address and X */
+		if (selcall->paging_dual) {
+			if (tone_paging_dual_encode(dialing, selcall->paging_preamble, page) < 0)
+				return -CAUSE_INVALNUMBER;
+			LOGP_CHAN(DSELCALL, LOGL_INFO, "Dual addressing: '%s' is %s.\n", dialing, strlen(page) > strlen(dialing) ? "the even address below and the X tone" : "sent as it is");
+			dialing = page;
+		}
 		if (dsp_setup_tones(selcall, dialing) < 0)
 			return -CAUSE_INVALNUMBER;
 		if (selcall->ani && selcall->ani_begin) {
