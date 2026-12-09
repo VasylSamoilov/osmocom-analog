@@ -1,6 +1,7 @@
 #include "../libmobile/sender.h"
 #include "../libfmsql/fmsql.h"
 #include "tone.h"
+#include "twotone.h"
 #include "bos.h"
 
 /* calls decoded by the tone sets, held until all sets have spoken (a call
@@ -86,6 +87,12 @@ typedef struct selcall {
 	int			rx_num_reading;
 	bos_rx_t		rx_bos;			/* RX: what follows a ZVEI-1 call (BOS) */
 
+	/* two-tone paging (twotone.c): a format and its code plan (or Quick
+	 * Call I series) instead of a tone set; RX also without -Y */
+	const struct twotone_format *tt_fmt;
+	const char		*tt_plan;
+	twotone_rx_t		*tt_rx;
+
 	/* RX as a called radio */
 	struct selcall_squelch	squelch;
 	int			rx_callref;		/* open: the call toward the listener */
@@ -104,7 +111,8 @@ const char *bos_freq2kanal(const char *freq);
 const char *bos_number_valid(const char *number);
 int selcall_init(void);
 void selcall_exit(void);
-int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum bos_plan plan, enum selcall_funktion funktion, double f1, double f2, uint32_t scan_from, uint32_t scan_to, int scan_single, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, const struct tone_system *tx_sys, const struct tone_system *rx_sys, const struct selcall_squelch *squelch);
+int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum bos_plan plan, enum selcall_funktion funktion, double f1, double f2, uint32_t scan_from, uint32_t scan_to, int scan_single, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, const struct tone_system *tx_sys, const struct tone_system *rx_sys, const struct twotone_format *tt_fmt, const char *tt_plan, const struct selcall_squelch *squelch);
+void selcall_rx_twotone(void *priv, const char *text, int pairs, const double *tone, int num);
 void selcall_rx_audio(selcall_t *selcall, const sample_t *samples, int count);
 void selcall_rx_carrier(selcall_t *selcall, int carrier, double sinad_db);
 void selcall_rx_reading(void *priv, const struct tone_system *sys, const char *code, double freq_err);

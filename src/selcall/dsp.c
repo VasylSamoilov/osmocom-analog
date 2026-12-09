@@ -64,7 +64,18 @@ int dsp_init_sender(selcall_t *selcall, int samplerate, double max_deviation, do
 	selcall->sample_duration = 1.0 / (double)samplerate;
 
 	/* the tone sets' detectors: the one set given, else every set */
-	if (selcall->rx) {
+	/* two-tone paging: without -Y with the tone sets, with a two-tone
+	 * format alone */
+	if (selcall->rx && (selcall->tt_fmt || !selcall->rx_sys)) {
+		selcall->tt_rx = calloc(1, sizeof(*selcall->tt_rx));
+		if (!selcall->tt_rx) {
+			LOGP(DDSP, LOGL_ERROR, "No memory!\n");
+			rc = ENOMEM;
+			goto error;
+		}
+		twotone_rx_init(selcall->tt_rx, !selcall->tt_fmt, selcall_rx_twotone, selcall);
+	}
+	if (selcall->rx && !selcall->tt_fmt) {
 		int n = selcall->rx_sys ? 1 : tone_num_systems;
 
 		selcall->rx_det = calloc(n, sizeof(*selcall->rx_det));
@@ -90,22 +101,22 @@ int dsp_init_sender(selcall_t *selcall, int samplerate, double max_deviation, do
 		}
 		/* what follows a ZVEI-1 call (BOS) */
 		bos_rx_init(&selcall->rx_bos, selcall_rx_bos, selcall);
+	}
 
-		/* the called radio: while the carrier is there its squelch stays
-		 * open, the timer runs from the carrier's end (TR BOS C 5.4.1);
-		 * the noise squelch (TIA-603-E) between the audio edge and the
-		 * flat part of the channel filter (Carson) */
-		if (selcall->squelch.num_address) {
-			fmsql_cfg_t c;
+	/* the called radio: while the carrier is there its squelch stays
+	 * open, the timer runs from the carrier's end (TR BOS C 5.4.1); the
+	 * noise squelch (TIA-603-E) between the audio edge and the flat part
+	 * of the channel filter (Carson) */
+	if (selcall->rx && selcall->squelch.num_address) {
+		fmsql_cfg_t c;
 
-			if (fmsql_init(&selcall->rx_sql, samplerate, MAX_MODULATION, 0.9 * (max_deviation + MAX_MODULATION), 0.0) == 0) {
-				fmsql_cfg_defaults(&c);
-				c.mode = FMSQL_NOISE;
-				fmsql_apply(&selcall->rx_sql, &c);
-				selcall->rx_sql_init = 1;
-			} else
-				LOGP_CHAN(DDSP, LOGL_NOTICE, "No noise squelch at this sample rate: the squelch closes by the timer only.\n");
-		}
+		if (fmsql_init(&selcall->rx_sql, samplerate, MAX_MODULATION, 0.9 * (max_deviation + MAX_MODULATION), 0.0) == 0) {
+			fmsql_cfg_defaults(&c);
+			c.mode = FMSQL_NOISE;
+			fmsql_apply(&selcall->rx_sql, &c);
+			selcall->rx_sql_init = 1;
+		} else
+			LOGP_CHAN(DDSP, LOGL_NOTICE, "No noise squelch at this sample rate: the squelch closes by the timer only.\n");
 	}
 
 	return 0;
@@ -133,6 +144,8 @@ void dsp_cleanup_sender(selcall_t *selcall)
 		free(selcall->rx_det);
 		selcall->rx_det = NULL;
 	}
+	free(selcall->tt_rx);
+	selcall->tt_rx = NULL;
 }
 
 /* Process received audio stream from radio unit. */
@@ -166,14 +179,17 @@ void sender_receive(sender_t *sender, sample_t *samples, int length, double rf_l
 		memcpy(down, samples, sizeof(down)); // copy, so audio will not be corrupted at loopback
 		count = samplerate_downsample(&selcall->sender.srstate, down, length);
 
-		if (selcall->rx_num_det) {
+		if (selcall->rx_num_det || selcall->tt_rx) {
 			float spl[count];
 
 			for (i = 0; i < count; i++)
 				spl[i] = down[i];
 			for (i = 0; i < selcall->rx_num_det; i++)
 				tone_detector_process(&selcall->rx_det[i], spl, count);
-			bos_rx_process(&selcall->rx_bos, spl, count);
+			if (selcall->rx_num_det)
+				bos_rx_process(&selcall->rx_bos, spl, count);
+			if (selcall->tt_rx)
+				twotone_rx_process(selcall->tt_rx, spl, count);
 			selcall->rx_time += count;
 			selcall_rx_flush(selcall, 0);
 		}
@@ -283,6 +299,54 @@ int dsp_setup_tones(selcall_t *selcall, const char *code)
 
 	/* a call opens the channel: the caller (call control) talks after it,
 	 * as after a BOS 'Ruf' (selcall_tx_done()) */
+	selcall->tx_funktion = SELCALL_FUNKTION_RUF;
+	selcall->tx_seq_length = index;
+	selcall->tx_seq_index = 0;
+	selcall->tx_count = 0.0;
+
+	return index;
+}
+
+/* a two-tone page: lead-in, tone A, the gap, tone B (Quick Call I: two
+ * pairs of tones); a group call: one long tone (pair) */
+int dsp_setup_twotone(selcall_t *selcall, const char *code)
+{
+	const struct twotone_format *fmt = selcall->tt_fmt;
+	tone_seq_t *seq = selcall->tx_seq;
+	double tone[4];
+	int n, index = 0;
+
+	selcall->tx_seq_length = 0;
+
+	n = twotone_tones(fmt, selcall->tt_plan, code, tone);
+	if (n < 0) {
+		LOGP_CHAN(DDSP, LOGL_ERROR, "Page '%s' is no call of %s %s.\n", code, fmt->pairs ? "series" : "code plan", selcall->tt_plan);
+		return -EINVAL;
+	}
+	add_tone(seq, &index, selcall, 0.0, 0.0, TX_LEN_LEAD_IN);
+	if (fmt->pairs && n == 4) {
+		add_tone(seq, &index, selcall, tone[0], tone[1], fmt->first);
+		if (fmt->gap > 0.0)
+			add_tone(seq, &index, selcall, 0.0, 0.0, fmt->gap);
+		add_tone(seq, &index, selcall, tone[2], tone[3], fmt->second);
+	} else if (fmt->pairs) {
+		add_tone(seq, &index, selcall, tone[0], tone[1], fmt->group);
+	} else if (n == 2) {
+		add_tone(seq, &index, selcall, tone[0], 0.0, fmt->first);
+		if (fmt->gap > 0.0)
+			add_tone(seq, &index, selcall, 0.0, 0.0, fmt->gap);
+		add_tone(seq, &index, selcall, tone[1], 0.0, fmt->second);
+	} else {
+		if (fmt->group <= 0.0) {
+			LOGP_CHAN(DDSP, LOGL_ERROR, "Format %s has no group call.\n", fmt->name);
+			return -EINVAL;
+		}
+		add_tone(seq, &index, selcall, tone[0], 0.0, fmt->group);
+	}
+	LOGP_CHAN(DDSP, LOGL_DEBUG, " -> Page '%s': %.1f, %.1f%s Hz.\n", code, tone[0], (n > 1) ? tone[1] : 0.0, (n == 4) ? " ..." : "");
+	add_tone(seq, &index, selcall, 0.0, 0.0, TX_LEN_POSTAMBLE);
+
+	/* the caller talks after the page (tone and voice) */
 	selcall->tx_funktion = SELCALL_FUNKTION_RUF;
 	selcall->tx_seq_length = index;
 	selcall->tx_seq_index = 0;

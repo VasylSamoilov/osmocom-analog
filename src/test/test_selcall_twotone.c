@@ -1,0 +1,174 @@
+/* selcall two-tone paging: every format sent and received, in noise; no pages from noise
+ *
+ * (C) 2026 by Vasyl Samoilov <vasyl.samoilov@gmail.com>
+ * All Rights Reserved
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include "../selcall/tone.h"
+#include "../selcall/twotone.h"
+
+#define MAX_SAMPLES	(TONE_RATE * 40)
+
+static double got[4];
+static int num_got, got_n, got_pairs;
+
+static void report(void *priv, const char *text, int pairs, const double *tone, int num)
+{
+	(void)priv;
+	if (getenv("VERBOSE"))
+		printf("    %s\n", text);
+	if (num_got++ == 0) {
+		memcpy(got, tone, num * sizeof(double));
+		got_n = num;
+		got_pairs = pairs;
+	}
+}
+
+/* deterministic gaussian noise */
+static unsigned long rng = 1;
+static double gauss(void)
+{
+	double u1, u2;
+
+	rng = rng * 6364136223846793005UL + 1442695040888963407UL;
+	u1 = ((rng >> 11) + 0.5) / 9007199254740992.0;
+	rng = rng * 6364136223846793005UL + 1442695040888963407UL;
+	u2 = ((rng >> 11) + 0.5) / 9007199254740992.0;
+	return sqrt(-2.0 * log(u1)) * cos(2.0 * M_PI * u2);
+}
+
+static int add(float *spl, int n, double f1, double f2, double sec, double ferr)
+{
+	static double ph1, ph2;
+	int i, len = (int)(sec * TONE_RATE + 0.5);
+
+	for (i = 0; i < len; i++) {
+		spl[n + i] = (f1 > 0.0 ? 0.5 * sin(ph1) : 0.0) + (f2 > 0.0 ? 0.5 * sin(ph2) : 0.0);
+		ph1 += 2.0 * M_PI * f1 * (1.0 + ferr) / TONE_RATE;
+		ph2 += 2.0 * M_PI * f2 * (1.0 + ferr) / TONE_RATE;
+	}
+	return n + len;
+}
+
+/* one page at an SNR (0..4 kHz band, against one tone at 0.5) and a
+ * frequency error; returns 1 when it is read with its tones */
+static int run(const struct twotone_format *fmt, const char *plan, const char *call, int strict, double snr_db, double ferr)
+{
+	static float spl[MAX_SAMPLES];
+	static twotone_rx_t rx;
+	double t[4], sigma = sqrt(0.125 / pow(10.0, snr_db / 10.0));
+	int num, i, n = 0, ok;
+
+	num = twotone_tones(fmt, plan, call, t);
+	if (num < 0) {
+		printf("  %s %s %s: no call\n", fmt->name, plan, call);
+		return 0;
+	}
+	memset(spl, 0, sizeof(spl));
+	n = TONE_RATE;
+	if (fmt->pairs && num == 4) {
+		n = add(spl, n, t[0], t[1], fmt->first, ferr);
+		n = add(spl, n, 0.0, 0.0, fmt->gap, ferr);
+		n = add(spl, n, t[2], t[3], fmt->second, ferr);
+	} else if (fmt->pairs) {
+		n = add(spl, n, t[0], t[1], fmt->group, ferr);
+	} else if (num == 2) {
+		n = add(spl, n, t[0], 0.0, fmt->first, ferr);
+		n = add(spl, n, 0.0, 0.0, fmt->gap, ferr);
+		n = add(spl, n, t[1], 0.0, fmt->second, ferr);
+	} else
+		n = add(spl, n, t[0], 0.0, fmt->group, ferr);
+	n += TONE_RATE;
+	for (i = 0; i < n; i++)
+		spl[i] += sigma * gauss();
+
+	num_got = 0;
+	twotone_rx_init(&rx, strict, report, NULL);
+	twotone_rx_process(&rx, spl, n);
+	ok = (num_got == 1 && got_n == num && got_pairs == fmt->pairs);
+	for (i = 0; ok && i < num; i++) {
+		/* a pair's tones come lowest first */
+		double want = t[i];
+
+		if (fmt->pairs && (i & 1) == 0 && t[i] > t[i + 1])
+			want = t[i + 1];
+		if (fmt->pairs && (i & 1) == 1 && t[i] < t[i - 1])
+			want = t[i - 1];
+		ok = twotone_match(got[i], want);
+	}
+	return ok;
+}
+
+int main(void)
+{
+	static const double snrs[] = { 20.0, 10.0, 6.0, 3.0 };
+	static const struct {
+		const char *fmt, *plan, *call;
+	} cases[] = {
+		{ "qc2", "B", "542" }, { "qc2", "B", "111" }, { "qc2-tone", "B", "098" }, { "qc2-bs", "C", "265" },
+		{ "ge99", "GE", "123" }, { "nec-a", "M", "077" }, { "nec-b", "W", "999" }, { "nec-c", "T", "350" },
+		{ "nec-m", "Y", "419" }, { "nec-l", "MT", "605" }, { "nec-d", "B", "731" },
+		{ "reach-fast", "REACH", "542" }, { "reach-slow", "REACH", "917" }, { "reach-slow", "REACH", "033" },
+		{ "plectron-fast", "B", "542" }, { "plectron-slow", "B", "821" },
+		{ "qc1", "A", "1234" }, { "qc1", "Z", "90AB" }, { "qc1", "B", "1212" },
+	};
+	int c, s, strict, failed = 0;
+
+	for (c = 0; c < (int)(sizeof(cases) / sizeof(cases[0])); c++) {
+		const struct twotone_format *fmt = twotone_format_find(cases[c].fmt);
+
+		for (strict = 0; strict < 2; strict++) {
+			for (s = 0; s < (int)(sizeof(snrs) / sizeof(snrs[0])); s++) {
+				double ferr = (s & 1) ? 0.001 : -0.001;
+
+				if (!run(fmt, cases[c].plan, cases[c].call, strict, snrs[s], ferr)) {
+					printf("FAIL %s %s %s %s at %.0f dB (%d reports)\n", cases[c].fmt, cases[c].plan, cases[c].call, strict ? "strict" : "any", snrs[s], num_got);
+					failed++;
+				}
+			}
+		}
+	}
+
+	/* noise only (120 s): no page */
+	for (strict = 0; strict < 2; strict++) {
+		static float spl[MAX_SAMPLES];
+		static twotone_rx_t rx;
+		int k, i;
+
+		num_got = 0;
+		twotone_rx_init(&rx, strict, report, NULL);
+		for (k = 0; k < 3; k++) {
+			for (i = 0; i < MAX_SAMPLES; i++)
+				spl[i] = 0.3 * gauss();
+			twotone_rx_process(&rx, spl, MAX_SAMPLES);
+		}
+		if (num_got) {
+			printf("FAIL %d pages from 120 s of noise (%s)\n", num_got, strict ? "strict" : "any");
+			failed++;
+		}
+	}
+
+	if (failed) {
+		printf("%d failed\n", failed);
+		return 1;
+	}
+	printf("all passed\n");
+	return 0;
+}

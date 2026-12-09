@@ -6,6 +6,7 @@ bin_PROGRAMS = \
 selcall_SOURCES = \
 	selcall.c \
 	tone.c \
+	twotone.c \
 	bos.c \
 	dsp.c \
 	image.c \
