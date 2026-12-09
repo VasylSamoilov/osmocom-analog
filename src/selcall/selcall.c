@@ -488,6 +488,25 @@ void selcall_rx_dtmf(void *priv, char digit, dtmf_meas_t __attribute__((unused))
 	selcall->rx_dtmf_digits[selcall->rx_dtmf_num++] = digit;
 	selcall->rx_dtmf_digits[selcall->rx_dtmf_num] = '\0';
 	selcall->rx_dtmf_last = selcall->rx_time;
+
+	/* the called radio: its ID (or a close code) complete, and no longer
+	 * one begins with it: act now, not after the reset time (the speech
+	 * follows) */
+	if (selcall->dtmf && selcall->squelch.num_address) {
+		const char *d = selcall->rx_dtmf_digits;
+		int i, hit = 0, longer = 0;
+
+		for (i = 0; i < selcall->squelch.num_address + selcall->squelch.num_close; i++) {
+			const char *c = (i < selcall->squelch.num_address) ? selcall->squelch.address[i] : selcall->squelch.close[i - selcall->squelch.num_address];
+
+			if (!strcasecmp(c, d))
+				hit = 1;
+			else if (strlen(c) > strlen(d) && !strncasecmp(c, d, strlen(d)))
+				longer = 1;
+		}
+		if (hit && !longer)
+			selcall_rx_dtmf_flush(selcall, 1);
+	}
 }
 
 void selcall_rx_dtmf_flush(selcall_t *selcall, int all)

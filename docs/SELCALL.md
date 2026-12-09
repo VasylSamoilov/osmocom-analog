@@ -145,7 +145,8 @@ The receiver is libdtmf's decoder (as the repeater `jolly`): -30..+6 dB
 level window, 3 % frequency margin (ITU-T Q.24: operate within 1.5..1.8 %,
 not beyond 3..3.5 %). With `-Y dtmf` digits make one call until 2.5 s
 pass without one (MaxTrac's decoder "Reset Duration" default), and the
-called radio (`--address`) opens on its ID. Without `-Y` it runs beside
+called radio (`--address`) opens on its ID as soon as its last digit is
+read (unless a longer ID or close code begins with it). Without `-Y` it runs beside
 the other sets and reports only bursts: 3 or more digits, each within
 0.5 s of the one before. Speech makes single digits seconds apart
 (talk-off), an ID sent at key-up (PTT-ID) a digit every ~125 ms (real
@@ -294,15 +295,20 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
 - Two-tone, real recordings (13 US fire dispatch scanner tapes,
   archive.org, 2016-2020, and a Wikimedia Commons test page, Saline County
   KS 2011; ~6 h; local test only, the tapes are CC BY-ND): every page found
-  by a separate tone scan is read, about 80 pages, A 0.9..1.1 s, B 3.0 s
-  (one system 2.0 s), frequencies within 0.1 % of the tables (e.g. 1286.3
-  + 1123.0 Hz, groups 6/3 and 3/0; Plectron 992.0 + 1598.0 Hz; GE A 803.1
-  + 682.9 Hz = GE030), 8 s long tones (349.0 Hz group 1, 2363.0 Hz
-  Plectron). One system (Herkimer NY, 14 pages) uses tones of no table read
-  (603.3, 648.0, 916.1 Hz ...): read by frequency. Without `-Y`: all pages
-  kept, the alert beeps after them dropped; no report from the 19
-  non-two-tone recordings. A synthetic Commons page (code 415) with a gap
-  over 0.6 s is not paired.
+  by a separate tone scan is read with its two tones, about 80 pages, A
+  0.9..1.1 s, B 3.0 s (one system 2.0 s), frequencies within 0.1 % of the
+  tables (e.g. 1286.3 + 1123.0 Hz, groups 6/3 and 3/0; Plectron 992.0 +
+  1598.0 Hz; GE A 803.1 + 682.9 Hz = GE030), 8 s long tones (349.0 Hz group
+  1, 2363.0 Hz Plectron). One system (Herkimer NY, 14 pages) uses tones of
+  no table read (603.3, 648.0, 916.1 Hz ...): read by frequency. A 0.24 s
+  blip before a page took tone A's place (B came out as a long tone):
+  fixed, the shorter first tone (under 0.35 of the second) is dropped.
+  Without `-Y`: every page with both tones whole is kept, the alert beeps
+  after them dropped; a page whose A the recording cut to 0.48 s
+  (Corcoran CA) is reported only with a two-tone `-Y`; a B whose A the
+  feed cut away (Erving MA, 1301 s) as a long tone (1232 Hz, Plectron). No
+  report from the 19 non-two-tone recordings. A synthetic Commons page
+  (code 415) with a gap over 0.6 s is not paired.
 - DTMF: internal loopback of all 16 keys read. Offline (libdtmf with these
   settings, MaxTrac timing, 5 x 16 keys): at the TX level all read down to
   3 dB SNR; at -20 dB level 4 of 5 at 6 dB, none complete at 3 dB; no
@@ -310,7 +316,10 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   tape holds PTT-IDs (60-70 ms tones every 125 ms): '1011', '0403' twice,
   '040', '25516', '0540' read; before the burst rule speech gave single
   digits and pairs ('9#', '55', '99', '98') on three tapes, now none
-  (all 19 + 25 recordings).
+  (all 19 + 25 recordings). Called radio (`-Y dtmf --address 1234`, FM IQ
+  at 10 dB CNR, tones at 1.2 and at 0.3 kHz deviation each): '1235' does
+  not open it, '1234' opens it at its last digit; it closes 3.0 s after
+  the carrier ends.
 
 ## Limits
 
