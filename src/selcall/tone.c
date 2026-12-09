@@ -143,8 +143,8 @@ const struct tone_system tone_systems[] = {
 	{ "vdew", NULL, "VDEW 5-tone (one secondary source only)",
 	  "Wavecom vdew.htm only (not ZVEI-VDEW, a 1200 Bd FFSK system); digits and repeat only: its D 2300 Hz is 0.9 % from digit 0 2280 Hz (A-C 2000, 2100, 2200 not taken either); 100 ms (frequency tolerance: none given, 1 % used)",
 	  { 2280.0, 370.0, 450.0, 550.0, 675.0, 825.0, 1010.0, 1240.0, 1520.0, 1860.0, 0.0, 0.0, 0.0, 0.0, 2400.0, 0.0 }, 100.0, 10.0, 300.0, 5, 0.010, 0.0, 0.0, 0.0, 0.0 },
-	/* Kenwood KPG-28D/32D programming manual App. C p.108 "Selcall toneset
-	 * standards" (A group, C remote close, E repeat; no F): only where its
+	/* Kenwood KPG-28D/32D programming manual App. C p.108, its tone set
+	 * table (A group, C remote close, E repeat; no F): only where its
 	 * special tones differ from the sets above by more than a decoder's
 	 * tolerance; no timing tolerance given: the base set's */
 	{ "dzvei-kenwood", NULL, "DZVEI (Kenwood table: A 2600, B 2800, C 886, D 810 Hz)",

@@ -50,7 +50,7 @@ struct twotone_plan {
 
 /* the same tone twice (a block of one group, tens = units): the plan's own
  * rule, the group's diagonal tone as the first tone, or the group call (one
- * long tone; Zetron 15P p.5-8 "diAG", TLE-79 p.9) */
+ * long tone; Zetron 15P pp.5-8, 5-9 "diAG", TLE-79 p.9) */
 #define TWOTONE_DIAGONAL_PLAN	-1
 #define TWOTONE_DIAGONAL_OFF	0
 #define TWOTONE_DIAGONAL_ON	1

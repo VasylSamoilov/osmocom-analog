@@ -479,7 +479,7 @@ int twotone_call_tones(const struct twotone_plan *plan, const char *call, int di
 		/* the same tone twice: the group call, one long tone B (TLE-79
 		 * p.9: "the same tone is to be generated for Tone A and Tone B
 		 * making it a group call and extended the duration of this tone
-		 * to 8 seconds"; Z15P p.5-8: diagonal disabled, "any 100 call
+		 * to 8 seconds"; Z15P p.5-9: diagonal disabled, "any 100 call
 		 * block ... that uses the same tone group for both tones, group
 		 * call paging will be supported") */
 		if (diagonal == TWOTONE_DIAGONAL_OFF || (diagonal == TWOTONE_DIAGONAL_PLAN && plan->group_call)) {
@@ -527,6 +527,7 @@ int twotone_tones(const struct twotone_format *fmt, const char *plan_name, const
 		return 4;
 	} else {
 		const struct twotone_plan *plan = twotone_plan_find(plan_name);
+		int n, i;
 
 		if (!plan)
 			return -1;
@@ -534,9 +535,16 @@ int twotone_tones(const struct twotone_format *fmt, const char *plan_name, const
 		 * group Z1 (Z15P p.7-13) */
 		if (!strcmp(plan->name, "REACH") && strlen(call) == 3 && call[0] == '0' && call[1] == call[2] && isdigit((unsigned char)call[1])) {
 			tone[0] = group_find("R1")->tone[call[1] - '0'];
-			return 1;
+			n = 1;
+		} else
+			n = twotone_call_tones(plan, call, diagonal, &tone[0], &tone[1]);
+		/* the subaudible format sends subaudible tones only, the others
+		 * none (the plans mix them: Metro-Page 71-79) */
+		for (i = 0; i < n; i++) {
+			if ((tone[i] <= TWOTONE_SUB_HIGH) != twotone_format_subaudible(fmt))
+				return -1;
 		}
-		return twotone_call_tones(plan, call, diagonal, &tone[0], &tone[1]);
+		return n;
 	}
 }
 

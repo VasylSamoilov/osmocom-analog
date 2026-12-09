@@ -222,7 +222,7 @@ the group call 255 is tone 5 of group 2, 746.8 Hz, the individual 465's
 tone B; "C111"; Metro-Page: "1234/1244 ... the same tone is to be generated
 for Tone A and Tone B making it a group call and extended the duration of
 this tone to 8 seconds"), Fig. 2 p.2 ("Group call ... Tone B 8.0 sec");
-Zetron 15P p.5-8 (diagonal disabled: "any 100 call block of this code plan
+Zetron 15P pp. 5-8, 5-9 (the "diAG" prompt; diagonal disabled: "any 100 call block of this code plan
 that uses the same tone group for both tones, group call paging will be
 supported", its length "dur"); GE LBI-38653 p.5 (Motorola format: "Super
 Group Call Format 8 sec Tone B"). `--diagonal off | on` chooses the group
@@ -316,7 +316,9 @@ beside the other sets every CTCSS tone would be a long tone.
 
     selcall -k 101 -Y subaudible --code-plan AZ 404      (67.0 + 69.3 Hz)
 
-TLE-79 p.3: "Sub-audible cannot be used in any system that uses PL": on
+TLE-79 p.4: "Sub-audible cannot be used in any system that uses PL"
+(there also: subaudible paging is "used to superimpose radio paging on an
+RF channel which is simultaneously serving other communications"): on
 real channels the receiver reports their CTCSS tones as long tones, and a
 CTCSS tone of a table frequency held 6..8 s as a group call (e.g. 107.2 Hz
 7.86 s: Z899's group); a pager (`--address`) of that group call opens on
@@ -662,10 +664,14 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   tones of 707.3 and 746.8 Hz with their group calls named; `--address
   1244` and `--address 465 --address 255` open on them; B465's page opens
   `465`, not `--address 255` alone. A 3 s tone alone is no qc2 group call
-  (unit test). Through IQ, nec-l's 3 s group call 255 was read as a page
-  of it and a 350 Hz 0.18 s tone: in the received audio a burst (about
-  350 Hz, 0.5 rms against the tone's 0.21) begins 0.15 s after the tone,
-  while the transmitter is still up for the speech; not yet explained
+  (unit test); 8 kHz WAVs of 746.8 Hz alone to `-Y qc2 --diagonal off
+  --address 255`: 3 s is reported as a long tone and does not open, 8 s
+  opens. Through IQ, nec-l's 3 s group call 255 was read as a page of it
+  and a 350 Hz 0.18 s tone: in the received audio a burst (about 350 Hz,
+  0.5 rms against the tone's 0.21) begins 0.15 s after the tone and lasts
+  to the IQ file's end; master does the same (nec-l REACH 044, 3 s of
+  2437 Hz: the same audio, value for value, and the same reading): an
+  existing behaviour of the IQ path after a page, not yet explained
   (parked). Without `-Y` the real recordings' long tones now
   name their group calls (1153.4 Hz 7.38 s: qc2, ge99 ...; E611 ...), the
   report counts of all two-tone recordings and the 19 recordings' 116
@@ -685,7 +691,9 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   + 131.8 Hz) give their tables' tones and are read with them at 20, 10,
   6 and 3 dB SNR (noise against the tone) at +-0.1 %, the tones at a
   quarter of voice of 300..3000 Hz through the whole page (Fig. 2's 1 and
-  4 kHz deviation); no page from 120 s of that voice and noise. Dialed,
+  4 kHz deviation); no page from 120 s of that voice and noise. A call of
+  the other band is no call: qc2 with Z 123, MP-DU 7613, AZ 404;
+  subaudible with B 542, MP-DU 0579, REACH 044. Dialed,
   sent to IQ, received: AZ 404 (67.0 + 69.3 Hz), Z 123 (192.9 + 131.8),
   MP-DU 7613 (100.1 + 131.8), each opens `--address` of its code. On 114
   real recordings (8 kHz dirs) `-Y subaudible` reports no plan's call as a
