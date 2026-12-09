@@ -337,7 +337,7 @@ void selcall_rx_audio(selcall_t *selcall, const sample_t *samples, int count)
 		squelch_close(selcall, "auto reset timer");
 }
 
-int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum bos_plan plan, enum selcall_funktion funktion, double f1, double f2, uint32_t scan_from, uint32_t scan_to, int scan_single, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, const struct tone_system *tx_sys, const struct tone_system *rx_sys, const struct tone_paging *paging, int paging_preamble, int paging_dual, const struct twotone_format *tt_fmt, const char *tt_plan, int tt_diagonal, int dtmf, int m257, const struct selcall_squelch *squelch, const char *ani, int ani_begin, int ani_end)
+int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum bos_plan plan, enum selcall_funktion funktion, double f1, double f2, uint32_t scan_from, uint32_t scan_to, int scan_single, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, const struct tone_system *tx_sys, const struct tone_system *rx_sys, const struct tone_paging *paging, int paging_preamble, int paging_dual, const struct twotone_format *tt_fmt, const char *tt_plan, int tt_diagonal, int dtmf, int m257, const struct selcall_squelch *squelch, const char *ani)
 {
 	selcall_t *selcall;
 	int rc;
@@ -369,8 +369,6 @@ int selcall_create(const char *kanal, double frequency, const char *device, int 
 	selcall->tt_diagonal = tt_diagonal;
 	selcall->dtmf = dtmf;
 	selcall->ani = ani;
-	selcall->ani_begin = ani_begin;
-	selcall->ani_end = ani_end;
 	selcall->m257 = m257;
 	if (m257) {
 		/* CCIR's tones (Table 1 is CCIR's 0-9 and repeat), read from 4
@@ -799,10 +797,6 @@ int call_down_setup(int callref, const char __attribute__((unused)) *caller_id, 
 		LOGP_CHAN(DSELCALL, LOGL_INFO, "Sending DTMF '%s'.\n", dialing);
 		if (dsp_setup_dtmf(selcall, dialing) < 0)
 			return -CAUSE_INVALNUMBER;
-		if (selcall->ani && selcall->ani_begin) {
-			LOGP_CHAN(DSELCALL, LOGL_INFO, "Then the PTT-ID '%s' (DTMF).\n", selcall->ani);
-			dsp_append_ani(selcall);
-		}
 		selcall_new_state(selcall, SELCALL_STATE_RUF);
 		selcall->callref = callref;
 		call_up_answer(selcall->callref, "");
@@ -834,10 +828,6 @@ int call_down_setup(int callref, const char __attribute__((unused)) *caller_id, 
 		}
 		if (dsp_setup_tones(selcall, dialing) < 0)
 			return -CAUSE_INVALNUMBER;
-		if (selcall->ani && selcall->ani_begin) {
-			LOGP_CHAN(DSELCALL, LOGL_INFO, "Then the ANI '%s' (%s).\n", selcall->ani, selcall->tx_sys->name);
-			dsp_append_ani(selcall);
-		}
 		selcall_new_state(selcall, SELCALL_STATE_RUF);
 		selcall->callref = callref;
 		/* must answer to hear paging tones. */
@@ -920,7 +910,7 @@ static void _release(int __attribute__((unused)) callref, int __attribute__((unu
 	/* remove call. go idle, if talking: after the trailing ANI, if set */
         selcall->callref = 0;
 	if (selcall->state == SELCALL_STATE_DURCHSAGE) {
-		if (selcall->ani && selcall->ani_end && dsp_setup_ani(selcall) >= 0) {
+		if (selcall->ani && dsp_setup_ani(selcall) >= 0) {
 			LOGP_CHAN(DSELCALL, LOGL_INFO, "Sending the ANI '%s' at the end of the transmission.\n", selcall->ani);
 			selcall_new_state(selcall, SELCALL_STATE_RUF);
 		} else
