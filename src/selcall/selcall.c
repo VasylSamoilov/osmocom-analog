@@ -189,6 +189,8 @@ static void squelch_open(selcall_t *selcall, const char *code)
 	strncpy(selcall->rx_open_code, code, sizeof(selcall->rx_open_code) - 1);
 	selcall->rx_open_code[sizeof(selcall->rx_open_code) - 1] = '\0';
 	selcall->rx_audio_pos = 0;
+	/* the call came on a carrier */
+	selcall->rx_carrier = 1;
 	selcall->rx_callref = call_up_setup(NULL, code, OSMO_CC_NETWORK_UNDEFINED, "");
 	LOGP_CHAN(DSELCALL, LOGL_NOTICE, "Squelch open: call to '%s' (closes after %.0f s, on a close call, or when the listener hangs up).\n", code, selcall->squelch.open_time);
 }
@@ -211,6 +213,24 @@ static int code_in(const char *code, const char * const *list, int n)
 			return 1;
 	}
 	return 0;
+}
+
+/* the carrier while the squelch is open (the noise squelch): while it is
+ * there, the timer waits; it runs from the carrier's end (TR BOS C 5.4.1:
+ * the speaker off 30 s + 5 s after the carrier ends) */
+void selcall_rx_carrier(selcall_t *selcall, int carrier, double sinad_db)
+{
+	if (!selcall->rx_callref) {
+		selcall->rx_carrier = carrier;
+		return;
+	}
+	if (carrier) {
+		selcall->rx_open_left = (long)(selcall->squelch.open_time * TONE_RATE);
+		if (!selcall->rx_carrier)
+			LOGP_CHAN(DSELCALL, LOGL_INFO, "Carrier back (SINAD %.0f dB): open.\n", sinad_db);
+	} else if (selcall->rx_carrier)
+		LOGP_CHAN(DSELCALL, LOGL_INFO, "Carrier ended: the squelch closes in %.0f s.\n", selcall->squelch.open_time);
+	selcall->rx_carrier = carrier;
 }
 
 /* received audio (8 kHz): toward the listener while open */

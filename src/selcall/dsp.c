@@ -90,6 +90,22 @@ int dsp_init_sender(selcall_t *selcall, int samplerate, double max_deviation, do
 		}
 		/* what follows a ZVEI-1 call (BOS) */
 		bos_rx_init(&selcall->rx_bos, selcall_rx_bos, selcall);
+
+		/* the called radio: while the carrier is there its squelch stays
+		 * open, the timer runs from the carrier's end (TR BOS C 5.4.1);
+		 * the noise squelch (TIA-603-E) between the audio edge and the
+		 * flat part of the channel filter (Carson) */
+		if (selcall->squelch.num_address) {
+			fmsql_cfg_t c;
+
+			if (fmsql_init(&selcall->rx_sql, samplerate, MAX_MODULATION, 0.9 * (max_deviation + MAX_MODULATION), 0.0) == 0) {
+				fmsql_cfg_defaults(&c);
+				c.mode = FMSQL_NOISE;
+				fmsql_apply(&selcall->rx_sql, &c);
+				selcall->rx_sql_init = 1;
+			} else
+				LOGP_CHAN(DDSP, LOGL_NOTICE, "No noise squelch at this sample rate: the squelch closes by the timer only.\n");
+		}
 	}
 
 	return 0;
@@ -105,6 +121,10 @@ void dsp_cleanup_sender(selcall_t *selcall)
 {
 	LOGP_CHAN(DDSP, LOGL_DEBUG, "Cleanup DSP for transceiver.\n");
 
+	if (selcall->rx_sql_init) {
+		fmsql_exit(&selcall->rx_sql);
+		selcall->rx_sql_init = 0;
+	}
 	if (selcall->rx_det) {
 		int i;
 
@@ -116,13 +136,31 @@ void dsp_cleanup_sender(selcall_t *selcall)
 }
 
 /* Process received audio stream from radio unit. */
-void sender_receive(sender_t *sender, sample_t *samples, int length, double __attribute__((unused)) rf_level_db)
+void sender_receive(sender_t *sender, sample_t *samples, int length, double rf_level_db)
 {
 	selcall_t *selcall = (selcall_t *) sender;
 
 	if (selcall->rx) {
 		sample_t down[length];
 		int count, i;
+
+		/* the called radio: is the carrier there? Only with a signal
+		 * level (the SDR; no input at all is -inf: no carrier); audio input
+		 * has none (NAN). It runs whenever addresses are given, so it is
+		 * settled when a call comes. */
+		if (selcall->rx_sql_init && !isnan(rf_level_db)) {
+			float iq[2 * length];
+			float a = (isfinite(rf_level_db) && rf_level_db > -200.0) ? pow(10.0, rf_level_db / 20.0) : 0.0;
+			fmsql_status_t st;
+
+			for (i = 0; i < length; i++) {
+				iq[2 * i] = a;
+				iq[2 * i + 1] = 0.0;
+			}
+			fmsql_process(&selcall->rx_sql, samples, iq, length);
+			fmsql_get_status(&selcall->rx_sql, &st);
+			selcall_rx_carrier(selcall, st.open, st.sinad_db);
+		}
 
 		/* downsample */
 		memcpy(down, samples, sizeof(down)); // copy, so audio will not be corrupted at loopback
