@@ -393,9 +393,11 @@ static int tone_index(const struct twotone_group *g, double f)
 	return -1;
 }
 
-static int plans_of(double a, double b, char *text, size_t size)
+static int plans_of(double a, double b, char *text, size_t size, int *n_reach)
 {
 	int p, h, n = 0, more = 0;
+
+	*n_reach = 0;
 	size_t len = strlen(text);
 
 	for (p = 0; p < twotone_num_plans; p++) {
@@ -432,6 +434,8 @@ static int plans_of(double a, double b, char *text, size_t size)
 				x = y;	/* (General Alternate: tone A fixed, 2nd digit = 3rd) */
 			else if (x < 0 || x > 9 || (g1 == g2 && x == y))
 				continue;
+			if (!strcmp(plan->name, "REACH"))
+				(*n_reach)++;
 			if (n == 6) {
 				more++;
 				continue;
@@ -482,11 +486,13 @@ static int table_tone(double f)
 }
 
 /* the timing formats a page fits (within 25 %: GE gives +-20 % for tone A) */
-static int formats_of(double l1, double l2, int pairs, char *text, size_t size)
+static int formats_of(double l1, double l2, int pairs, char *text, size_t size, int *n_reach)
 {
 	int i, n = 0;
 	size_t len = strlen(text);
 
+	if (n_reach)
+		*n_reach = 0;
 	for (i = 0; i < twotone_num_formats; i++) {
 		const struct twotone_format *f = &twotone_formats[i];
 
@@ -494,6 +500,8 @@ static int formats_of(double l1, double l2, int pairs, char *text, size_t size)
 			continue;
 		if (fabs(l1 / f->first - 1.0) > 0.25 || fabs(l2 / f->second - 1.0) > 0.25)
 			continue;
+		if (n_reach && !strncmp(f->name, "reach", 5))
+			(*n_reach)++;
 		len += snprintf(text + len, size - len, "%s%s", n ? ", " : " (", f->name);
 		n++;
 	}
@@ -511,12 +519,12 @@ static void page_end(twotone_rx_t *rx)
 	double tone[4];
 
 	if (rx->pg_n == 2 && rx->pg_f2[0] == 0.0 && rx->pg_f2[1] == 0.0) {
-		int nf, np;
+		int nf, np, nf_reach, np_reach, family;
 
 		snprintf(text, sizeof(text), "two-tone page %.1f Hz %.2f s + %.1f Hz %.2f s", rx->pg_f1[0], rx->pg_len[0], rx->pg_f1[1], rx->pg_len[1]);
-		nf = formats_of(rx->pg_len[0], rx->pg_len[1], 0, text, sizeof(text));
+		nf = formats_of(rx->pg_len[0], rx->pg_len[1], 0, text, sizeof(text), &nf_reach);
 		strncat(text, ":", sizeof(text) - strlen(text) - 1);
-		np = plans_of(rx->pg_f1[0], rx->pg_f1[1], text, sizeof(text));
+		np = plans_of(rx->pg_f1[0], rx->pg_f1[1], text, sizeof(text), &np_reach);
 		if (plectron_tone(rx->pg_f1[0]) && plectron_tone(rx->pg_f1[1])) {
 			strncat(text, "; Plectron tones", sizeof(text) - strlen(text) - 1);
 			np++;
@@ -529,14 +537,18 @@ static void page_end(twotone_rx_t *rx)
 		 * tone, drifting tones with B 1.0 and 1.26 s; real pages' B
 		 * 2..3 s; the shortest formats' tones 0.2 and 0.25 s read 0.22..0.28 s,
 		 * less when another tone follows at once) */
-		if (!rx->strict || (rx->pg_len[0] >= 0.75 && rx->pg_len[1] >= 1.5) || (nf && np && rx->pg_len[0] >= 0.18 && rx->pg_len[1] >= 0.18))
+		/* a short page's plan and timing of one family: Reach's timing
+		 * with the Reach plan, the others with the other plans (a beacon's
+		 * 0.2 s tone pairs fit Reach fast's timing and Motorola's MET plan) */
+		family = (nf_reach && np_reach) || (nf - nf_reach && np - np_reach);
+		if (!rx->strict || (rx->pg_len[0] >= 0.75 && rx->pg_len[1] >= 1.5) || (family && rx->pg_len[0] >= 0.18 && rx->pg_len[1] >= 0.18))
 			rx->report(rx->priv, text, 0, rx->pg_f1, 2);
 	} else if (rx->pg_n == 2 && rx->pg_f2[0] > 0.0 && rx->pg_f2[1] > 0.0) {
 		const struct twotone_group *s;
 		int i, nf, ns = 0;
 
 		snprintf(text, sizeof(text), "Quick Call I page %.1f+%.1f Hz %.2f s, %.1f+%.1f Hz %.2f s", rx->pg_f1[0], rx->pg_f2[0], rx->pg_len[0], rx->pg_f1[1], rx->pg_f2[1], rx->pg_len[1]);
-		nf = formats_of(rx->pg_len[0], rx->pg_len[1], 1, text, sizeof(text));
+		nf = formats_of(rx->pg_len[0], rx->pg_len[1], 1, text, sizeof(text), NULL);
 		/* the series whose tones all four are */
 		for (i = 0; i < twotone_num_groups; i++) {
 			int a, b, c, d;
