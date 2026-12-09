@@ -27,12 +27,15 @@
  *     (timing), 7-4..7-6 (code plans), 7-10..7-13 (Reach)
  *   Zetron Model 25 manual (Z25) p. 8-4 (Reach), 8-6 (Quick Call I)
  *   GE LBI-38653 Tables 3, 4 and p. 5 (Type 99 groups, plan, timing)
+ *   Motorola TLE-79 "Paging Products Code Plan Guide" (1979) Tables 2-14
  *   Midian "Tone signaling charts" pp. 1-6 (cross-check; Plectron: the only
  *     source, secondary)
  * No source gives a decoder's frequency window: tones of a page last
  * 0.2..3 s, their frequency is measured to a fraction of a Hz, and the
- * closest tones of the tables are 0.7 % apart (Motorola 1/1 349.0 Hz and
- * series Z 346.7 Hz): TWOTONE_ACCEPT is used (program's choice). */
+ * closest tones of Motorola's groups are 0.7 % apart (1/1 349.0 Hz and
+ * series Z 346.7 Hz): TWOTONE_ACCEPT is used (program's choice). Across
+ * plans some are closer (TLE-79's 1600 Hz, group 10's 1598.0 Hz): such a
+ * tone names the calls of both. */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -104,6 +107,11 @@ const struct twotone_group twotone_groups[] = {
 	 * 160 and 130, group 3 tones 5 and 6): any tone number */
 	{ "S953", { 953.7, 953.7, 953.7, 953.7, 953.7, 953.7, 953.7, 953.7, 953.7, 953.7 }, 0.0 },
 	{ "S979", { 979.9, 979.9, 979.9, 979.9, 979.9, 979.9, 979.9, 979.9, 979.9, 979.9 }, 0.0 },
+	/* High Capacity Alternate plan's fixed tone A (TLE-79 Tbl 9 legend:
+	 * "S20 = 1500 Hz, CQ = 1550 Hz, S22 = 1600 Hz (tone freq.)") */
+	{ "S20", { 1500.0, 1500.0, 1500.0, 1500.0, 1500.0, 1500.0, 1500.0, 1500.0, 1500.0, 1500.0 }, 0.0 },
+	{ "CQ", { 1550.0, 1550.0, 1550.0, 1550.0, 1550.0, 1550.0, 1550.0, 1550.0, 1550.0, 1550.0 }, 0.0 },
+	{ "S22", { 1600.0, 1600.0, 1600.0, 1600.0, 1600.0, 1600.0, 1600.0, 1600.0, 1600.0, 1600.0 }, 0.0 },
 };
 const int twotone_num_groups = sizeof(twotone_groups) / sizeof(twotone_groups[0]);
 
@@ -131,16 +139,117 @@ static const struct twotone_block metro_ext[] = {
 	{ NULL, NULL, NULL }
 };
 
-/* TLE-79 Table 14, column MET (Metro-Page 1, 2 & S): prefixes 01-09 pair
- * group 10 with itself or groups 3-6, 10-19 as Metro-Page, 21-26 as B/W
- * (prefix 20 and 27-79 are printed for the other plans only) */
+/* TLE-79 Table 14 (printed p.16) "Prefix-Tone Group Relationship", the
+ * Metro-Page 1, 2 & S terminals: a call is 4 digits, the prefix (2) picks
+ * the groups. Prefixes 00-09 are the pair's first plan (B, C, ...), 10-19
+ * its second (W, V, ...); 20-79 the same in every pair ("All code plan ROMs
+ * contain the same information for prefixes 20 through 79, except the MET
+ * code plan"): 20-49, GE codes 60-68 (G1-G3: GE groups A-C, Table 12; 60-68
+ * are then GE's blocks 0-8), 50-59 and 70 unused, 71-79 subaudible (groups
+ * 17-19, not taken). MET has no 27-30. */
+#define MP_20_26 \
+	{ "20", "6", "6" }, { "21", "1", "5" }, { "22", "5", "1" }, { "23", "1", "4" }, { "24", "4", "1" }, \
+	{ "25", "2", "5" }, { "26", "5", "2" }
+#define MP_27_30 \
+	{ "27", "4", "5" }, { "28", "5", "4" }, { "29", "1", "2" }, { "30", "2", "1" }
+#define MP_31_68 \
+	{ "31", "1", "3" }, { "32", "3", "1" }, { "33", "2", "3" }, { "34", "3", "2" }, { "35", "3", "4" }, \
+	{ "36", "4", "3" }, { "37", "3", "5" }, { "38", "5", "3" }, { "39", "3", "3" }, { "40", "6", "1" }, \
+	{ "41", "6", "2" }, { "42", "6", "3" }, { "43", "6", "4" }, { "44", "6", "5" }, { "45", "1", "6" }, \
+	{ "46", "2", "6" }, { "47", "3", "6" }, { "48", "4", "6" }, { "49", "5", "6" }, \
+	{ "60", "GA", "GA" }, { "61", "GB", "GA" }, { "62", "GB", "GB" }, { "63", "GA", "GB" }, { "64", "GC", "GC" }, \
+	{ "65", "GC", "GA" }, { "66", "GC", "GB" }, { "67", "GA", "GC" }, { "68", "GB", "GC" }
+
+/* column MET: prefixes 01-09 pair group 10 with itself or groups 3-6,
+ * 10-19 as Metro-Page */
 static const struct twotone_block met_ext[] = {
 	{ "01", "10", "10" }, { "02", "3", "10" }, { "03", "10", "3" }, { "04", "4", "10" }, { "05", "10", "4" },
 	{ "06", "5", "10" }, { "07", "10", "5" }, { "08", "6", "10" }, { "09", "10", "6" },
 	{ "10", "4", "2" }, { "11", "1", "1" }, { "12", "2", "2" }, { "13", "1", "2" }, { "14", "4", "4" },
 	{ "15", "5", "5" }, { "16", "2", "1" }, { "17", "4", "5" }, { "18", "5", "4" }, { "19", "2", "4" },
-	{ "21", "1", "5" }, { "22", "5", "1" }, { "23", "1", "4" }, { "24", "4", "1" }, { "25", "2", "5" },
-	{ "26", "5", "2" },
+	MP_20_26, MP_31_68,
+	{ NULL, NULL, NULL }
+};
+
+/* the paired plans' columns, prefixes 00-19 */
+static const struct twotone_block mp_bw_ext[] = {
+	{ "00", "2", "4" }, { "01", "1", "1" }, { "02", "2", "2" }, { "03", "3", "3" }, { "04", "1", "2" },
+	{ "05", "1", "3" }, { "06", "2", "1" }, { "07", "3", "1" }, { "08", "2", "3" }, { "09", "3", "2" },
+	{ "10", "4", "2" }, { "11", "4", "6" }, { "12", "6", "4" }, { "13", "5", "6" }, { "14", "4", "4" },
+	{ "15", "5", "5" }, { "16", "6", "6" }, { "17", "4", "5" }, { "18", "5", "4" }, { "19", "6", "5" },
+	MP_20_26, MP_27_30, MP_31_68,
+	{ NULL, NULL, NULL }
+};
+static const struct twotone_block mp_cv_ext[] = {
+	{ "01", "1", "1" }, { "02", "2", "2" }, { "03", "1", "2" }, { "04", "4", "4" },
+	{ "05", "1", "4" }, { "06", "2", "1" }, { "07", "4", "1" }, { "08", "2", "4" }, { "09", "4", "2" },
+	{ "10", "4", "2" }, { "11", "3", "5" }, { "12", "5", "3" }, { "13", "3", "3" }, { "14", "3", "6" },
+	{ "15", "5", "5" }, { "16", "6", "6" }, { "17", "6", "3" }, { "18", "5", "6" }, { "19", "6", "5" },
+	MP_20_26, MP_27_30, MP_31_68,
+	{ NULL, NULL, NULL }
+};
+static const struct twotone_block mp_du_ext[] = {
+	{ "01", "1", "1" }, { "02", "2", "2" }, { "03", "1", "2" }, { "04", "1", "5" },
+	{ "05", "5", "5" }, { "06", "2", "1" }, { "07", "5", "1" }, { "08", "2", "5" }, { "09", "5", "2" },
+	{ "10", "4", "2" }, { "11", "3", "4" }, { "12", "4", "3" }, { "13", "3", "3" }, { "14", "4", "4" },
+	{ "15", "3", "6" }, { "16", "6", "6" }, { "17", "6", "3" }, { "18", "4", "6" }, { "19", "6", "4" },
+	MP_20_26, MP_27_30, MP_31_68,
+	{ NULL, NULL, NULL }
+};
+static const struct twotone_block mp_et_ext[] = {
+	{ "01", "1", "1" }, { "02", "2", "2" }, { "03", "1", "2" }, { "04", "2", "1" },
+	{ "05", "1", "6" }, { "06", "6", "6" }, { "07", "6", "1" }, { "08", "2", "6" }, { "09", "6", "2" },
+	{ "10", "4", "2" }, { "11", "3", "4" }, { "12", "4", "3" }, { "13", "3", "3" }, { "14", "4", "4" },
+	{ "15", "5", "5" }, { "16", "3", "5" }, { "17", "4", "5" }, { "18", "5", "4" }, { "19", "5", "3" },
+	MP_20_26, MP_27_30, MP_31_68,
+	{ NULL, NULL, NULL }
+};
+static const struct twotone_block mp_fs_ext[] = {
+	{ "01", "1", "1" }, { "02", "1", "3" }, { "03", "3", "3" }, { "04", "4", "4" },
+	{ "05", "3", "1" }, { "06", "1", "4" }, { "07", "4", "1" }, { "08", "3", "4" }, { "09", "4", "3" },
+	{ "10", "4", "2" }, { "11", "2", "5" }, { "12", "2", "2" }, { "13", "5", "2" }, { "14", "2", "6" },
+	{ "15", "5", "5" }, { "16", "6", "6" }, { "17", "6", "2" }, { "18", "5", "6" }, { "19", "6", "5" },
+	MP_20_26, MP_27_30, MP_31_68,
+	{ NULL, NULL, NULL }
+};
+static const struct twotone_block mp_gr_ext[] = {
+	{ "01", "1", "1" }, { "02", "1", "3" }, { "03", "3", "3" }, { "04", "3", "1" },
+	{ "05", "5", "5" }, { "06", "1", "5" }, { "07", "5", "1" }, { "08", "3", "5" }, { "09", "5", "3" },
+	{ "10", "4", "2" }, { "11", "2", "4" }, { "12", "2", "2" }, { "13", "4", "2" }, { "14", "4", "4" },
+	{ "15", "2", "6" }, { "16", "6", "6" }, { "17", "6", "2" }, { "18", "4", "6" }, { "19", "6", "4" },
+	MP_20_26, MP_27_30, MP_31_68,
+	{ NULL, NULL, NULL }
+};
+static const struct twotone_block mp_hq_ext[] = {
+	{ "01", "1", "1" }, { "02", "1", "3" }, { "03", "3", "3" }, { "04", "3", "1" },
+	{ "05", "1", "6" }, { "06", "6", "6" }, { "07", "6", "1" }, { "08", "3", "6" }, { "09", "6", "3" },
+	{ "10", "4", "2" }, { "11", "2", "4" }, { "12", "2", "2" }, { "13", "4", "2" }, { "14", "4", "4" },
+	{ "15", "5", "5" }, { "16", "2", "5" }, { "17", "4", "5" }, { "18", "5", "4" }, { "19", "5", "2" },
+	MP_20_26, MP_27_30, MP_31_68,
+	{ NULL, NULL, NULL }
+};
+static const struct twotone_block mp_jp_ext[] = {
+	{ "01", "1", "1" }, { "02", "1", "4" }, { "03", "4", "1" }, { "04", "4", "4" },
+	{ "05", "5", "5" }, { "06", "1", "5" }, { "07", "4", "5" }, { "08", "5", "4" }, { "09", "5", "1" },
+	{ "10", "4", "2" }, { "11", "2", "3" }, { "12", "2", "2" }, { "13", "3", "3" }, { "14", "3", "2" },
+	{ "15", "2", "6" }, { "16", "6", "6" }, { "17", "6", "2" }, { "18", "3", "6" }, { "19", "6", "3" },
+	MP_20_26, MP_27_30, MP_31_68,
+	{ NULL, NULL, NULL }
+};
+static const struct twotone_block mp_kn_ext[] = {
+	{ "01", "1", "1" }, { "02", "1", "4" }, { "03", "4", "1" }, { "04", "4", "4" },
+	{ "05", "1", "6" }, { "06", "6", "6" }, { "07", "6", "1" }, { "08", "4", "6" }, { "09", "6", "4" },
+	{ "10", "4", "2" }, { "11", "2", "3" }, { "12", "2", "2" }, { "13", "3", "3" }, { "14", "3", "2" },
+	{ "15", "5", "5" }, { "16", "2", "5" }, { "17", "5", "2" }, { "18", "3", "5" }, { "19", "5", "3" },
+	MP_20_26, MP_27_30, MP_31_68,
+	{ NULL, NULL, NULL }
+};
+static const struct twotone_block mp_lm_ext[] = {
+	{ "01", "1", "1" }, { "02", "1", "5" }, { "03", "5", "1" }, { "04", "1", "6" },
+	{ "05", "5", "5" }, { "06", "6", "6" }, { "07", "6", "1" }, { "08", "5", "6" }, { "09", "6", "5" },
+	{ "10", "4", "2" }, { "11", "2", "3" }, { "12", "2", "2" }, { "13", "3", "3" }, { "14", "4", "4" },
+	{ "15", "3", "2" }, { "16", "2", "4" }, { "17", "4", "2" }, { "18", "3", "4" }, { "19", "4", "3" },
+	MP_20_26, MP_27_30, MP_31_68,
 	{ NULL, NULL, NULL }
 };
 
@@ -187,8 +296,46 @@ const struct twotone_plan twotone_plans[] = {
 	{ "GENERAL", { P("4","2"), P("1","1"), P("2","2"), P("1","2"), P("4","4"), P("5","5"), P("2","1"), P("4","5"), P("5","4"), P("2","4") }, "Motorola TLE-79 Tbl 2 (General Encoding Plan; block A = 3/3)", general_ext, 0, 1 },
 	{ "MODGEN", { NA, P("1","1"), P("2","2"), P("3","3"), P("4","4"), P("5","5"), P("6","6"), NA, NA, NA }, "Motorola TLE-79 Tbl 2A (Modified General: encoders under 100 calls)", NULL, 0, 1 },
 	{ "GENALT", { NA, P("S953","1"), P("S953","2"), P("S979","2"), P("S953","4"), P("S953","5"), P("S979","1"), P("S979","5"), P("S979","4"), NA }, "Motorola TLE-79 Tbl 8 (General Alternate: tone A 953.7 or 979.9 Hz, 2nd digit = 3rd)", NULL, 0, 0 },
+	/* TLE-79 Tbl 9 (printed p.15) High Capacity Alternate Pager Code Type
+	 * Plan: an alternate pager of code type X ("B355"), tone A fixed per
+	 * first digit (S20, CQ, S22), tone B the third digit in the group of
+	 * plan X's block, the 2nd digit = 3rd */
+#define HCA "Motorola TLE-79 Tbl 9 (High Capacity Alternate of the code type: tone A 1500, 1550 or 1600 Hz, 2nd digit = 3rd)"
+	{ "B-ALT", { NA, P("S20","1"), P("S20","2"), P("S20","3"), P("CQ","2"), P("CQ","3"), P("CQ","1"), P("S22","1"), P("S22","3"), P("S22","2") }, HCA, NULL, 0, 0 },
+	{ "C-ALT", { NA, P("S20","1"), P("S20","2"), P("CQ","2"), P("S20","4"), P("CQ","4"), P("CQ","1"), P("S22","1"), P("S22","4"), P("S22","2") }, HCA, NULL, 0, 0 },
+	{ "D-ALT", { NA, P("S20","1"), P("S20","2"), P("CQ","2"), P("S20","5"), P("CQ","5"), P("CQ","1"), P("S22","1"), P("S22","5"), P("S22","2") }, HCA, NULL, 0, 0 },
+	{ "E-ALT", { NA, P("S20","1"), P("S20","2"), P("CQ","2"), P("CQ","1"), P("S20","6"), P("CQ","6"), P("S22","1"), P("S22","6"), P("S22","2") }, HCA, NULL, 0, 0 },
+	{ "F-ALT", { NA, P("S20","1"), P("S20","3"), P("CQ","3"), P("S20","4"), P("CQ","1"), P("CQ","4"), P("S22","1"), P("S22","4"), P("S22","3") }, HCA, NULL, 0, 0 },
+	{ "G-ALT", { NA, P("S20","1"), P("S20","3"), P("CQ","3"), P("CQ","1"), P("S20","5"), P("CQ","5"), P("S22","1"), P("S22","5"), P("S22","3") }, HCA, NULL, 0, 0 },
+	{ "H-ALT", { NA, P("S20","1"), P("S20","3"), P("CQ","3"), P("CQ","1"), P("S20","6"), P("CQ","6"), P("S22","1"), P("S22","6"), P("S22","3") }, HCA, NULL, 0, 0 },
+	{ "J-ALT", { NA, P("S20","1"), P("S20","4"), P("CQ","1"), P("CQ","4"), P("S20","5"), P("CQ","5"), P("S22","5"), P("S22","4"), P("S22","1") }, HCA, NULL, 0, 0 },
+	{ "K-ALT", { NA, P("S20","1"), P("S20","4"), P("CQ","1"), P("CQ","4"), P("S20","6"), P("CQ","6"), P("S22","1"), P("S22","6"), P("S22","4") }, HCA, NULL, 0, 0 },
+	{ "L-ALT", { NA, P("S20","1"), P("S20","5"), P("CQ","1"), P("S20","6"), P("CQ","5"), P("CQ","6"), P("S22","1"), P("S22","6"), P("S22","5") }, HCA, NULL, 0, 0 },
+	{ "M-ALT", { NA, P("S20","3"), P("S20","2"), P("CQ","3"), P("S20","4"), P("CQ","2"), P("CQ","4"), P("S22","2"), P("S22","4"), P("S22","3") }, HCA, NULL, 0, 0 },
+	{ "N-ALT", { NA, P("S20","3"), P("S20","2"), P("CQ","3"), P("CQ","2"), P("S20","5"), P("CQ","5"), P("S22","2"), P("S22","5"), P("S22","3") }, HCA, NULL, 0, 0 },
+	{ "P-ALT", { NA, P("S20","3"), P("S20","2"), P("CQ","3"), P("CQ","2"), P("S20","6"), P("CQ","6"), P("S22","2"), P("S22","6"), P("S22","3") }, HCA, NULL, 0, 0 },
+	{ "Q-ALT", { NA, P("S20","4"), P("S20","2"), P("CQ","2"), P("CQ","4"), P("S20","5"), P("CQ","5"), P("S22","5"), P("S22","4"), P("S22","2") }, HCA, NULL, 0, 0 },
+	{ "R-ALT", { NA, P("S20","4"), P("S20","2"), P("CQ","2"), P("CQ","4"), P("S20","6"), P("CQ","6"), P("S22","2"), P("S22","6"), P("S22","4") }, HCA, NULL, 0, 0 },
+	{ "S-ALT", { NA, P("S20","5"), P("S20","2"), P("CQ","2"), P("S20","6"), P("CQ","5"), P("CQ","6"), P("S22","2"), P("S22","6"), P("S22","5") }, HCA, NULL, 0, 0 },
+	{ "T-ALT", { NA, P("S20","4"), P("S20","3"), P("CQ","3"), P("CQ","4"), P("S20","5"), P("CQ","5"), P("S22","5"), P("S22","4"), P("S22","3") }, HCA, NULL, 0, 0 },
+	{ "U-ALT", { NA, P("S20","4"), P("S20","3"), P("CQ","3"), P("CQ","4"), P("S20","6"), P("CQ","6"), P("S22","3"), P("S22","6"), P("S22","4") }, HCA, NULL, 0, 0 },
+	{ "V-ALT", { NA, P("S20","5"), P("S20","3"), P("CQ","3"), P("S20","6"), P("CQ","5"), P("CQ","6"), P("S22","3"), P("S22","6"), P("S22","5") }, HCA, NULL, 0, 0 },
+	{ "W-ALT", { NA, P("S20","6"), P("S20","4"), P("CQ","6"), P("CQ","4"), P("S20","5"), P("S22","6"), P("CQ","5"), P("S22","4"), P("S22","5") }, HCA, NULL, 0, 0 },
+#undef HCA
 	{ "METRO", { NA, NA, NA, NA, NA, NA, NA, NA, NA, NA }, "Motorola TLE-79 Tbl 5 (Metro-Page, 4 digits)", metro_ext, 4, 1 },
-	{ "MET", { NA, NA, NA, NA, NA, NA, NA, NA, NA, NA }, "Motorola TLE-79 Tbl 14 column MET (4 digits; group 10)", met_ext, 4, 1 },
+	{ "MET", { NA, NA, NA, NA, NA, NA, NA, NA, NA, NA }, "Motorola TLE-79 Tbl 14 column MET (Metro-Page 1, 2 & S; 4 digits; group 10)", met_ext, 4, 1 },
+#define MP(x) "Motorola TLE-79 Tbl 14 column " x " (Metro-Page 1, 2 & S; 4 digits: prefixes 0x and 1x the two plans, 20-49, GE 60-68)"
+	{ "MP-BW", { NA, NA, NA, NA, NA, NA, NA, NA, NA, NA }, MP("B/W"), mp_bw_ext, 4, 1 },
+	{ "MP-CV", { NA, NA, NA, NA, NA, NA, NA, NA, NA, NA }, MP("C/V"), mp_cv_ext, 4, 1 },
+	{ "MP-DU", { NA, NA, NA, NA, NA, NA, NA, NA, NA, NA }, MP("D/U"), mp_du_ext, 4, 1 },
+	{ "MP-ET", { NA, NA, NA, NA, NA, NA, NA, NA, NA, NA }, MP("E/T"), mp_et_ext, 4, 1 },
+	{ "MP-FS", { NA, NA, NA, NA, NA, NA, NA, NA, NA, NA }, MP("F/S"), mp_fs_ext, 4, 1 },
+	{ "MP-GR", { NA, NA, NA, NA, NA, NA, NA, NA, NA, NA }, MP("G/R"), mp_gr_ext, 4, 1 },
+	{ "MP-HQ", { NA, NA, NA, NA, NA, NA, NA, NA, NA, NA }, MP("H/Q"), mp_hq_ext, 4, 1 },
+	{ "MP-JP", { NA, NA, NA, NA, NA, NA, NA, NA, NA, NA }, MP("J/P"), mp_jp_ext, 4, 1 },
+	{ "MP-KN", { NA, NA, NA, NA, NA, NA, NA, NA, NA, NA }, MP("K/N"), mp_kn_ext, 4, 1 },
+	{ "MP-LM", { NA, NA, NA, NA, NA, NA, NA, NA, NA, NA }, MP("L/M"), mp_lm_ext, 4, 1 },
+#undef MP
 	{ "PLECTRON", { NA, NA, NA, NA, NA, NA, NA, NA, NA, NA }, "GAI-Tronics IPE2500A pp. 29-30 (4 digits; an encoder's mapping, Plectron has no plan)", plectron_ext, 4, 0 },
 };
 const int twotone_num_plans = sizeof(twotone_plans) / sizeof(twotone_plans[0]);
@@ -202,6 +349,12 @@ static const struct twotone_group *group_find(const char *name)
 			return &twotone_groups[i];
 	}
 	return NULL;
+}
+
+/* a group of one tone (an alternate plan's fixed tone A) */
+static int group_fixed(const struct twotone_group *g)
+{
+	return g->tone[0] > 0.0 && g->tone[0] == g->tone[9];
 }
 
 const struct twotone_format *twotone_format_find(const char *name)
@@ -299,9 +452,9 @@ int twotone_call_tones(const struct twotone_plan *plan, const char *call, int di
 	g2 = group_find(gb);
 	if (!g1 || !g2)
 		return -1;
-	/* General Alternate: tone A fixed, the 2nd digit equals the 3rd
-	 * (TLE-79 Tbl 8) */
-	if (ga[0] == 'S' && x != y)
+	/* the alternate plans: tone A fixed, the 2nd digit equals the 3rd
+	 * (TLE-79 Tbls 8, 9) */
+	if (group_fixed(g1) && x != y)
 		return -1;
 	*a = g1->tone[x];
 	*b = g2->tone[y];
@@ -458,8 +611,8 @@ static int plans_of(double a, double b, char *text, size_t size, int *fam)
 			/* the diagonal stands for the same tone twice: only where
 			 * both tones are of the same group */
 			d = (g1 == g2 && g1->diagonal > 0.0 && fabs(a / g1->diagonal - 1.0) <= TWOTONE_ACCEPT);
-			if (d || (x >= 0 && ga[0] == 'S'))
-				x = y;	/* (General Alternate: tone A fixed, 2nd digit = 3rd) */
+			if (d || (x >= 0 && group_fixed(g1)))
+				x = y;	/* (the alternate plans: tone A fixed, 2nd digit = 3rd) */
 			else if (x < 0 || x > 9 || (g1 == g2 && x == y))
 				continue;
 			fam[family_of(plan->name)]++;
