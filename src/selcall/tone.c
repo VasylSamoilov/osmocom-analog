@@ -61,7 +61,9 @@
  * call. Measured 2026-12-09 on the 591 readings of every set on the real
  * recordings: a tone's move at most 0.36, all tones of a reading the same
  * way at most 0.04 (0.13 with the frequency averaged over a window's
- * length of steps); a slide through EEA's tones 0.88..1.72 in each */
+ * length of steps); a slide through EEA's tones 0.88..1.72 in each (before
+ * the averaging; with it a slide up through EEA and one through ZVEI-1's
+ * digits are still read without this rule: test_selcall_tone) */
 #define TONE_GLIDE		0.5
 /* RX: no tone for this long (or more) ends a sequence */
 #define TONE_END_MS(sys)	((sys)->tone_ms > 30.0 ? (sys)->tone_ms : 30.0)

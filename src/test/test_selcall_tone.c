@@ -203,27 +203,38 @@ int main(void)
 	}
 
 	/* no call from a slide through the set's tones (a real DTMF jamming
-	 * tape: 1230 to 915 Hz in 0.25 s, read as EEA '21ADB') */
+	 * tape: 1230 to 915 Hz in 0.25 s, read as EEA '21ADB'; the same slide
+	 * upward, and one through ZVEI-1's digits in 1 s, read as 'BDA12' and
+	 * '23456' without the glide rule) */
 	{
 		static float spl[TONE_RATE * 2];
+		static const struct { const char *set; double f0, f1, sec; } slide[3] = {
+			{ "eea", 1230.0, 915.0, 0.25 },
+			{ "eea", 915.0, 1230.0, 0.25 },
+			{ "zvei1", 1050.0, 2250.0, 1.0 },
+		};
 		tone_detector_t det;
-		double ph = 0.0;
-		int n = TONE_RATE / 2;
+		int t;
 
-		memset(spl, 0, sizeof(spl));
-		for (i = 0; i < (int)(0.250 * TONE_RATE); i++) {
-			spl[n++] = 0.5 * sin(ph);
-			ph += 2.0 * M_PI * (1230.0 - 315.0 * i / (0.250 * TONE_RATE)) / TONE_RATE;
-		}
-		n += TONE_RATE / 2;
-		num_got = 0;
-		tone_detector_init(&det, tone_system_find("eea"), report, NULL);
-		tone_detector_process(&det, spl, n);
-		tone_detector_exit(&det);
-		printf("a slide 1230..915 Hz in 0.25 s through eea: %s\n", num_got ? "READ" : "no call");
-		if (num_got) {
-			printf("    FAILED: read as '%s'\n", got[0]);
-			failed = 1;
+		for (t = 0; t < 3; t++) {
+			double ph = 0.0;
+			int n = TONE_RATE / 4;
+
+			memset(spl, 0, sizeof(spl));
+			for (i = 0; i < (int)(slide[t].sec * TONE_RATE); i++) {
+				spl[n++] = 0.5 * sin(ph);
+				ph += 2.0 * M_PI * (slide[t].f0 + (slide[t].f1 - slide[t].f0) * i / (slide[t].sec * TONE_RATE)) / TONE_RATE;
+			}
+			n += TONE_RATE / 4;
+			num_got = 0;
+			tone_detector_init(&det, tone_system_find(slide[t].set), report, NULL);
+			tone_detector_process(&det, spl, n);
+			tone_detector_exit(&det);
+			printf("a slide %.0f..%.0f Hz in %.2f s through %s: %s\n", slide[t].f0, slide[t].f1, slide[t].sec, slide[t].set, num_got ? "READ" : "no call");
+			if (num_got) {
+				printf("    FAILED: read as '%s'\n", got[0]);
+				failed = 1;
+			}
 		}
 	}
 

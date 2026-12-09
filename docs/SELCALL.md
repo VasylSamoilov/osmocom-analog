@@ -573,7 +573,8 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   Calls read of 40 (4 calls, 10 noise seeds), before / after, 10, 6, 3 dB:
   EIA 37/40, 33/40, 24/31; EIA-Tait 40/40, 40/40, 35/38; MODAT 16/40,
   3/38, 0/18; CCITT 40/40, 40/40, 20/37; VDEW 26/40, 5/39, 0/31; CCIR-2
-  3 dB 39/40; all other sets the same at every SNR, none at 0 dB. The
+  3 dB 39/40; all other sets the same at every SNR; at 0 dB none but
+  CCIRH 3/3 (frequency only, not averaged). The
   tolerances are unchanged (VDEW's and MODAT's 1 % are still the program's
   choice: their sources give none). The 116 readings of the 19 recordings,
   DTMF and two-tone unchanged (reported frequency errors differ by up to
@@ -659,7 +660,15 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   same way by 0.5 or more is dropped: it removed the '21ADB' (EEA,
   EEA-Tait) only (the 116 readings, DTMF, two-tone unchanged);
   test_selcall_tone: the slide read as '21ADB' before, no call now; the
-  6 dB results of every set unchanged. A NATEL '22222' on the
+  6 dB results of every set unchanged. (These moves were measured before
+  the frequency was averaged over a window's length of steps, below; with
+  it the tape's slide and the same slide made up are no longer read even
+  without this rule, nor the NATEL tone below without its rule; but the
+  slide upward (EEA 'BDA12') and one through ZVEI-1's digits in 1 s
+  ('23456') are, and this rule drops them: test_selcall_tone. Without the
+  same-tone rule the averaged detector still reads 11 readings of one tone
+  in pieces on the real recordings, e.g. EIA '00000', DZVEI '11111'.) A
+  NATEL '22222' on the
   EMT tape: it was a
   steady 707.3 Hz tone (the two-tone receiver's long tone of 2.66 s), NATEL
   digit 2 (697 Hz) +1.45 %, at the edge of the 1.5 % window: the
