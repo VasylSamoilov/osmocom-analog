@@ -69,6 +69,8 @@ static int add(float *spl, int n, double f1, double f2, double sec, double ferr)
 
 /* one page at an SNR (0..4 kHz band, against one tone at 0.5) and a
  * frequency error; returns 1 when it is read with its tones */
+static int follow;	/* a 1 kHz tone straight after the page (speech, an alert) */
+
 static int run(const struct twotone_format *fmt, const char *plan, const char *call, int strict, double snr_db, double ferr)
 {
 	static float spl[MAX_SAMPLES];
@@ -95,6 +97,8 @@ static int run(const struct twotone_format *fmt, const char *plan, const char *c
 		n = add(spl, n, t[1], 0.0, fmt->second, ferr);
 	} else
 		n = add(spl, n, t[0], 0.0, fmt->group, ferr);
+	if (follow)
+		n = add(spl, n, 1000.0, 0.0, 2.0, 0.0);
 	n += TONE_RATE;
 	for (i = 0; i < n; i++)
 		spl[i] += sigma * gauss();
@@ -102,7 +106,9 @@ static int run(const struct twotone_format *fmt, const char *plan, const char *c
 	num_got = 0;
 	twotone_rx_init(&rx, strict, report, NULL);
 	twotone_rx_process(&rx, spl, n);
-	ok = (num_got == 1 && got_n == num && got_pairs == fmt->pairs);
+	/* the page is the (first) report; with a tone after it, that tone can
+	 * be reported too (a long tone) */
+	ok = ((follow ? num_got >= 1 : num_got == 1) && got_n == num && got_pairs == fmt->pairs);
 	for (i = 0; ok && i < num; i++) {
 		/* a pair's tones come lowest first */
 		double want = t[i];
@@ -150,6 +156,24 @@ int main(void)
 			}
 		}
 	}
+
+	/* a 1 kHz tone straight after B (the voice of a tone and voice page):
+	 * the page is still the page (not B and that tone) */
+	follow = 1;
+	for (c = 0; c < (int)(sizeof(cases) / sizeof(cases[0])); c++) {
+		const struct twotone_format *fmt = twotone_format_find(cases[c].fmt);
+		double t[4];
+
+		if (twotone_tones(fmt, cases[c].plan, cases[c].call, t) != (fmt->pairs ? 4 : 2))
+			continue;	/* group calls: one long tone, nothing to keep apart */
+		for (strict = 0; strict < 2; strict++) {
+			if (!run(fmt, cases[c].plan, cases[c].call, strict, 20.0, 0.0)) {
+				printf("FAIL %s %s %s %s, a tone straight after it (%d reports)\n", cases[c].fmt, cases[c].plan, cases[c].call, strict ? "strict" : "any", num_got);
+				failed++;
+			}
+		}
+	}
+	follow = 0;
 
 	/* noise only (120 s): no page */
 	for (strict = 0; strict < 2; strict++) {

@@ -166,7 +166,9 @@ static int selcall_scan_or_loopback(selcall_t *selcall)
 			return 0;
 		}
 		if (selcall->tx_sys) {
-			sprintf(rufzeichen, "%0*u", selcall->tx_sys->digits, selcall->scan_from++);
+			/* maritime: the ship's code is 5 figures (the set reads from 4,
+			 * the additional information) */
+			sprintf(rufzeichen, "%0*u", selcall->m257 ? 5 : selcall->tx_sys->digits, selcall->scan_from++);
 			LOGP_CHAN(DSELCALL, LOGL_NOTICE, "Transmitting '%s' (%s).\n", rufzeichen, selcall->tx_sys->name);
 			dsp_setup_tones(selcall, rufzeichen);
 			return 1;
@@ -253,6 +255,27 @@ static int code_in(const char *code, const char * const *list, int n)
 	return 0;
 }
 
+/* a reading is one of the codes; 5/6-tone paging: the codes are capcodes as
+ * dialed, [p]xxxxx[e], the reading has no e for the first address (no X
+ * tone sent): a capcode ending in 1 matches it without that 1 */
+static int paging_code_in(selcall_t *selcall, const char *code, const char * const *list, int n)
+{
+	int i;
+
+	if (!selcall->paging)
+		return code_in(code, list, n);
+	for (i = 0; i < n; i++) {
+		size_t len = strlen(list[i]);
+
+		if (!strcasecmp(code, list[i]))
+			return 1;
+		if (len == (size_t)(6 + selcall->paging_preamble) && list[i][len - 1] == '1'
+		 && strlen(code) == len - 1 && !strncasecmp(code, list[i], len - 1))
+			return 1;
+	}
+	return 0;
+}
+
 /* the carrier while the squelch is open (the noise squelch): while it is
  * there, the timer waits; it runs from the carrier's end (TR BOS C 5.4.1:
  * the speaker off 30 s + 5 s after the carrier ends) */
@@ -279,7 +302,9 @@ void selcall_rx_audio(selcall_t *selcall, const sample_t *samples, int count)
 	if (!selcall->rx_callref)
 		return;
 	for (i = 0; i < count; i++) {
-		selcall->rx_audio[selcall->rx_audio_pos++] = samples[i];
+		/* no carrier (the noise squelch): silence, not the FM noise (it
+		 * came 10..15 times the speech's power); the timer runs on */
+		selcall->rx_audio[selcall->rx_audio_pos++] = (selcall->rx_sql_init && !selcall->rx_carrier) ? 0.0 : samples[i];
 		if (selcall->rx_audio_pos == 160) {
 			call_up_audio(selcall->rx_callref, selcall->rx_audio, 160);
 			selcall->rx_audio_pos = 0;
@@ -410,9 +435,11 @@ void selcall_tx_done(selcall_t *selcall)
  * reply) */
 static void m257_reading(selcall_t *selcall, const char *code, double freq_err)
 {
-	/* the code twice: 500 + 900 +-100 ms; the information 350 +-30 ms
-	 * after the code (and the code's repetition 350 ms after it) */
-	int after_code = selcall->m257_code[0] && selcall->rx_time - selcall->m257_code_time < (long)(1.5 * TONE_RATE);
+	/* the code twice: from the end of one reading to the end of the next
+	 * 900 +-100 ms and 5 x (100 +-10) ms, up to 1.55 s; the information
+	 * 350 +-30 ms after the code (and the code's repetition 350 ms after
+	 * it). 2 s: the same ship is called again only after 5 s (1.1.11). */
+	int after_code = selcall->m257_code[0] && selcall->rx_time - selcall->m257_code_time < (long)(2.0 * TONE_RATE);
 
 	if (strlen(code) == 5) {
 		if (after_code && !strcmp(code, selcall->m257_code))
@@ -491,9 +518,9 @@ void selcall_rx_reading(void *priv, const struct tone_system *sys, const char *c
 	/* the called radio: only the reading of its own set (-Y), or of ZVEI-1
 	 * (BOS) without one: in another set the same tones are another code */
 	if (selcall->squelch.num_address && sys == (selcall->rx_sys ? selcall->rx_sys : tone_system_find("zvei1"))) {
-		if (code_in(code, selcall->squelch.close, selcall->squelch.num_close))
+		if (paging_code_in(selcall, code, selcall->squelch.close, selcall->squelch.num_close))
 			squelch_close(selcall, "close call");
-		else if (code_in(code, selcall->squelch.address, selcall->squelch.num_address))
+		else if (paging_code_in(selcall, code, selcall->squelch.address, selcall->squelch.num_address))
 			squelch_open(selcall, code);
 	}
 }

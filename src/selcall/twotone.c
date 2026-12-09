@@ -415,10 +415,11 @@ static void page_end(twotone_rx_t *rx)
 		 * no table read and other lengths, e.g. B 2 s), or short ones that
 		 * are a table's call in a format's timing (alert beeps after a
 		 * page are short tone pairs too) */
-		/* (and on real recordings siren steps of 0.16..0.18 s, drifting
-		 * tones with B 1.0 and 1.26 s; real pages' B 2..3 s; the shortest
-		 * formats' tones 0.2 and 0.25 s read 0.22..0.28 s) */
-		if (!rx->strict || (rx->pg_len[0] >= 0.75 && rx->pg_len[1] >= 1.5) || (nf && np && rx->pg_len[0] >= 0.2 && rx->pg_len[1] >= 0.2))
+		/* (and on real recordings siren steps, each pair with a 0.16 s
+		 * tone, drifting tones with B 1.0 and 1.26 s; real pages' B
+		 * 2..3 s; the shortest formats' tones 0.2 and 0.25 s read 0.22..0.28 s,
+		 * less when another tone follows at once) */
+		if (!rx->strict || (rx->pg_len[0] >= 0.75 && rx->pg_len[1] >= 1.5) || (nf && np && rx->pg_len[0] >= 0.18 && rx->pg_len[1] >= 0.18))
 			rx->report(rx->priv, text, 0, rx->pg_f1, 2);
 	} else if (rx->pg_n == 2 && rx->pg_f2[0] > 0.0 && rx->pg_f2[1] > 0.0) {
 		const struct twotone_group *s;
@@ -441,7 +442,9 @@ static void page_end(twotone_rx_t *rx)
 			if (a >= 0 && b >= 0 && c >= 0 && d >= 0) {
 				size_t len = strlen(text);
 
-				snprintf(text + len, sizeof(text) - len, ": series %s call %c%c%c%c", s->name, digits[a], digits[b], digits[c], digits[d]);
+				/* a pair's two tones sound at once: their order is
+				 * not heard (call 90AB and 09AB are the same) */
+				snprintf(text + len, sizeof(text) - len, ": series %s, tones %c+%c, %c+%c", s->name, digits[a], digits[b], digits[c], digits[d]);
 				ns++;
 			}
 		}
@@ -485,14 +488,23 @@ static void page_end(twotone_rx_t *rx)
 	rx->pg_n = 0;
 }
 
-/* Two tones held and a third comes: when the first is far shorter than the
- * second (under 0.35 of it; the formats' A/B ratio is at least 0.5), it
- * was a blip before the page (real tape: 0.24 s, then A 1 s, B 3 s); the
- * second is the page's A. */
+/* Two tones held and a third comes: when the two fit no format's timing
+ * and the first is far shorter than the second (under 0.35 of it), it was
+ * a blip before the page (real tape: 0.24 s, then A 1 s, B 3 s); the
+ * second is the page's A. Two that fit a format are the page, whatever
+ * follows (A 1 s, B 3 s, then speech: 0.33). */
 static int drop_blip(twotone_rx_t *rx)
 {
+	int i;
+
 	if (rx->pg_len[0] >= 0.35 * rx->pg_len[1])
 		return 0;
+	for (i = 0; i < twotone_num_formats; i++) {
+		const struct twotone_format *f = &twotone_formats[i];
+
+		if (f->pairs == (rx->pg_f2[0] > 0.0) && fabs(rx->pg_len[0] / f->first - 1.0) <= 0.25 && fabs(rx->pg_len[1] / f->second - 1.0) <= 0.25)
+			return 0;
+	}
 	rx->pg_f1[0] = rx->pg_f1[1];
 	rx->pg_f2[0] = rx->pg_f2[1];
 	rx->pg_len[0] = rx->pg_len[1];

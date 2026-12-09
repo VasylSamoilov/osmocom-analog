@@ -67,7 +67,12 @@ SINAD), between the audio edge and the channel filter's flat part. Audio
 input carries no carrier information: there the timer runs from the
 call. Tested (IQ, 3 s timer): a 0.5 s break does not close, the squelch
 closes 3.0 s after the carrier ends, with the end as no signal or as
-noise at 20 and 6 dB CNR.
+noise at 20 and 6 dB CNR. While there is no carrier the listener gets
+silence, not the FM noise (it came at 10..15 times the speech's power;
+the timer runs on). Checked with a gdb dprintf on the frames going to
+the call (call_up_audio): 2 s of the 1 kHz after a DTMF ID at its level,
+then silence after about 0.3 s (the noise squelch's closing) until the
+timer closes.
 
 ## Maritime (ITU-R M.257-3)
 
@@ -91,7 +96,11 @@ The all ships call is too fast for the digit detector: over a 200 ms
 window (one turn of the eleven tones) they hold nearly all the energy,
 each about an eleventh (src/selcall/m257.c). It is reported after 2 s
 (sec. 8: a ship tells it by "the multiple actuation" of its decoder) and
-its length at its end. The called ship (`--address`) opens on its code.
+its length at its end. The called ship (`--address`) opens on its code
+(tested: '12133' opens it, another code not). A code read again within
+2 s is its repetition (M.257 allows up to 1.55 s: 900 +-100 ms and five
+110 ms tones; the same ship is called again only after 5 s). `-S` scans
+5-figure codes.
 
 ## 5/6-tone paging
 
@@ -107,7 +116,11 @@ EEA 1055 Hz 40 ms). A call is dialed as Zetron's capcode: [p]xxxxx[e], e
     selcall -k 101 -Y eia-paging --preamble 2197562
 
 The receiver reads it as [p]xxxxx and '2' when the X tone followed
-(R2001D's example '2-19756', second address: '2197562'); the preamble
+(R2001D's example '2-19756', second address: '2197562'). `--address` takes
+the capcode as dialed; one ending in 1 (first address) matches the reading
+without it. Tested by dialing, TX to IQ and RX: `--address 197561` opens
+on a first-address page, `197562` only on the second, `2197562` with
+`--preamble`. The preamble
 digit 690 +-24 ms (R2001D) and the X tone by their own lengths. Without
 `-Y` the sets read the address as an ordinary call (the X tone as a 6th
 symbol where it is as long as the digits).
@@ -171,7 +184,7 @@ calls; over 1.2 s) and 1750 Hz tone bursts (repeater access, IARU Region
 Without `-Y` it runs beside the tone sets and reports: a page of A at
 least 0.75 s and B at least 1.5 s (real pages use tones of no table read,
 and B 2..3 s), a shorter page only when it is a call of a plan or of
-Plectron's tones in a format's timing with both tones at least 0.2 s (the
+Plectron's tones in a format's timing with both tones at least 0.18 s (the
 alert beeps after a page, siren steps of 0.16..0.18 s and drifting tones
 are tone pairs too), a long tone of the tables of at least 2.5 s (group
 calls 3..8 s; Morse and courtesy tones of 1.4..2.1 s often fall within
@@ -305,6 +318,15 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
 
 ## Tests (2026-12-09)
 
+- Dialing: each form above typed into the console and dialed, sent to an
+  IQ file, received from it: m257 '*' (all ships 5.2 s), '12133' (code,
+  repetition), '121330016' (and channel 16); qc2 '542' (B542); ge99 '123'
+  (GE123); qc1 '1234' and series Z '90AB' (tones 0+9, A+B: a pair's two
+  tones sound at once, their order is not heard); dtmf '*#ABCD';
+  eia-paging '2197562' (--preamble), '19756'; ccir-paging '197561'
+  (read '19756'); ccir1 '12345'; ccir1 --digits 3 '103'. m257 -S 12133
+  12134: both sent and read.
+
 - Every set: calls with all its tones, repeats and neighbouring tones,
   encoder to decoder, at 0.5 % frequency error: all decoded at 20 dB SNR
   (0-4 kHz band); at 3 dB all but EIA (33 ms) and MODAT (40 ms), which
@@ -368,7 +390,9 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   GE, M, W, T, Y, MT, REACH with a group call, Quick Call I series A, Z
   with a group call), +-0.1 % frequency error, at 20, 10, 6 and 3 dB SNR,
   in both receiver modes: all read with their tones, but Reach fast
-  (0.2 s tones) without `-Y` at 3 dB (they read under 0.2 s). No page from 120 s
+  (0.2 s tones) without `-Y` at 3 dB (they read under 0.18 s). Every page
+  with a 1 kHz tone straight after B (speech, an alert): the page read
+  first, in both modes. No page from 120 s
   of noise. Internal loopback of every format: read with its plan's call
   and its format. The 19 real recordings above (5-tone, BOS, dispatch
   speech): no two-tone report without `-Y` (before the strict mode: a
@@ -388,7 +412,10 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   1, 2363.0 Hz Plectron). One system (Herkimer NY, 14 pages) uses tones of
   no table read (603.3, 648.0, 916.1 Hz ...): read by frequency. A 0.24 s
   blip before a page took tone A's place (B came out as a long tone):
-  fixed, the shorter first tone (under 0.35 of the second) is dropped.
+  fixed: when a third tone comes, a first tone under 0.35 of the second
+  is dropped if the two fit no format's timing (A 1 s and B 3 s, 0.33,
+  do: the first version of this fix dropped A when speech followed B at
+  once, and the pager stayed shut; caught by a review, now in the test).
   Without `-Y`: every page with both tones whole is kept, the alert beeps
   after them dropped; a page whose A the recording cut to 0.48 s
   (Corcoran CA) is reported only with a two-tone `-Y`; a B whose A the
