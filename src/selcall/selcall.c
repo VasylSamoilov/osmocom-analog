@@ -586,6 +586,8 @@ void selcall_rx_twotone(void *priv, const char *text, int pairs, const double *t
 #define SELCALL_DTMF_GAP_ANY	0.5
 #define SELCALL_DTMF_MIN_ANY	3
 
+double selcall_dtmf_min_ms = 0.0;
+
 static double dtmf_reset(selcall_t *selcall)
 {
 	return selcall->dtmf ? SELCALL_DTMF_RESET : SELCALL_DTMF_GAP_ANY;

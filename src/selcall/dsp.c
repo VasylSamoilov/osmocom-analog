@@ -75,6 +75,18 @@ int dsp_init_sender(selcall_t *selcall, int samplerate, double max_deviation, do
 			goto error;
 		}
 		selcall->rx_dtmf_init = 1;
+		/* twist up to 10 dB either way (ITU-T Q.24 Annex A Table A-1: the
+		 * widest administration's figure, Australian 10 dB; libdtmf's 8):
+		 * radio paths tilt the tones (real encoder clips: the high tone
+		 * 7.7..9.2 dB under the low one) */
+		selcall->rx_dtmf.forward_twist = pow(10.0, 10.0 / 20.0);
+		selcall->rx_dtmf.reverse_twist = pow(10.0, 10.0 / 20.0);
+		/* --dtmf-min (with -Y dtmf): fast encoders' 20..30 ms digits; the
+		 * measurement starts at 0.6 of it, as libdtmf's 15 of 25 ms */
+		if (selcall->dtmf && selcall_dtmf_min_ms > 0.0) {
+			selcall->rx_dtmf.time_detect = (int)(selcall_dtmf_min_ms * TONE_RATE / 1000.0);
+			selcall->rx_dtmf.time_meas = (int)(0.6 * selcall_dtmf_min_ms * TONE_RATE / 1000.0);
+		}
 	}
 	/* two-tone paging: without -Y with the tone sets, with a two-tone
 	 * format alone */
