@@ -1,4 +1,5 @@
 #include "../libmobile/sender.h"
+#include "../libfmsql/fmsql.h"
 #include "tone.h"
 #include "bos.h"
 
@@ -92,6 +93,9 @@ typedef struct selcall {
 	long			rx_open_left;		/* auto reset timer (8 kHz samples) */
 	sample_t		rx_audio[160];		/* received audio toward the listener */
 	int			rx_audio_pos;
+	fmsql_t			rx_sql;			/* carrier: the FM noise squelch (SDR input only) */
+	int			rx_sql_init;
+	int			rx_carrier;		/* the carrier is there (the timer waits) */
 } selcall_t;
 
 void bos_list_channels(void);
@@ -102,6 +106,7 @@ int selcall_init(void);
 void selcall_exit(void);
 int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum bos_plan plan, enum selcall_funktion funktion, double f1, double f2, uint32_t scan_from, uint32_t scan_to, int scan_single, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, const struct tone_system *tx_sys, const struct tone_system *rx_sys, const struct selcall_squelch *squelch);
 void selcall_rx_audio(selcall_t *selcall, const sample_t *samples, int count);
+void selcall_rx_carrier(selcall_t *selcall, int carrier, double sinad_db);
 void selcall_rx_reading(void *priv, const struct tone_system *sys, const char *code, double freq_err);
 void selcall_rx_bos(void *priv, const char *call, const char *what, double f1, double f2);
 void selcall_rx_flush(selcall_t *selcall, int all);

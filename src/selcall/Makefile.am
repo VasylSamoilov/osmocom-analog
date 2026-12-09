@@ -31,6 +31,8 @@ selcall_LDADD = \
 	$(top_builddir)/src/liblogging/liblogging.a \
 	$(top_builddir)/src/libecho/libecho.a \
 	$(top_builddir)/src/libgoertzel/libgoertzel.a \
+	$(top_builddir)/src/libfmsql/libfmsql.a \
+	$(top_builddir)/src/libsettings/libsettings.a \
 	$(LIBOSMOCORE_LIBS) \
 	$(LIBOSMOCC_LIBS) \
 	-lm

@@ -51,8 +51,17 @@ makes one special tone the reset for all sets, so none is assumed.
 
 The code is read in the set of `-Y` only (without `-Y` as ZVEI-1, BOS):
 in another set the same tones are another code. Listen only: the program
-does not transmit while open. Not yet: closing when the carrier ends
-(TR BOS: 30 s + 5 s after it; needs the SDR's signal level).
+does not transmit while open.
+
+With an SDR (or an IQ file) the timer waits while the carrier is there
+and runs from its end (TR BOS C 5.4.1: the speaker off 30 s + 5 s after
+the carrier ends, breaks under 1 s not counted): the carrier is the FM
+noise squelch of libfmsql (TIA-603-E: opens at 10 dB, closes below 7 dB
+SINAD), between the audio edge and the channel filter's flat part. Audio
+input carries no carrier information: there the timer runs from the
+call. Tested (IQ, 3 s timer): a 0.5 s break does not close, the squelch
+closes 3.0 s after the carrier ends, with the end as no signal or as
+noise at 20 and 6 dB CNR.
 
 ## BOS (German 5-Ton-Folge)
 
