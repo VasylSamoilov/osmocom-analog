@@ -263,6 +263,12 @@ length it fits (25 %, as the pages) and the plans' calls of its tone:
 
     Received long tone 746.8 Hz 8.08 s (group call: qc2, qc2-tone, ge99): B255, C255, D255, E255, M255, N255 and 9 more.
 
+Speech right after the long tone is no tone B: a tone of 1.2 s or more and
+one shorter than any format's B (under 0.2 s, Reach fast's B) that
+together fit no format's timing are the long tone alone (through IQ,
+audio right after a 3 s group call read as 0.16 s of 350 Hz and made it
+a page of no plan's call).
+
 A pager (`--address`) opens on its group call only when the tone is as
 long as the format's group call (25 %): the group's tone is the other
 pagers' tone B (TLE-79: "only pagers with the same Tone B filter are
@@ -783,6 +789,16 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   is dropped if the two fit no format's timing (A 1 s and B 3 s, 0.33,
   do: the first version of this fix dropped A when speech followed B at
   once, and the pager stayed shut; caught by a review, now in the test).
+  Speech after a group call (2026-12-10): a dialed NEC L REACH 044 (3 s)
+  through IQ, the sender's call audio right after it (osmocom's test
+  music without `-c`), read as 2437 Hz 3.08 s + 350.6 Hz 0.16 s, no plan's
+  call, with and without `-Y`; now the group call REACH044 in both. A
+  first rule (second tone under 0.35 of the first) also changed pages on
+  three real tapes (1.4 s + 0.34..0.6 s pairs, a 3 s tone + 0.3 s at a
+  clip's end); with the 0.2 s rule all 148 recordings read as before
+  (two-tone counts with and without `-Y`, 5-tone, DTMF).
+  test_selcall_twotone: three group calls with 0.16 s of 350 Hz after
+  them, strict and not (all six failed before).
   Without `-Y`: every page with both tones whole is kept, the alert beeps
   after them dropped; a page whose A the recording cut to 0.48 s
   (Corcoran CA) is reported only with a two-tone `-Y`; a B whose A the

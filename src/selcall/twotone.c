@@ -801,6 +801,32 @@ static void group_calls_of(double f, double len, int kind, char *text, size_t si
 		snprintf(text + l, size - l, " and %d more", more);
 }
 
+/* the two tones held fit a format's timing (each within +-25 %) */
+static int fits_format(twotone_rx_t *rx)
+{
+	int i;
+
+	for (i = 0; i < twotone_num_formats; i++) {
+		const struct twotone_format *f = &twotone_formats[i];
+
+		if (format_kind(f) == (rx->sub ? 2 : (rx->pg_f2[0] > 0.0)) && fabs(rx->pg_len[0] / f->first - 1.0) <= 0.25 && fabs(rx->pg_len[1] / f->second - 1.0) <= 0.25)
+			return 1;
+	}
+	return 0;
+}
+
+/* Two tones that fit no format's timing, a long tone (1.2 s or more) and
+ * one shorter than any format's B (Reach fast's 0.2 s, read 0.22..0.28 s
+ * on real tapes): the second is speech right after a group call's tone
+ * (IQ: a 3.08 s group call, then audio read as 0.16 s of 350 Hz), the
+ * long tone is reported alone. */
+static void drop_tail(twotone_rx_t *rx)
+{
+	if (rx->pg_len[0] < 1.2 || rx->pg_len[1] >= 0.2 || fits_format(rx))
+		return;
+	rx->pg_n = 1;
+}
+
 /* A page ended. Strict (no two-tone format chosen, beside the other sets):
  * only a call of a plan in a format's timing, a long tone of the tables, a
  * Quick Call I call; else every page by its tones (Plectron, custom). */
@@ -809,6 +835,8 @@ static void page_end(twotone_rx_t *rx)
 	char text[512];
 	double tone[4];
 
+	if (rx->pg_n == 2)
+		drop_tail(rx);
 	if (rx->pg_n == 2 && rx->pg_f2[0] == 0.0 && rx->pg_f2[1] == 0.0) {
 		int nf_fam[3], np_fam[3], family;
 
@@ -912,16 +940,8 @@ static void page_end(twotone_rx_t *rx)
  * follows (A 1 s, B 3 s, then speech: 0.33). */
 static int drop_blip(twotone_rx_t *rx)
 {
-	int i;
-
-	if (rx->pg_len[0] >= 0.35 * rx->pg_len[1])
+	if (rx->pg_len[0] >= 0.35 * rx->pg_len[1] || fits_format(rx))
 		return 0;
-	for (i = 0; i < twotone_num_formats; i++) {
-		const struct twotone_format *f = &twotone_formats[i];
-
-		if (format_kind(f) == (rx->sub ? 2 : (rx->pg_f2[0] > 0.0)) && fabs(rx->pg_len[0] / f->first - 1.0) <= 0.25 && fabs(rx->pg_len[1] / f->second - 1.0) <= 0.25)
-			return 0;
-	}
 	rx->pg_f1[0] = rx->pg_f1[1];
 	rx->pg_f2[0] = rx->pg_f2[1];
 	rx->pg_len[0] = rx->pg_len[1];

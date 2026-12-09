@@ -81,6 +81,7 @@ static int add(float *spl, int n, double f1, double f2, double sec, double ferr)
 /* one page at an SNR (0..4 kHz band, against one tone at 0.5) and a
  * frequency error; returns 1 when it is read with its tones */
 static int follow;	/* a 1 kHz tone straight after the page (speech, an alert) */
+static double follow_f = 1000.0, follow_sec = 2.0;	/* that tone */
 static int diagonal = TWOTONE_DIAGONAL_PLAN;	/* the same tone twice */
 static double voice = 1.0;	/* subaudible: the voice over the page (0 = none) */
 
@@ -111,7 +112,7 @@ static int run(const struct twotone_format *fmt, const char *plan, const char *c
 	} else
 		n = add(spl, n, t[0], 0.0, fmt->group, ferr);
 	if (follow)
-		n = add(spl, n, 1000.0, 0.0, 2.0, 0.0);
+		n = add(spl, n, follow_f, 0.0, follow_sec, 0.0);
 	n += TONE_RATE;
 	/* subaudible: the tones at +-1 kHz deviation under voice at +-4 kHz
 	 * (TLE-79 Fig. 2): the tones at a quarter, the voice 300..3000 Hz (200
@@ -212,6 +213,30 @@ int main(void)
 			}
 		}
 	}
+
+	/* speech straight after a group call's tone (read as 0.16 s of 350 Hz
+	 * through IQ): the group call alone, not a page of the long tone and
+	 * that blip */
+	follow_f = 350.0;
+	follow_sec = 0.16;
+	{
+		static const struct {
+			const char *fmt, *plan, *call;
+		} gt[] = {
+			{ "reach-slow", "REACH", "044" }, { "qc2", "METRO", "1244" }, { "qc2", "GENERAL", "277" },
+		};
+
+		for (c = 0; c < (int)(sizeof(gt) / sizeof(gt[0])); c++) {
+			for (strict = 0; strict < 2; strict++) {
+				if (!run(twotone_format_find(gt[c].fmt), gt[c].plan, gt[c].call, strict, 20.0, 0.0)) {
+					printf("FAIL %s %s %s %s, 0.16 s of speech after the group call (%d reports)\n", gt[c].fmt, gt[c].plan, gt[c].call, strict ? "strict" : "any", num_got);
+					failed++;
+				}
+			}
+		}
+	}
+	follow_f = 1000.0;
+	follow_sec = 2.0;
 	follow = 0;
 
 	/* the same tone twice: the group call (one long tone B) or the
