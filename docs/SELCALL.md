@@ -127,8 +127,14 @@ apart (Annex 1 1.1.10, Fig. 1); or the code and 4 figures of additional
 information, the coast station or 00 and the VHF channel to reply on
 (2.1, 2.2), sent code, 350 ms, information, 350 ms, code, 350 ms,
 information (2.4, Fig. 2); or `*`, the all ships call: the eleven tones
-in turn, 17 ms each, 5.2 s (3, Fig. 3). Tones of Table 1 (CCIR's), 100 ms,
-1 s after keying (Fig. 1).
+in turn, 17 ms each, 5.2 s (3, Fig. 3). Tones of Table 1 (CCIR's), 1 s
+after keying (Fig. 1); each pulse of a code or information 100 ms and 3 ms
+apart, both between the half amplitude points (1.1.6, 1.1.7), rising and
+decaying in 1.5 ms from 10 to 90 % (1.1.8; a raised cosine of 2.54 ms): a
+code is 512 ms (Fig. 1 shows 500 ms, five pulses of 100 ms), the intervals
+from half amplitude to half amplitude. The all ships call's pulses are
+not shaped (sec. 3 asks 1.1.3..1.1.5 and 1.1.9 of it only, at most 1 ms
+between them).
 
     selcall -k 101 -Y m257 121330016
 
@@ -670,7 +676,13 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   0 dB; nothing from a CCIR call twice or 120 s of noise. `-Y m257` on the
   real recordings (off-air ZVEI, CCIR clips, two fire tapes, the DTMF
   jamming tape, a 1988 repeater tape, ~1.5 h): no all ships call; the
-  CCIR clip's '91672' as a code with its repetitions.
+  CCIR clip's '91672' as a code with its repetitions. Pulse shaping
+  (2026-12-09), measured on the TX IQ of '12133' and '121330016' (FM
+  discriminator, its envelope): every pulse 100.00 ms between the half
+  amplitude points, 3.00 ms apart, rise and decay 1.50 ms (10..90 %), the
+  intervals 900.00 and 350.00 ms (before: the tones followed each other, a
+  code one block of 500 ms); RX of that IQ: code, repetition, VHF channel
+  16; internal loopback the same; '*' 5.2 s read as before.
 - 5/6-tone paging (test_selcall_tone): every framing with and without
   the preamble and the X tone, an address with a repeat ('19956'), at 20
   and 6 dB: all read; internal loopback of each read as '197562' and
@@ -830,8 +842,7 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
 - The one real Ericsson recording (Wikimedia Commons, "repeater opening")
   also holds 3380, 3600 and 3820 Hz tones that are in no document read;
   its CCIR reading cannot be checked against it.
-- Not yet done: REACH 5/6-tone (Midian only). Maritime: no real recording; M.257's 3 +-2 ms between
-  pulses and 1.5 ms rise are not shaped (the tones follow each other). 5/6-tone paging: no real
+- Not yet done: REACH 5/6-tone (Midian only). Maritime: no real recording. 5/6-tone paging: no real
   recording.
 - Two-tone: no real Quick Call I, Reach or 1750 Hz burst recording found
   yet; gaps over 0.6 s between A and B (Zetron's custom two-tone allows
