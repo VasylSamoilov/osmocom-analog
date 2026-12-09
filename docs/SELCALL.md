@@ -155,7 +155,22 @@ The receiver reads it as [p]xxxxx and '2' when the X tone followed
 the capcode as dialed; one ending in 1 (first address) matches the reading
 without it. Tested by dialing, TX to IQ and RX: `--address 197561` opens
 on a first-address page, `197562` only on the second, `2197562` with
-`--preamble`. The preamble
+`--preamble`.
+
+`--dual-address` is Zetron's "Dual addressing" (15P p.7-5: "sends single
+address tones for even numbered pager entries and sends the extra dual
+address tone for odd numbered pager entries. The actual address sent is
+always even, however. With this option all of the user's pagers are
+required to be even numbered"): a call is the number alone, [p]xxxxx; an
+even one is sent as it is, an odd one as the even pager's address below it
+(this program's reading of "always even": the odd entry is the even
+pager's second address) and the X tone. The receiver then reports an even
+address with the X tone as the odd number, and `--address` takes the
+number as dialed:
+
+    selcall -k 101 -Y eia-paging --dual-address 19757     (19756 and X)
+
+The preamble
 digit 690 +-24 ms (R2001D) and the X tone by their own lengths. Without
 `-Y` the sets read the address as an ordinary call (the X tone as a 6th
 symbol where it is as long as the digits).
@@ -623,6 +638,13 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   0533 (8.08 s of 651.9 Hz); each opens `--address` of its code. Report
   counts of all two-tone recordings and the 19 recordings' 116 readings
   unchanged.
+- Dual addressing (test_selcall_tone): numbers and pages map both ways
+  (12345 -> 12344 + X, 19759 -> 19758 + X, 219757 -> 2 19756 + X, even
+  ones unchanged; an odd address with X is no dual page and stays as
+  read). Dialed, sent to IQ, received: eia-paging '19757' read '19757' and
+  opens `--address 19757`, '19756' does not; ccir-paging `--preamble`
+  '219757' opens `--address 219757`; the same page without
+  `--dual-address` reads '2197562'.
 - PTT-ID: dialed on the console, talked 2..7 s, hung up ('h'), sent to IQ,
   received: ccir1 '12345' with `--ani 67890 --ani-at both`: '12345',
   '67890', '67890'; modat '1234567' with `--ani 6988103`: both read;
@@ -650,8 +672,7 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   its CCIR reading cannot be checked against it.
 - Not yet done: REACH 5/6-tone (Midian only). Maritime: no real recording; M.257's 3 +-2 ms between
   pulses and 1.5 ms rise are not shaped (the tones follow each other). 5/6-tone paging: no real
-  recording; Zetron's "dual addressing" (odd pager numbers sent as the
-  even one plus X) is left to the dialer.
+  recording.
 - Two-tone: no real Quick Call I, Reach or 1750 Hz burst recording found
   yet; gaps over 0.6 s between A and B (Zetron's custom two-tone allows
   up to 10 s) split a page. Not done:
