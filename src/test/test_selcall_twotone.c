@@ -58,6 +58,13 @@ static double gauss(void)
 	return sqrt(-2.0 * log(u1)) * cos(2.0 * M_PI * u2);
 }
 
+/* deterministic uniform 0..1 */
+static double uniform(void)
+{
+	rng = rng * 6364136223846793005UL + 1442695040888963407UL;
+	return ((rng >> 11) + 0.5) / 9007199254740992.0;
+}
+
 static int add(float *spl, int n, double f1, double f2, double sec, double ferr)
 {
 	static double ph1, ph2;
@@ -115,8 +122,8 @@ static int run(const struct twotone_format *fmt, const char *plan, const char *c
 		int v;
 
 		for (v = 0; v < 200; v++) {
-			vf[v] = 300.0 + 2700.0 * (0.5 + 0.5 * tanh(gauss()));
-			vp[v] = 2.0 * M_PI * (0.5 + 0.5 * tanh(gauss()));
+			vf[v] = 300.0 + 2700.0 * uniform();
+			vp[v] = 2.0 * M_PI * uniform();
 		}
 		for (i = 0; i < n; i++) {
 			double s = 0.0;
@@ -382,6 +389,22 @@ int main(void)
 				}
 			}
 		}
+		/* the subaudible format sends subaudible calls only, the others
+		 * none */
+		{
+			static const char *mix[][3] = {
+				{ "qc2", "Z", "123" }, { "qc2", "MP-DU", "7613" }, { "qc2-tone", "AZ", "404" },
+				{ "subaudible", "B", "542" }, { "subaudible", "MP-DU", "0579" }, { "subaudible", "REACH", "044" },
+			};
+			double t[4];
+
+			for (c = 0; c < (int)(sizeof(mix) / sizeof(mix[0])); c++) {
+				if (twotone_tones(twotone_format_find(mix[c][0]), mix[c][1], mix[c][2], TWOTONE_DIAGONAL_PLAN, t) >= 0) {
+					printf("FAIL %s %s %s: a call of the other band\n", mix[c][0], mix[c][1], mix[c][2]);
+					bad++;
+				}
+			}
+		}
 		/* voice and noise alone, 3 x 40 s: no page */
 		{
 			static float spl[MAX_SAMPLES];
@@ -394,8 +417,8 @@ int main(void)
 			twotone_rx_set_subaudible(&rx);
 			for (k = 0; k < 3; k++) {
 				for (v = 0; v < 200; v++) {
-					vf[v] = 300.0 + 2700.0 * (0.5 + 0.5 * tanh(gauss()));
-					vp[v] = 2.0 * M_PI * (0.5 + 0.5 * tanh(gauss()));
+					vf[v] = 300.0 + 2700.0 * uniform();
+					vp[v] = 2.0 * M_PI * uniform();
 				}
 				for (i = 0; i < MAX_SAMPLES; i++) {
 					double x = 0.0;
