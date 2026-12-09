@@ -160,36 +160,36 @@ static const struct twotone_block plectron_ext[] = {
 /* Z15P Tables 7-4..7-6 (Motorola 1000-call plans B..W, Y, MT), LBI-38653
  * Table 3 (GE Type 99), Z15P Table 7-12 (Reach) */
 const struct twotone_plan twotone_plans[] = {
-	{ "B", { P("2","4"), P("1","1"), P("2","2"), P("3","3"), P("1","2"), P("1","3"), P("2","1"), P("3","1"), P("2","3"), P("3","2") }, "Z15P Tbl 7-4", NULL, 0 },
-	{ "C", { NA, P("1","1"), P("2","2"), P("1","2"), P("4","4"), P("1","4"), P("2","1"), P("4","1"), P("2","4"), P("4","2") }, "Z15P Tbl 7-4", NULL, 0 },
-	{ "D", { NA, P("1","1"), P("2","2"), P("1","2"), P("1","5"), P("5","5"), P("2","1"), P("5","1"), P("2","5"), P("5","2") }, "Z15P Tbl 7-4", NULL, 0 },
-	{ "E", { NA, P("1","1"), P("2","2"), P("1","2"), P("2","1"), P("1","6"), P("6","6"), P("6","1"), P("2","6"), P("6","2") }, "Z15P Tbl 7-4", NULL, 0 },
-	{ "F", { NA, P("1","1"), P("1","3"), P("3","3"), P("4","4"), P("3","1"), P("1","4"), P("4","1"), P("3","4"), P("4","3") }, "Z15P Tbl 7-4", NULL, 0 },
-	{ "G", { NA, P("1","1"), P("1","3"), P("3","3"), P("3","1"), P("5","5"), P("1","5"), P("5","1"), P("3","5"), P("5","3") }, "Z15P Tbl 7-4", NULL, 0 },
-	{ "H", { NA, P("1","1"), P("1","3"), P("3","3"), P("3","1"), P("1","6"), P("6","6"), P("6","1"), P("3","6"), P("6","3") }, "Z15P Tbl 7-4", NULL, 0 },
-	{ "J", { NA, P("1","1"), P("1","4"), P("4","1"), P("4","4"), P("5","5"), P("1","5"), P("4","5"), P("5","4"), P("5","1") }, "Z15P Tbl 7-5", NULL, 0 },
-	{ "K", { NA, P("1","1"), P("1","4"), P("4","1"), P("4","4"), P("1","6"), P("6","6"), P("6","1"), P("4","6"), P("6","4") }, "Z15P Tbl 7-5", NULL, 0 },
-	{ "L", { NA, P("1","1"), P("1","5"), P("5","1"), P("1","6"), P("5","5"), P("6","6"), P("6","1"), P("5","6"), P("6","5") }, "Z15P Tbl 7-5", NULL, 0 },
-	{ "M", { P("4","2"), P("2","3"), P("2","2"), P("3","3"), P("4","4"), P("3","2"), P("2","4"), P("4","2"), P("3","4"), P("4","3") }, "Z15P Tbl 7-5", NULL, 0 },
-	{ "N", { P("4","2"), P("2","3"), P("2","2"), P("3","3"), P("3","2"), P("5","5"), P("2","5"), P("5","2"), P("3","5"), P("5","3") }, "Z15P Tbl 7-5", NULL, 0 },
-	{ "P", { P("4","2"), P("2","3"), P("2","2"), P("3","3"), P("3","2"), P("2","6"), P("6","6"), P("6","2"), P("3","6"), P("6","3") }, "Z15P Tbl 7-5", NULL, 0 },
-	{ "Q", { P("4","2"), P("2","4"), P("2","2"), P("4","2"), P("4","4"), P("5","5"), P("2","5"), P("4","5"), P("5","4"), P("5","2") }, "Z15P Tbl 7-6", NULL, 0 },
-	{ "R", { P("4","2"), P("2","4"), P("2","2"), P("4","2"), P("4","4"), P("2","6"), P("6","6"), P("6","2"), P("4","6"), P("6","4") }, "Z15P Tbl 7-6", NULL, 0 },
-	{ "S", { P("4","2"), P("2","5"), P("2","2"), P("5","2"), P("2","6"), P("5","5"), P("6","6"), P("6","2"), P("5","6"), P("6","5") }, "Z15P Tbl 7-6", NULL, 0 },
-	{ "T", { P("4","2"), P("3","4"), P("4","3"), P("3","3"), P("4","4"), P("5","5"), P("3","5"), P("4","5"), P("5","4"), P("5","3") }, "Z15P Tbl 7-6", NULL, 0 },
-	{ "U", { P("4","2"), P("3","4"), P("4","3"), P("3","3"), P("4","4"), P("3","6"), P("6","6"), P("6","3"), P("4","6"), P("6","4") }, "Z15P Tbl 7-6", NULL, 0 },
-	{ "V", { P("4","2"), P("3","5"), P("5","3"), P("3","3"), P("3","6"), P("5","5"), P("6","6"), P("6","3"), P("5","6"), P("6","5") }, "Z15P Tbl 7-6", NULL, 0 },
-	{ "W", { P("4","2"), P("4","6"), P("6","4"), P("5","6"), P("4","4"), P("5","5"), P("6","6"), P("4","5"), P("5","4"), P("6","5") }, "Z15P Tbl 7-6", NULL, 0 },
-	{ "Y", { NA, P("A","A"), P("B","B"), P("Z","Z"), P("A","B"), P("A","Z"), P("B","A"), P("Z","A"), P("B","Z"), P("Z","B") }, "Z15P Tbl 7-6", NULL, 0 },
-	{ "MT", { P("4","2"), P("1","1"), P("2","2"), P("1","2"), P("4","4"), P("5","5"), P("2","1"), P("4","5"), P("5","4"), P("2","4") }, "Z15P Tbl 7-6", NULL, 0 },
-	{ "GE", { P("GA","GA"), P("GB","GA"), P("GB","GB"), P("GA","GB"), P("GC","GC"), P("GC","GA"), P("GC","GB"), P("GA","GC"), P("GB","GC"), NA }, "LBI-38653 Tbl 3", NULL, 0 },
-	{ "REACH", { P("R5","R3"), P("R1","R2"), P("R2","R1"), P("R3","R4"), P("R4","R3"), P("R1","R4"), P("R4","R1"), P("R1","R5"), P("R5","R1"), P("R3","R5") }, "Z15P Tbl 7-12 (x and y swap in every second block, Z25 p.8-4); Reach 1098, 1608 Hz also in Midian's encoder (US 4,471,352; Midian's chart: 1093, 1606)", NULL, 0 },
-	{ "GENERAL", { P("4","2"), P("1","1"), P("2","2"), P("1","2"), P("4","4"), P("5","5"), P("2","1"), P("4","5"), P("5","4"), P("2","4") }, "Motorola TLE-79 Tbl 2 (General Encoding Plan; block A = 3/3)", general_ext, 0 },
-	{ "MODGEN", { NA, P("1","1"), P("2","2"), P("3","3"), P("4","4"), P("5","5"), P("6","6"), NA, NA, NA }, "Motorola TLE-79 Tbl 2A (Modified General: encoders under 100 calls)", NULL, 0 },
-	{ "GENALT", { NA, P("S953","1"), P("S953","2"), P("S979","2"), P("S953","4"), P("S953","5"), P("S979","1"), P("S979","5"), P("S979","4"), NA }, "Motorola TLE-79 Tbl 8 (General Alternate: tone A 953.7 or 979.9 Hz, 2nd digit = 3rd)", NULL, 0 },
-	{ "METRO", { NA, NA, NA, NA, NA, NA, NA, NA, NA, NA }, "Motorola TLE-79 Tbl 5 (Metro-Page, 4 digits)", metro_ext, 4 },
-	{ "MET", { NA, NA, NA, NA, NA, NA, NA, NA, NA, NA }, "Motorola TLE-79 Tbl 14 column MET (4 digits; group 10)", met_ext, 4 },
-	{ "PLECTRON", { NA, NA, NA, NA, NA, NA, NA, NA, NA, NA }, "GAI-Tronics IPE2500A pp. 29-30 (4 digits; an encoder's mapping, Plectron has no plan)", plectron_ext, 4 },
+	{ "B", { P("2","4"), P("1","1"), P("2","2"), P("3","3"), P("1","2"), P("1","3"), P("2","1"), P("3","1"), P("2","3"), P("3","2") }, "Z15P Tbl 7-4", NULL, 0, 0 },
+	{ "C", { NA, P("1","1"), P("2","2"), P("1","2"), P("4","4"), P("1","4"), P("2","1"), P("4","1"), P("2","4"), P("4","2") }, "Z15P Tbl 7-4", NULL, 0, 0 },
+	{ "D", { NA, P("1","1"), P("2","2"), P("1","2"), P("1","5"), P("5","5"), P("2","1"), P("5","1"), P("2","5"), P("5","2") }, "Z15P Tbl 7-4", NULL, 0, 0 },
+	{ "E", { NA, P("1","1"), P("2","2"), P("1","2"), P("2","1"), P("1","6"), P("6","6"), P("6","1"), P("2","6"), P("6","2") }, "Z15P Tbl 7-4", NULL, 0, 0 },
+	{ "F", { NA, P("1","1"), P("1","3"), P("3","3"), P("4","4"), P("3","1"), P("1","4"), P("4","1"), P("3","4"), P("4","3") }, "Z15P Tbl 7-4", NULL, 0, 0 },
+	{ "G", { NA, P("1","1"), P("1","3"), P("3","3"), P("3","1"), P("5","5"), P("1","5"), P("5","1"), P("3","5"), P("5","3") }, "Z15P Tbl 7-4", NULL, 0, 0 },
+	{ "H", { NA, P("1","1"), P("1","3"), P("3","3"), P("3","1"), P("1","6"), P("6","6"), P("6","1"), P("3","6"), P("6","3") }, "Z15P Tbl 7-4", NULL, 0, 0 },
+	{ "J", { NA, P("1","1"), P("1","4"), P("4","1"), P("4","4"), P("5","5"), P("1","5"), P("4","5"), P("5","4"), P("5","1") }, "Z15P Tbl 7-5", NULL, 0, 0 },
+	{ "K", { NA, P("1","1"), P("1","4"), P("4","1"), P("4","4"), P("1","6"), P("6","6"), P("6","1"), P("4","6"), P("6","4") }, "Z15P Tbl 7-5", NULL, 0, 0 },
+	{ "L", { NA, P("1","1"), P("1","5"), P("5","1"), P("1","6"), P("5","5"), P("6","6"), P("6","1"), P("5","6"), P("6","5") }, "Z15P Tbl 7-5", NULL, 0, 0 },
+	{ "M", { P("4","2"), P("2","3"), P("2","2"), P("3","3"), P("4","4"), P("3","2"), P("2","4"), P("4","2"), P("3","4"), P("4","3") }, "Z15P Tbl 7-5", NULL, 0, 0 },
+	{ "N", { P("4","2"), P("2","3"), P("2","2"), P("3","3"), P("3","2"), P("5","5"), P("2","5"), P("5","2"), P("3","5"), P("5","3") }, "Z15P Tbl 7-5", NULL, 0, 0 },
+	{ "P", { P("4","2"), P("2","3"), P("2","2"), P("3","3"), P("3","2"), P("2","6"), P("6","6"), P("6","2"), P("3","6"), P("6","3") }, "Z15P Tbl 7-5", NULL, 0, 0 },
+	{ "Q", { P("4","2"), P("2","4"), P("2","2"), P("4","2"), P("4","4"), P("5","5"), P("2","5"), P("4","5"), P("5","4"), P("5","2") }, "Z15P Tbl 7-6", NULL, 0, 0 },
+	{ "R", { P("4","2"), P("2","4"), P("2","2"), P("4","2"), P("4","4"), P("2","6"), P("6","6"), P("6","2"), P("4","6"), P("6","4") }, "Z15P Tbl 7-6", NULL, 0, 0 },
+	{ "S", { P("4","2"), P("2","5"), P("2","2"), P("5","2"), P("2","6"), P("5","5"), P("6","6"), P("6","2"), P("5","6"), P("6","5") }, "Z15P Tbl 7-6", NULL, 0, 0 },
+	{ "T", { P("4","2"), P("3","4"), P("4","3"), P("3","3"), P("4","4"), P("5","5"), P("3","5"), P("4","5"), P("5","4"), P("5","3") }, "Z15P Tbl 7-6", NULL, 0, 0 },
+	{ "U", { P("4","2"), P("3","4"), P("4","3"), P("3","3"), P("4","4"), P("3","6"), P("6","6"), P("6","3"), P("4","6"), P("6","4") }, "Z15P Tbl 7-6", NULL, 0, 0 },
+	{ "V", { P("4","2"), P("3","5"), P("5","3"), P("3","3"), P("3","6"), P("5","5"), P("6","6"), P("6","3"), P("5","6"), P("6","5") }, "Z15P Tbl 7-6", NULL, 0, 0 },
+	{ "W", { P("4","2"), P("4","6"), P("6","4"), P("5","6"), P("4","4"), P("5","5"), P("6","6"), P("4","5"), P("5","4"), P("6","5") }, "Z15P Tbl 7-6", NULL, 0, 0 },
+	{ "Y", { NA, P("A","A"), P("B","B"), P("Z","Z"), P("A","B"), P("A","Z"), P("B","A"), P("Z","A"), P("B","Z"), P("Z","B") }, "Z15P Tbl 7-6", NULL, 0, 0 },
+	{ "MT", { P("4","2"), P("1","1"), P("2","2"), P("1","2"), P("4","4"), P("5","5"), P("2","1"), P("4","5"), P("5","4"), P("2","4") }, "Z15P Tbl 7-6", NULL, 0, 0 },
+	{ "GE", { P("GA","GA"), P("GB","GA"), P("GB","GB"), P("GA","GB"), P("GC","GC"), P("GC","GA"), P("GC","GB"), P("GA","GC"), P("GB","GC"), NA }, "LBI-38653 Tbl 3", NULL, 0, 0 },
+	{ "REACH", { P("R5","R3"), P("R1","R2"), P("R2","R1"), P("R3","R4"), P("R4","R3"), P("R1","R4"), P("R4","R1"), P("R1","R5"), P("R5","R1"), P("R3","R5") }, "Z15P Tbl 7-12 (x and y swap in every second block, Z25 p.8-4); Reach 1098, 1608 Hz also in Midian's encoder (US 4,471,352; Midian's chart: 1093, 1606)", NULL, 0, 0 },
+	{ "GENERAL", { P("4","2"), P("1","1"), P("2","2"), P("1","2"), P("4","4"), P("5","5"), P("2","1"), P("4","5"), P("5","4"), P("2","4") }, "Motorola TLE-79 Tbl 2 (General Encoding Plan; block A = 3/3)", general_ext, 0, 1 },
+	{ "MODGEN", { NA, P("1","1"), P("2","2"), P("3","3"), P("4","4"), P("5","5"), P("6","6"), NA, NA, NA }, "Motorola TLE-79 Tbl 2A (Modified General: encoders under 100 calls)", NULL, 0, 1 },
+	{ "GENALT", { NA, P("S953","1"), P("S953","2"), P("S979","2"), P("S953","4"), P("S953","5"), P("S979","1"), P("S979","5"), P("S979","4"), NA }, "Motorola TLE-79 Tbl 8 (General Alternate: tone A 953.7 or 979.9 Hz, 2nd digit = 3rd)", NULL, 0, 0 },
+	{ "METRO", { NA, NA, NA, NA, NA, NA, NA, NA, NA, NA }, "Motorola TLE-79 Tbl 5 (Metro-Page, 4 digits)", metro_ext, 4, 1 },
+	{ "MET", { NA, NA, NA, NA, NA, NA, NA, NA, NA, NA }, "Motorola TLE-79 Tbl 14 column MET (4 digits; group 10)", met_ext, 4, 1 },
+	{ "PLECTRON", { NA, NA, NA, NA, NA, NA, NA, NA, NA, NA }, "GAI-Tronics IPE2500A pp. 29-30 (4 digits; an encoder's mapping, Plectron has no plan)", plectron_ext, 4, 0 },
 };
 const int twotone_num_plans = sizeof(twotone_plans) / sizeof(twotone_plans[0]);
 
@@ -275,7 +275,7 @@ int twotone_plan_digits(const struct twotone_plan *plan)
 	return plan->digits ? plan->digits : 3;
 }
 
-int twotone_call_tones(const struct twotone_plan *plan, const char *call, double *a, double *b)
+int twotone_call_tones(const struct twotone_plan *plan, const char *call, int diagonal, double *a, double *b)
 {
 	const struct twotone_group *g1, *g2;
 	const char *ga, *gb;
@@ -305,17 +305,32 @@ int twotone_call_tones(const struct twotone_plan *plan, const char *call, double
 		return -1;
 	*a = g1->tone[x];
 	*b = g2->tone[y];
-	/* the same tone twice: the first group's diagonal first (program's
-	 * choice of Z15P's "first or second tone" placement) */
 	if (fabs(*a - *b) < 0.05) {
+		/* the same tone twice: the group call, one long tone B (TLE-79
+		 * p.9: "the same tone is to be generated for Tone A and Tone B
+		 * making it a group call and extended the duration of this tone
+		 * to 8 seconds"; Z15P p.5-8: diagonal disabled, "any 100 call
+		 * block ... that uses the same tone group for both tones, group
+		 * call paging will be supported") */
+		if (diagonal == TWOTONE_DIAGONAL_OFF || (diagonal == TWOTONE_DIAGONAL_PLAN && plan->group_call)) {
+			*a = *b;
+			return 1;
+		}
+		/* or the first group's diagonal first (program's choice of
+		 * Z15P's "first or second tone" placement) */
 		if (g1->diagonal <= 0.0)
 			return -1;
 		*a = g1->diagonal;
 	}
-	return 0;
+	return 2;
 }
 
-int twotone_tones(const struct twotone_format *fmt, const char *plan_name, const char *call, double *tone)
+int twotone_group_fits(const struct twotone_format *fmt, double len)
+{
+	return fmt->group > 0.0 && fabs(len / fmt->group - 1.0) <= 0.25;
+}
+
+int twotone_tones(const struct twotone_format *fmt, const char *plan_name, const char *call, int diagonal, double *tone)
 {
 	static const char digits[] = "0123456789AB";
 
@@ -351,9 +366,7 @@ int twotone_tones(const struct twotone_format *fmt, const char *plan_name, const
 			tone[0] = group_find("R1")->tone[call[1] - '0'];
 			return 1;
 		}
-		if (twotone_call_tones(plan, call, &tone[0], &tone[1]) < 0)
-			return -1;
-		return 2;
+		return twotone_call_tones(plan, call, diagonal, &tone[0], &tone[1]);
 	}
 }
 
@@ -367,7 +380,7 @@ int twotone_match(double measured, double table)
 /* Any tone is measured (one FFT per step, the frequency from the phase
  * advance of its bin), then looked up in the tables: Plectron and custom
  * pages (tones of no plan) are reported by their frequencies. */
-int twotone_rx_init(twotone_rx_t *rx, int strict, void (*report)(void *priv, const char *text, int pairs, const double *tone, int num), void *priv)
+int twotone_rx_init(twotone_rx_t *rx, int strict, void (*report)(void *priv, const char *text, int pairs, const double *tone, int num, const double *len), void *priv)
 {
 	int i;
 
@@ -524,6 +537,66 @@ static int formats_of(double l1, double l2, int pairs, char *text, size_t size, 
 	return n;
 }
 
+/* a long tone: the formats whose group call it fits (within 25 %, as the
+ * pages), and the plans' group calls of its tone: a block of one group,
+ * tens = units (TLE-79 p.9; with the diagonal off in the plans that have
+ * one), Reach's 0yy (Z15P p.7-13); text appended */
+static void group_calls_of(double f, double len, char *text, size_t size)
+{
+	size_t l = strlen(text);
+	int i, p, h, n = 0, more = 0;
+
+	for (i = 0; i < twotone_num_formats; i++) {
+		if (twotone_formats[i].pairs || !twotone_group_fits(&twotone_formats[i], len))
+			continue;
+		l += snprintf(text + l, size - l, "%s%s", n ? ", " : " (group call: ", twotone_formats[i].name);
+		n++;
+	}
+	if (!n)
+		return;
+	l += snprintf(text + l, size - l, ")");
+	n = 0;
+	for (p = 0; p < twotone_num_plans; p++) {
+		const struct twotone_plan *plan = &twotone_plans[p];
+
+		for (h = 0; h < 10 || (plan->ext && plan->ext[h - 10].prefix); h++) {
+			const char *ga, *gb;
+			char prefix[4];
+			int y;
+
+			if (h < 10) {
+				if (!plan->block[h][0])
+					continue;
+				ga = plan->block[h][0];
+				gb = plan->block[h][1];
+				snprintf(prefix, sizeof(prefix), "%d", h);
+			} else {
+				ga = plan->ext[h - 10].a;
+				gb = plan->ext[h - 10].b;
+				snprintf(prefix, sizeof(prefix), "%s", plan->ext[h - 10].prefix);
+			}
+			if (!strcmp(plan->name, "REACH")) {
+				/* 000, 011 .. 099: tone y of group Z1 */
+				if (h)
+					continue;
+				ga = gb = "R1";
+			} else if (strcmp(ga, gb))
+				continue;
+			y = tone_index(group_find(gb), f);
+			if (y < 0 || y > 9)
+				continue;
+			if (n == 6) {
+				more++;
+				continue;
+			}
+			l += snprintf(text + l, size - l, "%s %s%s%d%d", n ? "," : ":", plan->name, prefix, y, y);
+			n++;
+		}
+	}
+	if (more)
+		snprintf(text + l, size - l, " and %d more", more);
+}
+
 /* A page ended. Strict (no two-tone format chosen, beside the other sets):
  * only a call of a plan in a format's timing, a long tone of the tables, a
  * Quick Call I call; else every page by its tones (Plectron, custom). */
@@ -559,7 +632,7 @@ static void page_end(twotone_rx_t *rx)
 		 * longest of the formats is 3 s (an HF tape: 9.9 s) */
 		family = (nf_fam[0] && np_fam[0]) || (nf_fam[1] && np_fam[1]) || (nf_fam[2] && np_fam[2]);
 		if (!rx->strict || (rx->pg_len[0] <= 4.0 && ((rx->pg_len[0] >= 0.75 && rx->pg_len[1] >= 1.5) || (family && rx->pg_len[0] >= 0.18 && rx->pg_len[1] >= 0.18))))
-			rx->report(rx->priv, text, 0, rx->pg_f1, 2);
+			rx->report(rx->priv, text, 0, rx->pg_f1, 2, rx->pg_len);
 	} else if (rx->pg_n == 2 && rx->pg_f2[0] > 0.0 && rx->pg_f2[1] > 0.0) {
 		const struct twotone_group *s;
 		int i, nf, ns = 0;
@@ -592,13 +665,13 @@ static void page_end(twotone_rx_t *rx)
 		tone[2] = rx->pg_f1[1];
 		tone[3] = rx->pg_f2[1];
 		if (!rx->strict || (nf && ns))
-			rx->report(rx->priv, text, 1, tone, 4);
+			rx->report(rx->priv, text, 1, tone, 4, rx->pg_len);
 	} else if (rx->pg_n == 1 && rx->pg_f2[0] == 0.0 && fabs(rx->pg_f1[0] - 1750.0) <= 25.0) {
 		/* the repeater access tone (IARU Region 1 VHF Managers Handbook
 		 * FM.24; +-25 Hz: ENOTES, secondary), of any length (real
 		 * recordings: 0.35..1.9 s, one 0.8 % low) */
 		snprintf(text, sizeof(text), "tone burst %.1f Hz %.2f s (1750 Hz repeater access)", rx->pg_f1[0], rx->pg_len[0]);
-		rx->report(rx->priv, text, 0, rx->pg_f1, 1);
+		rx->report(rx->priv, text, 0, rx->pg_f1, 1, rx->pg_len);
 	} else if (rx->pg_n == 1 && rx->pg_len[0] >= 1.2) {
 		/* group calls (Z15P Tbl 7-3: one long tone), single-tone pages;
 		 * beside the other sets 2.5 s at least (real group calls 3..8 s;
@@ -617,11 +690,12 @@ static void page_end(twotone_rx_t *rx)
 			}
 			snprintf(text, sizeof(text), "long tone pair %.1f+%.1f Hz %.2f s", rx->pg_f1[0], rx->pg_f2[0], rx->pg_len[0]);
 			if (!rx->strict || ns)
-				rx->report(rx->priv, text, 1, tone, 2);
+				rx->report(rx->priv, text, 1, tone, 2, rx->pg_len);
 		} else {
 			snprintf(text, sizeof(text), "long tone %.1f Hz %.2f s", rx->pg_f1[0], rx->pg_len[0]);
+			group_calls_of(tone[0], rx->pg_len[0], text, sizeof(text));
 			if (!rx->strict || (rx->pg_len[0] >= 2.5 && table_tone(tone[0])))
-				rx->report(rx->priv, text, 0, tone, 1);
+				rx->report(rx->priv, text, 0, tone, 1, rx->pg_len);
 		}
 	}
 	rx->pg_n = 0;

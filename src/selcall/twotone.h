@@ -36,7 +36,15 @@ struct twotone_plan {
 	const char	*source;
 	const struct twotone_block *ext;	/* more blocks (other prefixes), NULL-terminated */
 	int		digits;			/* call length (0 = 3) */
+	int		group_call;		/* the same tone twice is the group call, not the diagonal (TLE-79 p.9) */
 };
+
+/* the same tone twice (a block of one group, tens = units): the plan's own
+ * rule, the group's diagonal tone as the first tone, or the group call (one
+ * long tone; Zetron 15P p.5-8 "diAG", TLE-79 p.9) */
+#define TWOTONE_DIAGONAL_PLAN	-1
+#define TWOTONE_DIAGONAL_OFF	0
+#define TWOTONE_DIAGONAL_ON	1
 
 extern const struct twotone_format twotone_formats[];
 extern const int twotone_num_formats;
@@ -50,9 +58,10 @@ const struct twotone_plan *twotone_plan_find(const char *name);
 int twotone_plan_digits(const struct twotone_plan *plan);
 void twotone_list(void);
 
-/* the tones of a 3-digit call in a plan; returns 0, or -1 (no such call).
- * Equal tones: the group's diagonal as the first tone. */
-int twotone_call_tones(const struct twotone_plan *plan, const char *call, double *a, double *b);
+/* the tones of a call in a plan; returns 2 (tones A and B), 1 (the group
+ * call: one tone, in a), or -1 (no such call). Equal tones: the group's
+ * diagonal as the first tone, or the group call (diagonal: TWOTONE_DIAGONAL_*) */
+int twotone_call_tones(const struct twotone_plan *plan, const char *call, int diagonal, double *a, double *b);
 
 /* RX: tones (and pairs of tones) long enough for a page; reported per
  * page with the plans and calls they fit */
@@ -72,17 +81,21 @@ typedef struct twotone_rx {
 	double		pg_f1[2], pg_f2[2], pg_len[2];
 	int		pg_n;
 	int		strict;		/* beside the other sets: only calls of the tables */
-	void		(*report)(void *priv, const char *text, int pairs, const double *tone, int num);
+	void		(*report)(void *priv, const char *text, int pairs, const double *tone, int num, const double *len);
 	void		*priv;
 } twotone_rx_t;
 
 /* report: the text, and the page's tones in order (num 2: tone A, tone B;
- * pairs and num 4: Quick Call I; num 1: a long tone or a burst) */
-int twotone_rx_init(twotone_rx_t *rx, int strict, void (*report)(void *priv, const char *text, int pairs, const double *tone, int num), void *priv);
+ * pairs and num 4: Quick Call I; num 1: a long tone or a burst), and the
+ * length of each step (s; one per tone, Quick Call I one per pair) */
+int twotone_rx_init(twotone_rx_t *rx, int strict, void (*report)(void *priv, const char *text, int pairs, const double *tone, int num, const double *len), void *priv);
 
 /* the tones a call is sent as (format, plan or Quick Call I series); returns
- * the number of tones (2 or 4), or -1 */
-int twotone_tones(const struct twotone_format *fmt, const char *plan, const char *call, double *tone);
+ * the number of tones (2 or 4; 1 or 2 for a group call: one long tone or
+ * pair), or -1 */
+int twotone_tones(const struct twotone_format *fmt, const char *plan, const char *call, int diagonal, double *tone);
+/* a long tone of this length is the format's group call */
+int twotone_group_fits(const struct twotone_format *fmt, double len);
 /* a measured tone is this table tone */
 int twotone_match(double measured, double table);
 void twotone_rx_process(twotone_rx_t *rx, const float *samples, int length);

@@ -50,6 +50,7 @@ static struct selcall_squelch squelch = { .open_time = 30.0 };
 static const struct tone_system *tone_sys = NULL;	/* -Y: one tone set for TX and RX */
 static const struct twotone_format *tt_fmt = NULL;	/* -Y: or a two-tone format */
 static const char *tt_plan = NULL;			/* --code-plan */
+static int tt_diagonal = TWOTONE_DIAGONAL_PLAN;		/* --diagonal */
 static int dtmf = 0;					/* -Y dtmf */
 static const struct tone_paging *paging = NULL;		/* -Y: or a 5/6-tone paging framing */
 static int paging_preamble = 0;				/* --preamble */
@@ -110,6 +111,14 @@ void print_help(const char *arg0)
 	printf("        The 1000-call code plan of a two-tone format (Motorola B..W, Y, MT, GE,\n");
 	printf("        REACH), or the series of Quick Call I (A, B, Z). Default: GE for ge99,\n");
 	printf("        REACH for reach-*, A for qc1, else B.\n");
+	printf("    --diagonal on | off\n");
+	printf("        Two-tone: a call whose block uses one tone group for both tones and\n");
+	printf("        whose last two digits are equal (the same tone twice) is sent with\n");
+	printf("        the group's diagonal tone as tone A (on), or is the group call: the\n");
+	printf("        tone alone, as long as the format's group call (off; Zetron 15P\n");
+	printf("        'diAG'). Default: off in Motorola's own plans GENERAL, MODGEN, METRO,\n");
+	printf("        MET (TLE-79 p.9: B255, Metro-Page 1244 = 8 s of tone B), on in the\n");
+	printf("        others.\n");
 	printf(" -S --scan <from> <to>\n");
 	printf("        Scan through given IDs once (no repetition). This can be useful to find\n");
 	printf("        the call sign of a vintage receiver. Note that scanning all BOS call\n");
@@ -153,6 +162,7 @@ static void add_options(void)
 	option_add(0x106, "preamble", 0);
 	option_add(0x107, "digits", 1);
 	option_add(0x108, "dtmf-min", 1);
+	option_add(0x109, "diagonal", 1);
 }
 
 static int handle_options(int short_option, int argi, char **argv)
@@ -244,6 +254,16 @@ static int handle_options(int short_option, int argi, char **argv)
 			return -EINVAL;
 		}
 		break;
+	case 0x109:
+		if (!strcasecmp(argv[argi], "on"))
+			tt_diagonal = TWOTONE_DIAGONAL_ON;
+		else if (!strcasecmp(argv[argi], "off"))
+			tt_diagonal = TWOTONE_DIAGONAL_OFF;
+		else {
+			fprintf(stderr, "--diagonal: on or off.\n");
+			return -EINVAL;
+		}
+		break;
 	case 0x107:
 		call_digits = atoi(argv[argi]);
 		if (call_digits < 2 || call_digits > TONE_MAX_DIGITS) {
@@ -303,8 +323,12 @@ static const char *twotone_number_valid(const char *number)
 {
 	double t[4];
 
-	if (twotone_tones(tt_fmt, tt_plan, number, t) < 0)
+	int n = twotone_tones(tt_fmt, tt_plan, number, tt_diagonal, t);
+
+	if (n < 0)
 		return "No call of the code plan (block not used, or the same tone twice without a diagonal)";
+	if ((n == 1 || (tt_fmt->pairs && n == 2)) && tt_fmt->group <= 0.0)
+		return "A group call, and the format has none";
 	return NULL;
 }
 
@@ -415,13 +439,17 @@ int main(int argc, char *argv[])
 		fprintf(stderr, "--code-plan needs a two-tone format (-Y).\n");
 		return 1;
 	}
+	if (tt_diagonal != TWOTONE_DIAGONAL_PLAN && (!tt_fmt || tt_fmt->pairs)) {
+		fprintf(stderr, "--diagonal needs a two-tone format with a code plan (-Y, not qc1).\n");
+		return 1;
+	}
 	if (tt_fmt) {
 		static char title[128];
 		double t[4];
 
 		if (!tt_plan)
 			tt_plan = tt_fmt->pairs ? "A" : !strcmp(tt_fmt->name, "ge99") ? "GE" : !strncmp(tt_fmt->name, "reach", 5) ? "REACH" : "B";
-		if (tt_fmt->pairs ? twotone_tones(tt_fmt, tt_plan, "0123", t) < 0 : !twotone_plan_find(tt_plan)) {
+		if (tt_fmt->pairs ? twotone_tones(tt_fmt, tt_plan, "0123", tt_diagonal, t) < 0 : !twotone_plan_find(tt_plan)) {
 			fprintf(stderr, "%s '%s' unknown, use '-Y list'.\n", tt_fmt->pairs ? "Quick Call I series (A, B, Z)" : "Code plan", tt_plan);
 			return 1;
 		}
@@ -509,7 +537,7 @@ int main(int argc, char *argv[])
 			printf("Invalid channel '%s', Use '-k list' to get a list of all channels.\n\n", k);
 			goto fail;
 		}
-		rc = selcall_create(k, f, dsp_device[i], use_sdr, dsp_samplerate, rx_gain, tx_gain, tx, rx, max_deviation, signal_deviation, plan, funktion, siren_f1, siren_f2, scan_from, scan_to, scan_single, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, loopback, tone_sys, tone_sys, paging, paging_preamble, tt_fmt, tt_plan, dtmf, m257, &squelch);
+		rc = selcall_create(k, f, dsp_device[i], use_sdr, dsp_samplerate, rx_gain, tx_gain, tx, rx, max_deviation, signal_deviation, plan, funktion, siren_f1, siren_f2, scan_from, scan_to, scan_single, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, loopback, tone_sys, tone_sys, paging, paging_preamble, tt_fmt, tt_plan, tt_diagonal, dtmf, m257, &squelch);
 		if (rc < 0) {
 			fprintf(stderr, "Failed to create \"Sender\" instance. Quitting!\n");
 			goto fail;

@@ -95,6 +95,7 @@ typedef struct selcall {
 	 * Call I series) instead of a tone set; RX also without -Y */
 	const struct twotone_format *tt_fmt;
 	const char		*tt_plan;
+	int			tt_diagonal;		/* the same tone twice: TWOTONE_DIAGONAL_* */
 	twotone_rx_t		*tt_rx;
 
 	/* maritime selective calling (-Y m257, ITU-R M.257-3) */
@@ -131,12 +132,12 @@ const char *bos_freq2kanal(const char *freq);
 const char *bos_number_valid(const char *number);
 int selcall_init(void);
 void selcall_exit(void);
-int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum bos_plan plan, enum selcall_funktion funktion, double f1, double f2, uint32_t scan_from, uint32_t scan_to, int scan_single, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, const struct tone_system *tx_sys, const struct tone_system *rx_sys, const struct tone_paging *paging, int paging_preamble, const struct twotone_format *tt_fmt, const char *tt_plan, int dtmf, int m257, const struct selcall_squelch *squelch);
+int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum bos_plan plan, enum selcall_funktion funktion, double f1, double f2, uint32_t scan_from, uint32_t scan_to, int scan_single, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, const struct tone_system *tx_sys, const struct tone_system *rx_sys, const struct tone_paging *paging, int paging_preamble, const struct twotone_format *tt_fmt, const char *tt_plan, int tt_diagonal, int dtmf, int m257, const struct selcall_squelch *squelch);
 void selcall_rx_all_ships(void *priv, double seconds, int end);
 extern double selcall_dtmf_min_ms;	/* --dtmf-min (0 = libdtmf's) */
 void selcall_rx_dtmf(void *priv, char digit, dtmf_meas_t *meas);
 void selcall_rx_dtmf_flush(selcall_t *selcall, int all);
-void selcall_rx_twotone(void *priv, const char *text, int pairs, const double *tone, int num);
+void selcall_rx_twotone(void *priv, const char *text, int pairs, const double *tone, int num, const double *len);
 void selcall_rx_audio(selcall_t *selcall, const sample_t *samples, int count);
 void selcall_rx_carrier(selcall_t *selcall, int carrier, double sinad_db);
 void selcall_rx_reading(void *priv, const struct tone_system *sys, const char *code, double freq_err);
