@@ -111,18 +111,24 @@ int dsp_init_sender(selcall_t *selcall, int samplerate, double max_deviation, do
 		for (i = 0; i < n; i++) {
 			const struct tone_system *sys = selcall->rx_sys ? selcall->rx_sys : &tone_systems[i];
 
+			/* beside the other sets no set of tones under 30 ms (CCIR at
+			 * 20 ms): flutter and warbles on real recordings read as
+			 * calls of 20 ms digits; with -Y only */
+			if (!selcall->rx_sys && sys->tone_ms < 30.0)
+				continue;
+
 			if (tone_system_check(sys)) {
 				LOGP(DDSP, LOGL_ERROR, "Tone set '%s': two tones fall into the same RX window, please fix!\n", sys->name);
 				rc = EINVAL;
 				goto error;
 			}
-			if (tone_detector_init(&selcall->rx_det[i], sys, selcall_rx_reading, selcall)) {
+			if (tone_detector_init(&selcall->rx_det[selcall->rx_num_det], sys, selcall_rx_reading, selcall)) {
 				LOGP(DDSP, LOGL_ERROR, "No memory!\n");
 				rc = ENOMEM;
 				goto error;
 			}
-			selcall->rx_num_det = i + 1;
-			if (selcall->paging && tone_detector_set_paging(&selcall->rx_det[i], selcall->paging) < 0) {
+			selcall->rx_num_det++;
+			if (selcall->paging && tone_detector_set_paging(&selcall->rx_det[selcall->rx_num_det - 1], selcall->paging) < 0) {
 				LOGP(DDSP, LOGL_ERROR, "Paging '%s': its X tone is no tone of set '%s', please fix!\n", selcall->paging->name, sys->name);
 				rc = EINVAL;
 				goto error;

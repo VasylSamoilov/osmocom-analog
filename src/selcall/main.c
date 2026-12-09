@@ -421,16 +421,17 @@ int main(int argc, char *argv[])
 
 		if (!tt_plan)
 			tt_plan = tt_fmt->pairs ? "A" : !strcmp(tt_fmt->name, "ge99") ? "GE" : !strncmp(tt_fmt->name, "reach", 5) ? "REACH" : "B";
-		if (twotone_tones(tt_fmt, tt_plan, tt_fmt->pairs ? "0123" : "123", t) < 0 && twotone_tones(tt_fmt, tt_plan, "542", t) < 0) {
+		if (tt_fmt->pairs ? twotone_tones(tt_fmt, tt_plan, "0123", t) < 0 : !twotone_plan_find(tt_plan)) {
 			fprintf(stderr, "%s '%s' unknown, use '-Y list'.\n", tt_fmt->pairs ? "Quick Call I series (A, B, Z)" : "Code plan", tt_plan);
 			return 1;
 		}
 		snprintf(title, sizeof(title), "Page (%s, %s %s)", tt_fmt->title, tt_fmt->pairs ? "series" : "code plan", tt_plan);
-		number_lengths[0].digits = tt_fmt->pairs ? 4 : 3;
+		number_lengths[0].digits = tt_fmt->pairs ? 4 : twotone_plan_digits(twotone_plan_find(tt_plan));
 		number_lengths[0].usage = title;
 		number_lengths[1].digits = 0;
 		number_lengths[1].usage = NULL;
-		strcpy(number_digits, tt_fmt->pairs ? "0123456789AB" : "0123456789");
+		/* Motorola General: also the block 'A' */
+		strcpy(number_digits, (tt_fmt->pairs || !strcasecmp(tt_plan, "GENERAL")) ? "0123456789AB" : "0123456789");
 		mobile_number_check_valid = twotone_number_valid;
 	}
 

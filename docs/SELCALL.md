@@ -164,8 +164,23 @@ gives the same tone twice, the group's diagonal tone is sent as A (Zetron
 this program's choice); without a diagonal that call does not exist.
 Quick Call I sends two tones at once per step, a call is 4 tones of a
 series (0-9, A, B); the same pair twice is its group call, one 5 s pair.
-Plectron has no plan (Midian: "random selection only"): its pages are
-sent here through a plan and received by their frequencies.
+Plectron has no plan (Midian: "random selection only"); `--code-plan
+PLECTRON` is GAI-Tronics' encoder mapping (IPE2500A pp. 29-30: 4 digits,
+the first two pick groups P1-P6 of Plectron's tones; P1-P4 are the tones
+of Plectron's own R-19 Chief manual, whose receivers need A at least
+600 ms, B at least 250 ms, at most 10 ms between). Motorola's own plans
+(TLE-79 "Paging Products Code Plan Guide", 1979, read from its page
+images; its groups agree with Zetron's value for value): GENERAL (Table
+2, with a block A = groups 3/3), MODGEN (Table 2A, encoders under 100
+calls: block n = group n twice), GENALT (Table 8, alternate pagers: tone
+A fixed 953.7 or 979.9 Hz, the 2nd digit equals the 3rd), METRO (Table 5,
+Metro-Page, 4 digits), MET (Table 14 column MET, 4 digits, group 10 with
+groups 3-6). Each sends and reads the guide's worked example (635 ->
+669.9 + 433.7 Hz; MODGEN 635 -> 1217.8 + 1285.8; GENALT 355 -> 979.9 +
+746.8; METRO 1645 -> 707.3 + 433.7). Not taken: TLE-79's High Capacity
+Alternate plan (letter prefixes, special A tones 1500/1550/1600 Hz),
+Metro-Page 1, 2 & S for the other plan pairs, the subaudible plans
+(67-203 Hz, under the receiver's band).
 
 The receiver measures any tone or pair of tones (one FFT every 20 ms,
 128 ms window, the frequency from the phase advance of the tone's bin, to
@@ -269,9 +284,13 @@ the channel-busy tone:
 | zvei2-wavecom | lowered digits; E 2400 | 70 ms | Wavecom decoder help (secondary) |
 | zvei3-tait | ZVEI digits; E 970 | 70 ms | Tait T2000 |
 | pzvei | ZVEI digits; E 2600 | 70 ms | CMX813, Tait T2000, Midian |
-| dzvei (zvei3 of CML, modified-zvei) | lowered digits 2200, 970..2000; E 2400 | 70 ms | CMX813, Tait T2000, Midian; Motorola R2001D |
+| dzvei (zvei3 of CML) | lowered digits 2200, 970..2000; E 2400 | 70 ms | CMX813, Tait T2000, Midian |
+| modified-zvei | DZVEI digits; A 885, B 810, C 2600, D 2800, E 2400, F 930 | 70 ms | Motorola R-2600 Tbl B-6 "ZVEI MOD" (digits also R2001D) |
+| zvei-french | ZVEI digits; A 885, B 810, C 2600, D 2800, E 970, F 930 | 70 ms | Motorola R-2600 Tbl B-6 "ZVEI FRENCH" |
+| ap369 | 980, 1190..2820; A 770, B 740, E 2960 | 70 ms | Kenwood KPG-28D/32D App. C (Denmark, Sweden) |
 | pdzvei | DZVEI digits; A 825, B 886, C 2600, D 856, E 2400, F 680 | 70 ms | Midian, Wavecom (F: Wavecom only) |
 | ccir1 (ccir) | 1981, 1124..1860; E 2110 | 100 ms | ITU-R M.257-3; CMX7141, CMX813, Tait (A-F) |
+| ccirh, ccirh4 | CCIR digits; A 2400, E 2110 | 20 ms, 40 ms | IFR COM-120C p. 6-11, FM/AM-1200S p. 5-15a (ccirh: with `-Y` only) |
 | pccir | CCIR digits; A 1050, C 2400 | 100 ms | Midian, Wavecom |
 | ccir2 | as ccir1 | 70 ms | Midian, Connect, Motorola R2001D |
 | eea | CCIR digits; C 2247, F 2400 | 40 ms | CMX7141, CMX813 |
@@ -319,6 +338,12 @@ ZVEI-1 that is TR BOS's decoder window, not under 50 or over 90 ms. The
 window is long enough to tell the set's closest tones apart and at most
 0.6 of the tone; the step at most a twelfth of the tone.
 
+Tones too short for such a window (CCIR at 20 ms: 12 ms cannot part
+73 Hz by energy) are read by the frequency alone: the strongest tone's
+phase advance, the nearest tone of the set within its tolerance. Such a
+set listens with `-Y` only: beside the others, flutter and warbles on
+real recordings read as calls of 20 ms digits ('99899999', '33333').
+
 What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
 
 ## Tests (2026-12-09)
@@ -337,6 +362,18 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   (0-4 kHz band); at 3 dB all but EIA (33 ms) and MODAT (40 ms), which
   need about 6..10 dB, and VDEW, none of 4 at 6 dB: its digit 1 is 370 Hz,
   and 1 % (no tolerance in its source; the program's choice) is 3.7 Hz.
+- Third search (2026-12-09, local only): a German fire brigade's radio
+  alarm (feuerwehr-naisa.de, unsquelched FM hiss): BOS call '63890', Ruf
+  (channel-busy tone), twice. A CCIR call with a 710 ms first tone
+  (scanner.nu, 2006): '1305545', read by the Ericsson C700 set only (first
+  tone 700 ms). Scheveningen Radio coast station (Wikimedia Commons, a
+  1985 radio report): its tones 3.3 % low (the tape's speed): not read as
+  it is; played 3.4 % faster, maritime call '14515' and four repetitions
+  (sent five times; M.257 says twice), its tones then 120 ms.
+- New tone sets (Motorola R-2600, IFR, Kenwood): each read at 20 dB in
+  test_selcall_tone (ccirh 3 of 4 at 6 dB, ap369 2 of 4) and dialed, sent
+  to IQ, received; beside the other sets the 19 recordings' 116 readings
+  are unchanged (the new sets only add their names to them).
 - sigidwiki DTMF clips of real encoders (all tones ~1.2 % low: the uploads
   look pitch-shifted): Motorola '1646347904' (250 ms rate) read
   '164634904' (the 7 not in the signal for a tone scanner either; with
@@ -467,8 +504,8 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
 - Two-tone: no real Quick Call I, Reach or 1750 Hz burst recording found
   yet; gaps over 0.6 s between A and B (Zetron's custom two-tone allows
   up to 10 s) split a page. Not done:
-  Motorola's "General" 1000-call plans (no table read), Bramco and Ledex
-  groups (only an equivalence table), the super group call (8 s of B)
+  Bramco and Ledex groups (only an equivalence table: they are Quick Call
+  I's A, B, Z), the super group call (8 s of B)
   as a dialed call, Reach's own A-E plan (Midian; it differs from
   Zetron's), the Quick Call II transpond (acknowledge) tone.
 - DTMF: the receiver needs the tones above -30 dB (libdtmf's level

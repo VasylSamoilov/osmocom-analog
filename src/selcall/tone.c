@@ -83,9 +83,18 @@ const struct tone_system tone_systems[] = {
 	{ "pzvei", NULL, "PZVEI",
 	  "CMX813, Tait T2000 Tbl 2, Midian p.4; 70 +-15 ms, +-1.5 %: Midian p.4",
 	  { ZVEI_DIGITS, 970.0, 810.0, 2800.0, 885.0, 2600.0, 680.0 }, 70.0, 15.0, 140.0, 5, 0.015, 0.0, 0.0, 0.0, 0.0 },
-	{ "dzvei", "zvei3,modified-zvei", "DZVEI, depressed ZVEI (= ZVEI-3 of CML; Motorola 'Modified ZVEI')",
-	  "CMX813 p.14 'ZVEI3/DZVEI', Tait T2000 Tbl 2, Midian p.4 DZVEI (A 825, some 885; Midian's own ZVEI3 column: A 885); Motorola R2001D Tbl 1-2 'Modified ZVEI' (digits, R); 70 +-15 ms, +-1.5 %: Midian p.4",
+	{ "dzvei", "zvei3", "DZVEI, depressed ZVEI (= ZVEI-3 of CML)",
+	  "CMX813 p.14 'ZVEI3/DZVEI', Tait T2000 Tbl 2, Midian p.4 DZVEI (A 825, some 885; Midian's own ZVEI3 column: A 885); 70 +-15 ms, +-1.5 %: Midian p.4 (Motorola's 'Modified ZVEI': same digits, other special tones: modified-zvei)",
 	  { DZVEI_DIGITS, 825.0, 740.0, 2600.0, 885.0, 2400.0, 680.0 }, 70.0, 15.0, 140.0, 5, 0.015, 0.0, 0.0, 0.0, 0.0 },
+	{ "modified-zvei", NULL, "Motorola 'ZVEI MOD' (Modified ZVEI)",
+	  "Motorola R-2600 operator manual Tbl B-6 'Select V Frequencies' (G 885 = A, B 810, C 2600, D 2800, F 930, R 2400; 70 ms; digits also R2001D Tbl 1-2); tolerance as dzvei",
+	  { DZVEI_DIGITS, 885.0, 810.0, 2600.0, 2800.0, 2400.0, 930.0 }, 70.0, 15.0, 140.0, 5, 0.015, 0.0, 0.0, 0.0, 0.0 },
+	{ "zvei-french", NULL, "Motorola 'ZVEI FRENCH'",
+	  "Motorola R-2600 operator manual Tbl B-6 (ZVEI-1 digits; G 885 = A, B 810, C 2600, D 2800, F 930, R 970; 70 ms; the GM300 sales guide names 'French ZVEI'); tolerance as zvei2",
+	  { ZVEI_DIGITS, 885.0, 810.0, 2600.0, 2800.0, 970.0, 930.0 }, 70.0, 15.0, 140.0, 5, 0.015, 0.0, 0.0, 0.0, 0.0 },
+	{ "ap369", NULL, "AP-369 (Kenwood: Denmark, Sweden)",
+	  "Kenwood KPG-28D/32D programming manual App. C p.108 (A 770, B 740, repeat 2960; no C, D, F), regions p.46; 70 ms; tolerance: none given, ZVEI's +-1.5 % used",
+	  { 980.0, 1190.0, 1380.0, 1600.0, 1800.0, 2010.0, 2220.0, 2410.0, 2590.0, 2820.0, 770.0, 740.0, 0.0, 0.0, 2960.0, 0.0 }, 70.0, 15.0, 140.0, 5, 0.015, 0.0, 0.0, 0.0, 0.0 },
 	{ "pdzvei", NULL, "PDZVEI",
 		  "Midian p.4, Wavecom pdzvei.htm (A 825, B 886, C 2600, D 856, E 2400; F 680: Wavecom only); digits as dzvei (also Connect p.25); timing as dzvei",
 	  { DZVEI_DIGITS, 825.0, 886.0, 2600.0, 856.0, 2400.0, 680.0 }, 70.0, 15.0, 140.0, 5, 0.015, 0.0, 0.0, 0.0, 0.0 },
@@ -95,6 +104,12 @@ const struct tone_system tone_systems[] = {
 	{ "ccir2", NULL, "CCIR-2 (70 ms)",
 	  "table as ccir1; 70 +-15 ms: Midian p.4, Connect p.27, Motorola R2001D 'CCIR (70 ms)'",
 	  { CCIR_DIGITS, 2400.0, 930.0, 2247.0, 991.0, 2110.0, 1055.0 }, 70.0, 15.0, 290.0, 5, 0.010, 0.0, 0.0, 0.0, 0.0 },
+	{ "ccirh", NULL, "CCIRH, CCIR at 20 ms (IFR)",
+	  "IFR COM-120C manual p.6-11, FM/AM-1200S p.5-15a: CCIR digits, repeat 2110, group 2400 (= A), 20 ms; tolerance as ccir1, the period's +-10 % (program's choice)",
+	  { CCIR_DIGITS, 2400.0, 0.0, 0.0, 0.0, 2110.0, 0.0 }, 20.0, 2.0, 100.0, 5, 0.010, 0.0, 0.0, 0.0, 0.0 },
+	{ "ccirh4", NULL, "CCIRH4, CCIR at 40 ms (IFR)",
+	  "IFR COM-120C manual p.6-11: CCIR digits, repeat 2110, group 2400 (= A), 40 ms; tolerance as eea",
+	  { CCIR_DIGITS, 2400.0, 0.0, 0.0, 0.0, 2110.0, 0.0 }, 40.0, 4.0, 100.0, 5, 0.010, 0.0, 0.0, 0.0, 0.0 },
 	{ "pccir", NULL, "PCCIR (100 ms; A 1050, C 2400 Hz)",
 	  "Midian p.4, Wavecom pccir.htm (A 1050, B 930, C 2400, D 991, E 2110; no F); digits as ccir1 (also Connect p.26); 100 +-10 ms, decode +-1 %: Midian p.4",
 	  { CCIR_DIGITS, 1050.0, 930.0, 2400.0, 991.0, 2110.0, 0.0 }, 100.0, 10.0, 290.0, 5, 0.010, 0.0, 0.0, 0.0, 0.0 },
@@ -280,8 +295,13 @@ int tone_detector_init(tone_detector_t *det, const struct tone_system *sys, void
 	/* long enough to tell the closest tones apart (1.5 bins of the
 	 * window), short against the tone */
 	win_ms = 1500.0 / spacing;
-	if (win_ms > 0.6 * sys->tone_ms)
+	if (win_ms > 0.6 * sys->tone_ms) {
 		win_ms = 0.6 * sys->tone_ms;
+		/* too short to tell the closest tones apart by their energy
+		 * (they are closer than 1500 / window): by the frequency */
+		if (1000.0 / win_ms > spacing)
+			det->short_win = 1;
+	}
 	/* steps of at most a twelfth of the tone (5 ms at most): a tone's
 	 * length is measured in steps */
 	det->hop = (int)(sys->tone_ms * TONE_RATE / 1000.0 / 12.0);
@@ -502,6 +522,29 @@ static void step(tone_detector_t *det)
 		} else if (e > second_e)
 			second_e = e;
 	}
+	/* tones too short for a window that tells the set's closest tones
+	 * apart (CCIR at 20 ms): the strongest bin's phase advance measures
+	 * the tone's frequency (that of the tone that rules the window, not
+	 * the bin's), the nearest tone of the set within its tolerance is the
+	 * symbol */
+	if (det->short_win) {
+		if (best >= 0 && energy > 0.0 && best_e >= TONE_DOMINANCE * energy * n / 3.0 && det->last_valid) {
+			double d = atan2(im[best], re[best]) - det->last_phase[best] - 2.0 * M_PI * sys->freq[best] * det->hop / TONE_RATE;
+			double err = 1e9;
+
+			d = d - 2.0 * M_PI * floor((d + M_PI) / (2.0 * M_PI));
+			freq = sys->freq[best] + d * TONE_RATE / (2.0 * M_PI * det->hop);
+			for (k = 0; k < TONE_SYMBOLS; k++) {
+				if (sys->freq[k] > 0.0 && fabs(freq - sys->freq[k]) <= TONE_ACCEPT_HZ(sys, sys->freq[k]) && fabs(freq - sys->freq[k]) < err) {
+					err = fabs(freq - sys->freq[k]);
+					sym = k;
+				}
+			}
+		}
+		for (k = 0; k < TONE_SYMBOLS; k++)
+			det->last_phase[k] = atan2(im[k], re[k]);
+		det->last_valid = 1;
+	} else
 	/* a pure tone: |X|^2 = energy * n / 3 (Hann window) */
 	if (best >= 0 && energy > 0.0 && best_e >= TONE_DOMINANCE * energy * n / 3.0 && best_e >= TONE_SEPARATION * second_e) {
 		/* the window moved by one step: against the reference that
