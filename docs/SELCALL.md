@@ -117,12 +117,16 @@ plan's call with those tones (a measured tone matches a table tone within
 
     Received two-tone page 410.9 Hz 1.00 s + 296.5 Hz 2.98 s (qc2, ge99, nec-a, nec-b): B542, F242, G242, H242.
 
-Also: long tones (group calls; over 1.2 s) and 1750 Hz tone bursts
-(repeater access, IARU Region 1 VHF Managers Handbook FM.24; +-25 Hz,
-secondary). Without `-Y` it runs beside the tone sets and reports only
-what the tables hold: a plan's call in a format's timing, a long tone of
-a group, a Quick Call I call. With a two-tone `-Y` it reports every page
-by its frequencies (custom and Plectron tones). A page ends 0.6 s after
+Pages whose two tones are both Plectron's (Midian p. 4, secondary) say
+"Plectron tones": many US fire pages use them. Also: long tones (group
+calls; over 1.2 s) and 1750 Hz tone bursts (repeater access, IARU Region
+1 VHF Managers Handbook FM.24; +-25 Hz, secondary). Without `-Y` it runs
+beside the tone sets and reports: a page of two tones of at least 0.75 s
+each (real pages use tones of no table read, and other lengths, e.g. B
+2 s), a shorter page only when it is a call of a plan or of Plectron's
+tones in a format's timing (the alert beeps after a page are short tone
+pairs too), a long tone of the tables, a Quick Call I call. With a
+two-tone `-Y` it reports every page by its frequencies. A page ends 0.6 s after
 its last tone (twice NEC-A's gap) or when another tone has lasted 0.15 s
 (the voice after a tone-and-voice page). The pager (`--address`) opens on
 its own number of the plan, as in "Called radio" above.
@@ -259,6 +263,18 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   open it, B542 does, 0.15 s into what follows; closes 3.0 s after the
   carrier ends. CPU: 0.15 % of a core for two-tone alone (50 s recording
   in 0.08 s).
+- Two-tone, real recordings (13 US fire dispatch scanner tapes,
+  archive.org, 2016-2020, and a Wikimedia Commons test page, Saline County
+  KS 2011; ~6 h; local test only, the tapes are CC BY-ND): every page found
+  by a separate tone scan is read, about 80 pages, A 0.9..1.1 s, B 3.0 s
+  (one system 2.0 s), frequencies within 0.1 % of the tables (e.g. 1286.3
+  + 1123.0 Hz, groups 6/3 and 3/0; Plectron 992.0 + 1598.0 Hz; GE A 803.1
+  + 682.9 Hz = GE030), 8 s long tones (349.0 Hz group 1, 2363.0 Hz
+  Plectron). One system (Herkimer NY, 14 pages) uses tones of no table read
+  (603.3, 648.0, 916.1 Hz ...): read by frequency. Without `-Y`: all pages
+  kept, the alert beeps after them dropped; no report from the 19
+  non-two-tone recordings. A synthetic Commons page (code 415) with a gap
+  over 0.6 s is not paired.
 
 ## Limits
 
@@ -268,7 +284,9 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
 - Not yet done: Motorola 5/6-tone paging framing (690 ms preamble, X
   slot), maritime M.257 (double calls, all-ships call), REACH, calls of
   another length than the set's.
-- Two-tone: no real recording tested yet (being searched). Not done:
+- Two-tone: no real Quick Call I, Reach or 1750 Hz burst recording found
+  yet; gaps over 0.6 s between A and B (Zetron's custom two-tone allows
+  up to 10 s) split a page. Not done:
   Motorola's "General" 1000-call plans (no table read), Bramco and Ledex
   groups (only an equivalence table), the super group call (8 s of B)
   as a dialed call, Reach's own A-E plan (Midian; it differs from
