@@ -188,6 +188,11 @@ static int selcall_scan_or_loopback(selcall_t *selcall)
 			LOGP(DSELCALL, LOGL_INFO, "Sending '%s' (%s, %s) for loopback test.\n", rufzeichen, selcall->tt_fmt->name, selcall->tt_plan);
 			return dsp_setup_twotone(selcall, rufzeichen) >= 0;
 		}
+		if (selcall->m257) {
+			/* M.257-3 1.1.1's example 12 133, reply on VHF channel 16 */
+			LOGP(DSELCALL, LOGL_INFO, "Sending '121330016' (m257) for loopback test.\n");
+			return dsp_setup_tones(selcall, "121330016") >= 0;
+		}
 		if (selcall->paging) {
 			/* R2001D Fig. 1-2's number 2-19756, second address */
 			strcpy(rufzeichen, selcall->paging_preamble ? "2197562" : "197562");
@@ -285,7 +290,7 @@ void selcall_rx_audio(selcall_t *selcall, const sample_t *samples, int count)
 		squelch_close(selcall, "auto reset timer");
 }
 
-int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum bos_plan plan, enum selcall_funktion funktion, double f1, double f2, uint32_t scan_from, uint32_t scan_to, int scan_single, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, const struct tone_system *tx_sys, const struct tone_system *rx_sys, const struct tone_paging *paging, int paging_preamble, const struct twotone_format *tt_fmt, const char *tt_plan, int dtmf, const struct selcall_squelch *squelch)
+int selcall_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, double max_deviation, double signal_deviation, enum bos_plan plan, enum selcall_funktion funktion, double f1, double f2, uint32_t scan_from, uint32_t scan_to, int scan_single, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, const struct tone_system *tx_sys, const struct tone_system *rx_sys, const struct tone_paging *paging, int paging_preamble, const struct twotone_format *tt_fmt, const char *tt_plan, int dtmf, int m257, const struct selcall_squelch *squelch)
 {
 	selcall_t *selcall;
 	int rc;
@@ -314,6 +319,15 @@ int selcall_create(const char *kanal, double frequency, const char *device, int 
 	selcall->tt_fmt = tt_fmt;
 	selcall->tt_plan = tt_plan;
 	selcall->dtmf = dtmf;
+	selcall->m257 = m257;
+	if (m257) {
+		/* CCIR's tones (Table 1 is CCIR's 0-9 and repeat), read from 4
+		 * figures on: the additional information */
+		selcall->m257_sys = *tone_system_find("ccir1");
+		selcall->m257_sys.name = "m257";
+		selcall->m257_sys.digits = 4;
+		selcall->tx_sys = selcall->rx_sys = &selcall->m257_sys;
+	}
 	if (squelch)
 		selcall->squelch = *squelch;
 
@@ -390,10 +404,63 @@ void selcall_tx_done(selcall_t *selcall)
 
 /* a call read by one tone set; held, so the readings of the other sets of
  * the same call join it */
+/* a maritime reading (M.257-3): the ship's code (5 figures), its
+ * repetition (900 ms after it), additional information (4 figures, 350 ms
+ * after the code: the coast station, or 00 and the VHF channel for the
+ * reply) */
+static void m257_reading(selcall_t *selcall, const char *code, double freq_err)
+{
+	/* the code twice: 500 + 900 +-100 ms; the information 350 +-30 ms
+	 * after the code (and the code's repetition 350 ms after it) */
+	int after_code = selcall->m257_code[0] && selcall->rx_time - selcall->m257_code_time < (long)(1.5 * TONE_RATE);
+
+	if (strlen(code) == 5) {
+		if (after_code && !strcmp(code, selcall->m257_code))
+			LOGP_CHAN(DSELCALL, LOGL_NOTICE, "Maritime call '%s': repetition.\n", code);
+		else {
+			LOGP_CHAN(DSELCALL, LOGL_NOTICE, "Maritime call '%s' (frequency error %.1f %%).\n", code, freq_err * 100.0);
+			if (selcall->squelch.num_address) {
+				if (code_in(code, selcall->squelch.close, selcall->squelch.num_close))
+					squelch_close(selcall, "close call");
+				else if (code_in(code, selcall->squelch.address, selcall->squelch.num_address))
+					squelch_open(selcall, code);
+			}
+		}
+		strcpy(selcall->m257_code, code);
+		selcall->m257_code_time = selcall->rx_time;
+		return;
+	}
+	if (strlen(code) == 4 && after_code) {
+		if (code[0] == '0' && code[1] == '0')
+			LOGP_CHAN(DSELCALL, LOGL_NOTICE, "Maritime call '%s': reply on VHF channel %s.\n", selcall->m257_code, code + 2);
+		else
+			LOGP_CHAN(DSELCALL, LOGL_NOTICE, "Maritime call '%s': coast station '%s'.\n", selcall->m257_code, code);
+		selcall->m257_code_time = selcall->rx_time;
+		return;
+	}
+	LOGP_CHAN(DSELCALL, LOGL_INFO, "Maritime: '%s' is no code (5 figures) nor additional information after one.\n", code);
+}
+
+/* the all ships call (M.257-3 sec. 3) */
+void selcall_rx_all_ships(void *priv, double seconds, int end)
+{
+	selcall_t *selcall = priv;
+
+	if (end)
+		LOGP_CHAN(DSELCALL, LOGL_NOTICE, "Maritime all ships call: ended after %.1f s.\n", seconds);
+	else
+		LOGP_CHAN(DSELCALL, LOGL_NOTICE, "Maritime all ships call.\n");
+}
+
 void selcall_rx_reading(void *priv, const struct tone_system *sys, const char *code, double freq_err)
 {
 	selcall_t *selcall = priv;
 	struct selcall_rx_reading *r;
+
+	if (selcall->m257) {
+		m257_reading(selcall, code, freq_err);
+		return;
+	}
 
 	/* without -Y (every set at once): an alert warble of two tones, one
 	 * of them a set's repeat tone, reads as one symbol again and again
@@ -537,7 +604,9 @@ void selcall_rx_dtmf_flush(selcall_t *selcall, int all)
 		return;
 	if (!all && selcall->rx_time - selcall->rx_dtmf_last < (long)(dtmf_reset(selcall) * TONE_RATE))
 		return;
-	if (selcall->dtmf || selcall->rx_dtmf_num >= SELCALL_DTMF_MIN_ANY) {
+	/* beside the other sets also: no digit held (a held key: real tape,
+	 * keys of 0.4..1.8 s with dropouts read as '555') */
+	if (selcall->dtmf || (selcall->rx_dtmf_num >= SELCALL_DTMF_MIN_ANY && !selcall->rx_dtmf_long)) {
 		LOGP_CHAN(DSELCALL, LOGL_NOTICE, "Received DTMF '%s'.\n", selcall->rx_dtmf_digits);
 		/* the called radio: its own ID */
 		if (selcall->dtmf && selcall->squelch.num_address) {
@@ -554,6 +623,7 @@ void selcall_rx_dtmf_flush(selcall_t *selcall, int all)
 		}
 	}
 	selcall->rx_dtmf_num = 0;
+	selcall->rx_dtmf_long = 0;
 }
 
 /* what followed a BOS call */

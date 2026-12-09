@@ -415,7 +415,10 @@ static void page_end(twotone_rx_t *rx)
 		 * no table read and other lengths, e.g. B 2 s), or short ones that
 		 * are a table's call in a format's timing (alert beeps after a
 		 * page are short tone pairs too) */
-		if (!rx->strict || (rx->pg_len[0] >= 0.75 && rx->pg_len[1] >= 0.75) || (nf && np))
+		/* (and on real recordings siren steps of 0.16..0.18 s, drifting
+		 * tones with B 1.0 and 1.26 s; real pages' B 2..3 s; the shortest
+		 * formats' tones 0.2 and 0.25 s read 0.22..0.28 s) */
+		if (!rx->strict || (rx->pg_len[0] >= 0.75 && rx->pg_len[1] >= 1.5) || (nf && np && rx->pg_len[0] >= 0.2 && rx->pg_len[1] >= 0.2))
 			rx->report(rx->priv, text, 0, rx->pg_f1, 2);
 	} else if (rx->pg_n == 2 && rx->pg_f2[0] > 0.0 && rx->pg_f2[1] > 0.0) {
 		const struct twotone_group *s;
@@ -448,8 +451,17 @@ static void page_end(twotone_rx_t *rx)
 		tone[3] = rx->pg_f2[1];
 		if (!rx->strict || (nf && ns))
 			rx->report(rx->priv, text, 1, tone, 4);
+	} else if (rx->pg_n == 1 && rx->pg_f2[0] == 0.0 && fabs(rx->pg_f1[0] - 1750.0) <= 25.0) {
+		/* the repeater access tone (IARU Region 1 VHF Managers Handbook
+		 * FM.24; +-25 Hz: ENOTES, secondary), of any length (real
+		 * recordings: 0.35..1.9 s, one 0.8 % low) */
+		snprintf(text, sizeof(text), "tone burst %.1f Hz %.2f s (1750 Hz repeater access)", rx->pg_f1[0], rx->pg_len[0]);
+		rx->report(rx->priv, text, 0, rx->pg_f1, 1);
 	} else if (rx->pg_n == 1 && rx->pg_len[0] >= 1.2) {
-		/* group calls (Z15P Tbl 7-3: one long tone), single-tone pages */
+		/* group calls (Z15P Tbl 7-3: one long tone), single-tone pages;
+		 * beside the other sets 2.5 s at least (real group calls 3..8 s;
+		 * Morse and courtesy tones of 1.4..2.1 s are often within 0.3 %
+		 * of one of the ~200 table tones) */
 		tone[0] = rx->pg_f1[0];
 		tone[1] = rx->pg_f2[0];
 		if (rx->pg_f2[0] > 0.0) {
@@ -466,14 +478,9 @@ static void page_end(twotone_rx_t *rx)
 				rx->report(rx->priv, text, 1, tone, 2);
 		} else {
 			snprintf(text, sizeof(text), "long tone %.1f Hz %.2f s", rx->pg_f1[0], rx->pg_len[0]);
-			if (!rx->strict || table_tone(tone[0]))
+			if (!rx->strict || (rx->pg_len[0] >= 2.5 && table_tone(tone[0])))
 				rx->report(rx->priv, text, 0, tone, 1);
 		}
-	} else if (rx->pg_n == 1 && rx->pg_f2[0] == 0.0 && fabs(rx->pg_f1[0] - 1750.0) <= 25.0) {
-		/* the repeater access tone (IARU Region 1 VHF Managers Handbook
-		 * FM.24; +-25 Hz: ENOTES, secondary) */
-		snprintf(text, sizeof(text), "tone burst %.1f Hz %.2f s", rx->pg_f1[0], rx->pg_len[0]);
-		rx->report(rx->priv, text, 0, rx->pg_f1, 1);
 	}
 	rx->pg_n = 0;
 }
