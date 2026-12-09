@@ -56,6 +56,12 @@
  * the tone period this much is added for the measurement (no source gives a
  * decoder window for most sets: TR BOS B 5.1 does for ZVEI-1, 50..90 ms) */
 #define TONE_MEASURE_MS		10.0
+/* RX: a tone whose frequency moved by this part of the tolerance over its
+ * run glides; a sequence of only gliding tones (all the same way) is no
+ * call. Measured 2026-12-09 on the 591 readings of every set on the real
+ * recordings: a tone's move at most 0.36, all tones of a reading the same
+ * way at most 0.04; a slide through EEA's tones 0.88..1.72 in each */
+#define TONE_GLIDE		0.5
 /* RX: no tone for this long (or more) ends a sequence */
 #define TONE_END_MS(sys)	((sys)->tone_ms > 30.0 ? (sys)->tone_ms : 30.0)
 
@@ -411,6 +417,13 @@ static void sequence_end(tone_detector_t *det)
 	char code[TONE_MAX_DIGITS + 1];
 	int i, s, prev = -1;
 
+	/* every tone moved the same way (TONE_GLIDE): a slide through the
+	 * set's tones (a whistle, a voice), no call (a DTMF jamming tape: EEA
+	 * '21ADB', a slide from 1230 to 915 Hz in 0.25 s) */
+	if (det->seq_len && (det->seq_glide_up == det->seq_len || det->seq_glide_down == det->seq_len))
+		det->seq_bad = 1;
+	det->seq_glide_up = det->seq_glide_down = 0;
+
 	/* 5/6-tone paging: exactly the 5 address tones */
 	if (det->pg) {
 		if (!det->seq_bad && det->seq_len == 5) {
@@ -515,7 +528,21 @@ static void run_end(tone_detector_t *det)
 		det->seq_bad = 1;
 	} else {
 		double err = fabs(det->run_freq_sum / det->run_freq_n / sys->freq[det->run_sym] - 1.0);
+		int n = det->run_freq_n;
 
+		/* how far the tone's frequency moved over its run (the slope of
+		 * a line through the steps' frequencies): an encoder's tone is
+		 * steady, a slide through the set's tones moves by about one to
+		 * two tolerances in each */
+		if (n >= 3) {
+			double slope = (det->run_kf_sum - (n - 1) / 2.0 * det->run_freq_sum) / (n * ((double)n * n - 1.0) / 12.0);
+			double move = slope * (n - 1) / TONE_ACCEPT_HZ(sys, sys->freq[det->run_sym]);
+
+			if (move >= TONE_GLIDE)
+				det->seq_glide_up++;
+			else if (move <= -TONE_GLIDE)
+				det->seq_glide_down++;
+		}
 		det->seq[det->seq_len++] = det->run_sym;
 		if (err > det->seq_freq_err)
 			det->seq_freq_err = err;
@@ -632,6 +659,7 @@ static void step(tone_detector_t *det)
 
 	if (sym == det->run_sym && sym >= 0) {
 		det->run_steps++;
+		det->run_kf_sum += det->run_freq_n * freq;
 		det->run_freq_sum += freq;
 		det->run_freq_n++;
 		return;
@@ -646,6 +674,7 @@ static void step(tone_detector_t *det)
 	det->run_steps = 1;
 	det->run_freq_sum = freq;
 	det->run_freq_n = 1;
+	det->run_kf_sum = 0.0;
 	if (sym < 0)
 		gap(det);
 }

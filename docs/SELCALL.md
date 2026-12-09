@@ -501,6 +501,10 @@ window is long enough to tell the set's closest tones apart and at most
 twice in a row is no call: encoders send the repeat tone for the second
 of two equal digits (a steady tone at the edge of a set's window is cut
 into pieces of a digit's length where the measurement crosses the edge).
+Nor is a sequence whose every tone moved the same way by half the
+tolerance or more over its run (a line through the steps' frequencies):
+an encoder's tone is steady, a whistle or voice sliding through the set's
+tones moves by one to two tolerances in each.
 
 Tones too short for such a window (CCIR at 20 ms: 12 ms cannot part
 73 Hz by energy) are read by the frequency alone: the strongest tone's
@@ -574,8 +578,18 @@ What follows a ZVEI-1 call (BOS) is read as above (src/selcall/bos.c).
   the pager (Wikipedia): A 1179.4 Hz, then the pager's own 2360 Hz alert
   cut B (948 Hz, 0.15 s): reported as 1179.4 + 2360.4 Hz. Off-air held
   DTMF keys (1980s tape over HF): single digits with `-Y dtmf`, nothing
-  without. Without `-Y`, still read on these: an EEA '21ADB' (the DTMF
-  tape). A NATEL '22222' on the EMT tape is gone (2026-12-09): it was a
+  without. Without `-Y` two false readings were left on these, both gone
+  now (2026-12-09). An EEA '21ADB' on the DTMF tape (170.7 s) was a slide
+  from 1230 to 915 Hz in 0.25 s, through EEA's 1197, 1124,
+  1055, 991, 930 Hz: each tone's frequency moved by 0.88..1.72 of the
+  tolerance over its run (the same way in all); in the 591 readings of
+  every set on all real recordings a tone moved at most 0.36, all tones of
+  a reading the same way at most 0.04. A reading whose tones all move the
+  same way by 0.5 or more is dropped: it removed the '21ADB' (EEA,
+  EEA-Tait) only (the 116 readings, DTMF, two-tone unchanged);
+  test_selcall_tone: the slide read as '21ADB' before, no call now; the
+  6 dB results of every set unchanged. A NATEL '22222' on the
+  EMT tape: it was a
   steady 707.3 Hz tone (the two-tone receiver's long tone of 2.66 s), NATEL
   digit 2 (697 Hz) +1.45 %, at the edge of the 1.5 % window: the
   measurement crossed the edge and cut it into five runs of digit 2, no E

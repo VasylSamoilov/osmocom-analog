@@ -202,6 +202,31 @@ int main(void)
 		}
 	}
 
+	/* no call from a slide through the set's tones (a real DTMF jamming
+	 * tape: 1230 to 915 Hz in 0.25 s, read as EEA '21ADB') */
+	{
+		static float spl[TONE_RATE * 2];
+		tone_detector_t det;
+		double ph = 0.0;
+		int n = TONE_RATE / 2;
+
+		memset(spl, 0, sizeof(spl));
+		for (i = 0; i < (int)(0.250 * TONE_RATE); i++) {
+			spl[n++] = 0.5 * sin(ph);
+			ph += 2.0 * M_PI * (1230.0 - 315.0 * i / (0.250 * TONE_RATE)) / TONE_RATE;
+		}
+		n += TONE_RATE / 2;
+		num_got = 0;
+		tone_detector_init(&det, tone_system_find("eea"), report, NULL);
+		tone_detector_process(&det, spl, n);
+		tone_detector_exit(&det);
+		printf("a slide 1230..915 Hz in 0.25 s through eea: %s\n", num_got ? "READ" : "no call");
+		if (num_got) {
+			printf("    FAILED: read as '%s'\n", got[0]);
+			failed = 1;
+		}
+	}
+
 	/* 5/6-tone paging: with and without the preamble digit and the X
 	 * tone, at 20 and 6 dB; the address has a repeat (R2001D's 2-19756
 	 * with 19956) */
