@@ -118,7 +118,12 @@ frame, part of which is silent (-8.7, -9.7 dB instead of -7.7: under
 then silence (real-time pacing; with the file read fast, 50 ms blocks,
 2 frames of the tone's end are cut). On the 20 dB, 6 dB and no
 signal ends (a CCIR call, a 0.5 s break, the end) no frame of noise either,
-the timer as before (closes 3 s after the end).
+the timer as before (closes 3 s after the end). The pager's IQ (Quick Call
+II 542, then a tone, the carrier's end at 11.9975 s as noise): before 3
+noise frames (+1.8..+4.8 dB, the tone -1.8 dB), now none, the tone heard to
+about 11.99 s. Audio input (a sound card, a WAV) tells no carrier: nothing
+is held back (a 48 kHz WAV with `--address 12345`: the frames start at the
+call as before).
 
 ## Maritime (ITU-R M.257-3)
 

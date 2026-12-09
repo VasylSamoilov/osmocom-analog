@@ -285,6 +285,8 @@ static int paging_code_in(selcall_t *selcall, const char *code, const char * con
  * the speaker off 30 s + 5 s after the carrier ends) */
 void selcall_rx_carrier(selcall_t *selcall, int carrier, double sinad_db)
 {
+	/* the input tells the carrier (an SDR): the audio is held back */
+	selcall->rx_carrier_known = 1;
 	if (!selcall->rx_callref) {
 		selcall->rx_carrier = carrier;
 		return;
@@ -312,8 +314,9 @@ void selcall_rx_audio(selcall_t *selcall, const sample_t *samples, int count)
 		 * came 10..15 times the speech's power); the timer runs on. The
 		 * squelch tells the carrier's end about 80 ms late: the audio is
 		 * held back as long, and what was held when the end was found
-		 * is silence too (it was the noise). */
-		if (selcall->rx_sql_init) {
+		 * is silence too (it was the noise). Audio input tells no
+		 * carrier: nothing held back. */
+		if (selcall->rx_sql_init && selcall->rx_carrier_known) {
 			int p = selcall->rx_hold_pos;
 			sample_t out = selcall->rx_hold[p];
 			int car = selcall->rx_hold_car[p];
