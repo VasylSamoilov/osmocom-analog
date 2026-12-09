@@ -483,6 +483,11 @@ int main(int argc, char *argv[])
 
 		if (!tt_plan)
 			tt_plan = tt_fmt->pairs ? "A" : !strcmp(tt_fmt->name, "ge99") ? "GE" : !strncmp(tt_fmt->name, "reach", 5) ? "REACH" : twotone_format_subaudible(tt_fmt) ? "Z" : "B";
+		/* Motorola TLE-79 p.4: subaudible paging "cannot be used in any
+		 * system that uses PL": its tones are in the CTCSS band, a CTCSS
+		 * tone held reads as a page or a group call (real recordings) */
+		if (twotone_format_subaudible(tt_fmt))
+			fprintf(stderr, "Warning: subaudible paging cannot share a channel with CTCSS (PL) tones (Motorola TLE-79 p.4): a held CTCSS tone reads as a page or a group call. Use it only on channels without CTCSS.\n");
 		if (tt_fmt->pairs ? twotone_tones(tt_fmt, tt_plan, "0123", tt_diagonal, t) < 0 : !twotone_plan_find(tt_plan)) {
 			fprintf(stderr, "%s '%s' unknown, use '-Y list'.\n", tt_fmt->pairs ? "Quick Call I series (A, B, Z)" : "Code plan", tt_plan);
 			return 1;
