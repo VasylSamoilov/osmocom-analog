@@ -9,6 +9,10 @@
 #define M257_CALL_INTERVAL	0.900	/* 1.1.10: between the call and its repetition */
 #define M257_INFO_INTERVAL	0.350	/* 2.4, Fig. 2 */
 #define M257_LEAD		1.000	/* Fig. 1, 2: before the code */
+#define M257_PULSE		0.100	/* 1.1.6: 100 +-10 ms between the half amplitude points */
+#define M257_PULSE_GAP		0.003	/* 1.1.7: 3 +-2 ms between the half amplitude points */
+#define M257_RAMP		0.00254	/* 1.1.8: rise and decay 1.5 +-1 ms from 10 to 90 %: a raised
+					 * cosine takes 0.59 of its length for that */
 #define M257_ALL_SHIPS_PULSE	0.017	/* 3: 17 +-1 ms, gap at most 1 ms */
 #define M257_ALL_SHIPS_TIME	5.0	/* 3: at least 5 s */
 

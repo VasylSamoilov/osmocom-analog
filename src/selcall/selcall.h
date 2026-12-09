@@ -57,6 +57,7 @@ typedef struct tone_seq {
 	double	phasestep1, phasestep2;
 	double	duration;
 	double	amp;		/* level of each tone (1.0 = the signal deviation) */
+	double	ramp;		/* rise and decay (raised cosine, seconds; 0 = none) */
 } tone_seq_t;
 
 /* instance of selcall transmitter/receiver */

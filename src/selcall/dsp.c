@@ -291,7 +291,17 @@ static void add_tone(tone_seq_t *seq, int *index, selcall_t *selcall, double f1,
 	seq[*index].phasestep2 = 2.0 * M_PI * f2 * selcall->sample_duration;
 	seq[*index].duration = duration;
 	seq[*index].amp = TONE_LEVEL;
+	seq[*index].ramp = 0.0;
 	(*index)++;
+}
+
+/* a pulse of a tone that rises and decays (a raised cosine of ramp
+ * seconds at each end): length between its half amplitude points, which
+ * are ramp / 2 inside the segment */
+static void add_pulse(tone_seq_t *seq, int *index, selcall_t *selcall, double f, double length, double ramp)
+{
+	add_tone(seq, index, selcall, f, 0.0, length + ramp);
+	seq[*index - 1].ramp = ramp;
 }
 
 /* set sequence to send: a BOS call (TR BOS 03/2000): 600 ms after keying,
@@ -408,15 +418,25 @@ int dsp_setup_tones(selcall_t *selcall, const char *code)
 		m = 0;
 		if (len == 9)
 			m = tone_encode(sys, code + 5, sym2, 4);
+		/* each pulse 100 ms, 3 ms apart (between the half amplitude
+		 * points: 1.1.6, 1.1.7), its rise and decay 1.5 ms (10..90 %:
+		 * 1.1.8): a code is 5 x 100 + 4 x 3 = 512 ms (Fig. 1 shows 500);
+		 * the intervals from half amplitude to half amplitude */
 		for (r = 0; r < 2; r++) {
 			if (r)
-				add_tone(seq, &index, selcall, 0.0, 0.0, (len == 9) ? M257_INFO_INTERVAL : M257_CALL_INTERVAL);
-			for (i = 0; i < n; i++)
-				add_tone(seq, &index, selcall, sys->freq[symbols[i]], 0.0, sys->tone_ms / 1000.0);
+				add_tone(seq, &index, selcall, 0.0, 0.0, ((len == 9) ? M257_INFO_INTERVAL : M257_CALL_INTERVAL) - M257_RAMP);
+			for (i = 0; i < n; i++) {
+				if (i)
+					add_tone(seq, &index, selcall, 0.0, 0.0, M257_PULSE_GAP - M257_RAMP);
+				add_pulse(seq, &index, selcall, sys->freq[symbols[i]], M257_PULSE, M257_RAMP);
+			}
 			if (len == 9) {
-				add_tone(seq, &index, selcall, 0.0, 0.0, M257_INFO_INTERVAL);
-				for (i = 0; i < m; i++)
-					add_tone(seq, &index, selcall, sys->freq[sym2[i]], 0.0, sys->tone_ms / 1000.0);
+				add_tone(seq, &index, selcall, 0.0, 0.0, M257_INFO_INTERVAL - M257_RAMP);
+				for (i = 0; i < m; i++) {
+					if (i)
+						add_tone(seq, &index, selcall, 0.0, 0.0, M257_PULSE_GAP - M257_RAMP);
+					add_pulse(seq, &index, selcall, sys->freq[sym2[i]], M257_PULSE, M257_RAMP);
+				}
 			}
 		}
 		add_tone(seq, &index, selcall, 0.0, 0.0, TX_LEN_POSTAMBLE);
@@ -666,6 +686,17 @@ static int encode(selcall_t *selcall, sample_t *samples, int length)
 
 	/* generate wave */
 	while (count < length && selcall->tx_count < seq->duration) {
+		double env = 1.0;
+
+		/* a pulse's rise and decay (M.257) */
+		if (seq->ramp > 0.0) {
+			double rest = seq->duration - selcall->tx_count;
+
+			if (selcall->tx_count < seq->ramp)
+				env = 0.5 - 0.5 * cos(M_PI * selcall->tx_count / seq->ramp);
+			else if (rest < seq->ramp)
+				env = 0.5 - 0.5 * cos(M_PI * rest / seq->ramp);
+		}
 		value = 0;
 		/* reset phase when not sending sine wave */
 		if (seq->phasestep1) {
@@ -679,7 +710,7 @@ static int encode(selcall_t *selcall, sample_t *samples, int length)
 		} else
 			selcall->tx_phase2 = 0.0;
 		selcall->tx_count += selcall->sample_duration;
-		*samples++ = value * seq->amp;
+		*samples++ = value * seq->amp * env;
 		count++;
 	}
 
