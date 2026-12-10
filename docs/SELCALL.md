@@ -193,6 +193,15 @@ EEA 1055 Hz 40 ms). A call is dialed as Zetron's capcode: [p]xxxxx[e], e
 
     selcall -k 101 -Y eia-paging --preamble 2197562
 
+`-Y eia-paging-motorola` is Motorola's own timing of the same paging
+(Decimal Digital, Metro-Page: TLE-79 Fig. 3 p.3; KeyNote "5/6 Tone
+Decimal Digital"): a 45 ms gap after the preamble and a 52 ms X tone
+(Zetron: 65 and 65 ms). Through IQ (preamble, second address '2197562';
+measured in the IQ: gap 44 ms, tones 32 ms, X 50 ms with the ramps): each
+format reads and opens on its own page; a page with the X tone of the
+other timing is not read (52 and 65 ms fall outside each other's X
+window); first-address pages without preamble read in both.
+
 The receiver reads it as [p]xxxxx and '2' when the X tone followed
 (R2001D's example '2-19756', second address: '2197562'). `--address` takes
 the capcode as dialed; one ending in 1 (first address) matches the reading

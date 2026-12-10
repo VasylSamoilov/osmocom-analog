@@ -96,7 +96,8 @@ void print_help(const char *arg0)
 	printf("        ship's code (5 figures, sent twice), the code and 4 figures (the\n");
 	printf("        coast station, or 00 and the VHF channel to reply on), or '*' (the\n");
 	printf("        all ships call).\n");
-	printf("        Or 5/6-tone paging (eia-paging, ccir-paging, zvei-paging, eea-paging):\n");
+	printf("        Or 5/6-tone paging (eia-paging, eia-paging-motorola, ccir-paging,\n");
+	printf("        zvei-paging, eea-paging):\n");
 	printf("        a call is the 5-digit address, then 1 or 2 (first or second address,\n");
 	printf("        the X tone) if wanted.\n");
 	printf("    --dtmf-min <ms>\n");

@@ -205,6 +205,7 @@ const int tone_num_systems = sizeof(tone_systems) / sizeof(tone_systems[0]);
  * battery save) agree. */
 const struct tone_paging tone_pagings[] = {
 	{ "eia-paging", "Motorola 5/6-tone paging (EIA tones)", "Zetron 15P Tbl 7-7; Motorola R2001D Fig. 1-2; Midian p.4", "eia", 690.0, 65.0, 2010.0, 65.0 },
+	{ "eia-paging-motorola", "Motorola Decimal Digital 5/6-tone paging (Metro-Page; Motorola's timing)", "Motorola TLE-79 Fig. 3 p.3 (preamble 690 ms, 45 ms gap, five 33 ms tones, X 2010 Hz 52 ms; Zetron: gap and X 65 ms); KeyNote '5/6 Tone Decimal Digital'", "eia", 690.0, 45.0, 2010.0, 52.0 },
 	{ "ccir-paging", "5/6-tone paging, CCIR tones", "Zetron 15P Tbl 7-7", "ccir1", 690.0, 65.0, 2247.0, 100.0 },
 	{ "zvei-paging", "5/6-tone paging, ZVEI tones", "Zetron 15P Tbl 7-7 (X 2796 Hz)", "zvei1", 690.0, 65.0, 2796.0, 70.0 },
 	{ "eea-paging", "5/6-tone paging, EEA tones", "Zetron 15P Tbl 7-7", "eea", 690.0, 100.0, 1055.0, 40.0 },
