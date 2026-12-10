@@ -499,6 +499,22 @@ the channel-busy tone:
 | modat | 637.5 + 150 n; E 487.5 (7 digits) | 40 ms | Connect, Midian |
 | euro | 979.8..470.8; E 1062.9 (6 digits) | 100 ms | Connect, Midian (the network: program eurosignal) |
 | ccitt | 400, 697..1800; A-D 1900..2200, E 2300 | 100 ms | Wavecom only (secondary, no ITU-T document) |
+
+Vendors' other special tones of the same digits (with `-Y` only: without
+`-Y` the base set reads their calls; timing as the base set):
+
+| Set | Differs from | Source |
+|---|---|---|
+| zvei1-motorola | zvei1: F 930 (not 680) | Motorola R-2600 Tbl B-6 "ZVEI STD" |
+| ccir1-motorola, ccir2-motorola | ccir1, ccir2: F 873 (not 1055) | R-2600 Tbl B-6 "CCIR STD", "CCIR 70MS" |
+| eea-motorola | eea: F 873 (not 2400) | R-2600 Tbl B-6 "EEAA" |
+| pccir-kenwood | pccir: A 1055 (not 1050) | Kenwood KPG-28D/32D App. C; Simoco SRP8000 Tbl 1.3 |
+| natel-kenwood | natel: B 600, C 1995, D 2205, no A, F | Kenwood KPG-28D/32D App. C (its A 1633 is digit 0's tone: left out) |
+
+Simoco's ST-500 CCIR (A 1055, C 2400, E 2110) is not a set: its manual
+gives no tone period. A zvei1-motorola '1234F' through IQ: read by
+`-Y zvei1-motorola`, not by `-Y zvei1` (F 680); without `-Y` as
+zvei-french (F 930 too). The 148 recordings without `-Y` read as before.
 | vdew | 2280, 370..1860; E 2400 | 100 ms | Wavecom only (secondary; its D 2300 is 0.9 % from digit 0, so A-D not taken) |
 
 Where documents differ, each version is its own set, named by its source.

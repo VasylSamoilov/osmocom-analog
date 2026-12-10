@@ -123,6 +123,10 @@ int dsp_init_sender(selcall_t *selcall, int samplerate, double max_deviation, do
 			 * calls of 20 ms digits; with -Y only */
 			if (!selcall->rx_sys && sys->tone_ms < 30.0)
 				continue;
+			/* a vendor's variant of a set's special tones: the same
+			 * digits, its calls are read by the base set */
+			if (!selcall->rx_sys && sys->y_only)
+				continue;
 
 			if (tone_system_check(sys)) {
 				LOGP(DDSP, LOGL_ERROR, "Tone set '%s': two tones fall into the same RX window, please fix!\n", sys->name);

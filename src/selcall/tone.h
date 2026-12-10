@@ -26,6 +26,7 @@ struct tone_system {
 	double		accept_hz;	/* RX: or this many Hz (if > 0; a source gives Hz) */
 	double		first_ms;	/* TX: the first tone this long (0 = as the others) */
 	double		first_min_ms, first_max_ms;	/* RX: a first tone of this length is taken too */
+	int		y_only;		/* RX: with -Y only (a vendor's other special tones: its calls are read by the base set) */
 };
 
 /* the RX frequency window of a tone of the set (Hz either side) */
