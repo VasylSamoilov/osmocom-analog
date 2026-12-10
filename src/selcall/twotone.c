@@ -746,12 +746,30 @@ static int plectron_tone(double f)
 	return 0;
 }
 
-/* a tone of the tables (any group, a diagonal, Plectron's) */
+/* Federal Signal's tones F1..F20: Motorola Minitor II product manual App. A
+ * cross-reference (Federal column; F2 is printed 692.9 in the 692.0 row,
+ * 0.13 % apart, inside the match), the MT2000/MCS2000 Quik-Call 'Federal'
+ * code set (defaults F1 643.0, F10 1299.0, F16 2084.0, F20 2856.0) */
+static const double federal_tones[20] = { 643.0, 692.9, 749.0, 810.0, 877.0, 949.0, 1026.0, 1110.0, 1201.0, 1299.0, 1405.0, 1520.0, 1695.0, 1780.0, 1926.0, 2084.0, 2255.0, 2440.0, 2640.0, 2856.0 };
+
+/* the Federal tone number (1..20), 0 = none */
+static int federal_tone(double f)
+{
+	int i;
+
+	for (i = 0; i < 20; i++) {
+		if (twotone_match(f, federal_tones[i]))
+			return i + 1;
+	}
+	return 0;
+}
+
+/* a tone of the tables (any group, a diagonal, Plectron's, Federal's) */
 static int table_tone(double f)
 {
 	int i;
 
-	if (plectron_tone(f))
+	if (plectron_tone(f) || federal_tone(f))
 		return 1;
 	for (i = 0; i < twotone_num_groups; i++) {
 		if (tone_index(&twotone_groups[i], f) >= 0)
@@ -901,6 +919,11 @@ static void page_end(twotone_rx_t *rx)
 			strncat(text, "; Plectron tones", sizeof(text) - strlen(text) - 1);
 			np_fam[FAMILY_PLECTRON]++;
 		}
+		if (federal_tone(rx->pg_f1[0]) && federal_tone(rx->pg_f1[1])) {
+			size_t l = strlen(text);
+
+			snprintf(text + l, sizeof(text) - l, "; Federal F%d+F%d", federal_tone(rx->pg_f1[0]), federal_tone(rx->pg_f1[1]));
+		}
 		/* beside the other sets: two long tones (real pages use tones of
 		 * no table read and other lengths, e.g. B 2 s), or short ones that
 		 * are a table's call in a format's timing (alert beeps after a
@@ -979,6 +1002,11 @@ static void page_end(twotone_rx_t *rx)
 		} else {
 			snprintf(text, sizeof(text), "long tone %.1f Hz %.2f s", rx->pg_f1[0], rx->pg_len[0]);
 			group_calls_of(tone[0], rx->pg_len[0], rx->sub ? 2 : 0, text, sizeof(text));
+			if (federal_tone(tone[0])) {
+				size_t l = strlen(text);
+
+				snprintf(text + l, sizeof(text) - l, "; Federal F%d", federal_tone(tone[0]));
+			}
 			if (!rx->strict || (rx->pg_len[0] >= 2.5 && table_tone(tone[0])))
 				rx->report(rx->priv, text, 0, tone, 1, rx->pg_len);
 		}

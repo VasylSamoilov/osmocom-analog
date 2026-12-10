@@ -325,6 +325,15 @@ limits are refused when dialed.
 
 Quick Call I sends two tones at once per step, a call is 4 tones of a
 series (0-9, A, B); the same pair twice is its group call, one 5 s pair.
+Federal Signal's tones F1..F20 (643.0 .. 2856.0 Hz: Motorola Minitor II
+product manual App. A cross-reference, Federal column; F2 printed 692.9 in
+the 692.0 row; the MT2000/MCS2000 Quik-Call "Federal" code set, defaults
+F1 643.0, F10 1299.0, F16 2084.0, F20 2856.0) have no plan either: the
+receiver names them ("; Federal F5+F12", a long tone "; Federal F16"),
+and they are sent as free tones (`0877015200`, `20840`). Through IQ both
+were read with their names; on the real recordings one long tone (877.3
+Hz) now also reads "Federal F5", nothing else changed.
+
 Plectron has no plan (Midian: "random selection only"); `--code-plan
 PLECTRON` is GAI-Tronics' encoder mapping (IPE2500A pp. 29-30: 4 digits,
 the first two pick groups P1-P6 of Plectron's tones; P1-P4 are the tones
