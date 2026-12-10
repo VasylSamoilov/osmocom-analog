@@ -130,9 +130,10 @@ void print_help(const char *arg0)
 	printf("        PTT-ID (ANI): the caller's own ID, sent when the caller hangs up,\n");
 	printf("        before the transmitter goes off (trailing ANI: Tait T2000, MaxTrac\n");
 	printf("        'end of a transmission'). With a tone set (-Y) its tones, as many as\n");
-	printf("        a call's (Tait 'ANI Sequence'); with -Y dtmf 1 to 8 DTMF digits\n");
-	printf("        (MaxTrac 'PTT-ID'). No leading ID: every transmission here begins\n");
-	printf("        with a call, a separate message (after it the ID would join it).\n");
+	printf("        a call's (Tait 'ANI Sequence'); with -Y dtmf 1 to 16 DTMF digits\n");
+	printf("        (MaxTrac 'PTT-ID' 8, Kenwood TK-8180 16). No leading ID: every\n");
+	printf("        transmission here begins with a call, a separate message (after it\n");
+	printf("        the ID would join it).\n");
 	printf("    --diagonal on | off\n");
 	printf("        Two-tone: a call whose block uses one tone group for both tones and\n");
 	printf("        whose last two digits are equal (the same tone twice) is sent with\n");
@@ -329,7 +330,7 @@ static int handle_options(int short_option, int argi, char **argv)
 }
 
 /* what can be dialed: BOS, or a tone set's call (set after the options) */
-static struct number_lengths number_lengths[10] = {
+static struct number_lengths number_lengths[TONE_MAX_DIGITS + 1] = {
 	{ 5, "5-Ton-Folge" },
 	{ 6, "5-Ton-Folge mit Ruf (0) oder Sirenenalarm (1..6)" },
 	{ 0, NULL }
@@ -537,23 +538,24 @@ int main(int argc, char *argv[])
 	}
 	selcall_dtmf_min_ms = dtmf_min_ms;
 
-	/* DTMF: an ID of one to eight digits (Motorola MaxTrac) */
+	/* DTMF: an ID of 1 to 16 digits (Motorola MaxTrac: 8; Kenwood TK-8180
+	 * PTT-ID, Baofeng DM-32UV: up to 16) */
 	if (dtmf) {
-		static char titles[8][32];
+		static char titles[TONE_MAX_DIGITS][32];
 
-		for (i = 0; i < 8; i++) {
+		for (i = 0; i < TONE_MAX_DIGITS; i++) {
 			snprintf(titles[i], sizeof(titles[i]), "DTMF call of %d digit%s", i + 1, i ? "s" : "");
 			number_lengths[i].digits = i + 1;
 			number_lengths[i].usage = titles[i];
 		}
-		number_lengths[8].digits = 0;
-		number_lengths[8].usage = NULL;
+		number_lengths[TONE_MAX_DIGITS].digits = 0;
+		number_lengths[TONE_MAX_DIGITS].usage = NULL;
 		strcpy(number_digits, "0123456789ABCD*#");
 		mobile_number_check_valid = NULL;
 	}
 
 	/* PTT-ID (ANI): a tone set's call length (Tait: "must match the length
-	 * of the R burst"), or 1 to 8 DTMF digits (MaxTrac ID) */
+	 * of the R burst"), or 1 to 16 DTMF digits (as a DTMF call) */
 	if (ani) {
 		int symbols[TONE_MAX_DIGITS];
 
@@ -561,8 +563,8 @@ int main(int argc, char *argv[])
 			fprintf(stderr, "--ani needs a tone set (-Y zvei1, ccir1, modat ...) or -Y dtmf.\n");
 			return 1;
 		}
-		if (dtmf && (strlen(ani) < 1 || strlen(ani) > 8 || strspn(ani, "0123456789ABCDabcd*#") != strlen(ani))) {
-			fprintf(stderr, "--ani with -Y dtmf: 1 to 8 DTMF digits.\n");
+		if (dtmf && (strlen(ani) < 1 || strlen(ani) > TONE_MAX_DIGITS || strspn(ani, "0123456789ABCDabcd*#") != strlen(ani))) {
+			fprintf(stderr, "--ani with -Y dtmf: 1 to %d DTMF digits.\n", TONE_MAX_DIGITS);
 			return 1;
 		}
 		if (!dtmf && ((int)strlen(ani) != tone_sys->digits || tone_encode(tone_sys, ani, symbols, TONE_MAX_DIGITS) < 0)) {

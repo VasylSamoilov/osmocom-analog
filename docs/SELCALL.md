@@ -54,7 +54,7 @@ and 20 ms, eea at 100 ms, dzvei at 60 ms are read with the same
 the transmitter goes off (the trailing ANI). Motorola MaxTrac (RSS 4 features,
 pp. 50-52): "The ID of the radio can be transmitted at the beginning of
 the transmission, at the end of a transmission, or at both times"; DTMF ID
-one to eight digits; "Pretime is the delay between the time that the
+one to eight digits (here up to 16, as Kenwood TK-8180's PTT-ID); "Pretime is the delay between the time that the
 operator pushes PTT to the time that the ID is transmitted ... default 0.5
 seconds" (0.1-4.2 s); tone 101.4 ms, interval 50.7 ms. Tait T2000
 Programming Application (2002) pp. 35-37: the selcall "ANI Sequence ...
@@ -442,8 +442,12 @@ its own number of the plan, as in "Called radio" above.
 
 ## DTMF
 
-`-Y dtmf`: a call is 1 to 8 DTMF digits (0-9, A-D, *, #; an ID of one to
-eight digits: Motorola MaxTrac DTMF system), the tones of ITU-T Q.23,
+`-Y dtmf`: a call is 1 to 16 DTMF digits (0-9, A-D, *, #; an ID of one to
+eight digits: Motorola MaxTrac DTMF system; PTT-IDs up to 16: Kenwood
+TK-8180 field programming sec. 6.10, Baofeng DM-32UV; the receiver holds
+32, a call and a trailing ID joined by the 2.5 s reset: through IQ, call
+'12' with `--ani 9876543210ABCD*#` read '129876543210ABCD*#', a 16-digit
+call opened its 16-digit `--address`), the tones of ITU-T Q.23,
 sent with MaxTrac's defaults: 0.5 s pretime, 101.4 ms tones, 50.7 ms
 interval, each tone at the level of a selcall tone.
 

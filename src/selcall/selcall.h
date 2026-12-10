@@ -52,6 +52,10 @@ struct selcall_squelch {
 	double		open_time;			/* the auto reset timer (s) */
 };
 
+/* DTMF RX: a call and the caller's trailing ID read as one (within the
+ * 2.5 s reset): 16 digits each */
+#define SELCALL_DTMF_RX_MAX	(2 * TONE_MAX_DIGITS)
+
 /* definition for tone sequence */
 typedef struct tone_seq {
 	double	phasestep1, phasestep2;
@@ -119,7 +123,7 @@ typedef struct selcall {
 	/* DTMF selcall and ANI (-Y dtmf); RX also without -Y */
 	int			dtmf;
 	dtmfrx_t		*rx_dtmfrx;		/* the DTMF detector (dtmfrx.c) */
-	char			rx_dtmf_digits[TONE_MAX_DIGITS + 1];
+	char			rx_dtmf_digits[SELCALL_DTMF_RX_MAX + 1];
 	int			rx_dtmf_num;
 	long			rx_dtmf_last;		/* RX time of the last digit */
 	int			rx_dtmf_long;		/* a digit of the call held over 0.25 s */

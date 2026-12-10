@@ -657,7 +657,7 @@ void selcall_rx_dtmf(void *priv, char digit)
 
 	if (selcall->rx_dtmf_num && selcall->rx_time - selcall->rx_dtmf_last >= (long)(dtmf_reset(selcall) * TONE_RATE))
 		selcall_rx_dtmf_flush(selcall, 1);
-	if (selcall->rx_dtmf_num == TONE_MAX_DIGITS)
+	if (selcall->rx_dtmf_num == SELCALL_DTMF_RX_MAX)
 		selcall_rx_dtmf_flush(selcall, 1);
 	selcall->rx_dtmf_digits[selcall->rx_dtmf_num++] = digit;
 	selcall->rx_dtmf_digits[selcall->rx_dtmf_num] = '\0';
