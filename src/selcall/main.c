@@ -58,6 +58,7 @@ static int paging_preamble = 0;				/* --preamble */
 static int paging_dual = 0;				/* --dual-address */
 static int m257 = 0;					/* -Y m257 */
 static int call_digits = 0;				/* --digits: another call length */
+static double tone_period = 0.0;			/* --tone-period: another tone period (ms) */
 static double dtmf_min_ms = 0.0;			/* --dtmf-min: shortest DTMF digit (0 = SELCALL_DTMF_MIN_MS) */
 
 void print_help(const char *arg0)
@@ -107,6 +108,10 @@ void print_help(const char *arg0)
 	printf("        With a tone set (-Y): calls of n digits (2..%d) instead of the set's\n", TONE_MAX_DIGITS);
 	printf("        length (e.g. Swissphone pagers: 0..6 tones): dialed, and the shortest\n");
 	printf("        sequence the receiver reports.\n");
+	printf("    --tone-period <ms>\n");
+	printf("        With a tone set (-Y): its tones this long (20..100 ms) instead of the\n");
+	printf("        set's period, sent and read (Orca, Kenwood: any set at 20, 33, 40, 50,\n");
+	printf("        60, 70 or 100 ms); the timing tolerance scales with it.\n");
 	printf("    --preamble\n");
 	printf("        5/6-tone paging: a call begins with the preamble digit (690 ms; the\n");
 	printf("        pagers' battery save).\n");
@@ -181,6 +186,7 @@ static void add_options(void)
 	option_add(0x109, "diagonal", 1);
 	option_add(0x10a, "ani", 1);
 	option_add(0x10c, "dual-address", 0);
+	option_add(0x10d, "tone-period", 1);
 }
 
 static int handle_options(int short_option, int argi, char **argv)
@@ -288,6 +294,13 @@ static int handle_options(int short_option, int argi, char **argv)
 	case 0x10c:
 		paging_dual = 1;
 		break;
+	case 0x10d:
+		tone_period = atof(argv[argi]);
+		if (tone_period < 20.0 || tone_period > 100.0) {
+			fprintf(stderr, "--tone-period: 20 to 100 ms.\n");
+			return -EINVAL;
+		}
+		break;
 	case 0x107:
 		call_digits = atoi(argv[argi]);
 		if (call_digits < 2 || call_digits > TONE_MAX_DIGITS) {
@@ -389,16 +402,22 @@ int main(int argc, char *argv[])
 		return 1;
 	}
 
-	/* another call length: a copy of the set */
-	if (call_digits) {
+	/* another call length or tone period: a copy of the set */
+	if (call_digits || tone_period > 0.0) {
 		static struct tone_system custom;
 
 		if (!tone_sys || paging || m257) {
-			fprintf(stderr, "--digits needs a tone set (-Y zvei1, ccir1 ...).\n");
+			fprintf(stderr, "--%s needs a tone set (-Y zvei1, ccir1 ...).\n", call_digits ? "digits" : "tone-period");
 			return 1;
 		}
 		custom = *tone_sys;
-		custom.digits = call_digits;
+		if (call_digits)
+			custom.digits = call_digits;
+		if (tone_period > 0.0) {
+			/* the encoder's tolerance the same part of the period */
+			custom.tone_tol_ms = tone_sys->tone_tol_ms * tone_period / tone_sys->tone_ms;
+			custom.tone_ms = tone_period;
+		}
 		tone_sys = &custom;
 	}
 

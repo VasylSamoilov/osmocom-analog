@@ -38,6 +38,16 @@ take 0..6 tones, Zetron 5/6): dialed with n digits, and the receiver
 reports sequences of n or more (internal loopback of 2, 3, 6, 7, 12 and
 16 digits read).
 
+`--tone-period <ms>` (20..100) sends and reads the set's tones at another
+period: radios offer any set at 20, 33, 40, 50, 60, 70 or 100 ms (Orca
+manual p.71; Kenwood's receive gap "1.5 times the duration per tone",
+KPG-28D p.46). The encoder's timing tolerance keeps its part of the
+period (zvei1 70 +-10 ms at 100: +-14 ms); the frequency windows stay.
+Through IQ files (8 cases): zvei1 at 100 and 40 ms, ccir1 at 70, 50, 33
+and 20 ms, eea at 100 ms, dzvei at 60 ms are read with the same
+`--tone-period`; with the set's own period they are not, except dzvei's
+60 ms, inside its own 70 +-15 ms.
+
 ## PTT-ID (ANI)
 
 `--ani <ID>` sends the caller's own ID when the caller hangs up, before
