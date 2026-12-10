@@ -288,6 +288,20 @@ D 742.5 Hz; tone C, tone D) are two-tone pages ending in the diagonal
 tone; no document read numbers them, so they are not dialed (received as a
 page of their two tones).
 
+Free tones (radios' user tones: Minitor III/IV 280..3400 Hz, Unication G1
+280..3500 Hz, BTECH 300..3000 Hz): a page of any two tones, dialed as 5
+digits per tone in 0.1 Hz (`1006511990`: 1006.5 + 1199.0 Hz), a long tone
+as 5 digits (`03490`: 349.0 Hz), in the format's timing; `--address` and
+`--close` take them that way or as `1006.5+1199` and `349.0` (one tone
+needs the point: `349` is a plan's call). 280..3500 Hz, the two at least
+1.55 % apart (Minitor programming help "ToneSpacing": 2 * (bandwidth *
+0.2 % + 0.1 %) + 0.15 % at its default bandwidth 3; the G1 the same);
+not in the subaudible format. A pager opens within the plans' 0.3 %:
+through IQ, a qc2 page 1006.5 + 1199.0 Hz opened `--address 1006.5+1199`
+and `1006511990`, not `1006.5+1210`; an 8 s long tone 349.0 Hz opened
+`349.0` (and `03500`, 350.0 Hz: 0.29 %), not `352.0`. Calls out of the
+limits are refused when dialed.
+
 Quick Call I sends two tones at once per step, a call is 4 tones of a
 series (0-9, A, B); the same pair twice is its group call, one 5 s pair.
 Plectron has no plan (Midian: "random selection only"); `--code-plan

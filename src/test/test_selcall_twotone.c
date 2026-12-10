@@ -312,6 +312,38 @@ int main(void)
 		}
 	}
 
+	/* free tones: "A+B" or 5 digits per tone in 0.1 Hz; 280..3500 Hz, two
+	 * at least 1.55 % apart; not in the subaudible format */
+	{
+		static const struct {
+			const char *call;
+			int num;
+			double a, b;
+		} ft[] = {
+			{ "1006.5+1199", 2, 1006.5, 1199.0 }, { "1006511990", 2, 1006.5, 1199.0 },
+			{ "349.0", 1, 349.0, 0.0 }, { "03490", 1, 349.0, 0.0 },
+			{ "280+3500", 2, 280.0, 3500.0 },
+			{ "1006.5+1010", -1, 0, 0 },	/* 0.35 % apart */
+			{ "0250012000", -1, 0, 0 },	/* 250 Hz */
+			{ "1006536000", -1, 0, 0 },	/* 3600 Hz */
+			{ "1006.5+", -1, 0, 0 }, { "1006.5+1199+1300", -1, 0, 0 }, { "1006.5x", -1, 0, 0 },
+		};
+		double t[4];
+
+		for (c = 0; c < (int)(sizeof(ft) / sizeof(ft[0])); c++) {
+			int num = twotone_tones(twotone_format_find("qc2"), "B", ft[c].call, diagonal, t);
+
+			if (num != ft[c].num || (num > 0 && fabs(t[0] - ft[c].a) > 0.01) || (num == 2 && fabs(t[1] - ft[c].b) > 0.01)) {
+				printf("FAIL free tones '%s': %d tones (want %d)\n", ft[c].call, num, ft[c].num);
+				failed++;
+			}
+		}
+		if (twotone_tones(twotone_format_find("subaudible"), "Z", "1006.5+1199", diagonal, t) >= 0) {
+			printf("FAIL free tones in the subaudible format\n");
+			failed++;
+		}
+	}
+
 	/* TLE-79's examples: Tbl 9 alternate pager B355 (p.10: 1500 Hz, filter
 	 * 160 953.7 Hz); Fig. 4 (p.12), plans D/U: 0579, 0632, 1528, 1957, GE
 	 * 6425; 0533 "a group call ... 8 seconds of tone 3 from tone group 5" */

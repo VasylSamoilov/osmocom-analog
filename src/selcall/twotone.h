@@ -22,6 +22,10 @@ int twotone_format_subaudible(const struct twotone_format *fmt);
 #define TWOTONE_SUB_DEVIATION	1000.0
 #define TWOTONE_SUB_LOW		55.0
 #define TWOTONE_SUB_HIGH	230.0
+/* free tones of a call (radios' user tones; twotone.c free_tones()) */
+#define TWOTONE_FREE_MIN	280.0
+#define TWOTONE_FREE_MAX	3500.0
+#define TWOTONE_FREE_SPACING	0.0155
 
 /* a tone group: tones 0-9 (Quick Call I series: 0-9, A, B), its diagonal */
 struct twotone_group {

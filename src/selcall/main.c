@@ -363,7 +363,7 @@ static const char *twotone_number_valid(const char *number)
 	int n = twotone_tones(tt_fmt, tt_plan, number, tt_diagonal, t);
 
 	if (n < 0)
-		return "No call of the code plan (block not used, or the same tone twice without a diagonal)";
+		return "No call of the code plan (block not used, or the same tone twice without a diagonal), nor free tones (280..3500 Hz, two at least 1.55 % apart)";
 	if ((n == 1 || (tt_fmt->pairs && n == 2)) && tt_fmt->group <= 0.0)
 		return "A group call, and the format has none";
 	return NULL;
@@ -516,6 +516,15 @@ int main(int argc, char *argv[])
 		number_lengths[0].usage = title;
 		number_lengths[1].digits = 0;
 		number_lengths[1].usage = NULL;
+		/* free tones (radios' user tones): 5 digits per tone in 0.1 Hz */
+		if (!tt_fmt->pairs && !twotone_format_subaudible(tt_fmt)) {
+			number_lengths[1].digits = 10;
+			number_lengths[1].usage = "Page of free tones A and B, 0.1 Hz each (1006511990: 1006.5 + 1199.0 Hz; 280..3500 Hz, 1.55 % apart)";
+			number_lengths[2].digits = 5;
+			number_lengths[2].usage = "Long tone (group call) of a free tone, 0.1 Hz (03490: 349.0 Hz)";
+			number_lengths[3].digits = 0;
+			number_lengths[3].usage = NULL;
+		}
 		/* Motorola General: also the block 'A' */
 		strcpy(number_digits, (tt_fmt->pairs || !strcasecmp(tt_plan, "GENERAL")) ? "0123456789AB" : "0123456789");
 		mobile_number_check_valid = twotone_number_valid;

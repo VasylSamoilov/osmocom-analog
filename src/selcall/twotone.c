@@ -500,6 +500,52 @@ int twotone_group_fits(const struct twotone_format *fmt, double len)
 	return fmt->group > 0.0 && fabs(len / fmt->group - 1.0) <= 0.25;
 }
 
+/* Free tones (radios' user tones: Unication G1 280..3500 Hz, Motorola
+ * Minitor 280..3400 Hz; two tones at least 1.55 % apart: the Minitor
+ * programming help's spacing 2 * (bandwidth * 0.2 % + 0.1 %) + 0.15 % at its
+ * default bandwidth 3, the G1's 1.55 %): "1006.5+1199" (or one tone, the
+ * long tone), or dialed as 5 digits per tone in 0.1 Hz ("1006511990",
+ * "03490"). Returns the tones (1 or 2), 0 when the call is no free tone,
+ * -1 when it is one out of these limits. */
+static int free_tones(const char *call, double *tone)
+{
+	int n = 0, i;
+
+	if (strchr(call, '+') || strchr(call, '.')) {
+		const char *p = call;
+		char *end;
+
+		while (n < 2) {
+			tone[n++] = strtod(p, &end);
+			if (end == p)
+				return -1;
+			if (!*end)
+				break;
+			if (*end != '+')
+				return -1;
+			p = end + 1;
+		}
+		if (*end)
+			return -1;
+	} else if ((strlen(call) == 5 || strlen(call) == 10) && strspn(call, "0123456789") == strlen(call)) {
+		for (i = 0; call[i]; i += 5) {
+			char f[6];
+
+			memcpy(f, call + i, 5);
+			f[5] = '\0';
+			tone[n++] = atoi(f) / 10.0;
+		}
+	} else
+		return 0;
+	for (i = 0; i < n; i++) {
+		if (tone[i] < TWOTONE_FREE_MIN || tone[i] > TWOTONE_FREE_MAX)
+			return -1;
+	}
+	if (n == 2 && fabs(tone[0] / tone[1] - 1.0) < TWOTONE_FREE_SPACING)
+		return -1;
+	return n;
+}
+
 int twotone_tones(const struct twotone_format *fmt, const char *plan_name, const char *call, int diagonal, double *tone)
 {
 	static const char digits[] = "0123456789AB";
@@ -529,6 +575,13 @@ int twotone_tones(const struct twotone_format *fmt, const char *plan_name, const
 		const struct twotone_plan *plan = twotone_plan_find(plan_name);
 		int n, i;
 
+		/* free tones: with any plan, not in the subaudible format (its
+		 * tones are under 280 Hz) */
+		n = free_tones(call, tone);
+		if (n < 0 || (n > 0 && twotone_format_subaudible(fmt)))
+			return -1;
+		if (n > 0)
+			return n;
 		if (!plan)
 			return -1;
 		/* Reach: 000, 011 .. 099 are the group calls, one long tone of
