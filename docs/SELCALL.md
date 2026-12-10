@@ -99,6 +99,18 @@ makes one special tone the reset for all sets, so none is assumed.
 
     selcall -k 101 -R -Y ccir1 --address 12345 --close 99999 --open-time 20
 
+A `*` in a tone set's, 5/6-tone paging or maritime `--address` or
+`--close` is any symbol there (wildcard: Vertex VX-4500 "*", Tait "*",
+Orca "V", Swissphone "K"; not with DTMF, where `*` is a key): `123**`
+opens on 12300 .. 123FF. Group calls with group tones in some positions
+(Motorola GM300 Selling Guide sec. 12: ID 12345 with group positions
+"---GG" answers 12345, 1234G, 123GG; Kenwood KPG-28D pp.39-40: A or 0 per
+position) are the codes listed, the group tone as dialed (A):
+`--address 12345 --address 1234A --address 123AA`. Through IQ: zvei1
+'12345' opened `123**`, `1****` and `123**` without `-Y` (ZVEI-1), not
+`124**`; '123AA' opened the GM300 list, not `--address 12345` alone;
+eia-paging '12345' opened `12***`, not `13***`.
+
 The code is read in the set of `-Y` only (without `-Y` as ZVEI-1, BOS):
 in another set the same tones are another code. Listen only: the program
 does not transmit while open.

@@ -23,6 +23,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <errno.h>
 #include <math.h>
 #include "../libsample/sample.h"
@@ -248,12 +249,28 @@ static void squelch_close(selcall_t *selcall, const char *why)
 	selcall->rx_callref = 0;
 }
 
+/* a reading is the code (the first len symbols of it): '*' in the code is
+ * any symbol there (wildcard: Vertex VX-4500 '*', Tait '*', Orca 'V',
+ * Swissphone 'K') */
+static int code_is(const char *code, const char *want, size_t len)
+{
+	size_t i;
+
+	if (strlen(code) != len)
+		return 0;
+	for (i = 0; i < len; i++) {
+		if (want[i] != '*' && toupper((unsigned char)code[i]) != toupper((unsigned char)want[i]))
+			return 0;
+	}
+	return 1;
+}
+
 static int code_in(const char *code, const char * const *list, int n)
 {
 	int i;
 
 	for (i = 0; i < n; i++) {
-		if (!strcasecmp(code, list[i]))
+		if (code_is(code, list[i], strlen(list[i])))
 			return 1;
 	}
 	return 0;
@@ -271,10 +288,10 @@ static int paging_code_in(selcall_t *selcall, const char *code, const char * con
 	for (i = 0; i < n; i++) {
 		size_t len = strlen(list[i]);
 
-		if (!strcasecmp(code, list[i]))
+		if (code_is(code, list[i], len))
 			return 1;
 		if (len == (size_t)(6 + selcall->paging_preamble) && list[i][len - 1] == '1'
-		 && strlen(code) == len - 1 && !strncasecmp(code, list[i], len - 1))
+		 && code_is(code, list[i], len - 1))
 			return 1;
 	}
 	return 0;
