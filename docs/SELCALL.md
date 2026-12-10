@@ -484,10 +484,12 @@ Siren tones (`-F list`), named only where a document gives them:
 | 1 | feuer | 675+1240 Hz Feueralarm (TR BOS) | 675+1240 Hz Feuer |
 | 2 | probe | 675+1860 Hz Probealarm (Swissphone, PSE) | 675+1860 Hz Probe |
 | 3 | warnung | 675+825 Hz Warnung der Bevoelkerung (TR BOS) | 675+2280 Hz Warnung |
-| 4 | entwarnung | - | 675+1010 Hz Entwarnung |
+| 4 | entwarnung | 675+1010 Hz Entwarnung (PSE FSE160) | 675+1010 Hz Entwarnung |
 | 5 | alarm | - | 675+825 Hz Alarm |
 
-Austrian plan: utility model AT 8097 U2 (Stranner, 2005) p.2. Any other
+Austrian plan: utility model AT 8097 U2 (Stranner, 2005) p.2. German
+Entwarnung: PSE FSE160 data sheets (2021, 2024; a German BOS receiver:
+"Entwarnung: 675 / 1010 Hz"). Any other
 pair is sent with `-F <f1>+<f2>` (e.g. 1240+1860: some German receivers
 take it as ABC-Alarm, but no document says so; the trail of ABC-Alarm,
 Entwarnung 825+1860 and Katastrophenalarm 825+1240 ends at one receiver

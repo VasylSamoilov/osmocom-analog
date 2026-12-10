@@ -24,7 +24,8 @@
  * the call (C 4.6), at 675 +-6, 825 +-6, 1240 +-10 Hz. Other pairs are named
  * only where a document gives them: Probealarm 675+1860 Hz (Swissphone
  * MelderTester manual 2007 p.3, PSE FSE160 data sheet 4/2019; no German
- * standard) and the Austrian plan of utility model AT 8097 U2 (Stranner,
+ * standard), Entwarnung 675+1010 Hz (PSE FSE160 data sheets 2021, 2024, a
+ * German BOS receiver) and the Austrian plan of utility model AT 8097 U2 (Stranner,
  * 2005) p.2. Pairs used by some receivers without a document behind them
  * (ABC-Alarm, Entwarnung 825+1860, Katastrophenalarm 825+1240: one
  * receiver tested by a hobbyist in 2005, then de.wikipedia) are not named:
@@ -43,7 +44,7 @@ const struct bos_pair bos_pairs[] = {
 	{ 675.0, 825.0, "Warnung der Bevoelkerung", "Alarm", "TR BOS 03/2000 A 7, C 2.1.1; AT 8097 U2 p.2" },
 	{ 675.0, 1860.0, "Probealarm", "Probe", "Swissphone MelderTester manual (2007) p.3, PSE FSE160 data sheet (4/2019); AT 8097 U2 p.2" },
 	{ 675.0, 2280.0, NULL, "Warnung", "AT 8097 U2 p.2" },
-	{ 675.0, 1010.0, NULL, "Entwarnung", "AT 8097 U2 p.2; PSE FSE160 (2021, 2024)" },
+	{ 675.0, 1010.0, "Entwarnung", "Entwarnung", "AT 8097 U2 p.2; PSE FSE160 data sheets (2021, 2024): 'Entwarnung: 675 / 1010 Hz'" },
 };
 const int bos_num_pairs = sizeof(bos_pairs) / sizeof(bos_pairs[0]);
 
@@ -69,7 +70,7 @@ static const struct {
 	{ "feuer", 0, 0 },		/* 1 */
 	{ "probe", 2, 2 },		/* 2 */
 	{ "warnung", 1, 3 },		/* 3 */
-	{ "entwarnung", -1, 4 },	/* 4 */
+	{ "entwarnung", 4, 4 },		/* 4 */
 	{ "alarm", -1, 1 },		/* 5 */
 };
 #define NUM_FUNCTIONS	(int)(sizeof(functions) / sizeof(functions[0]))
