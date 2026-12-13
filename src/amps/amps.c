@@ -1012,6 +1012,24 @@ static amps_t *search_channel(int channel)
 	return NULL;
 }
 
+/* A voice channel is held from its designation on: a transaction on another channel (the control
+ * channel sending the designation, a phone on its way) has it as the channel to assign. It stays
+ * idle until the designation is out (assign_voice_channel()), another call must not get it. */
+static int vc_designated(amps_t *vc)
+{
+	sender_t *sender;
+	transaction_t *trans;
+	int chan = atoi(vc->sender.kanal);
+
+	for (sender = sender_head; sender; sender = sender->next) {
+		for (trans = ((amps_t *)sender)->trans_list; trans; trans = trans->next) {
+			if (trans->amps != vc && trans->chan == chan)
+				return 1;
+		}
+	}
+	return 0;
+}
+
 static amps_t *search_free_vc(void)
 {
 	sender_t *sender;
@@ -1019,7 +1037,7 @@ static amps_t *search_free_vc(void)
 
 	for (sender = sender_head; sender; sender = sender->next) {
 		amps = (amps_t *) sender;
-		if (amps->state != STATE_IDLE)
+		if (amps->state != STATE_IDLE || vc_designated(amps))
 			continue;
 		/* return first free voice channel */
 		if (amps->chan_type == CHAN_TYPE_VC)
@@ -4917,7 +4935,7 @@ int amps_handoff(const char *number, int new_channel)
 			
 			/* Check if it's a voice-capable channel and idle */
 			if ((check->chan_type == CHAN_TYPE_VC || check->chan_type == CHAN_TYPE_CC_PC_VC) &&
-			    check->state == STATE_IDLE) {
+			    check->state == STATE_IDLE && !vc_designated(check)) {
 				target_vc = check;
 				new_channel = chan;
 				LOGP_CHAN(DAMPS, LOGL_NOTICE, "Handoff: auto-selected channel %d (System %c)\n", 

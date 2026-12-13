@@ -829,6 +829,50 @@ static void test_sat_before_assignment(void)
 	free(cc);
 }
 
+/* A voice channel is held from its designation on: a call designated to channel 356 (the
+ * designation still to go out, the channel idle) and a page response of another phone: it gets the
+ * other free channel (359), not 356 again */
+static void test_vc_held_from_designation(void)
+{
+	amps_t *cc = calloc(1, sizeof(*cc)), *vc2 = calloc(1, sizeof(*vc2));
+	transaction_t *first, *paged;
+	uint32_t min1, min2_32;
+	uint16_t min2;
+
+	printf("A voice channel is held from its designation on\n");
+	while (vc->trans_list)
+		destroy_transaction(vc->trans_list);
+	vc->state = STATE_IDLE;
+	vc2->sender.samplerate = 96000;
+	vc2->sender.kanal = "359";
+	display_measurements_init(&vc2->sender.dispmeas, 96000, vc2->sender.kanal);
+	vc2->chan_type = CHAN_TYPE_VC;
+	vc2->state = STATE_IDLE;
+	cc->sender.samplerate = 96000;
+	cc->sender.kanal = "353";
+	display_measurements_init(&cc->sender.dispmeas, 96000, cc->sender.kanal);
+	cc->chan_type = CHAN_TYPE_CC_PC;
+	cc->state = STATE_IDLE;
+	cc->sender.next = &vc->sender;
+	vc->sender.next = &vc2->sender;
+	sender_head = &cc->sender;
+	amps_number2min(NUMBER, &min1, &min2);
+	first = create_transaction(cc, TRANS_CALL_MO_ASSIGN, min1, min2, 0, 0, 0, 0, 356);
+	first->callref = 1;
+	amps_number2min("2162170000", &min1, &min2);
+	min2_32 = min2;
+	paged = create_transaction(cc, TRANS_PAGE_REPLY, min1, min2_32, 0, 0, 0, 0, 0);
+	paged->callref = 2;
+	amps_rx_recc(cc, 0, 0, 0, 0, min1, min2, 0, 0, 0, NULL, 0, 0, 0, 0);
+	CHECK(paged->chan == 359, "the page response gets 359, not the designated 356");
+	destroy_transaction(paged);
+	destroy_transaction(first);
+	sender_head = &vc->sender;
+	vc->sender.next = NULL;
+	free(cc);
+	free(vc2);
+}
+
 /* every state has a short name (the status display, the logs): audit, change power, flash with info,
  * PCI were "<invalid transaction state>" */
 static void test_state_names(void)
@@ -1385,6 +1429,7 @@ int main(void)
 	test_control_fifo();
 	test_sat_before_assignment();
 	test_sat_own_only();
+	test_vc_held_from_designation();
 	test_legs_audio();
 	test_flash_new_call();
 	test_flash_two_calls();
