@@ -299,8 +299,7 @@ int amps_send_called_address(const char *number);
 /* TEST ONLY (--flash-test, see amps.c flash_test) */
 int amps_flash_test_set(const char *list);
 int amps_flash_test_burst(const char *number, double seconds);
-/* the calls of a mobile station (transaction.h struct amps_leg) */
-const char *leg_state_name(enum leg_state state);
+/* the calls of a mobile station (libmobile/legs.h) */
 int amps_leg_callref(transaction_t *trans, int i);
 int amps_leg_of_callref(int callref, transaction_t **transp);
 void amps_leg_set(transaction_t *trans, int i, enum leg_state state);

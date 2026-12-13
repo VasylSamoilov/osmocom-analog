@@ -1,6 +1,7 @@
 
 #include "auth.h"
 #include "../libtones/tones.h"
+#include "../libmobile/legs.h"
 
 enum amps_trans_state {
 	TRANS_NULL = 0,
@@ -85,43 +86,15 @@ enum amps_trans_state {
 };
 
 /*
- * The calls of the network a mobile station on its voice channel has: the first one is the
- * transaction's callref (leg 0), a second one (leg 1) comes by a flash with new digits (dialled) or
- * while the mobile is in a call (waiting). At most these two.
+ * The calls of the network a mobile station on its voice channel has (libmobile/legs.h): the first
+ * one is the transaction's callref (leg 0), a second one (leg 1) comes by a flash with new digits
+ * (dialled) or while the mobile is in a call (waiting, told by tone and Flash With Info).
  */
-enum leg_origin {
-	LEG_FIRST,		/* the call the mobile has been assigned for */
-	LEG_DIALED,		/* made by the mobile: flash with new digits */
-	LEG_WAITING,		/* came in while the mobile was in a call */
-};
-
-enum leg_state {
-	LEG_NONE,		/* no call */
-	LEG_SETUP,		/* made, not answered yet (its ringback and tones are heard) */
-	LEG_ALERTING,		/* a waiting call, the mobile is told (tone, Flash With Info) */
-	LEG_ACTIVE,		/* the mobile talks with it */
-	LEG_HELD,		/* on hold (the network is notified) */
-	LEG_CONF,		/* in the conference of both */
-};
-
-#define LEG_SPL_RING	1600	/* 200 ms of the downlink of a leg at 8 kHz, for the conference */
-
-struct amps_leg {
-	int			callref;		/* 0: none (leg 0: the transaction's callref) */
-	enum leg_origin		origin;
-	enum leg_state		state;
-	char			number[33];		/* the other party: dialled, or calling */
-	int			jitter_init;		/* dejitter created (leg 1; leg 0 uses the sender's) */
-	jitter_t		dejitter;		/* its audio from the network */
-	sample_t		ring[LEG_SPL_RING];	/* its audio towards the mobile, for the other leg in a conference */
-	int			ring_in, ring_out;
-};
-
 typedef struct transaction {
 	struct transaction	*next;			/* pointer to next node in list */
 	amps_t			*amps;			/* pointer to amps instance */
 	int			callref;		/* call reference (leg 0) */
-	struct amps_leg		leg[2];			/* leg 0: callref above; leg 1: a second call */
+	struct mobile_leg	leg[2];			/* leg 0: callref above; leg 1: a second call */
 	struct osmo_timer_list	waiting_timer;		/* a waiting call is not answered in time */
 	tones_t			cw_tone;		/* the call waiting tone towards the mobile */
 	int			recall;			/* the mobile is rung for its held call (callref), it is resumed on answer */
