@@ -1972,6 +1972,17 @@ static void rx_mt_ident(nmt_t *nmt, frame_t *frame)
 static void tx_mt_complete(nmt_t *nmt, frame_t *frame);
 static void tx_active(nmt_t *nmt, frame_t *frame);
 
+/* the MS answered: the call is answered, or a held call it was called again for is resumed */
+static void mt_answered(transaction_t *trans)
+{
+	if (trans->resume_held) {
+		trans->resume_held = 0;
+		call_up_hold(trans->callref, 0);
+		return;
+	}
+	call_up_answer(trans->callref, &trans->subscriber.country);
+}
+
 static void tx_mt_autoanswer(nmt_t *nmt, frame_t *frame)
 {
 	transaction_t *trans = nmt->trans;
@@ -1999,7 +2010,7 @@ static void tx_mt_autoanswer(nmt_t *nmt, frame_t *frame)
 		LOGP_CHAN(DNMT, LOGL_INFO, "Autoanswer acknowledged, deliver.\n");
 		nmt_new_state(nmt, STATE_MT_COMPLETE);
 		nmt->tx_frame_count = 3;
-		call_up_answer(trans->callref, &trans->subscriber.country);
+		mt_answered(trans);
 		tx_mt_complete(nmt, frame);
 		if (nmt->state == STATE_ACTIVE && nmt->active_state == ACTIVE_STATE_MWI)
 			tx_active(nmt, frame);
@@ -2101,7 +2112,7 @@ static void rx_mt_ringing(nmt_t *nmt, frame_t *frame)
 		} else {
 			nmt_new_state(nmt, STATE_MT_COMPLETE);
 			nmt->tx_frame_count = 0;
-			call_up_answer(trans->callref, &trans->subscriber.country);
+			mt_answered(trans);
 		}
 		break;
 	default:
@@ -2589,6 +2600,8 @@ void nmt_rx_super(nmt_t *nmt, int tone, double quality)
 }
 
 static int waiting_action(transaction_t *trans, char code);
+static void first_call_stays(transaction_t *trans);
+static void second_call_stays(transaction_t *trans);
 
 static void timeout_active(nmt_t *nmt)
 {
@@ -3164,15 +3177,20 @@ void nmt_receive_frame(nmt_t *nmt, const char *bits, double quality, double leve
 		}
 		LOGP_CHAN(DNMT, LOGL_INFO, "Received clearing by mobile phone (line signal L(1) '%s') in state %s.\n",
 			nmt_linesignal_name(1, 0), nmt_state_name(nmt->state));
+		/* with a second call: the call talked in ends, the other one (held or waiting) stays,
+		 * the MS is called again for it */
+		if (nmt->trans->leg[1].callref) {
+			if (nmt->trans->leg[0].state == LEG_HELD) {
+				osmo_timer_del(&nmt->trans->waiting_timer);
+				legs_close(nmt->trans->leg, CAUSE_NORMAL);
+				first_call_stays(nmt->trans);
+			} else
+				second_call_stays(nmt->trans);
+		}
 		if (nmt->trans->callref) {
 			LOGP(DNMT, LOGL_INFO, "Release call towards network.\n");
 			call_up_release(nmt->trans->callref, CAUSE_NORMAL);
 			nmt->trans->callref = 0;
-		}
-		/* a second call (waiting or held) ends with it */
-		if (nmt->trans->leg[1].callref) {
-			osmo_timer_del(&nmt->trans->waiting_timer);
-			legs_close(nmt->trans->leg, CAUSE_NORMAL);
 		}
 		/* If already sending MWI clearing sequence, let it complete */
 		if (nmt->state == STATE_ACTIVE && nmt->active_state == ACTIVE_STATE_MWI_CLEAR) {
@@ -3520,11 +3538,131 @@ static int waiting_action(transaction_t *trans, char code)
 	return 0;
 }
 
+/*
+ * Called again (as the SDRangel Cellular NMT network): the link of a MS ends while it has a call held
+ * or waiting (it hangs up, or the far end of the call it talks in hangs up): that call stays, its far
+ * end on hold or hearing ringback, and 3 s later the MS is paged for it with its number; the answer
+ * resumes a held call (remote retrieval) or answers a waiting one. Its far end hanging up meanwhile
+ * ends it.
+ */
+#define CALL_AGAIN_DELAY	3,0
+#define CALL_AGAIN_TRIES	10	/* the old link may still be clearing: tried again each second */
+
+struct call_again {
+	struct call_again	*next;
+	struct osmo_timer_list	timer;
+	nmt_subscriber_t	subscr;
+	int			callref;
+	char			number[33];
+	int			held;
+	int			tries;
+};
+
+static struct call_again *call_again_list;
+
+static void call_again_free(struct call_again *ca)
+{
+	struct call_again **p;
+
+	for (p = &call_again_list; *p; p = &(*p)->next) {
+		if (*p == ca) {
+			*p = ca->next;
+			break;
+		}
+	}
+	osmo_timer_del(&ca->timer);
+	free(ca);
+}
+
+static struct call_again *call_again_of(int callref)
+{
+	struct call_again *ca;
+
+	for (ca = call_again_list; ca; ca = ca->next)
+		if (ca->callref == callref)
+			return ca;
+	return NULL;
+}
+
+static void call_again_timeout(void *data)
+{
+	struct call_again *ca = data;
+	transaction_t *trans;
+	const char *why;
+
+	if (get_transaction_by_number(&ca->subscr)) {
+		if (++ca->tries < CALL_AGAIN_TRIES) {
+			osmo_timer_schedule(&ca->timer, 1, 0);
+			return;
+		}
+		LOGP(DNMT, LOGL_NOTICE, "The MS is still busy: its %s call (%s) released\n", (ca->held) ? "held" : "waiting", ca->number);
+		call_up_release(ca->callref, CAUSE_BUSY);
+		call_again_free(ca);
+		return;
+	}
+	why = cc_admits();
+	trans = (why) ? NULL : create_transaction(&ca->subscr);
+	if (!trans) {
+		LOGP(DNMT, LOGL_NOTICE, "The MS cannot be called again (%s): its %s call (%s) released\n", (why) ? why : "no transaction", (ca->held) ? "held" : "waiting", ca->number);
+		call_up_release(ca->callref, CAUSE_NOCHANNEL);
+		call_again_free(ca);
+		return;
+	}
+	LOGP(DNMT, LOGL_INFO, "The MS '%c%s' is called again for its %s call (%s)\n", ca->subscr.country, ca->subscr.number, (ca->held) ? "held" : "waiting", ca->number);
+	trans->callref = ca->callref;
+	snprintf(trans->caller_id, sizeof(trans->caller_id), "%s", ca->number);
+	trans->caller_type = TYPE_UNKNOWN;
+	trans->resume_held = ca->held;
+	call_again_free(ca);
+	nmt_page(trans, 1);
+}
+
+/* the call (callref, its far end number) stays for the MS of trans, which is called again for it */
+static void call_again_schedule(transaction_t *trans, int callref, const char *number, int held)
+{
+	struct call_again *ca = calloc(1, sizeof(*ca));
+
+	if (!ca) {
+		call_up_release(callref, CAUSE_TEMPFAIL);
+		return;
+	}
+	memcpy(&ca->subscr, &trans->subscriber, sizeof(ca->subscr));
+	ca->callref = callref;
+	snprintf(ca->number, sizeof(ca->number), "%s", number);
+	ca->held = held;
+	osmo_timer_setup(&ca->timer, call_again_timeout, ca);
+	osmo_timer_schedule(&ca->timer, CALL_AGAIN_DELAY);
+	ca->next = call_again_list;
+	call_again_list = ca;
+	LOGP(DNMT, LOGL_INFO, "The %s call (%s) stays: the MS is called again for it in 3 s\n", (held) ? "held" : "waiting", number);
+}
+
+/* the second call (waiting or held) stays when the link of the MS ends: called again for it */
+static void second_call_stays(transaction_t *trans)
+{
+	int callref = trans->leg[1].callref, held = (trans->leg[1].state == LEG_HELD);
+	char number[33];
+
+	snprintf(number, sizeof(number), "%s", trans->leg[1].number);
+	osmo_timer_del(&trans->waiting_timer);
+	trans->leg[1].callref = 0;
+	legs_close(trans->leg, 0);
+	call_again_schedule(trans, callref, number, held);
+}
+
+/* the first call (held) stays when the link of the MS ends: called again for it */
+static void first_call_stays(transaction_t *trans)
+{
+	int callref = trans->callref;
+
+	trans->callref = 0;
+	call_again_schedule(trans, callref, trans->caller_id, 1);
+}
+
 /* The network ends one of the calls of a MS that has two (cause 0: released; a cause: disconnected,
  * the release goes back). Returns 1 if done here. The call the MS talks in ended with the other one
- * held: the MS is released with it. The other one ended: the MS goes on. The first call ended while
- * the second one waits or is held: the second one is released, the first goes on as without it
- * (returns 0). */
+ * held or waiting: the link of the MS ends, the other call stays and the MS is called again for it.
+ * The other one ended: the MS goes on. */
 static int second_call_ended(int callref, int cause)
 {
 	transaction_t *trans;
@@ -3541,9 +3679,8 @@ static int second_call_ended(int callref, int cause)
 		trans->leg[1].callref = 0;
 		legs_close(trans->leg, 0);
 		if (trans->leg[0].state == LEG_HELD) {
-			LOGP_CHAN(DNMT, LOGL_INFO, "The call the MS talks in ended, the other one held: released with the MS\n");
-			call_up_release(trans->callref, CAUSE_NORMAL);
-			trans->callref = 0;
+			LOGP_CHAN(DNMT, LOGL_INFO, "The call the MS talks in ended, the other one held: the link ends\n");
+			first_call_stays(trans);
 			nmt_release(nmt);
 			return 1;
 		}
@@ -3557,10 +3694,18 @@ static int second_call_ended(int callref, int cause)
 		leg_set(trans, 0, LEG_ACTIVE);
 		return 1;
 	}
-	LOGP_CHAN(DNMT, LOGL_INFO, "The first call ended: the second one (%s) released with it\n", trans->leg[1].number);
-	osmo_timer_del(&trans->waiting_timer);
-	legs_close(trans->leg, CAUSE_NORMAL);
-	return 0;
+	LOGP_CHAN(DNMT, LOGL_INFO, "The first call ended, the second one (%s) %s: the link ends\n", trans->leg[1].number,
+		(trans->leg[1].state == LEG_HELD) ? "held" : "waiting");
+	/* released at once, also on a disconnect: no tones, the MS is called again */
+	if (cause > 0)
+		call_up_release(callref, cause);
+	trans->callref = 0;
+	second_call_stays(trans);
+	if (nmt->trans == trans)
+		nmt_release(nmt);
+	else
+		destroy_transaction(trans);
+	return 1;
 }
 
 /*
@@ -3692,6 +3837,13 @@ void call_down_disconnect(int callref, int cause)
 	/* one of two calls of the MS: released, the MS goes on with the other */
 	if (second_call_ended(callref, cause))
 		return;
+	/* a call the MS is to be called again for: ended */
+	if (call_again_of(callref)) {
+		LOGP(DNMT, LOGL_INFO, "The call the MS is to be called again for has ended.\n");
+		call_again_free(call_again_of(callref));
+		call_up_release(callref, cause);
+		return;
+	}
 
 	trans = get_transaction_by_callref(callref);
 	if (!trans) {
@@ -3738,6 +3890,12 @@ void call_down_release(int callref, int __attribute__((unused)) cause)
 	/* one of two calls of the MS: the MS goes on with the other */
 	if (second_call_ended(callref, 0))
 		return;
+	/* a call the MS is to be called again for: ended */
+	if (call_again_of(callref)) {
+		LOGP(DNMT, LOGL_INFO, "The call the MS is to be called again for has ended.\n");
+		call_again_free(call_again_of(callref));
+		return;
+	}
 
 	trans = get_transaction_by_callref(callref);
 	if (!trans) {

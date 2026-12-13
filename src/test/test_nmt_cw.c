@@ -152,6 +152,29 @@ static void conversation(void)
 	memset(release_count, 0, sizeof(release_count));
 }
 
+/* the base station's frames and the time until the traffic channel's link has ended */
+static void link_cleared(void)
+{
+	int i;
+
+	for (i = 0; i < 200 && tc->state != STATE_IDLE; i++) {
+		if (tc->dsp_mode == DSP_MODE_FRAME)
+			nmt_get_frame(tc);
+		advance(0.1);
+	}
+}
+
+/* the transaction paging the MS for callref, NULL if none */
+static transaction_t *paged_for(int callref)
+{
+	transaction_t *t;
+
+	for (t = get_transaction_list(); t; t = t->next)
+		if (t->callref == callref && t->cc_phase == CC_PHASE_PAGE)
+			return t;
+	return NULL;
+}
+
 static int cw_tone_heard(void)
 {
 	sample_t out[8000];
@@ -181,6 +204,8 @@ static void test_waiting(void)
 
 static void test_r2(void)
 {
+	transaction_t *t;
+
 	printf("R2: hold and take, then swap\n");
 	conversation();
 	call_down_setup(2, "777", TYPE_SUBSCRIBER, MS_NUMBER);
@@ -196,7 +221,23 @@ static void test_r2(void)
 	CHECK(trans->leg[0].state == LEG_HELD && trans->leg[1].state == LEG_ACTIVE && hold_state[1] == 1 && hold_state[2] == 0,
 		"R alone (no digit): swapped");
 	call_down_release(2, CAUSE_NORMAL);
-	CHECK(release_count[1] == 1 && tc->state != STATE_ACTIVE, "the call talked in ends, the other held: the MS released with it");
+	CHECK(release_count[1] == 0 && tc->state != STATE_ACTIVE, "the call talked in ends, the other held: the link ends, the held call stays");
+	link_cleared();
+	advance(3.5);
+	t = paged_for(1);
+	CHECK(t && t->resume_held && !strcmp(t->caller_id, "555"), "3 s later the MS is paged for its held call (555)");
+	if (t) {
+		/* the MS rings on the traffic channel and answers (L(14)) */
+		t->cc_phase = CC_PHASE_NONE;
+		t->nmt = tc;
+		tc->trans = t;
+		tc->state = STATE_MT_RINGING;
+		answer_ref = 0;
+		ms_frame(NMT_MESSAGE_13a, 0xeeeee, 0);
+		CHECK(hold_state[1] == 0 && answer_ref == 0 && !t->resume_held, "the MS answers: the held call resumed (not answered again)");
+	}
+	call_down_release(1, CAUSE_NORMAL);
+	CHECK(!paged_for(1), "its far end hangs up: gone");
 }
 
 static void test_r1(void)
@@ -228,6 +269,8 @@ static void test_r0(void)
 
 static void test_caller_gives_up(void)
 {
+	transaction_t *t;
+
 	printf("The waiting caller gives up; the MS hangs up\n");
 	conversation();
 	call_down_setup(2, "777", TYPE_SUBSCRIBER, MS_NUMBER);
@@ -235,7 +278,23 @@ static void test_caller_gives_up(void)
 	CHECK(trans->leg[1].callref == 0 && trans->callref == 1 && release_count[2] == 0, "the caller gives up: gone, the call goes on");
 	call_down_setup(3, "888", TYPE_SUBSCRIBER, MS_NUMBER);
 	ms_frame(NMT_MESSAGE_13a, 0x11111, 0);
-	CHECK(release_count[1] == 1 && release_count[3] == 1, "the MS hangs up: both calls released");
+	CHECK(release_count[1] == 1 && release_count[3] == 0, "the MS hangs up: its call released, the waiting one stays");
+	link_cleared();
+	advance(3.5);
+	t = paged_for(3);
+	CHECK(t && !t->resume_held && !strcmp(t->caller_id, "888"), "3 s later the MS is paged for the waiting call (888)");
+	call_down_release(3, CAUSE_NORMAL);
+
+	printf("The held call's far end hangs up before the MS is called again\n");
+	conversation();
+	call_down_setup(2, "777", TYPE_SUBSCRIBER, MS_NUMBER);
+	recall('2');
+	ms_frame(NMT_MESSAGE_13a, 0x11111, 0);
+	CHECK(release_count[2] == 1 && release_count[1] == 0, "the MS hangs up talking in the second: it ends, the held one stays");
+	link_cleared();
+	call_down_release(1, CAUSE_NORMAL);
+	advance(3.5);
+	CHECK(!paged_for(1), "the held call's far end hung up meanwhile: no page");
 }
 
 int main(void)
@@ -254,6 +313,12 @@ int main(void)
 		return 1;
 	}
 	tc = (nmt_t *)sender_head;
+	/* a calling channel: the MS is paged there when it is called again */
+	if (nmt_create(450, "SE", "201", CHAN_TYPE_CC, "none", 0, 48000, 0.0, 0.0, 0, 0, NULL, NULL, NULL, NULL,
+		1, 0, 0, 1, 0, "767", 0, 0, 0, 8, 0, -1, 0, 0, 0, 0, 0) < 0) {
+		printf("nmt_create failed\n");
+		return 1;
+	}
 
 	test_waiting();
 	test_r2();

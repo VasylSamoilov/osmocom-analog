@@ -53,6 +53,7 @@ typedef struct transaction {
 	struct mobile_leg	leg[2];
 	struct osmo_timer_list	waiting_timer;		/* a waiting call not taken in time: busy to its caller */
 	tones_t			cw_tone;		/* the call waiting tone towards the MS */
+	int			resume_held;		/* the MS is called again for its held call: the answer resumes it */
 
 	/* caller ID */
 	char			caller_id[33];		/* caller id digits */
