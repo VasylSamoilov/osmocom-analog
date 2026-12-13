@@ -1,7 +1,7 @@
 /* NMT base station: call waiting (the user's decision, as the SDRangel Cellular NMT network). A call
  * to a MS in a conversation waits (its caller alerting, the call waiting tone to the MS); the MS
  * answers by the register recall (NMT Doc 450-1 4.4.1.10): R2 or R alone hold and take / swap, R1
- * end the call talked in and take the other, R0 refuse; not taken within 30 s: busy to its caller.
+ * end the call talked in and take the other, R0 refuse; not taken within 30 s: cause #19 to its caller.
  * The MS's frames go through nmt_receive_frame(), the base station's are taken by nmt_get_frame(),
  * call control is linked with --wrap.
  */
@@ -168,7 +168,7 @@ static void test_waiting(void)
 	CHECK(cw_tone_heard(), "the call waiting tone towards the MS");
 	CHECK(call_down_setup(3, "888", TYPE_SUBSCRIBER, MS_NUMBER) == -CAUSE_BUSY, "a third call: busy");
 	advance(31.0);
-	CHECK(trans->leg[1].callref == 0 && release_count[2] == 1 && release_cause[2] == CAUSE_BUSY, "not taken within 30 s: busy to its caller");
+	CHECK(trans->leg[1].callref == 0 && release_count[2] == 1 && release_cause[2] == CAUSE_NOANSWER, "not taken within 30 s: no answer (#19) to its caller");
 	CHECK(trans->callref == 1 && release_count[1] == 0, "the conversation goes on");
 }
 
@@ -213,8 +213,8 @@ static void test_r0(void)
 	conversation();
 	call_down_setup(2, "777", TYPE_SUBSCRIBER, MS_NUMBER);
 	recall('0');
-	CHECK(release_count[2] == 1 && release_cause[2] == CAUSE_BUSY && trans->leg[1].callref == 0 && trans->callref == 1,
-		"R0: busy to its caller, the conversation goes on");
+	CHECK(release_count[2] == 1 && release_cause[2] == CAUSE_REJECTED && trans->leg[1].callref == 0 && trans->callref == 1,
+		"R0: call rejected (#21) to its caller, the conversation goes on");
 	recall('0');
 	CHECK(trans->callref == 1 && release_count[1] == 0, "R0 with nothing waiting: the recall as before");
 }

@@ -31,6 +31,8 @@ const char *cause_name(int cause)
 		return "busy";
 	case CAUSE_NOANSWER:
 		return "no-answer";
+	case CAUSE_REJECTED:
+		return "rejected";
 	case CAUSE_OUTOFORDER:
 		return "out-of-order";
 	case CAUSE_INVALNUMBER:

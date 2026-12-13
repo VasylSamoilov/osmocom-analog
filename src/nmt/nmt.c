@@ -3370,7 +3370,8 @@ const char *nmt_get_frame(nmt_t *nmt)
  * tone of the country's tone set. The MS answers by the register recall (NMT Doc 450-1 4.4.1.10, its
  * codes are the exchange's): R2, or R alone (no digit), holds the call and takes the waiting one,
  * then swaps between the two; R1 ends the call it talks in and takes the other; R0 refuses the
- * waiting call. Not taken within 30 s: busy to its caller.
+ * waiting call: cause #21 "call rejected" to its caller (Q.931 5.2.5). Not taken within 30 s:
+ * cause #19 "no answer from user (user alerted)" (EN 300 058-1 9.5.2).
  */
 #define WAITING_TO	30,0
 
@@ -3426,8 +3427,8 @@ static void waiting_timeout(void *data)
 
 	if (!trans->leg[1].callref || trans->leg[1].state != LEG_ALERTING)
 		return;
-	LOGP_CHAN(DNMT, LOGL_NOTICE, "The waiting call (%s) is not taken: busy to its caller\n", trans->leg[1].number);
-	legs_close(trans->leg, CAUSE_BUSY);
+	LOGP_CHAN(DNMT, LOGL_NOTICE, "The waiting call (%s) is not taken: no answer to its caller\n", trans->leg[1].number);
+	legs_close(trans->leg, CAUSE_NOANSWER);
 }
 
 /* a call to a MS in a call: waiting (0), or not possible (<0: busy) */
@@ -3475,7 +3476,7 @@ static int waiting_action(transaction_t *trans, char code)
 			return 0;
 		LOGP_CHAN(DNMT, LOGL_INFO, "R0: the waiting call (%s) refused\n", second->number);
 		osmo_timer_del(&trans->waiting_timer);
-		legs_close(trans->leg, CAUSE_BUSY);
+		legs_close(trans->leg, CAUSE_REJECTED);
 		return 1;
 	case '2':
 	case 'R':
