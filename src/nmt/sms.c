@@ -825,12 +825,13 @@ static int decode_deliver_report(nmt_t *nmt, const uint8_t *data, int length)
 	return 1;
 }
 
+static void sms_process(nmt_t *nmt);
+
 /* receive from DMS layer */
 void dms_receive(nmt_t *nmt, const uint8_t *data, int length, int __attribute__((unused)) eight_bits)
 {
 	sms_t *sms = &nmt->sms;
 	int space;
-	int rc = 0;
 	char debug_text[length * 5 + 1];
 	int i;
 
@@ -843,25 +844,34 @@ void dms_receive(nmt_t *nmt, const uint8_t *data, int length, int __attribute__(
 
 	LOGP(DSMS, LOGL_DEBUG, "Received %d bytes from DMS layer:%s\n", length, debug_text);
 
-	if (sms->mt && !sms->data_sent) {
-		LOGP(DSMS, LOGL_NOTICE, "Ignoring data while we transmit data\n");
-		return;
-	}
-
 	/* append received data */
 	space = sizeof(sms->rx_buffer) - sms->rx_count;
 	if (space < length) {
 		LOGP(DSMS, LOGL_NOTICE, "Received message exceeds RX buffer, terminating call!\n");
-release:
 		osmo_timer_schedule(&nmt->sms_timer, SMS_RELEASE_TO);
 		return;
 	}
 	memcpy(sms->rx_buffer + sms->rx_count, data, length);
 	sms->rx_count += length;
 
-	/* go into buffer */
-	data = sms->rx_buffer;
-	length = sms->rx_count;
+	/* The DMS layer has acknowledged this data already: it is kept, also while our message to
+	 * the MS is not all acknowledged yet (the MS's answer may come before the acknowledgement of
+	 * our last frame), and processed when it is (dms_all_sent()). */
+	if (sms->mt && !sms->data_sent) {
+		LOGP(DSMS, LOGL_INFO, "Data while we transmit data: kept until ours is acknowledged\n");
+		return;
+	}
+
+	sms_process(nmt);
+}
+
+/* the received data in the buffer */
+static void sms_process(nmt_t *nmt)
+{
+	sms_t *sms = &nmt->sms;
+	const uint8_t *data = sms->rx_buffer;
+	int length = sms->rx_count;
+	int rc = 0;
 
 	/* check if complete */
 	if (length < 2)
@@ -925,9 +935,7 @@ release:
 		rc = -1;
 	}
 	if (rc)
-		goto release;
-	
-	return;
+		osmo_timer_schedule(&nmt->sms_timer, SMS_RELEASE_TO);
 }
 
 static void sms_timeout(void *data)
@@ -949,6 +957,9 @@ void dms_all_sent(nmt_t *nmt)
 		}
 		sms->data_sent = 1;
 		LOGP(DSMS, LOGL_DEBUG, "DMS layer indicates acknowledge of sent data\n");
+		/* the MS's answer that came before */
+		if (sms->mt && sms->rx_count)
+			sms_process(nmt);
 	}
 }
 

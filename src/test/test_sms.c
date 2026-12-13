@@ -97,9 +97,13 @@ int sms_submit(nmt_t __attribute__((unused)) *nmt, uint8_t __attribute__((unused
 	return 0;
 }
 
-void sms_deliver_report(nmt_t __attribute__((unused)) *nmt, uint8_t __attribute__((unused)) ref, int __attribute__((unused)) error, uint8_t __attribute__((unused)) cause)
+static int deliver_reports, deliver_report_error = -1;
+
+void sms_deliver_report(nmt_t __attribute__((unused)) *nmt, uint8_t __attribute__((unused)) ref, int error, uint8_t __attribute__((unused)) cause)
 {
 	printf("(got deliver report from SMS layer)\n");
+	deliver_reports++;
+	deliver_report_error = error;
 }
 
 extern void main_mobile_loop();
@@ -197,6 +201,29 @@ int main(void)
 
 	assert(dms_buffer_count == (int)strlen(test_mo_sms_text2), "Expecting SMS text length to match");
 	assert(!memcmp(dms_buffer, test_mo_sms_text2, dms_buffer_count), "Expecting SMS text to match");
+
+	sms_cleanup_sender(nmt);
+	free(nmt);
+
+	ok();
+
+	/* an SMS to the MS: its RP-ACK comes (acknowledged by DMS) before the acknowledgement of our
+	 * last frame; it was dropped: no delivery report, the SMS sent again */
+	nmt = calloc(1, sizeof(*nmt));
+	sms_init_sender(nmt);
+	sms_reset(nmt);
+
+	printf("(SMS to the MS: its answer before our data is acknowledged)\n");
+	{
+		static const uint8_t rp_ack[] = { 0x02, 0x05 };
+
+		nmt->sms.mt = 1;
+		deliver_reports = 0;
+		dms_receive(nmt, rp_ack, sizeof(rp_ack), 1);
+		assert(deliver_reports == 0, "Expecting no report before our data is acknowledged");
+		dms_all_sent(nmt);
+		assert(deliver_reports == 1 && deliver_report_error == 0, "Expecting the RP-ACK reported once our data is acknowledged");
+	}
 
 	sms_cleanup_sender(nmt);
 	free(nmt);
