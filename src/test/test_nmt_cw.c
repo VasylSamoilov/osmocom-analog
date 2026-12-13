@@ -40,12 +40,18 @@ static int failures;
 
 /* call control (linked with --wrap): what the base station tells the network */
 #define MAX_REF 64
-static int alerting_ref, answer_ref, hold_state[MAX_REF], release_count[MAX_REF], release_cause[MAX_REF];
+static int alerting_ref, waiting_ref, answer_ref, hold_state[MAX_REF], release_count[MAX_REF], release_cause[MAX_REF];
 
 void __wrap_call_up_alerting(int callref);
 void __wrap_call_up_alerting(int callref)
 {
 	alerting_ref = callref;
+}
+
+void __wrap_call_up_call_waiting(int callref);
+void __wrap_call_up_call_waiting(int callref)
+{
+	waiting_ref = callref;
 }
 
 void __wrap_call_up_answer(int callref, const char *connect_id);
@@ -141,7 +147,7 @@ static void conversation(void)
 	tc->state = STATE_ACTIVE;
 	tc->active_state = ACTIVE_STATE_VOICE;
 	nmt_set_dsp_mode(tc, DSP_MODE_AUDIO);
-	alerting_ref = answer_ref = 0;
+	alerting_ref = waiting_ref = answer_ref = 0;
 	memset(hold_state, 0, sizeof(hold_state));
 	memset(release_count, 0, sizeof(release_count));
 }
@@ -164,7 +170,8 @@ static void test_waiting(void)
 	printf("A call to the MS in a conversation\n");
 	conversation();
 	CHECK(call_down_setup(2, "777", TYPE_SUBSCRIBER, MS_NUMBER) == 0, "taken (not busy)");
-	CHECK(trans->leg[1].callref == 2 && trans->leg[1].state == LEG_ALERTING && alerting_ref == 2, "it waits, its caller is told it alerts");
+	CHECK(trans->leg[1].callref == 2 && trans->leg[1].state == LEG_ALERTING && waiting_ref == 2 && alerting_ref == 0,
+		"it waits, its caller is told it alerts as a waiting call");
 	CHECK(cw_tone_heard(), "the call waiting tone towards the MS");
 	CHECK(call_down_setup(3, "888", TYPE_SUBSCRIBER, MS_NUMBER) == -CAUSE_BUSY, "a third call: busy");
 	advance(31.0);

@@ -271,7 +271,7 @@ test_nmt_cw_SOURCES = test_nmt_cw.c ../nmt/nmt.c ../nmt/countries.c ../nmt/trans
 
 test_nmt_cw_LDADD = $(test_nmt_area_LDADD)
 
-test_nmt_cw_LDFLAGS = -Wl,--wrap=call_up_audio -Wl,--wrap=call_up_hold -Wl,--wrap=call_up_release -Wl,--wrap=call_up_alerting -Wl,--wrap=call_up_answer
+test_nmt_cw_LDFLAGS = -Wl,--wrap=call_up_audio -Wl,--wrap=call_up_hold -Wl,--wrap=call_up_release -Wl,--wrap=call_up_alerting -Wl,--wrap=call_up_call_waiting -Wl,--wrap=call_up_answer
 
 test_performance_SOURCES = dummy.c test_performance.c
 
@@ -594,7 +594,7 @@ test_amps_states_SOURCES = test_amps_states.c ../amps/amps_stations.c ../amps/am
 
 test_amps_states_LDADD = $(test_amps_rx_LDADD)
 
-test_amps_states_LDFLAGS = -Wl,--wrap=call_up_audio -Wl,--wrap=call_up_setup -Wl,--wrap=call_up_hold -Wl,--wrap=call_up_flash -Wl,--wrap=call_up_release -Wl,--wrap=call_up_alerting -Wl,--wrap=call_up_answer
+test_amps_states_LDFLAGS = -Wl,--wrap=call_up_audio -Wl,--wrap=call_up_setup -Wl,--wrap=call_up_hold -Wl,--wrap=call_up_flash -Wl,--wrap=call_up_release -Wl,--wrap=call_up_alerting -Wl,--wrap=call_up_call_waiting -Wl,--wrap=call_up_answer
 
 test_ermes_code_SOURCES = test_ermes_code.c ../ermes/code.c ../ermes/frame.c ../ermes/rx.c ../ermes/dsp.c
 

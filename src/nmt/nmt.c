@@ -3443,7 +3443,7 @@ static int call_waiting(transaction_t *trans, int callref, const char *caller_id
 		return -CAUSE_BUSY;
 	LOGP_CHAN(DNMT, LOGL_INFO, "Call to the MS in a call: waiting (call waiting tone, '%s')\n", caller_id);
 	leg_set(trans, 1, LEG_ALERTING);
-	call_up_alerting(callref);
+	call_up_call_waiting(callref);
 	legs_cw_tone_start(&trans->cw_tone, main_mobile_toneset());
 	osmo_timer_setup(&trans->waiting_timer, waiting_timeout, trans);
 	osmo_timer_schedule(&trans->waiting_timer, WAITING_TO);

@@ -738,13 +738,15 @@ static void indicate_proceeding(int callref, const char *sdp)
 	osmo_cc_ll_msg(ep, callref, msg);
 }
 
-static void indicate_alerting(int callref)
+static void indicate_alerting(int callref, int waiting)
 {
 	osmo_cc_msg_t *msg;
 
 	msg = osmo_cc_new_msg(OSMO_CC_MSG_ALERT_IND);
+	if (waiting)
+		osmo_cc_add_ie_notify(msg, OSMO_CC_NOTIFY_CALL_IS_A_WAITING_CALL);
 
-	LOGP(DCALL, LOGL_INFO, "Indicate OSMO-CC alerting towards fixed network\n");
+	LOGP(DCALL, LOGL_INFO, "Indicate OSMO-CC alerting towards fixed network%s\n", (waiting) ? " (call is a waiting call)" : "");
 	osmo_cc_ll_msg(ep, callref, msg);
 }
 
@@ -813,19 +815,31 @@ int call_up_setup(const char *callerid, const char *dialing, uint8_t network, co
 }
 
 /* Transceiver indicates alerting. */
-void call_up_alerting(int callref)
+static void up_alerting(int callref, int waiting)
 {
 	if (!callref) {
 		LOGP(DCALL, LOGL_DEBUG, "Ignoring alerting, because callref not set. (not for us)\n");
 		return;
 	}
 
-	LOGP(DCALL, LOGL_INFO, "Call is alerting\n");
+	LOGP(DCALL, LOGL_INFO, "Call is alerting%s\n", (waiting) ? " (waiting at a mobile in a call)" : "");
 
 	if (!connect_on_setup)
-		indicate_alerting(callref);
+		indicate_alerting(callref, waiting);
 	set_tone_process(callref, TONES_TONE_RINGBACK);
 	new_state_process(callref, PROCESS_ALERTING_RT);
+}
+
+void call_up_alerting(int callref)
+{
+	up_alerting(callref, 0);
+}
+
+/* Transceiver indicates that the call waits at a mobile in a call (call waiting): the caller gets
+ * ALERTING with the notification 'call is a waiting call' (EN 300 058-1 9.5.1.1, Q.953.1 1.5.2.1.3.2) */
+void call_up_call_waiting(int callref)
+{
+	up_alerting(callref, 1);
 }
 
 /* Transceiver indicates early audio */

@@ -774,7 +774,7 @@ static int call_waiting(transaction_t *trans, int callref, const char *caller_id
 	if (amps_leg_add(trans, callref, LEG_WAITING, LEG_ALERTING, caller_id) < 0)
 		return -CAUSE_BUSY;
 	LOGP_CHAN(DAMPS, LOGL_INFO, "Call to the mobile in a call: waiting (tone, Flash With Info '%s')\n", caller_id);
-	call_up_alerting(callref);
+	call_up_call_waiting(callref);
 	legs_cw_tone_start(&trans->cw_tone, "american");
 	osmo_timer_setup(&trans->waiting_timer, waiting_timeout, trans);
 	osmo_timer_schedule(&trans->waiting_timer, WAITING_TO);

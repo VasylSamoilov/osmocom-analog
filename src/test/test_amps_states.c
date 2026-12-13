@@ -80,12 +80,18 @@ void __wrap_call_up_hold(int callref, int held)
 		hold_state[callref] = held;
 }
 
-static int alerting_ref, answer_ref;
+static int alerting_ref, waiting_ref, answer_ref;
 
 void __wrap_call_up_alerting(int callref);
 void __wrap_call_up_alerting(int callref)
 {
 	alerting_ref = callref;
+}
+
+void __wrap_call_up_call_waiting(int callref);
+void __wrap_call_up_call_waiting(int callref)
+{
+	waiting_ref = callref;
 }
 
 void __wrap_call_up_answer(int callref, const char *connect_id);
@@ -557,10 +563,10 @@ static void test_call_waiting(void)
 	sample_clock_set_start(5000.0);
 	sample_clock_start();
 	call_to_555();
-	alerting_ref = answer_ref = 0;
+	alerting_ref = waiting_ref = answer_ref = 0;
 	CHECK(call_down_setup(40, "6789", TYPE_SUBSCRIBER, NUMBER) == 0, "a call to the mobile in a call: taken (not busy)");
-	CHECK(trans->leg[1].callref == 40 && trans->leg[1].origin == LEG_WAITING && trans->leg[1].state == LEG_ALERTING && alerting_ref == 40,
-		"it waits, the network is told it alerts");
+	CHECK(trans->leg[1].callref == 40 && trans->leg[1].origin == LEG_WAITING && trans->leg[1].state == LEG_ALERTING && waiting_ref == 40
+	 && alerting_ref == 0, "it waits, the network is told it alerts as a waiting call");
 	CHECK(trans->state == TRANS_CALL_FLASH_INFO && !strcmp(vc->tx_fvc_flashinfo, "6789"), "Flash With Info with the caller's number");
 	send_frames();
 	memset(out, 0, sizeof(out));

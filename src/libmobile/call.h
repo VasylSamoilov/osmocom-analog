@@ -27,6 +27,7 @@ void mncc_flush(void);
 /* received messages */
 int call_up_setup(const char *callerid, const char *dialing, uint8_t network, const char *network_id);
 void call_up_alerting(int callref);
+void call_up_call_waiting(int callref);
 
 /* Tones and announcements played by us: this many cycles, at most call_tone_timeout seconds (--tone-repeats,
  * --tone-timeout); tones sent by the network itself are waited for up to call_tone_timeout. */
