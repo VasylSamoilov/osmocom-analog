@@ -930,6 +930,62 @@ static void test_combined_taken_page_fails(void)
 	free(ccv);
 }
 
+/* A paged phone registers (553-A 2.6.3.9: after the confirmation it is Idle; 2.6.2.2: a page takes
+ * it to a page response): the call is kept, the phone paged again after the confirmation; a power
+ * down ends the call; the network ending the call meanwhile: no new page */
+static void test_registration_while_paged(void)
+{
+	amps_t *cc = calloc(1, sizeof(*cc));
+	transaction_t *page, *reg, *sent;
+	uint32_t min1;
+	uint16_t min2;
+
+	printf("A paged phone registers\n");
+	cc->sender.samplerate = 96000;
+	cc->sender.kanal = "353";
+	display_measurements_init(&cc->sender.dispmeas, 96000, cc->sender.kanal);
+	cc->chan_type = CHAN_TYPE_CC_PC;
+	cc->state = STATE_IDLE;
+	cc->sender.next = &vc->sender;
+	sender_head = &cc->sender;
+	amps_number2min(NUMBER, &min1, &min2);
+
+	page = create_transaction(cc, TRANS_PAGE_REPLY, min1, min2, 0, 0, 0, 0, 0);
+	page->callref = 7;
+	strcpy(page->caller_id, "555");
+	release_count[7] = 0;
+	reg = create_transaction(cc, TRANS_REGISTER_ACK, min1, min2, 0, 0, 3, 13, 0);
+	CHECK(release_count[7] == 0, "the call is kept (not released)");
+	sent = amps_tx_frame_focc(cc);
+	CHECK(sent == reg && reg->state == TRANS_REGISTER_ACK_SEND, "the registration is confirmed first");
+	sent = amps_tx_frame_focc(cc);
+	CHECK(sent == reg && reg->state == TRANS_PAGE_SEND && reg->callref == 7 && !strcmp(reg->caller_id, "555"),
+		"then the phone is paged again for its call (555)");
+
+	/* power down while paged */
+	release_count[7] = 0;
+	reg->state = TRANS_PAGE_REPLY;
+	reg = create_transaction(cc, TRANS_REGISTER_ACK, min1, min2, 0, 1, 3, 13, 0);
+	CHECK(release_count[7] == 1, "a power down while paged: the call is released");
+	destroy_transaction(reg);
+
+	/* the network ends the call before the new page */
+	page = create_transaction(cc, TRANS_PAGE_REPLY, min1, min2, 0, 0, 0, 0, 0);
+	page->callref = 8;
+	release_count[8] = 0;
+	reg = create_transaction(cc, TRANS_REGISTER_ACK, min1, min2, 0, 0, 3, 13, 0);
+	call_down_release(8, CAUSE_NORMAL);
+	amps_tx_frame_focc(cc);
+	amps_tx_frame_focc(cc);
+	CHECK(cc->trans_list == NULL && release_count[8] == 0, "the network ended the call meanwhile: no new page");
+
+	while (cc->trans_list)
+		destroy_transaction(cc->trans_list);
+	sender_head = &vc->sender;
+	vc->sender.next = NULL;
+	free(cc);
+}
+
 /* every state has a short name (the status display, the logs): audit, change power, flash with info,
  * PCI were "<invalid transaction state>" */
 static void test_state_names(void)
@@ -1489,6 +1545,7 @@ int main(void)
 	test_vc_held_from_designation();
 	test_focc_behind_page();
 	test_combined_taken_page_fails();
+	test_registration_while_paged();
 	test_legs_audio();
 	test_flash_new_call();
 	test_flash_two_calls();

@@ -146,6 +146,9 @@ typedef struct transaction {
 	int			signal_cadence;		/* cadence of alerting signal (0-63) */
 	int			presentation_indicator;	/* presentation indicator (0-3 or -1 for default) */
 	int			screening_indicator;	/* screening indicator (0-3 or -1 for default) */
+	/* a registration of a paged phone: its call is kept and paged again after the confirmation */
+	int			repage_callref;
+	char			repage_caller_id[33];
 	/* Directed Retry fields */
 	int			retry_channels[6];	/* channel positions for Directed Retry (up to 6) */
 	int			retry_num_channels;	/* number of channels in retry_channels */

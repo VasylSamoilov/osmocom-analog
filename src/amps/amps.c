@@ -2762,6 +2762,17 @@ void call_down_release(int callref, int cause)
 
 	LOGP(DAMPS, LOGL_INFO, "Call has been released by network, releasing call.\n");
 
+	/* a call kept while its phone registers: not paged again */
+	for (sender = sender_head; sender; sender = sender->next) {
+		for (trans = ((amps_t *)sender)->trans_list; trans; trans = trans->next) {
+			if (trans->repage_callref == callref) {
+				LOGP(DAMPS, LOGL_INFO, "The call kept for the registering phone ended: not paged again.\n");
+				trans->repage_callref = 0;
+				return;
+			}
+		}
+	}
+
 	/* a call of a mobile that has two: the mobile goes on with the other one */
 	{
 		int i = amps_leg_of_callref(callref, &trans);
@@ -5825,6 +5836,21 @@ static transaction_t *focc_turn(amps_t *amps, transaction_t *trans)
 		trans_new_state(trans, TRANS_REGISTER_ACK_SEND);
 		return trans;
 	case TRANS_REGISTER_ACK_SEND:
+		/* a paged phone registered: confirmed, now paged again with all tries for its call */
+		if (trans->repage_callref) {
+			if (amps->chan_type == CHAN_TYPE_CC_PC || amps->chan_type == CHAN_TYPE_CC_PC_VC || amps->chan_type == CHAN_TYPE_PC) {
+				LOGP_CHAN(DAMPS, LOGL_INFO, "Registration confirmed: the phone is paged again for its call\n");
+				trans->callref = trans->repage_callref;
+				trans->repage_callref = 0;
+				memcpy(trans->caller_id, trans->repage_caller_id, sizeof(trans->caller_id));
+				trans->page_retry = 1;
+				trans_new_state(trans, TRANS_PAGE);
+				return FOCC_AGAIN;
+			}
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "Registration confirmed, but no paging on this channel: the call fails\n");
+			call_up_release(trans->repage_callref, CAUSE_NOCHANNEL);
+			trans->repage_callref = 0;
+		}
 		destroy_transaction(trans);
 		return FOCC_AGAIN;
 	case TRANS_CALL_REJECT:

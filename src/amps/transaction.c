@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
 #include "../libmobile/call.h"
@@ -324,22 +325,53 @@ transaction_t *create_transaction(amps_t *amps, enum amps_trans_state state, uin
 		if (trans)
 			break;
 	}
+	int repage_callref = 0;
+	char repage_caller_id[33] = "";
+	int repage_pitch = 0, repage_cadence = 0, repage_pi = -1, repage_si = -1;
+
 	if (trans) {
 		const char *number = amps_min2number(trans->min1, trans->min2);
 		int old_callref = trans->callref;
 		amps_t *old_amps = trans->amps;
-		LOGP(DTRANS, LOGL_NOTICE, "Found already pending transaction for subscriber '%s', deleting!\n", number);
+		int paged = (trans->state == TRANS_PAGE || trans->state == TRANS_PAGE_SEND || trans->state == TRANS_PAGE_REPLY);
+		int power_down = (order == 13 && ordq == 3 && msg_type == 1);
+
+		/* A paged phone registers: after the confirmation it returns to Idle (553-A 2.6.3.9) and a
+		 * page with its MIN takes it to a page response (2.6.2.2): its call is kept and the phone
+		 * paged again. A power down ends the call. */
+		if (paged && old_callref && state == TRANS_REGISTER_ACK && !power_down) {
+			LOGP(DTRANS, LOGL_NOTICE, "Registration of the paged subscriber '%s': the call is kept, paged again after the confirmation\n", number);
+			repage_callref = old_callref;
+			snprintf(repage_caller_id, sizeof(repage_caller_id), "%s", trans->caller_id);
+			repage_pitch = trans->signal_pitch;
+			repage_cadence = trans->signal_cadence;
+			repage_pi = trans->presentation_indicator;
+			repage_si = trans->screening_indicator;
+			old_callref = 0;
+		} else
+			LOGP(DTRANS, LOGL_NOTICE, "Found already pending transaction for subscriber '%s', deleting!\n", number);
+		trans->callref = 0;
 		destroy_transaction(trans);
 		if (old_amps) /* should be... */
 			amps_go_idle(old_amps);
 		if (old_callref)
-			call_up_release(old_callref, CAUSE_NORMAL);
+			call_up_release(old_callref, (paged && power_down) ? CAUSE_TEMPFAIL : CAUSE_NORMAL);
 	}
 
 	trans = calloc(1, sizeof(*trans));
 	if (!trans) {
 		LOGP(DTRANS, LOGL_ERROR, "No memory!\n");
+		if (repage_callref)
+			call_up_release(repage_callref, CAUSE_TEMPFAIL);
 		return NULL;
+	}
+	if (repage_callref) {
+		trans->repage_callref = repage_callref;
+		memcpy(trans->repage_caller_id, repage_caller_id, sizeof(trans->repage_caller_id));
+		trans->signal_pitch = repage_pitch;
+		trans->signal_cadence = repage_cadence;
+		trans->presentation_indicator = repage_pi;
+		trans->screening_indicator = repage_si;
 	}
 
 	osmo_timer_setup(&trans->timer, transaction_timeout, trans);
@@ -384,6 +416,11 @@ void destroy_transaction(transaction_t *trans)
 {
 	if (trans->amps && trans->amps->focc_sent == trans)
 		trans->amps->focc_sent = NULL;
+	/* a call kept for a registering phone ends with it */
+	if (trans->repage_callref) {
+		call_up_release(trans->repage_callref, CAUSE_TEMPFAIL);
+		trans->repage_callref = 0;
+	}
 	unlink_transaction(trans);
 
 	const char *number = amps_min2number(trans->min1, trans->min2);
