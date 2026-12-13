@@ -924,7 +924,6 @@ void call_up_flash(int callref)
 {
 	process_t *process;
 	osmo_cc_msg_t *msg;
-	uint8_t notify_type;
 
 	if (!callref) {
 		LOGP(DCALL, LOGL_DEBUG, "Ignoring flash, because callref not set. (not for us)\n");
@@ -948,24 +947,13 @@ void call_up_flash(int callref)
 		return;
 	}
 
-	/* Fall back to osmo-cc NOTIFY message */
-	LOGP(DCALL, LOGL_INFO, "Flash from mobile -> SIP INFO fallback (callref=%d)\n", callref);
-	/* Toggle hold state: first flash puts remote on hold, second flash retrieves */
-	if (!process->remote_on_hold) {
-		/* Remote party is active -> put them on hold */
-		notify_type = OSMO_CC_NOTIFY_USER_SUSPENDED;
-		process->remote_on_hold = 1;
-		LOGP(DCALL, LOGL_DEBUG, "Putting remote party on hold (SUSPENDED)\n");
-	} else {
-		/* Remote party is on hold -> retrieve them */
-		notify_type = OSMO_CC_NOTIFY_USER_RESUMED;
-		process->remote_on_hold = 0;
-		LOGP(DCALL, LOGL_DEBUG, "Retrieving remote party from hold (RESUMED)\n");
-	}
-
+	/* Fall back to an osmo-cc INFO with the DTMF element '!' (the hookflash of SIP INFO, Signal=!):
+	 * Q.931 has no flash, the notifications user suspended / remote hold mean other things */
+	LOGP(DCALL, LOGL_INFO, "Flash from mobile -> INFO '!' (callref=%d)\n", callref);
 	/* we are the lower layer: towards the network only _IND/_CNF pass (libosmo-cc drops a _REQ) */
-	msg = osmo_cc_new_msg(OSMO_CC_MSG_NOTIFY_IND);
-	osmo_cc_add_ie_notify(msg, notify_type);
+	msg = osmo_cc_new_msg(OSMO_CC_MSG_INFO_IND);
+	/* 250 ms: the most the element's duration (uint8_t) carries; only SIP INFO's Duration= */
+	osmo_cc_add_ie_dtmf(msg, 250, 0, OSMO_CC_DTMF_MODE_DIGITS, "!");
 	osmo_cc_ll_msg(ep, callref, msg);
 }
 
@@ -1534,6 +1522,11 @@ static void ll_msg_cb(osmo_cc_endpoint_t __attribute__((unused)) *ep, uint32_t c
 		
 		/* Try IE_DTMF first (from SIP INFO or RFC 4733) */
 		rc = osmo_cc_get_ie_dtmf(msg, 0, &duration_ms, &pause_ms, &dtmf_mode, digits, sizeof(digits));
+		/* a flash from the far end (SIP hookflash): the mobile cannot be given one */
+		if (rc >= 0 && digits[0] == '!') {
+			LOGP(DCALL, LOGL_INFO, "Flash from the network: not for the mobile, ignored (callref=%d)\n", callref);
+			break;
+		}
 		if (rc >= 0 && digits[0]) {
 			LOGP(DCALL, LOGL_NOTICE, "CALL-INFO-REQ: DTMF '%s' from SIP -> queue for TX to mobile (callref=%d)\n", digits, callref);
 			LOGP(DCALL, LOGL_INFO, "INFO_REQ: DTMF '%s' received via IE_DTMF (callref=%d)\n", digits, callref);
