@@ -1,4 +1,7 @@
 
+#include "../libtones/tones.h"
+#include "../libmobile/legs.h"
+
 /* info about subscriber */
 typedef struct nmt_subscriber {
 	/* NOTE: country must be followed by number, so both represent a string */
@@ -45,6 +48,11 @@ typedef struct transaction {
 	int			recall_code_len;	/* number of recall digits collected so far */
 	int			recall_mft_num;		/* odd/even parity counter for 14a/14b sequencing during recall */
 	int			priority;		/* MS replied with priority seizure (11b): queue with 2c, not 2f */
+
+	/* call waiting (libmobile/legs.h): leg 0 the call of callref, leg 1 a call waiting or held */
+	struct mobile_leg	leg[2];
+	struct osmo_timer_list	waiting_timer;		/* a waiting call not taken in time: busy to its caller */
+	tones_t			cw_tone;		/* the call waiting tone towards the MS */
 
 	/* caller ID */
 	char			caller_id[33];		/* caller id digits */

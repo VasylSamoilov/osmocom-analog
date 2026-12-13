@@ -747,7 +747,8 @@ void sender_receive(sender_t *sender, sample_t *samples, int length, double __at
 		for (i = 0; i < len; i++) {
 			spl[pos++] = samples[i];
 			if (pos == 160) {
-				call_up_audio(nmt->trans->callref, spl, 160);
+				/* to the calls the MS talks in (legs) */
+				legs_up_audio(nmt->trans->leg, nmt->trans->callref, spl);
 				pos = 0;
 			}
 		}
@@ -864,8 +865,21 @@ again:
 		input_num = samplerate_upsample_input_num(&sender->srstate, length);
 		{
 			int16_t spl[input_num];
+			transaction_t *trans = nmt->trans;
+
 			jitter_load_samples(&sender->dejitter, (uint8_t *)spl, input_num, sizeof(*spl), jitter_conceal_s16, NULL);
 			int16_to_samples_speech(samples, spl, input_num);
+			/* the calls the MS hears (a waiting or held one: nmt.c call waiting) */
+			if (trans && trans->leg[1].callref) {
+				sample_t a[input_num], b[input_num];
+
+				memcpy(a, samples, sizeof(a));
+				jitter_load_samples(&trans->leg[1].dejitter, (uint8_t *)spl, input_num, sizeof(*spl), jitter_conceal_s16, NULL);
+				int16_to_samples_speech(b, spl, input_num);
+				legs_mix_down(trans->leg, trans->callref, a, b, samples, input_num);
+				legs_cw_tone(trans->leg, &trans->cw_tone, samples, input_num);
+			} else if (trans && trans->leg[0].state == LEG_HELD)
+				memset(samples, 0, sizeof(*samples) * input_num);
 		}
 		if (ld)
 			meter_add_bands(&ld->tx[TX_FROM_NETWORK], samples, input_num, INT16_FULL_SCALE * 0.9999);
@@ -997,19 +1011,30 @@ void call_down_audio(void *decoder, void *decoder_priv, int callref, uint16_t se
 {
 	transaction_t *trans;
 	nmt_t *nmt;
+	jitter_t *dejitter;
 
 	trans = get_transaction_by_callref(callref);
-	if (!trans)
-		return;
-	nmt = trans->nmt;
-	if (!nmt)
-		return;
+	if (trans) {
+		nmt = trans->nmt;
+		if (!nmt)
+			return;
+		dejitter = &nmt->sender.dejitter;
+	} else {
+		/* a second call of a MS (waiting or held) */
+		for (trans = get_transaction_list(); trans; trans = trans->next)
+			if (trans->leg[1].callref == callref)
+				break;
+		if (!trans || !trans->nmt)
+			return;
+		nmt = trans->nmt;
+		dejitter = &trans->leg[1].dejitter;
+	}
 
 	if (nmt->dsp_mode == DSP_MODE_AUDIO || nmt->dsp_mode == DSP_MODE_DTMF) {
 		jitter_frame_t *jf;
 		jf = jitter_frame_alloc(decoder, decoder_priv, payload, payload_len, marker, sequence, timestamp, ssrc);
 		if (jf)
-			jitter_save(&nmt->sender.dejitter, jf);
+			jitter_save(dejitter, jf);
 	}
 }
 

@@ -101,6 +101,12 @@ void main_mobile_set_toneset(const char *toneset)
 {
 	call_toneset = toneset;
 }
+
+/* the tone set of the program (its own tones towards the phone, e.g. call waiting) */
+const char *main_mobile_toneset(void)
+{
+	return call_toneset;
+}
 int send_patterns = 1;
 static int release_on_disconnect = 1;
 int loopback = 0;

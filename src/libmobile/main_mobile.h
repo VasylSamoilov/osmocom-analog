@@ -45,6 +45,7 @@ int main_mobile_number_ask(const char *number, const char *what);
 
 void main_mobile_init(const char *digits, const struct number_lengths lengths[], const char *prefixes[], const char *(*check_valid)(const char *), const char *toneset);
 void main_mobile_set_toneset(const char *toneset);
+const char *main_mobile_toneset(void);
 void main_mobile_exit(void);
 void main_mobile_set_number_check_valid(const char *(*check_valid)(const char *));
 void main_mobile_set_no_calls(void);

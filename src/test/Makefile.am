@@ -13,6 +13,7 @@ noinst_PROGRAMS = \
 	test_sms_escape \
 	test_nmt_charset \
 	test_nmt_area \
+	test_nmt_cw \
 	test_performance \
 	test_hagelbarger \
 	test_v27scrambler \
@@ -265,6 +266,12 @@ test_nmt_area_LDADD += \
 	$(SOAPY_LIBS) \
 	$(RPITX_LIBS)
 endif
+
+test_nmt_cw_SOURCES = test_nmt_cw.c ../nmt/nmt.c ../nmt/countries.c ../nmt/transaction.c ../nmt/dsp.c ../nmt/tx_limiter.c ../nmt/frame.c ../nmt/image.c
+
+test_nmt_cw_LDADD = $(test_nmt_area_LDADD)
+
+test_nmt_cw_LDFLAGS = -Wl,--wrap=call_up_audio -Wl,--wrap=call_up_hold -Wl,--wrap=call_up_release -Wl,--wrap=call_up_alerting -Wl,--wrap=call_up_answer
 
 test_performance_SOURCES = dummy.c test_performance.c
 

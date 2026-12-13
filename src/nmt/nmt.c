@@ -2588,6 +2588,8 @@ void nmt_rx_super(nmt_t *nmt, int tone, double quality)
 		osmo_timer_schedule(&nmt->timer, SUPERVISORY_TO2);
 }
 
+static int waiting_action(transaction_t *trans, char code);
+
 static void timeout_active(nmt_t *nmt)
 {
 	transaction_t *trans = nmt->trans;
@@ -2600,7 +2602,7 @@ static void timeout_active(nmt_t *nmt)
 			LOGP_CHAN(DNMT, LOGL_NOTICE, "Register recall complete: collected code '%.*s' (%d digit%s). STANDARD POINT REACHED (4.4.1.10 state 9) -- no MTX register backend to process this code; returning to voice.\n",
 				trans->recall_code_len, trans->recall_code, trans->recall_code_len,
 				trans->recall_code_len == 1 ? "" : "s");
-		} else {
+		} else if (!waiting_action(trans, 'R')) {
 			LOGP_CHAN(DNMT, LOGL_NOTICE, "Register recall timeout: no digits received from MS; returning to voice.\n");
 		}
 		/* address complete (L(6)), idle frames, then the conversation; the
@@ -2695,6 +2697,14 @@ static void rx_active_digit(nmt_t *nmt, frame_t *frame)
 	trans->recall_code[trans->recall_code_len++] = digit;
 	LOGP_CHAN(DNMT, LOGL_INFO, "Register recall digit received: '%c' (code so far: '%.*s').\n",
 		digit, trans->recall_code_len, trans->recall_code);
+	/* call waiting: R0, R1, R2 act at once, then address complete and the conversation */
+	if (trans->recall_code_len == 1 && waiting_action(trans, digit)) {
+		osmo_timer_del(&nmt->timer);
+		nmt->active_state = ACTIVE_STATE_RECALL_END;
+		nmt->tx_frame_count = 0;
+		nmt_set_dsp_mode(nmt, DSP_MODE_FRAME);
+		return;
+	}
 	if (trans->recall_code_len >= RECALL_MAX) {
 		osmo_timer_del(&nmt->timer);
 		timeout_active(nmt);
@@ -3159,6 +3169,11 @@ void nmt_receive_frame(nmt_t *nmt, const char *bits, double quality, double leve
 			call_up_release(nmt->trans->callref, CAUSE_NORMAL);
 			nmt->trans->callref = 0;
 		}
+		/* a second call (waiting or held) ends with it */
+		if (nmt->trans->leg[1].callref) {
+			osmo_timer_del(&nmt->trans->waiting_timer);
+			legs_close(nmt->trans->leg, CAUSE_NORMAL);
+		}
 		/* If already sending MWI clearing sequence, let it complete */
 		if (nmt->state == STATE_ACTIVE && nmt->active_state == ACTIVE_STATE_MWI_CLEAR) {
 			LOGP_CHAN(DNMT, LOGL_DEBUG, "Already in MWI clearing sequence, continuing.\n");
@@ -3350,6 +3365,204 @@ const char *nmt_get_frame(nmt_t *nmt)
 }
 
 /*
+ * Call waiting (the user's decision, as the SDRangel Cellular NMT network): a call to a MS in a
+ * conversation (one only) is not busy: its caller is told it alerts, the MS hears the call waiting
+ * tone of the country's tone set. The MS answers by the register recall (NMT Doc 450-1 4.4.1.10, its
+ * codes are the exchange's): R2, or R alone (no digit), holds the call and takes the waiting one,
+ * then swaps between the two; R1 ends the call it talks in and takes the other; R0 refuses the
+ * waiting call. Not taken within 30 s: busy to its caller.
+ */
+#define WAITING_TO	30,0
+
+/* the transaction and leg of a callref (leg 0: the transaction's, leg 1: a waiting or held one) */
+static int leg_of_callref(int callref, transaction_t **transp)
+{
+	transaction_t *trans;
+
+	if (!callref)
+		return -1;
+	for (trans = get_transaction_list(); trans; trans = trans->next) {
+		if (trans->callref == callref) {
+			*transp = trans;
+			return 0;
+		}
+		if (trans->leg[1].callref == callref) {
+			*transp = trans;
+			return 1;
+		}
+	}
+	return -1;
+}
+
+static void leg_set(transaction_t *trans, int i, enum leg_state state)
+{
+	nmt_t *nmt = trans->nmt;
+
+	if (trans->leg[i].state == state)
+		return;
+	LOGP_CHAN(DNMT, LOGL_INFO, "Call %d (%s): %s -> %s\n", i + 1, (i == 0) ? trans->caller_id : trans->leg[i].number,
+		leg_state_name(trans->leg[i].state), leg_state_name(state));
+	trans->leg[i].state = state;
+}
+
+/* the second call becomes the call of the transaction (the first one is gone) */
+static void leg_promote(transaction_t *trans)
+{
+	nmt_t *nmt = trans->nmt;
+
+	trans->callref = trans->leg[1].callref;
+	snprintf(trans->caller_id, sizeof(trans->caller_id), "%s", trans->leg[1].number);
+	trans->leg[0] = trans->leg[1];
+	trans->leg[0].jitter_init = 0;
+	jitter_reset(&nmt->sender.dejitter);
+	trans->leg[1].callref = 0;
+	legs_close(trans->leg, 0);
+}
+
+static void waiting_timeout(void *data)
+{
+	transaction_t *trans = data;
+	nmt_t *nmt = trans->nmt;
+
+	if (!trans->leg[1].callref || trans->leg[1].state != LEG_ALERTING)
+		return;
+	LOGP_CHAN(DNMT, LOGL_NOTICE, "The waiting call (%s) is not taken: busy to its caller\n", trans->leg[1].number);
+	legs_close(trans->leg, CAUSE_BUSY);
+}
+
+/* a call to a MS in a call: waiting (0), or not possible (<0: busy) */
+static int call_waiting(transaction_t *trans, int callref, const char *caller_id)
+{
+	nmt_t *nmt = trans->nmt;
+
+	if (!callref || !nmt || nmt->state != STATE_ACTIVE || !trans->callref || trans->leg[1].callref
+	 || trans->dms_call || trans->mwi_call)
+		return -CAUSE_BUSY;
+	if (legs_open(trans->leg, callref, LEG_WAITING, caller_id, nmt->sender.kanal) < 0)
+		return -CAUSE_BUSY;
+	LOGP_CHAN(DNMT, LOGL_INFO, "Call to the MS in a call: waiting (call waiting tone, '%s')\n", caller_id);
+	leg_set(trans, 1, LEG_ALERTING);
+	call_up_alerting(callref);
+	legs_cw_tone_start(&trans->cw_tone, main_mobile_toneset());
+	osmo_timer_setup(&trans->waiting_timer, waiting_timeout, trans);
+	osmo_timer_schedule(&trans->waiting_timer, WAITING_TO);
+	return 0;
+}
+
+/* the waiting call taken, the call of the MS held */
+static void waiting_take(transaction_t *trans)
+{
+	osmo_timer_del(&trans->waiting_timer);
+	leg_set(trans, 0, LEG_HELD);
+	call_up_hold(trans->callref, 1);
+	leg_set(trans, 1, LEG_ACTIVE);
+	call_up_answer(trans->leg[1].callref, &trans->subscriber.country);
+}
+
+/* What the register recall code does with a second call: '2' or 'R' (no digit) hold and take or
+ * swap, '1' end the call talked in and take the other, '0' refuse the waiting call. Returns 1 if it
+ * acted. */
+static int waiting_action(transaction_t *trans, char code)
+{
+	nmt_t *nmt = trans->nmt;
+	struct mobile_leg *second = &trans->leg[1];
+
+	if (!second->callref)
+		return 0;
+	switch (code) {
+	case '0':
+		if (second->state != LEG_ALERTING)
+			return 0;
+		LOGP_CHAN(DNMT, LOGL_INFO, "R0: the waiting call (%s) refused\n", second->number);
+		osmo_timer_del(&trans->waiting_timer);
+		legs_close(trans->leg, CAUSE_BUSY);
+		return 1;
+	case '2':
+	case 'R':
+		if (second->state == LEG_ALERTING) {
+			LOGP_CHAN(DNMT, LOGL_INFO, "R%s: the waiting call taken, the first held\n", (code == 'R') ? "" : "2");
+			waiting_take(trans);
+		} else if (trans->leg[0].state == LEG_HELD) {
+			LOGP_CHAN(DNMT, LOGL_INFO, "R%s: back to the first call, the second held\n", (code == 'R') ? "" : "2");
+			leg_set(trans, 1, LEG_HELD);
+			call_up_hold(second->callref, 1);
+			leg_set(trans, 0, LEG_ACTIVE);
+			call_up_hold(trans->callref, 0);
+		} else {
+			LOGP_CHAN(DNMT, LOGL_INFO, "R%s: to the second call, the first held\n", (code == 'R') ? "" : "2");
+			leg_set(trans, 0, LEG_HELD);
+			call_up_hold(trans->callref, 1);
+			leg_set(trans, 1, LEG_ACTIVE);
+			call_up_hold(second->callref, 0);
+		}
+		return 1;
+	case '1':
+		if (trans->leg[0].state == LEG_HELD) {
+			LOGP_CHAN(DNMT, LOGL_INFO, "R1: the second call ended, back to the first\n");
+			legs_close(trans->leg, CAUSE_NORMAL);
+			leg_set(trans, 0, LEG_ACTIVE);
+			call_up_hold(trans->callref, 0);
+			return 1;
+		}
+		LOGP_CHAN(DNMT, LOGL_INFO, "R1: the first call ended, the second one taken\n");
+		call_up_release(trans->callref, CAUSE_NORMAL);
+		if (second->state == LEG_ALERTING) {
+			osmo_timer_del(&trans->waiting_timer);
+			call_up_answer(second->callref, &trans->subscriber.country);
+		} else
+			call_up_hold(second->callref, 0);
+		leg_promote(trans);
+		trans->leg[0].state = LEG_NONE;
+		leg_set(trans, 0, LEG_ACTIVE);
+		return 1;
+	}
+	return 0;
+}
+
+/* The network ends one of the calls of a MS that has two (cause 0: released; a cause: disconnected,
+ * the release goes back). Returns 1 if done here. The call the MS talks in ended with the other one
+ * held: the MS is released with it. The other one ended: the MS goes on. The first call ended while
+ * the second one waits or is held: the second one is released, the first goes on as without it
+ * (returns 0). */
+static int second_call_ended(int callref, int cause)
+{
+	transaction_t *trans;
+	nmt_t *nmt;
+	int i = leg_of_callref(callref, &trans);
+
+	if (i < 0 || !trans->leg[1].callref || !trans->nmt)
+		return 0;
+	nmt = trans->nmt;
+	if (cause > 0 && (i == 1 || trans->leg[1].state == LEG_ACTIVE))
+		call_up_release(callref, cause);
+	if (i == 1) {
+		osmo_timer_del(&trans->waiting_timer);
+		trans->leg[1].callref = 0;
+		legs_close(trans->leg, 0);
+		if (trans->leg[0].state == LEG_HELD) {
+			LOGP_CHAN(DNMT, LOGL_INFO, "The call the MS talks in ended, the other one held: released with the MS\n");
+			call_up_release(trans->callref, CAUSE_NORMAL);
+			trans->callref = 0;
+			nmt_release(nmt);
+			return 1;
+		}
+		LOGP_CHAN(DNMT, LOGL_INFO, "The second call ended, the first goes on\n");
+		return 1;
+	}
+	if (trans->leg[1].state == LEG_ACTIVE) {
+		LOGP_CHAN(DNMT, LOGL_INFO, "The first call ended, the second one goes on\n");
+		leg_promote(trans);
+		trans->leg[0].state = LEG_NONE;
+		leg_set(trans, 0, LEG_ACTIVE);
+		return 1;
+	}
+	LOGP_CHAN(DNMT, LOGL_INFO, "The first call ended: the second one (%s) released with it\n", trans->leg[1].number);
+	osmo_timer_del(&trans->waiting_timer);
+	legs_close(trans->leg, CAUSE_NORMAL);
+	return 0;
+}
+
+/*
  * call states received from call control
  */
 
@@ -3371,6 +3584,8 @@ static int _out_setup(int callref, const char *caller_id, enum number_type calle
 	/* 2. check if given number is already in a call, return BUSY */
 	trans = get_transaction_by_number(&subscr);
 	if (trans) {
+		if (!sms && call_waiting(trans, callref, caller_id) == 0)
+			return 0;
 		LOGP(DNMT, LOGL_NOTICE, "Outgoing call to busy number, rejecting!\n");
 		return -CAUSE_BUSY;
 	}
@@ -3473,6 +3688,10 @@ void call_down_disconnect(int callref, int cause)
 
 	LOGP(DNMT, LOGL_INFO, "Call has been disconnected by network.\n");
 
+	/* one of two calls of the MS: released, the MS goes on with the other */
+	if (second_call_ended(callref, cause))
+		return;
+
 	trans = get_transaction_by_callref(callref);
 	if (!trans) {
 		LOGP(DNMT, LOGL_NOTICE, "Outgoing disconnect, but no callref!\n");
@@ -3514,6 +3733,10 @@ void call_down_release(int callref, int __attribute__((unused)) cause)
 	nmt_t *nmt;
 
 	LOGP(DNMT, LOGL_INFO, "Call has been released by network, releasing call.\n");
+
+	/* one of two calls of the MS: the MS goes on with the other */
+	if (second_call_ended(callref, 0))
+		return;
 
 	trans = get_transaction_by_callref(callref);
 	if (!trans) {
