@@ -903,6 +903,33 @@ static void test_focc_behind_page(void)
 	free(cc);
 }
 
+/* A combined control/paging/voice channel taken for a call: the page that waited there fails with
+ * no channel towards the network (it was destroyed silently, its caller waited on) */
+static void test_combined_taken_page_fails(void)
+{
+	amps_t *ccv = calloc(1, sizeof(*ccv));
+	transaction_t *call, *page;
+	uint32_t min1;
+	uint16_t min2;
+
+	printf("A combined channel taken for a call: the waiting page fails\n");
+	ccv->sender.samplerate = 96000;
+	ccv->sender.kanal = "353";
+	display_measurements_init(&ccv->sender.dispmeas, 96000, ccv->sender.kanal);
+	ccv->chan_type = CHAN_TYPE_CC_PC_VC;
+	ccv->state = STATE_IDLE;
+	amps_number2min("2162170000", &min1, &min2);
+	page = create_transaction(ccv, TRANS_PAGE_REPLY, min1, min2, 0, 0, 0, 0, 0);
+	page->callref = 5;
+	amps_number2min(NUMBER, &min1, &min2);
+	call = create_transaction(ccv, TRANS_CALL_MO_ASSIGN_SEND, min1, min2, 0, 0, 0, 0, 353);
+	release_count[5] = 0;
+	amps_flush_other_transactions(ccv, call);
+	CHECK(ccv->trans_list == call && !call->next && release_count[5] == 1, "the page is gone, its call released (no channel)");
+	destroy_transaction(call);
+	free(ccv);
+}
+
 /* every state has a short name (the status display, the logs): audit, change power, flash with info,
  * PCI were "<invalid transaction state>" */
 static void test_state_names(void)
@@ -1461,6 +1488,7 @@ int main(void)
 	test_sat_own_only();
 	test_vc_held_from_designation();
 	test_focc_behind_page();
+	test_combined_taken_page_fails();
 	test_legs_audio();
 	test_flash_new_call();
 	test_flash_two_calls();

@@ -487,17 +487,27 @@ void trans_new_state(transaction_t *trans, int state)
 	amps_display_status();
 }
 
+/* A transaction that waited on a combined channel taken for a call ends: its call (a page, an
+ * origination waiting for its designation) fails with no channel (congestion) towards the network,
+ * it was destroyed silently and its caller waited (553-A 3.6.3.3 lets the base station not respond
+ * to the phone). */
+static void kick_transaction(transaction_t *other)
+{
+	LOGP(DTRANS, LOGL_NOTICE, "Kicking other pending transaction%s\n", (other->callref) ? ": its call fails (no channel)" : "");
+	if (other->callref) {
+		call_up_release(other->callref, CAUSE_NOCHANNEL);
+		other->callref = 0;
+	}
+	destroy_transaction(other);
+}
+
 void amps_flush_other_transactions(amps_t *amps, transaction_t *trans)
 {
 	/* flush after this very trans */
-	while (trans->next) {
-		LOGP(DTRANS, LOGL_NOTICE, "Kicking other pending transaction\n");
-		destroy_transaction(trans->next);
-	}
+	while (trans->next)
+		kick_transaction(trans->next);
 	/* flush before this very trans */
-	while (amps->trans_list != trans) {
-		LOGP(DTRANS, LOGL_NOTICE, "Kicking other pending transaction\n");
-		destroy_transaction(amps->trans_list);
-	}
+	while (amps->trans_list != trans)
+		kick_transaction(amps->trans_list);
 }
 
