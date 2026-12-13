@@ -1093,6 +1093,88 @@ static void flash_run(double st_on, double st_len, double audit_first, double au
 	sender_head = head_saved;
 }
 
+/*
+ * Only the channel's own SAT confirms the voice channel: a phone of another base station (or the
+ * IQ image of another network's channel) transponds another SAT. Through the DSP of a voice
+ * channel with SCC scc waiting for the confirmation of an origination: the SAT f1 for 1 s, then f2
+ * for 1 s; the transaction's state after each (-1: released).
+ */
+static void sat_run(int scc, double f1, double f2, int *state1, int *state2)
+{
+	const double sat_amp = 2000.0 / 2900.0, noise = 0.05 * 8000.0 / 2900.0;
+	amps_t *d = calloc(1, sizeof(*d));
+	transaction_t *t;
+	sample_t spl[FLASH_BLOCK];
+	uint32_t min1;
+	uint16_t min2;
+	sender_t *head_saved = sender_head;
+	double t0, now, f, phase = 0.0;
+	int i;
+
+	*state1 = *state2 = -1;
+	d->sender.samplerate = FLASH_RATE;
+	d->sender.kanal = "357";
+	d->sender.dispmeas.kanal = d->sender.kanal;
+	d->chan_type = CHAN_TYPE_VC;
+	d->sat = scc;
+	d->si.vmac = 4;
+	init_samplerate(&d->sender.srstate, 8000.0, (double)FLASH_RATE, 3400.0);
+	init_emphasis(&d->estate, FLASH_RATE, CUT_OFF_EMPHASIS_DEFAULT, AMPS_RX_DC_CUT_OFF, CUT_OFF_LOWPASS_DEFAULT);
+	init_emphasis(&d->estate_rx, 8000, CUT_OFF_EMPHASIS_DEFAULT, CUT_OFF_HIGHPASS_DEFAULT, CUT_OFF_LOWPASS_DEFAULT);
+	iir_notch_init(&d->rx_notch_filter, 6000.0, FLASH_RATE, 2, 10.0);
+	iir_highpass_init(&d->rx_hpf, 300.0, FLASH_RATE, 1);
+	iir_highpass_init(&d->rx_voice_hpf, 300.0, 8000, 2);
+	iir_lowpass_init(&d->rx_voice_lpf, 3400.0, 8000, 2);
+	if (dsp_init_sender(d, 0) < 0) {
+		printf("dsp_init_sender failed\n");
+		exit(1);
+	}
+	sender_head = &d->sender;
+	amps_number2min(NUMBER, &min1, &min2);
+	t = create_transaction(d, TRANS_CALL_MO_ASSIGN_CONFIRM, min1, min2, 0, 0, 0, 0, 357);
+	amps_set_dsp_mode(d, DSP_MODE_AUDIO_RX_FRAME_TX, 0);
+
+	t0 = get_time();
+	for (now = 0.0; now < 2.0; now = get_time() - t0) {
+		if (*state1 < 0 && now >= 1.0)
+			*state1 = t->state;
+		f = (now < 1.0) ? f1 : f2;
+		for (i = 0; i < FLASH_BLOCK; i++) {
+			spl[i] = sat_amp * sin(phase) + noise * flash_gauss();
+			phase += 2.0 * M_PI * f / FLASH_RATE;
+		}
+		sample_clock_advance(FLASH_BLOCK, FLASH_RATE);
+		sender_receive(&d->sender, spl, FLASH_BLOCK, NAN);
+		osmo_timers_prepare();
+		osmo_timers_update();
+		if (d->trans_list != t)
+			break;	/* released */
+	}
+	if (d->trans_list == t)
+		*state2 = t->state;
+
+	while (d->trans_list)
+		destroy_transaction(d->trans_list);
+	dsp_cleanup_sender(d);
+	free(d);
+	sender_head = head_saved;
+}
+
+static void test_sat_own_only(void)
+{
+	int s1, s2;
+
+	printf("Only the channel's own SAT confirms the voice channel\n");
+	sat_run(0, 6000.0, 5970.0, &s1, &s2);
+	CHECK(s1 == TRANS_CALL_MO_ASSIGN_CONFIRM, "SCC 0: SAT 6000 Hz (SCC 1) does not confirm");
+	CHECK(s2 == TRANS_CALL, "SCC 0: then 5970 Hz confirms");
+	sat_run(1, 5970.0, 6000.0, &s1, &s2);
+	CHECK(s1 == TRANS_CALL_MO_ASSIGN_CONFIRM, "SCC 1: SAT 5970 Hz (SCC 0) does not confirm");
+	CHECK(s2 == TRANS_CALL, "SCC 1: then 6000 Hz confirms");
+	sat_run(2, 6030.0, 6030.0, &s1, &s2);
+	CHECK(s1 == TRANS_CALL && s2 == TRANS_CALL, "SCC 2: 6030 Hz confirms at once");
+}
+
 /* Audits every 150 ms (as on air 2026-11-30) and a flash at a random time: how many flashes an
  * order kills, how many the base station takes; then one audit at a random time around a flash
  * (normal traffic: an audit every 5 s, the kill probability is that fraction times 1.9 s / 5 s);
@@ -1296,6 +1378,7 @@ int main(void)
 	test_state_names();
 	test_control_fifo();
 	test_sat_before_assignment();
+	test_sat_own_only();
 	test_legs_audio();
 	test_flash_new_call();
 	test_flash_two_calls();

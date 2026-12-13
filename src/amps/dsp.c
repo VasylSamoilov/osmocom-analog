@@ -1235,7 +1235,7 @@ static void sat_decode(amps_t *amps, sample_t *samples, int length)
 	 * upstream. Calling amps_rx_sat() on every block deleted the
 	 * transaction timer every 67 ms: the 1.8 s release timer of the
 	 * signaling tone, the no-answer timeout and others never fired. */
-	if (amps->sat_state != SAT_STATE_NONE)
+	if (amps->sat_detected)
 		amps_rx_sat_level(amps, sat_quality);
 
 	/* Debug signaling tone */
@@ -1295,35 +1295,51 @@ static void sat_decode(amps_t *amps, sample_t *samples, int length)
 
 		if (new_state != old_state) {
 			amps->sat_state = new_state;
+			expected_state = scc_to_sat_state(amps->sat);
 
-			/* Notify upper layer of state changes */
+			/* Only the channel's own SAT is SAT for the call: the SAT is transmitted by the
+			 * base station and transponded by the mobile station (TIA/EIA-553-A, definitions);
+			 * the mobile treats a SAT that does not agree with SCC as no SAT (2.4.1.3, fade
+			 * timing), the base station's side is Reserved (3.4.1.1, 3.4.1.3) and mirrors it.
+			 * A foreign SAT (a neighbour's phone, the IQ image of another network's channel)
+			 * does not confirm an assignment and does not count as SAT present. */
 			if (old_state == SAT_STATE_NONE && new_state != SAT_STATE_NONE) {
 				/* SAT detected */
 				LOGP_CHAN(DDSP, LOGL_DEBUG, "SAT detected: freq=%s level=%.1f dB quality=%.0f%%\n",
 				          sat_state_name(new_state), amps->sat_level_db, sat_quality * 100.0);
-				amps->sat_detected = 1;
 				amps->sat_detect_count = 0;
-				amps_rx_sat(amps, 1, sat_quality);
-
-				/* Check for SAT mismatch (mobile transponds different SCC) */
-				expected_state = scc_to_sat_state(amps->sat);
-				if (new_state != expected_state) {
-					LOGP_CHAN(DDSP, LOGL_NOTICE, "SAT mismatch: expected %s, detected %s - triggering handoff callback\n",
+				if (new_state == expected_state) {
+					amps->sat_detected = 1;
+					amps_rx_sat(amps, 1, sat_quality);
+				} else {
+					LOGP_CHAN(DDSP, LOGL_NOTICE, "SAT mismatch: expected %s, detected %s - not the channel's SAT, ignored\n",
 					          sat_state_name(expected_state), sat_state_name(new_state));
 					amps_rx_sat_mismatch(amps, expected_state, new_state);
 				}
 			} else if (old_state != SAT_STATE_NONE && new_state == SAT_STATE_NONE) {
 				/* SAT lost */
 				LOGP_CHAN(DDSP, LOGL_DEBUG, "SAT lost\n");
-				amps->sat_detected = 0;
 				amps->sat_detect_count = 0;
-				amps_rx_sat(amps, 0, 0.0);
+				if (amps->sat_detected) {
+					amps->sat_detected = 0;
+					amps_rx_sat(amps, 0, 0.0);
+				}
 			} else if (old_state != new_state) {
 				/* SAT frequency changed (handoff candidate) */
 				LOGP_CHAN(DDSP, LOGL_NOTICE, "SAT frequency changed: %s -> %s\n",
 				          sat_state_name(old_state), sat_state_name(new_state));
-				expected_state = scc_to_sat_state(amps->sat);
-				amps_rx_sat_mismatch(amps, expected_state, new_state);
+				if (new_state == expected_state) {
+					/* the own SAT now */
+					amps->sat_detected = 1;
+					amps_rx_sat(amps, 1, sat_quality);
+				} else {
+					if (amps->sat_detected) {
+						/* the own SAT is gone */
+						amps->sat_detected = 0;
+						amps_rx_sat(amps, 0, 0.0);
+					}
+					amps_rx_sat_mismatch(amps, expected_state, new_state);
+				}
 			}
 		}
 	}
