@@ -5809,15 +5809,15 @@ static amps_t *assign_voice_channel(transaction_t *trans)
 	return vc;
 }
 
-transaction_t *amps_tx_frame_focc(amps_t *amps)
+/* one transaction's turn on the FOCC: itself if its message is to go out, NULL for no message this
+ * time (a filler), FOCC_AGAIN when it is gone (the list changed), FOCC_WAIT when it has nothing to
+ * send (it waits for the phone or the network) */
+#define FOCC_AGAIN	((transaction_t *)1)
+#define FOCC_WAIT	((transaction_t *)2)
+
+static transaction_t *focc_turn(amps_t *amps, transaction_t *trans)
 {
-	transaction_t *trans;
 	amps_t *vc;
-	
-again:
-	trans = amps->trans_list;
-	if (!trans)
-		return NULL;
 
 	switch (trans->state) {
 	case TRANS_REGISTER_ACK:
@@ -5826,14 +5826,14 @@ again:
 		return trans;
 	case TRANS_REGISTER_ACK_SEND:
 		destroy_transaction(trans);
-		goto again;
+		return FOCC_AGAIN;
 	case TRANS_CALL_REJECT:
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Rejecting call from mobile station\n");
 		trans_new_state(trans, TRANS_CALL_REJECT_SEND);
 		return trans;
 	case TRANS_CALL_REJECT_SEND:
 		destroy_transaction(trans);
-		goto again;
+		return FOCC_AGAIN;
 	case TRANS_CALL_MO_ASSIGN:
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Assigning channel to call from mobile station\n");
 		/* key up the voice channel (SAT, silence) before the mobile is sent there: it does not mute
@@ -5901,7 +5901,7 @@ again:
 	case TRANS_AUDIT_SEND:
 		/* Frame data copied to amps->tx_focc_*, frame.c handles repeat. */
 		destroy_transaction(trans);
-		goto again;
+		return FOCC_AGAIN;
 	case TRANS_PCI:
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending PCI Query (Order=26, ORDQ=4) on FOCC\n");
 		trans_new_state(trans, TRANS_PCI_SEND);
@@ -5909,7 +5909,7 @@ again:
 	case TRANS_PCI_SEND:
 		/* Same pattern as TRANS_AUDIT_SEND - fire and forget */
 		destroy_transaction(trans);
-		goto again;
+		return FOCC_AGAIN;
 	case TRANS_MWI:
 		/* Message Waiting Indicator on FOCC - send to idle phone
 		 * Per TIA/EIA-553-A 2.6.2.3 (Idle Task, orders on the FOCC), an idle mobile
@@ -5928,7 +5928,7 @@ again:
 		/* MWI sent on FOCC - fire and forget, destroy transaction */
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Message Waiting order sent on FOCC\n");
 		destroy_transaction(trans);
-		goto again;
+		return FOCC_AGAIN;
 	case TRANS_ABB_ALERT:
 		/* Abbreviated Alert (Order 1, ORDQ 1) to an idle phone: 553-A 2.6.2.3 (PDF p.59 [43]), it
 		 * answers with an order confirmation on the RECC; 3.6.2.3 (p.95 [79]) a FOCC order */
@@ -5938,7 +5938,7 @@ again:
 	case TRANS_ABB_ALERT_SEND:
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Abbreviated Alert sent on FOCC\n");
 		destroy_transaction(trans);
-		goto again;
+		return FOCC_AGAIN;
 	case TRANS_DIRECTED_RETRY:
 		/* Directed Retry Order (Order 12) on FOCC
 		 * This is a 4-word message:
@@ -5955,7 +5955,7 @@ again:
 		/* Directed Retry sent - fire and forget, destroy transaction */
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Directed Retry order sent on FOCC\n");
 		destroy_transaction(trans);
-		goto again;
+		return FOCC_AGAIN;
 	case TRANS_REORDER:
 		/* Reorder (Order 4) on FOCC during call setup
 		 * Phone is still listening on FOCC, not yet tuned to voice channel.
@@ -5967,7 +5967,7 @@ again:
 		/* Reorder sent on FOCC - mobile returns to idle automatically */
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Reorder order sent on FOCC - mobile will return to idle\n");
 		destroy_transaction(trans);
-		goto again;
+		return FOCC_AGAIN;
 	case TRANS_INTERCEPT:
 		/* Intercept (Order 9) on FOCC during call setup
 		 * Phone is still listening on FOCC, not yet tuned to voice channel.
@@ -5979,7 +5979,7 @@ again:
 		/* Intercept sent on FOCC - mobile returns to idle automatically */
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Intercept order sent on FOCC - mobile will return to idle\n");
 		destroy_transaction(trans);
-		goto again;
+		return FOCC_AGAIN;
 	case TRANS_PAGE_SEND:
 		LOGP_CHAN(DAMPS, LOGL_DEBUG, "DEBUG: PAGE sent, moving to PAGE_REPLY state, MIN1=%u MIN2=%u\n", 
 			trans->min1, trans->min2);
@@ -6016,8 +6016,44 @@ again:
 		}
 		return NULL;
 	default:
-		return NULL;
+		return FOCC_WAIT;
 	}
+}
+
+/*
+ * The next message on the FOCC. Each slot serves the first transaction that has something to send:
+ * one waiting for the phone (a page waiting 8+4 s for its response) or for the network keeps its
+ * place but does not block the registration acknowledgements, orders and designations behind it.
+ * The transaction whose message went out last has its next step first (its _SEND state).
+ */
+transaction_t *amps_tx_frame_focc(amps_t *amps)
+{
+	transaction_t *trans, *turn;
+
+again:
+	for (trans = amps->trans_list; trans; trans = trans->next)
+		if (trans == amps->focc_sent)
+			break;
+	amps->focc_sent = NULL;
+	if (trans) {
+		turn = focc_turn(amps, trans);
+		if (turn == FOCC_AGAIN)
+			goto again;
+		if (turn != FOCC_WAIT) {
+			amps->focc_sent = turn;
+			return turn;
+		}
+	}
+	for (trans = amps->trans_list; trans; trans = trans->next) {
+		turn = focc_turn(amps, trans);
+		if (turn == FOCC_AGAIN)
+			goto again;
+		if (turn == FOCC_WAIT)
+			continue;
+		amps->focc_sent = turn;
+		return turn;
+	}
+	return NULL;
 }
 
 transaction_t *amps_tx_frame_fvc(amps_t *amps)

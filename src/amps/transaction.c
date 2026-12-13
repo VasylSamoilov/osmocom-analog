@@ -382,8 +382,10 @@ transaction_t *create_transaction(amps_t *amps, enum amps_trans_state state, uin
 /* destroy transaction */
 void destroy_transaction(transaction_t *trans)
 {
+	if (trans->amps && trans->amps->focc_sent == trans)
+		trans->amps->focc_sent = NULL;
 	unlink_transaction(trans);
-	
+
 	const char *number = amps_min2number(trans->min1, trans->min2);
 	LOGP(DTRANS, LOGL_INFO, "Destroying transaction for subscriber '%s'\n", number);
 	LOGP(DTRANS, LOGL_DEBUG, "DEBUG: Destroying transaction state=%d MIN1=%u MIN2=%u on channel %s\n", 

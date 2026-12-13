@@ -873,6 +873,36 @@ static void test_vc_held_from_designation(void)
 	free(vc2);
 }
 
+/* The FOCC is not blocked by a page waiting for its response: a registration acknowledgement behind
+ * it goes out, the page keeps its place */
+static void test_focc_behind_page(void)
+{
+	amps_t *cc = calloc(1, sizeof(*cc));
+	transaction_t *page, *reg;
+	uint32_t min1;
+	uint16_t min2;
+
+	printf("The FOCC is not blocked by a page waiting for its response\n");
+	cc->sender.samplerate = 96000;
+	cc->sender.kanal = "353";
+	display_measurements_init(&cc->sender.dispmeas, 96000, cc->sender.kanal);
+	cc->chan_type = CHAN_TYPE_CC_PC;
+	cc->state = STATE_IDLE;
+	cc->sender.next = &vc->sender;
+	sender_head = &cc->sender;
+	amps_number2min(NUMBER, &min1, &min2);
+	page = create_transaction(cc, TRANS_PAGE_REPLY, min1, min2, 0, 0, 0, 0, 0);
+	amps_number2min("2162170000", &min1, &min2);
+	reg = create_transaction(cc, TRANS_REGISTER_ACK, min1, min2, 0, 0, 0, 0, 0);
+	CHECK(cc->trans_list == page && amps_tx_frame_focc(cc) == reg, "the registration acknowledgement behind the page goes out");
+	CHECK(reg->state == TRANS_REGISTER_ACK_SEND && amps_tx_frame_focc(cc) == NULL && cc->trans_list == page && !page->next,
+		"then it is done, the page waits on");
+	destroy_transaction(page);
+	sender_head = &vc->sender;
+	vc->sender.next = NULL;
+	free(cc);
+}
+
 /* every state has a short name (the status display, the logs): audit, change power, flash with info,
  * PCI were "<invalid transaction state>" */
 static void test_state_names(void)
@@ -1430,6 +1460,7 @@ int main(void)
 	test_sat_before_assignment();
 	test_sat_own_only();
 	test_vc_held_from_designation();
+	test_focc_behind_page();
 	test_legs_audio();
 	test_flash_new_call();
 	test_flash_two_calls();

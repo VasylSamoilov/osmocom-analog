@@ -243,6 +243,7 @@ struct amps {
 	int			fast_st_mode;		/* 0 off, 1 handoff (amps_rx_signaling_tone()), 2 gate (amps_rx_st_gate()), -1 reset */
 
 	transaction_t		*trans_list;		/* list of transactions */
+	transaction_t		*focc_sent;		/* its message went out last on the FOCC (its _SEND state next) */
 
 	/* delay measurement in loopback mode */
 	double			when_received;		/* time stamp of received frame start (start of dotting) */
