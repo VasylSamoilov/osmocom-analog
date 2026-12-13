@@ -1493,6 +1493,9 @@ static void rx_idle(nmt_t *nmt, frame_t *frame)
 			LOGP_CHAN(DNMT, LOGL_DEBUG, "Dropping frame 10c on non-TC channel.\n");
 			break;
 		}
+		/* 10c carries TY2 as 10b (NMT Doc 450-1, 1997, 4.3.3.10) */
+		if (!match_area(nmt, frame))
+			break;
 		{
 			nmt_subscriber_t tsubscr;
 			memset(&tsubscr, 0, sizeof(tsubscr));
