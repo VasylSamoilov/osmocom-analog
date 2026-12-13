@@ -2730,9 +2730,15 @@ static void rx_active(nmt_t *nmt, frame_t *frame)
 {
 	transaction_t *trans = nmt->trans;
 
-	/* restart timer on every reception of frame (except during MFT, where the
-	 * ø-signal alarm is suppressed per 4.4.1.9 -- see nmt_in_mft) */
-	if (nmt->supervisory && !nmt_in_mft(nmt))
+	/* a frame of this call's MS restarts the timer (except during MFT, where the
+	 * ø-signal alarm is suppressed per 4.4.1.9 -- see nmt_in_mft): while the MS sends
+	 * FFSK its supervisory signal loop is closed by the muting device (NMT Doc 450-3
+	 * 5.5.4), the signal is gone. Frames of other
+	 * stations on the channel (an idle frame, a co-channel MS) are not of this call:
+	 * the alarm is the supervisory signal's alone (450-1 4.5). */
+	if (nmt->supervisory && !nmt_in_mft(nmt)
+	 && frame->ms_country == nmt_digits2value(&trans->subscriber.country, 1)
+	 && frame->ms_number == nmt_digits2value(trans->subscriber.number, 6))
 		osmo_timer_schedule(&nmt->timer, SUPERVISORY_TO2);
 	/* in the MFT state the MS sends idle frames and digits: it is there */
 	if (nmt->active_state == ACTIVE_STATE_MFT

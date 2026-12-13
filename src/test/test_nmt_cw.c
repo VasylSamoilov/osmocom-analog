@@ -297,6 +297,33 @@ static void test_caller_gives_up(void)
 	CHECK(!paged_for(1), "the held call's far end hung up meanwhile: no page");
 }
 
+/* the supervisory signal (450-1 4.5) is there; frames of other stations arrive (an idle frame, a
+ * frame of another MS): they do not start the alarm of this call */
+static void test_supervisory_foreign_frames(void)
+{
+	frame_t frame;
+
+	printf("Supervisory alarm: frames of other stations\n");
+	conversation();
+	tc->supervisory = 1;
+	nmt_rx_super(tc, 1, 1.0);
+	ms_frame(NMT_MESSAGE_15, 0, 0);
+	memset(&frame, 0, sizeof(frame));
+	frame.mt = NMT_MESSAGE_13a;
+	frame.channel_no = nmt_encode_channel(450, atoi(tc->sender.kanal), tc->sysinfo.ms_power);
+	frame.ms_country = nmt_digits2value("5", 1);
+	frame.ms_number = nmt_digits2value("654321", 6);
+	frame.line_signal = 0x00000;
+	nmt_receive_frame(tc, encode_frame(450, &frame, 0) + 26, 1.0, 1.0, 1);
+	advance(21.0);
+	CHECK(release_count[1] == 0 && tc->state == STATE_ACTIVE, "the signal stays, frames of others came: the call goes on after 20 s");
+	tc->supervisory = 0;
+	while (get_transaction_list())
+		destroy_transaction(get_transaction_list());
+	tc->trans = NULL;
+	tc->state = STATE_IDLE;
+}
+
 int main(void)
 {
 	loglevel = LOGL_ERROR;
@@ -325,6 +352,7 @@ int main(void)
 	test_r1();
 	test_r0();
 	test_caller_gives_up();
+	test_supervisory_foreign_frames();
 
 	if (failures) {
 		printf("%d check(s) failed\n", failures);
