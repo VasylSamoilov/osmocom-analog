@@ -12,6 +12,7 @@ noinst_PROGRAMS = \
 	test_linesignal \
 	test_sms_escape \
 	test_nmt_charset \
+	test_nmt_area \
 	test_performance \
 	test_hagelbarger \
 	test_v27scrambler \
@@ -214,6 +215,56 @@ test_nmt_charset_SOURCES = test_nmt_charset.c
 
 test_nmt_charset_LDADD = \
 	$(top_builddir)/src/libpagercharset/libpagercharset.a
+
+test_nmt_area_SOURCES = test_nmt_area.c ../nmt/nmt.c ../nmt/countries.c ../nmt/transaction.c ../nmt/dsp.c ../nmt/tx_limiter.c ../nmt/frame.c ../nmt/image.c
+
+test_nmt_area_LDADD = \
+	$(COMMON_LA) \
+	$(top_builddir)/src/nmt/libdmssms.a \
+	$(top_builddir)/src/liboptions/liboptions.a \
+	$(top_builddir)/src/libmobile/libmobile.a \
+	$(top_builddir)/src/libtime/libtime.a \
+	$(top_builddir)/src/libam/libam.a \
+	$(top_builddir)/src/libfft/libfft.a \
+	$(top_builddir)/src/libtones/libtones.a \
+	$(top_builddir)/src/libdisplay/libdisplay.a \
+	$(top_builddir)/src/libcompandor/libcompandor.a \
+	$(top_builddir)/src/libgoertzel/libgoertzel.a \
+	$(top_builddir)/src/libjitter/libjitter.a \
+	$(top_builddir)/src/libhagelbarger/libhagelbarger.a \
+	$(top_builddir)/src/libdtmf/libdtmf.a \
+	$(top_builddir)/src/libsamplerate/libsamplerate.a \
+	$(top_builddir)/src/libemphasis/libemphasis.a \
+	$(top_builddir)/src/libfsk/libfsk.a \
+	$(top_builddir)/src/libfm/libfm.a \
+	$(top_builddir)/src/libfilter/libfilter.a \
+	$(top_builddir)/src/libwave/libwave.a \
+	$(top_builddir)/src/libsample/libsample.a \
+	$(top_builddir)/src/libaaimage/libaaimage.a \
+	$(top_builddir)/src/liblogging/liblogging.a \
+	$(top_builddir)/src/libecho/libecho.a \
+	$(top_builddir)/src/libpagercharset/libpagercharset.a \
+	$(top_builddir)/src/liboptions/liboptions.a \
+	$(LIBOSMOCORE_LIBS) \
+	$(LIBOSMOCC_LIBS) \
+	-lm
+
+if HAVE_ALSA
+test_nmt_area_LDADD += \
+	$(top_builddir)/src/libsound/libsound.a \
+	$(ALSA_LIBS)
+endif
+
+if HAVE_SDR
+test_nmt_area_LDADD += \
+	$(top_builddir)/src/libsdr/libsdr.a \
+	$(top_builddir)/src/libchannels/libchannels.a \
+	$(top_builddir)/src/libam/libam.a \
+	$(top_builddir)/src/libfft/libfft.a \
+	$(UHD_LIBS) \
+	$(SOAPY_LIBS) \
+	$(RPITX_LIBS)
+endif
 
 test_performance_SOURCES = dummy.c test_performance.c
 

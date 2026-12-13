@@ -1094,6 +1094,23 @@ skip_area:
 	return 1;
 }
 
+/* The shortened frame 11b carries only T, and on the calling channel t1t2 = 00 (NMT Doc 450-1,
+ * 1997, 4.3.3.10): only t3t4, the 2 last bits of Y1, tell the area. An MS approved according to
+ * earlier specifications sends 0. */
+static int match_short_area(nmt_t *nmt, frame_t *frame)
+{
+	uint8_t t3t4 = frame->area_info & 0x3;
+
+	if (frame->area_info == 0 || nmt->sysinfo.traffic_area == 0)
+		return 1;
+	if (t3t4 != ((nmt->sysinfo.traffic_area >> 4) & 0x3)) {
+		LOGP_CHAN(DNMT, LOGL_NOTICE, "Received t3t4 (%d) does not match the 2 last bits of the base station's Y1 (%d), ignoring.\n", t3t4, (nmt->sysinfo.traffic_area >> 4) & 0x3);
+		return 0;
+	}
+
+	return 1;
+}
+
 /* check match subscriber number */
 static int match_subscriber(transaction_t *trans, frame_t *frame)
 {
@@ -1397,7 +1414,7 @@ static void rx_idle(nmt_t *nmt, frame_t *frame)
 		/* the answer of a PMS to a page */
 		if (cc_answer(nmt, frame))
 			break;
-		if (!match_area(nmt, frame))
+		if (!match_short_area(nmt, frame))
 			break;
 		/* extract subscriber from the 11b frame */
 		memset(&subscr, 0, sizeof(subscr));
