@@ -145,6 +145,9 @@ for it.
 
 ## 8. Check, and what else can happen
 
+Every answer the network can give, and how to produce each one for tests: `activation-test-states.md`.
+
+
 - `palm-ident.py read`: the new MAN in `'rdio' #3`, the user name in `'inet','UN'`. `spool/accounts.json` on the server
   has the same (MD5 of the password only). The same unit gets the same MAN if it activates again.
 - **Transaction Timed Out** (after 90 s): the answer did not come. Base log: did the request reach the gateway, did the

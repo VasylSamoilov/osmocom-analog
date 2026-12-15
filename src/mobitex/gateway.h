@@ -28,5 +28,6 @@ void mobitex_gw_returned(const uint8_t *mpak, int len, int ts, int posack);
 /* in mobitex.c: queue an HPDATA MPAK to a mobile (base mode); room for one more? */
 void mobitex_hpdata_send(uint32_t sender_man, uint32_t dest_man, const uint8_t *payload, int len);
 int mobitex_hpdata_room(uint32_t dest_man);
+void mobitex_hpdata_return(uint32_t sender_man, uint32_t addressee_man, int ts, const uint8_t *payload, int len);
 
 #endif

@@ -2219,6 +2219,30 @@ void mobitex_hpdata_send(uint32_t sender_man, uint32_t dest_man, const uint8_t *
 	link_mpak_queue(mobitex, dest_man, mpak, n);
 }
 
+/* Return an MPAK to the mobile that sent it, as the network does with one it
+ * could not deliver (MASC/MPAK: the traffic state, bits 7-5 of the flags octet,
+ * says why): sender and addressee as the mobile sent it, sent to the sender. */
+void mobitex_hpdata_return(uint32_t sender_man, uint32_t addressee_man, int ts, const uint8_t *payload, int len)
+{
+	sender_t *sender;
+	mobitex_t *mobitex = NULL;
+	uint8_t mpak[MOBITEX_MAX_BLOCKS * MOBITEX_DATA_BYTES];
+	int n;
+
+	for (sender = sender_head; sender; sender = sender->next) {
+		mobitex = (mobitex_t *)sender;
+		if (mobitex->tx && !mobitex_is_mobile_mode(mobitex))
+			break;
+	}
+	if (!sender || !sender_man || 8 + len > (int)sizeof(mpak) - 6)
+		return;
+	n = mobitex_mpak_build(mpak, sizeof(mpak) - 6, sender_man, addressee_man, (ts & 7) << 5,
+			       (MPAK_CLASS_PSUBCOM << 6) | MPAK_PSUB_HPDATA, payload, len);
+	LOGP(DDSP, LOGL_NOTICE, "HPDATA from MAN=%06X to MAN=%06X returned to its sender, traffic state %d.\n",
+	     sender_man, addressee_man, ts & 7);
+	link_mpak_queue(mobitex, sender_man, mpak, n);
+}
+
 /* Send a text message (PSUBCOM TEXT: time 3 bytes, then the text) to a
  * mobile's MAN. Base mode: a downlink MRM, queued until the mobile ACKs.
  * Mobile mode: queued for an access request. A Palm VII hands only HPDATA

@@ -46,6 +46,9 @@
  *   downlink: 0x40 | addressee MAN (3) | sender MAN (3, the activation MAN) | HPDATA payload
  *             from its time octets
  *   returned: 0xC0 | 0x08 (POSACK) | traffic state (bits 2-0), then as the downlink datagram
+ *   refused:  0x41 | sender MAN (3) | addressee MAN (3, the activation MAN) | traffic state (1) |
+ *             HPDATA payload: the server has the base return the mobile's request to it, as the
+ *             network does with an MPAK it cannot deliver (the traffic state says why)
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -328,6 +331,17 @@ static int gw_read(struct osmo_fd *ofd, unsigned int what)
 	if (n < 8) {
 		if (n >= 0)
 			LOGP(DDSP, LOGL_NOTICE, "Gateway: datagram of %d bytes from the server, too short.\n", (int)n);
+		return 0;
+	}
+	if (buf[0] == 0x41 && n >= 8 + 4) {
+		uint32_t to = (uint32_t)buf[4] << 16 | buf[5] << 8 | buf[6];
+
+		man = (uint32_t)buf[1] << 16 | buf[2] << 8 | buf[3];
+		if (to != gw.act_man) {
+			LOGP(DDSP, LOGL_NOTICE, "Gateway: return of an MPAK to MAN=%06X refused, only the activation MAN's are returned.\n", to);
+			return 0;
+		}
+		mobitex_hpdata_return(man, to, buf[7], buf + 8, (int)n - 8);
 		return 0;
 	}
 	if (buf[0] == 0x40) {

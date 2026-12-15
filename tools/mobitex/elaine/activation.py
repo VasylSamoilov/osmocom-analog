@@ -14,6 +14,7 @@ Two steps:
 
 Accounts: spool/accounts.json, by device identity: MAN, user name, MD5 of the password (what the
 Palm sends with its mail requests). The same device gets the same MAN again.
+Test: spool/grant-test.txt makes the next requests get chosen answers (see _test_entry).
 Env: ELAINE_ACT_KEY (hex, 8 bytes; default: the Palm VIIx's built-in activation key), ELAINE_MAN_FIRST
 (first MAN handed out, default 0x01B001).
 """
@@ -23,12 +24,32 @@ ACT_MAN = 0x000015
 HPID = 0x7F
 REQUEST, REPLY = 2, 3
 
-# grant status (3 bytes) and what the Palm shows for it
-GRANTED = 0
-UNABLE = 4              # "Unable to Activate" (check the entries, try again)
-DUPLICATE_USER = 5      # "Duplicate Username": the Palm suggests three new names and sends again
-NOT_REGISTERED = 6      # "Need To Register" (a pre-activated unit we do not know)
-FAILED = 9              # "Activation Failed"
+# Grant status (3 bytes in the answer) and what Activate shows for it, as seen on the emulated Palm VIIx
+# (docs/mobitex/activation-test-states.md). decide() sends 0, 4, 5 and 6; all can be sent for tests
+# (spool/grant-test.txt). "Actv 20xx": the error number the Palm shows, then "Activation Failed".
+GRANTED = 0             # takes the MAN, moves to it, opens the account page (MAN 0: "Invalid device ID", Actv 2011)
+UNABLE = 4              # "Unable to Activate" (Check Info / Try Again / Cancel)
+DUPLICATE_USER = 5      # "Duplicate Username": three new names, sends again
+NOT_REGISTERED = 6      # "Need To Register", back to the Welcome screen
+INVALID_CORP_ACCOUNT = 7    # "Invalid Corp Acct Number", back to the billing entries
+UNABLE_2 = 8            # "Unable to Activate", as 4
+FAILED = 9              # "cannot be activated because it has the same ID as another handheld" (Actv 2006)
+CARD_REFUSED = 10       # "Credit Card Verification Failure", back to the billing entries
+FAILED_11 = 11          # "The device has never been registered" (Actv 2008)
+NEW_KEY = 41            # a new server key follows, signed with a key we do not have; ours is refused:
+                        # "The security key could not be updated" (Actv 2012)
+FAILED_42 = 42          # "Security Error" (Actv 200A)
+INVALID_PROMOTION = 60  # "Invalid Promotion Name", back to the billing entries
+INVALID_PROMOTION_2 = 61    # as 60
+FAILED_9999 = 9999      # "Developer Alert Error" (Actv 200D)
+# any other value: "Invalid Registration Response" (Actv 201C)
+GRANT_TEXT = {GRANTED: 'granted', UNABLE: 'Unable to Activate', DUPLICATE_USER: 'Duplicate Username',
+              NOT_REGISTERED: 'Need To Register', INVALID_CORP_ACCOUNT: 'Invalid Corp Acct Number',
+              UNABLE_2: 'Unable to Activate', FAILED: 'Activation Failed',
+              CARD_REFUSED: 'Credit Card Verification Failure', FAILED_11: 'Activation Failed',
+              NEW_KEY: 'new security key follows', FAILED_42: 'Activation Failed',
+              INVALID_PROMOTION: 'Invalid Promotion Name', INVALID_PROMOTION_2: 'Invalid Promotion Name',
+              FAILED_9999: 'Activation Failed'}
 
 MAN_FIRST = int(os.environ.get('ELAINE_MAN_FIRST', '0x01B001'), 0)
 # The DES key (ECB) the Palm VIIx (Palm OS 3.5) encrypts the identity block of its activation request with,
@@ -86,6 +107,9 @@ def parse_request(pl, keys):
         import palmsec
         _, plain = palmsec.open_request(keys, sealed)
         r['fields'] = plain.rstrip(b'\0').decode('latin-1').split('^')
+        # the "Pre-activated" path (Activate's Options menu) sends only 4 fields and "1" in the fifth
+        if len(r['fields']) >= 5 and r['fields'][4] == '1':
+            r['preactivated'] = True
     return r
 
 
@@ -103,7 +127,7 @@ def decide(req, spool):
     dev = req['id'].hex()
     mine = acc.get(dev)
     f = req['fields']
-    if f is None or len(f) < 9:
+    if req['preactivated'] or f is None or len(f) < 9:
         # pre-activated: only a unit we already know
         if mine:
             return GRANTED, mine['man'], mine
@@ -130,6 +154,27 @@ def decide(req, spool):
     return GRANTED, man, mine
 
 
+def _test_entry(spool):
+    """Test hook: spool/grant-test.txt, one entry a line, each request takes the first one:
+      N          answer with grant status N (0 with the MAN of the real decision)
+      man0       grant status 0 with MAN 0
+      none       no answer at all (the Palm times out after 90 s)
+      baddev     an answer for another device (the Palm ignores it and times out)
+      return T   the base returns the request to the Palm with traffic state T (2..7), as the network
+                 does with an MPAK it cannot deliver
+    Missing or empty file: the real decision."""
+    f = os.path.join(spool, 'grant-test.txt')
+    try:
+        lines = [l.strip() for l in open(f) if l.strip() and not l.startswith('#')]
+    except FileNotFoundError:
+        return None
+    if not lines:
+        return None
+    with open(f, 'w') as out:
+        out.write(''.join(l + '\n' for l in lines[1:]))
+    return lines[0].split()
+
+
 def handle(data, keys, spool):
     """A gateway datagram 0x40 | sender (3) | addressee (3) | payload. Returns the datagram to send back
     (0x40 | addressee (3) | sender (3) | payload) or None."""
@@ -151,8 +196,29 @@ def handle(data, keys, spool):
         f = req['fields']
         print('  %d fields, user names %s' % (len(f), f[-5:-2]), flush=True)
     status, man, a = decide(req, spool)
-    print('  grant status %d, MAN %06X%s' % (status, man, ', user %s' % a['user'] if a else ''), flush=True)
+    t = _test_entry(spool)
+    if t:
+        print('  TEST from grant-test.txt: %s (instead of grant status %d)' % (' '.join(t), status), flush=True)
+        if t[0] == 'none':
+            return None
+        if t[0] == 'return':
+            ts = int(t[1], 0) if len(t) > 1 else 3
+            return bytes([0x41]) + sender.to_bytes(3, 'big') + dest.to_bytes(3, 'big') + bytes([ts]) + pl
+        if t[0] == 'man0':
+            status, man = GRANTED, 0
+        elif t[0] == 'baddev':
+            req = dict(req, id=bytes(b ^ 0xFF for b in req['id']))
+        else:
+            status = int(t[0], 0)
+            man = man if status == GRANTED else 0
+    print('  grant status %d (%s), MAN %06X%s' % (status, GRANT_TEXT.get(status, 'Activation Failed'), man,
+          ', user %s' % a['user'] if a else ''), flush=True)
     rsp = build_reply(req, status, man)
+    if status == NEW_KEY:
+        # a new server key would follow here, signed with a key we do not have: send a dummy one,
+        # the Palm rejects it (we cannot push keys over the air; HotSync does it: palm-ident.py set-key)
+        rsp += b'Key2' + bytes(60)
+        print('  grant status 41 with a dummy key: the Palm cannot accept it (no signature of ours)', flush=True)
     return bytes([0x40]) + sender.to_bytes(3, 'big') + ACT_MAN.to_bytes(3, 'big') + rsp
 
 
