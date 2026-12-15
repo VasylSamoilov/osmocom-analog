@@ -19,6 +19,7 @@ each) go up as bursts at once (overlapping bursts collide); FAKE_MANS (hex list)
 mobiles that ACK an MRM with the RE bit and an AKT, FAKE_DELAY_MS (50) after the frame.
 Scripted loss: <log dir>/loss.fifo, rules below. Loss injection: DL_DROP, DL_BAD, UL_DROP, UL_BAD
 (probabilities), LOSS_SEED; BASE_ARGS: more options for osmocom's mobitex (e.g. '--mobile-queue 64').
+EMU_DEVICE: the emulated device, PalmVIIx (default) or PalmVII (Palm OS 3.2).
 Logs in $BRIDGE_OUT_DIR/bridge-<time>/ (default: the current directory; base.log, emu.err, bridge.log).
 """
 import os, sys, time, threading, subprocess, queue, re
@@ -373,7 +374,8 @@ def main():
     subprocess.run([os.path.join(PALM, 'emu.sh'), 'xvfb'], check=True)
     env = dict(os.environ, DISPLAY=':79', SDL_AUDIODRIVER='dummy',
                PALM_MAN=os.environ.get('PALM_MAN', '0x01ABCD'), PALM_USER=os.environ.get('PALM_USER', 'palmuser'))
-    emu = subprocess.Popen([os.path.join(PALM, 'cloudpilot-bin'), os.path.join(PALM, image), '-d', 'PalmVIIx']
+    emu = subprocess.Popen([os.path.join(PALM, 'cloudpilot-bin'), os.path.join(PALM, image),
+                            '-d', os.environ.get('EMU_DEVICE', 'PalmVIIx')]
                            + os.environ.get('EMU_ARGS', '').split(),
                            cwd=PALM, env=env, stdin=subprocess.PIPE, stdout=open(os.path.join(out, 'emu.out'), 'w'),
                            stderr=subprocess.PIPE, text=True, errors='replace', bufsize=1)
