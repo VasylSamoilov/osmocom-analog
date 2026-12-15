@@ -16,6 +16,48 @@ The Palm OS documentation says applications "cannot directly use the net library
 connections" and should use INetLib (CTP through the proxy). On the VIIx the Net Library works over the radio all
 the same, as the tests below show.
 
+## Overview: what goes where
+
+**How the Palm sends IP, and what the base does with it** (base with `--gateway` and `--gateway-tun`):
+
+| path | the Palm uses it for | in the MPAK | to Elaine | to the host (TUN) |
+|---|---|---|---|---|
+| C-UDP, short form (flags 0x80) | UDP to any 10.x.y.z | the Palm's source port only; the destination port is left out (taken as 5002) | to the proxy MAN 0x0186A5 (10.1.134.165): all CTP | to another 10.x MAN: rebuilt with destination port 5002, so **generic UDP to 10/8 does not work** |
+| C-UDP, full form (protocol and other fields) | TCP, ICMP, anything not UDP, to 10.x.y.z | the fields that differ from the defaults, then the TCP/ICMP header as it is | ICMP echo to the proxy: **answered by the base** (Diagnostics System Test) | everything else, rebuilt to IPv4 |
+| raw IP (HPDATA HPID 5 to MAN 0x018AA0) | any destination outside 10/8 | the whole IPv4 datagram | UDP to port 5002 (CTP with the proxy set to such an address) | everything else: TCP, UDP, ICMP |
+| activation (HPDATA HPID 0x7F to MAN 0x000015) | Activate; the network's deactivation order | the activation request or answer | always (activation server) | – |
+
+From the host to the Palm: a source in 10/8 goes as C-UDP from the MAN of that address, any other source as raw
+IP from MAN 0x018AA0.
+
+**What Elaine answers** (details in `web-clipping-and-mail.md` and `10-ctp.md`):
+
+| CTP | Elaine | used by |
+|---|---|---|
+| URL request, http | CML pages, forms (GET, POST), 404, requests of several datagrams, Get More | Clipper, web clipping applications |
+| URL request, https | yes, when the Palm has our key (`palm-ident.py set-key`) | Clipper's secure pages |
+| mail | check, send, Get Next / Get Rest, accounts and passwords, delivery between local Palms, error codes | iMessenger |
+| Echo, MsgGen, Discard (2, 3, 4) | yes | test tools (MbxTest's CTP button) |
+| ConvertTo CML (0), CML 8-bit (1) | CML | Clipper |
+| ConvertTo none (3) | the bytes as they are, ContentType, the HTTP header if asked, cut to the client's maximum | INetLib applications (INetLow) |
+| ConvertTo none with LZ77 (2) | Palm's LZ77 format, ContentEncoding `lz77` | INetLib applications with the Lz77 library |
+| request extensions | mail user, password and server flags used; ConvertTo and the HTTP header honoured; network ID, user ID, locale ignored | |
+| response extensions | ContentType, ContentEncoding, UntruncatedSize | INetLib applications |
+| RMP re-transmit request (Palm's design) | never sent: the VIIx does not implement it | – |
+| activation, deactivation | activation server, every grant code, `spool/deactivate.txt` | Activate, the operator |
+
+**Plain sockets in a Palm application** (Net Library over the radio):
+
+| socket | works | what the application must do |
+|---|---|---|
+| TCP | yes, to any address | keep a socket open while the link should stay up, or the last ACK and FIN wait for the next use of the radio |
+| UDP | yes, to an address **outside 10/8** (e.g. 172.31.255.254) | bind a local port (unbound it sends from port 0); not to 10.x.y.z (the port is lost) |
+| ICMP (ping) | yes | raw INET socket with protocol IPRAW, **bound to the handheld's own address**, IP header built by the application |
+| the radio | the Palm sends INACTIVE about a second after its last socket closes | hold a socket open for as long as the link should stay up |
+
+In short: 10.1.134.165 port 5002 is the proxy (CTP only); other 10.x.y.z addresses are fine for TCP and ICMP
+but not UDP; anything outside 10/8 carries full IP.
+
 ## Setting up
 
 The base passes the Palm's IP to a TUN device of the host, and what the host routes back to 10/8 through it
