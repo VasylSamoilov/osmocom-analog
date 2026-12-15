@@ -34,6 +34,7 @@
 
 static UInt16 netRef;
 static Boolean netOpen;
+static UInt16 openedCfg;		/* opened by name: 1 .CTPWireless, 2 .DefWireless; 0 the default */
 static NetSocketRef holdSock = -1;
 static UInt32 myIP;
 static Char out[2048];
@@ -187,7 +188,29 @@ static Boolean NetUp(void)
 		return false;
 	}
 	Say("opening the network...");
-	err = NetLibOpen(netRef, &ifErr);
+	/* the wireless configuration by name, as the Palm's own Diagnostics opens it (".CTPWireless");
+	 * on a Palm VII (OS 3.2) the default configuration has no interface (NetLibOpen:
+	 * netErrNoInterfaces) */
+	{
+		static const Char *names[] = { ".CTPWireless", netCfgNameDefWireless };
+		NetConfigNameType cfg;
+		UInt16 idx, k;
+		Char line[64];
+
+		err = 1;
+		for (k = 0; k < 2 && err && err != netErrAlreadyOpen; k++) {
+			StrCopy(cfg.name, names[k]);
+			err = NetLibConfigIndexFromName(netRef, &cfg, &idx);
+			if (!err)
+				err = NetLibOpenConfig(netRef, idx, 0, &ifErr);
+			StrPrintF(line, "open %s: 0x%x", names[k], err);
+			Say(line);
+			if (!err || err == netErrAlreadyOpen)
+				openedCfg = k + 1;
+		}
+		if (err && err != netErrAlreadyOpen)
+			err = NetLibOpen(netRef, &ifErr);
+	}
 	if (err == netErrAlreadyOpen)
 		err = 0;
 	if (err || ifErr) {
@@ -259,6 +282,28 @@ static void TestInfo(void)
 	StrPrintF(line, "my IP %s, MAN %lu (0x%lx)", ip, myIP & 0xFFFFFFUL, myIP & 0xFFFFFFUL);
 	Say(line);
 	Say("proxy " PROXY " port 5002");
+	Say(openedCfg == 1 ? "net opened: .CTPWireless" : openedCfg == 2 ? "net opened: .DefWireless" : "net opened: the default");
+	{
+		/* the configurations, and what the alias .Default stands for */
+		NetConfigNameType names[12], q;
+		UInt16 n = 12, i, idx, to;
+		Boolean another = false;
+		Err e;
+
+		MemSet(names, sizeof(names), 0);
+		if (!NetLibConfigList(netRef, names, &n)) {
+			for (i = 0; i < n; i++) {
+				StrPrintF(line, "config %u: %s", i, names[i].name);
+				Say(line);
+			}
+			StrCopy(q.name, netCfgNameDefault);
+			if (!NetLibConfigIndexFromName(netRef, &q, &idx)) {
+				e = NetLibConfigAliasGet(netRef, idx, &to, &another);
+				StrPrintF(line, ".Default = %u -> %u%s (0x%x)", idx, to, another ? ", alias" : "", e);
+				Say(line);
+			}
+		}
+	}
 	v = IfSetting(netIFSettingRadioState, false);
 	StrPrintF(line, "radio: %s", (v >= 0 && v <= 3) ? states[v] : "-");
 	Say(line);

@@ -128,6 +128,9 @@ Things to know:
 
 - **UDP to a 10.x.y.z host does not work**: the Palm sends UDP to any 10/8 address in the proxy's short form,
   without the destination port. Use 172.31.255.254 (or any address outside 10/8). TCP and Ping work to both.
+- **The network is opened by name** (`.CTPWireless`, the configuration the Palm's Diagnostics opens): on a
+  fresh Palm VII (OS 3.2) the default configuration points to nothing and `NetLibOpen` fails with 0x120C. Info
+  shows which configuration was opened, all configurations, and what `.Default` stands for.
 - **Ping needs the socket bound** to the handheld's own address; unbound, NetLib takes the packet and sends
   nothing.
 - **Info** shows what the VIIx's radio stack reports; on the emulator the signal stays at its floor and battery
