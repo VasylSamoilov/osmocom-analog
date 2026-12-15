@@ -28,6 +28,7 @@
 #include <pthread.h>
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <sys/ioctl.h>
 #include <time.h>
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
@@ -152,6 +153,7 @@ struct wave_play_priv {
 	uint64_t	tremain;	/* bytes of the data left */
 	uint64_t	tframes;	/* frames put in the ring */
 	int		pend;		/* bytes after writep, not a whole frame yet */
+	int		tstream;	/* the file being read is a pipe (FIFO, socket, terminal): read what it has */
 };
 
 static void sync_left(wave_play_t *play);
@@ -996,7 +998,10 @@ static void *playback_child(void *arg)
 		}
 		seg = &priv->seg[priv->tseg % WAVE_SEGMENTS];
 		if (!priv->tstarted) {
+			struct stat st;
+
 			priv->tstarted = 1;
+			priv->tstream = (fstat(fileno(seg->fp), &st) == 0 && (S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode) || S_ISCHR(st.st_mode)));
 			priv->tremain = (seg->fmt.frames == WAVE_FRAMES_UNKNOWN) ? WAVE_FRAMES_UNKNOWN : seg->fmt.frames * seg->fmt.frame;
 			priv->tframes = 0;
 			priv->pend = 0;
@@ -1025,6 +1030,17 @@ static void *playback_child(void *arg)
 			to_read = space;
 		if (priv->tremain != WAVE_FRAMES_UNKNOWN && (uint64_t)to_read > priv->tremain)
 			to_read = priv->tremain;
+		/* a pipe: what it holds now, at least 1 ms of frames (a wait for those only). fread()
+		 * returns only when it has all it was asked for: asked for the whole free ring, it held
+		 * the stream back until that much (up to the ring's seconds) had come through the pipe. */
+		if (priv->tstream) {
+			int avail = 0, least = seg->fmt.frame * (seg->fmt.samplerate / 1000 > 0 ? seg->fmt.samplerate / 1000 : 1);
+
+			if (ioctl(fileno(seg->fp), FIONREAD, &avail) < 0 || avail < least)
+				avail = least;
+			if (to_read > avail)
+				to_read = avail;
+		}
 		errno = 0;
 		len = (to_read) ? fread(play->buffer + pos, 1, to_read, seg->fp) : 0;
 		/* a pipe interrupted by a signal: not its end */
