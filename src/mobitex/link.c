@@ -448,7 +448,9 @@ int link_mpak_room(mobitex_t *mobitex, uint32_t man)
 }
 
 /* Queue a downlink MPAK (header + payload) to a mobile. */
-/* The network's time stamp (MASC/MPAK "Time"): minutes since 1984-12-31 00:00
+/* The network's time stamp (MASC/MPAK "Time"): minutes since 1985-01-01 00:00 (MASC: "since
+ * 12.31.1984 at 12:00 midnight"; its own date formula gives minute 0 = 1985-01-01; RIM's Radio
+ * API: "minutes since January 1, 1985")
  * local time, 3 bytes, inserted when the packet enters the network; senders
  * leave it 0. */
 static uint32_t mobitex_minute(void)
@@ -456,7 +458,7 @@ static uint32_t mobitex_minute(void)
 	time_t now = time(NULL);
 	struct tm lt;
 	time_t base;
-	struct tm b = { .tm_year = 84, .tm_mon = 11, .tm_mday = 31, .tm_isdst = -1 };
+	struct tm b = { .tm_year = 85, .tm_mon = 0, .tm_mday = 1, .tm_isdst = -1 };
 
 	localtime_r(&now, &lt);
 	base = mktime(&b);

@@ -1,0 +1,74 @@
+# Mobitex: to do
+
+Open work for the base (`src/mobitex/`), Elaine and the tools, in the order it should be done. The state of the
+standard against the base is in `15-standard-conformance.md` / `16-gaps.md`; what works now is summarised in
+`ip-routing.md` (overview) and `web-clipping-and-mail.md`.
+
+## 1. Other Mobitex terminals (parked 2026-12-15)
+
+Goal: the base serves standard Mobitex devices, not only the Palm VII/VIIx: Ericsson / Sony Ericsson radio
+modems (Mobidem, M2190, M3000, M3090, driven over MASC from a PC), RIM BlackBerry 950/957 and RIM 802D/902M
+modems, host applications over a standard host interface, and anything that follows the MIS.
+
+On-air use of any of them waits for the base to decode real uplink bursts (section 4). Until then every step is
+tested with the emulated Palm wherever its firmware handles the frame (an independent implementation) and with
+synthetic terminals otherwise; results from synthetic terminals only prove consistency with our own reading of
+the standard and are marked so in the docs.
+
+Build order:
+
+1. **Subscriber table** (one file, like Elaine's `accounts.json`): MAN, ESN, kind (radio or host), groups,
+   personal subscriptions with password, mailbox on/off. Replaces "LOGINREQ is always granted" and "only group 7".
+   Refuse MANs that collide with the gateway MANs (0x0186A5, 0x018AA0, 0x000015) and the temporary MANs
+   0x20–0x2F. Decide what "subscriber" means for the C-UDP → TUN rule (today: "no such mobile here").
+2. **Guards before anything that can send them**: DIE (a real Palm VII with no recent data clears its own MAN
+   in flash), an empty AREALIST, an ILLEGAL return (the Palm offers deactivation). Each only with an explicit
+   per-MAN opt-in.
+3. **What MASC specifies** (MASC guide, MIS): groups and GROUPLIST with delivery to every member; personal
+   subscriptions (PSUB): LOGINREQ with number and password, LOGINGRA / refusal, last login wins (the previous
+   terminal gets a logout order), at most 6–7 per terminal (an operator's customer documents, Mobile Tracking
+   Systems, disagree: 6 or 7); SENDLIST fan-out; UNKNOWN_F; POSACK between mobiles; MAILBOX_F on LIVE and GROUPLIST; the
+   probes TIME, INFOREQ, ESNREQ (ESN allow-list), ROAMORD, AREALIST from the message FIFO.
+4. **Host interface**: a fixed terminal is a subscriber whose link is TCP: fixed-terminal MASC (MIS L20148–20366,
+   MASC L500–810, L1179–1465), on the same queues and return path as radio subscribers, so traffic states,
+   mailbox and POSACK behave the same. Tests: MbxTest UDP to 10.<host MAN> (Palm → host); a TEXT MPAK from the
+   host to the Palm.
+5. **Network presets** from the operators' modem configurations (mobitex.com archive, its `config` downloads): frame
+   sync, channel plan, duplex spacing, e.g. Cingular US B433 (3601–3990, 39 MHz), Rogers C4D7, Transcomm UK A2F7
+   (two sub-bands), Mowic 3B48. A real Ericsson or RIM unit only looks at its configured network.
+6. **R14N terminals (RIM, M3000)**: REVISION INFO ≥ 1 with SBF_ACK, LOWPOWER and SKIPNUM. Off by default. Do
+   not build SBF_ACK from the inferred layout (`14-sbf-ack-and-voice.md`): wait for the CML CMX909B datasheet
+   (R14N Short Block Frame Acknowledgement) and read the M3000 integrator's manual and the BlackBerry Radio API
+   (found in the mobitex.com archive and in RIM's BlackBerry SDK 2.5) first. Cheap evidence: run the emulated
+   VIIx with REVISION INFO 1 and see what it transmits; check that the bridge forwards short frames.
+
+Test harness: first check whether osmocom's mobile mode can do a whole ABD → ATD → MRM → ACK exchange against
+the base through the bridge; if not, grow the bridge's synthetic mobiles (`FAKE_MANS`) into a scripted terminal
+(registration, TEXT/DATA/STATUS/HPDATA both ways, login, groups). After each step re-run the Palm checks: web,
+mail, activation, MbxTest **All**.
+
+## 2. Smaller items for the base and Elaine
+
+- NAT for the Palms' IP through `mbx0` to the Internet: a documented `iptables` line and a helper script (off by
+  default).
+- Elaine: log the request extensions it ignores (network ID, user ID, locale); a wireline path (CTP over TCP to
+  port 5002, as POSE and a Palm on a serial cable use it; the network and user ID extensions exist for it).
+- MbxTest: mail through iMessenger's mail API (`INetMgrMail.h`, Palm OS 3.0 SDK) with a changing message that is
+  checked when it comes back.
+- BKD (channel change) and TST (silence order): known from the Palm's code, never seen to act. Two BKDs injected
+  into an idle emulated VIIx (`dl_inject.fifo`) changed nothing visible; find out in which state the Palm acts on
+  them (probably during an access) before the base sends them. Needs a second channel to be of use.
+- Control flags bits 2 and 3 of the frame head: no source gives their meaning.
+
+## 3. Palm side
+
+- Palm VII (Palm OS 3.2): the emulator, the C-UDP path, Activate 3.2, our key on 3.2; run every test on it.
+- Over-the-air key updates signed by us need a change to the Palm's ROM (later; HotSync with
+  `palm-ident.py set-key` until then).
+
+## 4. Real hardware (B210, a real Palm VII)
+
+- The base does not yet decode a real Palm's uplink (offline decoding works).
+- Grant → MRM → ACK timing, base/area 1/1, the battery-saving sweep with the default timing: never run on air.
+- `palm-ident.py` never run against a real unit.
+- Info's radio values (signal, base, battery, network load) seen only on the emulator.

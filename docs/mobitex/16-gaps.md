@@ -1,5 +1,7 @@
 # 16 — Gaps: what the base does not do yet, and what can be done
 
+The plan for what comes next is in `TODO.md`.
+
 Summary of the conformance table in `15-standard-conformance.md` (2026-12-15): what the standard (MIS, MASC) specifies against what osmocom's base does. Details, sources and code references are in 15.
 
 ## Counts (15, sections 1–9)
@@ -24,8 +26,8 @@ Many "Implemented" rows on the radio and link layers are [inf]: MIS Open leaves 
 
 ## Gaps
 
-- **No switching between subscribers:** an uplink MPAK addressed to anything but the two gateway MANs is ACKed, logged and dropped. It is never delivered and never returned to its sender.
-- **No network time stamp** on MPAKs.
+- ~~No switching between subscribers~~: done (an MPAK to another subscriber is switched to it, else returned with NO_TRANSFER).
+- ~~No network time stamp~~: done (minutes since 1985-01-01, on downlink PSUBCOM MPAKs).
 - **No ESN check:** DIE, TIME, AREALIST, ESNREQ, INFOREQ and ROAMORD are never sent.
 - **LOGINREQ is always granted.**
 - **Only group 7** (All Terminals) exists.
