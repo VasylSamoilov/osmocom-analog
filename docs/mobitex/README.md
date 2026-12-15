@@ -25,5 +25,6 @@ seq, repetitions, mailbox, AKT, inactivation, SVP5 poll, uplink timeline, REB/RE
 | `16-gaps.md` | the gap list: what the base does not do yet, what can be implemented next and on what evidence (summary of 15) |
 | `real-palm-run-2026-12-15.md` | B210 base and a real Palm VII: its bursts |
 | `real-palm-dlp-tools.md` | pilot-link build and identity tools for a real Palm |
+| `activation-workflow.md` | **Activating a Palm VIIx on our network, step by step** (key over HotSync with `palm-ident.py`, the network, every Activate screen, troubleshooting, emulator rehearsal) |
 
 Tools: `tools/mobitex/` (its README lists them).

@@ -1,0 +1,175 @@
+# Activating a Palm VIIx on an osmocom Mobitex network
+
+Step by step: from a Palm VIIx that has never been activated (or was activated on Palm.Net) to a unit with a MAN and a
+user name from **our** network, using the Palm's own **Activate** application over the air.
+Tested end to end on the emulated Palm VIIx (Palm OS 3.5, unmodified ROM); every screenshot below is from that run.
+The Palm VII (Palm OS 3.2) is not covered yet.
+
+## 1. How it works, in short
+
+Activate does two things over the air:
+
+1. **The MAN request.** The Palm, still without a MAN of its own, takes a temporary MAN (0x20..0x2F) and sends a request
+   to MAN 0x000015. It carries the device identity and the registration data: contact, billing, three user names and a
+   password. The answer grants a MAN (or gives a reason why not: user names taken, ...).
+2. **The account page.** On its new MAN the Palm opens `https://myaccount.palm.net/cgi-bin/activation.cgi?man=...&pw=...`
+   through the Palm.Net proxy address. Our page's **Finish** link hands the user name back to Activate, which stores it:
+   the unit is activated.
+
+Both parts are encrypted to the **server key** the Palm holds (`'SECU','PK'`). Out of the box that is Palm.Net's key,
+which nobody can use any more. So our own key has to go onto the Palm **before** Activate runs: that is the HotSync step.
+(It is a public key, not a certificate: the Palm takes it as it is, there is no signature.)
+
+```
+ Palm VIIx ──radio──> osmocom mobitex base ──UDP──> Elaine (proxy) + activation.py
+   'SECU','PK' = our key       --gateway 127.0.0.1:4061      ELAINE_KEYS = our key (private part)
+                               --gateway-act-man 0x15        ELAINE_ACT_KEY = the Palm's activation key
+```
+
+## 2. The tools
+
+| tool | where | what it does |
+|---|---|---|
+| `mobitex` | `src/mobitex/` | the base station. `--gateway HOST:PORT` passes the Palm's IP traffic and the activation MAN's traffic (`--gateway-act-man`, default 0x15) to the server. |
+| `elaine.py` | `tools/mobitex/elaine/` | the Palm.Net proxy ("Elaine"): web clipping, mail, https. |
+| `activation.py` | `tools/mobitex/elaine/` | the activation server inside Elaine: grants MANs and user names, keeps the accounts (`spool/accounts.json`), serves the activation page. |
+| `palmsec.py` | `tools/mobitex/elaine/` | makes our key pair (`genkey`), prints the Palm's part (`pub`). |
+| `palm-ident.py` | `tools/mobitex/palm-dlp/` | **talks to the Palm over HotSync** (see below): reads the identity, battery and key, installs or removes our key. |
+| `palm-ident.c` | `tools/mobitex/palm-dlp/` | the same in C, on top of pilot-link. |
+| `pilot-xfer` | pilot-link | backup of the Palm's databases. |
+| `mbxbridge.py`, the emulator patch | `tools/mobitex/bridge/`, `tools/mobitex/emu/` | the whole run without radio, on an emulated Palm VIIx (section 9). |
+
+### palm-ident.py
+
+A HotSync client in plain Python (standard library only; no pilot-link, nothing installed on the Palm). It speaks the
+HotSync serial protocol (SLP framing, PADP, CMP, DLP) itself and uses DLP RPC to run the Palm's own system calls
+(`HwrNVPrefGet`, `HwrNVPrefSet`, `HwrGetROMToken`, `HwrBattery`, `MemMove`; trap numbers from the Palm OS SDK). The Palm
+keeps its radio identity, proxy address, user name and server key in non-volatile preferences, which these calls read
+and write.
+
+```
+palm-ident.py [-p /dev/ttyUSB0] [-b 57600] [-d] COMMAND
+  info                everything: ROM version, HotSync user, ROM tokens (snum, mbtx), identity, key, batteries
+  read                radio identity ('rdio' #3: MAN, network id), 'inet' IP / UN / it
+  read-key            the server key 'SECU' 'PK'
+  set-key HEX|FILE    install our key (Key2 record as hex, or the palmsec.py key file); clears the key cache
+  del-key             remove it: back to the built-in Palm.Net key; clears the key cache
+  set-man MAN [USER]  write a MAN directly, without Activate (test shortcut)
+  deactivate          MAN 0 and no user name: the unit counts as not activated again
+  battery             transmitter (NiCd) and AAA voltages
+```
+Every command waits for the HotSync button and ends the session itself. `-d` prints every packet.
+Tested against a simulated Palm (all commands), not yet against a real unit.
+
+## 3. What you need
+
+- Palm VIIx, charged AAA cells, transmitter battery charged (Diagnostics → Details → Transmitter Charge).
+- HotSync cradle or cable (RS-232) + USB-serial adapter → `/dev/ttyUSB0` (user in `dialout`).
+- The base: USRP B210 (`tools/mobitex/sdr/base-run.sh`) and a licence for the band. Transmit only with the operator's OK.
+- `python3`, pycryptodome (`palmsec.py`, `activation.py`).
+- The Palm's fixed 8-byte activation key (hex) for `ELAINE_ACT_KEY`. It is not in the repository.
+
+## 4. Make our key (once)
+
+```
+python3 tools/mobitex/elaine/palmsec.py genkey ~/osmocom-key.json      # private: mode 600, never in the repo
+python3 tools/mobitex/elaine/palmsec.py pub ~/osmocom-key.json         # the Palm's part: 54-byte Key2 record (hex)
+```
+
+## 5. HotSync: back up, look, install the key
+
+1. **Back up** the Palm first: `pilot-xfer -p /dev/ttyUSB0 -b palm-backup/` (press HotSync).
+2. **Look at it**: `python3 tools/mobitex/palm-dlp/palm-ident.py -p /dev/ttyUSB0 info`
+   - `MAN 0x0000xx: temporary MAN: not activated` → ready for Activate.
+   - an activated MAN (≥ 0x30) and a user name → it was activated before (on Palm.Net or here). To run Activate again:
+     `palm-ident.py deactivate`, then soft-reset.
+   - Note the transmitter voltage: if Diagnostics says the charge is low, let it charge first.
+3. **Install our key**: `python3 tools/mobitex/palm-dlp/palm-ident.py -p /dev/ttyUSB0 set-key ~/osmocom-key.json`
+   It writes `'SECU','PK'` and deletes "Local Security Database", the RAM database where the Palm keeps the key it used
+   last (otherwise it would go on with the old one). Check: `palm-ident.py read-key` shows `Key2 record, key version 100`.
+4. Leave the proxy address at the default 10.1.134.165 (`'inet','IP'`; Prefs → Wireless → Proxy → Default): our
+   network answers on it.
+
+Undo at any time: `palm-ident.py del-key` (Palm.Net's key again).
+
+## 6. Start the network
+
+```
+cd tools/mobitex/elaine
+ELAINE_KEYS=~/osmocom-key.json ELAINE_ACT_KEY=<hex> python3 elaine.py          # listens on 127.0.0.1:4061
+tools/mobitex/sdr/base-run.sh --gateway 127.0.0.1:4061                          # the base on air (B210)
+```
+`ELAINE_MAN_FIRST` (default 0x01B001) is the first MAN handed out. Elaine logs every request: device, user names,
+grant, the activation page.
+
+**State of the radio path (2026-12-15):** the over-the-air activation has been run on the emulator only. In the last
+run with the real Palm VII the base did not yet decode the Palm's uplink bursts, so check that first (the Palm's
+"Activation request" must show up in the base log as `HPDATA ... to MAN=000015`).
+
+## 7. Activate, screen by screen
+
+Raise the antenna, then Launcher → **Activate**. Contact and billing entries are not checked by our server: any values
+will do (the card number must look like one, e.g. 4111 1111 1111 1111).
+
+| | |
+|---|---|
+| ![](activation/01-launcher.png) Launcher → Activate. | ![](activation/02-diag-before.png) Before: Diagnostics → Details says *Service Activated No*, MAN = the temporary one. |
+| ![](activation/10-welcome.png) Welcome: **Activate**. | ![](activation/11-security.png) Security note: **Next**. |
+| ![](activation/12-billing-intro.png) Billing intro: **Next**. | ![](activation/13-terms.png) Terms of Service: **I accept**. |
+| ![](activation/15-name.png) 1 of 6: name. | ![](activation/17-address.png) 2 of 6: address. |
+| ![](activation/19-contact.png) 3 of 6: phone, e-mail. | ![](activation/20-service-intro.png) Service & billing intro: **Next**. |
+| ![](activation/23-billing.png) 4 of 6: service, card, expiry. | ![](activation/24-username-intro.png) User name intro: **Next**. |
+| ![](activation/25-username-empty.png) 5 of 6: three suggested user names (type over them)... | ![](activation/26-username.png) ...and a password (at least 4 characters). |
+| ![](activation/27-confirm.png) 6 of 6: confirm, **Next** sends. | ![](activation/28-sending.png) The request goes out (antenna up). |
+
+### If the user names are taken
+
+The server answers "user names taken"; Activate asks for three new ones and sends again by itself.
+
+| | |
+|---|---|
+| ![](activation/29-after-send.png) *Duplicate Username*: **OK**. | ![](activation/30-new-names.png) Three new suggestions, change them if you like: **OK**. |
+| ![](activation/31-after-ok.png) Confirm again: **Next**. | ![](activation/33-progress.png) Sent again. |
+
+### The MAN, the page, Finish
+
+| | |
+|---|---|
+| ![](activation/34-page.png) The MAN is granted; the Palm moves to it and shows our activation page: tap **Finish**. | ![](activation/36-diag-after.png) After: *Service Activated Yes*, the new MAN. |
+| ![](activation/38-web-page.png) Web clipping works on the new MAN (Elaine's test index). | |
+
+**Finish** stores the user name on the Palm and closes Activate. If Activate is left before that, it shows
+*Complete Registration* next time: tapping it opens the page again; if the password is no longer known, the page asks
+for it.
+
+## 8. Check, and what else can happen
+
+- `palm-ident.py read`: the new MAN in `'rdio' #3`, the user name in `'inet','UN'`. `spool/accounts.json` on the server
+  has the same (MD5 of the password only). The same unit gets the same MAN if it activates again.
+- **Transaction Timed Out** (after 90 s): the answer did not come. Base log: did the request reach the gateway, did the
+  answer go out and get acknowledged? *Activate* on that screen tries again with the next temporary MAN.
+- **Activation Failed / Unable to Activate**: the server refused (see Elaine's log: `grant status`). "Need To Register"
+  comes for a pre-activated unit the server does not know.
+- **No answer although the request arrived** (Elaine logs `not answered: ...`, the Palm then times out): the Palm
+  encrypts to another key (step 5.3 not done, or Elaine started without `ELAINE_KEYS` or `ELAINE_ACT_KEY`).
+- Wrong key in the Palm after a key change: delete "Local Security Database" (`set-key` does it).
+- Back to Palm.Net state: `palm-ident.py del-key`, `palm-ident.py deactivate`, or restore the backup.
+
+## 9. Rehearse it on the emulator (no radio)
+
+The emulated Palm VIIx (`tools/mobitex/emu/`, CloudPilot with our patch) keeps its NV preferences in a file and gets the
+key from `PALM_SECU_PK`, so no HotSync is needed:
+
+```
+cd tools/mobitex
+ELAINE_KEYS=~/osmocom-key.json ELAINE_ACT_KEY=<hex> python3 elaine/elaine.py &
+PALM_SECU_PK=$(python3 elaine/palmsec.py pub ~/osmocom-key.json) PALM_MAN=0x20 PALM_USER= \
+PALM_NVPREFS=/tmp/nv.txt PALM_DIR=<palm dir> EMU_CMDS=reset-hard python3 bridge/mbxbridge.py 1800 <image copy>
+```
+- `reset-hard` gives a factory-fresh unit (as a new Palm): confirm "Erase all data?" with the rocker up (Ctrl+Shift+Up
+  in the emulator window), then the Setup screens (pen calibration), then Activate as in section 7.
+- Screen: `emu/emu.sh shot FILE.png`, `emu/emu.sh tap X Y` (Xvfb :79; Palm screen x 160..640, y 120..600, scale 3);
+  `xdotool type` types into the field that has the focus.
+- Afterwards `/tmp/nv.txt` holds the new identity, `'inet','UN'` and the server index.
+- Use a fresh unit (`reset-hard`) for activation runs: an emulator image saved with another MAN keeps that MAN's IP
+  address in its network settings, and the answers to the new MAN are then dropped without a word.

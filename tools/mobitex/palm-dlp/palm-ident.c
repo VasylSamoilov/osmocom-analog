@@ -3,6 +3,9 @@
  *
  *   palm-ident -p /dev/ttyUSB0 read
  *   palm-ident -p /dev/ttyUSB0 set-man 0x0186A5 [username]
+ *   palm-ident -p /dev/ttyUSB0 read-key
+ *   palm-ident -p /dev/ttyUSB0 set-key HEX     (the Key2 record of palmsec.py pub, 54 bytes)
+ *   palm-ident -p /dev/ttyUSB0 del-key         (back to the Palm's built-in Palm.Net key)
  *
  * Uses DLP RPC to call the Palm's own system calls (Palm OS < 5 only):
  *   HwrNVPrefGet 0xA35F (UInt32 creator, UInt16 id, void* buf, UInt16* sizeP)
@@ -11,7 +14,11 @@
  * Records:
  *   'rdio' #3 (18 B): +0 0x20, +4 0x2F, +8 MAN, +C 0x18AA0, +10 network ID (0xB433)
  *   'inet' 'IP' (4 B): 0x0A000000 | MAN        'inet' 'UN' (<=0x41 B): Palm.Net username
+ *   'SECU' 'PK' (54 B): the https / activation server key, a Key2 record (palmsec.py)
  * The Palm only re-reads 'rdio' #3 when its radio stack starts: soft-reset after set-man.
+ * The Security Library keeps the key it last used in the RAM database "Local Security
+ * Database" and prefers it to 'SECU' 'PK': set-key and del-key delete that database
+ * (it is made again, with the new key, at the next secure request).
  *
  * Build (after pilot-link is built into ../pl):
  *   gcc -o palm-ident palm-ident.c -I pl/include -L pl/lib -lpisock -Wl,-rpath,$PWD/pl/lib
@@ -148,6 +155,74 @@ static int do_set_man(int sd, unsigned long man, const char *user)
 	return 0;
 }
 
+static int unhex(const char *h, unsigned char *out, int cap)
+{
+	int n = 0;
+
+	while (h[0] && h[1] && n < cap) {
+		char b[3] = {h[0], h[1], 0};
+		char *end;
+
+		out[n++] = (unsigned char)strtoul(b, &end, 16);
+		if (*end)
+			return -1;
+		h += 2;
+	}
+	return *h ? -1 : n;
+}
+
+static void drop_key_cache(int sd)
+{
+	if (dlp_DeleteDB(sd, 0, "Local Security Database") < 0)
+		printf("  \"Local Security Database\": not there (nothing cached)\n");
+	else
+		printf("  \"Local Security Database\" deleted\n");
+}
+
+static int do_read_key(int sd)
+{
+	unsigned char buf[64];
+	int n;
+
+	printf("Server key 'SECU' 'PK':\n");
+	n = nvpref_get(sd, FOURCC('S', 'E', 'C', 'U'), 0x504B, buf, sizeof(buf));
+	if (n <= 0) {
+		printf("  none: the Palm uses its built-in Palm.Net key\n");
+		return 0;
+	}
+	hexdump("raw", buf, n);
+	if (n >= 8 && !memcmp(buf, "Key2", 4))
+		printf("  Key2 record, key version %d\n", (buf[6] << 8) | buf[7]);
+	return 0;
+}
+
+static int do_set_key(int sd, const char *hex)
+{
+	unsigned char rec[64];
+	int n = unhex(hex, rec, sizeof(rec));
+
+	if (n != 54 || memcmp(rec, "Key2", 4)) {
+		fprintf(stderr, "the key must be the 54-byte Key2 record (hex) that palmsec.py pub prints\n");
+		return -1;
+	}
+	printf("writing 'SECU' 'PK', key version %d\n", (rec[6] << 8) | rec[7]);
+	if (nvpref_set(sd, FOURCC('S', 'E', 'C', 'U'), 0x504B, rec, n) < 0)
+		return -1;
+	drop_key_cache(sd);
+	printf("done\n");
+	return 0;
+}
+
+static int do_del_key(int sd)
+{
+	printf("deleting 'SECU' 'PK'\n");
+	if (nvpref_set(sd, FOURCC('S', 'E', 'C', 'U'), 0x504B, (unsigned char *)"", 0) < 0)
+		return -1;
+	drop_key_cache(sd);
+	printf("done: the Palm uses its built-in Palm.Net key again\n");
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	const char *port = "/dev/ttyUSB0";
@@ -158,7 +233,8 @@ int main(int argc, char **argv)
 		i = 3;
 	}
 	if (i >= argc) {
-		fprintf(stderr, "usage: %s [-p port] read | set-man MAN [username]\n", argv[0]);
+		fprintf(stderr, "usage: %s [-p port] read | set-man MAN [username] | read-key | set-key HEX | del-key\n",
+			argv[0]);
 		return 1;
 	}
 	printf("Press HotSync on the cradle (port %s)...\n", port);
@@ -177,6 +253,12 @@ int main(int argc, char **argv)
 		rc = do_read(sd);
 	else if (!strcmp(argv[i], "set-man") && i + 1 < argc)
 		rc = do_set_man(sd, strtoul(argv[i + 1], 0, 0), i + 2 < argc ? argv[i + 2] : NULL);
+	else if (!strcmp(argv[i], "read-key"))
+		rc = do_read_key(sd);
+	else if (!strcmp(argv[i], "set-key") && i + 1 < argc)
+		rc = do_set_key(sd, argv[i + 1]);
+	else if (!strcmp(argv[i], "del-key"))
+		rc = do_del_key(sd);
 	else {
 		fprintf(stderr, "unknown command\n");
 		rc = -1;
