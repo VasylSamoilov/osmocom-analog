@@ -13,8 +13,8 @@ cd "${PALM_DIR:-$(dirname "$0")}"
 D=~/.cache/palm-emu; mkdir -p "$D"
 DISP=:79
 IMG_DEFAULT=palm-viix-activated.img
-# Emulated activation (NV prefs are not readable in the emulator: err 0x1D02).
-# EmPatchModuleSys answers HwrNVPrefGet from these: rdio#3 MAN, inet IP, inet UN.
+# Emulated activation: the patched emulator keeps the NV prefs (PALM_NVPREFS=<file> across runs);
+# these give their factory state: rdio#3 MAN, inet IP, inet UN.
 export PALM_MAN=${PALM_MAN:-0x0186A5} PALM_USER=${PALM_USER:-palmuser}
 
 xvfb_up() {

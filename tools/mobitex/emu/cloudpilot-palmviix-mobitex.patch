@@ -1,5 +1,5 @@
 diff --git a/src/cloudpilot/Makefile b/src/cloudpilot/Makefile
-index 2178585..f832396 100644
+index 2178585d..f832396c 100644
 --- a/src/cloudpilot/Makefile
 +++ b/src/cloudpilot/Makefile
 @@ -96,6 +96,7 @@ SOURCE_CXX = \
@@ -11,7 +11,7 @@ index 2178585..f832396 100644
  	emulator/hardware/EmBankROM.cpp \
  	emulator/hardware/EmUAEGlue.cpp \
 diff --git a/src/cloudpilot/emulator/Debugger.cpp b/src/cloudpilot/emulator/Debugger.cpp
-index 513beec..47652e1 100644
+index 513beece..47652e11 100644
 --- a/src/cloudpilot/emulator/Debugger.cpp
 +++ b/src/cloudpilot/emulator/Debugger.cpp
 @@ -249,6 +249,11 @@ uint32 Debugger::MemoryRead32(emuptr addr) {
@@ -27,7 +27,7 @@ index 513beec..47652e1 100644
          EmMemPut16(addr, (data[0] << 8) | data[1]);
      else if (len == 4 && (addr & 0x01) == 0)
 diff --git a/src/cloudpilot/emulator/EmDevice.cpp b/src/cloudpilot/emulator/EmDevice.cpp
-index 58f2d6d..b2e3700 100644
+index 58f2d6dc..b2e3700e 100644
 --- a/src/cloudpilot/emulator/EmDevice.cpp
 +++ b/src/cloudpilot/emulator/EmDevice.cpp
 @@ -1093,10 +1093,12 @@ void EmDevice::CreateRegs(void) const {
@@ -47,7 +47,7 @@ index 58f2d6d..b2e3700 100644
          case kDevicePalmM105:
          case kDevicePalmM100:
 diff --git a/src/cloudpilot/emulator/hardware/EmRegsEZ.cpp b/src/cloudpilot/emulator/hardware/EmRegsEZ.cpp
-index c63432d..f281ee5 100644
+index c63432d8..f281ee5d 100644
 --- a/src/cloudpilot/emulator/hardware/EmRegsEZ.cpp
 +++ b/src/cloudpilot/emulator/hardware/EmRegsEZ.cpp
 @@ -1372,6 +1372,18 @@ uint32 EmRegsEZ::portXDataRead(emuptr address, int) {
@@ -70,7 +70,7 @@ index c63432d..f281ee5 100644
      // (!!! Does this inversion apply only to input bits?  That is, the
      // bits where the "dir" register has 0 bits?)
 diff --git a/src/cloudpilot/emulator/hardware/EmRegsEZPalmVIIx.cpp b/src/cloudpilot/emulator/hardware/EmRegsEZPalmVIIx.cpp
-index a9bba52..03e67ef 100644
+index a9bba528..03e67ef9 100644
 --- a/src/cloudpilot/emulator/hardware/EmRegsEZPalmVIIx.cpp
 +++ b/src/cloudpilot/emulator/hardware/EmRegsEZPalmVIIx.cpp
 @@ -13,137 +13,138 @@
@@ -357,7 +357,7 @@ index a9bba52..03e67ef 100644
 +    return nullptr;
  }
 diff --git a/src/cloudpilot/emulator/hardware/EmRegsEZPalmVIIx.h b/src/cloudpilot/emulator/hardware/EmRegsEZPalmVIIx.h
-index ae21cfe..5e2254b 100644
+index ae21cfeb..5e2254b6 100644
 --- a/src/cloudpilot/emulator/hardware/EmRegsEZPalmVIIx.h
 +++ b/src/cloudpilot/emulator/hardware/EmRegsEZPalmVIIx.h
 @@ -16,9 +16,11 @@
@@ -392,7 +392,7 @@ index ae21cfe..5e2254b 100644
  
  #endif /* EmRegsEZPalmVIIx_h */
 diff --git a/src/cloudpilot/emulator/hardware/EmRegsPLDPalmVIIEZ.cpp b/src/cloudpilot/emulator/hardware/EmRegsPLDPalmVIIEZ.cpp
-index ca3c251..994bc15 100644
+index ca3c2511..994bc15f 100644
 --- a/src/cloudpilot/emulator/hardware/EmRegsPLDPalmVIIEZ.cpp
 +++ b/src/cloudpilot/emulator/hardware/EmRegsPLDPalmVIIEZ.cpp
 @@ -13,140 +13,211 @@
@@ -675,7 +675,7 @@ index ca3c251..994bc15 100644
 +    return result;
 +}
 diff --git a/src/cloudpilot/emulator/hardware/EmRegsPLDPalmVIIEZ.h b/src/cloudpilot/emulator/hardware/EmRegsPLDPalmVIIEZ.h
-index e526595..84a3fc6 100644
+index e526595a..84a3fc6d 100644
 --- a/src/cloudpilot/emulator/hardware/EmRegsPLDPalmVIIEZ.h
 +++ b/src/cloudpilot/emulator/hardware/EmRegsPLDPalmVIIEZ.h
 @@ -18,6 +18,9 @@
@@ -720,7 +720,7 @@ index e526595..84a3fc6 100644
  #endif /* EmRegsPLDPalmVIIEZ_h */
 diff --git a/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.cpp b/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.cpp
 new file mode 100644
-index 0000000..0ad035e
+index 00000000..0ad035e8
 --- /dev/null
 +++ b/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.cpp
 @@ -0,0 +1,631 @@
@@ -1357,7 +1357,7 @@ index 0000000..0ad035e
 +}
 diff --git a/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.h b/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.h
 new file mode 100644
-index 0000000..518e050
+index 00000000..518e050b
 --- /dev/null
 +++ b/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.h
 @@ -0,0 +1,101 @@
@@ -1463,18 +1463,24 @@ index 0000000..518e050
 +
 +#endif
 diff --git a/src/cloudpilot/emulator/patch/EmPatchModuleSys.cpp b/src/cloudpilot/emulator/patch/EmPatchModuleSys.cpp
-index 3d99896..027e1b4 100644
+index 3d99896b..2ea9ba81 100644
 --- a/src/cloudpilot/emulator/patch/EmPatchModuleSys.cpp
 +++ b/src/cloudpilot/emulator/patch/EmPatchModuleSys.cpp
-@@ -1,5 +1,7 @@
+@@ -1,6 +1,13 @@
  #include "EmPatchModuleSys.h"
  
 +#include <iostream>
 +#include <iomanip>
++#include <cstring>
++#include <fstream>
++#include <map>
  #include <memory>
++#include <string>
++#include <vector>
  
  #include "EmCommon.h"
-@@ -29,6 +31,11 @@
+ #include "EmLowMem.h"
+@@ -29,6 +36,11 @@
  #endif
  
  namespace {
@@ -1486,7 +1492,7 @@ index 3d99896..027e1b4 100644
      CallROMType HeadpatchDmInit(void) {
          gSession->ReleaseBootKeys();
  
-@@ -215,6 +222,51 @@ namespace {
+@@ -215,6 +227,51 @@ namespace {
              return kSkipROM;
          }
  
@@ -1538,17 +1544,31 @@ index 3d99896..027e1b4 100644
          return kExecuteROM;
      }
  
-@@ -261,6 +313,123 @@ namespace {
+@@ -261,6 +318,182 @@ namespace {
          }
      }
  
-+    // ---- HwrNVPrefGet / HwrNVPrefSet (Palm VII/VIIx radio identity, 'rdio' #3) ----
-+    // Prototypes:
++    // ---- HwrNVPrefGet / HwrNVPrefSet: the Palm VII/VIIx non-volatile preferences ----
 +    //   Err HwrNVPrefGet(UInt32 creator, UInt16 id, void* bufP, UInt16* sizeP)
 +    //   Err HwrNVPrefSet(UInt32 creator, UInt16 id, void* bufP, UInt16 size)
-+    // Every call is logged. If env PALM_MAN is set (decimal or 0x hex), a read of
-+    // 'rdio' #3 returns the 18-byte identity record {0x20, 0x2F, MAN, 0x18AA0, 0xB433}
-+    // with that MAN (record +8 = own MAN).
++    // The emulator has no NV store of its own (the system's read fails with 0x1D02), so
++    // the prefs live here: set by HwrNVPrefSet (size 0 deletes one) and read back by
++    // HwrNVPrefGet. A pref we do not hold goes to the system's own call. Every call is logged.
++    // Factory state from the environment:
++    //   PALM_MAN      'rdio' #3, the radio identity record {0x20, 0x2F, MAN, 0x18AA0, 0xB433}
++    //                 (record +8 = own MAN); with it 'inet' 'IP' = PALM_IP or 0x0A0186A5
++    //                 (10.1.134.165, the Palm.Net proxy, Palm OS SDK INetMgr.h)
++    //   PALM_SECU_PK  'SECU' 'PK', the https server key (hex Key2 record); unset: built-in key
++    //   PALM_USER     'inet' 'UN', the Palm.Net user name (empty or unset: none)
++    //   PALM_NVPREFS  a file that keeps the prefs across runs, like the unit's NV memory:
++    //                 what it holds wins over the variables above; written on every set.
++    struct NvPref {
++        bool present;
++        std::vector<uint8> data;
++    };
++    std::map<std::pair<uint32, uint16>, NvPref> nvPrefs;
++    bool nvPrefsLoaded = false;
++
 +    const char* FourCC(uint32 c, char* s) {
 +        for (int i = 0; i < 4; i++) {
 +            char ch = (c >> (24 - 8 * i)) & 0xff;
@@ -1556,6 +1576,77 @@ index 3d99896..027e1b4 100644
 +        }
 +        s[4] = 0;
 +        return s;
++    }
++
++    std::vector<uint8> NvFromHex(const char* hx) {
++        std::vector<uint8> v;
++        for (; hx[0] && hx[1]; hx += 2) {
++            char b[3] = {hx[0], hx[1], 0};
++            v.push_back((uint8)strtoul(b, nullptr, 16));
++        }
++        return v;
++    }
++
++    void NvPut32(std::vector<uint8>& v, uint32 x) {
++        for (int i = 24; i >= 0; i -= 8) v.push_back((uint8)(x >> i));
++    }
++
++    void NvPrefsLoad() {
++        if (nvPrefsLoaded) return;
++        nvPrefsLoaded = true;
++
++        const char* manEnv = getenv("PALM_MAN");
++        if (manEnv && *manEnv) {
++            std::vector<uint8> rec;
++            NvPut32(rec, 0x20);
++            NvPut32(rec, 0x2F);
++            NvPut32(rec, (uint32)strtoul(manEnv, nullptr, 0));
++            NvPut32(rec, 0x18AA0);
++            rec.push_back(0xB4);
++            rec.push_back(0x33);
++            nvPrefs[{'rdio', 3}] = {true, rec};
++
++            const char* ipEnv = getenv("PALM_IP");
++            std::vector<uint8> ip;
++            NvPut32(ip, ipEnv && *ipEnv ? (uint32)strtoul(ipEnv, nullptr, 0) : 0x0A0186A5);
++            nvPrefs[{'inet', 'IP'}] = {true, ip};
++        }
++        const char* pkEnv = getenv("PALM_SECU_PK");
++        if (pkEnv && *pkEnv) nvPrefs[{'SECU', 'PK'}] = {true, NvFromHex(pkEnv)};
++        const char* userEnv = getenv("PALM_USER");
++        if (userEnv && *userEnv) {
++            std::vector<uint8> un(userEnv, userEnv + strlen(userEnv) + 1);
++            nvPrefs[{'inet', 'UN'}] = {true, un};
++        }
++
++        const char* file = getenv("PALM_NVPREFS");
++        if (!file || !*file) return;
++        std::ifstream in(file);
++        std::string line;
++        while (std::getline(in, line)) {
++            char hx[2 * 65536 + 2];
++            unsigned long creator, id;
++            if (line.size() >= sizeof(hx) || sscanf(line.c_str(), "%lx %lu %s", &creator, &id, hx) != 3) continue;
++            if (hx[0] == '-')
++                nvPrefs[{(uint32)creator, (uint16)id}] = {false, {}};
++            else
++                nvPrefs[{(uint32)creator, (uint16)id}] = {true, NvFromHex(hx)};
++        }
++        cerr << "NVPREF loaded " << file << endl;
++    }
++
++    void NvPrefsSave() {
++        const char* file = getenv("PALM_NVPREFS");
++        if (!file || !*file) return;
++        std::ofstream out(file, std::ios::trunc);
++        for (auto& [key, pref] : nvPrefs) {
++            out << std::hex << std::setw(8) << std::setfill('0') << key.first << std::dec << ' ' << key.second << ' ';
++            if (!pref.present)
++                out << '-';
++            else
++                for (uint8 b : pref.data) out << std::hex << std::setw(2) << std::setfill('0') << (int)b;
++            out << std::dec << '\n';
++        }
 +    }
 +
 +    CallROMType HeadpatchHwrNVPrefGet(void) {
@@ -1569,57 +1660,24 @@ index 3d99896..027e1b4 100644
 +        uint16 size = sizeP ? EmMemGet16(sizeP) : 0;
 +        cerr << "NVPREF GET '" << FourCC(creator, cc) << "' #" << id << " size=" << size << endl;
 +
-+        const char* manEnv = getenv("PALM_MAN");
-+        if (manEnv && creator == 'rdio' && id == 3 && bufP && sizeP && size >= 18) {
-+            uint32 man = strtoul(manEnv, nullptr, 0);
-+            EmMemPut32(bufP + 0, 0x20);
-+            EmMemPut32(bufP + 4, 0x2F);
-+            EmMemPut32(bufP + 8, man);
-+            EmMemPut32(bufP + 12, 0x18AA0);
-+            EmMemPut16(bufP + 16, 0xB433);
-+            EmMemPut16(sizeP, 18);
-+            cerr << "NVPREF GET 'rdio' #3 -> PALM_MAN=0x" << hex << man << dec << endl;
-+            PUT_RESULT_VAL(Err, errNone);
++        NvPrefsLoad();
++        auto it = nvPrefs.find({creator, id});
++        if (it == nvPrefs.end()) return kExecuteROM;
++        if (!it->second.present) {
++            // deleted: answered as for a pref the unit does not have
++            if (sizeP) EmMemPut16(sizeP, 0);
++            PUT_RESULT_VAL(Err, 0x1D02);
 +            return kSkipROM;
 +        }
-+        // 'inet' 'IP' (0x4950): the Palm.Net server address INet sends to (bridge run with
-+        // PALM_MAN 0x01ABCD: the request's MPAK addressee = this pref). Activate
-+        // only ever writes 0x0A0186A5,
-+        // and the real Palm VII holds that value: 10.1.134.165 = MAN 0x0186A5. Env PALM_IP
-+        // overrides it.
-+        if (manEnv && creator == 'inet' && id == 0x4950 && bufP && sizeP && size >= 4) {
-+            const char* ipEnv = getenv("PALM_IP");
-+            EmMemPut32(bufP, ipEnv ? (uint32)strtoul(ipEnv, nullptr, 0) : 0x0A0186A5);
-+            EmMemPut16(sizeP, 4);
-+            PUT_RESULT_VAL(Err, errNone);
-+            return kSkipROM;
++        const std::vector<uint8>& d = it->second.data;
++        uint16 n = d.size();
++        if (bufP) {
++            if (n > size) n = size;
++            for (uint16 i = 0; i < n; i++) EmMemPut8(bufP + i, d[i]);
 +        }
-+        // 'SECU' 'PK' (0x504B): the https server public key, a Key2 record (palmsec.py). Env
-+        // PALM_SECU_PK = its hex; unset: the read fails and the built-in Palm.Net key is used.
-+        const char* pkEnv = getenv("PALM_SECU_PK");
-+        if (pkEnv && creator == 'SECU' && id == 0x504B && bufP && sizeP) {
-+            uint16 n = 0;
-+            for (; pkEnv[2 * n] && pkEnv[2 * n + 1] && n < size; n++) {
-+                char hx[3] = {pkEnv[2 * n], pkEnv[2 * n + 1], 0};
-+                EmMemPut8(bufP + n, (uint8)strtoul(hx, nullptr, 16));
-+            }
-+            EmMemPut16(sizeP, n);
-+            cerr << "NVPREF GET 'SECU' 'PK' -> PALM_SECU_PK, " << n << " bytes" << endl;
-+            PUT_RESULT_VAL(Err, errNone);
-+            return kSkipROM;
-+        }
-+        // 'inet' 'UN' (0x554E): Palm.Net username (read by Activate)
-+        const char* userEnv = getenv("PALM_USER");
-+        if (userEnv && creator == 'inet' && id == 0x554E && bufP && sizeP && size >= 1) {
-+            uint16 n = 0;
-+            for (; userEnv[n] && n + 1 < size; n++) EmMemPut8(bufP + n, userEnv[n]);
-+            EmMemPut8(bufP + n, 0);
-+            EmMemPut16(sizeP, n + 1);
-+            cerr << "NVPREF GET 'inet' 'UN' -> PALM_USER=" << userEnv << endl;
-+            PUT_RESULT_VAL(Err, errNone);
-+            return kSkipROM;
-+        }
-+        return kExecuteROM;
++        if (sizeP) EmMemPut16(sizeP, n);
++        PUT_RESULT_VAL(Err, errNone);
++        return kSkipROM;
 +    }
 +
 +    void TailpatchHwrNVPrefGet(void) {
@@ -1632,13 +1690,13 @@ index 3d99896..027e1b4 100644
 +
 +        char cc[5];
 +        uint16 size = sizeP ? EmMemGet16(sizeP) : 0;
-+        cerr << "NVPREF GET '" << FourCC(creator, cc) << "' #" << id << " -> err=0x" << hex
-+             << result << " size=" << dec << size;
++        cerr << "NVPREF GET '" << FourCC(creator, cc) << "' #" << id << " -> err=0x" << std::hex
++             << result << " size=" << std::dec << size;
 +        if (result == errNone && bufP) {
-+            cerr << " data=" << hex;
++            cerr << " data=" << std::hex;
 +            for (int i = 0; i < size && i < 32; i++)
 +                cerr << std::setw(2) << std::setfill('0') << (int)EmMemGet8(bufP + i);
-+            cerr << dec;
++            cerr << std::dec;
 +        }
 +        cerr << endl;
 +    }
@@ -1652,17 +1710,24 @@ index 3d99896..027e1b4 100644
 +
 +        char cc[5];
 +        cerr << "NVPREF SET '" << FourCC(creator, cc) << "' #" << id << " size=" << size
-+             << " data=" << hex;
++             << " data=" << std::hex;
 +        for (int i = 0; bufP && i < size && i < 32; i++)
 +            cerr << std::setw(2) << std::setfill('0') << (int)EmMemGet8(bufP + i);
-+        cerr << dec << endl;
-+        return kExecuteROM;
++        cerr << std::dec << endl;
++
++        NvPrefsLoad();
++        NvPref pref{size != 0 && bufP, {}};
++        for (uint16 i = 0; pref.present && i < size; i++) pref.data.push_back(EmMemGet8(bufP + i));
++        nvPrefs[{creator, id}] = pref;
++        NvPrefsSave();
++        PUT_RESULT_VAL(Err, errNone);
++        return kSkipROM;
 +    }
 +
      void TailpatchHwrMemReadable(void) {
          CALLED_SETUP("UInt32", "MemPtr address");
  
-@@ -427,6 +596,8 @@ namespace {
+@@ -427,6 +660,8 @@ namespace {
          {sysTrapUIInitialize, NULL, TailpatchUIInitialize},
          {sysTrapEvtSysEventAvail, NULL, TailpatchEvtSysEventAvail},
          {sysTrapHwrDockStatus, HeadpatchHwrDockStatus, NULL},
@@ -1672,7 +1737,7 @@ index 3d99896..027e1b4 100644
          {sysTrapPenRawToScreen, HeadpatchPenScreenToRaw_RawToScreen, NULL},
          {sysTrapPenCalibrate, HeadpatchPenCalibrate, NULL},
 diff --git a/src/cloudpilot/native/Commands.cpp b/src/cloudpilot/native/Commands.cpp
-index ad22c70..cc6bbcc 100644
+index ad22c709..cc6bbcc5 100644
 --- a/src/cloudpilot/native/Commands.cpp
 +++ b/src/cloudpilot/native/Commands.cpp
 @@ -17,6 +17,7 @@

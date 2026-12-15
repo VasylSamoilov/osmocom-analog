@@ -11,9 +11,12 @@ Mail both ways (spool/: inbox/<MAN>/ to the Palm, sent/ from it; nothing lost wi
 web clipping: test pages at http://test.mobitex/ (features, sizes, images, an error page), other hosts from
 pages/<host>/ (HTML subset -> CML); https with our own key (ELAINE_KEYS, palmsec.py), else an error reply,
 as for unknown commands (13-errors.md).
+Activation (activation.py): datagrams 0x40 | sender (3) | addressee (3) | HPDATA payload, both ways, for the
+activation MAN; returned ones 0xC0 | ...; and the activation page .../cgi-bin/activation.cgi.
 """
 import socket, sys, time, os, datetime
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import activation
 
 LISTEN = ('127.0.0.1', 4061)
 SPOOL = os.environ.get('ELAINE_SPOOL', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'spool'))
@@ -363,6 +366,8 @@ def url_result(url):
     rest = url.split('://', 1)[-1]
     host, _, path = rest.partition('/')
     path = path.split('?', 1)[0]
+    if path == 'cgi-bin/activation.cgi':
+        return activation.page(url, SPOOL), None
     if host == 'test.mobitex' and path == 'error':
         # 13-errors.md 3.1: result 4 (ctpErrServer), detail 404 -> "Page not found. (404)"
         return url_error('Page not found.', 404, 4)
@@ -733,6 +738,21 @@ def main():
     while True:
         data, peer = s.recvfrom(4096)
         if len(data) < 8:
+            continue
+        if data[0] == 0x40:
+            # HPDATA for the activation MAN (gateway.c), passed on as it is
+            global KEYS
+            if KEYS is None:
+                KEYS = load_keys()
+            a = activation.handle(data, KEYS, SPOOL)
+            if a is not None:
+                s.sendto(a, peer)
+                print('  activation reply, %d bytes: %s' % (len(a) - 7, a[7:].hex()), flush=True)
+            continue
+        if data[0] & 0xC0 == 0xC0:
+            print('%s returned: activation reply to MAN=%06X, traffic state %s%s' % (
+                time.strftime('%H:%M:%S'), int.from_bytes(data[1:4], 'big'), TRAFFIC_STATES[data[0] & 7],
+                ' (positive acknowledgement)' if data[0] & 0x08 else ''), flush=True)
             continue
         if data[0] & 0x80:
             # the network returned one of our datagrams (gateway.c: 0x80 | 0x08 POSACK | traffic state)
