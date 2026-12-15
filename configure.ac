@@ -133,6 +133,7 @@ AC_CONFIG_FILES([src/liblogging/Makefile
     src/flex/Makefile
     src/ermes/Makefile
     src/golay/Makefile
+    src/mobitex/Makefile
     src/selcall/Makefile
     src/tv/Makefile
     src/radio/Makefile

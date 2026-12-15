@@ -1,0 +1,29 @@
+# Mobitex notes (Palm VII / VIIx, US 900 MHz RAM network)
+
+Findings for osmocom's `mobitex` base, each with its source: official documents (MIS open version, MASC guide,
+Palm OS SDK headers), captures, emulator observations and the observed behaviour of the Palm VII / VIIx.
+Marked [inf] where inferred.
+
+What the base does now is described in the header comments of `src/mobitex/link.c` (link layer: per-mobile
+seq, repetitions, mailbox, AKT, inactivation, SVP5 poll, uplink timeline, REB/RES) and `src/mobitex/gateway.c`
+(datagrams to and from the server), and in `src/mobitex/mobitex.h` (frame and field layouts).
+
+| file | what |
+|---|---|
+| `01-mis-spec.md` | MIS (Mobitex Interface Specification, open version): catalog of what it says, with line numbers |
+| `02-masc-mobione.md` | MASC/MPAK Protocol Description and MobiOne User's Guide: catalog |
+| `03-other-sources.md` | other sources (BH 2008 paper, Ericsson documents, hobbyist decoders, team notes) and where they conflict |
+| `06-palm-vii-tx-frames.md` | Palm VII: every frame it transmits, TX flags, sequence numbers, DTESERV MPAKs |
+| `07-palm-vii-rx-frames.md` | Palm VII: how downlink frames are received and answered; §7 REB/RES selective repeat, §8 SVP5 (re-activation poll) and the SVP6 list |
+| `08-palm-vii-timing.md` | uplink timing and timer values (air time, latency) |
+| `09-osmocom-vs-palm-audit.md` | bit-level audit of osmocom against the Palm VII (all required changes done) |
+| `10-ctp.md` | CTP and RMP between the Palm and the Palm.Net proxy ("Elaine"); §9 mail |
+| `11-cml-clipper.md` | Web Clipping: URL request and response, CML, https; §5 response size, page cache, the " !!" mark |
+| `13-errors.md` | error replies and the exact texts Clipper and iMessenger show |
+| `14-sbf-ack-and-voice.md` | `<SBF_ACK>` on-air layout as the M3000 sends it [inf]; Palm conformance not yet captured. The deprecated voice frames |
+| `15-standard-conformance.md` | what MIS and MASC specify against what the base does, area by area: status, why not, and what can still be implemented (prioritised) |
+| `16-gaps.md` | the gap list: what the base does not do yet, what can be implemented next and on what evidence (summary of 15) |
+| `real-palm-run-2026-12-15.md` | B210 base and a real Palm VII: its bursts |
+| `real-palm-dlp-tools.md` | pilot-link build and identity tools for a real Palm |
+
+Tools: `tools/mobitex/` (its README lists them).

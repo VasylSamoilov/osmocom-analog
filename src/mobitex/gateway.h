@@ -1,0 +1,27 @@
+/* Mobitex base: gateway between the Palm's CUDP MPAKs and a local server (Palm.Net "Elaine") */
+
+#ifndef _MOBITEX_GATEWAY_H
+#define _MOBITEX_GATEWAY_H
+
+#include <stdint.h>
+
+/* The Palm.Net proxy: 10.1.134.165, MAN 100005 (Palm OS SDK INetMgr.h) */
+#define MOBITEX_GW_MAN_DEFAULT	0x0186A5
+/* raw IP (HPID 5): the gateway MAN of the Palm's identity record */
+#define MOBITEX_GW_IP_MAN_DEFAULT	0x018AA0
+
+int mobitex_gw_init(const char *server, const char *bind_addr, uint32_t man, uint32_t ip_man);
+void mobitex_gw_exit(void);
+uint32_t mobitex_gw_man(void);
+uint32_t mobitex_gw_ip_man(void);
+int mobitex_gw_uplink_ip(uint32_t sender_man, const uint8_t *pl, int plen);
+int mobitex_gw_uplink(uint32_t sender_man, const uint8_t *pl, int plen);
+
+void mobitex_gw_drain(void);
+void mobitex_gw_returned(const uint8_t *mpak, int len, int ts, int posack);
+
+/* in mobitex.c: queue an HPDATA MPAK to a mobile (base mode); room for one more? */
+void mobitex_hpdata_send(uint32_t sender_man, uint32_t dest_man, const uint8_t *payload, int len);
+int mobitex_hpdata_room(uint32_t dest_man);
+
+#endif

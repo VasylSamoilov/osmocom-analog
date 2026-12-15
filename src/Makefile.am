@@ -69,6 +69,7 @@ SUBDIRS += \
 	flex \
 	ermes \
 	golay \
+	mobitex \
 	selcall \
 	tv \
 	radio \

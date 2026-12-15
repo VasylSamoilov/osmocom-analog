@@ -1,0 +1,54 @@
+# 16 — Gaps: what the base does not do yet, and what can be done
+
+Summary of the conformance table in `15-standard-conformance.md` (2026-12-15): what the standard (MIS, MASC) specifies against what osmocom's base does. Details, sources and code references are in 15.
+
+## Counts (15, sections 1–9)
+
+| Status | Rows |
+|---|---|
+| Implemented | 62 |
+| Partial | 31 |
+| Not implemented | 27 |
+| Not applicable | 14 |
+
+Many "Implemented" rows on the radio and link layers are [inf]: MIS Open leaves out the radio chapters (MIS L742–746) and MASC does not describe the frames (MASC L9013–9015). Those layouts come from Palm VII behaviour, real captures, BH, MobyMon or the M3000; each row in 15 names its source.
+
+## Done
+
+- The radio layer.
+- Every link-layer frame the Palm uses, both ways: MRM, ACK, NACK, REB/RES, ABD/ATD, ABL/ATL, AKT, FRI, SVP1/3/5/6.
+- Channel access and the half-duplex uplink timeline.
+- The SVP6 battery-saving sweep with traffic list, ADDRESSED, G7 and SVP6NUM; mode unknown until MODE (08 §11.11).
+- MAX_REP, the AKT threshold, inactivation, SVP5 polling, the mailbox and both queue limits.
+- The HPDATA gateway.
+
+## Gaps
+
+- **No switching between subscribers:** an uplink MPAK addressed to anything but the two gateway MANs is ACKed, logged and dropped. It is never delivered and never returned to its sender.
+- **No network time stamp** on MPAKs.
+- **No ESN check:** DIE, TIME, AREALIST, ESNREQ, INFOREQ and ROAMORD are never sent.
+- **LOGINREQ is always granted.**
+- **Only group 7** (All Terminals) exists.
+- **SENDLIST and UNKNOWN_F are not handled.**
+- **No standard host interface:** `gateway.c` uses its own UDP format, not MDOT, X.25 or fixed-terminal MASC.
+- **REVISION INFO is fixed at 0** (no option), so SBF_ACK, LOWPOWER and SKIPNUM stay off (14).
+- **The SVP3 channel list** is read correctly by the Palm only by coincidence (09 §3).
+- **Defaults** that follow the real capture or the Palm instead of the MIS typical value (15 §10): MAX_REP MOB 3 vs 4, GOOD/BAD 9/9 vs 5/1, SCAN_TIME, SVP3 PERIOD 1 vs 5, seq 1–14, REVISION INFO 0.
+
+## Can be implemented next (the MIS/MASC text gives the layout)
+
+| # | Item | Effort | Source |
+|---|---|---|---|
+| 1 | Network time stamp on every MPAK | S | MASC L6689–6707 |
+| 2 | MAILBOX_F on LIVE and GROUPLIST, as the figures show | S | MASC L7834, L7976 |
+| 3 | Switching between subscribers; with it returns to mobile senders, POSACK, UNKNOWN_F and SENDLIST fan-out | M | MASC L6243–6320 |
+| 4 | ESN allow-list with DIE and ESNREQ. DIE only to the emulated Palm: a real Palm VII with no recent data answers DIE by clearing its own MAN in flash (07 §6) | S–M | 15 §6 |
+| 5 | ROAMORD, INFOREQ, ESNREQ, TIME, AREALIST from the message FIFO. The Palm answers ROAMORD with ROAM, INFOREQ with INFO, ESNREQ with ESNINFO: cheap probes | S each | 15 §6 |
+| 6 | Configurable groups (S); personal subscriptions and login (M); separate SVP3 portable values (S); fixed-terminal MASC host interface over TCP (M–L) | S–L | 15 §7–8 |
+
+## Needs more than the text
+
+- **Layouts known only from Palm VII behaviour [inf], testable on the emulated Palm:** the SVP5 list form, the SVP3 entry layout and FBI bits, fleet division, TST / the MIS Silence.
+- **One supervised real-Palm capture (on air, with the operator's licence):** REVISION INFO ≥ 1, with SBF_ACK, LOWPOWER, SKIPNUM, sort order and SKIP_TRANS (14).
+- **A second channel:** BKD and the SVP2/SVP4 orders.
+- **No source at all:** the voice frames (14 part B), 1200 baud, EXTENDED AKT SUBSTITUTION TIME, SVP5 REDUCTION PERIODICITY, the separate SVP5 inactivation threshold.
