@@ -960,7 +960,7 @@ def mail_error(text, code=0):
 # ---- CTP's test commands and content conversions (Palm OS SDK CTP.h; Palm.Net patent US 2001/0032254 A1,
 # "CTP Commands") ----
 CTP_ECHO, CTP_MSGGEN, CTP_DISCARD = 2, 3, 4
-CONV_CML, CONV_CML8, CONV_NONE_LZ77, CONV_NONE = 0, 1, 2, 3     # ctpConvXXX (ctpExtConvertTo, 0x85)
+CONV_CML, CONV_CML8, CONV_NONE_LZ77, CONV_NONE = 0, 1, 2, 3     # ctpConvXXX (ctpExtConvertTo, 0x85; 2 as in SDK 4.0)
 CTP_WARN_TRUNCATED = 0x8000
 
 
@@ -1010,10 +1010,8 @@ def url_native(url, post, conv, inc_http, max_kb, part):
     """URL response in the content's own format (ctpConvNone), as INetLib applications ask for it:
     F(1) no URL, F(1) extensions: 128 ContentType [, 131 UntruncatedSize], 0; ALIGN; the bytes, with
     the HTTP response header in front if asked (ctpExtIncHTTPResponse). A response longer than the
-    client takes ((max_kb + 1) KB) is cut into parts: result ctpWarnTruncated, part N from the request."""
-    if conv == CONV_NONE_LZ77:
-        print('  raw data with LZ77 asked for: not offered', flush=True)
-        return url_error('LZ77 compressed data is not offered by this proxy.', 1, 3)
+    client takes ((max_kb + 1) KB) is cut into parts: result ctpWarnTruncated, part N from the request.
+    ConvertTo none with LZ77 (2): the same bytes in Palm's LZ77 format (lz77.py), ContentEncoding "lz77"."""
     r = native_for(url, post)
     if r is None:
         return not_found(url)
@@ -1022,11 +1020,17 @@ def url_native(url, post, conv, inc_http, max_kb, part):
         body = ('HTTP/1.0 200 OK\r\nContent-Type: %s\r\nContent-Length: %d\r\n\r\n' % (mime, len(body))).encode() + body
     limit = (max_kb + 1) * 1024
     result, total, full = 0, len(body), body
+    lz = conv == CONV_NONE_LZ77
+    if lz:
+        import lz77
+        body = lz77.compress(full)
 
     def build(size):
         w = Writer()
         w.uintv(size); w.uintv(result); w.put(0, 1); w.put(1, 1)
         ext = [(128, mime.encode()[:31])]
+        if lz:
+            ext.append((129, b'lz77'))
         if result:
             ext.append((131, total.to_bytes(4, 'big')))
         for eid, val in ext:
@@ -1041,11 +1045,23 @@ def url_native(url, post, conv, inc_http, max_kb, part):
         # the whole response (header too) within the client's maximum: its buffer is that size
         result = CTP_WARN_TRUNCATED
         body = b''
-        step = limit - len(_ctp_sized(build)) - 4
-        body = full[part * step:(part + 1) * step]
+        room = limit - len(_ctp_sized(build)) - 4
+        if lz:
+            # a compressed stream cannot be cut: compress the longest prefix that fits
+            lo, hi = 0, len(full) - part * room
+            src = full[part * room:]
+            while lo < hi:
+                mid = (lo + hi + 1) // 2
+                if len(lz77.compress(src[:mid])) <= room:
+                    lo = mid
+                else:
+                    hi = mid - 1
+            body = lz77.compress(src[:lo])
+        else:
+            body = full[part * room:(part + 1) * room]
         b = _ctp_sized(build)
-    print('  native %s, %d bytes%s, response %d bytes%s' % (
-        mime, total, ' with the HTTP header' if inc_http else '', len(b),
+    print('  native %s%s, %d bytes%s, response %d bytes%s' % (
+        mime, ' LZ77-compressed' if lz else '', total, ' with the HTTP header' if inc_http else '', len(b),
         ' (part %d, truncated to the %d KB asked for)' % (part, limit // 1024) if result else ''), flush=True)
     return b
 
