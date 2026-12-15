@@ -1118,7 +1118,10 @@ static int popcount32(uint32_t v)
 }
 
 /* An MRM from a mobile with bad blocks (bit n = block n; block 0, with the
- * link control, is good): hold it and ask for the bad ones with a REB. */
+ * link control, is good): hold it and ask for the bad ones with a REB. A short
+ * one (3 blocks or fewer) is asked for again whole with a NACK (MIS: "Short
+ * messages, comprising only a few blocks, are retransmitted in full"; the
+ * Wavecom Mobitex-8000 description gives three blocks as the limit). */
 void link_rx_mrm_bad(mobitex_t *mobitex, uint32_t man, uint8_t seq, int blocks, int bytes_last,
 		     const int data[][20], uint32_t bad)
 {
@@ -1137,7 +1140,7 @@ void link_rx_mrm_bad(mobitex_t *mobitex, uint32_t man, uint8_t seq, int blocks, 
 	mo->ul_hold_seq = seq;
 	mo->ul_hold_bad = bad & ((blocks >= 32) ? 0xFFFFFFFEu : ((1u << blocks) - 2));
 	mo->ul_hold_tries = 0;
-	mo->ul_due = MOBITEX_FT_REB;
+	mo->ul_due = (blocks <= 3) ? MOBITEX_FT_NACK : MOBITEX_FT_REB;
 }
 
 /* A RES from a mobile. With a held MRM and all its blocks good, the blocks
