@@ -1036,7 +1036,7 @@ typedef char MailHdrSize[sizeof(MailHeader) == 0x14 ? 1 : -1];
 
 static Boolean mailFound;		/* the wanted text came in a new message */
 
-static Boolean MailRequest(const UInt8 *msg, UInt16 msgLen, const Char *want)
+static Boolean MailRequest1(const UInt8 *msg, UInt16 msgLen, const Char *want, Boolean *again)
 {
 	MemHandle sock = 0;
 	MailNew nw;
@@ -1110,16 +1110,21 @@ static Boolean MailRequest(const UInt8 *msg, UInt16 msgLen, const Char *want)
 			break;
 		got = 0;
 		if (rsp.dataSize) {
-			UInt32 want_n = rsp.dataSize < sizeof(data) ? rsp.dataSize : sizeof(data), skip = rsp.dataSize - want_n;
+			/* a read may return less than asked: read all of the record's data, keep what fits */
+			UInt32 left = rsp.dataSize, g2;
+			UInt8 junk[64];
 
-			INetLibSockRead(inetRef, sock, data, want_n, &got, t);
-			while (skip) {		/* drop what does not fit */
-				UInt8 junk[64];
-				UInt32 k = skip < sizeof(junk) ? skip : sizeof(junk), g2 = 0;
+			while (left) {
+				UInt8 *dst = got < sizeof(data) ? data + got : junk;
+				UInt32 room = got < sizeof(data) ? sizeof(data) - got : sizeof(junk);
+				UInt32 k = left < room ? left : room;
 
-				if (INetLibSockRead(inetRef, sock, junk, k, &g2, t) || !g2)
+				g2 = 0;
+				if (INetLibSockRead(inetRef, sock, dst, k, &g2, t) || !g2)
 					break;
-				skip -= g2;
+				if (dst != junk)
+					got += g2;
+				left -= g2;
 			}
 		}
 		if (rsp.kind == 4) {
@@ -1147,9 +1152,28 @@ static Boolean MailRequest(const UInt8 *msg, UInt16 msgLen, const Char *want)
 		}
 	}
 done:
-	if (sock)
-		INetLibSockClose(inetRef, sock);
+	if (sock) {
+		/* A request of more than one datagram needs the proxy's "multi-packet address"; until the
+		 * INet library has one it fails with netErrStaleMultiPktAddr (0x127F). Closing the socket
+		 * then asks the proxy for it (an empty URL), and returns 0x127E when it has it: send the
+		 * request again. The address is kept in the INet preferences from then on. */
+		Err cerr = INetLibSockClose(inetRef, sock);
+
+		if (err == netErrStaleMultiPktAddr && cerr == netErrMultiPktAddrReset) {
+			Say("multi-packet address learned: again");
+			*again = true;
+		}
+	}
 	return acked;
+}
+
+static Boolean MailRequest(const UInt8 *msg, UInt16 msgLen, const Char *want)
+{
+	Boolean again = false, ok = MailRequest1(msg, msgLen, want, &again);
+
+	if (again)
+		ok = MailRequest1(msg, msgLen, want, &again);
+	return ok;
 }
 
 /* Mail: send a message with a changing text to the handheld's own address, then check mail until it
@@ -1166,8 +1190,9 @@ static void ManHex(UInt32 ip, Char *out)
 
 static Boolean TestMail(void)
 {
-	Char payload[80], text[200], man[8];
-	UInt8 cml[220];
+	Char payload[80], man[8];
+	static Char text[720];
+	static UInt8 cml[740];
 	UInt16 n;
 	Int16 tries;
 	Boolean ok;
@@ -1176,10 +1201,27 @@ static Boolean TestMail(void)
 		return false;
 	Payload(payload, 64);
 	ManHex(myIP, man);
-	StrPrintF(text, "t%s@mobitex.local\rsMbxTest %u\rb%s\r", man, seq, payload);
+	/* a body of about 600 characters: the request takes two datagrams (a long request) */
+	StrPrintF(text, "t%s@mobitex.local\rsMbxTest %u\rb%s", man, seq, payload);
+	{
+		UInt16 k = StrLen(text);
+
+		while (k < 640) {
+			text[k] = 'a' + (Char)(k % 26);
+			if (k % 61 == 60)
+				text[k] = '\n';
+			k++;
+		}
+		text[k++] = '\r';
+		text[k] = 0;
+	}
 	n = CmlText(text, cml, sizeof(cml));
-	StrPrintF(text, "mail to %s@mobitex.local, %u bytes", man, n);
-	Say(text);
+	{
+		Char line[64];
+
+		StrPrintF(line, "mail to %s@mobitex.local, %u bytes", man, n);
+		Say(line);
+	}
 	mailFound = false;
 	ok = MailRequest(cml, n, payload);	/* the reply may already carry it back */
 	Result("mail sent", ok);
