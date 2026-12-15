@@ -27,5 +27,6 @@ seq, repetitions, mailbox, AKT, inactivation, SVP5 poll, uplink timeline, REB/RE
 | `real-palm-dlp-tools.md` | pilot-link build and identity tools for a real Palm |
 | `activation-workflow.md` | **Activating a Palm VIIx on our network, step by step** (key over HotSync with `palm-ident.py`, the network, every Activate screen, troubleshooting, emulator rehearsal) |
 | `activation-test-states.md` | Producing every activation answer from the osmocom side (grant codes, returned request, no answer, cancel, pre-activated), with screenshots |
+| `web-clipping-and-mail.md` | Web clipping and mail against Elaine: page cache and reloading, forms, missing pages, long requests, long incoming mail (More...) |
 
 Tools: `tools/mobitex/` (its README lists them).
