@@ -965,8 +965,26 @@ def main():
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.bind(LISTEN)
     print('elaine: listening on %s:%d' % LISTEN, flush=True)
+    # the base's gateway address: ELAINE_GATEWAY (host:port, the base's --gateway-bind), else known
+    # from the base's first datagram; needed to send the network's own orders (deactivation)
+    g = os.environ.get('ELAINE_GATEWAY', '')
+    gateway = (g.rpartition(':')[0], int(g.rpartition(':')[2])) if g else None
+    waiting_told = False
+    s.settimeout(2.0)
     while True:
-        data, peer = s.recvfrom(4096)
+        if not gateway and not waiting_told and os.path.exists(os.path.join(SPOOL, 'deactivate.txt')) \
+                and os.path.getsize(os.path.join(SPOOL, 'deactivate.txt')):
+            print('elaine: a deactivation waits until the base is known (ELAINE_GATEWAY or its first datagram)',
+                  flush=True)
+            waiting_told = True
+        if gateway:
+            for man, pl in activation.deactivate_requests(SPOOL):
+                s.sendto(bytes([0x40]) + man.to_bytes(3, 'big') + activation.ACT_MAN.to_bytes(3, 'big') + pl, gateway)
+        try:
+            data, peer = s.recvfrom(4096)
+        except socket.timeout:
+            continue
+        gateway = peer
         if len(data) < 8:
             continue
         if data[0] == 0x40:

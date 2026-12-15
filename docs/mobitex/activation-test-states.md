@@ -97,7 +97,35 @@ request carries four fixed fields and the pre-activated mark only). Our server: 
 | ![](activation/states/pre-connecting.png) Sends straight away. | ![](activation/states/pre-page.png) Known device: its MAN, the account page, Finish. |
 | ![](activation/states/pre-unknown.png) Unknown device: Need To Register (6). | |
 
-## 6. Notes
+## 6. Deactivating a unit over the air
+
+The network's own way to end a unit's service: an HPDATA packet (HPID 0x7F, type 4) from MAN 0x15 with the unit's
+device identity encrypted under the activation key. The Palm checks that the identity is its own, marks itself
+deactivated and answers (HPID 0x7F, type 2, its identity encrypted the same way). Elaine sends one for each line of
+**`<spool>/deactivate.txt`** (a user name or a MAN in hex, from `spool/accounts.json`), then empties the file:
+
+```
+echo tosmocom > tools/mobitex/elaine/spool/deactivate.txt
+```
+```
+19:55:31 deactivate tosmocom (MAN 01B001, device 0b1c21d100001a): order sent
+19:55:34 activation request from MAN=01B001 to MAN=000015, 37 bytes: ...
+  unit tosmocom (MAN 01B001) confirms: deactivated
+```
+The account gets a `deactivated` time. Elaine sends through the base's gateway, which it learns from the base's first
+datagram; give it at start with `ELAINE_GATEWAY=127.0.0.1:4060` (the base's `--gateway-bind`) so an order goes out
+before the base has sent anything.
+
+The unit then refuses all wireless traffic (Net 1253); the next application that uses the radio shows it:
+
+| | |
+|---|---|
+| ![](activation/states/deactivated.png) Diagnostics after the order. | ![](activation/states/reactivated.png) Activate offers a new activation; it went through, same user name and MAN. |
+
+Unlike `return 4` (§3) no confirmation is asked of the user. A unit that is off or out of reach does not get the order
+(it is sent once).
+
+## 7. Notes
 
 - A test file left behind changes real activations: delete `grant-test.txt` after testing (an empty file is fine).
 - `return 4` on an activated unit is the network's way to deactivate it; use it on purpose only.

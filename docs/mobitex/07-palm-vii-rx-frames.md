@@ -113,7 +113,7 @@ SVP1/3 bytes 7–17, names after MobyMon (catalog/03 C11) and their use by the P
 MPAK (start of the MRM data): bytes 0–2 **sender MAN**, 3–5 **addressee MAN**, 6 flags (bits 7–5 traffic state, bit 1), 7 **type** (bits 7–6 class).
 - Class bits (byte 7 & 0xC0) must be **0x00 or 0xC0**; 0x40/0x80 dropped.
 - Byte 6 traffic state ≥ 2 (returned/undeliverable packets) is accepted only if the sender is the own MAN; the application gets an error for each such state. One of them drops the packet, the others still deliver it.
-- **Class 0 (data)**: addressee must be the own MAN or a group MAN. A deactivation packet is tested first (byte 0xB = 0x7F, byte 0xC = 4, followed by the encrypted ESN; uncertain details). Then:
+- **Class 0 (data)**: addressee must be the own MAN or a group MAN. A deactivation packet is tested first (HPDATA, HPID 0x7F, type 4, the device identity DES-encrypted with the activation key at packet byte 0x25; tested on the emulated VIIx, `activation-test-states.md` §6). Then:
   - **type byte 7 == 4 (HPDATA)**: from the gateway MAN **0x018AA0** (stored in the Palm's identity record) → the first **14 bytes are stripped** and the rest is delivered to the IP stack as is; from any other sender → converted from a CUDP MPAK to IP and delivered.
   - other class-0 types → dropped; with a raw Mobitex socket open, everything goes to that socket.
 - **Class 3 = DTESERV (0xC0)**: **sender must be MAN 1**, addressee own/group MAN. Type byte 7:

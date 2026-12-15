@@ -175,6 +175,53 @@ def _test_entry(spool):
     return lines[0].split()
 
 
+DEACT = 4               # the network's order to deactivate a unit (HPID 0x7F, type 4)
+
+
+def deactivation(dev_id):
+    """The HPDATA payload (from its time octets) that deactivates the unit with this 7-byte identity:
+    type 4, the identity DES-encrypted with the activation key at packet byte 0x25."""
+    return bytes(3) + bytes([HPID, DEACT]) + bytes(24) + _des().encrypt(dev_id + b'\0')
+
+
+def deactivate_requests(spool):
+    """spool/deactivate.txt: one MAN (hex) or user name a line, each sent once. Returns
+    [(MAN, payload)]; the file is emptied."""
+    f = os.path.join(spool, 'deactivate.txt')
+    try:
+        lines = [l.strip() for l in open(f) if l.strip() and not l.startswith('#')]
+    except FileNotFoundError:
+        return []
+    if not lines:
+        return []
+    open(f, 'w').close()
+    acc, out = load_accounts(spool), []
+    for x in lines:
+        hit = [(d, a) for d, a in acc.items()
+               if a.get('user', '').lower() == x.lower() or ('%06X' % a['man']).lower() == x.lower().lstrip('0x').zfill(6)]
+        if not hit:
+            print('%s deactivate %r: no such account' % (time.strftime('%H:%M:%S'), x), flush=True)
+            continue
+        d, a = hit[0]
+        print('%s deactivate %s (MAN %06X, device %s): order sent' % (time.strftime('%H:%M:%S'), a['user'], a['man'], d),
+              flush=True)
+        out.append((a['man'], deactivation(bytes.fromhex(d))))
+    return out
+
+
+def deactivated(sender, pl, spool):
+    """The unit's answer to a deactivation (type 2, shorter than a request): mark its account."""
+    ident = _des().decrypt(pl[0x1D:0x1D + 8]) if len(pl) >= 0x1D + 8 and _des() else b''
+    acc = load_accounts(spool)
+    for d, a in acc.items():
+        if ident[:7] == bytes.fromhex(d):
+            a['deactivated'] = time.strftime('%Y-%m-%d %H:%M:%S')
+            save_accounts(spool, acc)
+            print('  unit %s (MAN %06X) confirms: deactivated' % (a['user'], a['man']), flush=True)
+            return
+    print('  deactivation answer from MAN %06X for an unknown device %s' % (sender, ident.hex()), flush=True)
+
+
 def handle(data, keys, spool):
     """A gateway datagram 0x40 | sender (3) | addressee (3) | payload. Returns the datagram to send back
     (0x40 | addressee (3) | sender (3) | payload) or None."""
@@ -184,6 +231,9 @@ def handle(data, keys, spool):
     print('%s activation request from MAN=%06X to MAN=%06X, %d bytes: %s' % (
         time.strftime('%H:%M:%S'), sender, dest, len(pl), pl.hex()), flush=True)
     if dest != ACT_MAN:
+        return None
+    if len(pl) >= 5 and pl[3] == HPID and pl[4] == REQUEST and len(pl) < 0x1D + 24:
+        deactivated(sender, pl, spool)
         return None
     try:
         req = parse_request(pl, keys)
