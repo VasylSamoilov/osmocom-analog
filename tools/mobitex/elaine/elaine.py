@@ -9,7 +9,8 @@ Returned by the base:     0x80 | 0x08 POSACK | traffic state (1) | MAN (3) | Pal
 CTP layout: 10-ctp.md and SDK CTP.h. Requests are decoded and logged.
 Mail both ways (spool/: inbox/<MAN>/ to the Palm, sent/ from it; nothing lost with a lost reply, 10-ctp 9.3);
 web clipping: test pages at http://test.mobitex/ (features, sizes, images, an error page), other hosts from
-pages/<host>/ (HTML subset -> CML); https and unknown commands get an error reply (13-errors.md).
+pages/<host>/ (HTML subset -> CML); https with our own key (ELAINE_KEYS, palmsec.py), else an error reply,
+as for unknown commands (13-errors.md).
 """
 import socket, sys, time, os, datetime
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -88,6 +89,29 @@ def rmp_header(last, seq):
     return w.bytes()
 
 
+def decode_url_body(r):
+    """URL request fields after the CTP head (11-cml-clipper 1), in the clear or decrypted."""
+    out = {}
+    out['max_kb'], out['part'], out['one'], out['width'] = uintv(r), uintv(r), uintv(r), uintv(r)
+    r.bit()
+    scheme = r.bits(3)
+    url = {0: 'http://', 1: 'https://', 2: 'ftp://'}.get(scheme, '')
+    if r.bit():
+        while True:
+            c = r.bits(5)
+            if c == 0:
+                break
+            url += chr(r.bits(8)) if c == 1 else {2: '.com', 3: 'www.', 4: '/', 5: '.'}.get(c, chr(0x5B + c))
+    else:
+        while True:
+            c = r.bits(8)
+            if c == 0:
+                break
+            url += chr(c)
+    out['url'] = url
+    return out
+
+
 def decode_request(req):
     """RMP header + CTP head (+ mail body start), as a dict; 10-ctp."""
     r = Bits(req)
@@ -97,25 +121,13 @@ def decode_request(req):
     out['cmd'] = uintv(r)
     out['field3'] = uintv(r)
     out['encrypted'] = r.bit()
+    if out['encrypted']:
+        # https (10-ctp 5): U keyIndex, ALIGN, the rest is encrypted to the proxy's key (palmsec.py)
+        out['key_index'] = uintv(r)
+        r.align()
+        out['sealed'] = bytes(req[r.p // 8:])
     if out['cmd'] == 0 and not out['encrypted']:
-        # URL request (11-cml-clipper)
-        out['max_kb'], out['part'], out['one'], out['width'] = uintv(r), uintv(r), uintv(r), uintv(r)
-        r.bit()
-        scheme = r.bits(3)
-        url = {0: 'http://', 1: 'https://', 2: 'ftp://'}.get(scheme, '')
-        if r.bit():
-            while True:
-                c = r.bits(5)
-                if c == 0:
-                    break
-                url += chr(r.bits(8)) if c == 1 else {2: '.com', 3: 'www.', 4: '/', 5: '.'}.get(c, chr(0x5B + c))
-        else:
-            while True:
-                c = r.bits(8)
-                if c == 0:
-                    break
-                url += chr(c)
-        out['url'] = url
+        out.update(decode_url_body(r))
     if out['cmd'] == 1 and not out['encrypted']:
         out['m1'], out['m2'], out['m3'] = uintv(r), uintv(r), uintv(r)
         out['timeslot'] = r.bits(7)
@@ -158,8 +170,7 @@ def answer(man, port, req):
     if q['version'] != 0:
         return None
     if q['encrypted']:
-        # https: cannot be decrypted without Palm.Net's key; a clear error is parsed (10-ctp 4.2)
-        return CTP_PORT, rmp_split(url_error('Secure pages are not served by this proxy.'))
+        return CTP_PORT, rmp_split(secure_answer(q))
     if q['cmd'] == 1 and 'unsupported_mail' in q:
         return CTP_PORT, rmp_split(mail_error(q['unsupported_mail']))
     if q['cmd'] == 1:
@@ -316,8 +327,13 @@ def test_page(path):
                            ('over', 'over the limit'), ('text', 'text and wrapping'),
                            ('size/1024', '1024 bytes'), ('size/2048', '2048 bytes'), ('size/4096', '4096 bytes'),
                            ('size/8192', '8192 bytes'), ('images', 'embedded images'),
-                           ('error', 'error reply')):
-            c.link(href=TEST + href); c.text(name); c.end(); c.br()
+                           ('error', 'error reply'), ('https://test.mobitex/secure', 'secure page (https)')):
+            c.link(href=href if '://' in href else TEST + href); c.text(name); c.end(); c.br()
+        return c.finish()
+    if path == 'secure':
+        c = cml.CML('Secure test')
+        c.text('This page came encrypted.\n')
+        c.link(href=TEST); c.text('back to the tests'); c.end(); c.br()
         return c.finish()
     if path == 'images':
         return images_page()
@@ -340,9 +356,10 @@ def test_page(path):
     return None
 
 
-def url_response(url):
-    """The CTP URL response for a URL: a size test page declares exactly its size; one that cannot
-    be built gets an error reply, the others the page of page_for()."""
+def url_result(url):
+    """(content, size to declare or None) for a URL, or the bytes of an error reply: a size test page
+    declares exactly its size; one that cannot be built gets an error reply, the others the page of
+    page_for()."""
     rest = url.split('://', 1)[-1]
     host, _, path = rest.partition('/')
     path = path.split('?', 1)[0]
@@ -354,8 +371,62 @@ def url_response(url):
         b = size_page(n)
         if b is None:
             return url_error('No page of exactly %d bytes: 20 to %d.' % (n, SIZE_MAX), detail=n)
-        return url_page(b, n)
-    return url_page(page_for(url))
+        return b, n
+    return page_for(url), None
+
+
+def url_response(url):
+    r = url_result(url)
+    return r if isinstance(r, bytes) else url_page(*r)
+
+
+# ---- https (10-ctp 5, palmsec.py): only with a key of our own that the Palm was given ('SECU' 'PK') ----
+def load_keys():
+    """ELAINE_KEYS: key files of palmsec.py genkey, separated by ':' -> {key version: Key}."""
+    import palmsec
+    keys = {}
+    for f in filter(None, os.environ.get('ELAINE_KEYS', '').split(':')):
+        k = palmsec.Key.load(f)
+        keys[k.version] = k
+        print('elaine: https key version %d from %s' % (k.version, f), flush=True)
+    return keys
+
+
+KEYS = None
+
+
+def secure_answer(q):
+    """The reply to an encrypted URL request: errors in the clear (the Palm reads them before any
+    decryption), a page as U rspSize, U result 0, ALIGN, then the sealed F(1) no URL, F(1) no
+    extensions, ALIGN, content."""
+    import palmsec
+    global KEYS
+    if KEYS is None:
+        KEYS = load_keys()
+    if not KEYS:
+        return url_error('Secure pages are not served by this proxy.')
+    if q['cmd'] != 0:
+        return url_error('CTP command %d is not served by this proxy.' % q['cmd'])
+    try:
+        sess, plain = palmsec.open_request(KEYS, q['sealed'])
+    except ValueError as e:
+        print('  https request not decrypted: %s' % e, flush=True)
+        return url_error('Secure request not readable here: %s.' % e)
+    u = decode_url_body(Bits(plain))
+    print('  https, key version %d, seq %d, plaintext %s' % (sess.version, sess.seq, plain.hex()), flush=True)
+    print('  ' + ' '.join('%s=%s' % kv for kv in u.items()), flush=True)
+    r = url_result(u['url'])
+    if isinstance(r, bytes):
+        return r
+    w = Writer()
+    w.put(0, 1); w.put(0, 1)
+    sealed = palmsec.seal_response(sess, w.bytes() + r[0])
+
+    def build(size):
+        w = Writer()
+        w.uintv(size); w.uintv(0); w.align()
+        return w.bytes() + sealed
+    return _ctp_sized(build)
 
 
 def page_for(url):

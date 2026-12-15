@@ -222,13 +222,13 @@ else (0 or ctpWarnTruncated 0x8000):
 - **Mail requests are never encrypted**: the head's F(1) is constant 0.
 - **URL requests are encrypted** for https, or when the socket flags ask for it; the flags can also turn it off for https:
   - the head is in the clear: version, cmd, field3, F(1) encrypted, U keyIndex, ALIGN;
-  - all following bytes are encrypted with the Security Library, keyed to the proxy's IP address and keyIndex.
-- The scheme is DES-X with a MIC, under a signed server public key with sequence numbers [inf: the algorithms are not known].
+  - all following bytes are encrypted to the server's public key (ECDH on sect163r1, DES-X in CFB, a 4-byte SHA-1 MIC); the same key for every proxy address. Format: 11-cml-clipper §4.
 - Responses are decrypted only when the request was encrypted. The first two response UIntVs (size, result) are always in the clear and are checked before any decryption.
 - **Consequences for a server:**
   - Answer mail and plain http requests with no crypto at all.
-  - An https request cannot be decrypted without Palm.Net's private key. A clear error result (for example ctpErrServer = 4 + 32-bit detail + text) is still parsed without decryption.
-  - ctpErrSecPublicKeyBad hands the data to the Security Library, which checks a signature [inf]. Forging a key needs Palm's signing key [inf].
+  - An https request cannot be decrypted without the private half of the Palm's key. A clear error result (for example ctpErrServer = 4 + 32-bit detail + text) is still parsed without decryption.
+  - ctpErrSecPublicKeyBad hands the data to the Palm as a new key, accepted only with Palm's signature.
+  - On a unit we control, NV pref `'SECU','PK'` gives the Palm our key, and the server reads and answers https (11-cml-clipper §4.5).
 
 ## 6. Test vector: iMessenger "Check & Send", UDP src port 6346, payload `80 46 40 bd 10`
 

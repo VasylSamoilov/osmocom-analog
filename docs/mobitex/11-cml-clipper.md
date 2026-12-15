@@ -345,10 +345,60 @@ Building the submission string:
 
 ## 4. https (encrypted clippings)
 
-- INet encrypts a URL request when the scheme is https, or when the URL-open flags force it: 0x08 ForceEncOn / 0x10 ForceEncOff (`INetMgr.h:216,218`). Clipper does not force it off, so every `https://` link is sent encrypted [inf].
-- The request and response are encrypted with keys of Palm's own; a server without them cannot read an https request [inf].
-- It **can** answer every https request with a clear CTP error: size and result are always parsed before any decryption [inf].
-- Plain-http clippings and all PQA pages need no crypto.
+Checked on the emulated Palm VIIx (2026-12-15) with a key of our own: Clipper rendered an https page served by Elaine, and the values the Palm computed (shared secret, session key, MIC) equal those of `tools/mobitex/elaine/palmsec.py`.
+
+### 4.1 Framing
+- INet encrypts a URL request when the scheme is https, or when the URL-open flags force it: 0x08 ForceEncOn / 0x10 ForceEncOff (`INetMgr.h:216,218`). Clipper does not force it off: every `https://` link (shown with a key icon) is sent encrypted.
+- Request: the CTP head in the clear (10-ctp 3.1), `F(1)=1`, `U keyIndex` (0), ALIGN, then the encrypted block below. Its plaintext is the URL body of 10-ctp 3.3 from bit 0.
+- Response: `U rspSize, U result` in the clear, ALIGN, then the encrypted block; its plaintext is `F(1) url, F(1) ext, ALIGN, content`, as in a clear response. An error result is sent and read in the clear.
+- Mail is never encrypted (10-ctp 5).
+
+### 4.2 Keys
+- Curve **sect163r1** (SEC 2), polynomial basis z^163 + z^7 + z^6 + z^3 + 1.
+- A field element is 21 bytes: a big-endian number whose low 163 bits hold the polynomial's coefficients in **reverse** order (the coefficient of z^i is bit 162 − i).
+- Server public key, a **Key2 record** of 54 bytes: `'Key2' | UInt16 0 | UInt16 version | UInt16 42 | UInt16 0 | x (21) | y (21)`.
+- The Palm uses the NV pref **`'SECU','PK'`** when it holds such a record (it is not signature-checked); otherwise its built-in Palm.Net key (version 9 on the Palm VIIx with Palm OS 3.5, version 2 on the Palm VII with Palm OS 3.2).
+- The Palm caches the expanded key in the RAM database **"Local Security Database"** (type `dbse`, creator `secu`), together with its sequence number. A cached key is used even when the pref has changed: after changing `'SECU','PK'`, delete that database (it is created again).
+- A key from the server (result 6, ctpErrSecPublicKeyBad) is accepted only with a signature by Palm's signing key, so a server of our own cannot install its key over the air.
+- The key does not depend on the proxy address: one key is used for every proxy.
+
+### 4.3 Request
+```
+UInt16 key version | UInt8 21 | x of the Palm's ephemeral public key (21) | UInt16 seq | 0 | 0
+ciphertext
+MIC (4)
+```
+- secret = SHA-1(x of d_server · R_ephemeral, as 21 bytes): 20 bytes. Only x is sent; x of the product does not depend on the sign of R.
+- key = secret[0:16] | SHA-1(secret)[0:16] = K | K1 | K2 | IV, 8 bytes each.
+- Cipher: **DES-X in 64-bit CFB**: keystream block = K2 ⊕ DES_K(register ⊕ K1), ciphertext = plaintext ⊕ keystream, register = the ciphertext block (IV first). A short last block is cut to its length: no padding.
+- MIC = SHA-1(the 28-byte header | plaintext)[0:4], in the clear.
+- seq counts the Palm's https requests.
+
+### 4.4 Response
+```
+UInt16 0 | UInt8 0 | UInt16 seq of the request | 0 | 0
+ciphertext
+MIC (4)
+```
+- The same K, K1, K2; the cipher starts again from IV.
+- MIC = SHA-1(the 7-byte header | plaintext)[0:4].
+- A different seq or a wrong MIC fails the page.
+
+### 4.5 Server
+- Without Palm.Net's private key a server cannot read an https request; it can still answer it with a clear CTP error.
+- With our own key in `'SECU','PK'` (a unit we control) Elaine serves https: `ELAINE_KEYS` = key files of `palmsec.py genkey`, picked by the request's key version.
+
+### 4.6 Proxy address: one entry and a factory default
+- The Palm has one proxy address, NV pref `'inet','IP'` (no pref: 10.1.134.165). The SDK's `'DP'` (inetDefaultFlashProxyID) is not used by Palm OS 3.5 or 3.2 on these units, and there is no list of proxies.
+- It is edited in **Prefs → Wireless**: "Proxy: a.b.c.d"; tapping it opens **Edit Proxy** (four numbers, OK, Cancel, **Default** = 10.1.134.165, "Tap Default to go back to the factory settings").
+- With an address other than 10.1.134.165, a request the network returns as illegal makes INet show an alert and go back to the default proxy (10-ctp 4.3).
+- An **osmocom provider** is therefore:
+  - Proxy 10.79.83.77 = MAN 0x4F534D, the base started with `--gateway-man 0x4F534D`;
+  - `'SECU','PK'` = our key;
+  - Elaine with that key.
+- Palm.Net is the Default button and no `'SECU','PK'`. The built-in address and key are not changed.
+- Emulator: env `PALM_IP=0x0A4F534D`, `PALM_SECU_PK=<Key2 hex>` (tools/mobitex/README.md). Tested: http and https pages at that address; the Wireless panel shows 10.79.83.77.
+- A real unit: type the address in Edit Proxy. Writing `'SECU','PK'` needs code on the device (HwrNVPrefSet), then delete "Local Security Database". Not done yet.
 
 ---
 
