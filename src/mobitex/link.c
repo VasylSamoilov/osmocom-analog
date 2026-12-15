@@ -533,6 +533,9 @@ void link_switch_mpak(mobitex_t *mobitex, const uint8_t *mpak, int mpak_len)
 		link_mpak_queue(mobitex, dest, mpak, mpak_len);
 		return;
 	}
+	if (!mo && mpak[7] == ((MPAK_CLASS_PSUBCOM << 6) | MPAK_PSUB_HPDATA)
+	 && mobitex_gw_tun_cudp(sender, dest, mpak + 8, mpak_len - 8))
+		return;
 	memcpy(back, mpak, mpak_len);
 	back[6] = (back[6] & 0x1F) | (MPAK_TS_NO_TRANSFER << 5);
 	LOGP_CHAN(DDSP, LOGL_NOTICE, "MPAK from MAN=%06X to MAN=%06X (%d bytes): %s, returned to its sender with traffic state NO_TRANSFER.\n",

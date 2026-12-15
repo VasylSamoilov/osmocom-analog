@@ -28,5 +28,6 @@ seq, repetitions, mailbox, AKT, inactivation, SVP5 poll, uplink timeline, REB/RE
 | `activation-workflow.md` | **Activating a Palm VIIx on our network, step by step** (key over HotSync with `palm-ident.py`, the network, every Activate screen, troubleshooting, emulator rehearsal) |
 | `activation-test-states.md` | Producing every activation answer from the osmocom side (grant codes, returned request, no answer, cancel, pre-activated), with screenshots |
 | `web-clipping-and-mail.md` | Web clipping and mail against Elaine: page cache and reloading, forms, missing pages, long requests, long incoming mail (More...) |
+| `ip-routing.md` | TCP, UDP and ICMP from the Palm to the host through a TUN device (`--gateway-tun`), the MbxTest app, what works and what does not |
 
 Tools: `tools/mobitex/` (its README lists them).

@@ -22,6 +22,12 @@ int mobitex_gw_uplink_ip(uint32_t sender_man, const uint8_t *pl, int plen);
 int mobitex_gw_uplink(uint32_t sender_man, const uint8_t *pl, int plen);
 int mobitex_gw_uplink_hpdata(uint32_t sender_man, uint32_t dest_man, const uint8_t *pl, int plen);
 
+int mobitex_gw_tun_init(const char *name, uint32_t ip_man);
+void mobitex_gw_tun_exit(void);
+int mobitex_gw_tun_is_open(void);
+int mobitex_gw_tun_raw(uint32_t sender, const uint8_t *pl, int plen);
+int mobitex_gw_tun_cudp(uint32_t sender, uint32_t dest, const uint8_t *pl, int plen);
+
 void mobitex_gw_drain(void);
 void mobitex_gw_returned(const uint8_t *mpak, int len, int ts, int posack);
 

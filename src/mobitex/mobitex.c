@@ -726,16 +726,20 @@ static void mobitex_rx_process_mrm(mobitex_t *mobitex)
 				       mobitex->mpak_header.extern_f,
 				       decoded_text, sizeof(decoded_text));
 		/* HPDATA to a gateway MAN (the Palm.Net proxy, the IP gateway, the
-		 * activation MAN): to the local server. Anything else (TEXT, DATA,
-		 * STATUS, HPDATA to another MAN): switched to that subscriber, or
-		 * returned to the sender (link_switch_mpak). */
+		 * activation MAN): to the local server (raw IP other than CTP: to the
+		 * host's TUN device with --gateway-tun). Anything else (TEXT, DATA,
+		 * STATUS, HPDATA to another MAN): switched to that subscriber; HPDATA
+		 * to a MAN that is none: to the TUN device as IP; else returned to the
+		 * sender (link_switch_mpak). */
 		uint32_t dest = mobitex->mpak_header.dest_man;
 		int hp = mobitex->mpak_header.mpak_type == MPAK_PSUB_HPDATA && !mobitex->mpak_header.extern_f;
 
 		if (hp && dest == mobitex_gw_man())
 			mobitex_gw_uplink(mobitex->mpak_header.sender_man, &PL(0), PLEN);
-		else if (hp && dest == mobitex_gw_ip_man())
-			mobitex_gw_uplink_ip(mobitex->mpak_header.sender_man, &PL(0), PLEN);
+		else if (hp && dest == mobitex_gw_ip_man()) {
+			if (!mobitex_gw_tun_raw(mobitex->mpak_header.sender_man, &PL(0), PLEN))
+				mobitex_gw_uplink_ip(mobitex->mpak_header.sender_man, &PL(0), PLEN);
+		}
 		else if (hp && dest == mobitex_gw_act_man())
 			mobitex_gw_uplink_hpdata(mobitex->mpak_header.sender_man, dest, &PL(0), PLEN);
 		else if (!mobitex_is_mobile_mode(mobitex) && mobitex->rx_stream_len >= 6 + 8)

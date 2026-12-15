@@ -87,6 +87,7 @@ static const char *gateway_bind = NULL;
 static uint32_t gateway_man = MOBITEX_GW_MAN_DEFAULT;
 static uint32_t gateway_ip_man = MOBITEX_GW_IP_MAN_DEFAULT;
 static uint32_t gateway_act_man = MOBITEX_GW_ACT_MAN_DEFAULT;
+static const char *gateway_tun = NULL;
 
 void print_help(const char *arg0)
 {
@@ -265,6 +266,12 @@ void print_help(const char *arg0)
 	printf("    --gateway-act-man <MAN>\n");
 	printf("        MAN whose HPDATA goes to the server as it is: where a Palm VII/VIIx without a MAN\n");
 	printf("        of its own sends its activation request (default 0x%06X, 0 = none).\n", MOBITEX_GW_ACT_MAN_DEFAULT);
+	printf("    --gateway-tun <device>\n");
+	printf("        Route the Palm's IP (TCP, UDP, ICMP; all but the proxy's CTP) through this TUN\n");
+	printf("        device of the host; the Palms are 10.<MAN>. Create it first, e.g.:\n");
+	printf("          sudo ip tuntap add dev mbx0 mode tun user $USER\n");
+	printf("          sudo ip addr add 10.255.255.254 peer 10.0.0.0/8 dev mbx0\n");
+	printf("          sudo ip link set mbx0 mtu 512 up\n");
 	main_mobile_print_station_id();
 	main_mobile_print_hotkeys();
 }
@@ -329,6 +336,7 @@ void print_help(const char *arg0)
 #define OPT_SVP5_TIMEOUT 319
 #define OPT_SVP3_PERIOD 320
 #define OPT_GATEWAY_ACT_MAN 321
+#define OPT_GATEWAY_TUN 323
 #define OPT_SVP3_CHANNEL 322
 
 static void add_options(void)
@@ -393,6 +401,7 @@ static void add_options(void)
 	option_add(OPT_GATEWAY_MAN, "gateway-man", 1);
 	option_add(OPT_GATEWAY_IP_MAN, "gateway-ip-man", 1);
 	option_add(OPT_GATEWAY_ACT_MAN, "gateway-act-man", 1);
+	option_add(OPT_GATEWAY_TUN, "gateway-tun", 1);
 	option_add(OPT_FIFO, "fifo", 1);
 	option_add(OPT_FIFO_FILE, "fifo-file", 1);
 	option_add(OPT_GROUP_REPS, "group-reps", 1);
@@ -630,6 +639,9 @@ static int handle_options(int short_option, int argi, char **argv)
 	case OPT_GATEWAY_ACT_MAN:
 		gateway_act_man = strtoul(argv[argi], NULL, 0);
 		break;
+	case OPT_GATEWAY_TUN:
+		gateway_tun = options_strdup(argv[argi]);
+		break;
 	default:
 		return main_mobile_handle_options(short_option, argi, argv);
 	}
@@ -829,6 +841,8 @@ int main(int argc, char *argv[])
 
 	if (gateway && mobitex_gw_init(gateway, gateway_bind, gateway_man, gateway_ip_man, gateway_act_man) < 0)
 		goto fail;
+	if (gateway_tun && mobitex_gw_tun_init(gateway_tun, gateway_ip_man) < 0)
+		goto fail;
 
 	if ((msg_fifo_path || msg_fifo_file) && msg_fifo_open(&msg_fifo, msg_fifo_path, msg_fifo_file) < 0)
 		goto fail;
@@ -838,6 +852,7 @@ int main(int argc, char *argv[])
 fail:
 	if (msg_fifo_path || msg_fifo_file)
 		msg_fifo_close(&msg_fifo);
+	mobitex_gw_tun_exit();
 	mobitex_gw_exit();
 
 	/* destroy transceiver instance */

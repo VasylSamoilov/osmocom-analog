@@ -1,0 +1,66 @@
+# IP routing: TCP, UDP and ICMP from a Palm VIIx to the host (`--gateway-tun`)
+
+The Palm.Net design (Palm's patent US 2001/0032254 A1, "Header compression" and "Tunneling support") lets
+the wireless network carry any IP packet, not only CTP to the proxy. The Palm's Mobitex interface sends IP in
+two forms:
+
+| destination | form | what is in the MPAK |
+|---|---|---|
+| 10/8 (the proxy 10.1.134.165 and any other 10.x.y.z) | **C-UDP** to MAN = the low 24 bits of the address | a flags octet and only the IP/UDP fields that differ from the defaults. UDP is always sent in the short proxy form: the Palm's own port only, **the destination port is left out** (taken to be the proxy's 5002) |
+| anything else | **raw IP** (HPDATA HPID 5) to the IP gateway MAN 0x018AA0 | the whole IPv4 datagram, ports and all |
+
+TCP and ICMP keep their own headers in both forms. A Palm's own address is 10.<its MAN>, e.g. MAN 0x01ABCD =
+10.1.171.205.
+
+The Palm OS documentation says applications "cannot directly use the net library to make wireless
+connections" and should use INetLib (CTP through the proxy). On the VIIx the Net Library works over the radio all
+the same, as the tests below show.
+
+## Setting up
+
+The base passes the Palm's IP to a TUN device of the host, and what the host routes back to 10/8 through it
+to the Palm. CTP to the proxy and activation still go to Elaine (`--gateway`).
+
+```
+sudo ip tuntap add dev mbx0 mode tun user $USER
+sudo ip addr add 10.255.255.254 peer 10.0.0.0/8 dev mbx0
+sudo ip addr add 172.31.255.254/32 dev mbx0          # a host address outside 10/8, for UDP (see below)
+sudo ip link set mbx0 mtu 512 up
+mobitex ... --gateway 127.0.0.1:4061 --gateway-tun mbx0
+```
+
+- The MTU of 512 keeps each datagram in one MPAK.
+- To reach other networks, enable forwarding and NAT for 10.0.0.0/8 on the host (left to you; off by default).
+- Raw IP UDP to port 5002 stays with Elaine (the proxy's CTP); everything else goes to the TUN device.
+- C-UDP to a MAN that is no subscriber here goes to the TUN device. To a subscriber it is switched to that Palm
+  as before.
+- From the host: a source in 10/8 goes to the Palm as C-UDP from the MAN of that address, any other source as
+  raw IP from the IP gateway MAN. A datagram the host resends while the same one still waits for the radio is
+  not queued twice.
+
+## What works (emulated Palm VIIx, test app MbxTest)
+
+| test | path | result |
+|---|---|---|
+| TCP to 10.255.255.254:7007 (echo) | C-UDP, flags 0x10 (protocol) | connects, sends, gets the echo |
+| UDP to 172.31.255.254:7007 (echo) | raw IP both ways | the echo arrives |
+| UDP to 10.255.255.254:7007 | C-UDP short form | **does not work**: the destination port is not sent; use an address outside 10/8 for UDP |
+| ICMP echo (raw IP socket) from an application | – | **open**: NetLib accepts the packet but does not send it. The Diagnostics System Test does get its ping out (answered by the base for the proxy address) |
+
+A UDP socket must be bound to a local port (`NetLibSocketBind`): unbound, NetLib sends from port 0, which no
+host can answer. An INET raw socket takes only TCP, UDP or IPRAW as its protocol (Palm OS Reference,
+NetLibSocketOpen), and the sender builds the IP header.
+
+## The radio goes inactive after each exchange
+
+About a second after the last packet the Palm brings its Mobitex interface down and sends INACTIVE. iMessenger
+and Clipper do the same after every request. The base then returns what the host sends with NO_TRANSFER until
+the Palm sends again (ACTIVE). For TCP this means the Palm's last ACK and its FIN go out only at the next use of
+the radio. Both ends resend, and the connection still ends. The SDK's per-interface inactivity timeout is not
+offered by the Mobitex interface (`netErrUnknownSetting`).
+
+## MbxTest
+
+`tools/mobitex/palm-test/`: a small Palm OS application (prc-tools-remix, Palm OS 3.5 SDK) with TCP, UDP and
+Ping buttons and a host/port field, and Idle (shows the interface's inactivity timeout). Its README has the
+build and the emulator steps.

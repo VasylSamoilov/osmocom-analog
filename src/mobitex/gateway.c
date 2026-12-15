@@ -446,9 +446,11 @@ uint32_t mobitex_gw_man(void)
 	return gw.open ? gw.man : 0xFFFFFFFF;
 }
 
+static struct { int open; struct osmo_fd ofd; uint32_t ip_man; int logged_fields; } tun;
+
 uint32_t mobitex_gw_ip_man(void)
 {
-	return gw.open ? gw.ip_man : 0xFFFFFFFF;
+	return gw.open ? gw.ip_man : tun.open ? tun.ip_man : 0xFFFFFFFF;
 }
 
 uint32_t mobitex_gw_act_man(void)
@@ -608,6 +610,8 @@ int mobitex_gw_uplink(uint32_t sender_man, const uint8_t *pl, int plen)
 		return 1;
 	}
 	if (proto != 0x11) {
+		if (mobitex_gw_tun_cudp(sender_man, gw.man, pl, plen))
+			return 1;
 		LOGP(DDSP, LOGL_NOTICE, "Gateway: IP protocol %d from MAN=%06X, only UDP is passed (and pings answered).\n",
 		     proto, sender_man);
 		return 0;
@@ -641,4 +645,297 @@ int mobitex_gw_uplink_hpdata(uint32_t sender_man, uint32_t dest_man, const uint8
 	     plen, sender_man, dest_man, pl[3]);
 	gw_to_server_raw(out, 7 + plen);
 	return 1;
+}
+
+/* ---- IP routing through a TUN device (--gateway-tun) ----
+ *
+ * Everything the Palm sends as IP that is not for the proxy server goes to a
+ * TUN device of the host, as a whole IPv4 datagram, and what the host routes
+ * to 10/8 through it comes back to the Palm with the MAN in the low 24 bits:
+ *   uplink:   raw IP to the IP gateway MAN (except UDP to the CTP port, which
+ *             is the proxy's), and CUDP to a MAN that is no subscriber here,
+ *             rebuilt to IPv4 (missing fields: version 4, TTL 64, no
+ *             fragment, UDP, source 10.<sender MAN>, destination 10.<addressee>)
+ *   downlink: a source in 10/8: CUDP from MAN <source & 0xFFFFFF> (UDP: both
+ *             ports; else the protocol and the rest as it is); else raw IP
+ *             from the IP gateway MAN.
+ * The device is one that exists and the user may open (ip tuntap add ... user
+ * NAME); give it an MTU that fits one MPAK (512). */
+
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <net/if.h>
+#include <linux/if_tun.h>
+
+#define CTP_PORT	5002
+
+
+static uint16_t sum16(uint32_t sum, const uint8_t *p, int len)
+{
+	int i;
+
+	for (i = 0; i + 1 < len; i += 2)
+		sum += p[i] << 8 | p[i + 1];
+	if (len & 1)
+		sum += p[len - 1] << 8;
+	while (sum >> 16)
+		sum = (sum & 0xFFFF) + (sum >> 16);
+	return sum;
+}
+
+/* UDP checksum over the pseudo header; ip: a whole IPv4/UDP datagram */
+static void udp_checksum(uint8_t *ip, int ihl, int tot)
+{
+	uint8_t ph[12];
+	uint16_t c;
+
+	memcpy(ph, ip + 12, 8);
+	ph[8] = 0;
+	ph[9] = 17;
+	ph[10] = (tot - ihl) >> 8;
+	ph[11] = tot - ihl;
+	ip[ihl + 6] = ip[ihl + 7] = 0;
+	c = ~sum16(sum16(0, ph, 12), ip + ihl, tot - ihl) & 0xFFFF;
+	if (!c)
+		c = 0xFFFF;
+	ip[ihl + 6] = c >> 8;
+	ip[ihl + 7] = c;
+}
+
+static void tun_write(uint32_t sender, const uint8_t *ip, int len)
+{
+	LOGP(DDSP, LOGL_INFO, "Gateway: IP protocol %d, %d bytes from MAN=%06X to %d.%d.%d.%d, to the host.\n",
+	     ip[9], len, sender, ip[16], ip[17], ip[18], ip[19]);
+	if (write(tun.ofd.fd, ip, len) < 0)
+		LOGP(DDSP, LOGL_NOTICE, "Gateway: write to the TUN device failed (%s).\n", strerror(errno));
+}
+
+int mobitex_gw_tun_is_open(void)
+{
+	return tun.open;
+}
+
+/* A raw IP datagram from the Palm (pl from its time octets: time, HPID 5, 08 00, IPv4).
+ * Returns 1 when it went to the host. UDP to the CTP port stays with the proxy server. */
+int mobitex_gw_tun_raw(uint32_t sender, const uint8_t *pl, int plen)
+{
+	const uint8_t *ip = pl + 6;
+	int ihl, tot;
+
+	if (!tun.open || plen < 6 + 20 || pl[3] != 5 || pl[4] != 0x08 || pl[5] != 0x00)
+		return 0;
+	ihl = (ip[0] & 0x0F) * 4;
+	tot = ip[2] << 8 | ip[3];
+	if ((ip[0] >> 4) != 4 || ihl < 20 || tot > plen - 6 || tot < ihl)
+		return 0;
+	if (ip[9] == 17 && tot >= ihl + 8 && (ip[ihl + 2] << 8 | ip[ihl + 3]) == CTP_PORT && gw.open)
+		return 0;
+	tun_write(sender, ip, tot);
+	return 1;
+}
+
+/* A CUDP datagram from the Palm to a MAN that is not a subscriber (pl from the time
+ * octets). Returns 1 when it went to the host. */
+int mobitex_gw_tun_cudp(uint32_t sender, uint32_t dest, const uint8_t *pl, int plen)
+{
+	uint8_t ip[2048];
+	int p = 4, f, ihl = 20, tot, proto = 17;
+	uint32_t src = 0x0A000000 | sender, dst = 0x0A000000 | dest;
+	int sport = 0, dport = CTP_PORT;
+	uint16_t c;
+
+	if (!tun.open || plen < 4 || (pl[3] & 0x01))
+		return 0;
+	f = pl[3];
+	memset(ip, 0, 28);
+	ip[0] = 0x45;
+	ip[8] = 64;
+	if (f & 0x80) {
+		if (plen < 6)
+			return 0;
+		sport = pl[4] << 8 | pl[5];	/* only the Palm's port; the other is the CTP port */
+		p = 6;
+	} else {
+		if (f & 0x40) {
+			if (p + 3 > plen)
+				return 0;
+			if ((pl[p] >> 4) == 4)
+				ip[0] = pl[p];
+			ip[1] = pl[p + 1];
+			ip[8] = pl[p + 2];
+			p += 3;
+		}
+		if (f & 0x20) {
+			if (p + 4 > plen)
+				return 0;
+			memcpy(ip + 4, pl + p, 4);
+			p += 4;
+		}
+		if (f & 0x10) {
+			if (p + 1 > plen)
+				return 0;
+			proto = pl[p++];
+		}
+		if (f & 0x08) {
+			if (p + 4 > plen)
+				return 0;
+			src = (uint32_t)pl[p] << 24 | pl[p + 1] << 16 | pl[p + 2] << 8 | pl[p + 3];
+			p += 4;
+		}
+		if (f & 0x04) {
+			if (p + 4 > plen)
+				return 0;
+			dst = (uint32_t)pl[p] << 24 | pl[p + 1] << 16 | pl[p + 2] << 8 | pl[p + 3];
+			p += 4;
+		}
+		if (proto == 17) {
+			if (p + 4 > plen)
+				return 0;
+			sport = pl[p] << 8 | pl[p + 1];
+			dport = pl[p + 2] << 8 | pl[p + 3];
+			p += 4;
+		}
+		if (tun.logged_fields++ < 5)
+			LOGP(DDSP, LOGL_INFO, "Gateway: CUDP flags 0x%02X from MAN=%06X: version/TOS/TTL %02X %02X %02X, id/fragment %02X%02X %02X%02X, protocol %d.\n",
+			     f, sender, ip[0], ip[1], ip[8], ip[4], ip[5], ip[6], ip[7], proto);
+	}
+	ip[0] = 0x45;			/* the Palm's options are not carried */
+	ip[9] = proto;
+	ip[12] = src >> 24; ip[13] = src >> 16; ip[14] = src >> 8; ip[15] = src;
+	ip[16] = dst >> 24; ip[17] = dst >> 16; ip[18] = dst >> 8; ip[19] = dst;
+	if (proto == 17) {
+		tot = ihl + 8 + plen - p;
+		if (tot > (int)sizeof(ip))
+			return 0;
+		ip[ihl] = sport >> 8; ip[ihl + 1] = sport;
+		ip[ihl + 2] = dport >> 8; ip[ihl + 3] = dport;
+		ip[ihl + 4] = (tot - ihl) >> 8; ip[ihl + 5] = tot - ihl;
+		memcpy(ip + ihl + 8, pl + p, plen - p);
+	} else {
+		tot = ihl + plen - p;
+		if (tot > (int)sizeof(ip))
+			return 0;
+		memcpy(ip + ihl, pl + p, plen - p);
+	}
+	ip[2] = tot >> 8;
+	ip[3] = tot;
+	if (proto == 17)
+		udp_checksum(ip, ihl, tot);
+	c = ~sum16(0, ip, ihl) & 0xFFFF;
+	ip[10] = c >> 8;
+	ip[11] = c;
+	tun_write(sender, ip, tot);
+	return 1;
+}
+
+/* Queue for a mobile unless the same datagram already waits (a resent TCP segment
+ * from the host while the radio is slower than its timer). */
+static void tun_put(uint32_t sender, uint32_t man, const uint8_t *payload, int len)
+{
+	struct gw_item *it;
+
+	for (it = gw.backlog; it; it = it->next) {
+		if (it->man == man && it->sender == sender && it->len == len && !memcmp(it->payload, payload, len)) {
+			LOGP(DDSP, LOGL_DEBUG, "Gateway: the same datagram for MAN=%06X already waits, not queued again.\n", man);
+			return;
+		}
+	}
+	gw_backlog_put(sender, man, payload, len);
+	mobitex_gw_drain();
+}
+
+/* A datagram the host routed into the TUN device: to its Palm. */
+static int tun_read(struct osmo_fd *ofd, unsigned int what)
+{
+	uint8_t ip[2048], payload[2048 + 8];
+	int n, ihl, tot, h;
+	uint32_t src, dst, man;
+
+	(void)what;
+	n = read(ofd->fd, ip, sizeof(ip));
+	if (n < 20 || (ip[0] >> 4) != 4)
+		return 0;
+	ihl = (ip[0] & 0x0F) * 4;
+	tot = ip[2] << 8 | ip[3];
+	if (ihl < 20 || tot > n || tot < ihl)
+		return 0;
+	src = (uint32_t)ip[12] << 24 | ip[13] << 16 | ip[14] << 8 | ip[15];
+	dst = (uint32_t)ip[16] << 24 | ip[17] << 16 | ip[18] << 8 | ip[19];
+	man = dst & 0xFFFFFF;
+	if ((dst >> 24) != 10 || !man)
+		return 0;
+	if ((src >> 24) == 10 && (src & 0xFFFFFF)) {
+		/* CUDP from the source's MAN; the Palm rebuilds both addresses from the MANs */
+		memset(payload, 0, 3);
+		if (ip[9] == 17 && ihl == 20 && !((ip[6] & 0x3F) | ip[7]) && tot >= ihl + 8) {
+			payload[3] = 0x00;	/* UDP, 10/8: source port, destination port */
+			memcpy(payload + 4, ip + ihl, 4);
+			h = 8;
+			memcpy(payload + h, ip + ihl + 8, tot - ihl - 8);
+			h += tot - ihl - 8;
+		} else {
+			payload[3] = 0x10 | (((ip[6] & 0x3F) | ip[7]) ? 0x20 : 0);
+			h = 4;
+			if (payload[3] & 0x20) {
+				memcpy(payload + h, ip + 4, 4);
+				h += 4;
+			}
+			payload[h++] = ip[9];
+			memcpy(payload + h, ip + ihl, tot - ihl);
+			h += tot - ihl;
+		}
+		LOGP(DDSP, LOGL_INFO, "Gateway: IP protocol %d, %d bytes from the host (%d.%d.%d.%d) for MAN=%06X as CUDP.\n",
+		     ip[9], tot, ip[12], ip[13], ip[14], ip[15], man);
+		tun_put(src & 0xFFFFFF, man, payload, h);
+		return 0;
+	}
+	payload[0] = payload[1] = payload[2] = 0;
+	payload[3] = 5;
+	payload[4] = 0x08;
+	payload[5] = 0x00;
+	memcpy(payload + 6, ip, tot);
+	LOGP(DDSP, LOGL_INFO, "Gateway: IP protocol %d, %d bytes from the host (%d.%d.%d.%d) for MAN=%06X as raw IP.\n",
+	     ip[9], tot, ip[12], ip[13], ip[14], ip[15], man);
+	tun_put(tun.ip_man, man, payload, 6 + tot);
+	return 0;
+}
+
+int mobitex_gw_tun_init(const char *name, uint32_t ip_man)
+{
+	struct ifreq ifr;
+	int fd;
+
+	fd = open("/dev/net/tun", O_RDWR);
+	if (fd < 0) {
+		LOGP(DDSP, LOGL_ERROR, "Gateway: cannot open /dev/net/tun (%s).\n", strerror(errno));
+		return -errno;
+	}
+	memset(&ifr, 0, sizeof(ifr));
+	ifr.ifr_flags = IFF_TUN | IFF_NO_PI;
+	strncpy(ifr.ifr_name, name, IFNAMSIZ - 1);
+	if (ioctl(fd, TUNSETIFF, &ifr) < 0) {
+		LOGP(DDSP, LOGL_ERROR, "Gateway: cannot attach to TUN device '%s' (%s). Create it first: "
+		     "sudo ip tuntap add dev %s mode tun user $USER\n", name, strerror(errno), name);
+		close(fd);
+		return -EIO;
+	}
+	osmo_fd_setup(&tun.ofd, fd, OSMO_FD_READ, tun_read, NULL, 0);
+	if (osmo_fd_register(&tun.ofd) < 0) {
+		close(fd);
+		return -EIO;
+	}
+	tun.ip_man = ip_man & 0xFFFFFF;
+	tun.open = 1;
+	LOGP(DDSP, LOGL_NOTICE, "Gateway: IP to and from the host through TUN device %s (raw IP from MAN %06X).\n",
+	     ifr.ifr_name, tun.ip_man);
+	return 0;
+}
+
+void mobitex_gw_tun_exit(void)
+{
+	if (!tun.open)
+		return;
+	osmo_fd_unregister(&tun.ofd);
+	close(tun.ofd.fd);
+	tun.open = 0;
 }

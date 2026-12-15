@@ -1,0 +1,10 @@
+#define MainForm	1000
+#define HostField	1001
+#define PortField	1002
+#define TcpButton	1003
+#define UdpButton	1004
+#define PingButton	1005
+#define ClearButton	1006
+#define OutField	1007
+#define OutScroll	1008
+#define IdleButton	1009
