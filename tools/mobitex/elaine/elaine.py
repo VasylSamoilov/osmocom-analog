@@ -115,6 +115,43 @@ def decode_url_body(r):
     return out
 
 
+# ---- RMP reassembly (10-ctp section 2): a request longer than one datagram (483 bytes with the RMP header)
+# comes as datagrams seq 0..n, all but the last with last=0; each request on a socket of its own ----
+RMP_PARTS = {}          # (MAN, Palm port) -> {'t': time of the last part, 'parts': {seq: payload}}
+RMP_TIMEOUT = 60.0
+
+
+def rmp_collect(man, pport, req):
+    """The whole request (one RMP datagram, last=1, seq 0) once all its parts are here, else None."""
+    r = Bits(req)
+    last, seq = r.bit(), uintv(r)
+    r.align()
+    payload = req[r.p // 8:]
+    now = time.time()
+    for k in [k for k, v in RMP_PARTS.items() if now - v['t'] > RMP_TIMEOUT]:
+        print('  RMP: parts of a request from MAN=%06X port %d dropped (incomplete after %d s): seq %s' % (
+            k[0], k[1], RMP_TIMEOUT, sorted(RMP_PARTS[k]['parts'])), flush=True)
+        del RMP_PARTS[k]
+    if last and seq == 0 and (man, pport) not in RMP_PARTS:
+        return req                          # the usual case: one datagram
+    e = RMP_PARTS.setdefault((man, pport), {'t': now, 'parts': {}, 'last': None})
+    e['t'] = now
+    e['parts'][seq] = payload
+    if last:
+        e['last'] = seq
+    if e['last'] is None or any(i not in e['parts'] for i in range(e['last'] + 1)):
+        print('  RMP: part seq %d%s of a request from MAN=%06X port %d, waiting for %s' % (
+            seq, ' (last)' if last else '', man, pport,
+            'the last one' if e['last'] is None else
+            'seq ' + ','.join(str(i) for i in range(e['last'] + 1) if i not in e['parts'])), flush=True)
+        return None
+    whole = b''.join(e['parts'][i] for i in range(e['last'] + 1))
+    del RMP_PARTS[(man, pport)]
+    print('  RMP: request from MAN=%06X port %d complete, %d datagrams, %d bytes' % (
+        man, pport, len(e['parts']), len(whole)), flush=True)
+    return rmp_header(True, 0) + whole
+
+
 def decode_request(req):
     """RMP header + CTP head (+ mail body start), as a dict; 10-ctp."""
     r = Bits(req)
@@ -768,6 +805,9 @@ def main():
         req = data[8:]
         print('%s request MAN=%06X port %d -> %d: %s' % (time.strftime('%H:%M:%S'), man, pport, sport, req.hex()),
               flush=True)
+        req = rmp_collect(man, pport, req)
+        if req is None:
+            continue
         a = answer(man, pport, req)
         if a is not None:
             sport, rsp = a
