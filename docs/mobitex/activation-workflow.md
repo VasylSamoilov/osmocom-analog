@@ -23,7 +23,7 @@ which nobody can use any more. So our own key has to go onto the Palm **before**
 ```
  Palm VIIx ──radio──> osmocom mobitex base ──UDP──> Elaine (proxy) + activation.py
    'SECU','PK' = our key       --gateway 127.0.0.1:4061      ELAINE_KEYS = our key (private part)
-                               --gateway-act-man 0x15        ELAINE_ACT_KEY = the Palm's activation key
+                               --gateway-act-man 0x15        the Palm's activation key (built in)
 ```
 
 ## 2. The tools
@@ -67,7 +67,8 @@ Tested against a simulated Palm (all commands), not yet against a real unit.
 - HotSync cradle or cable (RS-232) + USB-serial adapter → `/dev/ttyUSB0` (user in `dialout`).
 - The base: USRP B210 (`tools/mobitex/sdr/base-run.sh`) and a licence for the band. Transmit only with the operator's OK.
 - `python3`, pycryptodome (`palmsec.py`, `activation.py`).
-- The Palm's fixed 8-byte activation key (hex) for `ELAINE_ACT_KEY`. It is not in the repository.
+- Nothing else secret: the identity block of the request is encrypted with a DES key that is the same in every
+  Palm VIIx, `40 32 a0 bd 15 b7 f5 61`. `activation.py` uses it by default (`ELAINE_ACT_KEY` overrides it).
 
 ## 4. Make our key (once)
 
@@ -96,7 +97,7 @@ Undo at any time: `palm-ident.py del-key` (Palm.Net's key again).
 
 ```
 cd tools/mobitex/elaine
-ELAINE_KEYS=~/osmocom-key.json ELAINE_ACT_KEY=<hex> python3 elaine.py          # listens on 127.0.0.1:4061
+ELAINE_KEYS=~/osmocom-key.json python3 elaine.py          # listens on 127.0.0.1:4061
 tools/mobitex/sdr/base-run.sh --gateway 127.0.0.1:4061                          # the base on air (B210)
 ```
 `ELAINE_MAN_FIRST` (default 0x01B001) is the first MAN handed out. Elaine logs every request: device, user names,
@@ -151,7 +152,7 @@ for it.
 - **Activation Failed / Unable to Activate**: the server refused (see Elaine's log: `grant status`). "Need To Register"
   comes for a pre-activated unit the server does not know.
 - **No answer although the request arrived** (Elaine logs `not answered: ...`, the Palm then times out): the Palm
-  encrypts to another key (step 5.3 not done, or Elaine started without `ELAINE_KEYS` or `ELAINE_ACT_KEY`).
+  encrypts to another key (step 5.3 not done, or Elaine started without `ELAINE_KEYS`).
 - Wrong key in the Palm after a key change: delete "Local Security Database" (`set-key` does it).
 - Back to Palm.Net state: `palm-ident.py del-key`, `palm-ident.py deactivate`, or restore the backup.
 
@@ -162,7 +163,7 @@ key from `PALM_SECU_PK`, so no HotSync is needed:
 
 ```
 cd tools/mobitex
-ELAINE_KEYS=~/osmocom-key.json ELAINE_ACT_KEY=<hex> python3 elaine/elaine.py &
+ELAINE_KEYS=~/osmocom-key.json python3 elaine/elaine.py &
 PALM_SECU_PK=$(python3 elaine/palmsec.py pub ~/osmocom-key.json) PALM_MAN=0x20 PALM_USER= \
 PALM_NVPREFS=/tmp/nv.txt PALM_DIR=<palm dir> EMU_CMDS=reset-hard python3 bridge/mbxbridge.py 1800 <image copy>
 ```

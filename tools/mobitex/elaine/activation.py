@@ -14,8 +14,8 @@ Two steps:
 
 Accounts: spool/accounts.json, by device identity: MAN, user name, MD5 of the password (what the
 Palm sends with its mail requests). The same device gets the same MAN again.
-Env: ELAINE_ACT_KEY (hex, 8 bytes; without it no request is answered), ELAINE_MAN_FIRST (first MAN
-handed out, default 0x01B001).
+Env: ELAINE_ACT_KEY (hex, 8 bytes; default: the Palm VIIx's built-in activation key), ELAINE_MAN_FIRST
+(first MAN handed out, default 0x01B001).
 """
 import hashlib, json, os, time
 
@@ -31,11 +31,14 @@ NOT_REGISTERED = 6      # "Need To Register" (a pre-activated unit we do not kno
 FAILED = 9              # "Activation Failed"
 
 MAN_FIRST = int(os.environ.get('ELAINE_MAN_FIRST', '0x01B001'), 0)
+# The DES key (ECB) the Palm VIIx (Palm OS 3.5) encrypts the identity block of its activation request with,
+# and decrypts our answer with. The same in every unit.
+ACT_KEY = '4032a0bd15b7f561'
 
 
 def _des():
     from Crypto.Cipher import DES
-    k = os.environ.get('ELAINE_ACT_KEY', '')
+    k = os.environ.get('ELAINE_ACT_KEY') or ACT_KEY
     if len(k) != 16:
         return None
     return DES.new(bytes.fromhex(k), DES.MODE_ECB)
