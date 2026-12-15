@@ -567,8 +567,48 @@ int mobitex_gw_uplink(uint32_t sender_man, const uint8_t *pl, int plen)
 			p += 4;
 		}
 	}
+	if (proto == 0x01 && p + 8 <= plen && pl[p] == 8) {
+		/* ICMP echo request (ping) to the proxy address: the gateway answers it
+		 * (the Palm's Diagnostics "System Test" pings the proxy). The reply is
+		 * the request in the same CUDP form, source and destination swapped,
+		 * ICMP type 0 with a new checksum. */
+		uint8_t rsp[2048];
+		int i;
+
+		if (plen > (int)sizeof(rsp))
+			return 0;
+		memcpy(rsp, pl, plen);
+		rsp[0] = rsp[1] = rsp[2] = 0;	/* time */
+		if ((f & 0x0C) == 0x0C) {	/* both addresses present: swap them */
+			int sa = 4 + ((f & 0x40) ? 3 : 0) + ((f & 0x20) ? 4 : 0) + 1;
+
+			memcpy(rsp + sa, pl + sa + 4, 4);
+			memcpy(rsp + sa + 4, pl + sa, 4);
+		}
+		rsp[p] = 0;			/* echo reply */
+		rsp[p + 2] = rsp[p + 3] = 0;
+		{
+			uint32_t sum = 0;
+
+			for (i = p; i + 1 < plen; i += 2)
+				sum += rsp[i] << 8 | rsp[i + 1];
+			if ((plen - p) & 1)
+				sum += rsp[plen - 1] << 8;
+			while (sum >> 16)
+				sum = (sum & 0xFFFF) + (sum >> 16);
+			sum = ~sum & 0xFFFF;
+			rsp[p + 2] = sum >> 8;
+			rsp[p + 3] = sum;
+		}
+		LOGP(DDSP, LOGL_INFO, "Gateway: ICMP echo request from MAN=%06X (flags 0x%02X, %d bytes), answered.\n",
+		     sender_man, f, plen - p);
+		gw_backlog_put(gw.man, sender_man, rsp, plen);
+		mobitex_gw_drain();
+		return 1;
+	}
 	if (proto != 0x11) {
-		LOGP(DDSP, LOGL_NOTICE, "Gateway: IP protocol %d from MAN=%06X, only UDP is passed.\n", proto, sender_man);
+		LOGP(DDSP, LOGL_NOTICE, "Gateway: IP protocol %d from MAN=%06X, only UDP is passed (and pings answered).\n",
+		     proto, sender_man);
 		return 0;
 	}
 	if (p > plen)

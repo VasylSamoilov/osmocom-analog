@@ -612,6 +612,7 @@ double mobitex_frame_seconds(mobitex_t *mobitex, int blocks);
 /* link.c */
 extern mobitex_link_params_t mobitex_link_defaults;
 void link_mpak_queue(mobitex_t *mobitex, uint32_t dest_man, const uint8_t *mpak, int mpak_len);
+void link_switch_mpak(mobitex_t *mobitex, const uint8_t *mpak, int mpak_len);
 int  link_mpak_room(mobitex_t *mobitex, uint32_t man);
 void link_heard(mobitex_t *mobitex, uint32_t man);
 void link_inactive(mobitex_t *mobitex, uint32_t man);

@@ -482,6 +482,37 @@ void link_mpak_queue(mobitex_t *mobitex, uint32_t dest_man, const uint8_t *mpak,
 	mobitex->link_pending++;
 }
 
+/* Switching between subscribers (MASC/MPAK Traffic Handling Principles): an
+ * MPAK from a mobile to another subscriber goes to that subscriber as it is.
+ * One for a subscriber this base does not know, or knows as inactive, goes
+ * back to its sender with traffic state NO_TRANSFER. (Never ILLEGAL: a Palm
+ * VII/VIIx takes an MPAK returned ILLEGAL for the network's order to
+ * deactivate it.) A mobile may send to itself: Diagnostics' Wireless Test on
+ * the Palm does, and passes when the MPAK comes back. */
+void link_switch_mpak(mobitex_t *mobitex, const uint8_t *mpak, int mpak_len)
+{
+	uint32_t sender, dest;
+	mobitex_mobile_t *mo;
+	uint8_t back[sizeof(((mobitex_mrm_t *)0)->data)];
+
+	if (mpak_len < 8 || mpak_len > (int)sizeof(back))
+		return;
+	sender = (uint32_t)mpak[0] << 16 | mpak[1] << 8 | mpak[2];
+	dest = (uint32_t)mpak[3] << 16 | mpak[4] << 8 | mpak[5];
+	mo = mobile_get(mobitex, dest, 0);
+	if (mo && !mo->inactive) {
+		LOGP_CHAN(DDSP, LOGL_INFO, "MPAK from MAN=%06X to MAN=%06X (%d bytes) switched to it.\n",
+			  sender, dest, mpak_len);
+		link_mpak_queue(mobitex, dest, mpak, mpak_len);
+		return;
+	}
+	memcpy(back, mpak, mpak_len);
+	back[6] = (back[6] & 0x1F) | (MPAK_TS_NO_TRANSFER << 5);
+	LOGP_CHAN(DDSP, LOGL_NOTICE, "MPAK from MAN=%06X to MAN=%06X (%d bytes): %s, returned to its sender with traffic state NO_TRANSFER.\n",
+		  sender, dest, mpak_len, mo ? "that subscriber is inactive" : "no such subscriber here");
+	link_mpak_queue(mobitex, sender, back, mpak_len);
+}
+
 /* The queue head of a mobile has failed: MAX_REP repetitions unanswered. */
 static void mpak_failed(mobitex_t *mobitex, mobitex_mobile_t *mo, const char *why)
 {

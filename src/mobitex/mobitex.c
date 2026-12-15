@@ -722,18 +722,21 @@ static void mobitex_rx_process_mrm(mobitex_t *mobitex)
 		mobitex_decode_psubcom(mobitex, mobitex->mpak_header.mpak_type,
 				       mobitex->mpak_header.extern_f,
 				       decoded_text, sizeof(decoded_text));
-		/* HPDATA to the gateway MAN (the Palm.Net proxy): to the local server */
-		if (mobitex->mpak_header.mpak_type == MPAK_PSUB_HPDATA && !mobitex->mpak_header.extern_f) {
-			if (mobitex->mpak_header.dest_man == mobitex_gw_man())
-				mobitex_gw_uplink(mobitex->mpak_header.sender_man, &PL(0), PLEN);
-			else if (mobitex->mpak_header.dest_man == mobitex_gw_ip_man())
-				mobitex_gw_uplink_ip(mobitex->mpak_header.sender_man, &PL(0), PLEN);
-			else if (mobitex->mpak_header.dest_man == mobitex_gw_act_man())
-				mobitex_gw_uplink_hpdata(mobitex->mpak_header.sender_man, mobitex->mpak_header.dest_man, &PL(0), PLEN);
-			else
-				LOGP_CHAN(DDSP, LOGL_NOTICE, "HPDATA from MAN=%06X to MAN=%06X (HPID %d, %d bytes): no gateway for that MAN, not forwarded.\n",
-					  mobitex->mpak_header.sender_man, mobitex->mpak_header.dest_man, PLEN > 3 ? PL(3) : -1, PLEN);
-		}
+		/* HPDATA to a gateway MAN (the Palm.Net proxy, the IP gateway, the
+		 * activation MAN): to the local server. Anything else (TEXT, DATA,
+		 * STATUS, HPDATA to another MAN): switched to that subscriber, or
+		 * returned to the sender (link_switch_mpak). */
+		uint32_t dest = mobitex->mpak_header.dest_man;
+		int hp = mobitex->mpak_header.mpak_type == MPAK_PSUB_HPDATA && !mobitex->mpak_header.extern_f;
+
+		if (hp && dest == mobitex_gw_man())
+			mobitex_gw_uplink(mobitex->mpak_header.sender_man, &PL(0), PLEN);
+		else if (hp && dest == mobitex_gw_ip_man())
+			mobitex_gw_uplink_ip(mobitex->mpak_header.sender_man, &PL(0), PLEN);
+		else if (hp && dest == mobitex_gw_act_man())
+			mobitex_gw_uplink_hpdata(mobitex->mpak_header.sender_man, dest, &PL(0), PLEN);
+		else if (!mobitex_is_mobile_mode(mobitex) && mobitex->rx_stream_len >= 6 + 8)
+			link_switch_mpak(mobitex, mobitex->rx_stream + 6, mobitex->rx_stream_len - 6);
 	} else {
 		/* Class 1/2: the Palm drops these; show the payload */
 		mobitex_fmt_hex(mobitex, 0, decoded_text, sizeof(decoded_text));
