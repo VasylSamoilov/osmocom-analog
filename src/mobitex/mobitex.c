@@ -29,6 +29,9 @@ static int mobitex_mpak_build(uint8_t *out, int out_size, uint32_t sender, uint3
 
 /* Send SVP2 channel orders (set by main when --upfreq/--dofreq is given) */
 int mobitex_svp2_orders = 0;
+/* neighbour channels for the SVP3 channel list (--svp3-channel), after our own */
+struct mobitex_svp3_chan mobitex_svp3_list[30];
+int mobitex_svp3_list_n = 0;
 static int mobitex_emit_preamble(mobitex_t *mobitex, uint8_t *bits);
 static void mobitex_assemble_message(mobitex_t *mobitex);
 static void mobitex_tx_logingra(mobitex_t *mobitex, uint32_t mobile_man);
@@ -1562,20 +1565,36 @@ static void mobitex_tx_svp(mobitex_t *mobitex)
 		 * stays 0x18 (bytes_last 1, seq 8): for an SVP it is the
 		 * priority/mask field every SVP must pass. */
 		{
-			static uint8_t more[MOBITEX_SVP6_LIST_BLOCKS][MOBITEX_DATA_BYTES];
+			static uint8_t more[8][MOBITEX_DATA_BYTES];	/* SVP3 list: up to 7 blocks */
 			int nmore = 0, b, k;
 
 			if (mobitex->tx_svp_type == 3 && (mobitex->tx_dofreq != 0 || mobitex->tx_upfreq != 0)) {
 				/* SVP3 channel list (MIS/MobyMon block 1): byte 0 count,
 				 * then UPFREQ/DOFREQ pairs (16 bit BE) from byte 2; our
 				 * own pair, the mobile keeps it as CURRENT_LIST */
-				memset(more[0], 0, MOBITEX_DATA_BYTES);
-				more[0][0] = 1;
-				more[0][2] = (mobitex->tx_upfreq >> 8) & 0xFF;
-				more[0][3] = mobitex->tx_upfreq & 0xFF;
-				more[0][4] = (mobitex->tx_dofreq >> 8) & 0xFF;
-				more[0][5] = mobitex->tx_dofreq & 0xFF;
-				nmore = 1;
+				/* (UPFREQ, DOFREQ) pairs from byte 2, our own first, then
+				 * the neighbours of --svp3-channel. The Palm reads the
+				 * DOFREQ of each pair (4 bytes from byte 4) into its
+				 * current channel list and scans those channels first. */
+				uint8_t lst[8 * MOBITEX_DATA_BYTES];
+				int n = 1 + mobitex_svp3_list_n, i, len;
+
+				memset(lst, 0, sizeof(lst));
+				lst[0] = n;
+				lst[2] = (mobitex->tx_upfreq >> 8) & 0xFF;
+				lst[3] = mobitex->tx_upfreq & 0xFF;
+				lst[4] = (mobitex->tx_dofreq >> 8) & 0xFF;
+				lst[5] = mobitex->tx_dofreq & 0xFF;
+				for (i = 0; i < mobitex_svp3_list_n; i++) {
+					lst[6 + 4 * i] = mobitex_svp3_list[i].up >> 8;
+					lst[7 + 4 * i] = mobitex_svp3_list[i].up;
+					lst[8 + 4 * i] = mobitex_svp3_list[i].down >> 8;
+					lst[9 + 4 * i] = mobitex_svp3_list[i].down;
+				}
+				len = 2 + 4 * n;
+				nmore = (len + MOBITEX_DATA_BYTES - 1) / MOBITEX_DATA_BYTES;
+				for (i = 0; i < nmore; i++)
+					memcpy(more[i], lst + i * MOBITEX_DATA_BYTES, MOBITEX_DATA_BYTES);
 			}
 			if (mobitex->tx_svp_type == 5) {
 				/* SVP5: the MAN at stream bytes 0x12-0x14 (block 1) */

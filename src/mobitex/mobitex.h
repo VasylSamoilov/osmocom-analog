@@ -595,6 +595,9 @@ int  mobitex_create(const char *kanal, double rx_frequency, double tx_frequency,
 void mobitex_destroy(sender_t *sender);
 void mobitex_msg_send(uint32_t dest_man, const char *text, int length);
 extern int mobitex_svp2_orders;
+struct mobitex_svp3_chan { uint16_t up, down; };
+extern struct mobitex_svp3_chan mobitex_svp3_list[30];
+extern int mobitex_svp3_list_n;
 /* Show a received frame: for an MRM dest_man/sender_man are the MPAK's
  * addressee and sender; for any other frame dest_man is the link-control
  * MAN and sender_man != 0 means it is the sender's (uplink, base mode) */

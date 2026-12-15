@@ -163,6 +163,9 @@ void print_help(const char *arg0)
 	printf("        Signal improvement threshold for roaming dB (default %d, SVP1/SVP3).\n", better_base);
 	printf("    --upfreq <channel>\n");
 	printf("        Uplink channel number for SVP2/4 (default %d).\n", upfreq_ch);
+	printf("    --svp3-channel <downlink channel>\n");
+	printf("        A neighbour base's channel for the SVP3 channel list, after our own (up to 30,\n");
+	printf("        repeat the option). Palms keep the list and scan these channels first.\n");
 	printf("    --dofreq <channel>\n");
 	printf("        Downlink channel number for SVP2/4 (default %d).\n", dofreq_ch);
 	printf("    --cycle-time <n>\n");
@@ -325,6 +328,7 @@ void print_help(const char *arg0)
 #define OPT_SVP5_TIMEOUT 319
 #define OPT_SVP3_PERIOD 320
 #define OPT_GATEWAY_ACT_MAN 321
+#define OPT_SVP3_CHANNEL 322
 
 static void add_options(void)
 {
@@ -357,6 +361,7 @@ static void add_options(void)
 	option_add(OPT_BETTER_BASE, "better-base", 1);
 	option_add(OPT_UPFREQ, "upfreq", 1);
 	option_add(OPT_DOFREQ, "dofreq", 1);
+	option_add(OPT_SVP3_CHANNEL, "svp3-channel", 1);
 	option_add(OPT_SLOT_LEN, "slot-length", 1);
 	option_add(OPT_FREE_SLOTS, "free-slots", 1);
 	option_add(OPT_RAND_SLOTS, "rand-slots", 1);
@@ -496,6 +501,17 @@ static int handle_options(int short_option, int argi, char **argv)
 		break;
 	case OPT_DOFREQ:
 		dofreq_ch = atoi(argv[argi]);
+		break;
+	case OPT_SVP3_CHANNEL:
+		if (mobitex_svp3_list_n >= 30) {
+			fprintf(stderr, "At most 30 --svp3-channel.\n");
+			return -EINVAL;
+		}
+		/* the Palm reads only the downlink channel; the pair's uplink
+		 * field gets the duplex partner (39 MHz below) */
+		mobitex_svp3_list[mobitex_svp3_list_n].down = atoi(argv[argi]);
+		mobitex_svp3_list[mobitex_svp3_list_n].up = atoi(argv[argi]) - 3120;
+		mobitex_svp3_list_n++;
 		break;
 	case OPT_SLOT_LEN:
 		slot_length = atoi(argv[argi]);

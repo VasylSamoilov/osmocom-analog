@@ -74,3 +74,17 @@ in tests on 2026-12-15, and what Elaine does about it.
   was successful.*
 - **Options → System Test** pings the proxy address (ICMP echo); the gateway answers: *The System Test was successful.*
   Run it once the Palm has registered (right after the radio comes up it may report *timeout (Net 1212)*).
+
+## Channel list (Diagnostics → Options → Channel List)
+
+- The Palm keeps a **current channel list**: the channel in use, then the channels the base lists in its SVP3, then the
+  channel in use again. The second column is the signal.
+- Without a list (or before one arrives) a Palm looking for a network scans its own fixed table of the 3601–3990
+  channels in blocks of ten (3701–3710 first, our usual 3981 only in the seventh block): finding a base can take long.
+- **What to send:** osmocom's base always lists its own channel. With more than one base, give each the others:
+  `--svp3-channel <downlink channel>` (repeat, up to 30). Only the downlink channel matters: the uplink follows from it.
+- **What to expect:** after the next SVP3 the list holds them in that order (seen on the emulator:
+  `--svp3-channel 3601 --svp3-channel 3741 ...` → 3981, 3601, 3741, ...). The list is taken only from an SVP3 received
+  without errors.
+- On the emulator the channel in use reads 3701 whatever the base's channel: the emulated radio hears the base on any
+  channel. A real Palm shows the base's channel.
