@@ -53,3 +53,24 @@ in tests on 2026-12-15, and what Elaine does about it.
   gives a simpler *Get Rest* dialog).
 - Elaine answers Get Next with the next part (`ELAINE_BODY_MAX` characters) and Get Rest with all of the rest,
   appended to the message, until it ends in iMessenger's own `<Message Complete>`.
+
+## Mail accounts and errors
+
+- On the Mobitex network iMessenger sends **no user name or password** (its Preferences have none): a Palm is known by
+  its MAN. Elaine's accounts are the ones its activation made (`spool/accounts.json`).
+- By default every MAN may check and send mail. `ELAINE_MAIL_AUTH=strict` refuses a MAN without an account: iMessenger
+  shows *Authentication Error, Suggested Action: Check your username and password*, and in Details
+  `Server Error:(0x00000226) (Server Error Text: No account for this handheld.)`. When a request does carry a user name
+  or password (other network configurations), they must be the account's.
+- A sent mail to an address without `@` that is not one of our users is refused: *Some of your messages were not able
+  to be sent and are still in the Outbox*; it stays there. A mail longer than `ELAINE_SEND_MAX` (default 20000
+  characters) is refused the same way ("Request too big").
+- **Mail between Palms:** a mail to one of our users (`user`, `user@<ELAINE_DOMAIN>`) also goes into that Palm's inbox,
+  from `<sender's user>@<ELAINE_DOMAIN>`.
+
+## Diagnostics tests
+
+- **Options → Wireless Test** sends a TEXT message to the Palm's own MAN; the base switches it back: *The Wireless Test
+  was successful.*
+- **Options → System Test** pings the proxy address (ICMP echo); the gateway answers: *The System Test was successful.*
+  Run it once the Palm has registered (right after the radio comes up it may report *timeout (Net 1212)*).

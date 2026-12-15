@@ -217,6 +217,24 @@ def decode_request(req):
                 others.append(('type%d' % t, None))
         out['sends'] = sends
         out['others'] = others
+        # extensions (10-ctp 3.2): F(1), then F(8) id (>= 128: F(8) len, len bytes) ..., 0
+        try:
+            if r.bit():
+                while True:
+                    eid = r.bits(8)
+                    if eid == 0:
+                        break
+                    val = bytes(r.bits(8) for _ in range(r.bits(8))) if eid >= 128 else b''
+                    if eid == 0x83:
+                        out['user'] = val.split(b'\0')[0].decode('latin-1')
+                    elif eid == 0x82:
+                        out['pw_md5'] = val.hex()
+                    elif eid == 0x84:
+                        out['server_flags'] = val[0] if val else 0
+                    else:
+                        out.setdefault('ext', []).append((eid, val.hex()))
+        except IndexError:
+            pass
     return out
 
 
@@ -235,6 +253,9 @@ def answer(man, port, req):
     if q['cmd'] == 1 and 'unsupported_mail' in q:
         return CTP_PORT, rmp_split(mail_error(q['unsupported_mail']))
     if q['cmd'] == 1:
+        bad = mail_auth(man, q)
+        if bad:
+            return CTP_PORT, rmp_split(mail_error(bad, 0x02260503))
         return CTP_PORT, rmp_split(mail_answer(man, q))
     if q['cmd'] == 0 and 'url' in q:
         return CTP_PORT, rmp_split(url_response(q['url'], q.get('post')))
@@ -761,15 +782,35 @@ def mail_answer(man, q):
         fields = mail_fields(cmltext_decode(cml))
         f = dict(fields)
         h = hashlib.sha1(cml).hexdigest()
-        sends.append(h)
         if h in repeat_ok:
+            sends.append(h)
             print('  mail from the Palm again (our ack was lost): acked, not stored twice', flush=True)
         else:
+            rcpts = [x for x in f.get('t', '').replace(',', '\n').split('\n') if x.strip()]
+            unknown = [x for x in rcpts if '@' not in x and local_man(x) is None]
+            if not rcpts or unknown:
+                print('  mail from the Palm refused: unknown recipient %r' % (unknown or rcpts), flush=True)
+                records.append(('ack', 0x02260309))      # 13-errors 3.4 variant: stays in the Outbox
+                continue
+            if len(f.get('b', '')) > SEND_MAX:
+                print('  mail from the Palm refused: %d characters, more than %d' % (len(f.get('b', '')), SEND_MAX),
+                      flush=True)
+                records.append(('ack', 0x02280808))      # 13-errors 3.5: "Request too big"
+                continue
+            for x in rcpts:                             # to one of our users: into that Palm's inbox
+                lm = local_man(x)
+                if lm is not None:
+                    ln = time.strftime('%Y%m%d-%H%M%S') + '-from-%06X-%d.txt' % (man, i)
+                    sender = next((a['user'] for a in accounts().values() if a.get('man') == man), '%06X' % man)
+                    with open(os.path.join(spool_dir('inbox', '%06X' % lm), ln), 'w') as fo:
+                        fo.write('From: %s@%s\nSubject: %s\n\n%s\n' % (sender, DOMAIN, f.get('s', ''), f.get('b', '')))
+                    print('  mail to our user %s: into the inbox of MAN %06X' % (x.strip(), lm), flush=True)
             name = time.strftime('%Y%m%d-%H%M%S') + '-%06X-%d.txt' % (man, i)
             with open(os.path.join(spool_dir('sent'), name), 'w') as fo:
                 fo.write('From: %06X@%s\nTo: %s\nSubject: %s\n\n%s\n' % (
                     man, DOMAIN, f.get('t', '').replace('\n', ', '), f.get('s', ''), f.get('b', '')))
             print('  mail from the Palm stored: %s  %s' % (name, fields), flush=True)
+            sends.append(h)                             # only accepted mails count as sent (repeats)
         records.append(('ack', 0))
     inbox = spool_dir('inbox', '%06X' % man)
     delivered = spool_dir('delivered', '%06X' % man)
@@ -836,6 +877,54 @@ def mail_answer(man, q):
     mail_state(man, st)
     # flags bit 0: more waiting; bit 2: drop ids already held, for the mails sent again
     return mail_response(records + new, count=len(new), flags=more | (4 if resend else 0))
+
+
+MAIL_AUTH = os.environ.get('ELAINE_MAIL_AUTH', '')        # 'strict': only MANs with an account
+SEND_MAX = int(os.environ.get('ELAINE_SEND_MAX', '20000'))  # a longer outgoing mail is refused
+
+
+def accounts():
+    import activation
+    return activation.load_accounts(SPOOL)
+
+
+def mail_auth(man, q):
+    """None when the mail request may go on, else the text for an Authentication Error (13-errors 3.4).
+    The accounts are those our activation made (spool/accounts.json): when the Palm sends a user name and
+    password (iMessenger does when both are set), they must be the account's. ELAINE_MAIL_AUTH=strict
+    also refuses a MAN without an account."""
+    a = next((x for x in accounts().values() if x.get('man') == man), None)
+    if a is None:
+        if MAIL_AUTH == 'strict':
+            print('  mail: MAN %06X has no account: Authentication Error' % man, flush=True)
+            return 'No account for this handheld.'
+        return None
+    user, pw = q.get('user'), q.get('pw_md5')
+    if user is not None and user.lower() != a['user'].lower():
+        print('  mail: MAN %06X sent user %r, the account is %r: Authentication Error' % (man, user, a['user']), flush=True)
+        return 'Wrong user name.'
+    if pw is not None and pw != a.get('pw_md5'):
+        print('  mail: MAN %06X sent a wrong password: Authentication Error' % man, flush=True)
+        return 'Wrong password.'
+    if MAIL_AUTH == 'strict' and pw is None:
+        print('  mail: MAN %06X sent no password: Authentication Error' % man, flush=True)
+        return 'No password sent.'
+    return None
+
+
+def local_man(addr):
+    """The MAN of one of our users for an address 'user', 'user@DOMAIN' or '<MAN>@DOMAIN', else None."""
+    addr = addr.strip().strip('<>').lower()
+    local, _, dom = addr.partition('@')
+    if dom and dom != DOMAIN.lower():
+        return None
+    for a in accounts().values():
+        if a.get('user', '').lower() == local:
+            return a['man']
+    try:
+        return int(local, 16) if dom and len(local) == 6 else None
+    except ValueError:
+        return None
 
 
 def mail_error(text, code=0):
