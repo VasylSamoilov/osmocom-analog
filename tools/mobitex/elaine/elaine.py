@@ -113,6 +113,26 @@ def decode_url_body(r):
                 break
             url += chr(c)
     out['url'] = url
+    # then (10-ctp 3.3): F(1) extensions [F(8) id (>= 128: F(8) len, len bytes) ... 0], U CheckMailHi,
+    # U CheckMailLo, F(1) post data [U len, ALIGN, len bytes]
+    try:
+        if r.bit():
+            ext = []
+            while True:
+                eid = r.bits(8)
+                if eid == 0:
+                    break
+                val = bytes(r.bits(8) for _ in range(r.bits(8))) if eid >= 128 else b''
+                ext.append((eid, val))
+            out['ext'] = ext
+        out['checkmail'] = (uintv(r), uintv(r))
+        if r.bit():
+            n = uintv(r)
+            r.align()
+            out['post'] = bytes(r.d[r.p // 8: r.p // 8 + n])
+            r.p += 8 * n
+    except IndexError:
+        pass
     return out
 
 
@@ -217,7 +237,7 @@ def answer(man, port, req):
     if q['cmd'] == 1:
         return CTP_PORT, rmp_split(mail_answer(man, q))
     if q['cmd'] == 0 and 'url' in q:
-        return CTP_PORT, rmp_split(url_response(q['url']))
+        return CTP_PORT, rmp_split(url_response(q['url'], q.get('post')))
     if q['cmd'] == 0:
         return CTP_PORT, rmp_split(url_error('Web clipping is not served by this proxy yet.'))
     return CTP_PORT, rmp_split(url_error('CTP command %d is not served by this proxy.' % q['cmd']))
@@ -368,8 +388,19 @@ def test_page(path):
                            ('over', 'over the limit'), ('text', 'text and wrapping'),
                            ('size/1024', '1024 bytes'), ('size/2048', '2048 bytes'), ('size/4096', '4096 bytes'),
                            ('size/8192', '8192 bytes'), ('images', 'embedded images'),
-                           ('error', 'error reply'), ('https://test.mobitex/secure', 'secure page (https)')):
+                           ('error', 'error reply'), ('form', 'forms (GET, POST)'),
+                           ('no-such-page', 'missing page (404)'),
+                           ('https://test.mobitex/secure', 'secure page (https)')):
             c.link(href=href if '://' in href else TEST + href); c.text(name); c.end(); c.br()
+        return c.finish()
+    if path == 'form':
+        c = cml.CML('Forms')
+        c.text('GET form:\n')
+        c.form(TEST + 'echo'); c.input_text('q', value='hello', size=12); c.br(); c.submit('Send GET'); c.end()
+        c.text('POST form:\n')
+        c.form(TEST + 'echo', post=True); c.input_text('name', size=12); c.br()
+        c.input_text('note', value='a b&c', size=12); c.br(); c.submit('Send POST'); c.end()
+        c.link(href=TEST); c.text('back to the tests'); c.end(); c.br()
         return c.finish()
     if path == 'secure':
         c = cml.CML('Secure test')
@@ -397,7 +428,24 @@ def test_page(path):
     return None
 
 
-def url_result(url):
+def echo_page(url, post):
+    """What a form sent: the query of the URL and the POST data, field by field."""
+    import cml
+    from urllib.parse import parse_qsl
+    query = url.split('?', 1)[1] if '?' in url else ''
+    c = cml.CML('Echo')
+    c.text('Method: %s\n' % ('POST' if post is not None else 'GET'))
+    for what, data in (('Query', query), ('POST data', (post or b'').decode('latin-1'))):
+        if data:
+            c.text('%s: %s\n' % (what, data))
+            for k, v in parse_qsl(data, keep_blank_values=True):
+                c.text('  %s = %s\n' % (k, v))
+    print('  echo: query %r post %r' % (query, post), flush=True)
+    c.link(href=TEST + 'form'); c.text('back to the forms'); c.end(); c.br()
+    return c.finish()
+
+
+def url_result(url, post=None):
     """(content, size to declare or None) for a URL, or the bytes of an error reply: a size test page
     declares exactly its size; one that cannot be built gets an error reply, the others the page of
     page_for()."""
@@ -406,6 +454,8 @@ def url_result(url):
     path = path.split('?', 1)[0]
     if path == 'cgi-bin/activation.cgi':
         return activation.page(url, SPOOL), None
+    if host == 'test.mobitex' and path == 'echo':
+        return echo_page(url, post), None
     if host == 'test.mobitex' and path == 'error':
         # 13-errors.md 3.1: result 4 (ctpErrServer), detail 404 -> "Page not found. (404)"
         return url_error('Page not found.', 404, 4)
@@ -415,11 +465,16 @@ def url_result(url):
         if b is None:
             return url_error('No page of exactly %d bytes: 20 to %d.' % (n, SIZE_MAX), detail=n)
         return b, n
-    return page_for(url), None
+    b = page_for(url)
+    if b is None:
+        if host == 'test.mobitex' or os.path.isdir(os.path.join(PAGES, host)):
+            return not_found(url)
+        b = test_page('')           # a host we have no pages for (the built-in PQAs): the test index
+    return b, None
 
 
-def url_response(url):
-    r = url_result(url)
+def url_response(url, post=None):
+    r = url_result(url, post)
     return r if isinstance(r, bytes) else url_page(*r)
 
 
@@ -458,7 +513,7 @@ def secure_answer(q):
     u = decode_url_body(Bits(plain))
     print('  https, key version %d, seq %d, plaintext %s' % (sess.version, sess.seq, plain.hex()), flush=True)
     print('  ' + ' '.join('%s=%s' % kv for kv in u.items()), flush=True)
-    r = url_result(u['url'])
+    r = url_result(u['url'], u.get('post'))
     if isinstance(r, bytes):
         return r
     w = Writer()
@@ -473,8 +528,7 @@ def secure_answer(q):
 
 
 def page_for(url):
-    """Local pages: test.mobitex built-ins, else pages/<host>/<path> (.html, HTML subset -> CML),
-    else the test index (every link reaches something)."""
+    """Local pages: test.mobitex built-ins, else pages/<host>/<path> (.html, HTML subset -> CML), else None."""
     import cml
     rest = url.split('://', 1)[-1]
     host, _, path = rest.partition('/')
@@ -486,7 +540,14 @@ def page_for(url):
     f = os.path.join(PAGES, host, path or 'index.html')
     if os.path.isfile(f):
         return cml.from_html(open(f, encoding='latin-1').read(), os.path.dirname(f))
-    return test_page('')
+    return None
+
+
+def not_found(url):
+    """A page we do not have on a host we serve (test.mobitex, pages/<host>/): an error reply,
+    "Page not found. (404)" on the Palm (13-errors 3.1)."""
+    print('  page not found: %s' % url, flush=True)
+    return url_error('Page not found.', 404, 4)
 
 
 def _ctp_sized(build, total=None):
