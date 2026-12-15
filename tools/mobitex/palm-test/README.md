@@ -16,7 +16,8 @@ count and random text of random length), and every answer is checked against wha
 | **Ping** | ICMP echo to Host through a raw IP socket bound to the handheld's own address | random data, sequence number: the reply has the same | the host's kernel |
 | **CTP** | CTP's Echo, MsgGen and Discard to the proxy (10.1.134.165, UDP 5002) | echo: the data back; msggen: a random number of bytes 0, 1, 2 ...; discard: an empty answer | Elaine |
 | **Web** | INetLib (CTP through the proxy) in raw-data mode, the URL field; **Header**: with the HTTP response header, **LZ77**: compressed (the app expands it itself), **POST**: a changing POST body | shows the answer | Elaine |
-| **All** | Info, then TCP to 10.255.255.254 and to Host, UDP to Host, Ping to both, CTP, and Web: raw (an echo URL with a changing query), POST, with the header, LZ77 (a page of random size checked byte by byte) | a summary: `7 of 7 passed` | all of the above |
+| **Mail** | INetLib's mail socket, as iMessenger uses it: one request checks for new mail and sends a message (To = the handheld's own address `<MAN hex>@mobitex.local`, a changing body) | the send is acknowledged, and the same message comes back as new mail (Elaine delivers between its users); shows each new message's size, note and time stamp | Elaine |
+| **All** | Info, then TCP to 10.255.255.254 and to Host, UDP to Host, Ping to both, CTP, and Web: raw (an echo URL with a changing query), POST, with the header, LZ77 (a page of random size checked byte by byte), and Mail | a summary: `8 of 8 passed` | all of the above |
 | **Info** | the handheld's IP and MAN, the proxy, and what NetLib reports of the radio: state, signal (dBm, %), base, radio ID, battery, network load, packets sent and waiting | – | the Palm |
 | **Clear** | clears the output | – | – |
 

@@ -524,8 +524,54 @@ All of this section is [inf].
 - **Conclusion [inf]:** the server cannot make iMessenger fetch mail. Mail moves only when the user taps Check & Send. The flags bits 0/1 just tell the user to check again.
 - Not checked: Launcher, the "Buttons" panel, and the activation apps, for an antenna-up auto-check.
 
-### 9.8 Open questions (mail)
-- The ack/error code → text mapping.
-- Exact meaning of NewMsg `total`, notes bits other than 2 and 0x10, and header flags bits 2/3.
-- Whether the date is local time or UTC. The Palm's clock is local time, so local is likely. The request's F(7) slot gives the device's local time to 12 minutes, which a server can use to work out the offset.
-- How Elaine chose ids and the cursor value; any unique id_w ≥ 1 / id_l works with iMessenger.
+### 9.8 The fields by name (INetMgrMail.h) and what iMessenger does with them
+
+The application side of this protocol is the INet library's mail socket (INetLibSockMailReqCreate,
+...ReqAdd, ...ReqSend, then INetLibSockRead of the decoded reply). Its parameter blocks and reply records are
+described in `INetMgrMail.h` of the Palm OS 3.0 SDK (1998); later SDKs keep only the trap numbers. Palm OS
+3.5 reads the same blocks except the first, which is 0x68 bytes there. MbxTest's Mail button uses this API
+(`tools/mobitex/palm-test/`).
+
+Calls, as iMessenger makes them: INetLibSettingSet proxy type CTP (1) and proxy port 5002, INetLibSockOpen
+with scheme `inetSchemeMail`, **INetLibSockConnect** (with the proxy set it only records it; without it the
+request calls fail with inetErrInvalidRequest 0x140A), INetLibSockMailReqCreate (the "new mail" block),
+one INetLibSockMailReqAdd per command, INetLibSockMailReqSend, then reads.
+
+Request:
+
+| wire (§3.2, §9) | name | what iMessenger sends |
+|---|---|---|
+| CTP head field 3 | contentVersion | 2 |
+| U m1 | truncationSize | 0 |
+| U m2 | availMemory | 0; free memory / 2 when below 10240 bytes (it also selects the "memory getting low" text) |
+| U m3 | – | 0 |
+| U id_w, U id_l | id (the patent's checkNewMailID) | (0,0) no mail check; (0,1) normal check; the last stored message's id to resume; (0, days+2) from the out-of-sync dialog: 2 all, 5 / 9 / 16 = 3 / 7 / 14 days |
+| U date, U len + data | – | only with an id: the message's time stamp and CML of `z` + its server data |
+| command 1, send | INetMailSendType | F(2) priority, always 0; U 0 (attachments: none); the CML text. The read and delivery confirmations of the 1998 block are not on the wire |
+| command 2, Get More | INetMailGetMoreType | id, then **max: 0 Get Next, 1 Get Rest, 6000 Get Rest capped at 6000 characters**, then the cursor (bodyEndOffset) and `z` |
+| command 3 | INetMailServerType (serverCmd, params) | never sent by any ROM application |
+| ext 0x83 / 0x82 / 0x84 / 0x80 | username / MD5(password) / server flags / networkID | user (cut at `@`); password only with a user; flags 4 with a hidden "verbose errors" preference; networkID never |
+
+Reply:
+
+| wire | name | meaning |
+|---|---|---|
+| header U length / U result / [F(32)] | rspSize / proxyErr / serverErr | result 7 with a code: the code's texts (13-errors); other non-zero results show "Server Busy" |
+| header F(2) | contentType | 0 |
+| header U | newMsgs | NewMsg records + duplicates dropped + command-0 acks; a mismatch makes the Palm resume, newMsgs > 0 with nothing received is an error |
+| header U | updMsgs | not used |
+| header flags | moreMailAvail | bit 0 more mail waiting; bit 1 the same for a resumed request; bits 2/3 drop messages the Palm already holds |
+| NewMsg F(2) | addrType | 0/1/2: the Palm adds its own user name to To/CC/BCC; 3: nothing (the safe value) |
+| NewMsg U cursor | bodyEndOffset | 0 complete; else where Get More continues |
+| NewMsg F(32) | timeStamp | the message's date, seconds since 1904, local time |
+| NewMsg U total | **serverMsgSize** | the size of everything the server sent for the message: every field value (the whole body, `z` included). The Palm subtracts what it holds to show "characters left" (unsigned: too small a value shows ~4294967000) |
+| NewMsg / UpdMsg U notes | serverNoteID | bits: 0x01 don't infer the Get Next size again, 0x02 heading only, 0x04 Subject truncated, 0x10 Unsupported MIME message, 0x20 encrypted, 0x40 Unsupported MIME type, 0x80 Unsupported encoding |
+| Ack U cmd, U code | cmd, serverErr | one per command in request order (sends, then Get More); a send leaves the Outbox only with code 0; command 0 = "Could not check for new mail" |
+
+There is no field for the Get Next part size: the Palm takes it from what the server sent. A Get More for a
+message the server no longer has: code class 6, "Message Unavailable. Partially viewed messages are deleted
+from your mailbox after 30 days".
+
+### 9.9 Open questions (mail)
+- The trigger of iMessenger's "Connection Timeout" text.
+- What the out-of-sync request (0, days+2) should bring back exactly (all mail of those days, again) [inf].

@@ -856,12 +856,303 @@ static Boolean TestWeb(void)
 	return all;
 }
 
+/* ---- Mail: INetLib's mail socket, as iMessenger uses it ----
+ * The mail calls and their parameter blocks are those of INetMgrMail.h (Palm OS 3.0 SDK; later SDKs keep
+ * only the trap numbers). One request: "check for new mail" plus one message to send; the reply is a
+ * header, then records (new message, updated message, ack) until the end record. The message text is
+ * tagged fields (t To, s Subject, b Body, each ended by CR) coded as CML text. */
+
+typedef struct { UInt16 hi; UInt32 lo; } MailUID;
+/* the "new mail" block as Palm OS 3.5's INet library reads it: 0x68 bytes (the 1998 header's is
+ * shorter); contentVersion goes on the wire as the third field of the CTP head */
+typedef struct {
+	UInt16 idHi;			/* 0x00 */
+	UInt32 idLo;			/* 0x02: 1 = check for new mail */
+	UInt32 date;			/* 0x06: date of the id (only with an id) */
+	UInt32 unused;			/* 0x0A */
+	UInt32 availMemory;		/* 0x0E */
+	UInt32 truncationSize;		/* 0x12 */
+	UInt16 w16;			/* 0x16 */
+	UInt32 networkID;		/* 0x18 */
+	Char username[32];		/* 0x1C */
+	Char password[32];		/* 0x3C */
+	UInt8 serverFlags;		/* 0x5C */
+	UInt8 b5d;			/* 0x5D */
+	UInt16 contentVersion;		/* 0x5E: 2, as iMessenger */
+	UInt32 blobLen;			/* 0x60 */
+	void *blobP;			/* 0x64 */
+} MailNew;
+typedef struct {
+	UInt16 priority;
+	UInt8 confirmRead;
+	UInt8 confirmDelivery;
+	UInt16 attachmentCount;
+	void *attachmentsP;
+	UInt32 msgSize;
+	void *msgP;
+} MailSend;
+typedef struct {
+	UInt32 proxyErr;
+	UInt32 serverErr;
+	UInt32 rspSize;
+	UInt16 contentType;
+	UInt16 newMsgs;
+	UInt16 updMsgs;
+	UInt8 moreMailAvail;
+} MailHeader;
+typedef struct {
+	UInt16 kind;			/* 0 end, 1 new message, 2 attachment, 3 updated message, 4 ack */
+	UInt32 dataSize;
+	union {
+		UInt32 generic[8];
+		struct {
+			MailUID id;
+			UInt16 addrType;
+			UInt32 bodyEndOffset;
+			UInt16 priority;
+			UInt32 serverMsgSize;
+			UInt16 serverNoteID;
+			UInt16 attachmentCount;
+			UInt32 timeStamp;
+		} newMsg;
+		struct {
+			UInt16 cmd;
+			UInt32 serverErr;
+			MailUID id;
+			UInt32 dataType;
+		} ack;
+	} p;
+} MailRsp;
+
+#define MAIL_CMD_SEND	1
+
+Err INetLibSockMailReqCreate(UInt16 ref, MemHandle sockH, MailNew *paramsP, UInt16 paramsLen, Int32 timeout)
+	SYS_TRAP(inetLibTrapSockMailReqCreate);
+Err INetLibSockMailReqAdd(UInt16 ref, MemHandle sockH, UInt16 mailCmd, void *paramsP, UInt16 paramsLen)
+	SYS_TRAP(inetLibTrapSockMailReqAdd);
+Err INetLibSockMailReqSend(UInt16 ref, MemHandle sockH)
+	SYS_TRAP(inetLibTrapSockMailReqSend);
+
+/* plain text -> CML text: one 8-bit run (code 1, tag 0x70, the bytes, 0x00), then code 0 */
+static UInt16 CmlText(const Char *t, UInt8 *out, UInt16 max)
+{
+	Bits b;
+	UInt16 i, n = StrLen(t);
+
+	if ((UInt16)(n + 6) > max)
+		return 0;
+	MemSet(out, n + 6, 0);
+	b.p = out;
+	b.bit = 0;
+	Put(&b, 1, 5);
+	Put(&b, 0x70, 8);
+	for (i = 0; i < n; i++)
+		Put(&b, (UInt8)t[i], 8);
+	Put(&b, 0, 8);
+	Put(&b, 0, 5);
+	return (b.bit + 7) >> 3;
+}
+
+/* CML text -> plain text (5-bit codes: 0 end, 1 tag (0x70 = 8-bit run), 2 one 8-bit char, 3 '^',
+ * 4 CR, 5 space, 6..31 a..z) */
+static UInt16 CmlDecode(const UInt8 *in, UInt16 len, Char *out, UInt16 max)
+{
+	Bits b;
+	UInt16 n = 0, c, tag;
+
+	b.p = (UInt8 *)in;
+	b.bit = 0;
+	while (b.bit + 5 <= len * 8 && n + 1 < max) {
+		c = Get(&b, 5);
+		if (c == 0)
+			break;
+		if (c == 1) {
+			tag = Get(&b, 1) ? (UInt16)(0x80 | Get(&b, 15)) : Get(&b, 7);
+			if (tag == 0x70)
+				while (b.bit + 8 <= len * 8 && n + 1 < max && (c = Get(&b, 8)) != 0)
+					out[n++] = c;
+		} else if (c == 2) {
+			out[n++] = Get(&b, 8);
+		} else {
+			out[n++] = c == 3 ? '^' : c == 4 ? '\r' : c == 5 ? ' ' : (Char)(c + 0x5B);
+		}
+	}
+	out[n] = 0;
+	return n;
+}
+
+/* One request on a mail socket: check for new mail, and send msg (CML text) if given. Shows the
+ * records; returns true if the send was acknowledged (or nothing was sent); sets mailFound when a
+ * new message contains want. */
+/* the sizes Palm OS 3.5 reads: checked at compile time */
+typedef char MailNewSize[sizeof(MailNew) == 0x68 ? 1 : -1];
+typedef char MailRspSize[sizeof(MailRsp) == 0x26 ? 1 : -1];
+typedef char MailHdrSize[sizeof(MailHeader) == 0x14 ? 1 : -1];
+
+static Boolean mailFound;		/* the wanted text came in a new message */
+
+static Boolean MailRequest(const UInt8 *msg, UInt16 msgLen, const Char *want)
+{
+	MemHandle sock = 0;
+	MailNew nw;
+	MailSend sd;
+	MailHeader hd;
+	MailRsp rsp;
+	UInt32 got;
+	Int32 t = SysTicksPerSecond() * TIMEOUT_S;
+	Char line[64], text[300];
+	UInt8 data[400];
+	Boolean acked = msg == NULL;
+	Err err;
+	Int16 guard;
+
+	if (!NetUp() || !InetUp())
+		return false;
+	{
+		UInt32 v = inetProxyCTP;
+
+		INetLibSettingSet(inetRef, inetH, inetSettingProxyType, &v, sizeof(v));
+		v = 5002;
+		INetLibSettingSet(inetRef, inetH, inetSettingProxyPort, &v, sizeof(v));
+	}
+	err = INetLibSockOpen(inetRef, inetH, inetSchemeMail, &sock);
+	if (err) {
+		SayErr("mail socket", err);
+		return false;
+	}
+	/* with the proxy set this only records it; the connection is made by the request */
+	err = INetLibSockConnect(inetRef, sock, NULL, 0, t);
+	if (err) {
+		SayErr("mail connect", err);
+		goto done;
+	}
+	MemSet(&nw, sizeof(nw), 0);
+	nw.idLo = 1;			/* "the last reply arrived complete": send what is new */
+	nw.contentVersion = 2;
+	err = INetLibSockMailReqCreate(inetRef, sock, &nw, sizeof(nw), t);
+	if (err) {
+		SayErr("MailReqCreate", err);
+		goto done;
+	}
+	if (msg) {
+		MemSet(&sd, sizeof(sd), 0);
+		sd.msgSize = msgLen;
+		sd.msgP = (void *)msg;
+		err = INetLibSockMailReqAdd(inetRef, sock, MAIL_CMD_SEND, &sd, sizeof(sd));
+		if (err) {
+			SayErr("MailReqAdd", err);
+			goto done;
+		}
+	}
+	err = INetLibSockMailReqSend(inetRef, sock);
+	if (err) {
+		SayErr("MailReqSend", err);
+		goto done;
+	}
+	err = INetLibSockRead(inetRef, sock, &hd, sizeof(hd), &got, t);
+	if (err || got != sizeof(hd)) {
+		SayErr("mail header", err);
+		goto done;
+	}
+	StrPrintF(line, "mail: %u new, %u upd, more %u, err %lx/%lx", hd.newMsgs, hd.updMsgs, hd.moreMailAvail,
+		  hd.proxyErr, hd.serverErr);
+	Say(line);
+	if (hd.proxyErr || hd.serverErr)
+		goto done;
+	for (guard = 0; guard < 60; guard++) {
+		err = INetLibSockRead(inetRef, sock, &rsp, sizeof(rsp), &got, t);
+		if (err || got != sizeof(rsp) || rsp.kind == 0)
+			break;
+		got = 0;
+		if (rsp.dataSize) {
+			UInt32 want_n = rsp.dataSize < sizeof(data) ? rsp.dataSize : sizeof(data), skip = rsp.dataSize - want_n;
+
+			INetLibSockRead(inetRef, sock, data, want_n, &got, t);
+			while (skip) {		/* drop what does not fit */
+				UInt8 junk[64];
+				UInt32 k = skip < sizeof(junk) ? skip : sizeof(junk), g2 = 0;
+
+				if (INetLibSockRead(inetRef, sock, junk, k, &g2, t) || !g2)
+					break;
+				skip -= g2;
+			}
+		}
+		if (rsp.kind == 4) {
+			StrPrintF(line, "ack: cmd %u, server error %lx", rsp.p.ack.cmd, rsp.p.ack.serverErr);
+			Say(line);
+			if (rsp.p.ack.cmd == MAIL_CMD_SEND && !rsp.p.ack.serverErr)
+				acked = true;
+		} else if (rsp.kind == 1 || rsp.kind == 3) {
+			CmlDecode(data, (UInt16)got, text, sizeof(text));
+			StrPrintF(line, "%s: %lu bytes, id %u/%lu", rsp.kind == 1 ? "new message" : "update",
+				  rsp.dataSize, rsp.p.newMsg.id.hi, rsp.p.newMsg.id.lo);
+			Say(line);
+			if (rsp.kind == 1) {
+				StrPrintF(line, "  size %lu, note %u, time %lu", rsp.p.newMsg.serverMsgSize,
+					  rsp.p.newMsg.serverNoteID, rsp.p.newMsg.timeStamp);
+				Say(line);
+			}
+			if (want && StrStr(text, want)) {
+				mailFound = true;
+				Say("  that is the message sent: OK");
+			}
+		} else {
+			StrPrintF(line, "record kind %u, %lu bytes", rsp.kind, rsp.dataSize);
+			Say(line);
+		}
+	}
+done:
+	if (sock)
+		INetLibSockClose(inetRef, sock);
+	return acked;
+}
+
+/* Mail: send a message with a changing text to the handheld's own address, then check mail until it
+ * comes back (Elaine delivers mail between its users). */
+static void ManHex(UInt32 ip, Char *out)
+{
+	static const Char hex[] = "0123456789abcdef";
+	Int16 i;
+
+	for (i = 0; i < 6; i++)
+		out[i] = hex[(ip >> (20 - 4 * i)) & 0xF];
+	out[6] = 0;
+}
+
+static Boolean TestMail(void)
+{
+	Char payload[80], text[200], man[8];
+	UInt8 cml[220];
+	UInt16 n;
+	Int16 tries;
+	Boolean ok;
+
+	if (!NetUp())
+		return false;
+	Payload(payload, 64);
+	ManHex(myIP, man);
+	StrPrintF(text, "t%s@mobitex.local\rsMbxTest %u\rb%s\r", man, seq, payload);
+	n = CmlText(text, cml, sizeof(cml));
+	StrPrintF(text, "mail to %s@mobitex.local, %u bytes", man, n);
+	Say(text);
+	mailFound = false;
+	ok = MailRequest(cml, n, payload);	/* the reply may already carry it back */
+	Result("mail sent", ok);
+	if (!ok)
+		return false;
+	for (tries = 0; tries < 3 && !mailFound; tries++) {
+		Say("checking mail");
+		MailRequest(NULL, 0, payload);
+	}
+	return Result("mail back", mailFound);
+}
+
 /* ---- All ---- */
 
 static void TestAll(void)
 {
-	static const Char *names[] = { "TCP 10/8", "TCP host", "UDP host", "ping 10/8", "ping host", "CTP", "Web" };
-	Boolean r[7];
+	static const Char *names[] = { "TCP 10/8", "TCP host", "UDP host", "ping 10/8", "ping host", "CTP", "Web", "Mail" };
+	Boolean r[8];
 	Char line[48];
 	UInt16 port = (UInt16)StrAToI(FieldText(PortField));
 	const Char *host = FieldText(HostField);
@@ -877,13 +1168,14 @@ static void TestAll(void)
 	r[4] = TestPing(host);
 	r[5] = TestCtp();
 	r[6] = TestWeb();
+	r[7] = TestMail();
 	Say("---- summary ----");
-	for (i = 0; i < 7; i++) {
+	for (i = 0; i < 8; i++) {
 		StrPrintF(line, "%s: %s", names[i], r[i] ? "OK" : "FAILED");
 		Say(line);
 		pass += r[i];
 	}
-	StrPrintF(line, "%d of 7 passed", pass);
+	StrPrintF(line, "%d of 8 passed", pass);
 	Say(line);
 }
 
@@ -904,6 +1196,7 @@ static Boolean MainHandler(EventType *e)
 		case PingButton: TestPing(host); return true;
 		case CtpButton:  TestCtp(); return true;
 		case WebButton:  TestWebManual(); return true;
+		case MailButton: TestMail(); return true;
 		case InfoButton: TestInfo(); return true;
 		case AllButton:  TestAll(); return true;
 		case ClearButton: out[0] = 0; Show(); return true;

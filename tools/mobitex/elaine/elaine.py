@@ -18,7 +18,8 @@ import socket, sys, time, os, datetime
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import activation
 
-LISTEN = ('127.0.0.1', 4061)
+_l = os.environ.get('ELAINE_LISTEN', '127.0.0.1:4061')       # where the base's --gateway sends
+LISTEN = (_l.rpartition(':')[0], int(_l.rpartition(':')[2]))
 SPOOL = os.environ.get('ELAINE_SPOOL', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'spool'))
 DOMAIN = os.environ.get('ELAINE_DOMAIN', 'mobitex.local')   # From of sent mail: <MAN>@DOMAIN (the Palm sends no From)
 BODY_MAX = int(os.environ.get('ELAINE_BODY_MAX', '5000'))   # a longer body goes in parts (Get More)
@@ -756,6 +757,20 @@ def parse_mail_file(text):
     return fields
 
 
+def mail_date(path):
+    """The mail's own date as the Palm wants it (local time): its Date header, else when the file
+    arrived in the spool."""
+    import email.utils
+    try:
+        hdr = open(path, errors='replace').read().partition('\n\n')[0]
+        for line in hdr.splitlines():
+            if line.lower().startswith('date:'):
+                return datetime.datetime.fromtimestamp(email.utils.parsedate_to_datetime(line[5:].strip()).timestamp())
+        return datetime.datetime.fromtimestamp(os.path.getmtime(path))
+    except (OSError, TypeError, ValueError):
+        return datetime.datetime.now()
+
+
 def next_msgid(man):
     p = os.path.join(spool_dir('state'), '%06X.msgid' % man)
     n = int(open(p).read()) + 1 if os.path.exists(p) else 1
@@ -842,11 +857,14 @@ def mail_answer(man, q):
         path = os.path.join(delivered, os.path.basename(sd)) if sd else ''
         if not sd or not os.path.isfile(path):
             print('  Get More for id %d/%d at %d: no such message (server data %r)' % (iw, il, cursor, sd), flush=True)
-            records.append(('ack', 1, 2))
+            # class 6: "Message Unavailable. Partially viewed messages are deleted from your mailbox
+            # after 30 days" (13-errors)
+            records.append(('ack', 0x01F40006, 2))
             continue
         body = dict(parse_mail_file(open(path, errors='replace').read())).get('b', '')
-        # the third value is the user's choice in "Retrieve More": 0 Get Next (the next part), 1 Get Rest
-        part = body[cursor:] if mx else body[cursor:cursor + BODY_MAX]
+        # the third value is the user's choice in "Retrieve More": 0 Get Next (the next part), 1 Get
+        # Rest (all that is left), or a number of characters (Get Rest capped, e.g. 6000)
+        part = body[cursor:cursor + BODY_MAX] if mx == 0 else body[cursor:] if mx == 1 else body[cursor:cursor + mx]
         nxt = cursor + len(part) if cursor + len(part) < len(body) else 0
         fields = [('b', part)] + ([('z', sd)] if nxt else [])
         data = cmltext_encode(b''.join(t.encode() + v.encode('latin-1', 'replace') + b'\r' for t, v in fields))
@@ -856,22 +874,26 @@ def mail_answer(man, q):
             sd, iw, il, cursor, cursor + len(part), len(body), ', more left' if nxt else ', complete'), flush=True)
     new, size, pending = [], 0, []
 
-    def record(mid, fields, name=None):
+    def record(mid, fields, name=None, path=None):
         # a body longer than BODY_MAX goes in parts: the first now, the rest on Get More; the
-        # cursor says how much was sent, 'z' (server data, sent back with Get More) names the file
-        tot = sum(len(v) for t, v in fields if t in ('f', 's', 'b'))
+        # cursor says how much was sent, 'z' (server data, sent back with Get More) names the file.
+        # The size is that of every field the Palm gets, the whole body and 'z' included: the Palm
+        # counts what it holds against it ("characters left", unsigned).
         cursor = 0
         body = dict(fields).get('b', '')
+        tot = sum(len(v) for t, v in fields)
         if name and len(body) > BODY_MAX:
             fields = [(t, v[:BODY_MAX] if t == 'b' else v) for t, v in fields] + [('z', name)]
             cursor = BODY_MAX
+            tot += len(name)
         text = b''.join(t.encode() + v.encode('latin-1', 'replace') + b'\r' for t, v in fields)
         data = cmltext_encode(text)
-        return data, ('new', mid, 1, palm_secs(datetime.datetime.now()), tot, data, cursor)
+        date = mail_date(path) if path else datetime.datetime.now()
+        return data, ('new', mid, 1, palm_secs(date), tot, data, cursor)
 
     for mid, name in resend:
         fields = parse_mail_file(open(os.path.join(delivered, name), errors='replace').read())
-        data, rec = record(mid, fields, name)
+        data, rec = record(mid, fields, name, os.path.join(delivered, name))
         if len(new) == 50 or (new and size + len(data) > 5000):
             break
         new.append(rec); size += len(data); pending.append([mid, name])
@@ -883,7 +905,7 @@ def mail_answer(man, q):
         if len(new) == 50 or (new and size + len(data) > 5000):   # at most 50 / 5000 text bytes per reply
             break
         mid = next_msgid(man)
-        data, rec = record(mid, fields, name)
+        data, rec = record(mid, fields, name, os.path.join(inbox, name))
         new.append(rec); size += len(data); pending.append([mid, name])
         os.replace(os.path.join(inbox, name), os.path.join(delivered, name))
         print('  mail to the Palm: %s id %d  %s' % (name, mid, fields), flush=True)

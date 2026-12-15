@@ -15,3 +15,4 @@
 #define LzCheck		1014
 #define PostCheck	1015
 #define AllButton	1016
+#define MailButton	1017
