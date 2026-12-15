@@ -108,6 +108,8 @@ took 7 seconds. The SDK's per-interface inactivity timeout is not offered by the
 
 ## MbxTest
 
-`tools/mobitex/palm-test/`: a small Palm OS application (prc-tools-remix, Palm OS 3.5 SDK) with TCP, UDP and
-Ping buttons and a host/port field, and Idle (shows the interface's inactivity timeout). Its README has the
-build and the emulator steps.
+`tools/mobitex/palm-test/`: a Palm OS application (prc-tools-remix, Palm OS 3.5 SDK) that uses the radio in
+every way above, TCP, UDP, ping, CTP's test commands and INetLib raw data (with the header, LZ77, POST), each
+with a changing payload that is checked when it comes back, plus Info (address, MAN, radio state and signal).
+`echo-server.py` there is the host side. Its README has the build, the install (emulator or HotSync) and what
+you see.

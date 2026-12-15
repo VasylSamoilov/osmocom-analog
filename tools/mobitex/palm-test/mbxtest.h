@@ -7,5 +7,11 @@
 #define ClearButton	1006
 #define OutField	1007
 #define OutScroll	1008
-#define IdleButton	1009
+#define InfoButton	1009
 #define CtpButton	1010
+#define WebButton	1011
+#define UrlField	1012
+#define HdrCheck	1013
+#define LzCheck		1014
+#define PostCheck	1015
+#define AllButton	1016

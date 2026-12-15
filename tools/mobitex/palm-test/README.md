@@ -1,33 +1,142 @@
-# MbxTest: plain sockets over the Mobitex radio
+# MbxTest: every way to use the Palm VII/VIIx radio, and its host side
 
-A Palm OS test application for the IP routing of the base (`--gateway-tun`, see
-`docs/mobitex/ip-routing.md`). It opens the Net Library on the handheld's default configuration (on a Palm
-VII/VIIx: the radio) and tries:
+`MbxTest` is a Palm OS application that exercises every way an application can use the Mobitex radio
+through our base and proxy. Every send carries a payload that changes each time (a sequence number, the tick
+count and random text of random length), and every answer is checked against what was sent: **OK** or
+**FAILED**. `echo-server.py` is its counterpart on the host.
 
-- **TCP**: connects to host:port, sends a line, shows the answer;
-- **UDP**: sends a datagram from a bound port, shows the answer;
-- **Ping**: an ICMP echo through a raw IP socket bound to the handheld's own address;
-- **Idle**: shows the Mobitex interface's inactivity timeout and close-wait time;
-- **CTP**: CTP's test commands Echo, MsgGen and Discard to the proxy (10.1.134.165, UDP 5002), answered by Elaine.
+| | |
+|---|---|
+| ![](../../../docs/mobitex/inetlib/mbxtest-all.png) All: 7 of 7 passed. | ![](../../../docs/mobitex/inetlib/mbxtest-info.png) Info: address, MAN, proxy, radio. |
 
-While it runs it holds one UDP socket open, which keeps the Palm's radio up (with no socket open the Palm
-sends INACTIVE about a second after each exchange).
+| button | what it does | payload, check | answered by |
+|---|---|---|---|
+| **TCP** | connects to Host:Port, sends a line, reads the answer, closes | the line comes back as `echo: <line>` | `echo-server.py` |
+| **UDP** | a datagram from a bound local port to Host:Port | comes back as `echo: <datagram>` | `echo-server.py` |
+| **Ping** | ICMP echo to Host through a raw IP socket bound to the handheld's own address | random data, sequence number: the reply has the same | the host's kernel |
+| **CTP** | CTP's Echo, MsgGen and Discard to the proxy (10.1.134.165, UDP 5002) | echo: the data back; msggen: a random number of bytes 0, 1, 2 ...; discard: an empty answer | Elaine |
+| **Web** | INetLib (CTP through the proxy) in raw-data mode, the URL field; **Header**: with the HTTP response header, **LZ77**: compressed (the app expands it itself), **POST**: a changing POST body | shows the answer | Elaine |
+| **All** | Info, then TCP to 10.255.255.254 and to Host, UDP to Host, Ping to both, CTP, and Web: raw (an echo URL with a changing query), POST, with the header, LZ77 (a page of random size checked byte by byte) | a summary: `7 of 7 passed` | all of the above |
+| **Info** | the handheld's IP and MAN, the proxy, and what NetLib reports of the radio: state, signal (dBm, %), base, radio ID, battery, network load, packets sent and waiting | – | the Palm |
+| **Clear** | clears the output | – | – |
 
-## Build
+Host and Port default to 172.31.255.254 and 7007. While the app runs it holds one UDP socket open, which keeps
+the radio up (with no socket open the Palm sends INACTIVE about a second after each exchange). Once INetLib is
+open the Palm's signal-strength bars show in the title bar.
 
-prc-tools-remix and pilrc (Debian packages from https://github.com/jichu4n/prc-tools-remix/releases and
-https://github.com/jichu4n/pilrc/releases), with the Palm OS 3.5 SDK headers as `/opt/palmdev/sdk-3.5`
-(`sudo palmdev-prep` after linking it there):
+## 1. Build
+
+Once, the toolchain: the Debian/Ubuntu packages of prc-tools-remix and pilrc
+(https://github.com/jichu4n/prc-tools-remix/releases, https://github.com/jichu4n/pilrc/releases; the package for
+your release, e.g. `trixie`) and the Palm OS 3.5 SDK headers:
 
 ```
-make            # MbxTest.prc
+sudo dpkg -i prc-tools-remix_2.3.6.trixie_amd64.deb pilrc_3.2.91.trixie_amd64.deb
+sudo mkdir -p /opt/palmdev
+sudo ln -s /path/to/palm-os-sdk/sdk-3.5 /opt/palmdev/sdk-3.5
+sudo palmdev-prep
 ```
 
-## On the emulator
+Then:
 
 ```
-EMU_CMDS='install /path/to/MbxTest.prc;launch MbxTest' BASE_ARGS='--gateway-tun mbx0' python3 mbxbridge.py ...
+cd tools/mobitex/palm-test
+make                    # -> MbxTest.prc
 ```
 
-An echo server on the host (TCP and UDP port 7007) answers the tests: host 10.255.255.254 for TCP,
-172.31.255.254 for UDP (UDP to a 10/8 address loses its destination port on the Palm).
+## 2. The host side
+
+The TUN device for the base, once per boot (`docs/mobitex/ip-routing.md`):
+
+```
+sudo ip tuntap add dev mbx0 mode tun user $USER
+sudo ip addr add 10.255.255.254 peer 10.0.0.0/8 dev mbx0
+sudo ip addr add 172.31.255.254/32 dev mbx0
+sudo ip link set mbx0 mtu 512 up
+```
+
+Then, each in its own terminal:
+
+```
+python3 tools/mobitex/palm-test/echo-server.py              # TCP and UDP echo on port 7007
+cd tools/mobitex/elaine && python3 elaine.py                # the proxy, 127.0.0.1:4061
+tools/mobitex/sdr/base-run.sh --gateway 127.0.0.1:4061 --gateway-tun mbx0     # the base on air (B210)
+```
+
+On the emulator the bridge starts the base (next section); the echo server and Elaine are the same.
+
+## 3. Install and start
+
+**Emulated Palm VIIx** (CloudPilot with `tools/mobitex/emu/cloudpilot-palmviix-mobitex.patch`). The bridge
+starts the emulator and the base, installs the app through the emulator's command line and launches it:
+
+```
+cd tools/mobitex/bridge
+PALM_DIR=/path/to/cloudpilot BASE_ARGS='--gateway-tun mbx0' \
+  EMU_CMDS='install /path/to/tools/mobitex/palm-test/MbxTest.prc;launch MbxTest' \
+  python3 mbxbridge.py 1200 palm-viix.img
+```
+
+The image must be an activated unit (a MAN of its own: `docs/mobitex/activation-workflow.md`). With an emulator
+started by hand: `emu.sh cmd 'install /path/to/MbxTest.prc'`, then `emu.sh cmd 'launch MbxTest'`.
+
+**Real Palm VII/VIIx**: over HotSync with pilot-link (`docs/mobitex/real-palm-dlp-tools.md`), then tap the
+MbxTest icon in the launcher (category All):
+
+```
+pl/bin/pilot-xfer -p /dev/ttyUSB0 -i tools/mobitex/palm-test/MbxTest.prc     # press HotSync when it asks
+```
+
+## 4. What you see
+
+Press **All** (a few minutes over the radio). Each test prints what it sends and its result; from runs on the
+emulated Palm VIIx:
+
+```
+TCP 10.255.255.254:7007, 42 bytes
+echo: MbxTest #1 t=9535 kbcbpqjqonxifwvj
+TCP: OK
+UDP 172.31.255.254:7007, 55 bytes
+UDP: OK
+ping 10.255.255.254, seq 4, 21 data bytes
+ping: OK
+CTP msggen, 28 bytes asked for
+CTP msggen: OK
+Web LZ77, 5785 bytes
+LZ77: 764 bytes received, 5785 expanded
+Web LZ77: OK
+---- summary ----
+7 of 7 passed
+```
+
+and **Info** (pressed right after the start, before the Palm had a channel):
+
+```
+my IP 10.1.171.205, MAN 109517 (0x0001ABCD)
+proxy 10.1.134.165 port 5002
+radio: on, scanning
+signal: -113 dBm
+signal: 0 %
+radio ID: 0B1C21D1 0001ABCD
+```
+
+`echo-server.py` logs each TCP connection and datagram with the Palm's address (10.<its MAN>); Elaine logs the
+CTP and Web requests; the base logs each IP packet (`IP protocol 6/17/1 ... to the host`).
+
+Things to know:
+
+- **UDP to a 10.x.y.z host does not work**: the Palm sends UDP to any 10/8 address in the proxy's short form,
+  without the destination port. Use 172.31.255.254 (or any address outside 10/8). TCP and Ping work to both.
+- **Ping needs the socket bound** to the handheld's own address; unbound, NetLib takes the packet and sends
+  nothing.
+- **Info** shows what the VIIx's radio stack reports; on the emulator the signal stays at its floor and battery
+  and network load are not offered (`-`).
+- Each test waits up to 90 seconds for an answer.
+
+## Files
+
+| file | what |
+|---|---|
+| `mbxtest.c`, `mbxtest.h`, `mbxtest.rcp` | the application (C, resources) |
+| `Makefile` | build with prc-tools-remix and pilrc |
+| `echo-server.py` | the host side: TCP and UDP echo, logs every exchange |
