@@ -54,7 +54,7 @@ palm-ident.py [-p /dev/ttyUSB0] [-b 57600] [-d] COMMAND
   read-key            the server key 'SECU' 'PK'
   set-key HEX|FILE    install our key (Key2 record as hex, or the palmsec.py key file); clears the key cache
   del-key             remove it: back to the built-in Palm.Net key; clears the key cache
-  set-man MAN [USER]  write a MAN directly, without Activate (test shortcut)
+  set-man MAN [USER]  write a MAN directly, without Activate (test shortcut, VIIx only)
   deactivate          MAN 0 and no user name: the unit counts as not activated again
   battery             transmitter (NiCd) and AAA voltages
 ```

@@ -12,7 +12,8 @@ so nothing has to be installed on the Palm. Palm OS 3.x (the Palm VII 3.2, the V
     set-key HEX|FILE     install our server key: the 54-byte Key2 record as hex, or a key file of
                          elaine/palmsec.py genkey (its public part is used)
     del-key              remove it: back to the built-in Palm.Net key
-    set-man MAN [USER]   write a MAN (and 'inet' IP 10.<MAN>, user name) directly, without activation
+    set-man MAN [USER]   write a MAN (and the user name) directly, without activation (Palm VIIx; a test
+                         shortcut: Activate over the air is the proper way)
     deactivate           MAN 0 and no user name: the unit is not activated (Activate runs again)
     battery              transmitter (NiCd) and AAA voltages
 Every command waits for the HotSync button (cradle or cable) and ends the HotSync session itself.
@@ -538,7 +539,7 @@ def main():
             print("writing 'rdio' #3:", bytes(rec).hex())
             nvpref_set(hs, 'rdio', 3, bytes(rec))
             if a.command == 'set-man':
-                nvpref_set(hs, 'inet', PID_IP, struct.pack('>I', 0x0A000000 | man))
+                # 'inet' 'IP' is the proxy address, not the unit's: leave it alone
                 if len(a.args) > 1:
                     nvpref_set(hs, 'inet', PID_UN, a.args[1].encode('latin-1') + b'\0')
             else:
