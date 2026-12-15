@@ -58,6 +58,11 @@ ALIGN          to a byte; the CTP bytes follow
 - When the socket is shut down after the request, the last datagram goes out with bit 0 set to 1.
 - On netErrOutOfPackets a send is retried up to 40× with a 25-tick delay [inf].
 - **There are no ACKs and no retransmissions in RMP.**
+  - Palm's design (patent US 2001/0032254 A1, "Re-transmission of Lost Packets") has a re-transmit request: a
+    datagram with lastDg = 1 and dgIndex = 0xFFFF, then UInt16 numSegments and (startDg, numDgs) pairs, sent by
+    a receiver whose multi-datagram message is still incomplete after a timeout. The VIIx's RMP does not
+    implement it: on a timeout the receive call returns netErrTimeout (0x1212) and sends nothing, and an incoming
+    dgIndex 0xFFFF would be taken as an ordinary datagram. The proxy must not send one.
 - For a non-last datagram, when MultiPktAddr (socket option level 0xFFFF, opt 0x2002) is set, the destination IP is replaced by that address. With no address the send fails with netErrNoMultiPktAddr (`NetMgr.h:981`).
 
 **Receiver:**
