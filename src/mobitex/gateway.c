@@ -38,6 +38,15 @@
  *   Datagrams the base cannot pass to a mobile yet (its queue is full) wait in the
  *   gateway, in order, until there is room.
  *
+ * The activation MAN (default 0x000015) is passed on as plain HPDATA, not as UDP: a
+ * Palm VII/VIIx that has no MAN of its own yet takes a temporary one (0x000020 ..
+ * 0x00002F) and sends its activation request there as HPDATA with HPID 0x7F; the
+ * answer comes from that MAN. Datagrams for it:
+ *   uplink:   0x40 | sender MAN (3) | addressee MAN (3) | HPDATA payload from its time octets
+ *   downlink: 0x40 | addressee MAN (3) | sender MAN (3, the activation MAN) | HPDATA payload
+ *             from its time octets
+ *   returned: 0xC0 | 0x08 (POSACK) | traffic state (bits 2-0), then as the downlink datagram
+ *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
  * the Free Software Foundation, either version 3 of the License, or
@@ -63,6 +72,7 @@ static struct {
 	socklen_t		server_len;
 	uint32_t		man;
 	uint32_t		ip_man;
+	uint32_t		act_man;
 	/* per mobile: the form it used last and, for raw IP, its addresses */
 	struct gw_peer {
 		uint32_t	man;
@@ -77,7 +87,7 @@ static struct {
 	 * with CONGEST. In arrival order. */
 	struct gw_item {
 		struct gw_item	*next;
-		uint32_t	sender;		/* gw.man (CUDP) or gw.ip_man (raw IP) */
+		uint32_t	sender;		/* gw.man (CUDP), gw.ip_man (raw IP) or gw.act_man */
 		uint32_t	man;
 		int		len;
 		uint8_t		payload[];
@@ -123,6 +133,23 @@ void mobitex_gw_returned(const uint8_t *mpak, int len, int ts, int posack)
 		return;
 	sender = (uint32_t)mpak[0] << 16 | mpak[1] << 8 | mpak[2];
 	man = (uint32_t)mpak[3] << 16 | mpak[4] << 8 | mpak[5];
+	if (sender == gw.act_man) {
+		dlen = len - 8;
+		if (dlen > (int)sizeof(out) - 7)
+			dlen = sizeof(out) - 7;
+		out[0] = 0xC0 | (posack ? 0x08 : 0) | (ts & 7);
+		out[1] = man >> 16;
+		out[2] = man >> 8;
+		out[3] = man;
+		out[4] = sender >> 16;
+		out[5] = sender >> 8;
+		out[6] = sender;
+		memcpy(out + 7, pl, dlen);
+		gw_to_server_raw(out, 7 + dlen);
+		LOGP(DDSP, LOGL_INFO, "Gateway: returned HPDATA for MAN=%06X from MAN=%06X (traffic state %d%s) to the server.\n",
+		     man, sender, ts, posack ? ", positive acknowledgement" : "");
+		return;
+	}
 	if (sender == gw.ip_man && pl[3] == 5 && len >= 8 + 6 + 28) {
 		const uint8_t *ipd = pl + 6;	/* raw IP: our IPv4/UDP datagram */
 
@@ -303,6 +330,20 @@ static int gw_read(struct osmo_fd *ofd, unsigned int what)
 			LOGP(DDSP, LOGL_NOTICE, "Gateway: datagram of %d bytes from the server, too short.\n", (int)n);
 		return 0;
 	}
+	if (buf[0] == 0x40) {
+		uint32_t from = (uint32_t)buf[4] << 16 | buf[5] << 8 | buf[6];
+
+		man = (uint32_t)buf[1] << 16 | buf[2] << 8 | buf[3];
+		if (from != gw.act_man || n < 7 + 4) {
+			LOGP(DDSP, LOGL_NOTICE, "Gateway: HPDATA datagram from MAN=%06X (%d bytes), only the activation MAN %06X is passed.\n",
+			     from, (int)n, gw.act_man);
+			return 0;
+		}
+		LOGP(DDSP, LOGL_INFO, "Gateway: HPDATA of %d bytes for MAN=%06X from MAN=%06X (HPID %d).\n", (int)n - 7, man, from, buf[10]);
+		gw_backlog_put(from, man, buf + 7, (int)n - 7);
+		mobitex_gw_drain();
+		return 0;
+	}
 	man = ((uint32_t)buf[0] << 24 | buf[1] << 16 | buf[2] << 8 | buf[3]) & 0xFFFFFF;
 	sport = buf[6] << 8 | buf[7];
 	{
@@ -336,7 +377,7 @@ static int gw_read(struct osmo_fd *ofd, unsigned int what)
 	return 0;
 }
 
-int mobitex_gw_init(const char *server, const char *bind_addr, uint32_t man, uint32_t ip_man)
+int mobitex_gw_init(const char *server, const char *bind_addr, uint32_t man, uint32_t ip_man, uint32_t act_man)
 {
 	struct sockaddr_storage local;
 	socklen_t local_len;
@@ -363,8 +404,10 @@ int mobitex_gw_init(const char *server, const char *bind_addr, uint32_t man, uin
 	}
 	gw.man = man & 0xFFFFFF;
 	gw.ip_man = ip_man & 0xFFFFFF;
+	gw.act_man = act_man & 0xFFFFFF;
 	gw.open = 1;
-	LOGP(DDSP, LOGL_NOTICE, "Gateway: MAN %06X (CUDP) and %06X (raw IP) <-> server %s.\n", gw.man, gw.ip_man, server);
+	LOGP(DDSP, LOGL_NOTICE, "Gateway: MAN %06X (CUDP), %06X (raw IP) and %06X (activation) <-> server %s.\n",
+	     gw.man, gw.ip_man, gw.act_man, server);
 	return 0;
 }
 
@@ -391,6 +434,17 @@ uint32_t mobitex_gw_man(void)
 uint32_t mobitex_gw_ip_man(void)
 {
 	return gw.open ? gw.ip_man : 0xFFFFFFFF;
+}
+
+uint32_t mobitex_gw_act_man(void)
+{
+	return gw.open && gw.act_man ? gw.act_man : 0xFFFFFFFF;
+}
+
+/* Is this MAN one the gateway sends from? */
+int mobitex_gw_is_sender(uint32_t man)
+{
+	return gw.open && (man == gw.man || man == gw.ip_man || (gw.act_man && man == gw.act_man));
 }
 
 static void gw_to_server_raw(const uint8_t *out, int len)
@@ -509,5 +563,27 @@ int mobitex_gw_uplink(uint32_t sender_man, const uint8_t *pl, int plen)
 	LOGP(DDSP, LOGL_INFO, "Gateway: %d bytes from MAN=%06X port %d to the server (flags 0x%02X).\n",
 	     plen - p, sender_man, sport, f);
 	gw_to_server(sender_man, sport, dport, pl + p, plen - p);
+	return 1;
+}
+
+/* An HPDATA MPAK's payload (from its time octets) addressed to the activation MAN:
+ * to the server as it is. Returns 1 when it went there. */
+int mobitex_gw_uplink_hpdata(uint32_t sender_man, uint32_t dest_man, const uint8_t *pl, int plen)
+{
+	uint8_t out[2048];
+
+	if (!gw.open || plen < 4 || 7 + plen > (int)sizeof(out))
+		return 0;
+	out[0] = 0x40;
+	out[1] = sender_man >> 16;
+	out[2] = sender_man >> 8;
+	out[3] = sender_man;
+	out[4] = dest_man >> 16;
+	out[5] = dest_man >> 8;
+	out[6] = dest_man;
+	memcpy(out + 7, pl, plen);
+	LOGP(DDSP, LOGL_INFO, "Gateway: HPDATA of %d bytes from MAN=%06X to MAN=%06X (HPID %d) to the server.\n",
+	     plen, sender_man, dest_man, pl[3]);
+	gw_to_server_raw(out, 7 + plen);
 	return 1;
 }

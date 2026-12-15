@@ -9,13 +9,18 @@
 #define MOBITEX_GW_MAN_DEFAULT	0x0186A5
 /* raw IP (HPID 5): the gateway MAN of the Palm's identity record */
 #define MOBITEX_GW_IP_MAN_DEFAULT	0x018AA0
+/* where a Palm VII/VIIx without a MAN of its own sends its activation request */
+#define MOBITEX_GW_ACT_MAN_DEFAULT	0x000015
 
-int mobitex_gw_init(const char *server, const char *bind_addr, uint32_t man, uint32_t ip_man);
+int mobitex_gw_init(const char *server, const char *bind_addr, uint32_t man, uint32_t ip_man, uint32_t act_man);
 void mobitex_gw_exit(void);
 uint32_t mobitex_gw_man(void);
 uint32_t mobitex_gw_ip_man(void);
+uint32_t mobitex_gw_act_man(void);
+int mobitex_gw_is_sender(uint32_t man);
 int mobitex_gw_uplink_ip(uint32_t sender_man, const uint8_t *pl, int plen);
 int mobitex_gw_uplink(uint32_t sender_man, const uint8_t *pl, int plen);
+int mobitex_gw_uplink_hpdata(uint32_t sender_man, uint32_t dest_man, const uint8_t *pl, int plen);
 
 void mobitex_gw_drain(void);
 void mobitex_gw_returned(const uint8_t *mpak, int len, int ts, int posack);

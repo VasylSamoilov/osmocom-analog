@@ -204,14 +204,14 @@ static void mpak_return(mobitex_t *mobitex, const mobitex_mrm_t *m, int ts, int 
 {
 	uint32_t sender = mpak_sender(m);
 	const char *who = (sender == mobitex->tx_base_man) ? "the network"
-			: (sender == mobitex_gw_man() || sender == mobitex_gw_ip_man()) ? "the gateway" : "MAN";
+			: mobitex_gw_is_sender(sender) ? "the gateway" : "MAN";
 
 	LOGP_CHAN(DDSP, (ts == MPAK_TS_IN_MAIL || posack) ? LOGL_INFO : LOGL_NOTICE,
 		  "MPAK from MAN=%06X to MAN=%06X (%d bytes) %s, returned to %s with traffic state %s.\n",
 		  sender, mpak_addressee(m), m->len,
 		  posack ? "delivered (POSACK_F)" : (ts == MPAK_TS_IN_MAIL) ? "put in the mailbox" : "not delivered",
 		  who, ts_name(ts));
-	if (sender == mobitex_gw_man() || sender == mobitex_gw_ip_man())
+	if (mobitex_gw_is_sender(sender))
 		mobitex_gw_returned(m->data, m->len, ts, posack);
 }
 

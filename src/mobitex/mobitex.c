@@ -728,6 +728,8 @@ static void mobitex_rx_process_mrm(mobitex_t *mobitex)
 				mobitex_gw_uplink(mobitex->mpak_header.sender_man, &PL(0), PLEN);
 			else if (mobitex->mpak_header.dest_man == mobitex_gw_ip_man())
 				mobitex_gw_uplink_ip(mobitex->mpak_header.sender_man, &PL(0), PLEN);
+			else if (mobitex->mpak_header.dest_man == mobitex_gw_act_man())
+				mobitex_gw_uplink_hpdata(mobitex->mpak_header.sender_man, mobitex->mpak_header.dest_man, &PL(0), PLEN);
 			else
 				LOGP_CHAN(DDSP, LOGL_NOTICE, "HPDATA from MAN=%06X to MAN=%06X (HPID %d, %d bytes): no gateway for that MAN, not forwarded.\n",
 					  mobitex->mpak_header.sender_man, mobitex->mpak_header.dest_man, PLEN > 3 ? PL(3) : -1, PLEN);

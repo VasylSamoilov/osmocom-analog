@@ -86,6 +86,7 @@ static msg_fifo_t msg_fifo;
 static const char *gateway_bind = NULL;
 static uint32_t gateway_man = MOBITEX_GW_MAN_DEFAULT;
 static uint32_t gateway_ip_man = MOBITEX_GW_IP_MAN_DEFAULT;
+static uint32_t gateway_act_man = MOBITEX_GW_ACT_MAN_DEFAULT;
 
 void print_help(const char *arg0)
 {
@@ -257,6 +258,9 @@ void print_help(const char *arg0)
 	printf("        MAN the gateway answers for (default 0x%06X, the Palm.Net proxy 10.1.134.165).\n", MOBITEX_GW_MAN_DEFAULT);
 	printf("    --gateway-ip-man <MAN>\n");
 	printf("        MAN of the raw IP gateway (HPDATA HPID 5, Palm VII; default 0x%06X).\n", MOBITEX_GW_IP_MAN_DEFAULT);
+	printf("    --gateway-act-man <MAN>\n");
+	printf("        MAN whose HPDATA goes to the server as it is: where a Palm VII/VIIx without a MAN\n");
+	printf("        of its own sends its activation request (default 0x%06X, 0 = none).\n", MOBITEX_GW_ACT_MAN_DEFAULT);
 	main_mobile_print_station_id();
 	main_mobile_print_hotkeys();
 }
@@ -320,6 +324,7 @@ void print_help(const char *arg0)
 #define OPT_SVP5_PERIOD 318
 #define OPT_SVP5_TIMEOUT 319
 #define OPT_SVP3_PERIOD 320
+#define OPT_GATEWAY_ACT_MAN 321
 
 static void add_options(void)
 {
@@ -381,6 +386,7 @@ static void add_options(void)
 	option_add(OPT_GATEWAY_BIND, "gateway-bind", 1);
 	option_add(OPT_GATEWAY_MAN, "gateway-man", 1);
 	option_add(OPT_GATEWAY_IP_MAN, "gateway-ip-man", 1);
+	option_add(OPT_GATEWAY_ACT_MAN, "gateway-act-man", 1);
 	option_add(OPT_FIFO, "fifo", 1);
 	option_add(OPT_FIFO_FILE, "fifo-file", 1);
 	option_add(OPT_GROUP_REPS, "group-reps", 1);
@@ -596,6 +602,9 @@ static int handle_options(int short_option, int argi, char **argv)
 	case OPT_GATEWAY_IP_MAN:
 		gateway_ip_man = strtoul(argv[argi], NULL, 0);
 		break;
+	case OPT_GATEWAY_ACT_MAN:
+		gateway_act_man = strtoul(argv[argi], NULL, 0);
+		break;
 	default:
 		return main_mobile_handle_options(short_option, argi, argv);
 	}
@@ -791,7 +800,7 @@ int main(int argc, char *argv[])
 		fprintf(stderr, "Note: with --time-to-next %d a battery-saving Palm never stands by "
 			"(its stand-by timer TIME_TO_NEXT x 250 ms - 1.5 s is not positive).\n", time_to_next);
 
-	if (gateway && mobitex_gw_init(gateway, gateway_bind, gateway_man, gateway_ip_man) < 0)
+	if (gateway && mobitex_gw_init(gateway, gateway_bind, gateway_man, gateway_ip_man, gateway_act_man) < 0)
 		goto fail;
 
 	if ((msg_fifo_path || msg_fifo_file) && msg_fifo_open(&msg_fifo, msg_fifo_path, msg_fifo_file) < 0)
