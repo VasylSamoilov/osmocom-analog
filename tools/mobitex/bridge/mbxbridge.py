@@ -12,6 +12,8 @@ the bridge starts the emulator itself with its CLI on a stdin pipe and its
 DSP-shim log on a stderr pipe.   mbxbridge.py [seconds] [image]
 A downlink frame with bad later blocks is passed on with those blocks marked bad ('!' on the mbx
 command: the Palm answers with a REB); one with a bad primary block is dropped.
+Downlink frames the base does not send: '<header> <blocks hex>' lines to <log dir>/dl_inject.fifo
+go straight to the emulator.
 Other mobiles: hex frames written to <log dir>/ul_inject.fifo (one frame a line: its blocks, 18 bytes
 each) go up as bursts at once (overlapping bursts collide); FAKE_MANS (hex list) are synthetic
 mobiles that ACK an MRM with the RE bit and an AKT, FAKE_DELAY_MS (50) after the frame.
@@ -254,6 +256,25 @@ def ul_inject_reader(path):
                 emit_burst([data[i:i + 18] for i in range(0, len(data), 18)], 'inject')
 
 
+def dl_inject_reader(path, fifo):
+    """Downlink frames the base does not send (BKD, TST, ...), straight to the emulator: each line
+    written to the FIFO is the frame header (4 hex digits: base, area, control flags) and the hex
+    of its blocks (18 bytes each, without CRC)."""
+    while not stop.is_set():
+        with open(path) as f:
+            for line in f:
+                w = line.split()
+                if not w:
+                    continue
+                hdr, data = int(w[0], 16), bytes.fromhex(''.join(w[1:]))
+                data += bytes(-len(data) % 18)
+                blocks = [data[i:i + 18] for i in range(0, len(data), 18)]
+                emu_cmd(fifo, 'mbx %04x %s' % (hdr, ' '.join(b.hex() for b in blocks)))
+                log('DL inject -> emu: hdr %04x id %02X MAN %06X blocks %d  %s' % (
+                    hdr, blocks[0][3] & 0x1F, int.from_bytes(blocks[0][0:3], 'big'), len(blocks),
+                    blocks[0].hex()) if blocks else 'DL inject -> emu: hdr %04x' % hdr)
+
+
 def emit_burst(blocks, who='emu'):
     """One transmission's blocks -> coded burst into the base RX pipe (after UL_DELAY)."""
     stream = b''.join(blocks)
@@ -374,6 +395,9 @@ def main():
     inj = os.path.join(out, 'ul_inject.fifo')
     os.mkfifo(inj)
     threading.Thread(target=ul_inject_reader, args=(inj,), daemon=True).start()
+    dinj = os.path.join(out, 'dl_inject.fifo')
+    os.mkfifo(dinj)
+    threading.Thread(target=dl_inject_reader, args=(dinj, fifo), daemon=True).start()
     lf = os.path.join(out, 'loss.fifo')
     os.mkfifo(lf)
     threading.Thread(target=loss_fifo_reader, args=(lf,), daemon=True).start()
