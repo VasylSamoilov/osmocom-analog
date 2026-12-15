@@ -14,12 +14,13 @@
  *              for UDP (or no 0x10) source and destination port (2 + 2)
  *   then  the UDP payload
  *
- * A Palm VII (OS 3.2) and the VIIx for raw IP use the other form: HPDATA to the IP
- * gateway MAN (default 0x018AA0, from the Palm's identity record), payload time 0,
- * HPID 5, 08 00, then the IPv4 datagram; downlink HPDATA from
- * that MAN has its first 14 bytes (MPAK 8 + these 6) stripped and the datagram goes
- * to the IP stack as is (catalog 07). Its UDP goes to the same server, and the
- * answers come back in the form the Palm used last (IP: a real IPv4/UDP datagram).
+ * For a destination outside 10/8 the Palm uses the other form (raw IP): HPDATA to the
+ * IP gateway MAN (default 0x018AA0, from the Palm's identity record), payload time 0,
+ * HPID 5, 08 00, then the IPv4 datagram; downlink HPDATA from that MAN has its first
+ * 14 bytes (MPAK 8 + these 6) stripped and the datagram goes to the IP stack as is.
+ * Its UDP goes to the same server, and the answers come back in the form the Palm used
+ * last (IP: a real IPv4/UDP datagram). Seen on the emulated Palm VIIx with its proxy
+ * address set to 192.168.1.1: iMessenger's mail check went this way, answered.
  *
  * The base answers for the gateway MAN: an uplink HPDATA MPAK addressed to it
  * goes to the server as one UDP datagram, and each datagram from the server
