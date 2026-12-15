@@ -16,8 +16,8 @@ End-to-end check (emulator, no radio): `python3 elaine/elaine.py &`, then
 `PALM_DIR=... EMU_CMDS='launch iMessenger' python3 bridge/mbxbridge.py 90`, tap Check & Send:
 iMessenger shows "No new messages".
 
-https with our own key, at an osmocom proxy address (11-cml-clipper §4.6):
+https with our own key, at the default proxy address (11-cml-clipper §4.6):
 `python3 elaine/palmsec.py genkey ~/osmocom-key.json`, then
 `ELAINE_KEYS=~/osmocom-key.json python3 elaine/elaine.py &` and
-`PALM_IP=0x0A4F534D BASE_ARGS='--gateway-man 0x4F534D' PALM_SECU_PK=$(python3 elaine/palmsec.py pub ~/osmocom-key.json) PALM_DIR=... EMU_CMDS='launch Launcher' python3 bridge/mbxbridge.py 300 <image copy>`;
+`PALM_SECU_PK=$(python3 elaine/palmsec.py pub ~/osmocom-key.json) PALM_DIR=... EMU_CMDS='launch Launcher' python3 bridge/mbxbridge.py 300 <image copy>`;
 ABCNEWS → Science (any page reaches the test index) → "secure page (https)" shows "Secure test". Use an image that has not made an https request with another key, or delete its "Local Security Database".

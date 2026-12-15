@@ -392,13 +392,14 @@ MIC (4)
 - The Palm has one proxy address, NV pref `'inet','IP'` (no pref: 10.1.134.165). The SDK's `'DP'` (inetDefaultFlashProxyID) is not used by Palm OS 3.5 or 3.2 on these units, and there is no list of proxies.
 - It is edited in **Prefs → Wireless**: "Proxy: a.b.c.d"; tapping it opens **Edit Proxy** (four numbers, OK, Cancel, **Default** = 10.1.134.165, "Tap Default to go back to the factory settings").
 - With an address other than 10.1.134.165, a request the network returns as illegal makes INet show an alert and go back to the default proxy (10-ctp 4.3).
-- An **osmocom provider** is therefore:
-  - Proxy 10.79.83.77 = MAN 0x4F534D, the base started with `--gateway-man 0x4F534D`;
+- The **osmocom provider keeps the default address** 10.1.134.165 (a private 10/8 address; the base's default `--gateway-man` 0x0186A5) and only changes the key:
   - `'SECU','PK'` = our key;
   - Elaine with that key.
-- Palm.Net is the Default button and no `'SECU','PK'`. The built-in address and key are not changed.
-- Emulator: env `PALM_IP=0x0A4F534D`, `PALM_SECU_PK=<Key2 hex>` (tools/mobitex/README.md). Tested: http and https pages at that address; the Wireless panel shows 10.79.83.77.
-- A real unit: type the address in Edit Proxy. Writing `'SECU','PK'` needs code on the device (HwrNVPrefSet), then delete "Local Security Database". Not done yet.
+  Nothing to edit in the Wireless panel, and the revert to the default proxy cannot take the Palm anywhere else.
+- Without `'SECU','PK'` the Palm uses its built-in Palm.Net key again. The built-in address and key are not changed.
+- Another address also works (tested on the emulator: 10.79.83.77 with `PALM_IP=0x0A4F534D` and the base's `--gateway-man 0x4F534D`; the Wireless panel shows it), but it is not needed.
+- Emulator: env `PALM_SECU_PK=<Key2 hex>` (tools/mobitex/README.md).
+- A real unit: writing `'SECU','PK'` needs code on the device (HwrNVPrefSet), then delete "Local Security Database". Not done yet.
 
 ---
 
