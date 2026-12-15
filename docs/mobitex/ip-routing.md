@@ -52,13 +52,17 @@ host can answer. An INET raw socket takes only TCP, UDP or IPRAW as its protocol
 handheld's own address (Palm OS Reference, NetLibSocketOpen); the sender builds the IP header. Unbound, NetLib
 takes the packet and sends nothing.
 
-## The radio goes inactive after each exchange
+## The radio goes inactive when no socket is open
 
-About a second after the last packet the Palm brings its Mobitex interface down and sends INACTIVE. iMessenger
-and Clipper do the same after every request. The base then returns what the host sends with NO_TRANSFER until
-the Palm sends again (ACTIVE). For TCP this means the Palm's last ACK and its FIN go out only at the next use of
-the radio. Both ends resend, and the connection still ends. The SDK's per-interface inactivity timeout is not
-offered by the Mobitex interface (`netErrUnknownSetting`).
+About a second after an application closes its last socket the Palm brings its Mobitex interface down and
+sends INACTIVE; iMessenger and Clipper do this after every request. The base then returns what the host sends
+with NO_TRANSFER until the Palm sends again (ACTIVE). For TCP this means the Palm's last ACK and its FIN go out
+only at the next use of the radio (the close took about two and a half minutes in a test).
+
+**An application keeps the radio up by keeping a socket open.** MbxTest holds one idle UDP socket from the
+moment it opens the network until it exits: no INACTIVE comes, and a whole TCP exchange including the close
+took 7 seconds. The SDK's per-interface inactivity timeout is not offered by the Mobitex interface
+(`netErrUnknownSetting`).
 
 ## MbxTest
 

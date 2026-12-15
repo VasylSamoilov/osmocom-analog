@@ -10,6 +10,9 @@ VII/VIIx: the radio) and tries:
 - **Idle**: shows the Mobitex interface's inactivity timeout and close-wait time;
 - **CTP**: CTP's test commands Echo, MsgGen and Discard to the proxy (10.1.134.165, UDP 5002), answered by Elaine.
 
+While it runs it holds one UDP socket open, which keeps the Palm's radio up (with no socket open the Palm
+sends INACTIVE about a second after each exchange).
+
 ## Build
 
 prc-tools-remix and pilrc (Debian packages from https://github.com/jichu4n/prc-tools-remix/releases and

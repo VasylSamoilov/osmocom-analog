@@ -21,6 +21,7 @@
 
 static UInt16 netRef;
 static Boolean netOpen;
+static NetSocketRef holdSock = -1;
 static Char out[1024];
 
 static void Show(void)
@@ -96,6 +97,15 @@ static Boolean NetUp(void)
 		return false;
 	}
 	netOpen = true;
+	/* hold one socket open for as long as the application runs: test whether the Mobitex
+	 * interface stays up (no INACTIVE) while a socket is open */
+	{
+		Err e2;
+
+		holdSock = NetLibSocketOpen(netRef, netSocketAddrINET, netSocketTypeDatagram, netSocketProtoIPUDP,
+					    SysTicksPerSecond() * 10, &e2);
+		Say(holdSock >= 0 ? "holding a socket open" : "no socket to hold");
+	}
 	return true;
 }
 
@@ -466,8 +476,13 @@ UInt32 PilotMain(UInt16 cmd, MemPtr pbp, UInt16 flags)
 			continue;
 		FrmDispatchEvent(&e);
 	} while (e.eType != appStopEvent);
-	if (netOpen)
+	if (netOpen) {
+		Err e2;
+
+		if (holdSock >= 0)
+			NetLibSocketClose(netRef, holdSock, 0, &e2);
 		NetLibClose(netRef, false);
+	}
 	FrmCloseAllForms();
 	return 0;
 }
