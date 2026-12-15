@@ -8,3 +8,4 @@
 #define OutField	1007
 #define OutScroll	1008
 #define IdleButton	1009
+#define CtpButton	1010

@@ -302,6 +302,60 @@ done:
 	NetLibSocketClose(netRef, s, t, &err);
 }
 
+/* CTP's test commands to the proxy (10.1.134.165, UDP 5002): Echo "Hello",
+ * MsgGen 10 bytes, Discard 3 bytes. Each request is one RMP datagram (last,
+ * seq 0) with the CTP head (version 0, command, 0, not encrypted). */
+static void TestCtp(void)
+{
+	static UInt8 echo[] = { 0x80, 0x48, 0xA8, 0x48, 0x65, 0x6C, 0x6C, 0x6F };
+	static UInt8 msggen[] = { 0x80, 0x4C, 0xC5, 0x00 };
+	static UInt8 discard[] = { 0x80, 0x50, 0x98, 0x00, 0x00, 0x00 };
+	static UInt8 *req[3] = { echo, msggen, discard };
+	static UInt16 len[3] = { sizeof(echo), sizeof(msggen), sizeof(discard) };
+	static const Char *name[3] = { "echo", "msggen", "discard" };
+	NetSocketAddrINType a, from;
+	NetSocketRef s;
+	Err err;
+	UInt8 buf[256];
+	Int16 n, i, k;
+	UInt16 fromLen;
+	Int32 t = SysTicksPerSecond() * TIMEOUT_S;
+	Char line[80];
+
+	if (!NetUp())
+		return;
+	for (i = 0; i < 3; i++) {
+		s = NetLibSocketOpen(netRef, netSocketAddrINET, netSocketTypeDatagram, netSocketProtoIPUDP, t, &err);
+		if (s < 0) {
+			SayErr("CTP socket", err);
+			return;
+		}
+		MemSet(&from, sizeof(from), 0);
+		from.family = netSocketAddrINET;
+		from.port = 5100 + i * 10 + (UInt16)(TimGetTicks() % 10);
+		NetLibSocketBind(netRef, s, (NetSocketAddrType *)&from, sizeof(from), t, &err);
+		MemSet(&a, sizeof(a), 0);
+		a.family = netSocketAddrINET;
+		a.addr = NetLibAddrAToIN(netRef, "10.1.134.165");
+		a.port = 5002;
+		if (NetLibSend(netRef, s, req[i], len[i], 0, &a, sizeof(a), t, &err) < 0) {
+			SayErr(name[i], err);
+		} else {
+			fromLen = sizeof(from);
+			n = NetLibReceive(netRef, s, buf, sizeof(buf), 0, &from, &fromLen, t, &err);
+			if (n < 0) {
+				SayErr(name[i], err);
+			} else {
+				StrPrintF(line, "%s: %d bytes:", name[i], n);
+				for (k = 0; k < n && k < 14; k++)
+					StrPrintF(line + StrLen(line), " %x", buf[k]);
+				Say(line);
+			}
+		}
+		NetLibSocketClose(netRef, s, t, &err);
+	}
+}
+
 /* The Mobitex interface's inactivity timeout (seconds before NetLib brings it
  * down, 0 = none): show it, then set it to none. */
 static void TestIdle(void)
@@ -345,6 +399,7 @@ static Boolean MainHandler(EventType *e)
 		case UdpButton:  TestUdp();  return true;
 		case PingButton: TestPing(); return true;
 		case IdleButton: TestIdle(); return true;
+		case CtpButton: TestCtp(); return true;
 		case ClearButton: out[0] = 0; Show(); return true;
 		}
 		break;

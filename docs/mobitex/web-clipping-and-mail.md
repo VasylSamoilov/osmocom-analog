@@ -89,3 +89,29 @@ in tests on 2026-12-15, and what Elaine does about it.
   without errors.
 - On the emulator the channel in use reads 3701 whatever the base's channel: the emulated radio hears the base on any
   channel. A real Palm shows the base's channel.
+
+## INetLib applications: raw data and CTP's test commands
+
+Applications other than Clipper use INetLib directly (Palm OS SDK, `INetMgr.h`; Palm's INetLow sample). They
+can ask the proxy for the content in its own format instead of CML (`inetSettingConvAlgorithm`, CTP extension
+`ConvertTo`, 133), with or without the HTTP response header (extension 1). Elaine answers:
+
+| ConvertTo | Elaine |
+|---|---|
+| 0 CML, 1 CML in 8-bit form | CML (both are CML; the 8-bit form only uses 8-bit text runs) |
+| 3 none (native) | the bytes as they are: files under `pages/<host>/`, and on test.mobitex the index (HTML), `echo` and `size/N` (text). Response extension ContentType (128), the HTTP header in front when asked |
+| 2 none with LZ77 | an error reply: not offered (the Palm's LZ77 format is not implemented) |
+
+A response longer than the client's maximum (`inetSettingMaxRspSize`) is cut so that the whole response fits:
+result ctpWarnTruncated (0x8000) and extension UntruncatedSize (131). INetLow's buffer is exactly its maximum
+and it gives up when the data fills it.
+
+CTP's three test commands (Palm.Net patent US 2001/0032254 A1, "CTP Commands"; `CTP.h`) are answered too:
+**Echo** (2) sends the request's data back, **MsgGen** (3) returns the number of bytes asked for (0, 1, 2, ...),
+**Discard** (4) returns an empty response. No ROM application sends them; MbxTest's **CTP** button does
+(`tools/mobitex/palm-test/`).
+
+| | |
+|---|---|
+| ![](inetlib/raw-with-header.png) INetLow, http://test.mobitex/ raw with the HTTP header. | ![](inetlib/raw-truncated.png) 6000 bytes asked for, 4 KB maximum: the first part. |
+| ![](inetlib/ctp-test-commands.png) MbxTest CTP: echo, message generation, discard. | ![](inetlib/lz77-not-offered.png) LZ77 asked for: INetLow reports no data. |

@@ -189,6 +189,12 @@ def decode_request(req):
         out['sealed'] = bytes(req[r.p // 8:])
     if out['cmd'] == 0 and not out['encrypted']:
         out.update(decode_url_body(r))
+    if out['cmd'] in (CTP_ECHO, CTP_MSGGEN, CTP_DISCARD) and not out['encrypted']:
+        # U dataSize, ALIGN, the data (none for MsgGen: dataSize is the size asked for)
+        out['data_size'] = uintv(r)
+        if out['cmd'] != CTP_MSGGEN:
+            r.align()
+            out['data'] = bytes(req[r.p // 8: r.p // 8 + out['data_size']])
     if out['cmd'] == 1 and not out['encrypted']:
         out['m1'], out['m2'], out['m3'] = uintv(r), uintv(r), uintv(r)
         out['timeslot'] = r.bits(7)
@@ -257,7 +263,14 @@ def answer(man, port, req):
         if bad:
             return CTP_PORT, rmp_split(mail_error(bad, 0x02260503))
         return CTP_PORT, rmp_split(mail_answer(man, q))
+    if q['cmd'] in (CTP_ECHO, CTP_MSGGEN, CTP_DISCARD):
+        return CTP_PORT, rmp_split(test_command(q))
     if q['cmd'] == 0 and 'url' in q:
+        ext = dict(q.get('ext', []))
+        conv = ext[0x85][0] if ext.get(0x85) else CONV_CML
+        if conv in (CONV_NONE, CONV_NONE_LZ77):
+            return CTP_PORT, rmp_split(url_native(q['url'], q.get('post'), conv, 1 in ext,
+                                                  q.get('max_kb', 0), q.get('part', 0)))
         return CTP_PORT, rmp_split(url_response(q['url'], q.get('post')))
     if q['cmd'] == 0:
         return CTP_PORT, rmp_split(url_error('Web clipping is not served by this proxy yet.'))
@@ -942,6 +955,99 @@ def mail_error(text, code=0):
     w = Writer()
     w.uintv(4 + len(t)); w.uintv(7); w.align(); w.put(code, 32)
     return w.bytes() + t
+
+
+# ---- CTP's test commands and content conversions (Palm OS SDK CTP.h; Palm.Net patent US 2001/0032254 A1,
+# "CTP Commands") ----
+CTP_ECHO, CTP_MSGGEN, CTP_DISCARD = 2, 3, 4
+CONV_CML, CONV_CML8, CONV_NONE_LZ77, CONV_NONE = 0, 1, 2, 3     # ctpConvXXX (ctpExtConvertTo, 0x85)
+CTP_WARN_TRUNCATED = 0x8000
+
+
+def test_command(q):
+    """Echo: the request's data back; MsgGen: dataSize bytes 0, 1, 2, ...; Discard: no data.
+    U rspSize (the whole response, as for URLs), U result 0, ALIGN, the data."""
+    n = q.get('data_size', 0)
+    data = {CTP_ECHO: q.get('data', b''), CTP_MSGGEN: bytes(i & 0xFF for i in range(min(n, 8192)))}.get(q['cmd'], b'')
+    print('  CTP %s: %d bytes' % ({CTP_ECHO: 'echo', CTP_MSGGEN: 'message generation', CTP_DISCARD: 'discard'}[q['cmd']],
+                                  n), flush=True)
+
+    def build(size):
+        w = Writer()
+        w.uintv(size); w.uintv(0); w.align()
+        return w.bytes() + data
+    return _ctp_sized(build)
+
+
+MIME = {'.html': 'text/html', '.htm': 'text/html', '.txt': 'text/plain', '.gif': 'image/gif',
+        '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png'}
+
+
+def native_for(url, post=None):
+    """(bytes, MIME type) of a URL in its own format (ctpConvNone), or None: files under pages/<host>/
+    as they are; test.mobitex: the index as HTML, echo and size/N as text."""
+    rest = url.split('://', 1)[-1]
+    host, _, path = rest.partition('/')
+    path = path.split('?', 1)[0]
+    if host == 'test.mobitex':
+        if path in ('', 'index.html'):
+            links = ''.join('<a href="%s">%s</a><br>\n' % (h, h) for h in ('echo', 'size/1024', 'size/4096'))
+            return ('<html><head><title>Mobitex tests</title></head><body>\n<p>Test pages (raw)</p>\n%s'
+                    '</body></html>\n' % links).encode(), 'text/html'
+        if path == 'echo':
+            return ('URL: %s\nPOST: %s\n' % (url, (post or b'').decode('latin-1'))).encode('latin-1'), 'text/plain'
+        if path.startswith('size/') and path[5:].isdigit():
+            n = min(int(path[5:]), 65536)
+            line = b'0123456789abcdefghijklmnopqrstuvwxyz\n'
+            return (line * (n // len(line) + 1))[:n], 'text/plain'
+    f = os.path.join(PAGES, host, path or 'index.html')
+    if os.path.isfile(f):
+        return open(f, 'rb').read(), MIME.get(os.path.splitext(f)[1].lower(), 'application/octet-stream')
+    return None
+
+
+def url_native(url, post, conv, inc_http, max_kb, part):
+    """URL response in the content's own format (ctpConvNone), as INetLib applications ask for it:
+    F(1) no URL, F(1) extensions: 128 ContentType [, 131 UntruncatedSize], 0; ALIGN; the bytes, with
+    the HTTP response header in front if asked (ctpExtIncHTTPResponse). A response longer than the
+    client takes ((max_kb + 1) KB) is cut into parts: result ctpWarnTruncated, part N from the request."""
+    if conv == CONV_NONE_LZ77:
+        print('  raw data with LZ77 asked for: not offered', flush=True)
+        return url_error('LZ77 compressed data is not offered by this proxy.', 1, 3)
+    r = native_for(url, post)
+    if r is None:
+        return not_found(url)
+    body, mime = r
+    if inc_http:
+        body = ('HTTP/1.0 200 OK\r\nContent-Type: %s\r\nContent-Length: %d\r\n\r\n' % (mime, len(body))).encode() + body
+    limit = (max_kb + 1) * 1024
+    result, total, full = 0, len(body), body
+
+    def build(size):
+        w = Writer()
+        w.uintv(size); w.uintv(result); w.put(0, 1); w.put(1, 1)
+        ext = [(128, mime.encode()[:31])]
+        if result:
+            ext.append((131, total.to_bytes(4, 'big')))
+        for eid, val in ext:
+            w.put(eid, 8); w.put(len(val), 8)
+            for b in val:
+                w.put(b, 8)
+        w.put(0, 8)
+        w.align()
+        return w.bytes() + body
+    b = _ctp_sized(build)
+    if len(b) > limit:
+        # the whole response (header too) within the client's maximum: its buffer is that size
+        result = CTP_WARN_TRUNCATED
+        body = b''
+        step = limit - len(_ctp_sized(build)) - 4
+        body = full[part * step:(part + 1) * step]
+        b = _ctp_sized(build)
+    print('  native %s, %d bytes%s, response %d bytes%s' % (
+        mime, total, ' with the HTTP header' if inc_http else '', len(b),
+        ' (part %d, truncated to the %d KB asked for)' % (part, limit // 1024) if result else ''), flush=True)
+    return b
 
 
 def url_error(text, detail=1, result=3):
