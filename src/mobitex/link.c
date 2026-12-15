@@ -1084,12 +1084,17 @@ static int link_tx_downlink(mobitex_t *mobitex)
 		 * MAN, not for each MAN it ever had (MASC/MPAK: SEQ_NUM_DO). One that
 		 * changes its MAN (a Palm VII/VIIx takes a new temporary MAN for each
 		 * activation try) drops a first MRM with that same seq as a repeat.
-		 * So a MAN we never sent to goes on from the last seq we sent. */
+		 * So a MAN we never sent to goes on from the last seq we sent, and a
+		 * MAN we sent to before (the temporary MANs come round again) never
+		 * gets the seq of the MRM just sent to another MAN. */
 		if (!mo->dl_seq)
 			mo->dl_seq = mobitex->link_dl_seq_last;
 		mo->dl_seq = mo->dl_seq % 14 + 1;
+		if (mo->man != mobitex->link_dl_seq_last_man && mo->dl_seq == mobitex->link_dl_seq_last)
+			mo->dl_seq = mo->dl_seq % 14 + 1;
 		m->seq = mo->dl_seq;
 		mobitex->link_dl_seq_last = m->seq;
+		mobitex->link_dl_seq_last_man = mo->man;
 	}
 	m->tries++;
 	mobitex_tx_mrm_frame(mobitex, mo->man, m->seq, m->data, m->len, 1);

@@ -494,6 +494,7 @@ typedef struct mobitex {
 	struct mobitex_mobile *mobiles;         /* every mobile heard or addressed */
 	uint32_t            link_rr_man;        /* the mobile served last (round robin) */
 	uint8_t  link_dl_seq_last;	/* seq of the last individual MRM sent, to any MAN */
+	uint32_t link_dl_seq_last_man;	/* ... and its MAN */
 	int                 link_pending;       /* MPAKs queued at this base, all mobiles */
 	double              link_now;           /* seconds, advanced by the TX clock */
 #define LINK_UL_SLOTS 64
