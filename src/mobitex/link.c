@@ -96,6 +96,7 @@
 #include <stdlib.h>
 #include <math.h>
 #include <string.h>
+#include <time.h>
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
 #include "mobitex.h"
@@ -447,6 +448,22 @@ int link_mpak_room(mobitex_t *mobitex, uint32_t man)
 }
 
 /* Queue a downlink MPAK (header + payload) to a mobile. */
+/* The network's time stamp (MASC/MPAK "Time"): minutes since 1984-12-31 00:00
+ * local time, 3 bytes, inserted when the packet enters the network; senders
+ * leave it 0. */
+static uint32_t mobitex_minute(void)
+{
+	time_t now = time(NULL);
+	struct tm lt;
+	time_t base;
+	struct tm b = { .tm_year = 84, .tm_mon = 11, .tm_mday = 31, .tm_isdst = -1 };
+
+	localtime_r(&now, &lt);
+	base = mktime(&b);
+	/* local wall-clock minutes: both converted the same way */
+	return (uint32_t)((now + lt.tm_gmtoff - (base + b.tm_gmtoff)) / 60) & 0xFFFFFF;
+}
+
 void link_mpak_queue(mobitex_t *mobitex, uint32_t dest_man, const uint8_t *mpak, int mpak_len)
 {
 	mobitex_mobile_t *mo = mobile_get(mobitex, dest_man, 1);
@@ -466,6 +483,16 @@ void link_mpak_queue(mobitex_t *mobitex, uint32_t dest_man, const uint8_t *mpak,
 	}
 	memcpy(m->data, mpak, mpak_len);
 	m->len = mpak_len;
+	/* user data (PSUBCOM: TEXT, DATA, STATUS, HPDATA) carries the time in
+	 * its first 3 octets: stamp it if the sender left it 0 */
+	if (mpak_len >= 11 && (m->data[7] >> 6) == MPAK_CLASS_PSUBCOM && !(m->data[7] & 0x20)
+	 && !m->data[8] && !m->data[9] && !m->data[10]) {
+		uint32_t t = mobitex_minute();
+
+		m->data[8] = t >> 16;
+		m->data[9] = t >> 8;
+		m->data[10] = t;
+	}
 	if (mo->inactive) {
 		mpak_undeliverable(mobitex, mo, m, MPAK_TS_NO_TRANSFER);
 		return;
