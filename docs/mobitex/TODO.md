@@ -37,8 +37,13 @@ Build order:
    sync, channel plan, duplex spacing, e.g. Cingular US B433 (3601–3990, 39 MHz), Rogers C4D7, Transcomm UK A2F7
    (two sub-bands), Mowic 3B48. A real Ericsson or RIM unit only looks at its configured network.
 6. **R14N terminals (RIM, M3000)**: REVISION INFO ≥ 1 with SBF_ACK, LOWPOWER and SKIPNUM. Off by default. Do
-   not build SBF_ACK from the inferred layout (`14-sbf-ack-and-voice.md`): wait for the CML CMX909B datasheet
-   (R14N Short Block Frame Acknowledgement) and read the M3000 integrator's manual and the BlackBerry Radio API
+   not build SBF_ACK from the inferred layout (`14-sbf-ack-and-voice.md`) alone. The CML CMX909B datasheet
+   (D/909B/2, 2008, sections 5.3.2 and 5.5) gives the on-air form of the short block frame of the extended
+   battery-saving protocol: the frame head, then exactly one **Short Data Block** of 4 data bytes + 2 CRC bytes
+   (the same CRC-CCITT), 4 FEC bits a byte, 72 bits interleaved as 6 rows x 12 columns read column by column,
+   then scrambled (the scrambler restarts once per frame). It does not say when a short block frame is sent or
+   how a receiver tells it from a normal frame (the host chooses; presumably from the control bytes). Check 14
+   against it, and read the M3000 integrator's manual and the BlackBerry Radio API
    (found in the mobitex.com archive and in RIM's BlackBerry SDK 2.5) first. Cheap evidence: run the emulated
    VIIx with REVISION INFO 1 and see what it transmits; check that the bridge forwards short frames.
 
