@@ -483,6 +483,7 @@ typedef struct mobitex {
 	/* Link-layer traffic to and from the mobiles (link.c) */
 	struct mobitex_mobile *mobiles;         /* every mobile heard or addressed */
 	uint32_t            link_rr_man;        /* the mobile served last (round robin) */
+	uint8_t  link_dl_seq_last;	/* seq of the last individual MRM sent, to any MAN */
 	int                 link_pending;       /* MPAKs queued at this base, all mobiles */
 	double              link_now;           /* seconds, advanced by the TX clock */
 #define LINK_UL_SLOTS 64

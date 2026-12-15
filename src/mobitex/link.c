@@ -1017,8 +1017,16 @@ static int link_tx_downlink(mobitex_t *mobitex)
 		return 0;
 	mobitex->link_rr_man = mo->man;
 	if (!m->seq) {
+		/* A radio keeps the seq of the last MRM it received for its terminal
+		 * MAN, not for each MAN it ever had (MASC/MPAK: SEQ_NUM_DO). One that
+		 * changes its MAN (a Palm VII/VIIx takes a new temporary MAN for each
+		 * activation try) drops a first MRM with that same seq as a repeat.
+		 * So a MAN we never sent to goes on from the last seq we sent. */
+		if (!mo->dl_seq)
+			mo->dl_seq = mobitex->link_dl_seq_last;
 		mo->dl_seq = mo->dl_seq % 14 + 1;
 		m->seq = mo->dl_seq;
+		mobitex->link_dl_seq_last = m->seq;
 	}
 	m->tries++;
 	mobitex_tx_mrm_frame(mobitex, mo->man, m->seq, m->data, m->len, 1);
