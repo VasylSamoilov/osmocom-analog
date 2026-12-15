@@ -134,8 +134,8 @@ class CML:
 
     def hr(self, width=None, percent=False, size=None, align=None, noshade=False):
         flags = (1 if (width is not None or size is not None) else 0) | (8 if noshade else 0) | (0x10 if percent else 0)
-        if align is not None:
-            flags |= (ALIGN.get(align, 0) + 1) << 1 & 6
+        if align is not None:                 # cmlFlagHRAlign: CmlAlignEnum (left 0 center 1 right 2 none 3) << 1
+            flags |= (ALIGN.get(align, 0) & 3) << 1
         self.tag('hr'); self.w.put(flags, 5)
         if flags & 1:
             self.w.uintv(size or 1)
@@ -348,7 +348,8 @@ class _HTML(html.parser.HTMLParser):
         elif tag == 'hr':
             w = a.get('width')
             self.ops('hr', int(w.rstrip('%')) if w else None, bool(w and w.endswith('%')),
-                     int(a['size']) if a.get('size') else None, a.get('align'), 'noshade' in a)
+                     int(a['size']) if a.get('size') else None,
+                     a.get('align', 'center' if w else None), 'noshade' in a)   # HTML centres a narrow rule
         elif tag == 'font' and a.get('size'):
             self.ops('textsize', max(1, min(7, int(a['size']))))
         elif tag == 'a':

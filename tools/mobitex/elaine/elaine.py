@@ -409,10 +409,17 @@ def test_page(path):
                            ('over', 'over the limit'), ('text', 'text and wrapping'),
                            ('size/1024', '1024 bytes'), ('size/2048', '2048 bytes'), ('size/4096', '4096 bytes'),
                            ('size/8192', '8192 bytes'), ('images', 'embedded images'),
-                           ('error', 'error reply'), ('form', 'forms (GET, POST)'),
+                           ('error', 'error reply'), ('form', 'forms (GET, POST)'), ('hr', 'horizontal rules'),
                            ('no-such-page', 'missing page (404)'),
                            ('https://test.mobitex/secure', 'secure page (https)')):
             c.link(href=href if '://' in href else TEST + href); c.text(name); c.end(); c.br()
+        return c.finish()
+    if path == 'hr':
+        c = cml.CML('Rules')
+        for a in ('left', 'center', 'right'):
+            c.text(a + ':\n'); c.hr(width=50, percent=True, size=2, align=a)
+        c.text('none given:\n'); c.hr(width=50, percent=True, size=2)
+        c.link(href=TEST); c.text('back to the tests'); c.end(); c.br()
         return c.finish()
     if path == 'form':
         c = cml.CML('Forms')
