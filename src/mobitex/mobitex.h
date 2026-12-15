@@ -18,6 +18,16 @@
 #define MOBITEX_1200_FRSYNC_BITS    10      /* Frame sync bits */
 #define MOBITEX_1200_BASEID_BITS    10      /* Base ID bits */
 
+/* Block coding as the MX909A GMSK modem datasheet (MX-COM, doc 20480134.005, section 4.5)
+ * specifies it for Mobitex data blocks; each was checked against it:
+ *   FEC: a 4-bit code per byte, the H matrix rows below (its example: 0x2C -> 1000);
+ *   CRC: g(x) = x^16 + x^12 + x^5 + 1 (CRC-CCITT, X.25): register all 1s, each byte from its
+ *        least significant bit, the result inverted. The shift-register form below gives exactly
+ *        that value (checked on random blocks);
+ *   interleaving: the 20 12-bit words column by column (bit 7 of byte 0 first);
+ *   scrambler: a 9-bit register, stages 5 and 9 fed back (period 511), restarted at the first
+ *        data block of each frame; the frame head is neither interleaved nor scrambled. */
+
 /* FEC (12,8) Hamming matrix constants */
 #define MOBITEX_FEC_H3  0xEC
 #define MOBITEX_FEC_H2  0xD3
@@ -30,7 +40,7 @@
 #define MOBITEX_CRC_CR_INIT 0x2A5D
 
 /* Scrambler parameters */
-#define MOBITEX_SCRAMBLER_INIT  0x1E  /* 9-bit LFSR initial value */
+#define MOBITEX_SCRAMBLER_INIT  0x1E  /* 9-bit LFSR initial value: the output starts with nine 1s */
 #define MOBITEX_SCRAMBLER_TAP1  4     /* Bit position 5 (0-indexed = 4) */
 #define MOBITEX_SCRAMBLER_TAP2  8     /* Bit position 9 (0-indexed = 8) */
 

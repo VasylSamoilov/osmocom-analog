@@ -564,3 +564,19 @@ This is the team's to-do list comparing their TX (`mobitex.c`/`dsp.c`) with the 
 ## 8. Not covered here
 
 These files in `docs-txt/` belong to other catalog files: `mis_open.txt` (MIS open version), `MASC_Guide.txt` / `MOBITEX_MASC_Guide.txt`, and `MobiOne_userguide_revB.txt`. Several open questions above should be checked against MIS: the class/type bit split (C7), DTESERV codes, and battery-saving SVP fields.
+
+## MX909A GMSK modem datasheet (MX-COM, 2001, doc 20480134.005) — [SPEC, chip vendor]
+
+`docs/MX909A.pdf`. The data pump that does Mobitex framing in hardware; its section 4.3.2 and 4.5 are the only
+published statement of the block coding we have found. All of it agrees with the base (checked 2026-12-15):
+
+| item | datasheet | the base |
+|---|---|---|
+| frame head | 2 bytes bit sync (1100110011001100 from the base, 0011001100110011 from a mobile), 2 bytes frame sync (system specific), 2 control bytes, 1 byte FEC (4 bits per control byte); MSB first; not interleaved, not scrambled | same |
+| data block | 18 data bytes, 2 CRC bytes, 4 FEC bits per byte: 240 bits, interleaved then scrambled; 0 to 32 blocks | same |
+| CRC | x^16 + x^12 + x^5 + 1 (CRC-CCITT, X.25): register all 1s, octet by octet from the least significant bit, inverted, sent MSB first | `frame.c` computes exactly this (equal on 200 random blocks) |
+| FEC | H matrix rows 11101100, 11010011, 10111010, 01110101 plus identity; even parity; example 00101100 -> 1000 | same rows (`MOBITEX_FEC_H3..H0`), same example result |
+| interleaving | the 20 x 12 bit matrix read column by column (Figure 13) | `mobitex_interleave` |
+| scrambler | 9-bit shift register, outputs of stages 5 and 9 XORed and fed back (511-bit sequence), initialised at the start of the first data block of every frame | same register; the sequence starts with nine 1s |
+
+It says nothing about the meaning of the control bytes (the base ID, area ID and control flags).
