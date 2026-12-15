@@ -21,6 +21,7 @@ import activation
 LISTEN = ('127.0.0.1', 4061)
 SPOOL = os.environ.get('ELAINE_SPOOL', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'spool'))
 DOMAIN = os.environ.get('ELAINE_DOMAIN', 'mobitex.local')   # From of sent mail: <MAN>@DOMAIN (the Palm sends no From)
+BODY_MAX = int(os.environ.get('ELAINE_BODY_MAX', '5000'))   # a longer body goes in parts (Get More)
 RMP_MAX = 512        # RMP receive: at most 512 bytes per datagram incl. the header (10-ctp)
 CTP_PORT = int(__import__('os').environ.get('CTP_PORT', '5002'))     # the Palm's proxy: 10.1.134.165 port 5002, RMP over UDP (10-ctp)
 
@@ -184,11 +185,11 @@ def decode_request(req):
             if t == 1:                      # send mail: F(2), U, U len, ALIGN, len bytes of CML text
                 r.bits(2); uintv(r); n = uintv(r); r.align()
                 sends.append(bytes(req[r.p // 8: r.p // 8 + n])); r.p += 8 * n
-            elif t == 2:                    # get more: U w, U, U, U, U len, [ALIGN len bytes]
-                v = [uintv(r) for _ in range(4)]; n = uintv(r)
+            elif t == 2:                    # get more: U id_w, U id_l, U 0 next / 1 rest, U cursor, U len, [ALIGN bytes]
+                v = [uintv(r) for _ in range(4)]; n = uintv(r); data = b''
                 if n:
-                    r.align(); r.p += 8 * n
-                others.append(('getmore', v))
+                    r.align(); data = bytes(req[r.p // 8: r.p // 8 + n]); r.p += 8 * n
+                others.append(('getmore', v, data))
             else:                           # type 3: U, U len, [ALIGN len bytes]
                 uintv(r); n = uintv(r)
                 if n:
@@ -583,7 +584,8 @@ def palm_secs(dt):
 
 
 def mail_response(records, count, flags=0):
-    """records: ('new', id_w, id_l, date, total, data) | ('ack', code). Layout: 10-ctp section 9;
+    """records: ('new', id_w, id_l, date, total, data[, cursor]) | ('upd', id_w, id_l, cursor, data) |
+    ('ack', code[, type]). Layout: 10-ctp section 9;
     ALIGN counted from the CTP start."""
     def build(length):
         w = Writer()
@@ -591,13 +593,20 @@ def mail_response(records, count, flags=0):
         for r in records:
             w.put(1, 1)
             if r[0] == 'new':
-                _, iw, il, date, tot, data = r
-                w.put(1, 2); w.uintv(iw); w.uintv(il); w.put(3, 2); w.uintv(0); w.put(date, 32)
+                _, iw, il, date, tot, data = r[:6]
+                cursor = r[6] if len(r) > 6 else 0
+                w.put(1, 2); w.uintv(iw); w.uintv(il); w.put(3, 2); w.uintv(cursor); w.put(date, 32)
                 w.uintv(tot); w.uintv(0); w.uintv(len(data)); w.align()
                 for x in data:
                     w.put(x, 8)
-            else:
-                w.put(3, 2); w.uintv(1); w.uintv(r[1]); w.uintv(0); w.uintv(0); w.uintv(0)
+            elif r[0] == 'upd':             # UpdMsg: id_w, id_l, cursor (0 = complete), notes, data
+                _, iw, il, cursor, data = r
+                w.put(2, 2); w.uintv(iw); w.uintv(il); w.uintv(cursor); w.uintv(0); w.uintv(len(data)); w.align()
+                for x in data:
+                    w.put(x, 8)
+            else:                           # ack: type (1 send, 2 Get More), code
+                typ = r[2] if len(r) > 2 else 1
+                w.put(3, 2); w.uintv(typ); w.uintv(r[1]); w.uintv(0); w.uintv(0); w.uintv(0)
         w.put(0, 1)
         return w.bytes()
     n = 0
@@ -703,17 +712,44 @@ def mail_answer(man, q):
         records.append(('ack', 0))
     inbox = spool_dir('inbox', '%06X' % man)
     delivered = spool_dir('delivered', '%06X' % man)
+    for o in q.get('others', []):
+        if o[0] != 'getmore':
+            continue
+        (iw, il, mx, cursor), raw = o[1], o[2]
+        sd = dict(mail_fields(cmltext_decode(raw))).get('z', '') if raw else ''
+        path = os.path.join(delivered, os.path.basename(sd)) if sd else ''
+        if not sd or not os.path.isfile(path):
+            print('  Get More for id %d/%d at %d: no such message (server data %r)' % (iw, il, cursor, sd), flush=True)
+            records.append(('ack', 1, 2))
+            continue
+        body = dict(parse_mail_file(open(path, errors='replace').read())).get('b', '')
+        # the third value is the user's choice in "Retrieve More": 0 Get Next (the next part), 1 Get Rest
+        part = body[cursor:] if mx else body[cursor:cursor + BODY_MAX]
+        nxt = cursor + len(part) if cursor + len(part) < len(body) else 0
+        fields = [('b', part)] + ([('z', sd)] if nxt else [])
+        data = cmltext_encode(b''.join(t.encode() + v.encode('latin-1', 'replace') + b'\r' for t, v in fields))
+        records.append(('ack', 0, 2))
+        records.append(('upd', iw, il, nxt, data))
+        print('  Get More for %s (id %d/%d): chars %d..%d of %d%s' % (
+            sd, iw, il, cursor, cursor + len(part), len(body), ', more left' if nxt else ', complete'), flush=True)
     new, size, pending = [], 0, []
 
-    def record(mid, fields):
+    def record(mid, fields, name=None):
+        # a body longer than BODY_MAX goes in parts: the first now, the rest on Get More; the
+        # cursor says how much was sent, 'z' (server data, sent back with Get More) names the file
+        tot = sum(len(v) for t, v in fields if t in ('f', 's', 'b'))
+        cursor = 0
+        body = dict(fields).get('b', '')
+        if name and len(body) > BODY_MAX:
+            fields = [(t, v[:BODY_MAX] if t == 'b' else v) for t, v in fields] + [('z', name)]
+            cursor = BODY_MAX
         text = b''.join(t.encode() + v.encode('latin-1', 'replace') + b'\r' for t, v in fields)
         data = cmltext_encode(text)
-        tot = sum(len(v) for t, v in fields if t in ('f', 's', 'b'))
-        return data, ('new', mid, 1, palm_secs(datetime.datetime.now()), tot, data)
+        return data, ('new', mid, 1, palm_secs(datetime.datetime.now()), tot, data, cursor)
 
     for mid, name in resend:
         fields = parse_mail_file(open(os.path.join(delivered, name), errors='replace').read())
-        data, rec = record(mid, fields)
+        data, rec = record(mid, fields, name)
         if len(new) == 50 or (new and size + len(data) > 5000):
             break
         new.append(rec); size += len(data); pending.append([mid, name])
@@ -725,7 +761,7 @@ def mail_answer(man, q):
         if len(new) == 50 or (new and size + len(data) > 5000):   # at most 50 / 5000 text bytes per reply
             break
         mid = next_msgid(man)
-        data, rec = record(mid, fields)
+        data, rec = record(mid, fields, name)
         new.append(rec); size += len(data); pending.append([mid, name])
         os.replace(os.path.join(inbox, name), os.path.join(delivered, name))
         print('  mail to the Palm: %s id %d  %s' % (name, mid, fields), flush=True)
