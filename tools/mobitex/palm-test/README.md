@@ -6,7 +6,7 @@ VII/VIIx: the radio) and tries:
 
 - **TCP**: connects to host:port, sends a line, shows the answer;
 - **UDP**: sends a datagram from a bound port, shows the answer;
-- **Ping**: an ICMP echo through a raw IP socket (open: NetLib does not send it yet);
+- **Ping**: an ICMP echo through a raw IP socket bound to the handheld's own address;
 - **Idle**: shows the Mobitex interface's inactivity timeout and close-wait time;
 - **CTP**: CTP's test commands Echo, MsgGen and Discard to the proxy (10.1.134.165, UDP 5002), answered by Elaine.
 

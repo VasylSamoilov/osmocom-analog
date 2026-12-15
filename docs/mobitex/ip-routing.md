@@ -45,11 +45,12 @@ mobitex ... --gateway 127.0.0.1:4061 --gateway-tun mbx0
 | TCP to 10.255.255.254:7007 (echo) | C-UDP, flags 0x10 (protocol) | connects, sends, gets the echo |
 | UDP to 172.31.255.254:7007 (echo) | raw IP both ways | the echo arrives |
 | UDP to 10.255.255.254:7007 | C-UDP short form | **does not work**: the destination port is not sent; use an address outside 10/8 for UDP |
-| ICMP echo (raw IP socket) from an application | – | **open**: NetLib accepts the packet but does not send it. The Diagnostics System Test does get its ping out (answered by the base for the proxy address) |
+| ICMP echo to 172.31.255.254 (raw IP socket) | raw IP both ways | the echo reply arrives |
 
 A UDP socket must be bound to a local port (`NetLibSocketBind`): unbound, NetLib sends from port 0, which no
-host can answer. An INET raw socket takes only TCP, UDP or IPRAW as its protocol (Palm OS Reference,
-NetLibSocketOpen), and the sender builds the IP header.
+host can answer. An INET raw socket takes only TCP, UDP or IPRAW as its protocol and must be bound to the
+handheld's own address (Palm OS Reference, NetLibSocketOpen); the sender builds the IP header. Unbound, NetLib
+takes the packet and sends nothing.
 
 ## The radio goes inactive after each exchange
 

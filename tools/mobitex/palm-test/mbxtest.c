@@ -250,6 +250,15 @@ static void TestPing(void)
 		SayErr("raw socket", err);
 		return;
 	}
+	/* an INET raw socket is bound to an IP address (Palm OS Reference, NetLibSocketOpen):
+	 * packets for that address come to it */
+	MemSet(&from, sizeof(from), 0);
+	from.family = netSocketAddrINET;
+	from.addr = me;
+	if (NetLibSocketBind(netRef, s, (NetSocketAddrType *)&from, sizeof(from), t, &err) < 0) {
+		SayErr("raw bind", err);
+		goto done;
+	}
 	MemSet(pkt, sizeof(pkt), 0);
 	pkt[0] = 0x45;
 	pkt[3] = sizeof(pkt);
