@@ -145,7 +145,7 @@ class Decoder:
                 return None
             base, area, cflags = d1 >> 2, ((d1 & 3) << 4) | (d2 >> 4), d2 & 0xF
             self.hdr = (base << 10) | (area << 4) | cflags
-            if cflags & 0x6:         # header only (RAMnet: CFlags bits 1-2)
+            if cflags & 0x3:         # header only: CFlags bit 0 or 1 (bit 2: FRI, opens the free cycle)
                 self.state = 0
                 return (self.hdr, [], set())
             self.state, self.blocks, self.nblocks = 2, [], 1

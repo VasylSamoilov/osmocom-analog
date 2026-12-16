@@ -40,6 +40,11 @@ static void mobitex_tx_dteserv_mpak(mobitex_t *mobitex, uint32_t mobile_man, uin
 static void mobitex_tx_live(mobitex_t *mobitex, uint32_t mobile_man);
 static void mobitex_tx_grouplist(mobitex_t *mobitex, uint32_t mobile_man);
 
+/* SVP1/SVP3 and FRI byte 17, REVISION INFO (--revision-info) */
+int mobitex_revision_info = 0;
+/* SVP6 byte 12: the traffic list's length in MANs instead of blocks (--svp6-count) */
+int mobitex_svp6_count_mans = 0;
+
 int mobitex_create(const char *kanal, double rx_frequency, double tx_frequency,
                    const char *device, int use_sdr, int samplerate,
                    double rx_gain, double tx_gain,
@@ -146,7 +151,7 @@ int mobitex_create(const char *kanal, double rx_frequency, double tx_frequency,
 	mobitex->tx_max_speech = 0;
 	mobitex->tx_timeout = timeout;
 	mobitex->tx_fri_prio = 0;
-	mobitex->tx_revision_info = 0;
+	mobitex->tx_revision_info = mobitex_revision_info;
 	mobitex->tx_fri_interval = fri_interval;
 	mobitex->tx_fri_timer = fri_interval;
 	mobitex->state = MOBITEX_IDLE;
@@ -727,7 +732,9 @@ static void mobitex_rx_process_mrm(mobitex_t *mobitex)
 				       decoded_text, sizeof(decoded_text));
 		/* HPDATA to a gateway MAN (the Palm.Net proxy, the IP gateway, the
 		 * activation MAN): to the local server (raw IP other than CTP: to the
-		 * host's TUN device with --gateway-tun). Anything else (TEXT, DATA,
+		 * host's TUN device with --gateway-tun). Any PSUBCOM MPAK to a
+		 * terminal gateway MAN (a BlackBerry's DATA): to the terminal
+		 * gateway's server. Anything else (TEXT, DATA,
 		 * STATUS, HPDATA to another MAN): switched to that subscriber; HPDATA
 		 * to a MAN that is none: to the TUN device as IP; else returned to the
 		 * sender (link_switch_mpak). */
@@ -742,6 +749,9 @@ static void mobitex_rx_process_mrm(mobitex_t *mobitex)
 		}
 		else if (hp && dest == mobitex_gw_act_man())
 			mobitex_gw_uplink_hpdata(mobitex->mpak_header.sender_man, dest, &PL(0), PLEN);
+		else if (mobitex_gw_is_term_man(dest) && !mobitex->mpak_header.extern_f)
+			mobitex_gw_term_uplink(mobitex->mpak_header.sender_man, dest, mobitex->rx_stream[13],
+					       &PL(0), PLEN);
 		else if (!mobitex_is_mobile_mode(mobitex) && mobitex->rx_stream_len >= 6 + 8)
 			link_switch_mpak(mobitex, mobitex->rx_stream + 6, mobitex->rx_stream_len - 6);
 	} else {
@@ -1492,9 +1502,8 @@ static void mobitex_tx_svp(mobitex_t *mobitex)
 			 *   byte 14: BAD_BASE     (dBµV minimum usable)
 			 *   byte 15: GOOD_BASE    (dBµV acceptable threshold)
 			 *   byte 16: BETTER_BASE  (dB roaming margin)
-			 *   byte 17: != 0 asks for short ACKs and 0xDF (LOWPOWER)
-			 *            MPAKs; kept 0 (tx_revision_info), the short ACK's on-air
-			 *            form is not known */
+			 *   byte 17: REVISION INFO, != 0 asks for short ACKs (<SBF_ACK>) and
+			 *            0xDF (LOWPOWER) MPAKs (--revision-info, default 0) */
 			block20[7]  = mobitex->tx_txpow;
 			block20[8]  = mobitex->tx_rssi_proc ? 0x01 : 0x00; /* bit0 = RSSI_PROC, per real RAM captures byte8=0x01 */
 			block20[9]  = mobitex->tx_rssi_period;
@@ -1631,7 +1640,10 @@ static void mobitex_tx_svp(mobitex_t *mobitex)
 				}
 				if (mobitex->tx_svp6_g7)
 					addressed |= 0x80000000u;
-				block20[12] = nmore;
+				/* the list's length: in blocks (the Palm VII reads
+				 * blocks) or in MANs (a BlackBerry 950 reads MANs;
+				 * --svp6-count) */
+				block20[12] = mobitex_svp6_count_mans ? mobitex->tx_svp6_n : nmore;
 				block20[14] = addressed >> 24;
 				block20[15] = addressed >> 16;
 				block20[16] = addressed >> 8;
@@ -1689,7 +1701,10 @@ static void mobitex_tx_fri(mobitex_t *mobitex)
 	memset(&hdr, 0, sizeof(hdr));
 	hdr.base_id = mobitex->tx_base_id;
 	hdr.area_id = mobitex->tx_area_id;
-	hdr.cflags = 0;
+	/* CFlags 4 as the real network's FRIs: bit 2 opens the free cycle; a
+	 * BlackBerry 950 starts its access slot count on it and never sends
+	 * without it. The data block follows (header only is bit 0 or 1). */
+	hdr.cflags = 4;
 	mobitex_encode_header(&hdr, bits + pos);
 	pos += MOBITEX_HEADER_BITS;
 
@@ -1728,11 +1743,11 @@ static void mobitex_tx_fri(mobitex_t *mobitex)
 	block20[10] = mobitex->tx_max_speech;
 	block20[11] = 0; /* TIMEOUT: real RAM captures show 0 */
 	block20[12] = mobitex->tx_fri_prio;
-	/* Byte 0x11: real RAM FRIs carry 1. On the Palm VII nonzero makes it
-	 * answer with short ACKs and send its status MPAKs in the 0xDF form.
-	 * The short ACK's on-air
-	 * form is not known, so we send 0: normal ACK frames, plain MPAKs. */
-	block20[17] = 0;
+	/* Byte 0x11: real RAM FRIs carry 1. Nonzero makes a Palm VII and a
+	 * BlackBerry answer with short ACKs (<SBF_ACK>: CFlags bit 0, one short
+	 * block MAN + 0x20 | seq, sent twice) and send their status MPAKs in the
+	 * 0xDF (LOWPOWER) form. --revision-info, default 0: normal ACKs. */
+	block20[17] = mobitex->tx_revision_info;
 
 	/* Byte 3 = 0x6E as the real RAM FRI: bits 4-0 the frame type 0x0E, bit 5
 	 * from bytes_last 17, bit 6 set here. The Palm keeps bits 7-5 and needs
@@ -2030,10 +2045,14 @@ void mobitex_tx_idle_tick(mobitex_t *mobitex)
 		mobitex_tx_fri(mobitex);
 		link_reserve(mobitex, mobitex_frame_seconds(mobitex, 1), cycle_s);
 		/* Start free-cycle window: rand_slots × slot_length × 4ms; the Palm
-		 * draws its slot from and counts FRI byte 6 (rand_slots) slots;
-		 * slot_length units are 32/bitrate seconds = 32/8000 = 4ms each */
+		 * draws its slot from and counts FRI byte 6 (rand_slots) slots, a
+		 * BlackBerry 950 byte 7 (free_slots, the same here);
+		 * slot_length units are 32/bitrate seconds = 32/8000 = 4ms each.
+		 * A 950's slot 0 starts 38 ms after the FRI head: the window is
+		 * that much longer. */
 		double slot_ms = (double)mobitex->tx_slot_length * 4.0 / 1000.0;
-		mobitex->tx_silence_timer   = (double)mobitex->tx_rand_slots * slot_ms;
+		mobitex->tx_silence_timer   = (double)(mobitex->tx_rand_slots > mobitex->tx_free_slots
+						       ? mobitex->tx_rand_slots : mobitex->tx_free_slots) * slot_ms + 0.038;
 		mobitex->tx_silence_pending = 1;
 		LOGP_CHAN(DDSP, LOGL_DEBUG, "Free-cycle window open: %.0fms (%d slots × %dms)\n",
 			  mobitex->tx_silence_timer * 1000.0,
@@ -2224,6 +2243,12 @@ int mobitex_hpdata_room(uint32_t dest_man)
 
 void mobitex_hpdata_send(uint32_t sender_man, uint32_t dest_man, const uint8_t *payload, int len)
 {
+	mobitex_mpak_send(sender_man, dest_man, (MPAK_CLASS_PSUBCOM << 6) | MPAK_PSUB_HPDATA, payload, len);
+}
+
+/* Queue an MPAK of any class/type (octet 8) to a mobile, payload from its time octets. */
+void mobitex_mpak_send(uint32_t sender_man, uint32_t dest_man, uint8_t class_type, const uint8_t *payload, int len)
+{
 	sender_t *sender;
 	mobitex_t *mobitex = NULL;
 	uint8_t mpak[MOBITEX_MAX_BLOCKS * MOBITEX_DATA_BYTES];
@@ -2237,11 +2262,10 @@ void mobitex_hpdata_send(uint32_t sender_man, uint32_t dest_man, const uint8_t *
 	if (!sender || !dest_man)
 		return;
 	if (8 + len > (int)sizeof(mpak) - 6) {
-		LOGP(DDSP, LOGL_ERROR, "HPDATA of %d bytes for MAN=%06X is too long for one MRM, dropped.\n", len, dest_man);
+		LOGP(DDSP, LOGL_ERROR, "MPAK of %d bytes for MAN=%06X is too long for one MRM, dropped.\n", len, dest_man);
 		return;
 	}
-	n = mobitex_mpak_build(mpak, sizeof(mpak) - 6, sender_man, dest_man, 0,
-			       (MPAK_CLASS_PSUBCOM << 6) | MPAK_PSUB_HPDATA, payload, len);
+	n = mobitex_mpak_build(mpak, sizeof(mpak) - 6, sender_man, dest_man, 0, class_type, payload, len);
 	link_mpak_queue(mobitex, dest_man, mpak, n);
 }
 
@@ -2249,6 +2273,12 @@ void mobitex_hpdata_send(uint32_t sender_man, uint32_t dest_man, const uint8_t *
  * could not deliver (MASC/MPAK: the traffic state, bits 7-5 of the flags octet,
  * says why): sender and addressee as the mobile sent it, sent to the sender. */
 void mobitex_hpdata_return(uint32_t sender_man, uint32_t addressee_man, int ts, const uint8_t *payload, int len)
+{
+	mobitex_mpak_return(sender_man, addressee_man, (MPAK_CLASS_PSUBCOM << 6) | MPAK_PSUB_HPDATA, ts, payload, len);
+}
+
+void mobitex_mpak_return(uint32_t sender_man, uint32_t addressee_man, uint8_t class_type, int ts,
+			 const uint8_t *payload, int len)
 {
 	sender_t *sender;
 	mobitex_t *mobitex = NULL;
@@ -2263,8 +2293,8 @@ void mobitex_hpdata_return(uint32_t sender_man, uint32_t addressee_man, int ts, 
 	if (!sender || !sender_man || 8 + len > (int)sizeof(mpak) - 6)
 		return;
 	n = mobitex_mpak_build(mpak, sizeof(mpak) - 6, sender_man, addressee_man, (ts & 7) << 5,
-			       (MPAK_CLASS_PSUBCOM << 6) | MPAK_PSUB_HPDATA, payload, len);
-	LOGP(DDSP, LOGL_NOTICE, "HPDATA from MAN=%06X to MAN=%06X returned to its sender, traffic state %d.\n",
+			       class_type, payload, len);
+	LOGP(DDSP, LOGL_NOTICE, "MPAK from MAN=%06X to MAN=%06X returned to its sender, traffic state %d.\n",
 	     sender_man, addressee_man, ts & 7);
 	link_mpak_queue(mobitex, sender_man, mpak, n);
 }

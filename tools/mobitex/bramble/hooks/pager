@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Bramble hook for TAP: (one-way pager) recipients: one page with our POCSAG transmitter.
+
+Usage (by Bramble): pager <number>; the text on stdin; BRAMBLE_SUBJECT, BRAMBLE_FROM, BRAMBLE_MAN
+and BRAMBLE_SPOOL in the environment. Exit 0 when the page went out, else 1 and a line on stderr.
+
+The number is the pager's RIC (0..2097151, a function A-D may follow: 1234567B), unless
+$BRAMBLE_SPOOL/pagers.txt maps it: one line "number;ric[;type]", type numeric, alpha or tone.
+Without a type the page is numeric when subject and text are only 0-9, space, -, [, ], U, R
+(cut to POCSAG_MAX_NUMERIC characters), else alphanumeric (cut to POCSAG_MAX_ALPHA; letters
+outside ASCII are sent without their accents or as '?'). No text at all: a tone page.
+
+Settings (environment):
+  POCSAG              the program (default: src/pocsag/pocsag of this repository)
+  POCSAG_ARGS         channel and radio options (default "-k 466.230"); e.g. a sound card
+                      "-k 466.230 -a hw:1,0", or to a file:
+                      "-k 466.230 -a none --write-tx-wave page.wav --overwrite"
+  POCSAG_ASCII        1: text in ASCII (default); 0: as it is, for a --charset in POCSAG_ARGS
+  POCSAG_MAX_ALPHA    default 240
+  POCSAG_MAX_NUMERIC  default 40
+
+The program is started once a page (--oneshot, with a FIFO of its own), one at a time (a lock
+in the spool), so the radio must not be held by another transmitter.
+"""
+import fcntl
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import unicodedata
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+POCSAG = os.environ.get('POCSAG', os.path.join(HERE, '..', '..', '..', '..', 'src', 'pocsag', 'pocsag'))
+ARGS = shlex.split(os.environ.get('POCSAG_ARGS', '-k 466.230'))
+MAX_ALPHA = int(os.environ.get('POCSAG_MAX_ALPHA', '240'))
+MAX_NUMERIC = int(os.environ.get('POCSAG_MAX_NUMERIC', '40'))
+
+
+def fail(text):
+    print(text, file=sys.stderr)
+    sys.exit(1)
+
+
+number = sys.argv[1] if len(sys.argv) > 1 else ''
+ric, kind = number, None
+try:
+    with open(os.path.join(os.environ.get('BRAMBLE_SPOOL', '.'), 'pagers.txt')) as f:
+        for line in f:
+            p = [x.strip() for x in line.split('#')[0].split(';')]
+            if len(p) >= 2 and p[0] == number:
+                ric, kind = p[1], (p[2] if len(p) > 2 and p[2] else None)
+                break
+except OSError:
+    pass
+
+m = re.fullmatch(r'(\d{1,7})([A-Da-d]?)', ric)
+if not m or int(m.group(1)) > 2097151 or 2007664 <= int(m.group(1)) <= 2007671:
+    fail('unknown pager %s' % number)
+if kind not in (None, 'numeric', 'alpha', 'tone'):
+    fail('pager %s: type %s unknown' % (number, kind))
+
+subject = ' '.join(os.environ.get('BRAMBLE_SUBJECT', '').split())
+text = ' '.join(sys.stdin.read().split())
+digits = ' '.join(x for x in (subject, text) if x)
+if kind is None:
+    kind = 'numeric' if re.fullmatch(r'[0-9 \-\[\]UR]+', digits) else 'alpha'
+msg = digits if kind == 'numeric' else ('%s: %s' % (subject, text) if subject and text else digits)
+if os.environ.get('POCSAG_ASCII', '1') != '0':
+    msg = ''.join(c if ord(c) < 128 else '?' for c in unicodedata.normalize('NFKD', msg)
+                  if not unicodedata.combining(c))
+if not msg:
+    kind = 'tone'
+msg = '' if kind == 'tone' else msg[:MAX_NUMERIC if kind == 'numeric' else MAX_ALPHA]
+
+func = (m.group(2) or 'A').upper()
+spool = os.environ.get('BRAMBLE_SPOOL', '')
+lock = open(os.path.join(spool if os.path.isdir(spool) else tempfile.gettempdir(), 'pocsag.lock'), 'w')
+fcntl.flock(lock, fcntl.LOCK_EX)        # one transmitter at a time
+with tempfile.TemporaryDirectory() as tmp:
+    cmd = [POCSAG, '--headless', '--oneshot', '--fifo', os.path.join(tmp, 'fifo')] + ARGS + \
+        ['-F', func, '-y', kind, '-M', msg, m.group(1)]
+    try:
+        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           timeout=float(os.environ.get('POCSAG_TIMEOUT', '50')))
+    except (OSError, subprocess.TimeoutExpired) as e:
+        fail('pager %s: %s' % (number, e))
+out = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', r.stdout.decode('utf-8', 'replace'))
+if r.returncode != 0 or 'enqueued' not in out:
+    errs = [l for l in out.splitlines() if re.search(r'refused|Illegal|Invalid|invalid', l)] or \
+        [l for l in out.splitlines() if ' ERROR ' in l]
+    why = re.sub(r'^\S+ \S+ \S+:\d+ ', '', errs[0]) if errs else ''
+    fail('pager %s not sent%s' % (number, ': ' + why if why else ''))
+print('page to RIC %s%s (%s): %s' % (m.group(1), func, kind, msg))

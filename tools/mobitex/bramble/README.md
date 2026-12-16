@@ -1,0 +1,102 @@
+# Bramble: a BlackBerry mail gateway for the Mobitex base
+
+Bramble does for a RIM BlackBerry 950/957 (Mobitex, handheld software 2.x) what Elaine does
+for the Palm VII: it is the mail server behind the gateway MAN the handheld writes to. Elaine
+stays the Palm's; Bramble is a separate program on its own socket.
+
+```
+handheld --DATA MPAKs--> base (--gateway-term) --UDP--> bramble.py --> spool/outbox/<MAN>/*.eml
+handheld <-DATA MPAKs--- base <------------------UDP--- bramble.py <-- spool/inbox/<MAN>/*.txt
+```
+
+The format, layer by layer, is in `docs/mobitex/blackberry.md` and at the top of `rimproto.py`.
+
+## Run
+
+```sh
+python3 rimproto.py              # self-test: decodes the 2002 capture of a RIM 950's mail
+python3 rimlz.py                 # self-test of the compression
+python3 bramble.py               # listens on 127.0.0.1:4062, spool ./spool
+src/mobitex/mobitex ... --gateway-term 127.0.0.1:4062 [--gateway-term-man 0x0186BF]
+```
+
+Settings (environment): `BRAMBLE_LISTEN` (host:port, default 127.0.0.1:4062), `BRAMBLE_SPOOL`,
+`BRAMBLE_MAN` (default 0x0186BF, the gateway MAN in the capture), `BRAMBLE_SERVICE` (service id
+in the envelope, default `G101101`), `BRAMBLE_STORED` (1: mail in stored blocks as the handheld
+sends it; 0: uncoded).
+
+A handheld that has no gateway yet registers first: Bramble answers its registration request
+(to the registration MAN 0x018C0A) with the gateway MAN as its default gateway.
+
+Before its first mail to a handheld (or when a handheld first sends something) Bramble sends it
+a service book: its e-mail service record with the gateway route (`spool/state/<MAN>.json`
+remembers it). The base says hello to Bramble when it starts, so mail can go to a handheld that
+has not sent anything.
+
+Address lookup (handheld software 2.5): `spool/addressbook.txt`, one line a person:
+`name;email;phone;fax;pager;pin;company`; the handheld searches it by name, e-mail or company.
+
+Web browsing (handheld software 2.5): the browser's requests are fetched from the web (HTML
+turned into text; `BRAMBLE_WEB=0` answers "off"). `ippp.py` is the browser's protocol; its
+self-test: `python3 ippp.py`.
+
+Recipients that are not e-mail: `BRAMBLE_HOOKS=<dir>` names a directory of hook programs, run
+per recipient: `<dir>/pager` (`TAP:`), `phone` (`PHN:`), `fax` (`FAX:`), `voice` (`IVR:`), if the
+file exists and is executable. Arguments: the number (and the name of a fax); the text on stdin;
+`BRAMBLE_FROM`, `BRAMBLE_SUBJECT`, `BRAMBLE_MAN` (the sender's, hex) and `BRAMBLE_SPOOL` in the
+environment; `BRAMBLE_HOOK_TIMEOUT` seconds (default 60). Exit 0 confirms the recipient (0xFB);
+anything else refuses it (0xFE 0x23, the first line of the hook's stderr as the text). Without a
+hook the recipient is only in the outbox file and confirmed, as before. The examples in `hooks/`
+are not enabled by default:
+
+- `hooks/pager`: one page with our POCSAG transmitter (`src/pocsag/pocsag --oneshot`); the number
+  is the RIC, or mapped in `spool/pagers.txt` (`number;ric[;numeric|alpha|tone]`); numeric when
+  the text is only digits, else alphanumeric, cut to `POCSAG_MAX_NUMERIC`/`POCSAG_MAX_ALPHA`
+  (40/240). Channel and radio: `POCSAG_ARGS` (default `-k 466.230`), e.g.
+  `-k 466.230 -a none --write-tx-wave page.wav --overwrite` for a file. Letters outside ASCII
+  lose their accents (`POCSAG_ASCII=0`: kept, for a `--charset`); no text: a tone page. One page
+  at a time, each `pocsag` with a FIFO of its own.
+- `hooks/phone` (`fax`, `voice` link to it): write the message to `spool/hooks/<route>.log`.
+
+`IAP:<n>` (another interactive pager) is a handheld of ours: n is its MAN in decimal, 6 to 8
+digits, one Bramble has heard from. Bramble puts the message in its inbox
+(`spool/inbox/<MAN>/…-iap-….txt`, From `<sender MAN>@<BRAMBLE_DOMAIN>`) and confirms it to the
+sender; unknown or invalid: 0xFE 0x23. A mail to `<MAN in decimal>@<BRAMBLE_DOMAIN>` of such a handheld (a reply to an IAP mail) goes
+the same way.
+
+Mail to a handheld: a file `spool/inbox/<MAN in hex>/<name>.txt` with header lines (`From:`,
+`To:`, `Subject:`), an empty line and the body. It goes out once the base has passed anything to
+Bramble; when the handheld acknowledges the datagram the file moves to `spool/delivered/<MAN>/`.
+Mail from a handheld lands in `spool/outbox/<MAN>/<time>-<transaction id>.eml`.
+
+## Tested
+
+- `rimlz.py`: the compression (LZ, Burrows-Wheeler, stored); its self-test round trips and codes
+  the capture's 76-byte mail to the very 80 bytes the handheld sent.
+- `rimproto.py`: the capture from Kingpin's "Research In Motion's BlackBerry Wireless E-Mail
+  Devices: Decoding the Mobitex protocol" (@stake, January 2002), a RIM 950 sending a mail: every
+  layer decodes, and the encoders rebuild it.
+- Through the base: that capture's eight blocks played into the base as an uplink burst of MAN
+  FD2368 (`ul_inject.fifo` of `tools/mobitex/bridge`, with `FAKE_MANS=FD2368`): the base passed
+  the DATA MPAK to Bramble, Bramble stored the mail and sent a mail back, which the base sent as
+  an 8-block MRM.
+- Returns: a mail to a MAN that does not answer came back from the base (traffic state 3) and
+  Bramble sent it again a minute later.
+- RIM's BlackBerry SDK 2.5 simulator (957, under wine; it exchanges whole MPAKs through a shared
+  directory, bridged to Bramble's socket): after a service book over the air, mail from Bramble
+  showed in its Messages list, and mail and replies written on it reached Bramble.
+- `test_routes.py`: Bramble on its own port and spool, the base played on 127.0.0.1: a pager
+  hook that takes the message (0xFB) and a phone hook that refuses it (0xFE 0x23 with its error),
+  a fax without a hook, a voice hook that hangs (ended after `BRAMBLE_HOOK_TIMEOUT`, 0xFE 0x23,
+  while a mail sent after it is confirmed at once), `IAP:` to another handheld (the mail arrives, is acknowledged, 0xFB) and
+  to an unknown one (0xFE 0x23). `python3 test_routes.py --hooks hooks` with
+  `POCSAG_ARGS="-k 466.230 -a none --write-tx-wave page.wav --overwrite"` runs the example hooks;
+  `src/pocsag/pocsag -a none --read-rx-wave page.wav -R -k 466.230` decodes the page back
+  ("Lunch: At noon, table 5.").
+- Not yet against a real handheld.
+
+## Not done
+
+- Encryption (Enterprise Edition).
+- Whether a handheld shows both a confirmation (0xFB) and an error (0xFE) for one message with
+  recipients that went out and others that did not.

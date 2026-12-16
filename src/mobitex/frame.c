@@ -153,6 +153,24 @@ uint16_t mobitex_crc_finalize(uint16_t cr)
 	return cr;
 }
 
+/* The CRC of n bytes: CRC-CCITT from 0xFFFF, bytes least significant bit first,
+ * complemented (the X.25 FCS). For the 18 bytes of a data block it equals the
+ * bit-serial form above (whose start values hold the 0xFFFF for 144 bits); a
+ * short block's 4 bytes need this one. Checked against a RIM 950's coding. */
+uint16_t mobitex_crc_bytes(const uint8_t *data, int n)
+{
+	uint16_t crc = 0xFFFF;
+	uint8_t x;
+	int i;
+
+	for (i = 0; i < n; i++) {
+		x = (crc ^ data[i]) & 0xFF;
+		x ^= x << 4;
+		crc = (crc >> 8) ^ ((uint16_t)x << 8) ^ ((uint16_t)x << 3) ^ (x >> 4);
+	}
+	return crc ^ 0xFFFF;
+}
+
 /* ---- Interleaving ---- */
 
 /*
@@ -283,15 +301,16 @@ int mobitex_decode_block(mobitex_t *mobitex, const uint8_t bits_in[240],
 
 /*
  * Decode the short block of an extended battery saving short ACK, <SBF_ACK>
- * (docs/mobitex/14-sbf-ack-and-voice.md A.4): 4 data bytes + CRC-16 as
- * 6 Hamming codewords, interleaved column-
- * wise (12 x 6) and whitened as a normal block. The receive scrambler is
+ * (docs/mobitex/14-sbf-ack-and-voice.md A.4): 4 data bytes + CRC-16 (the X.25
+ * FCS of the 4 bytes, high byte first) as 6 Hamming codewords, interleaved
+ * column-wise (12 x 6) and whitened as a normal block; a RIM 950's: its MAN and
+ * 0x20 | seq. The receive scrambler is
  * not advanced (the bits may turn out to be a normal block's first 72).
  */
 int mobitex_decode_short_block(mobitex_t *mobitex, const uint8_t bits_in[72],
 			       uint8_t data_out[4], int *fec_errors)
 {
-	uint16_t sr = mobitex->scrambler_rx_sr, crc_sr, crc_cr, cw[6];
+	uint16_t sr = mobitex->scrambler_rx_sr, cw[6];
 	uint8_t bits[72];
 	int i, j, rc, total_errors = 0;
 
@@ -309,12 +328,7 @@ int mobitex_decode_short_block(mobitex_t *mobitex, const uint8_t bits_in[72],
 	*fec_errors = total_errors;
 	for (i = 0; i < 4; i++)
 		data_out[i] = (cw[i] >> 4) & 0xFF;
-	mobitex_crc_reset(&crc_sr, &crc_cr);
-	for (i = 0; i < 4; i++) {
-		for (j = 0; j < 8; j++)
-			mobitex_crc_bit(&crc_sr, &crc_cr, (data_out[i] >> j) & 1);
-	}
-	if (mobitex_crc_finalize(crc_cr) != ((((cw[4] >> 4) & 0xFF) << 8) | ((cw[5] >> 4) & 0xFF)))
+	if (mobitex_crc_bytes(data_out, 4) != ((((cw[4] >> 4) & 0xFF) << 8) | ((cw[5] >> 4) & 0xFF)))
 		return -1;
 	return 0;
 }

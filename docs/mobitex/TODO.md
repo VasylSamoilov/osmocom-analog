@@ -46,6 +46,14 @@ Build order:
    against it, and read the M3000 integrator's manual and the BlackBerry Radio API
    (found in the mobitex.com archive and in RIM's BlackBerry SDK 2.5) first. Cheap evidence: run the emulated
    VIIx with REVISION INFO 1 and see what it transmits; check that the bridge forwards short frames.
+7. **BlackBerry (started 2026-12-16):** the base passes the BlackBerry gateway MANs' MPAKs to a server
+   (`--gateway-term`; 0x0186BF mail, 0x018C0A registration) and `tools/mobitex/bramble` is the gateway:
+   registration, service book, mail with compression, every mail command ("More", confirmations, errors,
+   notices, phone/fax/pager recipients, replies/forwards, read receipts); format in `blackberry.md`. The base
+   has what a RIM 950 needs on the air: FRI CFlags 4, the free-cycle window, the SBF_ACK (`--revision-info`),
+   `--svp6-count mans`. Tested with RIM's SDK 2.5 simulator (957) through a directory bridge, not with a
+   real handheld. Open: a real 950/957 (its network ID and channels are in its flash configuration), the
+   2.5 browser (IPPP), address lookup (ALP) and calendar (CICAL), encryption (Enterprise Edition).
 
 Test harness: first check whether osmocom's mobile mode can do a whole ABD → ATD → MRM → ACK exchange against
 the base through the bridge; if not, grow the bridge's synthetic mobiles (`FAKE_MANS`) into a scripted terminal

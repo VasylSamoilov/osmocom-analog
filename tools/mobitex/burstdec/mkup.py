@@ -27,6 +27,17 @@ def fec(d):
     return (d << 4) | par(d)
 
 
+def crc_bytes(data):
+    """X.25 FCS (CRC-CCITT from 0xFFFF, complemented) of any length; equals crc() for 18 bytes.
+    The short block's CRC (crc() holds start values for 18 bytes only)."""
+    c = 0xFFFF
+    for b in data:
+        x = (c ^ b) & 0xFF
+        x = (x ^ (x << 4)) & 0xFF
+        c = ((c >> 8) ^ (x << 8) ^ (x << 3) ^ (x >> 4)) & 0xFFFF
+    return c ^ 0xFFFF
+
+
 def crc(data):
     sr, cr = 0xF8E7, 0x2A5D
     for byte in data:
@@ -60,8 +71,9 @@ def esn_code(e):
 
 def short_frame_bits(data):
     """<SBF_ACK> (docs/mobitex/14): header with CFlags bit 0, a block of 4 data bytes + CRC-16 as 6
-    codewords, interleaved column-wise (12 x 6) and PRBS9-whitened as a normal block"""
-    c = crc(data)
+    codewords (CRC: the X.25 FCS of the 4 bytes), interleaved column-wise (12 x 6) and PRBS9-whitened
+    as a normal block; the same bits as a RIM 950 sends"""
+    c = crc_bytes(data)
     cws = [fec(x) for x in list(data) + [c >> 8, c & 0xFF]]
     blk = [0] * 72
     for i in range(6):

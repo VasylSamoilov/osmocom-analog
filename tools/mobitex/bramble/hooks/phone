@@ -1,0 +1,18 @@
+#!/bin/sh
+# Bramble hook example for the phone (PHN:), fax (FAX:) and voice (IVR:) recipients: the
+# message is only written to $BRAMBLE_SPOOL/hooks/<route>.log. A real hook would send an SMS,
+# a fax or call the number with a text-to-speech message instead.
+# Arguments: the number, and the name for a fax; the text on stdin; BRAMBLE_FROM,
+# BRAMBLE_SUBJECT, BRAMBLE_MAN and BRAMBLE_SPOOL in the environment.
+# Exit 0: delivered (the handheld is told so); else the first line on stderr is the error.
+route=$(basename "$0")
+case "$1" in
+	''|*[!0-9+\ -]*) echo "$route: invalid number '$1'" >&2; exit 1 ;;
+esac
+mkdir -p "$BRAMBLE_SPOOL/hooks" || exit 1
+{
+	echo "=== $(date '+%Y-%m-%d %H:%M:%S') $route to $1${2:+ ($2)} from $BRAMBLE_FROM (MAN $BRAMBLE_MAN)"
+	echo "Subject: $BRAMBLE_SUBJECT"
+	cat
+	echo
+} >> "$BRAMBLE_SPOOL/hooks/$route.log"

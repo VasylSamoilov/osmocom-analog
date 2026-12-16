@@ -51,6 +51,20 @@
  *             HPDATA payload: the server has the base return the mobile's request to it, as the
  *             network does with an MPAK it cannot deliver (the traffic state says why)
  *
+ * The terminal gateway (--gateway-term) is a second socket, to a server for terminals that
+ * are no Palm (a BlackBerry's gateway, "Bramble"). Every PSUBCOM MPAK addressed to one of its
+ * MANs (default 0x0186BF, the BlackBerry mail gateway, and 0x018C0A, where a BlackBerry sends
+ * its registration) goes to that server whole, with its class/type octet, and the server
+ * sends MPAKs from those MANs:
+ *   uplink:   0x50 | sender MAN (3) | addressee MAN (3) | class/type (1) | payload from the
+ *             time octets
+ *   downlink: 0x50 | addressee MAN (3) | sender MAN (3, one of the terminal gateway MANs) |
+ *             class/type (1) | payload from the time octets
+ *   returned: 0xD0 | 0x08 (POSACK) | traffic state (bits 2-0), then as the downlink datagram
+ *   refused:  0x51 | sender MAN (3) | addressee MAN (3, a terminal gateway MAN) | traffic
+ *             state (1) | class/type (1) | payload: returned to the mobile that sent it
+ *   hello:    0x5F (1 byte), sent once at start-up
+ *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
  * the Free Software Foundation, either version 3 of the License, or
@@ -91,14 +105,28 @@ static struct {
 	 * with CONGEST. In arrival order. */
 	struct gw_item {
 		struct gw_item	*next;
-		uint32_t	sender;		/* gw.man (CUDP), gw.ip_man (raw IP) or gw.act_man */
+		uint32_t	sender;		/* gw.man (CUDP), gw.ip_man (raw IP), gw.act_man or term.man */
 		uint32_t	man;
+		uint8_t		ct;		/* MPAK class/type octet */
 		int		len;
 		uint8_t		payload[];
 	}			*backlog;
 } gw;
 
 #define GW_BACKLOG_MAX	1024	/* datagrams per mobile */
+#define CT_HPDATA	0x04	/* PSUBCOM HPDATA */
+#define TERM_MANS	8	/* MANs the terminal gateway answers for */
+
+static struct {
+	int			open;
+	struct osmo_fd		ofd;
+	struct sockaddr_storage	server;
+	socklen_t		server_len;
+	uint32_t		man[TERM_MANS];
+	int			mans;
+} term;
+
+static void term_to_server(const uint8_t *data, int len);
 
 /* Pass what fits into the base's queues, oldest first. */
 void mobitex_gw_drain(void)
@@ -111,7 +139,7 @@ void mobitex_gw_drain(void)
 			continue;
 		}
 		*ip = it->next;
-		mobitex_hpdata_send(it->sender, it->man, it->payload, it->len);
+		mobitex_mpak_send(it->sender, it->man, it->ct, it->payload, it->len);
 		free(it);
 	}
 }
@@ -133,10 +161,30 @@ void mobitex_gw_returned(const uint8_t *mpak, int len, int ts, int posack)
 	struct gw_item **ip = &gw.backlog, *it;
 	int n = 0;
 
-	if (!gw.open || len < 8 + 6)
+	if (len < 8 + 4)
 		return;
 	sender = (uint32_t)mpak[0] << 16 | mpak[1] << 8 | mpak[2];
 	man = (uint32_t)mpak[3] << 16 | mpak[4] << 8 | mpak[5];
+	if (mobitex_gw_is_term_man(sender)) {
+		dlen = len - 8;
+		if (dlen > (int)sizeof(out) - 8)
+			dlen = sizeof(out) - 8;
+		out[0] = 0xD0 | (posack ? 0x08 : 0) | (ts & 7);
+		out[1] = man >> 16;
+		out[2] = man >> 8;
+		out[3] = man;
+		out[4] = sender >> 16;
+		out[5] = sender >> 8;
+		out[6] = sender;
+		out[7] = mpak[7];
+		memcpy(out + 8, pl, dlen);
+		term_to_server(out, 8 + dlen);
+		LOGP(DDSP, LOGL_INFO, "Terminal gateway: returned MPAK for MAN=%06X (traffic state %d%s) to the server.\n",
+		     man, ts, posack ? ", positive acknowledgement" : "");
+		return;
+	}
+	if (!gw.open)
+		return;
 	if (sender == gw.act_man) {
 		dlen = len - 8;
 		if (dlen > (int)sizeof(out) - 7)
@@ -154,6 +202,8 @@ void mobitex_gw_returned(const uint8_t *mpak, int len, int ts, int posack)
 		     man, sender, ts, posack ? ", positive acknowledgement" : "");
 		return;
 	}
+	if (len < 8 + 6)
+		return;
 	if (sender == gw.ip_man && pl[3] == 5 && len >= 8 + 6 + 28) {
 		const uint8_t *ipd = pl + 6;	/* raw IP: our IPv4/UDP datagram */
 
@@ -203,7 +253,7 @@ void mobitex_gw_returned(const uint8_t *mpak, int len, int ts, int posack)
 		LOGP(DDSP, LOGL_NOTICE, "Gateway: %d datagrams for MAN=%06X dropped, an earlier one was not delivered.\n", n, man);
 }
 
-static void gw_backlog_put(uint32_t sender, uint32_t man, const uint8_t *payload, int len)
+static void gw_backlog_put(uint32_t sender, uint32_t man, uint8_t ct, const uint8_t *payload, int len)
 {
 	struct gw_item **ip = &gw.backlog, *it;
 	int n = 0;
@@ -220,6 +270,7 @@ static void gw_backlog_put(uint32_t sender, uint32_t man, const uint8_t *payload
 	it->next = NULL;
 	it->sender = sender;
 	it->man = man;
+	it->ct = ct;
 	it->len = len;
 	memcpy(it->payload, payload, len);
 	*ip = it;
@@ -290,7 +341,7 @@ static void gw_send_raw_ip(struct gw_peer *pe, uint32_t man, int sport, const ui
 	ip[24] = (8 + len) >> 8;
 	ip[25] = 8 + len;				/* UDP checksum 0: none */
 	memcpy(ip + 28, data, len);
-	gw_backlog_put(gw.ip_man, man, payload, 6 + tot);
+	gw_backlog_put(gw.ip_man, man, CT_HPDATA, payload, 6 + tot);
 	mobitex_gw_drain();
 }
 
@@ -355,7 +406,7 @@ static int gw_read(struct osmo_fd *ofd, unsigned int what)
 			return 0;
 		}
 		LOGP(DDSP, LOGL_INFO, "Gateway: HPDATA of %d bytes for MAN=%06X from MAN=%06X (HPID %d).\n", (int)n - 7, man, from, buf[10]);
-		gw_backlog_put(from, man, buf + 7, (int)n - 7);
+		gw_backlog_put(from, man, CT_HPDATA, buf + 7, (int)n - 7);
 		mobitex_gw_drain();
 		return 0;
 	}
@@ -387,7 +438,7 @@ static int gw_read(struct osmo_fd *ofd, unsigned int what)
 	memcpy(payload + h, buf + 8, n - 8);
 	LOGP(DDSP, LOGL_INFO, "Gateway: %d bytes for MAN=%06X port %d (from port %d).\n", (int)n - 8, man,
 	     buf[4] << 8 | buf[5], sport);
-	gw_backlog_put(gw.man, man, payload, h + (int)(n - 8));
+	gw_backlog_put(gw.man, man, CT_HPDATA, payload, h + (int)(n - 8));
 	mobitex_gw_drain();
 	return 0;
 }
@@ -461,7 +512,124 @@ uint32_t mobitex_gw_act_man(void)
 /* Is this MAN one the gateway sends from? */
 int mobitex_gw_is_sender(uint32_t man)
 {
-	return gw.open && (man == gw.man || man == gw.ip_man || (gw.act_man && man == gw.act_man));
+	return (gw.open && (man == gw.man || man == gw.ip_man || (gw.act_man && man == gw.act_man)))
+	    || mobitex_gw_is_term_man(man);
+}
+
+/* ---- terminal gateway (--gateway-term; layouts at the top) ---- */
+
+/* Is this one of the terminal gateway's MANs? */
+int mobitex_gw_is_term_man(uint32_t man)
+{
+	int i;
+
+	for (i = 0; term.open && i < term.mans; i++)
+		if (term.man[i] == man)
+			return 1;
+	return 0;
+}
+
+static void term_to_server(const uint8_t *out, int len)
+{
+	if (sendto(term.ofd.fd, out, len, 0, (struct sockaddr *)&term.server, term.server_len) < 0)
+		LOGP(DDSP, LOGL_NOTICE, "Terminal gateway: send to the server failed (%s).\n", strerror(errno));
+}
+
+/* An MPAK addressed to the terminal gateway MAN (class/type octet, payload from the
+ * time octets): to its server. Returns 1 when it went there. */
+int mobitex_gw_term_uplink(uint32_t sender_man, uint32_t dest_man, uint8_t ct, const uint8_t *pl, int plen)
+{
+	uint8_t out[2048];
+
+	if (!term.open || plen < 3 || 8 + plen > (int)sizeof(out))
+		return 0;
+	out[0] = 0x50;
+	out[1] = sender_man >> 16;
+	out[2] = sender_man >> 8;
+	out[3] = sender_man;
+	out[4] = dest_man >> 16;
+	out[5] = dest_man >> 8;
+	out[6] = dest_man;
+	out[7] = ct;
+	memcpy(out + 8, pl, plen);
+	LOGP(DDSP, LOGL_INFO, "Terminal gateway: MPAK (class/type 0x%02X) of %d bytes from MAN=%06X to the server.\n",
+	     ct, plen, sender_man);
+	term_to_server(out, 8 + plen);
+	return 1;
+}
+
+static int term_read(struct osmo_fd *ofd, unsigned int what)
+{
+	uint8_t buf[2048];
+	uint32_t man, other;
+	ssize_t n;
+
+	(void)what;
+	n = recv(ofd->fd, buf, sizeof(buf), 0);
+	if (n < 8 + 3) {
+		if (n >= 0)
+			LOGP(DDSP, LOGL_NOTICE, "Terminal gateway: datagram of %d bytes from the server, too short.\n", (int)n);
+		return 0;
+	}
+	man = (uint32_t)buf[1] << 16 | buf[2] << 8 | buf[3];
+	other = (uint32_t)buf[4] << 16 | buf[5] << 8 | buf[6];
+	if (!mobitex_gw_is_term_man(other)) {
+		LOGP(DDSP, LOGL_NOTICE, "Terminal gateway: datagram from MAN %06X, which is none of the terminal gateway's.\n",
+		     other);
+		return 0;
+	}
+	if (buf[0] == 0x51 && n >= 9 + 3) {
+		mobitex_mpak_return(man, other, buf[8], buf[7], buf + 9, (int)n - 9);
+		return 0;
+	}
+	if (buf[0] != 0x50) {
+		LOGP(DDSP, LOGL_NOTICE, "Terminal gateway: unknown datagram 0x%02X from the server.\n", buf[0]);
+		return 0;
+	}
+	LOGP(DDSP, LOGL_INFO, "Terminal gateway: MPAK (class/type 0x%02X) of %d bytes for MAN=%06X.\n", buf[7], (int)n - 8, man);
+	gw_backlog_put(other, man, buf[7], buf + 8, (int)n - 8);
+	mobitex_gw_drain();
+	return 0;
+}
+
+int mobitex_gw_term_init(const char *server, const uint32_t *mans, int n)
+{
+	int fd;
+
+	if (resolve(server, &term.server, &term.server_len, 0) < 0) {
+		LOGP(DDSP, LOGL_ERROR, "Terminal gateway: server '%s' is not host:port.\n", server);
+		return -EINVAL;
+	}
+	fd = socket(term.server.ss_family, SOCK_DGRAM, 0);
+	if (fd < 0)
+		return -errno;
+	osmo_fd_setup(&term.ofd, fd, OSMO_FD_READ, term_read, NULL, 0);
+	if (osmo_fd_register(&term.ofd) < 0) {
+		close(fd);
+		return -EIO;
+	}
+	for (term.mans = 0; term.mans < n && term.mans < TERM_MANS; term.mans++) {
+		term.man[term.mans] = mans[term.mans] & 0xFFFFFF;
+		LOGP(DDSP, LOGL_NOTICE, "Terminal gateway: MAN %06X <-> server %s.\n", term.man[term.mans], server);
+	}
+	term.open = 1;
+	/* hello: the server learns where we are and can send to mobiles before any has
+	 * sent to it */
+	{
+		static const uint8_t hello = 0x5F;
+
+		term_to_server(&hello, 1);
+	}
+	return 0;
+}
+
+void mobitex_gw_term_exit(void)
+{
+	if (!term.open)
+		return;
+	osmo_fd_unregister(&term.ofd);
+	close(term.ofd.fd);
+	term.open = 0;
 }
 
 static void gw_to_server_raw(const uint8_t *out, int len)
@@ -605,7 +773,7 @@ int mobitex_gw_uplink(uint32_t sender_man, const uint8_t *pl, int plen)
 		}
 		LOGP(DDSP, LOGL_INFO, "Gateway: ICMP echo request from MAN=%06X (flags 0x%02X, %d bytes), answered.\n",
 		     sender_man, f, plen - p);
-		gw_backlog_put(gw.man, sender_man, rsp, plen);
+		gw_backlog_put(gw.man, sender_man, CT_HPDATA, rsp, plen);
 		mobitex_gw_drain();
 		return 1;
 	}
@@ -840,7 +1008,7 @@ static void tun_put(uint32_t sender, uint32_t man, const uint8_t *payload, int l
 			return;
 		}
 	}
-	gw_backlog_put(sender, man, payload, len);
+	gw_backlog_put(sender, man, CT_HPDATA, payload, len);
 	mobitex_gw_drain();
 }
 
