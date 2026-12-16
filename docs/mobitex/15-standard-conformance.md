@@ -31,8 +31,8 @@ Each "Implemented" was checked in the code, not only in the docs.
 | Modulation: GMSK, 12.5 kHz channels | MIS Open: omitted. Parsa: GMSK, BT 0.3, fd 2 kHz (03 §0.1) | 2-level FSK with a cosine ramp between bits (`libfsk/fsk_nrz.h`, `dsp.c:fsk_encode_bits`), `--deviation` 2000 Hz | Partial | No Gaussian filter. A real Palm decodes it (real-palm-run-2026-12-15.md) | Yes: a Gaussian BT 0.3 pulse shaper in the modulator. Checking the spectrum needs a real-radio capture |
 | Channel numbers and FBI bands | MIS L9395–9419 (FBI), L9484 (US: 890 + 0.0125 × n MHz), L5464 (400 MHz), L7670 (800 MHz) | `frame.c:mobitex_fbi_to_freq` (FBI 0, 3, 4, 5), `main.c` `--rx-channel`/`--tx-channel`/`--fbi` | Implemented | | |
 | FBI bits in UPFREQ (top 3 bits of the 16-bit channel) | MIS L10659–10660, L10874–10876 ("channel 481, FBI = 4 … '81E1'") | The SVP3 list and SVP2 carry plain channel numbers (`mobitex.c:mobitex_tx_svp`) | Not implemented | The SVP3 entry puts UPFREQ where the Palm does not read (next row); whether the Palm masks FBI bits is not known [inf] | Yes, after the SVP3 entry layout is fixed: OR `fbi << 13` into UPFREQ. Check on the emulated Palm first |
-| Mobitex 1200 bit/s (national system channel) | MIS L2992–3033 | `mobitex.c:mobitex_create` and `dsp.c:dsp_init_sender` only log "Mobitex-1200"; the TODOs say it is not done | Not implemented | The 1200 frame format (6-byte blocks, 21-bit CRC) comes only from hobbyist notes. The Palm is 8 kbit/s only | No: needs a 1200 frame specification and a 1200 terminal |
-| Bit sync: base 0xCCCC, mobile 0x3333, 16 bits | MIS Open: omitted. MOBITEX.TXT (03 §0.1) | Sends: `mobitex.c:mobitex_emit_preamble`, one repetition. Receives: `dsp.c:fsk_decode` hunts for the last 8 bits of either bit sync followed by a known frame sync | Implemented [inf] | | |
+| Mobitex 1200 bit/s (national system channel) | MIS L2992–3033 | Removed: the base runs at 8000 bit/s only, there is no `--baud` option | Not implemented | No source gives its frame format or coding (§1.1). The Palm is 8 kbit/s only | No: needs a 1200 frame specification and a 1200 terminal |
+| Bit sync: base 0xCCCC, mobile 0x3333, 16 bits | MIS Open: omitted. MOBITEX.TXT (03 §0.1) | Sends: `mobitex.c:mobitex_emit_preamble`, one repetition. Receives: `dsp.c:rx_sync_search` hunts for the last 8 bits of either bit sync followed by a known frame sync | Implemented [inf] | | |
 | Frame sync = network ID, bits 17–32, the 18 MOA patterns | MIS L9118–9121, L5261–5301, L9151–9160 (B433) | `frame.c` `mobitex_frsyncs[18]` (the MIS table), `frame.c:mobitex_match_frsync` (also inverted polarity), `--frsync` default 1 = 0xB433 | Implemented | | |
 | Separate TX and RX network IDs | MIS L21625–21632 (the FR command), L9156–9160 (MOB and BASE columns) | One `--frsync` for both directions | Partial | Every MIS table gives MOB = BASE | Yes, trivially (two options); no use known |
 | Frame header: base ID 6 bits, area ID at bits 39–44, 4 control flags, (12,8) Hamming | MIS L3069–3072, L9249–9251 (area position only). Layout: BH, Palm (09 §0) | `frame.c:mobitex_encode_header`, `frame.c:mobitex_decode_header`. Base ID lands on bits 33–38, area on 39–44, flags on 45–48: consistent with MIS | Implemented [inf] | | |
@@ -44,6 +44,29 @@ Each "Implemented" was checked in the code, not only in the docs.
 | Blocks per frame: up to 32 | MIS Open: omitted. Parsa 1–32 (03 C6); the Palm takes 32 (mobitex.h) | `MOBITEX_MAX_BLOCKS` 32 | Implemented [inf] | | |
 | Mobile RX→TX switch time ≤ 20 ms after a frame with the response flag | MIS L10238–10247 | The base measures each mobile's answer delay instead of assuming one (`link.c:link_measure`) | Not applicable | A mobile requirement; the base tolerates any turnaround | |
 | Receiver sensitivity, mobile TX power steps, false-transmission protection | MIS L11018–11024, L9781–9849 | — | Not applicable | Mobile and hardware requirements | |
+
+### 1.1 Mobitex 1200: what is known, and why the base does not have it
+
+The original Mobitex ran at 1200 bit/s. What the documents say about it:
+
+- **MIS** (L2992–3033): one line, "National System channel: 1200 bps system". No frame format, no coding. Its other 1200s are serial-port rates.
+- **CML's company history** (mobitexcom-mobitexorg-cml_moa2001, p.9–11): 1200 baud FFSK, made with the FX409 modem, which uses tones of 1200 and 1800 Hz.
+- **Parsa** (k-parsa-the-mobitex-packet-switched-radio-data-system, p.4): FFSK.
+- **The 2008 Black Hat talk** (BH_US_08_OlleB_Mobitex_security_issues, p.3): some frame types are "deprecated values associated with features present in the original (1200baud) Mobitex".
+- **Fraser and Popovski** (fraser-popovski-Mobitex, p.4): mention a 1200 bps system, without detail.
+
+No document gives the frame format or the coding of Mobitex 1200.
+
+**Unverified.** The base had a `--baud 1200` mode. It sent the 8000 baud frames at 1200 bit/s as 2-level FSK straight on the carrier (deviation 600 Hz, highest modulating frequency 2100 Hz), not as FFSK tones. It carried these values for Mobitex 1200, which were removed with the mode:
+
+- bit sync: 8 bits, 0xAA from the base, 0x55 from a mobile;
+- frame sync: 10 bits;
+- base ID: 10 bits;
+- data blocks: 6 bytes;
+- CRC: 21 bits, polynomial 0x3B9FB5;
+- FFSK centre 1500 Hz, shift 600 Hz.
+
+These values were searched for, without finding a source, in the MIS, the MASC Guide, the Black Hat talk, Parsa, CML's history and MOBITEX.TXT (a hobbyist decoder's notes, which cover 8000 baud only). The captures in `old-mobitex/mobitex_iq` are all 8000 baud. Building the mode again needs a frame specification and a 1200 terminal to test against.
 
 ## 2. Link layer: the frames, one by one
 
@@ -72,7 +95,7 @@ MIS Open names the frames (`<MRM>`, `<ACK>`, NACK, `<REB>`, `<ABD>`, `<ABL>`, `<
 | `<BKD>` channel change (traffic channel) | MASC L3992–3995 (TIMEOUT), L4099–4106 (ACCESS_CHANNEL_UPFREQ/DOFREQ), L5372 | Never sent. A received BKD is parsed and logged (`mobitex.c:mobitex_rx_channel_change`, of use in mobile mode) | Not implemented | One channel: no traffic channel to send a mobile to | Yes, with a second channel. Layout as the Palm VII reads it (09, 07 §3) [inf] |
 | `<TST>` silence order | BH Table 1 (0x10); MASC L4085–4087 (PRIO is read from `<TST>`). Palm: a TST that passes the priority/mask filter withdraws the free cycle until the next FRI (07 §1) | Never sent; a received TST is logged | Not implemented | Only the type code, the priority/mask byte and the Palm's reaction are known; the other bytes are not read by the Palm | Yes [inf]: MAN 000000, type 0x10, byte 4 0x18, one block. Test on the emulated Palm; the real layout needs a capture |
 | Silence when a long uplink message starts | MIS L3224–3229, figure L3232 | Not done. `mobitex.c:mobitex_tx_silence` sends CFlags-2 headers through the whole free cycle; those are roam-flag fillers, not a reaction to an uplink start | Not implemented | The encoding of this "Silence" is not given. On the Palm both a TST and a header with CFlags bit 0 withdraw the free cycle (07 §1) [inf: that one of them is the MIS Silence]. MAX_ACCESS 1 sends every longer uplink MRM through ABD/ATD anyway | Yes [inf]: a CFlags bit 0 header (or a TST) when an uplink frame starts. The base would have to detect the start within a few ms |
-| `<SBF_ACK>` short ACK | MASC L10644–10653. Layout as the M3000 sends it (14 A.4) [inf] | Received only: `dsp.c:fsk_decode` tries a 72-bit short block after an uplink header with CFlags bit 0, `frame.c:mobitex_decode_short_block`, `mobitex.c:mobitex_rx_sbf_ack` (a second copy dropped) | Partial | It is never asked for: REVISION INFO stays 0 (section 4). That the Palm sends the M3000 form is [inf] | Yes, after one supervised real-Palm capture with REVISION INFO 1 (14 A.6) |
+| `<SBF_ACK>` short ACK | MASC L10644–10653. Layout as the M3000 sends it (14 A.4) [inf] | Received only: `dsp.c:rx_short_block` tries a 72-bit short block after an uplink header with CFlags bit 0, `frame.c:mobitex_decode_short_block`, `mobitex.c:mobitex_rx_sbf_ack` (a second copy dropped) | Partial | It is never asked for: REVISION INFO stays 0 (section 4). That the Palm sends the M3000 form is [inf] | Yes, after one supervised real-Palm capture with REVISION INFO 1 (14 A.6) |
 | Voice / line connection: ABT, ATT, BKT, NAT, BBT, `<VKT>`/QPOS, MAX_SPEECH | MASC L4027–4029 (MAX_SPEECH), L4061 (QPOS) | Logged, never answered; MAX_SPEECH 0 (`mobitex.c:mobitex_rx_frame_complete`, `mobitex.c:mobitex_tx_fri`) | Not implemented | Deprecated 1200-baud features; no layouts or procedure in any source (14 B.3) | No |
 
 ## 3. Channel access, link timers and operator parameters
@@ -277,4 +300,4 @@ Sorted by the evidence first, then by value. Effort: S = hours, M = a day or two
 
 **E. No source; not worth doing without one.**
 
-Voice frames and MAX_SPEECH (14 B.3), Mobitex 1200, EXTENDED AKT SUBSTITUTION TIME, `<SVP5>` REDUCTION PERIODICITY, the separate `<SVP5>` INACTIVATION THRESHOLD, Gaussian pulse shaping (would need a spectrum check on a real radio).
+Voice frames and MAX_SPEECH (14 B.3), Mobitex 1200 (no frame format known; the base's unverified 1200 mode is removed, §1.1), EXTENDED AKT SUBSTITUTION TIME, `<SVP5>` REDUCTION PERIODICITY, the separate `<SVP5>` INACTIVATION THRESHOLD, Gaussian pulse shaping (would need a spectrum check on a real radio).

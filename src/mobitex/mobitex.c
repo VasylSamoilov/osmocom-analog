@@ -48,7 +48,7 @@ int mobitex_svp6_count_mans = 0;
 int mobitex_create(const char *kanal, double rx_frequency, double tx_frequency,
                    const char *device, int use_sdr, int samplerate,
                    double rx_gain, double tx_gain,
-                   int tx, int rx, int baudrate,
+                   int tx, int rx,
                    double deviation, double polarity,
                    int scrambling, int ramnet,
                    uint16_t bitsync, int frsync_index,
@@ -76,18 +76,7 @@ int mobitex_create(const char *kanal, double rx_frequency, double tx_frequency,
 		return -ENOMEM;
 	}
 
-	if (baudrate == 1200) {
-		LOGP(DDSP, LOGL_NOTICE, "Mobitex-1200 mode selected (1200 baud, FFSK, 6-byte blocks, 21-bit CRC).\n");
-		LOGP(DDSP, LOGL_NOTICE, "Mobitex-1200: 8-bit bitsync (0x%02X), %d-bit framesync, %d-bit baseID.\n",
-		     (bitsync == MOBITEX_1200_BITSYNC_MOBILE) ? MOBITEX_1200_BITSYNC_MOBILE : MOBITEX_1200_BITSYNC_BASE,
-		     MOBITEX_1200_FRSYNC_BITS, MOBITEX_1200_BASEID_BITS);
-		/* TODO: Full Mobitex-1200 protocol support.
-		 * The upper protocol layers (MPAK, DTESERV, Link_Control) are shared
-		 * between both modes. The frame-level processing (block size, CRC,
-		 * sync patterns) needs mode-specific paths in frame.c and dsp.c. */
-	} else {
-		LOGP(DDSP, LOGL_DEBUG, "Mobitex-8000 mode selected (8000 baud, GMSK).\n");
-	}
+	LOGP(DDSP, LOGL_DEBUG, "Mobitex-8000 mode selected (8000 baud, GMSK).\n");
 
 	LOGP(DDSP, LOGL_DEBUG, "Creating 'Mobitex' instance for 'Kanal' = %s (sample rate %d).\n", kanal, samplerate);
 
@@ -99,7 +88,7 @@ int mobitex_create(const char *kanal, double rx_frequency, double tx_frequency,
 	}
 
 	/* init audio processing */
-	rc = dsp_init_sender(mobitex, samplerate, baudrate, deviation, polarity);
+	rc = dsp_init_sender(mobitex, samplerate, deviation, polarity);
 	if (rc < 0) {
 		LOGP(DDSP, LOGL_ERROR, "Failed to init audio processing!\n");
 		goto error;
@@ -110,7 +99,6 @@ int mobitex_create(const char *kanal, double rx_frequency, double tx_frequency,
 	mobitex->rx = rx;
 	mobitex->scrambling = scrambling;
 	mobitex->ramnet = ramnet;
-	mobitex->baudrate = baudrate;
 	mobitex->bitsync = bitsync;
 	mobitex->frsync_index = frsync_index;
 	mobitex->tx_base_id = base_id;
@@ -2169,7 +2157,7 @@ double mobitex_frame_seconds(mobitex_t *mobitex, int blocks)
 	uint8_t bits[200];
 	int pre = mobitex_emit_preamble(mobitex, bits);
 
-	return (double)(pre + 16 + MOBITEX_HEADER_BITS + blocks * MOBITEX_BLOCK_BITS) / (double)mobitex->baudrate;
+	return (double)(pre + 16 + MOBITEX_HEADER_BITS + blocks * MOBITEX_BLOCK_BITS) / (double)MOBITEX_BAUD;
 }
 
 void mobitex_tx_mrm_frame(mobitex_t *mobitex, uint32_t lc_man, uint8_t seq,

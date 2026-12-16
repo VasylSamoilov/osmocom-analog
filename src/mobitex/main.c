@@ -36,7 +36,6 @@ static double polarity = 1.0;
 static int scrambling = 1;
 static int ramnet = 1;
 static const char *direction = "base";
-static int baudrate = 8000;
 static int frsync_index = 1;  /* Default: index 1 = 0xB433 (US RAM Mobile Data / BellSouth) */
 static int base_id = 0;
 static int area_id = 0;
@@ -133,8 +132,6 @@ void print_help(const char *arg0)
 	printf("        Enable/disable RAMnet CFlags checking (default %d).\n", ramnet);
 	printf("    --direction base | mobile\n");
 	printf("        Expected transmission direction (default %s).\n", direction);
-	printf("    --baud 8000 | 1200\n");
-	printf("        Baud rate (default %d).\n", baudrate);
 	printf("    --frsync <index>\n");
 	printf("        Frame sync index 0-17, -1=any (default %d = 0xB433 US RAM).\n", frsync_index);
 	printf("\nTX options (base station mode):\n");
@@ -299,7 +296,6 @@ void print_help(const char *arg0)
 #define OPT_SCRAMBLING  258
 #define OPT_RAMNET      259
 #define OPT_DIRECTION   260
-#define OPT_BAUD        261
 #define OPT_FRSYNC      262
 #define OPT_BASE_ID     263
 #define OPT_AREA_ID     264
@@ -373,7 +369,6 @@ static void add_options(void)
 	option_add(OPT_SCRAMBLING, "scrambling", 1);
 	option_add(OPT_RAMNET, "ramnet", 1);
 	option_add(OPT_DIRECTION, "direction", 1);
-	option_add(OPT_BAUD, "baud", 1);
 	option_add(OPT_FRSYNC, "frsync", 1);
 	option_add(OPT_BASE_ID, "base-id", 1);
 	option_add(OPT_AREA_ID, "area-id", 1);
@@ -476,13 +471,6 @@ static int handle_options(int short_option, int argi, char **argv)
 		break;
 	case OPT_DIRECTION:
 		direction = argv[argi];
-		break;
-	case OPT_BAUD:
-		baudrate = atoi(argv[argi]);
-		if (baudrate != 8000 && baudrate != 1200) {
-			fprintf(stderr, "Baud rate must be 8000 or 1200.\n");
-			return -EINVAL;
-		}
 		break;
 	case OPT_FRSYNC:
 		frsync_index = atoi(argv[argi]);
@@ -743,18 +731,11 @@ int main(int argc, char *argv[])
 	if (argi <= 0)
 		return (argi < 0) ? 1 : 0;	/* a bad option: 1; the help: 0 */
 
-	/* select bitsync based on direction and baud rate */
-	if (baudrate == 1200) {
-		if (direction && direction[0] == 'm')
-			bitsync = MOBITEX_1200_BITSYNC_MOBILE;
-		else
-			bitsync = MOBITEX_1200_BITSYNC_BASE;
-	} else {
-		if (direction && direction[0] == 'm')
-			bitsync = MOBITEX_BITSYNC_MOBILE;
-		else
-			bitsync = MOBITEX_BITSYNC_BASE;
-	}
+	/* the bit sync of the direction this end sends in */
+	if (direction && direction[0] == 'm')
+		bitsync = MOBITEX_BITSYNC_MOBILE;
+	else
+		bitsync = MOBITEX_BITSYNC_BASE;
 
 	/* default to RX-only */
 	if (!tx && !rx)
@@ -826,7 +807,7 @@ int main(int argc, char *argv[])
 		rc = mobitex_create("mobitex", rx_frequency, tx_frequency,
 		                    num_device ? dsp_device[0] : "", use_sdr,
 		                    dsp_samplerate, rx_gain, tx_gain,
-		                    tx, rx, baudrate,
+		                    tx, rx,
 		                    deviation, polarity,
 		                    scrambling, ramnet,
 		                    bitsync, frsync_index,

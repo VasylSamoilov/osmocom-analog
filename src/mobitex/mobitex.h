@@ -6,17 +6,13 @@
 
 /* ---- Protocol Constants ---- */
 
-/* Bit sync patterns (Mobitex-8000: 16-bit) */
+/* Bit sync patterns, 16 bits */
 #define MOBITEX_BITSYNC_BASE    0xCCCC  /* Base station -> mobile */
 #define MOBITEX_BITSYNC_MOBILE  0x3333  /* Mobile -> base station */
 
-/* Mobitex-1200 specific constants */
-#define MOBITEX_1200_BITSYNC_BASE   0xAA    /* 8-bit base station bitsync */
-#define MOBITEX_1200_BITSYNC_MOBILE 0x55    /* 8-bit mobile station bitsync */
-#define MOBITEX_1200_CRC_POLY       0x3B9FB5 /* 21-bit CRC polynomial */
-#define MOBITEX_1200_BLOCK_BYTES    6       /* Data block size for 1200 baud */
-#define MOBITEX_1200_FRSYNC_BITS    10      /* Frame sync bits */
-#define MOBITEX_1200_BASEID_BITS    10      /* Base ID bits */
+/* The bit rate (baud), and the highest modulating frequency the radio passes (Hz) */
+#define MOBITEX_BAUD                8000
+#define MOBITEX_MAX_MODULATION_HZ   8000.0
 
 /* Block coding as the MX909A GMSK modem datasheet (MX-COM, doc 20480134.005, section 4.5)
  * specifies it for Mobitex data blocks; each was checked against it:
@@ -79,6 +75,19 @@
 #define MOBITEX_BITSYNC_BITS    16
 #define MOBITEX_FRSYNC_BITS     16
 #define MOBITEX_FRSYNC_COUNT    18    /* number of known frame sync words, one per network ID */
+
+/* Control flags of the frame header. Bit 0 on the uplink: a short block (SBF_ACK) may follow
+ * the header instead of data blocks; on the downlink: no data blocks follow and the free cycle
+ * is withdrawn. Bit 1 in both directions: no data blocks follow. */
+#define MOBITEX_CFLAGS_SHORT_BLOCK  0x01
+#define MOBITEX_CFLAGS_HEADER_ONLY  0x02
+
+/* What the receiver does with the next bit (mobitex_t fsk_rx_sync) */
+enum mobitex_rx_state {
+	MOBITEX_RX_HUNT = 0,	/* searching for the bit sync and frame sync */
+	MOBITEX_RX_HEADER,	/* collecting the frame header */
+	MOBITEX_RX_BLOCKS,	/* collecting the data blocks */
+};
 
 /* ---- Enums ---- */
 
@@ -497,7 +506,6 @@ typedef struct mobitex {
 	int                 rx;                 /* RX enabled */
 	int                 scrambling;         /* Bit scrambling enabled */
 	int                 ramnet;             /* RAMnet CFlags checking */
-	int                 baudrate;           /* 8000 or 1200 */
 	uint16_t            bitsync;            /* Expected bit sync (0xCCCC or 0x3333) */
 	int                 frsync_index;       /* Expected frame sync index (-1=any) */
 
@@ -653,7 +661,7 @@ extern int mobitex_svp6_count_mans;
 int  mobitex_create(const char *kanal, double rx_frequency, double tx_frequency,
                     const char *device, int use_sdr, int samplerate,
                     double rx_gain, double tx_gain,
-                    int tx, int rx, int baudrate,
+                    int tx, int rx,
                     double deviation, double polarity,
                     int scrambling, int ramnet,
                     uint16_t bitsync, int frsync_index,
