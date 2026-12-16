@@ -1,0 +1,78 @@
+# Mobitex test harness
+
+Tests of the base (`src/mobitex/mobitex`) against real Palm VII recordings and against emulated Palm
+VII and VIIx units talking to the Elaine gateway through the bridge (`../bridge/mbxbridge.py`).
+Each test reduces its logs to a short summary and compares it with a stored baseline.
+
+## Scripts
+
+| Script | What it does |
+|---|---|
+| `regress.sh` | Runs the base's receiver on five uplink recordings of a real Palm VII and compares what it decoded with `baselines/recordings.txt`. No emulator; takes about a minute. |
+| `cu8-to-cf32.py IN OUT` | Converts a recording (unsigned 8-bit IQ, 1.024 MS/s) into the base's file input (complex float, 240 kS/s, silence before and after). `regress.sh` calls it. |
+| `check.sh SLOT TAG [SECS] [DEVICE]` | One emulator run: Elaine, bridge, base and an emulated `PalmVII` (default) or `PalmVIIx`, `SECS` seconds long (default 100). Without user actions it opens Diagnostics, which registers the unit, and compares with `baselines/<DEVICE>.txt`. The comment at its top lists the settings for user actions (`CMDS`, `TAPS`, `SHOTS`, `MAILS`, `SETS`, `SUM_EXTRA`, `KEEP_SPOOL`, `EXPECT_TAG`). |
+| `scenarios.sh NAME [SLOT]` | One scenario: a `check.sh` run with scripted taps, compared with `baselines/<NAME>.txt`. `scenarios.sh list` names them, `scenarios.sh all [SLOT]` runs the activation and the repeatable scenarios at once on SLOT (default 4) and the next slots. |
+| `act.sh SLOT full` | Over-the-air activation of a never-activated Palm VIIx, then a deactivation order from Elaine; compared with `baselines/activation.txt`. Single steps (`start`, `fresh`, `fill`, `shot`, `tap`, `stop`) help when a tap position has to be found. |
+| `mbx-ocr.sh PNG...` | Reads the output field of the MbxTest Palm application from full-screen screenshots by text recognition (`tesseract`). |
+| `lib.sh` | Settings and helpers the scripts share. |
+
+Scenarios:
+
+| Name | Device | What it does |
+|---|---|---|
+| `vii-imsg` | Palm VII | iMessenger: a mail from Elaine's spool arrives (`data/spool1.txt`), a new mail goes out |
+| `viix-web` | Palm VIIx | the test index page, a secure (https) page, a page that does not exist |
+| `viix-pages` | Palm VIIx | every test page of the index: error, images, oversized, 4 KB and 8 KB pages |
+| `activation` | Palm VIIx | `act.sh SLOT full` |
+| `vii-ulbad` | Palm VII | a long mail with 40 % of the uplink blocks damaged |
+| `viix-dlbad` | Palm VIIx | the index page with 10 % of the downlink blocks damaged |
+| `viix-drop` | Palm VIIx | the index page with 30 % of the downlink frames lost |
+
+The last three inject loss. The emulated Palm does not answer damaged frames the same way on every run,
+so their summaries vary; they have no stored baseline and are not part of `all`. Run them with
+`MBX_STORE_BASELINE=1` and `MBX_BASELINES` set to a scratch directory, and read the summary.
+
+## Settings
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MOBITEX_BIN` | `src/mobitex/mobitex` of this tree | the base under test |
+| `MBX_TEST_OUT` | a new directory from `mktemp -d` | logs, summaries, screenshots, converted recordings |
+| `MBX_BASELINES` | `baselines/` here | where baselines are read and stored |
+| `MBX_STORE_BASELINE` | not set | set: a missing baseline is stored from this run's summary instead of failing the run |
+| `MBX_RECORDINGS` | none, required by `regress.sh` | directory with the recordings `b339.074.cu8`, `b586.072.cu8`, `b1112.593.cu8`, `b1196.098.cu8`, `b1199.613.cu8` |
+| `PALM_DIR` | none, required by the emulator runs | the patched emulator (`cloudpilot-bin`, `emu.sh`, see `../emu/`) and the session images `palm-vii-32-setupdone.img` and `palm-viix-man01ABCD.img` |
+| `MBX_KEYS` | none, required by the emulator runs | the gateway's key file for secure pages (`../elaine/palmsec.py genkey`) |
+| `MBX_VII_NV` | none, required by the Palm VII runs | the NV preferences of an activated Palm VII, one record per line (creator, ID, hex data): the gateway's public key record and the unit's activation record, which must match `MBX_KEYS`; kept outside the repository |
+| `MBX_ACT_KEY` | the units' activation key | DES key Elaine uses on activation pages, 16 hex digits |
+| `MBX_DISPLAY_BASE` | 79 | X display number of slot 0 |
+
+A slot is one run's X display (`MBX_DISPLAY_BASE` + slot), gateway ports (4060 + 2 x slot and the next)
+and directories in `MBX_TEST_OUT`. Runs on different slots can run at the same time. A missing X display
+is started as a private Xvfb with `/dev/dri` hidden, which some GPU drivers need; it keeps running after
+the test (its PID is in `MBX_TEST_OUT/xvfb-<number>.pid`). A display that exists but does not answer is
+reported; choose another slot or `MBX_DISPLAY_BASE`.
+
+## Running
+
+```
+export PALM_DIR=/path/to/emulator MBX_KEYS=/path/to/gateway-key.json MBX_VII_NV=/path/to/palm-vii-nv.txt MBX_TEST_OUT=/tmp/mbx
+tools/mobitex/test/scenarios.sh viix-web 4
+tools/mobitex/test/check.sh 5 diag-viix 100 PalmVIIx
+MBX_RECORDINGS=/path/to/recordings tools/mobitex/test/regress.sh
+```
+
+Each prints `PASS`, or `FAIL` with the difference from the baseline, then the summary and the path of
+the last screenshot. The base's own logs are in `MBX_TEST_OUT/run-<slot>/bridge-<time>/base.log`.
+
+## Baselines
+
+A summary is a sorted list of the events in the base's log (frames received and sent, access requests,
+acknowledgements, gateway messages) and of Elaine's mail and page requests, with ids and times removed.
+Scenarios list each event once; the plain `check.sh` run counts them. The summary is written to
+`MBX_TEST_OUT/summary-<tag>.txt` and compared with `MBX_BASELINES/<tag>.txt` line by line.
+
+When the baseline file does not exist, the run fails. With `MBX_STORE_BASELINE=1` it stores the summary
+as the new baseline instead and reports `baseline stored`. To accept a changed behaviour, delete the
+baseline file and run the test again with `MBX_STORE_BASELINE=1`, then check the new file before keeping
+it.

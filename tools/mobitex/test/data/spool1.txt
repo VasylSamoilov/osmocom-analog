@@ -1,0 +1,4 @@
+From: alice@example.org
+Subject: Hello from the spool
+
+This mail waited in the Elaine spool.

@@ -1,0 +1,3 @@
+# The test scripts source lib.sh from their own directory; shellcheck reads it with them.
+external-sources=true
+source-path=SCRIPTDIR

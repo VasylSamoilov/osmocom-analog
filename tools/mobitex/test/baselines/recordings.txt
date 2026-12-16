@@ -1,0 +1,20 @@
+b586.072.cu8.cf32: Sync found: frsync index 1.
+b586.072.cu8.cf32: Header: BaseID=1 AreaID=1 CFlags=0
+b586.072.cu8.cf32: Frame complete: 1 blocks received.
+b586.072.cu8.cf32: RX Frame: ABD (0x06) BaseID=0101 NetID=1 CFlags=0 BlkLen=1 BytesLast=0 FEC=1
+b586.072.cu8.cf32: Access request ABD (0x06): from MAN=00002A, 14 blocks requested, attempt 0
+b1112.593.cu8.cf32: Sync found: frsync index 1.
+b1112.593.cu8.cf32: Header: BaseID=1 AreaID=1 CFlags=0
+b1112.593.cu8.cf32: Frame complete: 1 blocks received.
+b1112.593.cu8.cf32: RX Frame: ABD (0x06) BaseID=0101 NetID=1 CFlags=0 BlkLen=1 BytesLast=0 FEC=0
+b1112.593.cu8.cf32: Access request ABD (0x06): from MAN=00002B, 14 blocks requested, attempt 0
+b1196.098.cu8.cf32: Sync found: frsync index 1.
+b1196.098.cu8.cf32: Header: BaseID=1 AreaID=1 CFlags=0
+b1196.098.cu8.cf32: Frame complete: 1 blocks received.
+b1196.098.cu8.cf32: RX Frame: ABD (0x06) BaseID=0101 NetID=1 CFlags=0 BlkLen=1 BytesLast=0 FEC=0
+b1196.098.cu8.cf32: Access request ABD (0x06): from MAN=00002A, 14 blocks requested, attempt 0
+b1199.613.cu8.cf32: Sync found: frsync index 1.
+b1199.613.cu8.cf32: Header: BaseID=1 AreaID=1 CFlags=0
+b1199.613.cu8.cf32: Frame complete: 1 blocks received.
+b1199.613.cu8.cf32: RX Frame: ABD (0x06) BaseID=0101 NetID=1 CFlags=0 BlkLen=1 BytesLast=0 FEC=0
+b1199.613.cu8.cf32: Access request ABD (0x06): from MAN=00002A, 14 blocks requested, attempt 1

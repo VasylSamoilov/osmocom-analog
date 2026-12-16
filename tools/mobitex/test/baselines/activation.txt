@@ -1,0 +1,3 @@
+  activation page: MAN 01B001, user tosmocom
+deactivate tosmocom (MAN, device): order sent
+  unit tosmocom (MAN 01B001) confirms: deactivated
