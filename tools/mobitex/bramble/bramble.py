@@ -14,6 +14,8 @@ Settings (environment):
   BRAMBLE_LISTEN   host:port to listen on (default 127.0.0.1:4062)
   BRAMBLE_SPOOL    spool directory (default ./spool next to this file)
   BRAMBLE_MAN      the gateway MAN (default 0x0186BF)
+  BRAMBLE_REG_MAN  the registration MAN a handheld sends to first (default 0x018C0A); Bramble
+                   answers from it with the gateway MAN as the handheld's default gateway
   BRAMBLE_SERVICE  service id named in the envelope (tag 0x10; default G101101, the one the
                    handheld named in the 2002 capture)
   BRAMBLE_STORED   1: send the mail compressed as a handheld does (padded to 8 bytes), 0: uncoded
@@ -43,6 +45,8 @@ _l = os.environ.get('BRAMBLE_LISTEN', '127.0.0.1:4062')
 LISTEN = (_l.rsplit(':', 1)[0], int(_l.rsplit(':', 1)[1]))
 SPOOL = os.environ.get('BRAMBLE_SPOOL', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'spool'))
 MAN = int(os.environ.get('BRAMBLE_MAN', '0x0186BF'), 0)
+REG_MAN = int(os.environ.get('BRAMBLE_REG_MAN', '0x018C0A'), 0)
+REG_PORT = 3
 SERVICE = os.environ.get('BRAMBLE_SERVICE', 'G101101').encode()
 STORED = os.environ.get('BRAMBLE_STORED', '1') != '0'
 DOMAIN = os.environ.get('BRAMBLE_DOMAIN', 'bramble.local')
@@ -90,21 +94,34 @@ class Bramble:
 
     # ---- to the base ----
 
-    def send_mpak(self, man, data):
+    def send_mpak(self, man, data, sender=MAN):
         if not self.base:
             log('no base yet, MPAK for %06X not sent' % man)
             return
-        self.sock.sendto(bytes([0x50]) + man.to_bytes(3, 'big') + MAN.to_bytes(3, 'big') + bytes([CT_DATA]) +
+        self.sock.sendto(bytes([0x50]) + man.to_bytes(3, 'big') + sender.to_bytes(3, 'big') + bytes([CT_DATA]) +
                          b'\0\0\0' + data, self.base)
+
+    def registration(self, h, dg):
+        """A handheld's registration request (to the registration MAN, port 3): answer from
+        that MAN with a host routing table of one record, our gateway MAN as the default."""
+        log('MAN %06X: registration request %s' % (h.man, rp.registration_text(dg['data'])))
+        did = h.next_id
+        h.next_id = h.next_id % 127 + 1
+        for part in rp.mdp_build(did, rp.registration_reply(MAN), sport=REG_PORT, dport=REG_PORT):
+            self.send_mpak(h.man, part, sender=REG_MAN)
+        log('MAN %06X: registered, gateway %06X' % (h.man, MAN))
+        h.state['registered'] = MAN
+        h.save()
 
     # ---- from the handheld ----
 
-    def uplink(self, man, ct, pl):
+    def uplink(self, man, dest, ct, pl):
         if ct != CT_DATA:
             log('MAN %06X: MPAK class/type 0x%02X, not DATA, ignored' % (man, ct))
             return
         h = self.handheld(man)
-        self.ensure_service_book(h)
+        if dest != REG_MAN:
+            self.ensure_service_book(h)
         try:
             p = rp.mdp_parse(pl[3:])
         except ValueError as e:
@@ -120,12 +137,16 @@ class Bramble:
             log('MAN %06X: MDP %s %s' % (man, p['kind'], p))
             return
         if p['part_ack']:
-            self.send_mpak(man, bytes([p['id'], p['part']]))
+            self.send_mpak(man, bytes([p['id'], p['part']]), sender=dest)
         dg = h.asm.add(p)
         if not dg:
             return
         if dg['ack']:
-            self.send_mpak(man, bytes([dg['id']]))
+            self.send_mpak(man, bytes([dg['id']]), sender=dest)
+        if dest == REG_MAN or dg['dport'] == REG_PORT:
+            if not dg['repeat']:
+                self.registration(h, dg)
+            return
         if dg['repeat']:
             log('MAN %06X: datagram %d again, acknowledged, dropped' % (man, dg['id']))
             return
@@ -139,6 +160,9 @@ class Bramble:
             return
         log('MAN %06X: envelope %s txid %08X type %s command %d' %
             (man, [(hex(t), v) for t, v in g['fields']], g['txid'], g['ctype'], g['command']))
+        if g['ctype'] == b'RIM_REG':
+            log('MAN %06X: registration confirmed (RIM_REG)' % man)
+            return
         if g['command'] != 3 or g['ctype'] != b'CMIME':
             return
         try:
@@ -239,7 +263,7 @@ class Bramble:
                 if kind == 0x5F:
                     log('the base is up (%s:%d)' % peer)
                 elif kind == 0x50:
-                    self.uplink(man, data[7], data[8:])
+                    self.uplink(man, int.from_bytes(data[4:7], 'big'), data[7], data[8:])
                 elif kind & 0xF0 == 0xD0:
                     self.returned(kind, man, data[7], data[8:])
                 else:

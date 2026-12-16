@@ -52,15 +52,16 @@
  *             network does with an MPAK it cannot deliver (the traffic state says why)
  *
  * The terminal gateway (--gateway-term) is a second socket, to a server for terminals that
- * are no Palm (a BlackBerry's mail gateway, "Bramble"). Every PSUBCOM MPAK addressed to its
- * MAN (default 0x0186BF) goes to that server whole, with its class/type octet, and the
- * server sends MPAKs from that MAN:
+ * are no Palm (a BlackBerry's gateway, "Bramble"). Every PSUBCOM MPAK addressed to one of its
+ * MANs (default 0x0186BF, the BlackBerry mail gateway, and 0x018C0A, where a BlackBerry sends
+ * its registration) goes to that server whole, with its class/type octet, and the server
+ * sends MPAKs from those MANs:
  *   uplink:   0x50 | sender MAN (3) | addressee MAN (3) | class/type (1) | payload from the
  *             time octets
- *   downlink: 0x50 | addressee MAN (3) | sender MAN (3, the terminal gateway MAN) |
+ *   downlink: 0x50 | addressee MAN (3) | sender MAN (3, one of the terminal gateway MANs) |
  *             class/type (1) | payload from the time octets
  *   returned: 0xD0 | 0x08 (POSACK) | traffic state (bits 2-0), then as the downlink datagram
- *   refused:  0x51 | sender MAN (3) | addressee MAN (3, the terminal gateway MAN) | traffic
+ *   refused:  0x51 | sender MAN (3) | addressee MAN (3, a terminal gateway MAN) | traffic
  *             state (1) | class/type (1) | payload: returned to the mobile that sent it
  *   hello:    0x5F (1 byte), sent once at start-up
  *
@@ -114,13 +115,15 @@ static struct {
 
 #define GW_BACKLOG_MAX	1024	/* datagrams per mobile */
 #define CT_HPDATA	0x04	/* PSUBCOM HPDATA */
+#define TERM_MANS	8	/* MANs the terminal gateway answers for */
 
 static struct {
 	int			open;
 	struct osmo_fd		ofd;
 	struct sockaddr_storage	server;
 	socklen_t		server_len;
-	uint32_t		man;
+	uint32_t		man[TERM_MANS];
+	int			mans;
 } term;
 
 static void term_to_server(const uint8_t *data, int len);
@@ -162,7 +165,7 @@ void mobitex_gw_returned(const uint8_t *mpak, int len, int ts, int posack)
 		return;
 	sender = (uint32_t)mpak[0] << 16 | mpak[1] << 8 | mpak[2];
 	man = (uint32_t)mpak[3] << 16 | mpak[4] << 8 | mpak[5];
-	if (term.open && sender == term.man) {
+	if (mobitex_gw_is_term_man(sender)) {
 		dlen = len - 8;
 		if (dlen > (int)sizeof(out) - 8)
 			dlen = sizeof(out) - 8;
@@ -510,14 +513,20 @@ uint32_t mobitex_gw_act_man(void)
 int mobitex_gw_is_sender(uint32_t man)
 {
 	return (gw.open && (man == gw.man || man == gw.ip_man || (gw.act_man && man == gw.act_man)))
-	    || (term.open && man == term.man);
+	    || mobitex_gw_is_term_man(man);
 }
 
 /* ---- terminal gateway (--gateway-term; layouts at the top) ---- */
 
-uint32_t mobitex_gw_term_man(void)
+/* Is this one of the terminal gateway's MANs? */
+int mobitex_gw_is_term_man(uint32_t man)
 {
-	return term.open ? term.man : 0xFFFFFFFF;
+	int i;
+
+	for (i = 0; term.open && i < term.mans; i++)
+		if (term.man[i] == man)
+			return 1;
+	return 0;
 }
 
 static void term_to_server(const uint8_t *out, int len)
@@ -564,9 +573,9 @@ static int term_read(struct osmo_fd *ofd, unsigned int what)
 	}
 	man = (uint32_t)buf[1] << 16 | buf[2] << 8 | buf[3];
 	other = (uint32_t)buf[4] << 16 | buf[5] << 8 | buf[6];
-	if (other != term.man) {
-		LOGP(DDSP, LOGL_NOTICE, "Terminal gateway: datagram for MAN %06X, only the terminal gateway MAN %06X is passed.\n",
-		     other, term.man);
+	if (!mobitex_gw_is_term_man(other)) {
+		LOGP(DDSP, LOGL_NOTICE, "Terminal gateway: datagram from MAN %06X, which is none of the terminal gateway's.\n",
+		     other);
 		return 0;
 	}
 	if (buf[0] == 0x51 && n >= 9 + 3) {
@@ -583,7 +592,7 @@ static int term_read(struct osmo_fd *ofd, unsigned int what)
 	return 0;
 }
 
-int mobitex_gw_term_init(const char *server, uint32_t man)
+int mobitex_gw_term_init(const char *server, const uint32_t *mans, int n)
 {
 	int fd;
 
@@ -599,9 +608,11 @@ int mobitex_gw_term_init(const char *server, uint32_t man)
 		close(fd);
 		return -EIO;
 	}
-	term.man = man & 0xFFFFFF;
+	for (term.mans = 0; term.mans < n && term.mans < TERM_MANS; term.mans++) {
+		term.man[term.mans] = mans[term.mans] & 0xFFFFFF;
+		LOGP(DDSP, LOGL_NOTICE, "Terminal gateway: MAN %06X <-> server %s.\n", term.man[term.mans], server);
+	}
 	term.open = 1;
-	LOGP(DDSP, LOGL_NOTICE, "Terminal gateway: MAN %06X <-> server %s.\n", term.man, server);
 	/* hello: the server learns where we are and can send to mobiles before any has
 	 * sent to it */
 	{

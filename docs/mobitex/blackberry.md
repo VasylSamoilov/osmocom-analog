@@ -95,6 +95,17 @@ A command byte (2: a mail), the version (0x10), fields until a 0 tag, then body 
 A body part: its fields (tag 1, 2 bytes: kind and encoding, `02 01` = text), a 0, then the data
 as a string: `Sell the farm.\n`.
 
+### Registration
+
+A handheld without a gateway first sends a registration request to the registration MAN (101386
+= 0x018C0A by default), MDP port 3 to port 3. Software 2.0 sends `21 07`; 2.5 sends `30 07 80 28`,
+then fields of tag, length (1 byte) and value (1 OS version, 2 ?, 3 its MAN, 4 the model, e.g.
+`RIM957`, 5 network code, 8 ESN), `84` and the service ids it has, then `00`. The answer has to
+come from that same MAN, on port 3: `10 08 00000001 <gateway MAN, 4 bytes> 00000000`, one host
+routing record that makes the gateway MAN its default gateway. The handheld then sends the
+gateway an envelope with the content type `RIM_REG`. The base's terminal gateway serves both
+MANs (`--gateway-term-man`, default 0x0186BF and 0x018C0A), and Bramble answers.
+
 ### Service book
 
 Without a service record for e-mail the handheld's mail program refuses to send ("No known

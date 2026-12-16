@@ -235,6 +235,36 @@ def container_build(data, compressed_form=True):
     return b'\0\0\0\x10' + rimlz.compress(data, pad8=True)
 
 
+# ---- registration ----
+# A handheld without a gateway sends a registration request to the registration MAN (101386
+# by default), MDP port 3 to port 3: software 2.0 sends 21 07; 2.5 sends 30 07 80 28 and
+# tagged fields (1 OS version, 2 ?, 3 MAN, 4 model "RIM957", 5 network code, 8 ESN; each tag,
+# length (1 byte), value), 84 and its service ids, maybe 86 01 01, then 00. The answer must come
+# from that same MAN, port 3: 10 08 00000001 <gateway MAN, 4 bytes> 00000000 gives the handheld
+# one host routing record with that gateway as its default. It then sends the gateway an
+# envelope with the content type "RIM_REG".
+
+def registration_reply(gateway_man):
+    return b'\x10\x08' + struct.pack('>III', 1, gateway_man, 0)
+
+
+def registration_text(data):
+    d = bytes(data)
+    if d[:2] == b'\x21\x07':
+        return '(software 2.0)'
+    if d[:4] != b'\x30\x07\x80\x28':
+        return d.hex()
+    out, i = [], 4
+    names = {1: 'os', 2: 'id2', 3: 'man', 4: 'model', 5: 'network', 8: 'esn'}
+    while i + 2 <= len(d) and d[i] < 0x80:
+        t, n = d[i], d[i + 1]
+        v = d[i + 2:i + 2 + n]
+        out.append('%s=%s' % (names.get(t, 'tag%d' % t),
+                              v.rstrip(b'\0').decode('latin-1') if t == 4 else v.hex()))
+        i += 2 + n
+    return '(software 2.5) ' + ' '.join(out) + (' rest ' + d[i:].hex() if i < len(d) else '')
+
+
 # ---- service book ----
 # A service record tells the handheld which service (UID) handles a content type and through
 # which gateway; without one its mail program has no e-mail service at all. It travels as

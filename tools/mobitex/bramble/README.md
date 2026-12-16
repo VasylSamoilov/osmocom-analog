@@ -25,6 +25,9 @@ Settings (environment): `BRAMBLE_LISTEN` (host:port, default 127.0.0.1:4062), `B
 in the envelope, default `G101101`), `BRAMBLE_STORED` (1: mail in stored blocks as the handheld
 sends it; 0: uncoded).
 
+A handheld that has no gateway yet registers first: Bramble answers its registration request
+(to the registration MAN 0x018C0A) with the gateway MAN as its default gateway.
+
 Before its first mail to a handheld (or when a handheld first sends something) Bramble sends it
 a service book: its e-mail service record with the gateway route (`spool/state/<MAN>.json`
 remembers it). The base says hello to Bramble when it starts, so mail can go to a handheld that
@@ -56,4 +59,3 @@ Mail from a handheld lands in `spool/outbox/<MAN>/<time>-<transaction id>.eml`.
 ## Not done
 
 - Encryption (Enterprise Edition), delivery confirmations, gateway error answers.
-- A real network's registration of a handheld.

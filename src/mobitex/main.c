@@ -89,7 +89,8 @@ static uint32_t gateway_ip_man = MOBITEX_GW_IP_MAN_DEFAULT;
 static uint32_t gateway_act_man = MOBITEX_GW_ACT_MAN_DEFAULT;
 static const char *gateway_tun = NULL;
 static const char *gateway_term = NULL;
-static uint32_t gateway_term_man = MOBITEX_GW_TERM_MAN_DEFAULT;
+static uint32_t gateway_term_man[8];
+static int gateway_term_mans = 0;
 
 void print_help(const char *arg0)
 {
@@ -272,7 +273,8 @@ void print_help(const char *arg0)
 	printf("        Pass every MPAK addressed to the terminal gateway MAN to this UDP server and\n");
 	printf("        send its answers (a BlackBerry's mail gateway: tools/mobitex/bramble). Default: off.\n");
 	printf("    --gateway-term-man <MAN>\n");
-	printf("        MAN of the terminal gateway (default 0x%06X, the BlackBerry mail gateway).\n", MOBITEX_GW_TERM_MAN_DEFAULT);
+	printf("        A MAN of the terminal gateway (repeat for more, up to 8; default 0x%06X, the\n", MOBITEX_GW_TERM_MAN_DEFAULT);
+	printf("        BlackBerry mail gateway, and 0x%06X, where a BlackBerry registers).\n", MOBITEX_GW_TERM_REG_MAN_DEFAULT);
 	printf("    --gateway-tun <device>\n");
 	printf("        Route the Palm's IP (TCP, UDP, ICMP; all but the proxy's CTP) through this TUN\n");
 	printf("        device of the host; the Palms are 10.<MAN>. Create it first, e.g.:\n");
@@ -657,7 +659,8 @@ static int handle_options(int short_option, int argi, char **argv)
 		gateway_term = options_strdup(argv[argi]);
 		break;
 	case OPT_GATEWAY_TERM_MAN:
-		gateway_term_man = strtoul(argv[argi], NULL, 0);
+		if (gateway_term_mans < 8)
+			gateway_term_man[gateway_term_mans++] = strtoul(argv[argi], NULL, 0);
 		break;
 	default:
 		return main_mobile_handle_options(short_option, argi, argv);
@@ -860,7 +863,11 @@ int main(int argc, char *argv[])
 		goto fail;
 	if (gateway_tun && mobitex_gw_tun_init(gateway_tun, gateway_ip_man) < 0)
 		goto fail;
-	if (gateway_term && mobitex_gw_term_init(gateway_term, gateway_term_man) < 0)
+	if (gateway_term && !gateway_term_mans) {
+		gateway_term_man[gateway_term_mans++] = MOBITEX_GW_TERM_MAN_DEFAULT;
+		gateway_term_man[gateway_term_mans++] = MOBITEX_GW_TERM_REG_MAN_DEFAULT;
+	}
+	if (gateway_term && mobitex_gw_term_init(gateway_term, gateway_term_man, gateway_term_mans) < 0)
 		goto fail;
 
 	if ((msg_fifo_path || msg_fifo_file) && msg_fifo_open(&msg_fifo, msg_fifo_path, msg_fifo_file) < 0)
