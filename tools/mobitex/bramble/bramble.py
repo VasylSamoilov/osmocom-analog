@@ -7,7 +7,8 @@ handheld's mail comes as DATA MPAKs (format: rimproto.py):
 
   from the handheld: mail -> spool/outbox/<MAN>/<time>-<txid>.eml (X-Bramble-Route: email,
                       phone, fax, pager, voice, iap), confirmed per recipient (0xFB) or refused
-                      (0xFE 0x23 invalid address); a reply or forward that names one of our mails
+                      (0xFE 0x23 invalid address); pager, phone, fax and voice recipients handed
+                      to hook programs (BRAMBLE_HOOKS); iap: to our own handheld's inbox; a reply or forward that names one of our mails
                       gets its original text added (0xFE 0x31 if we no longer have it); read
                       receipts -> spool/outbox/<MAN>/<time>-receipt-<ref>.txt; "More" requests
                       answered from the text kept in spool/state/<MAN>.json
@@ -38,6 +39,20 @@ Settings (environment):
                    rest with "More"
   BRAMBLE_DOMAIN   the handheld's address in its service book: <MAN in decimal>@<domain>
                    (default bramble.local)
+  BRAMBLE_HOOKS    directory of hook programs for the recipients that are not e-mail: <dir>/pager
+                   (TAP:), phone (PHN:), fax (FAX:), voice (IVR:), run if it exists and is executable
+                   (default: none, these recipients stay in the outbox file only)
+  BRAMBLE_HOOK_TIMEOUT  seconds a hook may run (default 60)
+
+Hooks: a hook gets the number (and the name, if the address has one: a fax) as arguments, the text
+on stdin, and BRAMBLE_FROM (the sender's address), BRAMBLE_SUBJECT, BRAMBLE_MAN (the sender's MAN,
+hex) and BRAMBLE_SPOOL in its environment. Exit 0: the recipient is confirmed (0xFB); else the
+message is refused for it (0xFE 0x23, the first line of the hook's stderr as the text). Hooks run
+in the background; the answers go to the handheld when all hooks of a message are done.
+
+"IAP:<n>" (another interactive pager): n is a handheld of ours, its MAN in decimal (6 to 8 digits)
+that Bramble has heard from; the message goes to its inbox as a mail from <sender MAN>@<domain>.
+Unknown or invalid: 0xFE 0x23.
 
 A handheld gets a service book (its e-mail service record, gateway route included) before the
 first mail Bramble sends it or the first datagram it sends; Bramble keeps in
@@ -56,6 +71,7 @@ import sys
 import time
 
 import queue
+import subprocess
 import threading
 
 import ippp
@@ -74,6 +90,9 @@ IPPP_SERVICE = os.environ.get('BRAMBLE_IPPP_SERVICE', 'I101101').encode()
 WEB = os.environ.get('BRAMBLE_WEB', '1') != "0"
 STORED = os.environ.get('BRAMBLE_STORED', '1') != '0'
 DOMAIN = os.environ.get('BRAMBLE_DOMAIN', 'bramble.local')
+HOOKS = os.environ.get('BRAMBLE_HOOKS', '')
+HOOK_TIMEOUT = float(os.environ.get('BRAMBLE_HOOK_TIMEOUT', '60'))
+HOOK_ROUTES = ('pager', 'phone', 'fax', 'voice')
 FIRST = int(os.environ.get('BRAMBLE_FIRST', '2048'))    # bytes of a text sent at first; the rest by "More"
 MORE_MAX = 2048                                         # most bytes one "More" answer carries
 SENT_KEEP = 100                                         # messages per handheld kept for "More" and replies
@@ -114,6 +133,7 @@ class Bramble:
         self.base = None
         self.hh = {}
         self.done = queue.Queue()   # (handheld, connection, answer) from the web fetches
+        self.hooked = queue.Queue() # (handheld, ref, delivered, failed) from the hooks
         for d in ('inbox', 'outbox', 'delivered', 'state'):
             os.makedirs(os.path.join(SPOOL, d), exist_ok=True)
 
@@ -150,6 +170,9 @@ class Bramble:
             log('MAN %06X: MPAK class/type 0x%02X, not DATA, ignored' % (man, ct))
             return
         h = self.handheld(man)
+        if not h.state.get('heard'):
+            h.state['heard'] = int(time.time())     # a handheld of ours (IAP: can reach it)
+            h.save()
         if dest != REG_MAN:
             self.ensure_service_book(h)
         try:
@@ -250,6 +273,7 @@ class Bramble:
             log('MAN %06X: receipt (%s) for our message %s -> %s' % (h.man, status, oref, fn))
             return
         text = rp.mail_text(m).replace('From: pin:%d' % h.man, 'From: %d@%s' % (h.man, DOMAIN))
+        body = rp.mail_body(m).decode('latin-1')
         oref = rp.mail_int(m, 0xF2)
         if oref is not None:
             orig = h.state.get('sent', {}).get(str(oref))
@@ -257,29 +281,143 @@ class Bramble:
                 log('MAN %06X: reply/forward to our message %d, which we no longer have: error 0x31' % (h.man, oref))
                 self.send_cmime(h, rp.error_build(ref, 0x31), 'error 0x31 (original not found)')
                 return
-            text += '\n\n-----Original Message-----\nFrom: %s\nSubject: %s\n\n%s' % (
+            quote = '\n\n-----Original Message-----\nFrom: %s\nSubject: %s\n\n%s' % (
                 orig['from'], orig['subject'], orig['text'])
+            text += quote
+            body += quote
+        subject = b''.join(rp.mail_fields(m, 8)[:1]).rstrip(b'\0').decode('latin-1')
         recipients, bad = [], []
         for t in (4, 5, 6):
             for v in rp.mail_fields(m, t):
                 raw = v.decode('latin-1').partition('\0')[0].strip()
                 kind, addr, name = rp.address_kind(v.decode('latin-1'))
+                local, _, domain = addr.partition('@')
+                if kind == 'email' and domain.lower() == DOMAIN.lower() and self.iap_man(local) is not None:
+                    kind, addr = 'iap', local      # <MAN>@our domain: one of our handhelds (a reply)
                 if kind == 'email' and '@' not in addr:
                     bad.append(addr)
+                elif kind == 'iap' and self.iap_man(addr) is None:
+                    bad.append(raw)
                 else:
-                    recipients.append((kind, raw))
+                    recipients.append((kind, raw, addr, name))
         if bad:
             log('MAN %06X: invalid address %s: error 0x23' % (h.man, bad))
             self.send_cmime(h, rp.error_build(ref, 0x23, 'invalid address: %s' % ', '.join(bad)),
                             'error 0x23 (invalid address)')
             return
-        routes = sorted({k for k, a in recipients})
+        routes = sorted({r[0] for r in recipients})
         text = 'X-Bramble-Route: %s\n' % ' '.join(routes) + text
         fn = self.save_outbox(h, '%08X.eml' % txid, text)
         log('MAN %06X: mail from the handheld (%s) -> %s\n%s' % (h.man, ' '.join(routes), fn, text))
-        if ref:
-            self.send_cmime(h, rp.confirm_build(ref, [a for k, a in recipients]),
-                            'delivery confirmation for %d' % ref)
+        sender = '%d@%s' % (h.man, DOMAIN)
+        done, hooked = [], []
+        for kind, raw, addr, name in recipients:
+            if kind == 'iap':
+                self.deliver_iap(h, self.iap_man(addr), txid, sender, subject, body)
+                done.append(raw)
+            elif kind in HOOK_ROUTES and self.hook(kind):
+                hooked.append((kind, raw, addr, name))
+            else:
+                done.append(raw)
+        if not hooked:
+            if ref:
+                self.send_cmime(h, rp.confirm_build(ref, done), 'delivery confirmation for %d' % ref)
+            return
+
+        def work():
+            failed = []
+            for kind, raw, addr, name in hooked:
+                try:
+                    err = self.run_hook(h, kind, addr, name, sender, subject, body)
+                except Exception as e:      # any failure becomes an answer, never a lost one
+                    log('MAN %06X: %s hook for %s failed: %s' % (h.man, kind, addr, e))
+                    err = '%s %s not sent' % (kind, addr)
+                if err is None:
+                    done.append(raw)
+                else:
+                    failed.append((raw, err))
+            self.hooked.put((h, ref, done, failed))
+        threading.Thread(target=work, daemon=True).start()
+
+    # ---- recipients that are not e-mail ----
+
+    def hook(self, route):
+        """The hook program of a route, if there is one."""
+        if not HOOKS:
+            return None
+        path = os.path.join(HOOKS, route)
+        return path if os.path.isfile(path) and os.access(path, os.X_OK) else None
+
+    def run_hook(self, h, route, number, name, sender, subject, text):
+        """Run a route's hook for one recipient (in a worker thread): None when it went out,
+        else the error text."""
+        args = [self.hook(route), number] + ([name] if name else [])
+        env = dict(os.environ, BRAMBLE_FROM=sender, BRAMBLE_SUBJECT=subject, BRAMBLE_MAN='%06X' % h.man,
+                   BRAMBLE_SPOOL=SPOOL)
+        try:
+            p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 env=env, start_new_session=True)
+        except OSError as e:
+            log('MAN %06X: %s hook for %s not run: %s' % (h.man, route, number, e))
+            return '%s not sent' % route
+        try:
+            out, err = p.communicate(text.encode('utf-8', 'replace'), timeout=HOOK_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(p.pid, 9)     # the hook and what it started
+            except OSError:
+                pass
+            p.communicate()
+            log('MAN %06X: %s hook for %s: no answer in %g s' % (h.man, route, number, HOOK_TIMEOUT))
+            return '%s %s: timeout' % (route, number)
+        first = (err.decode('utf-8', 'replace').strip().splitlines() or [''])[0]
+        log('MAN %06X: %s hook for %s: exit %d%s' % (h.man, route, number, p.returncode, first and ': ' + first))
+        if p.returncode == 0:
+            return None
+        return first or '%s %s not sent' % (route, number)
+
+    def hook_answers(self):
+        while True:
+            try:
+                h, ref, done, failed = self.hooked.get_nowait()
+            except queue.Empty:
+                return
+            if not ref:
+                continue
+            if done:
+                self.send_cmime(h, rp.confirm_build(ref, done), 'delivery confirmation for %d' % ref)
+            if failed:
+                log('MAN %06X: not sent to %s: error 0x23' % (h.man, [a for a, e in failed]))
+                self.send_cmime(h, rp.error_build(ref, 0x23, '; '.join(e for a, e in failed)[:200]),
+                                'error 0x23 (%s)' % ', '.join(a for a, e in failed))
+
+    def iap_man(self, number):
+        """The MAN of "IAP:<n>": n in decimal, 6 to 8 digits, a handheld we have heard from."""
+        if not (number.isdigit() and 6 <= len(number) <= 8):
+            return None
+        man = int(number)
+        if man > 0xFFFFFF or man in (MAN, REG_MAN):
+            return None
+        if man in self.hh:
+            st = self.hh[man].state
+        else:
+            try:
+                with open(os.path.join(SPOOL, 'state', '%06X.json' % man)) as f:
+                    st = json.load(f)
+            except (OSError, ValueError):
+                return None
+        return man if any(st.get(k) for k in ('heard', 'registered', 'service_books', 'service_book')) else None
+
+    def deliver_iap(self, h, man, txid, sender, subject, text):
+        """A message to another handheld of ours: a mail in its inbox."""
+        d = os.path.join(SPOOL, 'inbox', '%06X' % man)
+        os.makedirs(d, exist_ok=True)
+        clean = lambda x: ' '.join(x.split())
+        fn = os.path.join(d, '%s-iap-%06X-%08X.txt' % (time.strftime('%Y%m%d-%H%M%S'), h.man, txid))
+        with open(fn + '.tmp', 'w', encoding='latin-1', errors='replace') as f:
+            f.write('From: %s\nTo: %d@%s\nSubject: %s\n\n%s' % (sender, man, DOMAIN, clean(subject), text))
+        os.replace(fn + '.tmp', fn)
+        log('MAN %06X: message to handheld %d (MAN %06X) -> %s' % (h.man, man, man, fn))
 
     def more(self, h, m):
         """The handheld asks for more of a long text (command 4)."""
@@ -519,6 +657,7 @@ class Bramble:
                 else:
                     log('datagram 0x%02X from the base ignored' % kind)
             self.browser_answers()
+            self.hook_answers()
             if self.base and time.time() - last >= 2:
                 last = time.time()
                 self.scan_inbox()

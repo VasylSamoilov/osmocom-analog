@@ -130,7 +130,11 @@ mail has `Disposition-Notification-To`; notices come from inbox files with
 `X-Bramble-Notice: system|network|registration`. From the handheld it takes e-mail, phone, fax,
 pager, voice and pager-network recipients (`X-Bramble-Route` in the outbox file), confirms them
 (0xFB) or refuses invalid addresses (0xFE 0x23), adds the original text to replies and forwards
-(0xFE 0x31 when it no longer has it), and stores read receipts.
+(0xFE 0x31 when it no longer has it), and stores read receipts. Pager, phone, fax and voice
+recipients go to hook programs (`BRAMBLE_HOOKS`, one a route; the example pager hook sends a
+POCSAG page): a hook's exit 0 is confirmed (0xFB), a failure refused (0xFE 0x23 with its error
+line); one message can get both, for its different recipients. `IAP:<n>` is taken as another
+handheld of ours (n its MAN in decimal) and gets the message as a mail in its inbox.
 
 ### Address lookup (ALP)
 
