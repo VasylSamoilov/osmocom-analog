@@ -51,7 +51,7 @@ int mobitex_create(const char *kanal, double rx_frequency, double tx_frequency,
                    int scrambling, int ramnet,
                    uint16_t bitsync, int frsync_index,
                    int base_id, int area_id, uint32_t base_man,
-                   double svp_interval, int svp_type, int fbi,
+                   double svp_interval, int fbi,
                    uint8_t txpow, uint8_t rssi_proc, uint8_t rssi_period,
                    uint8_t scan_time, uint8_t bad_base, uint8_t good_base,
                    uint8_t better_base, uint16_t upfreq, uint16_t dofreq,
@@ -103,7 +103,6 @@ int mobitex_create(const char *kanal, double rx_frequency, double tx_frequency,
 	mobitex->tx_area_id = area_id;
 	mobitex->tx_base_man = base_man;
 	mobitex->tx_svp_interval = svp_interval;
-	mobitex->tx_svp_type = svp_type;
 	mobitex->tx_fbi = fbi;
 	mobitex->tx_svp_auto = (tx ? 1 : 0);
 	mobitex->tx_svp_seq = 0;
@@ -1415,19 +1414,13 @@ static int mobitex_svp6_traffic_list(const mobitex_t *mobitex, uint8_t *block, u
 	return blocks;
 }
 
-/* Send a sweep of the type tx_svp_type; type 0 is a frame of the header only. */
-static void mobitex_tx_svp(mobitex_t *mobitex)
+/* Send a sweep of this type. */
+static void mobitex_tx_svp(mobitex_t *mobitex, enum mobitex_sweep_type type)
 {
 	uint8_t stream[MOBITEX_SVP_MAX_BLOCKS * MOBITEX_DATA_BYTES] = { 0 };
 	uint8_t *list = stream + MOBITEX_DATA_BYTES;
-	int type = mobitex->tx_svp_type, list_blocks = 0, bits;
+	int list_blocks = 0, bits;
 
-	if (!type) {
-		bits = mobitex_tx_send(mobitex, MOBITEX_CFLAGS_HEADER_ONLY, NULL, 0);
-		LOGP_CHAN(DDSP, LOGL_INFO, "TX SVP: type=%d, %d bits, %d samples.\n", type, bits,
-			  mobitex->fsk_tx_buffer_length);
-		return;
-	}
 	stream[MOBITEX_SVP_TYPE] = (uint8_t)type;
 	switch (type) {
 	case MOBITEX_SVP1:
@@ -1447,8 +1440,6 @@ static void mobitex_tx_svp(mobitex_t *mobitex)
 	case MOBITEX_SVP6:
 		mobitex_svp6_params(mobitex, stream);
 		list_blocks = mobitex_svp6_traffic_list(mobitex, stream, list);
-		break;
-	default:
 		break;
 	}
 	mobitex_tx_broadcast_lc(stream, MOBITEX_FT_SVP, 1 + list_blocks);
@@ -1612,8 +1603,7 @@ static void mobitex_tx_svp6(mobitex_t *mobitex, double now)
 	mobitex->tx_svp6_n = link_svp6_list(mobitex, mobitex->tx_svp6_list, MOBITEX_SVP6_LIST_MANS,
 					    &mobitex->tx_svp6_g7);
 	mobitex->tx_svp6_num = mobitex->sweep_count & MOBITEX_SVP6_NUM_MASK;
-	mobitex->tx_svp_type = MOBITEX_SVP6;
-	mobitex_tx_svp(mobitex);
+	mobitex_tx_svp(mobitex, MOBITEX_SVP6);
 	if (mobitex->tx_svp6_n) {
 		LOGP_CHAN(DDSP, LOGL_INFO, "SVP6 lists %d mobile(s) with traffic waiting, first MAN=%06X%s.\n",
 			  mobitex->tx_svp6_n, mobitex->tx_svp6_list[0], mobitex->tx_svp6_g7 ? " (G7)" : "");
@@ -1653,16 +1643,14 @@ static int mobitex_tx_sweep(mobitex_t *mobitex)
 		mobitex->sweep_svp5 = 0;
 		mobitex->tx_svp5_man = link_svp5_target(mobitex);
 		if (mobitex->tx_svp5_man) {
-			mobitex->tx_svp_type = MOBITEX_SVP5;
-			mobitex_tx_svp(mobitex);
+			mobitex_tx_svp(mobitex, MOBITEX_SVP5);
 			link_svp5_sent(mobitex, mobitex->tx_svp5_man, mobitex_frame_seconds(mobitex, MOBITEX_SVP5_BLOCKS));
 			return 1;
 		}
 	}
 	if (mobitex->sweep_svp3) {
 		mobitex->sweep_svp3 = 0;
-		mobitex->tx_svp_type = MOBITEX_SVP3;
-		mobitex_tx_svp(mobitex);
+		mobitex_tx_svp(mobitex, MOBITEX_SVP3);
 		return 1;
 	}
 	if (now < mobitex->sweep_next)
@@ -1727,11 +1715,13 @@ static int mobitex_tx_free_cycle(mobitex_t *mobitex, double elapsed)
  * before the sweep's burst; an FRI follows. */
 static void mobitex_tx_svp1_due(mobitex_t *mobitex)
 {
+	enum mobitex_sweep_type type = MOBITEX_SVP1;
+
 	if (mobitex->link_now < mobitex->sweep_svp1_next || !link_fits(mobitex, mobitex_frame_seconds(mobitex, 1)))
 		return;
-	mobitex->tx_svp_type = (mobitex_svp2_orders && ++mobitex->tx_svp_seq % MOBITEX_SVP2_EVERY == 0)
-			       ? MOBITEX_SVP2 : MOBITEX_SVP1;
-	mobitex_tx_svp(mobitex);
+	if (mobitex_svp2_orders && ++mobitex->tx_svp_seq % MOBITEX_SVP2_EVERY == 0)
+		type = MOBITEX_SVP2;
+	mobitex_tx_svp(mobitex, type);
 	mobitex->sweep_svp1_next = mobitex->link_now + mobitex->tx_svp_interval;
 	mobitex->tx_fri_pending = 1;
 }

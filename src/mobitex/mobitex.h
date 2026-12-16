@@ -611,7 +611,6 @@ typedef struct mobitex {
 	uint8_t             tx_base_id;         /* 6-bit Base ID for TX frame headers */
 	uint8_t             tx_area_id;         /* 6-bit Area ID for TX frame headers */
 	uint32_t            tx_base_man;        /* the network's MAN: sender of DTESERV and text MPAKs (a mobile takes DTESERV only from MAN 1) */
-	uint8_t             tx_svp_type;        /* the type of the next sweep sent */
 	uint8_t             tx_fbi;             /* FBI for TX SVP frames */
 	double              tx_svp_interval;    /* SVP interval in seconds (default 1.0) */
 	int                 tx_svp_auto;        /* Auto-transmit SVP when idle */
@@ -732,7 +731,7 @@ int  mobitex_create(const char *kanal, double rx_frequency, double tx_frequency,
                     int scrambling, int ramnet,
                     uint16_t bitsync, int frsync_index,
                     int base_id, int area_id, uint32_t base_man,
-                    double svp_interval, int svp_type, int fbi,
+                    double svp_interval, int fbi,
                     uint8_t txpow, uint8_t rssi_proc, uint8_t rssi_period,
                     uint8_t scan_time, uint8_t bad_base, uint8_t good_base,
                     uint8_t better_base, uint16_t upfreq, uint16_t dofreq,

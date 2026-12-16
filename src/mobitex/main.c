@@ -41,7 +41,6 @@ static int base_id = 0;
 static int area_id = 0;
 static uint32_t base_man = 1;
 static double svp_interval = 0.5;
-static int svp_type = 1;
 
 /* SVP1/SVP3 parameters (roaming + link, base station broadcasts to mobiles) */
 static int txpow = 0;
@@ -144,10 +143,6 @@ void print_help(const char *arg0)
 	printf("        DTESERV only from MAN 1 (default %06X).\n", base_man);
 	printf("    --svp-interval <seconds>\n");
 	printf("        Seconds between SVP frames when idle (default %.1f).\n", svp_interval);
-	printf("    --svp-type <type>\n");
-	printf("        Initial sweep type 0-6 (default %d). Then the rotation SVP1, SVP6, SVP3,\n", svp_type);
-	printf("        SVP2 (SVP1 without --upfreq/--dofreq), and an SVP5 before an SVP6 when a\n");
-	printf("        mobile is polled.\n");
 	printf("    --txpow <dB>\n");
 	printf("        TX power reduction for mobiles, 0-255 dB (default %d).\n", txpow);
 	printf("    --rssi-proc <0|1>\n");
@@ -301,7 +296,6 @@ void print_help(const char *arg0)
 #define OPT_AREA_ID     264
 #define OPT_BASE_MAN    270
 #define OPT_SVP_INT     265
-#define OPT_SVP_TYPE    266
 #define OPT_FBI         267
 #define OPT_RX_CHANNEL  268
 #define OPT_TX_CHANNEL  269
@@ -374,7 +368,6 @@ static void add_options(void)
 	option_add(OPT_AREA_ID, "area-id", 1);
 	option_add(OPT_BASE_MAN, "base-man", 1);
 	option_add(OPT_SVP_INT, "svp-interval", 1);
-	option_add(OPT_SVP_TYPE, "svp-type", 1);
 	option_add(OPT_FBI, "fbi", 1);
 	option_add(OPT_RX_CHANNEL, "rx-channel", 1);
 	option_add(OPT_TX_CHANNEL, "tx-channel", 1);
@@ -486,9 +479,6 @@ static int handle_options(int short_option, int argi, char **argv)
 		break;
 	case OPT_SVP_INT:
 		svp_interval = atof(argv[argi]);
-		break;
-	case OPT_SVP_TYPE:
-		svp_type = atoi(argv[argi]);
 		break;
 	case OPT_FBI:
 		fbi = atoi(argv[argi]);
@@ -812,7 +802,7 @@ int main(int argc, char *argv[])
 		                    scrambling, ramnet,
 		                    bitsync, frsync_index,
 		                    base_id, area_id, base_man,
-		                    svp_interval, svp_type, fbi,
+		                    svp_interval, fbi,
 		                    txpow, rssi_proc, rssi_period,
 		                    scan_time, bad_base, good_base,
 		                    better_base, upfreq_ch, dofreq_ch,
