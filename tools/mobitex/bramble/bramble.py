@@ -115,6 +115,7 @@ class Handheld:
         self.retry = {}         # inbox file -> time it may be sent again
         self.outq = []          # datagrams waiting: [envelope, what, path, tries, not before]
         self.inflight = {}      # datagram id -> [envelope, what, path, tries, time sent]
+        self.hold = 0           # after a return: send nothing new before this time
         self.sb_sent = {}       # service book UID -> time sent, until acknowledged
         self.web = {}           # browser connection id -> ippp.Connection
         self.txid = int(time.time()) & 0x7FFFFFFF
@@ -456,6 +457,8 @@ class Bramble:
             item[4] = time.time() + 5 * 2 ** item[3]
             h.outq.insert(0, item)
             log('MAN %06X: %s came back, again in %d s' % (man, item[1], 5 * 2 ** item[3]))
+        # the handheld is out of reach: hold the rest instead of sending it into the void
+        h.hold = max(h.hold, time.time() + 5 * 2 ** (item[3] if item else 1))
         self.pump(h)
         if f and f.startswith('sb:'):
             h.sb_sent.pop(f[3:], None)      # sent again with the next mail or contact
@@ -481,6 +484,8 @@ class Bramble:
 
     def pump(self, h):
         now = time.time()
+        if now < h.hold:
+            return
         while len(h.inflight) < WINDOW:
             item = next((x for x in h.outq if x[4] <= now), None)
             if item is None:

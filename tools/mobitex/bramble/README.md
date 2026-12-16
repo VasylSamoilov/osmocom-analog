@@ -102,7 +102,8 @@ Mail from a handheld lands in `spool/outbox/<MAN>/<time>-<transaction id>.eml`.
 At most four datagrams are in flight to a handheld; the rest wait for its acknowledgements. A
 datagram the network returns goes again with the same envelope (transaction id) after 10, 20,
 40 ... s (mail from the inbox after a minute, a service book with the next contact); one never
-acknowledged counts as lost after three minutes.
+acknowledged counts as lost after three minutes. After a return nothing new goes to that handheld
+until the resend time, so the rest of a long answer is not sent while it is out of reach.
 
 ## Not done
 
