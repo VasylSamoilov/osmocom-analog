@@ -11,9 +11,11 @@
  *
  * The rules set only where a subcarrier may sit and how much it may modulate the carrier; the
  * audio on it is industry practice:
- *   47 CFR 73.319: any modulation; sidebands within 20 .. 99 kHz (mono programme) or 53 .. 99 kHz
- *     (stereo); all subcarriers together at most 30 % (mono) / 20 % (stereo) of 75 kHz, those above
- *     75 kHz at most 10 %. 73.1570(b)(2): the total may rise 0.5 % per 1 % of injection, to 110 %.
+ *   47 CFR 73.319: any modulation; the frequency range 20 .. 99 kHz (mono programme) or 53 .. 99 kHz
+ *     (stereo), checked on the instantaneous frequency, subcarrier +- deviation, as BS.450 words it
+ *     (a real 67k measured: down to the noise floor within -4.4 / +4.9 kHz, WITF, 2026-12-17); all
+ *     subcarriers together at most 30 % (mono) / 20 % (stereo) of 75 kHz, those above 75 kHz at
+ *     most 10 %. 73.1570(b)(2): the total may rise 0.5 % per 1 % of injection, to 110 %.
  *   ITU-R BS.450-4 2.2.3: a supplementary programme's instantaneous frequency within 53 .. 76 kHz,
  *     all supplementary signals at most 10 % of the baseband, the total never above 75 kHz.
  *   Practice (McMartin SCA application note): 67 kHz, +-6 kHz deviation, 9.5 .. 10 % injection,
@@ -52,7 +54,7 @@ typedef struct sca_cfg {
 	int		mode;			/* enum sca_mode */
 	double		freq;			/* subcarrier (Hz) */
 	double		deviation;		/* the rated deviation (Hz): 0 dBFS */
-	double		injection;		/* % of 75 kHz */
+	double		injection;		/* % of the main deviation (osmoradio -D, 75 kHz by default) */
 	double		audio_bw;		/* audio low-pass (Hz) */
 	double		emph_us;		/* pre- / de-emphasis time constant (0: flat) */
 	char		tx_dev[SCA_NAME_MAX];	/* TX source: a sound card ("" none) */
@@ -65,7 +67,8 @@ typedef struct sca_cfg {
 
 extern const setting_t sca_settings[];
 
-/* the defaults; freq 92 kHz and up (above 75 kHz): +-5 kHz, so the sidebands end before 99 kHz */
+/* the defaults; freq 92 kHz and up (above 75 kHz): +-5 kHz, so frequency +- deviation stays within
+ * 99 kHz (87 .. 97 kHz) */
 void sca_cfg_defaults(sca_cfg_t *c, double freq);
 /* RDS at 57 kHz beside a subcarrier below 75 kHz: at +-6 kHz RDS's upper half is in its channel
  * (a full-deviation tone 17 dB SINAD measured, +-4 kHz 47 dB, sca.c). sca_rds_too_close: the
@@ -77,7 +80,7 @@ int sca_cfg_check(const sca_cfg_t *c, const char **bad);
 /* "67k", "92k" or Hz: 0 and *hz, or -EINVAL */
 int sca_parse_freq(const char *text, double *hz);
 /* the band of the significant sidebands (the shaping filter's flat part, Hz; beyond it 80 dB down
- * by deviation + 4 kHz) and the instantaneous frequency's (overlaps are checked on this one: RDS
+ * by deviation + 5 kHz) and the instantaneous frequency's (overlaps are checked on this one: RDS
  * at 57 kHz lives beside 67 kHz) */
 void sca_tx_band(const sca_cfg_t *c, double *lo, double *hi);
 void sca_inst_band(const sca_cfg_t *c, double *lo, double *hi);
@@ -106,7 +109,10 @@ typedef struct sca_lim {
 	unsigned long	limited;		/* samples with the gain below 1 */
 } sca_lim_t;
 
-/* first order emphasis: pre (1 + s tau) / (1 + s tau2), de 1 / (1 + s tau) */
+/* first order emphasis: pre (1 + s tau) / (1 + s tau2), de 1 / (1 + s tau). The curve is
+ * BS.450-4 1.2's (1 + s tau); a digital (1 + s tau) needs a pole, put at 20 kHz (at most 0.4 x
+ * the audio rate), above the audio band: TX -> RX response 100 .. 4500 Hz within -0.24 dB of
+ * 1 kHz at 75 and 150 us (test_sca) */
 typedef struct sca_emph {
 	int		on;
 	double		b0, b1, a1;
@@ -154,8 +160,8 @@ typedef struct sca_rx_status {
 	/* plain readings over the last second, not calibrated measurements: the discriminator before
 	 * de-emphasis and the audio low-pass (Hz, scaled by the dev setting, so only right when it
 	 * matches the station; the mean includes the audio's own DC), and the level in the channel
-	 * filter (% of 75 kHz when the multiplex is in units of 75 kHz: the subcarrier plus any noise
-	 * and other energy in the channel) */
+	 * filter (% of the main deviation, as the injection: the subcarrier plus any noise and other
+	 * energy in the channel) */
 	double		disc_mean_hz;
 	double		disc_rms_hz, disc_peak_hz;
 	double		chan_level;

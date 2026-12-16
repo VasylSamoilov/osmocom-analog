@@ -57,7 +57,7 @@ const setting_t sca_settings[] = {
 	{ "dev", SETTING_DOUBLE, offsetof(sca_cfg_t, deviation), 6000.0, 1000.0, 15000.0, NULL, NULL,
 	  SETTING_REFUSE, SETTING_REINIT, " Hz", "rated deviation of the subcarrier: 0 dBFS (practice +-6 kHz at 67k, +-4 kHz for less crosstalk; 92k: +-5 kHz)", NULL },
 	{ "inj", SETTING_DOUBLE, offsetof(sca_cfg_t, injection), 10.0, 0.5, 30.0, NULL, NULL,
-	  SETTING_REFUSE, SETTING_LIVE, " %", "injection: the subcarrier's modulation of the carrier, % of 75 kHz (practice 10)", NULL },
+	  SETTING_REFUSE, SETTING_LIVE, " %", "injection: the subcarrier's modulation of the carrier, % of the main deviation (75 kHz by default; practice 10)", NULL },
 	{ "bw", SETTING_DOUBLE, offsetof(sca_cfg_t, audio_bw), 5000.0, 1000.0, 10000.0, NULL, NULL,
 	  SETTING_REFUSE, SETTING_REINIT, " Hz", "audio bandwidth (practice 5 kHz)", NULL },
 	{ "emph", SETTING_DOUBLE, offsetof(sca_cfg_t, emph_us), 0.0, 0.0, 300.0, NULL, NULL,

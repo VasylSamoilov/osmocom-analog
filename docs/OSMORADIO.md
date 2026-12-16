@@ -307,7 +307,7 @@ main ones:
 | Setting | Default | |
 |---|---|---|
 | `dev` | 67k ±6 kHz (±4 kHz beside RDS), 92k ±5 kHz | rated deviation = 0 dBFS |
-| `inj` | 10 % | injection, % of 75 kHz (live) |
+| `inj` | 10 % | injection, % of the main deviation (`-D`, 75 kHz by default) (live) |
 | `bw` | 5000 Hz | audio bandwidth |
 | `emph` | 0 (flat) | pre- / de-emphasis in µs. There is no standard: real stations measured flat to about 150 µs |
 | `tx-dev`, `tx-ch` | none, mono | TX audio from a sound card: its left, right, or both mixed |
@@ -341,7 +341,7 @@ main ones:
     `disc_mean`, `disc_rms`, `disc_peak` (the discriminator in Hz, before
     de-emphasis and the audio low-pass, scaled by `dev`: right only when `dev`
     matches the station; the mean includes the audio's own DC) and `chan_level`
-    (the level in the channel filter, % of 75 kHz: the subcarrier plus any noise
+    (the level in the channel filter, % of the main deviation: the subcarrier plus any noise
     in the channel). These are plain readings, not calibrated measurements of
     the station's deviation or injection. There is no squelch (neither 73.319 nor BS.450 defines one): the
     receiver always plays.

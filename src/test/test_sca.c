@@ -1,7 +1,7 @@
 /* libsca: the round trip TX -> multiplex -> RX on synthetic signals: level, response, distortion,
- * injection, crosstalk both ways (47 CFR 73.319 before 1983: 60 dB into the main channel;
- * McMartin: ~55 dB from it), the occupied band, two subcarriers, the scaler, no squelch, the
- * rules (73.319, ITU-R BS.450-4).
+ * injection, crosstalk both ways (quality targets, no rule today: 60 dB into the main channel as
+ * 47 CFR 73.319 asked before 1983; McMartin: ~55 dB from it), the occupied band, two subcarriers,
+ * the scaler, no squelch, the rules (73.319, ITU-R BS.450-4).
  *
  * (C) 2026 by Vasyl Samoilov <vasyl.samoilov@gmail.com>
  * All Rights Reserved
