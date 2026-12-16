@@ -14,17 +14,17 @@ void     mobitex_crc_reset(uint16_t *sr, uint16_t *cr);
 void     mobitex_crc_bit(uint16_t *sr, uint16_t *cr, int bit);
 
 /* ---- Interleaving ---- */
-void     mobitex_interleave(const uint16_t codewords[20], uint8_t bits[240]);
-void     mobitex_deinterleave(const uint8_t bits[240], uint16_t codewords[20]);
+void     mobitex_interleave(const uint16_t codewords[MOBITEX_CODEWORDS], uint8_t bits[MOBITEX_BLOCK_BITS]);
+void     mobitex_deinterleave(const uint8_t bits[MOBITEX_BLOCK_BITS], uint16_t codewords[MOBITEX_CODEWORDS]);
 
 /* ---- Data Block Processing ---- */
-int      mobitex_encode_block(mobitex_t *mobitex, const uint8_t data[18],
-                              uint8_t bits_out[240]);
+int      mobitex_encode_block(mobitex_t *mobitex, const uint8_t data[MOBITEX_DATA_BYTES],
+                              uint8_t bits_out[MOBITEX_BLOCK_BITS]);
 uint16_t mobitex_crc_bytes(const uint8_t *data, int n);
-int      mobitex_decode_short_block(mobitex_t *mobitex, const uint8_t bits_in[72],
-                                    uint8_t data_out[4], int *fec_errors);
-int      mobitex_decode_block(mobitex_t *mobitex, const uint8_t bits_in[240],
-                              uint8_t data_out[18], int *fec_errors);
+int      mobitex_decode_short_block(mobitex_t *mobitex, const uint8_t bits_in[MOBITEX_SHORT_BITS],
+                                    uint8_t data_out[MOBITEX_SHORT_DATA_BYTES], int *fec_errors);
+int      mobitex_decode_block(mobitex_t *mobitex, const uint8_t bits_in[MOBITEX_BLOCK_BITS],
+                              uint8_t data_out[MOBITEX_DATA_BYTES], int *fec_errors);
 
 /* ---- Frame Header ---- */
 void     mobitex_encode_header(const mobitex_frame_header_t *hdr,

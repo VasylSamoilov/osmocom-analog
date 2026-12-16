@@ -162,115 +162,111 @@ uint16_t mobitex_crc_bytes(const uint8_t *data, int n)
 
 /* ---- Interleaving ---- */
 
-/*
- * Interleave 20 twelve-bit FEC codewords into a 240-bit block.
- * Column-wise mapping: bit j of codeword i → position (j × 20) + i.
- * Bit 11 is the MSB of each codeword, bit 0 is the LSB.
- */
-void mobitex_interleave(const uint16_t codewords[20], uint8_t bits[240])
+/* The codewords go out column by column: bit j (from the most significant) of
+ * codeword i at position j * count + i. A data block has 20 columns, a short
+ * block 6. */
+static void interleave(const uint16_t *codewords, int count, uint8_t *bits)
 {
 	int i, j;
 
-	for (i = 0; i < 20; i++) {
-		for (j = 0; j < 12; j++) {
-			bits[j * 20 + i] = (codewords[i] >> (11 - j)) & 1;
-		}
+	for (i = 0; i < count; i++) {
+		for (j = 0; j < MOBITEX_FEC_BITS; j++)
+			bits[j * count + i] = (codewords[i] >> (MOBITEX_FEC_BITS - 1 - j)) & 1;
 	}
 }
 
-/*
- * De-interleave a 240-bit block back into 20 twelve-bit FEC codewords.
- * Inverse of mobitex_interleave: position (j × 20) + i → bit j of codeword i.
- * Matches the PDW barfrog() de-interleaving logic.
- */
-void mobitex_deinterleave(const uint8_t bits[240], uint16_t codewords[20])
+static void deinterleave(const uint8_t *bits, int count, uint16_t *codewords)
 {
 	int i, j;
 
-	for (i = 0; i < 20; i++) {
-		uint16_t cw = 0;
-		for (j = 0; j < 12; j++) {
-			cw = (cw << 1) | (bits[j * 20 + i] & 1);
-		}
-		codewords[i] = cw;
+	for (i = 0; i < count; i++) {
+		uint16_t codeword = 0;
+
+		for (j = 0; j < MOBITEX_FEC_BITS; j++)
+			codeword = (codeword << 1) | (bits[j * count + i] & 1);
+		codewords[i] = codeword;
 	}
+}
+
+void mobitex_interleave(const uint16_t codewords[MOBITEX_CODEWORDS], uint8_t bits[MOBITEX_BLOCK_BITS])
+{
+	interleave(codewords, MOBITEX_CODEWORDS, bits);
+}
+
+void mobitex_deinterleave(const uint8_t bits[MOBITEX_BLOCK_BITS], uint16_t codewords[MOBITEX_CODEWORDS])
+{
+	deinterleave(bits, MOBITEX_CODEWORDS, codewords);
 }
 
 /* ---- Data Block Processing ---- */
 
-int mobitex_encode_block(mobitex_t *mobitex, const uint8_t data[18],
-                         uint8_t bits_out[240])
+/* An uncorrectable codeword counts as this many bit errors */
+#define FEC_UNCORRECTABLE_WEIGHT	2
+
+/* XOR n bits with the scrambler; it runs on across the blocks of a frame */
+static void scramble(uint16_t *sr, int scrambling, uint8_t *bits, int n)
 {
-	uint16_t codewords[20];
-	uint16_t crc;
 	int i;
 
-	/* Step 1: FEC-encode each of 18 data bytes */
-	for (i = 0; i < 18; i++)
+	for (i = 0; i < n; i++)
+		bits[i] ^= mobitex_scrambler_bit(sr, scrambling);
+}
+
+/* Corrects each codeword; returns the number of bit errors found */
+static int fec_decode_all(uint16_t *codewords, int count)
+{
+	int errors = 0, i, rc;
+
+	for (i = 0; i < count; i++) {
+		int codeword = codewords[i];
+
+		rc = mobitex_fec_decode(&codeword);
+		errors += rc < 0 ? FEC_UNCORRECTABLE_WEIGHT : rc;
+		codewords[i] = codeword;
+	}
+	return errors;
+}
+
+/* A CRC sent as two codewords, the high byte first */
+static uint16_t crc_from_codewords(const uint16_t codewords[MOBITEX_CRC_BYTES])
+{
+	return (uint16_t)(fec_data(codewords[0]) << CHAR_BIT | fec_data(codewords[1]));
+}
+
+/* The scrambler must be reset before the first block of a frame */
+int mobitex_encode_block(mobitex_t *mobitex, const uint8_t data[MOBITEX_DATA_BYTES],
+                         uint8_t bits_out[MOBITEX_BLOCK_BITS])
+{
+	uint16_t codewords[MOBITEX_CODEWORDS];
+	uint16_t crc = block_crc(data);
+	int i;
+
+	for (i = 0; i < MOBITEX_DATA_BYTES; i++)
 		codewords[i] = mobitex_fec_encode(data[i]);
-
-	/* Step 2: Compute CRC-16 over 144 data bits (LSB first per byte) */
-	crc = block_crc(data);
-
-	/* Step 3: Split CRC into high and low bytes, FEC-encode each */
-	codewords[18] = mobitex_fec_encode((crc >> 8) & 0xFF);
-	codewords[19] = mobitex_fec_encode(crc & 0xFF);
-
-	/* Step 4: Interleave 20 codewords into 240 bits */
-	mobitex_interleave(codewords, bits_out);
-
-	/* Step 5: Scramble 240 bits.
-	 * The scrambler runs continuously across all blocks in a frame —
-	 * callers must reset it once before the first block. */
-	for (i = 0; i < 240; i++)
-		bits_out[i] ^= mobitex_scrambler_bit(&mobitex->scrambler_tx_sr, mobitex->scrambling);
-
+	codewords[MOBITEX_DATA_BYTES] = mobitex_fec_encode((uint8_t)(crc >> CHAR_BIT));
+	codewords[MOBITEX_DATA_BYTES + 1] = mobitex_fec_encode((uint8_t)crc);
+	interleave(codewords, MOBITEX_CODEWORDS, bits_out);
+	scramble(&mobitex->scrambler_tx_sr, mobitex->scrambling, bits_out, MOBITEX_BLOCK_BITS);
 	return 0;
 }
 
-int mobitex_decode_block(mobitex_t *mobitex, const uint8_t bits_in[240],
-                         uint8_t data_out[18], int *fec_errors)
+/* The scrambler must be reset before the first block of a frame. Returns 0, or
+ * -1 when the CRC does not match; *fec_errors: the bit errors corrected. */
+int mobitex_decode_block(mobitex_t *mobitex, const uint8_t bits_in[MOBITEX_BLOCK_BITS],
+                         uint8_t data_out[MOBITEX_DATA_BYTES], int *fec_errors)
 {
-	uint8_t bits[240];
-	uint16_t codewords[20];
-	uint16_t recv_crc;
-	int total_errors = 0;
-	int rc;
+	uint8_t bits[MOBITEX_BLOCK_BITS];
+	uint16_t codewords[MOBITEX_CODEWORDS];
 	int i;
 
-	/* Step 1: Descramble 240 bits (copy first, then XOR with scrambler).
-	 * The scrambler runs continuously across all blocks in a frame —
-	 * callers must reset it once before the first block. */
-	for (i = 0; i < 240; i++)
-		bits[i] = bits_in[i] ^ mobitex_scrambler_bit(&mobitex->scrambler_rx_sr, mobitex->scrambling);
-
-	/* Step 2: De-interleave 240 bits into 20 twelve-bit codewords */
-	mobitex_deinterleave(bits, codewords);
-
-	/* Step 3: FEC-decode each codeword, track error count */
-	for (i = 0; i < 20; i++) {
-		int cw = codewords[i];
-		rc = mobitex_fec_decode(&cw);
-		if (rc < 0)
-			total_errors += 2; /* uncorrectable counts as 2 */
-		else
-			total_errors += rc;
-		codewords[i] = cw;
-	}
-
-	*fec_errors = total_errors;
-
-	/* Step 4: Extract 18 data bytes and 2 CRC bytes from decoded codewords */
-	for (i = 0; i < 18; i++)
-		data_out[i] = (codewords[i] >> 4) & 0xFF;
-
-	recv_crc = (((codewords[18] >> 4) & 0xFF) << 8) |
-	            ((codewords[19] >> 4) & 0xFF);
-
-	/* Step 5: Recompute CRC-16 over 144 data bits and compare */
-	if (block_crc(data_out) != recv_crc)
-		return -1; /* CRC failure */
-
+	memcpy(bits, bits_in, MOBITEX_BLOCK_BITS);
+	scramble(&mobitex->scrambler_rx_sr, mobitex->scrambling, bits, MOBITEX_BLOCK_BITS);
+	deinterleave(bits, MOBITEX_CODEWORDS, codewords);
+	*fec_errors = fec_decode_all(codewords, MOBITEX_CODEWORDS);
+	for (i = 0; i < MOBITEX_DATA_BYTES; i++)
+		data_out[i] = fec_data(codewords[i]);
+	if (block_crc(data_out) != crc_from_codewords(&codewords[MOBITEX_DATA_BYTES]))
+		return -1;
 	return 0;
 }
 
@@ -278,32 +274,26 @@ int mobitex_decode_block(mobitex_t *mobitex, const uint8_t bits_in[240],
  * Decode the short block of an extended battery saving short ACK, <SBF_ACK>
  * (docs/mobitex/14-sbf-ack-and-voice.md A.4): 4 data bytes + CRC-16 (the X.25
  * FCS of the 4 bytes, high byte first) as 6 Hamming codewords, interleaved
- * column-wise (12 x 6) and whitened as a normal block; a RIM 950's: its MAN and
- * 0x20 | seq. The receive scrambler is
- * not advanced (the bits may turn out to be a normal block's first 72).
+ * column-wise and whitened as a data block; a RIM 950's: its MAN and 0x20 | seq.
+ * The receive scrambler is not advanced (the bits may turn out to be the start of
+ * a data block).
  */
-int mobitex_decode_short_block(mobitex_t *mobitex, const uint8_t bits_in[72],
-			       uint8_t data_out[4], int *fec_errors)
+int mobitex_decode_short_block(mobitex_t *mobitex, const uint8_t bits_in[MOBITEX_SHORT_BITS],
+			       uint8_t data_out[MOBITEX_SHORT_DATA_BYTES], int *fec_errors)
 {
-	uint16_t sr = mobitex->scrambler_rx_sr, cw[6];
-	uint8_t bits[72];
-	int i, j, rc, total_errors = 0;
+	uint16_t sr = mobitex->scrambler_rx_sr;
+	uint16_t codewords[MOBITEX_SHORT_CODEWORDS];
+	uint8_t bits[MOBITEX_SHORT_BITS];
+	int i;
 
-	for (i = 0; i < 72; i++)
-		bits[i] = bits_in[i] ^ mobitex_scrambler_bit(&sr, mobitex->scrambling);
-	for (i = 0; i < 6; i++) {
-		int c = 0;
-
-		for (j = 0; j < 12; j++)
-			c = (c << 1) | (bits[j * 6 + i] & 1);
-		rc = mobitex_fec_decode(&c);
-		total_errors += rc < 0 ? 2 : rc;
-		cw[i] = c;
-	}
-	*fec_errors = total_errors;
-	for (i = 0; i < 4; i++)
-		data_out[i] = (cw[i] >> 4) & 0xFF;
-	if (mobitex_crc_bytes(data_out, 4) != ((((cw[4] >> 4) & 0xFF) << 8) | ((cw[5] >> 4) & 0xFF)))
+	memcpy(bits, bits_in, MOBITEX_SHORT_BITS);
+	scramble(&sr, mobitex->scrambling, bits, MOBITEX_SHORT_BITS);
+	deinterleave(bits, MOBITEX_SHORT_CODEWORDS, codewords);
+	*fec_errors = fec_decode_all(codewords, MOBITEX_SHORT_CODEWORDS);
+	for (i = 0; i < MOBITEX_SHORT_DATA_BYTES; i++)
+		data_out[i] = fec_data(codewords[i]);
+	if (mobitex_crc_bytes(data_out, MOBITEX_SHORT_DATA_BYTES)
+	    != crc_from_codewords(&codewords[MOBITEX_SHORT_DATA_BYTES]))
 		return -1;
 	return 0;
 }

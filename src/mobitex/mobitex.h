@@ -56,6 +56,10 @@
 #define MOBITEX_FEC_BITS        12    /* Bits per FEC codeword */
 #define MOBITEX_FEC_PARITY_BITS 4     /* its low 4 bits: the parity, above them the data byte */
 #define MOBITEX_CODEWORDS       20    /* FEC codewords per block: the data bytes, then the CRC's 2 */
+/* The short block of an extended battery saving short ACK, <SBF_ACK>: coded as a data block */
+#define MOBITEX_SHORT_DATA_BYTES 4
+#define MOBITEX_SHORT_CODEWORDS  (MOBITEX_SHORT_DATA_BYTES + MOBITEX_CRC_BYTES)
+#define MOBITEX_SHORT_BITS       (MOBITEX_SHORT_CODEWORDS * MOBITEX_FEC_BITS)
 /* Max data blocks per frame: the Palm VII takes at most 32 blocks in a frame
  * and its ABD asks for at most 32 (catalog 07). A full RMP datagram
  * (512 bytes) as CUDP needs 30. */
