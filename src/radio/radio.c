@@ -1793,12 +1793,12 @@ int radio_sca_apply(radio_t *radio, int idx, const sca_cfg_t *c, char *err, size
 			  total * 100.0, radio->sca_total * 100.0);
 		return -ERANGE;
 	}
-	if (radio->rds) {
+	/* RDS (stream 0) at 57 +-2.4 kHz; RDS2's streams 1-3 (66.5 .. 76 kHz) are not sent, so they
+	 * take no band */
+	if (radio->rds || radio->rds2) {
 		other_lo = 54600.0;
 		other_hi = 59400.0;
 	}
-	if (radio->rds2)
-		other_hi = 78400.0;
 	if (sca_budget_check(radio->opts.sca_std, radio->stereo, radio->rds_level * 100.0, other_lo, other_hi, 0.0, all, radio->sca_n, why, sizeof(why)) < 0) {
 		radio_err(err, len, "SCA: %s", why);
 		return -ERANGE;
@@ -3179,13 +3179,12 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 			for (k = 0; k < radio->sca_n; k++)
 				if (radio->opts.sca[k].mode == SCA_ON && deviation + sca_extent(&radio->opts.sca[k]) > radio->baseband_extent)
 					radio->baseband_extent = deviation + sca_extent(&radio->opts.sca[k]);
-			/* the rules: RDS at 57 +-2.4 kHz, RDS2's streams at 66.5 .. 76 kHz +-2.4 */
-			if (rds) {
+			/* the rules: RDS (stream 0) at 57 +-2.4 kHz; RDS2's streams 1-3 (66.5 .. 76 kHz)
+			 * are not sent, so they take no band */
+			if (rds || rds2) {
 				other_lo = 54600.0;
 				other_hi = 59400.0;
 			}
-			if (rds2)
-				other_hi = 78400.0;
 			if (radio->sca_n && radio->opts.sca_overmod && radio->opts.sca_std == SCA_STD_ITU) {
 				LOGP(DRADIO, LOGL_ERROR, "SCA: --sca-overmod is the FCC's (73.1570(b)(2)); ITU-R BS.450 never lets the deviation pass 75 kHz\n");
 				goto error;
