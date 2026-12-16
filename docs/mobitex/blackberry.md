@@ -86,9 +86,9 @@ The content starts with a command byte:
 |---|---|---|
 | 1, 2 | both (the handheld sends 2) | a message: version 0x10, header fields until a 0 tag, body parts |
 | 4 | from the handheld | "More": ref id, part id, bytes it has, bytes wanted (0x800, or all) |
-| 5 | to the handheld | more text: ref id, part id, offset, total, a byte (0), the text (string) |
-| 0xF7, 0xF8, 0xF9 | to the handheld | a notice in its inbox: "System Message", "Network Error Message", "Registration"; the rest is the text |
-| 0xFB | to the handheld | delivered: ref id, then `@` and the address of each delivered recipient, 0 |
+| 5 | to the handheld | more text: ref id, part id, offset, total, a byte (0), the text (string); the handheld asks with 0x800 wanted and joins the pieces at the offsets |
+| 0xF7, 0xF8, 0xF9 | to the handheld | a notice in its inbox: "System Message", "Network Error Message", "Registration"; the text, ending with a 0 byte |
+| 0xFB | to the handheld | delivered: ref id, then `@` and the address of each delivered recipient exactly as the handheld wrote it (`PHN:5551234`, not `5551234`), 0 |
 | 0xFE | to the handheld | failed: ref id, code, optional `@` and a text. 0x23 invalid address, 0x24 body, 0x25 structure, 0x26 unknown attachment, 0x31 original not found (a reply or forward the gateway cannot complete), 0x42 to 0x44 "More" errors |
 
 The numbers of commands 4, 5, 0xFB and 0xFE are "30-ints": 0x30, a length (1, 2 or 4) and the

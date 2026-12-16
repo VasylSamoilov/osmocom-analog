@@ -232,11 +232,12 @@ class Bramble:
         recipients, bad = [], []
         for t in (4, 5, 6):
             for v in rp.mail_fields(m, t):
+                raw = v.decode('latin-1').partition('\0')[0].strip()
                 kind, addr, name = rp.address_kind(v.decode('latin-1'))
                 if kind == 'email' and '@' not in addr:
                     bad.append(addr)
                 else:
-                    recipients.append((kind, addr))
+                    recipients.append((kind, raw))
         if bad:
             log('MAN %06X: invalid address %s: error 0x23' % (h.man, bad))
             self.send_cmime(h, rp.error_build(ref, 0x23, 'invalid address: %s' % ', '.join(bad)),

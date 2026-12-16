@@ -300,8 +300,9 @@ def service_book_gme(txid, record):
 #   1, 2  message (both directions; the handheld sends 2)
 #   4     "More" request from the handheld: 30-ints ref id, part id, bytes held, bytes wanted
 #   5     "More" data from the gateway: ref id, part id, offset, total, a byte, text (string)
-#   0xF7  System Message, 0xF8 Network Error Message, 0xF9 Registration: the rest is text
-#   0xFB  delivery confirmation: ref id, then '@' + address per delivered recipient, 0
+#   0xF7  System Message, 0xF8 Network Error Message, 0xF9 Registration: text, 0-terminated
+#   0xFB  delivery confirmation: ref id, then '@' + address per delivered recipient (exactly as
+#         the handheld wrote it, prefix included), 0
 #   0xFE  error for a sent message: ref id, code, optional '@' + text
 # A "30-int" is 0x30, a length (1, 2 or 4) and the value, big endian.
 # Header tags: 1 From, 2 Sender, 3 Reply-To, 4 To, 5 Cc, 6 Bcc, 7 date (4 bytes, seconds since
@@ -508,7 +509,7 @@ def error_build(ref, code, text=''):
 def notice_build(kind, text):
     """0xF7 System Message, 0xF8 Network Error Message, 0xF9 Registration."""
     return bytes([{'system': 0xF7, 'network': 0xF8, 'registration': 0xF9}[kind]]) + \
-        text.encode('latin-1', 'replace')
+        text.encode('latin-1', 'replace') + b'\0'      # the handheld reads a 0-terminated string
 
 
 def mail_text(m):
