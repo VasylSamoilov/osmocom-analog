@@ -15,6 +15,7 @@ The format, layer by layer, is in `docs/mobitex/blackberry.md` and at the top of
 
 ```sh
 python3 rimproto.py              # self-test: decodes the 2002 capture of a RIM 950's mail
+python3 rimlz.py                 # self-test of the compression
 python3 bramble.py               # listens on 127.0.0.1:4062, spool ./spool
 src/mobitex/mobitex ... --gateway-term 127.0.0.1:4062 [--gateway-term-man 0x0186BF]
 ```
@@ -31,6 +32,8 @@ Mail from a handheld lands in `spool/outbox/<MAN>/<time>-<transaction id>.eml`.
 
 ## Tested
 
+- `rimlz.py`: the compression (LZ, Burrows-Wheeler, stored); its self-test round trips and codes
+  the capture's 76-byte mail to the very 80 bytes the handheld sent.
 - `rimproto.py`: the capture from Kingpin's "Research In Motion's BlackBerry Wireless E-Mail
   Devices: Decoding the Mobitex protocol" (@stake, January 2002), a RIM 950 sending a mail: every
   layer decodes, and the encoders rebuild it.
@@ -45,8 +48,6 @@ Mail from a handheld lands in `spool/outbox/<MAN>/<time>-<transaction id>.eml`.
 
 ## Not done
 
-- The compressed forms a handheld uses for longer mails (only stored blocks are decoded; others
-  are logged).
 - The service records a handheld needs before it sends ("Handheld is not registered").
 - Encryption (Enterprise Edition), delivery confirmations, gateway error answers.
 - A test with RIM's BlackBerry SDK 2.5 simulator: it runs under wine and exchanges whole MPAKs

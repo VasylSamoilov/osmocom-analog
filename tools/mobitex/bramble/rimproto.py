@@ -26,10 +26,9 @@ Layers, inside a Mobitex DATA MPAK between the handheld and its mail gateway MAN
               0 | algorithm (0: no key) | key alias (string, empty) | coding byte |
               data
             coding byte: high nibble 1 = compressed, low nibble = cipher (0 none).
-            Compressed data is a series of blocks, each starting with a byte whose
-            high nibble gives the kind: 1 = end, 0xC (low nibble 0) = stored: length
-            (2, big endian, at most 4096) and the bytes. Other kinds (2x and CA, the
-            real compression) are not decoded here.
+            Compressed data: blocks of up to 4096 bytes each (rimlz.py): 0x2? LZ77,
+            0xC0 stored, 0xCA Burrows-Wheeler + move-to-front + Huffman, 0x1? end;
+            padded with zeros to a multiple of 8 bytes.
   CMIME     the mail: command (1: message? 2: message) | version (0x10) |
               fields: tag (1) + string ... | 0 | body parts.
             Field tags: 1 From, 2 and 3 other sender fields, 4 To, 5 Cc, 6 Bcc, 7 date
@@ -42,6 +41,8 @@ The published capture (Kingpin, @stake, January 2002) is the test vector: python
 
 import datetime
 import struct
+
+import rimlz
 
 GME_PORT = 2
 MDP_FIRST = 504
@@ -220,27 +221,18 @@ def container_parse(data):
         raise ValueError('container: cipher %d not supported' % (coding & 0x0F))
     if not coding >> 4:
         return r.rest(), {'alias': alias, 'coding': coding}
-    out = b''
-    while True:
-        b = r.u8()
-        if b >> 4 == 1:
-            break
-        if b != 0xC0:
-            raise ValueError('container: compressed block kind 0x%02X not supported' % b)
-        n = struct.unpack('>H', r.take(2))[0]
-        out += r.take(n)
-    return out, {'alias': alias, 'coding': coding}
+    try:
+        return rimlz.decompress(r.rest(), strict=False)[0], {'alias': alias, 'coding': coding}
+    except rimlz.FormatError as e:
+        raise ValueError('container: %s' % e)
 
 
 def container_build(data, compressed_form=True):
-    """Stored blocks (what the handheld sends for short mails), or plain."""
+    """Compressed as the handheld compresses (stored, LZ or BWT blocks, padded to 8 bytes,
+    which the handheld's decoder needs), or plain."""
     if not compressed_form:
         return b'\0\0\0\x00' + data
-    out = b'\0\0\0\x10'
-    for i in range(0, len(data), 4096):
-        c = data[i:i + 4096]
-        out += b'\xC0' + struct.pack('>H', len(c)) + c
-    return out + b'\x10'
+    return b'\0\0\0\x10' + rimlz.compress(data, pad8=True)
 
 
 # ---- CMIME mail ----

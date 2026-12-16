@@ -62,9 +62,21 @@ significant first, bit 7 set on all but the last byte.
 ### Container
 
 `00`, the key algorithm (0: none), the key alias (a string; empty), a coding byte: high nibble 1
-= compressed, low nibble the cipher (0: none). Compressed data is a series of blocks, each
-starting with a byte: high nibble 1 = end, 0xC0 = stored (2-byte length, at most 4096, then the
-bytes), 2x and CA: compressed (not implemented). The capture is "compressed" with one stored block.
+= compressed, low nibble the cipher (0: none; 9: triple DES, Enterprise Edition). Compressed data
+is a series of blocks, each coding up to 4096 bytes of the content:
+
+| first byte | block |
+|---|---|
+| `2x` + 2-byte length | LZ77 with a 16-byte window: bit 0 + 8-bit literal, or bit 1 + 5-bit distance + 4-bit length; bits most significant first, zero padded |
+| `C0` + 2-byte length | stored: the bytes as they are |
+| `CA` + 2-byte index + 5 bytes | Burrows-Wheeler (the index), move-to-front, run lengths, Huffman with 10 four-bit weights for 11 symbol groups |
+| `1x` | end |
+
+The handheld picks per 4096-byte piece: LZ if that comes out under 2/5 of the piece, else
+Burrows-Wheeler, else stored (and always stored for 10 bytes or less). The coded stream is padded
+with zeros to a multiple of 8 bytes; the handheld's decoder reads it in groups of 8 and fails on a
+short last group. `tools/mobitex/bramble/rimlz.py` codes and decodes all kinds and gives the
+handheld's own block choice. The capture is one stored block of 76 bytes and the end byte: 80 bytes.
 
 ### CMIME
 
@@ -89,7 +101,6 @@ as a string: `Sell the farm.\n`.
   0x10, the mail command byte 2 (the handheld sends 2; it also accepts 1), and the trailing 0 on
   the From address (copied from the handheld's own-MAN form).
 
-- The compressed block forms (2x, CA) that a handheld uses for longer mails.
 - What a handheld needs before it sends at all (its service records, "Handheld is not
   registered"), and what the gateway sends back besides mail (delivery confirmations, errors).
 - Encryption (Enterprise Edition: the container's key and cipher).
