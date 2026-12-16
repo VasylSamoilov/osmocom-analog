@@ -1052,10 +1052,10 @@ index e526595a..84a3fc6d 100644
  #endif /* EmRegsPLDPalmVIIEZ_h */
 diff --git a/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.cpp b/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.cpp
 new file mode 100644
-index 00000000..db46aa9d
+index 00000000..05ac0242
 --- /dev/null
 +++ b/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.cpp
-@@ -0,0 +1,904 @@
+@@ -0,0 +1,892 @@
 +#include "EmSPISlaveMobitex.h"
 +
 +#include <cstring>
@@ -1211,14 +1211,14 @@ index 00000000..db46aa9d
 +//   4. Polls dTo3Sln bit 7 until LOW (post-exchange done)
 +//   5. Reads received byte, dispatches response
 +//   6. At loop decision: polls dTo3Sln — if HIGH, loops for another exchange
-+//   7. If LOW for 750 polls, ISR exits (timeout — this is normal)
++//   7. If it stays LOW for a while, the handler exits (a timeout — this is normal)
 +//
 +// Our strategy:
 +//   - Feed CPU bytes into command framing state machine
 +//   - Pull response bytes from TX queue
 +//   - After exchange, set fExchangeJustCompleted so DspReady returns LOW once
 +//   - Then DspReady returns HIGH if TX queue has data (ISR loops back)
-+//   - When queue drains, DspReady stays LOW → ISR exits after 750 polls
++//   - When queue drains, DspReady stays LOW → the handler times out and exits
 +
 +uint16 EmSPISlaveMobitex::DoExchange(uint16, uint16 data) {
 +    uint8 txByte = 0x00;
@@ -1342,7 +1342,7 @@ index 00000000..db46aa9d
 +// Our logic:
 +//   - After DoExchange: return LOW once (satisfies point B)
 +//   - Then return HIGH if TX queue has data (satisfies point C → loop back)
-+//   - Otherwise return LOW (ISR polls 750 times then exits — normal)
++//   - Otherwise return LOW (the handler times out and exits — normal)
 +//   - Before first exchange: return HIGH if we have data (satisfies point A)
 +
 +bool EmSPISlaveMobitex::DspReady(void) {
@@ -1357,12 +1357,10 @@ index 00000000..db46aa9d
 +    // DSP is powered and running — always ready for SPI exchange.
 +    // On real hardware, dTo3Sln HIGH means the DSP is ready to exchange,
 +    // regardless of whether it has data to send.
-+    // The ISR exits via the clean-exit path when it has nothing left to send AND
-+    // portD.6 (DspHasData)==0, NOT via dTo3Sln going LOW.
-+    // The loop-back poll (750 iterations on dTo3Sln) is only reached
-+    // when the ISR has finished all exchanges and checks for more.
-+    // Since dTo3Sln stays HIGH, the ISR always loops back — but the
-+    // clean exit check at the TOP of the loop catches the exit condition.
++    // The handler stops when it has nothing left to send AND portD.6
++    // (DspHasData) is 0, not when dTo3Sln goes LOW. It polls dTo3Sln for
++    // more only after it has finished all exchanges; since dTo3Sln stays
++    // HIGH it then loops back once and stops there.
 +    if (fState == DspState::Running || fState == DspState::WaitingToSendReady) {
 +        return true;
 +    }
@@ -1413,7 +1411,7 @@ index 00000000..db46aa9d
 +        case 0x12: return 1;
 +        case 0x18: return 1;   // sent during the DSP reset
 +        case 0x19: return 1;
-+        case 0x26: return 1;   // Baseline (dispatch table sends just the byte)
++        case 0x26: return 1;   // Baseline (the command byte alone)
 +        case 0x27: return 1;
 +        case 0x2A: return 1;
 +        case 0x2B: return 1;
@@ -1726,7 +1724,7 @@ index 00000000..db46aa9d
 +
 +        // Sweep frame structure:
 +        // +0x05: frame sub-type count
-+        // +0x06: frame type (0-6, used as switch index)
++        // +0x06: frame type (0-6)
 +        //        Type 0 = sync/keepalive
 +        // +0x07: command/action byte
 +        // +0x0B: signal quality indicator
@@ -1764,25 +1762,15 @@ index 00000000..db46aa9d
 +// 8 (20), 9 (1), 10 (1), 11 version(2), 12 n + n, 13/14 variable.
 +
 +void EmSPISlaveMobitex::Vii32Cal(uint16& dc, uint16& rssiRaw, uint8& temp) const {
-+    // This unit's calibration, read from the NetIF's globals in RAM: the DC offset
-+    // (a received offset too far from it makes the Palm correct its frequency), the
-+    // RSSI scale (dBuV = raw / div + off) and the temperature (the Palm transmits only
-+    // within -5..+6 of it). The defaults below are used until the NetIF is loaded.
-+    dc = 0x20FD;
-+    rssiRaw = 0xEE2B;
-+    temp = 0x12;
-+    uint32 g = EmMemGet32(0x2F2);
-+    if (g == 0 || g >= 0x10000000) return;
-+    dc = EmMemGet16(g + 0x1922);
-+    int16 div = (int16)EmMemGet16(g + 0x1952);
-+    int16 off = (int16)EmMemGet16(g + 0x1954);
-+    if (div != 0) {
-+        int32 raw = (40 - off) * (int32)div;  // 40 dBuV
-+        if (raw > 32767) raw = 32767;
-+        if (raw < -32768) raw = -32768;
-+        rssiRaw = (uint16)(int16)raw;
-+    }
-+    temp = (uint8)(EmMemGet16(g + 0x1926) & 0x1F);
++    // This unit's calibration (the same on every Palm VII image we have, activated or not):
++    // - DC offset: sending its calibration value (0xDF00) in a header means "no frequency
++    //   offset"; a value too far from it makes the Palm correct its frequency.
++    // - RSSI: dBuV = raw / 478 + 41, so raw -478 = 40 dBuV.
++    // - Temperature: 0x13, its calibrated value; the Palm transmits only within -5 .. +6
++    //   of it.
++    dc = 0xDF00;
++    rssiRaw = 0xFE22;
++    temp = 0x13;
 +}
 +
 +void EmSPISlaveMobitex::Vii32Pins(bool powered, bool reset, uint64 now) {
