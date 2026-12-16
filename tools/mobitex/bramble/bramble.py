@@ -95,6 +95,9 @@ HOOK_TIMEOUT = float(os.environ.get('BRAMBLE_HOOK_TIMEOUT', '60'))
 HOOK_ROUTES = ('pager', 'phone', 'fax', 'voice')
 FIRST = int(os.environ.get('BRAMBLE_FIRST', '2048'))    # bytes of a text sent at first; the rest by "More"
 MORE_MAX = 2048                                         # most bytes one "More" answer carries
+WINDOW = 4                                              # datagrams in flight per handheld
+LOST_AFTER = 180                                        # s without acknowledgement: lost
+RESENDS = 5                                             # resends of a returned datagram
 SENT_KEEP = 100                                         # messages per handheld kept for "More" and replies
 CT_DATA = 0x02          # MPAK class 0 (PSUBCOM), type 2 (DATA)
 
@@ -110,6 +113,8 @@ class Handheld:
         self.next_id = 1
         self.sending = {}       # datagram id -> inbox file
         self.retry = {}         # inbox file -> time it may be sent again
+        self.outq = []          # datagrams waiting: [envelope, what, path, tries, not before]
+        self.inflight = {}      # datagram id -> [envelope, what, path, tries, time sent]
         self.sb_sent = {}       # service book UID -> time sent, until acknowledged
         self.web = {}           # browser connection id -> ippp.Connection
         self.txid = int(time.time()) & 0x7FFFFFFF
@@ -181,6 +186,7 @@ class Bramble:
             log('MAN %06X: bad MDP part (%s): %s' % (man, e, pl.hex()))
             return
         if p['kind'] == 'ack':
+            h.inflight.pop(p['id'], None)
             f = h.sending.pop(p['id'], None)
             log('MAN %06X: datagram %d acknowledged%s' % (man, p['id'], f and ' (%s)' % os.path.basename(f) or ''))
             if f and f.startswith('sb:'):
@@ -190,6 +196,7 @@ class Bramble:
                 h.save()
             elif f and not f.startswith('pin:'):
                 self.delivered(man, f)
+            self.pump(h)
             return
         if p['kind'] in ('part-ack', 'probe', 'control'):
             log('MAN %06X: MDP %s %s' % (man, p['kind'], p))
@@ -440,7 +447,16 @@ class Bramble:
         if flags & 8 or ts == 2 or len(pl) < 3 + 3:
             return
         h = self.handheld(man)
+        item = h.inflight.pop(pl[3], None)
         f = h.sending.pop(pl[3], None)
+        if item and not f and item[3] < RESENDS:
+            # a reply, browser datagram or notice: the same envelope again (the same
+            # transaction id), later each time
+            item[3] += 1
+            item[4] = time.time() + 5 * 2 ** item[3]
+            h.outq.insert(0, item)
+            log('MAN %06X: %s came back, again in %d s' % (man, item[1], 5 * 2 ** item[3]))
+        self.pump(h)
         if f and f.startswith('sb:'):
             h.sb_sent.pop(f[3:], None)      # sent again with the next mail or contact
             log('MAN %06X: service book %s not delivered, sent again later' % (man, f[3:]))
@@ -458,15 +474,47 @@ class Bramble:
         os.replace(fn, os.path.join(d, os.path.basename(fn)))
 
     def send_datagram(self, h, g, what, path=None):
-        """An envelope as one datagram (acknowledgement asked) in MDP parts."""
-        did = h.next_id
-        h.next_id = h.next_id % 127 + 1
-        parts = rp.mdp_build(did, g, ack=True)
-        if path:
-            h.sending[did] = path
-        log('MAN %06X: %s as datagram %d (%d bytes, %d parts)' % (h.man, what, did, len(g), len(parts)))
-        for part in parts:
-            self.send_mpak(h.man, part)
+        """An envelope as one datagram (acknowledgement asked) in MDP parts. At most WINDOW
+        datagrams are in flight to a handheld; the rest wait for acknowledgements."""
+        h.outq.append([g, what, path, 0, 0])
+        self.pump(h)
+
+    def pump(self, h):
+        now = time.time()
+        while len(h.inflight) < WINDOW:
+            item = next((x for x in h.outq if x[4] <= now), None)
+            if item is None:
+                return
+            h.outq.remove(item)
+            g, what, path = item[0], item[1], item[2]
+            did = h.next_id
+            h.next_id = h.next_id % 127 + 1
+            h.sending.pop(did, None)
+            h.inflight.pop(did, None)
+            parts = rp.mdp_build(did, g, ack=True)
+            if path:
+                h.sending[did] = path
+            h.inflight[did] = [g, what, path, item[3], now]
+            log('MAN %06X: %s as datagram %d (%d bytes, %d parts)' % (h.man, what, did, len(g), len(parts)))
+            for part in parts:
+                self.send_mpak(h.man, part)
+
+    def tick(self):
+        """Datagrams never acknowledged count as lost after LOST_AFTER s (a mail goes again
+        from the inbox, a service book with the next contact, anything else is dropped)."""
+        now = time.time()
+        for h in list(self.hh.values()):
+            for did, item in list(h.inflight.items()):
+                if now - item[4] < LOST_AFTER:
+                    continue
+                del h.inflight[did]
+                f = h.sending.pop(did, None)
+                log('MAN %06X: %s (datagram %d) not acknowledged, given up' % (h.man, item[1], did))
+                if f and f.startswith('sb:'):
+                    h.sb_sent.pop(f[3:], None)
+                elif f and not f.startswith('pin:'):
+                    h.retry[f] = now + 60
+            self.pump(h)
 
     def ensure_service_book(self, h):
         """The handheld's programs have no service without a service record (mail: CMIME,
@@ -581,7 +629,8 @@ class Bramble:
             h = self.handheld(man)
             for fn in sorted(os.listdir(os.path.join(root, md))):
                 path = os.path.join(root, md, fn)
-                if path in h.sending.values() or not fn.endswith('.txt') or h.retry.get(path, 0) > time.time():
+                if path in h.sending.values() or path in [x[2] for x in h.outq] or not fn.endswith('.txt') \
+                        or h.retry.get(path, 0) > time.time():
                     continue
                 self.send_mail(h, path)
 
@@ -656,6 +705,7 @@ class Bramble:
                     log('datagram 0x%02X from the base ignored' % kind)
             self.browser_answers()
             self.hook_answers()
+            self.tick()
             if self.base and time.time() - last >= 2:
                 last = time.time()
                 self.scan_inbox()

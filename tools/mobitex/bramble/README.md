@@ -97,6 +97,13 @@ Mail from a handheld lands in `spool/outbox/<MAN>/<time>-<transaction id>.eml`.
   ("Lunch: At noon, table 5.").
 - Not yet against a real handheld.
 
+## Flow control
+
+At most four datagrams are in flight to a handheld; the rest wait for its acknowledgements. A
+datagram the network returns goes again with the same envelope (transaction id) after 10, 20,
+40 ... s (mail from the inbox after a minute, a service book with the next contact); one never
+acknowledged counts as lost after three minutes.
+
 ## Not done
 
 - Encryption (Enterprise Edition).
