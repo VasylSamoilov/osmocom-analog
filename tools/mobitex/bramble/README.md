@@ -38,7 +38,10 @@ Mail from a handheld lands in `spool/outbox/<MAN>/<time>-<transaction id>.eml`.
   FD2368 (`ul_inject.fifo` of `tools/mobitex/bridge`, with `FAKE_MANS=FD2368`): the base passed
   the DATA MPAK to Bramble, Bramble stored the mail and sent a mail back, which the base sent as
   an 8-block MRM.
-- Not yet against a real handheld or RIM's simulator.
+- Returns: a mail to a MAN that does not answer came back from the base (traffic state 3) and
+  Bramble sent it again a minute later.
+- Not yet against a real handheld or RIM's simulator, so the mail Bramble sends is unchecked
+  (see "Open" in `docs/mobitex/blackberry.md`).
 
 ## Not done
 
@@ -46,3 +49,6 @@ Mail from a handheld lands in `spool/outbox/<MAN>/<time>-<transaction id>.eml`.
   are logged).
 - The service records a handheld needs before it sends ("Handheld is not registered").
 - Encryption (Enterprise Edition), delivery confirmations, gateway error answers.
+- A test with RIM's BlackBerry SDK 2.5 simulator: it runs under wine and exchanges whole MPAKs
+  through a shared directory (not over the air), so a small directory bridge to the base's
+  terminal gateway would let it talk to Bramble. It needs a service book for mail.

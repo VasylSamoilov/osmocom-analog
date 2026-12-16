@@ -14,7 +14,8 @@ Settings (environment):
   BRAMBLE_LISTEN   host:port to listen on (default 127.0.0.1:4062)
   BRAMBLE_SPOOL    spool directory (default ./spool next to this file)
   BRAMBLE_MAN      the gateway MAN (default 0x0186BF)
-  BRAMBLE_SERVICE  service id sent in the envelope (default G101101, the one in the 2002 capture)
+  BRAMBLE_SERVICE  service id named in the envelope (tag 0x10; default G101101, the one the
+                   handheld named in the 2002 capture)
   BRAMBLE_STORED   1: send the mail in stored blocks (as the handheld does), 0: uncoded (default 1)
 
 Not done yet: real compression from the handheld (longer mails; logged and dropped),
@@ -51,6 +52,7 @@ class Handheld:
         self.asm = rp.MdpAssembler()
         self.next_id = 1
         self.sending = {}       # datagram id -> inbox file
+        self.retry = {}         # inbox file -> time it may be sent again
         self.txid = int(time.time()) & 0x7FFFFFFF
 
 
@@ -135,7 +137,17 @@ class Bramble:
         log('MAN %06X: mail from the handheld -> %s\n%s' % (man, fn, text))
 
     def returned(self, flags, man, ct, pl):
-        log('MAN %06X: our MPAK came back (traffic state %d%s)' % (man, flags & 7, ', delivered' if flags & 8 else ''))
+        """The network gave back one of our MPAKs: not delivered (send the mail again in a
+        minute), or a copy (in the mailbox, or delivered)."""
+        ts = flags & 7
+        log('MAN %06X: our MPAK came back (traffic state %d%s)' % (man, ts, ', delivered' if flags & 8 else ''))
+        if flags & 8 or ts == 2 or len(pl) < 3 + 3:
+            return
+        h = self.handheld(man)
+        f = h.sending.pop(pl[3], None)
+        if f:
+            h.retry[f] = time.time() + 60
+            log('MAN %06X: %s not delivered, again in 60 s' % (man, os.path.basename(f)))
 
     # ---- to the handheld ----
 
@@ -154,7 +166,7 @@ class Bramble:
             h = self.handheld(man)
             for fn in sorted(os.listdir(os.path.join(root, md))):
                 path = os.path.join(root, md, fn)
-                if path in h.sending.values() or not fn.endswith('.txt'):
+                if path in h.sending.values() or not fn.endswith('.txt') or h.retry.get(path, 0) > time.time():
                     continue
                 self.send_mail(h, path)
 
@@ -167,7 +179,7 @@ class Bramble:
         content = rp.mail_build(msg.get('From', 'bramble@localhost'), msg.get('To', str(h.man)),
                                 msg.get('Subject', ''), body.replace('\r\n', '\n'))
         h.txid = (h.txid + 1) & 0x7FFFFFFF
-        g = rp.gme_build(h.txid, rp.container_build(content, STORED), [(0x20, SERVICE)])
+        g = rp.gme_build(h.txid, rp.container_build(content, STORED), [(0x10, SERVICE)])
         did = h.next_id
         h.next_id = h.next_id % 127 + 1
         parts = rp.mdp_build(did, g, ack=True)

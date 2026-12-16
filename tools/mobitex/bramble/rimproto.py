@@ -18,6 +18,8 @@ Layers, inside a Mobitex DATA MPAK between the handheld and its mail gateway MAN
               version (0x20) | fields: tag (1) + string ... | 0 | transaction id (4) |
               'P' | content type (string, "CMIME") | command (1) | ...
             command 3 = data: 0x40 | length (varint) | content
+            Field tags: from the handheld 0x20/0x21 = a service id it uses, 0x10 = its own MAN
+            (decimal); from the gateway 0x10/0x11 = the service id the handheld looks up.
             Strings are a length (varint) and the bytes. A varint is 7 bits per byte,
             most significant first, bit 7 set on every byte but the last.
   container (the content of a GME data command):
@@ -30,8 +32,8 @@ Layers, inside a Mobitex DATA MPAK between the handheld and its mail gateway MAN
             real compression) are not decoded here.
   CMIME     the mail: command (1: message? 2: message) | version (0x10) |
               fields: tag (1) + string ... | 0 | body parts.
-            Field tags: 1 From, 2 Reply-To, 3 Sender, 4 To, 5 Cc, 6 Bcc, 7 date (4 bytes,
-            seconds since 1970), 8 Subject; others kept as they are.
+            Field tags: 1 From, 2 and 3 other sender fields, 4 To, 5 Cc, 6 Bcc, 7 date
+            (4 bytes, seconds since 1970), 8 Subject; others kept as they are.
             Body part: fields (tag 1 = kind and encoding: 2 bytes, 02 01 = text) | 0 |
             text (string).
 
@@ -243,7 +245,7 @@ def container_build(data, compressed_form=True):
 
 # ---- CMIME mail ----
 
-FIELD_NAMES = {1: 'From', 2: 'Reply-To', 3: 'Sender', 4: 'To', 5: 'Cc', 6: 'Bcc', 7: 'Date', 8: 'Subject'}
+FIELD_NAMES = {1: 'From', 4: 'To', 5: 'Cc', 6: 'Bcc', 7: 'Date', 8: 'Subject'}   # 2, 3: other sender fields
 
 
 def mail_parse(data):

@@ -48,7 +48,9 @@ Strings are a length and the bytes; lengths and other varints use 7 bits a byte,
 significant first, bit 7 set on all but the last byte.
 
 - version: 0x20
-- fields until a 0 tag: tag and a string (the capture: tag 0x20, `G101101`, a service id)
+- fields until a 0 tag: tag and a string. From the handheld: 0x20 (or 0x21) = a service id
+  it sends for (the capture: `G101101`), 0x10 = its own MAN in decimal (not in the capture). From
+  the gateway: 0x10 (or 0x11) = the service id the handheld looks up; it skips 0x20/0x21 there.
 - transaction id: 4 bytes
 - `P` (0x50), the content type as a string (`CMIME`), a command byte:
   - 3: data: 0x40, the content length as a varint (the handheld pads it to 4 bytes:
@@ -82,6 +84,10 @@ A body part: its fields (tag 1, 2 bytes: kind and encoding, `02 01` = text), a 0
 as a string: `Sell the farm.\n`.
 
 ## Open
+
+- The downlink as Bramble builds it is not checked against a handheld: the service id under tag
+  0x10, the mail command byte 2 (the handheld sends 2; it also accepts 1), and the trailing 0 on
+  the From address (copied from the handheld's own-MAN form).
 
 - The compressed block forms (2x, CA) that a handheld uses for longer mails.
 - What a handheld needs before it sends at all (its service records, "Handheld is not
