@@ -51,82 +51,62 @@ int mobitex_scrambler_bit(uint16_t *sr, int scrambling)
 
 /* ---- FEC (12,8) Hamming ---- */
 
-/* Portable popcount for systems without __builtin_popcount */
-static int popcount8(unsigned int x)
+#define FEC_CODEWORD_MASK	((1 << MOBITEX_FEC_BITS) - 1)
+#define FEC_PARITY_MASK		((1 << MOBITEX_FEC_PARITY_BITS) - 1)
+
+/* The data byte of a codeword (its upper 8 bits) */
+static uint8_t fec_data(int codeword)
 {
-	x = x - ((x >> 1) & 0x55);
-	x = (x & 0x33) + ((x >> 2) & 0x33);
-	return (x + (x >> 4)) & 0x0F;
+	return (uint8_t)(codeword >> MOBITEX_FEC_PARITY_BITS);
+}
+
+/* The 4 parity bits of a data byte: from the most significant down, the parity
+ * of the byte under each row of the H matrix */
+static int fec_parity(uint8_t data_byte)
+{
+	static const uint8_t h_rows[MOBITEX_FEC_PARITY_BITS] = {
+		MOBITEX_FEC_H3, MOBITEX_FEC_H2, MOBITEX_FEC_H1, MOBITEX_FEC_H0
+	};
+	int parity = 0;
+	int row;
+
+	for (row = 0; row < MOBITEX_FEC_PARITY_BITS; row++)
+		parity = (parity << 1) | __builtin_parity(data_byte & h_rows[row]);
+	return parity;
+}
+
+/* The syndrome of a codeword with only bit 'position' wrong: a data bit gives
+ * its column of the H matrix, a parity bit itself */
+static int fec_syndrome_of_bit(int position)
+{
+	if (position < MOBITEX_FEC_PARITY_BITS)
+		return 1 << position;
+	return fec_parity((uint8_t)(1 << (position - MOBITEX_FEC_PARITY_BITS)));
 }
 
 int mobitex_fec_encode(int data_byte)
 {
-	int d = data_byte & 0xFF;
-	int parity;
+	uint8_t data = (uint8_t)data_byte;
 
-	parity  = (popcount8(d & MOBITEX_FEC_H3) & 1) << 3;
-	parity |= (popcount8(d & MOBITEX_FEC_H2) & 1) << 2;
-	parity |= (popcount8(d & MOBITEX_FEC_H1) & 1) << 1;
-	parity |= (popcount8(d & MOBITEX_FEC_H0) & 1);
-
-	return (d << 4) | parity;
+	return (data << MOBITEX_FEC_PARITY_BITS) | fec_parity(data);
 }
 
+/* Corrects a single wrong bit in *codeword. Returns 0 (no error), 1 (one bit
+ * corrected) or -1 (more than one bit wrong: not correctable). */
 int mobitex_fec_decode(int *codeword)
 {
-	/*
-	 * H-matrix column table: for each of the 12 bit positions (11 down to 0),
-	 * the 4-bit syndrome value that corresponds to an error in that position.
-	 *
-	 * Positions 11-4 are data bits (d7-d0). The column for data bit i is
-	 * formed by extracting bit i from each of h3, h2, h1, h0.
-	 *
-	 * Positions 3-0 are parity bits, forming an identity matrix:
-	 *   pos 3 → syndrome 8, pos 2 → 4, pos 1 → 2, pos 0 → 1
-	 */
-	static const int h_column[12] = {
-		/* bit 11 (d7) */ ((0xEC >> 7) & 1) << 3 | ((0xD3 >> 7) & 1) << 2 | ((0xBA >> 7) & 1) << 1 | ((0x75 >> 7) & 1),
-		/* bit 10 (d6) */ ((0xEC >> 6) & 1) << 3 | ((0xD3 >> 6) & 1) << 2 | ((0xBA >> 6) & 1) << 1 | ((0x75 >> 6) & 1),
-		/* bit  9 (d5) */ ((0xEC >> 5) & 1) << 3 | ((0xD3 >> 5) & 1) << 2 | ((0xBA >> 5) & 1) << 1 | ((0x75 >> 5) & 1),
-		/* bit  8 (d4) */ ((0xEC >> 4) & 1) << 3 | ((0xD3 >> 4) & 1) << 2 | ((0xBA >> 4) & 1) << 1 | ((0x75 >> 4) & 1),
-		/* bit  7 (d3) */ ((0xEC >> 3) & 1) << 3 | ((0xD3 >> 3) & 1) << 2 | ((0xBA >> 3) & 1) << 1 | ((0x75 >> 3) & 1),
-		/* bit  6 (d2) */ ((0xEC >> 2) & 1) << 3 | ((0xD3 >> 2) & 1) << 2 | ((0xBA >> 2) & 1) << 1 | ((0x75 >> 2) & 1),
-		/* bit  5 (d1) */ ((0xEC >> 1) & 1) << 3 | ((0xD3 >> 1) & 1) << 2 | ((0xBA >> 1) & 1) << 1 | ((0x75 >> 1) & 1),
-		/* bit  4 (d0) */ ((0xEC >> 0) & 1) << 3 | ((0xD3 >> 0) & 1) << 2 | ((0xBA >> 0) & 1) << 1 | ((0x75 >> 0) & 1),
-		/* bit  3 (p3) */ 0x08,
-		/* bit  2 (p2) */ 0x04,
-		/* bit  1 (p1) */ 0x02,
-		/* bit  0 (p0) */ 0x01,
-	};
-	int c, data, recv_parity, expected_parity, syndrome;
-	int i;
-
-	c = *codeword & 0xFFF;
-	data = (c >> 4) & 0xFF;
-	recv_parity = c & 0x0F;
-
-	/* Recompute expected parity from data bits (same as encode) */
-	expected_parity  = (popcount8(data & MOBITEX_FEC_H3) & 1) << 3;
-	expected_parity |= (popcount8(data & MOBITEX_FEC_H2) & 1) << 2;
-	expected_parity |= (popcount8(data & MOBITEX_FEC_H1) & 1) << 1;
-	expected_parity |= (popcount8(data & MOBITEX_FEC_H0) & 1);
-
-	syndrome = expected_parity ^ recv_parity;
+	int received = *codeword & FEC_CODEWORD_MASK;
+	int syndrome = fec_parity(fec_data(received)) ^ (received & FEC_PARITY_MASK);
+	int position;
 
 	if (syndrome == 0)
-		return 0; /* No error */
-
-	/* Check if syndrome matches any H-matrix column */
-	for (i = 0; i < 12; i++) {
-		if (h_column[i] == syndrome) {
-			/* Single-bit error at position (11 - i) in the 12-bit codeword */
-			c ^= (1 << (11 - i));
-			*codeword = c;
-			return 1; /* Corrected single-bit error */
+		return 0;
+	for (position = MOBITEX_FEC_BITS - 1; position >= 0; position--) {
+		if (fec_syndrome_of_bit(position) == syndrome) {
+			*codeword = received ^ (1 << position);
+			return 1;
 		}
 	}
-
-	/* Syndrome doesn't match any column → uncorrectable multi-bit error */
 	return -1;
 }
 
