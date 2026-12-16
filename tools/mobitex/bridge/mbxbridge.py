@@ -456,7 +456,8 @@ def main():
         time.sleep(secs)
     except KeyboardInterrupt:
         pass
-    stop.set()
+    # The base and the emulator are stopped while the pipe threads still serve them, so the base
+    # can finish its exit (it may still read or write a pipe on the way); then the threads stop.
     for p in (bases[-1], emu):
         p.terminate()
     for p in (bases[-1], emu):
@@ -464,6 +465,7 @@ def main():
             p.wait(5)
         except subprocess.TimeoutExpired:
             p.kill()
+    stop.set()
     log('bridge down')
 
 
