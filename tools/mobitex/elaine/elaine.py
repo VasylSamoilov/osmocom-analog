@@ -266,6 +266,13 @@ def answer(man, port, req):
         return CTP_PORT, rmp_split(mail_answer(man, q))
     if q['cmd'] in (CTP_ECHO, CTP_MSGGEN, CTP_DISCARD):
         return CTP_PORT, rmp_split(test_command(q))
+    if q['cmd'] == 0 and q.get('url') in ('http:///', 'http://'):
+        # The INet library sends this empty URL when a request of more than one datagram found no
+        # "multi-packet address" yet (netErrStaleMultiPktAddr): it learns the address from the
+        # source of any reply, reads a few bytes and closes the socket (the application then sends
+        # the request again). Anything more than one datagram would only be lost. The smallest page.
+        print('  empty URL (multi-datagram address probe): the smallest page', flush=True)
+        return CTP_PORT, rmp_split(url_page(cml_page('', [])))
     if q['cmd'] == 0 and 'url' in q:
         ext = dict(q.get('ext', []))
         conv = ext[0x85][0] if ext.get(0x85) else CONV_CML

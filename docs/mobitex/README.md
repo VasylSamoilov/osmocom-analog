@@ -22,6 +22,7 @@ seq, repetitions, mailbox, AKT, inactivation, SVP5 poll, uplink timeline, REB/RE
 | `13-errors.md` | error replies and the exact texts Clipper and iMessenger show |
 | `14-sbf-ack-and-voice.md` | `<SBF_ACK>` on-air layout as the M3000 sends it [inf]; Palm conformance not yet captured. The deprecated voice frames |
 | `15-standard-conformance.md` | what MIS and MASC specify against what the base does, area by area: status, why not, and what can still be implemented (prioritised) |
+| `palm-vii-32-results.md` | **The whole test set on the emulated Palm VII (Palm OS 3.2)**: activation and every answer, deactivation, web, mail, Diagnostics, MbxTest; differences from the VIIx; screenshots in `palm-vii/` |
 | `TODO.md` | **what comes next**: other Mobitex terminals (Ericsson, RIM, host interface, the MIS) in build order, smaller items, Palm VII, real hardware |
 | `16-gaps.md` | the gap list: what the base does not do yet, what can be implemented next and on what evidence (summary of 15) |
 | `real-palm-run-2026-12-15.md` | B210 base and a real Palm VII: its bursts |
