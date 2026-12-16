@@ -34,10 +34,14 @@
 #define MOBITEX_FEC_H1  0xBA
 #define MOBITEX_FEC_H0  0x75
 
-/* CRC-16 parameters */
+/* CRC-16 parameters: the shift-register form of a data block's CRC (18 bytes) */
 #define MOBITEX_CRC_POLY    0x0811
 #define MOBITEX_CRC_SR_INIT 0xF8E7
 #define MOBITEX_CRC_CR_INIT 0x2A5D
+#define MOBITEX_CRC_SR_TOP  0x8000	/* the shift register's top bit */
+/* The same CRC for any length (the X.25 FCS): bytes from the least significant bit */
+#define MOBITEX_CRC_X25_INIT	0xFFFF	/* register at the start; also inverts the result */
+#define MOBITEX_CRC_X25_POLY	0x8408	/* x^16 + x^12 + x^5 + 1, bit-reversed */
 
 /* Scrambler parameters */
 #define MOBITEX_SCRAMBLER_INIT  0x1E  /* 9-bit LFSR initial value: the output starts with nine 1s */

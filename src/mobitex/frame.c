@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <limits.h>
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
 #include "mobitex.h"
@@ -122,33 +123,41 @@ void mobitex_crc_bit(uint16_t *sr, uint16_t *cr, int bit)
 {
 	if (bit & 1)
 		*cr ^= *sr;
-	if (*sr & 0x8000)
+	if (*sr & MOBITEX_CRC_SR_TOP)
 		*sr = (*sr << 1) ^ MOBITEX_CRC_POLY;
 	else
 		*sr = (*sr << 1);
 }
 
-uint16_t mobitex_crc_finalize(uint16_t cr)
+/* The CRC of a data block's bytes, in the shift-register form above */
+static uint16_t block_crc(const uint8_t data[MOBITEX_DATA_BYTES])
 {
-	return cr;
+	uint16_t crc_sr, crc_cr;
+	int i, bit;
+
+	mobitex_crc_reset(&crc_sr, &crc_cr);
+	for (i = 0; i < MOBITEX_DATA_BYTES; i++) {
+		for (bit = 0; bit < CHAR_BIT; bit++)
+			mobitex_crc_bit(&crc_sr, &crc_cr, data[i] >> bit);
+	}
+	return crc_cr;
 }
 
-/* The CRC of n bytes: CRC-CCITT from 0xFFFF, bytes least significant bit first,
- * complemented (the X.25 FCS). For the 18 bytes of a data block it equals the
- * bit-serial form above (whose start values hold the 0xFFFF for 144 bits); a
- * short block's 4 bytes need this one. Checked against a RIM 950's coding. */
+/* The CRC of n bytes: the X.25 FCS. For the 18 bytes of a data block it equals
+ * the shift-register form above (whose start values stand for the all-ones start
+ * over 144 bits); a short block's 4 bytes need this one. Checked against a RIM
+ * 950's coding. */
 uint16_t mobitex_crc_bytes(const uint8_t *data, int n)
 {
-	uint16_t crc = 0xFFFF;
-	uint8_t x;
-	int i;
+	uint16_t crc = MOBITEX_CRC_X25_INIT;
+	int i, bit;
 
 	for (i = 0; i < n; i++) {
-		x = (crc ^ data[i]) & 0xFF;
-		x ^= x << 4;
-		crc = (crc >> 8) ^ ((uint16_t)x << 8) ^ ((uint16_t)x << 3) ^ (x >> 4);
+		crc ^= data[i];
+		for (bit = 0; bit < CHAR_BIT; bit++)
+			crc = (crc & 1) ? (crc >> 1) ^ MOBITEX_CRC_X25_POLY : crc >> 1;
 	}
-	return crc ^ 0xFFFF;
+	return crc ^ MOBITEX_CRC_X25_INIT;
 }
 
 /* ---- Interleaving ---- */
@@ -193,21 +202,15 @@ int mobitex_encode_block(mobitex_t *mobitex, const uint8_t data[18],
                          uint8_t bits_out[240])
 {
 	uint16_t codewords[20];
-	uint16_t crc_sr, crc_cr;
 	uint16_t crc;
-	int i, j;
+	int i;
 
 	/* Step 1: FEC-encode each of 18 data bytes */
 	for (i = 0; i < 18; i++)
 		codewords[i] = mobitex_fec_encode(data[i]);
 
 	/* Step 2: Compute CRC-16 over 144 data bits (LSB first per byte) */
-	mobitex_crc_reset(&crc_sr, &crc_cr);
-	for (i = 0; i < 18; i++) {
-		for (j = 0; j < 8; j++)
-			mobitex_crc_bit(&crc_sr, &crc_cr, (data[i] >> j) & 1);
-	}
-	crc = mobitex_crc_finalize(crc_cr);
+	crc = block_crc(data);
 
 	/* Step 3: Split CRC into high and low bytes, FEC-encode each */
 	codewords[18] = mobitex_fec_encode((crc >> 8) & 0xFF);
@@ -230,11 +233,10 @@ int mobitex_decode_block(mobitex_t *mobitex, const uint8_t bits_in[240],
 {
 	uint8_t bits[240];
 	uint16_t codewords[20];
-	uint16_t crc_sr, crc_cr;
 	uint16_t recv_crc;
 	int total_errors = 0;
 	int rc;
-	int i, j;
+	int i;
 
 	/* Step 1: Descramble 240 bits (copy first, then XOR with scrambler).
 	 * The scrambler runs continuously across all blocks in a frame —
@@ -265,15 +267,8 @@ int mobitex_decode_block(mobitex_t *mobitex, const uint8_t bits_in[240],
 	recv_crc = (((codewords[18] >> 4) & 0xFF) << 8) |
 	            ((codewords[19] >> 4) & 0xFF);
 
-	/* Step 5: Recompute CRC-16 over 144 data bits (LSB first per byte) */
-	mobitex_crc_reset(&crc_sr, &crc_cr);
-	for (i = 0; i < 18; i++) {
-		for (j = 0; j < 8; j++)
-			mobitex_crc_bit(&crc_sr, &crc_cr, (data_out[i] >> j) & 1);
-	}
-
-	/* Step 6: Compare computed CRC with received CRC */
-	if (mobitex_crc_finalize(crc_cr) != recv_crc)
+	/* Step 5: Recompute CRC-16 over 144 data bits and compare */
+	if (block_crc(data_out) != recv_crc)
 		return -1; /* CRC failure */
 
 	return 0;

@@ -12,7 +12,6 @@ int      mobitex_fec_decode(int *codeword);
 /* ---- CRC-16 ---- */
 void     mobitex_crc_reset(uint16_t *sr, uint16_t *cr);
 void     mobitex_crc_bit(uint16_t *sr, uint16_t *cr, int bit);
-uint16_t mobitex_crc_finalize(uint16_t cr);
 
 /* ---- Interleaving ---- */
 void     mobitex_interleave(const uint16_t codewords[20], uint8_t bits[240]);
