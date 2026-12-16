@@ -1694,7 +1694,10 @@ static void mobitex_tx_fri(mobitex_t *mobitex)
 	memset(&hdr, 0, sizeof(hdr));
 	hdr.base_id = mobitex->tx_base_id;
 	hdr.area_id = mobitex->tx_area_id;
-	hdr.cflags = 0;
+	/* CFlags 4 as the real network's FRIs: bit 2 opens the free cycle; a
+	 * BlackBerry 950 starts its access slot count on it and never sends
+	 * without it. The data block follows (header only is bit 0 or 1). */
+	hdr.cflags = 4;
 	mobitex_encode_header(&hdr, bits + pos);
 	pos += MOBITEX_HEADER_BITS;
 
