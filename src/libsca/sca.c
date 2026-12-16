@@ -47,7 +47,6 @@
 #define SCA_MEAS_S	1.0		/* the RX measurements over this */
 
 static const char *const modes[] = { "off", "on", NULL };
-static const char *const sqls[] = { "off", "noise", NULL };
 static const char *const chans[] = { "mono", "left", "right", NULL };
 
 const setting_t sca_settings[] = {
@@ -63,12 +62,6 @@ const setting_t sca_settings[] = {
 	  SETTING_REFUSE, SETTING_REINIT, " Hz", "audio bandwidth (practice 5 kHz)", NULL },
 	{ "emph", SETTING_DOUBLE, offsetof(sca_cfg_t, emph_us), 0.0, 0.0, 300.0, NULL, NULL,
 	  SETTING_REFUSE, SETTING_REINIT, " us", "pre- / de-emphasis time constant, 0 flat (no standard: stations measured flat .. ~150 us)", NULL },
-	{ "sql", SETTING_ENUM, offsetof(sca_cfg_t, sql), FMSQL_NOISE, 0, 0, sqls, NULL,
-	  SETTING_REFUSE, SETTING_LIVE, NULL, "RX squelch: off, or noise (mutes when the subcarrier is missing or weak)", NULL },
-	{ "open", SETTING_DOUBLE, offsetof(sca_cfg_t, sql_open), 12.0, 0.0, 40.0, NULL, NULL,
-	  SETTING_REFUSE, SETTING_LIVE, " dB", "the squelch opens at this SINAD", NULL },
-	{ "close", SETTING_DOUBLE, offsetof(sca_cfg_t, sql_close), 8.0, 0.0, 40.0, NULL, NULL,
-	  SETTING_REFUSE, SETTING_LIVE, " dB", "the squelch closes below this SINAD (at most open)", NULL },
 	{ "tx-dev", SETTING_STRING, offsetof(sca_cfg_t, tx_dev), 0, 0, SCA_NAME_MAX, NULL, NULL,
 	  SETTING_REFUSE, SETTING_RESTART, NULL, "TX audio from this sound card", NULL },
 	{ "tx-ch", SETTING_ENUM, offsetof(sca_cfg_t, tx_ch), SCA_CH_MONO, 0, 0, chans, NULL,
@@ -127,12 +120,6 @@ int sca_cfg_check(const sca_cfg_t *c, const char **bad)
 		b = "bw";
 	else if (!(c->emph_us >= 0.0 && c->emph_us <= 300.0))
 		b = "emph";
-	else if (c->sql != FMSQL_OFF && c->sql != FMSQL_NOISE)
-		b = "sql";
-	else if (!(c->sql_open >= 0.0 && c->sql_open <= 40.0))
-		b = "open";
-	else if (!(c->sql_close >= 0.0 && c->sql_close <= c->sql_open))
-		b = "close";
 	else if (c->tx_ch < SCA_CH_MONO || c->tx_ch > SCA_CH_RIGHT)
 		b = "tx-ch";
 	else if (c->rx_ch < SCA_CH_MONO || c->rx_ch > SCA_CH_RIGHT)
@@ -535,7 +522,6 @@ void sca_tx_process(sca_tx_t *t, const sample_t *audio, int na, sample_t *mpx, i
 int sca_rx_init(sca_rx_t *r, double fs, double fa, const sca_cfg_t *c)
 {
 	const char *bad;
-	fmsql_cfg_t q;
 	double pass, stop;
 
 	memset(r, 0, sizeof(*r));
@@ -557,16 +543,7 @@ int sca_rx_init(sca_rx_t *r, double fs, double fa, const sca_cfg_t *c)
 	}
 	emph_init(&r->emph, fa, c->emph_us, 0);
 	r->last_re = 1.0;
-	r->sql_ok = (fmsql_init(&r->sql, fa, c->audio_bw, pass, c->emph_us) == 0);
-	if (r->sql_ok) {
-		fmsql_cfg_defaults(&q);
-		q.mode = c->sql;
-		q.open_db = c->sql_open;
-		q.close_db = c->sql_close;
-		fmsql_apply(&r->sql, &q);
-	}
 	r->m_len = (long)(fa * SCA_MEAS_S);
-	r->st.open = !(r->sql_ok && c->sql == FMSQL_NOISE);
 	return 0;
 }
 
@@ -574,12 +551,8 @@ void sca_rx_exit(sca_rx_t *r)
 {
 	resamp_exit(&r->down);
 	resamp_exit(&r->alp);
-	if (r->sql_ok)
-		fmsql_exit(&r->sql);
 	free(r->disc);
-	free(r->iq);
 	r->disc = NULL;
-	r->iq = NULL;
 }
 
 int sca_rx_apply(sca_rx_t *r, const sca_cfg_t *c)
@@ -597,18 +570,8 @@ int sca_rx_apply(sca_rx_t *r, const sca_cfg_t *c)
 			return rc;
 		sca_rx_exit(r);
 		*r = n;
-	} else {
+	} else
 		r->cfg = *c;
-		if (r->sql_ok) {
-			fmsql_cfg_t q;
-
-			fmsql_get_cfg(&r->sql, &q);
-			q.mode = c->sql;
-			q.open_db = c->sql_open;
-			q.close_db = c->sql_close;
-			fmsql_apply(&r->sql, &q);
-		}
-	}
 	r->st.seq++;
 	return 0;
 }
@@ -620,8 +583,6 @@ void sca_rx_get_status(const sca_rx_t *r, sca_rx_status_t *st)
 
 void sca_rx_reset(sca_rx_t *r)
 {
-	if (r->sql_ok)
-		fmsql_reset(&r->sql);
 	r->m_sum = r->m_sum2 = r->m_peak = r->m_mag = 0.0;
 	r->m_n = 0;
 	r->st.seq++;
@@ -657,19 +618,13 @@ int sca_rx_process(sca_rx_t *r, const sample_t *mpx, int n, sample_t *audio)
 	sample_t oi[SCA_CARRY], oq[SCA_CARRY], y, dummy;
 	double k = r->fa / (2.0 * M_PI * r->cfg.deviation);
 	int max = sca_rx_max_out(r, n), i, c, m, na = 0;
-	fmsql_status_t q;
 
 	if (max > r->buf_size) {
 		sample_t *d = realloc(r->disc, max * sizeof(*d));
-		float *iq;
 
 		if (!d)
 			return 0;
 		r->disc = d;
-		iq = realloc(r->iq, 2 * max * sizeof(*iq));
-		if (!iq)
-			return 0;
-		r->iq = iq;
 		r->buf_size = max;
 	}
 	for (i = 0; i < n; i++) {
@@ -685,26 +640,15 @@ int sca_rx_process(sca_rx_t *r, const sample_t *mpx, int n, sample_t *audio)
 			r->last_re = oi[c];
 			r->last_im = oq[c];
 			r->disc[na] = d;
-			r->iq[2 * na] = oi[c];
-			r->iq[2 * na + 1] = oq[c];
 			rx_measure(r, d, sqrt(oi[c] * oi[c] + oq[c] * oq[c]));
 			na++;
 		}
 	}
-	if (r->sql_ok && r->cfg.sql == FMSQL_NOISE) {
-		fmsql_process(&r->sql, r->disc, r->iq, na);
-		fmsql_get_status(&r->sql, &q);
-		if (q.open != r->st.open)
-			r->st.seq++;
-		r->st.open = q.open;
-		r->st.sinad_db = q.sinad_db;
-	} else
-		r->st.open = 1;
 	for (i = 0; i < na; i++) {
 		double x = emph_process(&r->emph, r->disc[i]);
 
 		resamp_process(&r->alp, x, 0.0, &y, &dummy);
-		audio[i] = r->st.open ? y * SCA_RX_LEVEL : 0.0;
+		audio[i] = y * SCA_RX_LEVEL;
 	}
 	return na;
 }

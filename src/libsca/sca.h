@@ -27,8 +27,8 @@
  * TX: audio low-pass, pre-emphasis, a look-ahead scaler (a smooth gain, never a clipper), FM at the
  * audio rate as complex baseband, shaped while it is brought up to the signal rate, moved to the
  * subcarrier and added to the multiplex. RX: the multiplex moved down, the channel filter while
- * it is brought down to the audio rate, the discriminator, de-emphasis, audio low-pass, the noise
- * squelch (libfmsql). Single thread.
+ * it is brought down to the audio rate, the discriminator, de-emphasis, audio low-pass. Single
+ * thread.
  */
 
 #ifndef _SCA_H
@@ -38,7 +38,6 @@
 #include "../libsample/sample.h"
 #include "../libsettings/settings.h"
 #include "../libchannels/resamp.h"
-#include "../libfmsql/fmsql.h"
 
 #define SCA_MAX		4		/* subcarriers per station */
 #define SCA_NAME_MAX	128
@@ -56,8 +55,6 @@ typedef struct sca_cfg {
 	double		injection;		/* % of 75 kHz */
 	double		audio_bw;		/* audio low-pass (Hz) */
 	double		emph_us;		/* pre- / de-emphasis time constant (0: flat) */
-	int		sql;			/* RX squelch: enum fmsql_mode */
-	double		sql_open, sql_close;	/* its SINAD thresholds (dB) */
 	char		tx_dev[SCA_NAME_MAX];	/* TX source: a sound card ("" none) */
 	int		tx_ch;			/* enum sca_chan */
 	char		tx_file[SCA_NAME_MAX];	/* TX source: a WAV file played in a loop ("" none) */
@@ -157,8 +154,6 @@ void sca_tx_process(sca_tx_t *t, const sample_t *audio, int na, sample_t *mpx, i
 
 typedef struct sca_rx_status {
 	unsigned long	seq;
-	int		open;			/* the squelch (always 1 when off) */
-	double		sinad_db;		/* its estimate */
 	double		offset_hz;		/* the subcarrier's frequency error (mean of the discriminator) */
 	double		dev_rms, dev_peak;	/* the deviation (Hz), the last second */
 	double		injection;		/* measured (%), the last second */
@@ -174,10 +169,7 @@ typedef struct sca_rx {
 	double		last_re, last_im;
 	sca_emph_t	emph;
 	resamp_t	alp;			/* audio low-pass */
-	fmsql_t		sql;
-	int		sql_ok;			/* its noise band fits */
 	sample_t	*disc;			/* the discriminator of a block (deviation units) */
-	float		*iq;
 	int		buf_size;
 	/* measurement over a second */
 	double		m_sum, m_sum2, m_peak, m_mag;
@@ -191,7 +183,7 @@ void sca_rx_get_status(const sca_rx_t *r, sca_rx_status_t *st);
 void sca_rx_reset(sca_rx_t *r);
 /* audio samples n multiplex samples give at most */
 int sca_rx_max_out(const sca_rx_t *r, int n);
-/* mpx (n samples) -> audio (returned count, at most sca_rx_max_out(n)), muted while closed */
+/* mpx (n samples) -> audio (returned count, at most sca_rx_max_out(n)) */
 int sca_rx_process(sca_rx_t *r, const sample_t *mpx, int n, sample_t *audio);
 
 #endif

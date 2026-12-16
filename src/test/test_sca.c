@@ -1,6 +1,6 @@
 /* libsca: the round trip TX -> multiplex -> RX on synthetic signals: level, response, distortion,
  * injection, crosstalk both ways (47 CFR 73.319 before 1983: 60 dB into the main channel;
- * McMartin: ~55 dB from it), the occupied band, two subcarriers, the scaler, the squelch, the
+ * McMartin: ~55 dB from it), the occupied band, two subcarriers, the scaler, no squelch, the
  * rules (73.319, ITU-R BS.450-4).
  *
  * (C) 2026 by Vasyl Samoilov <vasyl.samoilov@gmail.com>
@@ -355,7 +355,6 @@ int main(void)
 		printf("-- signal rate %.0f\n", fs);
 		/* level and SINAD at 1 kHz, -6 dBFS */
 		sca_cfg_defaults(&c, 67000.0);
-		c.sql = FMSQL_OFF;
 		round_trip(fs, &c, 1000.0, -6.0, &g, &s, &rst);
 		check(fabs(g) < 0.1, "67k 1 kHz -6 dBFS: back at the rated level -6 dB (%+.3f dB)", g);
 		check(s > 50.0, "  SINAD %.1f dB (> 50)", s);
@@ -513,34 +512,24 @@ int main(void)
 		sca_tx_exit(&tx[1]);
 	}
 
-	/* the squelch: noise alone stays closed, the subcarrier opens it */
+	/* no squelch (none in 73.319 or BS.450): with no subcarrier the receiver plays what its
+	 * channel gives (noise), never muted */
 	sca_cfg_defaults(&c, 67000.0);
 	noise_sigma = 0.01;
 	sca_rx_init(&rx, 480000.0, FA, &c);
-	sca_tx_init(&tx[0], FA, 480000.0, &c);
 	hzs[0] = 0.0;
 	mpx = make_mpx(480000.0, 3.0, tx, 0, hzs, dbs, white, &n);
 	au = receive(&rx, mpx, n, &na);
-	sca_rx_get_status(&rx, &rst);
 	{
-		int loud = 0;
+		int silent = 0;
 
-		for (i = 0; i < na; i++)
-			if (au[i] != 0.0)
-				loud++;
-		check(!rst.open && loud == 0, "noise alone (no subcarrier): squelch closed, %d samples out, SINAD est %.1f dB", loud, rst.sinad_db);
+		for (i = (int)(0.3 * FA); i < na; i++)
+			if (au[i] == 0.0)
+				silent++;
+		check(na > (int)(2.5 * FA) && silent == 0, "noise alone (no subcarrier): played, %d of %d samples muted", silent, na - (int)(0.3 * FA));
 	}
 	free(mpx);
 	free(au);
-	hzs[0] = 1000.0;
-	dbs[0] = -6.0;
-	mpx = make_mpx(480000.0, 1.0, tx, 1, hzs, dbs, white, &n);
-	au = receive(&rx, mpx, n, &na);
-	sca_rx_get_status(&rx, &rst);
-	check(rst.open, "subcarrier (10 %%) over the same noise: open, SINAD est %.1f dB", rst.sinad_db);
-	free(mpx);
-	free(au);
-	sca_tx_exit(&tx[0]);
 	sca_rx_exit(&rx);
 
 	printf("%d checks, %d failed\n", checks, fails);

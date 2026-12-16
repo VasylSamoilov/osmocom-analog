@@ -1596,9 +1596,9 @@ static int radio_sca_init(radio_t *radio, const char *main_tx_dev, const char *m
 				snprintf(emph, sizeof(emph), "%.0f us", c->emph_us);
 			else
 				snprintf(emph, sizeof(emph), "flat");
-			LOGP(DRADIO, LOGL_NOTICE, "SCA %.0f Hz %s: +-%.0f Hz, %.1f %%, audio %.0f Hz, emphasis %s; TX %s; RX %s (squelch %s)\n",
+			LOGP(DRADIO, LOGL_NOTICE, "SCA %.0f Hz %s: +-%.0f Hz, %.1f %%, audio %.0f Hz, emphasis %s; TX %s; RX %s\n",
 			     c->freq, c->mode == SCA_ON ? "on" : "off", c->deviation, c->injection, c->audio_bw, emph,
-			     s->tx_on ? src : "-", s->rx_on ? dst : "-", c->sql == FMSQL_NOISE ? "noise" : "off");
+			     s->tx_on ? src : "-", s->rx_on ? dst : "-");
 		}
 	}
 	return 0;
@@ -1696,8 +1696,8 @@ static void radio_sca_log(radio_t *radio, struct radio_sca *s, int level)
 
 	(void)radio;
 	sca_rx_get_status(&s->rx, &st);
-	LOGP(DRADIO, level, "SCA %.0f Hz RX: %s, SINAD %.1f dB, offset %+.1f Hz, deviation %.0f Hz rms / %.0f peak, injection %.1f %%\n",
-	     s->rx.cfg.freq, st.open ? "open" : "closed", st.sinad_db, st.offset_hz, st.dev_rms, st.dev_peak, st.injection);
+	LOGP(DRADIO, level, "SCA %.0f Hz RX: offset %+.1f Hz, deviation %.0f Hz rms / %.0f peak, injection %.1f %%\n",
+	     s->rx.cfg.freq, st.offset_hz, st.dev_rms, st.dev_peak, st.injection);
 }
 
 /* the subcarriers from the multiplex (n samples, units of the rated deviation) */
@@ -1707,7 +1707,6 @@ static void radio_sca_rx(radio_t *radio, const sample_t *mpx, int n)
 
 	for (k = 0; k < radio->sca_n; k++) {
 		struct radio_sca *s = &radio->sca[k];
-		int was_open = s->rx.st.open;
 
 		if (!s->rx_on || s->rx.cfg.mode != SCA_ON)
 			continue;
@@ -1721,8 +1720,6 @@ static void radio_sca_rx(radio_t *radio, const sample_t *mpx, int n)
 		}
 		if (s->rx_link.card >= 0)
 			radio_sca_link_save(&s->rx_link, s->buf, na);
-		if (s->rx.st.open != was_open)
-			radio_sca_log(radio, s, LOGL_NOTICE);
 		s->log_at += (double)n / radio->signal_samplerate;
 		if (s->log_at >= RADIO_SCA_LOG_S) {
 			s->log_at = 0.0;
@@ -1820,9 +1817,9 @@ int radio_sca_apply(radio_t *radio, int idx, const sca_cfg_t *c, char *err, size
 	if ((radio->rds || radio->rds2) && sca_rds_too_close(c))
 		LOGP(DRADIO, LOGL_NOTICE, "SCA %.0f Hz: +-%.0f Hz beside RDS takes RDS's upper half into its channel: about 17 dB SINAD at full deviation (+-%.0f Hz: 47 dB)\n",
 		     c->freq, c->deviation, SCA_DEV_RDS);
-	LOGP(DRADIO, LOGL_NOTICE, "SCA %d: %.0f Hz %s, +-%.0f Hz, %.1f %%, audio %.0f Hz, emphasis %.0f us, squelch %s %.1f / %.1f dB, tone %.0f Hz\n",
+	LOGP(DRADIO, LOGL_NOTICE, "SCA %d: %.0f Hz %s, +-%.0f Hz, %.1f %%, audio %.0f Hz, emphasis %.0f us, tone %.0f Hz\n",
 	     idx, c->freq, c->mode == SCA_ON ? "on" : "off", c->deviation, c->injection, c->audio_bw, c->emph_us,
-	     c->sql == FMSQL_NOISE ? "noise" : "off", c->sql_open, c->sql_close, c->tone);
+	     c->tone);
 	return 0;
 }
 
@@ -1845,9 +1842,9 @@ void radio_sca_status_line(radio_t *radio, int idx, char *buf, size_t len)
 		sca_tx_get_status(&s->tx, &t);
 	if (s->rx_on)
 		sca_rx_get_status(&s->rx, &r);
-	snprintf(buf, len, "index=%d freq=%.0f mode=%s dev=%.0f inj=%.1f tx=%d rx=%d open=%d sinad=%.1f offset=%.1f dev_rms=%.0f dev_peak=%.0f inj_meas=%.2f "
+	snprintf(buf, len, "index=%d freq=%.0f mode=%s dev=%.0f inj=%.1f tx=%d rx=%d offset=%.1f dev_rms=%.0f dev_peak=%.0f inj_meas=%.2f "
 		 "tx_peak=%.3f tx_limited=%lu tx_gain_min=%.3f",
-		 idx, c->freq, c->mode == SCA_ON ? "on" : "off", c->deviation, c->injection, s->tx_on, s->rx_on, r.open, r.sinad_db, r.offset_hz,
+		 idx, c->freq, c->mode == SCA_ON ? "on" : "off", c->deviation, c->injection, s->tx_on, s->rx_on, r.offset_hz,
 		 r.dev_rms, r.dev_peak, r.injection, t.peak, t.limited, t.gain_min);
 }
 

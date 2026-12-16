@@ -310,7 +310,6 @@ main ones:
 | `inj` | 10 % | injection, % of 75 kHz (live) |
 | `bw` | 5000 Hz | audio bandwidth |
 | `emph` | 0 (flat) | pre- / de-emphasis in µs. There is no standard: real stations measured flat to about 150 µs |
-| `sql`, `open`, `close` | noise, 12 / 8 dB | RX noise squelch by the subcarrier's SINAD (libfmsql) |
 | `tx-dev`, `tx-ch` | none, mono | TX audio from a sound card: its left, right, or both mixed |
 | `tx-file` | none | TX audio from a WAV file, in a loop |
 | `tone`, `tone-db` | 0, −6 dBFS | a test tone instead of the audio (live) |
@@ -339,8 +338,9 @@ main ones:
   - `\set_sca <n> <name> <value>` and `\get_sca <n> [name]` change and read
     the settings. Rules are checked again; the total injection cannot rise above
     the start's. Sound cards and files are fixed at start.
-  - `\sca_status <n>` gives the RX state: open or closed, SINAD, carrier offset,
-    deviation, injection.
+  - `\sca_status <n>` gives the RX readings: carrier offset, deviation,
+    injection. There is no squelch (neither 73.319 nor BS.450 defines one): the
+    receiver always plays.
   - `\sca_reset_counters <n>` resets its counters.
 
 Measured quality, wideband PESQ (P.862.2, 1 to 4.5, male / female EBU SQAM
@@ -359,8 +359,7 @@ TX → IQ file with white noise at a CNR (in 200 kHz) → RX:
 
 - A 10 % subcarrier has its own carrier-to-noise about 14 dB below the
   station's (46 dB at a CNR of 60), and its noise falls 10 dB per 10 dB of CNR. Good subcarrier
-  speech needs a strong signal: CNR 50–60 dB or more. The squelch stayed open
-  down to CNR 30.
+  speech needs a strong signal: CNR 50–60 dB or more.
 - **A real programme, synthetic RF.** Four real broadcast multiplex
   recordings (192 kHz) were FM-modulated again, with our 67k and 92k speech
   added.
