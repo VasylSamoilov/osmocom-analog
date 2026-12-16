@@ -27,6 +27,9 @@ Settings (environment):
                    handheld named in the 2002 capture)
   BRAMBLE_ADDRESS_TYPES  address types the mail service serves (bit n = type n; default 0x1C1E:
                    e-mail, phone, fax, one-way pager, PIN, IVR, I@P)
+  BRAMBLE_IPPP_SERVICE  service id of the web gateway for the handheld's browser (default I101101)
+  BRAMBLE_WEB      1: the browser's requests are fetched from the web (HTML turned into text);
+                   0: answered "off" (default 1)
   BRAMBLE_ALP_SERVICE  service id of the address lookup (default A101101); the directory is
                    spool/addressbook.txt, one line a person: name;email;phone;fax;pager;pin;company
   BRAMBLE_STORED   1: send the mail compressed as a handheld does (padded to 8 bytes), 0: uncoded
@@ -52,6 +55,10 @@ import struct
 import sys
 import time
 
+import queue
+import threading
+
+import ippp
 import rimproto as rp
 
 _l = os.environ.get('BRAMBLE_LISTEN', '127.0.0.1:4062')
@@ -63,6 +70,8 @@ REG_PORT = 3
 SERVICE = os.environ.get('BRAMBLE_SERVICE', 'G101101').encode()
 ALP_SERVICE = os.environ.get('BRAMBLE_ALP_SERVICE', 'A101101').encode()
 ADDRESS_TYPES = int(os.environ.get('BRAMBLE_ADDRESS_TYPES', '0x1C1E'), 0)
+IPPP_SERVICE = os.environ.get('BRAMBLE_IPPP_SERVICE', 'I101101').encode()
+WEB = os.environ.get('BRAMBLE_WEB', '1') != "0"
 STORED = os.environ.get('BRAMBLE_STORED', '1') != '0'
 DOMAIN = os.environ.get('BRAMBLE_DOMAIN', 'bramble.local')
 FIRST = int(os.environ.get('BRAMBLE_FIRST', '2048'))    # bytes of a text sent at first; the rest by "More"
@@ -83,6 +92,7 @@ class Handheld:
         self.sending = {}       # datagram id -> inbox file
         self.retry = {}         # inbox file -> time it may be sent again
         self.sb_sent = {}       # service book UID -> time sent, until acknowledged
+        self.web = {}           # browser connection id -> ippp.Connection
         self.txid = int(time.time()) & 0x7FFFFFFF
         self.state_file = os.path.join(SPOOL, 'state', '%06X.json' % man)
         try:
@@ -103,6 +113,7 @@ class Bramble:
         self.sock.bind(LISTEN)
         self.base = None
         self.hh = {}
+        self.done = queue.Queue()   # (handheld, connection, answer) from the web fetches
         for d in ('inbox', 'outbox', 'delivered', 'state'):
             os.makedirs(os.path.join(SPOOL, d), exist_ok=True)
 
@@ -190,6 +201,12 @@ class Bramble:
             return
         if g['ctype'] == b'RIM_REG':
             log('MAN %06X: registration confirmed (RIM_REG)' % man)
+            return
+        if g['command'] == 3 and g['ctype'] == b'IPPP':
+            try:
+                self.browser(h, rp.container_parse(g['content'])[0])
+            except ValueError as e:
+                log('MAN %06X: browser container not decoded (%s)' % (man, e))
             return
         if g['command'] == 3 and g['ctype'] == b'ALP':
             try:
@@ -323,7 +340,8 @@ class Bramble:
             have.add(h.state['service_book'])
         for cid, uid, name, desc, types in (
                 ('CMIME', SERVICE.decode(), 'Bramble', 'Bramble gateway', ADDRESS_TYPES),
-                ('ALP', ALP_SERVICE.decode(), 'Bramble lookup', 'Bramble address lookup', None)):
+                ('ALP', ALP_SERVICE.decode(), 'Bramble lookup', 'Bramble address lookup', None),
+                ('IPPP', IPPP_SERVICE.decode(), 'Bramble web', 'Bramble web gateway', None)):
             if uid in have or time.time() - h.sb_sent.get(uid, 0) < 120:
                 continue
             rec = rp.service_book_build(uid, MAN, name=name, address='%d@%s' % (h.man, DOMAIN), cid=cid,
@@ -332,6 +350,51 @@ class Bramble:
             self.send_datagram(h, rp.service_book_gme(h.txid, rec), 'service book %s (%s)' % (uid, cid),
                                'sb:' + uid)
             h.sb_sent[uid] = time.time()
+
+    def browser(self, h, content):
+        """A datagram of the handheld's web browser (IPPP): collect the request; when it is
+        complete fetch it in the background and send the answer back."""
+        try:
+            dg = ippp.decode_datagram(content)
+        except ValueError as e:
+            log('MAN %06X: browser datagram not decoded (%s): %s' % (h.man, e, content.hex()))
+            return
+        conn = h.web.setdefault(dg.conn_id, ippp.Connection(dg.conn_id))
+        state = conn.feed(dg)
+        if state == 'closed':
+            log('MAN %06X: browser connection %d closed' % (h.man, dg.conn_id))
+            h.web.pop(dg.conn_id, None)
+        elif state == 'request':
+            req = conn.request()
+            log('MAN %06X: browser %s %s (host %s:%s)' % (h.man, req.method, req.path, conn.host, conn.port))
+            if not WEB:
+                self.done.put((h, conn, ippp.Message(status=503, headers=[('content-type', 'text/plain')],
+                                                     body=b'The web gateway is off.')))
+                return
+
+            def work():
+                try:
+                    ans = ippp.fetch(req, conn.host, conn.port)
+                except Exception as e:      # any failure becomes an answer, never a lost request
+                    ans = ippp.Message(status=502, headers=[('content-type', 'text/plain')],
+                                       body=('Bramble: %s' % e).encode('latin-1', 'replace'))
+                self.done.put((h, conn, ans))
+            threading.Thread(target=work, daemon=True).start()
+
+    def browser_answers(self):
+        while True:
+            try:
+                h, conn, ans = self.done.get_nowait()
+            except queue.Empty:
+                return
+            dgs = conn.response_datagrams(ans)
+            log('MAN %06X: browser answer, %d datagrams' % (h.man, len(dgs)))
+            for d in dgs:
+                h.txid = (h.txid + 1) & 0x7FFFFFFF
+                g = rp.gme_build(h.txid, rp.container_build(d.encode(), STORED), [(0x10, IPPP_SERVICE)],
+                                 ctype=b'IPPP')
+                self.send_datagram(h, g, 'browser datagram %d' % d.seq)
+            h.web.pop(conn.conn_id, None)
 
     def relay_pin(self, h, g, pin):
         """A message from one handheld to another by PIN comes to the gateway (encrypted with
@@ -455,6 +518,7 @@ class Bramble:
                     self.returned(kind, man, data[7], data[8:])
                 else:
                     log('datagram 0x%02X from the base ignored' % kind)
+            self.browser_answers()
             if self.base and time.time() - last >= 2:
                 last = time.time()
                 self.scan_inbox()

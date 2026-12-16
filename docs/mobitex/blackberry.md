@@ -149,10 +149,33 @@ and the shortest big-endian value.
 Bramble sends the ALP record (UID `A101101`) with the mail record and searches
 `spool/addressbook.txt` (`name;email;phone;fax;pager;pin;company`) in name, e-mail and company.
 
+### Web browser (IPPP)
+
+The 2.5 handheld's browser speaks HTTP through the gateway: a service record with the content id
+`IPPP`, and envelopes with the content type `IPPP` (command 3, container as for mail), each
+carrying one datagram of at most 1024 bytes:
+
+`10 | connection id (4, signed) | sequence (1) | flags (1) | 00000000 | [address] | payload`
+
+- address (flags bit 0, the first datagram): `STR("httpc") 06 10 STR(host) port (2)`, STR = a
+  2-byte length and the text
+- flags from the handheld: 01 the first datagram, 00 the next ones, 04 it dropped the connection;
+  from the gateway exactly: 00 data, 04 the last datagram, 80 abort; 01/05 open a connection to
+  the handheld (push, negative connection id, port 7874)
+- sequence numbers count datagrams per direction from 0; a request is complete when its headers
+  and its Content-Length bytes are in
+- payload: compact HTTP: `10`, the start line (with a dictionary of common words) and 0, header
+  fields (a token 0x80 + n for 58 known names with a typed value, or `name\0value\0`), 0, body
+
+The browser takes `text/plain` and WML (WMLC) only. Bramble (`ippp.py`) assembles a request,
+fetches it from the web (`BRAMBLE_WEB=1`, the default), turns HTML into text and sends the answer
+back in datagrams; HTML to WMLC, https and push are not done.
+
 ## Open
 
 
 - A real network's registration of a handheld ("Handheld is not registered"), and what the
   gateway sends back besides mail (delivery confirmations, errors).
 - Encryption (Enterprise Edition: the container's key and cipher).
-- No real handheld has run against the base yet. The 2.5 browser (content type `IPPP`, compacted HTTP) and calendar (`CICAL`) are not done.
+- No real handheld has run against the base yet. The browser gateway is tested against a stand-in
+  only. The calendar (`CICAL`) is not done.
