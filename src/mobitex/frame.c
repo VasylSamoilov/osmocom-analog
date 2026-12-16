@@ -300,142 +300,71 @@ int mobitex_decode_short_block(mobitex_t *mobitex, const uint8_t bits_in[MOBITEX
 
 /* ---- Frame Header ---- */
 
+/* The header's two control bytes, and how the area ID is split between them */
+#define FIELD_MASK(bits)	((1 << (bits)) - 1)
+#define AREA_LOW_BITS		(CHAR_BIT - MOBITEX_CFLAGS_BITS)	/* in control byte 2 */
+#define AREA_HIGH_BITS		(MOBITEX_AREA_ID_BITS - AREA_LOW_BITS)	/* in control byte 1 */
+
+/* n bits of value into bits[], the most significant first */
+static void put_bits(uint8_t *bits, unsigned int value, int n)
+{
+	int i;
+
+	for (i = 0; i < n; i++)
+		bits[i] = (value >> (n - 1 - i)) & 1;
+}
+
+/* n bits from bits[], the most significant first */
+static unsigned int get_bits(const uint8_t *bits, int n)
+{
+	unsigned int value = 0;
+	int i;
+
+	for (i = 0; i < n; i++)
+		value = (value << 1) | (bits[i] & 1);
+	return value;
+}
+
 /*
- * Encode a frame header into 24 over-the-air bits.
- *
- * 24-bit layout (matching PDW's shift-register extraction):
- *   bits 0-7:   CB1 data (8 bits, MSB first)
- *   bits 8-15:  CB2 data (8 bits, MSB first)
- *   bits 16-19: CB1 FEC parity (4 bits, MSB first)
- *   bits 20-23: CB2 FEC parity (4 bits, MSB first)
- *
- * PDW's frame_sync() sets bc=25 then immediately decrements to 24,
- * so it collects exactly 24 bits after the framesync match. No spare bit.
- *
- * Control byte 1 data packing:
- *   bits 7-2: Base ID (6 bits)
- *   bits 1-0: upper 2 bits of Area ID
- *
- * Control byte 2 data packing:
- *   bits 7-4: lower 4 bits of Area ID
- *   bits 3-0: CFlags (4 bits)
+ * The frame header: control byte 1 = base ID | the area ID's high bits, control
+ * byte 2 = the area ID's low bits | CFlags. On air: the two data bytes, then
+ * the two 4-bit parities, each most significant bit first (24 bits).
  */
 void mobitex_encode_header(const mobitex_frame_header_t *hdr,
                            uint8_t bits_out[MOBITEX_HEADER_BITS])
 {
-	uint8_t cb1_data, cb2_data;
-	int cb1_codeword, cb2_codeword;
-	int i;
+	uint8_t control1 = (uint8_t)((hdr->base_id & FIELD_MASK(MOBITEX_BASE_ID_BITS)) << AREA_HIGH_BITS
+				     | ((hdr->area_id >> AREA_LOW_BITS) & FIELD_MASK(AREA_HIGH_BITS)));
+	uint8_t control2 = (uint8_t)((hdr->area_id & FIELD_MASK(AREA_LOW_BITS)) << MOBITEX_CFLAGS_BITS
+				     | (hdr->cflags & FIELD_MASK(MOBITEX_CFLAGS_BITS)));
 
-	/* Pack fields into two control byte data values */
-	cb1_data = ((hdr->base_id & 0x3F) << 2) | ((hdr->area_id >> 4) & 0x03);
-	cb2_data = ((hdr->area_id & 0x0F) << 4) | (hdr->cflags & 0x0F);
-
-	/* FEC-encode each control byte (8-bit data → 12-bit codeword) */
-	cb1_codeword = mobitex_fec_encode(cb1_data);
-	cb2_codeword = mobitex_fec_encode(cb2_data);
-
-	/* 24-bit layout matching PDW's shift-register extraction:
-	 *   bits 0-7:   CB1 data (MSB first)
-	 *   bits 8-15:  CB2 data (MSB first)
-	 *   bits 16-19: CB1 FEC parity (MSB first)
-	 *   bits 20-23: CB2 FEC parity (MSB first)
-	 *
-	 * PDW's frame_sync() sets bc=25 then immediately decrements to 24,
-	 * so it collects exactly 24 bits after the framesync match. There is
-	 * no spare bit — the 24 bits are two 12-bit FEC codewords laid out
-	 * as [data1(8)][data2(8)][parity1(4)][parity2(4)]. */
-
-	/* Bits 0-7: CB1 data (MSB first) */
-	for (i = 0; i < 8; i++)
-		bits_out[i] = (cb1_data >> (7 - i)) & 1;
-
-	/* Bits 8-15: CB2 data (MSB first) */
-	for (i = 0; i < 8; i++)
-		bits_out[8 + i] = (cb2_data >> (7 - i)) & 1;
-
-	/* Bits 16-19: CB1 FEC parity (MSB first) */
-	for (i = 0; i < 4; i++)
-		bits_out[16 + i] = ((cb1_codeword & 0x0F) >> (3 - i)) & 1;
-
-	/* Bits 20-23: CB2 FEC parity (MSB first) */
-	for (i = 0; i < 4; i++)
-		bits_out[20 + i] = ((cb2_codeword & 0x0F) >> (3 - i)) & 1;
+	put_bits(bits_out, control1, CHAR_BIT);
+	put_bits(bits_out + CHAR_BIT, control2, CHAR_BIT);
+	put_bits(bits_out + 2 * CHAR_BIT, fec_parity(control1), MOBITEX_FEC_PARITY_BITS);
+	put_bits(bits_out + 2 * CHAR_BIT + MOBITEX_FEC_PARITY_BITS, fec_parity(control2), MOBITEX_FEC_PARITY_BITS);
 }
 
-/*
- * Decode a frame header from 24 over-the-air bits.
- *
- * 24-bit layout (no spare bit, matching PDW's actual extraction):
- *   bits 0-7:   CB1 data (8 bits, MSB first)
- *   bits 8-15:  CB2 data (8 bits, MSB first)
- *   bits 16-19: CB1 FEC parity (4 bits, MSB first)
- *   bits 20-23: CB2 FEC parity (4 bits, MSB first)
- *
- * Reconstructs the two 12-bit FEC codewords, FEC-decodes each, and
- * extracts the header fields.
- *
- * On FEC failure, retains the previous Base ID in hdr (per PDW behavior).
- *
- * Returns 0 on success, -1 on FEC failure.
- */
+/* Returns 0, or -1 when a control byte cannot be corrected (hdr unchanged then) */
 int mobitex_decode_header(const uint8_t bits_in[MOBITEX_HEADER_BITS],
                           mobitex_frame_header_t *hdr)
 {
-	int cb1_codeword, cb2_codeword;
-	int cb1_data_bits, cb2_data_bits;
-	int cb1_parity, cb2_parity;
-	int fec1, fec2;
-	uint8_t prev_base_id;
-	int i;
+	const uint8_t *parities = bits_in + 2 * CHAR_BIT;
+	int codeword1 = (int)(get_bits(bits_in, CHAR_BIT) << MOBITEX_FEC_PARITY_BITS
+			      | get_bits(parities, MOBITEX_FEC_PARITY_BITS));
+	int codeword2 = (int)(get_bits(bits_in + CHAR_BIT, CHAR_BIT) << MOBITEX_FEC_PARITY_BITS
+			      | get_bits(parities + MOBITEX_FEC_PARITY_BITS, MOBITEX_FEC_PARITY_BITS));
+	uint8_t control1, control2;
 
-	/* Extract CB1 data (8 bits) from bits 0-7 */
-	cb1_data_bits = 0;
-	for (i = 0; i < 8; i++)
-		cb1_data_bits = (cb1_data_bits << 1) | (bits_in[i] & 1);
-
-	/* Extract CB2 data (8 bits) from bits 8-15 */
-	cb2_data_bits = 0;
-	for (i = 0; i < 8; i++)
-		cb2_data_bits = (cb2_data_bits << 1) | (bits_in[8 + i] & 1);
-
-	/* Extract CB1 parity (4 bits) from bits 16-19 */
-	cb1_parity = 0;
-	for (i = 0; i < 4; i++)
-		cb1_parity = (cb1_parity << 1) | (bits_in[16 + i] & 1);
-
-	/* Extract CB2 parity (4 bits) from bits 20-23 */
-	cb2_parity = 0;
-	for (i = 0; i < 4; i++)
-		cb2_parity = (cb2_parity << 1) | (bits_in[20 + i] & 1);
-
-	/* Reconstruct 12-bit FEC codewords: [data(8) << 4 | parity(4)] */
-	cb1_codeword = (cb1_data_bits << 4) | cb1_parity;
-	cb2_codeword = (cb2_data_bits << 4) | cb2_parity;
-
-	/* Save previous Base ID in case FEC fails */
-	prev_base_id = hdr->base_id;
-
-	/* FEC-decode each control byte */
-	fec1 = mobitex_fec_decode(&cb1_codeword);
-	fec2 = mobitex_fec_decode(&cb2_codeword);
-
-	if (fec1 < 0 || fec2 < 0) {
-		/* Uncorrectable FEC error: retain previous Base ID */
-		hdr->base_id = prev_base_id;
+	if (mobitex_fec_decode(&codeword1) < 0 || mobitex_fec_decode(&codeword2) < 0)
 		return -1;
-	}
-
-	/* Extract corrected data bytes */
-	cb1_data_bits = (cb1_codeword >> 4) & 0xFF;
-	cb2_data_bits = (cb2_codeword >> 4) & 0xFF;
-
-	/* Unpack header fields */
-	hdr->base_id = (cb1_data_bits >> 2) & 0x3F;
-	hdr->area_id = ((cb1_data_bits & 0x03) << 4) | ((cb2_data_bits >> 4) & 0x0F);
-	hdr->cflags  = cb2_data_bits & 0x0F;
-	hdr->parity  = (cb1_codeword & 0x0F) << 4 | (cb2_codeword & 0x0F);
-
+	control1 = fec_data(codeword1);
+	control2 = fec_data(codeword2);
+	hdr->base_id = control1 >> AREA_HIGH_BITS;
+	hdr->area_id = (uint8_t)((control1 & FIELD_MASK(AREA_HIGH_BITS)) << AREA_LOW_BITS
+				 | control2 >> MOBITEX_CFLAGS_BITS);
+	hdr->cflags  = control2 & FIELD_MASK(MOBITEX_CFLAGS_BITS);
+	hdr->parity  = (uint8_t)((codeword1 & FEC_PARITY_MASK) << MOBITEX_FEC_PARITY_BITS
+				 | (codeword2 & FEC_PARITY_MASK));
 	return 0;
 }
 

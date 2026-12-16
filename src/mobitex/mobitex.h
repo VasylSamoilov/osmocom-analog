@@ -66,8 +66,12 @@
 #define MOBITEX_MAX_BLOCKS      32
 #define MOBITEX_MAX_FEC_ERRORS  10    /* Max FEC errors before block discard */
 
-/* Frame header dimensions */
+/* Frame header: two control bytes, base ID (6 bits) | area ID (6) | CFlags (4), each
+ * FEC coded; sent as the two data bytes, then the two parities */
 #define MOBITEX_HEADER_BITS     24    /* 2 control bytes x 12 FEC bits */
+#define MOBITEX_BASE_ID_BITS    6
+#define MOBITEX_AREA_ID_BITS    6
+#define MOBITEX_CFLAGS_BITS     4
 #define MOBITEX_BITSYNC_BITS    16
 #define MOBITEX_FRSYNC_BITS     16
 
