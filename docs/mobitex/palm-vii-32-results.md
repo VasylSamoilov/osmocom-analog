@@ -25,7 +25,7 @@ on 2026-12-15/16. The screenshots are in `palm-vii/`. Every difference from the 
 | Long request as the first request after start | Net 127E, then works on the next try (the Palm learns the proxy's multi-packet address); MbxTest sends again by itself | the VIIx had the address already |
 | Long request after a reply (606-byte mail, 2 datagrams) | works | none |
 | iMessenger Check & Send, receive, send | works | none |
-| Long mail, Get Next / Get Rest | **fails sometimes**: iNet 145D; a retry works | the Palm stops receiving partway through a long reply |
+| Long mail, Get Next / Get Rest | works. Failed sometimes (iNet 145D) before an emulator fix: §4.2 | none |
 | Unknown recipient, mail auth error | same texts and details | none |
 | Diagnostics: Wireless Test, System Test, Channel List | work | none |
 | Diagnostics Details | works | *Signal Strength %* and *Base Station* stay empty; other values differ (software version, batteries, charge) |
@@ -211,7 +211,7 @@ also kept in the NV file).
 | Check & Send, receive | works. With a short and a 16000-character mail waiting, the first check got the short one and showed "1 Messages have been retrieved. This is the maximum amount able to be received at one time. You have more messages..."; the next check got the long one | ![](palm-vii/mail-more-waiting.png) ![](palm-vii/mail-inbox.png) |
 | long incoming mail | the first 5000 characters, then **More...** | ![](palm-vii/mail-long-more.png) |
 | Retrieve More | "About 11000 characters left to receive", Get Next ("next 5050 characters") / Get Rest ("next 6000 characters"). Same dialog as the VIIx | ![](palm-vii/mail-retrieve-more.png) ![](palm-vii/mail-get-rest.png) |
-| Get Next / Get Rest | **sometimes fails**, see 4.2 | ![](palm-vii/mail-getnext-145D.png) ![](palm-vii/mail-get-rest-done.png) |
+| Get Next / Get Rest | works; failed sometimes before the emulator fix, see 4.2 | ![](palm-vii/mail-getnext-145D.png) ![](palm-vii/mail-get-rest-done.png) |
 | sending | works: a 606-byte mail in 2 datagrams, joined by Elaine (`RMP: ... complete, 2 datagrams, 606 bytes`) | |
 | unknown recipient (`nosuchuser`) | "Some of your messages were not able to be sent and are still in the Outbox"; Details: `(0x00000226)Message Error Suggested Action: Verify the Internet addresses...`. Same as the VIIx | ![](palm-vii/mail-unknown-recipient.png) ![](palm-vii/mail-unknown-recipient-details.png) |
 | `ELAINE_MAIL_AUTH=strict`, MAN without an account (01B002) | "Authentication Error, Suggested Action: Check your username and password"; Details: `Server Error:(0x00000226) (Server Error Text: No account for this handheld.)`. Same as the VIIx | ![](palm-vii/mail-auth-error.png) ![](palm-vii/mail-auth-error-details.png) |
@@ -237,7 +237,7 @@ and passes on a fresh unit with a 645-byte (2-datagram) mail as its first reques
 
 ![](palm-vii/mail-long-first-127E.png)
 
-### 4.2 The Palm stops receiving partway through a long mail reply (fails sometimes)
+### 4.2 The Palm stopped receiving partway through a long mail reply (emulator fault, fixed)
 
 Get Next and Get Rest answers are 2..8 datagrams of 512 bytes, each one MRM of 30 blocks. The Palm VII sometimes
 acknowledges the first few, then stops receiving altogether: after each received frame the Palm normally switches
@@ -263,8 +263,26 @@ connection with the server. Wait a few minutes and try again. (iNet 145D)"**. Tr
 ```
 The sequence number is not the cause: the same 14 → 1 wrap passed in the Get Rest that worked, and in the second
 failure the Palm stopped at seq 6. It was not seen on the VIIx: its logs show such long replies acknowledged through
-(including the 14 → 1 wrap). The cause is not determined: it may be the Palm VII 3.2 itself (a real unit would
-tell) or the emulated Palm VII radio. On the server side, smaller parts (`ELAINE_BODY_MAX`) make it rarer but do not remove it.
+(including the 14 → 1 wrap).
+
+**Cause: the emulated radio's timer came late.** The Palm VII uses a timer in its radio DSP for short waits: after
+a received frame, and before it keys the transmitter for the ACK, it asks the DSP for a few milliseconds (2.6 to
+7.6 ms) and waits for the DSP's interrupt. It also gives each such wait a timeout of its own, about 20 to 30 ms.
+When the timeout comes first, the Palm treats the radio as failed: it stops where it is, sends nothing, and leaves
+the receiver off until it restarts the DSP about 30 s later. That is the gap above. The emulator only checked the
+DSP timer every 32768 instructions while the Palm was busy (as it is right after a 30-block frame), so the timer
+came up to 22 ms late. Mostly that was still in time; now and then it lost the race. Neither the Palm VII's
+software nor the base nor Elaine was at fault. Long replies made it likely because each one has many such waits
+while the Palm is busy. A real Palm VII does not have this delay.
+
+The emulator now handles the DSP's timer (and its other timed events) at their emulated time, at most 0.5 ms
+late. Checks, with a 9000-character mail (9 datagrams on the first Check & Send):
+
+| emulator | runs | result |
+|---|---|---|
+| old timer handling | 6 | 2 stalled as above (datagrams returned, AKT, iNet 145D). In each, the timer came 22 ms after the Palm set it for 5.6 ms, and the Palm had already given up |
+| old handling, one timer in 97 made 30 ms late on purpose | 1 | stalled at the late timer, the same way |
+| fixed | 4, plus a Get Rest of 4000 characters | all acknowledged, nothing returned, no AKT |
 
 ## 5. Diagnostics
 
@@ -295,7 +313,6 @@ Diagnostics first**, after all the other tests.
 ## 7. Open points
 
 1. ~~Net 127E~~ (4.1): explained (multi-packet address); Elaine answers the empty URL with one datagram.
-2. **Receive stops** (4.2): check on a real Palm VII whether it stops receiving during long replies, and if so what
-   it expects from the network (or how to pace the replies).
+2. ~~Receive stops~~ (4.2): an emulator fault (the DSP timer came late), fixed in the emulator.
 3. ~~Base: a temporary MAN that comes round again gets a seq equal to the radio's last one~~ (1.3): fixed.
 4. **Diagnostics Details:** signal and base station fields stay empty on 3.2 (emulator or Palm VII behaviour).
