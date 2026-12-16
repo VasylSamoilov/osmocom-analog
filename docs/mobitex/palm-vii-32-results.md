@@ -28,7 +28,7 @@ on 2026-12-15/16. The screenshots are in `palm-vii/`. Every difference from the 
 | Long mail, Get Next / Get Rest | works. Failed sometimes (iNet 145D) before an emulator fix: §4.2 | none |
 | Unknown recipient, mail auth error | same texts and details | none |
 | Diagnostics: Wireless Test, System Test, Channel List | work | none |
-| Diagnostics Details | works | *Signal Strength %* and *Base Station* stay empty; other values differ (software version, batteries, charge) |
+| Diagnostics Details | works | other values differ (software version, AAA batteries, MSN format); see §5 |
 | MbxTest All, Info (new build, without Diagnostics first) | 8 of 8 passed | none |
 
 ## 0. Running the Palm VII emulator
@@ -70,7 +70,7 @@ Run: the unit (device 0b09c861000000) got MAN 01B001 and user `testos`. Afterwar
 | ![](palm-vii/username-intro.png) User name intro. | ![](palm-vii/username.png) 5 of 6. |
 | ![](palm-vii/confirm.png) 6 of 6: Next sends. | ![](palm-vii/encrypting.png) "Encrypting secure data" (no Cancel). |
 | ![](palm-vii/sending.png) Sending. | ![](palm-vii/page.png) Granted: our page, titled *Transmitter Progress*. |
-| ![](palm-vii/after-finish.png) Finish: the launcher. | ![](palm-vii/diag-details-activated.png) Diagnostics Details after the activation. |
+| ![](palm-vii/after-finish.png) Finish: the launcher. | ![](palm-vii/diag-details-activated.png) Diagnostics Details after the activation (taken before the emulator fix in §5: signal and base station still empty). |
 
 ### 1.2 Grant states (`spool/grant-test.txt`)
 
@@ -292,7 +292,14 @@ late. Checks, with a 9000-character mail (9 datagrams on the first Check & Send)
 | Wireless Test | "The Wireless Test was successful." | yes | ![](palm-vii/diag-wireless-test.png) |
 | System Test | "The System Test was successful." (base: `ICMP echo request from MAN=01B002 ..., answered`) | yes | ![](palm-vii/diag-system-test.png) |
 | Channel List, `BASE_ARGS='--svp3-channel 3601 --svp3-channel 3741 --svp3-channel 3802'` | 3701 (in use, signal 37), 3981, 3601, 3741, 3802, 3701 | yes (the channel in use reads 3701 on the emulator, as on the VIIx) | ![](palm-vii/diag-channel-list.png) |
-| Details | Service Activated Yes, Software Version v.3.3, AAA 2.50, Transmitter Charge 5.50, Scheduled Charge "Charging", Charge Finish (approx.), MSN 11/2/116833/0, MAN Number | **partly**: *Signal Strength %* and *Base Station* stay **empty**, even with Diagnostics running for minutes and 100 % on its main screen. The VIIx shows 100 and "1 1". Other values differ: Software Version v.3.3 (VIIx v.5.0), AAA 2.50 (VIIx 3.06), Scheduled Charge "Charging" (VIIx "Tomorrow 9:11 pm"); the MSN has 4 fields (VIIx: 6) | ![](palm-vii/diag-details.png) |
+| Details | Service Activated Yes, Signal Strength % 100, Software Version v.3.3, AAA 2.50, Transmitter Charge 5.50, Scheduled Charge "Not Scheduled", Base Station "1 1", MSN 11/2/116833/0, MAN Number | yes for Signal Strength and Base Station. Other values differ: Software Version v.3.3 (VIIx v.5.0), AAA 2.50 (VIIx 3.06); the MSN has 4 fields (VIIx: 6). Both units now show "Not Scheduled" (see below) | ![](palm-vii/diag-details.png) |
+
+Signal Strength % and Base Station used to stay empty, with Scheduled Charge "Charging". The emulator answers the
+transmitter charge-state query with "not charging, nothing scheduled", but a fault in the emulator's memory fill
+cleared only every other 4 bytes of the answer, so the charging flag came from leftover memory. Details does not
+read the radio values while the transmitter charges. Fixed in the emulator; the base was not involved. The charge
+state is still the emulator's fixed answer, not a modelled charger. A real Palm VII (3.2) with a fresh transmitter
+battery also shows "Not Scheduled".
 
 ## 6. MbxTest (final regression)
 
@@ -315,4 +322,4 @@ Diagnostics first**, after all the other tests.
 1. ~~Net 127E~~ (4.1): explained (multi-packet address); Elaine answers the empty URL with one datagram.
 2. ~~Receive stops~~ (4.2): an emulator fault (the DSP timer came late), fixed in the emulator.
 3. ~~Base: a temporary MAN that comes round again gets a seq equal to the radio's last one~~ (1.3): fixed.
-4. **Diagnostics Details:** signal and base station fields stay empty on 3.2 (emulator or Palm VII behaviour).
+4. ~~Diagnostics Details: signal and base station fields stay empty on 3.2~~ (§5): an emulator fault (the charge state came back half cleared), fixed in the emulator.
