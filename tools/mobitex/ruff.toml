@@ -1,18 +1,26 @@
-# Checks for the Mobitex Python tools, from docs/mobitex/CODING.md; run by `make` in src/mobitex.
-#   2. numbers have names           PLR2004 (magic values in comparisons)
-#   4. functions do one job         C901 (complexity), PLR0912/PLR0915 (branches, statements)
-#   5. names say what a thing is    E741 (ambiguous names)
-#   7. errors are handled           E722 (bare except), BLE001 (blind except), S110 (try/except/pass)
-#   8. no dead code                 F401/F841 (unused imports and variables), ERA001 (commented-out code)
+# Checks for the Mobitex Python tools, following docs/mobitex/CODING.md. The build of src/mobitex
+# runs them. Each line names the rule of CODING.md a group of checks stands for.
+#   2. numbers have names           PLR2004 (numbers compared without a name)
+#   4. functions do one job         C901 (complexity), PLR0912/PLR0913/PLR0915 (branches,
+#                                   arguments, statements)
+#   5. names say what a thing is    E741 (ambiguous one-letter names)
+#   7. errors are handled           E722 (bare except), BLE001 (catching every exception),
+#                                   S110 (exceptions silently ignored), B (likely bugs: mutable
+#                                   defaults, loop variables in closures, ...), PLE (pylint errors),
+#                                   PLW (pylint warnings: global statements in loops, ...)
+#   8. no dead code                 F401/F841 (unused imports and variables), ARG (unused arguments),
+#                                   ERA001 (commented-out code)
 #   style                           E, W (PEP 8)
 line-length = 110
 
 [lint]
-select = ["E", "W", "F", "PLR2004", "C901", "PLR0912", "PLR0915", "E741", "E722", "BLE001", "S110", "ERA001"]
+select = ["E", "W", "F", "PLR2004", "C901", "PLR0912", "PLR0913", "PLR0915", "E741", "E722", "BLE001",
+          "S110", "B", "PLE", "PLW", "ARG", "ERA001"]
 
 [lint.mccabe]
 max-complexity = 10
 
 [lint.pylint]
 max-branches = 12
+max-args = 6
 max-statements = 40

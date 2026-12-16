@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<!-- cppcheck runs on this directory alone, so it cannot see that the libmobile framework calls
+     these functions. They are the interface every network of this project provides. -->
+<suppressions>
+  <suppress><id>unusedFunction</id><symbolName>sender_send</symbolName></suppress>
+  <suppress><id>unusedFunction</id><symbolName>sender_receive</symbolName></suppress>
+  <suppress><id>unusedFunction</id><symbolName>print_help</symbolName></suppress>
+  <suppress><id>unusedFunction</id><symbolName>dump_info</symbolName></suppress>
+  <suppress><id>unusedFunction</id><symbolName>dump_scheduler_hotkey</symbolName></suppress>
+  <suppress><id>unusedFunction</id><symbolName>call_down_clock</symbolName></suppress>
+  <suppress><id>unusedFunction</id><symbolName>call_down_setup</symbolName></suppress>
+  <suppress><id>unusedFunction</id><symbolName>call_down_answer</symbolName></suppress>
+  <suppress><id>unusedFunction</id><symbolName>call_down_proceeding</symbolName></suppress>
+  <suppress><id>unusedFunction</id><symbolName>call_down_disconnect</symbolName></suppress>
+  <suppress><id>unusedFunction</id><symbolName>call_down_release</symbolName></suppress>
+  <suppress><id>unusedFunction</id><symbolName>call_down_audio</symbolName></suppress>
+  <suppress><id>missingIncludeSystem</id></suppress>
+</suppressions>

@@ -83,10 +83,13 @@ AM_CONDITIONAL(HAVE_MOBILE, true)
 dnl Code checks (docs/mobitex/CODING.md), run by the build where the tools are installed
 AC_PATH_PROG([CLANG_TIDY], [clang-tidy])
 AC_PATH_PROG([RUFF], [ruff], [], [$PATH:$HOME/.local/bin])
+AC_PATH_PROG([CPPCHECK], [cppcheck])
 AM_CONDITIONAL(HAVE_CLANG_TIDY, test -n "$CLANG_TIDY")
+AM_CONDITIONAL(HAVE_CPPCHECK, test -n "$CPPCHECK")
 AM_CONDITIONAL(HAVE_RUFF, test -n "$RUFF")
 AS_IF([test -n "$CLANG_TIDY"],[AC_MSG_NOTICE( C code checked with clang-tidy )],[AC_MSG_NOTICE( clang-tidy not found: C code is not checked )])
 AS_IF([test -n "$RUFF"],[AC_MSG_NOTICE( Python tools checked with ruff )],[AC_MSG_NOTICE( ruff not found: Python tools are not checked )])
+AS_IF([test -n "$CPPCHECK"],[AC_MSG_NOTICE( C code checked with cppcheck )],[AC_MSG_NOTICE( cppcheck not found: unused functions are not found )])
 
 AC_SUBST([ARFLAGS], [rc])
 AC_SUBST([RPITX_LIBS])

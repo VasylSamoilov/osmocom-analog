@@ -576,7 +576,7 @@ published statement of the block coding we have found. All of it agrees with the
 | data block | 18 data bytes, 2 CRC bytes, 4 FEC bits per byte: 240 bits, interleaved then scrambled; 0 to 32 blocks | same |
 | CRC | x^16 + x^12 + x^5 + 1 (CRC-CCITT, X.25): register all 1s, octet by octet from the least significant bit, inverted, sent MSB first | `frame.c` computes exactly this (equal on 200 random blocks) |
 | FEC | H matrix rows 11101100, 11010011, 10111010, 01110101 plus identity; even parity; example 00101100 -> 1000 | same rows (`MOBITEX_FEC_H3..H0`), same example result |
-| interleaving | the 20 x 12 bit matrix read column by column (Figure 13) | `mobitex_interleave` |
+| interleaving | the 20 x 12 bit matrix read column by column (Figure 13) | `interleave()` in frame.c |
 | scrambler | 9-bit shift register, outputs of stages 5 and 9 XORed and fed back (511-bit sequence), initialised at the start of the first data block of every frame | same register; the sequence starts with nine 1s |
 
 It says nothing about the meaning of the control bytes (the base ID, area ID and control flags).

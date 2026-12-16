@@ -34,14 +34,16 @@
 #define MOBITEX_FEC_H1  0xBA
 #define MOBITEX_FEC_H0  0x75
 
-/* CRC-16 parameters: the shift-register form of a data block's CRC (18 bytes) */
+/* CRC-16 of a data block's 18 bytes, computed bit by bit in a shift register. The start values
+ * are chosen so the result equals the X.25 FCS below. */
 #define MOBITEX_CRC_POLY    0x0811
 #define MOBITEX_CRC_SR_INIT 0xF8E7
 #define MOBITEX_CRC_CR_INIT 0x2A5D
-#define MOBITEX_CRC_SR_TOP  0x8000	/* the shift register's top bit */
-/* The same CRC for any length (the X.25 FCS): bytes from the least significant bit */
-#define MOBITEX_CRC_X25_INIT	0xFFFF	/* register at the start; also inverts the result */
-#define MOBITEX_CRC_X25_POLY	0x8408	/* x^16 + x^12 + x^5 + 1, bit-reversed */
+#define MOBITEX_CRC_SR_TOP  0x8000	/* the highest bit of the shift register */
+/* The same CRC for any number of bytes (the X.25 FCS), each byte taken least significant bit
+ * first. The register starts with all ones and the result is inverted. */
+#define MOBITEX_CRC_X25_INIT	0xFFFF
+#define MOBITEX_CRC_X25_POLY	0x8408	/* x^16 + x^12 + x^5 + 1, with its bits in reverse order */
 
 /* Scrambler parameters */
 #define MOBITEX_SCRAMBLER_INIT  0x1E  /* 9-bit LFSR initial value: the output starts with nine 1s */
@@ -54,9 +56,10 @@
 #define MOBITEX_DATA_BYTES      18    /* User data bytes per block */
 #define MOBITEX_CRC_BYTES       2     /* CRC bytes per block */
 #define MOBITEX_FEC_BITS        12    /* Bits per FEC codeword */
-#define MOBITEX_FEC_PARITY_BITS 4     /* its low 4 bits: the parity, above them the data byte */
-#define MOBITEX_CODEWORDS       20    /* FEC codewords per block: the data bytes, then the CRC's 2 */
-/* The short block of an extended battery saving short ACK, <SBF_ACK>: coded as a data block */
+#define MOBITEX_FEC_PARITY_BITS 4     /* a codeword is the data byte followed by 4 parity bits */
+#define MOBITEX_CODEWORDS       20    /* codewords per block: 18 data bytes, then 2 CRC bytes */
+/* The short block of an extended battery saving short ACK (SBF_ACK): 4 data bytes and a
+ * 2-byte CRC, coded and interleaved like a data block. */
 #define MOBITEX_SHORT_DATA_BYTES 4
 #define MOBITEX_SHORT_CODEWORDS  (MOBITEX_SHORT_DATA_BYTES + MOBITEX_CRC_BYTES)
 #define MOBITEX_SHORT_BITS       (MOBITEX_SHORT_CODEWORDS * MOBITEX_FEC_BITS)
@@ -66,14 +69,16 @@
 #define MOBITEX_MAX_BLOCKS      32
 #define MOBITEX_MAX_FEC_ERRORS  10    /* Max FEC errors before block discard */
 
-/* Frame header: two control bytes, base ID (6 bits) | area ID (6) | CFlags (4), each
- * FEC coded; sent as the two data bytes, then the two parities */
+/* The frame header carries the base ID (6 bits), the area ID (6 bits) and the control flags
+ * (4 bits) in two bytes. Each byte has its 4 parity bits; both bytes are sent first, then
+ * both parities. */
 #define MOBITEX_HEADER_BITS     24    /* 2 control bytes x 12 FEC bits */
 #define MOBITEX_BASE_ID_BITS    6
 #define MOBITEX_AREA_ID_BITS    6
 #define MOBITEX_CFLAGS_BITS     4
 #define MOBITEX_BITSYNC_BITS    16
 #define MOBITEX_FRSYNC_BITS     16
+#define MOBITEX_FRSYNC_COUNT    18    /* number of known frame sync words, one per network ID */
 
 /* ---- Enums ---- */
 
@@ -113,6 +118,27 @@ enum mobitex_frametype {
  *              SVP/FRI/TST priority (bits 7-5) / mask length (bits 4-0, 24 =
  *              all mobiles), for ABD the blocks wanted
  *   byte 5     number of blocks of the frame */
+/* A MAN (Mobitex Access Number, a subscriber's address) is 3 bytes long, most significant byte
+ * first (MIS L4922). */
+#define MOBITEX_MAN_BYTES	3
+
+/* Byte positions of the link control fields in the first block of a frame. */
+enum mobitex_link_control_offset {
+	MOBITEX_LC_MAN		= 0,	/* the MAN, 3 bytes */
+	MOBITEX_LC_TYPE		= 3,	/* the frame type and one bit of the last block's length */
+	MOBITEX_LC_SEQ		= 4,	/* the sequence number and the rest of that length */
+	MOBITEX_LC_BLOCKS	= 5,	/* the number of blocks in the frame */
+};
+
+/* Byte 3 holds the frame type in its low 5 bits. Bit 5 is the highest bit of the number of
+ * bytes used in the last block. */
+#define MOBITEX_LC_TYPE_MASK		0x1F
+#define MOBITEX_LC_BYTES_LAST_HIGH	0x20
+
+/* Byte 4 holds the sequence number in its low 4 bits and the lower 4 bits of the number of
+ * bytes used in the last block in its high 4 bits. */
+#define MOBITEX_LC_NIBBLE_BITS		4
+#define MOBITEX_LC_NIBBLE_MASK		0x0F
 
 /* Protocol state */
 enum mobitex_state {
@@ -127,6 +153,32 @@ enum mobitex_state {
  * reserve, bit 3 UNKNOWN_F, bit 2 SENDLIST_F, bit 1 POSACK_F, bit 0
  * MAILBOX_F. Class/type byte (MPAK byte 7, MIS octet 8): bits 7-6 class,
  * bit 5 EXTERN_F, bits 4-0 type. */
+/* Byte positions of the MPAK header in the first block of a frame, after the link control. */
+enum mobitex_mpak_offset {
+	MOBITEX_MPAK_SENDER	= 6,	/* the sender's MAN, 3 bytes */
+	MOBITEX_MPAK_ADDRESSEE	= 9,	/* the addressee's MAN, 3 bytes */
+	MOBITEX_MPAK_FLAGS	= 12,	/* the traffic state and the flags below */
+	MOBITEX_MPAK_CLASS_TYPE	= 13,	/* the packet class, the external flag and the packet type */
+	MOBITEX_MPAK_HPID	= 17,	/* the higher protocol ID; only an HPDATA packet has one,
+					 * after its 3-byte time stamp */
+};
+
+/* The flags byte: the traffic state in the top 3 bits, then one bit per flag. */
+#define MPAK_TRAFFIC_STATE_SHIFT	5
+#define MPAK_TRAFFIC_STATE_MASK		0x07
+/* Flag meanings as the MASC Guide (p.123) gives them: */
+#define MPAK_FLAG_RESERVE		0x10	/* reserved */
+#define MPAK_FLAG_UNKNOWN		0x08	/* UNKNOWN_F: the subscriber is not here */
+#define MPAK_FLAG_SENDLIST		0x04	/* SENDLIST_F: an address list is included */
+#define MPAK_FLAG_POSACK		0x02	/* POSACK_F: a positive acknowledgement is requested */
+#define MPAK_FLAG_MAILBOX		0x01	/* MAILBOX_F: the message may be placed in the network mailbox */
+
+/* The class/type byte: the packet class in the top 2 bits, the external flag, then the
+ * packet type in the low 5 bits. */
+#define MPAK_CLASS_SHIFT		6
+#define MPAK_CLASS_MASK			0x03
+#define MPAK_FLAG_EXTERN		0x20	/* EXTERN_F: external traffic (MASC Guide p.126) */
+#define MPAK_TYPE_MASK			0x1F
 
 /* MPAK classes (MIS octet 8, bits 7-6) */
 enum mobitex_mpak_class {

@@ -1,21 +1,48 @@
-# Checks for the Mobitex C code, from docs/mobitex/CODING.md; run by `make` in this directory.
-#   2. numbers have names           readability-magic-numbers
-#   4. functions do one job         readability-function-size (60 lines, nesting 3)
-#   5. names say what a thing is    readability-identifier-length (at least 2 characters)
-#   7. errors are handled           bugprone-* (unchecked results, overflows, misused memcpy ...)
+# Checks for the Mobitex C code, following docs/mobitex/CODING.md. The build of this directory
+# runs them. Each line names the rule of CODING.md a group of checks stands for.
+#   2. numbers have names            readability-magic-numbers
+#   4. functions do one job          readability-function-size (60 lines, nesting 3),
+#                                    readability-function-cognitive-complexity
+#   5. names say what a thing is     readability-identifier-length, readability-named-parameter,
+#                                    readability-inconsistent-declaration-parameter-name
+#   7. errors are handled            bugprone-*, cert-err34-c (atoi without error checking),
+#                                    clang-analyzer-core, -unix, -security (null pointers,
+#                                    uninitialised values, buffer overruns, leaks)
+#   8. no dead code                  clang-analyzer-deadcode, misc-include-cleaner (unused
+#                                    includes), misc-unused-parameters, readability-redundant-*,
+#                                    readability-duplicate-include
+#      readable code                 readability-misleading-indentation, readability-else-after-return,
+#                                    readability-non-const-parameter
 Checks: >
   -*,
   readability-magic-numbers,
   readability-function-size,
+  readability-function-cognitive-complexity,
   readability-identifier-length,
+  readability-named-parameter,
+  readability-inconsistent-declaration-parameter-name,
+  readability-redundant-*,
+  readability-duplicate-include,
+  readability-misleading-indentation,
+  readability-else-after-return,
+  readability-non-const-parameter,
   bugprone-*,
   -bugprone-easily-swappable-parameters,
-  -bugprone-reserved-identifier
+  -bugprone-reserved-identifier,
+  cert-err34-c,
+  clang-analyzer-core.*,
+  clang-analyzer-unix.*,
+  clang-analyzer-security.*,
+  -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,
+  clang-analyzer-deadcode.*,
+  misc-include-cleaner,
+  misc-unused-parameters
 CheckOptions:
   readability-magic-numbers.IgnoredIntegerValues: '0;1;2'
   readability-magic-numbers.IgnorePowersOf2IntegerValues: false
   readability-function-size.LineThreshold: 60
   readability-function-size.NestingThreshold: 3
+  readability-function-cognitive-complexity.Threshold: 25
   readability-identifier-length.MinimumVariableNameLength: 2
   readability-identifier-length.MinimumParameterNameLength: 2
   readability-identifier-length.IgnoredVariableNames: '^[ijkn]$'
