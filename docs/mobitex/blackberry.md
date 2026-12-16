@@ -131,13 +131,18 @@ with a UID the handheld already has is ignored, so the first one must be right. 
 before its first mail to a handheld and when a handheld first sends to it.
 
 Tested with RIM's BlackBerry SDK 2.5 simulator (handheld software 2.5.0.65 for the 957), which
-exchanges whole MPAKs through a shared directory: with this record a mail from Bramble showed up
-in the Messages list and opened, and mail and replies written on the simulator reached Bramble.
+exchanges whole MPAKs through a shared directory, bridged to Bramble's socket:
+- Bramble pushed the service book and then mail with no uplink first; the record shows the
+  gateway MAN, and the mails (a short one, a 7 KB one in four MDP parts with Burrows-Wheeler
+  blocks) show in the Messages list and open.
+- Mail and replies written on the simulator reach Bramble, uncoded with compression mode 1 and
+  compressed (Burrows-Wheeler) with mode 2, which Bramble decodes.
+- Its registration request reaches the registration MAN; after the answer it sends `RIM_REG` to
+  the gateway (and an MDP control part `00 7F 07 "RIM957/2.5.000 ..."` with its model and
+  gateway), and service records without tag 0x28, even without tag 4, then use that gateway.
 
 ## Open
 
-- A compressed mail from Bramble to the simulator crashed its decoder before Bramble padded the
-  compressed stream to 8 bytes; to be tested again with the padding.
 
 - A real network's registration of a handheld ("Handheld is not registered"), and what the
   gateway sends back besides mail (delivery confirmations, errors).

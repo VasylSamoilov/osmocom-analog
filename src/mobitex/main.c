@@ -269,6 +269,11 @@ void print_help(const char *arg0)
 	printf("    --gateway-act-man <MAN>\n");
 	printf("        MAN whose HPDATA goes to the server as it is: where a Palm VII/VIIx without a MAN\n");
 	printf("        of its own sends its activation request (default 0x%06X, 0 = none).\n", MOBITEX_GW_ACT_MAN_DEFAULT);
+	printf("    --revision-info <n>\n");
+	printf("        REVISION INFO in SVP1/SVP3 and FRI byte 17 (default 0). Nonzero turns on the\n");
+	printf("        extended battery saving protocol: mobiles answer with short ACKs (<SBF_ACK>)\n");
+	printf("        and send LOWPOWER MPAKs; a BlackBerry 950 does. The Palm VII's short ACK is\n");
+	printf("        assumed to be the same form (not tested on a real Palm).\n");
 	printf("    --gateway-term <host:port>\n");
 	printf("        Pass every MPAK addressed to the terminal gateway MAN to this UDP server and\n");
 	printf("        send its answers (a BlackBerry's mail gateway: tools/mobitex/bramble). Default: off.\n");
@@ -348,6 +353,7 @@ void print_help(const char *arg0)
 #define OPT_GATEWAY_TUN 323
 #define OPT_GATEWAY_TERM 324
 #define OPT_GATEWAY_TERM_MAN 325
+#define OPT_REVISION_INFO 326
 #define OPT_SVP3_CHANNEL 322
 
 static void add_options(void)
@@ -415,6 +421,7 @@ static void add_options(void)
 	option_add(OPT_GATEWAY_TUN, "gateway-tun", 1);
 	option_add(OPT_GATEWAY_TERM, "gateway-term", 1);
 	option_add(OPT_GATEWAY_TERM_MAN, "gateway-term-man", 1);
+	option_add(OPT_REVISION_INFO, "revision-info", 1);
 	option_add(OPT_FIFO, "fifo", 1);
 	option_add(OPT_FIFO_FILE, "fifo-file", 1);
 	option_add(OPT_GROUP_REPS, "group-reps", 1);
@@ -657,6 +664,9 @@ static int handle_options(int short_option, int argi, char **argv)
 		break;
 	case OPT_GATEWAY_TERM:
 		gateway_term = options_strdup(argv[argi]);
+		break;
+	case OPT_REVISION_INFO:
+		mobitex_revision_info = atoi(argv[argi]) & 0xFF;
 		break;
 	case OPT_GATEWAY_TERM_MAN:
 		if (gateway_term_mans < 8)

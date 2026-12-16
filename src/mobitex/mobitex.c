@@ -40,6 +40,9 @@ static void mobitex_tx_dteserv_mpak(mobitex_t *mobitex, uint32_t mobile_man, uin
 static void mobitex_tx_live(mobitex_t *mobitex, uint32_t mobile_man);
 static void mobitex_tx_grouplist(mobitex_t *mobitex, uint32_t mobile_man);
 
+/* SVP1/SVP3 and FRI byte 17, REVISION INFO (--revision-info) */
+int mobitex_revision_info = 0;
+
 int mobitex_create(const char *kanal, double rx_frequency, double tx_frequency,
                    const char *device, int use_sdr, int samplerate,
                    double rx_gain, double tx_gain,
@@ -146,7 +149,7 @@ int mobitex_create(const char *kanal, double rx_frequency, double tx_frequency,
 	mobitex->tx_max_speech = 0;
 	mobitex->tx_timeout = timeout;
 	mobitex->tx_fri_prio = 0;
-	mobitex->tx_revision_info = 0;
+	mobitex->tx_revision_info = mobitex_revision_info;
 	mobitex->tx_fri_interval = fri_interval;
 	mobitex->tx_fri_timer = fri_interval;
 	mobitex->state = MOBITEX_IDLE;
@@ -1497,9 +1500,8 @@ static void mobitex_tx_svp(mobitex_t *mobitex)
 			 *   byte 14: BAD_BASE     (dBµV minimum usable)
 			 *   byte 15: GOOD_BASE    (dBµV acceptable threshold)
 			 *   byte 16: BETTER_BASE  (dB roaming margin)
-			 *   byte 17: != 0 asks for short ACKs and 0xDF (LOWPOWER)
-			 *            MPAKs; kept 0 (tx_revision_info), the short ACK's on-air
-			 *            form is not known */
+			 *   byte 17: REVISION INFO, != 0 asks for short ACKs (<SBF_ACK>) and
+			 *            0xDF (LOWPOWER) MPAKs (--revision-info, default 0) */
 			block20[7]  = mobitex->tx_txpow;
 			block20[8]  = mobitex->tx_rssi_proc ? 0x01 : 0x00; /* bit0 = RSSI_PROC, per real RAM captures byte8=0x01 */
 			block20[9]  = mobitex->tx_rssi_period;
@@ -1736,11 +1738,11 @@ static void mobitex_tx_fri(mobitex_t *mobitex)
 	block20[10] = mobitex->tx_max_speech;
 	block20[11] = 0; /* TIMEOUT: real RAM captures show 0 */
 	block20[12] = mobitex->tx_fri_prio;
-	/* Byte 0x11: real RAM FRIs carry 1. On the Palm VII nonzero makes it
-	 * answer with short ACKs and send its status MPAKs in the 0xDF form.
-	 * The short ACK's on-air
-	 * form is not known, so we send 0: normal ACK frames, plain MPAKs. */
-	block20[17] = 0;
+	/* Byte 0x11: real RAM FRIs carry 1. Nonzero makes a Palm VII and a
+	 * BlackBerry answer with short ACKs (<SBF_ACK>: CFlags bit 0, one short
+	 * block MAN + 0x20 | seq, sent twice) and send their status MPAKs in the
+	 * 0xDF (LOWPOWER) form. --revision-info, default 0: normal ACKs. */
+	block20[17] = mobitex->tx_revision_info;
 
 	/* Byte 3 = 0x6E as the real RAM FRI: bits 4-0 the frame type 0x0E, bit 5
 	 * from bytes_last 17, bit 6 set here. The Palm keeps bits 7-5 and needs

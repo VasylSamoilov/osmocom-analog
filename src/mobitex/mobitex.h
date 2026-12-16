@@ -544,7 +544,7 @@ typedef struct mobitex {
 	uint8_t             tx_fri_prio;        /* FRI byte 12: PRIO (0) */
 	uint8_t             tx_revision_info;   /* SVP1/SVP3 byte 17 REVISION INFO (FRI byte 0x11 the same): >= 1 turns on
 						 * the extended battery saving protocol (short ACKs, LOWPOWER 0xDF MPAKs,
-						 * gated SVP5/SVP6 lists); kept 0: the <SBF_ACK> on-air form is not known */
+						 * gated SVP5/SVP6 lists); --revision-info, default 0 */
 	double              tx_fri_interval;    /* longest time between FRIs while downlink frames wait (s) */
 	double              tx_fri_timer;       /* (unused, FRI now follows SVP directly) */
 	int                 tx_fri_pending;     /* 1 = FRI should follow the SVP just sent */
@@ -582,6 +582,7 @@ typedef struct mobitex {
 } mobitex_t;
 
 /* ---- Public API (mobitex.c) ---- */
+extern int mobitex_revision_info;
 int  mobitex_create(const char *kanal, double rx_frequency, double tx_frequency,
                     const char *device, int use_sdr, int samplerate,
                     double rx_gain, double tx_gain,
