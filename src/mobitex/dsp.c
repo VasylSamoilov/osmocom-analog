@@ -326,7 +326,7 @@ static void rx_block_bad(mobitex_t *mobitex, int rc, int fec_errors)
 }
 
 /* Decodes a complete block; after the last block of the frame, or the most a frame can have,
- * the frame ends. */
+ * the frame ends. A bad first block ends the frame at once. */
 static void rx_block_end(mobitex_t *mobitex)
 {
 	uint8_t data[MOBITEX_DATA_BYTES];
@@ -340,6 +340,15 @@ static void rx_block_end(mobitex_t *mobitex)
 		rx_block_good(mobitex, data);
 	else
 		rx_block_bad(mobitex, rc, fec_errors);
+
+	/* The first block's link control holds the number of blocks and the address. Without it the
+	 * frame can be neither received to its end nor answered, so it is dropped, and the receiver
+	 * searches for the next frame. */
+	if (mobitex->rx_block_number == 0 && (mobitex->rx_bad_blocks & 1)) {
+		LOGP_CHAN(DDSP, LOGL_NOTICE, "First block bad, frame dropped, returning to HUNT.\n");
+		mobitex->fsk_rx_sync = MOBITEX_RX_HUNT;
+		return;
+	}
 
 	mobitex->rx_block_number++;
 	mobitex->rx_block_pos = 0;
