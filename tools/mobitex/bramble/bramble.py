@@ -25,6 +25,8 @@ Settings (environment):
                    answers from it with the gateway MAN as the handheld's default gateway
   BRAMBLE_SERVICE  service id named in the envelope (tag 0x10; default G101101, the one the
                    handheld named in the 2002 capture)
+  BRAMBLE_ALP_SERVICE  service id of the address lookup (default A101101); the directory is
+                   spool/addressbook.txt, one line a person: name;email;phone;fax;pager;pin;company
   BRAMBLE_STORED   1: send the mail compressed as a handheld does (padded to 8 bytes), 0: uncoded
                    (default 1)
   BRAMBLE_FIRST    bytes of a long text sent at first (default 2048); the handheld fetches the
@@ -57,6 +59,7 @@ MAN = int(os.environ.get('BRAMBLE_MAN', '0x0186BF'), 0)
 REG_MAN = int(os.environ.get('BRAMBLE_REG_MAN', '0x018C0A'), 0)
 REG_PORT = 3
 SERVICE = os.environ.get('BRAMBLE_SERVICE', 'G101101').encode()
+ALP_SERVICE = os.environ.get('BRAMBLE_ALP_SERVICE', 'A101101').encode()
 STORED = os.environ.get('BRAMBLE_STORED', '1') != '0'
 DOMAIN = os.environ.get('BRAMBLE_DOMAIN', 'bramble.local')
 FIRST = int(os.environ.get('BRAMBLE_FIRST', '2048'))    # bytes of a text sent at first; the rest by "More"
@@ -175,6 +178,12 @@ class Bramble:
         if g['ctype'] == b'RIM_REG':
             log('MAN %06X: registration confirmed (RIM_REG)' % man)
             return
+        if g['command'] == 3 and g['ctype'] == b'ALP':
+            try:
+                self.lookup(h, rp.container_parse(g['content'])[0])
+            except ValueError as e:
+                log('MAN %06X: lookup container not decoded (%s)' % (man, e))
+            return
         if g['command'] != 3 or g['ctype'] != b'CMIME':
             return
         try:
@@ -286,15 +295,52 @@ class Bramble:
             self.send_mpak(h.man, part)
 
     def ensure_service_book(self, h):
-        """The handheld's mail program has no e-mail service without a service record; a
-        handheld keeps the first record of a UID and ignores later ones."""
-        if h.state.get('service_book') == SERVICE.decode():
-            return
-        rec = rp.service_book_build(SERVICE.decode(), MAN, address='%d@%s' % (h.man, DOMAIN))
-        h.txid = (h.txid + 1) & 0x7FFFFFFF
-        self.send_datagram(h, rp.service_book_gme(h.txid, rec), 'service book %s' % SERVICE.decode())
-        h.state['service_book'] = SERVICE.decode()
+        """The handheld's programs have no service without a service record (mail: CMIME,
+        address lookup: ALP); a handheld keeps the first record of a UID and ignores later
+        ones, so each goes once."""
+        have = set(h.state.get('service_books', []))
+        if h.state.get('service_book'):
+            have.add(h.state['service_book'])
+        for cid, uid, name, desc in (('CMIME', SERVICE.decode(), 'Bramble', 'Bramble gateway'),
+                                     ('ALP', ALP_SERVICE.decode(), 'Bramble lookup', 'Bramble address lookup')):
+            if uid in have:
+                continue
+            rec = rp.service_book_build(uid, MAN, name=name, address='%d@%s' % (h.man, DOMAIN), cid=cid,
+                                        description=desc)
+            h.txid = (h.txid + 1) & 0x7FFFFFFF
+            self.send_datagram(h, rp.service_book_gme(h.txid, rec), 'service book %s (%s)' % (uid, cid))
+            have.add(uid)
+        h.state['service_books'] = sorted(have)
         h.save()
+
+    def lookup(self, h, content):
+        """An address lookup from the handheld: search spool/addressbook.txt (lines
+        name;email;phone;fax;pager;pin;company) in name, e-mail and company."""
+        try:
+            q = rp.alp_parse_request(content)
+        except ValueError as e:
+            log('MAN %06X: lookup not decoded (%s): %s' % (h.man, e, content.hex()))
+            return
+        keys = ('name', 'email', 'phone', 'fax', 'pager', 'pin', 'company')
+        found = []
+        try:
+            with open(os.path.join(SPOOL, 'addressbook.txt'), encoding='utf-8') as f:
+                for line in f:
+                    if not line.strip() or line.startswith('#'):
+                        continue
+                    rec = dict(zip(keys, [x.strip() for x in line.rstrip('\n').split(';')]))
+                    hay = ' '.join(rec.get(k, '') for k in ('name', 'email', 'company')).lower()
+                    if all(w in hay for w in q.get('query', '').lower().split()):
+                        found.append([(k, rec.get(k, '')) for k in keys])
+        except OSError:
+            pass
+        count = q['count'] or 10
+        page = found[q['offset']:q['offset'] + count]
+        log('MAN %06X: lookup %r: %d found, %d sent from %d' % (h.man, q.get('query'), len(found), len(page), q['offset']))
+        h.txid = (h.txid + 1) & 0x7FFFFFFF
+        g = rp.gme_build(h.txid, rp.container_build(rp.alp_build_results(q['id'], page, len(found)), STORED),
+                         [(0x10, ALP_SERVICE)], ctype=b'ALP')
+        self.send_datagram(h, g, 'lookup answer')
 
     def scan_inbox(self):
         root = os.path.join(SPOOL, 'inbox')

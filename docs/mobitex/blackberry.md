@@ -130,10 +130,28 @@ pager, voice and pager-network recipients (`X-Bramble-Route` in the outbox file)
 (0xFB) or refuses invalid addresses (0xFE 0x23), adds the original text to replies and forwards
 (0xFE 0x31 when it no longer has it), and stores read receipts.
 
+### Address lookup (ALP)
+
+The 2.5 handheld software can search the gateway's directory. A record with the content id `ALP`
+in the service book enables it; requests and answers are envelopes with the content type `ALP`
+(command 3, container as for mail). A STR is a varint length and the bytes, an INT a varint length
+and the shortest big-endian value.
+
+- Request: `10 | query id (4) | 01 | 02 STR(query) | 08 STR(sort order) | [05 INT(offset)] |
+  [06 INT(number wanted)] | [07 STR(fields wanted)] | 00`
+- Answer: `10 | query id (4) | 02 | {01 varint length + record} | 03 INT(results here) |
+  04 INT(results available) | 00`; a record is pairs of a field type byte and a STR (1 e-mail, 2
+  phone, 3 fax, 9 pager, 10 PIN, 32 name, 33 company). An error: command 0x80, `81 STR(text)`,
+  `82 INT(code)`.
+
+Bramble sends the ALP record (UID `A101101`) with the mail record and searches
+`spool/addressbook.txt` (`name;email;phone;fax;pager;pin;company`) in name, e-mail and company.
+
 ## Open
 
 
 - A real network's registration of a handheld ("Handheld is not registered"), and what the
   gateway sends back besides mail (delivery confirmations, errors).
 - Encryption (Enterprise Edition: the container's key and cipher).
-- No real handheld has run against the base yet.
+- No real handheld has run against the base yet. The address lookup is tested against a stand-in
+  only. The 2.5 browser (content type `IPPP`, compacted HTTP) and calendar (`CICAL`) are not done.

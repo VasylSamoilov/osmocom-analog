@@ -541,6 +541,61 @@ def mail_text(m):
     return '\n'.join(lines) + '\n\n' + mail_body(m).decode('latin-1')
 
 
+# ---- remote address lookup ("ALP") ----
+# Envelope content type "ALP". A STR is a varint length and the bytes, an INT a varint length and
+# the shortest big-endian value. Request from the handheld:
+#   10 | query id (4) | 01 | 02 STR(query) | 08 STR(sort order) | [05 INT(offset)] |
+#   [06 INT(number wanted)] | [07 STR(fields wanted)] | 00
+# Answer: 10 | query id (4) | 02 (results; 0x80/0x81 error) | tags | 00, tags:
+#   01 varint length + record: pairs of a field type byte and a STR; 03 INT results in this
+#   answer; 04 INT results available; 0x81 STR error text; 0x82 INT error code.
+# Field types: 1 e-mail, 2 phone, 3 fax, 9 pager, 10 PIN, 32 name, 33 company.
+
+ALP_FIELDS = {'email': 1, 'phone': 2, 'fax': 3, 'pager': 9, 'pin': 10, 'name': 32, 'company': 33}
+
+
+def alp_int(v):
+    b = v.to_bytes(max(1, (v.bit_length() + 7) // 8), 'big')
+    return vint_enc(len(b)) + b
+
+
+def alp_parse_request(data):
+    r = Reader(data)
+    if r.u8() != 0x10:
+        raise ValueError('ALP version')
+    q = {'id': struct.unpack('>I', r.take(4))[0], 'command': r.u8(), 'offset': 0, 'count': 10}
+    while r.left():
+        t = r.u8()
+        if t == 0:
+            break
+        v = r.vstr()
+        if t == 2:
+            q['query'] = v.decode('latin-1')
+        elif t == 8:
+            q['sort'] = v.decode('latin-1')
+        elif t == 5:
+            q['offset'] = int.from_bytes(v, 'big')
+        elif t == 6:
+            q['count'] = int.from_bytes(v, 'big')
+        elif t == 7:
+            q['fields'] = v.decode('latin-1')
+    return q
+
+
+def alp_build_results(qid, records, available):
+    """records: lists of (field name, value)."""
+    out = b'\x10' + struct.pack('>I', qid) + b'\x02'
+    for rec in records:
+        body = b''.join(bytes([ALP_FIELDS[k]]) + vstr(v.encode('latin-1', 'replace')) for k, v in rec if v)
+        out += b'\x01' + vstr(body)
+    return out + b'\x03' + alp_int(len(records)) + b'\x04' + alp_int(available) + b'\x00'
+
+
+def alp_build_error(qid, code, text):
+    return b'\x10' + struct.pack('>I', qid) + b'\x80' + b'\x81' + vstr(text.encode('latin-1', 'replace')) + \
+        b'\x82' + alp_int(code) + b'\x00'
+
+
 # ---- self-test: the 2002 capture ----
 
 KINGPIN = """FD236881B808FD23680186BF00020000002510DF 000000000200022020074731303131303100A357
@@ -580,6 +635,8 @@ def _selftest():
     asm2 = MdpAssembler()
     out = [asm2.add(mdp_parse(x)) for x in big]
     assert out[-1]['data'] == bytes(range(256)) * 8 and len(big) == 5
+    q = alp_parse_request(bytes.fromhex('10000000010102') + vstr(b'smith') + bytes.fromhex('080006010A00'))
+    assert q == {'id': 1, 'command': 1, 'offset': 0, 'count': 10, 'query': 'smith', 'sort': ''}, q
     print(text)
     print('self-test passed')
 

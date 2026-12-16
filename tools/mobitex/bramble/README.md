@@ -33,6 +33,9 @@ a service book: its e-mail service record with the gateway route (`spool/state/<
 remembers it). The base says hello to Bramble when it starts, so mail can go to a handheld that
 has not sent anything.
 
+Address lookup (handheld software 2.5): `spool/addressbook.txt`, one line a person:
+`name;email;phone;fax;pager;pin;company`; the handheld searches it by name, e-mail or company.
+
 Mail to a handheld: a file `spool/inbox/<MAN in hex>/<name>.txt` with header lines (`From:`,
 `To:`, `Subject:`), an empty line and the body. It goes out once the base has passed anything to
 Bramble; when the handheld acknowledges the datagram the file moves to `spool/delivered/<MAN>/`.
