@@ -61,8 +61,14 @@ import html
 import re
 import struct
 import sys
+import threading
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
+import zlib
+
+import wml
 
 # ------------------------------------------------------------------ tables
 DICTS = [
@@ -568,7 +574,9 @@ class Connection:
         return None
 
     def request(self):
-        return decode_message(bytes(self.stream))[0]
+        msg = decode_message(bytes(self.stream))[0]
+        msg.protocol = self.protocol    # "httpc", or "https" for an https:// URL
+        return msg
 
     def response_datagrams(self, msg_or_payload):
         payload = msg_or_payload if isinstance(msg_or_payload, (bytes, bytearray)) else encode_message(msg_or_payload)
@@ -597,50 +605,110 @@ def _to_device_text(s):
     return s.encode('latin-1', 'replace')
 
 
-def fetch(req, host=None, port=None, timeout=20, opener=None):
-    """Fetch a decoded request with urllib and return the response Message
-    (body converted to something the 2.5 browser shows)."""
+TEXT_AS_WML = True           # plain text files as a WML card too (title = file name)
+MORE_HOST = 'more.bramble'  # "More" links of a split page: http://more.bramble/<id>/<n>?<url>
+_PAGES = {}                 # id -> (time, Doc, pages), the split pages of recent answers
+_PAGES_MAX = 64
+_PAGES_LOCK = threading.Lock()
+
+
+def wants_wml(req):
+    """The 2.5 browser always asks for WMLC; a request that names other types only
+    gets text."""
+    if req is None:
+        return False
+    acc = req.header('accept')
+    return acc is None or 'application/vnd.wap.wmlc' in acc.lower()
+
+
+def request_url(req, host=None, port=None):
     h = req.header('host') or (('%s:%d' % (host, port)) if host else None)
     if not h:
-        return error_response(400, 'No host')
-    if h.endswith(':80'):
-        h = h[:-3]
-    url = 'http://' + h + (req.path if req.path.startswith('/') else '/' + req.path)
+        return None
+    # an https:// URL comes as protocol "https" in the address header (the request
+    # itself is the same compact HTTP, in clear to the gateway)
+    scheme = 'https' if getattr(req, 'protocol', None) == 'https' or h.endswith(':443') else 'http'
+    if h.endswith(':443') and scheme == 'https' or h.endswith(':80') and scheme == 'http':
+        h = h.rsplit(':', 1)[0]
+    return scheme + '://' + h + (req.path if req.path.startswith('/') else '/' + req.path)
+
+
+def _get(url, req, timeout=20, opener=None, method=None, data=None):
+    """urllib fetch with the handheld's headers -> (status, reason, headers, body, final
+    URL), or an error Message."""
     fwd = {}
     for n, v in req.headers:
         ln = n.lower()
         if ln in ('host', 'content-length', 'x-rim-exclude-headers', 'connection', 'accept'):
             continue
         fwd[n] = v
-    data = req.body if req.method == 'POST' else None
-    r = urllib.request.Request(url, data=data, headers=fwd, method=req.method)
+    r = urllib.request.Request(url, data=data, headers=fwd, method=method or 'GET')
     opener = opener or urllib.request.build_opener()
     try:
         resp = opener.open(r, timeout=timeout)
-        status, reason, hdrs, body = resp.status, resp.reason, resp.headers, resp.read(MAX_BODY)
-        final = resp.geturl()
+        return resp.status, resp.reason, resp.headers, resp.read(MAX_BODY), resp.geturl() or url
     except urllib.error.HTTPError as e:
-        status, reason, hdrs, body = e.code, e.reason, e.headers, e.read(MAX_BODY)
-        final = url
+        return e.code, e.reason, e.headers, e.read(MAX_BODY), url
     except (urllib.error.URLError, OSError) as e:
-        return error_response(502, 'Cannot fetch %s: %s' % (url, getattr(e, 'reason', e)))
-    resp = convert_response(status, reason, hdrs, body, req)
-    if final and final != url and resp.header('content-location') is None:
+        return error_response(502, 'Cannot fetch %s: %s' % (url, getattr(e, 'reason', e)), req=req)
+
+
+def fetch(req, host=None, port=None, timeout=20, opener=None):
+    """Fetch a decoded request with urllib and return the response Message
+    (body converted to something the 2.5 browser shows)."""
+    url = request_url(req, host, port)
+    if not url:
+        return error_response(400, 'No host', req=req)
+    if urllib.parse.urlsplit(url).hostname == MORE_HOST:
+        return more_page(req, url, timeout, opener)
+    got = _get(url, req, timeout, opener, req.method, req.body if req.method == 'POST' else None)
+    if isinstance(got, Message):
+        return got
+    status, reason, hdrs, body, final = got
+    resp = convert_response(status, reason, hdrs, body, req, url=final)
+    if final != url and resp.header('content-location') is None:
         resp.headers.append(('Content-Location', final))     # redirect followed here
     return resp
 
 
-def convert_response(status, reason, hdrs, body, req=None):
+def _doc(ctype, hdrs, body, url):
+    """A page the browser gets as WML -> wml.Doc; None for other content."""
+    charset = hdrs.get_content_charset() if hasattr(hdrs, 'get_content_charset') else None
+    if ctype in ('text/html', 'application/xhtml+xml'):
+        return wml.html_doc(body, url or 'http://localhost/', charset)
+    if ctype.startswith('text/') and ctype != 'text/plain' or ctype == 'text/plain' and TEXT_AS_WML:
+        return wml.text_doc(body.decode(charset or 'latin-1', 'replace'), url)
+    return None
+
+
+def convert_response(status, reason, hdrs, body, req=None, url=None):
     ctype = (hdrs.get('Content-Type') or 'application/octet-stream').split(';')[0].strip().lower()
     charset = hdrs.get_content_charset() if hasattr(hdrs, 'get_content_charset') else None
     if req is not None and req.method == 'HEAD':
         body = b''
-    if ctype in ACCEPTED:
+    doc = _doc(ctype, hdrs, body, url) if wants_wml(req) and body else None
+    if status >= 400 and wants_wml(req) and ctype != wml.CONTENT_TYPE:
+        # an error page of the web server: a small card with the status, and its first lines
+        text = ''
+        if ctype in ('text/html', 'application/xhtml+xml'):
+            d = wml.html_doc(body, url or 'http://localhost/', charset)
+            text = wml.doc_text(d) or d.title
+        elif ctype.startswith('text/'):
+            text = body.decode(charset or 'latin-1', 'replace')
+        text = '\n'.join(text.strip().split('\n')[:6])[:300]
+        body = wml.error_deck(status, reason or STATUS_REASONS.get(status, ''), (text + '\n\n' if text else '') + (url or ''))
+        out_type = wml.CONTENT_TYPE
+    elif doc is not None:
+        body, out_type = wml_pages(doc, url), wml.CONTENT_TYPE
+    elif ctype in ACCEPTED:
         out_type = ctype
     elif ctype in ('text/html', 'application/xhtml+xml'):
         body, out_type = _to_device_text(html_to_text(body, charset)), 'text/plain'
     elif ctype.startswith('text/'):
         body, out_type = _to_device_text(body.decode(charset or 'latin-1', 'replace')), 'text/plain'
+    elif wants_wml(req):
+        body = wml.message_deck(wml.url_title(url), '[%s, %d bytes, not shown]' % (ctype, len(body)))
+        out_type = wml.CONTENT_TYPE
     else:
         body = _to_device_text('[%s, %d bytes, not shown]' % (ctype, len(body)))
         out_type = 'text/plain'
@@ -652,10 +720,64 @@ def convert_response(status, reason, hdrs, body, req=None):
     return Message(status=status, reason=reason, headers=headers, body=body)
 
 
-def error_response(status, text):
-    body = text.encode('latin-1', 'replace')
-    return Message(status=status, headers=[('Content-Type', 'text/plain'),
-                                           ('Content-Length', str(len(body)))], body=body)
+def wml_pages(doc, url, n=0, key=None):
+    """Doc -> the WMLC deck of its page n; a longer document is kept for its More links."""
+    pages = wml.paginate(doc)
+    if len(pages) > 1:
+        key = key or '%08x' % (zlib.crc32(('%s %f' % (url, time.time())).encode()) & 0xFFFFFFFF)
+        with _PAGES_LOCK:
+            _PAGES[key] = (time.time(), doc, pages)
+            while len(_PAGES) > _PAGES_MAX:
+                del _PAGES[min(_PAGES, key=lambda k: _PAGES[k][0])]
+    if not 0 <= n < len(pages):
+        return None
+
+    def more(k):
+        return 'http://%s/%s/%d?%s' % (MORE_HOST, key, k, url or '')
+    return wml.page_deck(doc, pages, n, more)
+
+
+def more_page(req, url, timeout=20, opener=None):
+    """http://more.bramble/<id>/<n>?<url>: page n of a split answer, from the kept pages
+    or, when they are gone, from the URL fetched again."""
+    u = urllib.parse.urlsplit(url)
+    parts = u.path.strip('/').split('/')
+    orig = u.query
+    try:
+        key, n = parts[0], int(parts[1])
+    except (IndexError, ValueError):
+        return error_response(404, 'No such page.', req=req)
+    with _PAGES_LOCK:
+        kept = _PAGES.get(key)
+    if kept is not None:
+        body = wml_pages(kept[1], orig, n, key)      # also marks them as used now
+    else:
+        if not orig.startswith(('http://', 'https://')):
+            return error_response(404, 'This page is gone; load it again.', req=req)
+        got = _get(orig, req, timeout, opener)
+        if isinstance(got, Message):
+            return got
+        status, reason, hdrs, raw, final = got
+        ctype = (hdrs.get('Content-Type') or '').split(';')[0].strip().lower()
+        doc = _doc(ctype, hdrs, raw, final) if status == 200 else None
+        if doc is None:
+            return convert_response(status, reason, hdrs, raw, req, url=final)
+        body = wml_pages(doc, orig, n, key)
+    if body is None:
+        return error_response(404, 'No such page.', req=req)
+    return Message(status=200, headers=[('Content-Type', wml.CONTENT_TYPE),
+                                        ('Content-Length', str(len(body)))], body=body)
+
+
+def error_response(status, text, req=None, reason=None):
+    """An error answer: a small WML card (status as the title, the text below) for the
+    browser, plain text for anything that does not take WMLC."""
+    if req is None or wants_wml(req):
+        body, ctype = wml.error_deck(status, reason or STATUS_REASONS.get(status, ''), text), wml.CONTENT_TYPE
+    else:
+        body, ctype = text.encode('latin-1', 'replace'), 'text/plain'
+    return Message(status=status, reason=reason, headers=[('Content-Type', ctype),
+                                                          ('Content-Length', str(len(body)))], body=body)
 
 
 def proxy(datagrams, timeout=20):
@@ -689,6 +811,8 @@ VEC_DGRAM = bytes.fromhex(
 VEC_DGRAM_CLOSE = bytes.fromhex(
     '1000000005000500000000000568747470630610000f7777772e6578616d706c652e636f6d0050414243')
 VEC_DGRAM_NOADDR = bytes.fromhex('10fffffff9000000000000')
+# the first datagram of a request for https://127.0.0.1:8097/... (a 2.5 handheld)
+VEC_DGRAM_HTTPS = '10000000030001000000000005687474707306100009313237' '2e302e302e311fa1'
 
 
 def selftest():
@@ -753,6 +877,48 @@ def selftest():
     assert c.feed(decode_datagram(d1.encode())) is None
     assert c.feed(decode_datagram(d0.encode())) == 'request'
     assert c.request().body == body
+    # an https link: protocol "https" in the address header (as the handheld sent it)
+    c = Connection(3)
+    c.feed(decode_datagram(bytes.fromhex(VEC_DGRAM_HTTPS)))
+    assert (c.protocol, c.host, c.port) == ('https', '127.0.0.1', 8097)
+    c.feed(Datagram(3, 1, 0, encode_message(Message(method='GET', path='/sub/page2.html', headers=[
+        ('Content-Length', '0'), ('Host', '127.0.0.1:8097')]))))
+    assert request_url(c.request()) == 'https://127.0.0.1:8097/sub/page2.html'
+    assert request_url(Message(method='GET', path='/', headers=[('host', 'h:443')])) == 'https://h/'
+    assert request_url(Message(method='GET', path='/a', headers=[('host', 'h:80')])) == 'http://h/a'
+    ok += 1
+    # answers: HTML -> WMLC for the browser, text for others; split pages; errors
+    import email.message
+    hd = email.message.Message()
+    hd['Content-Type'] = 'text/html; charset=utf-8'
+    page = ('<title>T</title><p>caf\u00e9 <a href="b.html">B</a></p>' + '<p>%s</p>' % ('w ' * 3000)).encode()
+    br = Message(method='GET', path='/a/i.html', headers=[('accept', 'application/vnd.wap.wmlc, text/plain'),
+                                                         ('host', 'h:8099')])
+    r = convert_response(200, 'OK', hd, page, br, url='http://h:8099/a/i.html')
+    assert r.header('content-type') == wml.CONTENT_TYPE
+    x = wml.decode(r.body)
+    assert 'title="T (1/' in x and 'caf\u00e9' in x and '<a href="http://h:8099/a/b.html">B</a>' in x, x
+    more = re.search(r'href="(http://%s/[^"]*)">More' % MORE_HOST, x).group(1)
+    assert more.endswith('?http://h:8099/a/i.html')
+    u = urllib.parse.urlsplit(more)
+    r2 = fetch(Message(method='GET', path=u.path + '?' + u.query,
+                       headers=[('host', MORE_HOST + ':80')]))
+    assert 'title="T (2/' in wml.decode(r2.body)
+    tr = Message(method='GET', path='/', headers=[('accept', 'text/plain'), ('host', 'h:80')])
+    r = convert_response(200, 'OK', hd, page, tr)
+    assert r.header('content-type') == 'text/plain' and r.body.startswith(b'T\ncaf\xe9 B')
+    e = error_response(404, 'No such page', br)
+    assert wml.decode(e.body) == '<wml><card id="c" title="404 Not Found"><p>No such page</p></card></wml>'
+    assert error_response(404, 'x', tr).body == b'x'
+    r = convert_response(404, 'File not found', hd, b'<title>Oops</title><h1>Not here</h1><p>Gone.</p>', br,
+                         url='http://h:8099/x')
+    x = wml.decode(r.body)
+    assert r.status == 404 and x == ('<wml><card id="c" title="404 File not found"><p>Not here<br/>'
+                                     'Gone.</p><p>http://h:8099/x</p></card></wml>'), x
+    hd2 = email.message.Message()
+    hd2['Content-Type'] = 'image/png'
+    x = wml.decode(convert_response(500, '', hd2, b'\x89PNG', br, url='http://h/i').body)
+    assert 'title="500 Internal Server Error"' in x and '<p>http://h/i</p>' in x, x
     ok += 1
     return ok
 

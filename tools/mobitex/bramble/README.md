@@ -36,9 +36,11 @@ has not sent anything.
 Address lookup (handheld software 2.5): `spool/addressbook.txt`, one line a person:
 `name;email;phone;fax;pager;pin;company`; the handheld searches it by name, e-mail or company.
 
-Web browsing (handheld software 2.5): the browser's requests are fetched from the web (HTML
-turned into text; `BRAMBLE_WEB=0` answers "off"). `ippp.py` is the browser's protocol; its
-self-test: `python3 ippp.py`.
+Web browsing (handheld software 2.5): the browser's requests are fetched from the web, HTML
+and text pages turned into WML cards (compiled WML, WMLC) with a title and working links, long
+pages cut into pages with a "More" link; `BRAMBLE_WEB=0` answers "off". `ippp.py` is the
+browser's protocol, `wml.py` the WMLC writer and the HTML converter; self-tests: `python3 ippp.py`,
+`python3 wml.py` (`python3 wml.py html page.html http://host/page.html` shows the cards of a page).
 
 Recipients that are not e-mail: `BRAMBLE_HOOKS=<dir>` names a directory of hook programs, run
 per recipient: `<dir>/pager` (`TAP:`), `phone` (`PHN:`), `fax` (`FAX:`), `voice` (`IVR:`), if the
@@ -94,6 +96,13 @@ Mail from a handheld lands in `spool/outbox/<MAN>/<time>-<transaction id>.eml`.
   `src/pocsag/pocsag -a none --read-rx-wave page.wav -R -k 466.230` decodes the page back
   ("Lunch: At noon, table 5.").
 - Not yet against a real handheld.
+
+## Flow control
+
+At most four datagrams are in flight to a handheld; the rest wait for its acknowledgements. A
+datagram the network returns goes again with the same envelope (transaction id) after 10, 20,
+40 ... s (mail from the inbox after a minute, a service book with the next contact); one never
+acknowledged counts as lost after three minutes.
 
 ## Not done
 
