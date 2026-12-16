@@ -196,6 +196,21 @@ than about 2.8 kB of WMLC is cut into pages, each ending in a "More (n/m)" link 
 `http://more.bramble/<id>/<n>?<url>`, which Bramble answers itself (from the pages it kept, or by
 fetching the URL again).
 
+## Radio link to the base
+
+What a RIM 950 needs from the base's downlink. The base (src/mobitex) is built to these; no real
+handheld has confirmed them yet (see Open).
+
+- **FRI control flags.** It starts counting its access slots on an FRI whose frame header has
+  control flag bit 2 set (0x04, as the real network's FRIs), and never sends without one.
+- **Slot 0 starts 38 ms after the FRI's frame head.** The base keeps the free cycle open that
+  much longer than its slots.
+- **Free slots.** It counts the free slots of FRI byte 7 (FREE_SLOTS); a Palm VII counts byte 6
+  (RAND_SLOTS). The base sends the same value in both.
+- **SVP6 traffic list length.** It reads SVP6 byte 0xC as the number of MANs in the list; a Palm
+  VII reads it as the number of list blocks (08 §11.6). The base sends blocks by default and MANs
+  with `--svp6-count mans`.
+
 ## Open
 
 

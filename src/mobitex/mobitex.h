@@ -59,10 +59,11 @@
 #define MOBITEX_SHORT_DATA_BYTES 4
 #define MOBITEX_SHORT_CODEWORDS  (MOBITEX_SHORT_DATA_BYTES + MOBITEX_CRC_BYTES)
 #define MOBITEX_SHORT_BITS       (MOBITEX_SHORT_CODEWORDS * MOBITEX_FEC_BITS)
-/* Max data blocks per frame: the Palm VII takes at most 32 blocks in a frame
- * and its ABD asks for at most 32 (catalog 07). A full RMP datagram
- * (512 bytes) as CUDP needs 30. */
+/* The most data blocks in a frame, and the most an access request asks for. A 512-byte datagram
+ * in one MPAK needs 30. */
 #define MOBITEX_MAX_BLOCKS      32
+/* The data bytes of the longest frame: link control, MPAK header and payload. */
+#define MOBITEX_FRAME_DATA_BYTES (MOBITEX_MAX_BLOCKS * MOBITEX_DATA_BYTES)
 #define MOBITEX_MAX_FEC_ERRORS  10    /* Max FEC errors before block discard */
 
 /* The frame header carries the base ID (6 bits), the area ID (6 bits) and the control flags
@@ -75,12 +76,17 @@
 #define MOBITEX_BITSYNC_BITS    16
 #define MOBITEX_FRSYNC_BITS     16
 #define MOBITEX_FRSYNC_COUNT    18    /* number of known frame sync words, one per network ID */
+/* The frame sync word sent when the receiver takes any word (frame sync index -1): 0xB433 */
+#define MOBITEX_FRSYNC_DEFAULT  1
 
 /* Control flags of the frame header. Bit 0 on the uplink: a short block (SBF_ACK) may follow
  * the header instead of data blocks; on the downlink: no data blocks follow and the free cycle
- * is withdrawn. Bit 1 in both directions: no data blocks follow. */
+ * is withdrawn. Bit 1 in both directions: no data blocks follow; a mobile also counts these
+ * headers before it accepts a channel. Bit 2 on the downlink: the frame opens the free cycle;
+ * data blocks follow. */
 #define MOBITEX_CFLAGS_SHORT_BLOCK  0x01
 #define MOBITEX_CFLAGS_HEADER_ONLY  0x02
+#define MOBITEX_CFLAGS_FREE_CYCLE   0x04
 
 /* What the receiver does with the next bit (mobitex_t fsk_rx_sync) */
 enum mobitex_rx_state {
@@ -91,11 +97,9 @@ enum mobitex_rx_state {
 
 /* ---- Enums ---- */
 
-/* Mobitex (ROSI) frame types, link control byte 3 bits 4-0: BH 2008
- * "Mobitex security issues" Table 1, confirmed by the Palm VII, which takes
- * 0x09 as the access grant and drops 0x06-0x08, 0x0A, 0x0B, 0x0D, 0x12, 0x13
- * when received; real captures carry 0x09 too. PDW's numbering (ABL 7, ATD 8, ATL 9) was off by
- * one: a grant sent as 8 was never seen. Names are Swedish (Larm = alarm). */
+/* Frame types, link control byte 3 bits 4-0, numbered as in "Mobitex security issues" (2008),
+ * table 1; the access grant 0x09 is also seen on air. The names are Swedish abbreviations
+ * (Tal = voice, Larm = alarm). */
 enum mobitex_frametype {
 	MOBITEX_FT_MRM  = 0x01,  /* Message data (MPAK); byte 3 bit 7 RE: the receiver answers ACK/NACK/REB */
 	MOBITEX_FT_ACK  = 0x02,  /* Acknowledgement, byte 4 = the seq of the MRM (or 0 to an AKT) */
@@ -118,20 +122,14 @@ enum mobitex_frametype {
 	MOBITEX_FT_BBT  = 0x13,  /* Change base station, voice */
 };
 
-/* Link control, bytes 0-5 of the primary block (frame.c, mobitex_mrm_stream()):
- *   bytes 0-2  MAN: downlink the addressee (own or group MAN; FRI/SVP/TST
- *              000000), uplink the sending mobile's own MAN
- *   byte 3     bit 7 RE (response required), bit 6 (FRI: FFG [inf]), bit 5
- *              bytes-in-last-block bit 4 (FRI: must be 1), bits 4-0 type
- *   byte 4     bytes-in-last-block bits 3-0 << 4 | seq (bits 3-0); but for
- *              SVP/FRI/TST priority (bits 7-5) / mask length (bits 4-0, 24 =
- *              all mobiles), for ABD the blocks wanted
- *   byte 5     number of blocks of the frame */
 /* A MAN (Mobitex Access Number, a subscriber's address) is 3 bytes long, most significant byte
  * first (MIS L4922). */
 #define MOBITEX_MAN_BYTES	3
 
-/* Byte positions of the link control fields in the first block of a frame. */
+/* The link control: the first 6 bytes of the first block of a frame. On the downlink the MAN is
+ * the addressee's own or group MAN, or 000000 in a frame for every mobile; on the uplink it is
+ * the sending mobile's own MAN. */
+#define MOBITEX_LC_BYTES	6
 enum mobitex_link_control_offset {
 	MOBITEX_LC_MAN		= 0,	/* the MAN, 3 bytes */
 	MOBITEX_LC_TYPE		= 3,	/* the frame type and one bit of the last block's length */
@@ -140,36 +138,52 @@ enum mobitex_link_control_offset {
 };
 
 /* Byte 3 holds the frame type in its low 5 bits. Bit 5 is the highest bit of the number of
- * bytes used in the last block. */
+ * bytes used in the last block. Bit 7 asks the receiver to answer with ACK, NACK or REB. Bit 6
+ * is set in every FRI on air; its meaning is not known. A mobile takes an FRI without bit 5 as
+ * header only. */
 #define MOBITEX_LC_TYPE_MASK		0x1F
 #define MOBITEX_LC_BYTES_LAST_HIGH	0x20
+#define MOBITEX_LC_FRI_FLAG		0x40
+#define MOBITEX_LC_RESPONSE_REQUIRED	0x80
 
 /* Byte 4 holds the sequence number in its low 4 bits and the lower 4 bits of the number of
- * bytes used in the last block in its high 4 bits. */
+ * bytes used in the last block in its high 4 bits. Sequence numbers run from 1 to 14. */
 #define MOBITEX_LC_NIBBLE_BITS		4
 #define MOBITEX_LC_NIBBLE_MASK		0x0F
+#define MOBITEX_LC_SEQ_MAX		14
 
-/* Protocol state */
-enum mobitex_state {
-	MOBITEX_IDLE = 0,       /* Waiting for message to send / next SVP interval */
-	MOBITEX_TX_FRAME,       /* Transmitting a queued message frame */
-	MOBITEX_TX_SVP,         /* Transmitting periodic SVP sweep frame */
+/* In a frame for every mobile (SVP, FRI, TST), byte 4 holds instead a priority in its top 3
+ * bits and a mask length in its low 5 bits. Priority 0 with the mask length 24 addresses every
+ * mobile; a mobile drops a sweep with other values. */
+#define MOBITEX_LC_MASK_ALL		24
+
+/* In an access request (ABD, ABL), byte 4 holds instead the number of blocks the mobile wants to
+ * send, and byte 6 counts its attempts from 0. */
+#define MOBITEX_ABD_BLOCKS		MOBITEX_LC_SEQ
+#define MOBITEX_ABD_ATTEMPT		6
+
+/* The MPAK header (MIS octets 1-8): the sender's and the addressee's MAN, the flags byte and the
+ * class and type byte. In a frame it follows the link control. The payload of an HPDATA or a
+ * text MPAK starts with a 3-byte time stamp. */
+#define MPAK_HEADER_BYTES	8
+#define MPAK_TIME_BYTES		3
+/* The longest MPAK that fits into one frame */
+#define MOBITEX_MPAK_MAX_BYTES	(MOBITEX_FRAME_DATA_BYTES - MOBITEX_LC_BYTES)
+enum mobitex_mpak_header_offset {
+	MPAK_SENDER		= 0,	/* the sender's MAN, 3 bytes */
+	MPAK_ADDRESSEE		= 3,	/* the addressee's MAN, 3 bytes */
+	MPAK_FLAGS		= 6,	/* the traffic state and the flags below */
+	MPAK_CLASS_TYPE		= 7,	/* the packet class, the external flag and the packet type */
 };
 
-/* MPAK common component (MPAK bytes 0-7 = MIS octets 1-8, at stream bytes
- * 6-13): sender MAN, addressee MAN, flags byte, class/type byte.
- * Flags byte (MPAK byte 6, MIS octet 7): bits 7-5 traffic state, bit 4
- * reserve, bit 3 UNKNOWN_F, bit 2 SENDLIST_F, bit 1 POSACK_F, bit 0
- * MAILBOX_F. Class/type byte (MPAK byte 7, MIS octet 8): bits 7-6 class,
- * bit 5 EXTERN_F, bits 4-0 type. */
-/* Byte positions of the MPAK header in the first block of a frame, after the link control. */
+/* The same fields by their position in the first block of a frame. */
 enum mobitex_mpak_offset {
-	MOBITEX_MPAK_SENDER	= 6,	/* the sender's MAN, 3 bytes */
-	MOBITEX_MPAK_ADDRESSEE	= 9,	/* the addressee's MAN, 3 bytes */
-	MOBITEX_MPAK_FLAGS	= 12,	/* the traffic state and the flags below */
-	MOBITEX_MPAK_CLASS_TYPE	= 13,	/* the packet class, the external flag and the packet type */
-	MOBITEX_MPAK_HPID	= 17,	/* the higher protocol ID; only an HPDATA packet has one,
-					 * after its 3-byte time stamp */
+	MOBITEX_MPAK_SENDER	= MOBITEX_LC_BYTES + MPAK_SENDER,
+	MOBITEX_MPAK_ADDRESSEE	= MOBITEX_LC_BYTES + MPAK_ADDRESSEE,
+	MOBITEX_MPAK_FLAGS	= MOBITEX_LC_BYTES + MPAK_FLAGS,
+	MOBITEX_MPAK_CLASS_TYPE	= MOBITEX_LC_BYTES + MPAK_CLASS_TYPE,
+	/* the higher protocol ID; only an HPDATA packet has one, after its time stamp */
+	MOBITEX_MPAK_HPID	= MOBITEX_LC_BYTES + MPAK_HEADER_BYTES + MPAK_TIME_BYTES,
 };
 
 /* The flags byte: the traffic state in the top 3 bits, then one bit per flag. */
@@ -284,60 +298,108 @@ typedef struct mobitex_mpak_header {
 	uint8_t  hpid;          /* 8-bit Higher Protocol ID (stream byte 17 = MPAK byte 11, HPDATA only) */
 } mobitex_mpak_header_t;
 
-/* Sweep frame info (SVP parameters from PA01/PA07 / MIS spec)
- *
- * Block 0 bytes 0-5 link control (MAN 000000, byte 3 = 0x0F, byte 4 = 0x18:
- * priority 0 / mask 24 = all mobiles), byte 6 the sweep type. The Palm
- * takes SVP1/SVP2 in mode 0 (express),
- * SVP3/SVP4/SVP6 in mode 1 (battery saving), SVP5 in both.
- *
- * SVP1/SVP3 carry the link + roaming parameters in bytes 7-17, as the
- * Palm VII takes them (names after MobyMon):
- *   byte 7:  TXPOW          byte 13: SCAN_TIME (x100 ms)
- *   byte 8:  RSSI_PROC      byte 14: BAD_BASE
- *   byte 9:  RSSI_PERIOD    byte 15: GOOD_BASE
- *   byte 10: TIME_TO_NEXT   byte 16: BETTER_BASE
- *   byte 11: MAX_REP        byte 17: != 0 -> short ACKs / 0xDF MPAKs
- *   byte 12: BASEST
- *   SVP3 block 2: channel list (count at frame byte 0x12, 4-byte entries
- *   from 0x16, channel = first 2 bytes; read only when every block is
- *   good). FRI parameters (slots, MAX_ACCESS, slot length) come in the
- *   FRI, not here.
- *
- * SVP6 carries the battery-saving parameters (PA07 command, MIS 24:104)
- * and the traffic list (the MANs with downlink traffic pending):
- *   byte 7, byte 8 (the cycle), byte 10, byte 11, byte 13 upper nibble:
- *            battery-saving parameters
- *   byte 9:  TRANSACTION_TIME (x250 ms)  byte 12: traffic-list blocks
- *   bytes 0xE-0x11: ADDRESSED (as SVP5; bit 31 = G7)
- *   (osmocom names: CYCLE_TIME, TIME_TO_NEXT, TRANSACTION_TIME,
- *   EVAL_CURRENT, EVAL_OTHERS, DEEP_SLEEP_INHIBIT)
- *
- * SVP2/SVP4 carry a channel order (acted on only by an activated Palm):
- *   byte 7:  command (Palm VII: 1 go to the channel, 3 back, 4 set, 5 clear)
- *   bytes 8-9: UPFREQ (not read by the Palm), bytes 10-11: DOFREQ
- *
- * SVP5 is the re-activation poll (MIS table 4.6, MASC 7.2.10; catalog 07
- * section 8): a listed mobile the network inactivated answers ACTIVE.
- *   byte 7:  1 = one MAN, at frame bytes 0x12-0x14 (block 1); else the
- *            number of list blocks (6 MANs of 3 bytes each, sorted
- *            descending; no count, no ranges)
- *   bytes 0xE-0x11: ADDRESSED, big endian, bit n set for every listed MAN
- *            with MAN mod 31 = n (the Palm ignores the SVP5 unless the bit
- *            of its own or a group MAN is set)
- *
- * Byte layout from the PA01/PA07 commands and the MIS, checked against the
- * Palm VII.
- */
+/* A sweep (SVP) frame: the link control (MAN 000000, priority 0, mask length 24), the sweep type
+ * in byte 6, then the parameters of that type. Mobiles in normal mode take SVP1 and SVP2, mobiles
+ * in battery saving mode SVP3, SVP4 and SVP6, both SVP5. */
+enum mobitex_sweep_type {
+	MOBITEX_SVP1 = 1,	/* link and roaming parameters, normal mode */
+	MOBITEX_SVP2,		/* channel order, normal mode */
+	MOBITEX_SVP3,		/* link and roaming parameters and channel list, battery saving mode */
+	MOBITEX_SVP4,		/* channel order, battery saving mode */
+	MOBITEX_SVP5,		/* poll of inactive mobiles */
+	MOBITEX_SVP6,		/* battery saving parameters and traffic list */
+};
+
+/* Byte positions in the first block of a sweep */
+enum mobitex_svp_offset {
+	MOBITEX_SVP_TYPE		= 6,	/* the sweep type, 1 to 6 */
+	/* SVP1 and SVP3: the link and roaming parameters */
+	MOBITEX_SVP_TXPOW		= 7,	/* power reduction of the mobile's transmitter (dB) */
+	MOBITEX_SVP_RSSI_PROC		= 8,	/* signal measurement: 1 continuous, 0 per frame */
+	MOBITEX_SVP_RSSI_PERIOD		= 9,	/* period of the roaming algorithm (x 20 ms) */
+	MOBITEX_SVP_TIME_TO_NEXT	= 10,	/* as SVP6 byte 8 */
+	MOBITEX_SVP_MAX_REP		= 11,	/* the mobile's attempts at an MRM or access request */
+	MOBITEX_SVP_BASEST		= 12,	/* meaning not known */
+	MOBITEX_SVP_SCAN_TIME		= 13,	/* scan of the other channels (x 100 ms) */
+	MOBITEX_SVP_BAD_BASE		= 14,	/* lowest usable signal of this base (dBuV) */
+	MOBITEX_SVP_GOOD_BASE		= 15,	/* signal good enough to stay (dBuV) */
+	MOBITEX_SVP_BETTER_BASE		= 16,	/* how much stronger another base must be to roam (dB) */
+	MOBITEX_SVP_REVISION_INFO	= 17,	/* REVISION INFO: 1 or more turns on the extended
+						 * battery saving protocol (short ACKs, LOWPOWER MPAKs) */
+	/* SVP2 and SVP4: a channel order, taken only by an activated mobile */
+	MOBITEX_SVP_ORDER		= 7,	/* the command, MOBITEX_SVP_ORDER_* */
+	MOBITEX_SVP_UPFREQ		= 8,	/* the uplink channel number, 2 bytes */
+	MOBITEX_SVP_DOFREQ		= 10,	/* the downlink channel number, 2 bytes */
+	/* SVP5: the poll of mobiles the network has made inactive; a listed mobile answers ACTIVE
+	 * (MIS table 4.6, MASC 7.2.10) */
+	MOBITEX_SVP5_LIST		= 7,	/* 1: one MAN, in block 1; more: the number of list
+						 * blocks of 6 MANs each, sorted descending */
+	/* SVP6: the battery saving parameters (MIS 24:104) and the traffic list, the MANs with
+	 * downlink traffic waiting, in the blocks after the first */
+	MOBITEX_SVP6_CYCLE_TIME		= 7,	/* time between two SVP6 (x 250 ms) */
+	MOBITEX_SVP6_TIME_TO_NEXT	= 8,	/* from this SVP6 to the next wake-up (x 250 ms) */
+	MOBITEX_SVP6_TRANSACTION_TIME	= 9,	/* how long a listed mobile stays awake (x 250 ms) */
+	MOBITEX_SVP6_EVAL_CURRENT	= 10,	/* evaluation of the current channel (s) */
+	MOBITEX_SVP6_EVAL_OTHERS	= 11,	/* evaluation of the other channels (RSSI periods) */
+	MOBITEX_SVP6_LIST_LENGTH	= 12,	/* the traffic list's length, in blocks or in MANs */
+	MOBITEX_SVP6_NUM		= 13,	/* deep sleep inhibit in the high 4 bits, the SVP6
+						 * counter SVP6NUM (MASC 7.2) in the low 4 */
+	/* SVP5 and SVP6 */
+	MOBITEX_SVP_ADDRESSED		= 14,	/* 4 bytes, big endian: bit n is set when a listed
+						 * MAN modulo 31 is n; a mobile drops the sweep
+						 * unless the bit of its own or a group MAN is set */
+};
+#define MOBITEX_SVP_ADDRESSED_MOD	31
+#define MOBITEX_SVP6_G7			0x80000000u	/* ADDRESSED bit 31: traffic for the
+							 * All Terminals group */
+#define MOBITEX_SVP6_NUM_MASK		0x0F
+#define MOBITEX_SVP6_INHIBIT_SHIFT	4
+/* Channel order commands: go to the channel, back to the normal channel, set or clear the
+ * access channel. */
+#define MOBITEX_SVP_ORDER_GO		1
+#define MOBITEX_SVP_ORDER_BACK		3
+#define MOBITEX_SVP_ORDER_SET		4
+#define MOBITEX_SVP_ORDER_CLEAR		5
+/* The SVP3 channel list, in the blocks after the first: the number of entries in byte 0, the
+ * entries from byte 2, each the uplink and the downlink channel number of 2 bytes. Entry 0 is
+ * this base's channel. A mobile reads the list only when every block of the frame is good, and
+ * scans those downlink channels first. */
+#define MOBITEX_SVP3_LIST_COUNT		0
+#define MOBITEX_SVP3_LIST_ENTRIES	2
+#define MOBITEX_SVP3_ENTRY_BYTES	4
+#define MOBITEX_SVP3_NEIGHBOURS		30	/* the most channels listed after our own */
+/* MAN lists (SVP5, SVP6): 6 MANs of 3 bytes in each block after the first. */
+#define MOBITEX_SVP_LIST_MANS		(MOBITEX_DATA_BYTES / MOBITEX_MAN_BYTES)
+/* The longest sweep: the first block and the longest SVP3 channel list. */
+#define MOBITEX_SVP_MAX_BLOCKS		(1 + (MOBITEX_SVP3_LIST_ENTRIES + (1 + MOBITEX_SVP3_NEIGHBOURS) \
+					      * MOBITEX_SVP3_ENTRY_BYTES + MOBITEX_DATA_BYTES - 1) / MOBITEX_DATA_BYTES)
+
+/* An FRI frame opens the free cycle, the slots in which mobiles may send without a grant. Byte
+ * positions in its first block, after the link control: */
+enum mobitex_fri_offset {
+	MOBITEX_FRI_RAND_SLOTS		= 6,	/* the slots a mobile draws its random slot from */
+	MOBITEX_FRI_FREE_SLOTS		= 7,	/* the slots of the free cycle */
+	MOBITEX_FRI_MAX_ACCESS		= 8,	/* the most blocks of an MRM sent without an access request */
+	MOBITEX_FRI_SLOT_LENGTH		= 9,	/* in units of MOBITEX_SLOT_UNIT_MS */
+	MOBITEX_FRI_MAX_SPEECH		= 10,	/* the most blocks of a line connection request sent
+						 * without an access request (MASC L4027) */
+	MOBITEX_FRI_TIMEOUT		= 11,	/* access timeout (s) */
+	MOBITEX_FRI_PRIO		= 12,	/* the priority group */
+	MOBITEX_FRI_REVISION_INFO	= 17,	/* as SVP byte 17 */
+};
+/* A slot length unit: 32 bits at 8000 bit/s. */
+#define MOBITEX_SLOT_UNIT_MS		4.0
+
+/* The parameters of the last SVP and FRI received (mobile mode). */
 typedef struct mobitex_sweep {
-	uint8_t  type;          /* Sweep type (1-6; 0 = header only on TX) */
+	uint8_t  type;          /* Sweep type (1-6) */
 	uint8_t  channels;      /* Number of neighbour channels */
 	int      has_channel_list;
 
 	/* SVP1/SVP3 byte 11, and FRI parameters (bytes 6-11 of the FRI) */
 	uint8_t  max_rep;       /* SVP1/SVP3 byte 11 MAX_REP: the mobile's MRM/ABD attempts */
 	uint8_t  slot_length;   /* FRI byte 9: slot length (units of 32/bitrate = 4 ms) */
-	uint8_t  free_slots;    /* FRI byte 7: FREE_SLOTS (not used by the Palm) */
+	uint8_t  free_slots;    /* FRI byte 7: FREE_SLOTS */
 	uint8_t  rand_slots;    /* FRI byte 6: slots the mobile draws its random slot from */
 	uint8_t  max_access;    /* FRI byte 8: max blocks in an MRM without access request */
 	uint8_t  max_speech;    /* FRI byte 10: max blocks in a line connection request without access request */
@@ -353,8 +415,7 @@ typedef struct mobitex_sweep {
 	uint8_t  better_base;   /* Signal improvement threshold for roaming (dB) */
 	/* (SVP1/SVP3 byte 10 TIME_TO_NEXT, byte 12 BASEST, byte 17 are logged, not kept) */
 
-	/* SVP6 parameters (battery-saving, PA07 command; names as PA07, the
-	 * Palm's use of bytes 7, 8 in the comment above) */
+	/* SVP6 parameters (battery saving) */
 	uint8_t  cycle_time;        /* byte 7: Time between operated states (0-255 × 250ms) */
 	uint8_t  time_to_next;      /* byte 8: Time from SVP6 to next operating state (0-255 × 250ms) */
 	uint8_t  transaction_time;  /* Time in operating state after ACK (0-255 × 250ms) */
@@ -366,6 +427,9 @@ typedef struct mobitex_sweep {
 	uint16_t upfreq;        /* Uplink channel number */
 	uint16_t dofreq;        /* Downlink channel number */
 } mobitex_sweep_t;
+
+/* Mobile mode: the attempts at an access request before the message is dropped */
+#define MOBITEX_ACCESS_MAX_RETRIES 3
 
 /* Outgoing message of the mobile mode (sent after an access request and its
  * grant; the base mode queues MPAKs in link.c instead) */
@@ -384,6 +448,7 @@ typedef struct mobitex_msg {
 
 /* SVP6 traffic list: at most this many blocks of 6 MANs */
 #define MOBITEX_SVP6_LIST_BLOCKS 4
+#define MOBITEX_SVP6_LIST_MANS   (MOBITEX_SVP_LIST_MANS * MOBITEX_SVP6_LIST_BLOCKS)
 
 /* The All Terminals Group: every mobile listens for it (the base puts it in
  * the GROUPLIST it sends after BORN) */
@@ -392,7 +457,7 @@ typedef struct mobitex_msg {
 /* A downlink MPAK at the base (queue or mailbox) */
 typedef struct mobitex_mrm {
 	struct mobitex_mrm *next;
-	uint8_t  data[MOBITEX_MAX_BLOCKS * MOBITEX_DATA_BYTES]; /* MPAK header + payload */
+	uint8_t  data[MOBITEX_FRAME_DATA_BYTES]; /* MPAK header + payload */
 	int      len;
 	uint8_t  seq;           /* MRM seq while it is being sent (1..14), 0 = not yet */
 	int      tries;         /* transmissions so far */
@@ -447,7 +512,7 @@ typedef struct mobitex_mobile {
 	uint32_t dl_reb;
 	int      res_tries;
 	/* uplink repair: an MRM from it with bad blocks, held for its RES */
-	uint8_t  ul_hold[MOBITEX_MAX_BLOCKS * MOBITEX_DATA_BYTES];
+	uint8_t  ul_hold[MOBITEX_FRAME_DATA_BYTES];
 	int      ul_hold_blocks;    /* 0 = none */
 	int      ul_hold_bytes_last;
 	uint8_t  ul_hold_seq;
@@ -497,6 +562,12 @@ typedef struct mobitex_link_params {
 	double   svp5_timeout;      /* <SVP5> TIMEOUT: s a network-inactivated mobile is polled (240 min) */
 } mobitex_link_params_t;
 
+/* Where the sweep is between two SVP6 */
+enum mobitex_sweep_state {
+	MOBITEX_SWEEP_BETWEEN = 0,	/* other frames may be sent until the burst before the SVP6 */
+	MOBITEX_SWEEP_BURST,		/* the burst (SVP5, SVP3) and the SVP6 are being sent */
+};
+
 /* Top-level transceiver instance */
 typedef struct mobitex {
 	sender_t            sender;             /* MUST be first member (for casting) */
@@ -510,7 +581,6 @@ typedef struct mobitex {
 	int                 frsync_index;       /* Expected frame sync index (-1=any) */
 
 	/* protocol state */
-	enum mobitex_state  state;
 	mobitex_frame_header_t frame_header;
 	mobitex_link_control_t link_control;
 	mobitex_mpak_header_t  mpak_header;
@@ -531,36 +601,33 @@ typedef struct mobitex {
 	/* The frame's data as one stream, as the Palm builds and reads it:
 	 * bytes 0-5 link control, 6-13 MPAK header, 14.. payload, running on across blocks;
 	 * length = 18 * (blocks - 1) + bytes-in-last-block. */
-	uint8_t             rx_stream[MOBITEX_MAX_BLOCKS * MOBITEX_DATA_BYTES];
+	uint8_t             rx_stream[MOBITEX_FRAME_DATA_BYTES];
 	int                 rx_stream_len;
 
 	/* TX state */
-	enum mobitex_state  tx_state;
-	mobitex_msg_t      *current_msg;
 	mobitex_msg_t      *msg_list;
 
 	/* Default TX: periodic SVP sweep when idle */
 	uint8_t             tx_base_id;         /* 6-bit Base ID for TX frame headers */
 	uint8_t             tx_area_id;         /* 6-bit Area ID for TX frame headers */
-	uint32_t            tx_base_man;        /* the network's MAN: sender of DTESERV and text MPAKs (the Palm takes DTESERV only from MAN 1) */
-	uint8_t             tx_svp_type;        /* Sweep type for next TX (rotated automatically) */
+	uint32_t            tx_base_man;        /* the network's MAN: sender of DTESERV and text MPAKs (a mobile takes DTESERV only from MAN 1) */
+	uint8_t             tx_svp_type;        /* the type of the next sweep sent */
 	uint8_t             tx_fbi;             /* FBI for TX SVP frames */
 	double              tx_svp_interval;    /* SVP interval in seconds (default 1.0) */
-	double              tx_svp_timer;       /* Countdown to next SVP transmission */
 	int                 tx_svp_auto;        /* Auto-transmit SVP when idle */
-	int                 tx_svp_seq;         /* Rotation counter for SVP type cycling */
+	int                 tx_svp_seq;         /* sweeps between the SVP6s while channel orders are on; every 4th is an SVP2 */
 	uint32_t            tx_svp5_man;        /* the MAN the SVP5 polls */
 	/* The sweep: an SVP6 frame head every CYCLE_TIME on a fixed grid
 	 * (link_now), a burst (SVP5, SVP3) right before it, an FRI after it;
-	 * SVP1 + FRI between at --svp-interval (08 §11) */
+	 * SVP1 + FRI between at --svp-interval */
 	double              sweep_next;         /* link_now of the next SVP6 head, 0 = not started */
-	int                 sweep_state;        /* 0 between, 1 in the burst before the SVP6 */
+	enum mobitex_sweep_state sweep_state;
 	int                 sweep_count;        /* SVP6s sent (SVP3/SVP5 periods, SVP6NUM) */
 	int                 sweep_svp5, sweep_svp3; /* still to send in this burst */
 	double              sweep_svp1_next;    /* link_now of the next SVP1 */
 	double              link_tx_until;      /* no frame may end after this (the burst) */
 	uint8_t             tx_svp6_num;        /* SVP6NUM 0..15 of the SVP6 being sent */
-	uint32_t            tx_svp6_list[6 * MOBITEX_SVP6_LIST_BLOCKS]; /* its traffic list */
+	uint32_t            tx_svp6_list[MOBITEX_SVP6_LIST_MANS]; /* its traffic list */
 	int                 tx_svp6_n;
 	int                 tx_svp6_g7;
 	uint8_t             tx_mrm_seq;         /* mobile mode: last seq of our own MRMs, 1..14 */
@@ -609,7 +676,7 @@ typedef struct mobitex {
 
 	/* TX FRI parameters (base station free cycle) */
 	uint8_t             tx_slot_length;     /* FRI slot length */
-	uint8_t             tx_free_slots;      /* FRI byte 7 FREE_SLOTS (not used by the Palm) */
+	uint8_t             tx_free_slots;      /* FRI byte 7 FREE_SLOTS */
 	uint8_t             tx_rand_slots;      /* FRI byte 6: slots the random slot is drawn from (and the free cycle) */
 	uint8_t             tx_max_rep;         /* SVP1/SVP3 byte 11 MAX_REP: the mobile's MRM/ABD attempts */
 	uint8_t             tx_max_access;      /* Max blocks without access request */
@@ -620,7 +687,6 @@ typedef struct mobitex {
 						 * the extended battery saving protocol (short ACKs, LOWPOWER 0xDF MPAKs,
 						 * gated SVP5/SVP6 lists); --revision-info, default 0 */
 	double              tx_fri_interval;    /* longest time between FRIs while downlink frames wait (s) */
-	double              tx_fri_timer;       /* (unused, FRI now follows SVP directly) */
 	int                 tx_fri_pending;     /* 1 = FRI should follow the SVP just sent */
 	int                 tx_silence_pending; /* 1 = free-cycle window open, silence frame due */
 	double              tx_silence_timer;   /* countdown of the free-cycle window (rand_slots × slot_length × 4ms) */
@@ -683,7 +749,7 @@ void mobitex_destroy(sender_t *sender);
 void mobitex_msg_send(uint32_t dest_man, const char *text, int length);
 extern int mobitex_svp2_orders;
 struct mobitex_svp3_chan { uint16_t up, down; };
-extern struct mobitex_svp3_chan mobitex_svp3_list[30];
+extern struct mobitex_svp3_chan mobitex_svp3_list[MOBITEX_SVP3_NEIGHBOURS];
 extern int mobitex_svp3_list_n;
 /* Show a received frame: for an MRM dest_man/sender_man are the MPAK's
  * addressee and sender; for any other frame dest_man is the link-control
@@ -698,7 +764,7 @@ void mobitex_tx_idle_tick(mobitex_t *mobitex);
 /* frame builders used by link.c (into the empty TX buffer) */
 void mobitex_tx_mrm_frame(mobitex_t *mobitex, uint32_t lc_man, uint8_t seq, const uint8_t *mpak, int mpak_len, int re);
 void mobitex_tx_response_now(mobitex_t *mobitex, uint8_t frame_type, uint32_t dest_man, uint8_t seq_num);
-double mobitex_frame_seconds(mobitex_t *mobitex, int blocks);
+double mobitex_frame_seconds(const mobitex_t *mobitex, int blocks);
 /* link.c */
 extern mobitex_link_params_t mobitex_link_defaults;
 void link_mpak_queue(mobitex_t *mobitex, uint32_t dest_man, const uint8_t *mpak, int mpak_len);

@@ -40,8 +40,7 @@ int mobitex_gw_term_uplink(uint32_t sender_man, uint32_t dest_man, uint8_t ct, c
 void mobitex_gw_drain(void);
 void mobitex_gw_returned(const uint8_t *mpak, int len, int ts, int posack);
 
-/* in mobitex.c: queue an HPDATA MPAK to a mobile (base mode); room for one more? */
-void mobitex_hpdata_send(uint32_t sender_man, uint32_t dest_man, const uint8_t *payload, int len);
+/* in mobitex.c: whether the base has room for one more MPAK to a mobile; queue an MPAK to it */
 int mobitex_hpdata_room(uint32_t dest_man);
 void mobitex_mpak_send(uint32_t sender_man, uint32_t dest_man, uint8_t class_type, const uint8_t *payload, int len);
 void mobitex_mpak_return(uint32_t sender_man, uint32_t addressee_man, uint8_t class_type, int ts,

@@ -12,6 +12,8 @@
 #include <string.h>
 #include <errno.h>
 #include <math.h>
+#include <osmocom/core/bit16gen.h>
+#include <osmocom/core/bit32gen.h>
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
 #include "../libmobile/call.h"
@@ -23,20 +25,16 @@
 #include "dsp.h"
 
 /* Forward declarations for static functions */
-static void mobitex_tx_frame(mobitex_t *mobitex, mobitex_msg_t *msg);
+static void mobitex_tx_frame(mobitex_t *mobitex, const mobitex_msg_t *msg);
 static void mobitex_rx_build_stream(mobitex_t *mobitex);
-static int mobitex_mpak_build(uint8_t *out, int out_size, uint32_t sender, uint32_t addressee, uint8_t flags, uint8_t class_type, const uint8_t *payload, int payload_len);
 
 /* Send SVP2 channel orders (set by main when --upfreq/--dofreq is given) */
 int mobitex_svp2_orders = 0;
 /* neighbour channels for the SVP3 channel list (--svp3-channel), after our own */
-struct mobitex_svp3_chan mobitex_svp3_list[30];
+struct mobitex_svp3_chan mobitex_svp3_list[MOBITEX_SVP3_NEIGHBOURS];
 int mobitex_svp3_list_n = 0;
-static int mobitex_emit_preamble(mobitex_t *mobitex, uint8_t *bits);
 static void mobitex_assemble_message(mobitex_t *mobitex);
 static void mobitex_tx_logingra(mobitex_t *mobitex, uint32_t mobile_man);
-static void mobitex_tx_silence(mobitex_t *mobitex);
-static void mobitex_tx_dteserv_mpak(mobitex_t *mobitex, uint32_t mobile_man, uint8_t mpak_type, const uint8_t *payload, int payload_len);
 static void mobitex_tx_live(mobitex_t *mobitex, uint32_t mobile_man);
 static void mobitex_tx_grouplist(mobitex_t *mobitex, uint32_t mobile_man);
 
@@ -107,7 +105,6 @@ int mobitex_create(const char *kanal, double rx_frequency, double tx_frequency,
 	mobitex->tx_svp_interval = svp_interval;
 	mobitex->tx_svp_type = svp_type;
 	mobitex->tx_fbi = fbi;
-	mobitex->tx_svp_timer = svp_interval;
 	mobitex->tx_svp_auto = (tx ? 1 : 0);
 	mobitex->tx_svp_seq = 0;
 
@@ -141,11 +138,8 @@ int mobitex_create(const char *kanal, double rx_frequency, double tx_frequency,
 	mobitex->tx_fri_prio = 0;
 	mobitex->tx_revision_info = mobitex_revision_info;
 	mobitex->tx_fri_interval = fri_interval;
-	mobitex->tx_fri_timer = fri_interval;
-	mobitex->state = MOBITEX_IDLE;
-	mobitex->tx_state = MOBITEX_IDLE;
 	mobitex->tx_access_retries = 0;
-	mobitex->tx_access_max_retries = 3;
+	mobitex->tx_access_max_retries = MOBITEX_ACCESS_MAX_RETRIES;
 	mobitex->tx_access_backoff = 0.0;
 	mobitex->link = mobitex_link_defaults;
 	mobitex->link_shift = mobitex->link.ul_delay;
@@ -980,75 +974,6 @@ int mobitex_is_mobile_mode(mobitex_t *mobitex)
 	return (mobitex->bitsync == MOBITEX_BITSYNC_MOBILE) ? 1 : 0;
 }
 
-/* Build and transmit an access request frame (ABD or ABL).
- * Mobile-originated: uses MOBITEX_BITSYNC_MOBILE (0x3333) for bitsync.
- * frame_type must be MOBITEX_FT_ABD (0x06) or MOBITEX_FT_ABL (0x08). */
-static void mobitex_tx_access_request(mobitex_t *mobitex, uint8_t frame_type)
-{
-	uint8_t bits[500]; /* preamble(128) + framesync(16) + header(24) + block(240) */
-	uint8_t block_bits[MOBITEX_BLOCK_BITS];
-	uint8_t block20[20];
-	uint8_t data18[MOBITEX_DATA_BYTES];
-	mobitex_frame_header_t hdr;
-	mobitex_link_control_t lc;
-	int pos, i, nsamples;
-	uint16_t sync_word;
-	int frsync_idx;
-	uint32_t dest_man = 0;
-
-	/* As a Palm VII sends it: bytes 0-2 its own
-	 * MAN, byte 4 the number of blocks it wants to send, byte 6 the attempt
-	 * counter (0 = first try). */
-	int blocks = 1;
-	if (mobitex->msg_list) {
-		dest_man = mobitex->msg_list->sender_man;
-		blocks = (6 + 8 + mobitex->msg_list->data_length + MOBITEX_DATA_BYTES - 1) / MOBITEX_DATA_BYTES;
-	}
-
-	/* Bitsync preamble (MOBITEX_TX_PREAMBLE_REPS) */
-	pos = mobitex_emit_preamble(mobitex, bits);
-
-	/* Framesync */
-	frsync_idx = mobitex->frsync_index;
-	if (frsync_idx < 0 || frsync_idx >= 18)
-		frsync_idx = 1; /* default: index 1 = 0xB433 (US RAM Mobile Data) */
-	sync_word = mobitex_frsyncs[frsync_idx];
-	for (i = 15; i >= 0; i--)
-		bits[pos++] = (sync_word >> i) & 1;
-
-	/* Frame header */
-	memset(&hdr, 0, sizeof(hdr));
-	hdr.base_id = mobitex->tx_base_id;
-	hdr.area_id = mobitex->tx_area_id;
-	hdr.cflags = 0; /* data block follows */
-	mobitex_encode_header(&hdr, bits + pos);
-	pos += MOBITEX_HEADER_BITS;
-
-	/* Primary data block with Link Control */
-	memset(block20, 0, sizeof(block20));
-	memset(&lc, 0, sizeof(lc));
-	lc.man = dest_man;
-	lc.frame_id = frame_type;
-	lc.block_length = 1;
-	mobitex_build_link_control(&lc, block20);
-	block20[4] = blocks;
-	block20[6] = mobitex->tx_access_retries;
-
-	memcpy(data18, block20, MOBITEX_DATA_BYTES);
-	mobitex_scrambler_reset(&mobitex->scrambler_tx_sr);
-	mobitex_encode_block(mobitex, data18, block_bits);
-	memcpy(bits + pos, block_bits, MOBITEX_BLOCK_BITS);
-	pos += MOBITEX_BLOCK_BITS;
-
-	/* Modulate and push to TX buffer */
-	nsamples = fsk_encode_bits(mobitex, bits, pos);
-	mobitex->fsk_tx_buffer_length = nsamples;
-	mobitex->fsk_tx_buffer_pos = 0;
-
-	LOGP_CHAN(DDSP, LOGL_INFO, "TX Access Request: %s (0x%02X) MAN=%06X %d blocks attempt %d, %d bits, %d samples.\n",
-		  mobitex_frametype_name(frame_type), frame_type, dest_man, blocks, mobitex->tx_access_retries, pos, nsamples);
-}
-
 /* Handle received access grant (ATD/ATL): dequeue pending message and transmit it. */
 static void mobitex_rx_access_grant(mobitex_t *mobitex)
 {
@@ -1301,869 +1226,677 @@ void mobitex_rx_frame_complete(mobitex_t *mobitex)
 	}
 }
 
-/* Number of bitsync repetitions for TX preamble.
- * The Mobitex frame header is 56 bits total: 16 bitsync + 16 framesync + 24 control.
- * Real base stations transmit ROSI frames continuously back-to-back, so the
- * receiver's bit clock is always locked from the preceding frame's data.
- * We use 1 repetition (16 bits) which matches the spec exactly — the continuous
- * stream of filler frames keeps the clock locked between data-carrying frames. */
-#define MOBITEX_TX_PREAMBLE_REPS  1
+/* ---- Transmitter: frames ---- */
 
-/* Emit bitsync preamble into bit buffer. Returns number of bits written. */
-static int mobitex_emit_preamble(mobitex_t *mobitex, uint8_t *bits)
+#define MOBITEX_MS_PER_S	1000.0
+
+/* The bit sync is sent once before each frame: the base sends its frames without a gap, so a
+ * receiver's bit clock stays locked from the frame before. */
+#define MOBITEX_TX_PREAMBLE_REPS	1
+/* The bits before the first block of a frame: bit sync, frame sync and the frame header */
+#define MOBITEX_TX_HEAD_BITS	(MOBITEX_TX_PREAMBLE_REPS * MOBITEX_BITSYNC_BITS + MOBITEX_FRSYNC_BITS \
+				 + MOBITEX_HEADER_BITS)
+
+/* Write a value into the bit buffer, one bit per byte, most significant bit first.
+ * Returns the number of bits written. */
+static int mobitex_put_bits(uint8_t *bits, uint32_t value, int count)
 {
-	int pos = 0, rep, i;
-	uint16_t sync_word = mobitex->bitsync;
+	int i;
 
-	for (rep = 0; rep < MOBITEX_TX_PREAMBLE_REPS; rep++) {
-		for (i = 15; i >= 0; i--)
-			bits[pos++] = (sync_word >> i) & 1;
+	for (i = 0; i < count; i++)
+		bits[i] = (value >> (count - 1 - i)) & 1;
+	return count;
+}
+
+/* The frame sync word to send: the configured network's. When the receiver takes any word
+ * (index -1), the default network's word is sent. */
+static uint16_t mobitex_tx_frsync(const mobitex_t *mobitex)
+{
+	int index = mobitex->frsync_index;
+
+	if (index < 0 || index >= MOBITEX_FRSYNC_COUNT)
+		index = MOBITEX_FRSYNC_DEFAULT;
+	return mobitex_frsyncs[index];
+}
+
+/* Write the head of a frame: bit sync, frame sync and the frame header with these control flags.
+ * Returns the number of bits written. */
+static int mobitex_tx_head(const mobitex_t *mobitex, uint8_t *bits, uint8_t cflags)
+{
+	mobitex_frame_header_t hdr;
+	int pos = 0, rep;
+
+	for (rep = 0; rep < MOBITEX_TX_PREAMBLE_REPS; rep++)
+		pos += mobitex_put_bits(bits + pos, mobitex->bitsync, MOBITEX_BITSYNC_BITS);
+	pos += mobitex_put_bits(bits + pos, mobitex_tx_frsync(mobitex), MOBITEX_FRSYNC_BITS);
+	memset(&hdr, 0, sizeof(hdr));
+	hdr.base_id = mobitex->tx_base_id;
+	hdr.area_id = mobitex->tx_area_id;
+	hdr.cflags = cflags;
+	mobitex_encode_header(&hdr, bits + pos);
+	return pos + MOBITEX_HEADER_BITS;
+}
+
+/* Send a frame into the empty TX buffer: the head with these control flags, then the blocks of
+ * the stream, 18 data bytes each, the scrambler running on through all blocks of the frame.
+ * Returns the number of bits sent. */
+static int mobitex_tx_send(mobitex_t *mobitex, uint8_t cflags, const uint8_t *stream, int blocks)
+{
+	static uint8_t bits[MOBITEX_TX_HEAD_BITS + MOBITEX_MAX_BLOCKS * MOBITEX_BLOCK_BITS];
+	int pos, block;
+
+	pos = mobitex_tx_head(mobitex, bits, cflags);
+	mobitex_scrambler_reset(&mobitex->scrambler_tx_sr);
+	for (block = 0; block < blocks; block++) {
+		mobitex_encode_block(mobitex, stream + (size_t)block * MOBITEX_DATA_BYTES, bits + pos);
+		pos += MOBITEX_BLOCK_BITS;
 	}
+	mobitex->fsk_tx_buffer_length = fsk_encode_bits(mobitex, bits, pos);
+	mobitex->fsk_tx_buffer_pos = 0;
 	return pos;
 }
 
-/* Build and transmit a Silence signal frame (CFlags=2).
- * Sent during the free-cycle window after FRI. CFlags=2 keeps mobile
- * clock locked and signals the uplink access window is open.
- * Real captures (MOBITEX_II_868828_48k.wav) show cflags=2 frames
- * repeating every frame duration (~400ms window) between FRI pairs. */
-static void mobitex_tx_silence(mobitex_t *mobitex)
-{
-	uint8_t bits[64];
-	mobitex_frame_header_t hdr;
-	int pos, i, nsamples;
-	uint16_t sync_word;
-	int frsync_idx;
-
-	pos = mobitex_emit_preamble(mobitex, bits);
-
-	frsync_idx = mobitex->frsync_index;
-	if (frsync_idx < 0 || frsync_idx >= 18)
-		frsync_idx = 1;
-	sync_word = mobitex_frsyncs[frsync_idx];
-	for (i = 15; i >= 0; i--)
-		bits[pos++] = (sync_word >> i) & 1;
-
-	memset(&hdr, 0, sizeof(hdr));
-	hdr.base_id = mobitex->tx_base_id;
-	hdr.area_id = mobitex->tx_area_id;
-	hdr.cflags  = 2;
-	mobitex_encode_header(&hdr, bits + pos);
-	pos += MOBITEX_HEADER_BITS;
-
-	nsamples = fsk_encode_bits(mobitex, bits, pos);
-	mobitex->fsk_tx_buffer_length = nsamples;
-	mobitex->fsk_tx_buffer_pos    = 0;
-}
-
-/* Generate a header-only ROSI filler frame into the TX buffer.
- * Real Mobitex base stations transmit continuously — between data-carrying
- * SVP/FRI/MRM frames, they send header-only frames (CFlags != 0) to keep
- * the mobile's bit clock locked via the bitsync pattern.
- * Without these fillers, the modem sees unmodulated carrier (no transitions)
- * and loses clock sync, causing "No Coverage" on the mobile. */
+/* Send a frame of the header only (control flag bit 1). The base sends it whenever it has nothing
+ * else to send, in the free cycle too, so that the mobiles' bit clock stays locked. Bit 0 stays
+ * clear: on the downlink it withdraws the free cycle. */
 void mobitex_tx_filler(mobitex_t *mobitex)
 {
-	uint8_t bits[64]; /* bitsync(16) + framesync(16) + header(24) = 56 bits */
-	mobitex_frame_header_t hdr;
-	int pos, i, nsamples;
-	uint16_t sync_word;
-	int frsync_idx;
-
-	/* Bitsync preamble */
-	pos = mobitex_emit_preamble(mobitex, bits);
-
-	/* Framesync */
-	frsync_idx = mobitex->frsync_index;
-	if (frsync_idx < 0 || frsync_idx >= 18)
-		frsync_idx = 1; /* default: index 1 = 0xB433 (US RAM Mobile Data) */
-	sync_word = mobitex_frsyncs[frsync_idx];
-	for (i = 15; i >= 0; i--)
-		bits[pos++] = (sync_word >> i) & 1;
-
-	/* Header with CFlags != 0 — signals no data blocks follow.
-	 * CFlags = 2, as the real base sends (MOBITEX_II_868828_48k.wav):
-	 * bit 1 is the roam flag the Palm counts before it accepts a channel
-	 * (a Palm VII needs >= 2 of them).
-	 * Bit 0 must stay clear: on the Palm VII and VIIx a header with CFlags
-	 * bit 0 cancels the free cycle, so the mobile never gets its uplink
-	 * slot. The old 0x0F fillers
-	 * kept the Palm from ever transmitting. */
-	memset(&hdr, 0, sizeof(hdr));
-	hdr.base_id = mobitex->tx_base_id;
-	hdr.area_id = mobitex->tx_area_id;
-	hdr.cflags = 2;
-	mobitex_encode_header(&hdr, bits + pos);
-	pos += MOBITEX_HEADER_BITS;
-
-	/* Modulate — preserve phase continuity from previous frame */
-	nsamples = fsk_encode_bits(mobitex, bits, pos);
-	mobitex->fsk_tx_buffer_length = nsamples;
-	mobitex->fsk_tx_buffer_pos = 0;
+	mobitex_tx_send(mobitex, MOBITEX_CFLAGS_HEADER_ONLY, NULL, 0);
 }
 
-/* Build and transmit an SVP (sweep) frame.
- * svp_type == 0: header-only SVP (CFlags != 0, no data blocks)
- * svp_type 1/3: link + roaming parameters (+ channel list block on SVP3)
- * svp_type 2/4: channel order (UPFREQ/DOFREQ)
- * svp_type 5:   re-activation poll of one MAN (tx_svp5_man)
- * svp_type 6:   battery-saving parameters (PA07 command), no traffic list
- *
- * Byte layout as the Palm reads it (mobitex.h). */
+/* Write the link control of a frame for every mobile: MAN 000000, the frame type, priority 0 with
+ * the mask length that addresses every mobile, and the number of blocks. */
+static void mobitex_tx_broadcast_lc(uint8_t *block, uint8_t frame_type, int blocks)
+{
+	osmo_store32be_ext(0, block + MOBITEX_LC_MAN, MOBITEX_MAN_BYTES);
+	block[MOBITEX_LC_TYPE] = frame_type;
+	block[MOBITEX_LC_SEQ] = MOBITEX_LC_MASK_ALL;
+	block[MOBITEX_LC_BLOCKS] = (uint8_t)blocks;
+}
+
+/* ---- Transmitter: sweeps and FRI ---- */
+
+/* SVP1 and SVP3 byte 10, TIME_TO_NEXT, as base stations on air send it */
+#define MOBITEX_SVP1_TIME_TO_NEXT	9
+
+/* SVP1 and SVP3: the link and roaming parameters. */
+static void mobitex_svp_link_params(const mobitex_t *mobitex, uint8_t *block)
+{
+	block[MOBITEX_SVP_TXPOW] = mobitex->tx_txpow;
+	block[MOBITEX_SVP_RSSI_PROC] = mobitex->tx_rssi_proc ? 1 : 0;
+	block[MOBITEX_SVP_RSSI_PERIOD] = mobitex->tx_rssi_period;
+	block[MOBITEX_SVP_TIME_TO_NEXT] = MOBITEX_SVP1_TIME_TO_NEXT;
+	block[MOBITEX_SVP_MAX_REP] = mobitex->tx_max_rep;
+	block[MOBITEX_SVP_BASEST] = 0;
+	block[MOBITEX_SVP_SCAN_TIME] = mobitex->tx_scan_time;
+	block[MOBITEX_SVP_BAD_BASE] = mobitex->tx_bad_base;
+	block[MOBITEX_SVP_GOOD_BASE] = mobitex->tx_good_base;
+	block[MOBITEX_SVP_BETTER_BASE] = mobitex->tx_better_base;
+	block[MOBITEX_SVP_REVISION_INFO] = mobitex->tx_revision_info;
+}
+
+/* SVP2 and SVP4: the order to go to the channel pair --upfreq, --dofreq. */
+static void mobitex_svp_channel_order(const mobitex_t *mobitex, uint8_t *block)
+{
+	block[MOBITEX_SVP_ORDER] = MOBITEX_SVP_ORDER_GO;
+	osmo_store16be(mobitex->tx_upfreq, block + MOBITEX_SVP_UPFREQ);
+	osmo_store16be(mobitex->tx_dofreq, block + MOBITEX_SVP_DOFREQ);
+}
+
+/* SVP3: the channel list in the blocks after the first, this base's channel pair first, then the
+ * neighbours of --svp3-channel. Returns the number of blocks, 0 when this base has no channel
+ * numbers set. */
+static int mobitex_svp3_channel_list(const mobitex_t *mobitex, uint8_t *list)
+{
+	int entries = 1 + mobitex_svp3_list_n, i;
+	uint8_t *entry = list + MOBITEX_SVP3_LIST_ENTRIES;
+
+	if (!mobitex->tx_dofreq && !mobitex->tx_upfreq)
+		return 0;
+	list[MOBITEX_SVP3_LIST_COUNT] = (uint8_t)entries;
+	osmo_store16be(mobitex->tx_upfreq, entry);
+	osmo_store16be(mobitex->tx_dofreq, entry + sizeof(uint16_t));
+	for (i = 0; i < mobitex_svp3_list_n; i++) {
+		entry += MOBITEX_SVP3_ENTRY_BYTES;
+		osmo_store16be(mobitex_svp3_list[i].up, entry);
+		osmo_store16be(mobitex_svp3_list[i].down, entry + sizeof(uint16_t));
+	}
+	return (MOBITEX_SVP3_LIST_ENTRIES + entries * MOBITEX_SVP3_ENTRY_BYTES + MOBITEX_DATA_BYTES - 1)
+	       / MOBITEX_DATA_BYTES;
+}
+
+/* SVP5: the poll of one MAN, tx_svp5_man, which is in the block after the first. Returns the
+ * number of blocks after the first. */
+static int mobitex_svp5_poll(const mobitex_t *mobitex, uint8_t *block, uint8_t *list)
+{
+	block[MOBITEX_SVP5_LIST] = 1;
+	osmo_store32be(1U << (mobitex->tx_svp5_man % MOBITEX_SVP_ADDRESSED_MOD), block + MOBITEX_SVP_ADDRESSED);
+	osmo_store32be_ext(mobitex->tx_svp5_man, list, MOBITEX_MAN_BYTES);
+	LOGP_CHAN(DDSP, LOGL_INFO, "SVP5: polling MAN=%06X (inactivated) for ACTIVE.\n", mobitex->tx_svp5_man);
+	return 1;
+}
+
+/* SVP6: the battery saving parameters, and the SVP6 counter SVP6NUM. */
+static void mobitex_svp6_params(const mobitex_t *mobitex, uint8_t *block)
+{
+	block[MOBITEX_SVP6_CYCLE_TIME] = mobitex->tx_cycle_time;
+	block[MOBITEX_SVP6_TIME_TO_NEXT] = mobitex->tx_time_to_next;
+	block[MOBITEX_SVP6_TRANSACTION_TIME] = mobitex->tx_transaction_time;
+	block[MOBITEX_SVP6_EVAL_CURRENT] = mobitex->tx_eval_current;
+	block[MOBITEX_SVP6_EVAL_OTHERS] = mobitex->tx_eval_others;
+	block[MOBITEX_SVP6_LIST_LENGTH] = 0;
+	block[MOBITEX_SVP6_NUM] = (uint8_t)((mobitex->tx_deep_sleep_inhibit & MOBITEX_SVP6_NUM_MASK) << MOBITEX_SVP6_INHIBIT_SHIFT
+					    | (mobitex->tx_svp6_num & MOBITEX_SVP6_NUM_MASK));
+}
+
+/* SVP6: the traffic list in the blocks after the first, 6 MANs a block in descending order; the
+ * rest of the last block is filled with the last MAN, because an empty entry 000000 would match
+ * a group. Sets the list length and the ADDRESSED bits in the first block. Returns the number of
+ * list blocks. */
+static int mobitex_svp6_traffic_list(const mobitex_t *mobitex, uint8_t *block, uint8_t *list)
+{
+	int count = mobitex->tx_svp6_n, blocks, i;
+	uint32_t addressed = 0;
+
+	if (!count)
+		return 0;
+	blocks = (count + MOBITEX_SVP_LIST_MANS - 1) / MOBITEX_SVP_LIST_MANS;
+	for (i = 0; i < blocks * MOBITEX_SVP_LIST_MANS; i++) {
+		uint32_t man = mobitex->tx_svp6_list[i < count ? i : count - 1];
+
+		osmo_store32be_ext(man, list + (size_t)i * MOBITEX_MAN_BYTES, MOBITEX_MAN_BYTES);
+		addressed |= 1U << (man % MOBITEX_SVP_ADDRESSED_MOD);
+	}
+	if (mobitex->tx_svp6_g7)
+		addressed |= MOBITEX_SVP6_G7;
+	/* some terminals read the length in blocks, others in MANs (--svp6-count) */
+	block[MOBITEX_SVP6_LIST_LENGTH] = (uint8_t)(mobitex_svp6_count_mans ? count : blocks);
+	osmo_store32be(addressed, block + MOBITEX_SVP_ADDRESSED);
+	return blocks;
+}
+
+/* Send a sweep of the type tx_svp_type; type 0 is a frame of the header only. */
 static void mobitex_tx_svp(mobitex_t *mobitex)
 {
-	static uint8_t bits[200 + (1 + MOBITEX_SVP6_LIST_BLOCKS) * MOBITEX_BLOCK_BITS]; /* preamble + framesync + header + blocks */
-	uint8_t block_bits[MOBITEX_BLOCK_BITS];
-	mobitex_frame_header_t hdr;
-	int pos, i, nsamples;
-	uint16_t sync_word;
-	int frsync_idx;
+	uint8_t stream[MOBITEX_SVP_MAX_BLOCKS * MOBITEX_DATA_BYTES] = { 0 };
+	uint8_t *list = stream + MOBITEX_DATA_BYTES;
+	int type = mobitex->tx_svp_type, list_blocks = 0, bits;
 
-	/* Bitsync preamble (MOBITEX_TX_PREAMBLE_REPS) */
-	pos = mobitex_emit_preamble(mobitex, bits);
-
-	/* Framesync: 16 bits MSB first */
-	frsync_idx = mobitex->frsync_index;
-	if (frsync_idx < 0 || frsync_idx >= 18)
-		frsync_idx = 1; /* default: index 1 = 0xB433 (US RAM Mobile Data) */
-	sync_word = mobitex_frsyncs[frsync_idx];
-	for (i = 15; i >= 0; i--)
-		bits[pos++] = (sync_word >> i) & 1;
-
-	/* Frame header: 24 bits */
-	memset(&hdr, 0, sizeof(hdr));
-	hdr.base_id = mobitex->tx_base_id;
-	hdr.area_id = mobitex->tx_area_id;
-
-	if (mobitex->tx_svp_type == 0) {
-		/* Header-only SVP: CFlags != 0 means no data blocks follow.
-		 * 2 (roam flag), not 0x0F: bit 0 would cancel the free cycle
-		 * (see mobitex_tx_filler). */
-		hdr.cflags = 2;
-		mobitex_encode_header(&hdr, bits + pos);
-		pos += MOBITEX_HEADER_BITS;
-	} else {
-		/* Full SVP with data block: CFlags == 0 means data blocks follow */
-		uint8_t block20[20];
-		uint8_t data18[MOBITEX_DATA_BYTES];
-		mobitex_link_control_t lc;
-
-		hdr.cflags = 0;
-		mobitex_encode_header(&hdr, bits + pos);
-		pos += MOBITEX_HEADER_BITS;
-
-		/* Build primary data block */
-		memset(block20, 0, sizeof(block20));
-
-		/* Link Control: MAN 000000, byte 3 = 0x0F (SVP; bit 5 clear),
-		 * byte 4 = 0x18 as in real base station captures: for an SVP byte
-		 * 4 is priority (bits 7-5, 0) / mask (bits 4-0, 24 = all mobiles),
-		 * which every SVP must pass. Coded through the
-		 * helper as seq 8 | bytes_last 1 << 4; any other bytes_last would
-		 * change the mask and the Palm would drop the SVP. */
-		memset(&lc, 0, sizeof(lc));
-		lc.man = 0; /* SVP is broadcast — real RAM captures show MAN=000000 */
-		lc.frame_id = MOBITEX_FT_SVP;
-		lc.seq_num = 8;
-		lc.block_length = 1;
-		lc.bytes_last = 1;
-		mobitex_build_link_control(&lc, block20);
-
-		/* Byte 6: sweep type */
-		block20[6] = mobitex->tx_svp_type;
-
-		/* Fill type-specific parameters */
-		switch (mobitex->tx_svp_type) {
-		case 1:
-		case 3:
-			/* SVP1/SVP3: roaming + link parameters.
-			 * Byte order verified against MobyMon live-capture decoder
-			 * (mobymon.cpp moby::svp(), bit offsets 84-199) and the Palm
-			 * VII:
-			 *   byte 7:  TXPOW        (dB, TX power reduction)
-			 *   byte 8:  RSSI_PROC    (1 = Continuous, 0 = Frame; real 1)
-			 *   byte 9:  RSSI_PERIOD  (× 20 ms)
-			 *   byte 10: TIME_TO_NEXT (also set by SVP6 byte 8)
-			 *   byte 11: MAX_REP      (the mobile's MRM/ABD attempts)
-			 *   byte 12: BASEST       (meaning not identified)
-			 *   byte 13: SCAN_TIME    (× 100 ms)
-			 *   byte 14: BAD_BASE     (dBµV minimum usable)
-			 *   byte 15: GOOD_BASE    (dBµV acceptable threshold)
-			 *   byte 16: BETTER_BASE  (dB roaming margin)
-			 *   byte 17: REVISION INFO, != 0 asks for short ACKs (<SBF_ACK>) and
-			 *            0xDF (LOWPOWER) MPAKs (--revision-info, default 0) */
-			block20[7]  = mobitex->tx_txpow;
-			block20[8]  = mobitex->tx_rssi_proc ? 0x01 : 0x00; /* bit0 = RSSI_PROC, per real RAM captures byte8=0x01 */
-			block20[9]  = mobitex->tx_rssi_period;
-			block20[10] = 9; /* TIME_TO_NEXT=9, matching real RAM captures */
-			block20[11] = mobitex->tx_max_rep;
-			block20[12] = 0; /* BASEST: 0 = no quality threshold */
-			block20[13] = mobitex->tx_scan_time;
-			block20[14] = mobitex->tx_bad_base;
-			block20[15] = mobitex->tx_good_base;
-			block20[16] = mobitex->tx_better_base;
-			block20[17] = mobitex->tx_revision_info;
-			break;
-
-		case 2:
-		case 4:
-			/* SVP2/SVP4: channel order.
-			 * MobyMon SVP2 decoder (blk[0][84-115]) and the Palm VII
-			 * (only when activated):
-			 *   byte 7: command (Palm: 1 go to the channel, 3 back to
-			 *           the normal channel, 4 set, 5 clear the access
-			 *           channel; MobyMon: 1 local system channel opened)
-			 *   bytes 8-9: UPFREQ (16-bit BE, not read by the Palm)
-			 *   bytes 10-11: DOFREQ (16-bit BE)
-			 * The mobile retunes its receiver to DOFREQ and derives
-			 * the uplink channel via the duplex offset. */
-			block20[7]  = 1; /* command 1: go to the channel (DOFREQ) */
-			block20[8]  = (mobitex->tx_upfreq >> 8) & 0xFF;
-			block20[9]  = mobitex->tx_upfreq & 0xFF;
-			block20[10] = (mobitex->tx_dofreq >> 8) & 0xFF;
-			block20[11] = mobitex->tx_dofreq & 0xFF;
-			break;
-
-		case 6:
-			/* SVP6: battery-saving parameters (PA07 command) */
-			/* Palm VII: 8 the cycle (sync timer 8 x 0.75 s + 5 s),
-			 * 9 TRANSACTION_TIME x 250 ms */
-			block20[7]  = mobitex->tx_cycle_time;
-			block20[8]  = mobitex->tx_time_to_next;
-			block20[9]  = mobitex->tx_transaction_time;
-			block20[10] = mobitex->tx_eval_current;
-			block20[11] = mobitex->tx_eval_others;
-			block20[12] = 0; /* traffic-list blocks: none (no ADDRESSED, no list) */
-			/* byte 13: high nibble DEEP SLEEP INHIBIT / SKIP_TRANS, low
-			 * nibble SVP6NUM, counting the SVP6s 0..15 (MASC 7.2) */
-			block20[13] = ((mobitex->tx_deep_sleep_inhibit & 0x0F) << 4) | (mobitex->tx_svp6_num & 0x0F);
-			break;
-
-		case 5:
-			/* SVP5: the base polls a mobile it inactivated after failed
-			 * deliveries; the mobile answers with ACTIVE (MIS table 4.6,
-			 * MASC 7.2.10; Palm 07 section 8). Byte 7 = 1: one MAN, at
-			 * stream bytes 0x12-0x14 (block 1); bytes 0xE-0x11 ADDRESSED,
-			 * big-endian, bit n set for MAN mod 31 = n (the Palm drops the
-			 * SVP5 when none of its own or group MANs' bits is set). */
-			{
-				uint32_t addressed = 1u << (mobitex->tx_svp5_man % 31);
-
-				block20[7]  = 1;
-				block20[14] = addressed >> 24;
-				block20[15] = addressed >> 16;
-				block20[16] = addressed >> 8;
-				block20[17] = addressed;
-			}
-			break;
-
-		default:
-			break;
-		}
-
-		/* The blocks after the primary one: SVP3's channel list, SVP5's
-		 * MAN, SVP6's traffic list. Byte 5 counts all blocks; byte 4
-		 * stays 0x18 (bytes_last 1, seq 8): for an SVP it is the
-		 * priority/mask field every SVP must pass. */
-		{
-			static uint8_t more[8][MOBITEX_DATA_BYTES];	/* SVP3 list: up to 7 blocks */
-			int nmore = 0, b, k;
-
-			if (mobitex->tx_svp_type == 3 && (mobitex->tx_dofreq != 0 || mobitex->tx_upfreq != 0)) {
-				/* SVP3 channel list (MIS/MobyMon block 1): byte 0 count,
-				 * then UPFREQ/DOFREQ pairs (16 bit BE) from byte 2; our
-				 * own pair, the mobile keeps it as CURRENT_LIST */
-				/* (UPFREQ, DOFREQ) pairs from byte 2, our own first, then
-				 * the neighbours of --svp3-channel. The Palm reads the
-				 * DOFREQ of each pair (4 bytes from byte 4) into its
-				 * current channel list and scans those channels first. */
-				uint8_t lst[8 * MOBITEX_DATA_BYTES];
-				int n = 1 + mobitex_svp3_list_n, i, len;
-
-				memset(lst, 0, sizeof(lst));
-				lst[0] = n;
-				lst[2] = (mobitex->tx_upfreq >> 8) & 0xFF;
-				lst[3] = mobitex->tx_upfreq & 0xFF;
-				lst[4] = (mobitex->tx_dofreq >> 8) & 0xFF;
-				lst[5] = mobitex->tx_dofreq & 0xFF;
-				for (i = 0; i < mobitex_svp3_list_n; i++) {
-					lst[6 + 4 * i] = mobitex_svp3_list[i].up >> 8;
-					lst[7 + 4 * i] = mobitex_svp3_list[i].up;
-					lst[8 + 4 * i] = mobitex_svp3_list[i].down >> 8;
-					lst[9 + 4 * i] = mobitex_svp3_list[i].down;
-				}
-				len = 2 + 4 * n;
-				nmore = (len + MOBITEX_DATA_BYTES - 1) / MOBITEX_DATA_BYTES;
-				for (i = 0; i < nmore; i++)
-					memcpy(more[i], lst + i * MOBITEX_DATA_BYTES, MOBITEX_DATA_BYTES);
-			}
-			if (mobitex->tx_svp_type == 5) {
-				/* SVP5: the MAN at stream bytes 0x12-0x14 (block 1) */
-				memset(more[0], 0, MOBITEX_DATA_BYTES);
-				more[0][0] = mobitex->tx_svp5_man >> 16;
-				more[0][1] = mobitex->tx_svp5_man >> 8;
-				more[0][2] = mobitex->tx_svp5_man;
-				nmore = 1;
-				LOGP_CHAN(DDSP, LOGL_INFO, "SVP5: polling MAN=%06X (inactivated) for ACTIVE.\n",
-					  mobitex->tx_svp5_man);
-			}
-			if (mobitex->tx_svp_type == 6 && mobitex->tx_svp6_n) {
-				/* SVP6 traffic list (08 §11.6):
-				 * byte 0xC = list blocks, 6 MANs x 3 bytes a block, sorted
-				 * descending, the rest of the last block padded with the
-				 * last MAN (not 000000: an empty group slot would match);
-				 * bytes 0xE-0x11 ADDRESSED (bit n: a MAN mod 31 = n), byte
-				 * 0xE bit 7 G7 (All Terminals group traffic) */
-				uint32_t addressed = 0;
-				int i;
-
-				nmore = (mobitex->tx_svp6_n + 5) / 6;
-				for (i = 0; i < nmore * 6; i++) {
-					uint32_t man = mobitex->tx_svp6_list[i < mobitex->tx_svp6_n ? i : mobitex->tx_svp6_n - 1];
-
-					more[i / 6][(i % 6) * 3] = man >> 16;
-					more[i / 6][(i % 6) * 3 + 1] = man >> 8;
-					more[i / 6][(i % 6) * 3 + 2] = man;
-					addressed |= 1u << (man % 31);
-				}
-				if (mobitex->tx_svp6_g7)
-					addressed |= 0x80000000u;
-				/* the list's length: in blocks (the Palm VII reads
-				 * blocks) or in MANs (a BlackBerry 950 reads MANs;
-				 * --svp6-count) */
-				block20[12] = mobitex_svp6_count_mans ? mobitex->tx_svp6_n : nmore;
-				block20[14] = addressed >> 24;
-				block20[15] = addressed >> 16;
-				block20[16] = addressed >> 8;
-				block20[17] = addressed;
-			}
-			block20[5] = 1 + nmore;
-			memcpy(data18, block20, MOBITEX_DATA_BYTES);
-			mobitex_scrambler_reset(&mobitex->scrambler_tx_sr);
-			mobitex_encode_block(mobitex, data18, block_bits);
-			memcpy(bits + pos, block_bits, MOBITEX_BLOCK_BITS);
-			pos += MOBITEX_BLOCK_BITS;
-			for (b = 0; b < nmore; b++) {
-				for (k = 0; k < MOBITEX_DATA_BYTES; k++)
-					data18[k] = more[b][k];
-				mobitex_encode_block(mobitex, data18, block_bits);
-				memcpy(bits + pos, block_bits, MOBITEX_BLOCK_BITS);
-				pos += MOBITEX_BLOCK_BITS;
-			}
-		}
+	if (!type) {
+		bits = mobitex_tx_send(mobitex, MOBITEX_CFLAGS_HEADER_ONLY, NULL, 0);
+		LOGP_CHAN(DDSP, LOGL_INFO, "TX SVP: type=%d, %d bits, %d samples.\n", type, bits,
+			  mobitex->fsk_tx_buffer_length);
+		return;
 	}
-
-	/* Modulate and push to DSP TX buffer */
-	nsamples = fsk_encode_bits(mobitex, bits, pos);
-	mobitex->fsk_tx_buffer_length = nsamples;
-	mobitex->fsk_tx_buffer_pos = 0;
-
-	LOGP_CHAN(DDSP, LOGL_INFO, "TX SVP: type=%d, %d bits, %d samples.\n",
-		  mobitex->tx_svp_type, pos, nsamples);
+	stream[MOBITEX_SVP_TYPE] = (uint8_t)type;
+	switch (type) {
+	case MOBITEX_SVP1:
+		mobitex_svp_link_params(mobitex, stream);
+		break;
+	case MOBITEX_SVP3:
+		mobitex_svp_link_params(mobitex, stream);
+		list_blocks = mobitex_svp3_channel_list(mobitex, list);
+		break;
+	case MOBITEX_SVP2:
+	case MOBITEX_SVP4:
+		mobitex_svp_channel_order(mobitex, stream);
+		break;
+	case MOBITEX_SVP5:
+		list_blocks = mobitex_svp5_poll(mobitex, stream, list);
+		break;
+	case MOBITEX_SVP6:
+		mobitex_svp6_params(mobitex, stream);
+		list_blocks = mobitex_svp6_traffic_list(mobitex, stream, list);
+		break;
+	default:
+		break;
+	}
+	mobitex_tx_broadcast_lc(stream, MOBITEX_FT_SVP, 1 + list_blocks);
+	bits = mobitex_tx_send(mobitex, 0, stream, 1 + list_blocks);
+	LOGP_CHAN(DDSP, LOGL_INFO, "TX SVP: type=%d, %d bits, %d samples.\n", type, bits,
+		  mobitex->fsk_tx_buffer_length);
 }
 
-/* Build and transmit a FRI (free) frame.
- * FRI starts a free cycle, telling mobiles when they can transmit.
- * Primary block carries FRI parameters in bytes 6-12 and 17 (below). */
+/* Send an FRI, which opens the free cycle (control flag bit 2). The access timeout is sent as 0,
+ * as on air. */
 static void mobitex_tx_fri(mobitex_t *mobitex)
 {
-	uint8_t bits[500];
-	uint8_t block_bits[MOBITEX_BLOCK_BITS];
-	uint8_t block20[20];
-	uint8_t data18[MOBITEX_DATA_BYTES];
-	mobitex_frame_header_t hdr;
-	mobitex_link_control_t lc;
-	int pos, i, nsamples;
-	uint16_t sync_word;
-	int frsync_idx;
+	uint8_t block[MOBITEX_BLOCK_BYTES] = { 0 };
+	int bits;
 
-	pos = mobitex_emit_preamble(mobitex, bits);
-
-	frsync_idx = mobitex->frsync_index;
-	if (frsync_idx < 0 || frsync_idx >= 18)
-		frsync_idx = 1; /* default: index 1 = 0xB433 (US RAM Mobile Data) */
-	sync_word = mobitex_frsyncs[frsync_idx];
-	for (i = 15; i >= 0; i--)
-		bits[pos++] = (sync_word >> i) & 1;
-
-	memset(&hdr, 0, sizeof(hdr));
-	hdr.base_id = mobitex->tx_base_id;
-	hdr.area_id = mobitex->tx_area_id;
-	/* CFlags 4 as the real network's FRIs: bit 2 opens the free cycle; a
-	 * BlackBerry 950 starts its access slot count on it and never sends
-	 * without it. The data block follows (header only is bit 0 or 1). */
-	hdr.cflags = 4;
-	mobitex_encode_header(&hdr, bits + pos);
-	pos += MOBITEX_HEADER_BITS;
-
-	memset(block20, 0, sizeof(block20));
-	memset(&lc, 0, sizeof(lc));
-	lc.man = 0; /* FRI is always broadcast — all mobiles must receive it */
-	lc.frame_id = MOBITEX_FT_FRI;
-	/* byte 4 = 0x18 as the real RAM FRI: priority 0 (bits 7-5) / mask 24 =
-	 * all mobiles (bits 4-0), coded through the helper as seq 8 and
-	 * bytes_last 17, whose bit 4 also sets byte 3 bit 5: without it the
-	 * Palm takes the FRI as header only, no slot */
-	lc.seq_num = 8;
-	lc.block_length = 1;
-	lc.bytes_last = 17;
-	mobitex_build_link_control(&lc, block20);
-
-	/* FRI parameters.
-	 * Byte order verified against MobyMon live-capture decoder
-	 * (mobymon.cpp moby::fri(), bit offsets 72-127):
-	 *   byte 6:  RAND_SLOTS   (random access slots)
-	 *   byte 7:  FREE_SLOTS   (total free slots)
-	 *   byte 8:  MAX_ACCESS   (max blocks per access without re-request)
-	 *   byte 9:  SLOT_LENGTH  (slot duration, 32/bitrate units)
-	 *   byte 10: MAX_SPEECH   (blocks a line connection request may carry
-	 *            without an access request, MASC L4027; 0 as the real network:
-	 *            no voice / line connection, 14 part B)
-	 *   byte 11: TIMEOUT      (access timeout, 0 in real RAM captures)
-	 *   byte 12: PRIO         (priority group)
-	 *   byte 17: != 0 asks for short ACKs / 0xDF MPAKs (below)
-	 * The Palm VII reads 6 (the slots its random slot is drawn from and
-	 * counted to), 7, 8 (MAX_ACCESS), 9 (slot x 4 ms) and 17. */
-	block20[6]  = mobitex->tx_rand_slots;
-	block20[7]  = mobitex->tx_free_slots;
-	block20[8]  = mobitex->tx_max_access;
-	block20[9]  = mobitex->tx_slot_length;
-	block20[10] = mobitex->tx_max_speech;
-	block20[11] = 0; /* TIMEOUT: real RAM captures show 0 */
-	block20[12] = mobitex->tx_fri_prio;
-	/* Byte 0x11: real RAM FRIs carry 1. Nonzero makes a Palm VII and a
-	 * BlackBerry answer with short ACKs (<SBF_ACK>: CFlags bit 0, one short
-	 * block MAN + 0x20 | seq, sent twice) and send their status MPAKs in the
-	 * 0xDF (LOWPOWER) form. --revision-info, default 0: normal ACKs. */
-	block20[17] = mobitex->tx_revision_info;
-
-	/* Byte 3 = 0x6E as the real RAM FRI: bits 4-0 the frame type 0x0E, bit 5
-	 * from bytes_last 17, bit 6 set here. The Palm keeps bits 7-5 and needs
-	 * bit 5; the meaning of bit 6 is not established (the
-	 * FFG traffic-type flags [inf]). MobyMon's moby::fri() reads bits 1-2 as
-	 * FFG, but those are bits of the type 0x0E, already set by it; the 0x06
-	 * in the mask below changes nothing. */
-	block20[3] |= 0x46;
-
-	memcpy(data18, block20, MOBITEX_DATA_BYTES);
-	mobitex_scrambler_reset(&mobitex->scrambler_tx_sr);
-	mobitex_encode_block(mobitex, data18, block_bits);
-	memcpy(bits + pos, block_bits, MOBITEX_BLOCK_BITS);
-	pos += MOBITEX_BLOCK_BITS;
-
-	nsamples = fsk_encode_bits(mobitex, bits, pos);
-	mobitex->fsk_tx_buffer_length = nsamples;
-	mobitex->fsk_tx_buffer_pos = 0;
-
+	mobitex_tx_broadcast_lc(block, MOBITEX_FT_FRI, 1);
+	block[MOBITEX_LC_TYPE] |= MOBITEX_LC_BYTES_LAST_HIGH | MOBITEX_LC_FRI_FLAG;
+	block[MOBITEX_FRI_RAND_SLOTS] = mobitex->tx_rand_slots;
+	block[MOBITEX_FRI_FREE_SLOTS] = mobitex->tx_free_slots;
+	block[MOBITEX_FRI_MAX_ACCESS] = mobitex->tx_max_access;
+	block[MOBITEX_FRI_SLOT_LENGTH] = mobitex->tx_slot_length;
+	block[MOBITEX_FRI_MAX_SPEECH] = mobitex->tx_max_speech;
+	block[MOBITEX_FRI_TIMEOUT] = 0;
+	block[MOBITEX_FRI_PRIO] = mobitex->tx_fri_prio;
+	block[MOBITEX_FRI_REVISION_INFO] = mobitex->tx_revision_info;
+	bits = mobitex_tx_send(mobitex, MOBITEX_CFLAGS_FREE_CYCLE, block, 1);
 	LOGP_CHAN(DDSP, LOGL_INFO, "TX FRI: SlotLen=%d FreeSlots=%d RandSlots=%d MaxAccess=%d, %d bits.\n",
 		  mobitex->tx_slot_length, mobitex->tx_free_slots,
-		  mobitex->tx_rand_slots, mobitex->tx_max_access, pos);
+		  mobitex->tx_rand_slots, mobitex->tx_max_access, bits);
 }
 
-/* Queue a LOGINGRA (Login Granted) MPAK to a mobile.
- * Called after receiving a LOGINREQ. Sends MPAK class=3 (DTESERV),
- * type=2 (LOGINGRA), addressed to the mobile's MAN. */
-static void mobitex_tx_logingra(mobitex_t *mobitex, uint32_t mobile_man)
-{
-	/* LOGINGRA (MIS 8:34): type-dependent octets 9-11 = the subscription MAN */
-	uint8_t payload[3];
+/* ---- Transmitter: answers and MPAKs ---- */
 
-	payload[0] = (mobile_man >> 16) & 0xFF;
-	payload[1] = (mobile_man >> 8) & 0xFF;
-	payload[2] = mobile_man & 0xFF;
-	mobitex_tx_dteserv_mpak(mobitex, mobile_man, MPAK_DTE_LOGINGRA, payload, sizeof(payload));
-}
-
-/* Build and transmit a single-block base station response frame with an
- * explicit seq_num into the (empty) TX buffer. */
+/* Send a frame of one block, an answer to a mobile (ACK, ATD, AKT), into the empty TX buffer. */
 void mobitex_tx_response_now(mobitex_t *mobitex, uint8_t frame_type,
 			     uint32_t dest_man, uint8_t seq_num)
 {
-	uint8_t block20[20];
+	uint8_t block[MOBITEX_BLOCK_BYTES] = { 0 };
 	mobitex_link_control_t lc;
 
-	memset(block20, 0, sizeof(block20));
 	memset(&lc, 0, sizeof(lc));
 	lc.man = dest_man;
 	lc.frame_id = frame_type;
-	lc.seq_num = seq_num & 0x0F;
+	lc.seq_num = seq_num & MOBITEX_LC_NIBBLE_MASK;
 	lc.block_length = 1;
 	lc.bytes_last = 1;
-	mobitex_build_link_control(&lc, block20);
-	mobitex_tx_blocks(mobitex, block20, 1);
+	mobitex_build_link_control(&lc, block);
+	mobitex_tx_blocks(mobitex, block, 1);
 
 	LOGP_CHAN(DDSP, LOGL_INFO, "TX %s(seq=%d): DestMAN=%06X.\n",
 		  mobitex_frametype_name(frame_type), seq_num, dest_man);
 }
 
-/* Queue a DTESERV MPAK to a mobile (link.c sends it as a downlink MRM).
- * Used for LIVE, GROUPLIST, ESNREQ, LOGOUTORD, TIME, etc.
- * payload/payload_len carry the type-dependent bytes (MPAK byte 8 on, in
- * the stream right after the header). Queued; resent until the mobile ACKs.
- * For packets with no type-dependent data pass payload=NULL, payload_len=0. */
+/* The class and type byte of an MPAK header. */
+static uint8_t mpak_class_type(int mpak_class, int mpak_type)
+{
+	return (uint8_t)((mpak_class & MPAK_CLASS_MASK) << MPAK_CLASS_SHIFT | (mpak_type & MPAK_TYPE_MASK));
+}
+
+/* Write an MPAK, header and payload, into out (out_size bytes). Returns its length. */
+static int mobitex_mpak_build(uint8_t *out, int out_size, uint32_t sender, uint32_t addressee,
+			      uint8_t flags, uint8_t class_type, const uint8_t *payload, int payload_len)
+{
+	if (payload_len < 0)
+		payload_len = 0;
+	if (MPAK_HEADER_BYTES + payload_len > out_size)
+		payload_len = out_size - MPAK_HEADER_BYTES;
+	osmo_store32be_ext(sender, out + MPAK_SENDER, MOBITEX_MAN_BYTES);
+	osmo_store32be_ext(addressee, out + MPAK_ADDRESSEE, MOBITEX_MAN_BYTES);
+	out[MPAK_FLAGS] = flags;
+	out[MPAK_CLASS_TYPE] = class_type;
+	if (payload_len)
+		memcpy(out + MPAK_HEADER_BYTES, payload, payload_len);
+	return MPAK_HEADER_BYTES + payload_len;
+}
+
+/* Queue a DTESERV MPAK from the network's MAN to a mobile; it is sent as a downlink MRM and
+ * repeated until the mobile acknowledges it. The payload is the type's own data, which follows
+ * the header; NULL and 0 for none. */
 static void mobitex_tx_dteserv_mpak(mobitex_t *mobitex, uint32_t mobile_man,
 				    uint8_t mpak_type,
 				    const uint8_t *payload, int payload_len)
 {
-	uint8_t mpak[MOBITEX_MAX_BLOCKS * MOBITEX_DATA_BYTES];
+	uint8_t mpak[MOBITEX_MPAK_MAX_BYTES];
 	int len;
 
-	/* DTESERV: sender MAN 1 (the network; the Palm takes DTESERV from no
-	 * other), addressee the mobile, byte 7 = 0xC0 | type. */
-	len = mobitex_mpak_build(mpak, sizeof(mpak) - 6, mobitex->tx_base_man, mobile_man, 0,
-				 (MPAK_CLASS_DTESERV << 6) | (mpak_type & 0x1F), payload, payload_len);
+	len = mobitex_mpak_build(mpak, sizeof(mpak), mobitex->tx_base_man, mobile_man, 0,
+				 mpak_class_type(MPAK_CLASS_DTESERV, mpak_type), payload, payload_len);
 	link_mpak_queue(mobitex, mobile_man, mpak, len);
 	LOGP_CHAN(DDSP, LOGL_INFO, "DTESERV %s(type=%d) to MAN=%06X queued, %d payload bytes.\n",
 		  mobitex_dteserv_name(mpak_type), mpak_type, mobile_man, payload_len);
 }
 
-/* MIS Dialogue 9.2: send LIVE to a mobile.
- * LIVE has no type-dependent payload; it is the signal that the terminal
- * may resume sending user traffic after a DIE or initial BORN exchange. */
+/* Queue a LOGINGRA (login granted, MIS 8:34) to a mobile: its payload is the subscription MAN. */
+static void mobitex_tx_logingra(mobitex_t *mobitex, uint32_t mobile_man)
+{
+	uint8_t payload[MOBITEX_MAN_BYTES];
+
+	osmo_store32be_ext(mobile_man, payload, MOBITEX_MAN_BYTES);
+	mobitex_tx_dteserv_mpak(mobitex, mobile_man, MPAK_DTE_LOGINGRA, payload, sizeof(payload));
+}
+
+/* Queue a LIVE (MIS dialogue 9.2) to a mobile: it may send user traffic again. */
 static void mobitex_tx_live(mobitex_t *mobitex, uint32_t mobile_man)
 {
 	LOGP_CHAN(DDSP, LOGL_NOTICE, "TX LIVE -> MAN=%06X\n", mobile_man);
 	mobitex_tx_dteserv_mpak(mobitex, mobile_man, MPAK_DTE_LIVE, NULL, 0);
 }
 
-/* MIS Dialogue 11.1: send GROUPLIST to a mobile.
- * GROUPLIST carries the group MANs the terminal should listen for.
- * Payload byte 0 = group count; then 3-byte MANs follow.
- * We send a minimal list with one entry: the All-Terminals Group MAN=7
- * (mandated by MIS spec, section 5 of the 400-network chapter). */
+/* Queue a GROUPLIST (MIS dialogue 11.1) to a mobile: the group MANs it listens for, the number of
+ * groups in the first byte, then the MANs. The list holds the All Terminals group only. */
 static void mobitex_tx_grouplist(mobitex_t *mobitex, uint32_t mobile_man)
 {
-	/* Payload: count(1) + All-Terminals Group MAN=7 (3 bytes) */
-	uint8_t payload[4];
-	payload[0] = 1;          /* one group */
-	payload[1] = 0x00;
-	payload[2] = 0x00;
-	payload[3] = 0x07;       /* MAN = 7 = All-Terminals Group */
+	uint8_t payload[1 + MOBITEX_MAN_BYTES];
+
+	payload[0] = 1;
+	osmo_store32be_ext(MOBITEX_ALL_TERMINALS_GROUP, payload + 1, MOBITEX_MAN_BYTES);
 	LOGP_CHAN(DDSP, LOGL_NOTICE,
 		  "TX GROUPLIST -> MAN=%06X (All-Terminals Group=7)\n", mobile_man);
 	mobitex_tx_dteserv_mpak(mobitex, mobile_man, MPAK_DTE_GROUPLIST,
 				payload, sizeof(payload));
 }
 
-/* Check SVP idle timer and transmit SVP frame when it expires.
- * Also handles mobile access request retries with random backoff.
- * Called from sender_send() when TX is enabled and the buffer is empty.
- * The time elapsed is what was sent since the last call (tx_clock, counted
- * in sender_send()). It used to be the samples left in the current callback,
- * which with back-to-back fillers (~7 ms each) advanced the timers by a
- * fraction of the real time: one SVP/FRI in 8 s instead of every 0.5 s. */
-/* The sweep for battery-saving mobiles (MASC 7.2, PA07; 08 §11.4): an
- * SVP6 frame head every CYCLE_TIME x 250 ms on a fixed grid of the TX
- * clock, never early (a Palm wakes TIME_TO_NEXT x 250 ms - 1.5 s after
- * the SVP6 it processed and listens until the next). Right before it, in
- * the sleepers' wake window, a burst: SVP5 (a mobile to re-activate,
- * every --svp5-period-th SVP6) and SVP3 (their link parameters, every
- * --svp3-period-th); the SVP6 lists the battery-saving mobiles with
- * traffic waiting, which then listen TRANSACTION_TIME; an FRI follows.
- * Sets link_tx_until so that nothing else runs into the burst. Returns 1
- * if it sent a frame. */
-static int mobitex_tx_sweep(mobitex_t *mobitex)
+/* ---- Transmitter: scheduling ---- */
+
+/* Timings of the sweep (s) */
+#define MOBITEX_SVP6_TIME_UNIT_S	0.25	/* the unit of CYCLE_TIME, TIME_TO_NEXT, TRANSACTION_TIME */
+#define MOBITEX_SWEEP_FIRST_S		1.0	/* from the start to the first SVP6 */
+#define MOBITEX_SWEEP_MARGIN_S		0.01	/* free time before the burst */
+#define MOBITEX_SWEEP_LATE_S		0.05	/* an SVP6 later than this is logged */
+/* Blocks of an SVP5 (one MAN), and of an SVP3 as the burst is planned: with a channel list of
+ * one block or without one. */
+#define MOBITEX_SVP5_BLOCKS		2
+#define MOBITEX_SVP3_BLOCKS_LIST	2
+#define MOBITEX_SVP3_BLOCKS_PLAIN	1
+
+/* Plan the burst before the next SVP6: whether an SVP5 and an SVP3 go into it, and from when no
+ * other frame may start, so that none runs into it (link_tx_until). Returns 1 when the burst
+ * starts now. */
+static int mobitex_sweep_plan(mobitex_t *mobitex, double now)
 {
-	double now = mobitex->link_now, cycle = mobitex->tx_cycle_time * 0.25, burst;
-	int g7, n;
+	double burst;
+	int svp3_blocks = (mobitex->tx_dofreq || mobitex->tx_upfreq) ? MOBITEX_SVP3_BLOCKS_LIST
+								      : MOBITEX_SVP3_BLOCKS_PLAIN;
 
-	if (!mobitex->sweep_next) {
-		mobitex->sweep_next = now + 1.0;
-		mobitex->sweep_svp1_next = now;
-	}
-	if (mobitex->sweep_state == 0) {
-		uint32_t list[6 * MOBITEX_SVP6_LIST_BLOCKS];
+	mobitex->sweep_svp5 = ((mobitex->sweep_count + 1) % mobitex->link.svp5_period == 0)
+			      && link_svp5_target(mobitex);
+	mobitex->sweep_svp3 = ((mobitex->sweep_count + 1) % mobitex->link.svp3_period == 0);
+	burst = (mobitex->sweep_svp5 ? mobitex_frame_seconds(mobitex, MOBITEX_SVP5_BLOCKS) : 0.0)
+	      + (mobitex->sweep_svp3 ? mobitex_frame_seconds(mobitex, svp3_blocks) : 0.0);
+	mobitex->link_tx_until = mobitex->sweep_next - burst - MOBITEX_SWEEP_MARGIN_S;
+	return now >= mobitex->link_tx_until;
+}
 
-		/* the burst to come: SVP5 (2 blocks), SVP3 (1 or 2), the SVP6
-		 * with its list */
-		mobitex->sweep_svp5 = ((mobitex->sweep_count + 1) % mobitex->link.svp5_period == 0)
-				      && link_svp5_target(mobitex);
-		mobitex->sweep_svp3 = ((mobitex->sweep_count + 1) % mobitex->link.svp3_period == 0);
-		n = link_svp6_list(mobitex, list, 6 * MOBITEX_SVP6_LIST_BLOCKS, &g7);
-		burst = (mobitex->sweep_svp5 ? mobitex_frame_seconds(mobitex, 2) : 0.0)
-		      + (mobitex->sweep_svp3 ? mobitex_frame_seconds(mobitex,
-				(mobitex->tx_dofreq || mobitex->tx_upfreq) ? 2 : 1) : 0.0);
-		mobitex->link_tx_until = mobitex->sweep_next - burst - 0.01;
-		(void)n;
-		if (now < mobitex->link_tx_until)
-			return 0;
-		mobitex->sweep_state = 1;
-	}
-	/* in the burst: nothing else may start */
-	mobitex->link_tx_until = now;
-	if (mobitex->sweep_svp5) {
-		mobitex->sweep_svp5 = 0;
-		mobitex->tx_svp5_man = link_svp5_target(mobitex);
-		if (mobitex->tx_svp5_man) {
-			mobitex->tx_svp_type = 5;
-			mobitex_tx_svp(mobitex);
-			link_svp5_sent(mobitex, mobitex->tx_svp5_man, mobitex_frame_seconds(mobitex, 2));
-			return 1;
-		}
-	}
-	if (mobitex->sweep_svp3) {
-		mobitex->sweep_svp3 = 0;
-		mobitex->tx_svp_type = 3;
-		mobitex_tx_svp(mobitex);
-		return 1;
-	}
-	if (now < mobitex->sweep_next)
-		return 0;       /* fillers until the grid point: never early */
-	mobitex->tx_svp6_n = link_svp6_list(mobitex, mobitex->tx_svp6_list, 6 * MOBITEX_SVP6_LIST_BLOCKS,
+/* Send the SVP6 with the battery saving mobiles that have traffic waiting, and set the time of
+ * the next one; an FRI follows. */
+static void mobitex_tx_svp6(mobitex_t *mobitex, double now)
+{
+	double cycle = mobitex->tx_cycle_time * MOBITEX_SVP6_TIME_UNIT_S;
+
+	mobitex->tx_svp6_n = link_svp6_list(mobitex, mobitex->tx_svp6_list, MOBITEX_SVP6_LIST_MANS,
 					    &mobitex->tx_svp6_g7);
-	mobitex->tx_svp6_num = mobitex->sweep_count & 0x0F;
-	mobitex->tx_svp_type = 6;
+	mobitex->tx_svp6_num = mobitex->sweep_count & MOBITEX_SVP6_NUM_MASK;
+	mobitex->tx_svp_type = MOBITEX_SVP6;
 	mobitex_tx_svp(mobitex);
 	if (mobitex->tx_svp6_n) {
 		LOGP_CHAN(DDSP, LOGL_INFO, "SVP6 lists %d mobile(s) with traffic waiting, first MAN=%06X%s.\n",
 			  mobitex->tx_svp6_n, mobitex->tx_svp6_list[0], mobitex->tx_svp6_g7 ? " (G7)" : "");
 		link_svp6_sent(mobitex, mobitex->tx_svp6_list, mobitex->tx_svp6_n);
 	}
-	if (now - mobitex->sweep_next > 0.05)
-		LOGP_CHAN(DDSP, LOGL_NOTICE, "SVP6 %.0f ms late.\n", (now - mobitex->sweep_next) * 1000.0);
+	if (now - mobitex->sweep_next > MOBITEX_SWEEP_LATE_S)
+		LOGP_CHAN(DDSP, LOGL_NOTICE, "SVP6 %.0f ms late.\n", (now - mobitex->sweep_next) * MOBITEX_MS_PER_S);
 	mobitex->sweep_count++;
 	mobitex->sweep_next += cycle;
 	while (mobitex->sweep_next <= now)
 		mobitex->sweep_next += cycle;
-	mobitex->sweep_state = 0;
+	mobitex->sweep_state = MOBITEX_SWEEP_BETWEEN;
 	mobitex->link_tx_until = 0.0;
-	mobitex->tx_fri_pending = 1;    /* <SVP6><FRI> */
+	mobitex->tx_fri_pending = 1;
+}
+
+/* The sweep for battery saving mobiles (MASC 7.2): an SVP6 every CYCLE_TIME on a fixed grid of
+ * the TX clock, never early, because a sleeping mobile wakes for it. Right before it, while the
+ * sleeping mobiles are awake, a burst: an SVP5 polling a mobile the network has made inactive
+ * (every --svp5-period-th SVP6) and an SVP3 with their link parameters (every
+ * --svp3-period-th). Returns 1 if it sent a frame. */
+static int mobitex_tx_sweep(mobitex_t *mobitex)
+{
+	double now = mobitex->link_now;
+
+	if (!mobitex->sweep_next) {
+		mobitex->sweep_next = now + MOBITEX_SWEEP_FIRST_S;
+		mobitex->sweep_svp1_next = now;
+	}
+	if (mobitex->sweep_state == MOBITEX_SWEEP_BETWEEN) {
+		if (!mobitex_sweep_plan(mobitex, now))
+			return 0;
+		mobitex->sweep_state = MOBITEX_SWEEP_BURST;
+	}
+	mobitex->link_tx_until = now;
+	if (mobitex->sweep_svp5) {
+		mobitex->sweep_svp5 = 0;
+		mobitex->tx_svp5_man = link_svp5_target(mobitex);
+		if (mobitex->tx_svp5_man) {
+			mobitex->tx_svp_type = MOBITEX_SVP5;
+			mobitex_tx_svp(mobitex);
+			link_svp5_sent(mobitex, mobitex->tx_svp5_man, mobitex_frame_seconds(mobitex, MOBITEX_SVP5_BLOCKS));
+			return 1;
+		}
+	}
+	if (mobitex->sweep_svp3) {
+		mobitex->sweep_svp3 = 0;
+		mobitex->tx_svp_type = MOBITEX_SVP3;
+		mobitex_tx_svp(mobitex);
+		return 1;
+	}
+	if (now < mobitex->sweep_next)
+		return 0;
+	mobitex_tx_svp6(mobitex, now);
 	return 1;
 }
 
+/* The free cycle (s): from the FRI head, the larger of the random and the free slots; a terminal
+ * may count either. */
+#define MOBITEX_FREE_CYCLE_LEAD_S	0.038	/* some terminals' slot 0 starts this long after the FRI head */
+
+static int mobitex_free_cycle_slots(const mobitex_t *mobitex)
+{
+	return mobitex->tx_free_slots > mobitex->tx_rand_slots ? mobitex->tx_free_slots : mobitex->tx_rand_slots;
+}
+
+/* The FRI due after a sweep. It opens the uplink to every mobile, so it is sent only when no
+ * answer, granted MRM or repair is due on the uplink during the free cycle and no access request
+ * waits for its grant; while a downlink frame waits, at most every --fri-interval. Then the
+ * free-cycle window opens, in which the base sends fillers. */
+static void mobitex_tx_fri_due(mobitex_t *mobitex)
+{
+	double frame_s = mobitex_frame_seconds(mobitex, 1);
+	double cycle_s = (double)mobitex_free_cycle_slots(mobitex) * mobitex->tx_slot_length
+			 * MOBITEX_SLOT_UNIT_MS / MOBITEX_MS_PER_S;
+	double slot_s;
+
+	if (!link_fits(mobitex, frame_s) || !link_uplink_free(mobitex, NULL, frame_s, cycle_s)
+	 || link_grant_pending(mobitex))
+		return;
+	if (link_downlink_waiting(mobitex) && mobitex->link_now - mobitex->link_last_fri < mobitex->tx_fri_interval)
+		return;
+	mobitex->tx_fri_pending = 0;
+	mobitex->link_last_fri = mobitex->link_now;
+	mobitex_tx_fri(mobitex);
+	link_reserve(mobitex, frame_s, cycle_s);
+	slot_s = (double)mobitex->tx_slot_length * MOBITEX_SLOT_UNIT_MS / MOBITEX_MS_PER_S;
+	mobitex->tx_silence_timer = (double)mobitex_free_cycle_slots(mobitex) * slot_s + MOBITEX_FREE_CYCLE_LEAD_S;
+	mobitex->tx_silence_pending = 1;
+	LOGP_CHAN(DDSP, LOGL_DEBUG, "Free-cycle window open: %.0fms (%d slots × %dms)\n",
+		  mobitex->tx_silence_timer * MOBITEX_MS_PER_S, mobitex->tx_rand_slots, (int)(slot_s * MOBITEX_MS_PER_S));
+}
+
+/* In the free-cycle window: a filler while it lasts. Returns 1 if it sent one. */
+static int mobitex_tx_free_cycle(mobitex_t *mobitex, double elapsed)
+{
+	mobitex->tx_silence_timer -= elapsed;
+	if (mobitex->tx_silence_timer <= 0) {
+		mobitex->tx_silence_pending = 0;
+		LOGP_CHAN(DDSP, LOGL_DEBUG, "Free-cycle window closed.\n");
+		return 0;
+	}
+	mobitex_tx_filler(mobitex);
+	return 1;
+}
+
+/* With channel orders on, every 4th sweep between the SVP6 is an SVP2 */
+#define MOBITEX_SVP2_EVERY	4
+
+/* Between the SVP6: an SVP1 every --svp-interval for the mobiles in normal mode, when it ends
+ * before the sweep's burst; an FRI follows. */
+static void mobitex_tx_svp1_due(mobitex_t *mobitex)
+{
+	if (mobitex->link_now < mobitex->sweep_svp1_next || !link_fits(mobitex, mobitex_frame_seconds(mobitex, 1)))
+		return;
+	mobitex->tx_svp_type = (mobitex_svp2_orders && ++mobitex->tx_svp_seq % MOBITEX_SVP2_EVERY == 0)
+			       ? MOBITEX_SVP2 : MOBITEX_SVP1;
+	mobitex_tx_svp(mobitex);
+	mobitex->sweep_svp1_next = mobitex->link_now + mobitex->tx_svp_interval;
+	mobitex->tx_fri_pending = 1;
+}
+
+/* ---- Transmitter: mobile mode ---- */
+
+/* The wait after an access request before it is repeated: at least this, plus up to the spread */
+#define MOBITEX_ACCESS_BACKOFF_MIN_S		0.1
+#define MOBITEX_ACCESS_BACKOFF_SPREAD_MS	900
+
+/* Send an access request (ABD, or ABL for alarm traffic) for the first queued message: its own
+ * MAN, the blocks it wants to send and the attempt, counted from 0. */
+static void mobitex_tx_access_request(mobitex_t *mobitex, uint8_t frame_type)
+{
+	uint8_t block[MOBITEX_BLOCK_BYTES] = { 0 };
+	mobitex_link_control_t lc;
+	uint32_t man = 0;
+	int blocks = 1, bits;
+
+	if (mobitex->msg_list) {
+		man = mobitex->msg_list->sender_man;
+		blocks = (MOBITEX_LC_BYTES + MPAK_HEADER_BYTES + mobitex->msg_list->data_length + MOBITEX_DATA_BYTES - 1)
+			 / MOBITEX_DATA_BYTES;
+	}
+	memset(&lc, 0, sizeof(lc));
+	lc.man = man;
+	lc.frame_id = frame_type;
+	lc.block_length = 1;
+	mobitex_build_link_control(&lc, block);
+	block[MOBITEX_ABD_BLOCKS] = (uint8_t)blocks;
+	block[MOBITEX_ABD_ATTEMPT] = (uint8_t)mobitex->tx_access_retries;
+	bits = mobitex_tx_send(mobitex, 0, block, 1);
+	LOGP_CHAN(DDSP, LOGL_INFO, "TX Access Request: %s (0x%02X) MAN=%06X %d blocks attempt %d, %d bits, %d samples.\n",
+		  mobitex_frametype_name(frame_type), frame_type, man, blocks, mobitex->tx_access_retries, bits,
+		  mobitex->fsk_tx_buffer_length);
+}
+
+/* One attempt at an access request, and a random wait before the next. */
+static void mobitex_tx_access_attempt(mobitex_t *mobitex)
+{
+	uint8_t frame_type = mobitex->msg_list->frame_type == MOBITEX_FT_ABL ? MOBITEX_FT_ABL : MOBITEX_FT_ABD;
+
+	mobitex_tx_access_request(mobitex, frame_type);
+	mobitex->tx_access_retries++;
+	mobitex->tx_access_backoff = MOBITEX_ACCESS_BACKOFF_MIN_S
+				   + ((double)(rand() % MOBITEX_ACCESS_BACKOFF_SPREAD_MS)) / MOBITEX_MS_PER_S;
+}
+
+/* Mobile mode with a message queued: an access request, repeated after a random wait until the
+ * grant comes (mobitex_rx_access_grant()); after the last attempt the message is dropped. */
+static void mobitex_tx_access_tick(mobitex_t *mobitex, double elapsed)
+{
+	mobitex_msg_t *msg;
+
+	if (mobitex->tx_access_backoff <= 0) {
+		if (mobitex->tx_access_retries == 0)
+			mobitex_tx_access_attempt(mobitex);
+		return;
+	}
+	mobitex->tx_access_backoff -= elapsed;
+	if (mobitex->tx_access_backoff > 0)
+		return;
+	mobitex->tx_access_backoff = 0;
+	if (mobitex->tx_access_retries < mobitex->tx_access_max_retries) {
+		LOGP_CHAN(DDSP, LOGL_INFO, "Access request retry %d/%d.\n",
+			  mobitex->tx_access_retries + 1, mobitex->tx_access_max_retries);
+		mobitex_tx_access_attempt(mobitex);
+		return;
+	}
+	LOGP_CHAN(DDSP, LOGL_NOTICE, "Access request max retries (%d) reached, dropping message.\n",
+		  mobitex->tx_access_max_retries);
+	msg = mobitex->msg_list;
+	mobitex->msg_list = msg->next;
+	free(msg);
+	mobitex->tx_access_retries = 0;
+}
+
+/* Choose the next frame; called from sender_send() whenever the TX buffer is empty. The time
+ * elapsed is that of the samples sent since the last call. */
 void mobitex_tx_idle_tick(mobitex_t *mobitex)
 {
 	double elapsed;
 
-	/* TX buffer still has data — don't interfere */
 	if (mobitex->fsk_tx_buffer_length)
 		return;
 
 	elapsed = (double)(mobitex->tx_clock - mobitex->tx_clock_tick) / (double)mobitex->samplerate;
 	mobitex->tx_clock_tick = mobitex->tx_clock;
 
-	/* Link layer next (link.c): answer timers, then a repair answer, an
-	 * access grant or a downlink MRM, each only when the answer it makes a
-	 * mobile send cannot meet another uplink transmission. With an FRI
-	 * due nothing new keeps the uplink, so the free cycle comes. */
-	if (!mobitex_is_mobile_mode(mobitex)) {
-		link_timers(mobitex, elapsed);
-		mobitex_gw_drain();
-		/* the sweep first: its burst and SVP6 keep their time, and
-		 * nothing else may start that would run into them */
-		if (mobitex->tx_svp_auto && mobitex_tx_sweep(mobitex))
-			return;
-		if (link_tx(mobitex, mobitex->tx_fri_pending))
-			return;
-	}
-
-	/* Mobile mode: handle access request retries with random backoff */
-	if (mobitex_is_mobile_mode(mobitex) && mobitex->msg_list) {
-		/* Backoff timer active — count it down */
-		if (mobitex->tx_access_backoff > 0) {
-			mobitex->tx_access_backoff -= elapsed;
-			if (mobitex->tx_access_backoff <= 0) {
-				mobitex->tx_access_backoff = 0;
-				/* Retry limit check */
-				if (mobitex->tx_access_retries >= mobitex->tx_access_max_retries) {
-					LOGP_CHAN(DDSP, LOGL_NOTICE, "Access request max retries (%d) reached, dropping message.\n",
-						  mobitex->tx_access_max_retries);
-					/* Drop the message */
-					mobitex_msg_t *msg = mobitex->msg_list;
-					mobitex->msg_list = msg->next;
-					free(msg);
-					mobitex->tx_access_retries = 0;
-				} else {
-					/* Retry the access request */
-					uint8_t ft = MOBITEX_FT_ABD;
-					if (mobitex->msg_list->frame_type == MOBITEX_FT_ABL)
-						ft = MOBITEX_FT_ABL;
-					LOGP_CHAN(DDSP, LOGL_INFO, "Access request retry %d/%d.\n",
-						  mobitex->tx_access_retries + 1,
-						  mobitex->tx_access_max_retries);
-					mobitex_tx_access_request(mobitex, ft);
-					mobitex->tx_access_retries++;
-					/* Set backoff for next potential retry: random 0.1–1.0 seconds */
-					mobitex->tx_access_backoff = 0.1 + ((double)(rand() % 900)) / 1000.0;
-				}
-			}
-			return;
-		}
-
-		/* No backoff active and message queued — send initial access request */
-		if (mobitex->tx_access_retries == 0) {
-			uint8_t ft = MOBITEX_FT_ABD;
-			if (mobitex->msg_list->frame_type == MOBITEX_FT_ABL)
-				ft = MOBITEX_FT_ABL;
-			mobitex_tx_access_request(mobitex, ft);
-			mobitex->tx_access_retries++;
-			/* Set backoff timer for ACK timeout / retry */
-			mobitex->tx_access_backoff = 0.1 + ((double)(rand() % 900)) / 1000.0;
-		}
+	if (mobitex_is_mobile_mode(mobitex)) {
+		if (mobitex->msg_list)
+			mobitex_tx_access_tick(mobitex, elapsed);
 		return;
 	}
 
-	/* Only auto-transmit SVP when enabled */
+	/* The link layer's timers first. Then the sweep, whose burst and SVP6 keep their time; then
+	 * the link layer's frames (answers, grants, repairs, MRMs), each only when the answer it asks
+	 * for meets no other uplink transmission. With an FRI due, the link layer starts nothing that
+	 * keeps the uplink busy. */
+	link_timers(mobitex, elapsed);
+	mobitex_gw_drain();
+	if (mobitex->tx_svp_auto && mobitex_tx_sweep(mobitex))
+		return;
+	if (link_tx(mobitex, mobitex->tx_fri_pending))
+		return;
 	if (!mobitex->tx_svp_auto)
 		return;
-
-	/* Idle cadence (MIS): every SVP is followed by an FRI, which opens the
-	 * free cycle; during it the base sends CFlags-2 silence frames. The
-	 * SVP6 and its burst come from mobitex_tx_sweep(), SVP1s below. */
-
-	/* After SVP was sent, the next frame must be FRI (completing the pair) */
-	if (!mobitex_is_mobile_mode(mobitex) && mobitex->tx_fri_pending) {
-		double cycle_s = (double)(mobitex->tx_free_slots > mobitex->tx_rand_slots
-					  ? mobitex->tx_free_slots : mobitex->tx_rand_slots)
-				 * mobitex->tx_slot_length * 4.0 / 1000.0;
-
-		/* the free cycle opens the uplink to all mobiles: only when no
-		 * answer, granted MRM or repair is due on it, and no access
-		 * request is still waiting for its grant */
-		if (!link_fits(mobitex, mobitex_frame_seconds(mobitex, 1))
-		 || !link_uplink_free(mobitex, NULL, mobitex_frame_seconds(mobitex, 1), cycle_s) || link_grant_pending(mobitex))
-			return;
-		/* the downlink first while a frame waits for the uplink, at most
-		 * --fri-interval since the last free cycle */
-		if (link_downlink_waiting(mobitex)
-		 && mobitex->link_now - mobitex->link_last_fri < mobitex->tx_fri_interval)
-			return;
-		mobitex->tx_fri_pending  = 0;
-		mobitex->link_last_fri = mobitex->link_now;
-		mobitex_tx_fri(mobitex);
-		link_reserve(mobitex, mobitex_frame_seconds(mobitex, 1), cycle_s);
-		/* Start free-cycle window: rand_slots × slot_length × 4ms; the Palm
-		 * draws its slot from and counts FRI byte 6 (rand_slots) slots, a
-		 * BlackBerry 950 byte 7 (free_slots, the same here);
-		 * slot_length units are 32/bitrate seconds = 32/8000 = 4ms each.
-		 * A 950's slot 0 starts 38 ms after the FRI head: the window is
-		 * that much longer. */
-		double slot_ms = (double)mobitex->tx_slot_length * 4.0 / 1000.0;
-		mobitex->tx_silence_timer   = (double)(mobitex->tx_rand_slots > mobitex->tx_free_slots
-						       ? mobitex->tx_rand_slots : mobitex->tx_free_slots) * slot_ms + 0.038;
-		mobitex->tx_silence_pending = 1;
-		LOGP_CHAN(DDSP, LOGL_DEBUG, "Free-cycle window open: %.0fms (%d slots × %dms)\n",
-			  mobitex->tx_silence_timer * 1000.0,
-			  mobitex->tx_rand_slots,
-			  (int)(slot_ms * 1000));
+	if (mobitex->tx_fri_pending) {
+		mobitex_tx_fri_due(mobitex);
 		return;
 	}
-
-	/* Free-cycle window: send Silence frames until timer expires */
-	if (!mobitex_is_mobile_mode(mobitex) && mobitex->tx_silence_pending) {
-		mobitex->tx_silence_timer -= elapsed;
-		if (mobitex->tx_silence_timer <= 0) {
-			mobitex->tx_silence_pending = 0;
-			LOGP_CHAN(DDSP, LOGL_DEBUG, "Free-cycle window closed.\n");
-			/* Fall through to SVP timer */
-		} else {
-			mobitex_tx_silence(mobitex);
-			return;
-		}
-	}
-
-	/* Between the SVP6s: SVP1 (SVP2 every 4th with a channel order) and
-	 * an FRI every --svp-interval, for mobiles in normal mode; only when
-	 * it ends before the sweep's burst. Base mode only: link_now runs
-	 * there. */
-	if (mobitex_is_mobile_mode(mobitex))
+	if (mobitex->tx_silence_pending && mobitex_tx_free_cycle(mobitex, elapsed))
 		return;
-	if (mobitex->link_now >= mobitex->sweep_svp1_next && link_fits(mobitex, mobitex_frame_seconds(mobitex, 1))) {
-		mobitex->tx_svp_type = (mobitex_svp2_orders && ++mobitex->tx_svp_seq % 4 == 0) ? 2 : 1;
-		mobitex_tx_svp(mobitex);
-		mobitex->sweep_svp1_next = mobitex->link_now + mobitex->tx_svp_interval;
-		mobitex->tx_fri_pending = 1; /* FRI follows on next tick */
-	}
+	mobitex_tx_svp1_due(mobitex);
 }
 
-/* Build an MRM frame into the (empty) TX buffer from its MPAK (header +
- * payload). The frame data is one stream, as the Palm VII builds and reads
- * it:
- *   bytes 0-2  MAN (downlink: addressee; uplink: the sender's own MAN)
- *   byte 3     bit 7 RE (response required: the receiver ACKs with the
- *              seq), bit 5 = bytes-in-last-block bit 4, bits 4-0 id 1
- *   byte 4     bytes-in-last-block bits 3-0 << 4 | seq
- *   byte 5     number of blocks
- *   bytes 6..  MPAK header (8) and payload, on across the blocks.
- * blocks = ceil((6 + mpak_len) / 18), bytes-in-last-block = the rest (1..18).
- * The old builders started the payload in a block of its own and left
- * bytes 14-17 empty, so the Palm read wrong lengths and fields. */
+/* ---- Transmitter: MRM frames ---- */
+
+/* Write an MRM's data into the stream: the link control, then the MPAK, running on across the
+ * blocks. With re set, the receiver is asked to answer. Returns the number of blocks, 0 if the
+ * MPAK does not fit into one frame; *bytes_last_out, if not NULL, is set to the number of bytes
+ * used in the last block. */
 int mobitex_mrm_stream(uint8_t *stream, uint32_t lc_man, uint8_t seq, const uint8_t *mpak, int mpak_len,
 		       int *bytes_last_out, int re)
 {
-	int len, blocks, bytes_last;
+	mobitex_link_control_t lc;
+	int len = MOBITEX_LC_BYTES + mpak_len, blocks;
 
-	len = 6 + mpak_len;
-	if (len > MOBITEX_MAX_BLOCKS * MOBITEX_DATA_BYTES)
+	if (len > MOBITEX_FRAME_DATA_BYTES)
 		return 0;
 	blocks = (len + MOBITEX_DATA_BYTES - 1) / MOBITEX_DATA_BYTES;
-	bytes_last = len - MOBITEX_DATA_BYTES * (blocks - 1);
+	memset(&lc, 0, sizeof(lc));
+	lc.man = lc_man;
+	lc.frame_id = MOBITEX_FT_MRM;
+	lc.seq_num = seq;
+	lc.block_length = (uint8_t)blocks;
+	lc.bytes_last = (uint8_t)(len - MOBITEX_DATA_BYTES * (blocks - 1));
 
-	memset(stream, 0, blocks * MOBITEX_DATA_BYTES);
-	stream[0] = (lc_man >> 16) & 0xFF;
-	stream[1] = (lc_man >> 8) & 0xFF;
-	stream[2] = lc_man & 0xFF;
-	stream[3] = (re ? 0x80 : 0) | (((bytes_last >> 4) & 0x01) << 5) | MOBITEX_FT_MRM;
-	stream[4] = ((bytes_last & 0x0F) << 4) | (seq & 0x0F);
-	stream[5] = blocks;
-	memcpy(stream + 6, mpak, mpak_len);
+	memset(stream, 0, (size_t)blocks * MOBITEX_DATA_BYTES);
+	mobitex_build_link_control(&lc, stream);
+	if (re)
+		stream[MOBITEX_LC_TYPE] |= MOBITEX_LC_RESPONSE_REQUIRED;
+	memcpy(stream + MOBITEX_LC_BYTES, mpak, mpak_len);
 	if (bytes_last_out)
-		*bytes_last_out = bytes_last;
+		*bytes_last_out = lc.bytes_last;
 	return blocks;
 }
 
-/* One downlink frame into the (empty) TX buffer: preamble, frame sync,
- * header, then the blocks (18 data bytes each), the scrambler running on
- * through all blocks of the frame. */
+/* Send a frame of data blocks into the empty TX buffer: blocks of 18 bytes from the stream. */
 void mobitex_tx_blocks(mobitex_t *mobitex, const uint8_t *stream, int blocks)
 {
-	static uint8_t bits[200 + MOBITEX_MAX_BLOCKS * MOBITEX_BLOCK_BITS]; /* preamble + framesync + header + blocks */
-	uint8_t block_bits[MOBITEX_BLOCK_BITS];
-	mobitex_frame_header_t hdr;
-	int pos, i, blk, nsamples;
-	uint16_t sync_word;
-	int frsync_idx;
-
-	pos = mobitex_emit_preamble(mobitex, bits);
-	frsync_idx = mobitex->frsync_index;
-	if (frsync_idx < 0 || frsync_idx >= 18)
-		frsync_idx = 1; /* default: index 1 = 0xB433 (US RAM Mobile Data) */
-	sync_word = mobitex_frsyncs[frsync_idx];
-	for (i = 15; i >= 0; i--)
-		bits[pos++] = (sync_word >> i) & 1;
-
-	memset(&hdr, 0, sizeof(hdr));
-	hdr.base_id = mobitex->tx_base_id;
-	hdr.area_id = mobitex->tx_area_id;
-	hdr.cflags = 0; /* data blocks follow */
-	mobitex_encode_header(&hdr, bits + pos);
-	pos += MOBITEX_HEADER_BITS;
-
-	mobitex_scrambler_reset(&mobitex->scrambler_tx_sr);
-	for (blk = 0; blk < blocks; blk++) {
-		mobitex_encode_block(mobitex, stream + blk * MOBITEX_DATA_BYTES, block_bits);
-		memcpy(bits + pos, block_bits, MOBITEX_BLOCK_BITS);
-		pos += MOBITEX_BLOCK_BITS;
-	}
-
-	nsamples = fsk_encode_bits(mobitex, bits, pos);
-	mobitex->fsk_tx_buffer_length = nsamples;
-	mobitex->fsk_tx_buffer_pos = 0;
+	mobitex_tx_send(mobitex, 0, stream, blocks);
 }
 
-/* Air time of a frame of that many blocks */
-double mobitex_frame_seconds(mobitex_t *mobitex, int blocks)
+/* Air time of a frame of that many blocks (s) */
+double mobitex_frame_seconds(const mobitex_t __attribute__((unused)) *mobitex, int blocks)
 {
-	uint8_t bits[200];
-	int pre = mobitex_emit_preamble(mobitex, bits);
-
-	return (double)(pre + 16 + MOBITEX_HEADER_BITS + blocks * MOBITEX_BLOCK_BITS) / (double)MOBITEX_BAUD;
+	return (double)(MOBITEX_TX_HEAD_BITS + blocks * MOBITEX_BLOCK_BITS) / (double)MOBITEX_BAUD;
 }
 
+/* Send an MRM frame with this MPAK into the empty TX buffer. */
 void mobitex_tx_mrm_frame(mobitex_t *mobitex, uint32_t lc_man, uint8_t seq,
 			  const uint8_t *mpak, int mpak_len, int re)
 {
-	uint8_t stream[MOBITEX_MAX_BLOCKS * MOBITEX_DATA_BYTES];
+	uint8_t stream[MOBITEX_FRAME_DATA_BYTES];
 	int blocks, bytes_last;
 
 	blocks = mobitex_mrm_stream(stream, lc_man, seq, mpak, mpak_len, &bytes_last, re);
@@ -2173,158 +1906,113 @@ void mobitex_tx_mrm_frame(mobitex_t *mobitex, uint32_t lc_man, uint8_t seq,
 	}
 	mobitex_tx_blocks(mobitex, stream, blocks);
 	LOGP_CHAN(DDSP, LOGL_INFO, "TX MRM: MAN=%06X seq=%d %d blocks (last %d bytes).\n",
-		  lc_man, seq & 0x0F, blocks, bytes_last);
+		  lc_man, seq & MOBITEX_LC_NIBBLE_MASK, blocks, bytes_last);
 }
 
-/* MPAK header (8 bytes) + payload into out; returns the MPAK length.
- * Byte 6: traffic state (bits 7-5) and flags, byte 7: class (bits 7-6) |
- * type. The Palm takes class 0 (data) and 3 (DTESERV) only, DTESERV only
- * from MAN 1. */
-static int mobitex_mpak_build(uint8_t *out, int out_size, uint32_t sender, uint32_t addressee,
-			      uint8_t flags, uint8_t class_type, const uint8_t *payload, int payload_len)
+/* Mobile mode: send the queued message as an MRM, after the access grant. On the uplink the link
+ * control carries the sender's own MAN. */
+static void mobitex_tx_frame(mobitex_t *mobitex, const mobitex_msg_t *msg)
 {
-	if (payload_len < 0)
-		payload_len = 0;
-	if (8 + payload_len > out_size)
-		payload_len = out_size - 8;
-	out[0] = (sender >> 16) & 0xFF;
-	out[1] = (sender >> 8) & 0xFF;
-	out[2] = sender & 0xFF;
-	out[3] = (addressee >> 16) & 0xFF;
-	out[4] = (addressee >> 8) & 0xFF;
-	out[5] = addressee & 0xFF;
-	out[6] = flags;
-	out[7] = class_type;
-	if (payload_len)
-		memcpy(out + 8, payload, payload_len);
-	return 8 + payload_len;
-}
-
-/* Mobile mode: send a queued message as an MRM (after the access grant). */
-static void mobitex_tx_frame(mobitex_t *mobitex, mobitex_msg_t *msg)
-{
-	uint8_t mpak[MOBITEX_MAX_BLOCKS * MOBITEX_DATA_BYTES];
+	uint8_t mpak[MOBITEX_MPAK_MAX_BYTES];
 	int len;
 
-	len = mobitex_mpak_build(mpak, sizeof(mpak) - 6, msg->sender_man, msg->dest_man, 0,
-				 ((msg->mpak_class & 0x03) << 6) | (msg->mpak_type & 0x1F),
+	len = mobitex_mpak_build(mpak, sizeof(mpak), msg->sender_man, msg->dest_man, 0,
+				 mpak_class_type(msg->mpak_class, msg->mpak_type),
 				 (const uint8_t *)msg->data, msg->data_length);
-	mobitex->tx_mrm_seq = mobitex->tx_mrm_seq % 14 + 1;
-	/* uplink: the link control carries the sender's own MAN (Palm practice) */
+	mobitex->tx_mrm_seq = mobitex->tx_mrm_seq % MOBITEX_LC_SEQ_MAX + 1;
 	mobitex_tx_mrm_frame(mobitex, msg->sender_man, mobitex->tx_mrm_seq, mpak, len, 1);
 }
 
-/* Queue an HPDATA MPAK (PSUBCOM type 4; payload from its time octets) from
- * 'sender_man' to a mobile: a downlink MRM, kept until the mobile ACKs. */
-int mobitex_hpdata_room(uint32_t dest_man)
+/* ---- Downlink MPAKs from the gateway ---- */
+
+/* The first instance that transmits; with base_only, the first in base mode. NULL if none. */
+static mobitex_t *mobitex_tx_instance(int base_only)
 {
 	sender_t *sender;
 
 	for (sender = sender_head; sender; sender = sender->next) {
 		mobitex_t *mobitex = (mobitex_t *)sender;
 
-		if (mobitex->tx && !mobitex_is_mobile_mode(mobitex))
-			return link_mpak_room(mobitex, dest_man);
+		if (mobitex->tx && (!base_only || !mobitex_is_mobile_mode(mobitex)))
+			return mobitex;
 	}
-	return 1;
+	return NULL;
 }
 
-void mobitex_hpdata_send(uint32_t sender_man, uint32_t dest_man, const uint8_t *payload, int len)
+/* Whether the base has room to queue another MPAK to the mobile; 1 without a base. */
+int mobitex_hpdata_room(uint32_t dest_man)
 {
-	mobitex_mpak_send(sender_man, dest_man, (MPAK_CLASS_PSUBCOM << 6) | MPAK_PSUB_HPDATA, payload, len);
+	mobitex_t *mobitex = mobitex_tx_instance(1);
+
+	return mobitex ? link_mpak_room(mobitex, dest_man) : 1;
 }
 
-/* Queue an MPAK of any class/type (octet 8) to a mobile, payload from its time octets. */
+/* Queue an MPAK of this class and type to a mobile, as a downlink MRM kept until the mobile
+ * acknowledges it. The payload follows the MPAK header. */
 void mobitex_mpak_send(uint32_t sender_man, uint32_t dest_man, uint8_t class_type, const uint8_t *payload, int len)
 {
-	sender_t *sender;
-	mobitex_t *mobitex = NULL;
-	uint8_t mpak[MOBITEX_MAX_BLOCKS * MOBITEX_DATA_BYTES];
+	mobitex_t *mobitex = mobitex_tx_instance(1);
+	uint8_t mpak[MOBITEX_MPAK_MAX_BYTES];
 	int n;
 
-	for (sender = sender_head; sender; sender = sender->next) {
-		mobitex = (mobitex_t *)sender;
-		if (mobitex->tx && !mobitex_is_mobile_mode(mobitex))
-			break;
-	}
-	if (!sender || !dest_man)
+	if (!mobitex || !dest_man)
 		return;
-	if (8 + len > (int)sizeof(mpak) - 6) {
+	if (MPAK_HEADER_BYTES + len > (int)sizeof(mpak)) {
 		LOGP(DDSP, LOGL_ERROR, "MPAK of %d bytes for MAN=%06X is too long for one MRM, dropped.\n", len, dest_man);
 		return;
 	}
-	n = mobitex_mpak_build(mpak, sizeof(mpak) - 6, sender_man, dest_man, 0, class_type, payload, len);
+	n = mobitex_mpak_build(mpak, sizeof(mpak), sender_man, dest_man, 0, class_type, payload, len);
 	link_mpak_queue(mobitex, dest_man, mpak, n);
 }
 
-/* Return an MPAK to the mobile that sent it, as the network does with one it
- * could not deliver (MASC/MPAK: the traffic state, bits 7-5 of the flags octet,
- * says why): sender and addressee as the mobile sent it, sent to the sender. */
+/* Return an MPAK to the mobile that sent it, as the network does with one it could not deliver:
+ * sender and addressee as the mobile sent it, the traffic state saying why (MASC, MPAK traffic
+ * handling). */
 void mobitex_hpdata_return(uint32_t sender_man, uint32_t addressee_man, int ts, const uint8_t *payload, int len)
 {
-	mobitex_mpak_return(sender_man, addressee_man, (MPAK_CLASS_PSUBCOM << 6) | MPAK_PSUB_HPDATA, ts, payload, len);
+	mobitex_mpak_return(sender_man, addressee_man, mpak_class_type(MPAK_CLASS_PSUBCOM, MPAK_PSUB_HPDATA), ts,
+			    payload, len);
 }
 
 void mobitex_mpak_return(uint32_t sender_man, uint32_t addressee_man, uint8_t class_type, int ts,
 			 const uint8_t *payload, int len)
 {
-	sender_t *sender;
-	mobitex_t *mobitex = NULL;
-	uint8_t mpak[MOBITEX_MAX_BLOCKS * MOBITEX_DATA_BYTES];
+	mobitex_t *mobitex = mobitex_tx_instance(1);
+	uint8_t mpak[MOBITEX_MPAK_MAX_BYTES];
 	int n;
 
-	for (sender = sender_head; sender; sender = sender->next) {
-		mobitex = (mobitex_t *)sender;
-		if (mobitex->tx && !mobitex_is_mobile_mode(mobitex))
-			break;
-	}
-	if (!sender || !sender_man || 8 + len > (int)sizeof(mpak) - 6)
+	if (!mobitex || !sender_man || MPAK_HEADER_BYTES + len > (int)sizeof(mpak))
 		return;
-	n = mobitex_mpak_build(mpak, sizeof(mpak) - 6, sender_man, addressee_man, (ts & 7) << 5,
-			       class_type, payload, len);
+	n = mobitex_mpak_build(mpak, sizeof(mpak), sender_man, addressee_man,
+			       (uint8_t)((ts & MPAK_TRAFFIC_STATE_MASK) << MPAK_TRAFFIC_STATE_SHIFT), class_type, payload, len);
 	LOGP(DDSP, LOGL_NOTICE, "MPAK from MAN=%06X to MAN=%06X returned to its sender, traffic state %d.\n",
-	     sender_man, addressee_man, ts & 7);
+	     sender_man, addressee_man, ts & MPAK_TRAFFIC_STATE_MASK);
 	link_mpak_queue(mobitex, sender_man, mpak, n);
 }
 
-/* Send a text message (PSUBCOM TEXT: time 3 bytes, then the text) to a
- * mobile's MAN. Base mode: a downlink MRM, queued until the mobile ACKs.
- * Mobile mode: queued for an access request. A Palm VII hands only HPDATA
- * on to its applications; TEXT is for tests and other terminals. */
-void mobitex_msg_send(uint32_t dest_man, const char *text, int length)
+/* The longest text of a text MPAK that fits into one MRM */
+#define MOBITEX_TEXT_MAX_BYTES	(MOBITEX_MPAK_MAX_BYTES - MPAK_HEADER_BYTES - MPAK_TIME_BYTES)
+
+/* Base mode: queue a text MPAK as a downlink MRM, until the mobile acknowledges it. The mailbox
+ * flag is set, which MASC allows by default. */
+static void mobitex_text_queue(mobitex_t *mobitex, uint32_t dest_man, const char *text, int length)
 {
-	sender_t *sender;
-	mobitex_t *mobitex = NULL;
-	mobitex_msg_t *msg, **tailp;
-	uint8_t payload[MOBITEX_MAX_BLOCKS * MOBITEX_DATA_BYTES];
-	uint8_t mpak[MOBITEX_MAX_BLOCKS * MOBITEX_DATA_BYTES];
+	uint8_t payload[MOBITEX_FRAME_DATA_BYTES];
+	uint8_t mpak[MOBITEX_MPAK_MAX_BYTES];
 	int len;
 
-	for (sender = sender_head; sender; sender = sender->next) {
-		mobitex = (mobitex_t *)sender;
-		if (mobitex->tx)
-			break;
-	}
-	if (!sender) {
-		LOGP(DDSP, LOGL_ERROR, "No TX-enabled Mobitex instance!\n");
-		return;
-	}
-	if (!dest_man) {
-		LOGP(DDSP, LOGL_ERROR, "No MAN to send to (MAN 0 is no broadcast for the Palm).\n");
-		return;
-	}
-	if (length > (int)sizeof(payload) - 3 - 8 - 6)
-		length = (int)sizeof(payload) - 3 - 8 - 6;
+	memset(payload, 0, MPAK_TIME_BYTES);
+	memcpy(payload + MPAK_TIME_BYTES, text, length);
+	len = mobitex_mpak_build(mpak, sizeof(mpak), mobitex->tx_base_man, dest_man, MPAK_FLAG_MAILBOX,
+				 mpak_class_type(MPAK_CLASS_PSUBCOM, MPAK_PSUB_TEXT), payload,
+				 MPAK_TIME_BYTES + length);
+	link_mpak_queue(mobitex, dest_man, mpak, len);
+}
 
-	if (!mobitex_is_mobile_mode(mobitex)) {
-		memset(payload, 0, 3); /* time */
-		memcpy(payload + 3, text, length);
-		/* MAILBOX_F: "may also be raised by default" (MASC/MPAK, Flags) */
-		len = mobitex_mpak_build(mpak, sizeof(mpak) - 6, mobitex->tx_base_man, dest_man, 0x01,
-					 (MPAK_CLASS_PSUBCOM << 6) | MPAK_PSUB_TEXT, payload, 3 + length);
-		link_mpak_queue(mobitex, dest_man, mpak, len);
-		return;
-	}
+/* Mobile mode: queue a text message for an access request; mobitex_tx_idle_tick() sends it. */
+static void mobitex_text_queue_mobile(mobitex_t *mobitex, uint32_t dest_man, const char *text, int length)
+{
+	mobitex_msg_t *msg, **tailp;
 
 	msg = calloc(1, sizeof(*msg));
 	if (!msg) {
@@ -2337,13 +2025,34 @@ void mobitex_msg_send(uint32_t dest_man, const char *text, int length)
 	msg->mpak_type = MPAK_PSUB_TEXT;
 	msg->dest_man = dest_man;
 	msg->sender_man = mobitex->tx_base_man;
-	memset(msg->data, 0, 3);
-	memcpy(msg->data + 3, text, length);
-	msg->data_length = 3 + length;
+	memset(msg->data, 0, MPAK_TIME_BYTES);
+	memcpy(msg->data + MPAK_TIME_BYTES, text, length);
+	msg->data_length = MPAK_TIME_BYTES + length;
 	for (tailp = &mobitex->msg_list; *tailp; tailp = &(*tailp)->next)
 		;
 	*tailp = msg;
-	/* sent by mobitex_tx_idle_tick(): access request, then the MRM on the grant */
+}
+
+/* Send a text message (PSUBCOM TEXT: a time stamp, then the text) to a mobile's MAN; longer texts
+ * are cut to one MRM. Some terminals hand only HPDATA on to their applications. */
+void mobitex_msg_send(uint32_t dest_man, const char *text, int length)
+{
+	mobitex_t *mobitex = mobitex_tx_instance(0);
+
+	if (!mobitex) {
+		LOGP(DDSP, LOGL_ERROR, "No TX-enabled Mobitex instance!\n");
+		return;
+	}
+	if (!dest_man) {
+		LOGP(DDSP, LOGL_ERROR, "No MAN to send to (MAN 0 is no broadcast for the Palm).\n");
+		return;
+	}
+	if (length > MOBITEX_TEXT_MAX_BYTES)
+		length = MOBITEX_TEXT_MAX_BYTES;
+	if (mobitex_is_mobile_mode(mobitex))
+		mobitex_text_queue_mobile(mobitex, dest_man, text, length);
+	else
+		mobitex_text_queue(mobitex, dest_man, text, length);
 }
 
 void mobitex_msg_receive(const char *channel, const char *base_id,

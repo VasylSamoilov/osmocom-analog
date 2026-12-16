@@ -59,7 +59,7 @@ Failure reasons: no slot in 2 s; signal too low; aborted; **transmitter battery 
 | timer | duration (ticks) | ≈ time | source params |
 |---|---|---|---|
 | transaction | SVP6 byte 9 × 25 | **TRANSACTION_TIME × 250 ms** | SVP6 byte 9 (default 40 → 10 s) |
-| sync | battery mode: TTN × 75 + 500; normal mode: TTN × 300 + 500 | 3 × cycle + 5 s | TTN = SVP6 byte 8 / SVP1 byte 10 (default 39) |
+| sync | battery mode: TTN × 75 + 500; normal mode: TTN × 300 + 500 | battery mode TTN × 0.75 s + 5 s (3 × cycle + 5 s, with the cycle = TTN × 250 ms); normal mode TTN × 3 s + 5 s | TTN = SVP6 byte 8 / SVP1 byte 10 (default 39) |
 | leave-current | TTN × 100 − 1 − SCAN_TIME × 10 (× 20 if own MAN is odd) | | |
 | scan | SCAN_TIME × 10 − 10 | **SCAN_TIME × 100 ms − 100 ms** | SVP1 byte 13 (default 12 → 1.1 s) |
 | transmit | n × 100 | **n s** (transmit errors use 2 s) | |
@@ -215,7 +215,8 @@ Frame lengths at 8 kbit/s with osmocom's 16-bit preamble: header-only 56 bits = 
 
 ### 11.6 SVP6 traffic list and the downlink to a sleeping Palm
 - **Layout** (as the Palm reads it, 07 §8.4):
-  - byte 0xC = number of list blocks n;
+  - byte 0xC = number of list blocks n (a RIM 950 reads it as the number of MANs instead; the
+    base sends that with `--svp6-count mans`, blackberry.md);
   - blocks 1..n hold 6 MANs × 3 bytes, big-endian, no count, no end marker;
   - byte 5 = 1 + n; byte 4 must stay **0x18** (the priority/mask filter, 07 §1; same trap as SVP3/SVP5, 07 §8.5);
   - bytes 0xE–0x11 = ADDRESSED (bit n for MAN mod 31 = n), byte 0xE bit 7 = **G7**.
