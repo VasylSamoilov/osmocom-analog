@@ -2963,9 +2963,6 @@ static void station_signal(void)
 				continue;
 			if (!st->radio_opts.sca_dev_given[k] && sca_beside_rds(c))
 				LOGP(DRADIO, LOGL_NOTICE, "SCA %.0f Hz: +-%.0f Hz beside RDS (the default; dev= sets it)\n", c->freq, c->deviation);
-			else if (sca_rds_too_close(c))
-				LOGP(DRADIO, LOGL_NOTICE, "SCA %.0f Hz: +-%.0f Hz beside RDS takes RDS's upper half into its channel: about 17 dB SINAD at full deviation (+-%.0f Hz: 47 dB)\n",
-				     c->freq, c->deviation, SCA_DEV_RDS);
 		}
 		for (int k = 0; k < st->radio_opts.sca_n; k++)
 			if (st->radio_opts.sca[k].mode == SCA_ON && sca_extent(&st->radio_opts.sca[k]) > audio_bw)

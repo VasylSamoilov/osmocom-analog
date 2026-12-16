@@ -1814,9 +1814,6 @@ int radio_sca_apply(radio_t *radio, int idx, const sca_cfg_t *c, char *err, size
 		return rc;
 	}
 	*old = *c;
-	if ((radio->rds || radio->rds2) && sca_rds_too_close(c))
-		LOGP(DRADIO, LOGL_NOTICE, "SCA %.0f Hz: +-%.0f Hz beside RDS takes RDS's upper half into its channel: about 17 dB SINAD at full deviation (+-%.0f Hz: 47 dB)\n",
-		     c->freq, c->deviation, SCA_DEV_RDS);
 	LOGP(DRADIO, LOGL_NOTICE, "SCA %d: %.0f Hz %s, +-%.0f Hz, %.1f %%, audio %.0f Hz, emphasis %.0f us, tone %.0f Hz\n",
 	     idx, c->freq, c->mode == SCA_ON ? "on" : "off", c->deviation, c->injection, c->audio_bw, c->emph_us,
 	     c->tone);
