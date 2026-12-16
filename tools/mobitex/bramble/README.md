@@ -25,6 +25,11 @@ Settings (environment): `BRAMBLE_LISTEN` (host:port, default 127.0.0.1:4062), `B
 in the envelope, default `G101101`), `BRAMBLE_STORED` (1: mail in stored blocks as the handheld
 sends it; 0: uncoded).
 
+Before its first mail to a handheld (or when a handheld first sends something) Bramble sends it
+a service book: its e-mail service record with the gateway route (`spool/state/<MAN>.json`
+remembers it). The base says hello to Bramble when it starts, so mail can go to a handheld that
+has not sent anything.
+
 Mail to a handheld: a file `spool/inbox/<MAN in hex>/<name>.txt` with header lines (`From:`,
 `To:`, `Subject:`), an empty line and the body. It goes out once the base has passed anything to
 Bramble; when the handheld acknowledges the datagram the file moves to `spool/delivered/<MAN>/`.
@@ -43,13 +48,12 @@ Mail from a handheld lands in `spool/outbox/<MAN>/<time>-<transaction id>.eml`.
   an 8-block MRM.
 - Returns: a mail to a MAN that does not answer came back from the base (traffic state 3) and
   Bramble sent it again a minute later.
-- Not yet against a real handheld or RIM's simulator, so the mail Bramble sends is unchecked
-  (see "Open" in `docs/mobitex/blackberry.md`).
+- RIM's BlackBerry SDK 2.5 simulator (957, under wine; it exchanges whole MPAKs through a shared
+  directory, bridged to Bramble's socket): after a service book over the air, mail from Bramble
+  showed in its Messages list, and mail and replies written on it reached Bramble.
+- Not yet against a real handheld.
 
 ## Not done
 
-- The service records a handheld needs before it sends ("Handheld is not registered").
 - Encryption (Enterprise Edition), delivery confirmations, gateway error answers.
-- A test with RIM's BlackBerry SDK 2.5 simulator: it runs under wine and exchanges whole MPAKs
-  through a shared directory (not over the air), so a small directory bridge to the base's
-  terminal gateway would let it talk to Bramble. It needs a service book for mail.
+- A real network's registration of a handheld.

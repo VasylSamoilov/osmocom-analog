@@ -95,13 +95,40 @@ A command byte (2: a mail), the version (0x10), fields until a 0 tag, then body 
 A body part: its fields (tag 1, 2 bytes: kind and encoding, `02 01` = text), a 0, then the data
 as a string: `Sell the farm.\n`.
 
+### Service book
+
+Without a service record for e-mail the handheld's mail program refuses to send ("No known
+service can manage this reply") and offers no e-mail at all. The gateway gives it one over the
+air: an MDP datagram (acknowledgement asked) whose envelope has no fields and the content type
+`SERVICE_BOOK`, command 3, plain container, holding the record: version 0x10, then tag, length
+(varint) and value, until a 0 tag.
+
+| tag | field | Bramble |
+|---|---|---|
+| 1 | name | `Bramble` |
+| 2 | account address | `<MAN>@bramble.local` |
+| 4 | network address, 4 bytes | the gateway MAN |
+| 5 | port, 4 bytes | 2 |
+| 6 | UID | `G101101` (the envelope's service id) |
+| 8 | content id | `CMIME` |
+| 0x0A, 0x0B | compression and encryption mode, 4 bytes: 1 never, missing = 2 | 1, 1 |
+| 0x28 | host routing: `20 08 02 00`, `"Mobitex"`, `05 00 05 01`, the gateway MAN (4), `00` | the gateway MAN |
+| 0x32 | description | `Bramble gateway` |
+
+On a handheld without a host routing table the gateway MAN comes from tag 0x28 only. A record
+with a UID the handheld already has is ignored, so the first one must be right. Bramble sends it
+before its first mail to a handheld and when a handheld first sends to it.
+
+Tested with RIM's BlackBerry SDK 2.5 simulator (handheld software 2.5.0.65 for the 957), which
+exchanges whole MPAKs through a shared directory: with this record a mail from Bramble showed up
+in the Messages list and opened, and mail and replies written on the simulator reached Bramble.
+
 ## Open
 
-- The downlink as Bramble builds it is not checked against a handheld: the service id under tag
-  0x10, the mail command byte 2 (the handheld sends 2; it also accepts 1), and the trailing 0 on
-  the From address (copied from the handheld's own-MAN form).
+- A compressed mail from Bramble to the simulator crashed its decoder before Bramble padded the
+  compressed stream to 8 bytes; to be tested again with the padding.
 
-- What a handheld needs before it sends at all (its service records, "Handheld is not
-  registered"), and what the gateway sends back besides mail (delivery confirmations, errors).
+- A real network's registration of a handheld ("Handheld is not registered"), and what the
+  gateway sends back besides mail (delivery confirmations, errors).
 - Encryption (Enterprise Edition: the container's key and cipher).
-- No real handheld or simulator has run against the base yet.
+- No real handheld has run against the base yet.

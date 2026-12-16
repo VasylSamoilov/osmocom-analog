@@ -235,6 +235,35 @@ def container_build(data, compressed_form=True):
     return b'\0\0\0\x10' + rimlz.compress(data, pad8=True)
 
 
+# ---- service book ----
+# A service record tells the handheld which service (UID) handles a content type and through
+# which gateway; without one its mail program has no e-mail service at all. It travels as
+# an ordinary data datagram with the content type "SERVICE_BOOK" (envelope without fields,
+# plain container): version 0x10, then tag | length (varint) | value until tag 0.
+# Tags: 1 name, 2 account address, 4 network address (MAN, 4 bytes), 5 port (4 bytes),
+# 6 UID, 8 content id, 0x0A compression and 0x0B encryption mode (4 bytes; 1 = never, missing
+# = 2), 0x28 host routing (the gateway MAN, needed on a handheld without a routing table),
+# 0x32 description. A handheld ignores a second record with a UID it already has.
+
+def service_book_build(uid, gateway_man, name='Bramble', address='', cid='CMIME',
+                       description='Bramble gateway', compression=1, encryption=1):
+    m4 = struct.pack('>I', gateway_man)
+    route = b'\x20\x08\x02\x00' + vstr(b'Mobitex') + b'\x05\x00\x05\x01' + m4 + b'\x00'
+    out = b'\x10' + b'\x01' + vstr(name.encode())
+    if address:
+        out += b'\x02' + vstr(address.encode())
+    out += b'\x04' + vstr(m4) + b'\x05' + vstr(struct.pack('>I', GME_PORT))
+    out += b'\x06' + vstr(uid.encode()) + b'\x08' + vstr(cid.encode()) + b'\x28' + vstr(route)
+    out += b'\x0a' + vstr(struct.pack('>I', compression)) + b'\x0b' + vstr(struct.pack('>I', encryption))
+    if description:
+        out += b'\x32' + vstr(description.encode())
+    return out + b'\x00'
+
+
+def service_book_gme(txid, record):
+    return gme_build(txid, container_build(record, False), (), ctype=b'SERVICE_BOOK')
+
+
 # ---- CMIME mail ----
 
 FIELD_NAMES = {1: 'From', 4: 'To', 5: 'Cc', 6: 'Bcc', 7: 'Date', 8: 'Subject'}   # 2, 3: other sender fields
@@ -320,6 +349,10 @@ def _selftest():
     # the encoder gives back the same layers
     assert gme_parse(gme_build(g['txid'], g['content'], g['fields'])) == g
     assert container_parse(container_build(content))[0] == content
+    # the service book record the SDK 2.5 simulator accepted (gateway 100031, UID G101101)
+    sb = service_book_build('G101101', 0x0186BF, address='sim@bramble.local')
+    assert sb == bytes.fromhex('1001074272616d626c6502117369 6d4062 72616d626c652e6c6f63616c040400 0186bf05040000000206074731303131303108054d4d494d45'.replace(' ', '').replace('054d4d494d45', '05434d494d45')) + \
+        bytes.fromhex('281520080200074d6f6269746578050005010001 86bf000a0400000001 0b04000000013 20f4272616d626c6520676174657761790 0'.replace(' ', '')), sb.hex()
     mb = mail_build('16589672', 'kingpin@atstake.com', 'Foo', 'Sell the farm.\n', when=0x3C1116E4,
                     extra=[(0x0B, b'\x01'), (0xF1, bytes.fromhex('4B831794'))])
     assert sorted(mail_parse(mb)['fields']) == sorted(m['fields']), (mail_parse(mb), m)

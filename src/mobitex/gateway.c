@@ -62,6 +62,7 @@
  *   returned: 0xD0 | 0x08 (POSACK) | traffic state (bits 2-0), then as the downlink datagram
  *   refused:  0x51 | sender MAN (3) | addressee MAN (3, the terminal gateway MAN) | traffic
  *             state (1) | class/type (1) | payload: returned to the mobile that sent it
+ *   hello:    0x5F (1 byte), sent once at start-up
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -601,6 +602,13 @@ int mobitex_gw_term_init(const char *server, uint32_t man)
 	term.man = man & 0xFFFFFF;
 	term.open = 1;
 	LOGP(DDSP, LOGL_NOTICE, "Terminal gateway: MAN %06X <-> server %s.\n", term.man, server);
+	/* hello: the server learns where we are and can send to mobiles before any has
+	 * sent to it */
+	{
+		static const uint8_t hello = 0x5F;
+
+		term_to_server(&hello, 1);
+	}
 	return 0;
 }
 

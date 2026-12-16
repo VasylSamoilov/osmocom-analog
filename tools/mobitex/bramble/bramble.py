@@ -16,14 +16,20 @@ Settings (environment):
   BRAMBLE_MAN      the gateway MAN (default 0x0186BF)
   BRAMBLE_SERVICE  service id named in the envelope (tag 0x10; default G101101, the one the
                    handheld named in the 2002 capture)
-  BRAMBLE_STORED   1: send the mail in stored blocks (as the handheld does), 0: uncoded (default 1)
+  BRAMBLE_STORED   1: send the mail compressed as a handheld does (padded to 8 bytes), 0: uncoded
+                   (default 1)
+  BRAMBLE_DOMAIN   the handheld's address in its service book: <MAN in decimal>@<domain>
+                   (default bramble.local)
 
-Not done yet: real compression from the handheld (longer mails; logged and dropped),
-the service records a new handheld needs ("Handheld is not registered"), encryption.
+A handheld gets a service book (its e-mail service record, gateway route included) before the
+first mail Bramble sends it or the first datagram it sends; Bramble keeps in
+spool/state/<MAN>.json that it has one. Not done: the handheld's registration with a real
+network's registrar, encryption (Enterprise Edition).
 """
 
 import datetime
 import email.parser
+import json
 import os
 import select
 import socket
@@ -39,6 +45,7 @@ SPOOL = os.environ.get('BRAMBLE_SPOOL', os.path.join(os.path.dirname(os.path.abs
 MAN = int(os.environ.get('BRAMBLE_MAN', '0x0186BF'), 0)
 SERVICE = os.environ.get('BRAMBLE_SERVICE', 'G101101').encode()
 STORED = os.environ.get('BRAMBLE_STORED', '1') != '0'
+DOMAIN = os.environ.get('BRAMBLE_DOMAIN', 'bramble.local')
 CT_DATA = 0x02          # MPAK class 0 (PSUBCOM), type 2 (DATA)
 
 
@@ -54,6 +61,17 @@ class Handheld:
         self.sending = {}       # datagram id -> inbox file
         self.retry = {}         # inbox file -> time it may be sent again
         self.txid = int(time.time()) & 0x7FFFFFFF
+        self.state_file = os.path.join(SPOOL, 'state', '%06X.json' % man)
+        try:
+            with open(self.state_file) as f:
+                self.state = json.load(f)
+        except (OSError, ValueError):
+            self.state = {}
+
+    def save(self):
+        os.makedirs(os.path.dirname(self.state_file), exist_ok=True)
+        with open(self.state_file, 'w') as f:
+            json.dump(self.state, f)
 
 
 class Bramble:
@@ -62,7 +80,7 @@ class Bramble:
         self.sock.bind(LISTEN)
         self.base = None
         self.hh = {}
-        for d in ('inbox', 'outbox', 'delivered'):
+        for d in ('inbox', 'outbox', 'delivered', 'state'):
             os.makedirs(os.path.join(SPOOL, d), exist_ok=True)
 
     def handheld(self, man):
@@ -86,6 +104,7 @@ class Bramble:
             log('MAN %06X: MPAK class/type 0x%02X, not DATA, ignored' % (man, ct))
             return
         h = self.handheld(man)
+        self.ensure_service_book(h)
         try:
             p = rp.mdp_parse(pl[3:])
         except ValueError as e:
@@ -156,6 +175,28 @@ class Bramble:
         os.makedirs(d, exist_ok=True)
         os.replace(fn, os.path.join(d, os.path.basename(fn)))
 
+    def send_datagram(self, h, g, what, path=None):
+        """An envelope as one datagram (acknowledgement asked) in MDP parts."""
+        did = h.next_id
+        h.next_id = h.next_id % 127 + 1
+        parts = rp.mdp_build(did, g, ack=True)
+        if path:
+            h.sending[did] = path
+        log('MAN %06X: %s as datagram %d (%d bytes, %d parts)' % (h.man, what, did, len(g), len(parts)))
+        for part in parts:
+            self.send_mpak(h.man, part)
+
+    def ensure_service_book(self, h):
+        """The handheld's mail program has no e-mail service without a service record; a
+        handheld keeps the first record of a UID and ignores later ones."""
+        if h.state.get('service_book') == SERVICE.decode():
+            return
+        rec = rp.service_book_build(SERVICE.decode(), MAN, address='%d@%s' % (h.man, DOMAIN))
+        h.txid = (h.txid + 1) & 0x7FFFFFFF
+        self.send_datagram(h, rp.service_book_gme(h.txid, rec), 'service book %s' % SERVICE.decode())
+        h.state['service_book'] = SERVICE.decode()
+        h.save()
+
     def scan_inbox(self):
         root = os.path.join(SPOOL, 'inbox')
         for md in sorted(os.listdir(root)):
@@ -178,15 +219,10 @@ class Bramble:
             body = str(body)
         content = rp.mail_build(msg.get('From', 'bramble@localhost'), msg.get('To', str(h.man)),
                                 msg.get('Subject', ''), body.replace('\r\n', '\n'))
+        self.ensure_service_book(h)
         h.txid = (h.txid + 1) & 0x7FFFFFFF
         g = rp.gme_build(h.txid, rp.container_build(content, STORED), [(0x10, SERVICE)])
-        did = h.next_id
-        h.next_id = h.next_id % 127 + 1
-        parts = rp.mdp_build(did, g, ack=True)
-        h.sending[did] = path
-        log('MAN %06X: %s as datagram %d (%d bytes, %d parts)' % (h.man, os.path.basename(path), did, len(g), len(parts)))
-        for part in parts:
-            self.send_mpak(h.man, part)
+        self.send_datagram(h, g, os.path.basename(path), path)
 
     def run(self):
         log('Bramble: gateway MAN %06X, listening on %s:%d, spool %s' % (MAN, LISTEN[0], LISTEN[1], SPOOL))
@@ -196,11 +232,13 @@ class Bramble:
             if r:
                 data, peer = self.sock.recvfrom(4096)
                 self.base = peer
-                if len(data) < 8:
+                if len(data) < 8 and data[:1] != b'\x5F':
                     continue
                 kind = data[0]
                 man = int.from_bytes(data[1:4], 'big')
-                if kind == 0x50:
+                if kind == 0x5F:
+                    log('the base is up (%s:%d)' % peer)
+                elif kind == 0x50:
                     self.uplink(man, data[7], data[8:])
                 elif kind & 0xF0 == 0xD0:
                     self.returned(kind, man, data[7], data[8:])
