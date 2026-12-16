@@ -273,10 +273,15 @@ def registration_text(data):
 # Tags: 1 name, 2 account address, 4 network address (MAN, 4 bytes), 5 port (4 bytes),
 # 6 UID, 8 content id, 0x0A compression and 0x0B encryption mode (4 bytes; 1 = never, missing
 # = 2), 0x28 host routing (the gateway MAN, needed on a handheld without a routing table),
-# 0x32 description. A handheld ignores a second record with a UID it already has.
+# 0x32 description, 9 application data (for mail: the address types it serves, below). A handheld
+# ignores a second record with a UID it already has.
+
+ADDR_ALL = 0x1C1E   # address types a service serves (bit n = type n): e-mail 2, phone 4, fax 8,
+                    # one-way pager 0x10, PIN 0x400, IVR 0x800, I@P 0x1000
+
 
 def service_book_build(uid, gateway_man, name='Bramble', address='', cid='CMIME',
-                       description='Bramble gateway', compression=1, encryption=1):
+                       description='Bramble gateway', compression=1, encryption=1, address_types=None):
     m4 = struct.pack('>I', gateway_man)
     route = b'\x20\x08\x02\x00' + vstr(b'Mobitex') + b'\x05\x00\x05\x01' + m4 + b'\x00'
     out = b'\x10' + b'\x01' + vstr(name.encode())
@@ -284,6 +289,10 @@ def service_book_build(uid, gateway_man, name='Bramble', address='', cid='CMIME'
         out += b'\x02' + vstr(address.encode())
     out += b'\x04' + vstr(m4) + b'\x05' + vstr(struct.pack('>I', GME_PORT))
     out += b'\x06' + vstr(uid.encode()) + b'\x08' + vstr(cid.encode()) + b'\x28' + vstr(route)
+    if address_types is not None:
+        # application data: version 0x10, entries tag | varint length | value, 0; 0x30 = a
+        # 30-int: the address types (without it e-mail only)
+        out += b'\x09' + vstr(b'\x10\x30\x04' + struct.pack('>I', address_types) + b'\x00')
     out += b'\x0a' + vstr(struct.pack('>I', compression)) + b'\x0b' + vstr(struct.pack('>I', encryption))
     if description:
         out += b'\x32' + vstr(description.encode())
@@ -550,9 +559,10 @@ def mail_text(m):
 # Answer: 10 | query id (4) | 02 (results; 0x80/0x81 error) | tags | 00, tags:
 #   01 varint length + record: pairs of a field type byte and a STR; 03 INT results in this
 #   answer; 04 INT results available; 0x81 STR error text; 0x82 INT error code.
-# Field types: 1 e-mail, 2 phone, 3 fax, 9 pager, 10 PIN, 32 name, 33 company.
+# Field types: 1 e-mail, 2 phone (not shown), 3 fax, 6 work, 7 home, 8 mobile phone, 9 pager,
+# 10 PIN, 32 name, 33 company.
 
-ALP_FIELDS = {'email': 1, 'phone': 2, 'fax': 3, 'pager': 9, 'pin': 10, 'name': 32, 'company': 33}
+ALP_FIELDS = {'email': 1, 'phone': 6, 'fax': 3, 'pager': 9, 'pin': 10, 'name': 32, 'company': 33}   # 6 = work phone (2 is not shown)
 
 
 def alp_int(v):

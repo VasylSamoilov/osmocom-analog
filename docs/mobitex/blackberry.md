@@ -112,8 +112,10 @@ Header fields (tag, varint length, value):
 
 An address is `address[\0name]`. Prefixes: `PHN:` phone, `FAX:` fax (`FAX:number\0name`),
 `TAP:` one-way pager, `IVR:` voice call, `IAP:` another pager, `PIN:` a handheld; 6 to 8 digits are
-a handheld's PIN (its MAN). Mail to a PIN goes from handheld to handheld directly (DATA to that
-MAN, which the base switches); everything else goes to the gateway.
+a handheld's PIN (its MAN). The handheld offers these only when its mail service record says it
+serves them (below). A message to a PIN goes to the gateway too, encrypted with the handhelds' own
+PIN key, with the PIN in the envelope's tag 0x20; the gateway passes it on unchanged to the MAN =
+PIN, the tag 0x20 replaced by 0x10 and the sender's PIN.
 
 A body part: fields (tag 1: kind and encoding, `02 01` = text; 0xF0 total length; 0xF1 part id;
 0xF2 file name) until 0, then the data as a string. Kinds: 1 multipart (the data holds parts), 2
@@ -140,8 +142,8 @@ and the shortest big-endian value.
 - Request: `10 | query id (4) | 01 | 02 STR(query) | 08 STR(sort order) | [05 INT(offset)] |
   [06 INT(number wanted)] | [07 STR(fields wanted)] | 00`
 - Answer: `10 | query id (4) | 02 | {01 varint length + record} | 03 INT(results here) |
-  04 INT(results available) | 00`; a record is pairs of a field type byte and a STR (1 e-mail, 2
-  phone, 3 fax, 9 pager, 10 PIN, 32 name, 33 company). An error: command 0x80, `81 STR(text)`,
+  04 INT(results available) | 00`; a record is pairs of a field type byte and a STR (1 e-mail, 3
+  fax, 6 work, 7 home, 8 mobile phone, 9 pager, 10 PIN, 32 name, 33 company; 2 is not shown). An error: command 0x80, `81 STR(text)`,
   `82 INT(code)`.
 
 Bramble sends the ALP record (UID `A101101`) with the mail record and searches
@@ -153,5 +155,4 @@ Bramble sends the ALP record (UID `A101101`) with the mail record and searches
 - A real network's registration of a handheld ("Handheld is not registered"), and what the
   gateway sends back besides mail (delivery confirmations, errors).
 - Encryption (Enterprise Edition: the container's key and cipher).
-- No real handheld has run against the base yet. The address lookup is tested against a stand-in
-  only. The 2.5 browser (content type `IPPP`, compacted HTTP) and calendar (`CICAL`) are not done.
+- No real handheld has run against the base yet. The 2.5 browser (content type `IPPP`, compacted HTTP) and calendar (`CICAL`) are not done.

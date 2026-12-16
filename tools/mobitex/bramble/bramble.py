@@ -25,6 +25,8 @@ Settings (environment):
                    answers from it with the gateway MAN as the handheld's default gateway
   BRAMBLE_SERVICE  service id named in the envelope (tag 0x10; default G101101, the one the
                    handheld named in the 2002 capture)
+  BRAMBLE_ADDRESS_TYPES  address types the mail service serves (bit n = type n; default 0x1C1E:
+                   e-mail, phone, fax, one-way pager, PIN, IVR, I@P)
   BRAMBLE_ALP_SERVICE  service id of the address lookup (default A101101); the directory is
                    spool/addressbook.txt, one line a person: name;email;phone;fax;pager;pin;company
   BRAMBLE_STORED   1: send the mail compressed as a handheld does (padded to 8 bytes), 0: uncoded
@@ -60,6 +62,7 @@ REG_MAN = int(os.environ.get('BRAMBLE_REG_MAN', '0x018C0A'), 0)
 REG_PORT = 3
 SERVICE = os.environ.get('BRAMBLE_SERVICE', 'G101101').encode()
 ALP_SERVICE = os.environ.get('BRAMBLE_ALP_SERVICE', 'A101101').encode()
+ADDRESS_TYPES = int(os.environ.get('BRAMBLE_ADDRESS_TYPES', '0x1C1E'), 0)
 STORED = os.environ.get('BRAMBLE_STORED', '1') != '0'
 DOMAIN = os.environ.get('BRAMBLE_DOMAIN', 'bramble.local')
 FIRST = int(os.environ.get('BRAMBLE_FIRST', '2048'))    # bytes of a text sent at first; the rest by "More"
@@ -79,6 +82,7 @@ class Handheld:
         self.next_id = 1
         self.sending = {}       # datagram id -> inbox file
         self.retry = {}         # inbox file -> time it may be sent again
+        self.sb_sent = {}       # service book UID -> time sent, until acknowledged
         self.txid = int(time.time()) & 0x7FFFFFFF
         self.state_file = os.path.join(SPOOL, 'state', '%06X.json' % man)
         try:
@@ -145,7 +149,12 @@ class Bramble:
         if p['kind'] == 'ack':
             f = h.sending.pop(p['id'], None)
             log('MAN %06X: datagram %d acknowledged%s' % (man, p['id'], f and ' (%s)' % os.path.basename(f) or ''))
-            if f:
+            if f and f.startswith('sb:'):
+                uid = f[3:]
+                h.sb_sent.pop(uid, None)
+                h.state['service_books'] = sorted(set(h.state.get('service_books', [])) | {uid})
+                h.save()
+            elif f and not f.startswith('pin:'):
                 self.delivered(man, f)
             return
         if p['kind'] in ('part-ack', 'probe', 'control'):
@@ -175,6 +184,10 @@ class Bramble:
             return
         log('MAN %06X: envelope %s txid %08X type %s command %d' %
             (man, [(hex(t), v) for t, v in g['fields']], g['txid'], g['ctype'], g['command']))
+        pins = [v.decode() for t, v in g['fields'] if t == 0x20 and v.isdigit() and 6 <= len(v) <= 8]
+        if pins and g['command'] == 3:
+            self.relay_pin(h, g, pins[0])
+            return
         if g['ctype'] == b'RIM_REG':
             log('MAN %06X: registration confirmed (RIM_REG)' % man)
             return
@@ -273,7 +286,12 @@ class Bramble:
             return
         h = self.handheld(man)
         f = h.sending.pop(pl[3], None)
-        if f:
+        if f and f.startswith('sb:'):
+            h.sb_sent.pop(f[3:], None)      # sent again with the next mail or contact
+            log('MAN %06X: service book %s not delivered, sent again later' % (man, f[3:]))
+        elif f and f.startswith('pin:'):
+            log('MAN %06X: relayed PIN message not delivered' % man)
+        elif f:
             h.retry[f] = time.time() + 60
             log('MAN %06X: %s not delivered, again in 60 s' % (man, os.path.basename(f)))
 
@@ -298,21 +316,32 @@ class Bramble:
     def ensure_service_book(self, h):
         """The handheld's programs have no service without a service record (mail: CMIME,
         address lookup: ALP); a handheld keeps the first record of a UID and ignores later
-        ones, so each goes once."""
+        ones. A record counts as given when the handheld acknowledges it; one that came back
+        or is not acknowledged within two minutes is sent again."""
         have = set(h.state.get('service_books', []))
         if h.state.get('service_book'):
             have.add(h.state['service_book'])
-        for cid, uid, name, desc in (('CMIME', SERVICE.decode(), 'Bramble', 'Bramble gateway'),
-                                     ('ALP', ALP_SERVICE.decode(), 'Bramble lookup', 'Bramble address lookup')):
-            if uid in have:
+        for cid, uid, name, desc, types in (
+                ('CMIME', SERVICE.decode(), 'Bramble', 'Bramble gateway', ADDRESS_TYPES),
+                ('ALP', ALP_SERVICE.decode(), 'Bramble lookup', 'Bramble address lookup', None)):
+            if uid in have or time.time() - h.sb_sent.get(uid, 0) < 120:
                 continue
             rec = rp.service_book_build(uid, MAN, name=name, address='%d@%s' % (h.man, DOMAIN), cid=cid,
-                                        description=desc)
+                                        description=desc, address_types=types)
             h.txid = (h.txid + 1) & 0x7FFFFFFF
-            self.send_datagram(h, rp.service_book_gme(h.txid, rec), 'service book %s (%s)' % (uid, cid))
-            have.add(uid)
-        h.state['service_books'] = sorted(have)
-        h.save()
+            self.send_datagram(h, rp.service_book_gme(h.txid, rec), 'service book %s (%s)' % (uid, cid),
+                               'sb:' + uid)
+            h.sb_sent[uid] = time.time()
+
+    def relay_pin(self, h, g, pin):
+        """A message from one handheld to another by PIN comes to the gateway (encrypted with
+        the handhelds' PIN key): pass it on unchanged to the MAN = PIN, the destination field
+        (0x20) replaced by the sender's PIN (0x10)."""
+        to = self.handheld(int(pin))
+        fields = [(0x10, str(h.man).encode()) if t == 0x20 else (t, v) for t, v in g['fields']]
+        g2 = rp.gme_build(g['txid'], g['content'], fields, ctype=g['ctype'])
+        log('MAN %06X: PIN message to %s (MAN %06X), relayed' % (h.man, pin, to.man))
+        self.send_datagram(to, g2, 'PIN message from %d' % h.man, 'pin:%d' % h.man)
 
     def lookup(self, h, content):
         """An address lookup from the handheld: search spool/addressbook.txt (lines
