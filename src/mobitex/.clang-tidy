@@ -1,0 +1,22 @@
+# Checks for the Mobitex C code, from docs/mobitex/CODING.md; run by `make` in this directory.
+#   2. numbers have names           readability-magic-numbers
+#   4. functions do one job         readability-function-size (60 lines, nesting 3)
+#   5. names say what a thing is    readability-identifier-length (at least 2 characters)
+#   7. errors are handled           bugprone-* (unchecked results, overflows, misused memcpy ...)
+Checks: >
+  -*,
+  readability-magic-numbers,
+  readability-function-size,
+  readability-identifier-length,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-reserved-identifier
+CheckOptions:
+  readability-magic-numbers.IgnoredIntegerValues: '0;1;2'
+  readability-magic-numbers.IgnorePowersOf2IntegerValues: false
+  readability-function-size.LineThreshold: 60
+  readability-function-size.NestingThreshold: 3
+  readability-identifier-length.MinimumVariableNameLength: 2
+  readability-identifier-length.MinimumParameterNameLength: 2
+  readability-identifier-length.IgnoredVariableNames: '^[ijkn]$'
+  readability-identifier-length.IgnoredParameterNames: '^[ijkn]$'

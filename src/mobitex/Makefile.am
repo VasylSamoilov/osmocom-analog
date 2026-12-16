@@ -58,3 +58,37 @@ endif
 if HAVE_ALSA
 AM_CPPFLAGS += -DHAVE_ALSA
 endif
+
+# Code checks (docs/mobitex/CODING.md), part of every build of this directory: clang-tidy on
+# the base's C code (rules in .clang-tidy), ruff on the Python tools in tools/mobitex (rules in
+# its ruff.toml). Findings are reported as warnings; to make them fail the build:
+#   make CLANG_TIDY_FLAGS=--warnings-as-errors='*' RUFF_FLAGS=
+mobitex_headers = mobitex.h frame.h dsp.h gateway.h
+mobitex_tools = $(top_srcdir)/tools/mobitex
+CLANG_TIDY_FLAGS =
+RUFF_FLAGS = --exit-zero
+
+all-local: lint-c.stamp lint-python
+
+if HAVE_CLANG_TIDY
+# again only when the code or the rules change: clang-tidy takes a while
+lint-c.stamp: $(mobitex_SOURCES) $(mobitex_headers) .clang-tidy
+	$(CLANG_TIDY) --quiet $(CLANG_TIDY_FLAGS) --header-filter='.*/src/mobitex/[^/]*\.h' \
+		$(addprefix $(srcdir)/,$(mobitex_SOURCES)) -- \
+		$(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS)
+	touch $@
+else
+lint-c.stamp:
+	touch $@
+endif
+
+if HAVE_RUFF
+lint-python:
+	$(RUFF) check --no-cache --output-format=concise $(RUFF_FLAGS) \
+		--config $(mobitex_tools)/ruff.toml $(mobitex_tools)
+else
+lint-python:
+endif
+
+CLEANFILES = lint-c.stamp
+.PHONY: lint-python

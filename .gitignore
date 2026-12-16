@@ -20,6 +20,7 @@ compile
 .deps
 .libs
 .dirstamp
+lint-c.stamp
 
 # Executables
 src/anetz/anetz
