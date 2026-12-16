@@ -337,8 +337,13 @@ main ones:
   - `\set_sca <n> <name> <value>` and `\get_sca <n> [name]` change and read
     the settings. Rules are checked again; the total injection cannot rise above
     the start's. Sound cards and files are fixed at start.
-  - `\sca_status <n>` gives the RX readings: carrier offset, deviation,
-    injection. There is no squelch (neither 73.319 nor BS.450 defines one): the
+  - `\sca_status <n>` gives the RX readings over the last second:
+    `disc_mean`, `disc_rms`, `disc_peak` (the discriminator in Hz, before
+    de-emphasis and the audio low-pass, scaled by `dev`: right only when `dev`
+    matches the station; the mean includes the audio's own DC) and `chan_level`
+    (the level in the channel filter, % of 75 kHz: the subcarrier plus any noise
+    in the channel). These are plain readings, not calibrated measurements of
+    the station's deviation or injection. There is no squelch (neither 73.319 nor BS.450 defines one): the
     receiver always plays.
   - `\sca_reset_counters <n>` resets its counters.
 

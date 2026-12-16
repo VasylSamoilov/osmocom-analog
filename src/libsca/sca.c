@@ -587,10 +587,10 @@ static void rx_measure(sca_rx_t *r, double d, double mag)
 	if (++r->m_n >= r->m_len) {
 		double mean = r->m_sum / r->m_n, var = r->m_sum2 / r->m_n - mean * mean;
 
-		r->st.offset_hz = mean * r->cfg.deviation;
-		r->st.dev_rms = sqrt(var > 0.0 ? var : 0.0) * r->cfg.deviation;
-		r->st.dev_peak = r->m_peak * r->cfg.deviation;
-		r->st.injection = 100.0 * r->m_mag / r->m_n;
+		r->st.disc_mean_hz = mean * r->cfg.deviation;
+		r->st.disc_rms_hz = sqrt(var > 0.0 ? var : 0.0) * r->cfg.deviation;
+		r->st.disc_peak_hz = r->m_peak * r->cfg.deviation;
+		r->st.chan_level = 100.0 * r->m_mag / r->m_n;
 		r->m_sum = r->m_sum2 = r->m_peak = r->m_mag = 0.0;
 		r->m_n = 0;
 		r->st.seq++;

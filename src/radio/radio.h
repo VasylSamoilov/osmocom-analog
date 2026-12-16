@@ -523,7 +523,7 @@ int radio_rx_record_apply(radio_t *radio, const msgrec_cfg_t *c, char *err, size
 int radio_rx_squelch_apply(radio_t *radio, const fmsql_cfg_t *c, char *err, size_t len);
 int radio_rx_am_squelch_apply(radio_t *radio, const amsql_cfg_t *c, char *err, size_t len);
 void radio_rx_record_status_line(radio_t *radio, char *buf, size_t len);
-/* SCA subcarrier idx (0 ..): the live settings (injection, squelch, tone ...; frequency,
+/* SCA subcarrier idx (0 ..): the live settings (injection, mode; frequency,
  * deviation, bandwidth, emphasis set it up again; the sources / outputs only at the start),
  * refused against the rules (sca_budget_check) as at the start */
 int radio_sca_apply(radio_t *radio, int idx, const sca_cfg_t *c, char *err, size_t len);

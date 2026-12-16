@@ -151,9 +151,14 @@ void sca_tx_process(sca_tx_t *t, const sample_t *audio, int na, sample_t *mpx, i
 
 typedef struct sca_rx_status {
 	unsigned long	seq;
-	double		offset_hz;		/* the subcarrier's frequency error (mean of the discriminator) */
-	double		dev_rms, dev_peak;	/* the deviation (Hz), the last second */
-	double		injection;		/* measured (%), the last second */
+	/* plain readings over the last second, not calibrated measurements: the discriminator before
+	 * de-emphasis and the audio low-pass (Hz, scaled by the dev setting, so only right when it
+	 * matches the station; the mean includes the audio's own DC), and the level in the channel
+	 * filter (% of 75 kHz when the multiplex is in units of 75 kHz: the subcarrier plus any noise
+	 * and other energy in the channel) */
+	double		disc_mean_hz;
+	double		disc_rms_hz, disc_peak_hz;
+	double		chan_level;
 } sca_rx_status_t;
 
 typedef struct sca_rx {

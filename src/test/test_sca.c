@@ -360,9 +360,9 @@ int main(void)
 		round_trip(fs, &c, 1000.0, -6.0, &g, &s, &rst);
 		check(fabs(g) < 0.1, "67k 1 kHz -6 dBFS: back at the rated level -6 dB (%+.3f dB)", g);
 		check(s > 50.0, "  SINAD %.1f dB (> 50)", s);
-		check(fabs(rst.injection - 10.0) < 0.3, "  injection measured %.2f %% (10)", rst.injection);
-		check(fabs(rst.offset_hz) < 2.0, "  carrier offset %.2f Hz", rst.offset_hz);
-		check(fabs(rst.dev_rms - 6000.0 * 0.5 / sqrt(2.0)) < 30.0, "  deviation rms %.0f Hz (%.0f)", rst.dev_rms, 6000.0 * 0.5 / sqrt(2.0));
+		check(fabs(rst.chan_level - 10.0) < 0.3, "  level in the channel %.2f %% (injection 10, no noise)", rst.chan_level);
+		check(fabs(rst.disc_mean_hz) < 2.0, "  discriminator mean %.2f Hz", rst.disc_mean_hz);
+		check(fabs(rst.disc_rms_hz - 6000.0 * 0.5 / sqrt(2.0)) < 30.0, "  discriminator rms %.0f Hz (%.0f)", rst.disc_rms_hz, 6000.0 * 0.5 / sqrt(2.0));
 		/* full deviation: the scaler holds 0.98 */
 		round_trip(fs, &c, 1000.0, -0.5, &g, &s, NULL);
 		check(s > 45.0, "67k 1 kHz -0.5 dBFS SINAD %.1f dB (> 45)", s);
@@ -419,7 +419,7 @@ int main(void)
 		au = receive(&rx, mpx, n, &na);
 		sca_tx_get_status(&tx[0], &tst);
 		sca_rx_get_status(&rx, &rst);
-		check(tst.peak <= SCA_LIM_TARGET_TEST && rst.dev_peak < 6000.0 * 1.01, "scaler +6 dBFS: sent peak %.3f, received %.0f Hz (<= 6000)", tst.peak, rst.dev_peak);
+		check(tst.peak <= SCA_LIM_TARGET_TEST && rst.disc_peak_hz < 6000.0 * 1.01, "scaler +6 dBFS: sent peak %.3f, received %.0f Hz (<= 6000)", tst.peak, rst.disc_peak_hz);
 		{
 			int clipped = 0;
 

@@ -1694,8 +1694,8 @@ static void radio_sca_log(radio_t *radio, struct radio_sca *s, int level)
 
 	(void)radio;
 	sca_rx_get_status(&s->rx, &st);
-	LOGP(DRADIO, level, "SCA %.0f Hz RX: offset %+.1f Hz, deviation %.0f Hz rms / %.0f peak, injection %.1f %%\n",
-	     s->rx.cfg.freq, st.offset_hz, st.dev_rms, st.dev_peak, st.injection);
+	LOGP(DRADIO, level, "SCA %.0f Hz RX readings: discriminator mean %+.1f Hz, rms %.0f Hz, peak %.0f Hz; level in the channel %.1f %%\n",
+	     s->rx.cfg.freq, st.disc_mean_hz, st.disc_rms_hz, st.disc_peak_hz, st.chan_level);
 }
 
 /* the subcarriers from the multiplex (n samples, units of the rated deviation) */
@@ -1836,10 +1836,10 @@ void radio_sca_status_line(radio_t *radio, int idx, char *buf, size_t len)
 		sca_tx_get_status(&s->tx, &t);
 	if (s->rx_on)
 		sca_rx_get_status(&s->rx, &r);
-	snprintf(buf, len, "index=%d freq=%.0f mode=%s dev=%.0f inj=%.1f tx=%d rx=%d offset=%.1f dev_rms=%.0f dev_peak=%.0f inj_meas=%.2f "
+	snprintf(buf, len, "index=%d freq=%.0f mode=%s dev=%.0f inj=%.1f tx=%d rx=%d disc_mean=%.1f disc_rms=%.0f disc_peak=%.0f chan_level=%.2f "
 		 "tx_peak=%.3f tx_limited=%lu tx_gain_min=%.3f",
-		 idx, c->freq, c->mode == SCA_ON ? "on" : "off", c->deviation, c->injection, s->tx_on, s->rx_on, r.offset_hz,
-		 r.dev_rms, r.dev_peak, r.injection, t.peak, t.limited, t.gain_min);
+		 idx, c->freq, c->mode == SCA_ON ? "on" : "off", c->deviation, c->injection, s->tx_on, s->rx_on, r.disc_mean_hz,
+		 r.disc_rms_hz, r.disc_peak_hz, r.chan_level, t.peak, t.limited, t.gain_min);
 }
 
 void radio_sca_reset_counters(radio_t *radio, int idx)
