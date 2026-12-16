@@ -20,6 +20,8 @@ mobiles that ACK an MRM with the RE bit and an AKT, FAKE_DELAY_MS (50) after the
 Scripted loss: <log dir>/loss.fifo, rules below. Loss injection: DL_DROP, DL_BAD, UL_DROP, UL_BAD
 (probabilities), LOSS_SEED; BASE_ARGS: more options for osmocom's mobitex (e.g. '--mobile-queue 64').
 EMU_DEVICE: the emulated device, PalmVIIx (default) or PalmVII (Palm OS 3.2).
+Several runs side by side, each with its own: EMU_DISPLAY (the X display, default :79), GATEWAY (the
+gateway's address, default 127.0.0.1:4061) and GATEWAY_BIND (the base's end, default 127.0.0.1:4060).
 Logs in $BRIDGE_OUT_DIR/bridge-<time>/ (default: the current directory; base.log, emu.err, bridge.log).
 """
 import os, sys, time, threading, subprocess, queue, re
@@ -372,7 +374,7 @@ def main():
     # MAN 0x01ABCD: 0x0186A5 is the Palm.Net proxy's MAN (INetMgr.h), where INet sends to
     image = sys.argv[2] if len(sys.argv) > 2 else 'palm-viix-man01ABCD.img'
     subprocess.run([os.path.join(PALM, 'emu.sh'), 'xvfb'], check=True)
-    env = dict(os.environ, DISPLAY=':79', SDL_AUDIODRIVER='dummy',
+    env = dict(os.environ, DISPLAY=os.environ.get('EMU_DISPLAY', ':79'), SDL_AUDIODRIVER='dummy',
                PALM_MAN=os.environ.get('PALM_MAN', '0x01ABCD'), PALM_USER=os.environ.get('PALM_USER', 'palmuser'))
     emu = subprocess.Popen([os.path.join(PALM, 'cloudpilot-bin'), os.path.join(PALM, image),
                             '-d', os.environ.get('EMU_DEVICE', 'PalmVIIx')]
@@ -416,7 +418,8 @@ def main():
              '--sdr-file-centre', str(UL_HZ), '--sdr-file-pace', os.environ.get('BASE_PACE', 'real'),
              '--sdr-tx-file', tx, '-v', '6', '-v', 'date-ms']
             + os.environ.get('BASE_ARGS', '').split()
-            + (['--gateway', os.environ.get('GATEWAY', '127.0.0.1:4061'), '--gateway-bind', '127.0.0.1:4060']
+            + (['--gateway', os.environ.get('GATEWAY', '127.0.0.1:4061'),
+                '--gateway-bind', os.environ.get('GATEWAY_BIND', '127.0.0.1:4060')]
                if os.environ.get('GATEWAY', '127.0.0.1:4061') != 'off' else []),
             stdout=open(os.path.join(out, logname), 'w'), stderr=subprocess.STDOUT)
         threading.Thread(target=downlink_reader, args=(tx, fifo), daemon=True).start()
