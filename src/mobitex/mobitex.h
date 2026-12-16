@@ -583,6 +583,7 @@ typedef struct mobitex {
 
 /* ---- Public API (mobitex.c) ---- */
 extern int mobitex_revision_info;
+extern int mobitex_svp6_count_mans;
 int  mobitex_create(const char *kanal, double rx_frequency, double tx_frequency,
                     const char *device, int use_sdr, int samplerate,
                     double rx_gain, double tx_gain,

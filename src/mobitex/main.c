@@ -269,6 +269,10 @@ void print_help(const char *arg0)
 	printf("    --gateway-act-man <MAN>\n");
 	printf("        MAN whose HPDATA goes to the server as it is: where a Palm VII/VIIx without a MAN\n");
 	printf("        of its own sends its activation request (default 0x%06X, 0 = none).\n", MOBITEX_GW_ACT_MAN_DEFAULT);
+	printf("    --svp6-count blocks|mans\n");
+	printf("        SVP6 byte 12, the traffic list's length: in list blocks (default; a Palm VII\n");
+	printf("        reads blocks) or in MANs (a BlackBerry 950 reads MANs and with blocks checks\n");
+	printf("        only the first few listed mobiles; a Palm reading MANs only stays awake more).\n");
 	printf("    --revision-info <n>\n");
 	printf("        REVISION INFO in SVP1/SVP3 and FRI byte 17 (default 0). Nonzero turns on the\n");
 	printf("        extended battery saving protocol: mobiles answer with short ACKs (<SBF_ACK>)\n");
@@ -354,6 +358,7 @@ void print_help(const char *arg0)
 #define OPT_GATEWAY_TERM 324
 #define OPT_GATEWAY_TERM_MAN 325
 #define OPT_REVISION_INFO 326
+#define OPT_SVP6_COUNT 327
 #define OPT_SVP3_CHANNEL 322
 
 static void add_options(void)
@@ -422,6 +427,7 @@ static void add_options(void)
 	option_add(OPT_GATEWAY_TERM, "gateway-term", 1);
 	option_add(OPT_GATEWAY_TERM_MAN, "gateway-term-man", 1);
 	option_add(OPT_REVISION_INFO, "revision-info", 1);
+	option_add(OPT_SVP6_COUNT, "svp6-count", 1);
 	option_add(OPT_FIFO, "fifo", 1);
 	option_add(OPT_FIFO_FILE, "fifo-file", 1);
 	option_add(OPT_GROUP_REPS, "group-reps", 1);
@@ -664,6 +670,16 @@ static int handle_options(int short_option, int argi, char **argv)
 		break;
 	case OPT_GATEWAY_TERM:
 		gateway_term = options_strdup(argv[argi]);
+		break;
+	case OPT_SVP6_COUNT:
+		if (!strcmp(argv[argi], "mans"))
+			mobitex_svp6_count_mans = 1;
+		else if (!strcmp(argv[argi], "blocks"))
+			mobitex_svp6_count_mans = 0;
+		else {
+			fprintf(stderr, "--svp6-count: blocks or mans.\n");
+			return -EINVAL;
+		}
 		break;
 	case OPT_REVISION_INFO:
 		mobitex_revision_info = atoi(argv[argi]) & 0xFF;

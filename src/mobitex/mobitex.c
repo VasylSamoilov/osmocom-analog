@@ -42,6 +42,8 @@ static void mobitex_tx_grouplist(mobitex_t *mobitex, uint32_t mobile_man);
 
 /* SVP1/SVP3 and FRI byte 17, REVISION INFO (--revision-info) */
 int mobitex_revision_info = 0;
+/* SVP6 byte 12: the traffic list's length in MANs instead of blocks (--svp6-count) */
+int mobitex_svp6_count_mans = 0;
 
 int mobitex_create(const char *kanal, double rx_frequency, double tx_frequency,
                    const char *device, int use_sdr, int samplerate,
@@ -1638,7 +1640,10 @@ static void mobitex_tx_svp(mobitex_t *mobitex)
 				}
 				if (mobitex->tx_svp6_g7)
 					addressed |= 0x80000000u;
-				block20[12] = nmore;
+				/* the list's length: in blocks (the Palm VII reads
+				 * blocks) or in MANs (a BlackBerry 950 reads MANs;
+				 * --svp6-count) */
+				block20[12] = mobitex_svp6_count_mans ? mobitex->tx_svp6_n : nmore;
 				block20[14] = addressed >> 24;
 				block20[15] = addressed >> 16;
 				block20[16] = addressed >> 8;
