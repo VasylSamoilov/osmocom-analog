@@ -22,6 +22,7 @@ compile
 .dirstamp
 lint-c.stamp
 lint-cppcheck.stamp
+lint-shell.stamp
 
 # Executables
 src/anetz/anetz

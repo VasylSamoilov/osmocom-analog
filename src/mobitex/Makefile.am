@@ -59,18 +59,37 @@ if HAVE_ALSA
 AM_CPPFLAGS += -DHAVE_ALSA
 endif
 
-# Every build checks the code against docs/mobitex/CODING.md: clang-tidy checks each C file
-# (rules in .clang-tidy), cppcheck the C files together, which finds functions nobody calls
-# (framework callbacks listed in cppcheck-suppressions.xml), and ruff the Python tools (rules in
-# tools/mobitex/ruff.toml). Findings are warnings. To make them fail the build, run:
-#   make CLANG_TIDY_FLAGS=--warnings-as-errors='*' CPPCHECK_FLAGS=--error-exitcode=1 RUFF_FLAGS=
+# Every build checks the code against docs/mobitex/CODING.md with four tools:
+#   clang-tidy  each C file of the base (rules in .clang-tidy)
+#   cppcheck    the C files together; it finds functions nobody calls (the framework's
+#               callbacks are listed in cppcheck-suppressions.xml)
+#   ruff        the Python tools (rules in tools/mobitex/ruff.toml)
+#   shellcheck  the shell scripts of the tools
+# Findings are warnings. To make them fail the build, run:
+#   make CLANG_TIDY_FLAGS=--warnings-as-errors='*' CPPCHECK_FLAGS=--error-exitcode=1 \
+#        RUFF_FLAGS= SHELLCHECK_IGNORE=
 mobitex_headers = mobitex.h frame.h dsp.h gateway.h
 mobitex_tools = $(top_srcdir)/tools/mobitex
 CLANG_TIDY_FLAGS =
 CPPCHECK_FLAGS =
 RUFF_FLAGS = --exit-zero
+SHELLCHECK_FLAGS =
+mobitex_shell = $(mobitex_tools)/emu/emu.sh $(mobitex_tools)/sdr/base-run.sh \
+	$(mobitex_tools)/sdr/uplink-monitor.sh $(mobitex_tools)/bramble/hooks/phone
+# Python scripts without a .py name, which ruff would not find in the directory by itself
+mobitex_python_scripts = $(mobitex_tools)/bramble/hooks/pager
 
-all-local: lint-c.stamp lint-cppcheck.stamp lint-python
+all-local: lint-c.stamp lint-cppcheck.stamp lint-python lint-shell.stamp
+
+if HAVE_SHELLCHECK
+SHELLCHECK_IGNORE = -
+lint-shell.stamp: $(mobitex_shell)
+	$(SHELLCHECK_IGNORE)$(SHELLCHECK) $(SHELLCHECK_FLAGS) $(mobitex_shell)
+	touch $@
+else
+lint-shell.stamp:
+	touch $@
+endif
 
 if HAVE_CPPCHECK
 # cppcheck also runs again only when the code or its suppressions have changed.
@@ -99,10 +118,10 @@ endif
 if HAVE_RUFF
 lint-python:
 	$(RUFF) check --no-cache --output-format=concise $(RUFF_FLAGS) \
-		--config $(mobitex_tools)/ruff.toml $(mobitex_tools)
+		--config $(mobitex_tools)/ruff.toml $(mobitex_tools) $(mobitex_python_scripts)
 else
 lint-python:
 endif
 
-CLEANFILES = lint-c.stamp lint-cppcheck.stamp
+CLEANFILES = lint-c.stamp lint-cppcheck.stamp lint-shell.stamp
 .PHONY: lint-python
