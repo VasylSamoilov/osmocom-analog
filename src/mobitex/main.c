@@ -88,6 +88,8 @@ static uint32_t gateway_man = MOBITEX_GW_MAN_DEFAULT;
 static uint32_t gateway_ip_man = MOBITEX_GW_IP_MAN_DEFAULT;
 static uint32_t gateway_act_man = MOBITEX_GW_ACT_MAN_DEFAULT;
 static const char *gateway_tun = NULL;
+static const char *gateway_term = NULL;
+static uint32_t gateway_term_man = MOBITEX_GW_TERM_MAN_DEFAULT;
 
 void print_help(const char *arg0)
 {
@@ -266,6 +268,11 @@ void print_help(const char *arg0)
 	printf("    --gateway-act-man <MAN>\n");
 	printf("        MAN whose HPDATA goes to the server as it is: where a Palm VII/VIIx without a MAN\n");
 	printf("        of its own sends its activation request (default 0x%06X, 0 = none).\n", MOBITEX_GW_ACT_MAN_DEFAULT);
+	printf("    --gateway-term <host:port>\n");
+	printf("        Pass every MPAK addressed to the terminal gateway MAN to this UDP server and\n");
+	printf("        send its answers (a BlackBerry's mail gateway: tools/mobitex/bramble). Default: off.\n");
+	printf("    --gateway-term-man <MAN>\n");
+	printf("        MAN of the terminal gateway (default 0x%06X, the BlackBerry mail gateway).\n", MOBITEX_GW_TERM_MAN_DEFAULT);
 	printf("    --gateway-tun <device>\n");
 	printf("        Route the Palm's IP (TCP, UDP, ICMP; all but the proxy's CTP) through this TUN\n");
 	printf("        device of the host; the Palms are 10.<MAN>. Create it first, e.g.:\n");
@@ -337,6 +344,8 @@ void print_help(const char *arg0)
 #define OPT_SVP3_PERIOD 320
 #define OPT_GATEWAY_ACT_MAN 321
 #define OPT_GATEWAY_TUN 323
+#define OPT_GATEWAY_TERM 324
+#define OPT_GATEWAY_TERM_MAN 325
 #define OPT_SVP3_CHANNEL 322
 
 static void add_options(void)
@@ -402,6 +411,8 @@ static void add_options(void)
 	option_add(OPT_GATEWAY_IP_MAN, "gateway-ip-man", 1);
 	option_add(OPT_GATEWAY_ACT_MAN, "gateway-act-man", 1);
 	option_add(OPT_GATEWAY_TUN, "gateway-tun", 1);
+	option_add(OPT_GATEWAY_TERM, "gateway-term", 1);
+	option_add(OPT_GATEWAY_TERM_MAN, "gateway-term-man", 1);
 	option_add(OPT_FIFO, "fifo", 1);
 	option_add(OPT_FIFO_FILE, "fifo-file", 1);
 	option_add(OPT_GROUP_REPS, "group-reps", 1);
@@ -642,6 +653,12 @@ static int handle_options(int short_option, int argi, char **argv)
 	case OPT_GATEWAY_TUN:
 		gateway_tun = options_strdup(argv[argi]);
 		break;
+	case OPT_GATEWAY_TERM:
+		gateway_term = options_strdup(argv[argi]);
+		break;
+	case OPT_GATEWAY_TERM_MAN:
+		gateway_term_man = strtoul(argv[argi], NULL, 0);
+		break;
 	default:
 		return main_mobile_handle_options(short_option, argi, argv);
 	}
@@ -843,6 +860,8 @@ int main(int argc, char *argv[])
 		goto fail;
 	if (gateway_tun && mobitex_gw_tun_init(gateway_tun, gateway_ip_man) < 0)
 		goto fail;
+	if (gateway_term && mobitex_gw_term_init(gateway_term, gateway_term_man) < 0)
+		goto fail;
 
 	if ((msg_fifo_path || msg_fifo_file) && msg_fifo_open(&msg_fifo, msg_fifo_path, msg_fifo_file) < 0)
 		goto fail;
@@ -852,6 +871,7 @@ int main(int argc, char *argv[])
 fail:
 	if (msg_fifo_path || msg_fifo_file)
 		msg_fifo_close(&msg_fifo);
+	mobitex_gw_term_exit();
 	mobitex_gw_tun_exit();
 	mobitex_gw_exit();
 

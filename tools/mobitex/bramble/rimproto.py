@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+"""The BlackBerry (RIM 950/957, handheld software 2.x) mail format over Mobitex.
+
+Layers, inside a Mobitex DATA MPAK between the handheld and its mail gateway MAN:
+
+  MDP       transport header, 8 bytes on the first part of a datagram, 3 on the rest:
+              0  datagram id (1..127)
+              1  part number; bit 7: the sender wants this part acknowledged
+              2  number of parts - 1 (a datagram has at most 32 parts)
+              3  flags: bit 7 = acknowledge the whole datagram; bits 0-2: control type
+              4  source port (2, big endian)
+              6  destination port (2)
+            then data: at most 504 bytes in the first part, 509 in each further one.
+            A part whose byte 1 is 0x7F is a control answer: [id, 0x7F, code, ...]
+            (code 1: too many parts). Acknowledgements are short MPAKs of their own:
+            [id] = datagram received, [id, part] = part received.
+  GME       the gateway envelope, on port 2:
+              version (0x20) | fields: tag (1) + string ... | 0 | transaction id (4) |
+              'P' | content type (string, "CMIME") | command (1) | ...
+            command 3 = data: 0x40 | length (varint) | content
+            Strings are a length (varint) and the bytes. A varint is 7 bits per byte,
+            most significant first, bit 7 set on every byte but the last.
+  container (the content of a GME data command):
+              0 | algorithm (0: no key) | key alias (string, empty) | coding byte |
+              data
+            coding byte: high nibble 1 = compressed, low nibble = cipher (0 none).
+            Compressed data is a series of blocks, each starting with a byte whose
+            high nibble gives the kind: 1 = end, 0xC (low nibble 0) = stored: length
+            (2, big endian, at most 4096) and the bytes. Other kinds (2x and CA, the
+            real compression) are not decoded here.
+  CMIME     the mail: command (1: message? 2: message) | version (0x10) |
+              fields: tag (1) + string ... | 0 | body parts.
+            Field tags: 1 From, 2 Reply-To, 3 Sender, 4 To, 5 Cc, 6 Bcc, 7 date (4 bytes,
+            seconds since 1970), 8 Subject; others kept as they are.
+            Body part: fields (tag 1 = kind and encoding: 2 bytes, 02 01 = text) | 0 |
+            text (string).
+
+The published capture (Kingpin, @stake, January 2002) is the test vector: python3 rimproto.py
+"""
+
+import datetime
+import struct
+
+GME_PORT = 2
+MDP_FIRST = 504
+MDP_NEXT = 509
+MDP_MAX_PARTS = 32
+
+
+# ---- varints and strings ----
+
+def vint_enc(v, width=0):
+    """Varint, 7 bits per byte, most significant first; width pads with 0x80 bytes."""
+    out = [v & 0x7F]
+    v >>= 7
+    while v:
+        out.append(0x80 | (v & 0x7F))
+        v >>= 7
+    while len(out) < width:
+        out.append(0x80)
+    return bytes(reversed(out))
+
+
+class Reader:
+    def __init__(self, data):
+        self.b = bytes(data)
+        self.i = 0
+
+    def left(self):
+        return len(self.b) - self.i
+
+    def u8(self):
+        if self.i >= len(self.b):
+            raise ValueError('short data')
+        v = self.b[self.i]
+        self.i += 1
+        return v
+
+    def take(self, n):
+        if self.i + n > len(self.b):
+            raise ValueError('short data')
+        v = self.b[self.i:self.i + n]
+        self.i += n
+        return v
+
+    def vint(self):
+        v = 0
+        for _ in range(5):
+            c = self.u8()
+            v = (v << 7) | (c & 0x7F)
+            if not c & 0x80:
+                return v
+        raise ValueError('varint too long')
+
+    def vstr(self):
+        return self.take(self.vint())
+
+    def rest(self):
+        return self.take(self.left())
+
+
+def vstr(b):
+    return vint_enc(len(b)) + bytes(b)
+
+
+# ---- MDP ----
+
+def mdp_parse(data):
+    """One MDP part -> dict (kind 'data', 'ack', 'part-ack', 'control', 'probe')."""
+    d = bytes(data)
+    if len(d) == 1:
+        return {'kind': 'probe' if d[0] == 0 else 'ack', 'id': d[0]}
+    if len(d) == 2:
+        return {'kind': 'part-ack', 'id': d[0], 'part': d[1] & 0x7F}
+    if len(d) >= 3 and d[1] == 0x7F:
+        return {'kind': 'control', 'id': d[0], 'code': d[2], 'rest': d[3:]}
+    if len(d) < 3:
+        raise ValueError('MDP part too short')
+    part = d[1] & 0x7F
+    p = {'kind': 'data', 'id': d[0], 'part': part, 'part_ack': bool(d[1] & 0x80),
+         'count': (d[2] & 0x7F) + 1}
+    if part == 0:
+        if len(d) < 8:
+            raise ValueError('MDP first part too short')
+        p.update(flags=d[3], ack=bool(d[3] & 0x80), control=d[3] & 7,
+                 sport=d[4] << 8 | d[5], dport=d[6] << 8 | d[7], data=d[8:])
+    else:
+        p['data'] = d[3:]
+    return p
+
+
+def mdp_build(did, data, sport=GME_PORT, dport=GME_PORT, ack=False):
+    """A datagram -> its parts (each the data of one DATA MPAK)."""
+    data = bytes(data)
+    chunks = [data[:MDP_FIRST]]
+    rest = data[MDP_FIRST:]
+    while rest:
+        chunks.append(rest[:MDP_NEXT])
+        rest = rest[MDP_NEXT:]
+    if len(chunks) > MDP_MAX_PARTS:
+        raise ValueError('datagram too long (%d parts)' % len(chunks))
+    n = len(chunks) - 1
+    parts = [bytes([did, 0, n, 0x80 if ack else 0, sport >> 8, sport & 0xFF, dport >> 8, dport & 0xFF]) + chunks[0]]
+    for i, c in enumerate(chunks[1:], 1):
+        parts.append(bytes([did, i, n]) + c)
+    return parts
+
+
+class MdpAssembler:
+    """Collects the parts of the datagrams from one MAN."""
+
+    def __init__(self):
+        self.pending = {}   # id -> {'count', 'parts': {n: data}, 'first': dict}
+        self.done = []      # recent (id, data) to drop repeats
+
+    def add(self, p):
+        """Returns (complete datagram dict or None)."""
+        e = self.pending.setdefault(p['id'], {'count': p['count'], 'parts': {}, 'first': None})
+        e['parts'][p['part']] = p['data']
+        if p['part'] == 0:
+            e['first'] = p
+        if e['first'] is None or len(e['parts']) < e['count']:
+            return None
+        del self.pending[p['id']]
+        data = b''.join(e['parts'][i] for i in range(e['count']))
+        key = (p['id'], data)
+        if key in self.done:
+            return {'repeat': True, **e['first'], 'data': data}
+        self.done = (self.done + [key])[-16:]
+        return {'repeat': False, **e['first'], 'data': data}
+
+
+# ---- GME ----
+
+def gme_parse(data):
+    r = Reader(data)
+    g = {'version': r.u8(), 'fields': []}
+    if g['version'] & 0xF0 != 0x20:
+        raise ValueError('GME version 0x%02X' % g['version'])
+    while True:
+        t = r.u8()
+        if t == 0:
+            break
+        g['fields'].append((t, r.vstr()))
+    g['txid'] = struct.unpack('>I', r.take(4))[0]
+    if r.u8() != 0x50:
+        raise ValueError('GME: no P')
+    g['ctype'] = r.vstr()
+    g['command'] = r.u8()
+    if g['command'] == 3:
+        g['marker'] = r.u8()
+        g['content'] = r.take(r.vint())
+    else:
+        g['rest'] = r.rest()
+    return g
+
+
+def gme_build(txid, content, fields=(), ctype=b'CMIME'):
+    out = bytes([0x20])
+    for t, v in fields:
+        out += bytes([t]) + vstr(v)
+    out += b'\0' + struct.pack('>I', txid) + b'P' + vstr(ctype) + b'\x03\x40'
+    return out + vint_enc(len(content), 4) + content
+
+
+# ---- container ----
+
+def container_parse(data):
+    r = Reader(data)
+    if r.u8() != 0:
+        raise ValueError('container: first byte not 0')
+    alg = r.u8()
+    if alg != 0:
+        raise ValueError('container: algorithm %d (keyed) not supported' % alg)
+    alias = r.vstr()
+    coding = r.u8()
+    if coding & 0x0F:
+        raise ValueError('container: cipher %d not supported' % (coding & 0x0F))
+    if not coding >> 4:
+        return r.rest(), {'alias': alias, 'coding': coding}
+    out = b''
+    while True:
+        b = r.u8()
+        if b >> 4 == 1:
+            break
+        if b != 0xC0:
+            raise ValueError('container: compressed block kind 0x%02X not supported' % b)
+        n = struct.unpack('>H', r.take(2))[0]
+        out += r.take(n)
+    return out, {'alias': alias, 'coding': coding}
+
+
+def container_build(data, compressed_form=True):
+    """Stored blocks (what the handheld sends for short mails), or plain."""
+    if not compressed_form:
+        return b'\0\0\0\x00' + data
+    out = b'\0\0\0\x10'
+    for i in range(0, len(data), 4096):
+        c = data[i:i + 4096]
+        out += b'\xC0' + struct.pack('>H', len(c)) + c
+    return out + b'\x10'
+
+
+# ---- CMIME mail ----
+
+FIELD_NAMES = {1: 'From', 2: 'Reply-To', 3: 'Sender', 4: 'To', 5: 'Cc', 6: 'Bcc', 7: 'Date', 8: 'Subject'}
+
+
+def mail_parse(data):
+    r = Reader(data)
+    m = {'command': r.u8(), 'version': r.u8(), 'fields': [], 'parts': []}
+    if m['version'] & 0xF0 != 0x10:
+        raise ValueError('CMIME version 0x%02X' % m['version'])
+    while True:
+        t = r.u8()
+        if t == 0:
+            break
+        m['fields'].append((t, r.vstr()))
+    while r.left():
+        pf = []
+        while True:
+            t = r.u8()
+            if t == 0:
+                break
+            pf.append((t, r.vstr()))
+        m['parts'].append({'fields': pf, 'data': r.vstr()})
+    return m
+
+
+def mail_build(frm, to, subject, text, when=None, command=2, extra=()):
+    when = int(when if when is not None else datetime.datetime.now(datetime.timezone.utc).timestamp())
+    out = bytes([command, 0x10])
+    out += b'\x01' + vstr(frm.encode() + b'\0')
+    for a in ([to] if isinstance(to, str) else to):
+        out += b'\x04' + vstr(a.encode())
+    out += b'\x07' + vstr(struct.pack('>I', when & 0xFFFFFFFF))
+    out += b'\x08' + vstr(subject.encode('latin-1', 'replace'))
+    for t, v in extra:
+        out += bytes([t]) + vstr(v)
+    out += b'\0'
+    out += b'\x01' + vstr(b'\x02\x01') + b'\0' + vstr(text.encode('latin-1', 'replace'))
+    return out
+
+
+def mail_text(m):
+    """A readable RFC 822 style text of a parsed mail."""
+    lines = []
+    for t, v in m['fields']:
+        if t == 7 and len(v) == 4:
+            v = datetime.datetime.fromtimestamp(struct.unpack('>I', v)[0], datetime.timezone.utc) \
+                .strftime('%a, %d %b %Y %H:%M:%S +0000')
+            lines.append('Date: %s' % v)
+        elif t in FIELD_NAMES:
+            lines.append('%s: %s' % (FIELD_NAMES[t], v.rstrip(b'\0').decode('latin-1')))
+        else:
+            lines.append('X-RIM-Field-%02X: %s' % (t, v.hex()))
+    body = b''.join(p['data'] for p in m['parts'])
+    return '\n'.join(lines) + '\n\n' + body.decode('latin-1')
+
+
+# ---- self-test: the 2002 capture ----
+
+KINGPIN = """FD236881B808FD23680186BF00020000002510DF 000000000200022020074731303131303100A357
+07AFFFAB5005434D494D4503408080805400A303 000010C0004C021004136B696E6770696E405D94
+61747374616B652E636F6D01093136353839612C 3637320007043C1116E40803466F6F0B010151BA
+F1044B8317940001020201000F53656C6C20A06B 746865206661726D2E0A1000000000000000DE5E""".split()
+
+
+def _selftest():
+    s = b''.join(bytes.fromhex(l[:36]) for l in KINGPIN)
+    last = (s[4] >> 4) | ((s[3] >> 5) & 1) << 4
+    s = s[:18 * (s[5] - 1) + last]
+    mpak = s[6:]
+    assert mpak[7] == 0x02, 'DATA'
+    p = mdp_parse(mpak[11:])
+    asm = MdpAssembler()
+    dg = asm.add(p)
+    assert dg and dg['sport'] == 2 and dg['dport'] == 2
+    g = gme_parse(dg['data'])
+    assert g['fields'] == [(0x20, b'G101101')] and g['txid'] == 0x07AFFFAB and g['ctype'] == b'CMIME'
+    content, info = container_parse(g['content'])
+    m = mail_parse(content)
+    text = mail_text(m)
+    assert 'To: kingpin@atstake.com' in text and 'Subject: Foo' in text and 'Sell the farm.' in text
+    assert 'Date: Fri, 07 Dec 2001 19:22:12 +0000' in text
+    # the encoder gives back the same layers
+    assert gme_parse(gme_build(g['txid'], g['content'], g['fields'])) == g
+    assert container_parse(container_build(content))[0] == content
+    mb = mail_build('16589672', 'kingpin@atstake.com', 'Foo', 'Sell the farm.\n', when=0x3C1116E4,
+                    extra=[(0x0B, b'\x01'), (0xF1, bytes.fromhex('4B831794'))])
+    assert sorted(mail_parse(mb)['fields']) == sorted(m['fields']), (mail_parse(mb), m)
+    big = mdp_build(5, bytes(range(256)) * 8)
+    asm2 = MdpAssembler()
+    out = [asm2.add(mdp_parse(x)) for x in big]
+    assert out[-1]['data'] == bytes(range(256)) * 8 and len(big) == 5
+    print(text)
+    print('self-test passed')
+
+
+if __name__ == '__main__':
+    _selftest()

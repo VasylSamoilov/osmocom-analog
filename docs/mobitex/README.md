@@ -31,5 +31,6 @@ seq, repetitions, mailbox, AKT, inactivation, SVP5 poll, uplink timeline, REB/RE
 | `activation-test-states.md` | Producing every activation answer from the osmocom side (grant codes, returned request, no answer, cancel, pre-activated), with screenshots |
 | `web-clipping-and-mail.md` | Web clipping and mail against Elaine: page cache and reloading, forms, missing pages, long requests, long incoming mail (More...) |
 | `ip-routing.md` | **Overview of what goes where**: the Palm's IP forms (C-UDP, raw IP), what the base passes to Elaine or the host, what Elaine answers, plain TCP/UDP/ICMP sockets in an application; the TUN set-up (`--gateway-tun`), MbxTest, keeping the radio up |
+| `blackberry.md` | **BlackBerry (RIM 950/957) mail over Mobitex**: MDP, the gateway envelope, the container, the mail; the 2002 capture decoded byte by byte; our gateway `tools/mobitex/bramble` (`--gateway-term`) |
 
 Tools: `tools/mobitex/` (its README lists them).

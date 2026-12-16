@@ -11,6 +11,8 @@
 #define MOBITEX_GW_IP_MAN_DEFAULT	0x018AA0
 /* where a Palm VII/VIIx without a MAN of its own sends its activation request */
 #define MOBITEX_GW_ACT_MAN_DEFAULT	0x000015
+/* the terminal gateway: the BlackBerry mail gateway MAN seen on BellSouth/Cingular (100031) */
+#define MOBITEX_GW_TERM_MAN_DEFAULT	0x0186BF
 
 int mobitex_gw_init(const char *server, const char *bind_addr, uint32_t man, uint32_t ip_man, uint32_t act_man);
 void mobitex_gw_exit(void);
@@ -28,12 +30,20 @@ int mobitex_gw_tun_is_open(void);
 int mobitex_gw_tun_raw(uint32_t sender, const uint8_t *pl, int plen);
 int mobitex_gw_tun_cudp(uint32_t sender, uint32_t dest, const uint8_t *pl, int plen);
 
+int mobitex_gw_term_init(const char *server, uint32_t man);
+void mobitex_gw_term_exit(void);
+uint32_t mobitex_gw_term_man(void);
+int mobitex_gw_term_uplink(uint32_t sender_man, uint32_t dest_man, uint8_t ct, const uint8_t *pl, int plen);
+
 void mobitex_gw_drain(void);
 void mobitex_gw_returned(const uint8_t *mpak, int len, int ts, int posack);
 
 /* in mobitex.c: queue an HPDATA MPAK to a mobile (base mode); room for one more? */
 void mobitex_hpdata_send(uint32_t sender_man, uint32_t dest_man, const uint8_t *payload, int len);
 int mobitex_hpdata_room(uint32_t dest_man);
+void mobitex_mpak_send(uint32_t sender_man, uint32_t dest_man, uint8_t class_type, const uint8_t *payload, int len);
+void mobitex_mpak_return(uint32_t sender_man, uint32_t addressee_man, uint8_t class_type, int ts,
+			 const uint8_t *payload, int len);
 void mobitex_hpdata_return(uint32_t sender_man, uint32_t addressee_man, int ts, const uint8_t *payload, int len);
 
 #endif

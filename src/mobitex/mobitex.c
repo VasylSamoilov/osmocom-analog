@@ -727,7 +727,9 @@ static void mobitex_rx_process_mrm(mobitex_t *mobitex)
 				       decoded_text, sizeof(decoded_text));
 		/* HPDATA to a gateway MAN (the Palm.Net proxy, the IP gateway, the
 		 * activation MAN): to the local server (raw IP other than CTP: to the
-		 * host's TUN device with --gateway-tun). Anything else (TEXT, DATA,
+		 * host's TUN device with --gateway-tun). Any PSUBCOM MPAK to the
+		 * terminal gateway MAN (a BlackBerry's DATA): to the terminal
+		 * gateway's server. Anything else (TEXT, DATA,
 		 * STATUS, HPDATA to another MAN): switched to that subscriber; HPDATA
 		 * to a MAN that is none: to the TUN device as IP; else returned to the
 		 * sender (link_switch_mpak). */
@@ -742,6 +744,9 @@ static void mobitex_rx_process_mrm(mobitex_t *mobitex)
 		}
 		else if (hp && dest == mobitex_gw_act_man())
 			mobitex_gw_uplink_hpdata(mobitex->mpak_header.sender_man, dest, &PL(0), PLEN);
+		else if (dest == mobitex_gw_term_man() && !mobitex->mpak_header.extern_f)
+			mobitex_gw_term_uplink(mobitex->mpak_header.sender_man, dest, mobitex->rx_stream[13],
+					       &PL(0), PLEN);
 		else if (!mobitex_is_mobile_mode(mobitex) && mobitex->rx_stream_len >= 6 + 8)
 			link_switch_mpak(mobitex, mobitex->rx_stream + 6, mobitex->rx_stream_len - 6);
 	} else {
@@ -2224,6 +2229,12 @@ int mobitex_hpdata_room(uint32_t dest_man)
 
 void mobitex_hpdata_send(uint32_t sender_man, uint32_t dest_man, const uint8_t *payload, int len)
 {
+	mobitex_mpak_send(sender_man, dest_man, (MPAK_CLASS_PSUBCOM << 6) | MPAK_PSUB_HPDATA, payload, len);
+}
+
+/* Queue an MPAK of any class/type (octet 8) to a mobile, payload from its time octets. */
+void mobitex_mpak_send(uint32_t sender_man, uint32_t dest_man, uint8_t class_type, const uint8_t *payload, int len)
+{
 	sender_t *sender;
 	mobitex_t *mobitex = NULL;
 	uint8_t mpak[MOBITEX_MAX_BLOCKS * MOBITEX_DATA_BYTES];
@@ -2237,11 +2248,10 @@ void mobitex_hpdata_send(uint32_t sender_man, uint32_t dest_man, const uint8_t *
 	if (!sender || !dest_man)
 		return;
 	if (8 + len > (int)sizeof(mpak) - 6) {
-		LOGP(DDSP, LOGL_ERROR, "HPDATA of %d bytes for MAN=%06X is too long for one MRM, dropped.\n", len, dest_man);
+		LOGP(DDSP, LOGL_ERROR, "MPAK of %d bytes for MAN=%06X is too long for one MRM, dropped.\n", len, dest_man);
 		return;
 	}
-	n = mobitex_mpak_build(mpak, sizeof(mpak) - 6, sender_man, dest_man, 0,
-			       (MPAK_CLASS_PSUBCOM << 6) | MPAK_PSUB_HPDATA, payload, len);
+	n = mobitex_mpak_build(mpak, sizeof(mpak) - 6, sender_man, dest_man, 0, class_type, payload, len);
 	link_mpak_queue(mobitex, dest_man, mpak, n);
 }
 
@@ -2249,6 +2259,12 @@ void mobitex_hpdata_send(uint32_t sender_man, uint32_t dest_man, const uint8_t *
  * could not deliver (MASC/MPAK: the traffic state, bits 7-5 of the flags octet,
  * says why): sender and addressee as the mobile sent it, sent to the sender. */
 void mobitex_hpdata_return(uint32_t sender_man, uint32_t addressee_man, int ts, const uint8_t *payload, int len)
+{
+	mobitex_mpak_return(sender_man, addressee_man, (MPAK_CLASS_PSUBCOM << 6) | MPAK_PSUB_HPDATA, ts, payload, len);
+}
+
+void mobitex_mpak_return(uint32_t sender_man, uint32_t addressee_man, uint8_t class_type, int ts,
+			 const uint8_t *payload, int len)
 {
 	sender_t *sender;
 	mobitex_t *mobitex = NULL;
@@ -2263,8 +2279,8 @@ void mobitex_hpdata_return(uint32_t sender_man, uint32_t addressee_man, int ts, 
 	if (!sender || !sender_man || 8 + len > (int)sizeof(mpak) - 6)
 		return;
 	n = mobitex_mpak_build(mpak, sizeof(mpak) - 6, sender_man, addressee_man, (ts & 7) << 5,
-			       (MPAK_CLASS_PSUBCOM << 6) | MPAK_PSUB_HPDATA, payload, len);
-	LOGP(DDSP, LOGL_NOTICE, "HPDATA from MAN=%06X to MAN=%06X returned to its sender, traffic state %d.\n",
+			       class_type, payload, len);
+	LOGP(DDSP, LOGL_NOTICE, "MPAK from MAN=%06X to MAN=%06X returned to its sender, traffic state %d.\n",
 	     sender_man, addressee_man, ts & 7);
 	link_mpak_queue(mobitex, sender_man, mpak, n);
 }

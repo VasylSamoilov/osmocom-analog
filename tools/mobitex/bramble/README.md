@@ -1,0 +1,48 @@
+# Bramble: a BlackBerry mail gateway for the Mobitex base
+
+Bramble does for a RIM BlackBerry 950/957 (Mobitex, handheld software 2.x) what Elaine does
+for the Palm VII: it is the mail server behind the gateway MAN the handheld writes to. Elaine
+stays the Palm's; Bramble is a separate program on its own socket.
+
+```
+handheld --DATA MPAKs--> base (--gateway-term) --UDP--> bramble.py --> spool/outbox/<MAN>/*.eml
+handheld <-DATA MPAKs--- base <------------------UDP--- bramble.py <-- spool/inbox/<MAN>/*.txt
+```
+
+The format, layer by layer, is in `docs/mobitex/blackberry.md` and at the top of `rimproto.py`.
+
+## Run
+
+```sh
+python3 rimproto.py              # self-test: decodes the 2002 capture of a RIM 950's mail
+python3 bramble.py               # listens on 127.0.0.1:4062, spool ./spool
+src/mobitex/mobitex ... --gateway-term 127.0.0.1:4062 [--gateway-term-man 0x0186BF]
+```
+
+Settings (environment): `BRAMBLE_LISTEN` (host:port, default 127.0.0.1:4062), `BRAMBLE_SPOOL`,
+`BRAMBLE_MAN` (default 0x0186BF, the gateway MAN in the capture), `BRAMBLE_SERVICE` (service id
+in the envelope, default `G101101`), `BRAMBLE_STORED` (1: mail in stored blocks as the handheld
+sends it; 0: uncoded).
+
+Mail to a handheld: a file `spool/inbox/<MAN in hex>/<name>.txt` with header lines (`From:`,
+`To:`, `Subject:`), an empty line and the body. It goes out once the base has passed anything to
+Bramble; when the handheld acknowledges the datagram the file moves to `spool/delivered/<MAN>/`.
+Mail from a handheld lands in `spool/outbox/<MAN>/<time>-<transaction id>.eml`.
+
+## Tested
+
+- `rimproto.py`: the capture from Kingpin's "Research In Motion's BlackBerry Wireless E-Mail
+  Devices: Decoding the Mobitex protocol" (@stake, January 2002), a RIM 950 sending a mail: every
+  layer decodes, and the encoders rebuild it.
+- Through the base: that capture's eight blocks played into the base as an uplink burst of MAN
+  FD2368 (`ul_inject.fifo` of `tools/mobitex/bridge`, with `FAKE_MANS=FD2368`): the base passed
+  the DATA MPAK to Bramble, Bramble stored the mail and sent a mail back, which the base sent as
+  an 8-block MRM.
+- Not yet against a real handheld or RIM's simulator.
+
+## Not done
+
+- The compressed forms a handheld uses for longer mails (only stored blocks are decoded; others
+  are logged).
+- The service records a handheld needs before it sends ("Handheld is not registered").
+- Encryption (Enterprise Edition), delivery confirmations, gateway error answers.

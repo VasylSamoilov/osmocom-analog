@@ -46,6 +46,10 @@ Build order:
    against it, and read the M3000 integrator's manual and the BlackBerry Radio API
    (found in the mobitex.com archive and in RIM's BlackBerry SDK 2.5) first. Cheap evidence: run the emulated
    VIIx with REVISION INFO 1 and see what it transmits; check that the bridge forwards short frames.
+7. **BlackBerry mail (started 2026-12-16):** the base passes the terminal gateway MAN's MPAKs to a server
+   (`--gateway-term`), and `tools/mobitex/bramble` is the BlackBerry mail gateway (format: `blackberry.md`).
+   Open: the compressed block forms a handheld uses for longer mails, the service records a handheld needs
+   before it sends, gateway error and confirmation answers, a test against RIM's simulator or a real 950/957.
 
 Test harness: first check whether osmocom's mobile mode can do a whole ABD → ATD → MRM → ACK exchange against
 the base through the bridge; if not, grow the bridge's synthetic mobiles (`FAKE_MANS`) into a scripted terminal
