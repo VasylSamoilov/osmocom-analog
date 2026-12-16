@@ -29,7 +29,7 @@ Settings (environment):
   BRAMBLE_ADDRESS_TYPES  address types the mail service serves (bit n = type n; default 0x1C1E:
                    e-mail, phone, fax, one-way pager, PIN, IVR, I@P)
   BRAMBLE_IPPP_SERVICE  service id of the web gateway for the handheld's browser (default I101101)
-  BRAMBLE_WEB      1: the browser's requests are fetched from the web (HTML turned into text);
+  BRAMBLE_WEB      1: the browser's requests are fetched from the web (pages turned into WML);
                    0: answered "off" (default 1)
   BRAMBLE_ALP_SERVICE  service id of the address lookup (default A101101); the directory is
                    spool/addressbook.txt, one line a person: name;email;phone;fax;pager;pin;company
@@ -506,16 +506,14 @@ class Bramble:
             req = conn.request()
             log('MAN %06X: browser %s %s (host %s:%s)' % (h.man, req.method, req.path, conn.host, conn.port))
             if not WEB:
-                self.done.put((h, conn, ippp.Message(status=503, headers=[('content-type', 'text/plain')],
-                                                     body=b'The web gateway is off.')))
+                self.done.put((h, conn, ippp.error_response(503, 'The web gateway is off.', req=req)))
                 return
 
             def work():
                 try:
                     ans = ippp.fetch(req, conn.host, conn.port)
                 except Exception as e:      # any failure becomes an answer, never a lost request
-                    ans = ippp.Message(status=502, headers=[('content-type', 'text/plain')],
-                                       body=('Bramble: %s' % e).encode('latin-1', 'replace'))
+                    ans = ippp.error_response(502, 'Bramble: %s' % e, req=req)
                 self.done.put((h, conn, ans))
             threading.Thread(target=work, daemon=True).start()
 

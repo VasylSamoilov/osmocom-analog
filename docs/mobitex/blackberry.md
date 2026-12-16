@@ -172,8 +172,29 @@ carrying one datagram of at most 1024 bytes:
   fields (a token 0x80 + n for 58 known names with a typed value, or `name\0value\0`), 0, body
 
 The browser takes `text/plain` and WML (WMLC) only. Bramble (`ippp.py`) assembles a request,
-fetches it from the web (`BRAMBLE_WEB=1`, the default), turns HTML into text and sends the answer
-back in datagrams; HTML to WMLC, https and push are not done.
+fetches it from the web (`BRAMBLE_WEB=1`, the default), turns the page into WMLC (`wml.py`) and
+sends the answer back in datagrams; push is not done. An `https://` link comes as the same
+request in clear, only with the protocol `https` in the address header: the gateway fetches it
+over TLS. `mailto:` links open the handheld's mail compose screen.
+
+What the browser reads as WMLC: WBXML version below 4 (we send 1.1), public id 2, 4, 9 or 10 (we
+send 4, WML 1.1), charset exactly 4 (ISO-8859-1, so the text is Latin-1), WML 1.1 tokens of code
+page 0. It refuses a code-page switch, drops character entities and cannot follow literal tags,
+so those are never sent. It builds wml, card, p, br, a, anchor, go, prev, noop, refresh, do,
+onevent, template, head, access, timer, setvar, postfield, img, input, select, option, table, tr
+and td; b, i, u, em, strong, big, small and the like are passed over (their text stays). The card
+title is the page title on the screen (about 26 characters show); `a href` links work (Bramble
+makes them absolute), and `#card` links within a deck too. The screen puts no space between paragraphs
+and ignores `<br/>` on an empty line; a paragraph holding a blank is an empty line. A WMLC body is
+shown whatever the status, so errors go as a small card. 8 kB decks display whole.
+
+HTML becomes one card: the title, paragraphs, headings with an empty line above, lists as lines
+with "- " or "1. ", links as `<a href>` (made absolute; fragment and javascript links as text),
+images as their alt text; scripts, styles and form fields are left out. Plain text files become a
+card too (title = the file name; text/plain would show under the title "Error"). A page larger
+than about 2.8 kB of WMLC is cut into pages, each ending in a "More (n/m)" link to
+`http://more.bramble/<id>/<n>?<url>`, which Bramble answers itself (from the pages it kept, or by
+fetching the URL again).
 
 ## Open
 
