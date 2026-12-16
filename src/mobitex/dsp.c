@@ -279,8 +279,10 @@ static void fsk_decode(mobitex_t *mobitex, sample_t *spl, int length)
 				 * also withdraws the free cycle). Bit 2 opens the free cycle:
 				 * the real network's FRIs carry CFlags 4 and their data block,
 				 * and a BlackBerry 950 starts its access slots on it. (An
-				 * older reading took bits 1-2 as header only.) */
-				if (mobitex->ramnet && (hdr.cflags & 0x03) != 0) {
+				 * older reading took bits 1-2 as header only.) On the uplink
+				 * (base mode) bit 0 means a short block follows (<SBF_ACK>),
+				 * so there only bit 1 is header only. */
+				if (mobitex->ramnet && (hdr.cflags & (mobitex_is_mobile_mode(mobitex) ? 0x03 : 0x02)) != 0) {
 					LOGP_CHAN(DDSP, LOGL_DEBUG, "RAMnet: CFlags!=0, no data blocks.\n");
 					mobitex->fsk_rx_sync = 0;
 					break;

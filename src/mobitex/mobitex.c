@@ -2038,10 +2038,14 @@ void mobitex_tx_idle_tick(mobitex_t *mobitex)
 		mobitex_tx_fri(mobitex);
 		link_reserve(mobitex, mobitex_frame_seconds(mobitex, 1), cycle_s);
 		/* Start free-cycle window: rand_slots × slot_length × 4ms; the Palm
-		 * draws its slot from and counts FRI byte 6 (rand_slots) slots;
-		 * slot_length units are 32/bitrate seconds = 32/8000 = 4ms each */
+		 * draws its slot from and counts FRI byte 6 (rand_slots) slots, a
+		 * BlackBerry 950 byte 7 (free_slots, the same here);
+		 * slot_length units are 32/bitrate seconds = 32/8000 = 4ms each.
+		 * A 950's slot 0 starts 38 ms after the FRI head: the window is
+		 * that much longer. */
 		double slot_ms = (double)mobitex->tx_slot_length * 4.0 / 1000.0;
-		mobitex->tx_silence_timer   = (double)mobitex->tx_rand_slots * slot_ms;
+		mobitex->tx_silence_timer   = (double)(mobitex->tx_rand_slots > mobitex->tx_free_slots
+						       ? mobitex->tx_rand_slots : mobitex->tx_free_slots) * slot_ms + 0.038;
 		mobitex->tx_silence_pending = 1;
 		LOGP_CHAN(DDSP, LOGL_DEBUG, "Free-cycle window open: %.0fms (%d slots × %dms)\n",
 			  mobitex->tx_silence_timer * 1000.0,

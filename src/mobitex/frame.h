@@ -21,6 +21,7 @@ void     mobitex_deinterleave(const uint8_t bits[240], uint16_t codewords[20]);
 /* ---- Data Block Processing ---- */
 int      mobitex_encode_block(mobitex_t *mobitex, const uint8_t data[18],
                               uint8_t bits_out[240]);
+uint16_t mobitex_crc_bytes(const uint8_t *data, int n);
 int      mobitex_decode_short_block(mobitex_t *mobitex, const uint8_t bits_in[72],
                                     uint8_t data_out[4], int *fec_errors);
 int      mobitex_decode_block(mobitex_t *mobitex, const uint8_t bits_in[240],
