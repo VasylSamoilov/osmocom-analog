@@ -295,20 +295,72 @@ def service_book_gme(txid, record):
 
 
 # ---- CMIME mail ----
+# Content: a command byte, then for a message (1, 2) version 0x10, header fields (tag, varint
+# length, value) until 0, then body parts. Commands:
+#   1, 2  message (both directions; the handheld sends 2)
+#   4     "More" request from the handheld: 30-ints ref id, part id, bytes held, bytes wanted
+#   5     "More" data from the gateway: ref id, part id, offset, total, a byte, text (string)
+#   0xF7  System Message, 0xF8 Network Error Message, 0xF9 Registration: the rest is text
+#   0xFB  delivery confirmation: ref id, then '@' + address per delivered recipient, 0
+#   0xFE  error for a sent message: ref id, code, optional '@' + text
+# A "30-int" is 0x30, a length (1, 2 or 4) and the value, big endian.
+# Header tags: 1 From, 2 Sender, 3 Reply-To, 4 To, 5 Cc, 6 Bcc, 7 date (4 bytes, seconds since
+# 1970), 8 Subject, 9 message id, 10 original message id, 0x0B priority (1 normal, 2 high),
+# 0xF1 message reference id (4 bytes), 0xF2 the original's reference id (a reply or forward
+# whose original text the gateway adds), 0xF6 2 reply / 4 forward, 0xF8 confirmations asked
+# (bit 0 delivery, bit 1 read), 0xF9 notification level.
+# Addresses: "address[\0name]"; prefixes PHN: phone, FAX: fax (with \0 name), TAP: one-way
+# pager, IVR: voice call, IAP: another pager, PIN: (or 6..8 digits) a handheld's PIN, which the
+# handheld sends straight to that handheld's MAN; anything else is an e-mail address.
+# Body part: fields (1 = kind and encoding, 2 bytes; 0xF0 total length; 0xF1 part id for "More";
+# 0xF2 file name) | 0 | data (string). Kinds: 1 multipart (data = parts), 2 text, 3 attachment,
+# 4 receipt data (tag, 1-byte length, value: F1 ref id, F9 recipient, FA status 0x10 read,
+# 0x20 delivered, 0x40 error).
 
-FIELD_NAMES = {1: 'From', 4: 'To', 5: 'Cc', 6: 'Bcc', 7: 'Date', 8: 'Subject'}   # 2, 3: other sender fields
+FIELD_NAMES = {1: 'From', 2: 'Sender', 3: 'Reply-To', 4: 'To', 5: 'Cc', 6: 'Bcc', 7: 'Date', 8: 'Subject',
+               9: 'Message-Id', 10: 'In-Reply-To-Id'}
+ADDRESS_TAGS = (1, 2, 3, 4, 5, 6)
+PREFIXES = {'PHN:': 'phone', 'FAX:': 'fax', 'TAP:': 'pager', 'IVR:': 'voice', 'IAP:': 'iap', 'PIN:': 'pin'}
+KIND_TEXT, KIND_MULTI, KIND_ATTACH, KIND_RECEIPT = 2, 1, 3, 4
 
 
-def mail_parse(data):
-    r = Reader(data)
-    m = {'command': r.u8(), 'version': r.u8(), 'fields': [], 'parts': []}
-    if m['version'] & 0xF0 != 0x10:
-        raise ValueError('CMIME version 0x%02X' % m['version'])
-    while True:
-        t = r.u8()
-        if t == 0:
-            break
-        m['fields'].append((t, r.vstr()))
+def int30(v):
+    v = int(v)
+    if 0 <= v < 0x100:
+        return b'\x30\x01' + bytes([v])
+    if 0 <= v < 0x10000:
+        return b'\x30\x02' + struct.pack('>H', v)
+    return b'\x30\x04' + struct.pack('>I', v & 0xFFFFFFFF)
+
+
+def read_int30(r):
+    if r.u8() != 0x30:
+        raise ValueError('not a 30-int')
+    n = r.u8()
+    if n not in (1, 2, 4):
+        raise ValueError('30-int of %d bytes' % n)
+    return int.from_bytes(r.take(n), 'big')
+
+
+def int_field(v):
+    """A header or part field holding an int: 1, 2 or 4 bytes."""
+    return struct.pack('>B' if v < 0x100 else '>H' if v < 0x10000 else '>I', v)
+
+
+def address_kind(a):
+    """(kind, number or address, name) of an address value."""
+    a, _, name = a.partition('\0')
+    a = a.strip()
+    for p, k in PREFIXES.items():
+        if a.upper().startswith(p):
+            return k, a[len(p):], name
+    if a.isdigit() and 6 <= len(a) <= 8:
+        return 'pin', a, name
+    return 'email', a, name
+
+
+def _parts(r):
+    parts = []
     while r.left():
         pf = []
         while True:
@@ -316,39 +368,177 @@ def mail_parse(data):
             if t == 0:
                 break
             pf.append((t, r.vstr()))
-        m['parts'].append({'fields': pf, 'data': r.vstr()})
+        p = {'fields': pf, 'data': r.vstr(), 'kind': KIND_TEXT, 'encoding': 1}
+        for t, v in pf:
+            if t == 1 and len(v) >= 2:
+                p['kind'], p['encoding'] = v[0], v[1]
+            elif t in (0xF0, 0xF1) and v:
+                p['total' if t == 0xF0 else 'part_id'] = int.from_bytes(v, 'big')
+            elif t == 0xF2:
+                p['name'] = v.decode('latin-1')
+        if p['kind'] == KIND_MULTI:
+            p['parts'] = _parts(Reader(p['data']))
+        parts.append(p)
+    return parts
+
+
+def mail_parse(data):
+    """A CMIME content: a message (command 1/2), or a dict for the other commands."""
+    r = Reader(data)
+    m = {'command': r.u8()}
+    c = m['command']
+    if c == 4:
+        m.update(ref=read_int30(r), part_id=read_int30(r), held=read_int30(r), wanted=read_int30(r))
+        return m
+    if c in (0xF7, 0xF8, 0xF9):
+        m['text'] = r.rest()
+        return m
+    if c not in (1, 2):
+        m['rest'] = r.rest()
+        return m
+    m['version'] = r.u8()
+    m['fields'] = []
+    if m['version'] & 0xF0 != 0x10:
+        raise ValueError('CMIME version 0x%02X' % m['version'])
+    while True:
+        t = r.u8()
+        if t == 0:
+            break
+        m['fields'].append((t, r.vstr()))
+    m['parts'] = _parts(r)
     return m
 
 
-def mail_build(frm, to, subject, text, when=None, command=2, extra=()):
-    when = int(when if when is not None else datetime.datetime.now(datetime.timezone.utc).timestamp())
-    out = bytes([command, 0x10])
-    out += b'\x01' + vstr(frm.encode() + b'\0')
-    for a in ([to] if isinstance(to, str) else to):
-        out += b'\x04' + vstr(a.encode())
-    out += b'\x07' + vstr(struct.pack('>I', when & 0xFFFFFFFF))
-    out += b'\x08' + vstr(subject.encode('latin-1', 'replace'))
-    for t, v in extra:
-        out += bytes([t]) + vstr(v)
-    out += b'\0'
-    out += b'\x01' + vstr(b'\x02\x01') + b'\0' + vstr(text.encode('latin-1', 'replace'))
+def mail_fields(m, tag):
+    return [v for t, v in m.get('fields', []) if t == tag]
+
+
+def mail_int(m, tag):
+    v = mail_fields(m, tag)
+    return int.from_bytes(v[0], 'big') if v and v[0] else None
+
+
+def flat_parts(parts):
+    for p in parts:
+        if p['kind'] == KIND_MULTI:
+            yield from flat_parts(p.get('parts', []))
+        else:
+            yield p
+
+
+def mail_body(m):
+    return b''.join(p['data'] for p in flat_parts(m.get('parts', [])) if p['kind'] == KIND_TEXT)
+
+
+def receipt_parse(data):
+    """The TLV list of a receipt part: tag, 1-byte length, value, 0 at the end."""
+    out, i = {}, 0
+    while i < len(data) and data[i]:
+        t, n = data[i], data[i + 1]
+        out[t] = data[i + 2:i + 2 + n]
+        i += 2 + n
     return out
 
 
+def text_part(text, total=None, part_id=None):
+    f = b'\x01' + vstr(b'\x02\x01')
+    if total is not None:
+        f += b'\xf0' + vstr(int_field(total))
+    if part_id is not None:
+        f += b'\xf1' + vstr(int_field(part_id))
+    return f + b'\0' + vstr(text)
+
+
+def attachment_part(name, size):
+    """An attachment the handheld lists by name (its data stays at the gateway)."""
+    return b'\x01' + vstr(b'\x03\x01') + b'\xf2' + vstr(name.encode('latin-1', 'replace')[:64]) + \
+        b'\xf0' + vstr(int_field(size)) + b'\0' + vstr(b'')
+
+
+def mail_build(frm, to, subject, text, when=None, command=2, extra=(), cc=(), reply_to=None,
+               ref=None, priority=None, total=None, part_id=None, attachments=()):
+    """A message to the handheld. text: the part sent now (bytes or str); total/part_id: the
+    whole text's length and an id when only the first part is sent ("More" fetches the rest)."""
+    when = int(when if when is not None else datetime.datetime.now(datetime.timezone.utc).timestamp())
+    enc = lambda x: x if isinstance(x, bytes) else x.encode('latin-1', 'replace')
+    out = bytes([command, 0x10])
+    out += b'\x01' + vstr(enc(frm) + b'\0')
+    if reply_to:
+        out += b'\x03' + vstr(enc(reply_to))
+    for a in ([to] if isinstance(to, str) else to):
+        out += b'\x04' + vstr(enc(a))
+    for a in cc:
+        out += b'\x05' + vstr(enc(a))
+    out += b'\x07' + vstr(struct.pack('>I', when & 0xFFFFFFFF))
+    out += b'\x08' + vstr(enc(subject))
+    if priority:
+        out += b'\x0b' + vstr(bytes([priority]))
+    if ref is not None:
+        out += b'\xf1' + vstr(struct.pack('>I', ref & 0xFFFFFFFF))
+    for t, v in extra:
+        out += bytes([t]) + vstr(v)
+    out += b'\0' + text_part(enc(text), total, part_id)
+    for name, size in attachments:
+        out += attachment_part(name, size)
+    return out
+
+
+def more_build(ref, part_id, offset, total, text):
+    """Command 5: the next piece of a text the handheld asked for."""
+    return b'\x05' + int30(ref) + int30(part_id) + int30(offset) + int30(total) + b'\x00' + vstr(text)
+
+
+def confirm_build(ref, addresses):
+    """Command 0xFB: these recipients of the handheld's message (ref id) got it."""
+    out = b'\xfb' + int30(ref)
+    for a in addresses:
+        out += b'@' + vstr(a.encode('latin-1', 'replace'))
+    return out + b'\0'
+
+
+def error_build(ref, code, text=''):
+    """Command 0xFE: the handheld's message (ref id) failed: 0x23 invalid address, 0x24 body,
+    0x25 structure, 0x26 unknown attachment, 0x31 original not found, 0x42..0x44 "More"."""
+    out = b'\xfe' + int30(ref) + int30(code)
+    if text:
+        out += b'@' + vstr(text.encode('latin-1', 'replace'))
+    return out
+
+
+def notice_build(kind, text):
+    """0xF7 System Message, 0xF8 Network Error Message, 0xF9 Registration."""
+    return bytes([{'system': 0xF7, 'network': 0xF8, 'registration': 0xF9}[kind]]) + \
+        text.encode('latin-1', 'replace')
+
+
 def mail_text(m):
-    """A readable RFC 822 style text of a parsed mail."""
+    """A readable RFC 822 style text of a parsed message."""
     lines = []
     for t, v in m['fields']:
         if t == 7 and len(v) == 4:
             v = datetime.datetime.fromtimestamp(struct.unpack('>I', v)[0], datetime.timezone.utc) \
                 .strftime('%a, %d %b %Y %H:%M:%S +0000')
             lines.append('Date: %s' % v)
+        elif t in ADDRESS_TAGS:
+            k, a, name = address_kind(v.decode('latin-1'))
+            a = a if k == 'email' else '%s:%s' % (k, a)
+            lines.append('%s: %s' % (FIELD_NAMES[t], ('"%s" <%s>' % (name, a)) if name else a))
         elif t in FIELD_NAMES:
             lines.append('%s: %s' % (FIELD_NAMES[t], v.rstrip(b'\0').decode('latin-1')))
+        elif t == 0x0B and v:
+            lines.append('X-Priority: %s' % ('1 (Highest)' if v[0] == 2 else '3 (Normal)'))
+        elif t in (0xF1, 0xF2) and v:
+            lines.append('X-RIM-%s: %d' % ('Ref' if t == 0xF1 else 'Original-Ref', int.from_bytes(v, 'big')))
+        elif t == 0xF6 and v:
+            lines.append('X-RIM-Kind: %s' % {2: 'reply', 4: 'forward'}.get(v[0], v[0]))
+        elif t == 0xF8 and v:
+            lines.append('X-RIM-Confirm: %s' % ' '.join(n for b, n in ((1, 'delivery'), (2, 'read')) if v[0] & b))
         else:
             lines.append('X-RIM-Field-%02X: %s' % (t, v.hex()))
-    body = b''.join(p['data'] for p in m['parts'])
-    return '\n'.join(lines) + '\n\n' + body.decode('latin-1')
+    for p in flat_parts(m['parts']):
+        if p['kind'] == KIND_ATTACH:
+            lines.append('X-RIM-Attachment: %s' % p.get('name', 'unrecognized'))
+    return '\n'.join(lines) + '\n\n' + mail_body(m).decode('latin-1')
 
 
 # ---- self-test: the 2002 capture ----

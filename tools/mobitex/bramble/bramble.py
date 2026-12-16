@@ -5,10 +5,17 @@ The base passes every MPAK addressed to the terminal gateway MAN (--gateway-term
 <this host:port>, default MAN 0x0186BF) here and sends what Bramble answers. The
 handheld's mail comes as DATA MPAKs (format: rimproto.py):
 
-  from the handheld: mail -> spool/outbox/<MAN>/<time>.eml; acknowledgements as asked
-  to the handheld:    spool/inbox/<MAN>/*.txt (header lines, empty line, body) ->
-                      one mail each, the file moved to spool/delivered/<MAN>/ when the
-                      handheld acknowledges it
+  from the handheld: mail -> spool/outbox/<MAN>/<time>-<txid>.eml (X-Bramble-Route: email,
+                      phone, fax, pager, voice, iap), confirmed per recipient (0xFB) or refused
+                      (0xFE 0x23 invalid address); a reply or forward that names one of our mails
+                      gets its original text added (0xFE 0x31 if we no longer have it); read
+                      receipts -> spool/outbox/<MAN>/<time>-receipt-<ref>.txt; "More" requests
+                      answered from the text kept in spool/state/<MAN>.json
+  to the handheld:    spool/inbox/<MAN>/*.txt (an RFC 822 mail, MIME allowed: From, To, Cc,
+                      Reply-To, Subject, X-Priority/Importance, attachments listed by name) ->
+                      one mail each with a reference id, long texts cut at BRAMBLE_FIRST bytes;
+                      with "X-Bramble-Notice: system|network|registration" a notice instead;
+                      the file moves to spool/delivered/<MAN>/ when the handheld acknowledges it
 
 Settings (environment):
   BRAMBLE_LISTEN   host:port to listen on (default 127.0.0.1:4062)
@@ -20,6 +27,8 @@ Settings (environment):
                    handheld named in the 2002 capture)
   BRAMBLE_STORED   1: send the mail compressed as a handheld does (padded to 8 bytes), 0: uncoded
                    (default 1)
+  BRAMBLE_FIRST    bytes of a long text sent at first (default 2048); the handheld fetches the
+                   rest with "More"
   BRAMBLE_DOMAIN   the handheld's address in its service book: <MAN in decimal>@<domain>
                    (default bramble.local)
 
@@ -50,6 +59,9 @@ REG_PORT = 3
 SERVICE = os.environ.get('BRAMBLE_SERVICE', 'G101101').encode()
 STORED = os.environ.get('BRAMBLE_STORED', '1') != '0'
 DOMAIN = os.environ.get('BRAMBLE_DOMAIN', 'bramble.local')
+FIRST = int(os.environ.get('BRAMBLE_FIRST', '2048'))    # bytes of a text sent at first; the rest by "More"
+MORE_MAX = 2048                                         # most bytes one "More" answer carries
+SENT_KEEP = 100                                         # messages per handheld kept for "More" and replies
 CT_DATA = 0x02          # MPAK class 0 (PSUBCOM), type 2 (DATA)
 
 
@@ -171,13 +183,76 @@ class Bramble:
         except ValueError as e:
             log('MAN %06X: mail not decoded (%s): %s' % (man, e, g['content'].hex()))
             return
-        text = rp.mail_text(m)
-        d = os.path.join(SPOOL, 'outbox', '%06X' % man)
+        if m['command'] == 4:
+            self.more(h, m)
+        elif m['command'] in (1, 2):
+            self.mail_from_handheld(h, m, g['txid'])
+        else:
+            log('MAN %06X: CMIME command 0x%02X not handled: %s' % (man, m['command'], content.hex()))
+
+    def save_outbox(self, h, name, text):
+        d = os.path.join(SPOOL, 'outbox', '%06X' % h.man)
         os.makedirs(d, exist_ok=True)
-        fn = os.path.join(d, time.strftime('%Y%m%d-%H%M%S-') + '%08X.eml' % g['txid'])
+        fn = os.path.join(d, time.strftime('%Y%m%d-%H%M%S-') + name)
         with open(fn, 'w') as f:
             f.write(text)
-        log('MAN %06X: mail from the handheld -> %s\n%s' % (man, fn, text))
+        return fn
+
+    def mail_from_handheld(self, h, m, txid):
+        """A message, a reply or forward, or a read receipt from the handheld."""
+        ref = rp.mail_int(m, 0xF1) or 0
+        receipts = [p for p in rp.flat_parts(m['parts']) if p['kind'] == rp.KIND_RECEIPT]
+        if receipts:
+            r = rp.receipt_parse(receipts[0]['data'])
+            status = {0x10: 'read', 0x20: 'delivered', 0x40: 'error'}.get((r.get(0xFA) or b'\0')[0], '?')
+            oref = int.from_bytes(r.get(0xF1, b''), 'big') if r.get(0xF1) else None
+            fn = self.save_outbox(h, 'receipt-%s.txt' % oref, 'Receipt: %s\nOriginal-Ref: %s\nBy: %s\n' %
+                                  (status, oref, r.get(0xF9, b'').decode('latin-1')))
+            log('MAN %06X: receipt (%s) for our message %s -> %s' % (h.man, status, oref, fn))
+            return
+        text = rp.mail_text(m).replace('From: pin:%d' % h.man, 'From: %d@%s' % (h.man, DOMAIN))
+        oref = rp.mail_int(m, 0xF2)
+        if oref is not None:
+            orig = h.state.get('sent', {}).get(str(oref))
+            if not orig:
+                log('MAN %06X: reply/forward to our message %d, which we no longer have: error 0x31' % (h.man, oref))
+                self.send_cmime(h, rp.error_build(ref, 0x31), 'error 0x31 (original not found)')
+                return
+            text += '\n\n-----Original Message-----\nFrom: %s\nSubject: %s\n\n%s' % (
+                orig['from'], orig['subject'], orig['text'])
+        recipients, bad = [], []
+        for t in (4, 5, 6):
+            for v in rp.mail_fields(m, t):
+                kind, addr, name = rp.address_kind(v.decode('latin-1'))
+                if kind == 'email' and '@' not in addr:
+                    bad.append(addr)
+                else:
+                    recipients.append((kind, addr))
+        if bad:
+            log('MAN %06X: invalid address %s: error 0x23' % (h.man, bad))
+            self.send_cmime(h, rp.error_build(ref, 0x23, 'invalid address: %s' % ', '.join(bad)),
+                            'error 0x23 (invalid address)')
+            return
+        routes = sorted({k for k, a in recipients})
+        text = 'X-Bramble-Route: %s\n' % ' '.join(routes) + text
+        fn = self.save_outbox(h, '%08X.eml' % txid, text)
+        log('MAN %06X: mail from the handheld (%s) -> %s\n%s' % (h.man, ' '.join(routes), fn, text))
+        if ref:
+            self.send_cmime(h, rp.confirm_build(ref, [a for k, a in recipients]),
+                            'delivery confirmation for %d' % ref)
+
+    def more(self, h, m):
+        """The handheld asks for more of a long text (command 4)."""
+        orig = h.state.get('sent', {}).get(str(m['ref']))
+        if not orig:
+            log('MAN %06X: "More" for message %d, which we no longer have: error 0x43' % (h.man, m['ref']))
+            self.send_cmime(h, rp.error_build(m['ref'], 0x43), 'error 0x43')
+            return
+        full = orig['text'].encode('latin-1', 'replace')
+        off = m['held']
+        piece = full[off:off + max(1, min(m['wanted'], MORE_MAX))]
+        log('MAN %06X: "More" for message %d: %d bytes from %d of %d' % (h.man, m['ref'], len(piece), off, len(full)))
+        self.send_cmime(h, rp.more_build(m['ref'], m['part_id'], off, len(full), piece), 'more data')
 
     def returned(self, flags, man, ct, pl):
         """The network gave back one of our MPAKs: not delivered (send the mail again in a
@@ -235,18 +310,54 @@ class Bramble:
                     continue
                 self.send_mail(h, path)
 
-    def send_mail(self, h, path):
-        with open(path, encoding='latin-1') as f:
-            msg = email.parser.Parser().parse(f)
-        body = msg.get_payload()
-        if not isinstance(body, str):
-            body = str(body)
-        content = rp.mail_build(msg.get('From', 'bramble@localhost'), msg.get('To', str(h.man)),
-                                msg.get('Subject', ''), body.replace('\r\n', '\n'))
-        self.ensure_service_book(h)
+    def send_cmime(self, h, content, what, path=None):
         h.txid = (h.txid + 1) & 0x7FFFFFFF
         g = rp.gme_build(h.txid, rp.container_build(content, STORED), [(0x10, SERVICE)])
-        self.send_datagram(h, g, os.path.basename(path), path)
+        self.send_datagram(h, g, what, path)
+
+    def send_mail(self, h, path):
+        """An inbox file: a mail (RFC 822, MIME allowed) or, with the header
+        X-Bramble-Notice: system|network|registration, a notice in the handheld's inbox."""
+        with open(path, encoding='latin-1') as f:
+            msg = email.parser.Parser().parse(f)
+        self.ensure_service_book(h)
+        notice = (msg.get('X-Bramble-Notice') or '').strip().lower()
+        text, attachments = '', []
+        for part in (msg.walk() if msg.is_multipart() else [msg]):
+            if part.is_multipart():
+                continue
+            name = part.get_filename()
+            if name:
+                attachments.append((name, len(part.get_payload(decode=True) or b'')))
+            elif part.get_content_type() == 'text/plain' and not text:
+                text = part.get_payload(decode=True).decode(part.get_content_charset() or 'latin-1', 'replace') \
+                    if msg.is_multipart() else part.get_payload()
+        text = text.replace('\r\n', '\n')
+        if notice in ('system', 'network', 'registration'):
+            self.send_cmime(h, rp.notice_build(notice, text), '%s (%s notice)' % (os.path.basename(path), notice), path)
+            return
+        ref = h.state.get('next_ref', 1)
+        h.state['next_ref'] = ref % 0x7FFFFFFF + 1
+        sent = h.state.setdefault('sent', {})
+        sent[str(ref)] = {'from': msg.get('From', ''), 'subject': msg.get('Subject', ''), 'text': text}
+        for k in sorted(sent, key=int)[:-SENT_KEEP]:
+            del sent[k]
+        h.save()
+        prio = 2 if (msg.get('X-Priority', '3').strip()[:1] in ('1', '2')
+                     or (msg.get('Importance') or '').lower() == 'high') else None
+        full = text.encode('latin-1', 'replace')
+        first, total, part_id = full, None, None
+        if len(full) > FIRST:
+            first, total, part_id = full[:FIRST], len(full), ref
+        cc = [a.strip() for a in (msg.get('Cc') or '').split(',') if a.strip()]
+        # confirmations asked of the handheld (field 0xF8): bit 1 read receipt
+        extra = [(0xF8, b'\x02')] if (msg.get('Disposition-Notification-To') or msg.get('Return-Receipt-To')) else []
+        content = rp.mail_build(msg.get('From', 'bramble@localhost'), msg.get('To', str(h.man)),
+                                msg.get('Subject', ''), first, cc=cc, reply_to=msg.get('Reply-To'),
+                                ref=ref, priority=prio, total=total, part_id=part_id, attachments=attachments,
+                                extra=extra)
+        self.send_cmime(h, content, '%s (ref %d%s)' % (os.path.basename(path), ref,
+                                                       ', first %d of %d' % (FIRST, total) if total else ''), path)
 
     def run(self):
         log('Bramble: gateway MAN %06X, listening on %s:%d, spool %s' % (MAN, LISTEN[0], LISTEN[1], SPOOL))

@@ -80,66 +80,55 @@ handheld's own block choice. The capture is one stored block of 76 bytes and the
 
 ### CMIME
 
-A command byte (2: a mail), the version (0x10), fields until a 0 tag, then body parts:
+The content starts with a command byte:
+
+| command | direction | content |
+|---|---|---|
+| 1, 2 | both (the handheld sends 2) | a message: version 0x10, header fields until a 0 tag, body parts |
+| 4 | from the handheld | "More": ref id, part id, bytes it has, bytes wanted (0x800, or all) |
+| 5 | to the handheld | more text: ref id, part id, offset, total, a byte (0), the text (string) |
+| 0xF7, 0xF8, 0xF9 | to the handheld | a notice in its inbox: "System Message", "Network Error Message", "Registration"; the rest is the text |
+| 0xFB | to the handheld | delivered: ref id, then `@` and the address of each delivered recipient, 0 |
+| 0xFE | to the handheld | failed: ref id, code, optional `@` and a text. 0x23 invalid address, 0x24 body, 0x25 structure, 0x26 unknown attachment, 0x31 original not found (a reply or forward the gateway cannot complete), 0x42 to 0x44 "More" errors |
+
+The numbers of commands 4, 5, 0xFB and 0xFE are "30-ints": 0x30, a length (1, 2 or 4) and the
+value, big endian.
+
+Header fields (tag, varint length, value):
 
 | tag | field | capture |
 |---|---|---|
-| 1 | From | `16589672` (the handheld's MAN, with a trailing 0) |
-| 2, 3 | other sender fields | |
+| 1, 2, 3 | From, Sender, Reply-To | `16589672\0` (the handheld's MAN, then its owner's name) |
 | 4, 5, 6 | To, Cc, Bcc | `kingpin@atstake.com` |
 | 7 | date, 4 bytes, seconds since 1970 | 0x3C1116E4 = 2001-12-07 19:22:12 UTC |
 | 8 | Subject | `Foo` |
-| 0x0B | (1 byte) | 01 |
-| 0xF1 | (4 bytes, an id) | 4B831794 |
+| 9, 10 | message id, original message id | |
+| 0x0B | priority: 1 normal, 2 high | 01 |
+| 0xF1 | message reference id, 4 bytes | 4B831794 |
+| 0xF2 | the original's reference id: a reply or forward whose original text the gateway adds | |
+| 0xF6 | 2 reply, 4 forward | |
+| 0xF8 | confirmations asked: bit 0 delivery, bit 1 read receipt | |
+| 0xF9 | notification level | |
 
-A body part: its fields (tag 1, 2 bytes: kind and encoding, `02 01` = text), a 0, then the data
-as a string: `Sell the farm.\n`.
+An address is `address[\0name]`. Prefixes: `PHN:` phone, `FAX:` fax (`FAX:number\0name`),
+`TAP:` one-way pager, `IVR:` voice call, `IAP:` another pager, `PIN:` a handheld; 6 to 8 digits are
+a handheld's PIN (its MAN). Mail to a PIN goes from handheld to handheld directly (DATA to that
+MAN, which the base switches); everything else goes to the gateway.
 
-### Registration
+A body part: fields (tag 1: kind and encoding, `02 01` = text; 0xF0 total length; 0xF1 part id;
+0xF2 file name) until 0, then the data as a string. Kinds: 1 multipart (the data holds parts), 2
+text, 3 attachment, 4 receipt (tag, 1-byte length, value until 0: 0xF1 the original's ref id,
+0xF9 the recipient, 0xFA status 0x10 read, 0x20 delivered, 0x40 error). A text part with a total
+larger than its data is "more available": the handheld fetches the rest with command 4. In the
+capture: `01 02 [02 01] 00`, then `0F "Sell the farm.\n"`.
 
-A handheld without a gateway first sends a registration request to the registration MAN (101386
-= 0x018C0A by default), MDP port 3 to port 3. Software 2.0 sends `21 07`; 2.5 sends `30 07 80 28`,
-then fields of tag, length (1 byte) and value (1 OS version, 2 ?, 3 its MAN, 4 the model, e.g.
-`RIM957`, 5 network code, 8 ESN), `84` and the service ids it has, then `00`. The answer has to
-come from that same MAN, on port 3: `10 08 00000001 <gateway MAN, 4 bytes> 00000000`, one host
-routing record that makes the gateway MAN its default gateway. The handheld then sends the
-gateway an envelope with the content type `RIM_REG`. The base's terminal gateway serves both
-MANs (`--gateway-term-man`, default 0x0186BF and 0x018C0A), and Bramble answers.
-
-### Service book
-
-Without a service record for e-mail the handheld's mail program refuses to send ("No known
-service can manage this reply") and offers no e-mail at all. The gateway gives it one over the
-air: an MDP datagram (acknowledgement asked) whose envelope has no fields and the content type
-`SERVICE_BOOK`, command 3, plain container, holding the record: version 0x10, then tag, length
-(varint) and value, until a 0 tag.
-
-| tag | field | Bramble |
-|---|---|---|
-| 1 | name | `Bramble` |
-| 2 | account address | `<MAN>@bramble.local` |
-| 4 | network address, 4 bytes | the gateway MAN |
-| 5 | port, 4 bytes | 2 |
-| 6 | UID | `G101101` (the envelope's service id) |
-| 8 | content id | `CMIME` |
-| 0x0A, 0x0B | compression and encryption mode, 4 bytes: 1 never, missing = 2 | 1, 1 |
-| 0x28 | host routing: `20 08 02 00`, `"Mobitex"`, `05 00 05 01`, the gateway MAN (4), `00` | the gateway MAN |
-| 0x32 | description | `Bramble gateway` |
-
-On a handheld without a host routing table the gateway MAN comes from tag 0x28 only. A record
-with a UID the handheld already has is ignored, so the first one must be right. Bramble sends it
-before its first mail to a handheld and when a handheld first sends to it.
-
-Tested with RIM's BlackBerry SDK 2.5 simulator (handheld software 2.5.0.65 for the 957), which
-exchanges whole MPAKs through a shared directory, bridged to Bramble's socket:
-- Bramble pushed the service book and then mail with no uplink first; the record shows the
-  gateway MAN, and the mails (a short one, a 7 KB one in four MDP parts with Burrows-Wheeler
-  blocks) show in the Messages list and open.
-- Mail and replies written on the simulator reach Bramble, uncoded with compression mode 1 and
-  compressed (Burrows-Wheeler) with mode 2, which Bramble decodes.
-- Its registration request reaches the registration MAN; after the answer it sends `RIM_REG` to
-  the gateway (and an MDP control part `00 7F 07 "RIM957/2.5.000 ..."` with its model and
-  gateway), and service records without tag 0x28, even without tag 4, then use that gateway.
+Bramble: mail to the handheld carries a reference id, Cc, Reply-To, priority, attachment names
+and the first 2048 bytes of a long text (the rest by "More"); a read receipt is asked for when the
+mail has `Disposition-Notification-To`; notices come from inbox files with
+`X-Bramble-Notice: system|network|registration`. From the handheld it takes e-mail, phone, fax,
+pager, voice and pager-network recipients (`X-Bramble-Route` in the outbox file), confirms them
+(0xFB) or refuses invalid addresses (0xFE 0x23), adds the original text to replies and forwards
+(0xFE 0x31 when it no longer has it), and stores read receipts.
 
 ## Open
 
