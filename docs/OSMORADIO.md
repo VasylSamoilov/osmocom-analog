@@ -312,7 +312,6 @@ main ones:
 | `emph` | 0 (flat) | pre- / de-emphasis in µs. There is no standard: real stations measured flat to about 150 µs |
 | `tx-dev`, `tx-ch` | none, mono | TX audio from a sound card: its left, right, or both mixed |
 | `tx-file` | none | TX audio from a WAV file, in a loop |
-| `tone`, `tone-db` | 0, −6 dBFS | a test tone instead of the audio (live) |
 | `rx-dev`, `rx-ch` | none, mono | RX audio to a sound card: left, right, or both |
 | `rx-file` | none | RX audio to a WAV file |
 

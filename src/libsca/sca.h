@@ -58,8 +58,6 @@ typedef struct sca_cfg {
 	char		tx_dev[SCA_NAME_MAX];	/* TX source: a sound card ("" none) */
 	int		tx_ch;			/* enum sca_chan */
 	char		tx_file[SCA_NAME_MAX];	/* TX source: a WAV file played in a loop ("" none) */
-	double		tone;			/* TX source: a test tone (Hz, 0 none), at tone_db */
-	double		tone_db;		/* its level (dBFS) */
 	char		rx_dev[SCA_NAME_MAX];	/* RX output: a sound card ("" none) */
 	int		rx_ch;			/* enum sca_chan */
 	char		rx_file[SCA_NAME_MAX];	/* RX output: a WAV file ("" none) */
@@ -131,7 +129,6 @@ typedef struct sca_tx {
 	sca_emph_t	emph;
 	sca_lim_t	lim;
 	double		phi;			/* the FM phase */
-	double		tone_ph;		/* the test tone's phase */
 	resamp_t	up;			/* complex baseband fa -> fs, the shaping filter */
 	double		nco_re, nco_im, rot_re, rot_im;	/* the subcarrier (rotator) */
 	unsigned long	nco_n;
@@ -143,7 +140,7 @@ typedef struct sca_tx {
 /* fa: the audio rate, fs: the signal rate (integers) */
 int sca_tx_init(sca_tx_t *t, double fa, double fs, const sca_cfg_t *c);
 void sca_tx_exit(sca_tx_t *t);
-/* the settings that apply live (injection, tone ...); deviation, freq, audio_bw, emph: set up again */
+/* the settings that apply live (injection, mode ...); deviation, freq, audio_bw, emph: set up again */
 int sca_tx_apply(sca_tx_t *t, const sca_cfg_t *c);
 void sca_tx_get_status(const sca_tx_t *t, sca_tx_status_t *st);
 void sca_tx_reset_counters(sca_tx_t *t);

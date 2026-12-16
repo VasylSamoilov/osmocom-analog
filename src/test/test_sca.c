@@ -310,6 +310,8 @@ int main(void)
 	      && c.deviation == 4000.0 && c.injection == 8.0 && c.emph_us == 75.0 && !strcmp(c.tx_dev, "hw:1") && c.tx_ch == SCA_CH_LEFT && c.rx_ch == SCA_CH_RIGHT,
 	      "parse dev, inj, emph, tx-dev, tx-ch, rx-ch");
 	check(settings_parse_list(sca_settings, &c, "freq=120000", NULL) == -ERANGE, "freq 120 kHz refused");
+	check(settings_parse_list(sca_settings, &c, "tone=1000", NULL) < 0 && settings_parse_list(sca_settings, &c, "tone-db=-6", NULL) < 0,
+	      "no built-in test tone (tone, tone-db unknown)");
 	sca_cfg_defaults(&c, 67000.0);
 	check(settings_parse_list(sca_settings, &c, "tx-dev=hw:Loopback,1,0,tx-ch=right,rx-dev=plughw:2,0,inj=7,", NULL) == 0
 	      && !strcmp(c.tx_dev, "hw:Loopback,1,0") && c.tx_ch == SCA_CH_RIGHT && !strcmp(c.rx_dev, "plughw:2,0") && c.injection == 7.0,

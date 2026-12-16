@@ -68,10 +68,6 @@ const setting_t sca_settings[] = {
 	  SETTING_REFUSE, SETTING_LIVE, NULL, "its channel: left, right, or mono (both mixed)", NULL },
 	{ "tx-file", SETTING_STRING, offsetof(sca_cfg_t, tx_file), 0, 0, SCA_NAME_MAX, NULL, NULL,
 	  SETTING_REFUSE, SETTING_RESTART, NULL, "TX audio from this WAV file, in a loop", NULL },
-	{ "tone", SETTING_DOUBLE, offsetof(sca_cfg_t, tone), 0.0, 0.0, 10000.0, NULL, NULL,
-	  SETTING_REFUSE, SETTING_LIVE, " Hz", "TX a test tone instead of the audio (0: none)", NULL },
-	{ "tone-db", SETTING_DOUBLE, offsetof(sca_cfg_t, tone_db), -6.0, -60.0, 0.0, NULL, NULL,
-	  SETTING_REFUSE, SETTING_LIVE, " dBFS", "the test tone's level (0 dBFS = the rated deviation)", NULL },
 	{ "rx-dev", SETTING_STRING, offsetof(sca_cfg_t, rx_dev), 0, 0, SCA_NAME_MAX, NULL, NULL,
 	  SETTING_REFUSE, SETTING_RESTART, NULL, "RX audio to this sound card", NULL },
 	{ "rx-ch", SETTING_ENUM, offsetof(sca_cfg_t, rx_ch), SCA_CH_MONO, 0, 0, chans, NULL,
@@ -124,10 +120,6 @@ int sca_cfg_check(const sca_cfg_t *c, const char **bad)
 		b = "tx-ch";
 	else if (c->rx_ch < SCA_CH_MONO || c->rx_ch > SCA_CH_RIGHT)
 		b = "rx-ch";
-	else if (!(c->tone >= 0.0 && c->tone <= 10000.0))
-		b = "tone";
-	else if (!(c->tone_db >= -60.0 && c->tone_db <= 0.0))
-		b = "tone-db";
 	if (bad)
 		*bad = b;
 	return b ? -EINVAL : 0;
@@ -468,7 +460,6 @@ static inline void tx_emit(sca_tx_t *t, sample_t zi, sample_t zq, sample_t *mpx)
 void sca_tx_process(sca_tx_t *t, const sample_t *audio, int na, sample_t *mpx, int n)
 {
 	sample_t oi[SCA_CARRY], oq[SCA_CARRY], y, dummy;
-	double tone_amp = pow(10.0, t->cfg.tone_db / 20.0), w = 2.0 * M_PI * t->cfg.tone / t->fa;
 	double k = 2.0 * M_PI * t->cfg.deviation / t->fa;
 	int i, j = 0, m, c = 0;
 
@@ -484,15 +475,8 @@ void sca_tx_process(sca_tx_t *t, const sample_t *audio, int na, sample_t *mpx, i
 		t->carry -= c;
 	}
 	for (i = 0; i < na; i++) {
-		double x;
+		double x = audio ? audio[i] : 0.0;
 
-		if (t->cfg.tone > 0.0) {
-			x = tone_amp * sin(t->tone_ph);
-			t->tone_ph += w;
-			if (t->tone_ph >= 2.0 * M_PI)
-				t->tone_ph -= 2.0 * M_PI;
-		} else
-			x = audio ? audio[i] : 0.0;
 		x = emph_process(&t->emph, x);
 		resamp_process(&t->alp, x, 0.0, &y, &dummy);
 		y = lim_process(&t->lim, y);

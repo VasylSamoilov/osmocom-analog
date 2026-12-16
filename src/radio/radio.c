@@ -1549,10 +1549,8 @@ static int radio_sca_init(radio_t *radio, const char *main_tx_dev, const char *m
 				fa = rate;
 				snprintf(src, sizeof(src), "file %s (%d Hz, %d ch, %s, in a loop)", c->tx_file, rate, ch, radio_sca_chan_name(c->tx_ch));
 			}
-			if (c->tone > 0.0)
-				snprintf(src, sizeof(src), "tone %.0f Hz at %.1f dBFS", c->tone, c->tone_db);
-			else if (!c->tx_file[0] && !c->tx_dev[0])
-				snprintf(src, sizeof(src), "silence (no tx-dev, tx-file or tone)");
+			if (!c->tx_file[0] && !c->tx_dev[0])
+				snprintf(src, sizeof(src), "silence (no tx-dev or tx-file)");
 			rc = sca_tx_init(&s->tx, fa, radio->signal_samplerate, c);
 			if (rc < 0) {
 				LOGP(DRADIO, LOGL_ERROR, "SCA %.0f Hz: TX cannot be set up at %d Hz audio / %.0f Hz signal (the audio rate must exceed 2 x (deviation + 5 kHz))\n",
@@ -1660,7 +1658,7 @@ static void radio_sca_tx(radio_t *radio, sample_t *mpx, int n)
 		}
 		if (s->tx.cfg.mode != SCA_ON)
 			continue;
-		if (s->play_open && s->tx.cfg.tone <= 0.0 && need > 0) {
+		if (s->play_open && need > 0) {
 			int nc = s->play_channels;
 
 			if (radio_sca_buf(s, need * (nc + 1)) < 0)
@@ -1814,9 +1812,8 @@ int radio_sca_apply(radio_t *radio, int idx, const sca_cfg_t *c, char *err, size
 		return rc;
 	}
 	*old = *c;
-	LOGP(DRADIO, LOGL_NOTICE, "SCA %d: %.0f Hz %s, +-%.0f Hz, %.1f %%, audio %.0f Hz, emphasis %.0f us, tone %.0f Hz\n",
-	     idx, c->freq, c->mode == SCA_ON ? "on" : "off", c->deviation, c->injection, c->audio_bw, c->emph_us,
-	     c->tone);
+	LOGP(DRADIO, LOGL_NOTICE, "SCA %d: %.0f Hz %s, +-%.0f Hz, %.1f %%, audio %.0f Hz, emphasis %.0f us\n",
+	     idx, c->freq, c->mode == SCA_ON ? "on" : "off", c->deviation, c->injection, c->audio_bw, c->emph_us);
 	return 0;
 }
 
