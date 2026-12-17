@@ -42,6 +42,7 @@ FS = 240000
 DL_CH, UL_CH = 3981, 861
 DL_HZ, UL_HZ = 939762500, 900762500
 EMU_START_WAIT = 20        # s: the emulator must answer its command line within this, or it is started again
+EMU_LAUNCH_WAIT = 10       # s: an app launch not reported done within this has hung the emulator
 HDR_ONLY_MIN_GAP = 0.1    # s: header-only frames to the emulator at most this often (the DSP would pass all)
 UL_DELAY = float(os.environ.get('UL_DELAY_MS', '0')) / 1000  # extra latency, emulator TX -> base RX (in memory)
 DL_DELAY = float(os.environ.get('DL_DELAY_MS', '0')) / 1000  # extra latency, base TX -> emulator RX (in memory)
@@ -410,6 +411,34 @@ def start_emu(image, env, out):
     return None
 
 
+def emu_launch_done(emu_out, size):
+    """Whether the emulator reports an app launch done in its output after its first size bytes,
+    within EMU_LAUNCH_WAIT s. A launch given while the Palm is still starting up can hang its
+    command line for good."""
+    for _ in range(EMU_LAUNCH_WAIT * 10):
+        time.sleep(0.1)
+        with open(emu_out, errors='replace') as f:
+            f.seek(size)
+            if 'app launched successfully' in f.read():
+                return True
+    return False
+
+
+def emu_startup(fifo, emu_out):
+    """The emulator commands of EMU_CMDS, 2 s apart; a launch is followed until it is done. The radio
+    stack runs only while an app has the network open: Diagnostics by default."""
+    for cmd in (c.strip() for c in os.environ.get('EMU_CMDS', 'launch Diagnostics').split(';')):
+        if not cmd:
+            continue
+        size = os.path.getsize(emu_out)
+        emu_cmd(fifo, cmd)
+        log('emu CLI: ' + cmd)
+        if cmd.startswith('launch '):
+            log('emulator: app launched' if emu_launch_done(emu_out, size) else 'emulator: launch hung')
+        else:
+            time.sleep(2)
+
+
 def emu_running(image, env, out):
     """The emulator, started at most twice; the bridge ends if it does not start."""
     emu = start_emu(image, env, out) or start_emu(image, env, out)
@@ -454,14 +483,7 @@ def main():
     emu = emu_running(image, env, out)
     fifo = emu.stdin
 
-    def emu_startup():
-        # the radio stack runs only while an app has the network open: Diagnostics
-        for c in os.environ.get('EMU_CMDS', 'launch Diagnostics').split(';'):
-            if c.strip():
-                emu_cmd(fifo, c.strip())
-                log('emu CLI: ' + c.strip())
-                time.sleep(2)
-    threading.Thread(target=emu_startup, daemon=True).start()
+    threading.Thread(target=emu_startup, args=(fifo, os.path.join(out, 'emu.out')), daemon=True).start()
 
     inj = os.path.join(out, 'ul_inject.fifo')
     os.mkfifo(inj)

@@ -81,6 +81,10 @@ MBX_RECORDINGS=/path/to/recordings tools/mobitex/test/regress.sh
 Each prints `PASS`, or `FAIL` with the difference from the baseline, then the summary and the path of
 the last screenshot. The base's own logs are in `MBX_TEST_OUT/run-<slot>/bridge-<time>/base.log`.
 
+The emulator is checked as well, so that its faults are not taken for the base's: an emulator that
+does not answer its command line is started once more, and a run in which an app launch hung the
+emulator (the Palm then has no app open and sends nothing) is made once more.
+
 ## Baselines
 
 A summary is a sorted list of the events in the base's log (frames received and sent, access requests,

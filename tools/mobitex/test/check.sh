@@ -160,6 +160,14 @@ stop_from_files "${PID_FILES[@]}"
 rm -f "${PID_FILES[@]}"
 trap - EXIT TERM INT
 
+# An app launch that hung the emulator leaves the Palm without its app: the run says nothing about
+# the base, so it is made once more.
+if grep -q 'emulator: launch hung' "$RUN/bridge-$TAG.txt"; then
+	[ -z "$MBX_LAUNCH_RETRY" ] || die "$TAG: the emulator hung on the app launch twice"
+	echo "$TAG: the emulator hung on the app launch, running again"
+	MBX_LAUNCH_RETRY=1 exec "$0" "$@"
+fi
+
 run_dir=$(latest_run_dir)
 [ -n "$run_dir" ] && [ "$run_dir" != "$before" ] || die "$TAG: no new run directory"
 SUMMARY=$MBX_TEST_OUT/summary-$TAG.txt
