@@ -159,6 +159,8 @@ class MdpAssembler:
     def add(self, p):
         """Returns (complete datagram dict or None)."""
         e = self.pending.setdefault(p['id'], {'count': p['count'], 'parts': {}, 'first': None})
+        if p['part'] >= e['count']:
+            return None
         e['parts'][p['part']] = p['data']
         if p['part'] == 0:
             e['first'] = p
