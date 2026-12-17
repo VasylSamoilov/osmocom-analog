@@ -12,7 +12,7 @@ TXGAIN=${TXGAIN:-40}; RXGAIN=${RXGAIN:-40}; PPM=${PPM:-0}
 OUT=${OUT_DIR:-.}/run-$(date +%Y%m%d-%H%M%S)
 mkdir -p "$OUT"; cd "$OUT"
 echo "DL $DL_CH UL $UL_CH TX ${TXGAIN}dB RX ${RXGAIN}dB ppm $PPM -> $OUT"
-exec $M --no-config --headless -T -R --tx-channel $DL_CH --rx-channel $UL_CH --fbi 4 \
+exec $M --no-config --headless --tx-channel $DL_CH --rx-channel $UL_CH --fbi 4 \
   --base-id 1 --area-id 1 \
   --sdr-uhd --sdr-samplerate 240000 --sdr-tx-gain $TXGAIN --sdr-rx-gain $RXGAIN --sdr-ppm $PPM \
   --write-iq-rx-wave uplink-iq.wav -v 6 "$@" > base.log 2>&1

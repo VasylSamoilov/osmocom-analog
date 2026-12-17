@@ -21,7 +21,7 @@ mkdir -p "$CONVERTED"
 # Runs the base on the converted recording $1 and prints its decoded lines, each with the file name.
 decode() {
 	local name=$1
-	timeout "$BASE_TIMEOUT_S" "$MOBITEX_BIN" --no-config --headless -T -R \
+	timeout "$BASE_TIMEOUT_S" "$MOBITEX_BIN" --no-config --headless \
 		--tx-channel "$DOWNLINK_CHANNEL" --rx-channel "$UPLINK_CHANNEL" --fbi 4 --base-id 1 --area-id 1 \
 		--sdr-rx-file "$CONVERTED/$name" --sdr-file-format cf32 --sdr-samplerate "$SAMPLE_RATE_HZ" \
 		--sdr-file-centre "$UPLINK_CENTRE_HZ" --sdr-file-pace fast --sdr-tx-file /dev/null -v "$DEBUG_LEVEL" 2>&1 \

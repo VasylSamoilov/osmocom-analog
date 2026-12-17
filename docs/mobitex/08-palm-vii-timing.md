@@ -391,7 +391,7 @@ The timer is SVP6 byte 9 × 250 ms. The default byte 9 is 0x28 (10 s). A timer o
 
 #### f. What osmocom does (link.c, 2026-12-15)
 - `mobitex_mobile_t.mode`: `MOBITEX_MODE_UNKNOWN` (default), `NORMAL`, `BATTERY`, set only by MODE (`link_mode`). ACTIVE is decoded as the ESN.
-- `link_listens()`: normal mode always; every mobile while no SVP6 goes (no `-T`: no sweep, so nobody stands by); else only before `awake_until`, with the frame, the shift and the slack.
+- `link_listens()`: normal mode always; every mobile while no SVP6 goes (no TX frequency: no sweep, so nobody stands by); else only before `awake_until`, with the frame, the shift and the slack.
 - `awake_until` (a lower bound of when it listens):
   - any frame heard (`link_heard`, which runs for MODE too): the next SVP6 head (e iii);
   - an answer to our MRM (ACK, NACK, REB with its seq) or the ACK to our AKT: the first SVP6 head at or after (end of our frame + TT − 0.5 s) (e i, with the optional extension);

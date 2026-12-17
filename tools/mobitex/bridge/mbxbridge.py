@@ -501,7 +501,7 @@ def main():
         logname = 'base.log' if n == 1 else 'base-%d.log' % n
         threading.Thread(target=rx_writer, args=(rx,), daemon=True).start()
         b = subprocess.Popen(
-            [M, '--no-config', '--headless', '-T', '-R', '--tx-channel', str(DL_CH), '--rx-channel', str(UL_CH),
+            [M, '--no-config', '--headless', '--tx-channel', str(DL_CH), '--rx-channel', str(UL_CH),
              '--fbi', '4', '--base-id', '1', '--area-id', '1',
              '--sdr-rx-file', rx, '--sdr-file-format', 'cf32', '--sdr-samplerate', str(FS),
              '--sdr-file-centre', str(UL_HZ), '--sdr-file-pace', os.environ.get('BASE_PACE', 'real'),

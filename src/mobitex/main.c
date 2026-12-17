@@ -88,8 +88,7 @@
  * times 250 ms minus 1.5 s, is not positive */
 #define TIME_TO_NEXT_STANDBY_MIN	7
 
-static int tx = 0;
-static int rx = 1;
+static int tx = 0;		/* the transmitter runs: a TX frequency is given, or loopback */
 static double rx_frequency = 0.0;
 static double tx_frequency = 0.0;
 static int fbi = DEFAULT_FBI;
@@ -154,11 +153,8 @@ static int gateway_term_mans = 0;
 
 static void print_help_frequency(void)
 {
-	printf("\nFrequency options (Mobitex is FDD — TX and RX use separate frequencies):\n");
-	printf(" -T --tx\n");
-	printf("        Enable transmitter.\n");
-	printf(" -R --rx\n");
-	printf("        Enable receiver. (default)\n");
+	printf("\nFrequency options (Mobitex is FDD — TX and RX use separate frequencies; the receiver always\n"
+	       "runs, the transmitter when a TX frequency or channel is given):\n");
 	printf("    --rx-freq <MHz>\n");
 	printf("        Receive frequency in MHz (what this instance listens on).\n");
 	printf("    --tx-freq <MHz>\n");
@@ -176,10 +172,10 @@ static void print_help_frequency(void)
 	printf("        ch 3661 = 935.7625 MHz (downlink, base station transmits)\n");
 	printf("        ch  541 = 896.7625 MHz (uplink, base station receives)\n");
 	printf("        Duplex offset: 3120 channels = 39 MHz\n");
-	printf("    To monitor a base station downlink (RX-only, default):\n");
+	printf("    To monitor a base station downlink (RX only):\n");
 	printf("        mobitex --rx-channel 3661 --fbi 4\n");
 	printf("    To operate as base station (TX on downlink, RX on uplink):\n");
-	printf("        mobitex -T -R --tx-channel 3661 --rx-channel 541 --fbi 4\n");
+	printf("        mobitex --tx-channel 3661 --rx-channel 541 --fbi 4\n");
 }
 
 static void print_help_protocol(void)
@@ -586,8 +582,6 @@ static int option_gateway_term_man(const char *text)
 }
 
 static const struct mobitex_option mobitex_options[] = {
-	{ 'T', "tx", OPTION_FLAG, .int_value = &tx },
-	{ 'R', "rx", OPTION_FLAG, .int_value = &rx },
 	{ OPT_RX_FREQ, "rx-freq", OPTION_MHZ, .double_value = &rx_frequency },
 	{ OPT_TX_FREQ, "tx-freq", OPTION_MHZ, .double_value = &tx_frequency },
 	{ 'D', "deviation", OPTION_DOUBLE, .double_value = &deviation },
@@ -832,24 +826,16 @@ static int channels_to_frequencies(void)
 	return 0;
 }
 
-/* Mobitex is FDD: a base that sends and receives needs two different frequencies. With one
- * direction off, the frequency of the other is not used. */
+/* The receiver always runs; Mobitex is FDD, so a transmit frequency must differ from it */
 static int frequencies_check(void)
 {
-	if (!tx || !rx || loopback)
+	if (loopback)
 		return 0;
-	if (rx_frequency > 0.0 && tx_frequency <= 0.0) {
-		fprintf(stderr, "Mobitex is FDD: TX enabled but no --tx-freq given. "
-		        "Use --tx-freq or disable TX.\n");
+	if (rx_frequency <= 0.0) {
+		fprintf(stderr, "No receive frequency: give --rx-freq or --rx-channel.\n");
 		return -EINVAL;
 	}
-	if (tx_frequency > 0.0 && rx_frequency <= 0.0) {
-		fprintf(stderr, "Mobitex is FDD: RX enabled but no --rx-freq given. "
-		        "Use --rx-freq or disable RX.\n");
-		return -EINVAL;
-	}
-	if (rx_frequency > 0.0 && tx_frequency > 0.0 &&
-	    rx_frequency == tx_frequency) {
+	if (tx_frequency > 0.0 && rx_frequency == tx_frequency) {
 		fprintf(stderr, "Mobitex is FDD: TX and RX frequencies must differ.\n");
 		return -EINVAL;
 	}
@@ -865,7 +851,7 @@ static int transceiver_create(uint16_t bitsync)
 	rc = mobitex_create("mobitex", rx_frequency, tx_frequency,
 			    num_device ? dsp_device[0] : "", use_sdr,
 			    dsp_samplerate, rx_gain, tx_gain,
-			    tx, rx,
+			    tx, 1,
 			    deviation, polarity,
 			    scrambling, ramnet,
 			    bitsync, frsync_index,
@@ -963,6 +949,8 @@ static int base_start(uint16_t bitsync)
 {
 	if (channels_to_frequencies() < 0)
 		return -EINVAL;
+	tx = loopback || tx_frequency > 0.0;
+	main_mobile_set_directions(tx, 1);
 	/* An SVP2 (channel order) is sent only when --upfreq or --dofreq is given, as a mobile goes
 	 * to the channel it orders. The downlink channel defaults to the TX channel, which is entry 0
 	 * of the SVP3 channel list. */
@@ -1016,9 +1004,6 @@ int main(int argc, char *argv[])
 
 	/* the bit sync of the direction this end sends in */
 	bitsync = (direction && direction[0] == 'm') ? MOBITEX_BITSYNC_MOBILE : MOBITEX_BITSYNC_BASE;
-	if (loopback)
-		tx = rx = 1;
-	main_mobile_set_directions(tx, rx);
 	fm_init(fast_math);
 
 	started = (base_start(bitsync) == 0);
