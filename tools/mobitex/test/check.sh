@@ -17,6 +17,8 @@
 #              failures (retries and the end of the run make the counts vary)
 #   SUM_EXTRA  more base log patterns (extended regular expression) for the summary
 #   KEEP_SPOOL non-empty: Elaine's spool of the slot is kept from the run before
+#   APP_SUM    a command run before the comparison with the run directory, TAG and the summary file; it
+#              may add to the summary, and its failure fails the run without storing a baseline
 . "$(dirname "$0")/lib.sh"
 
 SLOT=$1
@@ -161,8 +163,13 @@ run_dir=$(latest_run_dir)
 [ -n "$run_dir" ] && [ "$run_dir" != "$before" ] || die "$TAG: no new run directory"
 SUMMARY=$MBX_TEST_OUT/summary-$TAG.txt
 summarise "$run_dir" > "$SUMMARY"
-compare_baseline "$SUMMARY" "$MBX_BASELINES/$EXPECT_TAG.txt" "$TAG ($DEVICE)"
-result=$?
+if [ -n "$APP_SUM" ] && ! "$APP_SUM" "$run_dir" "$TAG" "$SUMMARY"; then
+	echo "$TAG ($DEVICE): FAIL, the application's own results (above)"
+	result=1
+else
+	compare_baseline "$SUMMARY" "$MBX_BASELINES/$EXPECT_TAG.txt" "$TAG ($DEVICE)"
+	result=$?
+fi
 tr '\n' ';' < "$SUMMARY"
 echo
 echo "$TAG screen: $SHOTS_DIR/$TAG.png ($run_dir)"

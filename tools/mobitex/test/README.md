@@ -14,6 +14,8 @@ Each test reduces its logs to a short summary and compares it with a stored base
 | `scenarios.sh NAME [SLOT]` | One scenario: a `check.sh` run with scripted taps, compared with `baselines/<NAME>.txt`. `scenarios.sh list` names them, `scenarios.sh all [SLOT]` runs the activation and the repeatable scenarios at once on SLOT (default 4) and the next slots. |
 | `act.sh SLOT full` | Over-the-air activation of a never-activated Palm VIIx, then a deactivation order from Elaine; compared with `baselines/activation.txt`. Single steps (`start`, `fresh`, `fill`, `shot`, `tap`, `stop`) help when a tap position has to be found. |
 | `mbx-ocr.sh PNG...` | Reads the output field of the MbxTest Palm application from full-screen screenshots by text recognition (`tesseract`). |
+| `mbx.sh SLOT TAG SECS DEVICE` | One MbxTest run (`../palm-test`), called by `scenarios.sh`: the base routes the Palm's IP through the TUN device `mbx0` to `echo-server.py`, a screenshot is taken every 3 s for `mbx-sum.sh`. The run has a network namespace of its own (`unshare -rn`, no root needed) with its own `mbx0`, so the host needs no TUN device and runs on several slots do not meet. |
+| `mbx-sum.sh RUN_DIR TAG SUMMARY` | Adds an MbxTest run's own events to its summary (the base's TUN routing, what the echo server answered, MbxTest's results read from the screenshots) and fails the run when MbxTest reports a failure. `check.sh` runs it as `APP_SUM`. |
 | `lib.sh` | Settings and helpers the scripts share. |
 
 Scenarios:
@@ -27,10 +29,22 @@ Scenarios:
 | `vii-ulbad` | Palm VII | a long mail with 40 % of the uplink blocks damaged |
 | `viix-dlbad` | Palm VIIx | the index page with 10 % of the downlink blocks damaged |
 | `viix-drop` | Palm VIIx | the index page with 30 % of the downlink frames lost |
+| `mbx-tcp` | Palm VIIx | MbxTest TCP to 172.31.255.254 (raw IP), then to 10.255.255.254 (compressed UDP/IP form) |
+| `mbx-udp` | Palm VIIx | MbxTest UDP to 172.31.255.254 |
+| `mbx-ping` | Palm VIIx | MbxTest ping to 172.31.255.254, then to 10.255.255.254 |
+| `mbx-ctp` | Palm VIIx | MbxTest CTP echo, message generator and discard to Elaine |
+| `mbx-all` | Palm VIIx | MbxTest All: TCP, UDP, ping, CTP, Web, Mail. Mail and the count are not compared (`MBX_IGNORE`): the bridge cuts Mail's 28-block uplink frame in two when the emulator pauses between blocks, and the two parts collide |
+| `mbx-all-vii` | Palm VII | MbxTest All, all eight compared |
 
-The last three inject loss. The emulated Palm does not answer damaged frames the same way on every run,
-so their summaries vary; they have no stored baseline and are not part of `all`. Run them with
-`MBX_STORE_BASELINE=1` and `MBX_BASELINES` set to a scratch directory, and read the summary.
+`scenarios.sh mbx [S1 S2 S3]` runs the six MbxTest scenarios, three at a time on slots 12, 13 and 14 or
+the slots given. Their summaries add the base's TUN routing (`tun:`), what `echo-server.py` answered
+(`echo:`) and MbxTest's results (`app:`); a test MbxTest reports as FAILED fails the run before the
+comparison, and its summary is never stored as a baseline.
+
+The loss scenarios (`vii-ulbad`, `viix-dlbad`, `viix-drop`) inject loss. The emulated Palm does not
+answer damaged frames the same way on every run, so their summaries vary; they have no stored baseline
+and are not part of `all`. Run them with `MBX_STORE_BASELINE=1` and `MBX_BASELINES` set to a scratch
+directory, and read the summary.
 
 ## Settings
 
@@ -46,6 +60,8 @@ so their summaries vary; they have no stored baseline and are not part of `all`.
 | `MBX_VII_NV` | none, required by the Palm VII runs | the NV preferences of an activated Palm VII, one record per line (creator, ID, hex data): the gateway's public key record and the unit's activation record, which must match `MBX_KEYS`; kept outside the repository |
 | `MBX_ACT_KEY` | the units' activation key | DES key Elaine uses on activation pages, 16 hex digits |
 | `MBX_DISPLAY_BASE` | 79 | X display number of slot 0 |
+| `MBX_IGNORE` | set by the scenario | MbxTest runs: summary lines (extended regular expression) moved to `summary-<tag>.txt.ignored` and not compared |
+| `MBX_GCOV` | not set | MbxTest runs with a coverage build of the base: the directory its counters are written to (`GCOV_PREFIX`) |
 
 A slot is one run's X display (`MBX_DISPLAY_BASE` + slot), gateway ports (4060 + 2 x slot and the next)
 and directories in `MBX_TEST_OUT`. Runs on different slots can run at the same time. A missing X display

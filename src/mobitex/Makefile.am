@@ -77,7 +77,8 @@ SHELLCHECK_FLAGS =
 mobitex_shell = $(mobitex_tools)/emu/emu.sh $(mobitex_tools)/sdr/base-run.sh \
 	$(mobitex_tools)/sdr/uplink-monitor.sh $(mobitex_tools)/bramble/hooks/phone \
 	$(mobitex_tools)/test/lib.sh $(mobitex_tools)/test/check.sh $(mobitex_tools)/test/scenarios.sh \
-	$(mobitex_tools)/test/act.sh $(mobitex_tools)/test/regress.sh $(mobitex_tools)/test/mbx-ocr.sh
+	$(mobitex_tools)/test/act.sh $(mobitex_tools)/test/regress.sh $(mobitex_tools)/test/mbx-ocr.sh \
+	$(mobitex_tools)/test/mbx.sh $(mobitex_tools)/test/mbx-sum.sh
 # Python scripts without a .py name, which ruff would not find in the directory by itself
 mobitex_python_scripts = $(mobitex_tools)/bramble/hooks/pager
 

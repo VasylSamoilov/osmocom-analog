@@ -1,0 +1,16 @@
+Access request ABD
+acknowledged
+Gateway: IP
+Gateway: MAN
+RX Frame: ABD
+RX Frame: ACK
+RX Frame: MRM
+TX ACK
+TX ATD
+TX GROUPLIST
+TX LIVE
+TX MRM
+tun: open mbx0
+app: CTP discard: OK
+app: CTP echo: OK
+app: CTP msggen: OK

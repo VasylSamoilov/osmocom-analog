@@ -1,0 +1,20 @@
+Access request ABD
+acknowledged
+Gateway: CUDP
+Gateway: IP
+Gateway: MAN
+RX Frame: ABD
+RX Frame: ACK
+RX Frame: MRM
+TX ACK
+TX ATD
+TX GROUPLIST
+TX LIVE
+TX MRM
+tun: CUDP flags 0x10 protocol 1
+tun: IP protocol 1 from the host 10.255.255.254 as CUDP
+tun: IP protocol 1 from the host 172.31.255.254 as raw IP
+tun: IP protocol 1 to the host 10.255.255.254
+tun: IP protocol 1 to the host 172.31.255.254
+tun: open mbx0
+app: ping: OK

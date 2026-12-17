@@ -2,6 +2,8 @@
 # scenarios.sh NAME [SLOT]   one scenario on slot SLOT (default 0); PASS or FAIL against $MBX_BASELINES/NAME.txt
 # scenarios.sh all [SLOT]    the activation and the repeatable scenarios at once, on SLOT (default 4) and the
 #                            slots after it; the results are printed when all have ended
+# scenarios.sh mbx [S1 S2 S3] the MbxTest scenarios (MBX_LIST), three at a time on slots S1 to S3 (default
+#                            12, 13 and 14)
 # scenarios.sh list          the scenario names
 # Each scenario is a check.sh run with its own user actions; its summary lists the events seen, not
 # their counts. The loss scenarios (LOSS_LIST) do not give the same summary on every run, so they are
@@ -27,11 +29,47 @@ VIIX_PAGES="$VIIX_INDEX 15:220,316 15:472,140 6:220,449 15:472,140 6:220,482 20:
 MAIL_CMDS='reset-soft;launch WMessaging'
 LAUNCHER_CMDS='reset-soft;launch Launcher'
 
+# MbxTest (../palm-test) through the base's IP gateway, each run by mbx.sh.
+MBX_LIST="mbx-tcp mbx-udp mbx-ping mbx-ctp mbx-all mbx-all-vii"
+DEFAULT_MBX_SLOTS=(12 13 14)
+# Install, soft reset, and the launch about 10 s after the reset: an install or launch given while the
+# Palm is still starting up may never complete. The emulator command debug-info only prints the debugger
+# state; the bridge waits 2 s after each command.
+MBX_CMDS="install $TOOLS_DIR/palm-test/MbxTest.prc;reset-soft;debug-info;debug-info;debug-info;debug-info;launch MbxTest"
+# MbxTest's buttons TCP, UDP, Ping, CTP and All on the X display.
+MBX_TCP=208,228
+MBX_UDP=301,228
+MBX_PING=394,228
+MBX_CTP=487,228
+MBX_ALL=226,270
+MBX_START_S=45		# MbxTest has opened the network by then
+# The Host field changed to 10.255.255.254 (follows a delay): tap the end of the field, erase its 14
+# characters, type the address.
+MBX_HOST_10="460,186 $(printf '0:k=BackSpace %.0s' {1..14})1:t=460,186,10.255.255.254"
+# All on the Palm VIIx: the bridge cuts Mail's 28-block uplink frame in two when the emulator pauses
+# between two blocks, the two parts collide, and Mail fails or needs repairs depending on the timing.
+MBX_ALL_VIIX_IGNORE='^app: ([Mm]ail[a-z ]*: |[0-9]+ of 8 passed)|^mail |^RX Frame: RES|^TX RES'
+
 # Runs scenario $1 on slot $2. A subshell, so the settings of one scenario do not reach the next.
 run_scenario() (
-	local name=$1 slot=$2 secs device
-	unset MAILS UL_BAD DL_BAD UL_DROP DL_DROP LOSS_SEED SUM_EXTRA
+	local name=$1 slot=$2 secs device runner=$TEST_DIR/check.sh
+	unset MAILS UL_BAD DL_BAD UL_DROP DL_DROP LOSS_SEED SUM_EXTRA MBX_IGNORE
 	case $name in
+	mbx-tcp)
+		runner=$TEST_DIR/mbx.sh CMDS=$MBX_CMDS TAPS="$MBX_START_S:$MBX_TCP 25:$MBX_HOST_10 3:$MBX_TCP" \
+			secs=110 device=PalmVIIx ;;
+	mbx-udp)
+		runner=$TEST_DIR/mbx.sh CMDS=$MBX_CMDS TAPS="$MBX_START_S:$MBX_UDP" secs=80 device=PalmVIIx ;;
+	mbx-ping)
+		runner=$TEST_DIR/mbx.sh CMDS=$MBX_CMDS TAPS="$MBX_START_S:$MBX_PING 20:$MBX_HOST_10 3:$MBX_PING" \
+			secs=110 device=PalmVIIx ;;
+	mbx-ctp)
+		runner=$TEST_DIR/mbx.sh CMDS=$MBX_CMDS TAPS="$MBX_START_S:$MBX_CTP" secs=100 device=PalmVIIx ;;
+	mbx-all)
+		runner=$TEST_DIR/mbx.sh CMDS=$MBX_CMDS TAPS="$MBX_START_S:$MBX_ALL" secs=290 device=PalmVIIx \
+			MBX_IGNORE=$MBX_ALL_VIIX_IGNORE ;;
+	mbx-all-vii)
+		runner=$TEST_DIR/mbx.sh CMDS=$MBX_CMDS TAPS="$MBX_START_S:$MBX_ALL" secs=290 device=PalmVII ;;
 	vii-imsg)
 		MAILS=$TEST_DIR/data/spool1.txt CMDS=$MAIL_CMDS TAPS=$VII_MAIL secs=130 device=PalmVII ;;
 	viix-web)
@@ -49,9 +87,27 @@ run_scenario() (
 	*)
 		die "unknown scenario $name" ;;
 	esac
-	export MAILS UL_BAD DL_BAD DL_DROP LOSS_SEED SUM_EXTRA CMDS TAPS EXPECT_TAG=$name
-	"$TEST_DIR/check.sh" "$slot" "$name" "$secs" "$device"
+	export MAILS UL_BAD DL_BAD DL_DROP LOSS_SEED SUM_EXTRA MBX_IGNORE CMDS TAPS EXPECT_TAG=$name
+	"$runner" "$slot" "$name" "$secs" "$device"
 )
+
+# The MbxTest scenarios, three at a time on the slots given (default 12, 13 and 14).
+run_mbx() {
+	local slots=("$@") names name i=0
+	[ ${#slots[@]} = 3 ] || slots=("${DEFAULT_MBX_SLOTS[@]}")
+	read -ra names <<< "$MBX_LIST"
+	for name in "${names[@]}"; do
+		run_scenario "$name" "${slots[$((i % 3))]}" > "$MBX_TEST_OUT/result-$name.txt" 2>&1 &
+		i=$((i + 1))
+		[ $((i % 3)) = 0 ] && wait
+	done
+	wait
+	for name in "${names[@]}"; do
+		grep -m 1 -E "^$name .*(PASS|FAIL|baseline stored)" "$MBX_TEST_OUT/result-$name.txt" \
+			|| echo "$name: no result ($MBX_TEST_OUT/result-$name.txt)"
+	done
+	echo "details: $MBX_TEST_OUT/result-*.txt"
+}
 
 run_all() {
 	local slot=$1 name names
@@ -69,9 +125,10 @@ run_all() {
 }
 
 case $1 in
-list)       echo "$REPEATABLE_LIST activation $LOSS_LIST" ;;
+list)       echo "$REPEATABLE_LIST activation $LOSS_LIST $MBX_LIST" ;;
 activation) "$TEST_DIR/act.sh" "${2:-0}" full ;;
 all)        run_all "${2:-$DEFAULT_ALL_SLOT}" ;;
-"")         die "usage: scenarios.sh NAME [SLOT] | all [SLOT] | list" ;;
+mbx)        shift; run_mbx "$@" ;;
+"")         die "usage: scenarios.sh NAME [SLOT] | all [SLOT] | mbx [SLOT SLOT SLOT] | list" ;;
 *)          run_scenario "$1" "${2:-0}" ;;
 esac
