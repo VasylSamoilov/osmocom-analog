@@ -69,6 +69,8 @@ the same way.
 Mail to a handheld: a file `spool/inbox/<MAN in hex>/<name>.txt` with header lines (`From:`,
 `To:`, `Subject:`), an empty line and the body. It goes out once the base has passed anything to
 Bramble; when the handheld acknowledges the datagram the file moves to `spool/delivered/<MAN>/`.
+A file Bramble cannot send (for example a text part in an unknown charset) moves to
+`spool/failed/<MAN>/`, with the reason in the log.
 Mail from a handheld lands in `spool/outbox/<MAN>/<time>-<transaction id>.eml`.
 
 ## Tested

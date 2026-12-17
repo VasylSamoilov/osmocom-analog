@@ -638,7 +638,14 @@ class Bramble:
                 if path in h.sending.values() or path in [x[2] for x in h.outq] or not fn.endswith('.txt') \
                         or h.retry.get(path, 0) > time.time():
                     continue
-                self.send_mail(h, path)
+                try:
+                    self.send_mail(h, path)
+                except Exception as e:  # noqa: BLE001
+                    failed = os.path.join(SPOOL, 'failed', md)
+                    os.makedirs(failed, exist_ok=True)
+                    os.replace(path, os.path.join(failed, fn))
+                    log('MAN %06X: %s not sent (%s: %s), moved to failed/%s/'
+                        % (man, fn, type(e).__name__, e, md))
 
     def send_cmime(self, h, content, what, path=None):
         h.txid = (h.txid + 1) & 0x7FFFFFFF
