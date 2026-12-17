@@ -215,7 +215,8 @@ int options_config_file(int argc, char *argv[], const char *_config_file, int (*
 				param[j++] = *p++;
 			}
 			param[j] = '\0';
-			args[i] = options_strdup(param);
+			if (i < (int)(sizeof(args) / sizeof(args[0])))
+				args[i] = options_strdup(param);
 			sprintf(strchr(params, '\0'), " '%s'", param);
 			/* skip white spaces behind option */
 			while (*p > '\0' && *p <= ' ')
