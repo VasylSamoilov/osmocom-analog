@@ -151,6 +151,8 @@ enum mobitex_link_control_offset {
 #define MOBITEX_LC_NIBBLE_BITS		4
 #define MOBITEX_LC_NIBBLE_MASK		0x0F
 #define MOBITEX_LC_SEQ_MAX		14
+/* Sequence number 15 marks an unnumbered MRM, which is never taken as a repeat */
+#define MOBITEX_LC_SEQ_UNNUMBERED	15
 
 /* In a frame for every mobile (SVP, FRI, TST), byte 4 holds instead a priority in its top 3
  * bits and a mask length in its low 5 bits. Priority 0 with the mask length 24 addresses every
@@ -165,6 +167,8 @@ enum mobitex_link_control_offset {
 /* In a repeat request (REB), bytes 6 to 9 hold the bad-block bitmap, big endian: bit 31 - i is
  * set when block i is to be sent again. */
 #define MOBITEX_REB_BITMAP		6
+/* The bit of block 0 in that bitmap; block i has this bit shifted right by i */
+#define MOBITEX_REB_BLOCK0		0x80000000U
 
 /* A channel change order (BKD), as a mobile reads it: a flags word in bytes 6 and 7; with the
  * uplink flag the uplink
@@ -544,9 +548,9 @@ typedef struct mobitex_msg {
 /* A downlink MPAK at the base (queue or mailbox) */
 typedef struct mobitex_mrm {
 	struct mobitex_mrm *next;
-	uint8_t  data[MOBITEX_FRAME_DATA_BYTES]; /* MPAK header + payload */
+	uint8_t  data[MOBITEX_FRAME_DATA_BYTES]; /* the MPAK: header and payload */
 	int      len;
-	uint8_t  seq;           /* MRM seq while it is being sent (1..14), 0 = not yet */
+	uint8_t  seq;           /* MRM sequence number while it is being sent (1 to 14), 0 = not yet */
 	int      tries;         /* transmissions so far */
 	double   stored;        /* link_now when put in the mailbox */
 } mobitex_mrm_t;
@@ -573,49 +577,49 @@ typedef struct mobitex_mobile {
 	uint32_t man;
 	int      inactive;      /* sent INACTIVE, or reached INACTIVATION THRESHOLD */
 	int      polled;        /* inactivated by the network: polled with SVP5 */
-	int      mode;          /* MOBITEX_MODE_*, from its MODE MPAK only */
+	enum mobitex_mode mode; /* from its MODE MPAK only */
 	double   awake_until;   /* link_now until which it surely listens (not normal mode) */
 	double   dl_end;        /* end of our last MRM/AKT to it (it starts its timer at it) */
 	double   svp5_at;       /* end of the last SVP5 that polled it, 0 = none */
 	double   inactive_at;   /* link_now when it became inactive */
 	int      failures;      /* MPAKs in a row not delivered */
 	int      akt_ok;        /* answered an AKT since the last failure */
-	enum mobitex_link_tx tx;
+	enum mobitex_link_tx tx; /* what the base waits for from it */
 	double   timer;         /* seconds left for the answer */
-	int      akt_tries;
-	uint8_t  dl_seq;        /* seq of the last MRM sent to it, 1..14 (its duplicate check) */
-	mobitex_mrm_t *queue;   /* FIFO, the head is the one being sent */
-	int      queued;
-	mobitex_mrm_t *mailbox; /* FIFO, held while it is inactive */
-	int      mailboxed;
-	/* uplink: the last seq taken from it (duplicate check) */
-	int      ul_used;
-	uint8_t  ul_seq;
-	uint32_t ul_sum;
-	double   ul_time;
+	int      akt_tries;     /* AKTs sent since the last one it answered */
+	uint8_t  dl_seq;        /* sequence number of the last MRM sent to it, 1 to 14 (its duplicate check) */
+	mobitex_mrm_t *queue;   /* first in, first out; the head is the one being sent */
+	int      queued;        /* MPAKs in the queue */
+	mobitex_mrm_t *mailbox; /* first in, first out; held while it is inactive */
+	int      mailboxed;     /* MPAKs in the mailbox */
+	/* uplink: the last MRM taken from it, for the duplicate check */
+	int      ul_used;       /* 1 once an MRM was taken */
+	uint8_t  ul_seq;        /* its sequence number */
+	uint32_t ul_sum;        /* the hash of its bytes */
+	double   ul_time;       /* link_now when it came */
 	/* downlink repair: the mobile's REB for the queue head, with the bitmap as sent on the air
-	 * (bit 31 - i = block i), answered with a RES */
+	 * (bit 31 - i for block i), answered with a RES */
 	uint32_t dl_reb;
-	int      res_tries;
+	int      res_tries;     /* RESs for it that went unanswered */
 	/* uplink repair: an MRM from it with bad blocks, held for its RES */
 	uint8_t  ul_hold[MOBITEX_FRAME_DATA_BYTES];
 	int      ul_hold_blocks;    /* 0 = none */
-	int      ul_hold_bytes_last;
+	int      ul_hold_bytes_last; /* bytes used in its last block */
 	uint8_t  ul_hold_seq;
-	uint32_t ul_hold_bad;       /* bit n = block n bad */
+	uint32_t ul_hold_bad;       /* bit n set: block n bad */
 	int      ul_hold_tries;     /* REBs sent for it */
 	int      ul_due;            /* answer to send: MOBITEX_FT_REB or MOBITEX_FT_NACK, 0 = none */
 	/* uplink: an access request (ABD/ABL) waiting for the grant */
 	int      abd_blocks;    /* 0 = none */
 	uint8_t  abd_grant;     /* the grant to send: ATD (to ABD) or ATL (to ABL) */
-	uint32_t abd_order;
-	/* half duplex: when it is (expected to be) sending, as seen on the
-	 * base's uplink (link_now), 0/0 = not */
+	uint32_t abd_order;     /* when the request came, counted in link_order */
+	/* half duplex: when it is expected to be sending, as seen on the base's uplink (link_now),
+	 * both 0 when not */
 	double   tx_from, tx_to;
-	/* when its answer to our last frame is expected (link_now of the end of
-	 * that frame, and the answer's air time), to measure the round trip */
+	/* when its answer to the base's last frame is expected (link_now of the end of that frame,
+	 * and the answer's air time), to measure the round trip */
 	double   expect_from, expect_len;
-	/* its own measured shift (end of our frame -> start of its answer) and
+	/* its own measured shift (from the end of the base's frame to the start of its answer) and
 	 * mean deviation, used from LINK_EST_MIN samples on */
 	double   shift, dev;
 	int      est_n;
@@ -716,10 +720,11 @@ typedef struct mobitex {
 	/* Link-layer traffic to and from the mobiles (link.c) */
 	struct mobitex_mobile *mobiles;         /* every mobile heard or addressed */
 	uint32_t            link_rr_man;        /* the mobile served last (round robin) */
-	uint8_t  link_dl_seq_last;	/* seq of the last individual MRM sent, to any MAN */
-	uint32_t link_dl_seq_last_man;	/* ... and its MAN */
+	uint8_t             link_dl_seq_last;   /* sequence number of the last MRM sent to one mobile */
+	uint32_t            link_dl_seq_last_man; /* the MAN it went to */
 	int                 link_pending;       /* MPAKs queued at this base, all mobiles */
 	double              link_now;           /* seconds, advanced by the TX clock */
+/* The most expected uplink transmissions kept at a time */
 #define LINK_UL_SLOTS 64
 	struct {
 		double from, to;                /* link_now, as the answer appears on the uplink */
@@ -862,17 +867,17 @@ void link_ack(mobitex_t *mobitex, uint32_t man, uint8_t seq);
 void link_rx_mrm(mobitex_t *mobitex, uint32_t man, int good);
 void link_reserve(mobitex_t *mobitex, double frame_s, double answer_s);
 int  link_free_cycle_heard(const mobitex_t *mobitex);
-int  link_uplink_free(mobitex_t *mobitex, struct mobitex_mobile *mo, double frame_s, double answer_s);
-int  link_grant_pending(mobitex_t *mobitex);
-int  link_downlink_waiting(mobitex_t *mobitex);
+int  link_uplink_free(const mobitex_t *mobitex, const struct mobitex_mobile *mo, double frame_s, double answer_s);
+int  link_grant_pending(const mobitex_t *mobitex);
+int  link_downlink_waiting(const mobitex_t *mobitex);
 int  link_tx(mobitex_t *mobitex, int fri_due);
 void link_timers(mobitex_t *mobitex, double elapsed);
 void link_destroy(mobitex_t *mobitex);
 void link_mode(mobitex_t *mobitex, uint32_t man, int battery);
 void link_svp5_sent(mobitex_t *mobitex, uint32_t man, double frame_s);
-int  link_svp6_list(mobitex_t *mobitex, uint32_t *list, int max, int *g7);
+int  link_svp6_list(const mobitex_t *mobitex, uint32_t *list, int max, int *g7);
 void link_svp6_sent(mobitex_t *mobitex, const uint32_t *list, int n);
-int  link_fits(mobitex_t *mobitex, double frame_s);
+int  link_fits(const mobitex_t *mobitex, double frame_s);
 uint32_t link_svp5_target(mobitex_t *mobitex);
 void mobitex_tx_filler(mobitex_t *mobitex);
 int  mobitex_is_mobile_mode(const mobitex_t *mobitex);
