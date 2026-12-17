@@ -46,9 +46,6 @@ MBX_START_S=45		# MbxTest has opened the network by then
 # The Host field changed to 10.255.255.254 (follows a delay): tap the end of the field, erase its 14
 # characters, type the address.
 MBX_HOST_10="460,186 $(printf '0:k=BackSpace %.0s' {1..14})1:t=460,186,10.255.255.254"
-# All on the Palm VIIx: the bridge cuts Mail's 28-block uplink frame in two when the emulator pauses
-# between two blocks, the two parts collide, and Mail fails or needs repairs depending on the timing.
-MBX_ALL_VIIX_IGNORE='^app: ([Mm]ail[a-z ]*: |[0-9]+ of 8 passed)|^mail |^RX Frame: RES|^TX RES'
 
 # Runs scenario $1 on slot $2. A subshell, so the settings of one scenario do not reach the next.
 run_scenario() (
@@ -66,8 +63,7 @@ run_scenario() (
 	mbx-ctp)
 		runner=$TEST_DIR/mbx.sh CMDS=$MBX_CMDS TAPS="$MBX_START_S:$MBX_CTP" secs=100 device=PalmVIIx ;;
 	mbx-all)
-		runner=$TEST_DIR/mbx.sh CMDS=$MBX_CMDS TAPS="$MBX_START_S:$MBX_ALL" secs=290 device=PalmVIIx \
-			MBX_IGNORE=$MBX_ALL_VIIX_IGNORE ;;
+		runner=$TEST_DIR/mbx.sh CMDS=$MBX_CMDS TAPS="$MBX_START_S:$MBX_ALL" secs=290 device=PalmVIIx ;;
 	mbx-all-vii)
 		runner=$TEST_DIR/mbx.sh CMDS=$MBX_CMDS TAPS="$MBX_START_S:$MBX_ALL" secs=290 device=PalmVII ;;
 	vii-imsg)

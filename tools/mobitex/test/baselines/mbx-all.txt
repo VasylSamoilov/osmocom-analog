@@ -11,6 +11,9 @@ TX ATD
 TX GROUPLIST
 TX LIVE
 TX MRM
+mail from the Palm stored: H-T-01ABCD-0.txt
+mail to our user 01abcd@mobitex.local: into the inbox of MAN 01ABCD
+mail to the Palm: H-T-from-01ABCD-0.txt id N
 url=http://test.mobitex/echo
 url=http://test.mobitex/echo?n=N&r=R
 url=http://test.mobitex/size/N
@@ -30,3 +33,4 @@ echo: TCP closed
 echo: TCP connect
 echo: TCP from
 echo: UDP from
+app: 8 of 8 passed

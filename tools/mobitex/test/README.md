@@ -33,7 +33,7 @@ Scenarios:
 | `mbx-udp` | Palm VIIx | MbxTest UDP to 172.31.255.254 |
 | `mbx-ping` | Palm VIIx | MbxTest ping to 172.31.255.254, then to 10.255.255.254 |
 | `mbx-ctp` | Palm VIIx | MbxTest CTP echo, message generator and discard to Elaine |
-| `mbx-all` | Palm VIIx | MbxTest All: TCP, UDP, ping, CTP, Web, Mail. Mail and the count are not compared (`MBX_IGNORE`): the bridge cuts Mail's 28-block uplink frame in two when the emulator pauses between blocks, and the two parts collide |
+| `mbx-all` | Palm VIIx | MbxTest All: TCP, UDP, ping, CTP, Web, Mail, all eight compared |
 | `mbx-all-vii` | Palm VII | MbxTest All, all eight compared |
 
 `scenarios.sh mbx [S1 S2 S3]` runs the six MbxTest scenarios, three at a time on slots 12, 13 and 14 or
