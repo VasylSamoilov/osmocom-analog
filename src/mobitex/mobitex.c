@@ -597,6 +597,7 @@ static void mobitex_rx_born(mobitex_t *mobitex, const struct mobitex_rx_payload 
 
 	if (!mobitex->tx)
 		return;
+	link_registered(mobitex, sender);
 	LOGP_CHAN(DDSP, LOGL_NOTICE, "BORN from MAN=%06X (%s) -- sending LIVE then GROUPLIST.\n", sender, decoded);
 	mobitex_tx_live(mobitex, sender);
 	mobitex_tx_grouplist(mobitex, sender);
@@ -607,6 +608,8 @@ static void mobitex_rx_active(mobitex_t *mobitex, const struct mobitex_rx_payloa
 			      const char *decoded __attribute__((unused)))
 {
 	LOGP_CHAN(DDSP, LOGL_NOTICE, "ACTIVE from MAN=%06X -- mobile is present.\n", mobitex->mpak_header.sender_man);
+	if (!mobitex_is_mobile_mode(mobitex))
+		link_registered(mobitex, mobitex->mpak_header.sender_man);
 }
 
 /* MODE: from now on the link layer sends a battery saving mobile its traffic after an SVP6 that
@@ -614,8 +617,10 @@ static void mobitex_rx_active(mobitex_t *mobitex, const struct mobitex_rx_payloa
 static void mobitex_rx_mode(mobitex_t *mobitex, const struct mobitex_rx_payload *payload,
 			    const char *decoded __attribute__((unused)))
 {
-	if (!mobitex_is_mobile_mode(mobitex))
-		link_mode(mobitex, mobitex->mpak_header.sender_man, payload->data[MPAK_DTE_AT_MODE]);
+	if (mobitex_is_mobile_mode(mobitex))
+		return;
+	link_mode(mobitex, mobitex->mpak_header.sender_man, payload->data[MPAK_DTE_AT_MODE]);
+	link_registered(mobitex, mobitex->mpak_header.sender_man);
 }
 
 /* INACTIVE: the mobile powers off (MIS dialogue 8.1). Until it is heard again its traffic waits in
@@ -633,6 +638,8 @@ static void mobitex_rx_roam(mobitex_t *mobitex, const struct mobitex_rx_payload 
 			    const char *decoded __attribute__((unused)))
 {
 	LOGP_CHAN(DDSP, LOGL_NOTICE, "ROAM from MAN=%06X -- mobile roaming.\n", mobitex->mpak_header.sender_man);
+	if (!mobitex_is_mobile_mode(mobitex))
+		link_registered(mobitex, mobitex->mpak_header.sender_man);
 }
 
 /* ESN INFO, the answer to an ESNREQ: the ESN is shown. */
@@ -1633,11 +1640,10 @@ static void mobitex_tx_svp6(mobitex_t *mobitex, double now)
 					    &mobitex->tx_svp6_g7);
 	mobitex->tx_svp6_num = mobitex->sweep_count & MOBITEX_SVP6_NUM_MASK;
 	mobitex_tx_svp(mobitex, MOBITEX_SVP6);
-	if (mobitex->tx_svp6_n) {
+	if (mobitex->tx_svp6_n)
 		LOGP_CHAN(DDSP, LOGL_INFO, "SVP6 lists %d mobile(s) with traffic waiting, first MAN=%06X%s.\n",
 			  mobitex->tx_svp6_n, mobitex->tx_svp6_list[0], mobitex->tx_svp6_g7 ? " (G7)" : "");
-		link_svp6_sent(mobitex, mobitex->tx_svp6_list, mobitex->tx_svp6_n);
-	}
+	link_svp6_sent(mobitex, mobitex->tx_svp6_list, mobitex->tx_svp6_n);
 	if (now - mobitex->sweep_next > MOBITEX_SWEEP_LATE_S)
 		LOGP_CHAN(DDSP, LOGL_NOTICE, "SVP6 %.0f ms late.\n", (now - mobitex->sweep_next) * MOBITEX_MS_PER_S);
 	mobitex->sweep_count++;

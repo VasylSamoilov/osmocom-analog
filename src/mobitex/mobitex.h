@@ -579,6 +579,8 @@ typedef struct mobitex_mobile {
 	int      polled;        /* inactivated by the network: polled with SVP5 */
 	enum mobitex_mode mode; /* from its MODE MPAK only */
 	double   awake_until;   /* link_now until which it surely listens (not normal mode) */
+	int      before_svp6;   /* registered, and no SVP6 sent since: its timer has the terminal's own length */
+	double   poll_answer_at; /* link_now when it last answered an SVP5 poll, 0 = never */
 	double   dl_end;        /* end of our last MRM/AKT to it (it starts its timer at it) */
 	double   svp5_at;       /* end of the last SVP5 that polled it, 0 = none */
 	double   inactive_at;   /* link_now when it became inactive */
@@ -881,6 +883,7 @@ void link_mode(mobitex_t *mobitex, uint32_t man, int battery);
 void link_svp5_sent(mobitex_t *mobitex, uint32_t man, double frame_s);
 int  link_svp6_list(const mobitex_t *mobitex, uint32_t *list, int max, int *g7);
 void link_svp6_sent(mobitex_t *mobitex, const uint32_t *list, int n);
+void link_registered(mobitex_t *mobitex, uint32_t man);
 int  link_fits(const mobitex_t *mobitex, double frame_s);
 uint32_t link_svp5_target(mobitex_t *mobitex);
 void mobitex_tx_filler(mobitex_t *mobitex);

@@ -66,6 +66,10 @@
 /* The margin for a mobile's tick timer: an SVP6 up to this long before its transaction timer ends
  * still finds it awake (s) */
 #define LINK_TIMER_SPARE_S	0.5
+/* The transaction timer of a mobile that has not received an SVP6 since it registered: the
+ * shortest the terminals use until an SVP6 gives them ours, also while their registration is not
+ * yet acknowledged (s) */
+#define LINK_TRANSACTION_BEFORE_SVP6_S	3.0
 
 /* An uplink MRM of at most this many blocks with bad blocks is asked for again whole, with a
  * NACK (MIS: short messages, comprising only a few blocks, are retransmitted in full) */
@@ -281,11 +285,15 @@ static void link_awake_heard(const mobitex_t *mobitex, mobitex_mobile_t *mo)
 /* It received a frame of the base's that started its timer, at start (the base's clock; it
  * receives the frame a downlink latency later, as it receives each SVP6, so the comparison holds
  * in either clock): it stays awake through every SVP6 before the timer ends, and listens until
- * the first SVP6 at or after that, with LINK_TIMER_SPARE_S to spare for its tick timer. */
+ * the first SVP6 at or after that, with LINK_TIMER_SPARE_S to spare for its tick timer. Before
+ * it has received an SVP6 its timer may be shorter (LINK_TRANSACTION_BEFORE_SVP6_S). */
 static void link_awake_timer(const mobitex_t *mobitex, mobitex_mobile_t *mo, double start)
 {
-	double until = link_svp6_at(mobitex, start + mobitex->tx_transaction_time * MOBITEX_SVP6_TIME_UNIT_S
-					     - LINK_TIMER_SPARE_S);
+	double length = mobitex->tx_transaction_time * MOBITEX_SVP6_TIME_UNIT_S, until;
+
+	if (mo->before_svp6 && length > LINK_TRANSACTION_BEFORE_SVP6_S)
+		length = LINK_TRANSACTION_BEFORE_SVP6_S;
+	until = link_svp6_at(mobitex, start + length - LINK_TIMER_SPARE_S);
 
 	if (until > mo->awake_until)
 		mo->awake_until = until;
@@ -303,6 +311,21 @@ void link_mode(mobitex_t *mobitex, uint32_t man, int battery)
 	if (mo->mode != mode)
 		LOGP_CHAN(DDSP, LOGL_INFO, "MAN=%06X: %s mode.\n", man, battery ? "battery-saving" : "normal");
 	mo->mode = mode;
+}
+
+/* It registered (BORN, ACTIVE, ROAM or MODE): until the base sends the next SVP6 its transaction
+ * timer may have the terminal's own length. That SVP6 is sent after the registration was
+ * received, so it reaches the mobile after the mobile sent it, whatever the latencies. An ACTIVE
+ * that answers an SVP5 poll is no registration: the mobile was awake for the SVP6 after the SVP5. */
+void link_registered(mobitex_t *mobitex, uint32_t man)
+{
+	mobitex_mobile_t *mo = link_mobile_get(mobitex, man, 1);
+
+	if (!mo || mo->group)
+		return;
+	if (mo->poll_answer_at && mobitex->link_now - mo->poll_answer_at < LINK_ANSWER_LATEST_S)
+		return;
+	mo->before_svp6 = 1;
 }
 
 /* An SVP5 polling it went out, ending frame_s from now: if it answers, its timer started at the
@@ -374,11 +397,15 @@ int link_svp6_list(const mobitex_t *mobitex, uint32_t *list, int max, int *g7)
 	return n;
 }
 
-/* The SVP6 listing them went out now: each starts its timer at it. */
+/* An SVP6 went out now, listing n mobiles: every mobile registered before it now has our
+ * transaction time, and each listed one starts its timer at it. */
 void link_svp6_sent(mobitex_t *mobitex, const uint32_t *list, int n)
 {
+	mobitex_mobile_t *mo;
 	int i;
 
+	for (mo = mobitex->mobiles; mo; mo = mo->next)
+		mo->before_svp6 = 0;
 	for (i = 0; i < n; i++) {
 		mobitex_mobile_t *mo = link_mobile_get(mobitex, list[i], 0);
 
@@ -458,8 +485,10 @@ void link_heard(mobitex_t *mobitex, uint32_t man)
 	/* it sends: awake until the next SVP6 at least; if it answers an SVP5 poll, its timer started
 	 * at the SVP5 */
 	link_awake_heard(mobitex, mo);
-	if (mo->svp5_at && mobitex->link_now - mo->svp5_at < mobitex->tx_transaction_time * MOBITEX_SVP6_TIME_UNIT_S)
+	if (mo->svp5_at && mobitex->link_now - mo->svp5_at < mobitex->tx_transaction_time * MOBITEX_SVP6_TIME_UNIT_S) {
 		link_awake_timer(mobitex, mo, mo->svp5_at);
+		mo->poll_answer_at = mobitex->link_now;
+	}
 	mo->svp5_at = 0;
 	if (!mo->inactive)
 		return;
