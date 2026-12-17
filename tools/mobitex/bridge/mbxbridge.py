@@ -23,6 +23,8 @@ EMU_DEVICE: the emulated device, PalmVIIx (default) or PalmVII (Palm OS 3.2).
 Several runs side by side, each with its own: EMU_DISPLAY (the X display, default :79), GATEWAY (the
 gateway's address, default 127.0.0.1:4061) and GATEWAY_BIND (the base's end, default 127.0.0.1:4060).
 Logs in $BRIDGE_OUT_DIR/bridge-<time>/ (default: the current directory; base.log, emu.err, bridge.log).
+BRIDGE_KEEP_IQ: set to keep a copy of the base's receive and transmit IQ there (rx.keep.cf32,
+tx.keep.cf32, 1.9 MB per second each), for replays through another base.
 """
 import os, sys, time, threading, subprocess, queue, re
 import numpy as np
@@ -42,6 +44,7 @@ DL_HZ, UL_HZ = 939762500, 900762500
 HDR_ONLY_MIN_GAP = 0.1     # s: header-only frames to the emulator at most this often (the DSP would pass all)
 UL_DELAY = float(os.environ.get('UL_DELAY_MS', '0')) / 1000  # extra latency, emulator TX -> base RX (in memory)
 DL_DELAY = float(os.environ.get('DL_DELAY_MS', '0')) / 1000  # extra latency, base TX -> emulator RX (in memory)
+KEEP_IQ = bool(os.environ.get('BRIDGE_KEEP_IQ'))
 RX_START_DELAY = float(os.environ.get('RX_START_DELAY', '0'))  # s: wait before feeding osmocom's RX pipe (0: libwave reads a pipe as its data comes)
 # Loss injection (probabilities 0..1), for the retransmission paths of both ends:
 DL_DROP = float(os.environ.get('DL_DROP', '0'))  # a downlink data frame does not reach the emulator
@@ -143,12 +146,18 @@ def log(msg):
     logf.flush()
 
 
+def keep_file(path):
+    """The file for a copy of the IQ in the pipe at path, or None without BRIDGE_KEEP_IQ."""
+    return open(path.replace('.cf32', '.keep.cf32'), 'wb') if KEEP_IQ else None
+
+
 def rx_writer(path):
     """Continuous base RX IQ: noise, with the uplink bursts added at the time each is sent. Bursts
     that overlap are summed, as on air: two mobiles sending at once collide."""
     rng = np.random.default_rng(2)
     chunk = FS // 50
     active = []         # [start sample, IQ]
+    keep = keep_file(path)
     with open(path, 'wb', buffering=0) as f:
         time.sleep(RX_START_DELAY)
         t0, sent = time.monotonic(), 0
@@ -171,8 +180,11 @@ def rx_writer(path):
                     sig[lo - sent:hi - sent] += a[lo - st:hi - st]
             active = [x for x in active if x[0] + len(x[1]) > sent + n]
             sent += n
+            data = sig.astype(np.complex64).tobytes()
+            if keep:
+                keep.write(data)
             try:
-                f.write(sig.astype(np.complex64).tobytes())
+                f.write(data)
             except BrokenPipeError:
                 return
 
@@ -196,11 +208,14 @@ def downlink_reader(path, fifo):
     dec = dldecode.Decoder(FS)
     last_hdr_only = 0.0
     rest = b''
+    keep = keep_file(path)
     with open(path, 'rb', buffering=0) as f:
         while not stop.is_set():
             raw = f.read(FS // 100 * 8)          # 10 ms of cf32
             if not raw:
                 break
+            if keep:
+                keep.write(raw)
             # a pipe read need not end on a sample: keep the rest for the next one
             raw = rest + raw
             n = len(raw) // 8 * 8
