@@ -106,13 +106,28 @@ do_action() {
 	esac
 }
 
-# Runs the actions of TAPS; prints the seconds spent.
+# Runs the actions of TAPS; prints the seconds spent. Returns 1 when an app launch has hung the
+# emulator.
+launch_hung() {
+	grep -q 'emulator: launch hung' "$RUN/bridge-$TAG.txt" 2> /dev/null
+}
+
+# Sleeps $1 whole seconds; returns 1 as soon as an app launch has hung the emulator.
+nap() {
+	local end=$((SECONDS + $1))
+	while ((SECONDS < end)); do
+		launch_hung && return 1
+		sleep 1
+	done
+	! launch_hung
+}
+
 do_actions() {
 	local steps step delay waited=0 n=0
 	read -ra steps <<< "$TAPS"
 	for step in "${steps[@]}"; do
 		delay=${step%%:*}
-		sleep "$delay"
+		nap "$delay" || return 1
 		waited=$((waited + delay))
 		n=$((n + 1))
 		do_action "${step#*:}"
@@ -152,17 +167,17 @@ start_bridge "$SECS" "$IMAGE" "$RUN/bridge-$TAG.txt" "$RUN" "$RUN/bridge.pid"
 trap 'stop_from_files "${PID_FILES[@]}"; exit 1' EXIT TERM INT
 wait_emulator_up "$RUN/bridge-$TAG.txt" "$RUN/bridge.pid"
 
-waited=$(do_actions)
-sleep $((SECS - FINAL_SHOT_BEFORE_END_S - waited))
-screenshot "$DISP" "$SHOTS_DIR" "$TAG"
-sleep "$END_WAIT_S"
+if waited=$(do_actions) && nap $((SECS - FINAL_SHOT_BEFORE_END_S - waited)); then
+	screenshot "$DISP" "$SHOTS_DIR" "$TAG"
+	sleep "$END_WAIT_S"
+fi
 stop_from_files "${PID_FILES[@]}"
 rm -f "${PID_FILES[@]}"
 trap - EXIT TERM INT
 
 # An app launch that hung the emulator leaves the Palm without its app: the run says nothing about
-# the base, so it is made once more.
-if grep -q 'emulator: launch hung' "$RUN/bridge-$TAG.txt"; then
+# the base, so it is stopped at once and made once more.
+if launch_hung; then
 	[ -z "$MBX_LAUNCH_RETRY" ] || die "$TAG: the emulator hung on the app launch twice"
 	echo "$TAG: the emulator hung on the app launch, running again"
 	MBX_LAUNCH_RETRY=1 exec "$0" "$@"
