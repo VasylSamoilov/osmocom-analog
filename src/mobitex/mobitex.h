@@ -162,13 +162,46 @@ enum mobitex_link_control_offset {
 #define MOBITEX_ABD_BLOCKS		MOBITEX_LC_SEQ
 #define MOBITEX_ABD_ATTEMPT		6
 
+/* In a repeat request (REB), bytes 6 to 9 hold the bad-block bitmap, big endian: bit 31 - i is
+ * set when block i is to be sent again. */
+#define MOBITEX_REB_BITMAP		6
+
+/* A channel change order (BKD), as a mobile reads it: a flags word in bytes 6 and 7; with the
+ * uplink flag the uplink
+ * channel number is in bytes 8 and 9 and the downlink channel is MOBITEX_DUPLEX_CHANNELS above
+ * it; with the downlink flag the downlink channel number is in bytes 10 and 11 and the uplink
+ * channel is that far below it. Byte 12 says how long the mobile stays on the channel, in units
+ * of 100 ticks. */
+enum mobitex_bkd_offset {
+	MOBITEX_BKD_FLAGS		= 6,
+	MOBITEX_BKD_UPLINK		= 8,
+	MOBITEX_BKD_DOWNLINK		= 10,
+	MOBITEX_BKD_DURATION		= 12,
+};
+#define MOBITEX_BKD_FLAG_UPLINK		0x0008
+#define MOBITEX_BKD_FLAG_DOWNLINK	0x0010
+/* The distance between the uplink and the downlink channel number of a channel pair */
+#define MOBITEX_DUPLEX_CHANNELS		3120
+
+/* The short ACK (SBF_ACK) of the extended battery saving protocol (MASC 7.2.7), the 4 bytes of a
+ * short block. Its layout is inferred, not taken from a specification (docs/mobitex 14 A.4): the
+ * mobile's MAN, then a byte with the tag in its high 4 bits and the sequence number of the
+ * acknowledged MRM in its low 4 bits. */
+#define MOBITEX_SBF_ACK_MAN		0
+#define MOBITEX_SBF_ACK_SEQ		3
+#define MOBITEX_SBF_ACK_TAG		0x20
+#define MOBITEX_SBF_ACK_TAG_MASK	0xF0
+
 /* The MPAK header (MIS octets 1-8): the sender's and the addressee's MAN, the flags byte and the
  * class and type byte. In a frame it follows the link control. The payload of an HPDATA or a
  * text MPAK starts with a 3-byte time stamp. */
 #define MPAK_HEADER_BYTES	8
 #define MPAK_TIME_BYTES		3
-/* The longest MPAK that fits into one frame */
+/* The longest MPAK that fits into one frame, its longest payload, and the longest text of a text
+ * MPAK, which follows the time stamp */
 #define MOBITEX_MPAK_MAX_BYTES	(MOBITEX_FRAME_DATA_BYTES - MOBITEX_LC_BYTES)
+#define MPAK_PAYLOAD_MAX_BYTES	(MOBITEX_MPAK_MAX_BYTES - MPAK_HEADER_BYTES)
+#define MOBITEX_TEXT_MAX_BYTES	(MPAK_PAYLOAD_MAX_BYTES - MPAK_TIME_BYTES)
 enum mobitex_mpak_header_offset {
 	MPAK_SENDER		= 0,	/* the sender's MAN, 3 bytes */
 	MPAK_ADDRESSEE		= 3,	/* the addressee's MAN, 3 bytes */
@@ -232,35 +265,85 @@ enum mobitex_psubcom_type {
 	MPAK_PSUB_EXTPAK    = 1,  /* External packet (EXTERN_F=1) */
 };
 
-/* DTESERV packet types (MIS octet 8, bits 4-0, class 3) */
+/* DTESERV packet types (MIS octet 8, bits 4-0, class 3), with the MIS pages that define them */
 enum mobitex_dteserv_type {
-	MPAK_DTE_LOGINREQ   = 1,
-	MPAK_DTE_LOGINGRA   = 2,
-	MPAK_DTE_LOGINREF   = 3,
-	MPAK_DTE_LOGOUT     = 4,
-	MPAK_DTE_LOGOUTORD  = 5,
-	MPAK_DTE_BORN       = 6,
-	MPAK_DTE_ACTIVE     = 7,
+	MPAK_DTE_LOGINREQ   = 1,   /* MIS 8:31 */
+	MPAK_DTE_LOGINGRA   = 2,   /* MIS 8:34 */
+	MPAK_DTE_LOGINREF   = 3,   /* MIS 8:36 */
+	MPAK_DTE_LOGOUT     = 4,   /* MIS 8:38 */
+	MPAK_DTE_LOGOUTORD  = 5,   /* MIS 8:40 */
+	MPAK_DTE_BORN       = 6,   /* MIS 8:42 */
+	MPAK_DTE_ACTIVE     = 7,   /* MIS 8:45 */
 	MPAK_DTE_INACTIVE   = 8,
 	MPAK_DTE_DIE        = 9,
 	MPAK_DTE_LIVE       = 10,
-	MPAK_DTE_ROAMORD    = 11,
-	MPAK_DTE_ROAM       = 12,
-	MPAK_DTE_GROUPLIST  = 15,
-	MPAK_DTE_FLEXREQ    = 16,
-	MPAK_DTE_FLEXLIST   = 17,
-	MPAK_DTE_INFOREQ    = 18,
-	MPAK_DTE_INFO       = 19,
-	MPAK_DTE_TIME       = 20,
-	MPAK_DTE_AREALIST   = 21,
-	MPAK_DTE_ESNREQ     = 22,
-	MPAK_DTE_ESNINFO    = 23,
-	MPAK_DTE_MODE       = 24,
+	MPAK_DTE_ROAMORD    = 11,  /* MIS 8:53 */
+	MPAK_DTE_ROAM       = 12,  /* MIS 8:54 */
+	MPAK_DTE_GROUPLIST  = 15,  /* MIS 8:56 */
+	MPAK_DTE_FLEXREQ    = 16,  /* MIS 8:58 */
+	MPAK_DTE_FLEXLIST   = 17,  /* MIS 8:60 */
+	MPAK_DTE_INFOREQ    = 18,  /* MIS 8:62 */
+	MPAK_DTE_INFO       = 19,  /* MIS 8:63 */
+	MPAK_DTE_TIME       = 20,  /* MIS 8:67 */
+	MPAK_DTE_AREALIST   = 21,  /* MIS 8:69 */
+	MPAK_DTE_ESNREQ     = 22,  /* MIS 8:72 */
+	MPAK_DTE_ESNINFO    = 23,  /* MIS 8:73 */
+	MPAK_DTE_MODE       = 24,  /* MIS 8:75 */
 	MPAK_DTE_APPOPTS    = 30,
-	MPAK_DTE_LOWPOWER   = 31,  /* 0xDF: LOWPOWER (MASC 5.3.24, extended battery saving protocol): it replaces
-				    * ACTIVE, BORN, ESNINFO, INFO, MODE, ROAM; MPAK byte 6 = SSS (bits 7-5,
-				    * MODE/SKIPNUM) | TTTTT (bits 4-0, the subtype = the type it stands for) */
+	MPAK_DTE_LOWPOWER   = 31,  /* LOWPOWER (MASC 5.3.24), see below */
 };
+#define MPAK_TYPE_COUNT		32	/* packet types 0 to 31 in each class */
+
+/* LOWPOWER (class/type byte 0xDF), of the extended battery saving protocol, stands for ACTIVE,
+ * BORN, ESNINFO, INFO, MODE or ROAM. Its flags byte holds instead the mode or SKIPNUM in the top
+ * 3 bits and, in the low 5 bits, the type it stands for. */
+#define MPAK_LOWPOWER_MODE_SHIFT	5
+#define MPAK_LOWPOWER_TYPE_MASK		0x1F
+
+/* Byte positions in the payload of a DTESERV MPAK, by type. LOGINREQ, LOGINGRA, LOGINREF, LOGOUT
+ * and LOGOUTORD start with the subscription MAN; LOGINREQ has an 8-byte password after it,
+ * LOGINREF a cause byte. GROUPLIST and FLEXLIST are a count byte and that many MANs. TIME is 3
+ * bytes. MODE is one byte, 0 normal, 1 battery saving. BORN, ACTIVE, ROAM and ESN INFO carry the
+ * coded ESN, 4 bytes. A mobile reads AREALIST as two bitmaps of allowed areas of 4 bytes each,
+ * then a byte that is not 0 when every area is allowed. */
+enum mobitex_dteserv_offset {
+	MPAK_DTE_AT_SUB_MAN		= 0,
+	MPAK_DTE_AT_PASSWORD		= 3,
+	MPAK_DTE_AT_CAUSE		= 3,
+	MPAK_DTE_AT_LIST_COUNT		= 0,
+	MPAK_DTE_AT_LIST_MANS		= 1,
+	MPAK_DTE_AT_TIME		= 0,
+	MPAK_DTE_AT_MODE		= 0,
+	MPAK_DTE_AT_AREAS		= 0,
+	MPAK_DTE_AT_AREAS_ALL		= 8,
+	MPAK_DTE_AT_ESN			= 0,
+};
+#define MPAK_DTE_PASSWORD_BYTES		8
+#define MPAK_DTE_AREA_BITMAP_BYTES	4
+
+/* The payload of a PSUBCOM MPAK starts with the 3-byte time stamp. A STATUS MPAK then has its
+ * status code, an HPDATA MPAK its higher protocol ID and then the data. */
+#define MPAK_PSUB_STATUS_CODE		MPAK_TIME_BYTES
+#define MPAK_PSUB_HPID			MPAK_TIME_BYTES
+#define MPAK_PSUB_HPDATA		(MPAK_TIME_BYTES + 1)
+
+/* The ESN (electronic serial number) as a terminal sends it: the top 14 bits plain, the low 18
+ * bits as two 9-bit halves, each rotated left and then XORed with 0x2AAAA. The upper half is
+ * rotated by 3 plus bits 25-24 of the ESN, the lower half by 4 plus bits 19-18. A terminal shows
+ * the ESN as three numbers: bits 31-24, bits 23-18 and bits 17-0. */
+#define MOBITEX_ESN_CODED_MASK		0x3FFFF
+#define MOBITEX_ESN_CODED_XOR		0x2AAAA
+#define MOBITEX_ESN_HALF_BITS		9
+#define MOBITEX_ESN_HALF_MASK		0x1FF
+#define MOBITEX_ESN_ROTATE_MASK		0x03
+#define MOBITEX_ESN_HIGH_ROTATE_SHIFT	24
+#define MOBITEX_ESN_HIGH_ROTATE_BASE	3
+#define MOBITEX_ESN_LOW_ROTATE_SHIFT	18
+#define MOBITEX_ESN_LOW_ROTATE_BASE	4
+#define MOBITEX_ESN_FIRST_SHIFT		24
+#define MOBITEX_ESN_SECOND_SHIFT	18
+#define MOBITEX_ESN_SECOND_MASK		0x3F
+#define MOBITEX_ESN_BYTES		4
 
 /* ---- Structs ---- */
 
@@ -367,7 +450,11 @@ enum mobitex_svp_offset {
 #define MOBITEX_SVP3_LIST_COUNT		0
 #define MOBITEX_SVP3_LIST_ENTRIES	2
 #define MOBITEX_SVP3_ENTRY_BYTES	4
+#define MOBITEX_SVP3_ENTRY_DOWN		2	/* the downlink channel's position in an entry */
 #define MOBITEX_SVP3_NEIGHBOURS		30	/* the most channels listed after our own */
+#define MOBITEX_SVP3_LIST_MAX		31	/* the most entries a mobile reads */
+/* The unit of the SVP6 times CYCLE_TIME, TIME_TO_NEXT and TRANSACTION_TIME (s) */
+#define MOBITEX_SVP6_TIME_UNIT_S	0.25
 /* MAN lists (SVP5, SVP6): 6 MANs of 3 bytes in each block after the first. */
 #define MOBITEX_SVP_LIST_MANS		(MOBITEX_DATA_BYTES / MOBITEX_MAN_BYTES)
 /* The longest sweep: the first block and the longest SVP3 channel list. */
@@ -442,7 +529,7 @@ typedef struct mobitex_msg {
 	uint8_t            frame_type;
 	uint8_t            mpak_type;
 	uint8_t            mpak_class;
-	char               data[5000];
+	char               data[MPAK_PAYLOAD_MAX_BYTES]; /* the MPAK's payload */
 	int                data_length;
 } mobitex_msg_t;
 
@@ -470,18 +557,17 @@ enum mobitex_link_tx {
 	LINK_AKT_SENT,          /* an AKT (activity test) was sent, waiting for the ACK */
 };
 
-/* What the base keeps per mobile */
-/* A mobile's mode as the base knows it (MIS 8:75 MODE; 08 section 11.11).
- * Unknown until its MODE: never heard since the base started, or heard
- * without a MODE (the Palm sends one only after BORN, on a mode command and
- * at power-on after an unacknowledged one; ACTIVE carries none). Unknown is
- * scheduled as battery saving, which reaches a mobile in either mode. */
+/* A mobile's mode as the base knows it from its MODE MPAK (MIS 8:75). It is unknown until a MODE
+ * comes: a mobile may send one only after BORN, after a mode change, and at power-on when its
+ * last one was not acknowledged; ACTIVE carries none. An unknown mode is scheduled as battery
+ * saving, which reaches a mobile in either mode. */
 enum mobitex_mode {
 	MOBITEX_MODE_UNKNOWN = 0,
 	MOBITEX_MODE_NORMAL,
 	MOBITEX_MODE_BATTERY,
 };
 
+/* What the base keeps per mobile */
 typedef struct mobitex_mobile {
 	struct mobitex_mobile *next;
 	uint32_t man;
@@ -507,8 +593,8 @@ typedef struct mobitex_mobile {
 	uint8_t  ul_seq;
 	uint32_t ul_sum;
 	double   ul_time;
-	/* downlink repair: the Palm's REB for the queue head (on-air bitmap,
-	 * bit 31 - i = block i), answered with a RES */
+	/* downlink repair: the mobile's REB for the queue head, with the bitmap as sent on the air
+	 * (bit 31 - i = block i), answered with a RES */
 	uint32_t dl_reb;
 	int      res_tries;
 	/* uplink repair: an MRM from it with bad blocks, held for its RES */
@@ -589,18 +675,15 @@ typedef struct mobitex {
 	/* RX state */
 	int                 rx_frsync_index;    /* Frame sync index detected on RX (-1=none) */
 	int                 rx_block_number;    /* Current block being received */
-	int                 rx_bit_count;       /* Bits remaining in current frame */
-	uint8_t             rx_block_buf[240];  /* Raw bits for current data block */
+	uint8_t             rx_block_buf[MOBITEX_BLOCK_BITS]; /* Raw bits for current data block */
 	int                 rx_block_pos;       /* Position in block buffer */
-	int                 rx_data_blocks[MOBITEX_MAX_BLOCKS][20]; /* Decoded blocks */
-	char                rx_msg_buf[5000];   /* Assembled message text */
-	int                 rx_msg_len;         /* Message length */
+	int                 rx_data_blocks[MOBITEX_MAX_BLOCKS][MOBITEX_BLOCK_BYTES]; /* Decoded blocks */
 	int                 rx_fec_errors;      /* FEC error count for current block */
 	int                 rx_fec_errors_total; /* Total FEC errors across all blocks in frame */
 	uint32_t            rx_bad_blocks;      /* Blocks of the current frame that failed CRC/FEC (bit n = block n) */
-	/* The frame's data as one stream, as the Palm builds and reads it:
-	 * bytes 0-5 link control, 6-13 MPAK header, 14.. payload, running on across blocks;
-	 * length = 18 * (blocks - 1) + bytes-in-last-block. */
+	/* The frame's data as one stream: the link control, the MPAK header and the payload, running
+	 * on across the blocks; its length is 18 bytes for each block before the last, and the bytes
+	 * used in the last block. */
 	uint8_t             rx_stream[MOBITEX_FRAME_DATA_BYTES];
 	int                 rx_stream_len;
 
@@ -750,15 +833,9 @@ extern int mobitex_svp2_orders;
 struct mobitex_svp3_chan { uint16_t up, down; };
 extern struct mobitex_svp3_chan mobitex_svp3_list[MOBITEX_SVP3_NEIGHBOURS];
 extern int mobitex_svp3_list_n;
-/* Show a received frame: for an MRM dest_man/sender_man are the MPAK's
- * addressee and sender; for any other frame dest_man is the link-control
- * MAN and sender_man != 0 means it is the sender's (uplink, base mode) */
-void mobitex_msg_receive(const char *channel, const char *base_id,
-                         uint8_t frame_type, uint32_t dest_man,
-                         uint32_t sender_man, const char *message);
 
 void mobitex_rx_frame_complete(mobitex_t *mobitex);
-void mobitex_rx_sbf_ack(mobitex_t *mobitex, const uint8_t data[4]);
+void mobitex_rx_sbf_ack(mobitex_t *mobitex, const uint8_t data[MOBITEX_SHORT_DATA_BYTES]);
 void mobitex_tx_idle_tick(mobitex_t *mobitex);
 /* frame builders used by link.c (into the empty TX buffer) */
 void mobitex_tx_mrm_frame(mobitex_t *mobitex, uint32_t lc_man, uint8_t seq, const uint8_t *mpak, int mpak_len, int re);
@@ -774,9 +851,9 @@ void link_inactive(mobitex_t *mobitex, uint32_t man);
 int  link_rx_seq_new(mobitex_t *mobitex, uint32_t man, uint8_t seq, const uint8_t *data, int len);
 void link_rx_answer(mobitex_t *mobitex, uint8_t frame_type, uint32_t man, uint8_t seq, uint32_t reb_bitmap);
 void link_rx_mrm_bad(mobitex_t *mobitex, uint32_t man, uint8_t seq, int blocks, int bytes_last,
-		     const int data[][20], uint32_t bad);
-int  link_rx_res(mobitex_t *mobitex, uint32_t man, int blocks, const int data[][20], uint32_t bad,
-		 uint8_t *seq, int *mrm_blocks, int *bytes_last, int out[][20]);
+		     const int data[][MOBITEX_BLOCK_BYTES], uint32_t bad);
+int  link_rx_res(mobitex_t *mobitex, uint32_t man, int blocks, const int data[][MOBITEX_BLOCK_BYTES], uint32_t bad,
+		 uint8_t *seq, int *mrm_blocks, int *bytes_last, int out[][MOBITEX_BLOCK_BYTES]);
 int  mobitex_mrm_stream(uint8_t *stream, uint32_t lc_man, uint8_t seq, const uint8_t *mpak, int mpak_len, int *bytes_last, int re);
 void mobitex_tx_blocks(mobitex_t *mobitex, const uint8_t *stream, int blocks);
 void link_rx_access_request(mobitex_t *mobitex, uint32_t man, int blocks, uint8_t grant);
@@ -796,7 +873,7 @@ void link_svp6_sent(mobitex_t *mobitex, const uint32_t *list, int n);
 int  link_fits(mobitex_t *mobitex, double frame_s);
 uint32_t link_svp5_target(mobitex_t *mobitex);
 void mobitex_tx_filler(mobitex_t *mobitex);
-int  mobitex_is_mobile_mode(mobitex_t *mobitex);
+int  mobitex_is_mobile_mode(const mobitex_t *mobitex);
 
 int msg_receive(const char *text);
 
