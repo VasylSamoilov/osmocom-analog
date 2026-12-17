@@ -138,10 +138,10 @@ index 4e8777f2..1473813b 100644
      uint32 portXDataRead(emuptr address, int size);
 diff --git a/src/cloudpilot/emulator/hardware/EmRegs328PalmVII.cpp b/src/cloudpilot/emulator/hardware/EmRegs328PalmVII.cpp
 new file mode 100644
-index 00000000..8a755caa
+index 00000000..557ea2e8
 --- /dev/null
 +++ b/src/cloudpilot/emulator/hardware/EmRegs328PalmVII.cpp
-@@ -0,0 +1,225 @@
+@@ -0,0 +1,202 @@
 +/* -*- mode: C++; tab-width: 4 -*- */
 +/* ===================================================================== *\
 +        Copyright (c) 2000-2001 Palm, Inc. or its subsidiaries.
@@ -170,20 +170,9 @@ index 00000000..8a755caa
 +using std::endl;
 +using std::hex;
 +
-+// How the Palm VII's radio driver (Palm OS 3.2 RAM NetIF) uses the pins; names as in
-+// 328Jerry HardwareTD1.h:
-+//   power          PF3 then PF0 on; both off to power down. PJ3 = DSP reset
-+//   set-up         PK6/PK7 outputs, PK3-5 SPI slave function, PM2/PM3 inputs,
-+//                  PM3 GPIO, PM2 = IRQ6
-+//   host -> DSP    PK6 high; per byte wait for PM3 = 1, SPIM control 0x227 -> 0x327
-+//                  with the byte inverted, wait for PM3 = 0; PK6 low
-+//   DSP start      SPIS 0x8100 / 0xC100, SPIS unmasked in IMR and IWR; IRQ6 edge-
-+//                  triggered (ICR 0x0100), unmasked
-+//   level 6        HwrIRQ6Handler: IRQ6 -> DSP timer event; SPIS status & 0x90 -> it
-+//                  reads the DSP message
-+//   DSP -> host    per byte: status bit 12 (data ready), read the byte, write 0xC100,
-+//                  pulse PK7
 +namespace {
++    constexpr uint8 kPortENoBacklight = 0x80;  // reads high: Palm OS runs its hardware ID detection
++    constexpr uint8 kPortEPllUnlocked = 0x40;
 +    constexpr uint8 kPortFDspOn = 0x01;
 +    constexpr uint8 kPortJDspReset = 0x08;
 +    constexpr uint8 kPortKSpisSel = 0x08;  // PK3 = SPSEN: the driver reads it and needs 0
@@ -197,6 +186,9 @@ index 00000000..8a755caa
 +    constexpr uint16 kSpisIrqEn = 0x4000;
 +    constexpr uint16 kSpisDataRdy = 0x1000;
 +    constexpr uint16 kSpisEnable = 0x0100;
++    constexpr uint16 kSpisData = 0x00FF;
++    constexpr uint16 kSpisControl = 0x7F00;  // the bits a loaded byte keeps
++    constexpr uint8 kSpisIrqByte = 0x80;     // the interrupt bit in a byte write to the upper half
 +}  // namespace
 +
 +EmRegs328PalmVII::EmRegs328PalmVII(void) : EmRegs328PalmPilot(), fDsp(new EmSPISlaveMobitex()) {
@@ -217,12 +209,8 @@ index 00000000..8a755caa
 +    EmRegs328PalmPilot::Dispose();
 +}
 +
-+// The DSP's own events (its timer on IRQ6, start-up, end of a transmission) happen at
-+// their emulated time. CycleSlowly alone runs only every 32768 instructions while the
-+// CPU is busy, so the timer could come up to ~20 ms late. The Palm VII radio code waits
-+// for that timer with a fallback timeout of about 20-30 ms; when the timeout wins, it
-+// gives up and the radio stays off until the DSP is restarted 30 s later (iNet 145D
-+// in iMessenger halfway through a long reply).
++// The DSP's timed messages come at their emulated time: CycleSlowly runs only every 32768
++// instructions, which can be later than the Palm's 20-30 ms timeouts for them.
 +void EmRegs328PalmVII::DspCycleThunk(void* context, uint64 cycles, bool) {
 +    EmRegs328PalmVII* self = static_cast<EmRegs328PalmVII*>(context);
 +    if (cycles >= self->fDsp->Vii32NextEvent()) self->fDsp->PeriodicUpdate(cycles);
@@ -240,18 +228,14 @@ index 00000000..8a755caa
 +    uint8 result = EmRegs328PalmPilot::GetPortInputValue(port);
 +
 +    if (port == 'E') {
-+        // PE7 "no backlight" reads high on the Palm VII: only then does Palm OS run its
-+        // hardware ID detection (else it takes the PalmPilot path, GHwrMiscFlags = 1, and
-+        // the antenna switch flag 0x80 is never set). PE6 = PLL lock, low = locked.
-+        result |= 0x80;
-+        result &= ~0x40;
++        result |= kPortENoBacklight;
++        result &= ~kPortEPllUnlocked;
 +    }
 +
 +    if (port == 'M') {
 +        result &= ~kPortMAntennaDown;
 +
-+        // DSP ready: high while the host requests (PK6) and the DSP is up; low once
-+        // after each byte it took
++        // DSP ready: high while the host requests and the DSP is up; low once after each byte it took
 +        result &= ~kPortMDspReady;
 +        if ((READ_REGISTER(portKData) & kPortKRequest) && fDsp->DspPowered()) {
 +            if (fPm3Low)
@@ -303,22 +287,16 @@ index 00000000..8a755caa
 +    fPm3Low = true;
 +}
 +
-+// ---------------------------------------------------------------------------
-+//		SPI slave: one DSP byte at a time
-+// ---------------------------------------------------------------------------
-+// SPISR: bit 15 interrupt (cleared by writing 1), 14 interrupt enable, 12 data ready,
-+// 8 enable, 7-0 the received byte. The DSP clocks in its next byte when the slave is
-+// enabled and empty and the host has pulsed PK7 since the last one.
-+
-+uint32 EmRegs328PalmVII::spiSlaveRead(emuptr address, int size) { return StdRead(address, size); }
-+
++// SPI slave: the DSP clocks in its next byte when the slave is enabled and empty and the host
++// has pulsed the handshake line since the last one. The status bits and the byte are not
++// writable; a 1 in the interrupt bit clears the interrupt and the byte.
 +void EmRegs328PalmVII::spiSlaveWrite(emuptr address, int size, uint32 value) {
++    const uint16 readOnly = kSpisIrq | kSpisDataRdy | kSpisData;
 +    uint16 old = READ_REGISTER(spiSlave);
 +    StdWrite(address, size, value);
 +    uint16 reg = READ_REGISTER(spiSlave);
-+    // the status bits are not written; a 1 in bit 15 clears the interrupt and the byte
-+    bool clear = (address == db_addressof(spiSlave)) && (size == 2 ? (value & kSpisIrq) : (value & 0x80));
-+    reg = (reg & ~(kSpisIrq | kSpisDataRdy | 0x00FF)) | (old & (kSpisIrq | kSpisDataRdy | 0x00FF));
++    bool clear = (address == db_addressof(spiSlave)) && (size == 2 ? (value & kSpisIrq) : (value & kSpisIrqByte));
++    reg = (reg & ~readOnly) | (old & readOnly);
 +    if (clear) reg &= ~(kSpisIrq | kSpisDataRdy);
 +    if (!(reg & kSpisEnable)) reg &= ~(kSpisIrq | kSpisDataRdy);
 +    WRITE_REGISTER(spiSlave, reg);
@@ -329,7 +307,7 @@ index 00000000..8a755caa
 +void EmRegs328PalmVII::SpisLoad(void) {
 +    uint16 reg = READ_REGISTER(spiSlave);
 +    if (!fSpisMayClock || !(reg & kSpisEnable) || (reg & kSpisDataRdy) || !fDsp->Vii32HasByte()) return;
-+    reg = (reg & 0x7F00) | kSpisIrq | kSpisDataRdy | fDsp->Vii32NextByte();
++    reg = (reg & kSpisControl) | kSpisIrq | kSpisDataRdy | fDsp->Vii32NextByte();
 +    WRITE_REGISTER(spiSlave, reg);
 +    fSpisMayClock = false;
 +    SpisUpdateIrq();
@@ -346,8 +324,7 @@ index 00000000..8a755caa
 +    EmRegs328::UpdateInterrupts();
 +}
 +
-+// IRQ6 (PM2): the DSP timer has run out. Edge-triggered (ICR 0x0100); the Palm's
-+// level-6 handler clears it.
++// The DSP timer has run out: IRQ6 is edge-triggered, the Palm clears it.
 +void EmRegs328PalmVII::Irq6(void) {
 +    WRITE_REGISTER(intPendingHi, READ_REGISTER(intPendingHi) | hwr328IntHiIRQ6);
 +    EmRegs328::UpdateInterrupts();
@@ -368,20 +345,16 @@ index 00000000..8a755caa
 +    return d < n ? (uint32)d : n;
 +}
 diff --git a/src/cloudpilot/emulator/hardware/EmRegs328PalmVII.h b/src/cloudpilot/emulator/hardware/EmRegs328PalmVII.h
-index 4763967e..056b9cbe 100644
+index 4763967e..4aef9974 100644
 --- a/src/cloudpilot/emulator/hardware/EmRegs328PalmVII.h
 +++ b/src/cloudpilot/emulator/hardware/EmRegs328PalmVII.h
-@@ -14,8 +14,48 @@
- #ifndef EmRegs328PalmVII_h
- #define EmRegs328PalmVII_h
+@@ -16,6 +16,45 @@
  
--#include "EmRegs328PalmPilot.h"			// EmRegs328PalmPilot
-+#include "EmRegs328PalmPilot.h"  // EmRegs328PalmPilot
+ #include "EmRegs328PalmPilot.h"			// EmRegs328PalmPilot
  
 -typedef EmRegs328PalmPilot EmRegs328PalmVII;
 +class EmSPISlaveMobitex;
- 
--#endif	/* EmRegs328PalmVII_h */
++
 +// Palm VII (68328, Palm OS 3.2) with its Mobitex radio DSP. The radio is driven by
 +// the Palm OS 3.2 RAM NetIF through plain 68328 peripherals (no PLD as on the VIIx):
 +//   PF0  DSP power (H), PF3 PA bias (H, raised first)       PJ3  DSP reset (H)
@@ -406,7 +379,6 @@ index 4763967e..056b9cbe 100644
 +
 +   protected:
 +    virtual void SpiMasterExchange(void);
-+    virtual uint32 spiSlaveRead(emuptr address, int size);
 +    virtual void spiSlaveWrite(emuptr address, int size, uint32 value);
 +
 +   private:
@@ -421,304 +393,127 @@ index 4763967e..056b9cbe 100644
 +    bool fSpisMayClock{false};  // the host has pulsed PK7 since the last byte
 +    bool fDspRunning{false};
 +};
-+
-+#endif /* EmRegs328PalmVII_h */
+ 
+ #endif	/* EmRegs328PalmVII_h */
 diff --git a/src/cloudpilot/emulator/hardware/EmRegsEZPalmVIIx.cpp b/src/cloudpilot/emulator/hardware/EmRegsEZPalmVIIx.cpp
-index a9bba528..03e67ef9 100644
+index a9bba528..00f588af 100644
 --- a/src/cloudpilot/emulator/hardware/EmRegsEZPalmVIIx.cpp
 +++ b/src/cloudpilot/emulator/hardware/EmRegsEZPalmVIIx.cpp
-@@ -13,137 +13,138 @@
- 
- #include "EmRegsEZPalmVIIx.h"
+@@ -16,9 +16,13 @@
+ #include "EmCommon.h"
+ #include "EmDevice.h"  // HardwareSubID
+ #include "EmRegsEZPrv.h"
++#include "EmRegsPLDPalmVIIEZ.h"
+ #include "EmSPISlaveADS784x.h"  // EmSPISlaveADS784x
++#include "EmSPISlaveMobitex.h"
+ #include "EmSession.h"          // GetDevice
  
 +#include <iostream>
 +
- #include "EmCommon.h"
--#include "EmDevice.h"  // HardwareSubID
-+#include "EmDevice.h"
- #include "EmRegsEZPrv.h"
--#include "EmSPISlaveADS784x.h"  // EmSPISlaveADS784x
--#include "EmSession.h"          // GetDevice
-+#include "EmRegsPLDPalmVIIEZ.h"
-+#include "EmSPISlaveADS784x.h"
-+#include "EmSPISlaveMobitex.h"
-+#include "EmSession.h"
-+
-+using std::cerr;
-+using std::dec;
-+using std::endl;
-+using std::hex;
- 
  // clang-format off
  #include "PalmPack.h"
  // clang-format on
- 
- #define NON_PORTABLE
--#include "EZSumo/IncsPrv/HardwareEZ.h"  // hwrEZPortCLCDEnableOn, etc.
-+#include "EZSumo/IncsPrv/HardwareEZ.h"
- #undef NON_PORTABLE
- #include "PalmPackPop.h"
- 
--// As near as I can tell, PalmVIIx uses the same hardware defs as
--// a Sumo, but with this one bit difference.  Actually, there are
--// other Port F and G differences, but they aren't (currently)
--// relevent to Poser.
--
- #undef hwrEZPortFKbdRow0
--#define hwrEZPortFKbdRow0 0x01  // (L) Keyboard Row 0
-+#define hwrEZPortFKbdRow0 0x01
- 
+@@ -39,6 +43,10 @@
  const int kNumButtonRows = 3;
  const int kNumButtonCols = 4;
  
--// ============================== PalmVIIx ==============================
--
- const uint16 kButtonMap[kNumButtonRows][kNumButtonCols] = {
-     {keyBitHard1, keyBitHard2, keyBitHard3, keyBitHard4},
-     {keyBitPageUp, keyBitPageDown, 0, 0},
-     {keyBitPower, keyBitContrast, keyBitHard2, 0}};
- 
--// ---------------------------------------------------------------------------
--//		� EmRegsEZPalmVIIx::EmRegsEZPalmVIIx
--// ---------------------------------------------------------------------------
--
--EmRegsEZPalmVIIx::EmRegsEZPalmVIIx(void) : EmRegsEZ() {
-+EmRegsEZPalmVIIx::EmRegsEZPalmVIIx(EmRegsPLDPalmVIIEZ* pld)
-+    : EmRegsEZ(), fPLD(pld) {
-     fSPISlaveADC = new EmSPISlaveADS784x(kChannelSet2);
--}
- 
--// ---------------------------------------------------------------------------
--//		� EmRegsEZPalmVIIx::~EmRegsEZPalmVIIx
--// ---------------------------------------------------------------------------
-+    // Set up IRQ3 callbacks so the PLD/DSP can assert/deassert interrupts
-+    if (fPLD) {
-+        fPLD->SetIrqCallback([this]() { this->AssertDspIrq(); });
++// Port D bit 6 (IRQ3) and port G bit 6: the DSP has data for the CPU.
++const uint8 kPortDDspData = 0x40;
++const uint8 kPortGDspData = 0x40;
 +
-+        // Wire up the deassert callback on the DSP slave.
-+        // IRQ3 is level-triggered: when the DSP queue drains,
-+        // the interrupt line goes LOW and the pending bit must clear.
-+        EmSPISlaveMobitex* dsp = fPLD->GetDspSlave();
-+        if (dsp) {
-+            dsp->SetIrqAssertCallback([this]() { this->AssertDspIrq(); });
-+            dsp->SetIrqDeassertCallback([this]() { this->DeassertDspIrq(); });
-+        }
+ // ============================== PalmVIIx ==============================
+ 
+ const uint16 kButtonMap[kNumButtonRows][kNumButtonCols] = {
+@@ -50,10 +58,18 @@ const uint16 kButtonMap[kNumButtonRows][kNumButtonCols] = {
+ //		� EmRegsEZPalmVIIx::EmRegsEZPalmVIIx
+ // ---------------------------------------------------------------------------
+ 
+-EmRegsEZPalmVIIx::EmRegsEZPalmVIIx(void) : EmRegsEZ() {
++EmRegsEZPalmVIIx::EmRegsEZPalmVIIx(EmRegsPLDPalmVIIEZ* pld) : EmRegsEZ(), fPLD(pld) {
+     fSPISlaveADC = new EmSPISlaveADS784x(kChannelSet2);
++
++    EmSPISlaveMobitex* dsp = Dsp();
++    if (dsp) {
++        dsp->SetIrqAssertCallback([this]() { this->AssertDspIrq(); });
++        dsp->SetIrqDeassertCallback([this]() { this->DeassertDspIrq(); });
 +    }
-+}
- 
- EmRegsEZPalmVIIx::~EmRegsEZPalmVIIx(void) { delete fSPISlaveADC; }
- 
--// ---------------------------------------------------------------------------
--//		� EmRegsEZPalmVIIx::GetLCDScreenOn
--// ---------------------------------------------------------------------------
--
- Bool EmRegsEZPalmVIIx::GetLCDScreenOn(void) {
-     return (READ_REGISTER(portCData) & hwrEZPortCLCDEnableOn) != 0;
  }
  
--// ---------------------------------------------------------------------------
--//		� EmRegsEZPalmVIIx::GetLCDBacklightOn
--// ---------------------------------------------------------------------------
--
- Bool EmRegsEZPalmVIIx::GetLCDBacklightOn(void) {
-     return (READ_REGISTER(portFData) & hwrEZPortFBacklightOn) != 0;
- }
- 
--// ---------------------------------------------------------------------------
--//		� EmRegsEZPalmVIIx::GetLineDriverState
--// ---------------------------------------------------------------------------
--// Return whether or not the line drivers for the given object are open or
--// closed.
--
- Bool EmRegsEZPalmVIIx::GetLineDriverState(EmUARTDeviceType type) {
-     if (type == kUARTSerial)
--        // Pass this on to the PLD handler.
-         return EmHALHandler::GetLineDriverState(type);
--
--    if (type == kUARTIR) return (READ_REGISTER(portGData) & hwrEZPortGIRShutdown) == 0;
--
-+    if (type == kUARTIR)
-+        return (READ_REGISTER(portGData) & hwrEZPortGIRShutdown) == 0;
-     return false;
- }
- 
--// ---------------------------------------------------------------------------
--//		� EmRegsEZPalmVIIx::GetPortInputValue
--// ---------------------------------------------------------------------------
--// Return the GPIO values for the pins on the port.  These values are used
--// if the select pins are high.
--
- uint8 EmRegsEZPalmVIIx::GetPortInputValue(int port) {
-     uint8 result = EmRegsEZ::GetPortInputValue(port);
- 
-     if (port == 'E') {
--        // Return the hardware sub-ID.
--
-         EmAssert(gSession);
--
-         EmDevice device = gSession->GetDevice();
++EmSPISlaveMobitex* EmRegsEZPalmVIIx::Dsp(void) const { return fPLD ? fPLD->GetDspSlave() : nullptr; }
++
+ // ---------------------------------------------------------------------------
+ //		� EmRegsEZPalmVIIx::~EmRegsEZPalmVIIx
+ // ---------------------------------------------------------------------------
+@@ -110,6 +126,13 @@ uint8 EmRegsEZPalmVIIx::GetPortInputValue(int port) {
          result |= ~device.HardwareSubID();
      }
  
-+    if (port == 'D') {
-+        // PortD bit 5 (0x20, hwrEZPortDJerryAntenna / IRQ2) is the antenna switch,
-+        // ACTIVE-LOW: 0 = raised. Tested: setting it makes Diagnostics ask to raise
-+        // the antenna; leaving it 0 gets past the antenna check.
-+
-+        // PortD bit 6 = DSP interrupt line (directly connected to IRQ3)
-+        // The Palm configures PortD bit 6 as input with select=0 (GPIO),
-+        // and IRQ3 is edge-triggered on this pin.
-+        EmSPISlaveMobitex* dsp = fPLD ? fPLD->GetDspSlave() : nullptr;
-+        if (dsp && dsp->DspHasData()) {
-+            result |= 0x40;
-+        }
-+    }
-+
-+    if (port == 'G') {
-+        // PortG bit 6 (0x40) = DSP has data to send
-+        // The Palm's DSP interrupt handler checks: if (portDData & 0x40) == 0 → no data
-+        // Note: the handler reads portDData (0xFFFFF419), not portGData.
-+        // But we keep this for any other code that might check PortG.
-+        EmSPISlaveMobitex* dsp = fPLD ? fPLD->GetDspSlave() : nullptr;
-+        if (dsp && dsp->DspHasData()) {
-+            result |= 0x40;
-+        }
++    // Port D bit 5, the antenna switch, reads 0: antenna raised.
++    EmSPISlaveMobitex* dsp = Dsp();
++    if (dsp && dsp->DspHasData()) {
++        if (port == 'D') result |= kPortDDspData;
++        if (port == 'G') result |= kPortGDspData;
 +    }
 +
      return result;
  }
  
--// ---------------------------------------------------------------------------
--//		� EmRegsEZPalmVIIx::GetPortInternalValue
--// ---------------------------------------------------------------------------
--// Return the dedicated values for the pins on the port.  These values are
--// used if the select pins are low.
--
- uint8 EmRegsEZPalmVIIx::GetPortInternalValue(int port) {
-     uint8 result = EmRegsEZ::GetPortInternalValue(port);
--
-     if (port == 'D') {
--        // Make sure that hwrEZPortDPowerFail is set.  If it's clear,
--        // the battery code will make the device go to sleep immediately.
--
+@@ -127,6 +150,12 @@ uint8 EmRegsEZPalmVIIx::GetPortInternalValue(int port) {
+         // the battery code will make the device go to sleep immediately.
+ 
          result |= hwrEZPortDPowerFail;
--    }
- 
-+        // PortD bit 6 = DSP interrupt line (IRQ3).
-+        // The Palm configures portDSelect bit 6 = 0 (internal function mode),
-+        // so the read comes through GetPortInternalValue, NOT GetPortInputValue.
-+        // The ISR checks (portDData & 0x40) to see if DSP has data.
-+        EmSPISlaveMobitex* dsp = fPLD ? fPLD->GetDspSlave() : nullptr;
-+        if (dsp && dsp->DspHasData()) {
-+            result |= 0x40;
-+            cerr << "portD: DspHasData=1 result=0x" << std::hex << (int)result << std::dec << std::endl;
-+        }
-+    }
-     return result;
- }
- 
--// ---------------------------------------------------------------------------
--//		� EmRegsEZPalmVIIx::GetKeyInfo
--// ---------------------------------------------------------------------------
--
- void EmRegsEZPalmVIIx::GetKeyInfo(int* numRows, int* numCols, uint16* keyMap, Bool* rows) {
-     *numRows = kNumButtonRows;
-     *numCols = kNumButtonCols;
--
-     memcpy(keyMap, kButtonMap, sizeof(kButtonMap));
- 
--    // Determine what row is being asked for.
--
-     UInt8 portFDir = READ_REGISTER(portFDir);
-     UInt8 portFData = READ_REGISTER(portFData);
- 
-@@ -153,13 +154,75 @@ void EmRegsEZPalmVIIx::GetKeyInfo(int* numRows, int* numCols, uint16* keyMap, Bo
- }
- 
- // ---------------------------------------------------------------------------
--//		� EmRegsEZPalmVIIx::GetSPISlave
-+//		CycleSlowly — periodic update for DSP async events
-+// ---------------------------------------------------------------------------
 +
++        EmSPISlaveMobitex* dsp = Dsp();
++        if (dsp && dsp->DspHasData()) {
++            result |= kPortDDspData;
++            std::cerr << "portD: DspHasData=1 result=0x" << std::hex << (int)result << std::dec << std::endl;
++        }
+     }
+ 
+     return result;
+@@ -156,10 +185,32 @@ void EmRegsEZPalmVIIx::GetKeyInfo(int* numRows, int* numCols, uint16* keyMap, Bo
+ //		� EmRegsEZPalmVIIx::GetSPISlave
+ // ---------------------------------------------------------------------------
+ 
 +void EmRegsEZPalmVIIx::CycleSlowly(Bool sleeping) {
 +    EmRegsEZ::CycleSlowly(sleeping);
 +
-+    if (fPLD) {
-+        EmSPISlaveMobitex* dsp = fPLD->GetDspSlave();
-+        if (dsp) {
-+            dsp->PeriodicUpdate(systemCycles);
-+        }
-+    }
++    EmSPISlaveMobitex* dsp = Dsp();
++    if (dsp) dsp->PeriodicUpdate(systemCycles);
 +}
-+
-+// ---------------------------------------------------------------------------
-+//		AssertDspIrq — fire IRQ3 for DSP interrupt
-+// ---------------------------------------------------------------------------
-+// The DSP interrupt line is connected to PortD bit 6, which maps to IRQ3.
-+// On real hardware, the DSP pulls this line to trigger the CPU's ISR.
-+// We directly set the IRQ3 pending bit and update interrupts.
 +
 +void EmRegsEZPalmVIIx::AssertDspIrq(void) {
-+    uint16 intPendingHi = READ_REGISTER(intPendingHi);
-+    intPendingHi |= 0x0004;  // hwrEZ328IntHiIRQ3
-+    WRITE_REGISTER(intPendingHi, intPendingHi);
++    WRITE_REGISTER(intPendingHi, READ_REGISTER(intPendingHi) | hwrEZ328IntHiIRQ3);
 +    EmRegsEZ::UpdateInterrupts();
-+    cerr << "EZ: IRQ3 asserted for DSP" << endl;
++    std::cerr << "EZ: IRQ3 asserted for DSP" << std::endl;
 +}
 +
-+// ---------------------------------------------------------------------------
-+//		DeassertDspIrq — clear IRQ3 when DSP has no more data
-+// ---------------------------------------------------------------------------
-+// IRQ3 is level-triggered (the Palm clears the edge3 bit at startup).
-+// On real hardware, the pending bit tracks the signal level: when the DSP
-+// releases the interrupt line, the pending bit clears automatically.
-+// The Palm's intStatusHi write can't clear it (CLEAR_PENDING_INTERRUPT
-+// checks edge3 which is 0), so we must clear it here when the DSP
-+// queue drains.
-+
++// IRQ3 is level-triggered here, so the CPU cannot clear it: it follows the DSP's data line.
 +void EmRegsEZPalmVIIx::DeassertDspIrq(void) {
-+    uint16 intPendingHi = READ_REGISTER(intPendingHi);
-+    intPendingHi &= ~0x0004;  // clear hwrEZ328IntHiIRQ3
-+    WRITE_REGISTER(intPendingHi, intPendingHi);
++    WRITE_REGISTER(intPendingHi, READ_REGISTER(intPendingHi) & ~hwrEZ328IntHiIRQ3);
 +    EmRegsEZ::UpdateInterrupts();
 +}
 +
-+// ---------------------------------------------------------------------------
-+//		GetSPISlave — return the appropriate SPI slave device
- // ---------------------------------------------------------------------------
-+// Two SPI slaves on Palm VIIx:
-+// 1. ADS784x ADC — selected when PortG bit 5 (hwrEZPortGADCOff) is LOW
-+// 2. Mobitex DSP — selected when PLD ezToDsl is asserted
-+//
-+// The Palm sets ezToDsl=0x80 before SPI exchanges with the DSP,
-+// and the ADC is selected by driving PortG bit 5 low.
- 
  EmSPISlave* EmRegsEZPalmVIIx::GetSPISlave(void) {
-+    // ADC selected?
      if ((READ_REGISTER(portGData) & hwrEZPortGADCOff) == 0) {
          return fSPISlaveADC;
      }
  
--    return NULL;
-+    // DSP selected via PLD?
-+    if (fPLD) {
-+        EmSPISlaveMobitex* dsp = fPLD->GetDspSlave();
-+        if (dsp && dsp->DspPowered()) {
-+            return dsp;
-+        }
-+    }
++    EmSPISlaveMobitex* dsp = Dsp();
++    if (dsp && dsp->DspPowered()) return dsp;
 +
-+    return nullptr;
+     return NULL;
  }
 diff --git a/src/cloudpilot/emulator/hardware/EmRegsEZPalmVIIx.h b/src/cloudpilot/emulator/hardware/EmRegsEZPalmVIIx.h
-index ae21cfeb..5e2254b6 100644
+index ae21cfeb..34e661f6 100644
 --- a/src/cloudpilot/emulator/hardware/EmRegsEZPalmVIIx.h
 +++ b/src/cloudpilot/emulator/hardware/EmRegsEZPalmVIIx.h
-@@ -16,9 +16,11 @@
+@@ -16,9 +16,12 @@
  
  #include "EmRegsEZ.h"
  
 +class EmRegsPLDPalmVIIEZ;
++class EmSPISlaveMobitex;
 +
  class EmRegsEZPalmVIIx : public EmRegsEZ {
     public:
@@ -727,13 +522,12 @@ index ae21cfeb..5e2254b6 100644
      virtual ~EmRegsEZPalmVIIx(void);
  
      virtual Bool GetLCDScreenOn(void);
-@@ -29,8 +31,17 @@ class EmRegsEZPalmVIIx : public EmRegsEZ {
+@@ -29,8 +32,18 @@ class EmRegsEZPalmVIIx : public EmRegsEZ {
      virtual uint8 GetPortInternalValue(int);
      virtual void GetKeyInfo(int* numRows, int* numCols, uint16* keyMap, Bool* rows);
  
 +    virtual void CycleSlowly(Bool sleeping);
 +
-+    // Fire IRQ3 for DSP interrupt
 +    void AssertDspIrq(void);
 +    void DeassertDspIrq(void);
 +
@@ -741,110 +535,68 @@ index ae21cfeb..5e2254b6 100644
      virtual EmSPISlave* GetSPISlave(void);
 +
 +   private:
++    EmSPISlaveMobitex* Dsp(void) const;
++
 +    EmRegsPLDPalmVIIEZ* fPLD;
  };
  
  #endif /* EmRegsEZPalmVIIx_h */
 diff --git a/src/cloudpilot/emulator/hardware/EmRegsPLDPalmVIIEZ.cpp b/src/cloudpilot/emulator/hardware/EmRegsPLDPalmVIIEZ.cpp
-index ca3c2511..2d6f4576 100644
+index ca3c2511..8ff3e7ae 100644
 --- a/src/cloudpilot/emulator/hardware/EmRegsPLDPalmVIIEZ.cpp
 +++ b/src/cloudpilot/emulator/hardware/EmRegsPLDPalmVIIEZ.cpp
-@@ -13,140 +13,190 @@
+@@ -15,11 +15,23 @@
  
- #include "EmRegsPLDPalmVIIEZ.h"
- 
-+#include <iostream>
-+
  #include "EmCommon.h"
--#include "EmHAL.h"  // EmHAL::GetSerialPortOn
-+#include "EmHAL.h"
-+#include "EmMemory.h"
-+#include "EmSPISlaveMobitex.h"
+ #include "EmHAL.h"  // EmHAL::GetSerialPortOn
 +#include "EmCPU68K.h"
++#include "EmSPISlaveMobitex.h"
++
++#include <iostream>
 +
 +using std::cerr;
 +using std::dec;
 +using std::endl;
 +using std::hex;
-+
  
  #define NON_PORTABLE
--#include "EZSumo/IncsPrv/HardwareEZ.h"  // hwrJerryPldBase, hwrJerryPld232Enable
-+#include "EZSumo/IncsPrv/HardwareEZ.h"
+ #include "EZSumo/IncsPrv/HardwareEZ.h"  // hwrJerryPldBase, hwrJerryPld232Enable
  #undef NON_PORTABLE
  
--// Given a register (specified by its field name), return its address
--// in emulated space.
--
- #define db_addressof(reg) (this->GetAddressStart() + fRegs.offsetof_##reg())
++// Bit 7 of dspOn (power), dspReset (high = in reset) and dTo3Sln (DSP ready for an SPI exchange)
++const uint8 kDspLine = 0x80;
++
+ // Given a register (specified by its field name), return its address
+ // in emulated space.
  
--// Macro to help the installation of handlers for a register.
--
- #define INSTALL_HANDLER(read, write, reg)                                          \
-     this->SetHandler((ReadFunction)&EmRegsPLDPalmVIIEZ::read,                      \
-                      (WriteFunction)&EmRegsPLDPalmVIIEZ::write, db_addressof(reg), \
-                      fRegs.reg.GetSize())
+@@ -36,13 +48,13 @@
+ //		� EmRegsPLDPalmVIIEZ::EmRegsPLDPalmVIIEZ
+ // ---------------------------------------------------------------------------
  
--// ---------------------------------------------------------------------------
--//		� EmRegsPLDPalmVIIEZ::EmRegsPLDPalmVIIEZ
--// ---------------------------------------------------------------------------
--
 -EmRegsPLDPalmVIIEZ::EmRegsPLDPalmVIIEZ(void) {}
--
--// ---------------------------------------------------------------------------
--//		� EmRegsPLDPalmVIIEZ::~EmRegsPLDPalmVIIEZ
--// ---------------------------------------------------------------------------
--
--EmRegsPLDPalmVIIEZ::~EmRegsPLDPalmVIIEZ(void) {}
-+EmRegsPLDPalmVIIEZ::EmRegsPLDPalmVIIEZ(void)
-+    : fDspSlave(new EmSPISlaveMobitex()), fLastDspReset(0), fIrqCallback(nullptr) {}
++EmRegsPLDPalmVIIEZ::EmRegsPLDPalmVIIEZ(void) : fDspSlave(new EmSPISlaveMobitex()), fLastDspReset(0) {}
  
--// ---------------------------------------------------------------------------
--//		� EmRegsPLDPalmVIIEZ::Initialize
--// ---------------------------------------------------------------------------
+ // ---------------------------------------------------------------------------
+ //		� EmRegsPLDPalmVIIEZ::~EmRegsPLDPalmVIIEZ
+ // ---------------------------------------------------------------------------
+ 
+-EmRegsPLDPalmVIIEZ::~EmRegsPLDPalmVIIEZ(void) {}
 +EmRegsPLDPalmVIIEZ::~EmRegsPLDPalmVIIEZ(void) { delete fDspSlave; }
  
- void EmRegsPLDPalmVIIEZ::Initialize(void) { EmRegs::Initialize(); }
+ // ---------------------------------------------------------------------------
+ //		� EmRegsPLDPalmVIIEZ::Initialize
+@@ -59,6 +71,7 @@ void EmRegsPLDPalmVIIEZ::Reset(Bool hardwareReset) {
  
--// ---------------------------------------------------------------------------
--//		� EmRegsPLDPalmVIIEZ::Reset
--// ---------------------------------------------------------------------------
--
- void EmRegsPLDPalmVIIEZ::Reset(Bool hardwareReset) {
-     EmRegs::Reset(hardwareReset);
--
      if (hardwareReset) {
          memset(fRegs.GetPtr(), 0, fRegs.GetSize());
 +        fLastDspReset = 0;
      }
  }
  
--// ---------------------------------------------------------------------------
--//		� EmRegsPLDPalmVIIEZ::Dispose
--// ---------------------------------------------------------------------------
--
- void EmRegsPLDPalmVIIEZ::Dispose(void) { EmRegs::Dispose(); }
+@@ -87,15 +100,15 @@ void EmRegsPLDPalmVIIEZ::SetSubBankHandlers(void) {
  
--// ---------------------------------------------------------------------------
--//		� EmRegsPLDPalmVIIEZ::GetSerialPortOn
--// ---------------------------------------------------------------------------
--
--Bool EmRegsPLDPalmVIIEZ::GetSerialPortOn(int /*uartNum*/) {
-+Bool EmRegsPLDPalmVIIEZ::GetSerialPortOn(int) {
-     return (fRegs.rs232Shdn & hwrJerryPld232Enable) != 0;
- }
+     // Now add standard/specialized handers for the defined registers.
  
--// ---------------------------------------------------------------------------
--//		� EmRegsPLDPalmVIIEZ::SetSubBankHandlers
--// ---------------------------------------------------------------------------
--
- void EmRegsPLDPalmVIIEZ::SetSubBankHandlers(void) {
--    // Install base handlers.
--
-     EmRegs::SetSubBankHandlers();
- 
--    // Now add standard/specialized handers for the defined registers.
--
 -    INSTALL_HANDLER(StdReadBE, StdWriteBE, dspOn);
 -    INSTALL_HANDLER(StdReadBE, StdWriteBE, chargeOn);
 +    INSTALL_HANDLER(StdReadBE, dspOnWrite, dspOn);
@@ -852,9 +604,8 @@ index ca3c2511..2d6f4576 100644
      INSTALL_HANDLER(StdReadBE, StdWriteBE, refOn);
      INSTALL_HANDLER(StdReadBE, StdWriteBE, pipaBiasEnable);
 -    INSTALL_HANDLER(StdReadBE, StdWriteBE, dspReset);
--    INSTALL_HANDLER(StdReadBE, StdWriteBE, ezToDsl);
 +    INSTALL_HANDLER(StdReadBE, dspResetWrite, dspReset);
-+    INSTALL_HANDLER(StdReadBE, ezToDslWrite, ezToDsl);
+     INSTALL_HANDLER(StdReadBE, StdWriteBE, ezToDsl);
      INSTALL_HANDLER(StdReadBE, rs232ShdnWrite, rs232Shdn);
      INSTALL_HANDLER(StdReadBE, StdWriteBE, spareOut);
 -    INSTALL_HANDLER(StdReadBE, StdWriteBE, dTo3Sln);
@@ -862,182 +613,80 @@ index ca3c2511..2d6f4576 100644
      INSTALL_HANDLER(iXtrnl2Read, StdWriteBE, iXtrnl2);
  }
  
-+uint8* EmRegsPLDPalmVIIEZ::GetRealAddress(emuptr address) {
-+    return (uint8*)fRegs.GetPtr() + address - this->GetAddressStart();
-+}
-+
-+emuptr EmRegsPLDPalmVIIEZ::GetAddressStart(void) { return hwrJerryPldBase; }
-+
-+uint32 EmRegsPLDPalmVIIEZ::GetAddressRange(void) { return fRegs.GetSize(); }
-+
- // ---------------------------------------------------------------------------
--//		� EmRegsPLDPalmVIIEZ::GetRealAddress
-+//		dspOnWrite — track DSP power state
- // ---------------------------------------------------------------------------
+@@ -150,3 +163,51 @@ uint32 EmRegsPLDPalmVIIEZ::iXtrnl2Read(emuptr address, int size) {
  
--uint8* EmRegsPLDPalmVIIEZ::GetRealAddress(emuptr address) {
--    return (uint8*)fRegs.GetPtr() + address - this->GetAddressStart();
+     return result;
+ }
++
 +void EmRegsPLDPalmVIIEZ::dspOnWrite(emuptr address, int size, uint32 value) {
 +    emuptr pc = gCPU68K ? gCPU68K->GetPC() : 0;
 +    cerr << "PLD: dspOn write = 0x" << hex << value << " PC=0x" << pc << dec << endl;
 +
 +    StdWriteBE(address, size, value);
 +
-+    if (value & 0x80) {
++    if (value & kDspLine)
 +        fDspSlave->DspPowerOn();
-+    } else {
++    else
 +        fDspSlave->DspPowerOff();
-+    }
- }
- 
- // ---------------------------------------------------------------------------
--//		� EmRegsPLDPalmVIIEZ::GetAddressStart
-+//		dspResetWrite — detect reset deassert transition
- // ---------------------------------------------------------------------------
- 
--emuptr EmRegsPLDPalmVIIEZ::GetAddressStart(void) { return hwrJerryPldBase; }
++}
++
 +void EmRegsPLDPalmVIIEZ::dspResetWrite(emuptr address, int size, uint32 value) {
 +    uint8 oldReset = fLastDspReset;
 +    emuptr pc = gCPU68K ? gCPU68K->GetPC() : 0;
-+    cerr << "PLD: dspReset write = 0x" << hex << value << " (old=0x" << (int)oldReset << ") PC=0x" << pc << dec << endl;
++    cerr << "PLD: dspReset write = 0x" << hex << value << " (old=0x" << (int)oldReset << ") PC=0x" << pc << dec
++         << endl;
 +    StdWriteBE(address, size, value);
-+    fLastDspReset = (uint8)(value & 0x80);
++    fLastDspReset = (uint8)(value & kDspLine);
 +
-+    // Detect high->low transition (reset deasserted)
-+    if ((oldReset & 0x80) && !(fLastDspReset & 0x80)) {
-+        if (fDspSlave->DspPowered()) {
-+            fDspSlave->DspResetDeasserted();
-+            // Don't fire IRQ3 here — the DSP will queue the startup ack
-+            // when it receives the 0x18 command from the Palm.
-+        }
-+    }
++    if (oldReset && !fLastDspReset && fDspSlave->DspPowered()) fDspSlave->DspResetDeasserted();
 +}
- 
- // ---------------------------------------------------------------------------
--//		� EmRegsPLDPalmVIIEZ::GetAddressRange
-+//		FireDspIrq — assert IRQ3 to trigger the DSP ISR
- // ---------------------------------------------------------------------------
- 
--uint32 EmRegsPLDPalmVIIEZ::GetAddressRange(void) { return fRegs.GetSize(); }
-+void EmRegsPLDPalmVIIEZ::FireDspIrq(void) {
-+    if (fIrqCallback) {
-+        cerr << "PLD: firing DSP IRQ3" << endl;
-+        fIrqCallback();
-+    }
-+}
- 
- // ---------------------------------------------------------------------------
--//		� EmRegsPLDPalmVIIEZ::rs232ShdnWrite
-+//		chargeOnWrite — log charger control
- // ---------------------------------------------------------------------------
- 
--void EmRegsPLDPalmVIIEZ::rs232ShdnWrite(emuptr address, int size, uint32 value) {
--    // Take a snapshot of the line driver states.
++
 +void EmRegsPLDPalmVIIEZ::chargeOnWrite(emuptr address, int size, uint32 value) {
 +    cerr << "PLD: chargeOn write = 0x" << hex << value << dec << endl;
 +    StdWriteBE(address, size, value);
 +}
- 
--    Bool driverStates[kUARTEnd];
--    EmHAL::GetLineDriverStates(driverStates);
-+// ---------------------------------------------------------------------------
-+//		ezToDslWrite — log DSP chip select
-+// ---------------------------------------------------------------------------
- 
-+void EmRegsPLDPalmVIIEZ::ezToDslWrite(emuptr address, int size, uint32 value) {
-     StdWriteBE(address, size, value);
-+}
- 
--    // Respond to any changes in the line driver states.
-+// ---------------------------------------------------------------------------
-+//		rs232ShdnWrite — original handler for serial port
-+// ---------------------------------------------------------------------------
- 
-+void EmRegsPLDPalmVIIEZ::rs232ShdnWrite(emuptr address, int size, uint32 value) {
-+    Bool driverStates[kUARTEnd];
-+    EmHAL::GetLineDriverStates(driverStates);
-+    StdWriteBE(address, size, value);
-     EmHAL::CompareLineDriverStates(driverStates);
- }
- 
- // ---------------------------------------------------------------------------
--//		� EmRegsPLDPalmVIIEZ::iXtrnl2Read
-+//		dTo3SlnRead — DSP ready signal
- // ---------------------------------------------------------------------------
-+// Bit 7 = DSP ready for SPI exchange. The Palm polls this in a tight loop.
- 
--uint32 EmRegsPLDPalmVIIEZ::iXtrnl2Read(emuptr address, int size) {
++
++// The Palm polls the ready line in a tight loop: only its changes are logged.
 +uint32 EmRegsPLDPalmVIIEZ::dTo3SlnRead(emuptr address, int size) {
-     uint32 result = StdReadBE(address, size);
- 
--    // Ensure that bit 0x0080 is set.  If it's clear, HotSync
--    // will sync via the modem instead of the serial port.
++    uint32 result = StdReadBE(address, size);
++
 +    bool ready = fDspSlave->DspReady();
-+    if (ready) {
-+        result |= 0x0080;  // Set bit 7 = DSP ready
-+    }
- 
--    result |= 0x0080;
-+    // Log transitions only (not periodic polls)
++    if (ready) result |= kDspLine;
++
 +    static bool lastReady = false;
 +    static int pollCount = 0;
 +    if (ready != lastReady) {
-+        cerr << "PLD: dTo3Sln → " << (ready ? "HIGH" : "LOW")
-+             << " (after " << dec << pollCount << " polls)" << endl;
++        cerr << "PLD: dTo3Sln → " << (ready ? "HIGH" : "LOW") << " (after " << dec << pollCount << " polls)" << endl;
 +        lastReady = ready;
 +        pollCount = 0;
-+    } else {
-+        pollCount++;
-+        if (pollCount == 1000) {
-+            cerr << "PLD: dTo3Sln stuck " << (ready ? "HIGH" : "LOW")
-+                 << " for 1000 polls" << endl;
-+        }
++    } else if (++pollCount == 1000) {
++        cerr << "PLD: dTo3Sln stuck " << (ready ? "HIGH" : "LOW") << " for 1000 polls" << endl;
 +    }
- 
-     return result;
- }
 +
-+// ---------------------------------------------------------------------------
-+//		iXtrnl2Read — cradle detect (unchanged from original)
-+// ---------------------------------------------------------------------------
-+
-+uint32 EmRegsPLDPalmVIIEZ::iXtrnl2Read(emuptr address, int size) {
-+    uint32 result = StdReadBE(address, size);
-+    result |= 0x0080;
 +    return result;
 +}
 diff --git a/src/cloudpilot/emulator/hardware/EmRegsPLDPalmVIIEZ.h b/src/cloudpilot/emulator/hardware/EmRegsPLDPalmVIIEZ.h
-index e526595a..84a3fc6d 100644
+index e526595a..04693341 100644
 --- a/src/cloudpilot/emulator/hardware/EmRegsPLDPalmVIIEZ.h
 +++ b/src/cloudpilot/emulator/hardware/EmRegsPLDPalmVIIEZ.h
-@@ -18,6 +18,9 @@
+@@ -18,6 +18,7 @@
  #include "EmPalmStructs.h"  // EmProxyHwrJerryPLDType
  #include "EmRegs.h"         // EmRegs
  
-+#include <functional>
-+
 +class EmSPISlaveMobitex;
  class SessionFile;
  
  class EmRegsPLDPalmVIIEZ : public EmRegs, public EmHALHandler {
-@@ -36,12 +39,29 @@ class EmRegsPLDPalmVIIEZ : public EmRegs, public EmHALHandler {
+@@ -36,12 +37,20 @@ class EmRegsPLDPalmVIIEZ : public EmRegs, public EmHALHandler {
      virtual emuptr GetAddressStart(void);
      virtual uint32 GetAddressRange(void);
  
-+    // Access to the virtual DSP for other hardware modules
 +    EmSPISlaveMobitex* GetDspSlave(void) { return fDspSlave; }
-+
-+    // Callback for firing IRQ3 when DSP has data.
-+    // Set by EmRegsEZPalmVIIx during construction.
-+    using IrqCallback = std::function<void()>;
-+    void SetIrqCallback(IrqCallback cb) { fIrqCallback = cb; }
-+    void FireDspIrq(void);
 +
     protected:
 +    void dspOnWrite(emuptr address, int size, uint32 value);
 +    void dspResetWrite(emuptr address, int size, uint32 value);
 +    void chargeOnWrite(emuptr address, int size, uint32 value);
-+    void ezToDslWrite(emuptr address, int size, uint32 value);
      void rs232ShdnWrite(emuptr address, int size, uint32 value);
 +    uint32 dTo3SlnRead(emuptr address, int size);
      uint32 iXtrnl2Read(emuptr address, int size);
@@ -1045,17 +694,16 @@ index e526595a..84a3fc6d 100644
     private:
      EmProxyHwrJerryPLDType fRegs;
 +    EmSPISlaveMobitex* fDspSlave;
-+    uint8 fLastDspReset;  // Track reset pin transitions
-+    IrqCallback fIrqCallback;
++    uint8 fLastDspReset;  // reset line as last written
  };
  
  #endif /* EmRegsPLDPalmVIIEZ_h */
 diff --git a/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.cpp b/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.cpp
 new file mode 100644
-index 00000000..05ac0242
+index 00000000..bbd160b1
 --- /dev/null
 +++ b/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.cpp
-@@ -0,0 +1,892 @@
+@@ -0,0 +1,657 @@
 +#include "EmSPISlaveMobitex.h"
 +
 +#include <cstring>
@@ -1076,30 +724,112 @@ index 00000000..05ac0242
 +using std::setfill;
 +using std::setw;
 +
-+// ---------------------------------------------------------------------------
-+//  DSP → CPU response type bytes
-+// ---------------------------------------------------------------------------
 +namespace {
-+    constexpr uint8 RESP_STARTUP_ACK   = 0x01;
-+    constexpr uint8 RESP_STATUS        = 0x02;
-+    constexpr uint8 RESP_BEACON        = 0x07;
-+    constexpr uint8 RESP_CMD_ACK       = 0x08;
-+    constexpr uint8 RESP_RSSI          = 0x09;
-+    constexpr uint8 RESP_0A             = 0x0A;  // 2-byte payload, the DSP version
-+    constexpr uint8 RESP_TUNE_COMPLETE = 0x0E;
-+    constexpr uint8 RESP_TX_COMPLETE   = 0x0F;
-+}
++    // Palm VIIx: CPU to DSP commands
++    constexpr uint8 kCmdHalt = 0x01;
++    constexpr uint8 kCmdStartReceive = 0x02;
++    constexpr uint8 kCmdKeyTransmitter = 0x03;  // sent after the first block
++    constexpr uint8 kCmdSetMode = 0x04;
++    constexpr uint8 kCmdGetRssi = 0x05;
++    constexpr uint8 kCmdParameters = 0x07;
++    constexpr uint8 kCmdTxBlock = 0x08;
++    constexpr uint8 kCmdGetVersion = 0x18;
++    constexpr uint8 kCmdBaseline = 0x26;
++    constexpr uint8 kCmdSetFrequency = 0x40;
++    constexpr uint8 kCmdDspAck = 0x42;  // an ACK the DSP builds and sends itself
++    constexpr uint8 kCmdTuneTable = 0x4A;
++    constexpr uint8 kCmdTuneReceiver = 0x57;
++    constexpr uint8 kCmdWriteTune = 0x58;
++    constexpr uint8 kCmdTxSetup = 0x59;  // + PA level
++    constexpr uint8 kCmdEndTransmission = 0x5A;
++    constexpr uint8 kCmdReadTemperature = 0x5B;
++    constexpr uint8 kCmdTiming = 0x5C;
 +
-+// ---------------------------------------------------------------------------
-+//  Constructor / Destructor
-+// ---------------------------------------------------------------------------
++    // Lengths of the VIIx commands longer than their command byte
++    struct CommandLength {
++        uint8 cmd;
++        uint8 len;
++    };
++    constexpr CommandLength kCommandLengths[] = {
++        {kCmdParameters, 32}, {kCmdTxBlock, 19}, {kCmdDspAck, 6}, {kCmdTuneTable, 32},
++        {0x51, 11},           {0x52, 7},         {0x53, 2},       {0x54, 2},
++        {0x55, 2},            {kCmdWriteTune, 4}, {kCmdTxSetup, 2}, {kCmdTiming, 9},
++        {0x5D, 3},            {0x5E, 9},
++    };
++
++    // Palm VIIx: DSP to CPU messages
++    constexpr uint8 kMsgReady = 0x01;  // after startup and halt, and at the end of a transmission
++    constexpr uint8 kMsgRssi = 0x02;
++    constexpr uint8 kMsgBeacon = 0x07;
++    constexpr uint8 kMsgRssiEvent = 0x09;
++    constexpr uint8 kMsgVersion = 0x0A;
++    constexpr uint8 kMsgDone = 0x0E;
++    constexpr uint8 kMsgTemperature = 0x10;
++
++    // Palm VII (OS 3.2): host to DSP commands
++    constexpr uint8 kCmd32Halt = 0x00;
++    constexpr uint8 kCmd32ReceiveOn = 0x01;
++    constexpr uint8 kCmd32KeyTransmitter = 0x02;
++    constexpr uint8 kCmd32ReceiveMode3 = 0x03;
++    constexpr uint8 kCmd32GetRssi = 0x04;
++    constexpr uint8 kCmd32Timer = 0x05;       // + word: IRQ6 after word x 125 us
++    constexpr uint8 kCmd32Parameters = 0x06;  // + 31 bytes
++    constexpr uint8 kCmd32TxBlock = 0x07;     // the block's bytes follow in the next frame
++    constexpr uint8 kCmd32Query0C = 0x0C;     // answered with message 9 and one byte
++    constexpr uint8 kCmd32WritePort = 0x12;   // + n + n bytes
++    constexpr uint8 kCmd32GetVersion = 0x17;
++    constexpr uint8 kCmd32DspAck = 0x41;      // 'A' 'B' MAN(3) arg(2)
++    constexpr uint8 kCmd32ReadTemperature = 0x43;
++
++    // Palm VII (OS 3.2): DSP to host messages
++    constexpr uint8 kMsg32Ready = 0x00;
++    constexpr uint8 kMsg32Rssi = 0x03;
++    constexpr uint8 kMsg32Reply0C = 0x09;
++    constexpr uint8 kMsg32Version = 0x0B;
++    constexpr uint8 kMsg32Temperature = 0x0C;
++
++    // Messages of one received frame: frame start (header, DC offset, quality) for a frame with
++    // blocks, header (header, DC offset, RSSI, quality), each block (18 bytes, quality) and the
++    // last block (18 bytes, RSSI, quality).
++    struct FrameMessages {
++        uint8 frameStart, header, block, lastBlock;
++    };
++    constexpr FrameMessages kFrameMsgs = {0x04, 0x03, 0x05, 0x06};
++    constexpr FrameMessages kFrameMsgs32 = {0x05, 0x04, 0x06, 0x07};
++
++    constexpr size_t kBlockBytes = 18;
++    constexpr uint8 kQualityGood = 0x00;
++    constexpr uint8 kQualityBad = 0x80;
++
++    // DSP version 3.2: from 3.2 on the Palm checks the temperature before transmitting.
++    constexpr uint8 kDspVersion[2] = {0x03, 0x02};
++
++    // Air time at 8000 bit/s: frame head, then each block
++    constexpr int kTxHeadMs = 7;
++    constexpr int kTxBlockMs = 30;
++
++    constexpr double kTimerTicksPerMs = 8.0;   // DSP timer of the Palm VII: 125 us
++    constexpr double kStartupDelayMs = 2.0;    // the Palm VII waits 20 ms for the startup message
++
++    // 68EZ328 interrupt mask and pending registers, upper words (log only)
++    constexpr emuptr kRegIntMaskHigh = 0xFFFFF302;
++    constexpr emuptr kRegIntPendingHigh = 0xFFFFF30A;
++
++    // The calibration of the emulated unit.
++    struct Calibration {
++        uint16 dcOffset;  // header DC offset meaning "no frequency offset"
++        uint16 rssiRaw;   // raw RSSI of about 40 dBuV
++        uint8 temp;       // transmitting is allowed within -5 .. +6 of it
++    };
++    constexpr Calibration kCal = {0x20FD, 0xEE2B, 0x12};    // dBuV = raw / 415 + 51
++    constexpr Calibration kCal32 = {0xDF00, 0xFE22, 0x13};  // dBuV = raw / 478 + 41
++}  // namespace
 +
 +EmSPISlaveMobitex::EmSPISlaveMobitex(void)
 +    : fState(DspState::Off),
 +      fPowered(false),
 +      fStartupAckSent(false),
 +      fExchangeJustCompleted(false),
-+      fRxState(RxState::Idle),
 +      fRxExpectedLen(0),
 +      fIrqAssertCb(nullptr),
 +      fIrqDeassertCb(nullptr),
@@ -1115,163 +845,77 @@ index 00000000..05ac0242
 +
 +EmSPISlaveMobitex* gMobitexDsp = nullptr;
 +
-+bool EmSPISlaveMobitex::InjectFrame(uint16 header,
-+                                    const std::vector<std::vector<uint8>>& blocks,
++bool EmSPISlaveMobitex::InjectFrame(uint16 header, const std::vector<std::vector<uint8>>& blocks,
 +                                    const std::vector<bool>& bad) {
 +    if (!fPowered || !fInReceiveMode || (fVii32 && !fRunning32)) {
 +        cerr << "DSP INJECT: dropped (receiver not running)" << endl;
 +        return false;
 +    }
-+    if (fVii32) {
-+        // Palm VII (OS 3.2) DSP message types: 5 = header of a frame with blocks (header,
-+        // DC offset, quality; the Palm sets up its block bitmap and packet buffer), 4 =
-+        // header (header, DC offset, RSSI, quality; passed up as a received header), 6 =
-+        // block (18 bytes + quality), 7 = last block (18 bytes + RSSI + quality). Same
-+        // layouts as the VIIx messages 0x04/0x03/0x05/0x06, in the same order.
-+        uint16 dc, rssi;
-+        uint8 temp;
-+        Vii32Cal(dc, rssi, temp);
-+        const uint8 q = 0x00;
-+        if (!blocks.empty()) {
-+            const uint8 p[5] = {uint8(header >> 8), uint8(header), uint8(dc >> 8), uint8(dc), q};
-+            QueueResponse(0x05, p, 5);
-+        }
-+        const uint8 p[7] = {uint8(header >> 8), uint8(header), uint8(dc >> 8),
-+                            uint8(dc),          uint8(rssi >> 8), uint8(rssi), q};
-+        QueueResponse(0x04, p, 7);
-+        for (size_t i = 0; i < blocks.size(); i++) {
-+            std::vector<uint8> b(blocks[i]);
-+            const uint8 bq = (i < bad.size() && bad[i]) ? uint8(q | 0x80) : q;
-+            b.resize(18, 0);
-+            if (i + 1 < blocks.size()) {
-+                b.push_back(bq);
-+                QueueResponse(0x06, b.data(), (int)b.size());
-+            } else {
-+                b.push_back(uint8(rssi >> 8));
-+                b.push_back(uint8(rssi));
-+                b.push_back(bq);
-+                QueueResponse(0x07, b.data(), (int)b.size());
-+            }
-+        }
-+        cerr << "DSP INJECT: hdr=0x" << hex << header << dec << " blocks=" << blocks.size() << endl;
-+        return true;
-+    }
-+    // Header word 2 = DC offset; sending this unit's calibration value
-+    // (0x20FD) means "no frequency offset".
-+    const uint16 dcOffset = 0x20FD;
-+    // Raw RSSI -4565 = ~40 dBuV with this unit's calibration (415, 51).
-+    const uint16 rssiRaw = 0xEE2B;
-+    const uint8 quality = 0x00;  // bit 7 set = block bad
++    const FrameMessages& m = fVii32 ? kFrameMsgs32 : kFrameMsgs;
++    const Calibration& cal = fVii32 ? kCal32 : kCal;
++    const uint8 hi = uint8(header >> 8), lo = uint8(header);
++    const uint8 dcHi = uint8(cal.dcOffset >> 8), dcLo = uint8(cal.dcOffset);
++    const uint8 rssiHi = uint8(cal.rssiRaw >> 8), rssiLo = uint8(cal.rssiRaw);
 +
-+    // Every header goes up as msg 0x03. The Palm only stores a msg 0x04
-+    // header and re-inits RX, so its
-+    // network layer never sees it. Its roam-flag test (CFlags bit 1) needs
-+    // the header-only CFlags-2 frames as 0x03.
-+    // Data frames are preceded by msg 0x04: the Palm then clears its block pointer
-+    // and allocates the packet buffer. Without
-+    // it, entering receive mode leaves no buffer and every 0x05/0x06 is dropped.
++    // Without the frame start the Palm has no packet buffer and drops the blocks; every header
++    // goes up as a header message, also of a frame without blocks.
 +    if (!blocks.empty()) {
-+        const uint8 p[5] = {uint8(header >> 8), uint8(header), uint8(dcOffset >> 8),
-+                            uint8(dcOffset), quality};
-+        QueueResponse(0x04, p, 5);
++        const uint8 p[5] = {hi, lo, dcHi, dcLo, kQualityGood};
++        QueueResponse(m.frameStart, p, sizeof(p));
 +    }
-+    {
-+        const uint8 p[7] = {uint8(header >> 8), uint8(header), uint8(dcOffset >> 8),
-+                            uint8(dcOffset), uint8(rssiRaw >> 8), uint8(rssiRaw), quality};
-+        QueueResponse(0x03, p, 7);
-+        for (size_t i = 0; i < blocks.size(); i++) {
-+            std::vector<uint8> b(blocks[i]);
-+            const uint8 q = (i < bad.size() && bad[i]) ? uint8(quality | 0x80) : quality;
-+            b.resize(18, 0);
-+            if (i + 1 < blocks.size()) {
-+                b.push_back(q);
-+                QueueResponse(0x05, b.data(), (int)b.size());
-+            } else {
-+                b.push_back(uint8(rssiRaw >> 8));
-+                b.push_back(uint8(rssiRaw));
-+                b.push_back(q);
-+                QueueResponse(0x06, b.data(), (int)b.size());
-+            }
++    const uint8 p[7] = {hi, lo, dcHi, dcLo, rssiHi, rssiLo, kQualityGood};
++    QueueResponse(m.header, p, sizeof(p));
++    for (size_t i = 0; i < blocks.size(); i++) {
++        std::vector<uint8> b(blocks[i]);
++        const uint8 q = (i < bad.size() && bad[i]) ? kQualityBad : kQualityGood;
++        b.resize(kBlockBytes, 0);
++        if (i + 1 < blocks.size()) {
++            b.push_back(q);
++            QueueResponse(m.block, b.data(), (int)b.size());
++        } else {
++            b.push_back(rssiHi);
++            b.push_back(rssiLo);
++            b.push_back(q);
++            QueueResponse(m.lastBlock, b.data(), (int)b.size());
 +        }
 +    }
 +    cerr << "DSP INJECT: hdr=0x" << hex << header << dec << " blocks=" << blocks.size() << endl;
 +    return true;
 +}
 +
-+// ---------------------------------------------------------------------------
-+//  DoExchange — full-duplex SPI byte exchange
-+// ---------------------------------------------------------------------------
-+// Called once per SPI clock cycle by the emulator's SPI engine.
-+// CPU sends one byte, DSP sends one byte back simultaneously.
-+//
-+// The Palm's DSP interrupt handler:
-+//   1. CPU sets ezToDsl=0x80 (chip select)
-+//   2. Polls dTo3Sln bit 7 until HIGH (DspReady)
-+//   3. SPI exchange happens (this function)
-+//   4. Polls dTo3Sln bit 7 until LOW (post-exchange done)
-+//   5. Reads received byte, dispatches response
-+//   6. At loop decision: polls dTo3Sln — if HIGH, loops for another exchange
-+//   7. If it stays LOW for a while, the handler exits (a timeout — this is normal)
-+//
-+// Our strategy:
-+//   - Feed CPU bytes into command framing state machine
-+//   - Pull response bytes from TX queue
-+//   - After exchange, set fExchangeJustCompleted so DspReady returns LOW once
-+//   - Then DspReady returns HIGH if TX queue has data (ISR loops back)
-+//   - When queue drains, DspReady stays LOW → the handler times out and exits
-+
++// One SPI byte exchange: the CPU's byte goes into the command being assembled, the next queued byte
++// goes back. Byte 0 from the CPU only clocks out the DSP's bytes.
 +uint16 EmSPISlaveMobitex::DoExchange(uint16, uint16 data) {
 +    uint8 txByte = 0x00;
 +    uint8 rxByte = (uint8)(data & 0xFF);
 +
-+    // Pull next response byte from queue
 +    if (!fTxQueue.empty()) {
 +        txByte = fTxQueue.front();
 +        fTxQueue.pop_front();
 +    }
 +
-+    // The Palm's interrupt handler sends a byte, then checks DspHasData
-+    // to decide whether to loop for another exchange. If DspHasData is true,
-+    // it does another exchange and dispatches the response byte through its
-+    // response handling. Response 0x01 = the startup ack.
-+    //
-+    // So the startup ack must be QUEUED (not returned inline) so that
-+    // DspHasData=true causes the ISR to loop and read it in a second exchange.
 +    if (fStartupAckSent) {
-+        if (rxByte != 0x00 || fRxState == RxState::Accumulating) {
-+            HandleByte(rxByte);
-+        }
++        if (rxByte != 0x00 || fRxExpectedLen > 0) HandleByte(rxByte);
 +    } else if (rxByte != 0x00) {
-+        // The Palm sent its first byte after reset — queue startup ack for next exchange.
-+        // (Without this the Palm never sends 0x18. It arrives while the Palm is not
-+        // yet waiting, so 0x18 is acked a second time below.)
-+        cerr << "DSP: rx=0x" << hex << (int)rxByte
-+             << " pre-startup — queueing ack for next exchange" << dec << endl;
-+        QueueResponse(RESP_STARTUP_ACK);
++        // The Palm's first byte after reset: the startup message goes out in the next exchange.
++        cerr << "DSP: rx=0x" << hex << (int)rxByte << " pre-startup — queueing ack for next exchange" << dec
++             << endl;
++        QueueResponse(kMsgReady);
 +        fStartupAckSent = true;
 +        fState = DspState::Running;
-+        fNeedResumeHack = true;  // currently not read anywhere
 +    }
 +
-+    // After each exchange, DspReady goes LOW once (step 4 above)
 +    fExchangeJustCompleted = true;
 +
-+    // When the queue just drained, deassert IRQ
-+    if (fTxQueue.empty() && fIrqDeassertCb) {
-+        fIrqDeassertCb();
-+    }
++    if (fTxQueue.empty() && fIrqDeassertCb) fIrqDeassertCb();
 +
 +    if (rxByte != 0x00 || txByte != 0x00) {
 +        emuptr pc = gCPU68K ? gCPU68K->GetPC() : 0;
-+        uint16 iMaskHi = EmMemGet16(0xFFFFF302);
-+        uint16 iPendHi = EmMemGet16(0xFFFFF30A);
-+        cerr << "DSP SPI: rx=0x" << hex << setw(2) << setfill('0') << (int)rxByte
-+             << " tx=0x" << setw(2) << setfill('0') << (int)txByte
-+             << " PC=0x" << pc
-+             << " iMask=0x" << iMaskHi << " iPend=0x" << iPendHi
-+             << " qNow=" << dec << (int)fTxQueue.size()
-+             << " startupAck=" << fStartupAckSent
-+             << endl;
++        uint16 iMaskHi = EmMemGet16(kRegIntMaskHigh);
++        uint16 iPendHi = EmMemGet16(kRegIntPendingHigh);
++        cerr << "DSP SPI: rx=0x" << hex << setw(2) << setfill('0') << (int)rxByte << " tx=0x" << setw(2)
++             << setfill('0') << (int)txByte << " PC=0x" << pc << " iMask=0x" << iMaskHi << " iPend=0x" << iPendHi
++             << " qNow=" << dec << (int)fTxQueue.size() << " startupAck=" << fStartupAckSent << endl;
 +    }
 +
 +    return txByte;
@@ -1279,10 +923,6 @@ index 00000000..05ac0242
 +
 +void EmSPISlaveMobitex::Enable(void) {}
 +void EmSPISlaveMobitex::Disable(void) {}
-+
-+// ---------------------------------------------------------------------------
-+//  Power / Reset control
-+// ---------------------------------------------------------------------------
 +
 +void EmSPISlaveMobitex::DspPowerOn(void) {
 +    cerr << "DSP: power ON" << endl;
@@ -1296,87 +936,44 @@ index 00000000..05ac0242
 +    fTxQueue.clear();
 +    fStartupAckSent = false;
 +    fExchangeJustCompleted = false;
-+    fRxState = RxState::Idle;
 +    fRxCmd.clear();
 +    fRxExpectedLen = 0;
 +    fInReceiveMode = false;
 +}
 +
++// The startup message waits for the Palm's first command: one sent now would be taken by the
++// Palm's wait right after the reset and missing when it asks for the version.
 +void EmSPISlaveMobitex::DspResetDeasserted(void) {
 +    cerr << "DSP: reset deasserted — waiting for 0x18 before sending startup ack" << endl;
 +    fState = DspState::WaitingToSendReady;
 +    fTxQueue.clear();
 +    fStartupAckSent = false;
 +    fExchangeJustCompleted = false;
-+    fRxState = RxState::Idle;
 +    fRxCmd.clear();
 +    fRxExpectedLen = 0;
 +    fInReceiveMode = false;
-+
-+    // Do NOT queue startup ack here. Wait for the Palm to send 0x18,
-+    // then queue the ack. The Palm's DSP reset sequence is:
-+    //   1. Deassert reset
-+    //   2. a short delay
-+    //   3. wait for a timeout or the ack
-+    //   4. Send 0x18
-+    //   5. wait for the answer
-+    // If we send the ack at step 1, it is consumed by step 2's
-+    // wait and are gone by step 5. We must send after step 4.
 +}
 +
-+// ---------------------------------------------------------------------------
-+//  DspHasData / DspReady / DspPowered
-+// ---------------------------------------------------------------------------
++bool EmSPISlaveMobitex::DspHasData(void) const { return !fTxQueue.empty(); }
 +
-+bool EmSPISlaveMobitex::DspHasData(void) const {
-+    return !fTxQueue.empty();
-+}
-+
-+// DspReady controls dTo3Sln bit 7.
-+//
-+// The ISR polls this at three points:
-+//   A. Pre-exchange: wait for HIGH (DSP ready to exchange)
-+//   B. Post-exchange: wait for LOW (exchange done)
-+//   C. Loop decision: if HIGH → loop for another exchange
-+//
-+// Our logic:
-+//   - After DoExchange: return LOW once (satisfies point B)
-+//   - Then return HIGH if TX queue has data (satisfies point C → loop back)
-+//   - Otherwise return LOW (the handler times out and exits — normal)
-+//   - Before first exchange: return HIGH if we have data (satisfies point A)
-+
++// The ready line: low once right after an exchange, else high while the DSP runs. The Palm's
++// handler ends when the DSP has no more data.
 +bool EmSPISlaveMobitex::DspReady(void) {
 +    if (fState == DspState::Off || fState == DspState::Resetting) return false;
 +
-+    // Post-exchange: return LOW once (ISR waits for this at step B)
 +    if (fExchangeJustCompleted) {
 +        fExchangeJustCompleted = false;
 +        return false;
 +    }
 +
-+    // DSP is powered and running — always ready for SPI exchange.
-+    // On real hardware, dTo3Sln HIGH means the DSP is ready to exchange,
-+    // regardless of whether it has data to send.
-+    // The handler stops when it has nothing left to send AND portD.6
-+    // (DspHasData) is 0, not when dTo3Sln goes LOW. It polls dTo3Sln for
-+    // more only after it has finished all exchanges; since dTo3Sln stays
-+    // HIGH it then loops back once and stops there.
-+    if (fState == DspState::Running || fState == DspState::WaitingToSendReady) {
-+        return true;
-+    }
-+
-+    return false;
++    return fState == DspState::Running || fState == DspState::WaitingToSendReady;
 +}
 +
 +bool EmSPISlaveMobitex::DspPowered(void) const { return fPowered; }
 +
-+// ---------------------------------------------------------------------------
-+//  Response queuing — immediate, into TX queue
-+// ---------------------------------------------------------------------------
-+
 +void EmSPISlaveMobitex::QueueResponse(uint8 type, const uint8* payload, int len) {
 +    fTxQueue.push_back(type);
-+    for (int i = 0; i < len; i++) fTxQueue.push_back(payload[i]);
++    fTxQueue.insert(fTxQueue.end(), payload, payload + len);
 +    AssertIrqIfNeeded();
 +}
 +
@@ -1386,392 +983,217 @@ index 00000000..05ac0242
 +}
 +
 +void EmSPISlaveMobitex::AssertIrqIfNeeded(void) {
-+    if (!fTxQueue.empty() && fIrqAssertCb) {
-+        fIrqAssertCb();
-+    }
++    if (!fTxQueue.empty() && fIrqAssertCb) fIrqAssertCb();
 +}
 +
-+// ---------------------------------------------------------------------------
-+//  Command framing state machine
-+// ---------------------------------------------------------------------------
-+// CPU→DSP commands are sent one byte at a time via SPI. The first byte
-+// identifies the command type and determines the total message length.
-+// We accumulate bytes until the full command is received, then process it.
-+
-+int EmSPISlaveMobitex::GetCommandLength(uint8 cmdByte) const {
-+    switch (cmdByte) {
-+        // 1-byte commands
-+        case 0x01: return 1;   // HALT
-+        case 0x02: return 1;   // START_RX
-+        case 0x03: return 1;
-+        case 0x04: return 1;   // SETMODE
-+        case 0x05: return 1;
-+        case 0x08: return 19;  // TX block: 0x08 + 18 data bytes
-+        case 0x11: return 1;
-+        case 0x12: return 1;
-+        case 0x18: return 1;   // sent during the DSP reset
-+        case 0x19: return 1;
-+        case 0x26: return 1;   // Baseline (the command byte alone)
-+        case 0x27: return 1;
-+        case 0x2A: return 1;
-+        case 0x2B: return 1;
-+        case 0x2E: return 1;
-+        case 0x3C: return 1;
-+        case 0x40: return 1;   // SETFREQ
-+        case 0x46: return 1;
-+        case 0x47: return 1;
-+        case 0x49: return 1;
-+        case 0x56: return 1;
-+        case 0x57: return 1;   // TUNE_RX
-+        case 0x5A: return 1;
-+        case 0x5B: return 1;   // read temperature
-+
-+        // 2-byte commands
-+        case 0x53: return 2;
-+        case 0x54: return 2;
-+        case 0x55: return 2;
-+        case 0x59: return 2;   // TX setup + PA level
-+
-+        // 3-byte commands
-+        case 0x5D: return 3;
-+
-+        // 4-byte commands
-+        case 0x58: return 4;   // write tune parameters
-+        case 0x42: return 6;   // DSP-built ACK
-+
-+        // 7-byte commands
-+        case 0x52: return 7;
-+
-+        // 9-byte commands
-+        case 0x5C: return 9;   // Timing
-+        case 0x5E: return 9;
-+
-+        // 11-byte commands
-+        case 0x51: return 11;
-+
-+        // 32-byte commands
-+        case 0x07: return 32;
-+        case 0x4A: return 32;
-+
-+        default:   return 1;
-+    }
++int EmSPISlaveMobitex::GetCommandLength(uint8 cmdByte) {
++    for (const auto& c : kCommandLengths)
++        if (c.cmd == cmdByte) return c.len;
++    return 1;
 +}
 +
 +void EmSPISlaveMobitex::HandleByte(uint8 byte) {
-+    if (fRxState == RxState::Accumulating) {
-+        fRxCmd.push_back(byte);
-+        if ((int)fRxCmd.size() >= fRxExpectedLen) {
-+            ProcessCommand();
-+            fRxState = RxState::Idle;
-+            fRxCmd.clear();
-+            fRxExpectedLen = 0;
-+        }
-+        return;
++    if (fRxExpectedLen == 0) {
++        fRxCmd.clear();
++        fRxExpectedLen = GetCommandLength(byte);
 +    }
-+
-+    // Idle — first byte of a new command
-+    int len = GetCommandLength(byte);
-+    if (len <= 1) {
-+        fRxCmd.clear();
-+        fRxCmd.push_back(byte);
-+        ProcessCommand();
-+        fRxCmd.clear();
-+    } else {
-+        fRxState = RxState::Accumulating;
-+        fRxCmd.clear();
-+        fRxCmd.push_back(byte);
-+        fRxExpectedLen = len;
-+    }
++    fRxCmd.push_back(byte);
++    if ((int)fRxCmd.size() < fRxExpectedLen) return;
++    ProcessCommand();
++    fRxCmd.clear();
++    fRxExpectedLen = 0;
 +}
 +
-+// ---------------------------------------------------------------------------
-+//  ProcessCommand — handle a complete CPU→DSP command
-+// ---------------------------------------------------------------------------
-+// Pure request-reply: when a command needs a response, queue it immediately
-+// into fTxQueue. The ISR loop will see DspReady()=HIGH and loop back to
-+// exchange the response bytes in the same ISR invocation.
++void EmSPISlaveMobitex::StartTxAirTime(void) {
++    fTxKeyAt = fNowCycles;
++    fTxAirPending = true;
++}
 +
++int EmSPISlaveMobitex::TxAirTimeMs(void) const { return kTxHeadMs + kTxBlockMs * fTxBlocks; }
++
++void EmSPISlaveMobitex::LogCommandBytes(const char* prefix, const std::vector<uint8>& cmd, size_t from) const {
++    cerr << prefix << hex;
++    for (size_t i = from; i < cmd.size(); i++) cerr << setw(2) << setfill('0') << (int)cmd[i];
++    cerr << dec << endl;
++}
++
++void EmSPISlaveMobitex::LogDspAck(const std::vector<uint8>& cmd, size_t manAt, const char* suffix) const {
++    cerr << "DSP TX ACK42: MAN " << hex << setfill('0') << setw(2) << (int)cmd[manAt] << setw(2)
++         << (int)cmd[manAt + 1] << setw(2) << (int)cmd[manAt + 2] << " arg " << setw(2) << (int)cmd[manAt + 3]
++         << " " << setw(2) << (int)cmd[manAt + 4] << dec << suffix << endl;
++}
++
++// A complete VIIx command; answers are queued at once and go out in the same interrupt.
 +void EmSPISlaveMobitex::ProcessCommand(void) {
 +    if (fRxCmd.empty()) return;
-+    uint8 cmd = fRxCmd[0];
++    const uint8 cmd = fRxCmd[0];
++    const int len = (int)fRxCmd.size();
 +
 +    switch (cmd) {
-+        case 0x01:  // HALT — the Palm always expects 0x01 response
-+            cerr << "DSP CMD: HALT (startupAckSent=" << fStartupAckSent
-+                 << " qBefore=" << (int)fTxQueue.size() << ")" << endl;
++        case kCmdHalt:
++            cerr << "DSP CMD: HALT (startupAckSent=" << fStartupAckSent << " qBefore=" << (int)fTxQueue.size()
++                 << ")" << endl;
 +            fInReceiveMode = false;
-+            QueueResponse(RESP_STARTUP_ACK);
++            QueueResponse(kMsgReady);
 +            cerr << "DSP CMD: HALT queued response, qAfter=" << (int)fTxQueue.size() << endl;
 +            break;
 +
-+        case 0x02:  // START_RX — enter receive mode
++        case kCmdStartReceive:
 +            cerr << "DSP CMD: START_RX — entering receive mode" << endl;
 +            fInReceiveMode = true;
 +            break;
 +
-+        case 0x04:  // SETMODE
++        case kCmdSetMode:
 +            cerr << "DSP CMD: SETMODE" << endl;
 +            break;
 +
-+        case 0x07:  // 32 bytes — no response needed
-+            cerr << "DSP CMD: 0x07 (" << dec << (int)fRxCmd.size() << " bytes)" << endl;
++        case kCmdParameters:
++        case 0x51:
++        case 0x52:
++        case 0x5D:
++        case 0x5E:
++            cerr << "DSP CMD: 0x" << hex << std::uppercase << setw(2) << setfill('0') << (int)cmd << std::nouppercase
++                 << " (" << dec << len << " bytes)" << endl;
 +            break;
 +
-+        case 0x18: {  // Get DSP version
-+            // After the startup ack the Palm sends 0x18
-+            // and waits for response 0x0A, whose
-+            // 2-byte payload is the DSP version (the Palm compares it
-+            // with 0x200 and 0x302). 0x0302 is our choice: >= 0x302 skips the
-+            // temperature-window check before transmitting.
-+            static const uint8 version[2] = {0x03, 0x02};
++        case kCmdGetVersion:
 +            cerr << "DSP CMD: 0x18 (get version) -> 0x0A 0302" << endl;
-+            QueueResponse(RESP_0A, version, 2);
++            QueueResponse(kMsgVersion, kDspVersion, sizeof(kDspVersion));
 +            break;
-+        }
 +
-+        case 0x26:  // Baseline — no response
++        case kCmdBaseline:
 +            cerr << "DSP CMD: Baseline" << endl;
 +            break;
 +
-+        case 0x40:  // SETFREQ
++        case kCmdSetFrequency:
 +            cerr << "DSP CMD: SETFREQ" << endl;
 +            break;
 +
-+        case 0x4A:  // 32 bytes — respond with tune complete
-+            cerr << "DSP CMD: 0x4A (" << dec << (int)fRxCmd.size() << " bytes)" << endl;
-+            QueueResponse(RESP_TUNE_COMPLETE);
-+            break;
-+
-+        case 0x51:  // 11 bytes
-+            cerr << "DSP CMD: 0x51 (" << dec << (int)fRxCmd.size() << " bytes)" << endl;
-+            break;
-+
-+        case 0x52:  // (7 bytes)
-+            cerr << "DSP CMD: 0x52 (" << dec << (int)fRxCmd.size() << " bytes)" << endl;
++        case kCmdTuneTable:
++            cerr << "DSP CMD: 0x4A (" << dec << len << " bytes)" << endl;
++            QueueResponse(kMsgDone);
 +            break;
 +
 +        case 0x53:
-+            cerr << "DSP CMD: 0x53" << endl;
-+            break;
-+
 +        case 0x54:
-+            cerr << "DSP CMD: 0x54" << endl;
-+            break;
-+
 +        case 0x55:
-+            cerr << "DSP CMD: 0x55" << endl;
++            cerr << "DSP CMD: 0x" << hex << (int)cmd << dec << endl;
 +            break;
 +
-+        case 0x57:  // TUNE_RX — respond with 0x0E (tune complete)
++        case kCmdTuneReceiver:
 +            cerr << "DSP CMD: TUNE_RX" << endl;
-+            QueueResponse(RESP_TUNE_COMPLETE);
++            QueueResponse(kMsgDone);
 +            break;
 +
-+        case 0x58:  // Write tune parameters (4 bytes)
-+            // The Palm then waits: resp 0x0E = tuned OK,
-+            // resp 0x0F = error 0x210B, timeout otherwise.
-+            cerr << "DSP CMD: 0x58 tune (" << dec << (int)fRxCmd.size() << " bytes) -> 0x0E data=" << hex;
-+            for (auto b : fRxCmd) cerr << setw(2) << setfill('0') << (int)b;
-+            cerr << dec << endl;
-+            QueueResponse(RESP_TUNE_COMPLETE);
++        case kCmdWriteTune:
++            cerr << "DSP CMD: 0x58 tune (" << dec << len << " bytes) -> 0x0E data=";
++            LogCommandBytes("", fRxCmd, 0);
++            QueueResponse(kMsgDone);
 +            break;
 +
-+        case 0x59:  // TX setup + PA level (the Palm waits: 0x0E ok, 0x0F -> 0x210B)
++        case kCmdTxSetup:
 +            fTxBlocks = 0;
-+            cerr << "DSP CMD: 0x59 TX setup PA=0x" << hex << (int)(fRxCmd.size() > 1 ? fRxCmd[1] : 0)
-+                 << dec << " -> 0x0E" << endl;
-+            QueueResponse(RESP_TUNE_COMPLETE);
++            cerr << "DSP CMD: 0x59 TX setup PA=0x" << hex << (int)(len > 1 ? fRxCmd[1] : 0) << dec << " -> 0x0E"
++                 << endl;
++            QueueResponse(kMsgDone);
 +            break;
 +
-+        case 0x5B:  // read temperature — expects response 0x10 (1 byte)
++        case kCmdReadTemperature:
 +            cerr << "DSP CMD: 0x5B (ReadTemperature)" << endl;
-+            {
-+                // Response 0x10, 1-byte payload: the temperature.
-+                // With DSP version >= 0x302 the Palm refuses to transmit (0x2110,
-+                // "transmitter disabled due to temperature") unless this reading is
-+                // within this unit's calibrated value (0x12) -5 .. +6.
-+                uint8 tempVal = 0x12;
-+                QueueResponse(0x10, &tempVal, 1);
-+            }
++            QueueResponse(kMsgTemperature, &kCal.temp, 1);
 +            break;
 +
-+        case 0x5C:  // Timing (9 bytes) — no response
-+            cerr << "DSP CMD: Timing (" << dec << (int)fRxCmd.size() << " bytes)" << endl;
++        case kCmdTiming:
++            cerr << "DSP CMD: Timing (" << dec << len << " bytes)" << endl;
 +            break;
 +
-+        case 0x5D:
-+            cerr << "DSP CMD: 0x5D (" << dec << (int)fRxCmd.size() << " bytes)" << endl;
-+            break;
-+
-+        case 0x5E:
-+            cerr << "DSP CMD: 0x5E (" << dec << (int)fRxCmd.size() << " bytes)" << endl;
-+            break;
-+
-+        case 0x05: {  // Get RSSI
-+            // Reply 0x02 + 2-byte raw RSSI.
-+            // dBuV = raw / a + b; with this unit's
-+            // calibration (a, b) = (415, 51): raw -4565 = 40 dBuV (thresholds: 15/20/23).
-+            static const uint8 rssi[2] = {0xEE, 0x2B};
++        case kCmdGetRssi: {
++            const uint8 rssi[2] = {uint8(kCal.rssiRaw >> 8), uint8(kCal.rssiRaw)};
 +            cerr << "DSP CMD: 0x05 get RSSI -> 0x02 EE2B (~40 dBuV)" << endl;
-+            QueueResponse(RESP_STATUS, rssi, 2);
++            QueueResponse(kMsgRssi, rssi, sizeof(rssi));
 +            break;
 +        }
 +
-+        case 0x03:  // key transmitter (the Palm sends it after the first block)
++        case kCmdKeyTransmitter:
 +            cerr << "DSP TX: transmitter on" << endl;
-+            // End of the air time: the Palm waits for DSP message 0x01, with a timeout
-+            // of 30 + (7 + 30 x blocks) ms,
-+            // before it sends 0x5A. Sent from PeriodicUpdate when the frame is out.
-+            fTxKeyAt = fNowCycles;
-+            fTxAirPending = true;
++            StartTxAirTime();
 +            break;
 +
-+        case 0x5A:  // end of transmission (the Palm waits: 0x0E = done)
-+            // After a good
-+            // transmission the Palm only writes DAC 3; it turns the receiver off on the
-+            // error path alone. The DSP itself goes back to receiving after the transmission,
-+            // so the Palm hears the base's answer (ACK, next MRM) right after it.
-+            // The Palm then gives the DSP 30 ms to
-+            // report 0x0E; else the error path (receiver off).
++        // The DSP goes back to receiving by itself, so the Palm hears the base's answer.
++        case kCmdEndTransmission:
 +            fTxAirPending = false;
-+            cerr << "DSP TX: end, " << fTxBlocks << " blocks (air time " << 7 + 30 * fTxBlocks << " ms)" << endl;
++            cerr << "DSP TX: end, " << fTxBlocks << " blocks (air time " << TxAirTimeMs() << " ms)" << endl;
 +            cerr << "DSP TX: done -> 0x0E, back to receive mode" << endl;
-+            QueueResponse(RESP_TUNE_COMPLETE);
++            QueueResponse(kMsgDone);
 +            fInReceiveMode = true;
 +            break;
 +
-+        case 0x42: {  // ACK built and sent by the DSP:
-+            // 0x42, own MAN, a byte from the Palm, 3. Then the Palm waits
-+            // for 0x0E = done. The on-air form the DSP makes from it is not known.
-+            cerr << "DSP TX ACK42: MAN " << hex << setfill('0') << setw(2) << (int)fRxCmd[1] << setw(2)
-+                 << (int)fRxCmd[2] << setw(2) << (int)fRxCmd[3] << " arg " << setw(2) << (int)fRxCmd[4]
-+                 << " " << setw(2) << (int)fRxCmd[5] << dec << " -- on-air form unknown, NOT transmitted" << endl;
-+            QueueResponse(RESP_TUNE_COMPLETE);
++        case kCmdDspAck:
++            LogDspAck(fRxCmd, 1, " -- on-air form unknown, NOT transmitted");
++            QueueResponse(kMsgDone);
 +            fInReceiveMode = true;
 +            break;
-+        }
 +
-+        case 0x08: {  // TX block (0x08 then 18 bytes, per block)
++        case kCmdTxBlock:
 +            fTxBlocks++;
-+            cerr << "DSP TX BLOCK: " << hex;
-+            for (size_t i = 1; i < fRxCmd.size(); i++) cerr << setw(2) << setfill('0') << (int)fRxCmd[i];
-+            cerr << dec << endl;
++            LogCommandBytes("DSP TX BLOCK: ", fRxCmd, 1);
 +            break;
-+        }
 +
 +        default:
-+            cerr << "DSP CMD: unknown 0x" << hex << setw(2) << setfill('0')
-+                 << (int)cmd << " (" << dec << (int)fRxCmd.size() << " bytes)" << endl;
++            cerr << "DSP CMD: unknown 0x" << hex << setw(2) << setfill('0') << (int)cmd << " (" << dec << len
++                 << " bytes)" << endl;
 +            break;
 +    }
 +}
 +
-+// ---------------------------------------------------------------------------
-+//  PeriodicUpdate — generate async DSP events while in receive mode
-+// ---------------------------------------------------------------------------
-+// Called from EmRegsEZPalmVIIx::CycleSlowly. When the DSP is in receive
-+// mode (after START_RX), a real radio would continuously report RSSI and
-+// periodically send beacon/sweep frames from base stations.
-+
 +void EmSPISlaveMobitex::PeriodicUpdate(uint64 systemCycles) {
-+    // The synthetic 0x09/0x07 events below are made up; they are
-+    // off unless MOBITEX_FAKE_EVENTS is set. Real frames come in via InjectFrame().
 +    fNowCycles = systemCycles;
 +    if (fVii32) {
 +        if (fStartupPending32 && systemCycles >= fStartupAt32) {
 +            fStartupPending32 = false;
 +            cerr << "DSP: booted -> msg 0" << endl;
-+            QueueResponse(0x00);
++            QueueResponse(kMsg32Ready);
 +        }
 +        if (fIrq6Pending32 && systemCycles >= fIrq6At32) {
 +            fIrq6Pending32 = false;
 +            if (fIrq6Cb) fIrq6Cb();
 +        }
-+        if (fTxAirPending && systemCycles >= fTxKeyAt + (uint64)(fCyclesPerMs * (7 + 30 * fTxBlocks))) {
++        if (fTxAirPending && systemCycles >= fTxKeyAt + (uint64)(fCyclesPerMs * TxAirTimeMs())) {
 +            fTxAirPending = false;
-+            cerr << "DSP TX: on air done, " << fTxBlocks << " blocks (" << 7 + 30 * fTxBlocks
-+                 << " ms) -> msg 0" << endl;
-+            QueueResponse(0x00);
++            cerr << "DSP TX: on air done, " << fTxBlocks << " blocks (" << TxAirTimeMs() << " ms) -> msg 0" << endl;
++            QueueResponse(kMsg32Ready);
 +        }
 +        return;
 +    }
-+    if (fTxAirPending &&
-+        systemCycles >= fTxKeyAt + (uint64)EmHAL::GetSystemClockFrequency() * (7 + 30 * fTxBlocks) / 1000) {
++    if (fTxAirPending && systemCycles >= fTxKeyAt + (uint64)EmHAL::GetSystemClockFrequency() * TxAirTimeMs() / 1000) {
 +        fTxAirPending = false;
-+        cerr << "DSP TX: on air done (" << 7 + 30 * fTxBlocks << " ms) -> 0x01" << endl;
-+        QueueResponse(RESP_STARTUP_ACK);
++        cerr << "DSP TX: on air done (" << TxAirTimeMs() << " ms) -> 0x01" << endl;
++        QueueResponse(kMsgReady);
 +    }
 +    static const bool fakeEvents = getenv("MOBITEX_FAKE_EVENTS") != nullptr;
 +    if (!fakeEvents) return;
 +    if (!fPowered || fState != DspState::Running || !fInReceiveMode) return;
 +
-+    // Send RSSI periodically
 +    if (systemCycles - fLastRssiCycle >= kRssiIntervalCycles) {
 +        fLastRssiCycle = systemCycles;
-+        // Response 0x09: 1 byte RSSI value
-+        // RSSI value — use a moderate signal strength
-+        uint8 rssi = 0x30;  // decent signal
-+        QueueResponse(0x09, &rssi, 1);
++        uint8 rssi = 0x30;
++        QueueResponse(kMsgRssiEvent, &rssi, 1);
 +    }
 +
-+    // Send beacon/sweep frame periodically
 +    if (systemCycles - fLastBeaconCycle >= kBeaconIntervalCycles) {
 +        fLastBeaconCycle = systemCycles;
-+        // Response 0x07: 40 bytes sweep/beacon frame
-+        // Build a minimal beacon frame that the Palm will accept
 +        uint8 beacon[40];
 +        memset(beacon, 0, sizeof(beacon));
-+
-+        // Sweep frame structure:
-+        // +0x05: frame sub-type count
-+        // +0x06: frame type (0-6)
-+        //        Type 0 = sync/keepalive
-+        // +0x07: command/action byte
-+        // +0x0B: signal quality indicator
-+        beacon[0x05] = 0x01;  // sub-type count
-+        beacon[0x06] = 0x00;  // type 0 = sync/keepalive
-+        beacon[0x07] = 0x00;  // command
-+        beacon[0x0B] = 0x30;  // signal quality
-+
-+        QueueResponse(RESP_BEACON, beacon, 40);
++        beacon[0x05] = 0x01;
++        beacon[0x06] = 0x00;
++        beacon[0x07] = 0x00;
++        beacon[0x0B] = 0x30;
++        QueueResponse(kMsgBeacon, beacon, 40);
 +        cerr << "DSP: queued beacon frame (40 bytes)" << endl;
 +    }
 +}
 +
-+// ===========================================================================
-+//  Palm VII (OS 3.2, 68328): the DSP as the RAM NetIF's own radio driver uses it
-+// ===========================================================================
-+//
-+// Host -> DSP: per byte, wait for port M bit 3 = 1, SPI master exchange of the
-+// inverted byte, wait for PM3 = 0; the request line PK6 is high around the frame.
-+// Commands (first byte; the replies are DSP messages the Palm waits for):
-+//   0x00 halt -> msg 0 (no msg 0 within 20 ms: the Palm restarts the DSP)
-+//   0x01 receive on                    0x03 receive, mode 3
-+//   0x02 key the transmitter, then per block 0x07 and (next frame) 18 bytes;
-+//        msg 0 when the frame is on air (the Palm waits 7 + 30 x blocks + 30 ms)
-+//   0x04 RSSI -> msg 3 + word
-+//   0x05 + word: DSP timer, IRQ6 after word x 125 us
-+//   0x06 + 31 bytes: parameters (base/area, network id, calibration words)
-+//   0x0C -> msg 9 + byte               0x17 version -> msg 11 + 2 bytes
-+//   0x12 n + n bytes: write to a DSP port (synthesizer, PA; framed by 0x27 .. 0x26)
-+//   0x41 'A' 'B' MAN(3) arg 2: an ACK the DSP builds itself -> msg 0
-+//   0x43 'C' n -> msg 12 + n' + n' bytes (temperature = first byte & 0x1F)
-+//   others seen: 0x11, 0x18, 0x2A, 0x2B, 0x2E, 0x2F, 0x3C, 0x40, 0x13..0x3F inside 0x27..0x26
-+// DSP -> host: 68328 SPI slave + PK7 handshake, message type then payload (lengths):
-+// 0 (none), 3 rssi(2), 4 header(7), 5 header(5), 6 block(19), 7 last block(21),
-+// 8 (20), 9 (1), 10 (1), 11 version(2), 12 n + n, 13/14 variable.
-+
-+void EmSPISlaveMobitex::Vii32Cal(uint16& dc, uint16& rssiRaw, uint8& temp) const {
-+    // This unit's calibration (the same on every Palm VII image we have, activated or not):
-+    // - DC offset: sending its calibration value (0xDF00) in a header means "no frequency
-+    //   offset"; a value too far from it makes the Palm correct its frequency.
-+    // - RSSI: dBuV = raw / 478 + 41, so raw -478 = 40 dBuV.
-+    // - Temperature: 0x13, its calibrated value; the Palm transmits only within -5 .. +6
-+    //   of it.
-+    dc = 0xDF00;
-+    rssiRaw = 0xFE22;
-+    temp = 0x13;
-+}
++// Palm VII (OS 3.2): the DSP as the Palm's RAM network interface drives it.
 +
 +void EmSPISlaveMobitex::Vii32Pins(bool powered, bool reset, uint64 now) {
 +    fNowCycles = now;
@@ -1785,8 +1207,6 @@ index 00000000..05ac0242
 +    }
 +    if (!fPowered) DspPowerOn();
 +    if (!reset && !fRunning32) {
-+        // The host releases reset, then enables the SPI slave and waits 20 ms for
-+        // message 0. Sent 2 ms later, after the slave is set up.
 +        cerr << "DSP: out of reset, msg 0 in 2 ms" << endl;
 +        fRunning32 = true;
 +        fState = DspState::Running;
@@ -1795,7 +1215,7 @@ index 00000000..05ac0242
 +        fCmd32.clear();
 +        fTxBlockBytes32 = 0;
 +        fStartupPending32 = true;
-+        fStartupAt32 = now + (uint64)(2 * fCyclesPerMs);
++        fStartupAt32 = now + (uint64)(kStartupDelayMs * fCyclesPerMs);
 +    } else if (reset && fRunning32) {
 +        cerr << "DSP: reset" << endl;
 +        fRunning32 = false;
@@ -1811,7 +1231,7 @@ index 00000000..05ac0242
 +    if (fStartupPending32 && fStartupAt32 < t) t = fStartupAt32;
 +    if (fIrq6Pending32 && fIrq6At32 < t) t = fIrq6At32;
 +    if (fTxAirPending) {
-+        uint64 a = fTxKeyAt + (uint64)(fCyclesPerMs * (7 + 30 * fTxBlocks));
++        uint64 a = fTxKeyAt + (uint64)(fCyclesPerMs * TxAirTimeMs());
 +        if (a < t) t = a;
 +    }
 +    return t;
@@ -1830,26 +1250,32 @@ index 00000000..05ac0242
 +        return;
 +    }
 +    if (fFrame32.empty()) return;
-+    // the per-frame log (RSSI polls left out: several a second)
-+    if (!(fFrame32.size() == 1 && fFrame32[0] == 0x04)) {
++    // RSSI polls, several a second, are left out of the log.
++    if (!(fFrame32.size() == 1 && fFrame32[0] == kCmd32GetRssi)) {
 +        cerr << "DSP FRAME32:" << hex;
 +        for (auto b : fFrame32) cerr << ' ' << setw(2) << setfill('0') << (int)b;
 +        cerr << dec << endl;
 +    }
 +    if (!fCmd32.empty() && fTxBlockBytes32 == 0)
-+        cerr << "DSP32: frame ended inside command 0x" << hex << (int)fCmd32[0] << dec << " ("
-+             << fCmd32.size() << " bytes)" << endl;
++        cerr << "DSP32: frame ended inside command 0x" << hex << (int)fCmd32[0] << dec << " (" << fCmd32.size()
++             << " bytes)" << endl;
 +    fFrame32.clear();
 +}
 +
 +int EmSPISlaveMobitex::Vii32CommandLength(void) const {
 +    switch (fCmd32[0]) {
-+        case 0x05: return 3;
-+        case 0x06: return 32;  // 30 when the DSP version's first byte is 1; we report 3
-+        case 0x12: return fCmd32.size() < 2 ? 2 : 2 + fCmd32[1];
-+        case 0x41: return 7;
-+        case 0x43: return 2;
-+        default:   return 1;
++        case kCmd32Timer:
++            return 3;
++        case kCmd32Parameters:
++            return 32;  // 30 with a DSP version 1.x
++        case kCmd32WritePort:
++            return fCmd32.size() < 2 ? 2 : 2 + fCmd32[1];
++        case kCmd32DspAck:
++            return 7;
++        case kCmd32ReadTemperature:
++            return 2;
++        default:
++            return 1;
 +    }
 +}
 +
@@ -1860,9 +1286,7 @@ index 00000000..05ac0242
 +    if (fTxBlockBytes32 > 0) {
 +        if (--fTxBlockBytes32 == 0) {
 +            fTxBlocks++;
-+            cerr << "DSP TX BLOCK: " << hex;
-+            for (size_t i = 1; i < fCmd32.size(); i++) cerr << setw(2) << setfill('0') << (int)fCmd32[i];
-+            cerr << dec << endl;
++            LogCommandBytes("DSP TX BLOCK: ", fCmd32, 1);
 +            fCmd32.clear();
 +        }
 +        return;
@@ -1874,73 +1298,62 @@ index 00000000..05ac0242
 +
 +void EmSPISlaveMobitex::Vii32Command(void) {
 +    const uint8 c = fCmd32[0];
-+    uint16 dc, rssi;
-+    uint8 temp;
 +    switch (c) {
-+        case 0x00:
++        case kCmd32Halt:
 +            fInReceiveMode = false;
-+            QueueResponse(0x00);
++            QueueResponse(kMsg32Ready);
 +            break;
 +
-+        case 0x01:
-+        case 0x03:
++        case kCmd32ReceiveOn:
++        case kCmd32ReceiveMode3:
 +            if (!fInReceiveMode) cerr << "DSP CMD32: 0x" << hex << (int)c << dec << " receive on" << endl;
 +            fInReceiveMode = true;
 +            break;
 +
-+        case 0x02:
-+            // the bridge starts a new uplink burst on the VIIx's TX setup line ('DSP CMD: 0x59')
++        // The bridge starts an uplink burst on the VIIx's TX setup line, so it is named here.
++        case kCmd32KeyTransmitter:
 +            cerr << "DSP TX: key on (3.2 cmd 0x02; VIIx: DSP CMD: 0x59)" << endl;
 +            fInReceiveMode = false;
 +            fTxBlocks = 0;
-+            fTxKeyAt = fNowCycles;
-+            fTxAirPending = true;
++            StartTxAirTime();
 +            break;
 +
-+        case 0x04:
-+            Vii32Cal(dc, rssi, temp);
-+            {
-+                const uint8 p[2] = {uint8(rssi >> 8), uint8(rssi)};
-+                QueueResponse(0x03, p, 2);
-+            }
++        case kCmd32GetRssi: {
++            const uint8 p[2] = {uint8(kCal32.rssiRaw >> 8), uint8(kCal32.rssiRaw)};
++            QueueResponse(kMsg32Rssi, p, sizeof(p));
 +            break;
++        }
 +
-+        case 0x05: {
++        case kCmd32Timer: {
 +            const uint16 n = (uint16(fCmd32[1]) << 8) | fCmd32[2];
-+            fIrq6At32 = fNowCycles + (uint64)(fCyclesPerMs * n / 8.0);
++            fIrq6At32 = fNowCycles + (uint64)(fCyclesPerMs * n / kTimerTicksPerMs);
 +            fIrq6Pending32 = true;
 +            break;
 +        }
 +
-+        case 0x07:
-+            fTxBlockBytes32 = 18;
++        case kCmd32TxBlock:
++            fTxBlockBytes32 = kBlockBytes;
 +            break;
 +
-+        case 0x0C: {
++        case kCmd32Query0C: {
 +            const uint8 p[1] = {0};
-+            QueueResponse(0x09, p, 1);
++            QueueResponse(kMsg32Reply0C, p, sizeof(p));
 +            break;
 +        }
 +
-+        case 0x17: {
-+            static const uint8 version[2] = {0x03, 0x02};
++        case kCmd32GetVersion:
 +            cerr << "DSP CMD32: 0x17 version -> msg 11 0302" << endl;
-+            QueueResponse(0x0B, version, 2);
-+            break;
-+        }
-+
-+        case 0x41:
-+            cerr << "DSP TX ACK42: MAN " << hex << setfill('0') << setw(2) << (int)fCmd32[2] << setw(2)
-+                 << (int)fCmd32[3] << setw(2) << (int)fCmd32[4] << " arg " << setw(2) << (int)fCmd32[5] << " "
-+                 << setw(2) << (int)fCmd32[6] << dec << " (3.2 cmd 0x41) -- on-air form unknown, NOT transmitted"
-+                 << endl;
-+            QueueResponse(0x00);
++            QueueResponse(kMsg32Version, kDspVersion, sizeof(kDspVersion));
 +            break;
 +
-+        case 0x43: {
-+            Vii32Cal(dc, rssi, temp);
-+            const uint8 p[2] = {1, temp};
-+            QueueResponse(0x0C, p, 2);
++        case kCmd32DspAck:
++            LogDspAck(fCmd32, 2, " (3.2 cmd 0x41) -- on-air form unknown, NOT transmitted");
++            QueueResponse(kMsg32Ready);
++            break;
++
++        case kCmd32ReadTemperature: {
++            const uint8 p[2] = {1, kCal32.temp};
++            QueueResponse(kMsg32Temperature, p, sizeof(p));
 +            break;
 +        }
 +
@@ -1950,10 +1363,10 @@ index 00000000..05ac0242
 +}
 diff --git a/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.h b/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.h
 new file mode 100644
-index 00000000..9a63334d
+index 00000000..780d3820
 --- /dev/null
 +++ b/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.h
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,119 @@
 +#ifndef EmSPISlaveMobitex_h
 +#define EmSPISlaveMobitex_h
 +
@@ -1968,6 +1381,7 @@ index 00000000..9a63334d
 +class EmSPISlaveMobitex;
 +extern EmSPISlaveMobitex* gMobitexDsp;  // the Palm VIIx DSP, for the CLI 'mbx' command
 +
++// The Mobitex radio DSP of the Palm VIIx (SPI slave of the 68EZ328) and of the Palm VII (OS 3.2, 68328).
 +class EmSPISlaveMobitex : public EmSPISlave {
 +   public:
 +    EmSPISlaveMobitex(void);
@@ -1985,15 +1399,11 @@ index 00000000..9a63334d
 +    bool DspReady(void);
 +    bool DspPowered(void) const;
 +
-+    // Called periodically from CycleSlowly to generate async DSP events
++    // Called from CycleSlowly: timed DSP messages (startup, end of a transmission, timer).
 +    void PeriodicUpdate(uint64 systemCycles);
 +
-+    // Inject one received Mobitex frame, as the real DSP hands it to the 68k
-+    // header word = base<<10 | area<<4 | cflags.
-+    // Header -> msg 0x03 (also header-only frames); then 0x05 per block,
-+    // 0x06 for the last block. Accepted only while the receiver runs (START_RX).
-+    // bad[i]: deliver block i as received with errors (quality bit 7), as the
-+    // DSP reports a block that failed its checks
++    // Hands one received frame to the Palm: header word = base << 10 | area << 4 | control flags.
++    // Accepted only while the receiver runs; bad[i] marks block i as received with errors.
 +    bool InjectFrame(uint16 header, const std::vector<std::vector<uint8>>& blocks,
 +                     const std::vector<bool>& bad = std::vector<bool>());
 +    bool InReceiveMode(void) const { return fInReceiveMode; }
@@ -2002,20 +1412,17 @@ index 00000000..9a63334d
 +    void SetIrqAssertCallback(IrqCallback cb) { fIrqAssertCb = cb; }
 +    void SetIrqDeassertCallback(IrqCallback cb) { fIrqDeassertCb = cb; }
 +
-+    // ---- Palm VII (OS 3.2, 68328): the RAM NetIF drives the DSP itself ----
-+    // Host -> DSP: one byte per SPI-master exchange while the request line (port K
-+    // bit 6) is high, sent inverted (the glue un-inverts). DSP -> host: one byte at a
-+    // time on the 68328 SPI slave, the next after the host's handshake pulse (port K
-+    // bit 7). Second DSP line: IRQ6 (port M bit 2), raised by the DSP timer (cmd 0x05).
-+    // Command and message numbers differ from the VIIx DSP (see Vii32Command).
++    // Palm VII (OS 3.2): host to DSP one byte per SPI master exchange while the request line
++    // (port K bit 6) is high; DSP to host one byte at a time on the 68328 SPI slave, the next one
++    // after the host's handshake pulse (port K bit 7); the DSP timer raises IRQ6 (port M bit 2).
 +    void SetVii32(bool on) { fVii32 = on; }
 +    bool IsVii32(void) const { return fVii32; }
-+    void Vii32Pins(bool powered, bool reset, uint64 now);  // PF0 power, PJ3 reset (high = reset)
-+    void Vii32HostFrame(bool start);                       // request line edges (one PK6 frame)
++    void Vii32Pins(bool powered, bool reset, uint64 now);  // port F bit 0 power, port J bit 3 reset (high = reset)
++    void Vii32HostFrame(bool start);                       // request line edges
 +    void Vii32HostByte(uint8 b);                           // one byte, already un-inverted
 +    bool Vii32HasByte(void) const { return !fTxQueue.empty(); }
 +    uint8 Vii32NextByte(void);
-+    uint64 Vii32NextEvent(void) const;               // cycle of the next timed DSP event, ~0 if none
++    uint64 Vii32NextEvent(void) const;  // cycle of the next timed DSP message, ~0 if none
 +    void SetNowCycles(uint64 c) { fNowCycles = c; }
 +    void SetCyclesPerMs(double c) { fCyclesPerMs = c; }
 +    void SetIrq6Callback(IrqCallback cb) { fIrq6Cb = cb; }
@@ -2023,52 +1430,42 @@ index 00000000..9a63334d
 +   private:
 +    enum class DspState { Off, Resetting, WaitingToSendReady, Running };
 +
-+    // Command framing state machine
-+    enum class RxState {
-+        Idle,          // Waiting for first byte of a command
-+        Accumulating,  // Collecting bytes for a multi-byte command
-+    };
-+
 +    void HandleByte(uint8 byte);
 +    void Vii32Command(void);
 +    int Vii32CommandLength(void) const;
-+    void Vii32Cal(uint16& dc, uint16& rssiRaw, uint8& temp) const;
 +    void ProcessCommand(void);
-+    int GetCommandLength(uint8 cmdByte) const;
++    static int GetCommandLength(uint8 cmdByte);
 +    void QueueResponse(uint8 type);
 +    void QueueResponse(uint8 type, const uint8* payload, int len);
 +    void AssertIrqIfNeeded(void);
++    void StartTxAirTime(void);
++    int TxAirTimeMs(void) const;
++    void LogCommandBytes(const char* prefix, const std::vector<uint8>& cmd, size_t from) const;
++    void LogDspAck(const std::vector<uint8>& cmd, size_t manAt, const char* suffix) const;
 +
 +    DspState fState;
 +    bool fPowered;
 +
-+    // TX queue: bytes to send to CPU. Responses go here immediately.
-+    std::deque<uint8> fTxQueue;
++    std::deque<uint8> fTxQueue;  // bytes to the CPU
 +
 +    bool fStartupAckSent;
-+    bool fNeedResumeHack{false};  // set after startup ack; currently not read anywhere
 +
-+    // DspReady state: after each exchange, goes LOW once, then
-+    // HIGH if there's more data in the TX queue.
++    // After each exchange the ready line reads low once.
 +    bool fExchangeJustCompleted;
 +
-+    // Command framing
-+    RxState fRxState;
-+    std::vector<uint8> fRxCmd;   // Accumulated command bytes
-+    int fRxExpectedLen;          // Total bytes expected
++    std::vector<uint8> fRxCmd;  // command being assembled
++    int fRxExpectedLen;         // its full length, 0 while idle
 +
 +    IrqCallback fIrqAssertCb;
 +    IrqCallback fIrqDeassertCb;
 +
-+    // Receive mode tracking for periodic events
 +    bool fInReceiveMode;
 +    uint64 fLastRssiCycle;
 +    uint64 fLastBeaconCycle;
-+    static constexpr uint64 kRssiIntervalCycles = 100000;     // ~every 100k cycles
-+    static constexpr uint64 kBeaconIntervalCycles = 500000;   // ~every 500k cycles
++    static constexpr uint64 kRssiIntervalCycles = 100000;
++    static constexpr uint64 kBeaconIntervalCycles = 500000;
 +
-+    // Transmission air time: DSP message 0x01 when the frame has left the antenna
-+    // (7 ms head + 30 ms per block at 8 kb/s), counted from key-on (0x03).
++    // Transmission: the end of the frame on air is reported, counted from key-on.
 +    uint64 fNowCycles = 0;
 +    uint64 fTxKeyAt = 0;
 +    int fTxBlocks = 0;
@@ -2078,19 +1475,19 @@ index 00000000..9a63334d
 +    bool fVii32 = false;
 +    double fCyclesPerMs = 16580.0;
 +    IrqCallback fIrq6Cb;
-+    std::vector<uint8> fFrame32;      // bytes of the current request-line frame (log)
-+    std::vector<uint8> fCmd32;        // command being assembled
-+    int fTxBlockBytes32 = 0;          // > 0: collecting the 18 bytes after cmd 0x07
-+    bool fRunning32 = false;          // powered and out of reset
-+    bool fStartupPending32 = false;   // message 0 after the DSP has booted
++    std::vector<uint8> fFrame32;     // bytes of the current request-line frame (log)
++    std::vector<uint8> fCmd32;       // command being assembled
++    int fTxBlockBytes32 = 0;         // block bytes still to come after a block command
++    bool fRunning32 = false;         // powered and out of reset
++    bool fStartupPending32 = false;  // startup message after the DSP has booted
 +    uint64 fStartupAt32 = 0;
-+    bool fIrq6Pending32 = false;      // DSP timer (cmd 0x05)
++    bool fIrq6Pending32 = false;     // DSP timer
 +    uint64 fIrq6At32 = 0;
 +};
 +
 +#endif
 diff --git a/src/cloudpilot/emulator/patch/EmPatchModuleSys.cpp b/src/cloudpilot/emulator/patch/EmPatchModuleSys.cpp
-index 3d99896b..393af0d0 100644
+index 3d99896b..4fa187b5 100644
 --- a/src/cloudpilot/emulator/patch/EmPatchModuleSys.cpp
 +++ b/src/cloudpilot/emulator/patch/EmPatchModuleSys.cpp
 @@ -1,6 +1,13 @@
@@ -2107,7 +1504,7 @@ index 3d99896b..393af0d0 100644
  
  #include "EmCommon.h"
  #include "EmLowMem.h"
-@@ -29,6 +36,11 @@
+@@ -29,6 +36,29 @@
  #endif
  
  namespace {
@@ -2116,52 +1513,54 @@ index 3d99896b..393af0d0 100644
 +    using std::endl;
 +    using std::hex;
 +
++    constexpr UInt16 kBatteryCmdNiCdRead = 3;
++    constexpr UInt16 kBatteryCmdChargeState = 6;
++    constexpr uint16 kChargeStateSize = 0x24;  // the record's size, its first word
++    constexpr uint16 kTransmitterMilliVolts = 5500;
++
++    // Palm VII (68328) and Palm VII EZ / VIIx hardware IDs: hwrMiscFlagIDJerry, hwrMiscFlagIDJerryEZ
++    constexpr long kHwIdJerry = 0xC000;
++    constexpr long kHwIdJerryEZ = 0x6000;
++
++    bool IsPalmVII(long hwId) { return hwId == kHwIdJerry || hwId == kHwIdJerryEZ; }
++
++    constexpr uint32 kGroupManLow = 0x20;
++    constexpr uint32 kGroupManHigh = 0x2F;
++    constexpr uint32 kRadioIdentityValue = 0x18AA0;
++    constexpr uint16 kNetworkId = 0xB433;
++    constexpr uint32 kProxyIp = 0x0A0186A5;  // 10.1.134.165, the Palm.Net proxy (Palm OS SDK INetMgr.h)
++    constexpr Err kNvPrefNotFound = 0x1D02;
++
      CallROMType HeadpatchDmInit(void) {
          gSession->ReleaseBootKeys();
  
-@@ -215,6 +227,51 @@ namespace {
+@@ -215,6 +245,35 @@ namespace {
              return kSkipROM;
          }
  
-+        // hwrBatteryCmdChargeState (cmd=6) — Palm VII/VIIx charging gate bypass.
-+        // The Palm's radio stack calls HwrBattery(6, &struct) and checks
-+        // the word at struct+4 for bits 0x01 (charging) and 0x10 (charge state).
-+        // If either bit is set, the radio stack refuses to start (netErrRadioCharging).
-+        // We zero the struct so the Palm sees "not charging" and proceeds to power
-+        // on the DSP.
-+        if (cmd == 6) {
++        // Charge state: the radio stays off while the word at +4 says charging (bits 0 and 4),
++        // so the record goes back zeroed, keeping its size word.
++        if (cmd == kBatteryCmdChargeState) {
 +            long hwId = gSession->GetDevice().HardwareID();
 +            cerr << "BATTERY: cmd=6 chargeState check, hwId=0x" << hex << hwId << dec << endl;
-+            // hwrMiscFlagIDJerryEZ (0x6000) covers Palm VII EZ and Palm VIIx
-+            // hwrMiscFlagIDJerry (0xC000) covers Palm VII (328)
-+            if (hwId == 0x6000 /*hwrMiscFlagIDJerryEZ*/ ||
-+                hwId == 0xC000 /*hwrMiscFlagIDJerry*/) {
++            if (IsPalmVII(hwId)) {
 +                CALLED_GET_PARAM_VAL(emuptr, cmdP);
 +                cerr << "BATTERY: zeroing charge struct at 0x" << hex << (uint32)cmdP << dec << endl;
-+                // The struct is 0x24 (36) bytes. Zero it all, then restore
-+                // the size field at offset 0.
-+                EmMem_memset(cmdP, 0, 0x24);
-+                EmMemPut16(cmdP, 0x0024);  // size field
++                EmMem_memset(cmdP, 0, kChargeStateSize);
++                EmMemPut16(cmdP, kChargeStateSize);
 +
 +                PUT_RESULT_VAL(Err, errNone);
 +                return kSkipROM;
 +            }
 +        }
 +
-+        // hwrBatteryCmdNiCdRead (cmd=3) — Palm VII/VIIx NiCd/transmitter cap voltage.
-+        // The radio stack calls HwrBattery(3, &HwrBatCmdReadType) to read the
-+        // transmitter capacitor voltage. Returns mVolts at offset 0. The diagnostics
-+        // screen displays this as "Transmitter Charge: X.XX". Normal range 5.0-6.0V.
-+        // Pre-transmit check requires >= 0x10E1 (4321 mV).
-+        if (cmd == 3) {
-+            long hwId = gSession->GetDevice().HardwareID();
-+            if (hwId == 0x6000 /*hwrMiscFlagIDJerryEZ*/ ||
-+                hwId == 0xC000 /*hwrMiscFlagIDJerry*/) {
++        // Transmitter capacitor voltage (HwrBatCmdReadType): the Palm transmits only from 4321 mV.
++        if (cmd == kBatteryCmdNiCdRead) {
++            if (IsPalmVII(gSession->GetDevice().HardwareID())) {
 +                CALLED_GET_PARAM_VAL(emuptr, cmdP);
-+                cerr << "BATTERY: cmd=3 NiCd read, returning 5500mV at 0x"
-+                     << hex << (uint32)cmdP << dec << endl;
-+                EmMemPut16(cmdP, 5500);   // mVolts = 5.50V
-+                EmMemPut16(cmdP + 2, 255); // abs = max
++                cerr << "BATTERY: cmd=3 NiCd read, returning 5500mV at 0x" << hex << (uint32)cmdP << dec << endl;
++                EmMemPut16(cmdP, kTransmitterMilliVolts);
++                EmMemPut16(cmdP + 2, 255);  // abs: full
 +
 +                PUT_RESULT_VAL(Err, errNone);
 +                return kSkipROM;
@@ -2171,20 +1570,15 @@ index 3d99896b..393af0d0 100644
          return kExecuteROM;
      }
  
-@@ -261,6 +318,196 @@ namespace {
+@@ -261,6 +320,190 @@ namespace {
          }
      }
  
-+    // ---- HwrNVPrefGet / HwrNVPrefSet: the Palm VII/VIIx non-volatile preferences ----
-+    //   Err HwrNVPrefGet(UInt32 creator, UInt16 id, void* bufP, UInt16* sizeP)
-+    //   Err HwrNVPrefSet(UInt32 creator, UInt16 id, void* bufP, UInt16 size)
-+    // The emulator has no NV store of its own (the system's read fails with 0x1D02), so
-+    // the prefs live here: set by HwrNVPrefSet (size 0 deletes one) and read back by
-+    // HwrNVPrefGet. A pref we do not hold goes to the system's own call. Every call is logged.
-+    // Factory state from the environment:
-+    //   PALM_MAN      'rdio' #3, the radio identity record {0x20, 0x2F, MAN, 0x18AA0, 0xB433}
-+    //                 (record +8 = own MAN); with it 'inet' 'IP' = PALM_IP or 0x0A0186A5
-+    //                 (10.1.134.165, the Palm.Net proxy, Palm OS SDK INetMgr.h)
++    // The Palm VII/VIIx non-volatile preferences (HwrNVPrefGet, HwrNVPrefSet). The emulator has
++    // no NV store of its own, so the prefs live here: a set stores one (size 0 deletes it), a get
++    // of one not held goes to the system. Every call is logged. Factory state from the environment:
++    //   PALM_MAN      'rdio' #3, the radio identity record with this own MAN; with it 'inet' 'IP'
++    //                 = PALM_IP or the proxy address
 +    //   PALM_SECU_PK  'SECU' 'PK', the https server key (hex Key2 record); unset: built-in key
 +    //   PALM_USER     'inet' 'UN', the Palm.Net user name (empty or unset: none)
 +    //   PALM_NVPREFS  a file that keeps the prefs across runs, like the unit's NV memory:
@@ -2224,32 +1618,31 @@ index 3d99896b..393af0d0 100644
 +
 +        const char* manEnv = getenv("PALM_MAN");
 +        if (manEnv && *manEnv) {
-+            std::vector<uint8> rec;
-+            NvPut32(rec, 0x20);
-+            NvPut32(rec, 0x2F);
-+            NvPut32(rec, (uint32)strtoul(manEnv, nullptr, 0));
-+            NvPut32(rec, 0x18AA0);
-+            rec.push_back(0xB4);
-+            rec.push_back(0x33);
-+            nvPrefs[{'rdio', 3}] = {true, rec};
++            // Radio identity: group MAN low and high word, own MAN, a value of unknown meaning, network id
++            std::vector<uint8> identity;
++            NvPut32(identity, kGroupManLow);
++            NvPut32(identity, kGroupManHigh);
++            NvPut32(identity, (uint32)strtoul(manEnv, nullptr, 0));
++            NvPut32(identity, kRadioIdentityValue);
++            identity.push_back(kNetworkId >> 8);
++            identity.push_back(kNetworkId & 0xFF);
++            nvPrefs[{'rdio', 3}] = {true, identity};
 +
-+            // Palm VII (OS 3.2): the RAM NetIF's identity record is 'ram_' #1, 28 bytes:
-+            // 0x90, flag, GMAN lo, GMAN hi, MAN (+0xA), 0x18AA0, net id 0xB433, then 4 words
-+            // of DAC/frequency calibration (rewritten when the Palm corrects its frequency);
-+            // without it the NetIF writes the same defaults itself (first byte 0x00).
-+            if (gSession->GetDevice().HardwareID() == 0xC000 /*hwrMiscFlagIDJerry*/) {
++            // Palm VII (OS 3.2): the same record after a format byte and a flag, then four words of
++            // frequency calibration, which the Palm rewrites when it corrects its frequency.
++            if (gSession->GetDevice().HardwareID() == kHwIdJerry) {
 +                std::vector<uint8> r32 = {0x90, 0xFF};
-+                NvPut32(r32, 0x20);
-+                NvPut32(r32, 0x2F);
++                NvPut32(r32, kGroupManLow);
++                NvPut32(r32, kGroupManHigh);
 +                NvPut32(r32, (uint32)strtoul(manEnv, nullptr, 0));
-+                NvPut32(r32, 0x18AA0);
++                NvPut32(r32, kRadioIdentityValue);
 +                for (uint8 b : {0xB4, 0x33, 0x00, 0x83, 0x00, 0x23, 0x63, 0xCC, 0xFF, 0xB1}) r32.push_back(b);
 +                nvPrefs[{'ram_', 1}] = {true, r32};
 +            }
 +
 +            const char* ipEnv = getenv("PALM_IP");
 +            std::vector<uint8> ip;
-+            NvPut32(ip, ipEnv && *ipEnv ? (uint32)strtoul(ipEnv, nullptr, 0) : 0x0A0186A5);
++            NvPut32(ip, ipEnv && *ipEnv ? (uint32)strtoul(ipEnv, nullptr, 0) : kProxyIp);
 +            nvPrefs[{'inet', 'IP'}] = {true, ip};
 +        }
 +        const char* pkEnv = getenv("PALM_SECU_PK");
@@ -2307,7 +1700,7 @@ index 3d99896b..393af0d0 100644
 +        if (!it->second.present) {
 +            // deleted: answered as for a pref the unit does not have
 +            if (sizeP) EmMemPut16(sizeP, 0);
-+            PUT_RESULT_VAL(Err, 0x1D02);
++            PUT_RESULT_VAL(Err, kNvPrefNotFound);
 +            return kSkipROM;
 +        }
 +        const std::vector<uint8>& d = it->second.data;
@@ -2368,7 +1761,7 @@ index 3d99896b..393af0d0 100644
      void TailpatchHwrMemReadable(void) {
          CALLED_SETUP("UInt32", "MemPtr address");
  
-@@ -427,6 +674,8 @@ namespace {
+@@ -427,6 +670,8 @@ namespace {
          {sysTrapUIInitialize, NULL, TailpatchUIInitialize},
          {sysTrapEvtSysEventAvail, NULL, TailpatchEvtSysEventAvail},
          {sysTrapHwrDockStatus, HeadpatchHwrDockStatus, NULL},
