@@ -73,6 +73,7 @@ import time
 import queue
 import subprocess
 import threading
+import traceback
 
 import ippp
 import rimproto as rp
@@ -688,26 +689,33 @@ class Bramble:
         self.send_cmime(h, content, '%s (ref %d%s)' % (os.path.basename(path), ref,
                                                        ', first %d of %d' % (FIRST, total) if total else ''), path)
 
+    def datagram(self, data, peer):
+        """One datagram from the base; a failure in its handling is logged and the datagram dropped."""
+        self.base = peer
+        if len(data) < 8 and data[:1] != b'\x5F':
+            return
+        kind = data[0]
+        man = int.from_bytes(data[1:4], 'big')
+        try:
+            if kind == 0x5F:
+                log('the base is up (%s:%d)' % peer)
+            elif kind == 0x50:
+                self.uplink(man, int.from_bytes(data[4:7], 'big'), data[7], data[8:])
+            elif kind & 0xF0 == 0xD0:
+                self.returned(kind, man, data[7], data[8:])
+            else:
+                log('datagram 0x%02X from the base ignored' % kind)
+        except Exception:  # noqa: BLE001
+            log('datagram from the base dropped, its handling failed: %s\n%s'
+                % (data.hex(), traceback.format_exc()))
+
     def run(self):
         log('Bramble: gateway MAN %06X, listening on %s:%d, spool %s' % (MAN, LISTEN[0], LISTEN[1], SPOOL))
         last = 0
         while True:
             r, _, _ = select.select([self.sock], [], [], 1.0)
             if r:
-                data, peer = self.sock.recvfrom(4096)
-                self.base = peer
-                if len(data) < 8 and data[:1] != b'\x5F':
-                    continue
-                kind = data[0]
-                man = int.from_bytes(data[1:4], 'big')
-                if kind == 0x5F:
-                    log('the base is up (%s:%d)' % peer)
-                elif kind == 0x50:
-                    self.uplink(man, int.from_bytes(data[4:7], 'big'), data[7], data[8:])
-                elif kind & 0xF0 == 0xD0:
-                    self.returned(kind, man, data[7], data[8:])
-                else:
-                    log('datagram 0x%02X from the base ignored' % kind)
+                self.datagram(*self.sock.recvfrom(4096))
             self.browser_answers()
             self.hook_answers()
             self.tick()
