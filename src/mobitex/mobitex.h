@@ -677,6 +677,9 @@ typedef struct mobitex {
 	mobitex_sweep_t     sweep;
 
 	/* RX state */
+	uint64_t            rx_samples;         /* samples received since the receiver started */
+	double              rx_frame_s;         /* start of the current frame's bit sync (s since the receiver started) */
+	double              rx_explain_end;     /* end of the last frame --explain showed (s), 0 = none yet */
 	int                 rx_frsync_index;    /* Frame sync index detected on RX (-1=none) */
 	int                 rx_block_number;    /* Current block being received */
 	uint8_t             rx_block_buf[MOBITEX_BLOCK_BITS]; /* Raw bits for current data block */

@@ -18,6 +18,7 @@
 #include "mobitex.h"
 #include "frame.h"
 #include "gateway.h"
+#include "explain.h"
 #include "../libmobile/msg_fifo.h"
 
 #define CONFIG_FILE		"~/.osmocom/analog/mobitex.conf"
@@ -194,6 +195,11 @@ static void print_help_protocol(void)
 	printf("        Expected transmission direction (default %s).\n", direction);
 	printf("    --frsync <index>\n");
 	printf("        Frame sync index 0-17, -1=any (default %d = 0xB433 US RAM).\n", frsync_index);
+	printf("    --explain\n");
+	printf("        Every received frame field by field, on standard output: its time, the\n");
+	printf("        header, the link control, each field with its unit and meaning, the bytes\n");
+	printf("        no field takes, each block in hex and as text. With --direction mobile and\n");
+	printf("        --sdr-rx-file it decodes a recording of a base's downlink.\n");
 }
 
 static void print_help_roaming(void)
@@ -450,6 +456,7 @@ void print_help(const char *arg0)
 #define OPT_GATEWAY_TERM_MAN	325
 #define OPT_REVISION_INFO	326
 #define OPT_SVP6_COUNT		327
+#define OPT_EXPLAIN		328
 
 /* How an option's parameter is read into its variable */
 enum option_kind {
@@ -590,6 +597,7 @@ static const struct mobitex_option mobitex_options[] = {
 	{ OPT_RAMNET, "ramnet", OPTION_INT, .int_value = &ramnet },
 	{ OPT_DIRECTION, "direction", OPTION_TEXT, .text_value = &direction },
 	{ OPT_FRSYNC, "frsync", OPTION_INT, .int_value = &frsync_index },
+	{ OPT_EXPLAIN, "explain", OPTION_FLAG, .int_value = &mobitex_explain },
 	{ OPT_BASE_ID, "base-id", OPTION_INT, .int_value = &base_id, .max = U6_MAX },
 	{ OPT_AREA_ID, "area-id", OPTION_INT, .int_value = &area_id, .max = U6_MAX },
 	{ OPT_BASE_MAN, "base-man", OPTION_MAN_HEX, .man_value = &base_man, .max = MAN_MAX },

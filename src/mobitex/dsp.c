@@ -19,6 +19,7 @@
 #include "mobitex.h"
 #include "frame.h"
 #include "dsp.h"
+#include "explain.h"
 
 /* The modulator's deviation and the receiver's limit: the nominal deviation is 1.0. */
 #define DSP_DEVIATION		1.0
@@ -218,6 +219,9 @@ static void rx_sync_search(mobitex_t *mobitex, uint8_t bit)
 		LOGP_CHAN(DDSP, LOGL_INFO, "Inverted polarity detected, flipping.\n");
 	}
 	LOGP_CHAN(DDSP, LOGL_INFO, "Sync found: frsync index %d.\n", frsync_index);
+	mobitex->rx_frame_s = ((double)mobitex->rx_samples
+			       - (MOBITEX_BITSYNC_BITS + MOBITEX_FRSYNC_BITS) * mobitex->fsk_bitduration)
+			      / mobitex->samplerate;
 	mobitex->rx_frsync_index = frsync_index;
 	mobitex->fsk_rx_sync = MOBITEX_RX_HEADER;
 	mobitex->fsk_rx_index = 0;
@@ -266,6 +270,7 @@ static void rx_header(mobitex_t *mobitex, uint8_t bit)
 
 	if (mobitex->ramnet && (header.cflags & rx_header_only_flags(mobitex)) != 0) {
 		LOGP_CHAN(DDSP, LOGL_DEBUG, "RAMnet: CFlags!=0, no data blocks.\n");
+		mobitex_explain_header_only(mobitex, "header only");
 		mobitex->fsk_rx_sync = MOBITEX_RX_HUNT;
 		return;
 	}
@@ -346,6 +351,7 @@ static void rx_block_end(mobitex_t *mobitex)
 	 * searches for the next frame. */
 	if (mobitex->rx_block_number == 0 && (mobitex->rx_bad_blocks & 1)) {
 		LOGP_CHAN(DDSP, LOGL_NOTICE, "First block bad, frame dropped, returning to HUNT.\n");
+		mobitex_explain_header_only(mobitex, "first block bad (frame dropped)");
 		mobitex->fsk_rx_sync = MOBITEX_RX_HUNT;
 		return;
 	}
@@ -409,6 +415,7 @@ void sender_receive(sender_t *sender, sample_t *samples, int count, double rf_le
 		return;
 
 	for (i = 0; i < count; i++) {
+		mobitex->rx_samples++;
 		if (rx_demodulate(mobitex, samples[i], &bit))
 			rx_bit(mobitex, bit);
 	}

@@ -10,7 +10,8 @@ mobitex_SOURCES = \
 	image.c \
 	main.c \
 	gateway.c \
-	link.c
+	link.c \
+	explain.c
 mobitex_LDADD = \
 	$(COMMON_LA) \
 	$(top_builddir)/src/liboptions/liboptions.a \
@@ -68,7 +69,7 @@ endif
 # Findings are warnings. To make them fail the build, run:
 #   make CLANG_TIDY_FLAGS=--warnings-as-errors='*' CPPCHECK_FLAGS=--error-exitcode=1 \
 #        RUFF_FLAGS= SHELLCHECK_IGNORE=
-mobitex_headers = mobitex.h frame.h dsp.h gateway.h
+mobitex_headers = mobitex.h frame.h dsp.h gateway.h explain.h
 mobitex_tools = $(top_srcdir)/tools/mobitex
 CLANG_TIDY_FLAGS =
 CPPCHECK_FLAGS =

@@ -20,6 +20,7 @@
 #include "gateway.h"
 #include "frame.h"
 #include "dsp.h"
+#include "explain.h"
 
 /* ---- The base's own timings and limits ---- */
 
@@ -1268,6 +1269,7 @@ void mobitex_rx_frame_complete(mobitex_t *mobitex)
 	LOGP_CHAN(DDSP, LOGL_INFO, "RX Frame: %s (0x%02X) BaseID=%s NetID=%d CFlags=%d BlkLen=%d BytesLast=%d FEC=%d\n",
 		  frame.name, frame.type, frame.base_id, mobitex->rx_frsync_index, mobitex->frame_header.cflags,
 		  lc->block_length, lc->bytes_last, mobitex->rx_fec_errors_total);
+	mobitex_explain_frame(mobitex, frame.name);
 	if (!mobitex_is_mobile_mode(mobitex) && lc->man)
 		link_heard(mobitex, lc->man);
 	if (frame.type < ARRAY_SIZE(mobitex_frametypes) && mobitex_frametypes[frame.type].rx)
