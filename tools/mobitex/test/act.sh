@@ -49,6 +49,7 @@ start() {
 	ELAINE_ACT_KEY=$MBX_ACT_KEY start_elaine "$SPOOL" "$RUN/elaine.txt" "$RUN/elaine.pid"
 	EMU_DEVICE=PalmVIIx PALM_MAN=$UNIT_MAN PALM_USER='' PALM_NVPREFS=$RUN/nv.txt EMU_CMDS=${EMU_CMDS:-reset-hard} \
 		start_bridge "${SECS:-$DEFAULT_SECS}" "$RUN/act.img" "$RUN/bridge.txt" "$RUN" "$RUN/bridge.pid"
+	wait_emulator_up "$RUN/bridge.txt" "$RUN/bridge.pid"
 }
 
 stop() {

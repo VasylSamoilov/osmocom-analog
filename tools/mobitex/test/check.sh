@@ -150,6 +150,7 @@ PID_FILES=("$RUN/bridge.pid" "$RUN/elaine.pid")
 start_elaine "$SPOOL" "$RUN/elaine-$TAG.txt" "$RUN/elaine.pid"
 start_bridge "$SECS" "$IMAGE" "$RUN/bridge-$TAG.txt" "$RUN" "$RUN/bridge.pid"
 trap 'stop_from_files "${PID_FILES[@]}"; exit 1' EXIT TERM INT
+wait_emulator_up "$RUN/bridge-$TAG.txt" "$RUN/bridge.pid"
 
 waited=$(do_actions)
 sleep $((SECS - FINAL_SHOT_BEFORE_END_S - waited))

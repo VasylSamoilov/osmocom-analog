@@ -41,7 +41,8 @@ PALM = os.environ.get('PALM_DIR', os.path.join(HERE, '..', 'emu'))
 FS = 240000
 DL_CH, UL_CH = 3981, 861
 DL_HZ, UL_HZ = 939762500, 900762500
-HDR_ONLY_MIN_GAP = 0.1     # s: header-only frames to the emulator at most this often (the DSP would pass all)
+EMU_START_WAIT = 20        # s: the emulator must answer its command line within this, or it is started again
+HDR_ONLY_MIN_GAP = 0.1    # s: header-only frames to the emulator at most this often (the DSP would pass all)
 UL_DELAY = float(os.environ.get('UL_DELAY_MS', '0')) / 1000  # extra latency, emulator TX -> base RX (in memory)
 DL_DELAY = float(os.environ.get('DL_DELAY_MS', '0')) / 1000  # extra latency, base TX -> emulator RX (in memory)
 KEEP_IQ = bool(os.environ.get('BRIDGE_KEEP_IQ'))
@@ -359,6 +360,43 @@ def emu_tx_reader(pipe, raw_log):
             log('emu: ' + line.strip())
 
 
+def start_emu(image, env, out):
+    """The emulator and its stderr reader; None if it does not answer its command line."""
+    emu_out = os.path.join(out, 'emu.out')
+    e = subprocess.Popen([os.path.join(PALM, 'cloudpilot-bin'), os.path.join(PALM, image),
+                          '-d', os.environ.get('EMU_DEVICE', 'PalmVIIx')]
+                         + os.environ.get('EMU_ARGS', '').split(),
+                         cwd=PALM, env=env, stdin=subprocess.PIPE, stdout=open(emu_out, 'a'),
+                         stderr=subprocess.PIPE, text=True, errors='replace', bufsize=1)
+    threading.Thread(target=emu_tx_reader, args=(e.stderr, open(os.path.join(out, 'emu.err'), 'a')),
+                     daemon=True).start()
+    time.sleep(4)
+    size = os.path.getsize(emu_out)
+    # 'mbx' without arguments only prints its usage
+    e.stdin.write('mbx\n')
+    e.stdin.flush()
+    for _ in range(EMU_START_WAIT * 10):
+        if os.path.getsize(emu_out) > size:
+            log('emulator up: pid %d, image %s' % (e.pid, image))
+            return e
+        if e.poll() is not None:
+            break
+        time.sleep(0.1)
+    log('emulator pid %d did not answer within %d s' % (e.pid, EMU_START_WAIT))
+    e.kill()
+    e.wait()
+    return None
+
+
+def emu_running(image, env, out):
+    """The emulator, started at most twice; the bridge ends if it does not start."""
+    emu = start_emu(image, env, out) or start_emu(image, env, out)
+    if not emu:
+        log('emulator did not start')
+        sys.exit(1)
+    return emu
+
+
 def base_log_tail(path):
     """Show what the base decodes and answers."""
     keys = ('Gateway:', 'Access request', 'Base: sending', 'DTESERV', 'BORN', 'ACTIVE', 'Received:',
@@ -391,19 +429,11 @@ def main():
     subprocess.run([os.path.join(PALM, 'emu.sh'), 'xvfb'], check=True)
     env = dict(os.environ, DISPLAY=os.environ.get('EMU_DISPLAY', ':79'), SDL_AUDIODRIVER='dummy',
                PALM_MAN=os.environ.get('PALM_MAN', '0x01ABCD'), PALM_USER=os.environ.get('PALM_USER', 'palmuser'))
-    emu = subprocess.Popen([os.path.join(PALM, 'cloudpilot-bin'), os.path.join(PALM, image),
-                            '-d', os.environ.get('EMU_DEVICE', 'PalmVIIx')]
-                           + os.environ.get('EMU_ARGS', '').split(),
-                           cwd=PALM, env=env, stdin=subprocess.PIPE, stdout=open(os.path.join(out, 'emu.out'), 'w'),
-                           stderr=subprocess.PIPE, text=True, errors='replace', bufsize=1)
+    emu = emu_running(image, env, out)
     fifo = emu.stdin
-    threading.Thread(target=emu_tx_reader, args=(emu.stderr, open(os.path.join(out, 'emu.err'), 'w')),
-                     daemon=True).start()
-    log('emulator up: pid %d, image %s' % (emu.pid, image))
 
     def emu_startup():
         # the radio stack runs only while an app has the network open: Diagnostics
-        time.sleep(4)
         for c in os.environ.get('EMU_CMDS', 'launch Diagnostics').split(';'):
             if c.strip():
                 emu_cmd(fifo, c.strip())

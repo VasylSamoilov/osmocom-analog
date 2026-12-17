@@ -31,6 +31,8 @@ SCREENSHOT_TIMEOUT_S=10
 XVFB_ANSWER_TIMEOUT_S=3
 XVFB_START_TRIES=30
 XVFB_START_STEP_S=0.1
+# The bridge tries the emulator twice, waiting up to 4 + 20 s for each.
+EMU_UP_TIMEOUT_S=60
 
 die() { echo "$*" >&2; exit 1; }
 
@@ -125,6 +127,19 @@ start_bridge() {
 	(cd "$TOOLS_DIR/bridge" && EMU_DISPLAY=$DISP GATEWAY=127.0.0.1:$GW_PORT GATEWAY_BIND=127.0.0.1:$BIND_PORT \
 		PALM_SECU_PK=$key BRIDGE_OUT_DIR=$out exec python3 mbxbridge.py "$secs" "$image") > "$log" 2>&1 &
 	echo $! > "$pid_file"
+}
+
+# Waits until the bridge with log $1 and PID file $2 has its emulator running; a run whose emulator
+# did not start is reported as that, not as a failure of the base.
+wait_emulator_up() {
+	local log=$1 pid_file=$2 i
+	for ((i = 0; i < EMU_UP_TIMEOUT_S * 10; i++)); do
+		grep -q 'emulator up' "$log" 2> /dev/null && return 0
+		grep -q 'emulator did not start' "$log" 2> /dev/null && break
+		kill -0 "$(cat "$pid_file")" 2> /dev/null || break
+		sleep 0.1
+	done
+	die "the emulator did not start (bridge log: $log)"
 }
 
 # Stops the processes whose PIDs are in the given files, with all their descendants.
