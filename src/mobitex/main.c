@@ -479,7 +479,21 @@ struct mobitex_option {
 	const char **text_value;
 	uint32_t *man_value;
 	int (*handle)(const char *text);	/* 1 on success, -EINVAL for a bad parameter */
+	long max;			/* above 0: an integer or MAN must be 0..max, its protocol field */
 };
+
+#define U4_MAX		15		/* deep sleep inhibit, half of an SVP6 octet */
+#define U6_MAX		63		/* base and area ID fields */
+#define MAN_MAX		0xFFFFFF	/* 24-bit MAN */
+
+/* 1 when the option has no range or the value is in it, else the error is printed */
+static int option_in_range(const char *name, long value, long max)
+{
+	if (max <= 0 || (value >= 0 && value <= max))
+		return 1;
+	fprintf(stderr, "Option '--%s': %ld is outside 0..%ld.\n", name, value, max);
+	return 0;
+}
 
 /* The value of a decimal integer option as atoi() reads it: leading white space and a sign are
  * taken, the digits up to the first other character are read, a text without digits gives 0 */
@@ -513,7 +527,7 @@ static int option_svp3_channel(const char *text)
 {
 	const char *comma = strchr(text, ',');
 	struct mobitex_svp3_chan *entry;
-	int down;
+	int down, up;
 
 	if (mobitex_svp3_list_n >= MOBITEX_SVP3_NEIGHBOURS) {
 		fprintf(stderr, "At most %d --svp3-channel.\n", MOBITEX_SVP3_NEIGHBOURS);
@@ -521,8 +535,16 @@ static int option_svp3_channel(const char *text)
 	}
 	entry = &mobitex_svp3_list[mobitex_svp3_list_n];
 	down = option_int(text);
+	up = comma ? option_int(comma + 1) : down - MOBITEX_DUPLEX_CHANNELS;
+	if (!comma && up < 0) {
+		fprintf(stderr, "--svp3-channel %s: no uplink channel %d below it, give it as <downlink>,<uplink>.\n",
+			text, MOBITEX_DUPLEX_CHANNELS);
+		return -EINVAL;
+	}
+	if (!option_in_range("svp3-channel", down, UINT16_MAX) || !option_in_range("svp3-channel", up, UINT16_MAX))
+		return -EINVAL;
 	entry->down = down;
-	entry->up = comma ? option_int(comma + 1) : down - MOBITEX_DUPLEX_CHANNELS;
+	entry->up = up;
 	if (comma)
 		fprintf(stderr, "Warning: --svp3-channel %s: a Palm VII/VIIx ignores the uplink channel of the list "
 			"(it reads only the downlink channel); it is sent for other terminals.\n", text);
@@ -545,14 +567,21 @@ static int option_svp6_count(const char *text)
 
 static int option_revision_info(const char *text)
 {
-	mobitex_revision_info = option_int(text) & UINT8_MAX;
+	if (!option_in_range("revision-info", option_int(text), UINT8_MAX))
+		return -EINVAL;
+	mobitex_revision_info = option_int(text);
 	return 1;
 }
 
 static int option_gateway_term_man(const char *text)
 {
-	if (gateway_term_mans < GATEWAY_TERM_MANS_MAX)
-		gateway_term_man[gateway_term_mans++] = strtoul(text, NULL, 0);
+	if (gateway_term_mans >= GATEWAY_TERM_MANS_MAX) {
+		fprintf(stderr, "At most %d --gateway-term-man.\n", GATEWAY_TERM_MANS_MAX);
+		return -EINVAL;
+	}
+	if (!option_in_range("gateway-term-man", (long)strtoul(text, NULL, 0), MAN_MAX))
+		return -EINVAL;
+	gateway_term_man[gateway_term_mans++] = strtoul(text, NULL, 0);
 	return 1;
 }
 
@@ -567,28 +596,28 @@ static const struct mobitex_option mobitex_options[] = {
 	{ OPT_RAMNET, "ramnet", OPTION_INT, .int_value = &ramnet },
 	{ OPT_DIRECTION, "direction", OPTION_TEXT, .text_value = &direction },
 	{ OPT_FRSYNC, "frsync", OPTION_INT, .int_value = &frsync_index },
-	{ OPT_BASE_ID, "base-id", OPTION_INT, .int_value = &base_id },
-	{ OPT_AREA_ID, "area-id", OPTION_INT, .int_value = &area_id },
-	{ OPT_BASE_MAN, "base-man", OPTION_MAN_HEX, .man_value = &base_man },
+	{ OPT_BASE_ID, "base-id", OPTION_INT, .int_value = &base_id, .max = U6_MAX },
+	{ OPT_AREA_ID, "area-id", OPTION_INT, .int_value = &area_id, .max = U6_MAX },
+	{ OPT_BASE_MAN, "base-man", OPTION_MAN_HEX, .man_value = &base_man, .max = MAN_MAX },
 	{ OPT_SVP_INT, "svp-interval", OPTION_DOUBLE, .double_value = &svp_interval },
 	{ OPT_FBI, "fbi", OPTION_INT, .int_value = &fbi },
 	{ OPT_RX_CHANNEL, "rx-channel", OPTION_INT, .int_value = &rx_channel },
 	{ OPT_TX_CHANNEL, "tx-channel", OPTION_INT, .int_value = &tx_channel },
-	{ OPT_TXPOW, "txpow", OPTION_INT, .int_value = &txpow },
-	{ OPT_RSSI_PROC, "rssi-proc", OPTION_INT, .int_value = &rssi_proc },
-	{ OPT_RSSI_PERIOD, "rssi-period", OPTION_INT, .int_value = &rssi_period },
-	{ OPT_SCAN_TIME, "scan-time", OPTION_INT, .int_value = &scan_time },
-	{ OPT_BAD_BASE, "bad-base", OPTION_INT, .int_value = &bad_base },
-	{ OPT_GOOD_BASE, "good-base", OPTION_INT, .int_value = &good_base },
-	{ OPT_BETTER_BASE, "better-base", OPTION_INT, .int_value = &better_base },
-	{ OPT_UPFREQ, "upfreq", OPTION_INT, .int_value = &upfreq_ch },
-	{ OPT_DOFREQ, "dofreq", OPTION_INT, .int_value = &dofreq_ch },
+	{ OPT_TXPOW, "txpow", OPTION_INT, .int_value = &txpow, .max = UINT8_MAX },
+	{ OPT_RSSI_PROC, "rssi-proc", OPTION_INT, .int_value = &rssi_proc, .max = UINT8_MAX },
+	{ OPT_RSSI_PERIOD, "rssi-period", OPTION_INT, .int_value = &rssi_period, .max = UINT8_MAX },
+	{ OPT_SCAN_TIME, "scan-time", OPTION_INT, .int_value = &scan_time, .max = UINT8_MAX },
+	{ OPT_BAD_BASE, "bad-base", OPTION_INT, .int_value = &bad_base, .max = UINT8_MAX },
+	{ OPT_GOOD_BASE, "good-base", OPTION_INT, .int_value = &good_base, .max = UINT8_MAX },
+	{ OPT_BETTER_BASE, "better-base", OPTION_INT, .int_value = &better_base, .max = UINT8_MAX },
+	{ OPT_UPFREQ, "upfreq", OPTION_INT, .int_value = &upfreq_ch, .max = UINT16_MAX },
+	{ OPT_DOFREQ, "dofreq", OPTION_INT, .int_value = &dofreq_ch, .max = UINT16_MAX },
 	{ OPT_SVP3_CHANNEL, "svp3-channel", OPTION_SPECIAL, .handle = option_svp3_channel },
-	{ OPT_SLOT_LEN, "slot-length", OPTION_INT, .int_value = &slot_length },
-	{ OPT_FREE_SLOTS, "free-slots", OPTION_INT, .int_value = &free_slots },
-	{ OPT_RAND_SLOTS, "rand-slots", OPTION_INT, .int_value = &rand_slots },
-	{ OPT_MAX_REP, "max-rep", OPTION_INT, .int_value = &max_rep },
-	{ OPT_MAX_ACCESS, "max-access", OPTION_INT, .int_value = &max_access },
+	{ OPT_SLOT_LEN, "slot-length", OPTION_INT, .int_value = &slot_length, .max = UINT8_MAX },
+	{ OPT_FREE_SLOTS, "free-slots", OPTION_INT, .int_value = &free_slots, .max = UINT8_MAX },
+	{ OPT_RAND_SLOTS, "rand-slots", OPTION_INT, .int_value = &rand_slots, .max = UINT8_MAX },
+	{ OPT_MAX_REP, "max-rep", OPTION_INT, .int_value = &max_rep, .max = UINT8_MAX },
+	{ OPT_MAX_ACCESS, "max-access", OPTION_INT, .int_value = &max_access, .max = UINT8_MAX },
 	{ OPT_BASE_MAX_REP, "base-max-rep", OPTION_INT, .int_value = &mobitex_link_defaults.base_max_rep },
 	{ OPT_ACK_TIMEOUT, "ack-timeout", OPTION_DOUBLE, .double_value = &mobitex_link_defaults.ack_timeout },
 	{ OPT_PENDING_Q, "pending-queue", OPTION_INT, .int_value = &mobitex_link_defaults.pending_queue },
@@ -601,19 +630,19 @@ static const struct mobitex_option mobitex_options[] = {
 	{ OPT_MAILBOX_SIZE, "mailbox-size", OPTION_INT, .int_value = &mobitex_link_defaults.mailbox_size },
 	{ OPT_UL_DELAY, "ul-delay", OPTION_MS, .double_value = &mobitex_link_defaults.ul_delay },
 	{ OPT_UL_SLACK, "ul-slack", OPTION_MS, .double_value = &mobitex_link_defaults.ul_slack },
-	{ OPT_TIMEOUT, "timeout", OPTION_INT, .int_value = &timeout_sec },
+	{ OPT_TIMEOUT, "timeout", OPTION_INT, .int_value = &timeout_sec, .max = UINT8_MAX },
 	{ OPT_FRI_INT, "fri-interval", OPTION_DOUBLE, .double_value = &fri_interval },
-	{ OPT_CYCLE_TIME, "cycle-time", OPTION_INT, .int_value = &cycle_time },
-	{ OPT_TIME_TO_NEXT, "time-to-next", OPTION_INT, .int_value = &time_to_next },
-	{ OPT_TRANS_TIME, "transaction-time", OPTION_INT, .int_value = &transaction_time },
-	{ OPT_EVAL_CUR, "eval-current", OPTION_INT, .int_value = &eval_current },
-	{ OPT_EVAL_OTH, "eval-others", OPTION_INT, .int_value = &eval_others },
-	{ OPT_DEEP_SLEEP, "deep-sleep-inhibit", OPTION_INT, .int_value = &deep_sleep_inhibit },
+	{ OPT_CYCLE_TIME, "cycle-time", OPTION_INT, .int_value = &cycle_time, .max = UINT8_MAX },
+	{ OPT_TIME_TO_NEXT, "time-to-next", OPTION_INT, .int_value = &time_to_next, .max = UINT8_MAX },
+	{ OPT_TRANS_TIME, "transaction-time", OPTION_INT, .int_value = &transaction_time, .max = UINT8_MAX },
+	{ OPT_EVAL_CUR, "eval-current", OPTION_INT, .int_value = &eval_current, .max = UINT8_MAX },
+	{ OPT_EVAL_OTH, "eval-others", OPTION_INT, .int_value = &eval_others, .max = UINT8_MAX },
+	{ OPT_DEEP_SLEEP, "deep-sleep-inhibit", OPTION_INT, .int_value = &deep_sleep_inhibit, .max = U4_MAX },
 	{ OPT_GATEWAY, "gateway", OPTION_TEXT_COPY, .text_value = &gateway },
 	{ OPT_GATEWAY_BIND, "gateway-bind", OPTION_TEXT_COPY, .text_value = &gateway_bind },
-	{ OPT_GATEWAY_MAN, "gateway-man", OPTION_MAN, .man_value = &gateway_man },
-	{ OPT_GATEWAY_IP_MAN, "gateway-ip-man", OPTION_MAN, .man_value = &gateway_ip_man },
-	{ OPT_GATEWAY_ACT_MAN, "gateway-act-man", OPTION_MAN, .man_value = &gateway_act_man },
+	{ OPT_GATEWAY_MAN, "gateway-man", OPTION_MAN, .man_value = &gateway_man, .max = MAN_MAX },
+	{ OPT_GATEWAY_IP_MAN, "gateway-ip-man", OPTION_MAN, .man_value = &gateway_ip_man, .max = MAN_MAX },
+	{ OPT_GATEWAY_ACT_MAN, "gateway-act-man", OPTION_MAN, .man_value = &gateway_act_man, .max = MAN_MAX },
 	{ OPT_GATEWAY_TUN, "gateway-tun", OPTION_TEXT_COPY, .text_value = &gateway_tun },
 	{ OPT_GATEWAY_TERM, "gateway-term", OPTION_TEXT_COPY, .text_value = &gateway_term },
 	{ OPT_GATEWAY_TERM_MAN, "gateway-term-man", OPTION_SPECIAL, .handle = option_gateway_term_man },
@@ -667,6 +696,8 @@ static int option_set(const struct mobitex_option *option, int argi, char **argv
 		*option->int_value = 1;
 		break;
 	case OPTION_INT:
+		if (!option_in_range(option->long_option, option_int(argv[argi]), option->max))
+			return -EINVAL;
 		*option->int_value = option_int(argv[argi]);
 		break;
 	case OPTION_DOUBLE:
@@ -688,9 +719,13 @@ static int option_set(const struct mobitex_option *option, int argi, char **argv
 		*option->text_value = options_strdup(argv[argi]);
 		break;
 	case OPTION_MAN_HEX:
+		if (!option_in_range(option->long_option, (long)strtoul(argv[argi], NULL, HEX_BASE), option->max))
+			return -EINVAL;
 		*option->man_value = (uint32_t)strtoul(argv[argi], NULL, HEX_BASE);
 		break;
 	case OPTION_MAN:
+		if (!option_in_range(option->long_option, (long)strtoul(argv[argi], NULL, 0), option->max))
+			return -EINVAL;
 		*option->man_value = strtoul(argv[argi], NULL, 0);
 		break;
 	case OPTION_SPECIAL:
