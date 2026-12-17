@@ -700,13 +700,12 @@ index e526595a..04693341 100644
  #endif /* EmRegsPLDPalmVIIEZ_h */
 diff --git a/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.cpp b/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.cpp
 new file mode 100644
-index 00000000..bbd160b1
+index 00000000..a814fd7b
 --- /dev/null
 +++ b/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.cpp
-@@ -0,0 +1,657 @@
+@@ -0,0 +1,631 @@
 +#include "EmSPISlaveMobitex.h"
 +
-+#include <cstring>
 +#include <iomanip>
 +#include <iostream>
 +
@@ -760,8 +759,6 @@ index 00000000..bbd160b1
 +    // Palm VIIx: DSP to CPU messages
 +    constexpr uint8 kMsgReady = 0x01;  // after startup and halt, and at the end of a transmission
 +    constexpr uint8 kMsgRssi = 0x02;
-+    constexpr uint8 kMsgBeacon = 0x07;
-+    constexpr uint8 kMsgRssiEvent = 0x09;
 +    constexpr uint8 kMsgVersion = 0x0A;
 +    constexpr uint8 kMsgDone = 0x0E;
 +    constexpr uint8 kMsgTemperature = 0x10;
@@ -833,9 +830,7 @@ index 00000000..bbd160b1
 +      fRxExpectedLen(0),
 +      fIrqAssertCb(nullptr),
 +      fIrqDeassertCb(nullptr),
-+      fInReceiveMode(false),
-+      fLastRssiCycle(0),
-+      fLastBeaconCycle(0) {
++      fInReceiveMode(false) {
 +    gMobitexDsp = this;
 +}
 +
@@ -1170,27 +1165,6 @@ index 00000000..bbd160b1
 +        cerr << "DSP TX: on air done (" << TxAirTimeMs() << " ms) -> 0x01" << endl;
 +        QueueResponse(kMsgReady);
 +    }
-+    static const bool fakeEvents = getenv("MOBITEX_FAKE_EVENTS") != nullptr;
-+    if (!fakeEvents) return;
-+    if (!fPowered || fState != DspState::Running || !fInReceiveMode) return;
-+
-+    if (systemCycles - fLastRssiCycle >= kRssiIntervalCycles) {
-+        fLastRssiCycle = systemCycles;
-+        uint8 rssi = 0x30;
-+        QueueResponse(kMsgRssiEvent, &rssi, 1);
-+    }
-+
-+    if (systemCycles - fLastBeaconCycle >= kBeaconIntervalCycles) {
-+        fLastBeaconCycle = systemCycles;
-+        uint8 beacon[40];
-+        memset(beacon, 0, sizeof(beacon));
-+        beacon[0x05] = 0x01;
-+        beacon[0x06] = 0x00;
-+        beacon[0x07] = 0x00;
-+        beacon[0x0B] = 0x30;
-+        QueueResponse(kMsgBeacon, beacon, 40);
-+        cerr << "DSP: queued beacon frame (40 bytes)" << endl;
-+    }
 +}
 +
 +// Palm VII (OS 3.2): the DSP as the Palm's RAM network interface drives it.
@@ -1363,10 +1337,10 @@ index 00000000..bbd160b1
 +}
 diff --git a/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.h b/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.h
 new file mode 100644
-index 00000000..780d3820
+index 00000000..c6af0b14
 --- /dev/null
 +++ b/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.h
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,115 @@
 +#ifndef EmSPISlaveMobitex_h
 +#define EmSPISlaveMobitex_h
 +
@@ -1460,10 +1434,6 @@ index 00000000..780d3820
 +    IrqCallback fIrqDeassertCb;
 +
 +    bool fInReceiveMode;
-+    uint64 fLastRssiCycle;
-+    uint64 fLastBeaconCycle;
-+    static constexpr uint64 kRssiIntervalCycles = 100000;
-+    static constexpr uint64 kBeaconIntervalCycles = 500000;
 +
 +    // Transmission: the end of the frame on air is reported, counted from key-on.
 +    uint64 fNowCycles = 0;
