@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <math.h>
 #include <osmocom/core/logging.h>
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
@@ -649,9 +650,18 @@ static const struct mobitex_option *option_find(int short_option)
 	return NULL;
 }
 
+static int option_is_double(enum option_kind kind)
+{
+	return kind == OPTION_DOUBLE || kind == OPTION_MHZ || kind == OPTION_MINUTES || kind == OPTION_MS;
+}
+
 /* Stores the option's parameter; a flag has no parameter, so its text is not read */
 static int option_set(const struct mobitex_option *option, int argi, char **argv)
 {
+	if (option_is_double(option->kind) && !isfinite(option_double(argv[argi]))) {
+		fprintf(stderr, "Option '--%s': '%s' is not a finite number.\n", option->long_option, argv[argi]);
+		return -EINVAL;
+	}
 	switch (option->kind) {
 	case OPTION_FLAG:
 		*option->int_value = 1;
