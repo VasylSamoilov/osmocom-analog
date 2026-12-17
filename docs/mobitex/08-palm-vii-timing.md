@@ -248,11 +248,11 @@ Frame lengths at 8 kbit/s with osmocom's 16-bit preamble: header-only 56 bits = 
 |---|---|---|---|---|
 | SVP6 b7 CYCLE_TIME [inf: byte position] | 1 | 40 (MIS L8231, PA07 0x28) | stored, unused | → 40 = the grid period [std value] |
 | SVP6 b8 TIME_TO_NEXT | 5 | 38/39 (MIS L8230); Palm zero-default 0x27 | stand-by = TTN×250 ms − 1.5 s; sync timer | → CYCLE − 1, with the grid [std] |
-| SVP6 b9 TRANSACTION_TIME | 15 (3.75 s) | 48 = 12 s (MIS L8251) | awake time after list hit / SVP5 / received MRM | → 48 [std] |
+| SVP6 b9 TRANSACTION_TIME | 15 (3.75 s) | 48 = 12 s (MIS L8251) | awake time after list hit / SVP5 / received MRM | → 40 = 10 s: the real network's value and the Palm's own default (`--battery-saving medium`) |
 | SVP6 b10 EVAL_CURRENT [inf: byte position] | 1 s | 60 s (MIS L8254) | unused | → 60 [std value] |
 | SVP6 b11 EVAL_OTHERS [inf: byte position] | 5 | 3 (MIS L8257) | unused | → 3 [std value] |
 | SVP6 b12 list blocks | 0 | — | list scan | n when traffic waits (11.6) |
-| SVP6 b13 | 6 << 4 \| 0 | DEEP SLEEP INHIBIT 5; SVP6NUM 0..15 | SKIP_TRANS counter; SVP6NUM in extended mode | → 5 << 4 \| (n & 15) |
+| SVP6 b13 | 6 << 4 \| 0 | DEEP SLEEP INHIBIT 5; SVP6NUM 0..15 | SKIP_TRANS counter; SVP6NUM in extended mode | → 0 << 4 \| (n & 15), as the real network |
 | SVP1 b10 TIME_TO_NEXT | 9 | real RAM capture 9; Cingular "10 sec" (L10475) | normal mode: sync timer TTN × 2 s + 5 s (VIIx; VII × 3 s), leave-current TTN × 1 s − SCAN_TIME → **seconds** | keep 9; do **not** copy 38/39 here (units trap) |
 | SVP3 b10 | 9 | not in the tables | ignored in battery mode (the SVP6 value is kept) | harmless |
 | SVP1 b11 MAX_REP | 3 | real 3; MIS MOB 4 | retry limit | keep [real capture] |

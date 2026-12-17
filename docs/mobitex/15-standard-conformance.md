@@ -134,10 +134,10 @@ The parameter rows follow the MIS table of typical network parameter values (MIS
 |---|---|---|---|---|---|
 | Stand-by synchronised with `<SVP6>`; a portable listed in the traffic list stays awake | MIS L3312–3333 | `mobitex.c:mobitex_tx_sweep` (SVP6 heads on a fixed grid of the TX clock, never early); `link.c:link_svp6_list`, `link.c:link_svp6_sent`; a frame goes to a sleeper only while it listens (`link.c:link_listens`), else it waits for the next SVP6 | Implemented | | |
 | SVP6 sent at all times | MIS L10382–10387 (Cingular) | The sweep runs whenever the base transmits (`tx_svp_auto`) | Implemented | | |
-| CYCLE_TIME 10 s, TIME_TO_NEXT 38/39, TRANSACTION_TIME 12 s, EVALUATE_CURRENT 60 s, EVALUATE_OTHERS 3 | MIS L8229–8257, L10475–10489; MASC L5098–5131 (PA07) | Defaults 40 / 39 / 48 / 60 / 3 (`main.c`); bounds checked (`--cycle-time` 8–255, `--time-to-next` < cycle, `--transaction-time` ≥ 12) | Implemented [inf] | Byte positions of CYCLE_TIME, EVALUATE_CURRENT, EVALUATE_OTHERS are [inf] (08 §11.1) | |
+| CYCLE_TIME 10 s, TIME_TO_NEXT 38/39, TRANSACTION_TIME 12 s, EVALUATE_CURRENT 60 s, EVALUATE_OTHERS 3 | MIS L8229–8257, L10475–10489; MASC L5098–5131 (PA07) | `--battery-saving` presets of CYCLE / TIME_TO_NEXT / TRANSACTION_TIME: fast 8 / 6 / 40, light 16 / 15 / 40, medium 40 / 39 / 40 (the default), max 80 / 79 / 40; EVALUATE 60 / 3 (`main.c`); bounds checked (`--cycle-time` 8–255, `--time-to-next` < cycle, `--transaction-time` ≥ 12) | Implemented [inf] | Byte positions of CYCLE_TIME, EVALUATE_CURRENT, EVALUATE_OTHERS are [inf] (08 §11.1) | |
 | TRANSACTION_TIME per mobile: when the base may reach it | MASC L5098–5131 (PA07 definition) | `link.c:link_awake_timer` (from our MRM/AKT that it answered, an SVP6 that listed it, an SVP5 that polled it), `link.c:link_awake_heard` (any frame: until the next SVP6) | Implemented [inf] | When the Palm starts its timer is Palm VII behaviour (08 §11.11b) [inf] | |
 | MODE MPAK: the network registers the mode | MIS L17277–17357 (L17304–17310); MASC L8582–8657 | `link.c:link_mode`. Mode unknown until a MODE comes, and scheduled like battery saving | Implemented | Not kept across a base restart, on purpose (08 §11.11f). The default for unknown is a policy, no source | |
-| DEEP SLEEP INHIBIT 5 / SKIP_TRANS | MIS L10489; MASC L10567–10579 | Sent in SVP6 byte 13 bits 7–4 (`--deep-sleep-inhibit` 5); the base does not use it | Partial | It matters only with SKIPNUM > 1, i.e. with the extended protocol | Yes, with the extended protocol |
+| DEEP SLEEP INHIBIT 5 / SKIP_TRANS | MIS L10489; MASC L10567–10579 | Sent in SVP6 byte 13 bits 7–4 (`--deep-sleep-inhibit`, 0 as on air); the base does not use it | Partial | It matters only with SKIPNUM > 1, i.e. with the extended protocol | Yes, with the extended protocol |
 | SVP6NUM 0..15 | MASC L10699–10701 | SVP6 byte 13 bits 3–0 = SVP6s sent, mod 16 (`mobitex.c:mobitex_tx_sweep`) | Implemented | | |
 | ADDRESSED (MAN mod 31) and G7 | MASC L10597–10612 | `mobitex.c:mobitex_tx_svp` cases 5 and 6 | Implemented | | |
 | MANs in SVP5/SVP6 sorted alternately descending and ascending | MASC L10583–10589 (footnote L10613: bases without the extended protocol do not sort) | Always descending (`link.c:link_svp6_list`) | Partial | The Palm's gated parse misreads ascending lists of more than one block (08 §11.6) [inf]. At REVISION INFO 0 any order is allowed | Yes, together with the extended protocol, after checking the Palm parse |
@@ -251,8 +251,10 @@ MIS calls its table "typical" and "subject to change without notice" (MIS L10455
 | MRM seq | 0–15 (MIS L3155); PA02 SEQ_NUM_UP 0–14 (MIS L24011) | 1–14 | The Palm takes 0 as a reset and 15 as unnumbered (07 §3) |
 | Base ID / area ID | no value | 0 / 0 | The real Palm locked onto 1 / 1 (09 §1) |
 | SVP interval | `<SVP>` interval < 20 s (MIS L3295–3300) | 0.5 s (`--svp-interval`) | Keeps the roam signal and the free cycles frequent |
+| TRANSACTION_TIME | 12 s (MIS L10489) | 10 s (`--battery-saving medium`) | The real downlink capture sends 10 s, and it is the terminals' own value until they receive an SVP6 |
+| DEEP SLEEP INHIBIT | 5 (MIS L10489) | 0 (`--deep-sleep-inhibit`) | The real downlink capture sends 0 |
 
-Values equal to the MIS table: RSSI_PROC 1, RSSI_PERIOD 100 ms, TXPOW 0, CYCLE_TIME 10 s, `<SVP6>` TIME_TO_NEXT 39, TRANSACTION_TIME 12 s, EVALUATE_CURRENT 60 s, EVALUATE_OTHERS 3, DEEP SLEEP INHIBIT 5, `<SVP5>` PERIOD 3, TIMEOUT 240 min, MAXIMUM ATD/REB REPETITIONS 1, AKT threshold 2, INACTIVATION THRESHOLD 6, RAND/FREE_SLOTS 5/5, MAX_ACCESS 1, SLOT_LENGTH 68 ms, MAX_REP BAS 3, queues 100/16.
+Values equal to the MIS table: RSSI_PROC 1, RSSI_PERIOD 100 ms, TXPOW 0, CYCLE_TIME 10 s, `<SVP6>` TIME_TO_NEXT 39, EVALUATE_CURRENT 60 s, EVALUATE_OTHERS 3, `<SVP5>` PERIOD 3, TIMEOUT 240 min, MAXIMUM ATD/REB REPETITIONS 1, AKT threshold 2, INACTIVATION THRESHOLD 6, RAND/FREE_SLOTS 5/5, MAX_ACCESS 1, SLOT_LENGTH 68 ms, MAX_REP BAS 3, queues 100/16.
 
 ## 11. Counts
 

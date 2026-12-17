@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <math.h>
 #include <osmocom/core/logging.h>
+#include <osmocom/core/utils.h>
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
 #include "../libmobile/call.h"
@@ -43,12 +44,9 @@
 #define DEFAULT_BAD_BASE_DBUV		9
 #define DEFAULT_GOOD_BASE_DBUV		9
 #define DEFAULT_BETTER_BASE_DB		5
-#define DEFAULT_CYCLE_TIME		40
-#define DEFAULT_TIME_TO_NEXT		39
-#define DEFAULT_TRANSACTION_TIME	48	/* units of 250 ms */
 #define DEFAULT_EVAL_CURRENT		60
 #define DEFAULT_EVAL_OTHERS		3
-#define DEFAULT_DEEP_SLEEP_INHIBIT	5
+#define DEFAULT_DEEP_SLEEP_INHIBIT	0
 #define DEFAULT_SLOT_LENGTH		17	/* units of 32 bit times */
 #define DEFAULT_FREE_SLOTS		5
 #define DEFAULT_RAND_SLOTS		5
@@ -117,17 +115,36 @@ static int better_base = DEFAULT_BETTER_BASE_DB;
 static int upfreq_ch = 0;
 static int dofreq_ch = 0;
 
-/* SVP6 parameters, sent in battery-saving mode only. Byte 8 (time to next) sets a mobile's
- * battery-saving cycle, a sync timer of the time to next times 0.75 s plus 5 s; 0 means 39. Byte 9
- * (transaction time) is how long a mobile stays awake after a transaction, in units of 250 ms;
- * 0 means 40. The meanings of byte 7 (cycle time), byte 10 (evaluate current), byte 11
- * (evaluate others) and bits 7 to 4 of byte 13 (deep sleep inhibit) are not known. */
-static int cycle_time = DEFAULT_CYCLE_TIME;
-static int time_to_next = DEFAULT_TIME_TO_NEXT;
-static int transaction_time = DEFAULT_TRANSACTION_TIME;
+/* SVP6 parameters, in units of 250 ms. Byte 7 (cycle time) is the time between two SVP6; a
+ * mobile that sleeps on it wakes for each SVP6. Byte 8 (time to next) is the time from an SVP6 to
+ * a mobile's next wake-up, less 1.5 s; with 6 or less such a mobile never stands by. Byte 9
+ * (transaction time) is how long a mobile stays awake after a transaction. Bytes 10 and 11
+ * (evaluate current and others) and bits 7 to 4 of byte 13 (deep sleep inhibit, extended
+ * protocol only) are sent as on air. Unless given, the first three come from the preset. */
+static int cycle_time = -1;
+static int time_to_next = -1;
+static int transaction_time = -1;
 static int eval_current = DEFAULT_EVAL_CURRENT;
 static int eval_others = DEFAULT_EVAL_OTHERS;
 static int deep_sleep_inhibit = DEFAULT_DEEP_SLEEP_INHIBIT;
+
+/* The battery saving presets (--battery-saving): cycle time, time to next and transaction time.
+ * medium is what the terminals use until they receive an SVP6; fast keeps a mobile that sleeps
+ * on the time to next awake. */
+struct battery_saving_preset {
+	const char *name;
+	int cycle_time;
+	int time_to_next;
+	int transaction_time;
+};
+static const struct battery_saving_preset battery_saving_presets[] = {
+	{ "fast", 8, 6, 40 },
+	{ "light", 16, 15, 40 },
+	{ "medium", 40, 39, 40 },
+	{ "max", 80, 79, 40 },
+};
+#define BATTERY_SAVING_DEFAULT	2
+static int battery_saving = BATTERY_SAVING_DEFAULT;
 
 /* FRI parameters of the free cycle; max_rep goes in SVP1 and SVP3 */
 static int slot_length = DEFAULT_SLOT_LENGTH;
@@ -240,20 +257,36 @@ static void print_help_roaming(void)
 
 static void print_help_svp6_fri(void)
 {
+	size_t i;
+
+	printf("    --battery-saving fast | light | medium | max\n");
+	printf("        The SVP6 timing of the mobiles in battery saving mode (default %s):\n",
+	       battery_saving_presets[BATTERY_SAVING_DEFAULT].name);
+	for (i = 0; i < ARRAY_SIZE(battery_saving_presets); i++) {
+		const struct battery_saving_preset *preset = &battery_saving_presets[i];
+
+		printf("          %-7s cycle time %3d, time to next %3d, transaction time %d\n", preset->name,
+		       preset->cycle_time, preset->time_to_next, preset->transaction_time);
+	}
+	printf("        medium is the terminals' own setting. fast: a Palm never stands by and a\n");
+	printf("        BlackBerry sleeps at most 1.8 s; downlink frames wait least, long frames\n");
+	printf("        more (the SVP6 comes every 2 s). max: the longest sleep, the longest wait\n");
+	printf("        for a sleeping mobile. The three options below override the preset.\n");
 	printf("    --cycle-time <n>\n");
-	printf("        SVP6 byte 7, PA07 CYCLE_TIME (meaning not known; default %d).\n", cycle_time);
+	printf("        SVP6 byte 7: the time between two SVP6, n x 250 ms; a mobile that\n");
+	printf("        sleeps on it wakes for each SVP6.\n");
 	printf("    --time-to-next <n>\n");
-	printf("        SVP6 byte 8 (Palm: its battery-saving cycle, sync timer n×0.75s + 5s;\n"
-	       "        0 means 39; default %d).\n", time_to_next);
+	printf("        SVP6 byte 8: from an SVP6 to a mobile's next wake-up, n x 250 ms less\n");
+	printf("        1.5 s; 6 or less: such a mobile never stands by.\n");
 	printf("    --transaction-time <n>\n");
-	printf("        SVP6 byte 9, TRANSACTION_TIME: awake after a transaction, n×250ms\n"
-	       "        (0 means 40; default %d).\n", transaction_time);
+	printf("        SVP6 byte 9: how long a mobile stays awake after a transaction, n x 250 ms.\n");
 	printf("    --eval-current <n>\n");
-	printf("        SVP6 byte 10 (meaning not known; default %d).\n", eval_current);
+	printf("        SVP6 byte 10, EVALUATE_CURRENT (s) (default %d).\n", eval_current);
 	printf("    --eval-others <n>\n");
-	printf("        SVP6 byte 11 (meaning not known; default %d).\n", eval_others);
+	printf("        SVP6 byte 11, EVALUATE_OTHERS (RSSI periods) (default %d).\n", eval_others);
 	printf("    --deep-sleep-inhibit <n>\n");
-	printf("        SVP6 byte 13 bits 7-4, 0-15 (meaning not known; default %d).\n", deep_sleep_inhibit);
+	printf("        SVP6 byte 13 bits 7-4, DEEP SLEEP INHIBIT, 0-15, used only with the\n");
+	printf("        extended protocol (default %d).\n", deep_sleep_inhibit);
 	printf("    --slot-length <n>\n");
 	printf("        FRI slot length in units of 32/bitrate (default %d).\n", slot_length);
 	printf("    --free-slots <n>\n");
@@ -457,6 +490,7 @@ void print_help(const char *arg0)
 #define OPT_REVISION_INFO	326
 #define OPT_SVP6_COUNT		327
 #define OPT_EXPLAIN		328
+#define OPT_BATTERY_SAVING	329
 
 /* How an option's parameter is read into its variable */
 enum option_kind {
@@ -568,6 +602,33 @@ static int option_svp6_count(const char *text)
 	return 1;
 }
 
+static int option_battery_saving(const char *text)
+{
+	size_t i;
+
+	for (i = 0; i < ARRAY_SIZE(battery_saving_presets); i++) {
+		if (!strcmp(text, battery_saving_presets[i].name)) {
+			battery_saving = (int)i;
+			return 1;
+		}
+	}
+	fprintf(stderr, "--battery-saving: fast, light, medium or max.\n");
+	return -EINVAL;
+}
+
+/* The preset's values for those of cycle time, time to next and transaction time not given */
+static void battery_saving_apply(void)
+{
+	const struct battery_saving_preset *preset = &battery_saving_presets[battery_saving];
+
+	if (cycle_time < 0)
+		cycle_time = preset->cycle_time;
+	if (time_to_next < 0)
+		time_to_next = preset->time_to_next;
+	if (transaction_time < 0)
+		transaction_time = preset->transaction_time;
+}
+
 static int option_revision_info(const char *text)
 {
 	if (!option_in_range("revision-info", option_int(text), UINT8_MAX))
@@ -650,6 +711,7 @@ static const struct mobitex_option mobitex_options[] = {
 	{ OPT_GATEWAY_TERM_MAN, "gateway-term-man", OPTION_SPECIAL, .handle = option_gateway_term_man },
 	{ OPT_REVISION_INFO, "revision-info", OPTION_SPECIAL, .handle = option_revision_info },
 	{ OPT_SVP6_COUNT, "svp6-count", OPTION_SPECIAL, .handle = option_svp6_count },
+	{ OPT_BATTERY_SAVING, "battery-saving", OPTION_SPECIAL, .handle = option_battery_saving },
 	{ OPT_FIFO, "fifo", OPTION_TEXT_COPY, .text_value = &msg_fifo_path },
 	{ OPT_FIFO_FILE, "fifo-file", OPTION_TEXT_COPY, .text_value = &msg_fifo_file },
 	{ OPT_GROUP_REPS, "group-reps", OPTION_INT, .int_value = &mobitex_link_defaults.group_reps },
@@ -957,6 +1019,7 @@ static int base_start(uint16_t bitsync)
 {
 	if (channels_to_frequencies() < 0)
 		return -EINVAL;
+	battery_saving_apply();
 	tx = loopback || tx_frequency > 0.0;
 	main_mobile_set_directions(tx, 1);
 	/* An SVP2 (channel order) is sent only when --upfreq or --dofreq is given, as a mobile goes
