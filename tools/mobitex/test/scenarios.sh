@@ -115,7 +115,8 @@ run_all() {
 	done
 	wait
 	for name in activation "${names[@]}"; do
-		head -1 "$MBX_TEST_OUT/result-$name.txt"
+		grep -m 1 -E "^${name}[: ].*(PASS|FAIL|baseline stored)" "$MBX_TEST_OUT/result-$name.txt" \
+			|| echo "$name: no result ($MBX_TEST_OUT/result-$name.txt)"
 	done
 	echo "details: $MBX_TEST_OUT/result-*.txt"
 }
