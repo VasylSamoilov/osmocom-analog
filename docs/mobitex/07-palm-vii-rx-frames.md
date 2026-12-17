@@ -147,7 +147,7 @@ Sections 1–6 and this one describe the Palm VII. The Palm VIIx follows the sam
 - TX uses the same order: the blocks are sent MSB first by the mask.
 - On air (REB bytes 6–9, big-endian long): **block i = byte 6 + i/8, bit 7 − (i mod 8)**. Block 1 = byte 6 bit 6 (0x40), block 8
   = byte 7 bit 7 (0x80). This fits the MIS REPMAP text "code 0F = 15th bit = block 15", with the bits counted from the MSB [inf].
-- osmocom's `rx_bad_blocks` (dsp.c, `1u << block`) is LSB-first, so on-air bitmap = `bitrev32(rx_bad_blocks)` (link.c).
+- osmocom's `rx_bad_blocks` (dsp.c, `1u << block`) is LSB-first, so on-air bitmap = `link_reb_bitmap(rx_bad_blocks)` (link.c).
 
 ### 7.2 REB (frame id 4), one block
 Palm → base:
@@ -264,7 +264,7 @@ Downlink (base MRM → Palm REB → base RES):
 
 Uplink (Palm MRM with bad blocks → base REB → Palm RES), instead of the NACK osmocom sent before:
 1. Keep the received blocks (good and bad), the bitmap, the MAN and the seq. The seq is **not** yet marked as received.
-2. Send REB at once (like the ACK): {Palm MAN, 0x04, seq, 1, bitrev32(rx_bad_blocks) big-endian, 0×8}. Bit 31 (primary) can never be set
+2. Send REB at once (like the ACK): {Palm MAN, 0x04, seq, 1, link_reb_bitmap(rx_bad_blocks) big-endian, 0×8}. Bit 31 (primary) can never be set
    here (a bad primary block loses the frame).
 3. The Palm answers at once (no FRI) with RES: byte 5 = 1 + k, blocks in ascending order of the requested bits. RES byte 4 =
    the Palm's own MRM seq, which is the MRM's seq for numbered MRMs (for seq-0xF status MPAKs see 7.3). If all its blocks are good:

@@ -157,7 +157,7 @@ Frame lengths at 8 kbit/s with osmocom's 16-bit preamble: header-only 56 bits = 
 
 ### 11.3 What osmocom does today
 - **Rotation.** SVP1, SVP6, SVP3, SVP2-or-SVP1, one step per `--svp-interval`. The SVP5 is put directly before the SVP6. Each SVP is followed by an FRI and the free-cycle window (rand_slots × slot = 340 ms of CFlags-2 silence frames).
-  - The default `svp_interval` is **0.5 s** (main.c:44), not 1 s.
+  - The default `svp_interval` is **0.5 s** (`svp_interval` in main.c), not 1 s.
   - **The countdown stops while the FRI is pending, during the free-cycle window and whenever `link_tx` sends a frame.** `mobitex_tx_idle_tick` returns before `tx_svp_timer -= elapsed`, and that elapsed time is lost.
   - So one step ≈ 0.88 s measured (0.91 s after a 2-block SVP3): 0.5 s + SVP 37 ms + the 340 ms free-cycle timer, which starts when the FRI is queued, so the FRI's own 37 ms lies inside it (0.877 s). That gives **one SVP6 every ≈3.55–3.77 s idle, stretching to 6–8.8 s under traffic** [log: bridge-20261215-132258/-132059/-131612 `TX SVP: type=6` intervals 3.55/3.77 s ×200, plus 4.0, 5.9, 6.6, 6.8, 7.3, 7.5, 8.8 s]. 3.55 s before the Palm registered, 3.77 s after; the cause of the difference is untraced.
 - **Announced values.** SVP6 byte 7 CYCLE_TIME = 1 (0.25 s), byte 8 TTN = 5 (1.25 s), byte 9 TRANSACTION = 15 (3.75 s), byte 10 EVAL_CURRENT 1, byte 11 EVAL_OTHERS 5, byte 12 = 0 (no list), byte 13 = 6 << 4 (SVP6NUM always 0).
