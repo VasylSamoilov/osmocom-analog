@@ -319,23 +319,53 @@ def emit_burst(blocks, who='emu'):
         ' bad %s' % sorted(bad) if bad else '', blocks[0].hex()))
 
 
-def emu_tx_reader(pipe, raw_log):
-    """Emulator stderr (DSP shim): a transmission's blocks -> an uplink burst.
+class TxGather:
+    """The blocks of one transmission of the emulator, sent to the base as one burst.
 
-    The burst starts at key-on: the shim takes all blocks within a few ms of it (the Palm
-    writes them back to back), so it is sent when no block came for TX_GATHER s.
+    The burst is sent when it holds the number of blocks given in byte 5 of its first
+    block, or when no block came for TIMEOUT s if that count is never reached.
     It then plays over its real air time; the shim reports the end of the air time to the
     Palm (DSP message 0x01) after the same 7 + 30 x blocks ms."""
-    TX_GATHER = 0.010
-    state = {'blocks': [], 'timer': None}
-    lock = threading.Lock()
+    TIMEOUT = 0.100
 
-    def flush():
-        with lock:
-            blocks, state['blocks'], state['timer'] = state['blocks'], [], None
+    def __init__(self):
+        self.blocks, self.count, self.timer = [], 0, None
+        self.lock = threading.Lock()
+
+    def _stop_timer(self):
+        if self.timer:
+            self.timer.cancel()
+            self.timer = None
+
+    def reset(self):
+        """Key-on: whatever was gathered is not sent."""
+        with self.lock:
+            self._stop_timer()
+            self.blocks = []
+
+    def add(self, block):
+        with self.lock:
+            if not self.blocks:
+                self.count = max(1, min(dldecode.MAX_BLOCKS, block[5]))
+            self.blocks.append(block)
+            self._stop_timer()
+            complete = len(self.blocks) >= self.count
+            if not complete:
+                self.timer = threading.Timer(self.TIMEOUT, self.flush)
+                self.timer.start()
+        if complete:
+            self.flush()
+
+    def flush(self):
+        with self.lock:
+            blocks, self.blocks, self.timer = self.blocks, [], None
         if blocks:
             emit_burst(blocks)
 
+
+def emu_tx_reader(pipe, raw_log):
+    """Emulator stderr (DSP shim): a transmission's blocks -> an uplink burst."""
+    gather = TxGather()
     for line in pipe:
         if stop.is_set():
             break
@@ -343,17 +373,9 @@ def emu_tx_reader(pipe, raw_log):
         if line.startswith(('DSP ', 'NVPREF')) and not line.startswith(('DSP SPI', 'DSP CMD: 0x58 tune', 'DSP CMD: 0x05 get RSSI', 'DSP INJECT: dropped')):
             raw_log.write('%8.3f %s' % (time.monotonic() - T0, line))
         if 'DSP CMD: 0x59' in line:
-            with lock:
-                if state['timer']:
-                    state['timer'].cancel()
-                state['blocks'], state['timer'] = [], None
+            gather.reset()
         elif 'DSP TX BLOCK:' in line:
-            with lock:
-                state['blocks'].append(bytes.fromhex(line.split('DSP TX BLOCK:')[1].strip()[:36]))
-                if state['timer']:
-                    state['timer'].cancel()
-                state['timer'] = threading.Timer(TX_GATHER, flush)
-                state['timer'].start()
+            gather.add(bytes.fromhex(line.split('DSP TX BLOCK:')[1].strip()[:36]))
         elif 'DSP TX ACK42' in line:
             log('emu: ' + line.strip())
         elif 'DSP INJECT: dropped' in line:
