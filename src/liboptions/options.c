@@ -243,6 +243,8 @@ int options_config_file(int argc, char *argv[], const char *_config_file, int (*
 			LOGP(DOPTIONS, LOGL_ERROR, "Given option '%s' in config file '%s' at line %d requires %d parameter(s), use '-h' for help!\n", opt, selected_config_file, line,  option->parameter_count);
 			return -EINVAL;
 		}
+		if (!i)
+			args[0] = argv[0];
 		rc = handle_options(option->short_option, 0, args);
 		if (rc <= 0)
 			goto done;
