@@ -10,7 +10,7 @@ Goal: the base serves standard Mobitex devices, not only the Palm VII/VIIx: Eric
 modems (Mobidem, M2190, M3000, M3090, driven over MASC from a PC), RIM BlackBerry 950/957 and RIM 802D/902M
 modems, host applications over a standard host interface, and anything that follows the MIS.
 
-On-air use of any of them waits for the base to decode real uplink bursts (section 4). Until then every step is
+On-air use of any of them waits for the base to decode real uplink bursts (section 5). Until then every step is
 tested with the emulated Palm wherever its firmware handles the frame (an independent implementation) and with
 synthetic terminals otherwise; results from synthetic terminals only prove consistency with our own reading of
 the standard and are marked so in the docs.
@@ -73,13 +73,28 @@ mail, activation, MbxTest **All**.
   them (probably during an access) before the base sends them. Needs a second channel to be of use.
 - Control flags bits 2 and 3 of the frame head: no source gives their meaning.
 
-## 3. Palm side
+## 3. Multi-channel base station
+
+Today one `mobitex` process is a base station with one channel pair (one `mobitex_t`). A Mobitex base station
+serves several; the protocol already counts on it (SVP3 neighbour lists, SVP2 channel orders, BKD channel
+changes).
+
+- Options: several channel pairs on one SDR, as the other osmocom-analog networks take several channels; base ID,
+  area ID and base MAN once for the base station.
+- State, per channel: the sweep, the link queues and the uplink timeline (`mobitex_t`), the SVP5 poll position.
+  Per base station: which channel each mobile is on, the gateways (one per process; their state is file-level
+  today, B56 in the cleanup list), the message FIFO.
+- Traffic: the downlink goes out on the channel the mobile was last heard on; channel orders (SVP2, BKD) to move
+  mobiles; spreading the load over the channels.
+- Tests: two channels with an emulated Palm on each, and a mobile moved from one to the other.
+
+## 4. Palm side
 
 - Palm VII (Palm OS 3.2): the emulator, the C-UDP path, Activate 3.2, our key on 3.2; run every test on it.
 - Over-the-air key updates signed by us need a change to the Palm's ROM (later; HotSync with
   `palm-ident.py set-key` until then).
 
-## 4. Real hardware (B210, a real Palm VII)
+## 5. Real hardware (B210, a real Palm VII)
 
 - The base does not yet decode a real Palm's uplink (offline decoding works).
 - Grant → MRM → ACK timing, base/area 1/1, the battery-saving sweep with the default timing: never run on air.
