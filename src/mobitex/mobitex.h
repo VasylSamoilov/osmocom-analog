@@ -703,6 +703,7 @@ typedef struct mobitex {
 	int                 tx_svp_auto;        /* Auto-transmit SVP when idle */
 	int                 tx_svp_seq;         /* sweeps between the SVP6s while channel orders are on; every 4th is an SVP2 */
 	uint32_t            tx_svp5_man;        /* the MAN the SVP5 polls */
+	uint32_t            svp5_last_man;      /* the MAN polled last: the next SVP5 polls the next higher one */
 	/* The sweep: an SVP6 frame head every CYCLE_TIME on a fixed grid
 	 * (link_now), a burst (SVP5, SVP3) right before it, an FRI after it;
 	 * SVP1 + FRI between at --svp-interval */

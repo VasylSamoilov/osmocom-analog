@@ -1542,7 +1542,6 @@ int link_rx_seq_new(mobitex_t *mobitex, uint32_t man, uint8_t seq, const uint8_t
  * failed deliveries, for at most <SVP5> TIMEOUT. */
 uint32_t link_svp5_target(mobitex_t *mobitex)
 {
-	static uint32_t last;
 	mobitex_mobile_t *mo;
 	const mobitex_mobile_t *next = NULL, *first = NULL;
 
@@ -1556,14 +1555,14 @@ uint32_t link_svp5_target(mobitex_t *mobitex)
 		}
 		if (link_man_lower(mo, first))
 			first = mo;
-		if (mo->man > last && link_man_lower(mo, next))
+		if (mo->man > mobitex->svp5_last_man && link_man_lower(mo, next))
 			next = mo;
 	}
 	if (!next)
 		next = first;
 	if (!next)
 		return 0;
-	last = next->man;
+	mobitex->svp5_last_man = next->man;
 	return next->man;
 }
 
