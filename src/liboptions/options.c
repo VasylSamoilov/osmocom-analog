@@ -110,7 +110,7 @@ int options_config_file(int argc, char *argv[], const char *_config_file, int (*
 	FILE *fp;
 	char buffer[256], opt[256], param[256], *p, *args[16];
 	char params[1024];
-	int line;
+	int line, len;
 	int rc = 1;
 	int i, j, quote;
 	option_t *option;
@@ -132,10 +132,14 @@ int options_config_file(int argc, char *argv[], const char *_config_file, int (*
 		home = getenv("HOME");
 		if (home == NULL)
 			return 1;
-		sprintf(config, "%s/%s", home, selected_config_file + 2);
+		len = snprintf(config, sizeof(config), "%s/%s", home, selected_config_file + 2);
 	} else
-		strcpy(config, selected_config_file);
-		
+		len = snprintf(config, sizeof(config), "%s", selected_config_file);
+	if (len < 0 || len >= (int)sizeof(config)) {
+		LOGP(DOPTIONS, LOGL_ERROR, "Config file '%s': its full path is longer than %d characters.\n", selected_config_file, (int)sizeof(config) - 1);
+		return -EINVAL;
+	}
+
 	/* open config file */
 	fp = fopen(config, "r");
 	if (!fp) {
