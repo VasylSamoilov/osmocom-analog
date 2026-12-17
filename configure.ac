@@ -80,7 +80,7 @@ SOAPY_CFLAGS="$soapy_0_8_0_or_higher"
 
 AM_CONDITIONAL(HAVE_MOBILE, true)
 
-dnl Code checks (docs/mobitex/CODING.md), run by the build where the tools are installed
+dnl Code checks, run by the build where the tools are installed
 AC_PATH_PROG([CLANG_TIDY], [clang-tidy])
 AC_PATH_PROG([RUFF], [ruff], [], [$PATH:$HOME/.local/bin])
 AC_PATH_PROG([CPPCHECK], [cppcheck])

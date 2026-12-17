@@ -425,7 +425,7 @@ File: `<mobitex project>/mobitex/MOBITEX.TXT` (1367 lines). Anonymous rec.radio.
   - b4 = Hamming parity: high nibble for b2, low nibble for b3 (L713-741).
   - This agrees with Parsa, BH and the real IQ header (base 2, area 40).
 - **Network IDs** (L805-809, verified): 41719 = **0xA2F7 "RAM (UK)"**; 46131 = **0xB433 "RAM (USA)"**; 60304 = **0xEB90 "Telenor Mobil"**. This independently confirms MOBITEX.TXT's B433 for the US.
-- **Hamming:** syndrome masks 0xEC8, 0xD34, 0xBA2, 0x751 (L1314-1390), the same parity matrix as MOBITEX.TXT (0xEC/0xD3/0xBA/0x75). The correction table in `fec_correct` is bit-reversed relative to the syndrome (subagent finding; correction is off by default, L289).
+- **Hamming:** syndrome masks 0xEC8, 0xD34, 0xBA2, 0x751 (L1314-1390), the same parity matrix as MOBITEX.TXT (0xEC/0xD3/0xBA/0x75). The correction table in `fec_correct` is bit-reversed relative to the syndrome (correction is off by default, L289).
 - **Scrambler** (L1286-1311, verified):
   - A 9-stage LFSR with all-ones seed. Output `stage[9]`, feedback `stage[5]^stage[9]`, period 511.
   - It restarts at each frame (L1876) and runs continuously across that frame's blocks (L2970-2980). Blocks only, never the head.

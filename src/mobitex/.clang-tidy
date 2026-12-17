@@ -1,17 +1,17 @@
-# Checks for the Mobitex C code, following docs/mobitex/CODING.md. The build of this directory
-# runs them. Each line names the rule of CODING.md a group of checks stands for.
-#   2. numbers have names            readability-magic-numbers
-#   4. functions do one job          readability-function-size (60 lines, nesting 3),
+# Checks for the Mobitex C code, run by the build of this directory. Each line names what a group
+# of checks stands for.
+#   numbers have names               readability-magic-numbers
+#   functions do one job             readability-function-size (60 lines, nesting 3),
 #                                    readability-function-cognitive-complexity
-#   5. names say what a thing is     readability-identifier-length, readability-named-parameter,
+#   names say what a thing is        readability-identifier-length, readability-named-parameter,
 #                                    readability-inconsistent-declaration-parameter-name
-#   7. errors are handled            bugprone-*, cert-err34-c (atoi without error checking),
+#   errors are handled               bugprone-*, cert-err34-c (atoi without error checking),
 #                                    clang-analyzer-core, -unix, -security (null pointers,
 #                                    uninitialised values, buffer overruns, leaks)
-#   8. no dead code                  clang-analyzer-deadcode, misc-include-cleaner (unused
+#   no dead code                     clang-analyzer-deadcode, misc-include-cleaner (unused
 #                                    includes), misc-unused-parameters, readability-redundant-*,
 #                                    readability-duplicate-include
-#      readable code                 readability-misleading-indentation, readability-else-after-return,
+#   readable code                readability-misleading-indentation, readability-else-after-return,
 #                                    readability-non-const-parameter
 Checks: >
   -*,

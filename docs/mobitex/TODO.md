@@ -2,8 +2,7 @@
 
 Open work for the base (`src/mobitex/`), Elaine and the tools, in the order it should be done. The state of the
 standard against the base is in `15-standard-conformance.md` / `16-gaps.md`; what works now is summarised in
-`ip-routing.md` (overview) and `web-clipping-and-mail.md`. The defects of the code and the cleanup
-under way are listed in `CLEANUP.md`; that work comes before new features.
+`ip-routing.md` (overview) and `web-clipping-and-mail.md`.
 
 ## 1. Other Mobitex terminals (parked 2026-12-15)
 

@@ -59,7 +59,7 @@ if HAVE_ALSA
 AM_CPPFLAGS += -DHAVE_ALSA
 endif
 
-# Every build checks the code against docs/mobitex/CODING.md with four tools:
+# Every build checks the code with four tools:
 #   clang-tidy  each C file of the base (rules in .clang-tidy)
 #   cppcheck    the C files together; it finds functions nobody calls (the framework's
 #               callbacks are listed in cppcheck-suppressions.xml)
