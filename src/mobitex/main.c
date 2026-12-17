@@ -951,11 +951,12 @@ static void base_stop(void)
 	options_free();
 }
 
-/* Exit code 1 for a bad option, 0 otherwise, also when the base could not start */
+/* Exit code 1 for a bad option or when the base could not start, 0 otherwise */
 int main(int argc, char *argv[])
 {
 	uint16_t bitsync;
 	int rc;
+	int started;
 
 	uses_emphasis = 0;
 	main_mobile_init("0123456789", NULL, NULL, NULL, NULL);
@@ -975,8 +976,9 @@ int main(int argc, char *argv[])
 	main_mobile_set_directions(tx, rx);
 	fm_init(fast_math);
 
-	if (base_start(bitsync) == 0)
+	started = (base_start(bitsync) == 0);
+	if (started)
 		main_mobile_loop("mobitex", &quit, msg_fifo_handler, "");
 	base_stop();
-	return EXIT_SUCCESS;
+	return started ? EXIT_SUCCESS : EXIT_FAILURE;
 }
