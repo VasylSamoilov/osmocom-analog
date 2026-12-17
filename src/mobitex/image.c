@@ -1,3 +1,4 @@
+/* Mobitex base: the logo shown when the base starts */
 
 #include <stdio.h>
 
