@@ -1693,10 +1693,10 @@ static int mobitex_free_cycle_slots(const mobitex_t *mobitex)
 	return mobitex->tx_free_slots > mobitex->tx_rand_slots ? mobitex->tx_free_slots : mobitex->tx_rand_slots;
 }
 
-/* The FRI due after a sweep. It opens the uplink to every mobile, so it is sent only when no
- * answer, granted MRM or repair is due on the uplink during the free cycle and no access request
- * waits for its grant; while a downlink frame waits, at most every --fri-interval. Then the
- * free-cycle window opens, in which the base sends fillers. */
+/* The FRI due after a sweep. It opens the uplink to every mobile, so it is sent only when the free
+ * cycle of the last FRI has been received, no answer, granted MRM or repair is due on the uplink
+ * during the free cycle and no access request waits for its grant; while a downlink frame waits, at
+ * most every --fri-interval. Then the free-cycle window opens, in which the base sends fillers. */
 static void mobitex_tx_fri_due(mobitex_t *mobitex)
 {
 	double frame_s = mobitex_frame_seconds(mobitex, 1);
@@ -1704,8 +1704,8 @@ static void mobitex_tx_fri_due(mobitex_t *mobitex)
 			 * MOBITEX_SLOT_UNIT_MS / MOBITEX_MS_PER_S;
 	double slot_s;
 
-	if (!link_fits(mobitex, frame_s) || !link_uplink_free(mobitex, NULL, frame_s, cycle_s)
-	 || link_grant_pending(mobitex))
+	if (!link_free_cycle_heard(mobitex) || !link_fits(mobitex, frame_s)
+	 || !link_uplink_free(mobitex, NULL, frame_s, cycle_s) || link_grant_pending(mobitex))
 		return;
 	if (link_downlink_waiting(mobitex) && mobitex->link_now - mobitex->link_last_fri < mobitex->tx_fri_interval)
 		return;

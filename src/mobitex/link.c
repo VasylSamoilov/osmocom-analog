@@ -664,7 +664,18 @@ static void link_reserve_for(mobitex_t *mobitex, mobitex_mobile_t *mo, double fr
 
 void link_reserve(mobitex_t *mobitex, double frame_s, double answer_s)
 {
+	double from;
+
 	link_reserve_for(mobitex, NULL, frame_s, answer_s);
+	link_answer_window(mobitex, NULL, frame_s, answer_s, &from, &mobitex->link_free_cycle_end);
+}
+
+/* Whether the base has received the whole free cycle of the last FRI. The answers to the requests
+ * sent in it must go out before the next FRI (MIS, channel access algorithms), so the next FRI waits
+ * until then. */
+int link_free_cycle_heard(const mobitex_t *mobitex)
+{
+	return mobitex->link_now >= mobitex->link_free_cycle_end;
 }
 
 /* May a frame of frame_s seconds go to the mobile now? Not if it would be on

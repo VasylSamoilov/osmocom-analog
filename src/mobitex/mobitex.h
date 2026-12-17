@@ -731,6 +731,7 @@ typedef struct mobitex {
 	int                 link_grant_tries;   /* ATDs sent for that grant */
 	double              link_grant_timer;   /* link_now when the granted MRM is overdue */
 	double              link_last_fri;      /* link_now of the last FRI */
+	double              link_free_cycle_end; /* link_now when its free cycle has been received */
 	uint32_t            sbf_man;            /* last <SBF_ACK> heard (its second copy is dropped) */
 	uint8_t             sbf_seq;
 	double              sbf_time;
@@ -860,6 +861,7 @@ void link_rx_access_request(mobitex_t *mobitex, uint32_t man, int blocks, uint8_
 void link_ack(mobitex_t *mobitex, uint32_t man, uint8_t seq);
 void link_rx_mrm(mobitex_t *mobitex, uint32_t man, int good);
 void link_reserve(mobitex_t *mobitex, double frame_s, double answer_s);
+int  link_free_cycle_heard(const mobitex_t *mobitex);
 int  link_uplink_free(mobitex_t *mobitex, struct mobitex_mobile *mo, double frame_s, double answer_s);
 int  link_grant_pending(mobitex_t *mobitex);
 int  link_downlink_waiting(mobitex_t *mobitex);
