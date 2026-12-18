@@ -81,7 +81,7 @@ in tests on 2026-12-15, and what Elaine does about it.
   channel in use again. The second column is the signal.
 - Without a list (or before one arrives) a Palm looking for a network scans its own fixed table of the 3601–3990
   channels in blocks of ten (3701–3710 first, our usual 3981 only in the seventh block): finding a base can take long.
-- **What to send:** osmocom's base always lists its own channel. With more than one base, give each the others:
+- **What to send:** osmocom's base lists its own channel (when its channel numbers are set; else the list is empty). With more than one base, give each the others:
   `--svp3-channel <downlink channel>[,<uplink channel>]` (repeat, up to 30). Only the downlink channel matters to a
   Palm: it ignores the uplink (default downlink − 3120; giving one prints a warning).
 - **What to expect:** after the next SVP3 the list holds them in that order (seen on the emulator:
