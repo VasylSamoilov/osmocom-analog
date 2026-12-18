@@ -41,7 +41,7 @@ ACTIVATION_HEADER_BYTES = 7   # type, sender, addressee
 STRANGERS_LOGGED = 100        # addresses logged at most when datagrams come from others than the base
 MSGGEN_MAX = 8192
 EMPTY_URLS = ('http:///', 'http://')
-TRAFFIC_STATES = ('OK', 'FROM_MAIL', 'IN_MAIL', 'NO_TRANSFER', 'ILLEGAL', 'CONGEST', 'ERROR', '7')
+TRAFFIC_STATES = ('OK', 'FROM_MAIL', 'IN_MAIL', 'NO_TRANSFER', 'ILLEGAL', 'CONGEST', 'ERROR', 'BUSY')
 TEST_COMMAND_NAMES = {ctp.CMD_ECHO: 'echo', ctp.CMD_MSGGEN: 'message generation', ctp.CMD_DISCARD: 'discard'}
 
 log = logging.getLogger('elaine')
