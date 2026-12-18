@@ -33,7 +33,7 @@ void     mobitex_parse_mpak_header(const uint8_t block[MOBITEX_BLOCK_BYTES],
 
 /* ---- Frame Sync ---- */
 extern const uint16_t mobitex_frsyncs[MOBITEX_FRSYNC_COUNT];
-int      mobitex_match_frsync(uint16_t word, int *index);
+int      mobitex_match_frsync(uint16_t word, int wanted, int *index);
 
 /* ---- Frequency Mapping ---- */
 double   mobitex_fbi_to_freq(int fbi, int channel_number);

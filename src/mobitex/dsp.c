@@ -211,10 +211,9 @@ static void rx_sync_search(mobitex_t *mobitex, uint8_t bit)
 	mobitex->fsk_rx_word = (mobitex->fsk_rx_word << 1) | bit;
 	if (!rx_bitsync_matches(mobitex, mobitex->fsk_rx_word >> MOBITEX_FRSYNC_BITS))
 		return;
-	frsync_polarity = mobitex_match_frsync(mobitex->fsk_rx_word & RX_FRSYNC_MASK, &frsync_index);
+	frsync_polarity = mobitex_match_frsync(mobitex->fsk_rx_word & RX_FRSYNC_MASK, mobitex->frsync_index,
+					       &frsync_index);
 	if (frsync_polarity == 0)
-		return;
-	if (mobitex->frsync_index >= 0 && frsync_index != mobitex->frsync_index)
 		return;
 
 	if (frsync_polarity < 0) {

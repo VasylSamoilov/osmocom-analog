@@ -401,13 +401,17 @@ void mobitex_parse_mpak_header(const uint8_t block[MOBITEX_BLOCK_BYTES],
 
 /* ---- Frame Sync ---- */
 
-/* Find the network whose frame sync word matches.
+/* Find the network whose frame sync word matches: only the wanted network's word, or any network's
+ * with wanted -1. Half of the words are the inverses of others, so a word of such a pair is taken
+ * for the wanted network in either polarity; with any network, for the lower index of the pair.
  * Returns 1 for normal polarity, -1 for reversed polarity, or 0 if no word matches. */
-int mobitex_match_frsync(uint16_t word, int *index)
+int mobitex_match_frsync(uint16_t word, int wanted, int *index)
 {
 	int i;
 
 	for (i = 0; i < MOBITEX_FRSYNC_COUNT; i++) {
+		if (wanted >= 0 && i != wanted)
+			continue;
 		if (word == mobitex_frsyncs[i]) {
 			*index = i;
 			return 1;
