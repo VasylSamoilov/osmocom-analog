@@ -69,10 +69,10 @@
 /* The margin for a mobile's tick timer: an SVP6 up to this long before its transaction timer ends
  * still finds it awake (s) */
 #define LINK_TIMER_SPARE_S	0.5
-/* The transaction timer of a mobile that has not received an SVP6 since it registered: the
- * shortest the terminals use until an SVP6 gives them ours, also while their registration is not
- * yet acknowledged (s) */
-#define LINK_TRANSACTION_BEFORE_SVP6_S	3.0
+/* The shortest transaction timer a terminal starts (s): before an SVP6 gives it ours, while its
+ * registration is not yet acknowledged, and after an AKT or an MRM it may take for a repeat; such
+ * a start replaces a longer timer still running */
+#define LINK_TRANSACTION_SHORT_S	3.0
 
 /* An uplink MRM of at most this many blocks with bad blocks is asked for again whole, with a
  * NACK (MIS: short messages, comprising only a few blocks, are retransmitted in full) */
@@ -290,16 +290,18 @@ static void link_awake_heard(const mobitex_t *mobitex, mobitex_mobile_t *mo)
  * receives the frame a downlink latency later, as it receives each SVP6, so the comparison holds
  * in either clock): it stays awake through every SVP6 before the timer ends, and listens until
  * the first SVP6 at or after that, with LINK_TIMER_SPARE_S to spare for its tick timer. Before
- * it has received an SVP6 its timer may be shorter (LINK_TRANSACTION_BEFORE_SVP6_S). */
-static void link_awake_timer(const mobitex_t *mobitex, mobitex_mobile_t *mo, double start)
+ * it has received an SVP6, and with short (an AKT, an MRM it may take for a repeat), its timer
+ * may be LINK_TRANSACTION_SHORT_S; a short one replaces what was expected before, but it still
+ * listens until the next SVP6. */
+static void link_awake_timer(const mobitex_t *mobitex, mobitex_mobile_t *mo, double start, int short_timer)
 {
 	double length = mobitex->tx_transaction_time * MOBITEX_SVP6_TIME_UNIT_S, until;
 
-	if (mo->before_svp6 && length > LINK_TRANSACTION_BEFORE_SVP6_S)
-		length = LINK_TRANSACTION_BEFORE_SVP6_S;
+	if ((mo->before_svp6 || short_timer) && length > LINK_TRANSACTION_SHORT_S)
+		length = LINK_TRANSACTION_SHORT_S;
 	until = link_svp6_at(mobitex, start + length - LINK_TIMER_SPARE_S);
 
-	if (until > mo->awake_until)
+	if (short_timer || until > mo->awake_until)
 		mo->awake_until = until;
 }
 
@@ -419,7 +421,7 @@ void link_svp6_sent(mobitex_t *mobitex, const uint32_t *list, int n)
 		mobitex_mobile_t *mo = link_mobile_get(mobitex, list[i], 0);
 
 		if (mo)
-			link_awake_timer(mobitex, mo, mobitex->link_now);
+			link_awake_timer(mobitex, mo, mobitex->link_now, 0);
 	}
 }
 
@@ -498,7 +500,7 @@ void link_heard(mobitex_t *mobitex, uint32_t man)
 	 * at the SVP5 */
 	link_awake_heard(mobitex, mo);
 	if (mo->svp5_at && mobitex->link_now - mo->svp5_at < mobitex->tx_transaction_time * MOBITEX_SVP6_TIME_UNIT_S) {
-		link_awake_timer(mobitex, mo, mo->svp5_at);
+		link_awake_timer(mobitex, mo, mo->svp5_at, 0);
 		mo->poll_answer_at = mobitex->link_now;
 	}
 	mo->svp5_at = 0;
@@ -992,9 +994,10 @@ void link_rx_answer(mobitex_t *mobitex, uint8_t frame_type, uint32_t man, uint8_
 	if (mo)
 		link_measure(mobitex, mo);
 	/* it received the MRM or AKT: its timer started at its end (any MRM to it, before the sequence
-	 * number and the blocks are checked) */
+	 * number and the blocks are checked); short after an AKT or an MRM sent more than once */
 	if (mo && (mo->tx == LINK_AKT_SENT || (mo->tx == LINK_MRM_SENT && mo->queue && mo->queue->seq == seq)))
-		link_awake_timer(mobitex, mo, mo->dl_end);
+		link_awake_timer(mobitex, mo, mo->dl_end,
+				 mo->tx == LINK_AKT_SENT || (mo->queue && mo->queue->tries > 1));
 	if (mo && mo->tx == LINK_AKT_SENT && frame_type == MOBITEX_FT_ACK) {
 		LOGP_CHAN(DDSP, LOGL_INFO, "AKT to MAN=%06X answered.\n", man);
 		mo->tx = LINK_IDLE;
