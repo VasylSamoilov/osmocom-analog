@@ -27,8 +27,11 @@ Build order:
 3. **What MASC specifies** (MASC guide, MIS): groups and GROUPLIST with delivery to every member; personal
    subscriptions (PSUB): LOGINREQ with number and password, LOGINGRA / refusal, last login wins (the previous
    terminal gets a logout order), at most 6–7 per terminal (an operator's customer documents, Mobile Tracking
-   Systems, disagree: 6 or 7); SENDLIST fan-out; UNKNOWN_F; POSACK between mobiles; MAILBOX_F on LIVE and GROUPLIST; the
-   probes TIME, INFOREQ, ESNREQ (ESN allow-list), ROAMORD, AREALIST from the message FIFO.
+   Systems, disagree: 6 or 7); SENDLIST fan-out; UNKNOWN_F; POSACK between mobiles. Done: MAILBOX_F on LIVE,
+   GROUPLIST and AREALIST; the network DTESERV MPAKs (TIME, INFOREQ, ESNREQ, ROAMORD, AREALIST, LIVE, DIE,
+   LOGOUTORD, FLEXLIST) from the message FIFO.
+   ESN allow-list (low priority: this is a test network, not an operator's): a registration with an ESN not on
+   the list is ignored (logged, not answered); the base does not send DIE for it.
 4. **Host interface**: a fixed terminal is a subscriber whose link is TCP: fixed-terminal MASC (MIS L20148–20366,
    MASC L500–810, L1179–1465), on the same queues and return path as radio subscribers, so traffic states,
    mailbox and POSACK behave the same. Tests: MbxTest UDP to 10.<host MAN> (Palm → host); a TEXT MPAK from the
