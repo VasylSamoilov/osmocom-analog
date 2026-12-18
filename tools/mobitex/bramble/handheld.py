@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 import rimproto as rp
-from settings import DATAGRAM_ID_MAX, SPOOL, TXID_MASK
+from settings import DATAGRAM_ID_MAX, REF_MAX, SPOOL, TXID_MASK, log
 
 
 @dataclass
@@ -35,12 +35,32 @@ class Handheld:
         self.web = {}           # browser connection id -> ippp.Connection
         self.txid = int(time.time()) & TXID_MASK
         self.state_file = state_file(man)
-        self.state = load_state(man)
+        self.state = self.load()
+
+    def load(self):
+        """The state file. A corrupt one is kept as <MAN>.json.bad, and the reference ids go on from
+        the clock so that none given before it is given again."""
+        try:
+            with open(self.state_file) as f:
+                state = json.load(f)
+            if not isinstance(state, dict):
+                raise ValueError('not an object')
+        except OSError:
+            return {}
+        except ValueError as e:
+            os.replace(self.state_file, self.state_file + '.bad')
+            log('MAN %06X: state file unreadable (%s), kept as %s.bad'
+                % (self.man, e, os.path.basename(self.state_file)))
+            return {'next_ref': int(time.time()) % REF_MAX + 1}
+        return state
 
     def save(self):
+        """The state file replaced as a whole, never left half written"""
         os.makedirs(os.path.dirname(self.state_file), exist_ok=True)
-        with open(self.state_file, 'w') as f:
+        tmp = self.state_file + '.tmp'
+        with open(tmp, 'w') as f:
             json.dump(self.state, f)
+        os.replace(tmp, self.state_file)
 
     def new_datagram_id(self):
         did = self.next_id
