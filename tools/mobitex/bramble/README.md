@@ -11,6 +11,12 @@ handheld <-DATA MPAKs--- base <------------------UDP--- bramble.py <-- spool/inb
 
 The format, layer by layer, is in `docs/mobitex/blackberry.md` and at the top of `rimproto.py`.
 
+Files: `bramble.py` (the datagrams from the base and the loop), `settings.py` (the environment
+and the log), `handheld.py` (what is kept per handheld), `delivery.py` (datagrams to the
+handheld, resends and give-ups), `mailin.py` and `mailout.py` (mail from and to the handheld),
+`services.py` (registration, browser, PIN messages, address lookup), `rimproto.py` and
+`rimlz.py` (the formats), `ippp.py` and `wml.py` (the browser's protocol and pages).
+
 ## Run
 
 ```sh

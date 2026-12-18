@@ -1,0 +1,65 @@
+"""What Bramble keeps per handheld: its send queue, the datagrams in flight, and its state file
+(spool/state/<MAN>.json)"""
+import json
+import os
+import time
+from dataclasses import dataclass
+from typing import Optional
+
+import rimproto as rp
+from settings import DATAGRAM_ID_MAX, SPOOL, TXID_MASK
+
+
+@dataclass
+class Outgoing:
+    """An envelope for a handheld, waiting or in flight"""
+    envelope: bytes
+    what: str                   # for the log
+    path: Optional[str]         # its inbox file, 'sb:<UID>' or 'pin:<MAN>'; None for a reply or notice
+    tries: int = 0              # times it came back
+    not_before: float = 0.0     # waiting: not sent before this time
+    sent: float = 0.0           # in flight: when it was sent
+
+
+class Handheld:
+    def __init__(self, man):
+        self.man = man
+        self.asm = rp.MdpAssembler()
+        self.next_id = 1
+        self.sending = {}       # datagram id -> inbox file
+        self.retry = {}         # inbox file -> time it may be sent again
+        self.outq = []          # Outgoing datagrams waiting
+        self.inflight = {}      # datagram id -> Outgoing sent, not yet acknowledged
+        self.hold = 0           # after a return: send nothing new before this time
+        self.sb_sent = {}       # service book UID -> time sent, until acknowledged
+        self.web = {}           # browser connection id -> ippp.Connection
+        self.txid = int(time.time()) & TXID_MASK
+        self.state_file = state_file(man)
+        self.state = load_state(man)
+
+    def save(self):
+        os.makedirs(os.path.dirname(self.state_file), exist_ok=True)
+        with open(self.state_file, 'w') as f:
+            json.dump(self.state, f)
+
+    def new_datagram_id(self):
+        did = self.next_id
+        self.next_id = self.next_id % DATAGRAM_ID_MAX + 1
+        return did
+
+    def new_txid(self):
+        self.txid = (self.txid + 1) & TXID_MASK
+        return self.txid
+
+
+def state_file(man):
+    return os.path.join(SPOOL, 'state', '%06X.json' % man)
+
+
+def load_state(man):
+    """A handheld's state file, empty when there is none or it cannot be read"""
+    try:
+        with open(state_file(man)) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
