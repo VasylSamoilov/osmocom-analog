@@ -265,11 +265,24 @@ def handle(data, keys, spool):
           ', user %s' % a['user'] if a else ''), flush=True)
     rsp = build_reply(req, status, man)
     if status == NEW_KEY:
-        # a new server key would follow here, signed with a key we do not have: send a dummy one,
-        # the Palm rejects it (we cannot push keys over the air; HotSync does it: palm-ident.py set-key)
-        rsp += b'Key2' + bytes(60)
-        print('  grant status 41 with a dummy key: the Palm cannot accept it (no signature of ours)', flush=True)
+        rsp += new_key_payload(keys)
     return bytes([0x40]) + sender.to_bytes(3, 'big') + ACT_MAN.to_bytes(3, 'big') + rsp
+
+
+def new_key_payload(keys):
+    """The grant-41 trailer: a pre-signed server-key payload (ELAINE_SIGNED_KEY), a 90-byte blob produced
+    offline by `palmsign.py presign` with our auth private key. A unit provisioned with our auth public
+    key accepts it over the air. Pre-signing it keeps the auth private key off the running proxy. Without the
+    blob, send the dummy the Palm rejects (over-the-air key change then needs HotSync)."""
+    path = os.environ.get('ELAINE_SIGNED_KEY')
+    if path and os.path.exists(path):
+        with open(path, 'rb') as f:
+            payload = f.read()
+        print('  grant status 41: pushing pre-signed server key (%d bytes from %s)' % (len(payload), path),
+              flush=True)
+        return payload
+    print('  grant status 41 with a dummy key: the Palm cannot accept it (no ELAINE_SIGNED_KEY)', flush=True)
+    return b'Key2' + bytes(60)
 
 
 def page(url, spool):
