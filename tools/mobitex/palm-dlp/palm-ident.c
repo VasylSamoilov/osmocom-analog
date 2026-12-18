@@ -143,14 +143,10 @@ static int do_set_man(int sd, unsigned long man, const char *user)
 	hexdump("writing 'rdio' #3", rec, 18);
 	if (nvpref_set(sd, FOURCC('r', 'd', 'i', 'o'), 3, rec, 18) < 0)
 		return -1;
-	if (user) {
-		unsigned char ip[4] = {0x0a, (man >> 16) & 0xff, (man >> 8) & 0xff, man & 0xff};
-		if (nvpref_set(sd, FOURCC('i', 'n', 'e', 't'), 0x4950, ip, 4) < 0)
-			return -1;
-		if (nvpref_set(sd, FOURCC('i', 'n', 'e', 't'), 0x554E, (unsigned char *)user,
+	/* 'inet' 'IP' is the proxy address, not the unit's: left alone */
+	if (user && nvpref_set(sd, FOURCC('i', 'n', 'e', 't'), 0x554E, (unsigned char *)user,
 			       (int)strlen(user) + 1) < 0)
-			return -1;
-	}
+		return -1;
 	printf("done: soft-reset the Palm, run Activate once, then Diagnostics -> Details\n");
 	return 0;
 }
