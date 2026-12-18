@@ -242,12 +242,15 @@ void mobitex_destroy(sender_t *sender)
 
 /* ---- Received MPAKs: names and payload ---- */
 
-/* The type-dependent data of a received MPAK: from the byte after the MPAK header to the end of the
- * frame. The decoders read the fixed fields of a type at their positions whether the MPAK is that
- * long or not; data points into rx_stream, so every such position lies inside it. */
+/* The type-dependent data of a received MPAK: from the byte after the MPAK header, or after its
+ * address list, to the end of the frame. The decoders read the fixed fields of a type at their
+ * positions whether the MPAK is that long or not; data points into rx_stream, so every such
+ * position lies inside it. sendlist points to the address list of a PSUBCOM MPAK with SENDLIST_F,
+ * or else is NULL. */
 struct mobitex_rx_payload {
 	const uint8_t *data;
 	int len;
+	const uint8_t *sendlist;
 };
 
 /* Traffic states (MPAK flags byte, bits 7-5) */
@@ -365,6 +368,7 @@ static struct mobitex_rx_payload mobitex_rx_payload(const mobitex_t *mobitex)
 
 	payload.data = mobitex->rx_stream + header;
 	payload.len = mobitex->rx_stream_len > header ? mobitex->rx_stream_len - header : 0;
+	payload.sendlist = NULL;
 	return payload;
 }
 
@@ -590,7 +594,7 @@ void mobitex_info_text(const uint8_t *data, int len, char *buf, int bufsize)
 		{ MPAK_DTE_AT_INFO_RECEIVE, "ReceiveConn" },
 		{ MPAK_DTE_AT_INFO_TEXT, "PresentText" },
 	};
-	struct mobitex_rx_payload payload = { data, len };
+	struct mobitex_rx_payload payload = { data, len, NULL };
 	int count, extra_from = MPAK_DTE_INFO_BYTES, pos, i;
 	uint8_t channel_class, method;
 
@@ -698,6 +702,27 @@ static void mobitex_decode_dteserv_none(const struct mobitex_rx_payload *payload
 
 /* ---- Received PSUBCOM MPAKs (class 0) ---- */
 
+/* The address list of a PSUBCOM MPAK with SENDLIST_F as shown, followed by a space: the number of
+ * addressees, then the MANs of the valid ones. A number above 7 is shown with the 7 MANs the list
+ * holds. Returns the length written. */
+static int mobitex_fmt_sendlist(const uint8_t *list, char *buf, int bufsize)
+{
+	int count = list[MPAK_SENDLIST_COUNT], valid = count, i, pos;
+
+	pos = snprintf(buf, bufsize, "Addressees=%d", count);
+	if (valid > MPAK_SENDLIST_MAX_ADDRESSEES) {
+		valid = MPAK_SENDLIST_MAX_ADDRESSEES;
+		pos += snprintf(buf + pos, bufsize - pos, " (%d listed)", valid);
+	}
+	for (i = 0; i < valid && pos + MOBITEX_LIST_MAN_ROOM < bufsize; i++) {
+		const uint8_t *man = list + MPAK_SENDLIST_MANS + MOBITEX_MAN_BYTES * i;
+
+		pos += snprintf(buf + pos, bufsize - pos, " MAN=%06X", osmo_load32be_ext_2(man, MOBITEX_MAN_BYTES));
+	}
+	pos += snprintf(buf + pos, bufsize - pos, " ");
+	return pos;
+}
+
 /* TEXT: the text after the time stamp; a character that is not printable is shown as a dot. */
 static void mobitex_fmt_text(const struct mobitex_rx_payload *payload, char *text, int size)
 {
@@ -712,17 +737,20 @@ static void mobitex_fmt_text(const struct mobitex_rx_payload *payload, char *tex
 	text[len] = '\0';
 }
 
-/* The payload of a PSUBCOM MPAK as shown: the time stamp, then by type the status code, the
- * higher protocol ID and the data as hex, the text, or else the data as hex. */
+/* The payload of a PSUBCOM MPAK as shown: the address list if it has one, the time stamp, then by
+ * type the status code, the higher protocol ID and the data as hex, the text, or else the data as
+ * hex. */
 static void mobitex_decode_psubcom(const struct mobitex_rx_payload *payload, uint8_t mpak_type, uint8_t extern_f,
 				   char *buf, int bufsize)
 {
 	char data[MOBITEX_RX_PAYLOAD_TEXT_BYTES], date[MOBITEX_TIME_TEXT_BYTES];
-	int pos, hp_len;
+	int pos = 0, hp_len;
 
+	if (payload->sendlist)
+		pos = mobitex_fmt_sendlist(payload->sendlist, buf, bufsize);
 	mobitex_time_text(payload->data, date, sizeof(date));
-	pos = snprintf(buf, bufsize, "Time=%02X%02X%02X (%s) ", payload->data[0], payload->data[1], payload->data[2],
-		       date);
+	pos += snprintf(buf + pos, bufsize - pos, "Time=%02X%02X%02X (%s) ", payload->data[0], payload->data[1],
+			payload->data[2], date);
 	if (extern_f)
 		mpak_type = MPAK_PSUB_DATA;
 	switch (mpak_type) {
@@ -887,7 +915,7 @@ int mobitex_dteserv_text(uint8_t mpak_type, const uint8_t *data, int len, char *
 {
 	uint8_t type = mpak_type & MPAK_TYPE_MASK;
 	const struct mobitex_dteserv_info *dteserv = &mobitex_dteserv_types[type];
-	struct mobitex_rx_payload payload = { data, len };
+	struct mobitex_rx_payload payload = { data, len, NULL };
 
 	if (len < dteserv->min_len) {
 		snprintf(buf, bufsize, "(%d payload bytes, %d needed)", len, dteserv->min_len);
@@ -983,6 +1011,9 @@ static void mobitex_rx_mpak_header(mobitex_t *mobitex)
 	mobitex_parse_mpak_header(mobitex->rx_stream, header);
 	if (header->mpak_class == MPAK_CLASS_DTESERV && header->mpak_type == MPAK_DTE_LOWPOWER)
 		mobitex_rx_lowpower(mobitex, header);
+	/* The higher protocol ID of an HPDATA with an address list follows the list. */
+	if (header->mpak_class == MPAK_CLASS_PSUBCOM && !header->extern_f && header->sendlist_f)
+		header->hpid = mobitex->rx_stream[MOBITEX_MPAK_HPID + MPAK_SENDLIST_BYTES];
 	mobitex_fmt_mpak_log_flags(header, flags, sizeof(flags));
 	if (header->mpak_class == MPAK_CLASS_PSUBCOM && header->mpak_type == MPAK_PSUB_HPDATA && !header->extern_f)
 		snprintf(hpid, sizeof(hpid), " (%s)", mobitex_hpid_name(header->hpid));
@@ -1035,15 +1066,28 @@ static void mobitex_rx_psubcom_route(mobitex_t *mobitex, const struct mobitex_rx
 	}
 }
 
-/* A received PSUBCOM MPAK: its payload as shown into decoded, and passed on. */
+/* A received PSUBCOM MPAK: its payload as shown into decoded, and passed on as received. The address
+ * list of an MPAK with SENDLIST_F and EXTERN_F 0 is shown apart from the type-dependent part that
+ * follows it. */
 static void mobitex_rx_psubcom(mobitex_t *mobitex, const struct mobitex_rx_payload *payload, char *decoded,
 			       int size)
 {
 	const mobitex_mpak_header_t *header = &mobitex->mpak_header;
+	struct mobitex_rx_payload typed = *payload;
+	int sendlist = header->sendlist_f && !header->extern_f;
 
 	LOGP_CHAN(DDSP, LOGL_INFO, "PSUBCOM: %s (type %d)\n", mobitex_psubcom_name(header->mpak_type, header->extern_f),
 		  header->mpak_type);
-	mobitex_decode_psubcom(payload, header->mpak_type, header->extern_f, decoded, size);
+	if (sendlist && payload->len < MPAK_SENDLIST_BYTES) {
+		snprintf(decoded, size, "(address list cut short: %d of %d bytes)", payload->len, MPAK_SENDLIST_BYTES);
+	} else {
+		if (sendlist) {
+			typed.sendlist = payload->data;
+			typed.data += MPAK_SENDLIST_BYTES;
+			typed.len -= MPAK_SENDLIST_BYTES;
+		}
+		mobitex_decode_psubcom(&typed, header->mpak_type, header->extern_f, decoded, size);
+	}
 	mobitex_rx_psubcom_route(mobitex, payload);
 }
 

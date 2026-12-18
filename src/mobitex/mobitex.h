@@ -403,6 +403,16 @@ enum mobitex_dteserv_offset {
 #define MPAK_PSUB_HPID			MPAK_TIME_BYTES
 #define MPAK_PSUB_HPDATA		(MPAK_TIME_BYTES + 1)
 
+/* The address list of a PSUBCOM MPAK with SENDLIST_F set (MIS 7:15 and 7:24, text lines 12880-12913
+ * and 13251-13279; MASC Guide p.127, lines 6217-6235): octets 9 to 30, between the MPAK header and
+ * the type-dependent part, which then starts at octet 31. It holds the number of valid addressees,
+ * then 7 fields of 3 bytes, each the MAN of an addressee; unused fields are zero. The list is 22
+ * bytes long whatever the number of addressees. */
+#define MPAK_SENDLIST_BYTES		22
+#define MPAK_SENDLIST_MAX_ADDRESSEES	7
+#define MPAK_SENDLIST_COUNT		0
+#define MPAK_SENDLIST_MANS		1
+
 /* The ESN (electronic serial number) as a terminal sends it: the top 14 bits plain, the low 18
  * bits as two 9-bit halves, each rotated left and then XORed with 0x2AAAA. The upper half is
  * rotated by 3 plus bits 25-24 of the ESN, the lower half by 4 plus bits 19-18. A terminal shows
