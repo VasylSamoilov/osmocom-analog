@@ -471,10 +471,10 @@ void sdr_file_rx_start(void)
 	rx.started = 1;
 }
 
-/* the end of the file: again (loop of a list), or the drain */
+/* the end of the file: again (loop of a list), or the drain; a failed stream is not looped */
 static void at_end(void)
 {
-	if (sdr_config->file_loop && is_list(sdr_config->rx_file) && !rx.limit) {
+	if (sdr_config->file_loop && is_list(sdr_config->rx_file) && !rx.limit && !rx.failed) {
 		int rate = rx.rate;
 
 		wave_destroy_playback(&rx.play);
