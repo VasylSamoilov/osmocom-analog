@@ -1,0 +1,13 @@
+Access request ABD
+acknowledged
+Gateway: MAN
+RX Frame: ABD
+RX Frame: MRM
+short ACK
+TX ACK
+TX ATD
+TX GROUPLIST
+TX LIVE
+TX MRM
+mail from the Palm stored: H-T-01B001-0.txt  [('t', 'bob@example.org'), ('s', 'Test subject'), ('b', 'Short body from the Palm')]
+mail to the Palm: spool1.txt id N  [('f', 'alice@example.org'), ('s', 'Hello from the spool'), ('b', 'This mail waited in the Elaine spool.')]

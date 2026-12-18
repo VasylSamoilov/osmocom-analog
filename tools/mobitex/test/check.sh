@@ -36,8 +36,8 @@ TAP_SHOT_WAIT_S=2
 FIELD_FOCUS_S=1
 TYPE_DELAY_MS=200
 
-BASE_PATTERN='RX Frame: [A-Z]+|TX (MRM|ACK|NACK|REB|ATD|ATL|LIVE|GROUPLIST|BORN|AKT|BKD)\b|Access request [A-Z]+|acknowledged|no ACK|bad blocks|CRC (error|fail)|Gateway: [A-Za-z]+'
-SETS_PATTERN='RX Frame: [A-Z]+|TX (MRM|ACK|NACK|REB|RES|ATD|ATL|LIVE|GROUPLIST|BORN|AKT|BKD)\b|Access request [A-Z]+|acknowledged|Gateway: [A-Za-z]+'
+BASE_PATTERN='RX Frame: [A-Z]+|TX (MRM|ACK|NACK|REB|ATD|ATL|LIVE|GROUPLIST|BORN|AKT|BKD)\b|Access request [A-Z]+|acknowledged|no ACK|short ACK|bad blocks|CRC (error|fail)|Gateway: [A-Za-z]+'
+SETS_PATTERN='RX Frame: [A-Z]+|TX (MRM|ACK|NACK|REB|RES|ATD|ATL|LIVE|GROUPLIST|BORN|AKT|BKD)\b|Access request [A-Z]+|acknowledged|short ACK|Gateway: [A-Za-z]+'
 ELAINE_PATTERN='mail (to|from)|GET |url='
 
 slot_setup "$SLOT"
@@ -71,6 +71,11 @@ PalmVIIx)
 esac
 export EMU_DEVICE=$DEVICE EMU_CMDS=${CMDS:-$DEFAULT_CMDS}
 EXPECT_TAG=${EXPECT_TAG:-$DEVICE}
+# With --revision-info 1 in BASE_ARGS the Palm answers an MRM with short ACKs instead of an ACK
+# frame: its runs have their own baselines, <tag>-rev1.
+case " $BASE_ARGS " in
+*" --revision-info 1 "*) EXPECT_TAG=$EXPECT_TAG-rev1 ;;
+esac
 
 read -ra mail_files <<< "$MAILS"
 for mail in "${mail_files[@]}"; do

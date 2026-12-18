@@ -1,0 +1,8 @@
+2 acknowledged
+1 Gateway: MAN
+3 RX Frame: MRM
+2 short ACK
+3 TX ACK
+1 TX GROUPLIST
+1 TX LIVE
+2 TX MRM
