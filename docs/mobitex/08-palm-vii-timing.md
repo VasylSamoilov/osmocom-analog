@@ -346,7 +346,7 @@ The timer is SVP6 byte 9 × 250 ms. The default byte 9 is 0x28 (10 s). A timer o
   - or at the end of an other-channel scan that itself followed an SVP6.
   - In normal mode there is no stand-by.
   - Stand-by then also needs: no transaction timer, no sync timer, **no pending uplink**, not listed, not scanning, the handset-side precondition, MAN > 0x2F and a stand-by timer (11.2 step 5).
-- **The assumptions in link.c `link_awake()`, checked:**
+- **The assumptions in link.c `link_awake_heard()` and `link_awake_timer()`, checked:**
   - "listens TT after an SVP6 lists it": **right** (#3), from when the SVP6 is processed; the base's send time is earlier, so it is safe.
   - "after it receives an ACK": **wrong.** No start. It listens after our ACK only because stand-by waits for the next SVP6.
   - "after it sends any frame": **wrong as stated.**
