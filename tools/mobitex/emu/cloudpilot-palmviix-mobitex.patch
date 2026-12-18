@@ -345,10 +345,10 @@ index 00000000..557ea2e8
 +    return d < n ? (uint32)d : n;
 +}
 diff --git a/src/cloudpilot/emulator/hardware/EmRegs328PalmVII.h b/src/cloudpilot/emulator/hardware/EmRegs328PalmVII.h
-index 4763967e..4aef9974 100644
+index 4763967e..62d8a322 100644
 --- a/src/cloudpilot/emulator/hardware/EmRegs328PalmVII.h
 +++ b/src/cloudpilot/emulator/hardware/EmRegs328PalmVII.h
-@@ -16,6 +16,45 @@
+@@ -16,6 +16,47 @@
  
  #include "EmRegs328PalmPilot.h"			// EmRegs328PalmPilot
  
@@ -367,6 +367,8 @@ index 4763967e..4aef9974 100644
 +   public:
 +    EmRegs328PalmVII(void);
 +    virtual ~EmRegs328PalmVII(void);
++    EmRegs328PalmVII(const EmRegs328PalmVII&) = delete;  // owns its DSP
++    EmRegs328PalmVII& operator=(const EmRegs328PalmVII&) = delete;
 +
 +    virtual void Initialize(void);
 +    virtual void Dispose(void);
@@ -666,10 +668,10 @@ index ca3c2511..8ff3e7ae 100644
 +    return result;
 +}
 diff --git a/src/cloudpilot/emulator/hardware/EmRegsPLDPalmVIIEZ.h b/src/cloudpilot/emulator/hardware/EmRegsPLDPalmVIIEZ.h
-index e526595a..04693341 100644
+index e526595a..3f0c5b9b 100644
 --- a/src/cloudpilot/emulator/hardware/EmRegsPLDPalmVIIEZ.h
 +++ b/src/cloudpilot/emulator/hardware/EmRegsPLDPalmVIIEZ.h
-@@ -18,6 +18,7 @@
+@@ -18,12 +18,15 @@
  #include "EmPalmStructs.h"  // EmProxyHwrJerryPLDType
  #include "EmRegs.h"         // EmRegs
  
@@ -677,7 +679,15 @@ index e526595a..04693341 100644
  class SessionFile;
  
  class EmRegsPLDPalmVIIEZ : public EmRegs, public EmHALHandler {
-@@ -36,12 +37,20 @@ class EmRegsPLDPalmVIIEZ : public EmRegs, public EmHALHandler {
+    public:
+     EmRegsPLDPalmVIIEZ(void);
+     virtual ~EmRegsPLDPalmVIIEZ(void);
++    EmRegsPLDPalmVIIEZ(const EmRegsPLDPalmVIIEZ&) = delete;  // owns its DSP
++    EmRegsPLDPalmVIIEZ& operator=(const EmRegsPLDPalmVIIEZ&) = delete;
+ 
+     virtual void Initialize(void);
+     virtual void Reset(Bool hardwareReset);
+@@ -36,12 +39,20 @@ class EmRegsPLDPalmVIIEZ : public EmRegs, public EmHALHandler {
      virtual emuptr GetAddressStart(void);
      virtual uint32 GetAddressRange(void);
  
@@ -700,10 +710,10 @@ index e526595a..04693341 100644
  #endif /* EmRegsPLDPalmVIIEZ_h */
 diff --git a/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.cpp b/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.cpp
 new file mode 100644
-index 00000000..a814fd7b
+index 00000000..74d65cf4
 --- /dev/null
 +++ b/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.cpp
-@@ -0,0 +1,631 @@
+@@ -0,0 +1,634 @@
 +#include "EmSPISlaveMobitex.h"
 +
 +#include <iomanip>
@@ -863,6 +873,9 @@ index 00000000..a814fd7b
 +    for (size_t i = 0; i < blocks.size(); i++) {
 +        std::vector<uint8> b(blocks[i]);
 +        const uint8 q = (i < bad.size() && bad[i]) ? kQualityBad : kQualityGood;
++        if (b.size() != kBlockBytes)
++            cerr << "DSP INJECT: block " << i << " has " << b.size() << " bytes, "
++                 << (b.size() < kBlockBytes ? "padded with zeros" : "cut") << " to " << kBlockBytes << endl;
 +        b.resize(kBlockBytes, 0);
 +        if (i + 1 < blocks.size()) {
 +            b.push_back(q);
@@ -1457,7 +1470,7 @@ index 00000000..c6af0b14
 +
 +#endif
 diff --git a/src/cloudpilot/emulator/patch/EmPatchModuleSys.cpp b/src/cloudpilot/emulator/patch/EmPatchModuleSys.cpp
-index 3d99896b..4fa187b5 100644
+index 3d99896b..7f275bb8 100644
 --- a/src/cloudpilot/emulator/patch/EmPatchModuleSys.cpp
 +++ b/src/cloudpilot/emulator/patch/EmPatchModuleSys.cpp
 @@ -1,6 +1,13 @@
@@ -1504,7 +1517,7 @@ index 3d99896b..4fa187b5 100644
      CallROMType HeadpatchDmInit(void) {
          gSession->ReleaseBootKeys();
  
-@@ -215,6 +245,35 @@ namespace {
+@@ -215,6 +245,37 @@ namespace {
              return kSkipROM;
          }
  
@@ -1515,6 +1528,7 @@ index 3d99896b..4fa187b5 100644
 +            cerr << "BATTERY: cmd=6 chargeState check, hwId=0x" << hex << hwId << dec << endl;
 +            if (IsPalmVII(hwId)) {
 +                CALLED_GET_PARAM_VAL(emuptr, cmdP);
++                if (cmdP == EmMemNULL) return kExecuteROM;
 +                cerr << "BATTERY: zeroing charge struct at 0x" << hex << (uint32)cmdP << dec << endl;
 +                EmMem_memset(cmdP, 0, kChargeStateSize);
 +                EmMemPut16(cmdP, kChargeStateSize);
@@ -1528,6 +1542,7 @@ index 3d99896b..4fa187b5 100644
 +        if (cmd == kBatteryCmdNiCdRead) {
 +            if (IsPalmVII(gSession->GetDevice().HardwareID())) {
 +                CALLED_GET_PARAM_VAL(emuptr, cmdP);
++                if (cmdP == EmMemNULL) return kExecuteROM;
 +                cerr << "BATTERY: cmd=3 NiCd read, returning 5500mV at 0x" << hex << (uint32)cmdP << dec << endl;
 +                EmMemPut16(cmdP, kTransmitterMilliVolts);
 +                EmMemPut16(cmdP + 2, 255);  // abs: full
@@ -1540,7 +1555,7 @@ index 3d99896b..4fa187b5 100644
          return kExecuteROM;
      }
  
-@@ -261,6 +320,190 @@ namespace {
+@@ -261,6 +322,191 @@ namespace {
          }
      }
  
@@ -1630,7 +1645,8 @@ index 3d99896b..4fa187b5 100644
 +        while (std::getline(in, line)) {
 +            char hx[2 * 65536 + 2];
 +            unsigned long creator, id;
-+            if (line.size() >= sizeof(hx) || sscanf(line.c_str(), "%lx %lu %s", &creator, &id, hx) != 3) continue;
++            if (line.size() >= sizeof(hx) || sscanf(line.c_str(), "%lx %lu %131073s", &creator, &id, hx) != 3)
++                continue;
 +            if (hx[0] == '-')
 +                nvPrefs[{(uint32)creator, (uint16)id}] = {false, {}};
 +            else
@@ -1731,7 +1747,7 @@ index 3d99896b..4fa187b5 100644
      void TailpatchHwrMemReadable(void) {
          CALLED_SETUP("UInt32", "MemPtr address");
  
-@@ -427,6 +670,8 @@ namespace {
+@@ -427,6 +673,8 @@ namespace {
          {sysTrapUIInitialize, NULL, TailpatchUIInitialize},
          {sysTrapEvtSysEventAvail, NULL, TailpatchEvtSysEventAvail},
          {sysTrapHwrDockStatus, HeadpatchHwrDockStatus, NULL},
