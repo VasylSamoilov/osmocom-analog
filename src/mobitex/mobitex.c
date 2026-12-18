@@ -1736,7 +1736,7 @@ static void mobitex_tx_fri_due(mobitex_t *mobitex)
 	mobitex->tx_silence_timer = (double)mobitex_free_cycle_slots(mobitex) * slot_s + MOBITEX_FREE_CYCLE_LEAD_S;
 	mobitex->tx_silence_pending = 1;
 	LOGP_CHAN(DDSP, LOGL_DEBUG, "Free-cycle window open: %.0fms (%d slots × %dms)\n",
-		  mobitex->tx_silence_timer * MOBITEX_MS_PER_S, mobitex->tx_rand_slots, (int)(slot_s * MOBITEX_MS_PER_S));
+		  mobitex->tx_silence_timer * MOBITEX_MS_PER_S, mobitex_free_cycle_slots(mobitex), (int)(slot_s * MOBITEX_MS_PER_S));
 }
 
 /* In the free-cycle window: a filler while it lasts. Returns 1 if it sent one. */
