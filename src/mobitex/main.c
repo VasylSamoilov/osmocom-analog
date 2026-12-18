@@ -726,6 +726,19 @@ static void battery_saving_apply(void)
 		transaction_time = preset->transaction_time;
 }
 
+/* A network's index in the frame sync table, or -1 for any network's word */
+static int option_frsync(const char *text)
+{
+	int index = option_int(text);
+
+	if (index < -1 || index >= MOBITEX_FRSYNC_COUNT) {
+		fprintf(stderr, "Option '--frsync': %d is outside -1..%d.\n", index, MOBITEX_FRSYNC_COUNT - 1);
+		return -EINVAL;
+	}
+	frsync_index = index;
+	return 1;
+}
+
 static int option_revision_info(const char *text)
 {
 	if (!option_in_range("revision-info", option_int(text), UINT8_MAX))
@@ -833,7 +846,7 @@ static const struct mobitex_option mobitex_options[] = {
 	{ OPT_SCRAMBLING, "scrambling", OPTION_INT, .int_value = &scrambling },
 	{ OPT_RAMNET, "ramnet", OPTION_INT, .int_value = &ramnet },
 	{ OPT_DIRECTION, "direction", OPTION_TEXT, .text_value = &direction },
-	{ OPT_FRSYNC, "frsync", OPTION_INT, .int_value = &frsync_index },
+	{ OPT_FRSYNC, "frsync", OPTION_SPECIAL, .handle = option_frsync },
 	{ OPT_EXPLAIN, "explain", OPTION_FLAG, .int_value = &mobitex_explain },
 	{ OPT_BASE_ID, "base-id", OPTION_INT, .int_value = &base_id, .max = U6_MAX },
 	{ OPT_AREA_ID, "area-id", OPTION_INT, .int_value = &area_id, .max = U6_MAX },
