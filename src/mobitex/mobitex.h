@@ -235,7 +235,7 @@ enum mobitex_mpak_offset {
 #define MPAK_TRAFFIC_STATE_SHIFT	5
 #define MPAK_TRAFFIC_STATE_MASK		0x07
 /* Flag meanings as the MASC Guide (p.123) gives them: */
-#define MPAK_FLAG_RESERVE		0x10	/* reserved */
+#define MPAK_FLAG_RESERVE		0x10	/* RESERV_F: reserved, always 0 */
 #define MPAK_FLAG_UNKNOWN		0x08	/* UNKNOWN_F: the subscriber is not here */
 #define MPAK_FLAG_SENDLIST		0x04	/* SENDLIST_F: an address list is included */
 #define MPAK_FLAG_POSACK		0x02	/* POSACK_F: a positive acknowledgement is requested */
