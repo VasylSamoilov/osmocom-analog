@@ -337,6 +337,21 @@ enum mobitex_dteserv_type {
 /* The MODE MPAK's byte (MIS 8:75); 2 to 255 are reserved */
 #define MPAK_MODE_NORMAL	0
 #define MPAK_MODE_BATTERY	1
+/* INFO (MIS 8:63-8:66, L16752-16920), the terminal's answer to INFOREQ, 36 to 38 payload bytes:
+ * the number of personal subscription MANs, room for 7 MANs of which that many are used
+ * (L16809-16831), then 14 bytes of technical information (L16852-16872): whether the terminal can
+ * generate connections, receive connections and present text (0 no, 1 yes), whether it is partially
+ * active in the network and has a supervision signal loop (0 no), the terminal type (TTI), the
+ * working method, the output power in watts, the receive to transmit switch time in milliseconds,
+ * the frequency band information (FBI), the priority (1 to 4), 2 spare bytes of 0 and the channel
+ * class. Channel class 5 adds the duplex spacing as a channel difference in 2 bytes; class 4 adds
+ * nothing (L16891-16915). */
+#define MPAK_INFO_MAN_SLOTS		7
+#define MPAK_INFO_DUPLEX_SPACING_BYTES	2
+#define MPAK_INFO_WORKING_DUPLEX	1	/* one duplex frequency pair */
+#define MPAK_INFO_WORKING_SIMPLEX	2	/* two-frequency simplex */
+#define MPAK_INFO_CLASS_INDEPENDENT	4	/* independent receive and transmit channels */
+#define MPAK_INFO_CLASS_DUPLEX		5	/* fixed duplex spacing */
 
 enum mobitex_dteserv_offset {
 	MPAK_DTE_AT_SUB_MAN		= 0,
@@ -348,8 +363,26 @@ enum mobitex_dteserv_offset {
 	MPAK_DTE_AT_AREA_BITMAP		= 0,
 	MPAK_DTE_AT_AREA_COMMAND	= 8,
 	MPAK_DTE_AT_ESN			= 0,
+	MPAK_DTE_AT_INFO_MAN_COUNT	= 0,	/* MPAK octet 9 */
+	MPAK_DTE_AT_INFO_MANS		= 1,
+	MPAK_DTE_AT_INFO_GENERATE	= 22,	/* MPAK octet 31 */
+	MPAK_DTE_AT_INFO_RECEIVE	= 23,
+	MPAK_DTE_AT_INFO_TEXT		= 24,
+	MPAK_DTE_AT_INFO_PARTIAL	= 25,
+	MPAK_DTE_AT_INFO_SUPERVISION	= 26,
+	MPAK_DTE_AT_INFO_TTI		= 27,
+	MPAK_DTE_AT_INFO_WORKING	= 28,
+	MPAK_DTE_AT_INFO_POWER		= 29,
+	MPAK_DTE_AT_INFO_SWITCH_TIME	= 30,
+	MPAK_DTE_AT_INFO_FBI		= 31,
+	MPAK_DTE_AT_INFO_PRIORITY	= 32,
+	MPAK_DTE_AT_INFO_SPARE		= 33,
+	MPAK_DTE_AT_INFO_CHANNEL_CLASS	= 35,	/* MPAK octet 44 */
+	MPAK_DTE_AT_INFO_DUPLEX_SPACING	= 36,	/* MPAK octets 45 and 46, channel class 5 only */
 };
 #define MPAK_DTE_PASSWORD_BYTES		8
+/* The fixed part of INFO, up to and with the channel class */
+#define MPAK_DTE_INFO_BYTES		(MPAK_DTE_AT_INFO_CHANNEL_CLASS + 1)
 
 /* The payload of a PSUBCOM MPAK starts with the 3-byte time stamp. A STATUS MPAK then has its
  * status code, an HPDATA MPAK its higher protocol ID and then the data. */
@@ -889,6 +922,7 @@ void mobitex_tx_mrm_frame(mobitex_t *mobitex, uint32_t lc_man, uint8_t seq, cons
 void mobitex_tx_response_now(mobitex_t *mobitex, uint8_t frame_type, uint32_t dest_man, uint8_t seq_num);
 double mobitex_frame_seconds(const mobitex_t *mobitex, int blocks);
 void mobitex_time_text(const uint8_t *stamp, char *buf, int bufsize);
+void mobitex_info_text(const uint8_t *data, int len, char *buf, int bufsize);
 /* link.c */
 extern mobitex_link_params_t mobitex_link_defaults;
 void link_mpak_queue(mobitex_t *mobitex, uint32_t dest_man, const uint8_t *mpak, int mpak_len);

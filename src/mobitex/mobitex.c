@@ -559,10 +559,94 @@ static void mobitex_decode_dteserv_mode(const struct mobitex_rx_payload *payload
 		 mode == MPAK_MODE_NORMAL ? "normal" : mode == MPAK_MODE_BATTERY ? "battery saving" : "reserved");
 }
 
-/* INFO: the terminal information, as hex */
+static const char *mobitex_info_working_name(uint8_t method)
+{
+	if (method == MPAK_INFO_WORKING_DUPLEX)
+		return "duplex";
+	if (method == MPAK_INFO_WORKING_SIMPLEX)
+		return "two-frequency simplex";
+	return "not defined";
+}
+
+static const char *mobitex_info_class_name(uint8_t channel_class)
+{
+	if (channel_class == MPAK_INFO_CLASS_INDEPENDENT)
+		return "independent receive and transmit channels";
+	if (channel_class == MPAK_INFO_CLASS_DUPLEX)
+		return "fixed duplex spacing";
+	return "not defined";
+}
+
+/* The INFO payload of this length as text: the personal subscription MANs the count says, the
+ * technical information by name, the duplex spacing for channel class 5, and any bytes after the
+ * known fields as hex. A payload shorter than the fixed part is shown by its length only. */
+void mobitex_info_text(const uint8_t *data, int len, char *buf, int bufsize)
+{
+	static const struct {
+		int offset;
+		const char *name;
+	} yes_no[] = {
+		{ MPAK_DTE_AT_INFO_GENERATE, "GenerateConn" },
+		{ MPAK_DTE_AT_INFO_RECEIVE, "ReceiveConn" },
+		{ MPAK_DTE_AT_INFO_TEXT, "PresentText" },
+	};
+	struct mobitex_rx_payload payload = { data, len };
+	int count, extra_from = MPAK_DTE_INFO_BYTES, pos, i;
+	uint8_t channel_class, method;
+
+	if (len < MPAK_DTE_INFO_BYTES) {
+		snprintf(buf, bufsize, "(%d payload bytes, %d needed)", len, MPAK_DTE_INFO_BYTES);
+		return;
+	}
+	count = data[MPAK_DTE_AT_INFO_MAN_COUNT];
+	pos = snprintf(buf, bufsize, "MANs=%d", count);
+	for (i = 0; i < count && i < MPAK_INFO_MAN_SLOTS && pos < bufsize; i++)
+		pos += snprintf(buf + pos, bufsize - pos, " MAN=%06X",
+				mobitex_payload_man(&payload, MPAK_DTE_AT_INFO_MANS + MOBITEX_MAN_BYTES * i));
+	for (i = 0; i < (int)ARRAY_SIZE(yes_no) && pos < bufsize; i++) {
+		uint8_t value = data[yes_no[i].offset];
+
+		if (value <= 1)
+			pos += snprintf(buf + pos, bufsize - pos, " %s=%s", yes_no[i].name, value ? "yes" : "no");
+		else
+			pos += snprintf(buf + pos, bufsize - pos, " %s=%d", yes_no[i].name, value);
+	}
+	/* The MIS gives only 0 = no for these two; the meaning of other values is in a note it leaves out */
+	if (pos < bufsize)
+		pos += snprintf(buf + pos, bufsize - pos, " PartlyActive=%d SupervLoop=%d",
+				data[MPAK_DTE_AT_INFO_PARTIAL], data[MPAK_DTE_AT_INFO_SUPERVISION]);
+	channel_class = data[MPAK_DTE_AT_INFO_CHANNEL_CLASS];
+	method = data[MPAK_DTE_AT_INFO_WORKING];
+	if (pos < bufsize)
+		pos += snprintf(buf + pos, bufsize - pos, " TTI=%d WorkingMethod=%d (%s) Power=%d W SwitchTime=%d ms "
+				"FBI=%d Priority=%d ChannelClass=%d (%s)", data[MPAK_DTE_AT_INFO_TTI],
+				method, mobitex_info_working_name(method),
+				data[MPAK_DTE_AT_INFO_POWER], data[MPAK_DTE_AT_INFO_SWITCH_TIME],
+				data[MPAK_DTE_AT_INFO_FBI], data[MPAK_DTE_AT_INFO_PRIORITY], channel_class,
+				mobitex_info_class_name(channel_class));
+	if ((data[MPAK_DTE_AT_INFO_SPARE] || data[MPAK_DTE_AT_INFO_SPARE + 1]) && pos < bufsize)
+		pos += snprintf(buf + pos, bufsize - pos, " Spare=%02X%02X", data[MPAK_DTE_AT_INFO_SPARE],
+				data[MPAK_DTE_AT_INFO_SPARE + 1]);
+	if (channel_class == MPAK_INFO_CLASS_DUPLEX && pos < bufsize) {
+		if (len < MPAK_DTE_AT_INFO_DUPLEX_SPACING + MPAK_INFO_DUPLEX_SPACING_BYTES) {
+			pos += snprintf(buf + pos, bufsize - pos, " DuplexSpacing=(missing)");
+		} else {
+			pos += snprintf(buf + pos, bufsize - pos, " DuplexSpacing=%d channels",
+					osmo_load16be(data + MPAK_DTE_AT_INFO_DUPLEX_SPACING));
+			extra_from = MPAK_DTE_AT_INFO_DUPLEX_SPACING + MPAK_INFO_DUPLEX_SPACING_BYTES;
+		}
+	}
+	if (extra_from < len && pos < bufsize) {
+		pos += snprintf(buf + pos, bufsize - pos, " Extra=");
+		if (pos < bufsize)
+			mobitex_fmt_hex(&payload, extra_from, buf + pos, bufsize - pos);
+	}
+}
+
+/* INFO: the terminal information by field */
 static void mobitex_decode_dteserv_info(const struct mobitex_rx_payload *payload, char *buf, int bufsize)
 {
-	mobitex_fmt_hex(payload, 0, buf, bufsize);
+	mobitex_info_text(payload->data, payload->len, buf, bufsize);
 }
 
 /* AREALIST: the bitmap of valid areas, bit n for area ID n, and the command for the areas not
@@ -754,7 +838,7 @@ static const struct mobitex_dteserv_info {
 	[MPAK_DTE_FLEXREQ] = { "FLEXREQ", mobitex_decode_dteserv_flexreq, NULL },
 	[MPAK_DTE_FLEXLIST] = { "FLEXLIST", mobitex_decode_dteserv_flexlist, NULL, MPAK_DTE_LIST_BYTES },
 	[MPAK_DTE_INFOREQ] = { "INFOREQ", mobitex_decode_dteserv_inforeq, NULL },
-	[MPAK_DTE_INFO] = { "INFO", mobitex_decode_dteserv_info, NULL },
+	[MPAK_DTE_INFO] = { "INFO", mobitex_decode_dteserv_info, NULL, MPAK_DTE_INFO_BYTES },
 	[MPAK_DTE_TIME] = { "TIME", mobitex_decode_dteserv_time, NULL, MPAK_DTE_TIME_BYTES },
 	[MPAK_DTE_AREALIST] = { "AREALIST", mobitex_decode_dteserv_arealist, NULL, MPAK_DTE_AREALIST_BYTES },
 	[MPAK_DTE_ESNREQ] = { "ESNREQ", mobitex_decode_dteserv_esnreq, NULL },
