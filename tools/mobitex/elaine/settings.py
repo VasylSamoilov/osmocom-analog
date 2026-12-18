@@ -1,5 +1,6 @@
 """Elaine's settings, from the environment"""
 import os
+import socket
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -12,6 +13,9 @@ def _address(text):
 LISTEN = _address(os.environ.get('ELAINE_LISTEN', '127.0.0.1:4061'))   # where the base's --gateway sends
 # the base's --gateway-bind; without it the base is known from its first datagram
 GATEWAY = _address(os.environ['ELAINE_GATEWAY']) if os.environ.get('ELAINE_GATEWAY') else None
+_base, _, _base_port = os.environ.get('ELAINE_BASE', '127.0.0.1').partition(':')
+BASE_HOST = socket.gethostbyname(_base)                 # only datagrams from here are the base's
+BASE_PORT = int(_base_port) if _base_port else None     # and from this port, if one is given
 SPOOL = os.environ.get('ELAINE_SPOOL', os.path.join(HERE, 'spool'))
 PAGES = os.environ.get('ELAINE_PAGES', os.path.join(HERE, 'pages'))
 # the domain of our users; the From of mail the Palms send is <MAN>@DOMAIN (a Palm sends no From)

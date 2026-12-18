@@ -38,6 +38,7 @@ TYPE_RETURNED = 0x80          # one of our datagrams the network returned
 RETURNED_POSACK = 0x08
 RETURNED_STATE = 0x07
 ACTIVATION_HEADER_BYTES = 7   # type, sender, addressee
+STRANGERS_LOGGED = 100        # addresses logged at most when datagrams come from others than the base
 MSGGEN_MAX = 8192
 EMPTY_URLS = ('http:///', 'http://')
 TRAFFIC_STATES = ('OK', 'FROM_MAIL', 'IN_MAIL', 'NO_TRANSFER', 'ILLEGAL', 'CONGEST', 'ERROR', '7')
@@ -188,6 +189,7 @@ class Server:
         self.gateway = settings.GATEWAY
         self.reassembly = rmp.Reassembly()
         self.waiting_told = False
+        self.strangers = set()      # addresses whose datagrams were dropped, for logging each once
         log.info('elaine: listening on %s:%d', *settings.LISTEN)
 
     def send_deactivations(self):
@@ -230,6 +232,12 @@ class Server:
             log.info('  response from port %d, %d bytes: %s', server_port, len(part), part.hex())
 
     def receive(self, data, peer):
+        """One datagram from the base; one from another address is dropped, logged once per address"""
+        if peer[0] != settings.BASE_HOST or settings.BASE_PORT is not None and peer[1] != settings.BASE_PORT:
+            if peer not in self.strangers and len(self.strangers) < STRANGERS_LOGGED:
+                self.strangers.add(peer)
+                log.info('datagram from %s:%d dropped: not the base (ELAINE_BASE)', *peer)
+            return
         self.gateway = peer
         if len(data) < HEADER_BYTES:
             return
