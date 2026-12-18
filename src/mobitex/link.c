@@ -302,6 +302,23 @@ static void link_posack_discard(mobitex_t *mobitex, mobitex_mrm_t *mrm, const ch
 	free(mrm);
 }
 
+/* An MPAK into the mobile's mailbox, its sender told with IN_MAIL; returns 0 (logged) when the
+ * mailbox is full. Takes the MPAK over when it returns 1. */
+static int link_mailbox_put(mobitex_t *mobitex, mobitex_mobile_t *mo, mobitex_mrm_t *mrm)
+{
+	if (mo->mailboxed >= mobitex->link.mailbox_size) {
+		LOGP_CHAN(DDSP, LOGL_NOTICE, "Mailbox of MAN=%06X full (%d MPAKs).\n", mo->man, mo->mailboxed);
+		return 0;
+	}
+	mrm->stored = mobitex->link_now;
+	mrm->seq = 0;
+	mrm->tries = 0;
+	link_fifo_put(&mo->mailbox, mrm);
+	mo->mailboxed++;
+	link_mpak_return(mobitex, mrm, MPAK_TS_IN_MAIL, 0);
+	return 1;
+}
+
 /* An MPAK that cannot go to the mobile now: into the mailbox (MAILBOX_F and the subscription) or
  * back to the sender. Takes the MPAK over. */
 static void link_mpak_undeliverable(mobitex_t *mobitex, mobitex_mobile_t *mo, mobitex_mrm_t *mrm,
@@ -312,19 +329,8 @@ static void link_mpak_undeliverable(mobitex_t *mobitex, mobitex_mobile_t *mo, mo
 		return;
 	}
 	if (traffic_state == MPAK_TS_NO_TRANSFER && (mrm->data[MPAK_FLAGS] & MPAK_FLAG_MAILBOX)
-	 && mobitex->link.mailbox) {
-		if (mo->mailboxed >= mobitex->link.mailbox_size) {
-			LOGP_CHAN(DDSP, LOGL_NOTICE, "Mailbox of MAN=%06X full (%d MPAKs).\n", mo->man, mo->mailboxed);
-		} else {
-			mrm->stored = mobitex->link_now;
-			mrm->seq = 0;
-			mrm->tries = 0;
-			link_fifo_put(&mo->mailbox, mrm);
-			mo->mailboxed++;
-			link_mpak_return(mobitex, mrm, MPAK_TS_IN_MAIL, 0);
-			return;
-		}
-	}
+	 && mobitex->link.mailbox && link_mailbox_put(mobitex, mo, mrm))
+		return;
 	link_mpak_return(mobitex, mrm, traffic_state, 0);
 	free(mrm);
 }
@@ -790,6 +796,50 @@ int link_psub_login(mobitex_t *mobitex, uint32_t man, uint32_t terminal)
 	return n;
 }
 
+/* A copy of a downlink MPAK to queue, stamped with the time, or NULL (logged) when it does not fit
+ * one MRM or there is no memory */
+static mobitex_mrm_t *link_mrm_new(const mobitex_t *mobitex, uint32_t dest_man, const uint8_t *mpak, int mpak_len,
+				   int posack_copy)
+{
+	mobitex_mrm_t *mrm;
+
+	if (mpak_len < MPAK_HEADER_BYTES || mpak_len > MOBITEX_MPAK_MAX_BYTES) {
+		LOGP_CHAN(DDSP, LOGL_ERROR, "MPAK of %d bytes to MAN=%06X does not fit one MRM, not queued.\n",
+			  mpak_len, dest_man);
+		return NULL;
+	}
+	mrm = calloc(1, sizeof(*mrm));
+	if (!mrm) {
+		LOGP_CHAN(DDSP, LOGL_ERROR, "No memory for an MPAK to MAN=%06X.\n", dest_man);
+		return NULL;
+	}
+	memcpy(mrm->data, mpak, mpak_len);
+	mrm->len = mpak_len;
+	mrm->posack_copy = posack_copy;
+	link_mpak_stamp_time(mobitex, mrm);
+	return mrm;
+}
+
+/* Is the mobile's queue or the base's queue full? */
+static int link_queue_full(const mobitex_t *mobitex, const mobitex_mobile_t *mo)
+{
+	return mo->queued >= mobitex->link.mobile_queue || mobitex->link_pending >= mobitex->link.pending_queue;
+}
+
+/* An MPAK that finds the queue full goes back to its sender with CONGEST; a positive acknowledgement
+ * is discarded. Takes the MPAK over. */
+static void link_mpak_congest(mobitex_t *mobitex, const mobitex_mobile_t *mo, uint32_t queue_man, mobitex_mrm_t *mrm)
+{
+	LOGP_CHAN(DDSP, LOGL_NOTICE, "Queue full (MAN=%06X: %d of %d, base: %d of %d).\n", queue_man,
+		  mo->queued, mobitex->link.mobile_queue, mobitex->link_pending, mobitex->link.pending_queue);
+	if (mrm->posack_copy) {
+		link_posack_discard(mobitex, mrm, "the queue is full");
+		return;
+	}
+	link_mpak_return(mobitex, mrm, MPAK_TS_CONGEST, 0);
+	free(mrm);
+}
+
 /* Queue a downlink MPAK (header and payload) to a mobile. The base holds BASE STATION PENDING
  * QUEUE MPAKs in all and BASE STATION INDIVIDUAL MOBILE QUEUE per mobile; beyond that an MPAK goes
  * back to its sender with CONGEST. Each mobile's MPAKs go out in queue order, the next one after
@@ -806,20 +856,9 @@ static void link_mpak_enqueue(mobitex_t *mobitex, uint32_t dest_man, const uint8
 
 	if (!at_rest && !mo)
 		return;
-	if (mpak_len < MPAK_HEADER_BYTES || mpak_len > MOBITEX_MPAK_MAX_BYTES) {
-		LOGP_CHAN(DDSP, LOGL_ERROR, "MPAK of %d bytes to MAN=%06X does not fit one MRM, not queued.\n",
-			  mpak_len, dest_man);
+	mrm = link_mrm_new(mobitex, dest_man, mpak, mpak_len, posack_copy);
+	if (!mrm)
 		return;
-	}
-	mrm = calloc(1, sizeof(*mrm));
-	if (!mrm) {
-		LOGP_CHAN(DDSP, LOGL_ERROR, "No memory for an MPAK to MAN=%06X.\n", dest_man);
-		return;
-	}
-	memcpy(mrm->data, mpak, mpak_len);
-	mrm->len = mpak_len;
-	mrm->posack_copy = posack_copy;
-	link_mpak_stamp_time(mobitex, mrm);
 	if (at_rest && posack_copy) {
 		link_posack_discard(mobitex, mrm, "the subscription is logged in nowhere");
 		return;
@@ -832,15 +871,8 @@ static void link_mpak_enqueue(mobitex_t *mobitex, uint32_t dest_man, const uint8
 		link_mpak_undeliverable(mobitex, mo, mrm, MPAK_TS_NO_TRANSFER);
 		return;
 	}
-	if (mo->queued >= mobitex->link.mobile_queue || mobitex->link_pending >= mobitex->link.pending_queue) {
-		LOGP_CHAN(DDSP, LOGL_NOTICE, "Queue full (MAN=%06X: %d of %d, base: %d of %d).\n", queue_man,
-			  mo->queued, mobitex->link.mobile_queue, mobitex->link_pending, mobitex->link.pending_queue);
-		if (posack_copy) {
-			link_posack_discard(mobitex, mrm, "the queue is full");
-			return;
-		}
-		link_mpak_return(mobitex, mrm, MPAK_TS_CONGEST, 0);
-		free(mrm);
+	if (link_queue_full(mobitex, mo)) {
+		link_mpak_congest(mobitex, mo, queue_man, mrm);
 		return;
 	}
 	link_queue_put(mobitex, mo, mrm);
@@ -849,6 +881,41 @@ static void link_mpak_enqueue(mobitex_t *mobitex, uint32_t dest_man, const uint8
 void link_mpak_queue(mobitex_t *mobitex, uint32_t dest_man, const uint8_t *mpak, int mpak_len)
 {
 	link_mpak_enqueue(mobitex, dest_man, mpak, mpak_len, 0);
+}
+
+/* The log line of an MPAK switched to its addressee, or to the terminal queue_man a personal
+ * subscription is logged in at */
+static void link_switch_log(const mobitex_t *mobitex, uint32_t sender, uint32_t dest, uint32_t queue_man,
+			    int mpak_len)
+{
+	if (queue_man != dest)
+		LOGP_CHAN(DDSP, LOGL_INFO, "MPAK from MAN=%06X to subscription MAN=%06X (%d bytes) switched to "
+			  "MAN=%06X, where it is logged in.\n", sender, dest, mpak_len, queue_man);
+	else
+		LOGP_CHAN(DDSP, LOGL_INFO, "MPAK from MAN=%06X to MAN=%06X (%d bytes) switched to it.\n",
+			  sender, dest, mpak_len);
+}
+
+/* An HPDATA MPAK to a subscriber not known here, taken by the gateway's tunnel when its datagram is
+ * for it. Returns 1 if taken. */
+static int link_switch_cudp(const uint8_t *mpak, int mpak_len, uint32_t sender, uint32_t dest)
+{
+	return mpak[MPAK_CLASS_TYPE] == ((MPAK_CLASS_PSUBCOM << MPAK_CLASS_SHIFT) | MPAK_PSUB_HPDATA)
+	    && mobitex_gw_tun_cudp(sender, dest, mpak + MPAK_HEADER_BYTES, mpak_len - MPAK_HEADER_BYTES);
+}
+
+/* An MPAK that cannot be switched goes back to its sender with traffic state NO_TRANSFER, for the
+ * reason why */
+static void link_switch_back(mobitex_t *mobitex, const uint8_t *mpak, int mpak_len, uint32_t sender, uint32_t dest,
+			     const char *why)
+{
+	uint8_t back[MOBITEX_FRAME_DATA_BYTES];
+
+	memcpy(back, mpak, mpak_len);
+	link_set_traffic_state(back, MPAK_TS_NO_TRANSFER);
+	LOGP_CHAN(DDSP, LOGL_NOTICE, "MPAK from MAN=%06X to MAN=%06X (%d bytes): %s, returned to its sender with "
+		  "traffic state NO_TRANSFER.\n", sender, dest, mpak_len, why);
+	link_mpak_queue(mobitex, sender, back, mpak_len);
 }
 
 /* Switching between subscribers (MASC/MPAK Traffic Handling Principles): an MPAK from a mobile to
@@ -862,7 +929,6 @@ static void link_switch_one(mobitex_t *mobitex, const uint8_t *mpak, int mpak_le
 {
 	uint32_t sender, dest, queue_man;
 	const mobitex_mobile_t *mo;
-	uint8_t back[MOBITEX_FRAME_DATA_BYTES];
 	int at_rest;
 	const char *why;
 
@@ -872,25 +938,27 @@ static void link_switch_one(mobitex_t *mobitex, const uint8_t *mpak, int mpak_le
 	at_rest = !link_queue_man(dest, &queue_man);
 	mo = at_rest ? NULL : link_mobile_get(mobitex, queue_man, link_group_find(queue_man) != NULL);
 	if (mo && !mo->inactive) {
-		if (queue_man != dest)
-			LOGP_CHAN(DDSP, LOGL_INFO, "MPAK from MAN=%06X to subscription MAN=%06X (%d bytes) switched to "
-				  "MAN=%06X, where it is logged in.\n", sender, dest, mpak_len, queue_man);
-		else
-			LOGP_CHAN(DDSP, LOGL_INFO, "MPAK from MAN=%06X to MAN=%06X (%d bytes) switched to it.\n",
-				  sender, dest, mpak_len);
+		link_switch_log(mobitex, sender, dest, queue_man, mpak_len);
 		link_mpak_queue(mobitex, dest, mpak, mpak_len);
 		return;
 	}
-	if (!mo && !at_rest && queue_man == dest
-	 && mpak[MPAK_CLASS_TYPE] == ((MPAK_CLASS_PSUBCOM << MPAK_CLASS_SHIFT) | MPAK_PSUB_HPDATA)
-	 && mobitex_gw_tun_cudp(sender, dest, mpak + MPAK_HEADER_BYTES, mpak_len - MPAK_HEADER_BYTES))
+	if (!mo && !at_rest && queue_man == dest && link_switch_cudp(mpak, mpak_len, sender, dest))
 		return;
 	why = at_rest ? "that subscription is logged in nowhere"
 	    : mo ? "that subscriber is inactive" : "no such subscriber here";
+	link_switch_back(mobitex, mpak, mpak_len, sender, dest, why);
+}
+
+/* An MPAK whose address list cannot be used goes back whole to its sender with traffic state
+ * NO_TRANSFER */
+static void link_sendlist_refuse(mobitex_t *mobitex, const uint8_t *mpak, int mpak_len, uint32_t sender)
+{
+	uint8_t back[MOBITEX_FRAME_DATA_BYTES];
+
 	memcpy(back, mpak, mpak_len);
 	link_set_traffic_state(back, MPAK_TS_NO_TRANSFER);
-	LOGP_CHAN(DDSP, LOGL_NOTICE, "MPAK from MAN=%06X to MAN=%06X (%d bytes): %s, returned to its sender with traffic state NO_TRANSFER.\n",
-		  sender, dest, mpak_len, why);
+	LOGP_CHAN(DDSP, LOGL_NOTICE, "MPAK from MAN=%06X (%d bytes): its address list cannot be used, returned "
+		  "to its sender with traffic state NO_TRANSFER.\n", sender, mpak_len);
 	link_mpak_queue(mobitex, sender, back, mpak_len);
 }
 
@@ -912,11 +980,7 @@ static void link_switch_sendlist(mobitex_t *mobitex, const uint8_t *mpak, int mp
 		count = list[MPAK_SENDLIST_COUNT];
 	if ((class_type & MPAK_FLAG_EXTERN) || type < MPAK_PSUB_TEXT || type > MPAK_PSUB_HPDATA
 	 || count < 1 || count > MPAK_SENDLIST_MAX_ADDRESSEES) {
-		memcpy(copy, mpak, mpak_len);
-		link_set_traffic_state(copy, MPAK_TS_NO_TRANSFER);
-		LOGP_CHAN(DDSP, LOGL_NOTICE, "MPAK from MAN=%06X (%d bytes): its address list cannot be used, returned "
-			  "to its sender with traffic state NO_TRANSFER.\n", sender, mpak_len);
-		link_mpak_queue(mobitex, sender, copy, mpak_len);
+		link_sendlist_refuse(mobitex, mpak, mpak_len, sender);
 		return;
 	}
 	LOGP_CHAN(DDSP, LOGL_INFO, "MPAK from MAN=%06X (%d bytes) with an address list: one copy to each of %d "
@@ -928,6 +992,38 @@ static void link_switch_sendlist(mobitex_t *mobitex, const uint8_t *mpak, int mp
 		memcpy(copy + MPAK_ADDRESSEE, list + MPAK_SENDLIST_MANS + MOBITEX_MAN_BYTES * i, MOBITEX_MAN_BYTES);
 		link_switch_one(mobitex, copy, copy_len);
 	}
+}
+
+/* An MPAK returned with UNKNOWN_F that goes back to no one: one in a traffic state other than OK
+ * or FROM_MAIL, or one from a group. Logs it and returns 1 for such an MPAK. */
+static int link_unknown_discarded(const mobitex_t *mobitex, uint32_t sender, uint32_t dest, uint8_t traffic_state,
+				  int mpak_len)
+{
+	if (traffic_state != MPAK_TS_OK && traffic_state != MPAK_TS_FROM_MAIL) {
+		LOGP_CHAN(DDSP, LOGL_NOTICE, "MPAK from MAN=%06X to MAN=%06X (%d bytes) with traffic state %s came "
+			  "back with UNKNOWN_F, discarded.\n", sender, dest, mpak_len,
+			  mobitex_traffic_state_name(traffic_state));
+		return 1;
+	}
+	if (link_is_group(sender)) {
+		LOGP_CHAN(DDSP, LOGL_NOTICE, "MPAK from group MAN=%06X to MAN=%06X (%d bytes) came back with "
+			  "UNKNOWN_F, discarded.\n", sender, dest, mpak_len);
+		return 1;
+	}
+	return 0;
+}
+
+/* The return of an MPAK that came back with UNKNOWN_F to its sender: the gateway, a personal
+ * subscription or a mobile this base knows; to any other sender it is only logged. */
+static void link_unknown_back(mobitex_t *mobitex, uint32_t sender, const uint8_t *back, int mpak_len)
+{
+	uint32_t terminal;
+
+	if (mobitex_gw_is_sender(sender))
+		mobitex_gw_returned(back, mpak_len, MPAK_TS_NO_TRANSFER, 0);
+	else if (sender != mobitex->tx_base_man
+	      && (psub_route(sender, &terminal) != PSUB_ROUTE_OTHER || link_mobile_get(mobitex, sender, 0)))
+		link_mpak_queue(mobitex, sender, back, mpak_len);
 }
 
 /* An MPAK a mobile returned with UNKNOWN_F (MASC Guide 4.4.4 and 4.4.7, MIS 7:20): the subscriber
@@ -942,31 +1038,16 @@ static void link_switch_unknown(mobitex_t *mobitex, const uint8_t *mpak, int mpa
 {
 	uint32_t sender = osmo_load32be_ext_2(mpak + MPAK_SENDER, MOBITEX_MAN_BYTES);
 	uint32_t dest = osmo_load32be_ext_2(mpak + MPAK_ADDRESSEE, MOBITEX_MAN_BYTES);
-	uint8_t traffic_state = link_traffic_state(mpak);
 	uint8_t back[MOBITEX_FRAME_DATA_BYTES];
-	uint32_t terminal;
 
-	if (traffic_state != MPAK_TS_OK && traffic_state != MPAK_TS_FROM_MAIL) {
-		LOGP_CHAN(DDSP, LOGL_NOTICE, "MPAK from MAN=%06X to MAN=%06X (%d bytes) with traffic state %s came "
-			  "back with UNKNOWN_F, discarded.\n", sender, dest, mpak_len,
-			  mobitex_traffic_state_name(traffic_state));
+	if (link_unknown_discarded(mobitex, sender, dest, link_traffic_state(mpak), mpak_len))
 		return;
-	}
-	if (link_is_group(sender)) {
-		LOGP_CHAN(DDSP, LOGL_NOTICE, "MPAK from group MAN=%06X to MAN=%06X (%d bytes) came back with "
-			  "UNKNOWN_F, discarded.\n", sender, dest, mpak_len);
-		return;
-	}
 	memcpy(back, mpak, mpak_len);
 	back[MPAK_FLAGS] &= (uint8_t)~MPAK_FLAG_UNKNOWN;
 	link_set_traffic_state(back, MPAK_TS_NO_TRANSFER);
 	LOGP_CHAN(DDSP, LOGL_NOTICE, "MPAK from MAN=%06X to MAN=%06X (%d bytes) came back with UNKNOWN_F, returned to "
 		  "its sender with traffic state NO_TRANSFER.\n", sender, dest, mpak_len);
-	if (mobitex_gw_is_sender(sender))
-		mobitex_gw_returned(back, mpak_len, MPAK_TS_NO_TRANSFER, 0);
-	else if (sender != mobitex->tx_base_man
-	      && (psub_route(sender, &terminal) != PSUB_ROUTE_OTHER || link_mobile_get(mobitex, sender, 0)))
-		link_mpak_queue(mobitex, sender, back, mpak_len);
+	link_unknown_back(mobitex, sender, back, mpak_len);
 }
 
 /* An MPAK from a mobile: one it returned with UNKNOWN_F back to its sender, any other switched to
@@ -983,6 +1064,16 @@ void link_switch_mpak(mobitex_t *mobitex, const uint8_t *mpak, int mpak_len)
 		link_switch_one(mobitex, mpak, mpak_len);
 }
 
+/* A mobile in normal mode that does not answer may have changed its mode with its MODE lost (it
+ * sends MODE again only at power-on): it is reached as a battery saving one from now on. */
+static void link_mode_forget(const mobitex_t *mobitex, mobitex_mobile_t *mo)
+{
+	if (mo->mode != MOBITEX_MODE_NORMAL)
+		return;
+	LOGP_CHAN(DDSP, LOGL_INFO, "MAN=%06X: mode unknown again.\n", mo->man);
+	mo->mode = MOBITEX_MODE_UNKNOWN;
+}
+
 /* The queue head of a mobile has failed, for the reason why. */
 static void link_mpak_failed(mobitex_t *mobitex, mobitex_mobile_t *mo, const char *why)
 {
@@ -991,13 +1082,7 @@ static void link_mpak_failed(mobitex_t *mobitex, mobitex_mobile_t *mo, const cha
 	mo->tx = LINK_IDLE;
 	if (mrm) {
 		LOGP_CHAN(DDSP, LOGL_NOTICE, "MPAK to MAN=%06X failed: %s.\n", mo->man, why);
-		/* a mobile in normal mode that does not answer may have changed its mode with its MODE
-		 * lost (it sends MODE again only at power-on): it is reached as a battery saving one from
-		 * now on */
-		if (mo->mode == MOBITEX_MODE_NORMAL) {
-			LOGP_CHAN(DDSP, LOGL_INFO, "MAN=%06X: mode unknown again.\n", mo->man);
-			mo->mode = MOBITEX_MODE_UNKNOWN;
-		}
+		link_mode_forget(mobitex, mo);
 		mrm->seq = 0;
 		mrm->tries = 0;
 		link_mpak_undeliverable(mobitex, mo, mrm, MPAK_TS_NO_TRANSFER);
@@ -1166,9 +1251,9 @@ static void link_measure(mobitex_t *mobitex, mobitex_mobile_t *mo)
 	}
 	link_estimate(&mo->shift, &mo->dev, &mo->est_n, delay);
 	LOGP_CHAN(DDSP, LOGL_INFO, "Uplink answer of MAN=%06X after %.0f ms: shift %.0f ms, slack %.0f ms "
-		  "(base: %.0f / %.0f ms).\n", mo->man, delay * MOBITEX_MS_PER_S, link_shift(mobitex, mo) * MOBITEX_MS_PER_S,
-		  link_slack(mobitex, mo) * MOBITEX_MS_PER_S, mobitex->link_shift * MOBITEX_MS_PER_S,
-		  link_slack(mobitex, NULL) * MOBITEX_MS_PER_S);
+		  "(base: %.0f / %.0f ms).\n", mo->man, delay * MOBITEX_MS_PER_S,
+		  link_shift(mobitex, mo) * MOBITEX_MS_PER_S, link_slack(mobitex, mo) * MOBITEX_MS_PER_S,
+		  mobitex->link_shift * MOBITEX_MS_PER_S, link_slack(mobitex, NULL) * MOBITEX_MS_PER_S);
 }
 
 /* ---- Uplink access requests ---- */
@@ -1310,6 +1395,15 @@ static int link_posack_to_mobile(const mobitex_t *mobitex, const mobitex_mrm_t *
 	    && (traffic_state == MPAK_TS_OK || traffic_state == MPAK_TS_FROM_MAIL);
 }
 
+/* The positive acknowledgement of an MPAK the mobile acknowledged: the return to its sender, and a
+ * copy queued to a mobile or personal subscription sender */
+static void link_posack_send(mobitex_t *mobitex, const mobitex_mobile_t *mo, const mobitex_mrm_t *mrm)
+{
+	link_mpak_return(mobitex, mrm, link_traffic_state(mrm->data), 1);
+	if (!mo->group && link_posack_to_mobile(mobitex, mrm))
+		link_mpak_enqueue(mobitex, link_mpak_sender(mrm), mrm->data, mrm->len, 1);
+}
+
 /* An ACK to the MRM: the MPAK is delivered. With POSACK_F it goes back to its sender as delivered
  * (MASC Guide 4.4.1, MIS 7:6): to the gateway, or as an identical copy, POSACK_F and the traffic
  * state kept, queued to a mobile sender or to the terminal a personal subscription sender is
@@ -1323,11 +1417,8 @@ static void link_rx_ack(mobitex_t *mobitex, mobitex_mobile_t *mo, uint8_t seq)
 		  mo->dl_reb ? " (repaired by RES)" : "");
 	mo->dl_reb = 0;
 	mo->failures = 0;
-	if ((mrm->data[MPAK_FLAGS] & MPAK_FLAG_POSACK) && !mrm->posack_copy) {
-		link_mpak_return(mobitex, mrm, link_traffic_state(mrm->data), 1);
-		if (!mo->group && link_posack_to_mobile(mobitex, mrm))
-			link_mpak_enqueue(mobitex, link_mpak_sender(mrm), mrm->data, mrm->len, 1);
-	}
+	if ((mrm->data[MPAK_FLAGS] & MPAK_FLAG_POSACK) && !mrm->posack_copy)
+		link_posack_send(mobitex, mo, mrm);
 	free(mrm);
 }
 
@@ -1361,23 +1452,35 @@ static void link_rx_reb(mobitex_t *mobitex, mobitex_mobile_t *mo, uint8_t seq, u
 		  seq, mo->man, reb_bitmap);
 }
 
+/* It received the MRM or AKT: its timer started at its end (any MRM to it, before the sequence
+ * number and the blocks are checked); short after an AKT or an MRM sent more than once */
+static void link_answer_awake(const mobitex_t *mobitex, mobitex_mobile_t *mo, uint8_t seq)
+{
+	if (mo->tx == LINK_AKT_SENT || (mo->tx == LINK_MRM_SENT && mo->queue && mo->queue->seq == seq))
+		link_awake_timer(mobitex, mo, mo->dl_end,
+				 mo->tx == LINK_AKT_SENT || (mo->queue && mo->queue->tries > 1));
+}
+
+/* An ACK to the AKT: the mobile is reachable. */
+static void link_akt_answered(const mobitex_t *mobitex, mobitex_mobile_t *mo)
+{
+	LOGP_CHAN(DDSP, LOGL_INFO, "AKT to MAN=%06X answered.\n", mo->man);
+	mo->tx = LINK_IDLE;
+	mo->akt_ok = 1;
+	mo->akt_tries = 0;
+}
+
 /* The mobile's answer to an MRM or AKT of the base (its link control MAN is the mobile's MAN). */
 void link_rx_answer(mobitex_t *mobitex, uint8_t frame_type, uint32_t man, uint8_t seq, uint32_t reb_bitmap)
 {
 	mobitex_mobile_t *mo = link_mobile_get(mobitex, man, 0);
 
-	if (mo)
+	if (mo) {
 		link_measure(mobitex, mo);
-	/* it received the MRM or AKT: its timer started at its end (any MRM to it, before the sequence
-	 * number and the blocks are checked); short after an AKT or an MRM sent more than once */
-	if (mo && (mo->tx == LINK_AKT_SENT || (mo->tx == LINK_MRM_SENT && mo->queue && mo->queue->seq == seq)))
-		link_awake_timer(mobitex, mo, mo->dl_end,
-				 mo->tx == LINK_AKT_SENT || (mo->queue && mo->queue->tries > 1));
+		link_answer_awake(mobitex, mo, seq);
+	}
 	if (mo && mo->tx == LINK_AKT_SENT && frame_type == MOBITEX_FT_ACK) {
-		LOGP_CHAN(DDSP, LOGL_INFO, "AKT to MAN=%06X answered.\n", man);
-		mo->tx = LINK_IDLE;
-		mo->akt_ok = 1;
-		mo->akt_tries = 0;
+		link_akt_answered(mobitex, mo);
 		return;
 	}
 	if (!mo || mo->tx != LINK_MRM_SENT || !mo->queue || mo->queue->seq != seq) {
@@ -1433,16 +1536,22 @@ static void link_akt_overdue(mobitex_t *mobitex, mobitex_mobile_t *mo)
 	link_mpak_failed(mobitex, mo, "AKT unanswered");
 }
 
+/* The RES went unanswered: again, or after MAXIMUM ATD/REB REPETITIONS the whole MRM. */
+static void link_res_overdue(const mobitex_t *mobitex, mobitex_mobile_t *mo)
+{
+	if (++mo->res_tries <= mobitex->link.max_atd_rep)
+		return;
+	LOGP_CHAN(DDSP, LOGL_INFO, "RES to MAN=%06X unanswered, sending the whole MRM.\n", mo->man);
+	mo->dl_reb = 0;
+}
+
 /* The MRM or RES went unanswered. A RES goes again, then the whole MRM; an MRM goes again, or
  * after MAX_REP it fails. */
 static void link_mrm_overdue(mobitex_t *mobitex, mobitex_mobile_t *mo)
 {
 	mo->tx = LINK_IDLE;
 	if (mo->dl_reb) {
-		if (++mo->res_tries > mobitex->link.max_atd_rep) {
-			LOGP_CHAN(DDSP, LOGL_INFO, "RES to MAN=%06X unanswered, sending the whole MRM.\n", mo->man);
-			mo->dl_reb = 0;
-		}
+		link_res_overdue(mobitex, mo);
 		return;
 	}
 	if (mo->queue && mo->queue->tries > mobitex->link.base_max_rep)
@@ -1820,6 +1929,23 @@ int link_rx_res(mobitex_t *mobitex, uint32_t man, int blocks, const int data[][M
 	return 1;
 }
 
+/* The block of the REB (with the bitmap of the bad blocks) or the NACK the mobile is due */
+static void link_ul_answer_block(const mobitex_t *mobitex, const mobitex_mobile_t *mo,
+				 uint8_t block[MOBITEX_DATA_BYTES])
+{
+	memset(block, 0, MOBITEX_DATA_BYTES);
+	link_put_link_control(block, mo->man, (uint8_t)mo->ul_due, mo->ul_hold_seq, 1);
+	if (mo->ul_due == MOBITEX_FT_REB) {
+		uint32_t bitmap = link_reb_bitmap(mo->ul_hold_bad);
+
+		osmo_store32be(bitmap, block + MOBITEX_REB_BITMAP);
+		LOGP_CHAN(DDSP, LOGL_INFO, "Base: sending REB(seq=%d, blocks %08X) to MAN=%06X.\n",
+			  mo->ul_hold_seq, bitmap, mo->man);
+	} else {
+		LOGP_CHAN(DDSP, LOGL_INFO, "Base: sending NACK(seq=%d) to MAN=%06X.\n", mo->ul_hold_seq, mo->man);
+	}
+}
+
 /* REB or NACK for a mobile's MRM: each makes it send at once. */
 static int link_tx_ul_answer(mobitex_t *mobitex)
 {
@@ -1837,17 +1963,7 @@ static int link_tx_ul_answer(mobitex_t *mobitex)
 	answer_blocks = (mo->ul_due == MOBITEX_FT_REB) ? 1 + link_count_bits(mo->ul_hold_bad) : mo->ul_hold_blocks;
 	if (!link_uplink_free(mobitex, mo, frame_s, mobitex_frame_seconds(mobitex, answer_blocks)))
 		return 0;
-	memset(block, 0, sizeof(block));
-	link_put_link_control(block, mo->man, (uint8_t)mo->ul_due, mo->ul_hold_seq, 1);
-	if (mo->ul_due == MOBITEX_FT_REB) {
-		uint32_t bitmap = link_reb_bitmap(mo->ul_hold_bad);
-
-		osmo_store32be(bitmap, block + MOBITEX_REB_BITMAP);
-		LOGP_CHAN(DDSP, LOGL_INFO, "Base: sending REB(seq=%d, blocks %08X) to MAN=%06X.\n",
-			  mo->ul_hold_seq, bitmap, mo->man);
-	} else {
-		LOGP_CHAN(DDSP, LOGL_INFO, "Base: sending NACK(seq=%d) to MAN=%06X.\n", mo->ul_hold_seq, mo->man);
-	}
+	link_ul_answer_block(mobitex, mo, block);
 	mobitex_tx_blocks(mobitex, block, 1);
 	link_reserve_for(mobitex, mo, frame_s, mobitex_frame_seconds(mobitex, answer_blocks));
 	if (mo->ul_due != MOBITEX_FT_REB)
@@ -1981,6 +2097,17 @@ static uint32_t link_recover_target(const mobitex_t *mobitex)
 	return oldest ? oldest->man : 0;
 }
 
+/* Has the mobile been polled for longer than <SVP5> TIMEOUT? Then it is polled no more; returns 1. */
+static int link_svp5_timed_out(const mobitex_t *mobitex, mobitex_mobile_t *mo)
+{
+	if (mobitex->link_now - mo->inactive_at > mobitex->link.svp5_timeout) {
+		LOGP_CHAN(DDSP, LOGL_NOTICE, "MAN=%06X: SVP5 TIMEOUT, no longer polled.\n", mo->man);
+		mo->polled = 0;
+		return 1;
+	}
+	return 0;
+}
+
 /* The next mobile to poll with SVP5: one to recover (link_recover_target), in any burst, as each
  * is polled so at most once per --svp5-recover; else, in an SVP5 slot (every --svp5-period-th
  * SVP6), one inactivated by the network after failed deliveries, in turn by MAN, for at most
@@ -1994,13 +2121,8 @@ uint32_t link_svp5_target(mobitex_t *mobitex, int svp5_slot)
 	if (recover || !svp5_slot)
 		return recover;
 	for (mo = mobitex->mobiles; mo; mo = mo->next) {
-		if (!mo->inactive || !mo->polled)
+		if (!mo->inactive || !mo->polled || link_svp5_timed_out(mobitex, mo))
 			continue;
-		if (mobitex->link_now - mo->inactive_at > mobitex->link.svp5_timeout) {
-			LOGP_CHAN(DDSP, LOGL_NOTICE, "MAN=%06X: SVP5 TIMEOUT, no longer polled.\n", mo->man);
-			mo->polled = 0;
-			continue;
-		}
 		if (link_man_lower(mo, first))
 			first = mo;
 		if (mo->man > mobitex->svp5_last_man && link_man_lower(mo, next))
