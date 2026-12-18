@@ -444,6 +444,22 @@ static void explain_psubcom(const mobitex_t *mobitex, uint8_t type, int external
 	explain_payload(mobitex, pos, type == MPAK_PSUB_TEXT && !external ? "text" : "data");
 }
 
+/* The DTESERV part of an MPAK after its header: the payload, then its fields as the log shows them. A LOWPOWER
+ * MPAK's payload is that of the type its flags byte stands for, when that type is defined. */
+static void explain_dteserv(const mobitex_t *mobitex, uint8_t type, uint8_t flags)
+{
+	int pos = MOBITEX_LC_BYTES + MPAK_HEADER_BYTES;
+	int len = mobitex->rx_stream_len - pos;
+	char text[MOBITEX_DTESERV_TEXT_BYTES];
+
+	if (type == MPAK_DTE_LOWPOWER && mobitex_lowpower_subtype_defined(flags & MPAK_LOWPOWER_TYPE_MASK))
+		type = flags & MPAK_LOWPOWER_TYPE_MASK;
+	explain_payload(mobitex, pos, "payload");
+	mobitex_dteserv_text(type, mobitex->rx_stream + pos, len, text, sizeof(text));
+	if (text[0])
+		printf(EXPLAIN_INDENT "%s fields: %s\n", mobitex_dteserv_name(type), text);
+}
+
 /* An MRM: the MPAK header and its payload. Positions are those of the stream (all blocks, the
  * last one as long as the link control says). */
 static void explain_mrm(const mobitex_t *mobitex, const struct explain_frame *fr)
@@ -488,6 +504,8 @@ static void explain_mrm(const mobitex_t *mobitex, const struct explain_frame *fr
 	explain_byte(fr, MOBITEX_MPAK_CLASS_TYPE, text);
 	if (class == MPAK_CLASS_PSUBCOM)
 		explain_psubcom(mobitex, type, !!(class_type & MPAK_FLAG_EXTERN));
+	else if (class == MPAK_CLASS_DTESERV)
+		explain_dteserv(mobitex, type, flags);
 	else
 		explain_payload(mobitex, MOBITEX_LC_BYTES + MPAK_HEADER_BYTES, "payload");
 }

@@ -323,6 +323,9 @@ enum mobitex_dteserv_type {
 #define MPAK_LOWPOWER_SSS_NORMAL	7
 /* Room for mobitex_lowpower_text() */
 #define MOBITEX_LOWPOWER_TEXT_BYTES	80
+/* Room for mobitex_dteserv_text(): a list of up to 255 MANs, or a payload of up to 562 bytes as
+ * hex */
+#define MOBITEX_DTESERV_TEXT_BYTES	4096
 
 /* Byte positions in the payload of a DTESERV MPAK, by type. LOGINREQ, LOGINGRA, LOGINREF, LOGOUT
  * and LOGOUTORD start with the subscription MAN; LOGINREQ has an 8-byte password after it.
@@ -967,7 +970,9 @@ void link_registered(mobitex_t *mobitex, uint32_t man);
 const char *mobitex_traffic_state_name(int traffic_state);
 const char *mobitex_psubcom_name(uint8_t mpak_type, uint8_t extern_f);
 const char *mobitex_dteserv_name(uint8_t mpak_type);
+int  mobitex_dteserv_text(uint8_t mpak_type, const uint8_t *data, int len, char *buf, int bufsize);
 void mobitex_lowpower_text(uint8_t flags, char *buf, int bufsize);
+int  mobitex_lowpower_subtype_defined(int subtype);
 void mobitex_appopts_text(const uint8_t *data, int len, char *buf, int bufsize);
 int  link_fits(const mobitex_t *mobitex, double frame_s);
 uint32_t link_svp5_target(mobitex_t *mobitex, int svp5_slot);

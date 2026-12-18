@@ -880,8 +880,28 @@ const char *mobitex_dteserv_name(uint8_t mpak_type)
 	return "reserved";
 }
 
+/* A DTESERV payload of this type as shown into buf: its fields, or else the bytes it lacks when it is shorter
+ * than the type's fixed fields. Returns 0 when it is that short, otherwise 1. The decoders read the fixed fields
+ * at their positions, so data points into a buffer that holds them. */
+int mobitex_dteserv_text(uint8_t mpak_type, const uint8_t *data, int len, char *buf, int bufsize)
+{
+	uint8_t type = mpak_type & MPAK_TYPE_MASK;
+	const struct mobitex_dteserv_info *dteserv = &mobitex_dteserv_types[type];
+	struct mobitex_rx_payload payload = { data, len };
+
+	if (len < dteserv->min_len) {
+		snprintf(buf, bufsize, "(%d payload bytes, %d needed)", len, dteserv->min_len);
+		return 0;
+	}
+	if (dteserv->decode)
+		dteserv->decode(&payload, buf, bufsize);
+	else
+		snprintf(buf, bufsize, "(type %d)", type);
+	return 1;
+}
+
 /* The MPAKs a LOWPOWER MPAK may stand for (MIS 8:81); every other subtype is undefined */
-static int mobitex_lowpower_subtype_defined(int subtype)
+int mobitex_lowpower_subtype_defined(int subtype)
 {
 	switch (subtype) {
 	case MPAK_DTE_ACTIVE:
@@ -979,16 +999,11 @@ static void mobitex_rx_dteserv(mobitex_t *mobitex, const struct mobitex_rx_paylo
 	const struct mobitex_dteserv_info *dteserv = &mobitex_dteserv_types[type];
 
 	LOGP_CHAN(DDSP, LOGL_INFO, "DTESERV: %s (type %d)\n", mobitex_dteserv_name(type), type);
-	if (payload->len < dteserv->min_len) {
-		snprintf(decoded, size, "(%d payload bytes, %d needed)", payload->len, dteserv->min_len);
+	if (!mobitex_dteserv_text(type, payload->data, payload->len, decoded, size)) {
 		LOGP_CHAN(DDSP, LOGL_NOTICE, "DTESERV %s from MAN=%06X: %d payload bytes, too short for its fields.\n",
 			  mobitex_dteserv_name(type), mobitex->mpak_header.sender_man, payload->len);
 		return;
 	}
-	if (dteserv->decode)
-		dteserv->decode(payload, decoded, size);
-	else
-		snprintf(decoded, size, "(type %d)", type);
 	if (dteserv->answer)
 		dteserv->answer(mobitex, payload, decoded);
 }
