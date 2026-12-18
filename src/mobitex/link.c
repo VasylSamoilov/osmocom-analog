@@ -120,6 +120,47 @@ mobitex_link_params_t mobitex_link_defaults = {
 	.time_on_register = 1,
 };
 
+/* The groups other than the All Terminals group (--group) */
+mobitex_group_t mobitex_groups[MOBITEX_GROUPS_MAX];
+int mobitex_groups_n;
+
+/* ---- Groups ---- */
+
+/* The group other than the All Terminals group with this MAN, or NULL */
+const mobitex_group_t *link_group_find(uint32_t man)
+{
+	int i;
+
+	for (i = 0; i < mobitex_groups_n; i++) {
+		if (mobitex_groups[i].man == man)
+			return &mobitex_groups[i];
+	}
+	return NULL;
+}
+
+/* Is the MAN a group MAN: the All Terminals group or one from --group? */
+int link_is_group(uint32_t man)
+{
+	return man == MOBITEX_ALL_TERMINALS_GROUP || link_group_find(man);
+}
+
+/* The groups other than the All Terminals group the mobile is a member of, at most max of them.
+ * Returns their number. */
+int link_groups_of(uint32_t member, uint32_t *groups, int max)
+{
+	int i, j, n = 0;
+
+	for (i = 0; i < mobitex_groups_n && n < max; i++) {
+		for (j = 0; j < mobitex_groups[i].members; j++) {
+			if (mobitex_groups[i].member[j] == member) {
+				groups[n++] = mobitex_groups[i].man;
+				break;
+			}
+		}
+	}
+	return n;
+}
+
 /* ---- MPAKs and queues ---- */
 
 static uint32_t link_mpak_sender(const mobitex_mrm_t *mrm)
@@ -172,7 +213,7 @@ static mobitex_mobile_t *link_mobile_get(mobitex_t *mobitex, uint32_t man, int c
 		return NULL;
 	}
 	mo->man = man;
-	mo->group = (man == MOBITEX_ALL_TERMINALS_GROUP);
+	mo->group = link_is_group(man);
 	mo->next = mobitex->mobiles;
 	mobitex->mobiles = mo;
 	return mo;
@@ -404,14 +445,65 @@ static void link_sort_descending(uint32_t *list, int n)
 	}
 }
 
-/* The SVP6 traffic list: the mobiles not in normal mode (and the group) with traffic waiting that
+/* Is the MAN among the first n of the list? */
+static int link_listed(const uint32_t *list, int n, uint32_t man)
+{
+	int i;
+
+	for (i = 0; i < n; i++) {
+		if (list[i] == man)
+			return 1;
+	}
+	return 0;
+}
+
+/* The mobile with this MAN, or NULL */
+static const mobitex_mobile_t *link_mobile_find(const mobitex_t *mobitex, uint32_t man)
+{
+	const mobitex_mobile_t *mo;
+
+	for (mo = mobitex->mobiles; mo; mo = mo->next) {
+		if (mo->man == man)
+			return mo;
+	}
+	return NULL;
+}
+
+/* The members of a group from --group listed after the group: those the base knows that are
+ * active, not in normal mode and may be asleep, so that a terminal that looks only for its own MAN
+ * in the list wakes as well. Members that do not fit in the list are left out. Returns the new
+ * number of list entries. */
+static int link_svp6_members(const mobitex_t *mobitex, const mobitex_group_t *group, uint32_t *list, int n,
+			     int max)
+{
+	const mobitex_mobile_t *member;
+	int i;
+
+	for (i = 0; i < group->members; i++) {
+		member = link_mobile_find(mobitex, group->member[i]);
+		if (!member || member->inactive || member->mode == MOBITEX_MODE_NORMAL
+		 || member->awake_until > mobitex->link_now + LINK_SVP6_AWAKE_S || link_listed(list, n, member->man))
+			continue;
+		if (n >= max) {
+			LOGP_CHAN(DDSP, LOGL_INFO, "SVP6: no room for MAN=%06X, member of group MAN=%06X.\n",
+				  member->man, group->man);
+			continue;
+		}
+		list[n++] = member->man;
+	}
+	return n;
+}
+
+/* The SVP6 traffic list: the mobiles not in normal mode and the groups with traffic waiting that
  * may be asleep, sorted descending (docs/mobitex/08 section 11.6). A mobile in normal mode ignores
- * SVP6, so listing one whose mode is unknown does no harm. Returns their number; *g7 is set for
- * traffic to the All Terminals group. */
+ * SVP6, so listing one whose mode is unknown does no harm. A terminal wakes for a group MAN of its
+ * GROUPLIST in the list; the members of a listed group from --group are listed as well, when there
+ * is room. Returns their number; *g7 is set for traffic to the All Terminals group. */
 int link_svp6_list(const mobitex_t *mobitex, uint32_t *list, int max, int *g7)
 {
 	const mobitex_mobile_t *mo;
-	int n = 0;
+	const mobitex_group_t *group;
+	int n = 0, groups_listed = 0, i;
 
 	*g7 = 0;
 	for (mo = mobitex->mobiles; mo && n < max; mo = mo->next) {
@@ -419,9 +511,16 @@ int link_svp6_list(const mobitex_t *mobitex, uint32_t *list, int max, int *g7)
 			continue;
 		if (mo->awake_until > mobitex->link_now + LINK_SVP6_AWAKE_S)
 			continue;
-		if (mo->group)
+		if (mo->man == MOBITEX_ALL_TERMINALS_GROUP)
 			*g7 = 1;
+		else if (mo->group)
+			groups_listed = 1;
 		list[n++] = mo->man;
+	}
+	for (i = 0; groups_listed && i < mobitex_groups_n; i++) {
+		group = &mobitex_groups[i];
+		if (link_listed(list, n, group->man))
+			n = link_svp6_members(mobitex, group, list, n, max);
 	}
 	link_sort_descending(list, n);
 	return n;
@@ -728,7 +827,8 @@ void link_mpak_queue(mobitex_t *mobitex, uint32_t dest_man, const uint8_t *mpak,
  * know, or knows as inactive, goes back to its sender with traffic state NO_TRANSFER, not
  * ILLEGAL: a terminal may take an MPAK returned ILLEGAL for the network's order to deactivate it.
  * A mobile may send to itself. An MPAK to a personal subscription goes, its addressee kept, to the
- * terminal the subscription is logged in at, and back as above when it is logged in nowhere. */
+ * terminal the subscription is logged in at, and back as above when it is logged in nowhere. A group from
+ * --group is always known here; its MAN is never a personal subscription's. */
 static void link_switch_one(mobitex_t *mobitex, const uint8_t *mpak, int mpak_len)
 {
 	uint32_t sender, dest, queue_man;
@@ -741,7 +841,7 @@ static void link_switch_one(mobitex_t *mobitex, const uint8_t *mpak, int mpak_le
 	dest = osmo_load32be_ext_2(mpak + MPAK_ADDRESSEE, MOBITEX_MAN_BYTES);
 	queue_man = dest;
 	at_rest = !link_queue_man(dest, &queue_man);
-	mo = at_rest ? NULL : link_mobile_get(mobitex, queue_man, 0);
+	mo = at_rest ? NULL : link_mobile_get(mobitex, queue_man, link_group_find(queue_man) != NULL);
 	if (mo && !mo->inactive) {
 		if (queue_man != dest)
 			LOGP_CHAN(DDSP, LOGL_INFO, "MPAK from MAN=%06X to subscription MAN=%06X (%d bytes) switched to "
@@ -1424,7 +1524,9 @@ static enum link_res_result link_tx_res(mobitex_t *mobitex, mobitex_mobile_t *mo
 }
 
 /* A group message is not acknowledged: it is sent group_reps times with the same sequence number,
- * and the members drop the repeats (each keeps the last number per group MAN). */
+ * and the members drop the repeats (each keeps the last number per group MAN). The MRM does not ask
+ * for an answer, as a terminal that acknowledges every MRM asking for one would answer at the same
+ * time as the other members. */
 static int link_tx_group_mrm(mobitex_t *mobitex, mobitex_mobile_t *mo)
 {
 	mobitex_mrm_t *mrm = mo->queue;

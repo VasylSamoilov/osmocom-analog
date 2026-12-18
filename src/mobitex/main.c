@@ -32,8 +32,9 @@
 #define DECIMAL_BASE		10
 #define HEX_BASE		16
 
-/* A MAN is 24 bits */
+/* A MAN is 24 bits, at most 6 hex digits */
 #define MAN_MAX			0xFFFFFF
+#define MAN_HEX_DIGITS		6
 
 /* Option defaults */
 #define DEFAULT_FBI			4	/* 900 MHz band, 12.5 kHz spacing */
@@ -385,8 +386,9 @@ static void print_help_fifo_periods(void)
 
 	printf("    --fifo <path>\n");
 	printf("        Make a FIFO for text messages to the mobiles: write \"<MAN>,<text>\" lines\n");
-	printf("        (MAN in hex, e.g. 01ABCD; 7 = the All Terminals Group). Sent as TEXT MPAKs\n");
-	printf("        from the base MAN with MAILBOX_F (kept for an inactive mobile with --mailbox).\n");
+	printf("        (MAN in hex, e.g. 01ABCD; 7 = the All Terminals Group; or a --group MAN).\n");
+	printf("        Sent as TEXT MPAKs from the base MAN with MAILBOX_F (kept for an inactive\n");
+	printf("        mobile with --mailbox).\n");
 	printf("        A line may instead order a DTESERV MPAK from the network to a mobile, MANs in\n");
 	printf("        hex, words separated by spaces (MIS 8:40-8:73). It goes from the base MAN;\n");
 	printf("        the MIS gives the network MAN 1, so leave --base-man at 1.\n");
@@ -404,8 +406,8 @@ static void print_help_fifo_periods(void)
 	printf("               bitmap: up to 16 hex digits, bit n set = area ID n valid; command 0: areas\n");
 	printf("               not valid must not be used, 1: they may be used. A mobile leaves a\n");
 	printf("               base whose --area-id is not valid; bitmap 0 with command 0 is refused.\n");
-	printf("        Only TIME and ROAMORD may go to the All Terminals Group (7). The base sends\n");
-	printf("        none of these on its own but TIME (--time-hourly, --time-on-register).\n");
+	printf("        Only TIME and ROAMORD may go to a group MAN (7 or a --group MAN). The base\n");
+	printf("        sends none of these on its own but TIME (--time-hourly, --time-on-register).\n");
 	printf("    --fifo-file <file>\n");
 	printf("        Read those lines from a file instead (no FIFO is made).\n");
 	printf("    --svp5-period <n>\n");
@@ -425,6 +427,16 @@ static void print_help_fifo_periods(void)
 	printf("    --group-reps <n>\n");
 	printf("        Transmissions of a message to a group MAN, which is not acknowledged\n");
 	printf("        (default %d).\n", link->group_reps);
+	printf("    --group <group MAN>:<member MAN>[,<member MAN>...]\n");
+	printf("        A group besides the All Terminals Group (7), MANs in hex: a message to the\n");
+	printf("        group MAN goes out once for all members, unacknowledged, --group-reps times.\n");
+	printf("        A member gets the group in its GROUPLIST after BORN, after group 7; at most\n");
+	printf("        %d groups a member. Repeat the option for more groups; members given again\n",
+	       MOBITEX_MEMBER_GROUPS_MAX);
+	printf("        for a group are added (at most %d groups, %d members each). The group MAN\n",
+	       MOBITEX_GROUPS_MAX, MOBITEX_GROUP_MEMBERS_MAX);
+	printf("        must not be 0, 1, 7, the base MAN, a gateway MAN, a --subscription MAN or a\n");
+	printf("        member's MAN.\n");
 }
 
 static void print_help_gateway_terminals(void)
@@ -555,6 +567,7 @@ void print_help(const char *arg0)
 #define OPT_TIME_HOURLY		332
 #define OPT_TIME_ON_REGISTER	333
 #define OPT_SUBSCRIPTION	334
+#define OPT_GROUP		335
 
 /* How an option's parameter is read into its variable */
 enum option_kind {
@@ -715,6 +728,85 @@ static int option_gateway_term_man(const char *text)
 	return 1;
 }
 
+/* --group: the group MAN, this character, then the member MANs separated by GROUP_MEMBER_SEPARATOR */
+#define GROUP_SEPARATOR		':'
+#define GROUP_MEMBER_SEPARATOR	','
+#define HEX_DIGITS		"0123456789abcdefABCDEF"
+
+/* A MAN of 1 to MAN_HEX_DIGITS hex digits, not 0, at the start of text and followed by the end of
+ * the text or by stop. 0 with the MAN and *end at the character after it, -EINVAL otherwise. */
+static int option_man_hex_word(const char *text, char stop, uint32_t *man, const char **end)
+{
+	size_t digits = strspn(text, HEX_DIGITS);
+
+	if (!digits || digits > MAN_HEX_DIGITS || (text[digits] && text[digits] != stop))
+		return -EINVAL;
+	*man = (uint32_t)strtoul(text, NULL, HEX_BASE);
+	*end = text + digits;
+	return *man ? 0 : -EINVAL;
+}
+
+static int group_has_member(const mobitex_group_t *group, uint32_t man)
+{
+	int i;
+
+	for (i = 0; i < group->members; i++) {
+		if (group->member[i] == man)
+			return 1;
+	}
+	return 0;
+}
+
+/* The group with this MAN, a new one when there is none yet; NULL when the table is full */
+static mobitex_group_t *option_group_get(uint32_t man)
+{
+	mobitex_group_t *group;
+	int i;
+
+	for (i = 0; i < mobitex_groups_n; i++) {
+		if (mobitex_groups[i].man == man)
+			return &mobitex_groups[i];
+	}
+	if (mobitex_groups_n >= MOBITEX_GROUPS_MAX)
+		return NULL;
+	group = &mobitex_groups[mobitex_groups_n++];
+	group->man = man;
+	group->members = 0;
+	return group;
+}
+
+static int option_group(const char *text)
+{
+	mobitex_group_t *group;
+	const char *p;
+	uint32_t man, member;
+
+	if (option_man_hex_word(text, GROUP_SEPARATOR, &man, &p) < 0 || *p != GROUP_SEPARATOR) {
+		fprintf(stderr, "--group %s: not \"<group MAN>:<member MAN>[,<member MAN>...]\" in hex.\n", text);
+		return -EINVAL;
+	}
+	group = option_group_get(man);
+	if (!group) {
+		fprintf(stderr, "At most %d groups with --group.\n", MOBITEX_GROUPS_MAX);
+		return -EINVAL;
+	}
+	do {
+		if (option_man_hex_word(p + 1, GROUP_MEMBER_SEPARATOR, &member, &p) < 0) {
+			fprintf(stderr, "--group %s: a member MAN is not 1 to %d hex digits other than 0.\n", text,
+				MAN_HEX_DIGITS);
+			return -EINVAL;
+		}
+		if (group_has_member(group, member))
+			continue;
+		if (group->members >= MOBITEX_GROUP_MEMBERS_MAX) {
+			fprintf(stderr, "--group %s: at most %d members a group.\n", text, MOBITEX_GROUP_MEMBERS_MAX);
+			return -EINVAL;
+		}
+		group->member[group->members++] = member;
+	} while (*p == GROUP_MEMBER_SEPARATOR);
+	return 1;
+}
+
 static const struct mobitex_option mobitex_options[] = {
 	{ OPT_RX_FREQ, "rx-freq", OPTION_MHZ, .double_value = &rx_frequency },
 	{ OPT_TX_FREQ, "tx-freq", OPTION_MHZ, .double_value = &tx_frequency },
@@ -785,6 +877,7 @@ static const struct mobitex_option mobitex_options[] = {
 	{ OPT_FIFO, "fifo", OPTION_TEXT_COPY, .text_value = &msg_fifo_path },
 	{ OPT_FIFO_FILE, "fifo-file", OPTION_TEXT_COPY, .text_value = &msg_fifo_file },
 	{ OPT_GROUP_REPS, "group-reps", OPTION_INT, .int_value = &mobitex_link_defaults.group_reps },
+	{ OPT_GROUP, "group", OPTION_SPECIAL, .handle = option_group },
 	{ OPT_SVP5_PERIOD, "svp5-period", OPTION_INT, .int_value = &mobitex_link_defaults.svp5_period },
 	{ OPT_SVP5_TIMEOUT, "svp5-timeout", OPTION_MINUTES, .double_value = &mobitex_link_defaults.svp5_timeout },
 	{ OPT_SVP5_RECOVER, "svp5-recover", OPTION_DOUBLE, .double_value = &mobitex_link_defaults.svp5_recover },
@@ -918,8 +1011,7 @@ static int msg_line_parse(const char *line, uint32_t *man, const char **text)
 
 /* The characters between the words of a command line */
 #define MSG_WORD_SPACES		" \t"
-/* The most hex digits of a MAN, of the AREALIST bitmap and of its command */
-#define MAN_HEX_DIGITS		6
+/* The most hex digits of the AREALIST bitmap and of its command */
 #define AREA_BITMAP_HEX_DIGITS	16
 #define AREA_COMMAND_HEX_DIGITS	1
 
@@ -1235,6 +1327,50 @@ static int subscriptions_check(void)
 	return 0;
 }
 
+/* What else the MAN is that a group MAN must not be, or NULL */
+static const char *group_man_clash(uint32_t man)
+{
+	int i;
+
+	if (man_is_reserved(man))
+		return "the network's, the All Terminals Group's or a gateway's MAN";
+	for (i = 0; i < psub_count(); i++) {
+		if (man == psub_man(i))
+			return "a personal subscription's MAN";
+	}
+	for (i = 0; i < mobitex_groups_n; i++) {
+		if (group_has_member(&mobitex_groups[i], man))
+			return "a member's MAN";
+	}
+	return NULL;
+}
+
+/* The groups of --group are refused when a group MAN is also another MAN, or when a mobile is a
+ * member of more groups than its GROUPLIST holds */
+static int groups_check(void)
+{
+	uint32_t groups[MOBITEX_GROUPS_MAX];
+	const char *clash;
+	int i, j;
+
+	for (i = 0; i < mobitex_groups_n; i++) {
+		clash = group_man_clash(mobitex_groups[i].man);
+		if (clash) {
+			fprintf(stderr, "--group: group MAN %06X is %s.\n", mobitex_groups[i].man, clash);
+			return -EINVAL;
+		}
+		for (j = 0; j < mobitex_groups[i].members; j++) {
+			if (link_groups_of(mobitex_groups[i].member[j], groups, MOBITEX_GROUPS_MAX)
+			    > MOBITEX_MEMBER_GROUPS_MAX) {
+				fprintf(stderr, "--group: MAN %06X is a member of more than %d groups.\n",
+					mobitex_groups[i].member[j], MOBITEX_MEMBER_GROUPS_MAX);
+				return -EINVAL;
+			}
+		}
+	}
+	return 0;
+}
+
 static int gateways_start(void)
 {
 	if (gateway && mobitex_gw_init(gateway, gateway_bind, gateway_man, gateway_ip_man, gateway_act_man) < 0)
@@ -1271,6 +1407,8 @@ static int base_start(uint16_t bitsync)
 	if (link_parameters_check() < 0)
 		return -EINVAL;
 	if (subscriptions_check() < 0)
+		return -EINVAL;
+	if (groups_check() < 0)
 		return -EINVAL;
 	if (gateways_start() < 0)
 		return -EINVAL;

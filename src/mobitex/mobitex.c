@@ -2106,19 +2106,23 @@ static void mobitex_tx_live(mobitex_t *mobitex, uint32_t mobile_man)
 	mobitex_tx_dteserv_mpak(mobitex, mobile_man, MPAK_DTE_LIVE, NULL, 0);
 }
 
-/* A GROUPLIST has room for this many group MANs; the unused ones are 0 (MIS 8:56, 54 octets) */
-#define MOBITEX_GROUPLIST_SLOTS	15
-
 /* Queue a GROUPLIST (MIS dialogue 11.1) to a mobile: the group MANs it listens for, the number of
- * groups in the first byte, then the MANs. The list holds the All Terminals group only. */
+ * groups in the first byte, then the MANs, all MOBITEX_GROUPLIST_SLOTS of them, the unused ones 0.
+ * The All Terminals group comes first, then the groups from --group the mobile is a member of. */
 static void mobitex_tx_grouplist(mobitex_t *mobitex, uint32_t mobile_man)
 {
-	uint8_t payload[1 + MOBITEX_GROUPLIST_SLOTS * MOBITEX_MAN_BYTES] = { 0 };
+	uint8_t payload[MPAK_DTE_AT_LIST_MANS + MOBITEX_GROUPLIST_SLOTS * MOBITEX_MAN_BYTES] = { 0 };
+	uint32_t groups[MOBITEX_GROUPLIST_SLOTS];
+	int n, i;
 
-	payload[0] = 1;
-	osmo_store32be_ext(MOBITEX_ALL_TERMINALS_GROUP, payload + 1, MOBITEX_MAN_BYTES);
-	LOGP_CHAN(DDSP, LOGL_NOTICE,
-		  "TX GROUPLIST -> MAN=%06X (All-Terminals Group=7)\n", mobile_man);
+	groups[0] = MOBITEX_ALL_TERMINALS_GROUP;
+	n = 1 + link_groups_of(mobile_man, groups + 1, MOBITEX_GROUPLIST_SLOTS - 1);
+	payload[MPAK_DTE_AT_LIST_COUNT] = (uint8_t)n;
+	for (i = 0; i < n; i++)
+		osmo_store32be_ext(groups[i], payload + MPAK_DTE_AT_LIST_MANS + i * MOBITEX_MAN_BYTES,
+				   MOBITEX_MAN_BYTES);
+	LOGP_CHAN(DDSP, LOGL_NOTICE, "TX GROUPLIST -> MAN=%06X (All-Terminals Group=7 and %d more)\n", mobile_man,
+		  n - 1);
 	mobitex_tx_dteserv_mpak(mobitex, mobile_man, MPAK_DTE_GROUPLIST,
 				payload, sizeof(payload));
 }
@@ -2602,7 +2606,7 @@ static int mobitex_dteserv_group_allowed(uint8_t mpak_type)
 /* Send a DTESERV MPAK from the network to a mobile or a group: the payload follows
  * the header (NULL and 0 for none). A TIME gets the network's current time as its payload. Only a
  * base sends them. Refused: a payload shorter than the type's fixed fields, a type that goes to
- * terminals only addressed to the All Terminals group, and an AREALIST with no valid area and
+ * terminals only addressed to a group MAN, and an AREALIST with no valid area and
  * command 0, which disables a mobile for good (MIS L9258-9266). The MPAK sent is logged at
  * log_level. */
 static void mobitex_dteserv_order(mobitex_t *mobitex, uint32_t dest_man, uint8_t mpak_type, const uint8_t *payload,
@@ -2616,8 +2620,8 @@ static void mobitex_dteserv_order(mobitex_t *mobitex, uint32_t dest_man, uint8_t
 		LOGP_CHAN(DDSP, LOGL_ERROR, "DTESERV type %d does not exist.\n", mpak_type);
 		return;
 	}
-	if (dest_man == MOBITEX_ALL_TERMINALS_GROUP && !mobitex_dteserv_group_allowed(mpak_type)) {
-		LOGP_CHAN(DDSP, LOGL_ERROR, "%s goes to a terminal, not to the All Terminals group.\n", name);
+	if (link_is_group(dest_man) && !mobitex_dteserv_group_allowed(mpak_type)) {
+		LOGP_CHAN(DDSP, LOGL_ERROR, "%s goes to a terminal, not to the group MAN=%06X.\n", name, dest_man);
 		return;
 	}
 	if (mpak_type == MPAK_DTE_TIME) {

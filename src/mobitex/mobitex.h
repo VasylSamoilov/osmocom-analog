@@ -633,6 +633,22 @@ typedef struct mobitex_msg {
  * the GROUPLIST it sends after BORN) */
 #define MOBITEX_ALL_TERMINALS_GROUP 0x000007
 
+/* A GROUPLIST has room for this many group MANs, the first the All Terminals group; the unused
+ * ones are 0 (MIS 8:56, 54 octets) */
+#define MOBITEX_GROUPLIST_SLOTS		15
+/* The most groups other than the All Terminals group one mobile can be a member of */
+#define MOBITEX_MEMBER_GROUPS_MAX	(MOBITEX_GROUPLIST_SLOTS - 1)
+/* The most groups other than the All Terminals group (--group), and the most members of one */
+#define MOBITEX_GROUPS_MAX		32
+#define MOBITEX_GROUP_MEMBERS_MAX	64
+
+/* A group other than the All Terminals group: its MAN and the MANs of its members */
+typedef struct mobitex_group {
+	uint32_t man;
+	int      members;
+	uint32_t member[MOBITEX_GROUP_MEMBERS_MAX];
+} mobitex_group_t;
+
 /* A downlink MPAK at the base (queue or mailbox) */
 typedef struct mobitex_mrm {
 	struct mobitex_mrm *next;
@@ -962,6 +978,11 @@ void mobitex_time_text(const uint8_t *stamp, char *buf, int bufsize);
 void mobitex_info_text(const uint8_t *data, int len, char *buf, int bufsize);
 /* link.c */
 extern mobitex_link_params_t mobitex_link_defaults;
+extern mobitex_group_t mobitex_groups[MOBITEX_GROUPS_MAX];
+extern int mobitex_groups_n;
+const mobitex_group_t *link_group_find(uint32_t man);
+int  link_is_group(uint32_t man);
+int  link_groups_of(uint32_t member, uint32_t *groups, int max);
 void link_mpak_queue(mobitex_t *mobitex, uint32_t dest_man, const uint8_t *mpak, int mpak_len);
 void link_time_stamp(const mobitex_t *mobitex, uint8_t *stamp);
 void link_switch_mpak(mobitex_t *mobitex, const uint8_t *mpak, int mpak_len);
