@@ -56,6 +56,8 @@ The payload stream of a connection is compact HTTP:
 A first payload byte >= 0x20 instead of 0x10 makes the handheld read the response as
 plain-text HTTP (CRLF lines); the compact form is what it sends itself.
 """
+import datetime
+import email.message
 import email.utils
 import html
 import re
@@ -67,6 +69,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
+from dataclasses import dataclass
+from typing import List, Optional, Tuple
 
 import wml
 
@@ -140,6 +144,23 @@ MAX_BODY = 200 * 1024         # what the proxy fetches at most
 F_ADDR, F_END, F_ABORT = 0x01, 0x04, 0x80
 PUSH_PORT = 7874
 PROTOCOL_HTTP = 'httpc'
+DGRAM_HEADER = 11             # version, connection id, sequence, flags, 4 zero bytes
+ADDR_MARK = b'\x06\x10'       # between the protocol and the host of an address header
+STR_MAX = 0xFFFF              # longest address string (2-byte length)
+SEQ_WINDOW = 0x80             # an uplink sequence number this far or more past the next one is an old one
+
+FIRST_PRINTABLE, DEL = 0x20, 0x7F
+HIGH = 0x80                   # a header token (0x80 + index), or a one-byte integer (0x80 + value)
+INT_BYTES_MAX = 4
+UINT32_MAX = 0xFFFFFFFF
+SIGNED_LIMIT = 0x80000000     # the handheld's integers are signed 32 bits
+ESCAPE = b'\x7f'              # before a string value whose first byte would read as something else
+COLON = ord(':')
+DICT_START_LINE = 2
+HTTP1 = 'HTTP/1.'
+REQUEST_LINE_PARTS = 3        # method, path, version
+HTTP_OK, HTTP_ERROR_FIRST = 200, 400
+ERROR_TEXT_LINES, ERROR_TEXT_MAX = 6, 300     # what an error card shows of the web server's error page
 
 
 class IpppError(ValueError):
@@ -189,12 +210,12 @@ def dict_compress(idx, text):
 
 def dict_expand(idx, data):
     """Inverse of dict_compress (data without the terminating 00); a leading 7F is dropped."""
-    if data[:1] == b'\x7f':
+    if data[:1] == ESCAPE:
         data = data[1:]
     d = DICTS[idx]
     out = bytearray()
     for b in data:
-        if b < 0x20:
+        if b < FIRST_PRINTABLE:
             if not 1 <= b <= len(d):
                 raise IpppError('dictionary %d has no entry %d' % (idx, b))
             out += d[b - 1].encode()
@@ -210,28 +231,28 @@ def _dict_safe(text):
         text = text.encode('latin-1', 'replace')
     out = bytearray()
     for b in text:
-        if 0x20 <= b < 0x7F:
+        if FIRST_PRINTABLE <= b < DEL:
             out.append(b)
-        elif b >= 0x80:
+        elif b >= HIGH:
             out += b'%%%02X' % b
     return bytes(out)
 
 
 # ------------------------------------------------------------------ integers
 def encode_int(v):
-    if v < 0 or v > 0xFFFFFFFF:
+    if v < 0 or v > UINT32_MAX:
         raise IpppError('integer out of range: %r' % v)
-    if v < 0x80:
-        return bytes([0x80 + v])
+    if v < HIGH:
+        return bytes([HIGH + v])
     n = (v.bit_length() + 7) // 8
     return bytes([n]) + v.to_bytes(n, 'big')
 
 
 def decode_int(data, pos):
     b = data[pos]
-    if b >= 0x80:
-        return b - 0x80, pos + 1
-    if b > 4:
+    if b >= HIGH:
+        return b - HIGH, pos + 1
+    if b > INT_BYTES_MAX:
         raise IpppError('bad integer length %d' % b)
     return int.from_bytes(data[pos + 1:pos + 1 + b], 'big'), pos + 1 + b
 
@@ -248,7 +269,6 @@ def parse_date(s):
     if dt is None:
         return None
     if dt.tzinfo is None:
-        import datetime
         dt = dt.replace(tzinfo=datetime.timezone.utc)
     t = int(dt.timestamp())
     return t if t >= 0 else 0
@@ -262,31 +282,30 @@ def header_token(name):
         return None
 
 
-def encode_header(name, value):
-    """One header record.  Returns b'' for a header the handheld could not read
-    (an empty dictionary-typed value)."""
-    if isinstance(value, bytes):
-        value = value.decode('latin-1')
-    i = header_token(name)
-    if i is None:
-        n = name.encode('latin-1')
-        if not n or not all(0x21 <= c < 0x7F and c != 0x3A for c in n):
-            raise IpppError('bad header name %r' % name)
-        v = value.encode('latin-1', 'replace')
-        v = v.replace(b'\0', b'')
-        if v and not 0x20 <= v[0] < 0x7F:
-            v = b' ' + v              # a first byte outside 20..7E would be read as an integer
-        return n + b'\0' + v + b'\0'
+def _encode_named(name, value):
+    """A header whose name has no token: name 00 value 00"""
+    n = name.encode('latin-1')
+    if not n or not all(FIRST_PRINTABLE < c < DEL and c != COLON for c in n):
+        raise IpppError('bad header name %r' % name)
+    v = value.encode('latin-1', 'replace')
+    v = v.replace(b'\0', b'')
+    if v and not FIRST_PRINTABLE <= v[0] < DEL:
+        v = b' ' + v              # a first byte outside 20..7E would be read as an integer
+    return n + b'\0' + v + b'\0'
+
+
+def _encode_typed(i, value):
+    """A header with token i, its value in the token's type where it fits, else as a string"""
     value = value.lstrip(' \t')
     t = HEADER_TYPES[i]
     kind = t & 0x0F
-    tok = bytes([0x80 + i])
+    tok = bytes([HIGH + i])
     if kind == T_DATE:
         d = parse_date(value)
-        if d is not None and d < 0x80000000:
+        if d is not None and d < SIGNED_LIMIT:
             return tok + encode_int(d)
     elif kind == T_INT:
-        if value.isdigit() and int(value) < 0x80000000:     # the handheld's integers are signed
+        if value.isdigit() and int(value) < SIGNED_LIMIT:
             return tok + encode_int(int(value))
         if value == '':
             return tok + encode_int(0)
@@ -296,9 +315,20 @@ def encode_header(name, value):
             return b''
         return tok + dict_compress(t >> 4, v) + b'\0'
     v = value.encode('latin-1', 'replace').replace(b'\0', b'')
-    if v and not 0x20 <= v[0] < 0x7F:
-        v = b'\x7f' + v
+    if v and not FIRST_PRINTABLE <= v[0] < DEL:
+        v = ESCAPE + v
     return tok + v + b'\0'
+
+
+def encode_header(name, value):
+    """One header record.  Returns b'' for a header the handheld could not read
+    (an empty dictionary-typed value)."""
+    if isinstance(value, bytes):
+        value = value.decode('latin-1')
+    i = header_token(name)
+    if i is None:
+        return _encode_named(name, value)
+    return _encode_typed(i, value)
 
 
 def _cstring(data, pos):
@@ -308,55 +338,67 @@ def _cstring(data, pos):
     return data[pos:end], end + 1
 
 
+def _decode_typed(data, pos, i):
+    """The value of header token i at pos -> (name, value, new pos)"""
+    name, t = HEADER_NAMES[i], HEADER_TYPES[i]
+    kind = t & 0x0F
+    v0 = data[pos]
+    if kind == T_DICT:
+        raw, pos = _cstring(data, pos)
+        return name, dict_expand(t >> 4, raw).decode('latin-1'), pos
+    if FIRST_PRINTABLE <= v0 < HIGH:
+        raw, pos = _cstring(data, pos)
+        if raw[:1] == ESCAPE:
+            raw = raw[1:]
+        return name, raw.decode('latin-1'), pos
+    if v0 == 0:
+        return name, '0' if kind in (T_INT, T_DATE) else '', pos + 1
+    n, pos = decode_int(data, pos)
+    if kind == T_DATE:
+        return name, format_date(n), pos
+    return name, str(n), pos
+
+
+def _decode_named(data, pos):
+    """A header with its name written out at pos -> (name, value, new pos)"""
+    n, pos = _cstring(data, pos)
+    v0 = data[pos]
+    if v0 == 0:
+        return n.decode('latin-1'), '', pos + 1
+    if FIRST_PRINTABLE <= v0 < HIGH:
+        v, pos = _cstring(data, pos)
+        return n.decode('latin-1'), v.decode('latin-1'), pos
+    n2, pos = decode_int(data, pos)
+    return n.decode('latin-1'), str(n2), pos
+
+
 def decode_header(data, pos):
     """Decode the header record at pos -> (name, value, new pos); name None at the 00
     that ends the headers."""
     b = data[pos]
     if b == 0:
         return None, None, pos + 1
-    if 0x80 <= b < 0x80 + len(HEADER_NAMES):
-        i = b - 0x80
-        name, t = HEADER_NAMES[i], HEADER_TYPES[i]
-        pos += 1
-        kind = t & 0x0F
-        v0 = data[pos]
-        if kind == T_DICT:
-            raw, pos = _cstring(data, pos)
-            return name, dict_expand(t >> 4, raw).decode('latin-1'), pos
-        if 0x20 <= v0 < 0x80:
-            raw, pos = _cstring(data, pos)
-            if raw[:1] == b'\x7f':
-                raw = raw[1:]
-            return name, raw.decode('latin-1'), pos
-        if v0 == 0:
-            return name, '0' if kind in (T_INT, T_DATE) else '', pos + 1
-        n, pos = decode_int(data, pos)
-        if kind == T_DATE:
-            return name, format_date(n), pos
-        return name, str(n), pos
-    if 0x20 <= b < 0x80:
-        n, pos = _cstring(data, pos)
-        v0 = data[pos]
-        if v0 == 0:
-            return n.decode('latin-1'), '', pos + 1
-        if 0x20 <= v0 < 0x80:
-            v, pos = _cstring(data, pos)
-            return n.decode('latin-1'), v.decode('latin-1'), pos
-        n2, pos = decode_int(data, pos)
-        return n.decode('latin-1'), str(n2), pos
+    if HIGH <= b < HIGH + len(HEADER_NAMES):
+        return _decode_typed(data, pos + 1, b - HIGH)
+    if FIRST_PRINTABLE <= b < HIGH:
+        return _decode_named(data, pos)
     raise IpppError('bad header byte %#x' % b)
 
 
 # ------------------------------------------------------------------ messages
+@dataclass(eq=False, repr=False)
 class Message:
     """A compact HTTP message.  Requests have method/path, responses status/reason."""
+    method: Optional[str] = None
+    path: Optional[str] = None
+    status: Optional[int] = None
+    reason: Optional[str] = None
+    headers: List[Tuple[str, str]] = None
+    body: bytes = b''
+    version: int = 0x11         # 0x10 + the minor version of HTTP/1.x
 
-    def __init__(self, method=None, path=None, status=None, reason=None, headers=None,
-                 body=b'', version=0x11):
-        self.method, self.path, self.status, self.reason = method, path, status, reason
-        self.headers = list(headers or [])
-        self.body = body
-        self.version = version
+    def __post_init__(self):
+        self.headers = list(self.headers or [])
 
     @property
     def is_response(self):
@@ -387,7 +429,7 @@ def encode_message(msg, body=True):
             line += ' ' + reason
     else:
         line = '%s %s %s' % (msg.method, msg.path, _version_text(msg.version))
-    out += dict_compress(2, _dict_safe(line)) + b'\0'
+    out += dict_compress(DICT_START_LINE, _dict_safe(line)) + b'\0'
     for n, v in msg.headers:
         out += encode_header(n, v)
     out += b'\0'
@@ -396,34 +438,42 @@ def encode_message(msg, body=True):
     return bytes(out)
 
 
-def decode_message(data, need_body=None):
+def _version(text):
+    """0x10 + the minor version of 'HTTP/1.x' at the start of text"""
+    return 0x10 + (ord(text[len(HTTP1)]) - ord('0'))
+
+
+def _start_line(line, headers):
+    """A Message from its start line"""
+    if line.upper().startswith(HTTP1):
+        rest = line[len(HTTP1) + 2:].lstrip(' \t')       # after 'HTTP/1.x '
+        m = re.match(r'(\d*)[ \t]*(.*)', rest)
+        status = int(m.group(1) or 0)
+        reason = m.group(2) or STATUS_REASONS.get(status, '')
+        return Message(status=status, reason=reason, headers=headers, version=_version(line))
+    parts = line.split(' ')
+    if len(parts) < REQUEST_LINE_PARTS:
+        raise IpppError('bad request line %r' % line)
+    method, path, ver = parts[0], ' '.join(parts[1:-1]), parts[-1]
+    version = _version(ver) if ver.upper().startswith(HTTP1) and len(ver) > len(HTTP1) else 0x11
+    return Message(method=method, path=path, headers=headers, version=version)
+
+
+def decode_message(data):
     """Decode a compact HTTP stream.  Returns (Message, consumed) where consumed is
     where the body starts; the body is everything after that (msg.body).
     Raises IpppError (or IndexError for truncated data)."""
     if not data or data[0] != IPPP_VERSION:
         raise IpppError('not compact HTTP (first byte %r)' % data[:1])
     raw, pos = _cstring(data, 1)
-    line = dict_expand(2, raw).decode('latin-1')
+    line = dict_expand(DICT_START_LINE, raw).decode('latin-1')
     headers = []
     while True:
         n, v, pos = decode_header(data, pos)
         if n is None:
             break
         headers.append((n, v))
-    if line.upper().startswith('HTTP/1.'):
-        version = 0x10 + (ord(line[7]) - 0x30)
-        rest = line[9:].lstrip(' \t')
-        m = re.match(r'(\d*)[ \t]*(.*)', rest)
-        status = int(m.group(1) or 0)
-        reason = m.group(2) or STATUS_REASONS.get(status, '')
-        msg = Message(status=status, reason=reason, headers=headers, version=version)
-    else:
-        parts = line.split(' ')
-        if len(parts) < 3:
-            raise IpppError('bad request line %r' % line)
-        method, path, ver = parts[0], ' '.join(parts[1:-1]), parts[-1]
-        version = 0x10 + (ord(ver[7]) - 0x30) if ver.upper().startswith('HTTP/1.') and len(ver) > 7 else 0x11
-        msg = Message(method=method, path=path, headers=headers, version=version)
+    msg = _start_line(line, headers)
     msg.body = data[pos:]
     return msg, pos
 
@@ -445,7 +495,7 @@ def request_complete(data):
 def _str(s):
     b = s.encode('latin-1') if isinstance(s, str) else s
     u = b.decode('latin-1').encode('utf-8')
-    if len(u) > 0xFFFF:
+    if len(u) > STR_MAX:
         raise IpppError('address string too long')
     return struct.pack('>H', len(u)) + u
 
@@ -458,10 +508,16 @@ def _unstr(data, pos):
     return raw.decode('utf-8', 'replace').encode('latin-1', 'replace').decode('latin-1'), pos + 2 + n
 
 
+@dataclass(eq=False, repr=False)
 class Datagram:
-    def __init__(self, conn_id, seq, flags, payload=b'', protocol=None, host=None, port=None):
-        self.conn_id, self.seq, self.flags, self.payload = conn_id, seq, flags, payload
-        self.protocol, self.host, self.port = protocol, host, port
+    """An IPPP datagram; protocol, host and port are its address header (flag F_ADDR)"""
+    conn_id: int
+    seq: int
+    flags: int
+    payload: bytes = b''
+    protocol: Optional[str] = None
+    host: Optional[str] = None
+    port: Optional[int] = None
 
     def __repr__(self):
         a = ' %s %s:%s' % (self.protocol, self.host, self.port) if self.flags & F_ADDR else ''
@@ -471,7 +527,7 @@ class Datagram:
     def header(self):
         h = struct.pack('>BiBB', IPPP_VERSION, self.conn_id, self.seq & 0xFF, self.flags) + b'\0' * 4
         if self.flags & F_ADDR:
-            h += _str(self.protocol or PROTOCOL_HTTP) + b'\x06\x10' + _str(self.host or '') + \
+            h += _str(self.protocol or PROTOCOL_HTTP) + ADDR_MARK + _str(self.host or '') + \
                 struct.pack('>H', self.port or 0)
         return h
 
@@ -480,14 +536,14 @@ class Datagram:
 
 
 def decode_datagram(data):
-    if len(data) < 11 or data[0] != IPPP_VERSION:
+    if len(data) < DGRAM_HEADER or data[0] != IPPP_VERSION:
         raise IpppError('not an IPPP datagram')
     _, conn, seq, flags = struct.unpack_from('>BiBB', data, 0)
-    pos = 11
+    pos = DGRAM_HEADER
     proto = host = port = None
     if flags & F_ADDR:
         proto, pos = _unstr(data, pos)
-        if data[pos:pos + 2] != b'\x06\x10':
+        if data[pos:pos + 2] != ADDR_MARK:
             raise IpppError('bad address header %r' % data[pos:pos + 2])
         host, pos = _unstr(data, pos + 2)
         port = struct.unpack_from('>H', data, pos)[0]
@@ -556,7 +612,7 @@ class Connection:
         if dg.flags & F_ABORT:
             self.aborted = True
             return 'closed'
-        if dg.seq in self.rx or ((dg.seq - self.next_rx) & 0xFF) >= 0x80:
+        if dg.seq in self.rx or ((dg.seq - self.next_rx) & 0xFF) >= SEQ_WINDOW:
             return None         # duplicate (the handheld numbers each datagram once)
         self.rx[dg.seq] = dg
         while self.next_rx in self.rx:
@@ -579,7 +635,9 @@ class Connection:
         return msg
 
     def response_datagrams(self, msg_or_payload):
-        payload = msg_or_payload if isinstance(msg_or_payload, (bytes, bytearray)) else encode_message(msg_or_payload)
+        payload = msg_or_payload
+        if not isinstance(payload, (bytes, bytearray)):
+            payload = encode_message(payload)
         dgs = split_payload(self.conn_id, bytes(payload), first_seq=self.tx_seq)
         self.tx_seq = (dgs[-1].seq + 1) & 0xFF
         self.answered = True
@@ -588,6 +646,7 @@ class Connection:
 
 # ------------------------------------------------------------------ minimal proxy
 ACCEPTED = ('application/vnd.wap.wmlc', 'text/plain', 'image/vnd.wap.wbmp')
+HTML_TYPES = ('text/html', 'application/xhtml+xml')
 
 
 def html_to_text(raw, charset='latin-1'):
@@ -674,11 +733,40 @@ def fetch(req, host=None, port=None, timeout=20, opener=None):
 def _doc(ctype, hdrs, body, url):
     """A page the browser gets as WML -> wml.Doc; None for other content."""
     charset = hdrs.get_content_charset() if hasattr(hdrs, 'get_content_charset') else None
-    if ctype in ('text/html', 'application/xhtml+xml'):
+    if ctype in HTML_TYPES:
         return wml.html_doc(body, url or 'http://localhost/', charset)
     if ctype.startswith('text/') and ctype != 'text/plain' or ctype == 'text/plain' and TEXT_AS_WML:
         return wml.text_doc(body.decode(charset or 'latin-1', 'replace'), url)
     return None
+
+
+def _error_card(status, reason, ctype, charset, body, url):
+    """An error page of the web server as a small card: the status, the page's first lines and the URL"""
+    text = ''
+    if ctype in HTML_TYPES:
+        d = wml.html_doc(body, url or 'http://localhost/', charset)
+        text = wml.doc_text(d) or d.title
+    elif ctype.startswith('text/'):
+        text = body.decode(charset or 'latin-1', 'replace')
+    text = '\n'.join(text.strip().split('\n')[:ERROR_TEXT_LINES])[:ERROR_TEXT_MAX]
+    return wml.error_deck(status, reason or STATUS_REASONS.get(status, ''),
+                          (text + '\n\n' if text else '') + (url or ''))
+
+
+def _shown(ctype, charset, body, doc, req, url):
+    """(body, content type) of an answer as the browser can show it"""
+    if doc is not None:
+        return wml_pages(doc, url), wml.CONTENT_TYPE
+    if ctype in ACCEPTED:
+        return body, ctype
+    if ctype in HTML_TYPES:
+        return _to_device_text(html_to_text(body, charset)), 'text/plain'
+    if ctype.startswith('text/'):
+        return _to_device_text(body.decode(charset or 'latin-1', 'replace')), 'text/plain'
+    note = '[%s, %d bytes, not shown]' % (ctype, len(body))
+    if wants_wml(req):
+        return wml.message_deck(wml.url_title(url), note), wml.CONTENT_TYPE
+    return _to_device_text(note), 'text/plain'
 
 
 def convert_response(status, reason, hdrs, body, req=None, url=None):
@@ -687,31 +775,10 @@ def convert_response(status, reason, hdrs, body, req=None, url=None):
     if req is not None and req.method == 'HEAD':
         body = b''
     doc = _doc(ctype, hdrs, body, url) if wants_wml(req) and body else None
-    if status >= 400 and wants_wml(req) and ctype != wml.CONTENT_TYPE:
-        # an error page of the web server: a small card with the status, and its first lines
-        text = ''
-        if ctype in ('text/html', 'application/xhtml+xml'):
-            d = wml.html_doc(body, url or 'http://localhost/', charset)
-            text = wml.doc_text(d) or d.title
-        elif ctype.startswith('text/'):
-            text = body.decode(charset or 'latin-1', 'replace')
-        text = '\n'.join(text.strip().split('\n')[:6])[:300]
-        body = wml.error_deck(status, reason or STATUS_REASONS.get(status, ''), (text + '\n\n' if text else '') + (url or ''))
-        out_type = wml.CONTENT_TYPE
-    elif doc is not None:
-        body, out_type = wml_pages(doc, url), wml.CONTENT_TYPE
-    elif ctype in ACCEPTED:
-        out_type = ctype
-    elif ctype in ('text/html', 'application/xhtml+xml'):
-        body, out_type = _to_device_text(html_to_text(body, charset)), 'text/plain'
-    elif ctype.startswith('text/'):
-        body, out_type = _to_device_text(body.decode(charset or 'latin-1', 'replace')), 'text/plain'
-    elif wants_wml(req):
-        body = wml.message_deck(wml.url_title(url), '[%s, %d bytes, not shown]' % (ctype, len(body)))
-        out_type = wml.CONTENT_TYPE
+    if status >= HTTP_ERROR_FIRST and wants_wml(req) and ctype != wml.CONTENT_TYPE:
+        body, out_type = _error_card(status, reason, ctype, charset, body, url), wml.CONTENT_TYPE
     else:
-        body = _to_device_text('[%s, %d bytes, not shown]' % (ctype, len(body)))
-        out_type = 'text/plain'
+        body, out_type = _shown(ctype, charset, body, doc, req, url)
     headers = [('Content-Type', out_type), ('Content-Length', str(len(body)))]
     for n in ('Date', 'Last-Modified', 'Expires', 'Location', 'Cache-Control', 'Content-Location'):
         v = hdrs.get(n)
@@ -759,7 +826,7 @@ def more_page(req, url, timeout=20, opener=None):
             return got
         status, reason, hdrs, raw, final = got
         ctype = (hdrs.get('Content-Type') or '').split(';')[0].strip().lower()
-        doc = _doc(ctype, hdrs, raw, final) if status == 200 else None
+        doc = _doc(ctype, hdrs, raw, final) if status == HTTP_OK else None
         if doc is None:
             return convert_response(status, reason, hdrs, raw, req, url=final)
         body = wml_pages(doc, orig, n, key)
@@ -815,9 +882,8 @@ VEC_DGRAM_NOADDR = bytes.fromhex('10fffffff9000000000000')
 VEC_DGRAM_HTTPS = '10000000030001000000000005687474707306100009313237' '2e302e302e311fa1'
 
 
-def selftest():
-    ok = 0
-    # request built by the handheld
+def _test_request():
+    """A request built by the handheld"""
     m, pos = decode_message(VEC_REQUEST)
     assert (m.method, m.path, m.version) == ('GET', '/index.html', 0x11), m
     assert m.headers == [('accept', 'application/vnd.wap.wmlc, text/plain'),
@@ -830,10 +896,12 @@ def selftest():
         ('x-rim-exclude-headers', 'etag, server, via, warning'), ('Content-Length', '0'),
         ('Host', 'www.example.com:80')])
     assert encode_message(m2) == VEC_REQUEST, encode_message(m2).hex()
-    ok += 3
-    # response serialised by the handheld's encoder
-    m, pos = decode_message(VEC_RESPONSE + b'hello world\n')
-    assert (m.status, m.reason) == (200, 'OK') and m.body == b'hello world\n'
+
+
+def _test_response():
+    """A response serialised by the handheld's encoder"""
+    m, _ = decode_message(VEC_RESPONSE + b'hello world\n')
+    assert (m.status, m.reason) == (HTTP_OK, 'OK') and m.body == b'hello world\n'
     assert m.headers == [('content-type', 'text/plain'), ('content-length', '12'),
                          ('date', 'Wed, 16 Dec 2026 10:00:00 GMT'), ('server', 'x'),
                          ('X-Foo', 'bar'), ('cache-control', 'no-cache'),
@@ -846,17 +914,21 @@ def selftest():
     m, _ = decode_message(VEC_RESPONSE_404)
     assert (m.status, m.reason, m.headers) == (404, 'Gone fishing', [])
     assert encode_message(Message(status=404, reason='Gone fishing'), body=False) == VEC_RESPONSE_404
-    ok += 4
-    # datagrams built by the handheld
+
+
+def _test_datagrams():
+    """Datagrams built by the handheld"""
     d = decode_datagram(VEC_DGRAM)
     assert (d.conn_id, d.seq, d.flags, d.protocol, d.host, d.port, d.payload) == \
         (5, 0, 1, 'httpc', 'www.example.com', 80, b'ABC'), d
     assert Datagram(5, 0, 1, b'ABC', 'httpc', 'www.example.com', 80).encode() == VEC_DGRAM
-    assert decode_datagram(VEC_DGRAM_CLOSE).flags == 5
+    assert decode_datagram(VEC_DGRAM_CLOSE).flags == F_ADDR | F_END
     d = decode_datagram(VEC_DGRAM_NOADDR)
     assert (d.conn_id, d.flags, d.payload) == (-7, 0, b'')
-    ok += 4
-    # integers, dates, splitting
+
+
+def _test_numbers():
+    """Integers and splitting"""
     for v in (0, 1, 127, 128, 255, 256, 65535, 1 << 24, 0xFFFFFFFF):
         assert decode_int(encode_int(v), 0) == (v, len(encode_int(v)))
     big = bytes(range(256)) * 9
@@ -866,10 +938,13 @@ def selftest():
     assert b''.join(x.payload for x in dgs) == big and [x.seq for x in dgs] == list(range(len(dgs)))
     p = push_datagrams(-2, Message(method='POST', path='/', headers=[('X-Rim-Push-Type', 'Browser-Message')]))
     assert p[0].flags == F_ADDR | F_END and p[0].port == PUSH_PORT
-    ok += 3
-    # connection: two-datagram request in reverse order, duplicate ignored
+
+
+def _test_connection():
+    """A two-datagram request in reverse order; an https link"""
     body = b'x' * 1500
-    req = Message(method='POST', path='/f', headers=[('Content-Length', str(len(body))), ('Host', 'h:80')], body=body)
+    req = Message(method='POST', path='/f', headers=[('Content-Length', str(len(body))), ('Host', 'h:80')],
+                  body=body)
     s = encode_message(req)
     d0 = Datagram(9, 0, F_ADDR, s[:900], 'httpc', 'h', 80)
     d1 = Datagram(9, 1, 0, s[900:])
@@ -886,9 +961,10 @@ def selftest():
     assert request_url(c.request()) == 'https://127.0.0.1:8097/sub/page2.html'
     assert request_url(Message(method='GET', path='/', headers=[('host', 'h:443')])) == 'https://h/'
     assert request_url(Message(method='GET', path='/a', headers=[('host', 'h:80')])) == 'http://h/a'
-    ok += 1
-    # answers: HTML -> WMLC for the browser, text for others; split pages; errors
-    import email.message
+
+
+def _test_answers():
+    """HTML -> WMLC for the browser, text for others; split pages"""
     hd = email.message.Message()
     hd['Content-Type'] = 'text/html; charset=utf-8'
     page = ('<title>T</title><p>caf\u00e9 <a href="b.html">B</a></p>' + '<p>%s</p>' % ('w ' * 3000)).encode()
@@ -907,31 +983,51 @@ def selftest():
     tr = Message(method='GET', path='/', headers=[('accept', 'text/plain'), ('host', 'h:80')])
     r = convert_response(200, 'OK', hd, page, tr)
     assert r.header('content-type') == 'text/plain' and r.body.startswith(b'T\ncaf\xe9 B')
+
+
+def _test_errors():
+    """Error answers: a card for the browser, text for others; a web server's error page as a card"""
+    hd = email.message.Message()
+    hd['Content-Type'] = 'text/html; charset=utf-8'
+    br = Message(method='GET', path='/a/i.html', headers=[('accept', 'application/vnd.wap.wmlc, text/plain'),
+                                                         ('host', 'h:8099')])
+    tr = Message(method='GET', path='/', headers=[('accept', 'text/plain'), ('host', 'h:80')])
     e = error_response(404, 'No such page', br)
     assert wml.decode(e.body) == '<wml><card id="c" title="404 Not Found"><p>No such page</p></card></wml>'
     assert error_response(404, 'x', tr).body == b'x'
-    r = convert_response(404, 'File not found', hd, b'<title>Oops</title><h1>Not here</h1><p>Gone.</p>', br,
-                         url='http://h:8099/x')
+    not_found = 404
+    page = b'<title>Oops</title><h1>Not here</h1><p>Gone.</p>'
+    r = convert_response(not_found, 'File not found', hd, page, br, url='http://h:8099/x')
     x = wml.decode(r.body)
-    assert r.status == 404 and x == ('<wml><card id="c" title="404 File not found"><p>Not here<br/>'
-                                     'Gone.</p><p>http://h:8099/x</p></card></wml>'), x
+    assert r.status == not_found and x == ('<wml><card id="c" title="404 File not found"><p>Not here<br/>'
+                                           'Gone.</p><p>http://h:8099/x</p></card></wml>'), x
     hd2 = email.message.Message()
     hd2['Content-Type'] = 'image/png'
     x = wml.decode(convert_response(500, '', hd2, b'\x89PNG', br, url='http://h/i').body)
     assert 'title="500 Internal Server Error"' in x and '<p>http://h/i</p>' in x, x
-    ok += 1
-    return ok
 
 
-if __name__ == '__main__':
-    n = selftest()
-    print('ippp selftest: %d groups ok' % n)
-    if len(sys.argv) > 1 and sys.argv[1] == 'dump':
-        for h in sys.argv[2:]:
-            b = bytes.fromhex(h)
-            d = decode_datagram(b)
+def selftest():
+    """The number of test groups passed"""
+    tests = (_test_request, _test_response, _test_datagrams, _test_numbers, _test_connection, _test_answers,
+             _test_errors)
+    for t in tests:
+        t()
+    return len(tests)
+
+
+def main(argv):
+    """The self-test; with 'dump HEX...', each datagram given in hex decoded"""
+    print('ippp selftest: %d groups ok' % selftest())
+    if len(argv) > 1 and argv[1] == 'dump':
+        for h in argv[2:]:
+            d = decode_datagram(bytes.fromhex(h))
             print(d)
             try:
                 print(decode_message(d.payload)[0])
-            except Exception as e:
+            except (ValueError, IndexError) as e:
                 print('payload:', e)
+
+
+if __name__ == '__main__':
+    main(sys.argv)
