@@ -122,6 +122,7 @@ class Bramble(Delivery, MailIn, MailOut, Services):
             h.state['service_books'] = sorted(set(h.state.get('service_books', [])) | {uid})
             h.save()
         elif f and not f.startswith('pin:'):
+            h.refs.pop(f, None)
             self.delivered(h.man, f)
         self.pump(h)
 

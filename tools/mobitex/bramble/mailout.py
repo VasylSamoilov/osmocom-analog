@@ -66,16 +66,19 @@ class MailOut:
                 try:
                     self.send_mail(h, path)
                 except Exception as e:  # noqa: BLE001
+                    h.refs.pop(path, None)
                     failed = os.path.join(SPOOL, 'failed', md)
                     os.makedirs(failed, exist_ok=True)
                     os.replace(path, os.path.join(failed, fn))
                     log('MAN %06X: %s not sent (%s: %s), moved to failed/%s/'
                         % (man, fn, type(e).__name__, e, md))
 
-    def keep_sent(self, h, msg, text):
-        """A new reference id; the mail's sender, subject and text kept under it for "More" and replies"""
-        ref = h.state.get('next_ref', 1)
-        h.state['next_ref'] = ref % REF_MAX + 1
+    def keep_sent(self, h, msg, text, ref=None):
+        """The mail's reference id, a new one unless given; its sender, subject and text kept under it for
+        "More" and replies"""
+        if ref is None:
+            ref = h.state.get('next_ref', 1)
+            h.state['next_ref'] = ref % REF_MAX + 1
         sent = h.state.setdefault('sent', {})
         sent[str(ref)] = {'from': msg.get('From', ''), 'subject': msg.get('Subject', ''), 'text': text}
         for k in sorted(sent, key=int)[:-SENT_KEEP]:
@@ -95,7 +98,7 @@ class MailOut:
             what = '%s (%s notice)' % (os.path.basename(path), notice)
             self.send_cmime(h, rp.notice_build(notice, text), what, path)
             return
-        ref = self.keep_sent(h, msg, text)
+        ref = h.refs[path] = self.keep_sent(h, msg, text, h.refs.get(path))
         prio = rp.PRIORITY_HIGH if (msg.get('X-Priority', '3').strip()[:1] in ('1', '2')
                                     or (msg.get('Importance') or '').lower() == 'high') else None
         full = text.encode('latin-1', 'replace')

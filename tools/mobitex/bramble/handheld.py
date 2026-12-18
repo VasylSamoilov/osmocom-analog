@@ -28,6 +28,7 @@ class Handheld:
         self.next_id = 1
         self.sending = {}       # datagram id -> inbox file
         self.retry = {}         # inbox file -> time it may be sent again
+        self.refs = {}          # inbox file -> its reference id, kept for its tries until delivered
         self.outq = []          # Outgoing datagrams waiting
         self.inflight = {}      # datagram id -> Outgoing sent, not yet acknowledged
         self.hold = 0           # after a return: send nothing new before this time
