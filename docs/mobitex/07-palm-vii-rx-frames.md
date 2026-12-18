@@ -415,7 +415,7 @@ standard defines beyond that is marked [inf].
    - With real SDR latency, put the SVP5 late in the window, just before the SVP6, and keep the TX scheduling relative to the base's own SVP6
      TX time.
 6. Expect an ACTIVE MRM to MAN 1, seq 0xF:
-   - REVISION INFO 0 (osmocom: FRI byte 0x11 and SVP1/SVP3 byte 17 are 0): MPAK type **0xC7**, length 12, octets 9–12 the coded ESN (no mode; 08 §11.11a);
+   - REVISION INFO 0 (osmocom's default: FRI byte 0x11 and SVP1/SVP3 byte 17 are 0, `--revision-info`): MPAK type **0xC7**, length 12, octets 9–12 the coded ESN (no mode; 08 §11.11a);
    - extended: **0xDF** (MASC LOWPOWER), subtype 7.
 
    Clear the MAN from the list and treat it as active.

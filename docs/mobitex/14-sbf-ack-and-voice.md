@@ -185,12 +185,12 @@ ABL 0x08 / ATL 0x0B (emergency) are a separate, non-deprecated pair (see 06 for 
 
 ## What osmocom does (2026-12-15)
 
-- **REVISION INFO stays 0** (FRI byte 0x11, SVP1/SVP3 byte 17), so no mobile should send `<SBF_ACK>` or 0xDF MPAKs.
+- **REVISION INFO is 0 by default** (`--revision-info`; FRI byte 0x11, SVP1/SVP3 byte 17), so no mobile should send `<SBF_ACK>` or 0xDF MPAKs.
 - **Passive `<SBF_ACK>` decoder (A.6 step 1):**
   - after an uplink header with CFlags bit 0, the first 72 bits of block 0 are tried as a short block (`mobitex_decode_short_block`, frame.c: 6 codewords, column-wise 12 × 6, the receive scrambler not advanced, CRC-16 over 4 bytes);
   - CRC good and byte 3 = `0x2s`: logged "SBF_ACK(seq=s) from MAN=…", taken as an ACK of that seq (`link_rx_answer`) and as a frame heard; a second copy within 0.5 s is dropped (A.5);
   - CRC bad: the bits go on as a normal block (on the downlink, in mobile mode, CFlags bit 0 is not looked at).
   - Checked offline with `tools/mobitex/burstdec/mkup.py out.cf32 born sbfack3 abd14` (the M3000 form, two copies): BORN, one SBF_ACK(seq=3) from MAN 00002A, its copy dropped, then the ABD; a BORN with CFlags bit 0 still decodes as a normal frame.
-  - This checks the decoder against the M3000 form only. That the Palm sends the same is [inf] until a real Palm is captured with REVISION INFO ≠ 0 (step 3 of the next steps; on air, with the operator's licence). There is no switch for that yet.
+  - This checks the decoder against the M3000 form only. That the Palm sends the same is [inf] until a real Palm is captured with REVISION INFO ≠ 0 (step 3 of the next steps; on air, with the operator's licence). The switch is `--revision-info` (default 0).
 - **Step 4** is already done: the uplink duplicate check (same seq and bytes within 30 s, `link_rx_mrm`) drops an MRM repeated after a repeated ATD.
 - **Voice (part B):** MAX_SPEECH 0; ATT, BKT, NAT and BBT are never sent; an uplink ABT, ATT or BKT is logged as "voice / line connection, not supported, not answered". BKT is no longer parsed with BKD's layout (that was a guess); NAT and BBT are only shown.

@@ -96,7 +96,7 @@ Failure reasons: no slot in 2 s; signal too low; aborted; **transmitter battery 
 | 0 / 200 / 400 / 800 ms | 4 (BORN, ACK, ACK, MODE) | registered, no repeats (first sweep; 0 ms rerun on the committed build: same) |
 | 1600 ms | 4–5 | marginal: one of two reruns repeated MODE and the base resent an MRM once |
 | 3200 / 4800 ms | 12–14 | broken: BORN repeated, every base MRM resent, the Palm ACKs each twice |
-- What fails first is the base's own 2 s downlink-MRM ACK timer (osmocom's choice, not from the Palm): above ~1.6 s round trip it fires before the Palm's ACK arrives. A real SDR's 100–300 ms is far from this.
+- What fails first is the base's own downlink-MRM ACK timer (osmocom's choice, not from the Palm; 2 s then, now at least 1.5 s, `LINK_ACK_TIMEOUT_S`, longer when the measured answer delay is): above ~1.6 s round trip it fires before the Palm's ACK arrives. A real SDR's 100–300 ms is far from this.
 - Covers registration only (DTESERV seq 15 + base-initiated MRMs). The ABD → grant → MRM data path (FRI-counted backoff) is **not yet measured**: needs an app sending data in the emulator.
 - osmocom: replies pre-empt SVP/FRI at the next frame boundary (mobitex.c `mobitex_tx_idle_tick`); a repeated uplink MRM (same seq) is re-ACKed and not delivered twice (the Palm's duplicate rule, 06 §4).
 
@@ -155,7 +155,13 @@ Frame lengths at 8 kbit/s with osmocom's 16-bit preamble: header-only 56 bits = 
    - With CYCLE 40 / TTN 39 it wakes ≈1.75 s before the next SVP6. That window must hold everything a sleeper has to hear (SVP3/4/5).
    - **Early is fatal for that SVP6** (its list is missed). Late costs only battery, up to the sync timer (39: 24.5 s on the VIIx, 34 s on the VII).
 
-### 11.3 What osmocom does today
+### 11.3 What osmocom did on 2026-12-15
+
+Since then the base follows §11.4: SVP6s on a fixed sweep grid (`mobitex.c:mobitex_tx_sweep`), the values of
+`--battery-saving` (default medium: CYCLE 40, TTN 39, TRANSACTION 40), EVAL 60/3, DEEP SLEEP INHIBIT 0,
+SVP6NUM the sweep count, an awake-until time per mobile and the SVP6 traffic list (`link.c`). The rest of
+this section and the values in 11.5 to 11.8 describe the code of that day.
+
 - **Rotation.** SVP1, SVP6, SVP3, SVP2-or-SVP1, one step per `--svp-interval`. The SVP5 is put directly before the SVP6. Each SVP is followed by an FRI and the free-cycle window (rand_slots × slot = 340 ms of CFlags-2 silence frames).
   - The default `svp_interval` is **0.5 s** (`svp_interval` in main.c), not 1 s.
   - **The countdown stops while the FRI is pending, during the free-cycle window and whenever `link_tx` sends a frame.** `mobitex_tx_idle_tick` returns before `tx_svp_timer -= elapsed`, and that elapsed time is lost.
@@ -190,7 +196,7 @@ Frame lengths at 8 kbit/s with osmocom's 16-bit preamble: header-only 56 bits = 
 - **Between SVP6s:** SVP1 + FRI for normal-mode mobiles at `--svp-interval` (any value). These are not part of the battery timing.
 - **Option bounds**, so that no value makes the network inoperable:
   - 1 ≤ TTN ≤ CYCLE − 1;
-  - CYCLE × 250 ms ≥ burst + SVP6 + FRI + free cycle (≈ 0.6 s), so CYCLE ≥ 3;
+  - CYCLE × 250 ms ≥ burst + SVP6 + FRI + free cycle (≈ 0.6 s), so CYCLE ≥ 3 (the base refuses a cycle below 8 and a transaction time below 12);
   - warn when TTN < 7 (a Palm will never stand by; harmless);
   - warn when TTN × 0.5 s + 5 s < CYCLE × 0.25 s (sync timer shorter than the cycle; cannot happen with TTN = CYCLE − 1).
   - For short bench cycles: CYCLE 12 / TTN 11 (3 s, Palm off for 1.25 s); CYCLE 8 / TTN 7 is the smallest with stand-by.
@@ -199,7 +205,7 @@ Frame lengths at 8 kbit/s with osmocom's 16-bit preamble: header-only 56 bits = 
 - **PERIOD counts sweep periods (SVP6s)** [std figure caption L10733ff; inf].
   - SVP3 goes before every PERIOD3-th SVP6, SVP5 before every PERIOD5-th SVP6.
   - Odd, because a modem with SKIPNUM = 2^k monitors one SVP6 in 2^k. gcd(odd, 2^k) = 1, so every phase class sees an SVP3/SVP5 every PERIOD × SKIPNUM sweeps. With an even period some modems would never see one.
-  - osmocom's SVP5 counter (`tx_svp5_count`, incremented per SVP6 slot) already counts this way.
+  - osmocom's sweep counter (`sweep_count`, incremented per SVP6) counts this way.
   - For SVP3, **PERIOD 1** (every sweep) is legal (1–15) and gives the battery Palm its MAX_REP at the first wake. The MIS operator value is 5.
     - With PERIOD 5 and CYCLE 40, a Palm that just entered battery mode or roamed in waits up to 50 s for MAX_REP. Until then it uses its zero-default, which gives up after the first try (mobitex.c SVP3 comment).
     - So: PERIOD 1. An extra SVP3 between SVP6s does not help a sleeper.
@@ -372,7 +378,7 @@ The timer is SVP6 byte 9 × 250 ms. The default byte 9 is 0x28 (10 s). A timer o
 - MASC also calls power saving "the normal operating mode" (L8612).
 
 #### e. Consequences for link.c [inf from a–d]
-1. **Mode becomes three-valued: unknown (the default in `mobile_get`), normal, battery.**
+1. **Mode becomes three-valued: unknown (the default in `link_mobile_get`), normal, battery.**
    - Learn it from MODE octet 9 only; at REVISION ≥ 1 also from 0xDF SSS (111 = normal).
    - Not from ACTIVE (ESN). Correct the ACTIVE decoder comment.
 2. **Unknown is scheduled like battery:** `link_listens()` needs a known window, and `link_svp6_list()` lists it.
