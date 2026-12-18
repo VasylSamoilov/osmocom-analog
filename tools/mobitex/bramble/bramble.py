@@ -161,7 +161,7 @@ class Bramble:
     def registration(self, h, dg):
         """A handheld's registration request (to the registration MAN, port 3): answer from
         that MAN with a host routing table of one record, our gateway MAN as the default."""
-        log('MAN %06X: registration request %s' % (h.man, rp.registration_text(dg['data'])))
+        log('MAN %06X: registration request %s' % (h.man, rp.registration_text(dg.data)))
         did = h.next_id
         h.next_id = h.next_id % 127 + 1
         for part in rp.mdp_build(did, rp.registration_reply(MAN), sport=REG_PORT, dport=REG_PORT):
@@ -187,10 +187,10 @@ class Bramble:
         except ValueError as e:
             log('MAN %06X: bad MDP part (%s): %s' % (man, e, pl.hex()))
             return
-        if p['kind'] == 'ack':
-            h.inflight.pop(p['id'], None)
-            f = h.sending.pop(p['id'], None)
-            log('MAN %06X: datagram %d acknowledged%s' % (man, p['id'], f and ' (%s)' % os.path.basename(f) or ''))
+        if p.kind == 'ack':
+            h.inflight.pop(p.id, None)
+            f = h.sending.pop(p.id, None)
+            log('MAN %06X: datagram %d acknowledged%s' % (man, p.id, f and ' (%s)' % os.path.basename(f) or ''))
             if f and f.startswith('sb:'):
                 uid = f[3:]
                 h.sb_sent.pop(uid, None)
@@ -200,66 +200,73 @@ class Bramble:
                 self.delivered(man, f)
             self.pump(h)
             return
-        if p['kind'] in ('part-ack', 'probe', 'control'):
-            log('MAN %06X: MDP %s %s' % (man, p['kind'], p))
+        if p.kind in ('part-ack', 'probe', 'control'):
+            log('MAN %06X: MDP %s %s' % (man, p.kind, p.as_dict()))
             return
-        if p['part_ack']:
-            self.send_mpak(man, bytes([p['id'], p['part']]), sender=dest)
+        if p.part_ack:
+            self.send_mpak(man, bytes([p.id, p.part]), sender=dest)
         dg = h.asm.add(p)
         if not dg:
             return
-        if dg['ack']:
-            self.send_mpak(man, bytes([dg['id']]), sender=dest)
-        if dest == REG_MAN or dg['dport'] == REG_PORT:
-            if not dg['repeat']:
+        if dg.ack:
+            self.send_mpak(man, bytes([dg.id]), sender=dest)
+        if dest == REG_MAN or dg.dport == REG_PORT:
+            if not dg.repeat:
                 self.registration(h, dg)
             return
-        if dg['repeat']:
-            log('MAN %06X: datagram %d again, acknowledged, dropped' % (man, dg['id']))
+        if dg.repeat:
+            log('MAN %06X: datagram %d again, acknowledged, dropped' % (man, dg.id))
             return
-        if dg['dport'] != rp.GME_PORT:
-            log('MAN %06X: datagram %d to port %d (%d bytes), not handled' % (man, dg['id'], dg['dport'], len(dg['data'])))
+        if dg.dport != rp.GME_PORT:
+            log('MAN %06X: datagram %d to port %d (%d bytes), not handled' % (man, dg.id, dg.dport, len(dg.data)))
             return
         try:
-            g = rp.gme_parse(dg['data'])
+            g = rp.gme_parse(dg.data)
         except ValueError as e:
-            log('MAN %06X: bad envelope (%s): %s' % (man, e, dg['data'].hex()))
+            log('MAN %06X: bad envelope (%s): %s' % (man, e, dg.data.hex()))
             return
+        self.envelope(h, g)
+
+    def envelope(self, h, g):
+        """An envelope from the handheld: a PIN message to relay, a registration confirmation, or the
+        data of a service"""
+        man = h.man
         log('MAN %06X: envelope %s txid %08X type %s command %d' %
-            (man, [(hex(t), v) for t, v in g['fields']], g['txid'], g['ctype'], g['command']))
-        pins = [v.decode() for t, v in g['fields'] if t == 0x20 and v.isdigit() and 6 <= len(v) <= 8]
-        if pins and g['command'] == 3:
+            (man, [(hex(t), v) for t, v in g.fields], g.txid, g.ctype, g.command))
+        pins = [v.decode() for t, v in g.fields if t == rp.GME_TAG_SERVICE and v.isdigit()
+                and rp.PIN_DIGITS[0] <= len(v) <= rp.PIN_DIGITS[1]]
+        if pins and g.command == rp.GME_DATA:
             self.relay_pin(h, g, pins[0])
             return
-        if g['ctype'] == b'RIM_REG':
+        if g.ctype == b'RIM_REG':
             log('MAN %06X: registration confirmed (RIM_REG)' % man)
             return
-        if g['command'] == 3 and g['ctype'] == b'IPPP':
+        if g.command == rp.GME_DATA and g.ctype == b'IPPP':
             try:
-                self.browser(h, rp.container_parse(g['content'])[0])
+                self.browser(h, rp.container_parse(g.content)[0])
             except ValueError as e:
                 log('MAN %06X: browser container not decoded (%s)' % (man, e))
             return
-        if g['command'] == 3 and g['ctype'] == b'ALP':
+        if g.command == rp.GME_DATA and g.ctype == b'ALP':
             try:
-                self.lookup(h, rp.container_parse(g['content'])[0])
+                self.lookup(h, rp.container_parse(g.content)[0])
             except ValueError as e:
                 log('MAN %06X: lookup container not decoded (%s)' % (man, e))
             return
-        if g['command'] != 3 or g['ctype'] != b'CMIME':
+        if g.command != rp.GME_DATA or g.ctype != b'CMIME':
             return
         try:
-            content, info = rp.container_parse(g['content'])
+            content, _ = rp.container_parse(g.content)
             m = rp.mail_parse(content)
         except ValueError as e:
-            log('MAN %06X: mail not decoded (%s): %s' % (man, e, g['content'].hex()))
+            log('MAN %06X: mail not decoded (%s): %s' % (man, e, g.content.hex()))
             return
-        if m['command'] == 4:
+        if m.command == rp.CMD_MORE_REQUEST:
             self.more(h, m)
-        elif m['command'] in (1, 2):
-            self.mail_from_handheld(h, m, g['txid'])
+        elif m.command in (rp.CMD_MESSAGE_1, rp.CMD_MESSAGE):
+            self.mail_from_handheld(h, m, g.txid)
         else:
-            log('MAN %06X: CMIME command 0x%02X not handled: %s' % (man, m['command'], content.hex()))
+            log('MAN %06X: CMIME command 0x%02X not handled: %s' % (man, m.command, content.hex()))
 
     def save_outbox(self, h, name, text):
         d = os.path.join(SPOOL, 'outbox', '%06X' % h.man)
@@ -271,10 +278,10 @@ class Bramble:
 
     def mail_from_handheld(self, h, m, txid):
         """A message, a reply or forward, or a read receipt from the handheld."""
-        ref = rp.mail_int(m, 0xF1) or 0
-        receipts = [p for p in rp.flat_parts(m['parts']) if p['kind'] == rp.KIND_RECEIPT]
+        ref = rp.mail_int(m, rp.TAG_REF) or 0
+        receipts = [p for p in rp.flat_parts(m.parts) if p.kind == rp.KIND_RECEIPT]
         if receipts:
-            r = rp.receipt_parse(receipts[0]['data'])
+            r = rp.receipt_parse(receipts[0].data)
             status = {0x10: 'read', 0x20: 'delivered', 0x40: 'error'}.get((r.get(0xFA) or b'\0')[0], '?')
             oref = int.from_bytes(r.get(0xF1, b''), 'big') if r.get(0xF1) else None
             fn = self.save_outbox(h, 'receipt-%s.txt' % oref, 'Receipt: %s\nOriginal-Ref: %s\nBy: %s\n' %
@@ -283,7 +290,7 @@ class Bramble:
             return
         text = rp.mail_text(m).replace('From: pin:%d' % h.man, 'From: %d@%s' % (h.man, DOMAIN))
         body = rp.mail_body(m).decode('latin-1')
-        oref = rp.mail_int(m, 0xF2)
+        oref = rp.mail_int(m, rp.TAG_ORIGINAL_REF)
         if oref is not None:
             orig = h.state.get('sent', {}).get(str(oref))
             if not orig:
@@ -294,9 +301,9 @@ class Bramble:
                 orig['from'], orig['subject'], orig['text'])
             text += quote
             body += quote
-        subject = b''.join(rp.mail_fields(m, 8)[:1]).rstrip(b'\0').decode('latin-1')
+        subject = b''.join(rp.mail_fields(m, rp.TAG_SUBJECT)[:1]).rstrip(b'\0').decode('latin-1')
         recipients, bad = [], []
-        for t in (4, 5, 6):
+        for t in (rp.TAG_TO, rp.TAG_CC, rp.TAG_BCC):
             for v in rp.mail_fields(m, t):
                 raw = v.decode('latin-1').partition('\0')[0].strip()
                 kind, addr, name = rp.address_kind(v.decode('latin-1'))
@@ -430,16 +437,16 @@ class Bramble:
 
     def more(self, h, m):
         """The handheld asks for more of a long text (command 4)."""
-        orig = h.state.get('sent', {}).get(str(m['ref']))
+        orig = h.state.get('sent', {}).get(str(m.ref))
         if not orig:
-            log('MAN %06X: "More" for message %d, which we no longer have: error 0x43' % (h.man, m['ref']))
-            self.send_cmime(h, rp.error_build(m['ref'], 0x43), 'error 0x43')
+            log('MAN %06X: "More" for message %d, which we no longer have: error 0x43' % (h.man, m.ref))
+            self.send_cmime(h, rp.error_build(m.ref, 0x43), 'error 0x43')
             return
         full = orig['text'].encode('latin-1', 'replace')
-        off = m['held']
-        piece = full[off:off + max(1, min(m['wanted'], MORE_MAX))]
-        log('MAN %06X: "More" for message %d: %d bytes from %d of %d' % (h.man, m['ref'], len(piece), off, len(full)))
-        self.send_cmime(h, rp.more_build(m['ref'], m['part_id'], off, len(full), piece), 'more data')
+        off = m.held
+        piece = full[off:off + max(1, min(m.wanted, MORE_MAX))]
+        log('MAN %06X: "More" for message %d: %d bytes from %d of %d' % (h.man, m.ref, len(piece), off, len(full)))
+        self.send_cmime(h, rp.more_build(m.ref, m.part_id, off, len(full), piece), 'more data')
 
     def returned(self, flags, man, ct, pl):
         """The network gave back one of our MPAKs: not delivered (send the mail again in a
@@ -591,8 +598,9 @@ class Bramble:
         the handhelds' PIN key): pass it on unchanged to the MAN = PIN, the destination field
         (0x20) replaced by the sender's PIN (0x10)."""
         to = self.handheld(int(pin))
-        fields = [(0x10, str(h.man).encode()) if t == 0x20 else (t, v) for t, v in g['fields']]
-        g2 = rp.gme_build(g['txid'], g['content'], fields, ctype=g['ctype'])
+        fields = [(rp.GME_TAG_GATEWAY, str(h.man).encode()) if t == rp.GME_TAG_SERVICE else (t, v)
+                  for t, v in g.fields]
+        g2 = rp.gme_build(g.txid, g.content, fields, ctype=g.ctype)
         log('MAN %06X: PIN message to %s (MAN %06X), relayed' % (h.man, pin, to.man))
         self.send_datagram(to, g2, 'PIN message from %d' % h.man, 'pin:%d' % h.man)
 
@@ -613,15 +621,15 @@ class Bramble:
                         continue
                     rec = dict(zip(keys, [x.strip() for x in line.rstrip('\n').split(';')]))
                     hay = ' '.join(rec.get(k, '') for k in ('name', 'email', 'company')).lower()
-                    if all(w in hay for w in q.get('query', '').lower().split()):
+                    if all(w in hay for w in (q.query if q.query is not None else '').lower().split()):
                         found.append([(k, rec.get(k, '')) for k in keys])
         except OSError:
             pass
-        count = q['count'] or 10
-        page = found[q['offset']:q['offset'] + count]
-        log('MAN %06X: lookup %r: %d found, %d sent from %d' % (h.man, q.get('query'), len(found), len(page), q['offset']))
+        count = q.count or rp.ALP_COUNT_DEFAULT
+        page = found[q.offset:q.offset + count]
+        log('MAN %06X: lookup %r: %d found, %d sent from %d' % (h.man, q.query, len(found), len(page), q.offset))
         h.txid = (h.txid + 1) & 0x7FFFFFFF
-        g = rp.gme_build(h.txid, rp.container_build(rp.alp_build_results(q['id'], page, len(found)), STORED),
+        g = rp.gme_build(h.txid, rp.container_build(rp.alp_build_results(q.id, page, len(found)), STORED),
                          [(0x10, ALP_SERVICE)], ctype=b'ALP')
         self.send_datagram(h, g, 'lookup answer')
 

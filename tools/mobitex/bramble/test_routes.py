@@ -68,17 +68,17 @@ class Base:
                 continue
             man = int.from_bytes(d[1:4], 'big')
             p = rp.mdp_parse(d[11:])
-            if p['kind'] != 'data':
+            if p.kind != 'data':
                 continue
             dg = self.asm.setdefault(man, rp.MdpAssembler()).add(p)
             if not dg:
                 continue
-            if dg['ack']:
-                self.mpak(man, bytes([dg['id']]))
-            g = rp.gme_parse(dg['data'])
-            if g['command'] != 3 or g['ctype'] != b'CMIME':
+            if dg.ack:
+                self.mpak(man, bytes([dg.id]))
+            g = rp.gme_parse(dg.data)
+            if g.command != rp.GME_DATA or g.ctype != b'CMIME':
                 continue        # service books
-            content = rp.container_parse(g['content'])[0]
+            content = rp.container_parse(g.content)[0]
             r = rp.Reader(content[1:])
             if content[0] == 0xFB:
                 ref, addrs = rp.read_int30(r), []

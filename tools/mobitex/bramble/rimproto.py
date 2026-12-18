@@ -36,11 +36,14 @@ Layers, inside a Mobitex DATA MPAK between the handheld and its mail gateway MAN
             Body part: fields (tag 1 = kind and encoding: 2 bytes, 02 01 = text) | 0 |
             text (string).
 
-The published capture (Kingpin, @stake, January 2002) is the test vector: python3 rimproto.py
+A published capture of a RIM 950's mail (January 2002) is the test vector: python3 rimproto.py
 """
 
+import dataclasses
 import datetime
 import struct
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Tuple
 
 import rimlz
 
@@ -48,6 +51,49 @@ GME_PORT = 2
 MDP_FIRST = 504
 MDP_NEXT = 509
 MDP_MAX_PARTS = 32
+MDP_FIRST_HEADER = 8
+MDP_NEXT_HEADER = 3
+MDP_CONTROL = 0x7F            # byte 1 of a control answer
+MDP_PART_MASK = 0x7F
+MDP_WANT_ACK = 0x80           # byte 1: acknowledge this part; byte 3: acknowledge the datagram
+MDP_CONTROL_TYPE = 0x07
+MDP_REPEATS_KEPT = 16         # datagrams remembered to tell a repeat
+MDP_PART_ACK_BYTES = 2        # [id, part]
+BYTE_LIMIT, WORD_LIMIT = 0x100, 0x10000   # values a 1-byte and a 2-byte field hold
+
+VARINT_MAX_BYTES = 5
+TXID_BYTES = 4
+
+GME_VERSION = 0x20
+VERSION_MASK = 0xF0
+GME_P = 0x50                  # 'P'
+GME_DATA = 3                  # the command that carries content
+GME_DATA_MARKER = 0x40
+GME_LENGTH_WIDTH = 4          # the content length is sent as a 4-byte varint
+GME_TAG_GATEWAY = 0x10        # the service id (from the gateway) or the handheld's MAN (from it)
+GME_TAG_SERVICE = 0x20        # from the handheld: a service id it uses (or a PIN)
+
+CODING_COMPRESSED = 0x10      # the container's coding byte: compressed, no cipher
+CIPHER_MASK = 0x0F
+
+CMIME_VERSION = 0x10
+CMD_MESSAGE_1, CMD_MESSAGE = 1, 2
+CMD_MORE_REQUEST, CMD_MORE_DATA = 4, 5
+CMD_SYSTEM, CMD_NETWORK, CMD_REGISTRATION = 0xF7, 0xF8, 0xF9
+CMD_CONFIRM, CMD_ERROR = 0xFB, 0xFE
+NOTICES = {'system': CMD_SYSTEM, 'network': CMD_NETWORK, 'registration': CMD_REGISTRATION}
+
+TAG_FROM, TAG_SENDER, TAG_REPLY_TO, TAG_TO, TAG_CC, TAG_BCC = 1, 2, 3, 4, 5, 6
+TAG_DATE, TAG_SUBJECT, TAG_MESSAGE_ID, TAG_ORIGINAL_ID, TAG_PRIORITY = 7, 8, 9, 10, 0x0B
+TAG_REF, TAG_ORIGINAL_REF, TAG_KIND, TAG_CONFIRM = 0xF1, 0xF2, 0xF6, 0xF8
+PART_TAG_KIND, PART_TAG_TOTAL, PART_TAG_PART_ID, PART_TAG_NAME = 1, 0xF0, 0xF1, 0xF2
+PART_KIND_BYTES = 2
+INT30 = 0x30
+INT30_SIZES = (1, 2, 4)
+DATE_BYTES = 4
+PRIORITY_HIGH = 2
+ATTACHMENT_NAME_MAX = 64
+PIN_DIGITS = (6, 8)
 
 
 # ---- varints and strings ----
@@ -88,7 +134,7 @@ class Reader:
 
     def vint(self):
         v = 0
-        for _ in range(5):
+        for _ in range(VARINT_MAX_BYTES):
             c = self.u8()
             v = (v << 7) | (c & 0x7F)
             if not c & 0x80:
@@ -101,6 +147,15 @@ class Reader:
     def rest(self):
         return self.take(self.left())
 
+    def tagged(self):
+        """tag (1) + string ... up to a tag 0"""
+        fields = []
+        while True:
+            t = self.u8()
+            if t == 0:
+                return fields
+            fields.append((t, self.vstr()))
+
 
 def vstr(b):
     return vint_enc(len(b)) + bytes(b)
@@ -108,27 +163,56 @@ def vstr(b):
 
 # ---- MDP ----
 
+@dataclass
+class MdpPart:
+    """One MDP part (kind 'data', 'ack', 'part-ack', 'control', 'probe'), or a whole datagram from
+    MdpAssembler (the first part's fields, all the data, repeat)"""
+    kind: str
+    id: int
+    part: Optional[int] = None
+    part_ack: bool = False
+    count: int = 0
+    flags: Optional[int] = None       # first part only
+    ack: bool = False                 # first part: acknowledge the datagram
+    control: int = 0
+    sport: int = 0
+    dport: int = 0
+    data: bytes = b''
+    code: Optional[int] = None        # control answer
+    rest: bytes = b''
+    repeat: bool = False              # a whole datagram: one already received
+
+    def as_dict(self):
+        """The fields this kind of part carries, as they are logged"""
+        names = {'probe': ('kind', 'id'), 'ack': ('kind', 'id'), 'part-ack': ('kind', 'id', 'part'),
+                 'control': ('kind', 'id', 'code', 'rest')}.get(self.kind)
+        if names is None:
+            names = ('kind', 'id', 'part', 'part_ack', 'count') + (
+                ('flags', 'ack', 'control', 'sport', 'dport', 'data') if self.part == 0 else ('data',))
+        return {name: getattr(self, name) for name in names}
+
+
 def mdp_parse(data):
-    """One MDP part -> dict (kind 'data', 'ack', 'part-ack', 'control', 'probe')."""
+    """One MDP part -> MdpPart"""
     d = bytes(data)
     if len(d) == 1:
-        return {'kind': 'probe' if d[0] == 0 else 'ack', 'id': d[0]}
-    if len(d) == 2:
-        return {'kind': 'part-ack', 'id': d[0], 'part': d[1] & 0x7F}
-    if len(d) >= 3 and d[1] == 0x7F:
-        return {'kind': 'control', 'id': d[0], 'code': d[2], 'rest': d[3:]}
-    if len(d) < 3:
+        return MdpPart('probe' if d[0] == 0 else 'ack', d[0])
+    if len(d) == MDP_PART_ACK_BYTES:
+        return MdpPart('part-ack', d[0], part=d[1] & MDP_PART_MASK)
+    if len(d) >= MDP_NEXT_HEADER and d[1] == MDP_CONTROL:
+        return MdpPart('control', d[0], code=d[2], rest=d[3:])
+    if len(d) < MDP_NEXT_HEADER:
         raise ValueError('MDP part too short')
-    part = d[1] & 0x7F
-    p = {'kind': 'data', 'id': d[0], 'part': part, 'part_ack': bool(d[1] & 0x80),
-         'count': (d[2] & 0x7F) + 1}
+    part = d[1] & MDP_PART_MASK
+    p = MdpPart('data', d[0], part=part, part_ack=bool(d[1] & MDP_WANT_ACK),
+                count=(d[2] & MDP_PART_MASK) + 1)
     if part == 0:
-        if len(d) < 8:
+        if len(d) < MDP_FIRST_HEADER:
             raise ValueError('MDP first part too short')
-        p.update(flags=d[3], ack=bool(d[3] & 0x80), control=d[3] & 7,
-                 sport=d[4] << 8 | d[5], dport=d[6] << 8 | d[7], data=d[8:])
+        p.flags, p.ack, p.control = d[3], bool(d[3] & MDP_WANT_ACK), d[3] & MDP_CONTROL_TYPE
+        p.sport, p.dport, p.data = d[4] << 8 | d[5], d[6] << 8 | d[7], d[MDP_FIRST_HEADER:]
     else:
-        p['data'] = d[3:]
+        p.data = d[MDP_NEXT_HEADER:]
     return p
 
 
@@ -143,69 +227,86 @@ def mdp_build(did, data, sport=GME_PORT, dport=GME_PORT, ack=False):
     if len(chunks) > MDP_MAX_PARTS:
         raise ValueError('datagram too long (%d parts)' % len(chunks))
     n = len(chunks) - 1
-    parts = [bytes([did, 0, n, 0x80 if ack else 0, sport >> 8, sport & 0xFF, dport >> 8, dport & 0xFF]) + chunks[0]]
+    flags = MDP_WANT_ACK if ack else 0
+    header = bytes([did, 0, n, flags, sport >> 8, sport & 0xFF, dport >> 8, dport & 0xFF])
+    parts = [header + chunks[0]]
     for i, c in enumerate(chunks[1:], 1):
         parts.append(bytes([did, i, n]) + c)
     return parts
+
+
+@dataclass
+class _Collecting:
+    count: int
+    parts: Dict[int, bytes] = field(default_factory=dict)
+    first: Optional[MdpPart] = None
 
 
 class MdpAssembler:
     """Collects the parts of the datagrams from one MAN."""
 
     def __init__(self):
-        self.pending = {}   # id -> {'count', 'parts': {n: data}, 'first': dict}
+        self.pending = {}   # id -> _Collecting
         self.done = []      # recent (id, data) to drop repeats
 
     def add(self, p):
-        """Returns (complete datagram dict or None)."""
-        e = self.pending.setdefault(p['id'], {'count': p['count'], 'parts': {}, 'first': None})
-        if p['part'] >= e['count']:
+        """The whole datagram (an MdpPart with all the data) once its last part came, else None"""
+        e = self.pending.setdefault(p.id, _Collecting(p.count))
+        if p.part >= e.count:
             return None
-        e['parts'][p['part']] = p['data']
-        if p['part'] == 0:
-            e['first'] = p
-        if e['first'] is None or len(e['parts']) < e['count']:
+        e.parts[p.part] = p.data
+        if p.part == 0:
+            e.first = p
+        if e.first is None or len(e.parts) < e.count:
             return None
-        del self.pending[p['id']]
-        data = b''.join(e['parts'][i] for i in range(e['count']))
-        key = (p['id'], data)
-        if key in self.done:
-            return {'repeat': True, **e['first'], 'data': data}
-        self.done = (self.done + [key])[-16:]
-        return {'repeat': False, **e['first'], 'data': data}
+        del self.pending[p.id]
+        data = b''.join(e.parts[i] for i in range(e.count))
+        key = (p.id, data)
+        repeat = key in self.done
+        if not repeat:
+            self.done = (self.done + [key])[-MDP_REPEATS_KEPT:]
+        return dataclasses.replace(e.first, data=data, repeat=repeat)
 
 
 # ---- GME ----
 
+@dataclass
+class Gme:
+    version: int
+    fields: List[Tuple[int, bytes]] = field(default_factory=list)
+    txid: int = 0
+    ctype: bytes = b''
+    command: int = 0
+    marker: Optional[int] = None      # a data command
+    content: Optional[bytes] = None   # a data command
+    rest: Optional[bytes] = None      # any other command
+
+
 def gme_parse(data):
     r = Reader(data)
-    g = {'version': r.u8(), 'fields': []}
-    if g['version'] & 0xF0 != 0x20:
-        raise ValueError('GME version 0x%02X' % g['version'])
-    while True:
-        t = r.u8()
-        if t == 0:
-            break
-        g['fields'].append((t, r.vstr()))
-    g['txid'] = struct.unpack('>I', r.take(4))[0]
-    if r.u8() != 0x50:
+    g = Gme(r.u8())
+    if g.version & VERSION_MASK != GME_VERSION:
+        raise ValueError('GME version 0x%02X' % g.version)
+    g.fields = r.tagged()
+    g.txid = struct.unpack('>I', r.take(TXID_BYTES))[0]
+    if r.u8() != GME_P:
         raise ValueError('GME: no P')
-    g['ctype'] = r.vstr()
-    g['command'] = r.u8()
-    if g['command'] == 3:
-        g['marker'] = r.u8()
-        g['content'] = r.take(r.vint())
+    g.ctype = r.vstr()
+    g.command = r.u8()
+    if g.command == GME_DATA:
+        g.marker = r.u8()
+        g.content = r.take(r.vint())
     else:
-        g['rest'] = r.rest()
+        g.rest = r.rest()
     return g
 
 
 def gme_build(txid, content, fields=(), ctype=b'CMIME'):
-    out = bytes([0x20])
+    out = bytes([GME_VERSION])
     for t, v in fields:
         out += bytes([t]) + vstr(v)
-    out += b'\0' + struct.pack('>I', txid) + b'P' + vstr(ctype) + b'\x03\x40'
-    return out + vint_enc(len(content), 4) + content
+    out += b'\0' + struct.pack('>I', txid) + bytes([GME_P]) + vstr(ctype) + bytes([GME_DATA, GME_DATA_MARKER])
+    return out + vint_enc(len(content), GME_LENGTH_WIDTH) + content
 
 
 # ---- container ----
@@ -219,14 +320,14 @@ def container_parse(data):
         raise ValueError('container: algorithm %d (keyed) not supported' % alg)
     alias = r.vstr()
     coding = r.u8()
-    if coding & 0x0F:
-        raise ValueError('container: cipher %d not supported' % (coding & 0x0F))
+    if coding & CIPHER_MASK:
+        raise ValueError('container: cipher %d not supported' % (coding & CIPHER_MASK))
     if not coding >> 4:
         return r.rest(), {'alias': alias, 'coding': coding}
     try:
         return rimlz.decompress(r.rest(), strict=False)[0], {'alias': alias, 'coding': coding}
     except rimlz.FormatError as e:
-        raise ValueError('container: %s' % e)
+        raise ValueError('container: %s' % e) from None
 
 
 def container_build(data, compressed_form=True):
@@ -234,7 +335,7 @@ def container_build(data, compressed_form=True):
     which the handheld's decoder needs), or plain."""
     if not compressed_form:
         return b'\0\0\0\x00' + data
-    return b'\0\0\0\x10' + rimlz.compress(data, pad8=True)
+    return b'\0\0\0' + bytes([CODING_COMPRESSED]) + rimlz.compress(data, pad8=True)
 
 
 # ---- registration ----
@@ -246,23 +347,29 @@ def container_build(data, compressed_form=True):
 # one host routing record with that gateway as its default. It then sends the gateway an
 # envelope with the content type "RIM_REG".
 
+REG_20 = b'\x21\x07'
+REG_25 = b'\x30\x07\x80\x28'
+REG_TAG_MODEL = 4
+REG_TAG_END = 0x80            # a byte from here on ends the tagged fields
+REG_NAMES = {1: 'os', 2: 'id2', 3: 'man', REG_TAG_MODEL: 'model', 5: 'network', 8: 'esn'}
+
+
 def registration_reply(gateway_man):
     return b'\x10\x08' + struct.pack('>III', 1, gateway_man, 0)
 
 
 def registration_text(data):
     d = bytes(data)
-    if d[:2] == b'\x21\x07':
+    if d[:len(REG_20)] == REG_20:
         return '(software 2.0)'
-    if d[:4] != b'\x30\x07\x80\x28':
+    if d[:len(REG_25)] != REG_25:
         return d.hex()
-    out, i = [], 4
-    names = {1: 'os', 2: 'id2', 3: 'man', 4: 'model', 5: 'network', 8: 'esn'}
-    while i + 2 <= len(d) and d[i] < 0x80:
+    out, i = [], len(REG_25)
+    while i + 2 <= len(d) and d[i] < REG_TAG_END:
         t, n = d[i], d[i + 1]
         v = d[i + 2:i + 2 + n]
-        out.append('%s=%s' % (names.get(t, 'tag%d' % t),
-                              v.rstrip(b'\0').decode('latin-1') if t == 4 else v.hex()))
+        out.append('%s=%s' % (REG_NAMES.get(t, 'tag%d' % t),
+                              v.rstrip(b'\0').decode('latin-1') if t == REG_TAG_MODEL else v.hex()))
         i += 2 + n
     return '(software 2.5) ' + ' '.join(out) + (' rest ' + d[i:].hex() if i < len(d) else '')
 
@@ -280,24 +387,33 @@ def registration_text(data):
 
 ADDR_ALL = 0x1C1E   # address types a service serves (bit n = type n): e-mail 2, phone 4, fax 8,
                     # one-way pager 0x10, PIN 0x400, IVR 0x800, I@P 0x1000
+SB_VERSION = 0x10
+SB_NAME, SB_ADDRESS, SB_MAN, SB_PORT, SB_UID, SB_CID = 1, 2, 4, 5, 6, 8
+SB_APP_DATA, SB_COMPRESSION, SB_ENCRYPTION, SB_ROUTING, SB_DESCRIPTION = 9, 0x0A, 0x0B, 0x28, 0x32
+SB_APP_ADDRESS_TYPES = b'\x10\x30\x04'    # application data version 0x10, a 4-byte 30-int
 
 
-def service_book_build(uid, gateway_man, name='Bramble', address='', cid='CMIME',
+def _sb_field(tag, value):
+    return bytes([tag]) + vstr(value)
+
+
+def service_book_build(uid, gateway_man, name='Bramble', address='', cid='CMIME',  # noqa: PLR0913
                        description='Bramble gateway', compression=1, encryption=1, address_types=None):
     m4 = struct.pack('>I', gateway_man)
     route = b'\x20\x08\x02\x00' + vstr(b'Mobitex') + b'\x05\x00\x05\x01' + m4 + b'\x00'
-    out = b'\x10' + b'\x01' + vstr(name.encode())
+    out = bytes([SB_VERSION]) + _sb_field(SB_NAME, name.encode())
     if address:
-        out += b'\x02' + vstr(address.encode())
-    out += b'\x04' + vstr(m4) + b'\x05' + vstr(struct.pack('>I', GME_PORT))
-    out += b'\x06' + vstr(uid.encode()) + b'\x08' + vstr(cid.encode()) + b'\x28' + vstr(route)
+        out += _sb_field(SB_ADDRESS, address.encode())
+    out += _sb_field(SB_MAN, m4) + _sb_field(SB_PORT, struct.pack('>I', GME_PORT))
+    out += _sb_field(SB_UID, uid.encode()) + _sb_field(SB_CID, cid.encode()) + _sb_field(SB_ROUTING, route)
     if address_types is not None:
         # application data: version 0x10, entries tag | varint length | value, 0; 0x30 = a
         # 30-int: the address types (without it e-mail only)
-        out += b'\x09' + vstr(b'\x10\x30\x04' + struct.pack('>I', address_types) + b'\x00')
-    out += b'\x0a' + vstr(struct.pack('>I', compression)) + b'\x0b' + vstr(struct.pack('>I', encryption))
+        out += _sb_field(SB_APP_DATA, SB_APP_ADDRESS_TYPES + struct.pack('>I', address_types) + b'\x00')
+    out += _sb_field(SB_COMPRESSION, struct.pack('>I', compression))
+    out += _sb_field(SB_ENCRYPTION, struct.pack('>I', encryption))
     if description:
-        out += b'\x32' + vstr(description.encode())
+        out += _sb_field(SB_DESCRIPTION, description.encode())
     return out + b'\x00'
 
 
@@ -329,34 +445,66 @@ def service_book_gme(txid, record):
 # 4 receipt data (tag, 1-byte length, value: F1 ref id, F9 recipient, FA status 0x10 read,
 # 0x20 delivered, 0x40 error).
 
-FIELD_NAMES = {1: 'From', 2: 'Sender', 3: 'Reply-To', 4: 'To', 5: 'Cc', 6: 'Bcc', 7: 'Date', 8: 'Subject',
-               9: 'Message-Id', 10: 'In-Reply-To-Id'}
-ADDRESS_TAGS = (1, 2, 3, 4, 5, 6)
+FIELD_NAMES = {TAG_FROM: 'From', TAG_SENDER: 'Sender', TAG_REPLY_TO: 'Reply-To', TAG_TO: 'To', TAG_CC: 'Cc',
+               TAG_BCC: 'Bcc', TAG_DATE: 'Date', TAG_SUBJECT: 'Subject', TAG_MESSAGE_ID: 'Message-Id',
+               TAG_ORIGINAL_ID: 'In-Reply-To-Id'}
+ADDRESS_TAGS = (TAG_FROM, TAG_SENDER, TAG_REPLY_TO, TAG_TO, TAG_CC, TAG_BCC)
 PREFIXES = {'PHN:': 'phone', 'FAX:': 'fax', 'TAP:': 'pager', 'IVR:': 'voice', 'IAP:': 'iap', 'PIN:': 'pin'}
 KIND_TEXT, KIND_MULTI, KIND_ATTACH, KIND_RECEIPT = 2, 1, 3, 4
+TEXT_KIND = bytes([KIND_TEXT, 1])          # kind and encoding of a text part
+ATTACH_KIND = bytes([KIND_ATTACH, 1])
+
+
+@dataclass
+class Part:
+    """A body part"""
+    fields: List[Tuple[int, bytes]]
+    data: bytes
+    kind: int = KIND_TEXT
+    encoding: int = 1
+    total: Optional[int] = None
+    part_id: Optional[int] = None
+    name: Optional[str] = None
+    parts: List['Part'] = field(default_factory=list)   # a multipart's parts
+
+
+@dataclass
+class Mail:
+    """A CMIME content: a message (command 1, 2), a "More" request (4), a notice (text) or another
+    command (rest)"""
+    command: int
+    version: Optional[int] = None
+    fields: List[Tuple[int, bytes]] = field(default_factory=list)
+    parts: List[Part] = field(default_factory=list)
+    ref: Optional[int] = None
+    part_id: Optional[int] = None
+    held: Optional[int] = None
+    wanted: Optional[int] = None
+    text: Optional[bytes] = None
+    rest: Optional[bytes] = None
 
 
 def int30(v):
     v = int(v)
-    if 0 <= v < 0x100:
-        return b'\x30\x01' + bytes([v])
-    if 0 <= v < 0x10000:
-        return b'\x30\x02' + struct.pack('>H', v)
-    return b'\x30\x04' + struct.pack('>I', v & 0xFFFFFFFF)
+    if 0 <= v < BYTE_LIMIT:
+        return bytes([INT30, 1, v])
+    if 0 <= v < WORD_LIMIT:
+        return bytes([INT30, 2]) + struct.pack('>H', v)
+    return bytes([INT30, 4]) + struct.pack('>I', v & 0xFFFFFFFF)
 
 
 def read_int30(r):
-    if r.u8() != 0x30:
+    if r.u8() != INT30:
         raise ValueError('not a 30-int')
     n = r.u8()
-    if n not in (1, 2, 4):
+    if n not in INT30_SIZES:
         raise ValueError('30-int of %d bytes' % n)
     return int.from_bytes(r.take(n), 'big')
 
 
 def int_field(v):
     """A header or part field holding an int: 1, 2 or 4 bytes."""
-    return struct.pack('>B' if v < 0x100 else '>H' if v < 0x10000 else '>I', v)
+    return struct.pack('>B' if v < BYTE_LIMIT else '>H' if v < WORD_LIMIT else '>I', v)
 
 
 def address_kind(a):
@@ -366,63 +514,58 @@ def address_kind(a):
     for p, k in PREFIXES.items():
         if a.upper().startswith(p):
             return k, a[len(p):], name
-    if a.isdigit() and 6 <= len(a) <= 8:
+    if a.isdigit() and PIN_DIGITS[0] <= len(a) <= PIN_DIGITS[1]:
         return 'pin', a, name
     return 'email', a, name
+
+
+def _part(r):
+    p = Part(r.tagged(), b'')
+    p.data = r.vstr()
+    for t, v in p.fields:
+        if t == PART_TAG_KIND and len(v) >= PART_KIND_BYTES:
+            p.kind, p.encoding = v[0], v[1]
+        elif t == PART_TAG_TOTAL and v:
+            p.total = int.from_bytes(v, 'big')
+        elif t == PART_TAG_PART_ID and v:
+            p.part_id = int.from_bytes(v, 'big')
+        elif t == PART_TAG_NAME:
+            p.name = v.decode('latin-1')
+    if p.kind == KIND_MULTI:
+        p.parts = _parts(Reader(p.data))
+    return p
 
 
 def _parts(r):
     parts = []
     while r.left():
-        pf = []
-        while True:
-            t = r.u8()
-            if t == 0:
-                break
-            pf.append((t, r.vstr()))
-        p = {'fields': pf, 'data': r.vstr(), 'kind': KIND_TEXT, 'encoding': 1}
-        for t, v in pf:
-            if t == 1 and len(v) >= 2:
-                p['kind'], p['encoding'] = v[0], v[1]
-            elif t in (0xF0, 0xF1) and v:
-                p['total' if t == 0xF0 else 'part_id'] = int.from_bytes(v, 'big')
-            elif t == 0xF2:
-                p['name'] = v.decode('latin-1')
-        if p['kind'] == KIND_MULTI:
-            p['parts'] = _parts(Reader(p['data']))
-        parts.append(p)
+        parts.append(_part(r))
     return parts
 
 
 def mail_parse(data):
-    """A CMIME content: a message (command 1/2), or a dict for the other commands."""
+    """A CMIME content -> Mail"""
     r = Reader(data)
-    m = {'command': r.u8()}
-    c = m['command']
-    if c == 4:
-        m.update(ref=read_int30(r), part_id=read_int30(r), held=read_int30(r), wanted=read_int30(r))
+    m = Mail(r.u8())
+    if m.command == CMD_MORE_REQUEST:
+        m.ref, m.part_id, m.held, m.wanted = read_int30(r), read_int30(r), read_int30(r), read_int30(r)
         return m
-    if c in (0xF7, 0xF8, 0xF9):
-        m['text'] = r.rest()
+    if m.command in NOTICES.values():
+        m.text = r.rest()
         return m
-    if c not in (1, 2):
-        m['rest'] = r.rest()
+    if m.command not in (CMD_MESSAGE_1, CMD_MESSAGE):
+        m.rest = r.rest()
         return m
-    m['version'] = r.u8()
-    m['fields'] = []
-    if m['version'] & 0xF0 != 0x10:
-        raise ValueError('CMIME version 0x%02X' % m['version'])
-    while True:
-        t = r.u8()
-        if t == 0:
-            break
-        m['fields'].append((t, r.vstr()))
-    m['parts'] = _parts(r)
+    m.version = r.u8()
+    if m.version & VERSION_MASK != CMIME_VERSION:
+        raise ValueError('CMIME version 0x%02X' % m.version)
+    m.fields = r.tagged()
+    m.parts = _parts(r)
     return m
 
 
 def mail_fields(m, tag):
-    return [v for t, v in m.get('fields', []) if t == tag]
+    return [v for t, v in m.fields if t == tag]
 
 
 def mail_int(m, tag):
@@ -432,14 +575,14 @@ def mail_int(m, tag):
 
 def flat_parts(parts):
     for p in parts:
-        if p['kind'] == KIND_MULTI:
-            yield from flat_parts(p.get('parts', []))
+        if p.kind == KIND_MULTI:
+            yield from flat_parts(p.parts)
         else:
             yield p
 
 
 def mail_body(m):
-    return b''.join(p['data'] for p in flat_parts(m.get('parts', [])) if p['kind'] == KIND_TEXT)
+    return b''.join(p.data for p in flat_parts(m.parts) if p.kind == KIND_TEXT)
 
 
 def receipt_parse(data):
@@ -453,43 +596,49 @@ def receipt_parse(data):
 
 
 def text_part(text, total=None, part_id=None):
-    f = b'\x01' + vstr(b'\x02\x01')
+    f = bytes([PART_TAG_KIND]) + vstr(TEXT_KIND)
     if total is not None:
-        f += b'\xf0' + vstr(int_field(total))
+        f += bytes([PART_TAG_TOTAL]) + vstr(int_field(total))
     if part_id is not None:
-        f += b'\xf1' + vstr(int_field(part_id))
+        f += bytes([PART_TAG_PART_ID]) + vstr(int_field(part_id))
     return f + b'\0' + vstr(text)
 
 
 def attachment_part(name, size):
     """An attachment the handheld lists by name (its data stays at the gateway)."""
-    return b'\x01' + vstr(b'\x03\x01') + b'\xf2' + vstr(name.encode('latin-1', 'replace')[:64]) + \
-        b'\xf0' + vstr(int_field(size)) + b'\0' + vstr(b'')
+    return bytes([PART_TAG_KIND]) + vstr(ATTACH_KIND) + bytes([PART_TAG_NAME]) + \
+        vstr(name.encode('latin-1', 'replace')[:ATTACHMENT_NAME_MAX]) + \
+        bytes([PART_TAG_TOTAL]) + vstr(int_field(size)) + b'\0' + vstr(b'')
 
 
-def mail_build(frm, to, subject, text, when=None, command=2, extra=(), cc=(), reply_to=None,
-               ref=None, priority=None, total=None, part_id=None, attachments=()):
+def _latin1(x):
+    return x if isinstance(x, bytes) else x.encode('latin-1', 'replace')
+
+
+def _field(tag, value):
+    return bytes([tag]) + vstr(value)
+
+
+def mail_build(frm, to, subject, text, when=None, command=CMD_MESSAGE, extra=(), cc=(),  # noqa: PLR0913
+               reply_to=None, ref=None, priority=None, total=None, part_id=None, attachments=()):
     """A message to the handheld. text: the part sent now (bytes or str); total/part_id: the
     whole text's length and an id when only the first part is sent ("More" fetches the rest)."""
     when = int(when if when is not None else datetime.datetime.now(datetime.timezone.utc).timestamp())
-    enc = lambda x: x if isinstance(x, bytes) else x.encode('latin-1', 'replace')
-    out = bytes([command, 0x10])
-    out += b'\x01' + vstr(enc(frm) + b'\0')
+    out = bytes([command, CMIME_VERSION]) + _field(TAG_FROM, _latin1(frm) + b'\0')
     if reply_to:
-        out += b'\x03' + vstr(enc(reply_to))
+        out += _field(TAG_REPLY_TO, _latin1(reply_to))
     for a in ([to] if isinstance(to, str) else to):
-        out += b'\x04' + vstr(enc(a))
+        out += _field(TAG_TO, _latin1(a))
     for a in cc:
-        out += b'\x05' + vstr(enc(a))
-    out += b'\x07' + vstr(struct.pack('>I', when & 0xFFFFFFFF))
-    out += b'\x08' + vstr(enc(subject))
+        out += _field(TAG_CC, _latin1(a))
+    out += _field(TAG_DATE, struct.pack('>I', when & 0xFFFFFFFF)) + _field(TAG_SUBJECT, _latin1(subject))
     if priority:
-        out += b'\x0b' + vstr(bytes([priority]))
+        out += _field(TAG_PRIORITY, bytes([priority]))
     if ref is not None:
-        out += b'\xf1' + vstr(struct.pack('>I', ref & 0xFFFFFFFF))
+        out += _field(TAG_REF, struct.pack('>I', ref & 0xFFFFFFFF))
     for t, v in extra:
-        out += bytes([t]) + vstr(v)
-    out += b'\0' + text_part(enc(text), total, part_id)
+        out += _field(t, v)
+    out += b'\0' + text_part(_latin1(text), total, part_id)
     for name, size in attachments:
         out += attachment_part(name, size)
     return out
@@ -497,12 +646,13 @@ def mail_build(frm, to, subject, text, when=None, command=2, extra=(), cc=(), re
 
 def more_build(ref, part_id, offset, total, text):
     """Command 5: the next piece of a text the handheld asked for."""
-    return b'\x05' + int30(ref) + int30(part_id) + int30(offset) + int30(total) + b'\x00' + vstr(text)
+    return bytes([CMD_MORE_DATA]) + int30(ref) + int30(part_id) + int30(offset) + int30(total) + b'\x00' + \
+        vstr(text)
 
 
 def confirm_build(ref, addresses):
     """Command 0xFB: these recipients of the handheld's message (ref id) got it."""
-    out = b'\xfb' + int30(ref)
+    out = bytes([CMD_CONFIRM]) + int30(ref)
     for a in addresses:
         out += b'@' + vstr(a.encode('latin-1', 'replace'))
     return out + b'\0'
@@ -511,7 +661,7 @@ def confirm_build(ref, addresses):
 def error_build(ref, code, text=''):
     """Command 0xFE: the handheld's message (ref id) failed: 0x23 invalid address, 0x24 body,
     0x25 structure, 0x26 unknown attachment, 0x31 original not found, 0x42..0x44 "More"."""
-    out = b'\xfe' + int30(ref) + int30(code)
+    out = bytes([CMD_ERROR]) + int30(ref) + int30(code)
     if text:
         out += b'@' + vstr(text.encode('latin-1', 'replace'))
     return out
@@ -519,37 +669,38 @@ def error_build(ref, code, text=''):
 
 def notice_build(kind, text):
     """0xF7 System Message, 0xF8 Network Error Message, 0xF9 Registration."""
-    return bytes([{'system': 0xF7, 'network': 0xF8, 'registration': 0xF9}[kind]]) + \
-        text.encode('latin-1', 'replace') + b'\0'      # the handheld reads a 0-terminated string
+    return bytes([NOTICES[kind]]) + text.encode('latin-1', 'replace') + b'\0'   # a 0-terminated string
+
+
+def _field_line(t, v):
+    """The header line of one field"""
+    if t == TAG_DATE and len(v) == DATE_BYTES:
+        v = datetime.datetime.fromtimestamp(struct.unpack('>I', v)[0], datetime.timezone.utc) \
+            .strftime('%a, %d %b %Y %H:%M:%S +0000')
+        return 'Date: %s' % v
+    if t in ADDRESS_TAGS:
+        k, a, name = address_kind(v.decode('latin-1'))
+        a = a if k == 'email' else '%s:%s' % (k, a)
+        return '%s: %s' % (FIELD_NAMES[t], ('"%s" <%s>' % (name, a)) if name else a)
+    if t in FIELD_NAMES:
+        return '%s: %s' % (FIELD_NAMES[t], v.rstrip(b'\0').decode('latin-1'))
+    if t == TAG_PRIORITY and v:
+        return 'X-Priority: %s' % ('1 (Highest)' if v[0] == PRIORITY_HIGH else '3 (Normal)')
+    if t in (TAG_REF, TAG_ORIGINAL_REF) and v:
+        return 'X-RIM-%s: %d' % ('Ref' if t == TAG_REF else 'Original-Ref', int.from_bytes(v, 'big'))
+    if t == TAG_KIND and v:
+        return 'X-RIM-Kind: %s' % {2: 'reply', 4: 'forward'}.get(v[0], v[0])
+    if t == TAG_CONFIRM and v:
+        return 'X-RIM-Confirm: %s' % ' '.join(n for b, n in ((1, 'delivery'), (2, 'read')) if v[0] & b)
+    return 'X-RIM-Field-%02X: %s' % (t, v.hex())
 
 
 def mail_text(m):
     """A readable RFC 822 style text of a parsed message."""
-    lines = []
-    for t, v in m['fields']:
-        if t == 7 and len(v) == 4:
-            v = datetime.datetime.fromtimestamp(struct.unpack('>I', v)[0], datetime.timezone.utc) \
-                .strftime('%a, %d %b %Y %H:%M:%S +0000')
-            lines.append('Date: %s' % v)
-        elif t in ADDRESS_TAGS:
-            k, a, name = address_kind(v.decode('latin-1'))
-            a = a if k == 'email' else '%s:%s' % (k, a)
-            lines.append('%s: %s' % (FIELD_NAMES[t], ('"%s" <%s>' % (name, a)) if name else a))
-        elif t in FIELD_NAMES:
-            lines.append('%s: %s' % (FIELD_NAMES[t], v.rstrip(b'\0').decode('latin-1')))
-        elif t == 0x0B and v:
-            lines.append('X-Priority: %s' % ('1 (Highest)' if v[0] == 2 else '3 (Normal)'))
-        elif t in (0xF1, 0xF2) and v:
-            lines.append('X-RIM-%s: %d' % ('Ref' if t == 0xF1 else 'Original-Ref', int.from_bytes(v, 'big')))
-        elif t == 0xF6 and v:
-            lines.append('X-RIM-Kind: %s' % {2: 'reply', 4: 'forward'}.get(v[0], v[0]))
-        elif t == 0xF8 and v:
-            lines.append('X-RIM-Confirm: %s' % ' '.join(n for b, n in ((1, 'delivery'), (2, 'read')) if v[0] & b))
-        else:
-            lines.append('X-RIM-Field-%02X: %s' % (t, v.hex()))
-    for p in flat_parts(m['parts']):
-        if p['kind'] == KIND_ATTACH:
-            lines.append('X-RIM-Attachment: %s' % p.get('name', 'unrecognized'))
+    lines = [_field_line(t, v) for t, v in m.fields]
+    for p in flat_parts(m.parts):
+        if p.kind == KIND_ATTACH:
+            lines.append('X-RIM-Attachment: %s' % (p.name if p.name is not None else 'unrecognized'))
     return '\n'.join(lines) + '\n\n' + mail_body(m).decode('latin-1')
 
 
@@ -564,7 +715,24 @@ def mail_text(m):
 # Field types: 1 e-mail, 2 phone (not shown), 3 fax, 6 work, 7 home, 8 mobile phone, 9 pager,
 # 10 PIN, 32 name, 33 company.
 
-ALP_FIELDS = {'email': 1, 'phone': 6, 'fax': 3, 'pager': 9, 'pin': 10, 'name': 32, 'company': 33}   # 6 = work phone (2 is not shown)
+# the field types sent for an entry of the address book; 'phone' is the work phone (2 is not shown)
+ALP_FIELDS = {'email': 1, 'phone': 6, 'fax': 3, 'pager': 9, 'pin': 10, 'name': 32, 'company': 33}
+ALP_VERSION = 0x10
+ALP_QUERY, ALP_OFFSET, ALP_COUNT, ALP_FIELDS_WANTED, ALP_SORT = 2, 5, 6, 7, 8
+ALP_RESULTS, ALP_ERROR = 0x02, 0x80
+ALP_RECORD, ALP_IN_ANSWER, ALP_AVAILABLE, ALP_ERROR_TEXT, ALP_ERROR_CODE = 0x01, 0x03, 0x04, 0x81, 0x82
+ALP_COUNT_DEFAULT = 10
+
+
+@dataclass
+class AlpQuery:
+    id: int
+    command: int
+    offset: int = 0
+    count: int = ALP_COUNT_DEFAULT
+    query: Optional[str] = None
+    sort: Optional[str] = None
+    fields: Optional[str] = None
 
 
 def alp_int(v):
@@ -574,82 +742,93 @@ def alp_int(v):
 
 def alp_parse_request(data):
     r = Reader(data)
-    if r.u8() != 0x10:
+    if r.u8() != ALP_VERSION:
         raise ValueError('ALP version')
-    q = {'id': struct.unpack('>I', r.take(4))[0], 'command': r.u8(), 'offset': 0, 'count': 10}
+    q = AlpQuery(struct.unpack('>I', r.take(TXID_BYTES))[0], r.u8())
     while r.left():
         t = r.u8()
         if t == 0:
             break
         v = r.vstr()
-        if t == 2:
-            q['query'] = v.decode('latin-1')
-        elif t == 8:
-            q['sort'] = v.decode('latin-1')
-        elif t == 5:
-            q['offset'] = int.from_bytes(v, 'big')
-        elif t == 6:
-            q['count'] = int.from_bytes(v, 'big')
-        elif t == 7:
-            q['fields'] = v.decode('latin-1')
+        if t == ALP_QUERY:
+            q.query = v.decode('latin-1')
+        elif t == ALP_SORT:
+            q.sort = v.decode('latin-1')
+        elif t == ALP_OFFSET:
+            q.offset = int.from_bytes(v, 'big')
+        elif t == ALP_COUNT:
+            q.count = int.from_bytes(v, 'big')
+        elif t == ALP_FIELDS_WANTED:
+            q.fields = v.decode('latin-1')
     return q
 
 
 def alp_build_results(qid, records, available):
     """records: lists of (field name, value)."""
-    out = b'\x10' + struct.pack('>I', qid) + b'\x02'
+    out = bytes([ALP_VERSION]) + struct.pack('>I', qid) + bytes([ALP_RESULTS])
     for rec in records:
         body = b''.join(bytes([ALP_FIELDS[k]]) + vstr(v.encode('latin-1', 'replace')) for k, v in rec if v)
-        out += b'\x01' + vstr(body)
-    return out + b'\x03' + alp_int(len(records)) + b'\x04' + alp_int(available) + b'\x00'
+        out += bytes([ALP_RECORD]) + vstr(body)
+    out += bytes([ALP_IN_ANSWER]) + alp_int(len(records))
+    return out + bytes([ALP_AVAILABLE]) + alp_int(available) + b'\x00'
 
 
 def alp_build_error(qid, code, text):
-    return b'\x10' + struct.pack('>I', qid) + b'\x80' + b'\x81' + vstr(text.encode('latin-1', 'replace')) + \
-        b'\x82' + alp_int(code) + b'\x00'
+    return bytes([ALP_VERSION]) + struct.pack('>I', qid) + bytes([ALP_ERROR, ALP_ERROR_TEXT]) + \
+        vstr(text.encode('latin-1', 'replace')) + bytes([ALP_ERROR_CODE]) + alp_int(code) + b'\x00'
 
 
 # ---- self-test: the 2002 capture ----
 
-KINGPIN = """FD236881B808FD23680186BF00020000002510DF 000000000200022020074731303131303100A357
+CAPTURE_2002 = """FD236881B808FD23680186BF00020000002510DF 000000000200022020074731303131303100A357
 07AFFFAB5005434D494D4503408080805400A303 000010C0004C021004136B696E6770696E405D94
 61747374616B652E636F6D01093136353839612C 3637320007043C1116E40803466F6F0B010151BA
 F1044B8317940001020201000F53656C6C20A06B 746865206661726D2E0A1000000000000000DE5E""".split()
 
+CAPTURE_MPAK_TYPE = 0x02      # the captured MPAK is a DATA MPAK
+CAPTURE_TXID = 0x07AFFFAB
+
+# the service book record the SDK 2.5 simulator accepted (gateway 100031, UID G101101)
+SERVICE_BOOK_VECTOR = bytes.fromhex(
+    '1001074272616d626c65021173696d406272616d626c652e6c6f63616c0404000186bf05040000000206074731303131303108'
+    '05434d494d45281520080200074d6f626974657805000501000186bf000a04000000010b0400000001320f4272616d626c6520'
+    '6761746577617900')
+
+
+def _capture_mpak():
+    """The MPAK of the captured frame: its blocks without CRCs, cut to the bytes used"""
+    s = b''.join(bytes.fromhex(line[:36]) for line in CAPTURE_2002)
+    last = (s[4] >> 4) | ((s[3] >> 5) & 1) << 4
+    return s[:18 * (s[5] - 1) + last][6:]
+
 
 def _selftest():
-    s = b''.join(bytes.fromhex(l[:36]) for l in KINGPIN)
-    last = (s[4] >> 4) | ((s[3] >> 5) & 1) << 4
-    s = s[:18 * (s[5] - 1) + last]
-    mpak = s[6:]
-    assert mpak[7] == 0x02, 'DATA'
-    p = mdp_parse(mpak[11:])
-    asm = MdpAssembler()
-    dg = asm.add(p)
-    assert dg and dg['sport'] == 2 and dg['dport'] == 2
-    g = gme_parse(dg['data'])
-    assert g['fields'] == [(0x20, b'G101101')] and g['txid'] == 0x07AFFFAB and g['ctype'] == b'CMIME'
-    content, info = container_parse(g['content'])
+    mpak = _capture_mpak()
+    assert mpak[7] == CAPTURE_MPAK_TYPE, 'DATA'
+    dg = MdpAssembler().add(mdp_parse(mpak[11:]))
+    assert dg and dg.sport == GME_PORT and dg.dport == GME_PORT
+    g = gme_parse(dg.data)
+    assert g.fields == [(GME_TAG_SERVICE, b'G101101')] and g.txid == CAPTURE_TXID and g.ctype == b'CMIME'
+    content, _ = container_parse(g.content)
     m = mail_parse(content)
     text = mail_text(m)
     assert 'To: kingpin@atstake.com' in text and 'Subject: Foo' in text and 'Sell the farm.' in text
     assert 'Date: Fri, 07 Dec 2001 19:22:12 +0000' in text
     # the encoder gives back the same layers
-    assert gme_parse(gme_build(g['txid'], g['content'], g['fields'])) == g
+    assert gme_parse(gme_build(g.txid, g.content, g.fields)) == g
     assert container_parse(container_build(content))[0] == content
-    # the service book record the SDK 2.5 simulator accepted (gateway 100031, UID G101101)
     sb = service_book_build('G101101', 0x0186BF, address='sim@bramble.local')
-    assert sb == bytes.fromhex('1001074272616d626c6502117369 6d4062 72616d626c652e6c6f63616c040400 0186bf05040000000206074731303131303108054d4d494d45'.replace(' ', '').replace('054d4d494d45', '05434d494d45')) + \
-        bytes.fromhex('281520080200074d6f6269746578050005010001 86bf000a0400000001 0b04000000013 20f4272616d626c6520676174657761790 0'.replace(' ', '')), sb.hex()
+    assert sb == SERVICE_BOOK_VECTOR, sb.hex()
     mb = mail_build('16589672', 'kingpin@atstake.com', 'Foo', 'Sell the farm.\n', when=0x3C1116E4,
-                    extra=[(0x0B, b'\x01'), (0xF1, bytes.fromhex('4B831794'))])
-    assert sorted(mail_parse(mb)['fields']) == sorted(m['fields']), (mail_parse(mb), m)
-    big = mdp_build(5, bytes(range(256)) * 8)
+                    extra=[(TAG_PRIORITY, b'\x01'), (TAG_REF, bytes.fromhex('4B831794'))])
+    assert sorted(mail_parse(mb).fields) == sorted(m.fields), (mail_parse(mb), m)
+    long = bytes(range(256)) * 8
+    big = mdp_build(5, long)
     asm2 = MdpAssembler()
     out = [asm2.add(mdp_parse(x)) for x in big]
-    assert out[-1]['data'] == bytes(range(256)) * 8 and len(big) == 5
+    assert out[-1].data == long and len(big) == 1 + -(-(len(long) - MDP_FIRST) // MDP_NEXT)
     q = alp_parse_request(bytes.fromhex('10000000010102') + vstr(b'smith') + bytes.fromhex('080006010A00'))
-    assert q == {'id': 1, 'command': 1, 'offset': 0, 'count': 10, 'query': 'smith', 'sort': ''}, q
+    assert q == AlpQuery(1, 1, query='smith', sort=''), q
     print(text)
     print('self-test passed')
 
