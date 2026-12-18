@@ -21,6 +21,7 @@ handheld's mail comes as DATA MPAKs (format: rimproto.py):
 
 Settings (environment):
   BRAMBLE_LISTEN   host:port to listen on (default 127.0.0.1:4062)
+  BRAMBLE_BASE     host[:port] of the base; datagrams from elsewhere are dropped (default 127.0.0.1)
   BRAMBLE_SPOOL    spool directory (default ./spool next to this file)
   BRAMBLE_MAN      the gateway MAN (default 0x0186BF)
   BRAMBLE_REG_MAN  the registration MAN a handheld sends to first (default 0x018C0A); Bramble
@@ -80,7 +81,7 @@ from handheld import Handheld
 from mailin import MailIn
 from mailout import MailOut
 from services import Services
-from settings import CT_DATA, LISTEN, MAN, REG_MAN, REG_PORT, SPOOL, log
+from settings import BASE_HOST, BASE_PORT, CT_DATA, LISTEN, MAN, REG_MAN, REG_PORT, SPOOL, log
 
 DATAGRAM_MAX = 4096
 SELECT_TIMEOUT_S = 1.0
@@ -89,7 +90,8 @@ FROM_BASE_HELLO = 0x5F       # the base is up
 FROM_BASE_MPAK = 0x50        # an MPAK for us
 FROM_BASE_RETURNED = 0xD0    # one of our MPAKs given back (the low nibble: delivered flag, traffic state)
 TYPE_MASK = 0xF0
-HEADER_BYTES = 8             # type, MAN, sender, class/type
+STRANGERS_LOGGED = 100      # addresses logged at most when datagrams come from others than the base
+HEADER_BYTES = 8            # type, MAN, sender, class/type
 
 
 class Bramble(Delivery, MailIn, MailOut, Services):
@@ -103,6 +105,7 @@ class Bramble(Delivery, MailIn, MailOut, Services):
         self.hh = {}
         self.done = queue.Queue()   # (handheld, connection, answer) from the web fetches
         self.hooked = queue.Queue()  # (handheld, ref, delivered, failed) from the hooks
+        self.strangers = set()      # addresses whose datagrams were dropped, for logging each once
         for d in ('inbox', 'outbox', 'delivered', 'state'):
             os.makedirs(os.path.join(SPOOL, d), exist_ok=True)
 
@@ -218,7 +221,13 @@ class Bramble(Delivery, MailIn, MailOut, Services):
             log('MAN %06X: CMIME command 0x%02X not handled: %s' % (h.man, m.command, content.hex()))
 
     def datagram(self, data, peer):
-        """One datagram from the base; a failure in its handling is logged and the datagram dropped."""
+        """One datagram from the base; a failure in its handling is logged and the datagram dropped.
+        A datagram from another address is dropped, logged once per address."""
+        if peer[0] != BASE_HOST or BASE_PORT is not None and peer[1] != BASE_PORT:
+            if peer not in self.strangers and len(self.strangers) < STRANGERS_LOGGED:
+                self.strangers.add(peer)
+                log('datagram from %s:%d dropped: not the base (BRAMBLE_BASE)' % peer)
+            return
         self.base = peer
         if len(data) < HEADER_BYTES and data[:1] != bytes([FROM_BASE_HELLO]):
             return

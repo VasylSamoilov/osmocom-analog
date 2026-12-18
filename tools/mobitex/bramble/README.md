@@ -26,7 +26,9 @@ python3 bramble.py               # listens on 127.0.0.1:4062, spool ./spool
 src/mobitex/mobitex ... --gateway-term 127.0.0.1:4062 [--gateway-term-man 0x0186BF]
 ```
 
-Settings (environment): `BRAMBLE_LISTEN` (host:port, default 127.0.0.1:4062), `BRAMBLE_SPOOL`,
+Settings (environment): `BRAMBLE_LISTEN` (host:port, default 127.0.0.1:4062), `BRAMBLE_BASE`
+(host[:port] of the base, default 127.0.0.1; datagrams from any other address are dropped, so a
+base on another machine must be named here), `BRAMBLE_SPOOL`,
 `BRAMBLE_MAN` (default 0x0186BF, the gateway MAN in the capture), `BRAMBLE_SERVICE` (service id
 in the envelope, default `G101101`), `BRAMBLE_STORED` (1: mail in stored blocks as the handheld
 sends it; 0: uncoded).
