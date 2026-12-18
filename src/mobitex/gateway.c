@@ -478,15 +478,26 @@ void mobitex_gw_drain(void)
 	}
 }
 
+/* The end of the backlog, with the number of datagrams waiting for the mobile in waiting */
+static struct gw_item **gw_backlog_end(uint32_t man, int *waiting)
+{
+	struct gw_item **link = &gw.backlog;
+
+	*waiting = 0;
+	for (; *link; link = &(*link)->next)
+		*waiting += (*link)->man == man;
+	return link;
+}
+
 static void gw_backlog_put(uint32_t sender, uint32_t man, uint8_t class_type, const uint8_t *payload, int len)
 {
-	struct gw_item **link = &gw.backlog, *item;
-	int waiting = 0;
+	struct gw_item **link, *item;
+	int waiting;
 
-	for (; *link; link = &(*link)->next)
-		waiting += (*link)->man == man;
+	link = gw_backlog_end(man, &waiting);
 	if (waiting >= GW_BACKLOG_MAX) {
-		LOGP(DDSP, LOGL_NOTICE, "Gateway: %d datagrams for MAN=%06X waiting, one more dropped.\n", waiting, man);
+		LOGP(DDSP, LOGL_NOTICE, "Gateway: %d datagrams for MAN=%06X waiting, one more dropped.\n", waiting,
+		     man);
 		return;
 	}
 	item = malloc(sizeof(*item) + (size_t)len);
@@ -582,13 +593,26 @@ static int resolve(const char *addr, struct sockaddr_storage *ss, socklen_t *len
 	return 0;
 }
 
+/* Binds the socket to bind_addr (host:port). On failure it is logged, the socket closed and -EINVAL
+ * returned. */
+static int gw_socket_bind(const char *who, int fd, const char *bind_addr)
+{
+	struct sockaddr_storage local;
+	socklen_t local_len;
+
+	if (resolve(bind_addr, &local, &local_len, 1) < 0 || bind(fd, (struct sockaddr *)&local, local_len) < 0) {
+		LOGP(DDSP, LOGL_ERROR, "%s: cannot bind to '%s'.\n", who, bind_addr);
+		close(fd);
+		return -EINVAL;
+	}
+	return 0;
+}
+
 /* Opens a UDP socket to the server at host:port, bound to bind_addr if given, and registers it
  * with read_cb. who names the gateway in the log. Returns 0 or a negative error. */
 static int gw_socket_open(const char *who, const char *server, const char *bind_addr, struct sockaddr_storage *ss,
 			  socklen_t *ss_len, struct osmo_fd *ofd, int (*read_cb)(struct osmo_fd *, unsigned int))
 {
-	struct sockaddr_storage local;
-	socklen_t local_len;
 	int fd;
 
 	if (resolve(server, ss, ss_len, 0) < 0) {
@@ -598,12 +622,8 @@ static int gw_socket_open(const char *who, const char *server, const char *bind_
 	fd = socket(ss->ss_family, SOCK_DGRAM, 0);
 	if (fd < 0)
 		return -errno;
-	if (bind_addr && (resolve(bind_addr, &local, &local_len, 1) < 0
-			  || bind(fd, (struct sockaddr *)&local, local_len) < 0)) {
-		LOGP(DDSP, LOGL_ERROR, "%s: cannot bind to '%s'.\n", who, bind_addr);
-		close(fd);
+	if (bind_addr && gw_socket_bind(who, fd, bind_addr) < 0)
 		return -EINVAL;
-	}
 	osmo_fd_setup(ofd, fd, OSMO_FD_READ, read_cb, NULL, 0);
 	if (osmo_fd_register(ofd) < 0) {
 		close(fd);
@@ -646,7 +666,8 @@ static int gw_dgram_relay_write(uint8_t *out, uint8_t kind, uint32_t mobile_man,
 
 static uint8_t gw_returned_kind(uint8_t kind, int traffic_state, int posack)
 {
-	return (uint8_t)(GW_RETURNED | kind | (posack ? GW_RETURNED_POSACK : 0) | (traffic_state & GW_RETURNED_TS_MASK));
+	return (uint8_t)(GW_RETURNED | kind | (posack ? GW_RETURNED_POSACK : 0)
+			 | (traffic_state & GW_RETURNED_TS_MASK));
 }
 
 static void gw_to_server(uint32_t man, int mobile_port, int server_port, const uint8_t *data, int len)
@@ -687,8 +708,8 @@ static void gw_send_raw_ip(const struct gw_peer *peer, uint32_t man, int server_
 	};
 
 	if (RAW_IP_DATAGRAM + ip.total_bytes > (int)sizeof(payload)) {
-		LOGP(DDSP, LOGL_NOTICE, "Gateway: IP datagram of %d bytes for MAN=%06X too long for an MPAK, dropped.\n",
-		     ip.total_bytes, man);
+		LOGP(DDSP, LOGL_NOTICE, "Gateway: IP datagram of %d bytes for MAN=%06X too long for an MPAK, "
+		     "dropped.\n", ip.total_bytes, man);
 		return;
 	}
 	raw_ip_prefix_write(payload);
@@ -707,7 +728,8 @@ static void gw_rx_hpdata_refused(const uint8_t *buf, int len)
 	int traffic_state = buf[pos++];
 
 	if (to != gw.act_man) {
-		LOGP(DDSP, LOGL_NOTICE, "Gateway: return of an MPAK to MAN=%06X refused, only the activation MAN's are returned.\n", to);
+		LOGP(DDSP, LOGL_NOTICE, "Gateway: return of an MPAK to MAN=%06X refused, only the activation MAN's "
+		     "are returned.\n", to);
 		return;
 	}
 	mobitex_hpdata_return(man, to, traffic_state, buf + pos, len - pos);
@@ -721,13 +743,25 @@ static void gw_rx_hpdata(const uint8_t *buf, int len)
 	const uint8_t *payload = buf + GW_DGRAM_RELAY_FIELDS;
 
 	if (from != gw.act_man || len < GW_DGRAM_RELAY_FIELDS + MPAK_PSUB_HPDATA) {
-		LOGP(DDSP, LOGL_NOTICE, "Gateway: HPDATA datagram from MAN=%06X (%d bytes), only the activation MAN %06X is passed.\n",
-		     from, len, gw.act_man);
+		LOGP(DDSP, LOGL_NOTICE, "Gateway: HPDATA datagram from MAN=%06X (%d bytes), only the activation "
+		     "MAN %06X is passed.\n", from, len, gw.act_man);
 		return;
 	}
 	LOGP(DDSP, LOGL_INFO, "Gateway: HPDATA of %d bytes for MAN=%06X from MAN=%06X (HPID %d).\n",
 	     len - GW_DGRAM_RELAY_FIELDS, man, from, payload[MPAK_PSUB_HPID]);
 	gw_backlog_send(from, man, payload, len - GW_DGRAM_RELAY_FIELDS);
+}
+
+/* The ports of a CUDP header for a mobile: the short form for server port 0, else both ports */
+static void gw_cudp_ports(struct cudp_header *cudp, int mobile_port, int server_port)
+{
+	if (!server_port) {
+		cudp->flags = CUDP_SHORT;
+		cudp->mobile_port = (uint16_t)mobile_port;
+	} else {
+		cudp->source_port = (uint16_t)server_port;
+		cudp->destination_port = (uint16_t)mobile_port;
+	}
 }
 
 /* UDP for a mobile: as CUDP, or as raw IP when the mobile used raw IP last */
@@ -749,13 +783,7 @@ static void gw_rx_udp(const uint8_t *buf, int len)
 		gw_send_raw_ip(peer, man, server_port, data, data_len);
 		return;
 	}
-	if (!server_port) {
-		cudp.flags = CUDP_SHORT;
-		cudp.mobile_port = (uint16_t)mobile_port;
-	} else {
-		cudp.source_port = (uint16_t)server_port;
-		cudp.destination_port = (uint16_t)mobile_port;
-	}
+	gw_cudp_ports(&cudp, mobile_port, server_port);
 	header_len = cudp_header_write(&cudp, payload);
 	memcpy(payload + header_len, data, (size_t)data_len);
 	LOGP(DDSP, LOGL_INFO, "Gateway: %d bytes for MAN=%06X port %d (from port %d).\n", data_len, man, mobile_port,
@@ -773,7 +801,8 @@ static int gw_read(struct osmo_fd *ofd, unsigned int what)
 	received = recv(ofd->fd, buf, sizeof(buf), 0);
 	if (received < GW_DGRAM_UDP_PAYLOAD) {
 		if (received >= 0)
-			LOGP(DDSP, LOGL_NOTICE, "Gateway: datagram of %d bytes from the server, too short.\n", (int)received);
+			LOGP(DDSP, LOGL_NOTICE, "Gateway: datagram of %d bytes from the server, too short.\n",
+			     (int)received);
 		return 0;
 	}
 	len = (int)received;
@@ -837,6 +866,52 @@ int mobitex_gw_is_sender(uint32_t man)
 
 /* ---- uplinks to the server ---- */
 
+/* The IPv4 header of a raw IP payload from a mobile, into ip. Returns 1 for an IPv4/UDP datagram;
+ * any other is logged and dropped (0). */
+static int gw_uplink_ip_read(uint32_t sender_man, const uint8_t *payload, int len, struct ipv4_header *ip)
+{
+	if (!raw_ip_is_ipv4(payload)) {
+		LOGP(DDSP, LOGL_NOTICE, "Gateway: HPDATA from MAN=%06X to the IP gateway with HPID %d / %02X %02X, "
+		     "not IPv4, dropped.\n", sender_man, payload[MPAK_PSUB_HPID], payload[RAW_IP_TYPE],
+		     payload[RAW_IP_TYPE + 1]);
+		return 0;
+	}
+	if (ipv4_header_read(payload + RAW_IP_DATAGRAM, len - RAW_IP_DATAGRAM, ip) < 0
+	 || ip->total_bytes < ip->header_bytes + UDP_HEADER_BYTES) {
+		LOGP(DDSP, LOGL_NOTICE, "Gateway: bad IPv4 datagram from MAN=%06X, dropped.\n", sender_man);
+		return 0;
+	}
+	if (ip->protocol != IPPROTO_UDP) {
+		LOGP(DDSP, LOGL_NOTICE, "Gateway: IP protocol %d from MAN=%06X, only UDP is passed.\n", ip->protocol,
+		     sender_man);
+		return 0;
+	}
+	return 1;
+}
+
+/* The mobile uses raw IP: the server's answers go to it so, from and to these addresses and ports */
+static void gw_peer_raw_ip(uint32_t sender_man, const struct ipv4_header *ip, const struct udp_header *udp)
+{
+	struct gw_peer *peer = gw_peer(sender_man, 1);
+
+	peer->raw_ip = 1;
+	peer->mobile_ip = ip->source;
+	peer->server_ip = ip->destination;
+	peer->mobile_port = udp->source_port;
+	peer->server_port = udp->destination_port;
+}
+
+static void gw_log_raw_ip(uint32_t sender_man, const struct ipv4_header *ip, const struct udp_header *udp,
+			  int data_len)
+{
+	char source[INET_ADDRSTRLEN], destination[INET_ADDRSTRLEN];
+
+	ipv4_text(ip->source, source, sizeof(source));
+	ipv4_text(ip->destination, destination, sizeof(destination));
+	LOGP(DDSP, LOGL_INFO, "Gateway: %d bytes raw IP/UDP from MAN=%06X %s:%d to %s:%d.\n", data_len, sender_man,
+	     source, udp->source_port, destination, udp->destination_port);
+}
+
 /* An HPDATA MPAK's payload addressed to the IP gateway MAN: time, HPID 5, the type, IPv4.
  * Returns 1 when its UDP went to the server. */
 int mobitex_gw_uplink_ip(uint32_t sender_man, const uint8_t *payload, int len)
@@ -844,39 +919,16 @@ int mobitex_gw_uplink_ip(uint32_t sender_man, const uint8_t *payload, int len)
 	const uint8_t *datagram = payload + RAW_IP_DATAGRAM;
 	struct ipv4_header ip;
 	struct udp_header udp;
-	struct gw_peer *peer;
-	char source[INET_ADDRSTRLEN], destination[INET_ADDRSTRLEN];
 	int data_len;
 
 	if (!gw.open || len < RAW_IP_DATAGRAM + IPV4_HEADER_BYTES + UDP_HEADER_BYTES)
 		return 0;
-	if (!raw_ip_is_ipv4(payload)) {
-		LOGP(DDSP, LOGL_NOTICE, "Gateway: HPDATA from MAN=%06X to the IP gateway with HPID %d / %02X %02X, not IPv4, dropped.\n",
-		     sender_man, payload[MPAK_PSUB_HPID], payload[RAW_IP_TYPE], payload[RAW_IP_TYPE + 1]);
+	if (!gw_uplink_ip_read(sender_man, payload, len, &ip))
 		return 0;
-	}
-	if (ipv4_header_read(datagram, len - RAW_IP_DATAGRAM, &ip) < 0
-	 || ip.total_bytes < ip.header_bytes + UDP_HEADER_BYTES) {
-		LOGP(DDSP, LOGL_NOTICE, "Gateway: bad IPv4 datagram from MAN=%06X, dropped.\n", sender_man);
-		return 0;
-	}
-	if (ip.protocol != IPPROTO_UDP) {
-		LOGP(DDSP, LOGL_NOTICE, "Gateway: IP protocol %d from MAN=%06X, only UDP is passed.\n", ip.protocol,
-		     sender_man);
-		return 0;
-	}
 	udp_header_read(datagram + ip.header_bytes, &udp);
-	peer = gw_peer(sender_man, 1);
-	peer->raw_ip = 1;
-	peer->mobile_ip = ip.source;
-	peer->server_ip = ip.destination;
-	peer->mobile_port = udp.source_port;
-	peer->server_port = udp.destination_port;
+	gw_peer_raw_ip(sender_man, &ip, &udp);
 	data_len = ip.total_bytes - ip.header_bytes - UDP_HEADER_BYTES;
-	ipv4_text(ip.source, source, sizeof(source));
-	ipv4_text(ip.destination, destination, sizeof(destination));
-	LOGP(DDSP, LOGL_INFO, "Gateway: %d bytes raw IP/UDP from MAN=%06X %s:%d to %s:%d.\n", data_len, sender_man,
-	     source, udp.source_port, destination, udp.destination_port);
+	gw_log_raw_ip(sender_man, &ip, &udp, data_len);
 	gw_to_server(sender_man, udp.source_port, udp.destination_port,
 		     datagram + ip.header_bytes + UDP_HEADER_BYTES, data_len);
 	return 1;
@@ -910,6 +962,35 @@ static int gw_echo_reply(uint32_t sender_man, const struct cudp_header *cudp, co
 	return 1;
 }
 
+/* Is the complete CUDP payload an ICMP echo request? */
+static int gw_is_echo_request(const struct cudp_header *cudp, const uint8_t *payload, int len)
+{
+	return cudp->protocol == IPPROTO_ICMP && cudp->data_offset + ICMP_HEADER_BYTES <= len
+	    && payload[cudp->data_offset + ICMP_TYPE] == ICMP_ECHO;
+}
+
+/* A CUDP payload to the gateway MAN with another protocol than UDP: to the TUN device, else
+ * dropped. Returns 1 when it went there. */
+static int gw_uplink_other(uint32_t sender_man, const struct cudp_header *cudp, const uint8_t *payload, int len)
+{
+	if (mobitex_gw_tun_cudp(sender_man, gw.man, payload, len))
+		return 1;
+	LOGP(DDSP, LOGL_NOTICE, "Gateway: IP protocol %d from MAN=%06X, only UDP is passed (and pings answered).\n",
+	     cudp->protocol, sender_man);
+	return 0;
+}
+
+/* The server port of a UDP CUDP payload, 0 in the short form (the server's default); in the short
+ * form the mobile's port becomes the source port */
+static int gw_cudp_server_port(struct cudp_header *cudp)
+{
+	if (cudp->flags & CUDP_SHORT) {
+		cudp->source_port = cudp->mobile_port;
+		return 0;
+	}
+	return cudp->destination_port;
+}
+
 /* An HPDATA MPAK's payload (from its time octets) addressed to the gateway MAN: UDP goes to the
  * server, an echo request is answered, other protocols go to the TUN device. Returns 1 when it
  * went to one of them. */
@@ -921,29 +1002,18 @@ int mobitex_gw_uplink(uint32_t sender_man, const uint8_t *payload, int len)
 	if (!gw.open || len < CUDP_FIELDS)
 		return 0;
 	if (payload[CUDP_FLAGS] & CUDP_NOT_CUDP) {
-		LOGP(DDSP, LOGL_NOTICE, "Gateway: HPDATA from MAN=%06X flags 0x%02X is not CUDP, dropped.\n", sender_man,
-		     payload[CUDP_FLAGS]);
+		LOGP(DDSP, LOGL_NOTICE, "Gateway: HPDATA from MAN=%06X flags 0x%02X is not CUDP, dropped.\n",
+		     sender_man, payload[CUDP_FLAGS]);
 		return 0;
 	}
 	complete = cudp_header_read(payload, len, &cudp) == 0;
-	if (complete && cudp.protocol == IPPROTO_ICMP && cudp.data_offset + ICMP_HEADER_BYTES <= len
-	 && payload[cudp.data_offset + ICMP_TYPE] == ICMP_ECHO)
+	if (complete && gw_is_echo_request(&cudp, payload, len))
 		return gw_echo_reply(sender_man, &cudp, payload, len);
-	if (cudp.protocol != IPPROTO_UDP) {
-		if (mobitex_gw_tun_cudp(sender_man, gw.man, payload, len))
-			return 1;
-		LOGP(DDSP, LOGL_NOTICE, "Gateway: IP protocol %d from MAN=%06X, only UDP is passed (and pings answered).\n",
-		     cudp.protocol, sender_man);
-		return 0;
-	}
+	if (cudp.protocol != IPPROTO_UDP)
+		return gw_uplink_other(sender_man, &cudp, payload, len);
 	if (!complete)
 		return 0;
-	if (cudp.flags & CUDP_SHORT) {
-		cudp.source_port = cudp.mobile_port;
-		server_port = 0;
-	} else {
-		server_port = cudp.destination_port;
-	}
+	server_port = gw_cudp_server_port(&cudp);
 	gw_peer(sender_man, 1)->raw_ip = 0;
 	LOGP(DDSP, LOGL_INFO, "Gateway: %d bytes from MAN=%06X port %d to the server (flags 0x%02X).\n",
 	     len - cudp.data_offset, sender_man, cudp.source_port, cudp.flags);
@@ -975,6 +1045,57 @@ int mobitex_gw_uplink_hpdata(uint32_t sender_man, uint32_t dest_man, const uint8
 
 /* ---- returns of our MPAKs ---- */
 
+/* The length of a returned payload of len bytes that fits in room: cut to room, with a log line
+ * starting with what, when it is longer */
+static int gw_return_cut(const char *what, int len, int room)
+{
+	if (len <= room)
+		return len;
+	LOGP(DDSP, LOGL_NOTICE, "%s of %d bytes cut to %d.\n", what, len, room);
+	return room;
+}
+
+/* The ports and the data of the return of a UDP datagram from the server: from the raw IP form
+ * when the IP gateway MAN sent it, else from the short or the full CUDP form. Returns the data, or
+ * NULL when the payload is too short for its form. */
+static const uint8_t *gw_return_udp_ports(const uint8_t *mpak, int len, uint32_t sender, int *mobile_port,
+					  int *server_port)
+{
+	const uint8_t *payload = mpak + MPAK_HEADER_BYTES;
+	int payload_len = len - MPAK_HEADER_BYTES;
+
+	if (sender == gw.ip_man && payload[MPAK_PSUB_HPID] == HPID_RAW_IP
+	 && payload_len >= RAW_IP_DATAGRAM + IPV4_HEADER_BYTES + UDP_HEADER_BYTES) {
+		struct udp_header udp;
+
+		udp_header_read(payload + RAW_IP_DATAGRAM + IPV4_HEADER_BYTES, &udp);
+		*server_port = udp.source_port;
+		*mobile_port = udp.destination_port;
+		return payload + RAW_IP_DATAGRAM + IPV4_HEADER_BYTES + UDP_HEADER_BYTES;
+	}
+	if (payload[CUDP_FLAGS] == CUDP_SHORT) {
+		*mobile_port = osmo_load16be(payload + CUDP_FIELDS);
+		*server_port = 0;
+		return payload + CUDP_SHORT_HEADER_BYTES;
+	}
+	if (payload_len >= CUDP_UDP_HEADER_BYTES) {
+		*server_port = osmo_load16be(payload + CUDP_FIELDS);
+		*mobile_port = osmo_load16be(payload + CUDP_FIELDS + CUDP_PORT_BYTES);
+		return payload + CUDP_UDP_HEADER_BYTES;
+	}
+	return NULL;
+}
+
+/* A datagram for the mobile was not delivered: what still waits for it is dropped. */
+static void gw_backlog_drop_undelivered(uint32_t man)
+{
+	int dropped = gw_backlog_drop(man);
+
+	if (dropped)
+		LOGP(DDSP, LOGL_NOTICE, "Gateway: %d datagrams for MAN=%06X dropped, an earlier one was not "
+		     "delivered.\n", dropped, man);
+}
+
 /* the return of an MPAK from a terminal gateway MAN, to its server */
 static void gw_return_term(const uint8_t *mpak, int len, uint32_t sender, uint32_t man, int traffic_state, int posack)
 {
@@ -983,11 +1104,7 @@ static void gw_return_term(const uint8_t *mpak, int len, uint32_t sender, uint32
 	int payload_len = len - MPAK_HEADER_BYTES;
 
 	out[pos++] = mpak[MPAK_CLASS_TYPE];
-	if (payload_len > (int)sizeof(out) - pos) {
-		LOGP(DDSP, LOGL_NOTICE, "Terminal gateway: returned MPAK of %d bytes cut to %d.\n", payload_len,
-		     (int)sizeof(out) - pos);
-		payload_len = (int)sizeof(out) - pos;
-	}
+	payload_len = gw_return_cut("Terminal gateway: returned MPAK", payload_len, (int)sizeof(out) - pos);
 	memcpy(out + pos, mpak + MPAK_HEADER_BYTES, (size_t)payload_len);
 	term_send(out, pos + payload_len);
 	LOGP(DDSP, LOGL_INFO, "Terminal gateway: returned MPAK for MAN=%06X (traffic state %d%s) to the server.\n",
@@ -1002,15 +1119,11 @@ static void gw_return_hpdata(const uint8_t *mpak, int len, uint32_t sender, uint
 	int pos = gw_dgram_relay_write(out, gw_returned_kind(GW_KIND_HPDATA, traffic_state, posack), man, sender);
 	int payload_len = len - MPAK_HEADER_BYTES;
 
-	if (payload_len > (int)sizeof(out) - pos) {
-		LOGP(DDSP, LOGL_NOTICE, "Gateway: returned HPDATA of %d bytes cut to %d.\n", payload_len,
-		     (int)sizeof(out) - pos);
-		payload_len = (int)sizeof(out) - pos;
-	}
+	payload_len = gw_return_cut("Gateway: returned HPDATA", payload_len, (int)sizeof(out) - pos);
 	memcpy(out + pos, mpak + MPAK_HEADER_BYTES, (size_t)payload_len);
 	gw_send(out, pos + payload_len);
-	LOGP(DDSP, LOGL_INFO, "Gateway: returned HPDATA for MAN=%06X from MAN=%06X (traffic state %d%s) to the server.\n",
-	     man, sender, traffic_state, posack ? ", positive acknowledgement" : "");
+	LOGP(DDSP, LOGL_INFO, "Gateway: returned HPDATA for MAN=%06X from MAN=%06X (traffic state %d%s) to the "
+	     "server.\n", man, sender, traffic_state, posack ? ", positive acknowledgement" : "");
 }
 
 /* the return of a UDP datagram from the server, sent as raw IP, in the short or in the full CUDP
@@ -1018,35 +1131,14 @@ static void gw_return_hpdata(const uint8_t *mpak, int len, uint32_t sender, uint
 static void gw_return_udp(const uint8_t *mpak, int len, uint32_t sender, uint32_t man, int traffic_state, int posack)
 {
 	uint8_t out[GW_PACKET_MAX_BYTES];
-	const uint8_t *payload = mpak + MPAK_HEADER_BYTES, *data;
-	int payload_len = len - MPAK_HEADER_BYTES;
-	int mobile_port, server_port, data_len, pos, dropped;
+	const uint8_t *data;
+	int mobile_port, server_port, data_len, pos;
 
-	if (sender == gw.ip_man && payload[MPAK_PSUB_HPID] == HPID_RAW_IP
-	 && payload_len >= RAW_IP_DATAGRAM + IPV4_HEADER_BYTES + UDP_HEADER_BYTES) {
-		struct udp_header udp;
-
-		udp_header_read(payload + RAW_IP_DATAGRAM + IPV4_HEADER_BYTES, &udp);
-		server_port = udp.source_port;
-		mobile_port = udp.destination_port;
-		data = payload + RAW_IP_DATAGRAM + IPV4_HEADER_BYTES + UDP_HEADER_BYTES;
-	} else if (payload[CUDP_FLAGS] == CUDP_SHORT) {
-		mobile_port = osmo_load16be(payload + CUDP_FIELDS);
-		server_port = 0;
-		data = payload + CUDP_SHORT_HEADER_BYTES;
-	} else if (payload_len >= CUDP_UDP_HEADER_BYTES) {
-		server_port = osmo_load16be(payload + CUDP_FIELDS);
-		mobile_port = osmo_load16be(payload + CUDP_FIELDS + CUDP_PORT_BYTES);
-		data = payload + CUDP_UDP_HEADER_BYTES;
-	} else {
+	data = gw_return_udp_ports(mpak, len, sender, &mobile_port, &server_port);
+	if (!data)
 		return;
-	}
-	data_len = (int)(mpak + len - data);
-	if (data_len > (int)sizeof(out) - GW_DGRAM_UDP_PAYLOAD) {
-		LOGP(DDSP, LOGL_NOTICE, "Gateway: returned UDP of %d bytes cut to %d.\n", data_len,
-		     (int)sizeof(out) - GW_DGRAM_UDP_PAYLOAD);
-		data_len = (int)sizeof(out) - GW_DGRAM_UDP_PAYLOAD;
-	}
+	data_len = gw_return_cut("Gateway: returned UDP", (int)(mpak + len - data),
+				 (int)sizeof(out) - GW_DGRAM_UDP_PAYLOAD);
 	pos = gw_dgram_udp_write(out, gw_returned_kind(GW_KIND_UDP, traffic_state, posack), man, mobile_port,
 				 server_port);
 	memcpy(out + pos, data, (size_t)data_len);
@@ -1055,10 +1147,7 @@ static void gw_return_udp(const uint8_t *mpak, int len, uint32_t sender, uint32_
 	     man, mobile_port, traffic_state, posack ? ", positive acknowledgement" : "");
 	if (posack || traffic_state == MPAK_TS_IN_MAIL)
 		return;
-	dropped = gw_backlog_drop(man);
-	if (dropped)
-		LOGP(DDSP, LOGL_NOTICE, "Gateway: %d datagrams for MAN=%06X dropped, an earlier one was not delivered.\n",
-		     dropped, man);
+	gw_backlog_drop_undelivered(man);
 }
 
 /* An MPAK of ours to a mobile came back from the network (MASC/MPAK: not delivered, a copy put in
@@ -1123,6 +1212,17 @@ int mobitex_gw_term_uplink(uint32_t sender_man, uint32_t dest_man, uint8_t class
 	return 1;
 }
 
+/* The server refuses an MPAK a mobile sent to the terminal gateway MAN other: back to the mobile
+ * with the traffic state and the class/type of the datagram */
+static void term_rx_refused(const uint8_t *buf, int len, uint32_t man, uint32_t other)
+{
+	int pos = GW_DGRAM_RELAY_FIELDS;
+	int traffic_state = buf[pos++];
+	uint8_t class_type = buf[pos++];
+
+	mobitex_mpak_return(man, other, class_type, traffic_state, buf + pos, len - pos);
+}
+
 /* A datagram from the terminal gateway's server: an MPAK for a mobile, or the refusal of one of
  * its MPAKs. */
 static void term_rx(const uint8_t *buf, int len)
@@ -1132,19 +1232,17 @@ static void term_rx(const uint8_t *buf, int len)
 	int pos = GW_DGRAM_RELAY_FIELDS;
 
 	if (!mobitex_gw_is_term_man(other)) {
-		LOGP(DDSP, LOGL_NOTICE, "Terminal gateway: datagram from MAN %06X, which is none of the terminal gateway's.\n",
-		     other);
+		LOGP(DDSP, LOGL_NOTICE, "Terminal gateway: datagram from MAN %06X, which is none of the terminal "
+		     "gateway's.\n", other);
 		return;
 	}
 	if (buf[GW_DGRAM_KIND] == GW_KIND_TERM_REFUSED && len >= pos + 2 + MPAK_TIME_BYTES) {
-		int traffic_state = buf[pos++];
-		uint8_t class_type = buf[pos++];
-
-		mobitex_mpak_return(man, other, class_type, traffic_state, buf + pos, len - pos);
+		term_rx_refused(buf, len, man, other);
 		return;
 	}
 	if (buf[GW_DGRAM_KIND] != GW_KIND_TERM) {
-		LOGP(DDSP, LOGL_NOTICE, "Terminal gateway: unknown datagram 0x%02X from the server.\n", buf[GW_DGRAM_KIND]);
+		LOGP(DDSP, LOGL_NOTICE, "Terminal gateway: unknown datagram 0x%02X from the server.\n",
+		     buf[GW_DGRAM_KIND]);
 		return;
 	}
 	LOGP(DDSP, LOGL_INFO, "Terminal gateway: MPAK (class/type 0x%02X) of %d bytes for MAN=%06X.\n", buf[pos],
@@ -1240,8 +1338,9 @@ static void tun_log_fields(uint32_t sender, const struct cudp_header *cudp)
 		return;
 	if ((version_ihl >> IPV4_VERSION_SHIFT) != IPV4_VERSION)
 		version_ihl = IPV4_VERSION << IPV4_VERSION_SHIFT | IPV4_HEADER_BYTES / IPV4_IHL_UNIT_BYTES;
-	LOGP(DDSP, LOGL_INFO, "Gateway: CUDP flags 0x%02X from MAN=%06X: version/TOS/TTL %02X %02X %02X, id/fragment %04X %04X, protocol %d.\n",
-	     cudp->flags, sender, version_ihl, cudp->tos, cudp->ttl, cudp->id, cudp->fragment, cudp->protocol);
+	LOGP(DDSP, LOGL_INFO, "Gateway: CUDP flags 0x%02X from MAN=%06X: version/TOS/TTL %02X %02X %02X, "
+	     "id/fragment %04X %04X, protocol %d.\n", cudp->flags, sender, version_ihl, cudp->tos, cudp->ttl, cudp->id,
+	     cudp->fragment, cudp->protocol);
 }
 
 /* A CUDP payload (from the time octets) from a mobile to a MAN that is not a subscriber: to the
@@ -1309,7 +1408,8 @@ static void tun_put(uint32_t sender, uint32_t man, const uint8_t *payload, int l
 	for (item = gw.backlog; item; item = item->next) {
 		if (item->man == man && item->sender == sender && item->len == len
 		 && !memcmp(item->payload, payload, (size_t)len)) {
-			LOGP(DDSP, LOGL_DEBUG, "Gateway: the same datagram for MAN=%06X already waits, not queued again.\n", man);
+			LOGP(DDSP, LOGL_DEBUG, "Gateway: the same datagram for MAN=%06X already waits, not queued "
+			     "again.\n", man);
 			return;
 		}
 	}
@@ -1387,27 +1487,38 @@ static int tun_read(struct osmo_fd *ofd, unsigned int what)
 	return 0;
 }
 
-int mobitex_gw_tun_init(const char *name, uint32_t ip_man)
+/* Opens the TUN device name, its name as attached in ifr. Returns its file descriptor, or a
+ * negative error (logged). */
+static int tun_open(const char *name, struct ifreq *ifr)
 {
-	struct ifreq ifr;
-	int fd;
+	int fd = open("/dev/net/tun", O_RDWR);
 
-	fd = open("/dev/net/tun", O_RDWR);
 	if (fd < 0) {
 		int err = errno;
 
 		LOGP(DDSP, LOGL_ERROR, "Gateway: cannot open /dev/net/tun (%s).\n", strerror(err));
 		return -err;
 	}
-	memset(&ifr, 0, sizeof(ifr));
-	ifr.ifr_flags = IFF_TUN | IFF_NO_PI;
-	strncpy(ifr.ifr_name, name, IFNAMSIZ - 1);
-	if (ioctl(fd, TUNSETIFF, &ifr) < 0) {
+	memset(ifr, 0, sizeof(*ifr));
+	ifr->ifr_flags = IFF_TUN | IFF_NO_PI;
+	strncpy(ifr->ifr_name, name, IFNAMSIZ - 1);
+	if (ioctl(fd, TUNSETIFF, ifr) < 0) {
 		LOGP(DDSP, LOGL_ERROR, "Gateway: cannot attach to TUN device '%s' (%s). Create it first: "
 		     "sudo ip tuntap add dev %s mode tun user $USER\n", name, strerror(errno), name);
 		close(fd);
 		return -EIO;
 	}
+	return fd;
+}
+
+int mobitex_gw_tun_init(const char *name, uint32_t ip_man)
+{
+	struct ifreq ifr;
+	int fd;
+
+	fd = tun_open(name, &ifr);
+	if (fd < 0)
+		return fd;
 	osmo_fd_setup(&tun.ofd, fd, OSMO_FD_READ, tun_read, NULL, 0);
 	if (osmo_fd_register(&tun.ofd) < 0) {
 		close(fd);
