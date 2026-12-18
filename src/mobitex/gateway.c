@@ -490,8 +490,11 @@ static void gw_backlog_put(uint32_t sender, uint32_t man, uint8_t class_type, co
 		return;
 	}
 	item = malloc(sizeof(*item) + (size_t)len);
-	if (!item)
+	if (!item) {
+		LOGP(DDSP, LOGL_ERROR, "Gateway: no memory to keep a datagram of %d bytes for MAN=%06X, dropped.\n",
+		     len, man);
 		return;
+	}
 	item->next = NULL;
 	item->sender = sender;
 	item->man = man;
@@ -651,8 +654,11 @@ static void gw_to_server(uint32_t man, int mobile_port, int server_port, const u
 	uint8_t out[GW_PACKET_MAX_BYTES];
 	int pos;
 
-	if (GW_DGRAM_UDP_PAYLOAD + len > (int)sizeof(out))
+	if (GW_DGRAM_UDP_PAYLOAD + len > (int)sizeof(out)) {
+		LOGP(DDSP, LOGL_NOTICE, "Gateway: UDP of %d bytes from MAN=%06X too long for a datagram, dropped.\n",
+		     len, man);
 		return;
+	}
 	pos = gw_dgram_udp_write(out, GW_KIND_UDP, man, mobile_port, server_port);
 	memcpy(out + pos, data, (size_t)len);
 	gw_send(out, pos + len);
@@ -680,8 +686,11 @@ static void gw_send_raw_ip(const struct gw_peer *peer, uint32_t man, int server_
 		.checksum = UDP_CHECKSUM_NONE,
 	};
 
-	if (RAW_IP_DATAGRAM + ip.total_bytes > (int)sizeof(payload))
+	if (RAW_IP_DATAGRAM + ip.total_bytes > (int)sizeof(payload)) {
+		LOGP(DDSP, LOGL_NOTICE, "Gateway: IP datagram of %d bytes for MAN=%06X too long for an MPAK, dropped.\n",
+		     ip.total_bytes, man);
 		return;
+	}
 	raw_ip_prefix_write(payload);
 	ipv4_header_write(&ip, datagram);
 	udp_header_write(&udp, segment);
@@ -882,8 +891,10 @@ static int gw_echo_reply(uint32_t sender_man, const struct cudp_header *cudp, co
 	uint8_t *icmp = reply + cudp->data_offset;
 	int icmp_len = len - cudp->data_offset;
 
-	if (len > (int)sizeof(reply))
+	if (len > (int)sizeof(reply)) {
+		LOGP(DDSP, LOGL_NOTICE, "Gateway: echo request of %d bytes too long to answer, dropped.\n", len);
 		return 0;
+	}
 	memcpy(reply, payload, (size_t)len);
 	memset(reply, 0, MPAK_TIME_BYTES);
 	if ((cudp->flags & (CUDP_SOURCE | CUDP_DESTINATION)) == (CUDP_SOURCE | CUDP_DESTINATION)) {
@@ -947,8 +958,13 @@ int mobitex_gw_uplink_hpdata(uint32_t sender_man, uint32_t dest_man, const uint8
 	uint8_t out[GW_PACKET_MAX_BYTES];
 	int pos;
 
-	if (!gw.open || len < MPAK_PSUB_HPDATA || GW_DGRAM_RELAY_FIELDS + len > (int)sizeof(out))
+	if (!gw.open || len < MPAK_PSUB_HPDATA)
 		return 0;
+	if (GW_DGRAM_RELAY_FIELDS + len > (int)sizeof(out)) {
+		LOGP(DDSP, LOGL_NOTICE, "Gateway: HPDATA of %d bytes from MAN=%06X too long for a datagram, dropped.\n",
+		     len, sender_man);
+		return 0;
+	}
 	pos = gw_dgram_relay_write(out, GW_KIND_HPDATA, sender_man, dest_man);
 	memcpy(out + pos, payload, (size_t)len);
 	LOGP(DDSP, LOGL_INFO, "Gateway: HPDATA of %d bytes from MAN=%06X to MAN=%06X (HPID %d) to the server.\n",
@@ -967,8 +983,11 @@ static void gw_return_term(const uint8_t *mpak, int len, uint32_t sender, uint32
 	int payload_len = len - MPAK_HEADER_BYTES;
 
 	out[pos++] = mpak[MPAK_CLASS_TYPE];
-	if (payload_len > (int)sizeof(out) - pos)
+	if (payload_len > (int)sizeof(out) - pos) {
+		LOGP(DDSP, LOGL_NOTICE, "Terminal gateway: returned MPAK of %d bytes cut to %d.\n", payload_len,
+		     (int)sizeof(out) - pos);
 		payload_len = (int)sizeof(out) - pos;
+	}
 	memcpy(out + pos, mpak + MPAK_HEADER_BYTES, (size_t)payload_len);
 	term_send(out, pos + payload_len);
 	LOGP(DDSP, LOGL_INFO, "Terminal gateway: returned MPAK for MAN=%06X (traffic state %d%s) to the server.\n",
@@ -983,8 +1002,11 @@ static void gw_return_hpdata(const uint8_t *mpak, int len, uint32_t sender, uint
 	int pos = gw_dgram_relay_write(out, gw_returned_kind(GW_KIND_HPDATA, traffic_state, posack), man, sender);
 	int payload_len = len - MPAK_HEADER_BYTES;
 
-	if (payload_len > (int)sizeof(out) - pos)
+	if (payload_len > (int)sizeof(out) - pos) {
+		LOGP(DDSP, LOGL_NOTICE, "Gateway: returned HPDATA of %d bytes cut to %d.\n", payload_len,
+		     (int)sizeof(out) - pos);
 		payload_len = (int)sizeof(out) - pos;
+	}
 	memcpy(out + pos, mpak + MPAK_HEADER_BYTES, (size_t)payload_len);
 	gw_send(out, pos + payload_len);
 	LOGP(DDSP, LOGL_INFO, "Gateway: returned HPDATA for MAN=%06X from MAN=%06X (traffic state %d%s) to the server.\n",
@@ -1020,8 +1042,11 @@ static void gw_return_udp(const uint8_t *mpak, int len, uint32_t sender, uint32_
 		return;
 	}
 	data_len = (int)(mpak + len - data);
-	if (data_len > (int)sizeof(out) - GW_DGRAM_UDP_PAYLOAD)
+	if (data_len > (int)sizeof(out) - GW_DGRAM_UDP_PAYLOAD) {
+		LOGP(DDSP, LOGL_NOTICE, "Gateway: returned UDP of %d bytes cut to %d.\n", data_len,
+		     (int)sizeof(out) - GW_DGRAM_UDP_PAYLOAD);
 		data_len = (int)sizeof(out) - GW_DGRAM_UDP_PAYLOAD;
+	}
 	pos = gw_dgram_udp_write(out, gw_returned_kind(GW_KIND_UDP, traffic_state, posack), man, mobile_port,
 				 server_port);
 	memcpy(out + pos, data, (size_t)data_len);
@@ -1082,8 +1107,13 @@ int mobitex_gw_term_uplink(uint32_t sender_man, uint32_t dest_man, uint8_t class
 	uint8_t out[GW_PACKET_MAX_BYTES];
 	int pos;
 
-	if (!term.open || len < MPAK_TIME_BYTES || GW_DGRAM_RELAY_FIELDS + 1 + len > (int)sizeof(out))
+	if (!term.open || len < MPAK_TIME_BYTES)
 		return 0;
+	if (GW_DGRAM_RELAY_FIELDS + 1 + len > (int)sizeof(out)) {
+		LOGP(DDSP, LOGL_NOTICE, "Terminal gateway: MPAK of %d bytes from MAN=%06X too long for a datagram, "
+		     "dropped.\n", len, sender_man);
+		return 0;
+	}
 	pos = gw_dgram_relay_write(out, GW_KIND_TERM, sender_man, dest_man);
 	out[pos++] = class_type;
 	memcpy(out + pos, payload, (size_t)len);
