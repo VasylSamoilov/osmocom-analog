@@ -647,19 +647,29 @@ static void mobitex_rx_esninfo(mobitex_t *mobitex, const struct mobitex_rx_paylo
 	LOGP_CHAN(DDSP, LOGL_NOTICE, "ESNINFO from MAN=%06X: %s\n", mobitex->mpak_header.sender_man, decoded);
 }
 
+/* The payload bytes the fixed fields of a DTESERV type take */
+#define MPAK_DTE_SUB_MAN_BYTES		(MPAK_DTE_AT_SUB_MAN + MOBITEX_MAN_BYTES)
+#define MPAK_DTE_LOGINREF_BYTES		(MPAK_DTE_AT_CAUSE + 1)
+#define MPAK_DTE_TIME_BYTES		(MPAK_DTE_AT_TIME + MPAK_TIME_BYTES)
+#define MPAK_DTE_LIST_BYTES		(MPAK_DTE_AT_LIST_COUNT + 1)
+#define MPAK_DTE_MODE_BYTES		(MPAK_DTE_AT_MODE + 1)
+#define MPAK_DTE_AREALIST_BYTES		(MPAK_DTE_AT_AREAS_ALL + 1)
+
 /* The DTESERV types: the name, how the payload is shown (none: a reserved type, shown by its
- * number) and what the base does on it. */
+ * number), what the base does on it, and the payload bytes its fixed fields take (a shorter
+ * payload is neither shown nor answered; 0: the decoder checks the length itself). */
 static const struct mobitex_dteserv_info {
 	const char *name;
 	mobitex_payload_decoder *decode;
 	mobitex_dteserv_answer *answer;
+	int min_len;
 } mobitex_dteserv_types[MPAK_TYPE_COUNT] = {
-	[0] = { "UNKNOWN", NULL, NULL },
-	[MPAK_DTE_LOGINREQ] = { "LOGIN REQUEST", mobitex_decode_dteserv_loginreq, mobitex_rx_loginreq },
-	[MPAK_DTE_LOGINGRA] = { "LOGIN GRANTED", mobitex_decode_dteserv_sub_man, NULL },
-	[MPAK_DTE_LOGINREF] = { "LOGIN REFUSED", mobitex_decode_dteserv_loginref, NULL },
-	[MPAK_DTE_LOGOUT] = { "LOGOUT", mobitex_decode_dteserv_sub_man, NULL },
-	[MPAK_DTE_LOGOUTORD] = { "LOGOUT ORDER", mobitex_decode_dteserv_sub_man, NULL },
+	[0] = { "UNKNOWN", NULL, NULL, 0 },
+	[MPAK_DTE_LOGINREQ] = { "LOGIN REQUEST", mobitex_decode_dteserv_loginreq, mobitex_rx_loginreq, 0 },
+	[MPAK_DTE_LOGINGRA] = { "LOGIN GRANTED", mobitex_decode_dteserv_sub_man, NULL, MPAK_DTE_SUB_MAN_BYTES },
+	[MPAK_DTE_LOGINREF] = { "LOGIN REFUSED", mobitex_decode_dteserv_loginref, NULL, MPAK_DTE_LOGINREF_BYTES },
+	[MPAK_DTE_LOGOUT] = { "LOGOUT", mobitex_decode_dteserv_sub_man, NULL, MPAK_DTE_SUB_MAN_BYTES },
+	[MPAK_DTE_LOGOUTORD] = { "LOGOUT ORDER", mobitex_decode_dteserv_sub_man, NULL, MPAK_DTE_SUB_MAN_BYTES },
 	[MPAK_DTE_BORN] = { "BORN", mobitex_decode_dteserv_esn, mobitex_rx_born },
 	[MPAK_DTE_ACTIVE] = { "ACTIVE", mobitex_decode_dteserv_active, mobitex_rx_active },
 	[MPAK_DTE_INACTIVE] = { "INACTIVE", mobitex_decode_dteserv_none, mobitex_rx_inactive },
@@ -667,16 +677,16 @@ static const struct mobitex_dteserv_info {
 	[MPAK_DTE_LIVE] = { "LIVE", mobitex_decode_dteserv_none, NULL },
 	[MPAK_DTE_ROAMORD] = { "ROAMING ORDER", mobitex_decode_dteserv_roamord, NULL },
 	[MPAK_DTE_ROAM] = { "ROAMING MESSAGE", mobitex_decode_dteserv_esn, mobitex_rx_roam },
-	[MPAK_DTE_GROUPLIST] = { "GROUPLIST", mobitex_decode_dteserv_grouplist, NULL },
+	[MPAK_DTE_GROUPLIST] = { "GROUPLIST", mobitex_decode_dteserv_grouplist, NULL, MPAK_DTE_LIST_BYTES },
 	[MPAK_DTE_FLEXREQ] = { "FLEXREQ", mobitex_decode_dteserv_flexreq, NULL },
-	[MPAK_DTE_FLEXLIST] = { "FLEXLIST", mobitex_decode_dteserv_flexlist, NULL },
+	[MPAK_DTE_FLEXLIST] = { "FLEXLIST", mobitex_decode_dteserv_flexlist, NULL, MPAK_DTE_LIST_BYTES },
 	[MPAK_DTE_INFOREQ] = { "INFOREQ", mobitex_decode_dteserv_inforeq, NULL },
 	[MPAK_DTE_INFO] = { "INFO", mobitex_decode_dteserv_info, NULL },
-	[MPAK_DTE_TIME] = { "TIME", mobitex_decode_dteserv_time, NULL },
-	[MPAK_DTE_AREALIST] = { "AREALIST", mobitex_decode_dteserv_arealist, NULL },
+	[MPAK_DTE_TIME] = { "TIME", mobitex_decode_dteserv_time, NULL, MPAK_DTE_TIME_BYTES },
+	[MPAK_DTE_AREALIST] = { "AREALIST", mobitex_decode_dteserv_arealist, NULL, MPAK_DTE_AREALIST_BYTES },
 	[MPAK_DTE_ESNREQ] = { "ESN REQUEST", mobitex_decode_dteserv_esnreq, NULL },
 	[MPAK_DTE_ESNINFO] = { "ESN INFO", mobitex_decode_dteserv_esn, mobitex_rx_esninfo },
-	[MPAK_DTE_MODE] = { "MODE", mobitex_decode_dteserv_mode, mobitex_rx_mode },
+	[MPAK_DTE_MODE] = { "MODE", mobitex_decode_dteserv_mode, mobitex_rx_mode, MPAK_DTE_MODE_BYTES },
 	[MPAK_DTE_APPOPTS] = { "APPLICATION OPTIONS", mobitex_decode_dteserv_none, NULL },
 	[MPAK_DTE_LOWPOWER] = { "LOWPOWER", mobitex_decode_dteserv_none, NULL },
 };
@@ -743,6 +753,12 @@ static void mobitex_rx_dteserv(mobitex_t *mobitex, const struct mobitex_rx_paylo
 	const struct mobitex_dteserv_info *dteserv = &mobitex_dteserv_types[type];
 
 	LOGP_CHAN(DDSP, LOGL_INFO, "DTESERV: %s (type %d)\n", mobitex_dteserv_name(type), type);
+	if (payload->len < dteserv->min_len) {
+		snprintf(decoded, size, "(%d payload bytes, %d needed)", payload->len, dteserv->min_len);
+		LOGP_CHAN(DDSP, LOGL_NOTICE, "DTESERV %s from MAN=%06X: %d payload bytes, too short for its fields.\n",
+			  mobitex_dteserv_name(type), mobitex->mpak_header.sender_man, payload->len);
+		return;
+	}
 	if (dteserv->decode)
 		dteserv->decode(payload, decoded, size);
 	else
