@@ -1883,6 +1883,20 @@ static int mobitex_mpak_build(uint8_t *out, int out_size, uint32_t sender, uint3
 	return MPAK_HEADER_BYTES + payload_len;
 }
 
+/* The flags the network raises on a DTESERV MPAK it sends: MAILBOX_F on LIVE, GROUPLIST and AREALIST
+ * (their "Raised flags", MIS L16209-16282, L16426-16528, L17003-17141), none on the others */
+static uint8_t mobitex_dteserv_flags(uint8_t mpak_type)
+{
+	switch (mpak_type) {
+	case MPAK_DTE_LIVE:
+	case MPAK_DTE_GROUPLIST:
+	case MPAK_DTE_AREALIST:
+		return MPAK_FLAG_MAILBOX;
+	default:
+		return 0;
+	}
+}
+
 /* Queue a DTESERV MPAK from the network's MAN to a mobile; it is sent as a downlink MRM and
  * repeated until the mobile acknowledges it. The payload is the type's own data, which follows
  * the header; NULL and 0 for none. */
@@ -1893,8 +1907,9 @@ static void mobitex_tx_dteserv_mpak(mobitex_t *mobitex, uint32_t mobile_man,
 	uint8_t mpak[MOBITEX_MPAK_MAX_BYTES];
 	int len;
 
-	len = mobitex_mpak_build(mpak, sizeof(mpak), mobitex->tx_base_man, mobile_man, 0,
-				 mpak_class_type(MPAK_CLASS_DTESERV, mpak_type), payload, payload_len);
+	len = mobitex_mpak_build(mpak, sizeof(mpak), mobitex->tx_base_man, mobile_man,
+				 mobitex_dteserv_flags(mpak_type), mpak_class_type(MPAK_CLASS_DTESERV, mpak_type),
+				 payload, payload_len);
 	link_mpak_queue(mobitex, mobile_man, mpak, len);
 	LOGP_CHAN(DDSP, LOGL_INFO, "DTESERV %s(type=%d) to MAN=%06X queued, %d payload bytes.\n",
 		  mobitex_dteserv_name(mpak_type), mpak_type, mobile_man, payload_len);
