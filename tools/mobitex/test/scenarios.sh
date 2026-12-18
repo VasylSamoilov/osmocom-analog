@@ -24,7 +24,7 @@ VIIX_INDEX="35:232,225 25:212,332"
 # Scroll the index down, open the secure page, then a page that does not exist.
 VIIX_WEB="$VIIX_INDEX 15:627,553 2:627,553 2:627,553 2:627,553 2:627,553 2:270,543 20:237,560 3:260,578"
 # Open each test page of the index in turn, going back to the index after each.
-VIIX_PAGES="$VIIX_INDEX 15:220,316 15:472,140 6:220,449 15:472,140 6:220,482 20:472,140 6:220,515 20:472,140 6:220,548 15:472,140 6:220,581 15:472,140"
+VIIX_PAGES="$VIIX_INDEX 15:220,316 15:472,140 6:220,449 15:472,140 6:220,482 20:472,140 6:220,515 12:472,140 6:220,548 15:472,140 6:220,581 15:472,140"
 
 MAIL_CMDS='reset-soft;launch WMessaging'
 LAUNCHER_CMDS='reset-soft;launch Launcher'
