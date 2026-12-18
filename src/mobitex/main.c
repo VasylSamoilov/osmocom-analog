@@ -326,7 +326,8 @@ static void print_help_link(void)
 	printf("        failed and goes back to its sender or to the mailbox (default %d).\n", link->base_max_rep);
 	printf("    --ack-timeout <seconds>\n");
 	printf("        Wait for a mobile's answer after the end of a frame before repeating\n");
-	printf("        (implementation choice: the Palm counts in FRIs, not time; default %.1f).\n", link->ack_timeout);
+	printf("        (implementation choice: the Palm counts in FRIs, not time; default %.1f).\n",
+	       link->ack_timeout);
 	printf("    --pending-queue <n>\n");
 	printf("        BASE STATION PENDING QUEUE: MPAKs waiting at the base in all; more go back\n");
 	printf("        to the sender with traffic state CONGEST (default %d, MIS: 1-10000).\n", link->pending_queue);
@@ -340,12 +341,14 @@ static void print_help_link(void)
 	printf("        INACTIVATION THRESHOLD: failed MPAKs in a row that make a mobile inactive\n");
 	printf("        (default %d).\n", link->inactivation);
 	printf("    --max-atd-rep <n>\n");
-	printf("        MAXIMUM ATD/REB REPETITIONS: ATDs, REBs and RESs sent again (default %d).\n", link->max_atd_rep);
+	printf("        MAXIMUM ATD/REB REPETITIONS: ATDs, REBs and RESs sent again (default %d).\n",
+	       link->max_atd_rep);
 	printf("    --mailbox\n");
 	printf("        The mobiles subscribe to the network mailbox: an MPAK with MAILBOX_F that\n");
 	printf("        cannot be delivered is kept until the mobile is active again.\n");
 	printf("    --mailbox-time <minutes>\n");
-	printf("        How long the mailbox keeps an MPAK (default %.0f).\n", link->mailbox_time / MOBITEX_S_PER_MINUTE);
+	printf("        How long the mailbox keeps an MPAK (default %.0f).\n",
+	       link->mailbox_time / MOBITEX_S_PER_MINUTE);
 	printf("    --mailbox-size <n>\n");
 	printf("        MPAKs the mailbox keeps per mobile (default %d).\n", link->mailbox_size);
 	printf("    --retro-time <0|1>\n");
@@ -363,10 +366,17 @@ static void print_help_link(void)
 	printf("        1: send the network time to a terminal that registers with BORN (after LIVE\n");
 	printf("        and GROUPLIST), ACTIVE or ROAM; not to an ACTIVE that answers an SVP5 poll\n");
 	printf("        (default %d).\n", link->time_on_register);
+}
+
+static void print_help_uplink_timing(void)
+{
+	const mobitex_link_params_t *link = &mobitex_link_defaults;
+
 	printf("    --ul-delay <ms>\n");
 	printf("        Start value of the shift from the end of a frame to the mobile's answer on the\n");
 	printf("        uplink: radio, SDR and processing latency both ways plus the mobile's\n");
-	printf("        turnaround. Then measured from the answers (default %.0f).\n", link->ul_delay * MOBITEX_MS_PER_S);
+	printf("        turnaround. Then measured from the answers (default %.0f).\n",
+	       link->ul_delay * MOBITEX_MS_PER_S);
 	printf("    --ul-slack <ms>\n");
 	printf("        Start value of the margin around that shift; then three mean deviations of\n");
 	printf("        the measured shift, at least 50 ms (default %.0f).\n", link->ul_slack * MOBITEX_MS_PER_S);
@@ -377,7 +387,8 @@ static void print_help_link(void)
 	printf("        as on the real network.\n");
 	printf("    --fri-interval <seconds>\n");
 	printf("        An FRI (free cycle) follows every SVP, but waits while downlink frames wait\n");
-	printf("        for the uplink, at most this long since the last one (s, 0.5..30, default %.1f).\n", fri_interval);
+	printf("        for the uplink, at most this long since the last one (s, 0.5..30, default %.1f).\n",
+	       fri_interval);
 }
 
 static void print_help_fifo_periods(void)
@@ -449,12 +460,15 @@ static void print_help_gateway_terminals(void)
 	printf("    --gateway-bind <host:port>\n");
 	printf("        Local address of the gateway socket (default: any).\n");
 	printf("    --gateway-man <MAN>\n");
-	printf("        MAN the gateway answers for (default 0x%06X, the Palm.Net proxy 10.1.134.165).\n", MOBITEX_GW_MAN_DEFAULT);
+	printf("        MAN the gateway answers for (default 0x%06X, the Palm.Net proxy 10.1.134.165).\n",
+	       MOBITEX_GW_MAN_DEFAULT);
 	printf("    --gateway-ip-man <MAN>\n");
-	printf("        MAN of the raw IP gateway (HPDATA HPID 5, Palm VII; default 0x%06X).\n", MOBITEX_GW_IP_MAN_DEFAULT);
+	printf("        MAN of the raw IP gateway (HPDATA HPID 5, Palm VII; default 0x%06X).\n",
+	       MOBITEX_GW_IP_MAN_DEFAULT);
 	printf("    --gateway-act-man <MAN>\n");
 	printf("        MAN whose HPDATA goes to the server as it is: where a Palm VII/VIIx without a MAN\n");
-	printf("        of its own sends its activation request (default 0x%06X, 0 = none).\n", MOBITEX_GW_ACT_MAN_DEFAULT);
+	printf("        of its own sends its activation request (default 0x%06X, 0 = none).\n",
+	       MOBITEX_GW_ACT_MAN_DEFAULT);
 	printf("    --svp6-count blocks|mans|both\n");
 	printf("        SVP6 byte 12, the traffic list's length: in list blocks (a Palm VII reads\n");
 	printf("        blocks), in MANs (a BlackBerry 950 reads MANs and with blocks checks only the\n");
@@ -469,8 +483,10 @@ static void print_help_gateway_terminals(void)
 	printf("        Pass every MPAK addressed to the terminal gateway MAN to this UDP server and\n");
 	printf("        send its answers (a BlackBerry's mail gateway: tools/mobitex/bramble). Default: off.\n");
 	printf("    --gateway-term-man <MAN>\n");
-	printf("        A MAN of the terminal gateway (repeat for more, up to 8; default 0x%06X, the\n", MOBITEX_GW_TERM_MAN_DEFAULT);
-	printf("        BlackBerry mail gateway, and 0x%06X, where a BlackBerry registers).\n", MOBITEX_GW_TERM_REG_MAN_DEFAULT);
+	printf("        A MAN of the terminal gateway (repeat for more, up to 8; default 0x%06X, the\n",
+	       MOBITEX_GW_TERM_MAN_DEFAULT);
+	printf("        BlackBerry mail gateway, and 0x%06X, where a BlackBerry registers).\n",
+	       MOBITEX_GW_TERM_REG_MAN_DEFAULT);
 	printf("    --gateway-tun <device>\n");
 	printf("        Route the Palm's IP (TCP, UDP, ICMP; all but the proxy's CTP) through this TUN\n");
 	printf("        device of the host; the Palms are 10.<MAN>. Create it first, e.g.:\n");
@@ -488,6 +504,7 @@ void print_help(const char *arg0)
 	print_help_roaming();
 	print_help_svp6_fri();
 	print_help_link();
+	print_help_uplink_timing();
 	print_help_subscription();
 	print_help_fifo_periods();
 	print_help_gateway_terminals();
@@ -1265,7 +1282,8 @@ static int sweep_out_of_range(const mobitex_link_params_t *link)
 	return fri_interval < FRI_INTERVAL_MIN_S || fri_interval > FRI_INTERVAL_MAX_S
 	    || link->svp3_period < 1 || link->svp3_period > SVP_PERIOD_MAX || !(link->svp3_period & 1)
 	    || link->svp5_period < 1 || link->svp5_period > SVP_PERIOD_MAX || !(link->svp5_period & 1)
-	    || (link->svp5_recover && (link->svp5_recover < SVP5_RECOVER_MIN_S || link->svp5_recover > SVP5_RECOVER_MAX_S))
+	    || (link->svp5_recover
+		&& (link->svp5_recover < SVP5_RECOVER_MIN_S || link->svp5_recover > SVP5_RECOVER_MAX_S))
 	    || link->svp5_timeout < SVP5_TIMEOUT_MIN_MIN * MOBITEX_S_PER_MINUTE
 	    || link->svp5_timeout > SVP5_TIMEOUT_MAX_MIN * MOBITEX_S_PER_MINUTE
 	    || cycle_time < CYCLE_TIME_MIN || cycle_time > CYCLE_TIME_MAX
@@ -1280,7 +1298,8 @@ static int link_parameters_check(void)
 
 	if (link_timing_out_of_range(link) || link_counts_out_of_range(link) || sweep_out_of_range(link)) {
 		fprintf(stderr, "Link parameters out of range: --ul-delay 0..1000 ms, --ul-slack 50..300 ms,\n"
-			"--ack-timeout 0.5..10 s, --base-max-rep 0..8, --mobile-queue 1..100, --pending-queue 1..10000,\n"
+			"--ack-timeout 0.5..10 s, --base-max-rep 0..8, --mobile-queue 1..100, "
+			"--pending-queue 1..10000,\n"
 			"--max-atd-rep 0..10, --group-reps 1..10, --inactivation-threshold 1..99,\n"
 			"--akt-threshold 0 or less than the inactivation threshold, --svp5-period odd 1..15,\n"
 			"--svp5-timeout 5..1440 min, --svp5-recover 0 or 10..3600 s, --svp3-period odd 1..15,\n"
