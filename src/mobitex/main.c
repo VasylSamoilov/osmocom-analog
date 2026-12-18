@@ -393,10 +393,11 @@ static void print_help_gateway_terminals(void)
 	printf("    --gateway-act-man <MAN>\n");
 	printf("        MAN whose HPDATA goes to the server as it is: where a Palm VII/VIIx without a MAN\n");
 	printf("        of its own sends its activation request (default 0x%06X, 0 = none).\n", MOBITEX_GW_ACT_MAN_DEFAULT);
-	printf("    --svp6-count blocks|mans\n");
-	printf("        SVP6 byte 12, the traffic list's length: in list blocks (default; a Palm VII\n");
-	printf("        reads blocks) or in MANs (a BlackBerry 950 reads MANs and with blocks checks\n");
-	printf("        only the first few listed mobiles; a Palm reading MANs only stays awake more).\n");
+	printf("    --svp6-count blocks|mans|both\n");
+	printf("        SVP6 byte 12, the traffic list's length: in list blocks (a Palm VII reads\n");
+	printf("        blocks), in MANs (a BlackBerry 950 reads MANs and with blocks checks only the\n");
+	printf("        first few listed mobiles), or both (default): the length in MANs with as many\n");
+	printf("        list blocks as MANs, read right by either; at most 4 mobiles an SVP6.\n");
 	printf("    --revision-info <n>\n");
 	printf("        REVISION INFO in SVP1/SVP3 and FRI byte 17 (default 0). Nonzero turns on the\n");
 	printf("        extended battery saving protocol: mobiles answer with short ACKs (<SBF_ACK>)\n");
@@ -601,11 +602,13 @@ static int option_svp3_channel(const char *text)
 static int option_svp6_count(const char *text)
 {
 	if (!strcmp(text, "mans"))
-		mobitex_svp6_count_mans = 1;
+		mobitex_svp6_count = MOBITEX_SVP6_COUNT_MANS;
 	else if (!strcmp(text, "blocks"))
-		mobitex_svp6_count_mans = 0;
+		mobitex_svp6_count = MOBITEX_SVP6_COUNT_BLOCKS;
+	else if (!strcmp(text, "both"))
+		mobitex_svp6_count = MOBITEX_SVP6_COUNT_BOTH;
 	else {
-		fprintf(stderr, "--svp6-count: blocks or mans.\n");
+		fprintf(stderr, "--svp6-count: blocks, mans or both.\n");
 		return -EINVAL;
 	}
 	return 1;

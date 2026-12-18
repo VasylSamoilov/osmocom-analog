@@ -215,8 +215,9 @@ Frame lengths at 8 kbit/s with osmocom's 16-bit preamble: header-only 56 bits = 
 
 ### 11.6 SVP6 traffic list and the downlink to a sleeping Palm
 - **Layout** (as the Palm reads it, 07 §8.4):
-  - byte 0xC = number of list blocks n (a RIM 950 reads it as the number of MANs instead; the
-    base sends that with `--svp6-count mans`, blackberry.md);
+  - byte 0xC = number of list blocks n (a RIM 950 reads it as the number of MANs instead; by
+    default the base sends n MANs in n list blocks, which both read right, `--svp6-count both`,
+    blackberry.md);
   - blocks 1..n hold 6 MANs × 3 bytes, big-endian, no count, no end marker;
   - byte 5 = 1 + n; byte 4 must stay **0x18** (the priority/mask filter, 07 §1; same trap as SVP3/SVP5, 07 §8.5);
   - bytes 0xE–0x11 = ADDRESSED (bit n for MAN mod 31 = n), byte 0xE bit 7 = **G7**.

@@ -821,7 +821,13 @@ typedef struct mobitex {
 
 /* ---- Public API (mobitex.c) ---- */
 extern int mobitex_revision_info;
-extern int mobitex_svp6_count_mans;
+/* SVP6 byte 12, the traffic list's length (--svp6-count) */
+enum mobitex_svp6_count {
+	MOBITEX_SVP6_COUNT_BLOCKS,	/* in list blocks */
+	MOBITEX_SVP6_COUNT_MANS,	/* in MANs */
+	MOBITEX_SVP6_COUNT_BOTH,	/* in MANs, with as many list blocks as MANs: right in either reading */
+};
+extern enum mobitex_svp6_count mobitex_svp6_count;
 int  mobitex_create(const char *kanal, double rx_frequency, double tx_frequency,
                     const char *device, int use_sdr, int samplerate,
                     double rx_gain, double tx_gain,

@@ -51,9 +51,10 @@ Build order:
    registration, service book, mail with compression, every mail command ("More", confirmations, errors,
    notices, phone/fax/pager recipients, replies/forwards, read receipts); format in `blackberry.md`. The base
    has what a RIM 950 needs on the air: FRI CFlags 4, the free-cycle window, the SBF_ACK (`--revision-info`),
-   `--svp6-count mans`. Tested with RIM's SDK 2.5 simulator (957) through a directory bridge, not with a
-   real handheld. Open: a real 950/957 (its network ID and channels are in its flash configuration), the
-   2.5 browser (IPPP), address lookup (ALP) and calendar (CICAL), encryption (Enterprise Edition).
+   the SVP6 list length both terminals read (`--svp6-count both`, the default). Tested with RIM's SDK 2.5
+   simulator (957) through a directory bridge, not with a real handheld. Open: a real 950/957 (its network ID
+   and channels are in its flash configuration), the 2.5 browser (IPPP), address lookup (ALP) and calendar
+   (CICAL), encryption (Enterprise Edition).
 
 Test harness: first check whether osmocom's mobile mode can do a whole ABD → ATD → MRM → ACK exchange against
 the base through the bridge; if not, grow the bridge's synthetic mobiles (`FAKE_MANS`) into a scripted terminal

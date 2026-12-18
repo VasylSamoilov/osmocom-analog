@@ -82,8 +82,8 @@ struct mobitex_svp3_chan mobitex_svp3_list[MOBITEX_SVP3_NEIGHBOURS];
 int mobitex_svp3_list_n = 0;
 /* SVP1/SVP3 and FRI byte 17, REVISION INFO (--revision-info) */
 int mobitex_revision_info = 0;
-/* SVP6 byte 12: the traffic list's length in MANs instead of blocks (--svp6-count) */
-int mobitex_svp6_count_mans = 0;
+/* SVP6 byte 12: the traffic list's length (--svp6-count) */
+enum mobitex_svp6_count mobitex_svp6_count = MOBITEX_SVP6_COUNT_BOTH;
 
 /* ---- Instances ---- */
 
@@ -1436,9 +1436,10 @@ static void mobitex_svp6_params(const mobitex_t *mobitex, uint8_t *block)
 }
 
 /* SVP6: the traffic list in the blocks after the first, 6 MANs a block in descending order; the
- * rest of the last block is filled with the last MAN, because an empty entry 000000 would match
- * a group. Sets the list length and the ADDRESSED bits in the first block. Returns the number of
- * list blocks. */
+ * rest of the list blocks is filled with the last MAN, because an empty entry 000000 would match
+ * a group. With --svp6-count both there are as many list blocks as MANs, so that a terminal
+ * reading the length in blocks and one reading it in MANs both read every listed MAN. Sets the
+ * list length and the ADDRESSED bits in the first block. Returns the number of list blocks. */
 static int mobitex_svp6_traffic_list(const mobitex_t *mobitex, uint8_t *block, uint8_t *list)
 {
 	int count = mobitex->tx_svp6_n, blocks, i;
@@ -1447,6 +1448,8 @@ static int mobitex_svp6_traffic_list(const mobitex_t *mobitex, uint8_t *block, u
 	if (!count)
 		return 0;
 	blocks = (count + MOBITEX_SVP_LIST_MANS - 1) / MOBITEX_SVP_LIST_MANS;
+	if (mobitex_svp6_count == MOBITEX_SVP6_COUNT_BOTH)
+		blocks = count;
 	for (i = 0; i < blocks * MOBITEX_SVP_LIST_MANS; i++) {
 		uint32_t man = mobitex->tx_svp6_list[i < count ? i : count - 1];
 
@@ -1456,7 +1459,7 @@ static int mobitex_svp6_traffic_list(const mobitex_t *mobitex, uint8_t *block, u
 	if (mobitex->tx_svp6_g7)
 		addressed |= MOBITEX_SVP6_G7;
 	/* some terminals read the length in blocks, others in MANs (--svp6-count) */
-	block[MOBITEX_SVP6_LIST_LENGTH] = (uint8_t)(mobitex_svp6_count_mans ? count : blocks);
+	block[MOBITEX_SVP6_LIST_LENGTH] = (uint8_t)(mobitex_svp6_count == MOBITEX_SVP6_COUNT_BLOCKS ? blocks : count);
 	osmo_store32be(addressed, block + MOBITEX_SVP_ADDRESSED);
 	return blocks;
 }
@@ -1642,7 +1645,9 @@ static void mobitex_tx_svp6(mobitex_t *mobitex, double now)
 {
 	double cycle = mobitex->tx_cycle_time * MOBITEX_SVP6_TIME_UNIT_S;
 
-	mobitex->tx_svp6_n = link_svp6_list(mobitex, mobitex->tx_svp6_list, MOBITEX_SVP6_LIST_MANS,
+	mobitex->tx_svp6_n = link_svp6_list(mobitex, mobitex->tx_svp6_list,
+					    mobitex_svp6_count == MOBITEX_SVP6_COUNT_BOTH ? MOBITEX_SVP6_LIST_BLOCKS
+											  : MOBITEX_SVP6_LIST_MANS,
 					    &mobitex->tx_svp6_g7);
 	mobitex->tx_svp6_num = mobitex->sweep_count & MOBITEX_SVP6_NUM_MASK;
 	mobitex_tx_svp(mobitex, MOBITEX_SVP6);
