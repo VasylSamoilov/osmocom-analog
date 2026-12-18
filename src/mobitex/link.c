@@ -573,6 +573,12 @@ static uint32_t link_network_minute(const mobitex_t *mobitex)
 	return (uint32_t)((now + local.tm_gmtoff - (epoch + epoch_tm.tm_gmtoff)) / MOBITEX_S_PER_MINUTE);
 }
 
+/* Write the network's current time stamp, MPAK_TIME_BYTES bytes, to stamp */
+void link_time_stamp(const mobitex_t *mobitex, uint8_t *stamp)
+{
+	osmo_store32be_ext(link_network_minute(mobitex), stamp, MPAK_TIME_BYTES);
+}
+
 /* User data (PSUBCOM: TEXT, DATA, STATUS, HPDATA) carries the time in its first 3 bytes: stamped
  * here when the sender left it 0. */
 static void link_mpak_stamp_time(const mobitex_t *mobitex, mobitex_mrm_t *mrm)
@@ -583,7 +589,7 @@ static void link_mpak_stamp_time(const mobitex_t *mobitex, mobitex_mrm_t *mrm)
 	if (mrm->len < MPAK_HEADER_BYTES + MPAK_TIME_BYTES || (class_type >> MPAK_CLASS_SHIFT) != MPAK_CLASS_PSUBCOM
 	 || (class_type & MPAK_FLAG_EXTERN) || osmo_load32be_ext_2(stamp, MPAK_TIME_BYTES))
 		return;
-	osmo_store32be_ext(link_network_minute(mobitex), stamp, MPAK_TIME_BYTES);
+	link_time_stamp(mobitex, stamp);
 }
 
 /* Queue a downlink MPAK (header and payload) to a mobile. The base holds BASE STATION PENDING

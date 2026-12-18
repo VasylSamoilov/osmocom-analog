@@ -8,6 +8,8 @@
 #include <string.h>
 #include <errno.h>
 #include <math.h>
+#include <osmocom/core/bit32gen.h>
+#include <osmocom/core/bit64gen.h>
 #include <osmocom/core/logging.h>
 #include <osmocom/core/utils.h>
 #include "../libsample/sample.h"
@@ -361,6 +363,25 @@ static void print_help_fifo_periods(void)
 	printf("        Make a FIFO for text messages to the mobiles: write \"<MAN>,<text>\" lines\n");
 	printf("        (MAN in hex, e.g. 01ABCD; 7 = the All Terminals Group). Sent as TEXT MPAKs\n");
 	printf("        from the base MAN with MAILBOX_F (kept for an inactive mobile with --mailbox).\n");
+	printf("        A line may instead order a DTESERV MPAK from the network to a mobile, MANs in\n");
+	printf("        hex, words separated by spaces (MIS 8:40-8:73). It goes from the base MAN;\n");
+	printf("        the MIS gives the network MAN 1, so leave --base-man at 1.\n");
+	printf("          TIME <MAN>           the network time, as the time stamps (--retro-time)\n");
+	printf("          ROAMORD <MAN>        the mobile answers ROAM\n");
+	printf("          INFOREQ <MAN>        the mobile answers INFO\n");
+	printf("          ESNREQ <MAN>         the mobile answers ESNINFO\n");
+	printf("          LIVE <MAN>           the mobile may send user traffic again\n");
+	printf("          DIE <MAN>            the mobile must not send user traffic. A Palm VII that\n");
+	printf("                               has received no data for a while clears its own MAN\n");
+	printf("                               and must be activated again: emulated Palm only.\n");
+	printf("          LOGOUTORD <MAN> <subscription MAN>\n");
+	printf("          FLEXLIST <MAN> [<subscription MAN> ...]   at most %d\n", MPAK_FLEXLIST_SLOTS);
+	printf("          AREALIST <MAN> <bitmap> <command>\n");
+	printf("               bitmap: up to 16 hex digits, bit n set = area ID n valid; command 0: areas\n");
+	printf("               not valid must not be used, 1: they may be used. A mobile leaves a\n");
+	printf("               base whose --area-id is not valid; bitmap 0 with command 0 is refused.\n");
+	printf("        Only TIME and ROAMORD may go to the All Terminals Group (7). None of these is\n");
+	printf("        sent by the base on its own.\n");
 	printf("    --fifo-file <file>\n");
 	printf("        Read those lines from a file instead (no FIFO is made).\n");
 	printf("    --svp5-period <n>\n");
@@ -861,16 +882,146 @@ static int msg_line_parse(const char *line, uint32_t *man, const char **text)
 	return 0;
 }
 
+/* ---- DTESERV MPAKs from the FIFO ---- */
+
+/* The characters between the words of a command line */
+#define MSG_WORD_SPACES		" \t"
+/* The most hex digits of a MAN, of the AREALIST bitmap and of its command */
+#define MAN_HEX_DIGITS		6
+#define AREA_BITMAP_HEX_DIGITS	16
+#define AREA_COMMAND_HEX_DIGITS	1
+
+/* What follows the addressee's MAN on a DTESERV command line */
+enum dteserv_args {
+	DTESERV_ARGS_NONE,	/* nothing */
+	DTESERV_ARGS_SUB_MAN,	/* a subscription MAN */
+	DTESERV_ARGS_MAN_LIST,	/* 0 to MPAK_FLEXLIST_SLOTS subscription MANs */
+	DTESERV_ARGS_AREALIST,	/* the area bitmap and the command */
+};
+
+/* The DTESERV MPAKs the base sends from the FIFO: a line names the type (as the MIS does), the
+ * addressee's MAN and the type's arguments, all in hex, separated by spaces */
+static const struct dteserv_command {
+	uint8_t mpak_type;
+	enum dteserv_args args;
+	const char *usage;
+} dteserv_commands[] = {
+	{ MPAK_DTE_TIME, DTESERV_ARGS_NONE, "TIME <MAN>" },
+	{ MPAK_DTE_ROAMORD, DTESERV_ARGS_NONE, "ROAMORD <MAN>" },
+	{ MPAK_DTE_INFOREQ, DTESERV_ARGS_NONE, "INFOREQ <MAN>" },
+	{ MPAK_DTE_ESNREQ, DTESERV_ARGS_NONE, "ESNREQ <MAN>" },
+	{ MPAK_DTE_DIE, DTESERV_ARGS_NONE, "DIE <MAN>" },
+	{ MPAK_DTE_LIVE, DTESERV_ARGS_NONE, "LIVE <MAN>" },
+	{ MPAK_DTE_LOGOUTORD, DTESERV_ARGS_SUB_MAN, "LOGOUTORD <MAN> <subscription MAN>" },
+	{ MPAK_DTE_FLEXLIST, DTESERV_ARGS_MAN_LIST, "FLEXLIST <MAN> [<subscription MAN> ...]" },
+	{ MPAK_DTE_AREALIST, DTESERV_ARGS_AREALIST, "AREALIST <MAN> <bitmap, up to 16 hex digits> <command 0|1>" },
+};
+
+/* Read the next word of a command line at *p as a hex number of at most max_digits digits, and move *p past
+ * it. 0 with the value, -EINVAL if there is no such word. */
+static int msg_word_hex(const char **p, int max_digits, unsigned long long *value)
+{
+	const char *word = *p + strspn(*p, MSG_WORD_SPACES);
+	size_t len = strcspn(word, MSG_WORD_SPACES);
+	char *end;
+
+	if (!len || len > (size_t)max_digits || strspn(word, "0123456789abcdefABCDEF") < len)
+		return -EINVAL;
+	*value = strtoull(word, &end, HEX_BASE);
+	*p = end;
+	return 0;
+}
+
+/* Read the next word as a MAN other than 0 */
+static int msg_word_man(const char **p, uint32_t *man)
+{
+	unsigned long long value;
+
+	if (msg_word_hex(p, MAN_HEX_DIGITS, &value) < 0 || !value)
+		return -EINVAL;
+	*man = (uint32_t)value;
+	return 0;
+}
+
+/* The arguments after the addressee's MAN as the type's payload. Returns its length, or -EINVAL. */
+static int msg_dteserv_payload(const struct dteserv_command *command, const char **p, uint8_t *payload)
+{
+	unsigned long long bitmap, area_command;
+	uint32_t man;
+	int count = 0;
+
+	switch (command->args) {
+	case DTESERV_ARGS_NONE:
+		return 0;
+	case DTESERV_ARGS_SUB_MAN:
+		if (msg_word_man(p, &man) < 0)
+			return -EINVAL;
+		osmo_store32be_ext(man, payload + MPAK_DTE_AT_SUB_MAN, MOBITEX_MAN_BYTES);
+		return MPAK_DTE_AT_SUB_MAN + MOBITEX_MAN_BYTES;
+	case DTESERV_ARGS_MAN_LIST:
+		while ((*p)[strspn(*p, MSG_WORD_SPACES)]) {
+			if (count == MPAK_FLEXLIST_SLOTS || msg_word_man(p, &man) < 0)
+				return -EINVAL;
+			osmo_store32be_ext(man, payload + MPAK_DTE_AT_LIST_MANS + count * MOBITEX_MAN_BYTES,
+					   MOBITEX_MAN_BYTES);
+			count++;
+		}
+		payload[MPAK_DTE_AT_LIST_COUNT] = (uint8_t)count;
+		return MPAK_DTE_AT_LIST_MANS + MPAK_FLEXLIST_SLOTS * MOBITEX_MAN_BYTES;
+	case DTESERV_ARGS_AREALIST:
+		if (msg_word_hex(p, AREA_BITMAP_HEX_DIGITS, &bitmap) < 0
+		 || msg_word_hex(p, AREA_COMMAND_HEX_DIGITS, &area_command) < 0
+		 || area_command > MPAK_AREALIST_CMD_OTHER_FEE)
+			return -EINVAL;
+		osmo_store64be(bitmap, payload + MPAK_DTE_AT_AREA_BITMAP);
+		payload[MPAK_DTE_AT_AREA_COMMAND] = (uint8_t)area_command;
+		return MPAK_DTE_AT_AREA_COMMAND + 1;
+	}
+	return -EINVAL;
+}
+
+/* A line that names a DTESERV type: the MPAK is sent. 0 when it is sent or refused, -ENOENT when
+ * the first word names no command. */
+static int msg_dteserv_command(const char *line)
+{
+	uint8_t payload[MPAK_DTE_AT_LIST_MANS + MPAK_FLEXLIST_SLOTS * MOBITEX_MAN_BYTES] = { 0 };
+	const struct dteserv_command *command = NULL;
+	size_t word = strcspn(line, MSG_WORD_SPACES);
+	const char *p = line + word;
+	uint32_t man;
+	size_t i;
+	int len;
+
+	for (i = 0; i < ARRAY_SIZE(dteserv_commands); i++) {
+		const char *name = mobitex_dteserv_name(dteserv_commands[i].mpak_type);
+
+		if (strlen(name) == word && !strncmp(line, name, word))
+			command = &dteserv_commands[i];
+	}
+	if (!command)
+		return -ENOENT;
+	if (msg_word_man(&p, &man) < 0 || (len = msg_dteserv_payload(command, &p, payload)) < 0
+	 || p[strspn(p, MSG_WORD_SPACES)]) {
+		LOGP(DDSP, LOGL_ERROR, "Message line '%s': not \"%s\".\n", line, command->usage);
+		return 0;
+	}
+	mobitex_dteserv_send(man, command->mpak_type, len ? payload : NULL, len);
+	return 0;
+}
+
 static void msg_line_send(const char *line)
 {
 	const char *text;
 	uint32_t man;
 
+	if (msg_dteserv_command(line) == 0)
+		return;
 	if (msg_line_parse(line, &man, &text) == 0) {
 		mobitex_msg_send(man, text, (int)strlen(text));
 		return;
 	}
-	LOGP(DDSP, LOGL_ERROR, "Message line '%s': not \"<MAN hex>,<text>\".\n", line);
+	LOGP(DDSP, LOGL_ERROR, "Message line '%s': not \"<MAN hex>,<text>\" nor a DTESERV command (see --help).\n",
+	     line);
 }
 
 static void msg_fifo_handler(void)

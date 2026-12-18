@@ -169,21 +169,37 @@ The parameter rows follow the MIS table of typical network parameter values (MIS
 
 Layouts: MIS chapter 8 (MIS L15380–17850) and MASC 5.3 (MASC L7293–8959). Which ones a mobile must handle: MIS L14014–14029.
 
+The operator sends network DTESERV MPAKs through the message FIFO (`--fifo`, `--fifo-file`), one line each, the type's MIS name, the addressee's MAN and the arguments, all in hex and separated by spaces (`main.c:msg_dteserv_command` → `mobitex.c:mobitex_dteserv_send`). The base never sends them on its own. They go from the base MAN (`--base-man`); a Palm takes DTESERV only from MAN 1 (07 §6). The flags byte is 0 for all of them, as for LIVE and GROUPLIST.
+
+| Line | Payload | MIS | Answer of the mobile |
+|---|---|---|---|
+| `TIME <MAN>` | the network time, 3 bytes, as the time stamps, `--retro-time` included (`link.c:link_time_stamp`) | L16930–16991 | none; the Palm passes it only to a raw socket |
+| `ROAMORD <MAN>` | none | L16283–16330 | ROAM |
+| `INFOREQ <MAN>` | none | L16697–16744 | INFO |
+| `ESNREQ <MAN>` | none | L17142–17189 | ESNINFO |
+| `LIVE <MAN>` | none | L16209–16273 | none; the mobile may send user traffic again |
+| `DIE <MAN>` | none | L16115–16199 | BORN at the next contact. **Emulated Palm only:** a Palm VII that has received no data for a while clears its own MAN in flash and needs a new activation (07 §6) |
+| `LOGOUTORD <MAN> <subscription MAN>` | the subscription MAN | L15723–15793 | none; the subscription is logged out |
+| `FLEXLIST <MAN> [<subscription MAN> ...]` | the count and 7 MAN slots, the unused ones 0 (30 octets) | L16595–16689 | none; the list replaces the mobile's |
+| `AREALIST <MAN> <bitmap> <command>` | the 64-bit bitmap (16 hex digits, bit n = area ID n), then the command, 0 or 1 | L17003–17132 | none. The Palm leaves a base whose area ID (`--area-id`) is not valid under command 0 (07 §6). Bitmap 0 with command 0 is refused: it disables a mobile for good (MIS L9258–9266) |
+
+Only TIME and ROAMORD may go to the All Terminals group (MAN 7, MIS L16938, L16291); the base refuses the others to it. With REVISION INFO not 0 a mobile may answer ROAM, INFO and ESNINFO as LOWPOWER of that subtype (MIS L17468–17568).
+
 | Feature | Standard (source) | Code (where, how) | Status | Why (if not) | Can be implemented? |
 |---|---|---|---|---|---|
-| LOGINREQ → LOGINGRA / LOGINREF; LOGOUT, LOGOUTORD; FLEXREQ / FLEXLIST (personal subscriptions) | MIS L15380–15802, L16529–16595; MASC L7315–7596, L8031–8146 | LOGINREQ is always answered with LOGINGRA (`mobitex.c:mobitex_tx_logingra`). No password check, no FLEXLIST kept or sent, LOGINREF and LOGOUTORD never sent; LOGOUT logged. A received LOGINREF is decoded as the subscription MAN only, 11 octets as MIS L15573–15633 give it (`mobitex.c:mobitex_decode_dteserv_sub_man`) | Partial | No subscriber database | Yes: a table of personal MANs and passwords, FLEXLIST after a login, LOGINREF on a wrong password. Layouts complete |
+| LOGINREQ → LOGINGRA / LOGINREF; LOGOUT, LOGOUTORD; FLEXREQ / FLEXLIST (personal subscriptions) | MIS L15380–15802, L16529–16595; MASC L7315–7596, L8031–8146 | LOGINREQ is always answered with LOGINGRA (`mobitex.c:mobitex_tx_logingra`). No password check, no FLEXLIST kept; LOGOUTORD and FLEXLIST only from the FIFO (above), LOGINREF never sent; LOGOUT logged. A received LOGINREF is decoded as the subscription MAN only, 11 octets as MIS L15573–15633 give it (`mobitex.c:mobitex_decode_dteserv_sub_man`) | Partial | No subscriber database | Yes: a table of personal MANs and passwords, FLEXLIST after a login, LOGINREF on a wrong password. Layouts complete |
 | BORN → LIVE + GROUPLIST, or DIE on a failed ESN check | MIS L15803–15932, L15864–15867; MASC L7605–7630 | LIVE then GROUPLIST, always (`mobitex.c:mobitex_rx_process_mrm` → `mobitex.c:mobitex_tx_live`, `mobitex.c:mobitex_tx_grouplist`). The ESN is decoded (`mobitex.c:mobitex_esn_decode`) but not checked | Partial | No ESN register | Yes: an ESN allow-list; DIE if it fails |
 | ACTIVE | MIS L15942–16032, L13371–13385 | Decoded (ESN); the mobile becomes active and its mailbox goes out (`link.c:link_heard`) | Partial | No ESN check ("The network checks the ESN", MIS L15978–15980) | Yes, with the ESN check (BORN row) |
 | INACTIVE | MIS L16042–16105, L13347–13369 | `link.c:link_inactive`: inactive, traffic to the mailbox or back, not polled by SVP5 | Implemented | | |
-| DIE | MIS L16115–16199, L9329–9360; MASC L7774–7821 | Never sent (decoded only) | Not implemented | No ESN check, no operator command | Yes: 8 octets, no body. **Only on the emulated Palm**: a Palm VII that has sent no data for a while answers DIE by clearing its MAN and writing that to flash (07 §6); a real Palm would need re-activation. MIS: UNBORN until LIVE and GROUPLIST (MIS L9329–9360) |
-| LIVE | MIS L16209–16273; MASC L7825–7874 (raised flag MAILBOX_F, L7834) | Sent after BORN with flags 0x00 (`mobitex.c:mobitex_tx_dteserv_mpak`) | Partial | The flag differs from the figure. The Palm accepts 0x00 (real runs); it checks the sender MAN 1 and the traffic state, not the flag bits (07 §6) [inf] | Yes, trivial: flags 0x01 |
-| ROAMORD | MIS L16283–16330; MASC L7878–7909 | Never sent (decoded only) | Not implemented | One base: nowhere to roam | Yes, S: 8 octets. The Palm answers it with ROAM (07 §6), so it is a cheap reachability probe even with one base |
+| DIE | MIS L16115–16199, L9329–9360; MASC L7774–7821 | Sent only from the FIFO, `DIE <MAN>` (above) | Partial | No ESN check | Yes, with the ESN check. **Only on the emulated Palm**: a Palm VII that has sent no data for a while answers DIE by clearing its MAN and writing that to flash (07 §6); a real Palm would need re-activation. MIS: UNBORN until LIVE and GROUPLIST (MIS L9329–9360) |
+| LIVE | MIS L16209–16273; MASC L7825–7874 (raised flag MAILBOX_F, L7834) | Sent after BORN and from the FIFO, `LIVE <MAN>`, with flags 0x00 (`mobitex.c:mobitex_tx_dteserv_mpak`) | Partial | The flag differs from the figure. The Palm accepts 0x00 (real runs); it checks the sender MAN 1 and the traffic state, not the flag bits (07 §6) [inf] | Yes, trivial: flags 0x01 |
+| ROAMORD | MIS L16283–16330; MASC L7878–7909 | Sent from the FIFO, `ROAMORD <MAN>` (above). The Palm answers it with ROAM (07 §6), so it is a cheap reachability probe even with one base | Implemented | | |
 | ROAM | MIS L16338–16416; MASC L7919–7955 | Decoded and logged; no ESN check; no routing change | Partial | One base | With more bases |
 | GROUPLIST | MIS L16426–16519; MASC L7959–8021 (raised flag MAILBOX_F, L7976) | Sent after BORN with one entry, MAN 7 (`mobitex.c:mobitex_tx_grouplist`); flags 0x00 | Partial | Only the All Terminals group | Yes: groups from an option; flags 0x01 |
-| INFOREQ / INFO | MIS L16697–16920; MASC L8156–8328 | INFO decoded as hex (`mobitex.c:mobitex_decode_dteserv_info`); INFOREQ never sent | Partial | No command to send it | Yes: INFOREQ from the FIFO (the Palm answers INFO, 07 §6); decode the INFO fields (octets 31–46) |
-| TIME | MIS L16930–16991; MASC L8331–8380 | Never sent (decoded only) | Not implemented | | Yes, trivial (11 octets, Mobitex minute). The Palm passes it only to a raw socket (07 §6) |
-| AREALIST | MIS L17003–17132, L9277–9279 (US: not sent after BORN); MASC L8384–8492 | Never sent (decoded only) | Not implemented | One area | Yes. The Palm reads the bitmap and the command byte and leaves the base if its current area is not allowed (07 §6). Never send bitmap 0 with command 0: that disables a modem for good ("lethal injection", MIS L9258–9266) |
-| ESNREQ / ESNINFO | MIS L17142–17267 | ESNINFO decoded (ESN); ESNREQ never sent | Partial | No command to send it | Yes: ESNREQ from the FIFO (the Palm answers ESNINFO, 07 §6), with the ESN check |
+| INFOREQ / INFO | MIS L16697–16920; MASC L8156–8328 | INFO decoded as hex (`mobitex.c:mobitex_decode_dteserv_info`); INFOREQ sent from the FIFO, `INFOREQ <MAN>` (the Palm answers INFO, 07 §6) | Partial | The INFO fields are shown as hex | Yes: decode the INFO fields (octets 31–46) |
+| TIME | MIS L16930–16991; MASC L8331–8380 | Sent from the FIFO, `TIME <MAN>` (above): the network time as the time stamps give it (`link.c:link_time_stamp`). The Palm passes it only to a raw socket (07 §6) | Implemented | Not sent on a schedule ("when traffic load permits", MIS L16946–16947) | Yes: a periodic TIME to MAN 7 |
+| AREALIST | MIS L17003–17132, L9277–9279 (US: not sent after BORN); MASC L8384–8492 | Sent from the FIFO, `AREALIST <MAN> <bitmap> <command>` (above); bitmap 0 with command 0 refused, as that disables a modem for good ("lethal injection", MIS L9258–9266). The Palm reads the bitmap and the command byte and leaves the base if its current area is not allowed (07 §6) | Partial | Not sent after BORN; one area | Yes: an area list option, sent after BORN |
+| ESNREQ / ESNINFO | MIS L17142–17267 | ESNINFO decoded (ESN); ESNREQ sent from the FIFO, `ESNREQ <MAN>` (the Palm answers ESNINFO, 07 §6) | Partial | No ESN check | Yes, with the ESN check |
 | MODE | MIS L17277–17357 (2–255 reserved, L17354–17357) | `link.c:link_mode` (section 4). A reserved value 2–255 is shown as reserved and leaves the mobile's mode unchanged (`mobitex.c:mobitex_rx_mode`) | Implemented | | |
 | APPLICATION OPTIONS (Mobile Location Code) | MIS L17367–17465, L11424–11465 | Logged, not acted on | Not implemented | No location service | Yes, but nothing would use it |
 | LOWPOWER (0xDF) | MIS L17468–17850 (SSS L17537–17553, subtypes L17560–17568); MASC L8661–8950 | Decoded as the type in byte 6 bits 4–0 (`mobitex.c:mobitex_rx_lowpower`); the subtype (an undefined one named as such), the mode and SKIPNUM from SSS are shown, also in `--explain` (`mobitex.c:mobitex_lowpower_text`). SSS 0–4 sets the mobile's mode to battery saving and 7 to normal, as a MODE MPAK would; the spare values 5 and 6 leave it unchanged. SKIPNUM is not kept | Partial | REVISION INFO 0, so a conforming mobile never sends it | Yes, with the extended protocol (section 4) |
@@ -262,12 +278,12 @@ Values equal to the MIS table: RSSI_PROC 1, RSSI_PERIOD 100 ms, TXPOW 0, CYCLE_T
 
 | Status | Rows |
 |---|---|
-| Implemented | 67 (many [inf]: the layout is from the Palm or captures, MIS Open has none) |
-| Partial | 30 |
-| Not implemented | 23 |
+| Implemented | 69 (many [inf]: the layout is from the Palm or captures, MIS Open has none) |
+| Partial | 32 |
+| Not implemented | 19 |
 | Not applicable | 14 |
 
-Short version: the radio layer, the link-layer frames the Palm uses, channel access, the battery-saving sweep and the link layer's delivery rules (MAX_REP, AKT, inactivation, SVP5, mailbox, queues), switching between the subscribers of this base, the time stamp and over-the-air activation are done. The network-layer services that need a subscriber database are not: ESN check and DIE, TIME, AREALIST, logins, groups other than 7, SENDLIST, and a standard host interface.
+Short version: the radio layer, the link-layer frames the Palm uses, channel access, the battery-saving sweep and the link layer's delivery rules (MAX_REP, AKT, inactivation, SVP5, mailbox, queues), switching between the subscribers of this base, the time stamp and over-the-air activation are done. The network-layer services that need a subscriber database are not: the ESN check, logins, groups other than 7, SENDLIST, and a standard host interface. TIME, AREALIST, DIE and the other network DTESERV MPAKs are sent only on the operator's order from the FIFO.
 
 ## 12. What could be implemented next
 
@@ -278,8 +294,8 @@ Sorted by the evidence first, then by value. Effort: S = hours, M = a day or two
 1. **Time stamp**: done (`link.c:link_mpak_stamp_time`).
 2. **MAILBOX_F on LIVE and GROUPLIST**, as the figures show (S). Evidence: MASC L7834, L7976. The Palm accepts either.
 3. **Switching between subscribers**: done (`link.c:link_switch_mpak`). Still open from it: POSACK_F for mobile senders, UNKNOWN_F returns and SENDLIST fan-out. Evidence: MASC L6243–6320, L6433–6437, L6497–6503; MIS L12560–12573, L13249–13279.
-4. **ESN check, DIE, ESNREQ** (S–M): an ESN allow-list option; BORN/ACTIVE/ROAM with an unknown ESN get DIE; ESNREQ from the FIFO. Evidence: MIS L13935–13957, L15864–15867, L16115–16199, L17142–17267; MASC L7627–7630. Send DIE only to the emulated Palm: a Palm VII without recent data answers it by clearing its own MAN in flash (07 §6), so a real one would need re-activation. MIS: UNBORN until LIVE and GROUPLIST come (MIS L9329–9360).
-5. **ROAMORD, INFOREQ, ESNREQ, TIME, AREALIST from the FIFO** (S each), and decode the INFO fields. Evidence: MIS L16283–16330, L16697–16991, L17003–17132, L17142–17267. The Palm answers ROAMORD with ROAM, INFOREQ with INFO, ESNREQ with ESNINFO (07 §6): cheap probes of a mobile. Guard AREALIST against bitmap 0 with command 0 (MIS L9258–9266).
+4. **ESN check, DIE, ESNREQ** (S–M): an ESN allow-list option; BORN/ACTIVE/ROAM with an unknown ESN get DIE (DIE and ESNREQ are already sent from the FIFO, section 6). Evidence: MIS L13935–13957, L15864–15867, L16115–16199, L17142–17267; MASC L7627–7630. Send DIE only to the emulated Palm: a Palm VII without recent data answers it by clearing its own MAN in flash (07 §6), so a real one would need re-activation. MIS: UNBORN until LIVE and GROUPLIST come (MIS L9329–9360).
+5. **ROAMORD, INFOREQ, ESNREQ, TIME, AREALIST, DIE, LIVE, LOGOUTORD, FLEXLIST from the FIFO**: done (section 6).
 6. **Groups other than 7** (S): a group table option, put into GROUPLIST, sent unacknowledged like MAN 7. Evidence: MIS L16426–16519, L12568–12571.
 7. **Personal subscriptions** (M): LOGINREQ checked against a password table, LOGINREF on failure, FLEXLIST kept and sent, LOGOUT honoured. Evidence: MIS L15380–15802.
 8. **Separate SVP3 PORT values** (S): SCAN_TIME 1.2 s and its own GOOD/BAD/BETTER. Evidence: MIS L10459–10473. Effect on the Palm in battery mode [inf] (08 §11.8).

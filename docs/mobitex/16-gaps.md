@@ -28,7 +28,7 @@ Many "Implemented" rows on the radio and link layers are [inf]: MIS Open leaves 
 
 - ~~No switching between subscribers~~: done (an MPAK to another subscriber is switched to it, else returned with NO_TRANSFER).
 - ~~No network time stamp~~: done (minutes since 1985-01-01, on downlink PSUBCOM MPAKs). The 24-bit count runs out in November 2016; `--retro-time` (on by default) moves the date to the latest year up to 2015 with the same calendar.
-- **No ESN check:** DIE, TIME, AREALIST, ESNREQ, INFOREQ and ROAMORD are never sent.
+- **No ESN check:** DIE, TIME, AREALIST, ESNREQ, INFOREQ, ROAMORD, LIVE, LOGOUTORD and FLEXLIST are sent only on the operator's order from the message FIFO (15 §6); DIE only to the emulated Palm.
 - **LOGINREQ is always granted.**
 - **Only group 7** (All Terminals) exists.
 - **SENDLIST and UNKNOWN_F are not handled.**
@@ -44,8 +44,8 @@ Many "Implemented" rows on the radio and link layers are [inf]: MIS Open leaves 
 | 1 | ~~Network time stamp~~: done | | MASC L6689–6707 |
 | 2 | MAILBOX_F on LIVE and GROUPLIST, as the figures show | S | MASC L7834, L7976 |
 | 3 | ~~Switching between subscribers~~: done, with the returns to mobile senders; still open: POSACK for mobile senders, UNKNOWN_F and SENDLIST fan-out | M | MASC L6243–6320 |
-| 4 | ESN allow-list with DIE and ESNREQ. DIE only to the emulated Palm: a real Palm VII with no recent data answers DIE by clearing its own MAN in flash (07 §6) | S–M | 15 §6 |
-| 5 | ROAMORD, INFOREQ, ESNREQ, TIME, AREALIST from the message FIFO. The Palm answers ROAMORD with ROAM, INFOREQ with INFO, ESNREQ with ESNINFO: cheap probes | S each | 15 §6 |
+| 4 | ESN allow-list that sends DIE and ESNREQ by itself (from the FIFO both are sent already). DIE only to the emulated Palm: a real Palm VII with no recent data answers DIE by clearing its own MAN in flash (07 §6) | S–M | 15 §6 |
+| 5 | ~~ROAMORD, INFOREQ, ESNREQ, TIME, AREALIST from the message FIFO~~: done, with DIE, LIVE, LOGOUTORD and FLEXLIST. The Palm answers ROAMORD with ROAM, INFOREQ with INFO, ESNREQ with ESNINFO: cheap probes | | 15 §6 |
 | 6 | Configurable groups (S); personal subscriptions and login (M); separate SVP3 portable values (S); fixed-terminal MASC host interface over TCP (M–L) | S–L | 15 §7–8 |
 
 ## Needs more than the text

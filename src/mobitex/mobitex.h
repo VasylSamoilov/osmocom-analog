@@ -394,6 +394,8 @@ enum mobitex_dteserv_offset {
 	MPAK_DTE_AT_INFO_DUPLEX_SPACING	= 36,	/* MPAK octets 45 and 46, channel class 5 only */
 };
 #define MPAK_DTE_PASSWORD_BYTES		8
+/* A FLEXLIST has room for this many subscription MANs; the unused ones are 0 (MIS 8:60, 30 octets) */
+#define MPAK_FLEXLIST_SLOTS		7
 /* The fixed part of INFO, up to and with the channel class */
 #define MPAK_DTE_INFO_BYTES		(MPAK_DTE_AT_INFO_CHANNEL_CLASS + 1)
 
@@ -932,6 +934,7 @@ int  mobitex_create(const char *kanal, double rx_frequency, double tx_frequency,
                     int loopback);
 void mobitex_destroy(sender_t *sender);
 void mobitex_msg_send(uint32_t dest_man, const char *text, int length);
+void mobitex_dteserv_send(uint32_t dest_man, uint8_t mpak_type, const uint8_t *payload, int payload_len);
 extern int mobitex_svp2_orders;
 struct mobitex_svp3_chan { uint16_t up, down; };
 extern struct mobitex_svp3_chan mobitex_svp3_list[MOBITEX_SVP3_NEIGHBOURS];
@@ -949,6 +952,7 @@ void mobitex_info_text(const uint8_t *data, int len, char *buf, int bufsize);
 /* link.c */
 extern mobitex_link_params_t mobitex_link_defaults;
 void link_mpak_queue(mobitex_t *mobitex, uint32_t dest_man, const uint8_t *mpak, int mpak_len);
+void link_time_stamp(const mobitex_t *mobitex, uint8_t *stamp);
 void link_switch_mpak(mobitex_t *mobitex, const uint8_t *mpak, int mpak_len);
 int  link_mpak_room(mobitex_t *mobitex, uint32_t man);
 void link_heard(mobitex_t *mobitex, uint32_t man);

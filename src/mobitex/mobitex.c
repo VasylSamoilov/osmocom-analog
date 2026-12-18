@@ -2401,6 +2401,56 @@ void mobitex_msg_send(uint32_t dest_man, const char *text, int length)
 		mobitex_text_queue(mobitex, dest_man, text, length);
 }
 
+/* Whether the MIS lets the network send this DTESERV type to a group MAN as well as to a terminal
+ * (TIME, MIS L16938; ROAMORD, MIS L16291) */
+static int mobitex_dteserv_group_allowed(uint8_t mpak_type)
+{
+	return mpak_type == MPAK_DTE_TIME || mpak_type == MPAK_DTE_ROAMORD;
+}
+
+/* Send a DTESERV MPAK from the network to a mobile, on the operator's order: the payload follows
+ * the header (NULL and 0 for none). A TIME gets the network's current time as its payload. Only a
+ * base sends them. Refused: a payload shorter than the type's fixed fields, a type that goes to
+ * terminals only addressed to the All Terminals group, and an AREALIST with no valid area and
+ * command 0, which disables a mobile for good (MIS L9258-9266). */
+void mobitex_dteserv_send(uint32_t dest_man, uint8_t mpak_type, const uint8_t *payload, int payload_len)
+{
+	mobitex_t *mobitex = mobitex_tx_instance(1);
+	const char *name = mobitex_dteserv_name(mpak_type);
+	uint8_t stamp[MPAK_DTE_TIME_BYTES];
+	char decoded[MOBITEX_DTESERV_TEXT_BYTES];
+
+	if (!mobitex) {
+		LOGP(DDSP, LOGL_ERROR, "%s to MAN=%06X: no transmitting Mobitex base.\n", name, dest_man);
+		return;
+	}
+	if (mpak_type >= MPAK_TYPE_COUNT) {
+		LOGP_CHAN(DDSP, LOGL_ERROR, "DTESERV type %d does not exist.\n", mpak_type);
+		return;
+	}
+	if (dest_man == MOBITEX_ALL_TERMINALS_GROUP && !mobitex_dteserv_group_allowed(mpak_type)) {
+		LOGP_CHAN(DDSP, LOGL_ERROR, "%s goes to a terminal, not to the All Terminals group.\n", name);
+		return;
+	}
+	if (mpak_type == MPAK_DTE_TIME) {
+		link_time_stamp(mobitex, stamp + MPAK_DTE_AT_TIME);
+		payload = stamp;
+		payload_len = sizeof(stamp);
+	}
+	if (!mobitex_dteserv_text(mpak_type, payload, payload_len, decoded, sizeof(decoded))) {
+		LOGP_CHAN(DDSP, LOGL_ERROR, "%s to MAN=%06X not sent: %s.\n", name, dest_man, decoded);
+		return;
+	}
+	if (mpak_type == MPAK_DTE_AREALIST && !osmo_load64be(payload + MPAK_DTE_AT_AREA_BITMAP)
+	 && payload[MPAK_DTE_AT_AREA_COMMAND] == MPAK_AREALIST_CMD_NOT_USED) {
+		LOGP_CHAN(DDSP, LOGL_ERROR, "AREALIST to MAN=%06X with no valid area and command 0 not sent: it "
+			  "disables the mobile for good.\n", dest_man);
+		return;
+	}
+	LOGP_CHAN(DDSP, LOGL_NOTICE, "TX %s -> MAN=%06X%s%s\n", name, dest_man, decoded[0] ? ": " : "", decoded);
+	mobitex_tx_dteserv_mpak(mobitex, dest_man, mpak_type, payload, payload_len);
+}
+
 /* Show a received frame: the channel, the base ID, the frame type and the MANs, then the message,
  * if any. For an MRM dest_man and sender_man are its MPAK's addressee and sender; for any other
  * frame dest_man is the link control MAN, and sender_man not 0 says that it is the sender's own
