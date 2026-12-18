@@ -1355,6 +1355,16 @@ static int link_tx_atd(mobitex_t *mobitex, mobitex_mobile_t *mo)
 	return 1;
 }
 
+/* Whether a grant is due but the uplink is not yet free for its MRM (after link_tx_grant() sent
+ * none): the first grant to a request, or the repeat of one whose MRM did not come. The downlink
+ * then waits, so that the answers its frames ask for do not hold back the granted MRM. */
+static int link_grant_waiting(const mobitex_t *mobitex)
+{
+	if (mobitex->link_grant_man)
+		return mobitex->link_now >= mobitex->link_grant_timer;
+	return link_grant_pending(mobitex);
+}
+
 /* Grant the uplink to the oldest access request, when it is free. */
 static int link_tx_grant(mobitex_t *mobitex)
 {
@@ -2042,6 +2052,8 @@ int link_tx(mobitex_t *mobitex, int fri_due)
 		return 1;
 	/* an FRI that has waited --fri-interval for the downlink goes first */
 	if (fri_due && mobitex->link_now - mobitex->link_last_fri >= mobitex->tx_fri_interval)
+		return 0;
+	if (link_grant_waiting(mobitex))
 		return 0;
 	return link_tx_downlink(mobitex);
 }
