@@ -23,6 +23,7 @@
 #include "frame.h"
 #include "dsp.h"
 #include "explain.h"
+#include "psub.h"
 
 /* ---- The base's own timings and limits ---- */
 
@@ -70,7 +71,8 @@
 static void mobitex_msg_receive(const char *channel, const char *base_id, uint8_t frame_type, uint32_t dest_man,
 				uint32_t sender_man, const char *message);
 static void mobitex_tx_frame(mobitex_t *mobitex, const mobitex_msg_t *msg);
-static void mobitex_tx_logingra(mobitex_t *mobitex, uint32_t mobile_man);
+static void mobitex_tx_sub_man(mobitex_t *mobitex, uint32_t mobile_man, uint8_t mpak_type, uint32_t sub_man);
+static void mobitex_tx_flexlist(mobitex_t *mobitex, uint32_t mobile_man);
 static void mobitex_tx_live(mobitex_t *mobitex, uint32_t mobile_man);
 static void mobitex_tx_grouplist(mobitex_t *mobitex, uint32_t mobile_man);
 static void mobitex_time_tick(mobitex_t *mobitex);
@@ -782,31 +784,181 @@ static void mobitex_decode_psubcom(const struct mobitex_rx_payload *payload, uin
 typedef void mobitex_dteserv_answer(mobitex_t *mobitex, const struct mobitex_rx_payload *payload,
 				    const char *decoded);
 
-/* LOGINREQ: every login is granted. */
-static void mobitex_rx_loginreq(mobitex_t *mobitex, const struct mobitex_rx_payload *payload __attribute__((unused)),
+/* The payload bytes of a LOGINREQ: the subscription MAN and the password (MIS 8:32, 19 octets in all) */
+#define MPAK_DTE_LOGINREQ_BYTES		(MPAK_DTE_AT_PASSWORD + MPAK_DTE_PASSWORD_BYTES)
+
+static const char *mobitex_login_refusal(enum psub_login_result result)
+{
+	switch (result) {
+	case PSUB_LOGIN_UNKNOWN:
+		return "no such subscription";
+	case PSUB_LOGIN_PASSWORD:
+		return "wrong password";
+	case PSUB_LOGIN_FULL:
+		return "the terminal has the most subscriptions a FLEXLIST holds";
+	case PSUB_LOGIN_NO_TERMINAL:
+		return "the sender has MAN 0";
+	default:
+		return "granted";
+	}
+}
+
+/* A login of subscription man at the terminal refused with LOGINREF, for the reason why. The MIS returns a
+ * LOGINREQ for an unknown subscription with traffic state ILLEGAL (dialogue 9:20); the base sends LOGINREF instead,
+ * as a terminal may take ILLEGAL for an order to deactivate it. */
+static void mobitex_tx_loginref(mobitex_t *mobitex, uint32_t terminal, uint32_t man, const char *why)
+{
+	LOGP_CHAN(DDSP, LOGL_NOTICE, "LOGINREQ from MAN=%06X for MAN=%06X: %s -- sending LOGINREF.\n", terminal, man,
+		  why);
+	mobitex_tx_sub_man(mobitex, terminal, MPAK_DTE_LOGINREF, man);
+}
+
+/* Subscription man, which has logged in at another terminal, is logged out at old_terminal with LOGOUTORD, and that
+ * terminal gets its list with FLEXLIST */
+static void mobitex_tx_logoutord(mobitex_t *mobitex, uint32_t old_terminal, uint32_t man)
+{
+	LOGP_CHAN(DDSP, LOGL_NOTICE, "Subscription MAN=%06X was logged in at MAN=%06X -- sending LOGOUTORD there.\n",
+		  man, old_terminal);
+	mobitex_tx_sub_man(mobitex, old_terminal, MPAK_DTE_LOGOUTORD, man);
+	mobitex_tx_flexlist(mobitex, old_terminal);
+}
+
+static void mobitex_log_from_mail(mobitex_t *mobitex, uint32_t man, int count)
+{
+	LOGP_CHAN(DDSP, LOGL_NOTICE, "Subscription MAN=%06X logged in: %d MPAKs from the mailbox go out.\n", man,
+		  count);
+}
+
+/* A login of subscription man at the terminal granted: the terminal it was logged in at before, if any, gets a
+ * LOGOUTORD first (MIS dialogue 9:22); the terminal gets LOGINGRA, then its list with FLEXLIST, then the MPAKs the
+ * mailbox kept for the subscription. */
+static void mobitex_tx_login_granted(mobitex_t *mobitex, uint32_t terminal, uint32_t man, uint32_t old_terminal)
+{
+	int from_mail;
+
+	if (old_terminal)
+		mobitex_tx_logoutord(mobitex, old_terminal, man);
+	LOGP_CHAN(DDSP, LOGL_NOTICE, "LOGINREQ from MAN=%06X for MAN=%06X -- sending LOGINGRA.\n", terminal, man);
+	mobitex_tx_sub_man(mobitex, terminal, MPAK_DTE_LOGINGRA, man);
+	mobitex_tx_flexlist(mobitex, terminal);
+	from_mail = link_psub_login(mobitex, man, terminal);
+	if (from_mail)
+		mobitex_log_from_mail(mobitex, man, from_mail);
+}
+
+/* A LOGINREQ too short to hold the subscription MAN is not answered */
+static void mobitex_rx_loginreq_no_man(mobitex_t *mobitex, uint32_t terminal)
+{
+	LOGP_CHAN(DDSP, LOGL_NOTICE, "LOGINREQ from MAN=%06X without a subscription MAN, not answered.\n", terminal);
+}
+
+/* LOGINREQ with subscriptions defined (MIS dialogues 9:19 and 9:22): a known subscription MAN with its password is
+ * granted and logged in at the sending terminal. Any other request is refused with LOGINREF. */
+static void mobitex_rx_loginreq_psub(mobitex_t *mobitex, const struct mobitex_rx_payload *payload)
+{
+	uint32_t terminal = mobitex->mpak_header.sender_man, man, old_terminal;
+	enum psub_login_result result;
+
+	if (payload->len < MPAK_DTE_AT_SUB_MAN + MOBITEX_MAN_BYTES) {
+		mobitex_rx_loginreq_no_man(mobitex, terminal);
+		return;
+	}
+	man = mobitex_payload_man(payload, MPAK_DTE_AT_SUB_MAN);
+	if (payload->len < MPAK_DTE_LOGINREQ_BYTES) {
+		mobitex_tx_loginref(mobitex, terminal, man, "password cut short");
+		return;
+	}
+	result = psub_login(terminal, man, payload->data + MPAK_DTE_AT_PASSWORD, &old_terminal);
+	if (result == PSUB_LOGIN_GRANTED)
+		mobitex_tx_login_granted(mobitex, terminal, man, old_terminal);
+	else
+		mobitex_tx_loginref(mobitex, terminal, man, mobitex_login_refusal(result));
+}
+
+/* LOGINREQ: without subscriptions defined every login is granted, with the terminal's own MAN in the LOGINGRA. */
+static void mobitex_rx_loginreq(mobitex_t *mobitex, const struct mobitex_rx_payload *payload,
 				const char *decoded __attribute__((unused)))
 {
 	uint32_t sender = mobitex->mpak_header.sender_man;
 
 	if (!mobitex->tx)
 		return;
+	if (psub_count()) {
+		if (!mobitex_is_mobile_mode(mobitex))
+			mobitex_rx_loginreq_psub(mobitex, payload);
+		return;
+	}
 	LOGP_CHAN(DDSP, LOGL_NOTICE, "LOGINREQ from MAN=%06X -- sending LOGINGRA.\n", sender);
-	mobitex_tx_logingra(mobitex, sender);
+	mobitex_tx_sub_man(mobitex, sender, MPAK_DTE_LOGINGRA, sender);
+}
+
+/* LOGOUT (MIS 8:38): the MPAK's sender is the subscription and its payload the terminal it logs out from. A
+ * LOGOUT with the two the other way round is taken as well. The terminal then gets its list with FLEXLIST. */
+static void mobitex_rx_logout(mobitex_t *mobitex, const struct mobitex_rx_payload *payload,
+			      const char *decoded __attribute__((unused)))
+{
+	uint32_t sender = mobitex->mpak_header.sender_man;
+	uint32_t named = mobitex_payload_man(payload, MPAK_DTE_AT_TERMINAL_MAN);
+	uint32_t terminal = 0;
+	const char *what = "no such login, ignored";
+
+	if (!psub_count() || mobitex_is_mobile_mode(mobitex))
+		return;
+	if (psub_logout(named, sender)) {
+		what = "the sender logged out from the terminal named";
+		terminal = named;
+	} else if (psub_logout(sender, named)) {
+		what = "the subscription named logged out from the sender";
+		terminal = sender;
+	}
+	LOGP_CHAN(DDSP, LOGL_NOTICE, "LOGOUT from MAN=%06X naming MAN=%06X: %s.\n", sender, named, what);
+	if (terminal && mobitex->tx)
+		mobitex_tx_flexlist(mobitex, terminal);
+}
+
+/* FLEXREQ: the MIS has only the network send it (8:58). A terminal that sends it is answered with a FLEXLIST of the
+ * subscriptions logged in at it. */
+static void mobitex_rx_flexreq(mobitex_t *mobitex, const struct mobitex_rx_payload *payload __attribute__((unused)),
+			       const char *decoded __attribute__((unused)))
+{
+	uint32_t sender = mobitex->mpak_header.sender_man;
+
+	if (!psub_count() || !mobitex->tx || mobitex_is_mobile_mode(mobitex))
+		return;
+	LOGP_CHAN(DDSP, LOGL_NOTICE, "FLEXREQ from MAN=%06X -- sending FLEXLIST.\n", sender);
+	mobitex_tx_flexlist(mobitex, sender);
+}
+
+/* Every subscription logged in at the terminal is logged out; returns how many were */
+static int mobitex_logout_terminal(mobitex_t *mobitex, uint32_t terminal)
+{
+	int logged_out = psub_logout_terminal(terminal);
+
+	if (logged_out)
+		LOGP_CHAN(DDSP, LOGL_NOTICE, "MAN=%06X: %d subscription(s) logged in at it logged out.\n", terminal,
+			  logged_out);
+	return logged_out;
 }
 
 /* BORN, which a terminal never activated sends instead of ACTIVE: every ESN is accepted with a
- * LIVE, which lets the terminal send, then a GROUPLIST (MIS dialogue 16.2), then the network time. */
+ * LIVE, which lets the terminal send, then a GROUPLIST (MIS dialogue 16.2), then the network time. A terminal that
+ * sends BORN has cleared its FLEXLIST, so the subscriptions logged in at it are logged out (MIS L15826-15837); when
+ * there were any, a FLEXLIST follows the GROUPLIST. */
 static void mobitex_rx_born(mobitex_t *mobitex, const struct mobitex_rx_payload *payload __attribute__((unused)),
 			    const char *decoded)
 {
 	uint32_t sender = mobitex->mpak_header.sender_man;
+	int logged_out;
 
 	if (!mobitex->tx)
 		return;
+	logged_out = mobitex_logout_terminal(mobitex, sender);
 	link_registered(mobitex, sender);
 	LOGP_CHAN(DDSP, LOGL_NOTICE, "BORN from MAN=%06X (%s) -- sending LIVE then GROUPLIST.\n", sender, decoded);
 	mobitex_tx_live(mobitex, sender);
 	mobitex_tx_grouplist(mobitex, sender);
+	if (logged_out)
+		mobitex_tx_flexlist(mobitex, sender);
 	mobitex_tx_time_registered(mobitex, sender);
 }
 
@@ -886,7 +1038,7 @@ static const struct mobitex_dteserv_info {
 	[MPAK_DTE_LOGINREQ] = { "LOGINREQ", mobitex_decode_dteserv_loginreq, mobitex_rx_loginreq, 0 },
 	[MPAK_DTE_LOGINGRA] = { "LOGINGRA", mobitex_decode_dteserv_sub_man, NULL, MPAK_DTE_SUB_MAN_BYTES },
 	[MPAK_DTE_LOGINREF] = { "LOGINREF", mobitex_decode_dteserv_sub_man, NULL, MPAK_DTE_SUB_MAN_BYTES },
-	[MPAK_DTE_LOGOUT] = { "LOGOUT", mobitex_decode_dteserv_sub_man, NULL, MPAK_DTE_SUB_MAN_BYTES },
+	[MPAK_DTE_LOGOUT] = { "LOGOUT", mobitex_decode_dteserv_sub_man, mobitex_rx_logout, MPAK_DTE_SUB_MAN_BYTES },
 	[MPAK_DTE_LOGOUTORD] = { "LOGOUTORD", mobitex_decode_dteserv_sub_man, NULL, MPAK_DTE_SUB_MAN_BYTES },
 	[MPAK_DTE_BORN] = { "BORN", mobitex_decode_dteserv_esn, mobitex_rx_born },
 	[MPAK_DTE_ACTIVE] = { "ACTIVE", mobitex_decode_dteserv_active, mobitex_rx_active },
@@ -896,7 +1048,7 @@ static const struct mobitex_dteserv_info {
 	[MPAK_DTE_ROAMORD] = { "ROAMORD", mobitex_decode_dteserv_roamord, NULL },
 	[MPAK_DTE_ROAM] = { "ROAM", mobitex_decode_dteserv_esn, mobitex_rx_roam },
 	[MPAK_DTE_GROUPLIST] = { "GROUPLIST", mobitex_decode_dteserv_grouplist, NULL, MPAK_DTE_LIST_BYTES },
-	[MPAK_DTE_FLEXREQ] = { "FLEXREQ", mobitex_decode_dteserv_flexreq, NULL },
+	[MPAK_DTE_FLEXREQ] = { "FLEXREQ", mobitex_decode_dteserv_flexreq, mobitex_rx_flexreq },
 	[MPAK_DTE_FLEXLIST] = { "FLEXLIST", mobitex_decode_dteserv_flexlist, NULL, MPAK_DTE_LIST_BYTES },
 	[MPAK_DTE_INFOREQ] = { "INFOREQ", mobitex_decode_dteserv_inforeq, NULL },
 	[MPAK_DTE_INFO] = { "INFO", mobitex_decode_dteserv_info, NULL, MPAK_DTE_INFO_BYTES },
@@ -1923,13 +2075,28 @@ static void mobitex_tx_dteserv_mpak(mobitex_t *mobitex, uint32_t mobile_man,
 		  mobitex_dteserv_name(mpak_type), mpak_type, mobile_man, payload_len);
 }
 
-/* Queue a LOGINGRA (login granted, MIS 8:34) to a mobile: its payload is the subscription MAN. */
-static void mobitex_tx_logingra(mobitex_t *mobitex, uint32_t mobile_man)
+/* Queue a LOGINGRA, LOGINREF or LOGOUTORD (MIS 8:34-8:41) to a mobile: its payload is the subscription MAN. */
+static void mobitex_tx_sub_man(mobitex_t *mobitex, uint32_t mobile_man, uint8_t mpak_type, uint32_t sub_man)
 {
 	uint8_t payload[MOBITEX_MAN_BYTES];
 
-	osmo_store32be_ext(mobile_man, payload, MOBITEX_MAN_BYTES);
-	mobitex_tx_dteserv_mpak(mobitex, mobile_man, MPAK_DTE_LOGINGRA, payload, sizeof(payload));
+	osmo_store32be_ext(sub_man, payload, MOBITEX_MAN_BYTES);
+	mobitex_tx_dteserv_mpak(mobitex, mobile_man, mpak_type, payload, sizeof(payload));
+}
+
+/* Queue a FLEXLIST (MIS 8:60) to a mobile: the number of subscriptions logged in at it, then their MANs; the unused
+ * of the 7 MAN fields are 0. */
+static void mobitex_tx_flexlist(mobitex_t *mobitex, uint32_t mobile_man)
+{
+	uint8_t payload[MPAK_DTE_AT_LIST_MANS + MPAK_FLEXLIST_SLOTS * MOBITEX_MAN_BYTES] = { 0 };
+	uint8_t *slot = payload + MPAK_DTE_AT_LIST_MANS;
+	uint32_t mans[MPAK_FLEXLIST_SLOTS];
+	int count = psub_list(mobile_man, mans, MPAK_FLEXLIST_SLOTS), i;
+
+	payload[MPAK_DTE_AT_LIST_COUNT] = (uint8_t)count;
+	for (i = 0; i < count; i++, slot += MOBITEX_MAN_BYTES)
+		osmo_store32be_ext(mans[i], slot, MOBITEX_MAN_BYTES);
+	mobitex_tx_dteserv_mpak(mobitex, mobile_man, MPAK_DTE_FLEXLIST, payload, sizeof(payload));
 }
 
 /* Queue a LIVE (MIS dialogue 9.2) to a mobile: it may send user traffic again. */

@@ -22,6 +22,7 @@
 #include "frame.h"
 #include "gateway.h"
 #include "explain.h"
+#include "psub.h"
 #include "../libmobile/msg_fifo.h"
 
 #define CONFIG_FILE		"~/.osmocom/analog/mobitex.conf"
@@ -301,6 +302,20 @@ static void print_help_svp6_fri(void)
 	printf("        before it gives up (default %d).\n", max_rep);
 }
 
+static void print_help_subscription(void)
+{
+	printf("    --subscription <MAN>:<password>\n");
+	printf("        A personal subscription: its MAN in hex and its password of 1 to %d characters\n",
+	       MPAK_DTE_PASSWORD_BYTES);
+	printf("        (repeat the option, up to %d). A terminal logs it in with LOGINREQ and the\n", PSUB_MAX);
+	printf("        password and from then on gets the MPAKs to it; a login at another terminal\n");
+	printf("        logs it out at the first one (LOGOUTORD). At most %d are logged in at a\n",
+	       MPAK_FLEXLIST_SLOTS);
+	printf("        terminal. An MPAK to one logged in nowhere is kept in the mailbox with --mailbox\n");
+	printf("        and MAILBOX_F until it logs in, otherwise it goes back to its sender. Without\n");
+	printf("        this option every LOGINREQ is granted.\n");
+}
+
 static void print_help_link(void)
 {
 	const mobitex_link_params_t *link = &mobitex_link_defaults;
@@ -460,6 +475,7 @@ void print_help(const char *arg0)
 	print_help_roaming();
 	print_help_svp6_fri();
 	print_help_link();
+	print_help_subscription();
 	print_help_fifo_periods();
 	print_help_gateway_terminals();
 	main_mobile_print_station_id();
@@ -538,6 +554,7 @@ void print_help(const char *arg0)
 #define OPT_RETRO_TIME		331
 #define OPT_TIME_HOURLY		332
 #define OPT_TIME_ON_REGISTER	333
+#define OPT_SUBSCRIPTION	334
 
 /* How an option's parameter is read into its variable */
 enum option_kind {
@@ -772,6 +789,7 @@ static const struct mobitex_option mobitex_options[] = {
 	{ OPT_SVP5_TIMEOUT, "svp5-timeout", OPTION_MINUTES, .double_value = &mobitex_link_defaults.svp5_timeout },
 	{ OPT_SVP5_RECOVER, "svp5-recover", OPTION_DOUBLE, .double_value = &mobitex_link_defaults.svp5_recover },
 	{ OPT_SVP3_PERIOD, "svp3-period", OPTION_INT, .int_value = &mobitex_link_defaults.svp3_period },
+	{ OPT_SUBSCRIPTION, "subscription", OPTION_SPECIAL, .handle = psub_option },
 };
 
 #define MOBITEX_OPTIONS_COUNT	(sizeof(mobitex_options) / sizeof(mobitex_options[0]))
@@ -1185,6 +1203,38 @@ static int link_parameters_check(void)
 	return 0;
 }
 
+/* 1 when man is the network's, the All Terminals Group's or a gateway's MAN */
+static int man_is_reserved(uint32_t man)
+{
+	int i;
+
+	if (man == DEFAULT_BASE_MAN || man == base_man || man == MOBITEX_ALL_TERMINALS_GROUP || man == gateway_man
+	 || man == gateway_ip_man || man == gateway_act_man)
+		return 1;
+	if (!gateway_term_mans)
+		return man == MOBITEX_GW_TERM_MAN_DEFAULT || man == MOBITEX_GW_TERM_REG_MAN_DEFAULT;
+	for (i = 0; i < gateway_term_mans; i++) {
+		if (man == gateway_term_man[i])
+			return 1;
+	}
+	return 0;
+}
+
+/* A personal subscription must not take a MAN the network, a group or a gateway has */
+static int subscriptions_check(void)
+{
+	int i;
+
+	for (i = 0; i < psub_count(); i++) {
+		if (man_is_reserved(psub_man(i))) {
+			fprintf(stderr, "--subscription %06X: that MAN is the network's, the All Terminals Group's "
+				"or a gateway's.\n", psub_man(i));
+			return -EINVAL;
+		}
+	}
+	return 0;
+}
+
 static int gateways_start(void)
 {
 	if (gateway && mobitex_gw_init(gateway, gateway_bind, gateway_man, gateway_ip_man, gateway_act_man) < 0)
@@ -1219,6 +1269,8 @@ static int base_start(uint16_t bitsync)
 	if (transceiver_create(bitsync) < 0)
 		return -EINVAL;
 	if (link_parameters_check() < 0)
+		return -EINVAL;
+	if (subscriptions_check() < 0)
 		return -EINVAL;
 	if (gateways_start() < 0)
 		return -EINVAL;

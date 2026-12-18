@@ -16,6 +16,7 @@
 #include "../liblogging/logging.h"
 #include "mobitex.h"
 #include "gateway.h"
+#include "psub.h"
 
 #define CHAN mobitex->sender.kanal
 
@@ -175,6 +176,24 @@ static mobitex_mobile_t *link_mobile_get(mobitex_t *mobitex, uint32_t man, int c
 	mo->next = mobitex->mobiles;
 	mobitex->mobiles = mo;
 	return mo;
+}
+
+/* The MAN whose queue an MPAK addressed to man goes into, in queue_man: the terminal a personal subscription is
+ * logged in at, otherwise man itself. Returns 0 for a personal subscription logged in nowhere, which has no queue. */
+static int link_queue_man(uint32_t man, uint32_t *queue_man)
+{
+	uint32_t terminal = 0;
+
+	switch (psub_route(man, &terminal)) {
+	case PSUB_ROUTE_AT_REST:
+		return 0;
+	case PSUB_ROUTE_TERMINAL:
+		*queue_man = terminal;
+		return 1;
+	default:
+		*queue_man = man;
+		return 1;
+	}
 }
 
 static void link_fifo_put(mobitex_mrm_t **head, mobitex_mrm_t *mrm)
@@ -518,8 +537,11 @@ void link_heard(mobitex_t *mobitex, uint32_t man)
  * mailbox or back to the sender. */
 int link_mpak_room(mobitex_t *mobitex, uint32_t man)
 {
-	const mobitex_mobile_t *mo = link_mobile_get(mobitex, man, 0);
+	const mobitex_mobile_t *mo;
 
+	if (!link_queue_man(man, &man))
+		return 1;
+	mo = link_mobile_get(mobitex, man, 0);
 	if (mo && mo->inactive)
 		return 1;
 	if (mo && mo->queued >= mobitex->link.mobile_queue)
@@ -606,16 +628,69 @@ static void link_mpak_stamp_time(const mobitex_t *mobitex, mobitex_mrm_t *mrm)
 	link_time_stamp(mobitex, stamp);
 }
 
+/* An MPAK to a personal subscription logged in nowhere. With MAILBOX_F and the mailbox on, it is kept in the
+ * mailbox of an entry for the subscription's MAN until the subscription logs in (MIS L2276-2278); the entry is
+ * inactive and never polled, so it takes no part in the traffic. Otherwise the MPAK goes back to its sender with
+ * NO_TRANSFER. Takes the MPAK over. */
+static void link_mpak_at_rest(mobitex_t *mobitex, uint32_t man, mobitex_mrm_t *mrm)
+{
+	mobitex_mobile_t *mo = NULL;
+
+	if ((mrm->data[MPAK_FLAGS] & MPAK_FLAG_MAILBOX) && mobitex->link.mailbox)
+		mo = link_mobile_get(mobitex, man, 1);
+	if (!mo) {
+		link_mpak_return(mobitex, mrm, MPAK_TS_NO_TRANSFER, 0);
+		free(mrm);
+		return;
+	}
+	mo->inactive = 1;
+	link_mpak_undeliverable(mobitex, mo, mrm, MPAK_TS_NO_TRANSFER);
+}
+
+/* Subscription man has logged in at the terminal: the MPAKs the mailbox kept for it go to the terminal with traffic
+ * state FROM_MAIL, and its mailbox entry is removed. Returns how many MPAKs went. */
+int link_psub_login(mobitex_t *mobitex, uint32_t man, uint32_t terminal)
+{
+	mobitex_mobile_t **link, *mo, *to;
+	mobitex_mrm_t *mrm;
+	int n = 0;
+
+	for (link = &mobitex->mobiles; (mo = *link) && mo->man != man; link = &mo->next)
+		;
+	if (!mo)
+		return 0;
+	*link = mo->next;
+	to = link_mobile_get(mobitex, terminal, 1);
+	while ((mrm = link_fifo_take(&mo->mailbox))) {
+		if (link_traffic_state(mrm->data) == MPAK_TS_OK)
+			link_set_traffic_state(mrm->data, MPAK_TS_FROM_MAIL);
+		n++;
+		if (!to) {
+			link_mpak_return(mobitex, mrm, MPAK_TS_NO_TRANSFER, 0);
+			free(mrm);
+		} else if (to->inactive) {
+			link_mpak_undeliverable(mobitex, to, mrm, MPAK_TS_NO_TRANSFER);
+		} else {
+			link_queue_put(mobitex, to, mrm);
+		}
+	}
+	free(mo);
+	return n;
+}
+
 /* Queue a downlink MPAK (header and payload) to a mobile. The base holds BASE STATION PENDING
  * QUEUE MPAKs in all and BASE STATION INDIVIDUAL MOBILE QUEUE per mobile; beyond that an MPAK goes
  * back to its sender with CONGEST. Each mobile's MPAKs go out in queue order, the next one after
- * the mobile's ACK. */
+ * the mobile's ACK. An MPAK to a personal subscription goes into the queue of the terminal it is
+ * logged in at. */
 void link_mpak_queue(mobitex_t *mobitex, uint32_t dest_man, const uint8_t *mpak, int mpak_len)
 {
-	mobitex_mobile_t *mo = link_mobile_get(mobitex, dest_man, 1);
+	uint32_t queue_man = dest_man;
+	int at_rest = !link_queue_man(dest_man, &queue_man);
+	mobitex_mobile_t *mo = at_rest ? NULL : link_mobile_get(mobitex, queue_man, 1);
 	mobitex_mrm_t *mrm;
 
-	if (!mo)
+	if (!at_rest && !mo)
 		return;
 	if (mpak_len < MPAK_HEADER_BYTES || mpak_len > MOBITEX_MPAK_MAX_BYTES) {
 		LOGP_CHAN(DDSP, LOGL_ERROR, "MPAK of %d bytes to MAN=%06X does not fit one MRM, not queued.\n",
@@ -630,12 +705,16 @@ void link_mpak_queue(mobitex_t *mobitex, uint32_t dest_man, const uint8_t *mpak,
 	memcpy(mrm->data, mpak, mpak_len);
 	mrm->len = mpak_len;
 	link_mpak_stamp_time(mobitex, mrm);
+	if (at_rest) {
+		link_mpak_at_rest(mobitex, dest_man, mrm);
+		return;
+	}
 	if (mo->inactive) {
 		link_mpak_undeliverable(mobitex, mo, mrm, MPAK_TS_NO_TRANSFER);
 		return;
 	}
 	if (mo->queued >= mobitex->link.mobile_queue || mobitex->link_pending >= mobitex->link.pending_queue) {
-		LOGP_CHAN(DDSP, LOGL_NOTICE, "Queue full (MAN=%06X: %d of %d, base: %d of %d).\n", dest_man,
+		LOGP_CHAN(DDSP, LOGL_NOTICE, "Queue full (MAN=%06X: %d of %d, base: %d of %d).\n", queue_man,
 			  mo->queued, mobitex->link.mobile_queue, mobitex->link_pending, mobitex->link.pending_queue);
 		link_mpak_return(mobitex, mrm, MPAK_TS_CONGEST, 0);
 		free(mrm);
@@ -648,29 +727,41 @@ void link_mpak_queue(mobitex_t *mobitex, uint32_t dest_man, const uint8_t *mpak,
  * another subscriber goes to that subscriber as it is. One for a subscriber this base does not
  * know, or knows as inactive, goes back to its sender with traffic state NO_TRANSFER, not
  * ILLEGAL: a terminal may take an MPAK returned ILLEGAL for the network's order to deactivate it.
- * A mobile may send to itself. */
+ * A mobile may send to itself. An MPAK to a personal subscription goes, its addressee kept, to the
+ * terminal the subscription is logged in at, and back as above when it is logged in nowhere. */
 static void link_switch_one(mobitex_t *mobitex, const uint8_t *mpak, int mpak_len)
 {
-	uint32_t sender, dest;
+	uint32_t sender, dest, queue_man;
 	const mobitex_mobile_t *mo;
 	uint8_t back[MOBITEX_FRAME_DATA_BYTES];
+	int at_rest;
+	const char *why;
 
 	sender = osmo_load32be_ext_2(mpak + MPAK_SENDER, MOBITEX_MAN_BYTES);
 	dest = osmo_load32be_ext_2(mpak + MPAK_ADDRESSEE, MOBITEX_MAN_BYTES);
-	mo = link_mobile_get(mobitex, dest, 0);
+	queue_man = dest;
+	at_rest = !link_queue_man(dest, &queue_man);
+	mo = at_rest ? NULL : link_mobile_get(mobitex, queue_man, 0);
 	if (mo && !mo->inactive) {
-		LOGP_CHAN(DDSP, LOGL_INFO, "MPAK from MAN=%06X to MAN=%06X (%d bytes) switched to it.\n",
-			  sender, dest, mpak_len);
+		if (queue_man != dest)
+			LOGP_CHAN(DDSP, LOGL_INFO, "MPAK from MAN=%06X to subscription MAN=%06X (%d bytes) switched to "
+				  "MAN=%06X, where it is logged in.\n", sender, dest, mpak_len, queue_man);
+		else
+			LOGP_CHAN(DDSP, LOGL_INFO, "MPAK from MAN=%06X to MAN=%06X (%d bytes) switched to it.\n",
+				  sender, dest, mpak_len);
 		link_mpak_queue(mobitex, dest, mpak, mpak_len);
 		return;
 	}
-	if (!mo && mpak[MPAK_CLASS_TYPE] == ((MPAK_CLASS_PSUBCOM << MPAK_CLASS_SHIFT) | MPAK_PSUB_HPDATA)
+	if (!mo && !at_rest && queue_man == dest
+	 && mpak[MPAK_CLASS_TYPE] == ((MPAK_CLASS_PSUBCOM << MPAK_CLASS_SHIFT) | MPAK_PSUB_HPDATA)
 	 && mobitex_gw_tun_cudp(sender, dest, mpak + MPAK_HEADER_BYTES, mpak_len - MPAK_HEADER_BYTES))
 		return;
+	why = at_rest ? "that subscription is logged in nowhere"
+	    : mo ? "that subscriber is inactive" : "no such subscriber here";
 	memcpy(back, mpak, mpak_len);
 	link_set_traffic_state(back, MPAK_TS_NO_TRANSFER);
 	LOGP_CHAN(DDSP, LOGL_NOTICE, "MPAK from MAN=%06X to MAN=%06X (%d bytes): %s, returned to its sender with traffic state NO_TRANSFER.\n",
-		  sender, dest, mpak_len, mo ? "that subscriber is inactive" : "no such subscriber here");
+		  sender, dest, mpak_len, why);
 	link_mpak_queue(mobitex, sender, back, mpak_len);
 }
 

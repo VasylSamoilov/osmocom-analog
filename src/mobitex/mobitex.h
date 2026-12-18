@@ -331,8 +331,9 @@ enum mobitex_dteserv_type {
  * hex */
 #define MOBITEX_DTESERV_TEXT_BYTES	4096
 
-/* Byte positions in the payload of a DTESERV MPAK, by type. LOGINREQ, LOGINGRA, LOGINREF, LOGOUT
- * and LOGOUTORD start with the subscription MAN; LOGINREQ has an 8-byte password after it.
+/* Byte positions in the payload of a DTESERV MPAK, by type. LOGINREQ, LOGINGRA, LOGINREF and
+ * LOGOUTORD start with the subscription MAN; LOGINREQ has an 8-byte password after it. LOGOUT
+ * carries the terminal MAN, its sender being the subscription (MIS 8:38).
  * GROUPLIST and FLEXLIST are a count byte and that many MANs. TIME is 3
  * bytes. MODE is one byte, 0 normal, 1 battery saving. BORN, ACTIVE, ROAM and ESN INFO carry the
  * coded ESN, 4 bytes. AREALIST (MIS 8:69) is a 64-bit bitmap of the valid area IDs, the first
@@ -372,6 +373,7 @@ enum mobitex_dteserv_type {
 enum mobitex_dteserv_offset {
 	MPAK_DTE_AT_SUB_MAN		= 0,
 	MPAK_DTE_AT_PASSWORD		= 3,
+	MPAK_DTE_AT_TERMINAL_MAN	= 0,
 	MPAK_DTE_AT_LIST_COUNT		= 0,
 	MPAK_DTE_AT_LIST_MANS		= 1,
 	MPAK_DTE_AT_TIME		= 0,
@@ -965,6 +967,7 @@ void link_time_stamp(const mobitex_t *mobitex, uint8_t *stamp);
 void link_switch_mpak(mobitex_t *mobitex, const uint8_t *mpak, int mpak_len);
 int  link_mpak_room(mobitex_t *mobitex, uint32_t man);
 int  link_mpak_queued(mobitex_t *mobitex, uint32_t man);
+int  link_psub_login(mobitex_t *mobitex, uint32_t man, uint32_t terminal);
 void link_heard(mobitex_t *mobitex, uint32_t man);
 void link_inactive(mobitex_t *mobitex, uint32_t man);
 int  link_rx_seq_new(mobitex_t *mobitex, uint32_t man, uint8_t seq, const uint8_t *data, int len);
