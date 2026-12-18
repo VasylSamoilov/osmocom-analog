@@ -160,7 +160,7 @@ The parameter rows follow the MIS table of typical network parameter values (MIS
 | Time field: inserted by the network at the first node, Mobitex minutes since 1984-12-31 | MASC L6689–6707; MIS L14362–14369 (3 octets, minutes since 1985-01-01 00:00) | User data (PSUBCOM) the base queues is stamped with the minutes of local time since 1985-01-01 when its sender left the field 0 (`link.c:link_mpak_stamp_time`, from `link.c:link_mpak_queue`). The 24-bit count runs out in November 2016, so with `--retro-time` (on by default) a date after 2015 is moved to the latest year up to 2015 that has the same calendar (leap year and weekday of 1 January); off, the minutes are cut to their low 24 bits | Implemented | Whether the Palm reads the field is not known [inf] | |
 | MAILBOX_F | MASC L6369–6390, L6422–6426 | `link.c:link_mpak_undeliverable`; FIFO text sets it (`mobitex.c:mobitex_msg_send`), gateway HPDATA does not | Implemented | Needs `--mailbox` | |
 | POSACK_F (positive acknowledgement) | MASC L6280–6320; MIS L12560–12566 | On the ACK of a downlink MRM with POSACK_F the copy goes back (`link.c:link_rx_ack` → `link.c:link_mpak_return`). No source of ours sets the flag (FIFO 0x01, gateway 0), and uplink MPAKs with it are not acted on | Partial | A switched MPAK from a mobile with the flag gets no copy back | Yes: return the copy to the mobile sender |
-| SENDLIST_F and the address list (octets 9–30) | MIS L13249–13279; MASC L6205–6230, L6314–6315 | The address list is decoded: shown in the log and in `--explain`, and the time and data are read after it (`mobitex.c:mobitex_fmt_sendlist`, `explain.c:explain_psubcom`) | Partial | Switching delivers to the addressee only | Yes: fan out to each listed MAN, returns per addressee |
+| SENDLIST_F and the address list (octets 9–30) | MIS L13249–13279; MASC L6205–6230, L6314–6315 | The address list is decoded: shown in the log and in `--explain`, and the time and data are read after it (`mobitex.c:mobitex_fmt_sendlist`, `explain.c:explain_psubcom`). Switching sends one copy to each listed addressee, SENDLIST_F cleared, the list left out and that MAN as addressee, each switched (returns, POSACK) as any MPAK (`link.c:link_switch_sendlist`) | Implemented | A list the base cannot unpack (count outside 1–7, cut short, a type that takes none) goes back whole with NO_TRANSFER: the documents name no state for it, and ILLEGAL is avoided as for other returns. Duplicates in the list each get a copy (the documents are silent) | |
 | UNKNOWN_F (a mobile returns a packet for a MAN it does not hold) | MASC L6433–6437, L6497–6503 | Logged only | Not implemented | | Yes: treat it as a return to the original sender |
 | EXTERN_F, EXTPAK | MASC L6144, L7226–7292 | Logged | Not applicable | No external network | |
 | RESERV_F = 0 | MASC L6441–6442 | Always 0 in what the base builds | Implemented | | |
@@ -214,7 +214,7 @@ Positive acknowledgement (POSACK_F), the ESN check with DIE, and login are rows 
 
 | Feature | Standard (source) | Code (where, how) | Status | Why (if not) | Can be implemented? |
 |---|---|---|---|---|---|
-| Switching: an MPAK from a mobile to another subscriber is delivered, or returned with its traffic state | MIS L12560–12573; MASC L6243–6275, dialogues L9732ff | An MPAK to a MAN this base knows as active is queued to it; one to an unknown or inactive MAN goes back to its sender with NO_TRANSFER (`link.c:link_switch_mpak`); HPDATA to the gateway MANs goes to the gateway | Implemented | | SENDLIST, POSACK for mobile senders and UNKNOWN_F (section 5) |
+| Switching: an MPAK from a mobile to another subscriber is delivered, or returned with its traffic state | MIS L12560–12573; MASC L6243–6275, dialogues L9732ff | An MPAK to a MAN this base knows as active is queued to it; one to an unknown or inactive MAN goes back to its sender with NO_TRANSFER (`link.c:link_switch_mpak`); HPDATA to the gateway MANs goes to the gateway | Implemented | | POSACK for mobile senders and UNKNOWN_F (section 5); SENDLIST fan-out is done |
 | Negative acknowledgement: undelivered MPAKs back to the sender | MASC L6270–6275 | For MPAKs from the network, the gateway and mobiles (`link.c:link_mpak_return`, `gateway.c:mobitex_gw_returned`, `link.c:link_switch_mpak`) | Implemented | | |
 | Network mailbox: store with MAILBOX_F and subscription, IN_MAIL copy, FROM_MAIL on release | MASC L6369–6390 | `--mailbox` (one subscription flag for all mobiles), `--mailbox-time`, `--mailbox-size`; `link.c:link_mpak_undeliverable`, `link.c:link_heard`, `link.c:link_timers` | Implemented | | |
 | Group messages: not acknowledged, repeated by the base | MIS L12568–12571; syspres L1002–1005 | MAN 7 only: sent `--group-reps` times with one seq, G7 in the SVP6 (`link.c:link_tx_group_mrm`; `link.c:link_mobile_get` marks MAN 7 as a group) | Partial | Other group MANs are treated as single mobiles (they would wait for an ACK) | Yes: a group table from an option, also put in GROUPLIST |
@@ -278,12 +278,12 @@ Values equal to the MIS table: RSSI_PROC 1, RSSI_PERIOD 100 ms, TXPOW 0, CYCLE_T
 
 | Status | Rows |
 |---|---|
-| Implemented | 71 (many [inf]: the layout is from the Palm or captures, MIS Open has none) |
-| Partial | 31 |
+| Implemented | 72 (many [inf]: the layout is from the Palm or captures, MIS Open has none) |
+| Partial | 30 |
 | Not implemented | 18 |
 | Not applicable | 14 |
 
-Short version: the radio layer, the link-layer frames the Palm uses, channel access, the battery-saving sweep and the link layer's delivery rules (MAX_REP, AKT, inactivation, SVP5, mailbox, queues), switching between the subscribers of this base, the time stamp and over-the-air activation are done. The network-layer services that need a subscriber database are not: the ESN check, logins, groups other than 7, SENDLIST, and a standard host interface. TIME, AREALIST, DIE and the other network DTESERV MPAKs are sent only on the operator's order from the FIFO.
+Short version: the radio layer, the link-layer frames the Palm uses, channel access, the battery-saving sweep and the link layer's delivery rules (MAX_REP, AKT, inactivation, SVP5, mailbox, queues), switching between the subscribers of this base, the time stamp and over-the-air activation are done. The network-layer services that need a subscriber database are not: the ESN check, logins, groups other than 7, and a standard host interface. TIME, AREALIST, DIE and the other network DTESERV MPAKs are sent only on the operator's order from the FIFO.
 
 ## 12. What could be implemented next
 
@@ -293,8 +293,8 @@ Sorted by the evidence first, then by value. Effort: S = hours, M = a day or two
 
 1. **Time stamp**: done (`link.c:link_mpak_stamp_time`).
 2. **MAILBOX_F on LIVE, GROUPLIST and AREALIST**: done (`mobitex.c:mobitex_dteserv_flags`).
-3. **Switching between subscribers**: done (`link.c:link_switch_mpak`). Still open from it: POSACK_F for mobile senders, UNKNOWN_F returns and SENDLIST fan-out. Evidence: MASC L6243–6320, L6433–6437, L6497–6503; MIS L12560–12573, L13249–13279.
-4. **ESN check, DIE, ESNREQ** (S–M): an ESN allow-list option; BORN/ACTIVE/ROAM with an unknown ESN get DIE (DIE and ESNREQ are already sent from the FIFO, section 6). Evidence: MIS L13935–13957, L15864–15867, L16115–16199, L17142–17267; MASC L7627–7630. Send DIE only to the emulated Palm: a Palm VII without recent data answers it by clearing its own MAN in flash (07 §6), so a real one would need re-activation. MIS: UNBORN until LIVE and GROUPLIST come (MIS L9329–9360).
+3. **Switching between subscribers**: done (`link.c:link_switch_mpak`). Done since: SENDLIST fan-out (`link.c:link_switch_sendlist`). Still open from it: POSACK_F for mobile senders and UNKNOWN_F returns. Evidence: MASC L6243–6320, L6433–6437, L6497–6503; MIS L12560–12573, L13249–13279.
+4. **ESN check** (S–M, low priority: a test network): an ESN allow-list option; BORN/ACTIVE/ROAM with an unknown ESN are ignored (logged, not answered), not answered with DIE (DIE and ESNREQ are sent from the FIFO only, section 6). Evidence: MIS L13935–13957, L15864–15867, L16115–16199, L17142–17267; MASC L7627–7630. Send DIE only to the emulated Palm: a Palm VII without recent data answers it by clearing its own MAN in flash (07 §6), so a real one would need re-activation. MIS: UNBORN until LIVE and GROUPLIST come (MIS L9329–9360).
 5. **ROAMORD, INFOREQ, ESNREQ, TIME, AREALIST, DIE, LIVE, LOGOUTORD, FLEXLIST from the FIFO**: done (section 6).
 6. **Groups other than 7** (S): a group table option, put into GROUPLIST, sent unacknowledged like MAN 7. Evidence: MIS L16426–16519, L12568–12571.
 7. **Personal subscriptions** (M): LOGINREQ checked against a password table, LOGINREF on failure, FLEXLIST kept and sent, LOGOUT honoured. Evidence: MIS L15380–15802.

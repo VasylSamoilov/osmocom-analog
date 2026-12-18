@@ -8,8 +8,8 @@ Summary of the conformance table in `15-standard-conformance.md` (2026-12-18): w
 
 | Status | Rows |
 |---|---|
-| Implemented | 71 |
-| Partial | 31 |
+| Implemented | 72 |
+| Partial | 30 |
 | Not implemented | 18 |
 | Not applicable | 14 |
 
@@ -31,7 +31,7 @@ Many "Implemented" rows on the radio and link layers are [inf]: MIS Open leaves 
 - **No ESN check:** DIE, TIME, AREALIST, ESNREQ, INFOREQ, ROAMORD, LIVE, LOGOUTORD and FLEXLIST are sent only on the operator's order from the message FIFO (15 §6); DIE only to the emulated Palm.
 - **LOGINREQ is always granted.**
 - **Only group 7** (All Terminals) exists.
-- **SENDLIST and UNKNOWN_F are not handled.**
+- **UNKNOWN_F is not handled** (SENDLIST fan-out is done).
 - **No standard host interface:** `gateway.c` uses its own UDP format, not MDOT, X.25 or fixed-terminal MASC.
 - **REVISION INFO defaults to 0** (`--revision-info`): the short ACK (SBF_ACK) is decoded when a terminal uses it; LOWPOWER is decoded and its SSS sets the mobile's mode, but the SKIPNUM it carries is not used (14).
 - **The SVP3 channel list** is read correctly by the Palm only by coincidence (09 §3).
@@ -43,8 +43,8 @@ Many "Implemented" rows on the radio and link layers are [inf]: MIS Open leaves 
 |---|---|---|---|
 | 1 | ~~Network time stamp~~: done | | MASC L6689–6707 |
 | 2 | ~~MAILBOX_F on LIVE, GROUPLIST and AREALIST~~: done | | MIS "Raised flags" |
-| 3 | ~~Switching between subscribers~~: done, with the returns to mobile senders; still open: POSACK for mobile senders, UNKNOWN_F and SENDLIST fan-out | M | MASC L6243–6320 |
-| 4 | ESN allow-list that sends DIE and ESNREQ by itself (from the FIFO both are sent already). DIE only to the emulated Palm: a real Palm VII with no recent data answers DIE by clearing its own MAN in flash (07 §6) | S–M | 15 §6 |
+| 3 | ~~Switching between subscribers~~: done, with the returns to mobile senders; SENDLIST fan-out done; still open: POSACK for mobile senders, UNKNOWN_F | M | MASC L6243–6320 |
+| 4 | ESN allow-list, low priority (a test network): a registration with an unknown ESN is ignored, not answered with DIE. DIE and ESNREQ are sent from the FIFO only; DIE only to the emulated Palm: a real Palm VII with no recent data answers DIE by clearing its own MAN in flash (07 §6) | S–M | 15 §6 |
 | 5 | ~~ROAMORD, INFOREQ, ESNREQ, TIME, AREALIST from the message FIFO~~: done, with DIE, LIVE, LOGOUTORD and FLEXLIST. The Palm answers ROAMORD with ROAM, INFOREQ with INFO, ESNREQ with ESNINFO: cheap probes | | 15 §6 |
 | 6 | Configurable groups (S); personal subscriptions and login (M); separate SVP3 portable values (S); fixed-terminal MASC host interface over TCP (M–L) | S–L | 15 §7–8 |
 

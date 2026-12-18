@@ -27,7 +27,7 @@ Build order:
 3. **What MASC specifies** (MASC guide, MIS): groups and GROUPLIST with delivery to every member; personal
    subscriptions (PSUB): LOGINREQ with number and password, LOGINGRA / refusal, last login wins (the previous
    terminal gets a logout order), at most 6–7 per terminal (an operator's customer documents, Mobile Tracking
-   Systems, disagree: 6 or 7); SENDLIST fan-out; UNKNOWN_F; POSACK between mobiles. Done: MAILBOX_F on LIVE,
+   Systems, disagree: 6 or 7); UNKNOWN_F; POSACK between mobiles. Done: SENDLIST fan-out; MAILBOX_F on LIVE,
    GROUPLIST and AREALIST; the network DTESERV MPAKs (TIME, INFOREQ, ESNREQ, ROAMORD, AREALIST, LIVE, DIE,
    LOGOUTORD, FLEXLIST) from the message FIFO.
    ESN allow-list (low priority: this is a test network, not an operator's): a registration with an ESN not on
