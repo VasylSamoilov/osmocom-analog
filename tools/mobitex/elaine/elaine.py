@@ -93,8 +93,12 @@ def secure_answer(request):
     except ValueError as e:
         log.info('  https request not decrypted: %s', e)
         return ctp.url_error('Secure request not readable here: %s.' % e)
-    body = ctp.decode_url_body(BitReader(plain))
     log.info('  https, key version %d, seq %d, plaintext %s', session.version, session.seq, plain.hex())
+    try:
+        body = ctp.decode_url_body(BitReader(plain))
+    except EndOfData:
+        log.info('  https request too short to decode')
+        return ctp.url_error('Secure request not readable here: too short.')
     log.info('  %s', ' '.join('%s=%s' % item for item in vars(body).items() if item[1] is not None))
     result = pages.url_result(body.url, body.post)
     if isinstance(result, pages.ErrorReply):
