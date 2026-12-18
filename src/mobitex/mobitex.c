@@ -1568,8 +1568,11 @@ static int mobitex_mpak_build(uint8_t *out, int out_size, uint32_t sender, uint3
 {
 	if (payload_len < 0)
 		payload_len = 0;
-	if (MPAK_HEADER_BYTES + payload_len > out_size)
+	if (MPAK_HEADER_BYTES + payload_len > out_size) {
+		LOGP(DDSP, LOGL_NOTICE, "MPAK from MAN=%06X to MAN=%06X: %d payload bytes cut to %d.\n",
+		     sender, addressee, payload_len, out_size - MPAK_HEADER_BYTES);
 		payload_len = out_size - MPAK_HEADER_BYTES;
+	}
 	osmo_store32be_ext(sender, out + MPAK_SENDER, MOBITEX_MAN_BYTES);
 	osmo_store32be_ext(addressee, out + MPAK_ADDRESSEE, MOBITEX_MAN_BYTES);
 	out[MPAK_FLAGS] = flags;
