@@ -18,18 +18,25 @@ the standard and are marked so in the docs.
 Build order:
 
 1. **Subscriber table** (one file, like Elaine's `accounts.json`): MAN, ESN, kind (radio or host), groups,
-   personal subscriptions with password, mailbox on/off. Replaces "LOGINREQ is always granted" and "only group 7".
+   personal subscriptions with password, mailbox on/off. Today groups and personal subscriptions come from the `--group` and `--subscription` options.
    Refuse MANs that collide with the gateway MANs (0x0186A5, 0x018AA0, 0x000015) and the temporary MANs
    0x20–0x2F. Decide what "subscriber" means for the C-UDP → TUN rule (today: "no such mobile here").
 2. **Guards before anything that can send them**: DIE (a real Palm VII with no recent data clears its own MAN
    in flash), an empty AREALIST, an ILLEGAL return (the Palm offers deactivation). Each only with an explicit
    per-MAN opt-in.
-3. **What MASC specifies** (MASC guide, MIS): groups and GROUPLIST with delivery to every member; personal
-   subscriptions (PSUB): LOGINREQ with number and password, LOGINGRA / refusal, last login wins (the previous
-   terminal gets a logout order), at most 6–7 per terminal (an operator's customer documents, Mobile Tracking
-   Systems, disagree: 6 or 7); UNKNOWN_F; POSACK between mobiles. Done: SENDLIST fan-out; MAILBOX_F on LIVE,
-   GROUPLIST and AREALIST; the network DTESERV MPAKs (TIME, INFOREQ, ESNREQ, ROAMORD, AREALIST, LIVE, DIE,
-   LOGOUTORD, FLEXLIST) from the message FIFO.
+3. **What MASC specifies** (MASC guide, MIS). Done: SENDLIST fan-out; MAILBOX_F on LIVE, GROUPLIST and
+   AREALIST; the network DTESERV MPAKs (TIME, INFOREQ, ESNREQ, ROAMORD, AREALIST, LIVE, DIE, LOGOUTORD,
+   FLEXLIST) from the message FIFO; TIME to all terminals at each full hour (`--time-hourly`) and to a terminal
+   that registers (`--time-on-register`), both off in the bridge's test runs; groups other than 7 (`--group`)
+   in the members' GROUPLIST and sent to every member; personal subscriptions (`--subscription`): LOGINREQ
+   checked, LOGINREF for an unknown MAN or a wrong password (the MIS returns the LOGINREQ ILLEGAL), last login
+   wins with LOGOUTORD to the old terminal, FLEXLIST after each change and on FLEXREQ, at most 7 per terminal
+   (the MIS value; an operator's customer documents, Mobile Tracking Systems, say 6 or 7), MPAKs to a
+   subscription logged in nowhere kept in the mailbox until login; UNKNOWN_F returns back to the original
+   sender with NO_TRANSFER; POSACK copies to mobile senders (never mailboxed, none for group traffic).
+   Open: repeat a LOGOUTORD the old terminal did not receive when it next sends (MIS L18639–18641); an MPAK
+   from a terminal to a subscription logged in nowhere still goes back NO_TRANSFER instead of to the mailbox;
+   the other returns to mobile senders (CONGEST, MAX_REP, IN_MAIL, mailbox expiry) are only logged.
    ESN allow-list (low priority: this is a test network, not an operator's): a registration with an ESN not on
    the list is ignored (logged, not answered); the base does not send DIE for it.
 4. **Host interface**: a fixed terminal is a subscriber whose link is TCP: fixed-terminal MASC (MIS L20148–20366,
