@@ -399,7 +399,7 @@ MIC (4)
 - Without `'SECU','PK'` the Palm uses its built-in Palm.Net key again. The built-in address and key are not changed.
 - Another address also works (tested on the emulator: 10.79.83.77 with `PALM_IP=0x0A4F534D` and the base's `--gateway-man 0x4F534D`; the Wireless panel shows it), but it is not needed.
 - Emulator: env `PALM_SECU_PK=<Key2 hex>` (tools/mobitex/README.md).
-- A real unit: writing `'SECU','PK'` needs code on the device (HwrNVPrefSet), then delete "Local Security Database". Not done yet.
+- A real unit: `tools/mobitex/palm-dlp/palm-ident.py set-key` over HotSync writes `'SECU','PK'` and deletes "Local Security Database". Step by step: `server-key.md`.
 
 ---
 

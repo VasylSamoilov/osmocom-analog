@@ -28,6 +28,7 @@ seq, repetitions, mailbox, AKT, inactivation, SVP5 poll, uplink timeline, REB/RE
 | `real-palm-run-2026-12-15.md` | B210 base and a real Palm VII: its bursts |
 | `real-palm-dlp-tools.md` | pilot-link build and identity tools for a real Palm |
 | `activation-workflow.md` | **Activating a Palm VIIx on our network, step by step** (key over HotSync with `palm-ident.py`, the network, every Activate screen, troubleshooting, emulator rehearsal) |
+| `server-key.md` | **Our own https server key: manual** (protocol, algorithms, make, install over HotSync or in the emulator, proxy, key change, troubleshooting, limits) |
 | `activation-test-states.md` | Producing every activation answer from the osmocom side (grant codes, returned request, no answer, cancel, pre-activated), with screenshots |
 | `web-clipping-and-mail.md` | Web clipping and mail against Elaine: page cache and reloading, forms, missing pages, long requests, long incoming mail (More...) |
 | `ip-routing.md` | **Overview of what goes where**: the Palm's IP forms (C-UDP, raw IP), what the base passes to Elaine or the host, what Elaine answers, plain TCP/UDP/ICMP sockets in an application; the TUN set-up (`--gateway-tun`), MbxTest, keeping the radio up |
