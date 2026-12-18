@@ -901,12 +901,54 @@ static void link_switch_sendlist(mobitex_t *mobitex, const uint8_t *mpak, int mp
 	}
 }
 
-/* An MPAK from a mobile, switched to its addressee or, with an address list, to each one listed */
+/* An MPAK a mobile returned with UNKNOWN_F (MASC Guide 4.4.4 and 4.4.7, MIS 7:20): the subscriber
+ * it was for is not at that terminal, which leaves the addresses, the other flags and the traffic
+ * state as they were. One with traffic state OK or FROM_MAIL had been switched to that terminal and
+ * goes back to its sender with traffic state NO_TRANSFER and UNKNOWN_F cleared, as any MPAK that
+ * did not reach its addressee: to the gateway, to a personal subscription as any MPAK to it, or to
+ * a mobile this base knows. One from the network itself, from a group (which sends nothing) or
+ * from a subscriber not known here is only logged. One in another traffic state was a return the
+ * network had made to the terminal, the network was its last sender, and it is discarded. */
+static void link_switch_unknown(mobitex_t *mobitex, const uint8_t *mpak, int mpak_len)
+{
+	uint32_t sender = osmo_load32be_ext_2(mpak + MPAK_SENDER, MOBITEX_MAN_BYTES);
+	uint32_t dest = osmo_load32be_ext_2(mpak + MPAK_ADDRESSEE, MOBITEX_MAN_BYTES);
+	uint8_t traffic_state = link_traffic_state(mpak);
+	uint8_t back[MOBITEX_FRAME_DATA_BYTES];
+	uint32_t terminal;
+
+	if (traffic_state != MPAK_TS_OK && traffic_state != MPAK_TS_FROM_MAIL) {
+		LOGP_CHAN(DDSP, LOGL_NOTICE, "MPAK from MAN=%06X to MAN=%06X (%d bytes) with traffic state %s came "
+			  "back with UNKNOWN_F, discarded.\n", sender, dest, mpak_len,
+			  mobitex_traffic_state_name(traffic_state));
+		return;
+	}
+	if (link_is_group(sender)) {
+		LOGP_CHAN(DDSP, LOGL_NOTICE, "MPAK from group MAN=%06X to MAN=%06X (%d bytes) came back with "
+			  "UNKNOWN_F, discarded.\n", sender, dest, mpak_len);
+		return;
+	}
+	memcpy(back, mpak, mpak_len);
+	back[MPAK_FLAGS] &= (uint8_t)~MPAK_FLAG_UNKNOWN;
+	link_set_traffic_state(back, MPAK_TS_NO_TRANSFER);
+	LOGP_CHAN(DDSP, LOGL_NOTICE, "MPAK from MAN=%06X to MAN=%06X (%d bytes) came back with UNKNOWN_F, returned to "
+		  "its sender with traffic state NO_TRANSFER.\n", sender, dest, mpak_len);
+	if (mobitex_gw_is_sender(sender))
+		mobitex_gw_returned(back, mpak_len, MPAK_TS_NO_TRANSFER, 0);
+	else if (sender != mobitex->tx_base_man
+	      && (psub_route(sender, &terminal) != PSUB_ROUTE_OTHER || link_mobile_get(mobitex, sender, 0)))
+		link_mpak_queue(mobitex, sender, back, mpak_len);
+}
+
+/* An MPAK from a mobile: one it returned with UNKNOWN_F back to its sender, any other switched to
+ * its addressee or, with an address list, to each one listed */
 void link_switch_mpak(mobitex_t *mobitex, const uint8_t *mpak, int mpak_len)
 {
 	if (mpak_len < MPAK_HEADER_BYTES || mpak_len > MOBITEX_FRAME_DATA_BYTES)
 		return;
-	if (mpak[MPAK_FLAGS] & MPAK_FLAG_SENDLIST)
+	if (mpak[MPAK_FLAGS] & MPAK_FLAG_UNKNOWN)
+		link_switch_unknown(mobitex, mpak, mpak_len);
+	else if (mpak[MPAK_FLAGS] & MPAK_FLAG_SENDLIST)
 		link_switch_sendlist(mobitex, mpak, mpak_len);
 	else
 		link_switch_one(mobitex, mpak, mpak_len);

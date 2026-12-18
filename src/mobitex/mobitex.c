@@ -1203,7 +1203,9 @@ static void mobitex_rx_dteserv(mobitex_t *mobitex, const struct mobitex_rx_paylo
  * the activation MAN) goes to the local server; raw IP other than CTP goes to the host's TUN
  * device when it is open. Any PSUBCOM MPAK to a terminal gateway MAN goes to the terminal
  * gateway's server. In base mode anything else goes to link_switch_mpak(): to the addressee,
- * an HPDATA to a MAN that is none to the TUN device as IP, or else back to the sender. */
+ * an HPDATA to a MAN that is none to the TUN device as IP, or else back to the sender. An MPAK
+ * the mobile returned with UNKNOWN_F goes to link_switch_mpak() whatever its addressee, which
+ * sends it back to its sender. */
 static void mobitex_rx_psubcom_route(mobitex_t *mobitex, const struct mobitex_rx_payload *payload)
 {
 	const mobitex_mpak_header_t *header = &mobitex->mpak_header;
@@ -1211,7 +1213,10 @@ static void mobitex_rx_psubcom_route(mobitex_t *mobitex, const struct mobitex_rx
 	int hpdata = header->mpak_type == MPAK_PSUB_HPDATA && !header->extern_f;
 	int mpak_len = mobitex->rx_stream_len - MOBITEX_LC_BYTES;
 
-	if (hpdata && dest == mobitex_gw_man()) {
+	if (header->unknown_f) {
+		if (!mobitex_is_mobile_mode(mobitex) && mpak_len >= MPAK_HEADER_BYTES)
+			link_switch_mpak(mobitex, mobitex->rx_stream + MOBITEX_LC_BYTES, mpak_len);
+	} else if (hpdata && dest == mobitex_gw_man()) {
 		mobitex_gw_uplink(sender, payload->data, payload->len);
 	} else if (hpdata && dest == mobitex_gw_ip_man()) {
 		if (!mobitex_gw_tun_raw(sender, payload->data, payload->len))
