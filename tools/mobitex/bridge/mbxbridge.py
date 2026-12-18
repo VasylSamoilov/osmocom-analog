@@ -432,6 +432,31 @@ def emit_burst(blocks, who='emu'):
         % (who, len(blocks), lc.frame_type, lc.man, ' bad %s' % sorted(bad) if bad else '', blocks[0].hex()))
 
 
+EMU_SHORT_ACK = re.compile(r'DSP TX ACK42: MAN ([0-9a-f]{6}) arg ([0-9a-f]{2})')
+
+
+def emit_short_ack(line):
+    """The Palm's short ACK (extended battery saving protocol), which its DSP sends itself: two short
+    frames back to back, each the MAN and the byte the Palm gives (0x20 and the MRM's sequence
+    number), as the base decodes them (docs/mobitex 14 A.4)."""
+    match = EMU_SHORT_ACK.search(line)
+    if not match:
+        log('emu: short ACK not understood: ' + line.strip())
+        return
+    data = list(bytes.fromhex(match.group(1) + match.group(2)))
+    man = int(match.group(1), 16)
+    if UL_DROP and LOSS.random() < UL_DROP:
+        log('UL <- emu: short ACK MAN %06X %02X: DROPPED (UL_DROP)' % (man, data[-1]))
+        return
+    short = coding.short_frame_bits(data)
+    burst = mkup.modulate(short + short)
+    if UL_DELAY > 0:
+        threading.Timer(UL_DELAY, bursts.put, (burst,)).start()
+    else:
+        bursts.put(burst)
+    log('UL <- emu: short ACK MAN %06X %02X, two short frames' % (man, data[-1]))
+
+
 class TxGather:
     """The blocks of one transmission of the emulator, sent to the base as one burst.
 
@@ -495,7 +520,9 @@ def emu_tx_reader(pipe, raw_log):
             gather.reset()
         elif EMU_TX_BLOCK in line:
             gather.add(bytes.fromhex(line.split(EMU_TX_BLOCK)[1].strip()[:2 * coding.BLOCK_DATA_BYTES]))
-        elif 'DSP TX ACK42' in line or 'DSP INJECT: dropped' in line:
+        elif 'DSP TX ACK42' in line:
+            emit_short_ack(line)
+        elif 'DSP INJECT: dropped' in line:
             log('emu: ' + line.strip())
 
 
