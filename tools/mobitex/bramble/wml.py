@@ -41,6 +41,7 @@ import re
 import sys
 import unicodedata
 import urllib.parse
+from dataclasses import dataclass
 
 CONTENT_TYPE = 'application/vnd.wap.wmlc'
 WBXML_VERSION = 0x01
@@ -54,6 +55,13 @@ LINK_TEXT_MAX = 60
 URL_MAX = 900               # longer links are shown as text
 
 END, STR_I, STR_T, OPAQUE = 0x01, 0x03, 0x83, 0xC3
+SWITCH_PAGE, ENTITY, LITERAL = 0x00, 0x02, 0x04
+VAR_INLINE = (0x40, 0x41, 0x42)     # a variable named by an inline string
+VAR_TABLE = (0x80, 0x81, 0x82)      # a variable named from the string table
+HAS_ATTRIBUTES, HAS_CONTENT, TAG_MASK = 0x80, 0x40, 0x3F     # bits of an element token
+ATTR_VALUE_FIRST = 0x80             # attribute tokens from here on are value parts
+VERSION_LIMIT = 4                   # WBXML versions from here on are refused
+HEADER_MIN = 4                      # version, public id, charset, string table length
 
 # WML 1.1 tag tokens (code page 0)
 TAGS = {
@@ -127,6 +135,12 @@ _PUNCT = {
 }
 
 
+FIRST_PRINTABLE = 0x20
+SHOWN = set(range(FIRST_PRINTABLE, 0x7F)) | set(range(0xA0, 0x100)) | {ord('\n')}   # kept as they are
+CONTROLS = set(range(FIRST_PRINTABLE)) | set(range(0x7F, 0xA0))                     # dropped
+LATIN1_END = 0x100
+
+
 def latin1(s):
     """Text -> Latin-1 bytes the handheld can show: letters outside Latin-1 lose their
     accents or become '?'; control characters except newline are dropped."""
@@ -135,16 +149,16 @@ def latin1(s):
         o = ord(ch)
         if o in _PUNCT:
             out.append(_PUNCT[o])
-        elif o == 10 or 0x20 <= o < 0x7F or 0xA0 <= o <= 0xFF:
+        elif o in SHOWN:
             out.append(ch)
-        elif o == 9:
+        elif ch == '\t':
             out.append(' ')
-        elif o < 0x20 or 0x7F <= o < 0xA0:
+        elif o in CONTROLS:
             continue
         else:
             d = unicodedata.normalize('NFKD', ch)
-            d = ''.join(c for c in d if ord(c) < 0x100 and not unicodedata.combining(c))
-            out.append(d if d and all(0x20 <= ord(c) for c in d) else '?')
+            d = ''.join(c for c in d if ord(c) < LATIN1_END and not unicodedata.combining(c))
+            out.append(d if d and all(FIRST_PRINTABLE <= ord(c) for c in d) else '?')
     return ''.join(out).encode('latin-1')
 
 
@@ -215,29 +229,34 @@ def _inline(text):
     return bytes([STR_I]) + b + b'\0'
 
 
+def _encode_children(children, out):
+    """Elements and text, neighbouring texts joined into one inline string"""
+    text = []
+    for c in children:
+        if isinstance(c, El):
+            if text:
+                out += _inline(''.join(text))
+                text = []
+            _encode_el(c, out)
+        elif c:
+            text.append(c)
+    if text:
+        out += _inline(''.join(text))
+
+
 def _encode_el(el, out):
     tok = TAGS[el.tag]
     if el.attrs:
-        tok |= 0x80
+        tok |= HAS_ATTRIBUTES
     if el.children:
-        tok |= 0x40
+        tok |= HAS_CONTENT
     out.append(tok)
     if el.attrs:
         for n, v in el.attrs:
             out += _encode_attr(n, v)
         out.append(END)
     if el.children:
-        text = []
-        for c in el.children:
-            if isinstance(c, El):
-                if text:
-                    out += _inline(''.join(text))
-                    text = []
-                _encode_el(c, out)
-            elif c:
-                text.append(c)
-        if text:
-            out += _inline(''.join(text))
+        _encode_children(el.children, out)
         out.append(END)
 
 
@@ -250,92 +269,118 @@ def encode(root):
     return bytes(out)
 
 
-def decode(data):
-    """WMLC -> XML text, refusing what the 2.5 browser refuses (see module doc)."""
-    if len(data) < 4:
-        raise WmlError('too short')
-    if data[0] >= 4:
-        raise WmlError('version %d' % data[0])
-    pid, pos = read_mb_uint(data, 1)
-    if pid == 0:
-        raise WmlError('public id from the string table')
-    if pid not in ACCEPTED_PUBLIC_IDS:
-        raise WmlError('public id %d' % pid)
-    if data[pos] != CHARSET_LATIN1:
-        raise WmlError('charset %d' % data[pos])
-    n, pos = read_mb_uint(data, pos + 1)
-    strtbl = data[pos:pos + n]
-    pos += n
+TEXT_TOKENS = (STR_I, STR_T, *VAR_INLINE, *VAR_TABLE, OPAQUE)   # what may stand in an element's content
+REFUSED = (SWITCH_PAGE, ENTITY)
 
-    def table_str(i):
-        e = strtbl.find(b'\0', i)
-        if i >= len(strtbl) or e < 0:
+
+class _Reader:
+    """A deck read as the 2.5 browser reads it; each method takes a position and returns what it read
+    and the position after it."""
+
+    def __init__(self, data):
+        self.data = data
+        self.strtbl = b''
+
+    def header(self):
+        """The header checked; the string table kept; the body's position"""
+        data = self.data
+        if len(data) < HEADER_MIN:
+            raise WmlError('too short')
+        if data[0] >= VERSION_LIMIT:
+            raise WmlError('version %d' % data[0])
+        pid, pos = read_mb_uint(data, 1)
+        if pid == 0:
+            raise WmlError('public id from the string table')
+        if pid not in ACCEPTED_PUBLIC_IDS:
+            raise WmlError('public id %d' % pid)
+        if data[pos] != CHARSET_LATIN1:
+            raise WmlError('charset %d' % data[pos])
+        n, pos = read_mb_uint(data, pos + 1)
+        self.strtbl = data[pos:pos + n]
+        return pos + n
+
+    def table_str(self, i):
+        e = self.strtbl.find(b'\0', i)
+        if i >= len(self.strtbl) or e < 0:
             raise WmlError('bad string table index %d' % i)
-        return strtbl[i:e].decode('latin-1')
+        return self.strtbl[i:e].decode('latin-1')
 
-    def value_part(pos):
+    def value_part(self, pos):
+        data = self.data
         b = data[pos]
         if b == STR_I:
             e = data.index(b'\0', pos + 1)
             return data[pos + 1:e].decode('latin-1'), e + 1
         if b == STR_T:
             i, pos = read_mb_uint(data, pos + 1)
-            return table_str(i), pos
+            return self.table_str(i), pos
         if b in ATTR_VALUES:
             return ATTR_VALUES[b], pos + 1
-        if b in (0x40, 0x41, 0x42):
+        if b in VAR_INLINE:
             e = data.index(b'\0', pos + 1)
             return '$(%s)' % data[pos + 1:e].decode('latin-1'), e + 1
-        if b in (0x80, 0x81, 0x82):
+        if b in VAR_TABLE:
             i, pos = read_mb_uint(data, pos + 1)
-            return '$(%s)' % table_str(i), pos
+            return '$(%s)' % self.table_str(i), pos
         if b == OPAQUE:
             n, pos = read_mb_uint(data, pos + 1)
             return '', pos + n
         raise WmlError('token %02X in a value' % b)
 
-    def element(pos):
+    def attributes(self, pos):
+        """An element's attributes up to their END, as XML text"""
+        data = self.data
+        attrs = ''
+        while data[pos] != END:
+            a = data[pos]
+            if a >= ATTR_VALUE_FIRST or a not in ATTR_STARTS:
+                raise WmlError('attribute token %02X' % a)
+            name, val = ATTR_STARTS[a]
+            pos += 1
+            while data[pos] != END and data[pos] >= ATTR_VALUE_FIRST or data[pos] in (STR_I, *VAR_INLINE):
+                v, pos = self.value_part(pos)
+                val += v
+            attrs += ' %s="%s"' % (name, html.escape(val))
+        return attrs, pos + 1
+
+    def element(self, pos):
+        data = self.data
         tok = data[pos]
-        if tok in (0, 2):
+        if tok in REFUSED:
             raise WmlError('token %02X not accepted' % tok)
-        if tok & 0x3F == 4:
+        if tok & TAG_MASK == LITERAL:
             raise WmlError('literal tag')
-        tag = TAG_NAMES.get(tok & 0x3F)
+        tag = TAG_NAMES.get(tok & TAG_MASK)
         if tag is None:
             raise WmlError('unknown tag %02X' % tok)
         pos += 1
         attrs = ''
-        if tok & 0x80:
-            while data[pos] != END:
-                a = data[pos]
-                if a >= 0x80 or a not in ATTR_STARTS:
-                    raise WmlError('attribute token %02X' % a)
-                name, val = ATTR_STARTS[a]
-                pos += 1
-                while data[pos] != END and data[pos] >= 0x80 or data[pos] in (STR_I, 0x40, 0x41, 0x42):
-                    v, pos = value_part(pos)
-                    val += v
-                attrs += ' %s="%s"' % (name, html.escape(val))
-            pos += 1
-        if not tok & 0x40:
+        if tok & HAS_ATTRIBUTES:
+            attrs, pos = self.attributes(pos)
+        if not tok & HAS_CONTENT:
             return '<%s%s/>' % (tag, attrs), pos
         inner = []
         while data[pos] != END:
             b = data[pos]
-            if b in (STR_I, STR_T, 0x40, 0x41, 0x42, 0x80, 0x81, 0x82, OPAQUE):
-                v, pos = value_part(pos)
+            if b in TEXT_TOKENS:
+                v, pos = self.value_part(pos)
                 inner.append(html.escape(v, quote=False))
-            elif b in (0, 2):
+            elif b in REFUSED:
                 raise WmlError('token %02X not accepted' % b)
             else:
-                s, pos = element(pos)
+                s, pos = self.element(pos)
                 inner.append(s)
         return '<%s%s>%s</%s>' % (tag, attrs, ''.join(inner), tag), pos + 1
 
+
+def decode(data):
+    """WMLC -> XML text, refusing what the 2.5 browser refuses (see module doc)."""
+    r = _Reader(data)
+    pos = r.header()
     try:
-        xml, pos = element(pos)
+        xml, pos = r.element(pos)
     except IndexError:
-        raise WmlError('truncated')
+        raise WmlError('truncated') from None
     if pos != len(data):
         raise WmlError('%d bytes after the body' % (len(data) - pos))
     return xml
@@ -380,15 +425,40 @@ _BLOCK = {'p', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'dl', 'tab
           'details', 'summary', 'caption', 'tbody', 'thead', 'tfoot', 'menu', 'dir'}
 _LINE = {'li', 'dt', 'dd', 'option'}
 _HEADINGS = {'h1', 'h2', 'h3', 'h4', 'h5', 'h6'}
+_LISTS = {'ul', 'ol', 'menu', 'dir'}
 _SKIP = {'script', 'style', 'template', 'svg', 'math', 'iframe', 'object', 'embed',
          'select', 'textarea', 'button', 'canvas', 'audio', 'video', 'map', 'noembed'}
 _VOID = {'br', 'img', 'hr', 'input', 'meta', 'link', 'area', 'base', 'col', 'embed',
          'param', 'source', 'track', 'wbr'}
 
 
+@dataclass(frozen=True)
+class Text:
+    text: str
+
+
+@dataclass(frozen=True)
+class Link:
+    url: str
+    text: str
+
+
+@dataclass(frozen=True)
+class Break:
+    """A line break"""
+
+
+@dataclass(frozen=True)
+class Space:
+    """An empty line above the paragraph it starts (a heading, a paragraph of a text file)"""
+
+
+BREAK, SPACE = Break(), Space()
+
+
 class Doc:
     """An HTML page reduced to what the handheld can show: a title and paragraphs,
-    each a list of items: ('t', text), ('br',), ('a', url, text)."""
+    each a list of items: Text, Break, Link, and Space at the start."""
 
     def __init__(self, title='', paras=None):
         self.title = title
@@ -413,21 +483,21 @@ class _HtmlReader(html.parser.HTMLParser):
     def _para(self):
         self._end_link()
         items = _tidy(self.cur, self.pre)
-        if any(it[0] == 'a' or it[0] == 't' and it[1].strip() for it in items):
+        if any(isinstance(it, Link) or isinstance(it, Text) and it.text.strip() for it in items):
             self.paras.append(items)
         self.cur = []
 
     def _br(self):
-        if self.cur and self.cur[-1] != ('br',):
-            self.cur.append(('br',))
+        if self.cur and self.cur[-1] != BREAK:
+            self.cur.append(BREAK)
 
     def _text(self, s):
         if self.link is not None:
             self.link[1].append(s)
-        elif self.cur and self.cur[-1][0] == 't':
-            self.cur[-1] = ('t', self.cur[-1][1] + s)
+        elif self.cur and isinstance(self.cur[-1], Text):
+            self.cur[-1] = Text(self.cur[-1].text + s)
         else:
-            self.cur.append(('t', s))
+            self.cur.append(Text(s))
 
     def _end_link(self):
         if self.link is None:
@@ -436,51 +506,38 @@ class _HtmlReader(html.parser.HTMLParser):
         self.link = None
         text = ' '.join(''.join(parts).split())
         if url and text:
-            self.cur.append(('a', url, _cut(text, LINK_TEXT_MAX)))
+            self.cur.append(Link(url, _cut(text, LINK_TEXT_MAX)))
         elif text:
             self._text(text)
 
-    # -- parser callbacks
-    def handle_starttag(self, tag, attrs):
-        a = dict(attrs)
-        if self.skip:
-            if tag not in _VOID:
-                self.skip.append(tag)
-            return
-        if tag == 'title':
-            self.in_title = True
-            return
-        if tag == 'base' and a.get('href'):
-            self.base = urllib.parse.urljoin(self.base, a['href'])
-            return
-        if tag in _SKIP:
-            if tag not in _VOID:
-                self.skip.append(tag)
-            return
-        if tag in _BLOCK:
-            self._para()
-            if tag in _HEADINGS:
-                self.cur.append(('sp',))
-            if tag == 'pre':
-                self.pre += 1
-            if tag in ('ul', 'ol', 'menu', 'dir'):
-                self.lists.append([tag, 0])
-        elif tag in _LINE:
+    def _start_block(self, tag):
+        self._para()
+        if tag in _HEADINGS:
+            self.cur.append(SPACE)
+        if tag == 'pre':
+            self.pre += 1
+        if tag in _LISTS:
+            self.lists.append([tag, 0])
+
+    def _start_line(self, tag):
+        """A list item or definition: on a line of its own, an item marked with its number or a dash"""
+        self._end_link()
+        self._br()
+        if tag == 'li':
+            if self.lists and self.lists[-1][0] == 'ol':
+                self.lists[-1][1] += 1
+                self._text('%d. ' % self.lists[-1][1])
+            else:
+                self._text('- ')
+        elif tag == 'dd':
+            self._text('  ')
+
+    def _start_inline(self, tag, a):
+        if tag == 'br':
             self._end_link()
-            self._br()
-            if tag == 'li':
-                if self.lists and self.lists[-1][0] == 'ol':
-                    self.lists[-1][1] += 1
-                    self._text('%d. ' % self.lists[-1][1])
-                else:
-                    self._text('- ')
-            elif tag == 'dd':
-                self._text('  ')
-        elif tag == 'br':
-            self._end_link()
-            self.cur.append(('br',))
+            self.cur.append(BREAK)
         elif tag in ('td', 'th'):
-            if self.cur and self.cur[-1] != ('br',):
+            if self.cur and self.cur[-1] != BREAK:
                 self._text(' ')
         elif tag == 'a':
             self._end_link()
@@ -489,30 +546,47 @@ class _HtmlReader(html.parser.HTMLParser):
             alt = (a.get('alt') or '').strip()
             if alt:
                 self._text('[%s]' % alt)
-        elif tag == 'input' and (a.get('type') or '').lower() in ('submit', 'button'):
-            pass
+
+    def _end_block(self, tag):
+        self._para()
+        if tag == 'pre' and self.pre:
+            self.pre -= 1
+        if tag in _LISTS and self.lists:
+            self.lists.pop()
+
+    # -- parser callbacks
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if self.skip:
+            if tag not in _VOID:
+                self.skip.append(tag)
+        elif tag == 'title':
+            self.in_title = True
+        elif tag == 'base' and a.get('href'):
+            self.base = urllib.parse.urljoin(self.base, a['href'])
+        elif tag in _SKIP:
+            if tag not in _VOID:
+                self.skip.append(tag)
+        elif tag in _BLOCK:
+            self._start_block(tag)
+        elif tag in _LINE:
+            self._start_line(tag)
+        else:
+            self._start_inline(tag, a)
 
     def handle_endtag(self, tag):
         if self.skip:
             if tag in self.skip:
                 while self.skip and self.skip.pop() != tag:
                     pass
-            return
-        if tag == 'title':
+        elif tag == 'title':
             self.in_title = False
-            return
-        if tag == 'a':
+        elif tag == 'a':
             self._end_link()
         elif tag in _BLOCK:
-            self._para()
-            if tag == 'pre' and self.pre:
-                self.pre -= 1
-            if tag in ('ul', 'ol', 'menu', 'dir') and self.lists:
-                self.lists.pop()
+            self._end_block(tag)
         elif tag in _LINE:
             self._end_link()
-        elif tag == 'tr':
-            self._br()
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
@@ -530,7 +604,7 @@ class _HtmlReader(html.parser.HTMLParser):
             for i, line in enumerate(lines):
                 if i:
                     self._end_link()
-                    self.cur.append(('br',))
+                    self.cur.append(BREAK)
                 if line:
                     self._text(line)
         else:
@@ -545,22 +619,22 @@ def _tidy(items, pre=False):
     """No blanks at the start or end of a line, no empty lines at the start or end."""
     out = []
     for i, it in enumerate(items):
-        if it[0] == 't':
-            t = it[1]
+        if isinstance(it, Text):
+            t = it.text
             if not pre:
-                if not out or out[-1] == ('br',):
+                if not out or out[-1] == BREAK:
                     t = t.lstrip()
-                if i + 1 == len(items) or items[i + 1] == ('br',):
+                if i + 1 == len(items) or items[i + 1] == BREAK:
                     t = t.rstrip()
-            if not t:
-                continue
-            it = ('t', t)
-        elif it == ('br',) and (not out or out[-1] in (('br',), ('sp',)) and not pre):
+            if t:
+                out.append(Text(t))
+        elif it == BREAK and (not out or out[-1] in (BREAK, SPACE) and not pre):
             continue
-        elif it == ('sp',) and out:
+        elif it == SPACE and out:
             continue
-        out.append(it)
-    while out and out[-1] in (('br',), ('sp',)):
+        else:
+            out.append(it)
+    while out and out[-1] in (BREAK, SPACE):
         out.pop()
     return out
 
@@ -634,13 +708,13 @@ def text_doc(text, url):
     """Plain text -> Doc: blank lines separate paragraphs, lines are kept."""
     paras = []
     for block in re.split(r'\n[ \t]*\n', text.replace('\r\n', '\n').replace('\r', '\n')):
-        items = [('sp',)]
+        items = [SPACE]
         for line in block.split('\n'):
             if len(items) > 1:
-                items.append(('br',))
-            items.append(('t', line.rstrip()))
+                items.append(BREAK)
+            items.append(Text(line.rstrip()))
         items = _tidy(items, pre=True)
-        if any(it[0] == 't' and it[1].strip() for it in items):
+        if any(isinstance(it, Text) and it.text.strip() for it in items):
             paras.append(items)
     return Doc(url_title(url), paras)
 
@@ -651,11 +725,11 @@ def doc_text(doc):
     for p in doc.paras:
         line = ''
         for it in p:
-            if it[0] == 'br':
+            if it == BREAK:
                 lines.append(line)
                 line = ''
-            elif it[0] in ('t', 'a'):
-                line += it[-1]
+            elif isinstance(it, (Text, Link)):
+                line += it.text
         lines.append(line)
     return '\n'.join(lines)
 
@@ -670,31 +744,40 @@ def url_title(url):
 def _item_els(items):
     out = []
     for it in items:
-        if it[0] == 't':
-            out.append(it[1])
-        elif it[0] == 'br':
+        if isinstance(it, Text):
+            out.append(it.text)
+        elif it == BREAK:
             out.append(El('br'))
-        elif it[0] == 'a':
-            out.append(El('a', [('href', it[1])], [it[2]]))
+        elif isinstance(it, Link):
+            out.append(El('a', [('href', it.url)], [it.text]))
     return out
 
 
 def _para_els(items, first):
-    """A paragraph; one marked ('sp',) (a heading, a paragraph of a text file) gets an
+    """A paragraph; one marked with a Space (a heading, a paragraph of a text file) gets an
     empty line above it.  The handheld leaves no space between paragraphs and ignores
     <br/> on an empty line; a paragraph holding a blank is an empty line."""
     kids = _item_els(items)
-    if items and items[0] == ('sp',) and not first:
+    if items and items[0] == SPACE and not first:
         return [El('p', children=[' ']), El('p', children=kids)]
     return [El('p', children=kids)]
 
 
+TEXT_OVERHEAD = 2       # estimated WMLC bytes around an item: an inline string's token and end
+LINK_OVERHEAD = 7       # an anchor with its href attribute
+MARK_SIZE = 1           # a line break or a paragraph's space
+
+
 def _item_size(it):
-    if it[0] == 't':
-        return len(it[1]) + 2
-    if it[0] in ('br', 'sp'):
-        return 1
-    return len(it[1]) + len(it[2]) + 7
+    if isinstance(it, Text):
+        return len(it.text) + TEXT_OVERHEAD
+    if isinstance(it, (Break, Space)):
+        return MARK_SIZE
+    return len(it.url) + len(it.text) + LINK_OVERHEAD
+
+
+SPLIT_MIN_ROOM = 40     # a text is cut only with more room than this left on the page
+SPLIT_MIN_WORD_CUT = 20  # a cut at a blank before this many characters is made at the room's end instead
 
 
 def _split_items(items, room):
@@ -706,35 +789,41 @@ def _split_items(items, room):
             head.append(it)
             used += n
             continue
-        if it[0] == 't' and room - used > 40:
-            cut = it[1].rfind(' ', 0, room - used - 2)
-            if cut < 20:
-                cut = room - used - 2
-            head.append(('t', it[1][:cut]))
-            return head, [('t', it[1][cut:].lstrip())] + items[i + 1:]
+        if isinstance(it, Text) and room - used > SPLIT_MIN_ROOM:
+            cut = it.text.rfind(' ', 0, room - used - TEXT_OVERHEAD)
+            if cut < SPLIT_MIN_WORD_CUT:
+                cut = room - used - TEXT_OVERHEAD
+            head.append(Text(it.text[:cut]))
+            return head, [Text(it.text[cut:].lstrip())] + items[i + 1:]
         if not head:            # a single item bigger than a page: take it anyway
             return [it], items[i + 1:]
         return head, items[i:]
     return head, []
 
 
+PAGE_FRAME = 120            # estimated bytes of a page's header, card and More link
+PAGE_ROOM_MIN = 300         # bytes of paragraphs a page holds at least, however long the title
+PARA_OVERHEAD = 3           # estimated bytes of a paragraph's element
+PARA_SPLIT_MIN_ROOM = 200   # a paragraph that does not fit is cut only with more room than this left
+
+
 def paginate(doc, budget=PAGE_BYTES):
     """Doc -> list of pages, each a list of paragraphs, every page within `budget`
     estimated bytes (title, More link and markup are left room for)."""
-    room = budget - len(doc.title) - 120
-    room = max(room, 300)
+    room = budget - len(doc.title) - PAGE_FRAME
+    room = max(room, PAGE_ROOM_MIN)
     pages, page, used = [], [], 0
     queue = [list(p) for p in doc.paras]
     while queue:
         p = queue.pop(0)
-        n = sum(_item_size(it) for it in p) + 3
+        n = sum(_item_size(it) for it in p) + PARA_OVERHEAD
         if used + n <= room:
             page.append(p)
             used += n
             continue
         free = room - used
-        if free > 200 or not page:
-            head, rest = _split_items(p, free - 3)
+        if free > PARA_SPLIT_MIN_ROOM or not page:
+            head, rest = _split_items(p, free - PARA_OVERHEAD)
             if head:
                 page.append(head)
             if rest:
@@ -762,9 +851,8 @@ def page_deck(doc, pages, n, more_url=None):
 
 
 # ------------------------------------------------------------------ self-test
-def selftest():
-    ok = 0
-    # header, tokens and a known compiled deck
+def _test_deck():
+    """Header, tokens and a known compiled deck"""
     deck = encode(El('wml', children=[El('card', [('id', 'c'), ('title', 'Hi')], [
         El('p', [('align', 'center')], ['Hello', El('br'), El('a', [('href', 'http://x/')], ['go'])])])]))
     want = bytes.fromhex('01040400' '7f' 'e7' '5503' + b'c'.hex() + '00' '3603' + b'Hi'.hex() + '00' '01'
@@ -774,23 +862,31 @@ def selftest():
     assert deck == want, deck.hex()
     assert decode(deck) == ('<wml><card id="c" title="Hi"><p align="center">Hello<br/>'
                             '<a href="http://x/">go</a></p></card></wml>'), decode(deck)
-    ok += 1
-    # what the handheld refuses
+
+
+def _test_refused():
+    """What the handheld refuses"""
     for bad, why in ((b'\x04\x04\x04\x00\x3f', 'version'), (b'\x01\x04\x6a\x00\x3f', 'charset'),
                      (b'\x01\x01\x04\x00\x3f', 'public id'), (b'\x01\x04\x04\x00\x7f\x00\x01', 'token 00'),
-                     (b'\x01\x04\x04\x00\x7f\x02\x41\x01', 'token 02'), (b'\x01\x04\x04\x00\x44\x00\x01', 'literal')):
+                     (b'\x01\x04\x04\x00\x7f\x02\x41\x01', 'token 02'),
+                     (b'\x01\x04\x04\x00\x44\x00\x01', 'literal')):
         try:
             decode(bad)
         except WmlError as e:
             assert why in str(e), (why, e)
         else:
             raise AssertionError(why)
-    ok += 1
-    # Latin-1 text
+
+
+def _test_text():
+    """Latin-1 text and numbers"""
     assert latin1('café “x” – €1 Ωmega\x07\n') == b'caf\xe9 "x" - EUR1 ?mega\n'
-    assert mb_uint(0) == b'\0' and mb_uint(0x80) == b'\x81\x00' and read_mb_uint(b'\x81\x00', 0) == (128, 2)
-    ok += 1
-    # HTML -> doc
+    assert mb_uint(0) == b'\0' and mb_uint(0x80) == b'\x81\x00'
+    assert read_mb_uint(b'\x81\x00', 0) == (0x80, len(b'\x81\x00'))
+
+
+def _test_html():
+    """HTML -> doc"""
     page = b'''<html><head><title> Test  page </title><style>p{x}</style>
       <script>var a = "<p>no</p>";</script></head><body>
       <h1>Heading</h1><p>Para one with <b>bold</b> and <a href="sub/two.html">a link</a>.</p>
@@ -800,18 +896,22 @@ def selftest():
     d = html_doc(page, 'http://h:8099/dir/index.html', 'utf-8')
     assert d.title == 'Test page', d.title
     flat = [it for p in d.paras for it in p]
-    links = [it[1:] for it in flat if it[0] == 'a']
+    links = [(it.url, it.text) for it in flat if isinstance(it, Link)]
     assert links == [('http://h:8099/dir/sub/two.html', 'a link'), ('http://h:8099/abs', 'second'),
                      ('https://s.example/p?q=%C3%A4', 'sec')], links
-    text = ''.join(it[1] if it[0] == 't' else '|' for it in flat)
+    text = ''.join(it.text if isinstance(it, Text) else '|' for it in flat)
     assert 'no' not in text.split() and 'p{x}' not in text and 'Heading' in text
     assert 'y & z \xe9' in text and 'top js' in text and '[logo]' in text and '- first' in text, text
-    ok += 1
-    # pages
-    long = '<title>Long</title>' + ''.join('<p>Paragraph %d %s</p>' % (i, 'word ' * 60) for i in range(40))
+
+
+def _test_pages():
+    """A long page in several decks, each within its budget, a More link on all but the last"""
+    paras, words_per_para, min_pages = 40, 60, 4
+    long = '<title>Long</title>' + ''.join('<p>Paragraph %d %s</p>' % (i, 'word ' * words_per_para)
+                                           for i in range(paras))
     d = html_doc(long.encode(), 'http://h/long.html')
     pages = paginate(d)
-    assert len(pages) > 3
+    assert len(pages) >= min_pages
     seen = []
     for n in range(len(pages)):
         deck = page_deck(d, pages, n, lambda k: 'http://more/%d' % k)
@@ -820,41 +920,62 @@ def selftest():
         assert ('More (%d/%d)' % (n + 2, len(pages)) in x) == (n + 1 < len(pages))
         seen.append(re.sub(r'<[^>]*>', ' ', x.split('<a href="http://more')[0]))
     words = ' '.join(seen).split()
-    assert words.count('word') == 40 * 60, words.count('word')
-    for i in range(40):
+    assert words.count('word') == paras * words_per_para, words.count('word')
+    for i in range(paras):
         assert 'Paragraph' in words and str(i) in words
-    ok += 1
-    # a single huge word, a page with nothing in it, errors
-    d = html_doc(b'<p>' + b'x' * 9000 + b'</p>', 'http://h/')
+
+
+def _test_edges():
+    """A single huge word, a page with nothing in it, errors"""
+    huge, min_pages = 9000, 4
+    d = html_doc(b'<p>' + b'x' * huge + b'</p>', 'http://h/')
     pages = paginate(d)
-    assert sum(len(it[1]) for p in pages for q in p for it in q) == 9000 and len(pages) >= 4
+    assert sum(len(it.text) for p in pages for q in p for it in q) == huge and len(pages) >= min_pages
     assert '<card id="c" title="h">' in decode(page_deck(html_doc(b'', 'http://h/'), [[]], 0))
     x = decode(error_deck(404, 'Not Found', 'No such page:\nhttp://h/x'))
     assert x == ('<wml><card id="c" title="404 Not Found"><p>No such page:<br/>http://h/x</p>'
                  '</card></wml>'), x
-    ok += 1
-    # an empty line above headings (not at the top) and text paragraphs
+
+
+def _test_spacing():
+    """An empty line above headings (not at the top) and text paragraphs"""
     d = html_doc(b'<h1>A</h1><p>b</p><h2>C</h2><p>d</p>', 'http://h/')
     x = decode(page_deck(d, paginate(d), 0))
     assert '<card id="c" title="h"><p>A</p><p>b</p><p> </p><p>C</p><p>d</p></card>' in x, x
     d = text_doc('Line 1\nLine 2\n\nPara 2\n', 'http://h/notes.txt')
-    assert d.title == 'notes.txt' and len(d.paras) == 2
+    text_paras = 2
+    assert d.title == 'notes.txt' and len(d.paras) == text_paras
     x = decode(page_deck(d, paginate(d), 0))
     assert '<p>Line 1<br/>Line 2</p><p> </p><p>Para 2</p>' in x, x
-    ok += 1
-    return ok
 
 
-if __name__ == '__main__':
-    if len(sys.argv) > 2 and sys.argv[1] == 'html':
-        url = sys.argv[3] if len(sys.argv) > 3 else 'http://localhost/'
-        d = html_doc(open(sys.argv[2], 'rb').read(), url)
+def selftest():
+    """The number of test groups passed"""
+    tests = (_test_deck, _test_refused, _test_text, _test_html, _test_pages, _test_edges, _test_spacing)
+    for t in tests:
+        t()
+    return len(tests)
+
+
+def main(argv):
+    """wml.py html FILE [URL]: the decks of an HTML page; wml.py dump FILE: a deck as XML; else the
+    self-test"""
+    cmd, args = (argv[1], argv[2:]) if len(argv) > 1 else ('', [])
+    if cmd == 'html' and args:
+        url = args[1] if len(args) > 1 else 'http://localhost/'
+        with open(args[0], 'rb') as f:
+            d = html_doc(f.read(), url)
         pages = paginate(d)
         for n in range(len(pages)):
             deck = page_deck(d, pages, n, lambda k: '%s#page%d' % (url, k))
             print('page %d: %d bytes' % (n + 1, len(deck)))
             print(decode(deck))
-    elif len(sys.argv) > 2 and sys.argv[1] == 'dump':
-        print(decode(open(sys.argv[2], 'rb').read()))
+    elif cmd == 'dump' and args:
+        with open(args[0], 'rb') as f:
+            print(decode(f.read()))
     else:
         print('wml selftest: %d groups ok' % selftest())
+
+
+if __name__ == '__main__':
+    main(sys.argv)
