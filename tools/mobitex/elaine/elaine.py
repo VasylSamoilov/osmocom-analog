@@ -214,7 +214,11 @@ class Server:
         datagram = parse_datagram(data)
         log.info('%s request MAN=%06X port %d -> %d: %s', time.strftime('%H:%M:%S'), datagram.man,
                  datagram.palm_port, datagram.server_port, datagram.payload.hex())
-        whole = self.reassembly.collect(datagram.man, datagram.palm_port, datagram.payload)
+        try:
+            whole = self.reassembly.collect(datagram.man, datagram.palm_port, datagram.payload)
+        except EndOfData:
+            log.info('  request too short to decode')
+            return
         if whole is None:
             return
         reply = answer(datagram.man, whole)
