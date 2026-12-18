@@ -56,6 +56,8 @@
 #define MOBITEX_RX_PAYLOAD_TEXT_BYTES	2048
 /* Room for the flags of an MPAK header as logged */
 #define MOBITEX_RX_FLAGS_BYTES		64
+/* Room for the name of a higher protocol ID as logged, in brackets after a space */
+#define MOBITEX_RX_HPID_BYTES		64
 /* The base ID shown for a received frame: area and base ID as 4 hex digits */
 #define MOBITEX_RX_BASE_ID_BYTES	5
 /* A byte shown in hex takes 2 digits and a space; with the end of the string, 4 bytes of room */
@@ -279,6 +281,56 @@ const char *mobitex_psubcom_name(uint8_t mpak_type, uint8_t extern_f)
 	if (mpak_type < ARRAY_SIZE(mobitex_psubcom_names) && mobitex_psubcom_names[mpak_type])
 		return mobitex_psubcom_names[mpak_type];
 	return "UNKNOWN";
+}
+
+/* Higher protocol IDs of an HPDATA MPAK, as the MIS lists them: 0 is no protocol, 1 to 127 are
+ * assigned by the MOA, 128 to 199 and 221 to 255 are free for user applications, and 200 to 220
+ * are assigned by network operators. */
+enum mobitex_hpid {
+	MPAK_HPID_NONE			= 0,
+	MPAK_HPID_GATEWAY		= 1,
+	MPAK_HPID_OVLS			= 2,
+	MPAK_HPID_MTP1			= 3,	/* Mobitex Transport Protocol */
+	MPAK_HPID_TWO_WAY_MESSAGING	= 4,
+	MPAK_HPID_TCPIP_PACKET_DRIVER	= 5,
+	MPAK_HPID_IPP			= 10,	/* Interactive Paging Protocol */
+	MPAK_HPID_WAP_WDP		= 11,	/* Wireless Datagram Protocol */
+	MPAK_HPID_WAP_WCMP		= 12,	/* Wireless Control Message Protocol */
+	MPAK_HPID_X25_TRANSPORT		= 97,
+	MPAK_HPID_RELIABLE_MESSAGING	= 98,
+	MPAK_HPID_RNMP			= 127,	/* Radio Network Management Protocol */
+	MPAK_HPID_SATELLITE_MAN_QUERY	= 220,
+};
+#define MPAK_HPID_MOA_LAST		127
+#define MPAK_HPID_OPERATOR_FIRST	200
+#define MPAK_HPID_OPERATOR_LAST		220
+
+static const char *const mobitex_hpid_names[] = {
+	[MPAK_HPID_NONE] = "none",
+	[MPAK_HPID_GATEWAY] = "Gateway",
+	[MPAK_HPID_OVLS] = "OVLS",
+	[MPAK_HPID_MTP1] = "MTP/1",
+	[MPAK_HPID_TWO_WAY_MESSAGING] = "Two-Way Messaging",
+	[MPAK_HPID_TCPIP_PACKET_DRIVER] = "TCP/IP Packet Driver",
+	[MPAK_HPID_IPP] = "IPP",
+	[MPAK_HPID_WAP_WDP] = "WAP/WDP",
+	[MPAK_HPID_WAP_WCMP] = "WAP/WCMP",
+	[MPAK_HPID_X25_TRANSPORT] = "X.25 Interface Transport",
+	[MPAK_HPID_RELIABLE_MESSAGING] = "Reliable Messaging",
+	[MPAK_HPID_RNMP] = "RNMP",
+	[MPAK_HPID_SATELLITE_MAN_QUERY] = "Satellite Mobile MAN Query",
+};
+
+/* The protocol of a higher protocol ID, or else the range it lies in */
+const char *mobitex_hpid_name(uint8_t hpid)
+{
+	if (hpid < ARRAY_SIZE(mobitex_hpid_names) && mobitex_hpid_names[hpid])
+		return mobitex_hpid_names[hpid];
+	if (hpid <= MPAK_HPID_MOA_LAST)
+		return "MOA range";
+	if (hpid >= MPAK_HPID_OPERATOR_FIRST && hpid <= MPAK_HPID_OPERATOR_LAST)
+		return "operator range";
+	return "user range";
 }
 
 /* Copy the received blocks into rx_stream, and set its length from the link control: 18 bytes for
@@ -550,7 +602,8 @@ static void mobitex_decode_psubcom(const struct mobitex_rx_payload *payload, uin
 	case MPAK_PSUB_HPDATA:
 		mobitex_fmt_hex(payload, MPAK_PSUB_HPDATA, data, sizeof(data));
 		hp_len = payload->len > MPAK_PSUB_HPDATA ? payload->len - MPAK_PSUB_HPDATA : 0;
-		snprintf(buf + pos, bufsize - pos, "HPID=%d Data(%d)=%s", payload->data[MPAK_PSUB_HPID], hp_len, data);
+		snprintf(buf + pos, bufsize - pos, "HPID=%d (%s) Data(%d)=%s", payload->data[MPAK_PSUB_HPID],
+			 mobitex_hpid_name(payload->data[MPAK_PSUB_HPID]), hp_len, data);
 		break;
 	case MPAK_PSUB_TEXT:
 		mobitex_fmt_text(payload, data, MOBITEX_TEXT_MAX_BYTES + 1);
@@ -776,15 +829,17 @@ static void mobitex_fmt_mpak_log_flags(const mobitex_mpak_header_t *header, char
 static void mobitex_rx_mpak_header(mobitex_t *mobitex)
 {
 	mobitex_mpak_header_t *header = &mobitex->mpak_header;
-	char flags[MOBITEX_RX_FLAGS_BYTES];
+	char flags[MOBITEX_RX_FLAGS_BYTES], hpid[MOBITEX_RX_HPID_BYTES] = "";
 
 	mobitex_parse_mpak_header(mobitex->rx_stream, header);
 	if (header->mpak_class == MPAK_CLASS_DTESERV && header->mpak_type == MPAK_DTE_LOWPOWER)
 		mobitex_rx_lowpower(mobitex, header);
 	mobitex_fmt_mpak_log_flags(header, flags, sizeof(flags));
+	if (header->mpak_class == MPAK_CLASS_PSUBCOM && header->mpak_type == MPAK_PSUB_HPDATA && !header->extern_f)
+		snprintf(hpid, sizeof(hpid), " (%s)", mobitex_hpid_name(header->hpid));
 	LOGP_CHAN(DDSP, LOGL_INFO, "MRM: SenderMAN=%06X DestMAN=%06X Class=%d Type=%d TrafficState=%s(%d) Flags=[%s] "
-		  "HPID=%d\n", header->sender_man, header->dest_man, header->mpak_class, header->mpak_type,
-		  mobitex_traffic_state_name(header->traffic_state), header->traffic_state, flags, header->hpid);
+		  "HPID=%d%s\n", header->sender_man, header->dest_man, header->mpak_class, header->mpak_type,
+		  mobitex_traffic_state_name(header->traffic_state), header->traffic_state, flags, header->hpid, hpid);
 }
 
 /* A received DTESERV MPAK: its payload as shown into decoded, and the base's answer. */

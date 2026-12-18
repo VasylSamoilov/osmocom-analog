@@ -922,6 +922,7 @@ int  link_fits(const mobitex_t *mobitex, double frame_s);
 uint32_t link_svp5_target(mobitex_t *mobitex, int svp5_slot);
 void mobitex_tx_filler(mobitex_t *mobitex);
 int  mobitex_is_mobile_mode(const mobitex_t *mobitex);
+const char *mobitex_hpid_name(uint8_t hpid);
 
 int msg_receive(const char *text);
 

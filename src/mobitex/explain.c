@@ -431,8 +431,11 @@ static void explain_psubcom(const mobitex_t *mobitex, uint8_t type, int external
 		       stream[pos], stream[pos + 1], stream[pos + 2]);
 	pos += MPAK_TIME_BYTES;
 	if (!external && (type == MPAK_PSUB_HPDATA || type == MPAK_PSUB_STATUS) && pos < mobitex->rx_stream_len) {
-		printf(EXPLAIN_INDENT "byte %2d = %02X  %s %d\n", pos, stream[pos],
-		       type == MPAK_PSUB_HPDATA ? "HPID, the higher protocol:" : "status code", stream[pos]);
+		if (type == MPAK_PSUB_HPDATA)
+			printf(EXPLAIN_INDENT "byte %2d = %02X  HPID, the higher protocol: %d %s\n", pos, stream[pos],
+			       stream[pos], mobitex_hpid_name(stream[pos]));
+		else
+			printf(EXPLAIN_INDENT "byte %2d = %02X  status code %d\n", pos, stream[pos], stream[pos]);
 		pos++;
 	}
 	explain_payload(mobitex, pos, type == MPAK_PSUB_TEXT && !external ? "text" : "data");
