@@ -1717,6 +1717,7 @@ static enum link_res_result link_tx_res(mobitex_t *mobitex, mobitex_mobile_t *mo
 		  mo->man, mrm->seq, repeated, blocks);
 	mobitex_tx_blocks(mobitex, res, 1 + repeated);
 	mo->tx = LINK_MRM_SENT;
+	mo->dl_end = mobitex->link_now + frame_s;
 	mo->timer = frame_s + link_answer_timeout(mobitex, mo, answer_s);
 	link_reserve_for(mobitex, mo, frame_s, answer_s);
 	return LINK_RES_SENT;

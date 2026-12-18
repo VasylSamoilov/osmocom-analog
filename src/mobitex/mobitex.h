@@ -688,7 +688,7 @@ typedef struct mobitex_mobile {
 	double   poll_answer_at; /* link_now when it last answered an SVP5 poll, 0 = never */
 	int      heard;         /* a frame of its own was received */
 	double   recover_at;    /* link_now of its last uplink MPAK, recovery poll or first frame */
-	double   dl_end;        /* end of our last MRM/AKT to it (it starts its timer at it) */
+	double   dl_end;        /* end of our last MRM, RES or AKT to it (it starts its timer at it) */
 	double   svp5_at;       /* end of the last SVP5 that polled it, 0 = none */
 	double   inactive_at;   /* link_now when it became inactive */
 	int      failures;      /* MPAKs in a row not delivered */
