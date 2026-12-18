@@ -1,0 +1,15 @@
+Access request ABD
+acknowledged
+Gateway: MAN
+repaired by RES
+RX Frame: ABD
+RX Frame: ACK
+RX Frame: MRM
+RX Frame: REB
+TX ACK
+TX ATD
+TX GROUPLIST
+TX LIVE
+TX MRM
+TX RES
+url=http://www.abcnews.go.com/palm/sections/us/index.html
