@@ -1662,11 +1662,14 @@ static void mobitex_tx_live(mobitex_t *mobitex, uint32_t mobile_man)
 	mobitex_tx_dteserv_mpak(mobitex, mobile_man, MPAK_DTE_LIVE, NULL, 0);
 }
 
+/* A GROUPLIST has room for this many group MANs; the unused ones are 0 (MIS 8:56, 54 octets) */
+#define MOBITEX_GROUPLIST_SLOTS	15
+
 /* Queue a GROUPLIST (MIS dialogue 11.1) to a mobile: the group MANs it listens for, the number of
  * groups in the first byte, then the MANs. The list holds the All Terminals group only. */
 static void mobitex_tx_grouplist(mobitex_t *mobitex, uint32_t mobile_man)
 {
-	uint8_t payload[1 + MOBITEX_MAN_BYTES];
+	uint8_t payload[1 + MOBITEX_GROUPLIST_SLOTS * MOBITEX_MAN_BYTES] = { 0 };
 
 	payload[0] = 1;
 	osmo_store32be_ext(MOBITEX_ALL_TERMINALS_GROUP, payload + 1, MOBITEX_MAN_BYTES);
