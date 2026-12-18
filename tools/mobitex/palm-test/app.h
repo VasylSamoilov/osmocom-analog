@@ -1,0 +1,83 @@
+/* MbxTest: the declarations its source files share.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+
+#ifndef MBXTEST_APP_H
+#define MBXTEST_APP_H
+
+#include <PalmOS.h>
+#include <NetMgr.h>
+#include <INetMgr.h>
+#include "mbxtest.h"
+
+#define TIMEOUT_S	90
+#define PROXY		"10.1.134.165"	/* the Palm.Net proxy (Elaine), CTP on UDP 5002 */
+#define PROXY_PORT	5002
+#define TUN_HOST	"10.255.255.254"	/* the host's address in 10/8 (TCP, ping) */
+#define PAYLOAD_MAX	64		/* the largest test payload, its terminating 0 included */
+#define LINE_MAX	64		/* a line of output */
+#define NO_VALUE	0x7FFFFFFFL	/* an interface setting the radio did not give */
+#define ECHO_PREFIX	"echo: "	/* what echo-server.py puts in front of what it got */
+#define ECHO_PREFIX_LEN	6
+
+/* timeouts in system ticks */
+#define TIMEOUT_TICKS	((Int32)SysTicksPerSecond() * TIMEOUT_S)
+
+/* ui.c: the output field and the form */
+extern Char out[2048];
+FieldType *OutFieldPtr(void);
+void Show(void);
+void Say(const Char *s);
+void SayErr(const Char *what, Err err);
+Boolean Result(const Char *what, Boolean ok);
+const Char *FieldText(UInt16 id);
+void SetField(UInt16 id, const Char *text);
+Boolean Checked(UInt16 id);
+void ShowText(const UInt8 *p, UInt32 n, Int16 maxLines);
+
+/* payload.c: a new payload for every send */
+extern UInt16 seq;
+extern UInt32 rnd;
+UInt32 Rand(void);
+UInt16 Payload(Char *p, UInt16 max);
+
+/* net.c: the Net Library */
+extern UInt16 netRef;
+extern Boolean netOpen;
+extern UInt16 openedCfg;
+extern NetSocketRef holdSock;
+extern UInt32 myIP;
+Boolean NetUp(void);
+Boolean Address(NetSocketAddrINType *a, const Char *host, UInt16 port);
+void BindAddress(NetSocketAddrINType *a, NetIPAddr addr, UInt16 port);
+
+/* info.c, ip.c, ctp.c, web.c, mail.c: the tests */
+void TestInfo(void);
+Boolean TestTcp(const Char *host, UInt16 port);
+Boolean TestUdp(const Char *host, UInt16 port);
+Boolean TestPing(const Char *host);
+Boolean TestCtp(void);
+extern UInt16 inetRef;
+extern MemHandle inetH;
+extern Boolean inetOpen;
+Boolean InetUp(void);
+void TestWebManual(void);
+Boolean TestWeb(void);
+Boolean TestMail(void);
+
+/* bits.c: bit fields as CTP and CML have them */
+typedef struct {
+	UInt8 *p;
+	UInt16 bit;		/* the next bit, from bit 7 of p[0] */
+} Bits;
+void Put(Bits *b, UInt32 v, Int16 n);
+void PutV(Bits *b, UInt32 v);
+UInt32 Get(Bits *b, Int16 n);
+UInt32 GetV(Bits *b);
+void Align(Bits *b);
+
+#endif

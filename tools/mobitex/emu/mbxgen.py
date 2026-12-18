@@ -8,7 +8,9 @@ Header word = base<<10 | area<<4 | cflags.
   ./mbxgen.py loop [seconds]   SVP/FRI cadence written to the emulator FIFO (default 60 s)
   ./mbxgen.py print            print one SVP1, SVP3, SVP6, FRI and Silence line
 """
-import os, sys, time
+import os
+import sys
+import time
 
 BASE_ID, AREA_ID = 1, 1          # osmocom --base-id / --area-id (its defaults are 0)
 FIFO = os.path.expanduser('~/.cache/palm-emu/cmd.fifo')
@@ -19,6 +21,7 @@ SCAN_TIME, BAD_BASE, GOOD_BASE, BETTER_BASE, PRIO = 5, 9, 9, 5, 0
 CYCLE_TIME, TIME_TO_NEXT, TRANS_TIME, EVAL_CUR, EVAL_OTH, DSI = 1, 5, 15, 1, 5, 6
 RAND_SLOTS, FREE_SLOTS, MAX_ACCESS, SLOT_LENGTH, MAX_SPEECH = 5, 5, 1, 17, 0
 UPFREQ, DOFREQ = 541, 3661       # example pair from osmocom help (FBI 4: 896.7625 / 935.7625 MHz)
+SVP1, SVP3, SVP6 = 1, 3, 6
 
 
 def header(cflags):
@@ -36,15 +39,15 @@ def link_control(dest, frame_id, seq, block_len, bytes_last):
 def svp(svp_type):
     blocks = []
     b = link_control(0, 0x0F, 8, 1, 1) + [svp_type] + [0] * 11
-    if svp_type in (1, 3):
+    if svp_type in (SVP1, SVP3):
         b[7:18] = [TXPOW, 1 if RSSI_PROC else 0, RSSI_PERIOD, 9, MAX_REP, 0,
                    SCAN_TIME, BAD_BASE, GOOD_BASE, BETTER_BASE, PRIO]
-    elif svp_type == 6:
+    elif svp_type == SVP6:
         b[7:14] = [CYCLE_TIME, TIME_TO_NEXT, TRANS_TIME, EVAL_CUR, EVAL_OTH, 0, (DSI & 0xF) << 4]
     elif svp_type in (2, 4):
         b[7:12] = [1, UPFREQ >> 8, UPFREQ & 0xFF, DOFREQ >> 8, DOFREQ & 0xFF]
     blocks.append(b)
-    if svp_type == 3:   # osmocom: second block with own channel pair, block_len 2, bytes_last 6
+    if svp_type == SVP3:   # osmocom: second block with own channel pair, block_len 2, bytes_last 6
         b[0:6] = link_control(0, 0x0F, 8, 2, 6)
         blocks.append([1, 0, UPFREQ >> 8, UPFREQ & 0xFF, DOFREQ >> 8, DOFREQ & 0xFF] + [0] * 12)
     return header(0), blocks
@@ -68,23 +71,35 @@ def line(frame):
 
 
 def send(fifo, frame):
-    fifo.write(line(frame) + '\n'); fifo.flush()
+    fifo.write(line(frame) + '\n')
+    fifo.flush()
+
+
+SLOT_UNIT_S = 0.004              # a slot length unit: 32 bits at 8000 bit/s
+SWEEP_INTERVAL_S = 0.5
+LOOP_DEFAULT_S = 60
+
+
+def loop(secs):
+    rot = [SVP1, SVP6, SVP1, SVP3]   # osmocom rotation is 1/6/1/(2|6); SVP3 added for battery-save mode
+    free_cycle = FREE_SLOTS * SLOT_LENGTH * SLOT_UNIT_S
+    t_end = time.time() + secs
+    i = 0
+    with open(FIFO, 'w') as fifo:
+        while time.time() < t_end:
+            send(fifo, svp(rot[i % len(rot)]))
+            send(fifo, fri())
+            time.sleep(free_cycle)
+            send(fifo, silence())
+            time.sleep(SWEEP_INTERVAL_S - free_cycle)
+            i += 1
 
 
 if __name__ == '__main__':
-    mode = sys.argv[1] if len(sys.argv) > 1 else 'print'
+    args = sys.argv[1:]
+    mode = args[0] if args else 'print'
     if mode == 'print':
-        for f in (svp(1), svp(3), svp(6), fri(), silence()):
+        for f in (svp(SVP1), svp(SVP3), svp(SVP6), fri(), silence()):
             print(line(f))
     elif mode == 'loop':
-        secs = float(sys.argv[2]) if len(sys.argv) > 2 else 60
-        rot = [1, 6, 1, 3]          # osmocom rotation is 1/6/1/(2|6); SVP3 added for battery-save mode
-        t_end = time.time() + secs; i = 0
-        with open(FIFO, 'w') as fifo:
-            while time.time() < t_end:
-                send(fifo, svp(rot[i % len(rot)]))
-                send(fifo, fri())
-                time.sleep(FREE_SLOTS * SLOT_LENGTH * 0.004)   # free cycle
-                send(fifo, silence())
-                time.sleep(0.5 - FREE_SLOTS * SLOT_LENGTH * 0.004)
-                i += 1
+        loop(float(args[1]) if len(args) > 1 else LOOP_DEFAULT_S)

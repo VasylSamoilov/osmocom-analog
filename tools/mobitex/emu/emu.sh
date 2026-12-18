@@ -37,8 +37,8 @@ start)
 cmd)  echo "$2" > "$D/cmd.fifo"; sleep 2; tail -3 "$D/cp.out";;
 shot) DISPLAY=$DISP timeout 10 import -window root "$2"; echo "$2";;
 tap)  DISPLAY=$DISP xdotool mousemove "$2" "$3" click 1;;
-log)  grep -v 'portD READ' "$D/cp.err" | tail -${2:-40};;
+log)  grep -v 'portD READ' "$D/cp.err" | tail -n "${2:-40}";;
 xvfb) xvfb_up; echo "Xvfb $DISP up";;
-stop) kill "$(cat $D/cp.pid)" 2>/dev/null || true; echo stopped;;
+stop) kill "$(cat "$D/cp.pid")" 2>/dev/null || true; echo stopped;;
 *) sed -n 2,9p "$0";;
 esac

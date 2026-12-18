@@ -141,6 +141,6 @@ Things to know:
 
 | file | what |
 |---|---|
-| `mbxtest.c`, `mbxtest.h`, `mbxtest.rcp` | the application (C, resources) |
+| `main.c` (the form, All), `ui.c` (the output field), `payload.c`, `net.c` (the Net Library), `info.c`, `ip.c` (TCP, UDP, ping), `bits.c`, `ctp.c`, `web.c`, `mail.c`; `app.h` (their declarations); `mbxtest.h`, `mbxtest.rcp` | the application (C, resources) |
 | `Makefile` | build with prc-tools-remix and pilrc |
 | `echo-server.py` | the host side: TCP and UDP echo, logs every exchange |
