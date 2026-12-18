@@ -13,7 +13,8 @@ DSP-shim log on a stderr pipe.   mbxbridge.py [seconds] [image]
 A downlink frame with bad later blocks is passed on with those blocks marked bad ('!' on the mbx
 command: the Palm answers with a REB); one with a bad primary block is dropped.
 Downlink frames the base does not send: '<header> <blocks hex>' lines to <log dir>/dl_inject.fifo
-go straight to the emulator.
+go straight to the emulator. Emulator commands during the run (e.g. 'reset-soft'): lines to
+<log dir>/emu.fifo.
 Other mobiles: hex frames written to <log dir>/ul_inject.fifo (one frame a line: its blocks, 18 bytes
 each) go up as bursts at once (overlapping bursts collide); FAKE_MANS (hex list) are synthetic
 mobiles that ACK an MRM with the RE bit and an AKT, FAKE_DELAY_MS (50) after the frame.
@@ -408,6 +409,18 @@ def dl_inject_reader(path, fifo):
                     if blocks else 'DL inject -> emu: hdr %04x' % header)
 
 
+def emu_cli_reader(path, fifo):
+    """emu.fifo: each line is an emulator command (as EMU_CMDS takes them, e.g. reset-soft), passed on
+    while the run goes on."""
+    while not stop.is_set():
+        with open(path) as commands:
+            for line in commands:
+                command = line.strip()
+                if command:
+                    emu_cmd(fifo, command)
+                    log('emu CLI: ' + command)
+
+
 def emit_burst(blocks, who='emu'):
     """One transmission's blocks -> coded burst into the base RX pipe (after UL_DELAY)."""
     lc = link_control(blocks[0])
@@ -712,6 +725,7 @@ def main():
     threading.Thread(target=emu_startup, args=(fifo, os.path.join(out, 'emu.out')), daemon=True).start()
     fifo_thread(out, 'ul_inject.fifo', ul_inject_reader)
     fifo_thread(out, 'dl_inject.fifo', dl_inject_reader, fifo)
+    fifo_thread(out, 'emu.fifo', emu_cli_reader, fifo)
     fifo_thread(out, 'loss.fifo', loss_fifo_reader)
     bases = Bases(out, rx, tx, fifo)
     fifo_thread(out, 'base.fifo', bases.control_reader)
