@@ -2,12 +2,16 @@
 #define MOBITEX_H
 
 #include <stdint.h>
+#include <time.h>
 #include "../libmobile/sender.h"
 #include "../libfsk/fsk_nrz.h"
 
 /* Units */
 #define MOBITEX_MS_PER_S	1000.0
 #define MOBITEX_S_PER_MINUTE	60
+
+/* The hourly TIME waits for the MPAKs queued at the base at most this long (s) */
+#define MOBITEX_TIME_WAIT_MAX_S		300.0
 
 /* The uplink slack is this many mean deviations of the measured answer time */
 #define MOBITEX_LINK_SLACK_PER_DEV	3.0
@@ -740,6 +744,8 @@ typedef struct mobitex_link_params {
 				     * with SVP5; its answer restarts a send queue left stuck (0 = off) */
 	int      retro_time;        /* time stamps after 2015 carry the date in the latest year up to 2015 with
 				     * the same calendar, so that the 24-bit minutes do not wrap */
+	int      time_hourly;       /* a TIME MPAK to the All Terminals group at each full hour */
+	int      time_on_register;  /* a TIME MPAK to a terminal that registered (BORN, ACTIVE, ROAM) */
 } mobitex_link_params_t;
 
 /* Where the sweep is between two SVP6 */
@@ -805,6 +811,9 @@ typedef struct mobitex {
 	int                 sweep_svp5, sweep_svp3; /* still to send in this burst */
 	double              sweep_svp1_next;    /* link_now of the next SVP1 */
 	double              link_tx_until;      /* no frame may end after this (the burst) */
+	time_t              time_checked;       /* wall clock second of the last look for a new hour, 0 = none yet */
+	int                 time_hour;          /* local hour of that look */
+	double              time_due;           /* link_now since when the hourly TIME is due, 0 = not due */
 	uint8_t             tx_svp6_num;        /* SVP6NUM 0..15 of the SVP6 being sent */
 	uint32_t            tx_svp6_list[MOBITEX_SVP6_LIST_MANS]; /* its traffic list */
 	int                 tx_svp6_n;
@@ -955,6 +964,7 @@ void link_mpak_queue(mobitex_t *mobitex, uint32_t dest_man, const uint8_t *mpak,
 void link_time_stamp(const mobitex_t *mobitex, uint8_t *stamp);
 void link_switch_mpak(mobitex_t *mobitex, const uint8_t *mpak, int mpak_len);
 int  link_mpak_room(mobitex_t *mobitex, uint32_t man);
+int  link_mpak_queued(mobitex_t *mobitex, uint32_t man);
 void link_heard(mobitex_t *mobitex, uint32_t man);
 void link_inactive(mobitex_t *mobitex, uint32_t man);
 int  link_rx_seq_new(mobitex_t *mobitex, uint32_t man, uint8_t seq, const uint8_t *data, int len);
@@ -980,7 +990,7 @@ void link_mode(mobitex_t *mobitex, uint32_t man, int battery);
 void link_svp5_sent(mobitex_t *mobitex, uint32_t man, double frame_s);
 int  link_svp6_list(const mobitex_t *mobitex, uint32_t *list, int max, int *g7);
 void link_svp6_sent(mobitex_t *mobitex, const uint32_t *list, int n);
-void link_registered(mobitex_t *mobitex, uint32_t man);
+int  link_registered(mobitex_t *mobitex, uint32_t man);
 const char *mobitex_traffic_state_name(int traffic_state);
 const char *mobitex_psubcom_name(uint8_t mpak_type, uint8_t extern_f);
 const char *mobitex_dteserv_name(uint8_t mpak_type);

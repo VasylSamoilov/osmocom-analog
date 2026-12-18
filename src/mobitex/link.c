@@ -115,6 +115,8 @@ mobitex_link_params_t mobitex_link_defaults = {
 	.svp5_timeout  = LINK_SVP5_TIMEOUT_MIN * MOBITEX_S_PER_MINUTE,
 	.svp5_recover  = LINK_SVP5_RECOVER_S,
 	.retro_time    = 1,
+	.time_hourly   = 1,
+	.time_on_register = 1,
 };
 
 /* ---- MPAKs and queues ---- */
@@ -318,16 +320,18 @@ void link_mode(mobitex_t *mobitex, uint32_t man, int battery)
 /* It registered (BORN, ACTIVE, ROAM or MODE): until the base sends the next SVP6 its transaction
  * timer may have the terminal's own length. That SVP6 is sent after the registration was
  * received, so it reaches the mobile after the mobile sent it, whatever the latencies. An ACTIVE
- * that answers an SVP5 poll is no registration: the mobile was awake for the SVP6 after the SVP5. */
-void link_registered(mobitex_t *mobitex, uint32_t man)
+ * that answers an SVP5 poll is no registration: the mobile was awake for the SVP6 after the SVP5.
+ * Returns 1 for a registration, 0 for such an answer. */
+int link_registered(mobitex_t *mobitex, uint32_t man)
 {
 	mobitex_mobile_t *mo = link_mobile_get(mobitex, man, 1);
 
 	if (!mo || mo->group)
-		return;
+		return 0;
 	if (mo->poll_answer_at && mobitex->link_now - mo->poll_answer_at < LINK_ANSWER_LATEST_S)
-		return;
+		return 0;
 	mo->before_svp6 = 1;
+	return 1;
 }
 
 /* An SVP5 polling it went out, ending frame_s from now: if it answers, its timer started at the
@@ -521,6 +525,14 @@ int link_mpak_room(mobitex_t *mobitex, uint32_t man)
 	if (mo && mo->queued >= mobitex->link.mobile_queue)
 		return 0;
 	return mobitex->link_pending < mobitex->link.pending_queue;
+}
+
+/* The MPAKs waiting in the queue of that mobile or group */
+int link_mpak_queued(mobitex_t *mobitex, uint32_t man)
+{
+	const mobitex_mobile_t *mo = link_mobile_get(mobitex, man, 0);
+
+	return mo ? mo->queued : 0;
 }
 
 /* Gregorian leap years: every 4th, but not every 100th unless every 400th */

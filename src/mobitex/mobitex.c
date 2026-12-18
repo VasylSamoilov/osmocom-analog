@@ -73,6 +73,8 @@ static void mobitex_tx_frame(mobitex_t *mobitex, const mobitex_msg_t *msg);
 static void mobitex_tx_logingra(mobitex_t *mobitex, uint32_t mobile_man);
 static void mobitex_tx_live(mobitex_t *mobitex, uint32_t mobile_man);
 static void mobitex_tx_grouplist(mobitex_t *mobitex, uint32_t mobile_man);
+static void mobitex_time_tick(mobitex_t *mobitex);
+static void mobitex_tx_time_registered(mobitex_t *mobitex, uint32_t mobile_man);
 
 /* Send SVP2 channel orders (set by main when --upfreq/--dofreq is given) */
 int mobitex_svp2_orders = 0;
@@ -793,7 +795,7 @@ static void mobitex_rx_loginreq(mobitex_t *mobitex, const struct mobitex_rx_payl
 }
 
 /* BORN, which a terminal never activated sends instead of ACTIVE: every ESN is accepted with a
- * LIVE, which lets the terminal send, then a GROUPLIST (MIS dialogue 16.2). */
+ * LIVE, which lets the terminal send, then a GROUPLIST (MIS dialogue 16.2), then the network time. */
 static void mobitex_rx_born(mobitex_t *mobitex, const struct mobitex_rx_payload *payload __attribute__((unused)),
 			    const char *decoded)
 {
@@ -805,15 +807,19 @@ static void mobitex_rx_born(mobitex_t *mobitex, const struct mobitex_rx_payload 
 	LOGP_CHAN(DDSP, LOGL_NOTICE, "BORN from MAN=%06X (%s) -- sending LIVE then GROUPLIST.\n", sender, decoded);
 	mobitex_tx_live(mobitex, sender);
 	mobitex_tx_grouplist(mobitex, sender);
+	mobitex_tx_time_registered(mobitex, sender);
 }
 
-/* ACTIVE: the mobile is present, also as its answer to an SVP5 (MIS dialogue 7.1). */
+/* ACTIVE: the mobile is present, also as its answer to an SVP5 (MIS dialogue 7.1). A registration
+ * gets the network time, an answer to a poll does not. */
 static void mobitex_rx_active(mobitex_t *mobitex, const struct mobitex_rx_payload *payload __attribute__((unused)),
 			      const char *decoded __attribute__((unused)))
 {
-	LOGP_CHAN(DDSP, LOGL_NOTICE, "ACTIVE from MAN=%06X -- mobile is present.\n", mobitex->mpak_header.sender_man);
-	if (!mobitex_is_mobile_mode(mobitex))
-		link_registered(mobitex, mobitex->mpak_header.sender_man);
+	uint32_t sender = mobitex->mpak_header.sender_man;
+
+	LOGP_CHAN(DDSP, LOGL_NOTICE, "ACTIVE from MAN=%06X -- mobile is present.\n", sender);
+	if (!mobitex_is_mobile_mode(mobitex) && link_registered(mobitex, sender))
+		mobitex_tx_time_registered(mobitex, sender);
 }
 
 /* MODE: from now on the link layer sends a battery saving mobile its traffic after an SVP6 that
@@ -843,13 +849,15 @@ static void mobitex_rx_inactive(mobitex_t *mobitex, const struct mobitex_rx_payl
 	link_inactive(mobitex, mobitex->mpak_header.sender_man);
 }
 
-/* ROAM: shown only */
+/* ROAM: the mobile registers at this base and gets the network time */
 static void mobitex_rx_roam(mobitex_t *mobitex, const struct mobitex_rx_payload *payload __attribute__((unused)),
 			    const char *decoded __attribute__((unused)))
 {
-	LOGP_CHAN(DDSP, LOGL_NOTICE, "ROAM from MAN=%06X -- mobile roaming.\n", mobitex->mpak_header.sender_man);
-	if (!mobitex_is_mobile_mode(mobitex))
-		link_registered(mobitex, mobitex->mpak_header.sender_man);
+	uint32_t sender = mobitex->mpak_header.sender_man;
+
+	LOGP_CHAN(DDSP, LOGL_NOTICE, "ROAM from MAN=%06X -- mobile roaming.\n", sender);
+	if (!mobitex_is_mobile_mode(mobitex) && link_registered(mobitex, sender))
+		mobitex_tx_time_registered(mobitex, sender);
 }
 
 /* ESNINFO, the answer to an ESNREQ: the ESN is shown. */
@@ -2188,12 +2196,13 @@ void mobitex_tx_idle_tick(mobitex_t *mobitex)
 		return;
 	}
 
-	/* The link layer's timers first. Then the sweep, whose burst and SVP6 keep their time; then
-	 * the link layer's frames (answers, grants, repairs, MRMs), each only when the answer it asks
-	 * for meets no other uplink transmission. With an FRI due, the link layer starts nothing that
-	 * keeps the uplink busy. */
+	/* The link layer's timers first, and the hourly network time into the queue. Then the sweep,
+	 * whose burst and SVP6 keep their time; then the link layer's frames (answers, grants, repairs,
+	 * MRMs), each only when the answer it asks for meets no other uplink transmission. With an FRI
+	 * due, the link layer starts nothing that keeps the uplink busy. */
 	link_timers(mobitex, elapsed);
 	mobitex_gw_drain();
+	mobitex_time_tick(mobitex);
 	if (mobitex->tx_svp_auto && mobitex_tx_sweep(mobitex))
 		return;
 	if (link_tx(mobitex, mobitex->tx_fri_pending))
@@ -2423,22 +2432,19 @@ static int mobitex_dteserv_group_allowed(uint8_t mpak_type)
 	return mpak_type == MPAK_DTE_TIME || mpak_type == MPAK_DTE_ROAMORD;
 }
 
-/* Send a DTESERV MPAK from the network to a mobile, on the operator's order: the payload follows
+/* Send a DTESERV MPAK from the network to a mobile or a group: the payload follows
  * the header (NULL and 0 for none). A TIME gets the network's current time as its payload. Only a
  * base sends them. Refused: a payload shorter than the type's fixed fields, a type that goes to
  * terminals only addressed to the All Terminals group, and an AREALIST with no valid area and
- * command 0, which disables a mobile for good (MIS L9258-9266). */
-void mobitex_dteserv_send(uint32_t dest_man, uint8_t mpak_type, const uint8_t *payload, int payload_len)
+ * command 0, which disables a mobile for good (MIS L9258-9266). The MPAK sent is logged at
+ * log_level. */
+static void mobitex_dteserv_order(mobitex_t *mobitex, uint32_t dest_man, uint8_t mpak_type, const uint8_t *payload,
+				  int payload_len, int log_level)
 {
-	mobitex_t *mobitex = mobitex_tx_instance(1);
 	const char *name = mobitex_dteserv_name(mpak_type);
 	uint8_t stamp[MPAK_DTE_TIME_BYTES];
 	char decoded[MOBITEX_DTESERV_TEXT_BYTES];
 
-	if (!mobitex) {
-		LOGP(DDSP, LOGL_ERROR, "%s to MAN=%06X: no transmitting Mobitex base.\n", name, dest_man);
-		return;
-	}
 	if (mpak_type >= MPAK_TYPE_COUNT) {
 		LOGP_CHAN(DDSP, LOGL_ERROR, "DTESERV type %d does not exist.\n", mpak_type);
 		return;
@@ -2462,8 +2468,58 @@ void mobitex_dteserv_send(uint32_t dest_man, uint8_t mpak_type, const uint8_t *p
 			  "disables the mobile for good.\n", dest_man);
 		return;
 	}
-	LOGP_CHAN(DDSP, LOGL_NOTICE, "TX %s -> MAN=%06X%s%s\n", name, dest_man, decoded[0] ? ": " : "", decoded);
+	LOGP_CHAN(DDSP, log_level, "TX %s -> MAN=%06X%s%s\n", name, dest_man, decoded[0] ? ": " : "", decoded);
 	mobitex_tx_dteserv_mpak(mobitex, dest_man, mpak_type, payload, payload_len);
+}
+
+/* A DTESERV MPAK on the operator's order (the FIFO), as mobitex_dteserv_order() */
+void mobitex_dteserv_send(uint32_t dest_man, uint8_t mpak_type, const uint8_t *payload, int payload_len)
+{
+	mobitex_t *mobitex = mobitex_tx_instance(1);
+
+	if (!mobitex) {
+		LOGP(DDSP, LOGL_ERROR, "%s to MAN=%06X: no transmitting Mobitex base.\n",
+		     mobitex_dteserv_name(mpak_type), dest_man);
+		return;
+	}
+	mobitex_dteserv_order(mobitex, dest_man, mpak_type, payload, payload_len, LOGL_NOTICE);
+}
+
+/* The network time to the All Terminals group at each full hour of the local wall clock, which the
+ * time stamps also use (MIS L16930-17002). The MIS sends it when the traffic load permits, so a
+ * TIME that falls due while other MPAKs wait at the base waits until they are gone, at most
+ * MOBITEX_TIME_WAIT_MAX_S. None is queued while the last one is still being repeated. The hour
+ * the base starts in is only noted. */
+static void mobitex_time_tick(mobitex_t *mobitex)
+{
+	time_t now;
+	struct tm local;
+
+	if (!mobitex->link.time_hourly || !mobitex->tx)
+		return;
+	now = time(NULL);
+	if (now != mobitex->time_checked) {
+		localtime_r(&now, &local);
+		if (mobitex->time_checked && local.tm_hour != mobitex->time_hour)
+			mobitex->time_due = mobitex->link_now;
+		mobitex->time_checked = now;
+		mobitex->time_hour = local.tm_hour;
+	}
+	if (!mobitex->time_due || link_mpak_queued(mobitex, MOBITEX_ALL_TERMINALS_GROUP)
+	 || (mobitex->link_pending && mobitex->link_now - mobitex->time_due < MOBITEX_TIME_WAIT_MAX_S))
+		return;
+	if (mobitex->link_pending)
+		LOGP_CHAN(DDSP, LOGL_INFO, "Hourly TIME goes with %d MPAKs waiting, due %.0f s ago.\n",
+			  mobitex->link_pending, mobitex->link_now - mobitex->time_due);
+	mobitex->time_due = 0.0;
+	mobitex_dteserv_order(mobitex, MOBITEX_ALL_TERMINALS_GROUP, MPAK_DTE_TIME, NULL, 0, LOGL_INFO);
+}
+
+/* The network time to a terminal that registered, acknowledged as any MPAK to it */
+static void mobitex_tx_time_registered(mobitex_t *mobitex, uint32_t mobile_man)
+{
+	if (mobitex->link.time_on_register && mobitex->tx)
+		mobitex_dteserv_order(mobitex, mobile_man, MPAK_DTE_TIME, NULL, 0, LOGL_INFO);
 }
 
 /* Show a received frame: the channel, the base ID, the frame type and the MANs, then the message,

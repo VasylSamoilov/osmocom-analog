@@ -20,6 +20,8 @@ each) go up as bursts at once (overlapping bursts collide); FAKE_MANS (hex list)
 mobiles that ACK an MRM with the RE bit and an AKT, FAKE_DELAY_MS (50) after the frame.
 Scripted loss: <log dir>/loss.fifo, rules below. Loss injection: DL_DROP, DL_BAD, UL_DROP, UL_BAD
 (probabilities), LOSS_SEED; BASE_ARGS: more options for osmocom's mobitex (e.g. '--mobile-queue 64').
+The base sends no network time of its own (--time-hourly 0 --time-on-register 0), so that the test
+summaries count only the run's own MRMs; BASE_ARGS='--time-on-register 1' turns it on.
 EMU_DEVICE: the emulated device, PalmVIIx (default) or PalmVII (Palm OS 3.2).
 Several runs side by side, each with its own: EMU_DISPLAY (the X display, default :79), GATEWAY (the
 gateway's address, default 127.0.0.1:4061) and GATEWAY_BIND (the base's end, default 127.0.0.1:4060).
@@ -631,7 +633,8 @@ def base_command(rx, tx):
                '--rx-channel', str(UPLINK_CHANNEL), '--fbi', str(FBI), '--base-id', '1', '--area-id', '1',
                '--sdr-rx-file', rx, '--sdr-file-format', 'cf32', '--sdr-samplerate', str(SAMPLE_RATE),
                '--sdr-file-centre', str(UPLINK_HZ), '--sdr-file-pace', os.environ.get('BASE_PACE', 'real'),
-               '--sdr-tx-file', tx, '-v', '6', '-v', 'date-ms'] + os.environ.get('BASE_ARGS', '').split()
+               '--sdr-tx-file', tx, '-v', '6', '-v', 'date-ms',
+               '--time-hourly', '0', '--time-on-register', '0'] + os.environ.get('BASE_ARGS', '').split()
     if gateway != 'off':
         command += ['--gateway', gateway, '--gateway-bind', os.environ.get('GATEWAY_BIND', BASE_GATEWAY_BIND)]
     return command

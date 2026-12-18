@@ -338,6 +338,15 @@ static void print_help_link(void)
 	printf("        1985, which ran out in November 2016, do not wrap; the terminal shows the right\n");
 	printf("        day, month, weekday and time. 0: the minutes are cut to 24 bits (default %d).\n",
 	       link->retro_time);
+	printf("    --time-hourly <0|1>\n");
+	printf("        1: send the network time (a TIME MPAK, as the time stamps) to the All Terminals\n");
+	printf("        group at each full hour of the local clock; while other MPAKs wait at the base\n");
+	printf("        it waits for them, at most %.0f minutes (default %d).\n",
+	       MOBITEX_TIME_WAIT_MAX_S / MOBITEX_S_PER_MINUTE, link->time_hourly);
+	printf("    --time-on-register <0|1>\n");
+	printf("        1: send the network time to a terminal that registers with BORN (after LIVE\n");
+	printf("        and GROUPLIST), ACTIVE or ROAM; not to an ACTIVE that answers an SVP5 poll\n");
+	printf("        (default %d).\n", link->time_on_register);
 	printf("    --ul-delay <ms>\n");
 	printf("        Start value of the shift from the end of a frame to the mobile's answer on the\n");
 	printf("        uplink: radio, SDR and processing latency both ways plus the mobile's\n");
@@ -380,8 +389,8 @@ static void print_help_fifo_periods(void)
 	printf("               bitmap: up to 16 hex digits, bit n set = area ID n valid; command 0: areas\n");
 	printf("               not valid must not be used, 1: they may be used. A mobile leaves a\n");
 	printf("               base whose --area-id is not valid; bitmap 0 with command 0 is refused.\n");
-	printf("        Only TIME and ROAMORD may go to the All Terminals Group (7). None of these is\n");
-	printf("        sent by the base on its own.\n");
+	printf("        Only TIME and ROAMORD may go to the All Terminals Group (7). The base sends\n");
+	printf("        none of these on its own but TIME (--time-hourly, --time-on-register).\n");
 	printf("    --fifo-file <file>\n");
 	printf("        Read those lines from a file instead (no FIFO is made).\n");
 	printf("    --svp5-period <n>\n");
@@ -527,6 +536,8 @@ void print_help(const char *arg0)
 #define OPT_BATTERY_SAVING	329
 #define OPT_SVP5_RECOVER	330
 #define OPT_RETRO_TIME		331
+#define OPT_TIME_HOURLY		332
+#define OPT_TIME_ON_REGISTER	333
 
 /* How an option's parameter is read into its variable */
 enum option_kind {
@@ -730,6 +741,9 @@ static const struct mobitex_option mobitex_options[] = {
 	{ OPT_MAILBOX_TIME, "mailbox-time", OPTION_MINUTES, .double_value = &mobitex_link_defaults.mailbox_time },
 	{ OPT_MAILBOX_SIZE, "mailbox-size", OPTION_INT, .int_value = &mobitex_link_defaults.mailbox_size },
 	{ OPT_RETRO_TIME, "retro-time", OPTION_INT, .int_value = &mobitex_link_defaults.retro_time, .max = 1 },
+	{ OPT_TIME_HOURLY, "time-hourly", OPTION_INT, .int_value = &mobitex_link_defaults.time_hourly, .max = 1 },
+	{ OPT_TIME_ON_REGISTER, "time-on-register", OPTION_INT, .int_value = &mobitex_link_defaults.time_on_register,
+	  .max = 1 },
 	{ OPT_UL_DELAY, "ul-delay", OPTION_MS, .double_value = &mobitex_link_defaults.ul_delay },
 	{ OPT_UL_SLACK, "ul-slack", OPTION_MS, .double_value = &mobitex_link_defaults.ul_slack },
 	{ OPT_TIMEOUT, "timeout", OPTION_INT, .int_value = &timeout_sec, .max = UINT8_MAX },
