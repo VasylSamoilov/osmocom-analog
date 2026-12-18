@@ -60,7 +60,7 @@
 /* A datagram to or from a server starts with its kind and the mobile's MAN (3 bytes). For UDP of
  * a mobile (kind 0) the mobile's UDP port, the server's UDP port and the UDP payload follow.
  * Server port 0 stands for the short CUDP form; in a downlink any other port is the source port of
- * the full form. A downlink datagram of a kind not listed below is taken as UDP. */
+ * the full form. A downlink datagram of a kind not listed below is dropped. */
 #define GW_DGRAM_KIND		0
 #define GW_DGRAM_MOBILE_MAN	1
 #define GW_DGRAM_MOBILE_PORT	4
@@ -806,12 +806,24 @@ static int gw_read(struct osmo_fd *ofd, unsigned int what)
 		return 0;
 	}
 	len = (int)received;
-	if (buf[GW_DGRAM_KIND] == GW_KIND_HPDATA_REFUSED && len >= GW_DGRAM_RELAY_FIELDS + 1 + MPAK_PSUB_HPDATA)
-		gw_rx_hpdata_refused(buf, len);
-	else if (buf[GW_DGRAM_KIND] == GW_KIND_HPDATA)
-		gw_rx_hpdata(buf, len);
-	else
+	switch (buf[GW_DGRAM_KIND]) {
+	case GW_KIND_UDP:
 		gw_rx_udp(buf, len);
+		break;
+	case GW_KIND_HPDATA:
+		gw_rx_hpdata(buf, len);
+		break;
+	case GW_KIND_HPDATA_REFUSED:
+		if (len >= GW_DGRAM_RELAY_FIELDS + 1 + MPAK_PSUB_HPDATA)
+			gw_rx_hpdata_refused(buf, len);
+		else
+			LOGP(DDSP, LOGL_NOTICE, "Gateway: refusal of %d bytes from the server, too short.\n", len);
+		break;
+	default:
+		LOGP(DDSP, LOGL_NOTICE, "Gateway: datagram of kind 0x%02X from the server, unknown, dropped.\n",
+		     buf[GW_DGRAM_KIND]);
+		break;
+	}
 	return 0;
 }
 
@@ -1236,8 +1248,12 @@ static void term_rx(const uint8_t *buf, int len)
 		     "gateway's.\n", other);
 		return;
 	}
-	if (buf[GW_DGRAM_KIND] == GW_KIND_TERM_REFUSED && len >= pos + 2 + MPAK_TIME_BYTES) {
-		term_rx_refused(buf, len, man, other);
+	if (buf[GW_DGRAM_KIND] == GW_KIND_TERM_REFUSED) {
+		if (len >= pos + 2 + MPAK_TIME_BYTES)
+			term_rx_refused(buf, len, man, other);
+		else
+			LOGP(DDSP, LOGL_NOTICE, "Terminal gateway: refusal of %d bytes from the server, too short.\n",
+			     len);
 		return;
 	}
 	if (buf[GW_DGRAM_KIND] != GW_KIND_TERM) {
