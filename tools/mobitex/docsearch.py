@@ -43,6 +43,8 @@ def options(args):
     ctx, doc, all_mode = 0, '', False
     while args and args[0].startswith('-'):
         o = args.pop(0)
+        if o in ('-C', '-d') and not args:
+            sys.exit(__doc__)
         if o == '-C':
             ctx = int(args.pop(0))
         elif o == '-d':
