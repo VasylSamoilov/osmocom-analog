@@ -24,7 +24,6 @@
 
 /* ---- The base's own timings and limits ---- */
 
-#define MOBITEX_MS_PER_S	1000.0
 /* The bit sync is sent once before each frame: the base sends its frames without a gap, so a
  * receiver's bit clock stays locked from the frame before. */
 #define MOBITEX_TX_PREAMBLE_REPS	1
@@ -48,8 +47,6 @@
  * the spread */
 #define MOBITEX_ACCESS_BACKOFF_MIN_S		0.1
 #define MOBITEX_ACCESS_BACKOFF_SPREAD_MS	900
-/* The start value of the mean deviation of the answer times is a third of the slack around them */
-#define MOBITEX_LINK_SLACK_PER_DEV	3.0
 /* A second short ACK with the same MAN and sequence number within this time is a copy (s) */
 #define MOBITEX_SBF_ACK_COPY_S		0.5
 /* Room for the text shown for a received frame, and for a payload of up to 562 bytes shown as hex
@@ -250,7 +247,7 @@ struct mobitex_rx_payload {
 };
 
 /* Traffic states (MPAK flags byte, bits 7-5) */
-static const char *const mobitex_traffic_state_names[] = {
+static const char *const mobitex_traffic_state_names[MPAK_TRAFFIC_STATE_MASK + 1] = {
 	[MPAK_TS_OK] = "OK",
 	[MPAK_TS_FROM_MAIL] = "FROM_MAIL",
 	[MPAK_TS_IN_MAIL] = "IN_MAIL",
@@ -258,13 +255,12 @@ static const char *const mobitex_traffic_state_names[] = {
 	[MPAK_TS_ILLEGAL] = "ILLEGAL",
 	[MPAK_TS_CONGEST] = "CONGEST",
 	[MPAK_TS_ERROR] = "ERROR",
+	[MPAK_TS_BUSY] = "BUSY",
 };
 
-static const char *mobitex_traffic_state_name(uint8_t traffic_state)
+const char *mobitex_traffic_state_name(int traffic_state)
 {
-	if (traffic_state < ARRAY_SIZE(mobitex_traffic_state_names))
-		return mobitex_traffic_state_names[traffic_state];
-	return "Unknown";
+	return mobitex_traffic_state_names[traffic_state & MPAK_TRAFFIC_STATE_MASK];
 }
 
 /* PSUBCOM packet types (class 0) */

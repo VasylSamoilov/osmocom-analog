@@ -39,9 +39,7 @@
 /* The start values of the uplink answer shift and of the slack around it (s) */
 #define LINK_UL_DELAY_S			0.3
 #define LINK_UL_SLACK_S			0.15
-#define LINK_SECONDS_PER_MINUTE		60
 #define LINK_SECONDS_PER_HOUR		3600
-#define LINK_MS_PER_S			1000.0
 
 /* Bounds that keep the channel working whatever the options or the measurements (s): the slack
  * never below LINK_SLACK_MIN (a steady shift must not leave no margin) nor above LINK_SLACK_MAX,
@@ -52,8 +50,6 @@
 #define LINK_SLACK_MAX		0.3
 #define LINK_SHIFT_MAX		1.0
 #define LINK_STEP_MAX		0.1
-/* The slack is this many mean deviations of the shift */
-#define LINK_SLACK_PER_DEV	3.0
 /* The expected answer has the slack on both sides of it */
 #define LINK_SLACK_SIDES	2.0
 /* A mobile's own estimate is used once it has this many samples, the base's before that */
@@ -108,18 +104,9 @@ mobitex_link_params_t mobitex_link_defaults = {
 	.group_reps    = LINK_GROUP_REPS,
 	.svp5_period   = LINK_SVP5_PERIOD,
 	.svp3_period   = LINK_SVP3_PERIOD,
-	.svp5_timeout  = LINK_SVP5_TIMEOUT_MIN * LINK_SECONDS_PER_MINUTE,
+	.svp5_timeout  = LINK_SVP5_TIMEOUT_MIN * MOBITEX_S_PER_MINUTE,
 	.svp5_recover  = LINK_SVP5_RECOVER_S,
 };
-
-static const char *const link_traffic_state_names[MPAK_TRAFFIC_STATE_MASK + 1] = {
-	"OK", "FROM_MAIL", "IN_MAIL", "NO_TRANSFER", "ILLEGAL", "CONGEST", "ERROR", "7"
-};
-
-static const char *link_traffic_state_name(int traffic_state)
-{
-	return link_traffic_state_names[traffic_state & MPAK_TRAFFIC_STATE_MASK];
-}
 
 /* ---- MPAKs and queues ---- */
 
@@ -230,7 +217,7 @@ static void link_mpak_return(mobitex_t *mobitex, const mobitex_mrm_t *mrm, int t
 
 	LOGP_CHAN(DDSP, (traffic_state == MPAK_TS_IN_MAIL || posack) ? LOGL_INFO : LOGL_NOTICE,
 		  "MPAK from MAN=%06X to MAN=%06X (%d bytes) %s, returned to %s with traffic state %s.\n",
-		  sender, link_mpak_addressee(mrm), mrm->len, what, who, link_traffic_state_name(traffic_state));
+		  sender, link_mpak_addressee(mrm), mrm->len, what, who, mobitex_traffic_state_name(traffic_state));
 	if (mobitex_gw_is_sender(sender))
 		mobitex_gw_returned(mrm->data, mrm->len, traffic_state, posack);
 }
@@ -541,7 +528,7 @@ static uint32_t link_network_minute(void)
 	localtime_r(&now, &local);
 	epoch = mktime(&epoch_tm);
 	/* both converted to local wall-clock time the same way */
-	return (uint32_t)((now + local.tm_gmtoff - (epoch + epoch_tm.tm_gmtoff)) / LINK_SECONDS_PER_MINUTE);
+	return (uint32_t)((now + local.tm_gmtoff - (epoch + epoch_tm.tm_gmtoff)) / MOBITEX_S_PER_MINUTE);
 }
 
 /* User data (PSUBCOM: TEXT, DATA, STATUS, HPDATA) carries the time in its first 3 bytes: stamped
@@ -667,7 +654,7 @@ static double link_shift(const mobitex_t *mobitex, const mobitex_mobile_t *mo)
 
 static double link_slack(const mobitex_t *mobitex, const mobitex_mobile_t *mo)
 {
-	double slack = LINK_SLACK_PER_DEV * ((mo && mo->est_n >= LINK_EST_MIN) ? mo->dev : mobitex->link_dev);
+	double slack = MOBITEX_LINK_SLACK_PER_DEV * ((mo && mo->est_n >= LINK_EST_MIN) ? mo->dev : mobitex->link_dev);
 
 	if (slack < LINK_SLACK_MIN)
 		return LINK_SLACK_MIN;
@@ -785,8 +772,8 @@ static void link_estimate(double *shift, double *dev, int *count, double sample)
 		*shift = LINK_SHIFT_MAX;
 	if (*count > 0)
 		*dev += ((error < 0 ? -error : error) - *dev) * gain;
-	if (*dev > LINK_SLACK_MAX / LINK_SLACK_PER_DEV)
-		*dev = LINK_SLACK_MAX / LINK_SLACK_PER_DEV;
+	if (*dev > LINK_SLACK_MAX / MOBITEX_LINK_SLACK_PER_DEV)
+		*dev = LINK_SLACK_MAX / MOBITEX_LINK_SLACK_PER_DEV;
 	(*count)++;
 }
 
@@ -810,9 +797,9 @@ static void link_measure(mobitex_t *mobitex, mobitex_mobile_t *mo)
 	}
 	link_estimate(&mo->shift, &mo->dev, &mo->est_n, delay);
 	LOGP_CHAN(DDSP, LOGL_INFO, "Uplink answer of MAN=%06X after %.0f ms: shift %.0f ms, slack %.0f ms "
-		  "(base: %.0f / %.0f ms).\n", mo->man, delay * LINK_MS_PER_S, link_shift(mobitex, mo) * LINK_MS_PER_S,
-		  link_slack(mobitex, mo) * LINK_MS_PER_S, mobitex->link_shift * LINK_MS_PER_S,
-		  link_slack(mobitex, NULL) * LINK_MS_PER_S);
+		  "(base: %.0f / %.0f ms).\n", mo->man, delay * MOBITEX_MS_PER_S, link_shift(mobitex, mo) * MOBITEX_MS_PER_S,
+		  link_slack(mobitex, mo) * MOBITEX_MS_PER_S, mobitex->link_shift * MOBITEX_MS_PER_S,
+		  link_slack(mobitex, NULL) * MOBITEX_MS_PER_S);
 }
 
 /* ---- Uplink access requests ---- */

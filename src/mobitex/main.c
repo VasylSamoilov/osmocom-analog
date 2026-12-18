@@ -26,8 +26,6 @@
 
 /* Units */
 #define HZ_PER_MHZ		1e6
-#define MS_PER_S		1000.0
-#define S_PER_MINUTE		60.0
 #define DECIMAL_BASE		10
 #define HEX_BASE		16
 
@@ -329,16 +327,16 @@ static void print_help_link(void)
 	printf("        The mobiles subscribe to the network mailbox: an MPAK with MAILBOX_F that\n");
 	printf("        cannot be delivered is kept until the mobile is active again.\n");
 	printf("    --mailbox-time <minutes>\n");
-	printf("        How long the mailbox keeps an MPAK (default %.0f).\n", link->mailbox_time / S_PER_MINUTE);
+	printf("        How long the mailbox keeps an MPAK (default %.0f).\n", link->mailbox_time / MOBITEX_S_PER_MINUTE);
 	printf("    --mailbox-size <n>\n");
 	printf("        MPAKs the mailbox keeps per mobile (default %d).\n", link->mailbox_size);
 	printf("    --ul-delay <ms>\n");
 	printf("        Start value of the shift from the end of a frame to the mobile's answer on the\n");
 	printf("        uplink: radio, SDR and processing latency both ways plus the mobile's\n");
-	printf("        turnaround. Then measured from the answers (default %.0f).\n", link->ul_delay * MS_PER_S);
+	printf("        turnaround. Then measured from the answers (default %.0f).\n", link->ul_delay * MOBITEX_MS_PER_S);
 	printf("    --ul-slack <ms>\n");
 	printf("        Start value of the margin around that shift; then three mean deviations of\n");
-	printf("        the measured shift, at least 50 ms (default %.0f).\n", link->ul_slack * MS_PER_S);
+	printf("        the measured shift, at least 50 ms (default %.0f).\n", link->ul_slack * MOBITEX_MS_PER_S);
 	printf("    --max-access <n>\n");
 	printf("        Max blocks in MRM without access request (default %d).\n", max_access);
 	printf("    --timeout <seconds>\n");
@@ -366,7 +364,7 @@ static void print_help_fifo_periods(void)
 	printf("        <SVP3> PERIOD: an SVP3 (the battery-saving mobiles' link parameters) goes\n");
 	printf("        before every n-th SVP6 (odd, 1..15, default %d).\n", link->svp3_period);
 	printf("    --svp5-timeout <minutes>\n");
-	printf("        <SVP5> TIMEOUT: how long such a mobile is polled (default %.0f).\n", link->svp5_timeout / S_PER_MINUTE);
+	printf("        <SVP5> TIMEOUT: how long such a mobile is polled (default %.0f).\n", link->svp5_timeout / MOBITEX_S_PER_MINUTE);
 	printf("    --svp5-recover <seconds>\n");
 	printf("        A battery saving mobile that sent no MPAK for this long is polled with\n");
 	printf("        SVP5 before the next SVP6. A Palm VII/VIIx can leave a packet unsent when\n");
@@ -784,10 +782,10 @@ static int option_set(const struct mobitex_option *option, int argi, char **argv
 		*option->double_value = option_double(argv[argi]) * HZ_PER_MHZ;
 		break;
 	case OPTION_MINUTES:
-		*option->double_value = option_double(argv[argi]) * S_PER_MINUTE;
+		*option->double_value = option_double(argv[argi]) * MOBITEX_S_PER_MINUTE;
 		break;
 	case OPTION_MS:
-		*option->double_value = option_double(argv[argi]) / MS_PER_S;
+		*option->double_value = option_double(argv[argi]) / MOBITEX_MS_PER_S;
 		break;
 	case OPTION_TEXT:
 		*option->text_value = argv[argi];
@@ -984,8 +982,8 @@ static int sweep_out_of_range(const mobitex_link_params_t *link)
 	    || link->svp3_period < 1 || link->svp3_period > SVP_PERIOD_MAX || !(link->svp3_period & 1)
 	    || link->svp5_period < 1 || link->svp5_period > SVP_PERIOD_MAX || !(link->svp5_period & 1)
 	    || (link->svp5_recover && (link->svp5_recover < SVP5_RECOVER_MIN_S || link->svp5_recover > SVP5_RECOVER_MAX_S))
-	    || link->svp5_timeout < SVP5_TIMEOUT_MIN_MIN * S_PER_MINUTE
-	    || link->svp5_timeout > SVP5_TIMEOUT_MAX_MIN * S_PER_MINUTE
+	    || link->svp5_timeout < SVP5_TIMEOUT_MIN_MIN * MOBITEX_S_PER_MINUTE
+	    || link->svp5_timeout > SVP5_TIMEOUT_MAX_MIN * MOBITEX_S_PER_MINUTE
 	    || cycle_time < CYCLE_TIME_MIN || cycle_time > CYCLE_TIME_MAX
 	    || time_to_next < 1 || time_to_next > cycle_time - 1
 	    || transaction_time < TRANSACTION_TIME_MIN || transaction_time > TRANSACTION_TIME_MAX;

@@ -4,6 +4,13 @@
 #include "../libmobile/sender.h"
 #include "../libfsk/fsk_nrz.h"
 
+/* Units */
+#define MOBITEX_MS_PER_S	1000.0
+#define MOBITEX_S_PER_MINUTE	60
+
+/* The uplink slack is this many mean deviations of the measured answer time */
+#define MOBITEX_LINK_SLACK_PER_DEV	3.0
+
 /* ---- Protocol Constants ---- */
 
 /* Bit sync patterns, 16 bits */
@@ -258,6 +265,7 @@ enum mobitex_traffic_state {
 	MPAK_TS_ILLEGAL     = 4,  /* Could not be switched by network */
 	MPAK_TS_CONGEST     = 5,  /* Network congested */
 	MPAK_TS_ERROR       = 6,  /* Technical error in network */
+	MPAK_TS_BUSY        = 7,  /* Destination busy (voice traffic; not in the MIS state list) */
 };
 
 /* PSUBCOM packet types (MIS octet 8, bits 4-0, class 0) */
@@ -894,6 +902,7 @@ void link_svp5_sent(mobitex_t *mobitex, uint32_t man, double frame_s);
 int  link_svp6_list(const mobitex_t *mobitex, uint32_t *list, int max, int *g7);
 void link_svp6_sent(mobitex_t *mobitex, const uint32_t *list, int n);
 void link_registered(mobitex_t *mobitex, uint32_t man);
+const char *mobitex_traffic_state_name(int traffic_state);
 int  link_fits(const mobitex_t *mobitex, double frame_s);
 uint32_t link_svp5_target(mobitex_t *mobitex, int svp5_slot);
 void mobitex_tx_filler(mobitex_t *mobitex);
