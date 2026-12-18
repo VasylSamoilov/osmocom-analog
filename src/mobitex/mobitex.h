@@ -88,7 +88,7 @@
 #define MOBITEX_CFLAGS_HEADER_ONLY  0x02
 #define MOBITEX_CFLAGS_FREE_CYCLE   0x04
 
-/* What the receiver does with the next bit (mobitex_t fsk_rx_sync) */
+/* What the receiver does with the next bit (mobitex_t fsk_rx_state) */
 enum mobitex_rx_state {
 	MOBITEX_RX_HUNT = 0,	/* searching for the bit sync and frame sync */
 	MOBITEX_RX_HEADER,	/* collecting the frame header */
@@ -810,7 +810,7 @@ typedef struct mobitex {
 	double              fsk_rx_phase;
 	uint8_t             fsk_rx_lastbit;
 	uint32_t            fsk_rx_word;        /* 32-bit shift register for sync detection */
-	int                 fsk_rx_sync;        /* Nonzero when synced to data blocks */
+	enum mobitex_rx_state fsk_rx_state;     /* what the receiver does with the next bit */
 	int                 fsk_rx_index;       /* Bit index within current block */
 	int                 samplerate;
 

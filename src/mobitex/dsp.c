@@ -76,7 +76,7 @@ int dsp_init_sender(mobitex_t *mobitex, int samplerate, double deviation, double
 	mobitex->fsk_rx_phase = 0;
 	mobitex->fsk_rx_lastbit = 0;
 	mobitex->fsk_rx_word = 0;
-	mobitex->fsk_rx_sync = MOBITEX_RX_HUNT;
+	mobitex->fsk_rx_state = MOBITEX_RX_HUNT;
 	mobitex->fsk_rx_index = 0;
 
 	mobitex->samplerate = samplerate;
@@ -169,7 +169,7 @@ static int rx_demodulate(mobitex_t *mobitex, sample_t sample, uint8_t *bit)
 		level = DSP_DEVIATION;
 	else if (level < -DSP_DEVIATION)
 		level = -DSP_DEVIATION;
-	dc_rate = (mobitex->fsk_rx_sync == MOBITEX_RX_HUNT) ? mobitex->fsk_bitstep / RX_DC_HUNT_BITS
+	dc_rate = (mobitex->fsk_rx_state == MOBITEX_RX_HUNT) ? mobitex->fsk_bitstep / RX_DC_HUNT_BITS
 							     : mobitex->fsk_bitstep / RX_DC_FRAME_BITS;
 	mobitex->fsk_rx_dc += (level - mobitex->fsk_rx_dc) * dc_rate;
 	level -= mobitex->fsk_rx_dc;
@@ -223,7 +223,7 @@ static void rx_sync_search(mobitex_t *mobitex, uint8_t bit)
 			       - (MOBITEX_BITSYNC_BITS + MOBITEX_FRSYNC_BITS) * mobitex->fsk_bitduration)
 			      / mobitex->samplerate;
 	mobitex->rx_frsync_index = frsync_index;
-	mobitex->fsk_rx_sync = MOBITEX_RX_HEADER;
+	mobitex->fsk_rx_state = MOBITEX_RX_HEADER;
 	mobitex->fsk_rx_index = 0;
 }
 
@@ -238,7 +238,7 @@ static uint8_t rx_header_only_flags(mobitex_t *mobitex)
 /* The data blocks of a frame start: the block state is reset and the scrambler restarts. */
 static void rx_frame_start(mobitex_t *mobitex)
 {
-	mobitex->fsk_rx_sync = MOBITEX_RX_BLOCKS;
+	mobitex->fsk_rx_state = MOBITEX_RX_BLOCKS;
 	mobitex->fsk_rx_index = 0;
 	mobitex->rx_block_number = 0;
 	mobitex->rx_block_pos = 0;
@@ -261,7 +261,7 @@ static void rx_header(mobitex_t *mobitex, uint8_t bit)
 	memset(&header, 0, sizeof(header));
 	if (mobitex_decode_header(mobitex->rx_block_buf, &header) < 0) {
 		LOGP_CHAN(DDSP, LOGL_NOTICE, "Header FEC failure, returning to HUNT.\n");
-		mobitex->fsk_rx_sync = MOBITEX_RX_HUNT;
+		mobitex->fsk_rx_state = MOBITEX_RX_HUNT;
 		return;
 	}
 	mobitex->frame_header = header;
@@ -271,7 +271,7 @@ static void rx_header(mobitex_t *mobitex, uint8_t bit)
 	if (mobitex->ramnet && (header.cflags & rx_header_only_flags(mobitex)) != 0) {
 		LOGP_CHAN(DDSP, LOGL_DEBUG, "RAMnet: CFlags!=0, no data blocks.\n");
 		mobitex_explain_header_only(mobitex, "header only");
-		mobitex->fsk_rx_sync = MOBITEX_RX_HUNT;
+		mobitex->fsk_rx_state = MOBITEX_RX_HUNT;
 		return;
 	}
 	rx_frame_start(mobitex);
@@ -292,7 +292,7 @@ static int rx_short_block(mobitex_t *mobitex)
 	if (mobitex_decode_short_block(mobitex, mobitex->rx_block_buf, data, &fec_errors) == 0
 	 && fec_errors <= MOBITEX_MAX_FEC_ERRORS) {
 		mobitex_rx_sbf_ack(mobitex, data);
-		mobitex->fsk_rx_sync = MOBITEX_RX_HUNT;
+		mobitex->fsk_rx_state = MOBITEX_RX_HUNT;
 		return 1;
 	}
 	LOGP_CHAN(DDSP, LOGL_INFO, "Uplink CFlags bit 0, no short block (FEC %d): a normal block.\n", fec_errors);
@@ -352,7 +352,7 @@ static void rx_block_end(mobitex_t *mobitex)
 	if (mobitex->rx_block_number == 0 && (mobitex->rx_bad_blocks & 1)) {
 		LOGP_CHAN(DDSP, LOGL_NOTICE, "First block bad, frame dropped, returning to HUNT.\n");
 		mobitex_explain_header_only(mobitex, "first block bad (frame dropped)");
-		mobitex->fsk_rx_sync = MOBITEX_RX_HUNT;
+		mobitex->fsk_rx_state = MOBITEX_RX_HUNT;
 		return;
 	}
 
@@ -365,11 +365,11 @@ static void rx_block_end(mobitex_t *mobitex)
 		LOGP_CHAN(DDSP, LOGL_INFO, "Frame complete: %d blocks received.\n",
 			  mobitex->rx_block_number);
 		mobitex_rx_frame_complete(mobitex);
-		mobitex->fsk_rx_sync = MOBITEX_RX_HUNT;
+		mobitex->fsk_rx_state = MOBITEX_RX_HUNT;
 	}
 	if (mobitex->rx_block_number >= MOBITEX_MAX_BLOCKS) {
 		LOGP_CHAN(DDSP, LOGL_NOTICE, "Max blocks reached, returning to HUNT.\n");
-		mobitex->fsk_rx_sync = MOBITEX_RX_HUNT;
+		mobitex->fsk_rx_state = MOBITEX_RX_HUNT;
 	}
 }
 
@@ -386,7 +386,7 @@ static void rx_block(mobitex_t *mobitex, uint8_t bit)
 /* Passes a received bit to the step of the receiver it is in. */
 static void rx_bit(mobitex_t *mobitex, uint8_t bit)
 {
-	switch (mobitex->fsk_rx_sync) {
+	switch (mobitex->fsk_rx_state) {
 	case MOBITEX_RX_HUNT:
 		rx_sync_search(mobitex, bit);
 		break;
@@ -395,10 +395,6 @@ static void rx_bit(mobitex_t *mobitex, uint8_t bit)
 		break;
 	case MOBITEX_RX_BLOCKS:
 		rx_block(mobitex, bit);
-		break;
-	default:
-		LOGP_CHAN(DDSP, LOGL_ERROR, "Unknown receiver state %d, returning to HUNT.\n", mobitex->fsk_rx_sync);
-		mobitex->fsk_rx_sync = MOBITEX_RX_HUNT;
 		break;
 	}
 }
