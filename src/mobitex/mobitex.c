@@ -693,6 +693,37 @@ static const char *mobitex_dteserv_name(uint8_t mpak_type)
 	return "Reserved";
 }
 
+/* The MPAKs a LOWPOWER MPAK may stand for (MIS 8:81); every other subtype is undefined */
+static int mobitex_lowpower_subtype_defined(int subtype)
+{
+	switch (subtype) {
+	case MPAK_DTE_ACTIVE:
+	case MPAK_DTE_BORN:
+	case MPAK_DTE_ESNINFO:
+	case MPAK_DTE_INFO:
+	case MPAK_DTE_MODE:
+	case MPAK_DTE_ROAM:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* A LOWPOWER MPAK's flags byte as text: the subtype, and the mode with SKIPNUM from SSS */
+void mobitex_lowpower_text(uint8_t flags, char *buf, int bufsize)
+{
+	int subtype = flags & MPAK_LOWPOWER_TYPE_MASK;
+	int sss = flags >> MPAK_LOWPOWER_MODE_SHIFT;
+	const char *name = mobitex_lowpower_subtype_defined(subtype) ? mobitex_dteserv_name(subtype) : "undefined";
+
+	if (sss <= MPAK_LOWPOWER_SSS_BATTERY_MAX)
+		snprintf(buf, bufsize, "subtype %d %s, SSS %d battery saving with SKIPNUM %d", subtype, name, sss,
+			 1 << sss);
+	else
+		snprintf(buf, bufsize, "subtype %d %s, SSS %d %s", subtype, name, sss,
+			 sss == MPAK_LOWPOWER_SSS_NORMAL ? "normal" : "spare");
+}
+
 /* ---- Received MRMs ---- */
 
 /* The text shown for a received frame's base: area and base ID, 2 hex digits each */
@@ -703,13 +734,18 @@ static void mobitex_rx_base_id(const mobitex_t *mobitex, char base_id[MOBITEX_RX
 }
 
 /* A LOWPOWER MPAK is taken as the type it stands for, with no traffic state and no flags: its
- * flags byte holds that type instead. */
+ * flags byte holds that type instead, and the mobile's mode, which is taken as a MODE MPAK's. */
 static void mobitex_rx_lowpower(mobitex_t *mobitex, mobitex_mpak_header_t *header)
 {
 	uint8_t flags = mobitex->rx_stream[MOBITEX_MPAK_FLAGS];
+	int sss = flags >> MPAK_LOWPOWER_MODE_SHIFT;
+	char text[MOBITEX_LOWPOWER_TEXT_BYTES];
 
-	LOGP_CHAN(DDSP, LOGL_INFO, "DTESERV LOWPOWER (0xDF): subtype %d, SSS (mode/SKIPNUM) %d.\n",
-		  flags & MPAK_LOWPOWER_TYPE_MASK, flags >> MPAK_LOWPOWER_MODE_SHIFT);
+	mobitex_lowpower_text(flags, text, sizeof(text));
+	LOGP_CHAN(DDSP, LOGL_INFO, "DTESERV LOWPOWER (0xDF): %s.\n", text);
+	if (!mobitex_is_mobile_mode(mobitex)
+	    && (sss <= MPAK_LOWPOWER_SSS_BATTERY_MAX || sss == MPAK_LOWPOWER_SSS_NORMAL))
+		link_mode(mobitex, header->sender_man, sss != MPAK_LOWPOWER_SSS_NORMAL);
 	header->mpak_type = flags & MPAK_LOWPOWER_TYPE_MASK;
 	header->traffic_state = MPAK_TS_OK;
 	header->reserve_f = header->unknown_f = 0;

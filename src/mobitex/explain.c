@@ -468,10 +468,18 @@ static void explain_mrm(const mobitex_t *mobitex, const struct explain_frame *fr
 	       MOBITEX_MPAK_SENDER + MOBITEX_MAN_BYTES - 1, explain_man(fr, MOBITEX_MPAK_SENDER));
 	printf(EXPLAIN_INDENT "bytes %d-%d = %06X  MPAK addressee\n", MOBITEX_MPAK_ADDRESSEE,
 	       MOBITEX_MPAK_ADDRESSEE + MOBITEX_MAN_BYTES - 1, explain_man(fr, MOBITEX_MPAK_ADDRESSEE));
-	snprintf(text, sizeof(text), "traffic state %d (bits 7-5); reserved %d, UNKNOWN_F %d, SENDLIST_F %d, "
-		 "POSACK_F %d, MAILBOX_F %d (bits 4-0)", (flags >> MPAK_TRAFFIC_STATE_SHIFT) & MPAK_TRAFFIC_STATE_MASK,
-		 !!(flags & MPAK_FLAG_RESERVE), !!(flags & MPAK_FLAG_UNKNOWN), !!(flags & MPAK_FLAG_SENDLIST),
-		 !!(flags & MPAK_FLAG_POSACK), !!(flags & MPAK_FLAG_MAILBOX));
+	if (class == MPAK_CLASS_DTESERV && type == MPAK_DTE_LOWPOWER) {
+		char lowpower[MOBITEX_LOWPOWER_TEXT_BYTES];
+
+		mobitex_lowpower_text(flags, lowpower, sizeof(lowpower));
+		snprintf(text, sizeof(text), "LOWPOWER: %s (SSS bits 7-5, subtype bits 4-0)", lowpower);
+	} else {
+		snprintf(text, sizeof(text), "traffic state %d (bits 7-5); reserved %d, UNKNOWN_F %d, SENDLIST_F %d, "
+			 "POSACK_F %d, MAILBOX_F %d (bits 4-0)",
+			 (flags >> MPAK_TRAFFIC_STATE_SHIFT) & MPAK_TRAFFIC_STATE_MASK, !!(flags & MPAK_FLAG_RESERVE),
+			 !!(flags & MPAK_FLAG_UNKNOWN), !!(flags & MPAK_FLAG_SENDLIST), !!(flags & MPAK_FLAG_POSACK),
+			 !!(flags & MPAK_FLAG_MAILBOX));
+	}
 	explain_byte(fr, MOBITEX_MPAK_FLAGS, text);
 	snprintf(text, sizeof(text), "class %d %s (bits 7-6); EXTERN_F %d (bit 5); type %d %s (bits 4-0)", class,
 		 explain_classes[class], !!(class_type & MPAK_FLAG_EXTERN), type, type_name);

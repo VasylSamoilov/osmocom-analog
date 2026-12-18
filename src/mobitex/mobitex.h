@@ -312,6 +312,12 @@ enum mobitex_dteserv_type {
  * 3 bits and, in the low 5 bits, the type it stands for. */
 #define MPAK_LOWPOWER_MODE_SHIFT	5
 #define MPAK_LOWPOWER_TYPE_MASK		0x1F
+/* SSS (MIS 8:80): 0 to 4 battery saving with SKIPNUM 1, 2, 4, 8 or 16 (2 to the power SSS), 7
+ * normal, 5 and 6 spare */
+#define MPAK_LOWPOWER_SSS_BATTERY_MAX	4
+#define MPAK_LOWPOWER_SSS_NORMAL	7
+/* Room for mobitex_lowpower_text() */
+#define MOBITEX_LOWPOWER_TEXT_BYTES	80
 
 /* Byte positions in the payload of a DTESERV MPAK, by type. LOGINREQ, LOGINGRA, LOGINREF, LOGOUT
  * and LOGOUTORD start with the subscription MAN; LOGINREQ has an 8-byte password after it.
@@ -904,6 +910,7 @@ int  link_svp6_list(const mobitex_t *mobitex, uint32_t *list, int max, int *g7);
 void link_svp6_sent(mobitex_t *mobitex, const uint32_t *list, int n);
 void link_registered(mobitex_t *mobitex, uint32_t man);
 const char *mobitex_traffic_state_name(int traffic_state);
+void mobitex_lowpower_text(uint8_t flags, char *buf, int bufsize);
 int  link_fits(const mobitex_t *mobitex, double frame_s);
 uint32_t link_svp5_target(mobitex_t *mobitex, int svp5_slot);
 void mobitex_tx_filler(mobitex_t *mobitex);
