@@ -1947,7 +1947,8 @@ static void link_ul_answer_block(const mobitex_t *mobitex, const mobitex_mobile_
 	}
 }
 
-/* REB or NACK for a mobile's MRM: each makes it send at once. */
+/* REB or NACK for a mobile's MRM: each makes it send at once. The first mobile in the list whose
+ * answer the uplink has room for gets its own. */
 static int link_tx_ul_answer(mobitex_t *mobitex)
 {
 	mobitex_mobile_t *mo;
@@ -1955,14 +1956,17 @@ static int link_tx_ul_answer(mobitex_t *mobitex)
 	uint8_t block[MOBITEX_DATA_BYTES];
 	int answer_blocks;
 
+	if (!link_fits(mobitex, frame_s))
+		return 0;
 	for (mo = mobitex->mobiles; mo; mo = mo->next) {
-		if (mo->ul_due)
+		if (!mo->ul_due)
+			continue;
+		answer_blocks = (mo->ul_due == MOBITEX_FT_REB) ? 1 + link_count_bits(mo->ul_hold_bad)
+							       : mo->ul_hold_blocks;
+		if (link_uplink_free(mobitex, mo, frame_s, mobitex_frame_seconds(mobitex, answer_blocks)))
 			break;
 	}
-	if (!mo || !link_fits(mobitex, frame_s))
-		return 0;
-	answer_blocks = (mo->ul_due == MOBITEX_FT_REB) ? 1 + link_count_bits(mo->ul_hold_bad) : mo->ul_hold_blocks;
-	if (!link_uplink_free(mobitex, mo, frame_s, mobitex_frame_seconds(mobitex, answer_blocks)))
+	if (!mo)
 		return 0;
 	link_ul_answer_block(mobitex, mo, block);
 	mobitex_tx_blocks(mobitex, block, 1);
