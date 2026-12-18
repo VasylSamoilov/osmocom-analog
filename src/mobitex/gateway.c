@@ -803,12 +803,12 @@ int mobitex_gw_init(const char *server, const char *bind_addr, uint32_t man, uin
 
 void mobitex_gw_exit(void)
 {
+	gw_backlog_free();	/* datagrams from the TUN device wait here also without a server */
 	if (!gw.open)
 		return;
 	osmo_fd_unregister(&gw.ofd);
 	close(gw.ofd.fd);
 	gw.open = 0;
-	gw_backlog_free();
 }
 
 uint32_t mobitex_gw_man(void)
@@ -1394,8 +1394,10 @@ int mobitex_gw_tun_init(const char *name, uint32_t ip_man)
 
 	fd = open("/dev/net/tun", O_RDWR);
 	if (fd < 0) {
-		LOGP(DDSP, LOGL_ERROR, "Gateway: cannot open /dev/net/tun (%s).\n", strerror(errno));
-		return -errno;
+		int err = errno;
+
+		LOGP(DDSP, LOGL_ERROR, "Gateway: cannot open /dev/net/tun (%s).\n", strerror(err));
+		return -err;
 	}
 	memset(&ifr, 0, sizeof(ifr));
 	ifr.ifr_flags = IFF_TUN | IFF_NO_PI;
