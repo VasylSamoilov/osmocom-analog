@@ -37,10 +37,8 @@
 #define MOBITEX_SWEEP_FIRST_S		1.0	/* from the start to the first SVP6 */
 #define MOBITEX_SWEEP_MARGIN_S		0.01	/* free time before the burst */
 #define MOBITEX_SWEEP_LATE_S		0.05	/* an SVP6 later than this is logged */
-/* Blocks of an SVP5 (one MAN), and of an SVP3 as the burst is planned: with a channel list of
- * one block or without one. */
+/* Blocks of an SVP5 (one MAN), and of an SVP3 without its channel list */
 #define MOBITEX_SVP5_BLOCKS		2
-#define MOBITEX_SVP3_BLOCKS_LIST	2
 #define MOBITEX_SVP3_BLOCKS_PLAIN	1
 /* Some terminals start slot 0 of the free cycle this long after the FRI head (s) */
 #define MOBITEX_FREE_CYCLE_LEAD_S	0.038
@@ -1389,6 +1387,13 @@ static void mobitex_svp_channel_order(const mobitex_t *mobitex, uint8_t *block)
 	osmo_store16be(mobitex->tx_dofreq, block + MOBITEX_SVP_DOFREQ);
 }
 
+/* The blocks an SVP3 channel list of this many entries takes */
+static int mobitex_svp3_list_blocks(int entries)
+{
+	return (MOBITEX_SVP3_LIST_ENTRIES + entries * MOBITEX_SVP3_ENTRY_BYTES + MOBITEX_DATA_BYTES - 1)
+	       / MOBITEX_DATA_BYTES;
+}
+
 /* SVP3: the channel list in the blocks after the first, this base's channel pair first, then the
  * neighbours of --svp3-channel. Returns the number of blocks, 0 when this base has no channel
  * numbers set. */
@@ -1407,8 +1412,16 @@ static int mobitex_svp3_channel_list(const mobitex_t *mobitex, uint8_t *list)
 		osmo_store16be(mobitex_svp3_list[i].up, entry);
 		osmo_store16be(mobitex_svp3_list[i].down, entry + sizeof(uint16_t));
 	}
-	return (MOBITEX_SVP3_LIST_ENTRIES + entries * MOBITEX_SVP3_ENTRY_BYTES + MOBITEX_DATA_BYTES - 1)
-	       / MOBITEX_DATA_BYTES;
+	return mobitex_svp3_list_blocks(entries);
+}
+
+/* The blocks of the SVP3 frame: the first block, and the channel list when this base has channel
+ * numbers set. */
+static int mobitex_svp3_frame_blocks(const mobitex_t *mobitex)
+{
+	if (!mobitex->tx_dofreq && !mobitex->tx_upfreq)
+		return MOBITEX_SVP3_BLOCKS_PLAIN;
+	return MOBITEX_SVP3_BLOCKS_PLAIN + mobitex_svp3_list_blocks(1 + mobitex_svp3_list_n);
 }
 
 /* SVP5: the poll of one MAN, tx_svp5_man, which is in the block after the first. Returns the
@@ -1628,8 +1641,7 @@ static int mobitex_svp5_slot(const mobitex_t *mobitex)
 static int mobitex_sweep_plan(mobitex_t *mobitex, double now)
 {
 	double burst;
-	int svp3_blocks = (mobitex->tx_dofreq || mobitex->tx_upfreq) ? MOBITEX_SVP3_BLOCKS_LIST
-								      : MOBITEX_SVP3_BLOCKS_PLAIN;
+	int svp3_blocks = mobitex_svp3_frame_blocks(mobitex);
 
 	mobitex->sweep_svp5 = link_svp5_target(mobitex, mobitex_svp5_slot(mobitex)) != 0;
 	mobitex->sweep_svp3 = ((mobitex->sweep_count + 1) % mobitex->link.svp3_period == 0);
