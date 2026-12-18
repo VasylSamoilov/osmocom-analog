@@ -572,7 +572,7 @@ enum mobitex_fri_offset {
 /* The parameters of the last SVP and FRI received (mobile mode). */
 typedef struct mobitex_sweep {
 	uint8_t  type;          /* Sweep type (1-6) */
-	uint8_t  channels;      /* Number of neighbour channels */
+	uint8_t  channels;      /* Entries of the last SVP1/SVP3 channel list, the current channel first */
 	int      has_channel_list;
 
 	/* SVP1/SVP3 byte 11, and FRI parameters (bytes 6-11 of the FRI) */

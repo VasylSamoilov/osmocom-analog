@@ -1409,9 +1409,9 @@ static mobitex_svp_decoder *const mobitex_svp_decoders[] = {
 /* The channel list of an SVP1 or SVP3 (layout at MOBITEX_SVP3_LIST_*) as shown: the number of
  * entries, at most MOBITEX_SVP3_LIST_MAX, and the downlink channel of each entry the frame holds,
  * with its frequency in the band of --fbi; entry 0 is the current channel. The length of a sweep
- * is all of its blocks: its link control byte 4 holds no last-block length. Returns the length
- * written. */
-static int mobitex_rx_svp_channel_list(const mobitex_t *mobitex, char *buf, int bufsize)
+ * is all of its blocks: its link control byte 4 holds no last-block length. The number of entries
+ * is kept in mobitex->sweep. Returns the length written. */
+static int mobitex_rx_svp_channel_list(mobitex_t *mobitex, char *buf, int bufsize)
 {
 	const uint8_t *list = mobitex->rx_stream + MOBITEX_DATA_BYTES;
 	int count = list[MOBITEX_SVP3_LIST_COUNT], len = MOBITEX_DATA_BYTES * mobitex->link_control.block_length;
@@ -1419,6 +1419,7 @@ static int mobitex_rx_svp_channel_list(const mobitex_t *mobitex, char *buf, int 
 
 	if (count > MOBITEX_SVP3_LIST_MAX)
 		count = MOBITEX_SVP3_LIST_MAX;
+	mobitex->sweep.channels = (uint8_t)count;
 	pos = snprintf(buf, bufsize, " Channels=%d", count);
 	for (i = 0; i < count && pos < bufsize - 1; i++) {
 		int offset = MOBITEX_SVP3_LIST_ENTRIES + MOBITEX_SVP3_ENTRY_BYTES * i + MOBITEX_SVP3_ENTRY_DOWN;
@@ -1667,6 +1668,28 @@ static void mobitex_rx_channel_change(mobitex_t *mobitex, const struct mobitex_r
 	mobitex_rx_channel_order(mobitex);
 }
 
+/* An FRI: the parameters of its free cycle into mobitex->sweep, and shown. PRIO and REVISION INFO
+ * are shown, not kept. */
+static void mobitex_rx_fri(mobitex_t *mobitex, const struct mobitex_rx_frame *frame)
+{
+	char text[MOBITEX_RX_TEXT_BYTES];
+	const uint8_t *block = mobitex->rx_stream;
+	mobitex_sweep_t *sweep = &mobitex->sweep;
+
+	sweep->rand_slots = block[MOBITEX_FRI_RAND_SLOTS];
+	sweep->free_slots = block[MOBITEX_FRI_FREE_SLOTS];
+	sweep->max_access = block[MOBITEX_FRI_MAX_ACCESS];
+	sweep->slot_length = block[MOBITEX_FRI_SLOT_LENGTH];
+	sweep->max_speech = block[MOBITEX_FRI_MAX_SPEECH];
+	sweep->timeout = block[MOBITEX_FRI_TIMEOUT];
+	snprintf(text, sizeof(text), "RandSlots=%d FreeSlots=%d MaxAccess=%d SlotLen=%d MaxSpeech=%d Timeout=%d "
+		 "Prio=%d RevisionInfo=%d", sweep->rand_slots, sweep->free_slots, sweep->max_access, sweep->slot_length,
+		 sweep->max_speech, sweep->timeout, block[MOBITEX_FRI_PRIO], block[MOBITEX_FRI_REVISION_INFO]);
+	LOGP_CHAN(DDSP, LOGL_INFO, "FRI: %s\n", text);
+	mobitex_msg_receive(CHAN, frame->base_id, frame->type, mobitex->link_control.man,
+			    !mobitex_is_mobile_mode(mobitex), text);
+}
+
 /* A frame of a type this base does not know */
 static void mobitex_rx_unknown(mobitex_t *mobitex, const struct mobitex_rx_frame *frame)
 {
@@ -1692,7 +1715,7 @@ static const struct mobitex_frametype_info {
 	[MOBITEX_FT_ATL] = { "ATL", mobitex_rx_grant },
 	[MOBITEX_FT_BKD] = { "BKD", mobitex_rx_channel_change },
 	[MOBITEX_FT_BKT] = { "BKT", mobitex_rx_voice },
-	[MOBITEX_FT_FRI] = { "FRI", mobitex_rx_other },
+	[MOBITEX_FT_FRI] = { "FRI", mobitex_rx_fri },
 	[MOBITEX_FT_SVP] = { "SVP", mobitex_rx_svp },
 	[MOBITEX_FT_TST] = { "TST", mobitex_rx_other },
 	[MOBITEX_FT_AKT] = { "AKT", mobitex_rx_other },
