@@ -18,7 +18,7 @@ check it and change it. The tools are in `tools/mobitex/`.
 11. Changing the key, more than one key
 12. Undo
 13. Troubleshooting
-14. Limit: no key change over the air
+14. Key change over the air: only for a provisioned unit
 15. Status
 16. Code map
 
@@ -309,18 +309,21 @@ If two key files have the same version, the one listed last in `ELAINE_KEYS` win
 | The Palm keeps using the old key after a change | "Local Security Database" was not deleted | `set-key` again (it deletes it), or delete it yourself |
 | Emulator ignores `PALM_SECU_PK` | `PALM_NVPREFS` file wins over the variables | edit or delete the NV file |
 | Activation fails at the security step | Elaine without `ELAINE_KEYS`, or the key is not on the Palm | `activation-workflow.md` §8 |
-| "The security key could not be updated" | the server sent a key over the air (§14) | not possible with our key; use HotSync |
+| "The security key could not be updated" | the server sent a key over the air the unit cannot verify (§14) | for an unmodified unit use HotSync; with a provisioned unit check `ELAINE_SIGNED_KEY` |
 
-## 14. Limit: no key change over the air
+## 14. Key change over the air: only for a provisioned unit
 
 - CTP has a way for the server to send a new key: result 6, ctpErrSecPublicKeyBad (`13-errors.md`). Activation also
   has one, grant 41.
-- The Palm accepts such a key only with a **signature by Palm's signing key**, which is built into the unit and cannot
-  be changed by us. We cannot make that signature.
-- So a key we push is refused, and the Palm shows "The security key could not be updated"
-  (`activation-test-states.md`).
-- For now **HotSync `set-key` is the only way** to put our key on a unit or change it. A key change over the air would
-  need a change to the Palm itself; that is on the to-do list for later (`TODO.md`).
+- The Palm accepts such a key only with a valid **signature** (ECNR over sect163r1) by the signing ("auth") key it
+  holds.
+- **An unmodified unit** holds Palm's signing key, which we cannot sign with. A key we push is refused, and the Palm
+  shows "The security key could not be updated" (`activation-test-states.md`). For such a unit **HotSync `set-key`
+  is the only way** to put our key on it or change it.
+- **A unit provisioned with our auth public key** accepts a key we sign. `palmsign.py presign AUTH_KEY SERVER_KEY
+  OUT.bin` signs the server key offline (the running proxy never holds the auth private key), and Elaine returns the
+  90-byte payload on activation grant 41 when `ELAINE_SIGNED_KEY` names it. Without `ELAINE_SIGNED_KEY` Elaine sends
+  a dummy key that every unit refuses. How a unit is provisioned is not covered here.
 
 ## 15. Status
 
@@ -330,7 +333,7 @@ If two key files have the same version, the one listed last in `ELAINE_KEYS` win
 | https pages with our key, emulated Palm VIIx (unmodified Palm OS 3.5) | works |
 | Over-the-air activation with our key, emulated Palm VIIx | works end to end (`activation-workflow.md`) |
 | `palm-ident.py` (all commands) | tested against a simulated Palm, **not yet on a real unit** |
-| Key change over the air | not possible (§14) |
+| Key change over the air | refused by an unmodified unit; accepted by a unit provisioned with our auth key (§14) |
 
 ## 16. Code map
 
