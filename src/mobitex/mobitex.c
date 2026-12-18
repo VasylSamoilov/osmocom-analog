@@ -426,7 +426,8 @@ static void mobitex_fmt_hex(const struct mobitex_rx_payload *payload, int from, 
 
 	buf[0] = '\0';
 	for (i = from; i < payload->len && pos + MOBITEX_HEX_BYTE_ROOM < bufsize; i++)
-		pos += snprintf(buf + pos, bufsize - pos, "%02X%s", payload->data[i], (i + 1 < payload->len) ? " " : "");
+		pos += snprintf(buf + pos, bufsize - pos, "%02X%s", payload->data[i],
+				(i + 1 < payload->len) ? " " : "");
 	if (from >= payload->len)
 		snprintf(buf, bufsize, "(empty)");
 }
@@ -472,7 +473,8 @@ static void mobitex_decode_dteserv_loginreq(const struct mobitex_rx_payload *pay
 			password[i] = (char)payload->data[pos];
 	}
 	password[MPAK_DTE_PASSWORD_BYTES] = '\0';
-	snprintf(buf, bufsize, "SubMAN=%06X Password=\"%s\"", mobitex_payload_man(payload, MPAK_DTE_AT_SUB_MAN), password);
+	snprintf(buf, bufsize, "SubMAN=%06X Password=\"%s\"", mobitex_payload_man(payload, MPAK_DTE_AT_SUB_MAN),
+		 password);
 }
 
 /* LOGINGRA, LOGINREF, LOGOUT, LOGOUTORD: the subscription MAN */
@@ -1428,7 +1430,8 @@ static int mobitex_rx_svp_channel_list(const mobitex_t *mobitex, char *buf, int 
 		channel = osmo_load16be(list + offset);
 		freq = mobitex_fbi_to_freq(mobitex->tx_fbi, channel);
 		if (freq > 0)
-			pos += snprintf(buf + pos, bufsize - pos, " %sCh%d=%.4fMHz", i ? "" : "current ", channel, freq);
+			pos += snprintf(buf + pos, bufsize - pos, " %sCh%d=%.4fMHz", i ? "" : "current ", channel,
+					freq);
 		else
 			pos += snprintf(buf + pos, bufsize - pos, " %sCh%d=FBI?%d", i ? "" : "current ", channel,
 					mobitex->tx_fbi);
@@ -1535,8 +1538,9 @@ static void mobitex_rx_res(mobitex_t *mobitex, const struct mobitex_rx_frame *fr
 	if (!mobitex_is_base_tx(mobitex))
 		return;
 	link_rx_mrm(mobitex, lc->man, 0);
-	if (!link_rx_res(mobitex, lc->man, lc->block_length, (const int (*)[MOBITEX_BLOCK_BYTES])mobitex->rx_data_blocks,
-			 mobitex->rx_bad_blocks, &seq, &blocks, &bytes_last, merged))
+	if (!link_rx_res(mobitex, lc->man, lc->block_length,
+			 (const int (*)[MOBITEX_BLOCK_BYTES])mobitex->rx_data_blocks, mobitex->rx_bad_blocks, &seq,
+			 &blocks, &bytes_last, merged))
 		return;
 	memcpy(mobitex->rx_data_blocks, merged, sizeof(merged));
 	mobitex->rx_block_number = blocks;
@@ -1623,6 +1627,19 @@ static void mobitex_rx_voice(mobitex_t *mobitex, const struct mobitex_rx_frame *
 	mobitex_rx_show(mobitex, frame);
 }
 
+/* The uplink and downlink channel a channel change order names, the one from the other with the
+ * duplex spacing; both left as they are when its flags name neither */
+static void mobitex_bkd_channels(const uint8_t *block, uint16_t flags, int *up, int *down)
+{
+	if (flags & MOBITEX_BKD_FLAG_UPLINK) {
+		*up = osmo_load16be(block + MOBITEX_BKD_UPLINK);
+		*down = *up + MOBITEX_DUPLEX_CHANNELS;
+	} else if (flags & MOBITEX_BKD_FLAG_DOWNLINK) {
+		*down = osmo_load16be(block + MOBITEX_BKD_DOWNLINK);
+		*up = *down - MOBITEX_DUPLEX_CHANNELS;
+	}
+}
+
 /* The channel pair of a channel change order (layout in mobitex.h), shown with the frequencies in
  * the band of --fbi, which no frame carries. The base does not change its channel. */
 static void mobitex_rx_channel_order(const mobitex_t *mobitex)
@@ -1631,13 +1648,7 @@ static void mobitex_rx_channel_order(const mobitex_t *mobitex)
 	uint16_t flags = osmo_load16be(block + MOBITEX_BKD_FLAGS);
 	int up = -1, down = -1, fbi = mobitex->tx_fbi;
 
-	if (flags & MOBITEX_BKD_FLAG_UPLINK) {
-		up = osmo_load16be(block + MOBITEX_BKD_UPLINK);
-		down = up + MOBITEX_DUPLEX_CHANNELS;
-	} else if (flags & MOBITEX_BKD_FLAG_DOWNLINK) {
-		down = osmo_load16be(block + MOBITEX_BKD_DOWNLINK);
-		up = down - MOBITEX_DUPLEX_CHANNELS;
-	}
+	mobitex_bkd_channels(block, flags, &up, &down);
 	if (down < 0) {
 		LOGP_CHAN(DDSP, LOGL_INFO, "Channel change order: flags 0x%04X name no channel.\n", flags);
 		return;
@@ -1696,6 +1707,25 @@ static const char *mobitex_frametype_name(uint8_t frame_type)
 	return "Unknown";
 }
 
+/* Is the short block an SBF_ACK, and not the second copy of the last one? A block that is not is
+ * logged. */
+static int mobitex_sbf_ack_new(const mobitex_t *mobitex, uint32_t man, uint8_t tag_seq)
+{
+	uint8_t seq = tag_seq & MOBITEX_LC_NIBBLE_MASK;
+
+	if ((tag_seq & MOBITEX_SBF_ACK_TAG_MASK) != MOBITEX_SBF_ACK_TAG) {
+		LOGP_CHAN(DDSP, LOGL_NOTICE, "Short uplink block from MAN=%06X, byte 3 0x%02X: not an SBF_ACK, "
+			  "dropped.\n", man, tag_seq);
+		return 0;
+	}
+	if (man == mobitex->sbf_man && seq == mobitex->sbf_seq
+	 && mobitex->link_now - mobitex->sbf_time < MOBITEX_SBF_ACK_COPY_S) {
+		LOGP_CHAN(DDSP, LOGL_INFO, "SBF_ACK(seq=%d) from MAN=%06X again (second copy).\n", seq, man);
+		return 0;
+	}
+	return 1;
+}
+
 /* A short ACK (SBF_ACK) of the extended battery saving protocol (layout in mobitex.h). A mobile
  * sends it only while the base sends a REVISION INFO other than 0; it is taken from a mobile that
  * sends one anyway. A mobile may send it twice; the second copy is dropped (MASC 7.2.6). */
@@ -1704,20 +1734,13 @@ void mobitex_rx_sbf_ack(mobitex_t *mobitex, const uint8_t data[MOBITEX_SHORT_DAT
 	uint32_t man = osmo_load32be_ext_2(data + MOBITEX_SBF_ACK_MAN, MOBITEX_MAN_BYTES);
 	uint8_t tag_seq = data[MOBITEX_SBF_ACK_SEQ], seq = tag_seq & MOBITEX_LC_NIBBLE_MASK;
 
-	if ((tag_seq & MOBITEX_SBF_ACK_TAG_MASK) != MOBITEX_SBF_ACK_TAG) {
-		LOGP_CHAN(DDSP, LOGL_NOTICE, "Short uplink block from MAN=%06X, byte 3 0x%02X: not an SBF_ACK, dropped.\n",
-			  man, tag_seq);
+	if (!mobitex_sbf_ack_new(mobitex, man, tag_seq))
 		return;
-	}
-	if (man == mobitex->sbf_man && seq == mobitex->sbf_seq
-	 && mobitex->link_now - mobitex->sbf_time < MOBITEX_SBF_ACK_COPY_S) {
-		LOGP_CHAN(DDSP, LOGL_INFO, "SBF_ACK(seq=%d) from MAN=%06X again (second copy).\n", seq, man);
-		return;
-	}
 	mobitex->sbf_man = man;
 	mobitex->sbf_seq = seq;
 	mobitex->sbf_time = mobitex->link_now;
-	LOGP_CHAN(DDSP, LOGL_NOTICE, "SBF_ACK(seq=%d) from MAN=%06X (short ACK, extended battery saving).\n", seq, man);
+	LOGP_CHAN(DDSP, LOGL_NOTICE, "SBF_ACK(seq=%d) from MAN=%06X (short ACK, extended battery saving).\n", seq,
+		  man);
 	if (!man)
 		return;
 	link_heard(mobitex, man);
@@ -1910,7 +1933,8 @@ static void mobitex_svp6_params(const mobitex_t *mobitex, uint8_t *block)
 	block[MOBITEX_SVP6_EVAL_CURRENT] = mobitex->tx_eval_current;
 	block[MOBITEX_SVP6_EVAL_OTHERS] = mobitex->tx_eval_others;
 	block[MOBITEX_SVP6_LIST_LENGTH] = 0;
-	block[MOBITEX_SVP6_NUM] = (uint8_t)((mobitex->tx_deep_sleep_inhibit & MOBITEX_SVP6_NUM_MASK) << MOBITEX_SVP6_INHIBIT_SHIFT
+	block[MOBITEX_SVP6_NUM] = (uint8_t)((mobitex->tx_deep_sleep_inhibit & MOBITEX_SVP6_NUM_MASK)
+					    << MOBITEX_SVP6_INHIBIT_SHIFT
 					    | (mobitex->tx_svp6_num & MOBITEX_SVP6_NUM_MASK));
 }
 
@@ -2208,7 +2232,8 @@ static int mobitex_tx_sweep(mobitex_t *mobitex)
 		mobitex->tx_svp5_man = link_svp5_target(mobitex, mobitex_svp5_slot(mobitex));
 		if (mobitex->tx_svp5_man) {
 			mobitex_tx_svp(mobitex, MOBITEX_SVP5);
-			link_svp5_sent(mobitex, mobitex->tx_svp5_man, mobitex_frame_seconds(mobitex, MOBITEX_SVP5_BLOCKS));
+			link_svp5_sent(mobitex, mobitex->tx_svp5_man,
+				       mobitex_frame_seconds(mobitex, MOBITEX_SVP5_BLOCKS));
 			return 1;
 		}
 	}
@@ -2254,7 +2279,8 @@ static void mobitex_tx_fri_due(mobitex_t *mobitex)
 	mobitex->tx_silence_timer = (double)mobitex_free_cycle_slots(mobitex) * slot_s + MOBITEX_FREE_CYCLE_LEAD_S;
 	mobitex->tx_silence_pending = 1;
 	LOGP_CHAN(DDSP, LOGL_DEBUG, "Free-cycle window open: %.0fms (%d slots × %dms)\n",
-		  mobitex->tx_silence_timer * MOBITEX_MS_PER_S, mobitex_free_cycle_slots(mobitex), (int)(slot_s * MOBITEX_MS_PER_S));
+		  mobitex->tx_silence_timer * MOBITEX_MS_PER_S, mobitex_free_cycle_slots(mobitex),
+		  (int)(slot_s * MOBITEX_MS_PER_S));
 }
 
 /* In the free-cycle window: a filler while it lasts. Returns 1 if it sent one. */
@@ -2298,8 +2324,8 @@ static void mobitex_tx_access_request(mobitex_t *mobitex, uint8_t frame_type)
 
 	if (mobitex->msg_list) {
 		man = mobitex->msg_list->sender_man;
-		blocks = (MOBITEX_LC_BYTES + MPAK_HEADER_BYTES + mobitex->msg_list->data_length + MOBITEX_DATA_BYTES - 1)
-			 / MOBITEX_DATA_BYTES;
+		blocks = (MOBITEX_LC_BYTES + MPAK_HEADER_BYTES + mobitex->msg_list->data_length
+			  + MOBITEX_DATA_BYTES - 1) / MOBITEX_DATA_BYTES;
 	}
 	memset(&lc, 0, sizeof(lc));
 	lc.man = man;
@@ -2309,9 +2335,9 @@ static void mobitex_tx_access_request(mobitex_t *mobitex, uint8_t frame_type)
 	block[MOBITEX_ABD_BLOCKS] = (uint8_t)blocks;
 	block[MOBITEX_ABD_ATTEMPT] = (uint8_t)mobitex->tx_access_retries;
 	bits = mobitex_tx_send(mobitex, 0, block, 1);
-	LOGP_CHAN(DDSP, LOGL_INFO, "TX Access Request: %s (0x%02X) MAN=%06X %d blocks attempt %d, %d bits, %d samples.\n",
-		  mobitex_frametype_name(frame_type), frame_type, man, blocks, mobitex->tx_access_retries, bits,
-		  mobitex->fsk_tx_buffer_length);
+	LOGP_CHAN(DDSP, LOGL_INFO, "TX Access Request: %s (0x%02X) MAN=%06X %d blocks attempt %d, %d bits, %d "
+		  "samples.\n", mobitex_frametype_name(frame_type), frame_type, man, blocks, mobitex->tx_access_retries,
+		  bits, mobitex->fsk_tx_buffer_length);
 }
 
 /* One attempt at an access request, and a random wait before the next. */
@@ -2504,7 +2530,8 @@ void mobitex_mpak_send(uint32_t sender_man, uint32_t dest_man, uint8_t class_typ
 	if (!mobitex || !dest_man)
 		return;
 	if (MPAK_HEADER_BYTES + len > (int)sizeof(mpak)) {
-		LOGP(DDSP, LOGL_ERROR, "MPAK of %d bytes for MAN=%06X is too long for one MRM, dropped.\n", len, dest_man);
+		LOGP(DDSP, LOGL_ERROR, "MPAK of %d bytes for MAN=%06X is too long for one MRM, dropped.\n", len,
+		     dest_man);
 		return;
 	}
 	n = mobitex_mpak_build(mpak, sizeof(mpak), sender_man, dest_man, 0, class_type, payload, len);
@@ -2530,7 +2557,8 @@ void mobitex_mpak_return(uint32_t sender_man, uint32_t addressee_man, uint8_t cl
 	if (!mobitex || !sender_man || MPAK_HEADER_BYTES + len > (int)sizeof(mpak))
 		return;
 	n = mobitex_mpak_build(mpak, sizeof(mpak), sender_man, addressee_man,
-			       (uint8_t)((ts & MPAK_TRAFFIC_STATE_MASK) << MPAK_TRAFFIC_STATE_SHIFT), class_type, payload, len);
+			       (uint8_t)((ts & MPAK_TRAFFIC_STATE_MASK) << MPAK_TRAFFIC_STATE_SHIFT), class_type,
+			       payload, len);
 	LOGP(DDSP, LOGL_NOTICE, "MPAK from MAN=%06X to MAN=%06X returned to its sender, traffic state %d.\n",
 	     sender_man, addressee_man, ts & MPAK_TRAFFIC_STATE_MASK);
 	link_mpak_queue(mobitex, sender_man, mpak, n);
@@ -2576,6 +2604,16 @@ static void mobitex_text_queue_mobile(mobitex_t *mobitex, uint32_t dest_man, con
 	*tailp = msg;
 }
 
+/* The length of a text that fits one MRM: longer ones are cut, with a log line */
+static int mobitex_text_length(uint32_t dest_man, int length)
+{
+	if (length <= MOBITEX_TEXT_MAX_BYTES)
+		return length;
+	LOGP(DDSP, LOGL_NOTICE, "Text to MAN=%06X: %d bytes cut to %d (one MRM).\n", dest_man, length,
+	     MOBITEX_TEXT_MAX_BYTES);
+	return MOBITEX_TEXT_MAX_BYTES;
+}
+
 /* Send a text message (PSUBCOM TEXT: a time stamp, then the text) to a mobile's MAN; longer texts
  * are cut to one MRM. Some terminals hand only HPDATA on to their applications. */
 void mobitex_msg_send(uint32_t dest_man, const char *text, int length)
@@ -2590,11 +2628,7 @@ void mobitex_msg_send(uint32_t dest_man, const char *text, int length)
 		LOGP(DDSP, LOGL_ERROR, "No MAN to send to (MAN 0 is no broadcast for the Palm).\n");
 		return;
 	}
-	if (length > MOBITEX_TEXT_MAX_BYTES) {
-		LOGP(DDSP, LOGL_NOTICE, "Text to MAN=%06X: %d bytes cut to %d (one MRM).\n", dest_man, length,
-		     MOBITEX_TEXT_MAX_BYTES);
-		length = MOBITEX_TEXT_MAX_BYTES;
-	}
+	length = mobitex_text_length(dest_man, length);
 	if (mobitex_is_mobile_mode(mobitex))
 		mobitex_text_queue_mobile(mobitex, dest_man, text, length);
 	else
@@ -2606,6 +2640,34 @@ void mobitex_msg_send(uint32_t dest_man, const char *text, int length)
 static int mobitex_dteserv_group_allowed(uint8_t mpak_type)
 {
 	return mpak_type == MPAK_DTE_TIME || mpak_type == MPAK_DTE_ROAMORD;
+}
+
+/* Does the DTESERV type exist, and may it go to this MAN (a group MAN takes only some types)? A
+ * refusal is logged. */
+static int mobitex_dteserv_type_allowed(const mobitex_t *mobitex, uint32_t dest_man, uint8_t mpak_type,
+					const char *name)
+{
+	if (mpak_type >= MPAK_TYPE_COUNT) {
+		LOGP_CHAN(DDSP, LOGL_ERROR, "DTESERV type %d does not exist.\n", mpak_type);
+		return 0;
+	}
+	if (link_is_group(dest_man) && !mobitex_dteserv_group_allowed(mpak_type)) {
+		LOGP_CHAN(DDSP, LOGL_ERROR, "%s goes to a terminal, not to the group MAN=%06X.\n", name, dest_man);
+		return 0;
+	}
+	return 1;
+}
+
+/* Is the AREALIST payload one with no valid area and command 0, which disables a mobile for good?
+ * Such a one is logged. */
+static int mobitex_arealist_disables(const mobitex_t *mobitex, uint32_t dest_man, const uint8_t *payload)
+{
+	if (osmo_load64be(payload + MPAK_DTE_AT_AREA_BITMAP)
+	 || payload[MPAK_DTE_AT_AREA_COMMAND] != MPAK_AREALIST_CMD_NOT_USED)
+		return 0;
+	LOGP_CHAN(DDSP, LOGL_ERROR, "AREALIST to MAN=%06X with no valid area and command 0 not sent: it "
+		  "disables the mobile for good.\n", dest_man);
+	return 1;
 }
 
 /* Send a DTESERV MPAK from the network to a mobile or a group: the payload follows
@@ -2621,14 +2683,8 @@ static void mobitex_dteserv_order(mobitex_t *mobitex, uint32_t dest_man, uint8_t
 	uint8_t stamp[MPAK_DTE_TIME_BYTES];
 	char decoded[MOBITEX_DTESERV_TEXT_BYTES];
 
-	if (mpak_type >= MPAK_TYPE_COUNT) {
-		LOGP_CHAN(DDSP, LOGL_ERROR, "DTESERV type %d does not exist.\n", mpak_type);
+	if (!mobitex_dteserv_type_allowed(mobitex, dest_man, mpak_type, name))
 		return;
-	}
-	if (link_is_group(dest_man) && !mobitex_dteserv_group_allowed(mpak_type)) {
-		LOGP_CHAN(DDSP, LOGL_ERROR, "%s goes to a terminal, not to the group MAN=%06X.\n", name, dest_man);
-		return;
-	}
 	if (mpak_type == MPAK_DTE_TIME) {
 		link_time_stamp(mobitex, stamp + MPAK_DTE_AT_TIME);
 		payload = stamp;
@@ -2638,12 +2694,8 @@ static void mobitex_dteserv_order(mobitex_t *mobitex, uint32_t dest_man, uint8_t
 		LOGP_CHAN(DDSP, LOGL_ERROR, "%s to MAN=%06X not sent: %s.\n", name, dest_man, decoded);
 		return;
 	}
-	if (mpak_type == MPAK_DTE_AREALIST && !osmo_load64be(payload + MPAK_DTE_AT_AREA_BITMAP)
-	 && payload[MPAK_DTE_AT_AREA_COMMAND] == MPAK_AREALIST_CMD_NOT_USED) {
-		LOGP_CHAN(DDSP, LOGL_ERROR, "AREALIST to MAN=%06X with no valid area and command 0 not sent: it "
-			  "disables the mobile for good.\n", dest_man);
+	if (mpak_type == MPAK_DTE_AREALIST && mobitex_arealist_disables(mobitex, dest_man, payload))
 		return;
-	}
 	LOGP_CHAN(DDSP, log_level, "TX %s -> MAN=%06X%s%s\n", name, dest_man, decoded[0] ? ": " : "", decoded);
 	mobitex_tx_dteserv_mpak(mobitex, dest_man, mpak_type, payload, payload_len);
 }
