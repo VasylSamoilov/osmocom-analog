@@ -1067,35 +1067,49 @@ static int gw_return_cut(const char *what, int len, int room)
 	return room;
 }
 
+/* The ports and the data of the UDP datagram in the raw IP payload of the IP gateway MAN, or NULL
+ * for any other datagram (another protocol, a fragment, IP options) */
+static const uint8_t *gw_return_raw_ip_ports(const uint8_t *payload, int payload_len, int *mobile_port,
+					     int *server_port)
+{
+	const uint8_t *datagram = payload + RAW_IP_DATAGRAM;
+	struct ipv4_header ip;
+	struct udp_header udp;
+
+	if (ipv4_header_read(datagram, payload_len - RAW_IP_DATAGRAM, &ip) < 0 || ip.protocol != IPPROTO_UDP
+	 || ip.header_bytes != IPV4_HEADER_BYTES || (ip.fragment & IPV4_FRAGMENT_MASK)
+	 || ip.total_bytes < IPV4_HEADER_BYTES + UDP_HEADER_BYTES)
+		return NULL;
+	udp_header_read(datagram + IPV4_HEADER_BYTES, &udp);
+	*server_port = udp.source_port;
+	*mobile_port = udp.destination_port;
+	return datagram + IPV4_HEADER_BYTES + UDP_HEADER_BYTES;
+}
+
 /* The ports and the data of the return of a UDP datagram from the server: from the raw IP form
  * when the IP gateway MAN sent it, else from the short or the full CUDP form. Returns the data, or
- * NULL when the payload is too short for its form. */
+ * NULL when the payload is no UDP datagram (an echo reply, a datagram from the TUN device of
+ * another protocol or a fragment) or too short for its form. */
 static const uint8_t *gw_return_udp_ports(const uint8_t *mpak, int len, uint32_t sender, int *mobile_port,
 					  int *server_port)
 {
 	const uint8_t *payload = mpak + MPAK_HEADER_BYTES;
 	int payload_len = len - MPAK_HEADER_BYTES;
+	struct cudp_header cudp = { .protocol = IPPROTO_UDP };
 
-	if (sender == gw.ip_man && payload[MPAK_PSUB_HPID] == HPID_RAW_IP
-	 && payload_len >= RAW_IP_DATAGRAM + IPV4_HEADER_BYTES + UDP_HEADER_BYTES) {
-		struct udp_header udp;
-
-		udp_header_read(payload + RAW_IP_DATAGRAM + IPV4_HEADER_BYTES, &udp);
-		*server_port = udp.source_port;
-		*mobile_port = udp.destination_port;
-		return payload + RAW_IP_DATAGRAM + IPV4_HEADER_BYTES + UDP_HEADER_BYTES;
-	}
-	if (payload[CUDP_FLAGS] == CUDP_SHORT) {
-		*mobile_port = osmo_load16be(payload + CUDP_FIELDS);
+	if (sender == gw.ip_man && payload[MPAK_PSUB_HPID] == HPID_RAW_IP)
+		return gw_return_raw_ip_ports(payload, payload_len, mobile_port, server_port);
+	if (cudp_header_read(payload, payload_len, &cudp) < 0 || cudp.protocol != IPPROTO_UDP
+	 || (cudp.flags & (CUDP_NOT_CUDP | CUDP_ID_FRAGMENT)))
+		return NULL;
+	if (cudp.flags & CUDP_SHORT) {
+		*mobile_port = cudp.mobile_port;
 		*server_port = 0;
-		return payload + CUDP_SHORT_HEADER_BYTES;
+	} else {
+		*server_port = cudp.source_port;
+		*mobile_port = cudp.destination_port;
 	}
-	if (payload_len >= CUDP_UDP_HEADER_BYTES) {
-		*server_port = osmo_load16be(payload + CUDP_FIELDS);
-		*mobile_port = osmo_load16be(payload + CUDP_FIELDS + CUDP_PORT_BYTES);
-		return payload + CUDP_UDP_HEADER_BYTES;
-	}
-	return NULL;
+	return payload + cudp.data_offset;
 }
 
 /* A datagram for the mobile was not delivered: what still waits for it is dropped. */
@@ -1147,8 +1161,13 @@ static void gw_return_udp(const uint8_t *mpak, int len, uint32_t sender, uint32_
 	int mobile_port, server_port, data_len, pos;
 
 	data = gw_return_udp_ports(mpak, len, sender, &mobile_port, &server_port);
-	if (!data)
+	if (!data) {
+		LOGP(DDSP, LOGL_INFO, "Gateway: returned MPAK for MAN=%06X from MAN=%06X is no UDP of the server, "
+		     "not passed on.\n", man, sender);
+		if (!posack && traffic_state != MPAK_TS_IN_MAIL)
+			gw_backlog_drop_undelivered(man);
 		return;
+	}
 	data_len = gw_return_cut("Gateway: returned UDP", (int)(mpak + len - data),
 				 (int)sizeof(out) - GW_DGRAM_UDP_PAYLOAD);
 	pos = gw_dgram_udp_write(out, gw_returned_kind(GW_KIND_UDP, traffic_state, posack), man, mobile_port,
