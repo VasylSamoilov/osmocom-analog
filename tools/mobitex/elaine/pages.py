@@ -1,0 +1,396 @@
+"""The web pages Elaine serves: the test pages at http://test.mobitex/, pages/<host>/ (an HTML subset
+converted to CML), the activation page, and the same content in its own format for INetLib applications
+(ctpConvNone). docs/mobitex/11-cml-clipper.md, 13-errors.md."""
+import logging
+import os
+from typing import NamedTuple, Optional
+from urllib.parse import parse_qsl
+
+import activation
+import cml
+import ctp
+import settings
+
+TEST_HOST = 'test.mobitex'
+TEST = 'http://%s/' % TEST_HOST
+ACTIVATION_PATH = 'cgi-bin/activation.cgi'
+SIZE_PATH = 'size/'
+SIZE_MAX = 65535              # the largest size page: its size is a 16-bit UIntV
+NATIVE_SIZE_MAX = 65536
+CLIPPER_RESPONSE_MAX = 1024   # Clipper's maximum response code 0 = 1 KB, a hint only: the Palm reads more
+OVER_THE_LIMIT = 200          # bytes the 'over' page has beyond that
+FILL_ROUNDS = 40
+CML_END_BITS = 13             # the CMLEnd tag: 5-bit tag character and its 8-bit number
+CML_LETTER_BITS = 5
+NOT_FOUND = 404
+TEST_PICTURE_WIDTH = 153      # the widest picture the screen shows whole
+MIME = {'.html': 'text/html', '.htm': 'text/html', '.txt': 'text/plain', '.gif': 'image/gif',
+        '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png'}
+MIME_DEFAULT = 'application/octet-stream'
+HTTP_HEADER = 'HTTP/1.0 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\n\r\n'
+
+log = logging.getLogger('elaine')
+
+
+class Page(NamedTuple):
+    content: bytes                 # CML
+    total: Optional[int] = None    # the response size to declare (a size test page), None: any
+
+
+class ErrorReply(NamedTuple):
+    response: bytes                # a whole CTP error response
+
+
+def split_url(url):
+    """(host, path without the query)"""
+    host, _, path = url.split('://', 1)[-1].partition('/')
+    return host, path.split('?', 1)[0]
+
+
+def page_response(page):
+    return ctp.url_page(page.content, page.total)
+
+
+def _filled(title, total):
+    """A page whose whole response is total bytes"""
+    size = 0
+    content = b''
+    for _ in range(FILL_ROUNDS):
+        page = cml.CML(title)
+        page.text('x' * size)
+        content = page.finish()
+        length = len(ctp.url_page(content))
+        if length == total:
+            return content
+        size += max(1, (total - length) * 8 // CML_LETTER_BITS) if length < total else -1
+    return content
+
+
+def _text_bits(text):
+    page = cml.CML()
+    start = page.w.bit_count
+    page.text(text)
+    return page.w.bit_count - start
+
+
+def size_page(total):
+    """A page whose whole response is exactly total bytes: markers '#NNNN' (the response byte offset the
+    marker starts at), 'x' padding, then 'END' last, so the screen shows how much of the page arrived.
+    None if total is too small or over SIZE_MAX. Its response must declare exactly total."""
+    if total > SIZE_MAX:
+        return None
+    header = len(ctp.page_head(total))
+    page = cml.CML('Size %d' % total)
+    room = (total - header) * 8
+    tail = _text_bits(' END') + CML_END_BITS
+    while True:
+        offset = header + page.w.bit_count // 8
+        if page.w.bit_count + _text_bits('#%04d ' % offset) + tail > room:
+            break
+        page.text('#%04d ' % offset)
+    pad = 0
+    while (page.w.bit_count + CML_LETTER_BITS * pad + tail + 7) // 8 < total - header:
+        pad += 1
+    if (page.w.bit_count + CML_LETTER_BITS * pad + tail + 7) // 8 != total - header:
+        return None
+    page.text('x' * pad + ' END')
+    content = page.finish()
+    return content if ctp.url_page(content, total) is not None else None
+
+
+def _test_pictures():
+    """Simple 1-bit test pictures (Pillow; 0 = black): name -> image"""
+    from PIL import Image, ImageDraw
+    pictures = {}
+    image = Image.new('1', (16, 16), 1)
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((0, 0, 15, 15), outline=0)
+    draw.line((0, 0, 15, 15), fill=0)
+    draw.line((0, 15, 15, 0), fill=0)
+    pictures['16x16'] = image
+    image = Image.new('1', (64, 32), 1)
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((0, 0, 63, 31), outline=0)
+    for y in range(8, 24, 4):
+        for x in range(16, 48, 4):
+            if (x // 4 + y // 4) % 2:
+                draw.rectangle((x, y, x + 3, y + 3), fill=0)
+    pictures['64x32'] = image
+    image = Image.new('1', (TEST_PICTURE_WIDTH, 20), 1)
+    draw = ImageDraw.Draw(image)
+    draw.line((0, 19, TEST_PICTURE_WIDTH - 1, 19), fill=0)
+    for x in range(0, TEST_PICTURE_WIDTH, 10):
+        draw.line((x, 19 - (12 if x % 50 == 0 else 6), x, 19), fill=0)
+    draw.line((TEST_PICTURE_WIDTH - 1, 0, TEST_PICTURE_WIDTH - 1, 19), fill=0)
+    pictures['ruler'] = image
+    image = Image.new('1', (32, 32), 1)
+    draw = ImageDraw.Draw(image)
+    draw.ellipse((0, 0, 31, 31), outline=0, width=2)
+    draw.ellipse((13, 13, 18, 18), fill=0)
+    pictures['ring'] = image
+    image = Image.new('1', (24, 24), 1)
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((10, 2, 13, 21), fill=0)
+    draw.rectangle((2, 10, 21, 13), fill=0)
+    pictures['plus'] = image
+    return pictures
+
+
+def _images_page():
+    """Embedded pictures (Image tag 0x34, flag Embedded: a Palm OS BitmapType in the page)"""
+    pictures = _test_pictures()
+    page = cml.CML('Images')
+    page.text('16x16 ')
+    page.image(bitmap=cml.palm_bitmap(pictures['16x16']))
+    page.br()
+    page.text('64x32')
+    page.br()
+    page.image(bitmap=cml.palm_bitmap(pictures['64x32']))
+    page.br()
+    page.text('full width 153')
+    page.br()
+    page.image(bitmap=cml.palm_bitmap(pictures['ruler']))
+    page.br()
+    page.text('centred')
+    page.br()
+    page.align('center')
+    page.image(bitmap=cml.palm_bitmap(pictures['ring']), align=1)
+    page.br()
+    page.align('left')
+    page.text('border 2 ')
+    page.image(bitmap=cml.palm_bitmap(pictures['plus']), border=2)
+    page.br()
+    page.text('alt only: ')
+    page.image(alt='[no picture]')
+    page.br()
+    page.text('END')
+    return page.finish()
+
+
+TEST_INDEX = (('features', 'all features'), ('min', 'minimal page'), ('max', 'max size 1024'),
+              ('over', 'over the limit'), ('text', 'text and wrapping'), ('size/1024', '1024 bytes'),
+              ('size/2048', '2048 bytes'), ('size/4096', '4096 bytes'), ('size/8192', '8192 bytes'),
+              ('images', 'embedded images'), ('error', 'error reply'), ('form', 'forms (GET, POST)'),
+              ('hr', 'horizontal rules'), ('no-such-page', 'missing page (404)'),
+              ('https://test.mobitex/secure', 'secure page (https)'))
+
+
+def _link(page, href, text):
+    page.link(href=href)
+    page.text(text)
+    page.end()
+    page.br()
+
+
+def _index_page():
+    page = cml.CML('Mobitex tests')
+    page.text('Test pages\n')
+    for href, name in TEST_INDEX:
+        _link(page, href if '://' in href else TEST + href, name)
+    return page.finish()
+
+
+def _rules_page():
+    page = cml.CML('Rules')
+    for align in ('left', 'center', 'right'):
+        page.text(align + ':\n')
+        page.hr(width=50, percent=True, size=2, align=align)
+    page.text('none given:\n')
+    page.hr(width=50, percent=True, size=2)
+    _link(page, TEST, 'back to the tests')
+    return page.finish()
+
+
+def _form_page():
+    page = cml.CML('Forms')
+    page.text('GET form:\n')
+    page.form(TEST + 'echo')
+    page.input_text('q', value='hello', size=12)
+    page.br()
+    page.submit('Send GET')
+    page.end()
+    page.text('POST form:\n')
+    page.form(TEST + 'echo', post=True)
+    page.input_text('name', size=12)
+    page.br()
+    page.input_text('note', value='a b&c', size=12)
+    page.br()
+    page.submit('Send POST')
+    page.end()
+    _link(page, TEST, 'back to the tests')
+    return page.finish()
+
+
+def _secure_page():
+    page = cml.CML('Secure test')
+    page.text('This page came encrypted.\n')
+    _link(page, TEST, 'back to the tests')
+    return page.finish()
+
+
+def _text_page():
+    page = cml.CML('Text')
+    page.text('A long line that has to wrap on the 160 pixel wide screen of the Palm VIIx, twice over.\n')
+    page.text('UPPER lower 0123456789 !\"#$%&()*+,-./:;<=>?@[]^_{|}~\n')
+    page.text('Latin-1: éèüñç © ° ½\n')
+    page.mono()
+    page.text('mono  spaced')
+    page.end()
+    page.br()
+    return page.finish()
+
+
+def _features_page():
+    import test_features
+    return test_features.features()
+
+
+TEST_PAGES = {'': _index_page, 'index.html': _index_page, 'hr': _rules_page, 'form': _form_page,
+              'secure': _secure_page, 'images': _images_page, 'features': _features_page,
+              'min': lambda: cml.CML('').finish(), 'max': lambda: _filled('Max', CLIPPER_RESPONSE_MAX),
+              'over': lambda: _filled('Over', CLIPPER_RESPONSE_MAX + OVER_THE_LIMIT), 'text': _text_page}
+
+
+def echo_page(url, post):
+    """What a form sent: the query of the URL and the POST data, field by field"""
+    query = url.split('?', 1)[1] if '?' in url else ''
+    page = cml.CML('Echo')
+    page.text('Method: %s\n' % ('POST' if post is not None else 'GET'))
+    for what, data in (('Query', query), ('POST data', (post or b'').decode('latin-1'))):
+        if data:
+            page.text('%s: %s\n' % (what, data))
+            for key, value in parse_qsl(data, keep_blank_values=True):
+                page.text('  %s = %s\n' % (key, value))
+    log.info('  echo: query %r post %r', query, post)
+    _link(page, TEST + 'form', 'back to the forms')
+    return page.finish()
+
+
+def page_for(url):
+    """Local pages: the test.mobitex built-ins, else pages/<host>/<path> (HTML subset -> CML), else None"""
+    host, path = split_url(url)
+    if host == TEST_HOST and path in TEST_PAGES:
+        return TEST_PAGES[path]()
+    file = os.path.join(settings.PAGES, host, path or 'index.html')
+    if os.path.isfile(file):
+        with open(file, encoding='latin-1') as html:
+            return cml.from_html(html.read(), os.path.dirname(file))
+    return None
+
+
+def not_found(url):
+    """A page we do not have on a host we serve: "Page not found. (404)" on the Palm"""
+    log.info('  page not found: %s', url)
+    return ErrorReply(ctp.url_error('Page not found.', NOT_FOUND, ctp.ERR_SERVER))
+
+
+def _size_result(path):
+    size = int(path[len(SIZE_PATH):])
+    content = size_page(size)
+    if content is None:
+        reason = 'No page of exactly %d bytes: 20 to %d.' % (size, SIZE_MAX)
+        return ErrorReply(ctp.url_error(reason, detail=size))
+    return Page(content, size)
+
+
+def url_result(url, post=None):
+    """The Page for a URL, or an ErrorReply"""
+    host, path = split_url(url)
+    if path == ACTIVATION_PATH:
+        return Page(activation.page(url, settings.SPOOL))
+    if host == TEST_HOST and path == 'echo':
+        return Page(echo_page(url, post))
+    if host == TEST_HOST and path == 'error':
+        return ErrorReply(ctp.url_error('Page not found.', NOT_FOUND, ctp.ERR_SERVER))
+    if host == TEST_HOST and path.startswith(SIZE_PATH) and path[len(SIZE_PATH):].isdigit():
+        return _size_result(path)
+    content = page_for(url)
+    if content is not None:
+        return Page(content)
+    if host == TEST_HOST or os.path.isdir(os.path.join(settings.PAGES, host)):
+        return not_found(url)
+    return Page(_index_page())      # a host we have no pages for (the built-in PQAs): the test index
+
+
+def url_response(url, post=None):
+    result = url_result(url, post)
+    return result.response if isinstance(result, ErrorReply) else page_response(result)
+
+
+def _native_extensions(mime, compressed, untruncated_size):
+    extensions = [(ctp.EXT_CONTENT_TYPE, mime.encode()[:ctp.CONTENT_TYPE_MAX])]
+    if compressed:
+        extensions.append((ctp.EXT_CONTENT_ENCODING, b'lz77'))
+    if untruncated_size is not None:
+        extensions.append((ctp.EXT_UNTRUNCATED_SIZE, untruncated_size.to_bytes(4, 'big')))
+    return extensions
+
+
+def _longest_compressed_prefix(source, room):
+    """A compressed stream cannot be cut: the compression of the longest prefix of source that fits room"""
+    import lz77
+    low, high = 0, len(source)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if len(lz77.compress(source[:middle])) <= room:
+            low = middle
+        else:
+            high = middle - 1
+    return lz77.compress(source[:low])
+
+
+def native_response(url, post, conversion, http_header, max_kb, part):
+    """A URL response in the content's own format, as INetLib applications ask for it: content type,
+    the HTTP response header in front if asked. A response longer than the client takes ((max_kb + 1)
+    KB, the header too) is cut into parts: result ctpWarnTruncated, the part the request names.
+    With LZ77 (ctpConvNoneLZ77) the bytes are in Palm's LZ77 format (lz77.py)."""
+    native = native_for(url, post)
+    if native is None:
+        return not_found(url).response
+    full, mime = native
+    if http_header:
+        full = HTTP_HEADER.format(mime, len(full)).encode() + full
+    limit = (max_kb + 1) * 1024
+    compressed = conversion == ctp.CONV_NONE_LZ77
+    if compressed:
+        import lz77
+        body = lz77.compress(full)
+    else:
+        body = full
+    response = ctp.native_page(body, _native_extensions(mime, compressed, None))
+    truncated = len(response) > limit
+    if truncated:
+        extensions = _native_extensions(mime, compressed, len(full))
+        room = limit - len(ctp.native_page(b'', extensions, ctp.WARN_TRUNCATED)) - 4
+        if compressed:
+            body = _longest_compressed_prefix(full[part * room:], room)
+        else:
+            body = full[part * room:(part + 1) * room]
+        response = ctp.native_page(body, extensions, ctp.WARN_TRUNCATED)
+    log.info('  native %s%s, %d bytes%s, response %d bytes%s', mime, ' LZ77-compressed' if compressed else '',
+             len(full), ' with the HTTP header' if http_header else '', len(response),
+             ' (part %d, truncated to the %d KB asked for)' % (part, limit // 1024) if truncated else '')
+    return response
+
+
+def native_for(url, post=None):
+    """(bytes, MIME type) of a URL in its own format, or None: files under pages/<host>/ as they are;
+    test.mobitex: the index as HTML, echo and size/N as text"""
+    host, path = split_url(url)
+    if host == TEST_HOST:
+        if path in ('', 'index.html'):
+            links = ''.join('<a href="%s">%s</a><br>\n' % (h, h) for h in ('echo', 'size/1024', 'size/4096'))
+            return ('<html><head><title>Mobitex tests</title></head><body>\n<p>Test pages (raw)</p>\n%s'
+                    '</body></html>\n' % links).encode(), 'text/html'
+        if path == 'echo':
+            text = 'URL: %s\nPOST: %s\n' % (url, (post or b'').decode('latin-1'))
+            return text.encode('latin-1'), 'text/plain'
+        if path.startswith(SIZE_PATH) and path[len(SIZE_PATH):].isdigit():
+            size = min(int(path[len(SIZE_PATH):]), NATIVE_SIZE_MAX)
+            line = b'0123456789abcdefghijklmnopqrstuvwxyz\n'
+            return (line * (size // len(line) + 1))[:size], 'text/plain'
+    file = os.path.join(settings.PAGES, host, path or 'index.html')
+    if os.path.isfile(file):
+        with open(file, 'rb') as content:
+            return content.read(), MIME.get(os.path.splitext(file)[1].lower(), MIME_DEFAULT)
+    return None

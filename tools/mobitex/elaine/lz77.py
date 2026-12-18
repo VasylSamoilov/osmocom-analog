@@ -28,6 +28,7 @@ Format (an LZSS with a 2 KB ring buffer):
              stream must not expand to more than 8 times its own length; a 17-byte match (16 bits)
              would, so compress() uses matches of at most 16 bytes by default.
 """
+import bitstream
 
 WINDOW_BITS = 11
 WINDOW = 1 << WINDOW_BITS          # 2048
@@ -35,52 +36,53 @@ LEN_BITS = 4
 MIN_MATCH = 2
 MAX_MATCH = MIN_MATCH + (1 << LEN_BITS) - 1   # 17, what the format can carry
 SAFE_MATCH = 16                    # keeps every token at <= 8 output bytes per compressed byte
+VERSION_BITS = 2
+EXPANSION_LIMIT = 8                # the Palm's output buffer, in bytes per compressed byte
+MAX_CHAIN = 256                    # earlier positions tried per match search
+PRUNE_EVERY = 4 * WINDOW           # input bytes between drops of positions out of the ring's reach
 
 
 class Lz77Error(ValueError):
     pass
 
 
-class _BitReader:
-    def __init__(self, data):
-        self.d = data
-        self.p = 0
-        self.n = len(data) * 8
-
-    def bits(self, count):
-        if self.p + count > self.n:
-            raise Lz77Error('input ends before the end marker')
-        v = 0
-        for _ in range(count):
-            v = (v << 1) | ((self.d[self.p >> 3] >> (7 - (self.p & 7))) & 1)
-            self.p += 1
-        return v
-
-
-class _BitWriter:
-    def __init__(self):
-        self.out = bytearray()
-        self.acc = 0
-        self.nacc = 0
-
-    def bits(self, value, count):
-        for i in range(count - 1, -1, -1):
-            self.acc = (self.acc << 1) | ((value >> i) & 1)
-            self.nacc += 1
-            if self.nacc == 8:
-                self.out.append(self.acc)
-                self.acc = self.nacc = 0
-
-    def finish(self):
-        if self.nacc:
-            self.out.append(self.acc << (8 - self.nacc))
-            self.acc = self.nacc = 0
-        return bytes(self.out)
-
-
 def max_expanded_size(compressed_len):
     """Output buffer the Palm allocates for a compressed body (Lz77LibMaxBufferSize, expand)."""
-    return 8 * compressed_len
+    return EXPANSION_LIMIT * compressed_len
+
+
+class _Ring:
+    """The expander's output and its 2 KB ring"""
+
+    def __init__(self, limit):
+        self.ring = bytearray(WINDOW)
+        self.position = 1
+        self.out = bytearray()
+        self.limit = limit
+
+    def put(self, byte):
+        if self.limit and len(self.out) >= self.limit:
+            raise Lz77Error('output buffer full (%d bytes)' % self.limit)
+        self.out.append(byte)
+        self.ring[self.position] = byte
+        self.position = (self.position + 1) & (WINDOW - 1)
+
+    def copy(self, position, length):
+        for _ in range(length):
+            self.put(self.ring[position])
+            position = (position + 1) & (WINDOW - 1)
+
+
+def _expand_tokens(reader, ring):
+    """The tokens up to the end marker"""
+    while True:
+        if reader.bit():
+            ring.put(reader.bits(8))
+            continue
+        position = reader.bits(WINDOW_BITS)
+        if position == 0:
+            return
+        ring.copy(position, reader.bits(LEN_BITS) + MIN_MATCH)
 
 
 def expand(data, version=0, limit=None):
@@ -91,39 +93,70 @@ def expand(data, version=0, limit=None):
         raise Lz77Error('version must be 0 or 1')
     if limit is None:
         limit = max_expanded_size(len(data))
-    r = _BitReader(data)
-    if version:
-        if r.bits(2) != version:
+    reader = bitstream.BitReader(data)
+    ring = _Ring(limit)
+    try:
+        if version and reader.bits(VERSION_BITS) != version:
             raise Lz77Error('version field does not match')
-    ring = bytearray(WINDOW)
-    wpos = 1
-    out = bytearray()
-
-    def put(b):
-        nonlocal wpos
-        if limit and len(out) >= limit:
-            raise Lz77Error('output buffer full (%d bytes)' % limit)
-        out.append(b)
-        ring[wpos] = b
-        wpos = (wpos + 1) & (WINDOW - 1)
-
-    while True:
-        if r.bits(1):
-            put(r.bits(8))
-            continue
-        pos = r.bits(WINDOW_BITS)
-        if pos == 0:
-            break
-        length = r.bits(LEN_BITS) + MIN_MATCH
-        for _ in range(length):
-            put(ring[pos])
-            pos = (pos + 1) & (WINDOW - 1)
-    if (r.p + 7) >> 3 != len(data):
-        raise Lz77Error('%d bytes after the end marker' % (len(data) - ((r.p + 7) >> 3)))
-    return bytes(out)
+        _expand_tokens(reader, ring)
+    except bitstream.EndOfData:
+        raise Lz77Error('input ends before the end marker') from None
+    used = (reader.position + 7) >> 3
+    if used != len(data):
+        raise Lz77Error('%d bytes after the end marker' % (len(data) - used))
+    return bytes(ring.out)
 
 
-def compress(data, version=0, max_match=SAFE_MATCH, max_chain=256):
+class _Matcher:
+    """Earlier input positions by their first 2 bytes, for the match search"""
+
+    def __init__(self, data, max_match, max_chain):
+        self.data = data
+        self.max_match = max_match
+        self.max_chain = max_chain
+        self.heads = {}          # 2-byte prefix -> input positions, most recent last
+        self.pruned = 0
+
+    def remember(self, start, end):
+        for k in range(start, end):
+            if k + 1 < len(self.data):
+                self.heads.setdefault(self.data[k:k + 2], []).append(k)
+
+    def longest(self, i):
+        """(length, earlier position) of the longest match at input position i; length 0 for none"""
+        data = self.data
+        best_len, best_j = 0, -1
+        limit = min(self.max_match, len(data) - i)
+        if limit < MIN_MATCH:
+            return best_len, best_j
+        for tried, j in enumerate(reversed(self.heads.get(data[i:i + 2], ())), 1):
+            if i - j > WINDOW - 1 or tried > self.max_chain:
+                break
+            if ((j + 1) & (WINDOW - 1)) == 0:
+                continue     # ring position 0 is the end marker
+            m = MIN_MATCH
+            while m < limit and data[j + m] == data[i + m]:
+                m += 1
+            if m > best_len:
+                best_len, best_j = m, j
+                if m == limit:
+                    break
+        return best_len, best_j
+
+    def prune(self, i):
+        """Now and then: drop positions out of the ring's reach"""
+        if i - self.pruned < PRUNE_EVERY:
+            return
+        self.pruned = i
+        for key in list(self.heads):
+            reachable = [p for p in self.heads[key] if i - p < WINDOW]
+            if reachable:
+                self.heads[key] = reachable
+            else:
+                del self.heads[key]
+
+
+def compress(data, version=0, max_match=SAFE_MATCH, max_chain=MAX_CHAIN):
     """Compress with greedy matching. The result expands on the Palm within 8 * its length as long
     as max_match <= 16 (17 is valid for the format but may overflow INetLow's buffer)."""
     data = bytes(data)
@@ -131,63 +164,27 @@ def compress(data, version=0, max_match=SAFE_MATCH, max_chain=256):
         raise ValueError('max_match must be %d..%d' % (MIN_MATCH, MAX_MATCH))
     if version not in (0, 1):
         raise ValueError('version must be 0 or 1')
-    w = _BitWriter()
+    writer = bitstream.BitWriter()
     if version:
-        w.bits(version, 2)
-    n = len(data)
-    heads = {}       # 2-byte prefix -> list of input positions (most recent last)
+        writer.put(version, VERSION_BITS)
+    matcher = _Matcher(data, max_match, max_chain)
     i = 0
-    pruned = 0
-
-    def remember(k):
-        if k + 1 < n:
-            heads.setdefault(data[k:k + 2], []).append(k)
-
-    while i < n:
-        best_len, best_j = 0, -1
-        limit = min(max_match, n - i)
-        if limit >= MIN_MATCH:
-            cand = heads.get(data[i:i + 2])
-            if cand:
-                tried = 0
-                for j in reversed(cand):
-                    if i - j > WINDOW - 1:
-                        break
-                    tried += 1
-                    if tried > max_chain:
-                        break
-                    if ((j + 1) & (WINDOW - 1)) == 0:
-                        continue     # ring position 0 is the end marker
-                    m = 2
-                    while m < limit and data[j + m] == data[i + m]:
-                        m += 1
-                    if m > best_len:
-                        best_len, best_j = m, j
-                        if m == limit:
-                            break
-        if best_len >= MIN_MATCH:
-            w.bits(0, 1)
-            w.bits((best_j + 1) & (WINDOW - 1), WINDOW_BITS)
-            w.bits(best_len - MIN_MATCH, LEN_BITS)
-            step = best_len
+    while i < len(data):
+        length, j = matcher.longest(i)
+        if length >= MIN_MATCH:
+            writer.put(0, 1)
+            writer.put((j + 1) & (WINDOW - 1), WINDOW_BITS)
+            writer.put(length - MIN_MATCH, LEN_BITS)
         else:
-            w.bits(1, 1)
-            w.bits(data[i], 8)
-            step = 1
-        for k in range(i, i + step):
-            remember(k)
-        i += step
-        if i - pruned >= 4 * WINDOW:      # now and then drop positions out of reach
-            pruned = i
-            for key in list(heads):
-                lst = [p for p in heads[key] if i - p < WINDOW]
-                if lst:
-                    heads[key] = lst
-                else:
-                    del heads[key]
-    w.bits(0, 1)
-    w.bits(0, WINDOW_BITS)
-    return w.finish()
+            writer.put(1, 1)
+            writer.put(data[i], 8)
+            length = 1
+        matcher.remember(i, i + length)
+        i += length
+        matcher.prune(i)
+    writer.put(0, 1)
+    writer.put(0, WINDOW_BITS)
+    return writer.getvalue()
 
 
 def _selftest():

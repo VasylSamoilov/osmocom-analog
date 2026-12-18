@@ -256,7 +256,7 @@ Unmodified `mail_error('', 0x02260503)`:
 
 ### 3.5 Message too large (iMessenger send)
 
-Reply to a Check & Send that carried **exactly one** send: unmodified `mail_response([('ack', 0x02280808)], count=0)`, which builds one type-1 ack.
+Reply to a Check & Send that carried **exactly one** send: unmodified `ctp.mail_response([MailAck(0x02280808)], count=0)`, which builds one type-1 ack.
 - With more sends, one ack is needed per send, in order. An extra ack hits "Invalid Response Count".
 - Code 0x02280808: num 552, action 8, class 8.
 ```
@@ -269,12 +269,12 @@ Reply to a Check & Send that carried **exactly one** send: unmodified `mail_resp
 
 ---
 
-## 4. Findings for Elaine (`tools/mobitex/elaine/elaine.py`)
+## 4. Findings for Elaine (`tools/mobitex/elaine/`)
 
-- **`url_error(text)`** had a default detail of 0, so its text was never shown (Clipper showed #71 `… (iNet 1447)`). Fixed: the default detail is 1 and the result is a parameter (`url_error(text, detail, result)`).
-- **`mail_error(text, code)`** sent raw Latin-1 text with result 7, which iMessenger CML-decodes (`Mail server busy.` came out as `dpkqmvngptbgtfm\rtrmf`). Fixed: the text is CML-coded with `cmltext_encode`.
-  - `mail_error` is reached only through `q['unsupported_mail']`, which `decode_request` never sets.
-- **`mail_response` acks are always type 1 with no text.** A type-0 ack (new-mail error) and ack texts would need a change.
+- **`ctp.url_error(text)`** had a default detail of 0, so its text was never shown (Clipper showed #71 `… (iNet 1447)`). Fixed: the default detail is 1 and the result is a parameter (`url_error(text, detail, result)`).
+- **`ctp.mail_error(text, code)`** sent raw Latin-1 text with result 7, which iMessenger CML-decodes (`Mail server busy.` came out as `dpkqmvngptbgtfm\rtrmf`). Fixed: the text is CML-coded with `mailtext.encode`.
+  - `mail_error` answers a mail request that fails authentication (`mail.authentication_error`, §3.4).
+- **`ctp.mail_response` acks (`MailAck`) carry a type (1 send, 2 Get More) and a code, no text.** A type-0 ack (new-mail error) and ack texts would need a change.
 
 ## 5. Verified vs unverified
 

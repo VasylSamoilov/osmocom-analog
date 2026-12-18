@@ -3,16 +3,18 @@
 
 usage: mkmail.py [-m MAN] [case ...]       (no case: list them; 'all': every case)
 
-Each file is 'From: ...\\nSubject: ...\\n\\nbody' (UTF-8), as elaine.py's parse_mail_file() reads it.
+Each file is 'From: ...\\nSubject: ...\\n\\nbody' (UTF-8), as mailstore.parse_mail_file() reads it.
 Elaine delivers the inbox in file name order at the next Check & Send: at most 50 messages and
 5000 bytes of CML text per reply, then flags bit 0 ("more waiting"). What each case should do,
 by the format rules in docs/mobitex/10-ctp.md section 9, is in CASES below and printed when it is made.
 All cases checked on the emulated Palm VIIx (2026-12-15): every one shows as expected.
 """
-import os, sys
+import os
+import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SPOOL = os.environ.get('ELAINE_SPOOL', os.path.join(HERE, 'spool'))
+LINE_MAX = 60                 # characters of a generated body line
 
 WORDS = ('the quick brown fox jumps over the lazy dog while the base station sends '
          'another block to the palm and waits for its ack ').split()
@@ -23,9 +25,11 @@ def text_of(n):
     out, line = [], ''
     i = 0
     while sum(map(len, out)) + len(out) + len(line) < n:
-        w = WORDS[i % len(WORDS)]; i += 1
-        if len(line) + 1 + len(w) > 60:
-            out.append(line); line = w
+        w = WORDS[i % len(WORDS)]
+        i += 1
+        if len(line) + 1 + len(w) > LINE_MAX:
+            out.append(line)
+            line = w
         else:
             line = (line + ' ' + w).strip()
     out.append(line)
@@ -81,7 +85,8 @@ CASES = {
         'server truncated it (shown with an ellipsis), and Elaine sends notes 0. '
         'Expect: the list shows the start of it, the message view all 200 characters, unless '
         'iMessenger cuts the field itself.',
-        [('subject', mail(('S' + ''.join('%03d ' % i for i in range(4, 1000, 4)))[:200], 'subject of 200 characters'))]),
+        [('subject', mail(('S' + ''.join('%03d ' % i for i in range(4, 1000, 4)))[:200],
+                          'subject of 200 characters'))]),
     'ten': (
         '10 mails at once: one reply with count 10 and 10 NewMsg records (count must equal the '
         'records sent, or iMessenger reports "Received %d ... although %d messages were sent"). '
@@ -116,7 +121,8 @@ def main():
     for k in args:
         why, files = CASES[k]
         for name, content in files:
-            with open(os.path.join(inbox, '%s-%s.txt' % (list(CASES).index(k), name)), 'w', encoding='utf-8') as f:
+            path = os.path.join(inbox, '%s-%s.txt' % (list(CASES).index(k), name))
+            with open(path, 'w', encoding='utf-8') as f:
                 f.write(content)
         print('%s: %d file(s) in %s\n  %s\n' % (k, len(files), inbox, why))
 

@@ -459,13 +459,13 @@ a0 = 10100|0|00   U length=4 [inf: total CTP bytes, unused on success] | U resul
 00 = 0|0|000000     U dataLen=0 (no ALIGN) | End record (more=0) | pad
 ```
 - The `length` value is [inf] (ignored on success, §4.1).
-- These exact bytes were not replayed. Elaine's `mail_response()` builds replies of this form; with them iMessenger sends and receives mail on the emulator.
+- These exact bytes were not replayed. Elaine's `ctp.mail_response()` builds replies of this form; with them iMessenger sends and receives mail on the emulator.
 
 **Reply for the same Check & Send that both acks the send and delivers one message** (54 bytes):
 `80 da 80 22 78 85 8c 77 3a 36 e2 06 c1 a7 5e 55 8c 89 01 5d 34 ab 15 08 b9 14 91 30 24 85 46 34 21 c4 8c eb e3 25 92 b1 83 31 45 a6 d5 72 d3 57 29 cd 85 10 00 00`
 - Ack record first, then the NewMsg (fields as in §9.6), then End.
 - Record order does not matter: iMessenger handles each record by its kind.
-- These exact bytes were not replayed. Elaine's `mail_response()` builds replies of this form; with them iMessenger sends and receives mail on the emulator.
+- These exact bytes were not replayed. Elaine's `ctp.mail_response()` builds replies of this form; with them iMessenger sends and receives mail on the emulator.
 
 ### 9.5 Get More (type 2) and UpdMsg (wire type 2), briefly
 
@@ -506,7 +506,7 @@ bytes 13..51 (39 B)  CML of "ftest@example.com\rsHello\rbFirst message over our 
 byte 52 = 00         End record (more=0) + pad                                     certain
 ```
 - The CML is the same as the captured outgoing text except its first byte. `f` = code 0x0B gives `5e`; `t` = 0x19 gives `ce`. The rest, `55 8c 89 …`, is "test@example.com" and so on, using code 2 escapes for `@ . H F`.
-- These exact bytes were not replayed. Elaine's `mail_response()` builds replies of this form; with them iMessenger sends and receives mail on the emulator.
+- These exact bytes were not replayed. Elaine's `ctp.mail_response()` builds replies of this form; with them iMessenger sends and receives mail on the emulator.
 
 ### 9.7 Push / notification of new mail: none found
 

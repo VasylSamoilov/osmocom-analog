@@ -1,0 +1,24 @@
+"""Elaine's settings, from the environment"""
+import os
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _address(text):
+    host, _, port = text.rpartition(':')
+    return host, int(port)
+
+
+LISTEN = _address(os.environ.get('ELAINE_LISTEN', '127.0.0.1:4061'))   # where the base's --gateway sends
+# the base's --gateway-bind; without it the base is known from its first datagram
+GATEWAY = _address(os.environ['ELAINE_GATEWAY']) if os.environ.get('ELAINE_GATEWAY') else None
+SPOOL = os.environ.get('ELAINE_SPOOL', os.path.join(HERE, 'spool'))
+PAGES = os.environ.get('ELAINE_PAGES', os.path.join(HERE, 'pages'))
+# the domain of our users; the From of mail the Palms send is <MAN>@DOMAIN (a Palm sends no From)
+DOMAIN = os.environ.get('ELAINE_DOMAIN', 'mobitex.local')
+BODY_MAX = int(os.environ.get('ELAINE_BODY_MAX', '5000'))   # a longer body goes in parts (Get More)
+SEND_MAX = int(os.environ.get('ELAINE_SEND_MAX', '20000'))  # a longer outgoing mail is refused
+MAIL_AUTH = os.environ.get('ELAINE_MAIL_AUTH', '')          # 'strict': only MANs with an account
+KEY_FILES = [f for f in os.environ.get('ELAINE_KEYS', '').split(':') if f]   # https keys (palmsec.py genkey)
+# the port the Palm's proxy answers from: 10.1.134.165 port 5002, RMP over UDP (docs/mobitex/10-ctp.md)
+CTP_PORT = int(os.environ.get('CTP_PORT', '5002'))
