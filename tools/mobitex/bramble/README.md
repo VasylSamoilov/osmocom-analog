@@ -48,6 +48,9 @@ and text pages turned into WML cards (compiled WML, WMLC) with a title and worki
 pages cut into pages with a "More" link; `BRAMBLE_WEB=0` answers "off". `ippp.py` is the
 browser's protocol, `wml.py` the WMLC writer and the HTML converter; self-tests: `python3 ippp.py`,
 `python3 wml.py` (`python3 wml.py html page.html http://host/page.html` shows the cards of a page).
+Bramble fetches any host a handheld names, also 127.0.0.1 and addresses of the local network: a
+handheld on the base reaches what the machine running Bramble reaches. Where that is not wanted,
+run Bramble with `BRAMBLE_WEB=0`, or where it cannot reach the local network.
 
 Recipients that are not e-mail: `BRAMBLE_HOOKS=<dir>` names a directory of hook programs, run
 per recipient: `<dir>/pager` (`TAP:`), `phone` (`PHN:`), `fax` (`FAX:`), `voice` (`IVR:`), if the
