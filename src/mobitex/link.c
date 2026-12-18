@@ -580,14 +580,16 @@ void link_time_stamp(const mobitex_t *mobitex, uint8_t *stamp)
 }
 
 /* User data (PSUBCOM: TEXT, DATA, STATUS, HPDATA) carries the time in its first 3 bytes: stamped
- * here when the sender left it 0. */
+ * here when the sender left it 0. An MPAK with an address list has the list in that place and is
+ * not stamped. */
 static void link_mpak_stamp_time(const mobitex_t *mobitex, mobitex_mrm_t *mrm)
 {
 	uint8_t class_type = mrm->data[MPAK_CLASS_TYPE];
 	uint8_t *stamp = mrm->data + MPAK_HEADER_BYTES;
 
 	if (mrm->len < MPAK_HEADER_BYTES + MPAK_TIME_BYTES || (class_type >> MPAK_CLASS_SHIFT) != MPAK_CLASS_PSUBCOM
-	 || (class_type & MPAK_FLAG_EXTERN) || osmo_load32be_ext_2(stamp, MPAK_TIME_BYTES))
+	 || (class_type & MPAK_FLAG_EXTERN) || (mrm->data[MPAK_FLAGS] & MPAK_FLAG_SENDLIST)
+	 || osmo_load32be_ext_2(stamp, MPAK_TIME_BYTES))
 		return;
 	link_time_stamp(mobitex, stamp);
 }
@@ -632,17 +634,15 @@ void link_mpak_queue(mobitex_t *mobitex, uint32_t dest_man, const uint8_t *mpak,
 
 /* Switching between subscribers (MASC/MPAK Traffic Handling Principles): an MPAK from a mobile to
  * another subscriber goes to that subscriber as it is. One for a subscriber this base does not
- * know, or knows as inactive, goes back to its sender with traffic state NO_TRANSFER, never
+ * know, or knows as inactive, goes back to its sender with traffic state NO_TRANSFER, not
  * ILLEGAL: a terminal may take an MPAK returned ILLEGAL for the network's order to deactivate it.
  * A mobile may send to itself. */
-void link_switch_mpak(mobitex_t *mobitex, const uint8_t *mpak, int mpak_len)
+static void link_switch_one(mobitex_t *mobitex, const uint8_t *mpak, int mpak_len)
 {
 	uint32_t sender, dest;
 	const mobitex_mobile_t *mo;
 	uint8_t back[MOBITEX_FRAME_DATA_BYTES];
 
-	if (mpak_len < MPAK_HEADER_BYTES || mpak_len > (int)sizeof(back))
-		return;
 	sender = osmo_load32be_ext_2(mpak + MPAK_SENDER, MOBITEX_MAN_BYTES);
 	dest = osmo_load32be_ext_2(mpak + MPAK_ADDRESSEE, MOBITEX_MAN_BYTES);
 	mo = link_mobile_get(mobitex, dest, 0);
@@ -660,6 +660,53 @@ void link_switch_mpak(mobitex_t *mobitex, const uint8_t *mpak, int mpak_len)
 	LOGP_CHAN(DDSP, LOGL_NOTICE, "MPAK from MAN=%06X to MAN=%06X (%d bytes): %s, returned to its sender with traffic state NO_TRANSFER.\n",
 		  sender, dest, mpak_len, mo ? "that subscriber is inactive" : "no such subscriber here");
 	link_mpak_queue(mobitex, sender, back, mpak_len);
+}
+
+/* An MPAK with an address list (MIS 7:24, MASC Guide 4.3 and 6.2.4): the header's addressee is the
+ * network and the addressees are those listed. The network makes one copy per listed addressee,
+ * identical but for SENDLIST_F cleared, the list left out and that addressee in the addressee
+ * field, and switches each copy as any other MPAK. An MPAK whose list the network cannot unpack (a
+ * packet type that takes no list, a number of addressees outside 1 to 7, a list cut short) goes
+ * back whole, list included, to its sender with traffic state NO_TRANSFER, not ILLEGAL, as above. */
+static void link_switch_sendlist(mobitex_t *mobitex, const uint8_t *mpak, int mpak_len)
+{
+	const uint8_t *list = mpak + MPAK_HEADER_BYTES;
+	uint8_t class_type = mpak[MPAK_CLASS_TYPE], type = class_type & MPAK_TYPE_MASK;
+	uint32_t sender = osmo_load32be_ext_2(mpak + MPAK_SENDER, MOBITEX_MAN_BYTES);
+	uint8_t copy[MOBITEX_FRAME_DATA_BYTES];
+	int copy_len = mpak_len - MPAK_SENDLIST_BYTES, count = 0, i;
+
+	if (copy_len >= MPAK_HEADER_BYTES)
+		count = list[MPAK_SENDLIST_COUNT];
+	if ((class_type & MPAK_FLAG_EXTERN) || type < MPAK_PSUB_TEXT || type > MPAK_PSUB_HPDATA
+	 || count < 1 || count > MPAK_SENDLIST_MAX_ADDRESSEES) {
+		memcpy(copy, mpak, mpak_len);
+		link_set_traffic_state(copy, MPAK_TS_NO_TRANSFER);
+		LOGP_CHAN(DDSP, LOGL_NOTICE, "MPAK from MAN=%06X (%d bytes): its address list cannot be used, returned "
+			  "to its sender with traffic state NO_TRANSFER.\n", sender, mpak_len);
+		link_mpak_queue(mobitex, sender, copy, mpak_len);
+		return;
+	}
+	LOGP_CHAN(DDSP, LOGL_INFO, "MPAK from MAN=%06X (%d bytes) with an address list: one copy to each of %d "
+		  "addressees.\n", sender, mpak_len, count);
+	memcpy(copy, mpak, MPAK_HEADER_BYTES);
+	copy[MPAK_FLAGS] &= (uint8_t)~MPAK_FLAG_SENDLIST;
+	memcpy(copy + MPAK_HEADER_BYTES, list + MPAK_SENDLIST_BYTES, (size_t)(copy_len - MPAK_HEADER_BYTES));
+	for (i = 0; i < count; i++) {
+		memcpy(copy + MPAK_ADDRESSEE, list + MPAK_SENDLIST_MANS + MOBITEX_MAN_BYTES * i, MOBITEX_MAN_BYTES);
+		link_switch_one(mobitex, copy, copy_len);
+	}
+}
+
+/* An MPAK from a mobile, switched to its addressee or, with an address list, to each one listed */
+void link_switch_mpak(mobitex_t *mobitex, const uint8_t *mpak, int mpak_len)
+{
+	if (mpak_len < MPAK_HEADER_BYTES || mpak_len > MOBITEX_FRAME_DATA_BYTES)
+		return;
+	if (mpak[MPAK_FLAGS] & MPAK_FLAG_SENDLIST)
+		link_switch_sendlist(mobitex, mpak, mpak_len);
+	else
+		link_switch_one(mobitex, mpak, mpak_len);
 }
 
 /* The queue head of a mobile has failed, for the reason why. */
