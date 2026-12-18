@@ -734,7 +734,8 @@ static void mobitex_rx_base_id(const mobitex_t *mobitex, char base_id[MOBITEX_RX
 }
 
 /* A LOWPOWER MPAK is taken as the type it stands for, with no traffic state and no flags: its
- * flags byte holds that type instead, and the mobile's mode, which is taken as a MODE MPAK's. */
+ * flags byte holds that type instead, and the mobile's mode, which is taken as a MODE MPAK's. An
+ * undefined subtype stays LOWPOWER, which nothing answers. */
 static void mobitex_rx_lowpower(mobitex_t *mobitex, mobitex_mpak_header_t *header)
 {
 	uint8_t flags = mobitex->rx_stream[MOBITEX_MPAK_FLAGS];
@@ -746,10 +747,15 @@ static void mobitex_rx_lowpower(mobitex_t *mobitex, mobitex_mpak_header_t *heade
 	if (!mobitex_is_mobile_mode(mobitex)
 	    && (sss <= MPAK_LOWPOWER_SSS_BATTERY_MAX || sss == MPAK_LOWPOWER_SSS_NORMAL))
 		link_mode(mobitex, header->sender_man, sss != MPAK_LOWPOWER_SSS_NORMAL);
-	header->mpak_type = flags & MPAK_LOWPOWER_TYPE_MASK;
 	header->traffic_state = MPAK_TS_OK;
 	header->reserve_f = header->unknown_f = 0;
 	header->sendlist_f = header->posack_f = header->mailbox_f = 0;
+	if (!mobitex_lowpower_subtype_defined(flags & MPAK_LOWPOWER_TYPE_MASK)) {
+		LOGP_CHAN(DDSP, LOGL_NOTICE, "LOWPOWER from MAN=%06X: undefined subtype %d, not handled.\n",
+			  header->sender_man, flags & MPAK_LOWPOWER_TYPE_MASK);
+		return;
+	}
+	header->mpak_type = flags & MPAK_LOWPOWER_TYPE_MASK;
 }
 
 /* The flags of an MPAK header as logged: MAILBOX, POSACK, SENDLIST, UNKNOWN and EXTERN, each
