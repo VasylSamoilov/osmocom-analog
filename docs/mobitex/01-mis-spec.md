@@ -384,7 +384,7 @@ Legend (L10114-10120): "A = ACTIVE packet (No delay)", "DA = Delayed ACTIVE pack
 |---|---|
 | 1-3 | Sender MAN, 24-bit binary (e.g. 12345678 = BC 61 4E, L14313-14322) |
 | 4-6 | Addressee MAN. "the MOBITEX network" = MAN 1 (L12590, L11431 "Man=1") |
-| 7 | bits 7-5 traffic state (0 OK, 1 FROM_MAIL, 2 IN_MAIL, 3 NO_TRANSFER, 4 ILLEGAL, 5 CONGEST, 6 ERROR; L12996-13073, decoded from raw); bit 4 RESERV_F = 0; bit 3 UNKNOWN_F; bit 2 SENDLIST_F; bit 1 POSACK_F; bit 0 MAILBOX_F |
+| 7 | bits 7-5 traffic state (0 OK, 1 FROM_MAIL, 2 IN_MAIL, 3 NO_TRANSFER, 4 ILLEGAL, 5 CONGEST, 6 ERROR; L12996-13073, decoded from raw; the list gives only the values 0-6, L12998-13001. A BUSY state for voice traffic is named in L10206 and L13752 but has no value here; the BlackBerry radio API lists TS_DESTINATION_BUSY after the seven MIS states, i.e. as 7, sdk-blackberry-radio-api-mobitex-2.5 L264-271); bit 4 RESERV_F = 0; bit 3 UNKNOWN_F; bit 2 SENDLIST_F; bit 1 POSACK_F; bit 0 MAILBOX_F |
 | 8 | bits 7-6 packet class (0 = PSUBCOM, 3 = DTESERV); bit 5 EXTERN_F; bits 4-0 packet type |
 
 - An address list, if present, occupies octets 9-30 (22 octets: count + 7 x 3-octet MAN), and the type-dependent part then starts at octet 31 (L13249-13279).

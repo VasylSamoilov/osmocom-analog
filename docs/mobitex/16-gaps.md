@@ -2,7 +2,7 @@
 
 The plan for what comes next is in `TODO.md`.
 
-Summary of the conformance table in `15-standard-conformance.md` (2026-12-15): what the standard (MIS, MASC) specifies against what osmocom's base does. Details, sources and code references are in 15.
+Summary of the conformance table in `15-standard-conformance.md` (2026-12-18): what the standard (MIS, MASC) specifies against what osmocom's base does. Details, sources and code references are in 15.
 
 ## Counts (15, sections 1–9)
 
@@ -27,13 +27,13 @@ Many "Implemented" rows on the radio and link layers are [inf]: MIS Open leaves 
 ## Gaps
 
 - ~~No switching between subscribers~~: done (an MPAK to another subscriber is switched to it, else returned with NO_TRANSFER).
-- ~~No network time stamp~~: done (minutes since 1985-01-01, on downlink PSUBCOM MPAKs).
+- ~~No network time stamp~~: done (minutes since 1985-01-01, on downlink PSUBCOM MPAKs). The 24-bit count runs out in November 2016; `--retro-time` (on by default) moves the date to the latest year up to 2015 with the same calendar.
 - **No ESN check:** DIE, TIME, AREALIST, ESNREQ, INFOREQ and ROAMORD are never sent.
 - **LOGINREQ is always granted.**
 - **Only group 7** (All Terminals) exists.
 - **SENDLIST and UNKNOWN_F are not handled.**
 - **No standard host interface:** `gateway.c` uses its own UDP format, not MDOT, X.25 or fixed-terminal MASC.
-- **REVISION INFO defaults to 0** (`--revision-info`): the short ACK (SBF_ACK) is decoded when a terminal uses it; LOWPOWER is only logged and SKIPNUM is not used (14).
+- **REVISION INFO defaults to 0** (`--revision-info`): the short ACK (SBF_ACK) is decoded when a terminal uses it; LOWPOWER is decoded and its SSS sets the mobile's mode, but the SKIPNUM it carries is not used (14).
 - **The SVP3 channel list** is read correctly by the Palm only by coincidence (09 §3).
 - **Defaults** that follow the real capture or the Palm instead of the MIS typical value (15 §10): MAX_REP MOB 3 vs 4, GOOD/BAD 9/9 vs 5/1, SCAN_TIME, SVP3 PERIOD 1 vs 5, seq 1–14, REVISION INFO 0.
 
