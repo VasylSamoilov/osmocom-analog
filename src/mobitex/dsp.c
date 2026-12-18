@@ -291,6 +291,7 @@ static int rx_short_block(mobitex_t *mobitex)
 
 	if (mobitex_decode_short_block(mobitex, mobitex->rx_block_buf, data, &fec_errors) == 0
 	 && fec_errors <= MOBITEX_MAX_FEC_ERRORS) {
+		mobitex_explain_short_block(mobitex, data, fec_errors);
 		mobitex_rx_sbf_ack(mobitex, data);
 		mobitex->fsk_rx_state = MOBITEX_RX_HUNT;
 		return 1;

@@ -540,13 +540,14 @@ static const char *explain_cflags(uint8_t cflags)
 }
 
 /* The first line of a frame: its start (the first bit of its bit sync), its length on air with
- * that many blocks, the gap since the end of the frame before, its frame sync and header */
-static void explain_header_line(mobitex_t *mobitex, const char *what, int blocks)
+ * that many bits of blocks after the header, the gap since the end of the frame before, its frame
+ * sync and header */
+static void explain_header_line(mobitex_t *mobitex, const char *what, int block_bits)
 {
 	const mobitex_frame_header_t *header = &mobitex->frame_header;
 	int index = mobitex->rx_frsync_index;
-	double length = (double)(MOBITEX_BITSYNC_BITS + MOBITEX_FRSYNC_BITS + MOBITEX_HEADER_BITS
-				 + blocks * MOBITEX_BLOCK_BITS) / MOBITEX_BAUD;
+	double length = (double)(MOBITEX_BITSYNC_BITS + MOBITEX_FRSYNC_BITS + MOBITEX_HEADER_BITS + block_bits)
+			/ MOBITEX_BAUD;
 
 	printf("%9.3f s  %s, %.1f ms", mobitex->rx_frame_s, what, length * EXPLAIN_MS_PER_S);
 	if (mobitex->rx_explain_end > 0.0)
@@ -562,6 +563,34 @@ void mobitex_explain_header_only(mobitex_t *mobitex, const char *what)
 {
 	if (mobitex_explain)
 		explain_header_line(mobitex, what, 0);
+}
+
+void mobitex_explain_short_block(mobitex_t *mobitex, const uint8_t data[MOBITEX_SHORT_DATA_BYTES], int fec_errors)
+{
+	uint8_t tag_seq = data[MOBITEX_SBF_ACK_SEQ];
+	int i;
+
+	if (!mobitex_explain)
+		return;
+	explain_header_line(mobitex, "short block", MOBITEX_SHORT_BITS);
+	printf(EXPLAIN_INDENT "bytes %d-%d = %06X  MAN: the sender\n", MOBITEX_SBF_ACK_MAN,
+	       MOBITEX_SBF_ACK_MAN + MOBITEX_MAN_BYTES - 1,
+	       osmo_load32be_ext_2(data + MOBITEX_SBF_ACK_MAN, MOBITEX_MAN_BYTES));
+	if ((tag_seq & MOBITEX_SBF_ACK_TAG_MASK) == MOBITEX_SBF_ACK_TAG)
+		printf(EXPLAIN_INDENT "byte %2d = %02X  SBF_ACK tag %d (bits 7-4), sequence number %d (bits 3-0) "
+		       "of the acknowledged MRM\n", MOBITEX_SBF_ACK_SEQ, tag_seq,
+		       tag_seq >> MOBITEX_LC_NIBBLE_BITS, tag_seq & MOBITEX_LC_NIBBLE_MASK);
+	else
+		printf(EXPLAIN_INDENT "byte %2d = %02X  tag %d (bits 7-4): not an SBF_ACK, the block is dropped\n",
+		       MOBITEX_SBF_ACK_SEQ, tag_seq, tag_seq >> MOBITEX_LC_NIBBLE_BITS);
+	printf(EXPLAIN_INDENT "short block:");
+	for (i = 0; i < MOBITEX_SHORT_DATA_BYTES; i++)
+		printf(" %02X", data[i]);
+	printf("  ");
+	explain_text(data, MOBITEX_SHORT_DATA_BYTES);
+	printf("\n");
+	if (fec_errors)
+		printf(EXPLAIN_INDENT "FEC corrected %d bit errors\n", fec_errors);
 }
 
 void mobitex_explain_frame(mobitex_t *mobitex, const char *name)
@@ -582,7 +611,7 @@ void mobitex_explain_frame(mobitex_t *mobitex, const char *name)
 	fr.len = fr.blocks * MOBITEX_DATA_BYTES;
 	fr.bad = mobitex->rx_bad_blocks;
 
-	explain_header_line(mobitex, name, fr.blocks);
+	explain_header_line(mobitex, name, fr.blocks * MOBITEX_BLOCK_BITS);
 	explain_link_control(mobitex, &fr, name);
 	switch (mobitex->link_control.frame_id) {
 	case MOBITEX_FT_FRI:
