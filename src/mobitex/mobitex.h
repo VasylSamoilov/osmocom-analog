@@ -214,6 +214,11 @@ enum mobitex_bkd_offset {
 #define MOBITEX_MPAK_MAX_BYTES	(MOBITEX_FRAME_DATA_BYTES - MOBITEX_LC_BYTES)
 #define MPAK_PAYLOAD_MAX_BYTES	(MOBITEX_MPAK_MAX_BYTES - MPAK_HEADER_BYTES)
 #define MOBITEX_TEXT_MAX_BYTES	(MPAK_PAYLOAD_MAX_BYTES - MPAK_TIME_BYTES)
+/* The time stamp counts minutes of local time from 1985-01-01 00:00, which is this many seconds
+ * after 1970-01-01 00:00 */
+#define MOBITEX_TIME_EPOCH_S	473385600
+/* Room for a time stamp shown as a date by mobitex_time_text() */
+#define MOBITEX_TIME_TEXT_BYTES	20
 enum mobitex_mpak_header_offset {
 	MPAK_SENDER		= 0,	/* the sender's MAN, 3 bytes */
 	MPAK_ADDRESSEE		= 3,	/* the addressee's MAN, 3 bytes */
@@ -883,6 +888,7 @@ void mobitex_tx_idle_tick(mobitex_t *mobitex);
 void mobitex_tx_mrm_frame(mobitex_t *mobitex, uint32_t lc_man, uint8_t seq, const uint8_t *mpak, int mpak_len, int re);
 void mobitex_tx_response_now(mobitex_t *mobitex, uint8_t frame_type, uint32_t dest_man, uint8_t seq_num);
 double mobitex_frame_seconds(const mobitex_t *mobitex, int blocks);
+void mobitex_time_text(const uint8_t *stamp, char *buf, int bufsize);
 /* link.c */
 extern mobitex_link_params_t mobitex_link_defaults;
 void link_mpak_queue(mobitex_t *mobitex, uint32_t dest_man, const uint8_t *mpak, int mpak_len);

@@ -425,10 +425,13 @@ static void explain_psubcom(const mobitex_t *mobitex, uint8_t type, int external
 {
 	const uint8_t *stream = mobitex->rx_stream;
 	int pos = MOBITEX_LC_BYTES + MPAK_HEADER_BYTES;
+	char date[MOBITEX_TIME_TEXT_BYTES];
 
-	if (pos + MPAK_TIME_BYTES <= mobitex->rx_stream_len)
-		printf(EXPLAIN_INDENT "bytes %d-%d = %02X%02X%02X  time stamp\n", pos, pos + MPAK_TIME_BYTES - 1,
-		       stream[pos], stream[pos + 1], stream[pos + 2]);
+	if (pos + MPAK_TIME_BYTES <= mobitex->rx_stream_len) {
+		mobitex_time_text(stream + pos, date, sizeof(date));
+		printf(EXPLAIN_INDENT "bytes %d-%d = %02X%02X%02X  time stamp %s\n",
+		       pos, pos + MPAK_TIME_BYTES - 1, stream[pos], stream[pos + 1], stream[pos + 2], date);
+	}
 	pos += MPAK_TIME_BYTES;
 	if (!external && (type == MPAK_PSUB_HPDATA || type == MPAK_PSUB_STATUS) && pos < mobitex->rx_stream_len) {
 		if (type == MPAK_PSUB_HPDATA)

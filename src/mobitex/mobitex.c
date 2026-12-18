@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <errno.h>
 #include <osmocom/core/bit16gen.h>
 #include <osmocom/core/bit32gen.h>
@@ -472,12 +473,30 @@ static void mobitex_decode_dteserv_sub_man(const struct mobitex_rx_payload *payl
 	snprintf(buf, bufsize, "SubMAN=%06X", mobitex_payload_man(payload, MPAK_DTE_AT_SUB_MAN));
 }
 
-/* TIME: the 3 time bytes, shown as hex */
+/* A 3-byte time stamp as the date and time it gives, "YYYY-MM-DD HH:MM", or "not set" when it is 0
+ * as a sender leaves it. The stamp counts local wall-clock minutes, so it is converted without a
+ * time zone. */
+void mobitex_time_text(const uint8_t *stamp, char *buf, int bufsize)
+{
+	uint32_t minutes = osmo_load32be_ext_2(stamp, MPAK_TIME_BYTES);
+	time_t seconds = MOBITEX_TIME_EPOCH_S + (time_t)minutes * MOBITEX_S_PER_MINUTE;
+	struct tm date;
+
+	if (!minutes || !gmtime_r(&seconds, &date)) {
+		snprintf(buf, bufsize, "not set");
+		return;
+	}
+	strftime(buf, (size_t)bufsize, "%Y-%m-%d %H:%M", &date);
+}
+
+/* TIME: the 3 time bytes as hex, and the date they give */
 static void mobitex_decode_dteserv_time(const struct mobitex_rx_payload *payload, char *buf, int bufsize)
 {
-	const uint8_t *time = payload->data + MPAK_DTE_AT_TIME;
+	const uint8_t *stamp = payload->data + MPAK_DTE_AT_TIME;
+	char date[MOBITEX_TIME_TEXT_BYTES];
 
-	snprintf(buf, bufsize, "Time=%02X:%02X:%02X", time[0], time[1], time[2]);
+	mobitex_time_text(stamp, date, sizeof(date));
+	snprintf(buf, bufsize, "Time=%02X%02X%02X (%s)", stamp[0], stamp[1], stamp[2], date);
 }
 
 /* GROUPLIST, FLEXLIST: the count, and the MANs the payload holds of them */
@@ -589,10 +608,12 @@ static void mobitex_fmt_text(const struct mobitex_rx_payload *payload, char *tex
 static void mobitex_decode_psubcom(const struct mobitex_rx_payload *payload, uint8_t mpak_type, uint8_t extern_f,
 				   char *buf, int bufsize)
 {
-	char data[MOBITEX_RX_PAYLOAD_TEXT_BYTES];
+	char data[MOBITEX_RX_PAYLOAD_TEXT_BYTES], date[MOBITEX_TIME_TEXT_BYTES];
 	int pos, hp_len;
 
-	pos = snprintf(buf, bufsize, "Time=%02X%02X%02X ", payload->data[0], payload->data[1], payload->data[2]);
+	mobitex_time_text(payload->data, date, sizeof(date));
+	pos = snprintf(buf, bufsize, "Time=%02X%02X%02X (%s) ", payload->data[0], payload->data[1], payload->data[2],
+		       date);
 	if (extern_f)
 		mpak_type = MPAK_PSUB_DATA;
 	switch (mpak_type) {
