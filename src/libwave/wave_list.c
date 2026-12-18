@@ -283,87 +283,135 @@ int wave_list_first(const char *name, char *first, size_t size)
 	return n ? 0 : -ENOENT;
 }
 
-/* n digits at p: their value, p moved on; -1 if not */
-static long long digits(const char **p, int min, int max)
-{
-	long long v = 0;
-	int n = 0;
+#define DATE_DIGITS	8	/* yyyyMMdd */
+#define TIME_DIGITS	6	/* HHmmss */
+#define FIELD_DIGITS	2	/* HH, mm, ss, dd, MM of SDR++ */
+#define YEAR_DIGITS	4
+#define FREQ_DIGITS	18	/* at most, a frequency in Hz or kHz */
+#define RATE_DIGITS	10	/* at most, a rate in S/s */
+#define DECIMAL		10
+#define HZ_PER_KHZ	1e3
 
-	while (isdigit((unsigned char)**p) && n < max) {
-		v = v * 10 + (**p - '0');
-		(*p)++;
-		n++;
+/* between min and max digits at *at: their value, *at moved on; -1 if not */
+static long long digits(const char **at, int min, int max)
+{
+	long long value = 0;
+	int count = 0;
+
+	while (isdigit((unsigned char)**at) && count < max) {
+		value = value * DECIMAL + (**at - '0');
+		(*at)++;
+		count++;
 	}
-	if (n < min || isdigit((unsigned char)**p))
+	if (count < min || isdigit((unsigned char)**at))
 		return -1;
-	return v;
+	return value;
 }
 
-static int lit(const char **p, const char *s)
+/* the text at *at: *at moved past it; 0 if it is not there */
+static int lit(const char **at, const char *text)
 {
-	size_t n = strlen(s);
+	size_t len = strlen(text);
 
-	if (strncmp(*p, s, n))
+	if (strncmp(*at, text, len) != 0)
 		return 0;
-	*p += n;
+	*at += len;
 	return 1;
 }
 
 /* yyyyMMdd_HHmmss */
-static int stamp(const char **p)
+static int stamp(const char **at)
 {
-	return digits(p, 8, 8) >= 0 && lit(p, "_") && digits(p, 6, 6) >= 0;
+	return digits(at, DATE_DIGITS, DATE_DIGITS) >= 0 && lit(at, "_") && digits(at, TIME_DIGITS, TIME_DIGITS) >= 0;
+}
+
+/* a frequency's digits at *at into *freq: 1 if they are there */
+static int frequency(const char **at, long long *freq)
+{
+	*freq = digits(at, 1, FREQ_DIGITS);
+	return *freq >= 0;
+}
+
+/* SDRSharp_<yyyyMMdd>_<HHmmss>Z_<f>{Hz|kHz}_IQ.wav */
+static int sdrsharp(const char *at, double *centre)
+{
+	long long freq;
+
+	if (!lit(&at, "SDRSharp_") || !stamp(&at) || !lit(&at, "Z_") || !frequency(&at, &freq))
+		return 0;
+	if (lit(&at, "kHz_IQ.wav") && !*at) {
+		*centre = (double)freq * HZ_PER_KHZ;
+		return 1;
+	}
+	if (lit(&at, "Hz_IQ.wav") && !*at) {
+		*centre = (double)freq;
+		return 1;
+	}
+	return 0;
+}
+
+/* HDSDR_<yyyyMMdd>_<HHmmss>{Z|z}_<f>kHz_RF.wav */
+static int hdsdr(const char *at, double *centre)
+{
+	long long freq;
+
+	if (!lit(&at, "HDSDR_") || !stamp(&at) || !(lit(&at, "Z_") || lit(&at, "z_")) || !frequency(&at, &freq)
+	 || !lit(&at, "kHz_RF.wav") || *at)
+		return 0;
+	*centre = (double)freq * HZ_PER_KHZ;
+	return 1;
+}
+
+/* digits, a separator, digits, a separator, digits (SDR++'s time and date) */
+static int three_fields(const char **at, char sep, int last_digits)
+{
+	char text[2] = { sep, '\0' };
+
+	return digits(at, FIELD_DIGITS, FIELD_DIGITS) >= 0 && lit(at, text)
+	    && digits(at, FIELD_DIGITS, FIELD_DIGITS) >= 0 && lit(at, text)
+	    && digits(at, last_digits, last_digits) >= 0;
+}
+
+/* baseband_<f>Hz_<HH-mm-ss>_<dd-MM-yyyy>.wav (SDR++'s default template) */
+static int sdrpp(const char *at, double *centre)
+{
+	long long freq;
+
+	if (!lit(&at, "baseband_") || !frequency(&at, &freq) || !lit(&at, "Hz_")
+	 || !three_fields(&at, '-', FIELD_DIGITS) || !lit(&at, "_") || !three_fields(&at, '-', YEAR_DIGITS)
+	 || !lit(&at, ".wav") || *at)
+		return 0;
+	*centre = (double)freq;
+	return 1;
+}
+
+/* gqrx_<yyyyMMdd>_<HHmmss>_<f>_<rate>_fc.{raw|sigmf-data} */
+static int gqrx(const char *at, double *centre, int *rate, char *type, size_t type_size)
+{
+	long long freq, samplerate;
+
+	if (!lit(&at, "gqrx_") || !stamp(&at) || !lit(&at, "_") || !frequency(&at, &freq) || !lit(&at, "_"))
+		return 0;
+	samplerate = digits(&at, 1, RATE_DIGITS);
+	if (samplerate <= 0 || !lit(&at, "_fc.") || (strcmp(at, "raw") != 0 && strcmp(at, "sigmf-data") != 0))
+		return 0;
+	*centre = (double)freq;
+	*rate = (int)samplerate;
+	/* raw: complex float 32 (the SigMF one says it in its -meta) */
+	if (!strcmp(at, "raw") && type_size)
+		snprintf(type, type_size, "cf32");
+	return 1;
 }
 
 int wave_iq_name_info(const char *name, double *centre, int *rate, char *type, size_t type_size)
 {
-	const char *base = strrchr(name, '/'), *p;
-	long long f, r;
+	const char *base = strrchr(name, '/');
 
 	*centre = 0.0;
 	*rate = 0;
 	if (type_size)
 		type[0] = '\0';
 	base = base ? base + 1 : name;
-
-	/* SDR# */
-	p = base;
-	if (lit(&p, "SDRSharp_") && stamp(&p) && lit(&p, "Z_") && (f = digits(&p, 1, 18)) >= 0) {
-		if (lit(&p, "kHz_IQ.wav") && !*p) {
-			*centre = f * 1e3;
-			return 1;
-		}
-		if (lit(&p, "Hz_IQ.wav") && !*p) {
-			*centre = (double)f;
-			return 1;
-		}
-	}
-	/* HDSDR */
-	p = base;
-	if (lit(&p, "HDSDR_") && stamp(&p) && (lit(&p, "Z_") || lit(&p, "z_")) && (f = digits(&p, 1, 18)) >= 0
-	 && lit(&p, "kHz_RF.wav") && !*p) {
-		*centre = f * 1e3;
-		return 1;
-	}
-	/* SDR++ (the default template) */
-	p = base;
-	if (lit(&p, "baseband_") && (f = digits(&p, 1, 18)) >= 0 && lit(&p, "Hz_")
-	 && digits(&p, 2, 2) >= 0 && lit(&p, "-") && digits(&p, 2, 2) >= 0 && lit(&p, "-") && digits(&p, 2, 2) >= 0 && lit(&p, "_")
-	 && digits(&p, 2, 2) >= 0 && lit(&p, "-") && digits(&p, 2, 2) >= 0 && lit(&p, "-") && digits(&p, 4, 4) >= 0
-	 && lit(&p, ".wav") && !*p) {
-		*centre = (double)f;
-		return 1;
-	}
-	/* GQRX */
-	p = base;
-	if (lit(&p, "gqrx_") && stamp(&p) && lit(&p, "_") && (f = digits(&p, 1, 18)) >= 0 && lit(&p, "_")
-	 && (r = digits(&p, 1, 10)) > 0 && lit(&p, "_fc.") && (!strcmp(p, "raw") || !strcmp(p, "sigmf-data"))) {
-		*centre = (double)f;
-		*rate = (int)r;
-		/* raw: complex float 32 (the SigMF one says it in its -meta) */
-		if (!strcmp(p, "raw") && type_size)
-			snprintf(type, type_size, "cf32");
-		return 1;
-	}
-	return 0;
+	return sdrsharp(base, centre) || hdsdr(base, centre) || sdrpp(base, centre)
+	    || gqrx(base, centre, rate, type, type_size);
 }

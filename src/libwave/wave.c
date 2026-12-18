@@ -50,6 +50,7 @@ volatile int wave_blocking = 0;
 #define BLOCKING(priv) (wave_blocking || (priv)->block)
 
 #define WAVE_LEFT_UNKNOWN	((uint64_t)INT64_MAX) /* 'left' while the length is not known */
+#define MS_PER_S		1000
 
 void wave_set_blocking(int on)
 {
@@ -1030,11 +1031,11 @@ static void *playback_child(void *arg)
 			to_read = space;
 		if (priv->tremain != WAVE_FRAMES_UNKNOWN && (uint64_t)to_read > priv->tremain)
 			to_read = priv->tremain;
-		/* a pipe: what it holds now, at least 1 ms of frames (a wait for those only). fread()
-		 * returns only when it has all it was asked for: asked for the whole free ring, it held
-		 * the stream back until that much (up to the ring's seconds) had come through the pipe. */
+		/* a pipe: asked only for what it holds now, at least 1 ms of frames, because fread()
+		 * returns only when it has all it was asked for */
 		if (priv->tstream) {
-			int avail = 0, least = seg->fmt.frame * (seg->fmt.samplerate / 1000 > 0 ? seg->fmt.samplerate / 1000 : 1);
+			int per_ms = seg->fmt.samplerate / MS_PER_S;
+			int avail = 0, least = seg->fmt.frame * (per_ms > 0 ? per_ms : 1);
 
 			if (ioctl(fileno(seg->fp), FIONREAD, &avail) < 0 || avail < least)
 				avail = least;
