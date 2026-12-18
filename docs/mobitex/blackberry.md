@@ -135,6 +135,9 @@ recipients go to hook programs (`BRAMBLE_HOOKS`, one a route; the example pager 
 POCSAG page): a hook's exit 0 is confirmed (0xFB), a failure refused (0xFE 0x23 with its error
 line); one message can get both, for its different recipients. `IAP:<n>` is taken as another
 handheld of ours (n its MAN in decimal) and gets the message as a mail in its inbox.
+Bramble takes datagrams only from its base (`BRAMBLE_BASE`, host[:port], default 127.0.0.1);
+a base on another machine must be named there. Its other settings are in
+`tools/mobitex/bramble/README.md`.
 
 ### Address lookup (ALP)
 
