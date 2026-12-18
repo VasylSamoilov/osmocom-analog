@@ -207,8 +207,9 @@ handheld has confirmed them yet (see Open).
   much longer than its slots.
 - **Free slots.** It counts the free slots of FRI byte 7 (FREE_SLOTS); a Palm VII counts byte 6
   (RAND_SLOTS). The base sends the same value in both.
-- **SVP6 traffic list length.** It reads SVP6 byte 0xC as the number of MANs in the list; a Palm
-  VII reads it as the number of list blocks (08 §11.6). The base sends the number of MANs with as
+- **SVP6 traffic list length.** It reads SVP6 byte 0xC as the number of MANs in the list, as a
+  dedicated Mobitex modem does too; a Palm VII reads it as the number of list
+  blocks (08 §11.6). The base sends the number of MANs with as
   many list blocks as MANs by default (`--svp6-count both`), which both read right; `blocks` and
   `mans` send one reading only.
 
