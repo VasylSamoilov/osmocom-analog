@@ -84,6 +84,14 @@
 /* The network's time stamp counts minutes from 1985-01-01 00:00; struct tm counts years from 1900 */
 #define LINK_TIME_EPOCH_YEAR	1985
 #define LINK_TM_YEAR_BASE	1900
+/* 1985-01-01 was a Tuesday (struct tm counts weekdays from Sunday = 0) */
+#define LINK_TIME_EPOCH_WDAY	2
+/* The last year whose minutes all fit in the 24-bit stamp: they run out in November 2016 */
+#define LINK_TIME_LAST_YEAR	2015
+#define LINK_DAYS_PER_WEEK	7
+#define LINK_DAYS_PER_YEAR	365
+#define LINK_HOURS_PER_DAY	24
+#define LINK_MINUTES_PER_HOUR	60
 
 /* The answer to a downlink frame (ACK, NACK, REB) and an AKT are one block */
 #define LINK_ANSWER_BLOCKS	1
@@ -106,6 +114,7 @@ mobitex_link_params_t mobitex_link_defaults = {
 	.svp3_period   = LINK_SVP3_PERIOD,
 	.svp5_timeout  = LINK_SVP5_TIMEOUT_MIN * MOBITEX_S_PER_MINUTE,
 	.svp5_recover  = LINK_SVP5_RECOVER_S,
+	.retro_time    = 1,
 };
 
 /* ---- MPAKs and queues ---- */
@@ -514,10 +523,41 @@ int link_mpak_room(mobitex_t *mobitex, uint32_t man)
 	return mobitex->link_pending < mobitex->link.pending_queue;
 }
 
+/* Gregorian leap years: every 4th, but not every 100th unless every 400th */
+#define LINK_LEAP_EVERY		4
+#define LINK_LEAP_NOT_EVERY	100
+#define LINK_LEAP_STILL_EVERY	400
+
+static int link_leap_year(int year)
+{
+	return (year % LINK_LEAP_EVERY == 0 && year % LINK_LEAP_NOT_EVERY != 0) || year % LINK_LEAP_STILL_EVERY == 0;
+}
+
+/* The stamp of a local time after LINK_TIME_LAST_YEAR, with the date moved to the latest year up to
+ * then that has the same calendar (leap year or not, the same weekday on 1 January): a terminal
+ * shows the right day, month, weekday and time, and the minutes do not wrap. */
+static uint32_t link_retro_minute(const struct tm *local)
+{
+	int year = local->tm_year + LINK_TM_YEAR_BASE;
+	int jan1_wday = ((local->tm_wday - local->tm_yday) % LINK_DAYS_PER_WEEK + LINK_DAYS_PER_WEEK)
+			% LINK_DAYS_PER_WEEK;
+	int days = 0, match_days = 0;
+	int past;
+
+	for (past = LINK_TIME_EPOCH_YEAR; past <= LINK_TIME_LAST_YEAR; past++) {
+		if (link_leap_year(past) == link_leap_year(year)
+		 && (LINK_TIME_EPOCH_WDAY + days) % LINK_DAYS_PER_WEEK == jan1_wday)
+			match_days = days;
+		days += LINK_DAYS_PER_YEAR + link_leap_year(past);
+	}
+	return ((uint32_t)(match_days + local->tm_yday) * LINK_HOURS_PER_DAY + (uint32_t)local->tm_hour)
+	       * LINK_MINUTES_PER_HOUR + (uint32_t)local->tm_min;
+}
+
 /* The network's time stamp (MASC/MPAK "Time"): the minutes of local time since 1985-01-01 00:00,
  * inserted when the packet enters the network; senders leave it 0. Its 3 bytes keep the low 24
- * bits. */
-static uint32_t link_network_minute(void)
+ * bits, or with retro_time the date is moved back as above. */
+static uint32_t link_network_minute(const mobitex_t *mobitex)
 {
 	time_t now = time(NULL);
 	struct tm local;
@@ -526,6 +566,8 @@ static uint32_t link_network_minute(void)
 			       .tm_isdst = -1 };
 
 	localtime_r(&now, &local);
+	if (mobitex->link.retro_time && local.tm_year + LINK_TM_YEAR_BASE > LINK_TIME_LAST_YEAR)
+		return link_retro_minute(&local);
 	epoch = mktime(&epoch_tm);
 	/* both converted to local wall-clock time the same way */
 	return (uint32_t)((now + local.tm_gmtoff - (epoch + epoch_tm.tm_gmtoff)) / MOBITEX_S_PER_MINUTE);
@@ -533,7 +575,7 @@ static uint32_t link_network_minute(void)
 
 /* User data (PSUBCOM: TEXT, DATA, STATUS, HPDATA) carries the time in its first 3 bytes: stamped
  * here when the sender left it 0. */
-static void link_mpak_stamp_time(mobitex_mrm_t *mrm)
+static void link_mpak_stamp_time(const mobitex_t *mobitex, mobitex_mrm_t *mrm)
 {
 	uint8_t class_type = mrm->data[MPAK_CLASS_TYPE];
 	uint8_t *stamp = mrm->data + MPAK_HEADER_BYTES;
@@ -541,7 +583,7 @@ static void link_mpak_stamp_time(mobitex_mrm_t *mrm)
 	if (mrm->len < MPAK_HEADER_BYTES + MPAK_TIME_BYTES || (class_type >> MPAK_CLASS_SHIFT) != MPAK_CLASS_PSUBCOM
 	 || (class_type & MPAK_FLAG_EXTERN) || osmo_load32be_ext_2(stamp, MPAK_TIME_BYTES))
 		return;
-	osmo_store32be_ext(link_network_minute(), stamp, MPAK_TIME_BYTES);
+	osmo_store32be_ext(link_network_minute(mobitex), stamp, MPAK_TIME_BYTES);
 }
 
 /* Queue a downlink MPAK (header and payload) to a mobile. The base holds BASE STATION PENDING
@@ -567,7 +609,7 @@ void link_mpak_queue(mobitex_t *mobitex, uint32_t dest_man, const uint8_t *mpak,
 	}
 	memcpy(mrm->data, mpak, mpak_len);
 	mrm->len = mpak_len;
-	link_mpak_stamp_time(mrm);
+	link_mpak_stamp_time(mobitex, mrm);
 	if (mo->inactive) {
 		link_mpak_undeliverable(mobitex, mo, mrm, MPAK_TS_NO_TRANSFER);
 		return;

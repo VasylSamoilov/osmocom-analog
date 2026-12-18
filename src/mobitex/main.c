@@ -330,6 +330,12 @@ static void print_help_link(void)
 	printf("        How long the mailbox keeps an MPAK (default %.0f).\n", link->mailbox_time / MOBITEX_S_PER_MINUTE);
 	printf("    --mailbox-size <n>\n");
 	printf("        MPAKs the mailbox keeps per mobile (default %d).\n", link->mailbox_size);
+	printf("    --retro-time <0|1>\n");
+	printf("        1: the time stamp of a downlink MPAK carries today's date in the latest year up\n");
+	printf("        to 2015 with the same calendar (2026 as 2015), so that its 24-bit minutes since\n");
+	printf("        1985, which ran out in November 2016, do not wrap; the terminal shows the right\n");
+	printf("        day, month, weekday and time. 0: the minutes are cut to 24 bits (default %d).\n",
+	       link->retro_time);
 	printf("    --ul-delay <ms>\n");
 	printf("        Start value of the shift from the end of a frame to the mobile's answer on the\n");
 	printf("        uplink: radio, SDR and processing latency both ways plus the mobile's\n");
@@ -499,6 +505,7 @@ void print_help(const char *arg0)
 #define OPT_EXPLAIN		328
 #define OPT_BATTERY_SAVING	329
 #define OPT_SVP5_RECOVER	330
+#define OPT_RETRO_TIME		331
 
 /* How an option's parameter is read into its variable */
 enum option_kind {
@@ -701,6 +708,7 @@ static const struct mobitex_option mobitex_options[] = {
 	{ OPT_MAILBOX, "mailbox", OPTION_FLAG, .int_value = &mobitex_link_defaults.mailbox },
 	{ OPT_MAILBOX_TIME, "mailbox-time", OPTION_MINUTES, .double_value = &mobitex_link_defaults.mailbox_time },
 	{ OPT_MAILBOX_SIZE, "mailbox-size", OPTION_INT, .int_value = &mobitex_link_defaults.mailbox_size },
+	{ OPT_RETRO_TIME, "retro-time", OPTION_INT, .int_value = &mobitex_link_defaults.retro_time, .max = 1 },
 	{ OPT_UL_DELAY, "ul-delay", OPTION_MS, .double_value = &mobitex_link_defaults.ul_delay },
 	{ OPT_UL_SLACK, "ul-slack", OPTION_MS, .double_value = &mobitex_link_defaults.ul_slack },
 	{ OPT_TIMEOUT, "timeout", OPTION_INT, .int_value = &timeout_sec, .max = UINT8_MAX },

@@ -672,6 +672,8 @@ typedef struct mobitex_link_params {
 	double   svp5_timeout;      /* <SVP5> TIMEOUT: s a network-inactivated mobile is polled (240 min) */
 	double   svp5_recover;      /* s: a mobile that may stand by and sent no MPAK for this long is polled
 				     * with SVP5; its answer restarts a send queue left stuck (0 = off) */
+	int      retro_time;        /* time stamps after 2015 carry the date in the latest year up to 2015 with
+				     * the same calendar, so that the 24-bit minutes do not wrap */
 } mobitex_link_params_t;
 
 /* Where the sweep is between two SVP6 */
