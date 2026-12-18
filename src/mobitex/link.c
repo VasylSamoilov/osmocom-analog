@@ -293,11 +293,24 @@ static void link_mpak_return(mobitex_t *mobitex, const mobitex_mrm_t *mrm, int t
 		mobitex_gw_returned(mrm->data, mrm->len, traffic_state, posack);
 }
 
+/* A positive acknowledgement that cannot reach the sender is discarded, never put in the mailbox
+ * nor returned (MASC Guide 4.4.1). Takes it over. */
+static void link_posack_discard(mobitex_t *mobitex, mobitex_mrm_t *mrm, const char *why)
+{
+	LOGP_CHAN(DDSP, LOGL_NOTICE, "Positive acknowledgement to MAN=%06X of an MPAK to MAN=%06X discarded: %s.\n",
+		  link_mpak_sender(mrm), link_mpak_addressee(mrm), why);
+	free(mrm);
+}
+
 /* An MPAK that cannot go to the mobile now: into the mailbox (MAILBOX_F and the subscription) or
  * back to the sender. Takes the MPAK over. */
 static void link_mpak_undeliverable(mobitex_t *mobitex, mobitex_mobile_t *mo, mobitex_mrm_t *mrm,
 				    int traffic_state)
 {
+	if (mrm->posack_copy) {
+		link_posack_discard(mobitex, mrm, "the sender cannot be reached");
+		return;
+	}
 	if (traffic_state == MPAK_TS_NO_TRANSFER && (mrm->data[MPAK_FLAGS] & MPAK_FLAG_MAILBOX)
 	 && mobitex->link.mailbox) {
 		if (mo->mailboxed >= mobitex->link.mailbox_size) {
@@ -781,8 +794,10 @@ int link_psub_login(mobitex_t *mobitex, uint32_t man, uint32_t terminal)
  * QUEUE MPAKs in all and BASE STATION INDIVIDUAL MOBILE QUEUE per mobile; beyond that an MPAK goes
  * back to its sender with CONGEST. Each mobile's MPAKs go out in queue order, the next one after
  * the mobile's ACK. An MPAK to a personal subscription goes into the queue of the terminal it is
- * logged in at. */
-void link_mpak_queue(mobitex_t *mobitex, uint32_t dest_man, const uint8_t *mpak, int mpak_len)
+ * logged in at. With posack_copy the MPAK is a positive acknowledgement to its sender, which is
+ * discarded where another MPAK would go to the mailbox or back. */
+static void link_mpak_enqueue(mobitex_t *mobitex, uint32_t dest_man, const uint8_t *mpak, int mpak_len,
+			      int posack_copy)
 {
 	uint32_t queue_man = dest_man;
 	int at_rest = !link_queue_man(dest_man, &queue_man);
@@ -803,7 +818,12 @@ void link_mpak_queue(mobitex_t *mobitex, uint32_t dest_man, const uint8_t *mpak,
 	}
 	memcpy(mrm->data, mpak, mpak_len);
 	mrm->len = mpak_len;
+	mrm->posack_copy = posack_copy;
 	link_mpak_stamp_time(mobitex, mrm);
+	if (at_rest && posack_copy) {
+		link_posack_discard(mobitex, mrm, "the subscription is logged in nowhere");
+		return;
+	}
 	if (at_rest) {
 		link_mpak_at_rest(mobitex, dest_man, mrm);
 		return;
@@ -815,11 +835,20 @@ void link_mpak_queue(mobitex_t *mobitex, uint32_t dest_man, const uint8_t *mpak,
 	if (mo->queued >= mobitex->link.mobile_queue || mobitex->link_pending >= mobitex->link.pending_queue) {
 		LOGP_CHAN(DDSP, LOGL_NOTICE, "Queue full (MAN=%06X: %d of %d, base: %d of %d).\n", queue_man,
 			  mo->queued, mobitex->link.mobile_queue, mobitex->link_pending, mobitex->link.pending_queue);
+		if (posack_copy) {
+			link_posack_discard(mobitex, mrm, "the queue is full");
+			return;
+		}
 		link_mpak_return(mobitex, mrm, MPAK_TS_CONGEST, 0);
 		free(mrm);
 		return;
 	}
 	link_queue_put(mobitex, mo, mrm);
+}
+
+void link_mpak_queue(mobitex_t *mobitex, uint32_t dest_man, const uint8_t *mpak, int mpak_len)
+{
+	link_mpak_enqueue(mobitex, dest_man, mpak, mpak_len, 0);
 }
 
 /* Switching between subscribers (MASC/MPAK Traffic Handling Principles): an MPAK from a mobile to
@@ -1269,7 +1298,23 @@ static const char *link_answer_name(uint8_t frame_type)
 	return frame_type == MOBITEX_FT_NACK ? "NACK" : "REB";
 }
 
-/* An ACK to the MRM: the MPAK is delivered; with POSACK_F it goes back to its sender as delivered. */
+/* Is the MPAK one delivered to its addressee whose positive acknowledgement goes to a mobile or a
+ * personal subscription? Its sender is neither the network, the gateway nor a group, and its
+ * traffic state is OK or FROM_MAIL: one in another state is a return to the sender. */
+static int link_posack_to_mobile(const mobitex_t *mobitex, const mobitex_mrm_t *mrm)
+{
+	uint32_t sender = link_mpak_sender(mrm);
+	uint8_t traffic_state = link_traffic_state(mrm->data);
+
+	return sender != mobitex->tx_base_man && !mobitex_gw_is_sender(sender) && !link_is_group(sender)
+	    && (traffic_state == MPAK_TS_OK || traffic_state == MPAK_TS_FROM_MAIL);
+}
+
+/* An ACK to the MRM: the MPAK is delivered. With POSACK_F it goes back to its sender as delivered
+ * (MASC Guide 4.4.1, MIS 7:6): to the gateway, or as an identical copy, POSACK_F and the traffic
+ * state kept, queued to a mobile sender or to the terminal a personal subscription sender is
+ * logged in at. The copy, once acknowledged, makes no other one. Group MRMs are not acknowledged
+ * and get no positive acknowledgement. */
 static void link_rx_ack(mobitex_t *mobitex, mobitex_mobile_t *mo, uint8_t seq)
 {
 	mobitex_mrm_t *mrm = link_queue_take(mobitex, mo);
@@ -1278,8 +1323,11 @@ static void link_rx_ack(mobitex_t *mobitex, mobitex_mobile_t *mo, uint8_t seq)
 		  mo->dl_reb ? " (repaired by RES)" : "");
 	mo->dl_reb = 0;
 	mo->failures = 0;
-	if (mrm->data[MPAK_FLAGS] & MPAK_FLAG_POSACK)
+	if ((mrm->data[MPAK_FLAGS] & MPAK_FLAG_POSACK) && !mrm->posack_copy) {
 		link_mpak_return(mobitex, mrm, link_traffic_state(mrm->data), 1);
+		if (!mo->group && link_posack_to_mobile(mobitex, mrm))
+			link_mpak_enqueue(mobitex, link_mpak_sender(mrm), mrm->data, mrm->len, 1);
+	}
 	free(mrm);
 }
 

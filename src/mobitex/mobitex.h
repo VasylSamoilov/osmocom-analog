@@ -657,6 +657,7 @@ typedef struct mobitex_mrm {
 	uint8_t  seq;           /* MRM sequence number while it is being sent (1 to 14), 0 = not yet */
 	int      tries;         /* transmissions so far */
 	double   stored;        /* link_now when put in the mailbox */
+	int      posack_copy;   /* a positive acknowledgement on its way back to the sender */
 } mobitex_mrm_t;
 
 enum mobitex_link_tx {
