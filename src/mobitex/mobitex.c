@@ -483,7 +483,8 @@ static void mobitex_decode_dteserv_mode(const struct mobitex_rx_payload *payload
 {
 	uint8_t mode = payload->data[MPAK_DTE_AT_MODE];
 
-	snprintf(buf, bufsize, "Mode=%d (%s)", mode, mode ? "battery saving" : "normal");
+	snprintf(buf, bufsize, "Mode=%d (%s)", mode,
+		 mode == MPAK_MODE_NORMAL ? "normal" : mode == MPAK_MODE_BATTERY ? "battery saving" : "reserved");
 }
 
 /* INFO: the terminal information, as hex */
@@ -604,9 +605,15 @@ static void mobitex_rx_active(mobitex_t *mobitex, const struct mobitex_rx_payloa
 static void mobitex_rx_mode(mobitex_t *mobitex, const struct mobitex_rx_payload *payload,
 			    const char *decoded __attribute__((unused)))
 {
+	uint8_t mode = payload->data[MPAK_DTE_AT_MODE];
+
 	if (mobitex_is_mobile_mode(mobitex))
 		return;
-	link_mode(mobitex, mobitex->mpak_header.sender_man, payload->data[MPAK_DTE_AT_MODE]);
+	if (mode > MPAK_MODE_BATTERY)
+		LOGP_CHAN(DDSP, LOGL_NOTICE, "MODE from MAN=%06X: reserved value %d, its mode is kept.\n",
+			  mobitex->mpak_header.sender_man, mode);
+	else
+		link_mode(mobitex, mobitex->mpak_header.sender_man, mode == MPAK_MODE_BATTERY);
 	link_registered(mobitex, mobitex->mpak_header.sender_man);
 }
 

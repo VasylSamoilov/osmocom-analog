@@ -319,6 +319,10 @@ enum mobitex_dteserv_type {
  * bytes. MODE is one byte, 0 normal, 1 battery saving. BORN, ACTIVE, ROAM and ESN INFO carry the
  * coded ESN, 4 bytes. A mobile reads AREALIST as two bitmaps of allowed areas of 4 bytes each,
  * then a byte that is not 0 when every area is allowed. */
+/* The MODE MPAK's byte (MIS 8:75); 2 to 255 are reserved */
+#define MPAK_MODE_NORMAL	0
+#define MPAK_MODE_BATTERY	1
+
 enum mobitex_dteserv_offset {
 	MPAK_DTE_AT_SUB_MAN		= 0,
 	MPAK_DTE_AT_PASSWORD		= 3,
