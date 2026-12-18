@@ -365,7 +365,6 @@ typedef struct mobitex_frame_header {
 	uint8_t  base_id;       /* 6-bit Base ID */
 	uint8_t  area_id;       /* 6-bit Area ID */
 	uint8_t  cflags;        /* 4-bit Control Flags */
-	uint8_t  parity;        /* 8-bit Parity */
 } mobitex_frame_header_t;
 
 /* Link control (bytes 0-5 of the primary block, layout above) */
@@ -384,13 +383,12 @@ typedef struct mobitex_mpak_header {
 	uint8_t  traffic_state; /* 3-bit Traffic State (octet 7, bits 7-5) */
 	uint8_t  mailbox_f;     /* MAILBOX_F (octet 7, bit 0) */
 	uint8_t  posack_f;      /* POSACK_F (octet 7, bit 1) */
-	uint8_t  sendlist_f;    /* SENDLIST_F (octet 7, bit 2) = address_list */
+	uint8_t  sendlist_f;    /* SENDLIST_F (octet 7, bit 2): a list of addressees follows */
 	uint8_t  unknown_f;     /* UNKNOWN_F (octet 7, bit 3) */
 	uint8_t  reserve_f;     /* Reserve flag (octet 7, bit 4) */
 	uint8_t  extern_f;      /* EXTERN_F (octet 8, bit 5) */
 	uint8_t  mpak_type;     /* 5-bit MPAK Type (octet 8, bits 0-4) */
 	uint8_t  mpak_class;    /* 2-bit MPAK Class (octet 8, bits 7-6) */
-	uint8_t  address_list;  /* Alias for sendlist_f (backward compat) */
 	uint8_t  hpid;          /* 8-bit Higher Protocol ID (stream byte 17 = MPAK byte 11, HPDATA only) */
 } mobitex_mpak_header_t;
 
@@ -700,7 +698,6 @@ typedef struct mobitex {
 	uint8_t             rx_block_buf[MOBITEX_BLOCK_BITS]; /* Raw bits for current data block */
 	int                 rx_block_pos;       /* Position in block buffer */
 	int                 rx_data_blocks[MOBITEX_MAX_BLOCKS][MOBITEX_BLOCK_BYTES]; /* Decoded blocks */
-	int                 rx_fec_errors;      /* FEC error count for current block */
 	int                 rx_fec_errors_total; /* Total FEC errors across all blocks in frame */
 	uint32_t            rx_bad_blocks;      /* Blocks of the current frame that failed CRC/FEC (bit n = block n) */
 	/* The frame's data as one stream: the link control, the MPAK header and the payload, running

@@ -341,8 +341,6 @@ int mobitex_decode_header(const uint8_t bits_in[MOBITEX_HEADER_BITS],
 	hdr->area_id = (uint8_t)((control1 & FIELD_MASK(AREA_HIGH_BITS)) << AREA_LOW_BITS
 				 | control2 >> MOBITEX_CFLAGS_BITS);
 	hdr->cflags  = control2 & FIELD_MASK(MOBITEX_CFLAGS_BITS);
-	hdr->parity  = (uint8_t)((codeword1 & FEC_PARITY_MASK) << MOBITEX_FEC_PARITY_BITS
-				 | (codeword2 & FEC_PARITY_MASK));
 	return 0;
 }
 
@@ -395,7 +393,6 @@ void mobitex_parse_mpak_header(const uint8_t block[MOBITEX_BLOCK_BYTES],
 	mpak->sendlist_f    = !!(flags & MPAK_FLAG_SENDLIST);
 	mpak->posack_f      = !!(flags & MPAK_FLAG_POSACK);
 	mpak->mailbox_f     = !!(flags & MPAK_FLAG_MAILBOX);
-	mpak->address_list  = mpak->sendlist_f; /* backward compat alias */
 	mpak->mpak_class    = (class_type >> MPAK_CLASS_SHIFT) & MPAK_CLASS_MASK;
 	mpak->extern_f      = !!(class_type & MPAK_FLAG_EXTERN);
 	mpak->mpak_type     = class_type & MPAK_TYPE_MASK;

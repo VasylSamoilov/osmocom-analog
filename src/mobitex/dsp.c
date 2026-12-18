@@ -339,7 +339,6 @@ static void rx_block_end(mobitex_t *mobitex)
 	int rc;
 
 	rc = mobitex_decode_block(mobitex, mobitex->rx_block_buf, data, &fec_errors);
-	mobitex->rx_fec_errors = fec_errors;
 	mobitex->rx_fec_errors_total += fec_errors;
 	if (rc == 0 && fec_errors <= MOBITEX_MAX_FEC_ERRORS)
 		rx_block_good(mobitex, data);
