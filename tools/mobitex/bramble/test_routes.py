@@ -34,6 +34,27 @@ B = 1234567         # another handheld of ours (MAN 12D687)
 NOBODY = 7654321
 
 
+MPAK = 0x50                 # an MPAK datagram between the base and Bramble
+MPAK_HEADER = 11            # type, MAN, sender, class/type, 3 bytes, then the MDP part
+DATAGRAM_MAX = 4096
+INVALID_ADDRESS = 0x23      # the error code of a refused recipient
+
+
+def answer(content):
+    """('confirm', (ref, addresses)), ('error', (ref, code, text)) or ('mail', text) of a CMIME content"""
+    r = rp.Reader(content[1:])
+    if content[0] == rp.CMD_CONFIRM:
+        ref, addrs = rp.read_int30(r), []
+        while r.left() and r.u8() == ord('@'):
+            addrs.append(r.vstr().decode('latin-1'))
+        return 'confirm', (ref, addrs)
+    if content[0] == rp.CMD_ERROR:
+        ref, code = rp.read_int30(r), rp.read_int30(r)
+        text = r.vstr().decode('latin-1') if r.left() and r.u8() == ord('@') else ''
+        return 'error', (ref, code, text)
+    return 'mail', rp.mail_text(rp.mail_parse(content))
+
+
 class Base:
     """The base's side of Bramble's socket, with handhelds that acknowledge what they get."""
 
@@ -49,7 +70,7 @@ class Base:
         self.s.sendto(data, ('127.0.0.1', PORT))
 
     def mpak(self, man, part):
-        self.send(bytes([0x50]) + man.to_bytes(3, 'big') + GW.to_bytes(3, 'big') + b'\x02\0\0\0' + part)
+        self.send(bytes([MPAK]) + man.to_bytes(3, 'big') + GW.to_bytes(3, 'big') + b'\x02\0\0\0' + part)
 
     def mail(self, man, to, subject, text, ref):
         c = rp.mail_build(str(man), to, subject, text, command=1, extra=[(0xF1, ref.to_bytes(4, 'big'))])
@@ -58,40 +79,35 @@ class Base:
         for part in rp.mdp_build(self.did[man], g, ack=True):
             self.mpak(man, part)
 
+    def receive(self):
+        """(MAN, datagram) of a whole datagram from Bramble, acknowledged if it asks; else None"""
+        try:
+            d, _ = self.s.recvfrom(DATAGRAM_MAX)
+        except socket.timeout:
+            return None
+        if d[0] != MPAK:
+            return None
+        man = int.from_bytes(d[1:4], 'big')
+        p = rp.mdp_parse(d[MPAK_HEADER:])
+        if p.kind != 'data':
+            return None
+        dg = self.asm.setdefault(man, rp.MdpAssembler()).add(p)
+        if not dg:
+            return None
+        if dg.ack:
+            self.mpak(man, bytes([dg.id]))
+        return man, dg
+
     def poll(self, until):
         while time.time() < until:
-            try:
-                d, _ = self.s.recvfrom(4096)
-            except socket.timeout:
+            got = self.receive()
+            if not got:
                 continue
-            if d[0] != 0x50:
-                continue
-            man = int.from_bytes(d[1:4], 'big')
-            p = rp.mdp_parse(d[11:])
-            if p.kind != 'data':
-                continue
-            dg = self.asm.setdefault(man, rp.MdpAssembler()).add(p)
-            if not dg:
-                continue
-            if dg.ack:
-                self.mpak(man, bytes([dg.id]))
+            man, dg = got
             g = rp.gme_parse(dg.data)
             if g.command != rp.GME_DATA or g.ctype != b'CMIME':
                 continue        # service books
-            content = rp.container_parse(g.content)[0]
-            r = rp.Reader(content[1:])
-            if content[0] == 0xFB:
-                ref, addrs = rp.read_int30(r), []
-                while r.left() and r.u8() == ord('@'):
-                    addrs.append(r.vstr().decode('latin-1'))
-                self.got.append((man, 'confirm', (ref, addrs)))
-            elif content[0] == 0xFE:
-                ref, code = rp.read_int30(r), rp.read_int30(r)
-                text = r.vstr().decode('latin-1') if r.left() and r.u8() == ord('@') else ''
-                self.got.append((man, 'error', (ref, code, text)))
-            else:
-                m = rp.mail_parse(content)
-                self.got.append((man, 'mail', rp.mail_text(m)))
+            self.got.append((man,) + answer(rp.container_parse(g.content)[0]))
 
     def wait_any(self, man, ref, timeout=15):
         end = time.time() + timeout
@@ -115,14 +131,83 @@ class Base:
 def standin_hooks(d):
     os.makedirs(d)
     with open(os.path.join(d, 'pager'), 'w') as f:
-        f.write('#!/bin/sh\n{ echo "number=$1 from=$BRAMBLE_FROM man=$BRAMBLE_MAN subject=$BRAMBLE_SUBJECT"; cat; } '
-                '> "$BRAMBLE_SPOOL/pager.out"\n')
+        f.write('#!/bin/sh\n{ echo "number=$1 from=$BRAMBLE_FROM man=$BRAMBLE_MAN subject=$BRAMBLE_SUBJECT"; '
+                'cat; } > "$BRAMBLE_SPOOL/pager.out"\n')
     with open(os.path.join(d, 'phone'), 'w') as f:
         f.write('#!/bin/sh\necho "no SMS gateway for $1" >&2\necho "second line" >&2\nexit 1\n')
     with open(os.path.join(d, 'voice'), 'w') as f:     # never ends: the timeout ends it
         f.write('#!/bin/sh\nsleep 97.25\n')
     for n in ('pager', 'phone', 'voice'):
         os.chmod(os.path.join(d, n), 0o755)
+
+
+def check_hooks(b, spool, hooks, standin):
+    """TAP: taken by its hook, PHN: refused by its hook, FAX: with or without one"""
+    b.mail(A, 'TAP:5550100', 'Lunch', 'At noon, table 5.\n', 1)
+    c = b.wait_any(A, 1, timeout=60)
+    print('TAP:  ', c)
+    assert not standin or c == ('confirm', (1, ['TAP:5550100']))
+    if os.path.exists(os.path.join(spool, 'pager.out')):
+        with open(os.path.join(spool, 'pager.out')) as f:
+            print('       hook got:', f.read().replace('\n', ' | '))
+
+    b.mail(A, 'PHN:5551234', 'Call', 'Please call me back.\n', 2)
+    e = b.wait_any(A, 2)
+    print('PHN:  ', e)
+    assert not standin or e == ('error', (2, INVALID_ADDRESS, 'no SMS gateway for 5551234'))
+
+    b.mail(A, 'FAX:5559876\0Office', 'Fax', 'Page 1.\n', 3)
+    if os.path.exists(os.path.join(hooks, 'fax')):
+        print('FAX:  ', b.wait(A, 'confirm', 3), '(hook)')
+    else:
+        assert b.wait(A, 'confirm', 3) == (3, ['FAX:5559876'])
+        print('FAX:   confirmed, no hook (outbox only)')
+
+
+def check_iap(b):
+    """IAP: to B and the reply to <A>@bramble.local; IAP: to a handheld never heard from"""
+    b.mail(A, 'IAP:%d' % B, 'Meet', 'See you at the gate.\n', 4)
+    assert b.wait(A, 'confirm', 4) == (4, ['IAP:%d' % B])
+    mail = b.wait(B, 'mail')
+    print('IAP:   confirmed; handheld %d got:\n      ' % B + mail.replace('\n', '\n      '))
+    assert 'From: %d@bramble.local' % A in mail and 'Subject: Meet' in mail and 'See you at the gate.' in mail
+
+    # B answers at the address the mail came from: <A>@bramble.local reaches handheld A
+    b.mail(B, '%d@bramble.local' % A, 'Re: Meet', 'On my way.\n', 9)
+    assert b.wait(B, 'confirm', 9) == (9, ['%d@bramble.local' % A])
+    reply = b.wait(A, 'mail')
+    assert 'From: %d@bramble.local' % B in reply and 'On my way.' in reply, reply
+    print('reply to <MAN>@bramble.local: handheld %d got it' % A)
+
+    b.mail(A, 'IAP:%d' % NOBODY, 'x', 'y\n', 5)
+    e = b.wait(A, 'error', 5)
+    print('IAP unknown:', e)
+    assert e[1] == INVALID_ADDRESS
+
+
+def check_hook_hangs(b):
+    """A hook that hangs: Bramble goes on (the e-mail after it is confirmed first), the hook is ended
+    after the timeout and the recipient refused"""
+    hang_ref = 7
+    b.mail(A, 'IVR:5550199', 'Hang', 'z\n', hang_ref)
+    b.mail(A, 'joe@example.org', 'after', 'z\n', 8)
+    assert b.wait(A, 'confirm', 8, timeout=2) == (8, ['joe@example.org'])
+    assert not [g for g in b.got if g[2][0] == hang_ref]
+    e = b.wait(A, 'error', hang_ref, timeout=8)
+    print('IVR (hook hangs):', e, '- the e-mail sent after it was confirmed first')
+    assert e[1] == INVALID_ADDRESS and 'timeout' in e[2]
+    left = subprocess.run(['ps', '-C', 'sleep', '-o', 'args='], stdout=subprocess.PIPE, check=False).stdout
+    assert b'97.25' not in left, 'the hook outlived its timeout'
+
+
+def check_last(b, spool):
+    """IAP: with a number too short; the IAP mail to B acknowledged and moved to delivered/"""
+    b.mail(A, 'IAP:12', 'x', 'y\n', 6)
+    assert b.wait(A, 'error', 6)[1] == INVALID_ADDRESS
+    b.poll(time.time() + 1)
+    delivered = os.listdir(os.path.join(spool, 'delivered', '%06X' % B))
+    assert any('-iap-' in n for n in delivered), delivered
+    print('IAP mail acknowledged, moved to delivered/%06X/' % B)
 
 
 def main():
@@ -150,63 +235,11 @@ def main():
         # B is heard from first (a mail of its own), so it is a handheld of ours
         b.mail(B, 'frank@example.org', 'hi', 'B is here.\n', 100)
         assert b.wait(B, 'confirm', 100) == (100, ['frank@example.org'])
-
-        b.mail(A, 'TAP:5550100', 'Lunch', 'At noon, table 5.\n', 1)
-        c = b.wait_any(A, 1, timeout=60)
-        print('TAP:  ', c)
-        assert not standin or c == ('confirm', (1, ['TAP:5550100']))
-        if os.path.exists(os.path.join(spool, 'pager.out')):
-            print('       hook got:', open(os.path.join(spool, 'pager.out')).read().replace('\n', ' | '))
-
-        b.mail(A, 'PHN:5551234', 'Call', 'Please call me back.\n', 2)
-        e = b.wait_any(A, 2)
-        print('PHN:  ', e)
-        assert not standin or e == ('error', (2, 0x23, 'no SMS gateway for 5551234'))
-
-        b.mail(A, 'FAX:5559876\0Office', 'Fax', 'Page 1.\n', 3)
-        if os.path.exists(os.path.join(hooks, 'fax')):
-            print('FAX:  ', b.wait(A, 'confirm', 3), '(hook)')
-        else:
-            assert b.wait(A, 'confirm', 3) == (3, ['FAX:5559876'])
-            print('FAX:   confirmed, no hook (outbox only)')
-
-        b.mail(A, 'IAP:%d' % B, 'Meet', 'See you at the gate.\n', 4)
-        assert b.wait(A, 'confirm', 4) == (4, ['IAP:%d' % B])
-        mail = b.wait(B, 'mail')
-        print('IAP:   confirmed; handheld %d got:\n      ' % B + mail.replace('\n', '\n      '))
-        assert 'From: %d@bramble.local' % A in mail and 'Subject: Meet' in mail and 'See you at the gate.' in mail
-
-        # B answers at the address the mail came from: <A>@bramble.local reaches handheld A
-        b.mail(B, '%d@bramble.local' % A, 'Re: Meet', 'On my way.\n', 9)
-        assert b.wait(B, 'confirm', 9) == (9, ['%d@bramble.local' % A])
-        reply = b.wait(A, 'mail')
-        assert 'From: %d@bramble.local' % B in reply and 'On my way.' in reply, reply
-        print('reply to <MAN>@bramble.local: handheld %d got it' % A)
-
-        b.mail(A, 'IAP:%d' % NOBODY, 'x', 'y\n', 5)
-        e = b.wait(A, 'error', 5)
-        print('IAP unknown:', e)
-        assert e[1] == 0x23
-
+        check_hooks(b, spool, hooks, standin)
+        check_iap(b)
         if standin:
-            # a hook that hangs: Bramble goes on (the e-mail after it is confirmed first), the
-            # hook is ended after the timeout and the recipient refused
-            b.mail(A, 'IVR:5550199', 'Hang', 'z\n', 7)
-            b.mail(A, 'joe@example.org', 'after', 'z\n', 8)
-            assert b.wait(A, 'confirm', 8, timeout=2) == (8, ['joe@example.org'])
-            assert not [g for g in b.got if g[2][0] == 7]
-            e = b.wait(A, 'error', 7, timeout=8)
-            print('IVR (hook hangs):', e, '- the e-mail sent after it was confirmed first')
-            assert e[1] == 0x23 and 'timeout' in e[2]
-            left = subprocess.run(['ps', '-C', 'sleep', '-o', 'args='], stdout=subprocess.PIPE).stdout
-            assert b'97.25' not in left, 'the hook outlived its timeout'
-
-        b.mail(A, 'IAP:12', 'x', 'y\n', 6)
-        assert b.wait(A, 'error', 6)[1] == 0x23
-        b.poll(time.time() + 1)
-        delivered = os.listdir(os.path.join(spool, 'delivered', '%06X' % B))
-        assert any('-iap-' in n for n in delivered), delivered
-        print('IAP mail acknowledged, moved to delivered/%06X/' % B)
+            check_hook_hangs(b)
+        check_last(b, spool)
         ok = True
     finally:
         br.terminate()

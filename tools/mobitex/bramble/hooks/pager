@@ -37,59 +37,88 @@ ARGS = shlex.split(os.environ.get('POCSAG_ARGS', '-k 466.230'))
 MAX_ALPHA = int(os.environ.get('POCSAG_MAX_ALPHA', '240'))
 MAX_NUMERIC = int(os.environ.get('POCSAG_MAX_NUMERIC', '40'))
 
+RIC_MAX = 2097151                       # 21-bit address
+IDLE_RICS = range(2007664, 2007672)     # their address codewords would equal the idle codeword
+ASCII_END = 0x80
+MAP_NUMBER, MAP_RIC, MAP_TYPE = 0, 1, 2     # the fields of a pagers.txt line
+TYPES = (None, 'numeric', 'alpha', 'tone')
+
 
 def fail(text):
     print(text, file=sys.stderr)
     sys.exit(1)
 
 
-number = sys.argv[1] if len(sys.argv) > 1 else ''
-ric, kind = number, None
-try:
-    with open(os.path.join(os.environ.get('BRAMBLE_SPOOL', '.'), 'pagers.txt')) as f:
-        for line in f:
-            p = [x.strip() for x in line.split('#')[0].split(';')]
-            if len(p) >= 2 and p[0] == number:
-                ric, kind = p[1], (p[2] if len(p) > 2 and p[2] else None)
-                break
-except OSError:
-    pass
-
-m = re.fullmatch(r'(\d{1,7})([A-Da-d]?)', ric)
-if not m or int(m.group(1)) > 2097151 or 2007664 <= int(m.group(1)) <= 2007671:
-    fail('unknown pager %s' % number)
-if kind not in (None, 'numeric', 'alpha', 'tone'):
-    fail('pager %s: type %s unknown' % (number, kind))
-
-subject = ' '.join(os.environ.get('BRAMBLE_SUBJECT', '').split())
-text = ' '.join(sys.stdin.read().split())
-digits = ' '.join(x for x in (subject, text) if x)
-if kind is None:
-    kind = 'numeric' if re.fullmatch(r'[0-9 \-\[\]UR]+', digits) else 'alpha'
-msg = digits if kind == 'numeric' else ('%s: %s' % (subject, text) if subject and text else digits)
-if os.environ.get('POCSAG_ASCII', '1') != '0':
-    msg = ''.join(c if ord(c) < 128 else '?' for c in unicodedata.normalize('NFKD', msg)
-                  if not unicodedata.combining(c))
-if not msg:
-    kind = 'tone'
-msg = '' if kind == 'tone' else msg[:MAX_NUMERIC if kind == 'numeric' else MAX_ALPHA]
-
-func = (m.group(2) or 'A').upper()
-spool = os.environ.get('BRAMBLE_SPOOL', '')
-lock = open(os.path.join(spool if os.path.isdir(spool) else tempfile.gettempdir(), 'pocsag.lock'), 'w')
-fcntl.flock(lock, fcntl.LOCK_EX)        # one transmitter at a time
-with tempfile.TemporaryDirectory() as tmp:
-    cmd = [POCSAG, '--headless', '--oneshot', '--fifo', os.path.join(tmp, 'fifo')] + ARGS + \
-        ['-F', func, '-y', kind, '-M', msg, m.group(1)]
+def pager_of(number):
+    """(RIC with its function letter, page type or None) of a number: from pagers.txt, else the number"""
     try:
-        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           timeout=float(os.environ.get('POCSAG_TIMEOUT', '50')))
-    except (OSError, subprocess.TimeoutExpired) as e:
-        fail('pager %s: %s' % (number, e))
-out = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', r.stdout.decode('utf-8', 'replace'))
-if r.returncode != 0 or 'enqueued' not in out:
-    errs = [l for l in out.splitlines() if re.search(r'refused|Illegal|Invalid|invalid', l)] or \
-        [l for l in out.splitlines() if ' ERROR ' in l]
-    why = re.sub(r'^\S+ \S+ \S+:\d+ ', '', errs[0]) if errs else ''
-    fail('pager %s not sent%s' % (number, ': ' + why if why else ''))
-print('page to RIC %s%s (%s): %s' % (m.group(1), func, kind, msg))
+        with open(os.path.join(os.environ.get('BRAMBLE_SPOOL', '.'), 'pagers.txt')) as f:
+            for line in f:
+                p = [x.strip() for x in line.split('#')[0].split(';')]
+                if len(p) > MAP_RIC and p[MAP_NUMBER] == number:
+                    return p[MAP_RIC], (p[MAP_TYPE] if len(p) > MAP_TYPE and p[MAP_TYPE] else None)
+    except OSError:
+        pass
+    return number, None
+
+
+def page_text(kind):
+    """(type, text) of the page: subject and text from Bramble, numeric when they are only digits"""
+    subject = ' '.join(os.environ.get('BRAMBLE_SUBJECT', '').split())
+    text = ' '.join(sys.stdin.read().split())
+    digits = ' '.join(x for x in (subject, text) if x)
+    if kind is None:
+        kind = 'numeric' if re.fullmatch(r'[0-9 \-\[\]UR]+', digits) else 'alpha'
+    msg = digits if kind == 'numeric' else ('%s: %s' % (subject, text) if subject and text else digits)
+    if os.environ.get('POCSAG_ASCII', '1') != '0':
+        msg = ''.join(c if ord(c) < ASCII_END else '?' for c in unicodedata.normalize('NFKD', msg)
+                      if not unicodedata.combining(c))
+    if not msg:
+        kind = 'tone'
+    return kind, '' if kind == 'tone' else msg[:MAX_NUMERIC if kind == 'numeric' else MAX_ALPHA]
+
+
+def transmit(number, ric, func, kind, msg):
+    """The transmitter's output (escape sequences removed) and exit code, one transmitter at a time"""
+    spool = os.environ.get('BRAMBLE_SPOOL', '')
+    lock = open(os.path.join(spool if os.path.isdir(spool) else tempfile.gettempdir(), 'pocsag.lock'), 'w')
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    with tempfile.TemporaryDirectory() as tmp:
+        cmd = [POCSAG, '--headless', '--oneshot', '--fifo', os.path.join(tmp, 'fifo')] + ARGS + \
+            ['-F', func, '-y', kind, '-M', msg, ric]
+        try:
+            r = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, check=False,
+                               timeout=float(os.environ.get('POCSAG_TIMEOUT', '50')))
+        except (OSError, subprocess.TimeoutExpired) as e:
+            fail('pager %s: %s' % (number, e))
+    return re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', r.stdout.decode('utf-8', 'replace')), r.returncode
+
+
+def error_of(out):
+    """The transmitter's reason for not sending, without its log prefix; '' when it gave none"""
+    lines = out.splitlines()
+    errs = [x for x in lines if re.search(r'refused|Illegal|Invalid|invalid', x)] or \
+        [x for x in lines if ' ERROR ' in x]
+    return re.sub(r'^\S+ \S+ \S+:\d+ ', '', errs[0]) if errs else ''
+
+
+def main():
+    number = sys.argv[1] if len(sys.argv) > 1 else ''
+    ric, kind = pager_of(number)
+    m = re.fullmatch(r'(\d{1,7})([A-Da-d]?)', ric)
+    if not m or int(m.group(1)) > RIC_MAX or int(m.group(1)) in IDLE_RICS:
+        fail('unknown pager %s' % number)
+    if kind not in TYPES:
+        fail('pager %s: type %s unknown' % (number, kind))
+    kind, msg = page_text(kind)
+    func = (m.group(2) or 'A').upper()
+    out, code = transmit(number, m.group(1), func, kind, msg)
+    if code != 0 or 'enqueued' not in out:
+        why = error_of(out)
+        fail('pager %s not sent%s' % (number, ': ' + why if why else ''))
+    print('page to RIC %s%s (%s): %s' % (m.group(1), func, kind, msg))
+
+
+if __name__ == '__main__':
+    main()
