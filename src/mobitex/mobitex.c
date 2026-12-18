@@ -413,17 +413,10 @@ static void mobitex_decode_dteserv_loginreq(const struct mobitex_rx_payload *pay
 	snprintf(buf, bufsize, "SubMAN=%06X Password=\"%s\"", mobitex_payload_man(payload, MPAK_DTE_AT_SUB_MAN), password);
 }
 
-/* LOGINGRA, LOGOUT, LOGOUTORD: the subscription MAN */
+/* LOGINGRA, LOGINREF, LOGOUT, LOGOUTORD: the subscription MAN */
 static void mobitex_decode_dteserv_sub_man(const struct mobitex_rx_payload *payload, char *buf, int bufsize)
 {
 	snprintf(buf, bufsize, "SubMAN=%06X", mobitex_payload_man(payload, MPAK_DTE_AT_SUB_MAN));
-}
-
-/* LOGINREF: the subscription MAN and the cause */
-static void mobitex_decode_dteserv_loginref(const struct mobitex_rx_payload *payload, char *buf, int bufsize)
-{
-	snprintf(buf, bufsize, "SubMAN=%06X Cause=%d", mobitex_payload_man(payload, MPAK_DTE_AT_SUB_MAN),
-		 payload->data[MPAK_DTE_AT_CAUSE]);
 }
 
 /* TIME: the 3 time bytes, shown as hex */
@@ -645,7 +638,6 @@ static void mobitex_rx_esninfo(mobitex_t *mobitex, const struct mobitex_rx_paylo
 
 /* The payload bytes the fixed fields of a DTESERV type take */
 #define MPAK_DTE_SUB_MAN_BYTES		(MPAK_DTE_AT_SUB_MAN + MOBITEX_MAN_BYTES)
-#define MPAK_DTE_LOGINREF_BYTES		(MPAK_DTE_AT_CAUSE + 1)
 #define MPAK_DTE_TIME_BYTES		(MPAK_DTE_AT_TIME + MPAK_TIME_BYTES)
 #define MPAK_DTE_LIST_BYTES		(MPAK_DTE_AT_LIST_COUNT + 1)
 #define MPAK_DTE_MODE_BYTES		(MPAK_DTE_AT_MODE + 1)
@@ -663,7 +655,7 @@ static const struct mobitex_dteserv_info {
 	[0] = { "UNKNOWN", NULL, NULL, 0 },
 	[MPAK_DTE_LOGINREQ] = { "LOGIN REQUEST", mobitex_decode_dteserv_loginreq, mobitex_rx_loginreq, 0 },
 	[MPAK_DTE_LOGINGRA] = { "LOGIN GRANTED", mobitex_decode_dteserv_sub_man, NULL, MPAK_DTE_SUB_MAN_BYTES },
-	[MPAK_DTE_LOGINREF] = { "LOGIN REFUSED", mobitex_decode_dteserv_loginref, NULL, MPAK_DTE_LOGINREF_BYTES },
+	[MPAK_DTE_LOGINREF] = { "LOGIN REFUSED", mobitex_decode_dteserv_sub_man, NULL, MPAK_DTE_SUB_MAN_BYTES },
 	[MPAK_DTE_LOGOUT] = { "LOGOUT", mobitex_decode_dteserv_sub_man, NULL, MPAK_DTE_SUB_MAN_BYTES },
 	[MPAK_DTE_LOGOUTORD] = { "LOGOUT ORDER", mobitex_decode_dteserv_sub_man, NULL, MPAK_DTE_SUB_MAN_BYTES },
 	[MPAK_DTE_BORN] = { "BORN", mobitex_decode_dteserv_esn, mobitex_rx_born },

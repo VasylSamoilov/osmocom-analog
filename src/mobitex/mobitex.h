@@ -314,15 +314,14 @@ enum mobitex_dteserv_type {
 #define MPAK_LOWPOWER_TYPE_MASK		0x1F
 
 /* Byte positions in the payload of a DTESERV MPAK, by type. LOGINREQ, LOGINGRA, LOGINREF, LOGOUT
- * and LOGOUTORD start with the subscription MAN; LOGINREQ has an 8-byte password after it,
- * LOGINREF a cause byte. GROUPLIST and FLEXLIST are a count byte and that many MANs. TIME is 3
+ * and LOGOUTORD start with the subscription MAN; LOGINREQ has an 8-byte password after it.
+ * GROUPLIST and FLEXLIST are a count byte and that many MANs. TIME is 3
  * bytes. MODE is one byte, 0 normal, 1 battery saving. BORN, ACTIVE, ROAM and ESN INFO carry the
  * coded ESN, 4 bytes. A mobile reads AREALIST as two bitmaps of allowed areas of 4 bytes each,
  * then a byte that is not 0 when every area is allowed. */
 enum mobitex_dteserv_offset {
 	MPAK_DTE_AT_SUB_MAN		= 0,
 	MPAK_DTE_AT_PASSWORD		= 3,
-	MPAK_DTE_AT_CAUSE		= 3,
 	MPAK_DTE_AT_LIST_COUNT		= 0,
 	MPAK_DTE_AT_LIST_MANS		= 1,
 	MPAK_DTE_AT_TIME		= 0,
