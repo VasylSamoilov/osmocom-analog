@@ -1,6 +1,7 @@
 #ifndef MOBITEX_H
 #define MOBITEX_H
 
+#include <stdint.h>
 #include "../libmobile/sender.h"
 #include "../libfsk/fsk_nrz.h"
 
