@@ -33,6 +33,9 @@
 #define LINK_SVP5_PERIOD		3
 #define LINK_SVP3_PERIOD		1
 #define LINK_SVP5_TIMEOUT_MIN		240
+#define LINK_SVP5_RECOVER_S		60.0
+/* With a time to next of at most this (in units of 250 ms) a mobile never stands by */
+#define LINK_NO_STANDBY_TIME_TO_NEXT	6
 /* The start values of the uplink answer shift and of the slack around it (s) */
 #define LINK_UL_DELAY_S			0.3
 #define LINK_UL_SLACK_S			0.15
@@ -106,6 +109,7 @@ mobitex_link_params_t mobitex_link_defaults = {
 	.svp5_period   = LINK_SVP5_PERIOD,
 	.svp3_period   = LINK_SVP3_PERIOD,
 	.svp5_timeout  = LINK_SVP5_TIMEOUT_MIN * LINK_SECONDS_PER_MINUTE,
+	.svp5_recover  = LINK_SVP5_RECOVER_S,
 };
 
 static const char *const link_traffic_state_names[MPAK_TRAFFIC_STATE_MASK + 1] = {
@@ -334,8 +338,13 @@ void link_svp5_sent(mobitex_t *mobitex, uint32_t man, double frame_s)
 {
 	mobitex_mobile_t *mo = link_mobile_get(mobitex, man, 0);
 
-	if (mo)
-		mo->svp5_at = mobitex->link_now + frame_s;
+	if (!mo)
+		return;
+	if (!mo->inactive)
+		LOGP_CHAN(DDSP, LOGL_INFO, "MAN=%06X: no MPAK for %.0f s, polled so that a stuck send queue goes on.\n",
+			  man, mobitex->link_now - mo->recover_at);
+	mo->svp5_at = mobitex->link_now + frame_s;
+	mo->recover_at = mobitex->link_now;
 }
 
 /* Does a frame of frame_s seconds, started now, end before the sweep's burst? Nothing may overlap
@@ -482,6 +491,9 @@ void link_heard(mobitex_t *mobitex, uint32_t man)
 		return;
 	mo->failures = 0;
 	mo->akt_ok = 1;
+	if (!mo->heard)
+		mo->recover_at = mobitex->link_now;
+	mo->heard = 1;
 	/* it sends: awake until the next SVP6 at least; if it answers an SVP5 poll, its timer started
 	 * at the SVP5 */
 	link_awake_heard(mobitex, mo);
@@ -1555,6 +1567,8 @@ int link_rx_seq_new(mobitex_t *mobitex, uint32_t man, uint8_t seq, const uint8_t
 	mobitex_mobile_t *mo = link_mobile_get(mobitex, man, 1);
 	uint32_t hash = link_frame_hash(data, len);
 
+	if (mo)
+		mo->recover_at = mobitex->link_now;
 	if (seq == MOBITEX_LC_SEQ_UNNUMBERED || !mo)
 		return 1;
 	if (mo->ul_used && seq == mo->ul_seq && hash == mo->ul_sum
@@ -1567,13 +1581,38 @@ int link_rx_seq_new(mobitex_t *mobitex, uint32_t man, uint8_t seq, const uint8_t
 	return 1;
 }
 
-/* The next mobile to poll with SVP5 (in turn by MAN), or 0: inactivated by the network after
- * failed deliveries, for at most <SVP5> TIMEOUT. */
-uint32_t link_svp5_target(mobitex_t *mobitex)
+/* A mobile to poll so that a send queue it may have left stuck on entering stand-by starts again,
+ * or 0: one that may stand by and has sent no MPAK, nor been polled so, for --svp5-recover, the
+ * one waiting longest. Its ACTIVE, once acknowledged, makes its queue go on. */
+static uint32_t link_recover_target(const mobitex_t *mobitex)
+{
+	const mobitex_mobile_t *mo, *oldest = NULL;
+
+	if (!mobitex->link.svp5_recover || mobitex->tx_time_to_next <= LINK_NO_STANDBY_TIME_TO_NEXT)
+		return 0;
+	for (mo = mobitex->mobiles; mo; mo = mo->next) {
+		if (mo->group || mo->inactive || mo->mode == MOBITEX_MODE_NORMAL || !mo->heard)
+			continue;
+		if (mobitex->link_now - mo->recover_at < mobitex->link.svp5_recover)
+			continue;
+		if (!oldest || mo->recover_at < oldest->recover_at)
+			oldest = mo;
+	}
+	return oldest ? oldest->man : 0;
+}
+
+/* The next mobile to poll with SVP5: one to recover (link_recover_target), in any burst, as each
+ * is polled so at most once per --svp5-recover; else, in an SVP5 slot (every --svp5-period-th
+ * SVP6), one inactivated by the network after failed deliveries, in turn by MAN, for at most
+ * <SVP5> TIMEOUT; else 0. */
+uint32_t link_svp5_target(mobitex_t *mobitex, int svp5_slot)
 {
 	mobitex_mobile_t *mo;
 	const mobitex_mobile_t *next = NULL, *first = NULL;
+	uint32_t recover = link_recover_target(mobitex);
 
+	if (recover || !svp5_slot)
+		return recover;
 	for (mo = mobitex->mobiles; mo; mo = mo->next) {
 		if (!mo->inactive || !mo->polled)
 			continue;

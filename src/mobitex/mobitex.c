@@ -1418,7 +1418,7 @@ static int mobitex_svp5_poll(const mobitex_t *mobitex, uint8_t *block, uint8_t *
 	block[MOBITEX_SVP5_LIST] = 1;
 	osmo_store32be(1U << (mobitex->tx_svp5_man % MOBITEX_SVP_ADDRESSED_MOD), block + MOBITEX_SVP_ADDRESSED);
 	osmo_store32be_ext(mobitex->tx_svp5_man, list, MOBITEX_MAN_BYTES);
-	LOGP_CHAN(DDSP, LOGL_INFO, "SVP5: polling MAN=%06X (inactivated) for ACTIVE.\n", mobitex->tx_svp5_man);
+	LOGP_CHAN(DDSP, LOGL_INFO, "SVP5: polling MAN=%06X for ACTIVE.\n", mobitex->tx_svp5_man);
 	return 1;
 }
 
@@ -1612,6 +1612,13 @@ static void mobitex_tx_grouplist(mobitex_t *mobitex, uint32_t mobile_man)
 
 /* ---- Transmitter: scheduling ---- */
 
+/* Whether the burst before the next SVP6 is a slot for polling the mobiles the network made
+ * inactive (every --svp5-period-th) */
+static int mobitex_svp5_slot(const mobitex_t *mobitex)
+{
+	return (mobitex->sweep_count + 1) % mobitex->link.svp5_period == 0;
+}
+
 /* Plan the burst before the next SVP6: whether an SVP5 and an SVP3 go into it, and from when no
  * other frame may start, so that none runs into it (link_tx_until). Returns 1 when the burst
  * starts now. */
@@ -1621,8 +1628,7 @@ static int mobitex_sweep_plan(mobitex_t *mobitex, double now)
 	int svp3_blocks = (mobitex->tx_dofreq || mobitex->tx_upfreq) ? MOBITEX_SVP3_BLOCKS_LIST
 								      : MOBITEX_SVP3_BLOCKS_PLAIN;
 
-	mobitex->sweep_svp5 = ((mobitex->sweep_count + 1) % mobitex->link.svp5_period == 0)
-			      && link_svp5_target(mobitex);
+	mobitex->sweep_svp5 = link_svp5_target(mobitex, mobitex_svp5_slot(mobitex)) != 0;
 	mobitex->sweep_svp3 = ((mobitex->sweep_count + 1) % mobitex->link.svp3_period == 0);
 	burst = (mobitex->sweep_svp5 ? mobitex_frame_seconds(mobitex, MOBITEX_SVP5_BLOCKS) : 0.0)
 	      + (mobitex->sweep_svp3 ? mobitex_frame_seconds(mobitex, svp3_blocks) : 0.0);
@@ -1676,7 +1682,7 @@ static int mobitex_tx_sweep(mobitex_t *mobitex)
 	mobitex->link_tx_until = now;
 	if (mobitex->sweep_svp5) {
 		mobitex->sweep_svp5 = 0;
-		mobitex->tx_svp5_man = link_svp5_target(mobitex);
+		mobitex->tx_svp5_man = link_svp5_target(mobitex, mobitex_svp5_slot(mobitex));
 		if (mobitex->tx_svp5_man) {
 			mobitex_tx_svp(mobitex, MOBITEX_SVP5);
 			link_svp5_sent(mobitex, mobitex->tx_svp5_man, mobitex_frame_seconds(mobitex, MOBITEX_SVP5_BLOCKS));

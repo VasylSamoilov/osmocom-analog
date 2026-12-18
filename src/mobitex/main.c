@@ -78,6 +78,8 @@
 #define SVP_PERIOD_MAX			15	/* SVP3 and SVP5 period, odd */
 #define SVP5_TIMEOUT_MIN_MIN		5
 #define SVP5_TIMEOUT_MAX_MIN		1440
+#define SVP5_RECOVER_MIN_S		10.0
+#define SVP5_RECOVER_MAX_S		3600.0
 #define CYCLE_TIME_MIN			8
 #define CYCLE_TIME_MAX			255
 #define TRANSACTION_TIME_MIN		12
@@ -365,6 +367,12 @@ static void print_help_fifo_periods(void)
 	printf("        before every n-th SVP6 (odd, 1..15, default %d).\n", link->svp3_period);
 	printf("    --svp5-timeout <minutes>\n");
 	printf("        <SVP5> TIMEOUT: how long such a mobile is polled (default %.0f).\n", link->svp5_timeout / S_PER_MINUTE);
+	printf("    --svp5-recover <seconds>\n");
+	printf("        A battery saving mobile that sent no MPAK for this long is polled with\n");
+	printf("        SVP5 before the next SVP6. A Palm VII/VIIx can leave a packet unsent when\n");
+	printf("        it is sent just as it stands by; its ACTIVE to the poll sends it. 0 = off;\n");
+	printf("        not with --time-to-next 6 or less, where it never stands by (default %.0f).\n",
+	       link->svp5_recover);
 	printf("    --group-reps <n>\n");
 	printf("        Transmissions of a message to a group MAN, which is not acknowledged\n");
 	printf("        (default %d).\n", link->group_reps);
@@ -491,6 +499,7 @@ void print_help(const char *arg0)
 #define OPT_SVP6_COUNT		327
 #define OPT_EXPLAIN		328
 #define OPT_BATTERY_SAVING	329
+#define OPT_SVP5_RECOVER	330
 
 /* How an option's parameter is read into its variable */
 enum option_kind {
@@ -717,6 +726,7 @@ static const struct mobitex_option mobitex_options[] = {
 	{ OPT_GROUP_REPS, "group-reps", OPTION_INT, .int_value = &mobitex_link_defaults.group_reps },
 	{ OPT_SVP5_PERIOD, "svp5-period", OPTION_INT, .int_value = &mobitex_link_defaults.svp5_period },
 	{ OPT_SVP5_TIMEOUT, "svp5-timeout", OPTION_MINUTES, .double_value = &mobitex_link_defaults.svp5_timeout },
+	{ OPT_SVP5_RECOVER, "svp5-recover", OPTION_DOUBLE, .double_value = &mobitex_link_defaults.svp5_recover },
 	{ OPT_SVP3_PERIOD, "svp3-period", OPTION_INT, .int_value = &mobitex_link_defaults.svp3_period },
 };
 
@@ -970,6 +980,7 @@ static int sweep_out_of_range(const mobitex_link_params_t *link)
 	return fri_interval < FRI_INTERVAL_MIN_S || fri_interval > FRI_INTERVAL_MAX_S
 	    || link->svp3_period < 1 || link->svp3_period > SVP_PERIOD_MAX || !(link->svp3_period & 1)
 	    || link->svp5_period < 1 || link->svp5_period > SVP_PERIOD_MAX || !(link->svp5_period & 1)
+	    || (link->svp5_recover && (link->svp5_recover < SVP5_RECOVER_MIN_S || link->svp5_recover > SVP5_RECOVER_MAX_S))
 	    || link->svp5_timeout < SVP5_TIMEOUT_MIN_MIN * S_PER_MINUTE
 	    || link->svp5_timeout > SVP5_TIMEOUT_MAX_MIN * S_PER_MINUTE
 	    || cycle_time < CYCLE_TIME_MIN || cycle_time > CYCLE_TIME_MAX
@@ -987,7 +998,8 @@ static int link_parameters_check(void)
 			"--ack-timeout 0.5..10 s, --base-max-rep 0..8, --mobile-queue 1..100, --pending-queue 1..10000,\n"
 			"--max-atd-rep 0..10, --group-reps 1..10, --inactivation-threshold 1..99,\n"
 			"--akt-threshold 0 or less than the inactivation threshold, --svp5-period odd 1..15,\n"
-			"--svp5-timeout 5..1440 min, --svp3-period odd 1..15, --fri-interval 0.5..30 s, --cycle-time 8..255,\n"
+			"--svp5-timeout 5..1440 min, --svp5-recover 0 or 10..3600 s, --svp3-period odd 1..15,\n"
+			"--fri-interval 0.5..30 s, --cycle-time 8..255,\n"
 			"--time-to-next 1..cycle-time - 1, --transaction-time 12..255 (MIS ranges; the lower\n"
 			"bounds: a cycle must hold the SVP6 burst and the longest frame, 32 blocks, and the\n"
 			"awake time of a battery-saving mobile that frame and its answer).\n");

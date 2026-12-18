@@ -581,6 +581,8 @@ typedef struct mobitex_mobile {
 	double   awake_until;   /* link_now until which it surely listens (not normal mode) */
 	int      before_svp6;   /* registered, and no SVP6 sent since: its timer has the terminal's own length */
 	double   poll_answer_at; /* link_now when it last answered an SVP5 poll, 0 = never */
+	int      heard;         /* a frame of its own was received */
+	double   recover_at;    /* link_now of its last uplink MPAK, recovery poll or first frame */
 	double   dl_end;        /* end of our last MRM/AKT to it (it starts its timer at it) */
 	double   svp5_at;       /* end of the last SVP5 that polled it, 0 = none */
 	double   inactive_at;   /* link_now when it became inactive */
@@ -652,6 +654,8 @@ typedef struct mobitex_link_params {
 	int      svp5_period;       /* <SVP5> PERIOD: an SVP5 before every n-th SVP6 (3, odd) */
 	int      svp3_period;       /* <SVP3> PERIOD: an SVP3 before every n-th SVP6 (1, odd) */
 	double   svp5_timeout;      /* <SVP5> TIMEOUT: s a network-inactivated mobile is polled (240 min) */
+	double   svp5_recover;      /* s: a mobile that may stand by and sent no MPAK for this long is polled
+				     * with SVP5; its answer restarts a send queue left stuck (0 = off) */
 } mobitex_link_params_t;
 
 /* Where the sweep is between two SVP6 */
@@ -885,7 +889,7 @@ int  link_svp6_list(const mobitex_t *mobitex, uint32_t *list, int max, int *g7);
 void link_svp6_sent(mobitex_t *mobitex, const uint32_t *list, int n);
 void link_registered(mobitex_t *mobitex, uint32_t man);
 int  link_fits(const mobitex_t *mobitex, double frame_s);
-uint32_t link_svp5_target(mobitex_t *mobitex);
+uint32_t link_svp5_target(mobitex_t *mobitex, int svp5_slot);
 void mobitex_tx_filler(mobitex_t *mobitex);
 int  mobitex_is_mobile_mode(const mobitex_t *mobitex);
 
