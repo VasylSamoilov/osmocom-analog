@@ -165,7 +165,7 @@ The Results text is shown on the Transaction Results form; the Log text appears 
 ## 3. The five cases: reply bytes and screen text
 
 - Each hex string is the **whole UDP payload** (RMP header `80` + CTP), as Elaine sends it after its 8-byte MAN/port prefix.
-- Generator: `python3 -I` with `sys.path` set to `tools/mobitex/elaine`, then `import elaine as E`.
+- Generator: `python3 -I` with `sys.path` set to `tools/mobitex/elaine`, then `import ctp, rmp`; a reply is `rmp.header(True, 0)` + `ctp.url_error(...)` or `ctp.mail_error(...)`.
 - "unmodified" means a direct call of an existing Elaine function.
 - Mail codes are `(num<<16) | (resume<<15) | (action<<8) | class`. The `num` values (SMTP-like 450/421/550/552) are a free choice [inf].
 
@@ -174,14 +174,14 @@ The Results text is shown on the Transaction Results form; the Log text appears 
 - Palm-defined code: ctpErrServer (4) + HTTP 404, which INet translates to 0x1430 inetErrHTTPNotFound.
 - Because the detail is ≠ 0, Clipper shows the server's text and **not** the built-in text #48 (§1.2).
 
-**Recommended reply** (result 4; needs `url_error` with a result parameter, otherwise its code is unchanged):
+**Recommended reply** (result 4: `url_error('Page not found.', 404, result=4)`):
 ```
 80 ca d0 00 00 01 94 50 61 67 65 20 6e 6f 74 20 66 6f 75 6e 64 2e        (22 bytes)
 80 | U rspSize=21 | U result=4 | ALIGN | F(32) 0x00000194=404 | "Page not found."
 ```
 Shown: **Information** alert, `Page not found. (404)` (seen on the emulator, §5).
 
-**Unmodified** `rmp_header(True,0) + url_error('Page not found.', 404)` (result 3) shows exactly the same:
+**Unmodified** `rmp.header(True, 0) + url_error('Page not found.', 404)` (result 3) shows exactly the same:
 ```
 80 ca cc 00 00 01 94 50 61 67 65 20 6e 6f 74 20 66 6f 75 6e 64 2e
 ```
@@ -206,7 +206,7 @@ Shown: **Information** alert, `Page not found. (404)` (seen on the emulator, §5
 80 d1 cc 00 00 00 01 53 65 72 76 65 72 20 62 75 73 79 2e 20 54 72 79 20 61 67 61 69 6e 20 6c 61 74 65 72 2e
 ```
 - Shown: Information alert `Server busy. Try again later. (1)`.
-- With detail 0 (`url_error('')`, payload `80 b4 c0 00 00 00 00`), the generic #71 text `… (iNet 1447)` is shown instead.
+- With detail 0 (`url_error('', 0)`, payload `80 b4 c0 00 00 00 00`), the generic #71 text `… (iNet 1447)` is shown instead.
 
 ### 3.3 Mail server down (iMessenger)
 

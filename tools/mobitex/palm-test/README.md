@@ -7,7 +7,7 @@ count and random text of random length), and every answer is checked against wha
 
 | | |
 |---|---|
-| ![](../../../docs/mobitex/inetlib/mbxtest-all.png) All: 7 of 7 passed. | ![](../../../docs/mobitex/inetlib/mbxtest-info.png) Info: address, MAN, proxy, radio. |
+| ![](../../../docs/mobitex/inetlib/mbxtest-all.png) All: the summary (this screenshot from before the Mail test: 7 of 7). | ![](../../../docs/mobitex/inetlib/mbxtest-info.png) Info: address, MAN, proxy, radio. |
 
 | button | what it does | payload, check | answered by |
 |---|---|---|---|
@@ -90,8 +90,8 @@ pl/bin/pilot-xfer -p /dev/ttyUSB0 -i tools/mobitex/palm-test/MbxTest.prc     # p
 
 ## 4. What you see
 
-Press **All** (a few minutes over the radio). Each test prints what it sends and its result; from runs on the
-emulated Palm VIIx:
+Press **All** (a few minutes over the radio). Each test prints what it sends and its result; parts of runs on
+the emulated Palm VIIx (some tests left out):
 
 ```
 TCP 10.255.255.254:7007, 42 bytes
@@ -107,7 +107,7 @@ Web LZ77, 5785 bytes
 LZ77: 764 bytes received, 5785 expanded
 Web LZ77: OK
 ---- summary ----
-7 of 7 passed
+8 of 8 passed
 ```
 
 and **Info** (pressed right after the start, before the Palm had a channel):

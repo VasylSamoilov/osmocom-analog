@@ -1,6 +1,6 @@
 # Real Palm VII vs osmocom base, 2026-12-15 00:12–00:52
 
-- Base: tools/base-run.sh (B210, DL ch 3981 = 939.7625 MHz, UL ch 861 = 900.7625 MHz, TX gain 40, base 1 area 1), osmocom with the
+- Base: tools/mobitex/sdr/base-run.sh (B210, DL ch 3981 = 939.7625 MHz, UL ch 861 = 900.7625 MHz, TX gain 40, base 1 area 1), osmocom with the
   CFlags-2 filler fix and the idle-tick clock fix. Log + uplink IQ: run-20261215-001213/.
 - Palm VII (unactivated, GMAN 0x23): Diagnostics showed Base Station 1/1, Signal 100 % (locked on our base).
 - RTL-SDR uplink recording (900.7625 MHz, -p 4): rtl-20261215-001536/ (1.024 MS/s cu8, 2212 s).
@@ -14,7 +14,7 @@
 - Full recordings deleted 2026-12-15 (disk space); kept: bursts/ (0.7 s cu8 cut-outs around each burst), base.log.
 - Stopped at the user's request ("transmitter battery don't hold"): Palm VII transmitter NiCd needs charging.
 
-## Burst decode (tools/burstdec: bits.py → pydec.py F8E7 2A5D *.bits), 2026-12-15
+## Burst decode (tools/mobitex/burstdec: bits.py → pydec.py F8E7 2A5D *.bits), 2026-12-15
 Header (all 5): base 1, area 1, CFlags 0. Block 0 after descrambling (seed 0x1E, started after the header):
 | burst | CRC | link control |
 |---|---|---|

@@ -53,8 +53,8 @@ Build order:
    has what a RIM 950 needs on the air: FRI CFlags 4, the free-cycle window, the SBF_ACK (`--revision-info`),
    the SVP6 list length both terminals read (`--svp6-count both`, the default). Tested with RIM's SDK 2.5
    simulator (957) through a directory bridge, not with a real handheld. Open: a real 950/957 (its network ID
-   and channels are in its flash configuration), the 2.5 browser (IPPP), address lookup (ALP) and calendar
-   (CICAL), encryption (Enterprise Edition).
+   and channels are in its flash configuration), calendar (CICAL), encryption (Enterprise Edition). The 2.5
+   browser (IPPP) and the address lookup (ALP) are in Bramble (`services.py`, `blackberry.md`).
 
 Test harness: first check whether osmocom's mobile mode can do a whole ABD → ATD → MRM → ACK exchange against
 the base through the bridge; if not, grow the bridge's synthetic mobiles (`FAKE_MANS`) into a scripted terminal
@@ -67,8 +67,6 @@ mail, activation, MbxTest **All**.
   default).
 - Elaine: log the request extensions it ignores (network ID, user ID, locale); a wireline path (CTP over TCP to
   port 5002, as POSE and a Palm on a serial cable use it; the network and user ID extensions exist for it).
-- MbxTest: mail through iMessenger's mail API (`INetMgrMail.h`, Palm OS 3.0 SDK) with a changing message that is
-  checked when it comes back.
 - BKD (channel change) and TST (silence order): known from the Palm's code, never seen to act. Two BKDs injected
   into an idle emulated VIIx (`dl_inject.fifo`) changed nothing visible; find out in which state the Palm acts on
   them (probably during an access) before the base sends them. Needs a second channel to be of use.
