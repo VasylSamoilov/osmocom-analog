@@ -8,9 +8,9 @@ Summary of the conformance table in `15-standard-conformance.md` (2026-12-18): w
 
 | Status | Rows |
 |---|---|
-| Implemented | 67 |
-| Partial | 30 |
-| Not implemented | 23 |
+| Implemented | 71 |
+| Partial | 31 |
+| Not implemented | 18 |
 | Not applicable | 14 |
 
 Many "Implemented" rows on the radio and link layers are [inf]: MIS Open leaves out the radio chapters (MIS L742–746) and MASC does not describe the frames (MASC L9013–9015). Those layouts come from Palm VII behaviour, real captures, BH, MobyMon or the M3000; each row in 15 names its source.
@@ -42,7 +42,7 @@ Many "Implemented" rows on the radio and link layers are [inf]: MIS Open leaves 
 | # | Item | Effort | Source |
 |---|---|---|---|
 | 1 | ~~Network time stamp~~: done | | MASC L6689–6707 |
-| 2 | MAILBOX_F on LIVE and GROUPLIST, as the figures show | S | MASC L7834, L7976 |
+| 2 | ~~MAILBOX_F on LIVE, GROUPLIST and AREALIST~~: done | | MIS "Raised flags" |
 | 3 | ~~Switching between subscribers~~: done, with the returns to mobile senders; still open: POSACK for mobile senders, UNKNOWN_F and SENDLIST fan-out | M | MASC L6243–6320 |
 | 4 | ESN allow-list that sends DIE and ESNREQ by itself (from the FIFO both are sent already). DIE only to the emulated Palm: a real Palm VII with no recent data answers DIE by clearing its own MAN in flash (07 §6) | S–M | 15 §6 |
 | 5 | ~~ROAMORD, INFOREQ, ESNREQ, TIME, AREALIST from the message FIFO~~: done, with DIE, LIVE, LOGOUTORD and FLEXLIST. The Palm answers ROAMORD with ROAM, INFOREQ with INFO, ESNREQ with ESNINFO: cheap probes | | 15 §6 |

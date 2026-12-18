@@ -160,7 +160,7 @@ The parameter rows follow the MIS table of typical network parameter values (MIS
 | Time field: inserted by the network at the first node, Mobitex minutes since 1984-12-31 | MASC L6689–6707; MIS L14362–14369 (3 octets, minutes since 1985-01-01 00:00) | User data (PSUBCOM) the base queues is stamped with the minutes of local time since 1985-01-01 when its sender left the field 0 (`link.c:link_mpak_stamp_time`, from `link.c:link_mpak_queue`). The 24-bit count runs out in November 2016, so with `--retro-time` (on by default) a date after 2015 is moved to the latest year up to 2015 that has the same calendar (leap year and weekday of 1 January); off, the minutes are cut to their low 24 bits | Implemented | Whether the Palm reads the field is not known [inf] | |
 | MAILBOX_F | MASC L6369–6390, L6422–6426 | `link.c:link_mpak_undeliverable`; FIFO text sets it (`mobitex.c:mobitex_msg_send`), gateway HPDATA does not | Implemented | Needs `--mailbox` | |
 | POSACK_F (positive acknowledgement) | MASC L6280–6320; MIS L12560–12566 | On the ACK of a downlink MRM with POSACK_F the copy goes back (`link.c:link_rx_ack` → `link.c:link_mpak_return`). No source of ours sets the flag (FIFO 0x01, gateway 0), and uplink MPAKs with it are not acted on | Partial | A switched MPAK from a mobile with the flag gets no copy back | Yes: return the copy to the mobile sender |
-| SENDLIST_F and the address list (octets 9–30) | MIS L13249–13279; MASC L6205–6230, L6314–6315 | Flag logged only | Not implemented | Switching delivers to the addressee only | Yes: fan out to each listed MAN, returns per addressee |
+| SENDLIST_F and the address list (octets 9–30) | MIS L13249–13279; MASC L6205–6230, L6314–6315 | The address list is decoded: shown in the log and in `--explain`, and the time and data are read after it (`mobitex.c:mobitex_fmt_sendlist`, `explain.c:explain_psubcom`) | Partial | Switching delivers to the addressee only | Yes: fan out to each listed MAN, returns per addressee |
 | UNKNOWN_F (a mobile returns a packet for a MAN it does not hold) | MASC L6433–6437, L6497–6503 | Logged only | Not implemented | | Yes: treat it as a return to the original sender |
 | EXTERN_F, EXTPAK | MASC L6144, L7226–7292 | Logged | Not applicable | No external network | |
 | RESERV_F = 0 | MASC L6441–6442 | Always 0 in what the base builds | Implemented | | |
@@ -192,11 +192,11 @@ Only TIME and ROAMORD may go to the All Terminals group (MAN 7, MIS L16938, L162
 | ACTIVE | MIS L15942–16032, L13371–13385 | Decoded (ESN); the mobile becomes active and its mailbox goes out (`link.c:link_heard`) | Partial | No ESN check ("The network checks the ESN", MIS L15978–15980) | Yes, with the ESN check (BORN row) |
 | INACTIVE | MIS L16042–16105, L13347–13369 | `link.c:link_inactive`: inactive, traffic to the mailbox or back, not polled by SVP5 | Implemented | | |
 | DIE | MIS L16115–16199, L9329–9360; MASC L7774–7821 | Sent only from the FIFO, `DIE <MAN>` (above) | Partial | No ESN check | Yes, with the ESN check. **Only on the emulated Palm**: a Palm VII that has sent no data for a while answers DIE by clearing its MAN and writing that to flash (07 §6); a real Palm would need re-activation. MIS: UNBORN until LIVE and GROUPLIST (MIS L9329–9360) |
-| LIVE | MIS L16209–16273; MASC L7825–7874 (raised flag MAILBOX_F, L7834) | Sent after BORN and from the FIFO, `LIVE <MAN>`, with flags 0x00 (`mobitex.c:mobitex_tx_dteserv_mpak`) | Partial | The flag differs from the figure. The Palm accepts 0x00 (real runs); it checks the sender MAN 1 and the traffic state, not the flag bits (07 §6) [inf] | Yes, trivial: flags 0x01 |
+| LIVE | MIS L16209–16273; MASC L7825–7874 (raised flag MAILBOX_F, L7834) | Sent after BORN and from the FIFO, `LIVE <MAN>`, with MAILBOX_F as the MIS raises it (`mobitex.c:mobitex_dteserv_flags`) | Implemented | The Palm accepts it with or without the flag | |
 | ROAMORD | MIS L16283–16330; MASC L7878–7909 | Sent from the FIFO, `ROAMORD <MAN>` (above). The Palm answers it with ROAM (07 §6), so it is a cheap reachability probe even with one base | Implemented | | |
 | ROAM | MIS L16338–16416; MASC L7919–7955 | Decoded and logged; no ESN check; no routing change | Partial | One base | With more bases |
-| GROUPLIST | MIS L16426–16519; MASC L7959–8021 (raised flag MAILBOX_F, L7976) | Sent after BORN with one entry, MAN 7 (`mobitex.c:mobitex_tx_grouplist`); flags 0x00 | Partial | Only the All Terminals group | Yes: groups from an option; flags 0x01 |
-| INFOREQ / INFO | MIS L16697–16920; MASC L8156–8328 | INFO decoded as hex (`mobitex.c:mobitex_decode_dteserv_info`); INFOREQ sent from the FIFO, `INFOREQ <MAN>` (the Palm answers INFO, 07 §6) | Partial | The INFO fields are shown as hex | Yes: decode the INFO fields (octets 31–46) |
+| GROUPLIST | MIS L16426–16519; MASC L7959–8021 (raised flag MAILBOX_F, L7976) | Sent after BORN with one entry, MAN 7, in all 54 octets (15 slots, the unused ones 0), with MAILBOX_F (`mobitex.c:mobitex_tx_grouplist`) | Partial | Only the All Terminals group | Yes: groups from an option |
+| INFOREQ / INFO | MIS L16697–16920; MASC L8156–8328 | INFO decoded field by field: the subscription MANs, the technical information and the duplex spacing (`mobitex.c:mobitex_info_text`); INFOREQ sent from the FIFO, `INFOREQ <MAN>`; the emulated Palm VIIx answers INFO | Implemented | The MIS leaves out the note on the meaning of "partially active" and "supervision loop" other than 0: shown as numbers | |
 | TIME | MIS L16930–16991; MASC L8331–8380 | Sent from the FIFO, `TIME <MAN>` (above): the network time as the time stamps give it (`link.c:link_time_stamp`). The Palm passes it only to a raw socket (07 §6) | Implemented | Not sent on a schedule ("when traffic load permits", MIS L16946–16947) | Yes: a periodic TIME to MAN 7 |
 | AREALIST | MIS L17003–17132, L9277–9279 (US: not sent after BORN); MASC L8384–8492 | Sent from the FIFO, `AREALIST <MAN> <bitmap> <command>` (above); bitmap 0 with command 0 refused, as that disables a modem for good ("lethal injection", MIS L9258–9266). The Palm reads the bitmap and the command byte and leaves the base if its current area is not allowed (07 §6) | Partial | Not sent after BORN; one area | Yes: an area list option, sent after BORN |
 | ESNREQ / ESNINFO | MIS L17142–17267 | ESNINFO decoded (ESN); ESNREQ sent from the FIFO, `ESNREQ <MAN>` (the Palm answers ESNINFO, 07 §6) | Partial | No ESN check | Yes, with the ESN check |
@@ -278,9 +278,9 @@ Values equal to the MIS table: RSSI_PROC 1, RSSI_PERIOD 100 ms, TXPOW 0, CYCLE_T
 
 | Status | Rows |
 |---|---|
-| Implemented | 69 (many [inf]: the layout is from the Palm or captures, MIS Open has none) |
-| Partial | 32 |
-| Not implemented | 19 |
+| Implemented | 71 (many [inf]: the layout is from the Palm or captures, MIS Open has none) |
+| Partial | 31 |
+| Not implemented | 18 |
 | Not applicable | 14 |
 
 Short version: the radio layer, the link-layer frames the Palm uses, channel access, the battery-saving sweep and the link layer's delivery rules (MAX_REP, AKT, inactivation, SVP5, mailbox, queues), switching between the subscribers of this base, the time stamp and over-the-air activation are done. The network-layer services that need a subscriber database are not: the ESN check, logins, groups other than 7, SENDLIST, and a standard host interface. TIME, AREALIST, DIE and the other network DTESERV MPAKs are sent only on the operator's order from the FIFO.
@@ -292,7 +292,7 @@ Sorted by the evidence first, then by value. Effort: S = hours, M = a day or two
 **A. The layout is in the MIS/MASC text; only code is missing.**
 
 1. **Time stamp**: done (`link.c:link_mpak_stamp_time`).
-2. **MAILBOX_F on LIVE and GROUPLIST**, as the figures show (S). Evidence: MASC L7834, L7976. The Palm accepts either.
+2. **MAILBOX_F on LIVE, GROUPLIST and AREALIST**: done (`mobitex.c:mobitex_dteserv_flags`).
 3. **Switching between subscribers**: done (`link.c:link_switch_mpak`). Still open from it: POSACK_F for mobile senders, UNKNOWN_F returns and SENDLIST fan-out. Evidence: MASC L6243–6320, L6433–6437, L6497–6503; MIS L12560–12573, L13249–13279.
 4. **ESN check, DIE, ESNREQ** (S–M): an ESN allow-list option; BORN/ACTIVE/ROAM with an unknown ESN get DIE (DIE and ESNREQ are already sent from the FIFO, section 6). Evidence: MIS L13935–13957, L15864–15867, L16115–16199, L17142–17267; MASC L7627–7630. Send DIE only to the emulated Palm: a Palm VII without recent data answers it by clearing its own MAN in flash (07 §6), so a real one would need re-activation. MIS: UNBORN until LIVE and GROUPLIST come (MIS L9329–9360).
 5. **ROAMORD, INFOREQ, ESNREQ, TIME, AREALIST, DIE, LIVE, LOGOUTORD, FLEXLIST from the FIFO**: done (section 6).
