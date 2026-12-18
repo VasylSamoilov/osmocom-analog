@@ -433,7 +433,7 @@ static int mobitex_is_printable(uint8_t byte)
 	return byte >= ' ' && byte <= '~';
 }
 
-/* BORN, ROAM, ESN INFO: the coded ESN */
+/* BORN, ROAM, ESNINFO: the coded ESN */
 static void mobitex_decode_dteserv_esn(const struct mobitex_rx_payload *payload, char *buf, int bufsize)
 {
 	mobitex_fmt_esn(payload, MPAK_DTE_AT_ESN, buf, bufsize);
@@ -694,7 +694,7 @@ static void mobitex_rx_roam(mobitex_t *mobitex, const struct mobitex_rx_payload 
 		link_registered(mobitex, mobitex->mpak_header.sender_man);
 }
 
-/* ESN INFO, the answer to an ESNREQ: the ESN is shown. */
+/* ESNINFO, the answer to an ESNREQ: the ESN is shown. */
 static void mobitex_rx_esninfo(mobitex_t *mobitex, const struct mobitex_rx_payload *payload __attribute__((unused)),
 			       const char *decoded)
 {
@@ -717,19 +717,18 @@ static const struct mobitex_dteserv_info {
 	mobitex_dteserv_answer *answer;
 	int min_len;
 } mobitex_dteserv_types[MPAK_TYPE_COUNT] = {
-	[0] = { "UNKNOWN", NULL, NULL, 0 },
-	[MPAK_DTE_LOGINREQ] = { "LOGIN REQUEST", mobitex_decode_dteserv_loginreq, mobitex_rx_loginreq, 0 },
-	[MPAK_DTE_LOGINGRA] = { "LOGIN GRANTED", mobitex_decode_dteserv_sub_man, NULL, MPAK_DTE_SUB_MAN_BYTES },
-	[MPAK_DTE_LOGINREF] = { "LOGIN REFUSED", mobitex_decode_dteserv_sub_man, NULL, MPAK_DTE_SUB_MAN_BYTES },
+	[MPAK_DTE_LOGINREQ] = { "LOGINREQ", mobitex_decode_dteserv_loginreq, mobitex_rx_loginreq, 0 },
+	[MPAK_DTE_LOGINGRA] = { "LOGINGRA", mobitex_decode_dteserv_sub_man, NULL, MPAK_DTE_SUB_MAN_BYTES },
+	[MPAK_DTE_LOGINREF] = { "LOGINREF", mobitex_decode_dteserv_sub_man, NULL, MPAK_DTE_SUB_MAN_BYTES },
 	[MPAK_DTE_LOGOUT] = { "LOGOUT", mobitex_decode_dteserv_sub_man, NULL, MPAK_DTE_SUB_MAN_BYTES },
-	[MPAK_DTE_LOGOUTORD] = { "LOGOUT ORDER", mobitex_decode_dteserv_sub_man, NULL, MPAK_DTE_SUB_MAN_BYTES },
+	[MPAK_DTE_LOGOUTORD] = { "LOGOUTORD", mobitex_decode_dteserv_sub_man, NULL, MPAK_DTE_SUB_MAN_BYTES },
 	[MPAK_DTE_BORN] = { "BORN", mobitex_decode_dteserv_esn, mobitex_rx_born },
 	[MPAK_DTE_ACTIVE] = { "ACTIVE", mobitex_decode_dteserv_active, mobitex_rx_active },
 	[MPAK_DTE_INACTIVE] = { "INACTIVE", mobitex_decode_dteserv_none, mobitex_rx_inactive },
 	[MPAK_DTE_DIE] = { "DIE", mobitex_decode_dteserv_none, NULL },
 	[MPAK_DTE_LIVE] = { "LIVE", mobitex_decode_dteserv_none, NULL },
-	[MPAK_DTE_ROAMORD] = { "ROAMING ORDER", mobitex_decode_dteserv_roamord, NULL },
-	[MPAK_DTE_ROAM] = { "ROAMING MESSAGE", mobitex_decode_dteserv_esn, mobitex_rx_roam },
+	[MPAK_DTE_ROAMORD] = { "ROAMORD", mobitex_decode_dteserv_roamord, NULL },
+	[MPAK_DTE_ROAM] = { "ROAM", mobitex_decode_dteserv_esn, mobitex_rx_roam },
 	[MPAK_DTE_GROUPLIST] = { "GROUPLIST", mobitex_decode_dteserv_grouplist, NULL, MPAK_DTE_LIST_BYTES },
 	[MPAK_DTE_FLEXREQ] = { "FLEXREQ", mobitex_decode_dteserv_flexreq, NULL },
 	[MPAK_DTE_FLEXLIST] = { "FLEXLIST", mobitex_decode_dteserv_flexlist, NULL, MPAK_DTE_LIST_BYTES },
@@ -737,8 +736,8 @@ static const struct mobitex_dteserv_info {
 	[MPAK_DTE_INFO] = { "INFO", mobitex_decode_dteserv_info, NULL },
 	[MPAK_DTE_TIME] = { "TIME", mobitex_decode_dteserv_time, NULL, MPAK_DTE_TIME_BYTES },
 	[MPAK_DTE_AREALIST] = { "AREALIST", mobitex_decode_dteserv_arealist, NULL, MPAK_DTE_AREALIST_BYTES },
-	[MPAK_DTE_ESNREQ] = { "ESN REQUEST", mobitex_decode_dteserv_esnreq, NULL },
-	[MPAK_DTE_ESNINFO] = { "ESN INFO", mobitex_decode_dteserv_esn, mobitex_rx_esninfo },
+	[MPAK_DTE_ESNREQ] = { "ESNREQ", mobitex_decode_dteserv_esnreq, NULL },
+	[MPAK_DTE_ESNINFO] = { "ESNINFO", mobitex_decode_dteserv_esn, mobitex_rx_esninfo },
 	[MPAK_DTE_MODE] = { "MODE", mobitex_decode_dteserv_mode, mobitex_rx_mode, MPAK_DTE_MODE_BYTES },
 	[MPAK_DTE_APPOPTS] = { "APPLICATION OPTIONS", mobitex_decode_dteserv_none, NULL },
 	[MPAK_DTE_LOWPOWER] = { "LOWPOWER", mobitex_decode_dteserv_none, NULL },
@@ -748,7 +747,7 @@ const char *mobitex_dteserv_name(uint8_t mpak_type)
 {
 	if (mpak_type < MPAK_TYPE_COUNT && mobitex_dteserv_types[mpak_type].name)
 		return mobitex_dteserv_types[mpak_type].name;
-	return "Reserved";
+	return "reserved";
 }
 
 /* The MPAKs a LOWPOWER MPAK may stand for (MIS 8:81); every other subtype is undefined */
