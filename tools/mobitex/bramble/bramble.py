@@ -74,6 +74,8 @@ import queue
 import subprocess
 import threading
 import traceback
+from dataclasses import dataclass
+from typing import Optional
 
 import ippp
 import rimproto as rp
@@ -103,8 +105,26 @@ SENT_KEEP = 100                                         # messages per handheld 
 CT_DATA = 0x02          # MPAK class 0 (PSUBCOM), type 2 (DATA)
 
 
+RESEND_BASE_S = 5                                       # a returned datagram goes again after 5 s * 2^tries
+
+
+def backoff(tries):
+    return RESEND_BASE_S * 2 ** tries
+
+
 def log(*a):
     print(datetime.datetime.now().strftime('%H:%M:%S'), *a, flush=True)
+
+
+@dataclass
+class Outgoing:
+    """An envelope for a handheld, waiting or in flight"""
+    envelope: bytes
+    what: str                   # for the log
+    path: Optional[str]         # its inbox file, 'sb:<UID>' or 'pin:<MAN>'; None for a reply or notice
+    tries: int = 0              # times it came back
+    not_before: float = 0.0     # waiting: not sent before this time
+    sent: float = 0.0           # in flight: when it was sent
 
 
 class Handheld:
@@ -114,8 +134,8 @@ class Handheld:
         self.next_id = 1
         self.sending = {}       # datagram id -> inbox file
         self.retry = {}         # inbox file -> time it may be sent again
-        self.outq = []          # datagrams waiting: [envelope, what, path, tries, not before]
-        self.inflight = {}      # datagram id -> [envelope, what, path, tries, time sent]
+        self.outq = []          # Outgoing datagrams waiting
+        self.inflight = {}      # datagram id -> Outgoing sent, not yet acknowledged
         self.hold = 0           # after a return: send nothing new before this time
         self.sb_sent = {}       # service book UID -> time sent, until acknowledged
         self.web = {}           # browser connection id -> ippp.Connection
@@ -458,15 +478,15 @@ class Bramble:
         h = self.handheld(man)
         item = h.inflight.pop(pl[3], None)
         f = h.sending.pop(pl[3], None)
-        if item and not f and item[3] < RESENDS:
+        if item and not f and item.tries < RESENDS:
             # a reply, browser datagram or notice: the same envelope again (the same
             # transaction id), later each time
-            item[3] += 1
-            item[4] = time.time() + 5 * 2 ** item[3]
+            item.tries += 1
+            item.not_before = time.time() + backoff(item.tries)
             h.outq.insert(0, item)
-            log('MAN %06X: %s came back, again in %d s' % (man, item[1], 5 * 2 ** item[3]))
+            log('MAN %06X: %s came back, again in %d s' % (man, item.what, backoff(item.tries)))
         # the handheld is out of reach: hold the rest instead of sending it into the void
-        h.hold = max(h.hold, time.time() + 5 * 2 ** (item[3] if item else 1))
+        h.hold = max(h.hold, time.time() + backoff(item.tries if item else 1))
         self.pump(h)
         if f and f.startswith('sb:'):
             h.sb_sent.pop(f[3:], None)      # sent again with the next mail or contact
@@ -487,7 +507,7 @@ class Bramble:
     def send_datagram(self, h, g, what, path=None):
         """An envelope as one datagram (acknowledgement asked) in MDP parts. At most WINDOW
         datagrams are in flight to a handheld; the rest wait for acknowledgements."""
-        h.outq.append([g, what, path, 0, 0])
+        h.outq.append(Outgoing(g, what, path))
         self.pump(h)
 
     def pump(self, h):
@@ -495,11 +515,11 @@ class Bramble:
         if now < h.hold:
             return
         while len(h.inflight) < WINDOW:
-            item = next((x for x in h.outq if x[4] <= now), None)
+            item = next((x for x in h.outq if x.not_before <= now), None)
             if item is None:
                 return
             h.outq.remove(item)
-            g, what, path = item[0], item[1], item[2]
+            g, what, path = item.envelope, item.what, item.path
             did = h.next_id
             h.next_id = h.next_id % 127 + 1
             h.sending.pop(did, None)
@@ -507,7 +527,7 @@ class Bramble:
             parts = rp.mdp_build(did, g, ack=True)
             if path:
                 h.sending[did] = path
-            h.inflight[did] = [g, what, path, item[3], now]
+            h.inflight[did] = Outgoing(g, what, path, item.tries, sent=now)
             log('MAN %06X: %s as datagram %d (%d bytes, %d parts)' % (h.man, what, did, len(g), len(parts)))
             for part in parts:
                 self.send_mpak(h.man, part)
@@ -518,11 +538,11 @@ class Bramble:
         now = time.time()
         for h in list(self.hh.values()):
             for did, item in list(h.inflight.items()):
-                if now - item[4] < LOST_AFTER:
+                if now - item.sent < LOST_AFTER:
                     continue
                 del h.inflight[did]
                 f = h.sending.pop(did, None)
-                log('MAN %06X: %s (datagram %d) not acknowledged, given up' % (h.man, item[1], did))
+                log('MAN %06X: %s (datagram %d) not acknowledged, given up' % (h.man, item.what, did))
                 if f and f.startswith('sb:'):
                     h.sb_sent.pop(f[3:], None)
                 elif f and not f.startswith('pin:'):
@@ -643,7 +663,7 @@ class Bramble:
             h = self.handheld(man)
             for fn in sorted(os.listdir(os.path.join(root, md))):
                 path = os.path.join(root, md, fn)
-                if path in h.sending.values() or path in [x[2] for x in h.outq] or not fn.endswith('.txt') \
+                if path in h.sending.values() or path in [x.path for x in h.outq] or not fn.endswith('.txt') \
                         or h.retry.get(path, 0) > time.time():
                     continue
                 try:
