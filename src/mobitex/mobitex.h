@@ -307,7 +307,7 @@ enum mobitex_dteserv_type {
 	MPAK_DTE_ESNREQ     = 22,  /* MIS 8:72 */
 	MPAK_DTE_ESNINFO    = 23,  /* MIS 8:73 */
 	MPAK_DTE_MODE       = 24,  /* MIS 8:75 */
-	MPAK_DTE_APPOPTS    = 30,
+	MPAK_DTE_APPOPTS    = 30,  /* MIS 8:77 */
 	MPAK_DTE_LOWPOWER   = 31,  /* LOWPOWER (MASC 5.3.24), see below */
 };
 #define MPAK_TYPE_COUNT		32	/* packet types 0 to 31 in each class */
@@ -334,6 +334,15 @@ enum mobitex_dteserv_type {
 /* The AREALIST command byte; the other values are not defined */
 #define MPAK_AREALIST_CMD_NOT_USED	0	/* areas not valid must not be used */
 #define MPAK_AREALIST_CMD_OTHER_FEE	1	/* areas not valid may be used, charged at a different fee */
+/* APPLICATION OPTIONS (MIS 8:77-8:78, L17367-17460, and L11389-11460), sent by a fixed terminal
+ * or host group to the network: one option byte. Bit 0 set asks the network to put the mobile
+ * location code instead of the time into the time stamp field of the PSUBCOM MPAKs it delivers;
+ * clear, the default, keeps the time. The location code has bit 7 of its first byte clear, an
+ * operator ID in bits 6 to 1 and the entry node in the 17 bits after. Bits 1 to 7 of the option
+ * byte are reserved and sent as 0. */
+#define MPAK_APPOPTS_LOCATION_CODE	0x01
+#define MPAK_APPOPTS_RESERVED_MASK	0xFE
+#define MPAK_DTE_APPOPTS_BYTES		(MPAK_DTE_AT_APPOPTS + 1)
 /* The MODE MPAK's byte (MIS 8:75); 2 to 255 are reserved */
 #define MPAK_MODE_NORMAL	0
 #define MPAK_MODE_BATTERY	1
@@ -360,6 +369,7 @@ enum mobitex_dteserv_offset {
 	MPAK_DTE_AT_LIST_MANS		= 1,
 	MPAK_DTE_AT_TIME		= 0,
 	MPAK_DTE_AT_MODE		= 0,
+	MPAK_DTE_AT_APPOPTS		= 0,
 	MPAK_DTE_AT_AREA_BITMAP		= 0,
 	MPAK_DTE_AT_AREA_COMMAND	= 8,
 	MPAK_DTE_AT_ESN			= 0,
@@ -958,6 +968,7 @@ const char *mobitex_traffic_state_name(int traffic_state);
 const char *mobitex_psubcom_name(uint8_t mpak_type, uint8_t extern_f);
 const char *mobitex_dteserv_name(uint8_t mpak_type);
 void mobitex_lowpower_text(uint8_t flags, char *buf, int bufsize);
+void mobitex_appopts_text(const uint8_t *data, int len, char *buf, int bufsize);
 int  link_fits(const mobitex_t *mobitex, double frame_s);
 uint32_t link_svp5_target(mobitex_t *mobitex, int svp5_slot);
 void mobitex_tx_filler(mobitex_t *mobitex);

@@ -664,7 +664,32 @@ static void mobitex_decode_dteserv_arealist(const struct mobitex_rx_payload *pay
 	snprintf(buf, bufsize, "Areas=%016llX Command=%d (%s)", (unsigned long long)bitmap, command, meaning);
 }
 
-/* INACTIVE, DIE, LIVE, APPLICATION OPTIONS, LOWPOWER: nothing shown */
+/* The APPLICATION OPTIONS payload of this length as text: the option byte, what bit 0 asks for,
+ * and the reserved bits when any is set. */
+void mobitex_appopts_text(const uint8_t *data, int len, char *buf, int bufsize)
+{
+	uint8_t options, reserved;
+	int pos;
+
+	if (len < MPAK_DTE_APPOPTS_BYTES) {
+		snprintf(buf, bufsize, "(%d payload bytes, %d needed)", len, MPAK_DTE_APPOPTS_BYTES);
+		return;
+	}
+	options = data[MPAK_DTE_AT_APPOPTS];
+	reserved = options & MPAK_APPOPTS_RESERVED_MASK;
+	pos = snprintf(buf, bufsize, "Options=%02X (%s in the time stamp field)", options,
+		       (options & MPAK_APPOPTS_LOCATION_CODE) ? "mobile location code" : "time");
+	if (reserved && pos < bufsize)
+		snprintf(buf + pos, bufsize - pos, " Reserved=%02X", reserved);
+}
+
+/* APPLICATION OPTIONS: the option byte by its bits */
+static void mobitex_decode_dteserv_appopts(const struct mobitex_rx_payload *payload, char *buf, int bufsize)
+{
+	mobitex_appopts_text(payload->data, payload->len, buf, bufsize);
+}
+
+/* INACTIVE, DIE, LIVE, LOWPOWER: nothing shown */
 static void mobitex_decode_dteserv_none(const struct mobitex_rx_payload *payload __attribute__((unused)), char *buf,
 					int bufsize __attribute__((unused)))
 {
@@ -844,7 +869,7 @@ static const struct mobitex_dteserv_info {
 	[MPAK_DTE_ESNREQ] = { "ESNREQ", mobitex_decode_dteserv_esnreq, NULL },
 	[MPAK_DTE_ESNINFO] = { "ESNINFO", mobitex_decode_dteserv_esn, mobitex_rx_esninfo },
 	[MPAK_DTE_MODE] = { "MODE", mobitex_decode_dteserv_mode, mobitex_rx_mode, MPAK_DTE_MODE_BYTES },
-	[MPAK_DTE_APPOPTS] = { "APPLICATION OPTIONS", mobitex_decode_dteserv_none, NULL },
+	[MPAK_DTE_APPOPTS] = { "APPLICATION OPTIONS", mobitex_decode_dteserv_appopts, NULL, MPAK_DTE_APPOPTS_BYTES },
 	[MPAK_DTE_LOWPOWER] = { "LOWPOWER", mobitex_decode_dteserv_none, NULL },
 };
 
