@@ -138,10 +138,10 @@ index 4e8777f2..1473813b 100644
      uint32 portXDataRead(emuptr address, int size);
 diff --git a/src/cloudpilot/emulator/hardware/EmRegs328PalmVII.cpp b/src/cloudpilot/emulator/hardware/EmRegs328PalmVII.cpp
 new file mode 100644
-index 00000000..557ea2e8
+index 00000000..cba1ed12
 --- /dev/null
 +++ b/src/cloudpilot/emulator/hardware/EmRegs328PalmVII.cpp
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,203 @@
 +/* -*- mode: C++; tab-width: 4 -*- */
 +/* ===================================================================== *\
 +        Copyright (c) 2000-2001 Palm, Inc. or its subsidiaries.
@@ -218,6 +218,7 @@ index 00000000..557ea2e8
 +
 +void EmRegs328PalmVII::Reset(Bool hardwareReset) {
 +    EmRegs328PalmPilot::Reset(hardwareReset);
++    if (gSession) fDsp->SetCyclesPerMs(gSession->GetClocksPerSecond() / 1000.0);
 +    fDsp->Vii32Pins(false, true, systemCycles);
 +    fPm3Low = false;
 +    fSpisMayClock = false;
@@ -710,10 +711,10 @@ index e526595a..3f0c5b9b 100644
  #endif /* EmRegsPLDPalmVIIEZ_h */
 diff --git a/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.cpp b/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.cpp
 new file mode 100644
-index 00000000..74d65cf4
+index 00000000..7f604440
 --- /dev/null
 +++ b/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.cpp
-@@ -0,0 +1,634 @@
+@@ -0,0 +1,640 @@
 +#include "EmSPISlaveMobitex.h"
 +
 +#include <iomanip>
@@ -1344,7 +1345,13 @@ index 00000000..74d65cf4
 +            break;
 +        }
 +
++        case kCmd32Parameters:
++        case kCmd32WritePort:
++            break;  // taken, nothing to answer
++
 +        default:
++            cerr << "DSP32 CMD: unknown 0x" << hex << setw(2) << setfill('0') << (int)c << dec << " (taken as "
++                 << fCmd32.size() << " byte)" << endl;
 +            break;
 +    }
 +}
