@@ -1,168 +1,147 @@
 """Streaming decoder for osmocom's Mobitex downlink IQ (cf32), for the emulator bridge.
 
-feed(iq chunk) -> list of frames (header_word, [18-byte blocks], {indices of bad blocks});
-header-only frames have no blocks; a frame whose primary block is bad is ('bad', header_word, 0).
-FM discriminator, decimation to 6 samples/bit, DC-tracking slicer with a DPLL bit clock (as
-osmocom's receiver), sync on the last 8 bit-sync bits + frame sync 0xB433, header (two (12,8)
-codewords, checked), then 240-bit blocks: descrambling (9-bit LFSR, seed 0x1E, run on across the
-frame), 20x12 de-interleave, (12,8) FEC, CRC-16 (SR 0xF8E7, CR 0x2A5D, poly 0x0811). The coding is
-the one that decodes the real Palm VII bursts (tools/burstdec/pydec.py).
+Decoder.feed(IQ samples) returns the frames completed in them: a Frame (the header word, the
+18-byte blocks, the indices of bad blocks; a header-only frame has no blocks) or a BadFrame when
+the first block is bad, so that neither the length nor the addressee is known.
+FM discriminator, decimation to 6 samples a bit, a DC-tracking slicer with a DPLL bit clock (as
+osmocom's receiver), sync on the last 8 bits of the bit sync and the frame sync, then the header
+and the blocks as coding.py decodes them.
 """
+import os
+import sys
+from typing import List, NamedTuple, Set
+
 import numpy as np
 
-H = [0xEC, 0xD3, 0xBA, 0x75]
-COL = [sum((((h >> b) & 1) << (3 - i)) for i, h in enumerate(H)) for b in range(7, -1, -1)] + [8, 4, 2, 1]
-SYNC = 0xB433
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'burstdec'))
+import coding  # noqa: E402
+
+MAX_BLOCKS = coding.MAX_BLOCKS
+DSP_RATE = 48000                 # the rate the discriminator output is averaged down to
+DEVIATION_HZ = 2000.0
+DC_TRACK_HUNT_BITS = 16.0        # the slicer's DC estimate follows over this many bits while hunting
+DC_TRACK_FRAME_BITS = 64.0       # and over this many inside a frame
+DPLL_GAIN = 0.35                 # how far the bit clock moves towards each transition
+SYNC_WORD_BITS = 24              # the last 8 bits of the bit sync and the 16 of the frame sync
+SYNC_WORD_MASK = (1 << SYNC_WORD_BITS) - 1
+HEADER_ONLY_FLAGS = coding.CFLAGS_SHORT_BLOCK | coding.CFLAGS_HEADER_ONLY
+LC_BLOCKS = 5                    # the link control byte with the frame's block count
 
 
-def _par(d):
-    return sum(((bin(d & h).count('1') & 1) << (3 - i)) for i, h in enumerate(H))
+class Frame(NamedTuple):
+    header: int                  # base ID << 10 | area ID << 4 | control flags
+    blocks: List[bytes]
+    bad: Set[int]
 
 
-PAR = [_par(d) for d in range(256)]
+class BadFrame(NamedTuple):
+    header: int
 
 
-def fec_decode(c):
-    d = (c >> 4) & 0xFF
-    s = PAR[d] ^ (c & 15)
-    if s == 0:
-        return d, 0
-    if s in COL:
-        c ^= 1 << (11 - COL.index(s))
-        return (c >> 4) & 0xFF, 1
-    return d, 2
-
-
-def crc(data):
-    sr, cr = 0xF8E7, 0x2A5D
-    for byte in data:
-        for j in range(8):
-            if (byte >> j) & 1:
-                cr ^= sr
-            sr = ((sr << 1) ^ 0x0811) & 0xFFFF if sr & 0x8000 else (sr << 1) & 0xFFFF
-    return cr
-
-
-def scrambler(n):
-    sr, out = 0x1E, []
-    for _ in range(n):
-        o = (sr & 1) ^ ((sr >> 4) & 1)
-        sr >>= 1
-        sr |= o << 8
-        out.append(o)
-    return out
-
-
-MAX_BLOCKS = 32      # the Palm's receive buffer (osmocom MOBITEX_MAX_BLOCKS)
-SCR = scrambler(240 * MAX_BLOCKS)
-
-
-def decode_block(bits, k):
-    """bits: 240 received bits of block k (0-based in the frame) -> (18 bytes, ok)"""
-    b = [x ^ SCR[240 * k + i] for i, x in enumerate(bits)]
-    out, bad = [], 0
-    for i in range(20):
-        cw = 0
-        for j in range(12):
-            cw = (cw << 1) | b[j * 20 + i]
-        d, e = fec_decode(cw)
-        bad |= e == 2
-        out.append(d)
-    ok = not bad and crc(out[:18]) == ((out[18] << 8) | out[19])
-    return bytes(out[:18]), ok
+def header_word(header: coding.Header) -> int:
+    return (header.base_id << 10) | (header.area_id << 4) | header.cflags
 
 
 class Decoder:
-    def __init__(self, fs, deviation=2000.0, bitsync=0xCC):
-        self.fs = fs
-        self.dec = int(round(fs / 48000.0))         # to 48 kS/s, 6 samples per bit
-        self.dev = deviation
-        self.bitsync = bitsync & 0xFF
-        self.prev = 1 + 0j
+    HUNT, HEADER, BLOCKS = range(3)
+
+    def __init__(self, sample_rate, deviation=DEVIATION_HZ, bit_sync=coding.BIT_SYNC_BASE,
+                 frame_sync=coding.FRAME_SYNC):
+        self.sample_rate = sample_rate
+        self.decimation = int(round(sample_rate / DSP_RATE))
+        self.deviation = deviation
+        self.sync_word = ((bit_sync & 0xFF) << coding.FRAME_SYNC_BITS) | frame_sync
+        self.previous = 1 + 0j
         self.rest = np.zeros(0)
         self.dc = 0.0
-        self.ph = 0.0
+        self.clock = 0.0
         self.last = 0
         self.word = 0
-        self.state = 0       # 0 hunt, 1 header, 2 blocks
+        self.state = self.HUNT
         self.bits = []
-        self.hdr = 0
+        self.header = 0
         self.blocks = []
-        self.nblocks = 1
-        self.inv = False
+        self.block_count = 1
+        self.bad = set()
+        self.inverted = False
 
     def feed(self, iq):
+        """IQ samples at the sample rate -> the frames completed in them"""
         frames = []
-        z = np.concatenate([[self.prev], iq])
-        self.prev = iq[-1] if len(iq) else self.prev
-        f = np.angle(z[1:] * np.conj(z[:-1])) * self.fs / (2 * np.pi) / self.dev
-        f = np.concatenate([self.rest, f])
-        n = len(f) // self.dec
-        self.rest = f[n * self.dec:]
-        x48 = f[:n * self.dec].reshape(n, self.dec).mean(axis=1)
-        step = 1 / 6.0
-        for s in np.clip(x48, -1.0, 1.0):
-            self.dc += (s - self.dc) * (step / (16.0 if self.state == 0 else 64.0))
-            v = s - self.dc
-            bit = 1 if v > 0 else 0
+        samples = np.concatenate([[self.previous], iq])
+        self.previous = iq[-1] if len(iq) else self.previous
+        frequency = (np.angle(samples[1:] * np.conj(samples[:-1])) * self.sample_rate / (2 * np.pi)
+                     / self.deviation)
+        frequency = np.concatenate([self.rest, frequency])
+        count = len(frequency) // self.decimation
+        self.rest = frequency[count * self.decimation:]
+        averaged = frequency[:count * self.decimation].reshape(count, self.decimation).mean(axis=1)
+        step = 1 / (DSP_RATE / coding.BAUD)
+        for value in np.clip(averaged, -1.0, 1.0):
+            track = DC_TRACK_HUNT_BITS if self.state == self.HUNT else DC_TRACK_FRAME_BITS
+            self.dc += (value - self.dc) * (step / track)
+            bit = 1 if value - self.dc > 0 else 0
             if bit != self.last:
                 self.last = bit
-                self.ph += (0.5 - self.ph) * 0.35
-            self.ph += step
-            if self.ph < 1.0:
+                self.clock += (0.5 - self.clock) * DPLL_GAIN
+            self.clock += step
+            if self.clock < 1.0:
                 continue
-            self.ph -= 1.0
-            b = self.last ^ (1 if self.inv else 0)
-            fr = self._bit(b)
-            if fr:
-                frames.append(fr)
+            self.clock -= 1.0
+            frame = self._bit(self.last ^ (1 if self.inverted else 0))
+            if frame:
+                frames.append(frame)
         return frames
 
-    def _bit(self, b):
-        if self.state == 0:
-            self.word = ((self.word << 1) | (self.last)) & 0xFFFFFF
-            target = (self.bitsync << 16) | SYNC
-            if self.word == target:
-                self.inv = False
-            elif self.word == (~target & 0xFFFFFF):
-                self.inv = True
-            else:
-                return None
-            self.state, self.bits = 1, []
+    def _bit(self, bit):
+        if self.state == self.HUNT:
+            return self._hunt()
+        self.bits.append(bit)
+        if self.state == self.HEADER and len(self.bits) == coding.HEADER_BITS:
+            return self._header()
+        if self.state == self.BLOCKS and len(self.bits) == coding.BLOCK_BITS:
+            return self._block()
+        return None
+
+    def _hunt(self):
+        """The sync word, upright or inverted, starts a frame"""
+        self.word = ((self.word << 1) | self.last) & SYNC_WORD_MASK
+        if self.word == self.sync_word:
+            self.inverted = False
+        elif self.word == (~self.sync_word & SYNC_WORD_MASK):
+            self.inverted = True
+        else:
             return None
-        self.bits.append(b)
-        if self.state == 1 and len(self.bits) == 24:
-            bb = self.bits
-            c1 = int(''.join(map(str, bb[0:8])), 2)
-            c2 = int(''.join(map(str, bb[8:16])), 2)
-            p1 = int(''.join(map(str, bb[16:20])), 2)
-            p2 = int(''.join(map(str, bb[20:24])), 2)
-            d1, e1 = fec_decode((c1 << 4) | p1)
-            d2, e2 = fec_decode((c2 << 4) | p2)
-            self.bits = []
-            if e1 == 2 or e2 == 2:
-                self.state = 0
-                return None
-            base, area, cflags = d1 >> 2, ((d1 & 3) << 4) | (d2 >> 4), d2 & 0xF
-            self.hdr = (base << 10) | (area << 4) | cflags
-            if cflags & 0x3:         # header only: CFlags bit 0 or 1 (bit 2: FRI, opens the free cycle)
-                self.state = 0
-                return (self.hdr, [], set())
-            self.state, self.blocks, self.nblocks = 2, [], 1
+        self.state, self.bits = self.HEADER, []
+        return None
+
+    def _header(self):
+        header = coding.header_decode(self.bits)
+        self.bits = []
+        if header is None:
+            self.state = self.HUNT
             return None
-        if self.state == 2 and len(self.bits) == 240:
-            data, ok = decode_block(self.bits, len(self.blocks))
-            self.bits = []
-            if not self.blocks:
-                if not ok:              # no link control: neither whose nor how long
-                    self.state = 0
-                    return ('bad', self.hdr, 0)
-                self.nblocks = max(1, min(MAX_BLOCKS, data[5]))
-                self.bad = set()
-            if not ok:                  # a later block: the receiver marks it bad
-                self.bad.add(len(self.blocks))
-            self.blocks.append(data)
-            if len(self.blocks) >= self.nblocks:
-                self.state = 0
-                return (self.hdr, self.blocks, self.bad)
+        self.header = header_word(header)
+        if header.cflags & HEADER_ONLY_FLAGS:
+            self.state = self.HUNT
+            return Frame(self.header, [], set())
+        self.state, self.blocks, self.block_count = self.BLOCKS, [], 1
+        return None
+
+    def _block(self):
+        """A block; a bad first block ends the frame, a bad later one is marked"""
+        block = coding.block_decode(self.bits, len(self.blocks))
+        self.bits = []
+        if not self.blocks:
+            if not block.good:
+                self.state = self.HUNT
+                return BadFrame(self.header)
+            self.block_count = max(1, min(MAX_BLOCKS, block.data[LC_BLOCKS]))
+            self.bad = set()
+        if not block.good:
+            self.bad.add(len(self.blocks))
+        self.blocks.append(block.data)
+        if len(self.blocks) >= self.block_count:
+            self.state = self.HUNT
+            return Frame(self.header, self.blocks, self.bad)
         return None

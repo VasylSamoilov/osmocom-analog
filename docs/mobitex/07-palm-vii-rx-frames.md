@@ -204,8 +204,8 @@ Base → Palm (what the Palm accepts):
 index, and the repair bitmap never reaches the radio. The radio can only code a RES like any other frame, so a repeated block is
 scrambled at **its position in the RES frame** (the primary block = 0, the first repeated block = 1, …), not at its original
 index. osmocom's `mobitex_tx_mrm_frame` (scrambler reset per frame, running across blocks, `mobitex_tx_blocks()`) and the bridge
-(dldecode `decode_block(bits, len(self.blocks))`, mkup for uplink) already work this way. So a RES is encoded as a normal
-k+1-block frame. Not confirmed on air.
+(`coding.block_decode(bits, index)` with the block's index in the frame, `coding.frame_bits` for uplink) already work this way.
+So a RES is encoded as a normal k+1-block frame. Not confirmed on air.
 
 ### 7.4 Palm as receiver: MRM with bad blocks, REB, RES, merge
 1. **MRM, RE set, bitmap ≠ 0:** duplicate check. If new (which stores the seq as the last seq): the Palm holds this MRM

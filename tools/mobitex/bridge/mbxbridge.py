@@ -26,126 +26,228 @@ Logs in $BRIDGE_OUT_DIR/bridge-<time>/ (default: the current directory; base.log
 BRIDGE_KEEP_IQ: set to keep a copy of the base's receive and transmit IQ there (rx.keep.cf32,
 tx.keep.cf32, 1.9 MB per second each), for replays through another base.
 """
-import os, sys, time, threading, subprocess, queue, re
+import os
+import queue
+import random
+import re
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import List, NamedTuple, Optional, Set
+
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'burstdec'))
-import mkup  # noqa: E402  (coding + modulation, verified on real Palm bursts)
-import dldecode  # noqa: E402  (downlink decoder, same coding)
+import coding  # noqa: E402  (the frame coding, verified on real Palm bursts)
+import mkup  # noqa: E402  (the uplink modulation)
+import dldecode  # noqa: E402  (the downlink decoder)
 
 # osmocom's mobitex in this tree; the emulator (CloudPilot with emu/cloudpilot-palmviix-mobitex.patch:
 # cloudpilot-bin, emu.sh, the session image) in PALM_DIR
-M = os.environ.get('MOBITEX_BIN', os.path.join(HERE, '..', '..', '..', 'src', 'mobitex', 'mobitex'))
-PALM = os.environ.get('PALM_DIR', os.path.join(HERE, '..', 'emu'))
-FS = 240000
-DL_CH, UL_CH = 3981, 861
-DL_HZ, UL_HZ = 939762500, 900762500
+MOBITEX_BIN = os.environ.get('MOBITEX_BIN', os.path.join(HERE, '..', '..', '..', 'src', 'mobitex', 'mobitex'))
+PALM_DIR = os.environ.get('PALM_DIR', os.path.join(HERE, '..', 'emu'))
+SAMPLE_RATE = 240000
+DOWNLINK_CHANNEL, UPLINK_CHANNEL = 3981, 861
+UPLINK_HZ = 900762500
+FBI = 4
 EMU_START_WAIT = 20        # s: the emulator must answer its command line within this, or it is started again
+EMU_FIRST_WAIT_S = 4       # s: before the emulator is asked to answer
 EMU_LAUNCH_WAIT = 10       # s: an app launch not reported done within this has hung the emulator
-HDR_ONLY_MIN_GAP = 0.1    # s: header-only frames to the emulator at most this often (the DSP would pass all)
-UL_DELAY = float(os.environ.get('UL_DELAY_MS', '0')) / 1000  # extra latency, emulator TX -> base RX (in memory)
-DL_DELAY = float(os.environ.get('DL_DELAY_MS', '0')) / 1000  # extra latency, base TX -> emulator RX (in memory)
+EMU_COMMAND_GAP_S = 2      # s: between two start-up commands
+POLL_S = 0.1               # s: how often a wait looks again
+HDR_ONLY_MIN_GAP = 0.1     # s: header-only frames to the emulator at most this often (the DSP would pass all)
+# s: extra latency from the emulator's transmission to the base's receive IQ, and from the base's
+# transmission to the emulator (in memory)
+UL_DELAY = float(os.environ.get('UL_DELAY_MS', '0')) / 1000
+DL_DELAY = float(os.environ.get('DL_DELAY_MS', '0')) / 1000
 KEEP_IQ = bool(os.environ.get('BRIDGE_KEEP_IQ'))
-RX_START_DELAY = float(os.environ.get('RX_START_DELAY', '0'))  # s: wait before feeding osmocom's RX pipe (0: libwave reads a pipe as its data comes)
+# s: wait before feeding osmocom's receive pipe (0: libwave reads a pipe as its data comes)
+RX_START_DELAY = float(os.environ.get('RX_START_DELAY', '0'))
+RX_CHUNK_S = 0.02          # s of IQ written to the base at a time
+RX_AHEAD_S = 0.03          # s the receive IQ may run ahead of the wall clock
+BURST_START_S = 0.01       # s from a burst's arrival to its first sample in the receive IQ
+RX_NOISE = 0.04            # noise amplitude per I and Q (a burst has amplitude 1)
+RX_NOISE_SEED = 2
+BASE_STOP_WAIT_S = 5
+BASE_RESTART_GAP_S = 2.0
+LOG_LINE_MAX = 220         # characters of a base log line shown
+BASE_GATEWAY = '127.0.0.1:4061'
+BASE_GATEWAY_BIND = '127.0.0.1:4060'
 # Loss injection (probabilities 0..1), for the retransmission paths of both ends:
 DL_DROP = float(os.environ.get('DL_DROP', '0'))  # a downlink data frame does not reach the emulator
-DL_BAD = float(os.environ.get('DL_BAD', '0'))    # each later block of a downlink frame arrives bad (the Palm REBs)
+DL_BAD = float(os.environ.get('DL_BAD', '0'))    # each later downlink block arrives bad (the Palm REBs)
 UL_DROP = float(os.environ.get('UL_DROP', '0'))  # an uplink burst does not reach the base
-UL_BAD = float(os.environ.get('UL_BAD', '0'))    # each later block of an uplink burst arrives bad (the base REBs)
-LOSS = __import__('random').Random(int(os.environ.get('LOSS_SEED', '1')))
+UL_BAD = float(os.environ.get('UL_BAD', '0'))    # each later uplink block arrives bad (the base REBs)
+LOSS = random.Random(int(os.environ.get('LOSS_SEED', '1')))
 # Synthetic mobiles (FAKE_MANS=01ABCE,01ABCF): they answer the base as a Palm does: ACK an MRM
 # with the RE bit (its seq), ACK an AKT (seq 0); FAKE_DELAY_MS after the frame
-FAKE_MANS = {int(x, 16) for x in os.environ.get('FAKE_MANS', '').split(',') if x}
+FAKE_MANS = {int(man, 16) for man in os.environ.get('FAKE_MANS', '').split(',') if man}
 FAKE_DELAY = float(os.environ.get('FAKE_DELAY_MS', '50')) / 1000
 fake_muted = set()
 fake_rx = {}                # MAN -> MRMs received (new seqs)
 fake_last_seq = {}
 
+# The link control, the first 6 bytes of a frame's first block
+FRAME_MRM = 0x01
+FRAME_ACK = 0x02
+FRAME_FRI = 0x0E
+FRAME_SVP = 0x0F
+FRAME_AKT = 0x11
+BROADCAST_FRAMES = (FRAME_FRI, FRAME_SVP)   # frames for every mobile: no loss is applied to them
+LC_TYPE_MASK = 0x1F
+LC_RESPONSE_REQUIRED = 0x80
+LC_SEQ_MASK = 0x0F
+ACK_BYTES_LAST = 0x10       # an ACK's byte 4: bytes used in its block 1 (high nibble), then the seq
+
+
+class LinkControl(NamedTuple):
+    man: int
+    frame_type: int
+    response_required: bool
+    seq: int
+    blocks: int
+
+
+def link_control(block: bytes) -> LinkControl:
+    return LinkControl(int.from_bytes(block[0:3], 'big'), block[3] & LC_TYPE_MASK,
+                       bool(block[3] & LC_RESPONSE_REQUIRED), block[4] & LC_SEQ_MASK, block[5])
+
+
+def ack_block(man: int, seq: int) -> bytes:
+    """A one-block ACK of the sequence number from the mobile with this MAN"""
+    return man.to_bytes(3, 'big') + bytes([FRAME_ACK, ACK_BYTES_LAST | seq, 1]) + bytes(12)
+
+
+def split_blocks(data: bytes) -> List[bytes]:
+    """data padded to whole blocks, as blocks"""
+    data += bytes(-len(data) % coding.BLOCK_DATA_BYTES)
+    return [data[i:i + coding.BLOCK_DATA_BYTES] for i in range(0, len(data), coding.BLOCK_DATA_BYTES)]
+
+
 # Scripted loss, from <log dir>/loss.fifo, one rule a line, each used up by the frames it matches:
 #   dl|ul drop [id=<hex>] [man=<hex>] [min=<blocks>] [n=<count>]   the frame does not arrive
 #   dl|ul bad blocks=<i,j,..> [id=..] [man=..] [min=..] [n=..]  those blocks arrive bad
 #   fake <MAN hex> mute|on                             a synthetic mobile stops/starts answering
+@dataclass
+class LossRule:
+    direction: str                      # 'dl' or 'ul'
+    what: str                           # 'drop' or 'bad'
+    count: int = 1                      # frames it still applies to
+    blocks: List[int] = field(default_factory=list)
+    frame_type: Optional[int] = None
+    man: Optional[int] = None
+    min_blocks: int = 0
+
+    def matches(self, direction, frame_type, man, blocks):
+        return (self.direction == direction and self.count > 0
+                and (self.frame_type is None or self.frame_type == frame_type)
+                and (self.man is None or self.man == man) and blocks >= self.min_blocks)
+
+
+class LossAction(NamedTuple):
+    drop: bool
+    bad: Set[int]
+
+
+LOSS_RULE_MIN_WORDS = 2     # direction and what
+FAKE_COMMAND_WORDS = 3      # fake, the MAN, mute or on
 loss_rules = []
 loss_lock = threading.Lock()
 
 
-def loss_rule(direction, fid, man, blocks=1):
-    """The first rule for this frame (and use it up): None, ('drop',) or ('bad', {blocks})."""
+def loss_rule(direction, frame_type, man, blocks=1) -> Optional[LossAction]:
+    """The first rule for this frame (and use it up): None, or what it does to the frame"""
     with loss_lock:
-        for r in loss_rules:
-            if r['dir'] != direction or r['n'] <= 0:
-                continue
-            if r.get('id') is not None and r['id'] != fid:
-                continue
-            if r.get('man') is not None and r['man'] != man:
-                continue
-            if blocks < r.get('min', 0):
-                continue
-            r['n'] -= 1
-            return ('drop',) if r['what'] == 'drop' else ('bad', set(r['blocks']))
+        for rule in loss_rules:
+            if rule.matches(direction, frame_type, man, blocks):
+                rule.count -= 1
+                return LossAction(rule.what == 'drop', set(rule.blocks))
     return None
+
+
+def parse_loss_rule(words) -> Optional[LossRule]:
+    """A rule from the words of a loss.fifo line, None if it is not one"""
+    if len(words) < LOSS_RULE_MIN_WORDS or words[0] not in ('dl', 'ul') or words[1] not in ('drop', 'bad'):
+        return None
+    rule = LossRule(words[0], words[1])
+    for word in words[2:]:
+        key, _, value = word.partition('=')
+        if key == 'id':
+            rule.frame_type = int(value, 16)
+        elif key == 'man':
+            rule.man = int(value, 16)
+        elif key == 'min':
+            rule.min_blocks = int(value)
+        elif key == 'n':
+            rule.count = int(value)
+        elif key == 'blocks':
+            rule.blocks = [int(index) for index in value.split(',')]
+    return rule
 
 
 def loss_fifo_reader(path):
     while not stop.is_set():
-        with open(path) as f:
-            for line in f:
-                w = line.split()
-                if not w:
+        with open(path) as fifo:
+            for line in fifo:
+                words = line.split()
+                if not words:
                     continue
-                if w[0] == 'fake' and len(w) == 3:
-                    (fake_muted.add if w[2] == 'mute' else fake_muted.discard)(int(w[1], 16))
-                    log('loss.fifo: fake %s %s' % (w[1], w[2]))
+                if words[0] == 'fake' and len(words) == FAKE_COMMAND_WORDS:
+                    (fake_muted.add if words[2] == 'mute' else fake_muted.discard)(int(words[1], 16))
+                    log('loss.fifo: fake %s %s' % (words[1], words[2]))
                     continue
-                if len(w) < 2 or w[0] not in ('dl', 'ul') or w[1] not in ('drop', 'bad'):
+                rule = parse_loss_rule(words)
+                if not rule:
                     log('loss.fifo: bad rule %r' % line.strip())
                     continue
-                r = {'dir': w[0], 'what': w[1], 'n': 1, 'blocks': []}
-                for kv in w[2:]:
-                    k, _, v = kv.partition('=')
-                    if k in ('id', 'man'):
-                        r[k] = int(v, 16)
-                    elif k == 'min':
-                        r['min'] = int(v)
-                    elif k == 'n':
-                        r['n'] = int(v)
-                    elif k == 'blocks':
-                        r['blocks'] = [int(x) for x in v.split(',')]
                 with loss_lock:
-                    loss_rules.append(r)
-                log('loss.fifo: rule %s' % r)
+                    loss_rules.append(rule)
+                log('loss.fifo: rule %s' % rule)
 
 
 def fake_answer(blocks):
     """A synthetic mobile's answer to a downlink frame for it (or None)."""
-    b0 = blocks[0]
-    man = int.from_bytes(b0[0:3], 'big')
-    fid = b0[3] & 0x1F
-    if man not in FAKE_MANS or man in fake_muted:
+    lc = link_control(blocks[0])
+    if lc.man not in FAKE_MANS or lc.man in fake_muted:
         return None
-    if fid == 0x01 and b0[3] & 0x80:            # MRM, response required: ACK with its seq
-        seq = b0[4] & 0x0F
-        if fake_last_seq.get(man) != seq:
-            fake_rx[man] = fake_rx.get(man, 0) + 1
-        fake_last_seq[man] = seq
-        log('fake %06X: MRM seq=%d (%d MRMs taken), ACK' % (man, seq, fake_rx[man]))
-        return bytes([b0[0], b0[1], b0[2], 0x02, 0x10 | seq, 1]) + bytes(12)
-    if fid == 0x11:                             # AKT: ACK seq 0
-        log('fake %06X: AKT, ACK' % man)
-        return bytes([b0[0], b0[1], b0[2], 0x02, 0x10, 1]) + bytes(12)
+    if lc.frame_type == FRAME_MRM and lc.response_required:
+        if fake_last_seq.get(lc.man) != lc.seq:
+            fake_rx[lc.man] = fake_rx.get(lc.man, 0) + 1
+        fake_last_seq[lc.man] = lc.seq
+        log('fake %06X: MRM seq=%d (%d MRMs taken), ACK' % (lc.man, lc.seq, fake_rx[lc.man]))
+        return ack_block(lc.man, lc.seq)
+    if lc.frame_type == FRAME_AKT:
+        log('fake %06X: AKT, ACK' % lc.man)
+        return ack_block(lc.man, 0)
     return None
+
 
 stop = threading.Event()
 bursts = queue.Queue()
-logf = None
+
+
+class BridgeLog:
+    """bridge.log: its file and the time its lines count from"""
+
+    def __init__(self):
+        self.start = time.monotonic()
+        self.file = None
+
+    def seconds(self):
+        return time.monotonic() - self.start
+
+
+BRIDGE_LOG = BridgeLog()
 
 
 def log(msg):
-    line = '%8.3f %s' % (time.monotonic() - T0, msg)
+    line = '%8.3f %s' % (BRIDGE_LOG.seconds(), msg)
     print(line, flush=True)
-    logf.write(line + '\n')
-    logf.flush()
+    BRIDGE_LOG.file.write(line + '\n')
+    BRIDGE_LOG.file.flush()
 
 
 def keep_file(path):
@@ -156,37 +258,37 @@ def keep_file(path):
 def rx_writer(path):
     """Continuous base RX IQ: noise, with the uplink bursts added at the time each is sent. Bursts
     that overlap are summed, as on air: two mobiles sending at once collide."""
-    rng = np.random.default_rng(2)
-    chunk = FS // 50
+    rng = np.random.default_rng(RX_NOISE_SEED)
+    chunk = int(SAMPLE_RATE * RX_CHUNK_S)
     active = []         # [start sample, IQ]
     keep = keep_file(path)
-    with open(path, 'wb', buffering=0) as f:
+    with open(path, 'wb', buffering=0) as pipe:
         time.sleep(RX_START_DELAY)
         t0, sent = time.monotonic(), 0
         while not stop.is_set():
-            ahead = t0 + sent / FS - time.monotonic()
-            if ahead > 0.03:
-                time.sleep(ahead - 0.03)
+            ahead = t0 + sent / SAMPLE_RATE - time.monotonic()
+            if ahead > RX_AHEAD_S:
+                time.sleep(ahead - RX_AHEAD_S)
             while not bursts.empty():
-                b = bursts.get()
-                start = sent + FS // 100
-                if any(st < start + len(a) and start < st + len(a) for st, a in active):
+                burst = bursts.get()
+                start = sent + int(SAMPLE_RATE * BURST_START_S)
+                if any(other < start + len(iq) and start < other + len(iq) for other, iq in active):
                     log('UL burst overlaps another one on air: they collide')
-                active.append([start, b])
-                log('UL burst into the base RX pipe at sample %d (%.3f s of base time)' % (start, start / FS))
-            n = chunk
-            sig = (rng.normal(size=n) + 1j * rng.normal(size=n)) * 0.04
-            for st, a in active:
-                lo, hi = max(st, sent), min(st + len(a), sent + n)
-                if lo < hi:
-                    sig[lo - sent:hi - sent] += a[lo - st:hi - st]
-            active = [x for x in active if x[0] + len(x[1]) > sent + n]
-            sent += n
-            data = sig.astype(np.complex64).tobytes()
+                active.append([start, burst])
+                log('UL burst into the base RX pipe at sample %d (%.3f s of base time)'
+                    % (start, start / SAMPLE_RATE))
+            signal = (rng.normal(size=chunk) + 1j * rng.normal(size=chunk)) * RX_NOISE
+            for start, iq in active:
+                low, high = max(start, sent), min(start + len(iq), sent + chunk)
+                if low < high:
+                    signal[low - sent:high - sent] += iq[low - start:high - start]
+            active = [item for item in active if item[0] + len(item[1]) > sent + chunk]
+            sent += chunk
+            data = signal.astype(np.complex64).tobytes()
             if keep:
                 keep.write(data)
             try:
-                f.write(data)
+                pipe.write(data)
             except BrokenPipeError:
                 return
 
@@ -205,75 +307,87 @@ def emu_cmd(fifo, line, delay=0.0):
         send()
 
 
+class DownlinkState:
+    """What the downlink keeps between frames"""
+
+    def __init__(self):
+        self.last_header_only = 0.0
+
+
+def downlink_header_only(frame, fifo, state):
+    now = time.monotonic()
+    if now - state.last_header_only >= HDR_ONLY_MIN_GAP:
+        emu_cmd(fifo, 'mbx %04x' % frame.header, DL_DELAY)
+        state.last_header_only = now
+
+
+def downlink_frame(frame, fifo, state):
+    """A decoded downlink frame: to the emulator, to a synthetic mobile, or lost on purpose"""
+    if isinstance(frame, dldecode.BadFrame):
+        log('downlink frame (hdr %04x) with a bad primary block, not forwarded' % frame.header)
+        return
+    if not frame.blocks:
+        downlink_header_only(frame, fifo, state)
+        return
+    blocks, bad = frame.blocks, frame.bad
+    lc = link_control(blocks[0])
+    data_frame = lc.frame_type not in BROADCAST_FRAMES
+    rule = loss_rule('dl', lc.frame_type, lc.man, len(blocks)) if data_frame else None
+    if rule and rule.drop:
+        log('DL frame id %02X MAN %06X blocks %d: DROPPED (loss.fifo)' % (lc.frame_type, lc.man, len(blocks)))
+        return
+    if rule:
+        bad = bad | {i for i in rule.bad if 0 < i < len(blocks)}
+    if lc.man in FAKE_MANS:
+        answer = fake_answer(blocks) if not bad else None
+        if answer:
+            threading.Timer(FAKE_DELAY, emit_burst, ([answer], 'fake')).start()
+        return
+    if data_frame and DL_DROP and LOSS.random() < DL_DROP:
+        log('DL frame id %02X MAN %06X blocks %d: DROPPED (DL_DROP)' % (lc.frame_type, lc.man, len(blocks)))
+        return
+    if data_frame and DL_BAD:
+        bad = bad | {i for i in range(1, len(blocks)) if LOSS.random() < DL_BAD}
+    emu_cmd(fifo, 'mbx %04x %s' % (frame.header, ' '.join(block.hex() + ('!' if i in bad else '')
+                                                          for i, block in enumerate(blocks))), DL_DELAY)
+    if data_frame:
+        log('DL -> emu: hdr %04x id %02X MAN %06X blocks %d%s  %s' % (
+            frame.header, lc.frame_type, lc.man, len(blocks), ' bad %s' % sorted(bad) if bad else '',
+            blocks[0].hex()))
+
+
 def downlink_reader(path, fifo):
     """The base's TX IQ from its pipe, decoded here (dldecode): frames -> 'mbx' into the emulator."""
-    dec = dldecode.Decoder(FS)
-    last_hdr_only = 0.0
+    decoder = dldecode.Decoder(SAMPLE_RATE)
+    state = DownlinkState()
     rest = b''
     keep = keep_file(path)
-    with open(path, 'rb', buffering=0) as f:
+    sample_bytes = np.dtype(np.complex64).itemsize
+    with open(path, 'rb', buffering=0) as pipe:
         while not stop.is_set():
-            raw = f.read(FS // 100 * 8)          # 10 ms of cf32
+            raw = pipe.read(SAMPLE_RATE // 100 * sample_bytes)          # 10 ms of cf32
             if not raw:
                 break
             if keep:
                 keep.write(raw)
             # a pipe read need not end on a sample: keep the rest for the next one
             raw = rest + raw
-            n = len(raw) // 8 * 8
-            rest = raw[n:]
-            iq = np.frombuffer(raw[:n], dtype=np.complex64)
-            for fr in dec.feed(iq):
-                if fr[0] == 'bad':
-                    log('downlink frame (hdr %04x) with a bad primary block, not forwarded' % fr[1])
-                    continue
-                hdr, blocks, bad = fr
-                if not blocks:
-                    now = time.monotonic()
-                    if now - last_hdr_only >= HDR_ONLY_MIN_GAP:
-                        emu_cmd(fifo, 'mbx %04x' % hdr, DL_DELAY)
-                        last_hdr_only = now
-                    continue
-                b0 = blocks[0]
-                fid = b0[3] & 0x1F
-                rule = loss_rule('dl', fid, int.from_bytes(b0[0:3], 'big'), len(blocks)) if fid not in (0x0E, 0x0F) else None
-                if rule and rule[0] == 'drop':
-                    log('DL frame id %02X MAN %06X blocks %d: DROPPED (loss.fifo)' % (
-                        fid, int.from_bytes(b0[0:3], 'big'), len(blocks)))
-                    continue
-                if rule:
-                    bad = bad | {i for i in rule[1] if 0 < i < len(blocks)}
-                if int.from_bytes(b0[0:3], 'big') in FAKE_MANS:
-                    a = fake_answer(blocks) if not bad else None
-                    if a:
-                        threading.Timer(FAKE_DELAY, emit_burst, ([a], 'fake')).start()
-                    continue
-                if fid not in (0x0E, 0x0F) and DL_DROP and LOSS.random() < DL_DROP:
-                    log('DL frame id %02X MAN %06X blocks %d: DROPPED (DL_DROP)' % (
-                        fid, int.from_bytes(b0[0:3], 'big'), len(blocks)))
-                    continue
-                if fid not in (0x0E, 0x0F) and DL_BAD:
-                    bad = bad | {i for i in range(1, len(blocks)) if LOSS.random() < DL_BAD}
-                emu_cmd(fifo, 'mbx %04x %s' % (hdr, ' '.join(b.hex() + ('!' if i in bad else '')
-                                                           for i, b in enumerate(blocks))), DL_DELAY)
-                if fid not in (0x0E, 0x0F):
-                    log('DL -> emu: hdr %04x id %02X MAN %06X blocks %d%s  %s' % (
-                        hdr, fid, int.from_bytes(b0[0:3], 'big'), len(blocks),
-                        ' bad %s' % sorted(bad) if bad else '', b0.hex()))
+            whole = len(raw) // sample_bytes * sample_bytes
+            rest = raw[whole:]
+            for frame in decoder.feed(np.frombuffer(raw[:whole], dtype=np.complex64)):
+                downlink_frame(frame, fifo, state)
 
 
 def ul_inject_reader(path):
     """Uplink frames of other (synthetic) mobiles: each line written to the FIFO is the hex of one
     frame's blocks (link control + data, 18 bytes a block), sent as a burst at once."""
     while not stop.is_set():
-        with open(path) as f:
-            for line in f:
-                h = line.strip().replace(' ', '')
-                if not h:
+        with open(path) as fifo:
+            for line in fifo:
+                text = line.strip().replace(' ', '')
+                if not text:
                     continue
-                data = bytes.fromhex(h)
-                data += bytes(-len(data) % 18)
-                emit_burst([data[i:i + 18] for i in range(0, len(data), 18)], 'inject')
+                emit_burst(split_blocks(bytes.fromhex(text)), 'inject')
 
 
 def dl_inject_reader(path, fifo):
@@ -281,43 +395,41 @@ def dl_inject_reader(path, fifo):
     written to the FIFO is the frame header (4 hex digits: base, area, control flags) and the hex
     of its blocks (18 bytes each, without CRC)."""
     while not stop.is_set():
-        with open(path) as f:
-            for line in f:
-                w = line.split()
-                if not w:
+        with open(path) as inject:
+            for line in inject:
+                words = line.split()
+                if not words:
                     continue
-                hdr, data = int(w[0], 16), bytes.fromhex(''.join(w[1:]))
-                data += bytes(-len(data) % 18)
-                blocks = [data[i:i + 18] for i in range(0, len(data), 18)]
-                emu_cmd(fifo, 'mbx %04x %s' % (hdr, ' '.join(b.hex() for b in blocks)))
+                header, blocks = int(words[0], 16), split_blocks(bytes.fromhex(''.join(words[1:])))
+                emu_cmd(fifo, 'mbx %04x %s' % (header, ' '.join(block.hex() for block in blocks)))
+                lc = link_control(blocks[0]) if blocks else None
                 log('DL inject -> emu: hdr %04x id %02X MAN %06X blocks %d  %s' % (
-                    hdr, blocks[0][3] & 0x1F, int.from_bytes(blocks[0][0:3], 'big'), len(blocks),
-                    blocks[0].hex()) if blocks else 'DL inject -> emu: hdr %04x' % hdr)
+                    header, lc.frame_type, lc.man, len(blocks), blocks[0].hex())
+                    if blocks else 'DL inject -> emu: hdr %04x' % header)
 
 
 def emit_burst(blocks, who='emu'):
     """One transmission's blocks -> coded burst into the base RX pipe (after UL_DELAY)."""
-    stream = b''.join(blocks)
-    rule = loss_rule('ul', blocks[0][3] & 0x1F, int.from_bytes(blocks[0][0:3], 'big'), len(blocks))
-    if rule and rule[0] == 'drop':
-        log('UL <- %s: %d blocks  id %02X MAN %06X: DROPPED (loss.fifo)' % (
-            who, len(blocks), blocks[0][3] & 0x1F, int.from_bytes(blocks[0][0:3], 'big')))
+    lc = link_control(blocks[0])
+    rule = loss_rule('ul', lc.frame_type, lc.man, len(blocks))
+    if rule and rule.drop:
+        log('UL <- %s: %d blocks  id %02X MAN %06X: DROPPED (loss.fifo)'
+            % (who, len(blocks), lc.frame_type, lc.man))
         return
     if UL_DROP and LOSS.random() < UL_DROP:
-        log('UL <- %s: %d blocks  id %02X MAN %06X: DROPPED (UL_DROP)' % (who,
-            len(blocks), blocks[0][3] & 0x1F, int.from_bytes(blocks[0][0:3], 'big')))
+        log('UL <- %s: %d blocks  id %02X MAN %06X: DROPPED (UL_DROP)'
+            % (who, len(blocks), lc.frame_type, lc.man))
         return
     bad = {i for i in range(1, len(blocks)) if UL_BAD and LOSS.random() < UL_BAD}
     if rule:
-        bad |= {i for i in rule[1] if 0 < i < len(blocks)}
-    burst = mkup.modulate(mkup.frame_bits(list(stream), bad))
+        bad |= {i for i in rule.bad if 0 < i < len(blocks)}
+    burst = mkup.modulate(coding.frame_bits(list(b''.join(blocks)), bad))
     if UL_DELAY > 0:
         threading.Timer(UL_DELAY, bursts.put, (burst,)).start()
     else:
         bursts.put(burst)
-    log('UL <- %s: %d blocks  id %02X MAN %06X%s  %s' % (who,
-        len(blocks), blocks[0][3] & 0x1F, int.from_bytes(blocks[0][0:3], 'big'),
-        ' bad %s' % sorted(bad) if bad else '', blocks[0].hex()))
+    log('UL <- %s: %d blocks  id %02X MAN %06X%s  %s'
+        % (who, len(blocks), lc.frame_type, lc.man, ' bad %s' % sorted(bad) if bad else '', blocks[0].hex()))
 
 
 class TxGather:
@@ -347,7 +459,7 @@ class TxGather:
     def add(self, block):
         with self.lock:
             if not self.blocks:
-                self.count = max(1, min(dldecode.MAX_BLOCKS, block[5]))
+                self.count = max(1, min(coding.MAX_BLOCKS, link_control(block).blocks))
             self.blocks.append(block)
             self._stop_timer()
             complete = len(self.blocks) >= self.count
@@ -364,50 +476,54 @@ class TxGather:
             emit_burst(blocks)
 
 
+EMU_LOG_KEEP = ('DSP ', 'NVPREF')
+# the per-byte SPI/port/IRQ trace is about 4 MB a minute, and these come many times a second
+EMU_LOG_SKIP = ('DSP SPI', 'DSP CMD: 0x58 tune', 'DSP CMD: 0x05 get RSSI', 'DSP INJECT: dropped')
+EMU_TX_KEY_ON = 'DSP CMD: 0x59'
+EMU_TX_BLOCK = 'DSP TX BLOCK:'
+
+
 def emu_tx_reader(pipe, raw_log):
     """Emulator stderr (DSP shim): a transmission's blocks -> an uplink burst."""
     gather = TxGather()
     for line in pipe:
         if stop.is_set():
             break
-        # only the protocol lines: the per-byte SPI/port/IRQ trace is ~4 MB a minute
-        if line.startswith(('DSP ', 'NVPREF')) and not line.startswith(('DSP SPI', 'DSP CMD: 0x58 tune', 'DSP CMD: 0x05 get RSSI', 'DSP INJECT: dropped')):
-            raw_log.write('%8.3f %s' % (time.monotonic() - T0, line))
-        if 'DSP CMD: 0x59' in line:
+        if line.startswith(EMU_LOG_KEEP) and not line.startswith(EMU_LOG_SKIP):
+            raw_log.write('%8.3f %s' % (BRIDGE_LOG.seconds(), line))
+        if EMU_TX_KEY_ON in line:
             gather.reset()
-        elif 'DSP TX BLOCK:' in line:
-            gather.add(bytes.fromhex(line.split('DSP TX BLOCK:')[1].strip()[:36]))
-        elif 'DSP TX ACK42' in line:
-            log('emu: ' + line.strip())
-        elif 'DSP INJECT: dropped' in line:
+        elif EMU_TX_BLOCK in line:
+            gather.add(bytes.fromhex(line.split(EMU_TX_BLOCK)[1].strip()[:2 * coding.BLOCK_DATA_BYTES]))
+        elif 'DSP TX ACK42' in line or 'DSP INJECT: dropped' in line:
             log('emu: ' + line.strip())
 
 
 def start_emu(image, env, out):
     """The emulator and its stderr reader; None if it does not answer its command line."""
     emu_out = os.path.join(out, 'emu.out')
-    e = subprocess.Popen([os.path.join(PALM, 'cloudpilot-bin'), os.path.join(PALM, image),
-                          '-d', os.environ.get('EMU_DEVICE', 'PalmVIIx')]
-                         + os.environ.get('EMU_ARGS', '').split(),
-                         cwd=PALM, env=env, stdin=subprocess.PIPE, stdout=open(emu_out, 'a'),
-                         stderr=subprocess.PIPE, text=True, errors='replace', bufsize=1)
-    threading.Thread(target=emu_tx_reader, args=(e.stderr, open(os.path.join(out, 'emu.err'), 'a')),
+    emu = subprocess.Popen([os.path.join(PALM_DIR, 'cloudpilot-bin'), os.path.join(PALM_DIR, image),
+                            '-d', os.environ.get('EMU_DEVICE', 'PalmVIIx')]
+                           + os.environ.get('EMU_ARGS', '').split(),
+                           cwd=PALM_DIR, env=env, stdin=subprocess.PIPE, stdout=open(emu_out, 'a'),
+                           stderr=subprocess.PIPE, text=True, errors='replace', bufsize=1)
+    threading.Thread(target=emu_tx_reader, args=(emu.stderr, open(os.path.join(out, 'emu.err'), 'a')),
                      daemon=True).start()
-    time.sleep(4)
+    time.sleep(EMU_FIRST_WAIT_S)
     size = os.path.getsize(emu_out)
     # 'mbx' without arguments only prints its usage
-    e.stdin.write('mbx\n')
-    e.stdin.flush()
-    for _ in range(EMU_START_WAIT * 10):
+    emu.stdin.write('mbx\n')
+    emu.stdin.flush()
+    for _ in range(int(EMU_START_WAIT / POLL_S)):
         if os.path.getsize(emu_out) > size:
-            log('emulator up: pid %d, image %s' % (e.pid, image))
-            return e
-        if e.poll() is not None:
+            log('emulator up: pid %d, image %s' % (emu.pid, image))
+            return emu
+        if emu.poll() is not None:
             break
-        time.sleep(0.1)
-    log('emulator pid %d did not answer within %d s' % (e.pid, EMU_START_WAIT))
-    e.kill()
-    e.wait()
+        time.sleep(POLL_S)
+    log('emulator pid %d did not answer within %d s' % (emu.pid, EMU_START_WAIT))
+    emu.kill()
+    emu.wait()
     return None
 
 
@@ -415,11 +531,11 @@ def emu_launch_done(emu_out, size):
     """Whether the emulator reports an app launch done in its output after its first size bytes,
     within EMU_LAUNCH_WAIT s. A launch given while the Palm is still starting up can hang its
     command line for good."""
-    for _ in range(EMU_LAUNCH_WAIT * 10):
-        time.sleep(0.1)
-        with open(emu_out, errors='replace') as f:
-            f.seek(size)
-            if 'app launched successfully' in f.read():
+    for _ in range(int(EMU_LAUNCH_WAIT / POLL_S)):
+        time.sleep(POLL_S)
+        with open(emu_out, errors='replace') as output:
+            output.seek(size)
+            if 'app launched successfully' in output.read():
                 return True
     return False
 
@@ -427,7 +543,7 @@ def emu_launch_done(emu_out, size):
 def emu_startup(fifo, emu_out):
     """The emulator commands of EMU_CMDS, 2 s apart; a launch is followed until it is done. The radio
     stack runs only while an app has the network open: Diagnostics by default."""
-    for cmd in (c.strip() for c in os.environ.get('EMU_CMDS', 'launch Diagnostics').split(';')):
+    for cmd in (command.strip() for command in os.environ.get('EMU_CMDS', 'launch Diagnostics').split(';')):
         if not cmd:
             continue
         size = os.path.getsize(emu_out)
@@ -436,7 +552,7 @@ def emu_startup(fifo, emu_out):
         if cmd.startswith('launch '):
             log('emulator: app launched' if emu_launch_done(emu_out, size) else 'emulator: launch hung')
         else:
-            time.sleep(2)
+            time.sleep(EMU_COMMAND_GAP_S)
 
 
 def emu_running(image, env, out):
@@ -448,114 +564,137 @@ def emu_running(image, env, out):
     return emu
 
 
+BASE_LOG_KEYS = ('Gateway:', 'Access request', 'Base: sending', 'DTESERV', 'BORN', 'ACTIVE', 'Received:',
+                 'acknowledged', 'no ACK', 'NACK', 'TX MRM', 'bad blocks')
+ANSI_COLOUR = re.compile(r'\x1b\[[0-9;]*m')
+
+
 def base_log_tail(path):
     """Show what the base decodes and answers."""
-    keys = ('Gateway:', 'Access request', 'Base: sending', 'DTESERV', 'BORN', 'ACTIVE', 'Received:',
-            'acknowledged', 'no ACK', 'NACK', 'TX MRM', 'bad blocks')
     while not os.path.exists(path) and not stop.is_set():
-        time.sleep(0.1)
-    with open(path, 'r', errors='replace') as f:
+        time.sleep(POLL_S)
+    with open(path, 'r', errors='replace') as base_log:
         while not stop.is_set():
-            line = f.readline()
+            line = base_log.readline()
             if not line:
-                time.sleep(0.05)
+                time.sleep(POLL_S / 2)
                 continue
-            line = re.sub(r'\x1b\[[0-9;]*m', '', line).strip()
-            if any(k in line for k in keys):
-                log('base: ' + line[:220])
+            line = ANSI_COLOUR.sub('', line).strip()
+            if any(key in line for key in BASE_LOG_KEYS):
+                log('base: ' + line[:LOG_LINE_MAX])
 
 
-def main():
-    global T0, logf
-    secs = float(sys.argv[1]) if len(sys.argv) > 1 else 120
-    out = os.path.join(os.environ.get('BRIDGE_OUT_DIR', '.'), 'bridge-' + time.strftime('%Y%m%d-%H%M%S'))
-    os.makedirs(out)
-    T0 = time.monotonic()
-    logf = open(os.path.join(out, 'bridge.log'), 'w')
-    rx, tx = os.path.join(out, 'rx.cf32'), os.path.join(out, 'tx.cf32')
-    os.mkfifo(rx)
-    os.mkfifo(tx)
-    # MAN 0x01ABCD: 0x0186A5 is the Palm.Net proxy's MAN (INetMgr.h), where INet sends to
-    image = sys.argv[2] if len(sys.argv) > 2 else 'palm-viix-man01ABCD.img'
-    subprocess.run([os.path.join(PALM, 'emu.sh'), 'xvfb'], check=True)
-    env = dict(os.environ, DISPLAY=os.environ.get('EMU_DISPLAY', ':79'), SDL_AUDIODRIVER='dummy',
-               PALM_MAN=os.environ.get('PALM_MAN', '0x01ABCD'), PALM_USER=os.environ.get('PALM_USER', 'palmuser'))
-    emu = emu_running(image, env, out)
-    fifo = emu.stdin
+def base_command(rx, tx):
+    """The base's command line: its IQ on the two pipes, the gateway unless GATEWAY is off"""
+    gateway = os.environ.get('GATEWAY', BASE_GATEWAY)
+    command = [MOBITEX_BIN, '--no-config', '--headless', '--tx-channel', str(DOWNLINK_CHANNEL),
+               '--rx-channel', str(UPLINK_CHANNEL), '--fbi', str(FBI), '--base-id', '1', '--area-id', '1',
+               '--sdr-rx-file', rx, '--sdr-file-format', 'cf32', '--sdr-samplerate', str(SAMPLE_RATE),
+               '--sdr-file-centre', str(UPLINK_HZ), '--sdr-file-pace', os.environ.get('BASE_PACE', 'real'),
+               '--sdr-tx-file', tx, '-v', '6', '-v', 'date-ms'] + os.environ.get('BASE_ARGS', '').split()
+    if gateway != 'off':
+        command += ['--gateway', gateway, '--gateway-bind', os.environ.get('GATEWAY_BIND', BASE_GATEWAY_BIND)]
+    return command
 
-    threading.Thread(target=emu_startup, args=(fifo, os.path.join(out, 'emu.out')), daemon=True).start()
 
-    inj = os.path.join(out, 'ul_inject.fifo')
-    os.mkfifo(inj)
-    threading.Thread(target=ul_inject_reader, args=(inj,), daemon=True).start()
-    dinj = os.path.join(out, 'dl_inject.fifo')
-    os.mkfifo(dinj)
-    threading.Thread(target=dl_inject_reader, args=(dinj, fifo), daemon=True).start()
-    lf = os.path.join(out, 'loss.fifo')
-    os.mkfifo(lf)
-    threading.Thread(target=loss_fifo_reader, args=(lf,), daemon=True).start()
-    bases = []
+class Bases:
+    """The base, started again on request (a base that lost its state)"""
 
-    def start_base(n):
+    def __init__(self, out, rx, tx, fifo):
+        self.out, self.rx, self.tx, self.fifo = out, rx, tx, fifo
+        self.running = []
+
+    def start(self):
         """The base, its RX and TX pipes and its log; the pipe threads end when it does."""
-        logname = 'base.log' if n == 1 else 'base-%d.log' % n
-        threading.Thread(target=rx_writer, args=(rx,), daemon=True).start()
-        b = subprocess.Popen(
-            [M, '--no-config', '--headless', '--tx-channel', str(DL_CH), '--rx-channel', str(UL_CH),
-             '--fbi', '4', '--base-id', '1', '--area-id', '1',
-             '--sdr-rx-file', rx, '--sdr-file-format', 'cf32', '--sdr-samplerate', str(FS),
-             '--sdr-file-centre', str(UL_HZ), '--sdr-file-pace', os.environ.get('BASE_PACE', 'real'),
-             '--sdr-tx-file', tx, '-v', '6', '-v', 'date-ms']
-            + os.environ.get('BASE_ARGS', '').split()
-            + (['--gateway', os.environ.get('GATEWAY', '127.0.0.1:4061'),
-                '--gateway-bind', os.environ.get('GATEWAY_BIND', '127.0.0.1:4060')]
-               if os.environ.get('GATEWAY', '127.0.0.1:4061') != 'off' else []),
-            stdout=open(os.path.join(out, logname), 'w'), stderr=subprocess.STDOUT)
-        threading.Thread(target=downlink_reader, args=(tx, fifo), daemon=True).start()
-        threading.Thread(target=base_log_tail, args=(os.path.join(out, logname),), daemon=True).start()
-        bases.append(b)
-        return b
+        number = len(self.running) + 1
+        logname = 'base.log' if number == 1 else 'base-%d.log' % number
+        threading.Thread(target=rx_writer, args=(self.rx,), daemon=True).start()
+        base = subprocess.Popen(base_command(self.rx, self.tx),
+                                stdout=open(os.path.join(self.out, logname), 'w'), stderr=subprocess.STDOUT)
+        threading.Thread(target=downlink_reader, args=(self.tx, self.fifo), daemon=True).start()
+        threading.Thread(target=base_log_tail, args=(os.path.join(self.out, logname),), daemon=True).start()
+        self.running.append(base)
+        return base
 
-    def base_ctl_reader(path):
+    def restart(self, gap_s):
+        old = self.running[-1]
+        old.terminate()
+        try:
+            old.wait(BASE_STOP_WAIT_S)
+        except subprocess.TimeoutExpired:
+            old.kill()
+        log('base pid %d stopped' % old.pid)
+        time.sleep(gap_s)
+        new = self.start()
+        log('base restarted: pid %d, log base-%d.log' % (new.pid, len(self.running)))
+
+    def control_reader(self, path):
         """base.fifo: 'restart [seconds]' stops the base and starts a new one (log base-N.log)
         after that many seconds (default 2), the emulator running on: a base that lost its state."""
         while not stop.is_set():
-            with open(path) as f:
-                for line in f:
-                    w = line.split()
-                    if not w or w[0] != 'restart':
-                        continue
-                    old = bases[-1]
-                    old.terminate()
-                    try:
-                        old.wait(5)
-                    except subprocess.TimeoutExpired:
-                        old.kill()
-                    log('base pid %d stopped' % old.pid)
-                    time.sleep(float(w[1]) if len(w) > 1 else 2.0)
-                    nb = start_base(len(bases) + 1)
-                    log('base restarted: pid %d, log base-%d.log' % (nb.pid, len(bases)))
+            with open(path) as control:
+                for line in control:
+                    words = line.split()
+                    if words and words[0] == 'restart':
+                        self.restart(float(words[1]) if len(words) > 1 else BASE_RESTART_GAP_S)
 
-    ctl = os.path.join(out, 'base.fifo')
-    os.mkfifo(ctl)
-    threading.Thread(target=base_ctl_reader, args=(ctl,), daemon=True).start()
-    base = start_base(1)
+
+def fifo_thread(out, name, target, *args):
+    """A FIFO in the log folder and a thread that reads it"""
+    path = os.path.join(out, name)
+    os.mkfifo(path)
+    threading.Thread(target=target, args=(path,) + args, daemon=True).start()
+
+
+def shut_down(base, emu):
+    """The base and the emulator are stopped while the pipe threads still serve them, so the base
+    can finish its exit (it may still read or write a pipe on the way); then the threads stop."""
+    for process in (base, emu):
+        process.terminate()
+    for process in (base, emu):
+        try:
+            process.wait(BASE_STOP_WAIT_S)
+        except subprocess.TimeoutExpired:
+            process.kill()
+    stop.set()
+    log('bridge down')
+
+
+DEFAULT_SECONDS = 120
+# MAN 0x01ABCD: 0x0186A5 is the Palm.Net proxy's MAN (INetMgr.h), where INet sends to
+DEFAULT_IMAGE = 'palm-viix-man01ABCD.img'
+
+
+def main():
+    args = sys.argv[1:]
+    secs = float(args[0]) if args else DEFAULT_SECONDS
+    image = args[1] if len(args) > 1 else DEFAULT_IMAGE
+    out = os.path.join(os.environ.get('BRIDGE_OUT_DIR', '.'), 'bridge-' + time.strftime('%Y%m%d-%H%M%S'))
+    os.makedirs(out)
+    BRIDGE_LOG.start = time.monotonic()
+    BRIDGE_LOG.file = open(os.path.join(out, 'bridge.log'), 'w')
+    rx, tx = os.path.join(out, 'rx.cf32'), os.path.join(out, 'tx.cf32')
+    os.mkfifo(rx)
+    os.mkfifo(tx)
+    subprocess.run([os.path.join(PALM_DIR, 'emu.sh'), 'xvfb'], check=True)
+    env = dict(os.environ, DISPLAY=os.environ.get('EMU_DISPLAY', ':79'), SDL_AUDIODRIVER='dummy',
+               PALM_MAN=os.environ.get('PALM_MAN', '0x01ABCD'),
+               PALM_USER=os.environ.get('PALM_USER', 'palmuser'))
+    emu = emu_running(image, env, out)
+    fifo = emu.stdin
+    threading.Thread(target=emu_startup, args=(fifo, os.path.join(out, 'emu.out')), daemon=True).start()
+    fifo_thread(out, 'ul_inject.fifo', ul_inject_reader)
+    fifo_thread(out, 'dl_inject.fifo', dl_inject_reader, fifo)
+    fifo_thread(out, 'loss.fifo', loss_fifo_reader)
+    bases = Bases(out, rx, tx, fifo)
+    fifo_thread(out, 'base.fifo', bases.control_reader)
+    base = bases.start()
     log('bridge up: base pid %d, logs %s' % (base.pid, out))
     try:
         time.sleep(secs)
     except KeyboardInterrupt:
         pass
-    # The base and the emulator are stopped while the pipe threads still serve them, so the base
-    # can finish its exit (it may still read or write a pipe on the way); then the threads stop.
-    for p in (bases[-1], emu):
-        p.terminate()
-    for p in (bases[-1], emu):
-        try:
-            p.wait(5)
-        except subprocess.TimeoutExpired:
-            p.kill()
-    stop.set()
-    log('bridge down')
+    shut_down(bases.running[-1], emu)
 
 
 if __name__ == '__main__':
