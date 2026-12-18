@@ -2086,8 +2086,11 @@ void mobitex_msg_send(uint32_t dest_man, const char *text, int length)
 		LOGP(DDSP, LOGL_ERROR, "No MAN to send to (MAN 0 is no broadcast for the Palm).\n");
 		return;
 	}
-	if (length > MOBITEX_TEXT_MAX_BYTES)
+	if (length > MOBITEX_TEXT_MAX_BYTES) {
+		LOGP(DDSP, LOGL_NOTICE, "Text to MAN=%06X: %d bytes cut to %d (one MRM).\n", dest_man, length,
+		     MOBITEX_TEXT_MAX_BYTES);
 		length = MOBITEX_TEXT_MAX_BYTES;
+	}
 	if (mobitex_is_mobile_mode(mobitex))
 		mobitex_text_queue_mobile(mobitex, dest_man, text, length);
 	else
