@@ -5,7 +5,7 @@ import threading
 
 import ippp
 import rimproto as rp
-from settings import ALP_SERVICE, IPPP_SERVICE, MAN, REG_MAN, REG_PORT, SPOOL, STORED, WEB, log
+from settings import ALP_SERVICE, IPPP_SERVICE, MAN, REG_MAN, REG_PORT, SPOOL, STORED, WEB, WEB_IDLE_S, log
 
 ADDRESS_BOOK_KEYS = ('name', 'email', 'phone', 'fax', 'pager', 'pin', 'company')
 LOOKUP_KEYS = ('name', 'email', 'company')
@@ -65,6 +65,13 @@ class Services:
                                  [(rp.GME_TAG_GATEWAY, IPPP_SERVICE)], ctype=b'IPPP')
                 self.send_datagram(h, g, 'browser datagram %d' % d.seq)
             h.web.pop(conn.conn_id, None)
+
+    def expire_browser(self, h, now):
+        """Browser connections without a datagram for WEB_IDLE_S: their request will not complete"""
+        for cid, conn in list(h.web.items()):
+            if now - conn.last > WEB_IDLE_S:
+                del h.web[cid]
+                log('MAN %06X: browser connection %d idle, dropped' % (h.man, cid))
 
     def relay_pin(self, h, g, pin):
         """A message from one handheld to another by PIN comes to the gateway (encrypted with

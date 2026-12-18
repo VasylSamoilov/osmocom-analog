@@ -602,11 +602,13 @@ class Connection:
         self.aborted = False
         self.answered = False
         self.tx_seq = 0
+        self.last = time.time()     # when its last uplink datagram came
 
     def feed(self, dg):
         """Add an uplink datagram.  Returns 'request' when a whole request is in,
         'closed' when the handheld closed it, 'push' for data on a connection the
         gateway opened (negative id: not a request), None otherwise."""
+        self.last = time.time()
         if dg.conn_id < 0:
             return 'push'
         if dg.flags & F_ABORT:

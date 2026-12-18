@@ -42,6 +42,7 @@ A published capture of a RIM 950's mail (January 2002) is the test vector: pytho
 import dataclasses
 import datetime
 import struct
+import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
@@ -240,18 +241,24 @@ class _Collecting:
     count: int
     parts: Dict[int, bytes] = field(default_factory=dict)
     first: Optional[MdpPart] = None
+    since: float = 0.0      # when its first part came
 
 
 class MdpAssembler:
-    """Collects the parts of the datagrams from one MAN."""
+    """Collects the parts of the datagrams from one MAN. With max_age (s), a datagram whose parts did not
+    all come in that time is dropped, so that a later datagram with its id is not mixed with it."""
 
-    def __init__(self):
+    def __init__(self, max_age=None):
         self.pending = {}   # id -> _Collecting
         self.done = []      # recent (id, data) to drop repeats
+        self.max_age = max_age
 
     def add(self, p):
         """The whole datagram (an MdpPart with all the data) once its last part came, else None"""
-        e = self.pending.setdefault(p.id, _Collecting(p.count))
+        now = time.time()
+        e = self.pending.get(p.id)
+        if e is None or e.count != p.count or self.max_age is not None and now - e.since > self.max_age:
+            e = self.pending[p.id] = _Collecting(p.count, since=now)
         if p.part >= e.count:
             return None
         e.parts[p.part] = p.data

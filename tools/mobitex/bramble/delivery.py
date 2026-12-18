@@ -76,6 +76,7 @@ class Delivery:
                     h.sb_sent.pop(f[3:], None)
                 elif f and not f.startswith('pin:'):
                     h.retry[f] = now + RETRY_AFTER_S
+            self.expire_browser(h, now)
             self.pump(h)
 
     def returned(self, flags, man, _ct, pl):

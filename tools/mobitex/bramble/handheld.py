@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 import rimproto as rp
-from settings import DATAGRAM_ID_MAX, REF_MAX, SPOOL, TXID_MASK, log
+from settings import DATAGRAM_ID_MAX, PARTS_KEEP_S, REF_MAX, SPOOL, TXID_MASK, log
 
 
 @dataclass
@@ -24,7 +24,7 @@ class Outgoing:
 class Handheld:
     def __init__(self, man):
         self.man = man
-        self.asm = rp.MdpAssembler()
+        self.asm = rp.MdpAssembler(PARTS_KEEP_S)
         self.next_id = 1
         self.sending = {}       # datagram id -> inbox file
         self.retry = {}         # inbox file -> time it may be sent again
