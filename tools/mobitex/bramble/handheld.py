@@ -7,7 +7,9 @@ from dataclasses import dataclass
 from typing import Optional
 
 import rimproto as rp
-from settings import DATAGRAM_ID_MAX, PARTS_KEEP_S, REF_MAX, SPOOL, TXID_MASK, log
+from settings import DATAGRAM_ID_MAX, PARTS_KEEP_S, SPOOL, TXID_MASK, log
+
+REF_CLOCK_MAX = 0x3FFFFFFF      # reference ids from the clock stay in the handheld's 30-bit integers
 
 
 @dataclass
@@ -52,7 +54,7 @@ class Handheld:
             os.replace(self.state_file, self.state_file + '.bad')
             log('MAN %06X: state file unreadable (%s), kept as %s.bad'
                 % (self.man, e, os.path.basename(self.state_file)))
-            return {'next_ref': int(time.time()) % REF_MAX + 1}
+            return {'next_ref': int(time.time()) % REF_CLOCK_MAX + 1}
         return state
 
     def save(self):
