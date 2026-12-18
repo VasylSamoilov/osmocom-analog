@@ -58,9 +58,11 @@ int dsp_init_sender(mobitex_t *mobitex, int samplerate, double deviation, double
 
 	mobitex->fsk_bitduration = (double)samplerate / (double)MOBITEX_BAUD;
 	mobitex->fsk_bitstep = 1.0 / mobitex->fsk_bitduration;
-	LOGP_CHAN(DDSP, LOGL_DEBUG, "Use %.4f samples for one bit duration @ %d.\n", mobitex->fsk_bitduration, mobitex->sender.samplerate);
+	LOGP_CHAN(DDSP, LOGL_DEBUG, "Use %.4f samples for one bit duration @ %d.\n", mobitex->fsk_bitduration,
+		  mobitex->sender.samplerate);
 
-	mobitex->fsk_tx_buffer_size = (int)(mobitex->fsk_bitduration * (TX_HEAD_BITS + MOBITEX_MAX_BLOCKS * MOBITEX_BLOCK_BITS)
+	mobitex->fsk_tx_buffer_size = (int)(mobitex->fsk_bitduration
+					    * (TX_HEAD_BITS + MOBITEX_MAX_BLOCKS * MOBITEX_BLOCK_BITS)
 					    + TX_SPARE_SAMPLES);
 	mobitex->fsk_tx_buffer = calloc(mobitex->fsk_tx_buffer_size, sizeof(sample_t));
 	if (!mobitex->fsk_tx_buffer) {
@@ -102,7 +104,8 @@ int fsk_encode_bits(mobitex_t *mobitex, const uint8_t *bits, int nbits)
 	int i, count = 0;
 
 	for (i = 0; i < nbits; i++)
-		count += fsk_nrz_mod_bits(&mobitex->fsk_mod, (bits[i] & 1) ? TX_FIRST_BIT : 0, 1, mobitex->fsk_tx_buffer + count);
+		count += fsk_nrz_mod_bits(&mobitex->fsk_mod, (bits[i] & 1) ? TX_FIRST_BIT : 0, 1,
+					  mobitex->fsk_tx_buffer + count);
 
 	return count;
 }
