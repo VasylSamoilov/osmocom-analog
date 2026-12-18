@@ -711,7 +711,7 @@ index e526595a..3f0c5b9b 100644
  #endif /* EmRegsPLDPalmVIIEZ_h */
 diff --git a/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.cpp b/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.cpp
 new file mode 100644
-index 00000000..7f604440
+index 00000000..a45d87a3
 --- /dev/null
 +++ b/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.cpp
 @@ -0,0 +1,640 @@
@@ -1138,7 +1138,7 @@ index 00000000..7f604440
 +            break;
 +
 +        case kCmdDspAck:
-+            LogDspAck(fRxCmd, 1, " -- on-air form unknown, NOT transmitted");
++            LogDspAck(fRxCmd, 1, " -- short ACK, put on air by the bridge as two short frames");
 +            QueueResponse(kMsgDone);
 +            fInReceiveMode = true;
 +            break;
@@ -1335,7 +1335,7 @@ index 00000000..7f604440
 +            break;
 +
 +        case kCmd32DspAck:
-+            LogDspAck(fCmd32, 2, " (3.2 cmd 0x41) -- on-air form unknown, NOT transmitted");
++            LogDspAck(fCmd32, 2, " (3.2 cmd 0x41) -- short ACK, put on air by the bridge as two short frames");
 +            QueueResponse(kMsg32Ready);
 +            break;
 +
