@@ -271,7 +271,7 @@ static const char *const mobitex_psubcom_names[] = {
 	[MPAK_PSUB_HPDATA] = "HPDATA",
 };
 
-static const char *mobitex_psubcom_name(uint8_t mpak_type, uint8_t extern_f)
+const char *mobitex_psubcom_name(uint8_t mpak_type, uint8_t extern_f)
 {
 	if (extern_f)
 		return (mpak_type == MPAK_PSUB_EXTPAK) ? "EXTPAK" : "EXT_UNKNOWN";
@@ -686,7 +686,7 @@ static const struct mobitex_dteserv_info {
 	[MPAK_DTE_LOWPOWER] = { "LOWPOWER", mobitex_decode_dteserv_none, NULL },
 };
 
-static const char *mobitex_dteserv_name(uint8_t mpak_type)
+const char *mobitex_dteserv_name(uint8_t mpak_type)
 {
 	if (mpak_type < MPAK_TYPE_COUNT && mobitex_dteserv_types[mpak_type].name)
 		return mobitex_dteserv_types[mpak_type].name;

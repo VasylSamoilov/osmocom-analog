@@ -404,13 +404,6 @@ static const char *const explain_classes[] = {
 	[MPAK_CLASS_DTESERV] = "DTESERV, between terminal and network",
 };
 
-static const char *const explain_psubcom_types[] = {
-	[MPAK_PSUB_TEXT] = "TEXT",
-	[MPAK_PSUB_DATA] = "DATA",
-	[MPAK_PSUB_STATUS] = "STATUS",
-	[MPAK_PSUB_HPDATA] = "HPDATA, data with a higher protocol ID",
-};
-
 /* The payload of an MPAK, from pos to the end of the stream, in hex and as text */
 static void explain_payload(const mobitex_t *mobitex, int pos, const char *what)
 {
@@ -450,7 +443,7 @@ static void explain_psubcom(const mobitex_t *mobitex, uint8_t type, int external
 static void explain_mrm(const mobitex_t *mobitex, const struct explain_frame *fr)
 {
 	const uint8_t *stream = mobitex->rx_stream;
-	uint8_t flags, class_type, class, type;
+	uint8_t flags, class_type, class, type, traffic_state;
 	const char *type_name = "";
 	char text[EXPLAIN_TEXT_BYTES];
 
@@ -462,8 +455,11 @@ static void explain_mrm(const mobitex_t *mobitex, const struct explain_frame *fr
 	class_type = stream[MOBITEX_MPAK_CLASS_TYPE];
 	class = (class_type >> MPAK_CLASS_SHIFT) & MPAK_CLASS_MASK;
 	type = class_type & MPAK_TYPE_MASK;
-	if (class == MPAK_CLASS_PSUBCOM && type < ARRAY_SIZE(explain_psubcom_types) && explain_psubcom_types[type])
-		type_name = explain_psubcom_types[type];
+	traffic_state = (flags >> MPAK_TRAFFIC_STATE_SHIFT) & MPAK_TRAFFIC_STATE_MASK;
+	if (class == MPAK_CLASS_PSUBCOM)
+		type_name = mobitex_psubcom_name(type, !!(class_type & MPAK_FLAG_EXTERN));
+	else if (class == MPAK_CLASS_DTESERV)
+		type_name = mobitex_dteserv_name(type);
 	printf(EXPLAIN_INDENT "bytes %d-%d = %06X  MPAK sender\n", MOBITEX_MPAK_SENDER,
 	       MOBITEX_MPAK_SENDER + MOBITEX_MAN_BYTES - 1, explain_man(fr, MOBITEX_MPAK_SENDER));
 	printf(EXPLAIN_INDENT "bytes %d-%d = %06X  MPAK addressee\n", MOBITEX_MPAK_ADDRESSEE,
@@ -474,9 +470,9 @@ static void explain_mrm(const mobitex_t *mobitex, const struct explain_frame *fr
 		mobitex_lowpower_text(flags, lowpower, sizeof(lowpower));
 		snprintf(text, sizeof(text), "LOWPOWER: %s (SSS bits 7-5, subtype bits 4-0)", lowpower);
 	} else {
-		snprintf(text, sizeof(text), "traffic state %d (bits 7-5); reserved %d, UNKNOWN_F %d, SENDLIST_F %d, "
-			 "POSACK_F %d, MAILBOX_F %d (bits 4-0)",
-			 (flags >> MPAK_TRAFFIC_STATE_SHIFT) & MPAK_TRAFFIC_STATE_MASK, !!(flags & MPAK_FLAG_RESERVE),
+		snprintf(text, sizeof(text), "traffic state %d %s (bits 7-5); reserved %d, UNKNOWN_F %d, "
+			 "SENDLIST_F %d, POSACK_F %d, MAILBOX_F %d (bits 4-0)",
+			 traffic_state, mobitex_traffic_state_name(traffic_state), !!(flags & MPAK_FLAG_RESERVE),
 			 !!(flags & MPAK_FLAG_UNKNOWN), !!(flags & MPAK_FLAG_SENDLIST), !!(flags & MPAK_FLAG_POSACK),
 			 !!(flags & MPAK_FLAG_MAILBOX));
 	}

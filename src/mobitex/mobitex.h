@@ -912,6 +912,8 @@ int  link_svp6_list(const mobitex_t *mobitex, uint32_t *list, int max, int *g7);
 void link_svp6_sent(mobitex_t *mobitex, const uint32_t *list, int n);
 void link_registered(mobitex_t *mobitex, uint32_t man);
 const char *mobitex_traffic_state_name(int traffic_state);
+const char *mobitex_psubcom_name(uint8_t mpak_type, uint8_t extern_f);
+const char *mobitex_dteserv_name(uint8_t mpak_type);
 void mobitex_lowpower_text(uint8_t flags, char *buf, int bufsize);
 int  link_fits(const mobitex_t *mobitex, double frame_s);
 uint32_t link_svp5_target(mobitex_t *mobitex, int svp5_slot);
