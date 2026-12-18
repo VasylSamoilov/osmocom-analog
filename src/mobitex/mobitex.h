@@ -323,8 +323,12 @@ enum mobitex_dteserv_type {
  * and LOGOUTORD start with the subscription MAN; LOGINREQ has an 8-byte password after it.
  * GROUPLIST and FLEXLIST are a count byte and that many MANs. TIME is 3
  * bytes. MODE is one byte, 0 normal, 1 battery saving. BORN, ACTIVE, ROAM and ESN INFO carry the
- * coded ESN, 4 bytes. A mobile reads AREALIST as two bitmaps of allowed areas of 4 bytes each,
- * then a byte that is not 0 when every area is allowed. */
+ * coded ESN, 4 bytes. AREALIST (MIS 8:69) is a 64-bit bitmap of the valid area IDs, the first
+ * byte holding areas 63 to 56 from bit 7 down and the last byte areas 7 to 0, then a command
+ * byte that says how the terminal treats the areas not valid. */
+/* The AREALIST command byte; the other values are not defined */
+#define MPAK_AREALIST_CMD_NOT_USED	0	/* areas not valid must not be used */
+#define MPAK_AREALIST_CMD_OTHER_FEE	1	/* areas not valid may be used, charged at a different fee */
 /* The MODE MPAK's byte (MIS 8:75); 2 to 255 are reserved */
 #define MPAK_MODE_NORMAL	0
 #define MPAK_MODE_BATTERY	1
@@ -336,12 +340,11 @@ enum mobitex_dteserv_offset {
 	MPAK_DTE_AT_LIST_MANS		= 1,
 	MPAK_DTE_AT_TIME		= 0,
 	MPAK_DTE_AT_MODE		= 0,
-	MPAK_DTE_AT_AREAS		= 0,
-	MPAK_DTE_AT_AREAS_ALL		= 8,
+	MPAK_DTE_AT_AREA_BITMAP		= 0,
+	MPAK_DTE_AT_AREA_COMMAND	= 8,
 	MPAK_DTE_AT_ESN			= 0,
 };
 #define MPAK_DTE_PASSWORD_BYTES		8
-#define MPAK_DTE_AREA_BITMAP_BYTES	4
 
 /* The payload of a PSUBCOM MPAK starts with the 3-byte time stamp. A STATUS MPAK then has its
  * status code, an HPDATA MPAK its higher protocol ID and then the data. */

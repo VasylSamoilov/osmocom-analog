@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <osmocom/core/bit16gen.h>
 #include <osmocom/core/bit32gen.h>
+#include <osmocom/core/bit64gen.h>
 #include <osmocom/core/logging.h>
 #include <osmocom/core/utils.h>
 #include "../libsample/sample.h"
@@ -493,15 +494,19 @@ static void mobitex_decode_dteserv_info(const struct mobitex_rx_payload *payload
 	mobitex_fmt_hex(payload, 0, buf, bufsize);
 }
 
-/* AREALIST, as a mobile reads it: the two bitmaps of allowed areas, and whether every area is
- * allowed */
+/* AREALIST: the bitmap of valid areas, bit n for area ID n, and the command for the areas not
+ * valid. A bitmap and a command both 0 bar the terminal from every area. */
 static void mobitex_decode_dteserv_arealist(const struct mobitex_rx_payload *payload, char *buf, int bufsize)
 {
-	const uint8_t *first = payload->data + MPAK_DTE_AT_AREAS;
-	const uint8_t *second = first + MPAK_DTE_AREA_BITMAP_BYTES;
+	uint64_t bitmap = osmo_load64be(payload->data + MPAK_DTE_AT_AREA_BITMAP);
+	uint8_t command = payload->data[MPAK_DTE_AT_AREA_COMMAND];
+	const char *meaning = "not defined";
 
-	snprintf(buf, bufsize, "Areas=%08X/%08X All=%d", osmo_load32be(first), osmo_load32be(second),
-		 payload->data[MPAK_DTE_AT_AREAS_ALL]);
+	if (command == MPAK_AREALIST_CMD_NOT_USED)
+		meaning = bitmap ? "areas not valid must not be used" : "no area may be used";
+	else if (command == MPAK_AREALIST_CMD_OTHER_FEE)
+		meaning = "areas not valid may be used at a different fee";
+	snprintf(buf, bufsize, "Areas=%016llX Command=%d (%s)", (unsigned long long)bitmap, command, meaning);
 }
 
 /* INACTIVE, DIE, LIVE, APPLICATION OPTIONS, LOWPOWER: nothing shown */
@@ -648,7 +653,7 @@ static void mobitex_rx_esninfo(mobitex_t *mobitex, const struct mobitex_rx_paylo
 #define MPAK_DTE_TIME_BYTES		(MPAK_DTE_AT_TIME + MPAK_TIME_BYTES)
 #define MPAK_DTE_LIST_BYTES		(MPAK_DTE_AT_LIST_COUNT + 1)
 #define MPAK_DTE_MODE_BYTES		(MPAK_DTE_AT_MODE + 1)
-#define MPAK_DTE_AREALIST_BYTES		(MPAK_DTE_AT_AREAS_ALL + 1)
+#define MPAK_DTE_AREALIST_BYTES		(MPAK_DTE_AT_AREA_COMMAND + 1)
 
 /* The DTESERV types: the name, how the payload is shown (none: a reserved type, shown by its
  * number), what the base does on it, and the payload bytes its fixed fields take (a shorter
