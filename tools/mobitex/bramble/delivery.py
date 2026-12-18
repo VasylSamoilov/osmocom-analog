@@ -96,6 +96,8 @@ class Delivery:
             item.not_before = time.time() + backoff(item.tries)
             h.outq.insert(0, item)
             log('MAN %06X: %s came back, again in %d s' % (man, item.what, backoff(item.tries)))
+        elif item and not f:
+            log('MAN %06X: %s came back %d times, given up' % (man, item.what, item.tries + 1))
         # the handheld is out of reach: hold the rest instead of sending it into the void
         h.hold = max(h.hold, time.time() + backoff(item.tries if item else 1))
         self.pump(h)
