@@ -22,7 +22,11 @@ python3 palmsec.py genkey FILE [VERSION]   new key pair: FILE (private, JSON) an
 python3 palmsec.py pub FILE                prints the Key2 record of a key file
 python3 palmsec.py selftest
 """
-import hashlib, json, os, secrets, sys
+import hashlib
+import json
+import os
+import secrets
+import sys
 
 from Crypto.Cipher import DES
 

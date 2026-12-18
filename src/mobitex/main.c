@@ -417,7 +417,8 @@ static void print_help_fifo_periods(void)
 	printf("        <SVP3> PERIOD: an SVP3 (the battery-saving mobiles' link parameters) goes\n");
 	printf("        before every n-th SVP6 (odd, 1..15, default %d).\n", link->svp3_period);
 	printf("    --svp5-timeout <minutes>\n");
-	printf("        <SVP5> TIMEOUT: how long such a mobile is polled (default %.0f).\n", link->svp5_timeout / MOBITEX_S_PER_MINUTE);
+	printf("        <SVP5> TIMEOUT: how long such a mobile is polled (default %.0f).\n",
+	       link->svp5_timeout / MOBITEX_S_PER_MINUTE);
 	printf("    --svp5-recover <seconds>\n");
 	printf("        A battery saving mobile that sent no MPAK for this long is polled with\n");
 	printf("        SVP5 before the next SVP6. A Palm VII/VIIx can leave a packet unsent when\n");
