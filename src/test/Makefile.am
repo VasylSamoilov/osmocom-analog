@@ -39,7 +39,12 @@ noinst_PROGRAMS = \
 	test_lte_cell \
 	test_clock_drift \
 	test_clock_ntp \
-	test_clock_ntp_hooks
+	test_clock_ntp_hooks \
+	test_gmsk
+
+test_gmsk_SOURCES = test_gmsk.c ../libfsk/gmsk.c
+
+test_gmsk_LDADD = -lm
 
 test_clock_drift_SOURCES = test_clock_drift.c ../libmobile/clock_drift.c
 

@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <time.h>
 #include "../libmobile/sender.h"
-#include "../libfsk/fsk_nrz.h"
+#include "../libfsk/gmsk.h"
 
 /* Units */
 #define MOBITEX_MS_PER_S	1000.0
@@ -25,6 +25,10 @@
 /* The bit rate (baud), and the highest modulating frequency the radio passes (Hz) */
 #define MOBITEX_BAUD                8000
 #define MOBITEX_MAX_MODULATION_HZ   8000.0
+
+/* GMSK: the Gaussian filter's 3 dB bandwidth is 2.4 kHz, BT 0.3 at 8000 bit/s (Mobitex radio
+ * interface: non-coherent GMSK, a long run of 0s or 1s at 2 kHz deviation) */
+#define MOBITEX_GMSK_BT             0.3
 
 /* Block coding as the MX909A GMSK modem datasheet (MX-COM, doc 20480134.005, section 4.5)
  * specifies it for Mobitex data blocks; each was checked against it:
@@ -916,12 +920,11 @@ typedef struct mobitex {
 	double              fsk_rx_dc;          /* DC of the demodulated signal (carrier offset), sliced against */
 	double              fsk_bitduration;
 	double              fsk_bitstep;
-	fsk_nrz_mod_t       fsk_mod;                /* TX symbols */
+	gmsk_mod_t          fsk_mod;                /* TX symbols */
 	sample_t           *fsk_tx_buffer;
 	int                 fsk_tx_buffer_size;
 	int                 fsk_tx_buffer_length;
 	int                 fsk_tx_buffer_pos;
-	int                 fsk_tx_carrier;     /* 1 = unmodulated carrier sent since the last frame */
 	uint64_t            tx_clock;           /* TX samples sent so far (the TX time base) */
 	uint64_t            tx_clock_tick;      /* tx_clock at the last mobitex_tx_idle_tick() */
 	double              fsk_rx_phase;

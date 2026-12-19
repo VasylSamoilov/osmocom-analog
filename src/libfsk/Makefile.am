@@ -4,4 +4,5 @@ noinst_LIBRARIES = libfsk.a
 
 libfsk_a_SOURCES = \
 	fsk.c \
-	fsk_nrz.c
+	fsk_nrz.c \
+	gmsk.c
