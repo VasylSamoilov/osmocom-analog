@@ -6,7 +6,8 @@
 """The host side of MbxTest: echoes TCP and UDP on one port (default 7007), on all addresses.
 
 Each TCP line and each UDP datagram comes back with "echo: " in front. A UDP datagram from port 0 (an
-unbound Palm socket) is logged but not answered. Pings need nothing here: the host's kernel answers them.
+unbound Palm socket) is logged but not answered. A UDP answer leaves from the address the datagram was sent
+to. Pings need nothing here: the host's kernel answers them.
 
     python3 echo-server.py [port]
 
@@ -16,6 +17,7 @@ address loses its destination port on the Palm).
 """
 
 import socket
+import struct
 import sys
 import threading
 import time
@@ -53,12 +55,17 @@ def tcp():
 
 def udp():
     u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    u.setsockopt(socket.IPPROTO_IP, socket.IP_PKTINFO, 1)
     u.bind(('0.0.0.0', PORT))
     while True:
-        d, a = u.recvfrom(2048)
-        log('UDP from %s:%d: %r' % (a + (d,)))
+        d, anc, _, a = u.recvmsg(2048, socket.CMSG_SPACE(12))
+        # struct in_pktinfo: interface index, local address, destination address of the datagram
+        dst = next((x[2][8:12] for x in anc if x[:2] == (socket.IPPROTO_IP, socket.IP_PKTINFO)), None)
+        log('UDP from %s:%d to %s: %r' % (a + (socket.inet_ntoa(dst) if dst else '?', d)))
         if a[1]:
-            u.sendto(b'echo: ' + d, a)
+            # The answer leaves from the address the datagram was sent to.
+            pi = [(socket.IPPROTO_IP, socket.IP_PKTINFO, struct.pack('=I4s4s', 0, dst, bytes(4)))] if dst else []
+            u.sendmsg([b'echo: ' + d], pi, 0, a)
         else:
             log('  from port 0: not answered (bind the socket on the Palm)')
 
