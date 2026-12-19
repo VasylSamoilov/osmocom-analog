@@ -1269,17 +1269,18 @@ static void link_estimate(double *shift, double *dev, int *count, double sample)
 
 /* The answer expected from the mobile came, its frame complete now: one more sample of the shift,
  * from the end of the base's frame to the start of the answer. A new estimate of a mobile starts
- * at the base's. */
-static void link_measure(mobitex_t *mobitex, mobitex_mobile_t *mo)
+ * at the base's. Returns 1 when the frame was that answer, 0 when none was expected or it came too
+ * early or too late to be it. */
+static int link_measure(mobitex_t *mobitex, mobitex_mobile_t *mo)
 {
 	double delay;
 
 	if (!mo->expect_from)
-		return;
+		return 0;
 	delay = mobitex->link_now - mo->expect_len - mo->expect_from;
 	mo->expect_from = 0;
 	if (delay < 0.0 || delay > LINK_ANSWER_LATEST_S)
-		return;
+		return 0;
 	link_estimate(&mobitex->link_shift, &mobitex->link_dev, &mobitex->link_est_n, delay);
 	if (!mo->est_n) {
 		mo->shift = mobitex->link_shift;
@@ -1290,6 +1291,24 @@ static void link_measure(mobitex_t *mobitex, mobitex_mobile_t *mo)
 		  "(base: %.0f / %.0f ms).\n", mo->man, delay * MOBITEX_MS_PER_S,
 		  link_shift(mobitex, mo) * MOBITEX_MS_PER_S, link_slack(mobitex, mo) * MOBITEX_MS_PER_S,
 		  mobitex->link_shift * MOBITEX_MS_PER_S, link_slack(mobitex, NULL) * MOBITEX_MS_PER_S);
+	return 1;
+}
+
+/* The mobile's expected answer has come complete: it is no longer sending, so the uplink window
+ * kept for that answer ends now, and the downlink and the next FRI need not wait for the rest of
+ * it (MIS System Description 4:36: downlink traffic is sent at any time except when the base knows
+ * that the mobile is sending). */
+static void link_release(mobitex_t *mobitex, mobitex_mobile_t *mo)
+{
+	int i;
+
+	if (mo->tx_to <= mobitex->link_now)
+		return;
+	for (i = 0; i < LINK_UL_SLOTS; i++) {
+		if (mobitex->link_ul[i].from == mo->tx_from && mobitex->link_ul[i].to == mo->tx_to)
+			mobitex->link_ul[i].to = mobitex->link_now;
+	}
+	mo->tx_to = mobitex->link_now;
 }
 
 /* ---- Uplink access requests ---- */
@@ -1330,8 +1349,8 @@ void link_rx_mrm(mobitex_t *mobitex, uint32_t man, int good)
 {
 	mobitex_mobile_t *mo = link_mobile_get(mobitex, man, 0);
 
-	if (mo)
-		link_measure(mobitex, mo);
+	if (mo && link_measure(mobitex, mo))
+		link_release(mobitex, mo);
 	if (good && mo)
 		link_ul_hold_clear(mo);
 	if (mobitex->link_grant_man != man)
@@ -1534,7 +1553,8 @@ void link_rx_answer(mobitex_t *mobitex, uint8_t frame_type, uint32_t man, uint8_
 	mobitex_mobile_t *mo = link_mobile_get(mobitex, man, 0);
 
 	if (mo) {
-		link_measure(mobitex, mo);
+		if (link_measure(mobitex, mo))
+			link_release(mobitex, mo);
 		link_answer_awake(mobitex, mo, seq);
 	}
 	if (mo && mo->tx == LINK_AKT_SENT && frame_type == MOBITEX_FT_ACK) {
