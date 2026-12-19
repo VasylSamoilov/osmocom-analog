@@ -26,6 +26,7 @@ seq, repetitions, mailbox, AKT, inactivation, SVP5 poll, uplink timeline, REB/RE
 | `TODO.md` | **what comes next**: other Mobitex terminals (Ericsson, RIM, host interface, the MIS) in build order, smaller items, Palm VII, real hardware |
 | `16-gaps.md` | the gap list: what the base does not do yet, what can be implemented next and on what evidence (summary of 15) |
 | `real-palm-run-2026-12-15.md` | B210 base and a real Palm VII: its bursts |
+| `palm-vii-frequency.md` | **Frequency with a real Palm VII**: channel formula, the B210's `--sdr-ppm`, the base's uplink AFC line, the Palm's own frequency correction (aging) and its quiet band, how to set `--sdr-ppm` for a Palm, the counters to watch |
 | `real-palm-dlp-tools.md` | pilot-link build and identity tools for a real Palm |
 | `activation-workflow.md` | **Activating a Palm VIIx on our network, step by step** (key over HotSync with `palm-ident.py`, the network, every Activate screen, troubleshooting, emulator rehearsal) |
 | `server-key.md` | **Our own https server key: manual** (protocol, algorithms, make, install over HotSync or in the emulator, proxy, key change, troubleshooting, limits) |
