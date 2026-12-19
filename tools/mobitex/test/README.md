@@ -37,7 +37,8 @@ Scenarios:
 | `mbx-all-vii` | Palm VII | MbxTest All, all eight compared |
 
 `scenarios.sh mbx [S1 S2 S3]` runs the six MbxTest scenarios, three at a time on slots 12, 13 and 14 or
-the slots given. Their summaries add the base's TUN routing (`tun:`), what `echo-server.py` answered
+the slots given; it first builds `../palm-test/MbxTest.prc` with `make` (prc-tools), as does a single
+MbxTest scenario. Their summaries add the base's TUN routing (`tun:`), what `echo-server.py` answered
 (`echo:`) and MbxTest's results (`app:`); a test MbxTest reports as FAILED fails the run before the
 comparison, and its summary is never stored as a baseline.
 

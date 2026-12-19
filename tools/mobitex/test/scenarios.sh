@@ -121,11 +121,18 @@ run_all() {
 	echo "details: $MBX_TEST_OUT/result-*.txt"
 }
 
+# Builds MbxTest.prc from the sources of this tree, or brings it up to date; the emulator cannot
+# launch an application whose install failed.
+build_mbxtest() {
+	make -s -C "$TOOLS_DIR/palm-test" || die "cannot build MbxTest in $TOOLS_DIR/palm-test"
+}
+
 case $1 in
 list)       echo "$REPEATABLE_LIST activation $LOSS_LIST $MBX_LIST" ;;
 activation) "$TEST_DIR/act.sh" "${2:-0}" full ;;
 all)        run_all "${2:-$DEFAULT_ALL_SLOT}" ;;
-mbx)        shift; run_mbx "$@" ;;
+mbx)        shift; build_mbxtest; run_mbx "$@" ;;
+mbx-*)      build_mbxtest; run_scenario "$1" "${2:-0}" ;;
 "")         die "usage: scenarios.sh NAME [SLOT] | all [SLOT] | mbx [SLOT SLOT SLOT] | list" ;;
 *)          run_scenario "$1" "${2:-0}" ;;
 esac
