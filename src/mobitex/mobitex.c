@@ -2309,7 +2309,7 @@ static void mobitex_tx_fri_due(mobitex_t *mobitex)
 			 * MOBITEX_SLOT_UNIT_MS / MOBITEX_MS_PER_S;
 	double slot_s;
 
-	if (!link_free_cycle_heard(mobitex) || !link_fits(mobitex, frame_s)
+	if (!link_free_cycle_heard(mobitex) || !link_fits(mobitex, frame_s) || !link_fri_heard_after_ack(mobitex)
 	 || !link_uplink_free(mobitex, NULL, frame_s, cycle_s) || link_grant_pending(mobitex))
 		return;
 	if (link_downlink_waiting(mobitex) && mobitex->link_now - mobitex->link_last_fri < mobitex->tx_fri_interval)

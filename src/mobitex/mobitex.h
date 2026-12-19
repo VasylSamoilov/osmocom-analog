@@ -735,6 +735,8 @@ typedef struct mobitex_mobile {
 	/* the ACK we owe it for its MRM */
 	int      ack_due;
 	uint8_t  ack_seq;
+	/* link_now from which an FRI gives it the turn after our last ACK (0 = no turn open) */
+	double   turn_from;
 	/* a group MAN (MIS: group messages are not acknowledged, but repeated) */
 	int      group;
 } mobitex_mobile_t;
@@ -853,6 +855,7 @@ typedef struct mobitex {
 	double              link_shift;         /* measured: end of our frame -> start of the answer */
 	double              link_dev;           /* measured: mean deviation of that */
 	int                 link_est_n;         /* answers measured, all mobiles */
+	double              link_turn_fri_from; /* link_now before which no FRI starts (after an ACK) */
 	uint32_t            link_grant_man;     /* mobile granted the uplink (0 = none) */
 	int                 link_grant_tries;   /* ATDs sent for that grant */
 	double              link_grant_timer;   /* link_now when the granted MRM is overdue */
@@ -1011,6 +1014,7 @@ int  link_free_cycle_heard(const mobitex_t *mobitex);
 int  link_uplink_free(const mobitex_t *mobitex, const struct mobitex_mobile *mo, double frame_s, double answer_s);
 int  link_grant_pending(const mobitex_t *mobitex);
 int  link_downlink_waiting(const mobitex_t *mobitex);
+int  link_fri_heard_after_ack(const mobitex_t *mobitex);
 int  link_tx(mobitex_t *mobitex, int fri_due);
 void link_timers(mobitex_t *mobitex, double elapsed);
 void link_destroy(mobitex_t *mobitex);

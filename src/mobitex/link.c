@@ -70,6 +70,10 @@
  * registration is not yet acknowledged, and after an AKT or an MRM it may take for a repeat; such
  * a start replaces a longer timer still running */
 #define LINK_TRANSACTION_SHORT_S	3.0
+/* A terminal that has received the ACK of its MRM may start its next packet: it halts its receiver
+ * to set the channel (up to 20 ms) and reads its transmitter temperature twice (up to 20 ms each)
+ * before it waits for a slot. An FRI that starts sooner after the ACK is lost to it (s) */
+#define LINK_PACKET_START_S	0.06
 
 /* An uplink MRM of at most this many blocks with bad blocks is asked for again whole, with a
  * NACK (MIS: short messages, comprising only a few blocks, are retransmitted in full) */
@@ -1207,6 +1211,18 @@ static int link_mobile_listens(const mobitex_t *mobitex, const mobitex_mobile_t 
 	return !(mobitex->link_now < to && from < mobitex->link_now + frame_s);
 }
 
+/* Does the mobile have its turn on the uplink? After the ACK of its MRM it may start its next packet
+ * and send it in the next free cycle it can hear (MIS 9.2.9: traffic initiated before the free
+ * cycle goes in a random slot of it); the base knows it may be sending then and sends it nothing
+ * (MIS 9.2.10) until the free cycle of an FRI that started LINK_PACKET_START_S after that ACK has
+ * been received. Without FRIs there is no turn. */
+static int link_turn_open(const mobitex_t *mobitex, const mobitex_mobile_t *mo)
+{
+	if (!mo->turn_from || !mobitex->tx_svp_auto)
+		return 0;
+	return mobitex->link_last_fri < mo->turn_from || !link_free_cycle_heard(mobitex);
+}
+
 /* One sample into an estimate of the shift and its mean deviation: the gain is 1/(n+1) for the
  * first samples, so the first answers count fully and a wrong start value is soon gone, then
  * 1/LINK_GAIN_SAMPLES. The error a sample may claim is bounded so that each step at that gain is at
@@ -1580,6 +1596,8 @@ void link_timers(mobitex_t *mobitex, double elapsed)
 	mobitex->link_now += elapsed;
 	for (mo = mobitex->mobiles; mo; mo = mo->next) {
 		link_mailbox_expire(mobitex, mo);
+		if (mo->turn_from && !link_turn_open(mobitex, mo))
+			mo->turn_from = 0;
 		if (mo->tx == LINK_IDLE)
 			continue;
 		mo->timer -= elapsed;
@@ -1617,7 +1635,7 @@ static int link_downlink_ready(const mobitex_t *mobitex, const mobitex_mobile_t 
 
 	if (mo->inactive || !mo->queue || mo->tx != LINK_IDLE)
 		return 0;
-	if (mobitex->link_grant_man == mo->man)
+	if (mobitex->link_grant_man == mo->man || link_turn_open(mobitex, mo))
 		return 0;
 	if (mo->group && link_repair_open(mobitex))
 		return 0;
@@ -2005,7 +2023,8 @@ int link_downlink_waiting(const mobitex_t *mobitex)
 	const mobitex_mobile_t *mo;
 
 	for (mo = mobitex->mobiles; mo; mo = mo->next) {
-		if (mo->inactive || !mo->queue || mo->tx != LINK_IDLE || mobitex->link_grant_man == mo->man)
+		if (mo->inactive || !mo->queue || mo->tx != LINK_IDLE || mobitex->link_grant_man == mo->man
+		 || link_turn_open(mobitex, mo))
 			continue;
 		if (link_listens(mobitex, mo, mobitex_frame_seconds(mobitex, link_mrm_blocks(mo->queue))))
 			return 1;
@@ -2025,17 +2044,26 @@ void link_ack(mobitex_t *mobitex, uint32_t man, uint8_t seq)
 	mo->ack_seq = seq;
 }
 
-/* Send an owed ACK; it makes the mobile send nothing. */
+/* Does an FRI that starts now give the turn to every mobile ACKed before? */
+int link_fri_heard_after_ack(const mobitex_t *mobitex)
+{
+	return mobitex->link_now >= mobitex->link_turn_fri_from;
+}
+
+/* Send an owed ACK; it makes the mobile send nothing, and opens its turn. */
 static int link_tx_ack(mobitex_t *mobitex)
 {
 	mobitex_mobile_t *mo;
+	double frame_s = mobitex_frame_seconds(mobitex, 1);
 
-	if (!link_fits(mobitex, mobitex_frame_seconds(mobitex, 1)))
+	if (!link_fits(mobitex, frame_s))
 		return 0;
 	for (mo = mobitex->mobiles; mo; mo = mo->next) {
 		if (!mo->ack_due)
 			continue;
 		mo->ack_due = 0;
+		mo->turn_from = mobitex->link_now + frame_s + LINK_PACKET_START_S;
+		mobitex->link_turn_fri_from = mo->turn_from;
 		LOGP_CHAN(DDSP, LOGL_INFO, "Base: sending ACK(seq=%d) to MAN=%06X\n", mo->ack_seq, mo->man);
 		mobitex_tx_response_now(mobitex, MOBITEX_FT_ACK, mo->man, mo->ack_seq);
 		return 1;
