@@ -33,6 +33,8 @@ extern Char *out;
 Boolean LogOpen(void);
 void LogClose(void);
 void LogClear(void);
+void LogRunStart(void);
+const Char *LogRunText(UInt16 *n);
 FieldType *OutFieldPtr(void);
 void ScrollOut(Int16 lines, WinDirectionType dir);
 void Show(void);
@@ -46,13 +48,16 @@ void ShowText(const UInt8 *p, UInt32 n, Int16 maxLines);
 
 /* wait.c: waiting while the user can stop a test (Stop, Home) or scroll */
 extern Boolean stopped;
-void RunStart(void);
+void RunStart(const Char *name);
 void RunEnd(void);
 Boolean UserEvents(void);
 Int32 CloseTicks(void);
 Int16 Receive(NetSocketRef s, void *buf, UInt16 size, void *from, UInt16 *fromLen, Err *err);
 Err INetRead(MemHandle sock, void *buf, UInt32 n, UInt32 *got);
 Err INetClose(MemHandle sock);
+
+/* memo.c: each test run's output in Memo Pad */
+void MemoSave(const Char *what, const Char *text, UInt16 n);
 
 /* payload.c: a new payload for every send */
 extern UInt16 seq;

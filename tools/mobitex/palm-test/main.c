@@ -115,21 +115,41 @@ static void RunTest(UInt16 id)
 	}
 }
 
-static Boolean Button(UInt16 id)
+/* The test a button starts, as named in its memo; NULL for the other buttons */
+static const Char *TestName(UInt16 id)
 {
 	switch (id) {
 	case TcpButton:
+		return "TCP";
 	case UdpButton:
+		return "UDP";
 	case PingButton:
+		return "Ping";
 	case CtpButton:
+		return "CTP";
 	case WebButton:
+		return "Web";
 	case MailButton:
+		return "Mail";
 	case InfoButton:
+		return "Info";
 	case AllButton:
-		RunStart();
+		return "All";
+	}
+	return NULL;
+}
+
+static Boolean Button(UInt16 id)
+{
+	const Char *name = TestName(id);
+
+	if (name) {
+		RunStart(name);
 		RunTest(id);
 		RunEnd();
 		return true;
+	}
+	switch (id) {
 	case ClearButton:
 		LogClear();
 		return true;

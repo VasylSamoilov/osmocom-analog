@@ -22,19 +22,29 @@ static void SetClearLabel(const Char *label)
 	CtlSetLabel(FrmGetObjectPtr(frm, FrmGetObjectIndex(frm, ClearButton)), label);
 }
 
-void RunStart(void)
+static const Char *runName;
+
+void RunStart(const Char *name)
 {
 	stopped = false;
 	running = true;
+	runName = name;
+	LogRunStart();
 	SetClearLabel(stopLabel);
 }
 
+/* The end of a test run, finished, stopped or left with Home: its output goes to Memo Pad */
 void RunEnd(void)
 {
+	const Char *text;
+	UInt16 n;
+
 	running = false;
 	SetClearLabel(clearLabel);
 	if (stopped)
 		Say("stopped");
+	text = LogRunText(&n);
+	MemoSave(runName, text, n);
 }
 
 /* One event while a test runs: Home and the application buttons end the test and the application,

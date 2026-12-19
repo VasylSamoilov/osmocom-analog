@@ -25,6 +25,10 @@ A test can be left at any time: **Stop**, or **Home** (or an application button)
 test waits for an answer, the output scrolls (scroll bar, the up and down buttons). The output keeps the last 16 KB;
 it follows the newest line unless it is scrolled up.
 
+Each test run, finished, stopped or left with Home, is copied into Memo Pad: one memo of up to 4000 characters
+(more: several, split at line ends), its first line `MbxTest <date> <time> <test> <i>/<n>`. HotSync brings
+them to the PC (`pilot-xfer -b` backs up `MemoDB.pdb`).
+
 Host and Port default to 172.31.255.254 and 7007. While the app runs it holds one UDP socket open, which keeps
 the radio up (with no socket open the Palm sends INACTIVE about a second after each exchange). Once INetLib is
 open the Palm's signal-strength bars show in the title bar.
@@ -148,6 +152,6 @@ Things to know:
 
 | file | what |
 |---|---|
-| `main.c` (the form, All), `ui.c` (the output field), `wait.c` (waiting while Stop, Home and scrolling work), `payload.c`, `net.c` (the Net Library), `info.c`, `ip.c` (TCP, UDP, ping), `bits.c`, `ctp.c`, `web.c`, `mail.c`; `app.h` (their declarations); `mbxtest.h`, `mbxtest.rcp` | the application (C, resources) |
+| `main.c` (the form, All), `ui.c` (the output field), `wait.c` (waiting while Stop, Home and scrolling work), `memo.c` (each run in Memo Pad), `payload.c`, `net.c` (the Net Library), `info.c`, `ip.c` (TCP, UDP, ping), `bits.c`, `ctp.c`, `web.c`, `mail.c`; `app.h` (their declarations); `mbxtest.h`, `mbxtest.rcp` | the application (C, resources) |
 | `Makefile` | build with prc-tools-remix and pilrc |
 | `echo-server.py` | the host side: TCP and UDP echo, logs every exchange |

@@ -15,6 +15,19 @@
 Char *out;
 static UInt16 dropped;		/* characters dropped from the start of the log since the last Show */
 static Boolean follow = true;	/* the view follows the end of the log: the user has not scrolled up */
+static UInt16 runFrom;		/* where the running test's output starts in the log */
+
+void LogRunStart(void)
+{
+	runFrom = StrLen(out);
+}
+
+/* The running test's output so far, its length in *n */
+const Char *LogRunText(UInt16 *n)
+{
+	*n = StrLen(out) - runFrom;
+	return out + runFrom;
+}
 
 Boolean LogOpen(void)
 {
@@ -34,6 +47,7 @@ void LogClear(void)
 {
 	out[0] = 0;
 	follow = true;
+	runFrom = 0;
 	Show();
 }
 
@@ -101,6 +115,7 @@ void Say(const Char *s)
 		MemMove(out, out + cut, n - cut + 1);
 		n -= cut;
 		dropped += cut;
+		runFrom = runFrom > cut ? runFrom - cut : 0;
 	}
 	StrNCopy(out + n, s, m);
 	out[n + m] = '\n';

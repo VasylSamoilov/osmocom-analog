@@ -2,7 +2,7 @@
 CC = m68k-palmos-gcc
 CFLAGS = -O2 -Wall -palmos3.5
 
-SOURCES = main.c ui.c wait.c payload.c net.c info.c ip.c bits.c ctp.c web.c mail.c
+SOURCES = main.c ui.c wait.c memo.c payload.c net.c info.c ip.c bits.c ctp.c web.c mail.c
 
 all: MbxTest.prc
 
