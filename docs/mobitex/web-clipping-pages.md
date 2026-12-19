@@ -1,0 +1,135 @@
+# What a web clipping page can show on the Palm VII (Palm OS 3.2)
+
+Every Web Clipping feature, where it is defined, and how the emulated Palm VII (Palm OS 3.2, the ROM of a
+real unit) draws it, tried on 2026-12-20 against Elaine. Elaine's sample applications
+(`http://test.mobitex/apps`, the last entry of the test index; `tools/mobitex/elaine/apps.py`) use all of
+them. The CML layouts are in `11-cml-clipper.md` section 3.
+
+## Sources
+
+| key | source |
+|---|---|
+| G | Web Clipping Developer's Guide (Palm, 1999): the HTML subset, Palm META tags and extensions, graphics limits. `mobitex/docs-txt/sdk-web-clipping-developers-guide.txt` |
+| F | Palm File Format Specification, PQA and CML (document 3008-002, 2000): every CML tag and its fields. `mobitex/docs-txt/sdk-palm-file-format-spec-pqa-cml.txt` |
+| H | SDK `CMLConst.h` (tag numbers, flags, list, alignment and clear kinds), `INetMgr.h` (settings 7 RadioID, 8 BaseStationID) |
+| P | The web clipping applications of the real Palm VII (RAM databases from its HotSync backup, `mobitex/realpalm/backup-20261219/*.pqa`; the ROM holds none, `romdb.txt`): ABCNEWS, ESPN, Fidelity, MapQuest, People Search, Travelocity, USWEST, Weather, palmnet, wsj.com. Every CML record decoded; the tags they use and the bit depth of their pictures |
+| W | Web Library code: the Palm VII ROM's Web Library holds the strings `zipcode` and `deviceid`; the routine that replaces them (PrvHandleSubstitutions, WebPrvItoBase26Alpha) read in the Palm VIIx 3.5 Web Library |
+| E | The emulated Palm VII, this document's screenshots (`palm-vii/app-*.png`) |
+
+## Features
+
+| feature | CML | sources | on the Palm VII (E) | sample page |
+|---|---|---|---|---|
+| page title, title bar | TextZ title | F, G | shown in the title bar; " !!" from 1000 bytes (11-cml 5.6) | all |
+| History list text with `&date` `&time` | HistoryListText | G, F, P | the list shows the text with the date and time put in (`Transfer 12/20 1:11 am`); Clipper adds the time to entries without them | every page; `app-history.png` |
+| headings H1 to H6, with alignment | H1..H6 | F, G, P | six bold sizes | styles, news story |
+| text sizes 1 to 7 | TextSize | F, G, P | seven sizes | styles, quotes |
+| bold, italic, underline, strike, mono | Bold, Italic, Underline, Strike, Mono | F, G, P | as named; mono is a narrow fixed font | styles, reference |
+| superscript, subscript | Sup, Sub | F, G | **drawn as plain text** on the base line | reference (m2, H2O), flight results |
+| address, block quote | Address, BlockQuote | F, G, P | address bold italic; block quote indented | reference, news story, styles |
+| paragraph alignment left, centre, right | ParagraphAlign | F, G, P | as named | styles, all footers |
+| line and paragraph breaks | characters 4 and 3 | F | a paragraph break leaves a half line | all |
+| horizontal rule: width in pixels or per cent, size, alignment, no shade | HorizontalRule | F, G, P | all drawn; without attributes a full-width line | styles, all footers |
+| grey text and background: black, gray (#808080), silver (#C0C0C0), white | TextColor, BGColor | G (four shades), F, P | text in dark grey, light grey and white; silver page background; white pixels of pictures show the background | styles, styles/silver, quotes (falls in grey) |
+| link colour | LinkColor | F | parsed and ignored (11-cml 3.2) | not used |
+| lists: bullets disc, square, circle; numbers 1, a, A, i, I; start number; per-item kind or number | ListUnordered, ListOrdered, ListItemNormal, ListItemCustom | F, H, G, P | all eight kinds; disc and square both a small square, circle an "o" | styles, maps (last step a bullet), scores, news |
+| definition list | ListDefinition, Term, Definition | F, G | term flush left, definition indented | reference, maps |
+| tables: width, alignment, border, cell spacing, cell padding, caption | Table, Caption | F, G, P | the border is drawn about twice the value thick; the caption goes **under** the table wherever it is in the page; no nested tables (G, error 0x1A11) | quotes, flights, cart, accounts |
+| table cells: header (bold), alignment, vertical alignment, column span, row span, width | TableHeader, TableData | F, G, P | all as named | scores (row span), cart (column span), weather (vertical alignment) |
+| pictures, 1 bit and **2 bits (four greys)**, embedded in the page | Image, Embedded | F, G (1 or 2 bits, at most 153 pixels wide, 63 KB), P (most PQA pictures are 2-bit) | four levels: white, light grey, dark grey, black | every app; `art.py` |
+| compressed pictures (scanline compression) | Image, BitmapFlags compressed | P (every PQA picture), F | drawn; the first row must have every byte sent (no row above it), else the columns left out are garbage | every picture is sent compressed when that is smaller |
+| full-screen picture | Image | G (content area 153 x 144) | 153 x 144 fills the content area under the title bar | photo |
+| picture alignment: left and right float (text around), centre, top, middle, bottom | Image align | F, H, P | floats with the text wrapping round them; centre, middle as named | news (left), shop (right) |
+| picture spacing | Image hspace, vspace | F, P | space beside or around the picture | news, shop |
+| picture border | Image border | F | a 1-pixel frame for any value but 0, drawn outside the picture's line: the next line covers its bottom edge (MBX-7, below) | test page `images` |
+| alternative text | Image alt | F, G, P | shown when there is no picture | test page `images`; weather icons have one |
+| picture inside a link | Hyperlink around Image | G, P | the picture is tappable | apps home |
+| link to a page over the air, with the over-the-air mark | Hyperlink href | F, G, P | underlined, the mark after it | all |
+| secure link (https), with the key mark | Hyperlink href https | F, G, P | the key mark; the page comes encrypted (our key, `server-key.md`) | flights (book), shop (check out), bank |
+| button link | Hyperlink IsButton | G (BUTTON attribute), F, P | a rounded button | all footers, news (Prev, Next), cart |
+| link to an anchor of the same page, no request | Hyperlink SameDoc + Anchor | F, G, P | scrolls to the anchor | reference (A to E, ^), news story (Top) |
+| mailto: link | Hyperlink href + LocalRef | G, P | opens iMessenger's New Message with To and Subject filled in; no over-the-air mark with the LocalRef flag | search results |
+| palm: link (start another application) | Hyperlink href + LocalRef | G | Memo Pad opens | search results |
+| file: link to another PQA | Hyperlink href | G, P | opens that PQA's page | not used on the sample pages (they would name a real application) |
+| link to a page of the same PQA | Hyperlink Internal | F, P | only inside a PQA | not used (Elaine serves pages, not a PQA) |
+| forms, GET and POST | Form (stand-alone) | F, G, P | both; Clipper sends the fields of every form of the page (`web-clipping-and-mail.md`) | every app |
+| text field with size and maximum length | InputTextLine | F, G, P | dotted line | quotes, flights, maps |
+| password field | InputPassword | F, G, P | "-Unassigned-", tapped: a Password dialog; then "-Assigned-" | bank, flights (book) |
+| radio buttons | InputRadio | F, G | **a row of push buttons**, one selected | flights, shop |
+| check boxes | InputCheckBox | F, G, P | check box with its text, both tappable | flights, search, check out |
+| pop-up list | Select size 0 + SelectItem / SelectItemCustom (value, selected) | F, G, P | a pop-up trigger with the selected item | weather, quotes, scores, flights, bank |
+| list box, multiple choice | Select size > 0, multiple | F, G | size > 0: a list of the items; multiple: check boxes | not used |
+| text area | InputTextArea | F, G | dotted lines, scrolls as one writes | check out, bank |
+| hidden field | InputHidden | F, G, P | sent with the form | shop (item number), weather, bank |
+| submit and reset buttons | InputSubmit, InputReset | F, G, P | buttons; reset restores the first values | flights, bank |
+| date picker | DatePicker | G, F, P | today's date (12/20/26), tapped: the date dialog; sent as `2026-12-20` | weather, flights, bank |
+| time picker | TimePicker | G, F | the time (8:00 am), tapped: the time dialog; sent as `08%3A00` (24 hours) | flights |
+| %zipcode | in a field value, select value or URL | G, W | the Palm sends `[z` + base station ID in base 26 (a = 0) + `]`, for the proxy to replace: `[zjx]` = 257 = area 1, base 1 | weather (hidden), search (select value) |
+| %deviceid | in a field value or URL | G, W | `[d` + MAN in base 26 + `.` + the other half of the radio ID + `]`: `[dghpp.ppgoll]` = MAN 01B001 | bank (hidden) |
+| HistoryListText, PalmComputingPlatform, PalmLauncherRevision, LocalIcon META tags | (HTML) | G | only HistoryListText becomes a CML tag. PalmComputingPlatform told Palm's proxy to send the page whole with its pictures; PalmLauncherRevision and LocalIcon are for building a PQA. Elaine's pages are CML already, so they need none | |
+| SMALLSCREENIGNORE | (HTML) | G | a proxy rule: content to leave out; nothing on the Palm | |
+| IsIndex (search prompt) | IsIndex | H, 11-cml 3.2 | **nothing drawn** | not used |
+| image maps, frames, scripts, style sheets, cookies, nested tables, named fonts | none | G (not supported) | | |
+| %email | none | | no such substitution in the Web Library (only zipcode and deviceid) | |
+
+## Pictures in four greys
+
+- Palm OS BitmapType version 1, pixelSize 2, levels 0 white, 1 light grey, 2 dark grey, 3 black, rows in
+  whole 16-bit words (`cml.palm_bitmap(depth=2)`); the built-in PQAs keep most of their pictures this way.
+- Scanline compression (flag 0x8000): a 16-bit count of the bytes after it, then per row and per group of
+  8 bytes a flag byte (bit 7 = the first byte) and the bytes that differ from the row above. The Palm has
+  no row above the first one: send all its bytes (flags 0xFF), as the PQAs do.
+- `art.py` draws the sample pictures at four times their size and scales them down, then every pixel goes
+  to the nearest of the four levels. The photograph (`images/lake.png`, CC0, `images/lake.txt`) was made
+  with `images/photo.py`: cut to 153 x 144, stretched, half equalized, sharpened, error-diffusion dithered.
+  Ordered dithering was compared on the emulator: flat areas smoother, but trees and reflections turn into a
+  mesh; error diffusion kept (5073 bytes compressed, 5776 raw).
+
+## MBX-7: the bottom edge of an image border
+
+Seen on the real Palm VII: on the test page `images` the frame of "border 2" round the plus had no bottom
+edge. The same on the emulated Palm VII (same ROM). Measured on its screen:
+
+- Border values 1, 2, 3 and 5 all draw a 1-pixel frame; 0 draws none. The value is not the thickness
+  (F says "width minus 1"; the Palm VII does not follow that).
+- The frame lies one pixel outside the picture, but the line it is on is only as high as the picture.
+  The next line is cleared before it is drawn and covers the bottom edge; the top edge survives because
+  it is drawn over the line before, which is already finished.
+- vspace does not help (the frame grows with it). A paragraph break after the picture, or the picture as
+  the last thing on the page, leaves the edge whole.
+
+Elaine's page and conversion are correct (the bitmap and the border field decode as sent). It is how the
+viewer lays out a bordered picture. The test page now has a paragraph break after the bordered picture
+(label "border", value 1); its frame is whole (`palm-vii/web-images.png`). Frames that must be drawn round a
+picture can also use a table with a border (the cell gets the right height).
+
+## Sample applications
+
+`http://test.mobitex/apps` (test index: "sample applications"). Names, places and figures are invented.
+
+| page | shows |
+|---|---|
+| apps | 2-bit pictures as links in a 3-column table, small text, history with date and time |
+| weather, weather/forecast | banner, picture and huge temperature in a table with vertical alignment, forecast table with pictures and grey lows, pop-up of cities, %zipcode decoded, date picker |
+| news, news/N, news/section | left-floating picture with hspace, square bullets, story pages with heading, italic byline, centred picture, block quote, anchor link, Prev/Next buttons, numbered list |
+| stocks, stocks/quote | text field with maximum length, pop-up with values, bordered table with caption, links in cells, grey falls, chart picture, large price |
+| sports | table with row span, bold winners, numbered standings with mono figures, pop-up with the selected item |
+| travel, travel/search, travel/book, travel/booked | POST form: radio buttons, text fields, date and time pickers, pop-ups, check box, reset; results with secure links and superscript; https form with a password |
+| maps | 150 x 96 map picture, numbered list with a custom last item, definition list, GET form |
+| search, search/results | check boxes, %zipcode as a select value, mailto: and palm: links without the over-the-air mark |
+| reference | anchor index A to E, definition list, mono, strike, superscript, subscript, underline, italic, address |
+| shop, shop/cart, shop/checkout, shop/ordered | right-floating product picture, rating picture, radio buttons, hidden field, POST, bordered table with column span, secure button, https form with a text area and a check box |
+| bank, bank/accounts, bank/transfer | https only: password field, hidden %deviceid decoded, account table, transfer form (pop-ups, date picker, text area) |
+| photo | the full-screen photograph in four greys |
+| styles, styles/silver | headings 1 to 6, sizes 1 to 7, text styles, grey text, alignments, rule kinds, all list kinds, block quote; a silver page with grey and white text |
+
+Screenshots (emulated Palm VII, 2026-12-20):
+
+| | | |
+|---|---|---|
+| ![](palm-vii/app-home.png) home | ![](palm-vii/app-weather.png) weather | ![](palm-vii/app-forecast.png) forecast (%zipcode) |
+| ![](palm-vii/app-news.png) news | ![](palm-vii/app-story.png) story | ![](palm-vii/app-quotes.png) quotes |
+| ![](palm-vii/app-scores.png) scores | ![](palm-vii/app-flights.png) flights | ![](palm-vii/app-flights-found.png) flights found |
+| ![](palm-vii/app-maps.png) maps | ![](palm-vii/app-search-results.png) search results | ![](palm-vii/app-reference.png) reference |
+| ![](palm-vii/app-shop.png) shop | ![](palm-vii/app-accounts.png) bank (https) | ![](palm-vii/app-photo.png) photo |
+| ![](palm-vii/app-styles.png) styles | ![](palm-vii/app-silver.png) silver page | ![](palm-vii/app-history.png) History list |

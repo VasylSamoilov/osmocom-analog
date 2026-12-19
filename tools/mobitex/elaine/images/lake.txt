@@ -1,0 +1,12 @@
+lake.png: the photograph of the sample page http://test.mobitex/apps/photo, 153 x 144 pixels in the four grey
+levels of the Palm VII screen.
+
+Source:  https://commons.wikimedia.org/wiki/File:Ruby_Mountain_refected_in_Diablo_Lake.jpg
+         (the 1280-pixel rendering of that file)
+Author:  Ron Clausen (Wikimedia Commons user Ron_Clausen), own work, taken 2018-05-22
+Licence: Creative Commons Zero (CC0 1.0), public domain dedication:
+         https://creativecommons.org/publicdomain/zero/1.0/
+         No attribution is required; it is given here and the page says "public domain (CC0)".
+
+Made with photo.py in this directory:
+  photo.py Ruby_Mountain_refected_in_Diablo_Lake.jpg lake.png --left 154 --gamma 0.8 --equalize 0.5 --sharpen 60

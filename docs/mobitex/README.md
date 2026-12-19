@@ -32,6 +32,7 @@ seq, repetitions, mailbox, AKT, inactivation, SVP5 poll, uplink timeline, REB/RE
 | `server-key.md` | **Our own https server key: manual** (protocol, algorithms, make, install over HotSync or in the emulator, proxy, key change, troubleshooting, limits) |
 | `activation-test-states.md` | Producing every activation answer from the osmocom side (grant codes, returned request, no answer, cancel, pre-activated), with screenshots |
 | `web-clipping-and-mail.md` | Web clipping and mail against Elaine: page cache and reloading, forms, missing pages, long requests, long incoming mail (More...) |
+| `web-clipping-pages.md` | **What a page can show on the Palm VII (Palm OS 3.2)**: every Web Clipping feature with its source and how the Palm VII draws it, 4-level grey pictures, %zipcode and %deviceid; Elaine's sample applications (weather, news, quotes, ... bank, photo) that use them all; screenshots in `palm-vii/` |
 | `ip-routing.md` | **Overview of what goes where**: the Palm's IP forms (C-UDP, raw IP), what the base passes to Elaine or the host, what Elaine answers, plain TCP/UDP/ICMP sockets in an application; the TUN set-up (`--gateway-tun`), MbxTest, keeping the radio up |
 | `blackberry.md` | **BlackBerry (RIM 950/957) mail over Mobitex**: MDP, the gateway envelope, the container, the mail; the 2002 capture decoded byte by byte; our gateway `tools/mobitex/bramble` (`--gateway-term`) |
 

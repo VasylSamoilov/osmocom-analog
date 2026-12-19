@@ -15,6 +15,7 @@ TEST_HOST = 'test.mobitex'
 TEST = 'http://%s/' % TEST_HOST
 ACTIVATION_PATH = 'cgi-bin/activation.cgi'
 SIZE_PATH = 'size/'
+APPS_PATH = 'apps'            # the sample applications (apps.py)
 SIZE_MAX = 65535              # the largest size page: its size is a 16-bit UIntV
 NATIVE_SIZE_MAX = 65536
 CLIPPER_RESPONSE_MAX = 1024   # Clipper's maximum response code 0 = 1 KB, a hint only: the Palm reads more
@@ -23,6 +24,7 @@ FILL_ROUNDS = 40
 CML_END_BITS = 13             # the CMLEnd tag: 5-bit tag character and its 8-bit number
 CML_LETTER_BITS = 5
 NOT_FOUND = 404
+SAMPLE_FAILED = 500           # HTTP status shown when a sample page raised an error
 TEST_PICTURE_WIDTH = 153      # the widest picture the screen shows whole
 MIME = {'.html': 'text/html', '.htm': 'text/html', '.txt': 'text/plain', '.gif': 'image/gif',
         '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png'}
@@ -172,7 +174,7 @@ TEST_INDEX = (('features', 'all features'), ('min', 'minimal page'), ('max', 'ma
               ('size/2048', '2048 bytes'), ('size/4096', '4096 bytes'), ('size/8192', '8192 bytes'),
               ('images', 'embedded images'), ('error', 'error reply'), ('form', 'forms (GET, POST)'),
               ('hr', 'horizontal rules'), ('no-such-page', 'missing page (404)'),
-              ('https://test.mobitex/secure', 'secure page (https)'))
+              ('https://test.mobitex/secure', 'secure page (https)'), ('apps', 'sample applications'))
 
 
 def _link(page, href, text):
@@ -304,6 +306,14 @@ def url_result(url, post=None):
         return ErrorReply(ctp.url_error('Page not found.', NOT_FOUND, ctp.ERR_SERVER))
     if host == TEST_HOST and path.startswith(SIZE_PATH) and path[len(SIZE_PATH):].isdigit():
         return _size_result(path)
+    if host == TEST_HOST and (path == APPS_PATH or path.startswith(APPS_PATH + '/')):
+        import apps     # Pillow, only when a sample page is asked for
+        try:
+            content = apps.page(url, path, post)
+        except Exception:  # noqa: BLE001 a broken sample page must not stop the proxy
+            log.exception('  sample page %s failed', url)
+            return ErrorReply(ctp.url_error('Sample page failed.', SAMPLE_FAILED, ctp.ERR_SERVER))
+        return Page(content) if content is not None else not_found(url)
     content = page_for(url)
     if content is not None:
         return Page(content)
