@@ -5,6 +5,7 @@
 # scenarios.sh mbx [S1 S2 S3] the MbxTest scenarios (MBX_LIST), three at a time on slots S1 to S3 (default
 #                            12, 13 and 14)
 # scenarios.sh list          the scenario names
+# 'all' and 'mbx' exit with 1 when a scenario did not pass (or store a baseline).
 # Each scenario is a check.sh run with its own user actions; its summary lists the events seen, not
 # their counts. The loss scenarios (LOSS_LIST) do not give the same summary on every run, so they are
 # not part of 'all'.
@@ -98,11 +99,23 @@ run_mbx() {
 		[ $((i % 3)) = 0 ] && wait
 	done
 	wait
-	for name in "${names[@]}"; do
-		grep -m 1 -E "^$name .*(PASS|FAIL|baseline stored)" "$MBX_TEST_OUT/result-$name.txt" \
-			|| echo "$name: no result ($MBX_TEST_OUT/result-$name.txt)"
+	print_results "${names[@]}"
+}
+
+# Prints the result line of each scenario named; returns 1 unless every one passed or stored a baseline.
+print_results() {
+	local name line status=0
+	for name in "$@"; do
+		if line=$(grep -m 1 -E "^${name}[: ].*(PASS|FAIL|baseline stored)" "$MBX_TEST_OUT/result-$name.txt"); then
+			echo "$line"
+			[[ $line == *FAIL* ]] && status=1
+		else
+			echo "$name: no result ($MBX_TEST_OUT/result-$name.txt)"
+			status=1
+		fi
 	done
 	echo "details: $MBX_TEST_OUT/result-*.txt"
+	return $status
 }
 
 run_all() {
@@ -114,11 +127,7 @@ run_all() {
 		run_scenario "$name" "$slot" > "$MBX_TEST_OUT/result-$name.txt" 2>&1 &
 	done
 	wait
-	for name in activation "${names[@]}"; do
-		grep -m 1 -E "^${name}[: ].*(PASS|FAIL|baseline stored)" "$MBX_TEST_OUT/result-$name.txt" \
-			|| echo "$name: no result ($MBX_TEST_OUT/result-$name.txt)"
-	done
-	echo "details: $MBX_TEST_OUT/result-*.txt"
+	print_results activation "${names[@]}"
 }
 
 # Builds MbxTest.prc from the sources of this tree, or brings it up to date; the emulator cannot

@@ -17,6 +17,8 @@
 #              failures (retries and the end of the run make the counts vary)
 #   SUM_EXTRA  more base log patterns (extended regular expression) for the summary
 #   KEEP_SPOOL non-empty: Elaine's spool of the slot is kept from the run before
+#   SAVE_BACKUP non-empty: at the last screenshot the emulator saves a backup of the Palm's databases
+#              as backup.zip in the run directory (the bridge-<time> directory APP_SUM is given)
 #   APP_SUM    a command run before the comparison with the run directory, TAG and the summary file; it
 #              may add to the summary, and its failure fails the run without storing a baseline
 . "$(dirname "$0")/lib.sh"
@@ -35,6 +37,8 @@ END_WAIT_S=10			# after the last screenshot, until the bridge has stopped
 TAP_SHOT_WAIT_S=2
 FIELD_FOCUS_S=1
 TYPE_DELAY_MS=200
+EMU_FIFO_TIMEOUT_S=3		# writing a command to the bridge's emu.fifo
+BACKUP_WAIT_S=4			# until the backup file is complete; the bridge stops about 5 s after the last screenshot
 
 BASE_PATTERN='RX Frame: [A-Z]+|TX (MRM|ACK|NACK|REB|ATD|ATL|LIVE|GROUPLIST|BORN|AKT|BKD)\b|Access request [A-Z]+|acknowledged|no ACK|short ACK|bad blocks|CRC (error|fail)|Gateway: [A-Za-z]+'
 SETS_PATTERN='RX Frame: [A-Z]+|TX (MRM|ACK|NACK|REB|RES|ATD|ATL|LIVE|GROUPLIST|BORN|AKT|BKD)\b|Access request [A-Z]+|acknowledged|short ACK|Gateway: [A-Za-z]+'
@@ -145,6 +149,19 @@ do_actions() {
 	echo "$waited"
 }
 
+# Has the emulator of the running bridge, whose directory is $1, save a backup of the Palm's databases as
+# $1/backup.zip, and waits until the file is a complete zip file. Returns 1 when it is not there in time.
+save_backup() {
+	local run_dir=$1 i
+	timeout "$EMU_FIFO_TIMEOUT_S" sh -c 'echo "save-backup $1" > "$2"' sh "$run_dir/backup.zip" "$run_dir/emu.fifo" \
+		|| return 1
+	for ((i = 0; i < BACKUP_WAIT_S * 10; i++)); do
+		unzip -tqq "$run_dir/backup.zip" > /dev/null 2>&1 && return 0
+		sleep 0.1
+	done
+	return 1
+}
+
 count_events() {
 	if [ -n "$SETS" ]; then
 		sort | uniq
@@ -174,6 +191,9 @@ wait_emulator_up "$RUN/bridge-$TAG.txt" "$RUN/bridge.pid"
 
 if waited=$(do_actions) && nap $((SECS - FINAL_SHOT_BEFORE_END_S - waited)); then
 	screenshot "$DISP" "$SHOTS_DIR" "$TAG"
+	if [ -n "$SAVE_BACKUP" ] && ! save_backup "$(latest_run_dir)"; then
+		echo "$TAG: the emulator saved no backup"
+	fi
 	sleep "$END_WAIT_S"
 fi
 stop_from_files "${PID_FILES[@]}"

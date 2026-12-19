@@ -3,19 +3,21 @@
 # Adds to SUMMARY:
 #   tun:   the base's IP routing through the TUN device: protocol, direction, address, CUDP or raw IP
 #   echo:  what echo-server.py answered (TCP connect, data and close, UDP), from ECHO_LOG
-#   app:   MbxTest's results read from the screenshots in OCR_DIR: All's "N of 8 passed" when it is there
-#          (the single results printed before it scroll away too fast to be read on every run), otherwise
-#          each "NAME: OK" or "NAME: FAILED"
-# and removes the changing parts of Elaine's page addresses and mails. Every result line read is kept in
-# SUMMARY.app. Lines matching MBX_IGNORE (extended regular expression) are moved to SUMMARY.ignored and
-# not compared.
+#   app:   MbxTest's results, read from its memos in the emulator's backup RUN_DIR/backup.zip (check.sh's
+#          SAVE_BACKUP): All's "N of 8 passed" when it is there, otherwise each "NAME: OK" or
+#          "NAME: FAILED"
+# and removes the changing parts of Elaine's page addresses and mails. The memos are kept in
+# SUMMARY.memos, every result line read in SUMMARY.app. Lines matching MBX_IGNORE (extended regular
+# expression) are moved to SUMMARY.ignored and not compared.
 # Exits with 1, after printing why, when a test failed (other than one MBX_IGNORE allows), when All's
-# count is not 8 less those, or when no result was read at all.
+# count is not 8 less those, or when no result was read at all (MbxTest writes its memo when a test run
+# ends, so a run still going on at the end has none).
 . "$(dirname "$0")/lib.sh"
 
 RUN_DIR=$1
 SUMMARY=$3
 APP=$SUMMARY.app
+MEMOS=$SUMMARY.memos
 IGNORED=$SUMMARY.ignored
 COUNT_PATTERN='^app: [0-9]+ of [0-9]+ passed$'
 RESULT_PATTERN='^([A-Za-z0-9/ ]+: (OK|FAILED)|[0-9]+ of [0-9]+ passed)$'
@@ -41,13 +43,9 @@ echo_events() {
 		| sed 's/^/echo: /'
 }
 
-# The result lines in the shots; a few letters the recognition confuses are put right.
+# The result lines in the memos.
 app_results() {
-	local shots=("$OCR_DIR"/*.png)
-	[ -e "${shots[0]}" ] || return 0
-	"$TEST_DIR/mbx-ocr.sh" "${shots[@]}" | grep -E "$RESULT_PATTERN" \
-		| sed -E 's/^Web L[^:]*:/Web LZ77:/; s/^ping hast/ping host/; s#^(TCP|ping) 10[^ :]*8:#\1 10/8:#' \
-		| sort -u | sed 's/^/app: /'
+	grep -E "$RESULT_PATTERN" "$MEMOS" | sort -u | sed 's/^/app: /'
 }
 
 ignore_lines() {
@@ -75,10 +73,18 @@ verdict() {
 		mapfile -t numbers < <(grep -o -E '[0-9]+' <<< "$count")
 		[ $((numbers[0] + ignored_in_count)) = "${numbers[1]}" ] || echo "${count#app: }"
 	elif ! grep -q ': OK$' "$APP"; then
-		echo "no result read"
+		if [ ! -f "$RUN_DIR/backup.zip" ]; then
+			echo "no result read: the emulator saved no backup"
+		elif [ ! -s "$MEMOS" ]; then
+			echo "no result read: no MbxTest memo in the backup"
+		else
+			echo "no result read"
+		fi
 	fi
 }
 
+: > "$MEMOS"
+[ -f "$RUN_DIR/backup.zip" ] && "$TEST_DIR/mbx-memos.py" "$RUN_DIR/backup.zip" > "$MEMOS"
 normalise_elaine
 tun_events >> "$SUMMARY"
 echo_events >> "$SUMMARY"

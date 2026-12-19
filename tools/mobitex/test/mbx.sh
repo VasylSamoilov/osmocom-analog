@@ -1,8 +1,10 @@
 #!/bin/bash
 # mbx.sh SLOT TAG SECS DEVICE: one run of the MbxTest Palm application (../palm-test), called by
 # scenarios.sh with CMDS and TAPS set. The base routes the Palm's IP through a TUN device
-# (--gateway-tun mbx0) to echo-server.py, which answers TCP and UDP; a screenshot every few seconds is
-# read for MbxTest's results (mbx-sum.sh, check.sh's APP_SUM).
+# (--gateway-tun mbx0) to echo-server.py, which answers TCP and UDP. MbxTest copies each test run's
+# output into Memo Pad; the emulator's backup at the end of the run brings those memos out, and
+# mbx-sum.sh (check.sh's APP_SUM) reads the results from them. A screenshot is taken every few seconds
+# to look at the run.
 # The run has a network namespace of its own (unshare -rn, no root needed) with its own mbx0, set up
 # as in ../palm-test/README.md, so runs on several slots at once do not meet.
 # More settings in the environment:
@@ -43,12 +45,13 @@ tun_up || die "$TAG: cannot set up $TUN in the network namespace"
 
 slot_setup "$SLOT"
 RUN=$MBX_TEST_OUT/run-$SLOT
-export OCR_DIR=$MBX_TEST_OUT/shots/$TAG-ocr ECHO_LOG=$RUN/echo-$TAG.txt APP_SUM=$TEST_DIR/mbx-sum.sh
+RUN_SHOTS_DIR=$MBX_TEST_OUT/shots/$TAG-run
+export ECHO_LOG=$RUN/echo-$TAG.txt APP_SUM=$TEST_DIR/mbx-sum.sh SAVE_BACKUP=1
 export BASE_ARGS="--gateway-tun $TUN $BASE_ARGS" SHOTS=
 [ -n "$MBX_GCOV" ] && export GCOV_PREFIX=$MBX_GCOV
 mkdir -p "$RUN"
-rm -rf "$OCR_DIR"
-mkdir -p "$OCR_DIR"
+rm -rf "$RUN_SHOTS_DIR"
+mkdir -p "$RUN_SHOTS_DIR"
 
 python3 -u "$TOOLS_DIR/palm-test/echo-server.py" > "$ECHO_LOG" 2>&1 &
 echo_server=$!
@@ -56,7 +59,7 @@ echo_server=$!
 	n=0
 	while sleep "$SHOT_INTERVAL_S"; do
 		n=$((n + 1))
-		DISPLAY=$DISP timeout "$SCREENSHOT_TIMEOUT_S" import -window root "$OCR_DIR/$(printf %04d "$n").png"
+		DISPLAY=$DISP timeout "$SCREENSHOT_TIMEOUT_S" import -window root "$RUN_SHOTS_DIR/$(printf %04d "$n").png"
 	done
 ) &
 shooter=$!

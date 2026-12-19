@@ -10,7 +10,7 @@ TX ATD
 TX GROUPLIST
 TX LIVE
 TX MRM
-tun: IP protocol 17 from the host 10.255.255.254 as CUDP
+tun: IP protocol 17 from the host 172.31.255.254 as raw IP
 tun: IP protocol 17 to the host 172.31.255.254
 tun: open mbx0
 echo: UDP from
