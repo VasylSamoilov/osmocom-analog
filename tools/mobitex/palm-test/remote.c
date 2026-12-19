@@ -2,9 +2,11 @@
  *
  * The PC sends one command a line (CR, LF or both end it, upper or lower case):
  *   PING            answered with OK
- *   RUN <test>      starts a test run: TCP10, TCP, UDP, PING10, PING, CTP, WEB, MAIL (All's tests), INFO, ALL
+ *   RUN <test>      starts a test run: TCP10, TCP, UDP, PING10, PING, CTP, WEB, MAIL (All's tests), INFO, ALL,
+ *                   IDLE [<seconds>] (default IDLE_DEFAULT_S)
  *   STOP            stops the running test, as the Stop button does
  *   CTR             a snapshot of the radio counters (the network must be open)
+ *   STATUS          the radio's state, signal, base, radio ID, power-up setting and counters (network open)
  * Every line MbxTest sends starts with a tag and TimGetTicks() (100 a second):
  *   HELLO <ticks> MbxTest remote        the port was opened
  *   OK <ticks> <command>                the command was taken
@@ -110,12 +112,34 @@ static void Answer(Boolean ok, const Char *reason)
 	SendLine("ERR", line);
 }
 
-static void RunCommand(const Char *name)
+/* RUN <test>, for IDLE also RUN IDLE <seconds> */
+static void RunCommand(const Char *arg)
 {
-	Char list[LINE_MAX];
-	const Char *t;
-	Int16 test = TestIndex(name), i;
+	Char list[LINE_MAX], name[CMD_MAX + 1];
+	const Char *t, *secs;
+	Int16 test, i;
+	Int32 n = IDLE_DEFAULT_S;
 
+	for (i = 0; arg[i] && arg[i] != ' '; i++)
+		name[i] = arg[i];
+	name[i] = 0;
+	for (secs = arg + i; *secs == ' '; secs++)
+		;
+	test = TestIndex(name);
+	if (test >= 0 && *secs) {
+		n = StrAToI(secs);
+		for (t = secs; *t >= '0' && *t <= '9'; t++)
+			;
+		if (!TestTakesSeconds(test)) {
+			Answer(false, "this test takes no argument");
+			return;
+		}
+		if (*t || n < 1 || n > IDLE_MAX_S) {
+			StrPrintF(list, "seconds: 1 to %ld", IDLE_MAX_S);
+			Answer(false, list);
+			return;
+		}
+	}
 	if (test < 0) {
 		StrCopy(list, "tests:");
 		for (i = 0; (t = TestRemoteName(i)) != NULL; i++) {
@@ -126,6 +150,8 @@ static void RunCommand(const Char *name)
 	} else if (Running() || pendingRun >= 0) {
 		Answer(false, "a test runs");
 	} else {
+		if (TestTakesSeconds(test))
+			idleSeconds = n;
 		pendingRun = test;
 		Answer(true, NULL);
 	}
@@ -156,10 +182,15 @@ static void Command(void)
 			Answer(true, NULL);
 		else
 			Answer(false, "the counters cannot be read");
+	} else if (!StrCaselessCompare(cmd, "STATUS")) {
+		if (SayStatus())
+			Answer(true, NULL);
+		else
+			Answer(false, "the network is not open");
 	} else if (!StrNCaselessCompare(cmd, "RUN ", 4)) {
 		RunCommand(arg);
 	} else {
-		Answer(false, "commands: PING, RUN <test>, STOP, CTR");
+		Answer(false, "commands: PING, RUN <test>, STOP, CTR, STATUS");
 	}
 }
 

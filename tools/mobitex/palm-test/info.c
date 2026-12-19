@@ -94,6 +94,18 @@ static void SayRadio(void)
 	SayVal("waiting to be sent", IfSetting(netIFSettingTxInQueue, false), "");
 }
 
+/* The radio's state without a test: what Info reports of the radio, the power-up setting and a counter
+ * snapshot. The interface answers these only while it is up, so the network must be open; false if not. */
+Boolean SayStatus(void)
+{
+	if (!netOpen)
+		return false;
+	SayRadio();
+	SayVal("power-up setting", IfSetting(netIFSettingPowerUp, false), "");
+	CtrSnap("status");
+	return true;
+}
+
 void TestInfo(void)
 {
 	Char line[LINE_MAX], ip[20];

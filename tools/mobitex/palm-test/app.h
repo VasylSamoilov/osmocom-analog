@@ -52,6 +52,7 @@ Boolean Running(void);
 void RunStart(const Char *name);
 void RunEnd(void);
 Boolean UserEvents(void);
+Boolean Pause(Int32 ticks);
 Int32 CloseTicks(void);
 Int16 Receive(NetSocketRef s, void *buf, UInt16 size, void *from, UInt16 *fromLen, Err *err);
 Err INetRead(MemHandle sock, void *buf, UInt32 n, UInt32 *got);
@@ -70,7 +71,11 @@ void RemoteRunStart(const Char *name);
 void RemoteEnd(const Char *name, Int16 pass, Int16 ran);
 
 /* main.c: the tests a remote RUN names */
+#define IDLE_DEFAULT_S	600		/* the Idle test's length when none is given */
+#define IDLE_MAX_S	86400L		/* the longest Idle test */
+extern UInt32 idleSeconds;
 Int16 TestIndex(const Char *name);
+Boolean TestTakesSeconds(Int16 test);
 const Char *TestRemoteName(Int16 i);
 
 /* memo.c: each test run's output in Memo Pad */
@@ -99,9 +104,12 @@ void BindAddress(NetSocketAddrINType *a, NetIPAddr addr, UInt16 port);
 
 /* info.c, ip.c, ctp.c, web.c, mail.c: the tests */
 void TestInfo(void);
+Boolean SayStatus(void);
 Boolean TestTcp(const Char *host, UInt16 port);
 Boolean TestUdp(const Char *host, UInt16 port);
 Boolean TestPing(const Char *host);
+Boolean IdlePing(const Char *host, UInt16 n);
+Boolean IdleUdp(const Char *host, UInt16 port, UInt16 n);
 Boolean TestCtp(void);
 extern UInt16 inetRef;
 extern MemHandle inetH;

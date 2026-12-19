@@ -87,7 +87,8 @@ Boolean TestTcp(const Char *host, UInt16 port)
 	return Result("TCP", ok);
 }
 
-Boolean TestUdp(const Char *host, UInt16 port)
+/* One datagram to host:port and its echo; quiet: only errors are written */
+static Boolean Udp(const Char *host, UInt16 port, Boolean quiet)
 {
 	NetSocketAddrINType a, from;
 	NetSocketRef s;
@@ -102,8 +103,10 @@ Boolean TestUdp(const Char *host, UInt16 port)
 	if (!NetUp() || !Address(&a, host, port))
 		return false;
 	len = Payload(msg, PAYLOAD_MAX);
-	StrPrintF(line, "UDP %s:%u, %u bytes", host, port, len);
-	Say(line);
+	if (!quiet) {
+		StrPrintF(line, "UDP %s:%u, %u bytes", host, port, len);
+		Say(line);
+	}
 	s = NetLibSocketOpen(netRef, netSocketAddrINET, netSocketTypeDatagram, netSocketProtoIPUDP, t, &err);
 	if (s < 0) {
 		SayErr("UDP socket", err);
@@ -119,12 +122,31 @@ Boolean TestUdp(const Char *host, UInt16 port)
 		if (n < 0) {
 			SayErr("UDP receive", err);
 		} else {
-			ShowText(buf, n, 1);
+			if (!quiet)
+				ShowText(buf, n, 1);
 			ok = Matches(buf, n, msg, len);
 		}
 	}
 	NetLibSocketClose(netRef, s, CloseTicks(), &err);
-	return Result("UDP", ok);
+	return ok;
+}
+
+Boolean TestUdp(const Char *host, UInt16 port)
+{
+	return Result("UDP", Udp(host, port, false));
+}
+
+/* The Idle test's UDP echo: one line "idle udp <n>: OK|FAILED <ms>" */
+Boolean IdleUdp(const Char *host, UInt16 port, UInt16 n)
+{
+	UInt32 start = TimGetTicks(), ms;
+	Boolean ok = Udp(host, port, true);
+	Char line[LINE_MAX];
+
+	ms = (TimGetTicks() - start) * 1000 / SysTicksPerSecond();
+	StrPrintF(line, "idle udp %u: %s %lu", n, ok ? "OK" : "FAILED", ms);
+	Say(line);
+	return ok;
 }
 
 /* The Internet checksum of len bytes */
@@ -183,7 +205,7 @@ static Boolean IsEchoReply(const UInt8 *buf, Int16 n, const UInt8 *pkt, Int16 dl
 	       && !MemCmp(buf + i + 4, icmp + 4, 4) && !MemCmp(buf + i + ICMP_HEADER_BYTES, icmp + ICMP_HEADER_BYTES, dlen);
 }
 
-static Boolean PingExchange(NetSocketRef s, NetSocketAddrINType *a, const Char *host)
+static Boolean PingExchange(NetSocketRef s, NetSocketAddrINType *a, const Char *host, Boolean quiet)
 {
 	NetSocketAddrINType from;
 	UInt8 pkt[IP_HEADER_BYTES + ICMP_HEADER_BYTES + PING_DATA_MAX], buf[256];
@@ -196,8 +218,10 @@ static Boolean PingExchange(NetSocketRef s, NetSocketAddrINType *a, const Char *
 	seq++;
 	dlen = PING_DATA_MIN + (Int16)(Rand() % PING_DATA_SPREAD);
 	tot = EchoRequest(pkt, sizeof(pkt), a->addr, dlen);
-	StrPrintF(line, "ping %s, seq %u, %d data bytes", host, seq, dlen);
-	Say(line);
+	if (!quiet) {
+		StrPrintF(line, "ping %s, seq %u, %d data bytes", host, seq, dlen);
+		Say(line);
+	}
 	if (NetLibSend(netRef, s, pkt, tot, 0, a, sizeof(*a), t, &err) < 0) {
 		SayErr("ping send", err);
 		return false;
@@ -215,7 +239,8 @@ static Boolean PingExchange(NetSocketRef s, NetSocketAddrINType *a, const Char *
 	return false;
 }
 
-Boolean TestPing(const Char *host)
+/* One echo request to host and its reply; quiet: only errors are written */
+static Boolean Ping(const Char *host, Boolean quiet)
 {
 	NetSocketAddrINType a, from;
 	NetSocketRef s;
@@ -235,7 +260,25 @@ Boolean TestPing(const Char *host)
 	if (NetLibSocketBind(netRef, s, (NetSocketAddrType *)&from, sizeof(from), t, &err) < 0)
 		SayErr("raw bind", err);
 	else
-		ok = PingExchange(s, &a, host);
+		ok = PingExchange(s, &a, host, quiet);
 	NetLibSocketClose(netRef, s, CloseTicks(), &err);
-	return Result("ping", ok);
+	return ok;
+}
+
+Boolean TestPing(const Char *host)
+{
+	return Result("ping", Ping(host, false));
+}
+
+/* The Idle test's ping: one line "idle ping <n>: OK|FAILED <ms>", n counted from 1 in the run */
+Boolean IdlePing(const Char *host, UInt16 n)
+{
+	UInt32 start = TimGetTicks(), ms;
+	Boolean ok = Ping(host, true);
+	Char line[LINE_MAX];
+
+	ms = (TimGetTicks() - start) * 1000 / SysTicksPerSecond();
+	StrPrintF(line, "idle ping %u: %s %lu", n, ok ? "OK" : "FAILED", ms);
+	Say(line);
+	return ok;
 }

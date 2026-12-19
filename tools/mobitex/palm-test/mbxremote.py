@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """MbxTest remote: commands to MbxTest over the Palm's cradle serial port, its output back live.
 
-  mbxremote.py [-p PORT] [-l LOG] ping | ctr | stop | run <test> | watch
+  mbxremote.py [-p PORT] [-l LOG] ping | ctr | status | stop | run <test> | run idle [<seconds>] | watch
 
 MbxTest must be open with Options > Remote on. Tests: TCP10, TCP, UDP, PING10, PING, CTP, WEB, MAIL (All's
-tests), INFO, ALL. Each line received is printed with the PC's time in front; -l appends them to a file too.
+tests), INFO, ALL, IDLE (the network open, a ping, a UDP echo and the counters every minute). Each line
+received is printed with the PC's time in front; -l appends them to a file too.
 run waits for the run's END line; Ctrl+C during a run sends STOP and waits for the end (a second one quits).
 watch prints what MbxTest sends until Ctrl+C (runs started with the Palm's buttons, too).
 
@@ -22,10 +23,12 @@ DEFAULT_PORT = '/dev/ttyUSB0'
 BAUD = 57600                    # remote.c REMOTE_BAUD
 ACK_TIMEOUT_S = 15              # the Palm reads the port between its blocking network calls
 RUN_TIMEOUT_S = 3600
+IDLE_DEFAULT_S = 600            # main.c IDLE_DEFAULT_S
+IDLE_END_MARGIN_S = 300         # waited past an idle run's length for its end: the network open, the last snapshot
 READ_TIMEOUT_S = 0.2
 EXIT_OK, EXIT_FAILED, EXIT_NO_ANSWER = 0, 1, 2
 END_FIELDS = 3                  # after END's ticks: the test (may hold spaces), the verdict, passed/ran
-COMMANDS = ('PING', 'CTR', 'STOP', 'WATCH')  # the commands without an argument
+COMMANDS = ('PING', 'CTR', 'STATUS', 'STOP', 'WATCH')  # the commands without an argument
 
 
 class Remote:
@@ -113,16 +116,22 @@ def parse_args():
                         help='seconds to wait for OK or ERR (default %(default)s)')
     parser.add_argument('-t', '--run-timeout', type=float, default=RUN_TIMEOUT_S,
                         help='seconds to wait for the end of a run (default %(default)s)')
-    parser.add_argument('command', help='ping, ctr, stop, run or watch')
+    parser.add_argument('command', help='ping, ctr, status, stop, run or watch')
     parser.add_argument('test', nargs='?', help='for run: TCP10, TCP, UDP, PING10, PING, CTP, WEB, MAIL, '
-                        'INFO or ALL')
+                        'INFO, ALL or IDLE')
+    parser.add_argument('seconds', nargs='?', type=int,
+                        help=f'for run idle: how long the network stays open and idle (default {IDLE_DEFAULT_S})')
     args = parser.parse_args()
     name = args.command.upper()
-    if name == 'RUN' and args.test:
+    if name == 'RUN' and args.test and args.test.upper() == 'IDLE':
+        seconds = IDLE_DEFAULT_S if args.seconds is None else args.seconds
+        args.run_timeout = max(args.run_timeout, seconds + IDLE_END_MARGIN_S)
+        return args, f'RUN IDLE {seconds}'
+    if name == 'RUN' and args.test and args.seconds is None:
         return args, 'RUN ' + args.test.upper()
     if name in COMMANDS and not args.test:
         return args, name
-    return parser.error('commands: ping, ctr, stop, run <test>, watch')
+    return parser.error('commands: ping, ctr, status, stop, run <test>, run idle [<seconds>], watch')
 
 
 def watch(remote):

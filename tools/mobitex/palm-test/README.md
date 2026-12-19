@@ -19,6 +19,7 @@ count and random text of random length), and every answer is checked against wha
 | **Mail** | INetLib's mail socket, as iMessenger uses it: one request checks for new mail and sends a message (To = the handheld's own address `<MAN hex>@mobitex.local`, a changing body) | the send is acknowledged, and the same message comes back as new mail (Elaine delivers between its users); shows each new message's size, note and time stamp | Elaine |
 | **All** | Info, then TCP to 10.255.255.254 and to Host, UDP to Host, Ping to both, CTP, and Web: raw (an echo URL with a changing query), POST, with the header, LZ77 (a page of random size checked byte by byte), and Mail | a summary: `8 of 8 passed` | all of the above |
 | **Info** | the handheld's IP and MAN, the proxy, and what NetLib reports of the radio: state, signal (dBm, %), base, radio ID, battery, network load, packets sent and waiting | – | the Palm |
+| **Idle** (menu Options > Idle 10 min, or the remote's `RUN IDLE <seconds>`) | opens the network and keeps it open, 10 minutes or the seconds given; every 60 s one ping to Host (`idle ping <n>: OK <ms>` or `FAILED`, the time to the reply or to the failure), one UDP echo to 10.255.255.254 at Port (the compressed UDP/IP form; `idle udp <n>: OK|FAILED <ms>`) and a `ctr idle` snapshot of the radio counters, nothing else sent; the `ctr end` snapshot and `ctr delta` at the end; the network stays open after it, as after every test | the ping's echo reply, the datagram back | the host's kernel, `echo-server.py` |
 | **Clear** | clears the output; while a test runs the button reads **Stop** and ends the test (All: after the test that runs, the summary lists those that ran) | – | – |
 
 A test can be left at any time: **Stop**, or **Home** (or an application button), which also quits MbxTest. While a
@@ -35,15 +36,16 @@ All's tests, and at the end, followed by what changed since the start. A missed 
 again can so be matched to the counter that took it. Each snapshot is three lines:
 
 ```
-ctr <step> <ticks>: drop E88 <n> E8C <n> EA8 <n> frq <applied>/<undone> off 0x<offset> sig <signal>
+ctr <step> <ticks>: drop E88 <n> E8C <n> EA8 <n> frq <applied>/<undone> off 0x<offset> sig <signal> temp <code>/<ref>
  rx hdr <n> blk <n> bad <n> crc <n> EDA <n> MRM <n> t2 <n> FRI <n> SVP <n>
  tx cmd <n> ok <n> to <n> rssi <n> pre <n> nicd <n> q <n> gu <n>
 ctr delta: EA8 +<n> EDA +<n> crc +<n> E88 +<n> E8C +<n> MRM +<n>
  tx ok +<n> to +<n> rssi +<n> pre +<n> nicd +<n> q +<n>
 ```
 
-`<step>` is `start`, All's test name or `end`; `<ticks>` is `TimGetTicks()` (100 a second). The counters, by their
-offset in the globals (Palm OS 3.2; the meanings come from the radio layer's code):
+`<step>` is `start`, All's test name, `idle` (the Idle test, every 60 s) or `end`; `<ticks>` is `TimGetTicks()`
+(100 a second). The counters, by their offset in the globals (Palm OS 3.2; the meanings come from the radio
+layer's code):
 
 | field | offset | what it counts |
 |---|---|---|
@@ -53,6 +55,7 @@ offset in the globals (Palm OS 3.2; the meanings come from the radio layer's cod
 | frq | 0xF68, 0xF6A | frequency corrections applied, undone |
 | off | 0x1574 | the frequency offset the receiver measured (raw word, unit not known) |
 | sig | 0x1578 | the received signal (dBµV) |
+| temp | 0x1584, 0x1926 | the radio's last temperature reading (byte, raw 5-bit code: the low 5 bits; unit not known) and the code at which the radio may adjust its frequency (word; 0x13 = 19 on the units seen) |
 | rx hdr, blk | 0xE94, 0xE98 | header and block messages from the receiver |
 | rx bad | 0xE90 | received blocks that failed their check |
 | rx crc, EDA | 0x14FE, 0xEDA | blocks with a bad CRC; frames whose first block failed its CRC |
@@ -175,6 +178,10 @@ Things to know:
 - **The network is opened by name** (`.CTPWireless`, the configuration the Palm's Diagnostics opens): on a
   fresh Palm VII (OS 3.2) the default configuration points to nothing and `NetLibOpen` fails with 0x120C. Info
   shows which configuration was opened, all configurations, and what `.Default` stands for.
+- **The radio is switched on after the open**, as the Palm's Diagnostics does: if the Mobitex interface's
+  `netIFSettingPowerUp` reads 0, MbxTest sets it to 1. The output says `radio power: 0, set 1: 0x0000` (the
+  error of the set) or `radio power: 1`. A real Palm VII after a hard reset stayed silent on the radio until
+  Diagnostics set it.
 - **Ping needs the socket bound** to the handheld's own address; unbound, NetLib takes the packet and sends
   nothing.
 - **Info** shows what the VIIx's radio stack reports; on the emulator the signal stays at its floor and battery
@@ -197,7 +204,9 @@ On the PC (`pyserial`; HotSync, pilot-link and any other program on the port clo
 ```
 python3 tools/mobitex/palm-test/mbxremote.py ping              # OK: MbxTest answers
 python3 tools/mobitex/palm-test/mbxremote.py run all -l all.log  # All, live, to the screen and all.log
+python3 tools/mobitex/palm-test/mbxremote.py run idle 1800 -l idle.log  # 30 min idle: ping, UDP, counters every minute
 python3 tools/mobitex/palm-test/mbxremote.py ctr               # a snapshot of the radio counters
+python3 tools/mobitex/palm-test/mbxremote.py status            # radio state, signal, base, counters
 python3 tools/mobitex/palm-test/mbxremote.py stop              # stops the running test
 python3 tools/mobitex/palm-test/mbxremote.py watch             # prints what MbxTest sends (also button runs)
 ```
@@ -206,8 +215,9 @@ python3 tools/mobitex/palm-test/mbxremote.py watch             # prints what Mbx
 `run` waits for the end of the run; Ctrl+C sends STOP and waits for the end. `-a` sets how long it waits for
 the answer to a command (default 15 s); during a blocking call (below) a command is answered only after it,
 up to 90 s later. Exit codes: 0 the command was taken and, for `run`, the run passed (or ended, for a run
-without a check: INFO); 1 refused, failed or stopped; 2 no answer (MbxTest not open, Remote off, the Palm
-off or not in its cradle) or the port cannot be opened.
+without a check: INFO, IDLE); 1 refused, failed or stopped; 2 no answer (MbxTest not open, Remote off, the
+Palm off or not in its cradle) or the port cannot be opened. `run idle` waits up to 5 minutes past the seconds
+asked for.
 
 The protocol, plain ASCII lines at 57600 bit/s, 8N1, no flow control. The PC sends one command a line (CR,
 LF or both end it; upper or lower case):
@@ -215,9 +225,16 @@ LF or both end it; upper or lower case):
 | command | what MbxTest does |
 |---|---|
 | `PING` | answers OK |
-| `RUN <test>` | starts a test run; `<test>`: `TCP10` (TCP to 10.255.255.254), `TCP` (TCP to Host), `UDP`, `PING10` (ping 10.255.255.254), `PING` (ping Host), `CTP`, `WEB` (All's Web: raw, POST, header, LZ77, checked), `MAIL`, `INFO`, `ALL`; Host and Port are the form's fields |
+| `RUN <test>` | starts a test run; `<test>`: `TCP10` (TCP to 10.255.255.254), `TCP` (TCP to Host), `UDP`, `PING10` (ping 10.255.255.254), `PING` (ping Host), `CTP`, `WEB` (All's Web: raw, POST, header, LZ77, checked), `MAIL`, `INFO`, `ALL`, `IDLE`; Host and Port are the form's fields |
+| `RUN IDLE <seconds>` | the Idle test for 1 to 86400 seconds (`RUN IDLE` alone: 600): the network open, every 60 s one ping to Host (`idle ping <n>: OK|FAILED <ms>`), one UDP echo to 10.255.255.254 at Port (`idle udp <n>: OK|FAILED <ms>`) and a `ctr idle <ticks>: ...` snapshot, the end snapshot and `ctr delta`; it ends `DONE`, or `STOPPED` by `STOP`, Stop or Home |
 | `STOP` | stops the running test, as the Stop button does |
 | `CTR` | a snapshot of the radio counters, as `ctr remote <ticks>: ...` (the network must be open) |
+| `STATUS` | the radio's state without a test (also **Options > Status**, command stroke T): `radio: on, scanning` or `on, has a channel`, `signal: <dBm> dBm`, `signal: <n> %`, `base: 0x...`, `radio ID`, battery, network load, packets sent and waiting (`-`: not given), `power-up setting: 0|1`, and a counter snapshot `ctr status <ticks>: ...` with the temperature; the network must be open |
+
+`STATUS` does not open the network: the Mobitex interface answers every one of these settings from its globals,
+which exist only while the interface is up (with the network closed it returns nothing). MbxTest keeps the
+network open from its first test until it quits, so after any test (or an `IDLE`) `STATUS` works. The channel
+and whether the base has the unit as active are not among the interface's settings and are not shown.
 
 Each line MbxTest sends starts with a tag and `TimGetTicks()` (100 a second), the same clock as the `ctr`
 lines:

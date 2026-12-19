@@ -29,6 +29,9 @@
 #define G_FRAMES	0x1502	/* long per frame type: frames received */
 #define G_FREQ_OFFSET	0x1574	/* word: frequency offset measured by the receiver, unit not known */
 #define G_SIGNAL	0x1578	/* word: received signal (dBuV) */
+#define G_TEMP		0x1584	/* byte: the radio's last temperature reading, raw code in the low 5 bits */
+#define G_TEMP_REF	0x1926	/* word: the temperature code at which frequency aging is allowed */
+#define TEMP_MASK	0x1F
 
 /* Frame types counted at G_FRAMES */
 #define FRAME_MRM	1
@@ -51,7 +54,8 @@ typedef struct {
 	UInt32 mailboxFull, noBuffer, badBlocks, headerMsgs, blockMsgs, txCommands, waitDrops, firstCrc, crc;
 	UInt32 mrm, frame2, fri, svp;
 	UInt32 send[SEND_CODES];
-	UInt16 freqApplied, freqUndone, freqOffset, signal;
+	UInt16 freqApplied, freqUndone, freqOffset, signal, tempRef;
+	UInt8 temp;
 	UInt8 givenUp;
 } Counters;
 
@@ -112,6 +116,8 @@ static Boolean Read(Counters *c)
 	c->freqUndone = Word(g, G_FREQ_UNDONE);
 	c->freqOffset = Word(g, G_FREQ_OFFSET);
 	c->signal = Word(g, G_SIGNAL);
+	c->temp = g[G_TEMP] & TEMP_MASK;
+	c->tempRef = Word(g, G_TEMP_REF);
 	MemMove(&c->givenUp, g + G_GIVEN_UP, sizeof(c->givenUp));
 	return true;
 }
@@ -123,8 +129,9 @@ static Boolean Snap(const Char *what, Counters *c)
 
 	if (!netOpen || !Read(c))
 		return false;
-	StrPrintF(line, "ctr %s %lu: drop E88 %lu E8C %lu EA8 %lu frq %u/%u off 0x%x sig %u", what, TimGetTicks(),
-		  c->mailboxFull, c->noBuffer, c->waitDrops, c->freqApplied, c->freqUndone, c->freqOffset, c->signal);
+	StrPrintF(line, "ctr %s %lu: drop E88 %lu E8C %lu EA8 %lu frq %u/%u off 0x%x sig %u temp %u/%u", what,
+		  TimGetTicks(), c->mailboxFull, c->noBuffer, c->waitDrops, c->freqApplied, c->freqUndone, c->freqOffset,
+		  c->signal, (UInt16)c->temp, c->tempRef);
 	Say(line);
 	StrPrintF(line, " rx hdr %lu blk %lu bad %lu crc %lu EDA %lu MRM %lu t2 %lu FRI %lu SVP %lu",
 		  c->headerMsgs, c->blockMsgs, c->badBlocks, c->crc, c->firstCrc, c->mrm, c->frame2, c->fri, c->svp);

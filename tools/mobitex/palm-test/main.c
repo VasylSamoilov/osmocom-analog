@@ -12,6 +12,8 @@
  *         with the HTTP header (Hdr), LZ77-compressed (LZ77), as a POST (Post)
  *   Mail  INetLib's mail socket: a message to the handheld itself, back
  *   All   all of them, with a summary
+ *   Idle  (menu, remote) the network open for a while: every minute one ping
+ *         to the Host, one UDP echo to 10.255.255.254 and the radio counters
  * While it runs it holds one UDP socket open: the Palm keeps its radio up while
  * a socket is open. With Remote on (menu), a PC on the cradle serial port can
  * start the tests and receives the output (remote.c).
@@ -32,14 +34,18 @@
 /* Tests by index: All's tests 0 to ALL_TESTS - 1, then these */
 #define TEST_INFO	ALL_TESTS
 #define TEST_ALL	(ALL_TESTS + 1)
-#define REMOTE_TESTS	(ALL_TESTS + 2)	/* the tests a remote RUN can name */
+#define TEST_IDLE	(ALL_TESTS + 2)
+#define REMOTE_TESTS	(ALL_TESTS + 3)	/* the tests a remote RUN can name */
 #define TEST_WEB_FORM	REMOTE_TESTS	/* the Web button: the URL field and the check boxes */
+#define IDLE_SNAP_S	60		/* the Idle test's time between counter snapshots */
 
 /* Each test's name in the output and in its memo, and as a remote RUN names it */
 static const Char *testNames[REMOTE_TESTS] = { "TCP 10/8", "TCP host", "UDP host", "ping 10/8", "ping host", "CTP",
-						"Web", "Mail", "Info", "All" };
+						"Web", "Mail", "Info", "All", "Idle" };
 static const Char *remoteNames[REMOTE_TESTS] = { "TCP10", "TCP", "UDP", "PING10", "PING", "CTP", "WEB", "MAIL",
-						 "INFO", "ALL" };
+						 "INFO", "ALL", "IDLE" };
+
+UInt32 idleSeconds = IDLE_DEFAULT_S;	/* the next Idle test's length */
 
 /* The test a remote RUN names, by its index; -1 for an unknown name */
 Int16 TestIndex(const Char *name)
@@ -50,6 +56,12 @@ Int16 TestIndex(const Char *name)
 		if (!StrCaselessCompare(name, remoteNames[i]))
 			return i;
 	return -1;
+}
+
+/* Whether a remote RUN of the test takes a number of seconds after its name */
+Boolean TestTakesSeconds(Int16 test)
+{
+	return test == TEST_IDLE;
 }
 
 /* The remote name of test i; NULL past the last */
@@ -115,6 +127,45 @@ static Int16 TestAll(Int16 *ran)
 	return pass;
 }
 
+/* The network stays open for secs seconds; every IDLE_SNAP_S seconds one ping to the Host, one UDP echo
+ * to TUN_HOST at the Port (the compressed UDP/IP form) and a counter snapshot, nothing else is sent; the
+ * Palm does not switch itself off meanwhile */
+static void TestIdle(UInt32 secs)
+{
+	Int32 tps = SysTicksPerSecond(), wait;
+	UInt32 now, end, next;
+	UInt16 pings = 0;
+	const Char *host = FieldText(HostField);
+	UInt16 port = (UInt16)StrAToI(FieldText(PortField));
+	Char line[LINE_MAX];
+
+	StrPrintF(line, "idle %lu s, ping, UDP and counters every %d s", secs, IDLE_SNAP_S);
+	Say(line);
+	now = TimGetTicks();
+	end = now + secs * tps;
+	next = now + IDLE_SNAP_S * tps;
+	while ((Int32)(end - now) > 0) {
+		EvtResetAutoOffTimer();
+		wait = (Int32)(next - end) < 0 ? (Int32)(next - now) : (Int32)(end - now);
+		if (!Pause(wait))
+			return;
+		now = TimGetTicks();
+		if ((Int32)(now - next) >= 0 && (Int32)(end - now) > 0) {
+			IdlePing(host, ++pings);
+			if (stopped)
+				return;
+			IdleUdp(TUN_HOST, port, pings);
+			if (stopped)
+				return;
+			CtrSnap("idle");
+			next += IDLE_SNAP_S * tps;
+			now = TimGetTicks();
+			if ((Int32)(now - next) >= 0)
+				next = now + IDLE_SNAP_S * tps;
+		}
+	}
+}
+
 /* One test run, named name in its memo and to the PC */
 static void Run(const Char *name, Int16 test)
 {
@@ -136,6 +187,10 @@ static void Run(const Char *name, Int16 test)
 			break;
 		case TEST_ALL:
 			pass = TestAll(&ran);
+			break;
+		case TEST_IDLE:
+			TestIdle(idleSeconds);
+			ran = NO_VERDICT;
 			break;
 		default:
 			pass = AllTest(test, host, port);
@@ -223,6 +278,18 @@ static Boolean MainHandler(EventType *e)
 	case menuEvent:
 		if (e->data.menu.itemID == RemoteOnItem || e->data.menu.itemID == RemoteOffItem) {
 			RemoteSet(e->data.menu.itemID == RemoteOnItem);
+			return true;
+		}
+		if (e->data.menu.itemID == StatusItem) {
+			if (!SayStatus())
+				Say("status: the network is not open (run a test first)");
+			return true;
+		}
+		if (e->data.menu.itemID == IdleItem) {
+			if (!Running()) {
+				idleSeconds = IDLE_DEFAULT_S;
+				Run(testNames[TEST_IDLE], TEST_IDLE);
+			}
 			return true;
 		}
 		return false;

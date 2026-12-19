@@ -19,3 +19,5 @@
 #define MainMenu	1100
 #define RemoteOnItem	1101
 #define RemoteOffItem	1102
+#define IdleItem	1103
+#define StatusItem	1104

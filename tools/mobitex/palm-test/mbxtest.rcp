@@ -9,6 +9,8 @@ BEGIN
     BEGIN
         MENUITEM "Remote on" ID RemoteOnItem "R"
         MENUITEM "Remote off" ID RemoteOffItem "O"
+        MENUITEM "Idle 10 min" ID IdleItem "I"
+        MENUITEM "Status" ID StatusItem "T"
     END
 END
 

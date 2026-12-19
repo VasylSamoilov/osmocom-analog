@@ -89,6 +89,25 @@ Boolean UserEvents(void)
 	return !stopped;
 }
 
+/* Waits up to ticks while the user's events and the remote are handled; false when the test is stopped.
+ * NetLibSelect on sysFileDescStdIn wakes on a user event; the network must be open. */
+Boolean Pause(Int32 ticks)
+{
+	UInt32 end = TimGetTicks() + ticks;
+	NetFDSetType rd, wr, ex;
+	Int32 left, slice = remoteOn ? REMOTE_POLL_TICKS : SLICE_TICKS;
+	Err err;
+
+	while (UserEvents() && (left = (Int32)(end - TimGetTicks())) > 0) {
+		netFDZero(&rd);
+		netFDZero(&wr);
+		netFDZero(&ex);
+		netFDSet(sysFileDescStdIn, &rd);
+		NetLibSelect(netRef, sysFileDescStdIn + 1, &rd, &wr, &ex, left < slice ? left : slice, &err);
+	}
+	return !stopped;
+}
+
 /* The close timeout: short once the test is stopped, as the network may no longer answer */
 Int32 CloseTicks(void)
 {

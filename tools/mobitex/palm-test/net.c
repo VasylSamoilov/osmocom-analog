@@ -42,6 +42,27 @@ static Err OpenByName(UInt16 *ifErr)
 	return err;
 }
 
+/* Switches the Mobitex radio on as the Palm's Diagnostics does: if netIFSettingPowerUp reads 0, it is set
+ * to 1. The interface acts on it only once it is up, so this follows the network open. */
+static void PowerUp(void)
+{
+	UInt8 on = 0;
+	UInt16 len = sizeof(on);
+	Err getErr, setErr = 0;
+	Char line[LINE_MAX];
+
+	getErr = NetLibIFSettingGet(netRef, netIFCreatorRAM, 0, netIFSettingPowerUp, &on, &len);
+	if (!getErr && !on) {
+		on = 1;
+		setErr = NetLibIFSettingSet(netRef, netIFCreatorRAM, 0, netIFSettingPowerUp, &on, sizeof(on));
+		StrPrintF(line, "radio power: 0, set 1: 0x%x", setErr);
+	} else if (!getErr)
+		StrPrintF(line, "radio power: 1");
+	else
+		StrPrintF(line, "radio power: get 0x%x", getErr);
+	Say(line);
+}
+
 Boolean NetUp(void)
 {
 	Err err;
@@ -65,6 +86,7 @@ Boolean NetUp(void)
 		return false;
 	}
 	netOpen = true;
+	PowerUp();
 	NetLibIFSettingGet(netRef, netIFCreatorRAM, 0, netIFSettingActualIPAddr, &myIP, &len);
 	/* keep a socket open while the application runs: the Palm keeps its radio up then */
 	holdSock = NetLibSocketOpen(netRef, netSocketAddrINET, netSocketTypeDatagram, netSocketProtoIPUDP,
