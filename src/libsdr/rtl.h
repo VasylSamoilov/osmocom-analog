@@ -11,6 +11,7 @@ int rtl_start(void);
 void rtl_close(void);
 int rtl_receive(float *buff, int max);
 long rtl_rx_take_gap(void);
+double rtl_transfer_seconds(void);
 int rtl_set_rx_frequency(double frequency);
 int rtl_set_rx_rate(double rate, double bandwidth);
 

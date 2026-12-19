@@ -388,6 +388,27 @@ double sender_set_rx_trim(sender_t *sender, double hz)
 	return master->audio_set_rx_trim(master->audio, channel, hz);
 }
 
+/* The latency the SDR path adds to this sender's channel (s), TX and RX, as libsdr knows it
+ * (sdr_path_latency()); 0, or -ENOTSUP for a sound card, IQ or wave files, or an SDR whose
+ * latency is not known here. After sender_open_audio(). */
+int sender_path_latency(sender_t *sender, double *tx_s, double *rx_s)
+{
+#ifdef HAVE_SDR
+	sender_t *master = sender->master ? sender->master : sender;
+	int channel = sender_channel(sender);
+
+	if (!master->audio || master->audio_open != sdr_open || master->wave_rx_play.fp || master->wave_tx_play.fp
+	 || channel < 0)
+		return -ENOTSUP;
+	return sdr_path_latency(master->audio, channel, tx_s, rx_s);
+#else
+	(void)sender;
+	(void)tx_s;
+	(void)rx_s;
+	return -ENOTSUP;
+#endif
+}
+
 /* this sender's channel of its device (0 = the master's), -1 if not found */
 int sender_channel(sender_t *sender)
 {

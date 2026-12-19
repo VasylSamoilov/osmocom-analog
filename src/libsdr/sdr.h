@@ -92,6 +92,9 @@ int sdr_rx_burst_offset_at(void *inst, int channel, double duration_s, double la
  * with the IIR (its delay depends on the frequency, ~1/(2 pi f_c) at low
  * frequencies, as always) */
 double sdr_rx_channel_delay(void *inst, int channel);
+/* the latency the SDR path adds (s): TX from sdr_write() to the antenna, RX from the antenna to
+ * sdr_read(); 0, or -ENOTSUP when a part is not known to this process (sdr.c) */
+int sdr_path_latency(void *inst, int channel, double *tx_s, double *rx_s);
 int sdr_set_rx_band_filter(void *inst, double pass_hz, double stop_hz);
 void calibrate_bias(void);
 int sdr_get_samplerate(void *inst);

@@ -794,3 +794,10 @@ int rpitx_tx_queued(void)
 		return -1;
 	return rt.fifo - 1 - rpitx_dma_free() + RPITX_PCM_FIFO;
 }
+
+double rpitx_fifo_seconds(void)
+{
+	if (!rt.open || rt.samplerate <= 0)
+		return 0.0;
+	return (double)(rt.fifo + RPITX_PCM_FIFO) / rt.samplerate;
+}

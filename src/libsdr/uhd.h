@@ -10,6 +10,7 @@ int uhd_send(float *buff, int num);
 int uhd_receive(float *buff, int max);
 int uhd_get_tosend(int buffer_size);
 int uhd_get_tx_mtu(void);
+int uhd_get_rx_mtu(void);
 int uhd_tx_device_paced(void);
 /* exit code of a program whose TX writes failed too long (the transport
  * is broken; a new start checks the device and resets it) */

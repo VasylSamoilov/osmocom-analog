@@ -91,6 +91,7 @@ typedef struct soapy_instance {
 	struct timespec		software_base_ts;
 	int			tx_samps_per_buff;
 	int			rx_samps_per_buff;
+	int			networked;	/* reached over the network: its transport delay is not known */
 	pthread_mutex_t		timestamp_mutex;
 	double			ppm_manual_rx;	/* nonzero if manual frequency correction needed (device doesn't support it) */
 	double			ppm_manual_tx;	/* nonzero if manual frequency correction needed (device doesn't support it) */
@@ -426,6 +427,14 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 	if (rc < 0) {
 		free(inst);
 		return rc;
+	}
+	{
+		const char *driver = SoapySDRKwargs_get(&device_args, "driver");
+		const char *uri = SoapySDRKwargs_get(&device_args, "uri");
+
+		inst->networked = (driver && !strcasecmp(driver, "remote")) || SoapySDRKwargs_get(&device_args, "remote")
+				  || (uri && !strncasecmp(uri, "ip:", 3)) || SoapySDRKwargs_get(&device_args, "hostname")
+				  || SoapySDRKwargs_get(&device_args, "addr");
 	}
 	LOGP(DSOAPY, LOGL_INFO, "Using stream args \"%s\"\n", _stream_args);
 	rc = parse_args(&stream_args, _stream_args);
@@ -1124,6 +1133,23 @@ int soapy_get_tx_mtu(void)
 	if (!soapy_tx_inst || !soapy_tx_inst->txStream)
 		return 0;
 	return soapy_tx_inst->tx_samps_per_buff;
+}
+
+/* the RX stream's MTU (samples a packet holds), 0: no RX stream */
+int soapy_get_rx_mtu(void)
+{
+	if (!soapy_rx_inst || !soapy_rx_inst->rxStream)
+		return 0;
+	return soapy_rx_inst->rx_samps_per_buff;
+}
+
+/* the device of that direction (tx 1: TX, 0: RX) is reached over the network (a remote driver, an
+ * IP address or host name in the device args): 1, else 0 */
+int soapy_networked(int tx)
+{
+	const soapy_instance_t *inst = tx ? soapy_tx_inst : soapy_rx_inst;
+
+	return inst && inst->networked;
 }
 
 int soapy_send(float *buff, int num)

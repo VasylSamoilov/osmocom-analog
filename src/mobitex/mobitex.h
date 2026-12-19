@@ -762,6 +762,8 @@ typedef struct mobitex_link_params {
 	double   ul_delay;          /* s from the end of a frame to the start of the mobile's answer on the
 				     * uplink (round trip + turnaround): the start value of the measured shift */
 	double   ul_slack;          /* s: the start value and the floor of the margin around it */
+	int      ul_delay_given;    /* --ul-delay given: used as it is, not the SDR's latency */
+	int      ul_slack_given;    /* --ul-slack given: used as it is */
 	int      group_reps;        /* transmissions of a group message */
 	int      svp5_period;       /* <SVP5> PERIOD: an SVP5 before every n-th SVP6 (3, odd) */
 	int      svp3_period;       /* <SVP3> PERIOD: an SVP3 before every n-th SVP6 (1, odd) */
@@ -860,6 +862,7 @@ typedef struct mobitex {
 	double              link_shift;         /* measured: end of our frame -> start of the answer */
 	double              link_dev;           /* measured: mean deviation of that */
 	int                 link_est_n;         /* answers measured, all mobiles */
+	int                 link_start_set;     /* the start values of the shift and slack are set */
 	double              link_turn_fri_from; /* link_now before which no FRI starts (after an ACK) */
 	uint32_t            link_grant_man;     /* mobile granted the uplink (0 = none) */
 	int                 link_grant_tries;   /* ATDs sent for that grant */
@@ -1036,6 +1039,7 @@ int  link_downlink_waiting(const mobitex_t *mobitex);
 int  link_fri_heard_after_ack(const mobitex_t *mobitex);
 int  link_tx(mobitex_t *mobitex, int fri_due);
 void link_timers(mobitex_t *mobitex, double elapsed);
+void link_start_values(mobitex_t *mobitex);
 void link_destroy(mobitex_t *mobitex);
 void link_mode(mobitex_t *mobitex, uint32_t man, int battery);
 void link_svp5_sent(mobitex_t *mobitex, uint32_t man, double frame_s);

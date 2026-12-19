@@ -37,9 +37,16 @@
 #define LINK_SVP5_RECOVER_S		60.0
 /* With a time to next of at most this (in units of 250 ms) a mobile never stands by */
 #define LINK_NO_STANDBY_TIME_TO_NEXT	6
-/* The start values of the uplink answer shift and of the slack around it (s) */
+/* The start values of the uplink answer shift and of the slack around it (s), when the SDR does
+ * not know its latency */
 #define LINK_UL_DELAY_S			0.3
 #define LINK_UL_SLACK_S			0.15
+/* With the SDR's latency known: the mobile's turnaround from the end of the base's frame to the
+ * start of its answer (measured on air: 5 ms at least, 6 to 7 ms median, 22 ms at most), a margin
+ * for the demodulator and the scheduling, and the slack (s) */
+#define LINK_TURNAROUND_S		0.008
+#define LINK_LATENCY_MARGIN_S		0.005
+#define LINK_UL_SLACK_KNOWN_S		0.06
 #define LINK_SECONDS_PER_HOUR		3600
 
 /* Bounds that keep the channel working whatever the options or the measurements (s): the slack
@@ -1309,6 +1316,41 @@ static void link_release(mobitex_t *mobitex, mobitex_mobile_t *mo)
 			mobitex->link_ul[i].to = mobitex->link_now;
 	}
 	mo->tx_to = mobitex->link_now;
+}
+
+/* The start values of the shift and the slack, once the SDR is open: --ul-delay and --ul-slack
+ * when given; otherwise, when the SDR knows its latency, that latency both ways plus the mobile's
+ * turnaround and a margin, and LINK_UL_SLACK_KNOWN_S; otherwise the defaults. */
+void link_start_values(mobitex_t *mobitex)
+{
+	mobitex_link_params_t *link = &mobitex->link;
+	double tx_s, rx_s;
+	int known;
+
+	mobitex->link_start_set = 1;
+	known = (!link->ul_delay_given || !link->ul_slack_given)
+	     && sender_path_latency(&mobitex->sender, &tx_s, &rx_s) == 0;
+	if (known && !link->ul_delay_given) {
+		link->ul_delay = tx_s + rx_s + LINK_TURNAROUND_S + LINK_LATENCY_MARGIN_S;
+		if (link->ul_delay > LINK_SHIFT_MAX)
+			link->ul_delay = LINK_SHIFT_MAX;
+	}
+	if (known && !link->ul_slack_given)
+		link->ul_slack = LINK_UL_SLACK_KNOWN_S;
+	mobitex->link_shift = link->ul_delay;
+	mobitex->link_dev = link->ul_slack / MOBITEX_LINK_SLACK_PER_DEV;
+
+	if (link->ul_delay_given)
+		LOGP_CHAN(DDSP, LOGL_INFO, "Uplink answer expected after %.0f ms (--ul-delay), slack %.0f ms.\n",
+			  link->ul_delay * MOBITEX_MS_PER_S, link->ul_slack * MOBITEX_MS_PER_S);
+	else if (known)
+		LOGP_CHAN(DDSP, LOGL_INFO, "Uplink answer expected after %.0f ms (SDR latency %.1f + %.1f ms, turnaround "
+			  "%.0f ms, margin %.0f ms), slack %.0f ms.\n", link->ul_delay * MOBITEX_MS_PER_S,
+			  tx_s * MOBITEX_MS_PER_S, rx_s * MOBITEX_MS_PER_S, LINK_TURNAROUND_S * MOBITEX_MS_PER_S,
+			  LINK_LATENCY_MARGIN_S * MOBITEX_MS_PER_S, link->ul_slack * MOBITEX_MS_PER_S);
+	else
+		LOGP_CHAN(DDSP, LOGL_INFO, "Uplink answer expected after %.0f ms (the SDR path's latency is not known "
+			  "here), slack %.0f ms.\n", link->ul_delay * MOBITEX_MS_PER_S, link->ul_slack * MOBITEX_MS_PER_S);
 }
 
 /* ---- Uplink access requests ---- */

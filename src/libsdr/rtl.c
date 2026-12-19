@@ -204,10 +204,9 @@ static void cb(unsigned char *buf, uint32_t len, void *ctx)
 
 static volatile int reader_done;
 
-static void *reader(void *arg)
+/* the USB transfer length (bytes, 2 a sample) and the transfers in flight */
+static uint32_t transfer_len(uint32_t *bufs_out)
 {
-	(void)arg;
-	sdr_priority_streaming();
 	uint32_t len = ASYNC_LEN, bufs = ASYNC_BUFS;
 
 	/* --sdr-rtl-buffer: shorter transfers (less latency), in whole 512 byte
@@ -223,9 +222,29 @@ static void *reader(void *arg)
 			bufs = ASYNC_BUFS;
 		if (bufs > 128)
 			bufs = 128;
+	}
+	if (bufs_out)
+		*bufs_out = bufs;
+	return len;
+}
+
+/* one USB transfer's time (s): the samples arrive a transfer at a time; 0 when not open */
+double rtl_transfer_seconds(void)
+{
+	if (!dev || centre.rate <= 0.0)
+		return 0.0;
+	return transfer_len(NULL) / 2.0 / centre.rate;
+}
+
+static void *reader(void *arg)
+{
+	(void)arg;
+	sdr_priority_streaming();
+	uint32_t bufs, len = transfer_len(&bufs);
+
+	if (sdr_config->rtl_buffer_ms > 0.0 && centre.rate > 0.0)
 		LOGP(DSDR, LOGL_INFO, "RTL-SDR: USB transfers of %u samples (%.1f ms), %u in flight\n",
 		     len / 2, 1000.0 * len / 2.0 / centre.rate, bufs);
-	}
 	L.read_async(dev, cb, NULL, bufs, len);
 	reader_done = 1;
 	return NULL;

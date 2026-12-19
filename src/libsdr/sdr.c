@@ -687,6 +687,75 @@ double sdr_rx_channel_delay(void *inst, int channel)
 }
 
 /*
+ * The latency the SDR path adds, as far as this process knows it (s): tx_s
+ * from the samples sdr_write() takes to the antenna, rx_s from the antenna to
+ * the samples sdr_read() gives. TX: the buffer the TX is kept ahead with time
+ * stamps (UHD, SoapySDR), or the buffer and the DMA ring (rpitx). RX: one
+ * device packet (UHD, SoapySDR) or USB transfer (librtlsdr), the main loop's
+ * interval, and the channel's linear filter. Returns 0, or -ENOTSUP when a
+ * part is outside this process: an IQ file or pipe, an SDR backend process,
+ * TX paced by a blocking send (the device's own buffer), a device reached
+ * over the network.
+ */
+int sdr_path_latency(void *inst, int channel, double *tx_s, double *rx_s)
+{
+	sdr_t *sdr = (sdr_t *)inst;
+	double buffer_s, packet_s = 0.0;
+
+	if (!sdr || sdr->use_client || sdr->samplerate <= 0 || sdr->rx_rate <= 0)
+		return -ENOTSUP;
+	buffer_s = (double)sdr->buffer_size / sdr->samplerate;
+	switch (tx_driver) {
+#ifdef HAVE_UHD
+	case 1:
+		if (uhd_tx_device_paced())
+			return -ENOTSUP;
+		*tx_s = buffer_s;
+		break;
+#endif
+#ifdef HAVE_SOAPY
+	case 2:
+		if (soapy_tx_device_paced() || soapy_networked(1))
+			return -ENOTSUP;
+		*tx_s = buffer_s;
+		break;
+#endif
+#ifdef HAVE_RPITX
+	case 3:
+		*tx_s = buffer_s + rpitx_fifo_seconds();
+		break;
+#endif
+	default:
+		return -ENOTSUP;
+	}
+	switch (rx_driver) {
+#ifdef HAVE_UHD
+	case 1:
+		packet_s = (double)uhd_get_rx_mtu() / sdr->rx_rate;
+		break;
+#endif
+#ifdef HAVE_SOAPY
+	case 2:
+		if (soapy_networked(0))
+			return -ENOTSUP;
+		packet_s = (double)soapy_get_rx_mtu() / sdr->rx_rate;
+		break;
+#endif
+#ifdef HAVE_RTLSDR
+	case 4:
+		packet_s = rtl_transfer_seconds();
+		break;
+#endif
+	default:
+		return -ENOTSUP;
+	}
+	if (packet_s <= 0.0)
+		return -ENOTSUP;
+	*rx_s = packet_s + sdr->interval / 1000.0 + sdr_rx_channel_delay(inst, channel) / sdr->samplerate;
+	return 0;
+}
+
+/*
  * The carrier offset of a burst a decoder received (libmobile/rx_offset.c):
  * the mean of the demodulated frequency over the burst, plus the channel's
  * trim. The data signals have no DC (FFSK, Manchester), so the mean is the

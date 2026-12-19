@@ -379,11 +379,15 @@ static void print_help_uplink_timing(void)
 	printf("    --ul-delay <ms>\n");
 	printf("        Start value of the shift from the end of a frame to the mobile's answer on the\n");
 	printf("        uplink: radio, SDR and processing latency both ways plus the mobile's\n");
-	printf("        turnaround. Then measured from the answers (default %.0f).\n",
+	printf("        turnaround. Then measured from the answers. Default: the SDR's latency as\n");
+	printf("        it knows it (UHD or SoapySDR with time stamps, rpitx with RTL-SDR) plus 13 ms;\n");
+	printf("        %.0f when it does not know it (IQ files, an SDR backend, a device on the\n",
 	       link->ul_delay * MOBITEX_MS_PER_S);
+	printf("        network, TX without time stamps).\n");
 	printf("    --ul-slack <ms>\n");
 	printf("        Start value of the margin around that shift; then three mean deviations of\n");
-	printf("        the measured shift, at least 50 ms (default %.0f).\n", link->ul_slack * MOBITEX_MS_PER_S);
+	printf("        the measured shift, at least 50 ms. Default: 60 with the SDR's latency\n");
+	printf("        known, otherwise %.0f.\n", link->ul_slack * MOBITEX_MS_PER_S);
 	printf("    --max-access <n>\n");
 	printf("        Max blocks in MRM without access request (default %d).\n", max_access);
 	printf("    --timeout <seconds>\n");
@@ -1020,6 +1024,10 @@ static int handle_options(int short_option, int argi, char **argv)
 
 	if (!option)
 		return main_mobile_handle_options(short_option, argi, argv);
+	if (short_option == OPT_UL_DELAY)
+		mobitex_link_defaults.ul_delay_given = 1;
+	if (short_option == OPT_UL_SLACK)
+		mobitex_link_defaults.ul_slack_given = 1;
 	return option_set(option, argi, argv);
 }
 

@@ -1783,6 +1783,18 @@ int uhd_get_tx_mtu(void)
 	return (int)mtu;
 }
 
+/* the RX streamer's MTU (samples a packet holds), 0: no RX stream */
+int uhd_get_rx_mtu(void)
+{
+	size_t mtu;
+
+	if (!uhd_rx_inst || !uhd_rx_inst->rx_streamer)
+		return 0;
+	if (uhd_rx_streamer_max_num_samps(uhd_rx_inst->rx_streamer, &mtu))
+		return 0;
+	return (int)mtu;
+}
+
 /* read what we got, return 0, if buffer is empty, otherwise return the number of samples */
 int uhd_receive(float *buff, int max)
 {

@@ -132,6 +132,7 @@ void sender_set_rx_bandwidth(sender_t *sender, double hz);
 #define SENDER_RX_SHAPE_DATA	2
 void sender_set_rx_shape(sender_t *sender, int shape, double data_hz, double tol_ppm, double tol_hz);
 int sender_channel(sender_t *sender);
+int sender_path_latency(sender_t *sender, double *tx_s, double *rx_s);
 void sender_set_am(sender_t *sender, double max_modulation, double speech_deviation, double max_display, double modulation_index);
 int sender_open_audio(int buffer_size, double interval);
 int sender_start_audio(void);

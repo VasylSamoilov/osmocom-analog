@@ -189,6 +189,8 @@ void sender_send(sender_t *sender, sample_t *samples, uint8_t *power, int count)
 		memset(power, 0, count);
 		return;
 	}
+	if (!mobitex->link_start_set && !mobitex_is_mobile_mode(mobitex))
+		link_start_values(mobitex);
 
 again:
 	/* with nothing to send: the timers of the periodic frames, a base's roam signal when due,
