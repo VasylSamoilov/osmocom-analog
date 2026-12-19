@@ -27,7 +27,7 @@ Build order:
 3. **What MASC specifies** (MASC guide, MIS). Done: SENDLIST fan-out; MAILBOX_F on LIVE, GROUPLIST and
    AREALIST; the network DTESERV MPAKs (TIME, INFOREQ, ESNREQ, ROAMORD, AREALIST, LIVE, DIE, LOGOUTORD,
    FLEXLIST) from the message FIFO; TIME to all terminals at each full hour (`--time-hourly`) and to a terminal
-   that registers (`--time-on-register`), both off in the bridge's test runs; groups other than 7 (`--group`)
+   that registers (`--time-on-register`), both off by default; groups other than 7 (`--group`)
    in the members' GROUPLIST and sent to every member; personal subscriptions (`--subscription`): LOGINREQ
    checked, LOGINREF for an unknown MAN or a wrong password (the MIS returns the LOGINREQ ILLEGAL), last login
    wins with LOGOUTORD to the old terminal, FLEXLIST after each change and on FLEXREQ, at most 7 per terminal

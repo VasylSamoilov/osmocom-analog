@@ -418,7 +418,8 @@ static void print_help_fifo_periods(void)
 	printf("               not valid must not be used, 1: they may be used. A mobile leaves a\n");
 	printf("               base whose --area-id is not valid; bitmap 0 with command 0 is refused.\n");
 	printf("        Only TIME and ROAMORD may go to a group MAN (7 or a --group MAN). The base\n");
-	printf("        sends none of these on its own but TIME (--time-hourly, --time-on-register).\n");
+	printf("        sends none of these on its own but TIME, only with --time-hourly or\n");
+	printf("        --time-on-register.\n");
 	printf("    --fifo-file <file>\n");
 	printf("        Read those lines from a file instead (no FIFO is made).\n");
 	printf("    --svp5-period <n>\n");

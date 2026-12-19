@@ -116,8 +116,8 @@ mobitex_link_params_t mobitex_link_defaults = {
 	.svp5_timeout  = LINK_SVP5_TIMEOUT_MIN * MOBITEX_S_PER_MINUTE,
 	.svp5_recover  = LINK_SVP5_RECOVER_S,
 	.retro_time    = 1,
-	.time_hourly   = 1,
-	.time_on_register = 1,
+	.time_hourly   = 0,
+	.time_on_register = 0,
 };
 
 /* The groups other than the All Terminals group (--group) */
