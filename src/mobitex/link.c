@@ -1183,6 +1183,7 @@ void link_reserve(mobitex_t *mobitex, double frame_s, double answer_s)
 
 	link_reserve_for(mobitex, NULL, frame_s, answer_s);
 	link_answer_window(mobitex, NULL, frame_s, answer_s, &from, &mobitex->link_free_cycle_end);
+	mobitex->link_free_slots_end = mobitex->link_now + frame_s + answer_s;
 }
 
 /* Whether the base has received the whole free cycle of the last FRI. The answers to the requests
@@ -1804,11 +1805,17 @@ static int link_tx_mrm(mobitex_t *mobitex, mobitex_mobile_t *mo)
 	return 1;
 }
 
-/* Send one downlink frame for the next mobile in turn: an AKT, a RES, or the MRM. */
+/* Send one downlink frame for the next mobile in turn: an AKT, a RES, or the MRM. None while the
+ * slots of the free cycle are open: any mobile with traffic may send in them, and one that sends
+ * does not receive (MIS 9.2.9, 9.2.10). The FRI and this frame take the same way to the antenna,
+ * so the slots end on air when link_now passes the end of the FRI plus the slots. */
 static int link_tx_downlink(mobitex_t *mobitex)
 {
-	mobitex_mobile_t *mo = link_downlink_next(mobitex);
+	mobitex_mobile_t *mo;
 
+	if (mobitex->link_now < mobitex->link_free_slots_end)
+		return 0;
+	mo = link_downlink_next(mobitex);
 	if (!mo)
 		return 0;
 	if (link_akt_due(mobitex, mo))

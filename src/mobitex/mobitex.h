@@ -858,6 +858,7 @@ typedef struct mobitex {
 	double              link_grant_timer;   /* link_now when the granted MRM is overdue */
 	double              link_last_fri;      /* link_now of the last FRI */
 	double              link_free_cycle_end; /* link_now when its free cycle has been received */
+	double              link_free_slots_end; /* link_now when the last slot of its free cycle ends */
 	uint32_t            sbf_man;            /* last <SBF_ACK> heard (its second copy is dropped) */
 	uint8_t             sbf_seq;
 	double              sbf_time;
