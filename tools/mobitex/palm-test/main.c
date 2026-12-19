@@ -66,6 +66,7 @@ static void TestAll(void)
 	TestInfo();
 	while (ran < ALL_TESTS && !stopped) {
 		r[ran] = AllTest(ran, host, port);
+		CtrSnap(names[ran]);
 		ran++;
 	}
 	Say("---- summary ----");
@@ -80,6 +81,7 @@ static void TestAll(void)
 		StrPrintF(line, "stopped: %d of %d tests ran", ran, ALL_TESTS);
 		Say(line);
 	}
+	CtrRunEnd();
 }
 
 static void RunTest(UInt16 id)
@@ -145,7 +147,11 @@ static Boolean Button(UInt16 id)
 
 	if (name) {
 		RunStart(name);
-		RunTest(id);
+		if (NetUp()) {
+			CtrRunStart();
+			RunTest(id);
+			CtrRunEnd();
+		}
 		RunEnd();
 		return true;
 	}

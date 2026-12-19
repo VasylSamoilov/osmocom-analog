@@ -59,6 +59,11 @@ Err INetClose(MemHandle sock);
 /* memo.c: each test run's output in Memo Pad */
 void MemoSave(const Char *what, const Char *text, UInt16 n);
 
+/* ctr.c: the radio layer's counters before and after each test */
+void CtrSnap(const Char *what);
+void CtrRunStart(void);
+void CtrRunEnd(void);
+
 /* payload.c: a new payload for every send */
 extern UInt16 seq;
 extern UInt32 rnd;

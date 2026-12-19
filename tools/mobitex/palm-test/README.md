@@ -29,6 +29,42 @@ Each test run, finished, stopped or left with Home, is copied into Memo Pad: one
 (more: several, split at line ends), its first line `MbxTest <date> <time> <test> <i>/<n>`. HotSync brings
 them to the PC (`pilot-xfer -b` backs up `MemoDB.pdb`).
 
+Each test run also prints the radio layer's own counters, read from the Mobitex interface's globals
+(`NetLibIFSettingGet` with `netIFSettingGlobalsPtr`, read only): at the start (the network open), after each of
+All's tests, and at the end, followed by what changed since the start. A missed downlink frame the base sent
+again can so be matched to the counter that took it. Each snapshot is three lines:
+
+```
+ctr <step> <ticks>: drop E88 <n> E8C <n> EA8 <n> frq <applied>/<undone> off 0x<offset> sig <signal>
+ rx hdr <n> blk <n> bad <n> crc <n> EDA <n> MRM <n> t2 <n> FRI <n> SVP <n>
+ tx cmd <n> ok <n> to <n> rssi <n> pre <n> nicd <n> q <n> gu <n>
+ctr delta: EA8 +<n> EDA +<n> crc +<n> E88 +<n> E8C +<n> MRM +<n>
+ tx ok +<n> to +<n> rssi +<n> pre +<n> nicd +<n> q +<n>
+```
+
+`<step>` is `start`, All's test name or `end`; `<ticks>` is `TimGetTicks()` (100 a second). The counters, by their
+offset in the globals (Palm OS 3.2; the meanings come from the radio layer's code):
+
+| field | offset | what it counts |
+|---|---|---|
+| drop E88 | 0xE88 | received frames dropped: the mailbox to the radio task was full |
+| drop E8C | 0xE8C | received frames dropped: no buffer |
+| drop EA8 | 0xEA8 | received frames dropped while the host waited for the MAC |
+| frq | 0xF68, 0xF6A | frequency corrections applied, undone |
+| off | 0x1574 | the frequency offset the receiver measured (raw word, unit not known) |
+| sig | 0x1578 | the received signal (dBµV) |
+| rx hdr, blk | 0xE94, 0xE98 | header and block messages from the receiver |
+| rx bad | 0xE90 | received blocks that failed their check |
+| rx crc, EDA | 0x14FE, 0xEDA | blocks with a bad CRC; frames whose first block failed its CRC |
+| rx MRM, t2, FRI, SVP | 0x1502 + 4 × type | frames received of type 1 (MRM), 2, 14 (FRI) and 15 (SVP) |
+| tx cmd | 0xE9C | transmit commands to the modem |
+| tx ok, to, rssi, pre, nicd, q | 0xF4A + 4 × result | each send's result: sent; no slot within the slot timeout; refused, signal too low; slot wait pre-empted; refused, NiCd too low; refused, header quality too poor |
+| tx gu | 0xF91 | transactions given up after the last repeat |
+
+When the interface does not give its globals the run says `radio counters: not available (err 0x....)` once and
+goes on. The globals live only while the network is open; the counters count from the moment it opened (on the
+emulator they read 0 right after the first open).
+
 Host and Port default to 172.31.255.254 and 7007. While the app runs it holds one UDP socket open, which keeps
 the radio up (with no socket open the Palm sends INACTIVE about a second after each exchange). Once INetLib is
 open the Palm's signal-strength bars show in the title bar.
@@ -152,6 +188,6 @@ Things to know:
 
 | file | what |
 |---|---|
-| `main.c` (the form, All), `ui.c` (the output field), `wait.c` (waiting while Stop, Home and scrolling work), `memo.c` (each run in Memo Pad), `payload.c`, `net.c` (the Net Library), `info.c`, `ip.c` (TCP, UDP, ping), `bits.c`, `ctp.c`, `web.c`, `mail.c`; `app.h` (their declarations); `mbxtest.h`, `mbxtest.rcp` | the application (C, resources) |
+| `main.c` (the form, All), `ui.c` (the output field), `wait.c` (waiting while Stop, Home and scrolling work), `memo.c` (each run in Memo Pad), `ctr.c` (the radio counters), `payload.c`, `net.c` (the Net Library), `info.c`, `ip.c` (TCP, UDP, ping), `bits.c`, `ctp.c`, `web.c`, `mail.c`; `app.h` (their declarations); `mbxtest.h`, `mbxtest.rcp` | the application (C, resources) |
 | `Makefile` | build with prc-tools-remix and pilrc |
 | `echo-server.py` | the host side: TCP and UDP echo, logs every exchange |
