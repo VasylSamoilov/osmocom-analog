@@ -26,6 +26,7 @@ Scenarios:
 | `vii-imsg` | Palm VII | iMessenger: a mail from Elaine's spool arrives (`data/spool1.txt`), a new mail goes out |
 | `viix-web` | Palm VIIx | the test index page, a secure (https) page, a page that does not exist |
 | `viix-pages` | Palm VIIx | every test page of the index: error, images, oversized, 4 KB and 8 KB pages |
+| `vii-apps` | Palm VII | the sample applications (`test.mobitex/apps`): their page, Weather, then the full-screen photograph (2-bit pictures, 5 KB) |
 | `activation` | Palm VIIx | `act.sh SLOT full` |
 | `vii-ulbad` | Palm VII | a long mail with 40 % of the uplink blocks damaged |
 | `viix-dlbad` | Palm VIIx | the index page with 10 % of the downlink blocks damaged |

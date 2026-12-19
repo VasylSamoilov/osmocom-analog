@@ -13,7 +13,7 @@
 export SETS=1 SHOTS=1
 
 DEFAULT_ALL_SLOT=4
-REPEATABLE_LIST="vii-imsg viix-web viix-pages"
+REPEATABLE_LIST="vii-imsg viix-web viix-pages vii-apps"
 LOSS_LIST="vii-ulbad viix-dlbad viix-drop"
 
 LONG_TEXT="The~quick~brown~fox~jumps~over~the~lazy~dog.~Pack~my~box~with~five~dozen~liquor~jugs.~How~vexingly~quick~daft~zebras~jump!~Sphinx~of~black~quartz,~judge~my~vow.~The~five~boxing~wizards~jump~quickly.~Amazingly~few~discotheques~provide~jukeboxes."
@@ -22,8 +22,13 @@ VII_MAIL="35:393,578 25:215,578 3:t=300,192,bob@example.org 2:t=300,225,Test~sub
 VII_LONG_MAIL="35:215,578 3:t=300,192,bob@example.org 2:t=300,225,Long~mail 2:t=300,260,$LONG_TEXT 2:260,578"
 # Palm VIIx: Launcher, ABCNEWS, US (the test index).
 VIIX_INDEX="35:232,225 25:212,332"
-# Scroll the index down, open the secure page, then a page that does not exist.
-VIIX_WEB="$VIIX_INDEX 15:627,553 2:627,553 2:627,553 2:627,553 2:627,553 2:270,543 20:237,560 3:260,578"
+# Scroll the index to its end, open the missing page, OK on its error, then the secure page (the two rows
+# above the last one, "sample applications").
+VIIX_WEB="$VIIX_INDEX 15:627,553 2:627,553 2:627,553 2:627,553 2:627,553 2:270,510 20:237,560 3:260,545"
+# Palm VII: Launcher, ABCNEWS, US (the test index), scroll to its end, the sample applications, Weather,
+# Back, scroll the applications down, Photo.
+VII_DOWN=$(printf '1:626,553 %.0s' {1..7})
+VII_APPS="35:242,232 5:215,337 24:626,553 $VII_DOWN 1:251,571 30:236,301 30:464,139 3:626,553 $VII_DOWN 1:392,490"
 # Open each test page of the index in turn, going back to the index after each.
 VIIX_PAGES="$VIIX_INDEX 15:220,316 15:472,140 6:220,449 15:472,140 6:220,482 20:472,140 6:220,515 12:472,140 6:220,548 15:472,140 6:220,581 15:472,140"
 
@@ -73,6 +78,8 @@ run_scenario() (
 		CMDS=$LAUNCHER_CMDS TAPS=$VIIX_WEB secs=150 device=PalmVIIx ;;
 	viix-pages)
 		CMDS=$LAUNCHER_CMDS TAPS=$VIIX_PAGES secs=270 device=PalmVIIx ;;
+	vii-apps)
+		CMDS=$LAUNCHER_CMDS TAPS=$VII_APPS secs=270 device=PalmVII ;;
 	vii-ulbad)
 		UL_BAD=0.4 LOSS_SEED=5 SUM_EXTRA='Base: sending (REB|NACK)|RES from MAN|REB again'
 		CMDS=$MAIL_CMDS TAPS=$VII_LONG_MAIL secs=150 device=PalmVII ;;

@@ -1,0 +1,15 @@
+Access request ABD
+acknowledged
+Gateway: MAN
+RX Frame: ABD
+RX Frame: ACK
+RX Frame: MRM
+TX ACK
+TX ATD
+TX GROUPLIST
+TX LIVE
+TX MRM
+url=http://test.mobitex/apps
+url=http://test.mobitex/apps/photo
+url=http://test.mobitex/apps/weather
+url=http://www.abcnews.go.com/palm/sections/us/index.html
