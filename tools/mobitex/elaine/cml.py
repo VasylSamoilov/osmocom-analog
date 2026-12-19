@@ -35,9 +35,15 @@ TAGS = dict(anchor=0x00, bgcolor=0x01, textcolor=0x02, linkcolor=0x03, textsize=
             option=0x2B, optioncustom=0x2C, date=0x2D, time=0x2E, table=0x2F, tr=0x30, caption=0x31, td=0x32,
             th=0x33, image=0x34, run8=0x70, end=0x71)
 ALIGN = dict(left=0, center=1, right=2)
+VALIGN = dict(top=0, middle=1, bottom=2)
 ALIGN_BITS = 2
 TEXTSIZE_BITS = 3
 LIST_KIND_BITS = 3
+# list kinds (CmlListEnum)
+LIST_DISC, LIST_SQUARE, LIST_CIRCLE = 0, 1, 2
+LIST_NUMBERS, LIST_LOWER, LIST_UPPER, LIST_ROMAN_LOWER, LIST_ROMAN_UPPER = 3, 4, 5, 6, 7
+LIST_ITEM_KIND, LIST_ITEM_VALUE = 0x1, 0x2
+LIST_ITEM_FLAG_BITS = 2
 
 HR_SIZE_WIDTH = 0x01          # size and width follow
 HR_ALIGN_SHIFT = 1            # the alignment (left 0, center 1, right 2, none 3) in bits 1-2
@@ -54,8 +60,9 @@ LINK_FRAGMENT = 0x008
 LINK_HTTPS = 0x010
 LINK_HREF = 0x020
 LINK_LOCAL = 0x040            # a fragment of this page
-LINK_PAGE_INDEX = 0x100
+LINK_LOCAL_REF = 0x100        # handled on the device (PQA page, file:, mailto:, palm:): no over-the-air mark
 LINK_FLAG_BITS = 10
+LOCAL_SCHEMES = ('file:', 'mailto:', 'palm:', 'palmcall:')
 
 IMAGE_EMBEDDED = 0x01         # a Palm OS bitmap follows, byte-aligned
 IMAGE_ALIGN = 0x02
@@ -70,7 +77,7 @@ IMAGE_ALIGN_BITS = 3
 
 TABLE_ALIGN, TABLE_WIDTH, TABLE_BORDER, TABLE_SPACING, TABLE_PADDING = 0x01, 0x02, 0x04, 0x08, 0x10
 TABLE_FLAG_BITS = 7
-CELL_ALIGN, CELL_COLSPAN, CELL_WIDTH = 0x01, 0x04, 0x20
+CELL_ALIGN, CELL_VALIGN, CELL_COLSPAN, CELL_ROWSPAN, CELL_WIDTH = 0x01, 0x02, 0x04, 0x08, 0x20
 CELL_FLAG_BITS = 7
 
 FORM_FLAGS = 1                # the form has an action
@@ -83,7 +90,7 @@ SELECT_NAME, SELECT_MULTIPLE = 0x1, 0x2
 OPTION_SELECTED, OPTION_VALUE = 0x1, 0x2
 
 BITMAP_MAX_WIDTH = 153        # pixels a picture may have across the screen
-BITMAP_PIXEL_SIZE = 1
+BITMAP_COMPRESSED = 0x8000    # BitmapFlagsType compressed: scanline compression
 BITMAP_VERSION = 1
 
 
@@ -226,12 +233,13 @@ class CML:
         self.textz(text)
 
     def link(self, href=None, page=None, fragment=None, title=None, button=False):
-        """Pushes"""
+        """Pushes. button: drawn as a rounded button instead of underlined text"""
         flags = (LINK_BUTTON if button else 0) | (LINK_TITLE if title else 0)
         if page is not None:
-            flags |= LINK_PAGE_INDEX | LINK_PAGE | (LINK_FRAGMENT if fragment else 0)
+            flags |= LINK_LOCAL_REF | LINK_PAGE | (LINK_FRAGMENT if fragment else 0)
         elif href is not None:
-            flags |= LINK_HREF | (LINK_HTTPS if href.startswith('https:') else 0)
+            flags |= LINK_HREF | (LINK_HTTPS if href.startswith('https:') else 0) | \
+                (LINK_LOCAL_REF if href.startswith(LOCAL_SCHEMES) else 0)
         elif fragment is not None:
             flags |= LINK_LOCAL | LINK_FRAGMENT
         self.tag('link')
@@ -250,7 +258,10 @@ class CML:
 
     def image(self, bitmap=None, src=None, alt=None, pqa_index=None, align=None,  # noqa: PLR0913
               border=None, hspace=None, vspace=None):
-        """The Image tag: each argument given is one of its attributes"""
+        """The Image tag: each argument given is one of its attributes. align: CmlIAlignEnum (0 left and
+        2 right float with the text around it, 1 centre, 3 top, 4 middle, 5 bottom). border: the Palm
+        VII draws a 1-pixel frame for any value but 0, outside the picture's line, so the next line
+        covers its bottom edge unless a paragraph break follows."""
         flags = (IMAGE_PQA_INDEX if pqa_index is not None else 0) | \
             (IMAGE_ALIGN if align is not None else 0) | (IMAGE_BORDER if border is not None else 0) | \
             (IMAGE_HSPACE if hspace is not None else 0) | (IMAGE_VSPACE if vspace is not None else 0) | \
@@ -273,13 +284,13 @@ class CML:
             self.w.put_bytes(bitmap)
 
     # ---- lists ----
-    def ol(self, kind=0, start=1):
-        """Pushes"""
+    def ol(self, kind=LIST_NUMBERS, start=1):
+        """Pushes. The list carries the first number minus 1."""
         self.tag('ol')
         self.w.put(kind, LIST_KIND_BITS)
-        self.w.uintv(start)
+        self.w.uintv(start - 1)
 
-    def ul(self, kind=0):
+    def ul(self, kind=LIST_DISC):
         """Pushes"""
         self.tag('ul')
         self.w.put(kind, LIST_KIND_BITS)
@@ -287,8 +298,18 @@ class CML:
     def dl(self):
         self.tag('dl')
 
-    def li(self):
-        self.tag('li')
+    def li(self, kind=None, value=None):
+        """An item; kind (a LIST_ constant) or value (its number) override the list's"""
+        if kind is None and value is None:
+            self.tag('li')
+            return
+        self.tag('licustom')
+        flags = (LIST_ITEM_KIND if kind is not None else 0) | (LIST_ITEM_VALUE if value is not None else 0)
+        self.w.put(flags, LIST_ITEM_FLAG_BITS)
+        if kind is not None:
+            self.w.put(kind, LIST_KIND_BITS)
+        if value is not None:
+            self.w.uintv(value - 1)
 
     def dt(self):
         self.tag('dt')
@@ -321,16 +342,20 @@ class CML:
         self.tag('caption')
         self.w.put(0, 1)
 
-    def td(self, header=False, align=None, colspan=None, width=None):
-        """Pushes"""
-        flags = (CELL_ALIGN if align is not None else 0) | (CELL_COLSPAN if colspan else 0) | \
-            (CELL_WIDTH if width else 0)
+    def td(self, header=False, align=None, colspan=None, width=None, valign=None, rowspan=None):  # noqa: PLR0913
+        """Pushes. header: a header cell, drawn bold"""
+        flags = (CELL_ALIGN if align is not None else 0) | (CELL_VALIGN if valign is not None else 0) | \
+            (CELL_COLSPAN if colspan else 0) | (CELL_ROWSPAN if rowspan else 0) | (CELL_WIDTH if width else 0)
         self.tag('th' if header else 'td')
         self.w.put(flags, CELL_FLAG_BITS)
         if flags & CELL_ALIGN:
             self.w.put(ALIGN.get(align, 0), ALIGN_BITS)
+        if flags & CELL_VALIGN:
+            self.w.put(VALIGN.get(valign, 0), ALIGN_BITS)
         if flags & CELL_COLSPAN:
             self.w.uintv(colspan)
+        if flags & CELL_ROWSPAN:
+            self.w.uintv(rowspan)
         if flags & CELL_WIDTH:
             self.w.uintv(width)
 
@@ -398,8 +423,8 @@ class CML:
         self.textz(name)
         self.textz(text)
 
-    def select(self, name, size=1, multiple=False):
-        """Pushes"""
+    def select(self, name, size=0, multiple=False):
+        """Pushes. size 0: a pop-up list; more: a list showing the items (check boxes when multiple)"""
         self.tag('select')
         self.w.put(SELECT_NAME | (SELECT_MULTIPLE if multiple else 0), 2)
         self.w.uintv(size)
@@ -417,40 +442,79 @@ class CML:
         self.textz(text)
 
     def datepicker(self, name, value=0):
+        """value: seconds since 1904-01-01, 0 = today. Sent as name=YYYY-MM-DD."""
         self.tag('date')
         self.w.put(1, 1)
         self.w.uintv(value)
         self.textz(name)
 
     def timepicker(self, name, value=0):
+        """value: seconds since midnight, 0 = now. Sent as name=HH:MM (24 hours)."""
         self.tag('time')
         self.w.put(1, 1)
         self.w.uintv(value)
         self.textz(name)
 
 
-def palm_bitmap(path_or_image, max_width=BITMAP_MAX_WIDTH):
-    """A 1-bit Palm OS BitmapType (SDK Bitmap.h: width, height, rowBytes, flags, pixelSize 1, version 1,
-    nextDepthOffset 0, ...; 16-byte header, then rows of whole 16-bit words, 1 = black)."""
+def _scanline_compressed(data, row_bytes):
+    """Palm OS scanline compression: per row, for each group of 8 bytes a flag byte (bit 7 = first byte)
+    marks the bytes that differ from the row above, and only those bytes follow; every byte of the first
+    row is sent (the Palm has no row above it). A 16-bit count of the bytes after it comes first."""
+    out = bytearray()
+    previous = None
+    for start in range(0, len(data), row_bytes):
+        row = data[start:start + row_bytes]
+        for group in range(0, row_bytes, 8):
+            flags = 0
+            changed = bytearray()
+            for k, byte in enumerate(row[group:group + 8]):
+                if previous is None or byte != previous[group + k]:
+                    flags |= 0x80 >> k
+                    changed.append(byte)
+            out.append(flags)
+            out += changed
+        previous = row
+    return len(out).to_bytes(2, 'big') + bytes(out)
+
+
+def _levels(image, depth):
+    """Rows of pixel levels, 0 = white up to 1 (depth 1, Pillow's dithering) or 3 (depth 2) = black.
+    Grey values 0, 85, 170 and 255 give the four levels exactly; others go to the nearest."""
+    width, height = image.size
+    if depth == 1:
+        pixels = image.convert('1').load()
+        return [[int(pixels[x, y] == 0) for x in range(width)] for y in range(height)]
+    pixels = image.load()
+    return [[((255 - pixels[x, y]) * 6 // 255 + 1) >> 1 for x in range(width)] for y in range(height)]
+
+
+def palm_bitmap(path_or_image, max_width=BITMAP_MAX_WIDTH, depth=1, compress=False):
+    """A Palm OS BitmapType version 1 (SDK Bitmap.h): width, height, rowBytes, flags, pixelSize, version,
+    then 6 bytes of zeros; then the rows in whole 16-bit words, or scanline-compressed.
+    depth 1: black and white (Pillow's dithering); depth 2: four grey levels (white, light grey, dark grey,
+    black: grey values 255, 170, 85, 0), the way the built-in PQAs keep their pictures.
+    compress: True, False, or None for whichever is smaller."""
     from PIL import Image
     image = path_or_image if hasattr(path_or_image, 'size') else Image.open(path_or_image)
     image = image.convert('L')
     if image.size[0] > max_width:
         image = image.resize((max_width, max(1, image.size[1] * max_width // image.size[0])))
-    image = image.convert('1')
     width, height = image.size
-    row_bytes = (width + 15) // 16 * 2
+    row_bytes = (width * depth + 15) // 16 * 2
+    per_byte = 8 // depth
     data = bytearray()
-    pixels = image.load()
-    for y in range(height):
+    for levels in _levels(image, depth):
         line = bytearray(row_bytes)
-        for x in range(width):
-            if pixels[x, y] == 0:
-                line[x >> 3] |= 0x80 >> (x & 7)
+        for x, level in enumerate(levels):
+            line[x // per_byte] |= level << (8 - depth * (x % per_byte + 1))
         data += line
+    packed = _scanline_compressed(bytes(data), row_bytes)
+    if compress is None:
+        compress = len(packed) < len(data)
+    flags = BITMAP_COMPRESSED if compress else 0
     header = width.to_bytes(2, 'big') + height.to_bytes(2, 'big') + row_bytes.to_bytes(2, 'big') + \
-        bytes(2) + bytes([BITMAP_PIXEL_SIZE, BITMAP_VERSION]) + bytes(6)
-    return header + bytes(data)
+        flags.to_bytes(2, 'big') + bytes([depth, BITMAP_VERSION]) + bytes(6)
+    return header + (packed if compress else bytes(data))
 
 
 def _number(attributes, name, default):
@@ -483,6 +547,8 @@ class _HTML(html.parser.HTMLParser):
     SIMPLE = {'br': 'br', 'li': 'li', 'dt': 'dt', 'dd': 'dd'}    # one CML call, nothing to close
     HEADINGS = ('h1', 'h2', 'h3', 'h4', 'h5', 'h6')
     TEXTSIZE_MAX = 7
+    OL_TYPES = {'1': LIST_NUMBERS, 'a': LIST_LOWER, 'A': LIST_UPPER, 'i': LIST_ROMAN_LOWER,
+                'I': LIST_ROMAN_UPPER}
 
     def __init__(self, base_dir=None):
         super().__init__(convert_charrefs=True)
@@ -542,15 +608,15 @@ class _HTML(html.parser.HTMLParser):
             self.ops('textsize', max(1, min(self.TEXTSIZE_MAX, int(a['size']))))
 
     def _start_ol(self, a):
-        self.push('ol', 'ol', 0, int(a.get('start', 1)))
+        self.push('ol', 'ol', self.OL_TYPES.get(a.get('type'), LIST_NUMBERS), int(a.get('start', 1)))
 
     def _start_a(self, a):
         if a.get('href'):
             href = a['href']
             if href.startswith('#'):
-                self.ops('link', None, None, href[1:])
+                self.ops('link', None, None, href[1:], None, 'button' in a)
             else:
-                self.ops('link', href, None, None)
+                self.ops('link', href, None, None, None, 'button' in a)
             self.stack.append('a')
         elif a.get('name'):
             self.ops('anchor', a['name'])
@@ -592,14 +658,15 @@ class _HTML(html.parser.HTMLParser):
             self.ops('reset', a.get('value'))
         elif kind == 'hidden':
             self.ops('hidden', name, a.get('value', ''))
-        elif kind in ('date', 'time'):
-            self.ops(kind + 'picker', name)
+        elif kind in ('date', 'time', 'datepicker', 'timepicker'):
+            self.ops(kind.replace('picker', '') + 'picker', name)
 
     def _start_textarea(self, a):
         self.textarea = _TextArea(a.get('name', ''), '', _number(a, 'rows', 3), _number(a, 'cols', 30))
 
     def _start_select(self, a):
-        self.push('select', 'select', a.get('name', ''), _number(a, 'size', 1), 'multiple' in a)
+        size = _number(a, 'size', 1)
+        self.push('select', 'select', a.get('name', ''), 0 if size <= 1 else size, 'multiple' in a)
 
     def _start_option(self, a):
         self.option = _Option(a.get('value'), 'selected' in a, '')
