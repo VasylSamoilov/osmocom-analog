@@ -17,6 +17,7 @@ Repo: `~/projects/osmocom-analog-ermes`, branch `ermes`. Build: `~/.cache/sdrang
 | kalibrate-uhd/-rtl, GSM-900 ch 76 | +4.168 kHz = 4.39 ppm slow (±6 Hz) | +14.023 kHz = 14.76 ppm slow | +312 Hz = -0.33 ppm |
 | recalibrate (af61683), ch 76 / 103 / 49 | 4.392 / 4.389 / 4.471 ppm | 14.761 ppm (ch 76) | not run |
 | recalibrate, GSM-1800 ch 715 | 4.403 ppm | - | - |
+| recalibrate --band 900, 2026-12-19 17:47 (log ~/.cache/sdrangel-rp-mobitex/calib/b210-1747.log, rtl-1748.log) | 4.364 ppm (2 towers agree: 4.366 / 4.362; a third 4.077, not stored) | - | -0.76 / -1.00 ppm on 2 towers, disagree, no value (cold RTL) |
 | Error at 169.625 MHz (ERMES ch 9) | ≈ -745 Hz (the standard allows ±200 Hz) | ≈ -2.5 kHz | ≈ -56 Hz |
 
 - **Towers, all confirmed by their decoded ID:**

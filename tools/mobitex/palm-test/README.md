@@ -53,7 +53,7 @@ layer's code):
 | drop E8C | 0xE8C | received frames dropped: no buffer |
 | drop EA8 | 0xEA8 | received frames dropped while the host waited for the MAC |
 | frq | 0xF68, 0xF6A | frequency corrections applied, undone |
-| off | 0x1574 | the frequency offset the receiver measured (raw word, unit not known) |
+| off | 0x1574 | the frequency error the receiver measured (raw word, 3584 counts = 1000 Hz; the radio steers it to 0x1922, see docs/mobitex/palm-vii-frequency.md) |
 | sig | 0x1578 | the received signal (dBµV) |
 | temp | 0x1584, 0x1926 | the radio's last temperature reading (byte, raw 5-bit code: the low 5 bits; unit not known) and the code at which the radio may adjust its frequency (word; 0x13 = 19 on the units seen) |
 | rx hdr, blk | 0xE94, 0xE98 | header and block messages from the receiver |
