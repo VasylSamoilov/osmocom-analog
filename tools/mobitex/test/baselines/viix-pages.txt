@@ -1,7 +1,6 @@
 Access request ABD
 acknowledged
 Gateway: MAN
-Gateway: returned
 RX Frame: ABD
 RX Frame: ACK
 RX Frame: MRM
