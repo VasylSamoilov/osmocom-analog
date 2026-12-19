@@ -17,6 +17,7 @@
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
 #include "../libfsk/gmsk.h"
+#include "../libmobile/afc.h"
 #include "mobitex.h"
 #include "frame.h"
 #include "dsp.h"
@@ -40,6 +41,24 @@
 #define RX_DC_HUNT_BITS		16.0
 #define RX_DC_FRAME_BITS	64.0
 
+/* AFC (libmobile/afc.c, as the pager receivers use it). The slicer limits the signal to the
+ * nominal deviation around its centre, the channel's centre; while searching the sync, the mean
+ * of the last RX_HUNT_BITS bits' values (the carrier before a burst and the bit sync are
+ * balanced) moves the centre onto a carrier more than RX_CENTRE_RANGE off. The hunting channel
+ * filter is the one without AFC (Carson): it passes a carrier the AFC's range off. At the sync
+ * the matched bits are fitted to their levels: the DC is the burst's offset; a burst further off
+ * than the slicer's range is sliced around it and the demodulator is trimmed onto its carrier;
+ * the channel filter is narrowed for the frame. When the frame ends the trim
+ * is cleared and the hunting filter set again: each burst is received on its own. */
+#define RX_HUNT_BITS		32
+#define RX_CENTRE_RANGE		0.5	/* of the deviation */
+#define RX_AFC_RANGE_HZ		6000.0	/* below half the channel spacing of 12.5 kHz */
+#define RX_SIDEBANDS		2.0	/* a filter's width is both sidebands */
+/* The frame's channel filter each side of the deviation (Hz): the GMSK's main lobe (half the bit
+ * rate) and room for the IIR filter's edge: with half the bit rate alone strong bursts lose
+ * frames. */
+#define RX_FRAME_ROOM_HZ	(0.75 * MOBITEX_BAUD)
+
 /* The bit clock: a phase from 0 to 1 per bit. A bit edge is at phase 0.5, the bit is sampled
  * when the phase wraps (mid-bit). Each transition pulls the phase towards the edge by the gain. */
 #define RX_EDGE_PHASE		0.5
@@ -50,6 +69,17 @@
 #define RX_BITSYNC_MATCH_BITS	8
 #define RX_BITSYNC_MATCH_MASK	((1U << RX_BITSYNC_MATCH_BITS) - 1)
 #define RX_FRSYNC_MASK		((1U << MOBITEX_FRSYNC_BITS) - 1)
+
+/* The offset fit at the sync takes the bits the sync search matched (the last bits of the bit
+ * sync and the frame sync). A bit's value is the mean of its samples from this phase to its
+ * middle. */
+#define RX_OFFSET_FIT_BITS	(RX_BITSYNC_MATCH_BITS + MOBITEX_FRSYNC_BITS)
+#define RX_BIT_VALUE_PHASE	0.75
+
+/* The deviation the sync bits fit at, of the nominal deviation: the runs of two bits of the GMSK
+ * (BT 0.3) do not reach the full deviation; real bursts fit at 0.60 to 0.72. A fit outside 0.6 to
+ * 1.6 of it (afc_fit()) is noise that matched the sync, the search goes on. */
+#define RX_SYNC_FIT_LEVEL	0.66
 
 /* Init transceiver instance. */
 int dsp_init_sender(mobitex_t *mobitex, int samplerate, double deviation, double polarity)
@@ -78,6 +108,13 @@ int dsp_init_sender(mobitex_t *mobitex, int samplerate, double deviation, double
 	mobitex->fsk_polarity = polarity;
 	gmsk_mod_init(&mobitex->fsk_mod, samplerate, (double)MOBITEX_BAUD, MOBITEX_GMSK_BT, mobitex->fsk_deviation,
 		      polarity);
+
+	/* AFC: a sample value of 1.0 is the deviation (Hz); hunting at Carson, receiving the frame
+	 * narrowed at the sync */
+	afc_init(&mobitex->fsk_rx_afc, &mobitex->sender, RX_AFC_RANGE_HZ, deviation);
+	afc_set_filter(&mobitex->fsk_rx_afc, RX_SIDEBANDS * (deviation + MOBITEX_MAX_MODULATION_HZ),
+		       RX_SIDEBANDS * (deviation + RX_FRAME_ROOM_HZ), -1.0);
+	afc_set_each_reception(&mobitex->fsk_rx_afc);
 
 	mobitex->fsk_rx_phase = 0;
 	mobitex->fsk_rx_lastbit = 0;
@@ -170,16 +207,38 @@ again:
 		goto again;
 }
 
+/* A bit while searching the sync: its value into the AFC's history. A hunting mean of the last
+ * bits further off than the slicer's own range is the centre the bits are sliced against; back
+ * within the range, the slicer's centre is the channel's again and its DC the mean. */
+static void rx_hunt_bit(mobitex_t *mobitex)
+{
+	double mean, dev;
+
+	afc_symbol(&mobitex->fsk_rx_afc, (mobitex->fsk_rx_bit_n > 0) ? mobitex->fsk_rx_bit_sum / mobitex->fsk_rx_bit_n
+								     : mobitex->fsk_rx_centre + mobitex->fsk_rx_dc);
+	mobitex->fsk_rx_bit_sum = 0.0;
+	mobitex->fsk_rx_bit_n = 0;
+	if (!afc_hunt(&mobitex->fsk_rx_afc, RX_HUNT_BITS, &mean, &dev))
+		return;
+	if (fabs(mean) > RX_CENTRE_RANGE) {
+		mobitex->fsk_rx_centre = mean;
+		mobitex->fsk_rx_dc = 0.0;
+	} else if (mobitex->fsk_rx_centre != 0.0) {
+		mobitex->fsk_rx_centre = 0.0;
+		mobitex->fsk_rx_dc = mean;
+	}
+}
+
 /* Demodulates one sample. Returns 1 when the bit clock samples a bit, which is then in *bit. */
 static int rx_demodulate(mobitex_t *mobitex, sample_t sample, uint8_t *bit)
 {
-	double level = sample;
+	double level = sample - mobitex->fsk_rx_centre;
 	double dc_rate;
 	uint8_t high;
 
-	/* The carrier offset between the mobile and the base shifts the demodulated signal, so the
-	 * bits are sliced against its DC. The signal is limited to the nominal deviation first: the
-	 * FM noise between bursts is far larger and would drag the DC away just before a burst. */
+	/* The bits are sliced against the DC of the demodulated signal around the centre. The signal
+	 * is limited to the nominal deviation around the centre first: the FM noise between bursts is
+	 * far larger and would drag the DC away just before a burst. */
 	if (level > DSP_DEVIATION)
 		level = DSP_DEVIATION;
 	else if (level < -DSP_DEVIATION)
@@ -188,6 +247,13 @@ static int rx_demodulate(mobitex_t *mobitex, sample_t sample, uint8_t *bit)
 							     : mobitex->fsk_bitstep / RX_DC_FRAME_BITS;
 	mobitex->fsk_rx_dc += (level - mobitex->fsk_rx_dc) * dc_rate;
 	level -= mobitex->fsk_rx_dc;
+
+	/* while searching the sync: the bit's value for the hunting mean and the fit, from a quarter
+	 * bit before its middle, not limited */
+	if (mobitex->fsk_rx_state == MOBITEX_RX_HUNT && mobitex->fsk_rx_phase >= RX_BIT_VALUE_PHASE) {
+		mobitex->fsk_rx_bit_sum += sample;
+		mobitex->fsk_rx_bit_n++;
+	}
 
 	high = (level * mobitex->fsk_polarity > 0.0);
 	if (high != (mobitex->fsk_rx_lastbit != 0)) {
@@ -199,6 +265,8 @@ static int rx_demodulate(mobitex_t *mobitex, sample_t sample, uint8_t *bit)
 		return 0;
 	mobitex->fsk_rx_phase -= 1.0;
 	*bit = mobitex->fsk_rx_lastbit;
+	if (mobitex->fsk_rx_state == MOBITEX_RX_HUNT)
+		rx_hunt_bit(mobitex);
 	return 1;
 }
 
@@ -212,6 +280,66 @@ static int rx_bitsync_matches(const mobitex_t *mobitex, uint32_t received)
 
 	received &= RX_BITSYNC_MATCH_MASK;
 	return received == own || received == other;
+}
+
+/* AFC at the sync just found: the matched bits fitted to their levels give the burst's offset.
+ * A burst further off than the slicer's range is sliced around it and the demodulator trimmed
+ * onto its carrier; the channel filter is narrowed, both from the next block on. Returns 0 if the
+ * bits do not fit. */
+static int rx_burst_offset(mobitex_t *mobitex)
+{
+	afc_t *afc = &mobitex->fsk_rx_afc;
+	double levels[RX_OFFSET_FIT_BITS];
+	double dc, dev;
+	int i;
+
+	/* a bit 1 is a value of the polarity's sign, oldest bit first */
+	for (i = 0; i < RX_OFFSET_FIT_BITS; i++)
+		levels[i] = ((mobitex->fsk_rx_word >> (RX_OFFSET_FIT_BITS - 1 - i)) & 1) ? mobitex->fsk_polarity
+											: -mobitex->fsk_polarity;
+	if (!afc_fit(afc, levels, RX_OFFSET_FIT_BITS, 0, RX_SYNC_FIT_LEVEL * DSP_DEVIATION, &dc, &dev)) {
+		LOGP_CHAN(DDSP, LOGL_DEBUG, "Sync bits do not fit their levels, no sync.\n");
+		return 0;
+	}
+	mobitex->rx_offset_hz = afc->trim_block + dc * afc->dev_hz;
+	mobitex->rx_offset_dev_hz = dev * afc->dev_hz;
+	mobitex->rx_offset_logged = 0;
+	if (fabs(dc) > RX_CENTRE_RANGE) {
+		mobitex->fsk_rx_centre = dc;
+		mobitex->fsk_rx_dc = 0.0;
+		afc_measured(afc, dc);
+		return 1;
+	}
+	/* within the slicer's range: sliced against its own DC, the demodulator not moved */
+	if (mobitex->fsk_rx_centre != 0.0) {
+		mobitex->fsk_rx_centre = 0.0;
+		mobitex->fsk_rx_dc = dc;
+	}
+	afc_measured(afc, 0.0);
+	return 1;
+}
+
+/* Logs the frame's carrier offset once, with the mobile's MAN when the first block gave it. */
+static void rx_burst_offset_log(mobitex_t *mobitex, int with_man)
+{
+	if (mobitex->rx_offset_logged)
+		return;
+	mobitex->rx_offset_logged = 1;
+	if (with_man)
+		LOGP_CHAN(DDSP, LOGL_INFO, "RX burst offset %+.0f Hz, MAN=%06X (deviation %.0f Hz).\n",
+			  mobitex->rx_offset_hz, mobitex->link_control.man, mobitex->rx_offset_dev_hz);
+	else
+		LOGP_CHAN(DDSP, LOGL_INFO, "RX burst offset %+.0f Hz (deviation %.0f Hz).\n",
+			  mobitex->rx_offset_hz, mobitex->rx_offset_dev_hz);
+}
+
+/* The frame ends: the trim is cleared and the hunting filter set again from the next block on,
+ * and the search for the next sync starts. */
+static void rx_hunt(mobitex_t *mobitex)
+{
+	rx_burst_offset_log(mobitex, 0);
+	afc_release(&mobitex->fsk_rx_afc, 0);
+	mobitex->fsk_rx_state = MOBITEX_RX_HUNT;
 }
 
 /* Searches the bits for the bit sync and frame sync; on both, the frame header comes next. */
@@ -228,6 +356,8 @@ static void rx_sync_search(mobitex_t *mobitex, uint8_t bit)
 	if (frsync_polarity == 0)
 		return;
 
+	if (!rx_burst_offset(mobitex))
+		return;
 	if (frsync_polarity < 0) {
 		mobitex->fsk_polarity = -mobitex->fsk_polarity;
 		LOGP_CHAN(DDSP, LOGL_INFO, "Inverted polarity detected, flipping.\n");
@@ -275,7 +405,7 @@ static void rx_header(mobitex_t *mobitex, uint8_t bit)
 	memset(&header, 0, sizeof(header));
 	if (mobitex_decode_header(mobitex->rx_block_buf, &header) < 0) {
 		LOGP_CHAN(DDSP, LOGL_NOTICE, "Header FEC failure, returning to HUNT.\n");
-		mobitex->fsk_rx_state = MOBITEX_RX_HUNT;
+		rx_hunt(mobitex);
 		return;
 	}
 	mobitex->frame_header = header;
@@ -285,7 +415,7 @@ static void rx_header(mobitex_t *mobitex, uint8_t bit)
 	if (mobitex->ramnet && (header.cflags & rx_header_only_flags(mobitex)) != 0) {
 		LOGP_CHAN(DDSP, LOGL_DEBUG, "RAMnet: CFlags!=0, no data blocks.\n");
 		mobitex_explain_header_only(mobitex, "header only");
-		mobitex->fsk_rx_state = MOBITEX_RX_HUNT;
+		rx_hunt(mobitex);
 		return;
 	}
 	rx_frame_start(mobitex);
@@ -307,7 +437,7 @@ static int rx_short_block(mobitex_t *mobitex)
 	 && fec_errors <= MOBITEX_MAX_FEC_ERRORS) {
 		mobitex_explain_short_block(mobitex, data, fec_errors);
 		mobitex_rx_sbf_ack(mobitex, data);
-		mobitex->fsk_rx_state = MOBITEX_RX_HUNT;
+		rx_hunt(mobitex);
 		return 1;
 	}
 	LOGP_CHAN(DDSP, LOGL_INFO, "Uplink CFlags bit 0, no short block (FEC %d): a normal block.\n", fec_errors);
@@ -331,6 +461,7 @@ static void rx_block_good(mobitex_t *mobitex, const uint8_t data[MOBITEX_DATA_BY
 		  mobitex->link_control.man,
 		  mobitex->link_control.frame_id,
 		  mobitex->link_control.block_length);
+	rx_burst_offset_log(mobitex, 1);
 }
 
 /* Marks a block that failed its CRC or had too many FEC errors. The bitmap has bit n for block n;
@@ -366,11 +497,11 @@ static void rx_block_end(mobitex_t *mobitex)
 	if (mobitex->rx_block_number == 0 && (mobitex->rx_bad_blocks & 1)) {
 		LOGP_CHAN(DDSP, LOGL_NOTICE, "First block bad, frame dropped, returning to HUNT.\n");
 		mobitex_explain_header_only(mobitex, "first block bad (frame dropped)");
-		mobitex->fsk_rx_state = MOBITEX_RX_HUNT;
+		rx_hunt(mobitex);
 		return;
 	}
 	if (mobitex->rx_block_number == 0 && mobitex_rx_first_block_refused(mobitex)) {
-		mobitex->fsk_rx_state = MOBITEX_RX_HUNT;
+		rx_hunt(mobitex);
 		return;
 	}
 
@@ -383,11 +514,11 @@ static void rx_block_end(mobitex_t *mobitex)
 		LOGP_CHAN(DDSP, LOGL_INFO, "Frame complete: %d blocks received.\n",
 			  mobitex->rx_block_number);
 		mobitex_rx_frame_complete(mobitex);
-		mobitex->fsk_rx_state = MOBITEX_RX_HUNT;
+		rx_hunt(mobitex);
 	}
 	if (mobitex->rx_block_number >= MOBITEX_MAX_BLOCKS) {
 		LOGP_CHAN(DDSP, LOGL_NOTICE, "Max blocks reached, returning to HUNT.\n");
-		mobitex->fsk_rx_state = MOBITEX_RX_HUNT;
+		rx_hunt(mobitex);
 	}
 }
 
@@ -422,11 +553,20 @@ void sender_receive(sender_t *sender, sample_t *samples, int count, double rf_le
 {
 	mobitex_t *mobitex = (mobitex_t *)sender;
 	uint8_t bit;
+	double shift;
 	int i;
 	(void)rf_level_db;
 
 	if (!mobitex->rx)
 		return;
+
+	/* AFC: a trim set while the last block was decoded moves the demodulated signal from this
+	 * block on (sample units): the slicer's centre follows it, the AFC's history has already */
+	shift = afc_block(&mobitex->fsk_rx_afc, count, mobitex->samplerate);
+	if (shift != 0.0) {
+		mobitex->fsk_rx_centre += shift;
+		mobitex->fsk_rx_bit_sum += shift * mobitex->fsk_rx_bit_n;
+	}
 
 	for (i = 0; i < count; i++) {
 		mobitex->rx_samples++;

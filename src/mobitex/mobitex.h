@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <time.h>
 #include "../libmobile/sender.h"
+#include "../libmobile/afc.h"
 #include "../libfsk/gmsk.h"
 
 /* Units */
@@ -917,7 +918,14 @@ typedef struct mobitex {
 	/* DSP state */
 	double              fsk_deviation;
 	double              fsk_polarity;
-	double              fsk_rx_dc;          /* DC of the demodulated signal (carrier offset), sliced against */
+	double              fsk_rx_dc;          /* DC of the demodulated signal from the centre, sliced against */
+	double              fsk_rx_centre;      /* the centre of the slicer's range (1.0 = the deviation) */
+	double              fsk_rx_bit_sum;     /* the sum of the bit's samples from a quarter bit before its middle */
+	int                 fsk_rx_bit_n;
+	afc_t               fsk_rx_afc;         /* the bits' values while searching, the fit at the sync, the trim */
+	double              rx_offset_hz;       /* carrier offset of the frame being received (Hz) */
+	double              rx_offset_dev_hz;   /* the deviation its sync bits fitted at (Hz) */
+	int                 rx_offset_logged;   /* the frame's offset was logged */
 	double              fsk_bitduration;
 	double              fsk_bitstep;
 	gmsk_mod_t          fsk_mod;                /* TX symbols */

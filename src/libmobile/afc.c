@@ -1,4 +1,4 @@
-/* AFC for the FSK paging receivers (FLEX, POCSAG, GSC)
+/* AFC for the FSK receivers (FLEX, POCSAG, GSC, the Mobitex base)
  *
  * (C) 2026 by Vasyl Samoilov <vasyl.samoilov@gmail.com>
  * All Rights Reserved
@@ -35,6 +35,11 @@ void afc_set_filter(afc_t *afc, double hunt_hz, double track_hz, double narrow_h
 	afc->narrow_hz = narrow_hz;
 	afc->tracking = 0;
 	afc->bw_applied = 0;	/* at the first block (the SDR is open then) */
+}
+
+void afc_set_each_reception(afc_t *afc)
+{
+	afc->each_reception = 1;
 }
 
 void afc_symbol(afc_t *afc, double raw)
@@ -141,12 +146,11 @@ void afc_measured(afc_t *afc, double dc)
 	}
 }
 
-void afc_release(afc_t *afc, int decoded)
+/* the hunt centre after a reception with fits */
+static void afc_learn(afc_t *afc, int decoded)
 {
 	double step;
 
-	if (afc->range <= 0.0 || afc->fits == 0)
-		return;
 	step = afc->trim - afc->hunt_centre;
 	if (afc->fits >= 2 || decoded)
 		afc->confirmed = 1;
@@ -171,6 +175,14 @@ void afc_release(afc_t *afc, int decoded)
 		afc->unconfirmed_step = step;
 		afc->unconfirmed_age = 0;
 	}
+}
+
+void afc_release(afc_t *afc, int decoded)
+{
+	if (afc->range <= 0.0 || afc->fits == 0)
+		return;
+	if (!afc->each_reception)
+		afc_learn(afc, decoded);
 	afc->fits = 0;
 	afc_set_trim(afc, afc->hunt_centre);
 	/* hunting wide again */

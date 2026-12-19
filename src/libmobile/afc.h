@@ -1,4 +1,4 @@
-/* AFC for the FSK paging receivers (FLEX, POCSAG, GSC)
+/* AFC for the FSK receivers (FLEX, POCSAG, GSC, the Mobitex base)
  *
  * (C) 2026 by Vasyl Samoilov <vasyl.samoilov@gmail.com>
  * All Rights Reserved
@@ -59,6 +59,7 @@ typedef struct afc {
 	double		hunt_bw, track_bw, narrow_hz;
 	int		tracking;
 	int		bw_applied;	/* the hunting filter was set */
+	int		each_reception;	/* each reception trimmed on its own, the hunt centre stays 0 */
 } afc_t;
 
 void afc_init(afc_t *afc, struct sender *sender, double range_hz, double dev_hz);
@@ -66,6 +67,10 @@ void afc_init(afc_t *afc, struct sender *sender, double range_hz, double dev_hz)
  * track_hz once a fit is closer than narrow_hz (< 0: at the first fit);
  * only with the AFC on (range > 0) */
 void afc_set_filter(afc_t *afc, double hunt_hz, double track_hz, double narrow_hz);
+/* for a receiver of several transmitters, each with its own offset (a base
+ * station's uplink): a reception's trim is cleared when it ends, nothing of it
+ * moves the hunt centre */
+void afc_set_each_reception(afc_t *afc);
 /* a symbol's raw value (DC included, sample units) */
 void afc_symbol(afc_t *afc, double raw);
 /* hunting: mean of the last n symbols (DC) and the mean distance from it
