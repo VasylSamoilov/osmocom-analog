@@ -13,7 +13,7 @@
  *   Mail  INetLib's mail socket: a message to the handheld itself, back
  *   All   all of them, with a summary
  *   Idle  (menu, remote) the network open for a while: every minute one ping
- *         to the Host, one UDP echo to 10.255.255.254 and the radio counters
+ *         to the Host, one UDP echo to the Host and the radio counters
  * While it runs it holds one UDP socket open: the Palm keeps its radio up while
  * a socket is open. With Remote on (menu), a PC on the cradle serial port can
  * start the tests and receives the output (remote.c).
@@ -128,7 +128,7 @@ static Int16 TestAll(Int16 *ran)
 }
 
 /* The network stays open for secs seconds; every IDLE_SNAP_S seconds one ping to the Host, one UDP echo
- * to TUN_HOST at the Port (the compressed UDP/IP form) and a counter snapshot, nothing else is sent; the
+ * to the Host at the Port and a counter snapshot, nothing else is sent; the
  * Palm does not switch itself off meanwhile */
 static void TestIdle(UInt32 secs)
 {
@@ -154,7 +154,7 @@ static void TestIdle(UInt32 secs)
 			IdlePing(host, ++pings);
 			if (stopped)
 				return;
-			IdleUdp(TUN_HOST, port, pings);
+			IdleUdp(host, port, pings);
 			if (stopped)
 				return;
 			CtrSnap("idle");
