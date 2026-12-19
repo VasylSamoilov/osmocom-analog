@@ -121,6 +121,7 @@ void Say(const Char *s)
 	out[n + m] = '\n';
 	out[n + m + 1] = 0;
 	Show();
+	RemoteLine(s);
 }
 
 void SayErr(const Char *what, Err err)

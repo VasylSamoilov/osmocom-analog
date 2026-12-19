@@ -140,12 +140,12 @@ static Boolean Snap(const Char *what, Counters *c)
 	return true;
 }
 
-/* A snapshot after a test step, named by the step */
-void CtrSnap(const Char *what)
+/* A snapshot after a test step, named by the step; false when the counters cannot be read */
+Boolean CtrSnap(const Char *what)
 {
 	Counters c;
 
-	Snap(what, &c);
+	return Snap(what, &c);
 }
 
 /* The start of a test run, the network open: the first snapshot */

@@ -13,10 +13,11 @@
  *   Mail  INetLib's mail socket: a message to the handheld itself, back
  *   All   all of them, with a summary
  * While it runs it holds one UDP socket open: the Palm keeps its radio up while
- * a socket is open.
+ * a socket is open. With Remote on (menu), a PC on the cradle serial port can
+ * start the tests and receives the output (remote.c).
  *
  * Build: make (prc-tools-remix with the Palm OS 3.5 SDK). Host side:
- * echo-server.py. See README.md.
+ * echo-server.py, mbxremote.py. See README.md.
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -27,6 +28,35 @@
 #include "app.h"
 
 #define ALL_TESTS	8
+
+/* Tests by index: All's tests 0 to ALL_TESTS - 1, then these */
+#define TEST_INFO	ALL_TESTS
+#define TEST_ALL	(ALL_TESTS + 1)
+#define REMOTE_TESTS	(ALL_TESTS + 2)	/* the tests a remote RUN can name */
+#define TEST_WEB_FORM	REMOTE_TESTS	/* the Web button: the URL field and the check boxes */
+
+/* Each test's name in the output and in its memo, and as a remote RUN names it */
+static const Char *testNames[REMOTE_TESTS] = { "TCP 10/8", "TCP host", "UDP host", "ping 10/8", "ping host", "CTP",
+						"Web", "Mail", "Info", "All" };
+static const Char *remoteNames[REMOTE_TESTS] = { "TCP10", "TCP", "UDP", "PING10", "PING", "CTP", "WEB", "MAIL",
+						 "INFO", "ALL" };
+
+/* The test a remote RUN names, by its index; -1 for an unknown name */
+Int16 TestIndex(const Char *name)
+{
+	Int16 i;
+
+	for (i = 0; i < REMOTE_TESTS; i++)
+		if (!StrCaselessCompare(name, remoteNames[i]))
+			return i;
+	return -1;
+}
+
+/* The remote name of test i; NULL past the last */
+const Char *TestRemoteName(Int16 i)
+{
+	return i >= 0 && i < REMOTE_TESTS ? remoteNames[i] : NULL;
+}
 
 static Boolean AllTest(Int16 i, const Char *host, UInt16 port)
 {
@@ -50,117 +80,116 @@ static Boolean AllTest(Int16 i, const Char *host, UInt16 port)
 	}
 }
 
-/* All tests in turn; a stop ends the run after the test that runs, the summary shows those that ran */
-static void TestAll(void)
+/* All tests in turn; a stop ends the run after the test that runs, the summary shows those that ran.
+ * Returns how many passed, *ran how many ran. */
+static Int16 TestAll(Int16 *ran)
 {
-	static const Char *names[ALL_TESTS] = { "TCP 10/8", "TCP host", "UDP host", "ping 10/8", "ping host", "CTP",
-						"Web", "Mail" };
 	Boolean r[ALL_TESTS];
 	Char line[48];
 	UInt16 port = (UInt16)StrAToI(FieldText(PortField));
 	const Char *host = FieldText(HostField);
-	Int16 i, ran = 0, pass = 0;
+	Int16 i, pass = 0;
 
+	*ran = 0;
 	if (!NetUp())
-		return;
+		return 0;
 	TestInfo();
-	while (ran < ALL_TESTS && !stopped) {
-		r[ran] = AllTest(ran, host, port);
-		CtrSnap(names[ran]);
-		ran++;
+	while (*ran < ALL_TESTS && UserEvents()) {
+		r[*ran] = AllTest(*ran, host, port);
+		CtrSnap(testNames[*ran]);
+		(*ran)++;
 	}
 	Say("---- summary ----");
-	for (i = 0; i < ran; i++) {
-		StrPrintF(line, "%s: %s", names[i], r[i] ? "OK" : "FAILED");
+	for (i = 0; i < *ran; i++) {
+		StrPrintF(line, "%s: %s", testNames[i], r[i] ? "OK" : "FAILED");
 		Say(line);
 		pass += r[i];
 	}
-	StrPrintF(line, "%d of %d passed", pass, ran);
+	StrPrintF(line, "%d of %d passed", pass, *ran);
 	Say(line);
-	if (ran < ALL_TESTS) {
-		StrPrintF(line, "stopped: %d of %d tests ran", ran, ALL_TESTS);
+	if (*ran < ALL_TESTS) {
+		StrPrintF(line, "stopped: %d of %d tests ran", *ran, ALL_TESTS);
 		Say(line);
 	}
 	CtrRunEnd();
+	return pass;
 }
 
-static void RunTest(UInt16 id)
+/* One test run, named name in its memo and to the PC */
+static void Run(const Char *name, Int16 test)
 {
 	UInt16 port = (UInt16)StrAToI(FieldText(PortField));
 	const Char *host = FieldText(HostField);
+	Int16 pass = 0, ran = 1;
 
-	switch (id) {
-	case TcpButton:
-		TestTcp(host, port);
-		break;
-	case UdpButton:
-		TestUdp(host, port);
-		break;
-	case PingButton:
-		TestPing(host);
-		break;
-	case CtpButton:
-		TestCtp();
-		break;
-	case WebButton:
-		TestWebManual();
-		break;
-	case MailButton:
-		TestMail();
-		break;
-	case InfoButton:
-		TestInfo();
-		break;
-	case AllButton:
-		TestAll();
-		break;
+	RunStart(name);
+	if (NetUp()) {
+		CtrRunStart();
+		switch (test) {
+		case TEST_INFO:
+			TestInfo();
+			ran = NO_VERDICT;
+			break;
+		case TEST_WEB_FORM:
+			TestWebManual();
+			ran = NO_VERDICT;
+			break;
+		case TEST_ALL:
+			pass = TestAll(&ran);
+			break;
+		default:
+			pass = AllTest(test, host, port);
+			break;
+		}
+		CtrRunEnd();
 	}
-}
-
-/* The test a button starts, as named in its memo; NULL for the other buttons */
-static const Char *TestName(UInt16 id)
-{
-	switch (id) {
-	case TcpButton:
-		return "TCP";
-	case UdpButton:
-		return "UDP";
-	case PingButton:
-		return "Ping";
-	case CtpButton:
-		return "CTP";
-	case WebButton:
-		return "Web";
-	case MailButton:
-		return "Mail";
-	case InfoButton:
-		return "Info";
-	case AllButton:
-		return "All";
-	}
-	return NULL;
+	RunEnd();
+	RemoteEnd(name, pass, ran);
 }
 
 static Boolean Button(UInt16 id)
 {
-	const Char *name = TestName(id);
-
-	if (name) {
-		RunStart(name);
-		if (NetUp()) {
-			CtrRunStart();
-			RunTest(id);
-			CtrRunEnd();
-		}
-		RunEnd();
-		return true;
-	}
 	switch (id) {
+	case TcpButton:
+		Run("TCP", 1);
+		return true;
+	case UdpButton:
+		Run("UDP", 2);
+		return true;
+	case PingButton:
+		Run("Ping", 4);
+		return true;
+	case CtpButton:
+		Run("CTP", 5);
+		return true;
+	case WebButton:
+		Run("Web", TEST_WEB_FORM);
+		return true;
+	case MailButton:
+		Run("Mail", 7);
+		return true;
+	case InfoButton:
+		Run("Info", TEST_INFO);
+		return true;
+	case AllButton:
+		Run("All", TEST_ALL);
+		return true;
 	case ClearButton:
 		LogClear();
 		return true;
 	}
 	return false;
+}
+
+/* The PC's commands; a RUN starts here, outside any other test */
+static void RemoteIdle(void)
+{
+	Int16 test;
+
+	RemotePoll();
+	test = RemoteTakeRun();
+	if (test >= 0)
+		Run(testNames[test], test);
 }
 
 /* The up and down buttons scroll the output a page */
@@ -189,6 +218,12 @@ static Boolean MainHandler(EventType *e)
 	switch (e->eType) {
 	case ctlSelectEvent:
 		return Button(e->data.ctlSelect.controlID);
+	case menuEvent:
+		if (e->data.menu.itemID == RemoteOnItem || e->data.menu.itemID == RemoteOffItem) {
+			RemoteSet(e->data.menu.itemID == RemoteOnItem);
+			return true;
+		}
+		return false;
 	case sclRepeatEvent:
 		Scroll(e);
 		return false;
@@ -203,10 +238,19 @@ static Boolean MainHandler(EventType *e)
 	}
 }
 
+/* How long the event loop waits for an event: the port is read and the signal bars drawn between */
+static Int32 EventWait(void)
+{
+	if (remoteOn)
+		return REMOTE_POLL_TICKS;
+	return inetOpen ? SysTicksPerSecond() : evtWaitForever;
+}
+
 static void Close(void)
 {
 	Err err;
 
+	RemoteClose();
 	if (inetOpen)
 		INetLibClose(inetRef, inetH);
 	if (netOpen) {
@@ -240,12 +284,11 @@ UInt32 PilotMain(UInt16 cmd, MemPtr pbp, UInt16 flags)
 	FrmDrawForm(frm);
 	Say("MbxTest: every way to use the radio. All runs everything.");
 	do {
-		EvtGetEvent(&e, inetOpen ? SysTicksPerSecond() : evtWaitForever);
-		if (SysHandleEvent(&e))
-			continue;
-		if (MenuHandleEvent(NULL, &e, &err))
-			continue;
-		FrmDispatchEvent(&e);
+		EvtGetEvent(&e, EventWait());
+		if (!SysHandleEvent(&e) && !MenuHandleEvent(NULL, &e, &err))
+			FrmDispatchEvent(&e);
+		if (e.eType != appStopEvent)
+			RemoteIdle();
 	} while (e.eType != appStopEvent);
 	Close();
 	return 0;

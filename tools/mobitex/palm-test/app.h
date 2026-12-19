@@ -48,6 +48,7 @@ void ShowText(const UInt8 *p, UInt32 n, Int16 maxLines);
 
 /* wait.c: waiting while the user can stop a test (Stop, Home) or scroll */
 extern Boolean stopped;
+Boolean Running(void);
 void RunStart(const Char *name);
 void RunEnd(void);
 Boolean UserEvents(void);
@@ -56,11 +57,27 @@ Int16 Receive(NetSocketRef s, void *buf, UInt16 size, void *from, UInt16 *fromLe
 Err INetRead(MemHandle sock, void *buf, UInt32 n, UInt32 *got);
 Err INetClose(MemHandle sock);
 
+/* remote.c: commands from the PC and the output to it over the cradle serial port */
+#define REMOTE_POLL_TICKS	((Int32)SysTicksPerSecond() / 5)	/* the longest wait before the port is read */
+#define NO_VERDICT	(-1)		/* a run without a check (Info, the Web button) */
+extern Boolean remoteOn;
+void RemoteSet(Boolean on);
+void RemoteClose(void);
+void RemotePoll(void);
+Int16 RemoteTakeRun(void);
+void RemoteLine(const Char *s);
+void RemoteRunStart(const Char *name);
+void RemoteEnd(const Char *name, Int16 pass, Int16 ran);
+
+/* main.c: the tests a remote RUN names */
+Int16 TestIndex(const Char *name);
+const Char *TestRemoteName(Int16 i);
+
 /* memo.c: each test run's output in Memo Pad */
 void MemoSave(const Char *what, const Char *text, UInt16 n);
 
 /* ctr.c: the radio layer's counters before and after each test */
-void CtrSnap(const Char *what);
+Boolean CtrSnap(const Char *what);
 void CtrRunStart(void);
 void CtrRunEnd(void);
 

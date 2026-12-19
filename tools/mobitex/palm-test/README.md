@@ -184,10 +184,65 @@ Things to know:
   `inetSockReadyEvent`, then the read). Calls that are one blocking call are not cut short: opening the
   network, a TCP connect, the NetLib sends and the mail request.
 
+## 5. Remote control from the PC (cradle serial port)
+
+With the Palm in its cradle, a PC on the cradle's serial port can start the tests, stop them and read the
+radio counters, and receives every line of the output as it is written. In MbxTest tap the **Menu** icon,
+then **Options > Remote on** (Graffiti: command stroke, R); the output says
+`remote: on, cradle serial 57600 8N1`. **Remote off** (command stroke, O) closes the port. Remote is off at
+every start of MbxTest, so the port stays untouched unless asked for.
+
+On the PC (`pyserial`; HotSync, pilot-link and any other program on the port closed first):
+
+```
+python3 tools/mobitex/palm-test/mbxremote.py ping              # OK: MbxTest answers
+python3 tools/mobitex/palm-test/mbxremote.py run all -l all.log  # All, live, to the screen and all.log
+python3 tools/mobitex/palm-test/mbxremote.py ctr               # a snapshot of the radio counters
+python3 tools/mobitex/palm-test/mbxremote.py stop              # stops the running test
+python3 tools/mobitex/palm-test/mbxremote.py watch             # prints what MbxTest sends (also button runs)
+```
+
+`-p` gives the port (default `/dev/ttyUSB0`). Each line received is printed with the PC's time in front.
+`run` waits for the end of the run; Ctrl+C sends STOP and waits for the end. Exit codes: 0 the command was
+taken and, for `run`, the run passed (or ended, for a run without a check: INFO); 1 refused, failed or
+stopped; 2 no answer (MbxTest not open, Remote off, the Palm off or not in its cradle).
+
+The protocol, plain ASCII lines at 57600 bit/s, 8N1, no flow control. The PC sends one command a line (CR,
+LF or both end it; upper or lower case):
+
+| command | what MbxTest does |
+|---|---|
+| `PING` | answers OK |
+| `RUN <test>` | starts a test run; `<test>`: `TCP10` (TCP to 10.255.255.254), `TCP` (TCP to Host), `UDP`, `PING10` (ping 10.255.255.254), `PING` (ping Host), `CTP`, `WEB` (All's Web: raw, POST, header, LZ77, checked), `MAIL`, `INFO`, `ALL`; Host and Port are the form's fields |
+| `STOP` | stops the running test, as the Stop button does |
+| `CTR` | a snapshot of the radio counters, as `ctr remote <ticks>: ...` (the network must be open) |
+
+Each line MbxTest sends starts with a tag and `TimGetTicks()` (100 a second), the same clock as the `ctr`
+lines:
+
+| line | meaning |
+|---|---|
+| `HELLO <ticks> MbxTest remote` | the port was opened |
+| `OK <ticks> <command>` | the command was taken (for `CTR`: after its lines) |
+| `ERR <ticks> <command>: <reason>` | it was not: unknown command or test, `a test runs`, `no test runs`, `the network is not open` |
+| `RUN <ticks> <test>` | a run starts, from the PC or from a button (the name as in its memo) |
+| `L <ticks> <text>` | a line of the output, as it is written; unprintable characters as `.` |
+| `END <ticks> <test> <verdict> <passed>/<ran>` | the run ended: `PASS`, `FAIL`, `STOPPED` (Stop, Home or `STOP`), or `DONE` for a run without a check (Info, the Web button) |
+| `BYE <ticks>` | the port closes (Remote off, or MbxTest ends) |
+
+A `RUN` while a test runs is refused (`ERR ... a test runs`), not queued. MbxTest reads the port every 0.2 s,
+also while a test waits for an answer; the calls that block (opening the network, a TCP connect, the NetLib
+sends, the mail request) delay a command until they return. While Remote is on the Palm does not switch
+itself off. Lines MbxTest writes before Remote on are not sent.
+
+HotSync: the HotSync button quits MbxTest, which closes the port before HotSync opens it; on the PC the
+remote tool must be closed first, since HotSync's program needs the same port.
+
 ## Files
 
 | file | what |
 |---|---|
-| `main.c` (the form, All), `ui.c` (the output field), `wait.c` (waiting while Stop, Home and scrolling work), `memo.c` (each run in Memo Pad), `ctr.c` (the radio counters), `payload.c`, `net.c` (the Net Library), `info.c`, `ip.c` (TCP, UDP, ping), `bits.c`, `ctp.c`, `web.c`, `mail.c`; `app.h` (their declarations); `mbxtest.h`, `mbxtest.rcp` | the application (C, resources) |
+| `main.c` (the form, All), `ui.c` (the output field), `wait.c` (waiting while Stop, Home and scrolling work), `remote.c` (the PC's commands and the output over the cradle serial port), `memo.c` (each run in Memo Pad), `ctr.c` (the radio counters), `payload.c`, `net.c` (the Net Library), `info.c`, `ip.c` (TCP, UDP, ping), `bits.c`, `ctp.c`, `web.c`, `mail.c`; `app.h` (their declarations); `mbxtest.h`, `mbxtest.rcp` | the application (C, resources) |
 | `Makefile` | build with prc-tools-remix and pilrc |
 | `echo-server.py` | the host side: TCP and UDP echo, logs every exchange |
+| `mbxremote.py` | the PC side of the remote control (section 5) |

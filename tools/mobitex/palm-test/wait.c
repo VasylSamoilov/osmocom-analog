@@ -24,6 +24,11 @@ static void SetClearLabel(const Char *label)
 
 static const Char *runName;
 
+Boolean Running(void)
+{
+	return running;
+}
+
 void RunStart(const Char *name)
 {
 	stopped = false;
@@ -31,6 +36,7 @@ void RunStart(const Char *name)
 	runName = name;
 	LogRunStart();
 	SetClearLabel(stopLabel);
+	RemoteRunStart(name);
 }
 
 /* The end of a test run, finished, stopped or left with Home: its output goes to Memo Pad */
@@ -73,6 +79,7 @@ Boolean UserEvents(void)
 {
 	EventType e;
 
+	RemotePoll();
 	if (!running)
 		return true;
 	while (!quitting && (EvtSysEventAvail(false) || EvtEventAvail())) {
@@ -105,6 +112,8 @@ static Boolean SocketReady(NetSocketRef s, Err *err)
 		netFDZero(&ex);
 		netFDSet(sysFileDescStdIn, &rd);
 		netFDSet(s, &rd);
+		if (remoteOn && left > REMOTE_POLL_TICKS)
+			left = REMOTE_POLL_TICKS;
 		n = NetLibSelect(netRef, width, &rd, &wr, &ex, left, err);
 		if (n < 0 && *err != netErrTimeout)
 			return false;
@@ -132,13 +141,13 @@ static Boolean INetReady(MemHandle sock, Err *err)
 {
 	UInt32 end = TimGetTicks() + TIMEOUT_TICKS;
 	INetEventType e;
-	Int32 left;
+	Int32 left, slice = remoteOn ? REMOTE_POLL_TICKS : SLICE_TICKS;
 
 	*err = inetErrReadTimeout;
 	if (sock == readySock)
 		return true;
 	while ((left = (Int32)(end - TimGetTicks())) > 0) {
-		INetLibGetEvent(inetRef, inetH, &e, left < SLICE_TICKS ? left : SLICE_TICKS);
+		INetLibGetEvent(inetRef, inetH, &e, left < slice ? left : slice);
 		if (e.eType == inetSockReadyEvent) {
 			if (e.data.inetSockReady.sockH == sock && e.data.inetSockReady.inputReady) {
 				readySock = sock;

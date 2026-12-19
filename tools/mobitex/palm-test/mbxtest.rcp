@@ -3,9 +3,19 @@
 VERSION ID 1 "2.0"
 APPLICATIONICONNAME ID 1000 "MbxTest"
 
+MENU ID MainMenu
+BEGIN
+    PULLDOWN "Options"
+    BEGIN
+        MENUITEM "Remote on" ID RemoteOnItem "R"
+        MENUITEM "Remote off" ID RemoteOffItem "O"
+    END
+END
+
 FORM ID MainForm AT (0 0 160 160)
 NOFRAME
 USABLE
+MENUID MainMenu
 BEGIN
     TITLE "MbxTest"
     LABEL "Host" AUTOID AT (2 16)

@@ -16,3 +16,6 @@
 #define PostCheck	1015
 #define AllButton	1016
 #define MailButton	1017
+#define MainMenu	1100
+#define RemoteOnItem	1101
+#define RemoteOffItem	1102
