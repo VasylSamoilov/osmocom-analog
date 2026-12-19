@@ -18,3 +18,49 @@ b1199.613.cu8.cf32: Header: BaseID=1 AreaID=1 CFlags=0
 b1199.613.cu8.cf32: Frame complete: 1 blocks received.
 b1199.613.cu8.cf32: RX Frame: ABD (0x06) BaseID=0101 NetID=1 CFlags=0 BlkLen=1 BytesLast=0 FEC=0
 b1199.613.cu8.cf32: Access request ABD (0x06): from MAN=00002A, 14 blocks requested, attempt 1
+u130106-536.117.cu8.cf32: Sync found: frsync index 1.
+u130106-536.117.cu8.cf32: Header: BaseID=1 AreaID=1 CFlags=0
+u130106-536.117.cu8.cf32: Frame complete: 1 blocks received.
+u130106-536.117.cu8.cf32: RX Frame: ABD (0x06) BaseID=0101 NetID=1 CFlags=0 BlkLen=1 BytesLast=0 FEC=0
+u130106-536.117.cu8.cf32: Access request ABD (0x06): from MAN=01B001, 2 blocks requested, attempt 0
+u130106-536.117.cu8.cf32: Sync found: frsync index 1.
+u130106-536.117.cu8.cf32: Header: BaseID=1 AreaID=1 CFlags=0
+u130106-536.117.cu8.cf32: MRM from MAN=01B001 seq=13: 86 blocks, its access request asked for 2, dropped, not acknowledged.
+u130106-569.164.cu8.cf32: Sync found: frsync index 1.
+u130106-569.164.cu8.cf32: Header: BaseID=1 AreaID=1 CFlags=0
+u130106-569.164.cu8.cf32: Frame complete: 1 blocks received.
+u130106-569.164.cu8.cf32: RX Frame: ABD (0x06) BaseID=0101 NetID=1 CFlags=0 BlkLen=1 BytesLast=0 FEC=0
+u130106-569.164.cu8.cf32: Access request ABD (0x06): from MAN=01B001, 2 blocks requested, attempt 1
+u130106-569.164.cu8.cf32: Sync found: frsync index 1.
+u130106-569.164.cu8.cf32: Header: BaseID=1 AreaID=1 CFlags=0
+u130106-569.164.cu8.cf32: Frame complete: 2 blocks received.
+u130106-569.164.cu8.cf32: RX Frame: MRM (0x01) BaseID=0101 NetID=1 CFlags=0 BlkLen=2 BytesLast=6 FEC=0
+u130106-569.164.cu8.cf32: MRM: SenderMAN=000000 DestMAN=0F1801 Class=0 Type=0 TrafficState=OK(0) Flags=[MAILBOX ] HPID=3
+u130106-569.164.cu8.cf32: MPAK from MAN=000000 to MAN=0F1801 (18 bytes): no such subscriber here, and its sender is not known here, discarded.
+u130106-569.164.cu8.cf32: Base: sending ACK(seq=2) to MAN=01B001
+logout.cf32: Sync found: frsync index 1.
+logout.cf32: Header: BaseID=1 AreaID=1 CFlags=0
+logout.cf32: Frame complete: 1 blocks received.
+logout.cf32: RX Frame: MRM (0x01) BaseID=0101 NetID=1 CFlags=0 BlkLen=1 BytesLast=18 FEC=0
+logout.cf32: MRM: SenderMAN=00002A DestMAN=000001 Class=3 Type=6 TrafficState=OK(0) Flags=[] HPID=230
+logout.cf32: Base: sending ACK(seq=15) to MAN=00002A
+logout.cf32: Sync found: frsync index 1.
+logout.cf32: Header: BaseID=1 AreaID=1 CFlags=0
+logout.cf32: Frame complete: 1 blocks received.
+logout.cf32: RX Frame: MRM (0x01) BaseID=0101 NetID=1 CFlags=0 BlkLen=1 BytesLast=17 FEC=0
+logout.cf32: MRM: SenderMAN=0F0001 DestMAN=000001 Class=3 Type=4 TrafficState=OK(0) Flags=[] HPID=0
+logout.cf32: LOGOUT from MAN=0F0001 naming MAN=00002A: no such login, ignored.
+logout.cf32: Base: sending ACK(seq=2) to MAN=00002A
+logout.cf32: Sync found: frsync index 1.
+logout.cf32: Header: BaseID=1 AreaID=1 CFlags=0
+logout.cf32: Frame complete: 1 blocks received.
+logout.cf32: RX Frame: MRM (0x01) BaseID=0101 NetID=1 CFlags=0 BlkLen=1 BytesLast=18 FEC=0
+logout.cf32: MRM: SenderMAN=00002A DestMAN=000001 Class=3 Type=6 TrafficState=OK(0) Flags=[] HPID=230
+logout.cf32: Base: sending ACK(seq=15) to MAN=00002A
+logout.cf32: Sync found: frsync index 1.
+logout.cf32: Header: BaseID=1 AreaID=1 CFlags=0
+logout.cf32: Frame complete: 1 blocks received.
+logout.cf32: RX Frame: MRM (0x01) BaseID=0101 NetID=1 CFlags=0 BlkLen=1 BytesLast=17 FEC=0
+logout.cf32: MRM: SenderMAN=0F0001 DestMAN=000001 Class=3 Type=4 TrafficState=OK(0) Flags=[] HPID=0
+logout.cf32: LOGOUT from MAN=0F0001 naming MAN=00002A: no subscriptions defined, ignored.
+logout.cf32: Base: sending ACK(seq=2) to MAN=00002A

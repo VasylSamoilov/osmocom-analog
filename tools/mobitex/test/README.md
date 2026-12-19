@@ -8,7 +8,7 @@ Each test reduces its logs to a short summary and compares it with a stored base
 
 | Script | What it does |
 |---|---|
-| `regress.sh` | Runs the base's receiver on five uplink recordings of a real Palm VII and compares what it decoded with `baselines/recordings.txt`. No emulator; takes about a minute. |
+| `regress.sh` | Runs the base's receiver on seven uplink recordings of a real Palm VII and on a synthetic LOGOUT from a subscription not logged in, and compares what it decoded with `baselines/recordings.txt`. No emulator; takes about a minute. |
 | `cu8-to-cf32.py IN OUT` | Converts a recording (unsigned 8-bit IQ, 1.024 MS/s) into the base's file input (complex float, 240 kS/s, silence before and after). `regress.sh` calls it. |
 | `check.sh SLOT TAG [SECS] [DEVICE]` | One emulator run: Elaine, bridge, base and an emulated `PalmVII` (default) or `PalmVIIx`, `SECS` seconds long (default 100). Without user actions it opens Diagnostics, which registers the unit, and compares with `baselines/<DEVICE>.txt`. The comment at its top lists the settings for user actions (`CMDS`, `TAPS`, `SHOTS`, `MAILS`, `SETS`, `SUM_EXTRA`, `KEEP_SPOOL`, `SAVE_BACKUP`, `EXPECT_TAG`). |
 | `scenarios.sh NAME [SLOT]` | One scenario: a `check.sh` run with scripted taps, compared with `baselines/<NAME>.txt`. `scenarios.sh list` names them, `scenarios.sh all [SLOT]` runs the activation and the repeatable scenarios at once on SLOT (default 4) and the next slots. |
@@ -56,7 +56,7 @@ directory, and read the summary.
 | `MBX_TEST_OUT` | a new directory from `mktemp -d` | logs, summaries, screenshots, converted recordings |
 | `MBX_BASELINES` | `baselines/` here | where baselines are read and stored |
 | `MBX_STORE_BASELINE` | not set | set: a missing baseline is stored from this run's summary instead of failing the run |
-| `MBX_RECORDINGS` | none, required by `regress.sh` | directory with the recordings `b339.074.cu8`, `b586.072.cu8`, `b1112.593.cu8`, `b1196.098.cu8`, `b1199.613.cu8` |
+| `MBX_RECORDINGS` | none, required by `regress.sh` | directory with the recordings `b339.074.cu8`, `b586.072.cu8`, `b1112.593.cu8`, `b1196.098.cu8`, `b1199.613.cu8`, and `u130106-536.117.cu8`, `u130106-569.164.cu8` (an access request, then an MRM longer than it asked for, or one whose MPAK sender is not known to the base) |
 | `PALM_DIR` | none, required by the emulator runs | the patched emulator (`cloudpilot-bin`, `emu.sh`, see `../emu/`) and the session images `palm-vii-32-setupdone.img` and `palm-viix-man01ABCD.img` |
 | `MBX_KEYS` | none, required by the emulator runs | the gateway's key file for secure pages (`../elaine/palmsec.py genkey`) |
 | `MBX_VII_NV` | none, required by the Palm VII runs | the NV preferences of an activated Palm VII, one record per line (creator, ID, hex data): the gateway's public key record and the unit's activation record, which must match `MBX_KEYS`; kept outside the repository |

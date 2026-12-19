@@ -908,13 +908,30 @@ static int link_switch_cudp(const uint8_t *mpak, int mpak_len, uint32_t sender, 
 	    && mobitex_gw_tun_cudp(sender, dest, mpak + MPAK_HEADER_BYTES, mpak_len - MPAK_HEADER_BYTES);
 }
 
+/* Whether an MPAK can go back to this sender: the gateway, a personal subscription or a mobile this base knows,
+ * not the network itself */
+static int link_sender_known(mobitex_t *mobitex, uint32_t sender)
+{
+	uint32_t terminal;
+
+	return sender != mobitex->tx_base_man
+	    && (mobitex_gw_is_sender(sender) || psub_route(sender, &terminal) != PSUB_ROUTE_OTHER
+	     || link_mobile_get(mobitex, sender, 0));
+}
+
 /* An MPAK that cannot be switched goes back to its sender with traffic state NO_TRANSFER, for the
- * reason why */
+ * reason why. One from a sender not known here (MIS 7:31 allows only the terminal and the
+ * subscriptions logged in at it) has no one to go back to and is only logged. */
 static void link_switch_back(mobitex_t *mobitex, const uint8_t *mpak, int mpak_len, uint32_t sender, uint32_t dest,
 			     const char *why)
 {
 	uint8_t back[MOBITEX_FRAME_DATA_BYTES];
 
+	if (!link_sender_known(mobitex, sender)) {
+		LOGP_CHAN(DDSP, LOGL_NOTICE, "MPAK from MAN=%06X to MAN=%06X (%d bytes): %s, and its sender is not "
+			  "known here, discarded.\n", sender, dest, mpak_len, why);
+		return;
+	}
 	memcpy(back, mpak, mpak_len);
 	link_set_traffic_state(back, MPAK_TS_NO_TRANSFER);
 	LOGP_CHAN(DDSP, LOGL_NOTICE, "MPAK from MAN=%06X to MAN=%06X (%d bytes): %s, returned to its sender with "
@@ -959,6 +976,11 @@ static void link_sendlist_refuse(mobitex_t *mobitex, const uint8_t *mpak, int mp
 {
 	uint8_t back[MOBITEX_FRAME_DATA_BYTES];
 
+	if (!link_sender_known(mobitex, sender)) {
+		LOGP_CHAN(DDSP, LOGL_NOTICE, "MPAK from MAN=%06X (%d bytes): its address list cannot be used, and its "
+			  "sender is not known here, discarded.\n", sender, mpak_len);
+		return;
+	}
 	memcpy(back, mpak, mpak_len);
 	link_set_traffic_state(back, MPAK_TS_NO_TRANSFER);
 	LOGP_CHAN(DDSP, LOGL_NOTICE, "MPAK from MAN=%06X (%d bytes): its address list cannot be used, returned "
@@ -1021,12 +1043,9 @@ static int link_unknown_discarded(const mobitex_t *mobitex, uint32_t sender, uin
  * subscription or a mobile this base knows; to any other sender it is only logged. */
 static void link_unknown_back(mobitex_t *mobitex, uint32_t sender, const uint8_t *back, int mpak_len)
 {
-	uint32_t terminal;
-
 	if (mobitex_gw_is_sender(sender))
 		mobitex_gw_returned(back, mpak_len, MPAK_TS_NO_TRANSFER, 0);
-	else if (sender != mobitex->tx_base_man
-	      && (psub_route(sender, &terminal) != PSUB_ROUTE_OTHER || link_mobile_get(mobitex, sender, 0)))
+	else if (link_sender_known(mobitex, sender))
 		link_mpak_queue(mobitex, sender, back, mpak_len);
 }
 
@@ -1292,6 +1311,18 @@ void link_rx_access_request(mobitex_t *mobitex, uint32_t man, int blocks, uint8_
 		mo->abd_order = mobitex->link_order++;
 	mo->abd_blocks = blocks;
 	mo->abd_grant = grant;
+}
+
+/* When an MRM of this many blocks from the mobile is longer than its access request, pending or
+ * granted, asked for: the blocks requested, else 0. An MRM of up to MAX_ACCESS blocks needs no
+ * access request and is never too long. */
+int link_mrm_too_long(mobitex_t *mobitex, uint32_t man, int blocks)
+{
+	const mobitex_mobile_t *mo = link_mobile_get(mobitex, man, 0);
+
+	if (!mo || !mo->abd_blocks || blocks <= mobitex->tx_max_access || blocks <= mo->abd_blocks)
+		return 0;
+	return mo->abd_blocks;
 }
 
 /* An MRM from a mobile arrived (good or not): a grant to it is used. */

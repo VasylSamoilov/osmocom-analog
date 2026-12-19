@@ -400,6 +400,10 @@ static void rx_block_end(mobitex_t *mobitex)
 		mobitex->fsk_rx_state = MOBITEX_RX_HUNT;
 		return;
 	}
+	if (mobitex->rx_block_number == 0 && mobitex_rx_first_block_refused(mobitex)) {
+		mobitex->fsk_rx_state = MOBITEX_RX_HUNT;
+		return;
+	}
 
 	mobitex->rx_block_number++;
 	mobitex->rx_block_pos = 0;

@@ -2,7 +2,7 @@
 """Synthesize Palm VII-style uplink Mobitex frames as complex IQ (cf32) for offline osmocom tests.
 
 usage: mkup.py out.cf32 frame [frame ...]
-  frame = born | hpdata14 | abd14 | sbfack<seq>
+  frame = born | hpdata14 | logout | abd14 | sbfack<seq>
   sbfack<seq>: the extended battery saving short ACK <SBF_ACK> (MASC; docs/mobitex/14):
   header CFlags bit 0, one short block MAN 0x20|seq + CRC (6 codewords), sent twice back to back
 Each frame is a burst (bit sync 0x3333 twice, frame sync 0xB433, header base 1 area 1 CFlags 0,
@@ -31,6 +31,8 @@ ESN = 0x0B09C861          # this unit's ESN (Diagnostics MSN 11/2/116833)
 
 MPAK_TYPE_BORN = 0xC6     # DTESERV BORN
 MPAK_TYPE_HPDATA = 0x04   # PSUBCOM HPDATA
+MPAK_TYPE_LOGOUT = 0xC4   # DTESERV LOGOUT
+SUBSCRIPTION = 0x0F0001   # a personal subscription that sends LOGOUT
 FRAME_TYPE_ABD = 0x06
 LC_RESPONSE_REQUIRED = 0x80
 LC_FRAME_MRM = 0x01
@@ -77,6 +79,8 @@ def frames(name):
     if name == 'hpdata14':   # HPDATA to the gateway: time 0, HPID 5, 08 00, 216-byte "IP" -> 14 blocks
         ip = [0x45, 0, 0, 216] + [(i * 7) & 0xFF for i in range(212)]
         return mrm(1, mpak(MAN, GATEWAY, 0, MPAK_TYPE_HPDATA, [0, 0, 0, 5, 0x08, 0x00] + ip))
+    if name == 'logout':     # DTESERV LOGOUT (MIS 8:37-8:38) from SUBSCRIPTION to MAN 1, naming own MAN
+        return mrm(2, mpak(SUBSCRIPTION, 1, 0, MPAK_TYPE_LOGOUT, man_bytes(MAN)))
     if name == 'abd14':      # an access request for 14 blocks, attempt 0
         return man_bytes(MAN) + [FRAME_TYPE_ABD, 14, 1, 0] + [0] * 11
     raise SystemExit('unknown frame ' + name)

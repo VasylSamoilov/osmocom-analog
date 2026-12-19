@@ -975,6 +975,7 @@ extern struct mobitex_svp3_chan mobitex_svp3_list[MOBITEX_SVP3_NEIGHBOURS];
 extern int mobitex_svp3_list_n;
 
 void mobitex_rx_frame_complete(mobitex_t *mobitex);
+int  mobitex_rx_first_block_refused(mobitex_t *mobitex);
 void mobitex_rx_sbf_ack(mobitex_t *mobitex, const uint8_t data[MOBITEX_SHORT_DATA_BYTES]);
 void mobitex_tx_idle_tick(mobitex_t *mobitex);
 /* frame builders used by link.c (into the empty TX buffer) */
@@ -1009,6 +1010,7 @@ void mobitex_tx_blocks(mobitex_t *mobitex, const uint8_t *stream, int blocks);
 void link_rx_access_request(mobitex_t *mobitex, uint32_t man, int blocks, uint8_t grant);
 void link_ack(mobitex_t *mobitex, uint32_t man, uint8_t seq);
 void link_rx_mrm(mobitex_t *mobitex, uint32_t man, int good);
+int  link_mrm_too_long(mobitex_t *mobitex, uint32_t man, int blocks);
 void link_reserve(mobitex_t *mobitex, double frame_s, double answer_s);
 int  link_free_cycle_heard(const mobitex_t *mobitex);
 int  link_uplink_free(const mobitex_t *mobitex, const struct mobitex_mobile *mo, double frame_s, double answer_s);

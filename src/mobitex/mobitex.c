@@ -912,8 +912,13 @@ static void mobitex_rx_logout(mobitex_t *mobitex, const struct mobitex_rx_payloa
 	uint32_t terminal = 0;
 	const char *what = "no such login, ignored";
 
-	if (!psub_count() || mobitex_is_mobile_mode(mobitex))
+	if (mobitex_is_mobile_mode(mobitex))
 		return;
+	if (!psub_count()) {
+		LOGP_CHAN(DDSP, LOGL_NOTICE, "LOGOUT from MAN=%06X naming MAN=%06X: no subscriptions defined, ignored.\n",
+			  sender, named);
+		return;
+	}
 	if (psub_logout(named, sender)) {
 		what = "the sender logged out from the terminal named";
 		terminal = named;
@@ -1777,6 +1782,24 @@ void mobitex_rx_sbf_ack(mobitex_t *mobitex, const uint8_t data[MOBITEX_SHORT_DAT
 	link_heard(mobitex, man);
 	if (mobitex->tx)
 		link_rx_answer(mobitex, MOBITEX_FT_ACK, man, seq, 0);
+}
+
+/* A transmitting base, at the first block of a frame: whether it is an MRM longer than the access request of
+ * its mobile asked for. Such a frame is logged and not received further, so it is neither acknowledged nor
+ * delivered; the grant runs on as for an MRM that did not come. */
+int mobitex_rx_first_block_refused(mobitex_t *mobitex)
+{
+	const mobitex_link_control_t *lc = &mobitex->link_control;
+	int requested;
+
+	if (!mobitex_is_base_tx(mobitex) || lc->frame_id != MOBITEX_FT_MRM)
+		return 0;
+	requested = link_mrm_too_long(mobitex, lc->man, lc->block_length);
+	if (!requested)
+		return 0;
+	LOGP_CHAN(DDSP, LOGL_NOTICE, "MRM from MAN=%06X seq=%d: %d blocks, its access request asked for %d, dropped, "
+		  "not acknowledged.\n", lc->man, lc->seq_num, lc->block_length, requested);
+	return 1;
 }
 
 /* A received frame, all its blocks in; the receiver (dsp.c) passes on only frames whose first
