@@ -956,6 +956,12 @@ enum mobitex_svp6_count {
 	MOBITEX_SVP6_COUNT_BOTH,	/* in MANs, with as many list blocks as MANs: right in either reading */
 };
 extern enum mobitex_svp6_count mobitex_svp6_count;
+/* What a base sends between frames (--idle-fill) */
+enum mobitex_idle_fill {
+	MOBITEX_IDLE_FILL_CARRIER,	/* unmodulated carrier */
+	MOBITEX_IDLE_FILL_ALTERNATE,	/* the bits 1010... */
+};
+extern enum mobitex_idle_fill mobitex_idle_fill;
 int  mobitex_create(const char *kanal, double rx_frequency, double tx_frequency,
                     const char *device, int use_sdr, int samplerate,
                     double rx_gain, double tx_gain,

@@ -157,10 +157,22 @@ static void tx_carrier_samples(mobitex_t *mobitex, sample_t *spl, int count)
 	gmsk_mod_carrier(&mobitex->fsk_mod, spl, count);
 }
 
-/* One step of unmodulated carrier into fsk_tx_buffer. */
+/* One step of idle fill into fsk_tx_buffer: unmodulated carrier, or for a base with --idle-fill
+ * alternate the bits 1010...10. The step has an even number of bits, so each ends with a 0 before
+ * the leading 1 of the next frame's bit sync. */
 static void tx_carrier(mobitex_t *mobitex)
 {
 	int length = (int)lround(mobitex->fsk_bitduration * TX_CARRIER_STEP_BITS);
+	int i;
+
+	if (mobitex_idle_fill == MOBITEX_IDLE_FILL_ALTERNATE && !mobitex_is_mobile_mode(mobitex)) {
+		length = 0;
+		for (i = 0; i < TX_CARRIER_STEP_BITS; i++)
+			length += gmsk_mod_bit(&mobitex->fsk_mod, !(i & 1), mobitex->fsk_tx_buffer + length);
+		mobitex->fsk_tx_buffer_length = length;
+		mobitex->fsk_tx_buffer_pos = 0;
+		return;
+	}
 
 	tx_carrier_samples(mobitex, mobitex->fsk_tx_buffer, length);
 	mobitex->fsk_tx_buffer_length = length;

@@ -207,6 +207,10 @@ static void print_help_protocol(void)
 	printf("        FSK deviation in Hz (default %.0f).\n", deviation);
 	printf(" -P --polarity -1 | negative | 1 | positive\n");
 	printf("        FSK polarity (default positive).\n");
+	printf("    --idle-fill carrier | alternate\n");
+	printf("        What a base sends between frames: the unmodulated carrier (default) or the\n");
+	printf("        bits 1010... through the same modulator, a tone of half the bit rate. Each\n");
+	printf("        frame still starts with its full bit sync and frame sync.\n");
 	printf("\nProtocol options:\n");
 	printf("    --scrambling 0 | 1\n");
 	printf("        Enable/disable bit scrambling (default %d).\n", scrambling);
@@ -587,6 +591,7 @@ void print_help(const char *arg0)
 #define OPT_TIME_ON_REGISTER	333
 #define OPT_SUBSCRIPTION	334
 #define OPT_GROUP		335
+#define OPT_IDLE_FILL		336
 
 /* How an option's parameter is read into its variable */
 enum option_kind {
@@ -682,6 +687,19 @@ static int option_svp3_channel(const char *text)
 		fprintf(stderr, "Warning: --svp3-channel %s: a Palm VII/VIIx ignores the uplink channel of the list "
 			"(it reads only the downlink channel); it is sent for other terminals.\n", text);
 	mobitex_svp3_list_n++;
+	return 1;
+}
+
+static int option_idle_fill(const char *text)
+{
+	if (!strcmp(text, "carrier"))
+		mobitex_idle_fill = MOBITEX_IDLE_FILL_CARRIER;
+	else if (!strcmp(text, "alternate"))
+		mobitex_idle_fill = MOBITEX_IDLE_FILL_ALTERNATE;
+	else {
+		fprintf(stderr, "--idle-fill: carrier or alternate.\n");
+		return -EINVAL;
+	}
 	return 1;
 }
 
@@ -844,6 +862,7 @@ static const struct mobitex_option mobitex_options[] = {
 	{ OPT_TX_FREQ, "tx-freq", OPTION_MHZ, .double_value = &tx_frequency },
 	{ 'D', "deviation", OPTION_DOUBLE, .double_value = &deviation },
 	{ 'P', "polarity", OPTION_SPECIAL, .handle = option_polarity },
+	{ OPT_IDLE_FILL, "idle-fill", OPTION_SPECIAL, .handle = option_idle_fill },
 	{ OPT_SCRAMBLING, "scrambling", OPTION_INT, .int_value = &scrambling },
 	{ OPT_RAMNET, "ramnet", OPTION_INT, .int_value = &ramnet },
 	{ OPT_DIRECTION, "direction", OPTION_TEXT, .text_value = &direction },
