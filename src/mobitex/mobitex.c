@@ -95,7 +95,7 @@ int mobitex_svp3_list_n = 0;
 int mobitex_revision_info = 0;
 /* SVP6 byte 12: the traffic list's length (--svp6-count) */
 enum mobitex_svp6_count mobitex_svp6_count = MOBITEX_SVP6_COUNT_BOTH;
-enum mobitex_idle_fill mobitex_idle_fill = MOBITEX_IDLE_FILL_CARRIER;
+enum mobitex_idle_fill mobitex_idle_fill = MOBITEX_IDLE_FILL_ALTERNATE;
 
 /* ---- Instances ---- */
 

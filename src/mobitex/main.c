@@ -208,9 +208,9 @@ static void print_help_protocol(void)
 	printf(" -P --polarity -1 | negative | 1 | positive\n");
 	printf("        FSK polarity (default positive).\n");
 	printf("    --idle-fill carrier | alternate\n");
-	printf("        What a base sends between frames: the unmodulated carrier (default) or the\n");
-	printf("        bits 1010... through the same modulator, a tone of half the bit rate. Each\n");
-	printf("        frame still starts with its full bit sync and frame sync.\n");
+	printf("        What a base sends between frames: the unmodulated carrier or the bits\n");
+	printf("        1010... through the same modulator, a tone of half the bit rate (default).\n");
+	printf("        Each frame still starts with its full bit sync and frame sync.\n");
 	printf("\nProtocol options:\n");
 	printf("    --scrambling 0 | 1\n");
 	printf("        Enable/disable bit scrambling (default %d).\n", scrambling);
