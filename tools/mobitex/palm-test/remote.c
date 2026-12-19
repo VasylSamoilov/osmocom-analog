@@ -14,7 +14,7 @@
  *   END <ticks> <test> <verdict> <passed>/<ran>   the run ended: PASS, FAIL, STOPPED or DONE (no check)
  *   BYE <ticks>                         the port closes
  * The port is the old Serial Manager's port 0 (the cradle) at 57600 bit/s, 8N1, no flow control, so
- * that a send never waits for a PC. Palm OS 3.2 has only this Serial Manager; later versions keep it.
+ * that a send never waits for a PC. The old Serial Manager's calls work on Palm OS 3.2 and later.
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by

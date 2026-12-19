@@ -9,7 +9,7 @@ run waits for the run's END line; Ctrl+C during a run sends STOP and waits for t
 watch prints what MbxTest sends until Ctrl+C (runs started with the Palm's buttons, too).
 
 Exit codes: 0 the command was taken (run: PASS, or DONE for a run without a check), 1 refused (ERR) or the
-run FAILed or was STOPPED, 2 no answer.
+run FAILed or was STOPPED, 2 no answer or the port cannot be opened.
 The protocol is described in README.md and remote.c.
 """
 import argparse
@@ -135,7 +135,11 @@ def watch(remote):
 
 def main():
     args, command = parse_args()
-    remote = Remote(args.port, args.log)
+    try:
+        remote = Remote(args.port, args.log)
+    except (serial.SerialException, OSError) as e:
+        print(f'-- {e}', file=sys.stderr)
+        return EXIT_NO_ANSWER
     if command == 'WATCH':
         return watch(remote)
 

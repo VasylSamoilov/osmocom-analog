@@ -203,9 +203,11 @@ python3 tools/mobitex/palm-test/mbxremote.py watch             # prints what Mbx
 ```
 
 `-p` gives the port (default `/dev/ttyUSB0`). Each line received is printed with the PC's time in front.
-`run` waits for the end of the run; Ctrl+C sends STOP and waits for the end. Exit codes: 0 the command was
-taken and, for `run`, the run passed (or ended, for a run without a check: INFO); 1 refused, failed or
-stopped; 2 no answer (MbxTest not open, Remote off, the Palm off or not in its cradle).
+`run` waits for the end of the run; Ctrl+C sends STOP and waits for the end. `-a` sets how long it waits for
+the answer to a command (default 15 s); during a blocking call (below) a command is answered only after it,
+up to 90 s later. Exit codes: 0 the command was taken and, for `run`, the run passed (or ended, for a run
+without a check: INFO); 1 refused, failed or stopped; 2 no answer (MbxTest not open, Remote off, the Palm
+off or not in its cradle) or the port cannot be opened.
 
 The protocol, plain ASCII lines at 57600 bit/s, 8N1, no flow control. The PC sends one command a line (CR,
 LF or both end it; upper or lower case):

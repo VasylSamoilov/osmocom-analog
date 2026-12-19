@@ -213,6 +213,8 @@ static void Scroll(const EventType *e)
 	ScrollOut(to > from ? to - from : from - to, to > from ? winDown : winUp);
 }
 
+static UInt32 barsDrawn;	/* when the signal bars were last drawn (ticks) */
+
 static Boolean MainHandler(EventType *e)
 {
 	switch (e->eType) {
@@ -230,8 +232,10 @@ static Boolean MainHandler(EventType *e)
 	case keyDownEvent:
 		return PageKey(e);
 	case nilEvent:
-		if (inetOpen)
+		if (inetOpen && TimGetTicks() - barsDrawn >= SysTicksPerSecond()) {
 			INetLibWiCmd(inetRef, wiCmdDraw, 0, 0);
+			barsDrawn = TimGetTicks();
+		}
 		return false;
 	default:
 		return false;
