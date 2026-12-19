@@ -12,6 +12,7 @@
 #include <string.h>
 #include <errno.h>
 #include <limits.h>
+#include <math.h>
 #include <osmocom/core/logging.h>
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
@@ -25,9 +26,16 @@
 #define DSP_DEVIATION		1.0
 
 /* The transmit buffer holds the longest frame: 200 bits of room for the bit sync, frame sync and
- * header, then MOBITEX_MAX_BLOCKS data blocks, and 10 samples to spare. */
+ * header, then MOBITEX_MAX_BLOCKS data blocks, the ramp from the carrier, and 10 samples to spare. */
 #define TX_HEAD_BITS		200
 #define TX_SPARE_SAMPLES	10
+
+/* Between frames the carrier is sent without modulation, in steps of the length of a header-only
+ * frame, after each of which the next frame is chosen. The deviation goes from the last level of a
+ * frame to the centre, and from the centre back to it before the next frame, in a cosine ramp of
+ * one bit. */
+#define TX_CARRIER_STEP_BITS	(MOBITEX_BITSYNC_BITS + MOBITEX_FRSYNC_BITS + MOBITEX_HEADER_BITS)
+#define TX_RAMP_BITS		1
 
 /* The modulator takes a word of bits, the first bit in the most significant bit. */
 #define TX_FIRST_BIT		0x80000000U
@@ -62,7 +70,7 @@ int dsp_init_sender(mobitex_t *mobitex, int samplerate, double deviation, double
 		  mobitex->sender.samplerate);
 
 	mobitex->fsk_tx_buffer_size = (int)(mobitex->fsk_bitduration
-					    * (TX_HEAD_BITS + MOBITEX_MAX_BLOCKS * MOBITEX_BLOCK_BITS)
+					    * (TX_HEAD_BITS + MOBITEX_MAX_BLOCKS * MOBITEX_BLOCK_BITS + TX_RAMP_BITS)
 					    + TX_SPARE_SAMPLES);
 	mobitex->fsk_tx_buffer = calloc(mobitex->fsk_tx_buffer_size, sizeof(sample_t));
 	if (!mobitex->fsk_tx_buffer) {
@@ -97,17 +105,60 @@ void dsp_cleanup_sender(mobitex_t *mobitex)
 	}
 }
 
-/* Encode an array of individual bits into FSK samples in fsk_tx_buffer.
- * Returns number of samples written. */
+/* A cosine ramp of the deviation over one bit, from the level from to the level to. Returns the
+ * number of samples written. */
+static int tx_ramp(const mobitex_t *mobitex, sample_t from, sample_t to, sample_t *spl)
+{
+	int samples = (int)lround(mobitex->fsk_bitduration * TX_RAMP_BITS);
+	int i;
+
+	/* the weight of from goes from 1 to 0 as cos², sampled in the middle of each sample */
+	for (i = 0; i < samples; i++) {
+		double weight = cos(M_PI_2 * (double)(2 * i + 1) / (double)(2 * samples));
+
+		spl[i] = to + (from - to) * weight * weight;
+	}
+	return samples;
+}
+
+/* Encode an array of individual bits into FSK samples in fsk_tx_buffer, after the carrier first
+ * the ramp to the level the modulator ends its last symbol at. Returns number of samples written. */
 int fsk_encode_bits(mobitex_t *mobitex, const uint8_t *bits, int nbits)
 {
 	int i, count = 0;
 
+	if (mobitex->fsk_tx_carrier) {
+		count = tx_ramp(mobitex, 0.0, mobitex->fsk_mod.last, mobitex->fsk_tx_buffer);
+		mobitex->fsk_tx_carrier = 0;
+	}
 	for (i = 0; i < nbits; i++)
 		count += fsk_nrz_mod_bits(&mobitex->fsk_mod, (bits[i] & 1) ? TX_FIRST_BIT : 0, 1,
 					  mobitex->fsk_tx_buffer + count);
 
 	return count;
+}
+
+/* Unmodulated carrier from the modulator's state: count samples into spl, after a frame first the
+ * ramp to the centre. */
+static void tx_carrier_samples(mobitex_t *mobitex, sample_t *spl, int count)
+{
+	int pos = 0;
+
+	if (!mobitex->fsk_tx_carrier) {
+		pos = tx_ramp(mobitex, mobitex->fsk_mod.last, 0.0, spl);
+		mobitex->fsk_tx_carrier = 1;
+	}
+	memset(spl + pos, 0, sizeof(*spl) * (count - pos));
+}
+
+/* One step of unmodulated carrier into fsk_tx_buffer. */
+static void tx_carrier(mobitex_t *mobitex)
+{
+	int length = (int)lround(mobitex->fsk_bitduration * TX_CARRIER_STEP_BITS);
+
+	tx_carrier_samples(mobitex, mobitex->fsk_tx_buffer, length);
+	mobitex->fsk_tx_buffer_length = length;
+	mobitex->fsk_tx_buffer_pos = 0;
 }
 
 void sender_send(sender_t *sender, sample_t *samples, uint8_t *power, int count)
@@ -122,24 +173,16 @@ void sender_send(sender_t *sender, sample_t *samples, uint8_t *power, int count)
 	}
 
 again:
-	/* with nothing to send: the timers of the periodic frames */
+	/* with nothing to send: the timers of the periodic frames, a base's roam signal when due,
+	 * otherwise the carrier */
 	if (!mobitex->fsk_tx_buffer_length) {
 		mobitex_tx_idle_tick(mobitex);
 	}
-
-	/* Still nothing to send: a base sends a header-only filler frame, so the mobiles' modems
-	 * keep their bit clock locked to the bit sync; without it they lose the clock and report
-	 * no coverage. A mobile sends the carrier without modulation. */
+	if (!mobitex->fsk_tx_buffer_length && !mobitex_is_mobile_mode(mobitex)) {
+		mobitex_tx_roam_signal(mobitex);
+	}
 	if (!mobitex->fsk_tx_buffer_length) {
-		if (!mobitex_is_mobile_mode(mobitex)) {
-			mobitex_tx_filler(mobitex);
-		}
-		if (!mobitex->fsk_tx_buffer_length) {
-			memset(samples, 0, sizeof(*samples) * count);
-			memset(power, 1, count);
-			mobitex->tx_clock += count;
-			return;
-		}
+		tx_carrier(mobitex);
 	}
 
 	while (count) {

@@ -27,8 +27,8 @@
 
 /* ---- The base's own timings and limits ---- */
 
-/* The bit sync is sent once before each frame: the base sends its frames without a gap, so a
- * receiver's bit clock stays locked from the frame before. */
+/* The bit sync is sent once before each frame, after the carrier too, as base stations on air
+ * send it. */
 #define MOBITEX_TX_PREAMBLE_REPS	1
 /* The bits before the first block of a frame: bit sync, frame sync and the frame header */
 #define MOBITEX_TX_HEAD_BITS	(MOBITEX_TX_PREAMBLE_REPS * MOBITEX_BITSYNC_BITS + MOBITEX_FRSYNC_BITS \
@@ -42,6 +42,14 @@
 /* Blocks of an SVP5 (one MAN), and of an SVP3 without its channel list */
 #define MOBITEX_SVP5_BLOCKS		2
 #define MOBITEX_SVP3_BLOCKS_PLAIN	1
+/* The roam signal: at most this long between two (s), MIS 1551-CNH160 014 Typical Network
+ * Parameter Values; a terminal's channel scan lasts SCAN_TIME × 100 ms less 100 ms and may want two
+ * of them in it: three periods fit into the scan, so a frame in progress that delays one still
+ * leaves two in any scan */
+#define MOBITEX_ROAM_INTERVAL_S		0.5
+#define MOBITEX_SCAN_TIME_UNIT_S	0.1
+#define MOBITEX_SCAN_DWELL_LESS_S	0.1
+#define MOBITEX_SCAN_ROAM_PERIODS	3.0
 /* Some terminals start slot 0 of the free cycle this long after the FRI head (s) */
 #define MOBITEX_FREE_CYCLE_LEAD_S	0.038
 /* With channel orders on, every 4th sweep between the SVP6 is an SVP2 */
@@ -1855,11 +1863,23 @@ static int mobitex_tx_send(mobitex_t *mobitex, uint8_t cflags, const uint8_t *st
 	return pos;
 }
 
-/* Send a frame of the header only (control flag bit 1). The base sends it whenever it has nothing
- * else to send, in the free cycle too, so that the mobiles' bit clock stays locked. Bit 0 stays
- * clear: on the downlink it withdraws the free cycle. */
-void mobitex_tx_filler(mobitex_t *mobitex)
+/* Send the roam signal, a frame of the header only (control flag bit 1), when it is due. The
+ * network sends it at least twice per second (MIS 1551-CNH160 014, Typical Network Parameter
+ * Values). A terminal scanning for a channel may want two of them within its scan time (SCAN_TIME
+ * of the SVP1) less 100 ms before it takes the channel, so they also come at least three times
+ * within that time. Bit 0 stays clear: on the downlink it withdraws the free cycle. It is sent the
+ * length of a header-only frame early: the next chance to send it comes that much later. */
+void mobitex_tx_roam_signal(mobitex_t *mobitex)
 {
+	double interval = MOBITEX_ROAM_INTERVAL_S;
+	double dwell = (double)mobitex->tx_scan_time * MOBITEX_SCAN_TIME_UNIT_S - MOBITEX_SCAN_DWELL_LESS_S;
+
+	if (dwell > 0.0 && dwell / MOBITEX_SCAN_ROAM_PERIODS < interval)
+		interval = dwell / MOBITEX_SCAN_ROAM_PERIODS;
+	interval -= mobitex_frame_seconds(mobitex, 0);
+	if ((double)(mobitex->tx_clock - mobitex->tx_roam_clock) < interval * (double)mobitex->samplerate)
+		return;
+	mobitex->tx_roam_clock = mobitex->tx_clock;
 	mobitex_tx_send(mobitex, MOBITEX_CFLAGS_HEADER_ONLY, NULL, 0);
 }
 
@@ -2281,7 +2301,7 @@ static int mobitex_free_cycle_slots(const mobitex_t *mobitex)
 /* The FRI due after a sweep. It opens the uplink to every mobile, so it is sent only when the free
  * cycle of the last FRI has been received, no answer, granted MRM or repair is due on the uplink
  * during the free cycle and no access request waits for its grant; while a downlink frame waits, at
- * most every --fri-interval. Then the free-cycle window opens, in which the base sends fillers. */
+ * most every --fri-interval. Then the free-cycle window opens, in which no SVP1 starts. */
 static void mobitex_tx_fri_due(mobitex_t *mobitex)
 {
 	double frame_s = mobitex_frame_seconds(mobitex, 1);
@@ -2306,7 +2326,7 @@ static void mobitex_tx_fri_due(mobitex_t *mobitex)
 		  (int)(slot_s * MOBITEX_MS_PER_S));
 }
 
-/* In the free-cycle window: a filler while it lasts. Returns 1 if it sent one. */
+/* In the free-cycle window: returns 1 while it lasts. */
 static int mobitex_tx_free_cycle(mobitex_t *mobitex, double elapsed)
 {
 	mobitex->tx_silence_timer -= elapsed;
@@ -2315,7 +2335,6 @@ static int mobitex_tx_free_cycle(mobitex_t *mobitex, double elapsed)
 		LOGP_CHAN(DDSP, LOGL_DEBUG, "Free-cycle window closed.\n");
 		return 0;
 	}
-	mobitex_tx_filler(mobitex);
 	return 1;
 }
 

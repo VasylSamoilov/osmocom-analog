@@ -897,7 +897,8 @@ typedef struct mobitex {
 						 * gated SVP5/SVP6 lists); --revision-info, default 0 */
 	double              tx_fri_interval;    /* longest time between FRIs while downlink frames wait (s) */
 	int                 tx_fri_pending;     /* 1 = FRI should follow the SVP just sent */
-	int                 tx_silence_pending; /* 1 = free-cycle window open, silence frame due */
+	int                 tx_silence_pending; /* 1 = free-cycle window open, no SVP1 starts */
+	uint64_t            tx_roam_clock;      /* tx_clock at the last roam signal */
 	double              tx_silence_timer;   /* countdown of the free-cycle window (rand_slots × slot_length × 4ms) */
 
 	/* Channel access (Slotted Aloha) retry state */
@@ -916,6 +917,7 @@ typedef struct mobitex {
 	int                 fsk_tx_buffer_size;
 	int                 fsk_tx_buffer_length;
 	int                 fsk_tx_buffer_pos;
+	int                 fsk_tx_carrier;     /* 1 = unmodulated carrier sent since the last frame */
 	uint64_t            tx_clock;           /* TX samples sent so far (the TX time base) */
 	uint64_t            tx_clock_tick;      /* tx_clock at the last mobitex_tx_idle_tick() */
 	double              fsk_rx_phase;
@@ -1025,7 +1027,7 @@ int  mobitex_lowpower_subtype_defined(int subtype);
 void mobitex_appopts_text(const uint8_t *data, int len, char *buf, int bufsize);
 int  link_fits(const mobitex_t *mobitex, double frame_s);
 uint32_t link_svp5_target(mobitex_t *mobitex, int svp5_slot);
-void mobitex_tx_filler(mobitex_t *mobitex);
+void mobitex_tx_roam_signal(mobitex_t *mobitex);
 int  mobitex_is_mobile_mode(const mobitex_t *mobitex);
 const char *mobitex_hpid_name(uint8_t hpid);
 
