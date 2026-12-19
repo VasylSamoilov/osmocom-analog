@@ -81,6 +81,8 @@ static Int16 CtpCall(UInt16 cmd, const UInt8 *data, UInt16 dataSize, Boolean wit
 	UInt16 fromLen = sizeof(from), len;
 	Int32 t = TIMEOUT_TICKS;
 
+	if (stopped)
+		return -1;
 	len = CtpRequest(req, sizeof(req), cmd, data, dataSize, withData);
 	s = NetLibSocketOpen(netRef, netSocketAddrINET, netSocketTypeDatagram, netSocketProtoIPUDP, t, &err);
 	if (s < 0)
@@ -89,11 +91,11 @@ static Int16 CtpCall(UInt16 cmd, const UInt8 *data, UInt16 dataSize, Boolean wit
 	NetLibSocketBind(netRef, s, (NetSocketAddrType *)&from, sizeof(from), t, &err);
 	Address(&a, PROXY, PROXY_PORT);
 	if (NetLibSend(netRef, s, req, len, 0, &a, sizeof(a), t, &err) >= 0) {
-		n = NetLibReceive(netRef, s, buf, sizeof(buf), 0, &from, &fromLen, t, &err);
+		n = Receive(s, buf, sizeof(buf), &from, &fromLen, &err);
 		if (n > 0)
 			r = CtpAnswer(buf, n, ans, ansMax);
 	}
-	NetLibSocketClose(netRef, s, t, &err);
+	NetLibSocketClose(netRef, s, CloseTicks(), &err);
 	return r;
 }
 
@@ -112,6 +114,8 @@ Boolean TestCtp(void)
 	StrPrintF(line, "CTP echo, %u bytes", len);
 	Say(line);
 	all &= Result("CTP echo", r == (Int16)len && !MemCmp(ans, msg, len));
+	if (stopped)
+		return false;
 
 	len = MSGGEN_MIN + (UInt16)(Rand() % MSGGEN_SPREAD);
 	r = CtpCall(CTP_MSGGEN, NULL, len, false, ans, sizeof(ans));
@@ -121,6 +125,8 @@ Boolean TestCtp(void)
 	StrPrintF(line, "CTP msggen, %u bytes asked for", len);
 	Say(line);
 	all &= Result("CTP msggen", ok);
+	if (stopped)
+		return false;
 
 	len = Payload(msg, PAYLOAD_MAX);
 	r = CtpCall(CTP_DISCARD, (UInt8 *)msg, len, true, ans, sizeof(ans));

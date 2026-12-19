@@ -12,7 +12,30 @@
 #define PRINTABLE_FIRST	32
 #define PRINTABLE_END	127
 
-Char out[2048];
+Char *out;
+static UInt16 dropped;		/* characters dropped from the start of the log since the last Show */
+static Boolean follow = true;	/* the view follows the end of the log: the user has not scrolled up */
+
+Boolean LogOpen(void)
+{
+	out = MemPtrNew(LOG_MAX);
+	if (out)
+		out[0] = 0;
+	return out != NULL;
+}
+
+void LogClose(void)
+{
+	FldSetTextPtr(OutFieldPtr(), NULL);
+	MemPtrFree(out);
+}
+
+void LogClear(void)
+{
+	out[0] = 0;
+	follow = true;
+	Show();
+}
 
 static void *Object(UInt16 id)
 {
@@ -26,34 +49,62 @@ FieldType *OutFieldPtr(void)
 	return Object(OutField);
 }
 
+static void UpdateBar(FieldType *fld)
+{
+	UInt16 pos, text, field;
+
+	FldGetScrollValues(fld, &pos, &text, &field);
+	SclSetScrollBar(Object(OutScroll), pos, 0, text > field ? text - field : 0, field);
+}
+
+void ScrollOut(Int16 lines, WinDirectionType dir)
+{
+	FieldType *fld = OutFieldPtr();
+	UInt16 pos, text, field;
+
+	FldScrollField(fld, lines, dir);
+	FldGetScrollValues(fld, &pos, &text, &field);
+	follow = pos + field >= text;
+	UpdateBar(fld);
+}
+
 void Show(void)
 {
 	FieldType *fld = OutFieldPtr();
-	ScrollBarType *bar = Object(OutScroll);
-	UInt16 pos, text, field;
+	UInt16 pos, text, field, top = FldGetScrollPosition(fld);
 
 	FldSetTextPtr(fld, out);
 	FldRecalculateField(fld, true);
-	FldGetScrollValues(fld, &pos, &text, &field);
-	if (text > field)
-		FldScrollField(fld, text - field, winDown);
+	if (follow) {
+		FldGetScrollValues(fld, &pos, &text, &field);
+		if (text > pos + field)
+			FldScrollField(fld, text - field - pos, winDown);
+	} else {
+		FldSetScrollPosition(fld, top > dropped ? top - dropped : 0);
+	}
+	dropped = 0;
 	FldDrawField(fld);
-	FldGetScrollValues(fld, &pos, &text, &field);
-	SclSetScrollBar(bar, pos, 0, text > field ? text - field : 0, field);
+	UpdateBar(fld);
 }
 
+/* A line at the end of the log; when it is full, the oldest whole lines make room */
 void Say(const Char *s)
 {
-	UInt16 n = StrLen(out), m = StrLen(s);
+	UInt16 n = StrLen(out), m = StrLen(s), cut;
+	Char *nl;
 
-	if (n + m + 2 > sizeof(out)) {
-		UInt16 cut = n / 2;	/* keep the newer half */
-
+	if (m + 2 > LOG_MAX)
+		m = LOG_MAX - 2;
+	if (n + m + 2 > LOG_MAX) {
+		nl = StrChr(out + (n + m + 2 - LOG_MAX), '\n');
+		cut = nl ? nl + 1 - out : n;
 		MemMove(out, out + cut, n - cut + 1);
 		n -= cut;
+		dropped += cut;
 	}
-	StrCopy(out + n, s);
-	StrCat(out, "\n");
+	StrNCopy(out + n, s, m);
+	out[n + m] = '\n';
+	out[n + m + 1] = 0;
 	Show();
 }
 
@@ -61,6 +112,8 @@ void SayErr(const Char *what, Err err)
 {
 	Char line[LINE_MAX];
 
+	if (stopped)
+		return;
 	StrPrintF(line, "%s: error 0x%x", what, err);
 	Say(line);
 }

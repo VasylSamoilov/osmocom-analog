@@ -46,7 +46,7 @@ static Int16 TcpExchange(NetSocketRef s, NetSocketAddrINType *a, const Char *msg
 		return -1;
 	}
 	while (got < ECHO_PREFIX_LEN + (Int16)len) {
-		n = NetLibReceive(netRef, s, buf + got, size - got, 0, NULL, NULL, t, &err);
+		n = Receive(s, buf + got, size - got, NULL, NULL, &err);
 		if (n <= 0)
 			break;
 		got += n;
@@ -83,7 +83,7 @@ Boolean TestTcp(const Char *host, UInt16 port)
 		ShowText(buf, got, 1);
 		ok = Matches(buf, got, msg, len);
 	}
-	NetLibSocketClose(netRef, s, t, &err);
+	NetLibSocketClose(netRef, s, CloseTicks(), &err);
 	return Result("TCP", ok);
 }
 
@@ -115,7 +115,7 @@ Boolean TestUdp(const Char *host, UInt16 port)
 	 || NetLibSend(netRef, s, msg, len, 0, &a, sizeof(a), t, &err) < 0) {
 		SayErr("UDP send", err);
 	} else {
-		n = NetLibReceive(netRef, s, buf, sizeof(buf), 0, &from, &fromLen, t, &err);
+		n = Receive(s, buf, sizeof(buf), &from, &fromLen, &err);
 		if (n < 0) {
 			SayErr("UDP receive", err);
 		} else {
@@ -123,7 +123,7 @@ Boolean TestUdp(const Char *host, UInt16 port)
 			ok = Matches(buf, n, msg, len);
 		}
 	}
-	NetLibSocketClose(netRef, s, t, &err);
+	NetLibSocketClose(netRef, s, CloseTicks(), &err);
 	return Result("UDP", ok);
 }
 
@@ -204,7 +204,7 @@ static Boolean PingExchange(NetSocketRef s, NetSocketAddrINType *a, const Char *
 	}
 	for (tries = 0; tries < PING_TRIES; tries++) {
 		fromLen = sizeof(from);
-		n = NetLibReceive(netRef, s, buf, sizeof(buf), 0, &from, &fromLen, t, &err);
+		n = Receive(s, buf, sizeof(buf), &from, &fromLen, &err);
 		if (n < 0) {
 			SayErr("ping receive", err);
 			return false;
@@ -236,6 +236,6 @@ Boolean TestPing(const Char *host)
 		SayErr("raw bind", err);
 	else
 		ok = PingExchange(s, &a, host);
-	NetLibSocketClose(netRef, s, t, &err);
+	NetLibSocketClose(netRef, s, CloseTicks(), &err);
 	return Result("ping", ok);
 }

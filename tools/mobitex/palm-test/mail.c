@@ -214,7 +214,7 @@ static UInt32 MailRecordData(MemHandle sock, UInt32 left, UInt8 *data, UInt32 ma
 		UInt32 k = left < room ? left : room;
 
 		part = 0;
-		if (INetLibSockRead(inetRef, sock, dst, k, &part, TIMEOUT_TICKS) || !part)
+		if (INetRead(sock, dst, k, &part) || !part)
 			break;
 		if (dst != junk)
 			got += part;
@@ -271,7 +271,7 @@ static Err MailReadReply(MemHandle sock, const Char *want, Boolean *acked)
 	Int16 guard;
 	Err err;
 
-	err = INetLibSockRead(inetRef, sock, &hd, sizeof(hd), &got, TIMEOUT_TICKS);
+	err = INetRead(sock, &hd, sizeof(hd), &got);
 	if (err || got != sizeof(hd)) {
 		SayErr("mail header", err);
 		return err;
@@ -282,7 +282,7 @@ static Err MailReadReply(MemHandle sock, const Char *want, Boolean *acked)
 	if (hd.proxyErr || hd.serverErr)
 		return err;
 	for (guard = 0; guard < MAIL_RECORDS_MAX; guard++) {
-		err = INetLibSockRead(inetRef, sock, &rsp, sizeof(rsp), &got, TIMEOUT_TICKS);
+		err = INetRead(sock, &rsp, sizeof(rsp), &got);
 		if (err || got != sizeof(rsp) || rsp.kind == MAIL_END)
 			break;
 		got = rsp.dataSize ? MailRecordData(sock, rsp.dataSize, data, sizeof(data)) : 0;
@@ -301,7 +301,7 @@ static Boolean MailRequest1(const UInt8 *msg, UInt16 msgLen, const Char *want, B
 	Boolean acked = msg == NULL;
 	Err err, cerr;
 
-	if (!NetUp() || !InetUp())
+	if (stopped || !NetUp() || !InetUp())
 		return false;
 	v = inetProxyCTP;
 	INetLibSettingSet(inetRef, inetH, inetSettingProxyType, &v, sizeof(v));
@@ -319,7 +319,7 @@ static Boolean MailRequest1(const UInt8 *msg, UInt16 msgLen, const Char *want, B
 	 * library has one it fails with netErrStaleMultiPktAddr (0x127F). Closing the socket then asks the
 	 * proxy for it (an empty URL), and returns 0x127E when it has it: send the request again. The
 	 * address is kept in the INet preferences from then on. */
-	cerr = INetLibSockClose(inetRef, sock);
+	cerr = INetClose(sock);
 	if (err == netErrStaleMultiPktAddr && cerr == netErrMultiPktAddrReset) {
 		Say("multi-packet address learned: again");
 		*again = true;
@@ -388,7 +388,7 @@ Boolean TestMail(void)
 	Result("mail sent", ok);
 	if (!ok)
 		return false;
-	for (tries = 0; tries < MAIL_CHECKS && !mailFound; tries++) {
+	for (tries = 0; tries < MAIL_CHECKS && !mailFound && !stopped; tries++) {
 		Say("checking mail");
 		MailRequest(NULL, 0, payload);
 	}

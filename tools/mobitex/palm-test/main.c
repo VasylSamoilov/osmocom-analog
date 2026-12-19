@@ -28,6 +28,29 @@
 
 #define ALL_TESTS	8
 
+static Boolean AllTest(Int16 i, const Char *host, UInt16 port)
+{
+	switch (i) {
+	case 0:
+		return TestTcp(TUN_HOST, port);
+	case 1:
+		return TestTcp(host, port);
+	case 2:
+		return TestUdp(host, port);
+	case 3:
+		return TestPing(TUN_HOST);
+	case 4:
+		return TestPing(host);
+	case 5:
+		return TestCtp();
+	case 6:
+		return TestWeb();
+	default:
+		return TestMail();
+	}
+}
+
+/* All tests in turn; a stop ends the run after the test that runs, the summary shows those that ran */
 static void TestAll(void)
 {
 	static const Char *names[ALL_TESTS] = { "TCP 10/8", "TCP host", "UDP host", "ping 10/8", "ping host", "CTP",
@@ -36,30 +59,30 @@ static void TestAll(void)
 	Char line[48];
 	UInt16 port = (UInt16)StrAToI(FieldText(PortField));
 	const Char *host = FieldText(HostField);
-	Int16 i, pass = 0;
+	Int16 i, ran = 0, pass = 0;
 
 	if (!NetUp())
 		return;
 	TestInfo();
-	r[0] = TestTcp(TUN_HOST, port);
-	r[1] = TestTcp(host, port);
-	r[2] = TestUdp(host, port);
-	r[3] = TestPing(TUN_HOST);
-	r[4] = TestPing(host);
-	r[5] = TestCtp();
-	r[6] = TestWeb();
-	r[7] = TestMail();
+	while (ran < ALL_TESTS && !stopped) {
+		r[ran] = AllTest(ran, host, port);
+		ran++;
+	}
 	Say("---- summary ----");
-	for (i = 0; i < ALL_TESTS; i++) {
+	for (i = 0; i < ran; i++) {
 		StrPrintF(line, "%s: %s", names[i], r[i] ? "OK" : "FAILED");
 		Say(line);
 		pass += r[i];
 	}
-	StrPrintF(line, "%d of 8 passed", pass);
+	StrPrintF(line, "%d of %d passed", pass, ran);
 	Say(line);
+	if (ran < ALL_TESTS) {
+		StrPrintF(line, "stopped: %d of %d tests ran", ran, ALL_TESTS);
+		Say(line);
+	}
 }
 
-static Boolean Button(UInt16 id)
+static void RunTest(UInt16 id)
 {
 	UInt16 port = (UInt16)StrAToI(FieldText(PortField));
 	const Char *host = FieldText(HostField);
@@ -67,41 +90,72 @@ static Boolean Button(UInt16 id)
 	switch (id) {
 	case TcpButton:
 		TestTcp(host, port);
-		return true;
+		break;
 	case UdpButton:
 		TestUdp(host, port);
-		return true;
+		break;
 	case PingButton:
 		TestPing(host);
-		return true;
+		break;
 	case CtpButton:
 		TestCtp();
-		return true;
+		break;
 	case WebButton:
 		TestWebManual();
-		return true;
+		break;
 	case MailButton:
 		TestMail();
-		return true;
+		break;
 	case InfoButton:
 		TestInfo();
-		return true;
+		break;
 	case AllButton:
 		TestAll();
+		break;
+	}
+}
+
+static Boolean Button(UInt16 id)
+{
+	switch (id) {
+	case TcpButton:
+	case UdpButton:
+	case PingButton:
+	case CtpButton:
+	case WebButton:
+	case MailButton:
+	case InfoButton:
+	case AllButton:
+		RunStart();
+		RunTest(id);
+		RunEnd();
 		return true;
 	case ClearButton:
-		out[0] = 0;
-		Show();
+		LogClear();
 		return true;
 	}
 	return false;
+}
+
+/* The up and down buttons scroll the output a page */
+static Boolean PageKey(const EventType *e)
+{
+	UInt16 lines = FldGetVisibleLines(OutFieldPtr());
+
+	if (e->data.keyDown.chr == vchrPageUp)
+		ScrollOut(lines, winUp);
+	else if (e->data.keyDown.chr == vchrPageDown)
+		ScrollOut(lines, winDown);
+	else
+		return false;
+	return true;
 }
 
 static void Scroll(const EventType *e)
 {
 	Int16 from = e->data.sclRepeat.value, to = e->data.sclRepeat.newValue;
 
-	FldScrollField(OutFieldPtr(), to > from ? to - from : from - to, to > from ? winDown : winUp);
+	ScrollOut(to > from ? to - from : from - to, to > from ? winDown : winUp);
 }
 
 static Boolean MainHandler(EventType *e)
@@ -112,6 +166,8 @@ static Boolean MainHandler(EventType *e)
 	case sclRepeatEvent:
 		Scroll(e);
 		return false;
+	case keyDownEvent:
+		return PageKey(e);
 	case nilEvent:
 		if (inetOpen)
 			INetLibWiCmd(inetRef, wiCmdDraw, 0, 0);
@@ -132,6 +188,7 @@ static void Close(void)
 			NetLibSocketClose(netRef, holdSock, 0, &err);
 		NetLibClose(netRef, false);
 	}
+	LogClose();
 	FrmCloseAllForms();
 }
 
@@ -145,7 +202,8 @@ UInt32 PilotMain(UInt16 cmd, MemPtr pbp, UInt16 flags)
 	(void)flags;
 	if (cmd != sysAppLaunchCmdNormalLaunch)
 		return 0;
-	out[0] = 0;
+	if (!LogOpen())
+		return memErrNotEnoughSpace;
 	rnd = TimGetTicks();
 	frm = FrmInitForm(MainForm);
 	FrmSetActiveForm(frm);

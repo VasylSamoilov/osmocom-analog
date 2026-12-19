@@ -157,7 +157,9 @@ static Err WebRequest(const Char *url, Boolean hdr, const Char *post, MemHandle 
 	if (!err && hdr)
 		err = INetLibSockHTTPAttrSet(inetRef, *sock, inetHTTPAttrIncHTTP, 0, (UInt8 *)&one, sizeof(one), 0);
 	if (!err)
-		err = INetLibSockHTTPReqSend(inetRef, *sock, (void *)post, post ? StrLen(post) : 0, TIMEOUT_TICKS);
+		err = INetLibSockHTTPReqSend(inetRef, *sock, (void *)post, post ? StrLen(post) : 0, SysTicksPerSecond());
+	if (err == inetErrSendReqTimeout)
+		err = 0;	/* still sending: the read waits for the answer, Stop and Home working */
 	return err;
 }
 
@@ -168,7 +170,7 @@ static Int32 WebRead(MemHandle sock, UInt8 *buf)
 	Err err = 0;
 
 	while (total < WEB_MAX) {
-		err = INetLibSockRead(inetRef, sock, buf + total, WEB_MAX - total, &got, TIMEOUT_TICKS);
+		err = INetRead(sock, buf + total, WEB_MAX - total, &got);
 		if (err || !got)
 			break;
 		total += got;
@@ -212,7 +214,7 @@ static Int32 WebGet(const Char *url, Boolean hdr, Boolean lz, const Char *post, 
 	Err err;
 
 	*outP = NULL;
-	if (!NetUp() || !InetUp())
+	if (stopped || !NetUp() || !InetUp())
 		return -1;
 	INetLibSettingSet(inetRef, inetH, inetSettingConvAlgorithm, &conv, sizeof(conv));
 	INetLibSettingSet(inetRef, inetH, inetSettingMaxRspSize, &maxRsp, sizeof(maxRsp));
@@ -234,7 +236,7 @@ static Int32 WebGet(const Char *url, Boolean hdr, Boolean lz, const Char *post, 
 	if (buf)
 		MemPtrFree(buf);
 	if (sock)
-		INetLibSockClose(inetRef, sock);
+		INetClose(sock);
 	return r;
 }
 
@@ -279,18 +281,24 @@ Boolean TestWeb(void)
 	Say("Web raw, GET echo");
 	n = WebGet(url, false, false, NULL, &body);
 	all &= WebCheck("Web raw", n, body, n > 0 && Contains(body, n, url));
+	if (stopped)
+		return false;
 
 	/* POST: the changing data comes back */
 	Payload(post, PAYLOAD_MAX);
 	Say("Web POST echo");
 	n = WebGet("http://test.mobitex/echo", false, false, post, &body);
 	all &= WebCheck("Web POST", n, body, n > 0 && Contains(body, n, post));
+	if (stopped)
+		return false;
 
 	/* with the HTTP response header in front */
 	Say("Web raw with the HTTP header");
 	n = WebGet(url, true, false, NULL, &body);
 	all &= WebCheck("Web header", n, body, n > HTTP_STATUS_LEN && !MemCmp(body, HTTP_STATUS, HTTP_STATUS_LEN)
 			&& Contains(body, n, url));
+	if (stopped)
+		return false;
 
 	/* LZ77: a page of a random size, checked byte by byte */
 	size = SIZE_PAGE_MIN + Rand() % SIZE_PAGE_SPREAD;

@@ -19,7 +19,11 @@ count and random text of random length), and every answer is checked against wha
 | **Mail** | INetLib's mail socket, as iMessenger uses it: one request checks for new mail and sends a message (To = the handheld's own address `<MAN hex>@mobitex.local`, a changing body) | the send is acknowledged, and the same message comes back as new mail (Elaine delivers between its users); shows each new message's size, note and time stamp | Elaine |
 | **All** | Info, then TCP to 10.255.255.254 and to Host, UDP to Host, Ping to both, CTP, and Web: raw (an echo URL with a changing query), POST, with the header, LZ77 (a page of random size checked byte by byte), and Mail | a summary: `8 of 8 passed` | all of the above |
 | **Info** | the handheld's IP and MAN, the proxy, and what NetLib reports of the radio: state, signal (dBm, %), base, radio ID, battery, network load, packets sent and waiting | – | the Palm |
-| **Clear** | clears the output | – | – |
+| **Clear** | clears the output; while a test runs the button reads **Stop** and ends the test (All: after the test that runs, the summary lists those that ran) | – | – |
+
+A test can be left at any time: **Stop**, or **Home** (or an application button), which also quits MbxTest. While a
+test waits for an answer, the output scrolls (scroll bar, the up and down buttons). The output keeps the last 16 KB;
+it follows the newest line unless it is scrolled up.
 
 Host and Port default to 172.31.255.254 and 7007. While the app runs it holds one UDP socket open, which keeps
 the radio up (with no socket open the Palm sends INACTIVE about a second after each exchange). Once INetLib is
@@ -135,12 +139,15 @@ Things to know:
   nothing.
 - **Info** shows what the VIIx's radio stack reports; on the emulator the signal stays at its floor and battery
   and network load are not offered (`-`).
-- Each test waits up to 90 seconds for an answer.
+- Each test waits up to 90 seconds for an answer; Stop and Home end that wait at once (NetLib: `NetLibSelect`
+  with the pen and keys, `sysFileDescStdIn`; INetLib: `INetLibGetEvent` until the socket's
+  `inetSockReadyEvent`, then the read). Calls that are one blocking call are not cut short: opening the
+  network, a TCP connect, the NetLib sends and the mail request.
 
 ## Files
 
 | file | what |
 |---|---|
-| `main.c` (the form, All), `ui.c` (the output field), `payload.c`, `net.c` (the Net Library), `info.c`, `ip.c` (TCP, UDP, ping), `bits.c`, `ctp.c`, `web.c`, `mail.c`; `app.h` (their declarations); `mbxtest.h`, `mbxtest.rcp` | the application (C, resources) |
+| `main.c` (the form, All), `ui.c` (the output field), `wait.c` (waiting while Stop, Home and scrolling work), `payload.c`, `net.c` (the Net Library), `info.c`, `ip.c` (TCP, UDP, ping), `bits.c`, `ctp.c`, `web.c`, `mail.c`; `app.h` (their declarations); `mbxtest.h`, `mbxtest.rcp` | the application (C, resources) |
 | `Makefile` | build with prc-tools-remix and pilrc |
 | `echo-server.py` | the host side: TCP and UDP echo, logs every exchange |

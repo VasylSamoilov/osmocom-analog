@@ -28,8 +28,13 @@
 #define TIMEOUT_TICKS	((Int32)SysTicksPerSecond() * TIMEOUT_S)
 
 /* ui.c: the output field and the form */
-extern Char out[2048];
+#define LOG_MAX		16384		/* characters kept in the output, its terminating 0 included */
+extern Char *out;
+Boolean LogOpen(void);
+void LogClose(void);
+void LogClear(void);
 FieldType *OutFieldPtr(void);
+void ScrollOut(Int16 lines, WinDirectionType dir);
 void Show(void);
 void Say(const Char *s);
 void SayErr(const Char *what, Err err);
@@ -38,6 +43,16 @@ const Char *FieldText(UInt16 id);
 void SetField(UInt16 id, const Char *text);
 Boolean Checked(UInt16 id);
 void ShowText(const UInt8 *p, UInt32 n, Int16 maxLines);
+
+/* wait.c: waiting while the user can stop a test (Stop, Home) or scroll */
+extern Boolean stopped;
+void RunStart(void);
+void RunEnd(void);
+Boolean UserEvents(void);
+Int32 CloseTicks(void);
+Int16 Receive(NetSocketRef s, void *buf, UInt16 size, void *from, UInt16 *fromLen, Err *err);
+Err INetRead(MemHandle sock, void *buf, UInt32 n, UInt32 *got);
+Err INetClose(MemHandle sock);
 
 /* payload.c: a new payload for every send */
 extern UInt16 seq;
