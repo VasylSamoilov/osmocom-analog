@@ -11,6 +11,7 @@
  */
 
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
@@ -1434,20 +1435,86 @@ int mobitex_gw_tun_cudp(uint32_t sender, uint32_t dest, const uint8_t *payload, 
 	return 1;
 }
 
-/* Queue for a mobile unless the same datagram already waits (a resent TCP segment from the host
- * while the radio is slower than its timer). */
-static void tun_put(uint32_t sender, uint32_t man, const uint8_t *payload, int len)
+/* An HPDATA payload (from the time stamp) from the host on its way to a mobile */
+struct tun_dgram {
+	uint32_t	sender;
+	uint32_t	man;
+	const uint8_t	*payload;
+	int		len;
+};
+
+/* Whether two HPDATA payloads of len bytes carry the same datagram. The time stamps are not
+ * compared, and in a raw IP datagram that is not a fragment neither are the identification and the
+ * header checksum: the host gives a segment it sends again a new identification. */
+static int tun_same_payload(const uint8_t *one, const uint8_t *other, int len)
+{
+	const uint8_t *ip_one = one + RAW_IP_DATAGRAM, *ip_other = other + RAW_IP_DATAGRAM;
+
+	if (len < RAW_IP_DATAGRAM + IPV4_HEADER_BYTES || !raw_ip_is_ipv4(one)
+	 || (osmo_load16be(ip_one + IPV4_FRAGMENT) & IPV4_FRAGMENT_MASK))
+		return !memcmp(one + MPAK_TIME_BYTES, other + MPAK_TIME_BYTES, (size_t)(len - MPAK_TIME_BYTES));
+	return !memcmp(one + MPAK_TIME_BYTES, other + MPAK_TIME_BYTES, RAW_IP_DATAGRAM - MPAK_TIME_BYTES + IPV4_ID)
+	    && !memcmp(ip_one + IPV4_FRAGMENT, ip_other + IPV4_FRAGMENT, IPV4_CHECKSUM - IPV4_FRAGMENT)
+	    && !memcmp(ip_one + IPV4_SOURCE, ip_other + IPV4_SOURCE, (size_t)(len - RAW_IP_DATAGRAM - IPV4_SOURCE));
+}
+
+/* Whether a queued MPAK (header and payload) carries the datagram arg */
+static int tun_same_mpak(const uint8_t *mpak, int len, const void *arg)
+{
+	const struct tun_dgram *dgram = arg;
+
+	return len == MPAK_HEADER_BYTES + dgram->len && mpak[MPAK_CLASS_TYPE] == CT_HPDATA
+	    && osmo_load32be_ext_2(mpak + MPAK_SENDER, MOBITEX_MAN_BYTES) == dgram->sender
+	    && osmo_load32be_ext_2(mpak + MPAK_ADDRESSEE, MOBITEX_MAN_BYTES) == dgram->man
+	    && tun_same_payload(mpak + MPAK_HEADER_BYTES, dgram->payload, dgram->len);
+}
+
+/* Whether the same datagram for the mobile still waits in the gateway or at the base, or is being
+ * sent to it and not yet acknowledged */
+static int tun_waiting(const struct tun_dgram *dgram)
 {
 	const struct gw_item *item;
 
 	for (item = gw.backlog; item; item = item->next) {
-		if (item->man == man && item->sender == sender && item->len == len
-		 && !memcmp(item->payload, payload, (size_t)len)) {
-			LOGP(DDSP, LOGL_DEBUG, "Gateway: the same datagram for MAN=%06X already waits, not queued "
-			     "again.\n", man);
-			return;
-		}
+		if (item->man == dgram->man && item->sender == dgram->sender && item->class_type == CT_HPDATA
+		 && item->len == dgram->len && tun_same_payload(item->payload, dgram->payload, dgram->len))
+			return 1;
 	}
+	return mobitex_mpak_waiting(dgram->man, tun_same_mpak, dgram);
+}
+
+static const char *tun_protocol_name(uint8_t protocol, char *text, size_t size)
+{
+	switch (protocol) {
+	case IPPROTO_TCP:
+		return "TCP";
+	case IPPROTO_UDP:
+		return "UDP";
+	case IPPROTO_ICMP:
+		return "ICMP";
+	default:
+		snprintf(text, size, "IP protocol %d", protocol);
+		return text;
+	}
+}
+
+/* Queue a datagram from the host for a mobile, in the form named by form, unless the same datagram
+ * still waits for it or is being sent to it: that copy reaches the mobile anyway. */
+static void tun_put(const struct ipv4_header *ip, const char *form, uint32_t sender, uint32_t man,
+		    const uint8_t *payload, int len)
+{
+	const struct tun_dgram dgram = { .sender = sender, .man = man, .payload = payload, .len = len };
+	char source[INET_ADDRSTRLEN], protocol[sizeof("IP protocol 255")];
+
+	if (tun_waiting(&dgram)) {
+		LOGP(DDSP, LOGL_INFO, "Gateway: %s packet to MAN=%06X (%s, %d bytes) identical to one still queued, "
+		     "not sent again.\n", tun_protocol_name(ip->protocol, protocol, sizeof(protocol)), man, form,
+		     ip->total_bytes);
+		return;
+	}
+	ipv4_text(ip->source, source, sizeof(source));
+	LOGP(DDSP, LOGL_INFO, "Gateway: IP protocol %d, %d bytes from the host (%s) for MAN=%06X as %s.\n",
+	     ip->protocol, ip->total_bytes, source, man, form);
 	gw_backlog_send(sender, man, payload, len);
 }
 
@@ -1460,7 +1527,6 @@ static void tun_rx_cudp(const struct ipv4_header *ip, const uint8_t *datagram, u
 	const uint8_t *data = datagram + ip->header_bytes;
 	int data_len = ip->total_bytes - ip->header_bytes, header_len;
 	int fragmented = (ip->fragment & IPV4_FRAGMENT_MASK) != 0;
-	char source[INET_ADDRSTRLEN];
 
 	if (ip->protocol == IPPROTO_UDP && ip->header_bytes == IPV4_HEADER_BYTES && !fragmented
 	 && data_len >= UDP_HEADER_BYTES) {
@@ -1479,10 +1545,7 @@ static void tun_rx_cudp(const struct ipv4_header *ip, const uint8_t *datagram, u
 	}
 	header_len = cudp_header_write(&cudp, payload);
 	memcpy(payload + header_len, data, (size_t)data_len);
-	ipv4_text(ip->source, source, sizeof(source));
-	LOGP(DDSP, LOGL_INFO, "Gateway: IP protocol %d, %d bytes from the host (%s) for MAN=%06X as CUDP.\n",
-	     ip->protocol, ip->total_bytes, source, man);
-	tun_put(ip->source & GW_MAN_MASK, man, payload, header_len + data_len);
+	tun_put(ip, "CUDP", ip->source & GW_MAN_MASK, man, payload, header_len + data_len);
 }
 
 /* A datagram from the host from any other source: to the mobile as raw IP from the IP gateway
@@ -1490,14 +1553,10 @@ static void tun_rx_cudp(const struct ipv4_header *ip, const uint8_t *datagram, u
 static void tun_rx_raw(const struct ipv4_header *ip, const uint8_t *datagram, uint32_t man)
 {
 	uint8_t payload[RAW_IP_DATAGRAM + GW_PACKET_MAX_BYTES];
-	char source[INET_ADDRSTRLEN];
 
 	raw_ip_prefix_write(payload);
 	memcpy(payload + RAW_IP_DATAGRAM, datagram, (size_t)ip->total_bytes);
-	ipv4_text(ip->source, source, sizeof(source));
-	LOGP(DDSP, LOGL_INFO, "Gateway: IP protocol %d, %d bytes from the host (%s) for MAN=%06X as raw IP.\n",
-	     ip->protocol, ip->total_bytes, source, man);
-	tun_put(tun.ip_man, man, payload, RAW_IP_DATAGRAM + ip->total_bytes);
+	tun_put(ip, "raw IP", tun.ip_man, man, payload, RAW_IP_DATAGRAM + ip->total_bytes);
 }
 
 /* A datagram the host routed into the TUN device: to its mobile. */

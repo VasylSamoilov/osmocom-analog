@@ -686,6 +686,24 @@ int link_mpak_queued(mobitex_t *mobitex, uint32_t man)
 	return mo ? mo->queued : 0;
 }
 
+/* Whether an MPAK to man for which same(mpak, len, arg) is true waits in the queue it goes into, the one being sent
+ * and not yet acknowledged included. Positive acknowledgements on their way back are not looked at. */
+int link_mpak_waiting(mobitex_t *mobitex, uint32_t man, int (*same)(const uint8_t *mpak, int len, const void *arg),
+		      const void *arg)
+{
+	const mobitex_mobile_t *mo;
+	const mobitex_mrm_t *mrm;
+
+	if (!link_queue_man(man, &man))
+		return 0;
+	mo = link_mobile_get(mobitex, man, 0);
+	for (mrm = mo ? mo->queue : NULL; mrm; mrm = mrm->next) {
+		if (!mrm->posack_copy && same(mrm->data, mrm->len, arg))
+			return 1;
+	}
+	return 0;
+}
+
 /* Gregorian leap years: every 4th, but not every 100th unless every 400th */
 #define LINK_LEAP_EVERY		4
 #define LINK_LEAP_NOT_EVERY	100

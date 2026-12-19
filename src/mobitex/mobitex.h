@@ -1016,6 +1016,8 @@ void link_time_stamp(const mobitex_t *mobitex, uint8_t *stamp);
 void link_switch_mpak(mobitex_t *mobitex, const uint8_t *mpak, int mpak_len);
 int  link_mpak_room(mobitex_t *mobitex, uint32_t man);
 int  link_mpak_queued(mobitex_t *mobitex, uint32_t man);
+int  link_mpak_waiting(mobitex_t *mobitex, uint32_t man, int (*same)(const uint8_t *mpak, int len, const void *arg),
+		       const void *arg);
 int  link_psub_login(mobitex_t *mobitex, uint32_t man, uint32_t terminal);
 void link_heard(mobitex_t *mobitex, uint32_t man);
 void link_inactive(mobitex_t *mobitex, uint32_t man);

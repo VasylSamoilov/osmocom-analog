@@ -3,6 +3,7 @@ acknowledged
 Gateway: CUDP
 Gateway: IP
 Gateway: MAN
+Gateway: TCP
 RX Frame: ABD
 RX Frame: ACK
 RX Frame: MRM

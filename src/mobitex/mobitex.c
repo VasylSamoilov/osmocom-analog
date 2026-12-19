@@ -2585,6 +2585,15 @@ int mobitex_hpdata_room(uint32_t dest_man)
 	return mobitex ? link_mpak_room(mobitex, dest_man) : 1;
 }
 
+/* Whether an MPAK to the mobile for which same() is true is queued at the base or being sent; 0 without a base. */
+int mobitex_mpak_waiting(uint32_t dest_man, int (*same)(const uint8_t *mpak, int len, const void *arg),
+			 const void *arg)
+{
+	mobitex_t *mobitex = mobitex_tx_instance(1);
+
+	return mobitex ? link_mpak_waiting(mobitex, dest_man, same, arg) : 0;
+}
+
 /* Queue an MPAK of this class and type to a mobile, as a downlink MRM kept until the mobile
  * acknowledges it. The payload follows the MPAK header. */
 void mobitex_mpak_send(uint32_t sender_man, uint32_t dest_man, uint8_t class_type, const uint8_t *payload, int len)
