@@ -555,7 +555,9 @@ def palm_bitmap(path_or_image, max_width=BITMAP_MAX_WIDTH, depth=1, compress=Fal
 
 
 def _number(attributes, name, default):
-    return int(attributes.get(name, default))
+    """A whole-number attribute, default if it is missing or not a number"""
+    value = _optional_number(attributes, name)
+    return default if value is None else value
 
 
 def _optional_number(attributes, name):
@@ -611,6 +613,7 @@ class _HTML(html.parser.HTMLParser):
     def __init__(self, base_dir=None, base_url=None, image_loader=None):
         super().__init__(convert_charrefs=True)
         self.image_loader = image_loader  # absolute URL -> Pillow image or None, for pictures not in base_dir
+        self.inner_tables = 0         # open tables inside a table: CML has no nested tables, their cells are text
         self.title = ''
         self.in_title = False
         self.body = []
@@ -660,6 +663,13 @@ class _HTML(html.parser.HTMLParser):
             self.line_start = True
         elif tag in ('img', 'input'):
             self.line_start = False
+        if tag == 'table' and 'table' in self.stack:
+            self.inner_tables += 1
+            return
+        if tag in ('tr', 'td', 'th') and self.inner_tables:
+            if tag != 'tr':
+                self.handle_data(' ')
+            return
         if tag in self.PUSH:
             self.push(tag, self.PUSH[tag])
         elif tag in self.SIMPLE:
@@ -883,6 +893,10 @@ class _HTML(html.parser.HTMLParser):
         if tag in self.BLOCKS and not self.pre:
             self._line_boundary()
             self.line_start = True
+        if tag in ('table', 'tr', 'td', 'th') and self.inner_tables:
+            if tag == 'table':
+                self.inner_tables -= 1
+            return
         if tag == 'title':
             self.in_title = False
         elif tag == 'option' and self.option:
