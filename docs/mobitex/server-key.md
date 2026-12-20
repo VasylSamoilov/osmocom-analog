@@ -1,4 +1,4 @@
-# Our own https server key on the Palm VII / VIIx: manual
+# Our own https server key on the Palm VII / VIIx / i705: manual
 
 This manual covers what the key is, the protocol and algorithms behind it, and how to make it, install it, use it,
 check it and change it. The tools are in `tools/mobitex/`.
@@ -161,6 +161,23 @@ MIC (4)
 
 `palmsec.py selftest` runs all of the above both ways: the Palm's side and the proxy's. On the emulated Palm VIIx the
 values the Palm computed (shared secret, session key, MIC) were the same as palmsec.py's.
+
+### 3.7 Palm i705 (Palm OS 4.1): scheme 1
+
+The i705 keeps the key in the same place (§4: NV preference `'SECU','PK'`, the same Key2 record, read by its
+Security Library through HwrNVPrefGet) and uses the same curve, key derivation, cipher and MIC. Its INetLib uses a
+second encryption scheme of the Security Library:
+
+- The request's CTP key index is **1** (the Palm VII and VIIx send 0). This is how the proxy tells the schemes apart.
+- Before each https request the Palm sends **CTP command 5** and reads at most 32 bytes of the reply: U 8, U result,
+  ALIGN, then 8 bytes. Those 8 bytes (a nonce) replace bytes 12 to 19 of the 32-byte key material, the second half
+  of K1 and the first half of K2, for the request and its response. Any other reply gives 8 zero bytes; a failed
+  read stops the https request.
+- The Palm does not check the seq of a scheme 1 response.
+
+Elaine refuses command 5 with an error reply, so the i705 uses the zero nonce, and `palmsec.open_request` is called
+with the request's key index. The Security Library's code addresses of this (trap A806 GetContextReserveOffset,
+EncryptBegin copying the 8 bytes over the key) are in the reverse-engineering notes; they are not needed to use it.
 
 ## 4. Where the Palm keeps the key
 
@@ -331,6 +348,8 @@ If two key files have the same version, the one listed last in `ELAINE_KEYS` win
 |---|---|
 | `palmsec.py` crypto, both directions | `selftest`, and the same values as the emulated Palm |
 | https pages with our key, emulated Palm VIIx (unmodified Palm OS 3.5) | works |
+| https pages with our key, emulated Palm i705 (unmodified Palm OS 4.1, scheme 1 §3.7) | works (`test.mobitex/secure`); the key preset through `PALM_SECU_PK` / `PALM_NVPREFS` |
+| `palm-ident.py set-key` / `read-key` on an i705 | not tested: the emulator has no HotSync link and no real i705 was used; the i705 reads the same `'SECU','PK'` record, so the same commands should apply |
 | Over-the-air activation with our key, emulated Palm VIIx | works end to end (`activation-workflow.md`) |
 | `palm-ident.py` (all commands) | tested against a simulated Palm, **not yet on a real unit** |
 | Key change over the air | refused by an unmodified unit; accepted by a unit provisioned with our auth key (§14) |
