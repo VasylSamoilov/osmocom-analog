@@ -38,6 +38,68 @@ in tests on 2026-12-15, and what Elaine does about it.
   "Page not found. (404)". A host Elaine has no pages for at all gets the test index, so the built-in apps (ABCNEWS,
   Moviefone, ...) still reach the tests.
 
+## Your own pages
+
+- **Where:** one folder per host name under `tools/mobitex/elaine/pages/` (or `ELAINE_PAGES`):
+  `pages/<host>/index.html` is `http://<host>/`, `pages/<host>/a/b.html` is `http://<host>/a/b.html`. A path
+  also finds `<path>.html` and `<path>/index.html`, so `http://<host>/apps` and `http://<host>/apps/weather` can
+  both exist. Nothing outside the host's folder is served. Files are read as Latin-1; pictures next to them.
+- **How to reach them:** the test index (any page of a host Elaine has no pages for, e.g. a built-in app's link)
+  ends with "Pages from files": a link to `http://<host>/` for every folder, sorted. A new folder shows at the next
+  load of the index; the Palm keeps the old index in its cache until the index link is tapped again.
+- **Examples:** `pages/demo.mobitex/` is a small sample site that uses every tag below (pictures made by
+  `images/demo.py`, CC0, `images/demo.txt`). `pages/html.mobitex/` holds an HTML twin of every page Elaine builds
+  in Python: `http://html.mobitex/` mirrors `http://test.mobitex/` path for path, the sample applications included
+  (see "HTML twins" below).
+- **The HTML subset** (Web Clipping Developer's Guide, appendix A and its HTML 3.2 DTD), converted to CML on the
+  proxy when the page is asked for:
+  - head: `TITLE` (the title bar), `META NAME="HistoryListText" CONTENT="... &date &time"`; other META tags are
+    accepted and change nothing.
+  - body: `BODY BGCOLOR TEXT`; the four shades black, gray (#808080), silver (#C0C0C0), white, by name or #RRGGBB.
+  - text: `B STRONG I EM CITE DFN VAR U S STRIKE TT CODE SAMP KBD`, `FONT SIZE (1..7, +n, -n) COLOR`, `BIG SMALL`,
+    `H1..H6 ALIGN`, `P ALIGN`, `DIV ALIGN`, `CENTER`, `BR CLEAR`, `HR WIDTH (pixels or %) SIZE ALIGN`, `BLOCKQUOTE`,
+    `ADDRESS`, `PRE` (also `XMP LISTING PLAINTEXT`), character entities.
+  - lists: `UL TYPE (disc square circle)`, `OL TYPE (1 a A i I) START`, `LI TYPE VALUE`, `DL DT DD`.
+  - links: `A HREF` (http, https, `#anchor`, `mailto:`, `palm:`, `file:`), `A NAME`, `A TITLE`, `A BUTTON` (a
+    button). Relative links and form actions are made absolute against the page's own URL.
+  - pictures: `IMG SRC ALT ALIGN (left right top middle bottom)`; `SRC` a file next to the page (PNG, GIF, JPEG,
+    BMP: anything Pillow reads) is embedded in the page; another server's picture shows its `ALT` text.
+  - tables (not nested): `TABLE ALIGN WIDTH BORDER CELLSPACING CELLPADDING`, `CAPTION`, `TR ALIGN`,
+    `TD`/`TH ALIGN COLSPAN ROWSPAN WIDTH HEIGHT`.
+  - forms: `FORM ACTION METHOD (GET POST)`, `INPUT TYPE` text, password, checkbox, radio, submit, reset, hidden,
+    datepicker (`VALUE="MM/DD/YY"`), timepicker (`VALUE="HH:MM"`), `SIZE MAXLENGTH VALUE CHECKED`,
+    `TEXTAREA ROWS COLS`, `SELECT NAME SIZE MULTIPLE`, `OPTION VALUE SELECTED`.
+  - beyond the Guide, from HTML 3.2, for what CML can show: `SUB`, `SUP` (drawn as plain text by the Palm VII),
+    `IMG BORDER HSPACE VSPACE`, `IMG ALIGN=center`, `TR VALIGN`, `TD VALIGN NOWRAP`, `HR NOSHADE`.
+  - white space as in HTML: runs become one space, none at the start or end of a line.
+- **Picture depth** follows the picture file: a black and white file (1-bit, or only pure black and pure white
+  pixels) is sent with 1 bit per pixel; a file with any grey or colour with 2 bits, every pixel set to the nearest
+  of the four greys (255, 170, 85, 0). Transparent pixels are white. A picture wider than 153 pixels is scaled
+  down to 153 (a 1-bit picture is then dithered back to black and white). Each picture is scanline-compressed when
+  that is smaller. For clean greys draw the picture in the four levels (as `images/demo.py` and `art.py` do).
+- **Forms on file pages have no server side:** Elaine only serves files. Point the form's `ACTION` at a program
+  that answers, e.g. `http://test.mobitex/echo`, which shows the fields that were sent (the demo site does so).
+- Pages are sent whole; keep them small (the Palm VII's Clipper asks for 1 KB; more arrives but costs air time).
+
+## HTML twins (`html_twins.py`)
+
+- `html_twins.py generate` writes `pages/html.mobitex/` from the Python pages (`pages.py`, `apps.py`) on a fixed
+  date (some sample figures depend on the day), with the pictures as PNG files in `pictures/`. It **overwrites**
+  the folder: run it only to start over, the twins are normal files to edit. Links to pages with a twin go to
+  `html.mobitex`; form actions and links with a query stay on `test.mobitex`, where Python answers them.
+- `html_twins.py compare [-v]` converts every twin with the HTML converter and compares its CML calls with the
+  Python page's (URLs mapped back, pictures compared by their pixels and depth): identical, or why not.
+- Differences the HTML subset cannot express (2026-12-20: 10 of 44 pages identical, the others differ only in
+  these):
+  - a rule with a width and no alignment (the sample apps' footers): HTML centres such a rule, so the HTML page
+    sends alignment centre where the Python page sends none;
+  - a radio button's or check box's own label text (a CML field): the HTML has the text after the control;
+  - the form number: HTML numbers the forms of a page 0, 1, ...; the Python test page `form` gives both forms 0;
+  - runs of spaces (`text`, two pages of the apps): HTML joins them;
+  - pictures of the test page `images`: the Python page sends them uncompressed, the HTML page compressed when
+    that is smaller (the same pixels);
+  - a space between a table cell and a pop-up list on the flights page, which HTML leaves out.
+
 ## Long requests
 
 - A request longer than one datagram (483 bytes) comes in several. Elaine joins them (any order; leftovers are dropped
