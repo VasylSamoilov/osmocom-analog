@@ -4,8 +4,9 @@
   downlink: base TX IQ -> named pipe -> decoded here (dldecode.py: FM, DPLL, sync, header, FEC,
             descrambling, CRC) -> 'mbx <header> <blocks>' on the emulator's CLI (stdin pipe)
   uplink:   emulator stderr 'DSP CMD: 0x59' .. 'DSP TX BLOCK: <18 bytes>' .. 'DSP TX: done'
-            -> coded burst (8 ms of carrier, bitsync 0x3333, frame sync 0xB433, header base/area, FEC,
-            interleave, scrambling, CRC; FSK +-2.5 kHz at 8 kb/s, -600 Hz, noise) -> base RX IQ FIFO
+            -> coded burst (PALM_CARRIER_LEAD_MS of carrier, default 8, bitsync 0x3333, frame sync
+            0xB433, header base/area, FEC, interleave, scrambling, CRC; FSK +-2.5 kHz at 8 kb/s,
+            -600 Hz, noise) -> base RX IQ FIFO
 
 All links are pipes: the IQ goes through named pipes (FIFOs) between the bridge and osmocom, and
 the bridge starts the emulator itself with its CLI on a stdin pipe and its
@@ -75,7 +76,7 @@ RX_AHEAD_S = 0.03          # s the receive IQ may run ahead of the wall clock
 BURST_START_S = 0.01       # s from a burst's arrival to its first sample in the receive IQ
 # s of unmodulated carrier the Palm sends before a frame's bit sync (the seven Palm VII uplink
 # recordings: 8.2 to 9.3 ms above half power, 9.4 to 10.1 ms from key-up with the power ramp)
-PALM_CARRIER_LEAD_S = 0.008
+PALM_CARRIER_LEAD_S = float(os.environ.get('PALM_CARRIER_LEAD_MS', '8')) / 1000
 RX_NOISE = 0.04            # noise amplitude per I and Q (a burst has amplitude 1)
 RX_NOISE_SEED = 2
 BASE_STOP_WAIT_S = 5
