@@ -1,16 +1,19 @@
 #!/bin/bash
 # check.sh SLOT TAG [SECS] [DEVICE]: one emulator run (Elaine, bridge, base, emulated Palm) on slot SLOT,
 # summarised and compared with a baseline.
-#   DEVICE   PalmVII (Palm OS 3.2, activated) or PalmVIIx; default PalmVII
+#   DEVICE   PalmVII (Palm OS 3.2, activated), PalmVIIx or PalmI705 (Palm OS 4.1); default PalmVII
 #   SECS     run time in seconds, default 100
 # The summary lists what the base sent and received and what Elaine did; it is compared with
-# $MBX_BASELINES/$EXPECT_TAG.txt (EXPECT_TAG defaults to DEVICE). The default run opens Diagnostics.
+# $MBX_BASELINES/$EXPECT_TAG.txt (EXPECT_TAG defaults to DEVICE). The default run opens Diagnostics
+# (the Palm i705: only the reset, its radio is always on).
 # Optional settings in the environment:
 #   CMDS       emulator commands, ';'-separated (default: soft reset, then Diagnostics)
 #   TAPS       user actions, space-separated, each waits DELAY seconds and then does one thing:
 #              DELAY:X,Y           tap the screen at X,Y (X display pixels)
 #              DELAY:t=X,Y,TEXT    tap a field and type TEXT ('~' is a space)
 #              DELAY:k=KEY         press a key
+#              DELAY:p=X,Y         hold the pen down at X,Y for PRESS_S (a plain tap can be too short for
+#                                  a scroll bar)
 #   SHOTS      non-empty: a screenshot after each action
 #   MAILS      mail files put into Elaine's inbox for the unit before the run
 #   SETS       non-empty: the summary lists which events happened, not how often, and leaves out the CRC
@@ -37,6 +40,7 @@ END_WAIT_S=10			# after the last screenshot, until the bridge has stopped
 TAP_SHOT_WAIT_S=2
 FIELD_FOCUS_S=1
 TYPE_DELAY_MS=200
+PRESS_S=0.15
 EMU_FIFO_TIMEOUT_S=3		# writing a command to the bridge's emu.fifo
 BACKUP_WAIT_S=4			# until the backup file is complete; the bridge stops about 5 s after the last screenshot
 
@@ -68,6 +72,16 @@ PalmVIIx)
 	UNIT_MAN=01ABCD
 	unset PALM_NVPREFS
 	DEFAULT_CMDS='reset-soft;launch Diagnostics'
+	;;
+# The Palm i705 (Palm OS 4.1) has no Diagnostics: its image has the radio set to Always On, so it
+# registers by itself after the reset.
+PalmI705)
+	IMAGE=palm-i705-man01C705.img
+	UNIT_MAN=01C705
+	[ -r "$MBX_I705_NV" ] || die "MBX_I705_NV must name the NV preferences of the activated Palm i705"
+	cat "$MBX_I705_NV" > "$RUN/nv.txt"
+	export PALM_NVPREFS=$RUN/nv.txt
+	DEFAULT_CMDS='reset-soft'
 	;;
 *)
 	die "unknown device $DEVICE"
@@ -108,6 +122,10 @@ do_action() {
 		;;
 	k=*)
 		DISPLAY=$DISP xdo key "${action#k=}"
+		;;
+	p=*)
+		field=${action#p=}
+		DISPLAY=$DISP xdo mousemove "${field%,*}" "${field#*,}" mousedown 1 sleep "$PRESS_S" mouseup 1
 		;;
 	*)
 		DISPLAY=$DISP xdo mousemove "${action%,*}" "${action#*,}" click 1
