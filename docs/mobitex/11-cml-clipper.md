@@ -316,6 +316,7 @@ Embedded(0x01): ALIGN (relative to content start), then a Palm OS BitmapType inl
 ```
 - Embedded bitmap size: if flags byte +6 bit 7 (compressed) is set, size = word@+0x10 + 0x12; otherwise rowBytes(+4) × height(+2) + 0x10. The parser skips that many bytes.
 - **Embedded is the way for a server to send a picture inside a page.**
+- Version 2 bitmaps (compressionType at +13: 1 RLE, 2 PackBits; the 16-bit count at +0x10 is of the bytes after it, as the skip rule above needs) are drawn by the Palm i705 (4.1): every picture of the test pages `images` and `apps` sent as RLE, and again as PackBits, drew pixel for pixel as the version 1 pictures (emulator, 2026-12-21). Elaine sends them to Palm OS 4.1 requests (an extension above 0x85, 10-ctp §3.3) only when `ELAINE_BITMAP_V2` is set: `rle` or `packbits` sends every picture in that compression, `auto` the shortest of uncompressed, scanline, RLE and PackBits; unset (the default) leaves the pictures as they are. It is off because it saves little: on Elaine's pictures RLE was never shorter than scanline or uncompressed, and PackBits only once (the weather page's 153 x 20 picture, 312 bytes against 372; 60 bytes less for the page and nothing with Primer1 LZ77). The Palm VIIx (3.5) could only be told from the VII (3.2, scanline only) by its MAN: their requests are byte for byte the same, so neither gets version 2 bitmaps.
 - A separate `image/palmos` response (content type 5) also exists. It is used for PQA image records.
 
 **Forms.**
