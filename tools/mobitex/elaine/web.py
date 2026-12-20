@@ -130,36 +130,64 @@ def _feed_html(xml, url):
         root = ElementTree.fromstring(xml.encode('utf-8') if isinstance(xml, str) else xml)
     except ElementTree.ParseError:
         return None
-    local = lambda element: element.tag.rsplit('}', 1)[-1]   # noqa: E731 the tag without its namespace
+    def local(element):
+        return element.tag.rsplit('}', 1)[-1]
+
+    def child_text(element, *names):
+        for name in names:
+            found = next((c for c in element if local(c) == name), None)
+            if found is not None and (found.text or '').strip():
+                return found.text
+        return None
+
+    def picture(item, _summary):
+        """The item's picture: a thumbnail, an image media content or enclosure, else the first image in
+        any of its texts"""
+        for c in item.iter():
+            if local(c) == 'thumbnail' and c.get('url'):
+                return c.get('url')
+        for c in item.iter():
+            if local(c) in ('content', 'enclosure') and c.get('url') and \
+                    (c.get('medium') == 'image' or (c.get('type') or '').startswith('image/')):
+                return c.get('url')
+        texts = ' '.join(c.text for c in item.iter() if c.text)
+        found = re.search(r'<img\b[^>]*\bsrc\s*=\s*["\']([^"\']+)', texts, re.IGNORECASE)
+        return html_module.unescape(found.group(1)) if found else None
+
     if local(root) == 'rss':
         channel = root.find('channel')
         if channel is None:
             return None
         title = channel.findtext('title') or url
-        items = [(i.findtext('title'), i.findtext('link'), i.findtext('pubDate'), i.findtext('description'))
-                 for i in channel.findall('item')]
+        entries = channel.findall('item')
+        items = []
+        for i in entries:
+            summary = child_text(i, 'description', 'encoded')
+            items.append((i.findtext('title'), i.findtext('link'), i.findtext('pubDate'), summary,
+                          picture(i, summary)))
     elif local(root) == 'feed':
-        def child(entry, name):
-            return next((c for c in entry if local(c) == name), None)
-        title = (child(root, 'title').text if child(root, 'title') is not None else None) or url
+        title = child_text(root, 'title') or url
         items = []
         for entry in (c for c in root if local(c) == 'entry'):
             link = next((c.get('href') for c in entry if local(c) == 'link'
                          and c.get('rel', 'alternate') == 'alternate'), None)
-            text = child(entry, 'summary') if child(entry, 'summary') is not None else child(entry, 'content')
-            items.append((child(entry, 'title').text if child(entry, 'title') is not None else None, link,
-                          child(entry, 'updated').text if child(entry, 'updated') is not None else None,
-                          text.text if text is not None else None))
+            summary = child_text(entry, 'summary', 'content')
+            items.append((child_text(entry, 'title'), link, child_text(entry, 'updated', 'published'), summary,
+                          picture(entry, summary)))
     else:
         return None
     html = '<html><head><title>%s</title></head><body>' % _escape(_text(title))
-    for name, link, date, summary in items[:FEED_ITEMS]:
-        html += '<p><a href="%s">%s</a>' % (_escape(link or url), _escape(_text(name) or 'Item'))
+    for name, link, date, summary, image in items[:FEED_ITEMS]:
+        text = '<a href="%s">%s</a>' % (_escape(link or url), _escape(_text(name) or 'Item'))
         if date:
-            html += '<br><small>%s</small>' % _escape(_text(date))
+            text += '<br><small>%s</small>' % _escape(_text(date))
+        if image:
+            html += '<table><tr><td valign="top"><img src="%s" alt=""></td><td valign="top">%s</td></tr>' \
+                    '</table>' % (_escape(urllib.parse.urljoin(url, image)), text)
+        else:
+            html += '<p>%s</p>' % text
         if summary:
-            html += '<br>%s' % _escape(_text(summary, FEED_SUMMARY_MAX))
-        html += '</p>'
+            html += '<p>%s</p>' % _escape(_text(summary, FEED_SUMMARY_MAX))
     return html + '</body></html>'
 
 
@@ -267,9 +295,11 @@ class _Pictures:
         if min(image.size) < self.PICTURE_MIN_PX:
             return None
         black_and_white = cml.picture_depth(image) == 1
+        photo = not black_and_white and cml.picture_is_photo(image)
         image.thumbnail((cml.BITMAP_MAX_WIDTH, settings.WEB_PICTURE_HEIGHT_MAX))
         if black_and_white:
             image = image.convert('L').convert('1', dither=Image.Dither.NONE)
+        image.info['photo'] = photo
         return image
 
 

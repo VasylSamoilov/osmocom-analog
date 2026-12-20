@@ -37,6 +37,8 @@ WEB_INDEX = (('FrogFind search', 'http://frogfind.com/'),
              ('DuckDuckGo lite', 'http://lite.duckduckgo.com/lite/'),
              ('Legible News', 'http://legiblenews.com/'),
              ('CNN lite', 'http://lite.cnn.com/'),
+             ('BBC News, with pictures', 'http://feeds.bbci.co.uk/news/rss.xml'),
+             ('NPR News, with pictures', 'http://feeds.npr.org/1001/rss.xml'),
              ('TheOldNet', 'http://theoldnet.com/'))
 OPEN_PATH = 'open'            # the index's form: the URL typed on the Palm is fetched from the web
 WIKIPEDIA_PATH = 'wikipedia'  # the index's Wikipedia search
