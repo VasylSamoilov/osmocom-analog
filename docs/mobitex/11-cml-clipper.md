@@ -194,6 +194,9 @@ Bits are MSB-first, as in NetLib BitGetFixed. The character width `w` is 5 in a 
 - A body text run ends at a tag, an end tag or a break.
 - Upper case, digits and punctuation need ESC (13 bits each) or an 8-bit run (`1`,`0x70`, bytes, `0x00`: 18 + 8n bits).
 - In an 8-bit run, avoid the byte values 0x01 and 0x02 [inf]. 0x01 ends the run and starts a tag; 0x02 is ESC, whose literal then forces w back to 5.
+- **An 8-bit document** (compression id 0) is one byte per character. Codes 0 to 5 keep their meanings (5 is a space, as 0x20 is), so text cannot carry the bytes 0x01 to 0x05. It has no 8-bit runs: a 0 after tag 0x70 is an end tag. It has no ESC either: the reader at 3.5 Web Library 0xB520/0xB5EE switches to 5-bit after the escaped character whatever the document.
+- Elaine writes an 8-bit document by reading its 5-bit page and writing every character and field again at the 8-bit widths (`cml.eight_bit`). It answers conversion 1 (ctpConvCML8Bit) with it; the Palm reads conv 1 as compression id 0. The Palm i705 (4.1) viewer drew the index, minimal, size, images, error, features, text, max and forms pages from Elaine's 8-bit documents (sent with CompressedWith 1) pixel for pixel as from the 5-bit ones (2026-12-21). The 3.2 and 3.5 viewers use the same primitives (Web Library 3.5 0x8A1C Boolean, 0x8A6E Fixed, 0x8AD8 UIntV, 0x8B24 UInt16, 0x8B72 UInt8); no ROM application of theirs asks for conversion 1.
+- **The 8-bit layouts differ in one place:** the image's hspace and vspace are read as UIntV by 3.2 and 3.5 (32 bits in an 8-bit document) and as UInt8 by 4.1 (Clipper Web code 0x57AC-0x57EC; 8 bits). In 5-bit documents both are UIntV. The 3.5 and 4.1 viewers make 72 primitive calls each, in the same order, the same but for these two. The 3.2 viewer makes 71, the same as 3.5 without the UIntV at 3.5 0xA932, which reads the bit length of an unknown tag to skip it (how 3.2 treats an unknown tag was not read). On the i705, a 32-bit hspace turned the rest of the news sample page into garbage. Elaine writes the 4.1 layout for a request with an extension above 0x85, which only 4.1 sends (10-ctp §3.3): Clipper's requests carry 0x87, 0x8C and 0x8D, and those of an INetLib application (MbxTest, conversions 2 and 3) 0x8C and 0x8D.
 
 **Document start:**
 - The first item is the **page title**: a TextZ string.
@@ -299,7 +302,7 @@ Hrefs may contain `%deviceid` / `%zipcode`. These substitutions are done on the 
 ```
 LocalPQA(0x80): U16 index             → image record in the PQA (INetLibSockFileGetByIndex)
 HasAlign(0x02): Fixed(3) (default 6 = none)
-HasBorder(0x04): U8    HasHSpace(0x08): UIntV    HasVSpace(0x10): UIntV
+HasBorder(0x04): U8    HasHSpace(0x08): UIntV    HasVSpace(0x10): UIntV   (4.1: both U8, §3.1)
 HasSrc(0x20): TextZ src               → URLsAdd + INetLibURLOpen
 HasAlt(0x40): TextZ alt
 Embedded(0x01): ALIGN (relative to content start), then a Palm OS BitmapType inline
