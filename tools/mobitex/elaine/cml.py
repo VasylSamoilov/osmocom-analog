@@ -96,6 +96,7 @@ SELECT_NAME, SELECT_MULTIPLE = 0x1, 0x2
 OPTION_SELECTED, OPTION_VALUE = 0x1, 0x2
 
 BITMAP_MAX_WIDTH = 153        # pixels a picture may have across the screen
+PHOTO_COLOURS = 256           # a picture with more distinct colours is a photo and is dithered
 BITMAP_CELL_MAX_WIDTH = 76    # pixels a web picture may have in a table cell: two fit side by side
 BITMAP_COMPRESSED = 0x8000    # BitmapFlagsType compressed: scanline compression
 BITMAP_VERSION = 1
@@ -509,15 +510,28 @@ def _scanline_compressed(data, row_bytes):
     return len(out).to_bytes(2, 'big') + bytes(out)
 
 
-def _levels(image, depth):
+def _levels(image, depth, photo=False):
     """Rows of pixel levels, 0 = white up to 1 (depth 1, Pillow's dithering) or 3 (depth 2) = black.
-    Grey values 0, 85, 170 and 255 give the four levels exactly; others go to the nearest."""
+    Depth 2: grey values 0, 85, 170 and 255 give the four levels exactly; others go to the nearest, or
+    for a photo are dithered (Floyd-Steinberg) over the four greys."""
+    from PIL import Image
     width, height = image.size
     if depth == 1:
         pixels = image.convert('1').load()
         return [[int(pixels[x, y] == 0) for x in range(width)] for y in range(height)]
+    if photo:
+        palette = Image.new('P', (1, 1))
+        palette.putpalette([grey for level in range(4) for grey in (255 - level * 85,) * 3] + [0] * 252 * 3)
+        pixels = image.convert('RGB').quantize(palette=palette, dither=Image.Dither.FLOYDSTEINBERG).load()
+        return [[pixels[x, y] for x in range(width)] for y in range(height)]
     pixels = image.load()
     return [[((255 - pixels[x, y]) * 6 // 255 + 1) >> 1 for x in range(width)] for y in range(height)]
+
+
+def picture_is_photo(image):
+    """True for a photo: more than PHOTO_COLOURS distinct colours; logos, charts and text have fewer and
+    keep sharp edges without dithering"""
+    return image.convert('RGB').getcolors(PHOTO_COLOURS) is None
 
 
 def _grey_image(image):
@@ -553,6 +567,8 @@ def palm_bitmap(path_or_image, max_width=BITMAP_MAX_WIDTH, depth=1, compress=Fal
             image = file.copy()
     if depth is None:
         depth = picture_depth(image)
+    # a picture scaled before carries the decision made on its original in info['photo']
+    photo = depth == 2 and (image.info['photo'] if 'photo' in image.info else picture_is_photo(image))
     image = _grey_image(image)
     if image.size[0] > max_width:
         image = image.resize((max_width, max(1, image.size[1] * max_width // image.size[0])))
@@ -560,7 +576,7 @@ def palm_bitmap(path_or_image, max_width=BITMAP_MAX_WIDTH, depth=1, compress=Fal
     row_bytes = (width * depth + 15) // 16 * 2
     per_byte = 8 // depth
     data = bytearray()
-    for levels in _levels(image, depth):
+    for levels in _levels(image, depth, photo):
         line = bytearray(row_bytes)
         for x, level in enumerate(levels):
             line[x // per_byte] |= level << (8 - depth * (x % per_byte + 1))
