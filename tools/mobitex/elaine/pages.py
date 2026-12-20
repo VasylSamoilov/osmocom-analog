@@ -36,9 +36,11 @@ WEB_INDEX = (('FrogFind search', 'http://frogfind.com/'),
              ('wiby.me search', 'http://wiby.me/'),
              ('DuckDuckGo lite', 'http://lite.duckduckgo.com/lite/'),
              ('Legible News', 'http://legiblenews.com/'),
-             ('CNN lite', 'http://lite.cnn.com/'))
+             ('CNN lite', 'http://lite.cnn.com/'),
+             ('TheOldNet', 'http://theoldnet.com/'))
 OPEN_PATH = 'open'            # the index's form: the URL typed on the Palm is fetched from the web
 WIKIPEDIA_PATH = 'wikipedia'  # the index's Wikipedia search
+PROTOWEB_PATH = 'protoweb'    # the index's old-web form: the URL fetched through Protoweb's proxy
 WEB_FAILED = 502
 # hosts of the Palms' built-in applications: they get the test index, not the web
 BUILT_IN_HOSTS = ('palm.com', 'palm.net', 'abcnews.go.com')
@@ -232,6 +234,11 @@ def _index_page():
         page.br()
         page.submit('Wikipedia')
         page.end()
+        page.form(TEST + PROTOWEB_PATH)
+        page.input_text('url', value='www.yahoo.com', size=16, maxlength=200)
+        page.br()
+        page.submit('Old web (Protoweb)')
+        page.end()
     return page.finish()
 
 
@@ -359,10 +366,28 @@ def _part_url(target):
     return lambda at: TEST + OPEN_PATH + '?' + urlencode({'url': target, 'at': at})
 
 
-def _web_result(target, post=None, at=0):
+def _protoweb_url(target, at=0):
+    """The link to a page of the old web, fetched through Protoweb's proxy"""
+    return TEST + PROTOWEB_PATH + '?' + urlencode(dict({'url': target}, **({'at': at} if at else {})))
+
+
+def _protoweb_result(url):
+    """The old-web page whose address is the url field of the query, through Protoweb's proxy"""
+    query = dict(parse_qsl(url.split('?', 1)[1] if '?' in url else ''))
+    target = query.get('url', '').strip()
+    if not target:
+        return Page(_index_page())
+    if '://' not in target:
+        target = 'http://' + target
+    at = query.get('at', '0')
+    return _web_result(target, at=int(at) if at.isdigit() else 0, part_url=lambda n: _protoweb_url(target, n),
+                       proxy=settings.WEB_PROTOWEB_PROXY, link_url=_protoweb_url)
+
+
+def _web_result(target, post=None, at=0, part_url=None, proxy=None, link_url=None):
     import web
     try:
-        return Page(web.page(target, post, at, _part_url(target)))
+        return Page(web.page(target, post, at, part_url or _part_url(target), proxy, link_url))
     except web.WebError as error:
         log.info('  web: %s: %s', target, error)
         return ErrorReply(ctp.url_error('Could not open %s: %s.' % (target[:60], str(error)[:60]),
@@ -405,6 +430,8 @@ def url_result(url, post=None):
         return _open_result(url)
     if host == TEST_HOST and path == WIKIPEDIA_PATH and settings.WEB:
         return _wikipedia_result(url)
+    if host == TEST_HOST and path == PROTOWEB_PATH and settings.WEB:
+        return _protoweb_result(url)
     if host == TEST_HOST and path == 'error':
         return ErrorReply(ctp.url_error('Page not found.', NOT_FOUND, ctp.ERR_SERVER))
     if host == TEST_HOST and path.startswith(SIZE_PATH) and path[len(SIZE_PATH):].isdigit():
