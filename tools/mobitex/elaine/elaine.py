@@ -41,6 +41,7 @@ ACTIVATION_HEADER_BYTES = 7   # type, sender, addressee
 STRANGERS_LOGGED = 100        # addresses logged at most when datagrams come from others than the base
 MSGGEN_MAX = 8192
 EMPTY_URLS = ('http:///', 'http://')
+DOWNLOAD_TYPE = b'application/octet-stream'   # content type of the i705 activation download
 TRAFFIC_STATES = ('OK', 'FROM_MAIL', 'IN_MAIL', 'NO_TRANSFER', 'ILLEGAL', 'CONGEST', 'ERROR', 'BUSY')
 TEST_COMMAND_NAMES = {ctp.CMD_ECHO: 'echo', ctp.CMD_MSGGEN: 'message generation', ctp.CMD_DISCARD: 'discard'}
 
@@ -107,8 +108,8 @@ def secure_answer(request):
     return ctp.data_response(palmsec.seal_response(session, ctp.secure_head() + result.content))
 
 
-def url_answer(url):
-    """The reply to a URL request in the clear"""
+def url_answer(url, man):
+    """The reply to a URL request in the clear from MAN man"""
     if url.url in EMPTY_URLS:
         # The INet library sends this empty URL when a request of more than one datagram found no
         # "multi-packet address" yet (netErrStaleMultiPktAddr): it learns the address from the source of
@@ -118,6 +119,11 @@ def url_answer(url):
         return ctp.url_page(pages.TEST_PAGES['min']())
     extensions = dict(url.extensions or [])
     conversion = extensions[ctp.EXT_CONVERT_TO][0] if extensions.get(ctp.EXT_CONVERT_TO) else ctp.CONV_CML
+    if conversion == ctp.CONV_NONE and pages.split_url(url.url)[1] == activation.DOWNLOAD_PATH:
+        body = activation.download(man, url.url, settings.SPOOL, settings.DOMAIN)
+        if body is None:
+            return ctp.url_error('This unit is not activated here.')
+        return ctp.native_page(body, [(ctp.EXT_CONTENT_TYPE, DOWNLOAD_TYPE)])
     if conversion in (ctp.CONV_NONE, ctp.CONV_NONE_LZ77):
         return pages.native_response(url.url, url.post, conversion, ctp.EXT_INC_HTTP_RESPONSE in extensions,
                                      url.max_kb, url.part)
@@ -136,7 +142,7 @@ def ctp_answer(man, request):
     if request.cmd in ctp.TEST_COMMANDS:
         return test_command(request)
     if request.cmd == ctp.CMD_URL:
-        return url_answer(request.url)
+        return url_answer(request.url, man)
     return ctp.url_error('CTP command %d is not served by this proxy.' % request.cmd)
 
 

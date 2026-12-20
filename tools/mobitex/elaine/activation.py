@@ -22,6 +22,7 @@ import dataclasses
 import hashlib
 import json
 import os
+import struct
 import time
 from dataclasses import dataclass
 from typing import List, Optional
@@ -424,3 +425,81 @@ def page(url, spool):
     c.end()
     c.br()
     return c.finish()
+
+
+# Palm i705, after the grant: Activate downloads "additional activation components" from
+# http://<host>/PrcDL?...&offset=<bytes so far> (conversion 3), expands the whole download with LZ77,
+# installs it as a database and runs the application of type 'appl', creator 'gafu', in it with launch
+# code 0x8007. That application writes "<user id>\n<e-mail address>\n" into the buffer at +8 of the
+# launch parameters and returns 0; Activate then stores the user id (decimal, not 0) as NV preference
+# 'sofp' 'SP' and the address as 'skyw' 'EM', and the unit is activated.
+DOWNLOAD_PATH = 'PrcDL'
+DOWNLOAD_CHUNK = 4096         # a response of exactly this many bytes makes Activate ask for the next one
+DOWNLOAD_NAME = 'Activation Download'
+DOWNLOAD_LAUNCH = 0x8007
+PRC_ATTRIBUTES = 0x0001       # dmHdrAttrResDB
+PRC_VERSION = 1
+PRC_DATE = 0xB0000000         # seconds since 1904, any date
+PRC_HEADER = '>32sHHIIIIII4s4sIIH'
+PRC_ENTRY = '>4sHI'
+PRC_ENTRY_BYTES = 10
+PRC_GAP = 2                   # the two bytes after the resource list
+
+
+def _download_code(user_id, email):
+    """68000 code of the downloaded application, entered with no arguments: it takes its launch code
+    and parameter block from SysGetAppInfo; on DOWNLOAD_LAUNCH it copies the text after the code
+    (NUL included) to the buffer the parameter block points to at +8; it returns 0"""
+    text = ('%s\n%s\n' % (user_id, email)).encode('latin-1') + b'\0'
+    return bytes.fromhex(
+        '4E56FFF8'                        # link   a6, #-8
+        + '486EFFF8'                      # pea    -8(a6): the action code application's info
+        + '486EFFFC'                      # pea    -4(a6): the UI application's info
+        + '4E4FA33C'                      # trap   #15, SysGetAppInfo
+        + '508F'                          # addq.l #8, a7
+        + '206EFFF8'                      # movea.l -8(a6), a0: SysAppInfoType
+        + '2008'                          # move.l a0, d0
+        + '6716'                          # beq.b  the end
+        + '0C50%04X' % DOWNLOAD_LAUNCH    # cmpi.w #launch, (a0): the launch code
+        + '6610'                          # bne.b  the end
+        + '20680002'                      # movea.l 2(a0), a0: the parameter block
+        + '22680008'                      # movea.l 8(a0), a1: the buffer
+        + '41FA000C'                      # lea    text(pc), a0
+        + '12D8'                          # move.b (a0)+, (a1)+
+        + '66FC'                          # bne.b  back, up to the NUL
+        + '7000'                          # moveq  #0, d0
+        + '4E5E'                          # unlk   a6
+        + '4E75') + text                  # rts
+
+
+def _prc(name, db_type, creator, resources):
+    """A resource database image: header, resource list, then the resources' bytes"""
+    head = struct.pack(PRC_HEADER, name.encode('latin-1'), PRC_ATTRIBUTES, PRC_VERSION,
+                                     PRC_DATE, PRC_DATE, 0, 0, 0, 0, db_type, creator, 0, 0, len(resources))
+    offset = len(head) + PRC_ENTRY_BYTES * len(resources) + PRC_GAP
+    entries, data = b'', b''
+    for rtype, rid, body in resources:
+        entries += struct.pack(PRC_ENTRY, rtype, rid, offset + len(data))
+        data += body
+    return head + entries + bytes(PRC_GAP) + data
+
+
+def download(man, url, spool, domain):
+    """The part of the i705 download that url asks for (its offset), or None when MAN man has no
+    account here. The user id is the MAN in decimal, the address <user name>@domain."""
+    import lz77
+    account = next((a for a in load_accounts(spool).values() if a['man'] == man), None)
+    if account is None:
+        print('  activation download: no account for MAN %06X' % man, flush=True)
+        return None
+    q = parse_qs(url.split('?', 1)[1] if '?' in url else '')
+    try:
+        offset = int(q.get('offset', ['0'])[0])
+    except ValueError:
+        offset = 0
+    email = '%s@%s' % (account['user'], domain)
+    image = _prc(DOWNLOAD_NAME, b'appl', b'gafu', [(b'code', 1, _download_code(man, email))])
+    blob = lz77.compress(image)
+    print('  activation download: MAN %06X, user id %d, %s, %d bytes from offset %d'
+          % (man, man, email, len(blob), offset), flush=True)
+    return blob[offset:offset + DOWNLOAD_CHUNK]
