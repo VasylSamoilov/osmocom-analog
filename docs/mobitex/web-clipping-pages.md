@@ -108,6 +108,20 @@ Measured on the emulated i705 (2026-12-21), the same pages drawn pixel for pixel
 | features, text, minimal (LZ77 longer: 5-bit sent) | 354, 3, 24 | 354, 3, 24 |
 | all eleven | 8364, 23, 502 (15.1 s) | 5052, 16, 306 (9.2 s) |
 
+The primer file is JSON, like the https key of `ELAINE_KEYS`: `{"name": "Primer1", "source": ..., "length":
+2019, "sha256": hex of the expanded bytes, "primer": base64 of the expanded bytes}`. Elaine checks the length
+and sha256 when it loads it; a file that does not match is logged as an error and no Primer1 is sent. The
+dictionary is resource tbin 0x300D of Clipper_enUS in the i705's ROM, so the file is made from a ROM extract
+of one's own and never goes into the repository; its usual place is `local/mobitex-test/primer1.json`:
+
+```
+python3 tools/mobitex/elaine/palmprimer.py extract Clipper_enUS.prc > local/mobitex-test/primer1.json
+python3 tools/mobitex/elaine/palmprimer.py show local/mobitex-test/primer1.json
+ELAINE_LZ77_PRIMER=local/mobitex-test/primer1.json python3 tools/mobitex/elaine/elaine.py
+```
+
+`extract` takes the resource database or the tbin resource on its own (a 16-bit length, then the LZ77 data).
+
 The size test pages keep their exact sizes in 5-bit CML. "max size 1024" and "over the limit" are not
 sized pages: with the primer they no longer test Clipper's 1 KB hint.
 

@@ -101,7 +101,7 @@ The link → request path:
 - With CompressedWith 5 the Web Library code in Clipper expands the body with the Lz77 library, the Primer1 dictionary of Clipper_enUS `tbin` 0x300D (2019 bytes expanded) in its ring, into a buffer of max(2019, UncompressSize), and parses the result as 8-bit CML.
 - The ring: the primer at positions 1 to 2019, the page's first byte at 2020. Shown on the emulated i705 (2026-12-21): Elaine's pages compressed this way drew pixel for pixel as the 5-bit pages.
 - Response extension `130 UncompressSize` (4 bytes) sizes that buffer: a page longer than 2019 bytes of 8-bit CML needs it (the sample applications page, 2129 bytes, drew with it).
-- Elaine (`ELAINE_LZ77_PRIMER`: the resource file or its expansion, taken from a unit's ROM, never in the repository) sends the shorter of 5-bit CML (CompressedWith 0) and Primer1 LZ77 (CompressedWith 5, UncompressSize when over 2019 bytes); pages made for an exact size stay 5-bit, and https pages stay 5-bit.
+- Elaine (`ELAINE_LZ77_PRIMER`: a JSON file made from a unit's ROM, never in the repository; web-clipping-pages.md) sends the shorter of 5-bit CML (CompressedWith 0) and Primer1 LZ77 (CompressedWith 5, UncompressSize when over 2019 bytes); pages made for an exact size stay 5-bit, and https pages stay 5-bit.
 
 ---
 
