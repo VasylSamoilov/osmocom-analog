@@ -177,3 +177,47 @@ PALM_NVPREFS=/tmp/nv.txt PALM_DIR=<palm dir> EMU_CMDS=reset-hard python3 bridge/
 - Afterwards `/tmp/nv.txt` holds the new identity, `'inet','UN'` and the server index.
 - Use a fresh unit (`reset-hard`) for activation runs: an emulator image saved with another MAN keeps that MAN's IP
   address in its network settings, and the answers to the new MAN are then dropped without a word.
+
+## 10. Palm i705 (Palm OS 4.1): the activation download
+
+The i705 checks its activation key on the unit and sends a request without registration fields (type 3); after
+the grant its Activate downloads "additional activation components" and **runs** them. Read from the ROM's code
+(A: Activate, AP: ActivationPlugIn) and run on the emulated i705.
+
+**The download.** `http://<host>/PrcDL?...&offset=<bytes so far>` (conversion 3), in responses of 4096 bytes:
+a response of exactly 4096 bytes makes Activate ask for the next one, any other length ends the download
+(A:1548, A:194E). The offset is a signed 16-bit count (A:1930, A:1180): from 32 KB on the Palm sends negative
+offsets, past 64 KB it wraps, so the compressed download stays under 64 KB. Activate expands it with LZ77 into
+at most 50000 bytes (min(8 x compressed, 50000), A:1D42-1D50; 49646 bytes worked, 50646 gave "Download Error"),
+installs it as **one** database (A:1C46; an older database of that name is deleted first) and looks for the
+application of type `appl`, creator `gafu` in it (A:0DCE).
+
+**Inputs of the application.** One sub-launch with launch code 0x8007 and no globals (A:0DE2, A:0DF0), on
+Activate's 6 KB stack. Its parameter block:
+
+| offset | size | value |
+|---|---|---|
+| +0 | 2 | 1 (meaning not known) |
+| +2 | 2 | 2 (meaning not known) |
+| +4 | 4 | `'gafd'` |
+| +8 | 4 | pointer to a 1024-byte text buffer, not cleared |
+| +0xC | 4 | 0 |
+| +0x10 | 1 | 0 |
+
+The application may call system traps (an NV preference write from it worked); NetLib and database writes are
+not tested.
+
+**Outputs.**
+
+| output | effect |
+|---|---|
+| return 0 | success (A:0B6C) |
+| return 1 / 3 / other | "Activation Cancelled" / "Unable To Transmit" / "Internal Error" (A:0BB2-0BF2) |
+| buffer line 1 | the user id, at most 17 characters: padded to 16 digits, its two 8-digit decimal halves become the two longs of NV preference `'sofp','SP'` (AP:396E-39EA; "1200000034" gives 0000000C 00000022); both 0 is an error. The same two longs go to the INetLib user id (AP:375E-37B2) |
+| buffer line 2 | the e-mail address, NV preference `'skyw','EM'` (AP:3A0A-3A22); Wireless Details shows up to 127 characters |
+| further lines | ignored |
+
+Both line ends must lie within the buffer's first 512 bytes (AP:3914-395C). Activate reads nothing else after the
+launch. It deletes the `gafu` application afterwards (A:0DFC); a downloaded database of another type stays
+installed. Our download (`activation.py`, `download`) is one `gafu` code resource that returns the MAN in
+decimal as the user id and `<user name>@<domain>` as the address.
