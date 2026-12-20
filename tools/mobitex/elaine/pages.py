@@ -30,6 +30,7 @@ MIME = {'.html': 'text/html', '.htm': 'text/html', '.txt': 'text/plain', '.gif':
         '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png'}
 MIME_DEFAULT = 'application/octet-stream'
 HTTP_HEADER = 'HTTP/1.0 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\n\r\n'
+WEB_INDEX = ('http://frogfind.com/',)   # simple-HTML sites linked from the index with ELAINE_WEB=1
 
 log = logging.getLogger('elaine')
 
@@ -205,6 +206,10 @@ def _index_page():
         page.text('Pages from files\n')
         for host in hosts:
             _link(page, 'http://%s/' % host, host)
+    if settings.WEB:
+        page.text('Web\n')
+        for href in WEB_INDEX:
+            _link(page, href, href.split('://', 1)[1].rstrip('/'))
     return page.finish()
 
 
@@ -351,6 +356,11 @@ def url_result(url, post=None):
         return Page(content)
     if host == TEST_HOST or os.path.isdir(os.path.join(settings.PAGES, host)):
         return not_found(url)
+    if settings.WEB:
+        import web
+        content = web.page(url, post)
+        if content is not None:
+            return Page(content)
     return Page(_index_page())      # a host we have no pages for (the built-in PQAs): the test index
 
 

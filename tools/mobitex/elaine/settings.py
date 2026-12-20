@@ -23,6 +23,10 @@ DOMAIN = os.environ.get('ELAINE_DOMAIN', 'mobitex.local')
 BODY_MAX = int(os.environ.get('ELAINE_BODY_MAX', '5000'))   # a longer body goes in parts (Get More)
 SEND_MAX = int(os.environ.get('ELAINE_SEND_MAX', '20000'))  # a longer outgoing mail is refused
 MAIL_AUTH = os.environ.get('ELAINE_MAIL_AUTH', '')          # 'strict': only MANs with an account
+WEB = os.environ.get('ELAINE_WEB') == '1'                     # fetch pages Elaine does not have from the web
+WEB_TIMEOUT_S = float(os.environ.get('ELAINE_WEB_TIMEOUT', '20'))
+WEB_HTML_MAX = int(os.environ.get('ELAINE_WEB_HTML_MAX', '200000'))  # bytes of HTML read at most
+WEB_CML_MAX = int(os.environ.get('ELAINE_WEB_CML_MAX', '16000'))     # a larger converted page is refused
 KEY_FILES = [f for f in os.environ.get('ELAINE_KEYS', '').split(':') if f]   # https keys (palmsec.py genkey)
 # the port the Palm's proxy answers from: 10.1.134.165 port 5002, RMP over UDP (docs/mobitex/10-ctp.md)
 CTP_PORT = int(os.environ.get('CTP_PORT', '5002'))
