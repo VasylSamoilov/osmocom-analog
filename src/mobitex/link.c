@@ -81,6 +81,8 @@
  * to set the channel (up to 20 ms) and reads its transmitter temperature twice (up to 20 ms each)
  * before it waits for a slot. An FRI that starts sooner after the ACK is lost to it (s) */
 #define LINK_PACKET_START_S	0.06
+/* The free cycles after our ACK in which the mobile may start its next packet (--turn-cycles) */
+#define LINK_TURN_CYCLES	1
 
 /* An uplink MRM of at most this many blocks with bad blocks is asked for again whole, with a
  * NACK (MIS: short messages, comprising only a few blocks, are retransmitted in full) */
@@ -129,6 +131,7 @@ mobitex_link_params_t mobitex_link_defaults = {
 	.retro_time    = 1,
 	.time_hourly   = 0,
 	.time_on_register = 0,
+	.turn_cycles   = LINK_TURN_CYCLES,
 };
 
 /* The groups other than the All Terminals group (--group) */
@@ -1225,12 +1228,25 @@ static void link_reserve_for(mobitex_t *mobitex, mobitex_mobile_t *mo, double fr
 	}
 }
 
+/* An FRI starts now: one more free cycle of the turn of every mobile ACKed LINK_PACKET_START_S
+ * before */
+static void link_turn_fri(mobitex_t *mobitex)
+{
+	mobitex_mobile_t *mo;
+
+	for (mo = mobitex->mobiles; mo; mo = mo->next) {
+		if (mo->turn_from && mobitex->link_now >= mo->turn_from)
+			mo->turn_fris++;
+	}
+}
+
 void link_reserve(mobitex_t *mobitex, double frame_s, double answer_s)
 {
 	double from;
 
 	link_reserve_for(mobitex, NULL, frame_s, answer_s);
 	link_answer_window(mobitex, NULL, frame_s, answer_s, &from, &mobitex->link_free_cycle_end);
+	link_turn_fri(mobitex);
 	mobitex->link_free_slots_end = mobitex->link_now + frame_s + answer_s;
 }
 
@@ -1257,14 +1273,15 @@ static int link_mobile_listens(const mobitex_t *mobitex, const mobitex_mobile_t 
 
 /* Does the mobile have its turn on the uplink? After the ACK of its MRM it may start its next packet
  * and send it in the next free cycle it can hear (MIS 9.2.9: traffic initiated before the free
- * cycle goes in a random slot of it); the base knows it may be sending then and sends it nothing
- * (MIS 9.2.10) until the free cycle of an FRI that started LINK_PACKET_START_S after that ACK has
- * been received. Without FRIs there is no turn. */
+ * cycle goes in a random slot of it). The base may send to a mobile at any time except while it
+ * knows the mobile sends (MIS 9.2.10): it sends it nothing until the free cycle of the
+ * --turn-cycles-th FRI that started LINK_PACKET_START_S after that ACK has been received. Without
+ * FRIs there is no turn. */
 static int link_turn_open(const mobitex_t *mobitex, const mobitex_mobile_t *mo)
 {
 	if (!mo->turn_from || !mobitex->tx_svp_auto)
 		return 0;
-	return mobitex->link_last_fri < mo->turn_from || !link_free_cycle_heard(mobitex);
+	return mo->turn_fris < mobitex->link.turn_cycles || !link_free_cycle_heard(mobitex);
 }
 
 /* One sample into an estimate of the shift and its mean deviation: the gain is 1/(n+1) for the
@@ -1707,8 +1724,10 @@ void link_timers(mobitex_t *mobitex, double elapsed)
 	mobitex->link_now += elapsed;
 	for (mo = mobitex->mobiles; mo; mo = mo->next) {
 		link_mailbox_expire(mobitex, mo);
-		if (mo->turn_from && !link_turn_open(mobitex, mo))
+		if (mo->turn_from && !link_turn_open(mobitex, mo)) {
 			mo->turn_from = 0;
+			mo->turn_fris = 0;
+		}
 		if (mo->tx == LINK_IDLE)
 			continue;
 		mo->timer -= elapsed;
@@ -2174,6 +2193,7 @@ static int link_tx_ack(mobitex_t *mobitex)
 			continue;
 		mo->ack_due = 0;
 		mo->turn_from = mobitex->link_now + frame_s + LINK_PACKET_START_S;
+		mo->turn_fris = 0;
 		mobitex->link_turn_fri_from = mo->turn_from;
 		LOGP_CHAN(DDSP, LOGL_INFO, "Base: sending ACK(seq=%d) to MAN=%06X\n", mo->ack_seq, mo->man);
 		mobitex_tx_response_now(mobitex, MOBITEX_FT_ACK, mo->man, mo->ack_seq);

@@ -742,6 +742,8 @@ typedef struct mobitex_mobile {
 	uint8_t  ack_seq;
 	/* link_now from which an FRI gives it the turn after our last ACK (0 = no turn open) */
 	double   turn_from;
+	/* FRIs that started at or after turn_from */
+	int      turn_fris;
 	/* a group MAN (MIS: group messages are not acknowledged, but repeated) */
 	int      group;
 } mobitex_mobile_t;
@@ -774,6 +776,7 @@ typedef struct mobitex_link_params {
 				     * the same calendar, so that the 24-bit minutes do not wrap */
 	int      time_hourly;       /* a TIME MPAK to the All Terminals group at each full hour */
 	int      time_on_register;  /* a TIME MPAK to a terminal that registered (BORN, ACTIVE, ROAM) */
+	int      turn_cycles;       /* free cycles after our ACK in which the mobile may start its next packet */
 } mobitex_link_params_t;
 
 /* Where the sweep is between two SVP6 */

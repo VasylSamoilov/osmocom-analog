@@ -86,6 +86,7 @@
 #define CYCLE_TIME_MAX			255
 #define TRANSACTION_TIME_MIN		12
 #define TRANSACTION_TIME_MAX		255
+#define TURN_CYCLES_MAX			4
 
 /* Below this time to next, a battery-saving mobile's stand-by timer, which is the time to next
  * times 250 ms minus 1.5 s, is not positive */
@@ -397,6 +398,11 @@ static void print_help_uplink_timing(void)
 	printf("        An FRI (free cycle) follows every SVP, but waits while downlink frames wait\n");
 	printf("        for the uplink, at most this long since the last one (s, 0.5..30, default %.1f).\n",
 	       fri_interval);
+	printf("    --turn-cycles <n>\n");
+	printf("        After the base's ACK of a mobile's MRM the mobile may start its next packet in\n");
+	printf("        one of the next n free cycles; the base sends it no MRM, RES or AKT until the\n");
+	printf("        n-th of them has been received (1..%d, default %d).\n", TURN_CYCLES_MAX,
+	       link->turn_cycles);
 }
 
 static void print_help_fifo_periods(void)
@@ -596,6 +602,7 @@ void print_help(const char *arg0)
 #define OPT_SUBSCRIPTION	334
 #define OPT_GROUP		335
 #define OPT_IDLE_FILL		336
+#define OPT_TURN_CYCLES		337
 
 /* How an option's parameter is read into its variable */
 enum option_kind {
@@ -912,6 +919,8 @@ static const struct mobitex_option mobitex_options[] = {
 	{ OPT_UL_SLACK, "ul-slack", OPTION_MS, .double_value = &mobitex_link_defaults.ul_slack },
 	{ OPT_TIMEOUT, "timeout", OPTION_INT, .int_value = &timeout_sec, .max = UINT8_MAX },
 	{ OPT_FRI_INT, "fri-interval", OPTION_DOUBLE, .double_value = &fri_interval },
+	{ OPT_TURN_CYCLES, "turn-cycles", OPTION_INT, .int_value = &mobitex_link_defaults.turn_cycles,
+	  .max = TURN_CYCLES_MAX },
 	{ OPT_CYCLE_TIME, "cycle-time", OPTION_INT, .int_value = &cycle_time, .max = UINT8_MAX },
 	{ OPT_TIME_TO_NEXT, "time-to-next", OPTION_INT, .int_value = &time_to_next, .max = UINT8_MAX },
 	{ OPT_TRANS_TIME, "transaction-time", OPTION_INT, .int_value = &transaction_time, .max = UINT8_MAX },
@@ -1313,6 +1322,7 @@ static int link_counts_out_of_range(const mobitex_link_params_t *link)
 	    || link->pending_queue < 1 || link->pending_queue > PENDING_QUEUE_MAX
 	    || link->max_atd_rep < 0 || link->max_atd_rep > MAX_ATD_REP_MAX
 	    || link->group_reps < 1 || link->group_reps > GROUP_REPS_MAX
+	    || link->turn_cycles < 1 || link->turn_cycles > TURN_CYCLES_MAX
 	    || link->inactivation < 1 || link->inactivation > INACTIVATION_MAX
 	    || link->akt_threshold < 0
 	    || (link->akt_threshold && link->akt_threshold >= link->inactivation);
@@ -1344,7 +1354,7 @@ static int link_parameters_check(void)
 			"--max-atd-rep 0..10, --group-reps 1..10, --inactivation-threshold 1..99,\n"
 			"--akt-threshold 0 or less than the inactivation threshold, --svp5-period odd 1..15,\n"
 			"--svp5-timeout 5..1440 min, --svp5-recover 0 or 10..3600 s, --svp3-period odd 1..15,\n"
-			"--fri-interval 0.5..30 s, --cycle-time 8..255,\n"
+			"--fri-interval 0.5..30 s, --turn-cycles 1..4, --cycle-time 8..255,\n"
 			"--time-to-next 1..cycle-time - 1, --transaction-time 12..255 (MIS ranges; the lower\n"
 			"bounds: a cycle must hold the SVP6 burst and the longest frame, 32 blocks, and the\n"
 			"awake time of a battery-saving mobile that frame and its answer).\n");
