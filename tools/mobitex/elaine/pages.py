@@ -292,7 +292,7 @@ def page_for(url):
     file = page_file(host, path)
     if file:
         with open(file, encoding='latin-1') as html:
-            return cml.from_html(html.read(), os.path.dirname(file))
+            return cml.from_html(html.read(), os.path.dirname(file), url)
     return None
 
 

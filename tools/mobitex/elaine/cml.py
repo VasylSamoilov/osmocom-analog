@@ -8,10 +8,13 @@ document (the only kind Clipper asks for):
   attributes: Bool 1 bit, Fixed(n) n bits, U8/U16/UIntV = UIntV, colours F(8), TextZ = chars + 0
   document:   TextZ title, then content, then tag 0x71 (CMLEnd; without it the page is incomplete)
 """
+import datetime
 import html.parser
 import os
+import re
 from dataclasses import dataclass
 from typing import Optional
+from urllib.parse import urljoin
 
 import bitstream
 
@@ -555,6 +558,12 @@ def _number(attributes, name, default):
     return int(attributes.get(name, default))
 
 
+def _optional_number(attributes, name):
+    """A whole-number attribute, None if it is missing or not a number (also a percentage)"""
+    value = attributes.get(name, '').strip()
+    return int(value) if value.isdigit() else None
+
+
 @dataclass
 class _Option:
     value: Optional[str]
@@ -574,27 +583,52 @@ class _HTML(html.parser.HTMLParser):
     """The HTML subset Web Clipping supports, to CML: the document as a list of CML calls, since the
     title must come first"""
     # one CML call, closed by the end tag
-    PUSH = {'b': 'bold', 'strong': 'bold', 'i': 'italic', 'em': 'italic', 'u': 'underline', 's': 'strike',
-            'strike': 'strike', 'tt': 'mono', 'code': 'mono', 'sub': 'sub', 'sup': 'sup',
-            'blockquote': 'blockquote', 'address': 'address', 'dl': 'dl', 'ul': 'ul', 'caption': 'caption',
-            'tr': 'tr'}
-    SIMPLE = {'br': 'br', 'li': 'li', 'dt': 'dt', 'dd': 'dd'}    # one CML call, nothing to close
+    PUSH = {'b': 'bold', 'strong': 'bold', 'i': 'italic', 'em': 'italic', 'cite': 'italic',
+            'dfn': 'italic', 'var': 'italic', 'u': 'underline', 's': 'strike', 'strike': 'strike',
+            'tt': 'mono', 'code': 'mono', 'samp': 'mono', 'kbd': 'mono', 'sub': 'sub', 'sup': 'sup',
+            'blockquote': 'blockquote', 'address': 'address', 'dl': 'dl', 'caption': 'caption'}
+    SIMPLE = {'dt': 'dt', 'dd': 'dd'}    # one CML call, nothing to close
     HEADINGS = ('h1', 'h2', 'h3', 'h4', 'h5', 'h6')
+    PREFORMATTED = ('pre', 'xmp', 'listing', 'plaintext')
     TEXTSIZE_MAX = 7
+    TEXTSIZE_NORMAL = 3
     OL_TYPES = {'1': LIST_NUMBERS, 'a': LIST_LOWER, 'A': LIST_UPPER, 'i': LIST_ROMAN_LOWER,
                 'I': LIST_ROMAN_UPPER}
+    LIST_TYPES = dict(OL_TYPES, disc=LIST_DISC, square=LIST_SQUARE, circle=LIST_CIRCLE)
+    # the four shades of the Web Clipping Developer's Guide, and their names
+    COLOURS = {'black': (0, 0, 0), 'gray': (128, 128, 128), 'grey': (128, 128, 128),
+               'silver': (192, 192, 192), 'white': (255, 255, 255)}
+    BLACK = (0, 0, 0)
+    # CmlIAlignEnum: left and right float, the others sit on the text line
+    IMAGE_ALIGN = dict(left=0, center=1, right=2, top=3, middle=4, bottom=5)
+    CLEAR = dict(left=0, all=1, right=2)     # CmlClearEnum
+    EPOCH_1904 = 1904                        # date picker values count seconds from 1904-01-01
+    DAY_S = 86400
+    HOUR_S = 3600
+    MINUTE_S = 60
+    TWO_DIGIT_YEAR_PIVOT = 70                # MM/DD/YY: 70 to 99 are 19xx, the others 20xx
 
-    def __init__(self, base_dir=None):
+    def __init__(self, base_dir=None, base_url=None):
         super().__init__(convert_charrefs=True)
         self.title = ''
         self.in_title = False
         self.body = []
         self.stack = []
         self.base_dir = base_dir
+        self.base_url = base_url
         self.form_index = 0
+        self.size = self.TEXTSIZE_NORMAL
+        self.colour = self.BLACK
+        self.fonts = []               # (size, colour) to restore at each open <font>, <big> or <small>
+        self.line_start = True        # no text yet since the last line boundary
         self.option = None            # an _Option while in an <option>
         self.textarea = None          # a _TextArea while in a <textarea>
         self.pre = False
+
+    # tags at which a line starts or ends: white space next to them is not shown
+    BLOCKS = {'p', 'br', 'li', 'dt', 'dd', 'ul', 'ol', 'dl', 'table', 'tr', 'td', 'th', 'caption', 'form',
+              'select', 'blockquote', 'address', 'center', 'div', 'hr', 'body', 'head', 'html', 'title',
+              'meta', 'textarea'} | set(HEADINGS) | set(PREFORMATTED)
 
     def ops(self, *op):
         self.body.append(op)
@@ -603,14 +637,37 @@ class _HTML(html.parser.HTMLParser):
         self.ops(*op)
         self.stack.append(tag)
 
+    def _line_boundary(self):
+        """White space at the end of the text before a line boundary is not shown"""
+        if self.body and self.body[-1][0] == 'text' and not self.pre:
+            text = self.body[-1][1].rstrip(' ')
+            if text:
+                self.body[-1] = ('text', text)
+            else:
+                self.body.pop()
+
+    def _url(self, url):
+        """A relative URL made absolute against the page's own URL; '#name' and schemes are kept"""
+        if self.base_url and url is not None and not url.startswith('#'):
+            return urljoin(self.base_url, url)
+        return url
+
     def handle_starttag(self, tag, attrs):
-        attributes = dict(attrs)
+        attributes = {name: '' if value is None else value for name, value in attrs}
+        if tag in self.BLOCKS:
+            self._line_boundary()
+            self.line_start = True
+        elif tag in ('img', 'input'):
+            self.line_start = False
         if tag in self.PUSH:
             self.push(tag, self.PUSH[tag])
         elif tag in self.SIMPLE:
             self.ops(self.SIMPLE[tag])
         elif tag in self.HEADINGS:
             self.push(tag, 'heading', int(tag[1]), attributes.get('align'))
+        elif tag in self.PREFORMATTED:
+            self.push(tag, 'mono')
+            self.pre = True
         else:
             handler = getattr(self, '_start_' + tag, None)
             if handler:
@@ -618,6 +675,39 @@ class _HTML(html.parser.HTMLParser):
 
     def _start_title(self, _attributes):
         self.in_title = True
+
+    def _start_meta(self, a):
+        if a.get('name', '').lower() == 'historylisttext' and a.get('content'):
+            self.ops('history', a['content'])
+
+    def _colour(self, value):
+        """(red, green, blue) of #RRGGBB or a colour name, None if neither"""
+        value = (value or '').strip().lower()
+        if value in self.COLOURS:
+            return self.COLOURS[value]
+        digits = value.lstrip('#')
+        if len(digits) == 6:      # noqa: PLR2004 RRGGBB
+            try:
+                return tuple(int(digits[i:i + 2], 16) for i in (0, 2, 4))
+            except ValueError:
+                return None
+        return None
+
+    def _start_body(self, a):
+        background = self._colour(a.get('bgcolor'))
+        if background:
+            self.ops('color', 'bgcolor', *background)
+        text = self._colour(a.get('text'))
+        if text:
+            self.colour = text
+            self.ops('color', 'textcolor', *text)
+
+    def _start_br(self, a):
+        clear = self.CLEAR.get(a.get('clear', '').lower())
+        if clear is None:
+            self.ops('br')
+        else:
+            self.ops('clear', clear)
 
     def _start_p(self, a):
         self.ops('para')
@@ -637,36 +727,86 @@ class _HTML(html.parser.HTMLParser):
                  int(a['size']) if a.get('size') else None,
                  a.get('align', 'center' if width else None), 'noshade' in a)   # HTML centres a narrow rule
 
+    def _font(self, tag, size=None, colour=None):
+        """<font>, <big>, <small>: the size and colour until the end tag restores the ones before"""
+        self.fonts.append((self.size, self.colour))
+        self.stack.append(tag)
+        if size is not None and size != self.size:
+            self.size = size
+            self.ops('textsize', size)
+        if colour is not None and colour != self.colour:
+            self.colour = colour
+            self.ops('color', 'textcolor', *colour)
+
+    def _end_font(self):
+        size, colour = self.fonts.pop()
+        if size != self.size:
+            self.size = size
+            self.ops('textsize', size)
+        if colour != self.colour:
+            self.colour = colour
+            self.ops('color', 'textcolor', *colour)
+
+    def _clamped_size(self, value):
+        value = value.strip()
+        size = self.TEXTSIZE_NORMAL + int(value) if value[:1] in '+-' else int(value)
+        return max(1, min(self.TEXTSIZE_MAX, size))
+
     def _start_font(self, a):
-        if a.get('size'):
-            self.ops('textsize', max(1, min(self.TEXTSIZE_MAX, int(a['size']))))
+        size = self._clamped_size(a['size']) if a.get('size') else None
+        self._font('font', size, self._colour(a.get('color')))
+
+    def _start_big(self, _attributes):
+        self._font('big', min(self.TEXTSIZE_MAX, self.size + 1))
+
+    def _start_small(self, _attributes):
+        self._font('small', max(1, self.size - 1))
+
+    def _start_ul(self, a):
+        self.push('ul', 'ul', self.LIST_TYPES.get(a.get('type', '').lower(), LIST_DISC))
 
     def _start_ol(self, a):
         self.push('ol', 'ol', self.OL_TYPES.get(a.get('type'), LIST_NUMBERS), int(a.get('start', 1)))
 
+    def _start_li(self, a):
+        kind = a.get('type')
+        kind = self.LIST_TYPES.get(kind, self.LIST_TYPES.get((kind or '').lower()))
+        value = int(a['value']) if a.get('value', '').isdigit() else None
+        self.ops('li', kind, value)
+
     def _start_a(self, a):
-        if a.get('href'):
+        if 'href' in a:
             href = a['href']
+            title = a.get('title') or None
             if href.startswith('#'):
-                self.ops('link', None, None, href[1:], None, 'button' in a)
+                self.ops('link', None, None, href[1:], title, 'button' in a)
             else:
-                self.ops('link', href, None, None, None, 'button' in a)
+                self.ops('link', self._url(href), None, None, title, 'button' in a)
             self.stack.append('a')
         elif a.get('name'):
             self.ops('anchor', a['name'])
 
     def _start_img(self, a):
         bitmap = None
-        if a.get('src') and self.base_dir and not a['src'].startswith(('http:', 'https:')):
-            bitmap = palm_bitmap(os.path.join(self.base_dir, a['src']), depth=None, compress=None)
-        self.ops('image', bitmap, None if bitmap else a.get('src'), a.get('alt'))
+        src = a.get('src')
+        if src and self.base_dir and '://' not in src:
+            bitmap = palm_bitmap(os.path.join(self.base_dir, src), depth=None, compress=None)
+        self.ops('image', bitmap, None if bitmap else src, a.get('alt') or None, None,
+                 self.IMAGE_ALIGN.get(a.get('align', '').lower()), _optional_number(a, 'border'),
+                 _optional_number(a, 'hspace'), _optional_number(a, 'vspace'))
 
     def _start_table(self, a):
-        self.push('table', 'table', a.get('align'), int(a['width']) if a.get('width', '').isdigit() else None,
-                  int(a['border']) if a.get('border', '').isdigit() else None)
+        self.push('table', 'table', a.get('align'), _optional_number(a, 'width'),
+                  _optional_number(a, 'border'), _optional_number(a, 'cellspacing'),
+                  _optional_number(a, 'cellpadding'))
+
+    def _start_tr(self, a):
+        self.push('tr', 'tr', a.get('align'), a.get('valign'))
 
     def _cell(self, tag, a):
-        self.push(tag, 'td', tag == 'th', a.get('align'), int(a['colspan']) if a.get('colspan') else None)
+        self.push(tag, 'td', tag == 'th', a.get('align'), _optional_number(a, 'colspan'),
+                  _optional_number(a, 'width'), a.get('valign'), _optional_number(a, 'rowspan'),
+                  _optional_number(a, 'height'), 'nowrap' in a)
 
     def _start_td(self, a):
         self._cell('td', a)
@@ -675,8 +815,29 @@ class _HTML(html.parser.HTMLParser):
         self._cell('th', a)
 
     def _start_form(self, a):
-        self.push('form', 'form', a.get('action', ''), self.form_index, a.get('method', '').lower() == 'post')
+        action = self._url(a.get('action') or self.base_url or '')
+        self.push('form', 'form', action, self.form_index, a.get('method', '').lower() == 'post')
         self.form_index += 1
+
+    def _date_value(self, value):
+        """Seconds from 1904-01-01 to MM/DD/YY, 0 (today) if not given or not a date"""
+        try:
+            month, day, year = (int(part) for part in value.split('/'))
+            if year < 100:      # noqa: PLR2004 a two-digit year
+                year += 1900 if year >= self.TWO_DIGIT_YEAR_PIVOT else 2000
+            return (datetime.date(year, month, day) - datetime.date(self.EPOCH_1904, 1, 1)).days * self.DAY_S
+        except ValueError:
+            return 0
+
+    def _time_value(self, value):
+        """Seconds from midnight to HH:MM (24 hours, or with AM or PM), 0 (now) if not given"""
+        match = re.fullmatch(r'\s*(\d{1,2}):(\d{2})\s*:?\s*([AaPp][Mm])?\s*', value)
+        if not match:
+            return 0
+        hour = int(match.group(1)) % 12 if match.group(3) else int(match.group(1))
+        if match.group(3) and match.group(3).lower() == 'pm':
+            hour += 12
+        return hour * self.HOUR_S + int(match.group(2)) * self.MINUTE_S
 
     def _start_input(self, a):
         kind = a.get('type', 'text').lower()
@@ -692,8 +853,10 @@ class _HTML(html.parser.HTMLParser):
             self.ops('reset', a.get('value'))
         elif kind == 'hidden':
             self.ops('hidden', name, a.get('value', ''))
-        elif kind in ('date', 'time', 'datepicker', 'timepicker'):
-            self.ops(kind.replace('picker', '') + 'picker', name)
+        elif kind in ('date', 'datepicker'):
+            self.ops('datepicker', name, self._date_value(a.get('value', '')))
+        elif kind in ('time', 'timepicker'):
+            self.ops('timepicker', name, self._time_value(a.get('value', '')))
 
     def _start_textarea(self, a):
         self.textarea = _TextArea(a.get('name', ''), '', _number(a, 'rows', 3), _number(a, 'cols', 30))
@@ -705,15 +868,14 @@ class _HTML(html.parser.HTMLParser):
     def _start_option(self, a):
         self.option = _Option(a.get('value'), 'selected' in a, '')
 
-    def _start_pre(self, _attributes):
-        self.push('pre', 'mono')
-        self.pre = True
-
     def _close_option(self):
         self.ops('option', self.option.text.strip(), self.option.value, self.option.selected)
         self.option = None
 
     def handle_endtag(self, tag):
+        if tag in self.BLOCKS and not self.pre:
+            self._line_boundary()
+            self.line_start = True
         if tag == 'title':
             self.in_title = False
         elif tag == 'option' and self.option:
@@ -725,13 +887,21 @@ class _HTML(html.parser.HTMLParser):
         elif tag != 'p' and tag in self.stack:
             if tag == 'select' and self.option:
                 self._close_option()
-            while self.stack:
-                top = self.stack.pop()
+            self._close(tag)
+
+    def _close(self, tag):
+        """Ends the open elements down to and including tag"""
+        while self.stack:
+            top = self.stack.pop()
+            if top in ('font', 'big', 'small'):
+                self._end_font()
+            else:
                 self.ops('end')
-                if top == 'pre':
-                    self.pre = False
-                if top == tag:
-                    break
+            if top in self.PREFORMATTED:
+                self.pre = False
+                self.line_start = True
+            if top == tag:
+                break
 
     def handle_data(self, data):
         if self.in_title:
@@ -740,17 +910,20 @@ class _HTML(html.parser.HTMLParser):
             self.option.text += data
         elif self.textarea is not None:
             self.textarea.text += data
-        else:
-            if not self.pre:
-                data = ' '.join(data.split()) + (' ' if data[-1:].isspace() and data.strip() else '')
-                if data.strip() == '':
-                    data = ' ' if data else ''
-            if data:
-                self.ops('text', data)
+        elif self.pre:
+            self.ops('text', data)
+        elif data:
+            words = ' '.join(data.split())
+            text = (' ' if data[0].isspace() and not self.line_start else '') + words + \
+                (' ' if data[-1].isspace() and words else '')
+            if text:
+                self.ops('text', text)
+                self.line_start = False
 
 
-def from_html(source, base_dir=None):
-    parser = _HTML(base_dir)
+def from_html(source, base_dir=None, base_url=None):
+    """CML of an HTML page; base_dir: where its pictures are, base_url: its own URL, for relative links"""
+    parser = _HTML(base_dir, base_url)
     parser.feed(source)
     parser.close()
     page = CML(' '.join(parser.title.split()))

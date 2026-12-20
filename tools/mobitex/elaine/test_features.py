@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build the CML feature test page and check that it decodes completely
 (with a CML decoder given in CMLDEC). Unit tests: python3 -m unittest test_features"""
+import datetime
 import os
 import subprocess
 import sys
@@ -192,6 +193,72 @@ class PageFiles(unittest.TestCase):
         self.assertIsNone(self.found('../outside.html'))
         self.assertIsNone(self.found('../../outside.html'))
         self.assertIsNone(pages.page_file('..', 'outside.html'))
+
+
+def _ops(source, url='http://site.mobitex/dir/page.html'):
+    parser = cml._HTML(None, url)
+    parser.feed(source)
+    parser.close()
+    return parser.body
+
+
+class HtmlConverter(unittest.TestCase):
+    """The HTML subset to CML calls"""
+
+    def test_white_space(self):
+        self.assertEqual(_ops('<p>\n  one <b>two</b>\n three\n</p>\n<p>four</p>'),
+                         [('para',), ('text', 'one '), ('bold',), ('text', 'two'), ('end',),
+                          ('text', ' three'), ('para',), ('text', 'four')])
+        self.assertEqual(_ops('<a href="x">x</a> after'),
+                         [('link', 'http://site.mobitex/dir/x', None, None, None, False), ('text', 'x'),
+                          ('end',), ('text', ' after')])
+        self.assertEqual(_ops('<table>\n<tr>\n<td>a</td>\n</tr>\n</table>'),
+                         [('table', None, None, None, None, None), ('tr', None, None),
+                          ('td', False, None, None, None, None, None, None, False), ('text', 'a'),
+                          ('end',), ('end',), ('end',)])
+        self.assertEqual(_ops('<pre>a  b\nc</pre>'), [('mono',), ('text', 'a  b\nc'), ('end',)])
+
+    def test_font_restores(self):
+        self.assertEqual(_ops('<body text=silver><font size=2 color="#808080">s</font>'
+                              '<font size=+2>b</font>'),
+                         [('color', 'textcolor', 192, 192, 192), ('textsize', 2),
+                          ('color', 'textcolor', 128, 128, 128), ('text', 's'), ('textsize', 3),
+                          ('color', 'textcolor', 192, 192, 192), ('textsize', 5), ('text', 'b'),
+                          ('textsize', 3)])
+        self.assertEqual(_ops('<small>s</small>'), [('textsize', 2), ('text', 's'), ('textsize', 3)])
+
+    def test_head_and_body(self):
+        self.assertEqual(_ops('<head><meta name="HistoryListText" content="Mine &date"></head>'
+                              '<body bgcolor=silver>'),
+                         [('history', 'Mine &date'), ('color', 'bgcolor', 192, 192, 192)])
+
+    def test_attributes(self):
+        self.assertEqual(_ops('<ul type=square><li type=circle>x</ul>'),
+                         [('ul', cml.LIST_SQUARE), ('li', cml.LIST_CIRCLE, None), ('text', 'x'), ('end',)])
+        self.assertEqual(_ops('<ol start=3><li value=7>x</ol>'),
+                         [('ol', cml.LIST_NUMBERS, 3), ('li', None, 7), ('text', 'x'), ('end',)])
+        self.assertEqual(_ops('<img src="http://e/p.gif" alt=P align=right hspace=2 vspace=3 border=1>'),
+                         [('image', None, 'http://e/p.gif', 'P', None, 2, 1, 2, 3)])
+        self.assertEqual(_ops('<table cellspacing=3 cellpadding=1><tr align=center valign=bottom>'
+                              '<td rowspan=2 width=40 height=20 valign=top nowrap>x'),
+                         [('table', None, None, None, 3, 1), ('tr', 'center', 'bottom'),
+                          ('td', False, None, None, 40, 'top', 2, 20, True), ('text', 'x')])
+        self.assertEqual(_ops('x<br clear=all>y'), [('text', 'x'), ('clear', 1), ('text', 'y')])
+        self.assertEqual(_ops('<a href="#top" title="Up" button>^</a>'),
+                         [('link', None, None, 'top', 'Up', True), ('text', '^'), ('end',)])
+
+    def test_forms(self):
+        self.assertEqual(_ops('<form><input type=datepicker name=d value="01/02/04">'
+                              '<input type=timepicker name=t value="8:30 PM"></form>')[:3],
+                         [('form', 'http://site.mobitex/dir/page.html', 0, False),
+                          ('datepicker', 'd',
+                           (datetime.date(2004, 1, 2) - datetime.date(1904, 1, 1)).days * 86400),
+                          ('timepicker', 't', 20 * 3600 + 30 * 60)])
+        self.assertEqual(_ops('<form action="/cgi" method=POST></form>')[0],
+                         ('form', 'http://site.mobitex/cgi', 0, True))
+        self.assertEqual(_ops('<a href="mailto:a@b">m</a><a href="palm:memo.appl">p</a>')[::3],
+                         [('link', 'mailto:a@b', None, None, None, False),
+                          ('link', 'palm:memo.appl', None, None, None, False)])
 
 
 if __name__ == '__main__':
