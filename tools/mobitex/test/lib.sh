@@ -109,10 +109,12 @@ strip_colours() { sed 's/\x1b\[[0-9;]*m//g'; }
 public_key() { python3 "$TOOLS_DIR/elaine/palmsec.py" pub "$MBX_KEYS"; }
 
 # Starts Elaine in the background with the spool $1 and the log $2, on this slot's ports; its PID goes
-# into the file $3. More ELAINE_* settings may be given in the environment.
+# into the file $3. More ELAINE_* settings may be given in the environment. Its pages from files are
+# those in MBX_PAGES, else none, so that the test index has the same rows in every run.
 start_elaine() {
-	local spool=$1 log=$2 pid_file=$3
-	(cd "$TOOLS_DIR/elaine" && ELAINE_SPOOL=$spool ELAINE_KEYS=$MBX_KEYS \
+	local spool=$1 log=$2 pid_file=$3 pages=${MBX_PAGES:-$MBX_TEST_OUT/no-pages}
+	mkdir -p "$pages"
+	(cd "$TOOLS_DIR/elaine" && ELAINE_SPOOL=$spool ELAINE_KEYS=$MBX_KEYS ELAINE_PAGES=$pages \
 		ELAINE_LISTEN=127.0.0.1:$GW_PORT ELAINE_GATEWAY=127.0.0.1:$BIND_PORT \
 		exec python3 elaine.py) > "$log" 2>&1 &
 	echo $! > "$pid_file"

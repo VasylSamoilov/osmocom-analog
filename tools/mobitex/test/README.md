@@ -61,6 +61,7 @@ directory, and read the summary.
 | `PALM_DIR` | none, required by the emulator runs | the patched emulator (`cloudpilot-bin`, `emu.sh`, see `../emu/`) and the session images `palm-vii-32-setupdone.img` and `palm-viix-man01ABCD.img` |
 | `MBX_KEYS` | none, required by the emulator runs | the gateway's key file for secure pages (`../elaine/palmsec.py genkey`) |
 | `MBX_VII_NV` | none, required by the Palm VII runs | the NV preferences of an activated Palm VII, one record per line (creator, ID, hex data): the gateway's public key record and the unit's activation record, which must match `MBX_KEYS`; kept outside the repository |
+| `MBX_PAGES` | an empty directory | Elaine's pages from files (`ELAINE_PAGES`); empty by default so that the test index the scenarios tap has no rows for the host folders of `elaine/pages/` |
 | `MBX_ACT_KEY` | the units' activation key | DES key Elaine uses on activation pages, 16 hex digits |
 | `MBX_DISPLAY_BASE` | 79 | X display number of slot 0 |
 | `MBX_IGNORE` | set by the scenario | MbxTest runs: summary lines (extended regular expression) moved to `summary-<tag>.txt.ignored` and not compared |
