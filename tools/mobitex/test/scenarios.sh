@@ -88,7 +88,8 @@ run_scenario() (
 		runner=$TEST_DIR/mbx.sh CMDS=$MBX_CMDS TAPS="$MBX_START_S:$MBX_ALL" secs=290 device=PalmVIIx ;;
 	mbx-all-vii)
 		runner=$TEST_DIR/mbx.sh CMDS=$MBX_CMDS TAPS="$MBX_START_S:$MBX_ALL" secs=290 device=PalmVII ;;
-	# The i705 sends no IP outside 10/8 (no raw IP frame leaves it): its three host tests are not compared.
+	# No IP from the i705 to a host outside 10/8 reached the base (cause not found yet): its three host
+	# tests are not compared.
 	mbx-all-i705)
 		MBX_IGNORE='^app: (TCP|UDP|ping)( host)?: FAILED$'
 		runner=$TEST_DIR/mbx.sh CMDS=$MBX_CMDS TAPS="$MBX_START_S:$MBX_ALL" secs=600 device=PalmI705 ;;

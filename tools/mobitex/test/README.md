@@ -47,10 +47,12 @@ the slots given; it first builds `../palm-test/MbxTest.prc` with `make` (prc-too
 MbxTest scenario. Their summaries add the base's TUN routing (`tun:`), what `echo-server.py` answered
 (`echo:`) and MbxTest's results (`app:`); a test MbxTest reports as FAILED fails the run before the
 comparison, and its summary is never stored as a baseline. In `mbx-all-i705` the three tests to the host
-outside 10/8 are not compared (`MBX_IGNORE`): the emulated i705 sends no IP to such an address yet.
+outside 10/8 are not compared (`MBX_IGNORE`): no IP from the emulated i705 to such an address has reached
+the base so far; the cause is not known yet.
 
-The Palm i705 scenarios are slow: between transfers its radio library powers the DSP down about every
-10 s and up again, so a request goes out 10 to 25 s after the tap; their waits are long for that. The
+The Palm i705 scenarios are slow: in the emulator its radio library powers the DSP down about every 10 s
+(after a neighbour scan) and up again, so a request goes out 10 to 25 s after the tap; their waits are long
+for that. Whether a real unit does the same is not known. The
 i705's activation is not a scenario: its activation key is checked on the unit and made from the unit's
 own identity, so `palm-i705-man01C705.img` was activated once over the air (Elaine's activation, the
 `/PrcDL` download) and set to Always On.
