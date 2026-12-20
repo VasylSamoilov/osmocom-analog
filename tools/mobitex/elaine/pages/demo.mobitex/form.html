@@ -1,0 +1,28 @@
+<html>
+<head>
+<title>Forms</title>
+<meta name="HistoryListText" content="Demo forms">
+</head>
+<body>
+<p>Files have no server side: these forms go to the echo page of the tests, which shows what was sent.
+<form action="http://test.mobitex/echo" method="get">
+Call <input type="text" name="call" size="8" maxlength="10"><br>
+PIN <input type="password" name="pin" size="4" maxlength="4"><br>
+Band <select name="band"><option>2 m<option selected>70 cm<option value="hf">HF</select><br>
+Mode <input type="radio" name="mode" value="fm" checked>
+<input type="radio" name="mode" value="ssb"> FM or SSB<br>
+<input type="checkbox" name="news" value="yes"> news by mail<br>
+<input type="hidden" name="club" value="harbour">
+Date <input type="datepicker" name="day"> at <input type="timepicker" name="at" value="18:00"><br>
+<input type="submit" value="Send"> <input type="reset" value="Clear">
+</form>
+<form action="http://test.mobitex/echo" method="post">
+Note <textarea name="note" rows="2" cols="20">Hello</textarea><br>
+Topics <select name="topics" size="3" multiple><option>Antennas<option>Morse<option>Repeaters</select><br>
+<input type="submit" value="Post">
+</form>
+<p><a href="mailto:secretary@example.org?subject=Club">Mail the club</a><br>
+<a href="palm:memo.appl">Memo Pad</a>
+<p><a href="index.html" button>Home</a>
+</body>
+</html>

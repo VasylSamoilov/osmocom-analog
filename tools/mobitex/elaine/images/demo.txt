@@ -1,0 +1,6 @@
+logo.png, arrow.png, shades.png, sky.png in pages/demo.mobitex/: the pictures of the sample site
+http://demo.mobitex/, drawn by demo.py in this directory (python3 images/demo.py).
+
+Author:  drawn for this project; the club, its address and its figures are invented.
+Licence: Creative Commons Zero (CC0 1.0), public domain dedication:
+         https://creativecommons.org/publicdomain/zero/1.0/
