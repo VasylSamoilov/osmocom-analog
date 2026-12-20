@@ -38,10 +38,10 @@ VIIX_PAGES="$VIIX_INDEX 15:220,316 15:472,140 6:220,449 15:472,140 6:220,482 20:
 I705_INDEX="22:233,560 3:265,395"
 # Page the index down to its end (the pen held on the scroll bar below its thumb), open the missing
 # page, OK on its error, then the secure page.
-I705_WEB="$I705_INDEX 60:p=627,530 3:260,503 45:233,560 3:260,536"
+I705_WEB="$I705_INDEX 25:p=627,530 3:260,503 25:233,560 3:260,536"
 # Open test pages of the index in turn (minimal, 1024, 4096 and 8192 bytes, images, error reply),
 # going back to the index after each; OK on the error reply.
-I705_PAGES="$I705_INDEX 60:220,251 45:472,138 6:220,383 50:472,138 6:220,449 60:472,138 6:220,482 75:472,138 6:220,515 60:472,138 6:220,548 45:233,560"
+I705_PAGES="$I705_INDEX 25:220,251 25:472,138 6:220,383 25:472,138 6:220,449 30:472,138 6:220,482 40:472,138 6:220,515 45:472,138 6:220,548 25:233,560"
 # MultiMail: Get Mail, Messages (not only the subjects), OK.
 I705_MAIL="35:350,578 3:505,495 2:232,563"
 
@@ -89,13 +89,13 @@ run_scenario() (
 	mbx-all-vii)
 		runner=$TEST_DIR/mbx.sh CMDS=$MBX_CMDS TAPS="$MBX_START_S:$MBX_ALL" secs=290 device=PalmVII ;;
 	mbx-all-i705)
-		runner=$TEST_DIR/mbx.sh CMDS=$MBX_CMDS TAPS="$MBX_START_S:$MBX_ALL" secs=600 device=PalmI705 ;;
+		runner=$TEST_DIR/mbx.sh CMDS=$MBX_CMDS TAPS="$MBX_START_S:$MBX_ALL" secs=180 device=PalmI705 ;;
 	i705-web)
-		CMDS=$I705_CMDS TAPS=$I705_WEB secs=200 device=PalmI705 ;;
+		CMDS=$I705_CMDS TAPS=$I705_WEB secs=130 device=PalmI705 ;;
 	i705-pages)
-		CMDS=$I705_CMDS TAPS=$I705_PAGES secs=480 device=PalmI705 ;;
+		CMDS=$I705_CMDS TAPS=$I705_PAGES secs=340 device=PalmI705 ;;
 	i705-mail)
-		MAILS=$TEST_DIR/data/spool1.txt CMDS=$I705_MAIL_CMDS TAPS=$I705_MAIL secs=200 device=PalmI705 ;;
+		MAILS=$TEST_DIR/data/spool1.txt CMDS=$I705_MAIL_CMDS TAPS=$I705_MAIL secs=120 device=PalmI705 ;;
 	vii-imsg)
 		MAILS=$TEST_DIR/data/spool1.txt CMDS=$MAIL_CMDS TAPS=$VII_MAIL secs=130 device=PalmVII ;;
 	viix-web)

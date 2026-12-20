@@ -51,10 +51,10 @@ comparison, and its summary is never stored as a baseline. On the Palm i705 MbxT
 to the host outside 10/8 as `n/a` and counts only the other five: its Net Library never routes IP outside 10/8
 to the Mobitex interface (`../palm-test/README.md`).
 
-The Palm i705 scenarios are slow: in the emulator its radio library powers the DSP down about every 10 s
-(after a neighbour scan) and up again, so a request goes out 10 to 25 s after the tap; their waits are long
-for that. Whether a real unit does the same is not known. The
-i705's activation is not a scenario: its activation key is checked on the unit and made from the unit's
+The Palm i705 saves its battery by the base's SVP6: after each SVP6 it scans its neighbour channels and powers
+the radio down until shortly before the next one (`docs/mobitex/palm-i705-battery-saving.md`). A request still
+goes out within about a second of the tap; an answer may wait for the next SVP6, which lists the i705 as having
+traffic. The i705's activation is not a scenario: its activation key is checked on the unit and made from the unit's
 own identity, so `palm-i705-man01C705.img` was activated once over the air (Elaine's activation, the
 `/PrcDL` download) and set to Always On.
 
