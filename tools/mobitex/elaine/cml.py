@@ -497,15 +497,40 @@ def _levels(image, depth):
     return [[((255 - pixels[x, y]) * 6 // 255 + 1) >> 1 for x in range(width)] for y in range(height)]
 
 
+def _grey_image(image):
+    """The picture as 8-bit grey; transparent pixels become white"""
+    from PIL import Image
+    if image.mode in ('RGBA', 'LA', 'PA') or (image.mode == 'P' and 'transparency' in image.info):
+        image = image.convert('RGBA')
+        white = Image.new('RGBA', image.size, (255, 255, 255, 255))
+        image = Image.alpha_composite(white, image)
+    return image.convert('L')
+
+
+def picture_depth(image):
+    """1 for a black and white picture (mode '1', or only grey values 0 and 255), else 2"""
+    if image.mode == '1':
+        return 1
+    histogram = _grey_image(image).histogram()
+    return 1 if sum(histogram[1:255]) == 0 else 2
+
+
 def palm_bitmap(path_or_image, max_width=BITMAP_MAX_WIDTH, depth=1, compress=False):
     """A Palm OS BitmapType version 1 (SDK Bitmap.h): width, height, rowBytes, flags, pixelSize, version,
     then 6 bytes of zeros; then the rows in whole 16-bit words, or scanline-compressed.
     depth 1: black and white (Pillow's dithering); depth 2: four grey levels (white, light grey, dark grey,
-    black: grey values 255, 170, 85, 0), the way the built-in PQAs keep their pictures.
+    black: grey values 255, 170, 85, 0), the way the built-in PQAs keep their pictures; None: 1 for a black
+    and white picture, else 2 (picture_depth), decided before any scaling.
     compress: True, False, or None for whichever is smaller."""
     from PIL import Image
-    image = path_or_image if hasattr(path_or_image, 'size') else Image.open(path_or_image)
-    image = image.convert('L')
+    if hasattr(path_or_image, 'size'):
+        image = path_or_image
+    else:
+        with Image.open(path_or_image) as file:
+            image = file.copy()
+    if depth is None:
+        depth = picture_depth(image)
+    image = _grey_image(image)
     if image.size[0] > max_width:
         image = image.resize((max_width, max(1, image.size[1] * max_width // image.size[0])))
     width, height = image.size
@@ -633,7 +658,7 @@ class _HTML(html.parser.HTMLParser):
     def _start_img(self, a):
         bitmap = None
         if a.get('src') and self.base_dir and not a['src'].startswith(('http:', 'https:')):
-            bitmap = palm_bitmap(os.path.join(self.base_dir, a['src']))
+            bitmap = palm_bitmap(os.path.join(self.base_dir, a['src']), depth=None, compress=None)
         self.ops('image', bitmap, None if bitmap else a.get('src'), a.get('alt'))
 
     def _start_table(self, a):

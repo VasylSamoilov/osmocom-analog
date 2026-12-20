@@ -1,12 +1,20 @@
 #!/usr/bin/env python3
 """Build the CML feature test page and check that it decodes completely
-(with a CML decoder given in CMLDEC)."""
+(with a CML decoder given in CMLDEC). Unit tests: python3 -m unittest test_features"""
 import os
 import subprocess
 import sys
+import tempfile
+import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cml  # noqa: E402
 from cml import CML  # noqa: E402
+
+BITMAP_HEADER = 16            # bytes of a version 1 BitmapType header
+DEPTH_BYTE = 8                # pixelSize in the header
+FLAGS_BYTE = 6                # the 16-bit flags in the header
+MID_GREY = 128                # noise pictures: centre and black or white threshold (grey value)
 
 
 def _styles(c):
@@ -67,6 +75,82 @@ def features():
     _list_and_link(c)
     _table_and_form(c)
     return c.finish()
+
+
+def _html_bitmap(directory, name, image):
+    """The embedded bitmap of <img src=name> after image is saved there as a PNG file"""
+    image.save(os.path.join(directory, name))
+    parser = cml._HTML(directory)
+    parser.feed('<img src="%s">' % name)
+    (op,) = [op for op in parser.body if op[0] == 'image']
+    return op[1]
+
+
+class PictureDepth(unittest.TestCase):
+    """The depth of an <img> picture follows its file"""
+
+    def setUp(self):
+        from PIL import Image, ImageDraw
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.mono = Image.new('1', (20, 10), 1)
+        ImageDraw.Draw(self.mono).rectangle((2, 2, 9, 7), fill=0)
+        self.black_white = Image.new('L', (20, 10), 255)
+        ImageDraw.Draw(self.black_white).line((0, 0, 19, 9), fill=0)
+        self.grey = Image.new('L', (8, 1))
+        self.grey.putdata([255, 170, 85, 0, 250, 160, 90, 10])
+
+    def bitmap(self, name, image):
+        return _html_bitmap(self.directory.name, name, image)
+
+    def test_mode_1_file_is_1_bit(self):
+        self.assertEqual(self.bitmap('mono.png', self.mono)[DEPTH_BYTE], 1)
+
+    def test_black_and_white_grey_file_is_1_bit(self):
+        self.assertEqual(self.bitmap('bw.png', self.black_white)[DEPTH_BYTE], 1)
+        self.assertEqual(self.bitmap('bw.gif', self.black_white.convert('P'))[DEPTH_BYTE], 1)
+
+    def test_grey_file_is_2_bits_nearest_level(self):
+        bitmap = self.bitmap('grey.png', self.grey)
+        self.assertEqual(bitmap, cml.palm_bitmap(self.grey, depth=2, compress=None))
+        row = cml.palm_bitmap(self.grey, depth=2, compress=False)[BITMAP_HEADER:]
+        levels = [(row[x // 4] >> (6 - 2 * (x % 4))) & 3 for x in range(8)]
+        self.assertEqual(levels, [0, 1, 2, 3, 0, 1, 2, 3])
+
+    def test_colour_file_is_2_bits(self):
+        from PIL import Image
+        red = Image.new('RGB', (4, 4), (255, 0, 0))
+        self.assertEqual(self.bitmap('red.png', red)[DEPTH_BYTE], 2)
+
+    def test_transparent_pixels_are_white(self):
+        from PIL import Image
+        image = Image.new('RGBA', (16, 4), (0, 0, 0, 0))
+        image.putpixel((0, 0), (0, 0, 0, 255))
+        bitmap = cml.palm_bitmap(image, depth=None, compress=False)
+        self.assertEqual(bitmap[DEPTH_BYTE], 1)
+        self.assertEqual(bitmap[BITMAP_HEADER:BITMAP_HEADER + 2], b'\x80\x00')
+        self.assertEqual(set(bitmap[BITMAP_HEADER + 2:]), {0})
+
+    def test_wide_file_scaled_keeps_its_depth(self):
+        from PIL import Image
+        wide = Image.new('1', (306, 20), 1)
+        bitmap = self.bitmap('wide.png', wide)
+        self.assertEqual(int.from_bytes(bitmap[0:2], 'big'), cml.BITMAP_MAX_WIDTH)
+        self.assertEqual(int.from_bytes(bitmap[2:4], 'big'), 10)
+        self.assertEqual(bitmap[DEPTH_BYTE], 1)
+
+    def test_smaller_form_chosen(self):
+        from PIL import Image
+        flat = Image.new('1', (64, 32), 1)
+        self.assertTrue(int.from_bytes(self.bitmap('flat.png', flat)[FLAGS_BYTE:FLAGS_BYTE + 2], 'big')
+                        & cml.BITMAP_COMPRESSED)
+        noise = Image.effect_noise((32, 2), MID_GREY).point(lambda v: 0 if v < MID_GREY else 255).convert('1')
+        raw = cml.palm_bitmap(noise, depth=1, compress=False)
+        packed = cml.palm_bitmap(noise, depth=1, compress=True)
+        self.assertEqual(len(self.bitmap('noise.png', noise)), min(len(raw), len(packed)))
+
+    def test_default_depth_unchanged(self):
+        self.assertEqual(cml.palm_bitmap(self.grey)[DEPTH_BYTE], 1)
 
 
 if __name__ == '__main__':
