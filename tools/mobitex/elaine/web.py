@@ -53,7 +53,10 @@ class _Pictures:
         try:
             request = urllib.request.Request(url, headers={'User-Agent': USER_AGENT})
             with urllib.request.urlopen(request, timeout=settings.WEB_TIMEOUT_S) as reply:
-                data = reply.read()
+                data = reply.read(settings.WEB_PICTURE_MAX + 1)
+            if len(data) > settings.WEB_PICTURE_MAX:
+                log.info('  web: picture %s over %d bytes, left out', url, settings.WEB_PICTURE_MAX)
+                return None
             image = Image.open(io.BytesIO(data))
             image.load()
         except (urllib.error.URLError, OSError, ValueError) as error:
