@@ -6,7 +6,8 @@
  *                   IDLE [<seconds>] (default IDLE_DEFAULT_S)
  *   STOP            stops the running test, as the Stop button does
  *   CTR             a snapshot of the radio counters (the network must be open)
- *   STATUS          the radio's state, signal, base, radio ID, power-up setting and counters (network open)
+ *   STATUS          the transmitter charge state and battery voltages; the radio's state, signal, base,
+ *                   radio ID, interface and power-up settings and counters (network open)
  * Every line MbxTest sends starts with a tag and TimGetTicks() (100 a second):
  *   HELLO <ticks> MbxTest remote        the port was opened
  *   OK <ticks> <command>                the command was taken

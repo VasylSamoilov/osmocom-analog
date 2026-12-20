@@ -19,7 +19,7 @@ count and random text of random length), and every answer is checked against wha
 | **Mail** | INetLib's mail socket, as iMessenger uses it: one request checks for new mail and sends a message (To = the handheld's own address `<MAN hex>@mobitex.local`, a changing body) | the send is acknowledged, and the same message comes back as new mail (Elaine delivers between its users); shows each new message's size, note and time stamp | Elaine |
 | **All** | Info, then TCP to 10.255.255.254 and to Host, UDP to Host, Ping to both, CTP, and Web: raw (an echo URL with a changing query), POST, with the header, LZ77 (a page of random size checked byte by byte), and Mail | a summary: `8 of 8 passed` | all of the above |
 | **Info** | the handheld's IP and MAN, the proxy, and what NetLib reports of the radio: state, signal (dBm, %), base, radio ID, battery, network load, packets sent and waiting | – | the Palm |
-| **Idle** (menu Options > Idle 10 min, or the remote's `RUN IDLE <seconds>`) | opens the network and keeps it open, 10 minutes or the seconds given; every 60 s one ping to Host (`idle ping <n>: OK <ms>` or `FAILED`, the time to the reply or to the failure), one UDP echo to Host at Port (`idle udp <n>: OK|FAILED <ms>`) and a `ctr idle` snapshot of the radio counters, nothing else sent; the `ctr end` snapshot and `ctr delta` at the end; the network stays open after it, as after every test | the ping's echo reply, the datagram back | the host's kernel, `echo-server.py` |
+| **Idle** (menu Options > Idle 10 min, or the remote's `RUN IDLE <seconds>`) | opens the network and keeps it open, 10 minutes or the seconds given; every 60 s the radio check (section 4: `radio power: 1`, or the charge state and a power-up; while a charge runs `idle <n>: radio unavailable: charging` instead of the ping and the echo), one ping to Host (`idle ping <n>: OK <ms>` or `FAILED`, the time to the reply or to the failure), one UDP echo to Host at Port (`idle udp <n>: OK|FAILED <ms>`) and a `ctr idle` snapshot of the radio counters, nothing else sent; the `ctr end` snapshot and `ctr delta` at the end; the network stays open after it, as after every test | the ping's echo reply, the datagram back | the host's kernel, `echo-server.py` |
 | **Clear** | clears the output; while a test runs the button reads **Stop** and ends the test (All: after the test that runs, the summary lists those that ran) | – | – |
 
 A test can be left at any time: **Stop**, or **Home** (or an application button), which also quits MbxTest. While a
@@ -178,10 +178,23 @@ Things to know:
 - **The network is opened by name** (`.CTPWireless`, the configuration the Palm's Diagnostics opens): on a
   fresh Palm VII (OS 3.2) the default configuration points to nothing and `NetLibOpen` fails with 0x120C. Info
   shows which configuration was opened, all configurations, and what `.Default` stands for.
-- **The radio is switched on after the open**, as the Palm's Diagnostics does: if the Mobitex interface's
-  `netIFSettingPowerUp` reads 0, MbxTest sets it to 1. The output says `radio power: 0, set 1: 0x0000` (the
-  error of the set) or `radio power: 1`. A real Palm VII after a hard reset stayed silent on the radio until
-  Diagnostics set it.
+- **The radio is switched on once per network open, and checked at each test.** The first test opens the
+  network and then the held UDP socket; the Net Library powers the radio up when its first socket opens
+  (if the power then reads 0 without a reason, MbxTest powers it up itself as below). At every later test
+  (each of All's tests, and every minute of Idle) MbxTest reads `netIFSettingPowerUp`: 1 gives
+  `radio power: 1`; 0 makes it bring the interface up (`NetLibConnectionRefresh`) and set the setting to 1
+  once, as the Palm's Diagnostics does: `radio power: 0, interface up|down`, `radio power: refresh
+  0x0000/0x0000`, `radio power: set 1: 0x0000`. Before each power-up it prints the transmitter charge state
+  from `HwrBattery` (selector 6): `radio: charging, at most <n> min left` (the 70-minute charge limit; the
+  charge usually ends earlier), `radio: charging, paused for another load`, `radio: charge suspended, AAA
+  low`, `radio: charge scheduled <hh:mm>, in <n> min`, `radio: not charging, last charge <hh:mm>: <how it
+  ended>` or `radio: charge state not available (0x....)`. While a charge runs the radio refuses to power
+  up, so MbxTest does not try: the test fails with `radio unavailable: charging, ...` (Info and Idle still
+  run). One second after a power-up it prints `radio power: <0|1>, no reason` or `radio power: 0, reason
+  0x126B charging` (the interface's last radio error, setting 0x800A, cleared when read: 0x126B charging,
+  0x1271 charge suspended (AAA low), 0x1266 NiCd low, 0x1270 NiCd sag, 0x1269 refused (AAA would sag),
+  0x126A antenna down, 0x126C antenna went down). A real Palm VII after a hard reset stayed silent on the
+  radio until Diagnostics set it.
 - **Ping needs the socket bound** to the handheld's own address; unbound, NetLib takes the packet and sends
   nothing.
 - **Info** shows what the VIIx's radio stack reports; on the emulator the signal stays at its floor and battery
@@ -225,12 +238,12 @@ LF or both end it; upper or lower case):
 |---|---|
 | `PING` | answers OK |
 | `RUN <test>` | starts a test run; `<test>`: `TCP10` (TCP to 10.255.255.254), `TCP` (TCP to Host), `UDP`, `PING10` (ping 10.255.255.254), `PING` (ping Host), `CTP`, `WEB` (All's Web: raw, POST, header, LZ77, checked), `MAIL`, `INFO`, `ALL`, `IDLE`; Host and Port are the form's fields |
-| `RUN IDLE <seconds>` | the Idle test for 1 to 86400 seconds (`RUN IDLE` alone: 600): the network open, every 60 s one ping to Host (`idle ping <n>: OK|FAILED <ms>`), one UDP echo to 10.255.255.254 at Port (`idle udp <n>: OK|FAILED <ms>`) and a `ctr idle <ticks>: ...` snapshot, the end snapshot and `ctr delta`; it ends `DONE`, or `STOPPED` by `STOP`, Stop or Home |
+| `RUN IDLE <seconds>` | the Idle test for 1 to 86400 seconds (`RUN IDLE` alone: 600): the network open, every 60 s the radio check (section 4), one ping to Host (`idle ping <n>: OK|FAILED <ms>`), one UDP echo to 10.255.255.254 at Port (`idle udp <n>: OK|FAILED <ms>`) and a `ctr idle <ticks>: ...` snapshot, the end snapshot and `ctr delta`; it ends `DONE`, or `STOPPED` by `STOP`, Stop or Home |
 | `STOP` | stops the running test, as the Stop button does |
 | `CTR` | a snapshot of the radio counters, as `ctr remote <ticks>: ...` (the network must be open) |
-| `STATUS` | the radio's state without a test (also **Options > Status**, command stroke T): `radio: on, scanning` or `on, has a channel`, `signal: <dBm> dBm`, `signal: <n> %`, `base: 0x...`, `radio ID`, battery, network load, packets sent and waiting (`-`: not given), `power-up setting: 0|1`, and a counter snapshot `ctr status <ticks>: ...` with the temperature; the network must be open |
+| `STATUS` | the radio's state without a test (also **Options > Status**, command stroke T): the charge line (as above, e.g. `radio: charging, at most 42 min left`) and `batteries: NiCd <n>, AAA <n> (mV, unit inferred)` (`HwrBattery` selectors 3 and 2; -1: not given) always; with the network open also `radio: on, scanning` or `on, has a channel`, `signal: <dBm> dBm`, `signal: <n> %`, `base: 0x...`, `radio ID`, battery, network load, packets sent and waiting (`-`: not given), `interface: up|down`, `power-up setting: 0|1`, and a counter snapshot `ctr status <ticks>: ...` with the temperature; with the network closed the answer is `ERR ... the network is not open` after the first two lines |
 
-`STATUS` does not open the network: the Mobitex interface answers every one of these settings from its globals,
+`STATUS` does not open the network: the Mobitex interface answers every one of its settings from its globals,
 which exist only while the interface is up (with the network closed it returns nothing). MbxTest keeps the
 network open from its first test until it quits, so after any test (or an `IDLE`) `STATUS` works. The channel
 and whether the base has the unit as active are not among the interface's settings and are not shown.

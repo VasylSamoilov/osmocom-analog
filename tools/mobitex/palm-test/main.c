@@ -97,7 +97,7 @@ static Boolean AllTest(Int16 i, const Char *host, UInt16 port)
 static Int16 TestAll(Int16 *ran)
 {
 	Boolean r[ALL_TESTS];
-	Char line[48];
+	Char line[LINE_MAX + RADIO_WHY_MAX];
 	UInt16 port = (UInt16)StrAToI(FieldText(PortField));
 	const Char *host = FieldText(HostField);
 	Int16 i, pass = 0;
@@ -107,7 +107,13 @@ static Int16 TestAll(Int16 *ran)
 		return 0;
 	TestInfo();
 	while (*ran < ALL_TESTS && UserEvents()) {
-		r[*ran] = AllTest(*ran, host, port);
+		if (*ran == 0 || RadioCheck()) {
+			r[*ran] = AllTest(*ran, host, port);
+		} else {
+			StrPrintF(line, "%s: radio unavailable: %s", testNames[*ran], radioWhy);
+			Say(line);
+			r[*ran] = false;
+		}
 		CtrSnap(testNames[*ran]);
 		(*ran)++;
 	}
@@ -137,7 +143,7 @@ static void TestIdle(UInt32 secs)
 	UInt16 pings = 0;
 	const Char *host = FieldText(HostField);
 	UInt16 port = (UInt16)StrAToI(FieldText(PortField));
-	Char line[LINE_MAX];
+	Char line[LINE_MAX + RADIO_WHY_MAX];
 
 	StrPrintF(line, "idle %lu s, ping, UDP and counters every %d s", secs, IDLE_SNAP_S);
 	Say(line);
@@ -151,12 +157,18 @@ static void TestIdle(UInt32 secs)
 			return;
 		now = TimGetTicks();
 		if ((Int32)(now - next) >= 0 && (Int32)(end - now) > 0) {
-			IdlePing(host, ++pings);
-			if (stopped)
-				return;
-			IdleUdp(host, port, pings);
-			if (stopped)
-				return;
+			++pings;
+			if (RadioCheck()) {
+				IdlePing(host, pings);
+				if (stopped)
+					return;
+				IdleUdp(host, port, pings);
+				if (stopped)
+					return;
+			} else {
+				StrPrintF(line, "idle %u: radio unavailable: %s", pings, radioWhy);
+				Say(line);
+			}
 			CtrSnap("idle");
 			next += IDLE_SNAP_S * tps;
 			now = TimGetTicks();
@@ -172,11 +184,23 @@ static void Run(const Char *name, Int16 test)
 	UInt16 port = (UInt16)StrAToI(FieldText(PortField));
 	const Char *host = FieldText(HostField);
 	Int16 pass = 0, ran = 1;
+	Boolean ready;
+	Char line[LINE_MAX];
 
 	RunStart(name);
 	if (NetUp()) {
+		ready = RadioCheck();
 		CtrRunStart();
+		if (!ready && test != TEST_INFO && test != TEST_IDLE) {
+			StrPrintF(line, "radio unavailable: %s", radioWhy);
+			Say(line);
+			if (test == TEST_WEB_FORM)
+				ran = NO_VERDICT;
+			test = -1;
+		}
 		switch (test) {
+		case -1:
+			break;
 		case TEST_INFO:
 			TestInfo();
 			ran = NO_VERDICT;

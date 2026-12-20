@@ -21,7 +21,7 @@ static Int32 IfSetting(UInt16 setting, Boolean sign)
 	UInt16 len = sizeof(b);
 
 	MemSet(b, sizeof(b), 0);
-	if (NetLibIFSettingGet(netRef, netIFCreatorRAM, 0, setting, b, &len))
+	if (NetLibIFSettingGet(netRef, netIFCreatorRAM, 0, setting, b, &len) || !len)
 		return NO_VALUE;
 	if (len == 1)
 		return sign ? (Int32)(Int8)b[0] : b[0];
@@ -94,13 +94,20 @@ static void SayRadio(void)
 	SayVal("waiting to be sent", IfSetting(netIFSettingTxInQueue, false), "");
 }
 
-/* The radio's state without a test: what Info reports of the radio, the power-up setting and a counter
- * snapshot. The interface answers these only while it is up, so the network must be open; false if not. */
+/* The radio's state without a test: the charge state and battery voltages, then what Info reports of the
+ * radio, the interface and power-up settings and a counter snapshot. The interface answers these only
+ * while it is up, so they need the network open; false if it is not. */
 Boolean SayStatus(void)
 {
+	Int32 up;
+
+	SayCharge();
+	SayBatteries();
 	if (!netOpen)
 		return false;
 	SayRadio();
+	up = IfSetting(netIFSettingUp, false);
+	Say(up == NO_VALUE ? "interface: -" : up ? "interface: up" : "interface: down");
 	SayVal("power-up setting", IfSetting(netIFSettingPowerUp, false), "");
 	CtrSnap("status");
 	return true;

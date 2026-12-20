@@ -98,7 +98,13 @@ extern Boolean netOpen;
 extern UInt16 openedCfg;
 extern NetSocketRef holdSock;
 extern UInt32 myIP;
+#define RADIO_WHY_MAX	40
+extern Char radioWhy[RADIO_WHY_MAX];
+Err HwrBattery(UInt16 cmd, void *cmdP) SYS_TRAP(sysTrapHwrBattery);
 Boolean NetUp(void);
+Boolean RadioCheck(void);
+Boolean SayCharge(void);
+void SayBatteries(void);
 Boolean Address(NetSocketAddrINType *a, const Char *host, UInt16 port);
 void BindAddress(NetSocketAddrINType *a, NetIPAddr addr, UInt16 port);
 
