@@ -25,7 +25,7 @@ them. The CML layouts are in `11-cml-clipper.md` section 3.
 | headings H1 to H6, with alignment | H1..H6 | F, G, P | six bold sizes | styles, news story |
 | text sizes 1 to 7 | TextSize | F, G, P | seven sizes | styles, quotes |
 | bold, italic, underline, strike, mono | Bold, Italic, Underline, Strike, Mono | F, G, P | as named; mono is a narrow fixed font | styles, reference |
-| superscript, subscript | Sup, Sub | F, G | **drawn as plain text** on the base line | reference (m2, H2O), flight results |
+| superscript, subscript | Sup, Sub | F (G has no SUP or SUB) | **drawn as plain text** on the base line: the viewer (3.2 and 3.5) sets a style bit that no drawing code reads | reference (m2, H2O), flight results |
 | address, block quote | Address, BlockQuote | F, G, P | address bold italic; block quote indented | reference, news story, styles |
 | paragraph alignment left, centre, right | ParagraphAlign | F, G, P | as named | styles, all footers |
 | line and paragraph breaks | characters 4 and 3 | F | a paragraph break leaves a half line | all |
@@ -94,13 +94,19 @@ Seen on the real Palm VII: on the test page `images` the frame of "border 2" rou
 edge. The same on the emulated Palm VII (same ROM). Measured on its screen:
 
 - Border values 1, 2, 3 and 5 all draw a 1-pixel frame; 0 draws none. The value is not the thickness
-  (F says "width minus 1"; the Palm VII does not follow that).
-- The frame lies one pixel outside the picture, but the line it is on is only as high as the picture.
-  The next line covers the bottom edge; the top edge survives because it is drawn over the line before,
-  which is already finished. [inf: read from the screen pixels, not from the viewer's code: the next line
-  is cleared before it is drawn.]
-- vspace does not help (the frame grows with it). A paragraph break after the picture, or the picture as
-  the last thing on the page, leaves the edge whole.
+  (F says "width minus 1"; the Palm VII does not follow that). From the Web Library code (3.2, the same
+  in 3.5): the border is stored as sent, and a nonzero value draws one simple frame
+  (WinDrawRectangleFrame, frame type 1) then the bitmap; there is no loop and no inward frame, so the
+  bitmap hides nothing.
+- The frame lies one pixel outside the picture (the frame routine moves each edge out by 1), but the
+  picture's area is bitmap + 2 x hspace by bitmap + 2 x vspace, without the border, and the line is
+  exactly that tall. The frame's bottom row is the first row of the next line, which the next line
+  paints over; a picture below puts its own top frame row in the last row of the one above.
+- vspace does not help: the picture is drawn at the top left of its area, so all of 2 x vspace goes
+  below it, inside the frame. A paragraph break after the picture, or the picture as the last thing on
+  the page, leaves the edge whole.
+- Pictures from a PQA record keep only bit 0 of the border [code only, not tried]: border 2 draws no
+  frame there. Only tables draw an N-pixel frame (inward, N rings).
 
 Elaine's page and conversion are correct (the bitmap and the border field decode as sent). It is how the
 viewer lays out a bordered picture. The test page now has a paragraph break after the bordered picture
