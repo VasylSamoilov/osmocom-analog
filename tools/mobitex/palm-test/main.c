@@ -15,7 +15,7 @@
  *   Idle  (menu, remote) the network open for a while: every minute one ping
  *         to the Host, one UDP echo to the Host and the radio counters
  * While it runs it holds one UDP socket open: the Palm keeps its radio up while
- * a socket is open. With Remote on (menu), a PC on the cradle serial port can
+ * a socket is open. With Remote on (from the start, menu), a PC on the cradle serial port can
  * start the tests and receives the output (remote.c).
  *
  * Build: make (prc-tools-remix with the Palm OS 3.5 SDK). Host side:
@@ -354,6 +354,7 @@ UInt32 PilotMain(UInt16 cmd, MemPtr pbp, UInt16 flags)
 	SetField(UrlField, "http://test.mobitex/");
 	FrmDrawForm(frm);
 	Say("MbxTest: every way to use the radio. All runs everything.");
+	RemoteSet(true);
 	do {
 		EvtGetEvent(&e, EventWait());
 		if (!SysHandleEvent(&e) && !MenuHandleEvent(NULL, &e, &err))

@@ -194,10 +194,9 @@ Things to know:
 ## 5. Remote control from the PC (cradle serial port)
 
 With the Palm in its cradle, a PC on the cradle's serial port can start the tests, stop them and read the
-radio counters, and receives every line of the output as it is written. In MbxTest tap the **Menu** icon,
-then **Options > Remote on** (Graffiti: command stroke, R); the output says
-`remote: on, cradle serial 57600 8N1`. **Remote off** (command stroke, O) closes the port. Remote is off at
-every start of MbxTest, so the port stays untouched unless asked for.
+radio counters, and receives every line of the output as it is written. Remote is on at every start of
+MbxTest; the output says `remote: on, cradle serial 57600 8N1`. **Options > Remote off** (Graffiti: command
+stroke, O) closes the port, **Remote on** (command stroke, R) opens it again.
 
 On the PC (`pyserial`; HotSync, pilot-link and any other program on the port closed first):
 
