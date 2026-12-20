@@ -50,7 +50,9 @@ def split_url(url):
 
 
 def page_response(page, extensions=()):
-    return ctp.url_page(page.content, page.total, extensions)
+    # a page made for an exact size without extensions comes out a few bytes longer with them
+    response = ctp.url_page(page.content, page.total, extensions)
+    return response if response is not None else ctp.url_page(page.content, None, extensions)
 
 
 def _filled(title, total):
