@@ -153,6 +153,47 @@ class PictureDepth(unittest.TestCase):
         self.assertEqual(cml.palm_bitmap(self.grey)[DEPTH_BYTE], 1)
 
 
+class PageFiles(unittest.TestCase):
+    """Where pages/<host>/<path> is looked for"""
+
+    def setUp(self):
+        import settings
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = self.directory.name
+        old = settings.PAGES
+        settings.PAGES = os.path.join(self.root, 'pages')
+        self.addCleanup(setattr, settings, 'PAGES', old)
+        for folder, name in (('pages', 'site/index.html'), ('pages', 'site/apps.html'),
+                             ('pages', 'site/apps/weather.html'), ('pages', 'site/raw'),
+                             ('pages', 'site/news/index.html'), ('', 'outside.html')):
+            file = os.path.join(self.root, folder, name)
+            os.makedirs(os.path.dirname(file), exist_ok=True)
+            with open(file, 'w') as out:
+                out.write('<title>%s</title>' % name)
+
+    def found(self, path):
+        import pages
+        file = pages.page_file('site', path)
+        return os.path.relpath(file, os.path.join(self.root, 'pages', 'site')) if file else None
+
+    def test_lookup_order(self):
+        self.assertEqual(self.found(''), 'index.html')
+        self.assertEqual(self.found('apps'), 'apps.html')
+        self.assertEqual(self.found('apps/weather'), 'apps/weather.html')
+        self.assertEqual(self.found('apps/weather.html'), 'apps/weather.html')
+        self.assertEqual(self.found('news'), 'news/index.html')
+        self.assertEqual(self.found('news/'), 'news/index.html')
+        self.assertEqual(self.found('raw'), 'raw')
+        self.assertIsNone(self.found('missing'))
+
+    def test_no_way_out(self):
+        import pages
+        self.assertIsNone(self.found('../outside.html'))
+        self.assertIsNone(self.found('../../outside.html'))
+        self.assertIsNone(pages.page_file('..', 'outside.html'))
+
+
 if __name__ == '__main__':
     out = sys.argv[1] if len(sys.argv) > 1 else 'features.cml'
     page = features()

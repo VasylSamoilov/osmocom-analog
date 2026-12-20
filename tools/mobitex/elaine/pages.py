@@ -268,13 +268,29 @@ def echo_page(url, post):
     return page.finish()
 
 
+def page_file(host, path):
+    """The file under pages/<host>/ for a path: the path itself, else path.html, else path/index.html;
+    None if there is none or the path leads out of the host's folder"""
+    root = os.path.realpath(settings.PAGES)
+    folder = os.path.realpath(os.path.join(root, host))
+    base = os.path.realpath(os.path.join(folder, path))
+    if not folder.startswith(root + os.sep) or (base != folder and not base.startswith(folder + os.sep)):
+        return None
+    candidates = (base, os.path.join(base, 'index.html')) if base == folder else \
+        (base, base + '.html', os.path.join(base, 'index.html'))
+    for file in candidates:
+        if os.path.isfile(file):
+            return file
+    return None
+
+
 def page_for(url):
     """Local pages: the test.mobitex built-ins, else pages/<host>/<path> (HTML subset -> CML), else None"""
     host, path = split_url(url)
     if host == TEST_HOST and path in TEST_PAGES:
         return TEST_PAGES[path]()
-    file = os.path.join(settings.PAGES, host, path or 'index.html')
-    if os.path.isfile(file):
+    file = page_file(host, path)
+    if file:
         with open(file, encoding='latin-1') as html:
             return cml.from_html(html.read(), os.path.dirname(file))
     return None
@@ -399,8 +415,8 @@ def native_for(url, post=None):
             size = min(int(path[len(SIZE_PATH):]), NATIVE_SIZE_MAX)
             line = b'0123456789abcdefghijklmnopqrstuvwxyz\n'
             return (line * (size // len(line) + 1))[:size], 'text/plain'
-    file = os.path.join(settings.PAGES, host, path or 'index.html')
-    if os.path.isfile(file):
+    file = page_file(host, path)
+    if file:
         with open(file, 'rb') as content:
             return content.read(), MIME.get(os.path.splitext(file)[1].lower(), MIME_DEFAULT)
     return None
