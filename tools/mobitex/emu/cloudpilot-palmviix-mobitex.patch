@@ -31,7 +31,7 @@ index 513beece..47652e11 100644
          EmMemPut16(addr, (data[0] << 8) | data[1]);
      else if (len == 4 && (addr & 0x01) == 0)
 diff --git a/src/cloudpilot/emulator/EmDevice.cpp b/src/cloudpilot/emulator/EmDevice.cpp
-index 58f2d6dc..b2e3700e 100644
+index 58f2d6dc..db2c1cc2 100644
 --- a/src/cloudpilot/emulator/EmDevice.cpp
 +++ b/src/cloudpilot/emulator/EmDevice.cpp
 @@ -1093,10 +1093,12 @@ void EmDevice::CreateRegs(void) const {
@@ -50,6 +50,23 @@ index 58f2d6dc..b2e3700e 100644
  
          case kDevicePalmM105:
          case kDevicePalmM100:
+@@ -1179,11 +1181,13 @@ void EmDevice::CreateRegs(void) const {
+             break;
+         }
+ 
+-        case kDevicePalmI705:
+-            EmBankRegs::AddSubBank(new EmRegsVZPalmI705);
+-            EmBankRegs::AddSubBank(new EmRegsPLDPalmI705(0x11000000));
++        case kDevicePalmI705: {
++            auto* vz = new EmRegsVZPalmI705;
++            EmBankRegs::AddSubBank(vz);
++            EmBankRegs::AddSubBank(new EmRegsPLDPalmI705(0x11000000, vz->GetDsp()));
+             EmBankRegs::AddSubBank(new EmRegsUSBPhilipsPDIUSBD12(0x1F000000));
+             break;
++        }
+ 
+ #if 0
+ 
 diff --git a/src/cloudpilot/emulator/hardware/EmMemory.cpp b/src/cloudpilot/emulator/hardware/EmMemory.cpp
 index bab62f0f..b740dcf6 100644
 --- a/src/cloudpilot/emulator/hardware/EmMemory.cpp
@@ -544,6 +561,122 @@ index ae21cfeb..34e661f6 100644
  };
  
  #endif /* EmRegsEZPalmVIIx_h */
+diff --git a/src/cloudpilot/emulator/hardware/EmRegsPLDPalmI705.cpp b/src/cloudpilot/emulator/hardware/EmRegsPLDPalmI705.cpp
+index 7b17c027..3c827b54 100644
+--- a/src/cloudpilot/emulator/hardware/EmRegsPLDPalmI705.cpp
++++ b/src/cloudpilot/emulator/hardware/EmRegsPLDPalmI705.cpp
+@@ -1,5 +1,13 @@
+ #include "EmRegsPLDPalmI705.h"
+ 
++#include "EmSPISlaveMobitex.h"
++
++namespace {
++    // Bit 7 of the radio DSP registers: todsln3 (host strobe), pin_notify_enable (DSP power),
++    // dto3svc_irq (the DSP has data) and dsp_irq_enable (set = interrupt disabled).
++    constexpr uint16 kDspLine = 0x80;
++}  // namespace
++
+ #undef db_addressof
+ #define db_addressof(reg) (this->GetAddressStart() + fRegs.offsetof_##reg())
+ 
+@@ -16,13 +24,18 @@ void EmRegsPLDPalmI705::Reset(Bool hardwareReset) {
+ 
+     if (hardwareReset) {
+         memset(fRegs.GetPtr(), 0, fRegs.GetSize());
++        if (fDsp) {
++            fDsp->I705PowerLine(false);
++            fDsp->I705IrqEnable(true);
++        }
+     }
+ }
+ // ---------------------------------------------------------------------------
+ //		� EmRegsPLDPalmI705::EmRegsPLDPalmI705
+ // ---------------------------------------------------------------------------
+ 
+-EmRegsPLDPalmI705::EmRegsPLDPalmI705(emuptr baseAddr) : fBaseAddr(baseAddr) {}
++EmRegsPLDPalmI705::EmRegsPLDPalmI705(emuptr baseAddr, EmSPISlaveMobitex* dsp)
++    : fBaseAddr(baseAddr), fDsp(dsp) {}
+ 
+ // ---------------------------------------------------------------------------
+ //		� EmRegsPLDPalmI705::~EmRegsPLDPalmI705
+@@ -88,6 +101,13 @@ void EmRegsPLDPalmI705::SetSubBankHandlers(void) {
+     INSTALL_HANDLER(bullet_detRead, StdWriteBE, bullet_det);
+     INSTALL_HANDLER(StdReadBE, StdWriteBE, bullet_det_mask);
+     INSTALL_HANDLER(StdReadBE, StdWriteBE, bullet_det_pol);
++
++    if (fDsp) {
++        INSTALL_HANDLER(StdReadBE, todsln3Write, todsln3);
++        INSTALL_HANDLER(StdReadBE, pin_notify_enableWrite, pin_notify_enable);
++        INSTALL_HANDLER(dto3svc_irqRead, StdWriteBE, dto3svc_irq);
++        INSTALL_HANDLER(StdReadBE, dsp_irq_enableWrite, dsp_irq_enable);
++    }
+ }
+ 
+ // ---------------------------------------------------------------------------
+@@ -149,3 +169,31 @@ uint32 EmRegsPLDPalmI705::bullet_detRead(emuptr /*address*/, int /*size*/) {
+ 
+     return ~0;
+ }
++
++// ---------------------------------------------------------------------------
++//		EmRegsPLDPalmI705: radio DSP registers
++// ---------------------------------------------------------------------------
++
++void EmRegsPLDPalmI705::todsln3Write(emuptr address, int size, uint32 value) {
++    StdWriteBE(address, size, value);
++    fDsp->I705HostStrobe((fRegs.todsln3 & kDspLine) != 0);
++}
++
++void EmRegsPLDPalmI705::pin_notify_enableWrite(emuptr address, int size, uint32 value) {
++    StdWriteBE(address, size, value);
++    fDsp->I705PowerLine((fRegs.pin_notify_enable & kDspLine) != 0);
++}
++
++uint32 EmRegsPLDPalmI705::dto3svc_irqRead(emuptr address, int size) {
++    uint32 reg = StdReadBE(address, size);
++    if (size == 2 || (address & 1) == 1) {
++        reg &= ~kDspLine;
++        if (fDsp->DspHasData()) reg |= kDspLine;
++    }
++    return reg;
++}
++
++void EmRegsPLDPalmI705::dsp_irq_enableWrite(emuptr address, int size, uint32 value) {
++    StdWriteBE(address, size, value);
++    fDsp->I705IrqEnable((fRegs.dsp_irq_enable & kDspLine) == 0);
++}
+diff --git a/src/cloudpilot/emulator/hardware/EmRegsPLDPalmI705.h b/src/cloudpilot/emulator/hardware/EmRegsPLDPalmI705.h
+index aee77287..eef04fc5 100644
+--- a/src/cloudpilot/emulator/hardware/EmRegsPLDPalmI705.h
++++ b/src/cloudpilot/emulator/hardware/EmRegsPLDPalmI705.h
+@@ -4,9 +4,11 @@
+ #include "EmPalmStructs.h"  // EmProxyHwrPalmI705PLDType
+ #include "EmRegsVZ.h"
+ 
++class EmSPISlaveMobitex;
++
+ class EmRegsPLDPalmI705 : public EmRegs, public EmHALHandler {
+    public:
+-    EmRegsPLDPalmI705(emuptr);
++    EmRegsPLDPalmI705(emuptr, EmSPISlaveMobitex* dsp = nullptr);
+     virtual ~EmRegsPLDPalmI705(void);
+ 
+     virtual void Initialize(void);
+@@ -24,9 +26,14 @@ class EmRegsPLDPalmI705 : public EmRegs, public EmHALHandler {
+     uint32 low_battRead(emuptr address, int size);
+     uint32 usb_intRead(emuptr address, int size);
+     uint32 bullet_detRead(emuptr address, int size);
++    void todsln3Write(emuptr address, int size, uint32 value);
++    void pin_notify_enableWrite(emuptr address, int size, uint32 value);
++    uint32 dto3svc_irqRead(emuptr address, int size);
++    void dsp_irq_enableWrite(emuptr address, int size, uint32 value);
+ 
+     emuptr fBaseAddr;
+     EmProxyHwrPalmI705PLDType fRegs;
++    EmSPISlaveMobitex* fDsp;  // the radio DSP, owned by the VZ registers
+ };
+ 
+ #endif  // _EM_REGS_PLD_PALM_I705_H_
 diff --git a/src/cloudpilot/emulator/hardware/EmRegsPLDPalmVIIEZ.cpp b/src/cloudpilot/emulator/hardware/EmRegsPLDPalmVIIEZ.cpp
 index ca3c2511..8ff3e7ae 100644
 --- a/src/cloudpilot/emulator/hardware/EmRegsPLDPalmVIIEZ.cpp
@@ -709,12 +842,321 @@ index e526595a..3f0c5b9b 100644
  };
  
  #endif /* EmRegsPLDPalmVIIEZ_h */
+diff --git a/src/cloudpilot/emulator/hardware/EmRegsVZ.cpp b/src/cloudpilot/emulator/hardware/EmRegsVZ.cpp
+index a1a60f71..58675c0a 100644
+--- a/src/cloudpilot/emulator/hardware/EmRegsVZ.cpp
++++ b/src/cloudpilot/emulator/hardware/EmRegsVZ.cpp
+@@ -757,7 +757,7 @@ void EmRegsVZ::SetSubBankHandlers(void) {
+     INSTALL_HANDLER(StdRead, StdWrite, pwrControl);
+ 
+     INSTALL_HANDLER(StdRead, StdWrite, intVector);
+-    INSTALL_HANDLER(StdRead, StdWrite, intControl);
++    INSTALL_HANDLER(StdRead, intControlWrite, intControl);
+     INSTALL_HANDLER(StdRead, intMaskHiWrite, intMaskHi);
+     INSTALL_HANDLER(StdRead, intMaskLoWrite, intMaskLo);
+     INSTALL_HANDLER(StdRead, intStatusHiWrite, intStatusHi);
+@@ -1876,9 +1876,20 @@ void EmRegsVZ::intStatusHiWrite(emuptr address, int size, uint32 value) {
+     intPendingHi &= ~hwrVZ328IntHiIRQ6;
+ 
+     WRITE_REGISTER(intPendingHi, intPendingHi);
++    this->Irq6Refresh();
+     EmRegsVZ::UpdateInterrupts();
+ }
+ 
++// ---------------------------------------------------------------------------
++//		EmRegsVZ::intControlWrite
++// ---------------------------------------------------------------------------
++
++void EmRegsVZ::intControlWrite(emuptr address, int size, uint32 value) {
++    EmRegsVZ::StdWrite(address, size, value);
++
++    this->Irq6Refresh();
++}
++
+ // ---------------------------------------------------------------------------
+ //		� EmRegsVZ::portXDataWrite
+ // ---------------------------------------------------------------------------
+diff --git a/src/cloudpilot/emulator/hardware/EmRegsVZ.h b/src/cloudpilot/emulator/hardware/EmRegsVZ.h
+index f9abf8a9..69c3cce2 100644
+--- a/src/cloudpilot/emulator/hardware/EmRegsVZ.h
++++ b/src/cloudpilot/emulator/hardware/EmRegsVZ.h
+@@ -96,6 +96,10 @@ class EmRegsVZ : public EmRegs, public EmHALHandler {
+     void UpdateIRQ2(uint8 oldBit);
+     void UpdateIRQ3(uint8 oldBit);
+ 
++    // A device on the IRQ6 pin sets its pending bit again after the interrupt control or status
++    // register was written. Default: no device.
++    virtual void Irq6Refresh(void) {}
++
+     void UARTStateChanged(Bool sendTxData, int uartNum);
+     void UpdateUARTState(Bool refreshRxData, int uartNum);
+     void UpdateUARTInterrupts(const EmUARTDragonball::State& state, int uartNum);
+@@ -126,6 +130,7 @@ class EmRegsVZ : public EmRegs, public EmHALHandler {
+     void intMaskHiWrite(emuptr address, int size, uint32 value);
+     void intMaskLoWrite(emuptr address, int size, uint32 value);
+     void intStatusHiWrite(emuptr address, int size, uint32 value);
++    void intControlWrite(emuptr address, int size, uint32 value);
+     void portXDataWrite(emuptr address, int size, uint32 value);
+     void pllRegisterWrite(emuptr address, int size, uint32 value);
+     void tmr1StatusWrite(emuptr address, int size, uint32 value);
+diff --git a/src/cloudpilot/emulator/hardware/EmRegsVZPalmI705.cpp b/src/cloudpilot/emulator/hardware/EmRegsVZPalmI705.cpp
+index d4f22a82..a69a3cdf 100644
+--- a/src/cloudpilot/emulator/hardware/EmRegsVZPalmI705.cpp
++++ b/src/cloudpilot/emulator/hardware/EmRegsVZPalmI705.cpp
+@@ -3,9 +3,23 @@
+ #include "EmCommon.h"
+ #include "EmRegsVZPrv.h"
+ #include "EmSPISlaveADS784x.h"  // EmSPISlaveADS784x
++#include "EmSPISlaveMobitex.h"
++#include "EmSession.h"
+ 
+ using VZ = EMPalmVZWithSD<EmRegsVZ>;
+ 
++namespace {
++    // Radio DSP lines on port E
++    constexpr uint8 kPortEDspReset = 0x08;  // high = in reset
++    constexpr uint8 kPortEDspReady = 0x20;
++    constexpr uint8 kPortEDspPower = 0x40;
++
++    // Touchscreen ADC temperature channels: 18 degrees C for the radio library
++    // (311 - TEMP0 x 100 / 345) and 24 degrees C for the system, which uses TEMP1 - TEMP0.
++    constexpr uint16 kAdcTemp0 = 0x3F3;
++    constexpr uint16 kAdcTemp1 = 0x4AD;
++}  // namespace
++
+ constexpr int kNumButtonRows = 3;
+ constexpr int kNumButtonCols = 4;
+ 
+@@ -33,13 +47,96 @@ constexpr uint16 kButtonMap[kNumButtonRows][kNumButtonCols] = {
+ 
+ #define hwrVZPalmI705PortMIR_SD 0x20  // (L) Infrared Shut-down (UART 2)
+ 
+-EmRegsVZPalmI705::EmRegsVZPalmI705(void) { fSPISlaveADC = new EmSPISlaveADS784x(kChannelSet1); }
++EmRegsVZPalmI705::EmRegsVZPalmI705(void) : fDsp(new EmSPISlaveMobitex()) {
++    EmSPISlaveADS784x* adc = new EmSPISlaveADS784x(kChannelSet1);
++    adc->SetTemperatures(kAdcTemp0, kAdcTemp1);
++    fSPISlaveADC = adc;
++
++    fDsp->SetI705(true);
++    fDsp->SetIrqAssertCallback([this]() { this->Irq6Refresh(); });
++    fDsp->SetIrqDeassertCallback([this]() { this->Irq6Refresh(); });
++}
++
++void EmRegsVZPalmI705::Initialize(void) {
++    VZ::Initialize();
++    EmHAL::AddCycleConsumer(DspCycleThunk, this);
++}
++
++void EmRegsVZPalmI705::Dispose(void) {
++    EmHAL::RemoveCycleConsumer(DspCycleThunk, this);
++    VZ::Dispose();
++}
++
++// The DSP is not part of a saved session: every reset starts it powered off.
++void EmRegsVZPalmI705::Reset(Bool hardwareReset) {
++    VZ::Reset(hardwareReset);
++    if (gSession) fDsp->SetCyclesPerMs(gSession->GetClocksPerSecond() / 1000.0);
++    fDsp->SetNowCycles(systemCycles);
++    fDsp->I705PortE(false, true);
++    fDsp->I705PowerLine(false);
++    fIrq6Line = false;
++}
++
++// The DSP's timed messages come at their emulated time, also between two CycleSlowly calls.
++void EmRegsVZPalmI705::DspCycleThunk(void* context, uint64 cycles, bool) {
++    EmRegsVZPalmI705* self = static_cast<EmRegsVZPalmI705*>(context);
++    self->fDsp->SetNowCycles(cycles);
++    if (cycles >= self->fDsp->I705NextEvent()) self->fDsp->PeriodicUpdate(cycles);
++}
++
++void EmRegsVZPalmI705::CycleSlowly(Bool sleeping) {
++    VZ::CycleSlowly(sleeping);
++
++    fDsp->SetCyclesPerMs(gSession->GetClocksPerSecond() / 1000.0);
++    fDsp->PeriodicUpdate(systemCycles);
++}
++
++uint32 EmRegsVZPalmI705::CyclesToNextInterrupt(uint64 cycles) {
++    uint32 n = VZ::CyclesToNextInterrupt(cycles);
++    uint64 t = fDsp->I705NextEvent();
++    if (t == ~(uint64)0) return n;
++    uint64 d = t > cycles ? t - cycles : 1;
++    return d < n ? (uint32)d : n;
++}
++
++void EmRegsVZPalmI705::PortDataChanged(int port, uint8 oldValue, uint8 newValue) {
++    VZ::PortDataChanged(port, oldValue, newValue);
++
++    if (port == 'E') {
++        const uint8 data = READ_REGISTER(portEData);
++        fDsp->SetNowCycles(systemCycles);
++        fDsp->I705PortE((data & kPortEDspPower) != 0, (data & kPortEDspReset) != 0);
++    }
++}
++
++// IRQ6 (port D bit 7) is the DSP's interrupt, active low. Edge-triggered, a new request sets
++// the pending bit and the host's write to the status register clears it; level-triggered, the
++// pending bit follows the line.
++void EmRegsVZPalmI705::Irq6Refresh(void) {
++    const bool line = fDsp->I705IrqLine();
++    uint16 pending = READ_REGISTER(intPendingHi);
++
++    if (READ_REGISTER(intControl) & hwrVZ328IntCtlEdge6) {
++        if (line && !fIrq6Line) pending |= hwrVZ328IntHiIRQ6;
++    } else if (line) {
++        pending |= hwrVZ328IntHiIRQ6;
++    } else {
++        pending &= ~hwrVZ328IntHiIRQ6;
++    }
++    fIrq6Line = line;
++
++    WRITE_REGISTER(intPendingHi, pending);
++    EmRegsVZ::UpdateInterrupts();
++}
+ 
+ // ---------------------------------------------------------------------------
+ //		� EmRegsVZPalmI705::~EmRegsVZPalmI705
+ // ---------------------------------------------------------------------------
+ 
+-EmRegsVZPalmI705::~EmRegsVZPalmI705(void) { delete fSPISlaveADC; }
++EmRegsVZPalmI705::~EmRegsVZPalmI705(void) {
++    delete fSPISlaveADC;
++    delete fDsp;
++}
+ 
+ // ---------------------------------------------------------------------------
+ //		� EmRegsVZPalmI705::GetLCDScreenOn
+@@ -122,6 +219,11 @@ Bool EmRegsVZPalmI705::GetVibrateOn(void) {
+ uint8 EmRegsVZPalmI705::GetPortInputValue(int port) {
+     uint8 result = VZ::GetPortInputValue(port);
+ 
++    if (port == 'E') {
++        result &= ~kPortEDspReady;
++        if (fDsp->I705Ready()) result |= kPortEDspReady;
++    }
++
+     return result;
+ }
+ 
+@@ -144,6 +246,11 @@ uint8 EmRegsVZPalmI705::GetPortInternalValue(int port) {
+         result |= hwrVZPalmI705PortDPowerFail;
+     }
+ 
++    if (port == 'E') {
++        result &= ~kPortEDspReady;
++        if (fDsp->I705Ready()) result |= kPortEDspReady;
++    }
++
+     return result;
+ }
+ 
+@@ -179,5 +286,7 @@ EmSPISlave* EmRegsVZPalmI705::GetSPI2Slave(void) {
+         return fSPISlaveADC;
+     }
+ 
++    if (fDsp->DspPowered()) return fDsp;
++
+     return NULL;
+ }
+diff --git a/src/cloudpilot/emulator/hardware/EmRegsVZPalmI705.h b/src/cloudpilot/emulator/hardware/EmRegsVZPalmI705.h
+index ff67013a..90ed4b4c 100644
+--- a/src/cloudpilot/emulator/hardware/EmRegsVZPalmI705.h
++++ b/src/cloudpilot/emulator/hardware/EmRegsVZPalmI705.h
+@@ -4,10 +4,18 @@
+ #include "EmPalmVZWithSD.h"
+ #include "EmRegsVZ.h"
+ 
++class EmSPISlaveMobitex;
++
+ class EmRegsVZPalmI705 : public EMPalmVZWithSD<EmRegsVZ> {
+    public:
+     EmRegsVZPalmI705(void);
+     virtual ~EmRegsVZPalmI705(void);
++    EmRegsVZPalmI705(const EmRegsVZPalmI705&) = delete;  // owns its DSP
++    EmRegsVZPalmI705& operator=(const EmRegsVZPalmI705&) = delete;
++
++    virtual void Initialize(void);
++    virtual void Reset(Bool hardwareReset);
++    virtual void Dispose(void);
+ 
+     virtual Bool GetLCDScreenOn(void);
+     virtual Bool GetLCDBacklightOn(void);
+@@ -17,10 +25,23 @@ class EmRegsVZPalmI705 : public EMPalmVZWithSD<EmRegsVZ> {
+ 
+     virtual uint8 GetPortInputValue(int);
+     virtual uint8 GetPortInternalValue(int);
++    virtual void PortDataChanged(int, uint8, uint8);
+     virtual void GetKeyInfo(int* numRows, int* numCols, uint16* keyMap, Bool* rows);
+ 
++    virtual void CycleSlowly(Bool sleeping);
++    virtual uint32 CyclesToNextInterrupt(uint64 systemCycles);
++
++    EmSPISlaveMobitex* GetDsp(void) { return fDsp; }
++
+    protected:
+     virtual EmSPISlave* GetSPI2Slave(void);
++    virtual void Irq6Refresh(void);
++
++   private:
++    static void DspCycleThunk(void* context, uint64 cycles, bool sleeping);
++
++    EmSPISlaveMobitex* fDsp;
++    bool fIrq6Line = false;  // the DSP's interrupt line as last seen
+ };
+ 
+ #endif  // _EM_REGS_VZ_PALM_I705_H_
+diff --git a/src/cloudpilot/emulator/hardware/EmSPISlaveADS784x.cpp b/src/cloudpilot/emulator/hardware/EmSPISlaveADS784x.cpp
+index 50bbbf5a..4a117a1f 100644
+--- a/src/cloudpilot/emulator/hardware/EmSPISlaveADS784x.cpp
++++ b/src/cloudpilot/emulator/hardware/EmSPISlaveADS784x.cpp
+@@ -397,12 +397,12 @@ void EmSPISlaveADS784x::ProcessCommand(uint8 command) {
+         }
+ 
+         case kChannelTemp0: {
+-            result = 0x0FFF;  // !!! Dummy value; need to determine real value
++            result = fTemp0;
+             break;
+         }
+ 
+         case kChannelTemp1: {
+-            result = 0x0FFF;  // !!! Dummy value; need to determine real value
++            result = fTemp1;
+             break;
+         }
+ 
+diff --git a/src/cloudpilot/emulator/hardware/EmSPISlaveADS784x.h b/src/cloudpilot/emulator/hardware/EmSPISlaveADS784x.h
+index 4ad63911..0663eabc 100644
+--- a/src/cloudpilot/emulator/hardware/EmSPISlaveADS784x.h
++++ b/src/cloudpilot/emulator/hardware/EmSPISlaveADS784x.h
+@@ -53,6 +53,12 @@ class EmSPISlaveADS784x : public EmSPISlave {
+ 
+     virtual uint16 DoExchange(uint16 control, uint16 data);
+ 
++    // 12-bit results of the two temperature channels (default 0x0FFF each).
++    void SetTemperatures(uint16 temp0, uint16 temp1) {
++        fTemp0 = temp0;
++        fTemp1 = temp1;
++    }
++
+    protected:
+     void ProcessCommand(uint8);
+     void LoadPendingConversion(void);
+@@ -73,6 +79,9 @@ class EmSPISlaveADS784x : public EmSPISlave {
+     Bool fHavePending;
+ 
+     int fCommandBitsSeen;
++
++    uint16 fTemp0 = 0x0FFF;
++    uint16 fTemp1 = 0x0FFF;
+ };
+ 
+ #endif  // EmSPISlaveADS784x_h
 diff --git a/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.cpp b/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.cpp
 new file mode 100644
-index 00000000..a45d87a3
+index 00000000..0a0e268f
 --- /dev/null
 +++ b/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.cpp
-@@ -0,0 +1,640 @@
+@@ -0,0 +1,1049 @@
 +#include "EmSPISlaveMobitex.h"
 +
 +#include <iomanip>
@@ -831,6 +1273,66 @@ index 00000000..a45d87a3
 +    };
 +    constexpr Calibration kCal = {0x20FD, 0xEE2B, 0x12};    // dBuV = raw / 415 + 51
 +    constexpr Calibration kCal32 = {0xDF00, 0xFE22, 0x13};  // dBuV = raw / 478 + 41
++    // Palm i705: 40 with the radio library's built-in calibration (raw / 345 - 21); a header DC
++    // offset of 0 is on frequency. The temperature comes from the touchscreen ADC instead.
++    constexpr Calibration kCal705 = {0x0000, 0x5235, 0};
++
++    // Palm i705: host to DSP commands
++    constexpr uint8 kCmd705Halt = 0x01;
++    constexpr uint8 kCmd705Receive = 0x02;
++    constexpr uint8 kCmd705ReceiveHeaders = 0x04;  // receive and report every header
++    constexpr uint8 kCmd705Tune = 0x17;            // + channel word, or + 3-byte synthesizer word
++    constexpr uint8 kCmd705GetVersion = 0x18;
++    constexpr uint8 kCmd705Scan = 0x19;      // + RSSI threshold word
++    constexpr uint8 kCmd705TxBlock = 0x1C;   // the 18 block bytes follow in a separate exchange
++    constexpr uint8 kCmd705ShortAck = 0x1D;  // + 2 words, PA word, own MAN (3 bytes), argument byte
++    constexpr uint8 kCmd705Statistics = 0x1F;
++    constexpr uint8 kCmd705ChannelList = 0x36;  // + n, threshold word, n bytes
++    constexpr uint8 kCmd705Transmit = 0x37;     // + 2 words, PA word, the first block (18 bytes)
++    constexpr uint8 kCmd705Query38 = 0x38;
++    constexpr uint8 kCmd705Read39 = 0x39;
++    constexpr uint8 kCmd705Select3E = 0x3E;
++    constexpr uint8 kCmd705GetRssi = 0x40;  // + channel word
++    constexpr uint8 kCmd705List41 = 0x41;
++    constexpr uint8 kCmd705List42 = 0x42;  // + n, threshold word, n channel words
++    constexpr uint8 kCmd705List43 = 0x43;
++    constexpr uint8 kCmd705InitCheck = 0x44;
++    constexpr uint8 kCmd705Set46 = 0x46;
++    constexpr uint8 kCmd705Read47 = 0x47;
++    constexpr uint8 kCmd705Set49 = 0x49;
++    constexpr uint8 kCmd705Set4A = 0x4A;
++    constexpr uint8 kCmd705List4B = 0x4B;  // + n, threshold word, n x 4 bytes
++    constexpr uint8 kCmd705Read4C = 0x4C;
++
++    // Palm i705: DSP to host messages
++    constexpr uint8 kMsg705Ready = 0x01;  // after the reset and after a halt
++    constexpr uint8 kMsg705Rssi = 0x02;   // channel word, raw RSSI word
++    constexpr uint8 kMsg705Statistics = 0x07;
++    constexpr uint8 kMsg705Data08 = 0x08;
++    constexpr uint8 kMsg705Version = 0x0A;
++    constexpr uint8 kMsg705Done = 0x0B;  // command done, also the end of a transmission
++    constexpr uint8 kMsg705List0D = 0x0D;  // count n, n x (channel word, raw RSSI word)
++    constexpr uint8 kMsg705List0E = 0x0E;
++    constexpr uint8 kMsg705List0F = 0x0F;
++    constexpr uint8 kMsg705Status10 = 0x10;
++    constexpr uint8 kMsg705Data12 = 0x12;
++    constexpr uint8 kMsg705ScanList = 0x14;
++
++    // DSP version 2.15: the radio library then scans with one command (0x19) and expects an
++    // answer to 0x38 and 0x3E.
++    constexpr uint8 kDspVersion705[2] = {0x02, 0x0F};
++    constexpr uint16 kChannel705 = 3981;       // the channel every scan finds: the bridge's downlink
++    // The host unmasks the interrupt 2 to 20 ms after releasing the reset and then waits 50 ms.
++    constexpr double kStartupDelayMs705 = 30.0;
++    // A command's answer: the host starts waiting for it only after its exchange routine has ended.
++    constexpr double kReplyDelayMs705 = 1.0;
++    constexpr int kShortAckMs705 = 2 * kTxHeadMs;  // two short frames
++    constexpr size_t kTxFirstBlockAt705 = 7;     // offset of the first block in command 0x37
++    constexpr size_t kShortAckManAt705 = 7;      // offset of the own MAN in command 0x1D
++    constexpr int kStatisticsBytes705 = 40;
++    constexpr int kData08Bytes705 = 132;
++    constexpr int kStatus10Bytes705 = 8;
++    constexpr int kData12Bytes705 = 4;
 +}  // namespace
 +
 +EmSPISlaveMobitex::EmSPISlaveMobitex(void)
@@ -853,12 +1355,13 @@ index 00000000..a45d87a3
 +
 +bool EmSPISlaveMobitex::InjectFrame(uint16 header, const std::vector<std::vector<uint8>>& blocks,
 +                                    const std::vector<bool>& bad) {
-+    if (!fPowered || !fInReceiveMode || (fVii32 && !fRunning32)) {
++    if (!fPowered || !fInReceiveMode || (fVii32 && !fRunning32) ||
++        (fI705 && (!fRunning705 || fBlockBytes705 > 0 || fTxAirPending))) {
 +        cerr << "DSP INJECT: dropped (receiver not running)" << endl;
 +        return false;
 +    }
 +    const FrameMessages& m = fVii32 ? kFrameMsgs32 : kFrameMsgs;
-+    const Calibration& cal = fVii32 ? kCal32 : kCal;
++    const Calibration& cal = fVii32 ? kCal32 : (fI705 ? kCal705 : kCal);
 +    const uint8 hi = uint8(header >> 8), lo = uint8(header);
 +    const uint8 dcHi = uint8(cal.dcOffset >> 8), dcLo = uint8(cal.dcOffset);
 +    const uint8 rssiHi = uint8(cal.rssiRaw >> 8), rssiLo = uint8(cal.rssiRaw);
@@ -897,6 +1400,23 @@ index 00000000..a45d87a3
 +uint16 EmSPISlaveMobitex::DoExchange(uint16, uint16 data) {
 +    uint8 txByte = 0x00;
 +    uint8 rxByte = (uint8)(data & 0xFF);
++
++    if (fI705) {
++        if (!fTxQueue.empty()) {
++            txByte = fTxQueue.front();
++            fTxQueue.pop_front();
++        }
++        if (fRunning705) I705HostByte(rxByte);
++        fBusy705 = true;
++        if (fTxQueue.empty()) I705LineChanged();
++        // PALM_DSP_TRACE set: every exchange, with the emulated time in ms
++        static const bool trace = getenv("PALM_DSP_TRACE") != nullptr;
++        if (trace)
++            cerr << "DSP SPI: rx=0x" << hex << setw(2) << setfill('0') << (int)rxByte << " tx=0x" << setw(2)
++                 << (int)txByte << " PC=0x" << (gCPU68K ? gCPU68K->GetPC() : 0) << " q=" << dec
++                 << fTxQueue.size() << " t=" << (uint64)(fNowCycles / fCyclesPerMs) << endl;
++        return txByte;
++    }
 +
 +    if (!fTxQueue.empty()) {
 +        txByte = fTxQueue.front();
@@ -981,15 +1501,18 @@ index 00000000..a45d87a3
 +bool EmSPISlaveMobitex::DspPowered(void) const { return fPowered; }
 +
 +void EmSPISlaveMobitex::QueueResponse(uint8 type, const uint8* payload, int len) {
++    if (fI705 && fInCommand705) {
++        if (fReplies705.empty()) fRepliesAt705 = fNowCycles + (uint64)(kReplyDelayMs705 * fCyclesPerMs);
++        fReplies705.push_back(type);
++        fReplies705.insert(fReplies705.end(), payload, payload + len);
++        return;
++    }
 +    fTxQueue.push_back(type);
 +    fTxQueue.insert(fTxQueue.end(), payload, payload + len);
 +    AssertIrqIfNeeded();
 +}
 +
-+void EmSPISlaveMobitex::QueueResponse(uint8 type) {
-+    fTxQueue.push_back(type);
-+    AssertIrqIfNeeded();
-+}
++void EmSPISlaveMobitex::QueueResponse(uint8 type) { QueueResponse(type, nullptr, 0); }
 +
 +void EmSPISlaveMobitex::AssertIrqIfNeeded(void) {
 +    if (!fTxQueue.empty() && fIrqAssertCb) fIrqAssertCb();
@@ -1157,6 +1680,23 @@ index 00000000..a45d87a3
 +
 +void EmSPISlaveMobitex::PeriodicUpdate(uint64 systemCycles) {
 +    fNowCycles = systemCycles;
++    if (fI705) {
++        if (!fReplies705.empty() && systemCycles >= fRepliesAt705) {
++            std::vector<uint8> r;
++            r.swap(fReplies705);
++            fTxQueue.insert(fTxQueue.end(), r.begin(), r.end());
++            AssertIrqIfNeeded();
++        }
++        if (fStartupPending705 && systemCycles >= fStartupAt705) {
++            fStartupPending705 = false;
++            cerr << "DSP: started -> msg 0x01" << endl;
++            QueueResponse(kMsg705Ready);
++        }
++        const int airMs = fTxAirMs705 ? fTxAirMs705 : TxAirTimeMs();
++        if (fTxAirPending && fBlockBytes705 == 0 && systemCycles >= fTxKeyAt + (uint64)(fCyclesPerMs * airMs))
++            I705TxDone();
++        return;
++    }
 +    if (fVii32) {
 +        if (fStartupPending32 && systemCycles >= fStartupAt32) {
 +            fStartupPending32 = false;
@@ -1355,12 +1895,323 @@ index 00000000..a45d87a3
 +            break;
 +    }
 +}
++
++// Palm i705 (Palm OS 4.1): the DSP as the radio library drives it.
++
++void EmSPISlaveMobitex::I705PowerLine(bool on) {
++    fPldPower705 = on;
++    I705Update();
++}
++
++void EmSPISlaveMobitex::I705PortE(bool power, bool reset) {
++    fPortEPower705 = power;
++    fReset705 = reset;
++    I705Update();
++}
++
++void EmSPISlaveMobitex::I705IrqEnable(bool enabled) {
++    fIrqEnabled705 = enabled;
++    I705LineChanged();
++}
++
++void EmSPISlaveMobitex::I705HostStrobe(bool high) {
++    if (high) fBusy705 = false;
++}
++
++void EmSPISlaveMobitex::I705LineChanged(void) {
++    if (fIrqDeassertCb) fIrqDeassertCb();
++}
++
++// The DSP starts when it is powered and its reset is released, and sends its startup message
++// on its own a little later.
++void EmSPISlaveMobitex::I705Update(void) {
++    const bool powered = fPldPower705 && fPortEPower705;
++    if (powered && !fPowered) DspPowerOn();
++    if (!powered && fPowered) DspPowerOff();
++
++    const bool running = powered && !fReset705;
++    if (running != fRunning705) {
++        fRunning705 = running;
++        fTxQueue.clear();
++        fReplies705.clear();
++        fCmd705.clear();
++        fBlockBytes705 = 0;
++        fInReceiveMode = false;
++        fBusy705 = false;
++        fTxAirPending = false;
++        fStartupPending705 = running;
++        fStartupAt705 = fNowCycles + (uint64)(kStartupDelayMs705 * fCyclesPerMs);
++        cerr << (running ? "DSP: out of reset, startup message follows" : "DSP: stopped") << endl;
++    }
++    I705LineChanged();
++}
++
++uint64 EmSPISlaveMobitex::I705NextEvent(void) const {
++    uint64 t = ~(uint64)0;
++    if (!fReplies705.empty()) t = fRepliesAt705;
++    if (fStartupPending705 && fStartupAt705 < t) t = fStartupAt705;
++    if (fTxAirPending) {
++        const int airMs = fTxAirMs705 ? fTxAirMs705 : TxAirTimeMs();
++        const uint64 a = fTxKeyAt + (uint64)(fCyclesPerMs * airMs);
++        if (a < t) t = a;
++    }
++    return t;
++}
++
++// There is no length on the wire: each command's length follows from its first bytes. A 0x00
++// outside a command only clocks the DSP's bytes out.
++void EmSPISlaveMobitex::I705HostByte(uint8 b) {
++    if (fBlockBytes705 > 0) {
++        fCmd705.push_back(b);
++        if (--fBlockBytes705 == 0) {
++            fTxBlocks++;
++            LogCommandBytes("DSP TX BLOCK: ", fCmd705, 1);
++            fCmd705.clear();
++        }
++        return;
++    }
++    if (fCmd705.empty() && b == 0x00) return;
++    fCmd705.push_back(b);
++    if ((int)fCmd705.size() < I705CommandLength()) return;
++    fInCommand705 = true;
++    I705Command();
++    fInCommand705 = false;
++    if (fBlockBytes705 == 0) fCmd705.clear();
++}
++
++int EmSPISlaveMobitex::I705CommandLength(void) const {
++    const size_t n = fCmd705.size();
++    switch (fCmd705[0]) {
++        case kCmd705Receive:
++        case kCmd705ReceiveHeaders:
++        case 0x06:
++        case kCmd705Scan:
++        case 0x35:
++        case kCmd705Read39:
++        case kCmd705Select3E:
++        case kCmd705GetRssi:
++        case kCmd705Read4C:
++            return 3;
++        // A channel word (0x1E0 .. 0xFEF) has a high byte below 0x10, a synthesizer word not.
++        case kCmd705Tune:
++            return n < 2 ? 2 : (fCmd705[1] >= 0x10 ? 4 : 3);
++        case 0x16:
++        case kCmd705Query38:
++            return 2;
++        case kCmd705List41:
++        case kCmd705List43:
++            return 4;
++        case kCmd705Set46:
++        case kCmd705Set49:
++        case kCmd705Set4A:
++            return 5;
++        case 0x05:
++        case 0x08:
++        case 0x1B:
++            return 9;
++        case 0x09:
++        case 0x0A:
++        case 0x0B:
++        case 0x0C:
++        case 0x0D:
++        case kCmd705ShortAck:
++            return 11;
++        case 0x30:
++            return 15;
++        case 0x07:
++        case kCmd705Transmit:
++            return 25;
++        case kCmd705ChannelList:
++            return n < 2 ? 2 : 4 + fCmd705[1];
++        case kCmd705List42:
++            return n < 2 ? 2 : 4 + 2 * fCmd705[1];
++        case kCmd705List4B:
++            return n < 2 ? 2 : 4 + 4 * fCmd705[1];
++        default:
++            return 1;
++    }
++}
++
++// A list answer: count, then for each channel the channel word and a strong raw RSSI.
++void EmSPISlaveMobitex::I705ChannelList(uint8 type, const std::vector<uint16>& channels) {
++    std::vector<uint8> p;
++    p.push_back((uint8)channels.size());
++    for (uint16 ch : channels) {
++        p.push_back(uint8(ch >> 8));
++        p.push_back(uint8(ch));
++        p.push_back(uint8(kCal705.rssiRaw >> 8));
++        p.push_back(uint8(kCal705.rssiRaw));
++    }
++    QueueResponse(type, p.data(), (int)p.size());
++}
++
++// The end of a transmission on air: done, and the receiver runs again.
++void EmSPISlaveMobitex::I705TxDone(void) {
++    fTxAirPending = false;
++    const int airMs = fTxAirMs705 ? fTxAirMs705 : TxAirTimeMs();
++    cerr << "DSP TX: on air done, " << fTxBlocks << " blocks (" << airMs << " ms) -> 0x0B, back to receive mode"
++         << endl;
++    fInReceiveMode = true;
++    QueueResponse(kMsg705Done);
++}
++
++void EmSPISlaveMobitex::I705Command(void) {
++    const uint8 c = fCmd705[0];
++    const size_t n = fCmd705.size();
++
++    switch (c) {
++        case kCmd705Halt:
++            if (fInReceiveMode) cerr << "DSP CMD705: 0x01 halt, receiver off" << endl;
++            fInReceiveMode = false;
++            QueueResponse(kMsg705Ready);
++            break;
++
++        case kCmd705Receive:
++        case kCmd705ReceiveHeaders:
++            if (!fInReceiveMode)
++                cerr << "DSP CMD705: 0x" << hex << setw(2) << setfill('0') << (int)c << dec << " receive on, channel "
++                     << ((fCmd705[1] << 8) | fCmd705[2]) << endl;
++            fInReceiveMode = true;
++            QueueResponse(kMsg705Done);
++            break;
++
++        case kCmd705Tune:
++            LogCommandBytes("DSP CMD705: 0x17 tune ", fCmd705, 1);
++            QueueResponse(kMsg705Done);
++            break;
++
++        case kCmd705GetVersion:
++            cerr << "DSP CMD705: 0x18 version -> 0x0A 020F" << endl;
++            QueueResponse(kMsg705Version, kDspVersion705, sizeof(kDspVersion705));
++            break;
++
++        case kCmd705InitCheck:
++        case kCmd705Query38:
++        case kCmd705Select3E:
++        case kCmd705Set46:
++        case kCmd705Set49:
++        case kCmd705Set4A:
++        case kCmd705List4B:
++            LogCommandBytes("DSP CMD705: -> 0x0B, command ", fCmd705, 0);
++            QueueResponse(kMsg705Done);
++            break;
++
++        case kCmd705Scan:
++            cerr << "DSP CMD705: 0x19 scan -> 0x14, channel " << kChannel705 << endl;
++            I705ChannelList(kMsg705ScanList, {kChannel705});
++            break;
++
++        case kCmd705ChannelList:
++        case kCmd705List41:
++            LogCommandBytes("DSP CMD705: -> 0x0D, command ", fCmd705, 0);
++            I705ChannelList(kMsg705List0D, {kChannel705});
++            break;
++
++        case kCmd705List42: {
++            std::vector<uint16> channels;
++            for (size_t i = 4; i + 1 < n; i += 2) channels.push_back((fCmd705[i] << 8) | fCmd705[i + 1]);
++            LogCommandBytes("DSP CMD705: -> 0x0E, command ", fCmd705, 0);
++            I705ChannelList(kMsg705List0E, channels);
++            break;
++        }
++
++        case kCmd705List43:
++            LogCommandBytes("DSP CMD705: -> 0x0F, command ", fCmd705, 0);
++            I705ChannelList(kMsg705List0F, {kChannel705});
++            break;
++
++        case kCmd705GetRssi: {
++            const uint8 p[4] = {fCmd705[1], fCmd705[2], uint8(kCal705.rssiRaw >> 8), uint8(kCal705.rssiRaw)};
++            QueueResponse(kMsg705Rssi, p, sizeof(p));
++            break;
++        }
++
++        case kCmd705Statistics: {
++            const std::vector<uint8> p(kStatisticsBytes705, 0);
++            QueueResponse(kMsg705Statistics, p.data(), (int)p.size());
++            break;
++        }
++
++        case kCmd705Read39: {
++            const std::vector<uint8> p(kData08Bytes705, 0);
++            QueueResponse(kMsg705Data08, p.data(), (int)p.size());
++            break;
++        }
++
++        case kCmd705Read47: {
++            const std::vector<uint8> p(kStatus10Bytes705, 0);
++            QueueResponse(kMsg705Status10, p.data(), (int)p.size());
++            break;
++        }
++
++        case kCmd705Read4C: {
++            const std::vector<uint8> p(kData12Bytes705, 0);
++            QueueResponse(kMsg705Data12, p.data(), (int)p.size());
++            break;
++        }
++
++        // The bridge starts an uplink burst on the VIIx's TX setup line, so it is named here.
++        case kCmd705Transmit:
++            fInReceiveMode = false;
++            fTxBlocks = 0;
++            fTxAirMs705 = 0;
++            cerr << "DSP CMD: 0x59 TX setup (i705 command 0x37) PA=0x" << hex << setw(2) << setfill('0')
++                 << (int)fCmd705[5] << setw(2) << (int)fCmd705[6] << dec << " -> 0x0B" << endl;
++            fTxBlocks++;
++            LogCommandBytes("DSP TX BLOCK: ", fCmd705, kTxFirstBlockAt705);
++            QueueResponse(kMsg705Done);
++            StartTxAirTime();
++            break;
++
++        case kCmd705TxBlock:
++            fBlockBytes705 = kBlockBytes;
++            break;
++
++        case kCmd705ShortAck: {
++            const size_t m = kShortAckManAt705;
++            cerr << "DSP TX ACK42: MAN " << hex << setfill('0') << setw(2) << (int)fCmd705[m] << setw(2)
++                 << (int)fCmd705[m + 1] << setw(2) << (int)fCmd705[m + 2] << " arg " << setw(2) << (int)fCmd705[m + 3]
++                 << dec << " (i705 command 0x1D) -- short ACK, put on air by the bridge as two short frames" << endl;
++            fInReceiveMode = false;
++            fTxBlocks = 0;
++            fTxAirMs705 = kShortAckMs705;
++            QueueResponse(kMsg705Done);
++            StartTxAirTime();
++            break;
++        }
++
++        // Taken, nothing to answer: parameters, radio registers, power-down notice and others.
++        case 0x05:
++        case 0x06:
++        case 0x07:
++        case 0x08:
++        case 0x09:
++        case 0x0A:
++        case 0x0B:
++        case 0x0C:
++        case 0x0D:
++        case 0x16:
++        case 0x1B:
++        case 0x1E:
++        case 0x21:
++        case 0x30:
++        case 0x34:
++        case 0x35:
++            LogCommandBytes("DSP CMD705: no answer, command ", fCmd705, 0);
++            break;
++
++        default:
++            cerr << "DSP CMD705: unknown 0x" << hex << setw(2) << setfill('0') << (int)c << dec << " (taken as "
++                 << n << " byte)" << endl;
++            break;
++    }
++}
 diff --git a/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.h b/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.h
 new file mode 100644
-index 00000000..c6af0b14
+index 00000000..f33794c7
 --- /dev/null
 +++ b/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.h
-@@ -0,0 +1,115 @@
+@@ -0,0 +1,155 @@
 +#ifndef EmSPISlaveMobitex_h
 +#define EmSPISlaveMobitex_h
 +
@@ -1373,9 +2224,10 @@ index 00000000..c6af0b14
 +#include <vector>
 +
 +class EmSPISlaveMobitex;
-+extern EmSPISlaveMobitex* gMobitexDsp;  // the Palm VIIx DSP, for the CLI 'mbx' command
++extern EmSPISlaveMobitex* gMobitexDsp;  // the emulated unit's DSP, for the CLI 'mbx' command
 +
-+// The Mobitex radio DSP of the Palm VIIx (SPI slave of the 68EZ328) and of the Palm VII (OS 3.2, 68328).
++// The Mobitex radio DSP of the Palm VIIx (SPI slave of the 68EZ328), of the Palm VII (OS 3.2, 68328)
++// and of the Palm i705 (SPI2 slave of the 68VZ328).
 +class EmSPISlaveMobitex : public EmSPISlave {
 +   public:
 +    EmSPISlaveMobitex(void);
@@ -1420,6 +2272,21 @@ index 00000000..c6af0b14
 +    void SetNowCycles(uint64 c) { fNowCycles = c; }
 +    void SetCyclesPerMs(double c) { fCyclesPerMs = c; }
 +    void SetIrq6Callback(IrqCallback cb) { fIrq6Cb = cb; }
++
++    // Palm i705 (68VZ328, Palm OS 4.1): one byte per SPI2 exchange in both directions. The DSP
++    // drives the ready line (port E bit 5), which drops at each exchange and rises again when
++    // the host sets its strobe (PLD +0 bit 7); "data waiting" is PLD +0xC bit 7, and the DSP
++    // interrupt is IRQ6, enabled by PLD +0xE = 0. Power: PLD +4 bit 7 and port E bit 6; reset:
++    // port E bit 3 (high = in reset). The IRQ callbacks report changes of the interrupt line.
++    void SetI705(bool on) { fI705 = on; }
++    bool IsI705(void) const { return fI705; }
++    void I705PowerLine(bool on);                  // PLD +4 bit 7
++    void I705PortE(bool power, bool reset);       // port E bit 6 and bit 3
++    void I705IrqEnable(bool enabled);             // PLD +0xE bit 7 clear
++    void I705HostStrobe(bool high);               // PLD +0 bit 7
++    bool I705Ready(void) const { return fRunning705 && !fBusy705; }
++    bool I705IrqLine(void) const { return fRunning705 && fIrqEnabled705 && !fTxQueue.empty(); }
++    uint64 I705NextEvent(void) const;  // cycle of the next timed DSP message, ~0 if none
 +
 +   private:
 +    enum class DspState { Off, Resetting, WaitingToSendReady, Running };
@@ -1473,6 +2340,30 @@ index 00000000..c6af0b14
 +    uint64 fStartupAt32 = 0;
 +    bool fIrq6Pending32 = false;     // DSP timer
 +    uint64 fIrq6At32 = 0;
++
++    // Palm i705
++    void I705Update(void);
++    void I705HostByte(uint8 b);
++    int I705CommandLength(void) const;
++    void I705Command(void);
++    void I705ChannelList(uint8 type, const std::vector<uint16>& channels);
++    void I705TxDone(void);
++    void I705LineChanged(void);
++    bool fI705 = false;
++    bool fPldPower705 = false;
++    bool fPortEPower705 = false;
++    bool fReset705 = true;
++    bool fRunning705 = false;        // powered and out of reset
++    bool fIrqEnabled705 = false;
++    bool fBusy705 = false;           // ready line low after an exchange
++    std::vector<uint8> fCmd705;      // command being assembled
++    bool fInCommand705 = false;      // answers now go to fReplies705
++    std::vector<uint8> fReplies705;  // answers to the host's last commands, sent at fRepliesAt705
++    uint64 fRepliesAt705 = 0;
++    int fBlockBytes705 = 0;          // bytes still to come of a 0x1C block
++    bool fStartupPending705 = false;
++    uint64 fStartupAt705 = 0;
++    int fTxAirMs705 = 0;             // air time of a short ACK; 0 for a frame (counted from its blocks)
 +};
 +
 +#endif
