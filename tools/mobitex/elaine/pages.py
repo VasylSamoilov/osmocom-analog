@@ -49,8 +49,8 @@ def split_url(url):
     return host, path.split('?', 1)[0]
 
 
-def page_response(page):
-    return ctp.url_page(page.content, page.total)
+def page_response(page, extensions=()):
+    return ctp.url_page(page.content, page.total, extensions)
 
 
 def _filled(title, total):
@@ -352,9 +352,9 @@ def url_result(url, post=None):
     return Page(_index_page())      # a host we have no pages for (the built-in PQAs): the test index
 
 
-def url_response(url, post=None):
+def url_response(url, post=None, extensions=()):
     result = url_result(url, post)
-    return result.response if isinstance(result, ErrorReply) else page_response(result)
+    return result.response if isinstance(result, ErrorReply) else page_response(result, extensions)
 
 
 def _native_extensions(mime, compressed, untruncated_size):

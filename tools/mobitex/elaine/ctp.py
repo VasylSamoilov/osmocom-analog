@@ -29,6 +29,10 @@ EXT_USER_NAME = 0x83
 EXT_SERVER_FLAGS = 0x84
 EXT_CONVERT_TO = 0x85         # ctpExtConvertTo
 CONV_CML, CONV_CML8, CONV_NONE_LZ77, CONV_NONE = 0, 1, 2, 3   # ctpConvXXX (2 as in SDK 4.0)
+CONV_BEST = 4                 # ctpConvBest: the proxy chooses (Palm OS 4.1 web clipping)
+# Response: the conversion the page was made with (ctpExtCompressedWith). Palm OS 4.1 needs it after
+# CONV_BEST; Palm OS 3.2 and 3.5 cannot skip it, so it goes only to a request that asked CONV_BEST.
+EXT_COMPRESSED_WITH = 0x85
 CONTENT_TYPE_MAX = 31         # bytes of a content type sent
 
 URL_SCHEMES = {0: 'http://', 1: 'https://', 2: 'ftp://'}
@@ -270,18 +274,25 @@ def _head(size, result):
     return writer
 
 
-def page_head(size):
-    """A page response before its content: U rspSize, U result 0, F(1) no URL, F(1) no extensions, ALIGN"""
+def page_head(size, extensions=()):
+    """A page response before its content: U rspSize, U result 0, F(1) no URL, F(1) extensions
+    [(id, bytes)] up to id 0, ALIGN"""
     writer = _head(size, RESULT_OK)
     writer.put(0, 1)
-    writer.put(0, 1)
+    writer.put(1 if extensions else 0, 1)
+    for ext_id, value in extensions:
+        writer.put(ext_id, 8)
+        writer.put(len(value), 8)
+        writer.put_bytes(value)
+    if extensions:
+        writer.put(0, 8)
     return writer.getvalue()
 
 
-def url_page(content, total=None):
+def url_page(content, total=None, extensions=()):
     """A page response: its head, then the content (CML). total: the size to declare (None: the
     smallest consistent one)."""
-    return sized(lambda size: page_head(size) + content, total)
+    return sized(lambda size: page_head(size, extensions) + content, total)
 
 
 def url_error(text, detail=1, result=ERR_PROXY):

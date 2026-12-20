@@ -127,6 +127,9 @@ def url_answer(url, man):
     if conversion in (ctp.CONV_NONE, ctp.CONV_NONE_LZ77):
         return pages.native_response(url.url, url.post, conversion, ctp.EXT_INC_HTTP_RESPONSE in extensions,
                                      url.max_kb, url.part)
+    if conversion == ctp.CONV_BEST:
+        # the page is 5-bit CML, as for CONV_CML
+        return pages.url_response(url.url, url.post, [(ctp.EXT_COMPRESSED_WITH, bytes([ctp.CONV_CML]))])
     return pages.url_response(url.url, url.post)
 
 
