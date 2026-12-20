@@ -627,8 +627,8 @@ class _HTML(html.parser.HTMLParser):
 
     # tags at which a line starts or ends: white space next to them is not shown
     BLOCKS = {'p', 'br', 'li', 'dt', 'dd', 'ul', 'ol', 'dl', 'table', 'tr', 'td', 'th', 'caption', 'form',
-              'select', 'blockquote', 'address', 'center', 'div', 'hr', 'body', 'head', 'html', 'title',
-              'meta', 'textarea'} | set(HEADINGS) | set(PREFORMATTED)
+              'blockquote', 'address', 'center', 'div', 'hr', 'body', 'head', 'html', 'title',
+              'meta'} | set(HEADINGS) | set(PREFORMATTED)
 
     def ops(self, *op):
         self.body.append(op)
@@ -791,7 +791,7 @@ class _HTML(html.parser.HTMLParser):
         src = a.get('src')
         if src and self.base_dir and '://' not in src:
             bitmap = palm_bitmap(os.path.join(self.base_dir, src), depth=None, compress=None)
-        self.ops('image', bitmap, None if bitmap else src, a.get('alt') or None, None,
+        self.ops('image', bitmap, None if bitmap else src or None, a.get('alt') or None, None,
                  self.IMAGE_ALIGN.get(a.get('align', '').lower()), _optional_number(a, 'border'),
                  _optional_number(a, 'hspace'), _optional_number(a, 'vspace'))
 
