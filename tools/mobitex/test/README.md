@@ -9,6 +9,7 @@ Each test reduces its logs to a short summary and compares it with a stored base
 | Script | What it does |
 |---|---|
 | `regress.sh` | Runs the base's receiver on seven uplink recordings of a real Palm VII and on a synthetic LOGOUT from a subscription not logged in, and compares what it decoded with `baselines/recordings.txt`. No emulator; takes about a minute. |
+| `synth.sh SCENARIO...` | The base against scripted synthetic terminals (`synth.py`), no emulator: the base runs as the bridge runs it (IQ through named pipes, real time, `GATEWAY=off`), the terminals are the bridge's synthetic mobiles, which acknowledge every MRM and AKT unless muted and send the MPAKs a scenario gives them as MRMs in the free cycle after an FRI, again until the base acknowledges them. A scenario checks the base's log and the MPAKs decoded on the downlink and prints `PASS` or `FAIL`. Each run has a network namespace of its own with a TUN device `mbxs0`. `synth.sh all` runs every scenario; logs in `MBX_TEST_OUT/synth/<scenario>/`. |
 | `cu8-to-cf32.py IN OUT` | Converts a recording (unsigned 8-bit IQ, 1.024 MS/s) into the base's file input (complex float, 240 kS/s, silence before and after). `regress.sh` calls it. |
 | `check.sh SLOT TAG [SECS] [DEVICE]` | One emulator run: Elaine, bridge, base and an emulated `PalmVII` (default), `PalmVIIx` or `PalmI705`, `SECS` seconds long (default 100). Without user actions it opens Diagnostics, which registers the unit (the Palm i705 has no Diagnostics: its image has the radio set to Always On, and it registers by itself after the soft reset), and compares with `baselines/<DEVICE>.txt`. The comment at its top lists the settings for user actions (`CMDS`, `TAPS`, `SHOTS`, `MAILS`, `SETS`, `SUM_EXTRA`, `KEEP_SPOOL`, `SAVE_BACKUP`, `EXPECT_TAG`). |
 | `scenarios.sh NAME [SLOT]` | One scenario: a `check.sh` run with scripted taps, compared with `baselines/<NAME>.txt`. `scenarios.sh list` names them, `scenarios.sh all [SLOT]` runs the activation and the repeatable scenarios at once on SLOT (default 4) and the next slots. |
@@ -56,6 +57,12 @@ for that. Whether a real unit does the same is not known. The
 i705's activation is not a scenario: its activation key is checked on the unit and made from the unit's
 own identity, so `palm-i705-man01C705.img` was activated once over the air (Elaine's activation, the
 `/PrcDL` download) and set to Always On.
+
+Synthetic terminal scenarios (`synth.sh`, no emulator, about two minutes each):
+
+| Name | What it checks |
+|---|---|
+| `hpid` | `--gateway-tun`: HPDATA to a MAN that is no terminal with the higher protocol IDs 147, 3, 4, 12 and 64 goes back to the sender with NO_TRANSFER; the Palm's CUDP short form and a CUDP TCP segment go to the TUN device |
 
 The loss scenarios (`vii-ulbad`, `viix-dlbad`, `viix-drop`) inject loss. The emulated Palm does not
 answer damaged frames the same way on every run, so their summaries vary; they have no stored baseline

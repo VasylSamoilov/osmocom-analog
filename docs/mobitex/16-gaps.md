@@ -9,7 +9,7 @@ Summary of the conformance table in `15-standard-conformance.md` (2026-12-18, th
 | Status | Rows |
 |---|---|
 | Implemented | 76 |
-| Partial | 28 |
+| Partial | 29 |
 | Not implemented | 17 |
 | Not applicable | 14 |
 
@@ -35,6 +35,7 @@ Many "Implemented" rows on the radio and link layers are [inf]: MIS Open leaves 
 - ~~UNKNOWN_F is not handled~~: done (back to the original sender NO_TRANSFER, the flag cleared). ~~No POSACK for mobile senders~~: done (the delivered copy goes back; never mailboxed; none for group traffic).
 - **Later returns to a mobile sender are only logged:** CONGEST, NO_TRANSFER after MAX_REP, the IN_MAIL copy and the mailbox expiry reach the gateway, not a mobile.
 - **No standard host interface:** `gateway.c` uses its own UDP format, not MDOT, X.25 or fixed-terminal MASC.
+- **HPDATA to a MAN not known here with `--gateway-tun`:** only the Palm's CUDP form goes to the TUN device, other higher protocol IDs go back NO_TRANSFER; but an HPID that is also a valid flag set (8, 16, 24, 32, 40, 48, 56, 128 …) with a header that parses still goes to the host, and the Palm's raw form with IP options (bit 0) is not routed (15 §8).
 - **REVISION INFO defaults to 0** (`--revision-info`): the short ACK (SBF_ACK) is decoded when a terminal uses it; LOWPOWER is decoded and its SSS sets the mobile's mode, but the SKIPNUM it carries is not used (14).
 - **The SVP3 channel list** is read correctly by the Palm only by coincidence (09 §3).
 - **Defaults** that follow the real capture or the Palm instead of the MIS typical value (15 §10): MAX_REP MOB 3 vs 4, GOOD/BAD 9/9 vs 5/1, SCAN_TIME, SVP3 PERIOD 1 vs 5, seq 1–14, REVISION INFO 0.

@@ -104,6 +104,7 @@ enum gw_dgram_kind {
 #define CUDP_SOURCE		0x08	/* the source address */
 #define CUDP_DESTINATION	0x04	/* the destination address */
 #define CUDP_NOT_CUDP		0x01	/* set: the payload is not CUDP */
+#define CUDP_FIELD_FLAGS	(CUDP_VERSION_TOS_TTL | CUDP_ID_FRAGMENT | CUDP_PROTOCOL | CUDP_SOURCE | CUDP_DESTINATION)
 #define CUDP_VERSION_TOS_TTL_BYTES	3
 #define CUDP_ID_FRAGMENT_BYTES	4
 #define CUDP_FRAGMENT		(IPV4_FRAGMENT - IPV4_ID)	/* the fragment field within those 4 bytes */
@@ -1379,6 +1380,34 @@ static void tun_log_fields(uint32_t sender, const struct cudp_header *cudp)
 	     cudp->fragment, cudp->protocol);
 }
 
+/* Whether a decoded CUDP header to the MAN dest has a form a mobile builds: the short form alone, or
+ * field flags only, each with a field that differs from the default it replaces (a version octet
+ * with header length 5), and the destination address only with the version octet and with dest in
+ * its low 24 bits. */
+static int cudp_form_valid(const struct cudp_header *cudp, uint32_t dest)
+{
+	uint8_t flags = cudp->flags;
+
+	if (flags == CUDP_SHORT)
+		return 1;
+	if (!flags || (flags & ~CUDP_FIELD_FLAGS))
+		return 0;
+	if ((flags & CUDP_VERSION_TOS_TTL)
+	 && (cudp->version_ihl == (IPV4_VERSION << IPV4_VERSION_SHIFT | IPV4_HEADER_BYTES / IPV4_IHL_UNIT_BYTES)
+	  || (cudp->version_ihl & IPV4_IHL_MASK) != IPV4_HEADER_BYTES / IPV4_IHL_UNIT_BYTES))
+		return 0;
+	if ((flags & CUDP_ID_FRAGMENT) && !cudp->fragment)
+		return 0;
+	if ((flags & CUDP_PROTOCOL) && cudp->protocol == IPPROTO_UDP)
+		return 0;
+	if ((flags & CUDP_SOURCE) && ipv4_in_net10(cudp->source))
+		return 0;
+	if (flags & CUDP_DESTINATION)
+		return (flags & CUDP_VERSION_TOS_TTL) && !ipv4_in_net10(cudp->destination)
+		    && (cudp->destination & GW_MAN_MASK) == dest;
+	return 1;
+}
+
 /* A CUDP payload (from the time octets) from a mobile to a MAN that is not a subscriber: to the
  * host as IPv4, header length 5. Fields the payload does not carry are TTL 64, no fragment, UDP,
  * the source and destination in 10/8 with the sender's and the addressee's MAN, and in the short
@@ -1397,9 +1426,9 @@ int mobitex_gw_tun_cudp(uint32_t sender, uint32_t dest, const uint8_t *payload, 
 	struct ipv4_header ip;
 	int data_len, segment_len;
 
-	if (!tun.open || len < CUDP_FIELDS || (payload[CUDP_FLAGS] & CUDP_NOT_CUDP))
+	if (!tun.open || len < CUDP_FIELDS)
 		return 0;
-	if (cudp_header_read(payload, len, &cudp) < 0)
+	if (cudp_header_read(payload, len, &cudp) < 0 || !cudp_form_valid(&cudp, dest))
 		return 0;
 	if (cudp.flags & CUDP_SHORT)
 		cudp.source_port = cudp.mobile_port;
