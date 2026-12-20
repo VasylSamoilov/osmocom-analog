@@ -428,11 +428,15 @@ def page(url, spool):
 
 
 # Palm i705, after the grant: Activate downloads "additional activation components" from
-# http://<host>/PrcDL?...&offset=<bytes so far> (conversion 3), expands the whole download with LZ77,
-# installs it as a database and runs the application of type 'appl', creator 'gafu', in it with launch
-# code 0x8007. That application writes "<user id>\n<e-mail address>\n" into the buffer at +8 of the
-# launch parameters and returns 0; Activate then stores the user id (decimal, not 0) as NV preference
-# 'sofp' 'SP' and the address as 'skyw' 'EM', and the unit is activated.
+# http://<host>/PrcDL?...&offset=<bytes so far> (conversion 3), expands the whole download with LZ77
+# (at most 50000 bytes expanded, under 64 KB compressed), installs it as one database and runs the
+# application of type 'appl', creator 'gafu', in it with launch code 0x8007 and no globals, then
+# deletes it. The parameter block holds at +8 a pointer to a 1024-byte buffer. The application writes
+# "<user id>\n<e-mail address>\n" into it (both line ends within the first 512 bytes) and returns 0;
+# further lines are ignored. Activate pads the user id (at most 17 characters) to 16 digits and
+# stores its two 8-digit decimal halves as the two longs of NV preference 'sofp' 'SP' (both 0 is an
+# error), and the address as 'skyw' 'EM'; the unit is then activated. Return 1 cancels, any other
+# value is an error.
 DOWNLOAD_PATH = 'PrcDL'
 DOWNLOAD_CHUNK = 4096         # a response of exactly this many bytes makes Activate ask for the next one
 DOWNLOAD_OFFSET_MASK = 0xFFFF # the offset is a signed 16-bit count on the Palm
