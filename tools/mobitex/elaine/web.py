@@ -39,6 +39,7 @@ TITLE = re.compile(r'<title[^>]*>(.*?)</title>', re.IGNORECASE | re.DOTALL)
 
 log = logging.getLogger('elaine')
 _cache = collections.OrderedDict()
+_starts = {}                  # (url, post, proxy): the characters its pages start at, as far as known
 
 
 class WebError(Exception):
@@ -314,39 +315,66 @@ def _links_through(html, base, link_url):
 
 
 def page(url, post=None, at=0, part_url=None, proxy=None, link_url=None):
-    """CML of the web page at url from character at of its HTML, as much as fits WEB_CML_MAX, cut at
-    the end of a block; part_url(next) is the link to the rest. proxy: fetch the page and its pictures
-    through this HTTP proxy (host:port); link_url(url): the link put in place of each of its links.
-    Raises WebError."""
+    """CML of the page of the web page at url that starts at character at of its HTML, as much as fits
+    WEB_CML_MAX, cut at the end of a block, with links to the previous and next page made by
+    part_url(start). proxy: fetch the page and its pictures through this HTTP proxy (host:port);
+    link_url(url): the link put in place of each of its links. Raises WebError."""
     html, base = _source(url, post, proxy)
     if link_url:
         html = _links_through(html, base, link_url)
     found = TITLE.search(html)
     title = ' '.join(found.group(1).split()) if found else url
     pictures = _Pictures(proxy) if settings.WEB_PICTURES else None
+    key = (url, post, proxy)
+    starts = _starts.pop(key, [0])
+    _starts[key] = starts
+    while len(_starts) > CACHE_PAGES:
+        _starts.pop(next(iter(_starts)))
 
-    def build(end):
-        head = '' if at == 0 else '<title>%s</title>' % title
-        tail = '' if end >= len(html) or part_url is None else \
-            '<p><a href="%s">Next part</a></p>' % part_url(end).replace('&', '&amp;')
-        return cml.from_html(head + html[at:end] + tail, None, base, pictures)
+    def link(start):
+        return _escape(part_url(start)) if part_url else None
 
-    def largest(ends):
-        """(end, CML) of the longest part ending at one of ends that fits, None if none does"""
+    def build(start, index, end):
+        previous = link(starts[index - 1]) if index > 0 else None
+        following = link(end) if end < len(html) else None
+        nav = ''
+        if previous or following:
+            nav = '<p>%sPage %d%s</p>' % ('<a href="%s">&laquo; Previous</a> ' % previous if previous else '',
+                                           index + 1, ' <a href="%s">Next &raquo;</a>' % following
+                                           if following else '')
+        head = '' if start == 0 else '<title>%s</title>%s' % (title, nav)
+        return cml.from_html(head + html[start:end] + nav, None, base, pictures)
+
+    def largest(start, index, ends):
+        """(end, CML) of the longest page ending at one of ends that fits, None if none does"""
         low, high, best = 0, len(ends) - 1, None
         while low <= high:
             middle = (low + high) // 2
-            content = build(ends[middle])
+            content = build(start, index, ends[middle])
             if len(content) <= settings.WEB_CML_MAX:
                 best, low = (ends[middle], content), middle + 1
             else:
                 high = middle - 1
         return best
 
-    ends = sorted({m.end() for m in BLOCK_END.finditer(html, at) if m.end() > at} | {len(html)})
-    best = largest(ends) or largest([m.end() for m in TAG_END.finditer(html, at)] + [len(html)])
-    if best is None:
-        best = (ends[0], build(ends[0]))
-    end, content = best
-    log.info('  web: %s, characters %d to %d of %d, %d bytes of CML', base, at, end, len(html), len(content))
+    def part(start, index):
+        ends = sorted({m.end() for m in BLOCK_END.finditer(html, start) if m.end() > start} | {len(html)})
+        best = largest(start, index, ends) or \
+            largest(start, index, [m.end() for m in TAG_END.finditer(html, start)] + [len(html)])
+        return best or (ends[0], build(start, index, ends[0]))
+
+    while starts[-1] < at:             # a page not reached in order: the pages before it, as the Palm saw them
+        end = part(starts[-1], len(starts) - 1)[0]
+        if end >= len(html):
+            break
+        starts.append(end)
+    if at not in starts:
+        starts.append(at)
+        starts.sort()
+    index = starts.index(at)
+    end, content = part(at, index)
+    if end < len(html) and index == len(starts) - 1:
+        starts.append(end)
+    log.info('  web: %s, page %d, characters %d to %d of %d, %d bytes of CML', base, index + 1, at, end,
+             len(html), len(content))
     return content
