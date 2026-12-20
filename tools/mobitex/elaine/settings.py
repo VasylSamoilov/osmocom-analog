@@ -24,7 +24,9 @@ BODY_MAX = int(os.environ.get('ELAINE_BODY_MAX', '5000'))   # a longer body goes
 SEND_MAX = int(os.environ.get('ELAINE_SEND_MAX', '20000'))  # a longer outgoing mail is refused
 MAIL_AUTH = os.environ.get('ELAINE_MAIL_AUTH', '')          # 'strict': only MANs with an account
 WEB = os.environ.get('ELAINE_WEB') == '1'                     # fetch pages Elaine does not have from the web
-WEB_TIMEOUT_S = float(os.environ.get('ELAINE_WEB_TIMEOUT', '20'))
+WEB_TIMEOUT_S = float(os.environ.get('ELAINE_WEB_TIMEOUT', '60'))
+# the HTTP proxy of Protoweb, restored sites of the old web (protoweb.org/wiki/servers)
+WEB_PROTOWEB_PROXY = os.environ.get('ELAINE_WEB_PROTOWEB_PROXY', 'wayback.protoweb.org:7851')
 WEB_HTML_MAX = int(os.environ.get('ELAINE_WEB_HTML_MAX', '2000000'))  # bytes of HTML read at most
 WEB_CML_MAX = int(os.environ.get('ELAINE_WEB_CML_MAX', '8000'))      # bytes of CML per part of a web page
 WEB_PICTURES = int(os.environ.get('ELAINE_WEB_PICTURES', '6'))      # pictures fetched per page, 0: none
