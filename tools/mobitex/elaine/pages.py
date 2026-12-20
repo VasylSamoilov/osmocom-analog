@@ -29,7 +29,6 @@ TEST_PICTURE_WIDTH = 153      # the widest picture the screen shows whole
 MIME = {'.html': 'text/html', '.htm': 'text/html', '.txt': 'text/plain', '.gif': 'image/gif',
         '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png'}
 MIME_DEFAULT = 'application/octet-stream'
-PRIMER_LENGTH_BYTES = 2       # the primer resource: a 16-bit length, then that many bytes of LZ77
 HTTP_HEADER = 'HTTP/1.0 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\n\r\n'
 # sites made for old computers and slow links, linked from the index with ELAINE_WEB=1
 WEB_INDEX = (('FrogFind search', 'http://frogfind.com/'),
@@ -469,25 +468,19 @@ _primer1 = []
 
 
 def _load_primer(path):
-    import lz77
+    import palmprimer
     try:
-        with open(path, 'rb') as file:
-            data = file.read()
-        if len(data) > PRIMER_LENGTH_BYTES and \
-                int.from_bytes(data[:PRIMER_LENGTH_BYTES], 'big') == len(data) - PRIMER_LENGTH_BYTES:
-            data = lz77.expand(data[PRIMER_LENGTH_BYTES:], limit=0)
-        if not 0 < len(data) < lz77.WINDOW:
-            raise ValueError('%d bytes' % len(data))
-    except (OSError, ValueError) as error:
-        log.info('elaine: no LZ77 primer from %s: %s', path, error)
+        data = palmprimer.load(path)
+    except palmprimer.PrimerError as error:
+        log.error('elaine: no LZ77 primer, %s: %s', path, error)
         return None
     log.info('elaine: LZ77 primer of %d bytes from %s', len(data), path)
     return data
 
 
 def primer1():
-    """The expanded Primer1 dictionary of ELAINE_LZ77_PRIMER (the resource, its first word the length
-    of the LZ77 data after it, or the expansion itself), or None; read once"""
+    """The expanded Primer1 dictionary of the JSON file ELAINE_LZ77_PRIMER (palmprimer.py), or None; read
+    once"""
     if not _primer1:
         _primer1.append(_load_primer(settings.LZ77_PRIMER) if settings.LZ77_PRIMER else None)
     return _primer1[0]

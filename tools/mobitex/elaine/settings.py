@@ -32,8 +32,8 @@ WEB_CML_MAX = int(os.environ.get('ELAINE_WEB_CML_MAX', '8000'))      # bytes of 
 WEB_PICTURES = int(os.environ.get('ELAINE_WEB_PICTURES', '20'))     # pictures fetched per page, 0: none
 WEB_PICTURE_MAX = int(os.environ.get('ELAINE_WEB_PICTURE_MAX', '20000000'))  # bytes downloaded per picture
 WEB_PICTURE_HEIGHT_MAX = int(os.environ.get('ELAINE_WEB_PICTURE_HEIGHT', '100'))  # pixels on the Palm
-# the Primer1 dictionary of Palm OS 4.1 web clipping: the Clipper_enUS resource tbin 0x300D, or its
-# expansion; without it no Primer1 LZ77 is sent
+# the Primer1 dictionary of Palm OS 4.1 web clipping, a JSON file (palmprimer.py extract); without it
+# no Primer1 LZ77 is sent
 LZ77_PRIMER = os.environ.get('ELAINE_LZ77_PRIMER', '')
 # pictures for Palm OS 4.1 as version 2 bitmaps: '' none, 'rle' or 'packbits' every picture in that
 # compression, 'auto' the shortest form of each

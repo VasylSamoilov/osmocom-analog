@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests of the CML widths and compressions Elaine answers with: python3 -m unittest test_compress"""
+import hashlib
+import json
 import os
 import sys
 import tempfile
@@ -11,6 +13,7 @@ import ctp  # noqa: E402
 import elaine  # noqa: E402
 import lz77  # noqa: E402
 import pages  # noqa: E402
+import palmprimer  # noqa: E402
 import settings  # noqa: E402
 from bitstream import BitReader, BitWriter  # noqa: E402
 
@@ -162,15 +165,40 @@ class Lz77Primer(unittest.TestCase):
         self.assertEqual(lz77.expand(packed, limit=0, primer=primer), data)
         self.assertLess(len(packed), len(lz77.compress(data)) // 4)
 
-    def test_primer_from_resource(self):
+    def test_primer_json_from_resource_and_database(self):
+        """palmprimer.py extract takes the tbin resource or a resource database that holds it"""
         primer = synthetic_primer()
         packed = lz77.compress(primer)
+        resource = len(packed).to_bytes(2, 'big') + packed
+        other = b'other resource'
+        offset = palmprimer.PDB_HEADER + 2 * palmprimer.RESOURCE_ENTRY
+        database = bytes(palmprimer.PDB_RECORDS) + (2).to_bytes(2, 'big') + \
+            b'tSTR' + (1000).to_bytes(2, 'big') + offset.to_bytes(4, 'big') + \
+            b'tbin' + (0x300D).to_bytes(2, 'big') + (offset + len(other)).to_bytes(4, 'big') + \
+            other + resource
         with tempfile.TemporaryDirectory() as directory:
-            for name, data in (('resource', len(packed).to_bytes(2, 'big') + packed), ('expanded', primer)):
+            for name, data in (('tbin_300d.bin', resource), ('Clipper_enUS.prc', database)):
                 path = os.path.join(directory, name)
                 with open(path, 'wb') as file:
                     file.write(data)
-                self.assertEqual(pages._load_primer(path), primer)
+                item = palmprimer.extract(path)
+                self.assertEqual((item['length'], item['sha256']),
+                                 (len(primer), hashlib.sha256(primer).hexdigest()))
+                with open(path + '.json', 'w', encoding='ascii') as file:
+                    json.dump(item, file)
+                self.assertEqual(pages._load_primer(path + '.json'), primer)
+
+    def test_primer_json_checked(self):
+        """a wrong length or sha256 gives no primer"""
+        primer = synthetic_primer()
+        good = palmprimer.record(primer, 'synthetic')
+        with tempfile.TemporaryDirectory() as directory:
+            for change in ({'length': len(primer) + 1}, {'sha256': '0' * 64}, {'primer': '!'}):
+                path = os.path.join(directory, 'primer.json')
+                with open(path, 'w', encoding='ascii') as file:
+                    json.dump(dict(good, **change), file)
+                with self.assertLogs('elaine', 'ERROR'):
+                    self.assertIsNone(pages._load_primer(path), change)
 
 
 class Primer1Answer(unittest.TestCase):
