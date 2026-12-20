@@ -231,6 +231,12 @@ class HtmlConverter(unittest.TestCase):
                           ('td', False, None, None, None, None, None, None, False), ('text', 'a'),
                           ('end',), ('end',), ('end',)])
         self.assertEqual(_ops('<pre>a  b\nc</pre>'), [('mono',), ('text', 'a  b\nc'), ('end',)])
+        self.assertEqual(_ops('<pre>\na\n</pre>'), [('mono',), ('text', 'a\n'), ('end',)])
+
+    def test_options_without_end_tags(self):
+        self.assertEqual(_ops('<select name=s><option>a<option selected value=2>b</select>'),
+                         [('select', 's', 0, False), ('option', 'a', None, False), ('option', 'b', '2', True),
+                          ('end',)])
 
     def test_font_restores(self):
         self.assertEqual(_ops('<body text=silver><font size=2 color="#808080">s</font>'

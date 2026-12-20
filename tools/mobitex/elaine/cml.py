@@ -866,6 +866,8 @@ class _HTML(html.parser.HTMLParser):
         self.push('select', 'select', a.get('name', ''), 0 if size <= 1 else size, 'multiple' in a)
 
     def _start_option(self, a):
+        if self.option:
+            self._close_option()
         self.option = _Option(a.get('value'), 'selected' in a, '')
 
     def _close_option(self):
@@ -911,7 +913,10 @@ class _HTML(html.parser.HTMLParser):
         elif self.textarea is not None:
             self.textarea.text += data
         elif self.pre:
-            self.ops('text', data)
+            if self.body and self.body[-1] == ('mono',) and data.startswith('\n'):
+                data = data[1:]       # HTML leaves out a line break right after <pre>
+            if data:
+                self.ops('text', data)
         elif data:
             words = ' '.join(data.split())
             text = (' ' if data[0].isspace() and not self.line_start else '') + words + \
