@@ -92,13 +92,26 @@ in tests on 2026-12-15, and what Elaine does about it.
 - Differences the HTML subset cannot express (2026-12-20: 10 of 44 pages identical, the others differ only in
   these):
   - a rule with a width and no alignment (the sample apps' footers): HTML centres such a rule, so the HTML page
-    sends alignment centre where the Python page sends none;
-  - a radio button's or check box's own label text (a CML field): the HTML has the text after the control;
+    sends alignment centre where the Python page sends none. On the Palm VII a 100 % rule looks the same; the
+    50 % rule "none given" of the test page `hr` is drawn left by the Python page and centred by the HTML one;
+  - a radio button's or check box's own label text (a CML field): the HTML has the text after the control. The
+    Palm VII draws radio buttons with their own text as a row of push buttons (Flights: "One way", "Round trip")
+    and radio buttons without text as small squares before the text;
   - the form number: HTML numbers the forms of a page 0, 1, ...; the Python test page `form` gives both forms 0;
   - runs of spaces (`text`, two pages of the apps): HTML joins them;
   - pictures of the test page `images`: the Python page sends them uncompressed, the HTML page compressed when
-    that is smaller (the same pixels);
+    that is smaller (the same pixels); the HTML page is then under 1000 bytes, so its title has no " !!";
   - a space between a table cell and a pop-up list on the flights page, which HTML leaves out.
+- On the emulated Palm VII (2026-12-20) every Python page and its twin were opened one after the other and
+  scrolled through: apart from the points above they look the same, the 2-bit pictures and the full-screen
+  photograph included. The test index differs only in the "Pages from files" rows, which depend on the
+  folders present when it is asked for.
+
+| | | |
+|---|---|---|
+| ![](palm-vii/demo-index.png) demo.mobitex | ![](palm-vii/demo-lists.png) lists, headings, anchors | ![](palm-vii/demo-table.png) table |
+| ![](palm-vii/demo-pictures.png) 1-bit and grey pictures, float | ![](palm-vii/demo-form.png) forms to the echo page | |
+| ![](palm-vii/twin-weather.png) weather: Python, HTML twin | ![](palm-vii/twin-flights.png) radio buttons with and without own text | ![](palm-vii/twin-hr.png) a rule without alignment |
 
 ## Long requests
 
