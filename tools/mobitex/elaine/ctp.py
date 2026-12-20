@@ -33,6 +33,10 @@ CONV_BEST = 4                 # ctpConvBest: the proxy chooses (Palm OS 4.1 web 
 # Response: the conversion the page was made with (ctpExtCompressedWith). Palm OS 4.1 needs it after
 # CONV_BEST; Palm OS 3.2 and 3.5 cannot skip it, so it goes only to a request that asked CONV_BEST.
 EXT_COMPRESSED_WITH = 0x85
+CONV_LZ77_PRIMER1 = 5         # ctpConvLZ77Primer1: 8-bit CML in LZ77 with the Primer1 dictionary (OS 4.1)
+# Request: the compressions the client takes (ctpExtCompressSupported), a bit mask
+EXT_COMPRESS_SUPPORTED = 0x87
+COMPRESS_LZ77_PRIMER1 = 0x04
 CONTENT_TYPE_MAX = 31         # bytes of a content type sent
 
 URL_SCHEMES = {0: 'http://', 1: 'https://', 2: 'ftp://'}

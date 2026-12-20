@@ -2,12 +2,14 @@
 """Unit tests of the CML widths and compressions Elaine answers with: python3 -m unittest test_compress"""
 import os
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cml  # noqa: E402
 import ctp  # noqa: E402
 import elaine  # noqa: E402
+import lz77  # noqa: E402
 import pages  # noqa: E402
 from bitstream import BitReader, BitWriter  # noqa: E402
 
@@ -127,6 +129,86 @@ class Conversion8Bit(unittest.TestCase):
     def test_no_conversion_extension_answered_with_5_bit_cml(self):
         url = pages.TEST + 'form'
         self.assertEqual(page_of(answer(url))[1], pages.url_result(url).content)
+
+
+def synthetic_primer():
+    """A stand-in for Primer1: 8-bit CML of test pages, 2000 bytes"""
+    text = b''.join(cml.eight_bit(pages.url_result(pages.TEST + path).content)
+                    for path in ('form', 'hr', 'text'))
+    return (text * 20)[:2000]
+
+
+class Lz77Primer(unittest.TestCase):
+    def test_ring_holds_primer_from_position_1(self):
+        """A match at ring position 1 copies the primer's first bytes; the first byte of the stream goes to
+        the position after the primer"""
+        w = BitWriter()
+        w.put(1, 1)
+        w.put(ord('!'), 8)
+        w.put(0, 1)
+        w.put(1, lz77.WINDOW_BITS)
+        w.put(5 - lz77.MIN_MATCH, lz77.LEN_BITS)
+        w.put(0, 1)
+        w.put(6, lz77.WINDOW_BITS)
+        w.put(2 - lz77.MIN_MATCH, lz77.LEN_BITS)
+        w.put(0, 1 + lz77.WINDOW_BITS)
+        self.assertEqual(lz77.expand(w.getvalue(), limit=0, primer=b'hello'), b'!hello!h')
+
+    def test_round_trip_uses_primer(self):
+        primer = synthetic_primer()
+        data = cml.eight_bit(pages.url_result(pages.TEST + 'form').content)
+        packed = lz77.compress(data, primer=primer)
+        self.assertEqual(lz77.expand(packed, limit=0, primer=primer), data)
+        self.assertLess(len(packed), len(lz77.compress(data)) // 4)
+
+    def test_primer_from_resource(self):
+        primer = synthetic_primer()
+        packed = lz77.compress(primer)
+        with tempfile.TemporaryDirectory() as directory:
+            for name, data in (('resource', len(packed).to_bytes(2, 'big') + packed), ('expanded', primer)):
+                path = os.path.join(directory, name)
+                with open(path, 'wb') as file:
+                    file.write(data)
+                self.assertEqual(pages._load_primer(path), primer)
+
+
+class Primer1Answer(unittest.TestCase):
+    BEST = (ctp.EXT_CONVERT_TO, bytes([ctp.CONV_BEST]))
+
+    def setUp(self):
+        self.primer = synthetic_primer()
+        pages._primer1[:] = [self.primer]
+
+    def tearDown(self):
+        pages._primer1[:] = []
+
+    def test_lz77_with_primer1(self):
+        """8-bit CML in the layout of the Palm OS 4.1 viewer (a picture with hspace on the page)"""
+        url = pages.TEST + 'apps/news'
+        extensions, body = page_of(answer(url, [self.BEST, (ctp.EXT_COMPRESS_SUPPORTED, b'\x07')]))
+        self.assertEqual(extensions, [(ctp.EXT_COMPRESSED_WITH, bytes([ctp.CONV_LZ77_PRIMER1]))])
+        self.assertEqual(lz77.expand(body, limit=len(self.primer), primer=self.primer),
+                         cml.eight_bit(pages.url_result(url).content, os41=True))
+
+    def test_5_bit_without_the_capability(self):
+        url = pages.TEST + 'form'
+        for supported in ([], [(ctp.EXT_COMPRESS_SUPPORTED, b'\x03')]):
+            extensions, body = page_of(answer(url, [self.BEST] + supported))
+            self.assertEqual(extensions, [(ctp.EXT_COMPRESSED_WITH, bytes([ctp.CONV_CML]))])
+            self.assertEqual(body, pages.url_result(url).content)
+
+    def test_5_bit_without_primer(self):
+        pages._primer1[:] = [None]
+        extensions = page_of(answer(pages.TEST + 'form', [self.BEST, (ctp.EXT_COMPRESS_SUPPORTED, b'\x07')]))[0]
+        self.assertEqual(extensions, [(ctp.EXT_COMPRESSED_WITH, bytes([ctp.CONV_CML]))])
+
+    def test_5_bit_for_sized_and_long_pages(self):
+        for path in ('size/1024', 'apps'):
+            extensions = page_of(answer(pages.TEST + path, [self.BEST, (ctp.EXT_COMPRESS_SUPPORTED, b'\x07')]))[0]
+            self.assertEqual(extensions, [(ctp.EXT_COMPRESSED_WITH, bytes([ctp.CONV_CML]))], path)
+
+    def test_no_new_extensions_without_conversion_4(self):
+        self.assertEqual(page_of(answer(pages.TEST + 'form', [(ctp.EXT_COMPRESS_SUPPORTED, b'\x07')]))[0], [])
 
 
 if __name__ == '__main__':

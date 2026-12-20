@@ -54,9 +54,10 @@ def max_expanded_size(compressed_len):
 class _Ring:
     """The expander's output and its 2 KB ring"""
 
-    def __init__(self, limit):
+    def __init__(self, limit, primer=b''):
         self.ring = bytearray(WINDOW)
-        self.position = 1
+        self.ring[1:1 + len(primer)] = primer
+        self.position = (1 + len(primer)) & (WINDOW - 1)
         self.out = bytearray()
         self.limit = limit
 
@@ -85,16 +86,19 @@ def _expand_tokens(reader, ring):
         ring.copy(position, reader.bits(LEN_BITS) + MIN_MATCH)
 
 
-def expand(data, version=0, limit=None):
+def expand(data, version=0, limit=None, primer=b''):
     """Expand a stream. version: the useVerNum given to Lz77LibOpen (0: no version field).
-    limit: output buffer size; None = 8 * len(data) as on the Palm, 0 = unlimited."""
+    limit: output buffer size; None = 8 * len(data) as on the Palm, 0 = unlimited.
+    primer: the expanded primer the ring holds before the stream, not part of the output."""
     data = bytes(data)
     if version not in (0, 1):
         raise Lz77Error('version must be 0 or 1')
+    if len(primer) >= WINDOW:
+        raise Lz77Error('primer longer than the ring')
     if limit is None:
         limit = max_expanded_size(len(data))
     reader = bitstream.BitReader(data)
-    ring = _Ring(limit)
+    ring = _Ring(limit, primer)
     try:
         if version and reader.bits(VERSION_BITS) != version:
             raise Lz77Error('version field does not match')
@@ -156,19 +160,24 @@ class _Matcher:
                 del self.heads[key]
 
 
-def compress(data, version=0, max_match=SAFE_MATCH, max_chain=MAX_CHAIN):
+def compress(data, version=0, max_match=SAFE_MATCH, max_chain=MAX_CHAIN, primer=b''):
     """Compress with greedy matching. The result expands on the Palm within 8 * its length as long
-    as max_match <= 16 (17 is valid for the format but may overflow INetLow's buffer)."""
-    data = bytes(data)
+    as max_match <= 16 (17 is valid for the format but may overflow INetLow's buffer).
+    primer: bytes the expander's ring holds from position 1 on before the stream (Lz77LibOpen's primer,
+    expanded); matches may copy from it."""
     if not MIN_MATCH <= max_match <= MAX_MATCH:
         raise ValueError('max_match must be %d..%d' % (MIN_MATCH, MAX_MATCH))
     if version not in (0, 1):
         raise ValueError('version must be 0 or 1')
+    if len(primer) >= WINDOW:
+        raise ValueError('primer longer than the ring')
+    data = bytes(primer) + bytes(data)
     writer = bitstream.BitWriter()
     if version:
         writer.put(version, VERSION_BITS)
     matcher = _Matcher(data, max_match, max_chain)
-    i = 0
+    matcher.remember(0, len(primer))
+    i = len(primer)
     while i < len(data):
         length, j = matcher.longest(i)
         if length >= MIN_MATCH:

@@ -157,7 +157,10 @@ def url_answer(url, man):
     if conversion in (ctp.CONV_NONE, ctp.CONV_NONE_LZ77):
         return pages.native_response(url.url, url.post, conversion, ctp.EXT_INC_HTTP_RESPONSE in extensions,
                                      url.max_kb, url.part)
-    return pages.url_response(url.url, url.post, compressed_with(url), conversion, from_os41(url))
+    supported = (extensions.get(ctp.EXT_COMPRESS_SUPPORTED) or b'\0')[0]
+    takes_primer1 = conversion == ctp.CONV_BEST and supported & ctp.COMPRESS_LZ77_PRIMER1
+    primer = pages.primer1() if takes_primer1 else None
+    return pages.url_response(url.url, url.post, compressed_with(url), conversion, primer, from_os41(url))
 
 
 def ctp_answer(man, request):

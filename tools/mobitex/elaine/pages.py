@@ -29,6 +29,7 @@ TEST_PICTURE_WIDTH = 153      # the widest picture the screen shows whole
 MIME = {'.html': 'text/html', '.htm': 'text/html', '.txt': 'text/plain', '.gif': 'image/gif',
         '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png'}
 MIME_DEFAULT = 'application/octet-stream'
+PRIMER_LENGTH_BYTES = 2       # the primer resource: a 16-bit length, then that many bytes of LZ77
 HTTP_HEADER = 'HTTP/1.0 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\n\r\n'
 # sites made for old computers and slow links, linked from the index with ELAINE_WEB=1
 WEB_INDEX = (('FrogFind search', 'http://frogfind.com/'),
@@ -464,11 +465,63 @@ def converted(page, conversion, os41=False):
     return page
 
 
-def url_response(url, post=None, extensions=(), conversion=ctp.CONV_CML, os41=False):
-    """The response to a URL. os41: the request came from Palm OS 4.1."""
+_primer1 = []
+
+
+def _load_primer(path):
+    import lz77
+    try:
+        with open(path, 'rb') as file:
+            data = file.read()
+        if len(data) > PRIMER_LENGTH_BYTES and \
+                int.from_bytes(data[:PRIMER_LENGTH_BYTES], 'big') == len(data) - PRIMER_LENGTH_BYTES:
+            data = lz77.expand(data[PRIMER_LENGTH_BYTES:], limit=0)
+        if not 0 < len(data) < lz77.WINDOW:
+            raise ValueError('%d bytes' % len(data))
+    except (OSError, ValueError) as error:
+        log.info('elaine: no LZ77 primer from %s: %s', path, error)
+        return None
+    log.info('elaine: LZ77 primer of %d bytes from %s', len(data), path)
+    return data
+
+
+def primer1():
+    """The expanded Primer1 dictionary of ELAINE_LZ77_PRIMER (the resource, its first word the length
+    of the LZ77 data after it, or the expansion itself), or None; read once"""
+    if not _primer1:
+        _primer1.append(_load_primer(settings.LZ77_PRIMER) if settings.LZ77_PRIMER else None)
+    return _primer1[0]
+
+
+def primer1_response(page, primer):
+    """After conversion 4 from a client that takes Primer1: the page as 8-bit CML in LZ77 with the primer
+    in the ring (CompressedWith 5), or as 5-bit CML (CompressedWith 0) when that is not longer. Without
+    UncompressSize the Palm expands into a buffer of the primer's size, so a longer page stays 5-bit. A
+    page made for an exact size stays 5-bit."""
+    import lz77
+    five = page_response(page, [(ctp.EXT_COMPRESSED_WITH, bytes([ctp.CONV_CML]))])
+    if page.total is not None:
+        return five
+    eight = cml.eight_bit(page.content, os41=True)
+    if len(eight) > len(primer):
+        log.info('  Primer1 LZ77: 8-bit CML of %d bytes is over the %d-byte buffer, 5-bit CML sent',
+                 len(eight), len(primer))
+        return five
+    packed = ctp.url_page(lz77.compress(eight, primer=primer), None,
+                          [(ctp.EXT_COMPRESSED_WITH, bytes([ctp.CONV_LZ77_PRIMER1]))])
+    log.info('  Primer1 LZ77: 8-bit CML of %d bytes, response %d bytes, 5-bit CML %d bytes: %s sent',
+             len(eight), len(packed), len(five), 'LZ77' if len(packed) < len(five) else '5-bit CML')
+    return packed if len(packed) < len(five) else five
+
+
+def url_response(url, post=None, extensions=(), conversion=ctp.CONV_CML, primer=None, os41=False):
+    """The response to a URL; with primer (conversion 4 only), the smaller of Primer1 LZ77 and 5-bit CML.
+    os41: the request came from Palm OS 4.1."""
     result = url_result(url, post)
     if isinstance(result, ErrorReply):
         return result.response
+    if primer is not None:
+        return primer1_response(result, primer)
     return page_response(converted(result, conversion, os41), extensions)
 
 
