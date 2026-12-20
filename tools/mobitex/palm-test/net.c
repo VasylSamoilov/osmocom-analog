@@ -68,8 +68,10 @@ Boolean NetUp(void)
 	Err err;
 	UInt16 ifErr = 0, len = sizeof(myIP);
 
-	if (netOpen)
+	if (netOpen) {
+		PowerUp();
 		return true;
+	}
 	err = SysLibFind("Net.lib", &netRef);
 	if (err) {
 		SayErr("Net.lib", err);
