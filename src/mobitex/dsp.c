@@ -52,6 +52,10 @@
  * is cleared and the hunting filter set again: each burst is received on its own. */
 #define RX_HUNT_BITS		32
 #define RX_CENTRE_RANGE		0.5	/* of the deviation */
+/* The spread (mean absolute deviation from their mean) of the hunting bits' values above which they
+ * are noise, of the deviation: the bit sync spreads 0.7 to 0.9, a carrier less, the noise between
+ * bursts 1.8 or more. */
+#define RX_HUNT_NOISE_SPREAD	1.2
 #define RX_AFC_RANGE_HZ		6000.0	/* below half the channel spacing of 12.5 kHz */
 #define RX_SIDEBANDS		2.0	/* a filter's width is both sidebands */
 /* The frame's channel filter each side of the deviation (Hz): the GMSK's main lobe (half the bit
@@ -223,7 +227,8 @@ again:
 
 /* A bit while searching the sync: its value into the AFC's history. A hunting mean of the last
  * bits further off than the slicer's own range is the centre the bits are sliced against; back
- * within the range, the slicer's centre is the channel's again and its DC the mean. */
+ * within the range, the slicer's centre is the channel's again and its DC the mean. Bits that
+ * spread as noise give no mean: the slicer's centre is the channel's. */
 static void rx_hunt_bit(mobitex_t *mobitex)
 {
 	double mean, dev;
@@ -234,6 +239,13 @@ static void rx_hunt_bit(mobitex_t *mobitex)
 	mobitex->fsk_rx_bit_n = 0;
 	if (!afc_hunt(&mobitex->fsk_rx_afc, RX_HUNT_BITS, &mean, &dev))
 		return;
+	if (dev > RX_HUNT_NOISE_SPREAD) {
+		if (mobitex->fsk_rx_centre != 0.0) {
+			mobitex->fsk_rx_centre = 0.0;
+			mobitex->fsk_rx_dc = 0.0;
+		}
+		return;
+	}
 	if (fabs(mean) > RX_CENTRE_RANGE) {
 		mobitex->fsk_rx_centre = mean;
 		mobitex->fsk_rx_dc = 0.0;
