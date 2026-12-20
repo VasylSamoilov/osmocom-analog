@@ -88,6 +88,13 @@ static Boolean Read(Counters *c)
 	Char line[LINE_MAX];
 	Err err;
 
+	if (PalmOs4()) {
+		if (!saidMissing) {
+			Say("radio counters: n/a, the interface's globals on Palm OS 4 are laid out otherwise");
+			saidMissing = true;
+		}
+		return false;
+	}
 	err = NetLibIFSettingGet(netRef, netIFCreatorRAM, 0, netIFSettingGlobalsPtr, &g, &len);
 	if (err || !g) {
 		if (!saidMissing) {

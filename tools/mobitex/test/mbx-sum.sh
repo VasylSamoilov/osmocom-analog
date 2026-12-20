@@ -4,8 +4,8 @@
 #   tun:   the base's IP routing through the TUN device: protocol, direction, address, CUDP or raw IP
 #   echo:  what echo-server.py answered (TCP connect, data and close, UDP), from ECHO_LOG
 #   app:   MbxTest's results, read from its memos in the emulator's backup RUN_DIR/backup.zip (check.sh's
-#          SAVE_BACKUP): All's "N of 8 passed" when it is there, otherwise each "NAME: OK" or
-#          "NAME: FAILED"
+#          SAVE_BACKUP): All's "N of M passed" when it is there, otherwise each "NAME: OK",
+#          "NAME: FAILED" or "NAME: n/a" (a test to an address the handheld does not route)
 # and removes the changing parts of Elaine's page addresses and mails. The memos are kept in
 # SUMMARY.memos, every result line read in SUMMARY.app. Lines matching MBX_IGNORE (extended regular
 # expression) are moved to SUMMARY.ignored and not compared.
@@ -20,7 +20,7 @@ APP=$SUMMARY.app
 MEMOS=$SUMMARY.memos
 IGNORED=$SUMMARY.ignored
 COUNT_PATTERN='^app: [0-9]+ of [0-9]+ passed$'
-RESULT_PATTERN='^([A-Za-z0-9/ ]+: (OK|FAILED)|[0-9]+ of [0-9]+ passed)$'
+RESULT_PATTERN='^([A-Za-z0-9/ ]+: (OK|FAILED|n/a)|[0-9]+ of [0-9]+ passed)$'
 # The eight results All lists above its count; the other result lines are the single steps of a test.
 ALL_FAILED_PATTERN='^app: (TCP 10/8|TCP host|UDP host|ping 10/8|ping host|CTP|Web|Mail): FAILED$'
 

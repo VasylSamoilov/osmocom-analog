@@ -70,7 +70,14 @@ const Char *TestRemoteName(Int16 i)
 	return i >= 0 && i < REMOTE_TESTS ? remoteNames[i] : NULL;
 }
 
-static Boolean AllTest(Int16 i, const Char *host, UInt16 port)
+/* A test's result */
+#define RESULT_FAILED	0
+#define RESULT_OK	1
+#define RESULT_NA	2	/* the handheld cannot reach that address */
+
+static const Char *resultNames[] = { "FAILED", "OK", "n/a" };
+
+static Boolean AllTestRun(Int16 i, const Char *host, UInt16 port)
 {
 	switch (i) {
 	case 0:
@@ -92,15 +99,28 @@ static Boolean AllTest(Int16 i, const Char *host, UInt16 port)
 	}
 }
 
+/* Test i; a test to the host at an address the handheld does not route is not run */
+static Int16 AllTest(Int16 i, const Char *host, UInt16 port)
+{
+	Char line[LINE_MAX];
+
+	if ((i == 1 || i == 2 || i == 4) && !HostRouted(host)) {
+		StrPrintF(line, "%s: n/a, no route outside 10/8", testNames[i]);
+		Say(line);
+		return RESULT_NA;
+	}
+	return AllTestRun(i, host, port) ? RESULT_OK : RESULT_FAILED;
+}
+
 /* All tests in turn; a stop ends the run after the test that runs, the summary shows those that ran.
- * Returns how many passed, *ran how many ran. */
+ * Returns how many passed, *ran how many ran and applied (not n/a). */
 static Int16 TestAll(Int16 *ran)
 {
-	Boolean r[ALL_TESTS];
+	Int16 r[ALL_TESTS];
 	Char line[LINE_MAX + RADIO_WHY_MAX];
 	UInt16 port = (UInt16)StrAToI(FieldText(PortField));
 	const Char *host = FieldText(HostField);
-	Int16 i, pass = 0;
+	Int16 i, pass = 0, na = 0;
 
 	*ran = 0;
 	if (!NetUp())
@@ -112,23 +132,25 @@ static Int16 TestAll(Int16 *ran)
 		} else {
 			StrPrintF(line, "%s: radio unavailable: %s", testNames[*ran], radioWhy);
 			Say(line);
-			r[*ran] = false;
+			r[*ran] = RESULT_FAILED;
 		}
 		CtrSnap(testNames[*ran]);
 		(*ran)++;
 	}
 	Say("---- summary ----");
 	for (i = 0; i < *ran; i++) {
-		StrPrintF(line, "%s: %s", testNames[i], r[i] ? "OK" : "FAILED");
+		StrPrintF(line, "%s: %s", testNames[i], resultNames[r[i]]);
 		Say(line);
-		pass += r[i];
+		pass += r[i] == RESULT_OK;
+		na += r[i] == RESULT_NA;
 	}
-	StrPrintF(line, "%d of %d passed", pass, *ran);
+	StrPrintF(line, "%d of %d passed", pass, *ran - na);
 	Say(line);
 	if (*ran < ALL_TESTS) {
 		StrPrintF(line, "stopped: %d of %d tests ran", *ran, ALL_TESTS);
 		Say(line);
 	}
+	*ran -= na;
 	CtrRunEnd();
 	return pass;
 }
@@ -218,6 +240,10 @@ static void Run(const Char *name, Int16 test)
 			break;
 		default:
 			pass = AllTest(test, host, port);
+			if (pass == RESULT_NA) {
+				pass = 0;
+				ran = NO_VERDICT;
+			}
 			break;
 		}
 		CtrRunEnd();

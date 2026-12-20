@@ -25,4 +25,4 @@ tun: open mbx0
 echo: TCP closed
 echo: TCP connect
 echo: TCP from
-app: 5 of 8 passed
+app: 5 of 5 passed

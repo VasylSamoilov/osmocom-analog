@@ -47,9 +47,9 @@ Scenarios:
 the slots given; it first builds `../palm-test/MbxTest.prc` with `make` (prc-tools), as does a single
 MbxTest scenario. Their summaries add the base's TUN routing (`tun:`), what `echo-server.py` answered
 (`echo:`) and MbxTest's results (`app:`); a test MbxTest reports as FAILED fails the run before the
-comparison, and its summary is never stored as a baseline. In `mbx-all-i705` the three tests to the host
-outside 10/8 are not compared (`MBX_IGNORE`): no IP from the emulated i705 to such an address has reached
-the base so far; the cause is not known yet.
+comparison, and its summary is never stored as a baseline. On the Palm i705 MbxTest reports its three tests
+to the host outside 10/8 as `n/a` and counts only the other five: its Net Library never routes IP outside 10/8
+to the Mobitex interface (`../palm-test/README.md`).
 
 The Palm i705 scenarios are slow: in the emulator its radio library powers the DSP down about every 10 s
 (after a neighbour scan) and up again, so a request goes out 10 to 25 s after the tap; their waits are long

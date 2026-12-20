@@ -325,6 +325,25 @@ Boolean NetUp(void)
 	return true;
 }
 
+/* Palm OS 4 or later: the Palm i705 */
+Boolean PalmOs4(void)
+{
+	UInt32 rom = 0;
+
+	FtrGet(sysFtrCreator, sysFtrNumROMVersion, &rom);
+	return sysGetROMVerMajor(rom) >= 4;
+}
+
+/* Whether IP to host can leave the handheld. On Palm OS 4 the Mobitex interface's subnet is 10/8 and the
+ * Net Library never gives it the default route (it skips the interfaces 'ram_' and 'loop'), so IP to
+ * any address outside 10/8 is dropped before the interface sees it. */
+Boolean HostRouted(const Char *host)
+{
+	NetIPAddr a = NetLibAddrAToIN(netRef, (Char *)host);
+
+	return !PalmOs4() || (a >> 24) == 10;
+}
+
 Boolean Address(NetSocketAddrINType *a, const Char *host, UInt16 port)
 {
 	MemSet(a, sizeof(*a), 0);

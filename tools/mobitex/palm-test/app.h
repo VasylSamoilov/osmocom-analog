@@ -102,6 +102,8 @@ extern UInt32 myIP;
 extern Char radioWhy[RADIO_WHY_MAX];
 Err HwrBattery(UInt16 cmd, void *cmdP) SYS_TRAP(sysTrapHwrBattery);
 Boolean NetUp(void);
+Boolean PalmOs4(void);
+Boolean HostRouted(const Char *host);
 Boolean RadioCheck(void);
 Boolean SayCharge(void);
 void SayBatteries(void);

@@ -33,7 +33,8 @@ them to the PC (`pilot-xfer -b` backs up `MemoDB.pdb`).
 Each test run also prints the radio layer's own counters, read from the Mobitex interface's globals
 (`NetLibIFSettingGet` with `netIFSettingGlobalsPtr`, read only): at the start (the network open), after each of
 All's tests, and at the end, followed by what changed since the start. A missed downlink frame the base sent
-again can so be matched to the counter that took it. Each snapshot is three lines:
+again can so be matched to the counter that took it. On Palm OS 4 (the Palm i705) the interface's globals are
+laid out otherwise: MbxTest prints `radio counters: n/a` once instead. Each snapshot is three lines:
 
 ```
 ctr <step> <ticks>: drop E88 <n> E8C <n> EA8 <n> frq <applied>/<undone> off 0x<offset> sig <signal> temp <code>/<ref>
@@ -175,6 +176,11 @@ Things to know:
 
 - **UDP to a 10.x.y.z host does not work**: the Palm sends UDP to any 10/8 address in the proxy's short form,
   without the destination port. Use 172.31.255.254 (or any address outside 10/8). TCP and Ping work to both.
+- **The Palm i705 (Palm OS 4.1) reaches only 10/8**: its Mobitex interface has the subnet mask 255.0.0.0, and
+  its Net Library adds the default route at an interface's start for any interface but `ram_` (the Mobitex
+  one) and `loop`, whatever `netSettingDefaultRouter` says. IP to any other address is dropped before the
+  interface sees it (TCP connect: 0x1212 timeout). MbxTest reports its TCP, UDP and Ping tests to such a Host
+  as `n/a` there, and All counts only the tests that apply ("5 of 5 passed").
 - **The network is opened by name** (`.CTPWireless`, the configuration the Palm's Diagnostics opens): on a
   fresh Palm VII (OS 3.2) the default configuration points to nothing and `NetLibOpen` fails with 0x120C. Info
   shows which configuration was opened, all configurations, and what `.Default` stands for.
