@@ -22,7 +22,7 @@ Scripted loss: <log dir>/loss.fifo, rules below. Loss injection: DL_DROP, DL_BAD
 (probabilities), LOSS_SEED; BASE_ARGS: more options for osmocom's mobitex (e.g. '--mobile-queue 64').
 The base sends no network time of its own by default, so the test summaries count only the run's own
 MRMs; BASE_ARGS='--time-on-register 1' turns it on.
-EMU_DEVICE: the emulated device, PalmVIIx (default) or PalmVII (Palm OS 3.2).
+EMU_DEVICE: the emulated device, PalmVIIx (default), PalmVII (Palm OS 3.2) or PalmI705 (Palm OS 4.1).
 Several runs side by side, each with its own: EMU_DISPLAY (the X display, default :79), GATEWAY (the
 gateway's address, default 127.0.0.1:4061) and GATEWAY_BIND (the base's end, default 127.0.0.1:4060).
 Logs in $BRIDGE_OUT_DIR/bridge-<time>/ (default: the current directory; base.log, emu.err, bridge.log).
