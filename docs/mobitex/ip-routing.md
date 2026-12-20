@@ -40,7 +40,7 @@ IP from MAN 0x018AA0.
 | Echo, MsgGen, Discard (2, 3, 4) | yes | test tools (MbxTest's CTP button) |
 | ConvertTo CML (0), CML 8-bit (1) | CML | Clipper |
 | ConvertTo none (3) | the bytes as they are, ContentType, the HTTP header if asked, cut to the client's maximum | INetLib applications (INetLow) |
-| ConvertTo none with LZ77 (2) | Palm's LZ77 format, ContentEncoding `lz77` | INetLib applications with the Lz77 library |
+| ConvertTo none with LZ77 (2) | Palm's LZ77 format, ContentEncoding `lz77` | INetLib applications that expand it themselves: with the add-on Lz77lib.prc (INetLow sample; the VII and VIIx ROMs have no LZ77 decoder) or their own expander (MbxTest, `palm-test/web.c`: tests our compressor and expander over the air, not ROM support) |
 | request extensions | mail user, password and server flags used; ConvertTo and the HTTP header honoured; network ID, user ID, locale ignored | |
 | response extensions | ContentType, ContentEncoding, UntruncatedSize | INetLib applications |
 | RMP re-transmit request (Palm's design) | never sent: the VIIx does not implement it | – |

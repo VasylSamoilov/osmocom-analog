@@ -92,7 +92,7 @@ The link → request path:
 **LZ77.**
 - The Palm VIIx 3.5 software has no LZ77/LZSS decoder [inf].
 - Conversion → compression id: 0→1 BitPacked, 1→0 None, 2→2 LZ77, 3→0.
-- Clipper only ever asks for 0 or 3.
+- Clipper only ever asks for 0 or 3 on the VIIx 3.5; the VII 3.2 asks only for 0; the i705 (4.1) asks for 4 (`ctpConvBest`) by default.
 - The `ctpConvBest`/`LZ77Primer1` values and the `ctpExtCompressSupported` extension of the 5r4 CTP.h are later additions. VIIx 3.5 never sends them.
 - **A server answering the VIIx 3.5 must send 5-bit CML** for conv 0.
 

@@ -162,7 +162,7 @@ can ask the proxy for the content in its own format instead of CML (`inetSetting
 |---|---|
 | 0 CML, 1 CML in 8-bit form | CML (both are CML; the 8-bit form only uses 8-bit text runs) |
 | 3 none (native) | the bytes as they are: files under `pages/<host>/`, and on test.mobitex the index (HTML), `echo` and `size/N` (text). Response extension ContentType (128), the HTTP header in front when asked |
-| 2 none with LZ77 (SDK 4.0 `ctpConvNoneLZ77`) | the same bytes in Palm's LZ77 format (`tools/mobitex/elaine/lz77.py`), ContentEncoding `lz77`; the application expands them with Palm's Lz77 library (`Lz77Mgr.h`). A response that would not fit carries the longest prefix that does, compressed |
+| 2 none with LZ77 (SDK 4.0 `ctpConvNoneLZ77`) | the same bytes in Palm's LZ77 format (`tools/mobitex/elaine/lz77.py`), ContentEncoding `lz77`; the application expands them itself: with Palm's add-on Lz77 library (`Lz77Mgr.h`, Lz77lib.prc from the INetLow sample; the VII and VIIx ROMs have no LZ77 decoder) or its own expander (MbxTest, `palm-test/web.c`). A response that would not fit carries the longest prefix that does, compressed |
 
 A response longer than the client's maximum (`inetSettingMaxRspSize`) is cut so that the whole response fits:
 result ctpWarnTruncated (0x8000) and extension UntruncatedSize (131). INetLow's buffer is exactly its maximum
@@ -177,4 +177,4 @@ CTP's three test commands (Palm.Net patent US 2001/0032254 A1, "CTP Commands"; `
 | | |
 |---|---|
 | ![](inetlib/raw-with-header.png) INetLow, http://test.mobitex/ raw with the HTTP header. | ![](inetlib/raw-truncated.png) 6000 bytes asked for, 4 KB maximum: the first part. |
-| ![](inetlib/ctp-test-commands.png) MbxTest CTP: echo, message generation, discard. | ![](inetlib/lz77-20000.png) LZ77: 20000 bytes from a 2562-byte response, expanded by Palm's Lz77 library. |
+| ![](inetlib/ctp-test-commands.png) MbxTest CTP: echo, message generation, discard. | ![](inetlib/lz77-20000.png) LZ77: 20000 bytes from a 2562-byte response, expanded by the add-on Lz77lib.prc from Palm's INetLow sample, installed on the emulated VIIx (the VII and VIIx ROMs have no LZ77 decoder). MbxTest's LZ77 test uses its own expander (`palm-test/web.c`): it tests our compressor and our expander over the air, not ROM support. |
