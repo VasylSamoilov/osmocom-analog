@@ -46,7 +46,12 @@ IDENT_LEN = 24
 REQUEST_MIN = AT_IDENT + IDENT_LEN
 PREACTIVATED_EXTRA = 0x40     # a pre-activated unit's request has this much more before the registration
 REG_HEADER = 8                # the registration data's header
+REG_TYPE_AT = 0               # its type (2 bytes)
 REG_LENGTH_AT = 2             # its length (2 bytes), the header included
+# Type of the registration data of a Palm i705 (Palm OS 4.1) activated with the key from the web
+# registration: a fixed block with no fields (the user registered on the web).
+REG_KEY_ACTIVATED = 3
+KEY_USER_FORMAT = 'palm%06x'  # user name of a unit activated with a key, from its MAN
 # The identity block, decrypted
 ID_LEN, PROVIDER_LEN, TAIL_LEN = 7, 10, 3
 REPLY_PLAIN_LEN = 40          # the answer's DES block: identity, provider, tail, grant status, MAN, zeros
@@ -106,6 +111,7 @@ class Request:
     provider: bytes = b''
     tail: bytes = b''
     fields: Optional[List[str]] = None  # the registration data; None when the request has none
+    key_activated: bool = False         # a Palm i705 that was given its activation key on the web
 
 
 def _des():
@@ -161,7 +167,10 @@ def parse_request(pl, keys):
     r.provider = ident[ID_LEN:ID_LEN + PROVIDER_LEN]
     r.tail = ident[ID_LEN + PROVIDER_LEN:ID_LEN + PROVIDER_LEN + TAIL_LEN]
     at = REQUEST_MIN + (PREACTIVATED_EXTRA if r.preactivated else 0)
-    if len(pl) >= at + REG_HEADER:
+    if len(pl) >= at + REG_HEADER and int.from_bytes(pl[at + REG_TYPE_AT:at + REG_TYPE_AT + 2], 'big') \
+            == REG_KEY_ACTIVATED:
+        r.key_activated = True
+    elif len(pl) >= at + REG_HEADER:
         r.fields = _registration(pl, at, keys)
         # the "Pre-activated" path sends only 4 fields and "1" in the fifth
         if len(r.fields) > FIELD_PREACTIVATED and r.fields[FIELD_PREACTIVATED] == '1':
@@ -193,6 +202,15 @@ def decide(req, spool):
     dev = req.id.hex()
     mine = acc.get(dev)
     f = req.fields
+    if req.key_activated:
+        # the key proves the web registration: a new unit gets a MAN and a user name made from it
+        if not mine:
+            man = _new_man(acc)
+            mine = {'man': man, 'user': KEY_USER_FORMAT % man, 'pw_md5': None, 'activated': None,
+                    'requested': time.strftime('%Y-%m-%d %H:%M:%S')}
+            acc[dev] = mine
+            save_accounts(spool, acc)
+        return GRANTED, mine['man'], mine
     if req.preactivated or f is None or len(f) < FIELDS_MIN:
         # pre-activated: only a unit we already know
         if mine:
