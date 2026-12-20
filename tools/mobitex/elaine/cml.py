@@ -36,6 +36,7 @@ TAGS = dict(anchor=0x00, bgcolor=0x01, textcolor=0x02, linkcolor=0x03, textsize=
             th=0x33, image=0x34, run8=0x70, end=0x71)
 ALIGN = dict(left=0, center=1, right=2)
 VALIGN = dict(top=0, middle=1, bottom=2)
+ALIGN_NONE = 3                # CmlAlignEnum / CmlVAlignEnum: not given
 ALIGN_BITS = 2
 TEXTSIZE_BITS = 3
 LIST_KIND_BITS = 3
@@ -77,7 +78,8 @@ IMAGE_ALIGN_BITS = 3
 
 TABLE_ALIGN, TABLE_WIDTH, TABLE_BORDER, TABLE_SPACING, TABLE_PADDING = 0x01, 0x02, 0x04, 0x08, 0x10
 TABLE_FLAG_BITS = 7
-CELL_ALIGN, CELL_VALIGN, CELL_COLSPAN, CELL_ROWSPAN, CELL_WIDTH = 0x01, 0x02, 0x04, 0x08, 0x20
+CELL_ALIGN, CELL_VALIGN, CELL_COLSPAN, CELL_ROWSPAN = 0x01, 0x02, 0x04, 0x08
+CELL_HEIGHT, CELL_WIDTH, CELL_NOWRAP = 0x10, 0x20, 0x40
 CELL_FLAG_BITS = 7
 
 FORM_FLAGS = 1                # the form has an action
@@ -332,20 +334,25 @@ class CML:
             if flags & flag:
                 self.w.uintv(value)
 
-    def tr(self):
-        """Pushes"""
+    def tr(self, align=None, valign=None):
+        """Pushes. align, valign: for all cells of the row (both are sent when one is given)"""
         self.tag('tr')
-        self.w.put(0, 1)
+        self.w.put(1 if align or valign else 0, 1)
+        if align or valign:
+            self.w.put(ALIGN.get(align, ALIGN_NONE), ALIGN_BITS)
+            self.w.put(VALIGN.get(valign, ALIGN_NONE), ALIGN_BITS)
 
     def caption(self):
         """Pushes"""
         self.tag('caption')
         self.w.put(0, 1)
 
-    def td(self, header=False, align=None, colspan=None, width=None, valign=None, rowspan=None):  # noqa: PLR0913
-        """Pushes. header: a header cell, drawn bold"""
+    def td(self, header=False, align=None, colspan=None, width=None, valign=None, rowspan=None,  # noqa: PLR0913
+           height=None, nowrap=False):
+        """Pushes. header: a header cell, drawn bold; nowrap: the text is not wrapped"""
         flags = (CELL_ALIGN if align is not None else 0) | (CELL_VALIGN if valign is not None else 0) | \
-            (CELL_COLSPAN if colspan else 0) | (CELL_ROWSPAN if rowspan else 0) | (CELL_WIDTH if width else 0)
+            (CELL_COLSPAN if colspan else 0) | (CELL_ROWSPAN if rowspan else 0) | \
+            (CELL_HEIGHT if height else 0) | (CELL_WIDTH if width else 0) | (CELL_NOWRAP if nowrap else 0)
         self.tag('th' if header else 'td')
         self.w.put(flags, CELL_FLAG_BITS)
         if flags & CELL_ALIGN:
@@ -356,6 +363,8 @@ class CML:
             self.w.uintv(colspan)
         if flags & CELL_ROWSPAN:
             self.w.uintv(rowspan)
+        if flags & CELL_HEIGHT:
+            self.w.uintv(height)
         if flags & CELL_WIDTH:
             self.w.uintv(width)
 

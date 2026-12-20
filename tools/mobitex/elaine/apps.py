@@ -31,6 +31,7 @@ DAYS = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')
 SKIES = (('sun', 'Sunny'), ('partly', 'Partly cloudy'), ('cloud', 'Cloudy'), ('rain', 'Rain'),
          ('snow', 'Snow'), ('storm', 'Thunderstorms'))
 CHART_POINTS = 24
+PICTURE_TOP, PICTURE_MIDDLE, PICTURE_BOTTOM = 3, 4, 5     # CmlIAlignEnum
 FLIGHTS = 4
 DEFAULT_DEPARTURE_S = 8 * 3600   # the time picker's first value: 08:00, seconds after midnight
 FLIGHT_WITH_STOP = 2             # the flight that has a stop unless nonstop ones were asked for
@@ -1054,10 +1055,62 @@ def styles(_fields):
     page.blockquote()
     page.text('A block quote is indented.')
     page.end()
+    _styles_pictures(page)
+    _styles_table_and_lists(page)
     page.para()
     page.text('Silver page: ')
-    _link(page, _app_url('styles/silver'), 'open')
+    page.link(href=_app_url('styles/silver'), title='Styles on silver')
+    page.text('open')
+    page.end()
     return _footer(page)
+
+
+def _styles_pictures(page):
+    """Picture alignment against the text, and vertical space"""
+    icon = art.app_icon('photo', art.SMALL_ICON)
+    for align, name in ((PICTURE_TOP, 'top'), (PICTURE_MIDDLE, 'middle'), (PICTURE_BOTTOM, 'bottom')):
+        page.text(name)
+        page.image(bitmap=icon, align=align)
+        page.text(' ')
+    page.br()
+    page.align('center')
+    page.image(bitmap=icon, vspace=4)
+    page.br()
+    page.align('left')
+    _small(page, 'centred, 4 pixels above and below')
+    page.para()
+
+
+def _styles_table_and_lists(page):
+    """Cell spacing, row alignment, cell height and no wrapping; a pop-up list and a multiple choice. A
+    single-choice list box (size > 0) is left out: the Palm VII leaves its first highlight standing after
+    another item is tapped and cuts its frame (docs/mobitex/web-clipping-pages.md)."""
+    page.table(border=1, spacing=3, padding=1)
+    page.tr(align='center', valign='bottom')
+    _cell(page, 'row', height=24)
+    _cell(page, 'centred, at the bottom')
+    page.end()
+    page.tr()
+    _cell(page, 'no wrap: one long line', nowrap=True, colspan=2)
+    page.end()
+    page.end()
+    page.para()
+    page.form(ROOT + 'echo')
+    page.text('One of a list ')
+    page.select('one')
+    for name in ('Pop-up', 'list', 'items'):
+        page.option(name)
+    page.end()
+    page.br()
+    page.text('Several of a list:\n')
+    page.select('many', size=3, multiple=True)
+    for name in ('First', 'Second', 'Third'):
+        page.option(name)
+    page.end()
+    page.br()
+    page.submit('Send')
+    page.end()
+    page.para()
 
 
 def styles_silver(_fields):
@@ -1093,7 +1146,7 @@ SECURE_PAGES = {'bank': bank, 'bank/accounts': bank_accounts, 'bank/transfer': b
 
 def page(url, path, post=None):
     """The CML of apps/... (path without the query), or None"""
-    name = path[len(APPS):].strip('/')
+    name = path[len(APPS):].split('#', 1)[0].strip('/')
     fields = _form_fields(url, post)
     if name in PAGES:
         return PAGES[name](fields)

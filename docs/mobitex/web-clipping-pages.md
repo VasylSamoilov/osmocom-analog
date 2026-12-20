@@ -35,17 +35,19 @@ them. The CML layouts are in `11-cml-clipper.md` section 3.
 | lists: bullets disc, square, circle; numbers 1, a, A, i, I; start number; per-item kind or number | ListUnordered, ListOrdered, ListItemNormal, ListItemCustom | F, H, G, P | all eight kinds; disc and square both a small square, circle an "o" | styles, maps (last step a bullet), scores, news |
 | definition list | ListDefinition, Term, Definition | F, G | term flush left, definition indented | reference, maps |
 | tables: width, alignment, border, cell spacing, cell padding, caption | Table, Caption | F, G, P | the border is drawn about twice the value thick; the caption goes **under** the table wherever it is in the page; no nested tables (G, error 0x1A11) | quotes, flights, cart, accounts |
-| table cells: header (bold), alignment, vertical alignment, column span, row span, width | TableHeader, TableData | F, G, P | all as named | scores (row span), cart (column span), weather (vertical alignment) |
+| table cells: header (bold), alignment, vertical alignment, column span, row span, width, height, no wrap; row alignment for all its cells; cell spacing | TableHeader, TableData, TableRow, Table | F, G, P | all as named | scores (row span), cart (column span), weather (vertical alignment), styles (spacing, row alignment, height, no wrap) |
 | pictures, 1 bit and **2 bits (four greys)**, embedded in the page | Image, Embedded | F, G (1 or 2 bits, at most 153 pixels wide, 63 KB), P (most PQA pictures are 2-bit) | four levels: white, light grey, dark grey, black | every app; `art.py` |
 | compressed pictures (scanline compression) | Image, BitmapFlags compressed | P (every PQA picture), F | drawn; the first row must have every byte sent (no row above it), else the columns left out are garbage | every picture is sent compressed when that is smaller |
 | full-screen picture | Image | G (content area 153 x 144) | 153 x 144 fills the content area under the title bar | photo |
-| picture alignment: left and right float (text around), centre, top, middle, bottom | Image align | F, H, P | floats with the text wrapping round them; centre, middle as named | news (left), shop (right) |
-| picture spacing | Image hspace, vspace | F, P | space beside or around the picture | news, shop |
+| picture alignment: left and right float (text around), centre, top, middle, bottom | Image align | F, H, P | floats with the text wrapping round them; top, middle and bottom all sit on the text line | news (left), shop (right), styles (top, middle, bottom) |
+| picture spacing | Image hspace, vspace | F, P | space beside, above and below the picture | news, shop (hspace), styles (vspace) |
+| floats ended | Clear | F, G (BR CLEAR) | the next text starts below the floating picture | news, shop |
 | picture border | Image border | F | a 1-pixel frame for any value but 0, drawn outside the picture's line: the next line covers its bottom edge (MBX-7, below) | test page `images` |
 | alternative text | Image alt | F, G, P | shown when there is no picture | test page `images`; weather icons have one |
 | picture inside a link | Hyperlink around Image | G, P | the picture is tappable | apps home |
 | link to a page over the air, with the over-the-air mark | Hyperlink href | F, G, P | underlined, the mark after it | all |
 | secure link (https), with the key mark | Hyperlink href https | F, G, P | the key mark; the page comes encrypted (our key, `server-key.md`) | flights (book), shop (check out), bank |
+| link title | Hyperlink HasTitle | F, G | nothing shown | styles (Silver page link) |
 | button link | Hyperlink IsButton | G (BUTTON attribute), F, P | a rounded button | all footers, news (Prev, Next), cart |
 | link to an anchor of the same page, no request | Hyperlink SameDoc + Anchor | F, G, P | scrolls to the anchor | reference (A to E, ^), news story (Top) |
 | mailto: link | Hyperlink href + LocalRef | G, P | opens iMessenger's New Message with To and Subject filled in; no over-the-air mark with the LocalRef flag | search results |
@@ -58,7 +60,8 @@ them. The CML layouts are in `11-cml-clipper.md` section 3.
 | radio buttons | InputRadio | F, G | **a row of push buttons**, one selected | flights, shop |
 | check boxes | InputCheckBox | F, G, P | check box with its text, both tappable | flights, search, check out |
 | pop-up list | Select size 0 + SelectItem / SelectItemCustom (value, selected) | F, G, P | a pop-up trigger with the selected item | weather, quotes, scores, flights, bank |
-| list box, multiple choice | Select size > 0, multiple | F, G | size > 0: a list of the items; multiple: check boxes | not used |
+| multiple choice | Select multiple | F, G | a check box per item, its text right-aligned with a colon added ("First:", "Second:"): the viewer's layout | styles |
+| list box, one choice | Select size > 0 | F, G | **faulty** (below): the first item stays highlighted after another is tapped, the frame is cut; the value sent is right. The built-in PQAs use only pop-ups | not used: styles has a pop-up |
 | text area | InputTextArea | F, G | dotted lines, scrolls as one writes | check out, bank |
 | hidden field | InputHidden | F, G, P | sent with the form | shop (item number), weather, bank |
 | submit and reset buttons | InputSubmit, InputReset | F, G, P | buttons; reset restores the first values | flights, bank |
@@ -93,8 +96,9 @@ edge. The same on the emulated Palm VII (same ROM). Measured on its screen:
 - Border values 1, 2, 3 and 5 all draw a 1-pixel frame; 0 draws none. The value is not the thickness
   (F says "width minus 1"; the Palm VII does not follow that).
 - The frame lies one pixel outside the picture, but the line it is on is only as high as the picture.
-  The next line is cleared before it is drawn and covers the bottom edge; the top edge survives because
-  it is drawn over the line before, which is already finished.
+  The next line covers the bottom edge; the top edge survives because it is drawn over the line before,
+  which is already finished. [inf: read from the screen pixels, not from the viewer's code: the next line
+  is cleared before it is drawn.]
 - vspace does not help (the frame grows with it). A paragraph break after the picture, or the picture as
   the last thing on the page, leaves the edge whole.
 
@@ -102,6 +106,25 @@ Elaine's page and conversion are correct (the bitmap and the border field decode
 viewer lays out a bordered picture. The test page now has a paragraph break after the bordered picture
 (label "border", value 1); its frame is whole (`palm-vii/web-images.png`). Frames that must be drawn round a
 picture can also use a table with a border (the cell gets the right height).
+
+## List box (one choice): stale highlight and cut frame
+
+Seen on the real Palm VII on the styles page (a SELECT of size 3 with three items, no MULTIPLE), and the
+same on the emulated Palm VII (`palm-vii/app-listbox.png`):
+
+- The first item is drawn highlighted when the page appears, with or without a SELECTED item. Tapping
+  another item highlights it but leaves the first one highlighted; tapping the first one again clears the
+  other. The form sends the item last tapped (`x=bbb` after tapping bbb, echo page), so only the drawing
+  is wrong: the viewer draws the first highlight itself and the list does not know it [inf].
+- The frame is one row taller than the items and parts of it are missing: on the left edge of the page
+  its left side is off the content area, and its right side below the last item is cut where the next
+  line or control is drawn (the same kind of overlap as MBX-7) [inf]. With nothing beside it the frame
+  is whole; with more items than its size the size is ignored and every item is shown.
+- Nothing in the CML is wrong: Select flags 1 (name, no multiple), size 3, SelectItem or
+  SelectItemCustom with the selected flag decode as sent. The built-in PQAs never use a list box (every
+  Select has size 0). The styles page now shows a pop-up for one choice and keeps the check-box list for
+  several; the check boxes' texts are right-aligned with a colon added by the viewer ("First:",
+  "Second:", "Third:"), which is why the shorter ones start further right.
 
 ## Sample applications
 
@@ -132,4 +155,6 @@ Screenshots (emulated Palm VII, 2026-12-20):
 | ![](palm-vii/app-scores.png) scores | ![](palm-vii/app-flights.png) flights | ![](palm-vii/app-flights-found.png) flights found |
 | ![](palm-vii/app-maps.png) maps | ![](palm-vii/app-search-results.png) search results | ![](palm-vii/app-reference.png) reference |
 | ![](palm-vii/app-shop.png) shop | ![](palm-vii/app-accounts.png) bank (https) | ![](palm-vii/app-photo.png) photo |
-| ![](palm-vii/app-styles.png) styles | ![](palm-vii/app-silver.png) silver page | ![](palm-vii/app-history.png) History list |
+| ![](palm-vii/app-styles.png) styles | ![](palm-vii/app-styles-forms.png) styles: pictures, table, lists | ![](palm-vii/app-silver.png) silver page |
+| ![](palm-vii/app-history.png) History list | ![](palm-vii/app-chart.png) quote, chart view | ![](palm-vii/app-section.png) news section |
+| ![](palm-vii/app-booked.png) booked (https POST) | ![](palm-vii/app-listbox.png) list box: two items highlighted | |
