@@ -110,7 +110,20 @@ def secure_answer(request):
     if isinstance(result, pages.ErrorReply):
         return result.response
     head = ctp.secure_head(compressed_with(body))
-    return ctp.data_response(palmsec.seal_response(session, head + result.content))
+    content = pages.converted(result, conversion_of(body), from_os41(body)).content
+    return ctp.data_response(palmsec.seal_response(session, head + content))
+
+
+def conversion_of(url):
+    """The conversion a URL request asks for (ctpExtConvertTo), 5-bit CML without it"""
+    extensions = dict(url.extensions or [])
+    return extensions[ctp.EXT_CONVERT_TO][0] if extensions.get(ctp.EXT_CONVERT_TO) else ctp.CONV_CML
+
+
+def from_os41(url):
+    """A URL request from Palm OS 4.1: only its INet library writes request extensions above
+    ctpExtConvertTo; the requests of Palm OS 3.2 and 3.5 are the same"""
+    return max((ext_id for ext_id, _ in url.extensions or []), default=0) > ctp.EXT_CONVERT_TO
 
 
 def compressed_with(url):
@@ -131,7 +144,7 @@ def url_answer(url, man):
         log.info('  empty URL (multi-datagram address probe): the smallest page')
         return ctp.url_page(pages.TEST_PAGES['min']())
     extensions = dict(url.extensions or [])
-    conversion = extensions[ctp.EXT_CONVERT_TO][0] if extensions.get(ctp.EXT_CONVERT_TO) else ctp.CONV_CML
+    conversion = conversion_of(url)
     if conversion == ctp.CONV_NONE and pages.split_url(url.url)[1] == activation.DOWNLOAD_PATH:
         body = activation.download(man, url.url, settings.SPOOL, settings.DOMAIN)
         if body is None:
@@ -144,7 +157,7 @@ def url_answer(url, man):
     if conversion in (ctp.CONV_NONE, ctp.CONV_NONE_LZ77):
         return pages.native_response(url.url, url.post, conversion, ctp.EXT_INC_HTTP_RESPONSE in extensions,
                                      url.max_kb, url.part)
-    return pages.url_response(url.url, url.post, compressed_with(url))
+    return pages.url_response(url.url, url.post, compressed_with(url), conversion, from_os41(url))
 
 
 def ctp_answer(man, request):

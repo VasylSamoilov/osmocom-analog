@@ -456,9 +456,20 @@ def url_result(url, post=None):
     return Page(_index_page())      # a host we have no pages for (the built-in PQAs): the test index
 
 
-def url_response(url, post=None, extensions=()):
+def converted(page, conversion, os41=False):
+    """The page in the CML a conversion asks for: 8-bit for ctpConvCML8Bit (os41: in the layout of the
+    Palm OS 4.1 viewer), else 5-bit"""
+    if conversion == ctp.CONV_CML8:
+        return Page(cml.eight_bit(page.content, os41))
+    return page
+
+
+def url_response(url, post=None, extensions=(), conversion=ctp.CONV_CML, os41=False):
+    """The response to a URL. os41: the request came from Palm OS 4.1."""
     result = url_result(url, post)
-    return result.response if isinstance(result, ErrorReply) else page_response(result, extensions)
+    if isinstance(result, ErrorReply):
+        return result.response
+    return page_response(converted(result, conversion, os41), extensions)
 
 
 def _native_extensions(mime, compressed, untruncated_size):

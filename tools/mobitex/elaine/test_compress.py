@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Unit tests of the CML widths and compressions Elaine answers with: python3 -m unittest test_compress"""
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cml  # noqa: E402
+import ctp  # noqa: E402
+import elaine  # noqa: E402
+import pages  # noqa: E402
+from bitstream import BitReader, BitWriter  # noqa: E402
+
+MAN = 0x01ABCD
+URL_EXTENSIONS = 1            # F(1) of a URL request: extensions follow
+
+
+def url_request(url, extensions=()):
+    """A URL request in the clear as Clipper sends it, with the URL in 8-bit form and the extensions
+    [(id, bytes)] given"""
+    w = BitWriter()
+    w.put(1, 1)
+    w.uintv(0)
+    w.align()
+    for value in (ctp.VERSION, ctp.CMD_URL, 0x8001):
+        w.uintv(value)
+    w.put(0, 1)
+    for value in (0, 0, 1, 0):
+        w.uintv(value)
+    w.put(1, 1)
+    w.put(0, 3)
+    w.put(0, 1)
+    w.put_bytes(url.split('://', 1)[1].encode() + b'\0')
+    w.put(URL_EXTENSIONS if extensions else 0, 1)
+    for ext_id, value in extensions:
+        w.put(ext_id, 8)
+        if ext_id >= ctp.EXT_LONG:
+            w.put(len(value), 8)
+            w.put_bytes(value)
+    if extensions:
+        w.put(0, 8)
+    w.uintv(0)
+    w.uintv(0)
+    w.put(0, 1)
+    return w.getvalue()
+
+
+def page_of(response):
+    """(extensions, content) of a CTP page response"""
+    r = BitReader(response)
+    size, result = r.uintv(), r.uintv()
+    assert size == len(response) and result == ctp.RESULT_OK
+    assert r.bit() == 0
+    extensions = []
+    if r.bit():
+        while True:
+            ext_id = r.bits(8)
+            if ext_id == 0:
+                break
+            extensions.append((ext_id, bytes(r.bits(8) for _ in range(r.bits(8)))))
+    return extensions, r.rest()
+
+
+def answer(url, extensions=()):
+    return elaine.ctp_answer(MAN, ctp.decode_request(url_request(url, extensions)))
+
+
+class EightBitCML(unittest.TestCase):
+    def test_attribute_widths(self):
+        """Bool 8 bits, Fixed(5) 8 bits, U16 16 bits, Fixed(8) 8 bits, characters and tags 8 bits"""
+        page = cml.CML('A')
+        page.hr(width=50, percent=True, size=2)
+        page.heading(1)
+        page.end()
+        self.assertEqual(cml.eight_bit(page.finish()).hex(' '),
+                         '41 00 01 09 11 00 02 32 01 0a 00 00 01 71')
+
+    def test_uintv_is_32_bits(self):
+        page = cml.CML('')
+        page.timepicker('t', 7)
+        self.assertEqual(cml.eight_bit(page.finish()).hex(' '),
+                         '00 01 2e 01 00 00 00 07 74 00 01 71')
+
+    def test_image_spacing_32_bits_on_os_3_and_8_bits_on_os_4_1(self):
+        page = cml.CML('')
+        page.image(alt='x', hspace=2)
+        five = page.finish()
+        self.assertEqual(cml.eight_bit(five).hex(' '), '00 01 34 48 00 00 00 02 78 00 01 71')
+        self.assertEqual(cml.eight_bit(five, os41=True).hex(' '), '00 01 34 48 02 78 00 01 71')
+
+    def test_runs_and_escapes_become_bytes(self):
+        page = cml.CML('')
+        page.text('a B 12\n')
+        self.assertEqual(cml.eight_bit(page.finish()), b'\x00a B 12\x04\x01\x71')
+
+    def test_control_bytes_are_not_text(self):
+        page = cml.CML('')
+        page.text('\x01')
+        self.assertEqual(cml.eight_bit(page.finish()), b'\x00?\x01\x71')
+
+    def test_every_test_page_keeps_its_content(self):
+        for path in list(pages.TEST_PAGES) + ['size/1024', 'apps', 'apps/weather']:
+            with self.subTest(path=path):
+                five = pages.url_result(pages.TEST + path).content
+                eight, tokens = cml.recode(five)
+                again, tokens8 = cml.recode(eight, source_eight=True, target_eight=True)
+                self.assertEqual(again, eight)
+                self.assertEqual(tokens8, tokens)
+
+
+class Conversion8Bit(unittest.TestCase):
+    def test_conversion_1_answered_with_8_bit_cml(self):
+        url = pages.TEST + 'form'
+        extensions, content = page_of(answer(url, [(ctp.EXT_CONVERT_TO, bytes([ctp.CONV_CML8]))]))
+        self.assertEqual(extensions, [])
+        self.assertEqual(content, cml.eight_bit(pages.url_result(url).content))
+
+    def test_conversion_1_in_the_layout_of_the_os_that_asks(self):
+        """A request with an extension above ctpExtConvertTo comes from Palm OS 4.1"""
+        url = pages.TEST + 'apps/news'
+        five = pages.url_result(url).content
+        conv1 = (ctp.EXT_CONVERT_TO, bytes([ctp.CONV_CML8]))
+        self.assertEqual(page_of(answer(url, [conv1]))[1], cml.eight_bit(five))
+        self.assertEqual(page_of(answer(url, [conv1, (0x8C, b'\0')]))[1], cml.eight_bit(five, os41=True))
+        self.assertNotEqual(cml.eight_bit(five), cml.eight_bit(five, os41=True))
+
+    def test_no_conversion_extension_answered_with_5_bit_cml(self):
+        url = pages.TEST + 'form'
+        self.assertEqual(page_of(answer(url))[1], pages.url_result(url).content)
+
+
+if __name__ == '__main__':
+    unittest.main()

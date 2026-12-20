@@ -38,6 +38,8 @@ TAGS = dict(anchor=0x00, bgcolor=0x01, textcolor=0x02, linkcolor=0x03, textsize=
             radio=0x24, checkbox=0x25, submit=0x26, reset=0x27, hidden=0x28, textarea=0x29, select=0x2A,
             option=0x2B, optioncustom=0x2C, date=0x2D, time=0x2E, table=0x2F, tr=0x30, caption=0x31, td=0x32,
             th=0x33, image=0x34, run8=0x70, end=0x71)
+TAG_NAMES = {number: name for name, number in TAGS.items()}
+TAG_NAMES.update({TAGS['h1'] + level: 'h%d' % (level + 1) for level in range(1, 6)})
 ALIGN = dict(left=0, center=1, right=2)
 VALIGN = dict(top=0, middle=1, bottom=2)
 ALIGN_NONE = 3                # CmlAlignEnum / CmlVAlignEnum: not given
@@ -81,6 +83,7 @@ IMAGE_FLAG_BITS = 8
 IMAGE_ALIGN_BITS = 3
 
 TABLE_ALIGN, TABLE_WIDTH, TABLE_BORDER, TABLE_SPACING, TABLE_PADDING = 0x01, 0x02, 0x04, 0x08, 0x10
+TABLE_KEEP_ROW, TABLE_KEEP_COLUMN = 0x20, 0x40
 TABLE_FLAG_BITS = 7
 CELL_ALIGN, CELL_VALIGN, CELL_COLSPAN, CELL_ROWSPAN = 0x01, 0x02, 0x04, 0x08
 CELL_HEIGHT, CELL_WIDTH, CELL_NOWRAP = 0x10, 0x20, 0x40
@@ -100,6 +103,7 @@ PHOTO_COLOURS = 256           # a picture with more distinct colours is a photo 
 BITMAP_CELL_MAX_WIDTH = 76    # pixels a web picture may have in a table cell: two fit side by side
 BITMAP_COMPRESSED = 0x8000    # BitmapFlagsType compressed: scanline compression
 BITMAP_VERSION = 1
+BITMAP_HEADER = 16            # bytes of a BitmapType header without a colour table
 
 
 def _five(c):
@@ -487,6 +491,351 @@ class CML:
         self.w.put(1, 1)
         self.w.uintv(value)
         self.textz(name)
+
+
+class CMLError(ValueError):
+    pass
+
+
+class _Recoder:
+    """Reads a CML document of one width and writes it again in the other (or the same) width. In an
+    8-bit document a character is one byte; Bool is 8 bits, Fixed(n) n rounded up to whole bytes, and
+    UIntV, U16 and U8 are 32, 16 and 8 bits (11-cml-clipper.md 3.1). Every value read is kept in tokens.
+    os41: the Palm OS 4.1 viewer's layout, which reads an image's hspace and vspace as U8, not UIntV."""
+
+    def __init__(self, data, source_eight, target_eight, os41=False):
+        self.r = bitstream.BitReader(data)
+        self.w = bitstream.BitWriter()
+        self.source_eight = source_eight
+        self.target_eight = target_eight
+        self.os41 = os41
+        self.tokens = []
+
+    # ---- attribute primitives ----
+    def _field(self, kind, bits5, bits8):
+        """A number of bits5 bits (None: a UIntV) in a 5-bit document and bits8 bits in an 8-bit one"""
+        if self.source_eight:
+            value = self.r.bits(bits8)
+        else:
+            value = self.r.uintv() if bits5 is None else self.r.bits(bits5)
+        if self.target_eight:
+            self.w.put(value, bits8)
+        elif bits5 is None:
+            self.w.uintv(value)
+        else:
+            self.w.put(value, bits5)
+        self.tokens.append((kind, value))
+        return value
+
+    def bool(self):
+        return self._field('bool', 1, 8)
+
+    def fixed(self, bits):
+        return self._field('fixed', bits, (bits + 7) // 8 * 8)
+
+    def colour(self):
+        return self._field('colour', 8, 8)
+
+    def u8(self):
+        return self._field('u8', None, 8)
+
+    def u16(self):
+        return self._field('u16', None, 16)
+
+    def uintv(self):
+        return self._field('uintv', None, 32)
+
+    # ---- characters ----
+    def _char(self, code):
+        self.w.put(code, 8 if self.target_eight else CHAR_BITS)
+
+    def _literal(self, byte):
+        """A character outside the control codes: in a 5-bit document a letter, a space or an escaped byte;
+        an 8-bit document cannot carry the bytes of the control codes 0 to 5 as text"""
+        self.tokens.append(('char', byte))
+        if self.target_eight:
+            self._char(byte if byte > CHAR_SPACE else ord('?'))
+        elif byte == ord(' '):
+            self._char(CHAR_SPACE)
+        elif ord('a') <= byte <= ord('z'):
+            self._char(byte - LETTER_OFFSET)
+        else:
+            self._char(CHAR_ESCAPE)
+            self.w.put(byte, 8)
+
+    def _run(self):
+        """The bytes of an 8-bit run in a 5-bit document, up to the 0 or 1 that ends it; that byte"""
+        while True:
+            byte = self.r.bits(8)
+            if byte in (CHAR_END, CHAR_TAG):
+                return byte
+            self._literal(byte)
+
+    def _tag(self):
+        """The tag after a start code; an 8-bit run of a 5-bit document is read here: None when a 0 ends it"""
+        tag = self.r.bits(TAG_BITS)
+        if tag != TAGS['run8'] or self.source_eight:
+            return tag
+        if self._run() == CHAR_END:
+            return None
+        tag = self.r.bits(TAG_BITS)
+        if tag == TAGS['run8']:
+            raise CMLError('8-bit run directly after another')
+        return tag
+
+    def text(self):
+        """Characters up to an end code (returns 0) or a tag other than the 8-bit run (returns the tag)"""
+        while True:
+            code = self.r.bits(8 if self.source_eight else CHAR_BITS)
+            if code == CHAR_TAG:
+                tag = self._tag()
+                if tag is not None:
+                    return tag
+            elif code == CHAR_END:
+                return CHAR_END
+            elif code == CHAR_ESCAPE:
+                self._literal(self.r.bits(8))
+            elif code in (CHAR_PARAGRAPH, CHAR_LINE_BREAK):
+                self.tokens.append(('code', code))
+                self._char(code)
+            elif code == CHAR_SPACE:
+                self._literal(ord(' '))
+            elif self.source_eight:
+                self._literal(code)
+            else:
+                self._literal(code + LETTER_OFFSET)
+
+    def textz(self):
+        if self.text() != CHAR_END:
+            raise CMLError('tag inside a string')
+        self.tokens.append(('textz-end', 0))
+        self._char(CHAR_END)
+
+    def bitmap(self):
+        """ALIGN, then a Palm OS BitmapType, as long as the viewer takes it (11-cml-clipper.md 3.4)"""
+        self.r.align()
+        self.w.align()
+        start = self.r.position // 8
+        head = self.r.data[start:start + BITMAP_HEADER]
+        if len(head) < BITMAP_HEADER:
+            raise CMLError('bitmap header cut')
+        if head[6] & 0x80:
+            size = int.from_bytes(self.r.data[start + BITMAP_HEADER:start + BITMAP_HEADER + 2], 'big') + \
+                BITMAP_HEADER + 2
+        else:
+            size = int.from_bytes(head[4:6], 'big') * int.from_bytes(head[2:4], 'big') + BITMAP_HEADER
+        bitmap = self.r.byte_string(size)
+        if len(bitmap) < size:
+            raise CMLError('bitmap cut')
+        self.w.put_bytes(bitmap)
+        self.tokens.append(('bitmap', bitmap))
+
+    # ---- tags ----
+    def _choice(self):
+        flags = self.fixed(CHOICE_FLAG_BITS)
+        for flag in (CHOICE_NAME, CHOICE_VALUE, CHOICE_TEXT):
+            if flags & flag:
+                self.textz()
+
+    def _named(self, bits):
+        """Fixed(bits) flags 1 name, 2 value; the strings given"""
+        flags = self.fixed(bits)
+        for flag in (INPUT_NAME, INPUT_VALUE):
+            if flags & flag:
+                self.textz()
+
+    def _link(self):
+        flags = self.fixed(LINK_FLAG_BITS)
+        if flags & LINK_LOCAL:
+            if flags & LINK_FRAGMENT:
+                self.textz()
+        elif flags & LINK_PAGE:
+            self.u16()
+            if flags & LINK_FRAGMENT:
+                self.textz()
+        elif flags & LINK_HREF:
+            self.textz()
+        else:
+            self.u16()
+            self.u16()
+        if flags & LINK_TITLE:
+            self.textz()
+
+    def _image(self):
+        flags = self.fixed(IMAGE_FLAG_BITS)
+        if flags & IMAGE_PQA_INDEX:
+            self.u16()
+        if flags & IMAGE_ALIGN:
+            self.fixed(IMAGE_ALIGN_BITS)
+        if flags & IMAGE_BORDER:
+            self.u8()
+        for flag in (IMAGE_HSPACE, IMAGE_VSPACE):
+            if flags & flag:
+                if self.os41:
+                    self.u8()
+                else:
+                    self.uintv()
+        for flag in (IMAGE_SRC, IMAGE_ALT):
+            if flags & flag:
+                self.textz()
+        if flags & IMAGE_EMBEDDED:
+            self.bitmap()
+
+    def _hr(self):
+        flags = self.fixed(HR_FLAG_BITS)
+        if flags & HR_SIZE_WIDTH:
+            self.u16()
+            if flags & HR_PERCENT:
+                self.fixed(8)
+            else:
+                self.u16()
+
+    def _table(self):
+        flags = self.fixed(TABLE_FLAG_BITS)
+        if flags & TABLE_ALIGN:
+            self.fixed(ALIGN_BITS)
+        if flags & TABLE_WIDTH:
+            self.u16()
+        for flag in (TABLE_BORDER, TABLE_SPACING, TABLE_PADDING, TABLE_KEEP_ROW, TABLE_KEEP_COLUMN):
+            if flags & flag:
+                self.u8()
+
+    def _cell(self):
+        flags = self.fixed(CELL_FLAG_BITS)
+        for flag in (CELL_ALIGN, CELL_VALIGN):
+            if flags & flag:
+                self.fixed(ALIGN_BITS)
+        for flag in (CELL_COLSPAN, CELL_ROWSPAN):
+            if flags & flag:
+                self.u8()
+        for flag in (CELL_HEIGHT, CELL_WIDTH):
+            if flags & flag:
+                self.u16()
+
+    def _form(self):
+        self.u16()
+        if self.fixed(FORM_FLAG_BITS) & FORM_FLAGS:
+            self.bool()
+            self.textz()
+            self.textz()
+
+    def _attributes(self, tag):  # noqa: C901, PLR0912, PLR0915 one branch per tag layout
+        name = TAG_NAMES.get(tag)
+        if name in ('anchor', 'history', 'option'):
+            self.textz()
+        elif name in ('bgcolor', 'textcolor'):
+            for _ in range(3):
+                self.colour()
+        elif name == 'linkcolor':
+            self.fixed(2)
+            for _ in range(3):
+                self.colour()
+        elif name == 'textsize':
+            self.fixed(TEXTSIZE_BITS)
+        elif name in ('align', 'clear'):
+            self.fixed(ALIGN_BITS)
+        elif name == 'hr':
+            self._hr()
+        elif TAGS['h1'] <= tag <= TAGS['h1'] + 5:
+            if self.bool():
+                self.fixed(ALIGN_BITS)
+        elif name == 'link':
+            self._link()
+        elif name == 'isindex':
+            action = self.bool()
+            self.textz()
+            if action:
+                self.textz()
+        elif name == 'ol':
+            self.fixed(LIST_KIND_BITS)
+            self.u16()
+        elif name == 'ul':
+            self.fixed(LIST_KIND_BITS)
+        elif name == 'licustom':
+            flags = self.fixed(LIST_ITEM_FLAG_BITS)
+            if flags & LIST_ITEM_KIND:
+                self.fixed(LIST_KIND_BITS)
+            if flags & LIST_ITEM_VALUE:
+                self.u16()
+        elif name == 'form':
+            self._form()
+        elif name in ('text', 'password'):
+            self.u16()
+            self.u16()
+            self._named(2)
+        elif name == 'radio':
+            self.u16()
+            self._choice()
+        elif name == 'checkbox':
+            self._choice()
+        elif name in ('submit', 'hidden'):
+            self._named(2)
+        elif name == 'reset':
+            if self.fixed(1):
+                self.textz()
+        elif name == 'textarea':
+            self.u16()
+            self.u16()
+            if self.fixed(1):
+                self.textz()
+            self.textz()
+        elif name == 'select':
+            flags = self.fixed(2)
+            self.u16()
+            if flags & SELECT_NAME:
+                self.textz()
+        elif name == 'optioncustom':
+            flags = self.fixed(2)
+            if flags & OPTION_VALUE:
+                self.textz()
+            self.textz()
+        elif name in ('date', 'time'):
+            named = self.fixed(1)
+            self.uintv()
+            if named:
+                self.textz()
+        elif name == 'table':
+            self._table()
+        elif name in ('tr', 'caption'):
+            if self.bool() and name == 'tr':
+                self.fixed(ALIGN_BITS)
+                self.fixed(ALIGN_BITS)
+        elif name in ('td', 'th'):
+            self._cell()
+        elif name == 'image':
+            self._image()
+        elif name is None:
+            raise CMLError('tag 0x%02X not known' % tag)
+
+    def document(self):
+        """The title, then the content up to CMLEnd"""
+        self.textz()
+        while True:
+            tag = self.text()
+            if tag == CHAR_END:
+                self.tokens.append(('end', 0))
+                self._char(CHAR_END)
+                continue
+            self.tokens.append(('tag', tag))
+            self._char(CHAR_TAG)
+            self.w.put(tag, TAG_BITS)
+            if tag == TAGS['end']:
+                return self.w.getvalue()
+            self._attributes(tag)
+
+
+def recode(data, source_eight=False, target_eight=True, os41=False):
+    """(document, tokens): a CML document written again in the target width; the tokens are the values
+    read, the same for a document in either width. os41: the layout of the Palm OS 4.1 viewer (_Recoder).
+    Raises CMLError or EndOfData for a broken document."""
+    recoder = _Recoder(data, source_eight, target_eight, os41)
+    return recoder.document(), recoder.tokens
+
+
+def eight_bit(data, os41=False):
+    """A 5-bit CML document as an 8-bit one (compression id 0, CmlConvCML8Bit) for the Palm OS 3.2 and 3.5
+    viewers, or with os41 for the Palm OS 4.1 one"""
+    return recode(data, os41=os41)[0]
 
 
 def _scanline_compressed(data, row_bytes):
