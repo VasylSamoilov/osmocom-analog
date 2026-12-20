@@ -2636,7 +2636,7 @@ void mobitex_mpak_return(uint32_t sender_man, uint32_t addressee_man, uint8_t cl
 			       payload, len);
 	LOGP(DDSP, LOGL_NOTICE, "MPAK from MAN=%06X to MAN=%06X returned to its sender, traffic state %d.\n",
 	     sender_man, addressee_man, ts & MPAK_TRAFFIC_STATE_MASK);
-	link_mpak_queue(mobitex, sender_man, mpak, n);
+	link_return_queue(mobitex, sender_man, mpak, n);
 }
 
 /* Base mode: queue a text MPAK as a downlink MRM, until the mobile acknowledges it. The mailbox

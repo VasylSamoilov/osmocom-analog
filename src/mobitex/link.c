@@ -288,23 +288,60 @@ static mobitex_mrm_t *link_queue_take(mobitex_t *mobitex, mobitex_mobile_t *mo)
 	return mrm;
 }
 
+static void link_mpak_enqueue(mobitex_t *mobitex, uint32_t dest_man, const uint8_t *mpak, int mpak_len,
+			      enum mobitex_mrm_kind kind);
+static int link_sender_known(mobitex_t *mobitex, uint32_t sender);
+
+/* A copy of an MPAK queued back to its sender, a mobile or a personal subscription, with the
+ * traffic state; one to a sender not known here is only logged */
+void link_return_queue(mobitex_t *mobitex, uint32_t sender, const uint8_t *back, int mpak_len)
+{
+	if (!link_is_group(sender) && link_sender_known(mobitex, sender)) {
+		link_mpak_enqueue(mobitex, sender, back, mpak_len, MOBITEX_MRM_RETURN);
+		return;
+	}
+	LOGP_CHAN(DDSP, LOGL_NOTICE, "Return to MAN=%06X discarded: that sender is not known here.\n", sender);
+}
+
+/* A return that cannot reach its sender is not returned again (MIS L13411-13413: it goes to the
+ * sender's mailbox or is lost) */
+static void link_return_lost(mobitex_t *mobitex, const mobitex_mrm_t *mrm)
+{
+	LOGP_CHAN(DDSP, LOGL_NOTICE, "Return of an MPAK from MAN=%06X to MAN=%06X discarded: it cannot reach its "
+		  "sender.\n", link_mpak_sender(mrm), link_mpak_addressee(mrm));
+}
+
 /* The network returns an MPAK it could not deliver (or the copy of one put in the mailbox, or a
  * positive acknowledgement) to its sender, the reason in the traffic state (MASC/MPAK Traffic
- * Handling Principles). The senders here are the network itself (DTESERV, text messages: logged)
- * and the gateway, which passes the return on to its server. */
+ * Handling Principles). The network itself (DTESERV, text messages) only logs it, the gateway passes
+ * it on to its server, and a mobile or personal subscription that sent the MPAK on the uplink gets
+ * the copy queued; its positive acknowledgement is queued by link_posack_send. An MPAK from the TUN
+ * device whose IP source is a mobile's address was not sent by that mobile and is only logged. */
 static void link_mpak_return(mobitex_t *mobitex, const mobitex_mrm_t *mrm, int traffic_state, int posack)
 {
 	uint32_t sender = link_mpak_sender(mrm);
 	const char *who = (sender == mobitex->tx_base_man) ? "the network"
-			: mobitex_gw_is_sender(sender) ? "the gateway" : "MAN";
+			: mobitex_gw_is_sender(sender) ? "the gateway" : "its sender";
 	const char *what = posack ? "delivered (POSACK_F)"
 			 : (traffic_state == MPAK_TS_IN_MAIL) ? "put in the mailbox" : "not delivered";
+	uint8_t back[MOBITEX_FRAME_DATA_BYTES];
 
+	if (mrm->kind == MOBITEX_MRM_RETURN) {
+		link_return_lost(mobitex, mrm);
+		return;
+	}
 	LOGP_CHAN(DDSP, (traffic_state == MPAK_TS_IN_MAIL || posack) ? LOGL_INFO : LOGL_NOTICE,
 		  "MPAK from MAN=%06X to MAN=%06X (%d bytes) %s, returned to %s with traffic state %s.\n",
 		  sender, link_mpak_addressee(mrm), mrm->len, what, who, mobitex_traffic_state_name(traffic_state));
-	if (mobitex_gw_is_sender(sender))
+	if (mobitex_gw_is_sender(sender)) {
 		mobitex_gw_returned(mrm->data, mrm->len, traffic_state, posack);
+		return;
+	}
+	if (posack || mrm->kind != MOBITEX_MRM_SWITCHED)
+		return;
+	memcpy(back, mrm->data, mrm->len);
+	link_set_traffic_state(back, traffic_state);
+	link_return_queue(mobitex, sender, back, mrm->len);
 }
 
 /* A positive acknowledgement that cannot reach the sender is discarded, never put in the mailbox
@@ -316,8 +353,9 @@ static void link_posack_discard(mobitex_t *mobitex, mobitex_mrm_t *mrm, const ch
 	free(mrm);
 }
 
-/* An MPAK into the mobile's mailbox, its sender told with IN_MAIL; returns 0 (logged) when the
- * mailbox is full. Takes the MPAK over when it returns 1. */
+/* An MPAK into the mobile's mailbox, its sender told with IN_MAIL (not for a return, which goes to
+ * its own sender's mailbox); returns 0 (logged) when the mailbox is full. Takes the MPAK over when
+ * it returns 1. */
 static int link_mailbox_put(mobitex_t *mobitex, mobitex_mobile_t *mo, mobitex_mrm_t *mrm)
 {
 	if (mo->mailboxed >= mobitex->link.mailbox_size) {
@@ -329,15 +367,23 @@ static int link_mailbox_put(mobitex_t *mobitex, mobitex_mobile_t *mo, mobitex_mr
 	mrm->tries = 0;
 	link_fifo_put(&mo->mailbox, mrm);
 	mo->mailboxed++;
-	link_mpak_return(mobitex, mrm, MPAK_TS_IN_MAIL, 0);
+	if (mrm->kind == MOBITEX_MRM_RETURN)
+		LOGP_CHAN(DDSP, LOGL_INFO, "Return of an MPAK from MAN=%06X to MAN=%06X kept in the mailbox of its "
+			  "sender.\n", link_mpak_sender(mrm), link_mpak_addressee(mrm));
+	else
+		link_mpak_return(mobitex, mrm, MPAK_TS_IN_MAIL, 0);
 	return 1;
 }
 
 /* Whether the mailbox may keep the MPAK: one with MAILBOX_F when the mobile subscribes to the
  * mailbox, and a DTESERV MPAK of the network's with MAILBOX_F (LIVE, GROUPLIST, AREALIST) even when
- * it does not (MIS L16221-16224, L16438-16441, L17015-17018) */
+ * it does not (MIS L16221-16224, L16438-16441, L17015-17018). A return that cannot reach its sender
+ * goes to the sender's mailbox without the flag (MIS L13411-13413); a positive acknowledgement
+ * never does. */
 static int link_mailbox_takes(const mobitex_t *mobitex, const mobitex_mrm_t *mrm)
 {
+	if (mrm->kind == MOBITEX_MRM_RETURN)
+		return mobitex->link.mailbox;
 	if (!(mrm->data[MPAK_FLAGS] & MPAK_FLAG_MAILBOX))
 		return 0;
 	return mobitex->link.mailbox
@@ -350,7 +396,7 @@ static int link_mailbox_takes(const mobitex_t *mobitex, const mobitex_mrm_t *mrm
 static void link_mpak_undeliverable(mobitex_t *mobitex, mobitex_mobile_t *mo, mobitex_mrm_t *mrm,
 				    int traffic_state)
 {
-	if (mrm->posack_copy) {
+	if (mrm->kind == MOBITEX_MRM_POSACK) {
 		link_posack_discard(mobitex, mrm, "the sender cannot be reached");
 		return;
 	}
@@ -705,7 +751,7 @@ int link_mpak_queued(mobitex_t *mobitex, uint32_t man)
 }
 
 /* Whether an MPAK to man for which same(mpak, len, arg) is true waits in the queue it goes into, the one being sent
- * and not yet acknowledged included. Positive acknowledgements on their way back are not looked at. */
+ * and not yet acknowledged included. Positive acknowledgements and returns on their way back are not looked at. */
 int link_mpak_waiting(mobitex_t *mobitex, uint32_t man, int (*same)(const uint8_t *mpak, int len, const void *arg),
 		      const void *arg)
 {
@@ -716,7 +762,7 @@ int link_mpak_waiting(mobitex_t *mobitex, uint32_t man, int (*same)(const uint8_
 		return 0;
 	mo = link_mobile_get(mobitex, man, 0);
 	for (mrm = mo ? mo->queue : NULL; mrm; mrm = mrm->next) {
-		if (!mrm->posack_copy && same(mrm->data, mrm->len, arg))
+		if (mrm->kind == MOBITEX_MRM_MPAK && same(mrm->data, mrm->len, arg))
 			return 1;
 	}
 	return 0;
@@ -793,15 +839,15 @@ static void link_mpak_stamp_time(const mobitex_t *mobitex, mobitex_mrm_t *mrm)
 	link_time_stamp(mobitex, stamp);
 }
 
-/* An MPAK to a personal subscription logged in nowhere. With MAILBOX_F and the mailbox on, it is kept in the
- * mailbox of an entry for the subscription's MAN until the subscription logs in (MIS L2276-2278); the entry is
- * inactive and never polled, so it takes no part in the traffic. Otherwise the MPAK goes back to its sender with
- * NO_TRANSFER. Takes the MPAK over. */
+/* An MPAK to a personal subscription logged in nowhere. When the mailbox may keep it (link_mailbox_takes), it is
+ * kept in the mailbox of an entry for the subscription's MAN until the subscription logs in (MIS L2276-2278); the
+ * entry is inactive and never polled, so it takes no part in the traffic. Otherwise the MPAK goes back to its sender
+ * with NO_TRANSFER. Takes the MPAK over. */
 static void link_mpak_at_rest(mobitex_t *mobitex, uint32_t man, mobitex_mrm_t *mrm)
 {
 	mobitex_mobile_t *mo = NULL;
 
-	if ((mrm->data[MPAK_FLAGS] & MPAK_FLAG_MAILBOX) && mobitex->link.mailbox)
+	if (link_mailbox_takes(mobitex, mrm))
 		mo = link_mobile_get(mobitex, man, 1);
 	if (!mo) {
 		link_mpak_return(mobitex, mrm, MPAK_TS_NO_TRANSFER, 0);
@@ -846,7 +892,7 @@ int link_psub_login(mobitex_t *mobitex, uint32_t man, uint32_t terminal)
 /* A copy of a downlink MPAK to queue, stamped with the time, or NULL (logged) when it does not fit
  * one MRM or there is no memory */
 static mobitex_mrm_t *link_mrm_new(const mobitex_t *mobitex, uint32_t dest_man, const uint8_t *mpak, int mpak_len,
-				   int posack_copy)
+				   enum mobitex_mrm_kind kind)
 {
 	mobitex_mrm_t *mrm;
 
@@ -862,7 +908,7 @@ static mobitex_mrm_t *link_mrm_new(const mobitex_t *mobitex, uint32_t dest_man, 
 	}
 	memcpy(mrm->data, mpak, mpak_len);
 	mrm->len = mpak_len;
-	mrm->posack_copy = posack_copy;
+	mrm->kind = kind;
 	link_mpak_stamp_time(mobitex, mrm);
 	return mrm;
 }
@@ -874,13 +920,18 @@ static int link_queue_full(const mobitex_t *mobitex, const mobitex_mobile_t *mo)
 }
 
 /* An MPAK that finds the queue full goes back to its sender with CONGEST; a positive acknowledgement
- * is discarded. Takes the MPAK over. */
-static void link_mpak_congest(mobitex_t *mobitex, const mobitex_mobile_t *mo, uint32_t queue_man, mobitex_mrm_t *mrm)
+ * is discarded, and a return goes to the mailbox of its sender or is discarded as one that cannot
+ * reach it. Takes the MPAK over. */
+static void link_mpak_congest(mobitex_t *mobitex, mobitex_mobile_t *mo, uint32_t queue_man, mobitex_mrm_t *mrm)
 {
 	LOGP_CHAN(DDSP, LOGL_NOTICE, "Queue full (MAN=%06X: %d of %d, base: %d of %d).\n", queue_man,
 		  mo->queued, mobitex->link.mobile_queue, mobitex->link_pending, mobitex->link.pending_queue);
-	if (mrm->posack_copy) {
+	if (mrm->kind == MOBITEX_MRM_POSACK) {
 		link_posack_discard(mobitex, mrm, "the queue is full");
+		return;
+	}
+	if (mrm->kind == MOBITEX_MRM_RETURN) {
+		link_mpak_undeliverable(mobitex, mo, mrm, MPAK_TS_NO_TRANSFER);
 		return;
 	}
 	link_mpak_return(mobitex, mrm, MPAK_TS_CONGEST, 0);
@@ -891,10 +942,10 @@ static void link_mpak_congest(mobitex_t *mobitex, const mobitex_mobile_t *mo, ui
  * QUEUE MPAKs in all and BASE STATION INDIVIDUAL MOBILE QUEUE per mobile; beyond that an MPAK goes
  * back to its sender with CONGEST. Each mobile's MPAKs go out in queue order, the next one after
  * the mobile's ACK. An MPAK to a personal subscription goes into the queue of the terminal it is
- * logged in at. With posack_copy the MPAK is a positive acknowledgement to its sender, which is
- * discarded where another MPAK would go to the mailbox or back. */
+ * logged in at. A positive acknowledgement to its sender is discarded where another MPAK would go to
+ * the mailbox or back; a return to its sender goes to the sender's mailbox there or is discarded. */
 static void link_mpak_enqueue(mobitex_t *mobitex, uint32_t dest_man, const uint8_t *mpak, int mpak_len,
-			      int posack_copy)
+			      enum mobitex_mrm_kind kind)
 {
 	uint32_t queue_man = dest_man;
 	int at_rest = !link_queue_man(dest_man, &queue_man);
@@ -903,10 +954,10 @@ static void link_mpak_enqueue(mobitex_t *mobitex, uint32_t dest_man, const uint8
 
 	if (!at_rest && !mo)
 		return;
-	mrm = link_mrm_new(mobitex, dest_man, mpak, mpak_len, posack_copy);
+	mrm = link_mrm_new(mobitex, dest_man, mpak, mpak_len, kind);
 	if (!mrm)
 		return;
-	if (at_rest && posack_copy) {
+	if (at_rest && kind == MOBITEX_MRM_POSACK) {
 		link_posack_discard(mobitex, mrm, "the subscription is logged in nowhere");
 		return;
 	}
@@ -927,7 +978,7 @@ static void link_mpak_enqueue(mobitex_t *mobitex, uint32_t dest_man, const uint8
 
 void link_mpak_queue(mobitex_t *mobitex, uint32_t dest_man, const uint8_t *mpak, int mpak_len)
 {
-	link_mpak_enqueue(mobitex, dest_man, mpak, mpak_len, 0);
+	link_mpak_enqueue(mobitex, dest_man, mpak, mpak_len, MOBITEX_MRM_MPAK);
 }
 
 /* The log line of an MPAK switched to its addressee, or to the terminal queue_man a personal
@@ -979,16 +1030,37 @@ static void link_switch_back(mobitex_t *mobitex, const uint8_t *mpak, int mpak_l
 	link_set_traffic_state(back, MPAK_TS_NO_TRANSFER);
 	LOGP_CHAN(DDSP, LOGL_NOTICE, "MPAK from MAN=%06X to MAN=%06X (%d bytes): %s, returned to its sender with "
 		  "traffic state NO_TRANSFER.\n", sender, dest, mpak_len, why);
-	link_mpak_queue(mobitex, sender, back, mpak_len);
+	link_return_queue(mobitex, sender, back, mpak_len);
+}
+
+/* An MPAK from a mobile to a MAN this base has not heard, which the mailbox may keep (MAILBOX_F and
+ * --mailbox): an entry for that MAN, inactive and never polled, whose mailbox goes out when it is
+ * first heard. Returns 0 when the MPAK is not for the mailbox; a group, the network and the gateway
+ * are never terminals. */
+static int link_switch_mailbox(mobitex_t *mobitex, const uint8_t *mpak, uint32_t man)
+{
+	mobitex_mobile_t *mo;
+
+	if (!(mpak[MPAK_FLAGS] & MPAK_FLAG_MAILBOX) || !mobitex->link.mailbox || link_is_group(man)
+	 || man == mobitex->tx_base_man || mobitex_gw_is_sender(man))
+		return 0;
+	mo = link_mobile_get(mobitex, man, 1);
+	if (!mo)
+		return 0;
+	mo->inactive = 1;
+	return 1;
 }
 
 /* Switching between subscribers (MASC/MPAK Traffic Handling Principles): an MPAK from a mobile to
- * another subscriber goes to that subscriber as it is. One for a subscriber this base does not
- * know, or knows as inactive, goes back to its sender with traffic state NO_TRANSFER, not
- * ILLEGAL: a terminal may take an MPAK returned ILLEGAL for the network's order to deactivate it.
+ * another subscriber goes to that subscriber as it is. One for a subscriber that cannot be reached,
+ * a terminal known as inactive, a personal subscription logged in nowhere or, with MAILBOX_F and
+ * --mailbox, a MAN not heard yet, goes to the mailbox as the network's own MPAKs do or back to its
+ * sender (MASC L6336-6340, L6369-6390; MIS L2276-2278). Any other to a MAN not known here goes back
+ * with traffic state NO_TRANSFER, not ERROR or ILLEGAL: a terminal may take an MPAK returned ILLEGAL
+ * for the network's order to deactivate it. One from a sender not known here goes nowhere (MIS 7:31).
  * A mobile may send to itself. An MPAK to a personal subscription goes, its addressee kept, to the
- * terminal the subscription is logged in at, and back as above when it is logged in nowhere. A group from
- * --group is always known here; its MAN is never a personal subscription's. */
+ * terminal the subscription is logged in at. A group from --group is always known here; its MAN is
+ * never a personal subscription's. */
 static void link_switch_one(mobitex_t *mobitex, const uint8_t *mpak, int mpak_len)
 {
 	uint32_t sender, dest, queue_man;
@@ -1003,14 +1075,20 @@ static void link_switch_one(mobitex_t *mobitex, const uint8_t *mpak, int mpak_le
 	mo = at_rest ? NULL : link_mobile_get(mobitex, queue_man, link_group_find(queue_man) != NULL);
 	if (mo && !mo->inactive) {
 		link_switch_log(mobitex, sender, dest, queue_man, mpak_len);
-		link_mpak_queue(mobitex, dest, mpak, mpak_len);
+		link_mpak_enqueue(mobitex, dest, mpak, mpak_len, MOBITEX_MRM_SWITCHED);
 		return;
 	}
 	if (!mo && !at_rest && queue_man == dest && link_switch_cudp(mpak, mpak_len, sender, dest))
 		return;
 	why = at_rest ? "that subscription is logged in nowhere"
 	    : mo ? "that subscriber is inactive" : "no such subscriber here";
-	link_switch_back(mobitex, mpak, mpak_len, sender, dest, why);
+	if (!link_sender_known(mobitex, sender) || (!mo && !at_rest && !link_switch_mailbox(mobitex, mpak, queue_man))) {
+		link_switch_back(mobitex, mpak, mpak_len, sender, dest, why);
+		return;
+	}
+	LOGP_CHAN(DDSP, LOGL_INFO, "MPAK from MAN=%06X to MAN=%06X (%d bytes): %s, to the mailbox or back to its "
+		  "sender.\n", sender, dest, mpak_len, mo || at_rest ? why : "not heard here yet");
+	link_mpak_enqueue(mobitex, dest, mpak, mpak_len, MOBITEX_MRM_SWITCHED);
 }
 
 /* An MPAK whose address list cannot be used goes back whole to its sender with traffic state
@@ -1028,7 +1106,7 @@ static void link_sendlist_refuse(mobitex_t *mobitex, const uint8_t *mpak, int mp
 	link_set_traffic_state(back, MPAK_TS_NO_TRANSFER);
 	LOGP_CHAN(DDSP, LOGL_NOTICE, "MPAK from MAN=%06X (%d bytes): its address list cannot be used, returned "
 		  "to its sender with traffic state NO_TRANSFER.\n", sender, mpak_len);
-	link_mpak_queue(mobitex, sender, back, mpak_len);
+	link_return_queue(mobitex, sender, back, mpak_len);
 }
 
 /* An MPAK with an address list (MIS 7:24, MASC Guide 4.3 and 6.2.4): the header's addressee is the
@@ -1088,8 +1166,8 @@ static void link_unknown_back(mobitex_t *mobitex, uint32_t sender, const uint8_t
 {
 	if (mobitex_gw_is_sender(sender))
 		mobitex_gw_returned(back, mpak_len, MPAK_TS_NO_TRANSFER, 0);
-	else if (link_sender_known(mobitex, sender))
-		link_mpak_queue(mobitex, sender, back, mpak_len);
+	else
+		link_return_queue(mobitex, sender, back, mpak_len);
 }
 
 /* An MPAK a mobile returned with UNKNOWN_F (MASC Guide 4.4.4 and 4.4.7, MIS 7:20): the subscriber
@@ -1570,13 +1648,14 @@ static void link_posack_send(mobitex_t *mobitex, const mobitex_mobile_t *mo, con
 {
 	link_mpak_return(mobitex, mrm, link_traffic_state(mrm->data), 1);
 	if (!mo->group && link_posack_to_mobile(mobitex, mrm))
-		link_mpak_enqueue(mobitex, link_mpak_sender(mrm), mrm->data, mrm->len, 1);
+		link_mpak_enqueue(mobitex, link_mpak_sender(mrm), mrm->data, mrm->len, MOBITEX_MRM_POSACK);
 }
 
 /* An ACK to the MRM: the MPAK is delivered. With POSACK_F it goes back to its sender as delivered
  * (MASC Guide 4.4.1, MIS 7:6): to the gateway, or as an identical copy, POSACK_F and the traffic
  * state kept, queued to a mobile sender or to the terminal a personal subscription sender is
- * logged in at. The copy, once acknowledged, makes no other one. Group MRMs are not acknowledged
+ * logged in at. The copy, once acknowledged, makes no other one, and neither does a return with
+ * POSACK_F still raised (IN_MAIL, NO_TRANSFER, CONGEST, MIS L13742-13747). Group MRMs are not acknowledged
  * and get no positive acknowledgement. */
 static void link_rx_ack(mobitex_t *mobitex, mobitex_mobile_t *mo, uint8_t seq)
 {
@@ -1586,7 +1665,8 @@ static void link_rx_ack(mobitex_t *mobitex, mobitex_mobile_t *mo, uint8_t seq)
 		  mo->dl_reb ? " (repaired by RES)" : "");
 	mo->dl_reb = 0;
 	mo->failures = 0;
-	if ((mrm->data[MPAK_FLAGS] & MPAK_FLAG_POSACK) && !mrm->posack_copy)
+	if ((mrm->data[MPAK_FLAGS] & MPAK_FLAG_POSACK)
+	 && (mrm->kind == MOBITEX_MRM_MPAK || mrm->kind == MOBITEX_MRM_SWITCHED))
 		link_posack_send(mobitex, mo, mrm);
 	free(mrm);
 }

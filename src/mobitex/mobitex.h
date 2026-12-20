@@ -654,6 +654,14 @@ typedef struct mobitex_group {
 	uint32_t member[MOBITEX_GROUP_MEMBERS_MAX];
 } mobitex_group_t;
 
+/* What a downlink MPAK at the base is */
+enum mobitex_mrm_kind {
+	MOBITEX_MRM_MPAK = 0,   /* an MPAK of the network or the gateway on its way to its addressee */
+	MOBITEX_MRM_SWITCHED,   /* an MPAK a mobile sent, on its way to its addressee */
+	MOBITEX_MRM_POSACK,     /* a positive acknowledgement on its way back to the sender */
+	MOBITEX_MRM_RETURN,     /* a copy returned to the sender with a traffic state */
+};
+
 /* A downlink MPAK at the base (queue or mailbox) */
 typedef struct mobitex_mrm {
 	struct mobitex_mrm *next;
@@ -662,7 +670,7 @@ typedef struct mobitex_mrm {
 	uint8_t  seq;           /* MRM sequence number while it is being sent (1 to 14), 0 = not yet */
 	int      tries;         /* transmissions so far */
 	double   stored;        /* link_now when put in the mailbox */
-	int      posack_copy;   /* a positive acknowledgement on its way back to the sender */
+	enum mobitex_mrm_kind kind;
 } mobitex_mrm_t;
 
 enum mobitex_link_tx {
@@ -1015,6 +1023,7 @@ const mobitex_group_t *link_group_find(uint32_t man);
 int  link_is_group(uint32_t man);
 int  link_groups_of(uint32_t member, uint32_t *groups, int max);
 void link_mpak_queue(mobitex_t *mobitex, uint32_t dest_man, const uint8_t *mpak, int mpak_len);
+void link_return_queue(mobitex_t *mobitex, uint32_t sender, const uint8_t *back, int mpak_len);
 void link_time_stamp(const mobitex_t *mobitex, uint8_t *stamp);
 void link_switch_mpak(mobitex_t *mobitex, const uint8_t *mpak, int mpak_len);
 int  link_mpak_room(mobitex_t *mobitex, uint32_t man);

@@ -389,9 +389,123 @@ def scenario_live(run):
     run.check('that LIVE from the mailbox at ACTIVE', found is not None)
 
 
+SUBSCRIPTION = 0x0F0001    # a personal subscription, logged in nowhere
+ALL_TERMINALS = 0x000007   # the All Terminals group
+MAILBOX_ARGS = ['--mailbox', '--mailbox-time', '0.75', '--mobile-queue', '2',
+                '--subscription', '0F0001:secret']
+MAILBOX_TIME_S = 45.0       # s: the mailbox time of MAILBOX_ARGS
+EXPIRY_WAIT_S = 90.0        # s: the mailbox time and the return
+TEXT_AT = MPAK_HEADER + 3   # the text of a TEXT MPAK, after the time stamp
+
+
+def text_back(man, addressee, traffic_state, words, posack=False):
+    """A matcher: the TEXT man sent to addressee with these words, back to man in that traffic state"""
+    match = returned(man, man, addressee, traffic_state, CT_TEXT)
+    return lambda item: (match(item) and item.data[TEXT_AT:] == words.encode()
+                         and bool(item.data[MPAK_FLAGS] & FLAG_POSACK) == posack)
+
+
+def mailbox_inactive(run):
+    """A TEXT with MAILBOX_F and POSACK_F to an inactive terminal: IN_MAIL to the sender, FROM_MAIL to
+    the addressee at its ACTIVE, then the positive acknowledgement FROM_MAIL (MIS dialogue 10.3)"""
+    flags = FLAG_MAILBOX | FLAG_POSACK
+    run.send(TERMINAL_B, mpak(TERMINAL_B, NETWORK_MAN, 0, CT_INACTIVE))
+    run.check('B inactive', run.log_wait(r'MAN=00002B inactive') is not None)
+    start = time.monotonic()
+    run.send(TERMINAL_A, text(TERMINAL_A, TERMINAL_B, flags, 'mailbox'))
+    found = run.mpak_wait(text_back(TERMINAL_A, TERMINAL_B, TS_IN_MAIL, 'mailbox', True), since=start)
+    run.check('IN_MAIL copy to the sender', found is not None)
+    start = time.monotonic()
+    run.register(TERMINAL_B)
+    found = run.mpak_wait(lambda item: item.man == TERMINAL_B and item.sender() == TERMINAL_A
+                          and item.traffic_state() == TS_FROM_MAIL and item.data[TEXT_AT:] == b'mailbox',
+                          since=start)
+    run.check('FROM_MAIL to the addressee at its ACTIVE', found is not None)
+    found = run.mpak_wait(text_back(TERMINAL_A, TERMINAL_B, TS_FROM_MAIL, 'mailbox', True), since=start)
+    run.check('positive acknowledgement FROM_MAIL to the sender', found is not None)
+
+
+def mailbox_not_heard(run):
+    """A TEXT with MAILBOX_F to a terminal not heard yet and to a subscription logged in nowhere:
+    IN_MAIL to the sender; the terminal gets it FROM_MAIL when it sends ACTIVE. Without MAILBOX_F
+    the subscription's goes back NO_TRANSFER."""
+    start = time.monotonic()
+    run.send(TERMINAL_A, text(TERMINAL_A, TERMINAL_C, FLAG_MAILBOX, 'later'))
+    found = run.mpak_wait(text_back(TERMINAL_A, TERMINAL_C, TS_IN_MAIL, 'later'), since=start)
+    run.check('IN_MAIL copy for a terminal not heard yet', found is not None)
+    start = time.monotonic()
+    run.register(TERMINAL_C)
+    found = run.mpak_wait(lambda item: item.man == TERMINAL_C and item.traffic_state() == TS_FROM_MAIL
+                          and item.data[TEXT_AT:] == b'later', since=start)
+    run.check('FROM_MAIL to that terminal at its ACTIVE', found is not None)
+    start = time.monotonic()
+    run.send(TERMINAL_A, text(TERMINAL_A, SUBSCRIPTION, FLAG_MAILBOX, 'psub'))
+    found = run.mpak_wait(text_back(TERMINAL_A, SUBSCRIPTION, TS_IN_MAIL, 'psub'), since=start)
+    run.check('IN_MAIL copy for a subscription logged in nowhere', found is not None)
+    run.send(TERMINAL_A, text(TERMINAL_A, SUBSCRIPTION, 0, 'psub2'))
+    found = run.mpak_wait(text_back(TERMINAL_A, SUBSCRIPTION, TS_NO_TRANSFER, 'psub2'), since=start)
+    run.check('NO_TRANSFER for it without MAILBOX_F', found is not None)
+
+
+def mailbox_group(run):
+    """A TEXT with MAILBOX_F to the All Terminals group goes back NO_TRANSFER as before (no group
+    entry for a mobile's MPAK) and leaves the group working: a FIFO text to MAN 7 still goes out"""
+    start = time.monotonic()
+    run.send(TERMINAL_A, text(TERMINAL_A, ALL_TERMINALS, FLAG_MAILBOX, 'group'))
+    found = run.mpak_wait(text_back(TERMINAL_A, ALL_TERMINALS, TS_NO_TRANSFER, 'group'), since=start)
+    run.check('TEXT with MAILBOX_F to MAN 7 back NO_TRANSFER', found is not None)
+    start = time.monotonic()
+    run.order('7,network')
+    found = run.mpak_wait(lambda item: item.man == ALL_TERMINALS and item.data[TEXT_AT:] == b'network',
+                          since=start)
+    run.check('FIFO text to MAN 7 still sent', found is not None)
+
+
+def mailbox_expiry(run):
+    """A TEXT kept in the mailbox past the mailbox time goes back to the sender NO_TRANSFER"""
+    start = time.monotonic()
+    run.send(TERMINAL_A, text(TERMINAL_A, TERMINAL_D, FLAG_MAILBOX, 'expires'))
+    found = run.mpak_wait(text_back(TERMINAL_A, TERMINAL_D, TS_IN_MAIL, 'expires'), since=start)
+    run.check('IN_MAIL copy for the mailbox that expires', found is not None)
+    found = run.mpak_wait(text_back(TERMINAL_A, TERMINAL_D, TS_NO_TRANSFER, 'expires'), EXPIRY_WAIT_S, start)
+    run.check('NO_TRANSFER to the sender when the mailbox time is over',
+              found is not None and found.at - start >= MAILBOX_TIME_S)
+
+
+def mailbox_failures(run):
+    """Three TEXTs to a terminal that stopped answering, with room for two: CONGEST for the third,
+    NO_TRANSFER after MAX_REP for the first, both back to the sending terminal"""
+    run.mute(TERMINAL_B, True)
+    start = time.monotonic()
+    for words in ('one', 'two', 'three'):
+        run.send(TERMINAL_A, text(TERMINAL_A, TERMINAL_B, 0, words))
+    found = run.mpak_wait(text_back(TERMINAL_A, TERMINAL_B, TS_CONGEST, 'three'), since=start)
+    run.check('CONGEST to the sender at a full queue', found is not None)
+    found = run.mpak_wait(text_back(TERMINAL_A, TERMINAL_B, TS_NO_TRANSFER, 'one'), FAIL_WAIT_S, start)
+    run.check('NO_TRANSFER to the sender after MAX_REP', found is not None)
+
+
+def scenario_mailbox(run):
+    """Mobile-originated MPAKs (--mailbox): the mailbox for a terminal that is inactive or not heard
+    yet and for a subscription logged in nowhere, with the IN_MAIL copy and the positive
+    acknowledgement after the mailbox; and the later returns to the sending terminal: CONGEST,
+    NO_TRANSFER after MAX_REP, NO_TRANSFER at mailbox expiry (MASC L6270-6275, L6369-6390,
+    L9888-9916; MIS L13398-13419)."""
+    run.start([TERMINAL_A, TERMINAL_B, TERMINAL_C, TERMINAL_D, ALL_TERMINALS])
+    run.register(TERMINAL_A)
+    run.register(TERMINAL_B)
+    run.check('A and B registered', run.log_wait(r'ACTIVE from MAN=00002B') is not None)
+    mailbox_inactive(run)
+    mailbox_not_heard(run)
+    mailbox_group(run)
+    mailbox_expiry(run)
+    mailbox_failures(run)
+
+
 SCENARIOS = {
     'hpid': (scenario_hpid, ['--gateway-tun', TUN_DEVICE]),
     'live': (scenario_live, []),
+    'mailbox': (scenario_mailbox, MAILBOX_ARGS),
 }
 
 
