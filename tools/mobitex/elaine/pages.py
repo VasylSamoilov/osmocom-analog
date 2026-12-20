@@ -30,7 +30,13 @@ MIME = {'.html': 'text/html', '.htm': 'text/html', '.txt': 'text/plain', '.gif':
         '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png'}
 MIME_DEFAULT = 'application/octet-stream'
 HTTP_HEADER = 'HTTP/1.0 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\n\r\n'
-WEB_INDEX = ('http://frogfind.com/',)   # simple-HTML sites linked from the index with ELAINE_WEB=1
+# sites made for old computers and slow links, linked from the index with ELAINE_WEB=1
+WEB_INDEX = (('FrogFind search', 'http://frogfind.com/'),
+             ('68k.news', 'http://68k.news/'),
+             ('wiby.me search', 'http://wiby.me/'),
+             ('DuckDuckGo lite', 'http://lite.duckduckgo.com/lite/'),
+             ('Legible News', 'http://legiblenews.com/'),
+             ('CNN lite', 'http://lite.cnn.com/'))
 OPEN_PATH = 'open'            # the index's form: the URL typed on the Palm is fetched from the web
 WIKIPEDIA_PATH = 'wikipedia'  # the index's Wikipedia search
 WEB_FAILED = 502
@@ -213,8 +219,8 @@ def _index_page():
             _link(page, 'http://%s/' % host, host)
     if settings.WEB:
         page.text('Web\n')
-        for href in WEB_INDEX:
-            _link(page, href, href.split('://', 1)[1].rstrip('/'))
+        for name, href in WEB_INDEX:
+            _link(page, href, name)
         page.form(TEST + OPEN_PATH)
         page.input_text('url', size=16, maxlength=200)
         page.br()
