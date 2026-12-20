@@ -118,6 +118,30 @@ gateway MAN of its 'rdio' #3 record, as on the VIIx) and a C-UDP form with the d
 neither of which the Net Library ever hands it. C-UDP from the i705 carries both ports whenever any flag is set,
 and the short form (source port only) when none is, as on the VIIx.
 
+## Host names (DNS)
+
+Mobitex has no mechanism that gives a terminal a DNS server, so name lookups over IP are left to the
+application. Measured on the emulated Palm VII, VIIx and i705 (unmodified ROMs) and read from their code:
+
+- **Registration carries no IP settings.** The DTESERV types (MIS 7:23-7:24: login, active, live/die, roam,
+  group list, area list, time, ESN, mode, application options, low power, the rest reserved) and the SVP fields
+  (MIS 6:31-6:32) have no IP or DNS field; IP travels above Mobitex as HPDATA HPID 5 (MIS 6:9). The Palm's
+  Mobitex interface never sets a Net Library setting from what it receives.
+- **The interface's address is the unit's own:** 10.<MAN>, from its stored identity (NV preference `'ram_'` 1),
+  not from the network. Unlike the PPP interface, which sets the DNS servers it is given, the Mobitex interface
+  sets none.
+- **Out of the box no DNS server is set** (primary and secondary 0.0.0.0, no host table, no domain name).
+  `NetLibGetHostByName` returns `netErrNoDNSServers` (0x1250) at once and sends nothing; a dotted address is
+  converted without any traffic. With a server set and nothing answering: four tries about 2 s apart, then
+  `netErrDNSTimeout` (0x123A) after 8 to 11 s.
+- **Web clipping, https and the mail gateway need no DNS:** the request goes to the proxy address 10.1.134.165
+  (a dotted address, so no lookup) and carries the URL's host name as text; Elaine maps it to its pages.
+- **An application that wants names** sets the DNS server itself: `NetLibSettingSet` while the network is open
+  lasts until the next open of the configuration; the configuration's stored record keeps it across a close, an
+  application switch and a soft reset. The server has to be in 10/8 for the i705 (see above). A query in the
+  C-UDP short form carries only the source port, so the base delivers it to the CTP port 5002 like any short
+  form; a responder there has to answer from port 53, which the Palm accepts.
+
 ## The radio goes inactive when no socket is open
 
 About a second after an application closes its last socket the Palm brings its Mobitex interface down and
