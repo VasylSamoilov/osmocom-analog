@@ -31,8 +31,9 @@ VIIX_WEB="$VIIX_INDEX 15:627,553 2:627,553 2:627,553 2:627,553 2:627,553 2:270,5
 # Back, scroll the applications down, Photo.
 VII_DOWN=$(printf '1:626,553 %.0s' {1..7})
 VII_APPS="35:242,232 5:215,337 24:626,553 $VII_DOWN 1:251,571 30:236,301 30:464,139 3:626,553 $VII_DOWN 1:392,490"
-# Open each test page of the index in turn, going back to the index after each.
-VIIX_PAGES="$VIIX_INDEX 15:220,316 15:472,140 6:220,449 15:472,140 6:220,482 20:472,140 6:220,515 12:472,140 6:220,548 15:472,140 6:220,581 15:472,140"
+# Open each test page of the index in turn, going back to the index once it has arrived: a 512-byte
+# MPAK takes about 1.4 s on air, the 4 KB page 9 of them and the 8 KB page 17.
+VIIX_PAGES="$VIIX_INDEX 15:220,316 15:472,140 6:220,449 25:472,140 6:220,482 35:472,140 6:220,515 12:472,140 6:220,548 15:472,140 6:220,581 15:472,140"
 
 # Palm i705: MyPalm, OK on its reminder, News (the test index).
 I705_INDEX="22:233,560 3:265,395"
