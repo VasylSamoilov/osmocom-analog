@@ -355,7 +355,7 @@ If two key files have the same version, the one listed last in `ELAINE_KEYS` win
 |---|---|
 | `palmsec.py` crypto, both directions | `selftest`, and the same values as the emulated Palm |
 | https pages with our key, emulated Palm VIIx (unmodified Palm OS 3.5) | works |
-| https pages with our key, emulated Palm i705 (unmodified Palm OS 4.1, scheme 1 §3.7) | works (`test.mobitex/secure`; the https form of the sample bank was not run); the key preset through `PALM_SECU_PK` / `PALM_NVPREFS` |
+| https pages with our key, emulated Palm i705 (unmodified Palm OS 4.1, scheme 1 §3.7) | works (`test.mobitex/secure`, and the sample bank's https form: its sign-in POST to `apps/bank/accounts` gives the accounts page with the handheld's MAN from `%deviceid`); the key preset through `PALM_SECU_PK` / `PALM_NVPREFS` |
 | `palm-ident.py set-key` / `read-key` on an i705 | not tested: the emulator has no HotSync link and no real i705 was used; the i705 reads the same `'SECU','PK'` record, so the same commands should apply |
 | Over-the-air activation with our key, emulated Palm VIIx | works end to end (`activation-workflow.md`) |
 | `palm-ident.py` (all commands) | tested against a simulated Palm, **not yet on a real unit** |

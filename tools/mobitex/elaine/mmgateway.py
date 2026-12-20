@@ -18,6 +18,9 @@ each level must not be empty. The whole answer stays within the 10000 bytes the 
 The client never confirms a fetch: a mail given to it stays listed by its id (state/<MAN>.mm.json) and is
 sent again until the client names that id in its bound or deletes it. The account is the MAN's (Elaine's
 activation); the client's own account data is not used.
+
+MultiMail sends only from an account that has an e-mail address (its account setting 11); without one it
+shows "Cannot send message without SMTP server and email address" and sends nothing.
 """
 import json
 import logging
