@@ -26,7 +26,7 @@ MAIL_AUTH = os.environ.get('ELAINE_MAIL_AUTH', '')          # 'strict': only MAN
 WEB = os.environ.get('ELAINE_WEB') == '1'                     # fetch pages Elaine does not have from the web
 WEB_TIMEOUT_S = float(os.environ.get('ELAINE_WEB_TIMEOUT', '20'))
 WEB_HTML_MAX = int(os.environ.get('ELAINE_WEB_HTML_MAX', '200000'))  # bytes of HTML read at most
-WEB_CML_MAX = int(os.environ.get('ELAINE_WEB_CML_MAX', '16000'))     # a larger converted page is refused
+WEB_CML_MAX = int(os.environ.get('ELAINE_WEB_CML_MAX', '8000'))      # bytes of CML per part of a web page
 WEB_PICTURES = int(os.environ.get('ELAINE_WEB_PICTURES', '6'))      # pictures fetched per page, 0: none
 WEB_PICTURE_MAX = int(os.environ.get('ELAINE_WEB_PICTURE_MAX', '20000000'))  # bytes downloaded per picture
 WEB_PICTURE_HEIGHT_MAX = int(os.environ.get('ELAINE_WEB_PICTURE_HEIGHT', '100'))  # pixels on the Palm

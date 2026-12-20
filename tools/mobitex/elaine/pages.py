@@ -4,7 +4,7 @@ converted to CML), the activation page, and the same content in its own format f
 import logging
 import os
 from typing import NamedTuple, Optional
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlencode
 
 import activation
 import cml
@@ -32,7 +32,10 @@ MIME_DEFAULT = 'application/octet-stream'
 HTTP_HEADER = 'HTTP/1.0 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\n\r\n'
 WEB_INDEX = ('http://frogfind.com/',)   # simple-HTML sites linked from the index with ELAINE_WEB=1
 OPEN_PATH = 'open'            # the index's form: the URL typed on the Palm is fetched from the web
+WIKIPEDIA_PATH = 'wikipedia'  # the index's Wikipedia search
 WEB_FAILED = 502
+# hosts of the Palms' built-in applications: they get the test index, not the web
+BUILT_IN_HOSTS = ('palm.com', 'palm.net', 'abcnews.go.com')
 
 log = logging.getLogger('elaine')
 
@@ -217,6 +220,12 @@ def _index_page():
         page.br()
         page.submit('Open URL')
         page.end()
+        page.form(TEST + WIKIPEDIA_PATH)
+        page.input_text('q', size=12, maxlength=100)
+        page.input_text('lang', value='en', size=3, maxlength=12)
+        page.br()
+        page.submit('Wikipedia')
+        page.end()
     return page.finish()
 
 
@@ -339,19 +348,44 @@ def _size_result(path):
     return Page(content, size)
 
 
-def _open_result(url):
-    """The web page whose address is the url field of the query (http:// added if no scheme is given)"""
+def _part_url(target):
+    """The link to the rest of a web page, from a character of its HTML on"""
+    return lambda at: TEST + OPEN_PATH + '?' + urlencode({'url': target, 'at': at})
+
+
+def _web_result(target, post=None, at=0):
     import web
+    try:
+        return Page(web.page(target, post, at, _part_url(target)))
+    except web.WebError as error:
+        log.info('  web: %s: %s', target, error)
+        return ErrorReply(ctp.url_error('Could not open %s: %s.' % (target[:60], str(error)[:60]),
+                                        WEB_FAILED, ctp.ERR_SERVER))
+
+
+def _open_result(url):
+    """The web page whose address is the url field of the query (http:// added if no scheme is given),
+    from character at of its HTML on"""
     query = dict(parse_qsl(url.split('?', 1)[1] if '?' in url else ''))
     target = query.get('url', '').strip()
     if not target:
         return Page(_index_page())
     if '://' not in target:
         target = 'http://' + target
-    content = web.page(target)
-    if content is None:
-        return ErrorReply(ctp.url_error('Could not open %s.' % target[:60], WEB_FAILED, ctp.ERR_SERVER))
-    return Page(content)
+    at = query.get('at', '0')
+    return _web_result(target, at=int(at) if at.isdigit() else 0)
+
+
+def _wikipedia_result(url):
+    import web
+    query = dict(parse_qsl(url.split('?', 1)[1] if '?' in url else ''))
+    lang = query.get('lang', 'en').strip().lower() or 'en'
+    if not query.get('q', '').strip() or not lang.replace('-', '').isalnum():
+        return Page(_index_page())
+    try:
+        return Page(web.wikipedia_search(query['q'].strip(), lang))
+    except web.WebError as error:
+        return ErrorReply(ctp.url_error('Wikipedia: %s.' % str(error)[:60], WEB_FAILED, ctp.ERR_SERVER))
 
 
 def url_result(url, post=None):
@@ -363,6 +397,8 @@ def url_result(url, post=None):
         return Page(echo_page(url, post))
     if host == TEST_HOST and path == OPEN_PATH and settings.WEB:
         return _open_result(url)
+    if host == TEST_HOST and path == WIKIPEDIA_PATH and settings.WEB:
+        return _wikipedia_result(url)
     if host == TEST_HOST and path == 'error':
         return ErrorReply(ctp.url_error('Page not found.', NOT_FOUND, ctp.ERR_SERVER))
     if host == TEST_HOST and path.startswith(SIZE_PATH) and path[len(SIZE_PATH):].isdigit():
@@ -380,11 +416,8 @@ def url_result(url, post=None):
         return Page(content)
     if host == TEST_HOST or os.path.isdir(os.path.join(settings.PAGES, host)):
         return not_found(url)
-    if settings.WEB:
-        import web
-        content = web.page(url, post)
-        if content is not None:
-            return Page(content)
+    if settings.WEB and not host.lower().endswith(BUILT_IN_HOSTS):
+        return _web_result(url, post)
     return Page(_index_page())      # a host we have no pages for (the built-in PQAs): the test index
 
 
