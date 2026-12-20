@@ -912,6 +912,8 @@ class _HTML(html.parser.HTMLParser):
             self.option.text += data
         elif self.textarea is not None:
             self.textarea.text += data
+        elif self.stack and self.stack[-1] == 'select':
+            return
         elif self.pre:
             if self.body and self.body[-1] == ('mono',) and data.startswith('\n'):
                 data = data[1:]       # HTML leaves out a line break right after <pre>

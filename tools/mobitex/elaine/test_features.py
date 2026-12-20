@@ -237,7 +237,7 @@ class HtmlConverter(unittest.TestCase):
                           ('text', ' two '), ('image', None, None, 'x', None, None, None, None, None)])
 
     def test_options_without_end_tags(self):
-        self.assertEqual(_ops('<select name=s><option>a<option selected value=2>b</select>'),
+        self.assertEqual(_ops('<select name=s>\n<option>a\n<option selected value=2>b\n</select>'),
                          [('select', 's', 0, False), ('option', 'a', None, False), ('option', 'b', '2', True),
                           ('end',)])
 
