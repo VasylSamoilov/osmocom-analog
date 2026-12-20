@@ -176,7 +176,14 @@ second encryption scheme of the Security Library:
 - The Palm does not check the seq of a scheme 1 response.
 
 Elaine refuses command 5 with an error reply, so the i705 uses the zero nonce, and `palmsec.open_request` is called
-with the request's key index. The Security Library's code addresses of this (trap A806 GetContextReserveOffset,
+with the request's key index.
+
+Where the i705 looks for the key: its Security Library reads `'SECU','PK'` with HwrNVPrefGet and, on one error
+code (0x1D09), falls back to the application preference `'SECU','PK'` (Saved Preferences) instead; with no key of
+ours it falls back to the Key2 records in its ROM (versions 9 and 0 are there; which one it takes was not
+traced). On the emulator the preset NV preference was
+used (the https request named key version 100). That `palm-ident.py set-key` works on a real i705 the same way is
+an inference from this, not tested. The code addresses of scheme 1 (trap A806 GetContextReserveOffset,
 EncryptBegin copying the 8 bytes over the key) are in the reverse-engineering notes; they are not needed to use it.
 
 ## 4. Where the Palm keeps the key
@@ -348,7 +355,7 @@ If two key files have the same version, the one listed last in `ELAINE_KEYS` win
 |---|---|
 | `palmsec.py` crypto, both directions | `selftest`, and the same values as the emulated Palm |
 | https pages with our key, emulated Palm VIIx (unmodified Palm OS 3.5) | works |
-| https pages with our key, emulated Palm i705 (unmodified Palm OS 4.1, scheme 1 §3.7) | works (`test.mobitex/secure`); the key preset through `PALM_SECU_PK` / `PALM_NVPREFS` |
+| https pages with our key, emulated Palm i705 (unmodified Palm OS 4.1, scheme 1 §3.7) | works (`test.mobitex/secure`; the https form of the sample bank was not run); the key preset through `PALM_SECU_PK` / `PALM_NVPREFS` |
 | `palm-ident.py set-key` / `read-key` on an i705 | not tested: the emulator has no HotSync link and no real i705 was used; the i705 reads the same `'SECU','PK'` record, so the same commands should apply |
 | Over-the-air activation with our key, emulated Palm VIIx | works end to end (`activation-workflow.md`) |
 | `palm-ident.py` (all commands) | tested against a simulated Palm, **not yet on a real unit** |
