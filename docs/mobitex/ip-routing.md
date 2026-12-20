@@ -102,7 +102,8 @@ CTP, Web and mail. IP to any other address never leaves the handheld, on a real 
 ROM's code (offsets in the i705 ROM's resources):
 
 - Its Mobitex interface (`neti`/`ram_`) gives the Net Library its address with the subnet mask 255.0.0.0
-  (0x065A; the VIIx's interface gives no mask, so there every address is on its subnet).
+  (0x065A). The VIIx's interface gives 255.255.255.255 there, and the VIIx's Net Library (Palm OS 3.5) sends
+  every address to it all the same; how that older Net Library routes was not read.
 - The Net Library routes by the interfaces' subnets (route added at the interface's start, code #1 0x72D0 ->
   0x5F40). The default route (`netSettingDefaultRouter`, with `netSettingDefaultIFCreator` and `...Instance`) is
   added at the start of an interface too, but never for the creators `ram_` and `loop` (code #1 0x0926-0x09B6).
