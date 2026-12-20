@@ -8,7 +8,7 @@ Palm behaviour: 06 (TX), 07 (RX), 08 (timing).
 - The SVP3 channel list is read only when every block of the SVP is good, not "only if MAN = 0" (07 §8.4).
 - Receive side, 2026-12-15: BKD is parsed as the Palm reads it (flags word bytes 6–7; bit 3 uplink channel bytes 8–9, downlink +3120; bit 4 downlink bytes 0xA–0xB, uplink −3120; byte 0xC × 1 s), checked with a synthetic BKD; channel numbers shown with the band of `--fbi` (no frame carries the FBI; the unused `sweep.fbi`, always 0, is gone); link frames other than MRMs show `MAN=… (sender|addressee)` instead of a `DestMAN` that was the sender on the uplink.
 
-**Update 2026-12-20:** after on-air runs with a real Palm VII the base no longer sends filler or silence frames between frames (§1): it sends the bits 1010... or carrier, with a header-only frame (CFlags 2) as the roam signal at least every 133 ms; the downlink is GMSK BT 0.3; an uplink MRM longer than its access request is dropped. These and the timeline rules (free cycle, the mobile's turn after our ACK, answer windows) are in 08 §12.
+**Update 2026-12-20:** after on-air runs with a real Palm VII the base no longer sends filler or silence frames between frames (§1): it sends the bits 1010... or carrier, with a header-only frame (CFlags 2) as the roam signal about every 133 ms with the default SCAN_TIME; the downlink is GMSK BT 0.3; an uplink MRM longer than its access request is dropped. These and the timeline rules (free cycle, the mobile's turn after our ACK, answer windows) are in 08 §12.
 
 Status: **OK**, **WRONG** (Palm needs another value/layout), **MISSING**, **UNKNOWN** (neither the Palm's behaviour nor a capture settles it), **NAME** (value right, osmocom's name or comment wrong).
 

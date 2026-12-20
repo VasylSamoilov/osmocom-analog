@@ -437,8 +437,9 @@ measured on air or on the base's own TX IQ.
 ### 12.2 Modulation (e6b8227a0)
 GMSK with BT 0.3 (`src/libfsk/gmsk.c`), deviation 2 kHz on a long run, 90° of phase per bit. Before: 2-level FSK with
 half-cosine ramps, adjacent channels −28 dBc. [meas] Offline TX IQ: frequency within 3.9 Hz RMS of ideal GMSK inside
-frames, adjacent channels −42.3 dBc (ideal GMSK of the same levels −42.5 dBc), 0 bit errors in our receiver. Every
-on-air run from the evening of 2026-12-19 on used it; no on-air A/B against the old modulator is recorded.
+frames, adjacent channels −42.3 dBc (ideal GMSK of the same levels −42.5 dBc), 0 bit errors in our receiver. On
+master since 2026-12-19; the on-air runs of 2026-12-20 used it. No on-air A/B against
+the old modulator is recorded.
 
 ### 12.3 No downlink frame in the free cycle's slots (af1f8bdf1)
 - No MRM, group MRM, RES or AKT starts before the end of the last slot of the FRI's free cycle (FRI end + slots ×
@@ -453,21 +454,22 @@ on-air run from the evening of 2026-12-19 on used it; no on-air A/B against the 
   that started at least `LINK_PACKET_START_S` (60 ms) after the ACK's end has been received. `--turn-cycles n` (1..4,
   default 1) keeps the turn open until the n-th such FRI. No FRI starts within those 60 ms. Other mobiles are not
   held.
-- Reason [code, 06/07]: a Palm VII with its next packet waiting starts it when our ACK arrives. It halts its receiver
+- Reason [code: the Palm VII's radio layer, `palm-vii-deaf-windows.md` in the reverse-engineering notes]: a Palm VII with its next packet waiting starts it when our ACK arrives. It halts its receiver
   to set the channel (up to 20 ms) and reads its transmitter temperature twice (up to 20 ms each) before it waits for
   a slot. A frame arriving in that time is lost; one arriving in the slot wait is taken but aborts the Palm's send.
 - [meas] An MRM right behind the ACK was lost in 13 of 25 cases, against 1 of 43 when the Palm had no packet of its
   own in the next free cycle. After an FRI right behind our ACK the Palm never sent its next packet in that free cycle
   (0 of 33). A real base (downlink capture, another network) follows each ACK of a granted MRM with an FRI or another
   mobile's frame; its MRMs to the mobile it had ACKed came 0.9 and 1.6 s later, after two and four FRIs.
-- `--turn-cycles 2` against 1, on air 2026-12-20: repeats too few to separate them; with 2 the Palm sent fewer MRMs
-  in a run (20 to 22 against 25) but All took longer (117 to 160 s against 81 to 153 s). The default stays 1.
+- `--turn-cycles 2` against 1, on air 2026-12-20: repeats too few to separate them; with 2 the Palm received fewer
+  downlink MRMs in an All run (20 to 22 against 25) but All took longer (117 to 160 s against 81 to 153 s). The
+  default stays 1.
 - [meas, analysis of the on-air copies] A copy sent at the end of the turn (about 0.6 s after the ACK) whose Palm
   uplink start followed 0.3 to 0.6 s later was missed in 24 of 212 cases (11 %), against 2.6 % for the other copies
   (p = 2e-6). That is the case a second free cycle would cover, at about 0.5 s per uplink MRM.
-- **Not supported:** holding the downlink after the Palm's own ACK of our MRM. In the same analysis the copies that
-  such a hold would delay were missed in 5.5 % of cases against 4.6 % for the others (p = 0.32); a 63 ms hold after
-  the Palm's ACK in an earlier on-air run did not lower the miss rate either.
+- **Not supported:** holding the downlink after the Palm's own ACK of our MRM. The same analysis found no higher miss
+  rate there (5.5 % against 4.6 %, p = 0.32); a 63 ms hold after the Palm's ACK in an earlier on-air run did not
+  lower the miss rate either.
 
 ### 12.5 Uplink answer windows: start values and release (c40a01767, f8b9b83e3)
 - The base keeps an uplink window for each answer it asks for: the MRM after an ATD, the ACK/NACK/REB after a downlink
@@ -486,10 +488,12 @@ on-air run from the evening of 2026-12-19 on used it; no on-air A/B against the 
 - Effect: 12.6.
 
 ### 12.6 The slow first exchange of a new base process
-- [meas] Some MbxTest All runs got 40 to 45 Palm MRMs instead of 24 to 28, all extra in "TCP host" and "UDP host".
+- [meas] In some MbxTest All runs the Palm received 40 to 45 downlink MRMs instead of 24 to 28, all extra in "TCP
+  host" and "UDP host".
   They were new IP packets, not link repeats: a slow first TCP handshake made the host's TCP resend SYN-ACKs, data and
   ACKs, the base's FIFO downlink queue held datagrams for 6 to 13 s, and each test's tail counted in the next.
-- Trigger: the first exchange of a **new base process** (8 of 9 first runs after a base start), not a freshly opened
+- Trigger: the first exchange of a **new base process** (8 of 9 first runs after a base start: a first TCP handshake
+  of 2.7 to 5.9 s instead of 1.5 to 1.7 s), not a freshly opened
   Palm network as first thought (every fresh-Palm run was also a base-first run). With the start values 300/150 ms and
   the grant window never released, the FRI after our ACK waited until ATD + 0.58 s, so the first SYN-ACK left 0.97 s
   after the SYN instead of 0.61 s. The host's second SYN-ACK then pre-empted the Palm's next packet, or our copy fell

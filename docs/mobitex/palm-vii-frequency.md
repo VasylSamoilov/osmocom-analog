@@ -194,7 +194,8 @@ project (base.log and MbxTest's remote logs).
 
 ### 5.1 Setting `--sdr-ppm` for a given Palm
 1. Start the base with `PPM=4.364` (the base on frequency). For this unit, after the walk of section 4.7, `PPM=4.4` is
-   a quiet setting: it held a median of −1245 Hz on 2026-12-20 (before the walk it was `PPM=0.4`). Let the Palm
+   a quiet setting: it held a median of −1245 Hz on 2026-12-20 (at 00:01, in the middle of the walk, `PPM=0.4` was).
+   Let the Palm
    register and send (MbxTest All, or any traffic).
 2. Read `RX burst offset` for the Palm's MAN in `base.log`. Take the median of a few frames.
 3. Aim for about **−1.1 kHz**, the middle of the quiet band:
@@ -242,8 +243,9 @@ ctr <step> <ticks>: drop E88 <n> E8C <n> EA8 <n> frq <applied>/<undone> off 0x<w
   - the Palm's TX burst is not centred on its reference-scaled channel, so our AFC reading is not pure r.
   Only the first would make this unit also settle about 1.2 ppm low on a real network. Which part of the frame the DSP
   averages is not visible from the NetIF.
-- **Whether walking up returns the Palm to the factory DAC 0x83.** The frequency is back at its start value (section 4.7),
-  but the DAC (g+0x1972) was not read, and the DAC before 2026-12-19 is only known from the NV log (0x83).
+- **Where the Palm's DAC now stands against the factory 0x83.** After the walk the Palm sits about 3.8 ppm higher than on
+  2026-12-19 (section 4.7), but the DAC (g+0x1972) was not read, and the DAC before 2026-12-19 is only known from the NV
+  log (0x83).
 - Whether the DSP passes frames for other MANs with blocks (they would request too).
 - The unit of the temperature code.
 - What the second conversion of the receiver does to the sign: measured, not derived.

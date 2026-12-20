@@ -181,7 +181,7 @@ Other ways to the same symptom [code]:
   radio runs drops it. A charge that starts while the radio runs is not seen; it cannot start then anyway (section 4).
 - **A "no buffer" event** (received frame dropped for lack of a buffer, counter g+0xE8C) frees the pending packets,
   queues INACTIVE and clears the power byte: the radio stops receiving and the signal reads −113 dBm until the next
-  power-up. Seen on air on 2026-12-20 (`real-palm-run-2026-12-19.md` section 7).
+  power-up. Seen on air on 2026-12-20 (`real-palm-run-2026-12-19.md` section 6).
 
 Nothing in the NetIF powers the radio up again after a charge or such a shutdown. Each refused attempt runs the
 shutdown path again, which hands a new charge request over each time.
@@ -230,8 +230,9 @@ worn pack.]
   and a ping that passed. Its battery readings at that time were NiCd 5187 and AAA 3040 (the saturated AAA value of
   section 1); the log of the ping run is kept, the battery line only in the session notes.
 
-Reading [inf]: "AAA low" is result 6, so a charge ended at 03:00 because the AAA cells sagged below 1750 with the
-charger on after at least 1200 s; a 02:00 start fits the scheduled hour of section 4. What refused the radio after
+Reading: MbxTest prints "AAA low" for result 6 and the time of the charge's end (block +0xE), so a charge ended at
+03:00 because the AAA cells sagged below 1750 with the charger on after at least 1200 s of charging [code]; a 02:00
+start fits the scheduled hour of section 4 [inf]. What refused the radio after
 03:00 was not read at the time [open]: the code allows a new suspended or running
 charge, or result 1 (AAA cannot carry the radio, 0x1269). Why the reset ended it is not known either. Cells that read 3040 at
 rest and fall below 1750 under the charger have a high internal resistance: fresh AAA cells are advised.
@@ -241,6 +242,8 @@ rest and fall below 1750 under the charger have a high internal resistance: fres
 - The unit mV is inferred, not confirmed from a second source.
 - What refused the radio from 03:25 to 10:16 on 2026-12-20 (section 10): read selector 6 and 0x800A when it happens
   again (MbxTest now prints both).
+- The charge state machine's start (selector 1) clears the state flags and times at system start, yet the 03:00 end
+  time was read at 11:22, after the reset at 10:16. Which kind of reset that was, and what survives it, is not known.
 - The meaning of the reset flag that triggers the after-reset charge, and of load ids 0, 3, 5 and 7.
 - Whether a low-battery interrupt without a suspension can end a charge with result 3 at once (a literal reading of
   the code, not observed).

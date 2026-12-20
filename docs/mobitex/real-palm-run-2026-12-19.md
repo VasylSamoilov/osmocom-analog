@@ -6,7 +6,9 @@ driven over the cradle serial port (`tools/mobitex/palm-test/README.md`). Run fo
 host's TUN capture, uplink IQ) are under `osmo-test/` in the mobitex project. What the base does now, rule by rule,
 is in `08-palm-vii-timing.md` §12; this note keeps the runs and the numbers.
 
-Marks: **[meas]** measured, **[inf]** inferred, **[open]** not known.
+Marks: **[meas]** measured, **[inf]** inferred, **[open]** not known. "Palm MRMs" in sections 3 to 5 are the
+downlink MRMs the Palm received, from the difference of its MRM counter (MbxTest's `rx ... MRM`) over a test or a
+run; the base's own repeats are counted separately.
 
 ## 1. What works on air
 
@@ -61,7 +63,8 @@ Palm MRMs per MbxTest test (the difference of its MRM counter) in the All runs o
 - The extra MRMs were new IP packets, not link repeats: the host's SYN-ACK timer copies, ACKs answering the Palm's
   repeated stale ACK (every 1.52 s while it waits), data and FIN repeats, and the previous test's tail still in the
   base's FIFO queue (datagrams waited 6 to 13 s in the high runs, 0.2 to 4.5 s otherwise).
-- What started it: a slow first TCP handshake, 3.3 to 11.3 s instead of 1.5 to 1.7 s.
+- What started it: a slow first TCP handshake (TCP 10/8) of 2.7 to 5.9 s instead of 1.5 to 1.7 s; the TCP host
+  handshake that followed then took 5.5 to 11.3 s in the high runs.
 - First reading: a freshly opened Palm network (all high runs started at Palm MRM 0). Corrected: the trigger is the
   first exchange of a **new base process**, 8 of 9 first runs after a base start, including runs with the Palm's
   network already open; every fresh-Palm run was also a base-first run. Mechanism: `08-palm-vii-timing.md` §12.6.
@@ -69,12 +72,13 @@ Palm MRMs per MbxTest test (the difference of its MRM counter) in the All runs o
   "attempt 1" access request was the Palm's own try that our duplicate SYN-ACK had pre-empted (the Palm's pre-emption
   counter matches 23 of 25 such tries).
 - The host's TCP amplified it after a reboot (no cached round-trip time: a 3 s first retransmission), but did not
-  start it.
+  start it [inf from the timings].
 
 ## 4. A/B of the fixes (2026-12-20, `--sdr-ppm 4.4`, 1010 fill, a new base process per session)
 
-Palm MRMs in TCP host and UDP host, the base's MRM repeats and the Palm's access retries per session [meas]. Normal
-runs on 2026-12-19 had 5 to 7 and 2 to 4; the cascade runs 11 to 19 and 6 to 11. Every session passed 8 of 8.
+Palm MRMs in TCP host and UDP host, the base's MRM repeats and the Palm's access retries per session [meas]. There
+is no control arm of the same night: the comparison is with the runs of 2026-12-19, where normal runs had 5 to 7 and
+2 to 4 and the high runs (all first runs after a base start) 8 to 19 and 6 to 11. Every session passed 8 of 8.
 
 | base | TCP host | UDP host | MRM repeats | access retries |
 |---|---|---|---|---|
@@ -82,15 +86,15 @@ runs on 2026-12-19 had 5 to 7 and 2 to 4; the cascade runs 11 to 19 and 6 to 11.
 | windows released on arrival, start values from the SDR latency (73 / 60 ms) | 9 / 7 / 8 / 8 | 2 / 2 / 2 / 2 | 1 / 1 / 1 / 1 | 3 / 0 / 1 / 1 |
 | the same + gateway duplicate drop | 5 / 6 / 6 / 6 | 2 / 3 / 3 / 3 | 0 / 1 / 1 / 1 | 1 / 1 / 0 / 0 |
 
-- The arm with the old defaults (300 / 150 ms) completed one session (TCP host 5, UDP host 3) before the Palm's
-  receiver stopped (section 6); the A/B went on with the new arms only.
+- The arm with the old defaults (300 / 150 ms) completed one session, a normal one (TCP host 5, UDP host 3), before
+  the Palm's receiver stopped (section 6); the A/B went on with the new arms only.
 - The cascade is gone with the second arm; the duplicate drop takes TCP host back into the normal range. The second
   and third arms are on master (f8b9b83e3, c40a01767, 56d505dc5).
 - [open] One first-exchange repeat per session remains.
 
 ## 5. `--turn-cycles` 1 against 2 (2026-12-20 10:16-10:51)
 
-| | sessions | MRM repeats | access retries | Palm MRMs per All | TCP host | All took |
+| | sessions | MRM repeats | access retries | Palm MRMs in All | Palm MRMs in TCP host | All took |
 |---|---|---|---|---|---|---|
 | `--turn-cycles 1` | 4 (one more invalid: the echo server stopped) | 2 / 0 / 0 / 0 | 2 / 1 / 1 / 1 | 25 / 25 / 25 / - | 7 / 6 / 5 / - | 81 to 153 s |
 | `--turn-cycles 2` | 5 | 0 / 0 / 0 / 1 / 0 | 1 / 0 / 0 / 0 / 0 | 22 / 20 / 20 / 21 / 22 | 5 / 4 / 4 / 4 / 4 | 117 to 160 s |

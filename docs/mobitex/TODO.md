@@ -107,7 +107,7 @@ changes).
 
 Done 2026-12-19/20 (`real-palm-run-2026-12-19.md`): the base decodes the real Palm VII's uplink live; activation,
 web clipping, https, mail and MbxTest All (8 of 8) work on air, with base/area 1/1, the grant → MRM → ACK exchange and
-the default battery-saving sweep; MbxTest's Info, counters and charge state read on the real unit. Open:
+the base sending the default battery-saving sweep (whether the Palm stands by was not checked); MbxTest's Info, counters and charge state read on the real unit. Open:
 
 - One first-exchange MRM repeat per base session; the first downlink sequence number after a base restart.
 - What refused the radio's power-up from 03:25 to 10:16 on 2026-12-20 (`palm-vii-charging.md` §10).
