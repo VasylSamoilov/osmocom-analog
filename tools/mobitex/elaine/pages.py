@@ -31,6 +31,8 @@ MIME = {'.html': 'text/html', '.htm': 'text/html', '.txt': 'text/plain', '.gif':
 MIME_DEFAULT = 'application/octet-stream'
 HTTP_HEADER = 'HTTP/1.0 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\n\r\n'
 WEB_INDEX = ('http://frogfind.com/',)   # simple-HTML sites linked from the index with ELAINE_WEB=1
+OPEN_PATH = 'open'            # the index's form: the URL typed on the Palm is fetched from the web
+WEB_FAILED = 502
 
 log = logging.getLogger('elaine')
 
@@ -210,6 +212,11 @@ def _index_page():
         page.text('Web\n')
         for href in WEB_INDEX:
             _link(page, href, href.split('://', 1)[1].rstrip('/'))
+        page.form(TEST + OPEN_PATH)
+        page.input_text('url', size=16, maxlength=200)
+        page.br()
+        page.submit('Open URL')
+        page.end()
     return page.finish()
 
 
@@ -332,6 +339,21 @@ def _size_result(path):
     return Page(content, size)
 
 
+def _open_result(url):
+    """The web page whose address is the url field of the query (http:// added if no scheme is given)"""
+    import web
+    query = dict(parse_qsl(url.split('?', 1)[1] if '?' in url else ''))
+    target = query.get('url', '').strip()
+    if not target:
+        return Page(_index_page())
+    if '://' not in target:
+        target = 'http://' + target
+    content = web.page(target)
+    if content is None:
+        return ErrorReply(ctp.url_error('Could not open %s.' % target[:60], WEB_FAILED, ctp.ERR_SERVER))
+    return Page(content)
+
+
 def url_result(url, post=None):
     """The Page for a URL, or an ErrorReply"""
     host, path = split_url(url)
@@ -339,6 +361,8 @@ def url_result(url, post=None):
         return Page(activation.page(url, settings.SPOOL))
     if host == TEST_HOST and path == 'echo':
         return Page(echo_page(url, post))
+    if host == TEST_HOST and path == OPEN_PATH and settings.WEB:
+        return _open_result(url)
     if host == TEST_HOST and path == 'error':
         return ErrorReply(ctp.url_error('Page not found.', NOT_FOUND, ctp.ERR_SERVER))
     if host == TEST_HOST and path.startswith(SIZE_PATH) and path[len(SIZE_PATH):].isdigit():
