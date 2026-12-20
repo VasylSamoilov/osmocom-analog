@@ -514,13 +514,20 @@ def primer1_response(page, primer):
 
 def url_response(url, post=None, extensions=(), conversion=ctp.CONV_CML, primer=None, os41=False):
     """The response to a URL; with primer (conversion 4 only), the smaller of Primer1 LZ77 and 5-bit CML.
-    os41: the request came from Palm OS 4.1."""
+    os41: the request came from Palm OS 4.1, whose pictures follow ELAINE_BITMAP_V2."""
     result = url_result(url, post)
     if isinstance(result, ErrorReply):
         return result.response
+    compressions = cml.BITMAP_V2_MODES.get(settings.BITMAP_V2, ()) if os41 else ()
+    if compressions:
+        repacked = Page(cml.repack_bitmaps(result.content, compressions), result.total)
+        # with 'auto' the pictures as they were stay a choice: LZ77 may find more in them
+        candidates = [repacked] if len(compressions) == 1 or primer is None else [result, repacked]
+    else:
+        candidates = [result]
     if primer is not None:
-        return primer1_response(result, primer)
-    return page_response(converted(result, conversion, os41), extensions)
+        return min((primer1_response(page, primer) for page in candidates), key=len)
+    return page_response(converted(candidates[0], conversion, os41), extensions)
 
 
 def _native_extensions(mime, compressed, untruncated_size):

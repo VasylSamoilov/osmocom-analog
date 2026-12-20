@@ -104,6 +104,15 @@ BITMAP_CELL_MAX_WIDTH = 76    # pixels a web picture may have in a table cell: t
 BITMAP_COMPRESSED = 0x8000    # BitmapFlagsType compressed: scanline compression
 BITMAP_VERSION = 1
 BITMAP_HEADER = 16            # bytes of a BitmapType header without a colour table
+BITMAP_HAS_COLOUR_TABLE = 0x40   # in the high byte of the flags
+BITMAP_VERSION_2 = 2          # the version with compressionType (header byte 13)
+BITMAP_SCANLINE, BITMAP_RLE, BITMAP_PACKBITS = 0, 1, 2   # BitmapCompressionType
+RLE_RUN_MAX = 255             # bytes one RLE pair repeats
+PACKBITS_MAX = 127            # bytes of one PackBits packet (the decoder also takes 128 literal bytes)
+# version 2 bitmaps for Palm OS 4.1 (ELAINE_BITMAP_V2): every picture in one compression, or the
+# shortest form of each
+BITMAP_V2_MODES = {'rle': (BITMAP_RLE,), 'packbits': (BITMAP_PACKBITS,),
+                   'auto': (BITMAP_RLE, BITMAP_PACKBITS)}
 
 
 def _five(c):
@@ -510,6 +519,7 @@ class _Recoder:
         self.target_eight = target_eight
         self.os41 = os41
         self.tokens = []
+        self.bitmaps = []         # (byte offset, size) of each embedded bitmap in the source
 
     # ---- attribute primitives ----
     def _field(self, kind, bits5, bits8):
@@ -627,6 +637,7 @@ class _Recoder:
         bitmap = self.r.byte_string(size)
         if len(bitmap) < size:
             raise CMLError('bitmap cut')
+        self.bitmaps.append((start, size))
         self.w.put_bytes(bitmap)
         self.tokens.append(('bitmap', bitmap))
 
@@ -937,6 +948,125 @@ def palm_bitmap(path_or_image, max_width=BITMAP_MAX_WIDTH, depth=1, compress=Fal
     header = width.to_bytes(2, 'big') + height.to_bytes(2, 'big') + row_bytes.to_bytes(2, 'big') + \
         flags.to_bytes(2, 'big') + bytes([depth, BITMAP_VERSION]) + bytes(6)
     return header + (packed if compress else bytes(data))
+
+
+def _scanline_expanded(packed, row_bytes, height):
+    """The rows of scanline-compressed data (after its 16-bit count)"""
+    out = bytearray()
+    position = 0
+    previous = bytes(row_bytes)
+    for _ in range(height):
+        row = bytearray(previous)
+        for group in range(0, row_bytes, 8):
+            flags = packed[position]
+            position += 1
+            for k in range(min(8, row_bytes - group)):
+                if flags & (0x80 >> k):
+                    row[group + k] = packed[position]
+                    position += 1
+        out += row
+        previous = row
+    return bytes(out)
+
+
+def _rle(data, row_bytes):
+    """Palm OS RLE (compressionType 1): pairs of a count (1 to 255) and the byte repeated, each row on its
+    own"""
+    out = bytearray()
+    for start in range(0, len(data), row_bytes):
+        row = data[start:start + row_bytes]
+        i = 0
+        while i < len(row):
+            j = i + 1
+            while j < len(row) and row[j] == row[i] and j - i < RLE_RUN_MAX:
+                j += 1
+            out += bytes([j - i, row[i]])
+            i = j
+    return bytes(out)
+
+
+def _packbits(data, row_bytes):
+    """Palm OS PackBits (compressionType 2), each row on its own: a count byte n, then n + 1 bytes as they
+    are (n 0 to 127), or one byte repeated 1 - n times (n -1 to -127)"""
+    out = bytearray()
+    for start in range(0, len(data), row_bytes):
+        row = data[start:start + row_bytes]
+        i = 0
+        literal = bytearray()
+        while i < len(row):
+            j = i + 1
+            while j < len(row) and row[j] == row[i] and j - i < PACKBITS_MAX:
+                j += 1
+            if j - i > 1:
+                if literal:
+                    out += bytes([len(literal) - 1]) + literal
+                    literal = bytearray()
+                out += bytes([(1 - (j - i)) & 0xFF, row[i]])
+            else:
+                literal.append(row[i])
+                if len(literal) == PACKBITS_MAX:
+                    out += bytes([len(literal) - 1]) + literal
+                    literal = bytearray()
+            i = j
+        if literal:
+            out += bytes([len(literal) - 1]) + literal
+    return bytes(out)
+
+
+def bitmap_rows(bitmap):
+    """(header, rows) of a BitmapType of version 1 or 2, uncompressed or scanline-compressed; None for
+    another compression or a colour table"""
+    header = bitmap[:BITMAP_HEADER]
+    height, row_bytes = int.from_bytes(header[2:4], 'big'), int.from_bytes(header[4:6], 'big')
+    if header[6] & BITMAP_HAS_COLOUR_TABLE:
+        return None
+    if not header[6] & 0x80:
+        return header, bitmap[BITMAP_HEADER:BITMAP_HEADER + height * row_bytes]
+    if header[9] >= BITMAP_VERSION_2 and header[13] != BITMAP_SCANLINE:
+        return None
+    return header, _scanline_expanded(bitmap[BITMAP_HEADER + 2:], row_bytes, height)
+
+
+def _version_2(header, kind, data):
+    """A version 2 bitmap with compressionType kind: the 16-bit count of the bytes after it, then the
+    packed rows"""
+    row_bytes = int.from_bytes(header[4:6], 'big')
+    packed = (_rle if kind == BITMAP_RLE else _packbits)(data, row_bytes)
+    return header[:6] + BITMAP_COMPRESSED.to_bytes(2, 'big') + \
+        bytes([header[8], BITMAP_VERSION_2, 0, 0, 0, kind]) + bytes(2) + \
+        len(packed).to_bytes(2, 'big') + packed
+
+
+def bitmap_v2(bitmap, compressions):
+    """The bitmap for a Palm OS 4.1 viewer: with one compression, in it (version 2); with more, the shortest
+    of uncompressed, scanline (version 1) and the version 2 forms. A bitmap that cannot be read stays."""
+    rows = bitmap_rows(bitmap)
+    if rows is None:
+        return bitmap
+    header, data = rows
+    if len(compressions) == 1:
+        return _version_2(header, compressions[0], data)
+    row_bytes = int.from_bytes(header[4:6], 'big')
+    v1 = header[:6] + bytes(2) + bytes([header[8], BITMAP_VERSION]) + bytes(6)
+    scanline = v1[:6] + BITMAP_COMPRESSED.to_bytes(2, 'big') + v1[8:] + _scanline_compressed(data, row_bytes)
+    forms = [v1 + data, scanline] + [_version_2(header, kind, data) for kind in compressions]
+    return min(forms, key=len)
+
+
+def repack_bitmaps(data, compressions):
+    """A 5-bit CML document with each embedded bitmap made by bitmap_v2; the document as it is if it
+    cannot be read"""
+    recoder = _Recoder(data, False, False)
+    try:
+        recoder.document()
+    except (CMLError, bitstream.EndOfData):
+        return data
+    out = bytearray()
+    end = 0
+    for start, size in recoder.bitmaps:
+        out += data[end:start] + bitmap_v2(data[start:start + size], compressions)
+        end = start + size
+    return bytes(out + data[end:])
 
 
 def _number(attributes, name, default):

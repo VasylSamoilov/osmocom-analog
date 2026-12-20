@@ -35,6 +35,9 @@ WEB_PICTURE_HEIGHT_MAX = int(os.environ.get('ELAINE_WEB_PICTURE_HEIGHT', '100'))
 # the Primer1 dictionary of Palm OS 4.1 web clipping: the Clipper_enUS resource tbin 0x300D, or its
 # expansion; without it no Primer1 LZ77 is sent
 LZ77_PRIMER = os.environ.get('ELAINE_LZ77_PRIMER', '')
+# pictures for Palm OS 4.1 as version 2 bitmaps: '' none, 'rle' or 'packbits' every picture in that
+# compression, 'auto' the shortest form of each
+BITMAP_V2 = os.environ.get('ELAINE_BITMAP_V2', '')
 KEY_FILES = [f for f in os.environ.get('ELAINE_KEYS', '').split(':') if f]   # https keys (palmsec.py genkey)
 # the port the Palm's proxy answers from: 10.1.134.165 port 5002, RMP over UDP (docs/mobitex/10-ctp.md)
 CTP_PORT = int(os.environ.get('CTP_PORT', '5002'))

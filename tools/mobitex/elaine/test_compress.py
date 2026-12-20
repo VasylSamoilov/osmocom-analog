@@ -11,6 +11,7 @@ import ctp  # noqa: E402
 import elaine  # noqa: E402
 import lz77  # noqa: E402
 import pages  # noqa: E402
+import settings  # noqa: E402
 from bitstream import BitReader, BitWriter  # noqa: E402
 
 MAN = 0x01ABCD
@@ -224,6 +225,113 @@ class Primer1Answer(unittest.TestCase):
 
     def test_no_new_extensions_without_conversion_4(self):
         self.assertEqual(page_of(answer(pages.TEST + 'form', [(ctp.EXT_COMPRESS_SUPPORTED, b'\x07')]))[0], [])
+
+
+def unrle(packed, size):
+    """Palm OS RLE as the OS expands it: count, byte"""
+    out = bytearray()
+    for i in range(0, len(packed), 2):
+        assert packed[i]
+        out += bytes([packed[i + 1]]) * packed[i]
+    assert len(out) == size
+    return bytes(out)
+
+
+def unpackbits(packed, row_bytes, size):
+    """Palm OS PackBits as the OS expands it, a packet never crossing the end of a row"""
+    out = bytearray()
+    i = 0
+    while i < len(packed):
+        n = packed[i] - 256 if packed[i] > cml.PACKBITS_MAX else packed[i]
+        row_end = (len(out) // row_bytes + 1) * row_bytes
+        if n < 0:
+            assert n >= -cml.PACKBITS_MAX
+            out += bytes([packed[i + 1]]) * (1 - n)
+            i += 2
+        else:
+            out += packed[i + 1:i + 2 + n]
+            i += n + 2
+        assert len(out) <= row_end
+    assert len(out) == size
+    return bytes(out)
+
+
+def bitmaps_of(content):
+    recoder = cml._Recoder(content, False, False)
+    recoder.document()
+    return [content[start:start + size] for start, size in recoder.bitmaps]
+
+
+def pixels(bitmap):
+    """The rows of any bitmap form"""
+    header = bitmap[:cml.BITMAP_HEADER]
+    row_bytes, height = int.from_bytes(header[4:6], 'big'), int.from_bytes(header[2:4], 'big')
+    if header[9] == cml.BITMAP_VERSION_2 and header[13] == cml.BITMAP_RLE:
+        return unrle(bitmap[cml.BITMAP_HEADER + 2:], row_bytes * height)
+    if header[9] == cml.BITMAP_VERSION_2 and header[13] == cml.BITMAP_PACKBITS:
+        return unpackbits(bitmap[cml.BITMAP_HEADER + 2:], row_bytes, row_bytes * height)
+    return cml.bitmap_rows(bitmap)[1]
+
+
+class BitmapVersion2(unittest.TestCase):
+    I705 = [(ctp.EXT_CONVERT_TO, bytes([ctp.CONV_BEST])), (ctp.EXT_COMPRESS_SUPPORTED, b'\x07')]
+
+    def tearDown(self):
+        settings.BITMAP_V2 = ''
+
+    def test_rle_bytes(self):
+        """count and byte pairs, each row on its own"""
+        self.assertEqual(cml._rle(b'\0\0\0\x05\xff\xff', 3).hex(' '), '03 00 01 05 02 ff')
+        self.assertEqual(cml._rle(b'\x07' * 300, 300).hex(' '), 'ff 07 2d 07')
+
+    def test_packbits_bytes(self):
+        """a run of n as 1 - n, n literal bytes after n - 1; packets end at the end of a row"""
+        self.assertEqual(cml._packbits(b'\0\0\0\x01\x02\x03\x03', 7).hex(' '), 'fe 00 01 01 02 ff 03')
+        self.assertEqual(cml._packbits(b'\x01\x02\x02\x02', 2).hex(' '), '01 01 02 ff 02')
+        self.assertEqual(cml._packbits(bytes(130), 130).hex(' '), '82 00 fe 00')
+
+    def test_rle_and_packbits_expand_to_the_rows(self):
+        row_bytes = 20
+        rows = bytes(20) + b'\x01\x02\x03\x04' * 5 + b'\xff' * 300 + bytes(range(256)) + bytes(4)
+        data = rows[:len(rows) // row_bytes * row_bytes]
+        self.assertEqual(unrle(cml._rle(data, row_bytes), len(data)), data)
+        self.assertEqual(unpackbits(cml._packbits(data, row_bytes), row_bytes, len(data)), data)
+
+    def test_version_2_header_and_size_word(self):
+        """compressionType in byte 13, the compressed flag, and the 16-bit count of the bytes after it that
+        the viewer skips by"""
+        from PIL import Image
+        bitmap = cml.bitmap_v2(cml.palm_bitmap(Image.new('1', (64, 2), 1)), (cml.BITMAP_PACKBITS,))
+        self.assertEqual(bitmap.hex(' '), '00 40 00 02 00 08 80 00 01 02 00 00 00 02 00 00 00 04 f9 00 f9 00')
+
+    def test_every_form_keeps_the_pixels(self):
+        for path in ('images', 'apps/weather', 'apps/photo'):
+            for bitmap in bitmaps_of(pages.url_result(pages.TEST + path).content):
+                for mode, kinds in cml.BITMAP_V2_MODES.items():
+                    form = cml.bitmap_v2(bitmap, kinds)
+                    self.assertEqual(pixels(form), pixels(bitmap), mode)
+                    if mode == 'auto':
+                        self.assertLessEqual(len(form), len(bitmap))
+
+    def test_repacked_page_keeps_everything_else(self):
+        content = pages.url_result(pages.TEST + 'apps/weather').content
+        repacked = cml.repack_bitmaps(content, cml.BITMAP_V2_MODES['auto'])
+        self.assertLess(len(repacked), len(content))
+        strip = [token for token in cml.recode(content)[1] if token[0] != 'bitmap']
+        self.assertEqual([token for token in cml.recode(repacked)[1] if token[0] != 'bitmap'], strip)
+        self.assertEqual([pixels(b) for b in bitmaps_of(repacked)], [pixels(b) for b in bitmaps_of(content)])
+
+    def test_off_by_default(self):
+        url = pages.TEST + 'apps/weather'
+        self.assertEqual(page_of(answer(url, self.I705))[1], pages.url_result(url).content)
+
+    def test_only_palm_os_4_1_requests(self):
+        url = pages.TEST + 'apps/weather'
+        content = pages.url_result(url).content
+        for mode, kinds in cml.BITMAP_V2_MODES.items():
+            settings.BITMAP_V2 = mode
+            self.assertEqual(page_of(answer(url))[1], content, mode)
+            self.assertEqual(page_of(answer(url, self.I705))[1], cml.repack_bitmaps(content, kinds), mode)
 
 
 if __name__ == '__main__':
