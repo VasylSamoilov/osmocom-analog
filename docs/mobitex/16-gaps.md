@@ -2,14 +2,14 @@
 
 The plan for what comes next is in `TODO.md`.
 
-Summary of the conformance table in `15-standard-conformance.md` (2026-12-18): what the standard (MIS, MASC) specifies against what osmocom's base does. Details, sources and code references are in 15.
+Summary of the conformance table in `15-standard-conformance.md` (2026-12-18, the radio and timeline rows 2026-12-20): what the standard (MIS, MASC) specifies against what osmocom's base does. Details, sources and code references are in 15.
 
 ## Counts (15, sections 1–9)
 
 | Status | Rows |
 |---|---|
-| Implemented | 75 |
-| Partial | 29 |
+| Implemented | 76 |
+| Partial | 28 |
 | Not implemented | 17 |
 | Not applicable | 14 |
 
@@ -17,9 +17,9 @@ Many "Implemented" rows on the radio and link layers are [inf]: MIS Open leaves 
 
 ## Done
 
-- The radio layer.
+- The radio layer, with GMSK BT 0.3 and an uplink AFC.
 - Every link-layer frame the Palm uses, both ways: MRM, ACK, NACK, REB/RES, ABD/ATD, ABL/ATL, AKT, FRI, SVP1/3/5/6.
-- Channel access and the half-duplex uplink timeline.
+- Channel access and the half-duplex uplink timeline, checked on air with a real Palm VII (08 §12).
 - The SVP6 battery-saving sweep with traffic list, ADDRESSED, G7 and SVP6NUM; mode unknown until MODE (08 §11.11).
 - MAX_REP, the AKT threshold, inactivation, SVP5 polling, the mailbox and both queue limits.
 - The HPDATA gateway.

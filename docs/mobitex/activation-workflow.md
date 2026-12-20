@@ -103,9 +103,9 @@ tools/mobitex/sdr/base-run.sh --gateway 127.0.0.1:4061                          
 `ELAINE_MAN_FIRST` (default 0x01B001) is the first MAN handed out. Elaine logs every request: device, user names,
 grant, the activation page.
 
-**State of the radio path (2026-12-15):** the over-the-air activation has been run on the emulator only. In the last
-run with the real Palm VII the base did not yet decode the Palm's uplink bursts, so check that first (the Palm's
-"Activation request" must show up in the base log as `HPDATA ... to MAN=000015`).
+**State of the radio path (2026-12-19):** a real Palm VII was activated over the air through the B210 base
+(`real-palm-run-2026-12-19.md`). The base must sit on the Palm's frequency (`palm-vii-frequency.md`), and the Palm's
+"Activation request" must show up in the base log as `HPDATA ... to MAN=000015`.
 
 ## 7. Activate, screen by screen
 

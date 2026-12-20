@@ -33,11 +33,11 @@ Failure reasons: no slot in 2 s; signal too low; aborted; **transmitter battery 
 
 ## 4. Transmitter battery (NiCd) and temperature checks **[units inf]**
 - If there is no battery reading since the last charge or reset, the Palm reads the battery now and requires **> 4320** (4.32 V); otherwise the last reading, taken after a transmission, must be **> 4000** (4.00 V). Otherwise → **transmitter battery low**.
-- Units are most likely **mV** (Diagnostics shows "Transmitter Charge 4.28") **[inf]**. The reading is refreshed after each transmission, i.e. under/after load.
+- Units are **mV** **[inf]**: the battery layer scales the ADC to its calibrated full scale, and Diagnostics' normal ranges fit (`palm-vii-charging.md` §1). The reading is refreshed after each transmission, i.e. under/after load.
 - ⇒ A rested battery must be **> 4.32 V** for the first transmission; after that each reading must stay **> 4.00 V**. The user's unit showed 4.28 V: below the 4.32 V start threshold **[inf: only if there was no reading at that moment]**.
 - Transmitter battery low → the "transmitter battery" warning to the user, **packet dropped, current channel put on the invalid list, rescan** (§6).
 - After a transmission the Palm marks the battery as needing a charge when the reading is below **4150** (4.15 V), or when the predicted sag of a transmission would take it there.
-- It schedules a charge **at once** when the last reading is below 4.00 V or a rested reading is below 4.32 V; otherwise, below 4.15 V, at its next charge time (hour-based).
+- At the next radio shutdown it asks for a charge **at once** when the last reading is below 4.00 V or a rested reading is below 4.32 V; otherwise, below 4.15 V, for **10:00 the same day (hours 0 to 5) or 02:00 the next day (hours 6 to 23)**. While a charge runs or is suspended the radio does not power up at all. How the charge runs and ends, and the power-up refusal: `palm-vii-charging.md`.
 - Temperature: the radio's temperature must be within **−5 … +6** of a stored reference, else "temperature out of range" (as on the VIIx).
 
 ## 5. PA power selection **[meaning inf]**
@@ -50,9 +50,9 @@ Failure reasons: no slot in 2 s; signal too low; aborted; **transmitter battery 
 - **Backoff(n):** a random number r is drawn once per transaction (at n == 1); `d = n − (r mod 2)`; if d > 5 × MAX_REP → 0; if the last attempt failed for "signal too low" or "aborted" → 0; **returns d + 1** ⇒ after the n-th try the Palm waits n or n+1 further FRIs.
 - So the base's **grant (frame 9) or ACK (frame 2) must arrive before the next 1–2 FRIs**; there is no ms timeout for them — the "timeout" is counted in FRIs.
 - Transmit errors:
-  - MAX_REP exceeded, no slot in 2 s, signal too low → transmit timer **2 s**, and the roaming logic re-checks the channel;
+  - MAX_REP exceeded, no slot in 2 s, signal too low, and **aborted** (a frame to its own MAN arrived during the slot wait, result 3) → transmit timer **2 s**, the packet is kept, and the roaming logic re-checks the channel (error jump table at NetIF 0x7108: results 1, 2 and 3 go to 0x7118);
   - priority/FFG not allowed → packet error to the application;
-  - aborted, transmitter battery low and others → the application is notified, **the pending packet is dropped**, **the current channel is added to the invalid list** (5 entries, timed), the Palm retunes and rescans if the net is up.
+  - transmitter battery low and others → the application is notified, **the pending packet is dropped**, **the current channel is added to the invalid list** (5 entries, timed), the Palm retunes and rescans if the net is up.
   (Note: "MAX_REP exceeded" gives the 2 s retry timer, not a drop **[intent inf]**.)
 
 ## 7. Network timers (10 ms ticks)
@@ -77,7 +77,8 @@ Failure reasons: no slot in 2 s; signal too low; aborted; **transmitter battery 
 1. Send FRIs regularly; each FRI re-opens the free cycle and starts a slot schedule of byte 6 slots × (byte 9 × 4 ms). Keep **no CFlags-bit-0 header** inside that window.
 2. Expect the Palm's burst at **k·S − 13 ms** after the FRI (k = 0…byte6−1), lasting **7 + 30 × blocks ms** (ABD/1-block MRM ≈ 37 ms of data plus preamble; the on-air bursts were 54–55 ms incl. ramp/preamble).
 3. Answer ABD with **frame 9 (grant)** and MRM with **frame 2 (ACK, same seq)** before the Palm's next resend, which comes after 1–2 more FRIs (backoff), at most MAX_REP (SVP1 byte 11) times.
-4. A Palm with a weak transmitter NiCd refuses to key and **blacklists the channel** — after such an event it will scan away from our base until the invalid-list entry expires (duration unknown).
+4. A Palm with a weak transmitter NiCd refuses to key and **blacklists the channel** — after such an event it will scan away from our base until the invalid-list entry expires (duration unknown). During a transmitter charge it does not power its radio up at all and the base hears nothing from it (`palm-vii-charging.md`).
+5. What the base does on its timeline today, and the on-air evidence for it: §12.
 
 ## 10. Two timing layers: do not mix them (2026-12-15)
 ### 10a. Inside the handset
@@ -96,7 +97,7 @@ Failure reasons: no slot in 2 s; signal too low; aborted; **transmitter battery 
 | 0 / 200 / 400 / 800 ms | 4 (BORN, ACK, ACK, MODE) | registered, no repeats (first sweep; 0 ms rerun on the committed build: same) |
 | 1600 ms | 4–5 | marginal: one of two reruns repeated MODE and the base resent an MRM once |
 | 3200 / 4800 ms | 12–14 | broken: BORN repeated, every base MRM resent, the Palm ACKs each twice |
-- What fails first is the base's own downlink-MRM ACK timer (osmocom's choice, not from the Palm; 2 s then, now at least 1.5 s, `LINK_ACK_TIMEOUT_S`, longer when the measured answer delay is): above ~1.6 s round trip it fires before the Palm's ACK arrives. A real SDR's 100–300 ms is far from this.
+- What fails first is the base's own downlink-MRM ACK timer (osmocom's choice, not from the Palm; 2 s then, now at least 1.5 s, `LINK_ACK_TIMEOUT_S`, longer when the measured answer delay is): above ~1.6 s round trip it fires before the Palm's ACK arrives. A real SDR is far from this: on the B210 at 240 kS/s the Palm's answers came 68–72 ms after the end of the base's frame (§12.5).
 - Covers registration only (DTESERV seq 15 + base-initiated MRMs). The ABD → grant → MRM data path (FRI-counted backoff) is **not yet measured**: needs an app sending data in the emulator.
 - osmocom: replies pre-empt SVP/FRI at the next frame boundary (mobitex.c `mobitex_tx_idle_tick`); a repeated uplink MRM (same seq) is re-ACKed and not delivered twice (the Palm's duplicate rule, 06 §4).
 
@@ -412,3 +413,102 @@ The timer is SVP6 byte 9 × 250 ms. The default byte 9 is 0x28 (10 s). A timer o
 - Item 6 holds by construction: a frame goes to a battery or unknown mobile only inside such a window, so every unanswered attempt counts.
 - A normal-mode mobile whose MPAK fails becomes unknown again (its MODE may have been lost), so later traffic is listed in SVP6 [policy, no source].
 - Not done: 0xDF SSS (extended protocol, REVISION INFO stays 0; 14).
+
+## 12. The base's timeline with a real Palm VII (2026-12-19/20)
+
+What the base sends between frames and when it sends to a mobile, as on master since the commits named below, with
+the evidence for each rule. The on-air runs (B210 base, the real Palm VII, MbxTest over the cradle port) and their
+tables are in `real-palm-run-2026-12-19.md`. Constants are in `src/mobitex/link.c`. Marks as at the top; **[meas]**
+measured on air or on the base's own TX IQ.
+
+### 12.1 Between frames: idle fill and roam signal (33dc5f8f7, d8888c382, 2add43662)
+- Before: with nothing to send the base sent header-only frames back to back, about 130 a second.
+- Now: between frames the base sends the bits 1010... (`--idle-fill alternate`, the default) or unmodulated carrier
+  (`--idle-fill carrier`, which a real base's downlink capture shows). It chooses the next frame in steps of one
+  header-only frame's length. Every frame starts with its full bit sync 0xCCCC.
+- The roam signal (a header-only frame with CFlags 2) comes at least every min(0.5 s, scan timer / 3), about every
+  133 ms with SCAN_TIME 5 (§11.7). The free cycle has only the fill and the roam signal.
+- [meas] Offline TX IQ: 7.3 header-only frames a second instead of 128, at least two in every 400 ms; every frame
+  after the fill starts with 0xCCCC 0xB433.
+- [meas] On air all MbxTest runs passed with the alternating fill as with carrier. The extra-MRM runs of that night
+  were not caused by the fill (12.6). A share of the fill in first-exchange losses is not excluded: only one first run
+  without it exists.
+
+### 12.2 Modulation (e6b8227a0)
+GMSK with BT 0.3 (`src/libfsk/gmsk.c`), deviation 2 kHz on a long run, 90° of phase per bit. Before: 2-level FSK with
+half-cosine ramps, adjacent channels −28 dBc. [meas] Offline TX IQ: frequency within 3.9 Hz RMS of ideal GMSK inside
+frames, adjacent channels −42.3 dBc (ideal GMSK of the same levels −42.5 dBc), 0 bit errors in our receiver. Every
+on-air run from the evening of 2026-12-19 on used it; no on-air A/B against the old modulator is recorded.
+
+### 12.3 No downlink frame in the free cycle's slots (af1f8bdf1)
+- No MRM, group MRM, RES or AKT starts before the end of the last slot of the FRI's free cycle (FRI end + slots ×
+  slot length, TX time). ACKs, ATDs and REBs still go in it, as in the MIS figure of the free cycle.
+- Reason: any mobile with traffic may send its access request in a slot (MIS L3167–3180), and a mobile that sends
+  does not receive.
+- [meas] On air, 3 of 17 missed MRMs started 315 ms after the FRI's end while the Palm was still sending an ABD in the
+  last slot (from 271 ms). On the emulated Palm VIIx: 22 of 40 MRMs inside the slots before, 0 of 40 after.
+
+### 12.4 The mobile's turn after our ACK (535c434fd, 82873c829)
+- After the base's ACK of a mobile's MRM, the base sends that mobile no MRM, RES or AKT until the free cycle of an FRI
+  that started at least `LINK_PACKET_START_S` (60 ms) after the ACK's end has been received. `--turn-cycles n` (1..4,
+  default 1) keeps the turn open until the n-th such FRI. No FRI starts within those 60 ms. Other mobiles are not
+  held.
+- Reason [code, 06/07]: a Palm VII with its next packet waiting starts it when our ACK arrives. It halts its receiver
+  to set the channel (up to 20 ms) and reads its transmitter temperature twice (up to 20 ms each) before it waits for
+  a slot. A frame arriving in that time is lost; one arriving in the slot wait is taken but aborts the Palm's send.
+- [meas] An MRM right behind the ACK was lost in 13 of 25 cases, against 1 of 43 when the Palm had no packet of its
+  own in the next free cycle. After an FRI right behind our ACK the Palm never sent its next packet in that free cycle
+  (0 of 33). A real base (downlink capture, another network) follows each ACK of a granted MRM with an FRI or another
+  mobile's frame; its MRMs to the mobile it had ACKed came 0.9 and 1.6 s later, after two and four FRIs.
+- `--turn-cycles 2` against 1, on air 2026-12-20: repeats too few to separate them; with 2 the Palm sent fewer MRMs
+  in a run (20 to 22 against 25) but All took longer (117 to 160 s against 81 to 153 s). The default stays 1.
+- [meas, analysis of the on-air copies] A copy sent at the end of the turn (about 0.6 s after the ACK) whose Palm
+  uplink start followed 0.3 to 0.6 s later was missed in 24 of 212 cases (11 %), against 2.6 % for the other copies
+  (p = 2e-6). That is the case a second free cycle would cover, at about 0.5 s per uplink MRM.
+- **Not supported:** holding the downlink after the Palm's own ACK of our MRM. In the same analysis the copies that
+  such a hold would delay were missed in 5.5 % of cases against 4.6 % for the others (p = 0.32); a 63 ms hold after
+  the Palm's ACK in an earlier on-air run did not lower the miss rate either.
+
+### 12.5 Uplink answer windows: start values and release (c40a01767, f8b9b83e3)
+- The base keeps an uplink window for each answer it asks for: the MRM after an ATD, the ACK/NACK/REB after a downlink
+  MRM, the RES after a REB, the ACK after an AKT. The shift from the end of our frame to the answer, and the slack
+  around it, are measured per mobile from three answers on; before that the start values hold.
+- **Start values.** With the SDR's latency known (libsdr `sdr_path_latency()`): TX latency + RX latency + 8 ms
+  turnaround + 5 ms margin, slack 60 ms. On the B210 at 240 kS/s the base logs "73 ms (SDR latency 50.0 + 9.5 ms,
+  turnaround 8 ms, margin 5 ms), slack 60 ms". Without a known latency (IQ file or pipe, an SDR backend process, TX
+  without time stamps, a device reached over the network): 300 ms and 150 ms as before. `--ul-delay` and `--ul-slack`
+  given override both.
+- **Release.** A window ends as soon as its expected frame has come complete. A frame still arriving, refused after
+  its first block, or not come keeps the window. The MIS lets the base send downlink traffic at any time except while
+  it knows the mobile is sending (MIS L3245–3248); once the answer is in, it knows that the mobile is not.
+- [meas] 1177 answers in 9 runs: mean 68 to 72 ms, 14 to 79 ms, one outlier of 715 ms. The Palm's turnaround from
+  the end of our frame to the start of its answer: at least 5 ms, median 6 to 7 ms, at most 22 ms.
+- Effect: 12.6.
+
+### 12.6 The slow first exchange of a new base process
+- [meas] Some MbxTest All runs got 40 to 45 Palm MRMs instead of 24 to 28, all extra in "TCP host" and "UDP host".
+  They were new IP packets, not link repeats: a slow first TCP handshake made the host's TCP resend SYN-ACKs, data and
+  ACKs, the base's FIFO downlink queue held datagrams for 6 to 13 s, and each test's tail counted in the next.
+- Trigger: the first exchange of a **new base process** (8 of 9 first runs after a base start), not a freshly opened
+  Palm network as first thought (every fresh-Palm run was also a base-first run). With the start values 300/150 ms and
+  the grant window never released, the FRI after our ACK waited until ATD + 0.58 s, so the first SYN-ACK left 0.97 s
+  after the SYN instead of 0.61 s. The host's second SYN-ACK then pre-empted the Palm's next packet, or our copy fell
+  into the start of the Palm's own SYN retransmission. The base missed no access request (171 of 171 bursts decoded).
+- Fixed by 12.5 and 12.7; the A/B tables are in `real-palm-run-2026-12-19.md` section 4.
+
+### 12.7 Gateway: no second copy of a host datagram (56d505dc5)
+A datagram from the TUN device is dropped, with one INFO line, while an identical one for the same MAN still waits in
+the gateway or in the base's queue, the one being sent and not yet acknowledged included. Identical means the HPDATA
+payload apart from its time stamp, and for raw IP that is not a fragment, apart from the IP identification and header
+checksum. Once that copy is acknowledged or has failed, the next identical one goes out again.
+
+### 12.8 Access requests and MRM length (fe187b93f)
+An uplink MRM whose link control claims more blocks than the mobile's pending or granted access request asked for is
+dropped at its first block, neither acknowledged nor delivered. An MRM of up to MAX_ACCESS blocks, or shorter than
+the request, is taken; without a request any length is still taken. [meas] A Palm VII sends such frames after a
+network close and reopen with a request unacknowledged: 22-block frames claiming 86 blocks for a 2-block request,
+filled with stale buffer content, and an MPAK from MAN 000000.
+
+### 12.9 Uplink AFC (e686a49d2)
+The uplink receiver centres its slicer and trims its demodulator onto each burst's carrier: `palm-vii-frequency.md`
+section 3.

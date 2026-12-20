@@ -10,7 +10,7 @@ Goal: the base serves standard Mobitex devices, not only the Palm VII/VIIx: Eric
 modems (Mobidem, M2190, M3000, M3090, driven over MASC from a PC), RIM BlackBerry 950/957 and RIM 802D/902M
 modems, host applications over a standard host interface, and anything that follows the MIS.
 
-On-air use of any of them waits for the base to decode real uplink bursts (section 5). Until then every step is
+The base decodes a real Palm VII's uplink on air since 2026-12-19 (section 5). For the other terminals every step is
 tested with the emulated Palm wherever its firmware handles the frame (an independent implementation) and with
 synthetic terminals otherwise; results from synthetic terminals only prove consistency with our own reading of
 the standard and are marked so in the docs.
@@ -105,7 +105,13 @@ changes).
 
 ## 5. Real hardware (B210, a real Palm VII)
 
-- The base does not yet decode a real Palm's uplink (offline decoding works).
-- Grant → MRM → ACK timing, base/area 1/1, the battery-saving sweep with the default timing: never run on air.
-- `palm-ident.py` never run against a real unit.
-- Info's radio values (signal, base, battery, network load) seen only on the emulator.
+Done 2026-12-19/20 (`real-palm-run-2026-12-19.md`): the base decodes the real Palm VII's uplink live; activation,
+web clipping, https, mail and MbxTest All (8 of 8) work on air, with base/area 1/1, the grant → MRM → ACK exchange and
+the default battery-saving sweep; MbxTest's Info, counters and charge state read on the real unit. Open:
+
+- One first-exchange MRM repeat per base session; the first downlink sequence number after a base restart.
+- What refused the radio's power-up from 03:25 to 10:16 on 2026-12-20 (`palm-vii-charging.md` §10).
+- Whether the Palm's 1.2 ppm offset from the base (`palm-vii-frequency.md` §4.6) is the Palm's or ours (accepted for
+  now).
+- `palm-ident.py` against a real unit: the sample server key was installed over HotSync on 2026-12-19; which tool
+  did it is not recorded here.

@@ -142,8 +142,8 @@ request and some do not: a step was seen at −809 Hz, and none during long stre
 
 ### 4.7 On-air evidence, 2026-12-19/20 [meas]
 The base's AFC line (in `base.log` of each run), and MbxTest's counters (`ctr` lines: frq applied/undone, off word, temp
-code/reference). The walk sets `--sdr-ppm` to one value after another, with two MbxTest All runs at each. **The walk is still
-running**; this is the state at 00:06 on 2026-12-20, when it moved on to +1.4. "At −0.4" re-scales each offset to `--sdr-ppm -0.4`:
+code/reference). The walk set `--sdr-ppm` to one value after another, with two MbxTest All runs at each, and ended at
+00:28 on 2026-12-20 at +4.4 (the second table). "At −0.4" re-scales each offset to `--sdr-ppm -0.4`:
 offset + (ppm + 0.4) × 900.8 Hz. It is the Palm's own frequency in a fixed frame.
 
 | time | `--sdr-ppm` | AFC offset (Hz) | at −0.4 | frq | off word | temp | what happened |
@@ -169,14 +169,33 @@ What this shows:
 - After three steps down and three up, the Palm's frequency at −0.4 is back at its start value: −432 Hz, now about −434 Hz
   [inf: the DAC itself was not read].
 
+The rest of the walk, one step of 1 ppm every two All runs (median AFC offset of the Palm's frames over the step; `frq`,
+`off` and `temp` from the last snapshot of the step):
+
+| from | `--sdr-ppm` | AFC offset median (Hz) | frq | off word | temp | MRM sends / repeats |
+|---|---|---|---|---|---|---|
+| 00:06 | +1.4 | −1321 | 10/2 | 0xDAF9 | 19/19 | 53 / 2 |
+| 00:12 | +2.4 | −1175 | 15/4 | 0xDCFB | 19/19 | 53 / 3 |
+| 00:17 | +3.4 | −1050 | 21/7 | 0xDEA5 | 19/19 | 57 / 2 |
+| 00:22 | +4.4 | −1245 | 26/10 | 0xDE51 | 19/19 | 58 / 3 |
+
+- The Palm followed the base up by about 4 ppm in 20 minutes: at each step the offset first fell below the quiet band
+  and the Palm stepped up until it was back in it (−1050 to −1321 Hz medians) [inf from the medians and the applied
+  count, which rose from 7 to 26; the steps were not logged one by one].
+- With the base on frequency (+4.4) the Palm now sits about 1.2-1.4 ppm below it, i.e. about −1.4 ppm absolute
+  against about −5.2 ppm on 2026-12-19. Four more All runs at +4.4 (to 00:38) applied no further step (frq stayed 26/10).
+- Every All run of the walk that MbxTest answered passed 8 of 8 (one at 0.0 got no answer during an MbxTest install).
+  From then on the base ran at +4.4 (`real-palm-run-2026-12-19.md`).
+
 Run directories: `osmo-test/run-20261219-232747`, `-233936`, `-235528`, `run-20261220-000050` in the mobitex
 project (base.log and MbxTest's remote logs).
 
 ## 5. Practical guidance
 
 ### 5.1 Setting `--sdr-ppm` for a given Palm
-1. Start the base with `PPM=4.364` (the base on frequency). For this unit, `PPM=0.4` is a quiet setting: it held a
-   median of -1155 Hz on 2026-12-20. Let the Palm register and send (MbxTest All, or any traffic).
+1. Start the base with `PPM=4.364` (the base on frequency). For this unit, after the walk of section 4.7, `PPM=4.4` is
+   a quiet setting: it held a median of −1245 Hz on 2026-12-20 (before the walk it was `PPM=0.4`). Let the Palm
+   register and send (MbxTest All, or any traffic).
 2. Read `RX burst offset` for the Palm's MAN in `base.log`. Take the median of a few frames.
 3. Aim for about **−1.1 kHz**, the middle of the quiet band:
    new `--sdr-ppm` ≈ old + (offset + 1100) / 901.

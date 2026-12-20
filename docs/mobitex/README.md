@@ -15,8 +15,8 @@ seq, repetitions, mailbox, AKT, inactivation, SVP5 poll, uplink timeline, REB/RE
 | `03-other-sources.md` | other sources (BH 2008 paper, Ericsson documents, hobbyist decoders, team notes) and where they conflict |
 | `06-palm-vii-tx-frames.md` | Palm VII: every frame it transmits, TX flags, sequence numbers, DTESERV MPAKs |
 | `07-palm-vii-rx-frames.md` | Palm VII: how downlink frames are received and answered; §7 REB/RES selective repeat, §8 SVP5 (re-activation poll) and the SVP6 list |
-| `08-palm-vii-timing.md` | uplink timing and timer values (air time, latency) |
-| `09-osmocom-vs-palm-audit.md` | bit-level audit of osmocom against the Palm VII (all required changes done) |
+| `08-palm-vii-timing.md` | uplink timing and timer values (air time, latency), the transmitter battery checks, the battery-saving sweep; §12 **what the base does on its timeline with a real Palm VII**: idle fill and roam signal, GMSK, no downlink in the free cycle's slots, the mobile's turn after our ACK (`--turn-cycles`), uplink answer windows from the SDR latency and released on arrival, the gateway's duplicate drop, the access-request length check, each with its evidence |
+| `09-osmocom-vs-palm-audit.md` | bit-level audit of osmocom against the Palm VII (all required changes done; later changes in 08 §12) |
 | `10-ctp.md` | CTP and RMP between the Palm and the Palm.Net proxy ("Elaine"); §9 mail |
 | `11-cml-clipper.md` | Web Clipping: URL request and response, CML, https; §5 response size, page cache, the " !!" mark |
 | `13-errors.md` | error replies and the exact texts Clipper and iMessenger show |
@@ -25,7 +25,9 @@ seq, repetitions, mailbox, AKT, inactivation, SVP5 poll, uplink timeline, REB/RE
 | `palm-vii-32-results.md` | **The whole test set on the emulated Palm VII (Palm OS 3.2)**: activation and every answer, deactivation, web, mail, Diagnostics, MbxTest; differences from the VIIx; screenshots in `palm-vii/` |
 | `TODO.md` | **what comes next**: other Mobitex terminals (Ericsson, RIM, host interface, the MIS) in build order, smaller items, Palm VII, real hardware |
 | `16-gaps.md` | the gap list: what the base does not do yet, what can be implemented next and on what evidence (summary of 15) |
-| `real-palm-run-2026-12-15.md` | B210 base and a real Palm VII: its bursts |
+| `real-palm-run-2026-12-15.md` | B210 base and a real Palm VII: its first bursts, before the base decoded them |
+| `real-palm-run-2026-12-19.md` | **B210 base and a real Palm VII on air, 2026-12-19/20**: what works (activation, web, https, mail, MbxTest 8 of 8), the missed downlink MRMs and their fixes, the extra MRMs after a new base process, the A/B tables (answer windows, duplicate drop, `--turn-cycles`), the Palm's receiver stopping, the refused power-up |
+| `palm-vii-charging.md` | **Palm VII transmitter battery and charging**: voltages and thresholds (mV, inferred), the battery layer's selectors and power-load request, when a charge starts and ends, suspended charges, why the radio refuses to power up during a charge and how to read the reason, what Diagnostics and MbxTest do, the real unit's readings |
 | `palm-vii-frequency.md` | **Frequency with a real Palm VII**: channel formula, the B210's `--sdr-ppm`, the base's uplink AFC line, the Palm's own frequency correction (aging) and its quiet band, how to set `--sdr-ppm` for a Palm, the counters to watch |
 | `real-palm-dlp-tools.md` | pilot-link build and identity tools for a real Palm |
 | `activation-workflow.md` | **Activating a Palm VIIx on our network, step by step** (key over HotSync with `palm-ident.py`, the network, every Activate screen, troubleshooting, emulator rehearsal) |
@@ -36,4 +38,6 @@ seq, repetitions, mailbox, AKT, inactivation, SVP5 poll, uplink timeline, REB/RE
 | `ip-routing.md` | **Overview of what goes where**: the Palm's IP forms (C-UDP, raw IP), what the base passes to Elaine or the host, what Elaine answers, plain TCP/UDP/ICMP sockets in an application; the TUN set-up (`--gateway-tun`), MbxTest, keeping the radio up |
 | `blackberry.md` | **BlackBerry (RIM 950/957) mail over Mobitex**: MDP, the gateway envelope, the container, the mail; the 2002 capture decoded byte by byte; our gateway `tools/mobitex/bramble` (`--gateway-term`) |
 
-Tools: `tools/mobitex/` (its README lists them).
+Tools: `tools/mobitex/` (its README lists them). MbxTest, the Palm test application (every way to use the radio, the
+radio counters, the transmitter charge state, the radio power-up at each test, remote control over the cradle serial
+port, on by default): `tools/mobitex/palm-test/README.md`.
