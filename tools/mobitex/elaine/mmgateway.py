@@ -15,13 +15,20 @@ each level must not be empty. The whole answer stays within the 10000 bytes the 
   send   <reply to> 0x02 <to> 0x02 <cc> 0x02 <bcc> 0x02 <subject> 0x02 <part>; answer: <status>
   delete <id type><id>; answer: <status>
 
+The account data m: <number><client id> 0x01 <account type> 0x01 <user name> 0x01 <password> 0x01
+<e-mail address> 0x01 <display name> 0x01 <mail server> 0x01, the address and the name in base64.
+
 The client never confirms a fetch: a mail given to it stays listed by its id (state/<MAN>.mm.json) and is
 sent again until the client names that id in its bound or deletes it. The account is the MAN's (Elaine's
-activation); the client's own account data is not used.
+activation); of the client's own account data only the sender of a send is logged.
 
 MultiMail sends only from an account that has an e-mail address (its account setting 11); without one it
-shows "Cannot send message without SMTP server and email address" and sends nothing.
+shows "Cannot send message without SMTP server and email address" and sends nothing. The user sets it in
+Options, Servers..., Server..., Outgoing Mail: Email Address (and Your Name); the gateway it sends to is
+the one shown under More... (Wireless Email Gateway).
 """
+import base64
+import binascii
 import json
 import logging
 import os
@@ -49,6 +56,7 @@ BOUND_IDS = re.compile(r'(\d+);')
 SEND_FIELDS = 6               # reply to, to, cc, bcc, subject, part
 PART_TEXT_AT = 6              # in a plain part: type, total, retrieved, start, number, name, text
 TEXT_ENCODING = 'latin-1'
+ACCOUNT_ADDRESS_AT = 4        # in the account data: the e-mail address, then the display name
 
 
 def _clean(text):
@@ -123,6 +131,21 @@ def _fetch(man, value):
     return SEP_ACTION.join([str(OK), str(MESSAGE_TYPE_PALM), str(len(messages))] + messages)
 
 
+def _base64_text(field):
+    try:
+        return base64.b64decode(field, validate=True).decode(TEXT_ENCODING)
+    except (binascii.Error, ValueError):
+        return field
+
+
+def _sender(account):
+    """'name <address>' from the account data m"""
+    fields = account.split(SEP_TOP)
+    address, name = (_base64_text(fields[i]) if i < len(fields) else ''
+                     for i in (ACCOUNT_ADDRESS_AT, ACCOUNT_ADDRESS_AT + 1))
+    return ('%s <%s>' % (name, address)) if name else '<%s>' % address
+
+
 def _send(man, value):
     fields = value.split(SEP_ACTION)
     if len(fields) < SEND_FIELDS:
@@ -159,6 +182,8 @@ def answer(man, post):
     actions = sorted((int(m.group(1)), m.group(2), value) for key, value in form
                      for m in [ACTION_KEY.match(key)] if m)
     log.info('  MultiMail gateway, MAN %06X: %s', man, ' '.join('%d%s' % (n, a) for n, a, _ in actions))
+    if any(letter == 's' for _, letter, _ in actions):
+        log.info('  MultiMail: mail from the Palm, sender %s', _sender(dict(form).get('m', '')))
     out = [str(OK)]
     for _, letter, value in actions:
         data = ACTIONS[letter](man, value) if letter in ACTIONS else str(ERR_PROTOCOL)
