@@ -184,11 +184,25 @@ def _link(page, href, text):
     page.br()
 
 
+def page_hosts():
+    """The host folders under pages/, sorted"""
+    try:
+        names = os.listdir(settings.PAGES)
+    except OSError:
+        return []
+    return sorted(name for name in names if os.path.isdir(os.path.join(settings.PAGES, name)))
+
+
 def _index_page():
     page = cml.CML('Mobitex tests')
     page.text('Test pages\n')
     for href, name in TEST_INDEX:
         _link(page, href if '://' in href else TEST + href, name)
+    hosts = page_hosts()
+    if hosts:
+        page.text('Pages from files\n')
+        for host in hosts:
+            _link(page, 'http://%s/' % host, host)
     return page.finish()
 
 

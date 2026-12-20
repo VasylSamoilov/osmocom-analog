@@ -188,6 +188,20 @@ class PageFiles(unittest.TestCase):
         self.assertEqual(self.found('raw'), 'raw')
         self.assertIsNone(self.found('missing'))
 
+    def test_index_lists_hosts(self):
+        import pages
+        import settings
+        os.makedirs(os.path.join(settings.PAGES, 'another.mobitex'))
+        self.assertEqual(pages.page_hosts(), ['another.mobitex', 'site'])
+        links = []
+        original = pages._link
+        pages._link = lambda page, href, text: links.append(href) or original(page, href, text)
+        self.addCleanup(setattr, pages, '_link', original)
+        pages._index_page()
+        self.assertEqual(links[-2:], ['http://another.mobitex/', 'http://site/'])
+        settings.PAGES = os.path.join(self.root, 'missing')
+        self.assertEqual(pages.page_hosts(), [])
+
     def test_no_way_out(self):
         import pages
         self.assertIsNone(self.found('../outside.html'))
