@@ -150,21 +150,19 @@ nap() {
 }
 
 do_actions() {
-	local steps step delay waited=0 n=0
+	local steps step delay start=$SECONDS n=0
 	read -ra steps <<< "$TAPS"
 	for step in "${steps[@]}"; do
 		delay=${step%%:*}
 		nap "$delay" || return 1
-		waited=$((waited + delay))
 		n=$((n + 1))
 		do_action "${step#*:}"
 		if [ -n "$SHOTS" ]; then
 			sleep "$TAP_SHOT_WAIT_S"
-			waited=$((waited + TAP_SHOT_WAIT_S))
 			screenshot "$DISP" "$SHOTS_DIR" "$TAG-$n" >&2
 		fi
 	done
-	echo "$waited"
+	echo $((SECONDS - start))
 }
 
 # Has the emulator of the running bridge, whose directory is $1, save a backup of the Palm's databases as
