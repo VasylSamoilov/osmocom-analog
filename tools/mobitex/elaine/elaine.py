@@ -25,6 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import activation  # noqa: E402
 import ctp  # noqa: E402
 import mail  # noqa: E402
+import mmgateway  # noqa: E402
 import pages  # noqa: E402
 import rmp  # noqa: E402
 import settings  # noqa: E402
@@ -42,6 +43,7 @@ STRANGERS_LOGGED = 100        # addresses logged at most when datagrams come fro
 MSGGEN_MAX = 8192
 EMPTY_URLS = ('http:///', 'http://')
 DOWNLOAD_TYPE = b'application/octet-stream'   # content type of the i705 activation download
+MMGATEWAY_TYPE = b'text/plain'                # content type of the i705 mail gateway's answers
 TRAFFIC_STATES = ('OK', 'FROM_MAIL', 'IN_MAIL', 'NO_TRANSFER', 'ILLEGAL', 'CONGEST', 'ERROR', 'BUSY')
 TEST_COMMAND_NAMES = {ctp.CMD_ECHO: 'echo', ctp.CMD_MSGGEN: 'message generation', ctp.CMD_DISCARD: 'discard'}
 
@@ -135,6 +137,10 @@ def url_answer(url, man):
         if body is None:
             return ctp.url_error('This unit is not activated here.')
         return ctp.native_page(body, [(ctp.EXT_CONTENT_TYPE, DOWNLOAD_TYPE)])
+    if conversion == ctp.CONV_NONE and pages.split_url(url.url)[0].split(':')[0] == mmgateway.HOST:
+        if ctp.EXT_INC_HTTP_RESPONSE in extensions:
+            log.info('  MultiMail asked for the HTTP header, which is not sent')
+        return ctp.native_page(mmgateway.answer(man, url.post), [(ctp.EXT_CONTENT_TYPE, MMGATEWAY_TYPE)])
     if conversion in (ctp.CONV_NONE, ctp.CONV_NONE_LZ77):
         return pages.native_response(url.url, url.post, conversion, ctp.EXT_INC_HTTP_RESPONSE in extensions,
                                      url.max_kb, url.part)

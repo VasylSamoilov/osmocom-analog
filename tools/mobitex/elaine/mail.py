@@ -44,7 +44,7 @@ def _confirmed(state, msgid_word, msgid_long):
     return resend
 
 
-def _store_for_user(man, number, values, recipients):
+def store_for_user(man, number, values, recipients):
     """A mail to one of our users: into that Palm's inbox"""
     for recipient in recipients:
         target = mailstore.local_man(recipient)
@@ -59,7 +59,7 @@ def _store_for_user(man, number, values, recipients):
         log.info('  mail to our user %s: into the inbox of MAN %06X', recipient.strip(), target)
 
 
-def _store_sent(man, number, fields):
+def store_sent(man, number, fields):
     values = dict(fields)
     name = time.strftime('%Y%m%d-%H%M%S') + '-%06X-%d.txt' % (man, number)
     with open(os.path.join(mailstore.directory('sent'), name), 'w') as mail:
@@ -99,8 +99,8 @@ def _take_sends(man, sends, repeats):
                 acks.append(ctp.MailAck(code))
                 continue
             recipients = [x for x in values.get('t', '').replace(',', '\n').split('\n') if x.strip()]
-            _store_for_user(man, number, values, recipients)
-            _store_sent(man, number, fields)
+            store_for_user(man, number, values, recipients)
+            store_sent(man, number, fields)
             accepted.append(digest)
         acks.append(ctp.MailAck(0))
     return acks, accepted
