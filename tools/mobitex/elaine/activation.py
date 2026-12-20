@@ -435,6 +435,7 @@ def page(url, spool):
 # 'sofp' 'SP' and the address as 'skyw' 'EM', and the unit is activated.
 DOWNLOAD_PATH = 'PrcDL'
 DOWNLOAD_CHUNK = 4096         # a response of exactly this many bytes makes Activate ask for the next one
+DOWNLOAD_OFFSET_MASK = 0xFFFF # the offset is a signed 16-bit count on the Palm
 DOWNLOAD_NAME = 'Activation Download'
 DOWNLOAD_LAUNCH = 0x8007
 PRC_ATTRIBUTES = 0x0001       # dmHdrAttrResDB
@@ -494,7 +495,7 @@ def download(man, url, spool, domain):
         return None
     q = parse_qs(url.split('?', 1)[1] if '?' in url else '')
     try:
-        offset = int(q.get('offset', ['0'])[0])
+        offset = int(q.get('offset', ['0'])[0]) & DOWNLOAD_OFFSET_MASK
     except ValueError:
         offset = 0
     email = '%s@%s' % (account['user'], domain)
