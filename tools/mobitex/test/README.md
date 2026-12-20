@@ -41,7 +41,7 @@ Scenarios:
 | `mbx-all-i705` | Palm i705 | MbxTest All |
 | `i705-web` | Palm i705 | MyPalm's News link (the test index), the missing page, the secure (https) page |
 | `i705-pages` | Palm i705 | test pages of the index: minimal, 1, 4 and 8 KB, images, error reply |
-| `i705-mail` | Palm i705 | MultiMail: Get Mail with a mail in Elaine's spool |
+| `i705-mail` | Palm i705 | MultiMail: Get Mail with a mail in Elaine's spool, then the e-mail address set in Options, Servers... and a new mail sent |
 
 `scenarios.sh mbx [S1 S2 S3]` runs the seven MbxTest scenarios, three at a time on slots 12, 13 and 14 or
 the slots given; it first builds `../palm-test/MbxTest.prc` with `make` (prc-tools), as does a single

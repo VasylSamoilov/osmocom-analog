@@ -45,6 +45,11 @@ I705_WEB="$I705_INDEX 25:p=627,530 3:260,503 25:233,560 3:260,536"
 I705_PAGES="$I705_INDEX 25:220,251 25:472,138 6:220,383 25:472,138 6:220,449 30:472,138 6:220,482 40:472,138 6:220,515 45:472,138 6:220,548 25:233,560"
 # MultiMail: Get Mail, Messages (not only the subjects), OK.
 I705_MAIL="35:350,578 3:505,495 2:232,563"
+# MultiMail: OK on the end of Get Mail; Options, Servers..., Server..., the e-mail address and name of the
+# outgoing mail, More... (the gateway it goes to), OK on the three forms.
+I705_SMTP="35:385,566 3:200,730 3:398,140 3:400,180 4:352,566 4:t=400,405,user@example.org 2:t=490,510,Test~User 2:348,566 4:225,566 3:225,566 3:222,566"
+# MultiMail: New, To, Subject, body, Send; then the Sent folder.
+I705_SEND="3:208,578 4:t=400,190,bob@example.org 2:t=400,308,Test~from~the~i705 2:t=380,400,Short~body~from~the~Palm~i705 2:210,578 20:580,138 2:480,275"
 
 MAIL_CMDS='reset-soft;launch WMessaging'
 LAUNCHER_CMDS='reset-soft;launch Launcher'
@@ -96,7 +101,8 @@ run_scenario() (
 	i705-pages)
 		CMDS=$I705_CMDS TAPS=$I705_PAGES secs=340 device=PalmI705 ;;
 	i705-mail)
-		MAILS=$TEST_DIR/data/spool1.txt CMDS=$I705_MAIL_CMDS TAPS=$I705_MAIL secs=120 device=PalmI705 ;;
+		MAILS=$TEST_DIR/data/spool1.txt CMDS=$I705_MAIL_CMDS TAPS="$I705_MAIL $I705_SMTP $I705_SEND" \
+			secs=230 device=PalmI705 ;;
 	vii-imsg)
 		MAILS=$TEST_DIR/data/spool1.txt CMDS=$MAIL_CMDS TAPS=$VII_MAIL secs=130 device=PalmVII ;;
 	viix-web)
