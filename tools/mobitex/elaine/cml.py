@@ -95,6 +95,7 @@ SELECT_NAME, SELECT_MULTIPLE = 0x1, 0x2
 OPTION_SELECTED, OPTION_VALUE = 0x1, 0x2
 
 BITMAP_MAX_WIDTH = 153        # pixels a picture may have across the screen
+BITMAP_CELL_MAX_WIDTH = 76    # pixels a web picture may have in a table cell: two fit side by side
 BITMAP_COMPRESSED = 0x8000    # BitmapFlagsType compressed: scanline compression
 BITMAP_VERSION = 1
 
@@ -590,6 +591,7 @@ class _HTML(html.parser.HTMLParser):
             'tt': 'mono', 'code': 'mono', 'samp': 'mono', 'kbd': 'mono', 'sub': 'sub', 'sup': 'sup',
             'blockquote': 'blockquote', 'address': 'address', 'dl': 'dl', 'caption': 'caption'}
     SIMPLE = {'dt': 'dt', 'dd': 'dd'}    # one CML call, nothing to close
+    NOT_SHOWN = ('script', 'style')      # elements whose text is code, not page text
     HEADINGS = ('h1', 'h2', 'h3', 'h4', 'h5', 'h6')
     PREFORMATTED = ('pre', 'xmp', 'listing', 'plaintext')
     TEXTSIZE_MAX = 7
@@ -805,13 +807,21 @@ class _HTML(html.parser.HTMLParser):
         elif src and self.image_loader:
             image = self.image_loader(self._url(src))
             if image is not None:
-                bitmap = palm_bitmap(image, depth=None, compress=None)
+                in_cell = 'td' in self.stack or 'th' in self.stack
+                bitmap = palm_bitmap(image, BITMAP_CELL_MAX_WIDTH if in_cell else BITMAP_MAX_WIDTH,
+                                     depth=None, compress=None)
         self.ops('image', bitmap, None if bitmap else src or None, a.get('alt') or None, None,
                  self.IMAGE_ALIGN.get(a.get('align', '').lower()), _optional_number(a, 'border'),
                  _optional_number(a, 'hspace'), _optional_number(a, 'vspace'))
 
+    @staticmethod
+    def _width(a):
+        """A width in pixels that fits the screen, None if wider (the Palm then fits the element itself)"""
+        width = _optional_number(a, 'width')
+        return width if width is not None and width <= BITMAP_MAX_WIDTH else None
+
     def _start_table(self, a):
-        self.push('table', 'table', a.get('align'), _optional_number(a, 'width'),
+        self.push('table', 'table', a.get('align'), self._width(a),
                   _optional_number(a, 'border'), _optional_number(a, 'cellspacing'),
                   _optional_number(a, 'cellpadding'))
 
@@ -820,7 +830,7 @@ class _HTML(html.parser.HTMLParser):
 
     def _cell(self, tag, a):
         self.push(tag, 'td', tag == 'th', a.get('align'), _optional_number(a, 'colspan'),
-                  _optional_number(a, 'width'), a.get('valign'), _optional_number(a, 'rowspan'),
+                  self._width(a), a.get('valign'), _optional_number(a, 'rowspan'),
                   _optional_number(a, 'height'), 'nowrap' in a)
 
     def _start_td(self, a):
@@ -925,6 +935,8 @@ class _HTML(html.parser.HTMLParser):
                 break
 
     def handle_data(self, data):
+        if self.lasttag in self.NOT_SHOWN and self.cdata_elem is not None:
+            return
         if self.in_title:
             self.title += data
         elif self.option is not None:
