@@ -164,3 +164,116 @@ Screenshots (emulated Palm VII, 2026-12-20):
 | ![](palm-vii/app-styles.png) styles | ![](palm-vii/app-styles-forms.png) styles: pictures, table, lists | ![](palm-vii/app-silver.png) silver page |
 | ![](palm-vii/app-history.png) History list | ![](palm-vii/app-chart.png) quote, chart view | ![](palm-vii/app-section.png) news section |
 | ![](palm-vii/app-booked.png) booked (https POST) | ![](palm-vii/app-listbox.png) list box: two items highlighted | |
+
+## Pages from the web (ELAINE_WEB=1)
+
+With `ELAINE_WEB=1` Elaine fetches a page it has no page for from the Internet and converts it to CML
+(`tools/mobitex/elaine/web.py`). Without it, such a URL gets the test index.
+
+### Which URLs go to the web
+
+- Elaine's own pages come first: `test.mobitex`, the sample applications and the hosts in `pages/`. A
+  missing page of these hosts is still "Page not found. (404)".
+- Hosts ending in one of `BUILT_IN_HOSTS` (`pages.py`: `palm.com`, `palm.net`, `abcnews.go.com`) keep
+  the test index, so the Palm's built-in applications still reach it.
+- Every other URL is fetched live, GET or POST, with a timeout of `ELAINE_WEB_TIMEOUT` seconds. At most
+  `ELAINE_WEB_HTML_MAX` bytes of HTML are read; the rest is cut. A reply that is not HTML, XML or text is
+  refused ("not a page: image/png"); plain text is shown as preformatted text.
+- The last 8 fetched pages are kept in memory, so the next pages of one page are not fetched again.
+
+### How a page is made light
+
+- Hosts in `LIGHT_HOSTS` (`web.py`: sites made for old computers and slow links) are used as they are.
+- A feed (RSS or Atom, a reply that starts with `<?xml`, `<rss` or `<feed`) becomes a list of headline
+  links: at most 30 items, each with its date, a summary of up to 160 characters and one picture (the
+  item's thumbnail, its image enclosure or media content, else the first picture in its text). The picture
+  stands in a table cell left of the headline.
+- A site's home page (path `/`, `index.html` or `index.htm`) that names a feed in a `<link>` tag becomes
+  that feed, if the feed can be read.
+- Any other page goes through reader mode: only its title and main text are kept. When the main text is
+  shorter than 1000 characters the page is not an article; if it names a feed, the feed is shown, else
+  the page as it is.
+- Wikipedia articles (`<lang>.wikipedia.org/wiki/...` and `<lang>.m.wikipedia.org/wiki/...`, GET) come
+  from Wikipedia's API: the title, the lead picture and the article text without tables, infoboxes and
+  references.
+
+### Errors
+
+A page that cannot be fetched gives an error reply with detail 502, shown by the Palm as
+"Could not open <URL>: <reason>. (502)", the URL and the reason cut to 60 characters each. Reasons are
+the HTTP status ("Not Found 404"), the network error, "not a page: <type>" or `no article "<title>"`
+for a Wikipedia article that does not exist. A failed Wikipedia search shows "Wikipedia: <reason>.".
+
+### Pagination
+
+- A page goes out in parts of at most `ELAINE_WEB_CML_MAX` bytes of CML each.
+- Every part but the first carries the page's title and starts with the line "« Previous Page n Next »";
+  every part ends with that line. The links are `http://test.mobitex/open?url=<URL>&at=<n>`, n the character
+  of the HTML the part starts at.
+- A part is cut at the end or start of an HTML block (paragraph, list item, heading, table row, table,
+  list, division, block quote, line break, ...), at the longest one that fits. If no block fits, it is cut
+  at the end of any tag.
+- A part asked for out of order is found by cutting the parts before it
+  in order, as the Palm saw them.
+
+### Pictures
+
+- Up to `ELAINE_WEB_PICTURES` pictures are fetched per part (http and https only), each up to
+  `ELAINE_WEB_PICTURE_MAX` bytes; a larger one is left out and shows its `ALT` text. Pictures smaller than
+  8 pixels on a side (spacers, counters) are left out.
+- Each is scaled to fit 153 × `ELAINE_WEB_PICTURE_HEIGHT` (100) pixels, and to 76 pixels wide in a table
+  cell, so that two fit side by side.
+- A black-and-white picture (only black and white pixels) is sent with 1 bit. Others get four greys: a
+  photo (over 256 colours in the original) is Floyd–Steinberg dithered over the four greys; graphics,
+  clipart and text images take the nearest grey for each pixel and keep sharp edges.
+
+### Text and HTML
+
+- Text is written in the Palm OS Latin encoding: code page 1252 (SDK `CharLatin.h`). Typographic quotes,
+  dashes, the ellipsis and the bullet show. The euro sign is written as "EUR" (0x80 is a numeric space up
+  to Palm OS 3.2), and Ž and ž as Z and z (0x8E and 0x9E are undefined). Other letters lose their
+  accents; a character with no Latin letter becomes "?". This holds for every CML page Elaine writes.
+- The text of `<script>` and `<style>` is left out.
+- CML has no nested tables: the cells of a table inside a table become text in the outer cell.
+- A width of a table or cell wider than the screen (153 pixels) or given in per cent is dropped; the Palm
+  then fits the element itself. A malformed number attribute takes its default.
+
+### The test index's Web section
+
+With `ELAINE_WEB=1` the test index (`http://test.mobitex/`) ends with a Web section:
+
+- Links: FrogFind search, 68k.news, wiby.me search, DuckDuckGo lite, Legible News, CNN lite, BBC News
+  (with pictures), NPR News (with pictures), TheOldNet. The two news links are RSS feeds.
+- **Open URL**: a text field for any address; `http://` is added when no scheme is given.
+- **Wikipedia**: a search field and a language field (default `en`, e.g. `de`, `uk`). The result is up to
+  10 matching articles as links; an article opens as above.
+- **Old web (Protoweb)**: an address (default `www.yahoo.com`) fetched through Protoweb's HTTP proxy
+  (`ELAINE_WEB_PROTOWEB_PROXY`), its pictures too. The page is used as it is, and its links and form
+  actions are rewritten to go through the proxy again (`http://test.mobitex/protoweb?url=...`), so one
+  stays in the old web. Only the sites Protoweb has restored are available.
+
+### Settings
+
+| variable | default | what |
+|---|---|---|
+| `ELAINE_WEB` | off | `1`: pages Elaine does not have are fetched from the web |
+| `ELAINE_WEB_TIMEOUT` | 60 | seconds a fetch may take |
+| `ELAINE_WEB_HTML_MAX` | 2000000 | bytes of HTML read at most |
+| `ELAINE_WEB_CML_MAX` | 8000 | bytes of CML per part of a page |
+| `ELAINE_WEB_PICTURES` | 20 | pictures fetched per part; 0: none |
+| `ELAINE_WEB_PICTURE_MAX` | 20000000 | bytes downloaded per picture |
+| `ELAINE_WEB_PICTURE_HEIGHT` | 100 | the tallest picture on the Palm, pixels |
+| `ELAINE_WEB_PROTOWEB_PROXY` | `wayback.protoweb.org:7851` | Protoweb's HTTP proxy (host:port) |
+
+### Privacy
+
+Every URL browsed on a Palm is fetched from the Internet by the PC that runs Elaine, with the User-Agent
+"Mozilla/4.0 (compatible; Elaine web clipping proxy)" and no cookies. Proxy settings of the environment
+are not used. Pages opened from FrogFind and TheOldNet go through those services; the Old web box goes
+through Protoweb; Wikipedia articles and searches go to Wikipedia's API.
+
+### Dependencies
+
+- Pillow, as for the sample applications, for the pictures.
+- python3-readability (Debian package) for reader mode. Without it reader mode fails (logged as
+  "reader mode failed"): a page that names a feed is shown as that feed, any other page as it is.
