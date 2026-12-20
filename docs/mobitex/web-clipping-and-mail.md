@@ -36,7 +36,8 @@ in tests on 2026-12-15, and what Elaine does about it.
 
 - A page missing on a host Elaine serves (`test.mobitex`, `pages/<host>/`) gets the error reply: the Palm shows
   "Page not found. (404)". A host Elaine has no pages for at all gets the test index, so the built-in apps (ABCNEWS,
-  Moviefone, ...) still reach the tests.
+  Moviefone, ...) still reach the tests; with `ELAINE_WEB=1` only the built-in apps' hosts do, any other host is
+  fetched from the web (web-clipping-pages.md, "Pages from the web").
 
 ## Your own pages
 
