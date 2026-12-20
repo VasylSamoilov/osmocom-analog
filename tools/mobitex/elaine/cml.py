@@ -12,6 +12,7 @@ import datetime
 import html.parser
 import os
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Optional
 from urllib.parse import urljoin
@@ -104,6 +105,24 @@ def _five(c):
     return c == ' ' or 'a' <= c <= 'z'
 
 
+# Palm OS Latin is code page 1252 (SDK CharLatin.h) except for these: the euro sign at 0x80 is a numeric
+# space up to Palm OS 3.2, 0x8E and 0x9E are undefined
+PALM_NOT_IN_LATIN = {'\u20ac': 'EUR', '\u017d': 'Z', '\u017e': 'z'}
+
+
+def palm_bytes(text):
+    """text in the Palm OS Latin encoding; a character outside it as its letter without accents if it has
+    one, else '?'"""
+    out = bytearray()
+    for c in text:
+        c = PALM_NOT_IN_LATIN.get(c, c)
+        try:
+            out += c.encode('cp1252')
+        except UnicodeEncodeError:
+            out += unicodedata.normalize('NFKD', c).encode('cp1252', 'ignore') or b'?'
+    return bytes(out)
+
+
 class CML:
     """Builds one 5-bit CML document. Elements that 'push' (bold, link, table, form, ...) are closed
     with end()."""
@@ -138,7 +157,7 @@ class CML:
                 j = i
                 while j < len(s) and not _five(s[j]) and s[j] != '\n':
                     j += 1
-                self._eight_bit(s[i:j].encode('latin-1', 'replace').replace(b'\x0a', b''))
+                self._eight_bit(palm_bytes(s[i:j]).replace(b'\x0a', b''))
                 i = j
 
     def textz(self, s):
