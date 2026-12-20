@@ -495,20 +495,18 @@ def primer1():
 
 def primer1_response(page, primer):
     """After conversion 4 from a client that takes Primer1: the page as 8-bit CML in LZ77 with the primer
-    in the ring (CompressedWith 5), or as 5-bit CML (CompressedWith 0) when that is not longer. Without
-    UncompressSize the Palm expands into a buffer of the primer's size, so a longer page stays 5-bit. A
-    page made for an exact size stays 5-bit."""
+    in the ring (CompressedWith 5), or as 5-bit CML (CompressedWith 0) when that is not longer. The Palm
+    expands into a buffer of the primer's size or of UncompressSize if that is larger, so UncompressSize
+    goes with a page longer than the primer. A page made for an exact size stays 5-bit."""
     import lz77
     five = page_response(page, [(ctp.EXT_COMPRESSED_WITH, bytes([ctp.CONV_CML]))])
     if page.total is not None:
         return five
     eight = cml.eight_bit(page.content, os41=True)
+    extensions = [(ctp.EXT_COMPRESSED_WITH, bytes([ctp.CONV_LZ77_PRIMER1]))]
     if len(eight) > len(primer):
-        log.info('  Primer1 LZ77: 8-bit CML of %d bytes is over the %d-byte buffer, 5-bit CML sent',
-                 len(eight), len(primer))
-        return five
-    packed = ctp.url_page(lz77.compress(eight, primer=primer), None,
-                          [(ctp.EXT_COMPRESSED_WITH, bytes([ctp.CONV_LZ77_PRIMER1]))])
+        extensions.append((ctp.EXT_UNCOMPRESS_SIZE, len(eight).to_bytes(4, 'big')))
+    packed = ctp.url_page(lz77.compress(eight, primer=primer), None, extensions)
     log.info('  Primer1 LZ77: 8-bit CML of %d bytes, response %d bytes, 5-bit CML %d bytes: %s sent',
              len(eight), len(packed), len(five), 'LZ77' if len(packed) < len(five) else '5-bit CML')
     return packed if len(packed) < len(five) else five

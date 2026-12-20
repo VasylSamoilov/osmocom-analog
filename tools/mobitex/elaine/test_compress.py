@@ -199,13 +199,28 @@ class Primer1Answer(unittest.TestCase):
 
     def test_5_bit_without_primer(self):
         pages._primer1[:] = [None]
-        extensions = page_of(answer(pages.TEST + 'form', [self.BEST, (ctp.EXT_COMPRESS_SUPPORTED, b'\x07')]))[0]
+        request = [self.BEST, (ctp.EXT_COMPRESS_SUPPORTED, b'\x07')]
+        extensions = page_of(answer(pages.TEST + 'form', request))[0]
         self.assertEqual(extensions, [(ctp.EXT_COMPRESSED_WITH, bytes([ctp.CONV_CML]))])
 
-    def test_5_bit_for_sized_and_long_pages(self):
-        for path in ('size/1024', 'apps'):
-            extensions = page_of(answer(pages.TEST + path, [self.BEST, (ctp.EXT_COMPRESS_SUPPORTED, b'\x07')]))[0]
-            self.assertEqual(extensions, [(ctp.EXT_COMPRESSED_WITH, bytes([ctp.CONV_CML]))], path)
+    def test_5_bit_for_sized_pages(self):
+        request = [self.BEST, (ctp.EXT_COMPRESS_SUPPORTED, b'\x07')]
+        extensions = page_of(answer(pages.TEST + 'size/1024', request))[0]
+        self.assertEqual(extensions, [(ctp.EXT_COMPRESSED_WITH, bytes([ctp.CONV_CML]))])
+
+    def test_uncompress_size_with_a_page_longer_than_the_primer(self):
+        url = pages.TEST + 'apps'
+        eight = cml.eight_bit(pages.url_result(url).content, os41=True)
+        self.assertGreater(len(eight), len(self.primer))
+        extensions, body = page_of(answer(url, [self.BEST, (ctp.EXT_COMPRESS_SUPPORTED, b'\x07')]))
+        self.assertEqual(extensions, [(ctp.EXT_COMPRESSED_WITH, bytes([ctp.CONV_LZ77_PRIMER1])),
+                                      (ctp.EXT_UNCOMPRESS_SIZE, len(eight).to_bytes(4, 'big'))])
+        self.assertEqual(lz77.expand(body, limit=len(eight), primer=self.primer), eight)
+
+    def test_no_uncompress_size_with_a_short_page(self):
+        request = [self.BEST, (ctp.EXT_COMPRESS_SUPPORTED, b'\x07')]
+        extensions = page_of(answer(pages.TEST + 'form', request))[0]
+        self.assertNotIn(ctp.EXT_UNCOMPRESS_SIZE, dict(extensions))
 
     def test_no_new_extensions_without_conversion_4(self):
         self.assertEqual(page_of(answer(pages.TEST + 'form', [(ctp.EXT_COMPRESS_SUPPORTED, b'\x07')]))[0], [])

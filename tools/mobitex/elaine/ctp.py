@@ -23,6 +23,7 @@ EXT_LONG = 128
 EXT_INC_HTTP_RESPONSE = 1     # ctpExtIncHTTPResponse
 EXT_CONTENT_TYPE = 128
 EXT_CONTENT_ENCODING = 129
+EXT_UNCOMPRESS_SIZE = 130     # ctpExtUncompressSize: the content's size before compression, 32 bits
 EXT_UNTRUNCATED_SIZE = 131
 EXT_PASSWORD_MD5 = 0x82
 EXT_USER_NAME = 0x83
