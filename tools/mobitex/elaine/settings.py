@@ -27,6 +27,8 @@ WEB = os.environ.get('ELAINE_WEB') == '1'                     # fetch pages Elai
 WEB_TIMEOUT_S = float(os.environ.get('ELAINE_WEB_TIMEOUT', '20'))
 WEB_HTML_MAX = int(os.environ.get('ELAINE_WEB_HTML_MAX', '200000'))  # bytes of HTML read at most
 WEB_CML_MAX = int(os.environ.get('ELAINE_WEB_CML_MAX', '16000'))     # a larger converted page is refused
+WEB_PICTURES = int(os.environ.get('ELAINE_WEB_PICTURES', '6'))      # pictures fetched per page, 0: none
+WEB_PICTURE_HEIGHT_MAX = int(os.environ.get('ELAINE_WEB_PICTURE_HEIGHT', '100'))  # pixels on the Palm
 KEY_FILES = [f for f in os.environ.get('ELAINE_KEYS', '').split(':') if f]   # https keys (palmsec.py genkey)
 # the port the Palm's proxy answers from: 10.1.134.165 port 5002, RMP over UDP (docs/mobitex/10-ctp.md)
 CTP_PORT = int(os.environ.get('CTP_PORT', '5002'))

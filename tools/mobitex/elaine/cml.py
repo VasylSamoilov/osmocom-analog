@@ -608,8 +608,9 @@ class _HTML(html.parser.HTMLParser):
     MINUTE_S = 60
     TWO_DIGIT_YEAR_PIVOT = 70                # MM/DD/YY: 70 to 99 are 19xx, the others 20xx
 
-    def __init__(self, base_dir=None, base_url=None):
+    def __init__(self, base_dir=None, base_url=None, image_loader=None):
         super().__init__(convert_charrefs=True)
+        self.image_loader = image_loader  # absolute URL -> Pillow image or None, for pictures not in base_dir
         self.title = ''
         self.in_title = False
         self.body = []
@@ -791,6 +792,10 @@ class _HTML(html.parser.HTMLParser):
         src = a.get('src')
         if src and self.base_dir and '://' not in src:
             bitmap = palm_bitmap(os.path.join(self.base_dir, src), depth=None, compress=None)
+        elif src and self.image_loader:
+            image = self.image_loader(self._url(src))
+            if image is not None:
+                bitmap = palm_bitmap(image, depth=None, compress=None)
         self.ops('image', bitmap, None if bitmap else src or None, a.get('alt') or None, None,
                  self.IMAGE_ALIGN.get(a.get('align', '').lower()), _optional_number(a, 'border'),
                  _optional_number(a, 'hspace'), _optional_number(a, 'vspace'))
@@ -928,9 +933,10 @@ class _HTML(html.parser.HTMLParser):
                 self.line_start = False
 
 
-def from_html(source, base_dir=None, base_url=None):
-    """CML of an HTML page; base_dir: where its pictures are, base_url: its own URL, for relative links"""
-    parser = _HTML(base_dir, base_url)
+def from_html(source, base_dir=None, base_url=None, image_loader=None):
+    """CML of an HTML page; base_dir: where its pictures are, base_url: its own URL, for relative links;
+    image_loader: gives the Pillow image of a picture's absolute URL, or None"""
+    parser = _HTML(base_dir, base_url, image_loader)
     parser.feed(source)
     parser.close()
     page = CML(' '.join(parser.title.split()))
