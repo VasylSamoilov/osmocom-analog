@@ -1,0 +1,16 @@
+Access request ABD
+acknowledged
+Gateway: MAN
+RX Frame: ABD
+RX Frame: ACK
+RX Frame: MRM
+TX ACK
+TX ATD
+TX MRM
+url=http://mpcontent.palm.com/wca/portal/us/news.html
+url=http://test.mobitex/error
+url=http://test.mobitex/images
+url=http://test.mobitex/min
+url=http://test.mobitex/size/1024
+url=http://test.mobitex/size/4096
+url=http://test.mobitex/size/8192

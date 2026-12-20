@@ -1,7 +1,7 @@
 # Mobitex test harness
 
 Tests of the base (`src/mobitex/mobitex`) against real Palm VII recordings and against emulated Palm
-VII and VIIx units talking to the Elaine gateway through the bridge (`../bridge/mbxbridge.py`).
+VII, VIIx and i705 units talking to the Elaine gateway through the bridge (`../bridge/mbxbridge.py`).
 Each test reduces its logs to a short summary and compares it with a stored baseline.
 
 ## Scripts
@@ -10,7 +10,7 @@ Each test reduces its logs to a short summary and compares it with a stored base
 |---|---|
 | `regress.sh` | Runs the base's receiver on seven uplink recordings of a real Palm VII and on a synthetic LOGOUT from a subscription not logged in, and compares what it decoded with `baselines/recordings.txt`. No emulator; takes about a minute. |
 | `cu8-to-cf32.py IN OUT` | Converts a recording (unsigned 8-bit IQ, 1.024 MS/s) into the base's file input (complex float, 240 kS/s, silence before and after). `regress.sh` calls it. |
-| `check.sh SLOT TAG [SECS] [DEVICE]` | One emulator run: Elaine, bridge, base and an emulated `PalmVII` (default) or `PalmVIIx`, `SECS` seconds long (default 100). Without user actions it opens Diagnostics, which registers the unit, and compares with `baselines/<DEVICE>.txt`. The comment at its top lists the settings for user actions (`CMDS`, `TAPS`, `SHOTS`, `MAILS`, `SETS`, `SUM_EXTRA`, `KEEP_SPOOL`, `SAVE_BACKUP`, `EXPECT_TAG`). |
+| `check.sh SLOT TAG [SECS] [DEVICE]` | One emulator run: Elaine, bridge, base and an emulated `PalmVII` (default), `PalmVIIx` or `PalmI705`, `SECS` seconds long (default 100). Without user actions it opens Diagnostics, which registers the unit (the Palm i705 has no Diagnostics: its image has the radio set to Always On, and it registers by itself after the soft reset), and compares with `baselines/<DEVICE>.txt`. The comment at its top lists the settings for user actions (`CMDS`, `TAPS`, `SHOTS`, `MAILS`, `SETS`, `SUM_EXTRA`, `KEEP_SPOOL`, `SAVE_BACKUP`, `EXPECT_TAG`). |
 | `scenarios.sh NAME [SLOT]` | One scenario: a `check.sh` run with scripted taps, compared with `baselines/<NAME>.txt`. `scenarios.sh list` names them, `scenarios.sh all [SLOT]` runs the activation and the repeatable scenarios at once on SLOT (default 4) and the next slots. |
 | `act.sh SLOT full` | Over-the-air activation of a never-activated Palm VIIx, then a deactivation order from Elaine; compared with `baselines/activation.txt`. Single steps (`start`, `fresh`, `fill`, `shot`, `tap`, `stop`) help when a tap position has to be found. |
 | `mbx-ocr.sh PNG...` | Reads the output field of the MbxTest Palm application from full-screen screenshots by text recognition (`tesseract`). |
@@ -37,12 +37,23 @@ Scenarios:
 | `mbx-ctp` | Palm VIIx | MbxTest CTP echo, message generator and discard to Elaine |
 | `mbx-all` | Palm VIIx | MbxTest All: TCP, UDP, ping, CTP, Web, Mail, all eight compared |
 | `mbx-all-vii` | Palm VII | MbxTest All, all eight compared |
+| `mbx-all-i705` | Palm i705 | MbxTest All |
+| `i705-web` | Palm i705 | MyPalm's News link (the test index), the missing page, the secure (https) page |
+| `i705-pages` | Palm i705 | test pages of the index: minimal, 1, 4 and 8 KB, images, error reply |
+| `i705-mail` | Palm i705 | MultiMail: Get Mail with a mail in Elaine's spool |
 
-`scenarios.sh mbx [S1 S2 S3]` runs the six MbxTest scenarios, three at a time on slots 12, 13 and 14 or
+`scenarios.sh mbx [S1 S2 S3]` runs the seven MbxTest scenarios, three at a time on slots 12, 13 and 14 or
 the slots given; it first builds `../palm-test/MbxTest.prc` with `make` (prc-tools), as does a single
 MbxTest scenario. Their summaries add the base's TUN routing (`tun:`), what `echo-server.py` answered
 (`echo:`) and MbxTest's results (`app:`); a test MbxTest reports as FAILED fails the run before the
-comparison, and its summary is never stored as a baseline.
+comparison, and its summary is never stored as a baseline. In `mbx-all-i705` the three tests to the host
+outside 10/8 are not compared (`MBX_IGNORE`): the emulated i705 sends no IP to such an address yet.
+
+The Palm i705 scenarios are slow: between transfers its radio library powers the DSP down about every
+10 s and up again, so a request goes out 10 to 25 s after the tap; their waits are long for that. The
+i705's activation is not a scenario: its activation key is checked on the unit and made from the unit's
+own identity, so `palm-i705-man01C705.img` was activated once over the air (Elaine's activation, the
+`/PrcDL` download) and set to Always On.
 
 The loss scenarios (`vii-ulbad`, `viix-dlbad`, `viix-drop`) inject loss. The emulated Palm does not
 answer damaged frames the same way on every run, so their summaries vary; they have no stored baseline
@@ -58,8 +69,9 @@ directory, and read the summary.
 | `MBX_BASELINES` | `baselines/` here | where baselines are read and stored |
 | `MBX_STORE_BASELINE` | not set | set: a missing baseline is stored from this run's summary instead of failing the run |
 | `MBX_RECORDINGS` | none, required by `regress.sh` | directory with the recordings `b339.074.cu8`, `b586.072.cu8`, `b1112.593.cu8`, `b1196.098.cu8`, `b1199.613.cu8`, and `u130106-536.117.cu8`, `u130106-569.164.cu8` (an access request, then an MRM longer than it asked for, or one whose MPAK sender is not known to the base) |
-| `PALM_DIR` | none, required by the emulator runs | the patched emulator (`cloudpilot-bin`, `emu.sh`, see `../emu/`) and the session images `palm-vii-32-setupdone.img` and `palm-viix-man01ABCD.img` |
+| `PALM_DIR` | none, required by the emulator runs | the patched emulator (`cloudpilot-bin`, `emu.sh`, see `../emu/`) and the session images `palm-vii-32-setupdone.img`, `palm-viix-man01ABCD.img` and `palm-i705-man01C705.img` (the Palm i705 activated over the air on MAN 01C705, radio Always On; its ROM is a unit's own and stays private) |
 | `MBX_KEYS` | none, required by the emulator runs | the gateway's key file for secure pages (`../elaine/palmsec.py genkey`) |
+| `MBX_I705_NV` | none, required by the Palm i705 runs | the NV preferences of the activated Palm i705 of `palm-i705-man01C705.img`, in the same form (the server key record, the activation records 'sofp' 'SP' and 'skyw' 'EM', the radio identity); kept outside the repository |
 | `MBX_VII_NV` | none, required by the Palm VII runs | the NV preferences of an activated Palm VII, one record per line (creator, ID, hex data): the gateway's public key record and the unit's activation record, which must match `MBX_KEYS`; kept outside the repository |
 | `MBX_PAGES` | an empty directory | Elaine's pages from files (`ELAINE_PAGES`); empty by default so that the test index the scenarios tap has no rows for the host folders of `elaine/pages/` |
 | `MBX_ACT_KEY` | the units' activation key | DES key Elaine uses on activation pages, 16 hex digits |

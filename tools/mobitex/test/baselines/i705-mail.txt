@@ -1,0 +1,11 @@
+Access request ABD
+acknowledged
+Gateway: MAN
+RX Frame: ABD
+RX Frame: ACK
+RX Frame: MRM
+TX ACK
+TX ATD
+TX MRM
+MultiMail: mail to the Palm: spool1.txt id N
+url=http://mailgateway.glb.palm.net:81

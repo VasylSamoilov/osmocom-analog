@@ -15,6 +15,8 @@ export SETS=1 SHOTS=1
 DEFAULT_ALL_SLOT=4
 REPEATABLE_LIST="vii-imsg viix-web viix-pages vii-apps"
 LOSS_LIST="vii-ulbad viix-dlbad viix-drop"
+# The Palm i705 scenarios (the activated image of MBX_I705_NV), run one by one.
+I705_LIST="i705-web i705-pages i705-mail"
 
 LONG_TEXT="The~quick~brown~fox~jumps~over~the~lazy~dog.~Pack~my~box~with~five~dozen~liquor~jugs.~How~vexingly~quick~daft~zebras~jump!~Sphinx~of~black~quartz,~judge~my~vow.~The~five~boxing~wizards~jump~quickly.~Amazingly~few~discotheques~provide~jukeboxes."
 # Palm VII iMessenger: Check & Send (the mail from the spool arrives), then New: To, Subject, Body, Check & Send.
@@ -32,11 +34,25 @@ VII_APPS="35:242,232 5:215,337 24:626,553 $VII_DOWN 1:251,571 30:236,301 30:464,
 # Open each test page of the index in turn, going back to the index after each.
 VIIX_PAGES="$VIIX_INDEX 15:220,316 15:472,140 6:220,449 15:472,140 6:220,482 20:472,140 6:220,515 12:472,140 6:220,548 15:472,140 6:220,581 15:472,140"
 
+# Palm i705: MyPalm, OK on its reminder, News (the test index).
+I705_INDEX="22:233,560 3:265,395"
+# Page the index down to its end (the pen held on the scroll bar below its thumb), open the missing
+# page, OK on its error, then the secure page.
+I705_WEB="$I705_INDEX 60:p=627,530 3:260,503 45:233,560 3:260,536"
+# Open test pages of the index in turn (minimal, 1024, 4096 and 8192 bytes, images, error reply),
+# going back to the index after each; OK on the error reply.
+I705_PAGES="$I705_INDEX 60:220,251 45:472,138 6:220,383 50:472,138 6:220,449 60:472,138 6:220,482 75:472,138 6:220,515 60:472,138 6:220,548 45:233,560"
+# MultiMail: Get Mail, Messages (not only the subjects), OK.
+I705_MAIL="35:350,578 3:505,495 2:232,563"
+
 MAIL_CMDS='reset-soft;launch WMessaging'
 LAUNCHER_CMDS='reset-soft;launch Launcher'
+# The launch about 10 s after the reset (see MBX_CMDS).
+I705_CMDS='reset-soft;debug-info;debug-info;debug-info;launch MyPalm'
+I705_MAIL_CMDS='reset-soft;debug-info;debug-info;debug-info;launch MultiMail'
 
 # MbxTest (../palm-test) through the base's IP gateway, each run by mbx.sh.
-MBX_LIST="mbx-tcp mbx-udp mbx-ping mbx-ctp mbx-all mbx-all-vii"
+MBX_LIST="mbx-tcp mbx-udp mbx-ping mbx-ctp mbx-all mbx-all-vii mbx-all-i705"
 DEFAULT_MBX_SLOTS=(12 13 14)
 # Install, soft reset, and the launch about 10 s after the reset: an install or launch given while the
 # Palm is still starting up may never complete. The emulator command debug-info only prints the debugger
@@ -72,6 +88,16 @@ run_scenario() (
 		runner=$TEST_DIR/mbx.sh CMDS=$MBX_CMDS TAPS="$MBX_START_S:$MBX_ALL" secs=290 device=PalmVIIx ;;
 	mbx-all-vii)
 		runner=$TEST_DIR/mbx.sh CMDS=$MBX_CMDS TAPS="$MBX_START_S:$MBX_ALL" secs=290 device=PalmVII ;;
+	# The i705 sends no IP outside 10/8 (no raw IP frame leaves it): its three host tests are not compared.
+	mbx-all-i705)
+		MBX_IGNORE='^app: (TCP|UDP|ping)( host)?: FAILED$'
+		runner=$TEST_DIR/mbx.sh CMDS=$MBX_CMDS TAPS="$MBX_START_S:$MBX_ALL" secs=600 device=PalmI705 ;;
+	i705-web)
+		CMDS=$I705_CMDS TAPS=$I705_WEB secs=200 device=PalmI705 ;;
+	i705-pages)
+		CMDS=$I705_CMDS TAPS=$I705_PAGES secs=480 device=PalmI705 ;;
+	i705-mail)
+		MAILS=$TEST_DIR/data/spool1.txt CMDS=$I705_MAIL_CMDS TAPS=$I705_MAIL secs=200 device=PalmI705 ;;
 	vii-imsg)
 		MAILS=$TEST_DIR/data/spool1.txt CMDS=$MAIL_CMDS TAPS=$VII_MAIL secs=130 device=PalmVII ;;
 	viix-web)
@@ -144,7 +170,7 @@ build_mbxtest() {
 }
 
 case $1 in
-list)       echo "$REPEATABLE_LIST activation $LOSS_LIST $MBX_LIST" ;;
+list)       echo "$REPEATABLE_LIST activation $LOSS_LIST $I705_LIST $MBX_LIST" ;;
 activation) "$TEST_DIR/act.sh" "${2:-0}" full ;;
 all)        run_all "${2:-$DEFAULT_ALL_SLOT}" ;;
 mbx)        shift; build_mbxtest; run_mbx "$@" ;;
