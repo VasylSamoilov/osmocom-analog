@@ -1153,10 +1153,10 @@ index 4ad63911..0663eabc 100644
  #endif  // EmSPISlaveADS784x_h
 diff --git a/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.cpp b/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.cpp
 new file mode 100644
-index 00000000..e87e6189
+index 00000000..d24389b4
 --- /dev/null
 +++ b/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.cpp
-@@ -0,0 +1,1130 @@
+@@ -0,0 +1,1135 @@
 +#include "EmSPISlaveMobitex.h"
 +
 +#include <cstdlib>
@@ -1285,6 +1285,7 @@ index 00000000..e87e6189
 +    constexpr uint8 kCmd705Tune = 0x17;            // + channel word, or + 3-byte synthesizer word
 +    constexpr uint8 kCmd705GetVersion = 0x18;
 +    constexpr uint8 kCmd705Scan = 0x19;      // + RSSI threshold word
++    constexpr uint8 kCmd705List1A = 0x1A;    // + m, n, word, threshold word, n channel words, m bytes
 +    constexpr uint8 kCmd705TxBlock = 0x1C;   // the 18 block bytes follow in a separate exchange
 +    constexpr uint8 kCmd705ShortAck = 0x1D;  // + 2 words, PA word, own MAN (3 bytes), argument byte
 +    constexpr uint8 kCmd705Statistics = 0x1F;
@@ -2038,6 +2039,9 @@ index 00000000..e87e6189
 +            return n < 2 ? 2 : 4 + 2 * fCmd705[1];
 +        case kCmd705List4B:
 +            return n < 2 ? 2 : 4 + 4 * fCmd705[1];
++        // m bytes, n channel words, a word and a threshold (RadioMgr 0x4330)
++        case kCmd705List1A:
++            return n < 3 ? 3 : 7 + 2 * fCmd705[2] + fCmd705[1];
 +        default:
 +            return 1;
 +    }
@@ -2272,6 +2276,7 @@ index 00000000..e87e6189
 +        case 0x0C:
 +        case 0x0D:
 +        case 0x16:
++        case kCmd705List1A:
 +        case 0x1B:
 +        case 0x1E:
 +        case 0x21:
