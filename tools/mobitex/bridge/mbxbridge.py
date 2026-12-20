@@ -4,8 +4,8 @@
   downlink: base TX IQ -> named pipe -> decoded here (dldecode.py: FM, DPLL, sync, header, FEC,
             descrambling, CRC) -> 'mbx <header> <blocks>' on the emulator's CLI (stdin pipe)
   uplink:   emulator stderr 'DSP CMD: 0x59' .. 'DSP TX BLOCK: <18 bytes>' .. 'DSP TX: done'
-            -> coded burst (bitsync 0x3333, frame sync 0xB433, header base/area, FEC, interleave,
-            scrambling, CRC; FSK +-2.5 kHz at 8 kb/s, -600 Hz, noise) -> base RX IQ FIFO
+            -> coded burst (8 ms of carrier, bitsync 0x3333, frame sync 0xB433, header base/area, FEC,
+            interleave, scrambling, CRC; FSK +-2.5 kHz at 8 kb/s, -600 Hz, noise) -> base RX IQ FIFO
 
 All links are pipes: the IQ goes through named pipes (FIFOs) between the bridge and osmocom, and
 the bridge starts the emulator itself with its CLI on a stdin pipe and its
@@ -73,6 +73,9 @@ RX_START_DELAY = float(os.environ.get('RX_START_DELAY', '0'))
 RX_CHUNK_S = 0.02          # s of IQ written to the base at a time
 RX_AHEAD_S = 0.03          # s the receive IQ may run ahead of the wall clock
 BURST_START_S = 0.01       # s from a burst's arrival to its first sample in the receive IQ
+# s of unmodulated carrier the Palm sends before a frame's bit sync (the seven Palm VII uplink
+# recordings: 8.2 to 9.3 ms above half power, 9.4 to 10.1 ms from key-up with the power ramp)
+PALM_CARRIER_LEAD_S = 0.008
 RX_NOISE = 0.04            # noise amplitude per I and Q (a burst has amplitude 1)
 RX_NOISE_SEED = 2
 BASE_STOP_WAIT_S = 5
@@ -424,6 +427,14 @@ def emu_cli_reader(path, fifo):
                     log('emu CLI: ' + command)
 
 
+def palm_burst(bits):
+    """A transmission as the Palm's radio sends it: the carrier at the burst's offset, then the bits"""
+    burst = mkup.modulate(bits)
+    lead = np.arange(-int(SAMPLE_RATE * PALM_CARRIER_LEAD_S), 0)
+    carrier = np.exp(1j * (np.angle(burst[0]) + 2 * np.pi * mkup.OFFSET_HZ * lead / SAMPLE_RATE))
+    return np.concatenate((carrier, burst))
+
+
 def emit_burst(blocks, who='emu'):
     """One transmission's blocks -> coded burst into the base RX pipe (after UL_DELAY)."""
     lc = link_control(blocks[0])
@@ -439,7 +450,7 @@ def emit_burst(blocks, who='emu'):
     bad = {i for i in range(1, len(blocks)) if UL_BAD and LOSS.random() < UL_BAD}
     if rule:
         bad |= {i for i in rule.bad if 0 < i < len(blocks)}
-    burst = mkup.modulate(coding.frame_bits(list(b''.join(blocks)), bad))
+    burst = palm_burst(coding.frame_bits(list(b''.join(blocks)), bad))
     if UL_DELAY > 0:
         threading.Timer(UL_DELAY, bursts.put, (burst,)).start()
     else:
@@ -465,7 +476,7 @@ def emit_short_ack(line):
         log('UL <- emu: short ACK MAN %06X %02X: DROPPED (UL_DROP)' % (man, data[-1]))
         return
     short = coding.short_frame_bits(data)
-    burst = mkup.modulate(short + short)
+    burst = palm_burst(short + short)
     if UL_DELAY > 0:
         threading.Timer(UL_DELAY, bursts.put, (burst,)).start()
     else:
