@@ -63,6 +63,7 @@ Synthetic terminal scenarios (`synth.sh`, no emulator, about two minutes each):
 | Name | What it checks |
 |---|---|
 | `hpid` | `--gateway-tun`: HPDATA to a MAN that is no terminal with the higher protocol IDs 147, 3, 4, 12 and 64 goes back to the sender with NO_TRANSFER; the Palm's CUDP short form and a CUDP TCP segment go to the TUN device |
+| `live` | without `--mailbox`: ACTIVE gets no LIVE; a LIVE ordered (`--fifo`) while the terminal is inactive, and one that fails MAX_REP to a terminal not heard yet, wait in the mailbox and go out FROM_MAIL when the terminal sends ACTIVE; a DIE is not kept |
 
 The loss scenarios (`vii-ulbad`, `viix-dlbad`, `viix-drop`) inject loss. The emulated Palm does not
 answer damaged frames the same way on every run, so their summaries vary; they have no stored baseline

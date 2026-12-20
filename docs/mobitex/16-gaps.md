@@ -9,8 +9,8 @@ Summary of the conformance table in `15-standard-conformance.md` (2026-12-18, th
 | Status | Rows |
 |---|---|
 | Implemented | 76 |
-| Partial | 29 |
-| Not implemented | 17 |
+| Partial | 30 |
+| Not implemented | 16 |
 | Not applicable | 14 |
 
 Many "Implemented" rows on the radio and link layers are [inf]: MIS Open leaves out the radio chapters (MIS L742–746) and MASC does not describe the frames (MASC L9013–9015). Those layouts come from Palm VII behaviour, real captures, BH, MobyMon or the M3000; each row in 15 names its source.
@@ -29,6 +29,7 @@ Many "Implemented" rows on the radio and link layers are [inf]: MIS Open leaves 
 - ~~No switching between subscribers~~: done (an MPAK to another subscriber is switched to it, else returned with NO_TRANSFER).
 - ~~No network time stamp~~: done (minutes since 1985-01-01, on downlink PSUBCOM MPAKs). The 24-bit count runs out in November 2016; `--retro-time` (on by default) moves the date to the latest year up to 2015 with the same calendar.
 - **No ESN check:** DIE, AREALIST, ESNREQ, INFOREQ, ROAMORD and LIVE are sent only on the operator's order from the message FIFO (15 §6); DIE only to the emulated Palm.
+- **A terminal that kept a DIE state:** the MIS has it send BORN, which gets LIVE and GROUPLIST. One that sends ACTIVE instead gets no LIVE (the MIS answers ACTIVE with nothing) unless the operator orders `LIVE <MAN>`; that LIVE waits in the mailbox, without `--mailbox` too, until the terminal is heard (15 §6). DIE is not kept in the mailbox (MIS; MASC L10373 would keep it).
 - ~~No network time~~: done. TIME goes to the All Terminals group at each full hour (`--time-hourly`) and to a terminal that registers with BORN, ACTIVE or ROAM (`--time-on-register`); the MIS says only "when traffic load permits". Both are off by default.
 - ~~LOGINREQ is always granted~~: done with `--subscription` (password checked, LOGINREF instead of the MIS's ILLEGAL return, LOGOUTORD to the old terminal, FLEXLIST after each change and on FLEXREQ, at most 7 per terminal). Still open: a LOGOUTORD the old terminal missed is not repeated (MIS L18639–18641); an MPAK from a terminal to a subscription logged in nowhere goes back NO_TRANSFER instead of to the mailbox.
 - ~~Only group 7~~: done (`--group`).

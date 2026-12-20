@@ -295,6 +295,11 @@ def returned(man, sender, addressee, traffic_state, class_type=None):
     return match
 
 
+def of_type(man, class_type):
+    """A matcher: any MPAK of that class and type to man"""
+    return lambda item: item.man == man and item.class_type() == class_type
+
+
 # ---- scenarios ----
 
 TERMINAL_A = 0x00002A
@@ -344,8 +349,49 @@ def scenario_hpid(run):
     run.check('no CUDP payload returned', found is None)
 
 
+FAIL_WAIT_S = 120.0         # s for MAX_REP transmissions to a terminal that does not answer
+CT_DIE = 0xC9
+
+
+def scenario_live(run):
+    """Without the mailbox subscription (no --mailbox): ACTIVE alone gets no LIVE (MIS dialogue 16.3);
+    a LIVE ordered while the terminal is inactive, or one that fails MAX_REP to a terminal not heard
+    yet, waits in the mailbox and goes out FROM_MAIL when the terminal is heard again (MIS L16221-16224,
+    dialogue L18799-18801); a DIE is not kept (MIS L16120-16121: no raised flags)."""
+    live = returned(TERMINAL_B, NETWORK_MAN, TERMINAL_B, TS_FROM_MAIL, CT_LIVE)
+    run.start([TERMINAL_B, TERMINAL_C])
+    start = time.monotonic()
+    run.register(TERMINAL_B)
+    run.check('ACTIVE registered', run.log_wait(r'ACTIVE from MAN=00002B') is not None)
+    run.check('no LIVE for ACTIVE', run.mpak_wait(of_type(TERMINAL_B, CT_LIVE), QUIET_S, start) is None)
+    run.send(TERMINAL_B, mpak(TERMINAL_B, NETWORK_MAN, 0, CT_INACTIVE))
+    run.check('INACTIVE', run.log_wait(r'MAN=00002B inactive') is not None)
+    run.order('LIVE 2B')
+    line = run.log_wait(r'MPAK from MAN=000001 to MAN=00002B \(8 bytes\) put in the mailbox')
+    run.check('LIVE to the inactive terminal kept in the mailbox', line is not None)
+    run.order('DIE 2B')
+    run.check('DIE to the inactive terminal not kept',
+              run.log_wait(r'MPAK from MAN=000001 to MAN=00002B \(8 bytes\) not delivered') is not None)
+    start = time.monotonic()
+    run.register(TERMINAL_B)
+    run.check('LIVE from the mailbox at ACTIVE', run.mpak_wait(live, since=start) is not None)
+    run.check('no DIE at ACTIVE', run.mpak_wait(of_type(TERMINAL_B, CT_DIE), QUIET_S, start) is None)
+    run.mute(TERMINAL_C, True)
+    run.order('LIVE 2C')
+    run.check('LIVE to a terminal not heard fails MAX_REP',
+              run.log_wait(r'MPAK to MAN=00002C failed', FAIL_WAIT_S) is not None)
+    line = run.log_wait(r'MPAK from MAN=000001 to MAN=00002C \(8 bytes\) put in the mailbox')
+    run.check('that LIVE kept in the mailbox', line is not None)
+    run.mute(TERMINAL_C, False)
+    start = time.monotonic()
+    run.register(TERMINAL_C)
+    found = run.mpak_wait(returned(TERMINAL_C, NETWORK_MAN, TERMINAL_C, TS_FROM_MAIL, CT_LIVE), since=start)
+    run.check('that LIVE from the mailbox at ACTIVE', found is not None)
+
+
 SCENARIOS = {
     'hpid': (scenario_hpid, ['--gateway-tun', TUN_DEVICE]),
+    'live': (scenario_live, []),
 }
 
 

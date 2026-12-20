@@ -333,8 +333,20 @@ static int link_mailbox_put(mobitex_t *mobitex, mobitex_mobile_t *mo, mobitex_mr
 	return 1;
 }
 
-/* An MPAK that cannot go to the mobile now: into the mailbox (MAILBOX_F and the subscription) or
- * back to the sender. Takes the MPAK over. */
+/* Whether the mailbox may keep the MPAK: one with MAILBOX_F when the mobile subscribes to the
+ * mailbox, and a DTESERV MPAK of the network's with MAILBOX_F (LIVE, GROUPLIST, AREALIST) even when
+ * it does not (MIS L16221-16224, L16438-16441, L17015-17018) */
+static int link_mailbox_takes(const mobitex_t *mobitex, const mobitex_mrm_t *mrm)
+{
+	if (!(mrm->data[MPAK_FLAGS] & MPAK_FLAG_MAILBOX))
+		return 0;
+	return mobitex->link.mailbox
+	    || (link_mpak_sender(mrm) == mobitex->tx_base_man
+	     && (mrm->data[MPAK_CLASS_TYPE] >> MPAK_CLASS_SHIFT) == MPAK_CLASS_DTESERV);
+}
+
+/* An MPAK that cannot go to the mobile now: into the mailbox or back to the sender. Takes the MPAK
+ * over. */
 static void link_mpak_undeliverable(mobitex_t *mobitex, mobitex_mobile_t *mo, mobitex_mrm_t *mrm,
 				    int traffic_state)
 {
@@ -342,8 +354,8 @@ static void link_mpak_undeliverable(mobitex_t *mobitex, mobitex_mobile_t *mo, mo
 		link_posack_discard(mobitex, mrm, "the sender cannot be reached");
 		return;
 	}
-	if (traffic_state == MPAK_TS_NO_TRANSFER && (mrm->data[MPAK_FLAGS] & MPAK_FLAG_MAILBOX)
-	 && mobitex->link.mailbox && link_mailbox_put(mobitex, mo, mrm))
+	if (traffic_state == MPAK_TS_NO_TRANSFER && link_mailbox_takes(mobitex, mrm)
+	 && link_mailbox_put(mobitex, mo, mrm))
 		return;
 	link_mpak_return(mobitex, mrm, traffic_state, 0);
 	free(mrm);
@@ -638,7 +650,7 @@ static int link_mailbox_release(mobitex_t *mobitex, mobitex_mobile_t *mo)
 void link_heard(mobitex_t *mobitex, uint32_t man)
 {
 	mobitex_mobile_t *mo = link_mobile_get(mobitex, man, 1);
-	int n;
+	int n, was_inactive;
 
 	if (!mo)
 		return;
@@ -655,12 +667,15 @@ void link_heard(mobitex_t *mobitex, uint32_t man)
 		mo->poll_answer_at = mobitex->link_now;
 	}
 	mo->svp5_at = 0;
-	if (!mo->inactive)
+	/* an active mobile's mailbox holds the MPAKs that failed MAX_REP while it stayed active */
+	if (!mo->inactive && !mo->mailbox)
 		return;
+	was_inactive = mo->inactive;
 	mo->inactive = 0;
 	mo->polled = 0;
 	n = link_mailbox_release(mobitex, mo);
-	LOGP_CHAN(DDSP, LOGL_NOTICE, "MAN=%06X active again, %d MPAKs from the mailbox go out.\n", man, n);
+	LOGP_CHAN(DDSP, LOGL_NOTICE, "MAN=%06X %s, %d MPAKs from the mailbox go out.\n", man,
+		  was_inactive ? "active again" : "heard again", n);
 }
 
 /* ---- Downlink MPAKs into the queues ---- */
