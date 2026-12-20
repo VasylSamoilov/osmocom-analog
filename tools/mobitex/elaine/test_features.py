@@ -10,7 +10,6 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cml  # noqa: E402
-from cml import CML  # noqa: E402
 
 BITMAP_HEADER = 16            # bytes of a version 1 BitmapType header
 DEPTH_BYTE = 8                # pixelSize in the header
@@ -67,7 +66,7 @@ def _table_and_form(c):
 
 
 def features():
-    c = CML('Features')
+    c = cml.CML('Features')
     c.history('Feature test')
     c.heading(1)
     c.text('Heading one')
@@ -282,6 +281,21 @@ class HtmlConverter(unittest.TestCase):
         self.assertEqual(_ops('<a href="mailto:a@b">m</a><a href="palm:memo.appl">p</a>')[::3],
                          [('link', 'mailto:a@b', None, None, None, False),
                           ('link', 'palm:memo.appl', None, None, None, False)])
+
+
+class HtmlTwins(unittest.TestCase):
+    """pages/html.mobitex/ has an HTML twin for every Python page"""
+
+    def test_every_page_has_a_twin(self):
+        import contextlib
+        import io
+
+        import html_twins
+        with contextlib.redirect_stdout(io.StringIO()):
+            rows = html_twins.compare(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'pages',
+                                                   html_twins.TWIN_HOST))
+        self.assertEqual([row[0] for row in rows if row[1] == 'no twin'], [])
+        self.assertIn(('apps', 'identical', ''), rows)
 
 
 if __name__ == '__main__':

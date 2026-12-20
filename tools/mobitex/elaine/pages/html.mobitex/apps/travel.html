@@ -1,0 +1,53 @@
+<html>
+<head>
+<title>Flights</title>
+<meta name="HistoryListText" content="Flights">
+</head>
+<body>
+<img src="../pictures/apps-travel-29.png"><br>
+<form action="http://html.mobitex/apps/travel/search" method="post">
+<input type="radio" name="trip" value="one" checked> One way<input type="radio" name="trip" value="round"> Round trip<table width="150">
+<tr>
+<td align="right">
+From</td>
+<td>
+<input name="from" value="Northport" size="12" maxlength="24"></td>
+</tr>
+<tr>
+<td align="right">
+To</td>
+<td>
+<input name="to" value="Bayview" size="12" maxlength="24"></td>
+</tr>
+<tr>
+<td align="right">
+Date</td>
+<td>
+<input type="datepicker" name="date"></td>
+</tr>
+<tr>
+<td align="right">
+After</td>
+<td>
+<input type="timepicker" name="time" value="08:00"></td>
+</tr>
+<tr>
+<td align="right">
+Seats</td>
+<td>
+<select name="seats"><option>1
+<option>2
+<option>3
+<option>4
+</select> <select name="class"><option value="y" selected>Economy
+<option value="c">Business
+</select></td>
+</tr>
+</table>
+<input type="checkbox" name="nonstop" value="yes"> Nonstop only<br>
+<input type="submit" value="Search"> <input type="reset" value="Clear"></form>
+<p>
+<hr width="100%" size="1" noshade>
+<div align="center"><a href="http://html.mobitex/apps" button>Apps</a> </div><div align="left"></div>
+</body>
+</html>

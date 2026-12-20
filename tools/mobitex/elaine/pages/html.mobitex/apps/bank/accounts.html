@@ -1,0 +1,60 @@
+<html>
+<head>
+<title>Accounts</title>
+<meta name="HistoryListText" content="Accounts &amp;date &amp;time">
+</head>
+<body>
+<img src="../../pictures/apps-bank-13.png"><br>
+<b>Customer ?</b><br>
+<table width="150" border="1" cellpadding="1">
+<tr>
+<th>
+Account</th>
+<th align="right">
+Balance</th>
+<th align="right">
+Pending</th>
+</tr>
+<tr>
+<td>
+Current</td>
+<td align="right">
+1250.40</td>
+<td align="right">
+<font color="gray">-35.10</font></td>
+</tr>
+<tr>
+<td>
+Savings</td>
+<td align="right">
+8020.00</td>
+<td align="right">
+<font color="gray">-</font></td>
+</tr>
+<tr>
+<td>
+Card</td>
+<td align="right">
+-312.75</td>
+<td align="right">
+<font color="gray">-48.00</font></td>
+</tr>
+</table>
+<p>
+<form action="https://html.mobitex/apps/bank/transfer" method="post">
+<b>Transfer</b><br>
+<select name="from"><option>Current
+<option>Savings
+<option>Card
+</select> to <select name="to"><option>Savings
+<option>Current
+</select><br>
+Amount <input name="amount" value="100.00" size="8" maxlength="10"><br>
+On <input type="datepicker" name="date"><br>
+<textarea name="memo" rows="2" cols="24">Monthly saving</textarea><br>
+<input type="submit" value="Transfer"></form>
+<p>
+<hr width="100%" size="1" noshade>
+<div align="center"><a href="https://html.mobitex/apps/bank" button>Sign out</a> <a href="http://html.mobitex/apps" button>Apps</a> </div><div align="left"></div>
+</body>
+</html>
