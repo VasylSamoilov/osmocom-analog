@@ -1153,12 +1153,13 @@ index 4ad63911..0663eabc 100644
  #endif  // EmSPISlaveADS784x_h
 diff --git a/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.cpp b/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.cpp
 new file mode 100644
-index 00000000..0a0e268f
+index 00000000..e87e6189
 --- /dev/null
 +++ b/src/cloudpilot/emulator/hardware/EmSPISlaveMobitex.cpp
-@@ -0,0 +1,1049 @@
+@@ -0,0 +1,1130 @@
 +#include "EmSPISlaveMobitex.h"
 +
++#include <cstdlib>
 +#include <iomanip>
 +#include <iostream>
 +
@@ -1321,7 +1322,17 @@ index 00000000..0a0e268f
 +    // DSP version 2.15: the radio library then scans with one command (0x19) and expects an
 +    // answer to 0x38 and 0x3E.
 +    constexpr uint8 kDspVersion705[2] = {0x02, 0x0F};
-+    constexpr uint16 kChannel705 = 3981;       // the channel every scan finds: the bridge's downlink
++    constexpr uint16 kChannel705 = 3981;       // the bridge's downlink, when PALM_CHANNELS is not set
++    // Command 0x36 names channel blocks of 20 from the lowest Mobitex channel; channels 0xE59 and
++    // 0xE5C count as block 20 (the interface's own numbering, NetIFRM 0x6198).
++    constexpr uint16 kBlockBase705 = 0xE11;
++    constexpr int kBlockChannels705 = 20;
++    constexpr uint16 kBlock20A705 = 0xE59;
++    constexpr uint16 kBlock20B705 = 0xE5C;
++    constexpr int kBlock20705 = 20;
++    // The radio library reads at most 10 entries of an answer to 0x41 or 0x43, and the interface drops
++    // an answer to 0x43 with 10 or more (RadioMgr 0x34AA, NetIFRM 0x555A).
++    constexpr size_t kListMax705 = 9;
 +    // The host unmasks the interrupt 2 to 20 ms after releasing the reset and then waits 50 ms.
 +    constexpr double kStartupDelayMs705 = 30.0;
 +    // A command's answer: the host starts waiting for it only after its exchange routine has ended.
@@ -2032,6 +2043,46 @@ index 00000000..0a0e268f
 +    }
 +}
 +
++namespace {
++    // The channels a base sends on, from PALM_CHANNELS (decimal channel numbers, comma separated).
++    const std::vector<uint16>& OnAirChannels705(void) {
++        static std::vector<uint16> channels;
++        static bool read = false;
++        if (read) return channels;
++        read = true;
++        const char* s = getenv("PALM_CHANNELS");
++        while (s && *s) {
++            char* end;
++            const long ch = strtol(s, &end, 10);
++            if (end == s) break;
++            if (ch > 0 && ch <= 0xFFFF) channels.push_back((uint16)ch);
++            s = *end == ',' ? end + 1 : end;
++        }
++        if (channels.empty()) channels.push_back(kChannel705);
++        return channels;
++    }
++
++    bool OnAir705(uint16 ch) {
++        for (uint16 c : OnAirChannels705())
++            if (c == ch) return true;
++        return false;
++    }
++
++    int ChannelBlock705(uint16 ch) {
++        if (ch == kBlock20A705 || ch == kBlock20B705) return kBlock20705;
++        return ch < kBlockBase705 ? -1 : (ch - kBlockBase705) / kBlockChannels705;
++    }
++
++    uint16 Word705(const std::vector<uint8>& cmd, size_t at) { return (cmd[at] << 8) | cmd[at + 1]; }
++
++    // The channels on air that a threshold (raw RSSI) lets through: every one, each at kCal705's RSSI.
++    std::vector<uint16> AboveThreshold705(uint16 threshold) {
++        std::vector<uint16> channels;
++        if (kCal705.rssiRaw >= threshold) channels = OnAirChannels705();
++        return channels;
++    }
++}  // namespace
++
 +// A list answer: count, then for each channel the channel word and a strong raw RSSI.
 +void EmSPISlaveMobitex::I705ChannelList(uint8 type, const std::vector<uint16>& channels) {
 +    std::vector<uint8> p;
@@ -2096,32 +2147,62 @@ index 00000000..0a0e268f
 +            QueueResponse(kMsg705Done);
 +            break;
 +
-+        case kCmd705Scan:
-+            cerr << "DSP CMD705: 0x19 scan -> 0x14, channel " << kChannel705 << endl;
-+            I705ChannelList(kMsg705ScanList, {kChannel705});
++        // The scan: the channels on air above the threshold.
++        case kCmd705Scan: {
++            const std::vector<uint16> channels = AboveThreshold705(Word705(fCmd705, 1));
++            cerr << "DSP CMD705: 0x19 scan -> 0x14, " << channels.size() << " channel(s)" << endl;
++            I705ChannelList(kMsg705ScanList, channels);
 +            break;
++        }
 +
-+        case kCmd705ChannelList:
-+        case kCmd705List41:
++        // Neighbour scan: the channels on air above the threshold in the blocks named.
++        case kCmd705ChannelList: {
++            std::vector<uint16> channels;
++            for (uint16 ch : AboveThreshold705(Word705(fCmd705, 2)))
++                for (size_t i = 4; i < n; i++)
++                    if (ChannelBlock705(ch) == fCmd705[i]) {
++                        channels.push_back(ch);
++                        break;
++                    }
 +            LogCommandBytes("DSP CMD705: -> 0x0D, command ", fCmd705, 0);
-+            I705ChannelList(kMsg705List0D, {kChannel705});
++            I705ChannelList(kMsg705List0D, channels);
 +            break;
++        }
 +
++        case kCmd705List41: {
++            std::vector<uint16> channels = AboveThreshold705(Word705(fCmd705, 1));
++            if (channels.size() > kListMax705) channels.resize(kListMax705);
++            LogCommandBytes("DSP CMD705: -> 0x0D, command ", fCmd705, 0);
++            I705ChannelList(kMsg705List0D, channels);
++            break;
++        }
++
++        // The channels named that are on air, above the threshold.
 +        case kCmd705List42: {
 +            std::vector<uint16> channels;
-+            for (size_t i = 4; i + 1 < n; i += 2) channels.push_back((fCmd705[i] << 8) | fCmd705[i + 1]);
++            const bool strong = kCal705.rssiRaw >= Word705(fCmd705, 2);
++            for (size_t i = 4; i + 1 < n; i += 2)
++                if (strong && OnAir705(Word705(fCmd705, i))) channels.push_back(Word705(fCmd705, i));
 +            LogCommandBytes("DSP CMD705: -> 0x0E, command ", fCmd705, 0);
 +            I705ChannelList(kMsg705List0E, channels);
 +            break;
 +        }
 +
-+        case kCmd705List43:
++        // The interface asks for parts 0 to 10 in turn and joins the answers into one list sorted by
++        // the signal, so the channels on air all come in the answer to part 0.
++        case kCmd705List43: {
++            std::vector<uint16> channels;
++            if (fCmd705[3] == 0) channels = AboveThreshold705(Word705(fCmd705, 1));
++            if (channels.size() > kListMax705) channels.resize(kListMax705);
 +            LogCommandBytes("DSP CMD705: -> 0x0F, command ", fCmd705, 0);
-+            I705ChannelList(kMsg705List0F, {kChannel705});
++            I705ChannelList(kMsg705List0F, channels);
 +            break;
++        }
 +
++        // The signal on a channel: kCal705's for a channel on air, none for any other.
 +        case kCmd705GetRssi: {
-+            const uint8 p[4] = {fCmd705[1], fCmd705[2], uint8(kCal705.rssiRaw >> 8), uint8(kCal705.rssiRaw)};
++            const uint16 raw = OnAir705(Word705(fCmd705, 1)) ? kCal705.rssiRaw : 0;
++            const uint8 p[4] = {fCmd705[1], fCmd705[2], uint8(raw >> 8), uint8(raw)};
 +            QueueResponse(kMsg705Rssi, p, sizeof(p));
 +            break;
 +        }

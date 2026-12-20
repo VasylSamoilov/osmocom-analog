@@ -23,6 +23,7 @@ Scripted loss: <log dir>/loss.fifo, rules below. Loss injection: DL_DROP, DL_BAD
 The base sends no network time of its own by default, so the test summaries count only the run's own
 MRMs; BASE_ARGS='--time-on-register 1' turns it on.
 EMU_DEVICE: the emulated device, PalmVIIx (default), PalmVII (Palm OS 3.2) or PalmI705 (Palm OS 4.1).
+The emulator gets the base's downlink channel as PALM_CHANNELS: the Palm i705's channel scans find it.
 Several runs side by side, each with its own: EMU_DISPLAY (the X display, default :79), GATEWAY (the
 gateway's address, default 127.0.0.1:4061) and GATEWAY_BIND (the base's end, default 127.0.0.1:4060).
 Logs in $BRIDGE_OUT_DIR/bridge-<time>/ (default: the current directory; base.log, emu.err, bridge.log).
@@ -721,7 +722,7 @@ def main():
     subprocess.run([os.path.join(PALM_DIR, 'emu.sh'), 'xvfb'], check=True)
     env = dict(os.environ, DISPLAY=os.environ.get('EMU_DISPLAY', ':79'), SDL_AUDIODRIVER='dummy',
                PALM_MAN=os.environ.get('PALM_MAN', '0x01ABCD'),
-               PALM_USER=os.environ.get('PALM_USER', 'palmuser'))
+               PALM_USER=os.environ.get('PALM_USER', 'palmuser'), PALM_CHANNELS=str(DOWNLINK_CHANNEL))
     emu = emu_running(image, env, out)
     fifo = emu.stdin
     threading.Thread(target=emu_startup, args=(fifo, os.path.join(out, 'emu.out')), daemon=True).start()
