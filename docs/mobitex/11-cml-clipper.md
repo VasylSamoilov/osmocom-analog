@@ -96,6 +96,13 @@ The link → request path:
 - The `ctpConvBest`/`LZ77Primer1` values and the `ctpExtCompressSupported` extension of the 5r4 CTP.h are later additions. VIIx 3.5 never sends them.
 - **A server answering the VIIx 3.5 must send 5-bit CML** for conv 0.
 
+**Primer1 LZ77 (Palm i705, OS 4.1).**
+- With conv 4 the i705 sends request extension `0x87 ctpExtCompressSupported` = 7 (bit 4 = LZ77 with Primer1; 3 without the Lz77 library) and needs response extension `0x85 CompressedWith` (133). CompressedWith is a conversion number: 0 → 5-bit CML, 1 → 8-bit, 5 → LZ77 with Primer1 (INetLib 4.1 0xB220).
+- With CompressedWith 5 the Web Library code in Clipper expands the body with the Lz77 library, the Primer1 dictionary of Clipper_enUS `tbin` 0x300D (2019 bytes expanded) in its ring, into a buffer of max(2019, UncompressSize), and parses the result as 8-bit CML.
+- The ring: the primer at positions 1 to 2019, the page's first byte at 2020. Shown on the emulated i705 (2026-12-21): Elaine's pages compressed this way drew pixel for pixel as the 5-bit pages.
+- Response extension `130 UncompressSize` (4 bytes) sizes that buffer: a page longer than 2019 bytes of 8-bit CML needs it (the sample applications page, 2129 bytes, drew with it).
+- Elaine (`ELAINE_LZ77_PRIMER`: the resource file or its expansion, taken from a unit's ROM, never in the repository) sends the shorter of 5-bit CML (CompressedWith 0) and Primer1 LZ77 (CompressedWith 5, UncompressSize when over 2019 bytes); pages made for an exact size stay 5-bit, and https pages stay 5-bit.
+
 ---
 
 ## 2. CTP URL response that Clipper renders
@@ -606,7 +613,8 @@ Response, after `U rspSize`, `U result`:
 | F(1) ext-present | 1 → a list of extensions, each `F(8) id`; id ≥ 0x80 is followed by `F(8) len` and the value; `00` ends the list | An unknown id, or a length other than expected, is **not skipped** and breaks the parse. |
 | ext 128 ContentType | len ≤ 31, ASCII MIME | `"application/cml"` → type 4, `"image/palmos"` → 5, anything else → 6. The Web Library renders 4 and 5. **Any other type is handed to the Exchange Manager**: ExgPut/ExgSend with localMode, and the socket `name` = the file name taken from the URL [inf: the receiving app is chosen by the name's extension, e.g. a download]. |
 | ext 129 ContentEncoding | len ≤ 15, ASCII | Stored as sock setting 2. It does not change the compression id, so it is informational. |
-| ext 130 UncompressSize | len 4, 32 bits | attr 24. Read by nobody [inf]. |
+| ext 130 UncompressSize | len 4, 32 bits | attr 24. On 3.2 and 3.5 read by nobody [inf]; the 4.1 Web Library sizes its Primer1 LZ77 buffer by it (§1, LZ77). |
+| ext 133 CompressedWith | len 1, a conversion number | 4.1 only, required after conv 4 (§1, LZ77). **3.2 and 3.5 cannot skip it: never send it to them.** |
 | ext 131 UntruncatedSize | len 4, 32 bits | attr 29. Read by nobody [inf] (§5.3). |
 | ext 132 ContentVersion | len 2, 16 bits | sock setting 14. The Web Library requires 0 or 0x8001, else error 0x1A10. |
 | (no ext) | — | Content type 4 (CML), compression from the requested conversion: conv 0 → 5-bit. |

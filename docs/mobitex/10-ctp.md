@@ -138,6 +138,9 @@ U  (screenWidth - 160)/16
 F(1)=1
 URL  in the CTP URL encoding (11 §1.1)
 F(1) ext-present; if 1: [0x85][1][conv] if conv != 0; [0x01] if IncHTTP (HTTP attr 7) (id <128: no length byte); [0x00]
+                    (Palm OS 4.1 also: [0x87][1][7] ctpExtCompressSupported after conv 4, bit 4 = LZ77 with
+                     Primer1, 11 §1; more ids, the emulated i705's Clipper requests carry 0x02, 0x8C and 0x8D.
+                     3.2 and 3.5 write no id above 0x85: their requests are byte for byte the same)
 U  CheckMailHi (HTTP attr 8)
 U  CheckMailLo (HTTP attr 9)
 F(1) post-data-present, U postLen, ALIGN, postLen raw bytes
@@ -203,7 +206,8 @@ else (0 or ctpWarnTruncated 0x8000):
    F(1) url-present → URL (11 §1.1)
    F(1) ext-present → loop { F(8) id; 0 = end; id>=0x80 → F(8) len; 128 ContentType(≤31),
         129 ContentEncoding(≤15), 130 UncompressSize(4), 131 UntruncatedSize(4), 132 ContentVersion(2) }
-        (unknown ids are not skipped: don't send them)
+        (unknown ids are not skipped on 3.2 and 3.5: don't send them; 4.1 skips unknown ids and
+         reads 133 CompressedWith(1), a conversion number: 0 5-bit CML, 1 8-bit, 5 LZ77 with Primer1)
    ALIGN; content follows; ContentLength = rspSize − header bytes
         (informational: reading ends at the RMP EOF, not at this length; rspSize drives only
          "N bytes received" and Clipper's " !!" mark, 11 §5.6)

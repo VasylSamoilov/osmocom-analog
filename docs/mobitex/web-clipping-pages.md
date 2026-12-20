@@ -88,6 +88,29 @@ them. The CML layouts are in `11-cml-clipper.md` section 3.
   Ordered dithering was compared on the emulator: flat areas smoother, but trees and reflections turn into a
   mesh; error diffusion kept (5073 bytes compressed, 5776 raw).
 
+## Palm i705: pages in LZ77 with Primer1
+
+With `ELAINE_LZ77_PRIMER` set (11-cml-clipper.md section 1, LZ77), Elaine answers the i705's conversion 4
+with the page as 8-bit CML in LZ77, the Primer1 dictionary in the ring, when that is shorter than 5-bit CML.
+Measured on the emulated i705 (2026-12-21), the same pages drawn pixel for pixel; blocks from the base's log
+(30 ms each on air):
+
+| page | 5-bit CML: bytes, MPAKs, blocks | Primer1 LZ77: bytes, MPAKs, blocks |
+|---|---|---|
+| test index | 653, 2, 40 | 333, 1, 20 |
+| images | 1103, 3, 66 | 413, 1, 25 |
+| max size 1024 | 1031, 3, 62 | 221, 1, 14 |
+| forms | 177, 1, 12 | 133, 1, 9 |
+| sample applications (2129 bytes of 8-bit CML, with UncompressSize) | 1938, 4, 114 | 1315, 3, 78 |
+| Weather | 1431, 3, 84 | 1009, 2, 59 |
+| News | 1014, 2, 60 | 732, 2, 44 |
+| Flights | 663, 2, 40 | 542, 2, 33 |
+| features, text, minimal (LZ77 longer: 5-bit sent) | 354, 3, 24 | 354, 3, 24 |
+| all eleven | 8364, 23, 502 (15.1 s) | 5052, 16, 306 (9.2 s) |
+
+The size test pages keep their exact sizes in 5-bit CML. "max size 1024" and "over the limit" are not
+sized pages: with the primer they no longer test Clipper's 1 KB hint.
+
 ## MBX-7: the bottom edge of an image border
 
 Seen on the real Palm VII: on the test page `images` the frame of "border 2" round the plus had no bottom
