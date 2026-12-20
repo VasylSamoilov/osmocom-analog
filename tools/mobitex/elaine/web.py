@@ -18,9 +18,11 @@ CHARSET_DEFAULT = 'utf-8'
 CACHE_PAGES = 8               # fetched pages kept, so that their parts are not fetched again
 WIKIPEDIA_HOST = re.compile(r'^([a-z][a-z0-9-]*)\.(?:m\.)?wikipedia\.org$')
 WIKIPEDIA_RESULTS = 10
-# the end of an HTML block: a page is cut into parts only there
-BLOCK_END = re.compile(r'</(?:p|li|h[1-6]|tr|table|ul|ol|dl|dd|div|blockquote|pre|center)\s*>|<br\s*/?>',
-                       re.IGNORECASE)
+# the end or start of an HTML block: a page is cut into parts there; at the end of any tag only if a
+# single block is larger than a part
+BLOCK_END = re.compile(r'</(?:p|li|h[1-6]|tr|table|ul|ol|dl|dd|div|blockquote|pre|center)\s*>|<br\s*/?>'
+                       r'|(?=<(?:p|li|h[1-6]|tr|div|dt|dd|hr)\b)', re.IGNORECASE)
+TAG_END = re.compile(r'>')
 TITLE = re.compile(r'<title[^>]*>(.*?)</title>', re.IGNORECASE | re.DOTALL)
 
 log = logging.getLogger('elaine')
@@ -161,22 +163,26 @@ def page(url, post=None, at=0, part_url=None):
     found = TITLE.search(html)
     title = ' '.join(found.group(1).split()) if found else url
     pictures = _Pictures() if settings.WEB_PICTURES else None
-    ends = [m.end() for m in BLOCK_END.finditer(html, at)] + [len(html)]
-
     def build(end):
         head = '' if at == 0 else '<title>%s</title>' % title
         tail = '' if end >= len(html) or part_url is None else \
             '<p><a href="%s">Next part</a></p>' % part_url(end).replace('&', '&amp;')
         return cml.from_html(head + html[at:end] + tail, None, base, pictures)
 
-    low, high, best = 0, len(ends) - 1, None
-    while low <= high:
-        middle = (low + high) // 2
-        content = build(ends[middle])
-        if len(content) <= settings.WEB_CML_MAX:
-            best, low = (ends[middle], content), middle + 1
-        else:
-            high = middle - 1
+    def largest(ends):
+        """(end, CML) of the longest part ending at one of ends that fits, None if none does"""
+        low, high, best = 0, len(ends) - 1, None
+        while low <= high:
+            middle = (low + high) // 2
+            content = build(ends[middle])
+            if len(content) <= settings.WEB_CML_MAX:
+                best, low = (ends[middle], content), middle + 1
+            else:
+                high = middle - 1
+        return best
+
+    ends = sorted({m.end() for m in BLOCK_END.finditer(html, at) if m.end() > at} | {len(html)})
+    best = largest(ends) or largest([m.end() for m in TAG_END.finditer(html, at)] + [len(html)])
     if best is None:
         best = (ends[0], build(ends[0]))
     end, content = best
