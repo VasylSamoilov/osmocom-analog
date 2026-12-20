@@ -318,11 +318,18 @@ def data_response(data):
     return sized(build)
 
 
-def secure_head():
-    """What a sealed page starts with, before encryption: F(1) no URL, F(1) no extensions, ALIGN"""
+def secure_head(extensions=()):
+    """What a sealed page starts with, before encryption: F(1) no URL, F(1) extensions [(id, bytes)] up
+    to id 0, ALIGN"""
     writer = BitWriter()
     writer.put(0, 1)
-    writer.put(0, 1)
+    writer.put(1 if extensions else 0, 1)
+    for ext_id, value in extensions:
+        writer.put(ext_id, 8)
+        writer.put(len(value), 8)
+        writer.put_bytes(value)
+    if extensions:
+        writer.put(0, 8)
     return writer.getvalue()
 
 

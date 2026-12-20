@@ -18,6 +18,11 @@ the proxy encrypts its reply with the same session key. The scheme (docs/mobitex
   response   UInt16 0 | UInt8 0 | UInt16 seq of the request | 0 | 0 | ciphertext | MIC (4), with the same
              K, K1, K2 and the cipher started again from IV
 
+Scheme 1 (Palm OS 4.1, the CTP key index of the request is 1): before the request the Palm sends CTP
+command 5 and takes 8 bytes from a reply U 8 | U result | ALIGN | nonce (8); any other reply gives 8 zero
+bytes. The nonce replaces bytes 12 to 19 of the 32-byte session key (the second half of K1 and the first
+half of K2), for the request and its response. The Palm does not check the seq of a scheme 1 response.
+
 python3 palmsec.py genkey FILE [VERSION]   new key pair: FILE (private, JSON) and prints the Key2 record (hex)
 python3 palmsec.py pub FILE                prints the Key2 record of a key file
 python3 palmsec.py selftest
@@ -74,6 +79,12 @@ MIC_BYTES = 4
 
 DES_BLOCK = 8                   # bytes of one DES block, of K, K1, K2 and IV
 SECRET_PART = 16                # bytes each SHA-1 digest gives to the 32-byte session key
+
+SCHEME_PLAIN = 0                # CTP key index of Palm OS 3.2 and 3.5 requests
+SCHEME_NONCE = 1                # CTP key index of Palm OS 4.1 requests: session key mixed with a nonce
+NONCE_AT = 12                   # offset of the nonce in the 32-byte session key
+NONCE_BYTES = 8
+NO_NONCE = bytes(NONCE_BYTES)   # what the Palm uses when the command 5 reply carries no nonce
 
 
 def _get_be16(data, at):
@@ -273,6 +284,15 @@ def session_key(shared_x):
     return secret[:SECRET_PART] + hashlib.sha1(secret).digest()[:SECRET_PART]
 
 
+def scheme_key(key32, scheme, nonce):
+    """The session key a request of this scheme is encrypted with."""
+    if scheme == SCHEME_PLAIN:
+        return key32
+    if scheme == SCHEME_NONCE:
+        return key32[:NONCE_AT] + nonce + key32[NONCE_AT + NONCE_BYTES:]
+    raise ValueError('encryption scheme %d' % scheme)
+
+
 def _xor(a, b):
     """a XOR b, as long as the shorter of the two."""
     return bytes(x ^ y for x, y in zip(a, b, strict=False))
@@ -338,8 +358,9 @@ def _decode_request(data):
                          mic=data[-MIC_BYTES:])
 
 
-def open_request(keys, data):
+def open_request(keys, data, scheme=SCHEME_PLAIN, nonces=(NO_NONCE,)):
     """keys: {version: Key}. data: the encrypted part of the request (after the CTP head's ALIGN).
+    scheme: the CTP key index. nonces: the scheme 1 nonces to try, in order.
     Returns (Session, plaintext); raises ValueError on a wrong key version, bad point or MIC."""
     request = _decode_request(data)
     if request.version not in keys:
@@ -350,11 +371,13 @@ def open_request(keys, data):
     shared_x = xmul(keys[request.version].d, request.ephemeral_x)
     if shared_x is None:
         raise ValueError('shared point at infinity')
-    key32 = session_key(shared_x)
-    plain = DesxCfb(key32).crypt(request.body, True)
-    if mic(request.header, plain) != request.mic:
-        raise ValueError('MIC mismatch (wrong key?)')
-    return Session(key32, request.seq, request.version), plain
+    base = session_key(shared_x)
+    for nonce in (nonces if scheme == SCHEME_NONCE else (None,)):
+        key32 = scheme_key(base, scheme, nonce)
+        plain = DesxCfb(key32).crypt(request.body, True)
+        if mic(request.header, plain) == request.mic:
+            return Session(key32, request.seq, request.version), plain
+    raise ValueError('MIC mismatch (wrong key?)')
 
 
 def seal_response(sess, plaintext):
@@ -362,13 +385,13 @@ def seal_response(sess, plaintext):
     return header + DesxCfb(sess.key32).crypt(plaintext, False) + mic(header, plaintext)
 
 
-def seal_request(record, plaintext, seq=1, eph=None):
+def seal_request(record, plaintext, seq=1, eph=None, scheme=SCHEME_PLAIN, nonce=NO_NONCE):
     """Client side (as the Palm does it), for tests. Returns (request, session key)."""
     version, Q = parse_key_record(record)
     ephemeral = eph or 1 + secrets.randbelow(N - 1)
     header = _be16(version) + bytes([ELEMENT_BYTES]) + elem_to_bytes(xmul(ephemeral, G.x)) + \
         _be16(seq) + bytes(ZERO_BYTES)
-    key32 = session_key(xmul(ephemeral, Q[0]))
+    key32 = scheme_key(session_key(xmul(ephemeral, Q[0])), scheme, nonce)
     return header + DesxCfb(key32).crypt(plaintext, False) + mic(header, plaintext), key32
 
 
@@ -397,6 +420,13 @@ def selftest():
         session, opened = open_request({version: key}, request)
         assert opened == plaintext and session.seq == seq and session.key32 == key32
         reply = os.urandom(length + 3)
+        assert open_response(key32, seq, seal_response(session, reply)) == reply
+        nonce = os.urandom(NONCE_BYTES)
+        request, key32 = seal_request(key.record(), plaintext, seq=seq, scheme=SCHEME_NONCE, nonce=nonce)
+        # An empty body cannot tell nonces apart: its MIC covers the clear header only.
+        tried = (NO_NONCE, nonce) if length else (nonce,)
+        session, opened = open_request({version: key}, request, SCHEME_NONCE, tried)
+        assert opened == plaintext and session.key32 == key32
         assert open_response(key32, seq, seal_response(session, reply)) == reply
     print('selftest ok')
 

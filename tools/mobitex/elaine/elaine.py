@@ -91,7 +91,9 @@ def secure_answer(request):
     if request.cmd != ctp.CMD_URL:
         return ctp.url_error('CTP command %d is not served by this proxy.' % request.cmd)
     try:
-        session, plain = palmsec.open_request(keys, request.sealed)
+        # the CTP key index names the encryption scheme; command 5 is refused, so a Palm OS 4.1 unit
+        # mixes 8 zero bytes into its session key (palmsec.py)
+        session, plain = palmsec.open_request(keys, request.sealed, request.key_index or palmsec.SCHEME_PLAIN)
     except ValueError as e:
         log.info('  https request not decrypted: %s', e)
         return ctp.url_error('Secure request not readable here: %s.' % e)
@@ -105,7 +107,16 @@ def secure_answer(request):
     result = pages.url_result(body.url, body.post)
     if isinstance(result, pages.ErrorReply):
         return result.response
-    return ctp.data_response(palmsec.seal_response(session, ctp.secure_head() + result.content))
+    head = ctp.secure_head(compressed_with(body))
+    return ctp.data_response(palmsec.seal_response(session, head + result.content))
+
+
+def compressed_with(url):
+    """The response extensions a URL request needs: compressed-with 5-bit CML after conversion 4"""
+    extensions = dict(url.extensions or [])
+    if extensions.get(ctp.EXT_CONVERT_TO) and extensions[ctp.EXT_CONVERT_TO][0] == ctp.CONV_BEST:
+        return [(ctp.EXT_COMPRESSED_WITH, bytes([ctp.CONV_CML]))]
+    return []
 
 
 def url_answer(url, man):
@@ -127,10 +138,7 @@ def url_answer(url, man):
     if conversion in (ctp.CONV_NONE, ctp.CONV_NONE_LZ77):
         return pages.native_response(url.url, url.post, conversion, ctp.EXT_INC_HTTP_RESPONSE in extensions,
                                      url.max_kb, url.part)
-    if conversion == ctp.CONV_BEST:
-        # the page is 5-bit CML, as for CONV_CML
-        return pages.url_response(url.url, url.post, [(ctp.EXT_COMPRESSED_WITH, bytes([ctp.CONV_CML]))])
-    return pages.url_response(url.url, url.post)
+    return pages.url_response(url.url, url.post, compressed_with(url))
 
 
 def ctp_answer(man, request):
