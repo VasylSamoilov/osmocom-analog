@@ -10,6 +10,7 @@ seq, repetitions, mailbox, AKT, inactivation, SVP5 poll, uplink timeline, REB/RE
 
 | file | what |
 |---|---|
+| `quick-start.md` | **Start here for a real Palm**: from a built tree and a USRP B210 to an activated Palm doing web clipping, mail and MbxTest (key, TUN, crystal, batteries and power, HotSync, the network, Activate, troubleshooting) |
 | `01-mis-spec.md` | MIS (Mobitex Interface Specification, open version): catalog of what it says, with line numbers |
 | `02-masc-mobione.md` | MASC/MPAK Protocol Description and MobiOne User's Guide: catalog |
 | `03-other-sources.md` | other sources (BH 2008 paper, Ericsson documents, hobbyist decoders, team notes) and where they conflict |

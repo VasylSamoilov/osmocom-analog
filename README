@@ -318,6 +318,8 @@ Documentation
    scheduler trace and its checker)
  * tools/mobitex/README.md, docs/mobitex/     Mobitex base, Elaine, Bramble,
                                               emulator, tests, prerequisites
+ * docs/mobitex/quick-start.md                a real Palm on the B210 base,
+                                              step by step
  * docs/SDR-BACKEND.md                        SDR drivers, their options,
                                               shared SDR, real-time priority
  * docs/SDR-CLOCK-CALIBRATION.md              SDR clock, calibration, NTP
