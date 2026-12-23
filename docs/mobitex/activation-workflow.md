@@ -3,7 +3,8 @@
 Step by step: from a Palm VIIx that has never been activated (or was activated on Palm.Net) to a unit with a MAN and a
 user name from **our** network, using the Palm's own **Activate** application over the air.
 Tested end to end on the emulated Palm VIIx (Palm OS 3.5, unmodified ROM); every screenshot below is from that run.
-The Palm VII (Palm OS 3.2) is not covered yet.
+A real Palm VII (Palm OS 3.2) was activated the same way over the air on 2026-12-19
+(`real-palm-run-2026-12-19.md`); its screens are not shown here.
 
 ## 1. How it works, in short
 

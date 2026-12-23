@@ -1,6 +1,6 @@
 #!/bin/bash
 # Mobitex base station for the Palm VII test: USRP B210, TX downlink / RX uplink (FBI 4, uplink = downlink - 39 MHz).
-# Records the uplink IQ for later decoding.  Stop with Ctrl-C (or kill the PID it prints).
+# Records the uplink IQ for later decoding.  Stop with Ctrl-C (or kill its PID, pgrep -x mobitex).
 #   DL_CH   downlink channel 3601..3990 (Palm range), default 3981 = 939.7625 MHz (uplink 861 = 900.7625 MHz)
 #   TXGAIN  B210 TX gain dB (default 40: low, Palm is next to the antenna)
 #   RXGAIN  B210 RX gain dB (default 40)
