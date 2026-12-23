@@ -109,8 +109,12 @@ Then, each in its own terminal:
 ```
 python3 tools/mobitex/palm-test/echo-server.py              # TCP and UDP echo on port 7007
 cd tools/mobitex/elaine && python3 elaine.py                # the proxy, 127.0.0.1:4061
-tools/mobitex/sdr/base-run.sh --gateway 127.0.0.1:4061 --gateway-tun mbx0     # the base on air (B210)
+OUT_DIR=~/mobitex-runs TXGAIN=45 RXGAIN=25 PPM=<measured> \
+  tools/mobitex/sdr/base-run.sh --gateway 127.0.0.1:4061 --gateway-tun mbx0     # the base on air (B210)
 ```
+
+`PPM` is the B210's crystal error from `recalibrate`; the gains are for a Palm next to the antenna
+(`docs/mobitex/quick-start.md`).
 
 On the emulator the bridge starts the base (next section); the echo server and Elaine are the same.
 

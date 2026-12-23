@@ -95,11 +95,16 @@ Undo at any time: `palm-ident.py del-key` (Palm.Net's key again).
 
 ## 6. Start the network
 
+Each in its own terminal, from the top of the tree:
+
 ```
-cd tools/mobitex/elaine
-ELAINE_KEYS=~/osmocom-key.json python3 elaine.py          # listens on 127.0.0.1:4061
-tools/mobitex/sdr/base-run.sh --gateway 127.0.0.1:4061                          # the base on air (B210)
+cd tools/mobitex/elaine && ELAINE_KEYS=~/osmocom-key.json python3 elaine.py      # listens on 127.0.0.1:4061
+OUT_DIR=~/mobitex-runs TXGAIN=45 RXGAIN=25 PPM=<measured> \
+  tools/mobitex/sdr/base-run.sh --gateway 127.0.0.1:4061 --gateway-tun mbx0     # the base on air (B210)
 ```
+`PPM` is the B210's crystal error from `recalibrate`, TX 45 and RX 25 dB the gains for a Palm next to the antenna,
+`--gateway-tun mbx0` needs the TUN device (`ip-routing.md`, "Setting up"); the log is `run-<date>-<time>/base.log`
+under `OUT_DIR`. All of it, step by step: `quick-start.md`.
 `ELAINE_MAN_FIRST` (default 0x01B001) is the first MAN handed out. Elaine logs every request: device, user names,
 grant, the activation page.
 
