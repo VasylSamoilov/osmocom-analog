@@ -34,7 +34,9 @@ Additionally the following communication services are implemented:
  * C-Netz magnetic card emulator
  * FLEX paging transmitter / receiver
  * ERMES paging transmitter / receiver (see docs/ERMES.md)
- * Mobitex (prototype: broadcasts the base station identity only)
+ * Mobitex base station with MPAK traffic for the Palm VII / VIIx / i705 (real
+   Palm VII on air, VIIx and i705 emulated) and the RIM BlackBerry 950/957
+   (simulator and a capture only, no real handheld); see tools/mobitex/README.md
  * FM broadcast radio with stereo and RDS (osmoradio, see docs/OSMORADIO.md)
  * SDR clock calibration from GSM and LTE base stations (recalibrate)
 
@@ -48,9 +50,14 @@ This is a fork of osmocom-analog by Andreas Eversberg
 (https://gitea.osmocom.org/cellular-infrastructure/osmocom-analog), kept
 merged with upstream. In addition to upstream it has:
 
- * FLEX, a Mobitex prototype (base station identity only), more POCSAG and
-   Golay/GSC, a shared message FIFO for the paging transmitters
-   (--fifo / --fifo-file)
+ * FLEX, more POCSAG and Golay/GSC, a shared message FIFO for the paging
+   transmitters (--fifo / --fifo-file)
+ * Mobitex: a base station (mobitex) with MPAK traffic, activation, web
+   clipping, mail and https through the Palm.Net proxy Elaine (also pages from
+   the web), and IP from the Palm through a TUN device (--gateway-tun); a real
+   Palm VII works on air, the Palm VIIx and i705 in a patched emulator; the
+   BlackBerry gateway Bramble is tested with RIM's simulator and a 2002
+   capture, not with a real handheld (tools/mobitex/README.md, docs/mobitex/)
  * ERMES: transmitter with scheduler (group calls, long messages, priorities,
    subscriber book) and receiver (docs/ERMES.md)
  * --headless: the programs run without console and terminal
@@ -309,6 +316,8 @@ Documentation
  * docs/ERMES.md                              ERMES pager network
    (docs/ERMES-COVERAGE.md, docs/ERMES-TRACE.md: what is covered, the
    scheduler trace and its checker)
+ * tools/mobitex/README.md, docs/mobitex/     Mobitex base, Elaine, Bramble,
+                                              emulator, tests, prerequisites
  * docs/SDR-BACKEND.md                        SDR drivers, their options,
                                               shared SDR, real-time priority
  * docs/SDR-CLOCK-CALIBRATION.md              SDR clock, calibration, NTP
