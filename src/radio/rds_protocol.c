@@ -4348,6 +4348,15 @@ int rds_server_scan_feed_iq(rds_server_t *srv,
 	if (srv->scan_fft_fill < SCAN_FFT_SIZE)
 		return 1;  /* Not enough samples yet */
 
+	/* Hann window, so that a strong station does not cover weak ones beside it.
+	 * It keeps 3/8 of the noise power, the factor restores that. */
+	for (int i = 0; i < SCAN_FFT_SIZE; i++) {
+		double w = sqrt(8.0 / 3.0) * (0.5 - 0.5 * cos(2.0 * M_PI * i / SCAN_FFT_SIZE));
+
+		srv->scan_fft_i[i] *= w;
+		srv->scan_fft_q[i] *= w;
+	}
+
 	/* Run FFT */
 	fft_process(1, SCAN_FFT_M, srv->scan_fft_i, srv->scan_fft_q);
 

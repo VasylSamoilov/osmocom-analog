@@ -42,7 +42,9 @@ static const char *sent(rds_server_t *srv)
 	return text;
 }
 
-/* Feed a carrier on TONE_KHZ with weak noise as the tuned receiver sees it, for at most this many blocks */
+#define WEAK_KHZ	100700	/* 60 dB below the carrier on TONE_KHZ */
+
+/* Feed both carriers with weak noise as the tuned receiver sees them, for at most this many blocks */
 static void feed(rds_server_t *srv, int blocks)
 {
 	static float iq[2 * SCAN_FFT_SIZE];
@@ -51,14 +53,27 @@ static void feed(rds_server_t *srv, int blocks)
 
 	while (srv->scan_active && blocks--) {
 		double w = 2.0 * M_PI * (TONE_KHZ - tuned_khz) * 1000.0 / RATE;
-		int audible = abs(TONE_KHZ - tuned_khz) < RATE / 2000;
+		double v = 2.0 * M_PI * (WEAK_KHZ - tuned_khz) * 1000.0 / RATE;
+		double strong = abs(TONE_KHZ - tuned_khz) < RATE / 2000 ? 0.1 : 0.0;
+		double weak = abs(WEAK_KHZ - tuned_khz) < RATE / 2000 ? 0.0001 : 0.0;
 
 		for (i = 0; i < SCAN_FFT_SIZE; i++) {
-			iq[2 * i] = (audible ? 0.1 * cos(w * i) : 0.0) + 1e-4 * (rand_r(&seed) / (double)RAND_MAX - 0.5);
-			iq[2 * i + 1] = (audible ? 0.1 * sin(w * i) : 0.0) + 1e-4 * (rand_r(&seed) / (double)RAND_MAX - 0.5);
+			iq[2 * i] = strong * cos(w * i) + weak * cos(v * i) + 1e-4 * (rand_r(&seed) / (double)RAND_MAX - 0.5);
+			iq[2 * i + 1] = strong * sin(w * i) + weak * sin(v * i) + 1e-4 * (rand_r(&seed) / (double)RAND_MAX - 0.5);
 		}
 		rds_server_scan_feed_iq(srv, iq, SCAN_FFT_SIZE, tuned_khz * 1000.0, RATE);
 	}
+}
+
+/* Level of a point in a scan result (dB) */
+static double scan_level(const char *result, int khz)
+{
+	char name[16];
+	const char *p;
+
+	snprintf(name, sizeof(name), "%d=", khz);
+	p = strstr(result, name);
+	return p ? atof(p + strlen(name)) : -1000.0;
 }
 
 /* Points in a scan result and the frequency of the strongest */
@@ -100,6 +115,7 @@ static void test_scan(void)
 		{ "Sa1", "Sb2147483647", "Sc2147483647" },
 	};
 	static rds_server_t srv;
+	const char *result;
 	int i, points, peak;
 
 	scan_init(&srv);
@@ -122,6 +138,21 @@ static void test_scan(void)
 		check(!srv.scan_active && !strcmp(sent(&srv), "U\n"), "impossible range refused");
 		feed(&srv, 10);
 	}
+
+	scan_init(&srv);
+	command(&srv, "Sa65000");
+	command(&srv, "Sb108000");
+	command(&srv, "Sc10");
+	command(&srv, "S");
+	feed(&srv, 3000);
+	result = sent(&srv);
+	points = scan_points(result, &peak);
+	printf("      %d points, strongest %d kHz\n", points, peak);
+	check(points == 4301, "65 to 108 MHz in steps of 10 kHz");
+	/* a point takes the power from 20 kHz below to 20 kHz above */
+	check(abs(peak - TONE_KHZ) <= 20, "strongest point at the carrier");
+	printf("      weak carrier %.1f dB, 100 kHz above it %.1f dB\n", scan_level(result, WEAK_KHZ), scan_level(result, WEAK_KHZ + 100));
+	check(scan_level(result, WEAK_KHZ) > scan_level(result, WEAK_KHZ + 100) + 10.0, "weak carrier seen beside a strong one");
 
 	scan_init(&srv);
 	command(&srv, "Sa1");
