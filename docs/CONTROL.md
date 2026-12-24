@@ -111,16 +111,16 @@ The networks and pagers show their channels, `nmt/ch0` for the first one of `nmt
 | component | what |
 |---|---|
 | `<network>/ch<n>` | channel number, type (`CC`, `TC`, ...), state, the phones or pagers that are served or wait on it, frequencies |
-| `<network>/calls` | not with pagers: calls at present, made, received and answered since the start, cause of the last end |
+| `<network>/calls` | not with pagers: calls at present, made, received and answered since the start, cause of the last end; event `ended` with numbers, time and cause |
 | `<network>/calls/<n>` | a call: state, direction, numbers, radio channel, codec, hold, how long; `release` ends it on both sides, `cause` is the one of ITU-T Q.850 (16 without it) |
 | `<pager>.page` | `ermes`, `flex` (program `flexpager`), `golay`, `pocsag`: send a message, the result `msg` is its number in the queue |
 | `<pager>.received` | the same programs: an event for each message the receiver decodes, with pager, type, text, `whole` or only a `part`, codewords corrected and lost, details as in the log |
-| `sdr/rx/ch<n>/rds.page` | an event for each RDS paging message a station's receiver gets, the text in UTF-8 |
+| `sdr/rx/ch<n>/rds.received` | an event for each RDS paging message a station's receiver gets, the text in UTF-8 |
 | `sdr/tx/ch<n>/rds.page`, `sdr/tx/ch<n>/rds/queue` | `osmoradio --rds-paging`: the same for the RDS paging of a station; calls wait while its carrier is off |
-| `<pager>/queue`, `<pager>/queue/<n>` | how many messages wait and were sent; each one with its pager, state, transmissions and seconds until it is due; `cancel` |
+| `<pager>/queue`, `<pager>/queue/<n>` | how many messages wait and were sent; each one with its pager, state, transmissions and seconds until it is due; `cancel`; event `sent` after each transmission |
 | `nmt.move`, `nmt.power` | the call of a phone goes on on another traffic channel (`channel`, 0: any free one); output power of a phone in a call (`level` 0 .. 3) |
-| `nmt/sms`, `nmt/sms/queue/<n>` | `send`: a short message to a phone. It waits in the queue until the phone has taken it: tried every `interval` seconds (60), after a call of the phone or when the phone has memory again, for `keep` seconds (a day); 0: one try. How many were delivered, refused, given up; the last message from a phone; `cancel` |
-| `nmt/mwi` | `set`: message waiting indicators of a phone (`sms`, `voice`, `fax`, `email`, `data`), at once or in its call; how many were confirmed. The network can only set them, the phone resets them |
+| `nmt/sms`, `nmt/sms/queue/<n>` | `send`: a short message to a phone. It waits in the queue until the phone has taken it: tried every `interval` seconds (60), after a call of the phone or when the phone has memory again, for `keep` seconds (a day); 0: one try. How many were delivered, refused, given up; the last message from a phone; `cancel`; events `received`, `delivered`, `failed`, `expired` |
+| `nmt/mwi` | `set`: message waiting indicators of a phone (`sms`, `voice`, `fax`, `email`, `data`), at once or in its call; how many were confirmed; events `confirmed`, `failed`. The network can only set them, the phone resets them |
 | `amps.<order>` | also `tacs`, `jtacs`: an order to a phone (`to`, 10 digits): `alert`, `abbreviated_alert`, `stop_alert`, `release`, `reorder`, `intercept`, `audit`, `power`, `handoff`, `retry`, `rescan`, `flash` (a text), `called_address`, `maintenance`, `silent_page`, `serial_number`, `capability`, `parameter_update`, `local`. One that the phone does not take in its present state is refused, with the state it needs; events `confirmed` with the phone's answer, `failed` |
 | `amps/mwi` | `set`: how many messages wait for a phone (`count` 0 .. 31, 0: none) |
 | `amps/overhead` | what the control channels tell all phones, from the next overhead train on: access overload classes, tries of an access, new access channel, SDCC, BSCAP, BSPC |

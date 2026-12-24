@@ -241,6 +241,7 @@ int main(void)
 	phone_released = net_callref = 0;
 	answered = release(second, "");
 	check(strstr(answered, "\"net/calls.ended\"") && strstr(answered, "\"cause\":17}}"), "it ends with the cause of the tone");
+	check(!strncmp(answered, "{\"event\":", 9) && strstr(answered, "\"cause\":17}}\n{\"ok\":true"), "the event is a line of its own before the answer");
 	check(strstr(answered, "\"ok\":true") && net_callref == second && net_msg == OSMO_CC_MSG_DISC_IND && phone_released == 0, "released towards the network only");
 
 	/* the network refuses: the phone still hears the tone of the cause */
