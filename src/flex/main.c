@@ -1781,8 +1781,7 @@ static void flex_log_payload(enum flex_msg_type mtype,
 		int i;
 		for (i = 0; i < len && i < 420; i++)
 			sprintf(hex_preview + i * 3, "%02X ", (unsigned char)data[i]);
-		if (len > 0)
-			hex_preview[len * 3 - 1] = '\0';
+		hex_preview[i * 3 - 1] = '\0';
 		LOGP(DFLEX, LOGL_INFO,
 		     "FIFO:   payload (hex): '%s'\n", hex_preview);
 	} else {
