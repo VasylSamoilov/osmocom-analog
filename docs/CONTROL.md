@@ -176,7 +176,7 @@ if given, comes back in the answer.
 | `op` | members | answer |
 |---|---|---|
 | `hello` | | `program`, `version`, `protocol`, `pid`, `components` |
-| `list` | `addr` (optional) | `components`: settings, status and actions with type, unit, range, help |
+| `list` | `addr` (optional) | `components`: settings, status, actions and events with type, unit, range, help |
 | `get` | `addr` (optional) | `value` of one, or `values` by address |
 | `set` | `addr` and `value`; or the `addr` of a component and `values` by name | the value now in use, `applied`: `live` or `reinit`, `notice` if it was limited |
 | `do` | `addr`, `args` by name | `result`, if the action has one |
@@ -192,6 +192,11 @@ value that has changed, at most once per `every`. `removed` names a component th
 have a number `seq` that counts up for the connection, and the time in UTC:
 
     {"event":"changed","addr":"sdr/rx.overflows","seq":80,"t":"2026-12-24T02:10:03.120Z","value":1}
+
+What happens at one moment, a message received, is told once, at once, as `happened`; `list` shows the
+`events` of a component:
+
+    {"event":"happened","addr":"nmt/sms.received","seq":81,"t":"2026-12-24T02:10:04.310Z","values":{"from":"5123456","to":"555","text":"Hello"}}
 
 Limits: 16 clients, 65536 bytes in a request. A client that leaves more than 4 MB of answers unread
 is disconnected. `protocol` in `hello` is counted up when something is removed or changes its

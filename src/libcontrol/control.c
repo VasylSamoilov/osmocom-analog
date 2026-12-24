@@ -438,13 +438,33 @@ static const char *apply_name(enum setting_apply apply)
 	return names[apply];
 }
 
-static void list_component(json_out_t *out, const control_component_t *c)
+static void list_field(json_out_t *out, const control_field_t *f)
 {
 	static const char *const types[] = { "bool", "int", "int", "int", "double", "enum", "string", "string" };
+	int i;
+
+	json_open(out, NULL, '{');
+	json_string(out, "name", f->name);
+	json_string(out, "type", types[f->type]);
+	if (f->unit)
+		json_string(out, "unit", f->unit);
+	if (f->choices) {
+		json_open(out, "choices", '[');
+		for (i = 0; f->choices[i]; i++)
+			json_string(out, NULL, f->choices[i]);
+		json_close(out, ']');
+	}
+	if (f->help)
+		json_string(out, "help", f->help);
+	json_close(out, '}');
+}
+
+static void list_component(json_out_t *out, const control_component_t *c)
+{
 	const setting_t *s;
 	const control_field_t *f;
 	const control_action_t *a;
-	int i;
+	const control_event_t *e;
 
 	json_open(out, NULL, '{');
 	json_string(out, "path", c->path);
@@ -458,22 +478,8 @@ static void list_component(json_out_t *out, const control_component_t *c)
 	}
 	if (c->status) {
 		json_open(out, "status", '[');
-		for (f = c->status; f->name; f++) {
-			json_open(out, NULL, '{');
-			json_string(out, "name", f->name);
-			json_string(out, "type", types[f->type]);
-			if (f->unit)
-				json_string(out, "unit", f->unit);
-			if (f->choices) {
-				json_open(out, "choices", '[');
-				for (i = 0; f->choices[i]; i++)
-					json_string(out, NULL, f->choices[i]);
-				json_close(out, ']');
-			}
-			if (f->help)
-				json_string(out, "help", f->help);
-			json_close(out, '}');
-		}
+		for (f = c->status; f->name; f++)
+			list_field(out, f);
 		json_close(out, ']');
 	}
 	if (c->actions) {
@@ -486,6 +492,21 @@ static void list_component(json_out_t *out, const control_component_t *c)
 			json_open(out, "args", '[');
 			for (s = a->args; s && s->name; s++)
 				list_setting(out, s, NULL);
+			json_close(out, ']');
+			json_close(out, '}');
+		}
+		json_close(out, ']');
+	}
+	if (c->events) {
+		json_open(out, "events", '[');
+		for (e = c->events; e->name; e++) {
+			json_open(out, NULL, '{');
+			json_string(out, "name", e->name);
+			if (e->help)
+				json_string(out, "help", e->help);
+			json_open(out, "values", '[');
+			for (f = e->fields; f && f->name; f++)
+				list_field(out, f);
 			json_close(out, ']');
 			json_close(out, '}');
 		}
@@ -862,6 +883,36 @@ static void serve_subscription(client_t *client, subscription_t *sub, const char
 		event_end(client);
 		*link = seen->next;
 		free_seen(seen);
+	}
+}
+
+void control_event(const control_component_t *component, const char *name, const void *data)
+{
+	const control_event_t *event;
+	const control_field_t *f;
+	const subscription_t *sub;
+	const entry_t *e;
+	char addr[256];
+	int i;
+
+	for (event = component->events; event && event->name && strcmp(event->name, name); event++)
+		;
+	for (e = entries; e && e->c != component; e = e->next)
+		;
+	if (!event || !event->name || !e)
+		return;
+	snprintf(addr, sizeof(addr), "%s.%s", component->path, name);
+	for (i = 0; i < MAX_CLIENTS; i++) {
+		for (sub = clients[i].subscriptions; sub && !is_below(component->path, sub->addr); sub = sub->next)
+			;
+		if (!sub)
+			continue;
+		event_open(&clients[i], "happened", addr);
+		json_open(&clients[i].out, "values", '{');
+		for (f = event->fields; f && f->name; f++)
+			write_field(&clients[i].out, f->name, f, data);
+		json_close(&clients[i].out, '}');
+		event_end(&clients[i]);
 	}
 }
 

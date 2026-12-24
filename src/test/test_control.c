@@ -115,9 +115,26 @@ static const control_action_t actions[] = {
 	{ .name = NULL }
 };
 
+typedef struct heard {
+	int	ric;
+	char	text[32];
+} heard_t;
+
+static const control_field_t heard_fields[] = {
+	{ .name = "ric", .type = CONTROL_INT, .offset = offsetof(heard_t, ric) },
+	{ .name = "text", .type = CONTROL_STRING, .offset = offsetof(heard_t, text) },
+	{ .name = NULL }
+};
+
+static const control_event_t events[] = {
+	{ .name = "heard", .help = "a page", .fields = heard_fields },
+	{ .name = "full" },
+	{ .name = NULL }
+};
+
 static const control_component_t rx = {
 	.path = "sdr/rx", .settings = settings, .cfg_size = sizeof(cfg_t), .get_cfg = get_cfg, .apply = apply,
-	.status = fields, .status_size = sizeof(status_t), .get_status = get_status, .actions = actions,
+	.status = fields, .status_size = sizeof(status_t), .get_status = get_status, .actions = actions, .events = events,
 };
 static const control_component_t fixed = {
 	.path = "sdr/rx2", .settings = settings, .cfg_size = sizeof(cfg_t), .get_cfg = get_cfg,
@@ -324,7 +341,16 @@ static void test_subscription(int fd)
 	got = take(fd);
 	check(count(got, "\"event\":\"changed\"") == 3 && strstr(got, "\"addr\":\"sdr/rx.level\"") && strstr(got, "\"value\":\"noise\"}")
 	      && strstr(got, "\"value\":40}"), "only what changed is told");
+	control_event(&rx, "heard", &(heard_t){ 1234, "a \"b\"" });
+	control_event(&rx, "full", NULL);
+	control_event(&rx, "none", NULL);
+	control_event(&fixed, "heard", &(heard_t){ 1, "" });
+	poll_control(1);
+	got = take(fd);
+	check(count(got, "\n") == 2 && strstr(got, "{\"event\":\"happened\",\"addr\":\"sdr/rx.heard\",\"seq\":") == got
+	      && strstr(got, "\"values\":{\"ric\":1234,\"text\":\"a \\\"b\\\"\"}}") && strstr(got, "\"sdr/rx.full\"") && strstr(got, "\"values\":{}}"), "what happens is told once");
 	control_remove(&rx);
+	control_event(&rx, "heard", &(heard_t){ 1234, "" });
 	poll_control(12);
 	got = take(fd);
 	check(strstr(got, "{\"event\":\"removed\",\"addr\":\"sdr/rx\"") == got && count(got, "\n") == 1, "a component removed");
@@ -333,6 +359,8 @@ static void test_subscription(int fd)
 	check(count(take(fd), "\"event\":\"changed\"") == 11, "and offered again");
 	expect(fd, "{\"op\":\"unsubscribe\",\"addr\":\"sdr/rx\"}", "{\"ok\":true}");
 	status.level = 1;
+	poll_control(12);
+	control_event(&rx, "heard", &(heard_t){ 1234, "" });
 	poll_control(12);
 	check(!take(fd)[0], "no events after unsubscribe");
 }
@@ -484,6 +512,7 @@ static void test_tool(const char *path)
 	run_tool(path, "do sdr/rx.page ric=99 'text=a \"b\"'", 0, "number=7\n");
 	check(last_page.ric == 99 && !strcmp(last_page.text, "a \"b\""), "the arguments arrive");
 	run_tool(path, "list sdr/rx", 0, "  sdr/rx.gain  (double, dB, 0 .. 60, default = 20)\n");
+	run_tool(path, "list sdr/rx", 0, " events\n  sdr/rx.heard\n      a page\n      ric  (int)\n");
 	run_tool(path, "-j get sdr/rx.gain", 2, "");
 	run_tool(path, "get x", 1, "ENOENT");
 	run_tool(path, "set x", 2, "Wrong command");

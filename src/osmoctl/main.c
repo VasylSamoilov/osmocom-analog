@@ -261,6 +261,16 @@ static void print_list(const json_node_t *answer)
 				print_item("", a, 1);
 			}
 		}
+		if ((part = json_get(c, "events")))
+			printf(" events\n");
+		for (n = part ? part->child : NULL; n; n = n->next) {
+			print_item(path, n, 0);
+			print_help_text(n);
+			for (a = json_get(n, "values") ? json_get(n, "values")->child : NULL; a; a = a->next) {
+				printf("    ");
+				print_item("", a, 0);
+			}
+		}
 	}
 }
 
@@ -321,6 +331,9 @@ static int watch(void)
 				if (json_get(n, "value")) {
 					printf(" = ");
 					print_value(json_get(n, "value"));
+				} else if (json_get(n, "values")) {
+					printf("  ");
+					print_value(json_get(n, "values"));
 				} else {
 					printf("  %s", text_of(n, "event"));
 				}

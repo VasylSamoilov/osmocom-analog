@@ -4,7 +4,8 @@
  * carries the same id. Operations: hello, list, get, set, do, subscribe, unsubscribe.
  *
  * What a program offers is a set of components. Each has a path ("sdr/rx"), a settings table
- * (libsettings), a table of status fields and a list of actions; any of them may be missing.
+ * (libsettings), a table of status fields, a list of actions and a list of events; any of them may be
+ * missing.
  * The address of a field or an action is <path>.<name>, "sdr/rx.gain".
  *
  * All functions and all callbacks run in the thread that calls control_poll(), the main loop.
@@ -48,6 +49,12 @@ typedef struct control_action {
 	int			(*run)(void *obj, const void *args, json_out_t *result, char *why, size_t len);
 } control_action_t;
 
+/* Something that happens at one moment, a message received; a value that changes is a status field */
+typedef struct control_event {
+	const char		*name, *help;
+	const control_field_t	*fields;	/* what is told with it, NULL: nothing */
+} control_event_t;
+
 typedef struct control_component {
 	const char		*path;
 	const char		*help;
@@ -66,6 +73,7 @@ typedef struct control_component {
 	void			(*get_status)(void *obj, void *status);
 
 	const control_action_t	*actions;
+	const control_event_t	*events;
 } control_component_t;
 
 /* Offer a component; the struct and its tables must stay until it is removed. Components may be
@@ -73,6 +81,8 @@ typedef struct control_component {
  * 0, -EINVAL (path missing, or with a '.'), -EEXIST (the path is taken), -ENOMEM */
 int control_add(const control_component_t *component);
 void control_remove(const control_component_t *component);
+/* Tell the subscribers of a component that is offered; data: the struct that the fields of the event describe */
+void control_event(const control_component_t *component, const char *name, const void *data);
 
 /* Open the socket of this program.
  *   NULL           $XDG_RUNTIME_DIR/osmocom/<program>.sock, or <program>-<pid>.sock if another
