@@ -1501,10 +1501,27 @@ typedef struct {
 		/* EON element enable flags (bitmask of RDS_EON_FLAG_*) */
 	uint8_t		enable_flags;
 	uint8_t		enable_set;	/* 1: enable_flags say what is sent, 0: all that is known */
+	uint8_t		ta_changed;	/* 14B burst to be sent */
+	uint8_t		pty_changed;	/* 14A variant 13 burst to be sent */
 	
 	/* Housekeeping */
 	uint32_t	last_update;	/* Timestamp of last update (group count) */
 } rds_eon_entry_t;
+
+/* Groups sent out of turn when a flag of another network has changed */
+typedef struct {
+	uint16_t	pi;		/* the network */
+	uint8_t		left;		/* groups still to send */
+	uint32_t	since_start;	/* groups sent since the burst started */
+	uint32_t	since_last;	/* groups sent since its last group */
+} rds_eon_burst_t;
+
+#define RDS_EON_TA_ON		8	/* 14B groups at the start of TA (IEC 62106-2 7.6.3: 4 to 8) */
+#define RDS_EON_TA_GAP		1	/* other groups between them: 5.7 of them per second (7.6.3: at least 4) */
+#define RDS_EON_TA_UNTIL	15	/* sent until TA changes */
+#define RDS_EON_TA_START	23	/* groups from the start of one network's burst to the next one's: 2 s */
+#define RDS_EON_PTY_GROUPS	6	/* variant 13 groups after a change of PTY (7.6.4: 4 to 8 in 4 s) */
+#define RDS_EON_PTY_GAP		6	/* other groups between them */
 
 /* ============================================================
  * RDS PAGING TYPES (EN 50067 Annex M)
@@ -1909,6 +1926,11 @@ typedef struct rds_encoder {
 	int		eon_tx_index;		/* Current ON being transmitted */
 	int		eon_tx_step;		/* Next group in the round of this ON */
 	int		eon_enabled;		/* Enable EON transmission */
+	int		eon_ta_on;		/* 14B groups when TA of an ON starts (0-14, 15: until it ends) */
+	int		eon_ta_off;		/* 14B groups when it ends (0-14, 15: until the next start) */
+	int		eon_ta_gap;		/* Other groups between two of them (0-8) */
+	rds_eon_burst_t	eon_ta_burst;		/* 14B groups being sent */
+	rds_eon_burst_t	eon_pty_burst;		/* 14A variant 13 groups being sent */
 	
 	/* Group 3A: Open Data Application (ODA) TX Configuration
 	 * Supports multiple simultaneous ODAs with cycling 3A announcements */
@@ -2511,6 +2533,8 @@ uint8_t rds_enc_get_rt_ab(const rds_encoder_t *rds);
 int rds_enc_eon_add(rds_encoder_t *rds, uint16_t pi, const char *ps, uint8_t pty, uint8_t tp);
 /* Set Traffic Announcement flag for EON entry */
 int rds_enc_eon_set_ta(rds_encoder_t *rds, uint16_t pi, int ta);
+/* 14B groups at the start and end of TA of an EON entry, other groups between two of them */
+int rds_enc_eon_set_ta_burst(rds_encoder_t *rds, int on, int off, int gap);
 /* Remove EON entry by PI */
 int rds_enc_eon_remove(rds_encoder_t *rds, uint16_t pi);
 /* Clear all EON entries */

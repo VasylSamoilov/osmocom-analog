@@ -145,11 +145,89 @@ static void test_eon(void)
 	check(eon_is(1, "") && sent[0] == 0x1234, "all switched off: other groups instead");
 }
 
+/* where groups of this type and block B bits come within the next n groups */
+static int places(int n, uint16_t mask, uint16_t value, uint16_t pi, int *place)
+{
+	int i, count = 0;
+
+	for (i = 0; i < n; i++) {
+		next_group();
+		if ((sent[1] & mask) == value && sent[3] == pi)
+			place[count++] = i;
+	}
+	return count;
+}
+
+#define TYPE_AND_LOW	0xF81F		/* group type and the five lowest bits of block B */
+
+static void test_eon_bursts(void)
+{
+	int a[2000], b[2000], n, i, min = 9999, max = 0;
+
+	/* 7.6.3: 14B with TP(ON) = 1, TA(ON) = 1; four to eight, at least four a second (11.4 groups) */
+	encoder_start();
+	rds_enc_eon_add(&enc, 0x5678, "NEWS", 3, 1);
+	rds_enc_eon_add(&enc, 0x5679, "TRAFFIC", 3, 1);
+	check(places(500, 0xF800, 0xE800, 0x5678, a) == 0, "no 14B while nothing changes");
+	rds_enc_eon_set_ta(&enc, 0x5678, 1);
+	n = places(500, TYPE_AND_LOW, 0xE818, 0x5678, a);
+	check(n == 8 && a[0] == 0 && a[7] == 14 && sent[0] == 0x1234, "eight 14B when an announcement starts, every other group");
+	rds_enc_eon_set_ta(&enc, 0x5678, 1);
+	check(places(500, 0xF800, 0xE800, 0x5678, a) == 0, "none when it is told again");
+	rds_enc_eon_set_ta(&enc, 0x5678, 0);
+	check(places(500, 0xF800, 0xE800, 0x5678, a) == 0, "none when it ends");
+
+	/* two networks at once: the bursts start 2 s (22.8 groups) apart */
+	rds_enc_eon_set_ta(&enc, 0x5678, 1);
+	rds_enc_eon_set_ta(&enc, 0x5679, 1);
+	for (i = n = 0; i < 500; i++) {
+		next_group();
+		if ((sent[1] & TYPE_AND_LOW) == 0xE818)
+			(sent[3] == 0x5678 ? a : b)[n++] = i;
+	}
+	check(n == 16 && a[0] == 0 && b[8] >= 23 && b[8] <= 25, "two networks: 2 s between the starts");
+
+	/* the burst control of IEC 62106-10 A.6.8 */
+	rds_enc_eon_set_ta_burst(&enc, 0, 5, 3);
+	rds_enc_eon_set_ta(&enc, 0x5678, 0);
+	n = places(500, TYPE_AND_LOW, 0xE810, 0x5678, a);
+	check(n == 5 && a[1] - a[0] == 4, "five at the end, three other groups between them");
+	rds_enc_eon_set_ta_burst(&enc, RDS_EON_TA_UNTIL, 0, 8);
+	rds_enc_eon_set_ta(&enc, 0x5678, 1);
+	n = places(900, TYPE_AND_LOW, 0xE818, 0x5678, a);
+	check(n == 100, "as long as it lasts");
+	rds_enc_eon_set_ta(&enc, 0x5678, 0);
+	check(places(500, 0xF800, 0xE800, 0x5678, a) == 0, "and no longer");
+
+	/* a network without traffic programme */
+	rds_enc_eon_set_ta_burst(&enc, 8, 0, 1);
+	rds_enc_eon_set_tp(&enc, 0x5678, 0);
+	rds_enc_eon_set_ta(&enc, 0x5678, 1);
+	check(places(500, 0xF800, 0xE800, 0x5678, a) == 0, "none for a network without traffic programme");
+
+	/* 7.6.4: variant 13 four to eight times within 4 s (45.6 groups) */
+	encoder_start();
+	rds_enc_eon_add(&enc, 0x5678, "NEWS", 3, 1);
+	rds_enc_eon_set_pty(&enc, 0x5678, 3);
+	next_group();
+	check((sent[1] >> 11) != 0x1C, "a programme type that stays: nothing");
+	rds_enc_eon_set_pty(&enc, 0x5678, 4);
+	n = places(46, TYPE_AND_LOW, 0xE01D, 0x5678, a);
+	for (i = 1; i < n; i++) {
+		if (a[i] - a[i - 1] < min)
+			min = a[i] - a[i - 1];
+		if (a[i] - a[i - 1] > max)
+			max = a[i] - a[i - 1];
+	}
+	check(n >= 6 && n <= 8 && a[0] == 0 && min > 1, "a new one: at least six within 4 s, not one after the other");
+}
+
 int main(void)
 {
 	loglevel = LOGL_ERROR;
 	test_lf_mf();
 	test_eon();
+	test_eon_bursts();
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;
 }

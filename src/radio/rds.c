@@ -3143,6 +3143,16 @@ static void rds_build_group_10a(rds_encoder_t *rds, uint8_t *group)
 }
 
 
+/* Find EON entry by PI (internal helper) */
+static rds_eon_entry_t *eon_find_by_pi(rds_encoder_t *rds, uint16_t pi)
+{
+	for (int i = 0; i < rds->eon_tx_count; i++) {
+		if (rds->eon_tx[i].pi == pi)
+			return &rds->eon_tx[i];
+	}
+	return NULL;
+}
+
 /* AF list of another network as AF codes (method A, IEC 62106-2 7.5.2.2) */
 static int rds_eon_af_codes(const rds_eon_entry_t *eon, uint8_t *codes, int max_codes)
 {
@@ -3292,47 +3302,101 @@ static int rds_build_group_14a(rds_encoder_t *rds, uint8_t *group)
 }
 
 
-/* Build Group 14B: EON TA Flag Update
- * Simplified version for fast TA switching notification.
- */
-static void rds_build_group_14b(rds_encoder_t *rds, uint8_t *group)
+/* Build Group 14B: TP and TA of another network, makes receivers switch to its announcement */
+static void rds_build_group_14b(rds_encoder_t *rds, uint8_t *group, const rds_eon_entry_t *eon)
 {
 	uint32_t blocks[4] = {0};
-	uint16_t b2, b4;
-	
-	if (rds->eon_tx_count == 0)
-		return;
-	
-	/* Get current ON entry */
-	rds_eon_entry_t *eon = &rds->eon_tx[rds->eon_tx_index];
-	
-	/* Block A: PI */
+
 	blocks[0] = rds_build_block(rds->pi, RDS_OFFSET_A);
-	
-	/* Block B: Group 14B + TP(ON) + TA(ON) */
-	b2 = (RDS_GROUP_14B << RDS_B2_GROUP_SHIFT) |
-	     (rds->tp << RDS_B2_TP_BIT) |
-	     (rds->pty << RDS_B2_PTY_SHIFT) |
-	     ((eon->tp ? 1 : 0) << RDS_14A_TP_ON_BIT) |
-	     ((eon->ta ? 1 : 0) << 3);  /* TA in bit 3 for 14B */
-	blocks[1] = rds_build_block(b2, RDS_OFFSET_B);
-	
-	/* Block C: PI repeat (tuning aid) */
+	blocks[1] = rds_build_block((RDS_GROUP_14B << RDS_B2_GROUP_SHIFT) |
+				    (rds->tp << RDS_B2_TP_BIT) |
+				    (rds->pty << RDS_B2_PTY_SHIFT) |
+				    ((eon->tp ? 1 : 0) << RDS_14A_TP_ON_BIT) |
+				    ((eon->ta ? 1 : 0) << RDS_14B_TA_BIT), RDS_OFFSET_B);
 	blocks[2] = rds_build_block(rds->pi, RDS_OFFSET_Cp);
-	
-	/* Block D: ON-PI */
-	b4 = eon->pi;
-	blocks[3] = rds_build_block(b4, RDS_OFFSET_D);
-	
-	/* Pack into bytes */
+	blocks[3] = rds_build_block(eon->pi, RDS_OFFSET_D);
 	rds_group_pack(blocks, group, 0);
 
 	if (rds->debug)
 		LOGP(DRADIO, LOGL_DEBUG, "RDS TX 14B: ON-PI=%04X TP=%d TA=%d\n",
 		     eon->pi, eon->tp ? 1 : 0, eon->ta ? 1 : 0);
-	
-	/* Move to next station */
-	rds->eon_tx_index = (rds->eon_tx_index + 1) % rds->eon_tx_count;
+}
+
+/* Is a flag of this network sent at all? */
+static int rds_eon_sent(const rds_eon_entry_t *eon, uint8_t flag)
+{
+	return !eon->enable_set || (eon->enable_flags & flag);
+}
+
+/* 14B groups for the TA the network has now */
+static int rds_eon_ta_groups(const rds_encoder_t *rds, const rds_eon_entry_t *eon)
+{
+	if (!eon->tp || !rds_eon_sent(eon, RDS_EON_FLAG_TA))
+		return 0;
+	return (eon->ta) ? rds->eon_ta_on : rds->eon_ta_off;
+}
+
+/* The next group of a burst if it is its turn. Returns 0 if not. */
+static int rds_eon_burst(rds_encoder_t *rds, uint8_t *group)
+{
+	rds_eon_burst_t *ta = &rds->eon_ta_burst, *pty = &rds->eon_pty_burst;
+	rds_eon_entry_t *eon;
+	int i;
+
+	ta->since_start++;
+	ta->since_last++;
+	pty->since_last++;
+	if (!rds->eon_enabled)
+		return 0;
+
+	for (i = 0; !ta->left && ta->since_start >= RDS_EON_TA_START && i < rds->eon_tx_count; i++) {
+		eon = &rds->eon_tx[i];
+		if (!eon->ta_changed)
+			continue;
+		eon->ta_changed = 0;
+		ta->left = rds_eon_ta_groups(rds, eon);
+		if (ta->left) {
+			ta->pi = eon->pi;
+			ta->since_start = 0;
+			ta->since_last = rds->eon_ta_gap + 1;
+		}
+	}
+	if (ta->left && ta->since_last > (uint32_t)rds->eon_ta_gap) {
+		eon = eon_find_by_pi(rds, ta->pi);
+		if (!eon)
+			ta->left = 0;
+		else {
+			if (ta->left != RDS_EON_TA_UNTIL)
+				ta->left--;
+			ta->since_last = 0;
+			rds_build_group_14b(rds, group, eon);
+			return 1;
+		}
+	}
+
+	for (i = 0; !pty->left && i < rds->eon_tx_count; i++) {
+		eon = &rds->eon_tx[i];
+		if (!eon->pty_changed)
+			continue;
+		eon->pty_changed = 0;
+		if (rds_eon_sent(eon, RDS_EON_FLAG_PTY)) {
+			pty->pi = eon->pi;
+			pty->left = RDS_EON_PTY_GROUPS;
+			pty->since_last = RDS_EON_PTY_GAP + 1;
+		}
+	}
+	if (pty->left && pty->since_last > RDS_EON_PTY_GAP) {
+		eon = eon_find_by_pi(rds, pty->pi);
+		if (!eon)
+			pty->left = 0;
+		else {
+			pty->left--;
+			pty->since_last = 0;
+			rds_send_group_14a(rds, group, eon, RDS_14A_VARIANT_INFO, rds_eon_info(eon));
+			return 1;
+		}
+	}
+	return 0;
 }
 
 /* ============================================================
@@ -4320,6 +4384,13 @@ static void rds_generate_group(rds_encoder_t *rds)
 		}
 	}
 
+	/* Bursts for other networks, over the cyclic schedule like the paging groups, which come first */
+	if (!RDS_PAGING_TIMED(&rds->paging) && !keep_sched_index && rds_eon_burst(rds, rds->group_buffer)) {
+		rds->group_sequence++;
+		rds->group_bit_pos = 0;
+		return;
+	}
+
 	if (RDS_PAGING_TIMED(&rds->paging)) {
 		rds_paging_enc_t *pag = &rds->paging;
 		uint64_t ms = (uint64_t)pag->clk_groups * RDS_PAGING_GROUP_US / 1000;
@@ -4374,9 +4445,6 @@ static void rds_generate_group(rds_encoder_t *rds)
 			else
 				rds_build_group_0a(rds, rds->group_buffer);
 		}
-		break;
-	case RDS_GROUP_14B:
-		rds_build_group_14b(rds, rds->group_buffer);
 		break;
 	case RDS_GROUP_15B:
 		rds_build_group_15b(rds, rds->group_buffer);
@@ -4700,6 +4768,9 @@ int rds_encoder_init(rds_encoder_t *rds, double samplerate, uint16_t pi,
 	
 	/* Initialize eRT chartable to default value */
 	rds->ert.chartable = RDS_ERT_CHARTABLE_DEFAULT;
+	rds->eon_ta_on = RDS_EON_TA_ON;
+	rds->eon_ta_gap = RDS_EON_TA_GAP;
+	rds->eon_ta_burst.since_start = RDS_EON_TA_START;
 	
 	rds->samplerate = samplerate;
 	rds->pi = pi;
@@ -8447,6 +8518,8 @@ int rds_enc_eon_add(rds_encoder_t *rds, uint16_t pi, const char *ps, uint8_t pty
 				if (len > 8) len = 8;
 				memcpy(eon->ps, ps, len);
 			}
+			if (eon->pty != pty)
+				eon->pty_changed = 1;
 			eon->pty = pty;
 			eon->tp = tp;
 			rds_enc_scheduler_update(rds);
@@ -8490,7 +8563,13 @@ int rds_enc_eon_set_ta(rds_encoder_t *rds, uint16_t pi, int ta)
 	/* Find EON entry with matching PI */
 	for (int i = 0; i < rds->eon_tx_count; i++) {
 		if (rds->eon_tx[i].pi == pi) {
-			rds->eon_tx[i].ta = ta ? 1 : 0;
+			if (rds->eon_tx[i].ta != ta) {
+				rds->eon_tx[i].ta = ta;
+				rds->eon_tx[i].ta_changed = 1;
+				/* groups of the state before are not sent any more */
+				if (rds->eon_ta_burst.pi == pi)
+					rds->eon_ta_burst.left = 0;
+			}
 			LOGP(DRADIO, LOGL_INFO, "RDS: EON TA set: PI=0x%04X, TA=%d\n", pi, rds->eon_tx[i].ta);
 			return 0;
 		}
@@ -8498,6 +8577,16 @@ int rds_enc_eon_set_ta(rds_encoder_t *rds, uint16_t pi, int ta)
 	
 	LOGP(DRADIO, LOGL_ERROR, "RDS: EON entry not found for PI 0x%04X\n", pi);
 	return -1;
+}
+
+int rds_enc_eon_set_ta_burst(rds_encoder_t *rds, int on, int off, int gap)
+{
+	if (on < 0 || on > RDS_EON_TA_UNTIL || off < 0 || off > RDS_EON_TA_UNTIL || gap < 0 || gap > 8)
+		return -1;
+	rds->eon_ta_on = on;
+	rds->eon_ta_off = off;
+	rds->eon_ta_gap = gap;
+	return 0;
 }
 
 int rds_enc_eon_remove(rds_encoder_t *rds, uint16_t pi)
@@ -8575,16 +8664,6 @@ int rds_enc_eon_get_entry(const rds_encoder_t *rds, int index, uint16_t *pi, cha
 /* ============================================================
  * EON Field Setters and AF Management
  * ============================================================ */
-
-/* Find EON entry by PI (internal helper) */
-static rds_eon_entry_t *eon_find_by_pi(rds_encoder_t *rds, uint16_t pi)
-{
-	for (int i = 0; i < rds->eon_tx_count; i++) {
-		if (rds->eon_tx[i].pi == pi)
-			return &rds->eon_tx[i];
-	}
-	return NULL;
-}
 
 rds_eon_entry_t *rds_enc_eon_ensure(rds_encoder_t *rds, uint16_t pi)
 {
@@ -8718,6 +8797,8 @@ int rds_enc_eon_set_pty(rds_encoder_t *rds, uint16_t pi, uint8_t pty)
 		LOGP(DRADIO, LOGL_ERROR, "RDS: Invalid EON PTY %d\n", pty);
 		return -1;
 	}
+	if (eon->pty != pty)
+		eon->pty_changed = 1;
 	eon->pty = pty;
 	LOGP(DRADIO, LOGL_INFO, "RDS: EON PI=0x%04X PTY set to %d\n", pi, pty);
 	return 0;
