@@ -39,6 +39,22 @@ static void check(const char *options, int expected_speed, int expected_modulati
 	printf("%s  '%s' group call: %s\n", ok ? "ok  " : "FAIL", options, flex.msg_list ? "queued" : "refused");
 }
 
+/* A system message has the polarity of the channel, and is counted there: else it is never selected */
+static void check_sysmsg(double polarity)
+{
+	const char *text = "sysmsg,alpha,lsb=home,Hello";
+	int pol = (polarity < 0.0) ? FLEX_POL_INVERTED : FLEX_POL_NORMAL, ok;
+
+	flex.msg_list = flex.msg_list_tail = NULL;
+	flex.tx_pol[0].msg_count = flex.tx_pol[1].msg_count = 0;
+	flex.default_polarity = polarity;
+	fifo_process_line(text, strlen(text));
+	ok = flex.msg_list && flex.msg_list->polarity == polarity && flex.tx_pol[pol].msg_count == 1 && flex.tx_pol[!pol].msg_count == 0;
+	if (!ok)
+		fails++;
+	printf("%s  system message, polarity %.0f\n", ok ? "ok  " : "FAIL", polarity);
+}
+
 int main(void)
 {
 	tx = 1;
@@ -57,6 +73,9 @@ int main(void)
 	check("speed=fast", 0, 0);
 	check("speed=", 0, 0);
 	check("speed=1600x", 0, 0);
+
+	check_sysmsg(1.0);
+	check_sysmsg(-1.0);
 
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;

@@ -2231,7 +2231,6 @@ static void fifo_process_line(const char *text, int text_length)
 			if (msg) {
 				msg->speed = 1600;
 				msg->modulation_type = FLEX_MOD_2FSK;
-				msg->polarity = FLEX_DEFAULT_POLARITY;
 				msg->priority = 1;
 				msg->numbered_r = 0; /* R=0 per §3.9.2 */
 				msg->sysmsg_method = method;
