@@ -55,6 +55,7 @@ typedef struct dcf77_rx {
 } dcf77_rx_t;
 
 typedef struct dcf77 {
+	int samplerate;
 	dcf77_tx_t tx;
 	dcf77_rx_t rx;
 

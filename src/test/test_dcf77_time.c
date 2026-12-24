@@ -50,6 +50,44 @@ static double measured(const char *name)
 	return (p && strncmp(p + 8, "null", 4)) ? atof(p + 8) : NAN;
 }
 
+/* what the decoder was given comes back unchanged */
+static void test_stream(dcf77_t *dcf77)
+{
+	char control[CMSG_SPACE(sizeof(int))], text[1000];
+	struct iovec part = { text, sizeof(text) };
+	struct msghdr m = { .msg_iov = &part, .msg_iovlen = 1, .msg_control = control, .msg_controllen = sizeof(control) };
+	const char *request = "{\"op\":\"stream\",\"addr\":\"dcf77/signal.wave\"}\n";
+	sample_t samples[2000];
+	float read[4000];
+	stream_reader_t r;
+	struct cmsghdr *c;
+	int i, memory, wrong = 0;
+	size_t n;
+
+	if (send(fd, request, strlen(request), 0) < 0)
+		return;
+	for (i = 0; i < 3; i++)
+		control_poll(1e6 + i);
+	if (recvmsg(fd, &m, MSG_DONTWAIT) <= 0 || !(c = CMSG_FIRSTHDR(&m))) {
+		check(0, "what the decoder gets as a stream");
+		return;
+	}
+	memcpy(&memory, CMSG_DATA(c), sizeof(int));
+	if (stream_reader_open(&r, memory) < 0) {
+		check(0, "what the decoder gets as a stream");
+		return;
+	}
+	close(memory);
+	for (i = 0; i < 2000; i++)
+		samples[i] = i / 4096.0;
+	dcf77_decode_baseband(dcf77, samples, 2000);
+	n = stream_read(&r, read, 4000);
+	for (i = 0; i < 2000; i++)
+		wrong += read[i] != i / 4096.0f;
+	check(r.rate == RATE && r.channels == 1 && n == 2000 && !wrong, "what the decoder gets as a stream");
+	stream_reader_close(&r);
+}
+
 /* The answers and events of 130 s from the time on: two whole minutes */
 static const char *receive(time_t from)
 {
@@ -95,6 +133,7 @@ int main(void)
 	if (connect(fd, (struct sockaddr *)&a, sizeof(a)) < 0)
 		return 1;
 	check(strstr(ask("{\"op\":\"get\",\"addr\":\"dcf77/time\"}"), "\"dcf77/time.time\":\"\",\"dcf77/time.age\":null,\"dcf77/time.frames\":0") != NULL, "no time yet");
+	test_stream(idle);
 	ask("{\"op\":\"subscribe\",\"addr\":\"dcf77/time\",\"every\":1000}");
 	/* 2026-01-15 12:29:55 UTC */
 	got = receive(1768480195);

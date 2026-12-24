@@ -100,6 +100,8 @@ dcf77_t *dcf77_create(int samplerate, int use_tx, int use_rx, int test_tone)
 	tx = &dcf77->tx;
 	rx = &dcf77->rx;
 
+	dcf77->samplerate = samplerate;
+
 	/* measurement */
 	display_wave_init(&dcf77->dispwav, (double)samplerate, "DCF77");
 	display_measurements_init(&dcf77->dispmeas, samplerate, "DCF77");
@@ -522,9 +524,14 @@ static void signal_get_status(void *obj, void *status)
 	s->current_second = dcf77->dmp_current_second->window;
 }
 
+static control_stream_t signal_streams[] = {
+	{ .name = "wave", .help = "what the decoder gets: the audio of the sound card, with an SDR the amplitude of the carrier", .channels = 1 },
+	{ .name = NULL }
+};
+
 static control_component_t signal_component = {
 	.path = "dcf77/signal", .help = "what the receiver measures", .status = signal_fields, .status_size = sizeof(signal_status_t),
-	.get_status = signal_get_status,
+	.get_status = signal_get_status, .streams = signal_streams,
 };
 
 int dcf77_control_add(dcf77_t *dcf77)
@@ -534,6 +541,7 @@ int dcf77_control_add(dcf77_t *dcf77)
 	if (rc < 0)
 		return rc;
 	signal_component.obj = dcf77;
+	signal_streams[0].rate = dcf77->samplerate;
 	return control_add(&signal_component);
 }
 
@@ -735,6 +743,7 @@ void dcf77_decode(dcf77_t *dcf77, sample_t *samples, int length)
 	int i;
 
 	display_wave(&dcf77->dispwav, samples, length, 1.0);
+	control_stream_samples(&signal_streams[0], &samples, length);
 
 #ifdef DEBUG_LOOP
 	return;
@@ -849,6 +858,7 @@ void dcf77_decode_baseband(dcf77_t *dcf77, sample_t *samples, int length)
 	int i;
 
 	display_wave(&dcf77->dispwav, samples, length, 1.0);
+	control_stream_samples(&signal_streams[0], &samples, length);
 
 	if (!rx->enable)
 		return;
