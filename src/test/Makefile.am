@@ -44,14 +44,16 @@ noinst_PROGRAMS = \
 	test_options \
 	test_sim_pin \
 	test_rds_server \
-	test_rigctl_server
+	test_rigctl_server \
+	test_dcf77_weather
 
 # also run by make check
 CHECK_RUNS = \
 	test_options \
 	test_sim_pin \
 	test_rds_server \
-	test_rigctl_server
+	test_rigctl_server \
+	test_dcf77_weather
 
 test_options_SOURCES = test_options.c
 
@@ -95,6 +97,15 @@ test_rigctl_server_LDADD = \
 	$(top_builddir)/src/libchannels/libchannels.a \
 	$(top_builddir)/src/libfilter/libfilter.a \
 	$(top_builddir)/src/libsettings/libsettings.a \
+	$(top_builddir)/src/liblogging/liblogging.a \
+	$(LIBOSMOCC_LIBS) \
+	$(LIBOSMOCORE_LIBS) \
+	-lm
+
+test_dcf77_weather_SOURCES = test_dcf77_weather.c ../dcf77/weather_crypt.c ../dcf77/weather_pic.c
+
+test_dcf77_weather_LDADD = \
+	$(top_builddir)/src/libtime/libtime.a \
 	$(top_builddir)/src/liblogging/liblogging.a \
 	$(LIBOSMOCC_LIBS) \
 	$(LIBOSMOCORE_LIBS) \

@@ -476,7 +476,7 @@ static uint64_t generate_weather(time_t timestamp, int local_minute, int local_h
 	if (temperature < 0)
 		temperature = 0;
 	if (temperature > 63)
-		value = 63;
+		temperature = 63;
 	weather |= temperature << 16;
 	/* show weather of region 0..59 */
 	if ((dataset / 60) < 7) {
@@ -536,12 +536,6 @@ static uint64_t generate_weather(time_t timestamp, int local_minute, int local_h
 		value = 0;
 		printf("Anomaly:             %s = %s\n", show_bits(value, 1), yesno[value]);
 		weather |= value << 15;
-		value = temperature_night + 22;
-		if (value < 0)
-			value = 0;
-		if (value > 63)
-			value = 63;
-		weather |= value << 16;
 		if ((dataset / 60) < 7)
 			display_weather_temperature("Temperature (night): ", weather);
 	}
@@ -551,7 +545,7 @@ static uint64_t generate_weather(time_t timestamp, int local_minute, int local_h
 	}
 	/* show weather and temperature of of region 60..89 */
 	if ((dataset / 60) == 7) {
-		printf("Dataset:             %s\n", 60 + datasets_60_89[(dataset % 60) / 30]);
+		printf("Dataset:             %s\n", datasets_60_89[(dataset % 60) / 30]);
 		value = 60 + (dataset % 30);
 		printf("Region:              %d = %s\n", value, region_name[value]);
 		printf("Weather (day):       %s = %s\n", show_bits(weather_day, 4), weathers_day[weather_day]);
@@ -666,7 +660,7 @@ static void display_weather(uint32_t weather, int minute, int utc_hour)
 		print_weather_pic(weather_day, weather_night);
 	}
 	if ((dataset / 60) == 7) {
-		printf("Dataset:             %s\n", 60 + datasets_60_89[(dataset % 60) / 30]);
+		printf("Dataset:             %s\n", datasets_60_89[(dataset % 60) / 30]);
 		value = 60 + (dataset % 30);
 		printf("Region:              %d = %s\n", value, region_name[value]);
 		weather_day = (weather >> 0) & 0xf;
