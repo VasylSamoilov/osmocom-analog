@@ -2061,11 +2061,33 @@ long sdr_rx_settle(void *inst, double settle_sec)
 	return dropped;
 }
 
+/* the rate, and the analog bandwidth with it, on the open device */
+static int set_device_rx_rate(int __attribute__((unused)) rate)
+{
+	int rc = -ENOTSUP;
+#if defined(HAVE_UHD) || defined(HAVE_SOAPY) || defined(HAVE_RTLSDR)
+	double bw = sdr_config->bandwidth_given ? 0.0 : (double)rate;
+#endif
+#ifdef HAVE_UHD
+	if (rx_driver == 1)
+		rc = uhd_set_rx_rate((double)rate, bw);
+#endif
+#ifdef HAVE_SOAPY
+	if (rx_driver == 2)
+		rc = soapy_set_rx_rate((double)rate, bw);
+#endif
+#ifdef HAVE_RTLSDR
+	if (rx_driver == 4)
+		rc = rtl_set_rx_rate((double)rate, bw);
+#endif
+	return rc;
+}
+
 int sdr_set_rx_rate(void *inst, int rate)
 {
 	sdr_t *sdr = (sdr_t *)inst;
 	double t0 = get_time();
-	int rc = -ENOTSUP, running;
+	int rc, running;
 	const char *why = NULL;
 
 	if (!sdr)
@@ -2093,28 +2115,18 @@ int sdr_set_rx_rate(void *inst, int rate)
 		while (sdr->thread_read.exit == 0)
 			usleep(1000);
 	}
-#if defined(HAVE_UHD) || defined(HAVE_SOAPY) || defined(HAVE_RTLSDR)
-	double bw = sdr_config->bandwidth_given ? 0.0 : (double)rate;
-#endif
-#ifdef HAVE_UHD
-	if (rx_driver == 1)
-		rc = uhd_set_rx_rate((double)rate, bw);
-#endif
-#ifdef HAVE_SOAPY
-	if (rx_driver == 2)
-		rc = soapy_set_rx_rate((double)rate, bw);
-#endif
-#ifdef HAVE_RTLSDR
-	if (rx_driver == 4)
-		rc = rtl_set_rx_rate((double)rate, bw);
-#endif
-	if (rc < 0)
-		return rc;
-	sdr->rx_rate = rate;
-	sdr->samplerate = rate;
-	sdr_config->samplerate = rate;
-	if (!sdr_config->bandwidth_given)
-		sdr_config->bandwidth = rate;
+	rc = set_device_rx_rate(rate);
+	if (rc < 0) {
+		LOGP(DSDR, LOGL_ERROR, "RX rate %d S/s not set, the reception goes on with %d S/s\n", rate, sdr->rx_rate);
+		if (set_device_rx_rate(sdr->rx_rate) < 0)
+			LOGP(DSDR, LOGL_ERROR, "RX rate %d S/s not set again\n", sdr->rx_rate);
+	} else {
+		sdr->rx_rate = rate;
+		sdr->samplerate = rate;
+		sdr_config->samplerate = rate;
+		if (!sdr_config->bandwidth_given)
+			sdr_config->bandwidth = rate;
+	}
 	/* the ring's backlog is from the old rate; sdr_rx_settle() counts from here */
 	sdr->thread_read.out = sdr->thread_read.in;
 	sdr->band_rx.fifo_len = 0;
@@ -2131,6 +2143,8 @@ int sdr_set_rx_rate(void *inst, int rate)
 		}
 		pthread_setname_np(tid, "sdr_rx");
 	}
+	if (rc < 0)
+		return rc;
 	LOGP(DSDR, LOGL_INFO, "RX rate %d S/s, changed in %.1f ms without a reopen\n", rate, 1000.0 * (get_time() - t0));
 	return 0;
 }

@@ -69,6 +69,11 @@ CHECK_RUNS = \
 	test_flex_speed \
 	test_fir_window
 
+if HAVE_RTLSDR
+noinst_PROGRAMS += test_sdr_rate
+CHECK_RUNS += test_sdr_rate
+endif
+
 test_options_SOURCES = test_options.c
 
 test_options_LDADD = \
@@ -744,6 +749,42 @@ test_sdr_bands_LDADD = \
 	$(top_builddir)/src/libsdr/libsdr.a \
 	$(top_builddir)/src/libchannels/libchannels.a \
 	$(top_builddir)/src/libsample/libsample.a \
+	-lpthread \
+	-lm
+
+test_sdr_rate_SOURCES = test_sdr_rate.c
+
+test_sdr_rate_CPPFLAGS = $(AM_CPPFLAGS) $(SOAPY_CFLAGS) -DHAVE_SDR -DHAVE_RTLSDR
+if HAVE_UHD
+test_sdr_rate_CPPFLAGS += -DHAVE_UHD
+endif
+if HAVE_SOAPY
+test_sdr_rate_CPPFLAGS += -DHAVE_SOAPY
+endif
+
+test_sdr_rate_LDADD = \
+	$(COMMON_LA) \
+	$(top_builddir)/src/libsdr/libsdr.a \
+	$(top_builddir)/src/libchannels/libchannels.a \
+	$(top_builddir)/src/libsample/libsample.a \
+	$(top_builddir)/src/libfft/libfft.a \
+	$(top_builddir)/src/libfm/libfm.a \
+	$(top_builddir)/src/libwave/libwave.a \
+	$(top_builddir)/src/liboptions/liboptions.a \
+	$(top_builddir)/src/libdisplay/libdisplay.a \
+	$(top_builddir)/src/libfilter/libfilter.a \
+	$(top_builddir)/src/libam/libam.a \
+	$(top_builddir)/src/libemphasis/libemphasis.a \
+	$(top_builddir)/src/libsettings/libsettings.a \
+	$(top_builddir)/src/liblogging/liblogging.a \
+	$(top_builddir)/src/libsdr/libsdr.a \
+	$(top_builddir)/src/libfm/libfm.a \
+	$(top_builddir)/src/libfft/libfft.a \
+	$(LIBOSMOCORE_LIBS) \
+	$(LIBOSMOCC_LIBS) \
+	$(UHD_LIBS) \
+	$(SOAPY_LIBS) \
+	$(RPITX_LIBS) \
 	-lpthread \
 	-lm
 
