@@ -118,7 +118,7 @@ static const char *ctrl_char[32] = {
 	"<SI>",
 	"<DLE>",
 	"<DC1>",
-	"<DC2",
+	"<DC2>",
 	"<DC3>",
 	"<DC4>",
 	"<NAK>",
@@ -499,11 +499,13 @@ static void decode_numeric(pocsag_t *pocsag, uint32_t word, uint32_t corrections
 		if (need > pocsag->rx_msg_numeric_alloc) {
 			int new_alloc = pocsag->rx_msg_numeric_alloc ? pocsag->rx_msg_numeric_alloc + RX_BUF_GROW : RX_BUF_INIT;
 			char *nd = realloc(pocsag->rx_msg_data_numeric, new_alloc);
+			if (nd)
+				pocsag->rx_msg_data_numeric = nd;
 			uint8_t *ns = realloc(pocsag->rx_msg_num_status, new_alloc);
+			if (ns)
+				pocsag->rx_msg_num_status = ns;
 			if (!nd || !ns)
 				return;
-			pocsag->rx_msg_data_numeric = nd;
-			pocsag->rx_msg_num_status = ns;
 			pocsag->rx_msg_numeric_alloc = new_alloc;
 		}
 
@@ -632,11 +634,13 @@ static void decode_alpha(pocsag_t *pocsag, uint32_t word, uint32_t corrections)
 		if (need > pocsag->rx_msg_data_alloc) {
 			int new_alloc = pocsag->rx_msg_data_alloc ? pocsag->rx_msg_data_alloc + RX_BUF_GROW : RX_BUF_INIT;
 			char *nd = realloc(pocsag->rx_msg_data, new_alloc);
+			if (nd)
+				pocsag->rx_msg_data = nd;
 			uint8_t *ns = realloc(pocsag->rx_msg_char_status, new_alloc);
+			if (ns)
+				pocsag->rx_msg_char_status = ns;
 			if (!nd || !ns)
 				return;
-			pocsag->rx_msg_data = nd;
-			pocsag->rx_msg_char_status = ns;
 			pocsag->rx_msg_data_alloc = new_alloc;
 		}
 
