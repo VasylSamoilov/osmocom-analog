@@ -40,8 +40,8 @@ static void kernel(double *taps, int M, double cutoff, int invert)
 			taps[i] = sin(2.0 * M_PI * cutoff * (double)(i - M / 2))
 				/ (double)(i - M / 2);
 		/* blackman window */
-		taps[i] *= 0.42 - 0.50 * cos(2 * M_PI * (double)(i / M))
-				+ 0.08 * cos(4 * M_PI * (double)(i / M));
+		taps[i] *= 0.42 - 0.50 * cos(2 * M_PI * (double)i / M)
+				+ 0.08 * cos(4 * M_PI * (double)i / M);
 	}
 
 	/* normalize */

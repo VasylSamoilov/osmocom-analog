@@ -51,7 +51,8 @@ noinst_PROGRAMS = \
 	test_golay_batch \
 	test_pocsag_repeat \
 	test_pocsag_capcode \
-	test_flex_speed
+	test_flex_speed \
+	test_fir_window
 
 # also run by make check
 CHECK_RUNS = \
@@ -65,7 +66,8 @@ CHECK_RUNS = \
 	test_golay_batch \
 	test_pocsag_repeat \
 	test_pocsag_capcode \
-	test_flex_speed
+	test_flex_speed \
+	test_fir_window
 
 test_options_SOURCES = test_options.c
 
@@ -369,6 +371,10 @@ test_flex_speed_LDADD += \
 	$(SOAPY_LIBS) \
 	$(RPITX_LIBS)
 endif
+
+test_fir_window_SOURCES = test_fir_window.c ../libfilter/fir_filter.c
+
+test_fir_window_LDADD = -lm
 
 test_gmsk_SOURCES = test_gmsk.c ../libfsk/gmsk.c
 
