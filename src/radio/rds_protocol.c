@@ -4124,8 +4124,6 @@ int rds_server_poll(rds_server_t *srv)
 			LOGP(DRADIO, LOGL_DEBUG,
 			     "XDR-GTK: Auth debug - salt: \"%s\"\n", salt_str);
 			LOGP(DRADIO, LOGL_DEBUG,
-			     "XDR-GTK: Auth debug - password: \"%s\"\n", srv->password);
-			LOGP(DRADIO, LOGL_DEBUG,
 			     "XDR-GTK: Auth debug - received hash: %s\n", rxbuf);
 
 			/* Compute expected hash */
