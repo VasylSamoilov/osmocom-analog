@@ -211,6 +211,8 @@ if given, comes back in the answer.
 | `do` | `addr`, `args` by name | `result`, if the action has one |
 | `subscribe` | `addr`, `every` (seconds, 0.05 or more, default 0.1) | then events, see below |
 | `unsubscribe` | `addr` as subscribed | |
+| `stream` | `addr` of a stream | `stream`: format, channels, rate, unit, frames of the ring; with a descriptor, see below |
+| `unstream` | `addr` of a stream | |
 
 Several `values` in one `set` are one change: all are applied, or none. A value that is not known is
 `null`. Errors have the name of a system error (`EINVAL`, `ERANGE`, `ENOENT`, `EBUSY`, `ENOTSUP`
@@ -226,6 +228,25 @@ What happens at one moment, a message received, is told once, at once, as `happe
 `events` of a component:
 
     {"event":"happened","addr":"nmt/sms.received","seq":81,"t":"2026-12-24T02:10:04.310Z","values":{"from":"5123456","to":"555","text":"Hello"}}
+
+### Streams
+
+Samples do not go through the socket: a program writes them into shared memory, and any number of
+clients read it there. `list` shows the `streams` of a component with channels, rate and unit. The
+answer to `stream` carries a file descriptor (`SCM_RIGHTS`) with its first byte, so a client that
+uses streams reads the socket with `recvmsg()`. The descriptor can only be read. It is a header of
+4096 bytes and a ring of frames; a frame has one `float` per channel. `src/libcontrol/stream.h` has
+the header and the functions to read it.
+
+The header has two counts: `written` frames are complete, `begun` includes those being written at
+this moment. Frame n is at place n modulo the size of the ring, and its time is n divided by the
+rate. The program never waits for a reader. One that is more than the ring (a second) late loses the
+oldest frames; it sees that, and how many, from the counts: after copying, frames older than `begun`
+less the size of the ring are no longer valid.
+
+The program does nothing for a stream that nobody holds. A client holds it until `unstream` or until
+it disconnects; the event `ended` tells it that the component is gone. A client may hold 8 streams.
+They need the Unix socket: over TCP `stream` is refused.
 
 Limits: 16 clients, 65536 bytes in a request. A client that leaves more than 4 MB of answers unread
 is disconnected. `protocol` in `hello` is counted up when something is removed or changes its

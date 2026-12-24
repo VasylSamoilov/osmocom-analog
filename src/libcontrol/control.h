@@ -15,6 +15,7 @@
 #define _CONTROL_H
 
 #include <stddef.h>
+#include "stream.h"
 #include "../libsettings/settings.h"
 #include "json.h"
 
@@ -55,6 +56,15 @@ typedef struct control_event {
 	const control_field_t	*fields;	/* what is told with it, NULL: nothing */
 } control_event_t;
 
+/* Samples that a client on this computer reads from shared memory (stream.h). A struct for each stream,
+ * with holders and ring empty at the start. */
+typedef struct control_stream {
+	const char		*name, *help, *unit;
+	int			channels, rate;
+	int			holders;	/* clients that read it; 0: nothing has to be done for it */
+	stream_writer_t		ring;
+} control_stream_t;
+
 /* The command line option with the same value as a setting: it is written into the config file */
 typedef struct control_option {
 	const char		*setting;
@@ -86,6 +96,7 @@ typedef struct control_component {
 
 	const control_action_t	*actions;
 	const control_event_t	*events;
+	control_stream_t	*streams;	/* ends with a NULL name */
 } control_component_t;
 
 /* Offer a component; the struct and its tables must stay until it is removed. Components may be
@@ -95,6 +106,9 @@ int control_add(const control_component_t *component);
 void control_remove(const control_component_t *component);
 /* Tell the subscribers of a component that is offered; data: the struct that the fields of the event describe */
 void control_event(const control_component_t *component, const char *name, const void *data);
+
+/* The next samples of a stream, one array per channel; main thread. Nothing happens without a holder. */
+void control_stream_samples(control_stream_t *stream, double *const *samples, int num);
 
 /* The settings that are not as they were at control_start(), or when the component was added later,
  * or at control_setting_saved(): calls give() for each and returns their number; cfg has the

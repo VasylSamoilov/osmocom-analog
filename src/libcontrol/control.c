@@ -26,6 +26,8 @@
 #define POLL_INTERVAL	0.005		/* the sockets are looked at this often (s) */
 #define MIN_EVERY	0.05		/* the shortest interval of a subscription (s) */
 #define DEFAULT_EVERY	0.1
+#define MAX_HOLDS	8		/* streams of one client */
+#define STREAM_SECONDS	1.0		/* that a reader may be late */
 
 /* A component as offered; the number tells it from another one offered later in its place */
 typedef struct entry {
@@ -61,6 +63,13 @@ typedef struct client {
 	int		closing;	/* when all output is sent */
 	unsigned long	events;
 	subscription_t	*subscriptions;
+	int		local;		/* a Unix socket: descriptors can be passed */
+	control_stream_t *holds[MAX_HOLDS];	/* NULL: this place is free */
+	struct {
+		size_t	at;		/* in out: the first byte of the answer that it belongs to */
+		int	fd;
+	} passing[MAX_HOLDS];		/* descriptors to be sent, in their order */
+	int		passing_n;
 } client_t;
 
 static entry_t *entries;
@@ -74,6 +83,8 @@ static double next_poll;
 /*
  * Components
  */
+
+static void end_streams(const control_component_t *c);
 
 static entry_t *find_entry(const char *path, size_t len)
 {
@@ -119,6 +130,7 @@ void control_remove(const control_component_t *component)
 
 	for (link = &entries; (e = *link); link = &e->next) {
 		if (e->c == component) {
+			end_streams(component);
 			*link = e->next;
 			free(e->base);
 			free(e);
@@ -512,6 +524,7 @@ static void list_component(json_out_t *out, const control_component_t *c)
 	const control_field_t *f;
 	const control_action_t *a;
 	const control_event_t *e;
+	const control_stream_t *st;
 
 	json_open(out, NULL, '{');
 	json_string(out, "path", c->path);
@@ -555,6 +568,21 @@ static void list_component(json_out_t *out, const control_component_t *c)
 			for (f = e->fields; f && f->name; f++)
 				list_field(out, f);
 			json_close(out, ']');
+			json_close(out, '}');
+		}
+		json_close(out, ']');
+	}
+	if (c->streams) {
+		json_open(out, "streams", '[');
+		for (st = c->streams; st->name; st++) {
+			json_open(out, NULL, '{');
+			json_string(out, "name", st->name);
+			if (st->help)
+				json_string(out, "help", st->help);
+			if (st->unit)
+				json_string(out, "unit", st->unit);
+			json_integer(out, "channels", st->channels);
+			json_integer(out, "rate", st->rate);
 			json_close(out, '}');
 		}
 		json_close(out, ']');
@@ -1019,6 +1047,150 @@ static void do_unsubscribe(client_t *client, const json_node_t *request, const c
 }
 
 /*
+ * Streams
+ */
+
+void control_stream_samples(control_stream_t *stream, double *const *samples, int num)
+{
+	float frames[1024];
+	int most = sizeof(frames) / sizeof(frames[0]) / stream->channels, done, n, i, c;
+
+	if (!stream->holders)
+		return;
+	for (done = 0; done < num; done += n) {
+		n = (num - done < most) ? num - done : most;
+		for (i = 0; i < n; i++) {
+			for (c = 0; c < stream->channels; c++)
+				frames[i * stream->channels + c] = samples[c][done + i];
+		}
+		stream_write(&stream->ring, frames, n);
+	}
+}
+
+static void release_stream(client_t *client, int hold)
+{
+	control_stream_t *stream = client->holds[hold];
+
+	client->holds[hold] = NULL;
+	if (--stream->holders == 0)
+		stream_writer_close(&stream->ring);
+}
+
+/* The place of a stream among those the client holds, NULL: a free place; -1: there is none */
+static int find_hold(const client_t *client, const control_stream_t *stream)
+{
+	int i;
+
+	for (i = 0; i < MAX_HOLDS; i++) {
+		if (client->holds[i] == stream)
+			return i;
+	}
+	return -1;
+}
+
+static control_stream_t *find_stream(const char *addr)
+{
+	const control_component_t *c;
+	control_stream_t *stream;
+	const char *name;
+
+	c = split_address(addr, &name);
+	for (stream = c ? c->streams : NULL; stream && stream->name; stream++) {
+		if (!strcmp(stream->name, name))
+			return stream;
+	}
+	return NULL;
+}
+
+/* The answer carries the descriptor of the memory */
+static void do_stream(client_t *client, const json_node_t *request, const char *addr)
+{
+	control_stream_t *stream = find_stream(addr);
+	json_out_t *out = &client->out;
+	int hold, fd, rc;
+
+	if (!stream) {
+		answer_no_address(out, request, addr);
+		return;
+	}
+	if (!client->local) {
+		answer_error(out, request, ENOTSUP, "a stream is shared memory, only for clients on the Unix socket");
+		return;
+	}
+	hold = find_hold(client, stream);
+	if (hold < 0)
+		hold = find_hold(client, NULL);
+	if (hold < 0 || client->passing_n == MAX_HOLDS) {
+		answer_error(out, request, EAGAIN, "too many streams for one client");
+		return;
+	}
+	if (!stream->holders) {
+		rc = stream_writer_open(&stream->ring, stream->channels, stream->rate, STREAM_SECONDS);
+		if (rc < 0) {
+			answer_error(out, request, rc, "no shared memory");
+			return;
+		}
+	}
+	fd = fcntl(stream->ring.fd, F_DUPFD_CLOEXEC, 0);
+	if (fd < 0) {
+		rc = -errno;
+		if (!stream->holders)
+			stream_writer_close(&stream->ring);
+		answer_error(out, request, rc, "no descriptor for the shared memory");
+		return;
+	}
+	if (!client->holds[hold]) {
+		client->holds[hold] = stream;
+		stream->holders++;
+	}
+	client->passing[client->passing_n].at = out->len;
+	client->passing[client->passing_n++].fd = fd;
+	answer(out, request, 1);
+	json_open(out, "stream", '{');
+	json_string(out, "format", "float");
+	json_integer(out, "channels", stream->channels);
+	json_integer(out, "rate", stream->rate);
+	if (stream->unit)
+		json_string(out, "unit", stream->unit);
+	json_integer(out, "frames", stream->ring.size);
+	json_close(out, '}');
+	answer_end(out);
+}
+
+static void do_unstream(client_t *client, const json_node_t *request, const char *addr)
+{
+	control_stream_t *stream = find_stream(addr);
+	int hold = stream ? find_hold(client, stream) : -1;
+
+	if (hold < 0) {
+		answer_error(&client->out, request, ENOENT, "this stream is not held");
+		return;
+	}
+	release_stream(client, hold);
+	answer(&client->out, request, 1);
+	answer_end(&client->out);
+}
+
+/* A component goes: its streams end */
+static void end_streams(const control_component_t *c)
+{
+	control_stream_t *stream;
+	char addr[256];
+	int i, hold;
+
+	for (stream = c->streams; stream && stream->name; stream++) {
+		snprintf(addr, sizeof(addr), "%s.%s", c->path, stream->name);
+		for (i = 0; i < MAX_CLIENTS; i++) {
+			if (clients[i].fd < 0 || (hold = find_hold(&clients[i], stream)) < 0)
+				continue;
+			release_stream(&clients[i], hold);
+			event_open(&clients[i], "ended", addr);
+			event_end(&clients[i]);
+		}
+	}
+}
+
+/*
  * Clients
  */
 
@@ -1053,6 +1225,10 @@ static void serve_request(client_t *client, char *line, double now)
 		do_subscribe(client, request, addr, now);
 	else if (!strcmp(op, "unsubscribe"))
 		do_unsubscribe(client, request, addr);
+	else if (!strcmp(op, "stream"))
+		do_stream(client, request, addr);
+	else if (!strcmp(op, "unstream"))
+		do_unstream(client, request, addr);
 	else
 		answer_error(&client->out, request, EINVAL, "no such operation");
 }
@@ -1060,9 +1236,16 @@ static void serve_request(client_t *client, char *line, double now)
 static void close_client(client_t *client)
 {
 	subscription_t *sub;
+	int i;
 
 	close(client->fd);
 	client->fd = -1;
+	for (i = 0; i < client->passing_n; i++)
+		close(client->passing[i].fd);
+	for (i = 0; i < MAX_HOLDS; i++) {
+		if (client->holds[i])
+			release_stream(client, i);
+	}
 	while ((sub = client->subscriptions)) {
 		client->subscriptions = sub->next;
 		free_subscription(sub);
@@ -1071,6 +1254,14 @@ static void close_client(client_t *client)
 	json_free(&client->out);
 	memset(client, 0, sizeof(*client));
 	client->fd = -1;
+}
+
+static int is_unix(int fd)
+{
+	int domain = 0;
+	socklen_t len = sizeof(domain);
+
+	return getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &len) == 0 && domain == AF_UNIX;
 }
 
 static void accept_client(void)
@@ -1093,24 +1284,61 @@ static void accept_client(void)
 		return;
 	}
 	client->fd = fd;
+	client->local = is_unix(fd);
 	LOGP(DCONTROL, LOGL_DEBUG, "Control socket: client %d connected.\n", (int)(client - clients) + 1);
+}
+
+/* Send until the end, a descriptor with the first byte (fd < 0: none). As send() */
+static ssize_t send_part(int sock, const char *text, size_t len, int fd)
+{
+	char control[CMSG_SPACE(sizeof(int))] = "";
+	struct iovec part = { (void *)text, len };
+	struct msghdr m = { .msg_iov = &part, .msg_iovlen = 1 };
+	struct cmsghdr *c;
+
+	if (fd >= 0) {
+		m.msg_control = control;
+		m.msg_controllen = sizeof(control);
+		c = CMSG_FIRSTHDR(&m);
+		c->cmsg_level = SOL_SOCKET;
+		c->cmsg_type = SCM_RIGHTS;
+		c->cmsg_len = CMSG_LEN(sizeof(int));
+		memcpy(CMSG_DATA(c), &fd, sizeof(int));
+	}
+	return sendmsg(sock, &m, MSG_NOSIGNAL);
 }
 
 /* Send what the client takes now. Returns -1 when it is gone. */
 static int send_output(client_t *client)
 {
 	json_out_t *out = &client->out;
+	size_t end;
 	ssize_t n;
+	int fd, i;
 
 	if (out->nomem || out->len - client->sent > MAX_OUTPUT) {
 		LOGP(DCONTROL, LOGL_NOTICE, "Control socket: client %d does not read its answers, closed.\n", (int)(client - clients) + 1);
 		return -1;
 	}
-	if (client->sent < out->len) {
-		n = send(client->fd, out->text + client->sent, out->len - client->sent, MSG_NOSIGNAL);
-		if (n < 0)
-			return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? 0 : -1;
+	/* a descriptor goes with the first byte of its answer: a part ends where such an answer begins */
+	while (client->sent < out->len) {
+		i = (client->passing_n && client->passing[0].at == client->sent);
+		fd = i ? client->passing[0].fd : -1;
+		end = (client->passing_n > i) ? client->passing[i].at : out->len;
+		n = send_part(client->fd, out->text + client->sent, end - client->sent, fd);
+		if (n < 0) {
+			if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
+				return -1;
+			break;
+		}
+		if (fd >= 0) {
+			close(fd);
+			client->passing_n--;
+			memmove(client->passing, client->passing + 1, client->passing_n * sizeof(client->passing[0]));
+		}
 		client->sent += n;
+		if (client->sent < end)
+			break;
 	}
 	if (client->sent == out->len) {
 		json_reset(out);
@@ -1120,6 +1348,8 @@ static int send_output(client_t *client)
 	} else if (client->sent > MAX_LINE) {
 		memmove(out->text, out->text + client->sent, out->len - client->sent + 1);
 		out->len -= client->sent;
+		for (i = 0; i < client->passing_n; i++)
+			client->passing[i].at -= client->sent;
 		client->sent = 0;
 	}
 	return 0;

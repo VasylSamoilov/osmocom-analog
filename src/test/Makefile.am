@@ -95,6 +95,7 @@ noinst_PROGRAMS = \
 	test_control \
 	test_config_save \
 	test_stream \
+	test_control_stream \
 	test_channels_control \
 	test_calls_control \
 	test_subscribers \
@@ -126,6 +127,7 @@ CHECK_RUNS = \
 	test_control \
 	test_config_save \
 	test_stream \
+	test_control_stream \
 	test_channels_control \
 	test_calls_control \
 	test_subscribers \
@@ -1035,6 +1037,16 @@ test_settings_list_SOURCES = test_settings_list.c
 
 test_settings_list_LDADD = \
 	$(top_builddir)/src/libsettings/libsettings.a \
+	-lm
+
+test_control_stream_SOURCES = test_control_stream.c
+
+test_control_stream_LDADD = \
+	$(COMMON_LA) \
+	$(top_builddir)/src/libcontrol/libcontrol.a \
+	$(top_builddir)/src/libsettings/libsettings.a \
+	$(top_builddir)/src/liblogging/liblogging.a \
+	$(LIBOSMOCORE_LIBS) \
 	-lm
 
 test_stream_SOURCES = test_stream.c
