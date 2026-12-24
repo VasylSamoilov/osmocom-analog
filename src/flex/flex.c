@@ -3577,44 +3577,19 @@ int flex_get_next_frame(flex_t *flex)
 			}
 			dsp_set_polarity(flex, polarity);
 
-			/* Build frame message descriptor */
-			memset(&frame_msg, 0, sizeof(frame_msg));
-			frame_msg.capcode = msg->capcode;
-			frame_msg.msg_type = (msg->msg_type == FLEX_MSG_TYPE_NUMBERED_SPECIAL)
-				? FLEX_FRAME_MSG_TYPE_NUMBERED_NUM
-				: (int)msg->msg_type;
-			frame_msg.message = msg->data;
-			frame_msg.message_length = msg->data_length;
-			frame_msg.speed = msg->speed;
+			flex_fill_frame_msg(msg, &frame_msg);
 			frame_msg.polarity = polarity;
-			frame_msg.priority = msg->priority;
-			frame_msg.is_temp_group = msg->is_temp_group;
-			frame_msg.temp_delivery_slot = msg->temp_delivery_slot;
+			frame_msg.phase = msg->phase;
 			/* The number of the message (and its R) at the first pass; the
 			 * other passes are copies with the same number */
 			if (msg->assigned_n < 0)
 				msg->assigned_r = flex_assign_number(flex, msg, 0);
 			frame_msg.sequence_num = msg->assigned_n;
-			frame_msg.phase = msg->phase;
-			frame_msg.blocking_length = msg->blocking_length;
-			frame_msg.hex_display_rtl = msg->hex_display_rtl;
-			frame_msg.hex_header_msg = msg->hex_header_msg;
-			frame_msg.hex_status_info = msg->hex_status_info;
-			frame_msg.mail_drop = msg->mail_drop;
-			frame_msg.fragment_index = msg->fragment_index;
-			frame_msg.total_fragments = msg->total_fragments;
-			frame_msg.short_msg_type = msg->short_msg_type;
-			frame_msg.short_msg_source = msg->short_msg_source;
-			frame_msg.short_msg_number = msg->short_msg_number;
-			frame_msg.short_msg_r = msg->short_msg_r;
-			frame_msg.numbered_s = msg->numbered_s;
 			frame_msg.numbered_msgnum = msg->assigned_n;
 			/* R flag: R of the first transmission, R=0 for the retransmit pass */
 			frame_msg.alpha_r_flag = is_retransmit ? 0 : msg->assigned_r;
 			frame_msg.hex_r_flag = is_retransmit ? 0 : msg->assigned_r;
 			frame_msg.numbered_r = is_retransmit ? 0 : msg->assigned_r;
-			frame_msg.sysmsg_method = msg->sysmsg_method;
-			frame_msg.precomputed_sig = msg->precomputed_sig;
 
 			/* Frame params: always cycle=0, frame=0.
 			 * Include BIW fields when configured. */

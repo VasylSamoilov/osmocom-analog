@@ -305,6 +305,28 @@ static void check_two_long(int collapse)
 	flex.collapse = 0;
 }
 
+/* Without network mode, binary secure data is not sent as text */
+static void check_single_secure(void)
+{
+	static uint8_t text[sizeof(flex.frame_buffer)];
+	int encoding, ok = 0;
+
+	flex.network_mode = 0;
+	for (encoding = 0; encoding <= 1; encoding++) {
+		flex.state = FLEX_STATE_MESSAGE;
+		flex.idle_count = 0;
+		flex_msg_create(&flex, 1234567, FLEX_MSG_TYPE_SECURE, "DEADBEEF", 8)->secure_encoding = encoding;
+		ok = flex_get_next_frame(&flex) == 1 && !!memcmp(text, flex.frame_buffer, flex.frame_buffer_length);
+		memcpy(text, flex.frame_buffer, sizeof(text));
+		while (flex.msg_list)
+			flex_msg_destroy(flex.msg_list);
+	}
+	flex.network_mode = 1;
+	flex.state = FLEX_STATE_NET_FRAME;
+	fails += !ok;
+	printf("%s  binary secure data in a single frame\n", ok ? "ok  " : "FAIL");
+}
+
 int main(void)
 {
 	logging_init();
@@ -357,6 +379,7 @@ int main(void)
 	check_system("a system message by block information", 'a', 20, 1, 1);
 	check_system("a system message by address", 'c', 20, 0, 1);
 	check_system("a long system message", 'b', 700, 1, 3);
+	check_single_secure();
 	/* nothing to send */
 	fails += !flex_msg_validate(FLEX_MSG_TYPE_ALPHA, "", 0, 0) + !flex_msg_validate(FLEX_MSG_TYPE_NUMERIC, "", 0, 0) + !!flex_msg_validate(FLEX_MSG_TYPE_ALPHA, "a", 1, 0);
 	printf("%s  an empty text is refused\n", (flex_msg_validate(FLEX_MSG_TYPE_ALPHA, "", 0, 0) && flex_msg_validate(FLEX_MSG_TYPE_NUMERIC, "", 0, 0)) ? "ok  " : "FAIL");
