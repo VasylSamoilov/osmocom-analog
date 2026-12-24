@@ -834,7 +834,7 @@ typedef struct flex {
 		 */
 #define FLEX_VOTE_THRESHOLD	3
 #define FLEX_VOTE_RING		8
-		struct {
+		struct flex_rx_biw {
 			uint32_t	local_id;
 			uint32_t	coverage;
 			uint32_t	country;

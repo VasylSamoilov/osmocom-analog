@@ -1014,30 +1014,31 @@ static uint32_t flex_combined_a_correction(flex_t *flex,
  * correct up to 2 bit errors before mode identification.
  *
  * Returns 1 if valid mode found, 0 otherwise. */
+/* Symbol rate and levels of a sync code.  Returns 0 if it has no mode. */
+static int flex_rx_find_mode(unsigned int sync_code, int *baud, int *levels)
+{
+	static const struct { uint16_t code; int baud, levels; } modes[] = {
+		{ FLEX_SYNC_A1, 1600, 2 },	/* 1600 bps */
+		{ FLEX_SYNC_A3, 1600, 4 },	/* 3200 bps */
+		{ FLEX_SYNC_A2, 3200, 2 },	/* 3200 bps */
+		{ FLEX_SYNC_A4, 3200, 4 },	/* 6400 bps */
+		{ FLEX_SYNC_REFLEX, 3200, 4 },
+	};
+	size_t i;
+
+	for (i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
+		if (modes[i].code == sync_code) {
+			*baud = modes[i].baud;
+			*levels = modes[i].levels;
+			return 1;
+		}
+	}
+	return 0;
+}
+
 static int flex_rx_decode_mode(flex_t *flex, unsigned int sync_code,
 			       int polarity)
 {
-	/* Mode table: sync code → symbol rate (baud) and FSK levels.
-	 *
-	 * Sync code to mode mapping:
-	 *   A1: 1600bps/2FSK → 1600 baud, 2 levels (1 bit/symbol)
-	 *   A2: 3200bps/2FSK → 3200 baud, 2 levels (1 bit/symbol)
-	 *   A3: 3200bps/4FSK → 1600 baud, 4 levels (2 bits/symbol = dibit)
-	 *   A4: 6400bps/4FSK → 3200 baud, 4 levels (2 bits/symbol = dibit)
-	 *
-	 * 'baud' is the SYMBOL rate, not the bit rate.
-	 * Bit rate = baud × bits_per_symbol (1 for 2FSK, 2 for 4FSK). */
-	static const struct {
-		uint16_t code;
-		int baud;	/* symbol rate (symbols/second) */
-		int levels;	/* 2 = 2FSK (1 bit/sym), 4 = 4FSK (2 bits/sym) */
-	} modes[] = {
-		{ FLEX_SYNC_A1, 1600, 2 },	/* A1: 1600bps/2FSK, 1600 baud */
-		{ FLEX_SYNC_A3, 1600, 4 },	/* A3: 3200bps/4FSK, 1600 baud */
-		{ FLEX_SYNC_A2, 3200, 2 },	/* A2: 3200bps/2FSK, 3200 baud */
-		{ FLEX_SYNC_A4, 3200, 4 },	/* A4: 6400bps/4FSK, 3200 baud */
-		{ 0, 0, 0 }
-	};
 	int i;
 	unsigned int corrected_code;
 
@@ -1119,19 +1120,15 @@ static int flex_rx_decode_mode(flex_t *flex, unsigned int sync_code,
 
 	flex->rx.reflex = 0;
 
-	for (i = 0; modes[i].code != 0; i++) {
-		if (sync_code == modes[i].code) {
-			flex->rx.sync_baud = modes[i].baud;
-			flex->rx.sync_levels = modes[i].levels;
-			LOGP_CHAN(DDSP, LOGL_NOTICE,
-				  "RX: Sync detected -- code=0x%04X, %dbps/%dFSK, %d baud, polarity=%s.\n",
-				  sync_code,
-				  modes[i].baud * (modes[i].levels == 4 ? 2 : 1),
-				  modes[i].levels,
-				  modes[i].baud,
-				  flex->rx.polarity ? "inverted" : "normal");
-			return 1;
-		}
+	if (flex_rx_find_mode(sync_code, &flex->rx.sync_baud, &flex->rx.sync_levels)) {
+		LOGP_CHAN(DDSP, LOGL_NOTICE,
+			  "RX: Sync detected -- code=0x%04X, %dbps/%dFSK, %d baud, polarity=%s.\n",
+			  sync_code,
+			  flex->rx.sync_baud * (flex->rx.sync_levels == 4 ? 2 : 1),
+			  flex->rx.sync_levels,
+			  flex->rx.sync_baud,
+			  flex->rx.polarity ? "inverted" : "normal");
+		return 1;
 	}
 
 	/* Check for reserved sync codes (A5-A6, A8-A15).
@@ -2599,414 +2596,352 @@ static int flex_rx_join_copies(flex_t *flex, flex_phase_data_t *ph, char phase_n
 	return 0;
 }
 
-/* Parse BIW2/3/4 (words 1 through aoffset-1).
- *
- * BIW1 is always word 0.
- * Words 1..(aoffset-1) are BIW2/3/4, identified by
- * their type field (bits 4-6).  The transmission order
- * is not regulated — we dispatch on type, not position.
- *
- * BIW1 aoffset_raw (bits 8-9) = number of extra BIW words.
- * aoffset = aoffset_raw + 1 = first address word index.
- * So extra BIW words are at indices 1..(aoffset-1).
- *
- * This must happen BEFORE the voffset==aoffset idle check
- * because idle frames can still carry BIW date/time/SSID. */
+/* Bits per second of the frame */
+static int flex_rx_bitrate(const flex_t *flex)
+{
+	return flex->rx.sync_baud * (flex->rx.sync_levels == 4 ? 2 : 1);
+}
+
+/* Whether a word of a phase was not received or has too many errors */
+static int flex_rx_word_lost(const flex_phase_data_t *ph, int w)
+{
+	return ph->status[w] == FLEX_WORD_UNCORRECTABLE || ph->status[w] == FLEX_WORD_NOT_RECEIVED;
+}
+
+/* Whether a word of a phase is right, maybe after correction */
+static int flex_rx_word_ok(const flex_phase_data_t *ph, int w)
+{
+	return w < FLEX_WORDS_PER_FRAME && (ph->status[w] == FLEX_WORD_CLEAN || ph->status[w] == FLEX_WORD_CORRECTED);
+}
+
+/* Block information word: identity of the system (SSID1) */
+static void flex_rx_biw_ssid1(flex_t *flex, char phase_name, uint32_t bword)
+{
+	struct flex_rx_biw *b = &flex->rx.biw[flex->rx.polarity];
+
+	b->coverage = (bword >> FLEX_BIW_SSID1_COVERAGE_SHIFT) & FLEX_BIW_SSID1_COVERAGE_MASK;
+	b->local_id = (bword >> FLEX_BIW_SSID1_LOCALID_SHIFT) & FLEX_BIW_SSID1_LOCALID_MASK;
+	b->seen = 1;
+	LOGP_CHAN(DDSP, LOGL_NOTICE,
+		  "RX: %dbps C%u/F%u phase=%c BIW SSID1 LID=%u CZ=%u\n",
+		  flex_rx_bitrate(flex),
+		  flex->rx.fiw_cycle, flex->rx.fiw_frame,
+		  phase_name, b->local_id, b->coverage);
+}
+
+/* Block information word: country and traffic management flags (SSID2) */
+static void flex_rx_biw_ssid2(flex_t *flex, char phase_name, uint32_t bword)
+{
+	struct flex_rx_biw *b = &flex->rx.biw[flex->rx.polarity];
+	const char *name;
+
+	b->tmf = (bword >> FLEX_BIW_SSID2_TMF_SHIFT) & FLEX_BIW_SSID2_TMF_MASK;
+	b->country = (bword >> FLEX_BIW_SSID2_COUNTRY_SHIFT) & FLEX_BIW_SSID2_COUNTRY_MASK;
+	b->seen_ssid2 = 1;
+	name = flex_mcc_name(b->country);
+	LOGP_CHAN(DDSP, LOGL_NOTICE,
+		  "RX: %dbps C%u/F%u phase=%c BIW SSID2 CC=%u (%s) TMF=0x%X\n",
+		  flex_rx_bitrate(flex),
+		  flex->rx.fiw_cycle, flex->rx.fiw_frame,
+		  phase_name, b->country,
+		  name ? name : "unknown",
+		  b->tmf);
+}
+
+/* The year of the 5-bit field, which repeats every 32 years: the one nearest to the clock, or 1994-2025 with --retro-time */
+static int flex_rx_year(const flex_t *flex, uint32_t field)
+{
+	time_t now = time(NULL);
+	struct tm tm;
+	int this_year, year;
+
+	if (flex->biw_retro_time)
+		return (int)field + FLEX_BIW_DATE_YEAR_BASE;
+
+	gmtime_r(&now, &tm);
+	this_year = tm.tm_year + 1900;
+	year = this_year - (this_year - FLEX_BIW_DATE_YEAR_BASE) % FLEX_BIW_DATE_YEAR_WRAP + (int)field;
+	if (year - this_year > 16)
+		year -= FLEX_BIW_DATE_YEAR_WRAP;
+	else if (this_year - year > 16)
+		year += FLEX_BIW_DATE_YEAR_WRAP;
+	return year;
+}
+
+/* Block information word: date.  It is taken when enough of the last ones agree. */
+static void flex_rx_biw_date(flex_t *flex, char phase_name, uint32_t bword)
+{
+	struct flex_rx_biw *b = &flex->rx.biw[flex->rx.polarity];
+	int year = flex_rx_year(flex, (bword >> FLEX_BIW_DATE_YEAR_SHIFT) & FLEX_BIW_DATE_YEAR_MASK);
+	uint32_t day = (bword >> FLEX_BIW_DATE_DAY_SHIFT) & FLEX_BIW_DATE_DAY_MASK;
+	uint32_t month = (bword >> FLEX_BIW_DATE_MONTH_SHIFT) & FLEX_BIW_DATE_MONTH_MASK;
+	int agree = 0, i;
+
+	LOGP_CHAN(DDSP, LOGL_NOTICE,
+		  "RX: %dbps C%u/F%u phase=%c BIW DATE %04d-%02u-%02u\n",
+		  flex_rx_bitrate(flex),
+		  flex->rx.fiw_cycle, flex->rx.fiw_frame,
+		  phase_name,
+		  year, month, day);
+	if (!flextime_date_valid(year, month, day)) {
+		LOGP_CHAN(DDSP, LOGL_NOTICE,
+			  "RX: BIW DATE invalid calendar: %04d-%02u-%02u, discarding\n",
+			  year, month, day);
+		return;
+	}
+
+	b->date_ring_year[b->date_ring_idx] = year;
+	b->date_ring_month[b->date_ring_idx] = month;
+	b->date_ring_day[b->date_ring_idx] = day;
+	b->date_ring_idx = (b->date_ring_idx + 1) % FLEX_VOTE_RING;
+	if (b->date_ring_count < FLEX_VOTE_RING)
+		b->date_ring_count++;
+	for (i = 0; i < b->date_ring_count; i++)
+		agree += !!flextime_dates_agree(year, month, day, b->date_ring_year[i], b->date_ring_month[i], b->date_ring_day[i]);
+	if (agree < FLEX_VOTE_THRESHOLD)
+		return;
+
+	b->date_year = year;
+	b->date_month = month;
+	b->date_day = day;
+	b->seen_date = 1;
+	LOGP_CHAN(DDSP, LOGL_NOTICE,
+		  "RX: flextime DATE confirmed (%d/%d agree): %04d-%02u-%02u\n",
+		  agree, b->date_ring_count, year, month, day);
+	flextime_output(flex, flex->rx.polarity);
+}
+
+/* Find out what the time in the block information words is: that of frame 0 (standard), the same in the whole cycle, or that of
+ * the frame (direct), which changes every 4 frames.  Times at least 5 frames apart in a cycle are compared. */
+static void flex_rx_detect_time_mode(flex_t *flex, uint32_t min, uint32_t sec)
+{
+	struct flex_rx_biw *b = &flex->rx.biw[flex->rx.polarity];
+
+	if (b->tmode_last_valid && b->tmode_last_cycle == flex->rx.fiw_cycle) {
+		if (abs((int)flex->rx.fiw_frame - (int)b->tmode_last_frame) < 5)
+			return;
+		if (min == b->tmode_last_min && sec == b->tmode_last_sec) {
+			b->tmode_votes_std++;
+			b->tmode_votes_dir = 0;
+		} else {
+			b->tmode_votes_dir++;
+			b->tmode_votes_std = 0;
+		}
+		if (b->tmode_votes_std >= 3 && b->tmode_detected != 0) {
+			b->tmode_detected = 0;
+			LOGP_CHAN(DDSP, LOGL_NOTICE,
+				  "RX: flextime mode detected: STANDARD (Frame 0 time)\n");
+		}
+		if (b->tmode_votes_dir >= 3 && b->tmode_detected != 1) {
+			b->tmode_detected = 1;
+			LOGP_CHAN(DDSP, LOGL_NOTICE,
+				  "RX: flextime mode detected: DIRECT (current frame time)\n");
+		}
+	}
+	b->tmode_last_min = min;
+	b->tmode_last_sec = sec;
+	b->tmode_last_frame = flex->rx.fiw_frame;
+	b->tmode_last_cycle = flex->rx.fiw_cycle;
+	b->tmode_last_valid = 1;
+}
+
+/* Take a time that was received often enough */
+static void flex_rx_confirm_time(flex_t *flex, uint32_t hour, uint32_t min, uint32_t sec)
+{
+	struct flex_rx_biw *b = &flex->rx.biw[flex->rx.polarity];
+
+	b->time_hour = hour;
+	b->time_minute = min;
+	b->time_second = sec;
+	b->seen_time = 1;
+	if (b->tmode_detected == 0) {
+		/* the time of frame 0, a frame has 1.875 s */
+		double actual_sec = (double)min * 60.0 + (double)sec * 7.5 + (double)flex->rx.fiw_frame * 1.875;
+		int act_min = (int)(actual_sec / 60.0);
+
+		LOGP_CHAN(DDSP, LOGL_NOTICE,
+			  "RX: flextime TIME confirmed after %d votes: %02u:%02u:%04.1f (actual %02u:%02u:%04.1f, standard mode)\n",
+			  FLEX_VOTE_THRESHOLD, hour, min, sec * 7.5,
+			  hour, act_min, actual_sec - act_min * 60.0);
+	} else {
+		LOGP_CHAN(DDSP, LOGL_NOTICE,
+			  "RX: flextime TIME confirmed after %d votes: %02u:%02u:%04.1f (direct mode)\n",
+			  FLEX_VOTE_THRESHOLD, hour, min, sec * 7.5);
+	}
+	flextime_output(flex, flex->rx.polarity);
+}
+
+/* Block information word: time in steps of 7.5 s.  It has to fit the cycle and frame number, and must not go back. */
+static void flex_rx_biw_time(flex_t *flex, char phase_name, uint32_t bword)
+{
+	struct flex_rx_biw *b = &flex->rx.biw[flex->rx.polarity];
+	uint32_t hour = (bword >> FLEX_BIW_TIME_HOUR_SHIFT) & FLEX_BIW_TIME_HOUR_MASK;
+	uint32_t min = (bword >> FLEX_BIW_TIME_MINUTE_SHIFT) & FLEX_BIW_TIME_MINUTE_MASK;
+	uint32_t sec = (bword >> FLEX_BIW_TIME_SECOND_SHIFT) & FLEX_BIW_TIME_SECOND_MASK;
+
+	LOGP_CHAN(DDSP, LOGL_NOTICE,
+		  "RX: %dbps C%u/F%u phase=%c BIW TIME %02u:%02u:%04.1f\n",
+		  flex_rx_bitrate(flex),
+		  flex->rx.fiw_cycle, flex->rx.fiw_frame,
+		  phase_name,
+		  hour, min, sec * FLEX_BIW_TIME_SECOND_STEP);
+	if (hour > 23 || min > 59 || sec > 7) {
+		LOGP_CHAN(DDSP, LOGL_NOTICE,
+			  "RX: BIW TIME out of range: h=%u m=%u s=%u\n",
+			  hour, min, sec);
+		return;
+	}
+	if (!flextime_fiw_validate(min, flex->rx.fiw_cycle, flex->rx.fiw_frame)) {
+		int fiw_sec = (int)(flex->rx.fiw_cycle * 240 + flex->rx.fiw_frame * 240 / 128);
+
+		LOGP_CHAN(DDSP, LOGL_NOTICE,
+			  "RX: BIW TIME FIW cross-check failed: BIW %02u:%02u vs FIW min %d\n",
+			  hour, min, fiw_sec / 60);
+		b->vote_time_count = 0;
+		return;
+	}
+	if (b->vote_time_count > 0) {
+		int delta = (int)(hour * 60 + min) - (int)(b->vote_time_hour * 60 + b->vote_time_min);
+
+		/* over midnight */
+		if (delta < -720)
+			delta += 1440;
+		if (delta < 0) {
+			LOGP_CHAN(DDSP, LOGL_NOTICE,
+				  "RX: BIW TIME went backward: %02u:%02u -> %02u:%02u\n",
+				  b->vote_time_hour, b->vote_time_min, hour, min);
+			b->vote_time_count = 0;
+		}
+	}
+	b->vote_time_hour = hour;
+	b->vote_time_min = min;
+	b->vote_time_sec = sec;
+	b->vote_time_count++;
+	if (b->vote_time_count >= FLEX_VOTE_THRESHOLD)
+		flex_rx_confirm_time(flex, hour, min, sec);
+	flex_rx_detect_time_mode(flex, min, sec);
+}
+
+/* System information: time zone, daylight saving time and extended seconds, the offset of frame 0 from the clock in steps of
+ * 0.9375 s.  They are taken when enough of the last ones agree. */
+static void flex_rx_biw_timezone(flex_t *flex, char phase_name, uint32_t a_type, uint32_t info)
+{
+	struct flex_rx_biw *b = &flex->rx.biw[flex->rx.polarity];
+	uint32_t zone = info & FLEX_BIW_SYSINFO_TZ_MASK;
+	uint32_t dst = (info >> FLEX_BIW_SYSINFO_DST_SHIFT) & FLEX_BIW_SYSINFO_DST_MASK;	/* 0: DST, 1: standard time */
+	uint32_t esec = (info >> FLEX_BIW_SYSINFO_EXTSEC_SHIFT) & FLEX_BIW_SYSINFO_EXTSEC_MASK;
+	int tz_min = flex_tz_to_minutes(zone), agree = 0, i;
+	char text[20];
+
+	LOGP_CHAN(DDSP, LOGL_NOTICE,
+		  "RX: %dbps C%u/F%u phase=%c BIW SYSINFO A=%u timezone zone=%u (%s) DST=%u extsec=%u\n",
+		  flex_rx_bitrate(flex),
+		  flex->rx.fiw_cycle, flex->rx.fiw_frame,
+		  phase_name, a_type, zone,
+		  flex_tz_format(tz_min, text, sizeof(text)),
+		  dst, esec);
+
+	b->tz_ring_zone[b->tz_ring_idx] = zone;
+	b->tz_ring_dst[b->tz_ring_idx] = (int)dst;
+	b->tz_ring_esec[b->tz_ring_idx] = esec;
+	b->tz_ring_idx = (b->tz_ring_idx + 1) % FLEX_VOTE_RING;
+	if (b->tz_ring_count < FLEX_VOTE_RING)
+		b->tz_ring_count++;
+	for (i = 0; i < b->tz_ring_count; i++)
+		agree += (b->tz_ring_zone[i] == zone && b->tz_ring_dst[i] == (int)dst && b->tz_ring_esec[i] == esec);
+	if (agree < FLEX_VOTE_THRESHOLD)
+		return;
+
+	b->timezone_zone = zone;
+	b->timezone_offset_min = tz_min;
+	b->timezone_dst = (int)dst;
+	b->timezone_extsec = esec;
+	b->seen_timezone = 1;
+	LOGP_CHAN(DDSP, LOGL_NOTICE,
+		  "RX: flextime TZ confirmed (%d/%d agree): zone=%u (%s) DST=%u esec=%u\n",
+		  agree, b->tz_ring_count, zone,
+		  flex_tz_format(tz_min, text, sizeof(text)),
+		  dst, esec);
+	flextime_output(flex, flex->rx.polarity);
+}
+
+/* Block information word: system information (BIW 101) */
+static void flex_rx_biw_sysinfo(flex_t *flex, char phase_name, uint32_t bword)
+{
+	uint32_t a_type = (bword >> FLEX_BIW_SYSINFO_A_SHIFT) & FLEX_BIW_SYSINFO_A_MASK;
+	uint32_t info = (bword >> FLEX_BIW_SYSINFO_I_SHIFT) & FLEX_BIW_SYSINFO_I_MASK;
+
+	if (a_type == FLEX_BIW_SYSINFO_A_TIME || a_type == FLEX_BIW_SYSINFO_A_TIME_ADD) {
+		flex_rx_biw_timezone(flex, phase_name, a_type, info);
+	} else if (a_type <= FLEX_BIW_SYSINFO_A_MSG_SSID) {
+		/* A system message to the audience a_type is in this frame, its vector is the last one */
+		LOGP_CHAN(DDSP, LOGL_NOTICE,
+			  "RX: %dbps C%u/F%u phase=%c BIW SYSINFO %s I=0x%03X (I-field reserved, not used)"
+			  " (vectors at end of VF, body in MF)\n",
+			  flex_rx_bitrate(flex),
+			  flex->rx.fiw_cycle, flex->rx.fiw_frame,
+			  phase_name,
+			  flex_biw_sysinfo_a_name(a_type),
+			  info);
+		flex->rx.biw[flex->rx.polarity].sysmsg_a_type = (int)a_type;
+	} else if (a_type == FLEX_BIW_SYSINFO_A_CHAN_SETUP) {
+		/* For roaming pagers: the frame to receive on the new channel, how many frames may be carried on, and whether
+		 * this frame has a NID system message and a system message */
+		LOGP_CHAN(DDSP, LOGL_NOTICE,
+			  "RX: %dbps C%u/F%u phase=%c BIW SYSINFO ChanSetup frame_ofs=%u carry_on=%u nid=%d sysmsg=%d\n",
+			  flex_rx_bitrate(flex),
+			  flex->rx.fiw_cycle, flex->rx.fiw_frame,
+			  phase_name,
+			  info & FLEX_BIW_SYSINFO_FRAME_OFS_MASK,
+			  (info >> FLEX_BIW_SYSINFO_CARRY_ON_SHIFT) & FLEX_BIW_SYSINFO_CARRY_ON_MASK,
+			  (info >> FLEX_BIW_SYSINFO_NID_BIT) & 1,
+			  (info >> FLEX_BIW_SYSINFO_SYSMSG_BIT) & 1);
+	} else {
+		LOGP_CHAN(DDSP, LOGL_NOTICE,
+			  "RX: %dbps C%u/F%u phase=%c BIW SYSINFO %s info=0x%03X\n",
+			  flex_rx_bitrate(flex),
+			  flex->rx.fiw_cycle, flex->rx.fiw_frame,
+			  phase_name,
+			  flex_biw_sysinfo_a_name(a_type),
+			  info);
+	}
+}
+
+/* Decode the block information words after the first one, up to the first address word.  They are in any order. */
 static void flex_rx_decode_biws(flex_t *flex, const flex_phase_data_t *ph, char phase_name, int aoffset)
 {
-	int pol = flex->rx.polarity;
-	int bitrate = flex->rx.sync_baud * (flex->rx.sync_levels == 4 ? 2 : 1);
 	int bw;
 
-	flex->rx.biw[pol].sysmsg_a_type = -1; /* reset per frame */
+	flex->rx.biw[flex->rx.polarity].sysmsg_a_type = -1;
 	for (bw = 1; bw < aoffset && bw < FLEX_WORDS_PER_FRAME; bw++) {
-		uint32_t bword;
-		uint32_t btype;
+		uint32_t bword = ph->words[bw];
 
-		if (ph->status[bw] == FLEX_WORD_UNCORRECTABLE ||
-		    ph->status[bw] == FLEX_WORD_NOT_RECEIVED) {
+		if (flex_rx_word_lost(ph, bw)) {
 			LOGP_CHAN(DDSP, LOGL_DEBUG,
 				  "RX: Phase %c BIW[%d] uncorrectable.\n",
 				  phase_name, bw);
 			continue;
 		}
-
-		bword = ph->words[bw];
-		btype = flex_biw_type(bword);
-
-		switch (btype) {
-		case FLEX_BIW_TYPE_SSID1: {
-			uint32_t cov = (bword >> FLEX_BIW_SSID1_COVERAGE_SHIFT) & FLEX_BIW_SSID1_COVERAGE_MASK;
-			uint32_t lid = (bword >> FLEX_BIW_SSID1_LOCALID_SHIFT) & FLEX_BIW_SSID1_LOCALID_MASK;
-			LOGP_CHAN(DDSP, LOGL_NOTICE,
-				  "RX: %dbps C%u/F%u phase=%c BIW SSID1 LID=%u CZ=%u\n",
-				  bitrate,
-				  flex->rx.fiw_cycle, flex->rx.fiw_frame,
-				  phase_name, lid, cov);
-			flex->rx.biw[pol].local_id = lid;
-			flex->rx.biw[pol].coverage = cov;
-			flex->rx.biw[pol].seen = 1;
+		switch (flex_biw_type(bword)) {
+		case FLEX_BIW_TYPE_SSID1:
+			flex_rx_biw_ssid1(flex, phase_name, bword);
 			break;
-		}
-		case FLEX_BIW_TYPE_DATE: {
-			uint32_t year_raw = (bword >> FLEX_BIW_DATE_YEAR_SHIFT) & FLEX_BIW_DATE_YEAR_MASK;
-			uint32_t day  = (bword >> FLEX_BIW_DATE_DAY_SHIFT) & FLEX_BIW_DATE_DAY_MASK;
-			uint32_t mon  = (bword >> FLEX_BIW_DATE_MONTH_SHIFT) & FLEX_BIW_DATE_MONTH_MASK;
-			int real;
-			if (flex->biw_retro_time) {
-				/* --retro-time: TX used calendar-equivalent
-				 * year in 1994-2025, decode as-is. */
-				real = (int)year_raw + FLEX_BIW_DATE_YEAR_BASE;
-			} else {
-				/* Per §2.5.1: year field is modulo arithmetic.
-				 * 0-31 → 1994-2025, 2026-2057, 2058-2089, etc.
-				 * Determine the correct 32-year era from system clock. */
-				time_t now_t = time(NULL);
-				struct tm now_tm;
-				gmtime_r(&now_t, &now_tm);
-				int sys_year = now_tm.tm_year + 1900;
-				int era = (sys_year - FLEX_BIW_DATE_YEAR_BASE) / FLEX_BIW_DATE_YEAR_WRAP;
-				real = FLEX_BIW_DATE_YEAR_BASE + era * FLEX_BIW_DATE_YEAR_WRAP + (int)year_raw;
-				/* If decoded year is >16 years from system year,
-				 * try adjacent era (handles wrap boundary) */
-				if (real - sys_year > 16)
-					real -= FLEX_BIW_DATE_YEAR_WRAP;
-				else if (sys_year - real > 16)
-					real += FLEX_BIW_DATE_YEAR_WRAP;
-			}
-			LOGP_CHAN(DDSP, LOGL_NOTICE,
-				  "RX: %dbps C%u/F%u phase=%c BIW DATE %04d-%02u-%02u\n",
-				  bitrate,
-				  flex->rx.fiw_cycle, flex->rx.fiw_frame,
-				  phase_name,
-				  real, mon, day);
-			/* Validate and vote before promoting */
-			if (!flextime_date_valid(real, mon, day)) {
-				LOGP_CHAN(DDSP, LOGL_NOTICE,
-					  "RX: BIW DATE invalid calendar: %04d-%02u-%02u, discarding\n",
-					  real, mon, day);
-				break;
-			}
-			{
-				/* Push into date ring */
-				typeof(flex->rx.biw[pol]) *b = &flex->rx.biw[pol];
-				int ri;
-				b->date_ring_year[b->date_ring_idx] = real;
-				b->date_ring_month[b->date_ring_idx] = mon;
-				b->date_ring_day[b->date_ring_idx] = day;
-				b->date_ring_idx = (b->date_ring_idx + 1) % FLEX_VOTE_RING;
-				if (b->date_ring_count < FLEX_VOTE_RING)
-					b->date_ring_count++;
-				/* Count agreeing entries */
-				int agree = 0;
-				for (ri = 0; ri < b->date_ring_count; ri++) {
-					if (flextime_dates_agree(real, mon, day,
-						b->date_ring_year[ri], b->date_ring_month[ri],
-						b->date_ring_day[ri]))
-						agree++;
-				}
-				if (agree >= FLEX_VOTE_THRESHOLD) {
-					b->date_year = real;
-					b->date_month = mon;
-					b->date_day = day;
-					b->seen_date = 1;
-					LOGP_CHAN(DDSP, LOGL_NOTICE,
-						  "RX: flextime DATE confirmed (%d/%d agree): %04d-%02u-%02u\n",
-						  agree, b->date_ring_count, real, mon, day);
-					flextime_output(flex, pol);
-				}
-			}
+		case FLEX_BIW_TYPE_SSID2:
+			flex_rx_biw_ssid2(flex, phase_name, bword);
 			break;
-		}
-		case FLEX_BIW_TYPE_TIME: {
-			uint32_t hour = (bword >> FLEX_BIW_TIME_HOUR_SHIFT) & FLEX_BIW_TIME_HOUR_MASK;
-			uint32_t min  = (bword >> FLEX_BIW_TIME_MINUTE_SHIFT) & FLEX_BIW_TIME_MINUTE_MASK;
-			uint32_t sec  = (bword >> FLEX_BIW_TIME_SECOND_SHIFT) & FLEX_BIW_TIME_SECOND_MASK;
-			LOGP_CHAN(DDSP, LOGL_NOTICE,
-				  "RX: %dbps C%u/F%u phase=%c BIW TIME %02u:%02u:%04.1f\n",
-				  bitrate,
-				  flex->rx.fiw_cycle, flex->rx.fiw_frame,
-				  phase_name,
-				  hour, min, sec * FLEX_BIW_TIME_SECOND_STEP);
-			/* Range check */
-			if (hour > 23 || min > 59 || sec > 7) {
-				LOGP_CHAN(DDSP, LOGL_NOTICE,
-					  "RX: BIW TIME out of range: h=%u m=%u s=%u\n",
-					  hour, min, sec);
-				break;
-			}
-			/* FIW cross-check */
-			if (!flextime_fiw_validate(min, flex->rx.fiw_cycle, flex->rx.fiw_frame)) {
-				int fiw_sec = (int)(flex->rx.fiw_cycle * 240 + flex->rx.fiw_frame * 240 / 128);
-				LOGP_CHAN(DDSP, LOGL_NOTICE,
-					  "RX: BIW TIME FIW cross-check failed: BIW %02u:%02u vs FIW min %d\n",
-					  hour, min, fiw_sec / 60);
-				flex->rx.biw[pol].vote_time_count = 0;
-				break;
-			}
-			/* Forward-ticking check */
-			{
-				typeof(flex->rx.biw[pol]) *b = &flex->rx.biw[pol];
-				if (b->vote_time_count > 0) {
-					int prev = (int)(b->vote_time_hour * 60 + b->vote_time_min);
-					int curr = (int)(hour * 60 + min);
-					int delta = curr - prev;
-					if (delta < -720) delta += 1440;
-					if (delta < 0) {
-						LOGP_CHAN(DDSP, LOGL_NOTICE,
-							  "RX: BIW TIME went backward: %02u:%02u -> %02u:%02u\n",
-							  b->vote_time_hour, b->vote_time_min, hour, min);
-						b->vote_time_count = 0;
-					}
-				}
-				b->vote_time_hour = hour;
-				b->vote_time_min = min;
-				b->vote_time_sec = sec;
-				b->vote_time_count++;
-				if (b->vote_time_count >= FLEX_VOTE_THRESHOLD) {
-					b->time_hour = hour;
-					b->time_minute = min;
-					b->time_second = sec;
-					b->seen_time = 1;
-					/* Compute actual current time based on mode */
-					if (b->tmode_detected == 0) {
-						/* Standard: add frame*1.875s to BIW TIME */
-						double biw_sec = (double)min * 60.0 + (double)sec * 7.5;
-						double frame_ofs = (double)flex->rx.fiw_frame * 1.875;
-						double actual_sec = biw_sec + frame_ofs;
-						int act_min = (int)(actual_sec / 60.0);
-						double act_sec_fine = actual_sec - act_min * 60.0;
-						LOGP_CHAN(DDSP, LOGL_NOTICE,
-							  "RX: flextime TIME confirmed after %d votes: %02u:%02u:%04.1f (actual %02u:%02u:%04.1f, standard mode)\n",
-							  FLEX_VOTE_THRESHOLD, hour, min, sec * 7.5,
-							  hour, act_min, act_sec_fine);
-					} else {
-						/* Direct: BIW TIME is the actual time */
-						LOGP_CHAN(DDSP, LOGL_NOTICE,
-							  "RX: flextime TIME confirmed after %d votes: %02u:%02u:%04.1f (direct mode)\n",
-							  FLEX_VOTE_THRESHOLD, hour, min, sec * 7.5);
-					}
-					flextime_output(flex, pol);
-				}
-				/* Time mode detection: standard vs direct.
-				 * Standard: TIME is identical for all frames in a cycle.
-				 * Direct: second field changes every 4 frames.
-				 * With frame_diff >= 5, two observations are guaranteed
-				 * to be in different 4-frame groups, so in direct mode
-				 * the second field MUST differ.
-				 * Same TIME with >= 5 frame separation -> standard.
-				 * Different TIME with >= 5 frame separation -> direct.
-				 * Anchor only updates after a conclusive comparison
-				 * or on new cycle, so consecutive frames don't
-				 * overwrite it before the gap is reached. */
-				if (b->tmode_last_valid &&
-				    b->tmode_last_cycle == flex->rx.fiw_cycle) {
-					int fdiff = (int)flex->rx.fiw_frame - (int)b->tmode_last_frame;
-					if (fdiff < 0) fdiff = -fdiff;
-					if (fdiff >= 5) {
-						int same = (min == b->tmode_last_min &&
-							    sec == b->tmode_last_sec);
-						if (same) {
-							b->tmode_votes_std++;
-							b->tmode_votes_dir = 0;
-						} else {
-							b->tmode_votes_dir++;
-							b->tmode_votes_std = 0;
-						}
-						if (b->tmode_votes_std >= 3 && b->tmode_detected != 0) {
-							b->tmode_detected = 0;
-							LOGP_CHAN(DDSP, LOGL_NOTICE,
-								  "RX: flextime mode detected: STANDARD (Frame 0 time)\n");
-						}
-						if (b->tmode_votes_dir >= 3 && b->tmode_detected != 1) {
-							b->tmode_detected = 1;
-							LOGP_CHAN(DDSP, LOGL_NOTICE,
-								  "RX: flextime mode detected: DIRECT (current frame time)\n");
-						}
-						/* Update anchor after comparison */
-						b->tmode_last_min = min;
-						b->tmode_last_sec = sec;
-						b->tmode_last_frame = flex->rx.fiw_frame;
-					}
-				} else {
-					/* New cycle or first observation: set anchor */
-					b->tmode_last_min = min;
-					b->tmode_last_sec = sec;
-					b->tmode_last_frame = flex->rx.fiw_frame;
-					b->tmode_last_cycle = flex->rx.fiw_cycle;
-					b->tmode_last_valid = 1;
-				}
-			}
+		case FLEX_BIW_TYPE_DATE:
+			flex_rx_biw_date(flex, phase_name, bword);
 			break;
-		}
-		case FLEX_BIW_TYPE_SYSINFO: {
-			uint32_t a_type = (bword >> FLEX_BIW_SYSINFO_A_SHIFT) & FLEX_BIW_SYSINFO_A_MASK;
-			uint32_t info   = (bword >> FLEX_BIW_SYSINFO_I_SHIFT) & FLEX_BIW_SYSINFO_I_MASK;
-			if (a_type == FLEX_BIW_SYSINFO_A_TIME ||
-			    a_type == FLEX_BIW_SYSINFO_A_TIME_ADD) {
-				/* Time-related: I field contains timezone,
-				 * DST flag, and extended seconds.
-				 * I4-I0: Z4-Z0 timezone zone code
-				 * I5:    L0 DST flag (0=DST, 1=standard)
-				 * I7-I9: S5-S3 extended seconds */
-				uint32_t zone = info & FLEX_BIW_SYSINFO_TZ_MASK;
-				uint32_t dst  = (info >> FLEX_BIW_SYSINFO_DST_SHIFT) & FLEX_BIW_SYSINFO_DST_MASK;
-				uint32_t esec = (info >> FLEX_BIW_SYSINFO_EXTSEC_SHIFT) & FLEX_BIW_SYSINFO_EXTSEC_MASK;
-				int tz_min = flex_tz_to_minutes(zone);
-				char tzbuf[20];
-				LOGP_CHAN(DDSP, LOGL_NOTICE,
-					  "RX: %dbps C%u/F%u phase=%c BIW SYSINFO A=%u timezone zone=%u (%s) DST=%u extsec=%u\n",
-					  bitrate,
-					  flex->rx.fiw_cycle, flex->rx.fiw_frame,
-					  phase_name, a_type, zone,
-					  flex_tz_format(tz_min, tzbuf, sizeof(tzbuf)),
-					  dst, esec);
-				/* ext_sec validity note:
-				 *
-				 * ext_sec encodes the fractional-second offset between
-				 * the frame grid and the clock reference at Frame 0.
-				 * It is constant across all frames in a cycle (it does
-				 * NOT vary per frame — the pager uses its own frame
-				 * counter for sub-second current-time derivation).
-				 *
-				 * For frame-grid-synchronized transmitters: ext_sec=0.
-				 * For infrastructure with clock/frame misalignment
-				 * (GPS startup delay, simulcast, mid-hour restart):
-				 * ext_sec may be 1-7 (each unit = 0.9375s offset).
-				 *
-				 * We accept any value — no sanity gate needed since
-				 * ext_sec is an infrastructure property, not derivable
-				 * from cycle/frame position alone. */
-				/* Push into tz ring and vote */
-				{
-					typeof(flex->rx.biw[pol]) *b = &flex->rx.biw[pol];
-					int ri;
-					b->tz_ring_zone[b->tz_ring_idx] = zone;
-					b->tz_ring_dst[b->tz_ring_idx] = (int)dst;
-					b->tz_ring_esec[b->tz_ring_idx] = esec;
-					b->tz_ring_idx = (b->tz_ring_idx + 1) % FLEX_VOTE_RING;
-					if (b->tz_ring_count < FLEX_VOTE_RING)
-						b->tz_ring_count++;
-					int agree = 0;
-					for (ri = 0; ri < b->tz_ring_count; ri++) {
-						if (b->tz_ring_zone[ri] == zone &&
-						    b->tz_ring_dst[ri] == (int)dst &&
-						    b->tz_ring_esec[ri] == esec)
-							agree++;
-					}
-					if (agree >= FLEX_VOTE_THRESHOLD) {
-						b->timezone_zone = zone;
-						b->timezone_offset_min = tz_min;
-						b->timezone_dst = (int)dst;
-						b->timezone_extsec = esec;
-						b->seen_timezone = 1;
-						LOGP_CHAN(DDSP, LOGL_NOTICE,
-							  "RX: flextime TZ confirmed (%d/%d agree): zone=%u (%s) DST=%u esec=%u\n",
-							  agree, b->tz_ring_count, zone,
-							  flex_tz_format(tz_min, tzbuf, sizeof(tzbuf)),
-							  dst, esec);
-						flextime_output(flex, pol);
-					}
-				}
-			} else if (a_type <= FLEX_BIW_SYSINFO_A_MSG_SSID) {
-				/* System Message types A=0000~0011.
-				 *
-				 * When BIW101 carries A=0000~0100, the frame layout
-				 * changes per the standard:
-				 *   - System message vectors (except Secure type) are
-				 *     placed at the END of the vector field
-				 *   - System message body words are in the message field
-				 *   - Normal pager addresses/vectors precede them
-				 *
-				 * The I-field (10 bits) is message-type-specific data.
-				 * For A=0000~0011 it typically contains the system
-				 * message word count or content identifier.
-				 *
-				 * Constraints:
-				 *   - "Tone-Only Addresses cannot be transmitted in
-				 *     Frames used for transmitting System Messages."
-				 *   - "The transmission of a System Message by BIW 101
-				 *     must be one time per each phase."
-				 *   - "Even when data is frequently displayed or updated,
-				 *     it can be transmitted within other Frames."
-				 *
-				 * A-type audience:
-				 *   0000 = all pagers in system
-				 *   0001 = home area pagers only
-				 *   0010 = roaming pagers only
-				 *   0011 = SSID-specific pagers
-				 *
-				 * Can also be transmitted via Operator Messaging Address
-				 * per the operator msg decode below. */
-				LOGP_CHAN(DDSP, LOGL_NOTICE,
-					  "RX: %dbps C%u/F%u phase=%c BIW SYSINFO %s I=0x%03X (I-field reserved, not used)"
-					  " (vectors at end of VF, body in MF)\n",
-					  bitrate,
-					  flex->rx.fiw_cycle, flex->rx.fiw_frame,
-					  phase_name,
-					  flex_biw_sysinfo_a_name(a_type),
-					  info);
-				flex->rx.biw[pol].sysmsg_a_type = (int)a_type;
-			} else if (a_type == FLEX_BIW_SYSINFO_A_CHAN_SETUP) {
-				/* Channel Set Up Instruction (A=0110).
-				 *
-				 * I-field layout (10 bits):
-				 *   I5-I0 (6 bits): Frame Offset F5-F0 (1-63)
-				 *     Tells roaming pagers which frame to monitor
-				 *     on the new channel after handoff.
-				 *   I7-I6 (2 bits): Max Carry On O1-O0 (0-3)
-				 *     Max frames a roaming pager may carry on
-				 *     decoding after its assigned frame.
-				 *   I8 (1 bit): N0 — NID System Message Bit
-				 *     1 = NID system message present in this frame.
-				 *   I9 (1 bit): B0 — System Message Bit
-				 *     1 = system message present in this frame.
-				 *
-				 * Example: frame_ofs=10 carry_on=2 nid=0 sysmsg=1
-				 *   → roaming pager should tune to frame 10 on new
-				 *     channel, may carry on 2 extra frames, and a
-				 *     system message is present in this frame. */
-				uint32_t frame_ofs = info & FLEX_BIW_SYSINFO_FRAME_OFS_MASK;
-				uint32_t carry_on  = (info >> FLEX_BIW_SYSINFO_CARRY_ON_SHIFT) & FLEX_BIW_SYSINFO_CARRY_ON_MASK;
-				int nid_bit = (info >> FLEX_BIW_SYSINFO_NID_BIT) & 1;
-				int sys_bit = (info >> FLEX_BIW_SYSINFO_SYSMSG_BIT) & 1;
-				LOGP_CHAN(DDSP, LOGL_NOTICE,
-					  "RX: %dbps C%u/F%u phase=%c BIW SYSINFO ChanSetup frame_ofs=%u carry_on=%u nid=%d sysmsg=%d\n",
-					  bitrate,
-					  flex->rx.fiw_cycle, flex->rx.fiw_frame,
-					  phase_name,
-					  frame_ofs, carry_on, nid_bit, sys_bit);
-			} else {
-				LOGP_CHAN(DDSP, LOGL_NOTICE,
-					  "RX: %dbps C%u/F%u phase=%c BIW SYSINFO %s info=0x%03X\n",
-					  bitrate,
-					  flex->rx.fiw_cycle, flex->rx.fiw_frame,
-					  phase_name,
-					  flex_biw_sysinfo_a_name(a_type),
-					  info);
-			}
+		case FLEX_BIW_TYPE_TIME:
+			flex_rx_biw_time(flex, phase_name, bword);
 			break;
-		}
-		case FLEX_BIW_TYPE_SSID2: {
-			uint32_t tmf     = (bword >> FLEX_BIW_SSID2_TMF_SHIFT) & FLEX_BIW_SSID2_TMF_MASK;
-			uint32_t country = (bword >> FLEX_BIW_SSID2_COUNTRY_SHIFT) & FLEX_BIW_SSID2_COUNTRY_MASK;
-			const char *cname = flex_mcc_name(country);
-			LOGP_CHAN(DDSP, LOGL_NOTICE,
-				  "RX: %dbps C%u/F%u phase=%c BIW SSID2 CC=%u (%s) TMF=0x%X\n",
-				  bitrate,
-				  flex->rx.fiw_cycle, flex->rx.fiw_frame,
-				  phase_name, country,
-				  cname ? cname : "unknown",
-				  tmf);
-			flex->rx.biw[pol].country = country;
-			flex->rx.biw[pol].tmf = tmf;
-			flex->rx.biw[pol].seen_ssid2 = 1;
+		case FLEX_BIW_TYPE_SYSINFO:
+			flex_rx_biw_sysinfo(flex, phase_name, bword);
 			break;
-		}
 		default:
 			LOGP_CHAN(DDSP, LOGL_DEBUG,
 				  "RX: Phase %c BIW[%d] reserved type=%u data=0x%05X.\n",
-				  phase_name, bw, btype, bword);
+				  phase_name, bw, flex_biw_type(bword), bword);
 			break;
 		}
 	}
@@ -4153,306 +4088,189 @@ static void flex_rx_alpha(flex_t *flex, flex_phase_data_t *ph, char phase_name, 
 	flex_rx_alpha_reassemble(flex, phase_name, page, msg);
 }
 
-/* Numeric message */
+/* A numeric message that is received */
+typedef struct flex_rx_numeric {
+	int		first;			/* first word: the second vector word of a long address */
+	const char	*tag;			/* NUM, SNUM (special), NNUM (numbered), NSNUM (numbered special) */
+	int		n, r, s;		/* header of a numbered message; n = -1 without */
+	int		recovered;		/* words were taken from an earlier copy */
+	int		skip_bits;		/* checksum and header before the digits */
+	int		bit_count;
+	uint8_t		nibble;
+	char		digits[256];
+	int		count;			/* digits */
+	const char	*k_status;
+} flex_rx_numeric_t;
+
+/* The header of a numbered message, and the tag of the type */
+static void flex_rx_numeric_header(flex_t *flex, const flex_phase_data_t *ph, char phase_name, const flex_rx_page_t *page, flex_rx_numeric_t *num)
+{
+	uint32_t header;
+
+	num->n = -1;
+	num->tag = (page->vec_type == FLEX_VECTOR_TYPE_SPECIAL_NUM) ? "SNUM" : "NUM";
+	num->skip_bits = FLEX_NUM_OVERHEAD_BITS;
+	if (page->vec_type != FLEX_VECTOR_TYPE_NUMBERED_NUM)
+		return;
+
+	num->skip_bits = FLEX_NUM_NUMBERED_SKIP_BITS;
+	if (flex_rx_word_ok(ph, num->first)) {
+		header = ph->words[num->first];
+		num->n = (header >> FLEX_NUM_N_SHIFT) & FLEX_NUM_N_MASK;
+		num->r = (header >> FLEX_NUM_R_SHIFT) & FLEX_NUM_R_MASK;
+		num->s = (header >> FLEX_NUM_S_SHIFT) & FLEX_NUM_S_MASK;
+		LOGP_CHAN(DDSP, LOGL_DEBUG,
+			  "RX: Phase %c V=111 hdr[%d]=0x%05X: "
+			  "N=%d R=%d S=%d\n",
+			  phase_name, num->first, header,
+			  num->n, num->r, num->s);
+	}
+	num->tag = num->s ? "NSNUM" : "NNUM";
+}
+
+/* Compare the message with the last ones of the capcode, by content if it has no number.  Words that are lost are taken from an
+ * earlier copy.  Returns 1 if it was received already. */
+static int flex_rx_numeric_repeated(flex_t *flex, flex_phase_data_t *ph, char phase_name, const flex_rx_page_t *page, flex_rx_numeric_t *num)
+{
+	int words = page->mw2 - page->mw1 + 1, rc;
+	flex_rx_msg_entry_t *entry;
+
+	rc = flex_rx_check_retransmission(flex, page->capcode, num->r, num->n, page->vec_type, phase_name - 'A',
+					  &ph->words[page->mw1], &ph->status[page->mw1], words, 1, page->is_long, 0,
+					  flex->rx.fiw_cycle * 128 + flex->rx.fiw_frame);
+	if (rc == 1)
+		return 1;
+	if (rc == -1) {
+		entry = flex->rx.msg_history_match;
+		if (entry) {
+			if (words > entry->word_count)
+				words = entry->word_count;
+			memcpy(&ph->words[page->mw1], entry->words, words * sizeof(uint32_t));
+			memcpy(&ph->status[page->mw1], entry->word_status, words * sizeof(enum flex_word_status));
+		}
+		num->recovered = 1;
+	}
+	return 0;
+}
+
+static void flex_rx_add_digit(flex_rx_numeric_t *num, char digit)
+{
+	if (num->count < (int)sizeof(num->digits) - 1)
+		num->digits[num->count++] = digit;
+}
+
+/* The digits of a word, 4 bits each with the lowest first, also over the end of a word.  A lost word gives '?'. */
+static void flex_rx_numeric_word(const flex_phase_data_t *ph, int w, flex_rx_numeric_t *num)
+{
+	static const char bcd_table[16] = FLEX_NUM_BCD_TABLE;
+	int skip = (num->bit_count < num->skip_bits) ? num->skip_bits - num->bit_count : 0;
+	int b, pos;
+
+	if (flex_rx_word_lost(ph, w)) {
+		for (b = 0; b < (FLEX_BCH_DATA_BITS - skip) / 4; b++)
+			flex_rx_add_digit(num, '?');
+		num->bit_count += FLEX_BCH_DATA_BITS;
+		return;
+	}
+	for (b = skip; b < FLEX_BCH_DATA_BITS; b++) {
+		pos = (num->bit_count + b - num->skip_bits) % 4;
+		if (pos == 0)
+			num->nibble = 0;
+		num->nibble |= ((ph->words[w] >> b) & 1) << pos;
+		if (pos == 3)
+			flex_rx_add_digit(num, bcd_table[num->nibble & 0x0F]);
+	}
+	num->bit_count += FLEX_BCH_DATA_BITS;
+}
+
+/* The sum of a word for the checksum: bits 1-8, 9-16 and 17-21 */
+static uint32_t flex_rx_k_sum(uint32_t word)
+{
+	return (word & 0xFF) + ((word >> 8) & 0xFF) + ((word >> 16) & 0x1F);
+}
+
+/* The checksum K: 4 bits are in the vector and 2 in the first word (STD-43A 3.10.1.1) */
+static void flex_rx_numeric_checksum(flex_t *flex, const flex_phase_data_t *ph, char phase_name, const flex_rx_page_t *page, flex_rx_numeric_t *num)
+{
+	uint32_t received = (ph->words[page->vec_idx] >> FLEX_VEC_NUM_KBIT_SHIFT) & FLEX_VEC_NUM_KBIT_MASK;
+	uint32_t sum = 0, computed;
+	int w;
+
+	if (flex_rx_word_ok(ph, num->first)) {
+		received |= ((ph->words[num->first] >> FLEX_NUM_K54_SHIFT) & FLEX_NUM_K54_MASK) << 4;
+		if (page->is_long)
+			sum = flex_rx_k_sum(ph->words[num->first] & ~FLEX_NUM_K54_MASK);
+	}
+	for (w = page->mw1; w <= page->mw2 && w < FLEX_WORDS_PER_FRAME; w++) {
+		if (flex_rx_word_lost(ph, w)) {
+			num->k_status = ",K=incomplete";
+			return;
+		}
+		sum += flex_rx_k_sum((!page->is_long && w == num->first) ? (ph->words[w] & ~FLEX_NUM_K54_MASK) : ph->words[w]);
+	}
+
+	sum &= 0xFF;
+	computed = ~((sum & 0x3F) + (sum >> 6)) & 0x3F;
+	if (received == computed) {
+		num->k_status = ",K=OK";
+		LOGP_CHAN(DDSP, LOGL_DEBUG,
+			  "RX: Phase %c numeric K OK (K=0x%02X)\n",
+			  phase_name, received);
+	} else {
+		num->k_status = ",K=FAIL";
+		LOGP_CHAN(DDSP, LOGL_NOTICE,
+			  "RX: Phase %c numeric K MISMATCH: "
+			  "received=0x%02X computed=0x%02X\n",
+			  phase_name, received, computed);
+	}
+}
+
+/* Log and report a numeric message, a numbered one with its header */
+static void flex_rx_numeric_output(flex_t *flex, char phase_name, const flex_rx_page_t *page, const flex_rx_numeric_t *num)
+{
+	char missed[160] = "", header[40] = "";
+	int numbered = (page->vec_type == FLEX_VECTOR_TYPE_NUMBERED_NUM && num->n >= 0);
+
+	if (numbered) {
+		snprintf(header, sizeof(header), "N=%d,R=%d,S=%d", num->n, num->r, num->s);
+		if (page->grp_tag[0] == '\0')
+			flex_rx_check_sequence(flex, page->capcode, num->n, num->r,
+					       flex->rx.fiw_cycle * 128 + flex->rx.fiw_frame, missed, sizeof(missed));
+	}
+	LOGP_CHAN(DDSP, LOGL_NOTICE,
+		  "RX: %dbps cycle=%u,frame=%u,phase=%c,baud=%d,fsk=%d,polarity=%s%s%s%s%s [%09" PRIu64 "] %c%c %s%s%s \"%s\"\n",
+		  flex_rx_bitrate(flex),
+		  flex->rx.fiw_cycle, flex->rx.fiw_frame,
+		  phase_name,
+		  flex->rx.sync_baud,
+		  flex->rx.sync_levels,
+		  flex->rx.polarity ? "inverted" : "normal",
+		  page->grp_tag,
+		  num->k_status,
+		  missed,
+		  (numbered && num->recovered) ? ",RX_RECOVERED" : "",
+		  page->capcode,
+		  flex_addr_type_flag(page->aw_type, page->is_long),
+		  page->prio_flag,
+		  num->tag, numbered ? " " : "", header,
+		  num->digits);
+	give_message(flex, page->capcode, num->tag, num->digits, 1, "%s%s%s%s%s",
+		     page->grp_tag, num->k_status, missed, numbered ? "," : "", header);
+}
+
+/* Numeric message: standard, special or numbered */
 static void flex_rx_numeric(flex_t *flex, flex_phase_data_t *ph, char phase_name, const flex_rx_page_t *page)
 {
-	int bitrate = flex->rx.sync_baud * (flex->rx.sync_levels == 4 ? 2 : 1);
+	flex_rx_numeric_t num;
+	int w;
 
-	/* Numeric message decode (Spec Section 3.10.1.1, Table 3.10-1).
-	 *
-	 * Message types per vector V field:
-	 *   V=011: Standard Numeric — 4-bit BCD, 5 chars/word
-	 *   V=100: Special Format Numeric — same encoding,
-	 *          display format per pager ID-ROM
-	 *   V=111: Numbered Numeric — header (K5K4 +
-	 *          N5-N0 message number + R retrieval + S special
-	 *          format), then BCD digits from bit 11
-	 *
-	 * Word layout (Fig. 3.10.1.1.1-1, Standard/Special):
-	 *   1st word: K5 K4 a0 a1 a2 a3 b0 b1 b2 b3 c0...
-	 *   Bits 1-2 = K5,K4 (checksum overflow)
-	 *   Bits 3+ = BCD nibbles packed LSB-first
-	 *
-	 * Numbered format (Fig. 3.10.1.1.2-1):
-	 *   1st word: K5 K4 N0..N5 R0 S0 a0 a1 a2 a3...
-	 *   N = message number (0-63, displayed as N+1)
-	 *   R = retrieval flag (1=check sequence, 0=skip)
-	 *   S = special format (1=ID-ROM display format)
-	 *
-	 * BCD table (Table 3.10.2.1-1):
-	 *   0-9=digits, A=spare, B=U(urgency),
-	 *   C=space, D=hyphen, E=], F=[ */
-	if (page->mw1 <= 87 && page->mw2 <= 87) {
-		static const char bcd_table[16] = FLEX_NUM_BCD_TABLE;
-		char digits[256];
-		int di = 0, w, bit_count;
-		int skip_bits;
-		const char *num_tag;
-
-		/* Numbered numeric header extraction
-		 * (Section 3.10.1.1.2, Fig. 3.10.1.1.2-1) */
-		int num_n = -1, num_r = 0, num_s = 0;
-
-		if (page->vec_type == FLEX_VECTOR_TYPE_NUMBERED_NUM)
-			skip_bits = FLEX_NUM_NUMBERED_SKIP_BITS;
-		else
-			skip_bits = FLEX_NUM_OVERHEAD_BITS;
-
-		/* Extract N/R/S from numbered numeric header.
-		 * Header is in body[0]: for long addr at Vy (j+1),
-		 * for short addr at mw1. */
-		if (page->vec_type == FLEX_VECTOR_TYPE_NUMBERED_NUM) {
-			int num_hdr_idx = page->is_long ? (page->vec_idx + 1) : page->mw1;
-			if (num_hdr_idx < FLEX_WORDS_PER_FRAME &&
-			    (ph->status[num_hdr_idx] == FLEX_WORD_CLEAN ||
-			     ph->status[num_hdr_idx] == FLEX_WORD_CORRECTED)) {
-				uint32_t nhdr = ph->words[num_hdr_idx];
-				num_n = (nhdr >> FLEX_NUM_N_SHIFT) & FLEX_NUM_N_MASK;
-				num_r = (nhdr >> FLEX_NUM_R_SHIFT) & FLEX_NUM_R_MASK;
-				num_s = (nhdr >> FLEX_NUM_S_SHIFT) & FLEX_NUM_S_MASK;
-				LOGP_CHAN(DDSP, LOGL_DEBUG,
-					  "RX: Phase %c V=111 hdr[%d]=0x%05X: "
-					  "N=%d R=%d S=%d\n",
-					  phase_name, num_hdr_idx, nhdr,
-					  num_n, num_r, num_s);
-			}
-		}
-
-		/* Subtype tag for output:
-		 *   NUM   = standard numeric (V=011)
-		 *   SNUM  = special format numeric (V=100)
-		 *   NNUM  = numbered numeric (V=111 S=0, like NUM with sequencing)
-		 *   NSNUM = numbered special (V=111 S=1, like SNUM with sequencing) */
-		num_tag =
-			(page->vec_type == FLEX_VECTOR_TYPE_SPECIAL_NUM) ? "SNUM" :
-			(page->vec_type == FLEX_VECTOR_TYPE_NUMBERED_NUM) ?
-				(num_s ? "NSNUM" : "NNUM") : "NUM";
-
-		/* Duplicates and retransmissions of numeric messages: as a
-		 * pager, the receiver keeps the last messages of each
-		 * capcode; standard (V=011) and special (V=100) numeric
-		 * messages have no N (-1) and are told apart by content */
-		int num_recovered = 0;
-		if (page->vec_type == FLEX_VECTOR_TYPE_NUMBERED_NUM || page->vec_type == FLEX_VECTOR_TYPE_NUMERIC ||
-		    page->vec_type == FLEX_VECTOR_TYPE_SPECIAL_NUM) {
-			int rx_phase_idx = phase_name - 'A';
-			uint32_t frame_abs = flex->rx.fiw_cycle * 128 + flex->rx.fiw_frame;
-			int num_wc = page->mw2 - page->mw1 + 1;
-			int retx = flex_rx_check_retransmission(flex,
-				page->capcode, num_r, num_n, page->vec_type, rx_phase_idx,
-				&ph->words[page->mw1], &ph->status[page->mw1],
-				num_wc, 1, page->is_long, 0,
-				frame_abs);
-			if (retx == 1) {
-				/* Suppress duplicate */
-				return;
-			}
-			if (retx == -1) {
-				/* Re-decode with recovered words */
-				flex_rx_msg_entry_t *entry = flex->rx.msg_history_match;
-				if (entry) {
-					int copy_n = num_wc;
-					if (copy_n > entry->word_count)
-						copy_n = entry->word_count;
-					memcpy(&ph->words[page->mw1], entry->words,
-					       copy_n * sizeof(uint32_t));
-					memcpy(&ph->status[page->mw1], entry->word_status,
-					       copy_n * sizeof(enum flex_word_status));
-				}
-				num_recovered = 1;
-			}
-		}
-
-		bit_count = 0;
-		uint8_t nibble_acc = 0;
-
-		/* For long addresses, body[0] is at Vy (j+1)
-		 * per Section 3.9.1. Process it first. */
-		if (page->is_long && page->vec_idx + 1 < FLEX_WORDS_PER_FRAME) {
-			if (ph->status[page->vec_idx + 1] == FLEX_WORD_UNCORRECTABLE ||
-			    ph->status[page->vec_idx + 1] == FLEX_WORD_NOT_RECEIVED) {
-				/* Lost word — emit '?' for each digit that would have been here */
-				int lost_bits = FLEX_BCH_DATA_BITS - skip_bits;
-				int lost_digits = lost_bits / 4;
-				while (lost_digits-- > 0 && di < (int)sizeof(digits) - 1)
-					digits[di++] = '?';
-				bit_count = FLEX_BCH_DATA_BITS;
-			} else {
-			uint32_t dw = ph->words[page->vec_idx + 1];
-			int b;
-			for (b = 0; b < FLEX_BCH_DATA_BITS; b++) {
-				if (bit_count < skip_bits) {
-					bit_count++;
-					continue;
-				}
-				{
-					int nibble_pos = (bit_count - skip_bits) % 4;
-					if (nibble_pos == 0)
-						nibble_acc = 0;
-					nibble_acc |= ((dw >> b) & 1) << nibble_pos;
-					if (nibble_pos == 3 && di < (int)sizeof(digits) - 1)
-						digits[di++] = bcd_table[nibble_acc & 0x0F];
-				}
-				bit_count++;
-			}
-			}
-		}
-
-		/* Process remaining body words from MF */
-		for (w = page->mw1; w <= page->mw2 && w < FLEX_WORDS_PER_FRAME; w++) {
-			int b;
-			uint32_t dw;
-
-			if (ph->status[w] == FLEX_WORD_UNCORRECTABLE ||
-			    ph->status[w] == FLEX_WORD_NOT_RECEIVED) {
-				/* Lost word — emit '?' for each digit */
-				int lost_bits = FLEX_BCH_DATA_BITS;
-				if (bit_count < skip_bits)
-					lost_bits -= (skip_bits - bit_count);
-				int lost_digits = lost_bits / 4;
-				while (lost_digits-- > 0 && di < (int)sizeof(digits) - 1)
-					digits[di++] = '?';
-				bit_count += FLEX_BCH_DATA_BITS;
-				continue;
-			}
-			dw = ph->words[w];
-
-			for (b = 0; b < FLEX_BCH_DATA_BITS; b++) {
-				if (bit_count < skip_bits) {
-					bit_count++;
-					continue;
-				}
-				{
-					int nibble_pos = (bit_count - skip_bits) % 4;
-					if (nibble_pos == 0)
-						nibble_acc = 0;
-					nibble_acc |= ((dw >> b) & 1) << nibble_pos;
-					if (nibble_pos == 3 && di < (int)sizeof(digits) - 1)
-						digits[di++] = bcd_table[nibble_acc & 0x0F];
-				}
-				bit_count++;
-			}
-		}
-		digits[di] = '\0';
-
-		/* K checksum verification (Section 3.10.1.1.1).
-		 * K3-K0 from vector word, K5K4 from msg word 1 bits 0-1.
-		 * Recompute: sum 3 groups per word (bits 1-8, 9-16, 17-21),
-		 * fold 2 MSB into 6 LSB, 1's complement. */
-		{
-			uint32_t viw = ph->words[page->vec_idx];
-			uint32_t vec_k30 = (viw >> FLEX_VEC_NUM_KBIT_SHIFT) & FLEX_VEC_NUM_KBIT_MASK;
-			int body0_idx = page->is_long ? (page->vec_idx + 1) : page->mw1;
-			uint32_t k54 = 0;
-			const char *num_k_status = "";
-
-			if (body0_idx < FLEX_WORDS_PER_FRAME &&
-			    (ph->status[body0_idx] == FLEX_WORD_CLEAN ||
-			     ph->status[body0_idx] == FLEX_WORD_CORRECTED)) {
-				k54 = (ph->words[body0_idx] >> FLEX_NUM_K54_SHIFT) & FLEX_NUM_K54_MASK;
-			}
-			uint32_t rx_k = (k54 << 4) | vec_k30;
-
-			/* Recompute K over all body words */
-			uint32_t k_sum = 0;
-			int all_ok = 1;
-			if (page->is_long && body0_idx < FLEX_WORDS_PER_FRAME &&
-			    (ph->status[body0_idx] == FLEX_WORD_CLEAN ||
-			     ph->status[body0_idx] == FLEX_WORD_CORRECTED)) {
-				uint32_t dw = ph->words[body0_idx] & ~FLEX_NUM_K54_MASK; /* zero K5K4 */
-				k_sum += dw & 0xFF;
-				k_sum += (dw >> 8) & 0xFF;
-				k_sum += (dw >> 16) & 0x1F;
-			}
-			for (w = page->mw1; w <= page->mw2 && w < FLEX_WORDS_PER_FRAME; w++) {
-				uint32_t dw;
-				if (ph->status[w] == FLEX_WORD_UNCORRECTABLE ||
-				    ph->status[w] == FLEX_WORD_NOT_RECEIVED) {
-					all_ok = 0;
-					break;
-				}
-				dw = ph->words[w];
-				if (!page->is_long && w == page->mw1)
-					dw &= ~FLEX_NUM_K54_MASK; /* zero K5K4 */
-				k_sum += dw & 0xFF;
-				k_sum += (dw >> 8) & 0xFF;
-				k_sum += (dw >> 16) & 0x1F;
-			}
-
-			if (all_ok) {
-				k_sum &= 0xFF;
-				k_sum = (k_sum & 0x3F) + (k_sum >> 6);
-				uint32_t expected_k = (~k_sum) & 0x3F;
-				if (rx_k == expected_k) {
-					num_k_status = ",K=OK";
-					LOGP_CHAN(DDSP, LOGL_DEBUG,
-						  "RX: Phase %c numeric K OK (K=0x%02X)\n",
-						  phase_name, rx_k);
-				} else {
-					num_k_status = ",K=FAIL";
-					LOGP_CHAN(DDSP, LOGL_NOTICE,
-						  "RX: Phase %c numeric K MISMATCH: "
-						  "received=0x%02X computed=0x%02X\n",
-						  phase_name, rx_k, expected_k);
-				}
-			} else {
-				num_k_status = ",K=incomplete";
-			}
-
-			/* Output with subtype tag and optional sequencing fields */
-			if (page->vec_type == FLEX_VECTOR_TYPE_NUMBERED_NUM && num_n >= 0) {
-				char num_missed[160] = "";
-				if (page->grp_tag[0] == '\0')
-					flex_rx_check_sequence(flex, page->capcode, num_n, num_r,
-							       flex->rx.fiw_cycle * 128 + flex->rx.fiw_frame,
-							       num_missed, sizeof(num_missed));
-				LOGP_CHAN(DDSP, LOGL_NOTICE,
-					  "RX: %dbps cycle=%u,frame=%u,phase=%c,baud=%d,fsk=%d,polarity=%s%s%s%s%s [%09" PRIu64 "] %c%c %s N=%d,R=%d,S=%d \"%s\"\n",
-					  bitrate,
-					  flex->rx.fiw_cycle, flex->rx.fiw_frame,
-					  phase_name,
-					  flex->rx.sync_baud,
-					  flex->rx.sync_levels,
-					  flex->rx.polarity ? "inverted" : "normal",
-					  page->grp_tag,
-					  num_k_status,
-					  num_missed,
-					  num_recovered ? ",RX_RECOVERED" : "",
-					  page->capcode,
-					  flex_addr_type_flag(page->aw_type, page->is_long),
-					  page->prio_flag,
-					  num_tag, num_n, num_r, num_s,
-					  digits);
-				give_message(flex, page->capcode, num_tag, digits, 1, "%s%s%s,N=%d,R=%d,S=%d",
-					     page->grp_tag, num_k_status, num_missed, num_n, num_r, num_s);
-			} else {
-				LOGP_CHAN(DDSP, LOGL_NOTICE,
-					  "RX: %dbps cycle=%u,frame=%u,phase=%c,baud=%d,fsk=%d,polarity=%s%s%s [%09" PRIu64 "] %c%c %s \"%s\"\n",
-					  bitrate,
-					  flex->rx.fiw_cycle, flex->rx.fiw_frame,
-					  phase_name,
-					  flex->rx.sync_baud,
-					  flex->rx.sync_levels,
-					  flex->rx.polarity ? "inverted" : "normal",
-					  page->grp_tag,
-					  num_k_status,
-					  page->capcode,
-					  flex_addr_type_flag(page->aw_type, page->is_long),
-					  page->prio_flag,
-					  num_tag,
-					  digits);
-				give_message(flex, page->capcode, num_tag, digits, 1, "%s%s", page->grp_tag, num_k_status);
-			}
-		}
-	} else {
-		/* V=111 without decoded header: can't determine S,
-		 * fall back to NNUM */
-		const char *num_tag =
-			(page->vec_type == FLEX_VECTOR_TYPE_SPECIAL_NUM) ? "SNUM" :
-			(page->vec_type == FLEX_VECTOR_TYPE_NUMBERED_NUM) ? "NNUM" : "NUM";
+	memset(&num, 0, sizeof(num));
+	if (page->mw1 > 87 || page->mw2 > 87) {
+		num.tag = (page->vec_type == FLEX_VECTOR_TYPE_SPECIAL_NUM) ? "SNUM" :
+			  (page->vec_type == FLEX_VECTOR_TYPE_NUMBERED_NUM) ? "NNUM" : "NUM";
 		LOGP_CHAN(DDSP, LOGL_NOTICE,
 			  "RX: %dbps cycle=%u,frame=%u,phase=%c,baud=%d,fsk=%d,polarity=%s%s [%09" PRIu64 "] %c%c %s\n",
-			  bitrate,
+			  flex_rx_bitrate(flex),
 			  flex->rx.fiw_cycle, flex->rx.fiw_frame,
 			  phase_name,
 			  flex->rx.sync_baud,
@@ -4462,9 +4280,21 @@ static void flex_rx_numeric(flex_t *flex, flex_phase_data_t *ph, char phase_name
 			  page->capcode,
 			  flex_addr_type_flag(page->aw_type, page->is_long),
 			  page->prio_flag,
-			  num_tag);
-		give_message(flex, page->capcode, num_tag, NULL, 0, "%s", page->grp_tag);
+			  num.tag);
+		give_message(flex, page->capcode, num.tag, NULL, 0, "%s", page->grp_tag);
+		return;
 	}
+
+	num.first = page->is_long ? page->vec_idx + 1 : page->mw1;
+	flex_rx_numeric_header(flex, ph, phase_name, page, &num);
+	if (flex_rx_numeric_repeated(flex, ph, phase_name, page, &num))
+		return;
+	if (page->is_long && num.first < FLEX_WORDS_PER_FRAME)
+		flex_rx_numeric_word(ph, num.first, &num);
+	for (w = page->mw1; w <= page->mw2 && w < FLEX_WORDS_PER_FRAME; w++)
+		flex_rx_numeric_word(ph, w, &num);
+	flex_rx_numeric_checksum(flex, ph, phase_name, page, &num);
+	flex_rx_numeric_output(flex, phase_name, page, &num);
 }
 
 /* Short message, inside the vector */
@@ -5956,488 +5786,313 @@ static void flex_rx_read_data(flex_t *flex, unsigned char sym)
 		flex->rx.data_bit_counter++;
 }
 
-/* Process one demodulated symbol through the RX state machine.
- * Called once per symbol period from the PLL.
- * sym is the 4-level symbol value (0-3), already rectified for polarity. */
+/* Go back to the search for a sync */
+static void flex_rx_hunt(flex_t *flex)
+{
+	flex->rx.rx_state = RX_STATE_SYNC1;
+	flex->rx.s1_tail_count = 0;
+}
+
+/* The end of sync 1: correct the code A with its inverted copy, and take the mode of it.  Returns 1 if the sync is right. */
+static int flex_rx_finish_sync1(flex_t *flex)
+{
+	uint32_t inv_a = flex_extract_inv_a(flex->rx.sync_buf_lo, flex->rx.polarity);
+	int prev_baud = flex->rx.sync_baud, prev_levels = flex->rx.sync_levels;
+	uint32_t corrected, sync_code;
+
+	/* the error counts of the frame begin with the two copies of A */
+	memset(&flex->bch_stats, 0, sizeof(flex->bch_stats));
+	corrected = flex_combined_a_correction(flex, flex->rx.sync_a_code, inv_a);
+	if (corrected == 0)
+		return 0;
+	flex->rx.sync_a_code = corrected;
+
+	/* AFC: fit the levels to the known sync 1.  Each sync 1 decides again whether its DC is held. */
+	flex->rx.dc_held = 0;
+	flex_afc_fit(flex, corrected);
+
+	sync_code = (~corrected >> 16) & 0xFFFF;
+	if (!flex_rx_find_mode(sync_code, &flex->rx.sync_baud, &flex->rx.sync_levels)) {
+		LOGP_CHAN(DDSP, LOGL_NOTICE,
+			  "RX: combined correction "
+			  "produced unknown sync "
+			  "0x%04X, rejecting.\n",
+			  sync_code);
+		return 0;
+	}
+	if (flex->rx.sync_baud != prev_baud || flex->rx.sync_levels != prev_levels) {
+		LOGP_CHAN(DDSP, LOGL_INFO,
+			  "RX: combined correction "
+			  "changed mode: %d/%d -> %d/%d.\n",
+			  prev_baud, prev_levels,
+			  flex->rx.sync_baud,
+			  flex->rx.sync_levels);
+	}
+	return 1;
+}
+
+/* A symbol of sync 1: BS1 (32 bits), A (32), B (16) and inverted A (32), always 1600 bps.  The sync is found at the end of B,
+ * then 16 more bits complete the inverted A (s1_tail_count). */
+static void flex_rx_sync1_symbol(flex_t *flex, unsigned char sym)
+{
+	unsigned int sync_code;
+	int polarity;
+
+	/* the bits as received, without regard to the polarity */
+	flex->rx.sync_buf_hi = (flex->rx.sync_buf_hi << 1) | (flex->rx.sync_buf_lo >> 63);
+	flex->rx.sync_buf_lo = (flex->rx.sync_buf_lo << 1) | (sym < 2);
+	/* the symbol's value, in step with the register (AFC fit) */
+	afc_symbol(&flex->rx.afc, flex->rx.sym_raw);
+
+	if (flex->rx.s1_tail_count == 0) {
+		sync_code = flex_rx_sync_detect(flex, flex->rx.sync_buf_lo, &polarity);
+		if (sync_code != 0) {
+			flex->rx.polarity = polarity;
+			if (flex_rx_decode_mode(flex, sync_code, polarity))
+				flex->rx.s1_tail_count = 1;
+		}
+		return;
+	}
+	if (++flex->rx.s1_tail_count <= 16)
+		return;
+	if (!flex_rx_finish_sync1(flex)) {
+		flex->rx.s1_tail_count = 0;
+		return;
+	}
+	flex->rx.rx_state = RX_STATE_FIW;
+	flex->rx.fiw_count = 0;
+	flex->rx.fiw_rawdata = 0;
+}
+
+/* A symbol of the frame information word: 32 bits, always 1600 bps */
+static void flex_rx_fiw_symbol(flex_t *flex, unsigned char sym_rect)
+{
+	flex->rx.fiw_rawdata = (flex->rx.fiw_rawdata >> 1) | ((sym_rect > 1) ? 0x80000000U : 0);
+	/* the symbol's value (DC refit on the corrected FIW) */
+	afc_symbol(&flex->rx.afc, flex->rx.sym_raw);
+
+	if (++flex->rx.fiw_count < 32)
+		return;
+	if (flex_rx_decode_fiw(flex, flex->rx.fiw_rawdata) != 0) {
+		/* the sync is not confirmed */
+		flex_afc_release(flex, 0);
+		flex_rx_hunt(flex);
+		return;
+	}
+	flex_dc_refit_fiw(flex);
+	flex->rx.baud = flex->rx.sync_baud;
+	flex->rx.sync2_count = 0;
+	flex->rx.sync2_shiftreg = 0;
+	flex->rx.sync2_c_found = 0;
+	flex->rx.sync2_c_pos = 0;
+	flex->rx.sync2_c_errs = 0;
+	flex->rx.sync2_cinv_found = 0;
+	flex->rx.sync2_cinv_pos = 0;
+	flex->rx.sync2_cinv_errs = 0;
+	flex->rx.sync2_sym_buf_count = 0;
+	flex->rx.sync2_sym_buf_start = 0;
+	flex->rx.rx_state = RX_STATE_SYNC2;
+	LOGP_CHAN(DDSP, LOGL_DEBUG,
+		  "RX: FIW->SYNC2, symbol rate switch to %d baud.\n",
+		  flex->rx.baud);
+}
+
+/* Look for a pattern of sync 2 at the end of the received bits, with 2 errors at most.  The first match counts. */
+static void flex_rx_find_c(flex_t *flex, const char *name, uint16_t pattern, int *found, int *pos, int *errs)
+{
+	unsigned int errors = count_bits(flex->rx.sync2_shiftreg ^ pattern);
+
+	if (*found || errors > 2)
+		return;
+	*found = 1;
+	*pos = flex->rx.sync2_count;
+	*errs = (int)errors;
+	LOGP_CHAN(DDSP, LOGL_DEBUG,
+		  "RX: S2 %s detected at symbol %d/%d "
+		  "(%u bit error%s, reg=0x%04X).\n",
+		  name, flex->rx.sync2_count, flex->rx.sync_baud * 25 / 1000,
+		  errors, errors == 1 ? "" : "s",
+		  flex->rx.sync2_shiftreg);
+}
+
+/* The first symbol of the data.  The symbols since sync 1 are counted, and the count is trusted: it is corrected by one symbol
+ * only if both C and inverted C were found at the right distance, one of them without errors. */
+static int flex_rx_data_start(flex_t *flex, int s2_symbols)
+{
+	int found = flex->rx.sync2_c_found && flex->rx.sync2_cinv_found;
+	int gap = found ? flex->rx.sync2_cinv_pos - flex->rx.sync2_c_pos : 0;
+	int offset = flex->rx.sync2_cinv_pos - s2_symbols;
+
+	if (found && gap == s2_symbols / 2 && (offset == -1 || offset == 1) &&
+	    (flex->rx.sync2_c_errs == 0 || flex->rx.sync2_cinv_errs == 0)) {
+		LOGP_CHAN(DDSP, LOGL_INFO,
+			  "RX: SYNC2->DATA (%s), boundary corrected "
+			  "by %+d symbol, "
+			  "C@%d(%de), inv.C@%d(%de), "
+			  "gap=%d (expected %d), "
+			  "%d baud/%dFSK.\n",
+			  (flex->rx.sync2_c_errs == 0 && flex->rx.sync2_cinv_errs == 0) ? "C+inv.C perfect" : "C/inv.C one clean",
+			  offset,
+			  flex->rx.sync2_c_pos,
+			  flex->rx.sync2_c_errs,
+			  flex->rx.sync2_cinv_pos,
+			  flex->rx.sync2_cinv_errs,
+			  gap,
+			  s2_symbols / 2,
+			  flex->rx.sync_baud,
+			  flex->rx.sync_levels);
+		return flex->rx.sync2_cinv_pos;
+	}
+	if (!flex->rx.sync2_c_found && !flex->rx.sync2_cinv_found) {
+		LOGP_CHAN(DDSP, LOGL_NOTICE,
+			  "RX: SYNC2->DATA, neither C nor inv.C detected, "
+			  "using blind count (%d symbols, %d baud/%dFSK).\n",
+			  s2_symbols,
+			  flex->rx.sync_baud,
+			  flex->rx.sync_levels);
+	}
+	return s2_symbols;
+}
+
+/* Begin the data, with the symbols that were already received of it */
+static void flex_rx_begin_data(flex_t *flex, int s2_symbols)
+{
+	int start = flex_rx_data_start(flex, s2_symbols), k;
+
+	flex->rx.data_count = 0;
+	flex_rx_clear_phase_data(flex);
+	flex->rx.rx_state = RX_STATE_DATA;
+	memset(flex->rx.data_sym_count, 0, sizeof(flex->rx.data_sym_count));
+	memset(flex->rx.data_sym_sum, 0, sizeof(flex->rx.data_sym_sum));
+	memset(flex->rx.data_sym_sum2, 0, sizeof(flex->rx.data_sym_sum2));
+	flex->rx.data_dc_sum = 0;
+	flex->rx.data_dc_count = 0;
+	flex->rx.data_bita_close = 0;
+	flex->rx.data_bitb_close = 0;
+	flex->rx.data_sym_total = 0;
+
+	for (k = 0; k < flex->rx.sync2_sym_buf_count; k++) {
+		if (flex->rx.sync2_sym_buf_start + k < start)
+			continue;
+		flex_rx_read_data(flex, flex->rx.sync2_sym_buf[k]);
+		flex->rx.data_count++;
+	}
+	if (flex->rx.data_count > 0) {
+		LOGP_CHAN(DDSP, LOGL_DEBUG,
+			  "RX: S2->DATA boundary at symbol %d "
+			  "(nominal %d): %d symbol%s buffered "
+			  "near boundary fed into data decoder.\n",
+			  start, s2_symbols,
+			  flex->rx.data_count,
+			  flex->rx.data_count == 1 ? "" : "s");
+	}
+}
+
+/* A symbol of sync 2: 25 ms at the speed of the data, with the 16 bits C at the end of the first half and inverted C at the end
+ * of the second one (STD-43A 3.2).  Two symbols more are received, to see a late end; the symbols around the end are kept. */
+static void flex_rx_sync2_symbol(flex_t *flex, unsigned char sym_rect)
+{
+	int s2_symbols = flex->rx.sync_baud * 25 / 1000;
+	int bit_a = (sym_rect > 1), bit_b = (sym_rect == 1 || sym_rect == 2);
+
+	if (flex->rx.sync_levels == 4)
+		flex->rx.sync2_shiftreg = (uint16_t)((flex->rx.sync2_shiftreg << 2) | (bit_a << 1) | bit_b);
+	else
+		flex->rx.sync2_shiftreg = (uint16_t)((flex->rx.sync2_shiftreg << 1) | bit_a);
+
+	if (flex->rx.sync2_count >= s2_symbols - 2 && flex->rx.sync2_sym_buf_count < 4) {
+		if (flex->rx.sync2_sym_buf_count == 0)
+			flex->rx.sync2_sym_buf_start = flex->rx.sync2_count;
+		flex->rx.sync2_sym_buf[flex->rx.sync2_sym_buf_count++] = sym_rect;
+	}
+
+	flex->rx.sync2_count++;
+	if (flex->rx.sync2_count >= 16) {
+		flex_rx_find_c(flex, "C", FLEX_S2_C, &flex->rx.sync2_c_found, &flex->rx.sync2_c_pos, &flex->rx.sync2_c_errs);
+		flex_rx_find_c(flex, "inv.C", FLEX_S2_C_INV, &flex->rx.sync2_cinv_found, &flex->rx.sync2_cinv_pos, &flex->rx.sync2_cinv_errs);
+	}
+	if (flex->rx.sync2_count >= s2_symbols + 2)
+		flex_rx_begin_data(flex, s2_symbols);
+}
+
+/* Log what the demodulator measured in the data: mean and deviation of each level, and the symbols close to a threshold */
+static void flex_rx_log_data(flex_t *flex)
+{
+	double dc = (flex->rx.data_dc_count > 0) ? flex->rx.data_dc_sum / flex->rx.data_dc_count : 0.0;
+	double mean[4], sd[4];
+	int i, n;
+
+	for (i = 0; i < 4; i++) {
+		n = flex->rx.data_sym_count[i];
+		mean[i] = n > 0 ? flex->rx.data_sym_sum[i] / n : 0;
+		sd[i] = n > 1 ? sqrt(flex->rx.data_sym_sum2[i] / n - mean[i] * mean[i]) : 0;
+	}
+	LOGP_CHAN(DDSP, LOGL_INFO,
+		  "RX: DATA complete (C%u/F%u), %dbps/%dFSK, "
+		  "afc=%+.0fHz dc=%.4f env=%.4f "
+		  "sd=%.2f/%.2f/%.2f/%.2f "
+		  "close: bita=%d bitb=%d/%d.\n",
+		  flex->rx.fiw_cycle, flex->rx.fiw_frame,
+		  flex_rx_bitrate(flex), flex->rx.sync_levels,
+		  flex->rx.afc.trim, dc, flex->rx.pll_envelope,
+		  sd[0], sd[1], sd[2], sd[3],
+		  flex->rx.data_bita_close,
+		  flex->rx.data_bitb_close,
+		  flex->rx.data_sym_total);
+	LOGP_CHAN(DDSP, LOGL_DEBUG,
+		  "RX: DATA demod (C%u/F%u): "
+		  "sym_mean=%.3f/%.3f/%.3f/%.3f "
+		  "sym_n=%d/%d/%d/%d "
+		  "thr=%.4f dc_frozen=%.4f "
+		  "pos=%.4f neg=%.4f env_n=%d.\n",
+		  flex->rx.fiw_cycle, flex->rx.fiw_frame,
+		  mean[0], mean[1], mean[2], mean[3],
+		  flex->rx.data_sym_count[0],
+		  flex->rx.data_sym_count[1],
+		  flex->rx.data_sym_count[2],
+		  flex->rx.data_sym_count[3],
+		  flex->rx.pll_envelope * SLICE_THRESHOLD,
+		  flex->rx.pll_zero,
+		  flex->rx.pll_pos_level,
+		  flex->rx.pll_neg_level,
+		  flex->rx.pll_envelope_count);
+}
+
+/* A symbol of the data: 1760 ms (STD-43A 3.3) */
+static void flex_rx_data_symbol(flex_t *flex, unsigned char sym_rect)
+{
+	flex_rx_read_data(flex, sym_rect);
+	if (++flex->rx.data_count != flex->rx.sync_baud * 1760 / 1000)
+		return;
+
+	flex_rx_log_data(flex);
+	flex_rx_decode_data(flex);
+	/* The frames of a transmission follow each other: the trim and the narrow filter are held for the next sync, and
+	 * released FLEX_AFC_HOLD seconds after this frame without one */
+	flex->rx.afc_hold = 1;
+	flex->rx.afc_hold_left = (long)(FLEX_AFC_HOLD * flex->sender.samplerate);
+	flex->rx.baud = 1600;
+	flex_rx_hunt(flex);
+}
+
+/* Process a symbol (0-3, not corrected for the polarity) */
 static void flex_rx_sym(flex_t *flex, unsigned char sym)
 {
-	/* Rectify symbol for polarity */
-	unsigned char sym_rect;
-	if (flex->rx.polarity)
-		sym_rect = 3 - sym;
-	else
-		sym_rect = sym;
+	unsigned char sym_rect = flex->rx.polarity ? 3 - sym : sym;
 
 	switch (flex->rx.rx_state) {
 	case RX_STATE_SYNC1:
-	{
-		/* S1 = BS1(32) + A(32) + B(16) + inv.A(32) = 112 bits.
-		 * Always 1600 baud / 2FSK.
-		 *
-		 * The 128-bit shift register accumulates raw (non-polarity-
-		 * corrected) bits throughout.  Sync detection fires at bit 96
-		 * when the marker appears in sync_buf_lo.  After that, 16 more
-		 * symbols complete inv.A.  s1_tail_count tracks progress:
-		 *   0 = hunting (sync not yet detected)
-		 *   1..16 = counting inv.A tail after sync */
-		int bit = (sym < 2) ? 1 : 0;
-		flex->rx.sync_buf_hi = (flex->rx.sync_buf_hi << 1) |
-				       (flex->rx.sync_buf_lo >> 63);
-		flex->rx.sync_buf_lo = (flex->rx.sync_buf_lo << 1) | bit;
-		/* the symbol's value, in step with the register (AFC fit) */
-		afc_symbol(&flex->rx.afc, flex->rx.sym_raw);
-
-		if (flex->rx.s1_tail_count == 0) {
-			/* Hunting: check for sync marker */
-			unsigned int sync_code;
-			int polarity;
-			sync_code = flex_rx_sync_detect(flex,
-				flex->rx.sync_buf_lo, &polarity);
-			if (sync_code != 0) {
-				flex->rx.polarity = polarity;
-				if (flex_rx_decode_mode(flex, sync_code,
-							polarity))
-					flex->rx.s1_tail_count = 1;
-			}
-		} else if (++flex->rx.s1_tail_count > 16) {
-			/* S1 complete — extract inv.A, run combined
-			 * A/inv.A error correction.  This is the final
-			 * sync validation: if correction fails, the
-			 * sync detection was a false positive. */
-			uint32_t inv_a = flex_extract_inv_a(
-				flex->rx.sync_buf_lo,
-				flex->rx.polarity);
-
-			/* Reset BCH stats — this is the start of a new
-			 * frame.  The combined correction's BCH decodes
-			 * of A and ~inv.A are the authoritative counts. */
-			memset(&flex->bch_stats, 0, sizeof(flex->bch_stats));
-
-			uint32_t corrected = flex_combined_a_correction(
-				flex, flex->rx.sync_a_code, inv_a);
-
-			if (corrected == 0) {
-				/* Rejected — back to hunting */
-				flex->rx.s1_tail_count = 0;
-				break;
-			}
-
-			/* Validate mode from the combined-corrected A-code.
-			 * We cannot call flex_rx_decode_mode() here because
-			 * it re-extracts A from sync_buf_lo, which has shifted
-			 * 16 bits since sync detection.  Instead, derive the
-			 * sync code and compare against the already-established
-			 * mode directly. */
-			flex->rx.sync_a_code = corrected;
-			/* AFC: fit the levels to the known sync 1 (each sync 1
-			 * decides again whether its DC is held) */
-			flex->rx.dc_held = 0;
-			flex_afc_fit(flex, corrected);
-			{
-				uint32_t final_sync = (~corrected >> 16) & 0xFFFF;
-				int prev_baud = flex->rx.sync_baud;
-				int prev_levels = flex->rx.sync_levels;
-
-				/* Look up mode from corrected sync code */
-				static const struct {
-					uint16_t code;
-					int baud;
-					int levels;
-				} modes[] = {
-					{ FLEX_SYNC_A1, 1600, 2 },
-					{ FLEX_SYNC_A3, 1600, 4 },
-					{ FLEX_SYNC_A2, 3200, 2 },
-					{ FLEX_SYNC_A4, 3200, 4 },
-					{ FLEX_SYNC_REFLEX, 3200, 4 },
-					{ 0, 0, 0 }
-				};
-				int found = 0, mi;
-				for (mi = 0; modes[mi].code != 0; mi++) {
-					if (final_sync == modes[mi].code) {
-						flex->rx.sync_baud = modes[mi].baud;
-						flex->rx.sync_levels = modes[mi].levels;
-						found = 1;
-						break;
-					}
-				}
-				if (!found) {
-					/* Corrected code doesn't map to a
-					 * valid mode — reject */
-					LOGP_CHAN(DDSP, LOGL_NOTICE,
-						  "RX: combined correction "
-						  "produced unknown sync "
-						  "0x%04X, rejecting.\n",
-						  final_sync);
-					flex->rx.s1_tail_count = 0;
-					break;
-				}
-				if (final_sync == FLEX_SYNC_AR) {
-					flex->rx.s1_tail_count = 0;
-					break;
-				}
-				if (flex->rx.sync_baud != prev_baud ||
-				    flex->rx.sync_levels != prev_levels) {
-					LOGP_CHAN(DDSP, LOGL_INFO,
-						  "RX: combined correction "
-						  "changed mode: %d/%d -> %d/%d.\n",
-						  prev_baud, prev_levels,
-						  flex->rx.sync_baud,
-						  flex->rx.sync_levels);
-				}
-			}
-
-			flex->rx.rx_state = RX_STATE_FIW;
-			flex->rx.fiw_count = 0;
-			flex->rx.fiw_rawdata = 0;
-		}
+		flex_rx_sync1_symbol(flex, sym);
 		break;
-	}
-
 	case RX_STATE_FIW:
-	{
-		/* FIW: 32-bit BCH codeword, always 1600/2FSK. */
-		flex->rx.fiw_rawdata = (flex->rx.fiw_rawdata >> 1) |
-				       ((sym_rect > 1) ? 0x80000000U : 0);
-		/* the symbol's value (DC refit on the corrected FIW) */
-		afc_symbol(&flex->rx.afc, flex->rx.sym_raw);
-
-		if (++flex->rx.fiw_count == 32) {
-			if (flex_rx_decode_fiw(flex, flex->rx.fiw_rawdata) == 0) {
-				flex_dc_refit_fiw(flex);
-				flex->rx.baud = flex->rx.sync_baud;
-				flex->rx.sync2_count = 0;
-				flex->rx.sync2_shiftreg = 0;
-				flex->rx.sync2_c_found = 0;
-				flex->rx.sync2_c_pos = 0;
-				flex->rx.sync2_c_errs = 0;
-				flex->rx.sync2_cinv_found = 0;
-				flex->rx.sync2_cinv_pos = 0;
-				flex->rx.sync2_cinv_errs = 0;
-				flex->rx.sync2_sym_buf_count = 0;
-				flex->rx.sync2_sym_buf_start = 0;
-				flex->rx.rx_state = RX_STATE_SYNC2;
-				LOGP_CHAN(DDSP, LOGL_DEBUG,
-					  "RX: FIW->SYNC2, symbol rate switch to %d baud.\n",
-					  flex->rx.baud);
-			} else {
-				/* the frame information word failed: not confirmed */
-				flex_afc_release(flex, 0);
-				flex->rx.rx_state = RX_STATE_SYNC1;
-				flex->rx.s1_tail_count = 0;
-			}
-		}
+		flex_rx_fiw_symbol(flex, sym_rect);
 		break;
-	}
-
 	case RX_STATE_SYNC2:
-	{
-		/* S2: 25 ms at the data symbol rate (ARIB STD-43A Section 3.2).
-		 * S2 = BS2 + C(0xED84) + inv.BS2 + inv.C(0x127B).
-		 *
-		 * By this point the PLL is already well-synchronized: it locked
-		 * during S1 (112 symbols of BS1+A+B+inv.A at 1600 baud), then
-		 * tracked 48 more symbols of FIW.  The only disruption is the
-		 * baud rate switch (1600 → data rate), and BS2's alternating
-		 * pattern re-trains the PLL at the new rate before C arrives.
-		 * Corrections here should be extremely rare.
-		 *
-		 * S2 is symmetric: first half = BS2 + C, second half = inv.BS2 + inv.C.
-		 * Distance from C-end to inv.C-end is always s2_symbols/2.
-		 * In a correctly-synced signal, inv.C ends at exactly s2_symbols —
-		 * the same position as the blind symbol count.  The normal outcome
-		 * is that detection confirms the blind count, or falls back to it.
-		 *
-		 * We scan the full window (nominal + 2 symbols), record where
-		 * C and inv.C are found, and only correct if the evidence is
-		 * unambiguous: both patterns perfect (0 errors), at the exact
-		 * expected distance, with a small offset from nominal.
-		 *
-		 * S2 component breakdown (in decoded bits / symbols):
-		 *   Mode        BS2   C    inv.BS2  inv.C  Total sym
-		 *   A1 (1600/2) :  4 + 16 +   4   + 16   = 40
-		 *   A2 (3200/2) : 24 + 16 +  24   + 16   = 80
-		 *   A3 (3200/4) : 12 +  8 +  12   +  8   = 40
-		 *   A4 (6400/4) : 32 +  8 +  32   +  8   = 80 */
-		int s2_symbols = flex->rx.sync_baud * 25 / 1000;
-		int s2_half = s2_symbols / 2;
-
-		/* Scan window: nominal + 2 symbols.  We are already synced
-		 * from S1, so this margin is a safety net, not an expectation. */
-		int s2_window = s2_symbols + 2;
-
-		/* Extract decoded bit(s) from this symbol and shift into
-		 * the 16-bit C pattern shift register.
-		 * 2FSK: 1 bit per symbol (bit_a only).
-		 * 4FSK: 2 bits per symbol (bit_a=MSB, bit_b=LSB via Gray). */
-		int bit_a = (sym_rect > 1);
-
-		if (flex->rx.sync_levels == 4) {
-			int bit_b = (sym_rect == 1) || (sym_rect == 2);
-			flex->rx.sync2_shiftreg = (uint16_t)(
-				(flex->rx.sync2_shiftreg << 2) |
-				(bit_a << 1) | bit_b);
-		} else {
-			flex->rx.sync2_shiftreg = (uint16_t)(
-				(flex->rx.sync2_shiftreg << 1) | bit_a);
-		}
-
-		/* Buffer symbols around the nominal boundary [nominal-2 .. nominal+2).
-		 * These may be data symbols if the boundary is earlier than nominal,
-		 * or S2 tail if the boundary is later.  We decide at the end. */
-		if (flex->rx.sync2_count >= s2_symbols - 2 &&
-		    flex->rx.sync2_sym_buf_count < 4) {
-			if (flex->rx.sync2_sym_buf_count == 0)
-				flex->rx.sync2_sym_buf_start = flex->rx.sync2_count;
-			flex->rx.sync2_sym_buf[flex->rx.sync2_sym_buf_count++] = sym_rect;
-		}
-
-		flex->rx.sync2_count++;
-
-		/* Correlate against both C and inv.C patterns for diagnostics.
-		 * We record positions but do NOT transition yet — we always
-		 * scan the full window before making a decision.
-		 * Detection threshold ≤2 errors is for logging only;
-		 * correction requires 0 errors (see decision logic below). */
-		if (flex->rx.sync2_count >= 16) {
-			/* Check for C (first half) — take first match only */
-			if (!flex->rx.sync2_c_found) {
-				unsigned int c_errs = count_bits(
-					flex->rx.sync2_shiftreg ^ FLEX_S2_C);
-				if (c_errs <= 2) {
-					flex->rx.sync2_c_found = 1;
-					flex->rx.sync2_c_pos = flex->rx.sync2_count;
-					flex->rx.sync2_c_errs = (int)c_errs;
-					LOGP_CHAN(DDSP, LOGL_DEBUG,
-						  "RX: S2 C detected at symbol %d/%d "
-						  "(%u bit error%s, reg=0x%04X).\n",
-						  flex->rx.sync2_count, s2_symbols,
-						  c_errs, c_errs == 1 ? "" : "s",
-						  flex->rx.sync2_shiftreg);
-				}
-			}
-
-			/* Check for inv.C (second half) — take first match only */
-			if (!flex->rx.sync2_cinv_found) {
-				unsigned int errs = count_bits(
-					flex->rx.sync2_shiftreg ^ FLEX_S2_C_INV);
-				if (errs <= 2) {
-					flex->rx.sync2_cinv_found = 1;
-					flex->rx.sync2_cinv_pos = flex->rx.sync2_count;
-					flex->rx.sync2_cinv_errs = (int)errs;
-					LOGP_CHAN(DDSP, LOGL_DEBUG,
-						  "RX: S2 inv.C detected at symbol %d/%d "
-						  "(%u bit error%s, reg=0x%04X).\n",
-						  flex->rx.sync2_count, s2_symbols,
-						  errs, errs == 1 ? "" : "s",
-						  flex->rx.sync2_shiftreg);
-				}
-			}
-		}
-
-		/* End of scan window — make the boundary decision. */
-		if (flex->rx.sync2_count >= s2_window) {
-			int boundary = s2_symbols;  /* default: nominal (blind count) */
-			int correction = 0;
-			const char *reason = "blind";
-
-			/* Decision logic: we are already synced from S1 and do not
-			 * expect corrections here.  The blind symbol count is the
-			 * correct baseline.  We only override it when the evidence
-			 * is strong — anything less falls back to nominal.
-			 *
-			 * C and inv.C are raw 16-bit correlation patterns, NOT
-			 * BCH-protected.  We use them as redundant copies (like
-			 * A/inv.A): if at least one is clean (0 errors), we
-			 * trust its timing position.
-			 *
-			 * Correction criteria (ALL must hold):
-			 *   1. Both C and inv.C detected (≤2 errors each).
-			 *   2. At least one has 0 bit errors.
-			 *   3. Gap between them = exactly s2_half.
-			 *   4. Offset from nominal is ±1 (not ±0, not ±2). */
-			if (flex->rx.sync2_c_found && flex->rx.sync2_cinv_found) {
-				int gap = flex->rx.sync2_cinv_pos - flex->rx.sync2_c_pos;
-				int offset = flex->rx.sync2_cinv_pos - s2_symbols;
-				int best_errs = (flex->rx.sync2_c_errs < flex->rx.sync2_cinv_errs)
-					? flex->rx.sync2_c_errs : flex->rx.sync2_cinv_errs;
-
-				if (best_errs == 0 &&
-				    gap == s2_half &&
-				    offset != 0 &&
-				    offset >= -1 && offset <= 1) {
-					boundary = flex->rx.sync2_cinv_pos;
-					correction = offset;
-					reason = (flex->rx.sync2_c_errs == 0 &&
-						  flex->rx.sync2_cinv_errs == 0)
-						? "C+inv.C perfect"
-						: "C/inv.C one clean";
-				}
-				/* else: detected but not clean enough to correct */
-			}
-			/* else: neither found → nominal */
-
-			/* Transition to DATA */
-			flex->rx.data_count = 0;
-			flex_rx_clear_phase_data(flex);
-			flex->rx.rx_state = RX_STATE_DATA;
-			memset(flex->rx.data_sym_count, 0, sizeof(flex->rx.data_sym_count));
-			memset(flex->rx.data_sym_sum, 0, sizeof(flex->rx.data_sym_sum));
-			memset(flex->rx.data_sym_sum2, 0, sizeof(flex->rx.data_sym_sum2));
-			flex->rx.data_dc_sum = 0;
-			flex->rx.data_dc_count = 0;
-			flex->rx.data_bita_close = 0;
-			flex->rx.data_bitb_close = 0;
-			flex->rx.data_sym_total = 0;
-
-			/* Log only when something noteworthy happens.
-			 * Normal case (no correction) is silent — blind
-			 * count is the expected baseline. */
-			if (correction != 0) {
-				LOGP_CHAN(DDSP, LOGL_INFO,
-					  "RX: SYNC2->DATA (%s), boundary corrected "
-					  "by %+d symbol%s, "
-					  "C@%d(%de), inv.C@%d(%de), "
-					  "gap=%d (expected %d), "
-					  "%d baud/%dFSK.\n",
-					  reason, correction,
-					  (correction == 1 || correction == -1) ? "" : "s",
-					  flex->rx.sync2_c_pos,
-					  flex->rx.sync2_c_errs,
-					  flex->rx.sync2_cinv_pos,
-					  flex->rx.sync2_cinv_errs,
-					  flex->rx.sync2_c_found && flex->rx.sync2_cinv_found ?
-						flex->rx.sync2_cinv_pos - flex->rx.sync2_c_pos : 0,
-					  s2_half,
-					  flex->rx.sync_baud,
-					  flex->rx.sync_levels);
-			} else if (!flex->rx.sync2_c_found && !flex->rx.sync2_cinv_found) {
-				LOGP_CHAN(DDSP, LOGL_NOTICE,
-					  "RX: SYNC2->DATA, neither C nor inv.C detected, "
-					  "using blind count (%d symbols, %d baud/%dFSK).\n",
-					  s2_symbols,
-					  flex->rx.sync_baud,
-					  flex->rx.sync_levels);
-			}
-
-			/* Replay buffered symbols that fall AFTER the decided
-			 * boundary.  The buffer starts at sync2_sym_buf_start
-			 * (which is s2_symbols - 2).  Symbols at positions
-			 * >= boundary are data; symbols < boundary are S2 tail. */
-			{
-				int k;
-				int replay_count = 0;
-				for (k = 0; k < flex->rx.sync2_sym_buf_count; k++) {
-					int sym_pos = flex->rx.sync2_sym_buf_start + k;
-					if (sym_pos >= boundary) {
-						flex_rx_read_data(flex,
-							flex->rx.sync2_sym_buf[k]);
-						flex->rx.data_count++;
-						replay_count++;
-					}
-				}
-				if (replay_count > 0) {
-					LOGP_CHAN(DDSP, LOGL_DEBUG,
-						  "RX: S2->DATA boundary at symbol %d "
-						  "(nominal %d): %d symbol%s buffered "
-						  "near boundary fed into data decoder.\n",
-						  boundary, s2_symbols,
-						  replay_count,
-						  replay_count == 1 ? "" : "s");
-				}
-			}
-		}
+		flex_rx_sync2_symbol(flex, sym_rect);
 		break;
-	}
-
 	case RX_STATE_DATA:
-	{
-		/* Data: 1760 ms at the data symbol rate (ARIB STD-43A Section 3.3).
-		 * sync_baud is the SYMBOL rate, so:
-		 *   sync_baud * 1760 / 1000 = number of SYMBOLS in data portion.
-		 *
-		 * Per standard:
-		 *   A1 (1600bps/2FSK): 1600 baud → 2816 symbols (= 2816 bits)
-		 *   A2 (3200bps/2FSK): 3200 baud → 5632 symbols (= 5632 bits)
-		 *   A3 (3200bps/4FSK): 1600 baud → 2816 symbols (= 5632 bits)
-		 *   A4 (6400bps/4FSK): 3200 baud → 5632 symbols (= 11264 bits)
-		 *
-		 * Each symbol produces 1 bit (2FSK) or 2 bits (4FSK).
-		 * flex_rx_read_data() handles the bit extraction per symbol. */
-		flex_rx_read_data(flex, sym_rect);
-
-		if (++flex->rx.data_count == flex->rx.sync_baud * 1760 / 1000) {
-			int bps = flex->rx.sync_baud * (flex->rx.sync_levels == 4 ? 2 : 1);
-			double afc_corr = flex->rx.afc.trim;	/* the AFC's trim (Hz) */
-			double data_dc = (flex->rx.data_dc_count > 0) ?
-				flex->rx.data_dc_sum / flex->rx.data_dc_count : 0.0;
-			double sa[4], sd[4];
-			int si;
-			for (si = 0; si < 4; si++) {
-				int n = flex->rx.data_sym_count[si];
-				sa[si] = n > 0 ? flex->rx.data_sym_sum[si] / n : 0;
-				sd[si] = n > 1 ? sqrt(flex->rx.data_sym_sum2[si] / n - sa[si] * sa[si]) : 0;
-			}
-			/* Per-frame demodulator statistics log (INFO level).
-			 *   dc:    residual DC in the DC-corrected signal (should be ~0)
-			 *   env:   signal envelope (mean |sample| from S1 preamble)
-			 *   sd:    per-level standard deviation [sym0/sym1/sym2/sym3]
-			 *          (high sd on one level = slicer threshold problem)
-			 *   bita:  symbols where bit_a vote margin < 60% (zero-crossing errors)
-			 *   bitb:  symbols where bit_b vote margin < 60% / total symbols
-			 *          (inner/outer threshold errors — the 4FSK-specific metric) */
-			LOGP_CHAN(DDSP, LOGL_INFO,
-				  "RX: DATA complete (C%u/F%u), %dbps/%dFSK, "
-				  "afc=%+.0fHz dc=%.4f env=%.4f "
-				  "sd=%.2f/%.2f/%.2f/%.2f "
-				  "close: bita=%d bitb=%d/%d.\n",
-				  flex->rx.fiw_cycle, flex->rx.fiw_frame,
-				  bps, flex->rx.sync_levels,
-				  afc_corr, data_dc, flex->rx.pll_envelope,
-				  sd[0], sd[1], sd[2], sd[3],
-				  flex->rx.data_bita_close,
-				  flex->rx.data_bitb_close,
-				  flex->rx.data_sym_total);
-			/* Detailed demodulator internals (DEBUG level).
-			 *   sym_mean: mean sample value per slicer bin [sym0/sym1/sym2/sym3]
-			 *             ideal: -env / -env/3 / +env/3 / +env (~-0.87/-0.29/+0.29/+0.87)
-			 *   sym_n:   number of samples classified into each bin
-			 *            (unequal counts reveal DC offset or threshold misplacement)
-			 *   thr:     inner/outer slicer threshold (env * 0.667)
-			 *   dc_frozen: DC offset value frozen at DATA entry (from S1 preamble)
-			 *   pos/neg: mean positive/negative sample levels from S1 (asymmetry check)
-			 *   env_n:   total samples used to compute envelope during S1 */
-			LOGP_CHAN(DDSP, LOGL_DEBUG,
-				  "RX: DATA demod (C%u/F%u): "
-				  "sym_mean=%.3f/%.3f/%.3f/%.3f "
-				  "sym_n=%d/%d/%d/%d "
-				  "thr=%.4f dc_frozen=%.4f "
-				  "pos=%.4f neg=%.4f env_n=%d.\n",
-				  flex->rx.fiw_cycle, flex->rx.fiw_frame,
-				  sa[0], sa[1], sa[2], sa[3],
-				  flex->rx.data_sym_count[0],
-				  flex->rx.data_sym_count[1],
-				  flex->rx.data_sym_count[2],
-				  flex->rx.data_sym_count[3],
-				  flex->rx.pll_envelope * SLICE_THRESHOLD,
-				  flex->rx.pll_zero,
-				  flex->rx.pll_pos_level,
-				  flex->rx.pll_neg_level,
-				  flex->rx.pll_envelope_count);
-			flex_rx_decode_data(flex);
-			/* A frame received: the AFC reception is confirmed. The
-			 * frames of a transmission follow each other: the trim and
-			 * the narrow filter are held for the next one's sync, and
-			 * released FLEX_AFC_HOLD seconds after this frame without
-			 * one (the transmission ended) */
-			flex->rx.afc_hold = 1;
-			flex->rx.afc_hold_left = (long)(FLEX_AFC_HOLD * flex->sender.samplerate);
-			/* Return to sync hunting at 1600 baud / 2FSK */
-			flex->rx.baud = 1600;
-			flex->rx.rx_state = RX_STATE_SYNC1;
-			flex->rx.s1_tail_count = 0;
-		}
+		flex_rx_data_symbol(flex, sym_rect);
 		break;
-	}
 	}
 }
 
