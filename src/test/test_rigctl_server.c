@@ -57,7 +57,7 @@ static void test_serial(void)
 	static rigctl_server_t srv;
 	rigctl_callbacks_t cb = { .set_rx_freq = tune };
 	char endpoint[128];
-	int terminal = posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK), other;
+	int terminal = posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK), other[4], i, lost = 0;
 
 	if (terminal < 0 || grantpt(terminal) || unlockpt(terminal)) {
 		check(0, "pseudo terminal");
@@ -80,11 +80,16 @@ static void test_serial(void)
 	close(terminal);
 	rigctl_server_poll(&srv);
 	check(srv.clients[0].fd == RIGCTL_FD_NONE, "serial endpoint closed when the device is gone");
-	/* the next descriptor opened gets the number of the closed one */
-	other = open("/dev/null", O_RDONLY);
+	/* the next descriptors opened get the numbers of the closed ones */
+	for (i = 0; i < 4; i++)
+		other[i] = open("/dev/null", O_RDONLY);
 	rigctl_server_cleanup(&srv);
-	check(fcntl(other, F_GETFD) >= 0, "another file stays open at the end");
-	close(other);
+	for (i = 0; i < 4; i++) {
+		if (fcntl(other[i], F_GETFD) < 0)
+			lost++;
+		close(other[i]);
+	}
+	check(!lost, "other files stay open at the end");
 }
 
 /* A client that reads late gets every byte of the answers, in order */
