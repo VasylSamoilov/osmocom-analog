@@ -261,6 +261,7 @@ int main(void)
 	fm_init(0);
 	if (call_init("test", 0, 0, 0, 0, argv, 0, "german") < 0)
 		return 1;
+	call_echo_suppressor_used();
 	check(calls_control_add("net") == 0 && control_start("test", "1", "./test_calls_control.sock") == 0, "offered");
 	fd = socket(AF_UNIX, SOCK_STREAM, 0);
 	if (connect(fd, (struct sockaddr *)&a, sizeof(a)) < 0)

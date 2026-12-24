@@ -228,6 +228,7 @@ int dsp_init_sender(nmt_t *nmt, double deviation_factor)
 
 	/* attack (3ms) and recovery time (13.5ms) according to NMT specs */
 	setup_compandor(&nmt->cstate, 8000, 3.0, 13.5);
+	call_echo_suppressor_used();
 	/* The expander is linear (+-1 dB) from +3 dB to -55 dB re the reference level (NMT Doc 900-4
 	 * 5.25.1). It restores up to what the radio carries (the maximum deviation) and no more: a higher
 	 * ceiling (9.99 = +20 dB) gave gain that only fed acoustic loops between phones, on air. */

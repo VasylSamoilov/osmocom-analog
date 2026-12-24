@@ -320,6 +320,18 @@ static process_t *get_process(int callref)
 
 /* ===== Echo Suppressor Functions ===== */
 
+static int echo_suppressor_used;
+
+void call_echo_suppressor_used(void)
+{
+	echo_suppressor_used = 1;
+}
+
+int call_echo_suppressor_is_used(void)
+{
+	return echo_suppressor_used;
+}
+
 /* Get echo suppressor wrapper for a callref */
 echo_suppressor_wrapper_t *call_get_echo_suppressor_wrapper(int callref)
 {

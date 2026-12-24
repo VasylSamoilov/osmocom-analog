@@ -342,6 +342,7 @@ int dsp_init_sender(amps_t *amps, int tolerant)
 
 	/* attack (3ms) and recovery time (13.5ms) according to amps specs */
 	setup_compandor(&amps->cstate, 8000, 3.0, 13.5);
+	call_echo_suppressor_used();
 	if (!tacs) {
 		/* the gain is ready when a word starts, and loud speech is held below the voice limit, syllable
 		 * by syllable (see AMPS_TX_KNEE_DB) */

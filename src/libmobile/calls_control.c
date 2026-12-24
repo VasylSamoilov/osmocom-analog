@@ -285,7 +285,7 @@ int calls_control_add(const char *name)
 	snprintf(network, sizeof(network), "%s", name);
 	snprintf(calls_path, sizeof(calls_path), "%s/calls", network);
 	snprintf(echo_path, sizeof(echo_path), "%s/calls/echo", network);
-	if (control_add(&calls) < 0 || control_add(&new_calls_echo) < 0) {
+	if (control_add(&calls) < 0 || (call_echo_suppressor_is_used() && control_add(&new_calls_echo) < 0)) {
 		calls_control_remove();
 		return -EEXIST;
 	}
@@ -329,7 +329,7 @@ void calls_control_poll(void)
 		unused->callref = callref;
 		if (control_add(&unused->c) < 0)
 			unused->callref = 0;
-		else
+		else if (call_echo_suppressor_is_used())
 			control_add(&unused->echo);
 	}
 }

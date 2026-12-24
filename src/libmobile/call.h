@@ -94,6 +94,9 @@ typedef struct {
 } echo_suppressor_wrapper_t;
 
 echo_suppressor_wrapper_t *call_get_echo_suppressor_wrapper(int callref);
+/* A network that gives the audio of its calls to the two functions below says so before its calls */
+void call_echo_suppressor_used(void);
+int call_echo_suppressor_is_used(void);
 void call_echo_suppressor_tx(int callref, sample_t *samples, int count);
 void call_echo_suppressor_rx(int callref, sample_t *samples, int count);
 
