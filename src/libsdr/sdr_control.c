@@ -132,7 +132,8 @@ static const setting_t direction_settings[] = {
 	{ .name = "bandwidth", .type = SETTING_DOUBLE, .offset = offsetof(direction_cfg_t, bandwidth), .apply = SETTING_LIVE, .unit = "Hz",
 	  .help = "analog bandwidth; 0: chosen by the program at its start" },
 	SETTING(direction_cfg_t, lo_offset, SETTING_DOUBLE, "Hz", "offset of the local oscillator asked for, 0: none or chosen by the program"),
-	SETTING(direction_cfg_t, ppm, SETTING_DOUBLE, "ppm", "frequency correction"),
+	{ .name = "ppm", .type = SETTING_DOUBLE, .offset = offsetof(direction_cfg_t, ppm), .min = -SDR_MAX_PPM, .max = SDR_MAX_PPM,
+	  .apply = SETTING_LIVE, .unit = "ppm", .help = "frequency correction" },
 	SETTING(direction_cfg_t, upconverter, SETTING_DOUBLE, "Hz", "offset of an upconverter before the device"),
 	{ .name = NULL }
 };
@@ -251,8 +252,18 @@ static int direction_apply(void *obj, const void *cfg, char *why, size_t len)
 			goto undo_bandwidth;
 		}
 	}
+	if (c->ppm != old.ppm) {
+		rc = sdr_set_ppm(tx, c->ppm);
+		if (rc < 0) {
+			snprintf(why, len, "ppm: the device refused it");
+			goto undo_gain;
+		}
+	}
 	return 0;
 
+undo_gain:
+	if (c->gain != old.gain)
+		sdr_set_gain(tx, isfinite(was.gain) ? was.gain : old.gain);
 undo_bandwidth:
 	if (c->bandwidth != old.bandwidth)
 		sdr_set_bandwidth(tx, was.bandwidth);
@@ -262,10 +273,12 @@ undo_antenna:
 	/* also that a value was left to the program or to the device */
 	if (tx) {
 		sdr_config->tx_antenna = before.tx_antenna;
+		sdr_config->tx_gain = before.tx_gain;
 		sdr_config->tx_bandwidth = before.tx_bandwidth;
 		sdr_config->tx_bandwidth_given = before.tx_bandwidth_given;
 	} else {
 		sdr_config->rx_antenna = before.rx_antenna;
+		sdr_config->rx_gain = before.rx_gain;
 		sdr_config->rx_bandwidth = before.rx_bandwidth;
 		sdr_config->rx_bandwidth_given = before.rx_bandwidth_given;
 	}

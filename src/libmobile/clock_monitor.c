@@ -155,7 +155,7 @@ void clock_monitor_start(const char *protocol, double carrier)
 	cm.on = 1;
 	cm.src = -1;
 	cm.carrier = carrier;
-	cm.static_ppm = sdr_get_tx_ppm();
+	cm.static_ppm = sdr_config ? sdr_config->tx_ppm : 0.0;
 	cm.trim_mode = sdr_config ? sdr_config->clock_trim : 0;
 	cm.ntps.state = CLOCK_NTP_UNKNOWN;
 	cm.ntp_shown_state = CLOCK_NTP_UNKNOWN;
@@ -326,7 +326,7 @@ static void evaluate(double now)
 		     step, step * cm.carrier / 1e6, cm.static_ppm + cm.tr.applied, cm.tr.residual, cm.tr.bound, utc.span / 60.0, cm.tr.steps);
 		return;
 	}
-	if (sdr_set_tx_ppm(cm.static_ppm + cm.tr.applied) < 0) {
+	if (sdr_set_tx_trim(cm.tr.applied) < 0) {
 		cm.trim_failed = 1;
 		cm.tr.applied -= step;
 		LOGP(DSDR, LOGL_NOTICE, "Clock: the carrier can't be trimmed on this device; the trim is off.\n");
@@ -346,6 +346,12 @@ void clock_monitor_poll(void)
 	if (!cm.on || now - cm.last_check < 1.0)
 		return;
 	cm.last_check = now;
+	/* another correction was set (sdr_set_ppm()): the trim starts anew from it */
+	if (sdr_config && sdr_config->tx_ppm != cm.static_ppm) {
+		cm.static_ppm = sdr_config->tx_ppm;
+		clock_trim_init(&cm.tr);
+		cm.warned_carrier = 0;
+	}
 #ifdef TEST_TRIM_EVERY_S
 	/* test hook (a build of its own): a trim step every TEST_TRIM_EVERY_S s from 60 s on, 0.1 ppm
 	 * each, a triangle between -0.5 and +0.5 ppm around --sdr-ppm, each call timed */
@@ -363,7 +369,7 @@ void clock_monitor_poll(void)
 			phase = ++k % 20;
 			ppm = 0.1 * ((phase <= 5) ? phase : (phase <= 15) ? 10 - phase : phase - 20);
 			clock_gettime(CLOCK_MONOTONIC, &a);
-			sdr_set_tx_ppm(cm.static_ppm + ppm);
+			sdr_set_tx_trim(ppm);
 			clock_gettime(CLOCK_MONOTONIC, &b);
 			LOGP(DSDR, LOGL_NOTICE, "Test trim %d: %+.1f ppm, the call took %.2f ms\n", k, ppm,
 			     (b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6);

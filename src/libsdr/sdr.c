@@ -3973,20 +3973,65 @@ void sdr_clock_poll(void)
 #endif
 }
 
-double sdr_get_tx_ppm(void)
+/* a driver that tunes anew for another correction; the frequency is the one it has */
+static int retune_for_ppm(int tx, double ppm)
 {
-#ifdef HAVE_UHD
-	if (tx_driver == 1)
-		return uhd_get_tx_ppm();
+	int driver = tx ? tx_driver : rx_driver;
+	int rc = -ENOTSUP;
+
+#ifdef HAVE_SOAPY
+	if (driver == 2)
+		rc = soapy_set_ppm(tx, ppm);
 #endif
-	return sdr_config ? sdr_config->tx_ppm : 0.0;
+#ifdef HAVE_RTLSDR
+	if (driver == 4) {
+		rtl_set_ppm(ppm);
+		rc = 0;
+	}
+#endif
+	if (rc < 0)
+		return rc;
+	return tx ? sdr_set_tx_frequency(tx_centre + sdr_config->tx_upconverter + tx_band_shift)
+		  : sdr_set_rx_frequency(rx_centre + sdr_config->rx_upconverter + rx_band_shift);
 }
 
-int sdr_set_tx_ppm(double ppm)
+int sdr_set_ppm(int tx, double ppm)
+{
+	int driver = tx ? tx_driver : rx_driver;
+	double before = tx ? sdr_config->tx_ppm : sdr_config->rx_ppm;
+	int rc;
+
+	if (!isfinite(ppm) || fabs(ppm) > SDR_MAX_PPM)
+		return -EINVAL;
+	if (driver != 1 && driver != 2 && driver != 4)
+		return driver ? -ENOTSUP : -ENODEV;
+#ifdef HAVE_UHD
+	if (driver == 1)
+		rc = uhd_set_ppm(tx, ppm);
+	else
+#endif
+	{
+		rc = retune_for_ppm(tx, ppm);
+		if (rc < 0)
+			retune_for_ppm(tx, before);
+	}
+	if (rc < 0) {
+		LOGP(DSDR, LOGL_ERROR, "%s correction %+.3f ppm: the device refused it.\n", tx ? "TX" : "RX", ppm);
+		return rc;
+	}
+	if (tx)
+		sdr_config->tx_ppm = ppm;
+	else
+		sdr_config->rx_ppm = ppm;
+	LOGP(DSDR, LOGL_NOTICE, "%s correction is %+.3f ppm.\n", tx ? "TX" : "RX", ppm);
+	return 0;
+}
+
+int sdr_set_tx_trim(double ppm)
 {
 #ifdef HAVE_UHD
 	if (tx_driver == 1)
-		return uhd_set_tx_ppm(ppm);
+		return uhd_set_ppm(1, sdr_config->tx_ppm + ppm);
 #endif
 	(void)ppm;
 	return -ENOTSUP;

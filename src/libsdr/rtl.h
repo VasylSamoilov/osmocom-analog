@@ -18,5 +18,6 @@ struct sdr_front_end;
 int rtl_get_front_end(struct sdr_front_end *f);
 int rtl_set_gain(double gain);
 int rtl_set_bandwidth(double bandwidth);
+void rtl_set_ppm(double ppm);
 
 #endif

@@ -61,6 +61,7 @@ What can be changed while the program runs:
 | `sdr/rx.gain`, `sdr/tx.gain` | the gain in dB, from `gain_min` to `gain_max` of the device. With `--sdr-rx-rtl` 0 is the automatic gain |
 | `sdr/rx.bandwidth`, `sdr/tx.bandwidth` | the analog filter in Hz; a device may lose or disturb some samples while it sets the filter |
 | `sdr/rx.antenna`, `sdr/tx.antenna` | one of `antennas`; not with `--sdr-rx-rtl` |
+| `sdr/rx.ppm`, `sdr/tx.ppm` | the frequency correction. A USRP changes it without a gap, other devices are tuned anew. A trim by `--sdr-clock-trim` starts anew from it |
 
 A device may round a value: the answer has the one in use. None of these exist on an IQ file and on
 rpitx. Several settings of a component can be given as one change

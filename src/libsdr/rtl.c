@@ -436,6 +436,12 @@ long rtl_rx_take_gap(void)
 	return (long)g;
 }
 
+/* Another ppm correction, from the next tune on */
+void rtl_set_ppm(double ppm)
+{
+	rx_ppm = ppm;
+}
+
 int rtl_set_rx_frequency(double frequency)
 {
 	if (!dev)

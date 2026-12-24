@@ -28,6 +28,7 @@ int soapy_get_front_end(int tx, struct sdr_front_end *f);
 int soapy_set_gain(int tx, double gain);
 int soapy_set_bandwidth(int tx, double bandwidth);
 int soapy_set_antenna(int tx, const char *antenna);
+int soapy_set_ppm(int tx, double ppm);
 
 /* Query supported sample rates and IF bandwidths from device (single open) */
 int soapy_query_device_info(const char *device_args, int direction, size_t channel, sdr_rate_info_t *rates, sdr_rate_info_t *bandwidths);

@@ -95,8 +95,8 @@ typedef struct soapy_instance {
 	int			rx_samps_per_buff;
 	int			networked;	/* reached over the network: its transport delay is not known */
 	pthread_mutex_t		timestamp_mutex;
-	double			ppm_manual_rx;	/* nonzero if manual frequency correction needed (device doesn't support it) */
-	double			ppm_manual_tx;	/* nonzero if manual frequency correction needed (device doesn't support it) */
+	double			ppm_manual_rx;	/* correction of the RX frequencies, ppm */
+	double			ppm_manual_tx;	/* correction of the TX frequencies, ppm */
 	int			tx_status_unsupported; /* readStreamStatus() not implemented by driver */
 	long long		rx_gap;		/* samples lost before the last packet, not yet filled */
 	long long		tx_dropped;	/* TX samples not sent (failed writes), their time passed */
@@ -1085,6 +1085,20 @@ int soapy_set_antenna(int tx, const char *antenna)
 	if (!inst || !inst->sdr)
 		return -ENODEV;
 	return SoapySDRDevice_setAntenna(inst->sdr, tx ? SOAPY_SDR_TX : SOAPY_SDR_RX, inst->channel, antenna) ? -EIO : 0;
+}
+
+/* Another ppm correction, from the next tune on; 0 or -errno */
+int soapy_set_ppm(int tx, double ppm)
+{
+	soapy_instance_t *inst = tx ? soapy_tx_inst : soapy_rx_inst;
+
+	if (!inst || !inst->sdr)
+		return -ENODEV;
+	if (tx)
+		inst->ppm_manual_tx = ppm;
+	else
+		inst->ppm_manual_rx = ppm;
+	return 0;
 }
 
 int soapy_set_rx_frequency(double frequency)

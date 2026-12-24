@@ -20,8 +20,7 @@ int uhd_tx_dead(void);
  * -1 none yet */
 struct sdr_clock_status;
 int uhd_clock_status(struct sdr_clock_status *st);
-double uhd_get_tx_ppm(void);
-int uhd_set_tx_ppm(double ppm);
+int uhd_set_ppm(int tx, double ppm);
 long uhd_rx_take_gap(void);
 int uhd_tx_dev_next(double *t);
 int uhd_rx_dev_next(double *t);

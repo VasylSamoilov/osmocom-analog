@@ -477,7 +477,7 @@ Parked: PLMN (SIB1), other SDRs (section E).
   - **What it reads.** `ref_locked` every 1 s. Every 10 s: `gps_locked`, the temperature and the device time (bracketed by REALTIME and RAW). The temperature is the `temp` sensor of the RX or TX frontend or the motherboard, whichever exists; on the B210 that is the AD9361, 37–40 °C here. Without a sensor it is NAN.
   - **Lock changes** are counted in the thread. The main loop logs one line when the counters change, at most once a second.
   - **RX time stamps.** `uhd_receive()` reads RAW and REALTIME after every recv (two vDSO calls). Each second, the packet end with the least delay goes to the status as a pair (no control call). The status carries both pairs; the monitor prefers the RX one while it is fresh (under 5 s old).
-  - **`sdr_get_tx_ppm()` / `sdr_set_tx_ppm()`.** UHD only (others give -ENOTSUP). The trim tunes with the RF LO of the last tune kept (MANUAL policy) and the DSP taking the change. `tune_result` is now logged at debug level at the open (section E).
+  - **`sdr_set_tx_trim()`.** The trim, added to `--sdr-tx-ppm`; UHD only (others give -ENOTSUP). The correction itself changes with `sdr_set_ppm()` (also RX, also SoapySDR and RTL-SDR; on the control socket `sdr/tx.ppm`, `sdr/rx.ppm`): the trim then starts anew from it. The trim tunes with the RF LO of the last tune kept (MANUAL policy) and the DSP taking the change. `tune_result` is now logged at debug level at the open (section E).
   - **No runtime gain setter exists** in libsdr, so there was nothing to lock there.
 - **92cad9d, libmobile: the clock monitor** (`clock_drift.c/.h` is pure and has no I/O; `clock_monitor.c/.h`). It is started by `main_mobile_loop()` for every program on an SDR, with the program name and the first TX frequency.
   - **History.** A point every 10 s, a ring of 2048 (5.7 h).
@@ -503,7 +503,7 @@ Parked: PLMN (SIB1), other SDRs (section E).
     - A step is at most 0.1 ppm, at least 10 min after the last.
     - It needs a UTC run of 30 min or more, and |residual| − bound > |step|/2, i.e. certain to help.
     - Against the last direction it needs twice the bound.
-    - `dry` logs "would trim by X ppm (… Hz) to Y"; `on` calls `sdr_set_tx_ppm()`.
+    - `dry` logs "would trim by X ppm (… Hz) to Y"; `on` calls `sdr_set_tx_trim()`.
   - **ERMES** uses the shared NTP state (now the NTP helper's copy, below).
   - **`--sdr-ppm` help fixed:** positive means a slow crystal, the value recalibrate prints (see the sign check below).
   - **`src/test/test_clock_drift`:** synthetic cases, `--ntp <recorded series>` and `--replay <clock log>`.

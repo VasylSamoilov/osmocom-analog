@@ -86,7 +86,8 @@ typedef struct uhd_instance {
 	int			tx_dead;	/* writes failed too long: the program stops */
 	size_t			channel;	/* of the open */
 	double			tx_nominal;	/* the TX frequency asked for, before the ppm correction */
-	double			tx_rf_freq;	/* the RF LO of the last TX tune (a ppm trim keeps it) */
+	double			tx_rf_freq;	/* the RF LO of the last TX tune (another ppm correction keeps it) */
+	double			rx_nominal, rx_rf_freq;	/* the same of the RX */
 	/* clock status: what does not change while running, read once by the control thread */
 	char			clock_source[32], time_source[32];
 	int			has_ref_sensor, has_gps_sensor;
@@ -619,6 +620,7 @@ static int uhd_open_device(size_t channel, const char *_device_args, const char 
 
 	/* apply PPM frequency correction (UHD has no native PPM API, adjust frequencies manually) */
 	inst->tx_nominal = tx_frequency;
+	inst->rx_nominal = rx_frequency;
 	inst->channel = channel;
 	if (sdr_config) {
 		if (sdr_config->tx_ppm != 0.0) {
@@ -1016,6 +1018,7 @@ static int uhd_open_device(size_t channel, const char *_device_args, const char 
 			uhd_close();
 			return -EIO;
 		}
+		inst->rx_rf_freq = tune_result.actual_rf_freq;
 		log_tune("RX", "open", &tune_result);
 
 		/* see what frequency actually is */
@@ -1441,8 +1444,10 @@ static int set_rx_rate(double rate, double bandwidth)
 		tune_request.args = "";
 		if (uhd_usrp_set_rx_freq(inst->usrp, &tune_request, 0, &tune_result))
 			LOGP(DUHD, LOGL_ERROR, "Failed to set RX frequency %.0f Hz again\n", got_freq);
-		else
+		else {
+			inst->rx_rf_freq = tune_result.actual_rf_freq;
 			log_tune("RX", "rate change", &tune_result);
+		}
 	}
 	inst->samplerate = got_rate;	/* the rate it runs at (see the open) */
 	inst->rx_dev_valid = 0;
@@ -1499,6 +1504,8 @@ static int set_rx_frequency(double frequency)
 		LOGP(DUHD, LOGL_ERROR, "Failed to set RX frequency to %.0f Hz\n", frequency);
 		return -EIO;
 	}
+	inst->rx_nominal = frequency;
+	inst->rx_rf_freq = tune_result.actual_rf_freq;
 	log_tune("RX", "retune", &tune_result);
 
 	error = uhd_usrp_get_rx_freq(inst->usrp, 0, &got_frequency);
@@ -1690,44 +1697,50 @@ int uhd_set_tx_frequency(double frequency)
 	return rc;
 }
 
-double uhd_get_tx_ppm(void)
+/* Another ppm correction: the RF LO of the last tune stays, the DSP (the FPGA's NCO) takes the
+ * change - no synthesizer retune, so no gap in the stream. The symbol rate stays (the frequency
+ * only, as --sdr-ppm). */
+int uhd_set_ppm(int tx, double ppm)
 {
-	return uhd_tx_inst ? uhd_tx_inst->ppm_tx : 0.0;
-}
-
-/* Another ppm correction of the TX carrier: the RF LO of the last tune stays, the DSP (the FPGA's
- * NCO) takes the change - no synthesizer retune, so no gap in the TX. The symbol rate stays (the
- * carrier only, as --sdr-ppm). */
-int uhd_set_tx_ppm(double ppm)
-{
-	uhd_instance_t *inst = uhd_tx_inst;
+	uhd_instance_t *inst = tx ? uhd_tx_inst : uhd_rx_inst;
+	const char *dir = tx ? "TX" : "RX";
 	uhd_tune_request_t tune_request;
 	uhd_tune_result_t tune_result;
+	double target, *nominal, *rf_freq;
 	uhd_error error;
-	double target;
 
-	if (!inst || !inst->usrp || !inst->tx_streamer || inst->tx_nominal == 0.0)
+	if (!inst || !inst->usrp)
 		return -ENODEV;
-	target = inst->tx_nominal * (1.0 + ppm / 1e6);
+	nominal = tx ? &inst->tx_nominal : &inst->rx_nominal;
+	rf_freq = tx ? &inst->tx_rf_freq : &inst->rx_rf_freq;
+	if (*nominal == 0.0)
+		return -ENODEV;
+	target = *nominal * (1.0 + ppm / 1e6);
 	memset(&tune_request, 0, sizeof(tune_request));
 	tune_request.target_freq = target;
 	tune_request.rf_freq_policy = UHD_TUNE_REQUEST_POLICY_MANUAL;
-	tune_request.rf_freq = inst->tx_rf_freq;
+	tune_request.rf_freq = *rf_freq;
 	tune_request.dsp_freq_policy = UHD_TUNE_REQUEST_POLICY_AUTO;
 	tune_request.args = "";
 	pthread_mutex_lock(&uhd_ctl_lock);
-	error = uhd_usrp_set_tx_freq(inst->usrp, &tune_request, inst->channel, &tune_result);
+	if (tx)
+		error = uhd_usrp_set_tx_freq(inst->usrp, &tune_request, inst->channel, &tune_result);
+	else
+		error = uhd_usrp_set_rx_freq(inst->usrp, &tune_request, inst->channel, &tune_result);
 	pthread_mutex_unlock(&uhd_ctl_lock);
 	if (error) {
-		LOGP(DUHD, LOGL_ERROR, "Failed to trim the TX carrier to %+.3f ppm\n", ppm);
+		LOGP(DUHD, LOGL_ERROR, "Failed to set the %s correction to %+.3f ppm\n", dir, ppm);
 		return -EIO;
 	}
-	if (fabs(tune_result.actual_rf_freq - inst->tx_rf_freq) > 1.0)
-		LOGP(DUHD, LOGL_NOTICE, "TX trim moved the RF LO: %.3f -> %.3f Hz\n", inst->tx_rf_freq, tune_result.actual_rf_freq);
-	inst->tx_rf_freq = tune_result.actual_rf_freq;
-	inst->ppm_tx = ppm;
-	LOGP(DUHD, LOGL_INFO, "TX carrier at %+.3f ppm: %.3f Hz (RF LO %.3f Hz, DSP %.3f Hz)\n",
-	     ppm, target, tune_result.actual_rf_freq, tune_result.actual_dsp_freq);
+	if (fabs(tune_result.actual_rf_freq - *rf_freq) > 1.0)
+		LOGP(DUHD, LOGL_NOTICE, "%s correction moved the RF LO: %.3f -> %.3f Hz\n", dir, *rf_freq, tune_result.actual_rf_freq);
+	*rf_freq = tune_result.actual_rf_freq;
+	if (tx)
+		inst->ppm_tx = ppm;
+	else
+		inst->ppm_rx = ppm;
+	LOGP(DUHD, LOGL_INFO, "%s at %+.3f ppm: %.3f Hz (RF LO %.3f Hz, DSP %.3f Hz)\n",
+	     dir, ppm, target, tune_result.actual_rf_freq, tune_result.actual_dsp_freq);
 	return 0;
 }
 
