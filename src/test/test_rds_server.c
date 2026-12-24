@@ -215,6 +215,24 @@ static void test_serial(void)
 	rds_server_cleanup(&srv);
 }
 
+/* Group 14A variant 4: two AF codes of another network, repeated as a transmitter does */
+static void test_eon_af(void)
+{
+	static rds_decoder_t decoder;
+	uint8_t status[4] = { RDS_STATUS_VALID, RDS_STATUS_VALID, RDS_STATUS_VALID, RDS_STATUS_VALID };
+	uint16_t first[4] = { 0x1234, 0xE004, 0x0A14, 0x5678 }, second[4] = { 0x1234, 0xE004, 0x141E, 0x5678 };
+	int i;
+
+	rds_decoder_init_groups(&decoder, 0, 0, 0);
+	for (i = 0; i < 30; i++) {
+		rds_decoder_feed_group(&decoder, first, status);
+		rds_decoder_feed_group(&decoder, second, status);
+	}
+	check(decoder.eon_count == 1 && decoder.eon[0].af_count == 3 && decoder.eon[0].af[0] == 885
+	   && decoder.eon[0].af[1] == 895 && decoder.eon[0].af[2] == 905, "AF list of another network without repeats");
+	rds_decoder_exit(&decoder);
+}
+
 int main(void)
 {
 	test_scan();
@@ -222,6 +240,7 @@ int main(void)
 	test_uecp(0xFEFF);
 	test_uecp(0xFDFD);
 	test_serial();
+	test_eon_af();
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;
 }

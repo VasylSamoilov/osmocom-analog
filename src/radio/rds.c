@@ -10170,6 +10170,19 @@ static void rds_paging_received(rds_decoder_t *rds, uint8_t ab_flag)
 		rds->sink.paging(rds->sink.arg, &m);
 }
 
+/* Store a frequency (0.1 MHz) in the AF list of another network, once */
+static void eon_af_store(rds_eon_entry_t *eon, uint16_t freq_01mhz)
+{
+	int i;
+
+	for (i = 0; i < eon->af_count; i++) {
+		if (eon->af[i] == freq_01mhz)
+			return;
+	}
+	if (eon->af_count < RDS_EON_MAX_AF)
+		eon->af[eon->af_count++] = freq_01mhz;
+}
+
 static void rds_decode_group(rds_decoder_t *rds)
 {
 	uint16_t pi = rds->blocks[0];
@@ -11737,12 +11750,10 @@ static void rds_decode_group(rds_decoder_t *rds)
 					uint8_t af2 = b3 & 0xFF;
 					
 					/* Add valid AF codes to ON's AF list */
-					if (RDS_VALID_AF_CODE(af1) && eon->af_count < RDS_EON_MAX_AF) {
-						eon->af[eon->af_count++] = 875 + af1;
-					}
-					if (RDS_VALID_AF_CODE(af2) && eon->af_count < RDS_EON_MAX_AF) {
-						eon->af[eon->af_count++] = 875 + af2;
-					}
+					if (RDS_VALID_AF_CODE(af1))
+						eon_af_store(eon, 875 + af1);
+					if (RDS_VALID_AF_CODE(af2))
+						eon_af_store(eon, 875 + af2);
 					
 					if (rds->verbose)
 						LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) AFs: %d, %d "
