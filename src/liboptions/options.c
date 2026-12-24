@@ -59,7 +59,6 @@ typedef struct option {
 
 static option_t *option_head = NULL;
 static option_t **option_tailp = &option_head;
-static int first_option = 1;
 static char config_path[256];	/* selected_config_file with the home directory */
 
 static struct options_strdup_entry {
@@ -271,7 +270,6 @@ int options_config_file(int argc, char *argv[], const char *_config_file, int (*
 		rc = handle_options(option->short_option, 0, args);
 		if (rc <= 0)
 			goto done;
-		first_option = 0;
 	}
 
 done:
@@ -363,7 +361,6 @@ int options_command_line(int argc, char *argv[], int (*handle_options)(int short
 			rc = handle_options(option->short_option, argi + 1, argv);
 			if (rc <= 0)
 				return rc;
-			first_option = 0;
 			argi += option->parameter_count;
 		} else
 			break;
@@ -378,11 +375,6 @@ int options_command_line(int argc, char *argv[], int (*handle_options)(int short
 	}
 
 	return argi;
-}
-
-int option_is_first(void)
-{
-	return first_option;
 }
 
 const char *options_file(void)
