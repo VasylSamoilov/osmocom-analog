@@ -4316,6 +4316,249 @@ send:
 	return 0;
 }
 
+/* the message of a transaction, to be sent word by word */
+static void take_fvc_message(amps_t *amps, const transaction_t *trans)
+{
+	amps->tx_fvc_msg_type = trans->msg_type;
+	amps->tx_fvc_ordq = trans->ordq;
+	amps->tx_fvc_order = trans->order;
+	amps->tx_fvc_chan = trans->chan;
+	strncpy(amps->tx_fvc_callerid, trans->caller_id, sizeof(amps->tx_fvc_callerid) - 1);
+	/* Set defaults */
+	amps->tx_fvc_callerid_signal = 1; /* Medium Pitch, Long Cadence */
+	/* ie_signal(1):
+	 * Pitch = (1 >> 6) & 3 = 0 (Medium)
+	 * Cadence = 1 & 0x3f = 1 (Long)
+	 */
+	amps->tx_fvc_callerid_screen = 3; /* Network Provided */
+	if (trans->caller_id[0])
+		amps->tx_fvc_callerid_present = 0; /* Presentation Allowed */
+	else
+		amps->tx_fvc_callerid_present = 2; /* Number Not Available */
+
+	/* Override with custom parameters from transaction if set */
+	if (trans->signal_pitch != -1 || trans->signal_cadence != -1) {
+		int pitch = (trans->signal_pitch != -1) ? trans->signal_pitch : 0;
+		int cadence = (trans->signal_cadence != -1) ? trans->signal_cadence : 1;
+		amps->tx_fvc_callerid_signal = (pitch << 6) | (cadence & 0x3f);
+	}
+	if (trans->presentation_indicator != -1)
+		amps->tx_fvc_callerid_present = trans->presentation_indicator;
+	if (trans->screening_indicator != -1)
+		amps->tx_fvc_callerid_screen = trans->screening_indicator;
+
+	/* Set target SAT for handoff (-1 = use current channel's SAT) */
+	amps->tx_fvc_scc = trans->handoff_scc;
+
+	amps->tx_fvc_send = 1;
+	amps->tx_fvc_word_count = 0;
+	amps->tx_fvc_word_repeat = 0;
+}
+
+/* word 1 of a message on the FVC: a channel designation or an order */
+static uint64_t encode_fvc_word1(amps_t *amps)
+{
+	uint64_t word = 0;
+
+	if (amps->tx_fvc_chan) {
+		uint8_t vmac = amps->si.vmac;
+		uint8_t scc = amps->sat;  /* Default: current channel's SAT */
+		/* Use transaction-specific VMAC if available */
+		if (amps->trans_list && (amps->trans_list->state == TRANS_CALL || amps->trans_list->state == TRANS_CALL_CHANGE_POWER || amps->trans_list->state == TRANS_CALL_CHANGE_POWER_SEND))
+			vmac = amps->trans_list->current_vmac;
+		/* For handoff: use target SAT (tx_fvc_scc) for SCC, current SAT for PSCC
+		 * Per TIA/EIA-553-A:
+		 * - SCC = SAT Color Code of target channel (what mobile tunes to)
+		 * - PSCC = Present SAT Color Code (mobile verifies this matches current)
+		 */
+		if (amps->tx_fvc_scc >= 0) {
+			scc = amps->tx_fvc_scc;
+			LOGP_CHAN(DFRAME, LOGL_INFO, "Transmit: Mobile Station Control Message Word 1 Type B (Handoff)\n");
+			LOGP_CHAN(DFRAME, LOGL_INFO, "    CHAN=%d, SCC=%d (target), PSCC=%d (current), VMAC=%d\n",
+				amps->tx_fvc_chan, scc, amps->sat, vmac);
+		} else {
+			LOGP_CHAN(DFRAME, LOGL_INFO, "Transmit: Mobile Station Control Message Word 1 Type B\n");
+			LOGP_CHAN(DFRAME, LOGL_INFO, "    CHAN=%d, SCC=%d, PSCC=%d, VMAC=%d\n",
+				amps->tx_fvc_chan, scc, amps->sat, vmac);
+		}
+		word = amps_encode_mobile_station_control_message_word1_b(scc, amps->sat, (amps->si.word2.dtx) ? 1 : 0, 0, 0, vmac, amps->tx_fvc_chan);
+	} else
+		word = amps_encode_mobile_station_control_message_word1_a(amps->sat, amps->tx_fvc_msg_type, amps->tx_fvc_ordq, amps->tx_fvc_order);
+	/* done, if we don't have ALERTING with info or FLASH with info */
+	if (amps->tx_fvc_order != 17 && amps->tx_fvc_order != 18)
+		amps->tx_fvc_send = 0;
+
+	return word;
+}
+
+/* word 2 of an Alert With Info: how many words follow and what they are */
+static uint64_t encode_fvc_alert_info(amps_t *amps)
+{
+	uint64_t word = 0;
+	int cpn_rl, rl_w;
+
+	if (amps->tx_fvc_ordq == 0) {
+		/* ORDQ=0: Character message (Caller ID) */
+		cpn_rl = strlen(amps->tx_fvc_callerid);
+		rl_w = (cpn_rl + 2) / 3;
+		word = amps_encode_word2_first_alert_with_info_word(rl_w, amps->tx_fvc_callerid_signal, cpn_rl, amps->tx_fvc_callerid_present, amps->tx_fvc_callerid_screen);
+		if (cpn_rl == 0)
+			amps->tx_fvc_send = 0;
+	} else if (amps->tx_fvc_ordq == 1) {
+		/* ORDQ=1: CRI (Charging Rate Indication) */
+		rl_w = (amps->tx_fvc_cri_elements + 1) / 2 + 1; /* CRI words needed */
+		word = amps_encode_word2_alert_with_info_cri(rl_w, amps->tx_fvc_callerid_signal);
+		if (amps->tx_fvc_cri_elements == 0)
+			amps->tx_fvc_send = 0;
+	} else if (amps->tx_fvc_ordq == 2) {
+		/* ORDQ=2: TCI (Total Charging Information) */
+		rl_w = (amps->tx_fvc_tci_rows + 1) / 2 + 1; /* TCI words needed */
+		word = amps_encode_word2_alert_with_info_tci(rl_w, amps->tx_fvc_callerid_signal);
+		if (amps->tx_fvc_tci_rows == 0)
+			amps->tx_fvc_send = 0;
+	}
+
+	return word;
+}
+
+/* word 2 of a Flash With Info */
+static uint64_t encode_fvc_flash_info(amps_t *amps)
+{
+	uint64_t word = 0;
+	int cpn_rl, rl_w;
+
+	if (amps->tx_fvc_ordq == 0) {
+		/* ORDQ=0: Character message */
+		cpn_rl = strlen(amps->tx_fvc_flashinfo);
+		rl_w = (cpn_rl + 2) / 3;
+		word = amps_encode_word2_first_flash_with_info_word(rl_w, cpn_rl, amps->tx_fvc_flashinfo_pi, amps->tx_fvc_flashinfo_si);
+		if (cpn_rl == 0)
+			amps->tx_fvc_send = 0;
+	} else if (amps->tx_fvc_ordq == 1) {
+		/* ORDQ=1: CRI (Charging Rate Indication) */
+		rl_w = (amps->tx_fvc_cri_elements + 1) / 2 + 1;
+		word = amps_encode_word2_flash_with_info_cri(rl_w);
+		if (amps->tx_fvc_cri_elements == 0)
+			amps->tx_fvc_send = 0;
+	} else if (amps->tx_fvc_ordq == 2) {
+		/* ORDQ=2: TCI (Total Charging Information) */
+		rl_w = (amps->tx_fvc_tci_rows + 1) / 2 + 1;
+		word = amps_encode_word2_flash_with_info_tci(rl_w);
+		if (amps->tx_fvc_tci_rows == 0)
+			amps->tx_fvc_send = 0;
+	}
+
+	return word;
+}
+
+/* word 3 and more with 3 characters each */
+static uint64_t encode_fvc_characters(amps_t *amps)
+{
+	const char *characters;
+	uint64_t word;
+
+	if (amps->tx_fvc_order == 17) {
+		/* Alert With Info - Word 3+ */
+		characters = amps->tx_fvc_callerid + (amps->tx_fvc_word_count - 2) * 3;
+		word = amps_encode_wordn_n_minus_1th_alert_with_info_word(characters);
+	} else {
+		/* Flash With Info - Word 3+ */
+		characters = amps->tx_fvc_flashinfo + (amps->tx_fvc_word_count - 2) * 3;
+		word = amps_encode_wordn_n_minus_1th_flash_with_info_word(characters);
+	}
+	if (strlen(characters) <= 3)
+		amps->tx_fvc_send = 0;
+
+	return word;
+}
+
+/* word 3 and more with the Charging Rate Indication */
+static uint64_t encode_fvc_cri(amps_t *amps)
+{
+	int cri_word = amps->tx_fvc_word_count - 2; /* 0-based CRI word index */
+	uint8_t *cri = amps->tx_fvc_cri;
+	uint64_t word;
+
+	switch (cri_word) {
+	case 0: /* Word 3: E1 and E2 partial */
+		word = amps_encode_word3_cri(cri[3], cri[2], cri[1], cri[0],
+		                              cri[7], cri[6]);
+		if (amps->tx_fvc_cri_elements <= 2)
+			amps->tx_fvc_send = 0;
+		break;
+	case 1: /* Word 4: E2 partial and E3 */
+		word = amps_encode_word4_cri(cri[5], cri[4], cri[11], cri[10],
+		                              cri[9], cri[8]);
+		if (amps->tx_fvc_cri_elements <= 4)
+			amps->tx_fvc_send = 0;
+		break;
+	case 2: /* Word 5: E4 and E5 partial */
+		word = amps_encode_word5_cri(cri[15], cri[14], cri[13], cri[12],
+		                              cri[19], cri[18]);
+		if (amps->tx_fvc_cri_elements <= 6)
+			amps->tx_fvc_send = 0;
+		break;
+	case 3: /* Word 6: E5 partial and E6 */
+		word = amps_encode_word6_cri(cri[17], cri[16], cri[23], cri[22],
+		                              cri[21], cri[20]);
+		if (amps->tx_fvc_cri_elements <= 6)
+			amps->tx_fvc_send = 0;
+		break;
+	case 4: /* Word 7: E7 and E8 partial */
+		word = amps_encode_word7_cri(cri[27], cri[26], cri[25], cri[24],
+		                              cri[31], cri[30]);
+		if (amps->tx_fvc_cri_elements <= 8)
+			amps->tx_fvc_send = 0;
+		break;
+	case 5: /* Word 8: E8 partial */
+		word = amps_encode_word8_cri(cri[29], cri[28]);
+		amps->tx_fvc_send = 0;
+		break;
+	default:
+		amps->tx_fvc_send = 0;
+		word = 0;
+		break;
+	}
+
+	return word;
+}
+
+/* word 3 and more with the Total Charging Information */
+static uint64_t encode_fvc_tci(amps_t *amps)
+{
+	int tci_word = amps->tx_fvc_word_count - 2; /* 0-based TCI word index */
+	uint8_t *tci = amps->tx_fvc_tci, tci1, tci5;
+	uint64_t word;
+
+	switch (tci_word) {
+	case 0: /* Word 3: Row 1 and Row 2 partial */
+		/* TCI1 is 7 bits containing row 1 digits 1-4 packed */
+		/* TCI5 is 1 bit (MSB of row 1 digit 4) */
+		tci1 = ((tci[0] & 0x0F) << 3) | ((tci[1] & 0x0E) >> 1);
+		tci5 = (tci[1] & 0x01);
+		word = amps_encode_word3_tci(tci1, tci5, tci[7], tci[6], tci[5], tci[4]);
+		if (amps->tx_fvc_tci_rows <= 2)
+			amps->tx_fvc_send = 0;
+		break;
+	case 1: /* Word 4: Row 3 and Row 4 partial */
+		word = amps_encode_word4_tci(tci[11], tci[10], tci[9], tci[8],
+		                              tci[15], tci[14]);
+		if (amps->tx_fvc_tci_rows <= 4)
+			amps->tx_fvc_send = 0;
+		break;
+	case 2: /* Word 5: Row 4 partial */
+		word = amps_encode_word5_tci(tci[13], tci[12]);
+		amps->tx_fvc_send = 0;
+		break;
+	default:
+		amps->tx_fvc_send = 0;
+		word = 0;
+		break;
+	}
+
+	return word;
+}
+
 int amps_encode_frame_fvc(amps_t *amps, char *bits)
 {
 	uint64_t word = 0;
@@ -4324,220 +4567,28 @@ int amps_encode_frame_fvc(amps_t *amps, char *bits)
 	if (!amps->tx_fvc_send) {
 		transaction_t *trans;
 		trans = amps_tx_frame_fvc(amps);
-		if (trans) {
-			amps->tx_fvc_msg_type = trans->msg_type;
-			amps->tx_fvc_ordq = trans->ordq;
-			amps->tx_fvc_order = trans->order;
-			amps->tx_fvc_chan = trans->chan;
-			strncpy(amps->tx_fvc_callerid, trans->caller_id, sizeof(amps->tx_fvc_callerid) - 1);
-			/* Set defaults */
-			amps->tx_fvc_callerid_signal = 1; /* Medium Pitch, Long Cadence */
-			/* ie_signal(1):
-			 * Pitch = (1 >> 6) & 3 = 0 (Medium)
-			 * Cadence = 1 & 0x3f = 1 (Long)
-			 */
-			amps->tx_fvc_callerid_screen = 3; /* Network Provided */
-			if (trans->caller_id[0])
-				amps->tx_fvc_callerid_present = 0; /* Presentation Allowed */
-			else
-				amps->tx_fvc_callerid_present = 2; /* Number Not Available */
-
-			/* Override with custom parameters from transaction if set */
-			if (trans->signal_pitch != -1 || trans->signal_cadence != -1) {
-				int pitch = (trans->signal_pitch != -1) ? trans->signal_pitch : 0;
-				int cadence = (trans->signal_cadence != -1) ? trans->signal_cadence : 1;
-				amps->tx_fvc_callerid_signal = (pitch << 6) | (cadence & 0x3f);
-			}
-			if (trans->presentation_indicator != -1)
-				amps->tx_fvc_callerid_present = trans->presentation_indicator;
-			if (trans->screening_indicator != -1)
-				amps->tx_fvc_callerid_screen = trans->screening_indicator;
-
-			/* Set target SAT for handoff (-1 = use current channel's SAT) */
-			amps->tx_fvc_scc = trans->handoff_scc;
-
-			amps->tx_fvc_send = 1;
-			amps->tx_fvc_word_count = 0;
-			amps->tx_fvc_word_repeat = 0;
-		}
+		if (trans)
+			take_fvc_message(amps, trans);
 		/* on change of dsp mode */
 		if (amps->dsp_mode != DSP_MODE_AUDIO_RX_FRAME_TX)
 			return 1;
 	}
 
-	/* send scheduled mobile control message */
-	if (amps->tx_fvc_send) {
-		if (amps->tx_fvc_word_count == 0) {
-			if (amps->tx_fvc_chan) {
-				uint8_t vmac = amps->si.vmac;
-				uint8_t scc = amps->sat;  /* Default: current channel's SAT */
-				/* Use transaction-specific VMAC if available */
-				if (amps->trans_list && (amps->trans_list->state == TRANS_CALL || amps->trans_list->state == TRANS_CALL_CHANGE_POWER || amps->trans_list->state == TRANS_CALL_CHANGE_POWER_SEND))
-					vmac = amps->trans_list->current_vmac;
-				/* For handoff: use target SAT (tx_fvc_scc) for SCC, current SAT for PSCC
-				 * Per TIA/EIA-553-A:
-				 * - SCC = SAT Color Code of target channel (what mobile tunes to)
-				 * - PSCC = Present SAT Color Code (mobile verifies this matches current)
-				 */
-				if (amps->tx_fvc_scc >= 0) {
-					scc = amps->tx_fvc_scc;
-					LOGP_CHAN(DFRAME, LOGL_INFO, "Transmit: Mobile Station Control Message Word 1 Type B (Handoff)\n");
-					LOGP_CHAN(DFRAME, LOGL_INFO, "    CHAN=%d, SCC=%d (target), PSCC=%d (current), VMAC=%d\n",
-						amps->tx_fvc_chan, scc, amps->sat, vmac);
-				} else {
-					LOGP_CHAN(DFRAME, LOGL_INFO, "Transmit: Mobile Station Control Message Word 1 Type B\n");
-					LOGP_CHAN(DFRAME, LOGL_INFO, "    CHAN=%d, SCC=%d, PSCC=%d, VMAC=%d\n",
-						amps->tx_fvc_chan, scc, amps->sat, vmac);
-				}
-				word = amps_encode_mobile_station_control_message_word1_b(scc, amps->sat, (amps->si.word2.dtx) ? 1 : 0, 0, 0, vmac, amps->tx_fvc_chan);
-			} else
-				word = amps_encode_mobile_station_control_message_word1_a(amps->sat, amps->tx_fvc_msg_type, amps->tx_fvc_ordq, amps->tx_fvc_order);
-			/* done, if we don't have ALERTING with info or FLASH with info */
-			if (amps->tx_fvc_order != 17 && amps->tx_fvc_order != 18)
-				amps->tx_fvc_send = 0;
-		} else if (amps->tx_fvc_word_count == 1) {
-			int cpn_rl, rl_w;
-			if (amps->tx_fvc_order == 17) {
-				/* Alert With Info - Word 2 */
-				if (amps->tx_fvc_ordq == 0) {
-					/* ORDQ=0: Character message (Caller ID) */
-					cpn_rl = strlen(amps->tx_fvc_callerid);
-					rl_w = (cpn_rl + 2) / 3;
-					word = amps_encode_word2_first_alert_with_info_word(rl_w, amps->tx_fvc_callerid_signal, cpn_rl, amps->tx_fvc_callerid_present, amps->tx_fvc_callerid_screen);
-					if (cpn_rl == 0)
-						amps->tx_fvc_send = 0;
-				} else if (amps->tx_fvc_ordq == 1) {
-					/* ORDQ=1: CRI (Charging Rate Indication) */
-					rl_w = (amps->tx_fvc_cri_elements + 1) / 2 + 1; /* CRI words needed */
-					word = amps_encode_word2_alert_with_info_cri(rl_w, amps->tx_fvc_callerid_signal);
-					if (amps->tx_fvc_cri_elements == 0)
-						amps->tx_fvc_send = 0;
-				} else if (amps->tx_fvc_ordq == 2) {
-					/* ORDQ=2: TCI (Total Charging Information) */
-					rl_w = (amps->tx_fvc_tci_rows + 1) / 2 + 1; /* TCI words needed */
-					word = amps_encode_word2_alert_with_info_tci(rl_w, amps->tx_fvc_callerid_signal);
-					if (amps->tx_fvc_tci_rows == 0)
-						amps->tx_fvc_send = 0;
-				}
-			} else {
-				/* Flash With Info - Word 2 */
-				if (amps->tx_fvc_ordq == 0) {
-					/* ORDQ=0: Character message */
-					cpn_rl = strlen(amps->tx_fvc_flashinfo);
-					rl_w = (cpn_rl + 2) / 3;
-					word = amps_encode_word2_first_flash_with_info_word(rl_w, cpn_rl, amps->tx_fvc_flashinfo_pi, amps->tx_fvc_flashinfo_si);
-					if (cpn_rl == 0)
-						amps->tx_fvc_send = 0;
-				} else if (amps->tx_fvc_ordq == 1) {
-					/* ORDQ=1: CRI (Charging Rate Indication) */
-					rl_w = (amps->tx_fvc_cri_elements + 1) / 2 + 1;
-					word = amps_encode_word2_flash_with_info_cri(rl_w);
-					if (amps->tx_fvc_cri_elements == 0)
-						amps->tx_fvc_send = 0;
-				} else if (amps->tx_fvc_ordq == 2) {
-					/* ORDQ=2: TCI (Total Charging Information) */
-					rl_w = (amps->tx_fvc_tci_rows + 1) / 2 + 1;
-					word = amps_encode_word2_flash_with_info_tci(rl_w);
-					if (amps->tx_fvc_tci_rows == 0)
-						amps->tx_fvc_send = 0;
-				}
-			}
-		} else {
-			/* Word 3+ encoding depends on ORDQ */
-			if (amps->tx_fvc_ordq == 0) {
-				/* ORDQ=0: Character message words */
-				const char *characters;
-				if (amps->tx_fvc_order == 17) {
-					/* Alert With Info - Word 3+ */
-					characters = amps->tx_fvc_callerid + (amps->tx_fvc_word_count - 2) * 3;
-					word = amps_encode_wordn_n_minus_1th_alert_with_info_word(characters);
-				} else {
-					/* Flash With Info - Word 3+ */
-					characters = amps->tx_fvc_flashinfo + (amps->tx_fvc_word_count - 2) * 3;
-					word = amps_encode_wordn_n_minus_1th_flash_with_info_word(characters);
-				}
-				if (strlen(characters) <= 3)
-					amps->tx_fvc_send = 0;
-			} else if (amps->tx_fvc_ordq == 1) {
-				/* ORDQ=1: CRI words */
-				int cri_word = amps->tx_fvc_word_count - 2; /* 0-based CRI word index */
-				uint8_t *cri = amps->tx_fvc_cri;
-				switch (cri_word) {
-				case 0: /* Word 3: E1 and E2 partial */
-					word = amps_encode_word3_cri(cri[3], cri[2], cri[1], cri[0],
-					                              cri[7], cri[6]);
-					if (amps->tx_fvc_cri_elements <= 2)
-						amps->tx_fvc_send = 0;
-					break;
-				case 1: /* Word 4: E2 partial and E3 */
-					word = amps_encode_word4_cri(cri[5], cri[4], cri[11], cri[10],
-					                              cri[9], cri[8]);
-					if (amps->tx_fvc_cri_elements <= 4)
-						amps->tx_fvc_send = 0;
-					break;
-				case 2: /* Word 5: E4 and E5 partial */
-					word = amps_encode_word5_cri(cri[15], cri[14], cri[13], cri[12],
-					                              cri[19], cri[18]);
-					if (amps->tx_fvc_cri_elements <= 6)
-						amps->tx_fvc_send = 0;
-					break;
-				case 3: /* Word 6: E5 partial and E6 */
-					word = amps_encode_word6_cri(cri[17], cri[16], cri[23], cri[22],
-					                              cri[21], cri[20]);
-					if (amps->tx_fvc_cri_elements <= 6)
-						amps->tx_fvc_send = 0;
-					break;
-				case 4: /* Word 7: E7 and E8 partial */
-					word = amps_encode_word7_cri(cri[27], cri[26], cri[25], cri[24],
-					                              cri[31], cri[30]);
-					if (amps->tx_fvc_cri_elements <= 8)
-						amps->tx_fvc_send = 0;
-					break;
-				case 5: /* Word 8: E8 partial */
-					word = amps_encode_word8_cri(cri[29], cri[28]);
-					amps->tx_fvc_send = 0;
-					break;
-				default:
-					amps->tx_fvc_send = 0;
-					word = 0;
-					break;
-				}
-			} else if (amps->tx_fvc_ordq == 2) {
-				/* ORDQ=2: TCI words */
-				int tci_word = amps->tx_fvc_word_count - 2; /* 0-based TCI word index */
-				uint8_t *tci = amps->tx_fvc_tci;
-				switch (tci_word) {
-				case 0: /* Word 3: Row 1 and Row 2 partial */
-					/* TCI1 is 7 bits containing row 1 digits 1-4 packed */
-					/* TCI5 is 1 bit (MSB of row 1 digit 4) */
-					{
-						uint8_t tci1 = ((tci[0] & 0x0F) << 3) | ((tci[1] & 0x0E) >> 1);
-						uint8_t tci5 = (tci[1] & 0x01);
-						word = amps_encode_word3_tci(tci1, tci5, tci[7], tci[6], tci[5], tci[4]);
-					}
-					if (amps->tx_fvc_tci_rows <= 2)
-						amps->tx_fvc_send = 0;
-					break;
-				case 1: /* Word 4: Row 3 and Row 4 partial */
-					word = amps_encode_word4_tci(tci[11], tci[10], tci[9], tci[8],
-					                              tci[15], tci[14]);
-					if (amps->tx_fvc_tci_rows <= 4)
-						amps->tx_fvc_send = 0;
-					break;
-				case 2: /* Word 5: Row 4 partial */
-					word = amps_encode_word5_tci(tci[13], tci[12]);
-					amps->tx_fvc_send = 0;
-					break;
-				default:
-					amps->tx_fvc_send = 0;
-					word = 0;
-					break;
-				}
-			}
-		}
-		amps->tx_fvc_word_count++;
-	} else
+	if (!amps->tx_fvc_send)
 		return 1;
+
+	/* send scheduled mobile control message */
+	if (amps->tx_fvc_word_count == 0)
+		word = encode_fvc_word1(amps);
+	else if (amps->tx_fvc_word_count == 1)
+		word = (amps->tx_fvc_order == 17) ? encode_fvc_alert_info(amps) : encode_fvc_flash_info(amps);
+	else if (amps->tx_fvc_ordq == 0)
+		word = encode_fvc_characters(amps);
+	else if (amps->tx_fvc_ordq == 1)
+		word = encode_fvc_cri(amps);
+	else if (amps->tx_fvc_ordq == 2)
+		word = encode_fvc_tci(amps);
+	amps->tx_fvc_word_count++;
 
 	amps_encode_fvc_bits(word, bits);
 
