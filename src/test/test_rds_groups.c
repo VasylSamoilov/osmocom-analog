@@ -205,6 +205,37 @@ static void test_eon_decoder(void)
 	rds_decoder_exit(&dec);
 }
 
+/* 7.6.1: all data of all networks within two minutes (1370 groups) */
+static void test_eon_cycle(void)
+{
+	static int at[3000];
+	char name[9];
+	int networks, i, n, slowest = 0, last;
+	uint16_t mhz;
+
+	for (networks = 1; networks <= 17; networks += 4) {
+		encoder_start();
+		rds_enc_set_rt(&enc, "A radio text");
+		for (i = 0; i < networks; i++) {
+			snprintf(name, sizeof(name), "NET %d", i);
+			rds_enc_eon_add(&enc, 0x5000 + i, name, 3, 1);
+			for (mhz = 880; mhz < 880 + 60; mhz += 6)
+				rds_enc_eon_af_add(&enc, 0x5000 + i, mhz + i);
+		}
+		n = places(3000, TYPE_AND_LOW, 0xE010, 0x5000 + networks - 1, at);
+		last = -1;
+		slowest = 0;
+		for (i = 0; i < n; i++) {
+			if (last >= 0 && at[i] - last > slowest)
+				slowest = at[i] - last;
+			last = at[i];
+		}
+		printf("      %d networks: every %d groups, %.0f s; %d of %d groups in the sequence\n", networks, slowest, slowest / 11.418, rds_eon_slots(&enc), enc.group_sched_len);
+		check(n > 1 && slowest <= 1370 && fabs(slowest / 11.418 - rds_enc_eon_cycle(&enc)) < 2.0, "within two minutes");
+	}
+	check(rds_eon_slots(&enc) * 3 <= enc.group_sched_len, "at most a third of all groups");
+}
+
 static void test_eon_bursts(void)
 {
 	int a[2000], b[2000], n, i, min = 9999, max = 0;
@@ -220,7 +251,8 @@ static void test_eon_bursts(void)
 	rds_enc_eon_set_ta(&enc, 0x5678, 1);
 	check(places(500, 0xF800, 0xE800, 0x5678, a) == 0, "none when it is told again");
 	rds_enc_eon_set_ta(&enc, 0x5678, 0);
-	check(places(500, 0xF800, 0xE800, 0x5678, a) == 0, "none when it ends");
+	n = places(500, TYPE_AND_LOW, 0xE810, 0x5678, a);
+	check(n == 8 && a[0] == 0, "eight when it ends");
 
 	/* two networks at once: the bursts start 2 s (22.8 groups) apart */
 	rds_enc_eon_set_ta(&enc, 0x5678, 1);
@@ -274,6 +306,7 @@ int main(void)
 	test_eon();
 	test_eon_decoder();
 	test_eon_bursts();
+	test_eon_cycle();
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;
 }

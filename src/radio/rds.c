@@ -4004,6 +4004,56 @@ static void rds_build_group_13a_paging(rds_encoder_t *rds, uint8_t *group)
  * Group 4A (CT) remains a high-priority interrupt at minute boundaries.
  * ============================================================ */
 
+/* 14A groups of one round of all other networks */
+static int rds_eon_groups(const rds_encoder_t *rds)
+{
+	uint8_t variant[RDS_EON_MAX_GROUPS];
+	uint16_t block_c[RDS_EON_MAX_GROUPS];
+	int i, n = 0;
+
+	for (i = 0; i < rds->eon_tx_count; i++)
+		n += rds_eon_round(rds, &rds->eon_tx[i], variant, block_c);
+	return n;
+}
+
+static int rds_eon_slots(const rds_encoder_t *rds)
+{
+	int i, n = 0;
+
+	for (i = 0; i < rds->group_sched_len; i++)
+		n += (rds->group_sched_buffer[i] == RDS_GROUP_14A);
+	return n;
+}
+
+double rds_enc_eon_cycle(const rds_encoder_t *rds)
+{
+	int slots = rds_eon_slots(rds);
+
+	return (slots) ? (double)rds_eon_groups(rds) * rds->group_sched_len / slots / RDS_GROUPS_PER_SECOND : 0.0;
+}
+
+/* The sequence has one 14A: spread more over it until all networks are sent in time, up to a third of all groups */
+static void rds_eon_schedule(rds_encoder_t *rds)
+{
+	/* 10 % less for the groups that are sent out of turn */
+	double most = 0.9 * RDS_EON_CYCLE_MAX * RDS_GROUPS_PER_SECOND;
+	int base = rds->group_sched_len, groups = rds_eon_groups(rds), slots = 1, i, at;
+
+	if (!rds_eon_slots(rds))
+		return;
+	while (groups * (double)(base + slots - 1) / slots > most && 3 * (slots + 1) <= base + slots && base + slots <= RDS_SCHEDULER_MAX_LEN)
+		slots++;
+	/* from the end, so the places before stay */
+	for (i = slots - 1; i > 0; i--) {
+		at = base * i / slots;
+		memmove(&rds->group_sched_buffer[at + 1], &rds->group_sched_buffer[at], (rds->group_sched_len - at) * sizeof(rds->group_sched_buffer[0]));
+		rds->group_sched_buffer[at] = RDS_GROUP_14A;
+		rds->group_sched_len++;
+	}
+	if (rds_enc_eon_cycle(rds) > RDS_EON_CYCLE_MAX)
+		LOGP(DRADIO, LOGL_NOTICE, "RDS: a round of all other networks takes %.0f s, the standard allows %.0f s\n", rds_enc_eon_cycle(rds), RDS_EON_CYCLE_MAX);
+}
+
 void rds_enc_scheduler_update(rds_encoder_t *rds)
 {
 	rds->group_sched_len = 0;
@@ -4227,6 +4277,8 @@ void rds_enc_scheduler_update(rds_encoder_t *rds)
 			break;
 		}
 	}
+
+	rds_eon_schedule(rds);
 
 	/* Log the new sequence */
 	{
@@ -4792,6 +4844,7 @@ int rds_encoder_init(rds_encoder_t *rds, double samplerate, uint16_t pi,
 	/* Initialize eRT chartable to default value */
 	rds->ert.chartable = RDS_ERT_CHARTABLE_DEFAULT;
 	rds->eon_ta_on = RDS_EON_TA_ON;
+	rds->eon_ta_off = RDS_EON_TA_OFF;
 	rds->eon_ta_gap = RDS_EON_TA_GAP;
 	rds->eon_ta_burst.since_start = RDS_EON_TA_START;
 	
@@ -8065,6 +8118,7 @@ void rds_enc_eon_restart(rds_encoder_t *rds)
 {
 	rds->eon_tx_index = 0;
 	rds->eon_tx_step = 0;
+	rds_enc_scheduler_update(rds);
 }
 
 void rds_enc_set_di(rds_encoder_t *rds, int stereo, int artificial, int compressed, int dynamic_pty)
@@ -8717,6 +8771,7 @@ void rds_enc_eon_set_enable_flags(rds_encoder_t *rds, uint16_t pi, uint8_t flags
 		return;
 	eon->enable_flags = flags & 0x7F;
 	eon->enable_set = 1;
+	rds_enc_scheduler_update(rds);
 	LOGP(DRADIO, LOGL_INFO, "RDS: EON PI=0x%04X enable flags set to 0x%02X\n",
 	     pi, eon->enable_flags);
 }
@@ -8790,6 +8845,7 @@ int rds_enc_eon_set_ps(rds_encoder_t *rds, uint16_t pi, const char *ps)
 	if (!eon)
 		return -1;
 	eon_set_name(eon, ps);
+	rds_enc_scheduler_update(rds);
 	LOGP(DRADIO, LOGL_INFO, "RDS: EON PI=0x%04X PS set to \"%s\"\n", pi, ps ? ps : "");
 	return 0;
 }
@@ -8840,6 +8896,7 @@ int rds_enc_eon_af_add(rds_encoder_t *rds, uint16_t pi, uint16_t freq_01mhz)
 	}
 	eon->af_type[eon->af_count] = RDS_AF_FREQ_VHF;
 	eon->af[eon->af_count++] = freq_01mhz;
+	rds_enc_scheduler_update(rds);
 	LOGP(DRADIO, LOGL_DEBUG, "RDS: EON PI=0x%04X AF added: %.1f MHz (%d total)\n",
 	     pi, freq_01mhz / 10.0, eon->af_count);
 	return 0;
@@ -8914,6 +8971,7 @@ void rds_enc_eon_af_clear(rds_encoder_t *rds, uint16_t pi)
 		return;
 	eon->af_count = 0;
 	memset(eon->af, 0, sizeof(eon->af));
+	rds_enc_scheduler_update(rds);
 	LOGP(DRADIO, LOGL_DEBUG, "RDS: EON PI=0x%04X AFs cleared\n", pi);
 }
 

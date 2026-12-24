@@ -1521,6 +1521,7 @@ typedef struct {
 } rds_eon_burst_t;
 
 #define RDS_EON_TA_ON		8	/* 14B groups at the start of TA (IEC 62106-2 7.6.3: 4 to 8) */
+#define RDS_EON_TA_OFF		8	/* and at its end, which the standard leaves open */
 #define RDS_EON_TA_GAP		1	/* other groups between them: 5.7 of them per second (7.6.3: at least 4) */
 #define RDS_EON_TA_UNTIL	15	/* sent until TA changes */
 #define RDS_EON_TA_START	23	/* groups from the start of one network's burst to the next one's: 2 s */
@@ -2478,6 +2479,10 @@ int rds_enc_get_group_version_b(const rds_encoder_t *rds, int group);
 void rds_enc_restart(rds_encoder_t *rds);
 /* the EON entries from the first one */
 void rds_enc_eon_restart(rds_encoder_t *rds);
+/* Seconds until all data of all EON entries was sent once, 0: none */
+double rds_enc_eon_cycle(const rds_encoder_t *rds);
+#define RDS_EON_CYCLE_MAX	120.0	/* IEC 62106-2 7.6.1 */
+#define RDS_GROUPS_PER_SECOND	(1187.5 / 104.0)
 /* EON (14A) sent at all */
 void rds_enc_eon_set_enabled(rds_encoder_t *rds, int enabled);
 int rds_enc_eon_get_enabled(const rds_encoder_t *rds);
