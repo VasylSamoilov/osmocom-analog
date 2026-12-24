@@ -591,6 +591,56 @@ static void check_pocsag_slots(const char *slots, int expected)
 	flex.collapse = collapse;
 }
 
+/* With multiple transmission a pager listens once in the TD collapse cycle, whatever the cycles of the system and the pager are */
+static void check_td_collapse(int times, int td_collapse, int cycle)
+{
+	uint64_t members[2] = { 1234567, 1234590 };
+	int collapses[2] = { 2, 4 }, frames, sent_in = -1, assigned, i, rc, ok;
+	flex_capcode_sched_t sched;
+	flex_frame_time_t ft;
+	char why[256] = "";
+	flex_msg_t *msg;
+
+	flex.collapse = 1;
+	flex.num_transmissions = times;
+	flex.td_collapse = td_collapse;
+	flex_scheduler_capcode_info(members[0], &sched);
+	assigned = sched.assigned_frame;
+	/* begin in the frame after the one of the pager */
+	flex_scheduler_get_time(&flex, &ft);
+	while ((int)(ft.frame % cycle) != (assigned + 1) % cycle) {
+		sample_clock_advance(15, 8);
+		flex_scheduler_get_time(&flex, &ft);
+	}
+	flex_msg_create(&flex, members[0], FLEX_MSG_TYPE_NUMERIC, "1", 1);
+	for (frames = 0; frames < 130 && sent_in < 0; frames++) {
+		flex_scheduler_get_time(&flex, &ft);
+		flex_get_next_frame(&flex);
+		sample_clock_advance(15, 8);
+		if (!flex.msg_list)
+			sent_in = ft.frame;
+	}
+	ok = sent_in >= 0 && (sent_in + 128 - assigned) % cycle == 0;
+	fails += !ok;
+	printf("%s  message sent %dx, TD collapse %d: frame %d, the pager listens in %d of %d\n", ok ? "ok  " : "FAIL", times, td_collapse, sent_in, assigned % cycle, cycle);
+
+	rc = flex_tempgroup_enqueue(&flex, members, collapses, 2, FLEX_MSG_TYPE_ALPHA, "x", 1, 1600, FLEX_MOD_2FSK, 1.0, 0, -1, 0, why, sizeof(why));
+	ok = rc >= 0;
+	for (i = 0, msg = flex.msg_list; i < 2 && msg; i++, msg = msg->next) {
+		flex_scheduler_capcode_info(members[i], &sched);
+		if (times > 1 && (msg->next_send_frame + 128 - sched.assigned_frame) % cycle)
+			ok = 0;
+		if (times == 1 && (msg->next_send_frame + 128 - sched.assigned_frame) % (1U << collapses[i]))
+			ok = 0;
+	}
+	fails += !ok;
+	printf("%s  group setups sent %dx, TD collapse %d %s\n", ok ? "ok  " : "FAIL", times, td_collapse, why);
+	while (flex.msg_list)
+		flex_msg_destroy(flex.msg_list);
+	flex.num_transmissions = 1;
+	flex.td_collapse = -1;
+}
+
 static char received[256];	/* the texts, in the order in which they were received, each with the number of the frame */
 static int receive_frame;
 
@@ -802,6 +852,9 @@ int main(void)
 	check_receive_fiw("3x with a bit error, 1x known", 1, 2, 0x20, 1);
 	check_receive_change();
 	check_repeats_resync();
+	check_td_collapse(2, 5, 32);
+	check_td_collapse(2, -1, 2);
+	check_td_collapse(1, 5, 2);
 	check_pocsag_slots("4-7,64-71", 0);
 	check_pocsag_slots("4-31,36-63,68-95,100-127", 1);
 	check_receive("all without errors", 0, 0, 0, 0, "10:first 12:second ");

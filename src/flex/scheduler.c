@@ -245,7 +245,7 @@ enum flex_fit flex_scheduler_fit(const flex_msg_t *msg, const flex_frame_time_t 
 	if (flex->collapse > 0 && !flex_scheduler_is_system(msg)) {
 		flex_scheduler_capcode_info(msg->capcode, &sched);
 		/* frames since the one of the pager; it stays for all fragments of a message */
-		late = (ft->frame - sched.assigned_frame) % (1U << flex->collapse);
+		late = (ft->frame - sched.assigned_frame) % (1U << flex_scheduler_pager_collapse(flex));
 		if (late && (!flex_scheduler_is_continuation(msg) || flex->num_transmissions > 1))
 			return FLEX_FIT_NONE;
 	}
@@ -408,6 +408,11 @@ uint32_t flex_scheduler_repeat_interval(int collapse, int td_collapse)
 	if (m < 0) m = 0;
 	if (m > 7) m = 7;
 	return 1U << m;
+}
+
+int flex_scheduler_pager_collapse(const struct flex *flex)
+{
+	return (flex->num_transmissions > 1 && flex->td_collapse >= 0) ? flex->td_collapse : flex->collapse;
 }
 
 /* Whether each POCSAG slot is also one a repeat interval later, so that no frame with repeats is left out (STD-43A 7.1.2) */

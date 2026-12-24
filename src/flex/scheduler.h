@@ -101,6 +101,10 @@ int flex_scheduler_pocsag_slots_repeat(const struct flex *flex);
  * repeat_interval = 2^m frames, where m = td_collapse if set, else system collapse. */
 uint32_t flex_scheduler_repeat_interval(int collapse, int td_collapse);
 
+/* Collapse cycle value of the pagers in this network: with multiple transmission the TD collapse cycle has priority over the
+ * system collapse cycle (STD-43A 3.1.3) */
+int flex_scheduler_pager_collapse(const struct flex *flex);
+
 /* Compute repeat unit for multiple transmission (Spec Section 3.4.2, Fig. 3.4.2-3).
  * repeat_unit = num_transmissions × repeat_interval frames. */
 uint32_t flex_scheduler_repeat_unit(int num_transmissions, int collapse, int td_collapse);

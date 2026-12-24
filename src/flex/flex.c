@@ -570,7 +570,8 @@ int flex_tempgroup_enqueue(flex_t *flex, const uint64_t *capcodes,
 	 * transmission */
 	now = (flex_scheduler_get_time(flex, &ft) < 0) ? 0 : ft.number;
 	for (i = 0; i < count; i++) {
-		collapse = (collapses && collapses[i] >= 0) ? collapses[i] : flex->collapse;
+		/* the cycle of the network has priority over the one of the pager with multiple transmission (STD-43A 3.1.3) */
+		collapse = (collapses && collapses[i] >= 0 && flex->num_transmissions <= 1) ? collapses[i] : flex_scheduler_pager_collapse(flex);
 		setup_abs[i] = flex_tg_setup_frame(capcodes[i], collapse, now + FLEX_TG_QUEUE_LEAD, &assigned);
 		first_setup_abs = OSMO_MIN(first_setup_abs, setup_abs[i]);
 		last_setup_abs = OSMO_MAX(last_setup_abs, setup_abs[i]);
@@ -2182,7 +2183,7 @@ static int flex_pager_receives(const flex_t *flex, const flex_tx_frame_t *fr, co
 	if (flex->collapse <= 0 || msg->temp_delivery_slot >= 0 || flex_scheduler_is_system(msg) || msg->pinned)
 		return 1;
 	flex_scheduler_capcode_info(msg->capcode, &sched);
-	if (flex_scheduler_next_frame(fr->ft.frame, sched.assigned_frame, flex->collapse) == fr->ft.frame)
+	if (flex_scheduler_next_frame(fr->ft.frame, sched.assigned_frame, flex_scheduler_pager_collapse(flex)) == fr->ft.frame)
 		return 1;
 	return flex->num_transmissions <= 1 && flex_scheduler_is_continuation(msg) && flex_is_next_fragment(msg, fr);
 }
