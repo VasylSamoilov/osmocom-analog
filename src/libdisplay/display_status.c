@@ -30,6 +30,8 @@ static int status_on = 0;
 static int line_count = 0;
 static int lines_total = 0;
 static char screen[MAX_HEIGHT_STATUS][MAX_DISPLAY_WIDTH];
+static display_status_t channels[MAX_HEIGHT_STATUS];
+static int channels_n;
 
 static void print_status(int on)
 {
@@ -91,11 +93,21 @@ void display_status_start(void)
 	memset(screen[0], '-', sizeof(screen[0]));
 	memcpy(screen[0] + 4, "Channel Status", 14);
 	line_count = 1;
+	channels_n = 0;
 }
 
 void display_status_channel(const char *kanal, const char *type, const char *state)
 {
 	char line[MAX_DISPLAY_WIDTH];
+
+	if (channels_n < MAX_HEIGHT_STATUS) {
+		display_status_t *c = &channels[channels_n++];
+
+		memset(c, 0, sizeof(*c));
+		snprintf(c->channel, sizeof(c->channel), "%s", kanal);
+		snprintf(c->type, sizeof(c->type), "%s", type ? type : "");
+		snprintf(c->state, sizeof(c->state), "%s", state);
+	}
 
 	/* add empty line after previous channel+subscriber */
 	if (line_count > 1 && line_count < MAX_HEIGHT_STATUS)
@@ -116,6 +128,19 @@ void display_status_subscriber(const char *number, const char *state)
 {
 	char line[MAX_DISPLAY_WIDTH];
 
+	if (channels_n) {
+		display_status_t *c = &channels[channels_n - 1];
+		size_t len = strlen(c->subscribers);
+
+		if (state)
+			snprintf(line, sizeof(line), "%s%s (%s)", len ? ", " : "", number, state);
+		else
+			snprintf(line, sizeof(line), "%s%s", len ? ", " : "", number);
+		if (len + strlen(line) < sizeof(c->subscribers))
+			strcpy(c->subscribers + len, line);
+		c->subscriber_count++;
+	}
+
 	if (line_count == MAX_HEIGHT_STATUS)
 		return;
 
@@ -125,6 +150,11 @@ void display_status_subscriber(const char *number, const char *state)
 		snprintf(line, sizeof(line), "  Subscriber: %s", number);
 	line[sizeof(line) - 1] = '\0';
 	memcpy(screen[line_count++], line, strlen(line));
+}
+
+const display_status_t *display_status_get(int index)
+{
+	return (index >= 0 && index < channels_n) ? &channels[index] : NULL;
 }
 
 void display_status_end(void)

@@ -55,6 +55,7 @@ noinst_PROGRAMS = \
 	test_fir_window \
 	test_settings_list \
 	test_control \
+	test_channels_control \
 	test_img_load \
 	test_pocsag_nomem
 
@@ -75,6 +76,7 @@ CHECK_RUNS = \
 	test_dms \
 	test_settings_list \
 	test_control \
+	test_channels_control \
 	test_img_load \
 	test_pocsag_nomem
 
@@ -785,6 +787,18 @@ test_control_LDADD = \
 	$(COMMON_LA) \
 	$(top_builddir)/src/libcontrol/libcontrol.a \
 	$(top_builddir)/src/libsettings/libsettings.a \
+	$(top_builddir)/src/liblogging/liblogging.a \
+	$(LIBOSMOCORE_LIBS) \
+	-lm
+
+test_channels_control_SOURCES = test_channels_control.c
+
+test_channels_control_LDADD = \
+	$(COMMON_LA) \
+	$(top_builddir)/src/libmobile/libmobile.a \
+	$(top_builddir)/src/libcontrol/libcontrol.a \
+	$(top_builddir)/src/libsettings/libsettings.a \
+	$(top_builddir)/src/libdisplay/libdisplay.a \
 	$(top_builddir)/src/liblogging/liblogging.a \
 	$(LIBOSMOCORE_LIBS) \
 	-lm

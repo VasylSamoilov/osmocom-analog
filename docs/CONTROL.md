@@ -106,6 +106,14 @@ the device's settings, level, DC and clock are at the backend. `osmo-sdr-backend
     osmo-ctl osmoradio set sdr/rx/ch0/receiver.stereo mono
     osmo-ctl osmoradio do sdr/tx/ch0/keying.play file=/home/me/message.wav
 
+The networks and pagers show their channels, `nmt/ch0` for the first one of `nmt`:
+
+| component | what |
+|---|---|
+| `<network>/ch<n>` | channel number, type (`CC`, `TC`, ...), state, the phones or pagers that are served or wait on it, frequencies |
+
+    osmo-ctl nmt watch nmt
+
 `list` tells how a setting applies: `live` (while running), `reinit` (with a short gap) or `restart`
 (only by the command line at the start; a `set` is refused with `ENOTSUP`). Of the
 SDR the settings in the table above are `live`, the others `restart`; those of the stations are

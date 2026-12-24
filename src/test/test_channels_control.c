@@ -1,0 +1,105 @@
+/* The channels of a network on the control socket, as the program gives them to the status display */
+
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <stdbool.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include "../libsample/sample.h"
+#include "../liblogging/logging.h"
+#include "../libcontrol/control.h"
+#include "../libmobile/sender.h"
+#include "../libmobile/channels_control.h"
+
+/* no call control here */
+void osmo_cc_set_log_cat(int cc_log_cat);
+void osmo_cc_set_log_cat(int cc_log_cat) { (void)cc_log_cat; }
+
+static sender_t senders[2];
+sender_t *sender_head = senders;
+static int fails, fd;
+
+static void check(int ok, const char *what)
+{
+	if (!ok)
+		fails++;
+	printf("%s  %s\n", ok ? "ok  " : "FAIL", what);
+}
+
+static const char *ask(const char *request)
+{
+	static char text[65536];
+	static double now;
+	ssize_t n;
+	int i;
+
+	if (send(fd, request, strlen(request), 0) < 0 || send(fd, "\n", 1, 0) < 0)
+		return "";
+	for (i = 0; i < 3; i++)
+		control_poll(now += 1.0);
+	n = recv(fd, text, sizeof(text) - 1, MSG_DONTWAIT);
+	text[(n > 0) ? n : 0] = '\0';
+	return text;
+}
+
+static int is(const char *addr, const char *value)
+{
+	char request[100], expected[700];
+
+	snprintf(request, sizeof(request), "{\"op\":\"get\",\"addr\":\"net/%s\"}", addr);
+	snprintf(expected, sizeof(expected), "\"value\":%s}", value);
+	return strstr(ask(request), expected) != NULL;
+}
+
+static void show(const char *state, int phones)
+{
+	char number[16];
+	int i;
+
+	display_status_start();
+	display_status_channel("1", "CC", "IDLE");
+	display_status_channel("23", "TC", state);
+	for (i = 0; i < phones; i++) {
+		snprintf(number, sizeof(number), "%07d", 5550000 + i);
+		display_status_subscriber(number, i ? "waits" : NULL);
+	}
+	display_status_end();
+}
+
+int main(void)
+{
+	struct sockaddr_un a = { .sun_family = AF_UNIX, .sun_path = "test_channels_control.sock" };
+	const char *got;
+
+	logging_init();
+	senders[0] = (sender_t){ .next = &senders[1], .kanal = "1", .sendefrequenz = 463e6, .empfangsfrequenz = 453e6 };
+	senders[1] = (sender_t){ .kanal = "23", .sendefrequenz = 463.55e6 };
+	check(channels_control_add("net") == 0 && control_start("test", "1", "./test_channels_control.sock") == 0, "offered");
+	fd = socket(AF_UNIX, SOCK_STREAM, 0);
+	if (connect(fd, (struct sockaddr *)&a, sizeof(a)) < 0)
+		return 1;
+
+	check(is("ch0.channel", "\"1\"") && is("ch0.tx_freq", "463000000") && is("ch0.rx_freq", "453000000"), "a channel and its frequencies");
+	check(is("ch1.rx_freq", "null"), "one that only sends");
+	check(is("ch1.state", "\"\"") && is("ch1.subscriber_count", "0"), "no state before the program has one");
+	show("BUSY", 2);
+	check(is("ch0.type", "\"CC\"") && is("ch0.state", "\"IDLE\"") && is("ch0.subscribers", "\"\""), "type and state");
+	check(is("ch1.state", "\"BUSY\"") && is("ch1.subscribers", "\"5550000, 5550001 (waits)\"") && is("ch1.subscriber_count", "2"), "the phones on a channel");
+	got = ask("{\"op\":\"subscribe\",\"addr\":\"net/ch1\",\"every\":0.1}");
+	check(strstr(got, "\"BUSY\"") != NULL, "subscribed");
+	show("IDLE", 0);
+	got = ask("{\"op\":\"get\",\"addr\":\"net/ch0.state\"}");
+	check(strstr(got, "changed") && strstr(got, "\"IDLE\""), "a change comes as an event");
+	show("BUSY", 500);
+	check(is("ch1.subscriber_count", "500"), "more phones than fit into the text are counted");
+
+	channels_control_remove();
+	check(strstr(ask("{\"op\":\"hello\"}"), "\"components\":[]") != NULL, "nothing is left at the end");
+	control_stop();
+	close(fd);
+	printf("%s\n", fails ? "FAILED" : "all passed");
+	return fails != 0;
+}

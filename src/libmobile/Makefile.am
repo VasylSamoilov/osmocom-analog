@@ -19,7 +19,8 @@ libmobile_a_SOURCES = \
 	clock_drift.c \
 	clock_ntp_parse.c \
 	clock_ntp.c \
-	clock_monitor.c
+	clock_monitor.c \
+	channels_control.c
 
 if HAVE_ALSA
 AM_CPPFLAGS += -DHAVE_ALSA
