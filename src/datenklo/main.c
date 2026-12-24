@@ -254,7 +254,7 @@ static const char *inc_dev_name(const char *dev_name)
 
 	/* find number and remove, if any */
 	number = new_name;
-	while(*number < '0' || *number > '9')
+	while (*number && (*number < '0' || *number > '9'))
 		number++;
 	if (!(*number))
 		integer = 2;
