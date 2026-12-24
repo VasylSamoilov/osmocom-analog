@@ -419,7 +419,7 @@ int main(int argc, char *argv[])
 	if (auth) {
 		uint64_t value = strtoull(auth, NULL, 0);
 		for (i = 0; i < 8; i++)
-			eeprom_write(EEPROM_AUTH_DATA, value >> (8 * (7 - i)));
+			eeprom_write(EEPROM_AUTH_DATA + i, value >> (8 * (7 - i)));
 	}
 
 	if (argi >= argc) {
@@ -453,7 +453,7 @@ int main(int argc, char *argv[])
 		temp[0][(eeprom_read(EEPROM_FLAGS) >> EEPROM_FLAG_PIN_LEN) & 0xf] = '\0';
 		uint64_t auth_value = 0;
 		for (i = 0; i < 8; i++)
-			auth_value |= eeprom_read(EEPROM_AUTH_DATA + i) << (8 * (7 - i));
+			auth_value |= (uint64_t)eeprom_read(EEPROM_AUTH_DATA + i) << (8 * (7 - i));
 		printf("PIN=%s, auth response=0x%016" PRIx64 "\n", temp[0], auth_value);
 		printf("Telephone directory has %d entries.\n", directory_size() - 1);
 		for (i = 0; i < directory_size() - 1; i++) {
