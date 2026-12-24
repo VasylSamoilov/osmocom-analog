@@ -2872,6 +2872,8 @@ typedef struct rds_decoder {
 	char		ps[9];
 	char		ps_prev[9];		/* Previous PS (segment-level, for scrolling) */
 	char		ps_prev_successful[9];	/* Previous successful full PS decode */
+	uint16_t	ps_pi;		/* PI of the segments that are collected */
+	uint16_t	ps_successful_pi;	/* PI of ps_prev_successful */
 	uint8_t		ps_status[8];	/* Per-char status: enum rds_decode_status */
 	int		ps_changes;	/* Number of PS string changes (scrolling) */
 	

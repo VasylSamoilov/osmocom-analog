@@ -485,10 +485,10 @@ static void rds_get_status(void *obj, void *status)
 	s->sync = rds->synced;
 	if (rds->blocks_ok > 0 && rds->pi)
 		snprintf(s->pi, sizeof(s->pi), "%04X", rds->pi);
-	/* the last whole name; before the first one, the parts of it that are there */
-	if (rds->ps_prev_successful[0])
+	/* the last whole name of this station; before the first one, the parts of it that are there */
+	if (rds->ps_prev_successful[0] && rds->ps_successful_pi == rds->pi)
 		rds_text_to_display((const uint8_t *)rds->ps_prev_successful, 8, s->ps, sizeof(s->ps));
-	else if (rds->ps_segments)
+	else if (rds->ps_segments && !rds->ps_prev_successful[0])
 		rds_text_to_display((const uint8_t *)rds->ps, 8, s->ps, sizeof(s->ps));
 	/* a carriage return ends a text shorter than its groups */
 	if (rds->rt_display_version != 0xff)

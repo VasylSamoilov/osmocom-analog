@@ -428,9 +428,9 @@ static void test_broadcast(void)
 
 	/* another network; the preset has two */
 	check(ok(run("tx/ch0/rds.network_remove", "\"pi\":\"6B01\"")) && ok(run("tx/ch0/rds.network_remove", "\"pi\":\"6C02\"")), "no other network");
-	check(ok(run("tx/ch0/rds.network", "\"pi\":\"5678\",\"name\":\"N\u00e4chst\",\"pty\":3,\"tp\":true,\"af\":\"98.5,101.2,LF225\",\"link\":291"))
+	check(ok(run("tx/ch0/rds.network", "\"pi\":\"5678\",\"name\":\"N\u00e4chst\",\"pty\":3,\"tp\":true,\"af\":\"98.5,LF225,101.2\",\"link\":291"))
 	   && ok(run("tx/ch0/rds.network", "\"pi\":\"5679\",\"name\":\"TWO\",\"af\":\"99.5>100.0,99.5>101.0,99.5>76.4,99.5>MF1008\"")), "two other networks");
-	check(!strcmp(get("tx/ch0/rds.networks"), "\"5678 N\303\244chst, type 3, traffic programme, 98.5,101.2,LF225; 5679 TWO, type 0, 99.5>100.0,99.5>101.0,99.5>76.4,99.5>MF1008\""), "told in the status");
+	check(!strcmp(get("tx/ch0/rds.networks"), "\"5678 N\303\244chst, type 3, traffic programme, 98.5,LF225,101.2; 5679 TWO, type 0, 99.5>100.0,99.5>101.0,99.5>76.4,99.5>MF1008\""), "told in the status");
 	on_air(30.0, 0.0);
 	{
 		const rds_eon_entry_t *eon = rds_dec_get_eon_by_pi(&rx.rds_dec, 0x5678), *two = rds_dec_get_eon_by_pi(&rx.rds_dec, 0x5679);
@@ -466,6 +466,21 @@ static void test_broadcast(void)
 		}
 	}
 	check(ok(run("tx/ch0/rds.network_remove", "\"pi\":\"5678\"")) && ok(run("tx/ch0/rds.network_remove", "\"pi\":\"5679\"")) && !strcmp(get("tx/ch0/rds.networks"), "\"\""), "none any more");
+
+	/* another station on the same frequency */
+	{
+		int i, wrong = 0, name;
+
+		check(ok(ask("{\"op\":\"set\",\"addr\":\"sdr/tx/ch0/rds\",\"values\":{\"pi\":\"D3C3\",\"ps\":\"OTHER 99\"}}")), "PI and name change");
+		for (i = 0; i < 80; i++) {
+			on_air(0.05, 0.0);
+			name = !strcmp(get("rx/ch0/rds.ps"), "\"OTHER 99\"");
+			wrong += !strcmp(get("rx/ch0/rds.pi"), "\"D3C3\"") && !name && strcmp(get("rx/ch0/rds.ps"), "\"\"");
+		}
+		check(!wrong && name, "the new PI is never shown with the old name or a mixed one");
+		check(ok(ask("{\"op\":\"set\",\"addr\":\"sdr/tx/ch0/rds\",\"values\":{\"pi\":\"D3C2\",\"ps\":\"R\u00e4dio 7\"}}")), "and back");
+		on_air(4.0, 0.0);
+	}
 
 	/* a running name */
 	check(refused(set("tx/ch0/rds.run_text", "\"SHORT\""), "EINVAL"), "a text that fits is refused as a running one");

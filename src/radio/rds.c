@@ -10678,6 +10678,11 @@ static void rds_decode_group(rds_decoder_t *rds)
 				rds->ps_prev[seg*2+1] = c1;
 			}
 
+			/* a name has the segments of one station */
+			if (rds->ps_pi != rds->pi) {
+				rds->ps_pi = rds->pi;
+				rds->ps_segments = 0;
+			}
 			rds->ps[seg*2] = c0;
 			rds->ps[seg*2+1] = c1;
 			rds->ps_status[seg*2] = rds->block_status[3];
@@ -10687,6 +10692,7 @@ static void rds_decode_group(rds_decoder_t *rds)
 			/* On full decode (all 4 segments received), compare against previous successful full decode */
 			if (rds->ps_segments == 0x0F) {
 				rds->ps[8] = '\0';
+				rds->ps_successful_pi = rds->pi;
 				if (memcmp(rds->ps, rds->ps_prev_successful, 8) != 0) {
 					rds->ps_changes++;
 					rds_changed(rds, RDS_CHANGE_PS);
