@@ -28,6 +28,9 @@ extern "C" {
  * (S/s), FIFO size (samples) and drive level (0..7). Returns 0 on success. */
 int rpitx_dma_open(double frequency, int samplerate, int fifo_size, int pad_level);
 
+/* After open: another drive level (0..7), also while it transmits */
+void rpitx_dma_set_drive(int pad_level);
+
 /* After open: does the PLL multiplier cross an integer between
  * frequency - span and frequency + span? librpitx keeps the integer part
  * fixed and only moves the 20 bit fraction, which then wraps: the carrier

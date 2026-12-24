@@ -514,6 +514,40 @@ static const control_action_t bias_actions[] = {
 	{ .name = NULL }
 };
 
+/*
+ * sdr/rpitx: the settings of that transmitter
+ */
+
+typedef struct rpitx_cfg {
+	int	drive, keying;
+	double	ratio;
+} rpitx_cfg_t;
+
+static const setting_t rpitx_settings[] = {
+	{ .name = "drive", .type = SETTING_INT, .offset = offsetof(rpitx_cfg_t, drive), .def = 7, .max = 7, .apply = SETTING_LIVE,
+	  .help = "drive level of the pin, 0 = 2 mA to 7 = 16 mA" },
+	{ .name = "keying", .type = SETTING_BOOL, .offset = offsetof(rpitx_cfg_t, keying), .def = 1, .apply = SETTING_LIVE,
+	  .help = "the level of the samples switches the carrier; false: once on, it stays on" },
+	SETTING(rpitx_cfg_t, ratio, SETTING_DOUBLE, NULL, "level of the second carrier relative to the first"),
+	{ .name = NULL }
+};
+
+static void rpitx_get_cfg(void __attribute__((unused)) *obj, void *cfg)
+{
+	rpitx_cfg_t *c = cfg;
+
+	c->drive = sdr_config->rpitx_drive;
+	c->keying = sdr_config->rpitx_keying;
+	c->ratio = sdr_config->rpitx_ratio;
+}
+
+static int rpitx_apply(void __attribute__((unused)) *obj, const void *cfg, char __attribute__((unused)) *why, size_t __attribute__((unused)) len)
+{
+	const rpitx_cfg_t *c = cfg;
+
+	return sdr_set_rpitx(c->drive, c->keying);
+}
+
 static const control_component_t device = {
 	.path = "sdr", .help = "the radio", .settings = device_settings, .cfg_size = sizeof(device_cfg_t), .get_cfg = device_get_cfg,
 	.status = device_fields, .status_size = sizeof(device_status_t), .get_status = device_get_status, .actions = device_actions,
@@ -535,6 +569,10 @@ static const control_component_t tx = {
 	.path = "sdr/tx", .help = "transmission", .obj = &instance, .settings = direction_settings, .cfg_size = sizeof(direction_cfg_t), .get_cfg = direction_get_cfg,
 	.apply = direction_apply, .apply_class = direction_apply_class,
 	.status = tx_fields, .status_size = sizeof(direction_status_t), .get_status = direction_get_status,
+};
+static const control_component_t tx_rpitx = {
+	.path = "sdr/rpitx", .help = "the transmitter on a pin of the Raspberry Pi",
+	.settings = rpitx_settings, .cfg_size = sizeof(rpitx_cfg_t), .get_cfg = rpitx_get_cfg, .apply = rpitx_apply,
 };
 static const control_component_t tx_level = {
 	.path = "sdr/tx/level", .help = "sent samples of the last second", .obj = &instance,
@@ -560,11 +598,13 @@ static const struct {
 	const control_component_t	*c;
 	int				direction;	/* only with this one, 0: always */
 	int				on_device, on_backend;
+	const char			*driver;	/* only with this one, NULL: any */
 } parts[] = {
-	{ &device, 0, 1, 1 },
-	{ &rx, RX, 1, 0 }, { &rx_level, RX, 1, 0 }, { &rx_bias, RX, 1, 0 }, { &client_rx, RX, 0, 1 },
-	{ &tx, TX, 1, 0 }, { &tx_level, TX, 1, 0 }, { &client_tx, TX, 0, 1 },
-	{ &device_clock, 0, 1, 0 },
+	{ &device, 0, 1, 1, NULL },
+	{ &rx, RX, 1, 0, NULL }, { &rx_level, RX, 1, 0, NULL }, { &rx_bias, RX, 1, 0, NULL }, { &client_rx, RX, 0, 1, NULL },
+	{ &tx, TX, 1, 0, NULL }, { &tx_level, TX, 1, 0, NULL }, { &client_tx, TX, 0, 1, NULL },
+	{ &tx_rpitx, TX, 1, 0, "rpitx" },
+	{ &device_clock, 0, 1, 0, NULL },
 };
 #define PARTS_N	((int)(sizeof(parts) / sizeof(parts[0])))
 
@@ -603,6 +643,8 @@ int sdr_control_add(void *inst)
 		return -ENOMEM;
 	for (i = 0; i < PARTS_N && rc == 0; i++) {
 		if ((parts[i].direction == RX && !state.rx.used) || (parts[i].direction == TX && !state.tx.used))
+			continue;
+		if (parts[i].driver && (!state.tx.driver || strcmp(parts[i].driver, state.tx.driver)))
 			continue;
 		if (sdr_config->backend ? parts[i].on_backend : parts[i].on_device)
 			rc = control_add(parts[i].c);

@@ -53,6 +53,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 #include <math.h>
 #include <time.h>
 #include <sys/timex.h>
@@ -764,6 +765,17 @@ int rpitx_tx_device_paced(void)
 void rpitx_set_keying(int keying)
 {
 	rt.no_keying = !keying;
+}
+
+int rpitx_set_drive(int drive)
+{
+	if (drive < 0 || drive > 7)
+		return -EINVAL;
+	if (!rt.open)
+		return -ENODEV;
+	rpitx_dma_set_drive(drive);
+	rt.pad = drive;
+	return 0;
 }
 
 /* PCM_FIFO_DEPTH in rpitx_dma.cpp: the samples between the DMA and the pin */

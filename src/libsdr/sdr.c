@@ -3973,6 +3973,25 @@ void sdr_clock_poll(void)
 #endif
 }
 
+int sdr_set_rpitx(int drive, int keying)
+{
+	int rc = -ENODEV;
+
+#ifdef HAVE_RPITX
+	if (tx_driver == 3) {
+		rc = rpitx_set_drive(drive);
+		if (rc == 0)
+			rpitx_set_keying(keying);
+	}
+#endif
+	if (rc < 0)
+		return rc;
+	sdr_config->rpitx_drive = drive;
+	sdr_config->rpitx_keying = keying;
+	LOGP(DSDR, LOGL_NOTICE, "rpitx: drive level %d, the carrier %s.\n", drive, keying ? "is keyed" : "stays on");
+	return 0;
+}
+
 /* a driver that tunes anew for another correction; the frequency is the one it has */
 static int retune_for_ppm(int tx, double ppm)
 {

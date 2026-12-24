@@ -51,6 +51,7 @@ fields or actions. A path without a name means everything of that component and 
 | `sdr/rx`, `sdr/tx` | file or device arguments, rate, gain, bandwidth, antenna, correction; driver, centre, oscillator, lost samples |
 | `sdr/rx/level`, `sdr/tx/level` | peak, rms, clipping, DC and noise of the last second |
 | `sdr/rx/ch<n>`, `sdr/tx/ch<n>` | frequency, level, offset, deviation, carrier on |
+| `sdr/rpitx` | with rpitx: drive level, keying, ratio of two carriers |
 | `sdr/bias` | the DC of the receiver; `calibrate` measures it and takes it off |
 | `sdr/clock` | reference and lock of the device's clock, temperature |
 
@@ -62,9 +63,10 @@ What can be changed while the program runs:
 | `sdr/rx.bandwidth`, `sdr/tx.bandwidth` | the analog filter in Hz; a device may lose or disturb some samples while it sets the filter |
 | `sdr/rx.antenna`, `sdr/tx.antenna` | one of `antennas`; not with `--sdr-rx-rtl` |
 | `sdr/rx.ppm`, `sdr/tx.ppm` | the frequency correction. A USRP changes it without a gap, other devices are tuned anew. A trim by `--sdr-clock-trim` starts anew from it |
+| `sdr/rpitx.drive`, `sdr/rpitx.keying` | rpitx: the drive level of the pin (0 to 7), and whether the level of the samples switches the carrier |
 
-A device may round a value: the answer has the one in use. None of these exist on an IQ file and on
-rpitx. Several settings of a component can be given as one change
+A device may round a value: the answer has the one in use. An IQ file has none of these, rpitx
+only its own. Several settings of a component can be given as one change
 (`osmo-ctl osmoradio set sdr/rx antenna=RX2 gain=40`): if one is refused, none is changed.
 
 `osmo-ctl <program> list sdr` shows it for the device in use: `restart` stands at what can only be

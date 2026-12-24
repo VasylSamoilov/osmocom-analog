@@ -272,6 +272,13 @@ static void write_idle(int num)
 	}
 }
 
+extern "C" void rpitx_dma_set_drive(int pad_level)
+{
+	padgpio pad;
+
+	pad.setlevel(pad_level);
+}
+
 extern "C" int rpitx_dma_open(double frequency, int samplerate, int fifo_size, int pad_level)
 {
 	if (tx)
@@ -279,10 +286,7 @@ extern "C" int rpitx_dma_open(double frequency, int samplerate, int fifo_size, i
 
 	tx = new keyed_fm_dma((uint64_t)frequency, (uint32_t)samplerate, 14, (uint32_t)fifo_size);
 	/* constant drive */
-	{
-		padgpio pad;
-		pad.setlevel(pad_level);
-	}
+	rpitx_dma_set_drive(pad_level);
 	tx->begin();
 
 	return 0;

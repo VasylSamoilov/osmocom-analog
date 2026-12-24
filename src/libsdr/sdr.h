@@ -64,6 +64,9 @@ typedef struct sdr_clock_status {
 void sdr_clock_poll(void);
 /* the last status; 0, or -1 if the device has none (no UHD) */
 int sdr_clock_status(sdr_clock_status_t *status);
+/* rpitx: another drive level (0..7) and keying (--sdr-rpitx-drive, --sdr-rpitx-keying) while it
+ * runs. 0, -EINVAL or -ENODEV: the transmitter is not rpitx */
+int sdr_set_rpitx(int drive, int keying);
 /* Another ppm correction (--sdr-tx-ppm, --sdr-rx-ppm) while the device runs, of the frequency only.
  * UHD changes its NCO, the others tune anew, with a short gap. A trim of the clock monitor ends.
  * 0, -EINVAL: more than SDR_MAX_PPM, -ENODEV, -ENOTSUP (a file, a backend, rpitx) or the driver's

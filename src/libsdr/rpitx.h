@@ -35,6 +35,8 @@ int rpitx_tx_device_paced(void);
 /* 1: key the carrier by the IQ level (default); 0: once on, it stays on, the
  * frequency held where the level is low */
 void rpitx_set_keying(int keying);
+/* another drive level (0..7), also while it transmits; 0, -EINVAL or -ENODEV */
+int rpitx_set_drive(int drive);
 /* samples written and not on the air yet (the DMA ring and the PCM FIFO),
  * -1 while the DMA is not running; from the writing thread only */
 int rpitx_tx_queued(void);
