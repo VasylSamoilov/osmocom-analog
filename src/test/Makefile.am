@@ -46,7 +46,8 @@ noinst_PROGRAMS = \
 	test_rds_server \
 	test_rigctl_server \
 	test_dcf77_weather \
-	test_msg_fifo
+	test_msg_fifo \
+	test_fuvst_short
 
 # also run by make check
 CHECK_RUNS = \
@@ -55,7 +56,8 @@ CHECK_RUNS = \
 	test_rds_server \
 	test_rigctl_server \
 	test_dcf77_weather \
-	test_msg_fifo
+	test_msg_fifo \
+	test_fuvst_short
 
 test_options_SOURCES = test_options.c
 
@@ -121,6 +123,53 @@ test_msg_fifo_LDADD = \
 	$(LIBOSMOCC_LIBS) \
 	$(LIBOSMOCORE_LIBS) \
 	-lm
+
+test_fuvst_short_SOURCES = test_fuvst_short.c ../fuvst/mup.c ../fuvst/systemmeldungen.c
+
+test_fuvst_short_LDADD = \
+	$(COMMON_LA) \
+	$(top_builddir)/src/liboptions/liboptions.a \
+	$(top_builddir)/src/libmobile/libmobile.a \
+	$(top_builddir)/src/libtime/libtime.a \
+	$(top_builddir)/src/libam/libam.a \
+	$(top_builddir)/src/libfft/libfft.a \
+	$(top_builddir)/src/libdtmf/libdtmf.a \
+	$(top_builddir)/src/libtones/libtones.a \
+	$(top_builddir)/src/libdisplay/libdisplay.a \
+	$(top_builddir)/src/libcompandor/libcompandor.a \
+	$(top_builddir)/src/libjitter/libjitter.a \
+	$(top_builddir)/src/libsamplerate/libsamplerate.a \
+	$(top_builddir)/src/libemphasis/libemphasis.a \
+	$(top_builddir)/src/libfm/libfm.a \
+	$(top_builddir)/src/libv27/libv27.a \
+	$(top_builddir)/src/libmtp/libmtp.a \
+	$(top_builddir)/src/libfilter/libfilter.a \
+	$(top_builddir)/src/libwave/libwave.a \
+	$(top_builddir)/src/libsample/libsample.a \
+	$(top_builddir)/src/libaaimage/libaaimage.a \
+	$(top_builddir)/src/liblogging/liblogging.a \
+	$(top_builddir)/src/libecho/libecho.a \
+	$(top_builddir)/src/libgoertzel/libgoertzel.a \
+	$(LIBOSMOCORE_LIBS) \
+	$(LIBOSMOCC_LIBS) \
+	-lm
+
+if HAVE_ALSA
+test_fuvst_short_LDADD += \
+	$(top_builddir)/src/libsound/libsound.a \
+	$(ALSA_LIBS)
+endif
+
+if HAVE_SDR
+test_fuvst_short_LDADD += \
+	$(top_builddir)/src/libsdr/libsdr.a \
+	$(top_builddir)/src/libchannels/libchannels.a \
+	$(top_builddir)/src/libam/libam.a \
+	$(top_builddir)/src/libfft/libfft.a \
+	$(UHD_LIBS) \
+	$(SOAPY_LIBS) \
+	$(RPITX_LIBS)
+endif
 
 test_gmsk_SOURCES = test_gmsk.c ../libfsk/gmsk.c
 

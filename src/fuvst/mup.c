@@ -289,11 +289,11 @@ static const char *futln_cause(uint8_t Y)
  */
 
 /* base station boots */
-void decode_swaf(uint8_t *data, int len, uint8_t *V, uint8_t *N, uint8_t *U, uint8_t *F, uint8_t *C, uint8_t *B)
+int decode_swaf(uint8_t *data, int len, uint8_t *V, uint8_t *N, uint8_t *U, uint8_t *F, uint8_t *C, uint8_t *B)
 {
 	if (len < 6) {
 		LOGP(DMUP, LOGL_NOTICE, "Message too short!\n");
-		return;
+		return -1;
 	}
 
 	*V = data[0];
@@ -304,6 +304,8 @@ void decode_swaf(uint8_t *data, int len, uint8_t *V, uint8_t *N, uint8_t *U, uin
 	*B = data[5];
 
 	LOGP(DMUP, LOGL_INFO, "(BS SWAF) Wiederanlauf der BS: version=%d (%s) FuFSt=%d,%d,%d chip=%d (%s) beacon=%d (%s)\n", *V, version_string(*V), *N, *U, *F, *C, chip_string(*C), *B, beacon_string(*B));
+
+	return 0;
 }
 
 /* ack to base station boot */
@@ -321,11 +323,11 @@ int encode_swqu(uint8_t *opcode, uint8_t **data, uint8_t A)
 }
 
 /* base station requests time */
-void decode_suaf(uint8_t *data, int len, uint8_t *V, uint8_t *N, uint8_t *U, uint8_t *F, uint8_t *C, uint8_t *B)
+int decode_suaf(uint8_t *data, int len, uint8_t *V, uint8_t *N, uint8_t *U, uint8_t *F, uint8_t *C, uint8_t *B)
 {
 	if (len < 6) {
 		LOGP(DMUP, LOGL_NOTICE, "Message too short!\n");
-		return;
+		return -1;
 	}
 
 	*V = data[0];
@@ -336,6 +338,8 @@ void decode_suaf(uint8_t *data, int len, uint8_t *V, uint8_t *N, uint8_t *U, uin
 	*B = data[5];
 
 	LOGP(DMUP, LOGL_INFO, "(BS SUAF) Datum-Uhrzeit-Anforderung der BS: version=%d (%s) FuFSt=%d,%d,%d chip=%d (%s) beacon=%d (%s)\n", *V, version_string(*V), *N, *U, *F, *C, chip_string(*C), *B, beacon_string(*B));
+
+	return 0;
 }
 
 /* ack to time request */
@@ -373,7 +377,7 @@ int encode_suqu(uint8_t *opcode, uint8_t **data, uint8_t Q, uint8_t N, time_t no
 }
 
 /* base station lists voice channels */
-void decode_sssaf(uint8_t *data, int len)
+int decode_sssaf(uint8_t *data, int len)
 {
 	uint8_t E_;
 	uint16_t A, E;
@@ -382,7 +386,7 @@ void decode_sssaf(uint8_t *data, int len)
 
 	if (len < 11) {
 		LOGP(DMUP, LOGL_NOTICE, "Message too short!\n");
-		return;
+		return -1;
 	}
 
 	E_ = data[0] >> 7;
@@ -392,10 +396,10 @@ void decode_sssaf(uint8_t *data, int len)
 	LOGP(DMUP, LOGL_INFO, "(BS SSSAF) Sprechkanal-Sammel-Sperrauftrag der BS: Liste-Ende=%d Anfang=%d Ende=%d\n", E_, A, E);
 	if (E - A + 1 > 6 * 8) {
 		LOGP(DMUP, LOGL_INFO, " -> Bereich zu gross für Nachricht!\n");
-		return;
+		return 0;
 	}
 	if ((int)E - (int)A < 0)
-		return;
+		return 0;
 	/* count number of channels + 1, so that we can output the last range at the end */
 	for (i = 0; i <= E - A + 1; i++) {
 		/* after all loop turns (A..E), output last range */
@@ -420,6 +424,8 @@ end:
 		}
 		last_S = S;
 	}
+
+	return 0;
 }
 
 /* ack voice channel list */
@@ -430,16 +436,18 @@ void encode_sssqu(uint8_t *opcode)
 }
 
 /* base station locks a voice channel */
-void decode_ssaf(uint8_t *data, int len, uint8_t *S)
+int decode_ssaf(uint8_t *data, int len, uint8_t *S)
 {
 	if (len < 1) {
 		LOGP(DMUP, LOGL_NOTICE, "Message too short!\n");
-		return;
+		return -1;
 	}
 
 	*S = data[0];
 
 	LOGP(DMUP, LOGL_INFO, "(BS SSAF) Sprechkanal-Sperr-Auftrag der BS: SPK=%d\n", *S);
+
+	return 0;
 }
 
 /* ack to lockeed voice channel */
@@ -457,16 +465,18 @@ int encode_ssqu(uint8_t *opcode, uint8_t **data, uint8_t S)
 }
 
 /* base station unlocks a voice channel */
-void decode_sfaf(uint8_t *data, int len, uint8_t *S)
+int decode_sfaf(uint8_t *data, int len, uint8_t *S)
 {
 	if (len < 1) {
 		LOGP(DMUP, LOGL_NOTICE, "Message too short!\n");
-		return;
+		return -1;
 	}
 
 	*S = data[0];
 
 	LOGP(DMUP, LOGL_INFO, "(BS SFAF) Sprechkanal-Freigabe-Auftrag der BS: SPK=%d\n", *S);
+
+	return 0;
 }
 
 /* ack to unlockeed voice channel */
@@ -516,11 +526,11 @@ int encode_ylsmu(uint8_t *opcode, uint8_t **data)
 }
 
 /* base station sends alarm message */
-void decode_ylsmf(uint8_t *data, int len, uint8_t *N, uint8_t *C, struct SysMeld *SM)
+int decode_ylsmf(uint8_t *data, int len, uint8_t *N, uint8_t *C, struct SysMeld *SM)
 {
 	if (len < 9) {
 		LOGP(DMUP, LOGL_NOTICE, "Message too short!\n");
-		return;
+		return -1;
 	}
 
 	*N = data[0];
@@ -566,7 +576,7 @@ void decode_ylsmf(uint8_t *data, int len, uint8_t *N, uint8_t *C, struct SysMeld
 	}
 
 	if (*N != 4)
-		return;
+		return 0;
 
 	char indizien[24] = "                       ";
 	int i, ii;
@@ -586,6 +596,8 @@ void decode_ylsmf(uint8_t *data, int len, uint8_t *N, uint8_t *C, struct SysMeld
 		SM->Indizienlaenge, indizien,
 		SM->Zusatzinfo[0], SM->Zusatzinfo[1], SM->Zusatzinfo[2], SM->Zusatzinfo[3]);
 	print_systemmeldung(SM->Systemmeldungsnr, SM->Indizienlaenge, SM->Indizien);
+
+	return 0;
 }
 
 /* base station ends list of alarm messages */
@@ -625,11 +637,11 @@ int encode_xgtau(uint8_t *opcode, uint8_t **data, uint8_t Z, uint32_t T, uint8_t
 }
 
 /* inscription */
-void decode_ebaf(uint8_t *data, int len, uint16_t *T, uint8_t *U, uint8_t *N, uint16_t *s, uint8_t *u, uint8_t *b, uint8_t *l)
+int decode_ebaf(uint8_t *data, int len, uint16_t *T, uint8_t *U, uint8_t *N, uint16_t *s, uint8_t *u, uint8_t *b, uint8_t *l)
 {
 	if (len < 6) {
 		LOGP(DMUP, LOGL_NOTICE, "Message too short!\n");
-		return;
+		return -1;
 	}
 
 	*T = (data[1] << 8) | data[0];
@@ -640,7 +652,9 @@ void decode_ebaf(uint8_t *data, int len, uint16_t *T, uint8_t *U, uint8_t *N, ui
 	*b = (data[5] >> 6) & 0x1;
 	*l = data[5] >> 7;
 
-	LOGP(DMUP, LOGL_INFO, "(BS EBAF) Einbuchauftrag: FuTln=%d,%d,%d (0161-%d%d%05d) reader=%s\n", *N, *U, *T, *N, *U, *T, (b) ? "chip" : "magent");
+	LOGP(DMUP, LOGL_INFO, "(BS EBAF) Einbuchauftrag: FuTln=%d,%d,%d (0161-%d%d%05d) reader=%s\n", *N, *U, *T, *N, *U, *T, (*b) ? "chip" : "magent");
+
+	return 0;
 }
 
 /* ack to inscription */
@@ -654,11 +668,11 @@ int encode_ebpqu(uint8_t *opcode, uint8_t **data)
 }
 
 /* leave BS */
-void decode_abaf(uint8_t *data, int len, uint16_t *T, uint8_t *U, uint8_t *N)
+int decode_abaf(uint8_t *data, int len, uint16_t *T, uint8_t *U, uint8_t *N)
 {
 	if (len < 3) {
 		LOGP(DMUP, LOGL_NOTICE, "Message too short!\n");
-		return;
+		return -1;
 	}
 
 	*T = (data[1] << 8) | data[0];
@@ -666,18 +680,20 @@ void decode_abaf(uint8_t *data, int len, uint16_t *T, uint8_t *U, uint8_t *N)
 	*N = data[2] >> 5;
 
 	LOGP(DMUP, LOGL_INFO, "(BS ABAF) Ausbuchung-Auftrag der BS: FuTln=%d,%d,%d (0161-%d%d%05d)\n", *N, *U, *T, *N, *U, *T);
+
+	return 0;
 }
 
 static char digit2char[16] = "0123456789a*#bcd";
 
 /* MO call */
-static void _decode_outgoing(uint8_t *data, int len, uint16_t *T, uint8_t *U, uint8_t *N, char *number)
+static int _decode_outgoing(uint8_t *data, int len, uint16_t *T, uint8_t *U, uint8_t *N, char *number)
 {
 	int i;
 
 	if (len < 11) {
 		LOGP(DMUP, LOGL_NOTICE, "Message too short!\n");
-		return;
+		return -1;
 	}
 
 	*T = (data[1] << 8) | data[0];
@@ -704,20 +720,28 @@ static void _decode_outgoing(uint8_t *data, int len, uint16_t *T, uint8_t *U, ui
 		}
 		number[len] = '\0';
 	}
+
+	return 0;
 }
 
-void decode_gvaf(uint8_t *data, int len, uint16_t *T, uint8_t *U, uint8_t *N, char *number)
+int decode_gvaf(uint8_t *data, int len, uint16_t *T, uint8_t *U, uint8_t *N, char *number)
 {
-	_decode_outgoing(data, len, T, U , N, number);
+	if (_decode_outgoing(data, len, T, U , N, number) < 0)
+		return -1;
 
 	LOGP(DMUP, LOGL_INFO, "(BS GVAF) Gehender Verbindungs-Auftrag der BS: FuTln=%d,%d,%d (0161-%d%d%05d) number=%s\n", *N, *U, *T, *N, *U, *T, number);
+
+	return 0;
 }
 
-void decode_gvwaf(uint8_t *data, int len, uint16_t *T, uint8_t *U, uint8_t *N, char *number)
+int decode_gvwaf(uint8_t *data, int len, uint16_t *T, uint8_t *U, uint8_t *N, char *number)
 {
-	_decode_outgoing(data, len, T, U , N, number);
+	if (_decode_outgoing(data, len, T, U , N, number) < 0)
+		return -1;
 
 	LOGP(DMUP, LOGL_INFO, "(BS GVWAF) Gehender Verbindungs-Warteschlange-Auftrag der BS: FuTln=%d,%d,%d (0161-%d%d%05d) number=%s\n", *N, *U, *T, *N, *U, *T, number);
+
+	return 0;
 }
 
 /* ack to MO call */
@@ -781,11 +805,11 @@ void decode_kvbaf(uint8_t __attribute__((unused)) *data, int __attribute__((unus
 }
 
 /* loop test request */
-void decode_staf(uint8_t *data, int len, uint8_t *Q, uint8_t *V, uint8_t *e, uint64_t *n)
+int decode_staf(uint8_t *data, int len, uint8_t *Q, uint8_t *V, uint8_t *e, uint64_t *n)
 {
 	if (len < 10) {
 		LOGP(DMUP, LOGL_NOTICE, "Message too short!\n");
-		return;
+		return -1;
 	}
 
 	*Q = data[0];
@@ -801,6 +825,8 @@ void decode_staf(uint8_t *data, int len, uint8_t *Q, uint8_t *V, uint8_t *e, uin
 	*n |= (uint64_t)data[9] << 56;
 
 	LOGP(DMUP, LOGL_INFO, "(BS STAF) Schleifentest-Auftrag der BS: SPK=%d Typ=%d (%s) AP-Pruefung=%d Random=0x%016" PRIx64 "\n", *Q, *V, typ_string(*V), *e, *n);
+
+	return 0;
 }
 
 /* loop test positive */
@@ -838,11 +864,11 @@ int encode_stnqu(uint8_t *opcode, uint8_t **data, uint8_t Q)
 }
 
 /* authentication response */
-void decode_apf(uint8_t *data, int len, uint8_t *Q, uint64_t *a)
+int decode_apf(uint8_t *data, int len, uint8_t *Q, uint64_t *a)
 {
 	if (len < 9) {
 		LOGP(DMUP, LOGL_NOTICE, "Message too short!\n");
-		return;
+		return -1;
 	}
 
 	*Q = data[0];
@@ -856,6 +882,8 @@ void decode_apf(uint8_t *data, int len, uint8_t *Q, uint64_t *a)
 	*a |= (uint64_t)data[8] << 56;
 
 	LOGP(DMUP, LOGL_INFO, "(BS APF) Autorisierunsparameter FUKO: SPK=%d AP=0x%016" PRIx64 "\n", *Q, *a);
+
+	return 0;
 }
 
 /* start metering pulses (answer to call) */
@@ -884,16 +912,18 @@ void decode_faf(uint8_t __attribute__((unused)) *data, int __attribute__((unused
 }
 
 /* release by base station (before SPK assignment) */
-void decode_naf(uint8_t *data, int len, uint8_t *X)
+int decode_naf(uint8_t *data, int len, uint8_t *X)
 {
 	if (len < 1) {
 		LOGP(DMUP, LOGL_NOTICE, "Message too short!\n");
-		return;
+		return -1;
 	}
 
 	*X = data[0];
 
 	LOGP(DMUP, LOGL_INFO, "(BS AAF) Negativ-Auftrag der BS: Grund=%d (%s)\n", *X, fufst_cause(*X));
+
+	return 0;
 }
 
 /* release by base station ack (before SPK assignment) */
@@ -907,17 +937,19 @@ int encode_equ(uint8_t *opcode, uint8_t **data)
 }
 
 /* release by base station (after SPK assignment) */
-void decode_aaf(uint8_t *data, int len, uint8_t *Q, uint8_t *X)
+int decode_aaf(uint8_t *data, int len, uint8_t *Q, uint8_t *X)
 {
 	if (len < 2) {
 		LOGP(DMUP, LOGL_NOTICE, "Message too short!\n");
-		return;
+		return -1;
 	}
 
 	*Q = data[0];
 	*X = data[1];
 
 	LOGP(DMUP, LOGL_INFO, "(BS AAF) Ausloese-Auftrag der BS: SPK=%d, Grund=%d (%s)\n", *Q, *X, fufst_cause(*X));
+
+	return 0;
 }
 
 /* release by base station ack (after SPK assignment) */
@@ -972,24 +1004,26 @@ int encode_aau(uint8_t *opcode, uint8_t **data, uint8_t Q, uint8_t X, uint8_t Y)
 }
 
 /* release by network ack (after SPK assignment) */
-void decode_aqf(uint8_t *data, int len, uint8_t *Q)
+int decode_aqf(uint8_t *data, int len, uint8_t *Q)
 {
 	if (len < 1) {
 		LOGP(DMUP, LOGL_NOTICE, "Message too short!\n");
-		return;
+		return -1;
 	}
 
 	*Q = data[0];
 
 	LOGP(DMUP, LOGL_INFO, "(BS AQF) Ausloese-Quittung der BS: SPK=%d\n", *Q);
+
+	return 0;
 }
 
 /* request data base block */
-void decode_xadbf(uint8_t *data, int len, uint8_t *PJ, uint16_t *D, uint16_t *L)
+int decode_xadbf(uint8_t *data, int len, uint8_t *PJ, uint16_t *D, uint16_t *L)
 {
 	if (len < 6) {
 		LOGP(DMUP, LOGL_NOTICE, "Message too short!\n");
-		return;
+		return -1;
 	}
 
 	*PJ = data[1];
@@ -997,6 +1031,8 @@ void decode_xadbf(uint8_t *data, int len, uint8_t *PJ, uint16_t *D, uint16_t *L)
 	*L = data[4] | (data[5] << 8);
 
 	LOGP(DMUP, LOGL_INFO, "(BS XADBF) Auftragssign. Anfordern BS-DB-Datenblock am MSC: job=%d, offset=0x%02x length=0x%02x\n", *PJ, *D, *L);
+
+	return 0;
 }
 
 /* transfer data base block */
@@ -1083,11 +1119,11 @@ int encode_swau(uint8_t *opcode, uint8_t **data, uint8_t V)
 }
 
 /* ack to MSC boot */
-void decode_swqf(uint8_t *data, int len, uint8_t *V, uint8_t *N, uint8_t *U, uint8_t *F, uint8_t *C, uint8_t *B)
+int decode_swqf(uint8_t *data, int len, uint8_t *V, uint8_t *N, uint8_t *U, uint8_t *F, uint8_t *C, uint8_t *B)
 {
 	if (len < 6) {
 		LOGP(DMUP, LOGL_NOTICE, "Message too short!\n");
-		return;
+		return -1;
 	}
 
 	*V = data[0];
@@ -1098,6 +1134,8 @@ void decode_swqf(uint8_t *data, int len, uint8_t *V, uint8_t *N, uint8_t *U, uin
 	*B = data[5];
 
 	LOGP(DMUP, LOGL_INFO, "(BS SWQF) Wiederanlauf-Quittung der BS: version=%d (%s) FuFSt=%d,%d,%d chip=%d (%s) beacon=%d (%s)\n", *V, version_string(*V), *N, *U, *F, *C, chip_string(*C), *B, beacon_string(*B));
+
+	return 0;
 }
 
 /* request "Aktivdatei" (inscripted substribers) */
@@ -1114,7 +1152,7 @@ int decode_sadqf(uint8_t *data, int len, uint16_t *S, uint8_t *E, uint8_t *b, ui
 
 	if (len < 11) {
 		LOGP(DMUP, LOGL_NOTICE, "Message too short!\n");
-		return 0;
+		return -1;
 	}
 
 	*S = ((data[1] & 0xf) << 4) | data[0];

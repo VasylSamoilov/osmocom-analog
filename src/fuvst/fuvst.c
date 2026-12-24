@@ -866,7 +866,8 @@ static void message_receive(fuvst_t *zzk, uint8_t ident, uint8_t opcode, uint8_t
 
 	switch (opcode) {
 	case OPCODE_SWAF: /* BS restarts */
-		decode_swaf(data, len, &V, &N, &U, &F, &C, &B);
+		if (decode_swaf(data, len, &V, &N, &U, &F, &C, &B) < 0)
+			break;
 		len = encode_swqu(&opcode, &data, 0); /* must be 0, or all subscribers will be kicked */
 		message_send(ident, opcode, data, len);
 #if 0
@@ -883,22 +884,26 @@ static void message_receive(fuvst_t *zzk, uint8_t ident, uint8_t opcode, uint8_t
 		}
 		break;
 	case OPCODE_SSSAF: /* channel allocation map */
-		decode_sssaf(data, len);
+		if (decode_sssaf(data, len) < 0)
+			break;
 		encode_sssqu(&opcode);
 		message_send(ident, opcode, data, len);
 		break;
 	case OPCODE_SSAF: /* lock a channel */
-		decode_ssaf(data, len, &S);
+		if (decode_ssaf(data, len, &S) < 0)
+			break;
 		len = encode_ssqu(&opcode, &data, S);
 		message_send(ident, opcode, data, len);
 		break;
 	case OPCODE_SFAF: /* unlock a channel */
-		decode_sfaf(data, len, &S);
+		if (decode_sfaf(data, len, &S) < 0)
+			break;
 		len = encode_sfqu(&opcode, &data, S);
 		message_send(ident, opcode, data, len);
 		break;
 	case OPCODE_SUAF: /* set time */
-		decode_suaf(data, len, &V, &N, &U, &F, &C, &B);
+		if (decode_suaf(data, len, &V, &N, &U, &F, &C, &B) < 0)
+			break;
 		len = encode_suqu(&opcode, &data, 1, 0, floor(get_time()));
 		message_send(ident, opcode, data, len);
 		break;
@@ -916,7 +921,8 @@ static void message_receive(fuvst_t *zzk, uint8_t ident, uint8_t opcode, uint8_t
 		message_send(ident, opcode, data, len);
 		break;
 	case OPCODE_YLSMF: /* alarm data */
-		decode_ylsmf(data, len, &N, &C, &zzk->SM);
+		if (decode_ylsmf(data, len, &N, &C, &zzk->SM) < 0)
+			break;
 		if (N == 4)
 			memset(&zzk->SM, 0, sizeof(zzk->SM));
 		break;
@@ -931,22 +937,26 @@ static void message_receive(fuvst_t *zzk, uint8_t ident, uint8_t opcode, uint8_t
 		billing_send(ident, 4);
 		break;
 	case OPCODE_EBAF: /* enter BS (inscription) */
-		decode_ebaf(data, len, &T, &U, &N, &s, &u, &b, &l);
+		if (decode_ebaf(data, len, &T, &U, &N, &s, &u, &b, &l) < 0)
+			break;
 		add_db(N, U, T, b, (!l || !b) ? s : -1);
 		console_inscription(nut2rufnummer(N, U, T));
 		len = encode_ebpqu(&opcode, &data);
 		message_send(ident, opcode, data, len);
 		break;
 	case OPCODE_ABAF: /* leave BS */
-		decode_abaf(data, len, &T, &U, &N);
+		if (decode_abaf(data, len, &T, &U, &N) < 0)
+			break;
 		remove_db(N, U, T);
 		break;
 	case OPCODE_GVAF: /* MO call */
-		decode_gvaf(data, len, &T, &U, &N, number);
+		if (decode_gvaf(data, len, &T, &U, &N, number) < 0)
+			break;
 		LOGP(DCNETZ, LOGL_INFO, "Call from mobile.\n");
 		goto outgoing;
 	case OPCODE_GVWAF: /* MO call (queue) */
-		decode_gvaf(data, len, &T, &U, &N, number);
+		if (decode_gvaf(data, len, &T, &U, &N, number) < 0)
+			break;
 		LOGP(DCNETZ, LOGL_INFO, "Call from mobile (queue).\n");
 outgoing:
 		trans = create_transaction(ident, N, U, T, 1);
@@ -985,7 +995,8 @@ outgoing:
 			call_up_answer(trans->callref, transaction2rufnummer(trans));
 		break;
 	case OPCODE_STAF: /* assign channel */
-		decode_staf(data, len, &Q, &V, &e, &n);
+		if (decode_staf(data, len, &Q, &V, &e, &n) < 0)
+			break;
 		trans = search_transaction_ident(ident);
 		if (!trans) {
 			/* race condition: we may get a channel after releaseing a call, so we must release that channel */
@@ -1024,14 +1035,16 @@ outgoing:
 		LOGP(DCNETZ, LOGL_INFO, "Assigned SpK %d to call.\n", trans->spk_nr);
 		break;
 	case OPCODE_APF: /* auth response */
-		decode_apf(data, len, &Q, &a);
+		if (decode_apf(data, len, &Q, &a) < 0)
+			break;
 		break;
 	case OPCODE_FAF: /* MCID request */
 		decode_faf(data, len);
 		LOGP(DCNETZ, LOGL_NOTICE, "Fangen (MCID) was activated by BS.\n");
 		break;
 	case OPCODE_NAF: /* incoming release (before SPK assignment) */
-		decode_naf(data, len, &X);
+		if (decode_naf(data, len, &X) < 0)
+			break;
 		len = encode_equ(&opcode, &data);
 		message_send(ident, opcode, data, len);
 		/* get transaction */
@@ -1057,7 +1070,8 @@ outgoing:
 		destroy_transaction(trans);
 		break;
 	case OPCODE_AAF: /* incoming release (after SPK assignment) */
-		decode_aaf(data, len, &Q, &X);
+		if (decode_aaf(data, len, &Q, &X) < 0)
+			break;
 		/* get transaction */
 		trans = search_transaction_ident(ident);
 		if (!trans) {
@@ -1074,7 +1088,8 @@ outgoing:
 		destroy_transaction(trans);
 		break;
 	case OPCODE_AQF: /* outgoing release acknowledge (after SPK assignment) */
-		decode_aqf(data, len, &Q);
+		if (decode_aqf(data, len, &Q) < 0)
+			break;
 		/* get transaction, should not exist anymore */
 		trans = search_transaction_ident(ident);
 		if (!trans)
@@ -1085,11 +1100,14 @@ outgoing:
 		destroy_transaction(trans);
 		break;
 	case OPCODE_XADBF: /* transfer config */
-		decode_xadbf(data, len, &PJ, &D, &L);
+		if (decode_xadbf(data, len, &PJ, &D, &L) < 0)
+			break;
 		config_send(ident, PJ, D, L);
 		break;
 	case OPCODE_SADQF: /* transfer of inscription list (aktivdatei) */
 		num = decode_sadqf(data, len, &s, &e, b_array, T_array, U_array, N_array);
+		if (num < 0)
+			break;
 		if (s == 0)
 			flush_db();
 		for (i = 0; i < num; i++)
