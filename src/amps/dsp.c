@@ -680,6 +680,7 @@ again:
 			transaction_t *trans = amps->trans_list;
 
 			jitter_load_samples(&sender->dejitter, (uint8_t *)spl, input_num, sizeof(*spl), jitter_conceal_s16, NULL);
+			call_to_phone(trans ? trans->callref : 0, spl, input_num);
 			int16_to_samples_speech(samples, spl, input_num);
 			/* the calls the mobile hears (a second call, held, a conference: amps.c legs) */
 			if (trans && trans->leg[1].callref) {
@@ -687,6 +688,7 @@ again:
 
 				memcpy(a, samples, sizeof(a));
 				jitter_load_samples(&trans->leg[1].dejitter, (uint8_t *)spl, input_num, sizeof(*spl), jitter_conceal_s16, NULL);
+				call_to_phone(trans->leg[1].callref, spl, input_num);
 				int16_to_samples_speech(b, spl, input_num);
 				amps_legs_mix_down(trans, a, b, samples, input_num);
 				amps_legs_cw_tone(trans, samples, input_num);

@@ -88,6 +88,11 @@ void call_down_proceeding(int callref);  /* Network sent PROCEEDING - can assign
 void call_up_audio(int callref, sample_t *samples, int count);
 void call_down_audio(void *decoder, void *decoder_priv, int callref, uint16_t sequence, uint8_t marker, uint32_t timestamp, uint32_t ssrc, uint8_t *payload, int payload_len);
 
+/* A network tells what comes from the other side of a call when it takes it out of the jitter buffer (8000 per second) */
+void call_to_phone(int callref, const int16_t *spl, int num);
+/* Who gets the audio of the calls, to_phone or from it, 8000 per second; NULL: nobody */
+void call_set_audio_tap(void (*tap)(int callref, int to_phone, const int16_t *spl, int num));
+
 /* echo suppressor (for analog telephony) - wrapper to hold opaque pointer */
 typedef struct {
 	void *suppressor_state;  /* Pointer to echo_suppressor_state_t (opaque) */

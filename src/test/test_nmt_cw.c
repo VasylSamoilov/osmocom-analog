@@ -358,6 +358,18 @@ static const char *hear(double seconds)
 	return heard;
 }
 
+static int told[2][2];	/* a call and how many samples of its audio */
+
+static void audio_tap(int callref, int to_phone, const int16_t __attribute__((unused)) *spl, int num)
+{
+	int i = told[0][0] && told[0][0] != callref;
+
+	if (!to_phone)
+		return;
+	told[i][0] = callref;
+	told[i][1] += num;
+}
+
 void __real_call_up_answer(int callref, const char *connect_id);
 
 /* digits from the network (RFC 4733, SIP INFO) are tones to the MS, each in the call it belongs to */
@@ -383,6 +395,11 @@ static void test_dtmf(void)
 	call_down_setup(second, "777", TYPE_SUBSCRIBER, MS_NUMBER);
 	recall('2');
 	CHECK(trans->leg[0].state == LEG_HELD && trans->leg[1].state == LEG_ACTIVE && tc->dsp_mode == DSP_MODE_AUDIO, "the second call is talked in");
+	memset(told, 0, sizeof(told));
+	call_set_audio_tap(audio_tap);
+	hear(1.0);
+	call_set_audio_tap(NULL);
+	CHECK(told[0][0] == first && told[1][0] == second && told[0][1] == 8000 && told[1][1] == 8000, "a second of audio of both calls is told");
 	call_dtmf_queue(second, "7");
 	CHECK(!strcmp(hear(1.0), "7"), "a digit of the second call");
 	call_dtmf_queue(first, "3");

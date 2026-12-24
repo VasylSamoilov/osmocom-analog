@@ -1164,6 +1164,19 @@ void call_tone_recall(int callref, int on)
 	set_tone_process(callref, (on) ? TONES_TONE_RECALL : TONES_TONE_OFF);
 }
 
+static void (*audio_tap)(int callref, int to_phone, const int16_t *spl, int num);
+
+void call_set_audio_tap(void (*tap)(int callref, int to_phone, const int16_t *spl, int num))
+{
+	audio_tap = tap;
+}
+
+void call_to_phone(int callref, const int16_t *spl, int num)
+{
+	if (audio_tap && callref)
+		audio_tap(callref, 1, spl, num);
+}
+
 /* forward audio to OSMO-CC or call instance */
 void call_up_audio(int callref, sample_t *samples, int len)
 {
@@ -1186,6 +1199,11 @@ void call_up_audio(int callref, sample_t *samples, int len)
 	if (sender_receiving)
 		snprintf(process->channel, sizeof(process->channel), "%s", sender_receiving->kanal);
 
+	/* real to integer */
+	samples_to_int16_speech(spl, samples, len);
+	if (audio_tap)
+		audio_tap(callref, 0, spl, len);
+
 	/* no codec negotiated (yet) */
 	if (!process->codec)
 		return;
@@ -1195,9 +1213,6 @@ void call_up_audio(int callref, sample_t *samples, int len)
 	double lev = level_of(samples, len);
 	printf("   mobil-level: %s%.4f\n", debug_db(lev), (20 * log10(lev)));
 #endif
-	/* real to integer */
-	samples_to_int16_speech(spl, samples, len);
-	
 	/* DEBUG: RTP TX level diagnostics (disabled - uncomment to enable)
 	 * Logs: RTP TX: avg/max int16 sample values and dB levels being sent to RTP
 	 * Measures actual audio levels going out to SIP/RTP every second */

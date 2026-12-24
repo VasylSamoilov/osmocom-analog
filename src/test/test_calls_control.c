@@ -137,6 +137,60 @@ static const char *ask(const char *request)
 	return text;
 }
 
+/* Hold a stream and map it, 0: done */
+static int open_stream(int callref, const char *name, stream_reader_t *r)
+{
+	char request[100], text[1000], control[CMSG_SPACE(sizeof(int))];
+	struct iovec part = { text, sizeof(text) };
+	struct msghdr m = { .msg_iov = &part, .msg_iovlen = 1, .msg_control = control, .msg_controllen = sizeof(control) };
+	struct cmsghdr *c;
+	int memory, rc;
+
+	snprintf(request, sizeof(request), "{\"op\":\"stream\",\"addr\":\"net/calls/%d.%s\"}\n", callref, name);
+	if (send(fd, request, strlen(request), 0) < 0)
+		return -1;
+	work();
+	if (recvmsg(fd, &m, MSG_DONTWAIT) <= 0 || !(c = CMSG_FIRSTHDR(&m)))
+		return -1;
+	memcpy(&memory, CMSG_DATA(c), sizeof(int));
+	rc = stream_reader_open(r, memory);
+	close(memory);
+	return rc;
+}
+
+/* both sides of a call, another call beside it */
+static void test_audio(int callref, int other)
+{
+	stream_reader_t from, to;
+	sample_t samples[160];
+	int16_t spl[160], quiet[160] = { 0 };
+	float a[400], b[400];
+	int i, wrong = 0;
+	size_t n, m;
+
+	if (open_stream(callref, "from_phone", &from) < 0 || open_stream(callref, "to_phone", &to) < 0) {
+		check(0, "the audio of a call as streams");
+		return;
+	}
+	for (i = 0; i < 160; i++)
+		spl[i] = 100 * i;
+	int16_to_samples_speech(samples, spl, 160);
+	for (i = 0; i < 160; i++)
+		spl[i] = -200 * i;
+	call_up_audio(callref, samples, 160);
+	call_to_phone(callref, spl, 160);
+	call_to_phone(callref, spl, 100);
+	call_to_phone(other, quiet, 160);
+	call_to_phone(0, quiet, 160);
+	n = stream_read(&from, a, 400);
+	m = stream_read(&to, b, 400);
+	for (i = 0; i < 160; i++)
+		wrong += fabs(a[i] * 32768.0 - 100 * i) > 1.0 || b[i] * 32768.0 != -200 * i;
+	check(from.rate == 8000 && from.channels == 1 && n == 160 && m == 260 && !wrong && b[160] == 0.0 && b[259] * 32768.0 == -200 * 99, "the audio of a call as streams, only its own");
+	stream_reader_close(&from);
+	stream_reader_close(&to);
+}
+
 static int is(const char *addr, const char *value)
 {
 	char request[100], expected[100];
@@ -315,6 +369,8 @@ int main(void)
 	check(call_is(second, "codec", "\"PCMA\""), "the codec");
 	call_up_alerting(second);
 	check(call_is(second, "state", "\"alerting\""), "the phone rings");
+
+	test_audio(first, second);
 
 	check(strstr(release(first, ",\"args\":{\"cause\":200}"), "\"error\"") && is("calls.now", "2"), "a cause that does not exist is refused");
 	phone_released = net_callref = net_msg = 0;

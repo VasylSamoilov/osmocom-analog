@@ -587,6 +587,8 @@ static int shrink_speech(cnetz_t *cnetz, sample_t *speech_buffer)
 	int16_t spl[100];
 
 	jitter_load_samples(&cnetz->sender.dejitter, (uint8_t *)spl, 100, sizeof(*spl), jitter_conceal_s16, NULL);
+	if (cnetz->trans_list)
+		call_to_phone(cnetz->trans_list->callref, spl, 100);
 	int16_to_samples_speech(speech_buffer, spl, 100);
 	/* 1. compress dynamics */
 	compress_audio(&cnetz->cstate, speech_buffer, 100);

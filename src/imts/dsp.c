@@ -304,6 +304,7 @@ again:
 		{
 			int16_t spl[input_num];
 			jitter_load_samples(&sender->dejitter, (uint8_t *)spl, input_num, sizeof(*spl), jitter_conceal_s16, NULL);
+			call_to_phone(imts->callref, spl, input_num);
 			int16_to_samples_speech(samples, spl, input_num);
 		}
 		samplerate_upsample(&sender->srstate, samples, input_num, samples, length);

@@ -19,6 +19,7 @@ typedef struct item {
 	control_component_t	c, echo;
 	char			path[64], echo_path[72];
 	int			callref;	/* 0: not used */
+	control_stream_t	streams[3];	/* from the phone, to it */
 } item_t;
 
 static item_t items[CALLS_MAX];
@@ -295,6 +296,29 @@ static const control_component_t calls = {
 };
 
 /*
+ * the audio
+ */
+
+static void audio_tap(int callref, int to_phone, const int16_t *spl, int num)
+{
+	control_stream_t *stream;
+	float samples[160];
+	int i, k, n;
+
+	for (i = 0; i < CALLS_MAX && items[i].callref != callref; i++)
+		;
+	if (i == CALLS_MAX || !items[i].streams[to_phone].holders)
+		return;
+	stream = &items[i].streams[to_phone];
+	for (; num; spl += n, num -= n) {
+		n = (num < 160) ? num : 160;
+		for (k = 0; k < n; k++)
+			samples[k] = spl[k] / 32768.0;
+		control_stream_frames(stream, samples, n);
+	}
+}
+
+/*
  * coming and going
  */
 
@@ -308,6 +332,7 @@ int calls_control_add(const char *name)
 		calls_control_remove();
 		return -EEXIST;
 	}
+	call_set_audio_tap(audio_tap);
 	return 0;
 }
 
@@ -334,10 +359,14 @@ void calls_control_poll(void)
 		}
 		if (i < CALLS_MAX || !unused)
 			continue;
+		memset(unused->streams, 0, sizeof(unused->streams));
+		unused->streams[0] = (control_stream_t){ .name = "from_phone", .help = "what the phone says, 1 is full scale", .channels = 1, .rate = 8000 };
+		unused->streams[1] = (control_stream_t){ .name = "to_phone", .help = "what comes from the other side, 1 is full scale", .channels = 1, .rate = 8000 };
 		snprintf(unused->path, sizeof(unused->path), "%s/calls/%d", network, callref);
 		unused->c = (control_component_t){
 			.path = unused->path, .help = "a call", .obj = unused,
 			.status = call_fields, .status_size = sizeof(call_info_t), .get_status = call_get_status, .actions = call_actions,
+			.streams = unused->streams,
 		};
 		snprintf(unused->echo_path, sizeof(unused->echo_path), "%s/calls/%d/echo", network, callref);
 		unused->echo = (control_component_t){
@@ -375,6 +404,7 @@ void calls_control_remove(void)
 
 	if (!network[0])
 		return;
+	call_set_audio_tap(NULL);
 	for (i = 0; i < CALLS_MAX; i++) {
 		if (items[i].callref) {
 			control_remove(&items[i].echo);
