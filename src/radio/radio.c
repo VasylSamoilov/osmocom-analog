@@ -3057,6 +3057,57 @@ void radio_set_deemphasis(radio_t *radio, double time_constant_us)
 	}
 }
 
+/* 1 kHz, in stereo 1 kHz left and 400 Hz right: the separation is seen, and the difference is always there */
+static int radio_testtone_init(radio_t *radio)
+{
+	int i, n = radio->tx_audio_samplerate;
+	double step = 2.0 * M_PI * 1000.0 / radio->tx_audio_samplerate;
+
+	if (radio->testtone[0])
+		return 0;
+	radio->testtone[0] = calloc(n * 2, sizeof(sample_t));
+	if (!radio->testtone[0])
+		return -ENOMEM;
+	radio->testtone[1] = radio->testtone[0] + n;
+	radio->testtone_length = n;
+	for (i = 0; i < n; i++) {
+		radio->testtone[0][i] = sin(i * step);
+		radio->testtone[1][i] = radio->stereo ? sin(i * (2.0 * M_PI * 400.0 / radio->tx_audio_samplerate)) : radio->testtone[0][i];
+	}
+	return 0;
+}
+
+int radio_set_test_signal(radio_t *radio, enum radio_test_signal signal)
+{
+	if (signal == RADIO_TEST_TONE && radio_testtone_init(radio) < 0)
+		return -ENOMEM;
+	if (signal == RADIO_TEST_CYCLE)
+		testsig_init(&radio->testsig, radio->tx_audio_samplerate);
+	radio->tx_test_signal = signal;
+	return 0;
+}
+
+static void radio_test_samples(radio_t *radio, int cycle, sample_t **samples, int num)
+{
+	float buf[1024];
+	int i, k, n;
+
+	if (!cycle) {
+		for (i = 0; i < num; i++) {
+			samples[0][i] = radio->testtone[0][radio->testtone_pos];
+			samples[1][i] = radio->testtone[1][radio->testtone_pos];
+			radio->testtone_pos = (radio->testtone_pos + 1) % radio->testtone_length;
+		}
+		return;
+	}
+	for (i = 0; i < num; i += n) {
+		n = (num - i > 1024) ? 1024 : num - i;
+		testsig_render(&radio->testsig, buf, n);
+		for (k = 0; k < n; k++)
+			samples[0][i + k] = samples[1][i + k] = buf[k];
+	}
+}
+
 int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency, const char *tx_wave_file, const char *rx_wave_file, const char *tx_audiodev, const char *rx_audiodev, enum modulation modulation, double bandwidth, double deviation, double modulation_index, double time_constant_us, double volume, int stereo, int rds, int rds2, int rds_debug, int rds_verbose, int am_compandor, int fm_compandor, int rds_force_rbds, const radio_opts_t *opts)
 {
 	int rc = -EINVAL;
@@ -3426,35 +3477,13 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 		goto error;
 #endif
 	} else {
-		int i;
-		double phase;
 		/* use built-in sample sound */
 		radio->tx_audio_samplerate = samplerate;
 		radio->tx_audio_channels = (radio->stereo) ? 2 : 1;
-		radio->testtone_length = radio->tx_audio_samplerate;
-		radio->testtone[0] = calloc(radio->testtone_length * 2, sizeof(sample_t));
-		if (!radio->testtone[0]) {
-			rc = -ENOMEM;
+		rc = radio_testtone_init(radio);
+		if (rc < 0) {
 			LOGP(DRADIO, LOGL_ERROR, "Failed to allocate test sound buffer!\n");
 			goto error;
-		}
-		radio->testtone[1] = radio->testtone[0] + radio->testtone_length;
-		/* generate tone */
-		phase = 2.0 * M_PI * 1000.0 / radio->tx_audio_samplerate;
-		if (radio->stereo) {
-			/* Stereo test: L=1kHz, R=400Hz for clear separation verification
-			 * This creates constant L-R content for strong 38kHz subcarrier
-			 * Unlike alternating L/R, this gives continuous stereo modulation */
-			double phase_l = 2.0 * M_PI * 1000.0 / radio->tx_audio_samplerate;
-			double phase_r = 2.0 * M_PI * 400.0 / radio->tx_audio_samplerate;
-			for (i = 0; i < radio->testtone_length; i++) {
-				radio->testtone[0][i] = sin(i * phase_l);  /* Left: 1 kHz */
-				radio->testtone[1][i] = sin(i * phase_r);  /* Right: 400 Hz */
-			}
-		} else {
-			for (i = 0; i < radio->testtone_length; i++) {
-				radio->testtone[0][i] = sin(i * phase);
-			}
 		}
 		radio->tx_audio_mode = AUDIO_MODE_TESTTONE;
 		LOGP(DRADIO, LOGL_INFO, "TX audio mode: TESTTONE (1 kHz)\n");
@@ -4244,10 +4273,10 @@ void radio_exit(radio_t *radio)
 	free(radio->tx_asrc_buf[0]);
 	free(radio->tx_asrc_buf[1]);
 	radio->tx_asrc_buf[0] = radio->tx_asrc_buf[1] = NULL;
-	if (radio->tx_audio_mode == AUDIO_MODE_TESTTONE) {
-		free(radio->testtone[0]);
+	free(radio->testtone[0]);
+	radio->testtone[0] = radio->testtone[1] = NULL;
+	if (radio->tx_audio_mode == AUDIO_MODE_TESTTONE)
 		radio->tx_audio_mode = AUDIO_MODE_NONE;
-	}
 	/* the rational resamplers if used */
 	if (radio->use_polyphase) {
 		radio_resamp_exit(&radio->tx_rs);
@@ -4372,6 +4401,7 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 	uint8_t *signal_power;
 	txctl_out_t ko;
 	int src_mode, off;
+	enum radio_test_signal test_signal;
 #if 0 /* TX debug */
 	int tx_debug_this_call;
 #endif
@@ -4478,7 +4508,8 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 	radio->tx_carrier_prev = ko.carrier;
 	/* the live source is read only while it is sent (a file goes on where it stopped); a sound
 	 * card always */
-	src_mode = (ko.src == TXCTL_SRC_LIVE || radio->tx_audio_mode == AUDIO_MODE_AUDIODEV) ? (int)radio->tx_audio_mode : -1;
+	test_signal = (ko.src == TXCTL_SRC_LIVE) ? radio->tx_test_signal : RADIO_TEST_OFF;
+	src_mode = ((ko.src == TXCTL_SRC_LIVE && !test_signal) || radio->tx_audio_mode == AUDIO_MODE_AUDIODEV) ? (int)radio->tx_audio_mode : -1;
 
 	/* get audio to be sent */
 	switch (src_mode) {
@@ -4573,22 +4604,8 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 		break;
 #endif
 	case AUDIO_MODE_TESTTONE:
-		for (i = 0; i < audio_num; i++) {
-			audio_samples[0][i] = radio->testtone[0][radio->testtone_pos];
-			audio_samples[1][i] = radio->testtone[1][radio->testtone_pos];
-			radio->testtone_pos = (radio->testtone_pos + 1) % radio->testtone_length;
-		}
-		break;
 	case AUDIO_MODE_TESTSIG:
-		for (i = 0; i < audio_num; ) {
-			float buf[1024];
-			int n = (audio_num - i > 1024) ? 1024 : audio_num - i, k;
-
-			testsig_render(&radio->testsig, buf, n);
-			for (k = 0; k < n; k++)
-				audio_samples[0][i + k] = audio_samples[1][i + k] = buf[k];
-			i += n;
-		}
+		radio_test_samples(radio, src_mode == AUDIO_MODE_TESTSIG, audio_samples, audio_num);
 		break;
 	default:
 		LOGP(DRADIO, LOGL_ERROR, "Wrong audio mode, please fix!\n");
@@ -4599,6 +4616,8 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 		memset(baseband, 0, sizeof(float) * 2 * signal_num);
 		return signal_num;
 	}
+	if (test_signal)
+		radio_test_samples(radio, test_signal == RADIO_TEST_CYCLE, audio_samples, audio_num);
 	/* a file played once, or silence (the tail, a sound card's audio not sent) */
 	if (ko.src == TXCTL_SRC_FILE && radio->tx_item_open)
 		wave_read(&radio->tx_item_play, audio_samples, audio_num);
@@ -4611,6 +4630,9 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 		double g = (ko.src == TXCTL_SRC_FILE) ? radio->tx_level_gain * radio->tx_item_gain :
 			   (ko.src == TXCTL_SRC_LIVE) ? radio->tx_live_gain : 1.0;
 
+		/* the levels that a station started with this signal has */
+		if (test_signal)
+			g = (test_signal == RADIO_TEST_TONE && radio->scaled) ? radio->ref_fraction : 1.0;
 		if (g != 1.0)
 			for (i = 0; i < audio_num; i++) {
 				audio_samples[0][i] *= g;

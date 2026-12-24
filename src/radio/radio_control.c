@@ -632,6 +632,52 @@ static void modulation_get_status(void *obj, void *status)
 }
 
 /*
+ * transmission: test signal
+ */
+
+typedef struct test_cfg {
+	int	signal;
+} test_cfg_t;
+
+/* in the order of RADIO_TEST_* */
+static const char *const test_signals[] = { "off", "tone", "cycle", NULL };
+
+static const setting_t test_settings[] = {
+	{ .name = "signal", .type = SETTING_ENUM, .offset = offsetof(test_cfg_t, signal), .choices = test_signals, .range = SETTING_REFUSE,
+	  .apply = SETTING_LIVE, .help = "instead of the audio of the station: tone: 1 kHz, in stereo 1 kHz left and 400 Hz right; "
+	  "cycle: 32 s of silence, 1 kHz, tones, noise and clock frames that recalibrate measures, needs keying.always" },
+	{ .name = NULL }
+};
+
+static void test_get_cfg(void *obj, void *cfg)
+{
+	((test_cfg_t *)cfg)->signal = radio_of(obj)->tx_test_signal;
+}
+
+static int test_apply(void *obj, const void *cfg, char *why, size_t len)
+{
+	radio_t *radio = radio_of(obj);
+	int signal = ((const test_cfg_t *)cfg)->signal, rc;
+
+	txctl_cfg_t keying;
+
+	txctl_get_cfg(&radio->txctl, &keying);
+	if (signal == RADIO_TEST_CYCLE && !keying.always) {
+		snprintf(why, len, "the cycle needs a transmitter that is always on (keying.always), it must not be cut");
+		return -EINVAL;
+	}
+	/* its tones go up to 15 kHz */
+	if (signal == RADIO_TEST_CYCLE && radio->tx_audio_samplerate < 32000) {
+		snprintf(why, len, "the audio of the station has %.0f Hz, the cycle needs 32000", (double)radio->tx_audio_samplerate);
+		return -EINVAL;
+	}
+	rc = radio_set_test_signal(radio, signal);
+	if (rc < 0)
+		snprintf(why, len, "no memory");
+	return rc;
+}
+
+/*
  * transmission: CTCSS / DCS
  */
 
@@ -728,6 +774,10 @@ static void keying_get_cfg(void *obj, void *cfg)
 
 static int keying_apply(void *obj, const void *cfg, char *why, size_t len)
 {
+	if (radio_of(obj)->tx_test_signal == RADIO_TEST_CYCLE && !((const txctl_cfg_t *)cfg)->always) {
+		snprintf(why, len, "the test signal needs a transmitter that is always on: set test.signal off first");
+		return -EINVAL;
+	}
 	return radio_tx_apply(radio_of(obj), cfg, why, len);
 }
 
@@ -1666,6 +1716,8 @@ static const control_component_t keying = { .help = "when the transmitter is on"
 	.actions = keying_actions, .option_list = "tx-control", .option_list_also = "tx-always" };
 static const control_component_t modulation = { .help = "what limits the modulation",
 	STATUS(modulation_fields, modulation_status_t, modulation_get_status) };
+static const control_component_t test_tx = { .help = "a test signal instead of the audio, while the transmitter is on",
+	SETTINGS(test_settings, test_cfg_t, test_get_cfg, test_apply) };
 static const control_component_t tone_tx = { .help = "CTCSS tone or DCS code sent",
 	SETTINGS(subaud_enc_settings, subaud_enc_cfg_t, tone_tx_get_cfg, tone_tx_apply), STATUS(tone_tx_fields, tone_tx_status_t, tone_tx_get_status),
 	.actions = tone_tx_actions, .option_list = "tx-subaudible", .option_list_also = "ctcss dcs" };
@@ -1786,6 +1838,8 @@ int radio_control_add(int n, radio_t *radio, const signal_meter_t *meter, int rx
 			rc = add(n, radio, meter, "tx", "modulation", -1, &modulation);
 		if (rc == 0 && fm)
 			add_modulation_stream();
+		if (rc == 0)
+			rc = add(n, radio, meter, "tx", "test", -1, &test_tx);
 		if (rc == 0 && fm)
 			rc = add(n, radio, meter, "tx", "subaudible", -1, &tone_tx);
 		if (rc == 0 && fm && (radio->rds || radio->rds2))

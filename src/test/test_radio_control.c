@@ -247,6 +247,10 @@ static void test_two_way(void)
 	check(ok(set("rx/ch0/receiver.deemphasis", "750")) && !strcmp(get("rx/ch0/receiver.deemphasis"), "750") && rx.emphasis && rx.rx_time_constant_us == 750.0
 	   && ok(set("rx/ch0/receiver.deemphasis", "0")) && !rx.emphasis, "de-emphasis 750 us, and none");
 	check(refused(set("rx/ch0/receiver.deemphasis", "-1"), "ERANGE"), "no negative one");
+	check(ok(set("tx/ch0/test.signal", "\"cycle\"")) && tx.tx_test_signal == RADIO_TEST_CYCLE, "the test cycle");
+	check(refused(set("tx/ch0/keying.always", "false"), "test.signal off first"), "the transmitter stays on for it");
+	check(ok(set("tx/ch0/test.signal", "\"off\"")) && ok(set("tx/ch0/keying.always", "false")) && refused(set("tx/ch0/test.signal", "\"cycle\""), "always on")
+	   && ok(set("tx/ch0/keying.always", "true")), "no cycle when the transmitter is not always on");
 	check(refused(set("rx/ch0/record.on", "true"), "EINVAL"), "no recording without a squelch");
 	check(refused(set("rx/ch0/receiver.stereo", "\"mono\""), "EINVAL"), "no stereo mode without stereo");
 	check(ok(set("tx/ch0/subaudible.ctcss", "100")) && ok(set("tx/ch0/subaudible.mode", "\"ctcss\""))
@@ -679,6 +683,30 @@ static void compare_deemphasis(int stereo, double from, double to)
 	radio_exit(&started);
 }
 
+/* 7 s: silence and the first seconds of 1 kHz in the cycle */
+static void compare_test_signal(int cycle)
+{
+	static radio_t switched, started;
+	static float a[2 * 48000], b[2 * 48000];
+	int num = 48000 * BLOCK_S, i, n, same = 1;
+	double sum = 0.0;
+
+	if (station(&switched, 1, 0, 50.0, !cycle) < 0 || station(&started, 1, 0, 50.0, cycle) < 0) {
+		check(0, "stations");
+		return;
+	}
+	radio_set_test_signal(&switched, cycle ? RADIO_TEST_CYCLE : RADIO_TEST_TONE);
+	for (i = 0; i < 7.0 / BLOCK_S; i++) {
+		n = radio_tx(&switched, a, num);
+		if (radio_tx(&started, b, num) != n || memcmp(a, b, sizeof(float) * 2 * n))
+			same = 0;
+		sum += fabs(a[2 * n - 1]);
+	}
+	check(same && sum > 1.0, cycle ? "the cycle instead of the tone" : "the tone instead of the cycle");
+	radio_exit(&switched);
+	radio_exit(&started);
+}
+
 static void test_changes(void)
 {
 	printf("Changed while running or started so:\n");
@@ -687,6 +715,8 @@ static void test_changes(void)
 	compare_deemphasis(0, 0.0, 50.0);
 	compare_deemphasis(1, 50.0, 75.0);
 	compare_deemphasis(1, 75.0, 0.0);
+	compare_test_signal(0);
+	compare_test_signal(1);
 }
 
 int main(void)

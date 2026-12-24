@@ -129,6 +129,12 @@ enum audio_mode {
 	AUDIO_MODE_TESTSIG = 5,		/* --tx-test-signal (libcalibrate/testsig.h) */
 };
 
+enum radio_test_signal {
+	RADIO_TEST_OFF = 0,
+	RADIO_TEST_TONE,		/* 1 kHz, in stereo 400 Hz right */
+	RADIO_TEST_CYCLE,		/* libcalibrate/testsig.h */
+};
+
 /* AFC (Automatic Frequency Control) state for FM
  * 
  * Uses FLL (Frequency-Locked Loop) on IQ samples BEFORE FM demodulation.
@@ -259,6 +265,7 @@ typedef struct radio {
 	int		testtone_length;
 	int		testtone_pos;
 	testsig_t	testsig;		/* --tx-test-signal */
+	enum radio_test_signal tx_test_signal;	/* sent instead of the live source */
 	/* CTCSS / DCS: the encoder at the signal rate (after the voice's limiter, before the
 	 * deviation), the voice's 300 Hz high-pass while it sends; the decoder on the discriminator
 	 * (before de-emphasis), the received audio's high-pass and gate while it decodes */
@@ -508,6 +515,8 @@ void radio_set_stereo_mode(radio_t *radio, int mode);
 void radio_set_soft_mute(radio_t *radio, int on);
 /* De-emphasis of a FM receiver, 0: none */
 void radio_set_deemphasis(radio_t *radio, double time_constant_us);
+/* Send a test signal instead of the live source: 0 or -ENOMEM */
+int radio_set_test_signal(radio_t *radio, enum radio_test_signal signal);
 const char *radio_stereo_mode_name(int mode);
 void radio_set_rx_snr(radio_t *radio, double snr_db);
 
