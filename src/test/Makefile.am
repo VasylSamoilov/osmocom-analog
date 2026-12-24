@@ -1468,6 +1468,23 @@ test_lte_cell_LDADD = \
 	-lm
 
 if HAVE_SDR
+noinst_PROGRAMS += test_dcf77_time
+CHECK_RUNS += test_dcf77_time
+
+test_dcf77_time_SOURCES = test_dcf77_time.c ../dcf77/dcf77.c ../dcf77/weather.c ../dcf77/weather_crypt.c ../dcf77/weather_pic.c
+
+test_dcf77_time_LDADD = \
+	$(top_builddir)/src/libdisplay/libdisplay.a \
+	$(top_builddir)/src/libfilter/libfilter.a \
+	$(top_builddir)/src/libsample/libsample.a \
+	$(top_builddir)/src/libcontrol/libcontrol.a \
+	$(top_builddir)/src/libsettings/libsettings.a \
+	$(top_builddir)/src/liblogging/liblogging.a \
+	$(top_builddir)/src/libtime/libtime.a \
+	$(LIBOSMOCC_LIBS) \
+	$(LIBOSMOCORE_LIBS) \
+	-lm
+
 noinst_PROGRAMS += test_rds_charset
 CHECK_RUNS += test_rds_charset
 

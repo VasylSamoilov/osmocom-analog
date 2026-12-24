@@ -26,7 +26,9 @@
 #include <inttypes.h>
 #include <stdlib.h>
 #include <math.h>
+#include <stddef.h>
 #include "../liblogging/logging.h"
+#include "../libcontrol/control.h"
 #include "dcf77.h"
 #include "weather.h"
 
@@ -181,6 +183,7 @@ void dcf77_destroy(dcf77_t *dcf77)
 {
 	if (dcf77) {
 		dcf77_rx_t *rx = &dcf77->rx;
+		display_measurements_exit(&dcf77->dispmeas);
 		free(rx->delay_buffer);
 		free(dcf77);
 	}
@@ -447,6 +450,62 @@ void dcf77_encode_baseband(dcf77_t *dcf77, sample_t *samples, int length)
  * RX part
  */
 
+/* The time of the last good frame, and how many there were */
+static struct received_time {
+	char		time[32];		/* ISO 8601, its zone as received */
+	int		zone_change, leap_second, call_bit;
+	int		frames, invalid;
+	double		at;			/* control_time() */
+	double		age;
+} received;
+
+#define FIELD(member, field_type, field_unit, field_help) \
+	{ .name = #member, .type = field_type, .offset = offsetof(struct received_time, member), .unit = field_unit, .help = field_help }
+
+static const control_field_t time_fields[] = {
+	FIELD(time, CONTROL_STRING, NULL, "of the minute that begins"),
+	FIELD(zone_change, CONTROL_BOOL, NULL, "summer time begins or ends at the next hour"),
+	FIELD(leap_second, CONTROL_BOOL, NULL, "one is added at the end of this hour"),
+	FIELD(call_bit, CONTROL_BOOL, NULL, "bit 15, irregular operation of the transmitter"),
+	{ .name = NULL }
+};
+
+static const control_field_t status_fields[] = {
+	FIELD(time, CONTROL_STRING, NULL, "last received, empty: none yet"),
+	FIELD(age, CONTROL_DOUBLE, "s", "since then"),
+	FIELD(frames, CONTROL_INT, NULL, "minutes received"),
+	FIELD(invalid, CONTROL_INT, NULL, "minutes with errors"),
+	{ .name = NULL }
+};
+
+static const control_event_t time_events[] = {
+	{ .name = "received", .help = "the time, once a minute", .fields = time_fields },
+	{ .name = NULL }
+};
+
+static void time_get_status(void __attribute__((unused)) *obj, void *status)
+{
+	struct received_time *s = status;
+
+	*s = received;
+	s->age = received.frames ? control_time() - received.at : NAN;
+}
+
+static const control_component_t time_component = {
+	.path = "dcf77/time", .help = "the time received", .status = status_fields, .status_size = sizeof(received),
+	.get_status = time_get_status, .events = time_events,
+};
+
+int dcf77_control_add(void)
+{
+	return control_add(&time_component);
+}
+
+void dcf77_control_remove(void)
+{
+	control_remove(&time_component);
+}
+
 /* decode time from received data */
 static void rx_frame(dcf77_rx_t *rx, uint64_t frame)
 {
@@ -533,9 +592,18 @@ static void rx_frame(dcf77_rx_t *rx, uint64_t frame)
 
 	if (minute >= 0 && hour >= 0 && day >= 0 && wday >= 0 && month >= 0 && year >= 0) {
 		LOGP(DDCF77, LOGL_NOTICE, "The received time is: %s %s %d %02d:%02d:00 %s 20%02d\n", week_day[wday], month_name[month], day, hour, minute, time_zone[zone], year);
+		snprintf(received.time, sizeof(received.time), "20%02d-%02d-%02dT%02d:%02d:00%s", year, month, day, hour, minute,
+			 (zone == 1) ? "+02:00" : (zone == 2) ? "+01:00" : "");
+		received.call_bit = (frame >> 15) & 1;
+		received.zone_change = (frame >> 16) & 1;
+		received.leap_second = (frame >> 19) & 1;
+		received.frames++;
+		received.at = control_time();
+		control_event(&time_component, "received", &received);
 		rx_weather(rx, minute, hour, zone, frame);
 	} else {
 		LOGP(DDCF77, LOGL_NOTICE, "The received time is invalid!\n");
+		received.invalid++;
 		rx_weather_reset(rx);
 	}
 }
