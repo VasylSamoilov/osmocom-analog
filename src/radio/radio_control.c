@@ -846,6 +846,8 @@ typedef struct rds_tx_cfg {
 typedef struct rds_tx_status {
 	char	ps_now[33], tags[600];
 	int	dynamic_ps, text_flag, item_running, item_toggle;
+	char	networks[6000];
+	double	networks_round;
 } rds_tx_status_t;
 
 #define RDS_TEXT(member, setting_help) \
@@ -894,6 +896,8 @@ static const control_field_t rds_tx_fields[] = {
 	FIELD(rds_tx_status_t, tags, CONTROL_STRING, NULL, "RadioText Plus: the parts of the text that are marked"),
 	FIELD(rds_tx_status_t, item_running, CONTROL_BOOL, NULL, "RadioText Plus: a title is played now"),
 	FIELD(rds_tx_status_t, item_toggle, CONTROL_INT, NULL, "RadioText Plus: changes with each new title"),
+	FIELD(rds_tx_status_t, networks, CONTROL_STRING, NULL, "other networks told of (EON)"),
+	FIELD(rds_tx_status_t, networks_round, CONTROL_DOUBLE, "s", "until all is told of all of them once"),
 	{ .name = NULL }
 };
 
@@ -1245,6 +1249,54 @@ static int rds_tx_apply(void *obj, const void *cfg, char *why, size_t len)
 	return 0;
 }
 
+/* The frequencies of another network in the form that the action network takes */
+static void rds_network_af(const rds_encoder_t *enc, const rds_eon_entry_t *eon, char *out, size_t size)
+{
+	size_t n = 0;
+	int i;
+
+	out[0] = '\0';
+	for (i = 0; i < eon->af_count && n < size; i++) {
+		if (eon->af_type[i] == RDS_AF_FREQ_VHF)
+			n += snprintf(out + n, size - n, "%s%.1f", i ? "," : "", eon->af[i] / 10.0);
+		else
+			n += snprintf(out + n, size - n, "%s%s%d", i ? "," : "", (eon->af_type[i] == RDS_AF_FREQ_LF) ? "LF" : "MF", eon->af[i]);
+	}
+	for (i = 0; !eon->af_count && i < eon->mapped_af_count && n < size; i++) {
+		const rds_mapped_af_t *pair = &eon->mapped_af[i];
+
+		n += snprintf(out + n, size - n, "%s%.1f>", i ? "," : "", 87.5 + pair->tuned_af / 10.0);
+		if (n >= size)
+			break;
+		if (pair->kind == RDS_MAPPED_LF_MF)
+			n += snprintf(out + n, size - n, "%s%d", (pair->on_af <= 15) ? "LF" : "MF", rds_lf_mf_code_to_freq(pair->on_af, RDS_IS_ITU_REGION2(enc->ecc)));
+		else
+			n += snprintf(out + n, size - n, "%.1f", ((pair->kind == RDS_MAPPED_OTHER_FM) ? 64.0 : 87.5) + pair->on_af / 10.0);
+	}
+}
+
+static void rds_get_networks(const rds_encoder_t *enc, char *out, size_t size)
+{
+	const rds_eon_entry_t *eon;
+	char name[33], af[400], one[600];
+	size_t n = 0, len;
+	int i;
+
+	out[0] = '\0';
+	for (i = 0; (eon = rds_enc_eon_get_by_index(enc, i)); i++) {
+		rds_get_name(eon->ps, name, sizeof(name));
+		rds_network_af(enc, eon, af, sizeof(af));
+		len = snprintf(one, sizeof(one), "%s%04X %s, type %d%s%s%s%s", i ? "; " : "", eon->pi, name, eon->pty,
+			      eon->tp ? ", traffic programme" : "", eon->ta ? ", announcement now" : "", af[0] ? ", " : "", af);
+		if (n + len + sizeof("; ...") > size) {
+			strcpy(out + n, "; ...");
+			break;
+		}
+		strcpy(out + n, one);
+		n += len;
+	}
+}
+
 static void rds_tx_get_status(void *obj, void *status)
 {
 	const rds_encoder_t *enc = &radio_of(obj)->rds_enc;
@@ -1254,6 +1306,8 @@ static void rds_tx_get_status(void *obj, void *status)
 
 	rds_get_name(enc->ps, s->ps_now, sizeof(s->ps_now));
 	s->dynamic_ps = rds_enc_get_dynamic_ps_active(enc);
+	rds_get_networks(enc, s->networks, sizeof(s->networks));
+	s->networks_round = rds_enc_eon_get_count(enc) ? rds_enc_eon_cycle(enc) : NAN;
 	s->text_flag = rds_enc_get_rt_ab(enc);
 	s->item_running = enc->rtplus.item_running;
 	s->item_toggle = enc->rtplus.toggle;
@@ -1356,6 +1410,206 @@ static int rds_tx_marked_text(void *obj, const void *args, json_out_t *result, c
 	return 0;
 }
 
+typedef struct rds_network_args {
+	char	pi[8], name[33], af[400];
+	int	pty, tp, linked, link, ta;
+} rds_network_args_t;
+
+#define NETWORK(member) .name = #member, .offset = offsetof(rds_network_args_t, member)
+
+static const setting_t rds_network_args[] = {
+	{ NETWORK(pi), .type = SETTING_STRING, .max = 8, .help = "its programme identification, 4 hexadecimal digits" },
+	{ NETWORK(name), .type = SETTING_STRING, .max = 33, .help = "its service name, 8 characters" },
+	{ NETWORK(pty), .type = SETTING_INT, .max = 31, .range = SETTING_REFUSE, .help = "its programme type" },
+	{ NETWORK(tp), .type = SETTING_BOOL, .help = "it has traffic announcements" },
+	{ NETWORK(af), .type = SETTING_STRING, .max = 400, .help = "its frequencies: 98.5,101.2,LF225; or, for each frequency of this station, "
+	  "the one of the other network at the same place (at most four): 99.5>100.0,99.5>MF1008" },
+	{ NETWORK(linked), .type = SETTING_BOOL, .help = "it has the same programme now as the others of its linkage set" },
+	{ NETWORK(link), .type = SETTING_INT, .max = 4095, .range = SETTING_REFUSE, .help = "number of its linkage set, 0: none" },
+	{ .name = NULL }
+};
+
+static const setting_t rds_network_ta_args[] = {
+	{ NETWORK(pi), .type = SETTING_STRING, .max = 8, .help = "the other network" },
+	{ NETWORK(ta), .type = SETTING_BOOL, .def = 1, .help = "an announcement starts, false: it has ended" },
+	{ .name = NULL }
+};
+
+static const setting_t rds_network_pi_args[] = {
+	{ NETWORK(pi), .type = SETTING_STRING, .max = 8, .help = "the other network" },
+	{ .name = NULL }
+};
+
+/* A frequency in AF codes. Returns the kind of a mapped one (RDS_MAPPED_*), -1: there is none */
+static int rds_af_code(const char *text, int region2, uint8_t *code)
+{
+	int lf = !strncasecmp(text, "LF", 2), mf = !strncasecmp(text, "MF", 2);
+	double value;
+	int tenths, khz;
+	char *end;
+
+	value = strtod((lf || mf) ? text + 2 : text, &end);
+	if (end == text || *end || !(value > 0.0 && value < 2000.0))
+		return -1;
+	if (lf || mf) {
+		for (khz = lf ? 1 : 16; khz <= (lf ? 15 : 135); khz++) {
+			if (rds_lf_mf_code_to_freq(khz, region2) == value) {
+				*code = khz;
+				return RDS_MAPPED_LF_MF;
+			}
+		}
+		return -1;
+	}
+	tenths = lrint(value * 10.0);
+	if (fabs(value * 10.0 - tenths) > 0.001 || tenths < 641 || tenths > 1079)
+		return -1;
+	if (tenths > RDS_AF_FM_BASE) {
+		*code = tenths - RDS_AF_FM_BASE;
+		return RDS_MAPPED_FM;
+	}
+	*code = tenths - 640;
+	return RDS_MAPPED_OTHER_FM;
+}
+
+/* The frequencies of another network as groups 14A have them. Returns their length, <0: why */
+static int rds_network_af_data(const rds_encoder_t *enc, const char *text, uint8_t *data, char *why, size_t len)
+{
+	int region2 = RDS_IS_ITU_REGION2(enc->ecc), n = 0, count = 0, lists = 0, pairs = 0, kind, i, same;
+	char copy[sizeof(((rds_network_args_t *)0)->af)], *item, *other, *next;
+	uint8_t codes[2 * RDS_EON_MAX_AF], tuned, code;
+
+	snprintf(copy, sizeof(copy), "%s", text);
+	for (item = strtok_r(copy, ", ", &next); item; item = strtok_r(NULL, ", ", &next)) {
+		other = strchr(item, '>');
+		if (other) {
+			*other++ = '\0';
+			kind = rds_af_code(other, region2, &code);
+			if (rds_af_code(item, region2, &tuned) != RDS_MAPPED_FM || kind < 0)
+				goto invalid;
+			for (i = same = 0; i < n; i += 3)
+				same += (data[i] <= RDS_14A_VARIANT_MAP_8 && data[i + 1] == tuned);
+			if ((kind == RDS_MAPPED_FM && same >= 4) || ++pairs > RDS_EON_MAX_MAPPED_AF) {
+				snprintf(why, len, "af: at most 4 frequencies for one of this station and %d in all", RDS_EON_MAX_MAPPED_AF);
+				return -EINVAL;
+			}
+			data[n++] = (kind == RDS_MAPPED_FM) ? RDS_14A_VARIANT_MAP_5 + same : (kind == RDS_MAPPED_LF_MF) ? RDS_14A_VARIANT_MAP_9 : RDS_14A_VARIANT_MAP_10;
+			data[n++] = tuned;
+			data[n++] = code;
+			continue;
+		}
+		kind = rds_af_code(item, region2, &code);
+		if (kind != RDS_MAPPED_FM && kind != RDS_MAPPED_LF_MF)
+			goto invalid;
+		if (++lists > RDS_EON_MAX_AF) {
+			snprintf(why, len, "af: more than %d frequencies", RDS_EON_MAX_AF);
+			return -EINVAL;
+		}
+		if (kind == RDS_MAPPED_LF_MF)
+			codes[count++] = RDS_AF_LF_MF_FOLLOWS;
+		codes[count++] = code;
+	}
+	if (lists && pairs) {
+		snprintf(why, len, "af: a list or pairs, not both");
+		return -EINVAL;
+	}
+	for (i = 0; i < count; i += 2) {
+		data[n++] = RDS_14A_VARIANT_AF;
+		data[n++] = codes[i];
+		data[n++] = (i + 1 < count) ? codes[i + 1] : RDS_AF_FILLER;
+	}
+	return n;
+
+invalid:
+	snprintf(why, len, "af: %s%s%s: 87.6 .. 107.9 MHz, after > also from 64.1, LF153 .. LF279 and MF by the grid of the region", item, other ? ">" : "", other ? other : "");
+	return -EINVAL;
+}
+
+static int rds_tx_network(void *obj, const void *args, json_out_t *result, char *why, size_t len)
+{
+	rds_encoder_t *enc = &radio_of(obj)->rds_enc;
+	const rds_network_args_t *a = args;
+	uint8_t data[3 * RDS_EON_MAX_GROUPS + 1];
+	int pi = rds_hex(a->pi, 4), count = enc->eon_tx_count, enabled = enc->eon_enabled, rc, n;
+	rds_eon_entry_t *before, *eon;
+
+	(void)result;
+	if (pi <= 0) {
+		snprintf(why, len, "pi: 4 hexadecimal digits, not 0000");
+		return -EINVAL;
+	}
+	rc = rds_check_text("name", a->name, 8, why, len);
+	if (rc < 0)
+		return rc;
+	n = rds_network_af_data(enc, a->af, data, why, len);
+	if (n < 0)
+		return n;
+
+	before = malloc(sizeof(enc->eon_tx));
+	if (!before)
+		return -ENOMEM;
+	memcpy(before, enc->eon_tx, sizeof(enc->eon_tx));
+	if (rds_enc_eon_add(enc, pi, a->name, a->pty, a->tp) < 0) {
+		free(before);
+		snprintf(why, len, "more than %d networks", RDS_EON_MAX_ENTRIES);
+		return -ENOSPC;
+	}
+	eon = rds_enc_eon_ensure(enc, pi);
+	eon->linkage_la = a->linked;
+	eon->linkage_lsn = a->link;
+	if (!a->tp)
+		rds_enc_eon_set_ta(enc, pi, 0);
+	rds_enc_eon_set_af_data(enc, pi, data, n);
+	rc = 0;
+	if (rds_enc_eon_cycle(enc) > RDS_EON_CYCLE_MAX) {
+		snprintf(why, len, "too much for all networks: a round would take %.0f s, at most %.0f s", rds_enc_eon_cycle(enc), RDS_EON_CYCLE_MAX);
+		memcpy(enc->eon_tx, before, sizeof(enc->eon_tx));
+		enc->eon_tx_count = count;
+		enc->eon_enabled = enabled;
+		rds_enc_scheduler_update(enc);
+		rc = -ENOSPC;
+	}
+	free(before);
+	return rc;
+}
+
+static int rds_known_network(const rds_encoder_t *enc, const char *text, char *why, size_t len)
+{
+	const rds_eon_entry_t *eon;
+	int pi = rds_hex(text, 4), i;
+
+	for (i = 0; (eon = rds_enc_eon_get_by_index(enc, i)); i++) {
+		if (eon->pi == pi)
+			return i;
+	}
+	snprintf(why, len, "pi: no such network");
+	return -ENOENT;
+}
+
+static int rds_tx_network_ta(void *obj, const void *args, json_out_t *result, char *why, size_t len)
+{
+	rds_encoder_t *enc = &radio_of(obj)->rds_enc;
+	const rds_network_args_t *a = args;
+	int i = rds_known_network(enc, a->pi, why, len);
+
+	(void)result;
+	if (i < 0)
+		return i;
+	if (a->ta && !enc->eon_tx[i].tp) {
+		snprintf(why, len, "ta: this network has no traffic announcements (tp)");
+		return -EINVAL;
+	}
+	return rds_enc_eon_set_ta(enc, enc->eon_tx[i].pi, a->ta);
+}
+
+static int rds_tx_network_remove(void *obj, const void *args, json_out_t *result, char *why, size_t len)
+{
+	rds_encoder_t *enc = &radio_of(obj)->rds_enc;
+	int i = rds_known_network(enc, ((const rds_network_args_t *)args)->pi, why, len);
+
+	(void)result;
+	return (i < 0) ? i : rds_enc_eon_remove(enc, enc->eon_tx[i].pi);
+}
+
 static int rds_tx_page(void *obj, const void *args, json_out_t *result, char *why, size_t len)
 {
 	return rds_page_run(&radio_of(obj)->rds_tx_app, args, result, why, len);
@@ -1366,6 +1620,12 @@ static const control_action_t rds_tx_actions[] = {
 	  .args = rds_page_args, .args_size = sizeof(rds_page_args_t), .run = rds_tx_page },
 	{ .name = "marked_text", .help = "send a radio text and tell receivers which parts are title, artist ... (RadioText Plus)",
 	  .args = rds_marked_args, .args_size = sizeof(rds_marked_args_t), .run = rds_tx_marked_text },
+	{ .name = "network", .help = "tell receivers of another network (EON), or all of a known one anew",
+	  .args = rds_network_args, .args_size = sizeof(rds_network_args_t), .run = rds_tx_network },
+	{ .name = "network_ta", .help = "a traffic announcement of another network starts or ends: receivers may switch to it",
+	  .args = rds_network_ta_args, .args_size = sizeof(rds_network_args_t), .run = rds_tx_network_ta },
+	{ .name = "network_remove", .help = "tell no more of another network",
+	  .args = rds_network_pi_args, .args_size = sizeof(rds_network_args_t), .run = rds_tx_network_remove },
 	{ .name = NULL }
 };
 

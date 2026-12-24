@@ -104,7 +104,7 @@ static const char *run(const char *addr, const char *args)
 /* The value of an address as JSON */
 static const char *get(const char *addr)
 {
-	static char value[128];
+	static char value[6100];
 	char request[256];
 	const char *answer, *p;
 	size_t len;
@@ -426,6 +426,47 @@ static void test_broadcast(void)
 	check(refused(set("tx/ch0/rds.ert", "\"a\\tb\""), "EINVAL") && !strcmp(get("tx/ch0/rds.ert"), "\"0123456789abc\""), "a control character is refused");
 	check(ok(set("tx/ch0/rds.ert", "\"\"")) && !strcmp(get("tx/ch0/rds.ert"), "\"\"") && tx.rds_enc.ert.length == 1, "an empty text clears it at the receivers");
 
+	/* another network; the preset has two */
+	check(ok(run("tx/ch0/rds.network_remove", "\"pi\":\"6B01\"")) && ok(run("tx/ch0/rds.network_remove", "\"pi\":\"6C02\"")), "no other network");
+	check(ok(run("tx/ch0/rds.network", "\"pi\":\"5678\",\"name\":\"N\u00e4chst\",\"pty\":3,\"tp\":true,\"af\":\"98.5,101.2,LF225\",\"link\":291"))
+	   && ok(run("tx/ch0/rds.network", "\"pi\":\"5679\",\"name\":\"TWO\",\"af\":\"99.5>100.0,99.5>101.0,99.5>76.4,99.5>MF1008\"")), "two other networks");
+	check(!strcmp(get("tx/ch0/rds.networks"), "\"5678 N\303\244chst, type 3, traffic programme, 98.5,101.2,LF225; 5679 TWO, type 0, 99.5>100.0,99.5>101.0,99.5>76.4,99.5>MF1008\""), "told in the status");
+	on_air(30.0, 0.0);
+	{
+		const rds_eon_entry_t *eon = rds_dec_get_eon_by_pi(&rx.rds_dec, 0x5678), *two = rds_dec_get_eon_by_pi(&rx.rds_dec, 0x5679);
+
+		check(eon && eon->tp && !eon->ta && eon->pty == 3 && eon->af_count == 3 && eon->af[0] == 985 && eon->af[1] == 1012 && eon->af[2] == 225
+		   && eon->linkage_lsn == 291 && !memcmp(eon->ps, "N\x91" "chst  ", 8), "the first one arrives");
+		check(two && two->mapped_af_count == 4 && !two->af_count, "and the second");
+		check(ok(run("tx/ch0/rds.network_ta", "\"pi\":\"5678\"")), "an announcement");
+		on_air(1.5, 0.0);
+		check(eon && eon->ta, "arrives at once");
+		check(ok(run("tx/ch0/rds.network_ta", "\"pi\":\"5678\",\"ta\":false")), "its end");
+		on_air(3.0, 0.0);
+		check(eon && !eon->ta, "arrives too");
+	}
+	check(refused(run("tx/ch0/rds.network_ta", "\"pi\":\"5679\""), "EINVAL") && refused(run("tx/ch0/rds.network_ta", "\"pi\":\"1111\""), "ENOENT"), "no announcement where there is none");
+	check(refused(run("tx/ch0/rds.network", "\"pi\":\"5680\",\"af\":\"98.5,99.5>100.0\""), "EINVAL") && refused(run("tx/ch0/rds.network", "\"pi\":\"5680\",\"af\":\"LF154\""), "EINVAL")
+	   && refused(run("tx/ch0/rds.network", "\"pi\":\"5680\",\"af\":\"76.4\""), "EINVAL") && refused(run("tx/ch0/rds.network", "\"pi\":\"0\""), "EINVAL")
+	   && refused(run("tx/ch0/rds.network", "\"pi\":\"5680\",\"af\":\"99.5>88,99.5>89,99.5>90,99.5>91,99.5>92\""), "EINVAL"), "frequencies that cannot be sent");
+	{
+		char args[200];
+		int n;
+
+		for (n = 0; n < 62; n++) {
+			snprintf(args, sizeof(args), "\"pi\":\"%04X\",\"name\":\"N%d\",\"af\":\"88,89,90,91,92,93,94,95,96,97,98,99,100,101\"", 0x6000 + n, n);
+			if (!ok(run("tx/ch0/rds.network", args)))
+				break;
+		}
+		printf("      %d more networks, a round of %s s\n", n, get("tx/ch0/rds.networks_round"));
+		check(n > 10 && n < 62 && refused(run("tx/ch0/rds.network", args), "ENOSPC") && atof(get("tx/ch0/rds.networks_round")) <= 120.0, "not more than fit into two minutes");
+		while (n--) {
+			snprintf(args, sizeof(args), "\"pi\":\"%04X\"", 0x6000 + n);
+			run("tx/ch0/rds.network_remove", args);
+		}
+	}
+	check(ok(run("tx/ch0/rds.network_remove", "\"pi\":\"5678\"")) && ok(run("tx/ch0/rds.network_remove", "\"pi\":\"5679\"")) && !strcmp(get("tx/ch0/rds.networks"), "\"\""), "none any more");
+
 	/* a running name */
 	check(refused(set("tx/ch0/rds.run_text", "\"SHORT\""), "EINVAL"), "a text that fits is refused as a running one");
 	check(ok(ask("{\"op\":\"set\",\"addr\":\"sdr/tx/ch0/rds\",\"values\":{\"run_text\":\"HOT HITS|R\u00e4dio 7|98.5\",\"run_mode\":\"page\",\"run_repeat\":3}}"))
@@ -525,7 +566,7 @@ static void test_paging(void)
 	check(strstr(run("tx/ch1/rds.page", "\"to\":\"7\",\"type\":\"tone\""), "\"msg\":1}") && !strcmp(get("tx/ch1/rds/queue.waiting"), "1")
 	   && !strcmp(get("tx/ch0/rds/queue.taken"), "3"), "the second station has a queue of its own");
 	ask("{\"op\":\"subscribe\",\"addr\":\"sdr/rx/ch0/rds\",\"every\":1000}");
-	on_air(9.0, 0.0);
+	on_air(11.0, 0.0);
 	{
 		const char *events = ask("{\"op\":\"unsubscribe\",\"addr\":\"sdr/rx/ch0/rds\"}");
 
