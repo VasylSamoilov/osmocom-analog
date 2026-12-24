@@ -2082,6 +2082,33 @@ static void gsc_read_numeric(const uint8_t *bits, int *pos, int total_bits, gsc_
 	msg->numeric_data[numeric_pos] = '\0';
 }
 
+/* Read the data blocks at *pos, alphanumeric and numeric, and choose the one that the message is; *pos = the bit after them.
+ * Returns -1 if more bits are needed. */
+static int gsc_read_data(const uint8_t *bits, int *pos, int total_bits, gsc_rx_msg_t *msg, int force)
+{
+	int start = *pos;
+
+	if (gsc_read_alpha(bits, pos, total_bits, msg) && !force)
+		return -1;
+	msg->alpha_score = gsc_score_alpha(msg->alpha_codes, msg->alpha_code_count, msg->alpha_fill);
+
+	/* more blocks than a numeric message can have */
+	if (msg->data_blocks > MAX_NDB) {
+		msg->numeric_score = 0;
+		msg->guess_winner = TYPE_ALPHA;
+		msg->guess_uncertain = 0;
+		msg->type = TYPE_ALPHA;
+		strcpy(msg->data, msg->alpha_data);
+	} else {
+		gsc_read_numeric(bits, &start, total_bits, msg);
+		msg->numeric_score = gsc_score_numeric(msg->numeric_nibbles, msg->numeric_nibble_count, msg->numeric_fill);
+		gsc_discriminate(msg);
+	}
+	LOGP(DGOLAY, LOGL_INFO, "Discrimination: %d blocks, winner=%s, alpha_score=%d, numeric_score=%d, uncertain=%d.\n",
+		msg->data_blocks, (msg->type == TYPE_ALPHA) ? "alpha" : "numeric", msg->alpha_score, msg->numeric_score, msg->guess_uncertain);
+	return 0;
+}
+
 static int decode_batch_pass(gsc_t *gsc, gsc_rx_msg_t *msg, int force)
 {
 	const uint8_t *bits = gsc->rx_bit;
@@ -2597,120 +2624,9 @@ address:
 	msg->address_number = function + 1;
 	msg->type = detected_type;
 
-	/* ================================================================
-	 * Stages 4 & 5: DUAL-DECODE DATA BLOCKS
-	 *
-	 * Both alpha and numeric decode stages run unconditionally when
-	 * data is detected (TYPE_ALPHA or TYPE_NUMERIC from the BCH probe).
-	 * Stage 4 populates msg->alpha_data[] and counts msg->alpha_fill.
-	 * Stage 5 populates msg->numeric_data[], msg->numeric_nibbles[],
-	 * msg->numeric_nibble_count, and counts msg->numeric_fill.
-	 * The bitstream position is saved before Stage 4 and restored
-	 * before Stage 5 so both decode the same data blocks.
-	 * ================================================================ */
-
 	if (detected_type == TYPE_ALPHA || detected_type == TYPE_NUMERIC) {
-		int data_start_pos = pos; /* save position for numeric re-decode */
-		int alpha_end_pos;        /* end of the data blocks, from the alpha pass */
-		int alpha_need_bits = 0;   /* 1 = alpha loop broke due to insufficient bits */
-
-		/* ============================================================
-		 * Stage 4: ALPHA DATA BLOCKS
-		 *
-		 * Encoder per block:
-		 *   queue_bit(gsc, (bch[0] & 1) ^ 1)   [1-bit inverted comma]
-		 *   for (j=0; j<15; j++)
-		 *     for (k=0; k<8; k++)
-		 *       queue_bit(gsc, (bch[k] >> j) & 1)  [120 interleaved bits]
-		 *
-		 * Decoder: skip 1 bit, deinterleave 120 bits -> 8 BCH codewords,
-		 * decode each, verify checksum, unpack 6-bit characters.
-		 *
-		 * Checksum: encoder computes checksum on the 15-bit encoded BCH
-		 * codewords (bch[0]+...+bch[6]) & 0x7f, then BCH-encodes it.
-		 * Decoder re-encodes decoded data with calc_bch() to reconstruct
-		 * the 15-bit codewords for checksum verification.
-		 * ============================================================ */
-		alpha_need_bits = gsc_read_alpha(bits, &pos, total_bits, msg);
-
-		/* The alpha pass follows the continue bits through all blocks
-		 * (up to MAX_ADB); the numeric pass stops at MAX_NDB. The message
-		 * ends where the alpha pass ended. */
-		alpha_end_pos = pos;
-
-		/* More blocks than a numeric message can have (MAX_NDB): this is
-		 * definitively alpha. Skip the numeric stage entirely. */
-		if (msg->data_blocks > MAX_NDB) {
-			/* Wait for more data if alpha isn't done yet */
-			if (alpha_need_bits && !force) {
-				return -1;
-			}
-
-			msg->alpha_score = gsc_score_alpha(msg->alpha_codes, msg->alpha_code_count, msg->alpha_fill);
-			msg->numeric_score = 0;
-			msg->guess_winner = TYPE_ALPHA;
-			msg->guess_uncertain = 0;
-			msg->type = TYPE_ALPHA;
-			strcpy(msg->data, msg->alpha_data);
-
-			LOGP(DGOLAY, LOGL_INFO, "Discrimination: winner=alpha (message exceeds MAX_NDB blocks, must be alpha), score=%d.\n",
-				msg->alpha_score);
-
-			goto decode_done;
-		}
-
-		/* ============================================================
-		 * Stage 5: NUMERIC DATA BLOCKS
-		 *
-		 * Same de-interleave and BCH decode as alpha, but 4-bit nibble
-		 * packing instead of 6-bit character packing.
-		 *
-		 * Encoder packing (7 data words -> 12 nibbles):
-		 *   bch[0] = (msg[0] | (msg[1] << 4)) & 0x7f
-		 *   bch[1] = ((msg[1] >> 3) | (msg[2] << 1) | (msg[3] << 5)) & 0x7f
-		 *   ...
-		 *   bch[6] = (contbit << 6) | (msg[10] >> 2) | (msg[11] << 2)
-		 *
-		 * Re-reads from the same bitstream position as Stage 4.
-		 * ============================================================ */
-		pos = data_start_pos;
-		gsc_read_numeric(bits, &pos, total_bits, msg);
-
-		/* ---- Decide whether to wait for more data or proceed ----
-		 *
-		 * If alpha needs more bits, we should keep waiting — alpha
-		 * supports up to MAX_ADB blocks (80 chars) and the message
-		 * may genuinely be that long. The numeric stage hitting its
-		 * MAX_NDB limit does NOT mean the message is complete — it
-		 * just means numeric can't represent more.
-		 *
-		 * Wait if alpha needs more bits, unless forced.
-		 * Only proceed immediately if alpha is complete (contbit=0
-		 * or hit MAX_ADB).
-		 */
-		if (alpha_need_bits && !force) {
+		if (gsc_read_data(bits, &pos, total_bits, msg, force) < 0)
 			return -1;
-		}
-
-		/* Continue after the last data block, not after the last
-		 * block the numeric pass read */
-		if (pos < alpha_end_pos)
-			pos = alpha_end_pos;
-
-		/* ============================================================
-		 * Scoring and discrimination: score both interpretations and
-		 * pick the winner using unified scoring (content + fill); over
-		 * 2 blocks numeric must win clearly (gsc_discriminate()).
-		 * ============================================================ */
-		msg->alpha_score = gsc_score_alpha(msg->alpha_codes, msg->alpha_code_count, msg->alpha_fill);
-		msg->numeric_score = gsc_score_numeric(msg->numeric_nibbles, msg->numeric_nibble_count, msg->numeric_fill);
-
-		gsc_discriminate(msg);
-
-		LOGP(DGOLAY, LOGL_INFO, "Discrimination: winner=%s, method=%s, alpha_score=%d, numeric_score=%d, uncertain=%d.\n",
-			msg->guess_winner == TYPE_ALPHA ? "alpha" : "numeric",
-			"unified-score",
-			msg->alpha_score, msg->numeric_score, msg->guess_uncertain);
 	}
 
 	/* ================================================================
@@ -2808,7 +2724,6 @@ address:
 	 * gsc_rx_msg_t via golay_msg_receive().
 	 * ================================================================ */
 
-decode_done:
 	msg->decode_ok = 1;
 
 	LOGP(DGOLAY, LOGL_INFO, "Batch decode complete: address='%s' type=%s data='%s' errors=%d.\n",
@@ -3193,16 +3108,8 @@ decode_done:
 				/* --- Decode data for this address (Stages 4-7 equivalent) --- */
 
 				if (bm_detected_type == TYPE_ALPHA || bm_detected_type == TYPE_NUMERIC) {
-					int numeric_pos = batch_pos;
-
-					if (gsc_read_alpha(bits, &batch_pos, total_bits, &batch_msg) && !force)
+					if (gsc_read_data(bits, &batch_pos, total_bits, &batch_msg, force) < 0)
 						return -1;
-					gsc_read_numeric(bits, &numeric_pos, total_bits, &batch_msg);
-
-					/* Score and discriminate */
-					batch_msg.alpha_score = gsc_score_alpha(batch_msg.alpha_codes, batch_msg.alpha_code_count, batch_msg.alpha_fill);
-					batch_msg.numeric_score = gsc_score_numeric(batch_msg.numeric_nibbles, batch_msg.numeric_nibble_count, batch_msg.numeric_fill);
-					gsc_discriminate(&batch_msg);
 				}
 
 				/* Voice: decode activation code */
