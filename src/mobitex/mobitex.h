@@ -1021,6 +1021,7 @@ extern mobitex_group_t mobitex_groups[MOBITEX_GROUPS_MAX];
 extern int mobitex_groups_n;
 const mobitex_group_t *link_group_find(uint32_t man);
 int  link_is_group(uint32_t man);
+int  link_group_has_member(const mobitex_group_t *group, uint32_t man);
 int  link_groups_of(uint32_t member, uint32_t *groups, int max);
 void link_mpak_queue(mobitex_t *mobitex, uint32_t dest_man, const uint8_t *mpak, int mpak_len);
 void link_return_queue(mobitex_t *mobitex, uint32_t sender, const uint8_t *back, int mpak_len);

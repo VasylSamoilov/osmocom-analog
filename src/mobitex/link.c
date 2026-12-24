@@ -158,19 +158,26 @@ int link_is_group(uint32_t man)
 	return man == MOBITEX_ALL_TERMINALS_GROUP || link_group_find(man);
 }
 
+int link_group_has_member(const mobitex_group_t *group, uint32_t man)
+{
+	int i;
+
+	for (i = 0; i < group->members; i++) {
+		if (group->member[i] == man)
+			return 1;
+	}
+	return 0;
+}
+
 /* The groups other than the All Terminals group the mobile is a member of, at most max of them.
  * Returns their number. */
 int link_groups_of(uint32_t member, uint32_t *groups, int max)
 {
-	int i, j, n = 0;
+	int i, n = 0;
 
 	for (i = 0; i < mobitex_groups_n && n < max; i++) {
-		for (j = 0; j < mobitex_groups[i].members; j++) {
-			if (mobitex_groups[i].member[j] == member) {
-				groups[n++] = mobitex_groups[i].man;
-				break;
-			}
-		}
+		if (link_group_has_member(&mobitex_groups[i], member))
+			groups[n++] = mobitex_groups[i].man;
 	}
 	return n;
 }
@@ -627,8 +634,7 @@ void link_svp6_sent(mobitex_t *mobitex, const uint32_t *list, int n)
 	for (mo = mobitex->mobiles; mo; mo = mo->next)
 		mo->before_svp6 = 0;
 	for (i = 0; i < n; i++) {
-		mobitex_mobile_t *mo = link_mobile_get(mobitex, list[i], 0);
-
+		mo = link_mobile_get(mobitex, list[i], 0);
 		if (mo)
 			link_awake_timer(mobitex, mo, mobitex->link_now, 0);
 	}
@@ -1136,7 +1142,8 @@ static void link_switch_sendlist(mobitex_t *mobitex, const uint8_t *mpak, int mp
 	copy[MPAK_FLAGS] &= (uint8_t)~MPAK_FLAG_SENDLIST;
 	memcpy(copy + MPAK_HEADER_BYTES, list + MPAK_SENDLIST_BYTES, (size_t)(copy_len - MPAK_HEADER_BYTES));
 	for (i = 0; i < count; i++) {
-		memcpy(copy + MPAK_ADDRESSEE, list + MPAK_SENDLIST_MANS + MOBITEX_MAN_BYTES * i, MOBITEX_MAN_BYTES);
+		memcpy(copy + MPAK_ADDRESSEE, list + MPAK_SENDLIST_MANS + (size_t)i * MOBITEX_MAN_BYTES,
+		       MOBITEX_MAN_BYTES);
 		link_switch_one(mobitex, copy, copy_len);
 	}
 }

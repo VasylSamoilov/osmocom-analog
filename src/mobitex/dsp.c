@@ -170,9 +170,10 @@ static void tx_carrier_samples(mobitex_t *mobitex, sample_t *spl, int count)
 static void tx_carrier(mobitex_t *mobitex)
 {
 	int length = (int)lround(mobitex->fsk_bitduration * TX_CARRIER_STEP_BITS);
-	int i;
 
 	if (mobitex_idle_fill == MOBITEX_IDLE_FILL_ALTERNATE && !mobitex_is_mobile_mode(mobitex)) {
+		int i;
+
 		length = 0;
 		for (i = 0; i < TX_CARRIER_STEP_BITS; i++)
 			length += gmsk_mod_bit(&mobitex->fsk_mod, !(i & 1), mobitex->fsk_tx_buffer + length);
@@ -404,7 +405,7 @@ static void rx_sync_search(mobitex_t *mobitex, uint8_t bit)
 }
 
 /* The control flags that mean a header without data blocks (with RAMnet checking). */
-static uint8_t rx_header_only_flags(mobitex_t *mobitex)
+static uint8_t rx_header_only_flags(const mobitex_t *mobitex)
 {
 	if (mobitex_is_mobile_mode(mobitex))
 		return MOBITEX_CFLAGS_SHORT_BLOCK | MOBITEX_CFLAGS_HEADER_ONLY;

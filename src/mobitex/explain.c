@@ -420,27 +420,35 @@ static void explain_payload(const mobitex_t *mobitex, int pos, const char *what)
 	printf("\n");
 }
 
+/* The address list of an MPAK, at byte pos of the received data */
+static void explain_sendlist(const uint8_t *stream, int pos)
+{
+	int count = stream[pos + MPAK_SENDLIST_COUNT];
+	int i;
+
+	printf(EXPLAIN_INDENT "byte %2d = %02X  SENDLIST: %d addressees\n", pos, count, count);
+	for (i = 0; i < MPAK_SENDLIST_MAX_ADDRESSEES; i++) {
+		int at = pos + MPAK_SENDLIST_MANS + i * MOBITEX_MAN_BYTES;
+
+		printf(EXPLAIN_INDENT "bytes %d-%d = %02X%02X%02X  addressee %d%s\n", at, at + MOBITEX_MAN_BYTES - 1,
+		       stream[at], stream[at + 1], stream[at + 2], i + 1, i < count ? "" : " (not used)");
+	}
+}
+
 /* The PSUBCOM part of an MPAK after its header: time stamp, status code or HPID, then the text or data */
 static void explain_psubcom(const mobitex_t *mobitex, uint8_t type, int external)
 {
 	const uint8_t *stream = mobitex->rx_stream;
 	int pos = MOBITEX_LC_BYTES + MPAK_HEADER_BYTES;
-	char date[MOBITEX_TIME_TEXT_BYTES];
-	int i, count;
 
 	if (!external && (stream[MOBITEX_MPAK_FLAGS] & MPAK_FLAG_SENDLIST)
 	 && pos + MPAK_SENDLIST_BYTES <= mobitex->rx_stream_len) {
-		count = stream[pos + MPAK_SENDLIST_COUNT];
-		printf(EXPLAIN_INDENT "byte %2d = %02X  SENDLIST: %d addressees\n", pos, count, count);
-		for (i = 0; i < MPAK_SENDLIST_MAX_ADDRESSEES; i++) {
-			int at = pos + MPAK_SENDLIST_MANS + i * MOBITEX_MAN_BYTES;
-
-			printf(EXPLAIN_INDENT "bytes %d-%d = %02X%02X%02X  addressee %d%s\n", at, at + MOBITEX_MAN_BYTES - 1,
-			       stream[at], stream[at + 1], stream[at + 2], i + 1, i < count ? "" : " (not used)");
-		}
+		explain_sendlist(stream, pos);
 		pos += MPAK_SENDLIST_BYTES;
 	}
 	if (pos + MPAK_TIME_BYTES <= mobitex->rx_stream_len) {
+		char date[MOBITEX_TIME_TEXT_BYTES];
+
 		mobitex_time_text(stream + pos, date, sizeof(date));
 		printf(EXPLAIN_INDENT "bytes %d-%d = %02X%02X%02X  time stamp %s\n",
 		       pos, pos + MPAK_TIME_BYTES - 1, stream[pos], stream[pos + 1], stream[pos + 2], date);

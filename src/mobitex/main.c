@@ -807,17 +807,6 @@ static int option_man_hex_word(const char *text, char stop, uint32_t *man, const
 	return *man ? 0 : -EINVAL;
 }
 
-static int group_has_member(const mobitex_group_t *group, uint32_t man)
-{
-	int i;
-
-	for (i = 0; i < group->members; i++) {
-		if (group->member[i] == man)
-			return 1;
-	}
-	return 0;
-}
-
 /* The group with this MAN, a new one when there is none yet; NULL when the table is full */
 static mobitex_group_t *option_group_get(uint32_t man)
 {
@@ -839,10 +828,10 @@ static mobitex_group_t *option_group_get(uint32_t man)
 static int option_group(const char *text)
 {
 	mobitex_group_t *group;
-	const char *p;
+	const char *separator;
 	uint32_t man, member;
 
-	if (option_man_hex_word(text, GROUP_SEPARATOR, &man, &p) < 0 || *p != GROUP_SEPARATOR) {
+	if (option_man_hex_word(text, GROUP_SEPARATOR, &man, &separator) < 0 || *separator != GROUP_SEPARATOR) {
 		fprintf(stderr, "--group %s: not \"<group MAN>:<member MAN>[,<member MAN>...]\" in hex.\n", text);
 		return -EINVAL;
 	}
@@ -852,19 +841,19 @@ static int option_group(const char *text)
 		return -EINVAL;
 	}
 	do {
-		if (option_man_hex_word(p + 1, GROUP_MEMBER_SEPARATOR, &member, &p) < 0) {
+		if (option_man_hex_word(separator + 1, GROUP_MEMBER_SEPARATOR, &member, &separator) < 0) {
 			fprintf(stderr, "--group %s: a member MAN is not 1 to %d hex digits other than 0.\n", text,
 				MAN_HEX_DIGITS);
 			return -EINVAL;
 		}
-		if (group_has_member(group, member))
+		if (link_group_has_member(group, member))
 			continue;
 		if (group->members >= MOBITEX_GROUP_MEMBERS_MAX) {
 			fprintf(stderr, "--group %s: at most %d members a group.\n", text, MOBITEX_GROUP_MEMBERS_MAX);
 			return -EINVAL;
 		}
 		group->member[group->members++] = member;
-	} while (*p == GROUP_MEMBER_SEPARATOR);
+	} while (*separator == GROUP_MEMBER_SEPARATOR);
 	return 1;
 }
 
@@ -1109,34 +1098,40 @@ static const struct dteserv_command {
 	{ MPAK_DTE_AREALIST, DTESERV_ARGS_AREALIST, "AREALIST <MAN> <bitmap, up to 16 hex digits> <command 0|1>" },
 };
 
-/* Read the next word of a command line at *p as a hex number of at most max_digits digits, and move *p past
- * it. 0 with the value, -EINVAL if there is no such word. */
-static int msg_word_hex(const char **p, int max_digits, unsigned long long *value)
+/* Read the next word of a command line at *rest as a hex number of at most max_digits digits, and move *rest
+ * past it. 0 with the value, -EINVAL if there is no such word. */
+static int msg_word_hex(const char **rest, int max_digits, unsigned long long *value)
 {
-	const char *word = *p + strspn(*p, MSG_WORD_SPACES);
+	const char *word = *rest + strspn(*rest, MSG_WORD_SPACES);
 	size_t len = strcspn(word, MSG_WORD_SPACES);
 	char *end;
 
 	if (!len || len > (size_t)max_digits || strspn(word, "0123456789abcdefABCDEF") < len)
 		return -EINVAL;
 	*value = strtoull(word, &end, HEX_BASE);
-	*p = end;
+	*rest = end;
 	return 0;
 }
 
 /* Read the next word as a MAN other than 0 */
-static int msg_word_man(const char **p, uint32_t *man)
+static int msg_word_man(const char **rest, uint32_t *man)
 {
 	unsigned long long value;
 
-	if (msg_word_hex(p, MAN_HEX_DIGITS, &value) < 0 || !value)
+	if (msg_word_hex(rest, MAN_HEX_DIGITS, &value) < 0 || !value)
 		return -EINVAL;
 	*man = (uint32_t)value;
 	return 0;
 }
 
+/* The line has another word */
+static int msg_word_follows(const char *rest)
+{
+	return rest[strspn(rest, MSG_WORD_SPACES)] != '\0';
+}
+
 /* The arguments after the addressee's MAN as the type's payload. Returns its length, or -EINVAL. */
-static int msg_dteserv_payload(const struct dteserv_command *command, const char **p, uint8_t *payload)
+static int msg_dteserv_payload(const struct dteserv_command *command, const char **rest, uint8_t *payload)
 {
 	unsigned long long bitmap, area_command;
 	uint32_t man;
@@ -1146,23 +1141,23 @@ static int msg_dteserv_payload(const struct dteserv_command *command, const char
 	case DTESERV_ARGS_NONE:
 		return 0;
 	case DTESERV_ARGS_SUB_MAN:
-		if (msg_word_man(p, &man) < 0)
+		if (msg_word_man(rest, &man) < 0)
 			return -EINVAL;
 		osmo_store32be_ext(man, payload + MPAK_DTE_AT_SUB_MAN, MOBITEX_MAN_BYTES);
 		return MPAK_DTE_AT_SUB_MAN + MOBITEX_MAN_BYTES;
 	case DTESERV_ARGS_MAN_LIST:
-		while ((*p)[strspn(*p, MSG_WORD_SPACES)]) {
-			if (count == MPAK_FLEXLIST_SLOTS || msg_word_man(p, &man) < 0)
+		while (msg_word_follows(*rest)) {
+			if (count == MPAK_FLEXLIST_SLOTS || msg_word_man(rest, &man) < 0)
 				return -EINVAL;
-			osmo_store32be_ext(man, payload + MPAK_DTE_AT_LIST_MANS + count * MOBITEX_MAN_BYTES,
+			osmo_store32be_ext(man, payload + MPAK_DTE_AT_LIST_MANS + (size_t)count * MOBITEX_MAN_BYTES,
 					   MOBITEX_MAN_BYTES);
 			count++;
 		}
 		payload[MPAK_DTE_AT_LIST_COUNT] = (uint8_t)count;
 		return MPAK_DTE_AT_LIST_MANS + MPAK_FLEXLIST_SLOTS * MOBITEX_MAN_BYTES;
 	case DTESERV_ARGS_AREALIST:
-		if (msg_word_hex(p, AREA_BITMAP_HEX_DIGITS, &bitmap) < 0
-		 || msg_word_hex(p, AREA_COMMAND_HEX_DIGITS, &area_command) < 0
+		if (msg_word_hex(rest, AREA_BITMAP_HEX_DIGITS, &bitmap) < 0
+		 || msg_word_hex(rest, AREA_COMMAND_HEX_DIGITS, &area_command) < 0
 		 || area_command > MPAK_AREALIST_CMD_OTHER_FEE)
 			return -EINVAL;
 		osmo_store64be(bitmap, payload + MPAK_DTE_AT_AREA_BITMAP);
@@ -1179,10 +1174,10 @@ static int msg_dteserv_command(const char *line)
 	uint8_t payload[MPAK_DTE_AT_LIST_MANS + MPAK_FLEXLIST_SLOTS * MOBITEX_MAN_BYTES] = { 0 };
 	const struct dteserv_command *command = NULL;
 	size_t word = strcspn(line, MSG_WORD_SPACES);
-	const char *p = line + word;
+	const char *rest = line + word;
 	uint32_t man;
 	size_t i;
-	int len;
+	int len = -EINVAL;
 
 	for (i = 0; i < ARRAY_SIZE(dteserv_commands); i++) {
 		const char *name = mobitex_dteserv_name(dteserv_commands[i].mpak_type);
@@ -1192,8 +1187,9 @@ static int msg_dteserv_command(const char *line)
 	}
 	if (!command)
 		return -ENOENT;
-	if (msg_word_man(&p, &man) < 0 || (len = msg_dteserv_payload(command, &p, payload)) < 0
-	 || p[strspn(p, MSG_WORD_SPACES)]) {
+	if (msg_word_man(&rest, &man) == 0)
+		len = msg_dteserv_payload(command, &rest, payload);
+	if (len < 0 || msg_word_follows(rest)) {
 		LOGP(DDSP, LOGL_ERROR, "Message line '%s': not \"%s\".\n", line, command->usage);
 		return 0;
 	}
@@ -1410,34 +1406,42 @@ static const char *group_man_clash(uint32_t man)
 			return "a personal subscription's MAN";
 	}
 	for (i = 0; i < mobitex_groups_n; i++) {
-		if (group_has_member(&mobitex_groups[i], man))
+		if (link_group_has_member(&mobitex_groups[i], man))
 			return "a member's MAN";
 	}
 	return NULL;
 }
 
-/* The groups of --group are refused when a group MAN is also another MAN, or when a mobile is a
- * member of more groups than its GROUPLIST holds */
-static int groups_check(void)
+/* A mobile must not be a member of more groups than its GROUPLIST holds */
+static int group_members_check(const mobitex_group_t *group)
 {
 	uint32_t groups[MOBITEX_GROUPS_MAX];
-	const char *clash;
-	int i, j;
+	int i;
+
+	for (i = 0; i < group->members; i++) {
+		if (link_groups_of(group->member[i], groups, MOBITEX_GROUPS_MAX) > MOBITEX_MEMBER_GROUPS_MAX) {
+			fprintf(stderr, "--group: MAN %06X is a member of more than %d groups.\n", group->member[i],
+				MOBITEX_MEMBER_GROUPS_MAX);
+			return -EINVAL;
+		}
+	}
+	return 0;
+}
+
+/* The groups of --group are refused when a group MAN is also another MAN, or for their members */
+static int groups_check(void)
+{
+	int i;
 
 	for (i = 0; i < mobitex_groups_n; i++) {
-		clash = group_man_clash(mobitex_groups[i].man);
+		const char *clash = group_man_clash(mobitex_groups[i].man);
+
 		if (clash) {
 			fprintf(stderr, "--group: group MAN %06X is %s.\n", mobitex_groups[i].man, clash);
 			return -EINVAL;
 		}
-		for (j = 0; j < mobitex_groups[i].members; j++) {
-			if (link_groups_of(mobitex_groups[i].member[j], groups, MOBITEX_GROUPS_MAX)
-			    > MOBITEX_MEMBER_GROUPS_MAX) {
-				fprintf(stderr, "--group: MAN %06X is a member of more than %d groups.\n",
-					mobitex_groups[i].member[j], MOBITEX_MEMBER_GROUPS_MAX);
-				return -EINVAL;
-			}
-		}
+		if (group_members_check(&mobitex_groups[i]) < 0)
+			return -EINVAL;
 	}
 	return 0;
 }

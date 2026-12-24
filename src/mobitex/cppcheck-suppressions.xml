@@ -1,7 +1,13 @@
 <?xml version="1.0"?>
 <!-- cppcheck runs on this directory alone, so it cannot see that the libmobile framework calls
-     these functions. They are the interface every network of this project provides. -->
+     these functions. They are the interface every network of this project provides, which also
+     sets the types of their parameters (constParameterPointer). -->
 <suppressions>
+  <suppress><id>constParameterPointer</id><symbolName>samples</symbolName></suppress>
+  <suppress><id>constParameterPointer</id><symbolName>tv_meter</symbolName></suppress>
+  <suppress><id>constParameterPointer</id><symbolName>decoder</symbolName></suppress>
+  <suppress><id>constParameterPointer</id><symbolName>decoder_priv</symbolName></suppress>
+  <suppress><id>constParameterPointer</id><fileName>*mobitex.c</fileName><symbolName>payload</symbolName></suppress>
   <suppress><id>unusedFunction</id><symbolName>sender_send</symbolName></suppress>
   <suppress><id>unusedFunction</id><symbolName>sender_receive</symbolName></suppress>
   <suppress><id>unusedFunction</id><symbolName>print_help</symbolName></suppress>

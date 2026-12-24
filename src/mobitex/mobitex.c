@@ -730,7 +730,7 @@ static int mobitex_fmt_sendlist(const uint8_t *list, char *buf, int bufsize)
 		pos += snprintf(buf + pos, bufsize - pos, " (%d listed)", valid);
 	}
 	for (i = 0; i < valid && pos + MOBITEX_LIST_MAN_ROOM < bufsize; i++) {
-		const uint8_t *man = list + MPAK_SENDLIST_MANS + MOBITEX_MAN_BYTES * i;
+		const uint8_t *man = list + MPAK_SENDLIST_MANS + (size_t)i * MOBITEX_MAN_BYTES;
 
 		pos += snprintf(buf + pos, bufsize - pos, " MAN=%06X", osmo_load32be_ext_2(man, MOBITEX_MAN_BYTES));
 	}
@@ -2215,7 +2215,7 @@ static void mobitex_tx_grouplist(mobitex_t *mobitex, uint32_t mobile_man)
 	n = 1 + link_groups_of(mobile_man, groups + 1, MOBITEX_GROUPLIST_SLOTS - 1);
 	payload[MPAK_DTE_AT_LIST_COUNT] = (uint8_t)n;
 	for (i = 0; i < n; i++)
-		osmo_store32be_ext(groups[i], payload + MPAK_DTE_AT_LIST_MANS + i * MOBITEX_MAN_BYTES,
+		osmo_store32be_ext(groups[i], payload + MPAK_DTE_AT_LIST_MANS + (size_t)i * MOBITEX_MAN_BYTES,
 				   MOBITEX_MAN_BYTES);
 	LOGP_CHAN(DDSP, LOGL_NOTICE, "TX GROUPLIST -> MAN=%06X (All-Terminals Group=7 and %d more)\n", mobile_man,
 		  n - 1);
