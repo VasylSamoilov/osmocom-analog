@@ -41,12 +41,15 @@
 #include <time.h>
 #include <unistd.h>
 #include <stdint.h>
+#include <stddef.h>
+#include <errno.h>
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
 #include "clock_monitor.h"
 #include "clock_drift.h"
 #include "clock_ntp.h"
 #ifdef HAVE_SDR
+#include "../libcontrol/control.h"
 #include "../libsdr/sdr.h"
 #include "../libsdr/sdr_config.h"
 #endif
@@ -147,6 +150,124 @@ static int ntp_now(void)
 	return rc;
 }
 
+/*
+ * sdr/clock/drift on the control socket
+ */
+
+typedef struct drift_cfg {
+	int	trim;
+} drift_cfg_t;
+
+typedef struct drift_status {
+	int	points, need_met, trim_steps, ntp;
+	double	span, pc_ppm, pc_bound, utc_ppm, utc_bound, carrier_ppm, need_ppm, trim_ppm, ntp_error;
+} drift_status_t;
+
+static const char *const trim_modes[] = { "off", "dry", "on", NULL };
+static const char *const ntp_states[] = { "not synchronised", "synchronised", NULL };
+static const char *const need_states[] = { "no", "yes", "not known yet", NULL };
+
+static const setting_t drift_settings[] = {
+	{ .name = "trim", .type = SETTING_ENUM, .offset = offsetof(drift_cfg_t, trim), .choices = trim_modes, .apply = SETTING_LIVE,
+	  .help = "steer the TX carrier by the drift against UTC, slowly; dry: only log it; off: back to the correction set" },
+	{ .name = NULL }
+};
+
+#define FIELD(field_name, field_type, field_unit, field_help) \
+	{ .name = #field_name, .type = field_type, .offset = offsetof(drift_status_t, field_name), .unit = field_unit, .help = field_help }
+static const control_field_t drift_fields[] = {
+	FIELD(points, CONTROL_INT, NULL, "measured, one each 10 s"),
+	FIELD(pc_ppm, CONTROL_DOUBLE, "ppm", "the device's clock against the PC's crystal"),
+	FIELD(pc_bound, CONTROL_DOUBLE, "ppm", "uncertainty of it"),
+	{ .name = "ntp", .type = CONTROL_ENUM, .offset = offsetof(drift_status_t, ntp), .choices = ntp_states, .help = "the PC's clock" },
+	FIELD(ntp_error, CONTROL_DOUBLE, "ms", "error bound of the PC's clock"),
+	FIELD(span, CONTROL_DOUBLE, "s", "time measured against UTC"),
+	FIELD(utc_ppm, CONTROL_DOUBLE, "ppm", "the device's clock against UTC"),
+	FIELD(utc_bound, CONTROL_DOUBLE, "ppm", "uncertainty of it"),
+	FIELD(carrier_ppm, CONTROL_DOUBLE, "ppm", "error of the TX carrier, with the correction and the trim"),
+	FIELD(need_ppm, CONTROL_DOUBLE, "ppm", "what the network needs of the carrier"),
+	{ .name = "need_met", .type = CONTROL_ENUM, .offset = offsetof(drift_status_t, need_met), .choices = need_states, .help = "the carrier is as good as that" },
+	FIELD(trim_ppm, CONTROL_DOUBLE, "ppm", "the trim so far; with dry only calculated"),
+	FIELD(trim_steps, CONTROL_INT, NULL, "steps of the trim"),
+	{ .name = NULL }
+};
+
+static void drift_get_cfg(void __attribute__((unused)) *obj, void *cfg)
+{
+	((drift_cfg_t *)cfg)->trim = cm.trim_mode;
+}
+
+static int drift_apply(void __attribute__((unused)) *obj, const void *cfg, char *why, size_t len)
+{
+	int mode = ((const drift_cfg_t *)cfg)->trim, rc = 0;
+
+	if (mode == cm.trim_mode)
+		return 0;
+	/* the carrier back to the static correction; this tells also if the device can trim */
+	if (mode == 2 || cm.trim_mode == 2)
+		rc = sdr_set_tx_trim(0.0);
+	if (rc < 0 && mode == 2) {
+		snprintf(why, len, "trim: this device has no carrier that can be trimmed");
+		return rc;
+	}
+	clock_trim_init(&cm.tr);
+	cm.trim_failed = 0;
+	cm.trim_mode = sdr_config->clock_trim = mode;
+	LOGP(DSDR, LOGL_NOTICE, "Clock: the carrier trim is now %s.\n", trim_modes[mode]);
+	return 0;
+}
+
+static void drift_get_status(void __attribute__((unused)) *obj, void *status)
+{
+	drift_status_t *s = status;
+	clock_fit_t fit;
+
+	s->points = cm.cd.n;
+	s->span = 0.0;
+	s->pc_ppm = s->pc_bound = s->utc_ppm = s->utc_bound = s->carrier_ppm = NAN;
+	s->need_ppm = (cm.need_ppm > 0.0) ? cm.need_ppm : NAN;
+	s->need_met = (cm.need_ppm > 0.0) ? 2 : -1;
+	s->trim_ppm = cm.tr.applied;
+	s->trim_steps = cm.tr.steps;
+	s->ntp = (cm.ntps.state == CLOCK_NTP_UNKNOWN) ? -1 : cm.ntp;
+	s->ntp_error = cm.ntp ? cm.eps * 1e3 : NAN;
+	if (clock_drift_fit_raw(&cm.cd, &fit) == 0) {
+		s->pc_ppm = fit.slope * 1e6;
+		s->pc_bound = 3.0 * fit.se * 1e6;
+	}
+	if (clock_drift_fit_utc(&cm.cd, &fit) < 0)
+		return;
+	s->span = fit.span;
+	s->utc_ppm = fit.slope * 1e6;
+	s->utc_bound = clock_fit_utc_bound(&fit);
+	if (cm.carrier <= 0.0)
+		return;
+	s->carrier_ppm = s->utc_ppm + cm.static_ppm + ((cm.trim_mode == 2) ? cm.tr.applied : 0.0);
+	if (cm.need_ppm > 0.0)
+		s->need_met = (fabs(s->carrier_ppm) - s->utc_bound > cm.need_ppm) ? 0 : (fabs(s->carrier_ppm) + s->utc_bound <= cm.need_ppm) ? 1 : 2;
+}
+
+static int drift_report(void __attribute__((unused)) *obj, const void __attribute__((unused)) *args, json_out_t __attribute__((unused)) *result, char *why, size_t len)
+{
+	if (!cm.started) {
+		snprintf(why, len, "nothing is measured yet");
+		return -EAGAIN;
+	}
+	clock_monitor_report();
+	return 0;
+}
+
+static const control_action_t drift_actions[] = {
+	{ .name = "report", .help = "write the status of the clock to the log", .run = drift_report },
+	{ .name = NULL }
+};
+
+static const control_component_t drift_component = {
+	.path = "sdr/clock/drift", .help = "the device's clock against the PC's and UTC",
+	.settings = drift_settings, .cfg_size = sizeof(drift_cfg_t), .get_cfg = drift_get_cfg, .apply = drift_apply,
+	.status = drift_fields, .status_size = sizeof(drift_status_t), .get_status = drift_get_status, .actions = drift_actions,
+};
+
 void clock_monitor_start(const char *protocol, double carrier)
 {
 	int i;
@@ -180,6 +301,9 @@ void clock_monitor_start(const char *protocol, double carrier)
 		else
 			fprintf(cm.log, "# raw_s device-raw_s device-utc_s ntp src(1 rx 0 poll) poll:device-raw_s poll:device-utc_s poll:uncertainty_s temp_C ref_locked poll:raw_s\n");
 	}
+	/* a program on a backend has no clock of a device */
+	if (sdr_config && !sdr_config->backend)
+		control_add(&drift_component);
 }
 
 static const char *lock_text(int locked, const char *yes, const char *no)
@@ -453,6 +577,7 @@ void clock_monitor_stop(void)
 		return;
 	if (cm.started)
 		status_line(LOGL_INFO, " at the end");
+	control_remove(&drift_component);
 	if (cm.log)
 		fclose(cm.log);
 	cm.on = 0;
