@@ -112,6 +112,7 @@ typedef struct sender {
 } sender_t;
 
 extern sender_t *sender_head;
+extern sender_t *sender_receiving;	/* in sender_receive(): its channel, else NULL */
 extern int sender_start_failed;
 extern int cant_recover;
 extern int check_channel;

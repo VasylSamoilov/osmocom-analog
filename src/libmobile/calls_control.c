@@ -40,6 +40,7 @@ static const control_field_t call_fields[] = {
 	{ .name = "direction", .type = CONTROL_ENUM, .offset = offsetof(call_info_t, from_phone), .choices = directions },
 	FIELD(call_info_t, caller, CONTROL_STRING, NULL, "number, empty: not known"),
 	FIELD(call_info_t, called, CONTROL_STRING, NULL, "number"),
+	FIELD(call_info_t, channel, CONTROL_STRING, NULL, "radio channel the phone was heard on last, empty: not known; two calls of a phone have the same"),
 	FIELD(call_info_t, codec, CONTROL_STRING, NULL, "towards the network"),
 	FIELD(call_info_t, held, CONTROL_BOOL, NULL, "the phone has put the other side on hold"),
 	FIELD(call_info_t, seconds, CONTROL_DOUBLE, "s", "since it was set up"),

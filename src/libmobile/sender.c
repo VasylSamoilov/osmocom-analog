@@ -40,6 +40,7 @@
 //#define DEBUG_TIME_CONSUMPTION
 
 sender_t *sender_head = NULL;
+sender_t *sender_receiving = NULL;
 int sender_start_failed = 0;	/* a transceiver could not be made: the program's start failed */
 static sender_t **sender_tailp = &sender_head;
 int cant_recover = 0;
@@ -539,7 +540,9 @@ cant_recover:
 			/* internal loopback: loop back TX audio to RX */
 			if (inst->loopback == 1) {
 				display_wave(&inst->dispwav, samples[i], count, inst->max_display);
+				sender_receiving = inst;
 				sender_receive(inst, samples[i], count, 0.0);
+				sender_receiving = NULL;
 			}
 			/* do pre emphasis towards radio */
 			if (inst->pre_emphasis)
@@ -690,7 +693,9 @@ cant_recover:
 			}
 			if (inst->loopback != 1) {
 				display_wave(&inst->dispwav, samples[i], count, inst->max_display);
+				sender_receiving = inst;
 				sender_receive(inst, samples[i], count, rf_level_db[i]);
+				sender_receiving = NULL;
 			}
 			if (inst->loopback == 3) {
 				jitter_frame_t *jf;

@@ -18,6 +18,7 @@
 #include "../libcontrol/control.h"
 #include "../libmobile/call.h"
 #include "../libmobile/console.h"
+#include "../libmobile/sender.h"
 #include "../libmobile/calls_control.h"
 #include "../libecho/suppressor.h"
 #include "../libfm/fm.h"
@@ -27,6 +28,9 @@ extern osmo_cc_endpoint_t *ep;
 static int fails, fd;
 static int net_callref, net_msg, net_cause;		/* the last message to the fixed network, which libosmo-cc gives a disconnect before a release */
 static int phone_callref, phone_released, phone_cause;	/* the last call to a phone, the last release */
+
+/* the radio channel that is receiving */
+sender_t *sender_receiving;
 
 /* every number is a phone's, no echo suppressor */
 echo_suppressor_config_t echo_suppressor_config;
@@ -182,6 +186,20 @@ int main(void)
 	check(call_is(first, "state", "\"alerting\""), "it alerts");
 	net_send(first, OSMO_CC_MSG_SETUP_RSP, 0);
 	check(call_is(first, "state", "\"active\"") && !call_is(first, "active", "null") && is("calls.answered", "1"), "answered");
+	{
+		sender_t radio = { .kanal = "17" };
+		sample_t samples[160] = { 0 };
+
+		check(call_is(first, "channel", "\"\""), "not heard yet: no channel");
+		sender_receiving = &radio;
+		call_up_audio(first, samples, 160);
+		check(call_is(first, "channel", "\"17\""), "the channel it is heard on");
+		radio.kanal = "19";
+		call_up_audio(first, samples, 160);
+		sender_receiving = NULL;
+		call_up_audio(first, samples, 160);
+		check(call_is(first, "channel", "\"19\""), "after a handoff");
+	}
 	call_up_hold(first, 1);
 	check(call_is(first, "held", "true"), "on hold");
 

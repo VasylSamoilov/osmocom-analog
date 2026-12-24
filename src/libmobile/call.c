@@ -191,7 +191,7 @@ typedef struct process {
 	int remote_on_hold;	/* 1 = remote party is on hold (we sent SUSPENDED) */
 
 	/* for call_get_info() */
-	char caller[33], called[33];
+	char caller[33], called[33], channel[16];
 	double setup_at, answered_at;	/* s, CLOCK_MONOTONIC; answered_at 0: not yet */
 } process_t;
 
@@ -1128,6 +1128,8 @@ void call_up_audio(int callref, sample_t *samples, int len)
 	process = get_process(callref);
 	if (!process || process->tones.tone != TONES_TONE_OFF || process->audio_disconnected)
 		return;
+	if (sender_receiving)
+		snprintf(process->channel, sizeof(process->channel), "%s", sender_receiving->kanal);
 
 	/* no codec negotiated (yet) */
 	if (!process->codec)
@@ -1665,6 +1667,7 @@ int call_get_info(int callref, call_info_t *info)
 	info->from_phone = process->mo;
 	strcpy(info->caller, process->caller);
 	strcpy(info->called, process->called);
+	strcpy(info->channel, process->channel);
 	if (process->codec && process->codec->payload_name)
 		snprintf(info->codec, sizeof(info->codec), "%s", process->codec->payload_name);
 	info->held = process->remote_on_hold;

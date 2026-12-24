@@ -57,6 +57,7 @@ typedef struct call_info {
 	int		state;		/* CALL_INFO_* */
 	int		from_phone;
 	char		caller[33], called[33], codec[16];
+	char		channel[16];	/* the radio channel the phone's audio came from last */
 	int		held;		/* the phone has put the other side on hold */
 	double		seconds, active;	/* since the setup, since the answer (NAN: none yet) */
 } call_info_t;
