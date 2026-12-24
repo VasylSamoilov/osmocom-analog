@@ -115,7 +115,7 @@ long sdr_rx_settle(void *inst, double settle_sec);
  * emptied; sdr_read() then gives the new rate (sdr_get_samplerate()), and
  * sdr_rx_settle() drops what came before the change settled. Returns 0,
  * -ENOTSUP for a configuration it does not cover (with the reason logged),
- * <0 when the device refused (the stream is then stopped). */
+ * <0 when the device refused (the reception goes on at the old rate). */
 int sdr_set_rx_rate(void *inst, int rate);
 int sdr_set_tx_frequency(double frequency);
 int sdr_calculate_optimal_rate(int master_rate, double bandwidth);
