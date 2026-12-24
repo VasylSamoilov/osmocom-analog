@@ -178,6 +178,58 @@ static void check_leaves(const char *what, enum flex_msg_type type, int group, u
 		flex_msg_destroy(flex.msg_list);
 }
 
+/* Word of phase A in the frame just made at 1600 bps: 5 bytes of C and inverted C, then blocks of 8 words, column by column */
+static uint32_t frame_word(int index)
+{
+	const uint8_t *block = (const uint8_t *)flex.frame_buffer + 5 + index / 8 * 32;
+	uint32_t word = 0;
+	int bit;
+
+	for (bit = 0; bit < 32; bit++)
+		word = (word << 1) | ((block[bit] >> (7 - index % 8)) & 1);
+	return word;
+}
+
+/* A system message starts in frame 0, with BIW 101 as the second word */
+static void check_system(const char *what, char method, int length, int expect_biw, int expect_parts)
+{
+	static char text[2001];
+	flex_frame_time_t ft;
+	char why[256];
+	int frames, first = -1, parts = 0, ok = 1;
+	flex_msg_t *msg;
+
+	go_to(100);
+	memset(text, 'A', length);
+	text[length] = '\0';
+	ok &= flex_page_system(1, FLEX_MSG_TYPE_ALPHA, method, text, length, why, sizeof(why)) >= 0;
+	for (frames = 0; flex.msg_list && frames < 300; frames++) {
+		int before = 0, after = 0, biw;
+
+		flex_scheduler_get_time(&flex, &ft);
+		if (frames)
+			for (msg = flex.msg_list; msg; msg = msg->next)
+				before += !msg->fragment_sent;
+		flex_get_next_frame(&flex);
+		sample_clock_advance(15, 8);
+		for (msg = flex.msg_list; msg; msg = msg->next)
+			after += !msg->fragment_sent;
+		biw = frame_word(1) == flex_create_biw_sysinfo(1, 0);
+		if (frames && after < before) {
+			parts++;
+			if (first < 0)
+				first = ft.frame;
+			ok &= biw == expect_biw;
+		} else
+			ok &= !biw;
+	}
+	ok &= !flex.msg_list && first == 0 && parts == expect_parts;
+	fails += !ok;
+	printf("%s  %s: from frame %d, %d parts\n", ok ? "ok  " : "FAIL", what, first, parts);
+	while (flex.msg_list)
+		flex_msg_destroy(flex.msg_list);
+}
+
 int main(void)
 {
 	logging_init();
@@ -223,6 +275,10 @@ int main(void)
 	check_choice();
 	go_to(1);
 	check_leaves("a tone message to a group", FLEX_MSG_TYPE_TONE, 1, 0, 10);
+	check_system("a system message by block information and address", 'b', 20, 1, 1);
+	check_system("a system message by block information", 'a', 20, 1, 1);
+	check_system("a system message by address", 'c', 20, 0, 1);
+	check_system("a long system message", 'b', 700, 1, 3);
 	/* nothing to send */
 	fails += !flex_msg_validate(FLEX_MSG_TYPE_ALPHA, "", 0, 0) + !flex_msg_validate(FLEX_MSG_TYPE_NUMERIC, "", 0, 0) + !!flex_msg_validate(FLEX_MSG_TYPE_ALPHA, "a", 1, 0);
 	printf("%s  an empty text is refused\n", (flex_msg_validate(FLEX_MSG_TYPE_ALPHA, "", 0, 0) && flex_msg_validate(FLEX_MSG_TYPE_NUMERIC, "", 0, 0)) ? "ok  " : "FAIL");

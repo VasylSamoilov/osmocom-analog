@@ -28,6 +28,7 @@
 #include "../liblogging/logging.h"
 #include "../libpagercharset/pager_charset.h"
 #include "flex.h"
+#include "scheduler.h"
 #include "frame.h"
 
 /* The text of a message in its codepage: an alphanumeric message (a secure
@@ -765,6 +766,7 @@ int flex_page(const char *to, const char *type, const flex_page_opts_t *opts, co
 		LOGP(DFLEX, LOGL_DEBUG, "TX_DEFERRED: capcode=%" PRIu64 " send_delay=%d target_frame=%u\n",
 		     capcode, msg->send_delay, msg->next_send_frame % 1920);
 	}
+	flex_scheduler_system_frame(msg);
 	/* only these types have the flags R and N */
 	if (msg->retransmit_max > 0 &&
 	    mtype != FLEX_MSG_TYPE_ALPHA &&
@@ -897,6 +899,7 @@ int flex_page_system(int to, enum flex_msg_type type, char method, const char *t
 	msg->priority = 1;
 	msg->numbered_r = 0;	/* R=0 (STD-43A 3.9.2) */
 	msg->sysmsg_method = method;
+	flex_scheduler_system_frame(msg);
 	LOGP(DFLEX, LOGL_INFO, "PAGE: sysmsg enqueued LSB=%d (%s) type=%s method=%c capcode=%" PRIu64 " len=%d R=0\n",
 	     to, flex_oper_msg_subtype_name((uint32_t)(FLEX_ADDR_OPER_MSG_MIN + to)), flex_msg_type_name(type), method, capcode, len);
 	return pages_add(&msg->page, msg);

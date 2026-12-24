@@ -3401,7 +3401,8 @@ size_t flex_encode_frame_multi(const flex_frame_msg_t *msgs, int msg_count,
 			aw = (uint32_t)(msgs[idx].capcode + FLEX_SHORT_ADDR_OFFSET);
 			if (aw >= FLEX_ADDR_OPER_MSG_MIN &&
 			    aw <= FLEX_ADDR_OPER_MSG_MAX &&
-			    (aw & FLEX_OPER_MSG_LSB_MASK) <= FLEX_BIW_SYSINFO_A_MSG_SSID) {
+			    msgs[idx].sysmsg_method != 'c' &&
+			    (aw & FLEX_OPER_MSG_LSB_MASK) == (uint32_t)params->sysmsg_a_type) {
 				if (capacity >= 1) {
 					sysmsg_extra_vec = 1;
 					sysmsg_packed_idx = idx;

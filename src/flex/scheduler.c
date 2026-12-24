@@ -191,6 +191,30 @@ int flex_scheduler_ers_cycles(int collapse, int bitrate)
 	return cycles;
 }
 
+/* A message to one of the Operator Messaging Addresses: all pagers look for it from frame 0 on, whatever their own frame */
+int flex_scheduler_is_system(const flex_msg_t *msg)
+{
+	return msg->temp_delivery_slot < 0 && flex_capcode_special_type(msg->capcode) == FLEX_ADDR_OPER_MSG;
+}
+
+/* First frame of a system message: frame 0 of the next cycle, or the first one after it with room (STD-43A 3.9.2).
+ * After the first cycle of an hour a message without a delay is sent at once.
+ * A System Event Notification is sent in any frame (STD-43A 3.8.2.4). */
+void flex_scheduler_system_frame(flex_msg_t *msg)
+{
+	uint32_t lsb = (uint32_t)(msg->capcode + FLEX_SHORT_ADDR_OFFSET) & FLEX_OPER_MSG_LSB_MASK;
+	flex_frame_time_t ft;
+	uint32_t first;
+
+	if (!msg->flex->network_mode || !flex_scheduler_is_system(msg) || lsb == FLEX_OPER_MSG_SYS_EVENT)
+		return;
+	flex_scheduler_get_time(msg->flex, &ft);
+	if (!msg->next_send_frame && ft.cycle)
+		return;
+	first = (msg->next_send_frame > ft.number + 1) ? msg->next_send_frame : ft.number + 1;
+	msg->next_send_frame = (first + 127) / 128 * 128;
+}
+
 /* Select baud rate for the next frame based on queued messages.
  *
  * Walks the message list and counts messages per (speed, modulation_type) group.
@@ -219,7 +243,7 @@ enum flex_fit flex_scheduler_fit(const flex_msg_t *msg, const flex_frame_time_t 
 				return FLEX_FIT_NONE;
 		}
 	}
-	if (flex->collapse > 0) {
+	if (flex->collapse > 0 && !flex_scheduler_is_system(msg)) {
 		flex_scheduler_capcode_info(msg->capcode, &sched);
 		/* frames since the one of the pager; with carry-on it stays for up to 3 more */
 		late = (ft->frame - sched.assigned_frame) % (1U << flex->collapse);

@@ -987,6 +987,13 @@ static int flex_fragment_binary(const char *data, int blocking, int words_first,
 	return count;
 }
 
+/* Whether BIW 101 announces a message: a system message to the first four audiences, unless sent by its address only */
+static int flex_is_announced(const flex_msg_t *msg)
+{
+	return flex_scheduler_is_system(msg) && msg->sysmsg_method != 'c' &&
+	       ((msg->capcode + FLEX_SHORT_ADDR_OFFSET) & FLEX_OPER_MSG_LSB_MASK) <= FLEX_BIW_SYSINFO_A_MSG_SSID;
+}
+
 /* 4095 characters in subframes of 22 words, with 4 words of block information and a long address */
 #define FLEX_MAX_FRAGMENTS	128
 
@@ -1016,6 +1023,11 @@ static void flex_fragment_queue(flex_t *flex)
 	for (msg = flex->msg_list; msg; msg = next) {
 		next = msg->next;
 
+		/* words of the frame that are not of the message; with BIW 101 also that word and its vector */
+		int other_words = biw_count;
+		if (flex_is_announced(msg))
+			other_words = ((biw_count < 4) ? biw_count + 1 : 4) + 1;
+
 		/* Only fragment alpha, hex, and secure messages.
 		 * Numeric Messages (V=011, V=100, V=111) cannot be fragmented. */
 		switch (msg->msg_type) {
@@ -1028,7 +1040,7 @@ static void flex_fragment_queue(flex_t *flex)
 			 * For a Short Address with 1 BIW: 88-1-1-1 = 85 msg words,
 			 * 84 data words × 3 chars - 1 = 251 chars max. */
 			int addr_words = (msg->capcode >= FLEX_LONG_ADDR_MIN) ? 2 : 1;
-			int msg_words_avail = frame_words - biw_count
+			int msg_words_avail = frame_words - other_words
 					      - addr_words - 1; /* 1 vector */
 			max_chars = (msg_words_avail - 1) * 3 - 2;
 			if (max_chars > FLEX_MAX_CHARS_ALPHA)
@@ -1047,7 +1059,7 @@ static void flex_fragment_queue(flex_t *flex)
 			 * Data words hold 5 hex nibbles each.
 			 * Use initial fragment sizing (worst case = 2 headers). */
 			int addr_words = (msg->capcode >= FLEX_LONG_ADDR_MIN) ? 2 : 1;
-			int msg_words_avail = frame_words - biw_count
+			int msg_words_avail = frame_words - other_words
 					      - addr_words - 1; /* 1 vector */
 			int data_words = msg_words_avail - 2; /* 2 header words */
 			max_chars = data_words * 5;
@@ -1062,7 +1074,7 @@ static void flex_fragment_queue(flex_t *flex)
 			 * (for alpha encoding) or hex (for binary encoding).
 			 * The encoding mode is determined by secure_encoding. */
 			int addr_words = (msg->capcode >= FLEX_LONG_ADDR_MIN) ? 2 : 1;
-			int msg_words_avail = frame_words - biw_count
+			int msg_words_avail = frame_words - other_words
 					      - addr_words - 1; /* 1 vector */
 			if (msg->secure_encoding == 0) {
 				/* Alpha encoding: same sizing as alpha */
@@ -1112,7 +1124,7 @@ static void flex_fragment_queue(flex_t *flex)
 		if (msg->msg_type == FLEX_MSG_TYPE_HEX ||
 		    (msg->msg_type == FLEX_MSG_TYPE_SECURE && msg->secure_encoding == 1)) {
 			int addr_words = (msg->capcode >= FLEX_LONG_ADDR_MIN) ? 2 : 1;
-			int avail = frame_words - biw_count - addr_words - 1; /* 1 vector */
+			int avail = frame_words - other_words - addr_words - 1; /* 1 vector */
 
 			if (avail > FLEX_MAX_MSG_WORDS_HEX)
 				avail = FLEX_MAX_MSG_WORDS_HEX;
@@ -1186,6 +1198,7 @@ static void flex_fragment_queue(flex_t *flex)
 			frag->phase = msg->phase;
 			frag->fragment_tx_phase = msg->fragment_tx_phase; /* -1 until initial is sent */
 			frag->secure_subtype = msg->secure_subtype;
+			frag->sysmsg_method = msg->sysmsg_method;
 			frag->secure_encoding = msg->secure_encoding;
 
 			/* Copy retransmission parameters from original.
@@ -1657,6 +1670,7 @@ static void flex_post_transmit(flex_t *flex, flex_msg_t *msg,
 		/* Retain for retransmission */
 		msg->retransmit_count++;
 		msg->next_send_frame = current_abs_frame + (uint32_t)msg->retransmit_interval;
+		flex_scheduler_system_frame(msg);
 
 		LOGP(DFLEX, LOGL_INFO,
 		     "TX_RETRANSMIT: capcode=%" PRIu64 "%s type=%s N=%d count=%d/%d next_frame=%u\n",
@@ -1727,6 +1741,7 @@ static void flex_post_transmit(flex_t *flex, flex_msg_t *msg,
 		first->fragment_sent = 0;
 		first->fragment_tx_phase = -1; /* re-establish on next initial TX */
 		first->next_send_frame = current_abs_frame + (uint32_t)first->retransmit_interval;
+		flex_scheduler_system_frame(first);
 
 		{
 			flex_msg_t *frag;
@@ -2237,6 +2252,43 @@ static inline int frag_excluded(const flex_msg_t *m,
 	return 0; /* capcode has no in-flight fragments -- allowed */
 }
 
+/* Leave out BIW 101 of a system message */
+static void flex_drop_sysmsg(flex_frame_params_t *params)
+{
+	int i, n = 0;
+
+	for (i = 0; i < params->biw_selected_n; i++) {
+		if (params->biw_selected[i] != BIW_SYSINFO_MSG)
+			params->biw_selected[n++] = params->biw_selected[i];
+	}
+	params->biw_selected_n = n;
+	params->sysmsg_a_type = -1;
+}
+
+/* The system message to announce in a frame, one at most.  A later fragment has to be in the phase of the first. */
+static flex_msg_t *flex_pick_sysmsg(flex_t *flex, const flex_frame_params_t *params, const flex_frame_time_t *ft,
+				    flex_inflight_frag_t *inflight, int n_inflight)
+{
+	int num_phases = flex_get_phase_count(params->bitrate, params->modulation_type), warn;
+	flex_msg_t *msg;
+
+	for (msg = flex->msg_list; msg; msg = msg->next) {
+		if (!flex_is_announced(msg) || pol_index(msg->polarity) != flex->last_tx_polarity)
+			continue;
+		if (msg->speed != params->bitrate || msg->modulation_type != params->modulation_type)
+			continue;
+		if (flex_scheduler_fit(msg, ft) == FLEX_FIT_NONE)
+			continue;
+		if (msg->fragment_index > 0 && msg->fragment_tx_phase >= 0 &&
+		    msg->fragment_tx_phase % num_phases != flex_ssid_phase(ft->frame, num_phases))
+			continue;
+		if (frag_excluded(msg, inflight, n_inflight, ft->number, FLEX_FRAG_INTERVAL_SINGLE, &warn))
+			continue;
+		return msg;
+	}
+	return NULL;
+}
+
 /*
  * Network mode frame generation.
  *
@@ -2514,6 +2566,14 @@ static int flex_get_next_frame_network(flex_t *flex)
 		}
 	}
 
+	/* Scan for in-flight fragment streams */
+	n_inflight = flex_scan_inflight(flex, inflight, FLEX_MAX_INFLIGHT);
+
+	/* The system message that BIW 101 announces in this frame */
+	flex_msg_t *sysmsg = flex_pick_sysmsg(flex, &params, &ft, inflight, n_inflight);
+	if (sysmsg)
+		params.sysmsg_a_type = (sysmsg->capcode + FLEX_SHORT_ADDR_OFFSET) & FLEX_OPER_MSG_LSB_MASK;
+
 	/* === BIW carousel selection ===
 	 * Select which BIW2/3/4 words go in this frame.
 	 * The carousel tracks per-phase, per-polarity state.
@@ -2535,7 +2595,7 @@ static int flex_get_next_frame_network(flex_t *flex)
 		biw_cfg.timezone_configured = flex->biw_sysinfo_enabled;
 		biw_cfg.chan_setup_enabled = flex->chan_setup_enabled;
 		biw_cfg.roaming_active = flex->roaming_active;
-		biw_cfg.has_sysmsg = 0; /* set later if sysmsg detected */
+		biw_cfg.has_sysmsg = (sysmsg != NULL);
 		biw_cfg.time_mode = flex->biw_time_mode;
 
 		/* queue_has_messages: only count messages that will actually
@@ -2617,9 +2677,6 @@ static int flex_get_next_frame_network(flex_t *flex)
 	 */
 	uint32_t current_abs = ft.number;
 
-	/* Scan for in-flight fragment streams */
-	n_inflight = flex_scan_inflight(flex, inflight, FLEX_MAX_INFLIGHT);
-
 	/* Early carry-on computation.
 	 *
 	 * Must be computed BEFORE the candidate collection loop so the
@@ -2662,20 +2719,14 @@ static int flex_get_next_frame_network(flex_t *flex)
 
 	/* Compute available frame capacity */
 
-	/* Pre-scan: detect system messages to set sysmsg_a_type
-	 * before BIW count computation.
-	 *
-	 * Also determines tone-only exclusion:
+	/* Tone-only exclusion:
 	 * "Tone-Only Addresses cannot be transmitted in Frames
 	 * used for transmitting System Messages."  This applies
 	 * when the frame contains system message content — i.e.,
 	 * an Operator Messaging Address or Network Address with a
 	 * message body.  Timezone-only BIW (A=0100) does NOT
 	 * exclude tone-only since it carries data only in the
-	 * I-field, not in MF.
-	 *
-	 * sysmsg_a_type is set for methods (a) and (b) — both
-	 * require BIW101.  Method (c) skips BIW101. */
+	 * I-field, not in MF. */
 	int has_sysmsg_content = 0;
 	{
 		flex_msg_t *scan;
@@ -2688,17 +2739,7 @@ static int flex_get_next_frame_network(flex_t *flex)
 				continue;
 			stype = flex_capcode_special_type(scan->capcode);
 			if (stype == FLEX_ADDR_OPER_MSG) {
-				uint32_t aw = (uint32_t)(scan->capcode
-					+ FLEX_SHORT_ADDR_OFFSET);
-				uint32_t lsb = aw & FLEX_OPER_MSG_LSB_MASK;
 				has_sysmsg_content = 1;
-				/* LSB 0-3 map directly to BIW101
-				 * A-type 0000-0011.
-				 * Only set for methods (a) and (b). */
-				if (lsb <= FLEX_BIW_SYSINFO_A_MSG_SSID &&
-				    params.sysmsg_a_type < 0 &&
-				    scan->sysmsg_method != 'c')
-					params.sysmsg_a_type = (int)lsb;
 				break;
 			}
 			if (stype == FLEX_ADDR_NETWORK) {
@@ -2842,6 +2883,7 @@ static int flex_get_next_frame_network(flex_t *flex)
 				 * (32/128 frames). */
 				if (flex->collapse > 0 &&
 				    candidate->temp_delivery_slot < 0 &&
+				    !flex_scheduler_is_system(candidate) &&
 				    !candidate->pinned) {
 					flex_capcode_sched_t sched;
 					uint32_t nf;
@@ -2899,7 +2941,11 @@ static int flex_get_next_frame_network(flex_t *flex)
 					}
 				}
 
-				/* System message frame 0 preference.
+				/* BIW 101 announces one system message */
+				if (candidate != sysmsg && flex_is_announced(candidate))
+					continue;
+
+				/* Network address frame 0 preference.
 				 *
 				 * "A System Message must be initiated in Frame 0
 				 * when a BIW position is open for System Messaging.
@@ -2907,17 +2953,15 @@ static int flex_get_next_frame_network(flex_t *flex)
 				 * the first Frame transmitted after Frame 0 which
 				 * has an available BIW position is to be used."
 				 *
-				 * Skip system messages (Operator Messaging and
-				 * Network addresses) in non-frame-0 frames, unless
+				 * Skip messages to Network addresses in
+				 * non-frame-0 frames, unless
 				 * the message has been waiting for more than one
 				 * full cycle (128 frames) — safety valve to prevent
 				 * starvation if frame 0 is perpetually full. */
 				{
 					enum flex_addr_type stype =
 						flex_capcode_special_type(candidate->capcode);
-					if ((stype == FLEX_ADDR_OPER_MSG ||
-					     stype == FLEX_ADDR_NETWORK) &&
-					    ft.frame != 0) {
+					if (stype == FLEX_ADDR_NETWORK && ft.frame != 0) {
 						/* a message without a delay has no frame of its own: since the hour began */
 						int32_t wait = candidate->next_send_frame ?
 							(int32_t)(current_abs - candidate->next_send_frame) :
@@ -3147,6 +3191,10 @@ static int flex_get_next_frame_network(flex_t *flex)
 					if (num_phases == 1)
 						phase_idx = 0;
 
+					/* The message is in the phase of its BIW 101 */
+					if (m == sysmsg)
+						phase_idx = flex_ssid_phase(ft.frame, num_phases);
+
 					/* Check capacity on the target phase.
 					 * If full and no explicit phase override, try
 					 * spillover with RF-robust phase preference.
@@ -3174,7 +3222,7 @@ static int flex_get_next_frame_network(flex_t *flex)
 					if (phase_n_cands[phase_idx] >= FLEX_MAX_CANDIDATES ||
 					    phase_est_used[phase_idx] + cost > pcap[phase_idx]) {
 						/* Pinned messages: no spillover */
-						if (m->phase >= 0 || num_phases <= 1 ||
+						if (m->phase >= 0 || num_phases <= 1 || m == sysmsg ||
 						    m->temp_delivery_slot >= 0) {
 							LOGP(DFLEX, LOGL_DEBUG,
 							     "Scheduler: skip capcode=%" PRIu64
@@ -3294,7 +3342,7 @@ static int flex_get_next_frame_network(flex_t *flex)
 					 * If no phase has room, skip — stays in queue. */
 					if (m->priority && aw > 0 &&
 					    phase_prio_words[phase_idx] + aw > (int)FLEX_BIW1_PRIO_MASK) {
-						if (m->phase >= 0 || num_phases <= 1) {
+						if (m->phase >= 0 || num_phases <= 1 || m == sysmsg) {
 							LOGP(DFLEX, LOGL_NOTICE,
 							     "Scheduler: skip priority capcode=%" PRIu64
 							     " -- phase %d priority words full"
@@ -3373,6 +3421,18 @@ static int flex_get_next_frame_network(flex_t *flex)
 				}
 			}
 		}
+
+	/* No BIW 101 without its message */
+	if (sysmsg) {
+		int ssid_p = flex_ssid_phase(ft.frame, num_phases), found = 0, i;
+
+		for (i = 0; i < phase_n_cands[ssid_p]; i++)
+			found |= (phase_cands[ssid_p][i].msg == sysmsg);
+		if (!found) {
+			flex_drop_sysmsg(&params);
+			params.carousel_biw_count = 1 + params.biw_selected_n;
+		}
+	}
 
 	/* Log candidate collection results */
 	{
@@ -3558,6 +3618,7 @@ static int flex_get_next_frame_network(flex_t *flex)
 					fm->secure_subtype = m->secure_subtype;
 					fm->secure_encoding = m->secure_encoding;
 					fm->numbered_s = m->numbered_s;
+					fm->sysmsg_method = m->sysmsg_method;
 
 					/* R/N flag assignment — independent per message */
 					{
@@ -3580,7 +3641,6 @@ static int flex_get_next_frame_network(flex_t *flex)
 							fm->alpha_r_flag = r;
 							fm->hex_r_flag = r;
 							fm->numbered_r = r;
-							fm->sysmsg_method = m->sysmsg_method;
 							if (m->retransmit_max > 0) {
 								LOGP(DFLEX, LOGL_INFO,
 								     "TX_INITIAL: capcode=%" PRIu64 "%s type=%s N=%d retransmit_max=%d\n",
@@ -3721,6 +3781,7 @@ static int flex_get_next_frame_network(flex_t *flex)
 
 					idle_params.phase_index = p;
 					idle_params.single_phase = 1;
+					flex_drop_sysmsg(&idle_params);
 					idle_len = flex_encode_frame_multi(NULL, 0,
 						&idle_params, idle_tmp,
 						sizeof(idle_tmp), NULL, &idle_err);
@@ -4138,6 +4199,8 @@ int flex_get_next_frame(flex_t *flex)
 				params.biw_tz_code = flex->biw_tz_code;
 				params.biw_dst = flex->biw_dst;
 			}
+			if (flex_is_announced(msg))
+				params.sysmsg_a_type = (msg->capcode + FLEX_SHORT_ADDR_OFFSET) & FLEX_OPER_MSG_LSB_MASK;
 			/* Single-shot: build biw_selected[] directly.
 			 * Emit all configured types that fit (max 3). */
 			{
@@ -4146,30 +4209,16 @@ int flex_get_next_frame(flex_t *flex)
 					params.biw_selected[n++] = BIW_SSID1;
 				if (flex->biw_ssid2_enabled && params.frame <= 3 && n < BIW_MAX_EXTRA)
 					params.biw_selected[n++] = BIW_SSID2;
+				if (params.sysmsg_a_type >= 0 && n < BIW_MAX_EXTRA)
+					params.biw_selected[n++] = BIW_SYSINFO_MSG;
 				if (flex->biw_datetime_enabled && n < BIW_MAX_EXTRA)
 					params.biw_selected[n++] = BIW_DATE;
 				if (flex->biw_datetime_enabled && n < BIW_MAX_EXTRA)
 					params.biw_selected[n++] = BIW_TIME;
-				if (flex->biw_sysinfo_enabled && n < BIW_MAX_EXTRA)
+				if (flex->biw_sysinfo_enabled && params.sysmsg_a_type < 0 && n < BIW_MAX_EXTRA)
 					params.biw_selected[n++] = BIW_SYSINFO_TZ;
 				params.biw_selected_n = n;
 				params.carousel_biw_count = 1 + n;
-			}
-
-			/* Set sysmsg_a_type for methods (a)/(b).
-			 * Detect operator messaging address with LSB 0-3
-			 * and method != 'c' to emit BIW101. */
-			{
-				enum flex_addr_type stype =
-					flex_capcode_special_type(msg->capcode);
-				if (stype == FLEX_ADDR_OPER_MSG) {
-					uint32_t aw = (uint32_t)(msg->capcode
-						+ FLEX_SHORT_ADDR_OFFSET);
-					uint32_t lsb = aw & FLEX_OPER_MSG_LSB_MASK;
-					if (lsb <= FLEX_BIW_SYSINFO_A_MSG_SSID &&
-					    msg->sysmsg_method != 'c')
-						params.sysmsg_a_type = (int)lsb;
-				}
 			}
 
 			flex_setup_frame_buffers(flex, &params, &frame_msg, 1,
