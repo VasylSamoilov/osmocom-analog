@@ -67,27 +67,28 @@ endif
 #               callbacks are listed in cppcheck-suppressions.xml)
 #   ruff        the Python tools (rules in tools/mobitex/ruff.toml)
 #   shellcheck  the shell scripts of the tools
-# Findings are warnings. To make them fail the build, run:
-#   make CLANG_TIDY_FLAGS=--warnings-as-errors='*' CPPCHECK_FLAGS=--error-exitcode=1 \
-#        RUFF_FLAGS= SHELLCHECK_IGNORE=
+# A finding of ruff or shellcheck fails the build; make RUFF_FLAGS=--exit-zero SHELLCHECK_IGNORE=-
+# makes them warnings. Those of the C checks are warnings, because clang-tidy counts the nesting inside
+# the log macros as the function's own. To make them fail the build too, run:
+#   make CLANG_TIDY_FLAGS=--warnings-as-errors='*' CPPCHECK_FLAGS=--error-exitcode=1
 mobitex_headers = mobitex.h frame.h dsp.h gateway.h explain.h psub.h
 mobitex_tools = $(top_srcdir)/tools/mobitex
 CLANG_TIDY_FLAGS =
 CPPCHECK_FLAGS =
-RUFF_FLAGS = --exit-zero
+RUFF_FLAGS =
 SHELLCHECK_FLAGS =
 mobitex_shell = $(mobitex_tools)/emu/emu.sh $(mobitex_tools)/sdr/base-run.sh \
 	$(mobitex_tools)/sdr/uplink-monitor.sh $(mobitex_tools)/bramble/hooks/phone \
 	$(mobitex_tools)/test/lib.sh $(mobitex_tools)/test/check.sh $(mobitex_tools)/test/scenarios.sh \
 	$(mobitex_tools)/test/act.sh $(mobitex_tools)/test/regress.sh $(mobitex_tools)/test/mbx-ocr.sh \
-	$(mobitex_tools)/test/mbx.sh $(mobitex_tools)/test/mbx-sum.sh
+	$(mobitex_tools)/test/mbx.sh $(mobitex_tools)/test/mbx-sum.sh $(mobitex_tools)/test/synth.sh
 # Python scripts without a .py name, which ruff would not find in the directory by itself
 mobitex_python_scripts = $(mobitex_tools)/bramble/hooks/pager
 
 all-local: lint-c.stamp lint-cppcheck.stamp lint-python lint-shell.stamp
 
 if HAVE_SHELLCHECK
-SHELLCHECK_IGNORE = -
+SHELLCHECK_IGNORE =
 lint-shell.stamp: $(mobitex_shell)
 	$(SHELLCHECK_IGNORE)$(SHELLCHECK) $(SHELLCHECK_FLAGS) $(mobitex_shell)
 	touch $@
