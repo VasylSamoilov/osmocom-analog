@@ -1170,7 +1170,7 @@ typedef struct {
 
 #define RDS_ERT_LENGTH          128     /* eRT: 128 bytes maximum */
 #define RDS_ERT_CR_TERMINATOR   0x0D    /* Carriage return: message terminator */
-#define RDS_ERT_PADDING_BYTE    0x20    /* Space character: padding for shorter messages */
+#define RDS_ERT_PADDING_BYTE    0x0D    /* Carriage return: fills the last segment */
 
 /* eRT Chartable values (bits 5-2 in Group 3A message) */
 #define RDS_ERT_CHARTABLE_E3    0       /* Chartable E3 (default, for backwards compatibility) */

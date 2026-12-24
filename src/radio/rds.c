@@ -2792,18 +2792,16 @@ static void rds_build_ert_group(rds_encoder_t *rds, uint16_t *b2, uint16_t *b3, 
 	*b2 |= (seg & RDS_ERT_SEGMENT_MASK);
 	
 	/* Block C: eRT bytes [pos] and [pos+1]
-	 * Pad with 0x20 (space) beyond actual text length to avoid incomplete UTF-8 sequences.
-	 * Using space is safer than 0x00 (null) as it's a valid single-byte UTF-8 character.
+	 * The bytes left in the last segment are carriage returns (IEC 62106-6 C.2.3).
 	 * Note: ert->length includes the CR terminator, so we only transmit up to that point. */
-	uint8_t byte0 = (pos < ert->length) ? ert->ert[pos] : 0x20;
-	uint8_t byte1 = (pos + 1 < ert->length) ? ert->ert[pos + 1] : 0x20;
+	uint8_t byte0 = (pos < ert->length) ? ert->ert[pos] : RDS_ERT_PADDING_BYTE;
+	uint8_t byte1 = (pos + 1 < ert->length) ? ert->ert[pos + 1] : RDS_ERT_PADDING_BYTE;
 	*b3 = ((uint16_t)byte0 << 8) | (uint16_t)byte1;
 	
 	/* Block D: eRT bytes [pos+2] and [pos+3]
-	 * Pad with 0x20 (space) beyond actual text length to avoid incomplete UTF-8 sequences.
 	 * Note: ert->length includes the CR terminator, so we only transmit up to that point. */
-	uint8_t byte2 = (pos + 2 < ert->length) ? ert->ert[pos + 2] : 0x20;
-	uint8_t byte3 = (pos + 3 < ert->length) ? ert->ert[pos + 3] : 0x20;
+	uint8_t byte2 = (pos + 2 < ert->length) ? ert->ert[pos + 2] : RDS_ERT_PADDING_BYTE;
+	uint8_t byte3 = (pos + 3 < ert->length) ? ert->ert[pos + 3] : RDS_ERT_PADDING_BYTE;
 	*b4 = ((uint16_t)byte2 << 8) | (uint16_t)byte3;
 	
 	if (rds->debug) {
