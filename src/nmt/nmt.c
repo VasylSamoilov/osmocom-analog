@@ -1024,7 +1024,7 @@ static int cc_answer(nmt_t *cc, frame_t *frame)
 		LOGP_CHAN(DNMT, LOGL_INFO, "Call acknowledgment is from a priority MS (PMS).\n");
 	}
 	LOGP_CHAN(DNMT, LOGL_INFO, "Received call acknowledgment from subscriber %c,%s.\n", trans->subscriber.country, trans->subscriber.number);
-	if (trans->sms_string[0])
+	if (trans->sms)
 		trans->dms_call = 1;
 	osmo_timer_del(&trans->timer);
 	/* the other CCs stop paging, the call goes on here */
@@ -3769,6 +3769,7 @@ static int _out_setup(int callref, const char *caller_id, enum number_type calle
 			sms_len = sizeof(trans->sms_string);
 		memcpy(trans->sms_string, sms, sms_len);
 		trans->sms_len = sms_len;
+		trans->sms = 1;
 	}
 	if (caller_type == TYPE_INTERNATIONAL) {
 		trans->caller_id[0] = '+'; /* not done by phone */
