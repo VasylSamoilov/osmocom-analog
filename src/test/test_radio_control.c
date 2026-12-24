@@ -318,7 +318,7 @@ static void test_paging(void)
 	{
 		const char *events = ask("{\"op\":\"unsubscribe\",\"addr\":\"sdr/rx/ch0/rds\"}");
 
-		check(strstr(events, "\"addr\":\"sdr/rx/ch0/rds.page\"") && strstr(events, "\"values\":{\"address\":\"200078\",\"type\":\"ALPHA\",\"text\":\"R\303\244dio $1 A\"")
+		check(strstr(events, "\"addr\":\"sdr/rx/ch0/rds.received\"") && strstr(events, "\"values\":{\"address\":\"200078\",\"type\":\"ALPHA\",\"text\":\"R\303\244dio $1 A\"")
 		   && strstr(events, "{\"address\":\"000005\",\"type\":\"NUM10\",\"text\":\"0123456789\""), "events for the calls, the text in UTF-8");
 	}
 	check(call(200078, "R\221dio \2531 A") >= 1, "the text arrives in the code of the pager");

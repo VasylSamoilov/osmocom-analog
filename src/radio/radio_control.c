@@ -467,7 +467,7 @@ static const control_field_t rds_page_fields[] = {
 };
 
 static const control_event_t rds_events[] = {
-	{ .name = "page", .help = "a paging message is received (see --rds-rx-paging)", .fields = rds_page_fields },
+	{ .name = "received", .help = "a paging message (see --rds-rx-paging)", .fields = rds_page_fields },
 	{ .name = NULL }
 };
 
@@ -485,7 +485,7 @@ static void rds_page_received(const rds_paging_rx_msg_t *msg, void *arg)
 		rds_text_to_display((const uint8_t *)msg->text, msg->len, text, sizeof(text));
 		page.text = text;
 	}
-	control_event(&item->c, "page", &page);
+	control_event(&item->c, "received", &page);
 }
 
 /*
