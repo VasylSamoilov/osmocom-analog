@@ -93,6 +93,8 @@ enum flex_word_status {
  * Address Field, Vector Field, Message Field and Idle Blocks
  * in the 2nd, 3rd and 4th transmissions." */
 
+#define FLEX_MAX_TRANSMISSIONS	4
+
 /* Subframe word counts per transmission count */
 #define FLEX_SUBFRAME_WORDS_2X	44
 #define FLEX_SUBFRAME_WORDS_3X	29
@@ -2196,24 +2198,13 @@ typedef struct flex_frame_params {
 						 * MSB phases use alternating 1s/0s,
 						 * LSB phases (4FSK) use all-zeros. */
 
-	/* Multiple transmission (subframe repeat).
-	 *
-	 * num_transmissions: 1 (default), 2, 3, or 4.
-	 *   When >1, FIW r=1 and [t1,t0] encode the count.
-	 *   The frame is divided into N subframes of equal size.
-	 *
-	 * td_collapse: -1 = use system collapse (default).
-	 *   5, 6, or 7 = TD Collapse cycle override.
-	 *   When set, FIW [t3,t2] encode the override value.
-	 *   TD Collapse takes priority over System Collapse.
-	 *
-	 * subframe_index: which subframe (0..N-1) this encoding
-	 *   represents.  The scheduler sets this per transmission.
-	 *   Word numbering within the subframe starts at 0.
-	 *   Word 0 always contains the Block Information Word. */
-	int		num_transmissions;	/* 1, 2, 3, or 4 */
-	int		td_collapse;		/* -1=system, 5/6/7=override */
-	int		subframe_index;		/* 0..num_transmissions-1 */
+	/* Multiple transmission (STD-43A 3.4.2) */
+	int		num_transmissions;	/* 1 (default), 2, 3, or 4: subframes of a frame */
+	int		td_collapse;		/* -1 = system collapse cycle, or 5, 6, 7: it has priority over the system's */
+	/* Words of the subframes after the first one, sent before in the first subframe of an earlier frame.  NULL for a subframe
+	 * without messages; the first element is not used. */
+	const uint32_t	*repeats[FLEX_MAX_TRANSMISSIONS];
+	uint32_t	*first_subframe;	/* takes the words of the first subframe to repeat them, or NULL */
 
 	/* BIW Channel Setup (A-type 0x06) */
 	int		chan_setup_enabled;	/* 1 = emit channel setup BIW, default 0 */

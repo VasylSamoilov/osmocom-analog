@@ -410,6 +410,18 @@ uint32_t flex_scheduler_repeat_interval(int collapse, int td_collapse)
 	return 1U << m;
 }
 
+/* Whether each POCSAG slot is also one a repeat interval later, so that no frame with repeats is left out (STD-43A 7.1.2) */
+int flex_scheduler_pocsag_slots_repeat(const struct flex *flex)
+{
+	int interval = flex_scheduler_repeat_interval(flex->collapse, flex->td_collapse), i;
+
+	for (i = 0; i < 128; i++) {
+		if (flex->pocsag_frame_slots[i] != flex->pocsag_frame_slots[(i + interval) % 128])
+			return 0;
+	}
+	return 1;
+}
+
 /* Compute repeat unit for multiple transmission (Spec Section 3.4.2, Fig. 3.4.2-3).
  *
  * repeat_unit = num_transmissions × repeat_interval.
@@ -421,27 +433,6 @@ uint32_t flex_scheduler_repeat_unit(int num_transmissions, int collapse, int td_
 		return flex_scheduler_repeat_interval(collapse, td_collapse);
 	return (uint32_t)num_transmissions *
 	       flex_scheduler_repeat_interval(collapse, td_collapse);
-}
-
-/* Determine which subframe index (0..num_transmissions-1) to transmit
- * for the current frame number.
- *
- * Per Spec Section 3.4.2 / Fig. 3.4.2-3:
- * Within each repeat unit, subframes are transmitted in order at
- * repeat_interval spacing.  The subframe index is:
- *   (frame / repeat_interval) % num_transmissions
- *
- * Returns 0 if num_transmissions <= 1 (no subframing). */
-int flex_scheduler_subframe_index(uint32_t frame, int num_transmissions,
-				  int collapse, int td_collapse)
-{
-	uint32_t interval;
-
-	if (num_transmissions <= 1)
-		return 0;
-
-	interval = flex_scheduler_repeat_interval(collapse, td_collapse);
-	return (int)((frame / interval) % (uint32_t)num_transmissions);
 }
 
 /* Called each frame during network mode to advance the parameter change

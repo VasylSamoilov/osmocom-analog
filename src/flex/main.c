@@ -306,6 +306,8 @@ void print_help(const char *arg0)
 	printf("        Multiple transmission count (subframe repeat).\n");
 	printf("        1=single (default), 2/3/4=subframe repeat.\n");
 	printf("        Subframe words: 2x=44, 3x=29, 4x=22. Requires --network.\n");
+	printf("        Requires --collapse. All messages have the same speed (1600, or the one of\n");
+	printf("        --speed) and the same polarity.\n");
 	printf("    --td-collapse <5|6|7>\n");
 	printf("        TD Collapse cycle override for multiple transmission.\n");
 	printf("        Overrides system --collapse for repeat interval calculation.\n");
@@ -1615,7 +1617,7 @@ static void myhandler(void)
 		for (s = sender_head; s; s = s->next) {
 			flex_t *f = (flex_t *)s;
 
-			if (f->tx && (f->msg_list || (!f->network_mode && f->state != FLEX_STATE_IDLE)))
+			if (f->tx && (f->msg_list || flex_repeats_pending(f) || (!f->network_mode && f->state != FLEX_STATE_IDLE)))
 				idle = 0;
 		}
 		if (msg_fifo_batch_end(&msg_fifo, idle, 2.0 * 1.875))
@@ -1769,6 +1771,15 @@ int main(int argc, char *argv[])
 		fprintf(stderr, "Warning: --num-transmissions > 1 requires --collapse > 0, setting to 1.\n");
 		num_transmissions = 1;
 	}
+	if (num_transmissions > 1) {
+		/* All copies of a message have the same speed and polarity */
+		if (fixed_speed < 0) {
+			fixed_speed = 1600;
+			fixed_mod_type = FLEX_MOD_2FSK;
+		}
+		if (fixed_polarity == 0.0)
+			fixed_polarity = (polarity != 0.0) ? polarity : FLEX_DEFAULT_POLARITY;
+	}
 	if (td_collapse >= 0 && (td_collapse < 5 || td_collapse > 7)) {
 		fprintf(stderr, "Error: --td-collapse must be 5, 6, or 7.\n");
 		return -EINVAL;
@@ -1858,6 +1869,10 @@ int main(int argc, char *argv[])
 				rc = flex_scheduler_parse_pocsag_slots(f, pocsag_mix);
 				if (rc < 0) {
 					fprintf(stderr, "Failed to parse --pocsag-mix '%s'.\n", pocsag_mix);
+					goto fail;
+				}
+				if (num_transmissions > 1 && !flex_scheduler_pocsag_slots_repeat(f)) {
+					fprintf(stderr, "With --num-transmissions, the frames of --pocsag-mix must be the same in each collapse cycle.\n");
 					goto fail;
 				}
 			}

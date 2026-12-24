@@ -467,8 +467,129 @@ static void check_priority_words(const char *what, enum flex_msg_type type, int 
 	printf("%s  15 priority messages and %s: %d frames, expected %d\n", (frames == expected_frames) ? "ok  " : "FAIL", what, frames, expected_frames);
 }
 
+/* The words of phase A of the frame in the buffer at 1600 bps, without the interleaving */
+static void sent_words(uint32_t *words)
+{
+	const uint8_t *data = flex.frame_buffer + 5;	/* sync 2 is before the words */
+	int w, bit;
+
+	memset(words, 0, FLEX_WORDS_PER_FRAME * sizeof(*words));
+	for (w = 0; w < FLEX_WORDS_PER_FRAME; w++) {
+		for (bit = 0; bit < 32; bit++) {
+			if (data[w / 8 * 32 + bit] & (0x80 >> (w % 8)))
+				words[w] |= 0x80000000U >> bit;
+		}
+	}
+}
+
+/* Address words that the block information word of a subframe announces */
+static int address_words(const uint32_t *subframe)
+{
+	uint32_t biw = reverse_bits32(subframe[0]) & 0x1fffff;
+
+	return (int)((biw >> FLEX_BIW1_VSTART_SHIFT) & FLEX_BIW1_VSTART_MASK) - (int)((biw >> FLEX_BIW1_ASTART_SHIFT) & FLEX_BIW1_ASTART_MASK) - 1;
+}
+
+/* STD-43A Fig. 4.2.2-1: a message in two parts, sent three times with a collapse cycle of 2 frames.  Subframe 1 of a frame is
+ * new, subframe 2 is subframe 1 of 2 frames before and subframe 3 that of 4 frames before. */
+static void check_repeats(int times, int parts)
+{
+	uint32_t sent[16][FLEX_WORDS_PER_FRAME];
+	int words = flex_subframe_words(times), frame, sub, bad = 0, first = -1, with_message = 0, pending_until = -1;
+	char text[401];
+
+	flex.num_transmissions = times;
+	memset(flex.tx_subframes, 0, FLEX_TX_SUBFRAMES * sizeof(*flex.tx_subframes));
+	memset(text, 'A', sizeof(text));
+	for (frame = 0; frame < 300; frame++)
+		text[frame] = 'A' + frame % 26;
+	flex_msg_create(&flex, 1234567, FLEX_MSG_TYPE_ALPHA, text, (parts == 1) ? 10 : words * 3);
+	for (frame = 0; frame < 16; frame++) {
+		flex_get_next_frame(&flex);
+		sample_clock_advance(15, 8);
+		sent_words(sent[frame]);
+		if (flex_repeats_pending(&flex))
+			pending_until = frame;
+		if (address_words(sent[frame]) > 0) {
+			if (first < 0)
+				first = frame;
+			with_message++;
+			bad += frame != first + 2 * (with_message - 1);
+		}
+		for (sub = 1; sub < times; sub++) {
+			const uint32_t *copy = sent[frame] + sub * words;
+
+			if (frame >= 2 * sub)
+				bad += !!memcmp(copy, sent[frame - 2 * sub], words * sizeof(*copy));
+			else
+				bad += address_words(copy) != 0;
+		}
+	}
+	bad += with_message != parts || flex.msg_list != NULL;
+	bad += parts == 2 && !memcmp(sent[first], sent[first + 2], words * sizeof(sent[0][0]));
+	/* the last repeat is in the frame after the last one that has something to follow */
+	bad += pending_until + 1 != first + 2 * (parts - 1) + 2 * (times - 1);
+	fails += !!bad;
+	printf("%s  a message in %d parts sent %d times: %d faults in the subframes\n", bad ? "FAIL" : "ok  ", parts, times, bad);
+	flex.num_transmissions = 1;
+}
+
+/* A re-sync burst that is requested between the copies of a message is sent after the last one */
+static void check_repeats_resync(void)
+{
+	int frame, after = 0, copies = 0, ok;
+
+	flex.num_transmissions = 3;
+	flex_msg_create(&flex, 1234567, FLEX_MSG_TYPE_NUMERIC, "1", 1);
+	for (frame = 0; frame < 4 && flex.msg_list; frame++) {
+		flex_get_next_frame(&flex);
+		sample_clock_advance(15, 8);
+	}
+	flex_trigger_ers(&flex);
+	flex_msg_create(&flex, 1234567, FLEX_MSG_TYPE_NUMERIC, "2", 1);
+	while (after < 20) {
+		flex_get_next_frame(&flex);
+		if (!flex.sync_buffer_length)
+			break;
+		sample_clock_advance(15, 8);
+		after++;
+	}
+	/* the copies are 2 and 4 frames after the first transmission */
+	copies = after / 2;
+	ok = after == 4 && flex.msg_list;
+	fails += !ok;
+	printf("%s  re-sync burst after %d repeats\n", ok ? "ok  " : "FAIL", copies);
+	while (!flex.sched_ers_done)
+		flex_get_next_frame(&flex);
+	for (frame = 0; frame < 8; frame++) {
+		flex_get_next_frame(&flex);
+		sample_clock_advance(15, 8);
+	}
+	ok = !flex.msg_list;
+	fails += !ok;
+	printf("%s  next message after the re-sync burst\n", ok ? "ok  " : "FAIL");
+	flex.num_transmissions = 1;
+}
+
+/* POCSAG slots with a repeat interval of 32 frames */
+static void check_pocsag_slots(const char *slots, int expected)
+{
+	int collapse = flex.collapse, ok;
+
+	flex.collapse = 5;
+	flex_scheduler_parse_pocsag_slots(&flex, slots);
+	ok = flex_scheduler_pocsag_slots_repeat(&flex) == expected;
+	fails += !ok;
+	printf("%s  POCSAG slots %s: %s\n", ok ? "ok  " : "FAIL", slots, expected ? "accepted" : "refused");
+	memset(flex.pocsag_frame_slots, 0, sizeof(flex.pocsag_frame_slots));
+	flex.pocsag_mix_enabled = 0;
+	flex.collapse = collapse;
+}
+
 int main(void)
 {
+	int times;
+
 	logging_init();
 	sample_clock_set_start(1700000000.0);
 	sample_clock_start();
@@ -508,6 +629,13 @@ int main(void)
 		check_sent("multiple transmission, 4000 digits", 4000);
 	}
 
+	for (times = 2; times <= 4; times++) {
+		check_repeats(times, 1);
+		check_repeats(times, 2);
+	}
+	check_repeats_resync();
+	check_pocsag_slots("4-7,64-71", 0);
+	check_pocsag_slots("4-31,36-63,68-95,100-127", 1);
 	flex.num_transmissions = 1;
 	check_choice();
 	check_address_twice();

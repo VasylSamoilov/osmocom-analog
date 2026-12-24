@@ -279,6 +279,16 @@ typedef struct flex_inflight_frag {
 	int		active;			/* 1 = in progress */
 } flex_inflight_frag_t;
 
+/* The first subframe of a frame, kept to be repeated with multiple transmission (STD-43A 3.4.2) */
+typedef struct flex_tx_subframe {
+	int			used;
+	uint32_t		number;			/* number of the frame, see flex_frame_time_t */
+	uint32_t		words[FLEX_MAX_PHASES][FLEX_SUBFRAME_WORDS_2X];
+} flex_tx_subframe_t;
+
+/* The last repeat is up to 3 * 128 frames after the first transmission */
+#define FLEX_TX_SUBFRAMES	(FLEX_MAX_TRANSMISSIONS * 128)
+
 /* Per-polarity TX scheduling state container */
 typedef struct flex_tx_polarity {
 	/* Message queue (singly-linked list) */
@@ -426,34 +436,9 @@ typedef struct flex {
 	int			td_collapse;		/* -1=use system collapse (default),
 						 * 5, 6, or 7 = TD Collapse override */
 
-	/* Per-slot repeat state for multi-transmission scheduling (§3.4.2).
-	 *
-	 * The 88-word frame has N subframe slots (N = num_transmissions).
-	 * Each slot carries independent content.  The same content in a
-	 * slot is retransmitted N times across N frames in the repeat unit.
-	 * Slot position = copy number for that content group.
-	 *
-	 * Scheduling flow per frame:
-	 *   1. For each slot: if slot_copy > 0 and < num_transmissions,
-	 *      re-emit cached content (next copy).  Increment slot_copy.
-	 *   2. For free slots (slot_copy == 0 or == num_transmissions):
-	 *      pick messages from queue, encode into subframe, cache.
-	 *      Set slot_copy = 1.
-	 *   3. If no messages for a free slot: emit idle BIW.
-	 *   4. If all slots idle and queue empty: can switch to non-repeat.
-	 *   5. Assemble N subframes into 88-word frame at their offsets.
-	 *
-	 * slot_copy[i]:
-	 *   0 = free (no content, emit idle)
-	 *   1..N = copy number transmitted so far
-	 *   When slot_copy reaches num_transmissions, slot becomes free.
-	 *
-	 * slot_content[i]: cached encoded subframe words (sf_words long).
-	 *   Stored after first encoding so copies 2..N are identical
-	 *   ("the same bit stream" per spec). */
-	int			slot_copy[FLEX_RX_MAX_SUBFRAMES];
-	uint32_t		slot_content[FLEX_RX_MAX_SUBFRAMES][FLEX_WORDS_PER_FRAME];
-	int			slot_content_words[FLEX_RX_MAX_SUBFRAMES];
+	flex_tx_subframe_t	*tx_subframes;		/* FLEX_TX_SUBFRAMES entries, by the number of the frame; NULL with
+							 * single transmission */
+	uint32_t		tx_repeat_until;	/* number of the frame with the last repeat of a message */
 
 	/* Parameter change guard (§3.4.2).
 	 *
@@ -994,6 +979,7 @@ void flex_trigger_ers(flex_t *flex);
 
 /* Frame buffer management */
 int flex_get_next_frame(flex_t *flex);
+int flex_repeats_pending(const flex_t *flex);
 
 /* Scan and loopback support */
 int flex_scan_or_loopback(flex_t *flex);

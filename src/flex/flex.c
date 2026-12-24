@@ -1819,6 +1819,10 @@ typedef struct flex_tx_frame {
 	flex_tx_phase_t		phase[FLEX_MAX_PHASES];
 	flex_addr_usage_t	usage[FLEX_MAX_CANDIDATES];	/* over all phases */
 	int			n_usage;
+	/* Multiple transmission */
+	flex_tx_subframe_t	*subframe;			/* the first subframe of this frame, or NULL */
+	const flex_tx_subframe_t *repeats[FLEX_MAX_TRANSMISSIONS];	/* what the other subframes repeat, or NULL */
+	int			only_repeats;			/* no new messages in this frame */
 } flex_tx_frame_t;
 
 /* The kinds of messages in the order in which they are put in a frame */
@@ -2026,8 +2030,6 @@ static void flex_set_biw_params(flex_t *flex, flex_tx_frame_t *fr)
 	/* Multiple transmission (STD-43A 3.4.2) */
 	params->num_transmissions = flex->num_transmissions;
 	params->td_collapse = flex->td_collapse;
-	if (flex->num_transmissions > 1)
-		params->subframe_index = flex_scheduler_subframe_index(fr->ft.frame, flex->num_transmissions, flex->collapse, flex->td_collapse);
 
 	flex_set_ssid_params(flex, params);
 
@@ -2748,6 +2750,16 @@ static void flex_keep_fragment_phase(flex_t *flex, flex_msg_t *first, int p)
 	     first->capcode, first->retrieval_num, p);
 }
 
+/* The subframes of a phase that are repeated, and where the first one is kept */
+static void flex_set_repeats(const flex_tx_frame_t *fr, int p, flex_frame_params_t *params)
+{
+	int i;
+
+	params->first_subframe = fr->subframe ? fr->subframe->words[p] : NULL;
+	for (i = 1; i < FLEX_MAX_TRANSMISSIONS; i++)
+		params->repeats[i] = fr->repeats[i] ? fr->repeats[i]->words[p] : NULL;
+}
+
 /* Encode the messages of a phase.  Returns 1, or 0 if there are none or on error: the phase is idle then. */
 static int flex_encode_phase(flex_t *flex, flex_tx_frame_t *fr, int p, flex_phase_data_t *words)
 {
@@ -2760,6 +2772,7 @@ static int flex_encode_phase(flex_t *flex, flex_tx_frame_t *fr, int p, flex_phas
 
 	if (phase->n_cands == 0)
 		return 0;
+	flex_set_repeats(fr, p, &params);
 	for (j = 0; j < phase->n_cands; j++) {
 		flex_fill_frame_msg(phase->cands[j].msg, &msgs[j]);
 		flex_number_frame_msg(flex, &fr->ft, phase->cands[j].msg, &msgs[j]);
@@ -2781,6 +2794,10 @@ static int flex_encode_phase(flex_t *flex, flex_tx_frame_t *fr, int p, flex_phas
 	}
 	flex_take_words(words, buf, fr->params.bitrate);
 	words->word_count = FLEX_WORDS_PER_FRAME;
+	if (fr->subframe && packed > 0) {
+		flex->tx_repeat_until = fr->ft.number + (uint32_t)(flex->num_transmissions - 1) *
+					flex_scheduler_repeat_interval(flex->collapse, flex->td_collapse);
+	}
 
 	for (j = 0; j < packed; j++)
 		flex_keep_fragment_phase(flex, phase->cands[j].msg, p);
@@ -2804,6 +2821,7 @@ static void flex_encode_idle_phase(const flex_tx_frame_t *fr, int p, flex_phase_
 
 	params.phase_index = p;
 	params.single_phase = 1;
+	flex_set_repeats(fr, p, &params);
 	flex_drop_sysmsg(&params);
 	len = flex_encode_frame_multi(NULL, 0, &params, buf, sizeof(buf), NULL, &error);
 	if (len > 0 && !error)
@@ -2852,6 +2870,20 @@ static int flex_join_phases(flex_t *flex, const flex_tx_frame_t *fr, flex_phase_
 	return 1;
 }
 
+/* Put the phases in the buffers to be sent.  Returns 1, or 0 on error. */
+static int flex_send_phases(flex_t *flex, const flex_tx_frame_t *fr, flex_phase_data_t *phases)
+{
+	if (!flex_join_phases(flex, fr, phases))
+		return 0;
+	flex_frame_generated(flex, &fr->ft);
+
+	/* The data follows the sync at its own speed */
+	flex->frame_target_speed = fr->params.bitrate;
+	flex->frame_target_mod_type = fr->params.modulation_type;
+	dsp_set_speed(flex, 1600, FLEX_MOD_2FSK);
+	return 1;
+}
+
 /* Encode the frame with its messages.  Returns 1, or 0 if no phase could be encoded. */
 static int flex_encode_messages(flex_t *flex, flex_tx_frame_t *fr)
 {
@@ -2868,23 +2900,32 @@ static int flex_encode_messages(flex_t *flex, flex_tx_frame_t *fr)
 		if (phases[p].word_count == 0)
 			flex_encode_idle_phase(fr, p, &phases[p]);
 	}
-	if (!flex_join_phases(flex, fr, phases))
+	if (!flex_send_phases(flex, fr, phases))
 		return 0;
-	flex_frame_generated(flex, &fr->ft);
-
-	/* The data follows the sync at its own speed */
-	flex->frame_target_speed = params->bitrate;
-	flex->frame_target_mod_type = params->modulation_type;
-	dsp_set_speed(flex, 1600, FLEX_MOD_2FSK);
 
 	LOGP_CHAN(DFLEX, LOGL_INFO,
-		  "Network mode: encoded %d-phase frame C%u/F%u speed=%d/%s polarity=%s collapse=%d roaming=%d num_tx=%d sf=%d/%d.\n",
+		  "Network mode: encoded %d-phase frame C%u/F%u speed=%d/%s polarity=%s collapse=%d roaming=%d num_tx=%d.\n",
 		  fr->num_phases, fr->ft.cycle, fr->ft.frame, params->bitrate,
 		  (params->modulation_type == FLEX_MOD_4FSK) ? "4fsk" : "2fsk",
 		  (flex->fsk_mod.polarity < 0) ? "inverted" : "normal",
 		  params->collapse, params->roaming,
-		  params->num_transmissions,
-		  params->subframe_index, params->num_transmissions);
+		  params->num_transmissions);
+	return 1;
+}
+
+/* A frame that only repeats subframes of earlier frames.  Returns 1, or 0 on error. */
+static int flex_encode_repeats(flex_t *flex, flex_tx_frame_t *fr)
+{
+	flex_phase_data_t phases[FLEX_MAX_PHASES];
+	int p;
+
+	fr->num_phases = flex_get_phase_count(fr->params.bitrate, fr->params.modulation_type);
+	memset(phases, 0, sizeof(phases));
+	for (p = 0; p < fr->num_phases; p++)
+		flex_encode_idle_phase(fr, p, &phases[p]);
+	if (!flex_send_phases(flex, fr, phases))
+		return 0;
+	LOGP_CHAN(DFLEX, LOGL_DEBUG, "Network mode: frame C%u/F%u without new messages.\n", fr->ft.cycle, fr->ft.frame);
 	return 1;
 }
 
@@ -2893,6 +2934,8 @@ static int flex_encode_idle(flex_t *flex, flex_tx_frame_t *fr)
 {
 	int msgs_packed = 0, error = 0;
 
+	if (fr->subframe)
+		return flex_encode_repeats(flex, fr);
 	flex_setup_frame_buffers(flex, &fr->params, NULL, 0, &msgs_packed, &error);
 	if (error || flex->frame_buffer_length == 0) {
 		LOGP_CHAN(DFLEX, LOGL_ERROR, "Network mode: failed to encode idle frame (error=%d).\n", error);
@@ -2904,6 +2947,39 @@ static int flex_encode_idle(flex_t *flex, flex_tx_frame_t *fr)
 	return 1;
 }
 
+/* Find the subframes that this frame repeats: the first one of the frames 1, 2 and 3 repeat intervals before (STD-43A 3.4.2).
+ * Returns 0, or -ENOMEM. */
+static int flex_find_repeats(flex_t *flex, flex_tx_frame_t *fr)
+{
+	uint32_t interval = flex_scheduler_repeat_interval(flex->collapse, flex->td_collapse);
+	const flex_tx_subframe_t *sf;
+	int i;
+
+	if (fr->params.num_transmissions <= 1)
+		return 0;
+	if (!flex->tx_subframes)
+		flex->tx_subframes = calloc(FLEX_TX_SUBFRAMES, sizeof(*flex->tx_subframes));
+	if (!flex->tx_subframes)
+		return -ENOMEM;
+
+	for (i = 1; i < fr->params.num_transmissions; i++) {
+		sf = &flex->tx_subframes[(fr->ft.number - i * interval) % FLEX_TX_SUBFRAMES];
+		if (sf->used && sf->number == fr->ft.number - i * interval)
+			fr->repeats[i] = sf;
+	}
+
+	fr->subframe = &flex->tx_subframes[fr->ft.number % FLEX_TX_SUBFRAMES];
+	fr->subframe->used = 1;
+	fr->subframe->number = fr->ft.number;
+	return 0;
+}
+
+/* Whether messages are still to be repeated after the last frame */
+int flex_repeats_pending(const flex_t *flex)
+{
+	return flex->num_transmissions > 1 && (int32_t)(flex->tx_repeat_until - flex->sched_last_number) > 0;
+}
+
 /* Generate the next frame in network mode: first the re-sync burst, then frames without a gap, with messages or idle.
  * Returns 1, or 0 on error. */
 static int flex_get_next_frame_network(flex_t *flex)
@@ -2911,7 +2987,10 @@ static int flex_get_next_frame_network(flex_t *flex)
 	flex_tx_frame_t fr;
 	int rc, force_idle = 0;
 
-	if (!flex->sched_ers_done) {
+	memset(&fr, 0, sizeof(fr));
+	/* The re-sync burst waits for the last repeat, until then there are no new messages */
+	fr.only_repeats = !flex->sched_ers_done && flex_repeats_pending(flex);
+	if (!flex->sched_ers_done && !fr.only_repeats) {
 		rc = flex_next_ers(flex);
 		if (rc >= 0)
 			return rc;
@@ -2937,6 +3016,14 @@ static int flex_get_next_frame_network(flex_t *flex)
 	if (force_idle)
 		return flex_encode_idle(flex, &fr);
 	flex_set_biw_params(flex, &fr);
+	if (flex_find_repeats(flex, &fr) < 0) {
+		LOGP_CHAN(DFLEX, LOGL_ERROR, "No memory!\n");
+		return 0;
+	}
+	if (fr.only_repeats) {
+		flex_select_biws(flex, &fr);
+		return flex_encode_idle(flex, &fr);
+	}
 
 	fr.n_inflight = flex_scan_inflight(flex, fr.inflight, FLEX_MAX_INFLIGHT);
 	fr.sysmsg = flex_pick_sysmsg(flex, &fr.params, &fr.ft, fr.inflight, fr.n_inflight);
@@ -3362,6 +3449,7 @@ void flex_destroy(sender_t *sender)
 
 	while (flex->msg_list)
 		flex_msg_destroy(flex->msg_list);
+	free(flex->tx_subframes);
 	dsp_cleanup_sender(flex);
 	sender_destroy(&flex->sender);
 	free(flex);

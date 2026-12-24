@@ -1126,7 +1126,6 @@ void flex_frame_params_default(flex_frame_params_t *params)
 	params->sysmsg_a_type = -1; /* no system message BIW by default */
 	params->num_transmissions = 1; /* single transmission (no repeat) */
 	params->td_collapse = -1; /* use system collapse cycle */
-	params->subframe_index = 0;
 	params->biw_tz_code = -1; /* no timezone by default */
 }
 
@@ -2324,22 +2323,21 @@ static void flex_write_messages(flex_encoder_t *enc)
 	}
 }
 
-/* With multiple transmission a frame has subframes: move the one that was written at the start to its place, the others are
- * idle (STD-43A 3.4.2) */
-static void flex_move_subframe(flex_encoder_t *enc)
+/* With multiple transmission the messages of the frame are in the first subframe.  The other subframes repeat the first
+ * subframe of earlier frames, bit by bit (STD-43A 3.4.2). */
+static void flex_write_repeats(flex_encoder_t *enc)
 {
 	const flex_frame_params_t *params = enc->params;
-	int sf_words = flex_subframe_words(params->num_transmissions);
-	int offset = params->subframe_index * sf_words, w;
-	uint32_t idle[FLEX_WORDS_PER_FRAME];
+	int sf_words = flex_subframe_words(params->num_transmissions), i;
+	uint32_t empty[FLEX_WORDS_PER_FRAME];
 
-	for (w = sf_words - 1; w >= 0; w--) {
-		if (offset + w < FLEX_WORDS_PER_FRAME)
-			enc->words[offset + w] = enc->words[w];
-	}
-	flex_fill_idle_phase(idle, params->phase_index, params->modulation_type, params->bitrate);
-	for (w = 0; w < sf_words && w < offset; w++)
-		enc->words[w] = idle[w];
+	if (params->first_subframe)
+		memcpy(params->first_subframe, enc->words, sf_words * sizeof(*enc->words));
+
+	flex_fill_idle_phase(empty, params->phase_index, params->modulation_type, params->bitrate);
+	empty[0] = flex_create_biw1(0, 0, 1, 0, (uint32_t)params->collapse);
+	for (i = 1; i < params->num_transmissions; i++)
+		memcpy(enc->words + i * sf_words, params->repeats[i] ? params->repeats[i] : empty, sf_words * sizeof(*enc->words));
 }
 
 /* Some decoders take the rest of a frame as idle if the last word of a block is all zeros or all ones, which can be data.
@@ -2431,8 +2429,8 @@ size_t flex_encode_frame_multi(const flex_frame_msg_t *msgs, int msg_count,
 		return 0;
 	}
 
-	if (params->num_transmissions > 1 && params->subframe_index > 0)
-		flex_move_subframe(&enc);
+	if (params->num_transmissions > 1)
+		flex_write_repeats(&enc);
 	if (params->hack_nonstandard_decoders)
 		flex_mark_block_ends(enc.words);
 	for (i = 0; i < FLEX_BLOCKS_PER_FRAME; i++)
