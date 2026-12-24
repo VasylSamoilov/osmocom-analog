@@ -395,9 +395,8 @@ int rds_af_method_a_build_codes(const rds_af_method_a_t *af, uint8_t *codes, int
 			/* LF: code 1-15 for 153-279 kHz (9 kHz spacing) */
 			codes[idx++] = (uint8_t)((af->lf_mf_freq[i] - 144) / 9);
 		} else if (af->mf_region2) {
-			/* MF region 2 (RBDS): code 16-? for 540-1700 kHz, 10 kHz grid.
-			 * Table 12 (region 2): code = 16 + (freq - 540)/10. */
-			codes[idx++] = (uint8_t)(16 + (af->lf_mf_freq[i] - 540) / 10);
+			/* MF region 2 (RBDS): code 17-133 for 540-1700 kHz, 10 kHz grid */
+			codes[idx++] = (uint8_t)(17 + (af->lf_mf_freq[i] - 540) / 10);
 		} else {
 			/* MF region 1/3 (RDS): code 16-135 for 531-1602 kHz (9 kHz) */
 			codes[idx++] = (uint8_t)(16 + (af->lf_mf_freq[i] - 531) / 9);
@@ -10342,7 +10341,7 @@ static void rds_decode_group(rds_decoder_t *rds)
 						} else if (code >= 16 && code <= 135) {
 							/* MF: 531-1602 kHz (RDS) or 540-1700 kHz (RBDS) */
 							if (is_us)
-								freq_khz = 540 + (code - 16) * 10;
+								freq_khz = 540 + (code - 17) * 10;
 							else
 								freq_khz = 531 + (code - 16) * 9;
 							ftype = RDS_AF_FREQ_MF;

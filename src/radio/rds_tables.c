@@ -406,9 +406,10 @@ uint8_t rds_mf_freq_to_code(int freq_khz, int is_us)
 	int spacing = is_us ? 10 : 9;
 	int base_freq = is_us ? 540 : 531;
 	int max_freq = is_us ? 1710 : 1602;
+	int base_code = is_us ? 17 : 16;	/* IEC 62106-2 tables 12 and 13 */
 	
 	if (freq_khz >= base_freq && freq_khz <= max_freq) {
-		int code = 16 + (freq_khz - base_freq) / spacing;
+		int code = base_code + (freq_khz - base_freq) / spacing;
 		if (code >= 16 && code <= 135)
 			return (uint8_t)code;
 	}
@@ -428,7 +429,7 @@ int rds_lf_mf_code_to_freq(uint8_t code, int is_us)
 	} else if (code >= 16 && code <= 135) {
 		/* MF band: region-dependent */
 		int spacing = is_us ? 10 : 9;
-		int mf_base = is_us ? 380 : 387;  /* 540-16*10 or 531-16*9 */
+		int mf_base = is_us ? 370 : 387;  /* 540-17*10 or 531-16*9 */
 		return mf_base + code * spacing;
 	}
 	return 0;  /* Invalid */
