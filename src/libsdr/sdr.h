@@ -103,7 +103,9 @@ double sdr_rx_channel_delay(void *inst, int channel);
  * sdr_read(); 0, or -ENOTSUP when a part is not known to this process (sdr.c) */
 int sdr_path_latency(void *inst, int channel, double *tx_s, double *rx_s);
 int sdr_set_rx_band_filter(void *inst, double pass_hz, double stop_hz);
+/* the DC of the reception is measured for one second and taken off from then on; no longer taken off */
 void calibrate_bias(void);
+void clear_bias(void);
 int sdr_get_samplerate(void *inst);
 int sdr_set_rx_frequency(double frequency);
 /* RX after sdr_set_rx_frequency(): drop what the ring holds and receives

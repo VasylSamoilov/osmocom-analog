@@ -1964,16 +1964,32 @@ void *sdr_open(int direction, const char *audiodev, double *tx_frequency, double
 	return p;
 }
 
-double bias_I, bias_Q; /* calculated bias */
-int bias_count = -1; /* number of calculations */
+/* The DC of the reception: the main thread starts and clears it, the thread that reads measures it */
+static struct {
+	pthread_mutex_t	lock;
+	int		on;	/* atomic: measured or taken off */
+	int		count;	/* samples measured */
+	double		i, q;	/* sums until all samples are counted, then the DC */
+} bias = { .lock = PTHREAD_MUTEX_INITIALIZER };
+
+static void bias_restart(int on)
+{
+	pthread_mutex_lock(&bias.lock);
+	bias.count = 0;
+	bias.i = bias.q = 0.0;
+	__atomic_store_n(&bias.on, on, __ATOMIC_RELEASE);
+	pthread_mutex_unlock(&bias.lock);
+}
 
 void calibrate_bias(void)
 {
-	bias_count = 0;
-	bias_I = 0.0;
-	bias_Q = 0.0;
+	bias_restart(1);
 }
 
+void clear_bias(void)
+{
+	bias_restart(0);
+}
 
 /* Set RX frequency on the active SDR backend */
 static double rx_retune_done;	/* when the last RX retune returned (get_time()) */
@@ -2391,23 +2407,29 @@ static void sdr_bias(float *buffer, int count)
 {
 	int i;
 
-	if (bias_count < sdr_config->samplerate) {
+	pthread_mutex_lock(&bias.lock);
+	if (!bias.on) {
+		pthread_mutex_unlock(&bias.lock);
+		return;
+	}
+	if (bias.count < sdr_config->samplerate) {
 		for (i = 0; i < count; i++) {
-			bias_I += *buffer++;
-			bias_Q += *buffer++;
+			bias.i += *buffer++;
+			bias.q += *buffer++;
 		}
-		bias_count += count;
-		if (bias_count >= sdr_config->samplerate) {
-			bias_I /= bias_count;
-			bias_Q /= bias_count;
+		bias.count += count;
+		if (bias.count >= sdr_config->samplerate) {
+			bias.i /= bias.count;
+			bias.q /= bias.count;
 			LOGP(DSDR, LOGL_INFO, "DC bias calibration finished.\n");
 		}
 	} else {
 		for (i = 0; i < count; i++) {
-			*buffer++ -= bias_I;
-			*buffer++ -= bias_Q;
+			*buffer++ -= bias.i;
+			*buffer++ -= bias.q;
 		}
 	}
+	pthread_mutex_unlock(&bias.lock);
 }
 
 static int sdr_tx_device_paced(void);
@@ -2996,7 +3018,7 @@ static void *sdr_read_child(void *arg)
 				}
 				count = sdr_file_rx_receive(sdr->thread_read.buffer2, n);
 			}
-			if (bias_count >= 0)
+			if (count > 0 && __atomic_load_n(&bias.on, __ATOMIC_ACQUIRE))
 				sdr_bias(sdr->thread_read.buffer2, count);
 			got = count;
 			/* IQ wave at the SDR rate: the recording keeps what goes into the ring */
@@ -4338,11 +4360,13 @@ int sdr_get_state(void *inst, sdr_state_t *state)
 		state->tx_missing = sdr->port->view->tx_missing - tx_missing_0;
 	}
 	/* until enough samples are counted the values are sums */
-	state->bias_running = bias_count >= 0 && bias_count < sdr_config->samplerate;
-	if (bias_count >= sdr_config->samplerate) {
-		state->bias_i = bias_I;
-		state->bias_q = bias_Q;
+	pthread_mutex_lock(&bias.lock);
+	state->bias_running = bias.on && bias.count < sdr_config->samplerate;
+	if (bias.on && !state->bias_running) {
+		state->bias_i = bias.i;
+		state->bias_q = bias.q;
 	}
+	pthread_mutex_unlock(&bias.lock);
 	return 0;
 }
 

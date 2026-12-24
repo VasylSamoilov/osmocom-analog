@@ -509,8 +509,15 @@ static int bias_calibrate(void __attribute__((unused)) *obj, const void __attrib
 	return 0;
 }
 
+static int bias_clear(void __attribute__((unused)) *obj, const void __attribute__((unused)) *args, json_out_t __attribute__((unused)) *result, char __attribute__((unused)) *why, size_t __attribute__((unused)) len)
+{
+	clear_bias();
+	return 0;
+}
+
 static const control_action_t bias_actions[] = {
 	{ .name = "calibrate", .help = "measure the DC for one second and take it off from then on; without a signal at the centre", .run = bias_calibrate },
+	{ .name = "clear", .help = "take nothing off, also stops a measurement", .run = bias_clear },
 	{ .name = NULL }
 };
 
