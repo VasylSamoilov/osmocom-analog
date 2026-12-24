@@ -3775,7 +3775,9 @@ size_t flex_encode_frame_multi(const flex_frame_msg_t *msgs, int msg_count,
 			 * For long addresses: b = msg_fwc (body[1] in MF).
 			 * Special: numeric, 1 body word, long → b = Vy pos. */
 			if (info[idx].is_long && info[idx].msg_words == 1 &&
-			    msgs[idx].msg_type == FLEX_FRAME_MSG_TYPE_NUMERIC) {
+			    (msgs[idx].msg_type == FLEX_FRAME_MSG_TYPE_NUMERIC ||
+			     msgs[idx].msg_type == FLEX_FRAME_MSG_TYPE_SPECIAL_NUM ||
+			     msgs[idx].msg_type == FLEX_FRAME_MSG_TYPE_NUMBERED_NUM)) {
 				/* Numeric single-word long: "the word number at the top
 				 * of the message, indicated by the vector is
 				 * the word number of the 2nd word of the

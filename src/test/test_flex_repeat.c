@@ -327,6 +327,36 @@ static void check_single_secure(void)
 	printf("%s  binary secure data in a single frame\n", ok ? "ok  " : "FAIL");
 }
 
+/* A numeric message of one word to a long address: its vector (word 3) points to the second vector word (word 4) */
+static void check_one_word(const char *what, int type)
+{
+	uint8_t frame[FLEX_BUFFER_SIZE];
+	flex_frame_params_t params;
+	flex_frame_msg_t msg[1];
+	int packed = 0, error = 0, start = 0, i;
+	uint32_t vector;
+
+	flex_frame_params_default(&params);
+	params.bitrate = 1600;
+	params.modulation_type = FLEX_MOD_2FSK;
+	memset(msg, 0, sizeof(msg));
+	msg[0].capcode = 7005031;
+	msg[0].msg_type = type;
+	msg[0].message = "1";
+	msg[0].message_length = 1;
+	msg[0].speed = 1600;
+	msg[0].temp_delivery_slot = -1;
+	flex_encode_frame_multi(msg, 1, &params, frame, sizeof(frame), &packed, &error);
+	/* sync 2 (5 bytes) and the words */
+	memcpy(flex.frame_buffer, frame + 14 + 4, sizeof(frame) - 14 - 4);
+	vector = frame_word(3);
+	/* 4 bits of checksum, 3 bits of the type, 7 bits of the start, the lowest first */
+	for (i = 0; i < 7; i++)
+		start |= ((vector >> (31 - 7 - i)) & 1) << i;
+	fails += (packed != 1 || error || start != 4);
+	printf("%s  %s of one word to a long address: starts at word %d\n", (packed == 1 && !error && start == 4) ? "ok  " : "FAIL", what, start);
+}
+
 int main(void)
 {
 	logging_init();
@@ -380,6 +410,9 @@ int main(void)
 	check_system("a system message by address", 'c', 20, 0, 1);
 	check_system("a long system message", 'b', 700, 1, 3);
 	check_single_secure();
+	check_one_word("a numeric message", FLEX_FRAME_MSG_TYPE_NUMERIC);
+	check_one_word("a special numeric message", FLEX_FRAME_MSG_TYPE_SPECIAL_NUM);
+	check_one_word("a numbered numeric message", FLEX_FRAME_MSG_TYPE_NUMBERED_NUM);
 	/* nothing to send */
 	fails += !flex_msg_validate(FLEX_MSG_TYPE_ALPHA, "", 0, 0) + !flex_msg_validate(FLEX_MSG_TYPE_NUMERIC, "", 0, 0) + !!flex_msg_validate(FLEX_MSG_TYPE_ALPHA, "a", 1, 0);
 	printf("%s  an empty text is refused\n", (flex_msg_validate(FLEX_MSG_TYPE_ALPHA, "", 0, 0) && flex_msg_validate(FLEX_MSG_TYPE_NUMERIC, "", 0, 0)) ? "ok  " : "FAIL");
