@@ -1227,10 +1227,10 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 		 * filter is widened with it); the automatic one only where a bandwidth given is wide
 		 * enough for it (the --limesdr presets: 15 MHz at 5 MS/s) - whether the device can
 		 * apply one is only known at open, and an unwidened filter tilts the band */
-		double tx_bw = sdr_config->tx_bandwidth_given ? sdr_config->tx_bandwidth : sdr_config->bandwidth;
-		double rx_bw = sdr_config->rx_bandwidth_given ? sdr_config->rx_bandwidth : sdr_config->bandwidth;
-		int tx_bw_given = sdr_config->bandwidth_given || sdr_config->tx_bandwidth_given;
-		int rx_bw_given = sdr_config->bandwidth_given || sdr_config->rx_bandwidth_given;
+		double tx_bw = (split && sdr_config->tx_bandwidth_given) ? sdr_config->tx_bandwidth : sdr_config->bandwidth;
+		double rx_bw = (split && sdr_config->rx_bandwidth_given) ? sdr_config->rx_bandwidth : sdr_config->bandwidth;
+		int tx_bw_given = sdr_config->bandwidth_given || (split && sdr_config->tx_bandwidth_given);
+		int rx_bw_given = sdr_config->bandwidth_given || (split && sdr_config->rx_bandwidth_given);
 		int tx_wide = tx_bw_given && tx_bw >= sdr->tx_rate + 2.0 * fabs(sdr_lo_offset_auto(sdr->tx_rate));
 		int rx_wide = rx_bw_given && rx_bw >= sdr->rx_rate + 2.0 * fabs(sdr_lo_offset_auto(sdr->rx_rate));
 		int tx_applies = tx_uhd || (!sdr_tx_is_rpitx() && (tx_given || tx_wide));
