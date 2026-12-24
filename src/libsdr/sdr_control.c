@@ -1,0 +1,509 @@
+/* The SDR on the program's control socket (sdr_control.h) */
+
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <math.h>
+#include "../libsample/sample.h"
+#include "../libcontrol/control.h"
+#include "sdr.h"
+#include "sdr_config.h"
+#include "sdr_status.h"
+#include "sdr_control.h"
+
+#define TEXT_MAX	256
+
+static void *instance;
+
+static void copy_text(char *to, const char *from)
+{
+	snprintf(to, TEXT_MAX, "%s", from ? from : "");
+}
+
+static double dbfs(double level)
+{
+	return (level > 0.0) ? 20.0 * log10(level) : NAN;
+}
+
+#define FIELD(struct_name, member, field_type, field_unit, field_help) \
+	{ .name = #member, .type = field_type, .offset = offsetof(struct_name, member), .unit = field_unit, .help = field_help }
+#define SETTING(struct_name, member, setting_type, setting_unit, setting_help) \
+	{ .name = #member, .type = setting_type, .offset = offsetof(struct_name, member), .apply = SETTING_RESTART, .unit = setting_unit, .help = setting_help }
+#define TEXT_SETTING(struct_name, member, setting_help) \
+	{ .name = #member, .type = SETTING_STRING, .offset = offsetof(struct_name, member), .max = TEXT_MAX, .apply = SETTING_RESTART, .help = setting_help }
+
+/*
+ * sdr
+ */
+
+typedef struct device_cfg {
+	char	backend[TEXT_MAX];
+	int	timestamps, filter_bank;
+} device_cfg_t;
+
+typedef struct device_status {
+	int	state, dsp_rate, channels, filter_bank_used;
+} device_status_t;
+
+static const char *const filter_bank_names[] = { "auto", "off", "on", NULL };
+static const char *const state_names[] = { "running", "finished", "failed", NULL };
+
+static const setting_t device_settings[] = {
+	TEXT_SETTING(device_cfg_t, backend, "socket of the SDR backend that owns the device; empty: this program does"),
+	SETTING(device_cfg_t, timestamps, SETTING_BOOL, NULL, "transmit with time stamps"),
+	{ .name = "filter_bank", .type = SETTING_ENUM, .offset = offsetof(device_cfg_t, filter_bank), .choices = filter_bank_names,
+	  .apply = SETTING_RESTART, .help = "split the channels by a filter bank" },
+	{ .name = NULL }
+};
+
+static const control_field_t device_fields[] = {
+	{ .name = "state", .type = CONTROL_ENUM, .offset = offsetof(device_status_t, state), .choices = state_names,
+	  .help = "finished: an IQ file is at its end; failed: the program ends" },
+	FIELD(device_status_t, dsp_rate, CONTROL_INT, "S/s", "sample rate of the channels"),
+	FIELD(device_status_t, channels, CONTROL_INT, NULL, "0: the program takes the whole band"),
+	FIELD(device_status_t, filter_bank_used, CONTROL_BOOL, NULL, "the filter bank is in use"),
+	{ .name = NULL }
+};
+
+static void device_get_cfg(void __attribute__((unused)) *obj, void *cfg)
+{
+	device_cfg_t *c = cfg;
+
+	copy_text(c->backend, sdr_config->backend);
+	c->timestamps = sdr_config->timestamps;
+	c->filter_bank = sdr_config->filter_bank + 1;
+}
+
+static void device_get_status(void __attribute__((unused)) *obj, void *status)
+{
+	device_status_t *s = status;
+	sdr_state_t state;
+
+	sdr_get_state(instance, &state);
+	s->state = sdr_fatal() ? 2 : sdr_finished() ? 1 : 0;
+	s->dsp_rate = state.dsp_rate;
+	s->channels = state.channels;
+	s->filter_bank_used = state.filter_bank;
+}
+
+static int device_reset_counters(void __attribute__((unused)) *obj, const void __attribute__((unused)) *args, json_out_t __attribute__((unused)) *result, char __attribute__((unused)) *why, size_t __attribute__((unused)) len)
+{
+	sdr_reset_counters(instance);
+	return 0;
+}
+
+static const control_action_t device_actions[] = {
+	{ .name = "reset_counters", .help = "the counters of the SDR start at zero again", .run = device_reset_counters },
+	{ .name = NULL }
+};
+
+/*
+ * sdr/rx and sdr/tx
+ */
+
+typedef struct direction_cfg {
+	char	file[TEXT_MAX], args[TEXT_MAX], stream_args[TEXT_MAX], tune_args[TEXT_MAX], antenna[TEXT_MAX], clock_source[TEXT_MAX];
+	double	gain, bandwidth, lo_offset, ppm, upconverter;
+	int	rate;
+} direction_cfg_t;
+
+typedef struct direction_status {
+	const char	*driver;
+	double		centre, band, lo, usable;
+	int		stream_rate;
+	unsigned long	overflows, underflows, seq_errors, time_errors;
+	long		dropped, missing;
+} direction_status_t;
+
+static const setting_t direction_settings[] = {
+	TEXT_SETTING(direction_cfg_t, file, "IQ file in place of a device; several are one per line"),
+	TEXT_SETTING(direction_cfg_t, args, "device arguments"),
+	TEXT_SETTING(direction_cfg_t, stream_args, "stream arguments"),
+	TEXT_SETTING(direction_cfg_t, tune_args, "tune arguments"),
+	TEXT_SETTING(direction_cfg_t, antenna, "empty: the device's default"),
+	TEXT_SETTING(direction_cfg_t, clock_source, "empty: the device's default"),
+	SETTING(direction_cfg_t, rate, SETTING_INT, "S/s", "sample rate asked for"),
+	SETTING(direction_cfg_t, gain, SETTING_DOUBLE, "dB", NULL),
+	SETTING(direction_cfg_t, bandwidth, SETTING_DOUBLE, "Hz", "analog bandwidth, 0: chosen by the program"),
+	SETTING(direction_cfg_t, lo_offset, SETTING_DOUBLE, "Hz", "offset of the local oscillator asked for, 0: none or chosen by the program"),
+	SETTING(direction_cfg_t, ppm, SETTING_DOUBLE, "ppm", "frequency correction"),
+	SETTING(direction_cfg_t, upconverter, SETTING_DOUBLE, "Hz", "offset of an upconverter before the device"),
+	{ .name = NULL }
+};
+
+#define DIRECTION_FIELDS \
+	FIELD(direction_status_t, driver, CONTROL_TEXT, NULL, "uhd, soapy, rpitx, rtl, file or backend"), \
+	FIELD(direction_status_t, centre, CONTROL_DOUBLE, "Hz", "middle of the stream"), \
+	FIELD(direction_status_t, band, CONTROL_DOUBLE, "Hz", "middle of what the program takes of it; unknown with channels"), \
+	FIELD(direction_status_t, lo, CONTROL_DOUBLE, "Hz", "where the local oscillator is"), \
+	FIELD(direction_status_t, stream_rate, CONTROL_INT, "S/s", "sample rate of the device in use"), \
+	FIELD(direction_status_t, usable, CONTROL_DOUBLE, "Hz", "part of the stream without the slopes of the device's filters")
+
+static const control_field_t rx_fields[] = {
+	DIRECTION_FIELDS,
+	FIELD(direction_status_t, overflows, CONTROL_ULONG, NULL, "times that samples were lost"),
+	FIELD(direction_status_t, dropped, CONTROL_LONG, NULL, "samples of the channels that the program did not take in time"),
+	{ .name = NULL }
+};
+
+static const control_field_t tx_fields[] = {
+	DIRECTION_FIELDS,
+	FIELD(direction_status_t, underflows, CONTROL_ULONG, NULL, "times that the device had nothing to send"),
+	FIELD(direction_status_t, seq_errors, CONTROL_ULONG, NULL, "packets lost on the way to the device"),
+	FIELD(direction_status_t, time_errors, CONTROL_ULONG, NULL, "packets that came too late for their time stamp"),
+	FIELD(direction_status_t, missing, CONTROL_LONG, NULL, "samples of the channels that the program did not give in time"),
+	{ .name = NULL }
+};
+
+/* obj is not NULL for the transmitter */
+static void direction_get_cfg(void *obj, void *cfg)
+{
+	const sdr_config_t *s = sdr_config;
+	direction_cfg_t *c = cfg;
+	int split = s->split_mode;
+
+	copy_text(c->file, obj ? s->tx_file : s->rx_file);
+	copy_text(c->antenna, obj ? s->tx_antenna : s->rx_antenna);
+	c->gain = obj ? s->tx_gain : s->rx_gain;
+	c->ppm = obj ? s->tx_ppm : s->rx_ppm;
+	c->upconverter = obj ? s->tx_upconverter : s->rx_upconverter;
+	if (split) {
+		copy_text(c->args, obj ? s->tx_device_args : s->rx_device_args);
+		copy_text(c->stream_args, obj ? s->tx_stream_args : s->rx_stream_args);
+		copy_text(c->tune_args, obj ? s->tx_tune_args : s->rx_tune_args);
+		copy_text(c->clock_source, obj ? s->tx_clock_source : s->rx_clock_source);
+		c->rate = obj ? s->tx_samplerate : s->rx_samplerate;
+	} else {
+		copy_text(c->args, s->device_args);
+		copy_text(c->stream_args, s->stream_args);
+		copy_text(c->tune_args, s->tune_args);
+		copy_text(c->clock_source, s->clock_source);
+		c->rate = s->samplerate;
+	}
+	if (split && (obj ? s->tx_bandwidth_given : s->rx_bandwidth_given))
+		c->bandwidth = obj ? s->tx_bandwidth : s->rx_bandwidth;
+	else if (s->bandwidth_given)
+		c->bandwidth = s->bandwidth;
+	if (split && (obj ? s->tx_lo_offset_given : s->rx_lo_offset_given))
+		c->lo_offset = obj ? s->tx_lo_offset : s->rx_lo_offset;
+	else if (s->lo_offset_given)
+		c->lo_offset = s->lo_offset;
+}
+
+static void direction_get_status(void *obj, void *status)
+{
+	direction_status_t *s = status;
+	const sdr_direction_state_t *d;
+	sdr_state_t state;
+
+	sdr_get_state(instance, &state);
+	d = obj ? &state.tx : &state.rx;
+	s->driver = d->driver;
+	s->centre = d->centre;
+	s->band = (d->band != 0.0) ? d->band : NAN;
+	/* a file has none, the one of a backend is not known here */
+	s->lo = (d->rate && strcmp(d->driver ? d->driver : "", "file")) ? d->centre + d->lo_offset : NAN;
+	s->usable = (d->usable > 0.0) ? d->usable : NAN;
+	s->stream_rate = d->rate;
+	s->overflows = state.rx_overflows;
+	s->underflows = state.tx_underflows;
+	s->seq_errors = state.tx_seq_errors;
+	s->time_errors = state.tx_time_errors;
+	s->dropped = state.rx_dropped;
+	s->missing = state.tx_missing;
+}
+
+/*
+ * sdr/rx/level and sdr/tx/level: what the samples of the last second had
+ */
+
+typedef struct level_status {
+	double		peak, rms, dc_i, dc_q, clipping, rail, crest, noise, signal;
+	const char	*quality;
+} level_status_t;
+
+static const control_field_t rx_level_fields[] = {
+	FIELD(level_status_t, peak, CONTROL_DOUBLE, "dBFS", NULL),
+	FIELD(level_status_t, rms, CONTROL_DOUBLE, "dBFS", NULL),
+	FIELD(level_status_t, crest, CONTROL_DOUBLE, "dB", "peak above rms"),
+	FIELD(level_status_t, clipping, CONTROL_DOUBLE, "%", "samples near full scale"),
+	FIELD(level_status_t, rail, CONTROL_DOUBLE, "%", "samples at full scale"),
+	FIELD(level_status_t, dc_i, CONTROL_DOUBLE, NULL, "1 = full scale"),
+	FIELD(level_status_t, dc_q, CONTROL_DOUBLE, NULL, "1 = full scale"),
+	FIELD(level_status_t, noise, CONTROL_DOUBLE, "dBFS", "estimated from the distribution of the amplitudes"),
+	FIELD(level_status_t, signal, CONTROL_DOUBLE, "dBFS", "estimated from the distribution of the amplitudes"),
+	FIELD(level_status_t, quality, CONTROL_TEXT, NULL, "none, weak, good, strong, clipping or saturated"),
+	{ .name = NULL }
+};
+
+static const control_field_t tx_level_fields[] = {
+	FIELD(level_status_t, peak, CONTROL_DOUBLE, "dBFS", NULL),
+	FIELD(level_status_t, rms, CONTROL_DOUBLE, "dBFS", NULL),
+	{ .name = NULL }
+};
+
+static void level_get_status(void *obj, void *status)
+{
+	static const char *const qualities[] = { "none", "weak", "good", "strong", "clipping", "saturated" };
+	const sdr_rx_status_t *rx = &sdr_status_get()->rx;
+	const sdr_tx_status_t *tx = &sdr_status_get()->tx;
+	level_status_t *s = status;
+
+	s->peak = s->rms = s->crest = s->clipping = s->rail = s->dc_i = s->dc_q = s->noise = s->signal = NAN;
+	if (obj) {
+		if (tx->valid) {
+			s->peak = dbfs(fmax(tx->peak_i, tx->peak_q));
+			s->rms = dbfs(tx->rms);
+		}
+		return;
+	}
+	if (!rx->valid || rx->sample_count <= 0)
+		return;
+	s->peak = dbfs(fmax(rx->peak_i, rx->peak_q));
+	s->rms = dbfs(rx->rms);
+	s->crest = rx->crest_factor_db;
+	s->clipping = 100.0 * rx->clip_soft / rx->sample_count;
+	s->rail = 100.0 * rx->clip_hard / rx->sample_count;
+	s->dc_i = rx->dc_offset_i;
+	s->dc_q = rx->dc_offset_q;
+	s->noise = rx->noise_floor_db;
+	s->signal = rx->signal_power_db;
+	s->quality = qualities[rx->quality];
+}
+
+/*
+ * sdr/rx/ch<n> and sdr/tx/ch<n>
+ */
+
+typedef struct channel_status {
+	double	freq, bandwidth, trim, level, offset, deviation, duty;
+	int	am, on;
+} channel_status_t;
+
+static const control_field_t rx_channel_fields[] = {
+	FIELD(channel_status_t, freq, CONTROL_DOUBLE, "Hz", NULL),
+	FIELD(channel_status_t, am, CONTROL_BOOL, NULL, "amplitude modulation, else frequency modulation"),
+	FIELD(channel_status_t, bandwidth, CONTROL_DOUBLE, "Hz", "of the channel's filter"),
+	FIELD(channel_status_t, trim, CONTROL_DOUBLE, "Hz", "how far the decoder has moved the frequency"),
+	FIELD(channel_status_t, level, CONTROL_DOUBLE, "dBFS", NULL),
+	FIELD(channel_status_t, offset, CONTROL_DOUBLE, "Hz", "of the received carrier"),
+	FIELD(channel_status_t, deviation, CONTROL_DOUBLE, "Hz", "peak to peak"),
+	{ .name = NULL }
+};
+
+static const control_field_t tx_channel_fields[] = {
+	FIELD(channel_status_t, freq, CONTROL_DOUBLE, "Hz", NULL),
+	FIELD(channel_status_t, am, CONTROL_BOOL, NULL, "amplitude modulation, else frequency modulation"),
+	FIELD(channel_status_t, on, CONTROL_BOOL, NULL, "the carrier is on"),
+	FIELD(channel_status_t, duty, CONTROL_DOUBLE, "%", "time with the carrier on"),
+	{ .name = NULL }
+};
+
+typedef struct channel {
+	control_component_t	c;
+	char			path[32];
+	int			tx, number;
+} channel_t;
+
+static channel_t *channels;
+static int channels_n;
+
+static void channel_get_status(void *obj, void *status)
+{
+	const channel_t *ch = obj;
+	const sdr_status_t *all = sdr_status_get();
+	channel_status_t *s = status;
+	sdr_channel_state_t state;
+
+	sdr_get_channel(instance, ch->number, &state);
+	s->freq = ch->tx ? state.tx_frequency : state.rx_frequency;
+	s->am = state.am;
+	s->bandwidth = state.rx_bandwidth;
+	s->trim = state.rx_trim;
+	s->level = s->offset = s->deviation = s->duty = NAN;
+	if (ch->number >= SDR_STATUS_MAX_CHANNELS)
+		return;
+	if (ch->tx && all->tx.valid) {
+		s->on = all->tx.chan[ch->number].power_on;
+		s->duty = 100.0 * all->tx.chan[ch->number].duty_cycle;
+	}
+	if (!ch->tx && all->rx.chan[ch->number].valid) {
+		s->level = all->rx.chan[ch->number].rf_level_db;
+		if (!state.am) {
+			s->offset = all->rx.chan[ch->number].freq_offset_hz;
+			s->deviation = all->rx.chan[ch->number].deviation_hz;
+		}
+	}
+}
+
+/*
+ * sdr/clock
+ */
+
+static const char *const lock_names[] = { "unlocked", "locked", NULL };
+
+static const control_field_t clock_fields[] = {
+	FIELD(sdr_clock_status_t, clock_source, CONTROL_STRING, NULL, "reference of the device's clock"),
+	FIELD(sdr_clock_status_t, time_source, CONTROL_STRING, NULL, "what the device's time is taken from"),
+	{ .name = "reference", .type = CONTROL_ENUM, .offset = offsetof(sdr_clock_status_t, ref_locked), .choices = lock_names,
+	  .help = "unknown when the device does not tell" },
+	{ .name = "gps", .type = CONTROL_ENUM, .offset = offsetof(sdr_clock_status_t, gps_locked), .choices = lock_names,
+	  .help = "unknown without a receiver" },
+	{ .name = "reference_changes", .type = CONTROL_ULONG, .offset = offsetof(sdr_clock_status_t, ref_changes),
+	  .help = "times that the lock came or went" },
+	{ .name = "gps_changes", .type = CONTROL_ULONG, .offset = offsetof(sdr_clock_status_t, gps_changes),
+	  .help = "times that the lock came or went" },
+	FIELD(sdr_clock_status_t, temperature, CONTROL_DOUBLE, "C", NULL),
+	{ .name = NULL }
+};
+
+static void clock_get_status(void __attribute__((unused)) *obj, void *status)
+{
+	sdr_clock_status_t *s = status;
+
+	if (sdr_clock_status(s) < 0) {
+		s->ref_locked = s->gps_locked = -1;
+		s->temperature = NAN;
+	}
+}
+
+/*
+ * sdr/bias: the DC of the receiver, measured once and then taken off
+ */
+
+typedef struct bias_status {
+	int	running;
+	double	i, q;
+} bias_status_t;
+
+static const control_field_t bias_fields[] = {
+	FIELD(bias_status_t, running, CONTROL_BOOL, NULL, "a measurement runs"),
+	FIELD(bias_status_t, i, CONTROL_DOUBLE, NULL, "taken off the samples, 1 = full scale"),
+	FIELD(bias_status_t, q, CONTROL_DOUBLE, NULL, "taken off the samples, 1 = full scale"),
+	{ .name = NULL }
+};
+
+static void bias_get_status(void __attribute__((unused)) *obj, void *status)
+{
+	bias_status_t *s = status;
+	sdr_state_t state;
+
+	sdr_get_state(instance, &state);
+	s->running = state.bias_running;
+	s->i = state.bias_i;
+	s->q = state.bias_q;
+}
+
+static int bias_calibrate(void __attribute__((unused)) *obj, const void __attribute__((unused)) *args, json_out_t __attribute__((unused)) *result, char __attribute__((unused)) *why, size_t __attribute__((unused)) len)
+{
+	calibrate_bias();
+	return 0;
+}
+
+static const control_action_t bias_actions[] = {
+	{ .name = "calibrate", .help = "measure the DC for one second and take it off from then on; without a signal at the centre", .run = bias_calibrate },
+	{ .name = NULL }
+};
+
+static const control_component_t device = {
+	.path = "sdr", .help = "the radio", .settings = device_settings, .cfg_size = sizeof(device_cfg_t), .get_cfg = device_get_cfg,
+	.status = device_fields, .status_size = sizeof(device_status_t), .get_status = device_get_status, .actions = device_actions,
+};
+static const control_component_t rx = {
+	.path = "sdr/rx", .help = "reception", .settings = direction_settings, .cfg_size = sizeof(direction_cfg_t), .get_cfg = direction_get_cfg,
+	.status = rx_fields, .status_size = sizeof(direction_status_t), .get_status = direction_get_status,
+};
+static const control_component_t rx_level = {
+	.path = "sdr/rx/level", .help = "received samples of the last second",
+	.status = rx_level_fields, .status_size = sizeof(level_status_t), .get_status = level_get_status,
+};
+static const control_component_t rx_bias = {
+	.path = "sdr/bias", .help = "DC of the receiver",
+	.status = bias_fields, .status_size = sizeof(bias_status_t), .get_status = bias_get_status, .actions = bias_actions,
+};
+static const control_component_t tx = {
+	.path = "sdr/tx", .help = "transmission", .obj = &instance, .settings = direction_settings, .cfg_size = sizeof(direction_cfg_t), .get_cfg = direction_get_cfg,
+	.status = tx_fields, .status_size = sizeof(direction_status_t), .get_status = direction_get_status,
+};
+static const control_component_t tx_level = {
+	.path = "sdr/tx/level", .help = "sent samples of the last second", .obj = &instance,
+	.status = tx_level_fields, .status_size = sizeof(level_status_t), .get_status = level_get_status,
+};
+static const control_component_t device_clock = {
+	.path = "sdr/clock", .help = "the device's clock",
+	.status = clock_fields, .status_size = sizeof(sdr_clock_status_t), .get_status = clock_get_status,
+};
+
+static const control_component_t *const parts[] = { &device, &rx, &rx_level, &rx_bias, &tx, &tx_level, &device_clock };
+#define PARTS_N	((int)(sizeof(parts) / sizeof(parts[0])))
+
+static int add_channel(int number, int is_tx)
+{
+	channel_t *ch = &channels[channels_n];
+	int rc;
+
+	ch->tx = is_tx;
+	ch->number = number;
+	snprintf(ch->path, sizeof(ch->path), "sdr/%s/ch%d", is_tx ? "tx" : "rx", number);
+	ch->c.path = ch->path;
+	ch->c.obj = ch;
+	ch->c.status = is_tx ? tx_channel_fields : rx_channel_fields;
+	ch->c.status_size = sizeof(channel_status_t);
+	ch->c.get_status = channel_get_status;
+	rc = control_add(&ch->c);
+	if (rc == 0)
+		channels_n++;
+	return rc;
+}
+
+int sdr_control_add(void *inst)
+{
+	sdr_channel_state_t channel;
+	sdr_state_t state;
+	int i, rc;
+
+	sdr_control_remove();
+	rc = sdr_get_state(inst, &state);
+	if (rc < 0)
+		return rc;
+	instance = inst;
+	channels = calloc(2 * state.channels + 1, sizeof(*channels));
+	if (!channels)
+		return -ENOMEM;
+	for (i = 0; i < PARTS_N && rc == 0; i++) {
+		if ((parts[i] == &rx || parts[i] == &rx_level || parts[i] == &rx_bias) && !state.rx.used)
+			continue;
+		if ((parts[i] == &tx || parts[i] == &tx_level) && !state.tx.used)
+			continue;
+		/* the level and the DC are the backend's */
+		if ((parts[i] == &rx_level || parts[i] == &rx_bias || parts[i] == &tx_level || parts[i] == &device_clock) && sdr_config->backend)
+			continue;
+		rc = control_add(parts[i]);
+	}
+	for (i = 0; i < state.channels && rc == 0; i++) {
+		sdr_get_channel(inst, i, &channel);
+		if (channel.rx_frequency != 0.0)
+			rc = add_channel(i, 0);
+		if (channel.tx_frequency != 0.0 && rc == 0)
+			rc = add_channel(i, 1);
+	}
+	if (rc < 0)
+		sdr_control_remove();
+	return rc;
+}
+
+void sdr_control_remove(void)
+{
+	int i;
+
+	for (i = 0; i < PARTS_N; i++)
+		control_remove(parts[i]);
+	for (i = 0; i < channels_n; i++)
+		control_remove(&channels[i].c);
+	free(channels);
+	channels = NULL;
+	channels_n = 0;
+	instance = NULL;
+}

@@ -75,6 +75,11 @@ int sdr_rx_overflow = 0;
 
 static int tx_driver;  /* 0=none, 1=uhd, 2=soapy, 3=rpitx */
 static double tx_band_shift, rx_band_shift;	/* the band (channels = 0) above the device's centre: retune keeps it */
+static double tx_centre, rx_centre;	/* middle of the device's stream (Hz), without the upconverter */
+/* counted since sdr_open(); each has one writer */
+static volatile unsigned long rx_overflows, tx_underflows, tx_seq_errors, tx_time_errors;
+static unsigned long rx_overflows_0, tx_underflows_0, tx_seq_errors_0, tx_time_errors_0;	/* at the last reset */
+static long rx_dropped_0, tx_missing_0;
 static int rx_driver;  /* 0=none, 1=uhd, 2=soapy, 4=rtl (librtlsdr), 8=IQ file (sdr_file.c) */
 /* an IQ file's end: every sample of it handed to the ring (the read thread),
  * then all of them read (sdr_read()): a run ends there (sdr_finished()), not
@@ -1917,6 +1922,9 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 	/* Initialize SDR status monitoring */
 	sdr_status_init(channels, 1.0);
 	sdr_status_iq_counters(sdr_config->iq_status);
+	tx_centre = tx_center_frequency;
+	rx_centre = rx_center_frequency;
+	sdr_reset_counters(sdr);
 
 	/* FFT-based spectral measurement is configured from main.c after sdr_open,
 	 * using the same data path as the scan engine (decimated DSP-rate IQ). */
@@ -2014,13 +2022,15 @@ int sdr_set_rx_frequency(double freq)
 		rc = rtl_set_rx_frequency(freq);
 	else
 #endif
-		LOGP(DSDR, LOGL_ERROR, "Cannot set RX frequency: no SDR backend active\n");
+		LOGP(DSDR, LOGL_ERROR, "Cannot set the RX frequency: no RX device is open\n");
 	rx_retune_done = get_time();
 	/* the stream goes on through the retune, its deliveries may not (an
 	 * RTL-SDR's USB transfers: 50 us against the count, measured): the RX
 	 * timeline continues, so what is placed by it (a TX) does not move */
-	if (rc == 0)
+	if (rc == 0) {
 		sdr_tl_continue(&tl_rx);
+		rx_centre = freq - sdr_config->rx_upconverter;
+	}
 	return rc;
 }
 
@@ -2152,17 +2162,23 @@ int sdr_set_rx_rate(void *inst, int rate)
 /* Set TX frequency on the active SDR backend */
 int sdr_set_tx_frequency(double freq)
 {
+	int rc = -ENODEV;
+
 	freq -= tx_band_shift;
 #ifdef HAVE_UHD
 	if (tx_driver == 1)
-		return uhd_set_tx_frequency(freq);
+		rc = uhd_set_tx_frequency(freq);
+	else
 #endif
 #ifdef HAVE_SOAPY
 	if (tx_driver == 2)
-		return soapy_set_tx_frequency(freq);
+		rc = soapy_set_tx_frequency(freq);
+	else
 #endif
-	LOGP(DSDR, LOGL_ERROR, "Cannot set TX frequency: no SDR backend active\n");
-	return -ENODEV;
+		LOGP(DSDR, LOGL_ERROR, "Cannot set the TX frequency: %s\n", tx_driver ? "this device sends on the one it was opened at" : "no TX device is open");
+	if (rc == 0)
+		tx_centre = freq - sdr_config->tx_upconverter;
+	return rc;
 }
 
 /* Get the negotiated sample rate */
@@ -2551,6 +2567,9 @@ fed:				;
 					soapy_tx_poll_events(&u, &sq, &te);
 #endif
 				ev_underflow += u;
+				tx_underflows += u;
+				tx_seq_errors += sq;
+				tx_time_errors += te;
 				/* the device ran dry and went on later: the samples after it are late by as much, unseen */
 				if (u && tl_tx_sent)
 					sdr_tl_restart(&tl_tx);
@@ -3629,6 +3648,7 @@ int sdr_read(void *inst, sample_t **samples, int num, int channels, double *rf_l
 	if (sdr_rx_overflow) {
 		LOGP(DSDR, LOGL_ERROR, "SDR RX overflow!\n");
 		sdr_rx_overflow = 0;
+		rx_overflows++;
 	}
 
 	/* IQ level, status, IQ and spectrum display of the SDR rate IQ */
@@ -3686,6 +3706,7 @@ void sdr_server_poll(void *inst)
 	if (sdr_rx_overflow) {
 		LOGP(DSDR, LOGL_ERROR, "SDR RX overflow!\n");
 		sdr_rx_overflow = 0;
+		rx_overflows++;
 	}
 	/* the ADC level hurts every program's channels: tell the operator */
 	{
@@ -4018,6 +4039,108 @@ int sdr_get_tosend(void *inst, int buffer_size)
 
 
 /* Query SDR capabilities from configured device(s) */
+static const char *driver_name(int driver)
+{
+	switch (driver) {
+	case 1:
+		return "uhd";
+	case 2:
+		return "soapy";
+	case 3:
+		return "rpitx";
+	case 4:
+		return "rtl";
+	case 8:
+		return "file";
+	}
+	return NULL;
+}
+
+int sdr_get_state(void *inst, sdr_state_t *state)
+{
+	sdr_t *sdr = (sdr_t *)inst;
+
+	memset(state, 0, sizeof(*state));
+	if (!sdr)
+		return -ENODEV;
+	state->dsp_rate = sdr->samplerate;
+	state->channels = sdr->channels;
+	state->filter_bank = sdr->use_engine && !sdr->use_client;
+	if (sdr->use_client) {
+		state->rx.used = sdr->port->n_rx > 0;
+		state->tx.used = sdr->port->n_tx > 0;
+		state->rx.driver = state->tx.driver = "backend";
+		state->rx.centre = sdr->client.rx_centre;
+		state->tx.centre = sdr->client.tx_centre;
+	} else {
+		state->rx.used = rx_driver != 0;
+		state->rx.driver = driver_name(rx_driver);
+		state->rx.centre = rx_centre;
+		state->rx.lo_offset = sdr->lo_rx.lo_offset;
+		state->rx.rate = sdr->rx_rate;
+		state->tx.used = tx_driver != 0;
+		state->tx.driver = driver_name(tx_driver);
+		state->tx.centre = tx_centre;
+		state->tx.lo_offset = sdr->lo_tx.lo_offset;
+		state->tx.rate = sdr->tx_rate;
+		if (sdr->rule_rx && state->rx.used)
+			state->rx.usable = 2.0 * sdr_usable_half(sdr->rule_rx, sdr->rx_rate);
+		if (sdr->rule_tx && state->tx.used)
+			state->tx.usable = 2.0 * sdr_usable_half(sdr->rule_tx, sdr->tx_rate);
+		if (!sdr->channels && !sdr->use_engine) {
+			state->rx.band = state->rx.used ? rx_centre + rx_band_shift : 0.0;
+			state->tx.band = state->tx.used ? tx_centre + tx_band_shift : 0.0;
+		}
+	}
+	state->rx_overflows = rx_overflows - rx_overflows_0;
+	state->tx_underflows = tx_underflows - tx_underflows_0;
+	state->tx_seq_errors = tx_seq_errors - tx_seq_errors_0;
+	state->tx_time_errors = tx_time_errors - tx_time_errors_0;
+	if (sdr->port && sdr->port->view) {
+		state->rx_dropped = sdr->port->view->rx_dropped - rx_dropped_0;
+		state->tx_missing = sdr->port->view->tx_missing - tx_missing_0;
+	}
+	/* until enough samples are counted the values are sums */
+	state->bias_running = bias_count >= 0 && bias_count < sdr_config->samplerate;
+	if (bias_count >= sdr_config->samplerate) {
+		state->bias_i = bias_I;
+		state->bias_q = bias_Q;
+	}
+	return 0;
+}
+
+void sdr_reset_counters(void *inst)
+{
+	sdr_t *sdr = (sdr_t *)inst;
+
+	rx_overflows_0 = rx_overflows;
+	tx_underflows_0 = tx_underflows;
+	tx_seq_errors_0 = tx_seq_errors;
+	tx_time_errors_0 = tx_time_errors;
+	rx_dropped_0 = tx_missing_0 = 0;
+	if (sdr && sdr->port && sdr->port->view) {
+		rx_dropped_0 = sdr->port->view->rx_dropped;
+		tx_missing_0 = sdr->port->view->tx_missing;
+	}
+}
+
+int sdr_get_channel(void *inst, int channel, sdr_channel_state_t *state)
+{
+	sdr_t *sdr = (sdr_t *)inst;
+	sdr_chan_t *ch;
+
+	memset(state, 0, sizeof(*state));
+	if (!sdr || channel < 0 || channel >= sdr->channels)
+		return -ENOENT;
+	ch = &sdr->chan[channel];
+	state->rx_frequency = ch->rx_init ? ch->rx_frequency : 0.0;
+	state->tx_frequency = ch->tx_init ? ch->tx_frequency : 0.0;
+	state->rx_bandwidth = (ch->rx_bandwidth > 0.0) ? ch->rx_bandwidth : sdr->bandwidth;
+	state->rx_trim = ch->rx_trim;
+	state->am = ch->am;
+	return 0;
+}
+
 int sdr_query_caps(sdr_caps_t *caps)
 {
 	int rc = 0;

@@ -127,6 +127,41 @@ void sdr_server_mode(int nmax);
 struct sdr_engine *sdr_server_engine(void *inst);
 void sdr_server_poll(void *inst);
 
+/* What one direction of the open SDR does */
+typedef struct sdr_direction_state {
+	int		used;
+	const char	*driver;	/* "uhd", "soapy", "rpitx", "rtl", "file", "backend" */
+	double		centre;		/* middle of the stream (Hz), without the upconverter */
+	double		band;		/* programs that take the whole band: its middle (Hz), else 0 */
+	double		lo_offset;	/* of the local oscillator from the centre (Hz) */
+	int		rate;		/* of the device (S/s), 0 on a backend */
+	double		usable;		/* the usable part of the stream (Hz), 0 on a backend */
+} sdr_direction_state_t;
+
+typedef struct sdr_state {
+	sdr_direction_state_t rx, tx;
+	int		dsp_rate;	/* of the channels (S/s) */
+	int		channels;
+	int		filter_bank;	/* the channels are split by a filter bank */
+	/* since sdr_open() */
+	unsigned long	rx_overflows;	/* times that received samples were lost */
+	unsigned long	tx_underflows, tx_seq_errors, tx_time_errors;	/* the device's events */
+	long		rx_dropped, tx_missing;	/* rows of the filter bank */
+	int		bias_running;	/* the DC of the reception is being measured */
+	double		bias_i, bias_q;	/* and is taken off (1.0 = full scale) */
+} sdr_state_t;
+/* The state of an instance from sdr_open(); 0, or -ENODEV without one */
+int sdr_get_state(void *inst, sdr_state_t *state);
+/* The counters start at zero again */
+void sdr_reset_counters(void *inst);
+/* One channel: its frequencies (Hz), its filter's bandwidth and frequency trim; 0 or -ENOENT */
+typedef struct sdr_channel_state {
+	double		rx_frequency, tx_frequency;	/* 0: not used */
+	double		rx_bandwidth, rx_trim;		/* Hz */
+	int		am;
+} sdr_channel_state_t;
+int sdr_get_channel(void *inst, int channel, sdr_channel_state_t *state);
+
 /* SDR capability information */
 typedef struct sdr_caps {
 	/* Frequency ranges (Hz) - 0 means unknown/unlimited */

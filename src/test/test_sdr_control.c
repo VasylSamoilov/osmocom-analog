@@ -1,0 +1,159 @@
+/* The SDR on the control socket: an IQ file as the device, two channels, read while it runs */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <string.h>
+#include <math.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include "../libsample/sample.h"
+#include "../liblogging/logging.h"
+#include "../liboptions/options.h"
+#include "../libmobile/sender.h"
+#include "../libfm/fm.h"
+#include "../libcontrol/control.h"
+#include "../libsdr/sdr.h"
+#include "../libsdr/sdr_config.h"
+#include "../libsdr/sdr_control.h"
+
+#define RATE	240000
+#define CENTRE	150000000.0
+#define BUFFER	960
+
+/* the main program's part */
+int use_sdr = 1;
+/* the levels of a channel are measured for a transceiver; none while the SDR opens: no displays */
+static int is_open;
+sender_t *get_sender_by_empfangsfrequenz(double freq)
+{
+	static sender_t senders[2];
+
+	return is_open ? &senders[freq > CENTRE] : NULL;
+}
+
+static int fails, fd;
+
+static void check(int ok, const char *what)
+{
+	if (!ok)
+		fails++;
+	printf("%s  %s\n", ok ? "ok  " : "FAIL", what);
+}
+
+static const char *ask(const char *request)
+{
+	static char text[65536];
+	ssize_t n;
+	int i;
+
+	if (send(fd, request, strlen(request), 0) < 0 || send(fd, "\n", 1, 0) < 0)
+		return "";
+	for (i = 0; i < 4; i++) {
+		usleep(6000);
+		control_poll(control_time());
+	}
+	n = recv(fd, text, sizeof(text) - 1, MSG_DONTWAIT);
+	text[(n > 0) ? n : 0] = '\0';
+	return text;
+}
+
+/* the value of an address as a number, NAN if there is none */
+static double get(const char *addr)
+{
+	char request[100];
+	const char *value;
+
+	snprintf(request, sizeof(request), "{\"op\":\"get\",\"addr\":\"%s\"}", addr);
+	value = strstr(ask(request), "\"value\":");
+	if (!value || !strncmp(value + 8, "null", 4))
+		return NAN;
+	return atof(value + 8);
+}
+
+/* 3 s: a carrier 2 kHz above the second channel, 20 dB below full scale */
+static void write_file(const char *name)
+{
+	FILE *fp = fopen(name, "wb");
+	int16_t iq[2];
+	int i;
+
+	if (!fp)
+		exit(1);
+	for (i = 0; i < 3 * RATE; i++) {
+		double phase = 2.0 * M_PI * 27000.0 * i / RATE;
+
+		iq[0] = lrint(3276.7 * cos(phase));
+		iq[1] = lrint(3276.7 * sin(phase));
+		fwrite(iq, sizeof(iq), 1, fp);
+	}
+	fclose(fp);
+}
+
+static int handle_options(int short_option, int argi, char **argv)
+{
+	return sdr_config_handle_options(short_option, argi, argv);
+}
+
+int main(void)
+{
+	char file[] = "test_sdr_control.cs16", path[] = "test_sdr_control.sock";
+	char *argv[] = { "test", "--sdr-rx-file", file, "--sdr-samplerate", "240000", "--sdr-file-centre", "150000000", "--sdr-file-format", "cs16" };
+	double rx[2] = { CENTRE - 25000.0, CENTRE + 25000.0 };
+	struct sockaddr_un a = { .sun_family = AF_UNIX };
+	sample_t *samples[2];
+	double level[2];
+	int am[2] = { 0, 0 }, i;
+	const char *got;
+	void *sdr;
+
+	logging_init();
+	fm_init(0);
+	write_file(file);
+	sdr_config_init();
+	sdr_config_add_options();
+	if (options_command_line(9, argv, handle_options) <= 0 || sdr_configure(48000) <= 0)
+		return 1;
+	sdr = sdr_open(0, NULL, NULL, rx, am, 2, 0.0, 48000, BUFFER, 1.0, 5000.0, 3000.0, 0.0);
+	if (!sdr)
+		return 1;
+	is_open = 1;
+	check(sdr_control_add(sdr) == 0 && control_start("test", "1", "./test_sdr_control.sock") == 0, "offered");
+	fd = socket(AF_UNIX, SOCK_STREAM, 0);
+	strcpy(a.sun_path, path);
+	if (connect(fd, (struct sockaddr *)&a, sizeof(a)) < 0)
+		return 1;
+
+	got = ask("{\"op\":\"hello\"}");
+	check(strstr(got, "\"sdr\",\"sdr/rx\",\"sdr/rx/level\",\"sdr/bias\",\"sdr/clock\",\"sdr/rx/ch0\",\"sdr/rx/ch1\"]") != NULL, "the components of a receiver");
+	check(isnan(get("sdr/rx/level.peak")), "no level before the start");
+	sdr_start(sdr);
+	for (i = 0; i < 2; i++)
+		samples[i] = calloc(BUFFER, sizeof(sample_t));
+	for (i = 0; i < 150; i++) {
+		usleep(10000);
+		sdr_read(sdr, samples, BUFFER, 2, level);
+		control_poll(control_time());
+	}
+	check(get("sdr/rx.centre") == CENTRE && get("sdr/rx.stream_rate") == RATE && get("sdr.channels") == 2 && get("sdr.dsp_rate") == 48000, "the device");
+	check(strstr(ask("{\"op\":\"get\",\"addr\":\"sdr/rx.driver\"}"), "\"value\":\"file\"") != NULL, "is a file");
+	check(strstr(ask("{\"op\":\"get\",\"addr\":\"sdr/rx.file\"}"), "\"value\":\"test_sdr_control.cs16\"") != NULL, "with its name");
+	check(get("sdr/rx/ch0.freq") == rx[0] && get("sdr/rx/ch1.freq") == rx[1], "the frequencies of the channels");
+	check(fabs(get("sdr/rx/level.peak") + 20.0) < 0.1 && fabs(get("sdr/rx/level.rms") + 20.0) < 0.1, "the level of the carrier, -20 dBFS");
+	check(fabs(get("sdr/rx/ch1.offset") - 2000.0) < 50.0, "its offset in the channel, 2 kHz");
+	check(get("sdr/rx/ch1.level") > get("sdr/rx/ch0.level") + 30.0, "the other channel is quiet");
+	check(strstr(ask("{\"op\":\"set\",\"addr\":\"sdr/rx.gain\",\"value\":10}"), "\"error\":\"ENOTSUP\"") != NULL, "a setting for the start only is refused");
+	check(strstr(ask("{\"op\":\"do\",\"addr\":\"sdr/bias.calibrate\"}"), "\"ok\":true")
+	      && strstr(ask("{\"op\":\"get\",\"addr\":\"sdr/bias.running\"}"), "\"value\":true"), "the DC measurement starts");
+
+	sdr_control_remove();
+	check(strstr(ask("{\"op\":\"hello\"}"), "\"components\":[]") != NULL, "nothing is offered after the end");
+	sdr_close(sdr);
+	control_stop();
+	close(fd);
+	unlink(file);
+	fm_exit();
+	printf("%s\n", fails ? "FAILED" : "all passed");
+	return fails != 0;
+}
