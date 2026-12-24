@@ -297,6 +297,13 @@ static void print_list(const json_node_t *answer)
 				print_item("", a, 0);
 			}
 		}
+		if ((part = json_get(c, "streams")))
+			printf(" streams\n");
+		for (n = part ? part->child : NULL; n; n = n->next) {
+			printf("  %s.%s  (%s channel%s, %s per second%s%s)\n", path, text_of(n, "name"), text_of(n, "channels"),
+			       strcmp(text_of(n, "channels"), "1") ? "s" : "", text_of(n, "rate"), text_of(n, "unit")[0] ? ", " : "", text_of(n, "unit"));
+			print_help_text(n);
+		}
 	}
 }
 
