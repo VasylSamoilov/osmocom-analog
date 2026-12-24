@@ -18,6 +18,7 @@
 #include "../libsdr/sdr.h"
 #include "../libsdr/sdr_config.h"
 #include "../libsdr/sdr_control.h"
+#include "../libsdr/sdr_spectrum.h"
 #include "../libsdr/sdr_cal.h"
 
 #define RATE	240000
@@ -236,6 +237,34 @@ static void calibration(void *sdr)
 	rmdir(dir);
 }
 
+/* 27 kHz are 115.2 of the 1024 parts of the band; the DC is in the middle */
+static void spectrum_stream(void *sdr, sample_t **samples)
+{
+	static float level[SDR_SPECTRUM_BINS];
+	double others = -200.0;
+	int i, loudest = 0;
+	stream_reader_t r;
+	size_t n;
+
+	if (open_stream("sdr/rx.spectrum", &r) < 0) {
+		check(0, "the spectrum as a stream");
+		return;
+	}
+	receive(sdr, samples, 20);
+	n = stream_read(&r, level, 1);
+	check(r.rate == 10 && r.channels == SDR_SPECTRUM_BINS && n == 1, "the spectrum as a stream");
+	for (i = 0; i < SDR_SPECTRUM_BINS; i++) {
+		if (level[i] > level[loudest])
+			loudest = i;
+		if (abs(i - 627) > 10 && abs(i - 512) > 10 && level[i] > others)
+			others = level[i];
+	}
+	printf("      carrier %.2f dBFS in %d, DC %.2f dBFS, others below %.1f dBFS\n", level[loudest], loudest, level[512], others);
+	check(loudest == 627 && fabs(level[627] + 20.2) < 0.2 && fabs(level[512] - 20.0 * log10(0.05)) < 0.1 && others < -80.0, "carrier and DC, at their levels");
+	stream_reader_close(&r);
+	ask("{\"op\":\"unstream\",\"addr\":\"sdr/rx.spectrum\"}");
+}
+
 /* the carrier is 27 kHz above the centre, -20 dBFS, with DC */
 static void iq_stream(void *sdr, sample_t **samples)
 {
@@ -313,6 +342,7 @@ int main(void)
 	check(strstr(ask("{\"op\":\"do\",\"addr\":\"sdr/bias.clear\"}"), "\"ok\":true") && get("sdr/bias.i") == 0.0
 	      && strstr(ask("{\"op\":\"get\",\"addr\":\"sdr/bias.running\"}"), "\"value\":false"), "and no longer taken off after clear");
 	iq_stream(sdr, samples);
+	spectrum_stream(sdr, samples);
 	recording(sdr, samples);
 	calibration(sdr);
 

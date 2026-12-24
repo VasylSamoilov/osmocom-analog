@@ -16,6 +16,7 @@
 #include "sdr_cal.h"
 #include "sdr_backend.h"
 #include "sdr_file.h"
+#include "sdr_spectrum.h"
 
 #define TEXT_MAX	256
 
@@ -901,12 +902,26 @@ static const control_component_t device = {
 };
 static control_stream_t rx_streams[] = {
 	{ .name = "iq", .help = "the samples of the device, I and Q, 1 is full scale", .channels = 2 },
+	{ .name = "spectrum", .help = "a frame has the levels from the lowest frequency on, half of them below the centre; 0 is a carrier at full scale",
+	  .unit = "dBFS", .channels = SDR_SPECTRUM_BINS, .rate = SDR_SPECTRUM_RATE },
 	{ .name = NULL }
 };
+static sdr_spectrum_t spectrum;
 
 static void iq_tap(const float *iq, int num)
 {
+	int used;
+
 	control_stream_frames(&rx_streams[0], iq, num);
+	if (!rx_streams[1].holders) {
+		if (spectrum.pos || spectrum.frame)
+			sdr_spectrum_reset(&spectrum);
+		return;
+	}
+	for (; num; iq += 2 * used, num -= used) {
+		if (sdr_spectrum_feed(&spectrum, iq, num, &used))
+			control_stream_frames(&rx_streams[1], spectrum.level, 1);
+	}
 }
 
 static const control_component_t rx = {
@@ -1063,6 +1078,7 @@ int sdr_control_add(void *inst)
 	instance = inst;
 	/* nobody reads the samples of a receiver that is only the clock of the transmitter */
 	rx_streams[0].name = sdr_config->rx_clock_only ? NULL : "iq";
+	rx_streams[1].name = "spectrum";
 	channels = calloc(2 * state.channels + 1, sizeof(*channels));
 	if (!channels)
 		return -ENOMEM;
@@ -1077,6 +1093,8 @@ int sdr_control_add(void *inst)
 		rc = control_add(parts[i].c);
 		if (rc == 0 && parts[i].c == &rx) {
 			rx_streams[0].rate = state.rx.rate;
+			if (sdr_spectrum_init(&spectrum, state.rx.rate) < 0)
+				rx_streams[1].name = NULL;
 			sdr_set_iq_tap(iq_tap);
 		}
 	}
