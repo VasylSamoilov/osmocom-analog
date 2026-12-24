@@ -890,7 +890,7 @@ static const char *const speed_choices[] = { "default", "512", "1200", "2400", N
 static const setting_t page_args[] = {
 	{ ARG(to), .type = SETTING_STRING, .max = 16, .help = "RIC and an optional function, 1234567B" },
 	{ ARG(type), .type = SETTING_ENUM, .choices = pocsag_msg_type_names, .help = "auto: from the text" },
-	{ ARG(text), .type = SETTING_STRING, .max = 4096, .help = "UTF-8" },
+	{ ARG(text), .type = SETTING_STRING, .max = 4096, .help = "UTF-8, control characters also as <LF>" },
 	{ ARG(charset), .type = SETTING_STRING, .max = 64, .help = "codepage of the text (--charset list), empty: that of the program" },
 	{ ARG(repeat), .type = SETTING_INT, .min = 0, .max = 10, .range = SETTING_REFUSE, .help = "transmissions after the first one" },
 	{ ARG(interval), .type = SETTING_DOUBLE, .def = 10, .min = 0.1, .max = 86400, .range = SETTING_REFUSE, .unit = "s", .help = "between transmissions" },
@@ -909,6 +909,7 @@ static int run_page(void __attribute__((unused)) *obj, const void *args, json_ou
 		.speed = a->speed ? atoi(speed_choices[a->speed]) : 0,
 		.polarity = (a->polarity == 1) ? -1.0 : (a->polarity == 2) ? 1.0 : 0.0,
 	};
+	char text[sizeof(a->text)];
 	int rc;
 
 	if (!pocsag || !pocsag->tx) {
@@ -921,7 +922,9 @@ static int run_page(void __attribute__((unused)) *obj, const void *args, json_ou
 		return -EINVAL;
 	}
 	snprintf(page.to, sizeof(page.to), "%s", a->to);
-	rc = pocsag_page(&page, a->text, strlen(a->text), why, len);
+	/* the control characters as they are shown: <LF> */
+	rc = scan_message(a->text, strlen(a->text), text, sizeof(text));
+	rc = pocsag_page(&page, text, rc, why, len);
 	if (rc < 0)
 		return rc;
 	json_integer(result, "msg", rc);

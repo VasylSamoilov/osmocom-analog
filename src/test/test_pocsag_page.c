@@ -119,11 +119,15 @@ int main(void)
 	check(strstr(ask("{\"op\":\"do\",\"addr\":\"pocsag/queue/1.cancel\"}"), "\"ok\":true") && !queued(1234567) && is(".waiting", "1") && is(".cancelled", "1"), "the repeat is cancelled");
 	check(strstr(ask("{\"op\":\"do\",\"addr\":\"pocsag/queue/2.cancel\"}"), "\"ok\":true") && is(".waiting", "0"), "and the other message");
 
+	page("\"to\":\"202\",\"text\":\"a<LF>b\"");
+	msg = queued(202);
+	check(msg && msg->data_length == 3 && msg->data[1] == '\n' && strstr(ask("{\"op\":\"do\",\"addr\":\"pocsag/queue/3.cancel\"}"), "\"ok\":true"), "a control character by its name");
+
 	page("\"to\":\"201\"");
 	check(queued(201) && queued(201)->msg_type == POCSAG_MSG_TYPE_TONE, "no text: a tone");
 	for (i = 0; i < 1000 && queued(201); i++)
 		get_codeword(&pocsag);
-	check(is(".waiting", "0") && is(".sent", "2") && strstr(ask("{\"op\":\"get\",\"addr\":\"pocsag/queue/3\"}"), "ENOENT"), "sent and gone");
+	check(is(".waiting", "0") && is(".sent", "2") && strstr(ask("{\"op\":\"get\",\"addr\":\"pocsag/queue/4\"}"), "ENOENT"), "sent and gone");
 
 	pages_close();
 	control_stop();
