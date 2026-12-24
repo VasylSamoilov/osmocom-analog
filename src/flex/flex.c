@@ -2789,6 +2789,26 @@ static int flex_get_next_frame_network(flex_t *flex)
 	 * and unpacked messages remain in the queue for the next
 	 * frame. */
 
+		/* Per-frame capcode usage counter.
+		 * Tracks how many times each capcode has been
+		 * packed into this frame across all phases.
+		 * Simple linear scan — adequate for typical
+		 * frame sizes (< 256 candidates). */
+		struct { uint64_t cap; int count; } cap_usage[FLEX_MAX_CANDIDATES];
+		int n_cap_usage = 0;
+
+		/* Per-phase priority address word counter.
+		 * BIW1 p field is 4 bits (0-15), so each phase can
+		 * hold at most FLEX_BIW1_PRIO_MASK words of priority
+		 * addresses.  A short priority address = 1 word,
+		 * a long priority address = 2 words. */
+		int phase_prio_words[FLEX_MAX_PHASES];
+		{
+			int pp;
+			for (pp = 0; pp < FLEX_MAX_PHASES; pp++)
+				phase_prio_words[pp] = 0;
+		}
+
 		/* Five-pass collection */
 		int pass;
 		for (pass = 0; pass < 5; pass++) {
@@ -3115,26 +3135,6 @@ static int flex_get_next_frame_network(flex_t *flex)
 			 *     FIW t-field can be computed after collection. */
 			{
 				int i;
-				/* Per-frame capcode usage counter.
-				 * Tracks how many times each capcode has been
-				 * packed into this frame across all phases.
-				 * Simple linear scan — adequate for typical
-				 * frame sizes (< 256 candidates). */
-				struct { uint64_t cap; int count; } cap_usage[FLEX_MAX_CANDIDATES];
-				int n_cap_usage = 0;
-
-				/* Per-phase priority address word counter.
-				 * BIW1 p field is 4 bits (0-15), so each phase can
-				 * hold at most FLEX_BIW1_PRIO_MASK words of priority
-				 * addresses.  A short priority address = 1 word,
-				 * a long priority address = 2 words. */
-				int phase_prio_words[FLEX_MAX_PHASES];
-				{
-					int pp;
-					for (pp = 0; pp < FLEX_MAX_PHASES; pp++)
-						phase_prio_words[pp] = 0;
-				}
-
 				for (i = 0; i < n_sorted; i++) {
 					flex_msg_t *m = sorted[i];
 					int is_long = (m->capcode >= FLEX_LONG_ADDR_MIN

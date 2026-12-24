@@ -230,6 +230,36 @@ static void check_system(const char *what, char method, int length, int expect_b
 		flex_msg_destroy(flex.msg_list);
 }
 
+/* Messages with this first character that are still to be sent */
+static int left(char c)
+{
+	const flex_msg_t *msg;
+	int count = 0;
+
+	for (msg = flex.msg_list; msg; msg = msg->next)
+		count += (msg->data[0] == c && !msg->fragment_sent);
+	return count;
+}
+
+/* An address is in a frame twice at most, priority messages included */
+static void check_address_twice(void)
+{
+	int i, frames, most = 0;
+
+	for (i = 0; i < 6; i++)
+		flex_msg_create(&flex, 1234567, FLEX_MSG_TYPE_NUMERIC, "1", 1)->priority = i & 1;
+	for (frames = 0; flex.msg_list && frames < 100; frames++) {
+		int before = left('1');
+
+		flex_get_next_frame(&flex);
+		sample_clock_advance(15, 8);
+		if (before - left('1') > most)
+			most = before - left('1');
+	}
+	fails += (most != 2 || frames != 3);
+	printf("%s  six messages to one address: %d frames, %d in a frame at most\n", (most == 2 && frames == 3) ? "ok  " : "FAIL", frames, most);
+}
+
 int main(void)
 {
 	logging_init();
@@ -273,6 +303,7 @@ int main(void)
 
 	flex.num_transmissions = 1;
 	check_choice();
+	check_address_twice();
 	go_to(1);
 	check_leaves("a tone message to a group", FLEX_MSG_TYPE_TONE, 1, 0, 10);
 	check_system("a system message by block information and address", 'b', 20, 1, 1);
