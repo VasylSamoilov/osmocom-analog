@@ -175,6 +175,13 @@ int main(void)
 	frame(3);
 	check(!flex.msg_list && is(0, "sent", "6"), "sent once");
 
+	page("\"to\":\"1234567\",\"text\":\"x\"");
+	page("\"to\":\"1234569\",\"text\":\"x\"");
+	frame(7);
+	check(is(0, "waiting", "1"), "each of two in four frames");
+	frame(1);
+	check(is(0, "waiting", "0") && is(0, "sent", "8"), "both are sent");
+
 	pages_close();
 	control_stop();
 	close(fd);

@@ -4195,7 +4195,7 @@ int flex_get_next_frame(flex_t *flex)
 				/* All 4 passes done — destroy message */
 				pages_sent(&msg->page);
 				flex_msg_destroy(msg);
-				flex->idle_count = 4;
+				flex->idle_count = 0;
 			} else {
 				flex->idle_count = pass + 1;
 			}
