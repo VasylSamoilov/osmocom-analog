@@ -52,7 +52,8 @@ fields or actions. A path without a name means everything of that component and 
 | `sdr/rx/level`, `sdr/tx/level` | peak, rms, clipping, DC and noise of the last second |
 | `sdr/rx/ch<n>`, `sdr/tx/ch<n>` | frequency, level, offset, deviation, carrier on |
 | `sdr/rpitx` | with rpitx: drive level, keying, ratio of two carriers |
-| `sdr/bias` | the DC of the receiver; `calibrate` measures it and takes it off |
+| `sdr/bias` | the DC of the receiver; `calibrate` measures it and takes it off, `clear` takes nothing off again |
+| `sdr/rx/record`, `sdr/tx/record` | the samples of the device into a file: set `file` to start, empty to stop; `next_file` goes on in a new one |
 | `sdr/clock` | reference and lock of the device's clock, temperature |
 
 What can be changed while the program runs:
@@ -64,10 +65,16 @@ What can be changed while the program runs:
 | `sdr/rx.antenna`, `sdr/tx.antenna` | one of `antennas`; not with `--sdr-rx-rtl` |
 | `sdr/rx.ppm`, `sdr/tx.ppm` | the frequency correction. A USRP changes it without a gap, other devices are tuned anew. A trim by `--sdr-clock-trim` starts anew from it |
 | `sdr/rpitx.drive`, `sdr/rpitx.keying` | rpitx: the drive level of the pin (0 to 7), and whether the level of the samples switches the carrier |
+| `sdr/rx/record.file`, `sdr/tx/record.file` | a recording of the samples; also with an IQ file |
 
-A device may round a value: the answer has the one in use. An IQ file has none of these, rpitx
-only its own. Several settings of a component can be given as one change
+A device may round a value: the answer has the one in use. An IQ file has none of these
+except the recording, rpitx only its own and the recording. Several settings of a component can be given as one change
 (`osmo-ctl osmoradio set sdr/rx antenna=RX2 gain=40`): if one is refused, none is changed.
+
+A recording (`.wav`, `.sdriq`, `.sigmf-meta`) is written with the rights of the program, into a file
+that must not exist yet (unless the program was started with `--overwrite`). If the disk gets full,
+`state` tells it and the program goes on, unlike with `--write-iq-rx-wave`. A file has one centre
+frequency: after the device was tuned elsewhere, `next_file` gives one with the new centre.
 
 `osmo-ctl <program> list sdr` shows it for the device in use: `restart` stands at what can only be
 given at the start.
@@ -96,8 +103,9 @@ the device's settings, level, DC and clock are at the backend. `osmo-sdr-backend
     osmo-ctl osmoradio do sdr/tx/ch0/keying.play file=/home/me/message.wav
 
 `list` tells how a setting applies: `live` (while running), `reinit` (with a short gap) or `restart`
-(only by the command line at the start; a `set` is refused with `ENOTSUP`). The settings of the SDR
-are all `restart` at present, those of the stations `live` or `reinit`.
+(only by the command line at the start; a `set` is refused with `ENOTSUP`). Of the
+SDR the settings in the table above are `live`, the others `restart`; those of the stations are
+`live` or `reinit`.
 
 ## Protocol
 
@@ -107,8 +115,8 @@ if given, comes back in the answer.
     {"id":1,"op":"get","addr":"sdr/rx.rate"}
     {"id":1,"ok":true,"value":250000}
 
-    {"id":2,"op":"set","addr":"sdr/rx.gain","value":30}
-    {"id":2,"ok":false,"error":"ENOTSUP","reason":"gain: only at the start of the program"}
+    {"id":2,"op":"set","addr":"sdr/rx.rate","value":500000}
+    {"id":2,"ok":false,"error":"ENOTSUP","reason":"rate: only at the start of the program"}
 
 | `op` | members | answer |
 |---|---|---|

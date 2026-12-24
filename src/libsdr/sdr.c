@@ -24,6 +24,7 @@ enum paging_signal;
 #include <stdint.h>
 #include <string.h>
 #include <errno.h>
+#include <sys/stat.h>
 #include <math.h>
 #include <limits.h>
 #define __USE_GNU
@@ -236,6 +237,124 @@ typedef struct sdr_chan {
 	long long	rx_off_last;	/* ... when the last burst was taken */
 } sdr_chan_t;
 
+/* An IQ recording at the SDR rate, of what the device sends or receives. The streaming threads
+ * write it; it is started and stopped by the main thread while they run. */
+typedef struct iq_record {
+	wave_rec_t	*rec;		/* NULL: none */
+	char		name[256];
+	double		centre;		/* of the file (Hz) */
+	int		moved;		/* the device was tuned elsewhere since */
+	wave_rec_t	*ending;	/* the last one, written to its end by a thread of its own */
+	pthread_t	ending_thread;
+} iq_record_t;
+
+static iq_record_t iq_records[2];	/* RX, TX */
+static pthread_mutex_t iq_records_lock = PTHREAD_MUTEX_INITIALIZER;	/* held for a block at most */
+
+static void record_iq(int tx, const float *iq, int num, sample_t *spl_i, sample_t *spl_q)
+{
+	sample_t *spl_list[2] = { spl_i, spl_q };
+	iq_record_t *r = &iq_records[tx];
+	int s;
+
+	if (!__atomic_load_n(&r->rec, __ATOMIC_ACQUIRE))
+		return;
+	for (s = 0; s < num; s++) {
+		spl_i[s] = iq[2 * s];
+		spl_q[s] = iq[2 * s + 1];
+	}
+	pthread_mutex_lock(&iq_records_lock);
+	if (r->rec && __atomic_load_n(&r->rec->fp, __ATOMIC_ACQUIRE))
+		wave_write(r->rec, spl_list, num);
+	pthread_mutex_unlock(&iq_records_lock);
+}
+
+static void *record_end(void *arg)
+{
+	wave_destroy_record(arg);
+	return NULL;
+}
+
+/* the last recording that was stopped is in its file */
+static void record_wait(iq_record_t *r)
+{
+	if (!r->ending)
+		return;
+	pthread_join(r->ending_thread, NULL);
+	free(r->ending);
+	r->ending = NULL;
+}
+
+/* another recording or none (NULL) in place of the one that runs, which is written to its end */
+static void record_swap(iq_record_t *r, wave_rec_t *rec)
+{
+	wave_rec_t *old = r->rec;
+
+	pthread_mutex_lock(&iq_records_lock);
+	__atomic_store_n(&r->rec, rec, __ATOMIC_RELEASE);
+	pthread_mutex_unlock(&iq_records_lock);
+	if (!old)
+		return;
+	record_wait(r);
+	if (pthread_create(&r->ending_thread, NULL, record_end, old) == 0) {
+		r->ending = old;
+	} else {
+		wave_destroy_record(old);
+		free(old);
+	}
+}
+
+static void record_stop(int tx, int wait)
+{
+	record_swap(&iq_records[tx], NULL);
+	if (wait)
+		record_wait(&iq_records[tx]);
+}
+
+static int record_start(int tx, const char *file, int rate, double centre, int may_fail)
+{
+	iq_record_t *r = &iq_records[tx];
+	wave_rec_opts_t o;
+	wave_rec_t *rec;
+	int rc;
+
+	rec = calloc(1, sizeof(*rec));
+	if (!rec)
+		return -ENOMEM;
+	memset(&o, 0, sizeof(o));
+	o.container = wave_container_of_name(file);
+	o.iq = 1;
+	o.centre_freq = centre;
+	o.may_fail = may_fail;
+	rc = wave_create_record_opts(rec, file, rate, 2, 1.0, &o);
+	if (rc < 0) {
+		free(rec);
+		return rc;
+	}
+	record_swap(r, rec);
+	snprintf(r->name, sizeof(r->name), "%s", file);
+	r->centre = centre;
+	r->moved = 0;
+	LOGP(DSDR, LOGL_INFO, "Recording %s IQ (%d S/s, centre %.6f MHz) to: %s\n", tx ? "TX" : "RX", rate, centre / 1e6, file);
+	return 0;
+}
+
+/* The device is tuned elsewhere: a file has one centre, the next one gets the new */
+static void record_retuned(int tx, double centre)
+{
+	iq_record_t *r = &iq_records[tx];
+
+	if (!r->rec)
+		return;
+	wave_rec_set_centre(r->rec, centre);
+	if (fabs(centre - r->centre) < 0.5)
+		return;
+	if (!r->moved)
+		LOGP(DSDR, LOGL_NOTICE, "The %s IQ recording goes on at %.6f MHz, but its file says %.6f MHz: only a new file (SIGHUP, a split) has the new centre.\n",
+		     tx ? "TX" : "RX", centre / 1e6, r->centre / 1e6);
+	r->moved = 1;
+}
+
 typedef struct sdr {
 	int		threads;	/* use threads */
 	int		tx_rate;	/* SDR sample rate of TX */
@@ -250,8 +369,6 @@ typedef struct sdr {
 	int		samplerate;	/* sample rate of audio data (DSP rate) */
 	int		buffer_size;	/* buffer in audio samples */
 	double		interval;	/* how often to process the loop */
-	wave_rec_t	wave_rx_rec;	/* IQ recording at the SDR rate */
-	wave_rec_t	wave_tx_rec;
 	float		*modbuff;	/* DSP rate IQ of one channel (interleaved float) */
 	sample_t	*modbuff_I;
 	sample_t	*modbuff_Q;
@@ -1732,33 +1849,13 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 
 	/* IQ wave recordings at the SDR rate (sent to / received from the device), with the centre
 	 * frequency and the start time (WAV auxi, .sdriq, SigMF): an IQ file device reads them back */
-	if (tx_frequency && sdr_config->write_iq_tx_wave) {
-		wave_rec_opts_t o;
-
-		memset(&o, 0, sizeof(o));
-		o.container = wave_container_of_name(sdr_config->write_iq_tx_wave);
-		o.iq = 1;
-		o.centre_freq = tx_center_frequency;
-		rc = wave_create_record_opts(&sdr->wave_tx_rec, sdr_config->write_iq_tx_wave, sdr->tx_rate, 2, 1.0, &o);
-		if (rc < 0) {
-			LOGP(DSDR, LOGL_ERROR, "Failed to create TX WAVE recording instance!\n");
-			goto error;
-		}
-		LOGP(DSDR, LOGL_INFO, "Recording TX IQ (%d S/s, centre %.6f MHz) to: %s\n", sdr->tx_rate, tx_center_frequency / 1e6, sdr_config->write_iq_tx_wave);
+	if (tx_frequency && sdr_config->write_iq_tx_wave && record_start(1, sdr_config->write_iq_tx_wave, sdr->tx_rate, tx_center_frequency, 0) < 0) {
+		LOGP(DSDR, LOGL_ERROR, "Failed to create TX WAVE recording instance!\n");
+		goto error;
 	}
-	if (rx_frequency && sdr_config->write_iq_rx_wave) {
-		wave_rec_opts_t o;
-
-		memset(&o, 0, sizeof(o));
-		o.container = wave_container_of_name(sdr_config->write_iq_rx_wave);
-		o.iq = 1;
-		o.centre_freq = rx_center_frequency;
-		rc = wave_create_record_opts(&sdr->wave_rx_rec, sdr_config->write_iq_rx_wave, sdr->rx_rate, 2, 1.0, &o);
-		if (rc < 0) {
-			LOGP(DSDR, LOGL_ERROR, "Failed to create RX WAVE recording instance!\n");
-			goto error;
-		}
-		LOGP(DSDR, LOGL_INFO, "Recording RX IQ (%d S/s, centre %.6f MHz) to: %s\n", sdr->rx_rate, rx_center_frequency / 1e6, sdr_config->write_iq_rx_wave);
+	if (rx_frequency && sdr_config->write_iq_rx_wave && record_start(0, sdr_config->write_iq_rx_wave, sdr->rx_rate, rx_center_frequency, 0) < 0) {
+		LOGP(DSDR, LOGL_ERROR, "Failed to create RX WAVE recording instance!\n");
+		goto error;
 	}
 
 	/* IQ and spectrum display of the SDR rate IQ */
@@ -2051,6 +2148,7 @@ int sdr_set_rx_frequency(double freq)
 	if (rc == 0) {
 		sdr_tl_continue(&tl_rx);
 		rx_centre = freq - sdr_config->rx_upconverter;
+		record_retuned(0, rx_centre);
 	}
 	return rc;
 }
@@ -2135,6 +2233,8 @@ int sdr_set_rx_rate(void *inst, int rate)
 		why = "no LO offset (it was planned for the rate of the open)";
 	else if (rate > sdr->rx_rate_open || rate <= 0)
 		why = "at most the rate of the open (the buffers are sized for it)";
+	else if (iq_records[0].rec)
+		why = "an IQ recording has one rate";
 	if (why) {
 		LOGP(DSDR, LOGL_ERROR, "Cannot change the RX rate to %d S/s without reopening: %s\n", rate, why);
 		return -ENOTSUP;
@@ -2198,8 +2298,10 @@ int sdr_set_tx_frequency(double freq)
 	else
 #endif
 		LOGP(DSDR, LOGL_ERROR, "Cannot set the TX frequency: %s\n", tx_driver ? "this device sends on the one it was opened at" : "no TX device is open");
-	if (rc == 0)
+	if (rc == 0) {
 		tx_centre = freq - sdr_config->tx_upconverter;
+		record_retuned(1, tx_centre);
+	}
 	return rc;
 }
 
@@ -2362,6 +2464,75 @@ int sdr_set_antenna(int tx, const char *antenna)
 		sdr_config->rx_antenna = in_use[0];
 	LOGP(DSDR, LOGL_NOTICE, "%s antenna is '%s'.\n", tx ? "TX" : "RX", name);
 	return 0;
+}
+
+int sdr_set_record(void *inst, int tx, const char *file)
+{
+	sdr_t *sdr = (sdr_t *)inst;
+	const char **config = tx ? &sdr_config->write_iq_tx_wave : &sdr_config->write_iq_rx_wave;
+	struct stat st;
+	int rc;
+
+	tx = !!tx;
+	if (!sdr || sdr->use_client || !(tx ? tx_driver : rx_driver))
+		return -ENODEV;
+	if (file && file[0]) {
+		if (strlen(file) >= sizeof(iq_records[0].name))
+			return -ENAMETOOLONG;
+		/* a pipe would wait for its reader */
+		if (!strcmp(file, "-") || (stat(file, &st) == 0 && !S_ISREG(st.st_mode)))
+			return -EINVAL;
+		if (!strcmp(file, iq_records[tx].name)) {
+			if (iq_records[tx].rec)
+				return -EEXIST;
+			record_wait(&iq_records[tx]);
+		}
+		rc = record_start(tx, file, tx ? sdr->tx_rate : sdr->rx_rate, tx ? tx_centre : rx_centre, 1);
+		if (rc < 0)
+			return rc;
+		*config = iq_records[tx].name;
+	} else {
+		record_stop(tx, 0);
+		*config = NULL;
+	}
+	return 0;
+}
+
+int sdr_get_record(void *inst, int tx, sdr_record_state_t *state)
+{
+	sdr_t *sdr = (sdr_t *)inst;
+	iq_record_t *r = &iq_records[!!tx];
+	uint64_t dropped;
+
+	memset(state, 0, sizeof(*state));
+	if (!sdr || sdr->use_client || !(tx ? tx_driver : rx_driver))
+		return -ENODEV;
+	if (!r->rec)
+		return 0;
+	pthread_mutex_lock(&iq_records_lock);
+	state->on = 1;
+	state->error = wave_rec_status(r->rec, &dropped);
+	state->dropped = dropped;
+	state->seconds = (double)r->rec->written / r->rec->samplerate;
+	pthread_mutex_unlock(&iq_records_lock);
+	return 0;
+}
+
+int sdr_record_next(void *inst, int tx)
+{
+	iq_record_t *r = &iq_records[!!tx];
+	int rc;
+
+	if (!inst || !r->rec)
+		return -ENOENT;
+	pthread_mutex_lock(&iq_records_lock);
+	rc = (wave_rec_status(r->rec, NULL) < 0) ? -EIO : wave_rec_next(r->rec, NULL, 0);
+	pthread_mutex_unlock(&iq_records_lock);
+	if (rc == 0) {
+		r->centre = tx ? tx_centre : rx_centre;
+		r->moved = 0;
+	}
+	return rc;
 }
 
 /* Get the negotiated sample rate */
@@ -2569,15 +2740,7 @@ static void *sdr_write_child(void *arg)
 			/* keep the sum within the range of the device */
 			for (s = 0; s < 2 * num; s++)
 				sdr->thread_write.buffer2[s] *= LIMIT_IQ_LEVEL;
-			if (sdr->wave_tx_rec.fp) {
-				sample_t *spl_list[2] = { sdr->wavespl0, sdr->wavespl1 };
-
-				for (s = 0; s < num; s++) {
-					spl_list[0][s] = sdr->thread_write.buffer2[2 * s];
-					spl_list[1][s] = sdr->thread_write.buffer2[2 * s + 1];
-				}
-				wave_write(&sdr->wave_tx_rec, spl_list, num);
-			}
+			record_iq(1, sdr->thread_write.buffer2, num, sdr->wavespl0, sdr->wavespl1);
 			sdr_status_tx_iq_accumulate(sdr->thread_write.buffer2, num);
 			goto send_it;
 		}
@@ -3022,15 +3185,8 @@ static void *sdr_read_child(void *arg)
 				sdr_bias(sdr->thread_read.buffer2, count);
 			got = count;
 			/* IQ wave at the SDR rate: the recording keeps what goes into the ring */
-			if (count > 0 && sdr->wave_rx_rec.fp) {
-				sample_t *spl_list[2] = { wav_i, wav_q };
-
-				for (s = 0; s < count; s++) {
-					wav_i[s] = sdr->thread_read.buffer2[2 * s];
-					wav_q[s] = sdr->thread_read.buffer2[2 * s + 1];
-				}
-				wave_write(&sdr->wave_rx_rec, spl_list, count);
-			}
+			if (count > 0)
+				record_iq(0, sdr->thread_read.buffer2, count, wav_i, wav_q);
 			if (count > 0) {
 				thr_total_written += count;
 #ifdef DEBUG_BUFFER
@@ -3355,8 +3511,8 @@ void sdr_close(void *inst)
 		free(sdr->rx_lin);
 		free(sdr->rx_gap_zero);
 		free(sdr->tx_sum);
-		wave_destroy_record(&sdr->wave_rx_rec);
-		wave_destroy_record(&sdr->wave_tx_rec);
+		record_stop(0, 1);
+		record_stop(1, 1);
 		if (sdr->chan) {
 			int c;
 
@@ -3419,7 +3575,7 @@ int sdr_write(void *inst, sample_t **samples, uint8_t **power, int num, enum pag
 {
 	sdr_t *sdr = (sdr_t *)inst;
 	float *buff = NULL;
-	int c, s, ss;
+	int c, s;
 	int sent = 0;
 
 	/* Safety check: don't write if TX is not configured (rx_only mode) */
@@ -3543,14 +3699,7 @@ int sdr_write(void *inst, sample_t **samples, uint8_t **power, int num, enum pag
 	} else
 		sdr_status_tx_iq_accumulate(buff, sent);
 
-	if (sdr->wave_tx_rec.fp) {
-		sample_t *spl_list[2] = { sdr->wavespl0, sdr->wavespl1 };
-		for (s = 0, ss = 0; s < sent; s++) {
-			spl_list[0][s] = buff[ss++];
-			spl_list[1][s] = buff[ss++];
-		}
-		wave_write(&sdr->wave_tx_rec, spl_list, sent);
-	}
+	record_iq(1, buff, sent, sdr->wavespl0, sdr->wavespl1);
 	if (sdr->threads) {
 		/* store data towards SDR in ring buffer */
 		int fill, space, in;

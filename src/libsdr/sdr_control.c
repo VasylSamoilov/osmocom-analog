@@ -322,6 +322,80 @@ static void direction_get_status(void *obj, void *status)
 }
 
 /*
+ * sdr/rx/record and sdr/tx/record: the samples of the device into a file
+ */
+
+typedef struct record_cfg {
+	char	file[TEXT_MAX];
+} record_cfg_t;
+
+typedef struct record_status {
+	int		state;
+	double		seconds;
+	unsigned long	dropped;
+} record_status_t;
+
+static const char *const record_states[] = { "off", "recording", "disk full", "failed", NULL };
+
+static const setting_t record_settings[] = {
+	{ .name = "file", .type = SETTING_STRING, .offset = offsetof(record_cfg_t, file), .max = TEXT_MAX, .apply = SETTING_LIVE,
+	  .help = "a new file: .wav, .sdriq or .sigmf-meta; empty: no recording" },
+	{ .name = NULL }
+};
+
+static const control_field_t record_fields[] = {
+	{ .name = "state", .type = CONTROL_ENUM, .offset = offsetof(record_status_t, state), .choices = record_states },
+	FIELD(record_status_t, seconds, CONTROL_DOUBLE, "s", "recorded"),
+	FIELD(record_status_t, dropped, CONTROL_ULONG, NULL, "samples lost because the disk was too slow"),
+	{ .name = NULL }
+};
+
+static void record_get_cfg(void *obj, void *cfg)
+{
+	copy_text(((record_cfg_t *)cfg)->file, obj ? sdr_config->write_iq_tx_wave : sdr_config->write_iq_rx_wave);
+}
+
+static int record_apply(void *obj, const void *cfg, char *why, size_t len)
+{
+	const record_cfg_t *c = cfg;
+	int rc = sdr_set_record(instance, obj != NULL, c->file);
+
+	if (rc == -EEXIST)
+		snprintf(why, len, "file: '%.150s' exists", c->file);
+	else if (rc == -EINVAL)
+		snprintf(why, len, "file: no regular file, or a format that takes no IQ samples");
+	else if (rc < 0)
+		snprintf(why, len, "file: '%.150s' cannot be written", c->file);
+	return rc;
+}
+
+static void record_get_status(void *obj, void *status)
+{
+	record_status_t *s = status;
+	sdr_record_state_t state;
+
+	if (sdr_get_record(instance, obj != NULL, &state) < 0)
+		return;
+	s->state = !state.on ? 0 : !state.error ? 1 : (state.error == -ENOSPC) ? 2 : 3;
+	s->seconds = state.seconds;
+	s->dropped = state.dropped;
+}
+
+static int record_next(void *obj, const void __attribute__((unused)) *args, json_out_t __attribute__((unused)) *result, char *why, size_t len)
+{
+	int rc = sdr_record_next(instance, obj != NULL);
+
+	if (rc < 0)
+		snprintf(why, len, "no recording runs");
+	return rc;
+}
+
+static const control_action_t record_actions[] = {
+	{ .name = "next_file", .help = "go on in a new file, <name>-<number>, without a gap", .run = record_next },
+	{ .name = NULL }
+};
+
+/*
  * sdr/rx/level and sdr/tx/level: what the samples of the last second had
  */
 
@@ -564,6 +638,11 @@ static const control_component_t rx = {
 	.apply = direction_apply, .apply_class = direction_apply_class,
 	.status = rx_fields, .status_size = sizeof(direction_status_t), .get_status = direction_get_status,
 };
+static const control_component_t rx_record = {
+	.path = "sdr/rx/record", .help = "a recording of the received samples",
+	.settings = record_settings, .cfg_size = sizeof(record_cfg_t), .get_cfg = record_get_cfg, .apply = record_apply,
+	.status = record_fields, .status_size = sizeof(record_status_t), .get_status = record_get_status, .actions = record_actions,
+};
 static const control_component_t rx_level = {
 	.path = "sdr/rx/level", .help = "received samples of the last second",
 	.status = rx_level_fields, .status_size = sizeof(level_status_t), .get_status = level_get_status,
@@ -580,6 +659,11 @@ static const control_component_t tx = {
 static const control_component_t tx_rpitx = {
 	.path = "sdr/rpitx", .help = "the transmitter on a pin of the Raspberry Pi",
 	.settings = rpitx_settings, .cfg_size = sizeof(rpitx_cfg_t), .get_cfg = rpitx_get_cfg, .apply = rpitx_apply,
+};
+static const control_component_t tx_record = {
+	.path = "sdr/tx/record", .help = "a recording of the sent samples", .obj = &instance,
+	.settings = record_settings, .cfg_size = sizeof(record_cfg_t), .get_cfg = record_get_cfg, .apply = record_apply,
+	.status = record_fields, .status_size = sizeof(record_status_t), .get_status = record_get_status, .actions = record_actions,
 };
 static const control_component_t tx_level = {
 	.path = "sdr/tx/level", .help = "sent samples of the last second", .obj = &instance,
@@ -608,8 +692,8 @@ static const struct {
 	const char			*driver;	/* only with this one, NULL: any */
 } parts[] = {
 	{ &device, 0, 1, 1, NULL },
-	{ &rx, RX, 1, 0, NULL }, { &rx_level, RX, 1, 0, NULL }, { &rx_bias, RX, 1, 0, NULL }, { &client_rx, RX, 0, 1, NULL },
-	{ &tx, TX, 1, 0, NULL }, { &tx_level, TX, 1, 0, NULL }, { &client_tx, TX, 0, 1, NULL },
+	{ &rx, RX, 1, 0, NULL }, { &rx_level, RX, 1, 0, NULL }, { &rx_record, RX, 1, 0, NULL }, { &rx_bias, RX, 1, 0, NULL }, { &client_rx, RX, 0, 1, NULL },
+	{ &tx, TX, 1, 0, NULL }, { &tx_level, TX, 1, 0, NULL }, { &tx_record, TX, 1, 0, NULL }, { &client_tx, TX, 0, 1, NULL },
 	{ &tx_rpitx, TX, 1, 0, "rpitx" },
 	{ &device_clock, 0, 1, 0, NULL },
 };

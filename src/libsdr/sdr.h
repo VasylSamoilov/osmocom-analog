@@ -143,6 +143,19 @@ int sdr_get_front_end(int tx, sdr_front_end_t *f);
 int sdr_set_gain(int tx, double gain);
 int sdr_set_bandwidth(int tx, double bandwidth);
 int sdr_set_antenna(int tx, const char *antenna);
+/* An IQ recording of the stream while it runs (--write-iq-rx-wave, --write-iq-tx-wave): to a new
+ * file, or NULL: none. A failure of such a recording, also a full disk, does not end the program.
+ * 0, -ENODEV: no device here (a backend has it), -EEXIST: the file is there (without --overwrite),
+ * -EINVAL: no regular file or a format without IQ, -EIO */
+int sdr_set_record(void *inst, int tx, const char *file);
+typedef struct sdr_record_state {
+	int		on, error;	/* error: why it ended, -errno */
+	double		seconds;
+	unsigned long	dropped;	/* samples, the disk was too slow */
+} sdr_record_state_t;
+int sdr_get_record(void *inst, int tx, sdr_record_state_t *state);
+/* It goes on in the next file, with the centre frequency of now; -ENOENT: none runs */
+int sdr_record_next(void *inst, int tx);
 int sdr_calculate_optimal_rate(int master_rate, double bandwidth);
 /* the device of an SDR backend: call before sdr_open() (no channels, the
  * frequencies are the centres, the DSP rate the highest of the programs);
