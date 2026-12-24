@@ -383,8 +383,9 @@ the same time as another. Nothing is muted.
   loses its grants and its place in the queues.
 - Messages (`sdr_air_msg_t`, `libsdr/sdr_backend.h`) go both ways on the
   program's registration connection, or on a connection of their own (a
-  tool, `sdr_air_connect()`); protocol 2 (programs built for 1 are
-  refused).
+  tool, `sdr_air_connect()`); a program built for another protocol
+  version is refused. A program that uses both kinds of messages on its
+  registration connection has to read them in one place.
 - Watched: a TX channel on a frequency that two or more programs send on,
   or that has a grant or a claim. The TX thread then notes whether a block
   of it is not silent (read only: the samples out are bit identical,

@@ -68,6 +68,13 @@ static const control_component_t component = {
 	.settings = settings, .cfg_size = sizeof(radio_t), .get_cfg = get_cfg, .apply = apply, .options = radio_options,
 };
 
+/* the same settings as another program shows them */
+static radio_t shown;
+static const control_component_t shown_component = {
+	.path = "shown", .help = "the radio of another program", .obj = &shown,
+	.settings = settings, .cfg_size = sizeof(radio_t), .get_cfg = get_cfg, .apply = apply, .options = radio_options, .not_own = 1,
+};
+
 /* settings that one option takes as a list */
 typedef struct squelch {
 	int	mode, open;
@@ -181,6 +188,7 @@ static int start(const char *option, const char *value)
 	control_remove(&squelch_component);
 	control_add(&component);
 	control_add(&squelch_component);
+	control_add(&shown_component);
 	return argc;
 }
 
@@ -236,6 +244,8 @@ int main(void)
 	check(control_start("test", "1", sock) == 0, "the socket");
 	got = ask(SAVE);
 	check(strstr(got, "\"saved\":[],\"not_saved\":[]") && access(file, F_OK) < 0, "nothing changed: no file is made");
+	shown.gain = 7;
+	check(strstr(ask("{\"op\":\"get\",\"addr\":\"config.changed\"}"), "\"value\":0") != NULL, "a setting of another program does not count");
 	set("gain", "30.5");
 	check(strstr(ask("{\"op\":\"get\",\"addr\":\"config.changed\"}"), "\"value\":1") != NULL, "one setting is changed");
 	check(strstr(ask(SAVE), "{\"setting\":\"radio.gain\",\"option\":\"rx-gain\",\"value\":\"30.5\",\"command_line_wins\":false}") != NULL, "it is saved");

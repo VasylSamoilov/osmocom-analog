@@ -78,6 +78,7 @@ typedef struct control_component {
 	const control_option_t	*options;	/* of the settings that have one, ends with a NULL setting; NULL: none */
 	const char		*option_list;	/* NULL or the option that takes all settings as <name>=<value> */
 	const char		*option_list_also;	/* as also in control_option_t */
+	int			not_own;	/* the settings of another program, which keeps them */
 
 	const control_field_t	*status;
 	size_t			status_size;
@@ -97,7 +98,7 @@ void control_event(const control_component_t *component, const char *name, const
 
 /* The settings that are not as they were at control_start(), or when the component was added later,
  * or at control_setting_saved(): calls give() for each and returns their number; cfg has the
- * component's settings of now, give may be NULL */
+ * component's settings of now, give may be NULL. Without those that are not the program's own. */
 int control_changed_settings(void (*give)(void *arg, const control_component_t *component, const setting_t *s, const void *cfg), void *arg);
 void control_setting_saved(const control_component_t *component, const setting_t *s, const void *cfg);
 

@@ -392,15 +392,6 @@ static void client_get_cfg(void *obj, void *cfg)
 	snprintf(c->antenna, sizeof(c->antenna), "%s", m.antenna);
 }
 
-static enum setting_apply client_apply_class(void *obj, const setting_t *s)
-{
-	sdr_front_msg_t m;
-
-	if (!front_of_backend(obj != NULL, &m) || !m.live || (!strcmp(s->name, "antenna") && !m.antennas[0]))
-		return SETTING_RESTART;
-	return s->apply;
-}
-
 /* The program's main loop waits for the answer: longer than the backend's own loop and a device
  * need, less than would look like a hang */
 #define CLIENT_SET_MS	1000
@@ -410,11 +401,24 @@ static int client_apply(void *obj, const void *cfg, char *why, size_t len)
 	const client_cfg_t *c = cfg;
 	client_cfg_t old = { .gain = 0.0 };
 	sdr_client_t *client = sdr_get_client(instance);
+	sdr_front_msg_t now;
 	sdr_front_msg_t m = { .tx = (obj != NULL), .gain = c->gain, .bandwidth = c->bandwidth, .ppm = c->ppm };
 
 	if (!client)
 		return -ENODEV;
+	if (!front_of_backend(obj != NULL, &now)) {
+		snprintf(why, len, "the SDR backend has not told its settings");
+		return -EAGAIN;
+	}
+	if (!now.live) {
+		snprintf(why, len, "the SDR backend cannot change its device while it runs");
+		return -ENOTSUP;
+	}
 	client_get_cfg(obj, &old);
+	if (strcmp(c->antenna, old.antenna) && !now.antennas[0]) {
+		snprintf(why, len, "antenna: the device of the SDR backend has no choice");
+		return -ENOTSUP;
+	}
 	snprintf(m.antenna, sizeof(m.antenna), "%s", c->antenna);
 	m.what = ((c->gain != old.gain) ? SDR_FRONT_GAIN : 0) | ((c->bandwidth != old.bandwidth) ? SDR_FRONT_BANDWIDTH : 0)
 	       | ((c->ppm != old.ppm) ? SDR_FRONT_PPM : 0) | (strcmp(c->antenna, old.antenna) ? SDR_FRONT_ANTENNA : 0);
@@ -938,12 +942,12 @@ static const control_component_t device_clock = {
 /* on a backend, which has the device and decides about its settings */
 static const control_component_t client_rx = {
 	.path = "sdr/rx", .help = "reception, by the SDR backend",
-	.settings = client_settings, .cfg_size = sizeof(client_cfg_t), .get_cfg = client_get_cfg, .apply = client_apply, .apply_class = client_apply_class,
+	.settings = client_settings, .cfg_size = sizeof(client_cfg_t), .get_cfg = client_get_cfg, .apply = client_apply, .not_own = 1,
 	.status = rx_fields, .status_size = sizeof(direction_status_t), .get_status = direction_get_status,
 };
 static const control_component_t client_tx = {
 	.path = "sdr/tx", .help = "transmission, by the SDR backend", .obj = &instance,
-	.settings = client_settings, .cfg_size = sizeof(client_cfg_t), .get_cfg = client_get_cfg, .apply = client_apply, .apply_class = client_apply_class,
+	.settings = client_settings, .cfg_size = sizeof(client_cfg_t), .get_cfg = client_get_cfg, .apply = client_apply, .not_own = 1,
 	.status = tx_fields, .status_size = sizeof(direction_status_t), .get_status = direction_get_status,
 };
 

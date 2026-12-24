@@ -152,7 +152,7 @@ int control_changed_settings(void (*give)(void *arg, const control_component_t *
 	char *cfg;
 
 	for (e = entries; e; e = e->next) {
-		cfg = e->c->settings ? calloc(1, e->c->cfg_size + 1) : NULL;
+		cfg = (e->c->settings && !e->c->not_own) ? calloc(1, e->c->cfg_size + 1) : NULL;
 		if (!cfg)
 			continue;
 		e->c->get_cfg(e->c->obj, cfg);

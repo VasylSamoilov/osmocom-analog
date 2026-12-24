@@ -86,7 +86,8 @@ A program on an SDR backend shows `sdr`, its channels, and in `sdr/rx` and `sdr/
 gain, bandwidth, antenna and ppm of the backend's device. A `set` of these is passed on: the backend
 does it if no other program is on it, else it refuses with `EBUSY` and names the others; changes for
 all are made on the backend's own socket. Level, DC and clock are at the backend, and only the
-backend's `config.save` keeps these settings. `osmo-sdr-backend` also has:
+backend's `config.save` keeps these settings. `osmoradio` with several stations on a backend shows
+only its stations. `osmo-sdr-backend` also has:
 
 | component | what |
 |---|---|
