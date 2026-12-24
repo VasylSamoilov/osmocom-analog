@@ -50,6 +50,7 @@
 #include "../libmobile/call.h"
 #include "../libmobile/cause.h"
 #include "../libmobile/console.h"
+#include "../libmobile/subscribers.h"
 #include <osmocom/cc/message.h>
 #include "amps.h"
 #include "dsp.h"
@@ -2279,6 +2280,13 @@ _register:
 			return;
 		}
 		console_inscription(callerid);
+		{
+			char ids[64];
+
+			snprintf(ids, sizeof(ids), "esn=%s scm=%d mpci=%d", esn_to_string(esn), scm, mpci);
+			subscriber_heard(callerid, msg_type ? SUBSCRIBER_DEREGISTERED : SUBSCRIBER_REGISTERED,
+				msg_type ? "power down" : (ordq & 2) ? "autonomous" : "ordered", ids, amps->sender.kanal);
+		}
 	} else
 	if (order == 13 && ordq == 3 && msg_type == 1) {
 		/* Per TIA/EIA-553-A Table 3.7.1-1:

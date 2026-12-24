@@ -46,6 +46,7 @@
 #include "radio_priority.h"
 #include "channels_control.h"
 #include "calls_control.h"
+#include "subscribers.h"
 #ifdef HAVE_SDR
 #include "../libsdr/sdr.h"
 #include "../libsdr/sdr_config.h"
@@ -93,6 +94,8 @@ static int echo_analysis = 0;
 static int echo_analysis_duration = 10;
 static int use_osmocc_cross = 0;
 static int use_osmocc_sock = 0;
+static int keep_subscribers = 0;	/* the phones of the network identify themselves */
+static const char *subscribers_file;	/* --subscribers, NULL: the default */
 static const char *control_where_asked;	/* --control, NULL: the default */
 static int headless = 0;	/* no terminal: no keyboard, no banner, no displays */
 static int no_calls = 0;	/* pagers: messages come from a FIFO, not from calls */
@@ -379,6 +382,12 @@ void main_mobile_set_no_calls(void)
 	no_calls = 1;
 }
 
+/* The phones of the network tell their numbers: keep a list of them */
+void main_mobile_set_subscribers(void)
+{
+	keep_subscribers = 1;
+}
+
 /* the program's -T / -R: the SDR opens only the directions used
  * (sdr_config_directions()); after the options, before the loop */
 void main_mobile_set_directions(int __attribute__((unused)) tx, int __attribute__((unused)) rx)
@@ -495,6 +504,8 @@ void main_mobile_print_help(const char *arg0, const char *ext_usage)
 	printf(" -o --osmocc-sock\n");
 	printf("        Disable built-in call control and offer socket\n");
 	control_print_help();
+	if (keep_subscribers)
+		subscribers_print_help();
 	printf("    --headless\n");
 	printf("        Run without terminal: no keyboard, no banner, no displays, the\n");
 	printf("        terminal is left as it is (for services, scripts, 'timeout').\n");
@@ -644,6 +655,7 @@ void main_mobile_print_hotkeys(void)
 #define	OPT_ECHO_ANALYSIS_DURATION	2007
 #define	OPT_HEADLESS		2008
 #define	OPT_CONTROL		2013
+#define	OPT_SUBSCRIBERS		2014
 #define	OPT_TONE_REPEATS	2010
 #define	OPT_TONE_TIMEOUT	2011
 #define	OPT_MOBILE_TONES	2012
@@ -667,6 +679,8 @@ void main_mobile_add_options(void)
 	option_add('o', "osmocc-sock", 0);
 	option_add(OPT_HEADLESS, "headless", 0);
 	option_add(OPT_CONTROL, "control", 1);
+	if (keep_subscribers)
+		option_add(OPT_SUBSCRIBERS, "subscribers", 1);
 	option_add(OPT_TONE_REPEATS, "tone-repeats", 1);
 	option_add(OPT_TONE_TIMEOUT, "tone-timeout", 1);
 	option_add(OPT_MOBILE_TONES, "mobile-tones", 1);
@@ -778,6 +792,9 @@ int main_mobile_handle_options(int short_option, int argi, char **argv)
 		break;
 	case 'o':
 		use_osmocc_sock = 1;
+		break;
+	case OPT_SUBSCRIBERS:
+		subscribers_file = options_strdup(argv[argi]);
 		break;
 	case OPT_CONTROL:
 		control_where_asked = options_strdup(argv[argi]);
@@ -1248,6 +1265,8 @@ void main_mobile_loop(const char *name, int *quit, void (*myhandler)(void), cons
 		channels_control_add(name);
 	if (name && !no_calls)
 		calls_control_add(name);
+	if (name && keep_subscribers)
+		subscribers_open(name, (sample_clock_active() && !subscribers_file) ? "none" : subscribers_file);
 	/* the program runs without the socket, too */
 	control_start(program_invocation_short_name, PACKAGE_VERSION, control_where_asked);
 
@@ -1401,6 +1420,7 @@ next_char:
 			myhandler();
 
 		calls_control_poll();
+		subscribers_poll();
 		control_poll(control_time());
 
 		if (!no_tty)
@@ -1452,6 +1472,7 @@ next_char:
 	control_stop();
 	channels_control_remove();
 	calls_control_remove();
+	subscribers_close();
 #ifdef HAVE_SDR
 	sdr_control_remove();
 	clock_monitor_stop();

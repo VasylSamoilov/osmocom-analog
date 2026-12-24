@@ -24,6 +24,7 @@
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
 #include "../libtime/get_time.h"
+#include "../libmobile/subscribers.h"
 #include "cnetz.h"
 #include "database.h"
 #include "sysinfo.h"
@@ -108,6 +109,7 @@ static void db_timeout(void *data)
 int update_db(uint8_t futln_nat, uint8_t futln_fuvst, uint16_t futln_rest, int ogk_kanal, int *futelg_bit, int *extended, int busy, int failed)
 {
 	cnetz_db_t *db, **dbp;
+	char rufnummer[32];
 
 	/* search transaction for this subscriber */
 	db = cnetz_db_head;
@@ -165,6 +167,8 @@ int update_db(uint8_t futln_nat, uint8_t futln_fuvst, uint16_t futln_rest, int o
 		if (si.meldeaufrufe && db->retry == si.meldeaufrufe) {
 			LOGP(DDB, LOGL_INFO, "Marking subscriber as gone.\n");
 			db->eingebucht = 0;
+			snprintf(rufnummer, sizeof(rufnummer), "%d%d%05d", db->futln_nat, db->futln_fuvst, db->futln_rest);
+			subscriber_gone(rufnummer);
 			return db->extended;
 		}
 		osmo_timer_schedule(&db->timer, (si.meldeinterval < MELDE_WIEDERHOLUNG) ? si.meldeinterval : MELDE_WIEDERHOLUNG,0); /* when to do retry */

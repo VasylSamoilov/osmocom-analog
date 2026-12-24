@@ -140,6 +140,7 @@ int main(int argc, char *argv[])
 	int i;
 
 	main_mobile_init("0123456789", number_lengths, number_prefixes, NULL, "oldgerman");
+	main_mobile_set_subscribers();
 
 	/* handle options / config file */
 	add_options();

@@ -8,10 +8,12 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
 #include "../nmt/nmt.h"
 #include "../libmobile/main_mobile.h"
+#include "../libmobile/subscribers.h"
 #include "../nmt/frame.h"
 #include "../nmt/transaction.h"
 
@@ -59,6 +61,8 @@ static void ms_frame(nmt_t *nmt, enum nmt_mt mt, uint8_t t, uint8_t y)
 	frame.channel_no = nmt_encode_channel(450, atoi(nmt->sender.kanal), nmt->sysinfo.ms_power);
 	frame.ms_country = nmt_digits2value("5", 1);
 	frame.ms_number = nmt_digits2value("123456", 6);
+	if (mt == NMT_MESSAGE_11a)
+		frame.ms_password = nmt_digits2value("102", 3);
 	frame.area_info = t;
 	frame.traffic_area = y;
 	nmt_receive_frame(nmt, encode_frame(450, &frame, 0) + 26, 1.0, 1.0, 1);
@@ -107,6 +111,41 @@ static int called_seizure(uint8_t t, uint8_t y)
 	return taken;
 }
 
+/* does the stored list of phones have this text? */
+static int listed(const char *name, const char *text)
+{
+	char line[1024];
+	int found = 0;
+	FILE *fp = fopen(name, "r");
+
+	while (fp && fgets(line, sizeof(line), fp))
+		found |= (strstr(line, text) != NULL);
+	if (fp)
+		fclose(fp);
+	return found;
+}
+
+/* a MS updates its roaming with 11a on a traffic channel: is it in the list of phones? */
+static int roaming_update(uint8_t t, uint8_t y)
+{
+	nmt_t *tc = channel(CHAN_TYPE_TC, "202");
+	int i, taken;
+
+	sender_head = &tc->sender;
+	unlink("test_nmt_area.list");
+	subscribers_open("nmt", "./test_nmt_area.list");
+	for (i = 0; i < 4; i++)
+		ms_frame(tc, NMT_MESSAGE_11a, t, y);
+	subscribers_close();
+	taken = listed("test_nmt_area.list", "\"number\":\"5123456\",\"state\":\"registered\",\"how\":\"roaming update\",\"ids\":\"password=102\",\"channel\":\"202\"");
+	unlink("test_nmt_area.list");
+	unlink("test_nmt_area.list.lock");
+	clear();
+	sender_head = NULL;
+	free(tc);
+	return taken;
+}
+
 int main(void)
 {
 	const uint8_t t_own = (0 << 2) | (Y1 & 3), t_other = (0 << 2) | ((Y1 + 1) & 3);
@@ -126,6 +165,10 @@ int main(void)
 	CHECK(!called_seizure((1 << 2) | (Y1 & 3), Y2), "area no 1: not taken");
 	CHECK(!called_seizure(ty_own, Y2 + 1), "another Y2: not taken");
 	CHECK(called_seizure(0, 0), "TY2 = 00 (MS of earlier specifications): taken");
+
+	printf("Frame 11a on the traffic channel (roaming update)\n");
+	CHECK(roaming_update(ty_own, Y2), "own area: the phone is in the list");
+	CHECK(!roaming_update((1 << 2) | (Y1 & 3), Y2), "area no 1: it is not");
 
 	if (failures) {
 		printf("%d check(s) failed\n", failures);

@@ -29,6 +29,7 @@
 #include "../liblogging/logging.h"
 #include "../libmobile/cause.h"
 #include "../libmobile/console.h"
+#include "../libmobile/subscribers.h"
 #include <osmocom/cc/message.h>
 #include "r2000.h"
 //#include "transaction.h"
@@ -638,6 +639,8 @@ static void tx_idle(r2000_t __attribute__((unused)) *r2000, frame_t *frame)
 /* receive registration */
 static void rx_idle(r2000_t *r2000, frame_t *frame)
 {
+	char ids[64];
+
 	if (!match_voie(r2000, frame, 0))
 		return;
 	if (!match_channel(r2000, frame))
@@ -659,6 +662,8 @@ static void rx_idle(r2000_t *r2000, frame_t *frame)
 		LOGP_CHAN(DR2000, LOGL_INFO, " (Use '%s' as dial string to call the station mobile.)'\n", subscriber2string(&r2000->subscriber));
 
 		console_inscription(subscriber2string(&r2000->subscriber));
+		snprintf(ids, sizeof(ids), "type=%d relais=%d mobile=%d", r2000->subscriber.type, r2000->subscriber.relais, r2000->subscriber.mor);
+		subscriber_heard(subscriber2string(&r2000->subscriber), SUBSCRIBER_REGISTERED, "inscription", ids, r2000->sender.kanal);
 		r2000_new_state(r2000, STATE_INSCRIPTION);
 		break;
 	case 1:

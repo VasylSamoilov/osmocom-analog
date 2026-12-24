@@ -263,6 +263,7 @@ int main(int argc, char *argv[])
 
 	/* init mobile interface */
 	main_mobile_init("0123456789", number_lengths, NULL, mpt1327_number_valid, "oldgerman");
+	main_mobile_set_subscribers();
 
 	/* handle options / config file */
 	add_options();

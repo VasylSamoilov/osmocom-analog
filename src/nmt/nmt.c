@@ -32,6 +32,7 @@
 #include "../libmobile/cause.h"
 #include "../libtime/get_time.h"
 #include "../libmobile/console.h"
+#include "../libmobile/subscribers.h"
 #include "../libmobile/rx_offset.h"
 #include <osmocom/cc/message.h>
 #include "../libpagercharset/pager_charset.h"
@@ -1549,6 +1550,7 @@ static void tx_roaming_ident(nmt_t *nmt, frame_t *frame)
 static void rx_roaming_ident(nmt_t *nmt, frame_t *frame)
 {
 	transaction_t *trans = nmt->trans;
+	char ids[32];
 
 	switch (frame->mt) {
 	case NMT_MESSAGE_11a: /* roaming update */
@@ -1567,6 +1569,8 @@ static void rx_roaming_ident(nmt_t *nmt, frame_t *frame)
 		nmt_new_state(nmt, STATE_ROAMING_CONFIRM);
 		nmt->tx_frame_count = 0;
 		console_inscription(&trans->subscriber.country);
+		snprintf(ids, sizeof(ids), "password=%s", trans->subscriber.password);
+		subscriber_heard(&trans->subscriber.country, SUBSCRIBER_REGISTERED, "roaming update", ids, nmt->sender.kanal);
 		break;
 	default:
 		LOGP_CHAN(DNMT, LOGL_DEBUG, "Dropping message %s in state %s\n", nmt_frame_name(frame->mt), nmt_state_name(nmt->state));

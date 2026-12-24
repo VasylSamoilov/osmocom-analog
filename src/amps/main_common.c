@@ -1416,6 +1416,7 @@ int main_amps_tacs(const char *name, int argc, char *argv[], const char *toneset
 	dsp_samplerate = 48000;
 
 	main_mobile_init("0123456789", number_lengths, number_prefixes, NULL, toneset);
+	main_mobile_set_subscribers();
 
 	/* handle options / config file */
 	add_options();

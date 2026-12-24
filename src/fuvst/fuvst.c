@@ -41,6 +41,7 @@
 #include "../libmobile/cause.h"
 #include "../libtime/get_time.h"
 #include "../libmobile/console.h"
+#include "../libmobile/subscribers.h"
 #include <osmocom/core/timer.h>
 #include <osmocom/core/utils.h>
 #include <osmocom/cc/message.h>
@@ -941,6 +942,7 @@ static void message_receive(fuvst_t *zzk, uint8_t ident, uint8_t opcode, uint8_t
 			break;
 		add_db(N, U, T, b, (!l || !b) ? s : -1);
 		console_inscription(nut2rufnummer(N, U, T));
+		subscriber_heard(nut2rufnummer(N, U, T), SUBSCRIBER_REGISTERED, "attach", b ? "card=chip" : "card=magnet", NULL);
 		len = encode_ebpqu(&opcode, &data);
 		message_send(ident, opcode, data, len);
 		break;
@@ -948,6 +950,7 @@ static void message_receive(fuvst_t *zzk, uint8_t ident, uint8_t opcode, uint8_t
 		if (decode_abaf(data, len, &T, &U, &N) < 0)
 			break;
 		remove_db(N, U, T);
+		subscriber_heard(nut2rufnummer(N, U, T), SUBSCRIBER_DEREGISTERED, "detach", NULL, NULL);
 		break;
 	case OPCODE_GVAF: /* MO call */
 		if (decode_gvaf(data, len, &T, &U, &N, number) < 0)
@@ -1110,8 +1113,10 @@ outgoing:
 			break;
 		if (s == 0)
 			flush_db();
-		for (i = 0; i < num; i++)
+		for (i = 0; i < num; i++) {
 			add_db(N_array[i], U_array[i], T_array[i], b_array[i], -1);
+			subscriber_heard(nut2rufnummer(N_array[i], U_array[i], T_array[i]), SUBSCRIBER_REGISTERED, "base station list", b_array[i] ? "card=chip" : "card=magnet", NULL);
+		}
 		len = encode_ebpqu(&opcode, &data);
 		message_send(ident, opcode, data, len);
 		break;

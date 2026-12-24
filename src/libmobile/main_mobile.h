@@ -49,6 +49,7 @@ const char *main_mobile_toneset(void);
 void main_mobile_exit(void);
 void main_mobile_set_number_check_valid(const char *(*check_valid)(const char *));
 void main_mobile_set_no_calls(void);
+void main_mobile_set_subscribers(void);
 void main_mobile_set_directions(int tx, int rx);
 void main_mobile_print_help(const char *arg0, const char *ext_usage);
 void main_mobile_print_hotkeys(void);

@@ -76,6 +76,7 @@
 #include "../libmobile/call.h"
 #include "../libmobile/cause.h"
 #include "../libmobile/console.h"
+#include "../libmobile/subscribers.h"
 #include "../libmobile/rx_offset.h"
 #include <osmocom/cc/message.h>
 #include "mpt1327.h"
@@ -1151,7 +1152,7 @@ static void mpt1327_receive_codeword_control(mpt1327_t *mpt1327, mpt1327_codewor
 {
 	mpt1327_unit_t *unit;
 	mpt1327_t *tc;
-	char station_id[8];
+	char station_id[8], ids[32];
 
 	switch (codeword->type) {
 	case MPT_RQR: /* register */
@@ -1162,6 +1163,8 @@ static void mpt1327_receive_codeword_control(mpt1327_t *mpt1327, mpt1327_codewor
 		snprintf(station_id, sizeof(station_id), "%03d%04d", unit->prefix, unit->ident);
 #pragma GCC diagnostic pop
 		console_inscription(station_id);
+		snprintf(ids, sizeof(ids), "prefix=%d ident=%d", unit->prefix, unit->ident);
+		subscriber_heard(station_id, SUBSCRIBER_REGISTERED, "registration", ids, mpt1327->sender.kanal);
 		LOGP_CHAN(DMPT1327, LOGL_INFO, "Radio Unit (Prefix:%d Ident:%d) registers\n", unit->prefix, unit->ident);
 		if (unit->tc)
 			_cancel_pending_call(mpt1327, unit);

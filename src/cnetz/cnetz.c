@@ -148,6 +148,7 @@
 #include "../libmobile/cause.h"
 #include "../libtime/get_time.h"
 #include "../libmobile/console.h"
+#include "../libmobile/subscribers.h"
 #include <osmocom/cc/message.h>
 #include "cnetz.h"
 #include "database.h"
@@ -1215,6 +1216,7 @@ void cnetz_receive_telegramm_ogk(cnetz_t *cnetz, telegramm_t *telegramm, int blo
 			break;
 		}
 		console_inscription(rufnummer);
+		subscriber_heard(rufnummer, SUBSCRIBER_REGISTERED, "attach", telegramm->chipkarten_futelg_bit ? "card=chip" : "card=magnet", cnetz->sender.kanal);
 		trans = create_transaction(cnetz, TRANS_EM, telegramm->futln_nationalitaet, telegramm->futln_heimat_fuvst_nr, telegramm->futln_rest_nr, telegramm->chipkarten_futelg_bit, telegramm->erweitertes_frequenzbandbit, cnetz->rf_level_db);
 		if (!trans) {
 			LOGP(DCNETZ, LOGL_ERROR, "Failed to create transaction\n");
@@ -1238,6 +1240,7 @@ void cnetz_receive_telegramm_ogk(cnetz_t *cnetz, telegramm_t *telegramm, int blo
 			break;
 		}
 		console_inscription(rufnummer);
+		subscriber_heard(rufnummer, SUBSCRIBER_REGISTERED, "roaming", telegramm->chipkarten_futelg_bit ? "card=chip" : "card=magnet", cnetz->sender.kanal);
 		trans = create_transaction(cnetz, TRANS_UM, telegramm->futln_nationalitaet, telegramm->futln_heimat_fuvst_nr, telegramm->futln_rest_nr, telegramm->chipkarten_futelg_bit, telegramm->erweitertes_frequenzbandbit, cnetz->rf_level_db);
 		if (!trans) {
 			LOGP(DCNETZ, LOGL_ERROR, "Failed to create transaction\n");

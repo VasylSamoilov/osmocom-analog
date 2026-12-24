@@ -511,6 +511,7 @@ int main(int argc, char *argv[])
 	init_station();
 
 	main_mobile_init("0123456789", number_lengths, number_prefixes, cnetz_number_valid, "german");
+	main_mobile_set_subscribers();
 
 	/* handle options / config file */
 	add_options();

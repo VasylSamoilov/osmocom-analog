@@ -178,6 +178,7 @@ int main(int argc, char *argv[])
 	uses_emphasis = 0;
 	check_channel = 0;
 	main_mobile_init("0123456789", number_lengths, number_prefixes, cnetz_number_valid, "german");
+	main_mobile_set_subscribers();
 
 	config_init();
 

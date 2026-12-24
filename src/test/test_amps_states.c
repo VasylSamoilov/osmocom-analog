@@ -18,6 +18,7 @@
 #include "../libmobile/call.h"
 #include "../libmobile/cause.h"
 #include "../libmobile/main_mobile.h"
+#include "../libmobile/subscribers.h"
 #include "../amps/amps.h"
 #include "../amps/frame.h"
 #include "../amps/dsp.h"
@@ -1521,6 +1522,56 @@ static void test_flash_window(void)
 	vc->state = STATE_IDLE;
 }
 
+/* does the stored list of phones have this text? */
+static int listed(const char *name, const char *text)
+{
+	char line[1024];
+	int found = 0;
+	FILE *fp = fopen(name, "r");
+
+	while (fp && fgets(line, sizeof(line), fp))
+		found |= (strstr(line, text) != NULL);
+	if (fp)
+		fclose(fp);
+	return found;
+}
+
+static void register_phone(amps_t *cc, uint8_t msg_type)
+{
+	uint32_t min1;
+	uint16_t min2;
+
+	amps_number2min(NUMBER, &min1, &min2);
+	unlink("test_amps_states.list");
+	subscribers_open("amps", "./test_amps_states.list");
+	amps_rx_recc(cc, 1, 8, 0, 0x89abcdef, min1, min2, msg_type, 3, 13, NULL, 0, 0, 0, 0);
+	subscribers_close();
+	while (cc->trans_list)
+		destroy_transaction(cc->trans_list);
+}
+
+static void test_registration_listed(void)
+{
+	amps_t *cc = calloc(1, sizeof(*cc));
+
+	printf("The list of phones\n");
+	cc->sender.samplerate = 96000;
+	cc->sender.kanal = "353";
+	display_measurements_init(&cc->sender.dispmeas, 96000, cc->sender.kanal);
+	cc->chan_type = CHAN_TYPE_CC_PC;
+	cc->state = STATE_IDLE;
+	sender_head = &cc->sender;
+	register_phone(cc, 0);
+	CHECK(listed("test_amps_states.list", "\"number\":\"" NUMBER "\",\"state\":\"registered\",\"how\":\"autonomous\"") &&
+		listed("test_amps_states.list", "scm=8 mpci=0\",\"channel\":\"353\""), "a registration");
+	register_phone(cc, 1);
+	CHECK(listed("test_amps_states.list", "\"state\":\"deregistered\",\"how\":\"power down\""), "power down");
+	unlink("test_amps_states.list");
+	unlink("test_amps_states.list.lock");
+	sender_head = &vc->sender;
+	free(cc);
+}
+
 int main(void)
 {
 	dsp_init();
@@ -1546,6 +1597,7 @@ int main(void)
 	test_focc_behind_page();
 	test_combined_taken_page_fails();
 	test_registration_while_paged();
+	test_registration_listed();
 	test_legs_audio();
 	test_flash_new_call();
 	test_flash_two_calls();

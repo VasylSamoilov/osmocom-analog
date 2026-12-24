@@ -41,6 +41,7 @@
 #include "telephone_event.h"
 #include "call.h"
 #include "console.h"
+#include "subscribers.h"
 #include "../libecho/suppressor.h"
 #include "../libdtmf/dtmf_decode.h"
 #include "../libdtmf/dtmf_encode.h"
@@ -831,6 +832,7 @@ int call_up_setup(const char *callerid, const char *dialing, uint8_t network, co
 	snprintf(process->caller, sizeof(process->caller), "%s", callerid ? callerid : "");
 	snprintf(process->called, sizeof(process->called), "%s", dialing);
 	counters.from_phones++;
+	subscriber_heard(callerid, SUBSCRIBER_SEEN, "call", NULL, NULL);
 
 	indicate_setup(process, callerid, dialing, network, network_id);
 
@@ -882,6 +884,7 @@ void call_up_answer(int callref, const char *connect_id)
 	}
 
 	LOGP(DCALL, LOGL_INFO, "*** Call has been answered by '%s' (callref=%d) ***\n", connect_id, callref);
+	subscriber_heard(connect_id, SUBSCRIBER_SEEN, "answer", NULL, NULL);
 
 	if (!connect_on_setup)
 		indicate_answer(callref, NULL, connect_id);
