@@ -6771,7 +6771,7 @@ int rds_enc_ertplus_get_tag(const rds_encoder_t *rds, int index,
 /* Get length of UTF-8 character starting at byte_start.
  * Returns 0 on error (invalid/incomplete sequence).
  */
-static size_t rds_utf8_charlen(const char *str, size_t len, size_t byte_start)
+size_t rds_utf8_charlen(const char *str, size_t len, size_t byte_start)
 {
 	if (byte_start >= len)
 		return 0;

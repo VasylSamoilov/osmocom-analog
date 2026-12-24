@@ -2217,6 +2217,8 @@ void rds_enc_set_ert_chartable(rds_encoder_t *rds, uint8_t chartable);
 
 /* UTF-8/UCS-2 utility functions for eRT processing */
 size_t rds_sanitize_utf8(const char *src, size_t src_len, char *dst, size_t dst_size);
+/* Bytes of the UTF-8 character that starts at byte_start, 0: it is not valid */
+size_t rds_utf8_charlen(const char *str, size_t len, size_t byte_start);
 size_t rds_ucs2_to_utf8(const uint8_t *ucs2, size_t ucs2_len, char *utf8, size_t utf8_size);
 size_t rds_utf8_to_ucs2(const char *utf8, size_t utf8_len, uint8_t *ucs2, size_t ucs2_size);
 

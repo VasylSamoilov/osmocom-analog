@@ -400,6 +400,23 @@ static void test_broadcast(void)
 	   && tx.rds_enc.rtplus.tags[0].length == 34 && tx.rds_enc.rtplus.tags[0].start == 4 && tx.rds_enc.rtplus.tags[0].content_type == 4 && tx.rds_enc.rtplus.tags[1].start == 0
 	   && atoi(get("tx/ch0/rds.item_toggle")) != flag, "a long part takes the first tag");
 
+	/* enhanced radio text */
+	check(ok(set("tx/ch0/rds.ert", "\"\u041f\u0456\u0441\u043d\u044f \u20ac7\"")) && !strcmp(get("tx/ch0/rds.ert"), "\"\320\237\321\226\321\201\320\275\321\217 \342\202\2547\""), "enhanced radio text");
+	on_air(20.0, 0.0);
+	{
+		uint8_t text[RDS_ERT_LENGTH + 1];
+		size_t len = 0;
+
+		/* 15 bytes and the end mark; then 13 bytes, the rest of the segment is filled with it */
+		rds_dec_get_ert(&rx.rds_dec, text, &len, sizeof(text));
+		check(len >= 15 && !memcmp(text, "\320\237\321\226\321\201\320\275\321\217 \342\202\2547", 15), "it arrives");
+		check(ok(set("tx/ch0/rds.ert", "\"0123456789abc\"")), "another one");
+		on_air(20.0, 0.0);
+		check(!memcmp(rx.rds_dec.ert_dec.ert, "0123456789abc\r\r\r", 16), "its last segment is filled with the end mark");
+	}
+	check(refused(set("tx/ch0/rds.ert", "\"a\\tb\""), "EINVAL") && !strcmp(get("tx/ch0/rds.ert"), "\"0123456789abc\""), "a control character is refused");
+	check(ok(set("tx/ch0/rds.ert", "\"\"")) && !strcmp(get("tx/ch0/rds.ert"), "\"\"") && tx.rds_enc.ert.length == 1, "an empty text clears it at the receivers");
+
 	/* a running name */
 	check(refused(set("tx/ch0/rds.run_text", "\"SHORT\""), "EINVAL"), "a text that fits is refused as a running one");
 	check(ok(ask("{\"op\":\"set\",\"addr\":\"sdr/tx/ch0/rds\",\"values\":{\"run_text\":\"HOT HITS|R\u00e4dio 7|98.5\",\"run_mode\":\"page\",\"run_repeat\":3}}"))

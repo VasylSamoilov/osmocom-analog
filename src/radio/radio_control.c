@@ -832,7 +832,7 @@ static const char *const rds_run_modes[] = { "scroll", "word", "page", NULL };	/
 
 typedef struct rds_tx_cfg {
 	char	pi[8], ps[33], ptyn[33], text[257], ecc[8];
-	char	run_text[256], item[16], af[800];
+	char	run_text[256], item[16], af[800], ert[RDS_ERT_LENGTH * 3 + 1];
 	int	run_mode, run_repeat;
 	int	pty, tp, ta, music, language;
 	int	stereo, artificial_head, compressed, dynamic_pty;
@@ -863,6 +863,7 @@ static const setting_t rds_tx_settings[] = {
 	{ .name = "run_repeat", .type = SETTING_INT, .offset = offsetof(rds_tx_cfg_t, run_repeat), .min = 1, .max = 50, .range = SETTING_REFUSE,
 	  .apply = SETTING_LIVE, .help = "how often each step is sent; below 3 receivers may miss some" },
 	RDS_TEXT(text, "radio text, 64 characters; empty: none"),
+	RDS_TEXT(ert, "enhanced radio text, any characters of UTF-8, 128 bytes, sent beside text; empty: receivers clear it"),
 	RDS_TEXT(af, "alternative frequencies, MHz (LF, MF: kHz): 98.5,101.2,LF225; or lists for one tuned frequency each: "
 		     "T98.5,101.2,R103.4;T101.2,98.5 (R: regional programme); empty: none"),
 	RDS_TEXT(item, "programme item number, the planned start: day hour:minute (24 18:30); empty: none"),
@@ -966,6 +967,39 @@ static int rds_set_af(rds_encoder_t *enc, const char *text, char *why, size_t le
 	return n ? 0 : -EINVAL;
 }
 
+/* The enhanced radio text in UTF-8 without its end mark */
+static void rds_get_ert(const rds_encoder_t *enc, char *out, size_t size)
+{
+	uint8_t text[RDS_ERT_LENGTH + 1];
+	size_t len = 0;
+
+	rds_enc_get_ert(enc, text, &len, RDS_ERT_LENGTH);
+	if (enc->ert.encoding == RDS_ERT_ENCODING_UCS2 && enc->ert.length)
+		len = rds_ucs2_to_utf8(text, len & ~(size_t)1, out, size);
+	else
+		memcpy(out, text, len);
+	out[len] = '\0';
+	out[strcspn(out, "\r")] = '\0';
+}
+
+static int rds_check_ert(const char *text, char *why, size_t len)
+{
+	size_t n = strlen(text), i, l;
+
+	if (n > RDS_ERT_LENGTH) {
+		snprintf(why, len, "ert: more than %d bytes", RDS_ERT_LENGTH);
+		return -EINVAL;
+	}
+	for (i = 0; i < n; i += l) {
+		l = rds_utf8_charlen(text, n, i);
+		if (!l || (unsigned char)text[i] < ' ') {
+			snprintf(why, len, "ert: not UTF-8, or a control character");
+			return -EINVAL;
+		}
+	}
+	return 0;
+}
+
 static void rds_get_item(const rds_encoder_t *enc, char *out, size_t size)
 {
 	uint8_t day, hour, minute;
@@ -998,6 +1032,7 @@ static void rds_tx_get_cfg(void *obj, void *cfg)
 	c->run_repeat = enc->ps_dyn_repeat ? enc->ps_dyn_repeat : RDS_DPS_REPEAT_NORMAL;
 	rds_get_af(enc, c->af, sizeof(c->af));
 	rds_get_item(enc, c->item, sizeof(c->item));
+	rds_get_ert(enc, c->ert, sizeof(c->ert));
 	rds_enc_get_ptyn(enc, text, sizeof(text));
 	rds_get_name(text, c->ptyn, sizeof(c->ptyn));
 	rds_enc_get_rt(enc, text, sizeof(text));
@@ -1087,6 +1122,27 @@ static int rds_hex(const char *text, size_t digits)
 	return strtol(text, NULL, 16);
 }
 
+/* An open data application needs its own group type, announced in group 3A */
+static int rds_add_application(rds_encoder_t *enc, uint16_t aid, uint16_t message, char *why, size_t len)
+{
+	static const uint8_t groups[] = { RDS_GROUP_11A, RDS_GROUP_12A };
+	size_t g;
+	int i;
+
+	for (i = 0; i < enc->oda_count; i++) {
+		if (enc->oda[i].aid == aid && enc->oda[i].enabled)
+			return (enc->oda[i].message == message) ? 0 : rds_enc_oda_add(enc, enc->oda[i].carrier_group, aid, message);
+	}
+	for (g = 0; g < sizeof(groups); g++) {
+		for (i = 0; i < enc->oda_count && enc->oda[i].carrier_group != groups[g]; i++)
+			;
+		if (i == enc->oda_count && rds_enc_oda_add(enc, groups[g], aid, message) == 0)
+			return 0;
+	}
+	snprintf(why, len, "no group type is free for it (11A, 12A)");
+	return -EBUSY;
+}
+
 static int rds_tx_apply(void *obj, const void *cfg, char *why, size_t len)
 {
 	rds_encoder_t *enc = &radio_of(obj)->rds_enc;
@@ -1126,10 +1182,20 @@ static int rds_tx_apply(void *obj, const void *cfg, char *why, size_t len)
 		if (rc == 0)
 			why[0] = '\0';
 	}
+	if (rc == 0 && strcmp(c->ert, old.ert))
+		rc = rds_check_ert(c->ert, why, len);
+	if (rc == 0 && strcmp(c->ert, old.ert))
+		rc = rds_add_application(enc, RDS_ODA_AID_ERT, RDS_ERT_3A_MSG_UTF8_LTR_E3, why, len);
 	if (rc < 0)
 		return rc;
 
 	/* a text that did not change is not sent anew */
+	if (strcmp(c->ert, old.ert)) {
+		/* the marks belong to the text before */
+		enc->ert_plus.tag_count = 0;
+		rds_enc_set_ert(enc, (const uint8_t *)c->ert, strlen(c->ert));
+		rds_enc_scheduler_update(enc);
+	}
 	if (strcmp(c->ps, old.ps)) {
 		rds_enc_clear_dynamic_ps(enc);
 		rds_enc_set_ps(enc, c->ps);
@@ -1232,26 +1298,6 @@ static int rds_find_part(const uint8_t *text, int text_len, const uint8_t *part,
 	return -1;
 }
 
-/* The marks need their own group type, announced in group 3A */
-static int rds_marks_group(rds_encoder_t *enc)
-{
-	static const uint8_t groups[] = { RDS_GROUP_11A, RDS_GROUP_12A };
-	size_t g;
-	int i;
-
-	for (i = 0; i < enc->oda_count; i++) {
-		if (enc->oda[i].aid == RDS_ODA_AID_RT_PLUS && enc->oda[i].enabled)
-			return 0;
-	}
-	for (g = 0; g < sizeof(groups); g++) {
-		for (i = 0; i < enc->oda_count && enc->oda[i].carrier_group != groups[g]; i++)
-			;
-		if (i == enc->oda_count)
-			return rds_enc_oda_add(enc, groups[g], RDS_ODA_AID_RT_PLUS, 0);
-	}
-	return -1;
-}
-
 static int rds_tx_marked_text(void *obj, const void *args, json_out_t *result, char *why, size_t len)
 {
 	rds_encoder_t *enc = &radio_of(obj)->rds_enc;
@@ -1261,8 +1307,14 @@ static int rds_tx_marked_text(void *obj, const void *args, json_out_t *result, c
 	int text_max = enc->use_2b ? 32 : 64, text_len, i, n = 0, rc;
 	uint8_t text[258], part[258];
 	rds_rtplus_tag_t tags[2] = { { 0 } };
+	uint16_t message = 0;
 
 	(void)result;
+	/* the template that is announced already stays */
+	for (i = 0; i < enc->oda_count; i++) {
+		if (enc->oda[i].aid == RDS_ODA_AID_RT_PLUS)
+			message = enc->oda[i].message;
+	}
 	if (!a->text[0]) {
 		snprintf(why, len, "text: missing");
 		return -EINVAL;
@@ -1290,10 +1342,9 @@ static int rds_tx_marked_text(void *obj, const void *args, json_out_t *result, c
 		tags[0] = tags[1];
 		tags[1] = t;
 	}
-	if (rds_marks_group(enc) < 0) {
-		snprintf(why, len, "no group type is free for the marks");
-		return -EBUSY;
-	}
+	rc = rds_add_application(enc, RDS_ODA_AID_RT_PLUS, message, why, len);
+	if (rc < 0)
+		return rc;
 	rds_enc_set_rt(enc, a->text);
 	rds_enc_rtplus_set_tags(enc, tags[0].content_type, tags[0].start, tags[0].length, tags[1].content_type, tags[1].start, tags[1].length);
 	rds_enc_rtplus_set_item_running(enc, a->running);
