@@ -18,6 +18,7 @@
 #include "../libsdr/sdr.h"
 #include "../libsdr/sdr_config.h"
 #include "../libsdr/sdr_control.h"
+#include "../libsdr/sdr_cal.h"
 
 #define RATE	240000
 #define CENTRE	150000000.0
@@ -188,6 +189,25 @@ static void transmitter(void)
 	unlink(file);
 }
 
+/* a device with a correction in the store; the file that is the device here has none to change */
+static void calibration(void *sdr)
+{
+	const char *dir = "test_sdr_control.cal", *file = "test_sdr_control.cal/uhd-TESTDEVICE";
+	sdr_cal_entry_t entry;
+
+	setenv("OSMOCOM_CALIBRATION_DIR", dir, 1);
+	sdr_cal_entry_init(&entry);
+	entry.ppm = 1.25;
+	sdr_cal_append("uhd", "TESTDEVICE", &entry);
+	sdr_cal_device("uhd", "TESTDEVICE", NULL, 0, 1);
+	check(sdr_control_add(sdr) == 0 && get("sdr/rx/calibration.ppm") == 1.25 && get("sdr/rx/calibration.age") < 0.01, "the correction stored for a device");
+	check(strstr(ask("{\"op\":\"get\",\"addr\":\"sdr/rx/calibration.used\"}"), "\"value\":false") != NULL, "is not in use");
+	check(strstr(ask("{\"op\":\"get\",\"addr\":\"sdr/tx/calibration\"}"), "\"error\":\"ENOENT\"") != NULL, "none for a direction without a device");
+	check(strstr(ask("{\"op\":\"do\",\"addr\":\"sdr/rx/calibration.use\"}"), "\"error\":\"ENOTSUP\"") != NULL, "a file cannot take it");
+	unlink(file);
+	rmdir(dir);
+}
+
 int main(void)
 {
 	char file[] = "test_sdr_control.cs16", path[] = "test_sdr_control.sock";
@@ -239,6 +259,7 @@ int main(void)
 	check(strstr(ask("{\"op\":\"do\",\"addr\":\"sdr/bias.clear\"}"), "\"ok\":true") && get("sdr/bias.i") == 0.0
 	      && strstr(ask("{\"op\":\"get\",\"addr\":\"sdr/bias.running\"}"), "\"value\":false"), "and no longer taken off after clear");
 	recording(sdr, samples);
+	calibration(sdr);
 
 	sdr_control_remove();
 	check(strstr(ask("{\"op\":\"hello\"}"), "\"components\":[]") != NULL, "nothing is offered after the end");

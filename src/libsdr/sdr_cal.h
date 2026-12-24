@@ -70,8 +70,8 @@ int sdr_cal_rtl_port(const char *serial, char *buf, size_t size);
  * newest entry becomes their ppm unless given (--sdr-ppm, --sdr-tx-ppm,
  * --sdr-rx-ppm) or --sdr-no-calibration. port may be NULL. */
 void sdr_cal_device(const char *driver, const char *serial, const char *port, int tx, int rx);
-/* the RX device's identity as found (recalibrate stores under it); 0 or -ENOENT */
-int sdr_cal_rx_device(char *driver, size_t dsize, char *id, size_t isize);
+/* the TX or RX device's identity as found (recalibrate stores under the one of RX); 0 or -ENOENT */
+int sdr_cal_found(int tx, char *driver, size_t dsize, char *id, size_t isize);
 /* forget what was found (a new sdr_open) */
 void sdr_cal_reset(void);
 

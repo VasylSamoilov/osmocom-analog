@@ -151,12 +151,12 @@ int main(void)
 	check(!sdr_cal_serial_generic("30AA038"), "a real serial is not");
 	config_reset();
 	sdr_cal_device("rtl", "00000001", NULL, 0, 1);
-	check(sdr_cal_rx_device(driver, sizeof(driver), id, sizeof(id)) == -ENOENT && sdr_config->rx_ppm == 0.0,
+	check(sdr_cal_found(0, driver, sizeof(driver), id, sizeof(id)) == -ENOENT && sdr_config->rx_ppm == 0.0,
 	      "a generic serial without a port: no identity, nothing applied");
 	config_reset();
 	write_file("rtl-usb-3-2.1", "2026-12-01T10:00:00Z ppm=1.25\n");
 	sdr_cal_device("rtl", "00000001", "3-2.1", 0, 1);
-	check(sdr_cal_rx_device(driver, sizeof(driver), id, sizeof(id)) == 0 && !strcmp(id, "usb-3-2.1") && sdr_config->rx_ppm == 1.25,
+	check(sdr_cal_found(0, driver, sizeof(driver), id, sizeof(id)) == 0 && !strcmp(id, "usb-3-2.1") && sdr_config->rx_ppm == 1.25,
 	      "a generic serial with a port: named by the port, its entry applied");
 
 	printf("Which ppm wins:\n");
@@ -167,14 +167,14 @@ int main(void)
 	sdr_config->calibration_apply = 0;
 	sdr_cal_device("uhd", "TESTSERIAL", NULL, 1, 1);
 	check(sdr_config->tx_ppm == 0.0 && sdr_config->rx_ppm == 0.0 && sdr_config->ppm == 0.0
-	      && sdr_cal_rx_device(driver, sizeof(driver), id, sizeof(id)) == 0 && !strcmp(id, "TESTSERIAL"),
+	      && sdr_cal_found(0, driver, sizeof(driver), id, sizeof(id)) == 0 && !strcmp(id, "TESTSERIAL"),
 	      "nothing given (the default): only shown, nothing applied, the identity known");
 	config_reset();
 	sdr_config->ppm = sdr_config->tx_ppm = sdr_config->rx_ppm = 3.0;
 	sdr_config->tx_ppm_given = sdr_config->rx_ppm_given = 1;
 	sdr_cal_device("uhd", "TESTSERIAL", NULL, 1, 1);
 	check(sdr_config->tx_ppm == 3.0 && sdr_config->rx_ppm == 3.0, "--sdr-ppm given: it wins");
-	check(sdr_cal_rx_device(driver, sizeof(driver), id, sizeof(id)) == 0 && !strcmp(id, "TESTSERIAL"), "... the identity is still known (recalibrate stores under it)");
+	check(sdr_cal_found(0, driver, sizeof(driver), id, sizeof(id)) == 0 && !strcmp(id, "TESTSERIAL"), "... the identity is still known (recalibrate stores under it)");
 	config_reset();
 	sdr_config->tx_ppm = 1.0;
 	sdr_config->tx_ppm_given = 1;
@@ -186,17 +186,17 @@ int main(void)
 	check(sdr_config->tx_ppm == 0.0 && sdr_config->rx_ppm == 0.0, "--sdr-no-calibration: nothing applied");
 	config_reset();
 	sdr_cal_device("uhd", "TESTSERIAL", NULL, 1, 0);
-	check(sdr_config->tx_ppm == -4.45 && sdr_config->rx_ppm == 0.0 && sdr_cal_rx_device(driver, sizeof(driver), id, sizeof(id)) == -ENOENT,
+	check(sdr_config->tx_ppm == -4.45 && sdr_config->rx_ppm == 0.0 && sdr_cal_found(0, driver, sizeof(driver), id, sizeof(id)) == -ENOENT,
 	      "a TX device: its TX only, no RX identity");
 	config_reset();
 	sdr_config->calibration_id = "my-b210";
 	write_file("uhd-my-b210", "2026-12-01T10:00:00Z ppm=-7.0\n");
 	sdr_cal_device("uhd", "TESTSERIAL", NULL, 1, 1);
-	check(sdr_config->rx_ppm == -7.0 && sdr_cal_rx_device(driver, sizeof(driver), id, sizeof(id)) == 0 && !strcmp(id, "my-b210"),
+	check(sdr_config->rx_ppm == -7.0 && sdr_cal_found(0, driver, sizeof(driver), id, sizeof(id)) == 0 && !strcmp(id, "my-b210"),
 	      "--sdr-calibration-id: wins over the serial");
 	config_reset();
 	sdr_cal_device("uhd", "NOTSTORED", NULL, 1, 1);
-	check(sdr_config->rx_ppm == 0.0 && sdr_cal_rx_device(driver, sizeof(driver), id, sizeof(id)) == 0, "nothing stored for it: none applied, the identity known");
+	check(sdr_config->rx_ppm == 0.0 && sdr_cal_found(0, driver, sizeof(driver), id, sizeof(id)) == 0, "nothing stored for it: none applied, the identity known");
 
 	/* clean up */
 	{

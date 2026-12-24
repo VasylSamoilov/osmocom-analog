@@ -54,7 +54,9 @@ fields or actions. A path without a name means everything of that component and 
 | `sdr/rpitx` | with rpitx: drive level, keying, ratio of two carriers |
 | `sdr/bias` | the DC of the receiver; `calibrate` measures it and takes it off, `clear` takes nothing off again |
 | `sdr/rx/record`, `sdr/tx/record` | the samples of the device into a file: set `file` to start, empty to stop; `next_file` goes on in a new one |
+| `sdr/rx/calibration`, `sdr/tx/calibration` | the correction stored for this device by `recalibrate`: ppm, age, method, whether it is in use; `use` takes it as `ppm` |
 | `sdr/clock` | reference and lock of the device's clock, temperature |
+| `sdr/clock/drift` | networks and pagers: the device's clock against the PC's and UTC, error of the TX carrier, what the network needs, `trim`; `report` writes it to the log |
 
 What can be changed while the program runs:
 
@@ -64,6 +66,7 @@ What can be changed while the program runs:
 | `sdr/rx.bandwidth`, `sdr/tx.bandwidth` | the analog filter in Hz; a device may lose or disturb some samples while it sets the filter |
 | `sdr/rx.antenna`, `sdr/tx.antenna` | one of `antennas`; not with `--sdr-rx-rtl` |
 | `sdr/rx.ppm`, `sdr/tx.ppm` | the frequency correction. A USRP changes it without a gap, other devices are tuned anew. A trim by `--sdr-clock-trim` starts anew from it |
+| `sdr/clock/drift.trim` | `off`, `dry` or `on`: steer the TX carrier by the drift against UTC (USRP only). `off` takes the trim back |
 | `sdr/rpitx.drive`, `sdr/rpitx.keying` | rpitx: the drive level of the pin (0 to 7), and whether the level of the samples switches the carrier |
 | `sdr/rx/record.file`, `sdr/tx/record.file` | a recording of the samples; also with an IQ file |
 

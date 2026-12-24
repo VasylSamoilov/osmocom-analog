@@ -505,7 +505,7 @@ static void store_result(const calibrate_result_t *r, double ppm, char *text, si
 		snprintf(text, tsize, "(not stored: %d tower(s) disagree)", r->disagree);
 		return;
 	}
-	if (sdr_cal_rx_device(driver, sizeof(driver), id, sizeof(id)) < 0) {
+	if (sdr_cal_found(0, driver, sizeof(driver), id, sizeof(id)) < 0) {
 		snprintf(text, tsize, "(not stored: no device identity, e.g. an IQ file)");
 		return;
 	}

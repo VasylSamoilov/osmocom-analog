@@ -498,7 +498,7 @@ int sdr_cal_rtl_port(const char *serial, char *buf, size_t size)
 }
 
 /* what sdr_cal_device() found, per direction */
-static struct {
+static struct found {
 	int valid;
 	char driver[32], id[128];
 } found_tx, found_rx;
@@ -509,12 +509,14 @@ void sdr_cal_reset(void)
 	memset(&found_rx, 0, sizeof(found_rx));
 }
 
-int sdr_cal_rx_device(char *driver, size_t dsize, char *id, size_t isize)
+int sdr_cal_found(int tx, char *driver, size_t dsize, char *id, size_t isize)
 {
-	if (!found_rx.valid)
+	const struct found *f = tx ? &found_tx : &found_rx;
+
+	if (!f->valid)
 		return -ENOENT;
-	snprintf(driver, dsize, "%s", found_rx.driver);
-	snprintf(id, isize, "%s", found_rx.id);
+	snprintf(driver, dsize, "%s", f->driver);
+	snprintf(id, isize, "%s", f->id);
 	return 0;
 }
 

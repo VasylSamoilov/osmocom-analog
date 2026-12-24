@@ -6,12 +6,14 @@
 #include <string.h>
 #include <errno.h>
 #include <math.h>
+#include <time.h>
 #include "../libsample/sample.h"
 #include "../libcontrol/control.h"
 #include "sdr.h"
 #include "sdr_config.h"
 #include "sdr_status.h"
 #include "sdr_control.h"
+#include "sdr_cal.h"
 
 #define TEXT_MAX	256
 
@@ -396,6 +398,117 @@ static const control_action_t record_actions[] = {
 };
 
 /*
+ * sdr/rx/calibration and sdr/tx/calibration: the correction stored for this device
+ */
+
+typedef struct calibration_cfg {
+	int	apply_at_start;
+	char	id[TEXT_MAX];
+} calibration_cfg_t;
+
+typedef struct calibration_status {
+	char	driver[32], device[128], time[32], method[32], by[32];
+	double	ppm, uncertainty, temperature, age;
+	int	used;
+} calibration_status_t;
+
+static const setting_t calibration_settings[] = {
+	SETTING(calibration_cfg_t, apply_at_start, SETTING_BOOL, NULL, "use the stored correction when the program starts"),
+	TEXT_SETTING(calibration_cfg_t, id, "name of the device in the store; empty: its serial number or USB port"),
+	{ .name = NULL }
+};
+
+static const control_field_t calibration_fields[] = {
+	FIELD(calibration_status_t, driver, CONTROL_STRING, NULL, NULL),
+	FIELD(calibration_status_t, device, CONTROL_STRING, NULL, "its name in the store"),
+	FIELD(calibration_status_t, ppm, CONTROL_DOUBLE, "ppm", "the newest correction stored, unknown: none"),
+	FIELD(calibration_status_t, used, CONTROL_BOOL, NULL, "it is the correction in use"),
+	FIELD(calibration_status_t, time, CONTROL_STRING, NULL, "measured at, UTC"),
+	FIELD(calibration_status_t, age, CONTROL_DOUBLE, "days", NULL),
+	FIELD(calibration_status_t, uncertainty, CONTROL_DOUBLE, "ppm", NULL),
+	FIELD(calibration_status_t, temperature, CONTROL_DOUBLE, "C", "of the device then"),
+	FIELD(calibration_status_t, method, CONTROL_STRING, NULL, NULL),
+	FIELD(calibration_status_t, by, CONTROL_STRING, NULL, "the program that measured"),
+	{ .name = NULL }
+};
+
+static void calibration_get_cfg(void __attribute__((unused)) *obj, void *cfg)
+{
+	calibration_cfg_t *c = cfg;
+
+	c->apply_at_start = sdr_config->calibration_apply;
+	copy_text(c->id, sdr_config->calibration_id);
+}
+
+static void calibration_get_status(void *obj, void *status)
+{
+	/* the store is a file: read at most once a second */
+	static struct {
+		double		read_at;
+		int		rc;
+		sdr_cal_entry_t	entry;
+	} cache[2];
+	calibration_status_t *s = status;
+	int tx = obj != NULL;
+	double now = control_time();
+	const sdr_cal_entry_t *e = &cache[tx].entry;
+	struct tm tm;
+
+	s->ppm = s->uncertainty = s->temperature = s->age = NAN;
+	if (sdr_cal_found(tx, s->driver, sizeof(s->driver), s->device, sizeof(s->device)) < 0)
+		return;
+	if (!cache[tx].read_at || now - cache[tx].read_at >= 1.0) {
+		cache[tx].read_at = now;
+		cache[tx].rc = sdr_cal_latest(s->driver, s->device, &cache[tx].entry);
+	}
+	if (cache[tx].rc < 0)
+		return;
+	s->ppm = e->ppm;
+	s->used = fabs((tx ? sdr_config->tx_ppm : sdr_config->rx_ppm) - e->ppm) < 0.0005;
+	gmtime_r(&e->time, &tm);
+	strftime(s->time, sizeof(s->time), "%Y-%m-%dT%H:%M:%SZ", &tm);
+	s->age = difftime(time(NULL), e->time) / 86400.0;
+	if (e->uncert_ppm >= 0.0)
+		s->uncertainty = e->uncert_ppm;
+	s->temperature = e->temp_c;
+	snprintf(s->method, sizeof(s->method), "%s", e->method);
+	snprintf(s->by, sizeof(s->by), "%s", e->by);
+}
+
+static int calibration_use(void *obj, const void __attribute__((unused)) *args, json_out_t __attribute__((unused)) *result, char *why, size_t len)
+{
+	char driver[32], device[128];
+	sdr_cal_entry_t e;
+	int rc;
+
+	rc = sdr_cal_found(obj != NULL, driver, sizeof(driver), device, sizeof(device));
+	if (rc == 0)
+		rc = sdr_cal_latest(driver, device, &e);
+	if (rc < 0) {
+		snprintf(why, len, (rc == -ENOENT) ? "no correction is stored for this device" : "the store cannot be read");
+		return rc;
+	}
+	rc = sdr_set_ppm(obj != NULL, e.ppm);
+	if (rc < 0)
+		snprintf(why, len, "the correction cannot be changed while this device runs");
+	return rc;
+}
+
+static const control_action_t calibration_actions[] = {
+	{ .name = "use", .help = "take the newest correction stored, as a change of ppm", .run = calibration_use },
+	{ .name = NULL }
+};
+
+static const control_component_t calibration[2] = {
+	{ .path = "sdr/rx/calibration", .help = "the correction stored for the receiving device",
+	  .settings = calibration_settings, .cfg_size = sizeof(calibration_cfg_t), .get_cfg = calibration_get_cfg,
+	  .status = calibration_fields, .status_size = sizeof(calibration_status_t), .get_status = calibration_get_status, .actions = calibration_actions },
+	{ .path = "sdr/tx/calibration", .help = "the correction stored for the sending device", .obj = &instance,
+	  .settings = calibration_settings, .cfg_size = sizeof(calibration_cfg_t), .get_cfg = calibration_get_cfg,
+	  .status = calibration_fields, .status_size = sizeof(calibration_status_t), .get_status = calibration_get_status, .actions = calibration_actions },
+};
+
+/*
  * sdr/rx/level and sdr/tx/level: what the samples of the last second had
  */
 
@@ -740,6 +853,12 @@ int sdr_control_add(void *inst)
 		if (sdr_config->backend ? parts[i].on_backend : parts[i].on_device)
 			rc = control_add(parts[i].c);
 	}
+	for (i = 0; i < 2 && rc == 0 && !sdr_config->backend && !sdr_config->no_calibration; i++) {
+		char driver[32], device[128];
+
+		if (sdr_cal_found(i, driver, sizeof(driver), device, sizeof(device)) == 0)
+			rc = control_add(&calibration[i]);
+	}
 	for (i = 0; i < state.channels && rc == 0; i++) {
 		sdr_get_channel(inst, i, &channel);
 		if (channel.rx_frequency != 0.0)
@@ -758,6 +877,8 @@ void sdr_control_remove(void)
 
 	for (i = 0; i < PARTS_N; i++)
 		control_remove(parts[i].c);
+	for (i = 0; i < 2; i++)
+		control_remove(&calibration[i]);
 	for (i = 0; i < channels_n; i++)
 		control_remove(&channels[i].c);
 	free(channels);
