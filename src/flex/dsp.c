@@ -4650,513 +4650,517 @@ static void flex_rx_short_message(flex_t *flex, const flex_phase_data_t *ph, cha
 	}
 }
 
-/* HEX or binary message */
-static void flex_rx_hex(flex_t *flex, flex_phase_data_t *ph, char phase_name, const flex_rx_page_t *page)
+/* A received HEX or binary message */
+typedef struct flex_rx_hex {
+	int		hdr_idx;		/* word of the header */
+	int		data_start;		/* first word of data */
+	int		c, f, n;		/* fields of header word 1 */
+	int		r, mail_drop, rsv_s;	/* R, M and s3-s0 of header word 2 */
+	int		blocking;		/* B: bits of a character, 0 = 16 */
+	int		display_rtl;		/* D: 1 = shown from right to left, if B is not 1 */
+	int		header_msg;		/* H: 1 = text to show, data with the same N follow */
+	int		status_info;		/* I: 1 = the first 8 data bits tell the encoding */
+	uint32_t	rx_sig;			/* received signature */
+	int		has_sig;		/* header word 2 was received */
+	char		frag_flag;		/* 'K' complete, 'F' more follow, 'C' last one, '?' header lost */
+	int		is_initial;		/* first or only fragment */
+	int		recovered;		/* completed with words of an earlier transmission */
+	int8_t		bits[FLEX_WORDS_PER_FRAME * FLEX_BCH_DATA_BITS];	/* data, -1 for a lost bit */
+	int		nbits;			/* bits without the termination */
+	int		term_state;		/* end of the data: 0 found, 1 inconsistent, 2 unknown */
+	int		k_state;		/* checksum: 0 OK, 1 FAIL, 2 incomplete */
+	char		digits[512];		/* data as hex */
+} flex_rx_hex_t;
+
+/* Decode header word 2 of the first fragment, at word w */
+static void flex_rx_hex_header2(flex_t *flex, const flex_phase_data_t *ph, char phase_name, const flex_rx_page_t *page, flex_rx_hex_t *msg, int w)
+{
+	if (w <= page->mw2 &&
+	    (ph->status[w] == FLEX_WORD_CLEAN ||
+	     ph->status[w] == FLEX_WORD_CORRECTED)) {
+		uint32_t hdr2 = ph->words[w];
+		msg->r = (hdr2 >> FLEX_HEX_HDR2_R_SHIFT) & 1;
+		msg->mail_drop = (hdr2 >> FLEX_HEX_HDR2_M_SHIFT) & 1;
+		msg->rsv_s = (hdr2 >> FLEX_HEX_HDR2_s_SHIFT) & 0xF;
+		msg->blocking = (hdr2 >> FLEX_HEX_HDR2_B_SHIFT) & 0xF;
+		msg->display_rtl = (hdr2 >> FLEX_HEX_HDR2_D_SHIFT) & 1;
+		msg->header_msg = (hdr2 >> FLEX_HEX_HDR2_H_SHIFT) & 1;
+		msg->status_info = (hdr2 >> FLEX_HEX_HDR2_I_SHIFT) & 1;
+		msg->rx_sig = (hdr2 >> FLEX_HEX_HDR2_S_SHIFT) & 0xFF;
+		msg->has_sig = 1;
+		LOGP_CHAN(DDSP, LOGL_DEBUG,
+			  "RX: Phase %c hex hdr2[%d]=0x%05X: "
+			  "R=%d D=%d H=%d B=%d (%d bits/char) I=%d S=0x%02X\n",
+			  phase_name, w, hdr2,
+			  msg->r,
+			  msg->display_rtl,
+			  msg->header_msg,
+			  msg->blocking,
+			  msg->blocking ? msg->blocking : 16,
+			  msg->status_info,
+			  msg->rx_sig);
+	}
+}
+
+/* Parse header word.
+ * Per Sections 3.9.3: for long addresses,
+ * body[0] (hdr1) is at Vy (j+1), and mw1
+ * points to body[1] in the Message Field.
+ * For short addresses, body[0] is at mw1. */
+static void flex_rx_hex_header(flex_t *flex, const flex_phase_data_t *ph, char phase_name, const flex_rx_page_t *page, flex_rx_hex_t *msg)
+{
+	msg->hdr_idx = page->is_long ? (page->vec_idx + 1) : page->mw1;
+	if (msg->hdr_idx < FLEX_WORDS_PER_FRAME &&
+	    (ph->status[msg->hdr_idx] == FLEX_WORD_CLEAN ||
+	     ph->status[msg->hdr_idx] == FLEX_WORD_CORRECTED)) {
+		uint32_t hdr = ph->words[msg->hdr_idx];
+		msg->c = (hdr & FLEX_HEX_HDR_C_MASK) >> FLEX_HEX_HDR_C_SHIFT;
+		msg->f = (hdr & FLEX_HEX_HDR_F_MASK) >> FLEX_HEX_HDR_F_SHIFT;
+		msg->n = (hdr & FLEX_HEX_HDR_N_MASK) >> FLEX_HEX_HDR_N_SHIFT;
+		msg->is_initial = (msg->f == 3);
+
+		if (msg->c == 0 && msg->f == 3) msg->frag_flag = 'K';
+		else if (msg->c == 0) msg->frag_flag = 'C';
+		else msg->frag_flag = 'F';
+
+		/* Data starts after header words.
+		 * Short address layout:
+		 *   mw1=hdr1, mw1+1=hdr2 (initial), data from mw1+2
+		 *   mw1=hdr1, data from mw1+1 (continuation)
+		 * Long address layout (hdr1 at Vy):
+		 *   mw1=hdr2 (initial), data from mw1+1
+		 *   mw1=data (continuation), data from mw1 */
+		if (page->is_long) {
+			if (msg->is_initial) {
+				msg->data_start = page->mw1 + 1;
+				flex_rx_hex_header2(flex, ph, phase_name, page, msg, page->mw1);
+			} else {
+				msg->data_start = page->mw1;
+			}
+		} else {
+			if (msg->is_initial) {
+				msg->data_start = page->mw1 + 2;
+				flex_rx_hex_header2(flex, ph, phase_name, page, msg, page->mw1 + 1);
+			} else {
+				msg->data_start = page->mw1 + 1;
+			}
+		}
+
+		LOGP_CHAN(DDSP, LOGL_DEBUG,
+			  "RX: Phase %c hex hdr[%d]=0x%05X: "
+			  "checksum=0x%03X continued=%d frag=%d "
+			  "msgnum=%d (%s)\n",
+			  phase_name, msg->hdr_idx, hdr,
+			  (int)(hdr & FLEX_HEX_HDR_K_MASK),
+			  msg->c, msg->f, msg->n,
+			  (msg->frag_flag == 'K') ? "complete" :
+			  (msg->frag_flag == 'F') ? "continuation" :
+			  "final");
+	}
+}
+
+/* Retransmission check for hex/binary messages.
+ * Only applies to initial fragments (F=11) which
+ * carry R in header word 2.
+ * Returns 1 for a duplicate. */
+static int flex_rx_hex_repeated(flex_t *flex, flex_phase_data_t *ph, char phase_name, const flex_rx_page_t *page, flex_rx_hex_t *msg)
+{
+	int rx_phase_idx = phase_name - 'A';
+	uint32_t frame_abs = flex->rx.fiw_cycle * 128 + flex->rx.fiw_frame;
+	int hex_wc = page->mw2 - page->mw1 + 1;
+	int hex_frag_count = (msg->c == 0) ? 1 : 0;
+	int retx = flex_rx_check_retransmission(flex,
+		page->capcode, msg->r, msg->n, page->vec_type, rx_phase_idx,
+		&ph->words[page->mw1], &ph->status[page->mw1],
+		hex_wc, hex_frag_count, page->is_long, msg->blocking,
+		frame_abs);
+	if (retx == 1 && msg->c == 0) {
+		/* Suppress duplicate.  The first fragment of a
+		 * message sent in fragments goes on: its
+		 * fragments follow */
+		return 1;
+	}
+	if (retx == -1) {
+		/* Re-decode with recovered words */
+		flex_rx_msg_entry_t *entry = flex->rx.msg_history_match;
+		if (entry) {
+			int copy_n = hex_wc;
+			if (copy_n > entry->word_count)
+				copy_n = entry->word_count;
+			memcpy(&ph->words[page->mw1], entry->words,
+			       copy_n * sizeof(uint32_t));
+			memcpy(&ph->status[page->mw1], entry->word_status,
+			       copy_n * sizeof(enum flex_word_status));
+		}
+		msg->recovered = 1;
+	}
+	return 0;
+}
+
+/* Data bits of the fragment (Fig. 3.10.1.2-1: all 21
+ * bits of a word, characters crossing word
+ * boundaries freely), a lost word keeps its place.
+ * The data length follows from the termination
+ * rules (flex_hex_terminate). */
+static void flex_rx_hex_bits(flex_t *flex, const flex_phase_data_t *ph, const flex_rx_page_t *page, flex_rx_hex_t *msg)
+{
+	int pol = flex->rx.polarity;
+	int n = 0, blocking_known = 0, w;
+
+	/* A continuation fragment has no header word 2: the
+	 * blocking length is the one of the first fragment */
+	if (msg->is_initial) {
+		blocking_known = msg->has_sig;
+	} else {
+		int bslot = reasm_find(flex, page->capcode, msg->n);
+
+		if (bslot >= 0) {
+			msg->blocking = flex->rx.reasm[pol][bslot].blocking;
+			blocking_known = 1;
+		}
+	}
+
+	for (w = msg->data_start; w <= page->mw2 && w < FLEX_WORDS_PER_FRAME; w++) {
+		int lost = (ph->status[w] == FLEX_WORD_UNCORRECTABLE ||
+			    ph->status[w] == FLEX_WORD_NOT_RECEIVED);
+		int b;
+
+		for (b = 0; b < FLEX_BCH_DATA_BITS; b++)
+			msg->bits[n++] = lost ? -1 : (int8_t)((ph->words[w] >> b) & 1);
+	}
+	msg->nbits = flex_hex_terminate(msg->bits, n, blocking_known ? (msg->blocking ? msg->blocking : 16) : 0,
+		msg->c == 0, &msg->term_state);
+	flex_hex_digits(msg->bits, msg->nbits, msg->digits, sizeof(msg->digits));
+}
+
+/* S: Verify 8-bit message signature on initial fragment.
+ *
+ * Per Spec §3.10.1.2: "Signature is defined as the
+ * 1's complement of binary sum for the entire message
+ * (including all fragments) for every 8 bits, beginning
+ * with the first 8 bits which follow directly after the
+ * Signature Field.  The 8 LSB of the result is
+ * transmitted as the Message Signature."
+ *
+ * Note: Termination bits are NOT included.
+ *
+ * For a complete (single-fragment) message, we can
+ * validate immediately.  For multi-fragment messages,
+ * the signature covers ALL fragments — validation
+ * must wait until reassembly is complete.
+ *
+ * The sum is over the data bits of the fragment
+ * (nbits, termination excluded). */
+static const char *flex_rx_hex_signature(flex_t *flex, char phase_name, const flex_rx_hex_t *msg)
+{
+	const char *hex_sig_status = "";
+
+	if (msg->is_initial && msg->has_sig) {
+		int total_data_bits = msg->nbits;
+		int sig_lost = 0;
+		uint32_t sig_sum = flex_hex_signature(msg->bits, msg->nbits, &sig_lost);
+
+		uint32_t expected_sig = (~sig_sum) & 0xFF;
+		if (msg->c == 0 && (sig_lost || msg->term_state == 2)) {
+			/* Lost bits or an unknown data end: no verdict */
+			hex_sig_status = ",sig=incomplete";
+		} else if (msg->c == 0) {
+			/* Complete message — validate now */
+			if (msg->rx_sig == expected_sig) {
+				hex_sig_status = ",sig=OK";
+				LOGP_CHAN(DDSP, LOGL_DEBUG,
+					  "RX: Phase %c HEX signature OK "
+					  "(S=0x%02X, sum=0x%02X, %d data bits)\n",
+					  phase_name, msg->rx_sig,
+					  sig_sum & 0xFF, total_data_bits);
+			} else {
+				hex_sig_status = ",sig=FAIL";
+				LOGP_CHAN(DDSP, LOGL_NOTICE,
+					  "RX: Phase %c HEX signature MISMATCH: "
+					  "received=0x%02X computed=0x%02X "
+					  "(sum=0x%02X, %d data bits)\n",
+					  phase_name, msg->rx_sig, expected_sig,
+					  sig_sum & 0xFF, total_data_bits);
+			}
+		} else {
+			/* First fragment of multi-fragment message.
+			 * Signature covers all fragments — log
+			 * partial sum for debugging, defer final
+			 * validation to reassembly completion. */
+			hex_sig_status = ",sig=partial";
+			LOGP_CHAN(DDSP, LOGL_DEBUG,
+				  "RX: Phase %c HEX signature deferred "
+				  "(multi-fragment): S=0x%02X, partial_sum=0x%02X "
+				  "(%d data bits in this fragment)\n",
+				  phase_name, msg->rx_sig,
+				  sig_sum & 0xFF, total_data_bits);
+		}
+	}
+
+	return hex_sig_status;
+}
+
+/* K: 12-bit fragment checksum (STD-43A 3.10.1.2,
+ * Fig. p.59): 1's complement of the binary sum of
+ * all words of the fragment taken as groups of
+ * bits 1-8, 9-16 and 17-21, K field counted as 0,
+ * termination bits included; 12 LSBs sent.  The
+ * words are header word 1 (at Vy for a long
+ * address) and the message field words. */
+static const char *flex_rx_hex_checksum(flex_t *flex, const flex_phase_data_t *ph, char phase_name, const flex_rx_page_t *page, flex_rx_hex_t *msg)
+{
+	int k_words_ok = (msg->hdr_idx < FLEX_WORDS_PER_FRAME &&
+			  (ph->status[msg->hdr_idx] == FLEX_WORD_CLEAN ||
+			   ph->status[msg->hdr_idx] == FLEX_WORD_CORRECTED));
+	uint32_t k_sum = 0, k_hdr = 0;
+	int kw;
+	const char *hex_k_status = ",K=incomplete";
+
+	msg->k_state = 2;
+	if (k_words_ok) {
+		k_hdr = ph->words[msg->hdr_idx];
+		k_sum += (k_hdr & ~FLEX_HEX_HDR_K_MASK) & 0xFF;
+		k_sum += ((k_hdr & ~FLEX_HEX_HDR_K_MASK) >> 8) & 0xFF;
+		k_sum += ((k_hdr & ~FLEX_HEX_HDR_K_MASK) >> 16) & 0x1F;
+	}
+	for (kw = page->mw1; k_words_ok && kw <= page->mw2 && kw < FLEX_WORDS_PER_FRAME; kw++) {
+		uint32_t dw;
+
+		if (!page->is_long && kw == page->mw1)
+			continue; /* header word 1, counted above */
+		if (ph->status[kw] == FLEX_WORD_UNCORRECTABLE ||
+		    ph->status[kw] == FLEX_WORD_NOT_RECEIVED) {
+			k_words_ok = 0;
+			break;
+		}
+		dw = ph->words[kw];
+		k_sum += dw & 0xFF;
+		k_sum += (dw >> 8) & 0xFF;
+		k_sum += (dw >> 16) & 0x1F;
+	}
+	if (k_words_ok) {
+		uint32_t k_expected = (~k_sum) & FLEX_HEX_HDR_K_MASK;
+
+		msg->k_state = (k_expected == (k_hdr & FLEX_HEX_HDR_K_MASK)) ? 0 : 1;
+		hex_k_status = msg->k_state ? ",K=FAIL" : ",K=OK";
+		LOGP_CHAN(DDSP, LOGL_DEBUG,
+			  "RX: Phase %c HEX K received=0x%03X computed=0x%03X\n",
+			  phase_name, k_hdr & FLEX_HEX_HDR_K_MASK, k_expected);
+	}
+	return hex_k_status;
+}
+
+/* HEX fragment reassembly (same C/F/N pattern as alpha).
+ *
+ * Fragment Number F: modulo 3 sequence (11, 00, 01,
+ * 10, 00, ...) — "11" skipped after first fragment.
+ * Message Continued C: 1 = more fragments, 0 = last
+ * (last fragment resets C to 0).
+ * Message Number N: 6-bit (0-63), same across all
+ * fragments of one message.
+ *
+ * The data bits of the fragments are joined end to end
+ * (a fragment ends on a character boundary, not on a
+ * digit): hex, K and signature are made of the joined
+ * bits.  A lost fragment is a gap: the signature is
+ * not checked.
+ *
+ * frag_flag == 'K': complete (unfragmented) message.
+ * A reassembly of the capcode stays open (STD-43A
+ * 3.8.5 (3), 4.2.3); only a new first fragment
+ * abandons it (4.2 (1)). */
+static void flex_rx_hex_reassemble(flex_t *flex, char phase_name, const flex_rx_page_t *page, const flex_rx_hex_t *msg)
 {
 	int pol = flex->rx.polarity;
 	int bitrate = flex->rx.sync_baud * (flex->rx.sync_levels == 4 ? 2 : 1);
-	int mw1 = page->mw1;
 
-	/* HEX/Binary message (Spec §3.10.1.2).
-	 *
-	 * Supports fragmentation with C/F/N fields:
-	 *   F = 2-bit fragment number, modulo 3 sequence
-	 *       (first F=11, then 00, 01, 10, 00, ...
-	 *       — "11" skipped after first to avoid ambiguity).
-	 *   C = message continued (1 = more fragments follow,
-	 *       0 = last/only; last fragment resets C to 0).
-	 *   N = 6-bit message number (0-63) identifying the
-	 *       fragment stream.
-	 *
-	 * First message word = header: K(12), C(1), F(2), N(6).
-	 * First fragment also has a 2nd header word with
-	 * R, M, D, H, B, I, s, S fields.
-	 * Data starts at 3rd word (first frag) or 2nd word
-	 * (continuation frags).
-	 *
-	 * We parse C/F/N for fragment reassembly, then dump
-	 * raw hex from the data words. */
-	if (mw1 <= 87 && page->mw2 <= 87) {
-		char hex[512];
-		int w;
-		int hex_c = 0, hex_f = 0, hex_n = 0;
-		int hex_is_initial = 0;
-		int hex_r = 0; /* R flag from hdr2 (retransmission) */
-		int hex_mail_drop = 0; /* M flag from hdr2 */
-		int hex_rsv_s = 0; /* s3-s0 reserved bits from hdr2 */
-		int hex_blocking = 0; /* B field from hdr2 (0=16 bits/char) */
-		int hex_display_rtl = 0; /* D: Display direction per §3.10.1.2.
-					  * 0=left-to-right (default), 1=right-to-left.
-					  * Only for blocking length != 1. */
-		int hex_header_msg = 0;  /* H: Header message flag per §3.10.1.2.
-					  * 1=displayable header, transparent data
-					  * with same N follows. */
-		int hex_status_info = 0; /* I: Status info field enabler per §3.10.1.2.
-					  * 0=standard HEX data, 1=first 8 data bits
-					  * indicate encoding method (reserved). */
-		uint32_t rx_hex_sig = 0; /* S field from hdr2 (8-bit signature) */
-		int hex_has_sig = 0; /* 1 if we extracted S from hdr2 */
-		const char *hex_sig_status = ""; /* signature validation result */
-		/* Fragment classification from C and F fields:
-		 *   'K' = complete (C=0, F=11: single unfragmented msg)
-		 *   'F' = continuation (C=1: more fragments follow)
-		 *   'C' = final fragment (C=0, F≠11: last fragment,
-		 *          indicated by resetting C to 0) */
-		char hex_frag_flag = '?';
-		int data_start = mw1; /* default: all words */
-
-		/* Parse header word.
-		 * Per Sections 3.9.3: for long addresses,
-		 * body[0] (hdr1) is at Vy (j+1), and mw1
-		 * points to body[1] in the Message Field.
-		 * For short addresses, body[0] is at mw1. */
-		int hex_hdr_idx = page->is_long ? (page->vec_idx + 1) : mw1;
-		if (hex_hdr_idx < FLEX_WORDS_PER_FRAME &&
-		    (ph->status[hex_hdr_idx] == FLEX_WORD_CLEAN ||
-		     ph->status[hex_hdr_idx] == FLEX_WORD_CORRECTED)) {
-			uint32_t hdr = ph->words[hex_hdr_idx];
-			hex_c = (hdr & FLEX_HEX_HDR_C_MASK) >> FLEX_HEX_HDR_C_SHIFT;
-			hex_f = (hdr & FLEX_HEX_HDR_F_MASK) >> FLEX_HEX_HDR_F_SHIFT;
-			hex_n = (hdr & FLEX_HEX_HDR_N_MASK) >> FLEX_HEX_HDR_N_SHIFT;
-			hex_is_initial = (hex_f == 3);
-
-			if (hex_c == 0 && hex_f == 3) hex_frag_flag = 'K';
-			else if (hex_c == 0) hex_frag_flag = 'C';
-			else hex_frag_flag = 'F';
-
-			/* Data starts after header words.
-			 * Short address layout:
-			 *   mw1=hdr1, mw1+1=hdr2 (initial), data from mw1+2
-			 *   mw1=hdr1, data from mw1+1 (continuation)
-			 * Long address layout (hdr1 at Vy):
-			 *   mw1=hdr2 (initial), data from mw1+1
-			 *   mw1=data (continuation), data from mw1 */
-			if (page->is_long) {
-				if (hex_is_initial) {
-					data_start = mw1 + 1;
-					/* Parse header2 from mw1 (body[1]) */
-					if (mw1 <= page->mw2 &&
-					    (ph->status[mw1] == FLEX_WORD_CLEAN ||
-					     ph->status[mw1] == FLEX_WORD_CORRECTED)) {
-						uint32_t hdr2 = ph->words[mw1];
-						hex_r = (hdr2 >> FLEX_HEX_HDR2_R_SHIFT) & 1;
-						hex_mail_drop = (hdr2 >> FLEX_HEX_HDR2_M_SHIFT) & 1;
-						hex_rsv_s = (hdr2 >> FLEX_HEX_HDR2_s_SHIFT) & 0xF;
-						hex_blocking = (hdr2 >> FLEX_HEX_HDR2_B_SHIFT) & 0xF;
-						hex_display_rtl = (hdr2 >> FLEX_HEX_HDR2_D_SHIFT) & 1;
-						hex_header_msg = (hdr2 >> FLEX_HEX_HDR2_H_SHIFT) & 1;
-						hex_status_info = (hdr2 >> FLEX_HEX_HDR2_I_SHIFT) & 1;
-						rx_hex_sig = (hdr2 >> FLEX_HEX_HDR2_S_SHIFT) & 0xFF;
-						hex_has_sig = 1;
-						LOGP_CHAN(DDSP, LOGL_DEBUG,
-							  "RX: Phase %c hex hdr2[%d]=0x%05X: "
-							  "R=%d D=%d H=%d B=%d (%d bits/char) I=%d S=0x%02X\n",
-							  phase_name, mw1, hdr2,
-							  hex_r,
-							  hex_display_rtl,
-							  hex_header_msg,
-							  hex_blocking,
-							  hex_blocking ? hex_blocking : 16,
-							  hex_status_info,
-							  rx_hex_sig);
-					}
-				} else {
-					data_start = mw1;
-				}
-			} else {
-				if (hex_is_initial) {
-					data_start = mw1 + 2;
-					/* Parse header2 for B and S fields */
-					if ((mw1 + 1) <= page->mw2 &&
-					    (ph->status[mw1 + 1] == FLEX_WORD_CLEAN ||
-					     ph->status[mw1 + 1] == FLEX_WORD_CORRECTED)) {
-						uint32_t hdr2 = ph->words[mw1 + 1];
-						hex_r = (hdr2 >> FLEX_HEX_HDR2_R_SHIFT) & 1;
-						hex_mail_drop = (hdr2 >> FLEX_HEX_HDR2_M_SHIFT) & 1;
-						hex_rsv_s = (hdr2 >> FLEX_HEX_HDR2_s_SHIFT) & 0xF;
-						hex_blocking = (hdr2 >> FLEX_HEX_HDR2_B_SHIFT) & 0xF;
-						hex_display_rtl = (hdr2 >> FLEX_HEX_HDR2_D_SHIFT) & 1;
-						hex_header_msg = (hdr2 >> FLEX_HEX_HDR2_H_SHIFT) & 1;
-						hex_status_info = (hdr2 >> FLEX_HEX_HDR2_I_SHIFT) & 1;
-						rx_hex_sig = (hdr2 >> FLEX_HEX_HDR2_S_SHIFT) & 0xFF;
-						hex_has_sig = 1;
-						LOGP_CHAN(DDSP, LOGL_DEBUG,
-							  "RX: Phase %c hex hdr2[%d]=0x%05X: "
-							  "R=%d D=%d H=%d B=%d (%d bits/char) I=%d S=0x%02X\n",
-							  phase_name, mw1 + 1, hdr2,
-							  hex_r,
-							  hex_display_rtl,
-							  hex_header_msg,
-							  hex_blocking,
-							  hex_blocking ? hex_blocking : 16,
-							  hex_status_info,
-							  rx_hex_sig);
-					}
-				} else {
-					data_start = mw1 + 1;
-				}
-			}
-
-			LOGP_CHAN(DDSP, LOGL_DEBUG,
-				  "RX: Phase %c hex hdr[%d]=0x%05X: "
-				  "checksum=0x%03X continued=%d frag=%d "
-				  "msgnum=%d (%s)\n",
-				  phase_name, hex_hdr_idx, hdr,
-				  (int)(hdr & FLEX_HEX_HDR_K_MASK),
-				  hex_c, hex_f, hex_n,
-				  (hex_frag_flag == 'K') ? "complete" :
-				  (hex_frag_flag == 'F') ? "continuation" :
-				  "final");
-		}
-
-		/* Retransmission check for hex/binary messages.
-		 * Only applies to initial fragments (F=11) which
-		 * carry R in header word 2. */
-		int hex_recovered = 0;
-		if (hex_is_initial) {
-			int rx_phase_idx = phase_name - 'A';
-			uint32_t frame_abs = flex->rx.fiw_cycle * 128 + flex->rx.fiw_frame;
-			int hex_wc = page->mw2 - mw1 + 1;
-			int hex_frag_count = (hex_c == 0) ? 1 : 0;
-			int retx = flex_rx_check_retransmission(flex,
-				page->capcode, hex_r, hex_n, page->vec_type, rx_phase_idx,
-				&ph->words[mw1], &ph->status[mw1],
-				hex_wc, hex_frag_count, page->is_long, hex_blocking,
-				frame_abs);
-			if (retx == 1 && hex_c == 0) {
-				/* Suppress duplicate.  The first fragment of a
-				 * message sent in fragments goes on: its
-				 * fragments follow */
-				return;
-			}
-			if (retx == -1) {
-				/* Re-decode with recovered words */
-				flex_rx_msg_entry_t *entry = flex->rx.msg_history_match;
-				if (entry) {
-					int copy_n = hex_wc;
-					if (copy_n > entry->word_count)
-						copy_n = entry->word_count;
-					memcpy(&ph->words[mw1], entry->words,
-					       copy_n * sizeof(uint32_t));
-					memcpy(&ph->status[mw1], entry->word_status,
-					       copy_n * sizeof(enum flex_word_status));
-				}
-				hex_recovered = 1;
-			}
-		}
-
-		/* Data bits of the fragment (Fig. 3.10.1.2-1: all 21
-		 * bits of a word, characters crossing word
-		 * boundaries freely), a lost word keeps its place.
-		 * The data length follows from the termination
-		 * rules (flex_hex_terminate). */
-		int8_t fbits[FLEX_WORDS_PER_FRAME * FLEX_BCH_DATA_BITS];
-		int nbits = 0, fbits_len = 0, term_state = 0, blocking_known = 0;
-		{
-			/* A continuation fragment has no header word 2: the
-			 * blocking length is the one of the first fragment */
-			if (hex_is_initial) {
-				blocking_known = hex_has_sig;
-			} else {
-				int bslot = reasm_find(flex, page->capcode, hex_n);
-
-				if (bslot >= 0) {
-					hex_blocking = flex->rx.reasm[pol][bslot].blocking;
-					blocking_known = 1;
-				}
-			}
-
-			for (w = data_start; w <= page->mw2 && w < FLEX_WORDS_PER_FRAME; w++) {
-				int lost = (ph->status[w] == FLEX_WORD_UNCORRECTABLE ||
-					    ph->status[w] == FLEX_WORD_NOT_RECEIVED);
-				int b;
-
-				for (b = 0; b < FLEX_BCH_DATA_BITS; b++)
-					fbits[nbits++] = lost ? -1 : (int8_t)((ph->words[w] >> b) & 1);
-			}
-			fbits_len = flex_hex_terminate(fbits, nbits, blocking_known ? (hex_blocking ? hex_blocking : 16) : 0,
-				hex_c == 0, &term_state);
-			flex_hex_digits(fbits, fbits_len, hex, sizeof(hex));
-		}
-
-
-		/* S: Verify 8-bit message signature on initial fragment.
-		 *
-		 * Per Spec §3.10.1.2: "Signature is defined as the
-		 * 1's complement of binary sum for the entire message
-		 * (including all fragments) for every 8 bits, beginning
-		 * with the first 8 bits which follow directly after the
-		 * Signature Field.  The 8 LSB of the result is
-		 * transmitted as the Message Signature."
-		 *
-		 * Note: Termination bits are NOT included.
-		 *
-		 * For a complete (single-fragment) message, we can
-		 * validate immediately.  For multi-fragment messages,
-		 * the signature covers ALL fragments — validation
-		 * must wait until reassembly is complete.
-		 *
-		 * The sum is over the data bits of the fragment
-		 * (fbits_len, termination excluded). */
-		if (hex_is_initial && hex_has_sig) {
-			int total_data_bits = fbits_len;
-			int sig_lost = 0;
-			uint32_t sig_sum = flex_hex_signature(fbits, fbits_len, &sig_lost);
-
-			{
-				uint32_t expected_sig = (~sig_sum) & 0xFF;
-				if (hex_c == 0 && (sig_lost || term_state == 2)) {
-					/* Lost bits or an unknown data end: no verdict */
-					hex_sig_status = ",sig=incomplete";
-				} else if (hex_c == 0) {
-					/* Complete message — validate now */
-					if (rx_hex_sig == expected_sig) {
-						hex_sig_status = ",sig=OK";
-						LOGP_CHAN(DDSP, LOGL_DEBUG,
-							  "RX: Phase %c HEX signature OK "
-							  "(S=0x%02X, sum=0x%02X, %d data bits)\n",
-							  phase_name, rx_hex_sig,
-							  sig_sum & 0xFF, total_data_bits);
-					} else {
-						hex_sig_status = ",sig=FAIL";
-						LOGP_CHAN(DDSP, LOGL_NOTICE,
-							  "RX: Phase %c HEX signature MISMATCH: "
-							  "received=0x%02X computed=0x%02X "
-							  "(sum=0x%02X, %d data bits)\n",
-							  phase_name, rx_hex_sig, expected_sig,
-							  sig_sum & 0xFF, total_data_bits);
-					}
-				} else {
-					/* First fragment of multi-fragment message.
-					 * Signature covers all fragments — log
-					 * partial sum for debugging, defer final
-					 * validation to reassembly completion. */
-					hex_sig_status = ",sig=partial";
-					LOGP_CHAN(DDSP, LOGL_DEBUG,
-						  "RX: Phase %c HEX signature deferred "
-						  "(multi-fragment): S=0x%02X, partial_sum=0x%02X "
-						  "(%d data bits in this fragment)\n",
-						  phase_name, rx_hex_sig,
-						  sig_sum & 0xFF, total_data_bits);
-				}
-			}
-		}
-
-		/* Log blocking length and decoded block count */
-		{
-			int bl = hex_blocking ? hex_blocking : 16;
-			int data_bits = fbits_len;
-			int blocks = (bl > 0) ? data_bits / bl : 0;
-			LOGP_CHAN(DDSP, LOGL_DEBUG,
-				  "RX: Phase %c HEX/Binary: B=%d (%d bits/char), "
-				  "%d data bits, %d blocks\n",
-				  phase_name, hex_blocking, bl,
-				  data_bits, blocks);
-		}
-
-		/* K: 12-bit fragment checksum (STD-43A 3.10.1.2,
-		 * Fig. p.59): 1's complement of the binary sum of
-		 * all words of the fragment taken as groups of
-		 * bits 1-8, 9-16 and 17-21, K field counted as 0,
-		 * termination bits included; 12 LSBs sent.  The
-		 * words are header word 1 (at Vy for a long
-		 * address) and the message field words. */
-		const char *hex_k_status = ",K=incomplete";
-		int hex_k_state = 2;	/* 0 OK, 1 FAIL, 2 incomplete */
-		{
-			int k_words_ok = (hex_hdr_idx < FLEX_WORDS_PER_FRAME &&
-					  (ph->status[hex_hdr_idx] == FLEX_WORD_CLEAN ||
-					   ph->status[hex_hdr_idx] == FLEX_WORD_CORRECTED));
-			uint32_t k_sum = 0, k_hdr = 0;
-			int kw;
-
-			if (k_words_ok) {
-				k_hdr = ph->words[hex_hdr_idx];
-				k_sum += (k_hdr & ~FLEX_HEX_HDR_K_MASK) & 0xFF;
-				k_sum += ((k_hdr & ~FLEX_HEX_HDR_K_MASK) >> 8) & 0xFF;
-				k_sum += ((k_hdr & ~FLEX_HEX_HDR_K_MASK) >> 16) & 0x1F;
-			}
-			for (kw = mw1; k_words_ok && kw <= page->mw2 && kw < FLEX_WORDS_PER_FRAME; kw++) {
-				uint32_t dw;
-
-				if (!page->is_long && kw == mw1)
-					continue; /* header word 1, counted above */
-				if (ph->status[kw] == FLEX_WORD_UNCORRECTABLE ||
-				    ph->status[kw] == FLEX_WORD_NOT_RECEIVED) {
-					k_words_ok = 0;
-					break;
-				}
-				dw = ph->words[kw];
-				k_sum += dw & 0xFF;
-				k_sum += (dw >> 8) & 0xFF;
-				k_sum += (dw >> 16) & 0x1F;
-			}
-			if (k_words_ok) {
-				uint32_t k_expected = (~k_sum) & FLEX_HEX_HDR_K_MASK;
-
-				hex_k_state = (k_expected == (k_hdr & FLEX_HEX_HDR_K_MASK)) ? 0 : 1;
-				hex_k_status = hex_k_state ? ",K=FAIL" : ",K=OK";
-				LOGP_CHAN(DDSP, LOGL_DEBUG,
-					  "RX: Phase %c HEX K received=0x%03X computed=0x%03X\n",
-					  phase_name, k_hdr & FLEX_HEX_HDR_K_MASK, k_expected);
-			}
-		}
-
-		/* Data bits, digit size and order, and how the data end
-		 * was found (flex_hex_terminate) */
-		char hex_bits_info[96];
-		snprintf(hex_bits_info, sizeof(hex_bits_info), ",bits=%d,nibble=4,order=lsb_first%s",
-			 fbits_len,
-			 term_state == 1 ? ",fill=inconsistent" :
-			 term_state == 2 ? ",fill=unknown" : "");
-
-		/* The place of the message in the sequence of the address
-		 * (R in header word 2 of the first fragment) */
-		char hex_missed[160] = "";
-		if (hex_is_initial && page->grp_tag[0] == '\0')
-			flex_rx_check_sequence(flex, page->capcode, hex_n, hex_r,
-					       flex->rx.fiw_cycle * 128 + flex->rx.fiw_frame,
-					       hex_missed, sizeof(hex_missed));
-
-		/* Always output this fragment independently */
-		LOGP_CHAN(DDSP, LOGL_NOTICE,
-			  "RX: %dbps cycle=%u,frame=%u,phase=%c,baud=%d,fsk=%d,polarity=%s%s,frag=%s,N=%d,R=%d,M=%d,D=%d,H=%d,B=%d,I=%d,s=%d%s%s%s%s%s [%09" PRIu64 "] %c%c HEX [%s]%s\n",
-			  bitrate,
-			  flex->rx.fiw_cycle, flex->rx.fiw_frame,
-			  phase_name,
-			  flex->rx.sync_baud,
-			  flex->rx.sync_levels,
-			  flex->rx.polarity ? "inverted" : "normal",
-			  page->grp_tag,
-			  (hex_frag_flag == 'K') ? "complete" :
-			  (hex_frag_flag == 'F') ? (hex_is_initial ? "frag_start" : "frag_cont") :
-			  (hex_frag_flag == 'C') ? "frag_end" : "unknown",
-			  hex_n, hex_r, hex_mail_drop,
-			  hex_display_rtl,
-			  hex_header_msg,
-			  hex_blocking,
-			  hex_status_info,
-			  hex_rsv_s,
-			  hex_bits_info,
-			  hex_missed,
-			  hex_k_status,
-			  hex_sig_status,
-			  hex_recovered ? ",RX_RECOVERED" : "",
-			  page->capcode,
-			  flex_addr_type_flag(page->aw_type, page->is_long),
-			  page->prio_flag,
-			  hex,
-			  (hex_frag_flag == 'K') ? rx_kanji_text(hex, hex_blocking, hex_display_rtl) : "");
-		give_message(flex, page->capcode, "HEX", hex, hex_frag_flag == 'K', "%s,frag=%s,N=%d,R=%d,M=%d,B=%d%s%s%s%s", page->grp_tag,
-			     (hex_frag_flag == 'K') ? "complete" : (hex_frag_flag == 'F') ? (hex_is_initial ? "frag_start" : "frag_cont") : "frag_end",
-			     hex_n, hex_r, hex_mail_drop, hex_blocking, hex_bits_info, hex_missed, hex_k_status, hex_sig_status);
-
-		/* HEX fragment reassembly (same C/F/N pattern as alpha).
-		 *
-		 * Fragment Number F: modulo 3 sequence (11, 00, 01,
-		 * 10, 00, ...) — "11" skipped after first fragment.
-		 * Message Continued C: 1 = more fragments, 0 = last
-		 * (last fragment resets C to 0).
-		 * Message Number N: 6-bit (0-63), same across all
-		 * fragments of one message.
-		 *
-		 * The data bits of the fragments are joined end to end
-		 * (a fragment ends on a character boundary, not on a
-		 * digit): hex, K and signature are made of the joined
-		 * bits.  A lost fragment is a gap: the signature is
-		 * not checked. */
-		if (hex_frag_flag == 'F' && hex_is_initial) {
-			/* First HEX fragment (F=11, C=1) — start reassembly.
-			 * Per §4.2 ①: invalidate any stale reassembly
-			 * for this capcode from an abandoned stream. */
-			reasm_invalidate_capcode(flex, page->capcode, hex_n);
-			int slot = reasm_alloc(flex, page->capcode, hex_n, FLEX_VECTOR_TYPE_HEX_BINARY);
-			flex->rx.reasm[pol][slot].r_flag = hex_r;
-			flex->rx.reasm[pol][slot].mail_drop = hex_mail_drop;
-			flex->rx.reasm[pol][slot].rsv_s = hex_rsv_s;
-			flex->rx.reasm[pol][slot].blocking = hex_blocking;
-			flex->rx.reasm[pol][slot].display_rtl = hex_display_rtl;
-			flex->rx.reasm[pol][slot].header_msg = hex_header_msg;
-			flex->rx.reasm[pol][slot].status_info = hex_status_info;
-			flex->rx.reasm[pol][slot].rx_sig = hex_has_sig ? rx_hex_sig : 0;
-			flex->rx.reasm[pol][slot].sig_valid = hex_has_sig;
-			flex->rx.reasm[pol][slot].nbits = 0;
-			flex->rx.reasm[pol][slot].k_state = hex_k_state;
-			flex->rx.reasm[pol][slot].gap = (term_state == 2);
-			flex->rx.reasm[pol][slot].frag_count = 1;
-			reasm_bits_append(flex, slot, fbits, fbits_len);
-		} else if (hex_frag_flag == 'F' || hex_frag_flag == 'C') {
-			int slot = reasm_find(flex, page->capcode, hex_n);
-			if (slot >= 0) {
-				hex_blocking = flex->rx.reasm[pol][slot].blocking;
-				if (hex_f != flex->rx.reasm[pol][slot].expected_f) {
-					LOGP_CHAN(DDSP, LOGL_NOTICE,
-						  "RX: Phase %c HEX reassembly F mismatch for [%09" PRIu64 "] msgnum=%d: expected=%d got=%d (missing fragment?)\n",
-						  phase_name, page->capcode, hex_n,
-						  flex->rx.reasm[pol][slot].expected_f, hex_f);
-					flex->rx.reasm[pol][slot].gap = 1;
-				}
-				if (term_state == 2)
-					flex->rx.reasm[pol][slot].gap = 1;
-				flex->rx.reasm[pol][slot].k_state = flex_k_combine(flex->rx.reasm[pol][slot].k_state, hex_k_state);
-				flex->rx.reasm[pol][slot].frag_count++;
-				reasm_bits_append(flex, slot, fbits, fbits_len);
-				flex->rx.reasm[pol][slot].expected_f = (hex_f + 1) % 3;
-			}
-			if (slot >= 0 && hex_frag_flag == 'C') {
-				int r_bits = flex->rx.reasm[pol][slot].nbits;
-				int r_lost = 0;
-				uint32_t r_sum = flex_hex_signature(flex->rx.reasm[pol][slot].bits, r_bits, &r_lost);
-				const char *r_sig;
-				const char *r_k = flex->rx.reasm[pol][slot].k_state == 0 ? "OK" :
-						  flex->rx.reasm[pol][slot].k_state == 1 ? "FAIL" : "incomplete";
-
-				/* Signature over the data bits of all fragments */
-				if (!flex->rx.reasm[pol][slot].sig_valid || flex->rx.reasm[pol][slot].gap || r_lost)
-					r_sig = "incomplete";
-				else
-					r_sig = (flex->rx.reasm[pol][slot].rx_sig == ((~r_sum) & 0xFF)) ? "OK" : "FAIL";
-
+	if (msg->frag_flag == 'F' && msg->is_initial) {
+		/* First HEX fragment (F=11, C=1) — start reassembly.
+		 * Per §4.2 ①: invalidate any stale reassembly
+		 * for this capcode from an abandoned stream. */
+		reasm_invalidate_capcode(flex, page->capcode, msg->n);
+		int slot = reasm_alloc(flex, page->capcode, msg->n, FLEX_VECTOR_TYPE_HEX_BINARY);
+		flex->rx.reasm[pol][slot].r_flag = msg->r;
+		flex->rx.reasm[pol][slot].mail_drop = msg->mail_drop;
+		flex->rx.reasm[pol][slot].rsv_s = msg->rsv_s;
+		flex->rx.reasm[pol][slot].blocking = msg->blocking;
+		flex->rx.reasm[pol][slot].display_rtl = msg->display_rtl;
+		flex->rx.reasm[pol][slot].header_msg = msg->header_msg;
+		flex->rx.reasm[pol][slot].status_info = msg->status_info;
+		flex->rx.reasm[pol][slot].rx_sig = msg->has_sig ? msg->rx_sig : 0;
+		flex->rx.reasm[pol][slot].sig_valid = msg->has_sig;
+		flex->rx.reasm[pol][slot].nbits = 0;
+		flex->rx.reasm[pol][slot].k_state = msg->k_state;
+		flex->rx.reasm[pol][slot].gap = (msg->term_state == 2);
+		flex->rx.reasm[pol][slot].frag_count = 1;
+		reasm_bits_append(flex, slot, msg->bits, msg->nbits);
+	} else if (msg->frag_flag == 'F' || msg->frag_flag == 'C') {
+		int slot = reasm_find(flex, page->capcode, msg->n);
+		if (slot >= 0) {
+			if (msg->f != flex->rx.reasm[pol][slot].expected_f) {
 				LOGP_CHAN(DDSP, LOGL_NOTICE,
-					  "RX: %dbps cycle=%u,frame=%u,phase=%c,baud=%d,fsk=%d,polarity=%s%s,frag=%s,N=%d,R=%d,M=%d,D=%d,H=%d,B=%d,I=%d,s=%d,K=%s,sig=%s,fragments=%d,bits=%d,nibble=4,order=lsb_first%s [%09" PRIu64 "] %c%c HEX [%s]%s\n",
-					  bitrate,
-					  flex->rx.fiw_cycle, flex->rx.fiw_frame,
-					  phase_name,
-					  flex->rx.sync_baud,
-					  flex->rx.sync_levels,
-					  flex->rx.polarity ? "inverted" : "normal",
-					  page->grp_tag,
-					  "reassembled",
-					  flex->rx.reasm[pol][slot].msg_num,
-					  flex->rx.reasm[pol][slot].r_flag,
-					  flex->rx.reasm[pol][slot].mail_drop,
-					  flex->rx.reasm[pol][slot].display_rtl,
-					  flex->rx.reasm[pol][slot].header_msg,
-					  hex_blocking,
-					  flex->rx.reasm[pol][slot].status_info,
-					  flex->rx.reasm[pol][slot].rsv_s,
-					  r_k, r_sig,
-					  flex->rx.reasm[pol][slot].frag_count,
-					  r_bits,
-					  flex->rx.reasm[pol][slot].gap ? ",fragment_gap" : "",
-					  page->capcode,
-					  flex_addr_type_flag(page->aw_type, page->is_long),
-					  page->prio_flag,
-					  flex->rx.reasm[pol][slot].buf,
-					  rx_kanji_text(flex->rx.reasm[pol][slot].buf,
-							flex->rx.reasm[pol][slot].blocking,
-							flex->rx.reasm[pol][slot].display_rtl));
-				give_message(flex, page->capcode, "HEX", flex->rx.reasm[pol][slot].buf, !flex->rx.reasm[pol][slot].gap,
-					     "%s,frag=reassembled,N=%d,R=%d,B=%d,K=%s,sig=%s", page->grp_tag, flex->rx.reasm[pol][slot].msg_num,
-					     flex->rx.reasm[pol][slot].r_flag, hex_blocking, r_k, r_sig);
-				flex->rx.reasm[pol][slot].active = 0;
+					  "RX: Phase %c HEX reassembly F mismatch for [%09" PRIu64 "] msgnum=%d: expected=%d got=%d (missing fragment?)\n",
+					  phase_name, page->capcode, msg->n,
+					  flex->rx.reasm[pol][slot].expected_f, msg->f);
+				flex->rx.reasm[pol][slot].gap = 1;
 			}
+			if (msg->term_state == 2)
+				flex->rx.reasm[pol][slot].gap = 1;
+			flex->rx.reasm[pol][slot].k_state = flex_k_combine(flex->rx.reasm[pol][slot].k_state, msg->k_state);
+			flex->rx.reasm[pol][slot].frag_count++;
+			reasm_bits_append(flex, slot, msg->bits, msg->nbits);
+			flex->rx.reasm[pol][slot].expected_f = (msg->f + 1) % 3;
 		}
-		/* hex_frag_flag == 'K': complete (unfragmented) message.
-		 * A reassembly of the capcode stays open (STD-43A
-		 * 3.8.5 (3), 4.2.3); only a new first fragment
-		 * abandons it (4.2 (1)). */
+		if (slot >= 0 && msg->frag_flag == 'C') {
+			int r_bits = flex->rx.reasm[pol][slot].nbits;
+			int r_lost = 0;
+			uint32_t r_sum = flex_hex_signature(flex->rx.reasm[pol][slot].bits, r_bits, &r_lost);
+			const char *r_sig;
+			const char *r_k = flex->rx.reasm[pol][slot].k_state == 0 ? "OK" :
+					  flex->rx.reasm[pol][slot].k_state == 1 ? "FAIL" : "incomplete";
+
+			/* Signature over the data bits of all fragments */
+			if (!flex->rx.reasm[pol][slot].sig_valid || flex->rx.reasm[pol][slot].gap || r_lost)
+				r_sig = "incomplete";
+			else
+				r_sig = (flex->rx.reasm[pol][slot].rx_sig == ((~r_sum) & 0xFF)) ? "OK" : "FAIL";
+
+			LOGP_CHAN(DDSP, LOGL_NOTICE,
+				  "RX: %dbps cycle=%u,frame=%u,phase=%c,baud=%d,fsk=%d,polarity=%s%s,frag=%s,N=%d,R=%d,M=%d,D=%d,H=%d,B=%d,I=%d,s=%d,K=%s,sig=%s,fragments=%d,bits=%d,nibble=4,order=lsb_first%s [%09" PRIu64 "] %c%c HEX [%s]%s\n",
+				  bitrate,
+				  flex->rx.fiw_cycle, flex->rx.fiw_frame,
+				  phase_name,
+				  flex->rx.sync_baud,
+				  flex->rx.sync_levels,
+				  flex->rx.polarity ? "inverted" : "normal",
+				  page->grp_tag,
+				  "reassembled",
+				  flex->rx.reasm[pol][slot].msg_num,
+				  flex->rx.reasm[pol][slot].r_flag,
+				  flex->rx.reasm[pol][slot].mail_drop,
+				  flex->rx.reasm[pol][slot].display_rtl,
+				  flex->rx.reasm[pol][slot].header_msg,
+				  flex->rx.reasm[pol][slot].blocking,
+				  flex->rx.reasm[pol][slot].status_info,
+				  flex->rx.reasm[pol][slot].rsv_s,
+				  r_k, r_sig,
+				  flex->rx.reasm[pol][slot].frag_count,
+				  r_bits,
+				  flex->rx.reasm[pol][slot].gap ? ",fragment_gap" : "",
+				  page->capcode,
+				  flex_addr_type_flag(page->aw_type, page->is_long),
+				  page->prio_flag,
+				  flex->rx.reasm[pol][slot].buf,
+				  rx_kanji_text(flex->rx.reasm[pol][slot].buf,
+						flex->rx.reasm[pol][slot].blocking,
+						flex->rx.reasm[pol][slot].display_rtl));
+			give_message(flex, page->capcode, "HEX", flex->rx.reasm[pol][slot].buf, !flex->rx.reasm[pol][slot].gap,
+				     "%s,frag=reassembled,N=%d,R=%d,B=%d,K=%s,sig=%s", page->grp_tag, flex->rx.reasm[pol][slot].msg_num,
+				     flex->rx.reasm[pol][slot].r_flag, flex->rx.reasm[pol][slot].blocking, r_k, r_sig);
+			flex->rx.reasm[pol][slot].active = 0;
+		}
 	}
+}
+
+/* HEX/Binary message (Spec §3.10.1.2).
+ *
+ * Supports fragmentation with C/F/N fields:
+ *   F = 2-bit fragment number, modulo 3 sequence
+ *       (first F=11, then 00, 01, 10, 00, ...
+ *       — "11" skipped after first to avoid ambiguity).
+ *   C = message continued (1 = more fragments follow,
+ *       0 = last/only; last fragment resets C to 0).
+ *   N = 6-bit message number (0-63) identifying the
+ *       fragment stream.
+ *
+ * First message word = header: K(12), C(1), F(2), N(6).
+ * First fragment also has a 2nd header word with
+ * R, M, D, H, B, I, s, S fields.
+ * Data starts at 3rd word (first frag) or 2nd word
+ * (continuation frags).
+ *
+ * We parse C/F/N for fragment reassembly, then dump
+ * raw hex from the data words. */
+static void flex_rx_hex(flex_t *flex, flex_phase_data_t *ph, char phase_name, const flex_rx_page_t *page)
+{
+	int bitrate = flex->rx.sync_baud * (flex->rx.sync_levels == 4 ? 2 : 1);
+	const char *hex_sig_status, *hex_k_status;
+	flex_rx_hex_t hex_msg = { .frag_flag = '?', .data_start = page->mw1 };
+	flex_rx_hex_t *msg = &hex_msg;
+
+	if (page->mw1 > 87 || page->mw2 > 87)
+		return;
+
+	flex_rx_hex_header(flex, ph, phase_name, page, msg);
+	if (msg->is_initial && flex_rx_hex_repeated(flex, ph, phase_name, page, msg))
+		return;
+	flex_rx_hex_bits(flex, ph, page, msg);
+	hex_sig_status = flex_rx_hex_signature(flex, phase_name, msg);
+
+	/* Log blocking length and decoded block count */
+	{
+		int bl = msg->blocking ? msg->blocking : 16;
+		int data_bits = msg->nbits;
+		int blocks = (bl > 0) ? data_bits / bl : 0;
+		LOGP_CHAN(DDSP, LOGL_DEBUG,
+			  "RX: Phase %c HEX/Binary: B=%d (%d bits/char), "
+			  "%d data bits, %d blocks\n",
+			  phase_name, msg->blocking, bl,
+			  data_bits, blocks);
+	}
+
+	hex_k_status = flex_rx_hex_checksum(flex, ph, phase_name, page, msg);
+
+	/* Data bits, digit size and order, and how the data end
+	 * was found (flex_hex_terminate) */
+	char hex_bits_info[96];
+	snprintf(hex_bits_info, sizeof(hex_bits_info), ",bits=%d,nibble=4,order=lsb_first%s",
+		 msg->nbits,
+		 msg->term_state == 1 ? ",fill=inconsistent" :
+		 msg->term_state == 2 ? ",fill=unknown" : "");
+
+	/* The place of the message in the sequence of the address
+	 * (R in header word 2 of the first fragment) */
+	char hex_missed[160] = "";
+	if (msg->is_initial && page->grp_tag[0] == '\0')
+		flex_rx_check_sequence(flex, page->capcode, msg->n, msg->r,
+				       flex->rx.fiw_cycle * 128 + flex->rx.fiw_frame,
+				       hex_missed, sizeof(hex_missed));
+
+	/* Always output this fragment independently */
+	LOGP_CHAN(DDSP, LOGL_NOTICE,
+		  "RX: %dbps cycle=%u,frame=%u,phase=%c,baud=%d,fsk=%d,polarity=%s%s,frag=%s,N=%d,R=%d,M=%d,D=%d,H=%d,B=%d,I=%d,s=%d%s%s%s%s%s [%09" PRIu64 "] %c%c HEX [%s]%s\n",
+		  bitrate,
+		  flex->rx.fiw_cycle, flex->rx.fiw_frame,
+		  phase_name,
+		  flex->rx.sync_baud,
+		  flex->rx.sync_levels,
+		  flex->rx.polarity ? "inverted" : "normal",
+		  page->grp_tag,
+		  (msg->frag_flag == 'K') ? "complete" :
+		  (msg->frag_flag == 'F') ? (msg->is_initial ? "frag_start" : "frag_cont") :
+		  (msg->frag_flag == 'C') ? "frag_end" : "unknown",
+		  msg->n, msg->r, msg->mail_drop,
+		  msg->display_rtl,
+		  msg->header_msg,
+		  msg->blocking,
+		  msg->status_info,
+		  msg->rsv_s,
+		  hex_bits_info,
+		  hex_missed,
+		  hex_k_status,
+		  hex_sig_status,
+		  msg->recovered ? ",RX_RECOVERED" : "",
+		  page->capcode,
+		  flex_addr_type_flag(page->aw_type, page->is_long),
+		  page->prio_flag,
+		  msg->digits,
+		  (msg->frag_flag == 'K') ? rx_kanji_text(msg->digits, msg->blocking, msg->display_rtl) : "");
+	give_message(flex, page->capcode, "HEX", msg->digits, msg->frag_flag == 'K', "%s,frag=%s,N=%d,R=%d,M=%d,B=%d%s%s%s%s", page->grp_tag,
+		     (msg->frag_flag == 'K') ? "complete" : (msg->frag_flag == 'F') ? (msg->is_initial ? "frag_start" : "frag_cont") : "frag_end",
+		     msg->n, msg->r, msg->mail_drop, msg->blocking, hex_bits_info, hex_missed, hex_k_status, hex_sig_status);
+
+	flex_rx_hex_reassemble(flex, phase_name, page, msg);
 }
 
 /* Decode a vector and the message it points to */
