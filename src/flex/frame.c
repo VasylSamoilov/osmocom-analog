@@ -3436,25 +3436,11 @@ size_t flex_encode_frame_multi(const flex_frame_msg_t *msgs, int msg_count,
 	 * Tone-only exclusion is enforced in the scheduler
 	 * (flex.c candidate collection, has_sysmsg_content flag).
 	 *
-	 * TODO §3.9.2 method (a): BIW101 A=0000~0011 as implicit
-	 * address — emit BIW101 in BIW field, place system message
-	 * vector at END of vector field (not normal position), body
-	 * in MF, R=0.  For fragmented system messages, BIW101 must
-	 * be re-stated in each fragment's frame.  Requires frame
-	 * layout changes in flex_encode_frame_multi().
-	 *
-	 * DONE §3.9.2 method (b): BIW101 + Operator Messaging
-	 * Address together — when both BIW101 and an Operator
-	 * Messaging Address target the same audience, emit both.
-	 * BIW in BIW field, operator address in AF, operator
-	 * vector in VF, system message vector at end of VF,
-	 * message in MF.
-	 * Implemented via params->sysmsg_a_type: scheduler pre-scans
-	 * for Operator Messaging capcodes with LSB 0-3, sets the
-	 * A-type, and the BIW writing section emits BIW101 with
-	 * the matching A-type.  The system message vector (same
-	 * format for method (a) and (b)) is placed at the end of
-	 * VF after all normal vectors (Fig. 3.7.2-2 (b)).
+	 * System messages (§3.9.2): with BIW 101 (method (a)), with BIW 101
+	 * and an Operator Messaging Address (method (b)), or with the address
+	 * only (method (c)).  params->sysmsg_a_type is the audience in BIW 101.
+	 * The message field holds the text once; the vector that belongs to
+	 * BIW 101 is the last one of the vector field (Fig. 3.7.2-2).
 	 *
 	 * TODO §3.9.2 NID: Network Address must appear twice
 	 * consecutively in AF within frames 0-7.  First defines
@@ -4071,7 +4057,7 @@ size_t flex_encode_frame_multi(const flex_frame_msg_t *msgs, int msg_count,
 				frame_words[vec_fwc++] = sysmsg_vw;
 				LOGP(DFLEX, LOGL_DEBUG,
 				     "TX: VF[%u] SysMsg duplicate vector"
-				     " (method (b), end of VF)\n",
+				     " (BIW 101, end of VF)\n",
 				     vec_fwc - 1);
 			}
 		}
