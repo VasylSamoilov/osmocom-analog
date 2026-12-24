@@ -92,6 +92,42 @@ static void test_serial(void)
 	check(!lost, "other files stay open at the end");
 }
 
+static double tuned_tx;
+
+static int tune_tx(double freq, void *arg)
+{
+	(void)arg;
+	tuned_tx = freq;
+	return 0;
+}
+
+/* The user's frequency is the one on the air, the callbacks get the device's */
+static void test_upconverter(void)
+{
+	static rigctl_server_t srv;
+	rigctl_callbacks_t cb = { .set_rx_freq = tune, .set_tx_freq = tune_tx };
+	rigctl_sdr_caps_t caps = { .rx_upconverter = 125e6, .tx_upconverter = 100e6 };
+	char endpoint[128];
+	int terminal = posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK);
+
+	if (terminal < 0 || grantpt(terminal) || unlockpt(terminal)) {
+		check(0, "pseudo terminal");
+		return;
+	}
+	snprintf(endpoint, sizeof(endpoint), "%s,9600,8N1", ptsname(terminal));
+	check(rigctl_server_init(&srv, endpoint, NULL) == 0, "with upconverters of 125 (RX) and 100 MHz (TX)");
+	rigctl_server_set_mode_flags(&srv, 1, 1);
+	rigctl_server_set_callbacks(&srv, &cb);
+	rigctl_server_set_sdr_caps(&srv, &caps);
+	rigctl_server_set_frequency(&srv, 132e6, 0.0);
+	check(!strcmp(ask(&srv, terminal, "f\n"), "7000000\n") && !strcmp(ask(&srv, terminal, "i\n"), "7000000\n"), "both on the frequency of the start");
+	check(!strcmp(ask(&srv, terminal, "F 7100000\n"), "RPRT 0\n") && tuned == 132.1e6 && tuned_tx == 107.1e6, "each direction with its own offset");
+	check(!strcmp(ask(&srv, terminal, "I 7200000\n"), "RPRT 0\n") && tuned == 132.1e6 && tuned_tx == 107.2e6, "split: the transmitter alone");
+	check(!strcmp(ask(&srv, terminal, "S 0 VFOA\n"), "RPRT 0\n") && tuned_tx == 107.1e6, "split off: back to the receiver's frequency");
+	close(terminal);
+	rigctl_server_cleanup(&srv);
+}
+
 /* A client that reads late gets every byte of the answers, in order */
 static void test_slow_client(void)
 {
@@ -136,6 +172,7 @@ static void test_slow_client(void)
 int main(void)
 {
 	test_serial();
+	test_upconverter();
 	test_slow_client();
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;

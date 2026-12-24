@@ -285,56 +285,87 @@ static int retune_refused(const char *who)
 	return 1;
 }
 
-/* Tune callback for XDR-GTK (RX side): retunes the SDR receiver */
-static void radio_tune_cb(int freq_khz, void *arg)
+/* Tune the device to a frequency on the air: an upconverter's offset comes on top */
+static int device_tune(int tx, double freq_hz)
 {
-	rds_callback_ctx_t *ctx = (rds_callback_ctx_t *)arg;
-	station_t *s = ctx->station;
-	double freq_hz = freq_khz * 1000.0;
+	return tx ? sdr_set_tx_frequency(freq_hz + sdr_config->tx_upconverter) : sdr_set_rx_frequency(freq_hz + sdr_config->rx_upconverter);
+}
 
-	if (retune_refused("Tune"))
-		return;
+/* The frequency of a station and what its servers show; rigctl counts with the device's frequency */
+static void station_set_frequency(station_t *s, int tx, double freq_hz)
+{
+	/* a station that also receives is where its receiver is */
+	if (!tx || !s->rx)
+		s->frequency = freq_hz;
+	if (s->rigctl_enabled) {
+		if (tx)
+			s->rigctl_srv.tx_freq = freq_hz + sdr_config->tx_upconverter;
+		else
+			s->rigctl_srv.rx_freq = freq_hz + sdr_config->rx_upconverter;
+	}
+	if (tx && s->asciig_enabled)
+		s->asciig_srv.freq_khz = (int)lround(freq_hz / 1000.0);
+	if (!tx && s->xdr_enabled)
+		s->xdr_srv.freq_khz = (int)lround(freq_hz / 1000.0);
+	if (!tx && s->rdsspy_enabled)
+		s->rdsspy_srv.freq_khz = (int)lround(freq_hz / 1000.0);
+}
 
-	/* Dump RDS status before re-tuning (if RDS enabled and have data) */
-	if (s->rds && ctx->radio) {
-		if (ctx->radio->rds_dec.blocks_ok > 0) {
+/* Receive another station: what was measured and decoded belongs to the one before */
+static int station_tune_rx(station_t *s, double freq_hz)
+{
+	int rc;
+
+	if (s->rds) {
+		if (s->radio.rds_dec.blocks_ok > 0) {
 			LOGP(DRADIO, LOGL_NOTICE, "Leaving %.1f MHz, last known RDS data:\n",
 			     s->frequency / 1e6);
-			rds_decoder_status(&ctx->radio->rds_dec);
+			rds_decoder_status(&s->radio.rds_dec);
 		} else {
 			LOGP(DRADIO, LOGL_NOTICE, "Leaving %.1f MHz (no valid RDS blocks received)\n",
 			     s->frequency / 1e6);
 		}
 	}
-
-	LOGP(DRADIO, LOGL_NOTICE, "Re-tuning SDR RX to %d kHz\n", freq_khz);
-
-	if (sdr_set_rx_frequency(freq_hz) < 0) {
-		LOGP(DRADIO, LOGL_ERROR, "Failed to re-tune SDR to %d kHz\n", freq_khz);
-		return;
+	LOGP(DRADIO, LOGL_NOTICE, "Re-tuning SDR RX to %.0f Hz\n", freq_hz);
+	rc = device_tune(0, freq_hz);
+	if (rc < 0) {
+		LOGP(DRADIO, LOGL_ERROR, "Failed to re-tune SDR RX to %.0f Hz\n", freq_hz);
+		return rc;
 	}
-
-	/* Update the station's frequency and XDR-GTK server state */
-	s->frequency = freq_hz;
-	if (ctx->xdr_srv)
-		ctx->xdr_srv->freq_khz = freq_khz;
-
-	/* Clear stale measurements from previous frequency */
+	station_set_frequency(s, 0, freq_hz);
 	if (s->meter)
 		signal_meter_reset(s->meter);
-
-	/* Reset RDS decoder for new station */
-	if (s->rds && ctx->radio)
-		rds_decoder_reset(&ctx->radio->rds_dec);
-
-	/* Update spectral measurement for new frequency */
+	if (s->rds)
+		rds_decoder_reset(&s->radio.rds_dec);
 	sdr_spectral_set_center(freq_hz);
 	sdr_spectral_clear_freq();
 	s->spectral_freq_idx = sdr_spectral_register_freq(freq_hz);
+	if (s->rdsspy_enabled)
+		rds_server_send_reset(&s->rdsspy_srv);
+	return 0;
+}
 
-	/* Tell RDS-Spy to reset its decoder state (new station) */
-	if (ctx->rdsspy_srv)
-		rds_server_send_reset(ctx->rdsspy_srv);
+static int station_tune_tx(station_t *s, double freq_hz)
+{
+	int rc;
+
+	LOGP(DRADIO, LOGL_NOTICE, "Re-tuning SDR TX to %.0f Hz\n", freq_hz);
+	rc = device_tune(1, freq_hz);
+	if (rc < 0) {
+		LOGP(DRADIO, LOGL_ERROR, "Failed to re-tune SDR TX to %.0f Hz\n", freq_hz);
+		return rc;
+	}
+	station_set_frequency(s, 1, freq_hz);
+	return 0;
+}
+
+/* Tune callback of XDR-GTK and RDS-Spy (RX side) */
+static void radio_tune_cb(int freq_khz, void *arg)
+{
+	rds_callback_ctx_t *ctx = (rds_callback_ctx_t *)arg;
+
+	if (!retune_refused("Tune"))
+		station_tune_rx(ctx->station, freq_khz * 1000.0);
 }
 
 /* Scan retune callback for XDR-GTK spectral scan:
@@ -346,13 +377,10 @@ static void radio_scan_cb(int freq_khz, void *arg)
 
 	if (retune_refused("Scan"))
 		return;
-	if (sdr_set_rx_frequency(freq_hz) < 0)
+	if (device_tune(0, freq_hz) < 0)
 		return;
 
-	ctx->station->frequency = freq_hz;
-	if (ctx->xdr_srv)
-		ctx->xdr_srv->freq_khz = freq_khz;
-
+	station_set_frequency(ctx->station, 0, freq_hz);
 	/* Update spectral center for scan retune */
 	sdr_spectral_set_center(freq_hz);
 }
@@ -381,80 +409,24 @@ static void radio_setting_cb(const char *name, int val, void *arg)
 static void radio_tx_tune_cb(int freq_khz, void *arg)
 {
 	rds_callback_ctx_t *ctx = (rds_callback_ctx_t *)arg;
-	double freq_hz = freq_khz * 1000.0;
 
-	if (retune_refused("TX tune"))
-		return;
-	LOGP(DRADIO, LOGL_NOTICE, "Re-tuning SDR TX to %d kHz\n", freq_khz);
-
-	if (sdr_set_tx_frequency(freq_hz) < 0) {
-		LOGP(DRADIO, LOGL_ERROR, "Failed to re-tune SDR TX to %d kHz\n", freq_khz);
-		return;
-	}
-
-	ctx->station->frequency = freq_hz;
+	if (!retune_refused("TX tune"))
+		station_tune_tx(ctx->station, freq_khz * 1000.0);
 }
 
-/* Rigctl callbacks (arg: the station) */
+/* Rigctl callbacks (arg: the station), with the frequency of the device */
 static int rigctl_set_rx_freq(double freq_hz, void *arg)
 {
-	station_t *s = (station_t *)arg;
-	radio_t *r = &s->radio;
-
 	if (retune_refused("Rigctl"))
 		return -1;
-	/* Dump RDS status before re-tuning (if RDS enabled and have data) */
-	if (s->rds) {
-		if (r->rds_dec.blocks_ok > 0) {
-			LOGP(DRADIO, LOGL_NOTICE, "Leaving %.1f MHz, last known RDS data:\n",
-			     s->frequency / 1e6);
-			rds_decoder_status(&r->rds_dec);
-		} else {
-			LOGP(DRADIO, LOGL_NOTICE, "Leaving %.1f MHz (no valid RDS blocks received)\n",
-			     s->frequency / 1e6);
-		}
-	}
-
-	LOGP(DRADIO, LOGL_NOTICE, "Rigctl: Re-tuning SDR RX to %.0f Hz\n", freq_hz);
-
-	if (sdr_set_rx_frequency(freq_hz) < 0) {
-		LOGP(DRADIO, LOGL_ERROR, "Rigctl: Failed to re-tune SDR RX\n");
-		return -1;
-	}
-
-	s->frequency = freq_hz;
-
-	/* Clear stale measurements */
-	if (s->meter)
-		signal_meter_reset(s->meter);
-
-	/* Reset RDS decoder for new station */
-	if (s->rds)
-		rds_decoder_reset(&r->rds_dec);
-
-	/* Update spectral measurement */
-	sdr_spectral_set_center(freq_hz);
-	sdr_spectral_clear_freq();
-	s->spectral_freq_idx = sdr_spectral_register_freq(freq_hz);
-
-	return 0;
+	return (station_tune_rx((station_t *)arg, freq_hz - sdr_config->rx_upconverter) < 0) ? -1 : 0;
 }
 
 static int rigctl_set_tx_freq(double freq_hz, void *arg)
 {
-	station_t *s = (station_t *)arg;
-
 	if (retune_refused("Rigctl"))
 		return -1;
-	LOGP(DRADIO, LOGL_NOTICE, "Rigctl: Re-tuning SDR TX to %.0f Hz\n", freq_hz);
-
-	if (sdr_set_tx_frequency(freq_hz) < 0) {
-		LOGP(DRADIO, LOGL_ERROR, "Rigctl: Failed to re-tune SDR TX\n");
-		return -1;
-	}
-
-	s->frequency = freq_hz;
-	return 0;
+	return (station_tune_tx((station_t *)arg, freq_hz - sdr_config->tx_upconverter) < 0) ? -1 : 0;
 }
 
 static double rigctl_get_rx_freq(void *arg)
@@ -2308,7 +2280,10 @@ static int station_init(station_t *s, void *sdr)
 			return -1;
 		}
 		rigctl_server_set_mode_flags(&s->rigctl_srv, s->tx, s->rx);
-		rigctl_server_set_frequency(&s->rigctl_srv, s->frequency, s->frequency);
+		/* the SDR is not open yet: its ranges are not known, the offsets are */
+		rigctl_sdr_caps_t offsets = { .rx_upconverter = sdr_config->rx_upconverter, .tx_upconverter = sdr_config->tx_upconverter };
+		rigctl_server_set_sdr_caps(&s->rigctl_srv, &offsets);
+		rigctl_server_set_frequency(&s->rigctl_srv, s->frequency + sdr_config->rx_upconverter, s->frequency + sdr_config->tx_upconverter);
 		rigctl_server_set_modulation(&s->rigctl_srv, s->modulation, (int)s->radio.rf_bandwidth, s->deviation, s->modulation_index);
 		rigctl_server_set_flags(&s->rigctl_srv, s->stereo, s->rds);
 		rigctl_server_set_radio(&s->rigctl_srv, &s->radio);

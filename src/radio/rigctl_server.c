@@ -457,6 +457,12 @@ static double sdr_to_user_freq(rigctl_server_t *srv, double sdr_freq, int is_tx)
 	return sdr_freq - upconv;
 }
 
+/* Not in split mode: the transmitter is on the user's frequency of the receiver */
+static void tx_as_rx(rigctl_server_t *srv)
+{
+	srv->tx_freq = sdr_to_user_freq(srv, srv->rx_freq, 0) + srv->sdr_caps.tx_upconverter;
+}
+
 /* ============================================================
  * Command Handlers
  * ============================================================ */
@@ -895,7 +901,7 @@ static void cmd_set_split(rigctl_server_t *srv, rigctl_client_t *c,
 
 	/* If disabling split, sync TX freq to RX freq */
 	if (!srv->split && srv->tx_enabled && srv->rx_enabled) {
-		srv->tx_freq = srv->rx_freq;
+		tx_as_rx(srv);
 		if (srv->cb.set_tx_freq)
 			srv->cb.set_tx_freq(srv->tx_freq, srv->cb.arg);
 	}
@@ -1958,7 +1964,7 @@ void rigctl_server_set_frequency(rigctl_server_t *srv, double rx_freq, double tx
 		srv->tx_freq = tx_freq;
 		/* If not in split mode, keep TX synced to RX */
 		if (!srv->split && srv->tx_enabled && srv->rx_enabled)
-			srv->tx_freq = rx_freq;
+			tx_as_rx(srv);
 	}
 }
 
