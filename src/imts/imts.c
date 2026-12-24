@@ -78,7 +78,7 @@ static struct channel_info {
 	{ VHF_LOW,	"ZF",	NULL,	35.30,		43.30,		0,	0 },
 	{ VHF_LOW,	"ZM",	NULL,	35.38,		43.38,		0,	0 },
 	{ VHF_LOW,	"ZH",	NULL,	35.34,		43.34,		0,	0 },
-	{ VHF_LOW,	"ZA",	NULL,	35.42,		43.32,		0,	0 },
+	{ VHF_LOW,	"ZA",	NULL,	35.42,		43.42,		0,	0 },
 	{ VHF_LOW,	"ZY",	NULL,	35.46,		43.46,		0,	0 },
 	{ VHF_LOW,	"ZR",	NULL,	35.50,		43.50,		0,	0 },
 	{ VHF_LOW,	"ZB",	NULL,	35.54,		43.54,		0,	0 },
