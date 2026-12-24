@@ -201,8 +201,8 @@ reason.
   `sdr/clock/drift`, `<network>/overhead` of AMPS, TACS and JTACS, `<network>/calls/echo` except
   `double_talk` (and `auto_delay` only when it is switched off), and with one channel its `squelch`
   (`squelch auto` or the threshold; 0 dB is written as -0.01, as 0 means auto there). Of osmoradio with one
-  station also `squelch`, `subaudible`, `record`, `keying` and of `receiver` the settings `stereo`,
-  `soft_mute` and `afc_max`; with several stations not, a line in the file would be for all of
+  station also `squelch`, `subaudible`, `record`, `keying` and `receiver` except `mono`; with several stations not,
+  a line in the file would be for all of
   them. The other settings have no option yet and are listed as not saved.
 - The command line is read after the file. `command_line_wins` is true for an option that was
   also on the command line: with the same command line the next start uses that value.

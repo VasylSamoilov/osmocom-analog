@@ -168,6 +168,7 @@ typedef struct station {
 	int num_given;
 	int use_polyphase;
 	int use_afc;
+	double rx_time_constant_us;	/* --rx-emphasis, NAN: as --emphasis */
 	double afc_tc_ms;
 	double afc_max_hz;
 
@@ -248,6 +249,7 @@ static void station_defaults(station_t *s)
 	s->channelizer_rate = 0;
 	s->use_polyphase = 1;	/* flat; --linear-resampler for the older one */
 	s->use_afc = 0;
+	s->rx_time_constant_us = NAN;
 	s->afc_tc_ms = 300.0;
 	s->afc_max_hz = 5000.0;
 	radio_opts_init(&s->radio_opts);
@@ -686,6 +688,9 @@ static void print_help(const char *arg0)
 	printf("        modulation. Give 0 to disable emphasis. (default = %.0f uS)\n", st->time_constant_us);
 	printf("        VHF broadcast 50 uS in Europe and 75 uS in the United States.\n");
 	printf("        Other radio FM should use 530 uS, to cover complete speech spectrum.\n");
+	printf("    --rx-emphasis <uS> | 0\n");
+	printf("        De-emphasis of the reception only, when it differs from --emphasis.\n");
+	printf("        Stereo has 50 or 75 uS.\n");
 	printf(" -V --volume %.3f\n", st->volume);
 	printf("        Change volume of radio side. (Gains transmission, dampens reception)\n");
 	printf(" -S --stereo\n");
@@ -940,6 +945,8 @@ static void print_help(const char *arg0)
 	printf("    --afc\n");
 	printf("        Enable AFC (Automatic Frequency Control) for mono FM.\n");
 	printf("        Corrects frequency offset using DC measurement after FM demod.\n");
+	printf("    --no-afc\n");
+	printf("        No AFC (default), overrides --afc of the config file.\n");
 	printf("    --afc-tc <ms>\n");
 	printf("        AFC time constant in milliseconds (default 300).\n");
 	printf("        Larger values = slower but more stable tracking.\n");
@@ -1055,6 +1062,8 @@ static void print_help(const char *arg0)
 #define OPT_WRITE_TX_MPX	1169
 #define OPT_MPX_RATE		1170
 #define OPT_CONTROL		1171
+#define OPT_NO_AFC		1172
+#define OPT_RX_EMPHASIS		1173
 
 /* The station kinds (the modulation) an option belongs to
  * (docs/RADIO-STATIONS.md): a default (config file, before the first -f)
@@ -1203,6 +1212,8 @@ static void add_options(void)
 	opt(OPT_RIGCTL_SERVER, "rigctl-server", 1, KIND_ALL);
 	opt(OPT_RIGCTL_ALLOWED, "rigctl-allowed-hosts", 1, KIND_ALL);
 	opt(OPT_AFC, "afc", 0, KIND_FM);
+	opt(OPT_NO_AFC, "no-afc", 0, KIND_FM);
+	opt(OPT_RX_EMPHASIS, "rx-emphasis", 1, KIND_FM);
 	opt(OPT_AFC_TC, "afc-tc", 1, KIND_FM);
 	opt(OPT_AFC_MAX, "afc-max", 1, KIND_FM);
 	opt(OPT_RX_STEREO, "rx-stereo", 1, KIND_FM);
@@ -1322,6 +1333,7 @@ static int station_kind_options(station_t *s, const station_t *p)
 		s->uecp_server = p->uecp_server;
 		s->asciig_server = p->asciig_server;
 		s->use_afc = p->use_afc;
+		s->rx_time_constant_us = p->rx_time_constant_us;
 		s->afc_tc_ms = p->afc_tc_ms;
 		s->afc_max_hz = p->afc_max_hz;
 	}
@@ -1902,8 +1914,21 @@ static int handle_options(int short_option, int argi, char **argv)
 			return options_command_line(argc_lime, argv_lime, handle_options);
 		}
 	case OPT_AFC:
-		st->use_afc = 1;
+	case OPT_NO_AFC:
+		st->use_afc = (short_option == OPT_AFC);
 		break;
+	case OPT_RX_EMPHASIS:
+	{
+		char *end;
+		double us = strtod(argv[argi], &end);
+
+		if (end == argv[argi] || *end || !(us >= 0.0 && us <= 1000.0)) {
+			fprintf(stderr, "--rx-emphasis: 0 .. 1000 us, not '%s'\n", argv[argi]);
+			return -EINVAL;
+		}
+		st->rx_time_constant_us = us;
+		break;
+	}
 	case OPT_AFC_TC:
 		st->afc_tc_ms = atof(argv[argi]);
 		if (st->afc_tc_ms < 10.0) st->afc_tc_ms = 10.0;
@@ -2086,6 +2111,10 @@ static int station_init(station_t *s, void *sdr)
 		station_eprintf("Failed to initialize radio with given options, exitting!\n");
 		exit(1);
 	}
+	if (s->stereo && isfinite(s->rx_time_constant_us) && s->rx_time_constant_us != 50.0 && s->rx_time_constant_us != 75.0) {
+		station_eprintf("--rx-emphasis: stereo has 50 or 75 uS\n");
+		exit(1);
+	}
 	/* a received message's frequency follows a retune */
 	s->radio.frequency_p = &s->frequency;
 
@@ -2097,6 +2126,8 @@ static int station_init(station_t *s, void *sdr)
 			radio_afc_set_max_correction(&s->radio, s->afc_max_hz);
 		if (s->use_afc)
 			radio_afc_enable(&s->radio, 1);
+		if (s->rx && isfinite(s->rx_time_constant_us) && s->rx_time_constant_us != s->time_constant_us)
+			radio_set_deemphasis(&s->radio, s->rx_time_constant_us);
 	}
 
 	/* Initialize signal meter (FFT-based, same approach as scan engine).

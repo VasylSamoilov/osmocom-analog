@@ -121,11 +121,47 @@ static const setting_t receiver_settings[] = {
 	{ .name = NULL }
 };
 
+static const char *choose_blend(const void *cfg, char *value, size_t len)
+{
+	const receiver_cfg_t *c = cfg;
+
+	snprintf(value, len, "%.15g,%.15g,%.15g", c->blend_stereo, c->blend_mono, c->blend_hf_mono);
+	return "rx-blend";
+}
+
+static const char *choose_blend_time(const void *cfg, char *value, size_t len)
+{
+	const receiver_cfg_t *c = cfg;
+
+	snprintf(value, len, "%.15g,%.15g", c->blend_attack, c->blend_release);
+	return "rx-blend-time";
+}
+
+static const char *choose_afc(const void *cfg, char __attribute__((unused)) *value, size_t __attribute__((unused)) len)
+{
+	return ((const receiver_cfg_t *)cfg)->afc ? "afc" : "no-afc";
+}
+
+/* the option is in ms */
+static const char *choose_afc_time(const void *cfg, char *value, size_t len)
+{
+	snprintf(value, len, "%.12g", ((const receiver_cfg_t *)cfg)->afc_time * 1000.0);
+	return "afc-tc";
+}
+
 static const control_option_t receiver_options[] = {
-	{ "stereo", "rx-stereo", NULL, NULL, NULL },
-	{ "soft_mute", "rx-soft-mute", NULL, NULL, NULL },
-	{ "afc_max", "afc-max", NULL, NULL, NULL },
-	{ NULL, NULL, NULL, NULL, NULL }
+	{ .setting = "stereo", .option = "rx-stereo" },
+	{ .setting = "blend_stereo", .choose = choose_blend },
+	{ .setting = "blend_mono", .choose = choose_blend },
+	{ .setting = "blend_hf_mono", .choose = choose_blend },
+	{ .setting = "blend_attack", .choose = choose_blend_time },
+	{ .setting = "blend_release", .choose = choose_blend_time },
+	{ .setting = "soft_mute", .option = "rx-soft-mute" },
+	{ .setting = "afc", .also = "afc no-afc", .choose = choose_afc },
+	{ .setting = "afc_time", .choose = choose_afc_time },
+	{ .setting = "afc_max", .option = "afc-max" },
+	{ .setting = "deemphasis", .option = "rx-emphasis" },
+	{ .setting = NULL }
 };
 
 static void receiver_get_cfg(void *obj, void *cfg)
