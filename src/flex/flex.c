@@ -2442,6 +2442,29 @@ static void flex_set_frame_params(flex_t *flex, flex_tx_frame_t *fr)
 	params->bitrate = flex_scheduler_select_speed(flex, &fr->ft, &params->modulation_type);
 }
 
+/* The identity of the system in the block information words, from the settings */
+static void flex_set_ssid_params(const flex_t *flex, flex_frame_params_t *params)
+{
+	if (flex->biw_ssid1_enabled) {
+		params->biw_ssid1 = 1;
+		params->local_id = flex->ssid1_local_id;
+		params->coverage_id = flex->ssid1_coverage_id;
+	}
+	if (flex->biw_ssid2_enabled) {
+		params->biw_ssid2 = 1;
+		params->country_code = flex->ssid2_country_code;
+		params->tmf = flex->ssid2_tmf;
+	}
+}
+
+/* The year in the block information word */
+static uint32_t flex_year_param(const flex_t *flex, int year)
+{
+	if (flex->biw_retro_time)
+		return (uint32_t)(flex_biw_equiv_year(year) - FLEX_BIW_DATE_YEAR_BASE);
+	return flex_biw_year_field(year);
+}
+
 /* The parameters of the transmissions and the block information words from the settings */
 static void flex_set_biw_params(flex_t *flex, flex_tx_frame_t *fr)
 {
@@ -2453,16 +2476,7 @@ static void flex_set_biw_params(flex_t *flex, flex_tx_frame_t *fr)
 	if (flex->num_transmissions > 1)
 		params->subframe_index = flex_scheduler_subframe_index(fr->ft.frame, flex->num_transmissions, flex->collapse, flex->td_collapse);
 
-	if (flex->biw_ssid1_enabled) {
-		params->biw_ssid1 = 1;
-		params->local_id = flex->ssid1_local_id;
-		params->coverage_id = flex->ssid1_coverage_id;
-	}
-	if (flex->biw_ssid2_enabled) {
-		params->biw_ssid2 = 1;
-		params->country_code = flex->ssid2_country_code;
-		params->tmf = flex->ssid2_tmf;
-	}
+	flex_set_ssid_params(flex, params);
 
 	/* The carousel selects the frames that have date and time */
 	if (flex->biw_datetime_enabled)
@@ -2530,15 +2544,10 @@ static void flex_select_biws(flex_t *flex, flex_tx_frame_t *fr)
 	params->carousel_biw_count = 1 + biw_n;
 
 	if (biw_time_val.valid) {
-		int real_year = (int)biw_time_val.year;
-
 		params->biw_hour = biw_time_val.hour;
 		params->biw_minute = biw_time_val.minute;
 		params->biw_second = biw_time_val.second;
-		if (flex->biw_retro_time)
-			params->biw_year = (uint32_t)(flex_biw_equiv_year(real_year) - FLEX_BIW_DATE_YEAR_BASE);
-		else
-			params->biw_year = flex_biw_year_field(real_year);
+		params->biw_year = flex_year_param(flex, (int)biw_time_val.year);
 		params->biw_month = biw_time_val.month;
 		params->biw_day = biw_time_val.day;
 	}
@@ -3368,15 +3377,7 @@ static int flex_get_next_frame_network(flex_t *flex)
 	return flex_encode_idle(flex, &fr);
 }
 
-/*
- * Get next frame for transmission.
- *
- * Called by DSP layer when it needs a new frame to modulate.
- * Encodes the head message into frame_buffer, destroys it after encoding,
- * and manages state transitions.
- *
- * Returns 1 if a frame is ready in frame_buffer, 0 if no frame to send.
- */
+/* Print the state of the scheduler and the queue */
 void flex_dump_scheduler(flex_t *flex)
 {
 	flex_msg_t *m;
@@ -3476,17 +3477,180 @@ void flex_dump_scheduler(flex_t *flex)
 	fprintf(stderr, "=========================================\n\n");
 }
 
-int flex_get_next_frame(flex_t *flex)
+/* The re-sync burst (ERS) before the first message.  It has the pattern of both polarities.  Returns 1, or 0 on error. */
+static int flex_oneshot_ers(flex_t *flex)
 {
-	flex_msg_t *msg;
-	int error = 0;
+	int ers_cycles;
 	size_t len;
 
+	if (flex->ers_total_cycles > 0)
+		ers_cycles = flex->ers_total_cycles;
+	else if (flex->ers_cycles_override > 0)
+		ers_cycles = flex->ers_cycles_override;
+	else
+		ers_cycles = flex_scheduler_ers_cycles(flex->collapse, 1600);
+
+	len = flex_generate_ers(flex->frame_buffer, FLEX_BUFFER_SIZE, ers_cycles);
+	if (len == 0) {
+		LOGP_CHAN(DFLEX, LOGL_ERROR,
+			  "Failed to generate ERS burst.\n");
+		flex_new_state(flex, FLEX_STATE_MESSAGE);
+		return 0;
+	}
+
+	flex->frame_buffer_length = (int)len;
+	flex->frame_buffer_pos = 0;
+	flex->sync_buffer_length = 0; /* ERS has no sync portion */
+	flex->sync_buffer_pos = 0;
+	dsp_set_speed(flex, 1600, FLEX_MOD_2FSK);
+
+	LOGP_CHAN(DFLEX, LOGL_INFO,
+		  "ERS burst: %d cycles (%d bytes, %.1f sec at 1600 baud).\n",
+		  ers_cycles, (int)len,
+		  (double)ers_cycles * 96.0 / 1600.0);
+
+	flex->ers_total_cycles = 0;
+	flex->ers_sent_cycles = 0;
+	flex_new_state(flex, FLEX_STATE_MESSAGE);
+	flex->idle_count = 0;
+	return 1;
+}
+
+/* Date and time of the block information words, from the clock */
+static void flex_set_time_params(const flex_t *flex, flex_frame_params_t *params)
+{
+	struct timespec now;
+	time_t seconds;
+	struct tm tm;
+
+	get_realtime(&now);
+	seconds = now.tv_sec + flex->biw_time_offset;
+	localtime_r(&seconds, &tm);
+	params->biw_datetime = 1;
+	params->biw_year = flex_year_param(flex, tm.tm_year + 1900);
+	params->biw_month = (uint32_t)(tm.tm_mon + 1);
+	params->biw_day = (uint32_t)tm.tm_mday;
+	params->biw_hour = (uint32_t)tm.tm_hour;
+	params->biw_minute = (uint32_t)tm.tm_min;
+	params->biw_second = (uint32_t)(tm.tm_sec / 7.5); /* steps of 7.5 s */
+	if (params->biw_second > 7) /* leap second */
+		params->biw_second = 7;
+}
+
+/* The parameters of the frame for a message: always cycle 0 and frame 0, with the first three of the block information words
+ * that are set */
+static void flex_set_oneshot_params(const flex_t *flex, const flex_msg_t *msg, flex_frame_params_t *params)
+{
+	int types[6], n = 0, i;
+
+	flex_frame_params_default(params);
+	params->cycle = 0;
+	params->frame = 0;
+	params->bitrate = msg->speed;
+	params->modulation_type = msg->modulation_type;
+	params->chan_setup_enabled = flex->chan_setup_enabled;
+	params->hack_nonstandard_decoders = flex->hack_nonstandard_decoders;
+	params->collapse = flex->collapse;
+	params->roaming = flex->roaming_active ? 1 : 0;
+	flex_set_ssid_params(flex, params);
+	if (flex->biw_datetime_enabled)
+		flex_set_time_params(flex, params);
+	if (flex->biw_sysinfo_enabled) {
+		params->biw_sysinfo = 1;
+		params->biw_tz_code = flex->biw_tz_code;
+		params->biw_dst = flex->biw_dst;
+	}
+	if (flex_is_announced(msg))
+		params->sysmsg_a_type = (msg->capcode + FLEX_SHORT_ADDR_OFFSET) & FLEX_OPER_MSG_LSB_MASK;
+
+	if (flex->biw_ssid1_enabled)
+		types[n++] = BIW_SSID1;
+	if (flex->biw_ssid2_enabled)
+		types[n++] = BIW_SSID2;
+	if (params->sysmsg_a_type >= 0)
+		types[n++] = BIW_SYSINFO_MSG;
+	if (flex->biw_datetime_enabled) {
+		types[n++] = BIW_DATE;
+		types[n++] = BIW_TIME;
+	}
+	if (flex->biw_sysinfo_enabled && params->sysmsg_a_type < 0)
+		types[n++] = BIW_SYSINFO_TZ;
+	if (n > BIW_MAX_EXTRA)
+		n = BIW_MAX_EXTRA;
+	for (i = 0; i < n; i++)
+		params->biw_selected[i] = types[i];
+	params->biw_selected_n = n;
+	params->carousel_biw_count = 1 + n;
+}
+
+/* The next frame of the first message: it is sent and repeated in its polarity, then the same in the other one.
+ * Returns 1, or 0 if there is no message or on error. */
+static int flex_oneshot_message(flex_t *flex)
+{
+	flex_msg_t *msg = flex->msg_list;
+	flex_frame_msg_t frame_msg;
+	flex_frame_params_t params;
+	int pass = flex->idle_count;
+	int is_retransmit = (pass == 1 || pass == 3);
+	int msgs_packed = 0, error = 0, r;
+	double polarity;
+
+	if (!msg)
+		return 0;
+
+	polarity = msg->polarity;
+	if (pass >= 2)
+		polarity = (msg->polarity < 0) ? 1.0 : -1.0;
+	dsp_set_polarity(flex, polarity);
+
+	flex_fill_frame_msg(msg, &frame_msg);
+	frame_msg.polarity = polarity;
+	frame_msg.phase = msg->phase;
+	/* All passes have the number of the first one; R is 0 in a repetition */
+	if (msg->assigned_n < 0)
+		msg->assigned_r = flex_assign_number(flex, msg, 0);
+	r = is_retransmit ? 0 : msg->assigned_r;
+	frame_msg.sequence_num = msg->assigned_n;
+	frame_msg.numbered_msgnum = msg->assigned_n;
+	frame_msg.alpha_r_flag = r;
+	frame_msg.hex_r_flag = r;
+	frame_msg.numbered_r = r;
+
+	flex_set_oneshot_params(flex, msg, &params);
+	flex_setup_frame_buffers(flex, &params, &frame_msg, 1, &msgs_packed, &error);
+	if (error || flex->frame_buffer_length == 0) {
+		LOGP_CHAN(DFLEX, LOGL_NOTICE,
+			  "Failed to encode FLEX frame (error=%d).\n", error);
+		flex_msg_destroy(msg);
+		return 0;
+	}
+
+	LOGP_CHAN(DFLEX, LOGL_INFO,
+		  "One-shot: C0/F0 pass=%d polarity=%s R=%d capcode=%" PRIu64
+		  " type=%d speed=%d len=%d.\n",
+		  pass,
+		  (polarity < 0) ? "inverted" : "normal",
+		  is_retransmit ? 0 : 1,
+		  msg->capcode, (int)msg->msg_type,
+		  msg->speed, msg->data_length);
+
+	if (pass >= 3) {
+		pages_sent(&msg->page);
+		flex_msg_destroy(msg);
+		flex->idle_count = 0;
+	} else {
+		flex->idle_count = pass + 1;
+	}
+	return 1;
+}
+
+/* Generate the next frame for the transmitter.  Returns 1 if there is one in the buffers, 0 if there is nothing to send. */
+int flex_get_next_frame(flex_t *flex)
+{
 	/* no frame if not transmitting */
 	if (!flex->tx)
 		return 0;
 
-	/* Network mode: dispatch to continuous frame generator */
 	if (flex->network_mode)
 		return flex_get_next_frame_network(flex);
 
@@ -3495,207 +3659,22 @@ int flex_get_next_frame(flex_t *flex)
 		return 0;
 
 	case FLEX_STATE_ERS:
-		/* Emit ERS (Emergency Re-Synchronization) burst.
-		 * ERS forces pagers to re-acquire timing.  Duration is
-		 * pre-computed by flex_trigger_ers() from collapse value.
-		 *
-		 * Polarity is irrelevant: each ERS cycle contains both
-		 * Ar and Ar_inv, so pagers of either polarity will detect
-		 * the re-sync pattern. */
-		{
-			int ers_cycles;
-
-			/* flex_trigger_ers() pre-computes ers_total_cycles;
-			 * for legacy startup paths, fall back to override
-			 * or calculate from collapse. */
-			if (flex->ers_total_cycles > 0)
-				ers_cycles = flex->ers_total_cycles;
-			else if (flex->ers_cycles_override > 0)
-				ers_cycles = flex->ers_cycles_override;
-			else
-				ers_cycles = flex_scheduler_ers_cycles(
-					flex->collapse, 1600);
-
-			len = flex_generate_ers(flex->frame_buffer,
-						FLEX_BUFFER_SIZE,
-						ers_cycles);
-			if (len == 0) {
-				LOGP_CHAN(DFLEX, LOGL_ERROR,
-					  "Failed to generate ERS burst.\n");
-				flex_new_state(flex, FLEX_STATE_MESSAGE);
-				return flex_get_next_frame(flex);
-			}
-
-			flex->frame_buffer_length = (int)len;
-			flex->frame_buffer_pos = 0;
-			flex->sync_buffer_length = 0; /* ERS has no sync portion */
-			flex->sync_buffer_pos = 0;
-			dsp_set_speed(flex, 1600, FLEX_MOD_2FSK);
-
-			LOGP_CHAN(DFLEX, LOGL_INFO,
-				  "ERS burst: %d cycles (%d bytes, %.1f sec at 1600 baud).\n",
-				  ers_cycles, (int)len,
-				  (double)ers_cycles * 96.0 / 1600.0);
-
-			/* Reset ERS state and move to message transmission */
-			flex->ers_total_cycles = 0;
-			flex->ers_sent_cycles = 0;
-			flex_new_state(flex, FLEX_STATE_MESSAGE);
-			flex->idle_count = 0;
+		if (flex_oneshot_ers(flex))
 			return 1;
-		}
-
+		return flex_get_next_frame(flex);
 
 	case FLEX_STATE_MESSAGE:
 		/* Refill scan queue if running low */
 		if (flex->scan_from < flex->scan_to)
 			flex_scan_or_loopback(flex);
-
-		/* Fragment any oversized messages before selection */
 		flex_fragment_queue(flex);
-
-		msg = flex->msg_list;
-		if (msg) {
-			flex_frame_msg_t frame_msg;
-			flex_frame_params_t params;
-			int msgs_packed = 0;
-			double polarity;
-			/* One-shot mode: transmit 4 frames total:
-			 *   0 = default polarity, R=1 (new message)
-			 *   1 = default polarity, R=0 (retransmission, same N)
-			 *   2 = inverted polarity, R=1
-			 *   3 = inverted polarity, R=0
-			 * idle_count tracks which pass (0-3). */
-			int pass = flex->idle_count;
-			int is_retransmit = (pass == 1 || pass == 3);
-			int is_inverted = (pass >= 2);
-
-			if (is_inverted) {
-				polarity = (msg->polarity < 0) ? 1.0 : -1.0;
-			} else {
-				polarity = msg->polarity;
-			}
-			dsp_set_polarity(flex, polarity);
-
-			flex_fill_frame_msg(msg, &frame_msg);
-			frame_msg.polarity = polarity;
-			frame_msg.phase = msg->phase;
-			/* The number of the message (and its R) at the first pass; the
-			 * other passes are copies with the same number */
-			if (msg->assigned_n < 0)
-				msg->assigned_r = flex_assign_number(flex, msg, 0);
-			frame_msg.sequence_num = msg->assigned_n;
-			frame_msg.numbered_msgnum = msg->assigned_n;
-			/* R flag: R of the first transmission, R=0 for the retransmit pass */
-			frame_msg.alpha_r_flag = is_retransmit ? 0 : msg->assigned_r;
-			frame_msg.hex_r_flag = is_retransmit ? 0 : msg->assigned_r;
-			frame_msg.numbered_r = is_retransmit ? 0 : msg->assigned_r;
-
-			/* Frame params: always cycle=0, frame=0.
-			 * Include BIW fields when configured. */
-			flex_frame_params_default(&params);
-			params.cycle = 0;
-			params.frame = 0;
-			params.bitrate = msg->speed;
-			params.modulation_type = msg->modulation_type;
-			params.chan_setup_enabled = flex->chan_setup_enabled;
-			params.hack_nonstandard_decoders = flex->hack_nonstandard_decoders;
-			params.collapse = flex->collapse;
-			params.roaming = flex->roaming_active ? 1 : 0;
-			if (flex->biw_ssid1_enabled) {
-				params.biw_ssid1 = 1;
-				params.local_id = flex->ssid1_local_id;
-				params.coverage_id = flex->ssid1_coverage_id;
-			}
-			if (flex->biw_ssid2_enabled) {
-				params.biw_ssid2 = 1;
-				params.country_code = flex->ssid2_country_code;
-				params.tmf = flex->ssid2_tmf;
-			}
-			if (flex->biw_datetime_enabled) {
-				params.biw_datetime = 1;
-				/* Use wall clock (the sample clock in batch) + offset */
-				struct timespec now_ts;
-				get_realtime(&now_ts);
-				time_t base_time = now_ts.tv_sec + flex->biw_time_offset;
-				struct tm tm_val;
-				localtime_r(&base_time, &tm_val);
-				int real_year = tm_val.tm_year + 1900;
-				if (flex->biw_retro_time)
-					params.biw_year = (uint32_t)(flex_biw_equiv_year(real_year) - FLEX_BIW_DATE_YEAR_BASE);
-				else
-					params.biw_year = flex_biw_year_field(real_year);
-				params.biw_month = (uint32_t)(tm_val.tm_mon + 1);
-				params.biw_day = (uint32_t)tm_val.tm_mday;
-				params.biw_hour = (uint32_t)tm_val.tm_hour;
-				params.biw_minute = (uint32_t)tm_val.tm_min;
-				uint32_t sec_step = (uint32_t)(tm_val.tm_sec / 7.5);
-				params.biw_second = (sec_step > 7) ? 7 : sec_step;
-			}
-			if (flex->biw_sysinfo_enabled) {
-				params.biw_sysinfo = 1;
-				params.biw_tz_code = flex->biw_tz_code;
-				params.biw_dst = flex->biw_dst;
-			}
-			if (flex_is_announced(msg))
-				params.sysmsg_a_type = (msg->capcode + FLEX_SHORT_ADDR_OFFSET) & FLEX_OPER_MSG_LSB_MASK;
-			/* Single-shot: build biw_selected[] directly.
-			 * Emit all configured types that fit (max 3). */
-			{
-				int n = 0;
-				if (flex->biw_ssid1_enabled && n < BIW_MAX_EXTRA)
-					params.biw_selected[n++] = BIW_SSID1;
-				if (flex->biw_ssid2_enabled && params.frame <= 3 && n < BIW_MAX_EXTRA)
-					params.biw_selected[n++] = BIW_SSID2;
-				if (params.sysmsg_a_type >= 0 && n < BIW_MAX_EXTRA)
-					params.biw_selected[n++] = BIW_SYSINFO_MSG;
-				if (flex->biw_datetime_enabled && n < BIW_MAX_EXTRA)
-					params.biw_selected[n++] = BIW_DATE;
-				if (flex->biw_datetime_enabled && n < BIW_MAX_EXTRA)
-					params.biw_selected[n++] = BIW_TIME;
-				if (flex->biw_sysinfo_enabled && params.sysmsg_a_type < 0 && n < BIW_MAX_EXTRA)
-					params.biw_selected[n++] = BIW_SYSINFO_TZ;
-				params.biw_selected_n = n;
-				params.carousel_biw_count = 1 + n;
-			}
-
-			flex_setup_frame_buffers(flex, &params, &frame_msg, 1,
-						&msgs_packed, &error);
-
-			if (error || flex->frame_buffer_length == 0) {
-				LOGP_CHAN(DFLEX, LOGL_NOTICE,
-					  "Failed to encode FLEX frame (error=%d).\n", error);
-				flex_msg_destroy(msg);
-				goto oneshot_done;
-			}
-
-			LOGP_CHAN(DFLEX, LOGL_INFO,
-				  "One-shot: C0/F0 pass=%d polarity=%s R=%d capcode=%" PRIu64
-				  " type=%d speed=%d len=%d.\n",
-				  pass,
-				  (polarity < 0) ? "inverted" : "normal",
-				  is_retransmit ? 0 : 1,
-				  msg->capcode, (int)msg->msg_type,
-				  msg->speed, msg->data_length);
-
-			if (pass >= 3) {
-				/* All 4 passes done — destroy message */
-				pages_sent(&msg->page);
-				flex_msg_destroy(msg);
-				flex->idle_count = 0;
-			} else {
-				flex->idle_count = pass + 1;
-			}
+		if (flex_oneshot_message(flex))
 			return 1;
-		}
 
-oneshot_done:
 		LOGP_CHAN(DFLEX, LOGL_INFO, "One-shot: transmission complete.\n");
 		flex_new_state(flex, FLEX_STATE_IDLE);
-		/* Delayed quit (--oneshot, --wav-test): let RX finish decoding
-		 * the last frame.  quit_after_time is checked in myhandler()
-		 * every loop iteration (~1ms).  Set it to now + 250ms.
-		 * Otherwise the transmitter waits for the next message. */
+		/* Quit 250 ms later (--oneshot, --wav-test), so that the receiver decodes the last frame.  Otherwise the
+		 * transmitter waits for the next message. */
 		if (flex->quit_after_tx) {
 			extern double quit_after_time;
 			extern double get_time(void);
@@ -3705,8 +3684,6 @@ oneshot_done:
 
 	case FLEX_STATE_NET_ERS:
 	case FLEX_STATE_NET_FRAME:
-		/* Network mode states are handled by flex_get_next_frame_network()
-		 * above; reaching here means network_mode is off but state is wrong. */
 		LOGP_CHAN(DFLEX, LOGL_ERROR, "Network state %s in one-shot mode, resetting to IDLE.\n",
 			  flex_state_name[flex->state]);
 		flex_new_state(flex, FLEX_STATE_IDLE);
