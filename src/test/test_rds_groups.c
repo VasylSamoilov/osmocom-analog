@@ -56,8 +56,13 @@ static void encoder_start(void)
 	enc.ct_enabled = 0;
 }
 
+/* 685 groups are a minute; the clock of the encoder goes on with them */
 static void next_group(void)
 {
+	static int count;
+
+	if (++count % 685 == 0)
+		enc.ct_correction += 60;
 	rds_generate_group(&enc);
 	rds_group_sent(&enc);
 }
@@ -353,7 +358,7 @@ static void test_rt_or_ert(void)
 static void test_ert_rate(void)
 {
 	static const char *const names[] = { "nothing else", "marks, country, PTYN", "and 9 other networks", "and paging", "17 networks, enhanced paging, warnings, in-house, long PS" };
-	int step, i, n = 2 * 60 * RDS_GROUPS_PER_SECOND, ert, ps, before, gap, last, last_3a, gap_3a;
+	int step, i, n = 2 * 60 * RDS_GROUPS_PER_SECOND, ert, ps, before, gap, last, last_3a, gap_3a, paging;
 	char name[9];
 	uint16_t mhz;
 
@@ -375,6 +380,7 @@ static void test_ert_rate(void)
 			rds_enc_paging_set_enabled(&enc, 1);
 		if (step >= 4) {
 			rds_enc_paging_set_13a_notify(&enc, 1);
+			enc.paging.notify_50bit = 1;
 			enc.ews_9a_active = enc.ih.active = enc.long_ps_active = 1;
 		}
 		rds_enc_scheduler_update(&enc);
@@ -382,11 +388,12 @@ static void test_ert_rate(void)
 		rds_enc_oda_add(&enc, RDS_GROUP_12A, RDS_ODA_AID_ERT, RDS_ERT_3A_MSG_UTF8_LTR_E3);
 		rds_enc_set_ert(&enc, (const uint8_t *)"An enhanced text", 16);
 		rds_enc_scheduler_update(&enc);
-		ert = ps = gap = gap_3a = 0;
+		ert = ps = gap = gap_3a = paging = 0;
 		last = last_3a = -1;
 		for (i = 0; i < n; i++) {
 			next_group();
 			ps += (sent[1] >> 11) == RDS_GROUP_0A;
+			paging += (sent[1] >> 11) == RDS_GROUP_1A || (sent[1] >> 11) == RDS_GROUP_13A;
 			if ((sent[1] >> 11) == RDS_GROUP_12A) {
 				ert++;
 				gap = (i - last > gap) ? i - last : gap;
@@ -397,9 +404,10 @@ static void test_ert_rate(void)
 				last_3a = i;
 			}
 		}
-		printf("      %s: %.2f per second, at most %d groups apart; 3A every %.1f s; 0A %.2f per second, %.2f with RT; EON round %.0f s; %d groups in the sequence\n", names[step],
-		       ert / 120.0, gap, gap_3a / RDS_GROUPS_PER_SECOND, ps / 120.0, before / 120.0, rds_enc_eon_cycle(&enc), enc.group_sched_len);
+		printf("      %s: %.2f per second, at most %d groups apart; 3A every %.1f s; 0A %.2f per second, %.2f with RT; 1A and 13A %.2f per second; EON round %.0f s; %d groups in the sequence\n", names[step],
+		       ert / 120.0, gap, gap_3a / RDS_GROUPS_PER_SECOND, ps / 120.0, before / 120.0, paging / 120.0, rds_enc_eon_cycle(&enc), enc.group_sched_len);
 		check(ert >= 480 && ert < 600, "four groups of enhanced text per second");
+		check(step < 3 || paging > 200, "with the groups of paging, that are sent out of turn");
 		check(gap_3a <= 10.0 * RDS_GROUPS_PER_SECOND, "announced every 10 s");
 	}
 }

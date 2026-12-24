@@ -4047,12 +4047,15 @@ double rds_enc_eon_cycle(const rds_encoder_t *rds)
 	return (slots) ? (double)rds_eon_groups(rds) * rds->group_sched_len / slots / RDS_GROUPS_PER_SECOND : 0.0;
 }
 
-/* The part of the sequence that the enhanced radio text needs. Paging sends about 1.5 groups
- * per second out of turn, the time and other announcements few. */
+/* The part of the sequence that the enhanced radio text needs. Out of turn come the time
+ * and, with paging, 13 groups 1A in each interval of 6 s and the notices in 13A. */
 static double rds_ert_share(const rds_encoder_t *rds)
 {
-	double in_turn = 0.97 * RDS_GROUPS_PER_SECOND - (rds->paging.enabled ? 1.5 : 0.0);
+	const rds_paging_enc_t *pag = &rds->paging;
+	double in_turn = 0.99 * RDS_GROUPS_PER_SECOND;
 
+	if (pag->enabled)
+		in_turn -= (13 + (pag->enhanced ? (pag->notify_50bit ? 2 : 1) : 0)) / 6.0;
 	return rds_has_ert(rds) ? RDS_ERT_GROUPS_MIN / in_turn : 0.0;
 }
 
