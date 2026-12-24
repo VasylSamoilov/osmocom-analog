@@ -8,10 +8,15 @@
 #include "../liblogging/logging.h"
 #include "../libtime/get_time.h"
 #include "../libpagercharset/pager_charset.h"
-#include "../libmobile/main_mobile.h"
 #include "../flex/flex.h"
 #include "../flex/frame.h"
 #include "../flex/scheduler.h"
+#include "../libcontrol/pages.h"
+
+static void message_received(const page_received_t *page);
+#define pages_received message_received
+#include "../flex/dsp.c"
+#undef pages_received
 
 /* the parts of the program that are not used */
 void print_help(const char __attribute__((unused)) *arg0) {}
@@ -586,6 +591,162 @@ static void check_pocsag_slots(const char *slots, int expected)
 	flex.collapse = collapse;
 }
 
+static char received[256];	/* the texts, in the order in which they were received, each with the number of the frame */
+static int receive_frame;
+
+static void message_received(const page_received_t *page)
+{
+	size_t len = strlen(received);
+
+	snprintf(received + len, sizeof(received) - len, "%d:%s ", receive_frame, page->text ? page->text : "");
+}
+
+/* The words of a subframe with a text, as the receiver has them after the error correction */
+static void make_subframe(const char *text, int number, uint32_t *words)
+{
+	static uint8_t buffer[FLEX_BUFFER_SIZE];
+	uint32_t subframe[FLEX_SUBFRAME_WORDS_2X] = { 0 };
+	flex_frame_params_t params;
+	flex_frame_msg_t frame_msg;
+	int packed, error, w;
+
+	flex_frame_params_default(&params);
+	params.collapse = 1;
+	params.num_transmissions = 3;
+	params.single_phase = 1;
+	params.first_subframe = subframe;
+	memset(&frame_msg, 0, sizeof(frame_msg));
+	frame_msg.capcode = 1234567;
+	frame_msg.msg_type = FLEX_FRAME_MSG_TYPE_ALPHA;
+	frame_msg.message = text;
+	frame_msg.message_length = strlen(text);
+	frame_msg.temp_delivery_slot = -1;
+	frame_msg.phase = -1;
+	frame_msg.sequence_num = number;
+	flex_encode_frame_multi(&frame_msg, 1, &params, buffer, sizeof(buffer), &packed, &error);
+	for (w = 0; w < FLEX_SUBFRAME_WORDS_3X; w++)
+		words[w] = reverse_bits32(subframe[w]) & 0x1fffff;
+}
+
+static void receive_reset(void)
+{
+	free(flex.rx.subframes);
+	flex.rx.subframes = NULL;
+	flex.rx.polarity = FLEX_POL_NORMAL;
+	flex.rx.fiw_td_collapse = -1;
+	flex.rx.sync_baud = 1600;
+	flex.rx.sync_levels = 2;
+	memset(flex.rx.msg_history, 0, sizeof(flex.rx.msg_history));
+	memset(flex.rx.msg_sequence, 0, sizeof(flex.rx.msg_sequence));
+}
+
+/* Receive the texts "first" and "second", sent three times with a collapse cycle of 2 frames: the first one in the frames 10, 12
+ * and 14, the second one in 12, 14 and 16 (STD-43A Fig. 4.2.2-1).  lost: words of the first text that are not received, a bit
+ * for each word and one number for each transmission.  lost_frame: a frame that is not received. */
+static void check_receive(const char *what, uint32_t lost1, uint32_t lost2, uint32_t lost3, int lost_frame, const char *expected)
+{
+	const uint32_t lost[3] = { lost1, lost2, lost3 };
+	uint32_t text[2][FLEX_SUBFRAME_WORDS_3X];
+	flex_phase_data_t ph;
+	int sub, sent, w, ok;
+
+	make_subframe("first", 1, text[0]);
+	make_subframe("second", 2, text[1]);
+	received[0] = '\0';
+	flex.rx.fiw_num_transmissions = 3;
+	for (receive_frame = 10; receive_frame <= 24; receive_frame += 2) {
+		if (receive_frame == lost_frame)
+			continue;
+		memset(&ph, 0, sizeof(ph));
+		for (sub = 0; sub < 3; sub++) {
+			sent = (receive_frame - 10) / 2 - sub;
+			for (w = 0; w < FLEX_SUBFRAME_WORDS_3X; w++) {
+				/* the others are empty: addresses and vectors begin at word 1 */
+				uint32_t empty = (w == 0) ? reverse_bits32(flex_create_biw1(0, 0, 1, 0, 1)) & 0x1fffff : 0;
+				int bad = sent == 0 && ((lost[sub] >> w) & 1);
+
+				ph.words[sub * FLEX_SUBFRAME_WORDS_3X + w] = bad ? 0x12345 : (sent == 0 || sent == 1) ? text[sent][w] : empty;
+				ph.status[sub * FLEX_SUBFRAME_WORDS_3X + w] = bad ? FLEX_WORD_UNCORRECTABLE : FLEX_WORD_CLEAN;
+			}
+		}
+		flex.rx.fiw_cycle = 0;
+		flex.rx.fiw_frame = receive_frame;
+		flex_rx_next_frame(&flex);
+		flex_rx_decode_subframes(&flex, &ph, 'A');
+	}
+	ok = !strcmp(received, expected);
+	fails += !ok;
+	printf("%s  receive, %s: %s\n", ok ? "ok  " : "FAIL", what, received);
+	receive_reset();
+}
+
+/* Receive a frame with a text in the first of three subframes.  lost: words that are not received. */
+static void receive_frame_with(int frame, int polarity, const char *text, uint32_t lost)
+{
+	uint32_t words[FLEX_SUBFRAME_WORDS_3X];
+	flex_phase_data_t ph;
+	int w;
+
+	make_subframe(text, 1, words);
+	memset(&ph, 0, sizeof(ph));
+	for (w = 0; w < FLEX_SUBFRAME_WORDS_3X; w++) {
+		ph.words[w] = words[w];
+		ph.status[w] = ((lost >> w) & 1) ? FLEX_WORD_UNCORRECTABLE : FLEX_WORD_CLEAN;
+	}
+	for (w = FLEX_SUBFRAME_WORDS_3X; w < FLEX_WORDS_PER_FRAME; w++)
+		ph.status[w] = FLEX_WORD_UNCORRECTABLE;
+	receive_frame = frame;
+	flex.rx.fiw_num_transmissions = 3;
+	flex.rx.polarity = polarity;
+	flex.rx.fiw_cycle = frame / 128;
+	flex.rx.fiw_frame = frame % 128;
+	flex_rx_next_frame(&flex);
+	flex_rx_decode_subframes(&flex, &ph, 'A');
+}
+
+static void check_receive_change(void)
+{
+	int ok;
+
+	receive_reset();
+	/* a damaged text waits for its repeats, but the network goes on with the other polarity */
+	received[0] = '\0';
+	receive_frame_with(10, FLEX_POL_NORMAL, "first", 0x10);
+	for (receive_frame = 11; receive_frame < 18; receive_frame++)
+		receive_frame_with(receive_frame, FLEX_POL_INVERTED, "", 0x1);
+	ok = !strcmp(received, "15:??rst ");
+	fails += !ok;
+	printf("%s  receive, then another polarity: %s\n", ok ? "ok  " : "FAIL", received);
+	receive_reset();
+
+	/* one frame has a wrong number: the text still waits, and is complete with the repeat */
+	received[0] = '\0';
+	receive_frame_with(9, FLEX_POL_NORMAL, "", 0x1);
+	receive_frame_with(10, FLEX_POL_NORMAL, "first", 0x10);
+	receive_frame_with(700, FLEX_POL_NORMAL, "", 0x1);
+	ok = !received[0] && flex.rx.subframes[10].used && !flex.rx.subframes[10].decoded;
+	fails += !ok;
+	printf("%s  receive, then a wrong frame number: %s\n", ok ? "ok  " : "FAIL", ok ? "waits" : received);
+
+	/* the end of the reception */
+	flex_rx_release_all_subframes(&flex, -FLEX_RX_SUBFRAMES);
+	ok = !strcmp(received, "700:??rst ");
+	fails += !ok;
+	printf("%s  receive, then the end: %s\n", ok ? "ok  " : "FAIL", received);
+	receive_reset();
+}
+
+/* Receive a frame information word with bit errors: how many transmissions the frame is decoded with */
+static void check_receive_fiw(const char *what, int repeat, uint32_t traffic, uint32_t errors, int expected)
+{
+	int ok;
+
+	ok = flex_rx_decode_fiw(&flex, reverse_bits32(flex_create_fiw(3, 10, 0, repeat, traffic)) ^ errors) == 0 &&
+	     flex.rx.fiw_num_transmissions == expected;
+	fails += !ok;
+	printf("%s  receive, %s: %dx\n", ok ? "ok  " : "FAIL", what, flex.rx.fiw_num_transmissions);
+}
+
 int main(void)
 {
 	int times;
@@ -633,9 +794,22 @@ int main(void)
 		check_repeats(times, 1);
 		check_repeats(times, 2);
 	}
+	check_receive_fiw("3x with a bit error, not known before", 1, 2, 0x20, 1);
+	check_receive_fiw("3x without errors", 1, 2, 0, 3);
+	check_receive_fiw("3x with a bit error, known", 1, 2, 0x20, 3);
+	check_receive_fiw("4x with a bit error, 3x known", 1, 3, 0x20, 1);
+	check_receive_fiw("1x without errors", 0, 0, 0, 1);
+	check_receive_fiw("3x with a bit error, 1x known", 1, 2, 0x20, 1);
+	check_receive_change();
 	check_repeats_resync();
 	check_pocsag_slots("4-7,64-71", 0);
 	check_pocsag_slots("4-31,36-63,68-95,100-127", 1);
+	check_receive("all without errors", 0, 0, 0, 0, "10:first 12:second ");
+	check_receive("other words lost in each copy", 0x18, 0x21, 0, 0, "12:first 12:second ");
+	check_receive("the first copy without its first word", 0x1, 0, 0, 0, "12:first 12:second ");
+	check_receive("the first frame lost", 0, 0, 0, 10, "12:first 12:second ");
+	check_receive("a word lost, then the next frame", 0x10, 0, 0, 12, "14:first 14:second ");
+	check_receive("a word lost, then the last copy", 0x10, 0x10, 0, 14, "16:??rst 16:second ");
 	flex.num_transmissions = 1;
 	check_choice();
 	check_address_twice();

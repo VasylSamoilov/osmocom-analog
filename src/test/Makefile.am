@@ -633,7 +633,7 @@ test_flex_speed_LDADD += \
 	$(RPITX_LIBS)
 endif
 
-test_flex_repeat_SOURCES = test_flex_repeat.c ../flex/page.c ../flex/flex.c ../flex/frame.c ../flex/scheduler.c ../flex/n_counter.c ../flex/biw_carousel.c ../flex/dsp.c ../flex/image.c
+test_flex_repeat_SOURCES = test_flex_repeat.c ../flex/page.c ../flex/flex.c ../flex/frame.c ../flex/scheduler.c ../flex/n_counter.c ../flex/biw_carousel.c ../flex/image.c
 
 test_flex_repeat_LDADD = \
 	$(COMMON_LA) \

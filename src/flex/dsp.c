@@ -211,6 +211,8 @@ error:
 	return rc;
 }
 
+static void flex_rx_release_all_subframes(flex_t *flex, int late);
+
 /* Cleanup transceiver instance. */
 void dsp_cleanup_sender(flex_t *flex)
 {
@@ -220,6 +222,10 @@ void dsp_cleanup_sender(flex_t *flex)
 		free(flex->fsk_tx_buffer);
 		flex->fsk_tx_buffer = NULL;
 	}
+	/* damaged subframes that still waited for a repeat */
+	flex_rx_release_all_subframes(flex, -FLEX_RX_SUBFRAMES);
+	free(flex->rx.subframes);
+	flex->rx.subframes = NULL;
 }
 
 /* 4-FSK (3200bps/4FSK A3 at 1600 baud, 6400bps/4FSK A4 at 3200 baud): a
@@ -1231,6 +1237,17 @@ static int flex_rx_decode_fiw(flex_t *flex, uint32_t fiw_raw)
 	flex->rx.fiw_repeat = (data >> FLEX_FIW_REPEAT_SHIFT) & 0x01;
 	flex->rx.fiw_traffic = (data >> FLEX_FIW_TRAFFIC_SHIFT) & FLEX_FIW_TRAFFIC_MASK;
 
+	/* Multiple transmission is rare, and a wrong FIW can show it with noise: it is used if the FIW has no bit errors, or is the
+	 * same as in one without bit errors.  Else the frame is decoded as with single transmission. */
+	if (bch_status == 0) {
+		flex->rx.multiple_known = flex->rx.fiw_repeat;
+		flex->rx.multiple_traffic = flex->rx.fiw_traffic;
+	} else if (flex->rx.fiw_repeat && !(flex->rx.multiple_known && flex->rx.multiple_traffic == flex->rx.fiw_traffic)) {
+		LOGP_CHAN(DDSP, LOGL_INFO, "RX: FIW with multiple transmission is not certain, decoding as single transmission.\n");
+		flex->rx.fiw_repeat = 0;
+		flex->rx.fiw_traffic = 0;
+	}
+
 	/* Decode multiple transmission parameters.
 	 *
 	 * When r=1, [t1,t0] define the number of transmissions:
@@ -1328,6 +1345,13 @@ static int flex_rx_decode_fiw(flex_t *flex, uint32_t fiw_raw)
  * - Carry-on field is parsed from BIW1 for logging; the RX decoder
  *   does not need to act on it for message parsing (it's a pager
  *   power management signal) */
+
+/* Frames from one frame to another, both 0-1919: -480 to 1439.  It is negative if a damaged subframe is decoded after its last
+ * repeat, when later frames have been decoded already. */
+static int frames_between(uint32_t from, uint32_t to)
+{
+	return (int)((to + 1920 + 480 - from) % 1920) - 480;
+}
 
 /* Find or allocate a reassembly slot for the given capcode + message number.
  * Returns slot index, or -1 if no slot available. */
@@ -1457,6 +1481,8 @@ static void reasm_expire(flex_t *flex)
 {
 	int pol, i;
 	uint32_t cur = flex->rx.fiw_cycle * 128 + flex->rx.fiw_frame;
+	/* the parts of a message are up to 128 frames apart with multiple transmission (STD-43A 4.2 (4)) */
+	int timeout = (flex->rx.fiw_num_transmissions > 1) ? FLEX_FRAG_INTERVAL_SHARED : FLEX_REASM_TIMEOUT;
 	for (pol = 0; pol < FLEX_RX_POLARITIES; pol++) {
 	for (i = 0; i < FLEX_REASM_SLOTS; i++) {
 		uint32_t last;
@@ -1464,10 +1490,8 @@ static void reasm_expire(flex_t *flex)
 		if (!flex->rx.reasm[pol][i].active)
 			continue;
 		last = flex->rx.reasm[pol][i].last_cycle * 128 + flex->rx.reasm[pol][i].last_frame;
-		delta = (int)cur - (int)last;
-		if (delta < 0)
-			delta += 15 * 128; /* wrap around cycle boundary */
-		if (delta > FLEX_REASM_TIMEOUT) {
+		delta = frames_between(last, cur);
+		if (delta > timeout) {
 			if (flex->rx.reasm[pol][i].len > 0) {
 				const char *type_tag =
 					(flex->rx.reasm[pol][i].msg_type == FLEX_VECTOR_TYPE_HEX_BINARY)
@@ -1657,101 +1681,10 @@ static void msg_history_expire(flex_t *flex, uint32_t current_frame_abs)
 		flex_rx_msg_entry_t *e = &flex->rx.msg_history[pol][i];
 		if (!e->active)
 			continue;
-		uint32_t age = (current_frame_abs - e->frame_abs + 1920) % 1920;
-		if (age >= FLEX_RX_MSG_HISTORY_WINDOW) {
+		if (frames_between(e->frame_abs, current_frame_abs) >= FLEX_RX_MSG_HISTORY_WINDOW)
 			e->active = 0;
-		}
 	}
 	}
-}
-
-/* Combine subframe word-level results into a single best-of phase.
- * For each word position, select the best status across all received subframes:
- *   CLEAN > CORRECTED > UNCORRECTABLE
- * For CORRECTED ties, prefer the subframe with fewer total UNCORRECTABLE words.
- * Writes the combined result into 'combined' and resets the store. */
-/* Combine all received copies of a subframe using forward/backward
- * error correction.  For each word position, pick the best BCH result
- * across all copies.  The goal is to reconstruct a perfect subframe
- * from multiple imperfect copies received in a high-error environment.
- *
- * Priority: CLEAN > CORRECTED > UNCORRECTABLE.
- * Among CORRECTED copies, prefer the one from the copy with fewer
- * total uncorrectable words (better overall signal quality).
- *
- * Returns the number of remaining UNCORRECTABLE words (0 = perfect). */
-static int flex_rx_subframe_combine(flex_t *flex,
-				    flex_rx_subframe_store_t *store,
-				    flex_phase_data_t *combined,
-				    char phase_name)
-{
-	int i, sf;
-	int sf_words = store->sf_words;
-	int remaining_uc = 0;
-
-	(void)flex;
-
-	for (i = 0; i < sf_words; i++) {
-		enum flex_word_status best_status = FLEX_WORD_UNCORRECTABLE;
-		uint32_t best_word = 0;
-		int best_sf = -1;
-		int best_uc_count = sf_words + 1;
-
-		for (sf = 0; sf < store->num_expected; sf++) {
-			if (!store->subframes[sf].received)
-				continue;
-
-			enum flex_word_status s = store->subframes[sf].status[i];
-
-			if (s == FLEX_WORD_CLEAN) {
-				best_status = s;
-				best_word = store->subframes[sf].words[i];
-				best_sf = sf;
-				break; /* can't do better */
-			}
-			if (s == FLEX_WORD_CORRECTED) {
-				if (best_status != FLEX_WORD_CORRECTED ||
-				    store->subframes[sf].uncorrectable_count < best_uc_count) {
-					best_status = s;
-					best_word = store->subframes[sf].words[i];
-					best_sf = sf;
-					best_uc_count = store->subframes[sf].uncorrectable_count;
-				}
-			}
-			if (best_sf < 0) {
-				best_word = store->subframes[sf].words[i];
-				best_sf = sf;
-				best_uc_count = store->subframes[sf].uncorrectable_count;
-			}
-		}
-
-		combined->words[i] = best_word;
-		combined->status[i] = best_status;
-		if (best_status == FLEX_WORD_UNCORRECTABLE)
-			remaining_uc++;
-	}
-
-	/* Clear words beyond subframe */
-	for (i = sf_words; i < FLEX_WORDS_PER_FRAME; i++) {
-		combined->words[i] = 0;
-		combined->status[i] = FLEX_WORD_NOT_RECEIVED;
-	}
-
-	/* Log recovery stats */
-	int recovered = 0;
-	if (store->subframes[0].received) {
-		for (i = 0; i < sf_words; i++) {
-			if (store->subframes[0].status[i] == FLEX_WORD_UNCORRECTABLE &&
-			    combined->status[i] != FLEX_WORD_UNCORRECTABLE)
-				recovered++;
-		}
-	}
-	LOGP(DFLEX, LOGL_INFO,
-	     "SF_COMBINE: phase %c sf_words=%d copies=%d/%d recovered=%d remaining_uc=%d%s\n",
-	     phase_name, sf_words, store->num_received, store->num_expected,
-	     recovered, remaining_uc, remaining_uc == 0 ? " PERFECT" : "");
-
-	return remaining_uc;
 }
 
 /* Message number sequence of an address (STD-43A 3.10.1.3 N and R, 4.3.7): the
@@ -2269,20 +2202,6 @@ static int flex_k_combine(int a, int b)
 	return 0;
 }
 
-/* Whether BIW 101 announces a system message in the block information words 2 to count that follow the first one */
-static int flex_rx_has_sysmsg(const flex_phase_data_t *ph, int first, int count)
-{
-	int i;
-
-	for (i = first + 1; i < first + count; i++) {
-		if (ph->status[i] != FLEX_WORD_UNCORRECTABLE && ph->status[i] != FLEX_WORD_NOT_RECEIVED &&
-		    flex_verify_word_checksum(ph->words[i]) && flex_biw_type(ph->words[i]) == FLEX_BIW_TYPE_SYSINFO &&
-		    ((ph->words[i] >> FLEX_BIW_SYSINFO_A_SHIFT) & FLEX_BIW_SYSINFO_A_MASK) <= FLEX_BIW_SYSINFO_A_MSG_SSID)
-			return 1;
-	}
-	return 0;
-}
-
 /* BCH(31,21) decode each word.
  * "BCH (31, 21) codes and even parity can be detected and processed
  * by the 2-bit error correction algorithm.  The error condition is
@@ -2406,194 +2325,6 @@ static void flex_rx_correct_words(flex_t *flex, flex_phase_data_t *ph, char phas
 			}
 		}
 	}
-}
-
-/* --- Multi-slot subframe extraction and correction (§3.4.2) ---
- *
- * The 88-word frame has N subframe slots (N = num_transmissions).
- * Slot position = copy number.  Each non-idle slot carries a copy
- * of the same content.  The same content appears at slot 0 in
- * frame F, slot 1 in frame F+interval, slot 2 in F+2*interval, etc.
- *
- * We extract ALL N slots from each frame.  Each slot with a
- * non-idle BIW (voffset != aoffset after BCH decode) is stored
- * as a copy.  Forward/backward correction combines all copies
- * and releases when perfect or timed out.
- * Returns 1 when the joined copies are in ph, to be decoded. */
-static int flex_rx_join_copies(flex_t *flex, flex_phase_data_t *ph, char phase_name)
-{
-	int pol_idx = flex->rx.polarity;
-	int phase_idx = ph->rx_phase;
-	flex_rx_subframe_store_t *store = &flex->rx.subframe_store[pol_idx][phase_idx];
-	uint32_t repeat_interval = flex_scheduler_repeat_interval(
-		flex->collapse, flex->rx.fiw_td_collapse);
-	int num_tx = flex->rx.fiw_num_transmissions;
-	int sf_words = flex_subframe_words(num_tx);
-	uint32_t repeat_unit = (uint32_t)num_tx * repeat_interval;
-	uint32_t abs_frame = flex->rx.fiw_cycle * 128 + flex->rx.fiw_frame;
-	int slot;
-
-	/* Initialize or reset store */
-	if (!store->active) {
-		memset(store, 0, sizeof(*store));
-		store->active = 1;
-		store->num_expected = num_tx;
-		store->sf_words = sf_words;
-		store->base_cycle = flex->rx.fiw_cycle;
-		store->base_frame = flex->rx.fiw_frame;
-		store->timeout_frame = (abs_frame + repeat_unit + repeat_interval) % 1920;
-	}
-
-	/* Extract all N slots from this frame */
-	for (slot = 0; slot < num_tx; slot++) {
-		int sf_offset = slot * sf_words;
-		int i, uc_count = 0, all_ok = 1;
-		uint32_t slot_biw;
-
-		if (sf_offset + sf_words > FLEX_WORDS_PER_FRAME)
-			break;
-		if (store->subframes[slot].received)
-			continue; /* already have this copy */
-
-		/* Check if this slot's BIW is non-idle.
-		 * Word 0 of the slot = BIW.  If BCH failed, skip. */
-		if (ph->status[sf_offset] == FLEX_WORD_UNCORRECTABLE) {
-			/* Can't read BIW — store anyway as damaged copy,
-			 * might help with word-level recovery */
-			for (i = 0; i < sf_words; i++) {
-				store->subframes[slot].words[i] = ph->words[sf_offset + i];
-				store->subframes[slot].status[i] = ph->status[sf_offset + i];
-				if (ph->status[sf_offset + i] == FLEX_WORD_UNCORRECTABLE)
-					uc_count++;
-			}
-			store->subframes[slot].word_count = sf_words;
-			store->subframes[slot].received = 1;
-			store->subframes[slot].copy_index = slot;
-			store->subframes[slot].clean = 0;
-			store->subframes[slot].uncorrectable_count = uc_count;
-			store->num_received++;
-			LOGP_CHAN(DDSP, LOGL_INFO,
-				  "RX: Phase %c slot %d/%d BIW uncorrectable, stored damaged copy (uc=%d).\n",
-				  phase_name, slot + 1, num_tx, uc_count);
-			continue;
-		}
-
-		slot_biw = ph->words[sf_offset];
-
-		/* Check if slot is idle: voffset == aoffset means no content,
-		 * unless BIW 101 announces a system message that has no address.
-		 * The idle pattern, all ones or all zeros, is no block information word: its checksum fails */
-		{
-			int v = (slot_biw >> FLEX_BIW1_VSTART_SHIFT) & FLEX_BIW1_VSTART_MASK;
-			int a = ((slot_biw >> FLEX_BIW1_ASTART_SHIFT) & FLEX_BIW1_ASTART_MASK) + 1;
-			if ((v == a && !flex_rx_has_sysmsg(ph, sf_offset, a)) || !flex_verify_word_checksum(slot_biw)) {
-				LOGP_CHAN(DDSP, LOGL_DEBUG,
-					  "RX: Phase %c slot %d/%d idle (v==a=%d).\n",
-					  phase_name, slot + 1, num_tx, v);
-				continue; /* idle slot, skip */
-			}
-		}
-
-		/* Non-idle slot — extract as a copy */
-		for (i = 0; i < sf_words; i++) {
-			store->subframes[slot].words[i] = ph->words[sf_offset + i];
-			store->subframes[slot].status[i] = ph->status[sf_offset + i];
-			if (ph->status[sf_offset + i] == FLEX_WORD_UNCORRECTABLE) {
-				uc_count++;
-				all_ok = 0;
-			}
-		}
-		store->subframes[slot].word_count = sf_words;
-		store->subframes[slot].received = 1;
-		store->subframes[slot].copy_index = slot;
-		store->subframes[slot].clean = all_ok;
-		store->subframes[slot].uncorrectable_count = uc_count;
-		store->num_received++;
-
-		LOGP_CHAN(DDSP, LOGL_INFO,
-			  "RX: Phase %c slot %d/%d copy received (sf_offset=%d, uc=%d%s).\n",
-			  phase_name, slot + 1, num_tx,
-			  sf_offset, uc_count,
-			  all_ok ? ", CLEAN" : "");
-	}
-
-	/* Already decoded — just accumulate for stats */
-	if (store->decoded) {
-		if (store->num_received >= store->num_expected)
-			memset(store, 0, sizeof(*store));
-		return 0;
-	}
-
-	/* No copies received at all in this frame — check timeout */
-	if (store->num_received == 0) {
-		int32_t diff = (int32_t)abs_frame - (int32_t)store->timeout_frame;
-		if (diff >= 0 || diff < -960)
-			memset(store, 0, sizeof(*store));
-		return 0;
-	}
-
-	/* Combine all received copies (forward/backward correction) */
-	{
-		flex_phase_data_t combined;
-		int remaining_uc;
-
-		memset(&combined, 0, sizeof(combined));
-		combined.rx_phase = ph->rx_phase;
-		combined.rx_cycle = ph->rx_cycle;
-		combined.rx_frame = ph->rx_frame;
-		combined.rx_baud = ph->rx_baud;
-		combined.rx_levels = ph->rx_levels;
-		combined.rx_polarity = ph->rx_polarity;
-
-		remaining_uc = flex_rx_subframe_combine(flex, store, &combined, phase_name);
-
-		/* Perfect reconstruction — decode immediately */
-		if (remaining_uc == 0) {
-			store->decoded = 1;
-			LOGP_CHAN(DDSP, LOGL_INFO,
-				  "RX: Phase %c perfect after %d/%d copies.\n",
-				  phase_name, store->num_received, store->num_expected);
-			memcpy(ph->words, combined.words, sizeof(ph->words));
-			memcpy(ph->status, combined.status, sizeof(ph->status));
-			if (store->num_received >= store->num_expected)
-				memset(store, 0, sizeof(*store));
-			return 1;
-		}
-
-		/* All copies received — release best effort */
-		if (store->num_received >= store->num_expected) {
-			store->decoded = 1;
-			LOGP_CHAN(DDSP, LOGL_NOTICE,
-				  "RX: Phase %c all %d copies, %d words uncorrectable.\n",
-				  phase_name, store->num_expected, remaining_uc);
-			memcpy(ph->words, combined.words, sizeof(ph->words));
-			memcpy(ph->status, combined.status, sizeof(ph->status));
-			memset(store, 0, sizeof(*store));
-			return 1;
-		}
-
-		/* Timeout — release best effort */
-		{
-			int32_t diff = (int32_t)abs_frame - (int32_t)store->timeout_frame;
-			if (diff >= 0 || diff < -960) {
-				store->decoded = 1;
-				LOGP_CHAN(DDSP, LOGL_NOTICE,
-					  "RX: Phase %c timeout %d/%d copies, %d uc.\n",
-					  phase_name, store->num_received,
-					  store->num_expected, remaining_uc);
-				memcpy(ph->words, combined.words, sizeof(ph->words));
-				memcpy(ph->status, combined.status, sizeof(ph->status));
-				memset(store, 0, sizeof(*store));
-				return 1;
-			}
-		}
-	}
-
-	/* Still waiting for more copies */
-	LOGP_CHAN(DDSP, LOGL_DEBUG,
-		  "RX: Phase %c waiting (%d/%d copies).\n",
-		  phase_name, store->num_received, store->num_expected);
-	return 0;
 }
 
 /* Bits per second of the frame */
@@ -5105,16 +4836,12 @@ static void flex_rx_decode_vector(flex_t *flex, flex_phase_data_t *ph, char phas
 	}
 }
 
-/* Decode one phase of a received frame.
- * De-interleave blocks, BCH decode, parse BIW/addresses/vectors/messages.
- * phaseptr points to 88 words of raw interleaved data. */
-static void flex_rx_decode_phase(flex_t *flex, flex_phase_data_t *ph, char phase_name)
+/* Decode the block information, addresses and messages of a phase.  With multiple transmission these are the words of a
+ * subframe, and the frame number is that of its first transmission. */
+static void flex_rx_decode_words(flex_t *flex, flex_phase_data_t *ph, char phase_name)
 {
 	int pol = flex->rx.polarity;
 	int bitrate = flex->rx.sync_baud * (flex->rx.sync_levels == 4 ? 2 : 1);
-
-	/* Subframe store timeouts are now handled inline in the
-	 * subframe extraction logic below (per-store, not global scan). */
 
 	/* Expire stale reassembly slots at the start of each phase decode */
 	reasm_expire(flex);
@@ -5132,16 +4859,6 @@ static void flex_rx_decode_phase(flex_t *flex, flex_phase_data_t *ph, char phase
 	ph->rx_baud = flex->rx.sync_baud;
 	ph->rx_levels = flex->rx.sync_levels;
 	ph->rx_polarity = flex->rx.polarity;
-
-	LOGP_CHAN(DDSP, LOGL_INFO, "RX: Decoding phase %c (C%u/F%u, %dbps/%dFSK, %d baud, %ux tx).\n",
-		  phase_name, flex->rx.fiw_cycle, flex->rx.fiw_frame,
-		  bitrate, flex->rx.sync_levels, flex->rx.sync_baud,
-		  flex->rx.fiw_num_transmissions);
-
-	flex_rx_correct_words(flex, ph, phase_name);
-
-	if (flex->rx.fiw_num_transmissions > 1 && !flex_rx_join_copies(flex, ph, phase_name))
-		return;
 
 	/* BIW1 (word 0) */
 	if (ph->status[0] == FLEX_WORD_UNCORRECTABLE ||
@@ -5479,6 +5196,222 @@ static void flex_rx_decode_phase(flex_t *flex, flex_phase_data_t *ph, char phase
 	}
 }
 
+/* The repeat interval of multiple transmission: the TD collapse cycle of the frame information word, or else the system collapse
+ * cycle of a block information word 1.  Returns the number of frames, or 0 if it is not known yet. */
+static uint32_t flex_rx_repeat_interval(flex_t *flex, const flex_phase_data_t *ph, int num_words)
+{
+	int i;
+
+	for (i = 0; i < flex->rx.fiw_num_transmissions; i++) {
+		if (flex_rx_word_ok(ph, i * num_words) && flex_verify_word_checksum(ph->words[i * num_words])) {
+			flex->rx.system_collapse = (ph->words[i * num_words] >> FLEX_BIW1_COLLAPSE_SHIFT) & FLEX_BIW1_COLLAPSE_MASK;
+			flex->rx.collapse_known = 1;
+			break;
+		}
+	}
+	if (flex->rx.fiw_td_collapse < 0 && !flex->rx.collapse_known)
+		return 0;
+	return flex_scheduler_repeat_interval(flex->rx.system_collapse, flex->rx.fiw_td_collapse);
+}
+
+/* Whether a received copy is something else than what the subframe has: most of the words without errors differ */
+static int flex_rx_other_content(const flex_rx_subframe_t *sf, const uint32_t *words, const enum flex_word_status *status)
+{
+	int i, both = 0, differ = 0;
+
+	for (i = 0; i < sf->num_words; i++) {
+		if (sf->status[i] != FLEX_WORD_CLEAN || status[i] != FLEX_WORD_CLEAN)
+			continue;
+		both++;
+		differ += sf->words[i] != words[i];
+	}
+	return differ * 2 > both;
+}
+
+/* Decode a subframe that is not decoded yet, with the frame, polarity and speed with which it was received first */
+static void flex_rx_decode_subframe(flex_t *flex, flex_rx_subframe_t *sf, int polarity, char phase_name)
+{
+	uint32_t cycle = flex->rx.fiw_cycle, frame = flex->rx.fiw_frame;
+	int current_polarity = flex->rx.polarity, baud = flex->rx.sync_baud, levels = flex->rx.sync_levels;
+	flex_phase_data_t ph;
+	int i;
+
+	if (!sf->used || sf->decoded)
+		return;
+	sf->decoded = 1;
+	/* The idle pattern of a subframe that is not used has no block information word */
+	if (sf->status[0] != FLEX_WORD_UNCORRECTABLE && !flex_verify_word_checksum(sf->words[0]))
+		return;
+
+	memset(&ph, 0, sizeof(ph));
+	for (i = 0; i < FLEX_WORDS_PER_FRAME; i++) {
+		ph.words[i] = (i < sf->num_words) ? sf->words[i] : 0;
+		ph.status[i] = (i < sf->num_words) ? sf->status[i] : FLEX_WORD_NOT_RECEIVED;
+	}
+	LOGP_CHAN(DDSP, LOGL_DEBUG, "RX: Phase %c subframe of C%u/F%u.\n", phase_name, sf->first / 128, sf->first % 128);
+	flex->rx.fiw_cycle = sf->first / 128;
+	flex->rx.fiw_frame = sf->first % 128;
+	flex->rx.polarity = polarity;
+	flex->rx.sync_baud = sf->baud;
+	flex->rx.sync_levels = sf->levels;
+	flex_rx_decode_words(flex, &ph, phase_name);
+	flex->rx.fiw_cycle = cycle;
+	flex->rx.fiw_frame = frame;
+	flex->rx.polarity = current_polarity;
+	flex->rx.sync_baud = baud;
+	flex->rx.sync_levels = levels;
+}
+
+/* Add a received copy to a subframe: words without errors replace corrected ones, and those replace lost ones */
+static void flex_rx_add_copy(flex_t *flex, flex_rx_subframe_t *sf, char phase_name, uint32_t first, int num_words, int wait, const uint32_t *words, const enum flex_word_status *status)
+{
+	int i;
+
+	if (!sf->used || sf->first != first || sf->num_words != num_words || sf->baud != flex->rx.sync_baud ||
+	    sf->levels != flex->rx.sync_levels || flex_rx_other_content(sf, words, status)) {
+		/* what was received before cannot get better any more */
+		flex_rx_decode_subframe(flex, sf, flex->rx.polarity, phase_name);
+		sf->used = 1;
+		sf->first = first;
+		sf->decoded = 0;
+		sf->num_words = num_words;
+		sf->wait = wait;
+		sf->baud = flex->rx.sync_baud;
+		sf->levels = flex->rx.sync_levels;
+		for (i = 0; i < num_words; i++) {
+			sf->words[i] = 0;
+			sf->status[i] = FLEX_WORD_UNCORRECTABLE;
+		}
+	}
+	for (i = 0; i < num_words; i++) {
+		if ((status[i] == FLEX_WORD_CLEAN && sf->status[i] != FLEX_WORD_CLEAN) ||
+		    (status[i] == FLEX_WORD_CORRECTED && sf->status[i] == FLEX_WORD_UNCORRECTABLE)) {
+			sf->words[i] = words[i];
+			sf->status[i] = status[i];
+		}
+	}
+}
+
+/* Whether all words of a subframe that are used are received.  Without addresses these are the block information words. */
+static int flex_rx_subframe_complete(const flex_rx_subframe_t *sf)
+{
+	int count = sf->num_words, vectors, addresses, i;
+
+	if (sf->status[0] == FLEX_WORD_UNCORRECTABLE)
+		return 0;
+	vectors = (sf->words[0] >> FLEX_BIW1_VSTART_SHIFT) & FLEX_BIW1_VSTART_MASK;
+	addresses = ((sf->words[0] >> FLEX_BIW1_ASTART_SHIFT) & FLEX_BIW1_ASTART_MASK) + 1;
+	if (vectors == addresses) {
+		/* a system message can be announced without an address */
+		for (i = 1; i < addresses; i++) {
+			if (flex_biw_type(sf->words[i]) == FLEX_BIW_TYPE_SYSINFO &&
+			    ((sf->words[i] >> FLEX_BIW_SYSINFO_A_SHIFT) & FLEX_BIW_SYSINFO_A_MASK) <= FLEX_BIW_SYSINFO_A_MSG_SSID)
+				break;
+		}
+		if (i == addresses)
+			count = addresses;
+	}
+	for (i = 0; i < count; i++) {
+		if (sf->status[i] == FLEX_WORD_UNCORRECTABLE)
+			return 0;
+	}
+	return 1;
+}
+
+/* Decode the stored subframes of a phase in the order of the first transmissions, as the parts of a message follow each other.
+ * A subframe is decoded once: as soon as it is complete, or as it is after its last repeat.  late: how many frames after the
+ * last repeat a damaged one is decoded.  all: also subframes of a time before a gap in the reception. */
+static void flex_rx_release_subframes(flex_t *flex, int polarity, char phase_name, int late, int all)
+{
+	flex_rx_subframe_t *subframes = flex->rx.subframes + (polarity * FLEX_MAX_PHASES + (phase_name - 'A')) * FLEX_RX_SUBFRAMES, *sf;
+	uint32_t now = flex->rx.fiw_cycle * 128 + flex->rx.fiw_frame, first;
+	int age;
+
+	for (age = FLEX_RX_SUBFRAMES - 1; age >= 0; age--) {
+		first = (now + 1920 - age) % 1920;
+		sf = &subframes[first % FLEX_RX_SUBFRAMES];
+		if (!sf->used || (sf->first != first && !all))
+			continue;
+		if (sf->first != first) {
+			flex_rx_decode_subframe(flex, sf, polarity, phase_name);
+			sf->used = 0;
+			continue;
+		}
+		if (!sf->decoded && !flex_rx_subframe_complete(sf) && age < sf->wait + late)
+			break;
+		flex_rx_decode_subframe(flex, sf, polarity, phase_name);
+	}
+}
+
+/* Decode the stored subframes of all phases */
+static void flex_rx_release_all_subframes(flex_t *flex, int late)
+{
+	int polarity, phase;
+
+	if (!flex->rx.subframes)
+		return;
+	for (polarity = 0; polarity < FLEX_RX_POLARITIES; polarity++) {
+		for (phase = 0; phase < FLEX_MAX_PHASES; phase++)
+			flex_rx_release_subframes(flex, polarity, 'A' + phase, late, 1);
+	}
+}
+
+/* Before a frame is decoded: decode the subframes that get no more repeats.  This frame may have another polarity, speed or
+ * number of transmissions.  A number that does not follow the one of the frame before may be a wrong one, received with noise. */
+static void flex_rx_next_frame(flex_t *flex)
+{
+	uint32_t now = flex->rx.fiw_cycle * 128 + flex->rx.fiw_frame;
+	int since = frames_between(flex->rx.stored_frame, now);
+
+	flex->rx.frame_follows = since >= 1 && since <= 4;
+	flex->rx.stored_frame = now;
+	if (flex->rx.frame_follows)
+		flex_rx_release_all_subframes(flex, 1);
+}
+
+/* Multiple transmission: each subframe of the frame is a copy of what was sent first in subframe 1 of this frame, or of a frame
+ * 1, 2 or 3 repeat intervals before (STD-43A 3.4.2) */
+static void flex_rx_decode_subframes(flex_t *flex, const flex_phase_data_t *ph, char phase_name)
+{
+	int times = flex->rx.fiw_num_transmissions, num_words = flex_subframe_words(times), i;
+	uint32_t interval = flex_rx_repeat_interval(flex, ph, num_words);
+	uint32_t now = flex->rx.fiw_cycle * 128 + flex->rx.fiw_frame, first;
+	flex_rx_subframe_t *subframes;
+
+	if (!interval)
+		return;
+	if (!flex->rx.subframes)
+		flex->rx.subframes = calloc(FLEX_RX_POLARITIES * FLEX_MAX_PHASES * FLEX_RX_SUBFRAMES, sizeof(*flex->rx.subframes));
+	if (!flex->rx.subframes) {
+		LOGP_CHAN(DDSP, LOGL_ERROR, "No memory!\n");
+		return;
+	}
+	subframes = flex->rx.subframes + (flex->rx.polarity * FLEX_MAX_PHASES + (phase_name - 'A')) * FLEX_RX_SUBFRAMES;
+
+	for (i = times - 1; i >= 0; i--) {
+		first = (now + 1920 - i * interval) % 1920;
+		flex_rx_add_copy(flex, &subframes[first % FLEX_RX_SUBFRAMES], phase_name, first, num_words, (times - 1) * interval,
+				 ph->words + i * num_words, ph->status + i * num_words);
+	}
+	/* damaged ones wait if the number of the frame may be wrong */
+	flex_rx_release_subframes(flex, flex->rx.polarity, phase_name, flex->rx.frame_follows ? 0 : FLEX_RX_SUBFRAMES, 0);
+}
+
+/* Correct the words of a phase and decode them */
+static void flex_rx_decode_phase(flex_t *flex, flex_phase_data_t *ph, char phase_name)
+{
+	LOGP_CHAN(DDSP, LOGL_INFO, "RX: Decoding phase %c (C%u/F%u, %dbps/%dFSK, %d baud, %ux tx).\n",
+		  phase_name, flex->rx.fiw_cycle, flex->rx.fiw_frame,
+		  flex_rx_bitrate(flex), flex->rx.sync_levels, flex->rx.sync_baud,
+		  flex->rx.fiw_num_transmissions);
+
+	flex_rx_correct_words(flex, ph, phase_name);
+	if (flex->rx.fiw_num_transmissions > 1)
+		flex_rx_decode_subframes(flex, ph, phase_name);
+	else
+		flex_rx_decode_words(flex, ph, phase_name);
+}
+
 /* Clear all phase data buffers before reading a new frame. */
 static void flex_rx_clear_phase_data(flex_t *flex)
 {
@@ -5513,6 +5446,9 @@ static void flex_rx_decode_data(flex_t *flex)
 	{
 		int pol, s;
 		uint32_t cur_total = flex->rx.fiw_cycle * 128 + flex->rx.fiw_frame;
+		/* what waits for its repeats is decoded later */
+		uint32_t late = (flex->rx.fiw_num_transmissions > 1) ? (flex->rx.fiw_num_transmissions - 1) *
+			flex_scheduler_repeat_interval(flex->rx.system_collapse, flex->rx.fiw_td_collapse) : 0;
 
 		for (pol = 0; pol < FLEX_RX_POLARITIES; pol++) {
 			for (s = 0; s < FLEX_TEMP_ADDR_SLOTS; s++) {
@@ -5524,7 +5460,7 @@ static void flex_rx_decode_data(flex_t *flex)
 				uint32_t elapsed = (cur_total >= setup_total)
 						 ? (cur_total - setup_total)
 						 : (15 * 128 - setup_total + cur_total);
-				if (elapsed >= 128) {
+				if (elapsed >= 128 + late) {
 					LOGP_CHAN(DDSP, LOGL_DEBUG,
 						  "RX: temp slot=%d TIMEOUT -- %u frames since SETUP, clearing.\n",
 						  s, elapsed);
@@ -5534,6 +5470,8 @@ static void flex_rx_decode_data(flex_t *flex)
 			}
 		}
 	}
+
+	flex_rx_next_frame(flex);
 
 	/* ReFLEX stub: attempt standard FLEX decode (may partially work),
 	 * then hex-dump raw phase words for analysis — both per-phase

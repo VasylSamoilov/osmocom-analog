@@ -14,34 +14,22 @@
 #define FLEX_RX_POLARITIES	2
 #define FLEX_POL_NORMAL		0
 #define FLEX_POL_INVERTED	1
-#define FLEX_RX_MAX_SUBFRAMES	4	/* max num_transmissions */
 
-/* Per-subframe storage for one copy of a repeated transmission.
- * Stores only the subframe-local words (sf_words), not the full 88. */
+/* What a subframe has, received up to 4 times with multiple transmission (STD-43A 3.4.2) */
 typedef struct flex_rx_subframe {
-	uint32_t		words[FLEX_WORDS_PER_FRAME];	/* sf_words decoded words (max 44 for 2x) */
-	enum flex_word_status	status[FLEX_WORDS_PER_FRAME];	/* sf_words BCH statuses */
-	int			word_count;			/* actual subframe word count */
-	int			received;			/* 1 = this copy has data */
-	int			copy_index;			/* which transmission (0=1st, 1=2nd, ...) */
-	int			clean;				/* 1 = all words CLEAN or CORRECTED */
-	int			uncorrectable_count;		/* number of UNCORRECTABLE words */
+	int			used;
+	uint32_t		first;		/* frame of the first transmission, 0-1919 */
+	int			decoded;
+	int			num_words;	/* 44, 29 or 22 */
+	int			wait;		/* frames from the first transmission to the last repeat */
+	int			baud, levels;	/* of the symbols */
+	uint32_t		words[FLEX_SUBFRAME_WORDS_2X];		/* of each word the best copy */
+	enum flex_word_status	status[FLEX_SUBFRAME_WORDS_2X];
 } flex_rx_subframe_t;
 
-/* Subframe store for one phase's worth of repeated transmissions.
- * Accumulates N copies of the same subframe content across frames,
- * combines best-of per word, and releases when complete or timed out. */
-typedef struct flex_rx_subframe_store {
-	flex_rx_subframe_t	subframes[FLEX_RX_MAX_SUBFRAMES];
-	int			num_expected;		/* fiw_num_transmissions (2/3/4) */
-	int			num_received;		/* count of received copies */
-	int			sf_words;		/* words per subframe (44/29/22) */
-	int			decoded;		/* 1 = already decoded (early release) */
-	uint32_t		base_frame;		/* frame number of first subframe */
-	uint32_t		base_cycle;		/* cycle of first subframe */
-	uint32_t		timeout_frame;		/* absolute frame for timeout */
-	int			active;			/* 1 = accumulating subframes */
-} flex_rx_subframe_store_t;
+/* Subframes that are kept, by the frame of the first transmission.  The last repeat is up to 384 frames after it; the number
+ * divides the 1920 frames of an hour. */
+#define FLEX_RX_SUBFRAMES	480
 
 /* Message history for RX duplicates and retransmissions (Req 17-18): as a
  * pager, the last FLEX_RX_MSG_BACKLOG messages of each capcode, within the
@@ -695,6 +683,8 @@ typedef struct flex {
 		uint32_t	fiw_roaming;		/* n: 1=roaming allowed */
 		uint32_t	fiw_repeat;		/* r: 1=multiple transmission active */
 		uint32_t	fiw_traffic;		/* t3-t0: depends on r value */
+		int		multiple_known;		/* a FIW without bit errors had multiple transmission */
+		uint32_t	multiple_traffic;	/* t3-t0 of it */
 
 		/* Multiple transmission state (Spec Section 3.4.2).
 		 *
@@ -931,18 +921,18 @@ typedef struct flex {
 			int		active;		/* 1 = in progress */
 		} reasm[FLEX_RX_POLARITIES][FLEX_REASM_SLOTS];
 
-		/* Subframe combining state (Req 15-16).
-		 * Per-phase storage for word-level results across repeated subframes.
-		 * Only active when fiw_num_transmissions > 1.
-		 * Key: (cycle, frame%repeat_interval, phase, collapse parameters).
-		 * No message awareness — all 88 words benefit regardless of capcode. */
-		flex_rx_subframe_store_t subframe_store[FLEX_RX_POLARITIES][FLEX_MAX_PHASES];
+		/* Subframes of multiple transmission, FLEX_RX_SUBFRAMES for each phase of each polarity; NULL until it is received */
+		flex_rx_subframe_t	*subframes;
+		uint32_t		stored_frame;	/* number of the last frame, 0-1919 */
+		int			frame_follows;	/* the frame before had a number shortly before the one of this frame */
+		int			collapse_known;
+		int			system_collapse;	/* from block information word 1, 0-7 */
 
 		/* Message history for retransmission detection (Req 17-18).
 		 * Stores recently decoded messages keyed by (capcode, N, vec_type, phase)
 		 * with validation fields (word_count, frag_count, is_long, blocking)
 		 * for duplicate suppression and cross-retransmission word recovery.
-		 * This is a separate structure from the subframe_store — it operates
+		 * This is a separate structure from the subframes — it operates
 		 * at the message layer after parsing, not at the frame/physical layer. */
 		flex_rx_msg_entry_t msg_history[FLEX_RX_POLARITIES][FLEX_RX_MSG_HISTORY_MAX];
 		flex_rx_msg_entry_t *msg_history_match;	/* the stored copy found by the last retransmission check */
