@@ -279,6 +279,33 @@ static void test_two_way(void)
 	stop();
 }
 
+/* the pilot, 10 % of 75 kHz, in the multiplex that is sent */
+static void broadcast_stream(void)
+{
+	static float mpx[240000];
+	stream_reader_t r;
+	double c = 0.0, s = 0.0;
+	size_t n, i;
+
+	if (open_stream("sdr/tx/ch0/modulation.mpx", &r) < 0) {
+		check(0, "the multiplex that is sent as a stream");
+		return;
+	}
+	on_air(0.5, 0.0);
+	n = stream_read(&r, mpx, 240000);
+	for (i = 0; i < n; i++) {
+		c += mpx[i] * cos(2.0 * M_PI * 19000.0 * i / rate);
+		s += mpx[i] * sin(2.0 * M_PI * 19000.0 * i / rate);
+	}
+	check(n == 240000 && fabs(2.0 * sqrt(c * c + s * s) / n - 7500.0) < 75.0, "the multiplex that is sent as a stream, its pilot at 7.5 kHz");
+	stream_reader_close(&r);
+	ask("{\"op\":\"unstream\",\"addr\":\"sdr/tx/ch0/modulation.mpx\"}");
+	check(tx.tx_lim->limited > 0 && atol(get("tx/ch0/modulation.limited")) == tx.tx_lim->limited
+	   && fabs(atof(get("tx/ch0/modulation.gain_min")) - 20.0 * log10(tx.tx_lim->g_min)) < 1e-6, "the limiter at work on the test tones");
+	tx.tx_mpx_clipped += 5;
+	check(!strcmp(get("tx/ch0/modulation.multiplex_clipped"), "5"), "samples that were cut");
+}
+
 static void test_broadcast(void)
 {
 	int flag;
@@ -292,6 +319,7 @@ static void test_broadcast(void)
 	check(!strcmp(get("rx/ch0/receiver.pilot"), "true") && atof(get("rx/ch0/receiver.blend_low")) == 100.0, "pilot found, full stereo");
 	check(fabs(atof(get("rx/ch0/receiver.pilot_level")) - 10.0) < 0.5, "pilot level");
 	check(!strcmp(get("rx/ch0/rds.sync"), "true") && strlen(get("rx/ch0/rds.pi")) == 6, "RDS received");
+	broadcast_stream();
 	check(ok(set("rx/ch0/receiver.mono", "true")), "forced to mono");
 	on_air(0.1, 0.0);
 	check(atof(get("rx/ch0/receiver.blend_low")) == 0.0 && !strcmp(get("rx/ch0/receiver.pilot"), "true"), "mono with a pilot");

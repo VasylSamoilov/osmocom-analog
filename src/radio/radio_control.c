@@ -23,7 +23,7 @@ typedef struct item {
 	radio_t			*radio;
 	const signal_meter_t	*meter;
 	int			sca;		/* index of the subcarrier */
-	control_stream_t	streams[3];	/* of the receiver */
+	control_stream_t	streams[3];	/* of the receiver or the modulation */
 } item_t;
 
 static item_t items[RADIO_CONTROL_STATIONS * COMPONENTS_MAX];
@@ -596,6 +596,35 @@ static int sca_tx_reset(void *obj, const void __attribute__((unused)) *args, jso
 static const control_action_t sca_tx_actions[] = { RESET_COUNTERS(sca_tx_reset), { .name = NULL } };
 
 /*
+ * transmission: modulation
+ */
+
+typedef struct modulation_status {
+	long	limited, clipped, multiplex_clipped;
+	double	gain_min;
+} modulation_status_t;
+
+static const control_field_t modulation_fields[] = {
+	FIELD(modulation_status_t, limited, CONTROL_LONG, NULL, "samples for which the limiter took the gain back, since the start"),
+	FIELD(modulation_status_t, gain_min, CONTROL_DOUBLE, "dB", "the least gain of the limiter since the start"),
+	FIELD(modulation_status_t, clipped, CONTROL_LONG, NULL, "samples that the clipper cut"),
+	FIELD(modulation_status_t, multiplex_clipped, CONTROL_LONG, NULL, "FM: samples cut to stay within the deviation"),
+	{ .name = NULL }
+};
+
+static void modulation_get_status(void *obj, void *status)
+{
+	const radio_t *radio = radio_of(obj);
+	const radio_txlim_t *limiter = radio->tx_scaler ? radio->tx_scaler : radio->tx_lim;
+	modulation_status_t *s = status;
+
+	s->limited = limiter ? limiter->limited : 0;
+	s->gain_min = limiter ? 20.0 * log10(limiter->g_min) : NAN;
+	s->clipped = radio->tx_clipper_hits;
+	s->multiplex_clipped = radio->tx_mpx_clipped;
+}
+
+/*
  * transmission: CTCSS / DCS
  */
 
@@ -1014,6 +1043,8 @@ static const control_component_t sca_rx = { .help = "subcarrier received",
 static const control_component_t keying = { .help = "when the transmitter is on",
 	SETTINGS(txctl_settings, txctl_cfg_t, keying_get_cfg, keying_apply), STATUS(keying_fields, keying_status_t, keying_get_status),
 	.actions = keying_actions, .option_list = "tx-control", .option_list_also = "tx-always" };
+static const control_component_t modulation = { .help = "what limits the modulation",
+	STATUS(modulation_fields, modulation_status_t, modulation_get_status) };
 static const control_component_t tone_tx = { .help = "CTCSS tone or DCS code sent",
 	SETTINGS(subaud_enc_settings, subaud_enc_cfg_t, tone_tx_get_cfg, tone_tx_apply), STATUS(tone_tx_fields, tone_tx_status_t, tone_tx_get_status),
 	.actions = tone_tx_actions, .option_list = "tx-subaudible", .option_list_also = "ctcss dcs" };
@@ -1049,6 +1080,27 @@ static void add_receiver_streams(void)
 	item->c.streams = fm ? &item->streams[0] : &item->streams[1];
 	radio->rx_tap_arg = item;
 	radio->rx_tap = receiver_tap;
+}
+
+static void modulation_tap(void *arg, sample_t *mpx, int num)
+{
+	item_t *item = arg;
+
+	control_stream_samples(&item->streams[0], &mpx, num);
+}
+
+/* The stream of the modulation added last */
+static void add_modulation_stream(void)
+{
+	item_t *item = &items[items_n - 1];
+	radio_t *radio = item->radio;
+
+	memset(item->streams, 0, sizeof(item->streams));
+	item->streams[0] = (control_stream_t){ .name = "mpx", .help = "what the modulator gets while the transmitter is on", .unit = "Hz",
+		.channels = 1, .rate = radio->signal_samplerate, .scale = radio->fm_deviation };
+	item->c.streams = item->streams;
+	radio->tx_tap_arg = item;
+	radio->tx_tap = modulation_tap;
 }
 
 /* name NULL: the station itself */
@@ -1109,6 +1161,10 @@ int radio_control_add(int n, radio_t *radio, const signal_meter_t *meter, int rx
 			rc = add(n, radio, meter, "tx", NULL, -1, &station);
 		if (rc == 0)
 			rc = add(n, radio, meter, "tx", "keying", -1, &keying);
+		if (rc == 0)
+			rc = add(n, radio, meter, "tx", "modulation", -1, &modulation);
+		if (rc == 0 && fm)
+			add_modulation_stream();
 		if (rc == 0 && fm)
 			rc = add(n, radio, meter, "tx", "subaudible", -1, &tone_tx);
 		if (rc == 0 && fm && (radio->rds || radio->rds2))
@@ -1135,8 +1191,10 @@ void radio_control_remove(void)
 
 		if (item->c.events == rds_events)
 			rds_rx_app_set_paging_callback(&item->radio->rds_app, NULL, NULL);
-		if (item->c.streams)
+		if (item->radio->rx_tap_arg == item)
 			item->radio->rx_tap = NULL;
+		if (item->radio->tx_tap_arg == item)
+			item->radio->tx_tap = NULL;
 		control_remove(&item->c);
 	}
 }

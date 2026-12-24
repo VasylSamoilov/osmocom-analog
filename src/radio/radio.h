@@ -323,6 +323,9 @@ typedef struct radio {
 	/* who gets the received signal: the multiplex in units of the deviation (FM, audio 0) or the audio */
 	void		(*rx_tap)(void *arg, int audio, sample_t **samples, int num);
 	void		*rx_tap_arg;
+	/* who gets the multiplex that is sent, in units of the deviation (FM) */
+	void		(*tx_tap)(void *arg, sample_t *mpx, int num);
+	void		*tx_tap_arg;
 	double		baseband_extent;	/* max baseband freq (one-sided), e.g. 135 kHz for FM+RDS */
 	double		rf_bandwidth;		/* full RF bandwidth = 2 * baseband_extent */
 	double		required_samplerate;	/* min sample rate = rf_bandwidth / 0.75 (filter margin) */

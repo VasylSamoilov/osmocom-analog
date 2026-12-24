@@ -4918,6 +4918,8 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 		/* SCA subcarriers: their injection is outside the audio budget (radio_init) */
 		if (radio->sca_n)
 			radio_sca_tx(radio, signal_samples[0], signal_num);
+		if (radio->tx_tap)
+			radio->tx_tap(radio->tx_tap_arg, signal_samples[0], signal_num);
 		/* the multiplex into a file (--write-tx-mpx): as the modulator takes it */
 		if (radio->mpx_out[1].open)
 			radio_mpx_out_write(radio, 1, signal_samples[0], signal_num);
