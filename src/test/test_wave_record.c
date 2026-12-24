@@ -11,6 +11,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <errno.h>
+#include <unistd.h>
 #include <sys/stat.h>
 #include "../libsample/sample.h"
 #include "../libwave/wave.h"
@@ -77,6 +79,75 @@ static int read_back(const char *name, const sample_t *spl)
 	return 0;
 }
 
+/* the centre frequency a file tells, -1 if it cannot be read */
+static double centre_of(const char *name)
+{
+	int rate = 0, channels = 2;
+	wave_play_t play;
+	wave_info_t info;
+	double centre;
+
+	memset(&play, 0, sizeof(play));
+	if (wave_create_playback(&play, name, &rate, &channels, 1.0) < 0)
+		return -1.0;
+	centre = (wave_get_info(&play, &info) < 0) ? -1.0 : info.centre_freq;
+	wave_destroy_playback(&play);
+	return centre;
+}
+
+/* an I/Q recording that is retuned: the first file keeps its centre, the next one has the new one */
+static void test_centre(sample_t *spl)
+{
+	const char *first = "test_wave_centre.wav", *second = "test_wave_centre2.wav";
+	sample_t *chans[2] = { spl, spl };
+	wave_rec_opts_t opts;
+	wave_rec_t rec;
+
+	remove(first);
+	remove(second);
+	memset(&rec, 0, sizeof(rec));
+	memset(&opts, 0, sizeof(opts));
+	opts.iq = 1;
+	opts.centre_freq = 100e6;
+	CHECK(wave_create_record_opts(&rec, first, RATE, 2, 1.0, &opts) == 0, "an I/Q recording starts");
+	wave_write(&rec, chans, FRAMES);
+	wave_rec_set_centre(&rec, 433e6);
+	wave_rec_next(&rec, second, 0);
+	wave_write(&rec, chans, FRAMES);
+	wave_destroy_record(&rec);
+	CHECK(centre_of(first) == 100e6, "the first file keeps its centre frequency");
+	CHECK(centre_of(second) == 433e6, "the file after a retune has the new one");
+	remove(first);
+	remove(second);
+}
+
+/* no space left: the recording says so, the program goes on */
+static void test_may_fail(sample_t *spl)
+{
+	const char *name = "test_wave_full.wav";
+	sample_t *chans[1] = { spl };
+	wave_rec_opts_t opts;
+	wave_rec_t rec;
+	int i, rc = 0;
+
+	remove(name);
+	memset(&rec, 0, sizeof(rec));
+	memset(&opts, 0, sizeof(opts));
+	opts.may_fail = 1;
+	setenv("WAVE_TEST_FREE", "67300000", 1);
+	CHECK(wave_create_record_opts(&rec, name, RATE, 1, 1.0, &opts) == 0, "a recording on a nearly full disk starts");
+	for (i = 0; i < 2000 && rc == 0; i++) {
+		wave_write(&rec, chans, FRAMES);
+		usleep(500);
+		rc = wave_rec_status(&rec, NULL);
+	}
+	unsetenv("WAVE_TEST_FREE");
+	CHECK(rc == -ENOSPC, "it ends when the disk is full");
+	CHECK(wave_fatal_error() == 0, "that is no failure of the program");
+	wave_destroy_record(&rec);
+	remove(name);
+}
+
 int main(void)
 {
 	const char *name = "test_wave_record.tmp.wav";
@@ -106,6 +177,9 @@ int main(void)
 	remove(name);
 	snprintf(text, sizeof(text), "%d recordings of one %d-frame block: %d short, %d errors", RUNS, FRAMES, short_runs, errors);
 	CHECK(short_runs == 0 && errors == 0, text);
+
+	test_centre(spl);
+	test_may_fail(spl);
 
 	if (failed) {
 		printf("%d check(s) failed\n", failed);

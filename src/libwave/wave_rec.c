@@ -61,7 +61,10 @@
 struct wave_rec_priv {
 	enum wave_container_type container;
 	sample_raw_t	raw;		/* how the samples encode (libsample) */
-	double		centre_freq;	/* WAV: 'auxi' chunk if not 0 */
+	double		centre_freq;	/* of the file being written, WAV: 'auxi' chunk if not 0 */
+	double		centre_next;	/* of the files after it (wave_rec_set_centre()), under the lock */
+	double		centre_opened;	/* of the file opened in advance */
+	int		may_fail;	/* a failure ends only this recording */
 	double		start_time;	/* of the recording's first sample */
 	int		legacy;
 	int		iq;		/* SigMF: complex */
@@ -401,6 +404,17 @@ void wave_rec_print_help(void)
 	printf("        the program.\n");
 }
 
+void wave_rec_set_centre(wave_rec_t *rec, double centre_freq)
+{
+	struct wave_rec_priv *priv = rec->priv;
+
+	if (!priv)
+		return;
+	pthread_mutex_lock(&priv->lock);
+	priv->centre_next = centre_freq;
+	pthread_mutex_unlock(&priv->lock);
+}
+
 void wave_rec_rotate_all(void)
 {
 	__atomic_fetch_add(&rotate_count, 1, __ATOMIC_RELAXED);
@@ -517,7 +531,7 @@ static void put_systemtime(uint8_t *p, double t)
 }
 
 /* RIFF/RF64, JUNK/ds64, fmt, [auxi], [fact], data: 80 bytes for PCM, 94 with fact, 172 more with auxi */
-static int make_header(wave_rec_t *rec, uint8_t *h, uint64_t data_bytes, int sizes_known, double start)
+static int make_header(wave_rec_t *rec, uint8_t *h, uint64_t data_bytes, int sizes_known, double start, double centre)
 {
 	int frame = rec->bytes * rec->channels, tag, fmt_size, len, pad;
 	uint64_t riff, frames = data_bytes / frame;
@@ -538,7 +552,7 @@ static int make_header(wave_rec_t *rec, uint8_t *h, uint64_t data_bytes, int siz
 		tag = 1;
 	}
 	fmt_size = (tag == 1) ? 16 : 18;
-	auxi = (rec->priv->centre_freq != 0.0);
+	auxi = (centre != 0.0);
 	len = 12 + 36 + 8 + fmt_size + ((auxi) ? 8 + WAVE_AUXI : 0) + ((rec->fact) ? 12 : 0) + 8;
 	pad = data_bytes & 1;
 	riff = len - 8 + data_bytes + pad + ((rec->trailer) ? WAVE_TRAILER : 0);
@@ -574,7 +588,7 @@ static int make_header(wave_rec_t *rec, uint8_t *h, uint64_t data_bytes, int siz
 		put_systemtime(h + len + 8, start);
 		if (sizes_known)
 			put_systemtime(h + len + 24, start + (double)frames / rec->samplerate);
-		put32(h + len + 40, (rec->priv->centre_freq > 0xffffffff) ? 0 : (uint32_t)(rec->priv->centre_freq + 0.5), 0);
+		put32(h + len + 40, (centre > 0xffffffff) ? 0 : (uint32_t)(centre + 0.5), 0);
 		put32(h + len + 44, rec->samplerate, 0);
 		len += 8 + WAVE_AUXI;
 	}
@@ -591,7 +605,7 @@ static int make_header(wave_rec_t *rec, uint8_t *h, uint64_t data_bytes, int siz
 
 /* open a file and write its header (sizes not known yet: a file left by a killed process still reads);
  * quiet: no log of a failure (a split failing again) */
-static FILE *open_output(wave_rec_t *rec, const char *filename, double start, int *stream_p, int quiet)
+static FILE *open_output(wave_rec_t *rec, const char *filename, double start, double centre, int *stream_p, int quiet)
 {
 	struct wave_rec_priv *priv = rec->priv;
 	char meta[NAME_MAX_LEN], data[NAME_MAX_LEN];
@@ -603,7 +617,7 @@ static FILE *open_output(wave_rec_t *rec, const char *filename, double start, in
 	if (priv->container == WAVE_CONT_SIGMF) {
 		/* the metadata first, then the samples into <name>.sigmf-data */
 		if (sigmf_names(filename, meta, data, sizeof(meta)) < 0
-		 || sigmf_write_meta(meta, rec->encoding, priv->raw.big, priv->iq, rec->channels, rec->samplerate, priv->centre_freq, start) < 0) {
+		 || sigmf_write_meta(meta, rec->encoding, priv->raw.big, priv->iq, rec->channels, rec->samplerate, centre, start) < 0) {
 			if (!quiet)
 				LOGP(DWAVE, LOGL_ERROR, "Failed to write SigMF metadata for '%s'! (errno %d)\n", filename, errno);
 			return NULL;
@@ -639,9 +653,9 @@ static FILE *open_output(wave_rec_t *rec, const char *filename, double start, in
 #endif
 	}
 	if (priv->container == WAVE_CONT_WAV)
-		len = make_header(rec, header, 0, 0, start);
+		len = make_header(rec, header, 0, 0, start, centre);
 	if (priv->container == WAVE_CONT_SDRIQ) {
-		sdriq_header(header, rec->samplerate, priv->centre_freq, start, (rec->encoding == WAVE_ENC_PCM_16) ? 16 : 24);
+		sdriq_header(header, rec->samplerate, centre, start, (rec->encoding == WAVE_ENC_PCM_16) ? 16 : 24);
 		len = SDRIQ_HEADER;
 	}
 	if (len && fwrite(header, 1, len, fp) != (size_t)len) {
@@ -666,7 +680,7 @@ static void finish_output(wave_rec_t *rec, FILE *fp, uint64_t data_bytes, double
 			fputc(0, fp);
 		if (rec->trailer)
 			fwrite(trailer, 1, sizeof(trailer), fp);
-		len = make_header(rec, header, data_bytes, 1, start);
+		len = make_header(rec, header, data_bytes, 1, start, rec->priv->centre_freq);
 		if (fseeko(fp, 0, SEEK_SET) < 0 || fwrite(header, 1, len, fp) != (size_t)len)
 			LOGP(DWAVE, LOGL_ERROR, "Failed to write the WAVE header! (errno %d)\n", errno);
 		else if (!memcmp(header, "RF64", 4))
@@ -753,7 +767,10 @@ static void open_next(wave_rec_t *rec)
 		split_failed(rec, "No name for the next recording file");
 		return;
 	}
-	priv->next_fp = open_output(rec, priv->next_name, start, &stream, priv->split_failures > 0);
+	pthread_mutex_lock(&priv->lock);
+	priv->centre_opened = priv->centre_next;
+	pthread_mutex_unlock(&priv->lock);
+	priv->next_fp = open_output(rec, priv->next_name, start, priv->centre_opened, &stream, priv->split_failures > 0);
 	if (!priv->next_fp)
 		split_failed(rec, "The next recording file cannot be opened");
 }
@@ -786,6 +803,7 @@ static void switch_file(wave_rec_t *rec)
 	__atomic_store_n(&rec->fp, priv->next_fp, __ATOMIC_RELEASE);
 	priv->next_fp = NULL;
 	snprintf(priv->name, sizeof(priv->name), "%s", priv->next_name);
+	priv->centre_freq = priv->centre_opened;
 	priv->index++;
 	priv->file_pos = priv->pos;
 	priv->file_start = priv->start_time + (double)(priv->pos / frame_bytes(rec)) / rec->samplerate;
@@ -909,7 +927,9 @@ static void fatal(wave_rec_t *rec, int error)
 	int expected = 0;
 
 	LOGP(DWAVE, LOGL_ERROR, "Recording to '%s' failed (%s)%s\n", rec->priv->name,
-		(error == -ENOSPC) ? "disk full" : "write error", (fatal_handler) ? ": the program ends." : ".");
+		(error == -ENOSPC) ? "disk full" : "write error", (fatal_handler && !rec->priv->may_fail) ? ": the program ends." : ".");
+	if (rec->priv->may_fail)
+		return;
 	if (__atomic_compare_exchange_n(&fatal_error, &expected, error, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) && fatal_handler)
 		fatal_handler(error);
 }
@@ -1156,7 +1176,8 @@ static int record_open(wave_rec_t *rec, const char *filename, int samplerate, in
 	/* a name *.flac is FLAC (the programs' recordings ask for WAV, the default) */
 	if (priv->container == WAVE_CONT_WAV && ends_with(filename, ".flac"))
 		priv->container = WAVE_CONT_FLAC;
-	priv->centre_freq = (opts) ? opts->centre_freq : 0.0;
+	priv->centre_freq = priv->centre_next = (opts) ? opts->centre_freq : 0.0;
+	priv->may_fail = (opts) ? opts->may_fail : 0;
 	priv->start_time = (opts && opts->start_time) ? opts->start_time : now_time();
 	priv->split_pos = SPLIT_NONE;
 	priv->split_seconds = split_seconds_default;
@@ -1232,7 +1253,7 @@ static int record_open(wave_rec_t *rec, const char *filename, int samplerate, in
 			priv->replaced = (uint64_t)st.st_size;
 	}
 
-	rec->fp = open_output(rec, priv->name, priv->start_time, &stream, 0);
+	rec->fp = open_output(rec, priv->name, priv->start_time, priv->centre_freq, &stream, 0);
 	if (!rec->fp) {
 		record_free(rec);
 		return -EIO;

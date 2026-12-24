@@ -68,6 +68,7 @@ typedef struct wave_rec_opts {
 	double		start_time;	/* seconds since 1970 (UTC), 0 = now */
 	uint64_t	frames;		/* the recording's length if known (a whole file converted; its space checked
 					 * before: no streaming estimate), 0 = not known */
+	int		may_fail;	/* a full disk or a write error ends this recording, not the program */
 	int		map_n;		/* a channel map: the file's channels (0: none; --write-channels then, not
 					 * for iq), each from map[]: a caller channel (0..) or WAVE_MAP_MIX */
 	int		map[WAVE_MAX_CHANNELS];
@@ -133,6 +134,8 @@ int wave_rec_next(wave_rec_t *rec, const char *filename, uint64_t at_frame);
 int wave_rec_split(wave_rec_t *rec, const char *pattern, double seconds, uint64_t bytes, int align);
 /* the same for every recording created after it (the --rec-split-* options) */
 void wave_rec_set_split_defaults(double seconds, uint64_t bytes, int align);
+/* the centre frequency (Hz) of the files that start from now on; the one being written keeps its own */
+void wave_rec_set_centre(wave_rec_t *rec, double centre_freq);
 /* every recording: a new file at its next block (SIGHUP; async signal safe) */
 void wave_rec_rotate_all(void);
 /* sizes: k, M, G, T = 1000 based, Ki, Mi, Gi, Ti = 1024 based (as GNU coreutils), decimals allowed (3.5Gi);
