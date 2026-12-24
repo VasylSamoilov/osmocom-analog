@@ -878,6 +878,11 @@ int flex_page_system(int to, enum flex_msg_type type, char method, const char *t
 		LOGP(DFLEX, LOGL_NOTICE, "PAGE: sysmsg method=a only valid for lsb=0-3 (audience types), not %d. Using method=b instead.\n", to);
 		method = 'b';
 	}
+	/* only short and long addresses are sent without a vector (STD-43A 3.8.1) */
+	if (type == FLEX_MSG_TYPE_TONE) {
+		snprintf(why, why_len, "a system message cannot be tone-only");
+		return -EINVAL;
+	}
 	if (flex_msg_validate(type, text, len, 0)) {
 		snprintf(why, why_len, "the text is not valid for type %s (length %d)", flex_msg_type_name(type), len);
 		return -EINVAL;

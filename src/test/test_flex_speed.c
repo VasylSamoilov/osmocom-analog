@@ -99,6 +99,11 @@ int main(void)
 	check_group("1234567 1234569", "hex", "xyz", 0, 0);
 	check_sysmsg(1.0);
 	check_sysmsg(-1.0);
+	/* only short and long addresses can be tone-only */
+	flex.msg_list = flex.msg_list_tail = NULL;
+	fifo_process_line("sysmsg,tone,,", 13);
+	fails += !!flex.msg_list;
+	printf("%s  a tone system message is refused\n", flex.msg_list ? "FAIL" : "ok  ");
 	/* the transmitter is locked to one speed */
 	flex.fixed_speed = 6400;
 	flex.fixed_mod_type = FLEX_MOD_4FSK;

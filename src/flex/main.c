@@ -426,7 +426,7 @@ void print_help(const char *arg0)
 	printf("        Special: timezone,<code>,,  — show offset for zone code 0-31\n");
 	printf("        Special: sysmsg,<type>,lsb=<target> method=<m>,<message>  — send system message via\n");
 	printf("          Operator Messaging Address.\n");
-	printf("          type: alpha, numeric, special, hex, tone (not secure)\n");
+	printf("          type: alpha, numeric, special, hex (not secure, not tone)\n");
 	printf("          lsb= target audience (name or 0-15, default all):\n");
 	printf("            all(0) home(1) roaming(2) ssid(3) time(4)\n");
 	printf("            ssidchange(14) sysevent(15)\n");
@@ -460,8 +460,6 @@ void print_help(const char *arg0)
 	printf("          sysmsg,alpha,,System maintenance at 03:00 UTC\n");
 	printf("          sysmsg,alpha,lsb=home,Home area update\n");
 	printf("          sysmsg,numeric,,31415926\n");
-	printf("          sysmsg,tone,lsb=ssidchange,\n");
-	printf("          sysmsg,tone,,\n");
 	printf("\n");
 	printf("    Valid capcode ranges:\n");
 	printf("        Short:  %" PRIu64 "–%" PRIu64 " (1 address word, 21-bit d0-d20)\n",
@@ -1530,7 +1528,6 @@ static void fifo_process_line(const char *text, int text_length)
 	 *   sysmsg,alpha,lsb=home,Home area update
 	 *   sysmsg,alpha,lsb=all method=c,Legacy mode test
 	 *   sysmsg,numeric,,31415926
-	 *   sysmsg,tone,lsb=ssidchange,
 	 *
 	 * Note: Tone-Only Addresses cannot be transmitted in frames
 	 * used for transmitting System Messages. */
@@ -1552,7 +1549,7 @@ static void fifo_process_line(const char *text, int text_length)
 			if (tlen <= 0 || tlen >= (int)sizeof(tbuf)) {
 				LOGP(DFLEX, LOGL_NOTICE,
 				     "FIFO: sysmsg requires type. Format: sysmsg,<type>,lsb=<target>,<message>\n"
-				     "  Types: alpha, numeric, special, hex, tone\n"
+				     "  Types: alpha, numeric, special, hex\n"
 				     "  lsb: all(0) home(1) roaming(2) ssid(3) time(4) ssidchange(14) sysevent(15)\n");
 				return;
 			}
@@ -1568,7 +1565,7 @@ static void fifo_process_line(const char *text, int text_length)
 			else if (!strcasecmp(tbuf, "hex"))
 				smtype = FLEX_MSG_TYPE_HEX;
 			else if (!strcasecmp(tbuf, "tone"))
-				smtype = FLEX_MSG_TYPE_TONE;
+				smtype = FLEX_MSG_TYPE_TONE; /* refused with its reason */
 			else if (!strcasecmp(tbuf, "secure")) {
 				LOGP(DFLEX, LOGL_NOTICE,
 				     "FIFO: sysmsg type=secure rejected — "
@@ -1577,7 +1574,7 @@ static void fifo_process_line(const char *text, int text_length)
 			} else {
 				LOGP(DFLEX, LOGL_NOTICE,
 				     "FIFO: sysmsg invalid type '%s' — "
-				     "use alpha, numeric, special, hex, or tone.\n", tbuf);
+				     "use alpha, numeric, special or hex.\n", tbuf);
 				return;
 			}
 		}

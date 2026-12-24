@@ -170,9 +170,9 @@ static const int audience_code[] = {
 	FLEX_OPER_MSG_ALL_PAGERS, FLEX_OPER_MSG_HOME, FLEX_OPER_MSG_ROAMING, FLEX_OPER_MSG_SSID,
 	FLEX_OPER_MSG_TIME, FLEX_OPER_MSG_SSID_CHANGE, FLEX_OPER_MSG_SYS_EVENT
 };
-static const char *const systype_choices[] = { "alpha", "numeric", "special_num", "hex", "tone", NULL };
+static const char *const systype_choices[] = { "alpha", "numeric", "special_num", "hex", NULL };
 static const enum flex_msg_type systype[] = {
-	FLEX_MSG_TYPE_ALPHA, FLEX_MSG_TYPE_NUMERIC, FLEX_MSG_TYPE_SPECIAL_NUM, FLEX_MSG_TYPE_HEX, FLEX_MSG_TYPE_TONE
+	FLEX_MSG_TYPE_ALPHA, FLEX_MSG_TYPE_NUMERIC, FLEX_MSG_TYPE_SPECIAL_NUM, FLEX_MSG_TYPE_HEX
 };
 static const char *const method_choices[] = { "a", "b", "c", NULL };
 
