@@ -388,6 +388,25 @@ static void check_long_numeric(void)
 	flex.collapse = 0;
 }
 
+/* BIW1 counts up to 15 words of priority addresses: 15 priority messages and one more, of the given type, take this many frames */
+static void check_priority_words(const char *what, enum flex_msg_type type, int pinned, int expected_frames)
+{
+	flex_msg_t *msg;
+	int i, frames;
+
+	for (i = 0; i < 15; i++)
+		flex_msg_create(&flex, 1234001 + i, FLEX_MSG_TYPE_NUMERIC, "1", 1)->priority = 1;
+	msg = flex_msg_create(&flex, 1234000, type, "1", type == FLEX_MSG_TYPE_TONE ? 0 : 1);
+	msg->priority = 1;
+	msg->pinned = pinned;
+	for (frames = 0; flex.msg_list && frames < 100; frames++) {
+		flex_get_next_frame(&flex);
+		sample_clock_advance(15, 8);
+	}
+	fails += frames != expected_frames;
+	printf("%s  15 priority messages and %s: %d frames, expected %d\n", (frames == expected_frames) ? "ok  " : "FAIL", what, frames, expected_frames);
+}
+
 int main(void)
 {
 	logging_init();
@@ -432,6 +451,9 @@ int main(void)
 	flex.num_transmissions = 1;
 	check_choice();
 	check_address_twice();
+	check_priority_words("one more", FLEX_MSG_TYPE_NUMERIC, 0, 2);
+	check_priority_words("one for a certain frame", FLEX_MSG_TYPE_NUMERIC, 1, 2);
+	check_priority_words("a tone-only one", FLEX_MSG_TYPE_TONE, 0, 1);
 	check_two_long(0);
 	check_two_long(3);
 	check_long_numeric();

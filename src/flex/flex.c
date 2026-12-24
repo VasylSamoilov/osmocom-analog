@@ -2777,7 +2777,7 @@ static flex_addr_usage_t *flex_find_usage(flex_tx_frame_t *fr, uint64_t capcode)
 static void flex_place_message(flex_tx_frame_t *fr, flex_msg_t *msg)
 {
 	int is_long = (msg->capcode >= FLEX_LONG_ADDR_MIN && msg->temp_delivery_slot < 0);
-	int cost = flex_estimate_msg_cost(msg), addr_words = is_long ? 2 : 1, phase_idx;
+	int cost = flex_estimate_msg_cost(msg), addr_words = is_long ? 2 : 1, prio_words = 0, phase_idx;
 	flex_addr_usage_t *usage;
 	flex_tx_phase_t *phase;
 	flex_candidate_t *cand;
@@ -2798,10 +2798,13 @@ static void flex_place_message(flex_tx_frame_t *fr, flex_msg_t *msg)
 	/* BIW 101 is the address of a system message of method (a) */
 	if (msg->sysmsg_method == 'a')
 		addr_words = 0;
+	/* Tone-only addresses are at the end of the address field, not among the priority addresses */
+	if (msg->priority && msg->msg_type != FLEX_MSG_TYPE_TONE)
+		prio_words = addr_words;
 
 	phase_idx = flex_find_room(fr, msg, cost);
-	if (phase_idx >= 0 && msg->priority && addr_words > 0)
-		phase_idx = flex_find_priority_room(fr, msg, phase_idx, cost, addr_words);
+	if (phase_idx >= 0 && prio_words > 0)
+		phase_idx = flex_find_priority_room(fr, msg, phase_idx, cost, prio_words);
 	if (phase_idx < 0)
 		return;
 
@@ -2818,8 +2821,7 @@ static void flex_place_message(flex_tx_frame_t *fr, flex_msg_t *msg)
 	}
 	cand->is_long = is_long;
 	phase->used += cost;
-	if (msg->priority)
-		phase->prio_words += addr_words;
+	phase->prio_words += prio_words;
 
 	if (!usage && fr->n_usage < FLEX_MAX_CANDIDATES) {
 		usage = &fr->usage[fr->n_usage++];
