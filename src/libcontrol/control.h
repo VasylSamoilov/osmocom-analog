@@ -60,6 +60,7 @@ typedef struct control_option {
 	const char		*setting;
 	const char		*option;	/* long name, it takes one value */
 	const char		*also;		/* NULL or another option that sets this value too; the last one given counts */
+	const char		*key;		/* NULL or what is before the value ("olc="), for an option with several keys */
 } control_option_t;
 
 typedef struct control_component {

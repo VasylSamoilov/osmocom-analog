@@ -25,7 +25,7 @@ typedef struct radio {
 	double	gain, ppm;
 	int	keying;
 	char	antenna[300];
-	int	squelch;
+	int	squelch, classes, busy;
 } radio_t;
 
 static radio_t radio;
@@ -36,15 +36,19 @@ static const setting_t settings[] = {
 	{ .name = "keying", .type = SETTING_BOOL, .offset = offsetof(radio_t, keying) },
 	{ .name = "antenna", .type = SETTING_STRING, .offset = offsetof(radio_t, antenna), .max = 300 },
 	{ .name = "squelch", .type = SETTING_INT, .offset = offsetof(radio_t, squelch) },
+	{ .name = "classes", .type = SETTING_INT, .offset = offsetof(radio_t, classes) },
+	{ .name = "busy", .type = SETTING_INT, .offset = offsetof(radio_t, busy) },
 	{ .name = NULL }
 };
 
 static const control_option_t radio_options[] = {
-	{ "gain", "rx-gain", NULL },
-	{ "ppm", "rx-ppm", "ppm" },
-	{ "keying", "keying", NULL },
-	{ "antenna", "antenna", NULL },
-	{ NULL, NULL, NULL }
+	{ "gain", "rx-gain", NULL, NULL },
+	{ "ppm", "rx-ppm", "ppm", NULL },
+	{ "keying", "keying", NULL, NULL },
+	{ "antenna", "antenna", NULL, NULL },
+	{ "classes", "sysinfo", NULL, "olc=" },
+	{ "busy", "sysinfo", NULL, "maxbusy=" },
+	{ NULL, NULL, NULL, NULL }
 };
 
 static void get_cfg(void *obj, void *cfg)
@@ -81,6 +85,12 @@ static int handle_options(int short_option, int argi, char *argv[])
 		break;
 	case 1004:
 		snprintf(radio.antenna, sizeof(radio.antenna), "%s", argv[argi]);
+		break;
+	case 'S':
+		if (!strncmp(argv[argi], "olc=", 4))
+			radio.classes = strtol(argv[argi] + 4, NULL, 0);
+		if (!strncmp(argv[argi], "maxbusy=", 8))
+			radio.busy = atoi(argv[argi] + 8);
 		break;
 	}
 	return 1;
@@ -123,6 +133,7 @@ static int start(const char *option, const char *value)
 	option_add(1002, "rx-ppm", 1);
 	option_add(1003, "keying", 1);
 	option_add(1004, "antenna", 1);
+	option_add('S', "sysinfo", 1);
 	if (options_config_file(argc, argv, "", handle_options) <= 0)
 		return -1;
 	return options_command_line(argc, argv, handle_options);
@@ -216,6 +227,19 @@ int main(void)
 	set("ppm", "3");
 	ask(SAVE);
 	check(file_is("ppm 2\nkeying 1\nrx-ppm 3\n") && start(NULL, NULL) > 0 && radio.ppm == 3, "the saved line is put after it");
+
+	/* one option with several keys: a line for each */
+	put_file("S sid=5\nsysinfo 'olc=0xff00'\nsysinfo dcc=1\n");
+	check(start("--sysinfo", "maxbusy=3") > 0 && radio.classes == 0xff00 && radio.busy == 3, "options with a key");
+	set("classes", "255");
+	set("busy", "4");
+	got = ask(SAVE);
+	check(strstr(got, "\"key\":\"olc=\",\"value\":\"255\",\"command_line_wins\":false") && strstr(got, "\"key\":\"maxbusy=\",\"value\":\"4\",\"command_line_wins\":true"),
+	      "the command line has only one of the keys");
+	check(file_is("S sid=5\nsysinfo olc=255\nsysinfo dcc=1\nsysinfo maxbusy=4\n"), "the line with the same key is replaced");
+	check(start(NULL, NULL) > 0 && radio.classes == 255 && radio.busy == 4, "and read back");
+	put_file("ppm 2\nkeying 1\nrx-ppm 3\n");
+	start(NULL, NULL);
 
 	/* what the reader of the file cannot take is not written */
 	for (i = 0; i < 280; i++)

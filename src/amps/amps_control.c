@@ -92,6 +92,20 @@ static const setting_t overhead_settings[] = {
 	{ .name = NULL }
 };
 
+#define SYSINFO(setting_name, sysinfo_key) { setting_name, "sysinfo", NULL, sysinfo_key }
+
+static const control_option_t overhead_options[] = {
+	SYSINFO("overload_classes", "olc="),
+	SYSINFO("max_busy", "maxbusy="),
+	SYSINFO("max_seizures", "maxsztr="),
+	SYSINFO("new_access_channel", "newacc="),
+	SYSINFO("sdcc1", "sdcc1="),
+	SYSINFO("sdcc2", "sdcc2="),
+	SYSINFO("bscap", "bscap="),
+	SYSINFO("bspc", "bspc="),
+	{ NULL, NULL, NULL, NULL }
+};
+
 static void overhead_get(void UNUSED *obj, void *cfg)
 {
 	struct overhead_override *ov = cfg;
@@ -449,7 +463,7 @@ static const control_component_t components[] = {
 	{ .path = network_path, .help = "the network: orders to a phone", .actions = order_actions, .events = order_events },
 	{ .path = mwi_path, .help = "message waiting", .actions = mwi_actions },
 	{ .path = overhead_path, .help = "what every phone hears on the control channels", .settings = overhead_settings,
-	  .cfg_size = sizeof(struct overhead_override), .get_cfg = overhead_get, .apply = overhead_apply },
+	  .cfg_size = sizeof(struct overhead_override), .get_cfg = overhead_get, .apply = overhead_apply, .options = overhead_options },
 	{ .path = test_path, .help = "orders to try phones with, not in TIA/EIA-553-A or not for service", .actions = test_actions },
 };
 

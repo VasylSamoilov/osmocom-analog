@@ -8,12 +8,14 @@ void options_free(void);
 
 /* The path of the config file, also if it does not exist yet; NULL with --no-config */
 const char *options_file(void);
-int option_on_command_line(const char *long_option);
+/* key: NULL, or how the parameter has to begin ("olc=") */
+int option_on_command_line(const char *long_option, const char *key);
 
 /* An option with one value for the config file */
 typedef struct option_save {
 	const char	*option;	/* its long name */
 	const char	*also;		/* NULL or another option that sets the same value; the line is put after it */
+	const char	*key;		/* NULL or what is written before the value ("olc="), for an option that is given once per key */
 	const char	*value;
 	const char	*refused;	/* result: NULL or why it is not in the file */
 } option_save_t;

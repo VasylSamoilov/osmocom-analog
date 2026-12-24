@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
+#include <strings.h>
 #include <stdlib.h>
 #include <errno.h>
 #include <unistd.h>
@@ -43,12 +44,17 @@ echo_suppressor_config_t echo_suppressor_config = {
 	.echo_delay_ms = 160             /* SDR echo delay (~150-160ms typical) */
 };
 
+typedef struct given {
+	struct given *next;
+	const char *param;	/* the first parameter, NULL: it has none */
+} given_t;
+
 typedef struct option {
 	struct option *next;
 	int short_option;
 	const char *long_option;
 	int parameter_count;
-	int on_command_line;
+	given_t *given;		/* on the command line */
 } option_t;
 
 static option_t *option_head = NULL;
@@ -275,6 +281,19 @@ done:
 	return rc;
 }
 
+static void remember_given(option_t *option, const char *param)
+{
+	given_t *given = calloc(1, sizeof(*given));
+
+	if (!given) {
+		LOGP(DOPTIONS, LOGL_ERROR, "No mem!\n");
+		abort();
+	}
+	given->param = param;
+	given->next = option->given;
+	option->given = given;
+}
+
 int options_command_line(int argc, char *argv[], int (*handle_options)(int short_option, int argi, char *argv[]))
 {
 	option_t *option;
@@ -340,7 +359,7 @@ int options_command_line(int argc, char *argv[], int (*handle_options)(int short
 				LOGP(DOPTIONS, LOGL_ERROR, "Given command line option '%s' requires %d parameter(s), use '-h' for help!\n", argv[argi], option->parameter_count);
 				return -EINVAL;
 			}
-			option->on_command_line = 1;
+			remember_given(option, option->parameter_count ? argv[argi + 1] : NULL);
 			rc = handle_options(option->short_option, argi + 1, argv);
 			if (rc <= 0)
 				return rc;
@@ -382,20 +401,25 @@ static const option_t *find_option(const char *long_option)
 	return NULL;
 }
 
-int option_on_command_line(const char *long_option)
+int option_on_command_line(const char *long_option, const char *key)
 {
 	const option_t *option = find_option(long_option);
+	const given_t *given;
 
-	return option && option->on_command_line;
+	for (given = option ? option->given : NULL; given; given = given->next) {
+		if (!key || (given->param && !strncasecmp(given->param, key, strlen(key))))
+			return 1;
+	}
+	return 0;
 }
 
 /* The line of the config file that options_config_file() reads as this option and value;
  * NULL or why it cannot be written */
-static const char *option_line(char *line, size_t size, const char *long_option, const char *value)
+static const char *option_line(char *line, size_t size, const char *long_option, const char *key, const char *value)
 {
 	const option_t *option = find_option(long_option);
 	size_t n;
-	int quote = !value[0];
+	int quote = !key && !value[0];
 	const char *p;
 
 	if (!option)
@@ -408,7 +432,7 @@ static const char *option_line(char *line, size_t size, const char *long_option,
 		if (strchr(" #'\"\\", *p))
 			quote = 1;
 	}
-	n = snprintf(line, size, "%s %s", long_option, quote ? "\"" : "");
+	n = snprintf(line, size, "%s %s%s", long_option, quote ? "\"" : "", key ? key : "");
 	for (p = value; *p && n + 3 < size; p++) {
 		if (*p == '"' || *p == '\\')
 			line[n++] = '\\';
@@ -423,8 +447,8 @@ static const char *option_line(char *line, size_t size, const char *long_option,
 	return NULL;
 }
 
-/* Is this line of the config file the option, by its long or short name? */
-static int is_option_line(const char *line, size_t len, const char *long_option)
+/* Is this line of the config file the option, by its long or short name, and with this key? */
+static int is_option_line(const char *line, size_t len, const char *long_option, const char *key)
 {
 	const option_t *option = long_option ? find_option(long_option) : NULL;
 	const char *end = line + len;
@@ -436,7 +460,14 @@ static int is_option_line(const char *line, size_t len, const char *long_option)
 		line++;
 	for (n = 0; line + n < end && !is_white(line[n]); n++)
 		;
-	return (n == strlen(long_option) && !memcmp(line, long_option, n)) || (n == 1 && line[0] == option->short_option);
+	if (!(n == strlen(long_option) && !memcmp(line, long_option, n)) && !(n == 1 && line[0] == option->short_option))
+		return 0;
+	if (!key)
+		return 1;
+	line += n;
+	while (line < end && (is_white(*line) || *line == '"' || *line == '\''))
+		line++;
+	return (size_t)(end - line) >= strlen(key) && !strncasecmp(line, key, strlen(key));
 }
 
 /* The text with the option's line in it: in place of the last line of this option, or at the end
@@ -450,11 +481,11 @@ static char *put_line(char *text, const option_save_t *o, const char *line)
 	for (p = text; *p; p = next) {
 		next = strchr(p, '\n');
 		next = next ? next + 1 : p + strlen(p);
-		if (is_option_line(p, next - p, o->option)) {
+		if (is_option_line(p, next - p, o->option, o->key)) {
 			old = p;
 			old_end = next;
 			last = 1;
-		} else if (is_option_line(p, next - p, o->also)) {
+		} else if (is_option_line(p, next - p, o->also, NULL)) {
 			last = 0;
 		}
 	}
@@ -569,7 +600,7 @@ int options_save(option_save_t *options, int count)
 		return rc;
 	}
 	for (i = 0; i < count; i++) {
-		options[i].refused = option_line(line, sizeof(line), options[i].option, options[i].value);
+		options[i].refused = option_line(line, sizeof(line), options[i].option, options[i].key, options[i].value);
 		if (options[i].refused)
 			continue;
 		new = put_line(text, &options[i], line);
@@ -600,6 +631,12 @@ void options_free(void)
 		option_t *o;
 		o = option_head;
 		option_head = o->next;
+		while (o->given) {
+			given_t *given = o->given;
+
+			o->given = given->next;
+			free(given);
+		}
 		free(o);
 	}
 	option_tailp = &option_head;

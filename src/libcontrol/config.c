@@ -101,7 +101,7 @@ static int run_save(void __attribute__((unused)) *obj, const void __attribute__(
 		if (!item->o)
 			continue;
 		item->option = options_n++;
-		options[item->option] = (option_save_t){ .option = item->o->option, .also = item->o->also, .value = item->value };
+		options[item->option] = (option_save_t){ .option = item->o->option, .also = item->o->also, .key = item->o->key, .value = item->value };
 	}
 	rc = options_save(options, options_n);
 	if (rc < 0) {
@@ -118,10 +118,12 @@ static int run_save(void __attribute__((unused)) *obj, const void __attribute__(
 			continue;
 		write_name(result, item);
 		json_string(result, "option", item->o->option);
+		if (item->o->key)
+			json_string(result, "key", item->o->key);
 		json_string(result, "value", item->value);
 		/* the command line is read after the file */
-		json_bool(result, "command_line_wins", option_on_command_line(item->o->option)
-			  || (item->o->also && option_on_command_line(item->o->also)));
+		json_bool(result, "command_line_wins", option_on_command_line(item->o->option, item->o->key)
+			  || (item->o->also && option_on_command_line(item->o->also, NULL)));
 		json_close(result, '}');
 		control_setting_saved(item->c, item->s);
 	}
