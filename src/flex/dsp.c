@@ -5600,6 +5600,8 @@ static void flex_rx_decode_phase(flex_t *flex, flex_phase_data_t *ph, char phase
 				page.is_long = 0;
 				page.prio_flag = ' ';
 				page.aw_type = FLEX_ADDR_OPER_MSG;
+				page.aw_base = FLEX_ADDR_OPER_MSG_MIN + (uint32_t)sva;
+				page.grp_tag[0] = '\0';
 				LOGP_CHAN(DDSP, LOGL_NOTICE,
 					  "RX: %dbps C%u/F%u phase=%c BIW101 %s"
 					  " sysmsg vector at VF[%d]"
