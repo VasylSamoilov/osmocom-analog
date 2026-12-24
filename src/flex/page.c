@@ -754,11 +754,9 @@ int flex_page(const char *to, const char *type, const flex_page_opts_t *opts, co
 			msg->numbered_r = opts->short_msg_r;
 	}
 	if (msg->send_delay > 0) {
-		uint32_t current_abs = flex->sched_last_cycle * 128 + flex->sched_last_frame;
-
-		msg->next_send_frame = (current_abs + msg->send_delay) % 1920;
+		msg->next_send_frame = flex->sched_last_number + msg->send_delay;
 		LOGP(DFLEX, LOGL_DEBUG, "TX_DEFERRED: capcode=%" PRIu64 " send_delay=%d target_frame=%u\n",
-		     capcode, msg->send_delay, msg->next_send_frame);
+		     capcode, msg->send_delay, msg->next_send_frame % 1920);
 	}
 	/* only these types have the flags R and N */
 	if (msg->retransmit_max > 0 &&

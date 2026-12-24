@@ -209,7 +209,7 @@ typedef struct flex_msg {
 	int			retransmit_count;	/* retransmissions completed so far */
 	int			retransmit_interval;	/* frames between retransmissions (1-1920, default 128) */
 	int			send_delay;		/* frames to defer initial TX (0-1920, default 0) */
-	uint32_t		next_send_frame;	/* absolute frame (cycle*128+frame) for next eligibility */
+	uint32_t		next_send_frame;	/* sent from this frame on, counted since 1970; 0 = at once */
 	int			assigned_n;		/* N assigned at initial TX (-1=unassigned, 0-63) */
 	int			assigned_r;		/* R of the initial TX (one-shot passes) */
 
@@ -533,6 +533,7 @@ typedef struct flex {
 	int			sched_ers_done;		/* network mode: ERS already sent */
 	uint32_t		sched_last_cycle;
 	uint32_t		sched_last_frame;
+	uint32_t		sched_last_number;	/* the same frame, counted since 1970 */
 
 	/* ERS streaming state (network mode and FIFO-triggered) */
 	int			ers_total_cycles;	/* total ERS cycles to send */

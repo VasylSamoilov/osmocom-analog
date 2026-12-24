@@ -46,6 +46,7 @@ int flex_scheduler_init(struct flex *flex)
 	flex->sched_ers_done = 0;
 	flex->sched_last_cycle = 0;
 	flex->sched_last_frame = 0;
+	flex->sched_last_number = 0;
 	flex->last_tx_polarity = FLEX_POL_NORMAL;
 
 	/* Initialize per-polarity TX state */
@@ -115,6 +116,9 @@ int flex_scheduler_get_time(struct flex *flex, flex_frame_time_t *ft)
 	ft->frame = (uint32_t)(total_sec / 1.875);
 	if (ft->frame > 127)
 		ft->frame = 127;
+
+	/* 1920 frames an hour */
+	ft->number = (uint32_t)(ts.tv_sec / 3600) * 1920 + ft->cycle * 128 + ft->frame;
 
 	ft->frame_offset = (total_sec - ft->frame * 1.875) / 1.875;
 	return 0;

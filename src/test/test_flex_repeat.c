@@ -31,7 +31,7 @@ static void check(const char *what, int length, int retransmit, int interval, in
 	msg = flex_msg_create(&flex, 1234567, FLEX_MSG_TYPE_HEX, text, length);
 	msg->retransmit_max = retransmit;
 	msg->retransmit_interval = interval;
-	while (flex.msg_list && frames < 300) {
+	while (flex.msg_list && frames < 4000) {
 		flex_get_next_frame(&flex);
 		sample_clock_advance(15, 8);
 		frames++;
@@ -39,6 +39,17 @@ static void check(const char *what, int length, int retransmit, int interval, in
 	if (frames != expected_frames)
 		fails++;
 	printf("%s  %s: %d frames, expected %d\n", (frames == expected_frames) ? "ok  " : "FAIL", what, frames, expected_frames);
+}
+
+/* On to a frame of the hour, 0-1919 */
+static void go_to(uint32_t frame)
+{
+	flex_frame_time_t ft;
+
+	do {
+		sample_clock_advance(15, 8);
+		flex_scheduler_get_time(&flex, &ft);
+	} while (ft.cycle * 128 + ft.frame != frame);
 }
 
 int main(void)
@@ -66,6 +77,13 @@ int main(void)
 	/* the second time 10 frames after the end of the first */
 	check("two frames, once more", 800, 1, 10, 13);
 	check("two frames, twice more", 800, 2, 10, 24);
+
+	go_to(1915);
+	check("over the end of the hour", 40, 2, 10, 21);
+	go_to(1915);
+	check("two frames over the end of the hour", 800, 1, 10, 13);
+	check("half an hour and more", 40, 1, 1500, 1501);
+	check("an hour", 40, 1, 1920, 1921);
 
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;

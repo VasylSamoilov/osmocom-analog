@@ -606,7 +606,7 @@ int flex_tempgroup_enqueue(flex_t *flex, const uint64_t *capcodes,
 	if (flex_scheduler_get_time(flex, &ft) < 0) {
 		abs_frame = 0;
 	} else {
-		abs_frame = ft.cycle * 128 + ft.frame;
+		abs_frame = ft.number;
 	}
 
 	/* --- Compute exact absolute frame for each SETUP ---
@@ -745,7 +745,7 @@ int flex_tempgroup_enqueue(flex_t *flex, const uint64_t *capcodes,
 			msg->phase = phase;
 
 		/* Pin to exact frame */
-		msg->next_send_frame = setup_abs[i] % 1920;
+		msg->next_send_frame = setup_abs[i];
 
 		LOGP(DFLEX, LOGL_INFO,
 		     "TX: SETUP slot=%d N=%u cap=%" PRIu64 " (%d/%d) "
@@ -779,7 +779,7 @@ int flex_tempgroup_enqueue(flex_t *flex, const uint64_t *capcodes,
 			msg->phase = phase;
 
 		/* Pin to frame N */
-		msg->next_send_frame = delivery_abs % 1920;
+		msg->next_send_frame = delivery_abs;
 		msg->send_delay = (int)(delivery_abs - abs_frame);
 
 		flex->tx_pol[pol].tx_temp[slot].delivery_msg = msg;
@@ -1326,41 +1326,10 @@ static int flex_map_phase(int user_phase, int num_phases)
 	return 0;  /* single phase */
 }
 
-/* Frame eligibility check with 1920-frame wrap-around.
- *
- * Returns 1 if next_send_frame is at or before current_frame,
- * accounting for the hourly wrap at 1920 frames (15 cycles × 128).
- * Uses a half-range threshold of 960: if the signed difference
- * is >= 0 the target is reached; if < -960 the target wrapped
- * around and is actually in the past. */
+/* Returns 1 if next_send_frame is at or before current_frame (both counted since 1970). */
 static inline int frame_is_eligible(uint32_t next_send_frame, uint32_t current_frame)
 {
-	int32_t diff = (int32_t)current_frame - (int32_t)next_send_frame;
-
-	if (diff >= 0)
-		return 1;
-	if (diff < -960)
-		return 1; /* wrapped */
-	return 0;
-}
-
-/* Compare two eligible next_send_frame values to determine which
- * represents an earlier deadline.  Returns 1 if a's deadline is
- * earlier (a has been waiting longer), using the modular distance
- * from current_abs.  Both a and b must already be eligible. */
-static inline int frame_deadline_earlier(uint32_t a, uint32_t b,
-					 uint32_t current_abs)
-{
-	/* Compute how many frames each has been waiting (modular). */
-	int32_t da = (int32_t)current_abs - (int32_t)a;
-	int32_t db = (int32_t)current_abs - (int32_t)b;
-
-	/* For the wrapped case (diff < -960), add 1920 to get the
-	 * true modular distance within the 1920-frame hour. */
-	if (da < -960) da += 1920;
-	if (db < -960) db += 1920;
-
-	return da > db;
+	return next_send_frame <= current_frame;
 }
 
 /* Check whether a message type carries R/N flags and thus supports
@@ -1646,14 +1615,14 @@ static void flex_post_transmit(flex_t *flex, flex_msg_t *msg,
 
 		/* Retain for retransmission */
 		msg->retransmit_count++;
-		msg->next_send_frame = (current_abs_frame + (uint32_t)msg->retransmit_interval) % 1920;
+		msg->next_send_frame = current_abs_frame + (uint32_t)msg->retransmit_interval;
 
 		LOGP(DFLEX, LOGL_INFO,
 		     "TX_RETRANSMIT: capcode=%" PRIu64 "%s type=%s N=%d count=%d/%d next_frame=%u\n",
 		     msg->capcode, flex_grp_tag(msg->temp_delivery_slot),
 		     flex_msg_type_name(msg->msg_type),
 		     msg->assigned_n, msg->retransmit_count, msg->retransmit_max,
-		     msg->next_send_frame);
+		     msg->next_send_frame % 1920);
 		return;
 	}
 
@@ -1716,7 +1685,7 @@ static void flex_post_transmit(flex_t *flex, flex_msg_t *msg,
 		first->retransmit_count++;
 		first->fragment_sent = 0;
 		first->fragment_tx_phase = -1; /* re-establish on next initial TX */
-		first->next_send_frame = (current_abs_frame + (uint32_t)first->retransmit_interval) % 1920;
+		first->next_send_frame = current_abs_frame + (uint32_t)first->retransmit_interval;
 
 		{
 			flex_msg_t *frag;
@@ -1735,7 +1704,7 @@ static void flex_post_transmit(flex_t *flex, flex_msg_t *msg,
 		     msg->capcode, flex_grp_tag(msg->temp_delivery_slot),
 		     flex_msg_type_name(msg->msg_type),
 		     first->assigned_n, first->retransmit_count, first->retransmit_max,
-		     first->next_send_frame, msg->total_fragments);
+		     first->next_send_frame % 1920, msg->total_fragments);
 	}
 }
 
@@ -2373,7 +2342,7 @@ static int flex_get_next_frame_network(flex_t *flex)
 	flex_scheduler_get_time(flex, &ft);
 
 	/* Tick temp group scheduler */
-	flex_tempgroup_tick(flex, ft.cycle * 128 + ft.frame);
+	flex_tempgroup_tick(flex, ft.number);
 
 	/* === POCSAG mixing: check if this frame slot is designated for POCSAG === */
 	if (flex_scheduler_is_pocsag_slot(flex, ft.frame)) {
@@ -2397,6 +2366,7 @@ static int flex_get_next_frame_network(flex_t *flex)
 		flex->sync_buffer_pos = 0;
 		flex->sched_last_cycle = ft.cycle;
 		flex->sched_last_frame = ft.frame;
+		flex->sched_last_number = ft.number;
 
 		LOGP_CHAN(DFLEX, LOGL_DEBUG,
 			  "Network mode: POCSAG idle slot C%u/F%u.\n",
@@ -2528,7 +2498,7 @@ static int flex_get_next_frame_network(flex_t *flex)
 				if (qscan->speed != params.bitrate ||
 				    qscan->modulation_type != params.modulation_type)
 					continue;
-				if (!frame_is_eligible(qscan->next_send_frame, ft.cycle * 128 + ft.frame))
+				if (!frame_is_eligible(qscan->next_send_frame, ft.number))
 					continue;
 				eligible_count++;
 				break; /* only need to know if > 0 */
@@ -2590,7 +2560,7 @@ static int flex_get_next_frame_network(flex_t *flex)
 	 * Within each pass, messages are insertion-sorted by composite key:
 	 *   (is_fragment_continuation DESC, next_send_frame ASC)
 	 */
-	uint32_t current_abs = ft.cycle * 128 + ft.frame;
+	uint32_t current_abs = ft.number;
 
 	/* Scan for in-flight fragment streams */
 	n_inflight = flex_scan_inflight(flex, inflight, FLEX_MAX_INFLIGHT);
@@ -2774,7 +2744,7 @@ static int flex_get_next_frame_network(flex_t *flex)
 					LOGP(DFLEX, LOGL_INFO,
 					     "Scheduler: frag candidate cap=%" PRIu64 " idx=%d/%d next_send=%u current=%u eligible=YES\n",
 					     candidate->capcode, candidate->fragment_index,
-					     candidate->total_fragments, candidate->next_send_frame, current_abs);
+					     candidate->total_fragments, candidate->next_send_frame % 1920, current_abs % 1920);
 				}
 
 				/* Temp group DELIVERY gate: don't send the delivery
@@ -2893,10 +2863,10 @@ static int flex_get_next_frame_network(flex_t *flex)
 					if ((stype == FLEX_ADDR_OPER_MSG ||
 					     stype == FLEX_ADDR_NETWORK) &&
 					    ft.frame != 0) {
-						int32_t wait = (int32_t)current_abs
-							     - (int32_t)candidate->next_send_frame;
-						if (wait < 0)
-							wait += 1920;
+						/* a message without a delay has no frame of its own: since the hour began */
+						int32_t wait = candidate->next_send_frame ?
+							(int32_t)(current_abs - candidate->next_send_frame) :
+							(int32_t)(current_abs % 1920);
 						if (wait < 128)
 							continue; /* defer to frame 0 */
 						LOGP(DFLEX, LOGL_INFO,
@@ -3010,8 +2980,7 @@ static int flex_get_next_frame_network(flex_t *flex)
 					}
 					if (!m_is_cont && s_is_cont)
 						break;
-					if (frame_deadline_earlier(candidate->next_send_frame,
-								  s->next_send_frame, current_abs))
+					if (candidate->next_send_frame < s->next_send_frame)
 						pos--;
 					else
 						break;
@@ -3771,6 +3740,7 @@ static int flex_get_next_frame_network(flex_t *flex)
 
 			flex->sched_last_cycle = ft.cycle;
 			flex->sched_last_frame = ft.frame;
+			flex->sched_last_number = ft.number;
 
 			/* Set target speed for data portion, start DSP at 1600/2FSK */
 			flex->frame_target_speed = params.bitrate;
@@ -3811,6 +3781,7 @@ send_idle:
 
 	flex->sched_last_cycle = ft.cycle;
 	flex->sched_last_frame = ft.frame;
+	flex->sched_last_number = ft.number;
 
 	LOGP_CHAN(DFLEX, LOGL_DEBUG, "Network mode: idle frame C%u/F%u.\n",
 		  ft.cycle, ft.frame);
@@ -3838,12 +3809,12 @@ void flex_dump_scheduler(flex_t *flex)
 		return;
 	}
 
-	current_abs = flex->sched_last_cycle * 128 + flex->sched_last_frame;
+	current_abs = flex->sched_last_number;
 
 	fprintf(stderr, "\n");
 	fprintf(stderr, "========== FLEX SCHEDULER DUMP ==========\n");
 	fprintf(stderr, "Current position: C%u/F%u (abs=%u)\n",
-		flex->sched_last_cycle, flex->sched_last_frame, current_abs);
+		flex->sched_last_cycle, flex->sched_last_frame, current_abs % 1920);
 	fprintf(stderr, "Collapse: %d  ERS done: %d\n",
 		flex->collapse, flex->sched_ers_done);
 	fprintf(stderr, "Frame target: %dbps %s\n",
@@ -3878,10 +3849,8 @@ void flex_dump_scheduler(flex_t *flex)
 		int frames_until;
 		if (eligible)
 			frames_until = 0;
-		else {
-			frames_until = (int)m->next_send_frame - (int)current_abs;
-			if (frames_until < 0) frames_until += 1920;
-		}
+		else
+			frames_until = (int)(m->next_send_frame - current_abs);
 		fprintf(stderr,
 			"  cap=%-12" PRIu64 " type=%-10s speed=%d pol=%s "
 			"frag=%d/%d next_send=%u (%s, %d frames away) "
@@ -3892,7 +3861,7 @@ void flex_dump_scheduler(flex_t *flex)
 			(pol_index(m->polarity) == 0) ? "NRM" : "INV",
 			m->total_fragments > 1 ? m->fragment_index + 1 : 1,
 			m->total_fragments > 1 ? m->total_fragments : 1,
-			m->next_send_frame,
+			m->next_send_frame % 1920,
 			eligible ? "ELIGIBLE" : "deferred",
 			frames_until,
 			m->retransmit_count, m->retransmit_max,

@@ -33,6 +33,7 @@ struct flex;
 typedef struct flex_frame_time {
 	uint32_t	cycle;		/* 0-14 */
 	uint32_t	frame;		/* 0-127 */
+	uint32_t	number;		/* frames since 1970, does not start again with the hour; modulo 1920: cycle * 128 + frame */
 	double		frame_offset;	/* fractional position within frame (0.0-1.0) */
 } flex_frame_time_t;
 
