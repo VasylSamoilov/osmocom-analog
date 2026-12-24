@@ -113,7 +113,7 @@ The networks and pagers show their channels, `nmt/ch0` for the first one of `nmt
 | `<network>/ch<n>` | channel number, type (`CC`, `TC`, ...), state, the phones or pagers that are served or wait on it, frequencies |
 | `<network>/calls` | not with pagers: calls at present, made, received and answered since the start, cause of the last end |
 | `<network>/calls/<n>` | a call: state, direction, numbers, codec, hold, how long; `release` ends it on both sides, `cause` is the one of ITU-T Q.850 (16 without it) |
-| `<pager>.page` | `ermes`, `golay`, `pocsag` so far: send a message, the result `msg` is its number in the queue |
+| `<pager>.page` | `ermes`, `flex` (program `flexpager`), `golay`, `pocsag`: send a message, the result `msg` is its number in the queue |
 | `<pager>/queue`, `<pager>/queue/<n>` | how many messages wait and were sent; each one with its pager, state, transmissions and seconds until it is due; `cancel` |
 | `<network>/subscribers` | networks whose phones tell their number (AMPS and TACS, B-Netz, C-Netz, IMTS, MPT 1327, NMT, Radiocom 2000): how many are known and registered, the file; `forget_all` |
 | `<network>/subscribers/<number>` | a phone that was heard: `registered`, `deregistered` (switched off), `seen` (it only called or answered), `gone` (C-Netz: no longer answers); other identities, channel, first and last time, its call; `forget` |
@@ -128,6 +128,9 @@ The arguments of `page`: `to` (the pager), `type` and `text` (UTF-8; a character
 - POCSAG: `charset`, `repeat` (transmissions after the first one), `interval` and `delay` in seconds,
   `polarity`, `speed`
 - Golay: `priority`, `polarity`
+- FLEX: several capcodes in `to` are a temporary group; `charset`, `priority`, `polarity`, `speed`, `phase`,
+  with `--network` also `repeat`, `interval`, `delay`; the options of the types (hex, secure, numbered, short,
+  instruction). Also the actions `flex.sysmsg` (system message) and `flex.ers` (pagers synchronize again)
 - ERMES: `charset`, `priority`, `repeat`, `interval`, `delay`, `at` and the other options of a FIFO line
 
 A message that cannot be sent is refused with the reason; one that is being sent cannot be cancelled.
