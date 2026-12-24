@@ -1827,6 +1827,254 @@ int decode_batch(gsc_t *gsc, gsc_rx_msg_t *msg, int force)
 #undef LOGP
 #define LOGP(ss, level, fmt, args...) decode_log(level, fmt, ## args)
 
+/* Read the data blocks at *pos as alphanumeric, up to the last one by the
+ * continue bits; *pos = the bit after them. A character with bits of a
+ * codeword that cannot be corrected is shown as '?'. Returns 1 if the
+ * received bits end before the message does. */
+static int gsc_read_alpha(const uint8_t *bits, int *pos, int total_bits, gsc_rx_msg_t *msg)
+{
+	const int bch_block_bits = 120;
+	uint16_t bch_cw[8];
+	uint8_t d[8], checksum, contbit = 1;
+	int i, rc;
+	char c;
+	int alpha_pos = 0;
+	int alpha_broke_early = 0; /* 1 = loop broke due to not enough bits */
+	int prev_contbit = 1; /* first block is trusted (address/type confirmed data) */
+
+	for (i = 0; contbit && i < MAX_ADB; i++) {
+		int k, j;
+		int bch_bad[8] = {0}; /* per-codeword failure flags */
+
+		if (*pos + 1 + bch_block_bits > total_bits) {
+			alpha_broke_early = 1;
+			break;
+		}
+
+		/* If previous block did NOT confirm continuation and this
+		 * block has failures, we can't trust it belongs to the message.
+		 * But we must still attempt decode to know. */
+
+		/* Skip 1-bit inverted comma */
+		*pos += 1;
+
+		/* De-interleave 120 bits into 8 BCH codewords */
+		deinterleave_bch(bits, pos, bch_cw);
+
+		/* Decode each BCH codeword to 7-bit data */
+		int block_ok = 1;
+		for (k = 0; k < 8; k++) {
+			rc = decode_bch(bch_cw[k], &d[k]);
+			if (rc < 0) {
+				LOGP(DGOLAY, LOGL_DEBUG, "Alpha block %d: BCH[%d] decode failed.\n", i, k);
+				d[k] = 0;
+				msg->uncorrectable_count++;
+				block_ok = 0;
+				bch_bad[k] = 1;
+			}
+		}
+
+		/* If block has failures and previous block didn't confirm
+		 * continuation, stop - can't trust this data. */
+		if (!block_ok && !prev_contbit) {
+			LOGP(DGOLAY, LOGL_DEBUG, "Alpha block %d: BCH failures and no prior continuation, stopping.\n", i);
+			break;
+		}
+
+		/* Verify checksum: encoder sums the 15-bit encoded codewords,
+		 * so we re-encode the decoded data to reconstruct them. */
+		if (block_ok) {
+			checksum = 0;
+			for (k = 0; k < 7; k++)
+				checksum += calc_bch(d[k]);
+			checksum &= 0x7f;
+
+			if (checksum != d[7]) {
+				LOGP(DGOLAY, LOGL_DEBUG, "Alpha block %d: checksum mismatch (0x%02x != 0x%02x).\n",
+					i, checksum, d[7]);
+				msg->error_count++;
+			}
+		}
+
+		/* Unpack 7 data words into 8 six-bit characters.
+		 * Exact inverse of encoder packing:
+		 *   bch[0] = (msg[0] | (msg[1] << 6)) & 0x7f
+		 *   bch[1] = ((msg[1] >> 1) | (msg[2] << 5)) & 0x7f
+		 *   ...
+		 *   bch[6] = (contbit << 6) | msg[7] */
+		{
+			uint8_t ch[8];
+			/* Which characters are tainted by failed BCH codewords:
+			 * ch[0] <- d[0]       ch[4] <- d[3],d[4]
+			 * ch[1] <- d[0],d[1]  ch[5] <- d[4],d[5]
+			 * ch[2] <- d[1],d[2]  ch[6] <- d[5]
+			 * ch[3] <- d[2],d[3]  ch[7] <- d[6]       */
+			int ch_bad[8];
+			ch_bad[0] = bch_bad[0];
+			ch_bad[1] = bch_bad[0] || bch_bad[1];
+			ch_bad[2] = bch_bad[1] || bch_bad[2];
+			ch_bad[3] = bch_bad[2] || bch_bad[3];
+			ch_bad[4] = bch_bad[3] || bch_bad[4];
+			ch_bad[5] = bch_bad[4] || bch_bad[5];
+			ch_bad[6] = bch_bad[5];
+			ch_bad[7] = bch_bad[6];
+
+			ch[0] = d[0] & 0x3f;
+			ch[1] = ((d[0] >> 6) | (d[1] << 1)) & 0x3f;
+			ch[2] = ((d[1] >> 5) | (d[2] << 2)) & 0x3f;
+			ch[3] = ((d[2] >> 4) | (d[3] << 3)) & 0x3f;
+			ch[4] = ((d[3] >> 3) | (d[4] << 4)) & 0x3f;
+			ch[5] = ((d[4] >> 2) | (d[5] << 5)) & 0x3f;
+			ch[6] = (d[5] >> 1) & 0x3f;
+			ch[7] = d[6] & 0x3f;
+			contbit = (d[6] >> 6) & 1;
+
+			for (j = 0; j < 8; j++) {
+				if (alpha_pos < (int)sizeof(msg->alpha_data) - 1) {
+					if (ch_bad[j]) {
+						msg->alpha_data[alpha_pos++] = '?';
+					} else {
+						if (msg->alpha_code_count < (int)sizeof(msg->alpha_codes))
+							msg->alpha_codes[msg->alpha_code_count++] = ch[j];
+						c = decode_alpha(ch[j]);
+						if (c != '\0')
+							append_decoded_char(msg->alpha_data, &alpha_pos, (int)sizeof(msg->alpha_data), c);
+						else if (ch[j] == 0x3e)
+							msg->alpha_fill++;
+						else
+							append_decoded_utf8(msg->alpha_data, &alpha_pos, (int)sizeof(msg->alpha_data), ch[j]);
+					}
+				}
+			}
+		}
+
+		/* Update prev_contbit: only trust contbit from a clean block.
+		 * If block had BCH failures, d[6] is 0 so contbit is garbage
+		 * (will be 0, causing natural loop exit). */
+		prev_contbit = block_ok ? contbit : 0;
+	}
+
+	msg->alpha_data[alpha_pos] = '\0';
+	msg->data_blocks = i;
+
+	/* Track why the loop exited with contbit still set */
+	if (contbit && !alpha_broke_early) {
+		/* Hit MAX_ADB with contbit still set — message truncated */
+		LOGP(DGOLAY, LOGL_NOTICE, "Alpha message truncated at %d blocks (%d chars), transmitter sent more data.\n",
+			i, alpha_pos);
+	}
+
+	return contbit && alpha_broke_early;
+}
+
+/* Read the same blocks as numeric. Their errors are counted by
+ * gsc_read_alpha(), which reads all of them. */
+static void gsc_read_numeric(const uint8_t *bits, int *pos, int total_bits, gsc_rx_msg_t *msg)
+{
+	const int bch_block_bits = 120;
+	uint16_t bch_cw[8];
+	uint8_t d[8], contbit = 1;
+	int i, rc, shifted = 0;
+	char c;
+	int numeric_pos = 0;
+	int prev_contbit = 1; /* first block is trusted (address/type confirmed data) */
+
+	for (i = 0; contbit && i < MAX_NDB; i++) {
+		int k, j;
+		int bch_bad[8] = {0}; /* per-codeword failure flags */
+
+		if (*pos + 1 + bch_block_bits > total_bits) {
+			break;
+		}
+
+		/* Skip 1-bit inverted comma */
+		*pos += 1;
+
+		/* De-interleave 120 bits into 8 BCH codewords */
+		deinterleave_bch(bits, pos, bch_cw);
+
+		/* Decode each BCH codeword */
+		int block_ok = 1;
+		for (k = 0; k < 8; k++) {
+			rc = decode_bch(bch_cw[k], &d[k]);
+			if (rc < 0) {
+				LOGP(DGOLAY, LOGL_DEBUG, "Numeric block %d: BCH[%d] decode failed.\n", i, k);
+				d[k] = 0;
+				block_ok = 0;
+				bch_bad[k] = 1;
+			}
+		}
+
+		/* If block has failures and previous block didn't confirm
+		 * continuation, stop - can't trust this data. */
+		if (!block_ok && !prev_contbit) {
+			LOGP(DGOLAY, LOGL_DEBUG, "Numeric block %d: BCH failures and no prior continuation, stopping.\n", i);
+			break;
+		}
+
+		/* Unpack 7 data words into 12 four-bit nibbles */
+		{
+			uint8_t nib[12];
+			/* Which nibbles are tainted by failed BCH codewords:
+			 * nib[0]  <- d[0]        nib[6]  <- d[3]
+			 * nib[1]  <- d[0],d[1]   nib[7]  <- d[4]
+			 * nib[2]  <- d[1]         nib[8]  <- d[4],d[5]
+			 * nib[3]  <- d[1],d[2]   nib[9]  <- d[5]
+			 * nib[4]  <- d[2]         nib[10] <- d[5],d[6]
+			 * nib[5]  <- d[2],d[3]   nib[11] <- d[6]       */
+			int nib_bad[12];
+			nib_bad[0]  = bch_bad[0];
+			nib_bad[1]  = bch_bad[0] || bch_bad[1];
+			nib_bad[2]  = bch_bad[1];
+			nib_bad[3]  = bch_bad[1] || bch_bad[2];
+			nib_bad[4]  = bch_bad[2];
+			nib_bad[5]  = bch_bad[2] || bch_bad[3];
+			nib_bad[6]  = bch_bad[3];
+			nib_bad[7]  = bch_bad[4];
+			nib_bad[8]  = bch_bad[4] || bch_bad[5];
+			nib_bad[9]  = bch_bad[5];
+			nib_bad[10] = bch_bad[5] || bch_bad[6];
+			nib_bad[11] = bch_bad[6];
+
+			nib[0]  = d[0] & 0xf;
+			nib[1]  = ((d[0] >> 4) | (d[1] << 3)) & 0xf;
+			nib[2]  = (d[1] >> 1) & 0xf;
+			nib[3]  = ((d[1] >> 5) | (d[2] << 2)) & 0xf;
+			nib[4]  = (d[2] >> 2) & 0xf;
+			nib[5]  = ((d[2] >> 6) | (d[3] << 1)) & 0xf;
+			nib[6]  = (d[3] >> 3) & 0xf;
+			nib[7]  = d[4] & 0xf;
+			nib[8]  = ((d[4] >> 4) | (d[5] << 3)) & 0xf;
+			nib[9]  = (d[5] >> 1) & 0xf;
+			nib[10] = ((d[5] >> 5) | (d[6] << 2)) & 0xf;
+			nib[11] = (d[6] >> 2) & 0xf;
+			contbit = (d[6] >> 6) & 1;
+
+			for (j = 0; j < 12; j++) {
+				/* Store raw nibble for scoring */
+				if (msg->numeric_nibble_count < (int)sizeof(msg->numeric_nibbles))
+					msg->numeric_nibbles[msg->numeric_nibble_count++] = nib[j];
+
+				if (nib_bad[j]) {
+					if (numeric_pos < (int)sizeof(msg->numeric_data) - 1)
+						msg->numeric_data[numeric_pos++] = '?';
+				} else {
+					c = decode_numeric(nib[j], &shifted);
+					if (c != '\0')
+						append_decoded_char(msg->numeric_data, &numeric_pos, (int)sizeof(msg->numeric_data), c);
+					else if (c == '\0' && nib[j] == 0x0a)
+						msg->numeric_fill++;
+				}
+			}
+		}
+
+		/* Update prev_contbit: only trust contbit from a clean block. */
+		prev_contbit = block_ok ? contbit : 0;
+	}
+
+	msg->numeric_data[numeric_pos] = '\0';
+}
+
 static int decode_batch_pass(gsc_t *gsc, gsc_rx_msg_t *msg, int force)
 {
 	const uint8_t *bits = gsc->rx_bit;
@@ -1854,14 +2102,6 @@ static int decode_batch_pass(gsc_t *gsc, gsc_rx_msg_t *msg, int force)
 	char idx;
 	int remaining;
 	enum gsc_msg_type detected_type;
-
-	/* Data block decoding variables */
-	uint16_t bch_cw[8];
-	uint8_t d[8];
-	uint8_t checksum;
-	uint8_t contbit;
-	int shifted;
-	char c;
 
 	memset(msg, 0, sizeof(*msg));
 
@@ -2384,136 +2624,7 @@ address:
 		 * Decoder re-encodes decoded data with calc_bch() to reconstruct
 		 * the 15-bit codewords for checksum verification.
 		 * ============================================================ */
-		{
-			int alpha_pos = 0;
-			int alpha_broke_early = 0; /* 1 = loop broke due to not enough bits */
-			int prev_contbit = 1; /* first block is trusted (address/type confirmed data) */
-			contbit = 1;
-
-			for (i = 0; contbit && i < MAX_ADB; i++) {
-				int k, j;
-				int bch_bad[8] = {0}; /* per-codeword failure flags */
-
-				if (pos + 1 + bch_block_bits > total_bits) {
-					alpha_broke_early = 1;
-					break;
-				}
-
-				/* If previous block did NOT confirm continuation and this
-				 * block has failures, we can't trust it belongs to the message.
-				 * But we must still attempt decode to know. */
-
-				/* Skip 1-bit inverted comma */
-				pos += 1;
-
-				/* De-interleave 120 bits into 8 BCH codewords */
-				deinterleave_bch(bits, &pos, bch_cw);
-
-				/* Decode each BCH codeword to 7-bit data */
-				int block_ok = 1;
-				for (k = 0; k < 8; k++) {
-					rc = decode_bch(bch_cw[k], &d[k]);
-					if (rc < 0) {
-						LOGP(DGOLAY, LOGL_DEBUG, "Alpha block %d: BCH[%d] decode failed.\n", i, k);
-						d[k] = 0;
-						msg->uncorrectable_count++;
-						block_ok = 0;
-						bch_bad[k] = 1;
-					}
-				}
-
-				/* If block has failures and previous block didn't confirm
-				 * continuation, stop - can't trust this data. */
-				if (!block_ok && !prev_contbit) {
-					LOGP(DGOLAY, LOGL_DEBUG, "Alpha block %d: BCH failures and no prior continuation, stopping.\n", i);
-					break;
-				}
-
-				/* Verify checksum: encoder sums the 15-bit encoded codewords,
-				 * so we re-encode the decoded data to reconstruct them. */
-				if (block_ok) {
-					checksum = 0;
-					for (k = 0; k < 7; k++)
-						checksum += calc_bch(d[k]);
-					checksum &= 0x7f;
-
-					if (checksum != d[7]) {
-						LOGP(DGOLAY, LOGL_DEBUG, "Alpha block %d: checksum mismatch (0x%02x != 0x%02x).\n",
-							i, checksum, d[7]);
-						msg->error_count++;
-					}
-				}
-
-				/* Unpack 7 data words into 8 six-bit characters.
-				 * Exact inverse of encoder packing:
-				 *   bch[0] = (msg[0] | (msg[1] << 6)) & 0x7f
-				 *   bch[1] = ((msg[1] >> 1) | (msg[2] << 5)) & 0x7f
-				 *   ...
-				 *   bch[6] = (contbit << 6) | msg[7] */
-				{
-					uint8_t ch[8];
-					/* Which characters are tainted by failed BCH codewords:
-					 * ch[0] <- d[0]       ch[4] <- d[3],d[4]
-					 * ch[1] <- d[0],d[1]  ch[5] <- d[4],d[5]
-					 * ch[2] <- d[1],d[2]  ch[6] <- d[5]
-					 * ch[3] <- d[2],d[3]  ch[7] <- d[6]       */
-					int ch_bad[8];
-					ch_bad[0] = bch_bad[0];
-					ch_bad[1] = bch_bad[0] || bch_bad[1];
-					ch_bad[2] = bch_bad[1] || bch_bad[2];
-					ch_bad[3] = bch_bad[2] || bch_bad[3];
-					ch_bad[4] = bch_bad[3] || bch_bad[4];
-					ch_bad[5] = bch_bad[4] || bch_bad[5];
-					ch_bad[6] = bch_bad[5];
-					ch_bad[7] = bch_bad[6];
-
-					ch[0] = d[0] & 0x3f;
-					ch[1] = ((d[0] >> 6) | (d[1] << 1)) & 0x3f;
-					ch[2] = ((d[1] >> 5) | (d[2] << 2)) & 0x3f;
-					ch[3] = ((d[2] >> 4) | (d[3] << 3)) & 0x3f;
-					ch[4] = ((d[3] >> 3) | (d[4] << 4)) & 0x3f;
-					ch[5] = ((d[4] >> 2) | (d[5] << 5)) & 0x3f;
-					ch[6] = (d[5] >> 1) & 0x3f;
-					ch[7] = d[6] & 0x3f;
-					contbit = (d[6] >> 6) & 1;
-
-					for (j = 0; j < 8; j++) {
-						if (alpha_pos < (int)sizeof(msg->alpha_data) - 1) {
-							if (ch_bad[j]) {
-								msg->alpha_data[alpha_pos++] = '?';
-							} else {
-								if (msg->alpha_code_count < (int)sizeof(msg->alpha_codes))
-									msg->alpha_codes[msg->alpha_code_count++] = ch[j];
-								c = decode_alpha(ch[j]);
-								if (c != '\0')
-									append_decoded_char(msg->alpha_data, &alpha_pos, (int)sizeof(msg->alpha_data), c);
-								else if (ch[j] == 0x3e)
-									msg->alpha_fill++;
-								else
-									append_decoded_utf8(msg->alpha_data, &alpha_pos, (int)sizeof(msg->alpha_data), ch[j]);
-							}
-						}
-					}
-				}
-
-				/* Update prev_contbit: only trust contbit from a clean block.
-				 * If block had BCH failures, d[6] is 0 so contbit is garbage
-				 * (will be 0, causing natural loop exit). */
-				prev_contbit = block_ok ? contbit : 0;
-			}
-
-			msg->alpha_data[alpha_pos] = '\0';
-			msg->data_blocks = i;
-
-			/* Track why the loop exited with contbit still set */
-			if (contbit && !alpha_broke_early) {
-				/* Hit MAX_ADB with contbit still set — message truncated */
-				LOGP(DGOLAY, LOGL_NOTICE, "Alpha message truncated at %d blocks (%d chars), transmitter sent more data.\n",
-					i, alpha_pos);
-			}
-			if (contbit && alpha_broke_early)
-				alpha_need_bits = 1;
-		}
+		alpha_need_bits = gsc_read_alpha(bits, &pos, total_bits, msg);
 
 		/* The alpha pass follows the continue bits through all blocks
 		 * (up to MAX_ADB); the numeric pass stops at MAX_NDB. The message
@@ -2555,125 +2666,8 @@ address:
 		 *
 		 * Re-reads from the same bitstream position as Stage 4.
 		 * ============================================================ */
-		{
-			int numeric_pos = 0;
-			int prev_contbit = 1; /* first block is trusted (address/type confirmed data) */
-			pos = data_start_pos; /* restore position to re-decode as numeric */
-			contbit = 1;
-			shifted = 0;
-			msg->numeric_nibble_count = 0;
-
-			for (i = 0; contbit && i < MAX_NDB; i++) {
-				int k, j;
-				int bch_bad[8] = {0}; /* per-codeword failure flags */
-
-				if (pos + 1 + bch_block_bits > total_bits) {
-					break;
-				}
-
-				/* Skip 1-bit inverted comma */
-				pos += 1;
-
-				/* De-interleave 120 bits into 8 BCH codewords */
-				deinterleave_bch(bits, &pos, bch_cw);
-
-				/* Decode each BCH codeword */
-				int block_ok = 1;
-				for (k = 0; k < 8; k++) {
-					rc = decode_bch(bch_cw[k], &d[k]);
-					if (rc < 0) {
-						LOGP(DGOLAY, LOGL_DEBUG, "Numeric block %d: BCH[%d] decode failed.\n", i, k);
-						d[k] = 0;
-						msg->uncorrectable_count++;
-						block_ok = 0;
-						bch_bad[k] = 1;
-					}
-				}
-
-				/* If block has failures and previous block didn't confirm
-				 * continuation, stop - can't trust this data. */
-				if (!block_ok && !prev_contbit) {
-					LOGP(DGOLAY, LOGL_DEBUG, "Numeric block %d: BCH failures and no prior continuation, stopping.\n", i);
-					break;
-				}
-
-				/* Verify checksum (same as alpha: sum of re-encoded codewords) */
-				if (block_ok) {
-					checksum = 0;
-					for (k = 0; k < 7; k++)
-						checksum += calc_bch(d[k]);
-					checksum &= 0x7f;
-
-					if (checksum != d[7]) {
-						LOGP(DGOLAY, LOGL_DEBUG, "Numeric block %d: checksum mismatch (0x%02x != 0x%02x).\n",
-							i, checksum, d[7]);
-						msg->error_count++;
-					}
-				}
-
-				/* Unpack 7 data words into 12 four-bit nibbles */
-				{
-					uint8_t nib[12];
-					/* Which nibbles are tainted by failed BCH codewords:
-					 * nib[0]  <- d[0]        nib[6]  <- d[3]
-					 * nib[1]  <- d[0],d[1]   nib[7]  <- d[4]
-					 * nib[2]  <- d[1]         nib[8]  <- d[4],d[5]
-					 * nib[3]  <- d[1],d[2]   nib[9]  <- d[5]
-					 * nib[4]  <- d[2]         nib[10] <- d[5],d[6]
-					 * nib[5]  <- d[2],d[3]   nib[11] <- d[6]       */
-					int nib_bad[12];
-					nib_bad[0]  = bch_bad[0];
-					nib_bad[1]  = bch_bad[0] || bch_bad[1];
-					nib_bad[2]  = bch_bad[1];
-					nib_bad[3]  = bch_bad[1] || bch_bad[2];
-					nib_bad[4]  = bch_bad[2];
-					nib_bad[5]  = bch_bad[2] || bch_bad[3];
-					nib_bad[6]  = bch_bad[3];
-					nib_bad[7]  = bch_bad[4];
-					nib_bad[8]  = bch_bad[4] || bch_bad[5];
-					nib_bad[9]  = bch_bad[5];
-					nib_bad[10] = bch_bad[5] || bch_bad[6];
-					nib_bad[11] = bch_bad[6];
-
-					nib[0]  = d[0] & 0xf;
-					nib[1]  = ((d[0] >> 4) | (d[1] << 3)) & 0xf;
-					nib[2]  = (d[1] >> 1) & 0xf;
-					nib[3]  = ((d[1] >> 5) | (d[2] << 2)) & 0xf;
-					nib[4]  = (d[2] >> 2) & 0xf;
-					nib[5]  = ((d[2] >> 6) | (d[3] << 1)) & 0xf;
-					nib[6]  = (d[3] >> 3) & 0xf;
-					nib[7]  = d[4] & 0xf;
-					nib[8]  = ((d[4] >> 4) | (d[5] << 3)) & 0xf;
-					nib[9]  = (d[5] >> 1) & 0xf;
-					nib[10] = ((d[5] >> 5) | (d[6] << 2)) & 0xf;
-					nib[11] = (d[6] >> 2) & 0xf;
-					contbit = (d[6] >> 6) & 1;
-
-					for (j = 0; j < 12; j++) {
-						/* Store raw nibble for scoring */
-						if (msg->numeric_nibble_count < (int)sizeof(msg->numeric_nibbles))
-							msg->numeric_nibbles[msg->numeric_nibble_count++] = nib[j];
-
-						if (nib_bad[j]) {
-							if (numeric_pos < (int)sizeof(msg->numeric_data) - 1)
-								msg->numeric_data[numeric_pos++] = '?';
-						} else {
-							c = decode_numeric(nib[j], &shifted);
-							if (c != '\0')
-								append_decoded_char(msg->numeric_data, &numeric_pos, (int)sizeof(msg->numeric_data), c);
-							else if (c == '\0' && nib[j] == 0x0a)
-								msg->numeric_fill++;
-						}
-					}
-				}
-
-				/* Update prev_contbit: only trust contbit from a clean block. */
-				prev_contbit = block_ok ? contbit : 0;
-			}
-
-			msg->numeric_data[numeric_pos] = '\0';
-
-		}
+		pos = data_start_pos;
+		gsc_read_numeric(bits, &pos, total_bits, msg);
 
 		/* ---- Decide whether to wait for more data or proceed ----
 		 *
@@ -3192,135 +3186,11 @@ decode_done:
 				/* --- Decode data for this address (Stages 4-7 equivalent) --- */
 
 				if (bm_detected_type == TYPE_ALPHA || bm_detected_type == TYPE_NUMERIC) {
-					int bm_data_start = batch_pos;
-					int bm_data_end;
-					int bm_alpha_pos = 0;
-					int bm_numeric_pos = 0;
-					uint8_t bm_contbit;
-					int bm_shifted = 0;
+					int numeric_pos = batch_pos;
 
-					/* Alpha decode */
-					bm_contbit = 1;
-					for (i = 0; bm_contbit && i < MAX_ADB; i++) {
-						int k, j;
-
-						if (batch_pos + 1 + bch_block_bits > total_bits) {
-							if (!force)
-								return -1;
-							break;
-						}
-
-						batch_pos += 1; /* skip 1-bit inverted comma */
-						deinterleave_bch(bits, &batch_pos, bch_cw);
-
-						int block_ok = 1;
-						for (k = 0; k < 8; k++) {
-							if (decode_bch(bch_cw[k], &d[k]) < 0) {
-								d[k] = 0;
-								batch_msg.error_count++;
-								block_ok = 0;
-							}
-						}
-
-						if (block_ok) {
-							checksum = 0;
-							for (k = 0; k < 7; k++)
-								checksum += calc_bch(d[k]);
-							checksum &= 0x7f;
-							if (checksum != d[7])
-								batch_msg.error_count++;
-						}
-
-						{
-							uint8_t ch[8];
-							ch[0] = d[0] & 0x3f;
-							ch[1] = ((d[0] >> 6) | (d[1] << 1)) & 0x3f;
-							ch[2] = ((d[1] >> 5) | (d[2] << 2)) & 0x3f;
-							ch[3] = ((d[2] >> 4) | (d[3] << 3)) & 0x3f;
-							ch[4] = ((d[3] >> 3) | (d[4] << 4)) & 0x3f;
-							ch[5] = ((d[4] >> 2) | (d[5] << 5)) & 0x3f;
-							ch[6] = (d[5] >> 1) & 0x3f;
-							ch[7] = d[6] & 0x3f;
-							bm_contbit = (d[6] >> 6) & 1;
-
-							for (j = 0; j < 8; j++) {
-								c = decode_alpha(ch[j]);
-								if (batch_msg.alpha_code_count < (int)sizeof(batch_msg.alpha_codes))
-									batch_msg.alpha_codes[batch_msg.alpha_code_count++] = ch[j];
-								if (bm_alpha_pos < (int)sizeof(batch_msg.alpha_data) - 1) {
-									if (c != '\0')
-										append_decoded_char(batch_msg.alpha_data, &bm_alpha_pos, (int)sizeof(batch_msg.alpha_data), c);
-									else if (ch[j] == 0x3e)
-										batch_msg.alpha_fill++;
-									else
-										append_decoded_utf8(batch_msg.alpha_data, &bm_alpha_pos, (int)sizeof(batch_msg.alpha_data), ch[j]);
-								}
-							}
-						}
-					}
-					batch_msg.alpha_data[bm_alpha_pos] = '\0';
-					batch_msg.data_blocks = i;
-
-					/* The alpha pass follows the continue bits through all
-					 * blocks; the message ends there */
-					bm_data_end = batch_pos;
-
-					/* Numeric decode (re-read from same position) */
-					batch_pos = bm_data_start;
-					bm_contbit = 1;
-					bm_shifted = 0;
-					batch_msg.numeric_nibble_count = 0;
-
-					for (i = 0; bm_contbit && i < MAX_NDB; i++) {
-						int k, j;
-
-						if (batch_pos + 1 + bch_block_bits > total_bits)
-							break;
-
-						batch_pos += 1;
-						deinterleave_bch(bits, &batch_pos, bch_cw);
-
-						int block_ok = 1;
-						for (k = 0; k < 8; k++) {
-							if (decode_bch(bch_cw[k], &d[k]) < 0) {
-								d[k] = 0;
-								block_ok = 0;
-							}
-						}
-						(void)block_ok;
-
-						{
-							uint8_t nib[12];
-							nib[0]  = d[0] & 0xf;
-							nib[1]  = ((d[0] >> 4) | (d[1] << 3)) & 0xf;
-							nib[2]  = (d[1] >> 1) & 0xf;
-							nib[3]  = ((d[1] >> 5) | (d[2] << 2)) & 0xf;
-							nib[4]  = (d[2] >> 2) & 0xf;
-							nib[5]  = ((d[2] >> 6) | (d[3] << 1)) & 0xf;
-							nib[6]  = (d[3] >> 3) & 0xf;
-							nib[7]  = d[4] & 0xf;
-							nib[8]  = ((d[4] >> 4) | (d[5] << 3)) & 0xf;
-							nib[9]  = (d[5] >> 1) & 0xf;
-							nib[10] = ((d[5] >> 5) | (d[6] << 2)) & 0xf;
-							nib[11] = (d[6] >> 2) & 0xf;
-							bm_contbit = (d[6] >> 6) & 1;
-
-							for (j = 0; j < 12; j++) {
-								if (batch_msg.numeric_nibble_count < (int)sizeof(batch_msg.numeric_nibbles))
-									batch_msg.numeric_nibbles[batch_msg.numeric_nibble_count++] = nib[j];
-
-								c = decode_numeric(nib[j], &bm_shifted);
-								if (c != '\0')
-									append_decoded_char(batch_msg.numeric_data, &bm_numeric_pos, (int)sizeof(batch_msg.numeric_data), c);
-								else if (c == '\0' && nib[j] == 0x0a)
-									batch_msg.numeric_fill++;
-							}
-						}
-					}
-					batch_msg.numeric_data[bm_numeric_pos] = '\0';
-
-					/* Continue after the last data block */
-					batch_pos = bm_data_end;
+					if (gsc_read_alpha(bits, &batch_pos, total_bits, &batch_msg) && !force)
+						return -1;
+					gsc_read_numeric(bits, &numeric_pos, total_bits, &batch_msg);
 
 					/* Score and discriminate */
 					batch_msg.alpha_score = gsc_score_alpha(batch_msg.alpha_codes, batch_msg.alpha_code_count, batch_msg.alpha_fill);
