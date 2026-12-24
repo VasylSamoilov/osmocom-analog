@@ -5,7 +5,7 @@ use every CML feature the Palm VII (Palm OS 3.2) shows: docs/mobitex/web-clippin
 All names, places and figures are invented samples.
 
 Forms post back here; the answers are made from what was sent. The Palm sends %zipcode and %deviceid
-as placeholders that the proxy replaces (Web Library PrvHandleSubstitutions): "[z" + base station ID
+as placeholders that the proxy replaces: "[z" + base station ID
 + "]" and "[d" + MAN + "." + the radio ID's other half + "]", each number in base 26 written with
 the letters a to z, most significant first."""
 import datetime

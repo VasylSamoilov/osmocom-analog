@@ -421,31 +421,44 @@ def _wikipedia_result(url):
         return ErrorReply(ctp.url_error('Wikipedia: %s.' % str(error)[:60], WEB_FAILED, ctp.ERR_SERVER))
 
 
+def _sample_result(url, path, post):
+    import apps     # Pillow, only when a sample page is asked for
+    try:
+        content = apps.page(url, path, post)
+    except Exception:  # noqa: BLE001 a broken sample page must not stop the proxy
+        log.exception('  sample page %s failed', url)
+        return ErrorReply(ctp.url_error('Sample page failed.', SAMPLE_FAILED, ctp.ERR_SERVER))
+    return Page(content) if content is not None else not_found(url)
+
+
+# the test host's paths that fetch from the web
+WEB_PATHS = {OPEN_PATH: _open_result, WIKIPEDIA_PATH: _wikipedia_result, PROTOWEB_PATH: _protoweb_result}
+
+
+def _test_host_result(url, path, post):
+    """The result of a test host's path that is made for the request, None for the other paths"""
+    if path == 'echo':
+        return Page(echo_page(url, post))
+    if path in WEB_PATHS and settings.WEB:
+        return WEB_PATHS[path](url)
+    if path == 'error':
+        return ErrorReply(ctp.url_error('Page not found.', NOT_FOUND, ctp.ERR_SERVER))
+    if path.startswith(SIZE_PATH) and path[len(SIZE_PATH):].isdigit():
+        return _size_result(path)
+    if path == APPS_PATH or path.startswith(APPS_PATH + '/'):
+        return _sample_result(url, path, post)
+    return None
+
+
 def url_result(url, post=None):
     """The Page for a URL, or an ErrorReply"""
     host, path = split_url(url)
     if path == ACTIVATION_PATH:
         return Page(activation.page(url, settings.SPOOL))
-    if host == TEST_HOST and path == 'echo':
-        return Page(echo_page(url, post))
-    if host == TEST_HOST and path == OPEN_PATH and settings.WEB:
-        return _open_result(url)
-    if host == TEST_HOST and path == WIKIPEDIA_PATH and settings.WEB:
-        return _wikipedia_result(url)
-    if host == TEST_HOST and path == PROTOWEB_PATH and settings.WEB:
-        return _protoweb_result(url)
-    if host == TEST_HOST and path == 'error':
-        return ErrorReply(ctp.url_error('Page not found.', NOT_FOUND, ctp.ERR_SERVER))
-    if host == TEST_HOST and path.startswith(SIZE_PATH) and path[len(SIZE_PATH):].isdigit():
-        return _size_result(path)
-    if host == TEST_HOST and (path == APPS_PATH or path.startswith(APPS_PATH + '/')):
-        import apps     # Pillow, only when a sample page is asked for
-        try:
-            content = apps.page(url, path, post)
-        except Exception:  # noqa: BLE001 a broken sample page must not stop the proxy
-            log.exception('  sample page %s failed', url)
-            return ErrorReply(ctp.url_error('Sample page failed.', SAMPLE_FAILED, ctp.ERR_SERVER))
-        return Page(content) if content is not None else not_found(url)
+    if host == TEST_HOST:
+        result = _test_host_result(url, path, post)
+        if result is not None:
+            return result
     content = page_for(url)
     if content is not None:
         return Page(content)

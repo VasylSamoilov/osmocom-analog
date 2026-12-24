@@ -12,9 +12,9 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
-from xml.etree import ElementTree
 
 import cml
+import feed
 import settings
 
 USER_AGENT = 'Mozilla/4.0 (compatible; Elaine web clipping proxy)'
@@ -22,10 +22,8 @@ CHARSET_DEFAULT = 'utf-8'
 CACHE_PAGES = 8               # fetched pages kept, so that their parts are not fetched again
 WIKIPEDIA_HOST = re.compile(r'^([a-z][a-z0-9-]*)\.(?:m\.)?wikipedia\.org$')
 WIKIPEDIA_RESULTS = 10
-FEED_ITEMS = 30
-FEED_SUMMARY_MAX = 160        # characters of an item's summary
-FEED_LOOK_MAX = 300000        # characters of a page searched for the link to its feed
 READER_TEXT_MIN = 1000        # characters of main text below which a page is not an article
+HOME_PATHS = ('', 'index.html', 'index.htm')
 # sites made for old computers and slow links: their pages are used as they are, not squished
 LIGHT_HOSTS = ('frogfind.com', '68k.news', 'wiby.me', 'lite.duckduckgo.com', 'legiblenews.com',
                'lite.cnn.com', 'text.npr.org', 'theoldnet.com')
@@ -84,6 +82,10 @@ def _wikipedia_api(lang, **query):
     return json.loads(_get(url)[0])
 
 
+def _wikipedia_url(lang, title):
+    return 'http://%s.wikipedia.org/wiki/%s' % (lang, urllib.parse.quote(title.replace(' ', '_')))
+
+
 def _wikipedia_article(lang, title):
     """(HTML, its URL) of a Wikipedia article: title, lead picture, the article text without its
     tables, infoboxes and references"""
@@ -99,145 +101,64 @@ def _wikipedia_article(lang, title):
     if picture:
         html += '<img src="%s" alt="picture"><br>' % picture
     html += article.get('extract', '') + '</body></html>'
-    return html, 'http://%s.wikipedia.org/wiki/%s' % (lang, urllib.parse.quote(article['title'].replace(' ', '_')))
+    return html, _wikipedia_url(lang, article['title'])
 
 
 def wikipedia_search(query, lang='en'):
     """CML of the Wikipedia articles that match query, as links"""
     found = _wikipedia_api(lang, action='opensearch', limit=str(WIKIPEDIA_RESULTS), search=query)
+    titles = found[1] if len(found) > 1 else []      # the answer: the query, then the titles
     html = '<html><head><title>Wikipedia: %s</title></head><body>' % query.replace('<', '&lt;')
-    for title in found[1] if len(found) > 1 else []:
-        html += '<a href="http://%s.wikipedia.org/wiki/%s">%s</a><br>' % (
-            lang, urllib.parse.quote(title.replace(' ', '_')), title.replace('<', '&lt;'))
-    if len(found) < 2 or not found[1]:
+    for title in titles:
+        html += '<a href="%s">%s</a><br>' % (_wikipedia_url(lang, title), title.replace('<', '&lt;'))
+    if not titles:
         html += 'Nothing found.'
     return cml.from_html(html + '</body></html>')
 
 
-def _text(html, limit=None):
-    """Plain text of an HTML fragment, white space joined, at most limit characters"""
-    text = ' '.join(html_module.unescape(re.sub(r'<[^>]*>', ' ', html or '')).split())
-    return text if limit is None or len(text) <= limit else text[:limit].rsplit(' ', 1)[0] + '...'
-
-
-def _escape(text):
-    return text.replace('&', '&amp;').replace('<', '&lt;').replace('"', '&quot;')
-
-
-def _feed_html(xml, url):
-    """Simple HTML of an RSS or Atom feed: its items as links with date and summary; None if xml is not
-    a feed"""
-    try:
-        root = ElementTree.fromstring(xml.encode('utf-8') if isinstance(xml, str) else xml)
-    except ElementTree.ParseError:
-        return None
-    def local(element):
-        return element.tag.rsplit('}', 1)[-1]
-
-    def child_text(element, *names):
-        for name in names:
-            found = next((c for c in element if local(c) == name), None)
-            if found is not None and (found.text or '').strip():
-                return found.text
-        return None
-
-    def picture(item, _summary):
-        """The item's picture: a thumbnail, an image media content or enclosure, else the first image in
-        any of its texts"""
-        for c in item.iter():
-            if local(c) == 'thumbnail' and c.get('url'):
-                return c.get('url')
-        for c in item.iter():
-            if local(c) in ('content', 'enclosure') and c.get('url') and \
-                    (c.get('medium') == 'image' or (c.get('type') or '').startswith('image/')):
-                return c.get('url')
-        texts = ' '.join(c.text for c in item.iter() if c.text)
-        found = re.search(r'<img\b[^>]*\bsrc\s*=\s*["\']([^"\']+)', texts, re.IGNORECASE)
-        return html_module.unescape(found.group(1)) if found else None
-
-    if local(root) == 'rss':
-        channel = root.find('channel')
-        if channel is None:
-            return None
-        title = channel.findtext('title') or url
-        entries = channel.findall('item')
-        items = []
-        for i in entries:
-            summary = child_text(i, 'description', 'encoded')
-            items.append((i.findtext('title'), i.findtext('link'), i.findtext('pubDate'), summary,
-                          picture(i, summary)))
-    elif local(root) == 'feed':
-        title = child_text(root, 'title') or url
-        items = []
-        for entry in (c for c in root if local(c) == 'entry'):
-            link = next((c.get('href') for c in entry if local(c) == 'link'
-                         and c.get('rel', 'alternate') == 'alternate'), None)
-            summary = child_text(entry, 'summary', 'content')
-            items.append((child_text(entry, 'title'), link, child_text(entry, 'updated', 'published'), summary,
-                          picture(entry, summary)))
-    else:
-        return None
-    html = '<html><head><title>%s</title></head><body>' % _escape(_text(title))
-    for name, link, date, summary, image in items[:FEED_ITEMS]:
-        text = '<a href="%s">%s</a>' % (_escape(link or url), _escape(_text(name) or 'Item'))
-        if date:
-            text += '<br><small>%s</small>' % _escape(_text(date))
-        if image:
-            html += '<table><tr><td valign="top"><img src="%s" alt=""></td><td valign="top">%s</td></tr>' \
-                    '</table>' % (_escape(urllib.parse.urljoin(url, image)), text)
-        else:
-            html += '<p>%s</p>' % text
-        if summary:
-            html += '<p>%s</p>' % _escape(_text(summary, FEED_SUMMARY_MAX))
-    return html + '</body></html>'
-
-
-def _feed_link(html, base):
-    """The absolute URL of the RSS or Atom feed a page names, None if none"""
-    for tag in re.findall(r'<link\b[^>]*>', html[:FEED_LOOK_MAX], re.IGNORECASE):
-        if re.search(r'type\s*=\s*["\']application/(?:rss|atom)\+xml', tag, re.IGNORECASE):
-            href = re.search(r'href\s*=\s*["\']([^"\']+)', tag, re.IGNORECASE)
-            if href:
-                return urllib.parse.urljoin(base, html_module.unescape(href.group(1)))
-    return None
-
-
 def _reader_html(html, base):
-    """The main text of an article page (reader mode): title, the article's own markup only"""
-    from readability import Document
-    document = Document(html, url=base)
-    return '<html><head><title>%s</title></head><body><h2>%s</h2>%s</body></html>' % (
-        _escape(document.short_title()), _escape(document.short_title()), document.summary(html_partial=True))
+    """The main text of an article page (reader mode): title, the article's own markup only; None if
+    it cannot be read or is too short for an article"""
+    try:
+        from readability import Document
+        document = Document(html, url=base)
+        title = feed.escape(document.short_title())
+        reader = '<html><head><title>%s</title></head><body><h2>%s</h2>%s</body></html>' % (
+            title, title, document.summary(html_partial=True))
+    except Exception as error:  # noqa: BLE001 a page reader mode cannot read is sent as it is
+        log.info('  web: reader mode failed on %s: %s', base, error)
+        return None
+    return reader if len(feed.plain_text(reader)) >= READER_TEXT_MIN else None
+
+
+def _named_feed(text, final):
+    """The feed a page names as HTML, None if it names none or the feed cannot be read"""
+    link = feed.link_of(text, final)
+    if not link:
+        return None
+    try:
+        html = feed.to_html(_fetch(link, None)[0], link)
+    except WebError as error:
+        log.info('  web: feed %s failed: %s', link, error)
+        return None
+    if html:
+        log.info('  web: %s as its feed %s', final, link)
+    return html
 
 
 def _squished(text, final):
     """A light version of a fetched page: the feed if it is one or names one (a site's home page), else
     its main text; pages of LIGHT_HOSTS as they are"""
     host, _, path = final.split('://', 1)[-1].partition('/')
-    host = host.lower().split(':')[0]
-    if host.endswith(LIGHT_HOSTS):
+    if host.lower().split(':')[0].endswith(LIGHT_HOSTS):
         return text
-    feed = _feed_html(text, final) if text.lstrip()[:100].lstrip('\ufeff').startswith(('<?xml', '<rss', '<feed')) \
-        else None
-    if feed:
-        return feed
-    try:
-        reader = _reader_html(text, final)
-    except Exception as error:  # noqa: BLE001 a page reader mode cannot read is sent as it is
-        log.info('  web: reader mode failed on %s: %s', final, error)
-        reader = None
-    article = reader is not None and len(_text(reader)) >= READER_TEXT_MIN
-    link = _feed_link(text, final) if not article or path.strip('/') in ('', 'index.html', 'index.htm') \
-        else None
-    if link:
-        try:
-            feed = _feed_html(_fetch(link, None)[0], link)
-        except WebError as error:
-            log.info('  web: feed %s failed: %s', link, error)
-        if feed:
-            log.info('  web: %s as its feed %s', final, link)
-            return feed
-    return reader if article else text
+    html = feed.to_html(text, final) if feed.is_feed(text) else None
+    if html:
+        return html
+    article = _reader_html(text, final)
+    if article is None or path.strip('/') in HOME_PATHS:
+        html = _named_feed(text, final)
+    return html or article or text
 
 
 def _source(url, post, proxy=None):
@@ -310,8 +231,92 @@ def _links_through(html, base, link_url):
         target = urllib.parse.urljoin(base, html_module.unescape(match.group(3)))
         if not target.startswith(('http://', 'https://')):
             return match.group(0)
-        return '%s%s%s%s' % (match.group(1), match.group(2), _escape(link_url(target)), match.group(2))
+        return '%s%s%s%s' % (match.group(1), match.group(2), feed.escape(link_url(target)), match.group(2))
     return LINK.sub(replace, html)
+
+
+class _Parts:
+    """A web page cut into pages of at most WEB_CML_MAX bytes of CML. starts: the characters of html they
+    start at, as far as known, kept by the caller and added to here; part_url(start): the link to a page."""
+
+    def __init__(self, html, base, title, starts, part_url=None, pictures=None):  # noqa: PLR0913 a record
+        self.html = html
+        self.base = base
+        self.title = title
+        self.starts = starts
+        self.part_url = part_url
+        self.pictures = pictures
+
+    def _link(self, start, text):
+        return '<a href="%s">%s</a>' % (feed.escape(self.part_url(start)), text)
+
+    def _navigation(self, index, end):
+        """The links to the pages before and after page index, which ends at end; '' for a single page"""
+        previous = self._link(self.starts[index - 1], '&laquo; Previous') + ' ' if index > 0 else ''
+        following = ' ' + self._link(end, 'Next &raquo;') if end < len(self.html) else ''
+        return '<p>%sPage %d%s</p>' % (previous, index + 1, following) if previous or following else ''
+
+    def _cml(self, index, end):
+        """Page index as CML when it ends at end"""
+        start = self.starts[index]
+        navigation = self._navigation(index, end) if self.part_url else ''
+        head = '<title>%s</title>%s' % (self.title, navigation) if start else ''
+        return cml.from_html(head + self.html[start:end] + navigation, None, self.base, self.pictures)
+
+    def _largest(self, index, ends):
+        """(end, CML) of the longest page index ending at one of ends that fits, None if none does"""
+        low, high, best = 0, len(ends) - 1, None
+        while low <= high:
+            middle = (low + high) // 2
+            content = self._cml(index, ends[middle])
+            if len(content) <= settings.WEB_CML_MAX:
+                best, low = (ends[middle], content), middle + 1
+            else:
+                high = middle - 1
+        return best
+
+    def _page(self, index):
+        """(end, CML) of page index: cut at the end of a block, else of a tag, else one block too large"""
+        start = self.starts[index]
+        blocks = sorted({match.end() for match in BLOCK_END.finditer(self.html, start) if match.end() > start}
+                        | {len(self.html)})
+        best = self._largest(index, blocks)
+        if best is None:
+            best = self._largest(index, [match.end() for match in TAG_END.finditer(self.html, start)]
+                                 + [len(self.html)])
+        return best or (blocks[0], self._cml(index, blocks[0]))
+
+    def _index_of(self, at):
+        """The index of the page that starts at character at; the pages before it are made if they are
+        not known yet"""
+        while self.starts[-1] < at:
+            end = self._page(len(self.starts) - 1)[0]
+            if end >= len(self.html):
+                break
+            self.starts.append(end)
+        if at not in self.starts:
+            self.starts.append(at)
+            self.starts.sort()
+        return self.starts.index(at)
+
+    def content(self, at):
+        """The CML of the page that starts at character at"""
+        index = self._index_of(at)
+        end, content = self._page(index)
+        if end < len(self.html) and index == len(self.starts) - 1:
+            self.starts.append(end)
+        log.info('  web: %s, page %d, characters %d to %d of %d, %d bytes of CML', self.base, index + 1, at,
+                 end, len(self.html), len(content))
+        return content
+
+
+def _known_starts(key):
+    """The page starts of a web page, the most recently used pages kept"""
+    starts = _starts.pop(key, [0])
+    _starts[key] = starts
+    while len(_starts) > CACHE_PAGES:
+        _starts.pop(next(iter(_starts)))
+    return starts
 
 
 def page(url, post=None, at=0, part_url=None, proxy=None, link_url=None):
@@ -324,57 +329,6 @@ def page(url, post=None, at=0, part_url=None, proxy=None, link_url=None):
         html = _links_through(html, base, link_url)
     found = TITLE.search(html)
     title = ' '.join(found.group(1).split()) if found else url
-    pictures = _Pictures(proxy) if settings.WEB_PICTURES else None
-    key = (url, post, proxy)
-    starts = _starts.pop(key, [0])
-    _starts[key] = starts
-    while len(_starts) > CACHE_PAGES:
-        _starts.pop(next(iter(_starts)))
-
-    def link(start):
-        return _escape(part_url(start)) if part_url else None
-
-    def build(start, index, end):
-        previous = link(starts[index - 1]) if index > 0 else None
-        following = link(end) if end < len(html) else None
-        nav = ''
-        if previous or following:
-            nav = '<p>%sPage %d%s</p>' % ('<a href="%s">&laquo; Previous</a> ' % previous if previous else '',
-                                           index + 1, ' <a href="%s">Next &raquo;</a>' % following
-                                           if following else '')
-        head = '' if start == 0 else '<title>%s</title>%s' % (title, nav)
-        return cml.from_html(head + html[start:end] + nav, None, base, pictures)
-
-    def largest(start, index, ends):
-        """(end, CML) of the longest page ending at one of ends that fits, None if none does"""
-        low, high, best = 0, len(ends) - 1, None
-        while low <= high:
-            middle = (low + high) // 2
-            content = build(start, index, ends[middle])
-            if len(content) <= settings.WEB_CML_MAX:
-                best, low = (ends[middle], content), middle + 1
-            else:
-                high = middle - 1
-        return best
-
-    def part(start, index):
-        ends = sorted({m.end() for m in BLOCK_END.finditer(html, start) if m.end() > start} | {len(html)})
-        best = largest(start, index, ends) or \
-            largest(start, index, [m.end() for m in TAG_END.finditer(html, start)] + [len(html)])
-        return best or (ends[0], build(start, index, ends[0]))
-
-    while starts[-1] < at:             # a page not reached in order: the pages before it, as the Palm saw them
-        end = part(starts[-1], len(starts) - 1)[0]
-        if end >= len(html):
-            break
-        starts.append(end)
-    if at not in starts:
-        starts.append(at)
-        starts.sort()
-    index = starts.index(at)
-    end, content = part(at, index)
-    if end < len(html) and index == len(starts) - 1:
-        starts.append(end)
-    log.info('  web: %s, page %d, characters %d to %d of %d, %d bytes of CML', base, index + 1, at, end,
-             len(html), len(content))
-    return content
+    parts = _Parts(html, base, title, _known_starts((url, post, proxy)), part_url,
+                   _Pictures(proxy) if settings.WEB_PICTURES else None)
+    return parts.content(at)

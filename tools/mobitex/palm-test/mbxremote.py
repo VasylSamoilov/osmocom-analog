@@ -24,7 +24,7 @@ BAUD = 57600                    # remote.c REMOTE_BAUD
 ACK_TIMEOUT_S = 15              # the Palm reads the port between its blocking network calls
 RUN_TIMEOUT_S = 3600
 IDLE_DEFAULT_S = 600            # main.c IDLE_DEFAULT_S
-IDLE_END_MARGIN_S = 300         # waited past an idle run's length for its end: the network open, the last snapshot
+IDLE_END_MARGIN_S = 300         # waited past an idle run's length: the network open, the last snapshot
 READ_TIMEOUT_S = 0.2
 EXIT_OK, EXIT_FAILED, EXIT_NO_ANSWER = 0, 1, 2
 END_FIELDS = 3                  # after END's ticks: the test (may hold spaces), the verdict, passed/ran
@@ -120,7 +120,8 @@ def parse_args():
     parser.add_argument('test', nargs='?', help='for run: TCP10, TCP, UDP, PING10, PING, CTP, WEB, MAIL, '
                         'INFO, ALL or IDLE')
     parser.add_argument('seconds', nargs='?', type=int,
-                        help=f'for run idle: how long the network stays open and idle (default {IDLE_DEFAULT_S})')
+                        help='for run idle: how long the network stays open and idle '
+                        f'(default {IDLE_DEFAULT_S})')
     args = parser.parse_args()
     name = args.command.upper()
     if name == 'RUN' and args.test and args.test.upper() == 'IDLE':

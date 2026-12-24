@@ -23,6 +23,8 @@ import threading
 import time
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 7007
+# struct in_pktinfo: interface index, local address, destination address of the datagram
+PKTINFO = struct.Struct('=I4s4s')
 
 
 def log(*a):
@@ -54,18 +56,19 @@ def tcp():
 
 
 def udp():
-    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    u.setsockopt(socket.IPPROTO_IP, socket.IP_PKTINFO, 1)
-    u.bind(('0.0.0.0', PORT))
+    server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    server.setsockopt(socket.IPPROTO_IP, socket.IP_PKTINFO, 1)
+    server.bind(('0.0.0.0', PORT))
     while True:
-        d, anc, _, a = u.recvmsg(2048, socket.CMSG_SPACE(12))
-        # struct in_pktinfo: interface index, local address, destination address of the datagram
-        dst = next((x[2][8:12] for x in anc if x[:2] == (socket.IPPROTO_IP, socket.IP_PKTINFO)), None)
-        log('UDP from %s:%d to %s: %r' % (a + (socket.inet_ntoa(dst) if dst else '?', d)))
-        if a[1]:
+        data, ancillary, _, (host, port) = server.recvmsg(2048, socket.CMSG_SPACE(PKTINFO.size))
+        local = next((PKTINFO.unpack(info)[2] for level, kind, info in ancillary
+                      if (level, kind) == (socket.IPPROTO_IP, socket.IP_PKTINFO)), None)
+        log('UDP from %s:%d to %s: %r' % (host, port, socket.inet_ntoa(local) if local else '?', data))
+        if port:
             # The answer leaves from the address the datagram was sent to.
-            pi = [(socket.IPPROTO_IP, socket.IP_PKTINFO, struct.pack('=I4s4s', 0, dst, bytes(4)))] if dst else []
-            u.sendmsg([b'echo: ' + d], pi, 0, a)
+            info = PKTINFO.pack(0, local, bytes(4)) if local else None
+            source = [(socket.IPPROTO_IP, socket.IP_PKTINFO, info)] if info else []
+            server.sendmsg([b'echo: ' + data], source, 0, (host, port))
         else:
             log('  from port 0: not answered (bind the socket on the Palm)')
 

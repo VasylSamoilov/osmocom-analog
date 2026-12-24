@@ -25,6 +25,7 @@ rev(x(R)) is x(R) taken in the on-wire (bit-reversed) field encoding (palmsec.el
 the mod-N reduction.
 """
 
+import argparse
 import hashlib
 import secrets
 
@@ -33,6 +34,9 @@ import palmsec
 ELEM_BYTES = 21
 KEY_LEN = 0x2a                       # UInt16 keylen the handler checks: 42 = x + y
 SIG_BLOB_LEN = 0x2a                  # UInt16 siglen the handler checks: 42 = r + s
+PAYLOAD_LEN = 90
+KEY_SECTION_LEN = 46                 # the signed part of the payload: version, keylen, x and y
+R_AT = KEY_SECTION_LEN + 2           # r, after the key section and siglen
 
 
 def hash_int(message: bytes) -> int:
@@ -81,15 +85,16 @@ def signed_payload(auth_key: "palmsec.Key", server_key: "palmsec.Key") -> bytes:
 
 def parse_payload(payload: bytes):
     """(version, x, y, r, s) from a 90-byte payload; raises on a bad length or length prefix."""
-    if len(payload) != 90:
-        raise ValueError("payload is %d bytes, expected 90" % len(payload))
-    if int.from_bytes(payload[2:4], "big") != KEY_LEN or int.from_bytes(payload[46:48], "big") != SIG_BLOB_LEN:
+    if len(payload) != PAYLOAD_LEN:
+        raise ValueError("payload is %d bytes, expected %d" % (len(payload), PAYLOAD_LEN))
+    signature_length = int.from_bytes(payload[KEY_SECTION_LEN:R_AT], "big")
+    if int.from_bytes(payload[2:4], "big") != KEY_LEN or signature_length != SIG_BLOB_LEN:
         raise ValueError("bad keylen/siglen prefix")
     version = int.from_bytes(payload[0:2], "big")
     x = palmsec.elem_from_bytes(payload[4:25])
-    y = palmsec.elem_from_bytes(payload[25:46])
-    r = int.from_bytes(payload[48:69], "big")
-    s = int.from_bytes(payload[69:90], "big")
+    y = palmsec.elem_from_bytes(payload[25:KEY_SECTION_LEN])
+    r = int.from_bytes(payload[R_AT:R_AT + ELEM_BYTES], "big")
+    s = int.from_bytes(payload[R_AT + ELEM_BYTES:], "big")
     return version, (x, y), r, s
 
 
@@ -103,7 +108,7 @@ def verify_payload(auth_pub, payload: bytes) -> bool:
         return False
     R = palmsec.padd(palmsec.pmul(s, palmsec.G), palmsec.pmul(r, auth_pub))
     c = _x_mod_n(R)
-    return (r - c) % palmsec.N == hash_int(payload[:46])
+    return (r - c) % palmsec.N == hash_int(payload[:KEY_SECTION_LEN])
 
 
 def _selftest(cases: int = 3) -> None:
@@ -113,43 +118,55 @@ def _selftest(cases: int = 3) -> None:
     for i in range(cases):
         server = palmsec.Key.generate(9 + i)
         payload = signed_payload(auth, server)
-        assert len(payload) == 90, len(payload)
+        assert len(payload) == PAYLOAD_LEN, len(payload)
         v, P, r, s = parse_payload(payload)
         assert v == server.version and P == server.P, "key section mismatch"
         assert verify_payload(auth.P, payload), "roundtrip failed"
-    bad = bytearray(payload); bad[48] ^= 1
+    bad = bytearray(payload)
+    bad[R_AT] ^= 1
     assert not verify_payload(auth.P, bytes(bad)), "accepted a tampered signature"
     other = palmsec.Key.generate(0)
     assert not verify_payload(other.P, payload), "accepted under the wrong auth key"
     print("palmsign selftest: ECNR sign/verify roundtrip OK (%d cases, +tamper, +wrong-key)" % cases)
 
 
-def _usage():
-    print("usage:\n"
-          "  palmsign.py presign AUTH_KEY.json SERVER_KEY.json [OUT.bin]   write the 90-byte payload\n"
-          "  palmsign.py verify  AUTH_KEY.json PAYLOAD.bin                 check a payload\n"
-          "  palmsign.py selftest")
+def _presign(args):
+    auth = palmsec.Key.load(args.auth_key)
+    server = palmsec.Key.load(args.server_key)
+    payload = signed_payload(auth, server)
+    assert verify_payload(auth.P, payload)
+    if args.out:
+        with open(args.out, "wb") as file:
+            file.write(payload)
+        print("wrote %d bytes to %s" % (len(payload), args.out))
+    print("server key version %d, signed with auth key version %d" % (server.version, auth.version))
+    print(payload.hex())
+
+
+def _verify(args):
+    auth = palmsec.Key.load(args.auth_key)
+    with open(args.payload, "rb") as file:
+        payload = file.read()
+    print("verify:", verify_payload(auth.P, payload))
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Sign a server key for the Palm, or check such a payload.")
+    commands = parser.add_subparsers(required=True, metavar="COMMAND")
+    presign = commands.add_parser("presign", help="write the 90-byte payload")
+    presign.add_argument("auth_key", metavar="AUTH_KEY.json")
+    presign.add_argument("server_key", metavar="SERVER_KEY.json")
+    presign.add_argument("out", metavar="OUT.bin", nargs="?")
+    presign.set_defaults(run=_presign)
+    verify = commands.add_parser("verify", help="check a payload")
+    verify.add_argument("auth_key", metavar="AUTH_KEY.json")
+    verify.add_argument("payload", metavar="PAYLOAD.bin")
+    verify.set_defaults(run=_verify)
+    commands.add_parser("selftest", help="sign, verify and refuse tampered payloads").set_defaults(
+        run=lambda _args: _selftest())
+    args = parser.parse_args()
+    args.run(args)
 
 
 if __name__ == "__main__":
-    import sys
-    if len(sys.argv) >= 2 and sys.argv[1] == "presign":
-        auth = palmsec.Key.load(sys.argv[2])
-        server = palmsec.Key.load(sys.argv[3])
-        payload = signed_payload(auth, server)
-        assert verify_payload(auth.P, payload)
-        if len(sys.argv) >= 5:
-            with open(sys.argv[4], "wb") as f:
-                f.write(payload)
-            print("wrote %d bytes to %s" % (len(payload), sys.argv[4]))
-        print("server key version %d, signed with auth key version %d" % (server.version, auth.version))
-        print(payload.hex())
-    elif len(sys.argv) == 4 and sys.argv[1] == "verify":
-        auth = palmsec.Key.load(sys.argv[2])
-        with open(sys.argv[3], "rb") as f:
-            payload = f.read()
-        print("verify:", verify_payload(auth.P, payload))
-    elif len(sys.argv) >= 2 and sys.argv[1] == "selftest":
-        _selftest()
-    else:
-        _usage()
+    main()

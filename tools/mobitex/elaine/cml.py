@@ -99,6 +99,7 @@ SELECT_NAME, SELECT_MULTIPLE = 0x1, 0x2
 OPTION_SELECTED, OPTION_VALUE = 0x1, 0x2
 
 BITMAP_MAX_WIDTH = 153        # pixels a picture may have across the screen
+DEPTH_GREY = 2                # bits of a pixel of four greys
 PHOTO_COLOURS = 256           # a picture with more distinct colours is a photo and is dithered
 BITMAP_CELL_MAX_WIDTH = 76    # pixels a web picture may have in a table cell: two fit side by side
 BITMAP_COMPRESSED = 0x8000    # BitmapFlagsType compressed: scanline compression
@@ -128,12 +129,12 @@ def palm_bytes(text):
     """text in the Palm OS Latin encoding; a character outside it as its letter without accents if it has
     one, else '?'"""
     out = bytearray()
-    for c in text:
-        c = PALM_NOT_IN_LATIN.get(c, c)
+    for character in text:
+        shown = PALM_NOT_IN_LATIN.get(character, character)
         try:
-            out += c.encode('cp1252')
+            out += shown.encode('cp1252')
         except UnicodeEncodeError:
-            out += unicodedata.normalize('NFKD', c).encode('cp1252', 'ignore') or b'?'
+            out += unicodedata.normalize('NFKD', shown).encode('cp1252', 'ignore') or b'?'
     return bytes(out)
 
 
@@ -730,93 +731,105 @@ class _Recoder:
             self.textz()
             self.textz()
 
-    def _attributes(self, tag):  # noqa: C901, PLR0912, PLR0915 one branch per tag layout
-        name = TAG_NAMES.get(tag)
-        if name in ('anchor', 'history', 'option'):
+    def _colours(self):
+        for _ in range(3):
+            self.colour()
+
+    def _link_colours(self):
+        self.fixed(2)
+        self._colours()
+
+    def _text_size(self):
+        self.fixed(TEXTSIZE_BITS)
+
+    def _align(self):
+        self.fixed(ALIGN_BITS)
+
+    def _heading(self):
+        if self.bool():
+            self._align()
+
+    def _is_index(self):
+        action = self.bool()
+        self.textz()
+        if action:
             self.textz()
-        elif name in ('bgcolor', 'textcolor'):
-            for _ in range(3):
-                self.colour()
-        elif name == 'linkcolor':
-            self.fixed(2)
-            for _ in range(3):
-                self.colour()
-        elif name == 'textsize':
-            self.fixed(TEXTSIZE_BITS)
-        elif name in ('align', 'clear'):
-            self.fixed(ALIGN_BITS)
-        elif name == 'hr':
-            self._hr()
-        elif TAGS['h1'] <= tag <= TAGS['h1'] + 5:
-            if self.bool():
-                self.fixed(ALIGN_BITS)
-        elif name == 'link':
-            self._link()
-        elif name == 'isindex':
-            action = self.bool()
-            self.textz()
-            if action:
-                self.textz()
-        elif name == 'ol':
+
+    def _bullet_list(self):
+        self.fixed(LIST_KIND_BITS)
+
+    def _numbered_list(self):
+        self.fixed(LIST_KIND_BITS)
+        self.u16()
+
+    def _list_item(self):
+        flags = self.fixed(LIST_ITEM_FLAG_BITS)
+        if flags & LIST_ITEM_KIND:
             self.fixed(LIST_KIND_BITS)
+        if flags & LIST_ITEM_VALUE:
             self.u16()
-        elif name == 'ul':
-            self.fixed(LIST_KIND_BITS)
-        elif name == 'licustom':
-            flags = self.fixed(LIST_ITEM_FLAG_BITS)
-            if flags & LIST_ITEM_KIND:
-                self.fixed(LIST_KIND_BITS)
-            if flags & LIST_ITEM_VALUE:
-                self.u16()
-        elif name == 'form':
-            self._form()
-        elif name in ('text', 'password'):
-            self.u16()
-            self.u16()
-            self._named(2)
-        elif name == 'radio':
-            self.u16()
-            self._choice()
-        elif name == 'checkbox':
-            self._choice()
-        elif name in ('submit', 'hidden'):
-            self._named(2)
-        elif name == 'reset':
-            if self.fixed(1):
-                self.textz()
-        elif name == 'textarea':
-            self.u16()
-            self.u16()
-            if self.fixed(1):
-                self.textz()
+
+    def _text_field(self):
+        self.u16()
+        self.u16()
+        self._named(2)
+
+    def _radio(self):
+        self.u16()
+        self._choice()
+
+    def _button(self):
+        self._named(2)
+
+    def _reset(self):
+        if self.fixed(1):
             self.textz()
-        elif name == 'select':
-            flags = self.fixed(2)
-            self.u16()
-            if flags & SELECT_NAME:
-                self.textz()
-        elif name == 'optioncustom':
-            flags = self.fixed(2)
-            if flags & OPTION_VALUE:
-                self.textz()
+
+    def _text_area(self):
+        self.u16()
+        self.u16()
+        if self.fixed(1):
             self.textz()
-        elif name in ('date', 'time'):
-            named = self.fixed(1)
-            self.uintv()
-            if named:
-                self.textz()
-        elif name == 'table':
-            self._table()
-        elif name in ('tr', 'caption'):
-            if self.bool() and name == 'tr':
-                self.fixed(ALIGN_BITS)
-                self.fixed(ALIGN_BITS)
-        elif name in ('td', 'th'):
-            self._cell()
-        elif name == 'image':
-            self._image()
-        elif name is None:
+        self.textz()
+
+    def _select(self):
+        flags = self.fixed(2)
+        self.u16()
+        if flags & SELECT_NAME:
+            self.textz()
+
+    def _option_custom(self):
+        if self.fixed(2) & OPTION_VALUE:
+            self.textz()
+        self.textz()
+
+    def _picker(self):
+        named = self.fixed(1)
+        self.uintv()
+        if named:
+            self.textz()
+
+    def _row(self):
+        if self.bool():
+            self._align()
+            self._align()
+
+    # what follows each tag that has attributes, by tag name
+    LAYOUTS = dict(anchor=textz, history=textz, option=textz, bgcolor=_colours, textcolor=_colours,
+                   linkcolor=_link_colours, textsize=_text_size, align=_align, clear=_align, hr=_hr,
+                   h1=_heading, h2=_heading, h3=_heading, h4=_heading, h5=_heading, h6=_heading,
+                   link=_link, isindex=_is_index, ol=_numbered_list, ul=_bullet_list, licustom=_list_item,
+                   form=_form, text=_text_field, password=_text_field, radio=_radio, checkbox=_choice,
+                   submit=_button, hidden=_button, reset=_reset, textarea=_text_area, select=_select,
+                   optioncustom=_option_custom, date=_picker, time=_picker, table=_table, tr=_row,
+                   caption=bool, td=_cell, th=_cell, image=_image)
+
+    def _attributes(self, tag):
+        if tag not in TAG_NAMES:
             raise CMLError('tag 0x%02X not known' % tag)
+        layout = self.LAYOUTS.get(TAG_NAMES[tag])
+        if layout:
+            layout(self)
 
     def document(self):
         """The title, then the content up to CMLEnd"""
@@ -928,7 +941,8 @@ def palm_bitmap(path_or_image, max_width=BITMAP_MAX_WIDTH, depth=1, compress=Fal
     if depth is None:
         depth = picture_depth(image)
     # a picture scaled before carries the decision made on its original in info['photo']
-    photo = depth == 2 and (image.info['photo'] if 'photo' in image.info else picture_is_photo(image))
+    photo = depth == DEPTH_GREY and \
+        (image.info['photo'] if 'photo' in image.info else picture_is_photo(image))
     image = _grey_image(image)
     if image.size[0] > max_width:
         image = image.resize((max_width, max(1, image.size[1] * max_width // image.size[0])))
@@ -1129,7 +1143,7 @@ class _HTML(html.parser.HTMLParser):
     def __init__(self, base_dir=None, base_url=None, image_loader=None):
         super().__init__(convert_charrefs=True)
         self.image_loader = image_loader  # absolute URL -> Pillow image or None, for pictures not in base_dir
-        self.inner_tables = 0         # open tables inside a table: CML has no nested tables, their cells are text
+        self.inner_tables = 0         # open tables inside a table, which CML does not have: cells become text
         self.title = ''
         self.in_title = False
         self.body = []
@@ -1179,12 +1193,7 @@ class _HTML(html.parser.HTMLParser):
             self.line_start = True
         elif tag in ('img', 'input'):
             self.line_start = False
-        if tag == 'table' and 'table' in self.stack:
-            self.inner_tables += 1
-            return
-        if tag in ('tr', 'td', 'th') and self.inner_tables:
-            if tag != 'tr':
-                self.handle_data(' ')
+        if self._start_in_inner_table(tag):
             return
         if tag in self.PUSH:
             self.push(tag, self.PUSH[tag])
@@ -1199,6 +1208,17 @@ class _HTML(html.parser.HTMLParser):
             handler = getattr(self, '_start_' + tag, None)
             if handler:
                 handler(attributes)
+
+    def _start_in_inner_table(self, tag):
+        """True for a table inside a table and for its rows and cells: they make no CML, a cell a space"""
+        if tag == 'table' and 'table' in self.stack:
+            self.inner_tables += 1
+            return True
+        if tag in ('tr', 'td', 'th') and self.inner_tables:
+            if tag != 'tr':
+                self.handle_data(' ')
+            return True
+        return False
 
     def _start_title(self, _attributes):
         self.in_title = True
@@ -1460,17 +1480,24 @@ class _HTML(html.parser.HTMLParser):
         elif self.stack and self.stack[-1] == 'select':
             return
         elif self.pre:
-            if self.body and self.body[-1] == ('mono',) and data.startswith('\n'):
-                data = data[1:]       # HTML leaves out a line break right after <pre>
-            if data:
-                self.ops('text', data)
+            self._preformatted(data)
         elif data:
-            words = ' '.join(data.split())
-            text = (' ' if data[0].isspace() and not self.line_start else '') + words + \
-                (' ' if data[-1].isspace() and words else '')
-            if text:
-                self.ops('text', text)
-                self.line_start = False
+            self._words(data)
+
+    def _preformatted(self, data):
+        if self.body and self.body[-1] == ('mono',):
+            data = data.removeprefix('\n')     # HTML leaves out a line break right after <pre>
+        if data:
+            self.ops('text', data)
+
+    def _words(self, data):
+        """Text with its white space joined; none at the start of a line"""
+        words = ' '.join(data.split())
+        text = (' ' if data[0].isspace() and not self.line_start else '') + words + \
+            (' ' if data[-1].isspace() and words else '')
+        if text:
+            self.ops('text', text)
+            self.line_start = False
 
 
 def from_html(source, base_dir=None, base_url=None, image_loader=None):

@@ -3,6 +3,7 @@
 emulator backup (the zip file the emulator command save-backup writes), in the order they were made.
 Each memo starts with its line "MbxTest <date> <time> <test> <part>/<parts>". Exits with 1 when the
 backup has no Memo Pad database."""
+import itertools
 import struct
 import sys
 import zipfile
@@ -19,7 +20,7 @@ def memos(pdb):
     count = struct.unpack_from('>H', pdb, RECORD_COUNT_AT)[0]
     offsets = [struct.unpack_from('>I', pdb, RECORD_LIST_AT + RECORD_ENTRY_SIZE * i)[0] for i in range(count)]
     offsets.append(len(pdb))
-    for start, end in zip(offsets, offsets[1:]):
+    for start, end in itertools.pairwise(offsets):
         yield pdb[start:end].split(b'\0')[0]
 
 
