@@ -9987,7 +9987,8 @@ static void rds_decode_ert(rds_decoder_t *rds, const uint16_t *blocks,
 	}
 	
 	/* Save last-known-good state when complete */
-	if (ert_complete && (!rds->ert_has_complete || memcmp(rds->ert_dec_complete.ert, ert->ert, sizeof(ert->ert)))) {
+	if (ert_complete && (!rds->ert_has_complete || rds->ert_dec_complete.encoding != ert->encoding
+	 || memcmp(rds->ert_dec_complete.ert, ert->ert, sizeof(ert->ert)))) {
 		memcpy(&rds->ert_dec_complete, ert, sizeof(rds_ert_decoder_t));
 		rds->ert_has_complete = 1;
 		rds->ert_plus.text_tag_count = 0;

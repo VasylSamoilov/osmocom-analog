@@ -404,6 +404,26 @@ static void test_ert_rate(void)
 	}
 }
 
+/* The same bytes are another text when the announcement (3A) gives another encoding */
+static void test_ert_encoding(void)
+{
+	static rds_decoder_t dec;
+	const uint8_t status[4] = { RDS_STATUS_VALID, RDS_STATUS_VALID, RDS_STATUS_VALID, RDS_STATUS_VALID };
+	const uint16_t groups[2][4] = { { 0x1234, 0xC000, 0x4142, 0x4344 }, { 0x1234, 0xC001, 0x0D0D, 0x0D0D } };
+	rds_oda_app_t oda = { .aid = RDS_ODA_AID_ERT, .carrier_group = RDS_GROUP_12A };
+	static const uint16_t messages[3] = { RDS_ERT_3A_MSG_UTF8_LTR_E3, 0, RDS_ERT_3A_MSG_UTF8_LTR_E3 };
+	int step, i, good = 0;
+
+	for (step = 0; step < 3; step++) {
+		oda.message = messages[step];
+		for (i = 0; i < 2; i++)
+			rds_decode_ert(&dec, groups[i], status, &oda);
+		good += dec.ert_has_complete && !memcmp(dec.ert_dec_complete.ert, "ABCD\r", 5)
+		     && dec.ert_dec_complete.encoding == ((step == 1) ? RDS_ERT_ENCODING_UCS2 : RDS_ERT_ENCODING_UTF8);
+	}
+	check(good == 3, "the encoding of a complete text follows the announcement");
+}
+
 int main(void)
 {
 	loglevel = LOGL_ERROR;
@@ -415,6 +435,7 @@ int main(void)
 	test_sequence_goes_on();
 	test_rt_or_ert();
 	test_ert_rate();
+	test_ert_encoding();
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;
 }
