@@ -83,8 +83,8 @@ static long rx_dropped_0, tx_missing_0;
 static int rx_driver;  /* 0=none, 1=uhd, 2=soapy, 4=rtl (librtlsdr), 8=IQ file (sdr_file.c) */
 static struct {
 	int		asked;
-	sdr_gain_t	gain;
-} device_gain[2];	/* RX, TX: what the device answered since the last change */
+	sdr_front_end_t	set;
+} front_end[2];	/* RX, TX: what the device answered since the last change */
 /* an IQ file's end: every sample of it handed to the ring (the read thread),
  * then all of them read (sdr_read()): a run ends there (sdr_finished()), not
  * when the file is read while the ring still holds its last blocks */
@@ -1795,7 +1795,7 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 	/* Reset per-direction driver tracking */
 	tx_driver = 0;
 	rx_driver = 0;
-	memset(device_gain, 0, sizeof(device_gain));
+	memset(front_end, 0, sizeof(front_end));
 	/* the calibration store: the drivers report their devices as they open them */
 	sdr_cal_reset();
 
@@ -2138,6 +2138,7 @@ int sdr_set_rx_rate(void *inst, int rate)
 	} else {
 		sdr->rx_rate = rate;
 		sdr->samplerate = rate;
+		front_end[0].asked = 0;
 		sdr_config->samplerate = rate;
 		if (!sdr_config->bandwidth_given)
 			sdr_config->bandwidth = rate;
@@ -2186,30 +2187,31 @@ int sdr_set_tx_frequency(double freq)
 	return rc;
 }
 
-int sdr_get_gain(int tx, sdr_gain_t *gain)
+int sdr_get_front_end(int tx, sdr_front_end_t *f)
 {
-	sdr_gain_t *g = &device_gain[!!tx].gain;
+	sdr_front_end_t set = { .gain = NAN, .gain_min = NAN, .gain_max = NAN, .bandwidth = NAN };
 	int driver = tx ? tx_driver : rx_driver;
 	int rc = driver ? -ENOTSUP : -ENODEV;
 
-	if (!device_gain[!!tx].asked) {
+	if (!front_end[!!tx].asked) {
 #ifdef HAVE_UHD
 		if (driver == 1)
-			rc = uhd_get_gain(tx, &g->used, &g->min, &g->max);
+			rc = uhd_get_front_end(tx, &set);
 #endif
 #ifdef HAVE_SOAPY
 		if (driver == 2)
-			rc = soapy_get_gain(tx, &g->used, &g->min, &g->max);
+			rc = soapy_get_front_end(tx, &set);
 #endif
 #ifdef HAVE_RTLSDR
 		if (driver == 4)
-			rc = rtl_get_gain(&g->used, &g->min, &g->max);
+			rc = rtl_get_front_end(&set);
 #endif
 		if (rc < 0)
 			return rc;
-		device_gain[!!tx].asked = 1;
+		front_end[!!tx].set = set;
+		front_end[!!tx].asked = 1;
 	}
-	*gain = *g;
+	*f = front_end[!!tx].set;
 	return 0;
 }
 
@@ -2217,16 +2219,17 @@ int sdr_set_gain(int tx, double gain)
 {
 	int driver = tx ? tx_driver : rx_driver;
 	int automatic = (driver == 4 && gain == 0.0);
-	sdr_gain_t g;
+	sdr_front_end_t f;
 	int rc;
 
 	if (!isfinite(gain))
 		return -EINVAL;
-	rc = sdr_get_gain(tx, &g);
+	rc = sdr_get_front_end(tx, &f);
 	if (rc < 0)
 		return rc;
-	if (!automatic && (gain < g.min || gain > g.max))
+	if (!automatic && (gain < f.gain_min || gain > f.gain_max))
 		return -ERANGE;
+	rc = -ENOTSUP;
 #ifdef HAVE_UHD
 	if (driver == 1)
 		rc = uhd_set_gain(tx, gain);
@@ -2239,13 +2242,13 @@ int sdr_set_gain(int tx, double gain)
 	if (driver == 4)
 		rc = rtl_set_gain(gain);
 #endif
-	device_gain[!!tx].asked = 0;
+	front_end[!!tx].asked = 0;
 	if (rc < 0) {
 		LOGP(DSDR, LOGL_ERROR, "%s gain %.1f dB: the device refused it.\n", tx ? "TX" : "RX", gain);
 		return rc;
 	}
-	if (sdr_get_gain(tx, &g) == 0 && isfinite(g.used))
-		gain = g.used;
+	if (sdr_get_front_end(tx, &f) == 0 && isfinite(f.gain))
+		gain = f.gain;
 	if (tx)
 		sdr_config->tx_gain = gain;
 	else
@@ -2254,6 +2257,94 @@ int sdr_set_gain(int tx, double gain)
 		LOGP(DSDR, LOGL_NOTICE, "RX gain is automatic.\n");
 	else
 		LOGP(DSDR, LOGL_NOTICE, "%s gain is %.1f dB.\n", tx ? "TX" : "RX", gain);
+	return 0;
+}
+
+int sdr_set_bandwidth(int tx, double bandwidth)
+{
+	int driver = tx ? tx_driver : rx_driver;
+	sdr_front_end_t f;
+	int rc;
+
+	if (!isfinite(bandwidth) || bandwidth <= 0.0 || bandwidth > 4e9)
+		return -EINVAL;
+	rc = sdr_get_front_end(tx, &f);
+	if (rc < 0)
+		return rc;
+	rc = -ENOTSUP;
+#ifdef HAVE_UHD
+	if (driver == 1)
+		rc = uhd_set_bandwidth(tx, bandwidth);
+#endif
+#ifdef HAVE_SOAPY
+	if (driver == 2)
+		rc = soapy_set_bandwidth(tx, bandwidth);
+#endif
+#ifdef HAVE_RTLSDR
+	if (driver == 4)
+		rc = rtl_set_bandwidth(bandwidth);
+#endif
+	front_end[!!tx].asked = 0;
+	/* a tuner is set anew for it: as after a retune, the time line goes on */
+	if (!tx)
+		sdr_tl_continue(&tl_rx);
+	if (rc < 0) {
+		LOGP(DSDR, LOGL_ERROR, "%s bandwidth %.0f Hz: the device refused it.\n", tx ? "TX" : "RX", bandwidth);
+		return rc;
+	}
+	if (sdr_get_front_end(tx, &f) == 0 && isfinite(f.bandwidth))
+		bandwidth = f.bandwidth;
+	if (tx) {
+		sdr_config->tx_bandwidth = bandwidth;
+		sdr_config->tx_bandwidth_given = 1;
+	} else {
+		sdr_config->rx_bandwidth = bandwidth;
+		sdr_config->rx_bandwidth_given = 1;
+	}
+	LOGP(DSDR, LOGL_NOTICE, "%s bandwidth is %.0f Hz.\n", tx ? "TX" : "RX", bandwidth);
+	return 0;
+}
+
+int sdr_set_antenna(int tx, const char *antenna)
+{
+	static char in_use[2][64];
+	int driver = tx ? tx_driver : rx_driver;
+	sdr_front_end_t f;
+	char *name, *next;
+	int rc;
+
+	rc = sdr_get_front_end(tx, &f);
+	if (rc < 0)
+		return rc;
+	if (!f.antennas[0])
+		return -ENOTSUP;
+	/* as the device spells it */
+	for (name = strtok_r(f.antennas, " ", &next); name; name = strtok_r(NULL, " ", &next)) {
+		if (!strcasecmp(name, antenna))
+			break;
+	}
+	if (!name)
+		return -EINVAL;
+	rc = -ENOTSUP;
+#ifdef HAVE_UHD
+	if (driver == 1)
+		rc = uhd_set_antenna(tx, name);
+#endif
+#ifdef HAVE_SOAPY
+	if (driver == 2)
+		rc = soapy_set_antenna(tx, name);
+#endif
+	front_end[!!tx].asked = 0;
+	if (rc < 0) {
+		LOGP(DSDR, LOGL_ERROR, "%s antenna '%s': the device refused it.\n", tx ? "TX" : "RX", name);
+		return rc;
+	}
+	snprintf(in_use[!!tx], sizeof(in_use[0]), "%s", name);
+	if (tx)
+		sdr_config->tx_antenna = in_use[1];
+	else
+		sdr_config->rx_antenna = in_use[0];
+	LOGP(DSDR, LOGL_NOTICE, "%s antenna is '%s'.\n", tx ? "TX" : "RX", name);
 	return 0;
 }
 
@@ -3226,7 +3317,7 @@ void sdr_close(void *inst)
 
 	tx_driver = 0;
 	rx_driver = 0;
-	memset(device_gain, 0, sizeof(device_gain));
+	memset(front_end, 0, sizeof(front_end));
 
 	if (sdr) {
 		free(sdr->modbuff);

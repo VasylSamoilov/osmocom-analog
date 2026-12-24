@@ -26,6 +26,8 @@
 #include "sdr_cal.h"
 #include "rtl_centre.h"
 #include "sdr_priority.h"
+#include "../libsample/sample.h"
+#include "sdr.h"
 #include "rtl.h"
 
 extern int sdr_rx_overflow;
@@ -452,17 +454,22 @@ static int gain_steps(int *gains)
 	return (n > 0 && n <= 64) ? L.get_tuner_gains(dev, gains) : 0;
 }
 
-/* The gain in use and the range of the tuner (dB), NAN: automatic or not known; 0 or -errno */
-int rtl_get_gain(double *gain, double *min, double *max)
+/* What the tuner has set; 0 or -errno */
+int rtl_get_front_end(struct sdr_front_end *f)
 {
 	int gains[64], n;
 
 	if (!dev)
 		return -ENODEV;
 	n = gain_steps(gains);
-	*gain = manual_gain ? L.get_tuner_gain(dev) / 10.0 : NAN;
-	*min = (n > 0) ? gains[0] / 10.0 : NAN;
-	*max = (n > 0) ? gains[n - 1] / 10.0 : NAN;
+	if (manual_gain)
+		f->gain = L.get_tuner_gain(dev) / 10.0;
+	if (n > 0) {
+		f->gain_min = gains[0] / 10.0;
+		f->gain_max = gains[n - 1] / 10.0;
+	}
+	if (centre.bw > 0.0)
+		f->bandwidth = centre.bw;
 	return 0;
 }
 
@@ -488,6 +495,18 @@ int rtl_set_gain(double gain)
 	if (L.set_tuner_gain_mode(dev, 1) || L.set_tuner_gain(dev, best))
 		return -EIO;
 	manual_gain = 1;
+	return 0;
+}
+
+/* Another bandwidth of the tuner's filter (Hz) while the stream runs; 0 or -errno */
+int rtl_set_bandwidth(double bandwidth)
+{
+	if (!dev)
+		return -ENODEV;
+	if (L.set_tuner_bandwidth(dev, (uint32_t)bandwidth))
+		return -EIO;
+	centre.bw = bandwidth;
+	rtl_centre_update(&centre);
 	return 0;
 }
 

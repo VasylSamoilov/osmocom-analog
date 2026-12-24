@@ -1516,32 +1516,56 @@ static int set_rx_frequency(double frequency)
 	return 0;
 }
 
-/* The gain in use and the range of the device (dB); 0 or -errno */
-int uhd_get_gain(int tx, double *gain, double *min, double *max)
+/* What the device has set; 0 or -errno */
+int uhd_get_front_end(int tx, struct sdr_front_end *f)
 {
 	uhd_instance_t *inst = tx ? uhd_tx_inst : uhd_rx_inst;
+	uhd_string_vector_handle antennas;
 	uhd_meta_range_handle range;
 	uhd_error error;
+	char name[64];
+	size_t i, num = 0, n = 0;
 
 	if (!inst || !inst->usrp)
 		return -ENODEV;
 	if (uhd_meta_range_make(&range) != UHD_ERROR_NONE)
 		return -ENOMEM;
+	if (uhd_string_vector_make(&antennas) != UHD_ERROR_NONE) {
+		uhd_meta_range_free(&range);
+		return -ENOMEM;
+	}
 	pthread_mutex_lock(&uhd_ctl_lock);
 	if (tx) {
-		error = uhd_usrp_get_tx_gain(inst->usrp, inst->channel, "", gain);
+		error = uhd_usrp_get_tx_gain(inst->usrp, inst->channel, "", &f->gain);
 		if (!error)
 			error = uhd_usrp_get_tx_gain_range(inst->usrp, "", inst->channel, range);
+		if (uhd_usrp_get_tx_bandwidth(inst->usrp, inst->channel, &f->bandwidth))
+			f->bandwidth = NAN;
+		if (uhd_usrp_get_tx_antenna(inst->usrp, inst->channel, f->antenna, sizeof(f->antenna)))
+			f->antenna[0] = '\0';
+		if (uhd_usrp_get_tx_antennas(inst->usrp, inst->channel, &antennas) || uhd_string_vector_size(antennas, &num))
+			num = 0;
 	} else {
-		error = uhd_usrp_get_rx_gain(inst->usrp, inst->channel, "", gain);
+		error = uhd_usrp_get_rx_gain(inst->usrp, inst->channel, "", &f->gain);
 		if (!error)
 			error = uhd_usrp_get_rx_gain_range(inst->usrp, "", inst->channel, range);
+		if (uhd_usrp_get_rx_bandwidth(inst->usrp, inst->channel, &f->bandwidth))
+			f->bandwidth = NAN;
+		if (uhd_usrp_get_rx_antenna(inst->usrp, inst->channel, f->antenna, sizeof(f->antenna)))
+			f->antenna[0] = '\0';
+		if (uhd_usrp_get_rx_antennas(inst->usrp, inst->channel, &antennas) || uhd_string_vector_size(antennas, &num))
+			num = 0;
 	}
 	pthread_mutex_unlock(&uhd_ctl_lock);
 	if (!error)
-		error = uhd_meta_range_start(range, min);
+		error = uhd_meta_range_start(range, &f->gain_min);
 	if (!error)
-		error = uhd_meta_range_stop(range, max);
+		error = uhd_meta_range_stop(range, &f->gain_max);
+	for (i = 0; i < num && n < sizeof(f->antennas); i++) {
+		if (!uhd_string_vector_at(antennas, i, name, sizeof(name)))
+			n += snprintf(f->antennas + n, sizeof(f->antennas) - n, "%s%s", n ? " " : "", name);
+	}
+	uhd_string_vector_free(&antennas);
 	uhd_meta_range_free(&range);
 	return error ? -EIO : 0;
 }
@@ -1559,6 +1583,40 @@ int uhd_set_gain(int tx, double gain)
 		error = uhd_usrp_set_tx_gain(inst->usrp, gain, inst->channel, "");
 	else
 		error = uhd_usrp_set_rx_gain(inst->usrp, gain, inst->channel, "");
+	pthread_mutex_unlock(&uhd_ctl_lock);
+	return error ? -EIO : 0;
+}
+
+/* Another bandwidth while the stream runs; 0 or -errno */
+int uhd_set_bandwidth(int tx, double bandwidth)
+{
+	uhd_instance_t *inst = tx ? uhd_tx_inst : uhd_rx_inst;
+	uhd_error error;
+
+	if (!inst || !inst->usrp)
+		return -ENODEV;
+	pthread_mutex_lock(&uhd_ctl_lock);
+	if (tx)
+		error = uhd_usrp_set_tx_bandwidth(inst->usrp, bandwidth, inst->channel);
+	else
+		error = uhd_usrp_set_rx_bandwidth(inst->usrp, bandwidth, inst->channel);
+	pthread_mutex_unlock(&uhd_ctl_lock);
+	return error ? -EIO : 0;
+}
+
+/* Another antenna while the stream runs; 0 or -errno */
+int uhd_set_antenna(int tx, const char *antenna)
+{
+	uhd_instance_t *inst = tx ? uhd_tx_inst : uhd_rx_inst;
+	uhd_error error;
+
+	if (!inst || !inst->usrp)
+		return -ENODEV;
+	pthread_mutex_lock(&uhd_ctl_lock);
+	if (tx)
+		error = uhd_usrp_set_tx_antenna(inst->usrp, antenna, inst->channel);
+	else
+		error = uhd_usrp_set_rx_antenna(inst->usrp, antenna, inst->channel);
 	pthread_mutex_unlock(&uhd_ctl_lock);
 	return error ? -EIO : 0;
 }

@@ -111,7 +111,8 @@ typedef struct direction_cfg {
 
 typedef struct direction_status {
 	const char	*driver;
-	double		centre, band, lo, usable, gain_used, gain_min, gain_max;
+	double		centre, band, lo, usable, gain_used, gain_min, gain_max, bandwidth_used;
+	char		antenna_used[64], antennas[256];
 	int		stream_rate;
 	unsigned long	overflows, underflows, seq_errors, time_errors;
 	long		dropped, missing;
@@ -122,12 +123,14 @@ static const setting_t direction_settings[] = {
 	TEXT_SETTING(direction_cfg_t, args, "device arguments"),
 	TEXT_SETTING(direction_cfg_t, stream_args, "stream arguments"),
 	TEXT_SETTING(direction_cfg_t, tune_args, "tune arguments"),
-	TEXT_SETTING(direction_cfg_t, antenna, "empty: the device's default"),
+	{ .name = "antenna", .type = SETTING_STRING, .offset = offsetof(direction_cfg_t, antenna), .max = TEXT_MAX, .apply = SETTING_LIVE,
+	  .help = "one of antennas; empty: the device's default at the start" },
 	TEXT_SETTING(direction_cfg_t, clock_source, "empty: the device's default"),
 	SETTING(direction_cfg_t, rate, SETTING_INT, "S/s", "sample rate asked for"),
 	{ .name = "gain", .type = SETTING_DOUBLE, .offset = offsetof(direction_cfg_t, gain), .apply = SETTING_LIVE, .unit = "dB",
 	  .help = "within gain_min to gain_max; RTL-SDR: 0 is the automatic gain" },
-	SETTING(direction_cfg_t, bandwidth, SETTING_DOUBLE, "Hz", "analog bandwidth, 0: chosen by the program"),
+	{ .name = "bandwidth", .type = SETTING_DOUBLE, .offset = offsetof(direction_cfg_t, bandwidth), .apply = SETTING_LIVE, .unit = "Hz",
+	  .help = "analog bandwidth; 0: chosen by the program at its start" },
 	SETTING(direction_cfg_t, lo_offset, SETTING_DOUBLE, "Hz", "offset of the local oscillator asked for, 0: none or chosen by the program"),
 	SETTING(direction_cfg_t, ppm, SETTING_DOUBLE, "ppm", "frequency correction"),
 	SETTING(direction_cfg_t, upconverter, SETTING_DOUBLE, "Hz", "offset of an upconverter before the device"),
@@ -143,7 +146,10 @@ static const setting_t direction_settings[] = {
 	FIELD(direction_status_t, usable, CONTROL_DOUBLE, "Hz", "part of the stream without the slopes of the device's filters"), \
 	FIELD(direction_status_t, gain_used, CONTROL_DOUBLE, "dB", "gain of the device, unknown while it is automatic"), \
 	FIELD(direction_status_t, gain_min, CONTROL_DOUBLE, "dB", "lowest gain of the device"), \
-	FIELD(direction_status_t, gain_max, CONTROL_DOUBLE, "dB", "highest gain of the device")
+	FIELD(direction_status_t, gain_max, CONTROL_DOUBLE, "dB", "highest gain of the device"), \
+	FIELD(direction_status_t, bandwidth_used, CONTROL_DOUBLE, "Hz", "analog bandwidth of the device"), \
+	FIELD(direction_status_t, antenna_used, CONTROL_STRING, NULL, "antenna of the device"), \
+	FIELD(direction_status_t, antennas, CONTROL_STRING, NULL, "the device's antennas")
 
 static const control_field_t rx_fields[] = {
 	DIRECTION_FIELDS,
@@ -186,7 +192,7 @@ static void direction_get_cfg(void *obj, void *cfg)
 		copy_text(c->clock_source, s->clock_source);
 		c->rate = s->samplerate;
 	}
-	if (split && (obj ? s->tx_bandwidth_given : s->rx_bandwidth_given))
+	if (obj ? s->tx_bandwidth_given : s->rx_bandwidth_given)
 		c->bandwidth = obj ? s->tx_bandwidth : s->rx_bandwidth;
 	else if (s->bandwidth_given)
 		c->bandwidth = s->bandwidth;
@@ -196,12 +202,12 @@ static void direction_get_cfg(void *obj, void *cfg)
 		c->lo_offset = s->lo_offset;
 }
 
-/* The gain cannot be set on a file and on rpitx */
+/* A file and rpitx have none of the front end's settings, an RTL-SDR has no antennas */
 static enum setting_apply direction_apply_class(void *obj, const setting_t *s)
 {
-	sdr_gain_t gain;
+	sdr_front_end_t f;
 
-	if (!strcmp(s->name, "gain") && sdr_get_gain(obj != NULL, &gain) < 0)
+	if (s->apply == SETTING_LIVE && (sdr_get_front_end(obj != NULL, &f) < 0 || (!strcmp(s->name, "antenna") && !f.antennas[0])))
 		return SETTING_RESTART;
 	return s->apply;
 }
@@ -209,14 +215,60 @@ static enum setting_apply direction_apply_class(void *obj, const setting_t *s)
 static int direction_apply(void *obj, const void *cfg, char *why, size_t len)
 {
 	const direction_cfg_t *c = cfg;
-	sdr_gain_t gain;
-	int rc;
+	direction_cfg_t old = { .bandwidth = 0.0 };
+	const sdr_config_t before = *sdr_config;
+	sdr_front_end_t was;
+	int tx = (obj != NULL), rc;
 
-	rc = sdr_set_gain(obj != NULL, c->gain);
-	if (rc == -ERANGE && sdr_get_gain(obj != NULL, &gain) == 0)
-		snprintf(why, len, "gain: %g to %g dB on this device", gain.min, gain.max);
-	else if (rc < 0)
-		snprintf(why, len, "gain: the device refused it");
+	direction_get_cfg(obj, &old);
+	rc = sdr_get_front_end(tx, &was);
+	if (rc < 0)
+		return rc;
+	if (strcmp(c->antenna, old.antenna)) {
+		rc = sdr_set_antenna(tx, c->antenna);
+		if (rc < 0) {
+			if (rc == -EINVAL)
+				snprintf(why, len, "antenna: one of %s", was.antennas);
+			else
+				snprintf(why, len, "antenna: the device refused it");
+			return rc;
+		}
+	}
+	if (c->bandwidth != old.bandwidth) {
+		rc = sdr_set_bandwidth(tx, c->bandwidth);
+		if (rc < 0) {
+			snprintf(why, len, (rc == -EINVAL) ? "bandwidth: above 0 while the program runs" : "bandwidth: the device refused it");
+			goto undo_antenna;
+		}
+	}
+	if (c->gain != old.gain) {
+		rc = sdr_set_gain(tx, c->gain);
+		if (rc < 0) {
+			if (rc == -ERANGE)
+				snprintf(why, len, "gain: %g to %g dB on this device", was.gain_min, was.gain_max);
+			else
+				snprintf(why, len, "gain: the device refused it");
+			goto undo_bandwidth;
+		}
+	}
+	return 0;
+
+undo_bandwidth:
+	if (c->bandwidth != old.bandwidth)
+		sdr_set_bandwidth(tx, was.bandwidth);
+undo_antenna:
+	if (strcmp(c->antenna, old.antenna))
+		sdr_set_antenna(tx, was.antenna);
+	/* also that a value was left to the program or to the device */
+	if (tx) {
+		sdr_config->tx_antenna = before.tx_antenna;
+		sdr_config->tx_bandwidth = before.tx_bandwidth;
+		sdr_config->tx_bandwidth_given = before.tx_bandwidth_given;
+	} else {
+		sdr_config->rx_antenna = before.rx_antenna;
+		sdr_config->rx_bandwidth = before.rx_bandwidth;
+		sdr_config->rx_bandwidth_given = before.rx_bandwidth_given;
+	}
 	return rc;
 }
 
@@ -225,22 +277,28 @@ static void direction_get_status(void *obj, void *status)
 	direction_status_t *s = status;
 	const sdr_direction_state_t *d;
 	sdr_state_t state;
-	sdr_gain_t gain;
+	sdr_front_end_t f;
 
 	sdr_get_state(instance, &state);
 	d = obj ? &state.tx : &state.rx;
-	s->gain_used = s->gain_min = s->gain_max = NAN;
-	if (sdr_get_gain(obj != NULL, &gain) == 0) {
-		s->gain_used = gain.used;
-		s->gain_min = gain.min;
-		s->gain_max = gain.max;
-	}
 	s->driver = d->driver;
 	s->centre = d->centre;
 	s->band = (d->band != 0.0) ? d->band : NAN;
 	/* a file has none, the one of a backend is not known here */
 	s->lo = (d->rate && strcmp(d->driver ? d->driver : "", "file")) ? d->centre + d->lo_offset : NAN;
 	s->usable = (d->usable > 0.0) ? d->usable : NAN;
+	s->gain_used = s->gain_min = s->gain_max = s->bandwidth_used = NAN;
+	if (sdr_get_front_end(obj != NULL, &f) == 0) {
+		s->gain_used = f.gain;
+		s->gain_min = f.gain_min;
+		s->gain_max = f.gain_max;
+		s->bandwidth_used = f.bandwidth;
+		snprintf(s->antenna_used, sizeof(s->antenna_used), "%s", f.antenna);
+		snprintf(s->antennas, sizeof(s->antennas), "%s", f.antennas);
+		/* the analog filter is centred on the oscillator */
+		if (isfinite(s->usable) && isfinite(f.bandwidth))
+			s->usable = fmin(s->usable, fmax(0.0, f.bandwidth - 2.0 * fabs(d->lo_offset)));
+	}
 	s->stream_rate = d->rate;
 	s->overflows = state.rx_overflows;
 	s->underflows = state.tx_underflows;

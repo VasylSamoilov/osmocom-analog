@@ -58,7 +58,13 @@ What can be changed while the program runs:
 
 | address | what |
 |---|---|
-| `sdr/rx.gain`, `sdr/tx.gain` | the gain in dB, from `gain_min` to `gain_max` of the device, which may round it (the answer has the value in use); not on an IQ file and on rpitx. With `--sdr-rx-rtl` 0 is the automatic gain |
+| `sdr/rx.gain`, `sdr/tx.gain` | the gain in dB, from `gain_min` to `gain_max` of the device. With `--sdr-rx-rtl` 0 is the automatic gain |
+| `sdr/rx.bandwidth`, `sdr/tx.bandwidth` | the analog filter in Hz; a device may lose or disturb some samples while it sets the filter |
+| `sdr/rx.antenna`, `sdr/tx.antenna` | one of `antennas`; not with `--sdr-rx-rtl` |
+
+A device may round a value: the answer has the one in use. None of these exist on an IQ file and on
+rpitx. Several settings of a component can be given as one change
+(`osmo-ctl osmoradio set sdr/rx antenna=RX2 gain=40`): if one is refused, none is changed.
 
 `osmo-ctl <program> list sdr` shows it for the device in use: `restart` stands at what can only be
 given at the start.

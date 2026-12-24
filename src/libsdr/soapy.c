@@ -49,6 +49,8 @@
 #include <SoapySDR/Formats.h>
 #include <SoapySDR/Errors.h>
 #include <SoapySDR/Time.h>
+#include "../libsample/sample.h"
+#include "sdr.h"
 #include "soapy.h"
 #include "sdr_config.h"
 #include "sdr_cal.h"
@@ -1011,22 +1013,36 @@ int soapy_set_rx_rate(double rate, double bandwidth)
 	return 0;
 }
 
-/* The gain in use and the range of the device (dB), NAN: automatic or not known; 0 or -errno */
-int soapy_get_gain(int tx, double *gain, double *min, double *max)
+/* What the device has set; 0 or -errno */
+int soapy_get_front_end(int tx, struct sdr_front_end *f)
 {
 	soapy_instance_t *inst = tx ? soapy_tx_inst : soapy_rx_inst;
 	int direction = tx ? SOAPY_SDR_TX : SOAPY_SDR_RX;
 	SoapySDRRange range;
+	char **antennas, *name;
+	size_t i, num = 0, n = 0;
 
 	if (!inst || !inst->sdr)
 		return -ENODEV;
-	*gain = SoapySDRDevice_getGain(inst->sdr, direction, inst->channel);
+	f->gain = SoapySDRDevice_getGain(inst->sdr, direction, inst->channel);
 	if (!tx && SoapySDRDevice_hasGainMode(inst->sdr, direction, inst->channel)
 	 && SoapySDRDevice_getGainMode(inst->sdr, direction, inst->channel))
-		*gain = NAN;
+		f->gain = NAN;
 	range = SoapySDRDevice_getGainRange(inst->sdr, direction, inst->channel);
-	*min = (range.maximum > range.minimum) ? range.minimum : NAN;
-	*max = (range.maximum > range.minimum) ? range.maximum : NAN;
+	if (range.maximum > range.minimum) {
+		f->gain_min = range.minimum;
+		f->gain_max = range.maximum;
+	}
+	f->bandwidth = SoapySDRDevice_getBandwidth(inst->sdr, direction, inst->channel);
+	if (f->bandwidth <= 0.0)
+		f->bandwidth = NAN;
+	name = SoapySDRDevice_getAntenna(inst->sdr, direction, inst->channel);
+	snprintf(f->antenna, sizeof(f->antenna), "%s", soapy_str(name));
+	free(name);
+	antennas = SoapySDRDevice_listAntennas(inst->sdr, direction, inst->channel, &num);
+	for (i = 0; antennas && i < num && n < sizeof(f->antennas); i++)
+		n += snprintf(f->antennas + n, sizeof(f->antennas) - n, "%s%s", n ? " " : "", antennas[i]);
+	SoapySDRStrings_clear(&antennas, num);
 	return 0;
 }
 
@@ -1043,6 +1059,32 @@ int soapy_set_gain(int tx, double gain)
 	 && SoapySDRDevice_setGainMode(inst->sdr, direction, inst->channel, false) != 0)
 		return -EIO;
 	return SoapySDRDevice_setGain(inst->sdr, direction, inst->channel, gain) ? -EIO : 0;
+}
+
+/* Another analog bandwidth (Hz) while the stream runs; 0 or -errno */
+int soapy_set_bandwidth(int tx, double bandwidth)
+{
+	soapy_instance_t *inst = tx ? soapy_tx_inst : soapy_rx_inst;
+
+	if (!inst || !inst->sdr)
+		return -ENODEV;
+	if (SoapySDRDevice_setBandwidth(inst->sdr, tx ? SOAPY_SDR_TX : SOAPY_SDR_RX, inst->channel, bandwidth))
+		return -EIO;
+	if (!tx) {
+		inst->rtl.bw = bandwidth;
+		soapy_rtl_update(inst);
+	}
+	return 0;
+}
+
+/* Another antenna while the stream runs; 0 or -errno */
+int soapy_set_antenna(int tx, const char *antenna)
+{
+	soapy_instance_t *inst = tx ? soapy_tx_inst : soapy_rx_inst;
+
+	if (!inst || !inst->sdr)
+		return -ENODEV;
+	return SoapySDRDevice_setAntenna(inst->sdr, tx ? SOAPY_SDR_TX : SOAPY_SDR_RX, inst->channel, antenna) ? -EIO : 0;
 }
 
 int soapy_set_rx_frequency(double frequency)
