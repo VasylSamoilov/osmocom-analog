@@ -492,7 +492,7 @@ static void init_software_clock(uhd_instance_t *inst)
 	LOGP(DUHD, LOGL_NOTICE, "Using software clock for TX-only mode (may drift relative to SDR sample clock)\n");
 }
 
-static int uhd_open_device(size_t channel, const char *_device_args, const char *_stream_args, const char *_tune_args, const char *tx_antenna, const char *rx_antenna, const char *clock_source, double tx_frequency, double rx_frequency, double lo_offset, double rate, double tx_gain, double rx_gain, double bandwidth, int timestamps)
+static int uhd_open_device(size_t channel, const char *_device_args, const char *_stream_args, const char *_tune_args, const char *tx_antenna, const char *rx_antenna, const char *clock_source, double tx_frequency, double rx_frequency, double lo_offset, double rate, double tx_gain, double rx_gain, double tx_bandwidth, double rx_bandwidth, int timestamps)
 {
 	uhd_error error;
 	double got_frequency, got_rate, got_gain, got_bandwidth;
@@ -805,8 +805,8 @@ static int uhd_open_device(size_t channel, const char *_device_args, const char 
 		}
 
 		/* set bandwidth */
-		if (uhd_usrp_set_tx_bandwidth(inst->usrp, bandwidth, channel) != 0) {
-			LOGP(DUHD, LOGL_ERROR, "Failed to set TX bandwidth to %.0f Hz\n", bandwidth);
+		if (uhd_usrp_set_tx_bandwidth(inst->usrp, tx_bandwidth, channel) != 0) {
+			LOGP(DUHD, LOGL_ERROR, "Failed to set TX bandwidth to %.0f Hz\n", tx_bandwidth);
 			uhd_tx_inst = uhd_rx_inst = inst;
 			uhd_close();
 			return -EIO;
@@ -820,8 +820,8 @@ static int uhd_open_device(size_t channel, const char *_device_args, const char 
 			uhd_close();
 			return -EIO;
 		}
-		if (fabs(got_bandwidth - bandwidth) > 100.0) {
-			LOGP(DUHD, LOGL_ERROR, "Given TX bandwidth %.0f Hz is not supported, try %.0f Hz\n", bandwidth, got_bandwidth);
+		if (fabs(got_bandwidth - tx_bandwidth) > 100.0) {
+			LOGP(DUHD, LOGL_ERROR, "Given TX bandwidth %.0f Hz is not supported, try %.0f Hz\n", tx_bandwidth, got_bandwidth);
 			uhd_tx_inst = uhd_rx_inst = inst;
 			uhd_close();
 			return -EINVAL;
@@ -1037,8 +1037,8 @@ static int uhd_open_device(size_t channel, const char *_device_args, const char 
 		}
 
 		/* set bandwidth */
-		if (uhd_usrp_set_rx_bandwidth(inst->usrp, bandwidth, channel) != 0) {
-			LOGP(DUHD, LOGL_ERROR, "Failed to set RX bandwidth to %.0f Hz\n", bandwidth);
+		if (uhd_usrp_set_rx_bandwidth(inst->usrp, rx_bandwidth, channel) != 0) {
+			LOGP(DUHD, LOGL_ERROR, "Failed to set RX bandwidth to %.0f Hz\n", rx_bandwidth);
 			uhd_tx_inst = uhd_rx_inst = inst;
 			uhd_close();
 			return -EIO;
@@ -1052,8 +1052,8 @@ static int uhd_open_device(size_t channel, const char *_device_args, const char 
 			uhd_close();
 			return -EIO;
 		}
-		if (fabs(got_bandwidth - bandwidth) > 100.0) {
-			LOGP(DUHD, LOGL_ERROR, "Given RX bandwidth %.0f Hz is not supported, try %.0f Hz\n", bandwidth, got_bandwidth);
+		if (fabs(got_bandwidth - rx_bandwidth) > 100.0) {
+			LOGP(DUHD, LOGL_ERROR, "Given RX bandwidth %.0f Hz is not supported, try %.0f Hz\n", rx_bandwidth, got_bandwidth);
 			uhd_tx_inst = uhd_rx_inst = inst;
 			uhd_close();
 			return -EINVAL;
@@ -1255,7 +1255,7 @@ static int uhd_tx_probe(char *what, size_t len)
 /* Open the device. With TX, one probe write: a device whose TX does not
  * respond (its USB transfer broken, a state it keeps across processes
  * until it is reset) is reset on USB and opened again, once. */
-int uhd_open(size_t channel, const char *_device_args, const char *_stream_args, const char *_tune_args, const char *tx_antenna, const char *rx_antenna, const char *clock_source, double tx_frequency, double rx_frequency, double lo_offset, double rate, double tx_gain, double rx_gain, double bandwidth, int timestamps)
+int uhd_open(size_t channel, const char *_device_args, const char *_stream_args, const char *_tune_args, const char *tx_antenna, const char *rx_antenna, const char *clock_source, double tx_frequency, double rx_frequency, double lo_offset, double rate, double tx_gain, double rx_gain, double tx_bandwidth, double rx_bandwidth, int timestamps)
 {
 	char what[256], serial[64], args[1024];
 	int rc;
@@ -1284,7 +1284,7 @@ int uhd_open(size_t channel, const char *_device_args, const char *_stream_args,
 
 	/* (a second open replaces the instance: its thread first) */
 	uhd_ctl_stop();
-	rc = uhd_open_device(channel, _device_args, _stream_args, _tune_args, tx_antenna, rx_antenna, clock_source, tx_frequency, rx_frequency, lo_offset, rate, tx_gain, rx_gain, bandwidth, timestamps);
+	rc = uhd_open_device(channel, _device_args, _stream_args, _tune_args, tx_antenna, rx_antenna, clock_source, tx_frequency, rx_frequency, lo_offset, rate, tx_gain, rx_gain, tx_bandwidth, rx_bandwidth, timestamps);
 	if (rc < 0)
 		return rc;
 	if (tx_frequency == 0.0 || !uhd_tx_probe(what, sizeof(what))) {
@@ -1300,7 +1300,7 @@ int uhd_open(size_t channel, const char *_device_args, const char *_stream_args,
 		LOGP(DUHD, LOGL_ERROR, "TX does not respond and the device cannot be reset (not a USB device?)\n");
 		return -EIO;
 	}
-	rc = uhd_open_device(channel, _device_args, _stream_args, _tune_args, tx_antenna, rx_antenna, clock_source, tx_frequency, rx_frequency, lo_offset, rate, tx_gain, rx_gain, bandwidth, timestamps);
+	rc = uhd_open_device(channel, _device_args, _stream_args, _tune_args, tx_antenna, rx_antenna, clock_source, tx_frequency, rx_frequency, lo_offset, rate, tx_gain, rx_gain, tx_bandwidth, rx_bandwidth, timestamps);
 	if (rc < 0)
 		return rc;
 	if (uhd_tx_probe(what, sizeof(what))) {

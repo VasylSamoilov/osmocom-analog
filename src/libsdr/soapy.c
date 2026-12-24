@@ -399,7 +399,7 @@ static int soapy_tune(soapy_instance_t *inst, int direction, double frequency)
 	return 0;
 }
 
-int soapy_open(size_t channel, const char *_device_args, const char *_stream_args, const char *_tune_args, const char *tx_antenna, const char *rx_antenna, const char *clock_source, double tx_frequency, double rx_frequency, double lo_offset, double rate, double tx_gain, double rx_gain, double bandwidth, int timestamps)
+int soapy_open(size_t channel, const char *_device_args, const char *_stream_args, const char *_tune_args, const char *tx_antenna, const char *rx_antenna, const char *clock_source, double tx_frequency, double rx_frequency, double lo_offset, double rate, double tx_gain, double rx_gain, double tx_bandwidth, double rx_bandwidth, int timestamps)
 {
 	double got_rate, got_gain, got_bandwidth;
 	const char *got_antenna, *got_clock;
@@ -698,9 +698,9 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 		}
 
 		/* set bandwidth */
-		if (bandwidth > 0.0) {
-		if (SoapySDRDevice_setBandwidth(inst->sdr, SOAPY_SDR_RX, channel, bandwidth) != 0) {
-			LOGP(DSOAPY, LOGL_ERROR, "Failed to set RX bandwidth to %.0f Hz\n", bandwidth);
+		if (rx_bandwidth > 0.0) {
+		if (SoapySDRDevice_setBandwidth(inst->sdr, SOAPY_SDR_RX, channel, rx_bandwidth) != 0) {
+			LOGP(DSOAPY, LOGL_ERROR, "Failed to set RX bandwidth to %.0f Hz\n", rx_bandwidth);
 			assign_instance_for_cleanup(inst, tx_frequency, rx_frequency);
 			soapy_close();
 			return -EIO;
@@ -708,12 +708,12 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 
 		/* see what bandwidth actually is */
 		got_bandwidth = SoapySDRDevice_getBandwidth(inst->sdr, SOAPY_SDR_RX, channel);
-		if (readback_off("RX bandwidth", got_bandwidth, bandwidth, 100.0)) {
-			LOGP(DSOAPY, LOGL_NOTICE, "Given RX bandwidth %.0f Hz is not supported by device (got %.0f Hz), continuing anyway\n", bandwidth, got_bandwidth);
+		if (readback_off("RX bandwidth", got_bandwidth, rx_bandwidth, 100.0)) {
+			LOGP(DSOAPY, LOGL_NOTICE, "Given RX bandwidth %.0f Hz is not supported by device (got %.0f Hz), continuing anyway\n", rx_bandwidth, got_bandwidth);
 		}
 		}
 		inst->rtl.freq = rx_frequency;
-		inst->rtl.bw = bandwidth;
+		inst->rtl.bw = rx_bandwidth;
 		soapy_rtl_update(inst);
 
 		/* set up streamer */
@@ -837,9 +837,9 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 		}
 
 		/* set bandwidth */
-		if (bandwidth > 0.0) {
-		if (SoapySDRDevice_setBandwidth(inst->sdr, SOAPY_SDR_TX, channel, bandwidth) != 0) {
-			LOGP(DSOAPY, LOGL_ERROR, "Failed to set TX bandwidth to %.0f Hz\n", bandwidth);
+		if (tx_bandwidth > 0.0) {
+		if (SoapySDRDevice_setBandwidth(inst->sdr, SOAPY_SDR_TX, channel, tx_bandwidth) != 0) {
+			LOGP(DSOAPY, LOGL_ERROR, "Failed to set TX bandwidth to %.0f Hz\n", tx_bandwidth);
 			assign_instance_for_cleanup(inst, tx_frequency, rx_frequency);
 			soapy_close();
 			return -EIO;
@@ -847,8 +847,8 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 
 		/* see what bandwidth actually is */
 		got_bandwidth = SoapySDRDevice_getBandwidth(inst->sdr, SOAPY_SDR_TX, channel);
-		if (readback_off("TX bandwidth", got_bandwidth, bandwidth, 100.0)) {
-			LOGP(DSOAPY, LOGL_NOTICE, "Given TX bandwidth %.0f Hz is not supported by device (got %.0f Hz), continuing anyway\n", bandwidth, got_bandwidth);
+		if (readback_off("TX bandwidth", got_bandwidth, tx_bandwidth, 100.0)) {
+			LOGP(DSOAPY, LOGL_NOTICE, "Given TX bandwidth %.0f Hz is not supported by device (got %.0f Hz), continuing anyway\n", tx_bandwidth, got_bandwidth);
 		}
 		}
 

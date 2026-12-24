@@ -547,8 +547,12 @@ static double lo_bandwidth(const char *dir, double bw, int given, const sdr_lo_p
 	return need;
 }
 
-static double unified_bandwidth(sdr_t *sdr, int tx, int rx)
+/* One device: the bandwidth given for this direction (for_tx), or the same for both */
+static double unified_bandwidth(sdr_t *sdr, int tx, int rx, int for_tx)
 {
+	if (for_tx ? sdr_config->tx_bandwidth_given : sdr_config->rx_bandwidth_given)
+		return for_tx ? sdr_config->tx_bandwidth : sdr_config->rx_bandwidth;
+
 	double t = tx ? lo_bandwidth("TX", sdr_config->bandwidth, sdr_config->bandwidth_given, &sdr->lo_tx, sdr->tx_rate, sdr->rule_tx, sdr->span_tx) : 0.0;
 	double r = rx ? lo_bandwidth("RX", sdr_config->bandwidth, sdr_config->bandwidth_given, &sdr->lo_rx, sdr->rx_rate, sdr->rule_rx, sdr->span_rx) : 0.0;
 
@@ -1223,10 +1227,10 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 		 * filter is widened with it); the automatic one only where a bandwidth given is wide
 		 * enough for it (the --limesdr presets: 15 MHz at 5 MS/s) - whether the device can
 		 * apply one is only known at open, and an unwidened filter tilts the band */
-		double tx_bw = (split && sdr_config->tx_bandwidth_given) ? sdr_config->tx_bandwidth : sdr_config->bandwidth;
-		double rx_bw = (split && sdr_config->rx_bandwidth_given) ? sdr_config->rx_bandwidth : sdr_config->bandwidth;
-		int tx_bw_given = sdr_config->bandwidth_given || (split && sdr_config->tx_bandwidth_given);
-		int rx_bw_given = sdr_config->bandwidth_given || (split && sdr_config->rx_bandwidth_given);
+		double tx_bw = sdr_config->tx_bandwidth_given ? sdr_config->tx_bandwidth : sdr_config->bandwidth;
+		double rx_bw = sdr_config->rx_bandwidth_given ? sdr_config->rx_bandwidth : sdr_config->bandwidth;
+		int tx_bw_given = sdr_config->bandwidth_given || sdr_config->tx_bandwidth_given;
+		int rx_bw_given = sdr_config->bandwidth_given || sdr_config->rx_bandwidth_given;
 		int tx_wide = tx_bw_given && tx_bw >= sdr->tx_rate + 2.0 * fabs(sdr_lo_offset_auto(sdr->tx_rate));
 		int rx_wide = rx_bw_given && rx_bw >= sdr->rx_rate + 2.0 * fabs(sdr_lo_offset_auto(sdr->rx_rate));
 		int tx_applies = tx_uhd || (!sdr_tx_is_rpitx() && (tx_given || tx_wide));
@@ -1900,7 +1904,7 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 		/* Split mode: open TX and RX devices independently, possibly with different drivers */
 #ifdef HAVE_UHD
 		if (sdr_config->tx_uhd) {
-			rc = uhd_open(sdr_config->tx_channel, sdr_config->tx_device_args, sdr_config->tx_stream_args, sdr_config->tx_tune_args, sdr_config->tx_antenna, NULL, sdr_config->tx_clock_source, actual_tx_center, 0.0, sdr->lo_tx.lo_offset, (double)sdr_config->tx_samplerate, sdr_config->tx_gain, 0.0, lo_bandwidth("TX", sdr_config->tx_bandwidth, sdr_config->tx_bandwidth_given || sdr_config->bandwidth_given, &sdr->lo_tx, sdr->tx_rate, sdr->rule_tx, sdr->span_tx), sdr_config->timestamps);
+			rc = uhd_open(sdr_config->tx_channel, sdr_config->tx_device_args, sdr_config->tx_stream_args, sdr_config->tx_tune_args, sdr_config->tx_antenna, NULL, sdr_config->tx_clock_source, actual_tx_center, 0.0, sdr->lo_tx.lo_offset, (double)sdr_config->tx_samplerate, sdr_config->tx_gain, 0.0, lo_bandwidth("TX", sdr_config->tx_bandwidth, sdr_config->tx_bandwidth_given || sdr_config->bandwidth_given, &sdr->lo_tx, sdr->tx_rate, sdr->rule_tx, sdr->span_tx), 0.0, sdr_config->timestamps);
 			if (rc)
 				goto error;
 			tx_driver = 1;
@@ -1908,7 +1912,7 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 #endif
 #ifdef HAVE_SOAPY
 		if (sdr_config->tx_soapy) {
-			rc = soapy_open(sdr_config->tx_channel, sdr_config->tx_device_args, sdr_config->tx_stream_args, sdr_config->tx_tune_args, sdr_config->tx_antenna, NULL, sdr_config->tx_clock_source, actual_tx_center, 0.0, sdr->lo_tx.lo_offset, (double)sdr_config->tx_samplerate, sdr_config->tx_gain, 0.0, lo_bandwidth("TX", sdr_config->tx_bandwidth, sdr_config->tx_bandwidth_given || sdr_config->bandwidth_given, &sdr->lo_tx, sdr->tx_rate, sdr->rule_tx, sdr->span_tx), sdr_config->timestamps);
+			rc = soapy_open(sdr_config->tx_channel, sdr_config->tx_device_args, sdr_config->tx_stream_args, sdr_config->tx_tune_args, sdr_config->tx_antenna, NULL, sdr_config->tx_clock_source, actual_tx_center, 0.0, sdr->lo_tx.lo_offset, (double)sdr_config->tx_samplerate, sdr_config->tx_gain, 0.0, lo_bandwidth("TX", sdr_config->tx_bandwidth, sdr_config->tx_bandwidth_given || sdr_config->bandwidth_given, &sdr->lo_tx, sdr->tx_rate, sdr->rule_tx, sdr->span_tx), 0.0, sdr_config->timestamps);
 			if (!rc)
 				rc = soapy_lo_check(sdr);
 			if (rc)
@@ -1934,7 +1938,7 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 #endif
 #ifdef HAVE_UHD
 		if (sdr_config->rx_uhd) {
-			rc = uhd_open(sdr_config->rx_channel, sdr_config->rx_device_args, sdr_config->rx_stream_args, sdr_config->rx_tune_args, NULL, sdr_config->rx_antenna, sdr_config->rx_clock_source, 0.0, actual_rx_center, sdr->lo_rx.lo_offset, (double)sdr_config->rx_samplerate, 0.0, sdr_config->rx_gain, lo_bandwidth("RX", sdr_config->rx_bandwidth, sdr_config->rx_bandwidth_given || sdr_config->bandwidth_given, &sdr->lo_rx, sdr->rx_rate, sdr->rule_rx, sdr->span_rx), sdr_config->timestamps);
+			rc = uhd_open(sdr_config->rx_channel, sdr_config->rx_device_args, sdr_config->rx_stream_args, sdr_config->rx_tune_args, NULL, sdr_config->rx_antenna, sdr_config->rx_clock_source, 0.0, actual_rx_center, sdr->lo_rx.lo_offset, (double)sdr_config->rx_samplerate, 0.0, sdr_config->rx_gain, 0.0, lo_bandwidth("RX", sdr_config->rx_bandwidth, sdr_config->rx_bandwidth_given || sdr_config->bandwidth_given, &sdr->lo_rx, sdr->rx_rate, sdr->rule_rx, sdr->span_rx), sdr_config->timestamps);
 			if (rc)
 				goto error;
 			rx_driver = 1;
@@ -1942,7 +1946,7 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 #endif
 #ifdef HAVE_SOAPY
 		if (sdr_config->rx_soapy) {
-			rc = soapy_open(sdr_config->rx_channel, sdr_config->rx_device_args, sdr_config->rx_stream_args, sdr_config->rx_tune_args, NULL, sdr_config->rx_antenna, sdr_config->rx_clock_source, 0.0, actual_rx_center, sdr->lo_rx.lo_offset, (double)sdr_config->rx_samplerate, 0.0, sdr_config->rx_gain, lo_bandwidth("RX", sdr_config->rx_bandwidth, sdr_config->rx_bandwidth_given || sdr_config->bandwidth_given, &sdr->lo_rx, sdr->rx_rate, sdr->rule_rx, sdr->span_rx), sdr_config->timestamps);
+			rc = soapy_open(sdr_config->rx_channel, sdr_config->rx_device_args, sdr_config->rx_stream_args, sdr_config->rx_tune_args, NULL, sdr_config->rx_antenna, sdr_config->rx_clock_source, 0.0, actual_rx_center, sdr->lo_rx.lo_offset, (double)sdr_config->rx_samplerate, 0.0, sdr_config->rx_gain, 0.0, lo_bandwidth("RX", sdr_config->rx_bandwidth, sdr_config->rx_bandwidth_given || sdr_config->bandwidth_given, &sdr->lo_rx, sdr->rx_rate, sdr->rule_rx, sdr->span_rx), sdr_config->timestamps);
 			if (!rc)
 				rc = soapy_lo_check(sdr);
 			if (rc)
@@ -1962,7 +1966,7 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 		/* Single-device mode (including TX-only / RX-only): existing dispatch */
 #ifdef HAVE_UHD
 		if (sdr_config->uhd) {
-			rc = uhd_open(sdr_config->channel, sdr_config->device_args, sdr_config->stream_args, sdr_config->tune_args, sdr_config->tx_antenna, sdr_config->rx_antenna, sdr_config->clock_source, actual_tx_center, actual_rx_center, (actual_rx_center != 0.0) ? sdr->lo_rx.lo_offset : sdr->lo_tx.lo_offset, sdr_config->samplerate, sdr_config->tx_gain, sdr_config->rx_gain, unified_bandwidth(sdr, actual_tx_center != 0.0, actual_rx_center != 0.0), sdr_config->timestamps);
+			rc = uhd_open(sdr_config->channel, sdr_config->device_args, sdr_config->stream_args, sdr_config->tune_args, sdr_config->tx_antenna, sdr_config->rx_antenna, sdr_config->clock_source, actual_tx_center, actual_rx_center, (actual_rx_center != 0.0) ? sdr->lo_rx.lo_offset : sdr->lo_tx.lo_offset, sdr_config->samplerate, sdr_config->tx_gain, sdr_config->rx_gain, unified_bandwidth(sdr, actual_tx_center != 0.0, actual_rx_center != 0.0, 1), unified_bandwidth(sdr, actual_tx_center != 0.0, actual_rx_center != 0.0, 0), sdr_config->timestamps);
 			if (rc)
 				goto error;
 			if (actual_tx_center != 0.0)
@@ -1973,7 +1977,7 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 #endif
 #ifdef HAVE_SOAPY
 		if (sdr_config->soapy) {
-			rc = soapy_open(sdr_config->channel, sdr_config->device_args, sdr_config->stream_args, sdr_config->tune_args, sdr_config->tx_antenna, sdr_config->rx_antenna, sdr_config->clock_source, actual_tx_center, actual_rx_center, (actual_rx_center != 0.0) ? sdr->lo_rx.lo_offset : sdr->lo_tx.lo_offset, sdr_config->samplerate, sdr_config->tx_gain, sdr_config->rx_gain, unified_bandwidth(sdr, actual_tx_center != 0.0, actual_rx_center != 0.0), sdr_config->timestamps);
+			rc = soapy_open(sdr_config->channel, sdr_config->device_args, sdr_config->stream_args, sdr_config->tune_args, sdr_config->tx_antenna, sdr_config->rx_antenna, sdr_config->clock_source, actual_tx_center, actual_rx_center, (actual_rx_center != 0.0) ? sdr->lo_rx.lo_offset : sdr->lo_tx.lo_offset, sdr_config->samplerate, sdr_config->tx_gain, sdr_config->rx_gain, unified_bandwidth(sdr, actual_tx_center != 0.0, actual_rx_center != 0.0, 1), unified_bandwidth(sdr, actual_tx_center != 0.0, actual_rx_center != 0.0, 0), sdr_config->timestamps);
 			if (!rc)
 				rc = soapy_lo_check(sdr);
 			if (rc)
@@ -2003,7 +2007,7 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 #ifdef HAVE_RTLSDR
 		/* RX only (sdr_configure() made it so) */
 		if (sdr_config->rtl && actual_rx_center != 0.0) {
-			rc = rtl_open(sdr_config->device_args, actual_rx_center, (double)sdr_config->samplerate, sdr_config->rx_gain, unified_bandwidth(sdr, 0, 1), sdr->lo_rx.lo_offset);
+			rc = rtl_open(sdr_config->device_args, actual_rx_center, (double)sdr_config->samplerate, sdr_config->rx_gain, unified_bandwidth(sdr, 0, 1, 0), sdr->lo_rx.lo_offset);
 			if (rc)
 				goto error;
 			rx_driver = 4;
@@ -2195,7 +2199,7 @@ static int set_device_rx_rate(int __attribute__((unused)) rate)
 {
 	int rc = -ENOTSUP;
 #if defined(HAVE_UHD) || defined(HAVE_SOAPY) || defined(HAVE_RTLSDR)
-	double bw = sdr_config->bandwidth_given ? 0.0 : (double)rate;
+	double bw = (sdr_config->bandwidth_given || sdr_config->rx_bandwidth_given) ? 0.0 : (double)rate;
 #endif
 #ifdef HAVE_UHD
 	if (rx_driver == 1)

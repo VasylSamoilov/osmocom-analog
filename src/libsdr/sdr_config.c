@@ -171,7 +171,7 @@ void sdr_config_print_help(void)
 	printf("    --sdr-tx-samplerate <rate>\n");
 	printf("        TX sample rate\n");
 	printf("    --sdr-tx-bandwidth <Hz>\n");
-	printf("        TX IF bandwidth\n");
+	printf("        TX IF bandwidth, also with one device for both directions\n");
 	printf("    --sdr-tx-lo-offset <Hz>\n");
 	printf("        TX LO frequency offset (default: automatic, as --sdr-lo-offset)\n");
 	printf("    --sdr-rx-device-args <args>\n");
@@ -179,7 +179,7 @@ void sdr_config_print_help(void)
 	printf("    --sdr-rx-samplerate <rate>\n");
 	printf("        RX sample rate\n");
 	printf("    --sdr-rx-bandwidth <Hz>\n");
-	printf("        RX IF bandwidth\n");
+	printf("        RX IF bandwidth, also with one device for both directions\n");
 	printf("    --sdr-rx-lo-offset <Hz>\n");
 	printf("        RX LO frequency offset (default: automatic, as --sdr-lo-offset)\n");
 	printf("\n  Mode options:\n");
