@@ -564,7 +564,7 @@ void main_mobile_print_help(const char *arg0, const char *ext_usage)
 	printf("    --echo-hangover <ms>\n");
 	printf("        Set hangover time to prevent rapid switching (default: %d ms).\n", echo_suppressor_config.hangover_ms);
 	printf("    --echo-delay <ms>\n");
-	printf("        Set SDR roundtrip delay for echo detection (default: 160, max: 500).\n");
+	printf("        Set SDR roundtrip delay for echo detection (default: 160, max: %d).\n", ECHO_DELAY_MAX_MS);
 	printf("        Use this in SDR environments where echo arrives delayed.\n");
 	printf("        Typical values: 100-200ms for PlutoSDR, 50-100ms for LimeSDR.\n");
 	printf("        Without this option, the delay is measured during the call and used.\n");
@@ -968,8 +968,8 @@ int main_mobile_handle_options(int short_option, int argi, char **argv)
 		echo_suppressor_config.echo_delay_given = 1;
 		if (echo_suppressor_config.echo_delay_ms < 0)
 			echo_suppressor_config.echo_delay_ms = 0;
-		if (echo_suppressor_config.echo_delay_ms > 500)
-			echo_suppressor_config.echo_delay_ms = 500;
+		if (echo_suppressor_config.echo_delay_ms > ECHO_DELAY_MAX_MS)
+			echo_suppressor_config.echo_delay_ms = ECHO_DELAY_MAX_MS;
 		fprintf(stderr, "Echo suppressor SDR delay set to %d ms\n", echo_suppressor_config.echo_delay_ms);
 		break;
 	case OPT_ECHO_STATS:
