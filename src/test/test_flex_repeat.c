@@ -357,6 +357,37 @@ static void check_one_word(const char *what, int type)
 	printf("%s  %s of one word to a long address: starts at word %d\n", (packed == 1 && !error && start == 4) ? "ok  " : "FAIL", what, start);
 }
 
+/* The parts of a long numeric message are messages to the pager: each one in a frame of its collapse cycle */
+static void check_long_numeric(void)
+{
+	static char digits[91];
+	flex_capcode_sched_t sched;
+	flex_frame_time_t ft;
+	int frames, parts = 0, ok = 1;
+
+	memset(digits, '1', 90);
+	flex.collapse = 3;
+	flex_scheduler_capcode_info(1234567, &sched);
+	flex_msg_create(&flex, 1234567, FLEX_MSG_TYPE_NUMERIC, digits, 90);
+	for (frames = 0; flex.msg_list && frames < 100; frames++) {
+		int before = frames ? left('1') : 3;
+
+		flex_scheduler_get_time(&flex, &ft);
+		flex_get_next_frame(&flex);
+		sample_clock_advance(15, 8);
+		if (left('1') == before)
+			continue;
+		parts++;
+		ok &= ft.frame % 8 == sched.assigned_frame % 8;
+	}
+	ok &= !flex.msg_list && parts == 3;
+	fails += !ok;
+	printf("%s  the parts of a long numeric message are in the frames of the pager: %d parts\n", ok ? "ok  " : "FAIL", parts);
+	while (flex.msg_list)
+		flex_msg_destroy(flex.msg_list);
+	flex.collapse = 0;
+}
+
 int main(void)
 {
 	logging_init();
@@ -403,6 +434,7 @@ int main(void)
 	check_address_twice();
 	check_two_long(0);
 	check_two_long(3);
+	check_long_numeric();
 	go_to(1);
 	check_leaves("a tone message to a group", FLEX_MSG_TYPE_TONE, 1, 0, 10);
 	check_system("a system message by block information and address", 'b', 20, 1, 1);

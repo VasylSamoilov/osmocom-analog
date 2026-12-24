@@ -987,7 +987,7 @@ static int flex_split_data(const flex_msg_t *msg, int words, char **fragments)
 {
 	int blocking = 1, header_words = 1;
 
-	if (!flex_is_binary(msg))
+	if (msg->msg_type != FLEX_MSG_TYPE_HEX && msg->secure_encoding != FLEX_SEC_ENC_BINARY)
 		return flex_fragment_message(msg->data, (int)msg->msg_type, flex_max_chars(msg, words), fragments, FLEX_MAX_FRAGMENTS);
 
 	if (words > FLEX_MAX_MSG_WORDS_HEX)
@@ -2505,7 +2505,7 @@ static int flex_pager_receives(const flex_t *flex, const flex_tx_frame_t *fr, co
 	flex_scheduler_capcode_info(msg->capcode, &sched);
 	if (flex_scheduler_next_frame(fr->ft.frame, sched.assigned_frame, flex->collapse) == fr->ft.frame)
 		return 1;
-	return flex->num_transmissions <= 1 && msg->total_fragments > 1 && msg->fragment_index > 0 && flex_is_next_fragment(msg, fr);
+	return flex->num_transmissions <= 1 && flex_scheduler_is_continuation(msg) && flex_is_next_fragment(msg, fr);
 }
 
 /* Whether a message to a Network Address waits for frame 0, where a system message begins.  After a cycle of 128 frames it goes

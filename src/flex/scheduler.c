@@ -215,6 +215,13 @@ void flex_scheduler_system_frame(flex_msg_t *msg)
 	msg->next_send_frame = (first + 127) / 128 * 128;
 }
 
+/* Whether a message is a fragment after the first one, for which the pager stays awake.  The parts of a long numeric message
+ * are messages of their own to the pager. */
+int flex_scheduler_is_continuation(const flex_msg_t *msg)
+{
+	return msg->total_fragments > 1 && msg->fragment_index > 0 && msg->msg_type != FLEX_MSG_TYPE_NUMERIC;
+}
+
 /* Select baud rate for the next frame based on queued messages.
  *
  * Walks the message list and counts messages per (speed, modulation_type) group.
@@ -247,7 +254,7 @@ enum flex_fit flex_scheduler_fit(const flex_msg_t *msg, const flex_frame_time_t 
 		flex_scheduler_capcode_info(msg->capcode, &sched);
 		/* frames since the one of the pager; it stays for all fragments of a message */
 		late = (ft->frame - sched.assigned_frame) % (1U << flex->collapse);
-		if (late && (msg->fragment_index == 0 || flex->num_transmissions > 1))
+		if (late && (!flex_scheduler_is_continuation(msg) || flex->num_transmissions > 1))
 			return FLEX_FIT_NONE;
 	}
 	return (msg->fragment_index > 0) ? FLEX_FIT_NEXT : FLEX_FIT_FREE;

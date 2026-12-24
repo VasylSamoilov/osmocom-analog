@@ -86,6 +86,7 @@ enum flex_fit {
 	FLEX_FIT_FRAME,		/* only this frame: a temporary group */
 };
 int flex_scheduler_is_system(const struct flex_msg *msg);
+int flex_scheduler_is_continuation(const struct flex_msg *msg);
 void flex_scheduler_system_frame(struct flex_msg *msg);
 enum flex_fit flex_scheduler_fit(const struct flex_msg *msg, const flex_frame_time_t *ft);
 
