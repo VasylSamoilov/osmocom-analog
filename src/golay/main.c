@@ -509,6 +509,7 @@ int main(int argc, char *argv[])
 
 	/* inits */
 	fm_init(fast_math);
+	pages_open("golay", &golay_pages);
 
 	/* create transceiver instance */
 	for (i = 0; i < num_kanal; i++) {
@@ -570,6 +571,7 @@ fail:
 	/* destroy transceiver instance */
 	while(sender_head)
 		golay_destroy(sender_head);
+	pages_close();
 
 	/* exits */
 	main_mobile_exit();

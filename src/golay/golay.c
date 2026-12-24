@@ -28,6 +28,7 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <unistd.h>
 #include <string.h>
@@ -206,13 +207,13 @@ static void normalize_input_escapes(char *dst, const char *src, int dstsize)
 
 static int address_function(const char *address);
 
-/* Create message and add to queue */
-static gsc_msg_t *golay_msg_create(gsc_t *gsc, const char *address, const char *text, enum gsc_msg_type type)
+/* Create message, or NULL with the reason in why */
+static gsc_msg_t *golay_msg_create(gsc_t *gsc, const char *address, const char *text, enum gsc_msg_type type, char *why, size_t len)
 {
 	gsc_msg_t *msg;
 
 	if (address_function(address) < 0) {
-		LOGP(DGOLAY, LOGL_NOTICE, "Address '%s' is not 6 digits, / and the address number 1-4, cannot page!\n", address);
+		snprintf(why, len, "Address '%s' is not 6 digits, / and the address number 1-4, cannot page!", address);
 		return NULL;
 	}
 	/* Motorola GSC guide, Appendix I: "For 'N' Codes - Non-Battery Saver
@@ -222,12 +223,12 @@ static gsc_msg_t *golay_msg_create(gsc_t *gsc, const char *address, const char *
 		int g1g0 = (address[1] - '0') * 10 + (address[2] - '0');
 
 		if (g1g0 == 40 || g1g0 == 90) {
-			LOGP(DGOLAY, LOGL_NOTICE, "Address '%s': G1G0 %d is not a code of a non-battery saver (N) system, cannot page!\n", address, g1g0);
+			snprintf(why, len, "Address '%s': G1G0 %d is not a code of a non-battery saver (N) system, cannot page!", address, g1g0);
 			return NULL;
 		}
 	}
 	if (strlen(text) > sizeof(msg->data) - 1) {
-		LOGP(DGOLAY, LOGL_NOTICE, "Given test is too long, cannot page!\n");
+		snprintf(why, len, "Given text is too long (at most %d characters), cannot page!", (int)sizeof(msg->data) - 1);
 		return NULL;
 	}
 
@@ -259,7 +260,7 @@ static gsc_msg_t *golay_msg_create(gsc_t *gsc, const char *address, const char *
 
 		if (pager_charset_encode_text(golay_charset, msg->data, (int)strlen(msg->data),
 					      codes, (int)sizeof(codes), &bad) < 0) {
-			LOGP(DGOLAY, LOGL_NOTICE, "Message refused: character at '%.8s' has no code in codepage %s-%s-%s.\n",
+			snprintf(why, len, "Message refused: character at '%.8s' has no code in codepage %s-%s-%s.",
 			     bad ? bad : "", golay_charset->vendor, golay_charset->model, golay_charset->charset);
 			free(msg);
 			return NULL;
@@ -271,6 +272,12 @@ static gsc_msg_t *golay_msg_create(gsc_t *gsc, const char *address, const char *
 	 * after setting priority/polarity fields. */
 
 	return msg;
+}
+
+static void free_msg(gsc_msg_t *msg)
+{
+	pages_remove(&msg->page);
+	free(msg);
 }
 
 /* Remove and destroy msg from queue */
@@ -285,7 +292,7 @@ static void golay_msg_destroy(gsc_t *gsc, gsc_msg_t *msg)
 	(*msgp) = msg->next;
 
 	/* destroy */
-	free(msg);
+	free_msg(msg);
 }
 
 /* uncomment this for showing encoder tables ("<parity> <information>", LSB is the right most bit) */
@@ -3759,7 +3766,7 @@ static int queue_interleaved_tones(gsc_t *gsc, int preamble_index, double polari
 			rc = encode_address(msg->address, &preamble, &word1, &word2);
 			if (rc < 0) {
 				LOGP(DGOLAY, LOGL_ERROR, "Failed to encode interleaved tone address '%s', skipping.\n", msg->address);
-				free(msg);
+				free_msg(msg);
 				continue;
 			}
 
@@ -3767,7 +3774,7 @@ static int queue_interleaved_tones(gsc_t *gsc, int preamble_index, double polari
 			function = address_function(msg->address);
 			if (function < 0) {
 				LOGP(DGOLAY, LOGL_NOTICE, "Illegal address number in interleaved tone address '%s'.\n", msg->address);
-				free(msg);
+				free_msg(msg);
 				continue;
 			}
 
@@ -3787,7 +3794,8 @@ static int queue_interleaved_tones(gsc_t *gsc, int preamble_index, double polari
 			queue_bit(gsc, (golay & 1) ^ 1);
 			queue_dup(gsc, golay, 23);
 
-			free(msg);
+			pages_sent(&msg->page);
+			free_msg(msg);
 			count++;
 		} else {
 			msgp = &(*msgp)->next;
@@ -3810,7 +3818,7 @@ static int queue_interleaved_tones(gsc_t *gsc, int preamble_index, double polari
 			rc = encode_address(msg->address, &preamble, &word1, &word2);
 			if (rc < 0) {
 				LOGP(DGOLAY, LOGL_ERROR, "Failed to encode interleaved tone address '%s', skipping.\n", msg->address);
-				free(msg);
+				free_msg(msg);
 				continue;
 			}
 
@@ -3818,7 +3826,7 @@ static int queue_interleaved_tones(gsc_t *gsc, int preamble_index, double polari
 			function = address_function(msg->address);
 			if (function < 0) {
 				LOGP(DGOLAY, LOGL_NOTICE, "Illegal address number in interleaved tone address '%s'.\n", msg->address);
-				free(msg);
+				free_msg(msg);
 				continue;
 			}
 
@@ -3838,7 +3846,8 @@ static int queue_interleaved_tones(gsc_t *gsc, int preamble_index, double polari
 			queue_bit(gsc, (golay & 1) ^ 1);
 			queue_dup(gsc, golay, 23);
 
-			free(msg);
+			pages_sent(&msg->page);
+			free_msg(msg);
 			count++;
 		} else {
 			msgp = &(*msgp)->next;
@@ -4226,7 +4235,9 @@ next_msg:
 			/* Free the encoded messages, queue the rest again */
 			while (msg && msg != rest) {
 				gsc_msg_t *next = msg->next;
-				free(msg);
+				if (rc >= 0)
+					pages_sent(&msg->page);
+				free_msg(msg);
 				msg = next;
 			}
 			if (rest)
@@ -4247,7 +4258,9 @@ next_msg:
 				gsc_msg_t *next;
 				while (msg) {
 					next = msg->next;
-					free(msg);
+					if (rc >= 0)
+						pages_sent(&msg->page);
+					free_msg(msg);
 					msg = next;
 				}
 			}
@@ -4292,6 +4305,7 @@ void scheduler_enqueue(gsc_t *gsc, gsc_msg_t *msg)
 		gsc->normal_count++;
 	}
 
+	pages_add(&msg->page, msg);
 	LOGP(DGOLAY, LOGL_INFO, "Scheduler: enqueued '%s' type=%d priority=%d preamble_index=%d queue_depth=%d\n",
 	     msg->address, msg->type, msg->priority, msg->preamble_index,
 	     gsc->priority_count + gsc->normal_count);
@@ -4329,7 +4343,7 @@ void scheduler_expire(gsc_t *gsc)
 			gsc->priority_count--;
 			LOGP(DGOLAY, LOGL_ERROR, "Scheduler: priority message '%s' expired (age %ld seconds).\n",
 			     msg->address, age);
-			free(msg);
+			free_msg(msg);
 		} else {
 			msgp = &(*msgp)->next;
 		}
@@ -4345,7 +4359,7 @@ void scheduler_expire(gsc_t *gsc)
 			gsc->normal_count--;
 			LOGP(DGOLAY, LOGL_NOTICE, "Scheduler: message '%s' expired (age %ld seconds).\n",
 			     msg->address, age);
-			free(msg);
+			free_msg(msg);
 		} else {
 			msgp = &(*msgp)->next;
 		}
@@ -4696,7 +4710,7 @@ gsc_msg_t *scheduler_next_batch(gsc_t *gsc)
 	return NULL;
 }
 
-/* Returns 0 on success, -EINVAL on hard rejection.
+/* Returns 0 on success, -EINVAL on hard rejection with the reason in why.
  * Logs warnings for soft issues (content).
  *
  * Validation stages (in order):
@@ -4707,7 +4721,7 @@ gsc_msg_t *scheduler_next_batch(gsc_t *gsc)
  *  5. Voice file existence - access(path, R_OK) (hard reject)
  */
 int golay_validate_msg(const char *address, enum gsc_msg_type type,
-                       const char *data)
+                       const char *data, char *why, size_t len)
 {
 	static const uint16_t illegal_low[16] = {   0,  25,  51, 103, 206, 340, 363, 412, 445, 530, 642, 726, 782, 810, 825, 877 };
 	static const uint16_t illegal_high[7] = {   0, 292, 425, 584, 631, 841, 851 };
@@ -4716,7 +4730,7 @@ int golay_validate_msg(const char *address, enum gsc_msg_type type,
 
 	/* Stage 1: Address - 6 digits, / and the address number */
 	if (address_function(address) < 0) {
-		LOGP(DGOLAY, LOGL_ERROR, "Validation failed: address '%s' is not 6 digits, / and the address number 1-4.\n",
+		snprintf(why, len, "Validation failed: address '%s' is not 6 digits, / and the address number 1-4.",
 		     address ? address : "");
 		return -EINVAL;
 	}
@@ -4733,7 +4747,7 @@ int golay_validate_msg(const char *address, enum gsc_msg_type type,
 	if (g1g0 < 50) {
 		for (i = 0; i < 16; i++) {
 			if (a2a1a0 == (int)illegal_low[i]) {
-				LOGP(DGOLAY, LOGL_ERROR, "Validation failed: illegal GSC code, address digits '%03d' with G1G0=%02d matches illegal_low table.\n",
+				snprintf(why, len, "Validation failed: illegal GSC code, address digits '%03d' with G1G0=%02d matches illegal_low table.",
 				     a2a1a0, g1g0);
 				return -EINVAL;
 			}
@@ -4741,7 +4755,7 @@ int golay_validate_msg(const char *address, enum gsc_msg_type type,
 	} else {
 		for (i = 0; i < 7; i++) {
 			if (a2a1a0 == (int)illegal_high[i]) {
-				LOGP(DGOLAY, LOGL_ERROR, "Validation failed: illegal GSC code, address digits '%03d' with G1G0=%02d matches illegal_high table.\n",
+				snprintf(why, len, "Validation failed: illegal GSC code, address digits '%03d' with G1G0=%02d matches illegal_high table.",
 				     a2a1a0, g1g0);
 				return -EINVAL;
 			}
@@ -4807,11 +4821,11 @@ int golay_validate_msg(const char *address, enum gsc_msg_type type,
 	/* Stage 5: Voice file existence check (hard reject) */
 	if (effective_type == TYPE_VOICE) {
 		if (!data || data[0] == '\0') {
-			LOGP(DGOLAY, LOGL_ERROR, "Validation failed: voice message requires a file path.\n");
+			snprintf(why, len, "Validation failed: voice message requires a file path.");
 			return -EINVAL;
 		}
 		if (access(data, R_OK) != 0) {
-			LOGP(DGOLAY, LOGL_ERROR, "Validation failed: voice file '%s' does not exist or is not readable.\n", data);
+			snprintf(why, len, "Validation failed: voice file '%s' does not exist or is not readable.", data);
 			return -EINVAL;
 		}
 	}
@@ -4831,6 +4845,7 @@ void golay_scan_enqueue(gsc_t *gsc, uint32_t *scan_from, uint32_t scan_to, enum 
 	char digits[16];
 	char address[9];
 	char message[16];
+	char why[256];
 	gsc_msg_t *msg;
 	int queued = 0;
 
@@ -4855,7 +4870,9 @@ void golay_scan_enqueue(gsc_t *gsc, uint32_t *scan_from, uint32_t scan_to, enum 
 			break;
 		}
 
-		msg = golay_msg_create(gsc, address, message, type);
+		msg = golay_msg_create(gsc, address, message, type, why, sizeof(why));
+		if (!msg)
+			LOGP(DGOLAY, LOGL_NOTICE, "%s\n", why);
 		if (msg) {
 			scheduler_enqueue(gsc, msg);
 			LOGP(DGOLAY, LOGL_NOTICE, "Scan: enqueue address '%s' type=%d msg='%s'\n",
@@ -4867,13 +4884,29 @@ void golay_scan_enqueue(gsc_t *gsc, uint32_t *scan_from, uint32_t scan_to, enum 
 	}
 }
 
+int golay_page(const char *address, enum gsc_msg_type type, const char *text, int priority, double polarity, char *why, size_t len)
+{
+	gsc_t *gsc = (gsc_t *) sender_head;
+	gsc_msg_t *msg;
+
+	if (golay_validate_msg(address, type, text, why, len) < 0)
+		return -EINVAL;
+	msg = golay_msg_create(gsc, address, text, type, why, len);
+	if (!msg)
+		return -EINVAL;
+	msg->priority = priority;
+	msg->polarity = polarity;
+	scheduler_enqueue(gsc, msg);
+	LOGP(DGOLAY, LOGL_INFO, "Message %d queued for '%s' (priority=%d, polarity=%.1f, type=%d).\n",
+	     msg->page.id, address, priority, polarity, type);
+	return msg->page.id;
+}
+
 
 void golay_msg_send(const char *text)
 {
 	char buffer[strlen(text) + 1], *p, *address_string, *message;
-	char address[9];
-	gsc_t *gsc;
-	gsc_msg_t *msg;
+	char address[9], why[256];
 	enum gsc_msg_type type = TYPE_AUTO;
 	int priority = 0;
 	double polarity = 0.0;
@@ -4967,21 +5000,91 @@ void golay_msg_send(const char *text)
 		}
 	}
 
-	if (golay_validate_msg(address_string, type, message) != 0) {
-		LOGP(DGOLAY, LOGL_ERROR, "Message rejected by validator for address '%s'.\n", address_string);
-		return;
-	}
-
-	gsc = (gsc_t *) sender_head;
-	msg = golay_msg_create(gsc, address_string, message, type);
-	if (msg) {
-		msg->priority = priority;
-		msg->polarity = polarity;
-		scheduler_enqueue(gsc, msg);
-		LOGP(DGOLAY, LOGL_INFO, "FIFO: enqueued message for '%s' (priority=%d, polarity=%.1f, type=%d).\n",
-		     address_string, priority, polarity, type);
-	}
+	if (golay_page(address_string, type, message, priority, polarity, why, sizeof(why)) < 0)
+		LOGP(DGOLAY, LOGL_ERROR, "%s\n", why);
 }
+
+/*
+ * control socket
+ */
+
+typedef struct page_args {
+	char	to[16];
+	int	type;
+	char	text[256];
+	int	priority, polarity;
+} page_args_t;
+
+/* in the order of enum gsc_msg_type */
+static const char *const type_choices[] = { "auto", "tone", "voice", "alpha", "numeric", NULL };
+static const char *const polarity_choices[] = { "default", "normal", "inverted", NULL };
+
+#define ARG(member)	.name = #member, .offset = offsetof(page_args_t, member)
+
+static const setting_t page_args[] = {
+	{ ARG(to), .type = SETTING_STRING, .max = 16, .help = "6 digits, / and the address number 1-4 (123456/1), or 7, 6 or 5 digits" },
+	{ ARG(type), .type = SETTING_ENUM, .choices = type_choices, .help = "auto: tone without a text, alpha with one" },
+	{ ARG(text), .type = SETTING_STRING, .max = 256, .help = "UTF-8, a code also as <0xNN>; the path of the audio file of a voice message" },
+	{ ARG(priority), .type = SETTING_BOOL, .help = "before the others" },
+	{ ARG(polarity), .type = SETTING_ENUM, .choices = polarity_choices, .help = "default: that of the channel" },
+	{ .name = NULL }
+};
+
+static int run_page(void __attribute__((unused)) *obj, const void *args, json_out_t *result, char *why, size_t len)
+{
+	const page_args_t *a = args;
+	const gsc_t *gsc = (gsc_t *) sender_head;
+	char address[9];
+	int rc;
+
+	if (!gsc || !gsc->tx) {
+		snprintf(why, len, "the transmitter is not enabled");
+		return -ENODEV;
+	}
+	if (golay_parse_address(a->to, address) < 0) {
+		snprintf(why, len, "address '%s' is not 123456/1, 7, 6 or 5 digits", a->to);
+		return -EINVAL;
+	}
+	rc = golay_page(address, a->type, a->text, a->priority, (a->polarity == 1) ? 1.0 : (a->polarity == 2) ? -1.0 : 0.0, why, len);
+	if (rc < 0)
+		return rc;
+	json_integer(result, "msg", rc);
+	return 0;
+}
+
+static void get_page(const void *obj, page_info_t *info)
+{
+	const gsc_msg_t *msg = obj;
+
+	snprintf(info->address, sizeof(info->address), "%s", msg->address);
+	snprintf(info->type, sizeof(info->type), "%s", type_choices[msg->type]);
+	info->state = PAGE_WAITING;
+}
+
+static int cancel_page(void *obj, char __attribute__((unused)) *why, size_t __attribute__((unused)) len)
+{
+	gsc_msg_t *msg = obj, **msgp;
+	gsc_t *gsc = (gsc_t *) sender_head;
+
+	for (msgp = msg->priority ? &gsc->priority_list : &gsc->msg_list; *msgp && *msgp != msg; msgp = &(*msgp)->next)
+		;
+	if (!*msgp)
+		return -ENOENT;
+	*msgp = msg->next;
+	if (msg->priority)
+		gsc->priority_count--;
+	else
+		gsc->normal_count--;
+	free_msg(msg);
+	return 0;
+}
+
+static const control_action_t page_actions[] = {
+	{ .name = "page", .help = "send a message; the result is its number in the queue", .args = page_args, .args_size = sizeof(page_args_t), .run = run_page },
+	{ .name = NULL }
+};
+
+const pages_ops_t golay_pages = { .actions = page_actions, .get = get_page, .cancel = cancel_page };
 
 /* Output a decoded RX message to the log and to the receive FIFO.
  *
@@ -5099,6 +5202,7 @@ void call_down_clock(void)
 int call_down_setup(int __attribute__((unused)) callref, const char *caller_id, enum number_type __attribute__((unused)) caller_type, const char *dialing)
 {
 	char channel = '\0';
+	char why[256];
 	sender_t *sender;
 	gsc_t *gsc;
 	char address[9];
@@ -5137,9 +5241,11 @@ int call_down_setup(int __attribute__((unused)) callref, const char *caller_id, 
 		message = gsc->default_message;
 
 	/* create call process to page station */
-	msg = golay_msg_create(gsc, address, message, gsc->default_msg_type);
-	if (!msg)
+	msg = golay_msg_create(gsc, address, message, gsc->default_msg_type, why, sizeof(why));
+	if (!msg) {
+		LOGP(DGOLAY, LOGL_NOTICE, "%s\n", why);
 		return -CAUSE_INVALNUMBER;
+	}
 	scheduler_enqueue(gsc, msg);
 	return -CAUSE_NORMAL;
 }

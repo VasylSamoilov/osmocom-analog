@@ -5,6 +5,7 @@
 #include "../libfilter/iir_filter.h"
 #include "../libcompandor/compandor.h"
 #include "../libpagercharset/pager_charset.h"
+#include "../libmobile/pages.h"
 
 /* Codepage of the alphanumeric messages (--charset) */
 extern const struct pager_charset *golay_charset;
@@ -111,6 +112,7 @@ typedef struct gsc_msg {
 	double			polarity;		/* per-message FSK polarity: 1.0 = normal, -1.0 = inverted, 0.0 = use instance default */
 	struct timespec		enqueue_time;		/* CLOCK_MONOTONIC timestamp at enqueue */
 	int			preamble_index;		/* cached (address[0]-'0' + address[2]-'0') % 10 */
+	page_t			page;			/* on the control socket */
 } gsc_msg_t;
 
 /* Known GSC Pager Models and Capabilities (Appendix III)
@@ -356,13 +358,16 @@ void init_bch(void);
 
 int8_t get_bit(gsc_t *gsc);
 void golay_msg_send(const char *buffer);
+/* Put a message into the queue; polarity 0.0: that of the channel. Its number, or -errno with the reason in why */
+int golay_page(const char *address, enum gsc_msg_type type, const char *text, int priority, double polarity, char *why, size_t len);
+extern const pages_ops_t golay_pages;
 int golay_parse_address(const char *in, char *out);
 void golay_msg_receive(const gsc_rx_msg_t *msg);
 void golay_scan_enqueue(gsc_t *gsc, uint32_t *scan_from, uint32_t scan_to, enum gsc_msg_type type, int batch_size);
 
 /* validator API */
 int golay_validate_msg(const char *address, enum gsc_msg_type type,
-                       const char *data);
+                       const char *data, char *why, size_t len);
 
 /* scheduler API */
 void scheduler_enqueue(gsc_t *gsc, gsc_msg_t *msg);
