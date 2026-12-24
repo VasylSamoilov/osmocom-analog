@@ -118,6 +118,17 @@ static const control_field_t mwi_fields[] = {
 	{ .name = NULL }
 };
 
+static const control_field_t mwi_answer_fields[] = {
+	{ .name = "to", .type = CONTROL_STRING, .offset = 0, .help = "the phone" },
+	{ .name = NULL }
+};
+
+static const control_event_t mwi_events[] = {
+	{ .name = "confirmed", .help = "a phone has answered", .fields = mwi_answer_fields },
+	{ .name = "failed", .help = "a phone has not answered", .fields = mwi_answer_fields },
+	{ .name = NULL }
+};
+
 static void mwi_get_status(void UNUSED *obj, void *status)
 {
 	*(nmt_mwi_counters_t *)status = nmt_mwi_counters;
@@ -126,10 +137,16 @@ static void mwi_get_status(void UNUSED *obj, void *status)
 static const control_component_t components[] = {
 	{ .path = "nmt", .help = "the network", .actions = order_actions },
 	{ .path = "nmt/mwi", .help = "message waiting indicators", .actions = mwi_actions,
-	  .status = mwi_fields, .status_size = sizeof(nmt_mwi_counters_t), .get_status = mwi_get_status },
+	  .status = mwi_fields, .status_size = sizeof(nmt_mwi_counters_t), .get_status = mwi_get_status,
+	  .events = mwi_events },
 };
 
 #define COMPONENTS	((int)(sizeof(components) / sizeof(components[0])))
+
+void nmt_control_mwi(const char *number, int confirmed)
+{
+	control_event(&components[1], confirmed ? "confirmed" : "failed", number);
+}
 
 int nmt_control_add(void)
 {

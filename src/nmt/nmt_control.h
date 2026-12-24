@@ -6,5 +6,7 @@
 
 int nmt_control_add(void);
 void nmt_control_remove(void);
+/* Event: indicators sent without a call were confirmed, or there was no answer */
+void nmt_control_mwi(const char *number, int confirmed);
 
 #endif /* NMT_CONTROL_H */

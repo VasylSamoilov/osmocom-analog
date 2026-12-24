@@ -862,7 +862,7 @@ test_nmt_charset_SOURCES = test_nmt_charset.c
 test_nmt_charset_LDADD = \
 	$(top_builddir)/src/libpagercharset/libpagercharset.a
 
-test_nmt_area_SOURCES = test_nmt_area.c ../nmt/nmt.c ../nmt/countries.c ../nmt/sms_queue.c ../nmt/transaction.c ../nmt/dsp.c ../nmt/tx_limiter.c ../nmt/frame.c ../nmt/image.c
+test_nmt_area_SOURCES = test_nmt_area.c ../nmt/nmt_control.c ../nmt/nmt.c ../nmt/countries.c ../nmt/sms_queue.c ../nmt/transaction.c ../nmt/dsp.c ../nmt/tx_limiter.c ../nmt/frame.c ../nmt/image.c
 
 test_nmt_area_LDADD = \
 	$(COMMON_LA) \
@@ -914,7 +914,7 @@ test_nmt_area_LDADD += \
 	$(RPITX_LIBS)
 endif
 
-test_nmt_cw_SOURCES = test_nmt_cw.c ../nmt/nmt.c ../nmt/countries.c ../nmt/sms_queue.c ../nmt/transaction.c ../nmt/dsp.c ../nmt/tx_limiter.c ../nmt/frame.c ../nmt/image.c
+test_nmt_cw_SOURCES = test_nmt_cw.c ../nmt/nmt_control.c ../nmt/nmt.c ../nmt/countries.c ../nmt/sms_queue.c ../nmt/transaction.c ../nmt/dsp.c ../nmt/tx_limiter.c ../nmt/frame.c ../nmt/image.c
 
 test_nmt_cw_LDADD = $(test_nmt_area_LDADD)
 

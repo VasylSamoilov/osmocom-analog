@@ -33,6 +33,8 @@ static nmt_sms_t *messages;
 static pages_t queue;
 static sms_status_t status;
 
+static void tell(const char *event, const nmt_sms_t *sms);
+
 static double now(void)
 {
 	struct timespec ts;
@@ -87,6 +89,7 @@ static void again(nmt_sms_t *sms, double seconds)
 	if (left < 0.001) {
 		LOGP(DNMT, LOGL_NOTICE, "SMS to '%s' is not delivered after %d tries, giving up.\n", sms->to, sms->tries);
 		status.expired++;
+		tell("expired", sms);
 		forget(sms);
 		return;
 	}
@@ -217,6 +220,7 @@ void nmt_sms_ended(nmt_sms_t *sms)
 	memcpy(to, sms->to, sizeof(to));
 	if (sms->reported && sms->delivered) {
 		status.delivered++;
+		tell("delivered", sms);
 		pages_sent(&sms->page);
 		forget(sms);
 		/* the next one */
@@ -227,6 +231,7 @@ void nmt_sms_ended(nmt_sms_t *sms)
 	if (sms->reported && !sms->memory_full) {
 		LOGP(DNMT, LOGL_NOTICE, "SMS to '%s' is refused by the phone (cause %d).\n", to, sms->cause);
 		status.failed++;
+		tell("failed", sms);
 		forget(sms);
 		return;
 	}
@@ -252,6 +257,7 @@ void nmt_sms_received(const char *from, const char *to, const char *text)
 	snprintf(status.to, sizeof(status.to), "%s", to);
 	snprintf(status.text, sizeof(status.text), "%s", text);
 	status.received++;
+	tell("received", NULL);
 }
 
 /*
@@ -316,6 +322,37 @@ static const control_field_t sms_fields[] = {
 	{ .name = NULL }
 };
 
+typedef struct result {
+	int		msg, tries, cause;
+	const char	*to;
+} result_t;
+
+#define RESULT(member, field_type, field_help) \
+	{ .name = #member, .type = field_type, .offset = offsetof(result_t, member), .help = field_help }
+
+static const control_field_t result_fields[] = {
+	RESULT(msg, CONTROL_INT, "its number in the queue"),
+	RESULT(to, CONTROL_TEXT, "the phone"),
+	RESULT(tries, CONTROL_INT, NULL),
+	RESULT(cause, CONTROL_INT, "of the phone's last answer, 22: its memory is full; 0: none"),
+	{ .name = NULL }
+};
+
+static const control_field_t received_fields[] = {
+	FIELD(from, CONTROL_STRING, "the phone"),
+	FIELD(to, CONTROL_STRING, "whom it is for"),
+	FIELD(text, CONTROL_STRING, NULL),
+	{ .name = NULL }
+};
+
+static const control_event_t sms_events[] = {
+	{ .name = "received", .help = "a message from a phone", .fields = received_fields },
+	{ .name = "delivered", .help = "a phone has taken a message", .fields = result_fields },
+	{ .name = "failed", .help = "a phone has refused a message", .fields = result_fields },
+	{ .name = "expired", .help = "a message is not delivered in time", .fields = result_fields },
+	{ .name = NULL }
+};
+
 static void sms_get_status(void __attribute__((unused)) *obj, void *s)
 {
 	*(sms_status_t *)s = status;
@@ -324,7 +361,17 @@ static void sms_get_status(void __attribute__((unused)) *obj, void *s)
 static const control_component_t component = {
 	.path = "nmt/sms", .help = "short messages", .actions = sms_actions,
 	.status = sms_fields, .status_size = sizeof(sms_status_t), .get_status = sms_get_status,
+	.events = sms_events,
 };
+
+/* sms: the message of the event, NULL: the last one received */
+static void tell(const char *event, const nmt_sms_t *sms)
+{
+	if (sms)
+		control_event(&component, event, &(result_t){ sms->page.id, sms->tries, sms->cause, sms->to });
+	else
+		control_event(&component, event, &status);
+}
 
 static void get_message(const void *obj, page_info_t *info)
 {

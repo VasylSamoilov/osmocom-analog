@@ -27,6 +27,7 @@
 #include "nmt.h"
 #include "transaction.h"
 #include "sms_queue.h"
+#include "nmt_control.h"
 
 static transaction_t *trans_list = NULL;
 static void transaction_timeout(void *data);
@@ -107,6 +108,7 @@ void destroy_transaction(transaction_t *trans)
 			nmt_mwi_counters.confirmed++;
 		else
 			nmt_mwi_counters.failed++;
+		nmt_control_mwi(&trans->subscriber.country, trans->mwi_confirmed);
 	}
 
 	osmo_timer_del(&trans->timer);

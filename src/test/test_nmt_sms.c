@@ -89,6 +89,14 @@ static const char *run(const char *action, const char *args)
 	return ask(request);
 }
 
+/* whether an event has come since the last question */
+static int happened(const char *event, const char *values)
+{
+	const char *got = strstr(ask("{\"op\":\"hello\"}"), event);
+
+	return got && strstr(got, values);
+}
+
 static int is(const char *addr, const char *value)
 {
 	char request[120], expected[120];
@@ -182,10 +190,12 @@ static void test_indicators(void)
 	CHECK(ms_answers(), "the MS answers");
 	ms_clears();
 	CHECK(!get_transaction_list() && is("nmt/mwi.confirmed", "1") && is("nmt/mwi.failed", "0"), "sent and confirmed");
+	ask("{\"op\":\"subscribe\",\"addr\":\"nmt/mwi\",\"every\":1000}");
 	CHECK(ok(run("nmt/mwi.set", "\"to\":\"5123456\",\"voice\":true")), "once more, and the MS is off");
 	for (i = 0; i < 400 && get_transaction_list(); i++)
 		frame_time();
-	CHECK(!get_transaction_list() && is("nmt/mwi.confirmed", "1") && is("nmt/mwi.failed", "1"), "it has failed");
+	CHECK(!get_transaction_list() && happened("nmt/mwi.failed", "\"values\":{\"to\":\"5123456\"}"), "the event");
+	CHECK(is("nmt/mwi.confirmed", "1") && is("nmt/mwi.failed", "1"), "it has failed");
 	trans = conversation();
 	CHECK(ok(run("nmt/mwi.set", "\"to\":\"5123456\",\"fax\":true")) && trans->mwi_flags == 0x04 && tc->active_state == ACTIVE_STATE_MWI, "in a call: sent in it");
 	destroy_transaction(trans);
@@ -279,6 +289,7 @@ static void test_queue(void)
 	sms_deliver_report(tc, 0, 1, 22);
 	sms_release(tc);
 	ms_clears();
+	ask("{\"op\":\"subscribe\",\"addr\":\"nmt\",\"every\":1000}");
 	CHECK(is("nmt/sms.last_cause", "22") && is("nmt/sms.failed", "0") && is("nmt/sms/queue.waiting", "2"), "its memory is full: the message stays");
 	nmt_sms_heard("5123456", 1);
 	queue_time(3);
@@ -286,12 +297,16 @@ static void test_queue(void)
 	sms_deliver_report(tc, 0, 0, 0);
 	sms_release(tc);
 	ms_clears();
+	CHECK(happened("nmt/sms.delivered", "\"values\":{\"msg\":2,\"to\":\"5123456\",\"tries\":3,\"cause\":0}"), "the event");
 	CHECK(is("nmt/sms.delivered", "1") && is("nmt/sms/queue.waiting", "1") && is("nmt/sms/queue.sent", "1"), "delivered");
 	queue_time(3);
 	CHECK(get_transaction_list() && get_transaction_list()->sms->page.id == 3 && ms_answers(), "then the second one");
 	sms_deliver_report(tc, 0, 1, 21);
 	sms_release(tc);
 	ms_clears();
+	CHECK(happened("nmt/sms.failed", "\"msg\":3,"), "the event");
+	nmt_sms_received("5123456", "555", "Hello");
+	CHECK(happened("nmt/sms.received", "\"values\":{\"from\":\"5123456\",\"to\":\"555\",\"text\":\"Hello\"}"), "a message from the MS");
 	CHECK(is("nmt/sms.failed", "1") && is("nmt/sms/queue.waiting", "0"), "the MS refuses it: gone");
 
 	trans = conversation();
