@@ -415,6 +415,10 @@ static void test_broadcast(void)
 		check(seen == 3, "the pages arrive");
 	}
 	check(refused(set("tx/ch0/rds.run_text", "\"HOT HITS|too long a page\""), "EINVAL") && !strcmp(get("tx/ch0/rds.dynamic_ps"), "true"), "a page that does not fit");
+	/* as a preset sets it */
+	rds_enc_set_dynamic_ps(&tx.rds_enc, "||||||||\nOSMO FM\n||||||||", RDS_DPS_PAGE, 1, '\n');
+	check(ok(set("tx/ch0/rds.run_repeat", "4")) && tx.rds_enc.ps_dyn_page_count == 3 && !memcmp(tx.rds_enc.ps_dyn_pages[1], "OSMO FM ", 8)
+	   && tx.rds_enc.ps_dyn_repeat == 4, "pages separated by line feeds stay when the repeat changes");
 	check(ok(set("tx/ch0/rds.pty", "12")) && !strcmp(get("tx/ch0/rds.dynamic_ps"), "true"), "another setting leaves it running");
 	check(ok(set("tx/ch0/rds.run_text", "\"\"")) && !strcmp(get("tx/ch0/rds.dynamic_ps"), "false") && !strncmp(get("tx/ch0/rds.ps_now"), "\"R\303\244dio 7", 9), "ended, the name is back");
 	check(ok(ask("{\"op\":\"set\",\"addr\":\"sdr/tx/ch0/rds\",\"values\":{\"run_text\":\"NOW PLAYING\",\"run_mode\":\"scroll\"}}")) && ok(set("tx/ch0/rds.ps", "\"RADIO 8\""))

@@ -859,7 +859,7 @@ static const setting_t rds_tx_settings[] = {
 	RDS_TEXT(ps, "programme service name, 8 characters"),
 	RDS_TEXT(run_text, "a longer text that runs through the service name (not in the standard, radio text is meant for that); empty: ps is sent"),
 	{ .name = "run_mode", .type = SETTING_ENUM, .offset = offsetof(rds_tx_cfg_t, run_mode), .choices = rds_run_modes, .range = SETTING_REFUSE,
-	  .apply = SETTING_LIVE, .help = "by one character, by whole words, or pages of 8 characters separated by |" },
+	  .apply = SETTING_LIVE, .help = "by one character, by whole words, or pages of 8 characters separated by | or line feeds" },
 	{ .name = "run_repeat", .type = SETTING_INT, .offset = offsetof(rds_tx_cfg_t, run_repeat), .min = 1, .max = 50, .range = SETTING_REFUSE,
 	  .apply = SETTING_LIVE, .help = "how often each step is sent; below 3 receivers may miss some" },
 	RDS_TEXT(text, "radio text, 64 characters; empty: none"),
@@ -1031,6 +1031,12 @@ static int rds_check_text(const char *name, const char *text, int max, char *why
 	return 0;
 }
 
+/* Pages are separated by line feeds, if there are any, so that | can be in them */
+static const char *rds_page_separator(const char *text)
+{
+	return strchr(text, '\n') ? "\n" : "|";
+}
+
 /* A text that is too long for the name itself, and pages that fit */
 static int rds_check_run(const char *text, int mode, char *why, size_t len)
 {
@@ -1043,7 +1049,7 @@ static int rds_check_run(const char *text, int mode, char *why, size_t len)
 		return rc;
 	if (mode == RDS_DPS_PAGE) {
 		snprintf(copy, sizeof(copy), "%s", text);
-		for (page = strtok_r(copy, "|", &next); page; page = strtok_r(NULL, "|", &next)) {
+		for (page = strtok_r(copy, rds_page_separator(text), &next); page; page = strtok_r(NULL, rds_page_separator(text), &next)) {
 			pages++;
 			while (*page == ' ')
 				page++;
@@ -1056,7 +1062,7 @@ static int rds_check_run(const char *text, int mode, char *why, size_t len)
 			}
 		}
 		if (pages < 2 || pages > 32) {
-			snprintf(why, len, "run_text: 2 to 32 pages, separated by |");
+			snprintf(why, len, "run_text: 2 to 32 pages, separated by | or line feeds");
 			return -EINVAL;
 		}
 		return 0;
@@ -1133,7 +1139,7 @@ static int rds_tx_apply(void *obj, const void *cfg, char *why, size_t len)
 		enc->ps_dyn_mode = c->run_mode;
 		enc->ps_dyn_repeat = c->run_repeat;
 		if (c->run_text[0])
-			rds_enc_set_dynamic_ps(enc, c->run_text, c->run_mode, c->run_repeat, 0);
+			rds_enc_set_dynamic_ps(enc, c->run_text, c->run_mode, c->run_repeat, rds_page_separator(c->run_text)[0]);
 	}
 	if (strcmp(c->af, old.af))
 		rds_set_af(enc, c->af, unused, sizeof(unused));
