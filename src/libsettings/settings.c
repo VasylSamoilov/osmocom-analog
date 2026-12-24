@@ -6,6 +6,7 @@
 #include <strings.h>
 #include <errno.h>
 #include <math.h>
+#include <limits.h>
 #include "settings.h"
 
 const setting_t *setting_find(const setting_t *table, const char *name)
@@ -123,6 +124,11 @@ int setting_parse(const setting_t *s, void *cfg, const char *text, char *notice,
 	}
 	if (end && (end == text || *end || isnan(v)))
 		return -EINVAL;
+	if (s->type != SETTING_DOUBLE && (v < INT_MIN || v > INT_MAX)) {
+		if (notice)
+			snprintf(notice, len, "%s: %.50s is too large", s->name, text);
+		return -ERANGE;
+	}
 	out = (s->min != s->max && (v < s->min || v > s->max)) || (s->valid && !s->valid(v));
 	if (out) {
 		fmt_value(s, v, a, sizeof(a));
