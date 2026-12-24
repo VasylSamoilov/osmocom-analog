@@ -3065,9 +3065,7 @@ static void asciig_reply(rds_server_t *srv, char code)
 	rds_ring_write(&srv->tx_ring, (uint8_t *)buf, 3);
 }
 
-/* Parse AF frequency list "87.6,98.5,101.1" -> comma-separated 0.1 MHz integer string.
- * Converts decimal MHz to 0.1 MHz units using RDS_AF_FM_BASE (875 = 87.5 MHz).
- * rds_enc_af_set_method_a() expects integers like "876,985,1011". */
+/* Parse AF frequency list "87.6,98.5,101.1", rounded to 0.1 MHz, in MHz as rds_enc_af_set_method_a() takes it */
 static int asciig_parse_af(const char *arg, char *out, int out_size)
 {
 	char tmp[256];
@@ -3081,10 +3079,9 @@ static int asciig_parse_af(const char *arg, char *out, int out_size)
 		mhz = strtod(p, &end);
 		if (end == p)
 			break;
-		/* Convert MHz to 0.1 MHz units: 87.6 MHz -> 876 (= RDS_AF_FM_BASE + code) */
 		int tenths = (int)(mhz * 10.0 + 0.5);
 		int n = snprintf(tmp + pos, sizeof(tmp) - pos,
-				 "%s%d", first ? "" : ",", tenths);
+				 "%s%d.%d", first ? "" : ",", tenths / 10, abs(tenths % 10));
 		if (n < 0 || pos + n >= (int)sizeof(tmp))
 			return -1;
 		pos += n;
@@ -3354,7 +3351,6 @@ static void asciig_process_cmd(rds_server_t *srv, const char *line, int len)
 			asciig_reply(srv, '!');
 			return;
 		}
-		/* val: "87.6,98.5,101.1" - convert to 0.1 MHz integer string */
 		char af_str[256];
 		if (asciig_parse_af(val, af_str, sizeof(af_str)) < 0 ||
 		    rds_enc_af_set_method_a(enc, af_str) < 0) {

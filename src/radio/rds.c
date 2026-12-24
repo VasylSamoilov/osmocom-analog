@@ -8017,15 +8017,17 @@ int rds_enc_af_set_method_a(rds_encoder_t *rds, const char *af_string)
 		return 0;
 	}
 	
-	/* Clear Method B if active */
-	rds->use_method_b = 0;
-	memset(&rds->af_method_b, 0, sizeof(rds->af_method_b));
-	
-	/* Parse Method A string */
-	if (rds_af_method_a_parse(af_string, &rds->af_method_a) != 0) {
+	/* Parse Method A string; the list on air stays if it is wrong */
+	rds_af_method_a_t list;
+	if (rds_af_method_a_parse(af_string, &list) != 0 || !list.slot_count) {
 		LOGP(DRADIO, LOGL_ERROR, "RDS: Failed to parse AF Method A string: %s\n", af_string);
 		return -1;
 	}
+	rds->af_method_a = list;
+	
+	/* Clear Method B if active */
+	rds->use_method_b = 0;
+	memset(&rds->af_method_b, 0, sizeof(rds->af_method_b));
 	
 	/* Build pre-computed code sequence for transmission */
 	rds->af_code_count = rds_af_method_a_build_codes(

@@ -216,6 +216,24 @@ static void test_uecp(uint16_t pi)
 	   "UECP reply arrives as one frame with a right CRC");
 }
 
+static int asciig(rds_server_t *srv, char *command, char answer)
+{
+	asciig_process_cmd(srv, command, strlen(command));
+	return sent(srv)[0] == answer;
+}
+
+static void test_asciig_af(void)
+{
+	static rds_server_t srv;
+	static rds_encoder_t encoder;
+	const uint8_t *codes = encoder.af_codes;
+
+	srv.encoder = &encoder;
+	check(asciig(&srv, "AF=87.6,98.5,107.9", '+'), "ASCII-G sets alternative frequencies");
+	check(encoder.af_code_count == 4 && codes[0] == 224 + 3 && codes[1] == 1 && codes[2] == 110 && codes[3] == 204, "with the codes of 87.6, 98.5 and 107.9 MHz");
+	check(asciig(&srv, "AF=98.5,120", '-') && encoder.af_code_count == 4 && encoder.af_method_a.vhf_count == 3, "a refused list leaves the one before");
+}
+
 static void test_serial(void)
 {
 	static rds_server_t srv;
@@ -273,6 +291,7 @@ int main(void)
 	test_uecp(0x1234);
 	test_uecp(0xFEFF);
 	test_uecp(0xFDFD);
+	test_asciig_af();
 	test_serial();
 	test_eon_af();
 	printf("%s\n", fails ? "FAILED" : "all passed");
