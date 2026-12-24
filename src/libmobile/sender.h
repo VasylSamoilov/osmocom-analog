@@ -106,6 +106,7 @@ typedef struct sender {
 
 	/* display wave */
 	struct control_stream	*wave_stream;	/* the same samples on the control socket, NULL: not offered */
+	struct control_stream	*sent_stream;	/* those that modulate the transmitter */
 	dispwav_t		dispwav;		/* display wave form */
 
 	/* display measurements */

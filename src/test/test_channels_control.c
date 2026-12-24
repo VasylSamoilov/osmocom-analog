@@ -103,7 +103,7 @@ static void test_measurements(void)
 	got = ask("{\"op\":\"list\",\"addr\":\"net/ch0/signal\"}");
 	check(!strstr(got, "deviation"), "not what the SDR offers itself");
 	check(strstr(got, "\"unit\":\"%\"") && strstr(got, "\"unit\":\"dB\"") && strstr(got, "\"unit\":\"V\""), "units");
-	check(strstr(ask("{\"op\":\"list\",\"addr\":\"net/ch0\"}"), "\"streams\":[{\"name\":\"wave\"") && senders[0].wave_stream && senders[1].wave_stream != senders[0].wave_stream, "the signal of the decoder as a stream");
+	check(strstr(ask("{\"op\":\"list\",\"addr\":\"net/ch0\"}"), "\"streams\":[{\"name\":\"wave\"") && strstr(ask("{\"op\":\"list\",\"addr\":\"net/ch0\"}"), "{\"name\":\"sent\"") && senders[0].sent_stream && senders[0].wave_stream && senders[1].wave_stream != senders[0].wave_stream, "the signal of the decoder and the one sent as streams");
 	check(strstr(ask("{\"op\":\"get\",\"addr\":\"net/ch1/signal\"}"), "\"ok\":false") != NULL, "none for a channel that measures nothing");
 }
 

@@ -588,6 +588,10 @@ cant_recover:
 			wave_write(&sender->wave_tx_rec, samples, count);
 		if (sender->wave_tx_play.fp)
 			wave_read(&sender->wave_tx_play, samples, count);
+		for (i = 0, inst = sender; inst; i++, inst = inst->slave) {
+			if (inst->sent_stream)
+				control_stream_samples(inst->sent_stream, &samples[i], count);
+		}
 
 		rc = sender->audio_write(sender->audio, samples, power, count, paging_signal, on, num_chan);
 		if (rc < 0) {

@@ -121,6 +121,7 @@ The networks and pagers show their channels, `nmt/ch0` for the first one of `nmt
 | `sdr/rx.iq` | a stream (see Protocol): the samples of the device, I and Q, 1 is full scale; not on an SDR backend |
 | `sdr/rx/ch<n>/receiver.mpx`, `sdr/rx/ch<n>/receiver.audio` | streams of `osmoradio`: what the discriminator gives in Hz (FM), and the received audio with one or two channels, 1 is full scale |
 | `<network>/ch<n>.wave` | a stream (see Protocol): the received signal as the decoder of the channel gets it, demodulated, after gain and de-emphasis; 1 is the deviation of speech level |
+| `<network>/ch<n>.sent` | a stream: what modulates the transmitter of the channel, in Hz with FM, also while the carrier is off |
 | `<network>/ch<n>` | channel number, type (`CC`, `TC`, ...), state, the phones or pagers that are served or wait on it, frequencies |
 | `config` | the config file and how many settings were changed since the start and not saved; `save` |
 | `<network>/calls` | not with pagers: calls at present, made, received and answered since the start, cause of the last end; event `ended` with numbers, time and cause |

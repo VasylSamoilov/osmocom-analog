@@ -37,7 +37,7 @@ typedef struct channel {
 	char			path[48];
 	sender_t		*sender;
 	int			number;
-	control_stream_t	streams[2];
+	control_stream_t	streams[3];
 } channel_t;
 
 static channel_t channels[MAX_SENDER];
@@ -175,6 +175,12 @@ int channels_control_add(const char *program)
 		channel->streams[0].help = "what the decoder of the channel gets: demodulated, after gain and de-emphasis, 1 is the deviation of speech level";
 		channel->streams[0].channels = 1;
 		channel->streams[0].rate = sender->samplerate;
+		channel->streams[1].name = "sent";
+		channel->streams[1].help = "what modulates the transmitter of the channel, also while the carrier is off";
+		/* a deviation of 1 is that of a line, not of a radio */
+		channel->streams[1].unit = (!sender->am && sender->max_deviation > 1.0) ? "Hz" : NULL;
+		channel->streams[1].channels = 1;
+		channel->streams[1].rate = sender->samplerate;
 		channel->c = (control_component_t){
 			.path = channel->path, .help = "a radio channel", .obj = channel,
 			.status = channel_fields, .status_size = sizeof(channel_status_t), .get_status = channel_get_status,
@@ -185,6 +191,7 @@ int channels_control_add(const char *program)
 			break;
 		channels_n++;
 		sender->wave_stream = &channel->streams[0];
+		sender->sent_stream = &channel->streams[1];
 		rc = signal_add(channel, program);
 		if (rc < 0)
 			break;
@@ -199,6 +206,7 @@ void channels_control_remove(void)
 	while (channels_n) {
 		channels_n--;
 		channels[channels_n].sender->wave_stream = NULL;
+		channels[channels_n].sender->sent_stream = NULL;
 		control_remove(&channels[channels_n].signal);
 		control_remove(&channels[channels_n].c);
 	}
