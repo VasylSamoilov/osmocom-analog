@@ -361,11 +361,58 @@ static uint8_t get_aprc(sim_sim_t *sim)
 	return aprc;
 }
 
+/* a system PIN "000x": no PIN check, the last digit selects the card */
+static int is_system_pin(const uint8_t *data, int length)
+{
+	return length == 4 && data[0] == '0' && data[1] == '0' && data[2] == '0' && data[3] >= '0' && data[3] <= '0' + MAX_CARDS;
+}
+
+/* PIN matches EEPROM */
+static int is_stored_pin(sim_sim_t *sim, const uint8_t *data, int length)
+{
+	int i;
+
+	if (length != sim->pin_len)
+		return 0;
+	for (i = 0; i < length; i++) {
+		if (data[i] != eeprom_read(EEPROM_PIN_DATA + i))
+			return 0;
+	}
+	return 1;
+}
+
+static void wrong_pin(sim_sim_t __attribute__((unused)) *sim)
+{
+	LOGP(DSIM1, LOGL_INFO, "Wrong PIN was entered.\n");
+#ifndef ARDUINO
+	/* decrement error counter */
+	if (sim->pin_try) {
+		sim->pin_try--;
+		write_flags(sim);
+	}
+#endif
+}
+
+/* The old PIN of SET-PIN on an unlocked card (FTZ 171 TR 60 Annex 1, A 6.3.3.2 and B 4.5):
+ * it must be right, unless the card is used without a PIN */
+static int validate_old_pin(sim_sim_t *sim, const uint8_t *data, int length)
+{
+	uint8_t stored[4];
+	int i;
+
+	for (i = 0; i < 4; i++)
+		stored[i] = eeprom_read(EEPROM_PIN_DATA + i);
+	if (is_system_pin(stored, sim->pin_len) || is_system_pin(data, length) || is_stored_pin(sim, data, length))
+		return 0;
+	wrong_pin(sim);
+	return -EINVAL;
+}
+
 /* validate PIN and change states */
 static int validate_pin(sim_sim_t *sim, uint8_t *data, int length)
 {
 	uint8_t valid = 0;
-	int i, rc;
+	int rc;
 
 	if (!sim->pin_required)
 		return 0;
@@ -409,7 +456,7 @@ static int validate_pin(sim_sim_t *sim, uint8_t *data, int length)
 	}
 
 	/* no PIN mode */
-	if (!valid && length == 4 && data[0] == '0' && data[1] == '0' && data[2] == '0' && data[3] >= '0' && data[3] <= '0' + MAX_CARDS) {
+	if (!valid && is_system_pin(data, length)) {
 		sim->sim_mode = SIM_MODE_NONE;
 		valid = 1;
 		if (data[3] > '0')
@@ -437,15 +484,9 @@ static int validate_pin(sim_sim_t *sim, uint8_t *data, int length)
 	}
 
 	/* if not 'program mode' and PIN matches EEPROM */
-	if (!valid && length == sim->pin_len) {
-		for (i = 0; i < length; i++) {
-			if (data[i] != eeprom_read(EEPROM_PIN_DATA + i))
-				break;
-		}
-		if (i == length) {
-			valid = 1;
-			LOGP(DSIM1, LOGL_INFO, "Correct PIN was entered. Selecting card #%d.\n", sim->card + 1);
-		}
+	if (!valid && is_stored_pin(sim, data, length)) {
+		valid = 1;
+		LOGP(DSIM1, LOGL_INFO, "Correct PIN was entered. Selecting card #%d.\n", sim->card + 1);
 	}
 
 	if (valid) {
@@ -459,14 +500,7 @@ static int validate_pin(sim_sim_t *sim, uint8_t *data, int length)
 		/* Indicate 'invalid PIN' in PIN programming mode, so phone can provide next PIN */
 		return (sim->sim_mode == SIM_MODE_PIN) ? -EINVAL : 0;
 	} else {
-		LOGP(DSIM1, LOGL_INFO, "Wrong PIN was entered.\n");
-#ifndef ARDUINO
-		/* decrement error counter */
-		if (sim->pin_try) {
-			sim->pin_try--;
-			write_flags(sim);
-		}
-#endif
+		wrong_pin(sim);
 		return -EINVAL;
 	}
 }
@@ -879,7 +913,7 @@ static void set_pin(sim_sim_t *sim, uint8_t *data, int length)
 	}
 
 	/* validate PIN */
-	rc = validate_pin(sim, pin_old, len_old);
+	rc = sim->pin_required ? validate_pin(sim, pin_old, len_old) : validate_old_pin(sim, pin_old, len_old);
 	if (rc) {
 		return_pin_not_ok(sim);
 		return;

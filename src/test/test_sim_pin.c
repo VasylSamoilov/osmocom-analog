@@ -67,6 +67,18 @@ int main(void)
 	start(&sim);
 	check("old PIN longer than the message", &sim, SET_PIN, "\3741234", 5, CCRC_ERROR, "1235");
 
+	start(&sim);
+	check("unlocked with the PIN", &sim, CHK_PIN, "1235", 4, 0, "1235");
+	check("wrong old PIN on the unlocked card", &sim, SET_PIN, "\0047777" "4321", 9, CCRC_PIN_NOK, "1235");
+	if (sim.pin_try != MAX_PIN_TRY - 1 || sim.pin_required) {
+		printf("FAIL  one try less, still unlocked\n");
+		fails++;
+	}
+	check("right old PIN on the unlocked card", &sim, SET_PIN, "\0041235" "4321", 9, 0, "4321");
+	sim_init_eeprom();
+	sim_reset(&sim, 0);
+	check("card without a PIN", &sim, SET_PIN, "\0047777" "4321", 9, 0, "4321");
+
 	memset(data, '1', sizeof(data));
 	data[0] = 41;
 	start(&sim);
