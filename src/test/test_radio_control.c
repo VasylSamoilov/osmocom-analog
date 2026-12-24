@@ -336,6 +336,15 @@ static void test_broadcast(void)
 	check(!strcmp(get("rx/ch0/rds.pi"), "\"D3C2\"") && !strcmp(get("rx/ch0/rds.pty"), "10") && !strcmp(get("rx/ch0/rds.ta"), "true"), "its PI, type and announcement arrive");
 	check(!strncmp(get("rx/ch0/rds.ps"), "\"R\303\244dio 7", 9) && !strcmp(get("rx/ch0/rds.text"), "\"Now: a song\""), "its name and text arrive");
 	check(ok(set("tx/ch0/rds.pty", "11")) && atoi(get("tx/ch0/rds.text_flag")) == flag, "a text that stays is not sent as a new one");
+	{
+		int i, missing = 0;
+
+		for (i = 0; i < 40; i++) {
+			on_air(0.05, 0.0);
+			missing += strncmp(get("rx/ch0/rds.ps"), "\"R\303\244dio 7", 9) != 0;
+		}
+		check(missing == 0, "the name is there all the time");
+	}
 	check(refused(set("tx/ch0/rds.pi", "\"12\""), "EINVAL") && refused(set("tx/ch0/rds.ps", "\"nine char\""), "EINVAL")
 	   && refused(set("tx/ch0/rds.ps", "\"\343\203\251\""), "EINVAL") && refused(set("tx/ch0/rds.pty", "32"), "ERANGE")
 	   && refused(set("tx/ch0/rds.clock_offset", "1.25"), "EINVAL"), "values that cannot be sent are refused");
