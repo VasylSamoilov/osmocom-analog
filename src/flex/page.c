@@ -20,10 +20,12 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <ctype.h>
 #include <string.h>
 #include <strings.h>
 #include <inttypes.h>
 #include <errno.h>
+#include <osmocom/core/utils.h>
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
 #include "../libpagercharset/pager_charset.h"
@@ -210,10 +212,45 @@ static void classify_capcode_alpha(char alpha, const char **phase_type,
 	}
 }
 
+/* The part of an Extended CAPCODE before the letter of the address: a roaming letter P to S, up to 3 digits of the frame and one
+ * of the collapse cycle, all optional */
+static void parse_capcode_prefix(const char *str, int len, capcode_parsed_t *out)
+{
+	char digits[16];
+
+	if (len <= 0 || len >= (int)sizeof(digits))
+		return;
+	if (strchr("PQRS", toupper((unsigned char)*str))) {
+		out->has_roaming = 1;
+		out->roaming = toupper((unsigned char)*str);
+		str++;
+		len--;
+	}
+	if (len == 0)
+		return;
+
+	if (str[len - 1] >= '0' && str[len - 1] <= '7') {
+		out->has_collapse = 1;
+		out->collapse = str[len - 1] - '0';
+	}
+	if (len == 1)
+		return;
+	memcpy(digits, str, len - 1);
+	digits[len - 1] = '\0';
+	out->frame = atoi(digits);
+	out->has_frame = out->frame >= 0 && out->frame <= 127;
+	if (!out->has_frame) {
+		LOGP(DFLEX, LOGL_NOTICE, "CAPCODE: frame %d out of range (0-127), ignoring.\n", out->frame);
+		out->frame = -1;
+	}
+}
+
 static int parse_capcode_string(const char *str, capcode_parsed_t *out)
 {
-	const char *p = str;
-	char *endptr;
+	const char *letter = NULL, *address, *c;
+	int explicit_phase = -1;
+	uint64_t first;
+	char *end;
 
 	memset(out, 0, sizeof(*out));
 	out->collapse = -1;
@@ -225,165 +262,30 @@ static int parse_capcode_string(const char *str, capcode_parsed_t *out)
 	if (!str || !*str)
 		return -1;
 
-	/*
-	 * Detect whether this is a plain numeric capcode or an Extended
-	 * CAPCODE with alpha prefix.  Plain numeric strings contain only
-	 * digits 0-9.  Extended CAPCODEs contain at least one letter A-Z.
-	 */
-	{
-		int has_alpha = 0;
-		const char *c;
-		for (c = str; *c; c++) {
-			char ch = *c;
-			if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) {
-				has_alpha = 1;
-				break;
-			}
-		}
-
-		if (!has_alpha) {
-			/* Plain numeric capcode — pass through directly */
-			out->capcode = strtoull(str, &endptr, 10);
-			if (*endptr != '\0')
-				return -1;
-			/* Compute standard frame/phase for logging */
-			out->computed_frame = (int)((out->capcode / 16) % 128);
-			out->computed_phase = (int)((out->capcode / 4) % 4);
-			return 0;
-		}
+	/* the last letter is the one before the address; a plain number has none */
+	for (c = str; *c; c++) {
+		if (isalpha((unsigned char)*c))
+			letter = c;
 	}
-
-	/*
-	 * Extended CAPCODE parsing.
-	 *
-	 * Scan left-to-right, consuming optional components:
-	 *   [R|S|P|Q]          — optional 2nd alpha (roaming), if followed by
-	 *                        another alpha or digit+alpha
-	 *   [fff]              — optional 1-3 digit frame number (0-127)
-	 *   [b]                — optional 1 digit collapse (0-7)
-	 *   <A-Z>              — required primary alpha prefix
-	 *   <digits>           — required numeric address (7, 9, or 10 digits)
-	 *
-	 * The tricky part: a leading digit could be frame prefix OR collapse.
-	 * We use a right-to-left approach: find the alpha, then parse what's
-	 * before it as optional frame+collapse, and what's after as the address.
-	 */
-
-	/* Find the rightmost alpha character — that's the primary alpha prefix.
-	 * Everything after it must be digits (the address).
-	 * Everything before it is optional frame/collapse/roaming. */
-	{
-		const char *alpha_pos = NULL;
-		const char *c;
-		int explicit_phase = -1;
-
-		/* Scan for the last alpha character before the digit run */
-		for (c = p; *c; c++) {
-			char ch = *c;
-			if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z'))
-				alpha_pos = c;
-		}
-
-		if (!alpha_pos)
-			return -1; /* no alpha found — shouldn't happen */
-
-		/* Verify everything after alpha is digits */
-		{
-			const char *d;
-			for (d = alpha_pos + 1; *d; d++) {
-				if (*d < '0' || *d > '9')
-					return -1;
-			}
-		}
-
-		/* Extract the numeric address (after alpha) */
-		out->capcode = strtoull(alpha_pos + 1, &endptr, 10);
-		if (*endptr != '\0')
-			return -1;
-
-		/* Extract primary alpha (uppercase) */
-		out->alpha = (*alpha_pos >= 'a' && *alpha_pos <= 'z')
-			     ? (*alpha_pos - 'a' + 'A') : *alpha_pos;
+	address = letter ? letter + 1 : str;
+	if (letter && strspn(address, "0123456789") != strlen(address))
+		return -1;
+	out->capcode = strtoull(address, &end, 10);
+	if (*end != '\0')
+		return -1;
+	if (letter) {
+		out->alpha = toupper((unsigned char)*letter);
 		out->has_alpha = 1;
-
-		/* Classify the alpha prefix */
-		classify_capcode_alpha(out->alpha, &out->phase_type,
-				       &out->subtract, &out->std_rule,
-				       &explicit_phase);
-
-		/* Parse what's before the alpha: [roaming][frame][collapse] */
-		{
-			int prefix_len = (int)(alpha_pos - p);
-			char prefix[16];
-			int pi = 0;
-
-			if (prefix_len > 0 && prefix_len < (int)sizeof(prefix)) {
-				memcpy(prefix, p, prefix_len);
-				prefix[prefix_len] = '\0';
-
-				/* Check for leading roaming alpha (P/Q/R/S) */
-				{
-					char ch = prefix[pi];
-					if (ch == 'P' || ch == 'p' ||
-					    ch == 'Q' || ch == 'q' ||
-					    ch == 'R' || ch == 'r' ||
-					    ch == 'S' || ch == 's') {
-						out->has_roaming = 1;
-						out->roaming = (ch >= 'a') ? (ch - 'a' + 'A') : ch;
-						pi++;
-					}
-				}
-
-				/* Remaining chars before alpha are digits: [fff][b]
-				 * The last digit is collapse (0-7).
-				 * Preceding digits (if any) are frame number (0-127). */
-				{
-					int remaining = prefix_len - pi;
-					if (remaining > 0) {
-						/* Last digit = collapse */
-						char collapse_ch = prefix[prefix_len - 1];
-						if (collapse_ch >= '0' && collapse_ch <= '7') {
-							out->has_collapse = 1;
-							out->collapse = collapse_ch - '0';
-						}
-
-						/* Digits before collapse = frame */
-						if (remaining > 1) {
-							char frame_buf[16];
-							int flen = remaining - 1;
-							memcpy(frame_buf, prefix + pi, flen);
-							frame_buf[flen] = '\0';
-							out->has_frame = 1;
-							out->frame = atoi(frame_buf);
-							if (out->frame < 0 || out->frame > 127) {
-								LOGP(DFLEX, LOGL_NOTICE,
-								     "CAPCODE: frame %d out of range (0-127), ignoring.\n",
-								     out->frame);
-								out->has_frame = 0;
-								out->frame = -1;
-							}
-						}
-					}
-				}
-			}
-		}
-
-		/* Compute standard-rule frame/phase from the numeric address.
-		 * Per Appendix A Section 3:
-		 *   phase = (address / 4) mod 4
-		 *   frame = (address / 16) mod 128
-		 * For multi-address pagers (subtract > 0), the standard rule
-		 * says subtract N from the capcode before computing, so all
-		 * addresses for one pager land on the same frame. */
-		{
-			uint64_t adj = out->capcode;
-			if (out->std_rule && out->subtract > 0 && adj >= (uint64_t)out->subtract)
-				adj -= out->subtract;
-			out->computed_frame = (int)((adj / 16) % 128);
-			out->computed_phase = (int)((adj / 4) % 4);
-		}
+		classify_capcode_alpha(out->alpha, &out->phase_type, &out->subtract, &out->std_rule, &explicit_phase);
+		parse_capcode_prefix(str, (int)(letter - str), out);
 	}
 
+	/* The addresses of a pager with several ones have the frame and phase of the first one */
+	first = out->capcode;
+	if (out->std_rule && out->subtract > 0 && first >= (uint64_t)out->subtract)
+		first -= out->subtract;
+	out->computed_frame = (int)((first / 16) % 128);
+	out->computed_phase = (int)((first / 4) % 4);
 	return 0;
 }
 
@@ -600,6 +502,109 @@ static int check_fixed_mode(const flex_t *flex, const flex_page_opts_t *opts, ch
 	return 0;
 }
 
+/* The data of a System Event Notification from the names of its flags (STD-43A 3.9.6) */
+static uint32_t system_event_flags(const char *text)
+{
+	static const struct { const char *name; uint32_t flag; } flags[] = {
+		{ "SSID_TMF", FLEX_SYSEVENT_FLAG_SSID_TMF },
+		{ "NID_TMF", FLEX_SYSEVENT_FLAG_NID_TMF },
+		{ "CHAN_SETUP", FLEX_SYSEVENT_FLAG_CHAN_SETUP },
+		{ "NID_FREQ", FLEX_SYSEVENT_FLAG_NID_FREQ },
+		{ "SSID_FREQ", FLEX_SYSEVENT_FLAG_SSID_FREQ },
+	};
+	char names[256], *name, *rest;
+	uint32_t value = 0;
+	size_t i;
+
+	snprintf(names, sizeof(names), "%s", text);
+	for (name = strtok_r(names, " ", &rest); name; name = strtok_r(NULL, " ", &rest)) {
+		for (i = 0; i < ARRAY_SIZE(flags) && strcasecmp(name, flags[i].name); i++)
+			;
+		if (i < ARRAY_SIZE(flags))
+			value |= flags[i].flag;
+		else
+			LOGP(DFLEX, LOGL_NOTICE, "PAGE: unknown sysevent flag '%s'\n", name);
+	}
+	return value;
+}
+
+/* The 14 bits of a short instruction from its options (STD-43A 3.9.6) */
+static uint32_t instruction_data(const flex_page_opts_t *opts, const char *text)
+{
+	uint32_t data = (uint32_t)opts->instr_type & FLEX_INSTR_TYPE_MASK;
+
+	switch (opts->instr_type) {
+	case FLEX_INSTR_TYPE_TEMP_ADDR:
+		data |= ((uint32_t)opts->instr_frame & FLEX_INSTR_FRAME_MASK) << FLEX_INSTR_FRAME_SHIFT;
+		data |= ((uint32_t)opts->instr_slot & FLEX_INSTR_SLOT_MASK) << FLEX_INSTR_SLOT_SHIFT;
+		return data;
+	case FLEX_INSTR_TYPE_SYS_EVENT:
+		return data | (system_event_flags(text) & 0x7FF) << FLEX_SYSEVENT_DATA_SHIFT;
+	default:
+		return 0;
+	}
+}
+
+/* Set the options of a message.  Options that its type does not have are left out. */
+static void set_message_options(flex_msg_t *msg, const flex_page_opts_t *opts)
+{
+	int number;
+
+	msg->speed = opts->speed;
+	msg->modulation_type = opts->modulation_type;
+	/* Its count moves from the default polarity flex_msg_create counted it under */
+	flex_msg_set_polarity(msg, opts->polarity);
+	msg->priority = opts->priority;
+	/* Tone-only addresses are always at the end of the address field, priority addresses at its top */
+	if (msg->msg_type == FLEX_MSG_TYPE_TONE && msg->priority) {
+		LOGP(DFLEX, LOGL_NOTICE, "PAGE: priority=1 ignored for tone-only message, tone addresses are always at the end of the address field.\n");
+		msg->priority = 0;
+	}
+	msg->is_temp_group = opts->is_temp_group;
+	msg->hex_header_msg = opts->hex_header_msg;
+	msg->hex_status_info = opts->hex_status_info;
+	msg->mail_drop = opts->mail_drop;
+	msg->secure_encoding = opts->secure_encoding;
+	msg->secure_subtype = opts->secure_subtype;
+	msg->numbered_msgnum = opts->numbered_msgnum;
+	if (opts->numbered_r >= 0)
+		msg->numbered_r = opts->numbered_r;
+	snprintf(msg->source_id, sizeof(msg->source_id), "%s", opts->source_id);
+	msg->retransmit_max = opts->retransmit;
+	msg->retransmit_interval = opts->retransmit_interval;
+	msg->send_delay = opts->send_delay;
+	msg->short_msg_type = opts->short_msg_type;
+	msg->short_msg_source = opts->short_msg_source;
+	msg->short_msg_number = opts->short_msg_number;
+	msg->short_msg_r = (opts->short_msg_r >= 0) ? opts->short_msg_r : 0;
+	/* stype=numbered takes its number like the other numbered
+	 * types (STD-43A 8.4): the message field when given, as
+	 * msgnum=, else the next number of the address; sr= is
+	 * its R flag, as r= */
+	if (msg->msg_type == FLEX_MSG_TYPE_SHORT && opts->short_msg_type == FLEX_SMSG_TYPE_NUMBERED) {
+		if (msg->data_length > 0 && msg->numbered_msgnum < 0) {
+			number = atoi(msg->data);
+			if (number >= 0 && number <= 63)
+				msg->numbered_msgnum = number;
+			else
+				LOGP(DFLEX, LOGL_NOTICE, "PAGE: short message number %d out of range (0-63), using auto-assign.\n", number);
+		}
+		if (opts->short_msg_r >= 0)
+			msg->numbered_r = opts->short_msg_r;
+	}
+	/* only these types have the flags R and N */
+	if (msg->retransmit_max > 0 &&
+	    msg->msg_type != FLEX_MSG_TYPE_ALPHA &&
+	    msg->msg_type != FLEX_MSG_TYPE_HEX &&
+	    msg->msg_type != FLEX_MSG_TYPE_SECURE &&
+	    msg->msg_type != FLEX_MSG_TYPE_NUMBERED_NUM &&
+	    msg->msg_type != FLEX_MSG_TYPE_NUMBERED_SPECIAL) {
+		LOGP(DFLEX, LOGL_NOTICE, "PAGE: retransmit=%d ignored for type %s (no R/N flag support).\n",
+		     msg->retransmit_max, flex_msg_type_name(msg->msg_type));
+		msg->retransmit_max = 0;
+	}
+}
+
 int flex_page(const char *to, const char *type, const flex_page_opts_t *opts, const char *text, int len, char *why, size_t why_len)
 {
 	flex_t *flex = (flex_t *)sender_head;
@@ -652,57 +657,9 @@ int flex_page(const char *to, const char *type, const flex_page_opts_t *opts, co
 		return -EINVAL;
 	}
 
-	/* Construct instruction data from structured options (§3.9.6).
-	 * When itype= is set and type is instruction, build the
-	 * 14-bit instruction data and replace the message field. */
-	if (mtype == FLEX_MSG_TYPE_INSTRUCTION && opts->instr_type >= 0) {
-		uint32_t idata = 0;
-
-		if (opts->instr_type == FLEX_INSTR_TYPE_TEMP_ADDR) {
-			idata = ((uint32_t)FLEX_INSTR_TYPE_TEMP_ADDR & FLEX_INSTR_TYPE_MASK);
-			idata |= ((uint32_t)opts->instr_frame & FLEX_INSTR_FRAME_MASK)
-				 << FLEX_INSTR_FRAME_SHIFT;
-			idata |= ((uint32_t)opts->instr_slot & FLEX_INSTR_SLOT_MASK)
-				 << FLEX_INSTR_SLOT_SHIFT;
-		} else if (opts->instr_type == FLEX_INSTR_TYPE_SYS_EVENT) {
-			uint32_t eflags = 0;
-			if (message_length > 0) {
-				char fbuf[256];
-				int flen = message_length;
-				if (flen >= (int)sizeof(fbuf)) flen = sizeof(fbuf) - 1;
-				memcpy(fbuf, msg_buf, flen);
-				fbuf[flen] = '\0';
-				char *fp = fbuf;
-				while (*fp) {
-					while (*fp == ' ') fp++;
-					if (!*fp) break;
-					char *end = fp;
-					while (*end && *end != ' ') end++;
-					char saved = *end;
-					*end = '\0';
-					if (!strcasecmp(fp, "SSID_TMF"))
-						eflags |= FLEX_SYSEVENT_FLAG_SSID_TMF;
-					else if (!strcasecmp(fp, "NID_TMF"))
-						eflags |= FLEX_SYSEVENT_FLAG_NID_TMF;
-					else if (!strcasecmp(fp, "CHAN_SETUP"))
-						eflags |= FLEX_SYSEVENT_FLAG_CHAN_SETUP;
-					else if (!strcasecmp(fp, "NID_FREQ"))
-						eflags |= FLEX_SYSEVENT_FLAG_NID_FREQ;
-					else if (!strcasecmp(fp, "SSID_FREQ"))
-						eflags |= FLEX_SYSEVENT_FLAG_SSID_FREQ;
-					else
-						LOGP(DFLEX, LOGL_NOTICE,
-						     "PAGE: unknown sysevent flag '%s'\n", fp);
-					*end = saved;
-					fp = end;
-				}
-			}
-			idata = ((uint32_t)FLEX_INSTR_TYPE_SYS_EVENT & FLEX_INSTR_TYPE_MASK);
-			idata |= (eflags & 0x7FF) << FLEX_SYSEVENT_DATA_SHIFT;
-		}
-
-		message_length = snprintf(msg_buf, sizeof(msg_buf), "%u", idata);
-	}
+	/* an instruction given by options is sent as the number of its data */
+	if (mtype == FLEX_MSG_TYPE_INSTRUCTION && opts->instr_type >= 0)
+		message_length = snprintf(msg_buf, sizeof(msg_buf), "%u", instruction_data(opts, msg_buf));
 
 	/* a registration acknowledgment is only its operation code (STD-43A 3.10.1.4) */
 	if (mtype == FLEX_MSG_TYPE_SECURE && opts->secure_encoding == FLEX_SEC_ENC_REGACK)
@@ -717,70 +674,18 @@ int flex_page(const char *to, const char *type, const flex_page_opts_t *opts, co
 		snprintf(why, why_len, "the queue is full");
 		return -EBUSY;
 	}
-	msg->speed = opts->speed;
-	msg->modulation_type = opts->modulation_type;
-	/* Its count moves from the default polarity flex_msg_create counted it under */
-	flex_msg_set_polarity(msg, opts->polarity);
-	msg->priority = opts->priority;
-	/* Tone-only addresses are always at the end of the address field, priority addresses at its top */
-	if (mtype == FLEX_MSG_TYPE_TONE && msg->priority) {
-		LOGP(DFLEX, LOGL_NOTICE, "PAGE: priority=1 ignored for tone-only message, tone addresses are always at the end of the address field.\n");
-		msg->priority = 0;
-	}
-	msg->is_temp_group = opts->is_temp_group;
+	set_message_options(msg, opts);
 	msg->phase = phase;
 	msg->blocking_length = blocking;
 	msg->hex_display_rtl = display_rtl;
-	msg->hex_header_msg = opts->hex_header_msg;
-	msg->hex_status_info = opts->hex_status_info;
-	msg->mail_drop = opts->mail_drop;
-	msg->secure_encoding = opts->secure_encoding;
-	msg->secure_subtype = opts->secure_subtype;
-	msg->numbered_msgnum = opts->numbered_msgnum;
-	if (opts->numbered_r >= 0)
-		msg->numbered_r = opts->numbered_r;
 	if (opts->chan_setup >= 0)
 		flex->chan_setup_enabled = opts->chan_setup;
-	snprintf(msg->source_id, sizeof(msg->source_id), "%s", opts->source_id);
-	msg->retransmit_max = opts->retransmit;
-	msg->retransmit_interval = opts->retransmit_interval;
-	msg->send_delay = opts->send_delay;
-	msg->short_msg_type = opts->short_msg_type;
-	msg->short_msg_source = opts->short_msg_source;
-	msg->short_msg_number = opts->short_msg_number;
-	msg->short_msg_r = (opts->short_msg_r >= 0) ? opts->short_msg_r : 0;
-	/* stype=numbered takes its number like the other numbered
-	 * types (STD-43A 8.4): the message field when given, as
-	 * msgnum=, else the next number of the address; sr= is
-	 * its R flag, as r= */
-	if (mtype == FLEX_MSG_TYPE_SHORT && opts->short_msg_type == FLEX_SMSG_TYPE_NUMBERED) {
-		if (message_length > 0 && msg->numbered_msgnum < 0) {
-			int sn = atoi(msg_buf);
-			if (sn >= 0 && sn <= 63)
-				msg->numbered_msgnum = sn;
-			else
-				LOGP(DFLEX, LOGL_NOTICE, "PAGE: short message number %d out of range (0-63), using auto-assign.\n", sn);
-		}
-		if (opts->short_msg_r >= 0)
-			msg->numbered_r = opts->short_msg_r;
-	}
 	if (msg->send_delay > 0) {
 		msg->next_send_frame = flex->sched_last_number + msg->send_delay;
 		LOGP(DFLEX, LOGL_DEBUG, "TX_DEFERRED: capcode=%" PRIu64 " send_delay=%d target_frame=%u\n",
 		     capcode, msg->send_delay, msg->next_send_frame % 1920);
 	}
 	flex_scheduler_system_frame(msg);
-	/* only these types have the flags R and N */
-	if (msg->retransmit_max > 0 &&
-	    mtype != FLEX_MSG_TYPE_ALPHA &&
-	    mtype != FLEX_MSG_TYPE_HEX &&
-	    mtype != FLEX_MSG_TYPE_SECURE &&
-	    mtype != FLEX_MSG_TYPE_NUMBERED_NUM &&
-	    mtype != FLEX_MSG_TYPE_NUMBERED_SPECIAL) {
-		LOGP(DFLEX, LOGL_NOTICE, "PAGE: retransmit=%d ignored for type %s (no R/N flag support).\n",
-		     msg->retransmit_max, flex_msg_type_name(mtype));
-		msg->retransmit_max = 0;
-	}
 	LOGP(DFLEX, LOGL_INFO,
 	     "PAGE: enqueued capcode=%" PRIu64 " addr=%s type=%s speed=%d/%s polarity=%s priority=%d charset=%s tempgroup=%d phase=%s len=%d flags=%s\n",
 	     capcode, flex_capcode_type_name(capcode), flex_msg_type_name(mtype),
