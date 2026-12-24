@@ -92,7 +92,7 @@ static void request(int client, const char *op, const char *addr)
 		check(0, "request sent");
 }
 
-static char got[8 << 20];
+static char got[24 << 20];
 
 /* What there is, with the last descriptor that came (-1: none) and where in got the call began that brought it */
 static size_t receive(int client, int *fd, size_t *with)
@@ -234,25 +234,151 @@ static void test_backlog(void)
 	check(!streams[0].holders && !streams[1].holders, "gone while holding both");
 }
 
-static void test_tcp(void)
+static int connect_tcp(void)
 {
 	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(47113) };
-	int client, fd;
-	size_t with;
+	int client = socket(AF_INET, SOCK_STREAM, 0);
 
-	control_stop();
-	check(control_start("test", "1", "tcp:127.0.0.1:47113") == 0, "over TCP");
 	inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
-	client = socket(AF_INET, SOCK_STREAM, 0);
 	if (connect(client, (struct sockaddr *)&a, sizeof(a)) < 0)
 		check(0, "connect");
 	fcntl(client, F_SETFL, O_NONBLOCK);
 	poll_program(2);
-	request(client, "stream", "rx.audio");
+	return client;
+}
+
+/* The next samples of rx.iq: the number of the frame and its half */
+static void write_frames(int num)
+{
+	static float next;
+	float frames[2];
+
+	while (num--) {
+		frames[0] = next;
+		frames[1] = next / 2;
+		control_stream_frames(&streams[1], frames, 1);
+		next++;
+	}
+}
+
+/* Take what there is; 1: closed by the program */
+static int take(int client, size_t *len)
+{
+	ssize_t n;
+	int passes;
+
+	for (passes = 0; passes < 20; passes++) {
+		while ((n = recv(client, got + *len, sizeof(got) - *len, 0)) > 0)
+			*len += n;
+		if (n == 0)
+			return 1;
+		usleep(500);
+		poll_program(1);
+	}
+	return 0;
+}
+
+/* The chunks in got from at on. The frames, -1: a wrong one; first: the number of the first frame, gaps: frames missing between chunks */
+static long read_chunks(size_t at, size_t len, uint64_t *first, uint64_t *gaps)
+{
+	stream_chunk_t head;
+	uint64_t next = 0;
+	float frame[2], offset = 0.0;
+	long all = 0;
+	uint32_t i;
+
+	*gaps = 0;
+	while (at < len) {
+		if (len - at < sizeof(head))
+			return -1;
+		memcpy(&head, got + at, sizeof(head));
+		at += sizeof(head);
+		if (!head.frames || head.bytes != head.frames * sizeof(frame) || head.bytes > len - at)
+			return -1;
+		for (i = 0; i < head.frames; i++, at += sizeof(frame)) {
+			memcpy(frame, got + at, sizeof(frame));
+			if (!all && !i)
+				offset = frame[0] - head.number;
+			if (frame[0] != offset + head.number + i || frame[1] != frame[0] / 2)
+				return -1;
+		}
+		if (!all)
+			*first = head.number;
+		else
+			*gaps += head.number - next;
+		next = head.number + head.frames;
+		all += head.frames;
+	}
+	return all;
+}
+
+static void test_tcp(void)
+{
+	uint64_t first = 0, gaps = 0;
+	size_t len = 0, with;
+	int client, slow, fd;
+	char *end;
+	long n;
+
+	control_stop();
+	check(control_start("test", "1", "tcp:127.0.0.1:47113") == 0, "over TCP");
+	client = connect_tcp();
+	request(client, "subscribe", "rx");
+	request(client, "stream", "rx.iq");
 	usleep(20000);
 	receive(client, &fd, &with);
-	check(strstr(got, "ENOTSUP") && !streams[0].holders, "no stream, and the reason");
+	check(strstr(got, "EBUSY") && !streams[1].holders, "not on a connection with subscriptions");
 	close(client);
+
+	client = connect_tcp();
+	request(client, "stream", "rx.iq");
+	/* no longer a connection for requests */
+	request(client, "hello", "");
+	usleep(20000);
+	poll_program(2);
+	write_frames(20000);
+	take(client, &len);
+	write_frames(3);
+	take(client, &len);
+	end = memchr(got, '\n', len);
+	check(end && !strncmp(got, "{\"ok\":true,\"stream\":{\"format\":\"float\",\"channels\":2", 50), "the answer, then samples");
+	n = end ? read_chunks(end + 1 - got, len, &first, &gaps) : -1;
+	printf("      %ld frames from number %llu, %llu missing\n", n, (unsigned long long)first, (unsigned long long)gaps);
+	check(n == 16003 && first == 4000 && gaps == 0, "all that were in the ring, and those that came later");
+
+	slow = connect_tcp();
+	request(slow, "stream", "rx.iq");
+	usleep(20000);
+	poll_program(2);
+	check(streams[1].holders == 2, "a second one that does not read");
+	for (n = 0; n < 1500; n++) {
+		write_frames(8000);
+		control_poll(now += 0.1);
+	}
+	len = 0;
+	check(streams[1].holders == 2, "it may be late");
+	control_remove(&receiver);
+	check(!streams[1].holders && !streams[1].ring.header, "the component goes");
+	check(take(slow, &len) == 1, "the rest is sent, then it is closed");
+	end = memchr(got, '\n', len);
+	n = end ? read_chunks(end + 1 - got, len, &first, &gaps) : -1;
+	printf("      %ld frames, %llu missing\n", n, (unsigned long long)gaps);
+	check(n > 16000 && gaps > 0 && n + gaps == 1500 * 8000, "what it has lost is seen in the numbers");
+	close(slow);
+	close(client);
+	poll_program(2);
+	control_add(&receiver);
+
+	/* gone in the middle */
+	client = connect_tcp();
+	request(client, "stream", "rx.iq");
+	usleep(20000);
+	poll_program(2);
+	write_frames(1000);
+	close(client);
+	usleep(20000);
+	poll_program(3);
+	check(!streams[1].holders && !streams[1].ring.header, "a client that goes");
 }
 
 int main(void)

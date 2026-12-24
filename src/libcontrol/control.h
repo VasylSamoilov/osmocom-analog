@@ -56,7 +56,7 @@ typedef struct control_event {
 	const control_field_t	*fields;	/* what is told with it, NULL: nothing */
 } control_event_t;
 
-/* Samples that a client on this computer reads from shared memory (stream.h). A struct for each stream,
+/* Samples that a client reads from shared memory (stream.h), over TCP from a connection of its own. A struct for each stream,
  * with holders and ring empty at the start. */
 typedef struct control_stream {
 	const char		*name, *help, *unit;

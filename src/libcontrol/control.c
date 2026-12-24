@@ -27,6 +27,8 @@
 #define MIN_EVERY	0.05		/* the shortest interval of a subscription (s) */
 #define DEFAULT_EVERY	0.1
 #define MAX_HOLDS	8		/* streams of one client */
+#define CHUNK_BYTES	65536		/* the largest part of a stream over TCP */
+#define MAX_CHUNKS	64		/* to one client in one pass */
 #define STREAM_SECONDS	1.0		/* that a reader may be late */
 
 /* A component as offered; the number tells it from another one offered later in its place */
@@ -70,6 +72,11 @@ typedef struct client {
 		int	fd;
 	} passing[MAX_HOLDS];		/* descriptors to be sent, in their order */
 	int		passing_n;
+	/* over TCP: the connection has become the one of this stream */
+	stream_reader_t	feed;
+	int		feed_ended;	/* what is in the ring is still sent */
+	char		*chunk;		/* CHUNK_BYTES */
+	size_t		chunk_len, chunk_sent;
 } client_t;
 
 static entry_t *entries;
@@ -1110,7 +1117,23 @@ static control_stream_t *find_stream(const char *addr)
 	return NULL;
 }
 
-/* The answer carries the descriptor of the memory */
+/* From its answer on the connection has only the chunks of this stream. 0 or -errno */
+static int start_feed(client_t *client, const control_stream_t *stream)
+{
+	int rc;
+
+	client->chunk = malloc(CHUNK_BYTES);
+	if (!client->chunk)
+		return -ENOMEM;
+	rc = stream_reader_open(&client->feed, stream->ring.fd);
+	if (rc < 0) {
+		free(client->chunk);
+		client->chunk = NULL;
+	}
+	return rc;
+}
+
+/* The answer carries the descriptor of the memory, over TCP the samples follow it */
 static void do_stream(client_t *client, const json_node_t *request, const char *addr)
 {
 	control_stream_t *stream = find_stream(addr);
@@ -1121,8 +1144,8 @@ static void do_stream(client_t *client, const json_node_t *request, const char *
 		answer_no_address(out, request, addr);
 		return;
 	}
-	if (!client->local) {
-		answer_error(out, request, ENOTSUP, "a stream is shared memory, only for clients on the Unix socket");
+	if (!client->local && client->subscriptions) {
+		answer_error(out, request, EBUSY, "over TCP a stream has a connection of its own, this one has subscriptions");
 		return;
 	}
 	hold = find_hold(client, stream);
@@ -1139,20 +1162,22 @@ static void do_stream(client_t *client, const json_node_t *request, const char *
 			return;
 		}
 	}
-	fd = fcntl(stream->ring.fd, F_DUPFD_CLOEXEC, 0);
-	if (fd < 0) {
-		rc = -errno;
+	fd = client->local ? fcntl(stream->ring.fd, F_DUPFD_CLOEXEC, 0) : -1;
+	rc = !client->local ? start_feed(client, stream) : (fd < 0) ? -errno : 0;
+	if (rc < 0) {
 		if (!stream->holders)
 			stream_writer_close(&stream->ring);
-		answer_error(out, request, rc, "no descriptor for the shared memory");
+		answer_error(out, request, rc, "the shared memory cannot be passed on");
 		return;
 	}
 	if (!client->holds[hold]) {
 		client->holds[hold] = stream;
 		stream->holders++;
 	}
-	client->passing[client->passing_n].at = out->len;
-	client->passing[client->passing_n++].fd = fd;
+	if (client->local) {
+		client->passing[client->passing_n].at = out->len;
+		client->passing[client->passing_n++].fd = fd;
+	}
 	answer(out, request, 1);
 	json_open(out, "stream", '{');
 	json_string(out, "format", "float");
@@ -1192,6 +1217,10 @@ static void end_streams(const control_component_t *c)
 			if (clients[i].fd < 0 || (hold = find_hold(&clients[i], stream)) < 0)
 				continue;
 			release_stream(&clients[i], hold);
+			if (clients[i].feed.header) {
+				clients[i].feed_ended = 1;
+				continue;
+			}
 			event_open(&clients[i], "ended", addr);
 			event_end(&clients[i]);
 		}
@@ -1258,6 +1287,8 @@ static void close_client(client_t *client)
 		client->subscriptions = sub->next;
 		free_subscription(sub);
 	}
+	stream_reader_close(&client->feed);
+	free(client->chunk);
 	free(client->in);
 	json_free(&client->out);
 	memset(client, 0, sizeof(*client));
@@ -1363,6 +1394,34 @@ static int send_output(client_t *client)
 	return 0;
 }
 
+/* Send the samples that the client takes now. Returns -1 when it is gone, or all has been sent after the end. */
+static int send_feed(client_t *client)
+{
+	const size_t max = (CHUNK_BYTES - sizeof(stream_chunk_t)) / sizeof(float) / client->feed.channels;
+	stream_chunk_t head;
+	int chunks = 0;
+	size_t n;
+	ssize_t sent;
+
+	for (;;) {
+		if (client->chunk_sent == client->chunk_len) {
+			if (chunks++ == MAX_CHUNKS)
+				return 0;
+			n = stream_read(&client->feed, (float *)(client->chunk + sizeof(head)), max);
+			if (!n)
+				return client->feed_ended ? -1 : 0;
+			head = (stream_chunk_t){ .number = client->feed.count - n, .frames = n, .bytes = n * client->feed.channels * sizeof(float) };
+			memcpy(client->chunk, &head, sizeof(head));
+			client->chunk_len = sizeof(head) + head.bytes;
+			client->chunk_sent = 0;
+		}
+		sent = send(client->fd, client->chunk + client->chunk_sent, client->chunk_len - client->chunk_sent, MSG_NOSIGNAL);
+		if (sent < 0)
+			return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? 0 : -1;
+		client->chunk_sent += sent;
+	}
+}
+
 /* Take the requests that have arrived. Returns -1 when the client is gone. */
 static int receive_input(client_t *client, double now)
 {
@@ -1379,7 +1438,7 @@ static int receive_input(client_t *client, double now)
 		if (n > 0)
 			client->in_len += n;
 	}
-	while (requests < MAX_REQUESTS && (end = memchr(line, '\n', client->in + client->in_len - line))) {
+	while (requests < MAX_REQUESTS && !client->feed.header && (end = memchr(line, '\n', client->in + client->in_len - line))) {
 		*end = '\0';
 		if (end > line && end[-1] == '\r')
 			end[-1] = '\0';
@@ -1388,6 +1447,10 @@ static int receive_input(client_t *client, double now)
 			requests++;
 		}
 		line = end + 1;
+	}
+	if (client->feed.header) {
+		client->in_len = 0;
+		return 0;
 	}
 	client->in_len -= line - client->in;
 	memmove(client->in, line, client->in_len);
@@ -1431,7 +1494,7 @@ void control_poll(double now)
 			sub->due = now + sub->every;
 			serve_subscription(client, sub, "changed");
 		}
-		if (send_output(client) < 0)
+		if (send_output(client) < 0 || (client->feed.header && !client->out.len && send_feed(client) < 0))
 			close_client(client);
 	}
 }

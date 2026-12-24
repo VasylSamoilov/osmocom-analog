@@ -55,4 +55,11 @@ void stream_reader_close(stream_reader_t *r);
 /* Up to max frames that are there, 0: none now; lost counts those that were overwritten before */
 size_t stream_read(stream_reader_t *r, float *frames, size_t max);
 
+/* Before each part of a stream over TCP, all in the byte order of the program's computer; the frames follow, with one float per channel */
+typedef struct stream_chunk {
+	uint64_t	number;		/* of its first frame; more than expected: frames are lost */
+	uint32_t	frames;
+	uint32_t	bytes;		/* that follow */
+} stream_chunk_t;
+
 #endif /* STREAM_H */

@@ -260,7 +260,14 @@ frames older than `begun` less the size of the ring are no longer valid.
 
 The program does nothing for a stream that nobody holds. A client holds it until `unstream` or until
 it disconnects; the event `ended` tells it that the component is gone. A client may hold 8 streams.
-They need the Unix socket: over TCP `stream` is refused.
+
+Over TCP the samples follow the answer. A stream takes a connection of its own there: from the answer
+on it has only chunks and takes no more requests; the client closes it when it has enough. A chunk
+begins with 16 bytes: the number of its first frame (64 bits), its frames (32 bits)
+and the bytes that follow (32 bits); then come the frames. All have the byte order of the computer the program
+runs on, little endian on PCs and the Raspberry Pi. A client that is too slow finds a number
+that is higher than expected, the frames between are lost. The program closes the connection when the
+component is gone. Each stream counts as one of the 16 clients.
 
 Limits: 16 clients, 65536 bytes in a request. A client that leaves more than 4 MB of answers unread
 is disconnected. `protocol` in `hello` is counted up when something is removed or changes its

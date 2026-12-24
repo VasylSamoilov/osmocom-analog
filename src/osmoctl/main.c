@@ -394,6 +394,23 @@ static int stream_ended(void)
 	return n >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR);
 }
 
+static void print_format(const json_node_t *stream, int channels)
+{
+	fprintf(stderr, "%s frames per second, %d channel%s, float%s%s\n", text_of(stream, "rate"), channels, (channels == 1) ? "" : "s",
+		text_of(stream, "unit")[0] ? ", " : "", text_of(stream, "unit"));
+}
+
+/* The exit status */
+static int copy_result(unsigned long long all, unsigned long long lost, int failed, int early)
+{
+	fprintf(stderr, "%llu frames, %llu lost\n", all, lost);
+	if (failed)
+		fprintf(stderr, "Standard output cannot be written.\n");
+	else if (early)
+		fprintf(stderr, "The stream has ended before.\n");
+	return (failed || early) ? 2 : 0;
+}
+
 /* Write the samples to standard output, all frames of so many seconds (0: until the end) */
 static int copy_stream(const json_node_t *answer, double seconds)
 {
@@ -411,8 +428,7 @@ static int copy_stream(const json_node_t *answer, double seconds)
 	}
 	close(passed_fd);
 	passed_fd = -1;
-	fprintf(stderr, "%s frames per second, %d channel%s, float%s%s\n", text_of(stream, "rate"), r.channels, (r.channels == 1) ? "" : "s",
-		text_of(stream, "unit")[0] ? ", " : "", text_of(stream, "unit"));
+	print_format(stream, r.channels);
 	left = (seconds > 0.0) ? (unsigned long long)(seconds * r.rate + 0.5) : ~0ULL;
 	max = 16384 / r.channels + 1;
 	frames = malloc(max * r.channels * sizeof(*frames));
@@ -438,15 +454,78 @@ static int copy_stream(const json_node_t *answer, double seconds)
 	}
 	if (fflush(stdout) != 0)
 		failed = 1;
-	fprintf(stderr, "%llu frames, %llu lost\n", all, (unsigned long long)r.lost);
-	if (failed)
-		fprintf(stderr, "Standard output cannot be written.\n");
-	else if (ended && left && seconds > 0.0)
-		fprintf(stderr, "The stream has ended before.\n");
-	rc = (!frames || failed || (ended && left && seconds > 0.0)) ? 2 : 0;
+	rc = copy_result(all, r.lost, failed || !frames, ended && left && seconds > 0.0);
 	free(frames);
 	stream_reader_close(&r);
 	return rc;
+}
+
+/* The next bytes of the connection, those first that came with the answer. 0, -1: closed or stopped */
+static int read_bytes(void *data, size_t len)
+{
+	char *to = data;
+	size_t have = line_len - line_used;
+	ssize_t n;
+
+	if (have > len)
+		have = len;
+	memcpy(to, line + line_used, have);
+	line_used += have;
+	for (len -= have, to += have; len; len -= n, to += n) {
+		n = recv(sock, to, len, 0);
+		if (n < 0 && !stop && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
+			n = 0;
+		else if (n <= 0)
+			return -1;
+	}
+	return 0;
+}
+
+/* As copy_stream() over TCP, where the samples come in chunks on the connection */
+static int copy_chunks(const json_node_t *answer, double seconds)
+{
+	const json_node_t *stream = json_get(answer, "stream");
+	const int channels = stream ? atoi(text_of(stream, "channels")) : 0;
+	unsigned long long left, n, all = 0, lost = 0;
+	uint64_t next = 0;
+	stream_chunk_t head;
+	char *data = NULL, *p;
+	size_t size = 0;
+	int ended, failed = 0, begun = 0;
+
+	if (channels < 1) {
+		fprintf(stderr, "The answer has no stream that can be read.\n");
+		return 2;
+	}
+	print_format(stream, channels);
+	left = (seconds > 0.0) ? (unsigned long long)(seconds * atoi(text_of(stream, "rate")) + 0.5) : ~0ULL;
+	signal(SIGINT, on_signal);
+	signal(SIGTERM, on_signal);
+	signal(SIGPIPE, SIG_IGN);
+	while (left && !stop && !failed && read_bytes(&head, sizeof(head)) == 0) {
+		if (head.bytes != (uint64_t)head.frames * channels * sizeof(float))
+			break;
+		if (head.bytes > size) {
+			p = realloc(data, head.bytes);
+			if (!p)
+				break;
+			data = p;
+			size = head.bytes;
+		}
+		if (read_bytes(data, head.bytes) < 0)
+			break;
+		if (begun)
+			lost += head.number - next;
+		begun = 1;
+		next = head.number + head.frames;
+		n = (head.frames < left) ? head.frames : left;
+		failed = (fwrite(data, channels * sizeof(float), n, stdout) != n || fflush(stdout) != 0);
+		all += n;
+		left -= n;
+	}
+	free(data);
+	ended = (left && !stop && !failed);
+	return copy_result(all, lost, failed, ended && seconds > 0.0);
 }
 
 /* Lines from standard input as requests, one answer for each */
@@ -616,7 +695,7 @@ int main(int argc, char *argv[])
 		if (rc == 0 && !strcmp(command, "watch"))
 			rc = watch();
 		else if (rc == 0 && !strcmp(command, "stream"))
-			rc = copy_stream(answer, seconds);
+			rc = strncmp(argv[0], "tcp:", 4) ? copy_stream(answer, seconds) : copy_chunks(answer, seconds);
 	}
 	json_free(&out);
 	free(line);
