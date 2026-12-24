@@ -1820,9 +1820,15 @@ int flex_msg_validate(int msg_type, const char *data, int data_length,
 		/* Alpha mode: any 7-bit ASCII is fine */
 		break;
 
+	case FLEX_FRAME_MSG_TYPE_ALPHA:
+	case FLEX_FRAME_MSG_TYPE_NUMERIC:
+		/* The characters are checked elsewhere */
+		if (!data || data_length <= 0)
+			return -FLEX_ERR_INVALID_MESSAGE;
+		break;
+
 	default:
-		/* Other types (tone, alpha, numeric) either have no payload
-		 * requirements or are validated elsewhere. */
+		/* Tone and short messages have no payload requirements here. */
 		break;
 	}
 

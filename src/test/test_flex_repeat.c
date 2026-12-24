@@ -10,6 +10,7 @@
 #include "../libpagercharset/pager_charset.h"
 #include "../libmobile/main_mobile.h"
 #include "../flex/flex.h"
+#include "../flex/frame.h"
 #include "../flex/scheduler.h"
 
 /* the parts of the program that are not used */
@@ -222,6 +223,9 @@ int main(void)
 	check_choice();
 	go_to(1);
 	check_leaves("a tone message to a group", FLEX_MSG_TYPE_TONE, 1, 0, 10);
+	/* nothing to send */
+	fails += !flex_msg_validate(FLEX_MSG_TYPE_ALPHA, "", 0, 0) + !flex_msg_validate(FLEX_MSG_TYPE_NUMERIC, "", 0, 0) + !!flex_msg_validate(FLEX_MSG_TYPE_ALPHA, "a", 1, 0);
+	printf("%s  an empty text is refused\n", (flex_msg_validate(FLEX_MSG_TYPE_ALPHA, "", 0, 0) && flex_msg_validate(FLEX_MSG_TYPE_NUMERIC, "", 0, 0)) ? "ok  " : "FAIL");
 
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;
