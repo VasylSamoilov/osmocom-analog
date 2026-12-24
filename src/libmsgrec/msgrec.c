@@ -208,7 +208,7 @@ static void trim(msgrec_t *m)
 	DIR *d;
 	struct dirent *e;
 	char **names = NULL, path[MSGREC_DIR_MAX + 256 + 8];
-	int n = 0, cap = 0, i;
+	int n = 0, cap = 0, i, nomem = 0;
 
 	if (m->cfg.keep <= 0)
 		return;
@@ -223,18 +223,23 @@ static void trim(msgrec_t *m)
 		if (n == cap) {
 			char **p = realloc(names, (cap ? cap * 2 : 128) * sizeof(*names));
 
-			if (!p)
+			if (!p) {
+				nomem = 1;
 				break;
+			}
 			names = p;
 			cap = cap ? cap * 2 : 128;
 		}
 		names[n] = strndup(e->d_name, l - 5);
-		if (!names[n])
+		if (!names[n]) {
+			nomem = 1;
 			break;
+		}
 		n++;
 	}
 	closedir(d);
-	if (n > m->cfg.keep) {
+	/* the oldest are known only from the whole list */
+	if (!nomem && n > m->cfg.keep) {
 		qsort(names, n, sizeof(*names), cmp_names);
 		for (i = 0; i < n - m->cfg.keep; i++) {
 			snprintf(path, sizeof(path), "%s/%s.json", m->st.dir, names[i]);
