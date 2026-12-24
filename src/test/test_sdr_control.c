@@ -21,6 +21,7 @@
 #define RATE	240000
 #define CENTRE	150000000.0
 #define BUFFER	960
+#define TX_PEAK	-6.47	// dBFS, 0.5 x the 0.95 of full scale that the SDR is driven with
 
 /* the main program's part */
 int use_sdr = 1;
@@ -96,6 +97,50 @@ static int handle_options(int short_option, int argi, char **argv)
 	return sdr_config_handle_options(short_option, argi, argv);
 }
 
+/* a transmitter that gives the whole band, to a file; nothing is received */
+static void transmitter(void)
+{
+	char file[] = "test_sdr_control_tx.cs16";
+	char *argv[] = { "test", "--sdr-tx-file", file, "--sdr-samplerate", "240000", "--sdr-file-format", "cs16" };
+	struct sockaddr_un a = { .sun_family = AF_UNIX, .sun_path = "test_sdr_control.sock" };
+	double tx = CENTRE, peak, rms;
+	float iq[2 * BUFFER];
+	void *sdr;
+	int i, num;
+
+	is_open = 0;
+	unlink(file);
+	sdr_config_init();
+	check(options_command_line(7, argv, handle_options) > 0 && sdr_configure(RATE) > 0, "a transmitter's options");
+	sdr = sdr_open(0, NULL, &tx, NULL, NULL, 0, 0.0, RATE, BUFFER, 1.0, 0.0, 0.0, 0.0);
+	check(sdr && sdr_control_add(sdr) == 0 && control_start("test", "1", "./test_sdr_control.sock") == 0, "a transmitter offered");
+	fd = socket(AF_UNIX, SOCK_STREAM, 0);
+	if (!sdr || connect(fd, (struct sockaddr *)&a, sizeof(a)) < 0)
+		exit(1);
+	/* a constant value: peak and rms of the samples differ by 3 dB, as rms counts I and Q together */
+	for (i = 0; i < 2 * BUFFER; i++)
+		iq[i] = 0.5;
+	sdr_start(sdr);
+	for (i = 0; i < 150; i++) {
+		usleep(10000);
+		num = sdr_get_tosend(sdr, BUFFER);
+		if (num > BUFFER)
+			num = BUFFER;
+		if (num > 0)
+			sdr_write(sdr, (sample_t **)(void *)iq, NULL, num, NULL, NULL, 0);
+		control_poll(control_time());
+	}
+	peak = get("sdr/tx/level.peak");
+	rms = get("sdr/tx/level.rms");
+	printf("      peak %.2f dBFS, rms %.2f dBFS\n", peak, rms);
+	check(fabs(peak - TX_PEAK) < 0.1 && fabs(rms - peak - 3.01) < 0.05, "the level of the whole band sent");
+	sdr_control_remove();
+	sdr_close(sdr);
+	control_stop();
+	close(fd);
+	unlink(file);
+}
+
 int main(void)
 {
 	char file[] = "test_sdr_control.cs16", path[] = "test_sdr_control.sock";
@@ -153,6 +198,7 @@ int main(void)
 	control_stop();
 	close(fd);
 	unlink(file);
+	transmitter();
 	fm_exit();
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;

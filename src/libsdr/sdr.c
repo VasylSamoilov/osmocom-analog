@@ -3247,6 +3247,10 @@ int sdr_write(void *inst, sample_t **samples, uint8_t **power, int num, enum pag
 		abort();
 	}
 
+	/* sdr_read() evaluates the status once a second, but not when nothing is received */
+	if (sdr_config && (sdr_config->tx_only || sdr_config->rx_clock_only))
+		sdr_status_snapshot(get_time());
+
 	/* all channels, each modulated at 0 Hz at the DSP rate and synthesized
 	 * to its frequency at the SDR rate, added up in tx_sum */
 	buff = sdr->tx_sum;
@@ -3346,7 +3350,8 @@ int sdr_write(void *inst, sample_t **samples, uint8_t **power, int num, enum pag
 		for (c = 0; c < channels && c < SDR_STATUS_MAX_CHANNELS; c++)
 			chan_tx_freq[c] = sdr->chan[c].tx_frequency;
 		sdr_status_tx_accumulate(buff, sent, power, num, channels, sdr->amplitude, chan_tx_freq);
-	}
+	} else
+		sdr_status_tx_iq_accumulate(buff, sent);
 
 	if (sdr->wave_tx_rec.fp) {
 		sample_t *spl_list[2] = { sdr->wavespl0, sdr->wavespl1 };
