@@ -1,0 +1,96 @@
+/* The control socket of a program: its settings, status and actions as JSON lines
+ *
+ * One JSON object per line. A client asks {"id":1,"op":"get","addr":"sdr/rx.gain"}, the answer
+ * carries the same id. Operations: hello, list, get, set, do, subscribe, unsubscribe.
+ *
+ * What a program offers is a set of components. Each has a path ("sdr/rx"), a settings table
+ * (libsettings), a table of status fields and a list of actions; any of them may be missing.
+ * The address of a field or an action is <path>.<name>, "sdr/rx.gain".
+ *
+ * All functions and all callbacks run in the thread that calls control_poll(), the main loop.
+ */
+
+#ifndef _CONTROL_H
+#define _CONTROL_H
+
+#include <stddef.h>
+#include "../libsettings/settings.h"
+#include "json.h"
+
+#define CONTROL_PROTOCOL	1	/* counted up when something is removed or gets another meaning */
+
+enum control_type {
+	CONTROL_BOOL,		/* int: 0 / 1 */
+	CONTROL_INT,		/* int */
+	CONTROL_LONG,		/* long */
+	CONTROL_ULONG,		/* unsigned long */
+	CONTROL_DOUBLE,		/* double, not finite: not known */
+	CONTROL_ENUM,		/* int: the index into choices, any other value: not known */
+	CONTROL_STRING,		/* char[] */
+	CONTROL_TEXT,		/* const char *, NULL: not known */
+};
+
+/* A status field: what the program measures or knows, read only */
+typedef struct control_field {
+	const char		*name;
+	enum control_type	type;
+	size_t			offset;		/* in the status struct */
+	const char *const	*choices;	/* CONTROL_ENUM: the names, NULL terminated */
+	const char		*unit, *help;
+} control_field_t;
+
+/* Something a program does once */
+typedef struct control_action {
+	const char		*name, *help;
+	const setting_t		*args;		/* NULL: none; one that is not given has its default */
+	size_t			args_size;	/* of the struct the table describes */
+	/* 0 or -errno with the reason in why; members of the result may be written to result */
+	int			(*run)(void *obj, const void *args, json_out_t *result, char *why, size_t len);
+} control_action_t;
+
+typedef struct control_component {
+	const char		*path;
+	const char		*help;
+	void			*obj;		/* given to every callback */
+
+	const setting_t		*settings;	/* ends with a NULL name, as the others */
+	size_t			cfg_size;
+	void			(*get_cfg)(void *obj, void *cfg);
+	/* All or nothing: 0 or -errno with the reason in why. NULL: nothing can be changed here. */
+	int			(*apply)(void *obj, const void *cfg, char *why, size_t len);
+	/* How a change applies on this device; NULL: as the table says */
+	enum setting_apply	(*apply_class)(void *obj, const setting_t *s);
+
+	const control_field_t	*status;
+	size_t			status_size;
+	void			(*get_status)(void *obj, void *status);
+
+	const control_action_t	*actions;
+} control_component_t;
+
+/* Offer a component; the struct and its tables must stay until it is removed. Components may be
+ * added and removed at any time, also before the socket is opened.
+ * 0, -EINVAL (path missing, or with a '.'), -EEXIST (the path is taken), -ENOMEM */
+int control_add(const control_component_t *component);
+void control_remove(const control_component_t *component);
+
+/* Open the socket of this program.
+ *   NULL           $XDG_RUNTIME_DIR/osmocom/<program>.sock, or <program>-<pid>.sock if another
+ *                  process has that name
+ *   "none"         no socket
+ *   "<name>"       <program>-<name>.sock in the same directory
+ *   "<path>"       this path (it has a '/')
+ *   "tcp:<address>:<port>"  a loopback address; there is no login
+ * 0 or -errno; the reason is logged. The program can go on without the socket. */
+int control_start(const char *program, const char *version, const char *where);
+/* Serve the clients; now in seconds, any clock that only runs forward. Never waits. */
+void control_poll(double now);
+/* Close the socket and all clients; the components stay */
+void control_stop(void);
+/* The path or address of the open socket, NULL if there is none */
+const char *control_where(void);
+
+/* The name of an errno value ("ERANGE") */
+const char *control_errno_name(int err);
+
+#endif /* _CONTROL_H */

@@ -241,6 +241,11 @@ struct log_info_cat log_categories[] = {
 		.description = "Echo Analysis",
 		.color = "\033[0;36m",
 	},
+	[DCONTROL] = {
+		.name = "DCONTROL",
+		.description = "control socket",
+		.color = "\033[0;33m",
+	},
 };
 
 size_t log_categories_size = ARRAY_SIZE(log_categories);

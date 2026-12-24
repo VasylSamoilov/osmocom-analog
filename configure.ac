@@ -161,6 +161,7 @@ AC_CONFIG_FILES([src/liblogging/Makefile
     src/libcalibrate/Makefile
     src/libsubaudible/Makefile
     src/libsettings/Makefile
+    src/libcontrol/Makefile
     src/libtxctl/Makefile
     src/libmsgrec/Makefile
     src/libfmsql/Makefile

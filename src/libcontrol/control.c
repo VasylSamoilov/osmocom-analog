@@ -1,0 +1,1262 @@
+/* The control socket of a program: its settings, status and actions as JSON lines (control.h) */
+
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <math.h>
+#include <time.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include "../liblogging/logging.h"
+#include "control.h"
+
+#define MAX_CLIENTS	16
+#define MAX_LINE	65536		/* a request (bytes) */
+#define MAX_OUTPUT	(4 << 20)	/* what a client has not taken yet (bytes) */
+#define MAX_REQUESTS	16		/* of one client in one pass */
+#define POLL_INTERVAL	0.005		/* the sockets are looked at this often (s) */
+#define MIN_EVERY	0.05		/* the shortest interval of a subscription (s) */
+#define DEFAULT_EVERY	0.1
+
+/* A component as offered; the number tells it from another one offered later in its place */
+typedef struct entry {
+	struct entry			*next;
+	const control_component_t	*c;
+	unsigned long			number;
+} entry_t;
+
+/* What a subscriber was told last about a component: its settings, then its status */
+typedef struct seen {
+	struct seen	*next;
+	unsigned long	number;
+	char		*path;
+	int		present;
+	size_t		cfg_size;
+	char		data[];
+} seen_t;
+
+typedef struct subscription {
+	struct subscription	*next;
+	char			*addr;
+	double			every, due;
+	seen_t			*seen;
+} subscription_t;
+
+typedef struct client {
+	int		fd;		/* -1: this place is free */
+	char		*in;		/* MAX_LINE bytes and a terminator */
+	size_t		in_len;
+	json_out_t	out;
+	size_t		sent;		/* of out */
+	int		closing;	/* when all output is sent */
+	unsigned long	events;
+	subscription_t	*subscriptions;
+} client_t;
+
+static entry_t *entries;
+static unsigned long entry_number;
+static client_t clients[MAX_CLIENTS];
+static int listen_fd = -1;
+static char *where_text, *unlink_path;
+static char program_name[64], program_version[64];
+static double next_poll;
+
+/*
+ * Components
+ */
+
+static entry_t *find_entry(const char *path, size_t len)
+{
+	entry_t *e;
+
+	for (e = entries; e; e = e->next) {
+		if (!strncmp(e->c->path, path, len) && !e->c->path[len])
+			return e;
+	}
+	return NULL;
+}
+
+int control_add(const control_component_t *component)
+{
+	entry_t *e, **link;
+
+	if (!component->path || !component->path[0] || strchr(component->path, '.'))
+		return -EINVAL;
+	if (find_entry(component->path, strlen(component->path)))
+		return -EEXIST;
+	e = calloc(1, sizeof(*e));
+	if (!e)
+		return -ENOMEM;
+	e->c = component;
+	e->number = ++entry_number;
+	for (link = &entries; *link; link = &(*link)->next)
+		;
+	*link = e;
+	return 0;
+}
+
+void control_remove(const control_component_t *component)
+{
+	entry_t *e, **link;
+
+	for (link = &entries; (e = *link); link = &e->next) {
+		if (e->c == component) {
+			*link = e->next;
+			free(e);
+			return;
+		}
+	}
+}
+
+/* The component's path is the address, or below it; an empty address is above all */
+static int is_below(const char *path, const char *addr)
+{
+	size_t len = strlen(addr);
+
+	return !len || (!strncmp(path, addr, len) && (!path[len] || path[len] == '/'));
+}
+
+/* The component and the name of an address <path>.<name>; NULL if there is no such component */
+static const control_component_t *split_address(const char *addr, const char **name)
+{
+	const char *dot = strrchr(addr, '.');
+	entry_t *e;
+
+	if (!dot)
+		return NULL;
+	e = find_entry(addr, dot - addr);
+	*name = dot + 1;
+	return e ? e->c : NULL;
+}
+
+static const control_field_t *find_field(const control_component_t *c, const char *name)
+{
+	const control_field_t *f;
+
+	for (f = c->status; f && f->name; f++) {
+		if (!strcmp(f->name, name))
+			return f;
+	}
+	return NULL;
+}
+
+static const setting_t *find_setting(const control_component_t *c, const char *name)
+{
+	return c->settings ? setting_find(c->settings, name) : NULL;
+}
+
+static enum setting_apply apply_class(const control_component_t *c, const setting_t *s)
+{
+	if (!c->apply)
+		return SETTING_RESTART;
+	return c->apply_class ? c->apply_class(c->obj, s) : s->apply;
+}
+
+/* The settings and the status of a component in one block, to be freed */
+static char *read_component(const control_component_t *c, size_t *cfg_size, size_t *size)
+{
+	/* the status is behind the settings, on an address for any type */
+	size_t offset = (c->settings ? c->cfg_size + 15 : 0) & ~(size_t)15;
+	char *data;
+
+	*cfg_size = offset;
+	*size = offset + (c->status ? c->status_size : 0);
+	data = calloc(1, *size + 1);
+	if (!data)
+		return NULL;
+	if (c->settings)
+		c->get_cfg(c->obj, data);
+	if (c->status)
+		c->get_status(c->obj, data + offset);
+	return data;
+}
+
+/*
+ * Values
+ */
+
+static void write_setting(json_out_t *out, const char *key, const setting_t *s, const void *cfg)
+{
+	const char *p = (const char *)cfg + s->offset;
+	char text[32];
+
+	switch (s->type) {
+	case SETTING_BOOL:
+		json_bool(out, key, *(const int *)p);
+		break;
+	case SETTING_INT:
+		json_integer(out, key, *(const int *)p);
+		break;
+	case SETTING_DOUBLE:
+		json_number(out, key, *(const double *)p);
+		break;
+	case SETTING_STRING:
+		json_string(out, key, p);
+		break;
+	default:
+		setting_format(s, cfg, text, sizeof(text));
+		json_string(out, key, text);
+	}
+}
+
+static const char *choice(const char *const *choices, int index)
+{
+	int i;
+
+	for (i = 0; choices && choices[i]; i++) {
+		if (i == index)
+			return choices[i];
+	}
+	return NULL;
+}
+
+static void write_field(json_out_t *out, const char *key, const control_field_t *f, const void *status)
+{
+	const char *p = (const char *)status + f->offset;
+
+	switch (f->type) {
+	case CONTROL_BOOL:
+		json_bool(out, key, *(const int *)p);
+		break;
+	case CONTROL_INT:
+		json_integer(out, key, *(const int *)p);
+		break;
+	case CONTROL_LONG:
+		json_integer(out, key, *(const long *)p);
+		break;
+	case CONTROL_ULONG:
+		json_integer(out, key, *(const unsigned long *)p);
+		break;
+	case CONTROL_DOUBLE:
+		json_number(out, key, *(const double *)p);
+		break;
+	case CONTROL_ENUM:
+		json_string(out, key, choice(f->choices, *(const int *)p));
+		break;
+	case CONTROL_STRING:
+		json_string(out, key, p);
+		break;
+	case CONTROL_TEXT:
+		json_string(out, key, *(const char *const *)p);
+		break;
+	}
+}
+
+static int same_setting(const setting_t *s, const void *a, const void *b)
+{
+	const char *p = (const char *)a + s->offset, *q = (const char *)b + s->offset;
+
+	if (s->type == SETTING_STRING)
+		return !strcmp(p, q);
+	return !memcmp(p, q, (s->type == SETTING_DOUBLE) ? sizeof(double) : sizeof(int));
+}
+
+static int same_field(const control_field_t *f, const void *a, const void *b)
+{
+	const char *p = (const char *)a + f->offset, *q = (const char *)b + f->offset;
+
+	switch (f->type) {
+	case CONTROL_LONG:
+	case CONTROL_ULONG:
+		return !memcmp(p, q, sizeof(long));
+	case CONTROL_DOUBLE:
+		return !memcmp(p, q, sizeof(double));
+	case CONTROL_STRING:
+		return !strcmp(p, q);
+	case CONTROL_TEXT:
+		p = *(const char *const *)p;
+		q = *(const char *const *)q;
+		return p == q || (p && q && !strcmp(p, q));
+	default:
+		return !memcmp(p, q, sizeof(int));
+	}
+}
+
+/* Copy the values of a request into a settings struct, each as the command line would.
+ * 0 or -errno with the reason in why; notices are collected in notice. */
+static int take_value(const setting_t *s, void *cfg, const json_node_t *value, char *why, size_t len, json_out_t *notice)
+{
+	char text[256] = "";
+	int rc;
+
+	if (value->type != JSON_STRING && value->type != JSON_NUMBER && value->type != JSON_BOOL) {
+		snprintf(why, len, "%s: a string, a number, true or false expected", s->name);
+		return -EINVAL;
+	}
+	rc = setting_parse(s, cfg, value->text, text, sizeof(text));
+	if (rc < 0) {
+		if (text[0])
+			snprintf(why, len, "%s", text);
+		else
+			snprintf(why, len, "%s: '%.100s' is not a value of it", s->name, value->text);
+		return rc;
+	}
+	if (text[0])
+		json_string(notice, NULL, text);
+	return 0;
+}
+
+/*
+ * Answers
+ */
+
+const char *control_errno_name(int err)
+{
+	static const struct {
+		int		err;
+		const char	*name;
+	} names[] = {
+		{ EINVAL, "EINVAL" }, { ERANGE, "ERANGE" }, { EBUSY, "EBUSY" }, { ENOENT, "ENOENT" },
+		{ EAGAIN, "EAGAIN" }, { ENOTSUP, "ENOTSUP" }, { ENODEV, "ENODEV" }, { ENODATA, "ENODATA" },
+		{ EIO, "EIO" }, { ENOMEM, "ENOMEM" }, { EPERM, "EPERM" }, { EACCES, "EACCES" },
+		{ EEXIST, "EEXIST" }, { E2BIG, "E2BIG" }, { ENOSPC, "ENOSPC" }, { ETIMEDOUT, "ETIMEDOUT" },
+	};
+	size_t i;
+
+	err = abs(err);
+	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+		if (names[i].err == err)
+			return names[i].name;
+	}
+	return "EIO";
+}
+
+/* Open the answer to a request: its id and whether it was done */
+static void answer(json_out_t *out, const json_node_t *request, int ok)
+{
+	const json_node_t *id = json_get(request, "id");
+
+	json_open(out, NULL, '{');
+	if (id && id->type != JSON_OBJECT && id->type != JSON_ARRAY)
+		json_copy(out, "id", id);
+	json_bool(out, "ok", ok);
+}
+
+static void answer_end(json_out_t *out)
+{
+	json_close(out, '}');
+	json_newline(out);
+}
+
+static void answer_error(json_out_t *out, const json_node_t *request, int err, const char *reason)
+{
+	answer(out, request, 0);
+	json_string(out, "error", control_errno_name(err));
+	json_string(out, "reason", reason);
+	answer_end(out);
+}
+
+static void answer_no_address(json_out_t *out, const json_node_t *request, const char *addr)
+{
+	char why[160];
+
+	snprintf(why, sizeof(why), "nothing at '%.100s'", addr);
+	answer_error(out, request, ENOENT, why);
+}
+
+/* The collected notices, if there are any */
+static void answer_notices(json_out_t *out, json_out_t *notices)
+{
+	if (notices->len > 1 && !notices->nomem) {
+		json_node_t text = { .type = JSON_NUMBER, .text = notices->text };
+
+		json_close(notices, ']');
+		json_copy(out, "notice", &text);
+	}
+}
+
+/*
+ * Operations
+ */
+
+static void do_hello(json_out_t *out, const json_node_t *request)
+{
+	entry_t *e;
+
+	answer(out, request, 1);
+	json_string(out, "program", program_name);
+	json_string(out, "version", program_version);
+	json_integer(out, "protocol", CONTROL_PROTOCOL);
+	json_integer(out, "pid", getpid());
+	json_open(out, "components", '[');
+	for (e = entries; e; e = e->next)
+		json_string(out, NULL, e->c->path);
+	json_close(out, ']');
+	answer_end(out);
+}
+
+static void list_setting(json_out_t *out, const setting_t *s, const char *apply)
+{
+	static const char *const types[] = { "bool", "int", "octal", "double", "enum", "string" };
+	static const char *const ranges[] = { "refuse", "clamp", "warn" };
+	int i;
+
+	json_open(out, NULL, '{');
+	json_string(out, "name", s->name);
+	json_string(out, "type", types[s->type]);
+	if (s->unit)
+		json_string(out, "unit", s->unit);
+	if (s->type == SETTING_STRING) {
+		json_string(out, "default", s->def_text ? s->def_text : "");
+		json_integer(out, "length", (long long)s->max - 1);
+	} else if (s->type == SETTING_ENUM) {
+		json_string(out, "default", choice(s->choices, (int)s->def));
+		json_open(out, "choices", '[');
+		for (i = 0; s->choices[i]; i++)
+			json_string(out, NULL, s->choices[i]);
+		json_close(out, ']');
+	} else if (s->type == SETTING_BOOL) {
+		json_bool(out, "default", s->def != 0.0);
+	} else {
+		json_number(out, "default", s->def);
+		if (s->min != s->max) {
+			json_number(out, "min", s->min);
+			json_number(out, "max", s->max);
+			json_string(out, "range", ranges[s->range]);
+		}
+	}
+	if (apply)
+		json_string(out, "apply", apply);
+	if (s->help)
+		json_string(out, "help", s->help);
+	json_close(out, '}');
+}
+
+static const char *apply_name(enum setting_apply apply)
+{
+	static const char *const names[] = { "live", "reinit", "restart" };
+
+	return names[apply];
+}
+
+static void list_component(json_out_t *out, const control_component_t *c)
+{
+	static const char *const types[] = { "bool", "int", "int", "int", "double", "enum", "string", "string" };
+	const setting_t *s;
+	const control_field_t *f;
+	const control_action_t *a;
+	int i;
+
+	json_open(out, NULL, '{');
+	json_string(out, "path", c->path);
+	if (c->help)
+		json_string(out, "help", c->help);
+	if (c->settings) {
+		json_open(out, "settings", '[');
+		for (s = c->settings; s->name; s++)
+			list_setting(out, s, apply_name(apply_class(c, s)));
+		json_close(out, ']');
+	}
+	if (c->status) {
+		json_open(out, "status", '[');
+		for (f = c->status; f->name; f++) {
+			json_open(out, NULL, '{');
+			json_string(out, "name", f->name);
+			json_string(out, "type", types[f->type]);
+			if (f->unit)
+				json_string(out, "unit", f->unit);
+			if (f->choices) {
+				json_open(out, "choices", '[');
+				for (i = 0; f->choices[i]; i++)
+					json_string(out, NULL, f->choices[i]);
+				json_close(out, ']');
+			}
+			if (f->help)
+				json_string(out, "help", f->help);
+			json_close(out, '}');
+		}
+		json_close(out, ']');
+	}
+	if (c->actions) {
+		json_open(out, "actions", '[');
+		for (a = c->actions; a->name; a++) {
+			json_open(out, NULL, '{');
+			json_string(out, "name", a->name);
+			if (a->help)
+				json_string(out, "help", a->help);
+			json_open(out, "args", '[');
+			for (s = a->args; s && s->name; s++)
+				list_setting(out, s, NULL);
+			json_close(out, ']');
+			json_close(out, '}');
+		}
+		json_close(out, ']');
+	}
+	json_close(out, '}');
+}
+
+static void do_list(json_out_t *out, const json_node_t *request, const char *addr)
+{
+	entry_t *e;
+	int found = !addr[0];
+
+	for (e = entries; e; e = e->next)
+		found |= is_below(e->c->path, addr);
+	if (!found) {
+		answer_no_address(out, request, addr);
+		return;
+	}
+	answer(out, request, 1);
+	json_open(out, "components", '[');
+	for (e = entries; e; e = e->next) {
+		if (is_below(e->c->path, addr))
+			list_component(out, e->c);
+	}
+	json_close(out, ']');
+	answer_end(out);
+}
+
+/* Called with every value of a component, its address, and the struct the value is in */
+typedef void (*value_cb_t)(void *arg, const char *addr, const setting_t *s, const control_field_t *f, const void *data);
+
+static void each_value(const control_component_t *c, const char *data, size_t cfg_size, value_cb_t cb, void *arg)
+{
+	const setting_t *s;
+	const control_field_t *f;
+	char addr[256];
+
+	for (s = c->settings; s && s->name; s++) {
+		snprintf(addr, sizeof(addr), "%s.%s", c->path, s->name);
+		cb(arg, addr, s, NULL, data);
+	}
+	for (f = c->status; f && f->name; f++) {
+		snprintf(addr, sizeof(addr), "%s.%s", c->path, f->name);
+		cb(arg, addr, NULL, f, data + cfg_size);
+	}
+}
+
+static void write_member(void *arg, const char *addr, const setting_t *s, const control_field_t *f, const void *data)
+{
+	if (s)
+		write_setting(arg, addr, s, data);
+	else
+		write_field(arg, addr, f, data);
+}
+
+static void do_get(json_out_t *out, const json_node_t *request, const char *addr)
+{
+	const control_component_t *c;
+	const setting_t *s;
+	const control_field_t *f;
+	const char *name;
+	char *data;
+	size_t cfg_size, size;
+	entry_t *e;
+	int found = !addr[0];
+
+	c = split_address(addr, &name);
+	if (c) {
+		s = find_setting(c, name);
+		f = find_field(c, name);
+		if (!s && !f) {
+			answer_no_address(out, request, addr);
+			return;
+		}
+		data = read_component(c, &cfg_size, &size);
+		if (!data) {
+			answer_error(out, request, ENOMEM, "no memory");
+			return;
+		}
+		answer(out, request, 1);
+		if (s)
+			write_setting(out, "value", s, data);
+		else
+			write_field(out, "value", f, data + cfg_size);
+		answer_end(out);
+		free(data);
+		return;
+	}
+
+	for (e = entries; e; e = e->next)
+		found |= is_below(e->c->path, addr);
+	if (!found) {
+		answer_no_address(out, request, addr);
+		return;
+	}
+	answer(out, request, 1);
+	json_open(out, "values", '{');
+	for (e = entries; e; e = e->next) {
+		if (!is_below(e->c->path, addr))
+			continue;
+		data = read_component(e->c, &cfg_size, &size);
+		if (!data)
+			continue;
+		each_value(e->c, data, cfg_size, write_member, out);
+		free(data);
+	}
+	json_close(out, '}');
+	answer_end(out);
+}
+
+/* One setting ("addr" of a field and "value"), or several of a component as one change
+ * ("addr" of the component and "values") */
+static void do_set(json_out_t *out, const json_node_t *request, const char *addr)
+{
+	const json_node_t *value = json_get(request, "value"), *values = json_get(request, "values"), *v;
+	const control_component_t *c;
+	const setting_t *s = NULL;
+	enum setting_apply applied = SETTING_LIVE, class;
+	const char *name = NULL;
+	json_out_t notices = { 0 };
+	char *old, *new, why[256] = "";
+	size_t cfg_size, size;
+	entry_t *e;
+	int rc = 0;
+
+	if (value && !values) {
+		c = split_address(addr, &name);
+	} else if (values && !value && values->type == JSON_OBJECT && values->child) {
+		e = find_entry(addr, strlen(addr));
+		c = e ? e->c : NULL;
+	} else {
+		answer_error(out, request, EINVAL, "\"value\" of a field or \"values\" of a component expected");
+		return;
+	}
+	if (c && name && find_field(c, name)) {
+		answer_error(out, request, EPERM, "this is status, it can only be read");
+		return;
+	}
+	if (!c || (name && !find_setting(c, name))) {
+		answer_no_address(out, request, addr);
+		return;
+	}
+
+	old = c->settings ? read_component(c, &cfg_size, &size) : NULL;
+	new = old ? malloc(size + 1) : NULL;
+	if (!new) {
+		free(old);
+		answer_error(out, request, c->settings ? ENOMEM : ENOENT, c->settings ? "no memory" : "no settings here");
+		return;
+	}
+	memcpy(new, old, size + 1);
+	json_open(&notices, NULL, '[');
+	for (v = values ? values->child : value; v && rc == 0; v = values ? v->next : NULL) {
+		s = find_setting(c, values ? v->key : name);
+		if (!s) {
+			snprintf(why, sizeof(why), "'%.100s': no such setting", v->key);
+			rc = -ENOENT;
+			break;
+		}
+		rc = take_value(s, new, v, why, sizeof(why), &notices);
+		if (rc < 0 || same_setting(s, old, new))
+			continue;
+		class = apply_class(c, s);
+		if (class == SETTING_RESTART) {
+			snprintf(why, sizeof(why), "%s: only at the start of the program", s->name);
+			rc = -ENOTSUP;
+		} else if (class > applied) {
+			applied = class;
+		}
+	}
+	for (s = c->settings; rc == 0 && s->name; s++) {
+		if (!same_setting(s, old, new)) {
+			rc = c->apply(c->obj, new, why, sizeof(why));
+			break;
+		}
+	}
+	if (rc < 0) {
+		answer_error(out, request, rc, why[0] ? why : "refused");
+	} else {
+		/* what is in use now, not what was asked */
+		memset(new, 0, size + 1);
+		c->get_cfg(c->obj, new);
+		answer(out, request, 1);
+		if (values) {
+			json_open(out, "values", '{');
+			for (v = values->child; v; v = v->next)
+				write_setting(out, v->key, find_setting(c, v->key), new);
+			json_close(out, '}');
+		} else {
+			write_setting(out, "value", find_setting(c, name), new);
+		}
+		json_string(out, "applied", apply_name(applied));
+		answer_notices(out, &notices);
+		answer_end(out);
+	}
+	json_free(&notices);
+	free(old);
+	free(new);
+}
+
+static void do_action(json_out_t *out, const json_node_t *request, const char *addr)
+{
+	const json_node_t *args = json_get(request, "args"), *v;
+	const control_component_t *c;
+	const control_action_t *a = NULL;
+	const setting_t *s;
+	const char *name;
+	json_out_t notices = { 0 }, result = { 0 };
+	char *data, why[256] = "";
+	int rc = 0;
+
+	c = split_address(addr, &name);
+	for (a = c ? c->actions : NULL; a && a->name; a++) {
+		if (!strcmp(a->name, name))
+			break;
+	}
+	if (!a || !a->name) {
+		answer_no_address(out, request, addr);
+		return;
+	}
+	if (args && args->type != JSON_OBJECT) {
+		answer_error(out, request, EINVAL, "\"args\" is an object");
+		return;
+	}
+	data = calloc(1, a->args_size + 1);
+	if (!data) {
+		answer_error(out, request, ENOMEM, "no memory");
+		return;
+	}
+	if (a->args)
+		settings_defaults(a->args, data);
+	json_open(&notices, NULL, '[');
+	for (v = args ? args->child : NULL; v && rc == 0; v = v->next) {
+		s = a->args ? setting_find(a->args, v->key) : NULL;
+		if (s) {
+			rc = take_value(s, data, v, why, sizeof(why), &notices);
+		} else {
+			snprintf(why, sizeof(why), "'%.100s': no such argument", v->key);
+			rc = -EINVAL;
+		}
+	}
+	json_open(&result, NULL, '{');
+	if (rc == 0)
+		rc = a->run(c->obj, data, &result, why, sizeof(why));
+	if (rc < 0) {
+		answer_error(out, request, rc, why[0] ? why : "refused");
+	} else {
+		json_close(&result, '}');
+		answer(out, request, 1);
+		if (result.len > 2 && !result.nomem) {
+			json_node_t text = { .type = JSON_NUMBER, .text = result.text };
+
+			json_copy(out, "result", &text);
+		}
+		answer_notices(out, &notices);
+		answer_end(out);
+	}
+	json_free(&result);
+	json_free(&notices);
+	free(data);
+}
+
+/*
+ * Subscriptions
+ */
+
+static void free_seen(seen_t *seen)
+{
+	free(seen->path);
+	free(seen);
+}
+
+static void free_subscription(subscription_t *sub)
+{
+	seen_t *seen;
+
+	while ((seen = sub->seen)) {
+		sub->seen = seen->next;
+		free_seen(seen);
+	}
+	free(sub->addr);
+	free(sub);
+}
+
+static void event_open(client_t *client, const char *event, const char *addr)
+{
+	json_out_t *out = &client->out;
+	struct timespec t;
+	struct tm tm;
+	char text[48];
+
+	clock_gettime(CLOCK_REALTIME, &t);
+	gmtime_r(&t.tv_sec, &tm);
+	snprintf(text, sizeof(text), "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+		 tm.tm_hour, tm.tm_min, tm.tm_sec, (int)(t.tv_nsec / 1000000));
+	json_open(out, NULL, '{');
+	json_string(out, "event", event);
+	if (addr)
+		json_string(out, "addr", addr);
+	json_integer(out, "seq", ++client->events);
+	json_string(out, "t", text);
+}
+
+static void event_end(client_t *client)
+{
+	json_close(&client->out, '}');
+	json_newline(&client->out);
+}
+
+typedef struct tell {
+	client_t	*client;
+	const char	*event;
+	const char	*before;	/* what the client was told, NULL: nothing yet */
+	size_t		cfg_size;
+} tell_t;
+
+static void tell_value(void *arg, const char *addr, const setting_t *s, const control_field_t *f, const void *data)
+{
+	tell_t *tell = arg;
+
+	if (tell->before && (s ? same_setting(s, tell->before, data) : same_field(f, tell->before + tell->cfg_size, data)))
+		return;
+	event_open(tell->client, tell->event, addr);
+	write_member(&tell->client->out, "value", s, f, data);
+	event_end(tell->client);
+}
+
+/* Tell a subscriber what has changed since the last time; everything at first */
+static void serve_subscription(client_t *client, subscription_t *sub, const char *event)
+{
+	seen_t *seen, **link;
+	entry_t *e;
+	char *data;
+	size_t cfg_size, size;
+
+	for (seen = sub->seen; seen; seen = seen->next)
+		seen->present = 0;
+	for (e = entries; e; e = e->next) {
+		if (!is_below(e->c->path, sub->addr))
+			continue;
+		data = read_component(e->c, &cfg_size, &size);
+		if (!data)
+			continue;
+		for (seen = sub->seen; seen && seen->number != e->number; seen = seen->next)
+			;
+		each_value(e->c, data, cfg_size, tell_value,
+			   &(tell_t){ client, event, seen ? seen->data : NULL, seen ? seen->cfg_size : 0 });
+		if (!seen) {
+			seen = calloc(1, sizeof(*seen) + size + 16);
+			if (seen && !(seen->path = strdup(e->c->path))) {
+				free(seen);
+				seen = NULL;
+			}
+			if (seen) {
+				seen->number = e->number;
+				seen->cfg_size = cfg_size;
+				seen->next = sub->seen;
+				sub->seen = seen;
+			}
+		}
+		if (seen) {
+			memcpy(seen->data, data, size);
+			seen->present = 1;
+		}
+		free(data);
+	}
+	for (link = &sub->seen; (seen = *link);) {
+		if (seen->present) {
+			link = &seen->next;
+			continue;
+		}
+		event_open(client, "removed", seen->path);
+		event_end(client);
+		*link = seen->next;
+		free_seen(seen);
+	}
+}
+
+static void do_subscribe(client_t *client, const json_node_t *request, const char *addr, double now)
+{
+	const json_node_t *every = json_get(request, "every");
+	subscription_t *sub, **link;
+
+	if (every && (every->type != JSON_NUMBER || atof(every->text) < 0.0)) {
+		answer_error(&client->out, request, EINVAL, "\"every\" is a time in seconds");
+		return;
+	}
+	/* the same address again replaces the subscription */
+	for (link = &client->subscriptions; (sub = *link); link = &sub->next) {
+		if (!strcmp(sub->addr, addr)) {
+			*link = sub->next;
+			free_subscription(sub);
+			break;
+		}
+	}
+	sub = calloc(1, sizeof(*sub));
+	if (sub)
+		sub->addr = strdup(addr);
+	if (!sub || !sub->addr) {
+		free(sub);
+		answer_error(&client->out, request, ENOMEM, "no memory");
+		return;
+	}
+	sub->every = every ? atof(every->text) : DEFAULT_EVERY;
+	if (sub->every < MIN_EVERY)
+		sub->every = MIN_EVERY;
+	sub->due = now + sub->every;
+	sub->next = client->subscriptions;
+	client->subscriptions = sub;
+	answer(&client->out, request, 1);
+	json_number(&client->out, "every", sub->every);
+	answer_end(&client->out);
+	serve_subscription(client, sub, "snapshot");
+	event_open(client, "synced", addr);
+	event_end(client);
+}
+
+static void do_unsubscribe(client_t *client, const json_node_t *request, const char *addr)
+{
+	subscription_t *sub, **link;
+
+	for (link = &client->subscriptions; (sub = *link); link = &sub->next) {
+		if (!strcmp(sub->addr, addr)) {
+			*link = sub->next;
+			free_subscription(sub);
+			answer(&client->out, request, 1);
+			answer_end(&client->out);
+			return;
+		}
+	}
+	answer_error(&client->out, request, ENOENT, "no subscription to this address");
+}
+
+/*
+ * Clients
+ */
+
+static void serve_request(client_t *client, char *line, double now)
+{
+	static json_doc_t doc;
+	const json_node_t *request = &doc.node[0], *node;
+	const char *op, *addr;
+	int rc;
+
+	rc = json_parse(&doc, line);
+	if (rc < 0 || request->type != JSON_OBJECT) {
+		answer_error(&client->out, NULL, rc < 0 ? rc : EINVAL, "one JSON object per line expected");
+		return;
+	}
+	op = json_get_string(request, "op");
+	node = json_get(request, "addr");
+	addr = !node ? "" : (node->type == JSON_STRING) ? node->text : NULL;
+	if (!op || !addr)
+		answer_error(&client->out, request, EINVAL, op ? "\"addr\" is a string" : "\"op\" is missing");
+	else if (!strcmp(op, "hello"))
+		do_hello(&client->out, request);
+	else if (!strcmp(op, "list"))
+		do_list(&client->out, request, addr);
+	else if (!strcmp(op, "get"))
+		do_get(&client->out, request, addr);
+	else if (!strcmp(op, "set"))
+		do_set(&client->out, request, addr);
+	else if (!strcmp(op, "do"))
+		do_action(&client->out, request, addr);
+	else if (!strcmp(op, "subscribe"))
+		do_subscribe(client, request, addr, now);
+	else if (!strcmp(op, "unsubscribe"))
+		do_unsubscribe(client, request, addr);
+	else
+		answer_error(&client->out, request, EINVAL, "no such operation");
+}
+
+static void close_client(client_t *client)
+{
+	subscription_t *sub;
+
+	close(client->fd);
+	client->fd = -1;
+	while ((sub = client->subscriptions)) {
+		client->subscriptions = sub->next;
+		free_subscription(sub);
+	}
+	free(client->in);
+	json_free(&client->out);
+	memset(client, 0, sizeof(*client));
+	client->fd = -1;
+}
+
+static void accept_client(void)
+{
+	client_t *client = NULL;
+	int fd, i;
+
+	fd = accept4(listen_fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+	if (fd < 0)
+		return;
+	for (i = 0; i < MAX_CLIENTS && !client; i++) {
+		if (clients[i].fd < 0)
+			client = &clients[i];
+	}
+	if (client)
+		client->in = malloc(MAX_LINE + 1);
+	if (!client || !client->in) {
+		LOGP(DCONTROL, LOGL_NOTICE, "Control socket: a client is refused, %s.\n", client ? "no memory" : "there are too many");
+		close(fd);
+		return;
+	}
+	client->fd = fd;
+	LOGP(DCONTROL, LOGL_DEBUG, "Control socket: client %d connected.\n", (int)(client - clients) + 1);
+}
+
+/* Send what the client takes now. Returns -1 when it is gone. */
+static int send_output(client_t *client)
+{
+	json_out_t *out = &client->out;
+	ssize_t n;
+
+	if (out->nomem || out->len - client->sent > MAX_OUTPUT) {
+		LOGP(DCONTROL, LOGL_NOTICE, "Control socket: client %d does not read its answers, closed.\n", (int)(client - clients) + 1);
+		return -1;
+	}
+	if (client->sent < out->len) {
+		n = send(client->fd, out->text + client->sent, out->len - client->sent, MSG_NOSIGNAL);
+		if (n < 0)
+			return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? 0 : -1;
+		client->sent += n;
+	}
+	if (client->sent == out->len) {
+		json_reset(out);
+		client->sent = 0;
+		if (client->closing)
+			return -1;
+	} else if (client->sent > MAX_LINE) {
+		memmove(out->text, out->text + client->sent, out->len - client->sent + 1);
+		out->len -= client->sent;
+		client->sent = 0;
+	}
+	return 0;
+}
+
+/* Take the requests that have arrived. Returns -1 when the client is gone. */
+static int receive_input(client_t *client, double now)
+{
+	char *line = client->in, *end;
+	ssize_t n;
+	int requests = 0;
+
+	if (client->closing)
+		return 0;
+	if (client->in_len < MAX_LINE) {
+		n = recv(client->fd, client->in + client->in_len, MAX_LINE - client->in_len, 0);
+		if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR))
+			return -1;
+		if (n > 0)
+			client->in_len += n;
+	}
+	while (requests < MAX_REQUESTS && (end = memchr(line, '\n', client->in + client->in_len - line))) {
+		*end = '\0';
+		if (end > line && end[-1] == '\r')
+			end[-1] = '\0';
+		if (*line) {
+			serve_request(client, line, now);
+			requests++;
+		}
+		line = end + 1;
+	}
+	client->in_len -= line - client->in;
+	memmove(client->in, line, client->in_len);
+	if (client->in_len == MAX_LINE && !memchr(client->in, '\n', MAX_LINE)) {
+		answer_error(&client->out, NULL, E2BIG, "the line is too long");
+		client->closing = 1;
+	}
+	return 0;
+}
+
+void control_poll(double now)
+{
+	client_t *client;
+	subscription_t *sub;
+	int i;
+
+	/* the clock of a caller may start anywhere */
+	if (listen_fd < 0 || (now < next_poll && now > next_poll - 2.0 * POLL_INTERVAL))
+		return;
+	next_poll = now + POLL_INTERVAL;
+	accept_client();
+	for (i = 0; i < MAX_CLIENTS; i++) {
+		client = &clients[i];
+		if (client->fd < 0)
+			continue;
+		if (receive_input(client, now) < 0) {
+			close_client(client);
+			continue;
+		}
+		for (sub = client->subscriptions; sub; sub = sub->next) {
+			if (now < sub->due)
+				continue;
+			sub->due = now + sub->every;
+			serve_subscription(client, sub, "changed");
+		}
+		if (send_output(client) < 0)
+			close_client(client);
+	}
+}
+
+/*
+ * The socket
+ */
+
+const char *control_where(void)
+{
+	return where_text;
+}
+
+/* A process listens on this path */
+static int is_served(const struct sockaddr_un *a)
+{
+	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0), rc;
+
+	if (fd < 0)
+		return 0;
+	rc = connect(fd, (const struct sockaddr *)a, sizeof(*a));
+	/* a full queue is a live process, too */
+	rc = rc == 0 || errno == EAGAIN;
+	close(fd);
+	return rc;
+}
+
+static int open_unix(const char *path)
+{
+	struct sockaddr_un a = { .sun_family = AF_UNIX };
+	struct stat st;
+	mode_t mask;
+	int fd, rc;
+
+	if (strlen(path) >= sizeof(a.sun_path))
+		return -ENAMETOOLONG;
+	strcpy(a.sun_path, path);
+	if (lstat(path, &st) == 0) {
+		/* only the socket of a process that has ended is replaced */
+		if (!S_ISSOCK(st.st_mode))
+			return -EEXIST;
+		if (is_served(&a))
+			return -EADDRINUSE;
+		unlink(path);
+	}
+	fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+	if (fd < 0)
+		return -errno;
+	/* the file mode is the access control: only this user */
+	mask = umask(0177);
+	rc = bind(fd, (struct sockaddr *)&a, sizeof(a)) < 0 ? -errno : 0;
+	umask(mask);
+	if (rc == 0 && listen(fd, MAX_CLIENTS) < 0)
+		rc = -errno;
+	if (rc < 0) {
+		close(fd);
+		return rc;
+	}
+	return fd;
+}
+
+/* "<address>:<port>" */
+static int open_tcp(const char *text)
+{
+	struct sockaddr_in a = { .sin_family = AF_INET };
+	const char *colon = strrchr(text, ':');
+	char address[32], *end;
+	long port;
+	int fd, on = 1, rc;
+
+	if (!colon || (size_t)(colon - text) >= sizeof(address))
+		return -EINVAL;
+	memcpy(address, text, colon - text);
+	address[colon - text] = '\0';
+	port = strtol(colon + 1, &end, 10);
+	if (end == colon + 1 || *end || port < 1 || port > 65535 || inet_pton(AF_INET, address, &a.sin_addr) != 1)
+		return -EINVAL;
+	/* anybody who reaches the port controls the program: this computer only */
+	if ((ntohl(a.sin_addr.s_addr) >> 24) != 127)
+		return -EACCES;
+	a.sin_port = htons(port);
+	fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+	if (fd < 0)
+		return -errno;
+	setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+	if (bind(fd, (struct sockaddr *)&a, sizeof(a)) < 0 || listen(fd, MAX_CLIENTS) < 0) {
+		rc = -errno;
+		close(fd);
+		return rc;
+	}
+	return fd;
+}
+
+/* The directory of the sockets, made if it is missing */
+static int socket_directory(char *path, size_t len)
+{
+	const char *base = getenv("XDG_RUNTIME_DIR");
+	int n;
+
+	if (base && base[0] == '/')
+		n = snprintf(path, len, "%s/osmocom", base);
+	else
+		n = snprintf(path, len, "/run/user/%u/osmocom", (unsigned int)getuid());
+	if (n < 0 || (size_t)n >= len)
+		return -ENAMETOOLONG;
+	return (mkdir(path, 0700) < 0 && errno != EEXIST) ? -errno : 0;
+}
+
+int control_start(const char *program, const char *version, const char *where)
+{
+	char path[512], dir[400] = "";
+	int fd, i;
+
+	if (listen_fd >= 0)
+		return -EBUSY;
+	snprintf(program_name, sizeof(program_name), "%s", program);
+	snprintf(program_version, sizeof(program_version), "%s", version ? version : "");
+	if (where && !strcmp(where, "none"))
+		return 0;
+	if (where && !strncmp(where, "tcp:", 4)) {
+		snprintf(path, sizeof(path), "%s", where);
+		fd = open_tcp(where + 4);
+	} else if (where && strchr(where, '/')) {
+		snprintf(path, sizeof(path), "%s", where);
+		fd = open_unix(path);
+	} else {
+		fd = socket_directory(dir, sizeof(dir));
+		snprintf(path, sizeof(path), "%s/%.40s%s%.40s.sock", dir, program_name, where ? "-" : "", where ? where : "");
+		if (fd == 0)
+			fd = open_unix(path);
+		if (fd == -EADDRINUSE && !where) {
+			snprintf(path, sizeof(path), "%s/%.40s-%d.sock", dir, program_name, (int)getpid());
+			fd = open_unix(path);
+		}
+	}
+	if (fd >= 0) {
+		where_text = strdup(path);
+		if (strncmp(path, "tcp:", 4))
+			unlink_path = strdup(path);
+	}
+	if (fd < 0) {
+		LOGP(DCONTROL, LOGL_NOTICE, "No control socket at %s: %s.\n", path,
+		     (fd == -EACCES && !strncmp(path, "tcp:", 4)) ? "only a loopback address is possible, there is no login" : strerror(-fd));
+		return fd;
+	}
+	for (i = 0; i < MAX_CLIENTS; i++)
+		clients[i].fd = -1;
+	listen_fd = fd;
+	next_poll = 0.0;
+	LOGP(DCONTROL, LOGL_INFO, "Control socket %s\n", path);
+	return 0;
+}
+
+void control_stop(void)
+{
+	int i;
+
+	if (listen_fd < 0)
+		return;
+	for (i = 0; i < MAX_CLIENTS; i++) {
+		if (clients[i].fd >= 0) {
+			send_output(&clients[i]);
+			close_client(&clients[i]);
+		}
+	}
+	close(listen_fd);
+	listen_fd = -1;
+	if (unlink_path)
+		unlink(unlink_path);
+	free(unlink_path);
+	free(where_text);
+	unlink_path = where_text = NULL;
+}

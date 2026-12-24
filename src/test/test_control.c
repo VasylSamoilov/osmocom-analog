@@ -1,0 +1,471 @@
+/* The control socket: JSON, the operations on a component, subscriptions, clients that misbehave */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <string.h>
+#include <errno.h>
+#include <math.h>
+#include <time.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include "../liblogging/logging.h"
+#include "../libcontrol/control.h"
+
+void osmo_cc_set_log_cat(int cc_log_cat);
+void osmo_cc_set_log_cat(int __attribute__((unused)) cc_log_cat) {}
+
+typedef struct cfg {
+	double	gain;
+	int	on, mode, code;
+	char	name[16];
+} cfg_t;
+
+typedef struct status {
+	double		level;
+	int		open, state;
+	unsigned long	count;
+	char		text[16];
+	const char	*reason;
+} status_t;
+
+typedef struct page {
+	int	ric;
+	char	text[32];
+} page_t;
+
+static const char *const modes[] = { "off", "tone", "code", NULL };
+
+static const setting_t settings[] = {
+	{ .name = "gain", .type = SETTING_DOUBLE, .offset = offsetof(cfg_t, gain), .def = 20, .min = 0, .max = 60, .range = SETTING_REFUSE, .unit = "dB" },
+	{ .name = "on", .type = SETTING_BOOL, .offset = offsetof(cfg_t, on), .def = 1 },
+	{ .name = "mode", .type = SETTING_ENUM, .offset = offsetof(cfg_t, mode), .choices = modes, .apply = SETTING_REINIT },
+	{ .name = "code", .type = SETTING_OCTAL, .offset = offsetof(cfg_t, code), .def = 023, .max = 0777, .range = SETTING_CLAMP },
+	{ .name = "name", .type = SETTING_STRING, .offset = offsetof(cfg_t, name), .max = 16, .apply = SETTING_RESTART, .def_text = "one" },
+	{ .name = NULL }
+};
+
+static const control_field_t fields[] = {
+	{ .name = "level", .type = CONTROL_DOUBLE, .offset = offsetof(status_t, level), .unit = "dB" },
+	{ .name = "open", .type = CONTROL_BOOL, .offset = offsetof(status_t, open) },
+	{ .name = "state", .type = CONTROL_ENUM, .offset = offsetof(status_t, state), .choices = modes },
+	{ .name = "count", .type = CONTROL_ULONG, .offset = offsetof(status_t, count) },
+	{ .name = "text", .type = CONTROL_STRING, .offset = offsetof(status_t, text) },
+	{ .name = "reason", .type = CONTROL_TEXT, .offset = offsetof(status_t, reason) },
+	{ .name = NULL }
+};
+
+static const setting_t page_args[] = {
+	{ .name = "ric", .type = SETTING_INT, .offset = offsetof(page_t, ric), .def = 8, .min = 8, .max = 2097151 },
+	{ .name = "text", .type = SETTING_STRING, .offset = offsetof(page_t, text), .max = 32 },
+	{ .name = NULL }
+};
+
+static cfg_t cfg;
+static status_t status;
+static page_t last_page;
+static int applies, status_reads, fails;
+
+static void get_cfg(void *obj, void *c)
+{
+	(void)obj;
+	*(cfg_t *)c = cfg;
+}
+
+static int apply(void *obj, const void *c, char *why, size_t len)
+{
+	const cfg_t *new = c;
+
+	(void)obj;
+	/* two settings that do not go together */
+	if (!new->on && new->mode) {
+		snprintf(why, len, "a mode needs on");
+		return -EINVAL;
+	}
+	cfg = *new;
+	applies++;
+	return 0;
+}
+
+static void get_status(void *obj, void *s)
+{
+	(void)obj;
+	*(status_t *)s = status;
+	status_reads++;
+}
+
+static int send_page(void *obj, const void *args, json_out_t *result, char *why, size_t len)
+{
+	(void)obj;
+	last_page = *(const page_t *)args;
+	if (!last_page.text[0]) {
+		snprintf(why, len, "an empty page");
+		return -EINVAL;
+	}
+	json_integer(result, "number", 7);
+	return 0;
+}
+
+static const control_action_t actions[] = {
+	{ .name = "page", .args = page_args, .args_size = sizeof(page_t), .run = send_page },
+	{ .name = NULL }
+};
+
+static const control_component_t rx = {
+	.path = "sdr/rx", .settings = settings, .cfg_size = sizeof(cfg_t), .get_cfg = get_cfg, .apply = apply,
+	.status = fields, .status_size = sizeof(status_t), .get_status = get_status, .actions = actions,
+};
+static const control_component_t fixed = {
+	.path = "sdr/rx2", .settings = settings, .cfg_size = sizeof(cfg_t), .get_cfg = get_cfg,
+};
+static const control_component_t dotted = { .path = "a.b" };
+
+static void check(int ok, const char *what)
+{
+	if (!ok)
+		fails++;
+	printf("%s  %s\n", ok ? "ok  " : "FAIL", what);
+}
+
+static double now;
+
+static void poll_control(int n)
+{
+	while (n--)
+		control_poll(now += 0.01);
+}
+
+static int client(const char *path)
+{
+	struct sockaddr_un a = { .sun_family = AF_UNIX };
+	int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+
+	strcpy(a.sun_path, path);
+	if (connect(fd, (struct sockaddr *)&a, sizeof(a)) < 0) {
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+/* What the program has sent, "" for nothing */
+static const char *take(int fd)
+{
+	static char text[262144];
+	size_t len = 0;
+	ssize_t n;
+
+	poll_control(3);
+	while (len < sizeof(text) - 1 && (n = recv(fd, text + len, sizeof(text) - 1 - len, MSG_DONTWAIT)) > 0) {
+		len += n;
+		poll_control(1);
+	}
+	text[len] = '\0';
+	return text;
+}
+
+static const char *ask(int fd, const char *request)
+{
+	if (send(fd, request, strlen(request), MSG_NOSIGNAL) < 0 || send(fd, "\n", 1, MSG_NOSIGNAL) < 0)
+		return "";
+	return take(fd);
+}
+
+/* The answer is this line */
+static void expect(int fd, const char *request, const char *answer)
+{
+	const char *got = ask(fd, request);
+	size_t len = strlen(answer);
+	int ok = !strncmp(got, answer, len) && !strcmp(got + len, "\n");
+
+	check(ok, request);
+	if (!ok)
+		printf("      got      %s      expected %s\n", got, answer);
+}
+
+static int count(const char *text, const char *part)
+{
+	int n = 0;
+
+	for (; (text = strstr(text, part)); text++)
+		n++;
+	return n;
+}
+
+static int is_closed(int fd)
+{
+	char c;
+
+	return recv(fd, &c, 1, MSG_DONTWAIT) == 0;
+}
+
+static void test_json(void)
+{
+	static const char *const bad[] = {
+		"", "{", "{\"a\"}", "{\"a\":1,}", "[1,]", "[1 2]", "01", "1.", "-", "+1", "tru", "truex", "nan", "\"a",
+		"\"\\x\"", "\"\\u12\"", "\"\\u0000\"", "\"\\ud800\"", "\"\\udc00\"", "\"\t\"", "{a:1}", "{1:1}", "1 1", "{}}", "\"a\"b",
+		"[[[[[[[[[[1]]]]]]]]]]",
+	};
+	static json_doc_t doc;
+	json_out_t out = { 0 };
+	char text[4096];
+	size_t i;
+
+	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		strcpy(text, bad[i]);
+		if (json_parse(&doc, text) == 0) {
+			check(0, "refused:");
+			printf("      %s\n", bad[i]);
+		}
+	}
+	strcpy(text, " { \"a\" : [ 1 , -2.5e+3,true ,false,null,\"x\\\"\\\\\\/\\n\\u00e4\\ud83d\\ude00\" , { } , [ ] ] ,\"b\":0 } ");
+	check(json_parse(&doc, text) == 0, "a text with every kind of value is read");
+	json_copy(&out, NULL, &doc.node[0]);
+	check(!strcmp(out.text, "{\"a\":[1,-2.5e+3,true,false,null,\"x\\\"\\\\/\\u000a\303\244\360\237\230\200\",{},[]],\"b\":0}"), "and written again");
+	check(!strcmp(json_get(&doc.node[0], "b")->text, "0") && !json_get(&doc.node[0], "c"), "members are found by name");
+	json_reset(&out);
+	json_string(&out, NULL, "a\377\300\200\355\240\200z");
+	check(!strcmp(out.text, "\"a\\ufffd\\ufffd\\ufffd\\ufffd\\ufffd\\ufffdz\""), "bytes that are no UTF-8 are replaced");
+	json_reset(&out);
+	json_number(&out, NULL, 169.625e6);
+	json_number(&out, NULL, 0.1);
+	json_number(&out, NULL, NAN);
+	check(!strcmp(out.text, "169625000,0.1,null"), "numbers");
+	json_free(&out);
+	strcpy(text, "[");
+	for (i = 0; i < 600; i++)
+		strcat(text, "1,");
+	strcat(text, "1]");
+	check(json_parse(&doc, text) == -E2BIG, "too many values are refused");
+}
+
+static void test_operations(int fd)
+{
+	const char *got;
+
+	got = ask(fd, "{\"id\":1,\"op\":\"hello\"}");
+	check(strstr(got, "{\"id\":1,\"ok\":true,\"program\":\"test\",\"version\":\"1.0\",\"protocol\":1,") == got
+	      && strstr(got, "\"components\":[\"sdr/rx\",\"sdr/rx2\"]}\n"), "hello");
+	expect(fd, "{\"id\":\"x\",\"op\":\"get\",\"addr\":\"sdr/rx.gain\"}", "{\"id\":\"x\",\"ok\":true,\"value\":20}");
+	expect(fd, "{\"op\":\"get\",\"addr\":\"sdr/rx.code\"}", "{\"ok\":true,\"value\":\"023\"}");
+	expect(fd, "{\"op\":\"get\",\"addr\":\"sdr/rx.level\"}", "{\"ok\":true,\"value\":null}");
+	expect(fd, "{\"op\":\"get\",\"addr\":\"sdr/rx\"}",
+	       "{\"ok\":true,\"values\":{\"sdr/rx.gain\":20,\"sdr/rx.on\":true,\"sdr/rx.mode\":\"off\",\"sdr/rx.code\":\"023\",\"sdr/rx.name\":\"one\","
+	       "\"sdr/rx.level\":null,\"sdr/rx.open\":false,\"sdr/rx.state\":\"off\",\"sdr/rx.count\":0,\"sdr/rx.text\":\"\",\"sdr/rx.reason\":null}}");
+	check(count(ask(fd, "{\"op\":\"get\",\"addr\":\"sdr\"}"), "sdr/rx2.") == 5, "get of all below a path");
+	expect(fd, "{\"op\":\"get\",\"addr\":\"sdr/r\"}", "{\"ok\":false,\"error\":\"ENOENT\",\"reason\":\"nothing at 'sdr/r'\"}");
+	expect(fd, "{\"op\":\"get\",\"addr\":\"sdr/rx.x\"}", "{\"ok\":false,\"error\":\"ENOENT\",\"reason\":\"nothing at 'sdr/rx.x'\"}");
+
+	expect(fd, "{\"id\":2,\"op\":\"set\",\"addr\":\"sdr/rx.gain\",\"value\":30.5}", "{\"id\":2,\"ok\":true,\"value\":30.5,\"applied\":\"live\"}");
+	check(cfg.gain == 30.5 && applies == 1, "the gain is applied");
+	expect(fd, "{\"op\":\"set\",\"addr\":\"sdr/rx.gain\",\"value\":30.5}", "{\"ok\":true,\"value\":30.5,\"applied\":\"live\"}");
+	check(applies == 1, "nothing is applied when nothing changes");
+	check(strstr(ask(fd, "{\"op\":\"set\",\"addr\":\"sdr/rx.gain\",\"value\":61}"), "\"error\":\"ERANGE\"") && cfg.gain == 30.5, "out of range is refused");
+	check(strstr(ask(fd, "{\"op\":\"set\",\"addr\":\"sdr/rx.gain\",\"value\":\"nan\"}"), "\"ok\":false") && cfg.gain == 30.5, "nan is refused");
+	check(strstr(ask(fd, "{\"op\":\"set\",\"addr\":\"sdr/rx.code\",\"value\":\"777777777777\"}"), "\"error\":\"ERANGE\"") && cfg.code == 023, "a number too large for the setting is refused");
+	check(strstr(ask(fd, "{\"op\":\"set\",\"addr\":\"sdr/rx.gain\",\"value\":null}"), "\"error\":\"EINVAL\"") != NULL, "null is no value");
+	got = ask(fd, "{\"op\":\"set\",\"addr\":\"sdr/rx.code\",\"value\":\"7777\"}");
+	check(strstr(got, "\"value\":\"777\"") && strstr(got, "\"notice\":[\""), "a limited value comes with a notice");
+	expect(fd, "{\"op\":\"set\",\"addr\":\"sdr/rx\",\"values\":{\"mode\":\"tone\",\"gain\":10}}",
+	       "{\"ok\":true,\"values\":{\"mode\":\"tone\",\"gain\":10},\"applied\":\"reinit\"}");
+	expect(fd, "{\"op\":\"set\",\"addr\":\"sdr/rx\",\"values\":{\"gain\":11,\"on\":false}}", "{\"ok\":false,\"error\":\"EINVAL\",\"reason\":\"a mode needs on\"}");
+	check(cfg.gain == 10 && cfg.on, "a refused change changes nothing");
+	expect(fd, "{\"op\":\"set\",\"addr\":\"sdr/rx\",\"values\":{\"gain\":11,\"x\":1}}", "{\"ok\":false,\"error\":\"ENOENT\",\"reason\":\"'x': no such setting\"}");
+	check(cfg.gain == 10, "nor does one with an unknown name");
+	expect(fd, "{\"op\":\"set\",\"addr\":\"sdr/rx.name\",\"value\":\"two\"}",
+	       "{\"ok\":false,\"error\":\"ENOTSUP\",\"reason\":\"name: only at the start of the program\"}");
+	expect(fd, "{\"op\":\"set\",\"addr\":\"sdr/rx2.gain\",\"value\":1}",
+	       "{\"ok\":false,\"error\":\"ENOTSUP\",\"reason\":\"gain: only at the start of the program\"}");
+	check(strstr(ask(fd, "{\"op\":\"set\",\"addr\":\"sdr/rx.level\",\"value\":1}"), "\"error\":\"EPERM\"") != NULL, "status cannot be set");
+	check(strstr(ask(fd, "{\"op\":\"set\",\"addr\":\"sdr/rx.gain\"}"), "\"error\":\"EINVAL\"") != NULL, "set without a value");
+
+	expect(fd, "{\"op\":\"do\",\"addr\":\"sdr/rx.page\",\"args\":{\"ric\":1234,\"text\":\"hi\"}}", "{\"ok\":true,\"result\":{\"number\":7}}");
+	check(last_page.ric == 1234 && !strcmp(last_page.text, "hi"), "the action has its arguments");
+	expect(fd, "{\"op\":\"do\",\"addr\":\"sdr/rx.page\"}", "{\"ok\":false,\"error\":\"EINVAL\",\"reason\":\"an empty page\"}");
+	check(last_page.ric == 8, "an argument that is not given has its default");
+	expect(fd, "{\"op\":\"do\",\"addr\":\"sdr/rx.page\",\"args\":{\"x\":1}}", "{\"ok\":false,\"error\":\"EINVAL\",\"reason\":\"'x': no such argument\"}");
+	expect(fd, "{\"op\":\"do\",\"addr\":\"sdr/rx.gain\"}", "{\"ok\":false,\"error\":\"ENOENT\",\"reason\":\"nothing at 'sdr/rx.gain'\"}");
+
+	got = ask(fd, "{\"op\":\"list\",\"addr\":\"sdr/rx\"}");
+	check(strstr(got, "{\"name\":\"gain\",\"type\":\"double\",\"unit\":\"dB\",\"default\":20,\"min\":0,\"max\":60,\"range\":\"refuse\",\"apply\":\"live\"}")
+	      && strstr(got, "{\"name\":\"mode\",\"type\":\"enum\",\"default\":\"off\",\"choices\":[\"off\",\"tone\",\"code\"],\"apply\":\"reinit\"}")
+	      && strstr(got, "{\"name\":\"page\",\"args\":[{\"name\":\"ric\""), "list");
+	check(count(ask(fd, "{\"op\":\"list\",\"addr\":\"sdr/rx2\"}"), "\"apply\":\"restart\"") == 5, "without apply all settings are for the start");
+	check(strstr(ask(fd, "{\"op\":\"x\"}"), "\"error\":\"EINVAL\"") && strstr(ask(fd, "[]"), "\"error\":\"EINVAL\"")
+	      && strstr(ask(fd, "{\"op\":\"get\",\"addr\":1}"), "\"error\":\"EINVAL\"") && strstr(ask(fd, "x"), "\"error\":\"EINVAL\""), "wrong requests are answered");
+	check(count(ask(fd, "{\"op\":\"hello\"}\r\n\n{\"op\":\"hello\"}"), "\n") == 2, "two requests at once, CR LF, an empty line");
+}
+
+static void test_subscription(int fd)
+{
+	const char *got;
+	int reads;
+
+	reads = status_reads;
+	poll_control(100);
+	check(status_reads == reads, "without a subscriber nothing is read");
+	got = ask(fd, "{\"id\":5,\"op\":\"subscribe\",\"addr\":\"sdr/rx\",\"every\":0.1}");
+	check(strstr(got, "{\"id\":5,\"ok\":true,\"every\":0.1}\n") == got && count(got, "\"event\":\"snapshot\"") == 11
+	      && count(got, "\"event\":\"synced\"") == 1 && strstr(got, "\"seq\":12,"), "subscribe: the snapshot, then synced");
+	poll_control(100);
+	check(!take(fd)[0], "no change, no event");
+	reads = status_reads;
+	poll_control(100);
+	check(status_reads - reads >= 9 && status_reads - reads <= 11, "read every 0.1 s");
+	status.level = -3.5;
+	status.reason = "noise";
+	cfg.gain = 40;
+	poll_control(12);
+	got = take(fd);
+	check(count(got, "\"event\":\"changed\"") == 3 && strstr(got, "\"addr\":\"sdr/rx.level\"") && strstr(got, "\"value\":\"noise\"}")
+	      && strstr(got, "\"value\":40}"), "only what changed is told");
+	control_remove(&rx);
+	poll_control(12);
+	got = take(fd);
+	check(strstr(got, "{\"event\":\"removed\",\"addr\":\"sdr/rx\"") == got && count(got, "\n") == 1, "a component removed");
+	control_add(&rx);
+	poll_control(12);
+	check(count(take(fd), "\"event\":\"changed\"") == 11, "and offered again");
+	expect(fd, "{\"op\":\"unsubscribe\",\"addr\":\"sdr/rx\"}", "{\"ok\":true}");
+	status.level = 1;
+	poll_control(12);
+	check(!take(fd)[0], "no events after unsubscribe");
+}
+
+static void test_clients(const char *path)
+{
+	static char big[70000];
+	int fd[16], i, n, slow, other;
+	const char *got;
+
+	fd[0] = client(path);
+	memset(big, ' ', sizeof(big));
+	for (i = 0; i < (int)sizeof(big); i += n) {
+		n = send(fd[0], big + i, sizeof(big) - i, MSG_DONTWAIT | MSG_NOSIGNAL);
+		if (n <= 0)
+			break;
+		poll_control(2);
+	}
+	got = take(fd[0]);
+	poll_control(2);
+	check(strstr(got, "\"error\":\"E2BIG\"") != NULL, "a line without an end is refused");
+	close(fd[0]);
+
+	/* a client that asks and never reads is dropped, the others go on */
+	slow = client(path);
+	other = client(path);
+	fcntl(slow, F_SETFL, O_NONBLOCK);
+	for (i = 0; i < 100000; i++) {
+		if (send(slow, "{\"op\":\"list\"}\n", 14, MSG_NOSIGNAL) < 0 && errno != EAGAIN)
+			break;
+		poll_control(1);
+	}
+	check(i < 100000, "a client that does not read is closed");
+	check(strstr(ask(other, "{\"op\":\"hello\"}"), "\"ok\":true") != NULL, "another one is served");
+	close(slow);
+	close(other);
+	poll_control(2);
+
+	/* with the one of the tests before */
+	for (i = 0; i < 16; i++) {
+		fd[i] = client(path);
+		poll_control(2);
+	}
+	check(strstr(ask(fd[14], "{\"op\":\"hello\"}"), "\"ok\":true") && is_closed(fd[15]), "16 clients, the next one is refused");
+	for (i = 0; i < 16; i++)
+		close(fd[i]);
+	poll_control(2);
+	/* half a request, then gone */
+	fd[0] = client(path);
+	i = send(fd[0], "{\"op\":", 6, 0);
+	poll_control(2);
+	close(fd[0]);
+	poll_control(2);
+	fd[0] = client(path);
+	check(i == 6 && strstr(ask(fd[0], "{\"op\":\"hello\"}"), "\"ok\":true"), "a place is free again");
+	close(fd[0]);
+	poll_control(2);
+}
+
+static void test_names(const char *dir)
+{
+	char path[300], own[300];
+	struct stat st;
+	int ready[2], done[2], state;
+	char c = 0;
+	pid_t pid;
+
+	setenv("XDG_RUNTIME_DIR", dir, 1);
+	snprintf(path, sizeof(path), "%s/osmocom/test.sock", dir);
+	check(control_start("test", "1.0", NULL) == 0 && !strcmp(control_where(), path), "the name in the runtime directory");
+	check(stat(path, &st) == 0 && (st.st_mode & 0777) == 0600, "only for this user");
+	control_stop();
+	check(stat(path, &st) < 0 && !control_where(), "removed at the end");
+
+	/* another process that has the name, first alive, then killed */
+	if (pipe(ready) < 0 || pipe(done) < 0)
+		exit(1);
+	pid = fork();
+	if (pid == 0) {
+		if (control_start("test", "1.0", NULL) < 0 || write(ready[1], &c, 1) != 1 || read(done[0], &c, 1) != 1)
+			_exit(1);
+		_exit(0);
+	}
+	if (read(ready[0], &c, 1) != 1)
+		exit(1);
+	snprintf(own, sizeof(own), "%s/osmocom/test-%d.sock", dir, (int)getpid());
+	check(control_start("test", "1.0", NULL) == 0 && !strcmp(control_where(), own), "a name in use: the one with the process number");
+	control_stop();
+	check(control_start("test", "1.0", path) == -EADDRINUSE && stat(path, &st) == 0, "a path in use is refused and stays");
+	if (write(done[1], &c, 1) != 1)
+		exit(1);
+	waitpid(pid, &state, 0);
+	check(stat(path, &st) == 0 && control_start("test", "1.0", NULL) == 0 && !strcmp(control_where(), path), "the socket of an ended process is replaced");
+	control_stop();
+
+	snprintf(path, sizeof(path), "%s/file", dir);
+	fclose(fopen(path, "w"));
+	check(control_start("test", "1.0", path) == -EEXIST && stat(path, &st) == 0, "a file is not replaced");
+	unlink(path);
+	check(control_start("test", "1.0", "tcp:0.0.0.0:47113") == -EACCES, "tcp: only a loopback address");
+	check(control_start("test", "1.0", "tcp:127.0.0.1:x") == -EINVAL, "tcp: a wrong port");
+	check(control_start("test", "1.0", "none") == 0 && !control_where(), "none");
+	control_poll(1.0);
+	snprintf(path, sizeof(path), "%s/osmocom", dir);
+	rmdir(path);
+}
+
+int main(void)
+{
+	char dir[] = "control-test-XXXXXX", cwd[200], full[256], path[300];
+	int fd;
+
+	logging_init();
+	settings_defaults(settings, &cfg);
+	status.level = NAN;
+	if (!mkdtemp(dir) || !getcwd(cwd, sizeof(cwd)))
+		return 1;
+	snprintf(full, sizeof(full), "%s/%s", cwd, dir);
+	snprintf(path, sizeof(path), "%s/s", dir);
+
+	test_json();
+	check(control_add(&rx) == 0 && control_add(&fixed) == 0 && control_add(&rx) == -EEXIST && control_add(&dotted) == -EINVAL, "components");
+	check(control_start("test", "1.0", path) == 0, "the socket opens");
+	fd = client(path);
+	test_operations(fd);
+	test_subscription(fd);
+	test_clients(path);
+	close(fd);
+	control_stop();
+	test_names(full);
+	control_remove(&rx);
+	control_remove(&fixed);
+	rmdir(full);
+
+	printf("%s\n", fails ? "FAILED" : "all passed");
+	return fails ? 1 : 0;
+}

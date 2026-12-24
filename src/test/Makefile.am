@@ -54,6 +54,7 @@ noinst_PROGRAMS = \
 	test_flex_speed \
 	test_fir_window \
 	test_settings_list \
+	test_control \
 	test_img_load \
 	test_pocsag_nomem
 
@@ -73,6 +74,7 @@ CHECK_RUNS = \
 	test_fir_window \
 	test_dms \
 	test_settings_list \
+	test_control \
 	test_img_load \
 	test_pocsag_nomem
 
@@ -752,6 +754,16 @@ test_settings_list_SOURCES = test_settings_list.c
 
 test_settings_list_LDADD = \
 	$(top_builddir)/src/libsettings/libsettings.a \
+	-lm
+
+test_control_SOURCES = test_control.c
+
+test_control_LDADD = \
+	$(COMMON_LA) \
+	$(top_builddir)/src/libcontrol/libcontrol.a \
+	$(top_builddir)/src/libsettings/libsettings.a \
+	$(top_builddir)/src/liblogging/liblogging.a \
+	$(LIBOSMOCORE_LIBS) \
 	-lm
 
 test_img_load_SOURCES = test_img_load.c ../libimage/img.c

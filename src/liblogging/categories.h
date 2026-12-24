@@ -46,6 +46,7 @@ enum {
 	DDCF77,
 	DJITTER,
 	DECHO,
+	DCONTROL,
 };
 
 #define DLCC_DEFINED
