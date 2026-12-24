@@ -314,6 +314,41 @@ static void test_eon_bursts(void)
 	check(n >= 6 && n <= 8 && a[0] == 0 && min > 1, "a new one: at least six within 4 s, not one after the other");
 }
 
+/* groups of this type (and version) among the next n; how many of them announce the application, any if 0 */
+static int groups_sent(int n, enum rds_group_type type, uint16_t aid)
+{
+	int i, count = 0;
+
+	for (i = 0; i < n; i++) {
+		next_group();
+		count += (sent[1] >> 11) == type && (!aid || sent[3] == aid);
+	}
+	return count;
+}
+
+/* RT or eRT, never both (IEC 62106-6 C.3) */
+static void test_rt_or_ert(void)
+{
+	encoder_start();
+	rds_enc_set_rt(&enc, "A radio text");
+	rds_enc_oda_add(&enc, RDS_GROUP_11A, RDS_ODA_AID_RT_PLUS, 0);
+	rds_enc_oda_add(&enc, RDS_GROUP_12A, RDS_ODA_AID_ERT, RDS_ERT_3A_MSG_UTF8_LTR_E3);
+	rds_enc_scheduler_update(&enc);
+	check(groups_sent(200, RDS_GROUP_2A, 0) > 20 && groups_sent(200, RDS_GROUP_11A, 0) > 5 && !groups_sent(200, RDS_GROUP_12A, 0), "radio text and its marks while there is no enhanced text");
+	rds_enc_set_ert(&enc, (const uint8_t *)"Enhanced", 8);
+	rds_enc_scheduler_update(&enc);
+	next_group();
+	check(!groups_sent(200, RDS_GROUP_2A, 0) && !groups_sent(200, RDS_GROUP_11A, 0) && !groups_sent(200, RDS_GROUP_3A, RDS_ODA_AID_RT_PLUS)
+	   && groups_sent(200, RDS_GROUP_12A, 0) && groups_sent(200, RDS_GROUP_3A, RDS_ODA_AID_ERT), "the enhanced text takes their place");
+	rds_enc_set_rt(&enc, "Another");
+	next_group();
+	check(!groups_sent(200, RDS_GROUP_2A, 0), "a radio text set now waits");
+	rds_enc_set_ert(&enc, (const uint8_t *)"", 0);
+	rds_enc_scheduler_update(&enc);
+	next_group();
+	check(groups_sent(200, RDS_GROUP_2A, 0) > 20 && groups_sent(200, RDS_GROUP_3A, RDS_ODA_AID_RT_PLUS), "and is sent once the enhanced text is empty");
+}
+
 int main(void)
 {
 	loglevel = LOGL_ERROR;
@@ -323,6 +358,7 @@ int main(void)
 	test_eon_bursts();
 	test_eon_cycle();
 	test_sequence_goes_on();
+	test_rt_or_ert();
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;
 }

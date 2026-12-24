@@ -2900,6 +2900,18 @@ static void rds_build_ert_group(rds_encoder_t *rds, uint16_t *b2, uint16_t *b3, 
 	ert->segment = (seg + 1) % segments_needed;
 }
 
+/* The enhanced radio text has characters; without any its message is the end mark alone */
+static int rds_has_ert(const rds_encoder_t *rds)
+{
+	int i;
+
+	for (i = 0; i < rds->oda_count; i++) {
+		if (rds->oda[i].aid == RDS_ODA_AID_ERT && rds->oda[i].enabled)
+			return rds->ert.length > 1;
+	}
+	return 0;
+}
+
 /* Build Group 3A: ODA Identification (IEC 62106 S6.1.5.5)
  *
  * Group 3A announces which group type carries a specific ODA application.
@@ -2935,6 +2947,9 @@ static void rds_build_group_3a(rds_encoder_t *rds, uint8_t *group)
 	
 	/* Cycle through configured ODAs */
 	int idx = rds->oda_cycle_idx % rds->oda_count;
+	/* RT+ is announced only while RT is sent */
+	if (rds->oda[idx].aid == RDS_ODA_AID_RT_PLUS && rds_has_ert(rds))
+		idx = (idx + 1) % rds->oda_count;
 	rds_oda_config_t *oda = &rds->oda[idx];
 	
 	/* Block A: PI code */
@@ -4064,8 +4079,10 @@ void rds_enc_scheduler_update(rds_encoder_t *rds)
 	rds->group_sched_index = 0;
 	
 	int use_0b = rds->use_0b;
-	/* RT is active if string is not empty/space (check first char) */
-	int has_rt = (rds->rt[0] != ' ' && rds->rt[0] != '\0' && rds->rt[0] != '\r');
+	/* RT is active if string is not empty/space (check first char).
+	 * Stream 0 carries either RT or eRT, not both (IEC 62106-6 C.3). */
+	int has_ert = rds_has_ert(rds);
+	int has_rt = (!has_ert && rds->rt[0] != ' ' && rds->rt[0] != '\0' && rds->rt[0] != '\r');
 	int has_slc = (rds->ecc != 0 || rds->language != 0 || rds->pin_day > 0);
 	int has_ptyn = (rds->ptyn[0] != ' ' && rds->ptyn[0] != '\0');
 	int has_eon = (rds->eon_enabled && rds->eon_tx_count > 0);
@@ -4225,7 +4242,7 @@ void rds_enc_scheduler_update(rds_encoder_t *rds)
 	int has_rtplus_oda = 0;
 	enum rds_group_type rtplus_carrier = RDS_GROUP_11A;
 	for (int i = 0; i < rds->oda_count; i++) {
-		if (rds->oda[i].aid == RDS_ODA_AID_RT_PLUS && rds->oda[i].enabled) {
+		if (rds->oda[i].aid == RDS_ODA_AID_RT_PLUS && rds->oda[i].enabled && !has_ert) {
 			has_rtplus_oda = 1;
 			rtplus_carrier = (enum rds_group_type)rds->oda[i].carrier_group;
 			break;

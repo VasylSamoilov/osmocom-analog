@@ -1147,8 +1147,8 @@ static const setting_t rds_tx_settings[] = {
 	  .apply = SETTING_LIVE, .help = "by one character, by whole words, or pages of 8 characters separated by | or line feeds" },
 	{ .name = "run_repeat", .type = SETTING_INT, .offset = offsetof(rds_tx_cfg_t, run_repeat), .min = 1, .max = 50, .range = SETTING_REFUSE,
 	  .apply = SETTING_LIVE, .help = "how often each step is sent; below 3 receivers may miss some" },
-	RDS_TEXT(text, "radio text, 64 characters; empty: none"),
-	RDS_TEXT(ert, "enhanced radio text, any characters of UTF-8, 128 bytes, sent beside text; empty: receivers clear it"),
+	RDS_TEXT(text, "radio text, 64 characters; empty: none; waits while there is an enhanced one (ert)"),
+	RDS_TEXT(ert, "enhanced radio text, any characters of UTF-8, 128 bytes, sent instead of text; empty: receivers clear it, text is sent again"),
 	RDS_TEXT(af, "alternative frequencies, MHz (LF, MF: kHz): 98.5,101.2,LF225; or lists for one tuned frequency each: "
 		     "T98.5,101.2,R103.4;T101.2,98.5 (R: regional programme); empty: none"),
 	RDS_TEXT(item, "programme item number, the planned start: day hour:minute (24 18:30); empty: none"),
