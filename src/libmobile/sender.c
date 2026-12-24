@@ -28,6 +28,7 @@
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
 #include "../libtime/get_time.h"
+#include "../libcontrol/control.h"
 #include "sender.h"
 #include "iq_wave.h"
 #include "audio_none.h"
@@ -540,6 +541,8 @@ cant_recover:
 			/* internal loopback: loop back TX audio to RX */
 			if (inst->loopback == 1) {
 				display_wave(&inst->dispwav, samples[i], count, inst->max_display);
+				if (inst->wave_stream)
+					control_stream_samples(inst->wave_stream, &samples[i], count);
 				sender_receiving = inst;
 				sender_receive(inst, samples[i], count, 0.0);
 				sender_receiving = NULL;
@@ -693,6 +696,8 @@ cant_recover:
 			}
 			if (inst->loopback != 1) {
 				display_wave(&inst->dispwav, samples[i], count, inst->max_display);
+				if (inst->wave_stream)
+					control_stream_samples(inst->wave_stream, &samples[i], count);
 				sender_receiving = inst;
 				sender_receive(inst, samples[i], count, rf_level_db[i]);
 				sender_receiving = NULL;

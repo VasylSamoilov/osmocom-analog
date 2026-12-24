@@ -37,6 +37,7 @@ typedef struct channel {
 	char			path[48];
 	sender_t		*sender;
 	int			number;
+	control_stream_t	streams[2];
 } channel_t;
 
 static channel_t channels[MAX_SENDER];
@@ -169,14 +170,21 @@ int channels_control_add(const char *program)
 		snprintf(channel->path, sizeof(channel->path), "%s/ch%d", program, channels_n);
 		channel->sender = sender;
 		channel->number = channels_n;
+		memset(channel->streams, 0, sizeof(channel->streams));
+		channel->streams[0].name = "wave";
+		channel->streams[0].help = "what the decoder of the channel gets: demodulated, after gain and de-emphasis, 1 is the deviation of speech level";
+		channel->streams[0].channels = 1;
+		channel->streams[0].rate = sender->samplerate;
 		channel->c = (control_component_t){
 			.path = channel->path, .help = "a radio channel", .obj = channel,
 			.status = channel_fields, .status_size = sizeof(channel_status_t), .get_status = channel_get_status,
+			.streams = channel->streams,
 		};
 		rc = control_add(&channel->c);
 		if (rc < 0)
 			break;
 		channels_n++;
+		sender->wave_stream = &channel->streams[0];
 		rc = signal_add(channel, program);
 		if (rc < 0)
 			break;
@@ -190,6 +198,7 @@ void channels_control_remove(void)
 {
 	while (channels_n) {
 		channels_n--;
+		channels[channels_n].sender->wave_stream = NULL;
 		control_remove(&channels[channels_n].signal);
 		control_remove(&channels[channels_n].c);
 	}

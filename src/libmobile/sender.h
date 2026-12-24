@@ -105,6 +105,7 @@ typedef struct sender {
 	int			paging_on;		/* 1 or 0 for on or off */
 
 	/* display wave */
+	struct control_stream	*wave_stream;	/* the same samples on the control socket, NULL: not offered */
 	dispwav_t		dispwav;		/* display wave form */
 
 	/* display measurements */
