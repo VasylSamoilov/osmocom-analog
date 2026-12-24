@@ -12,12 +12,12 @@ const char *options_file(void);
  * parameter has to set ("open=" in "mode=noise,open=8") */
 int option_on_command_line(const char *long_options, const char *key);
 
-/* An option with one value for the config file */
+/* An option with one value, or without, for the config file */
 typedef struct option_save {
 	const char	*option;	/* its long name */
 	const char	*also;		/* NULL or other options that set the same value, separated by spaces; the line is put after them */
 	const char	*key;		/* NULL or what is written before the value ("olc="), for an option with several keys */
-	const char	*value;
+	const char	*value;		/* NULL: the option takes none */
 	const char	*refused;	/* result: NULL or why it is not in the file */
 } option_save_t;
 

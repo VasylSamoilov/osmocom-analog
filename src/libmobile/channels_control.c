@@ -212,6 +212,9 @@ int channels_control_add(const char *program, int tx, int rx)
 			channel->squelch = *sender->squelch_part;
 			channel->squelch.path = channel->squelch_path;
 			channel->squelch.obj = sender->squelch_obj;
+			/* the option is for all channels */
+			if (sender_head->next)
+				channel->squelch.options = NULL;
 			rc = control_add(&channel->squelch);
 		}
 		if (rc < 0)

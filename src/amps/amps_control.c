@@ -92,7 +92,7 @@ static const setting_t overhead_settings[] = {
 	{ .name = NULL }
 };
 
-#define SYSINFO(setting_name, sysinfo_key) { setting_name, "sysinfo", NULL, sysinfo_key }
+#define SYSINFO(setting_name, sysinfo_key) { setting_name, "sysinfo", NULL, sysinfo_key, NULL }
 
 static const control_option_t overhead_options[] = {
 	SYSINFO("overload_classes", "olc="),
@@ -103,7 +103,7 @@ static const control_option_t overhead_options[] = {
 	SYSINFO("sdcc2", "sdcc2="),
 	SYSINFO("bscap", "bscap="),
 	SYSINFO("bspc", "bspc="),
-	{ NULL, NULL, NULL, NULL }
+	{ NULL, NULL, NULL, NULL, NULL }
 };
 
 static void overhead_get(void UNUSED *obj, void *cfg)

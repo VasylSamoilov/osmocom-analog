@@ -61,8 +61,8 @@ static const setting_t station_settings[] = {
 };
 
 static const control_option_t station_options[] = {
-	{ "freq", "frequency", NULL, NULL },
-	{ NULL, NULL, NULL, NULL }
+	{ "freq", "frequency", NULL, NULL, NULL },
+	{ NULL, NULL, NULL, NULL, NULL }
 };
 
 static void station_get_cfg(void *obj, void *cfg)
@@ -120,10 +120,10 @@ static const setting_t receiver_settings[] = {
 };
 
 static const control_option_t receiver_options[] = {
-	{ "stereo", "rx-stereo", NULL, NULL },
-	{ "soft_mute", "rx-soft-mute", NULL, NULL },
-	{ "afc_max", "afc-max", NULL, NULL },
-	{ NULL, NULL, NULL, NULL }
+	{ "stereo", "rx-stereo", NULL, NULL, NULL },
+	{ "soft_mute", "rx-soft-mute", NULL, NULL, NULL },
+	{ "afc_max", "afc-max", NULL, NULL, NULL },
+	{ NULL, NULL, NULL, NULL, NULL }
 };
 
 static void receiver_get_cfg(void *obj, void *cfg)

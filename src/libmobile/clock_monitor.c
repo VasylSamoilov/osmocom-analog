@@ -263,8 +263,8 @@ static const control_action_t drift_actions[] = {
 };
 
 static const control_option_t drift_options[] = {
-	{ "trim", "sdr-clock-trim", NULL, NULL },
-	{ NULL, NULL, NULL, NULL }
+	{ "trim", "sdr-clock-trim", NULL, NULL, NULL },
+	{ NULL, NULL, NULL, NULL, NULL }
 };
 
 static const control_component_t drift_component = {

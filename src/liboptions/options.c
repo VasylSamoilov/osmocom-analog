@@ -444,11 +444,17 @@ static const char *option_line(char *line, size_t size, const char *long_option,
 {
 	const option_t *option = find_option(long_option);
 	size_t n;
-	int quote = !key && !value[0];
+	int quote = !key && value && !value[0];
 	const char *p;
 
 	if (!option)
 		return "this program does not have the option";
+	if (!value) {
+		if (option->parameter_count)
+			return "the option takes a value";
+		snprintf(line, size, "%s\n", long_option);
+		return NULL;
+	}
 	if (option->parameter_count != 1)
 		return "the option does not take one value";
 	for (p = key ? strchr(value, ',') : NULL; p; p = strchr(p + 1, ',')) {

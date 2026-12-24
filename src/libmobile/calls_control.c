@@ -108,7 +108,26 @@ static const setting_t echo_settings[] = {
 	{ .name = NULL }
 };
 
+static const char *choose_echo(const void *cfg, char __attribute__((unused)) *value, size_t __attribute__((unused)) len)
+{
+	return ((const echo_cfg_t *)cfg)->on ? "echo-suppressor" : "no-echo-suppressor";
+}
+
+/* the option gives the delay and with that ends auto_delay; there is none to start it again */
+static const char *choose_echo_delay(const void *cfg, char *value, size_t len)
+{
+	const echo_cfg_t *c = cfg;
+
+	if (c->auto_delay)
+		return NULL;
+	snprintf(value, len, "%d", c->delay);
+	return "echo-delay";
+}
+
 static const control_option_t echo_options[] = {
+	{ .setting = "on", .also = "echo-suppressor no-echo-suppressor", .choose = choose_echo },
+	{ .setting = "auto_delay", .choose = choose_echo_delay },
+	{ .setting = "delay", .choose = choose_echo_delay },
 	{ .setting = "threshold", .option = "echo-threshold" },
 	{ .setting = "attenuation", .option = "echo-attenuation" },
 	{ .setting = "hangover", .option = "echo-hangover" },

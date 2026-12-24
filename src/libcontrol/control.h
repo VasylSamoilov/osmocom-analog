@@ -72,6 +72,9 @@ typedef struct control_option {
 	const char		*option;	/* long name, it takes one value */
 	const char		*also;		/* NULL or other options that set this value too, separated by spaces; the last one given counts */
 	const char		*key;		/* NULL or what is before the value ("olc="), for an option with several keys */
+	/* NULL or, where the value of the option is not the one of the setting: writes it to value and returns the
+	 * option; value left as "": an option without one. NULL: no option says this. */
+	const char		*(*choose)(const void *cfg, char *value, size_t len);
 } control_option_t;
 
 typedef struct control_component {

@@ -42,13 +42,13 @@ static const setting_t settings[] = {
 };
 
 static const control_option_t radio_options[] = {
-	{ "gain", "rx-gain", NULL, NULL },
-	{ "ppm", "rx-ppm", "ppm", NULL },
-	{ "keying", "keying", NULL, NULL },
-	{ "antenna", "antenna", NULL, NULL },
-	{ "classes", "sysinfo", NULL, "olc=" },
-	{ "busy", "sysinfo", NULL, "maxbusy=" },
-	{ NULL, NULL, NULL, NULL }
+	{ "gain", "rx-gain", NULL, NULL, NULL },
+	{ "ppm", "rx-ppm", "ppm", NULL, NULL },
+	{ "keying", "keying", NULL, NULL, NULL },
+	{ "antenna", "antenna", NULL, NULL, NULL },
+	{ "classes", "sysinfo", NULL, "olc=", NULL },
+	{ "busy", "sysinfo", NULL, "maxbusy=", NULL },
+	{ NULL, NULL, NULL, NULL, NULL }
 };
 
 static void get_cfg(void *obj, void *cfg)
@@ -90,6 +90,63 @@ static const setting_t squelch_settings[] = {
 	{ .name = NULL }
 };
 
+/* a setting whose option has other words, and one with a pair of options */
+typedef struct echo {
+	int	automatic, delay, on;
+} echo_t;
+
+static echo_t echo;
+
+static const setting_t echo_settings[] = {
+	{ .name = "auto", .type = SETTING_BOOL, .offset = offsetof(echo_t, automatic) },
+	{ .name = "delay", .type = SETTING_INT, .offset = offsetof(echo_t, delay) },
+	{ .name = "on", .type = SETTING_BOOL, .offset = offsetof(echo_t, on) },
+	{ .name = NULL }
+};
+
+static const char *choose_delay(const void *cfg, char *value, size_t len)
+{
+	const echo_t *e = cfg;
+
+	if (e->automatic && e->delay == 99)
+		return NULL;
+	if (e->automatic)
+		snprintf(value, len, "auto");
+	else
+		snprintf(value, len, "%d", e->delay);
+	return "delay";
+}
+
+static const char *choose_on(const void *cfg, char *value, size_t len)
+{
+	(void)value; (void)len;
+	return ((const echo_t *)cfg)->on ? "echo" : "no-echo";
+}
+
+static const control_option_t echo_options[] = {
+	{ .setting = "auto", .choose = choose_delay },
+	{ .setting = "delay", .choose = choose_delay },
+	{ .setting = "on", .also = "echo no-echo", .choose = choose_on },
+	{ .setting = NULL }
+};
+
+static void echo_get(void *obj, void *cfg)
+{
+	memcpy(cfg, obj, sizeof(echo_t));
+}
+
+static int echo_apply(void *obj, const void *cfg, char *why, size_t len)
+{
+	(void)why; (void)len;
+	memcpy(obj, cfg, sizeof(echo_t));
+	return 0;
+}
+
+static const control_component_t echo_component = {
+	.path = "echo", .obj = &echo, .options = echo_options,
+	.settings = echo_settings, .cfg_size = sizeof(echo_t), .get_cfg = echo_get, .apply = echo_apply,
+};
+
 static void squelch_get(void *obj, void *cfg)
 {
 	memcpy(cfg, obj, sizeof(squelch_t));
@@ -129,6 +186,15 @@ static int handle_options(int short_option, int argi, char *argv[])
 		return settings_parse_list(squelch_settings, &squelch, argv[argi], NULL) < 0 ? -1 : 1;
 	case 1006:
 		squelch.open = atoi(argv[argi]);
+		break;
+	case 1007:
+		echo.automatic = !strcmp(argv[argi], "auto");
+		if (!echo.automatic)
+			echo.delay = atoi(argv[argi]);
+		break;
+	case 1008:
+	case 1009:
+		echo.on = (short_option == 1008);
 		break;
 	case 'S':
 		if (!strncmp(argv[argi], "olc=", 4))
@@ -172,6 +238,7 @@ static int start(const char *option, const char *value)
 
 	memset(&radio, 0, sizeof(radio));
 	memset(&squelch, 0, sizeof(squelch));
+	memset(&echo, 0, sizeof(echo));
 	options_free();
 	option_add('G', "rx-gain", 1);
 	option_add(1001, "ppm", 1);
@@ -181,6 +248,9 @@ static int start(const char *option, const char *value)
 	option_add('S', "sysinfo", 1);
 	option_add(1005, "sql", 1);
 	option_add(1006, "sq2", 1);
+	option_add(1007, "delay", 1);
+	option_add(1008, "echo", 0);
+	option_add(1009, "no-echo", 0);
 	if (options_config_file(argc, argv, "", handle_options) <= 0)
 		return -1;
 	argc = options_command_line(argc, argv, handle_options);
@@ -188,6 +258,8 @@ static int start(const char *option, const char *value)
 	control_remove(&squelch_component);
 	control_add(&component);
 	control_add(&squelch_component);
+	control_remove(&echo_component);
+	control_add(&echo_component);
 	control_add(&shown_component);
 	return argc;
 }
@@ -316,6 +388,22 @@ int main(void)
 	check(strstr(got, "\"key\":\"open=\",\"value\":\"7\",\"command_line_wins\":true") != NULL, "has the setting among others");
 	check(strstr(got, "looks like another setting") != NULL, "a value that would be read as two is refused");
 	check(file_is("sq2 3\nsql mode=4\nsql open=7\n"), "after the other option of the same value");
+	put_file("ppm 2\nkeying 1\nrx-ppm 3\n");
+	start(NULL, NULL);
+
+	/* options that are not the setting and its value */
+	put_file("delay 20\nno-echo\nkeying 1\n");
+	check(start(NULL, NULL) > 0 && echo.delay == 20 && !echo.on, "a number and a flag");
+	ask("{\"op\":\"set\",\"addr\":\"echo\",\"values\":{\"auto\":true,\"on\":true}}");
+	got = ask(SAVE);
+	check(strstr(got, "\"option\":\"delay\",\"value\":\"auto\"") && strstr(got, "{\"setting\":\"echo.on\",\"option\":\"echo\",\"command_line_wins\":false}"),
+	      "the word of the option, and a flag without a value");
+	check(file_is("delay auto\nno-echo\nkeying 1\necho\n") && start(NULL, NULL) > 0 && echo.automatic && echo.on, "the flag after its opposite, read back");
+	ask("{\"op\":\"set\",\"addr\":\"echo\",\"values\":{\"auto\":false,\"delay\":30,\"on\":false}}");
+	ask(SAVE);
+	check(file_is("delay 30\nkeying 1\necho\nno-echo\n") && start(NULL, NULL) > 0 && !echo.automatic && echo.delay == 30 && !echo.on, "two settings in one line, the flag back");
+	ask("{\"op\":\"set\",\"addr\":\"echo\",\"values\":{\"auto\":true,\"delay\":99}}");
+	check(strstr(ask(SAVE), "{\"setting\":\"echo.auto\",\"why\":\"there is no option for this value\"}") && file_is("delay 30\nkeying 1\necho\nno-echo\n"), "a value no option says");
 	put_file("ppm 2\nkeying 1\nrx-ppm 3\n");
 	start(NULL, NULL);
 

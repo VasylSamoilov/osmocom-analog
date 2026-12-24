@@ -20,6 +20,25 @@ static const setting_t settings[] = {
 	{ .name = NULL }
 };
 
+/* --squelch <dB> | auto */
+static const char *choose_option(const void *cfg, char *value, size_t len)
+{
+	const squelch_cfg_t *c = cfg;
+
+	if (c->automatic)
+		snprintf(value, len, "auto");
+	else
+		/* 0 means auto there */
+		snprintf(value, len, "%.15g", (c->threshold == 0.0) ? -0.01 : c->threshold);
+	return "squelch";
+}
+
+static const control_option_t options[] = {
+	{ .setting = "auto", .choose = choose_option },
+	{ .setting = "threshold", .choose = choose_option },
+	{ .setting = NULL }
+};
+
 typedef struct squelch_status {
 	double	level, threshold_now;
 	int	open, lost;
@@ -74,6 +93,6 @@ static void get_status(void *obj, void *status)
 }
 
 const control_component_t squelch_component = {
-	.help = "squelch by the RF level", .settings = settings, .cfg_size = sizeof(squelch_cfg_t), .get_cfg = get_cfg, .apply = apply,
+	.help = "squelch by the RF level", .settings = settings, .cfg_size = sizeof(squelch_cfg_t), .get_cfg = get_cfg, .apply = apply, .options = options,
 	.status = fields, .status_size = sizeof(squelch_status_t), .get_status = get_status,
 };

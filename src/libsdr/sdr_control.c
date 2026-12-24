@@ -143,11 +143,11 @@ static const setting_t direction_settings[] = {
 };
 
 #define DIRECTION_OPTIONS(dir) { \
-	{ "antenna", "sdr-" dir "-antenna", NULL, NULL }, \
-	{ "gain", "sdr-" dir "-gain", NULL, NULL }, \
-	{ "bandwidth", "sdr-" dir "-bandwidth", NULL, NULL }, \
-	{ "ppm", "sdr-" dir "-ppm", "sdr-ppm", NULL }, \
-	{ NULL, NULL, NULL, NULL } \
+	{ "antenna", "sdr-" dir "-antenna", NULL, NULL, NULL }, \
+	{ "gain", "sdr-" dir "-gain", NULL, NULL, NULL }, \
+	{ "bandwidth", "sdr-" dir "-bandwidth", NULL, NULL, NULL }, \
+	{ "ppm", "sdr-" dir "-ppm", "sdr-ppm", NULL, NULL }, \
+	{ NULL, NULL, NULL, NULL, NULL } \
 }
 
 static const control_option_t rx_options[] = DIRECTION_OPTIONS("rx");
@@ -874,9 +874,9 @@ static const setting_t rpitx_settings[] = {
 };
 
 static const control_option_t rpitx_options[] = {
-	{ "drive", "sdr-rpitx-drive", NULL, NULL },
-	{ "keying", "sdr-rpitx-keying", NULL, NULL },
-	{ NULL, NULL, NULL, NULL }
+	{ "drive", "sdr-rpitx-drive", NULL, NULL, NULL },
+	{ "keying", "sdr-rpitx-keying", NULL, NULL, NULL },
+	{ NULL, NULL, NULL, NULL, NULL }
 };
 
 static void rpitx_get_cfg(void __attribute__((unused)) *obj, void *cfg)

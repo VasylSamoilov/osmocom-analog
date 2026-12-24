@@ -20,6 +20,7 @@ typedef struct save_item {
 	control_option_t		o;		/* its option NULL: it has none */
 	char				key[64];
 	char				value[300];
+	int				flag;		/* the option takes no value */
 	int				option;		/* index into the list to save */
 	int				saved;
 } save_item_t;
@@ -54,7 +55,7 @@ static void find_option(save_item_t *item)
 	}
 	if (item->c->option_list) {
 		snprintf(item->key, sizeof(item->key), "%s=", item->s->name);
-		item->o = (control_option_t){ item->s->name, item->c->option_list, item->c->option_list_also, item->key };
+		item->o = (control_option_t){ .setting = item->s->name, .option = item->c->option_list, .also = item->c->option_list_also, .key = item->key };
 	}
 }
 
@@ -66,7 +67,12 @@ static void take_setting(void *arg, const control_component_t *c, const setting_
 	item->c = c;
 	item->s = s;
 	find_option(item);
-	format_value(s, cfg, item->value, sizeof(item->value));
+	if (item->o.choose) {
+		item->o.option = item->o.choose(cfg, item->value, sizeof(item->value));
+		item->flag = !item->value[0];
+	} else {
+		format_value(s, cfg, item->value, sizeof(item->value));
+	}
 	list->count++;
 }
 
@@ -115,7 +121,8 @@ static int run_save(void __attribute__((unused)) *obj, const void __attribute__(
 		if (!item->o.option)
 			continue;
 		item->option = options_n++;
-		options[item->option] = (option_save_t){ .option = item->o.option, .also = item->o.also, .key = item->o.key, .value = item->value };
+		options[item->option] = (option_save_t){ .option = item->o.option, .also = item->o.also, .key = item->o.key,
+							 .value = item->flag ? NULL : item->value };
 	}
 	rc = options_save(options, options_n);
 	if (rc < 0) {
@@ -135,7 +142,8 @@ static int run_save(void __attribute__((unused)) *obj, const void __attribute__(
 		json_string(result, "option", item->o.option);
 		if (item->o.key)
 			json_string(result, "key", item->o.key);
-		json_string(result, "value", item->value);
+		if (!item->flag)
+			json_string(result, "value", item->value);
 		/* the command line is read after the file */
 		json_bool(result, "command_line_wins", option_on_command_line(item->o.option, item->o.key)
 			  || (item->o.also && option_on_command_line(item->o.also, NULL)));
@@ -147,7 +155,7 @@ static int run_save(void __attribute__((unused)) *obj, const void __attribute__(
 	for (i = 0; i < list.count; i++) {
 		save_item_t *item = &list.items[i];
 
-		refused = !item->o.option ? "there is no option for it" : options[item->option].refused;
+		refused = !item->o.option ? (item->o.choose ? "there is no option for this value" : "there is no option for it") : options[item->option].refused;
 		if (!refused)
 			continue;
 		write_name(result, item);
