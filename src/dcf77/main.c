@@ -811,7 +811,7 @@ int main(int argc, char *argv[])
 	signal(SIGPIPE, sighandler);
 
 	if (rx)
-		dcf77_control_add();
+		dcf77_control_add(dcf77);
 	config_control_add();
 	control_start("dcf77", PACKAGE_VERSION, control_where_asked);
 #ifdef HAVE_SDR
@@ -838,6 +838,7 @@ int main(int argc, char *argv[])
 		int w;
 
 		begin_time = get_time();
+		dcf77_control_poll(control_time());
 		control_poll(control_time());
 
 #ifdef HAVE_SDR
@@ -951,12 +952,13 @@ int main(int argc, char *argv[])
 	tcsetattr(0, TCSANOW, &term_orig);
 
 error:
+	control_stop();
+	dcf77_control_remove();
+
 	/* destroy DCF77 instance */
 	if (dcf77)
 		dcf77_destroy(dcf77);
 
-	control_stop();
-	dcf77_control_remove();
 #ifdef HAVE_SDR
 	sdr_control_remove();
 	if (sdr)

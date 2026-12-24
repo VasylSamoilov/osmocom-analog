@@ -145,6 +145,7 @@ The networks and pagers show their channels, `nmt/ch0` for the first one of `nmt
 | `amps/test` | orders to try phones with, not in TIA/EIA-553-A or not for service |
 | `mobitex.received` | an event for each frame received: base, type, MAN of sender and addressee, contents as in the log |
 | `dcf77/time` | with the receiver on: the last time received and its age, minutes received and with errors; event `received` once a minute |
+| `dcf77/signal` | with the receiver on: level of the input and of the carrier, quality, the second that is received |
 | `<network>/subscribers` | networks whose phones tell their number (AMPS and TACS, B-Netz, C-Netz, IMTS, MPT 1327, NMT, Radiocom 2000): how many are known and registered, the file; `forget_all` |
 | `<network>/subscribers/<number>` | a phone that was heard: `registered`, `deregistered` (switched off), `seen` (it only called or answered), `gone` (C-Netz: no longer answers); other identities, channel, first and last time, its call; `forget` |
 

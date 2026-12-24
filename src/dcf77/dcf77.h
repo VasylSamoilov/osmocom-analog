@@ -71,9 +71,6 @@ typedef struct dcf77 {
 
 int dcf77_init(int _fast_math);
 void dcf77_exit(void);
-/* The received time on the control socket: 0 or -errno */
-int dcf77_control_add(void);
-void dcf77_control_remove(void);
 dcf77_t *dcf77_create(int samplerate, int use_tx, int use_rx, int test_tone);
 void dcf77_destroy(dcf77_t *dcf77);
 void dcf77_tx_start(dcf77_t *dcf77, time_t timestamp, double sub_sec);
@@ -81,6 +78,12 @@ void dcf77_encode(dcf77_t *dcf77, sample_t *samples, int length);
 void dcf77_encode_baseband(dcf77_t *dcf77, sample_t *samples, int length);
 void dcf77_decode(dcf77_t *dcf77, sample_t *samples, int length);
 void dcf77_decode_baseband(dcf77_t *dcf77, sample_t *samples, int length);
+
+/* The received time and signal on the control socket, a receiver: 0 or -errno */
+int dcf77_control_add(dcf77_t *dcf77);
+/* From the main loop, now: control_time() */
+void dcf77_control_poll(double now);
+void dcf77_control_remove(void);
 
 void list_weather(void);
 time_t dcf77_start_weather(time_t timestamp, int region, int offset);

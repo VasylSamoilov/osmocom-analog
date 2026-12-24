@@ -496,13 +496,61 @@ static const control_component_t time_component = {
 	.get_status = time_get_status, .events = time_events,
 };
 
-int dcf77_control_add(void)
+typedef struct signal_status {
+	double	input_level, signal_level, signal_quality, current_second;
+} signal_status_t;
+
+#define SIGNAL(member, field_unit, field_help) \
+	{ .name = #member, .type = CONTROL_DOUBLE, .offset = offsetof(signal_status_t, member), .unit = field_unit, .help = field_help }
+
+static const control_field_t signal_fields[] = {
+	SIGNAL(input_level, "dB", "average of a second"),
+	SIGNAL(signal_level, "dB", "of the carrier, average of a second"),
+	SIGNAL(signal_quality, "%", "of the last second received"),
+	SIGNAL(current_second, "s", "of the minute that is received, unknown: its begin was not found yet"),
+	{ .name = NULL }
+};
+
+static void signal_get_status(void *obj, void *status)
 {
-	return control_add(&time_component);
+	const dcf77_t *dcf77 = obj;
+	signal_status_t *s = status;
+
+	s->input_level = dcf77->dmp_input_level->window;
+	s->signal_level = dcf77->dmp_signal_level->window;
+	s->signal_quality = dcf77->dmp_signal_quality->window;
+	s->current_second = dcf77->dmp_current_second->window;
+}
+
+static control_component_t signal_component = {
+	.path = "dcf77/signal", .help = "what the receiver measures", .status = signal_fields, .status_size = sizeof(signal_status_t),
+	.get_status = signal_get_status,
+};
+
+int dcf77_control_add(dcf77_t *dcf77)
+{
+	int rc = control_add(&time_component);
+
+	if (rc < 0)
+		return rc;
+	signal_component.obj = dcf77;
+	return control_add(&signal_component);
+}
+
+void dcf77_control_poll(double now)
+{
+	static double window_end;
+
+	if (!signal_component.obj || now < window_end)
+		return;
+	window_end = now + 1.0;
+	display_measurements_window(&((dcf77_t *)signal_component.obj)->dispmeas);
 }
 
 void dcf77_control_remove(void)
 {
+	control_remove(&signal_component);
+	signal_component.obj = NULL;
 	control_remove(&time_component);
 }
 

@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <math.h>
 #include <unistd.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -38,31 +39,58 @@ static const char *ask(const char *request)
 	return text;
 }
 
+/* A value of dcf77/signal, NAN: unknown */
+static double measured(const char *name)
+{
+	char key[80];
+	const char *p;
+
+	snprintf(key, sizeof(key), "{\"op\":\"get\",\"addr\":\"dcf77/signal.%s\"}", name);
+	p = strstr(ask(key), "\"value\":");
+	return (p && strncmp(p + 8, "null", 4)) ? atof(p + 8) : NAN;
+}
+
 /* The answers and events of 130 s from the time on: two whole minutes */
 static const char *receive(time_t from)
 {
 	dcf77_t *dcf77 = dcf77_create(RATE, 1, 1, 0);
 	sample_t samples[RATE / 10];
+	static char answer[65536];
+	static double now;
 	int i;
 
+	dcf77_control_remove();
+	check(dcf77_control_add(dcf77) == 0 && isnan(measured("signal_level")) && isnan(measured("current_second")), "a receiver, nothing measured");
+	ask("{\"op\":\"subscribe\",\"addr\":\"dcf77/time\",\"every\":1000}");
 	dcf77_tx_start(dcf77, from, 0.0);
 	for (i = 0; i < 1300; i++) {
 		dcf77_encode_baseband(dcf77, samples, RATE / 10);
 		dcf77_decode_baseband(dcf77, samples, RATE / 10);
+		if (i % 10 == 9)
+			dcf77_control_poll(now += 1.0);
 	}
+	snprintf(answer, sizeof(answer), "%s", ask("{\"op\":\"get\",\"addr\":\"dcf77/time\"}"));
+	printf("      input %.1f dB, signal %.1f dB, quality %.0f %%, second %.0f\n", measured("input_level"), measured("signal_level"),
+	       measured("signal_quality"), measured("current_second"));
+	/* 130 s from second 55 on */
+	check(fabs(measured("current_second") - 5.0) <= 1.0 && measured("signal_quality") > 90.0 && fabs(measured("signal_level")) < 3.0
+	   && fabs(measured("input_level") - measured("signal_level")) < 1.0, "level, quality and second");
+	dcf77_control_remove();
 	dcf77_destroy(dcf77);
-	return ask("{\"op\":\"get\",\"addr\":\"dcf77/time\"}");
+	return answer;
 }
 
 int main(void)
 {
 	struct sockaddr_un a = { .sun_family = AF_UNIX, .sun_path = "test_dcf77_time.sock" };
 	const char *got;
+	dcf77_t *idle;
 
 	setenv("TZ", "Europe/Berlin", 1);
 	logging_init();
 	dcf77_init(0);
-	check(dcf77_control_add() == 0 && control_start("test", "1", "./test_dcf77_time.sock") == 0, "offered");
+	idle = dcf77_create(RATE, 0, 1, 0);
+	check(dcf77_control_add(idle) == 0 && control_start("test", "1", "./test_dcf77_time.sock") == 0, "offered");
 	fd = socket(AF_UNIX, SOCK_STREAM, 0);
 	if (connect(fd, (struct sockaddr *)&a, sizeof(a)) < 0)
 		return 1;
@@ -81,6 +109,7 @@ int main(void)
 	close(fd);
 	control_stop();
 	dcf77_control_remove();
+	dcf77_destroy(idle);
 	dcf77_exit();
 	printf("\n%s\n", fails ? "FAILED" : "all passed");
 	return fails ? 1 : 0;
