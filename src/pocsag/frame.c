@@ -1172,340 +1172,237 @@ static enum pocsag_msg_type detect_msg_type(pocsag_t *pocsag)
 }
 
 
-/* get codeword from scheduler */
-int64_t get_codeword(pocsag_t *pocsag)
+static double time_now(void)
+{
+	struct timeval tv;
+
+	osmo_gettimeofday(&tv, NULL);
+	return (double)tv.tv_sec + tv.tv_usec / 1e6;
+}
+
+/* The first message of a frame that does not wait for its time */
+static pocsag_msg_t *ready_msg(pocsag_t *pocsag, int pol, int spd, int frame, double now)
 {
 	pocsag_msg_t *msg;
-	uint32_t word = 0; // make GCC happy
-	uint8_t slot = (pocsag->word_count - 1) >> 1;
-	uint8_t subslot = (pocsag->word_count - 1) & 1;
 
-	/* no codeword, if not transmitting */
+	for (msg = pocsag->msg_list[pol][spd][frame]; msg; msg = msg->next) {
+		if (msg->next_send_time <= 0.0 || now >= msg->next_send_time)
+			break;
+	}
+	return msg;
+}
+
+/* Whether a message of this polarity and speed can be sent */
+static int group_ready(pocsag_t *pocsag, int pol, int spd, double now)
+{
+	int frame;
+
+	for (frame = 0; frame < 8; frame++) {
+		if (ready_msg(pocsag, pol, spd, frame, now))
+			return 1;
+	}
+	return 0;
+}
+
+/* Start a transmission for the next group of speed and polarity with a message, in a fixed order so that each one gets its turn */
+static void switch_group(pocsag_t *pocsag, double now)
+{
+	static const struct { int speed; double polarity; } order[] = {
+		{ 1200, -1.0 }, { 512, -1.0 }, { 2400, -1.0 }, { 1200, 1.0 }, { 512, 1.0 }, { 2400, 1.0 },
+	};
+	const int count = sizeof(order) / sizeof(order[0]);
+	int current, i, n;
+
+	for (current = count - 1; current > 0; current--) {
+		if (order[current].speed == pocsag->tx_speed && order[current].polarity == pocsag->tx_polarity)
+			break;
+	}
+	for (i = 1; i < count; i++) {
+		n = (current + i) % count;
+		if (!group_ready(pocsag, pocsag_pol_index(order[n].polarity), pocsag_speed_index(order[n].speed), now))
+			continue;
+		LOGP_CHAN(DPOCSAG, LOGL_INFO, "Carousel: switching to %d baud, %s polarity.\n",
+			  order[n].speed, (order[n].polarity < 0) ? "normal" : "inverted");
+		pocsag->tx_speed = order[n].speed;
+		pocsag->tx_polarity = order[n].polarity;
+		pocsag->batch_count = 0;
+		pocsag->msg_count = 0;
+		pocsag->word_count = 0;
+		pocsag->idle_count = 0;
+		pocsag_new_state(pocsag, POCSAG_SILENCE);
+		return;
+	}
+}
+
+/* After a batch: go on, switch to another group of speed and polarity, or end the transmission. A group with messages left gives
+ * way to another one after 100 messages, and at --max-batches when it is not a network or a scan. */
+static void batch_sent(pocsag_t *pocsag)
+{
+	int pol, spd, ready, others = 0;
+	double now = time_now();
+
+	pocsag->batch_count++;
+	ready = group_ready(pocsag, pocsag_pol_index(pocsag->tx_polarity), pocsag_speed_index(pocsag->tx_speed), now);
+	for (pol = 0; pol < POCSAG_NUM_POL; pol++) {
+		for (spd = 0; spd < POCSAG_NUM_SPD; spd++) {
+			if (pol != pocsag_pol_index(pocsag->tx_polarity) || spd != pocsag_speed_index(pocsag->tx_speed))
+				others |= group_ready(pocsag, pol, spd, now);
+		}
+	}
+
+	if (ready && others && pocsag->msg_count >= 100) {
+		LOGP_CHAN(DPOCSAG, LOGL_INFO, "Sent %d messages, yielding to other group.\n", pocsag->msg_count);
+		ready = 0;
+	}
+	if (!pocsag->network_mode && pocsag->scan_from >= pocsag->scan_to && pocsag->max_batches > 0
+	 && pocsag->batch_count >= pocsag->max_batches && (others || !ready)) {
+		LOGP_CHAN(DPOCSAG, LOGL_INFO, "Reached %d batch limit, ending transmission.\n", pocsag->max_batches);
+		ready = 0;
+	}
+	if (ready || pocsag->idle_count++ != IDLE_BATCHES)
+		return;
+	if (others) {
+		switch_group(pocsag, now);
+	} else if (pocsag->network_mode) {
+		pocsag->idle_count = 0;
+	} else {
+		LOGP_CHAN(DPOCSAG, LOGL_INFO, "Transmission done.\n");
+		pocsag_new_state(pocsag, POCSAG_IDLE);
+	}
+}
+
+/* A message was sent: it waits for its next transmission or is removed */
+static void msg_sent(pocsag_t *pocsag, pocsag_msg_t *msg)
+{
+	pages_sent(&msg->page);
+	if (msg->retransmit_count < msg->retransmit_max) {
+		msg->retransmit_count++;
+		msg->data_index = 0;
+		msg->bit_index = 0;
+		msg->next_send_time = time_now() + msg->retransmit_interval;
+		LOGP_CHAN(DPOCSAG, LOGL_INFO, "Retransmission %d/%d for RIC %d scheduled in %.0fs.\n",
+			  msg->retransmit_count, msg->retransmit_max, msg->ric, msg->retransmit_interval);
+	} else
+		pocsag_msg_destroy(msg);
+	pocsag_msg_done(pocsag);
+}
+
+/* The address codeword of a message. The type tells whether message codewords follow, the function does not (a sub-address). */
+static uint32_t send_address(pocsag_t *pocsag, pocsag_msg_t *msg)
+{
+	uint32_t word;
+
+	LOGP_CHAN(DPOCSAG, LOGL_INFO, "Sending message to RIC '%d' / function '%s' / type '%s'\n",
+		  msg->ric, pocsag_function_name[msg->function], pocsag_msg_type_name(msg->msg_type));
+	pocsag->idle_count = 0;
+	pocsag->msg_count++;
+	word = encode_address(msg);
+	if (msg->msg_type == POCSAG_MSG_TYPE_NUMERIC || msg->msg_type == POCSAG_MSG_TYPE_ALPHA) {
+		LOGP_CHAN(DPOCSAG, LOGL_INFO, " -> Message text is \"%s\".\n", print_message(msg->data, msg->data_length));
+		msg->data_index = 0;
+		msg->bit_index = 0;
+		pocsag->current_msg = msg;
+	} else
+		msg_sent(pocsag, msg);
+	return word;
+}
+
+/* The next codeword of the message being sent */
+static uint32_t send_message(pocsag_t *pocsag)
+{
+	pocsag_msg_t *msg = pocsag->current_msg;
+	uint32_t word;
+
+	pocsag->idle_count = 0;
+	word = (msg->msg_type == POCSAG_MSG_TYPE_NUMERIC) ? encode_numeric(msg) : encode_alpha(msg);
+	if (msg->data_index == msg->data_length) {
+		pocsag->current_msg = NULL;
+		msg_sent(pocsag, msg);
+	}
+	return word;
+}
+
+/* The next codeword of a batch: the sync codeword and 8 frames of two codewords */
+static uint32_t batch_codeword(pocsag_t *pocsag)
+{
+	int frame = (pocsag->word_count - 1) >> 1, part = (pocsag->word_count - 1) & 1;
+	pocsag_msg_t *msg;
+	uint32_t word;
+
+	if (pocsag->word_count++ == 0) {
+		LOGP_CHAN(DPOCSAG, LOGL_INFO, "Sending batch.\n");
+		LOGP_CHAN(DPOCSAG, LOGL_DEBUG, "Sending 32 bits of sync pattern 0x%08x.\n", CODEWORD_SYNC);
+		return CODEWORD_SYNC;
+	}
+	if (pocsag->word_count == 17)
+		pocsag->word_count = 0;
+
+	if (pocsag->current_msg) {
+		word = send_message(pocsag);
+		LOGP_CHAN(DPOCSAG, LOGL_DEBUG, "Sending 32 bits of message codeword 0x%08x (frame %d.%d).\n", word, frame, part);
+		return word;
+	}
+	msg = ready_msg(pocsag, pocsag_pol_index(pocsag->tx_polarity), pocsag_speed_index(pocsag->tx_speed), frame, time_now());
+	if (msg) {
+		word = send_address(pocsag, msg);
+		LOGP_CHAN(DPOCSAG, LOGL_DEBUG, "Sending 32 bits of address codeword 0x%08x (frame %d.%d).\n", word, frame, part);
+		return word;
+	}
+	LOGP_CHAN(DPOCSAG, LOGL_DEBUG, "Sending 32 bits of idle pattern 0x%08x (frame %d.%d).\n", CODEWORD_IDLE, frame, part);
+	if (pocsag->word_count == 0)
+		batch_sent(pocsag);
+	return CODEWORD_IDLE;
+}
+
+/* The carrier is off between two speeds or polarities, for a receiver to notice the end: for the rest of this block of samples and
+ * for the two blocks after it */
+static void send_silence(pocsag_t *pocsag)
+{
+	if (pocsag->word_count == 0) {
+		/* the last bit is held for one bit at 512 baud before the carrier goes off */
+		fsk_nrz_mod_set_rate(&pocsag->fsk_mod, 512.0);
+		LOGP_CHAN(DPOCSAG, LOGL_INFO, "Speed switch: silence gap.\n");
+	}
+	if (++pocsag->word_count < 3)
+		return;
+	dsp_set_tx_group(pocsag, pocsag->tx_speed, pocsag->tx_polarity);
+	pocsag_new_state(pocsag, POCSAG_PREAMBLE);
+	pocsag->word_count = 0;
+	pocsag->idle_count = 0;
+	LOGP_CHAN(DPOCSAG, LOGL_INFO, "Silence complete, starting preamble at %d baud, %s polarity.\n",
+		  pocsag->tx_speed, (pocsag->tx_polarity < 0) ? "normal" : "inverted");
+}
+
+/* The next codeword to send, -1 = carrier off */
+int64_t get_codeword(pocsag_t *pocsag)
+{
+	uint8_t slot = (pocsag->word_count - 1) >> 1;
+	uint32_t word, corrected;
+
 	if (!pocsag->tx)
 		return -1;
 
-	/* transmitter state */
 	switch (pocsag->state) {
-	case POCSAG_IDLE:
-		return -1;
 	case POCSAG_SILENCE:
-		/*
-		 * Silence gap between speed/polarity switches.
-		 * Return -1 (power off) for 2 words at 512 baud timing
-		 * to give the RX time to detect signal loss and unlock.
-		 */
-		if (pocsag->word_count == 0) {
-			/* Ensure TX buffer is large enough for 512 baud */
-			double slow_bitduration = (double)pocsag->samplerate / 512.0;
-			int need_size = (int)(slow_bitduration * 32.0 + 10);
-			if (need_size > pocsag->fsk_tx_buffer_size) {
-				sample_t *nb = realloc(pocsag->fsk_tx_buffer, need_size * sizeof(sample_t));
-				if (nb) {
-					pocsag->fsk_tx_buffer = nb;
-					pocsag->fsk_tx_buffer_size = need_size;
-				}
-			}
-			fsk_nrz_mod_set_rate(&pocsag->fsk_mod, 512.0);
-			LOGP_CHAN(DPOCSAG, LOGL_INFO, "Speed switch: silence gap.\n");
-		}
-		pocsag->word_count++;
-		if (pocsag->word_count >= 3) {
-			/* Silence complete. Reconfigure TX DSP for new speed. */
-			dsp_set_tx_group(pocsag, pocsag->tx_speed, pocsag->tx_polarity);
-			pocsag_new_state(pocsag, POCSAG_PREAMBLE);
-			pocsag->word_count = 0;
-			pocsag->idle_count = 0;
-			LOGP_CHAN(DPOCSAG, LOGL_INFO, "Silence complete, starting preamble at %d baud, %s polarity.\n",
-				  pocsag->tx_speed, (pocsag->tx_polarity < 0) ? "normal" : "inverted");
-		}
-		return -1; /* power off */
+		send_silence(pocsag);
+		return -1;
 	case POCSAG_PREAMBLE:
 		if (!pocsag->word_count)
 			LOGP_CHAN(DPOCSAG, LOGL_INFO, "Sending preamble.\n");
-		/* transmit preamble */
 		LOGP_CHAN(DPOCSAG, LOGL_DEBUG, "Sending 32 bits of preamble pattern 0x%08x.\n", CODEWORD_PREAMBLE);
 		if (++pocsag->word_count == PREAMBLE_COUNT) {
 			pocsag_new_state(pocsag, POCSAG_MESSAGE);
-			pocsag->word_count = 0; 
-			pocsag->idle_count = 0;
-		}
-		word =  CODEWORD_PREAMBLE;
-		break;
-	case POCSAG_MESSAGE:
-		if (!pocsag->word_count)
-			LOGP_CHAN(DPOCSAG, LOGL_INFO, "Sending batch.\n");
-		/* send sync */
-		if (pocsag->word_count == 0) {
-			LOGP_CHAN(DPOCSAG, LOGL_DEBUG, "Sending 32 bits of sync pattern 0x%08x.\n", CODEWORD_SYNC);
-			/* count codewords */
-			++pocsag->word_count;
-			word = CODEWORD_SYNC;
-			break;
-		}
-		/* send message data, if there is an ongoing message */
-		if ((msg = pocsag->current_msg)) {
-			/* reset idle counter */
-			pocsag->idle_count = 0;
-			/*
-			 * Encode data based on msg_type, NOT function bits.
-			 * Per POCSAG standard, message encoding is independent
-			 * of the function (sub-address) field.
-			 */
-			switch (msg->msg_type) {
-			case POCSAG_MSG_TYPE_NUMERIC:
-				word = encode_numeric(msg);
-				break;
-			case POCSAG_MSG_TYPE_ALPHA:
-				word = encode_alpha(msg);
-				break;
-			case POCSAG_MSG_TYPE_TONE:
-			case POCSAG_MSG_TYPE_AUTO:
-			default:
-				word = CODEWORD_IDLE; /* tone-only: no message codewords */
-			}
-			/* if message is complete, reset index and handle retransmission */
-			if (msg->data_index == msg->data_length) {
-				pocsag->current_msg = NULL;
-				pages_sent(&msg->page);
-				if (msg->retransmit_count < msg->retransmit_max) {
-					/* Re-enqueue for retransmission with delay */
-					struct timeval tv;
-					msg->retransmit_count++;
-					msg->data_index = 0;
-					msg->bit_index = 0;
-					osmo_gettimeofday(&tv, NULL);
-					msg->next_send_time = (double)tv.tv_sec + tv.tv_usec / 1e6 + msg->retransmit_interval;
-					LOGP_CHAN(DPOCSAG, LOGL_INFO, "Retransmission %d/%d for RIC %d scheduled in %.0fs.\n",
-						  msg->retransmit_count, msg->retransmit_max, msg->ric, msg->retransmit_interval);
-					/* msg stays in msg_list, will be picked up when eligible */
-				} else {
-					msg->data_index = 0;
-					pocsag_msg_destroy(msg);
-				}
-				pocsag_msg_done(pocsag);
-			}
-			/* prevent 'use-after-free' from this point on */
-			msg = NULL;
-			LOGP_CHAN(DPOCSAG, LOGL_DEBUG, "Sending 32 bits of message codeword 0x%08x (frame %d.%d).\n", word, slot, subslot);
-			/* count codewords */
-			if (++pocsag->word_count == 17)
-				pocsag->word_count = 0;
-			break;
-		}
-		/* if we are about to send an address codeword, we search for a pending message */
-		{
-			int tx_pol = pocsag_pol_index(pocsag->tx_polarity);
-			int tx_spd = pocsag_speed_index(pocsag->tx_speed);
-			for (msg = pocsag->msg_list[tx_pol][tx_spd][slot]; msg; msg = msg->next) {
-				/* skip if waiting for retransmit delay */
-				if (msg->next_send_time > 0.0) {
-					struct timeval tv;
-					double now;
-					osmo_gettimeofday(&tv, NULL);
-					now = (double)tv.tv_sec + tv.tv_usec / 1e6;
-					if (now < msg->next_send_time)
-						continue;
-				}
-				break;
-			}
-		}
-		if (msg) {
-			/*
-			 * Log message with both function (sub-address) and msg_type (encoding).
-			 * Per POCSAG standard, these are independent.
-			 */
-			LOGP_CHAN(DPOCSAG, LOGL_INFO, "Sending message to RIC '%d' / function '%s' / type '%s'\n",
-				  msg->ric, pocsag_function_name[msg->function], pocsag_msg_type_name(msg->msg_type));
-			/* reset idle counter, count message */
-			pocsag->idle_count = 0;
-			pocsag->msg_count++;
-			/* encode address */
-			word = encode_address(msg);
-			/*
-			 * Link message if there is data to be sent.
-			 * Decision is based on msg_type, NOT function bits.
-			 * Per POCSAG standard, message type is independent of sub-address.
-			 */
-			if (msg->msg_type == POCSAG_MSG_TYPE_NUMERIC || msg->msg_type == POCSAG_MSG_TYPE_ALPHA) {
-				LOGP_CHAN(DPOCSAG, LOGL_INFO, " -> Message text is \"%s\".\n", print_message(msg->data, msg->data_length));
-				pocsag->current_msg = msg;
-				msg->data_index = 0;
-				msg->bit_index = 0;
-			} else {
-				/* tone-only: handle retransmission or remove */
-				pages_sent(&msg->page);
-				if (msg->retransmit_count < msg->retransmit_max) {
-					struct timeval tv;
-					msg->retransmit_count++;
-					osmo_gettimeofday(&tv, NULL);
-					msg->next_send_time = (double)tv.tv_sec + tv.tv_usec / 1e6 + msg->retransmit_interval;
-					LOGP_CHAN(DPOCSAG, LOGL_INFO, "Tone retransmission %d/%d for RIC %d scheduled in %.0fs.\n",
-						  msg->retransmit_count, msg->retransmit_max, msg->ric, msg->retransmit_interval);
-				} else {
-					pocsag_msg_destroy(msg);
-				}
-				pocsag_msg_done(pocsag);
-				/* prevent 'use-after-free' from this point on */
-				msg = NULL;
-			}
-			LOGP_CHAN(DPOCSAG, LOGL_DEBUG, "Sending 32 bits of address codeword 0x%08x (frame %d.%d).\n", word, slot, subslot);
-			/* count codewords */
-			if (++pocsag->word_count == 17)
-				pocsag->word_count = 0;
-			break;
-		}
-		/* no message, so we send idle pattern */
-		LOGP_CHAN(DPOCSAG, LOGL_DEBUG, "Sending 32 bits of idle pattern 0x%08x (frame %d.%d).\n", CODEWORD_IDLE, slot, subslot);
-		/* count codewords */
-		if (++pocsag->word_count == 17) {
 			pocsag->word_count = 0;
-			pocsag->batch_count++;
-
-			/*
-			 * Check if we should end this transmission:
-			 * 1. No more messages for current speed/polarity group
-			 * 2. Reached MAX_BATCHES_PER_TX limit
-			 *
-			 * After ending, check if messages exist at a different
-			 * speed/polarity and start a new transmission for them.
-			 */
-			int any_ready_this_group = 0;
-			int any_ready_other_group = 0;
-			{
-				pocsag_msg_t *m;
-				struct timeval tv;
-				double now;
-				int p, s, f;
-				int tx_pol = pocsag_pol_index(pocsag->tx_polarity);
-				int tx_spd = pocsag_speed_index(pocsag->tx_speed);
-				osmo_gettimeofday(&tv, NULL);
-				now = (double)tv.tv_sec + tv.tv_usec / 1e6;
-				for (p = 0; p < POCSAG_NUM_POL; p++) {
-					for (s = 0; s < POCSAG_NUM_SPD; s++) {
-						for (f = 0; f < 8; f++) {
-							for (m = pocsag->msg_list[p][s][f]; m; m = m->next) {
-								if (m->next_send_time > 0.0 && now < m->next_send_time)
-									continue;
-								if (p == tx_pol && s == tx_spd)
-									any_ready_this_group = 1;
-								else
-									any_ready_other_group = 1;
-							}
-						}
-					}
-				}
-			}
-
-			/*
-			 * Yield to other speed/polarity groups after every 100 messages,
-			 * but only if another group actually has messages waiting.
-			 * Switching is expensive (silence + preamble), so don't switch
-			 * unless there's a reason to.
-			 */
-			if (any_ready_other_group &&
-			    any_ready_this_group &&
-			    pocsag->msg_count >= 100) {
-				LOGP_CHAN(DPOCSAG, LOGL_INFO, "Sent %d messages, yielding to other group.\n", pocsag->msg_count);
-				any_ready_this_group = 0; /* force switch path */
-			}
-
-			/* Force end if batch limit reached (not in network or scan mode) */
-			if (!pocsag->network_mode &&
-			    pocsag->scan_from >= pocsag->scan_to &&
-			    pocsag->max_batches > 0 &&
-			    pocsag->batch_count >= pocsag->max_batches &&
-			    (any_ready_other_group || !any_ready_this_group)) {
-				LOGP_CHAN(DPOCSAG, LOGL_INFO, "Reached %d batch limit, ending transmission.\n", pocsag->max_batches);
-				any_ready_this_group = 0; /* force idle path */
-			}
-
-			if (!any_ready_this_group && pocsag->idle_count++ == IDLE_BATCHES) {
-				if (any_ready_other_group) {
-					/*
-					 * Carousel group switching.
-					 * Fixed order: 1200n→512n→2400n→1200i→512i→2400i→wrap
-					 * Starting from current group, check the next in sequence.
-					 * This ensures every group gets fair access.
-					 */
-					static const struct { int speed; double polarity; } carousel[] = {
-						{ 1200, -1.0 },  /* 1200 normal */
-						{  512, -1.0 },  /*  512 normal */
-						{ 2400, -1.0 },  /* 2400 normal */
-						{ 1200,  1.0 },  /* 1200 inverted */
-						{  512,  1.0 },  /*  512 inverted */
-						{ 2400,  1.0 },  /* 2400 inverted */
-					};
-					int ngroups = sizeof(carousel) / sizeof(carousel[0]);
-					int cur, i;
-					pocsag_msg_t *m;
-					struct timeval tv;
-					double now;
-					int f;
-
-					/* find current position in carousel */
-					for (cur = 0; cur < ngroups; cur++) {
-						if (carousel[cur].speed == pocsag->tx_speed &&
-						    carousel[cur].polarity == pocsag->tx_polarity)
-							break;
-					}
-					if (cur >= ngroups)
-						cur = 0; /* fallback */
-
-					osmo_gettimeofday(&tv, NULL);
-					now = (double)tv.tv_sec + tv.tv_usec / 1e6;
-
-					/* check next groups in carousel order */
-					for (i = 1; i < ngroups; i++) {
-						int idx = (cur + i) % ngroups;
-						int cspeed = carousel[idx].speed;
-						double cpol = carousel[idx].polarity;
-						int cpol_idx = pocsag_pol_index(cpol);
-						int cspd_idx = pocsag_speed_index(cspeed);
-						int has_ready = 0;
-
-						for (f = 0; f < 8 && !has_ready; f++) {
-							for (m = pocsag->msg_list[cpol_idx][cspd_idx][f]; m; m = m->next) {
-								if (m->next_send_time > 0.0 && now < m->next_send_time)
-									continue;
-								has_ready = 1;
-								break;
-							}
-						}
-						if (has_ready) {
-							LOGP_CHAN(DPOCSAG, LOGL_INFO, "Carousel: switching to %d baud, %s polarity.\n",
-								  cspeed, (cpol < 0) ? "normal" : "inverted");
-							pocsag->tx_speed = cspeed;
-							pocsag->tx_polarity = cpol;
-							pocsag->batch_count = 0;
-							pocsag->msg_count = 0;
-							pocsag_new_state(pocsag, POCSAG_SILENCE);
-							pocsag->word_count = 0;
-							pocsag->idle_count = 0;
-							goto switched;
-						}
-					}
-					switched: ;
-				} else {
-					if (pocsag->network_mode) {
-						/* Network mode: keep sending idle batches, reset idle count */
-						pocsag->idle_count = 0;
-					} else {
-						LOGP_CHAN(DPOCSAG, LOGL_INFO, "Transmission done.\n");
-						pocsag_new_state(pocsag, POCSAG_IDLE);
-					}
-				}
-			}
+			pocsag->idle_count = 0;
 		}
-		word = CODEWORD_IDLE;
-		break;
+		return CODEWORD_PREAMBLE;
+	case POCSAG_MESSAGE:
+		word = batch_codeword(pocsag);
+		debug_word(&word, slot, &corrected);
+		return word;
+	default:
+		return -1;
 	}
-
-	if (word != CODEWORD_PREAMBLE) {
-		uint32_t dummy;
-		debug_word(&word, slot, &dummy);
-	}
-
-	return word;
 }
 
 /* A reading of the received bits: alphanumeric, numeric or Skyper */
