@@ -45,6 +45,7 @@
 #include "clock_ntp.h"
 #include "radio_priority.h"
 #include "channels_control.h"
+#include "calls_control.h"
 #ifdef HAVE_SDR
 #include "../libsdr/sdr.h"
 #include "../libsdr/sdr_config.h"
@@ -1245,6 +1246,8 @@ void main_mobile_loop(const char *name, int *quit, void (*myhandler)(void), cons
 #endif
 	if (name)
 		channels_control_add(name);
+	if (name && !no_calls)
+		calls_control_add(name);
 	/* the program runs without the socket, too */
 	control_start(program_invocation_short_name, PACKAGE_VERSION, control_where_asked);
 
@@ -1397,6 +1400,7 @@ next_char:
 		if (myhandler)
 			myhandler();
 
+		calls_control_poll();
 		control_poll(control_time());
 
 		if (!no_tty)
@@ -1447,6 +1451,7 @@ next_char:
 		     loop_passes, loop_longest * 1e3, loop_over_1ms, loop_over_2ms, loop_over_5ms);
 	control_stop();
 	channels_control_remove();
+	calls_control_remove();
 #ifdef HAVE_SDR
 	sdr_control_remove();
 	clock_monitor_stop();

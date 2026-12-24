@@ -56,6 +56,7 @@ noinst_PROGRAMS = \
 	test_settings_list \
 	test_control \
 	test_channels_control \
+	test_calls_control \
 	test_img_load \
 	test_pocsag_nomem
 
@@ -77,6 +78,7 @@ CHECK_RUNS = \
 	test_settings_list \
 	test_control \
 	test_channels_control \
+	test_calls_control \
 	test_img_load \
 	test_pocsag_nomem
 
@@ -801,6 +803,25 @@ test_channels_control_LDADD = \
 	$(top_builddir)/src/libdisplay/libdisplay.a \
 	$(top_builddir)/src/liblogging/liblogging.a \
 	$(LIBOSMOCORE_LIBS) \
+	-lm
+
+test_calls_control_SOURCES = test_calls_control.c
+
+test_calls_control_LDADD = \
+	$(COMMON_LA) \
+	$(top_builddir)/src/libmobile/libmobile.a \
+	$(top_builddir)/src/libcontrol/libcontrol.a \
+	$(top_builddir)/src/libsettings/libsettings.a \
+	$(top_builddir)/src/libecho/libecho.a \
+	$(top_builddir)/src/libdtmf/libdtmf.a \
+	$(top_builddir)/src/libfm/libfm.a \
+	$(top_builddir)/src/libfilter/libfilter.a \
+	$(top_builddir)/src/libtones/libtones.a \
+	$(top_builddir)/src/liboptions/liboptions.a \
+	$(top_builddir)/src/liblogging/liblogging.a \
+	$(top_builddir)/src/libsample/libsample.a \
+	$(LIBOSMOCORE_LIBS) \
+	$(LIBOSMOCC_LIBS) \
 	-lm
 
 test_img_load_SOURCES = test_img_load.c ../libimage/img.c

@@ -46,6 +46,30 @@ void call_up_release(int callref, int cause);
 void call_up_dtmf(int callref, char digit);
 void call_tone_recall(int callref, int on);
 
+/* Reading the calls, and ending one (the control socket) */
+enum call_info_state {
+	CALL_INFO_SETUP,
+	CALL_INFO_ALERTING,
+	CALL_INFO_ACTIVE,
+	CALL_INFO_DISCONNECT,	/* over, a tone or an announcement is still played */
+};
+typedef struct call_info {
+	int		state;		/* CALL_INFO_* */
+	int		from_phone;
+	char		caller[33], called[33], codec[16];
+	int		held;		/* the phone has put the other side on hold */
+	double		seconds, active;	/* since the setup, since the answer (NAN: none yet) */
+} call_info_t;
+typedef struct call_counters {
+	int		now;
+	unsigned long	from_phones, to_phones, answered;
+	int		last_cause;	/* Q.850, 0: no call has ended */
+} call_counters_t;
+int call_get_callref(int index);	/* of all calls, from 0 on; 0: no more */
+int call_get_info(int callref, call_info_t *info);	/* info may be NULL; 0 or -ENOENT */
+void call_get_counters(call_counters_t *c);
+int call_release(int callref, int cause);	/* towards the phone and the network; 0 or -ENOENT */
+
 /* send messages */
 int call_down_setup(int callref, const char *caller_id, enum number_type caller_type, const char *dialing);
 void call_down_answer(int callref, struct timeval *tv_meter);

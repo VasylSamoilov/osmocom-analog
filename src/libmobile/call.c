@@ -188,9 +188,22 @@ typedef struct process {
 	 * Used to toggle between SUSPENDED and RESUMED on subsequent flash presses.
 	 */
 	int remote_on_hold;	/* 1 = remote party is on hold (we sent SUSPENDED) */
+
+	/* for call_get_info() */
+	char caller[33], called[33];
+	double setup_at, answered_at;	/* s, CLOCK_MONOTONIC; answered_at 0: not yet */
 } process_t;
 
 static process_t *process_head = NULL;
+static call_counters_t counters;
+
+static double clock_now(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec + ts.tv_nsec / 1e9;
+}
 
 static void process_timeout(void *data);
 static void indicate_disconnect_release(int callref, int cause, uint8_t msg_type);
@@ -252,6 +265,7 @@ static process_t *create_process(int callref, enum process_state state)
 
 	process->callref = callref;
 	process->state = state;
+	process->setup_at = clock_now();
 	tones_set_tone(&call_tones, &process->tones, TONES_TONE_OFF);
 	
 	/* Initialize echo suppressor fields */
@@ -558,6 +572,10 @@ static void new_state_process(int callref, enum process_state state)
 	}
 	LOGP(DCALL, LOGL_DEBUG, "Changing state for callref %d  %d->%d\n", callref, process->state, state);
 	process->state = state;
+	if (state == PROCESS_CONNECT && !process->answered_at) {
+		process->answered_at = clock_now();
+		counters.answered++;
+	}
 }
 
 static void set_tone_process(int callref, enum tones_tone tone)
@@ -781,6 +799,8 @@ static void indicate_disconnect_release(int callref, int cause, uint8_t msg_type
 {
 	osmo_cc_msg_t *msg;
 
+	counters.last_cause = cause;
+
 	msg = osmo_cc_new_msg(msg_type);
 
 	/* cause */
@@ -808,6 +828,9 @@ int call_up_setup(const char *callerid, const char *dialing, uint8_t network, co
 
 	process = create_process(call->callref, PROCESS_SETUP_RO);
 	process->mo = 1;
+	snprintf(process->caller, sizeof(process->caller), "%s", callerid ? callerid : "");
+	snprintf(process->called, sizeof(process->called), "%s", dialing);
+	counters.from_phones++;
 
 	indicate_setup(process, callerid, dialing, network, network_id);
 
@@ -1307,6 +1330,9 @@ static void ll_msg_cb(osmo_cc_endpoint_t __attribute__((unused)) *ep, uint32_t c
 			plan = OSMO_CC_PLAN_TELEPHONY;
 		}
 		LOGP(DCALL, LOGL_INFO, "Received OSMO-CC call from fixed network '%s' to mobile '%s'\n", caller_id, number);
+		snprintf(process->caller, sizeof(process->caller), "%s", (caller_type == TYPE_ANONYMOUS) ? "" : caller_id);
+		snprintf(process->called, sizeof(process->called), "%s", number);
+		counters.to_phones++;
 		/* between two phones (-x), the caller is one of our phones: a call that fails at once is refused
 		 * with its cause, so the caller's radio system can signal it (AMPS: Intercept / Reorder on the
 		 * control channel) or play its own tone (--mobile-tones); the early answer for tones comes later */
@@ -1499,6 +1525,7 @@ static void ll_msg_cb(osmo_cc_endpoint_t __attribute__((unused)) *ep, uint32_t c
 		if (rc < 0)
 			isdn_cause = OSMO_CC_ISDN_CAUSE_NORM_CALL_CLEAR;
 		mtone_stop(process);
+		counters.last_cause = isdn_cause;
 		if (msg->type == OSMO_CC_MSG_REL_REQ)
 			indicate_disconnect_release(callref, isdn_cause, OSMO_CC_MSG_REL_CNF);
 		if (mobile_tone_failure(process, isdn_cause, 1)) {
@@ -1593,6 +1620,85 @@ static void ll_msg_cb(osmo_cc_endpoint_t __attribute__((unused)) *ep, uint32_t c
 	    }
 	}
 	osmo_cc_free_msg(msg);
+}
+
+int call_get_callref(int index)
+{
+	process_t *process;
+
+	for (process = process_head; process && index > 0; process = process->next)
+		index--;
+	return process ? process->callref : 0;
+}
+
+int call_get_info(int callref, call_info_t *info)
+{
+	process_t *process;
+
+	for (process = process_head; process && process->callref != callref; process = process->next)
+		;
+	if (!process)
+		return -ENOENT;
+	if (!info)
+		return 0;
+	memset(info, 0, sizeof(*info));
+	switch (process->state) {
+	case PROCESS_ALERTING_RO:
+	case PROCESS_ALERTING_RT:
+		info->state = CALL_INFO_ALERTING;
+		break;
+	case PROCESS_CONNECT:
+		info->state = CALL_INFO_ACTIVE;
+		break;
+	case PROCESS_DISCONNECT:
+		info->state = CALL_INFO_DISCONNECT;
+		break;
+	default:
+		info->state = CALL_INFO_SETUP;
+	}
+	/* released by the phone, the tone for the network goes on */
+	if (process->audio_disconnected)
+		info->state = CALL_INFO_DISCONNECT;
+	info->from_phone = process->mo;
+	strcpy(info->caller, process->caller);
+	strcpy(info->called, process->called);
+	if (process->codec && process->codec->payload_name)
+		snprintf(info->codec, sizeof(info->codec), "%s", process->codec->payload_name);
+	info->held = process->remote_on_hold;
+	info->seconds = clock_now() - process->setup_at;
+	info->active = process->answered_at ? clock_now() - process->answered_at : NAN;
+	return 0;
+}
+
+void call_get_counters(call_counters_t *c)
+{
+	process_t *process;
+
+	*c = counters;
+	c->now = 0;
+	for (process = process_head; process; process = process->next)
+		c->now++;
+}
+
+int call_release(int callref, int cause)
+{
+	process_t *process;
+	int phone_gone, net_gone;
+
+	if (call_get_info(callref, NULL) < 0)
+		return -ENOENT;
+	process = get_process(callref);
+	LOGP(DCALL, LOGL_INFO, "Call released by the operator with cause %d (callref=%d)\n", cause, callref);
+	/* one side may be gone while the other one still hears a tone */
+	phone_gone = process->audio_disconnected;
+	net_gone = process->net_released;
+	mtone_stop(process);
+	destroy_process(callref);
+	if (!net_gone)
+		indicate_disconnect_release(callref, cause, OSMO_CC_MSG_REL_IND);
+	if (!phone_gone)
+		call_down_release(callref, cause);
+	return 0;
 }
 
 int call_init(const char *name, int _send_patterns, int _release_on_disconnect, int use_socket, int argc, const char *argv[], int _no_l16, const char *toneset)

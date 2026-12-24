@@ -1,0 +1,236 @@
+/* The calls of a network on the control socket, made through the call control with a fixed network and phones
+ * that only note what they are told */
+
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/time.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <osmocom/core/timer.h>
+#include <osmocom/core/select.h>
+#include <osmocom/cc/endpoint.h>
+#include <osmocom/cc/helper.h>
+#include "../libsample/sample.h"
+#include "../liblogging/logging.h"
+#include "../libcontrol/control.h"
+#include "../libmobile/call.h"
+#include "../libmobile/console.h"
+#include "../libmobile/calls_control.h"
+#include "../libecho/suppressor.h"
+#include "../libfm/fm.h"
+
+extern osmo_cc_endpoint_t *ep;
+
+static int fails, fd;
+static int net_callref, net_msg, net_cause;		/* the last message to the fixed network, which libosmo-cc gives a disconnect before a release */
+static int phone_callref, phone_released, phone_cause;	/* the last call to a phone, the last release */
+
+/* every number is a phone's, no echo suppressor */
+echo_suppressor_config_t echo_suppressor_config;
+const char *(*mobile_number_check_valid)(const char *);
+const char *mobile_number_remove_prefix(const char *number) { return number; }
+const char *mobile_number_check_length(const char *number) { (void)number; return NULL; }
+const char *mobile_number_check_digits(const char *number) { (void)number; return NULL; }
+
+/* the phones */
+int call_down_setup(int callref, const char *caller_id, enum number_type caller_type, const char *dialing)
+{
+	(void)caller_id; (void)caller_type; (void)dialing;
+	phone_callref = callref;
+	return 0;
+}
+void call_down_answer(int callref, struct timeval *tv_meter) { (void)callref; (void)tv_meter; }
+void call_down_disconnect(int callref, int cause) { (void)callref; (void)cause; }
+void call_down_release(int callref, int cause) { phone_released = callref; phone_cause = cause; }
+void call_down_proceeding(int callref) { (void)callref; }
+void call_down_audio(void *decoder, void *decoder_priv, int callref, uint16_t sequence, uint8_t marker, uint32_t timestamp, uint32_t ssrc, uint8_t *payload, int payload_len)
+{
+	(void)decoder; (void)decoder_priv; (void)callref; (void)sequence; (void)marker; (void)timestamp; (void)ssrc; (void)payload; (void)payload_len;
+}
+void call_down_clock(void) { }
+
+/* the fixed network */
+void console_msg(osmo_cc_call_t *call, osmo_cc_msg_t *msg)
+{
+	uint8_t location, isdn_cause, socket_cause;
+	uint16_t sip_cause;
+
+	net_callref = call->callref;
+	net_msg = msg->type;
+	if (osmo_cc_get_ie_cause(msg, 0, &location, &isdn_cause, &sip_cause, &socket_cause) >= 0)
+		net_cause = isdn_cause;
+	osmo_cc_free_msg(msg);
+}
+
+static struct osmo_cc_helper_audio_codecs codecs[] = {
+	{ "PCMA", NULL, 8000, 1, NULL, NULL, NULL, NULL },
+	{ NULL, NULL, 0, 0, NULL, NULL, NULL, NULL },
+};
+
+static void net_audio(struct osmo_cc_session_codec *codec, uint8_t marker, uint16_t sequence, uint32_t timestamp, uint32_t ssrc, uint8_t *payload, int payload_len)
+{
+	(void)codec; (void)marker; (void)sequence; (void)timestamp; (void)ssrc; (void)payload; (void)payload_len;
+}
+
+static void work(void)
+{
+	static double now;
+	int i;
+
+	for (i = 0; i < 5; i++) {
+		while (call_handle())
+			;
+		calls_control_poll();
+		control_poll(now += 1.0);
+	}
+}
+
+static void net_send(int callref, uint8_t type, int cause)
+{
+	osmo_cc_msg_t *msg = osmo_cc_new_msg(type);
+
+	if (cause)
+		osmo_cc_add_ie_cause(msg, OSMO_CC_LOCATION_USER, cause, 0, 0);
+	osmo_cc_ul_msg(ep, callref, msg);
+	work();
+}
+
+static int net_setup(const char *from, int present, const char *to)
+{
+	osmo_cc_call_t *call = osmo_cc_call_new(ep);
+	osmo_cc_msg_t *msg = osmo_cc_new_msg(OSMO_CC_MSG_SETUP_REQ);
+
+	osmo_cc_add_ie_calling(msg, OSMO_CC_TYPE_SUBSCRIBER, OSMO_CC_PLAN_TELEPHONY, present, OSMO_CC_SCREEN_NETWORK, from);
+	osmo_cc_add_ie_called(msg, OSMO_CC_TYPE_UNKNOWN, OSMO_CC_PLAN_TELEPHONY, to);
+	osmo_cc_add_ie_bearer(msg, OSMO_CC_CODING_ITU_T, OSMO_CC_CAPABILITY_AUDIO, OSMO_CC_MODE_CIRCUIT);
+	osmo_cc_helper_audio_offer(&ep->session_config, NULL, codecs, net_audio, msg, 1);
+	osmo_cc_ul_msg(ep, call->callref, msg);
+	work();
+	return call->callref;
+}
+
+static void check(int ok, const char *what)
+{
+	if (!ok)
+		fails++;
+	printf("%s  %s\n", ok ? "ok  " : "FAIL", what);
+}
+
+static const char *ask(const char *request)
+{
+	static char text[65536];
+	ssize_t n;
+
+	if (send(fd, request, strlen(request), 0) < 0 || send(fd, "\n", 1, 0) < 0)
+		return "";
+	work();
+	n = recv(fd, text, sizeof(text) - 1, MSG_DONTWAIT);
+	text[(n > 0) ? n : 0] = '\0';
+	return text;
+}
+
+static int is(const char *addr, const char *value)
+{
+	char request[100], expected[100];
+
+	snprintf(request, sizeof(request), "{\"op\":\"get\",\"addr\":\"net/%s\"}", addr);
+	snprintf(expected, sizeof(expected), "\"value\":%s}", value);
+	return strstr(ask(request), expected) != NULL;
+}
+
+static int call_is(int callref, const char *field, const char *value)
+{
+	char addr[60];
+
+	snprintf(addr, sizeof(addr), "calls/%d.%s", callref, field);
+	return is(addr, value);
+}
+
+static const char *release(int callref, const char *args)
+{
+	char request[120];
+
+	snprintf(request, sizeof(request), "{\"op\":\"do\",\"addr\":\"net/calls/%d.release\"%s}", callref, args);
+	return ask(request);
+}
+
+int main(void)
+{
+	struct sockaddr_un a = { .sun_family = AF_UNIX, .sun_path = "test_calls_control.sock" };
+	const char *argv[1] = { NULL };
+	int first, second;
+
+	logging_init();
+	fm_init(0);
+	if (call_init("test", 0, 0, 0, 0, argv, 0, "german") < 0)
+		return 1;
+	check(calls_control_add("net") == 0 && control_start("test", "1", "./test_calls_control.sock") == 0, "offered");
+	fd = socket(AF_UNIX, SOCK_STREAM, 0);
+	if (connect(fd, (struct sockaddr *)&a, sizeof(a)) < 0)
+		return 1;
+	check(is("calls.now", "0") && is("calls.last_cause", "0"), "no calls");
+
+	/* a phone calls, the network answers, the operator ends it */
+	first = call_up_setup("5550001", "0123", OSMO_CC_NETWORK_UNDEFINED, "");
+	work();
+	check(call_is(first, "state", "\"setup\"") && call_is(first, "direction", "\"from_phone\""), "a call from a phone");
+	check(call_is(first, "caller", "\"5550001\"") && call_is(first, "called", "\"0123\"") && call_is(first, "active", "null"), "its numbers");
+	net_send(first, OSMO_CC_MSG_ALERT_REQ, 0);
+	check(call_is(first, "state", "\"alerting\""), "it alerts");
+	net_send(first, OSMO_CC_MSG_SETUP_RSP, 0);
+	check(call_is(first, "state", "\"active\"") && !call_is(first, "active", "null") && is("calls.answered", "1"), "answered");
+	call_up_hold(first, 1);
+	check(call_is(first, "held", "true"), "on hold");
+
+	/* the network calls a phone meanwhile, without its number */
+	second = net_setup("0777", OSMO_CC_PRESENT_RESTRICTED, "5550002");
+	check(phone_callref == second && is("calls.now", "2"), "a second call, to a phone");
+	check(call_is(second, "direction", "\"to_phone\"") && call_is(second, "caller", "\"\"") && call_is(second, "called", "\"5550002\""), "a caller who hides the number");
+	check(call_is(second, "codec", "\"PCMA\""), "the codec");
+	call_up_alerting(second);
+	check(call_is(second, "state", "\"alerting\""), "the phone rings");
+
+	check(strstr(release(first, ",\"args\":{\"cause\":200}"), "\"error\"") && is("calls.now", "2"), "a cause that does not exist is refused");
+	phone_released = net_callref = net_msg = 0;
+	check(strstr(release(first, ",\"args\":{\"cause\":31}"), "\"ok\":true") != NULL, "released");
+	check(phone_released == first && phone_cause == 31, "the phone is told");
+	check(net_callref == first && net_msg == OSMO_CC_MSG_DISC_IND && net_cause == 31, "the network is told");
+	check(is("calls.now", "1") && is("calls.last_cause", "31") && strstr(release(first, ""), "\"error\""), "the call is gone, the other one stays");
+
+	net_send(first, OSMO_CC_MSG_REL_REQ, 31);
+
+	/* the phone answers and hangs up */
+	call_up_answer(second, "5550002");
+	check(call_is(second, "state", "\"active\""), "the phone answers");
+	call_up_release(second, 16);
+	check(is("calls.now", "0") && is("calls.last_cause", "16"), "and hangs up");
+
+	/* the phone is busy, the caller still hears the tone when the operator ends the call */
+	second = net_setup("0777", OSMO_CC_PRESENT_ALLOWED, "5550003");
+	check(call_is(second, "caller", "\"0777\""), "a caller with a number");
+	call_up_release(second, 17);
+	check(call_is(second, "state", "\"disconnect\""), "busy: the tone is still played");
+	phone_released = net_callref = 0;
+	check(strstr(release(second, ""), "\"ok\":true") && net_callref == second && net_msg == OSMO_CC_MSG_DISC_IND && phone_released == 0, "released towards the network only");
+
+	/* the network refuses: the phone still hears the tone of the cause */
+	first = call_up_setup(NULL, "0123", OSMO_CC_NETWORK_UNDEFINED, "");
+	work();
+	check(call_is(first, "caller", "\"\""), "a phone without a number");
+	net_send(first, OSMO_CC_MSG_REJ_REQ, 34);
+	check(call_is(first, "state", "\"disconnect\"") && is("calls.last_cause", "34"), "refused by the network: the tone is still played");
+	phone_released = net_callref = 0;
+	check(strstr(release(first, ""), "\"ok\":true") && phone_released == first && net_callref == 0 && is("calls.now", "0"), "released towards the phone only");
+	check(is("calls.from_phones", "2") && is("calls.to_phones", "2") && is("calls.answered", "2"), "counted");
+
+	calls_control_remove();
+	check(strstr(ask("{\"op\":\"hello\"}"), "\"components\":[]") != NULL, "nothing is left at the end");
+	control_stop();
+	close(fd);
+	call_exit();
+	printf("%s\n", fails ? "FAILED" : "all passed");
+	return fails != 0;
+}

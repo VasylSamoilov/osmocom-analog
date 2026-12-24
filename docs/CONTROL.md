@@ -111,8 +111,13 @@ The networks and pagers show their channels, `nmt/ch0` for the first one of `nmt
 | component | what |
 |---|---|
 | `<network>/ch<n>` | channel number, type (`CC`, `TC`, ...), state, the phones or pagers that are served or wait on it, frequencies |
+| `<network>/calls` | not with pagers: calls at present, made, received and answered since the start, cause of the last end |
+| `<network>/calls/<n>` | a call: state, direction, numbers, codec, hold, how long; `release` ends it on both sides, `cause` is the one of ITU-T Q.850 (16 without it) |
 
     osmo-ctl nmt watch nmt
+    osmo-ctl nmt do nmt/calls/3.release cause=31
+
+A call between two phones of the network (`-x`) is two calls, one for each phone.
 
 `list` tells how a setting applies: `live` (while running), `reinit` (with a short gap) or `restart`
 (only by the command line at the start; a `set` is refused with `ENOTSUP`). Of the
