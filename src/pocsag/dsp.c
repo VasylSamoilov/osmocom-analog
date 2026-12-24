@@ -238,7 +238,7 @@ static void dsp_rx_lock(pocsag_t *pocsag, int baudrate, double polarity)
 	pocsag->rx_polarity_locked = polarity;
 	pocsag->fsk_polarity = polarity;
 	pocsag->rx_rate_locked = 1;
-	pocsag->rx_resync_countdown = 0;
+	pocsag->rx_sync_due = 0;
 
 	/* Initialize locked decoder PLL at the detected rate.
 	 * Phase and state are copied from the scanner slot by the caller
@@ -271,7 +271,7 @@ static void dsp_rx_unlock(pocsag_t *pocsag)
 	int i;
 
 	pocsag->rx_rate_locked = 0;
-	pocsag->rx_resync_countdown = 0;
+	pocsag->rx_sync_due = 0;
 
 	dsp_rx_afc_release(pocsag);
 
@@ -341,21 +341,6 @@ static void pocsag_afc_lock(pocsag_t *pocsag, const fsk_pll_t *scan_pll, double 
 	if (pocsag_afc_sync(pocsag, scan_pll, scan_pol, inverted, &dc))
 		pocsag->fsk_rx_pll.dc_offset = dc * pocsag->fsk_polarity;
 }
-
-/*
- * Maximum number of bits to search for the next FSC after a batch ends.
- *
- * Per POCSAG spec, consecutive batches are at the same rate with the FSC
- * immediately following the last codeword (zero gap). We only need tolerance
- * for minor bit slip / clock drift.
- *
- * Keep this small: while we're locked at one rate, the locked decoder is
- * consuming samples. If a new transmission starts at a different rate,
- * those samples are demodulated at the wrong rate and lost. At 512 baud,
- * each bit is ~2ms, so 32 bits = ~62ms — short enough to not miss a
- * new preamble at any rate (576 bits at 2400 baud = 240ms).
- */
-#define RESYNC_TIMEOUT_BITS	48
 
 /* forward declaration — fsk_decode_resync calls fsk_decode on unlock */
 static void fsk_decode(pocsag_t *pocsag, sample_t *spl, int length);
@@ -552,7 +537,7 @@ static const char *rx_polarity_name(double polarity)
 /* The transmission ended: search for the next one at every speed and polarity that is not fixed */
 static void rx_transmission_end(pocsag_t *pocsag)
 {
-	pocsag->rx_resync_countdown = 0;
+	pocsag->rx_sync_due = 0;
 	if (pocsag->rx_auto_baud || pocsag->rx_auto_polarity)
 		dsp_rx_unlock(pocsag);
 	else
@@ -564,7 +549,7 @@ static void rx_batch_begin(pocsag_t *pocsag, int index)
 {
 	pocsag->fsk_rx_sync = 16;
 	pocsag->fsk_rx_index = index;
-	pocsag->rx_resync_countdown = 0;
+	pocsag->rx_sync_due = 0;
 	pocsag->fsk_rx_bit_count = 0;
 }
 
@@ -579,7 +564,7 @@ static void rx_sync_found(pocsag_t *pocsag, uint32_t w)
 	char found[48] = "FSC found", preamble[32] = "";
 	int bits;
 
-	if (pocsag->rx_resync_countdown > 0) {
+	if (pocsag->rx_sync_due) {
 		rx_batch_flush(pocsag, 1);
 	} else {
 		bits = count_preamble_bits(pocsag->fsk_rx_word);
@@ -645,8 +630,8 @@ static void rx_sync_missed(pocsag_t *pocsag, uint32_t w)
 }
 
 /* Where the sync codeword after a batch is expected, RX_SYNC_SLIP bits earlier or later because the PLL can slip: one with more bit
- * errors is taken if its symbols correlate. After the last position it is missed. Returns 1 if one of both was the case. */
-static int rx_sync_expected(pocsag_t *pocsag, uint32_t w)
+ * errors is taken if its symbols correlate. After the last position it is missed. */
+static void rx_sync_expected(pocsag_t *pocsag, uint32_t w)
 {
 	if (rx_soft_sync(pocsag, w)) {
 		LOGP_CHAN(DDSP, LOGL_INFO, "FSC with %d bit errors (0x%08x, symbols correlate) at %d baud.\n",
@@ -655,29 +640,10 @@ static int rx_sync_expected(pocsag_t *pocsag, uint32_t w)
 		pocsag_afc_lock(pocsag, &pocsag->fsk_rx_pll, pocsag->fsk_polarity, 0);
 		put_codeword(pocsag, CODEWORD_SYNC, -1, -1);
 		rx_batch_begin(pocsag, 0);
-		return 1;
-	}
-	if (pocsag->fsk_rx_bit_count < 32 + RX_SYNC_SLIP)
-		return 0;
-	rx_sync_missed(pocsag, w);
-	return 1;
-}
-
-/* End the search after a batch at its timeout, or at a valid codeword that is not a sync codeword: the signal changed */
-static void rx_resync_countdown(pocsag_t *pocsag, uint32_t w)
-{
-	uint32_t trial = w;
-
-	if (pocsag->fsk_rx_bit_count > 32 + RX_SYNC_SLIP && pocsag_bch_correct(&trial, NULL) >= 0 && trial != CODEWORD_SYNC) {
-		LOGP_CHAN(DDSP, LOGL_INFO, "Non-FSC codeword (0x%08x) during resync — signal changed, unlocking.\n", trial);
-		rx_transmission_end(pocsag);
 		return;
 	}
-	if (--pocsag->rx_resync_countdown == 0) {
-		LOGP_CHAN(DDSP, LOGL_DEBUG, "No FSC found within %d bits after batch end, unlocking (last word=0x%08x, bits_since_fsc=%d).\n",
-			  RESYNC_TIMEOUT_BITS, w, pocsag->fsk_rx_bit_count);
-		rx_transmission_end(pocsag);
-	}
+	if (pocsag->fsk_rx_bit_count == 32 + RX_SYNC_SLIP)
+		rx_sync_missed(pocsag, w);
 }
 
 /* A bit while a sync codeword is searched for, before a transmission or after a batch */
@@ -695,11 +661,8 @@ static void rx_search_bit(pocsag_t *pocsag)
 		if (pocsag->fsk_rx_sync)
 			return;
 	}
-	if (pocsag->rx_resync_countdown == 0)
-		return;
-	if (pocsag->fsk_rx_bit_count >= 32 - RX_SYNC_SLIP && pocsag->fsk_rx_bit_count <= 32 + RX_SYNC_SLIP && rx_sync_expected(pocsag, w))
-		return;
-	rx_resync_countdown(pocsag, w);
+	if (pocsag->rx_sync_due && pocsag->fsk_rx_bit_count >= 32 - RX_SYNC_SLIP)
+		rx_sync_expected(pocsag, w);
 }
 
 /* A bit of a batch. Its codewords are held until the sync codeword after it confirms them. */
@@ -718,7 +681,7 @@ static void rx_batch_bit(pocsag_t *pocsag)
 	}
 	if (--pocsag->fsk_rx_sync == 0) {
 		LOGP_CHAN(DDSP, LOGL_DEBUG, "Batch complete, searching for next FSC (last_cw=0x%08x).\n", (uint32_t)pocsag->fsk_rx_word);
-		pocsag->rx_resync_countdown = RESYNC_TIMEOUT_BITS;
+		pocsag->rx_sync_due = 1;
 		pocsag->fsk_rx_bit_count = 0;
 	}
 }
@@ -843,7 +806,7 @@ static void fsk_decode_locked(pocsag_t *pocsag, sample_t *spl, int length)
 	/* freeze DC during data decode and between batches; with fixed baud
 	 * rate and polarity this decoder also hunts (no scanner): then the DC
 	 * is the hunting mean, as the scanner's */
-	fsk_pll_set_dc_removal(&pocsag->fsk_rx_pll, !pocsag->fsk_rx_sync && !pocsag->rx_resync_countdown);
+	fsk_pll_set_dc_removal(&pocsag->fsk_rx_pll, !pocsag->fsk_rx_sync && !pocsag->rx_sync_due);
 
 	for (i = 0; i < length; i++) {
 		uint8_t bit_val;
@@ -852,7 +815,7 @@ static void fsk_decode_locked(pocsag_t *pocsag, sample_t *spl, int length)
 			continue;
 
 		fsk_block_decode(pocsag, bit_val);
-		fsk_pll_set_dc_removal(&pocsag->fsk_rx_pll, !pocsag->fsk_rx_sync && !pocsag->rx_resync_countdown);
+		fsk_pll_set_dc_removal(&pocsag->fsk_rx_pll, !pocsag->fsk_rx_sync && !pocsag->rx_sync_due);
 	}
 }
 
@@ -881,7 +844,7 @@ static void fsk_decode_resync(pocsag_t *pocsag, sample_t *spl, int length)
 			return;
 		}
 
-		/* Did the resync timeout expire? Unlock and let scanner take over. */
+		/* The transmission ended: the scanner takes over */
 		if (!pocsag->rx_rate_locked) {
 			if (i + 1 < length)
 				fsk_decode(pocsag, spl + i + 1, length - i - 1);

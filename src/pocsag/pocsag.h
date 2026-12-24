@@ -315,7 +315,7 @@ typedef struct pocsag {
 	double			rx_polarity_locked;	/* polarity currently locked */
 	int			samplerate;		/* stored for reconfiguration */
 	int			rx_rate_locked;		/* 1 = locked to a baud rate (between batches) */
-	int			rx_resync_countdown;	/* bits remaining to find next FSC before unlock */
+	int			rx_sync_due;		/* 1 = a batch was received, the sync codeword after it is due */
 
 	/*
 	 * Multi-rate receiver: up to 3 parallel decoders (512/1200/2400).
