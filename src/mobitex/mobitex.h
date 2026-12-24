@@ -998,6 +998,9 @@ int  mobitex_create(const char *kanal, double rx_frequency, double tx_frequency,
                     const char *read_rx_wave, const char *read_tx_wave,
                     int loopback);
 void mobitex_destroy(sender_t *sender);
+/* The received frames as events on the control socket: 0 or -errno */
+int mobitex_control_add(void);
+void mobitex_control_remove(void);
 void mobitex_msg_send(uint32_t dest_man, const char *text, int length);
 void mobitex_dteserv_send(uint32_t dest_man, uint8_t mpak_type, const uint8_t *payload, int payload_len);
 extern int mobitex_svp2_orders;

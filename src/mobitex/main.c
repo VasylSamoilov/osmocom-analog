@@ -1529,8 +1529,11 @@ int main(int argc, char *argv[])
 	fm_init(fast_math);
 
 	started = (base_start(bitsync) == 0);
-	if (started)
+	if (started) {
+		mobitex_control_add();
 		main_mobile_loop("mobitex", &quit, msg_fifo_handler, "");
+		mobitex_control_remove();
+	}
 	base_stop();
 	return started ? EXIT_SUCCESS : EXIT_FAILURE;
 }

@@ -18,6 +18,7 @@
 #include "../liblogging/logging.h"
 #include "../libmobile/call.h"
 #include "../libmobile/cause.h"
+#include "../libcontrol/control.h"
 #include "mobitex.h"
 #include "gateway.h"
 #include "frame.h"
@@ -2825,6 +2826,42 @@ static void mobitex_tx_time_registered(mobitex_t *mobitex, uint32_t mobile_man)
 		mobitex_dteserv_order(mobitex, mobile_man, MPAK_DTE_TIME, NULL, 0, LOGL_INFO);
 }
 
+/* A received frame on the control socket */
+typedef struct received_frame {
+	const char	*channel, *base_id, *type, *text;
+	int		from, to;
+} received_frame_t;
+
+#define FIELD(member, field_type, field_help) \
+	{ .name = #member, .type = field_type, .offset = offsetof(received_frame_t, member), .help = field_help }
+
+static const control_field_t frame_fields[] = {
+	FIELD(channel, CONTROL_TEXT, NULL),
+	FIELD(base_id, CONTROL_TEXT, "area and base, hexadecimal"),
+	FIELD(type, CONTROL_TEXT, "of the frame"),
+	FIELD(from, CONTROL_INT, "MAN of the sender, -1: not in the frame"),
+	FIELD(to, CONTROL_INT, "MAN of the addressee, 0: all, -1: not in the frame"),
+	FIELD(text, CONTROL_TEXT, "the contents as in the log"),
+	{ .name = NULL }
+};
+
+static const control_event_t control_events[] = {
+	{ .name = "received", .help = "a frame", .fields = frame_fields },
+	{ .name = NULL }
+};
+
+static const control_component_t control_component = { .path = "mobitex", .help = "the network", .events = control_events };
+
+int mobitex_control_add(void)
+{
+	return control_add(&control_component);
+}
+
+void mobitex_control_remove(void)
+{
+	control_remove(&control_component);
+}
+
 /* Show a received frame: the channel, the base ID, the frame type and the MANs, then the message,
  * if any. For an MRM dest_man and sender_man are its MPAK's addressee and sender; for any other
  * frame dest_man is the link control MAN, and sender_man not 0 says that it is the sender's own
@@ -2834,6 +2871,7 @@ static void mobitex_msg_receive(const char *channel, const char *base_id, uint8_
 {
 	char text[MOBITEX_RX_TEXT_BYTES];
 	const char *name = mobitex_frametype_name(frame_type);
+	received_frame_t frame = { .channel = channel, .base_id = base_id, .type = name, .text = message, .from = -1, .to = -1 };
 	int pos;
 
 	if (frame_type == MOBITEX_FT_MRM)
@@ -2845,6 +2883,14 @@ static void mobitex_msg_receive(const char *channel, const char *base_id, uint8_
 	if (message && message[0])
 		snprintf(text + pos, sizeof(text) - pos, ": %s", message);
 	msg_receive(text);
+	if (frame_type == MOBITEX_FT_MRM) {
+		frame.from = sender_man;
+		frame.to = dest_man;
+	} else if (sender_man)
+		frame.from = dest_man;
+	else
+		frame.to = dest_man;
+	control_event(&control_component, "received", &frame);
 }
 
 /* ---- The framework's callbacks: this network has no calls ---- */
