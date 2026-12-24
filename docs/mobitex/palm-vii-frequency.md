@@ -4,9 +4,9 @@ For anyone running our Mobitex base (`tools/mobitex/sdr/base-run.sh`, USRP B210)
 It covers the channel plan, the base's crystal and `--sdr-ppm`, the base's uplink AFC, and how the Palm corrects its own
 reference oscillator ("aging"). It ends with how to set the base for a given Palm and what is still open.
 
-Marks: **[std]** the MIS text (line numbers of `mis_open.txt`, see `01-mis-spec.md`), **[code]** the Palm OS 3.2 NetIF
-(Mobitex radio layer) at the given file offset, **[meas]** measured on air with our base and the real unit, **[inf]**
-inferred, **[open]** not known. `g` is the NetIF's globals block (`g = *(UInt32 *)0x2F2`); `g+0x1574` is a word in it.
+Marks: **[std]** the MIS text (line numbers of `mis_open.txt`, see `01-mis-spec.md`), **[meas]** measured on air with
+our base and the real unit, **[inf]** inferred, **[open]** not known. Unmarked statements about how the Palm works are
+read from the code of its Mobitex radio layer (the interface, NetIF, of Palm OS 3.2).
 r = base frequency minus Palm frequency, in ppm (the same on both links: each end derives both from one reference).
 
 ## 1. Channels and frequencies
@@ -16,13 +16,13 @@ r = base frequency minus Palm frequency, in ppm (the same on both links: each en
 | Formula, FBI 4 (900 MHz, 8 kb/s) | f = 890 MHz + ch × 12.5 kHz | [std] L9406, L9484 |
 | Pairing | base TX = mobile TX + 39 MHz = mobile channel + 3120 | [std] L9457-9461, tables L9527-9716 |
 | Our pair (Table 4.3, block T) | mobile 861 = 900.7625 MHz, base 3981 = 939.7625 MHz | [std] L9707 |
-| Downlink channels the Palm accepts | 3601..3990 (0xE11..0xF96), 935.0125-939.875 MHz | [code] PrvChannelInRange (`05-palm-firmware-findings.md`) |
+| Downlink channels the Palm accepts | 3601..3990 (0xE11..0xF96), 935.0125-939.875 MHz | read from the Palm's code |
 
-How the Palm tunes [code]:
-- The synthesizer word (0xA406): f = ch × 125 + 0x87CDA0 in units of 100 Hz. 0x87CDA0 = 8 900 000 = 890.0000 MHz, so
+How the Palm tunes (read from its code):
+- The synthesizer word: f = ch × 125 + 0x87CDA0 in units of 100 Hz. 0x87CDA0 = 8 900 000 = 890.0000 MHz, so
   this is the MIS formula. The 100 kHz comparison frequency and a 0..7 fraction give the 12.5 kHz steps.
-- TX (0xA37C) uses the TX channel unchanged. MobitexSetChannel (0x489E) sets TX = RX − 0xC30 (3120 channels, 39 MHz).
-- RX (0xA386) subtracts 0xE10 (3600 channels, 45 MHz) first: the first LO is 45 MHz below the downlink.
+- TX uses the TX channel unchanged. Setting a channel sets TX = RX − 0xC30 (3120 channels, 39 MHz).
+- RX subtracts 0xE10 (3600 channels, 45 MHz) first: the first LO is 45 MHz below the downlink.
 - Nothing in the TX chain reads a received frequency error. The Palm has no AFC on transmit: its uplink is
   (890 MHz + ch × 12.5 kHz) × (1 + error of its own reference oscillator). Only the aging of section 4 moves it.
 
@@ -70,56 +70,55 @@ offset ≈ (e_p − e_b) × 900.8 Hz = −r × 900.8 Hz. Raising `--sdr-ppm` by 
 ## 4. The Palm's own frequency correction ("aging")
 
 The Palm steers its reference oscillator (a VCTCXO, tuned by a DAC) so that the frequency error it measures on the
-downlink reaches a factory set point. All addresses are NetIF file offsets [code] unless marked.
+downlink reaches a factory set point. Statements in this section are read from the Palm's code unless marked.
 
-### 4.1 The measurement: g+0x1574
-- The DSP reports a frequency error word with every frame header: DSP message 4 (header-only frame, 0xAD3E) and
-  message 5 (header of a frame with blocks, 0xAD80), second word, into g+0x1574. Signed 16 bit.
-- The ROM token `mbtx` (copied to g+0x18FE at net up) scales it: 3584 counts = 1000 Hz (token +0x00/+0x06, ComputeAging
-  0x9C10). On air it fits about −3190 counts per ppm of r, −3.4 counts/Hz at 937 MHz [meas].
+### 4.1 The measurement: the frequency error word
+- The DSP reports a frequency error word with every frame header: DSP message 4 (header-only frame) and
+  message 5 (header of a frame with blocks), second word. Signed 16 bit. The Palm keeps the last one.
+- The ROM token `mbtx` (copied to RAM at net up) scales it: 3584 counts = 1000 Hz (token +0x00/+0x06).
+  On air it fits about −3190 counts per ppm of r, −3.4 counts/Hz at 937 MHz [meas].
 - **A higher base gives a lower word** [meas].
-- The set point is 0xDF00 (token +0x24, g+0x1922), the dead band ±0x059A counts (token +0x26, g+0x1924), about ±400 Hz.
+- The set point is 0xDF00 (token +0x24), the dead band ±0x059A counts (token +0x26), about ±400 Hz.
 
 ### 4.2 When it requests a step
-A frame counts as a request (0xB07E, called after the last block at 0xAE3E and 0xAEB0) only if all hold:
+A frame counts as a request (checked after its last block) only if all hold:
 - it carries at least one data block (header-only frames never count). Any frame type does: FRI, SVP, ACK, MRM.
-- the Palm is in normal listening mode, MAC mode 1 (`cmpi.b #1,$12EF`);
-- every block of the frame was good (g+0x12F0 = 0);
-- the signal of the last block is at least 23 dBµV (g+0x1578 ≥ 0x17);
-- |g+0x1574 − 0xDF00| ≥ 0x059A.
+- the Palm is in normal listening mode, MAC mode 1;
+- every block of the frame was good;
+- the signal of the last block is at least 23 dBµV (0x17);
+- |error word − 0xDF00| ≥ 0x059A.
 
-Every third request (task case 11, 0x20BC, count g+0x82C) is one attempt, PrvProcessAgingRequest (0xD4). The three
-requests need not be consecutive. The attempt goes on only if:
-- no earlier step is still being judged (g+0x16D4 = 0; otherwise the three requests are thrown away);
-- the temperature code read now equals 0x13 (19) exactly (0x100..0x10E, `cmp.l` against g+0x1926, token +0x28).
-  The code is 5 bits (g+0x1584 & 0x1F) from a sensor read through the DSP (0xA154). Its unit is [open]. There is no
-  window: 18 or 20 does nothing. (Transmitting is allowed from 14 to 25, 0x98D0; that reading is separate.)
+Every third request is one attempt. The three requests need not be consecutive. The attempt goes on only if:
+- no earlier step is still being judged (otherwise the three requests are thrown away);
+- the temperature code read now equals 0x13 (19) exactly (the reference is token +0x28).
+  The code is 5 bits from a sensor read through the DSP. Its unit is [open]. There is no
+  window: 18 or 20 does nothing. (Transmitting is allowed from 14 to 25; that reading is separate.)
 
 ### 4.3 The step
-- The median of the three requests is the error (0x168..0x16E).
-- ComputeAging (0x9C10): correction = −error × 1000 / 3584 Hz. The target DAC comes from the token's table: DAC 98 / 133 / 174
+- The median of the three requests is the error.
+- Correction = −error × 1000 / 3584 Hz. The target DAC comes from the token's table: DAC 98 / 133 / 174
   for −4290 / +165 / +4882 Hz.
-- The step is clamped to **±3 DAC counts** (0x9C4C..0x9C68). One count is about 120 Hz at 937 MHz, so a step is about
+- The step is clamped to **±3 DAC counts**. One count is about 120 Hz at 937 MHz, so a step is about
   0.38 ppm (about 346 Hz on our uplink). Any error over about 1300 counts already gives the full 3.
-- **Higher DAC = higher frequency** ([code] table; [meas] steps below).
+- **Higher DAC = higher frequency** (the token's table; [meas] steps below).
 - The rule: median word above 0xE49A (0xDF00 + 0x059A) → DAC −3, the Palm goes **down**. Below 0xD966 (0xDF00 − 0x059A)
   → DAC +3, the Palm goes **up**. In between nothing happens.
-- ApplyAging (0x9CBA) halts the DSP, writes the two DACs over the DSP's serial bus (device 0x38: channel 1 = g+0x1972, the
-  oscillator DAC; channel 0 = g+0x1974), updates g+0x1976 (DSP parameter block) and g+0x1978 (position in Hz), and
-  restarts reception. The applied counter g+0xF68 goes up by one.
+- To apply the step the Palm halts the DSP, writes two DACs over the DSP's serial bus (device 0x38: channel 1 = the
+  oscillator DAC; channel 0 = a second DAC), updates a value of the DSP's parameter block and the position in Hz, and
+  restarts reception. The applied counter goes up by one.
 
 ### 4.4 Judging, undo, cancel
-- Judging (PrvProcessAgingInProgress 0x1C6) takes the next three headers of SVP, FRI or own frames. It compares the median
-  distance from 0xDF00 with the error before the step. Strictly smaller keeps the step. Otherwise UndoAging (0x9D22)
+- Judging takes the next three headers of SVP, FRI or own frames. It compares the median
+  distance from 0xDF00 with the error before the step. Strictly smaller keeps the step. Otherwise the Palm
   restores all four values. **This undo is not counted anywhere.**
-- MobitexTestAndRestoreFreqCorrection (0x49D0) cancels a step that is still being judged, and clears the request count.
-  It runs at net down and at battery-save sleep (both through MacDeinit 0x472E), and at the start of a channel scan
-  (QuickScan, 0x7AA4). **Only this counts as "undone"** (g+0xF6A).
+- A step that is still being judged is cancelled, and the request count cleared, at net down, at battery-save sleep
+  and at the start of a channel scan. **Only this counts as "undone"**.
 - So a whole cycle (3 requests, the temperature match, 3 judging frames) must fit in one awake period.
 
 ### 4.5 Where it is stored
-- The NV preference `'ram_'` #1 (28 bytes; +0x14..+0x1B = g+0x1972, 0x1974, 0x1976, 0x1978) is loaded at net up.
-- It is written to flash at every net down (PrvMobitexDown, 0x9C6..0x9D0), at MobitexEnterGman (0x77EE) and at NetLib
+- The NV preference `'ram_'` #1 (28 bytes; +0x14..+0x1B = the four values of section 4.3, in that order: oscillator DAC,
+  second DAC, DSP parameter, position in Hz) is loaded at net up.
+- It is written to flash at every net down, when the Palm takes a temporary MAN (GMAN) and at NetLib
   setting 0x8001. A step is lost if the Palm loses power before the next net down.
 - Factory values from the token (+0x2A..+0x31): DAC 0x83 (131). The unit's NV log shows the DAC as 0x83 → 0x80 → 0x83 →
   0x80 → 0x83 before our tests: earlier −3 steps that later returned.
@@ -217,12 +216,12 @@ project (base.log and MbxTest's remote logs).
 ctr <step> <ticks>: drop E88 <n> E8C <n> EA8 <n> frq <applied>/<undone> off 0x<word> sig <dBµV> temp <code>/<ref>
 ```
 
-| field | globals | meaning |
-|---|---|---|
-| `frq a/u` | g+0xF68 / g+0xF6A | steps applied (each attempt that passed the temperature test) / cancelled by sleep, net down or scan. A step undone by judging is in neither. The direction is not shown: compare the AFC offset before and after. |
-| `off` | g+0x1574 | the last header's error word. Above 0xE49A: the Palm will step down. Below 0xD966: up. 0xDF00 = the set point |
-| `temp c/r` | g+0x1584 & 0x1F, g+0x1926 | the last temperature code and the one aging needs (19). A step can only happen at c = r. |
-| `sig` | g+0x1578 | signal in dBµV; requests need 23 or more |
+| field | meaning |
+|---|---|
+| `frq a/u` | steps applied (each attempt that passed the temperature test) / cancelled by sleep, net down or scan. A step undone by judging is in neither. The direction is not shown: compare the AFC offset before and after. |
+| `off` | the last header's error word. Above 0xE49A: the Palm will step down. Below 0xD966: up. 0xDF00 = the set point |
+| `temp c/r` | the last temperature code (its low 5 bits) and the one aging needs (19). A step can only happen at c = r. |
+| `sig` | signal in dBµV; requests need 23 or more |
 
 - `RUN IDLE <seconds>` keeps the network open and prints a snapshot every 60 s: a long watch without traffic.
 - `STATUS` reads them without a test, once the network is open.
@@ -244,7 +243,7 @@ ctr <step> <ticks>: drop E88 <n> E8C <n> EA8 <n> frq <applied>/<undone> off 0x<w
   Only the first would make this unit also settle about 1.2 ppm low on a real network. Which part of the frame the DSP
   averages is not visible from the NetIF.
 - **Where the Palm's DAC now stands against the factory 0x83.** After the walk the Palm sits about 3.8 ppm higher than on
-  2026-12-19 (section 4.7), but the DAC (g+0x1972) was not read, and the DAC before 2026-12-19 is only known from the NV
+  2026-12-19 (section 4.7), but the DAC was not read, and the DAC before 2026-12-19 is only known from the NV
   log (0x83).
 - Whether the DSP passes frames for other MANs with blocks (they would request too).
 - The unit of the temperature code.
@@ -252,10 +251,6 @@ ctr <step> <ticks>: drop E88 <n> E8C <n> EA8 <n> frq <applied>/<undone> off 0x<w
 
 ## Sources
 - MIS open version: `mis_open.txt` L9395-9419 (FBI), L9452-9484 (channel plan, formula), L9527-9716 (Table 4.3, row L9707).
-- Palm OS 3.2 NetIF (`neti_0000.bin`) and ROM token `mbtx` (ROM offset 0x602C, 0x60 bytes): offsets above. The notes on
-  it are `palm-vii-frequency.md`, `palm-vii-calibration-conditions.md`, `palm-vii-aging-sign.md` and
-  `palm-vii-tx-refused.md` in the reverse-engineering notes. Where they differ, the aging-sign note wins: set point
-  1.2-1.3 ppm, the loop steers to 0xDF00.
-- `05-palm-firmware-findings.md` of the mobitex catalog (channel range, synthesizer).
+- The code of the Palm OS 3.2 Mobitex interface (NetIF) and the ROM token `mbtx` (0x60 bytes).
 - `docs/SDR-CLOCK-CALIBRATION.md` (sign of `--sdr-ppm`, earlier B210 calibrations); commit e686a49d2 (uplink AFC).
 - `tools/mobitex/palm-test/README.md` (MbxTest counters and remote commands).

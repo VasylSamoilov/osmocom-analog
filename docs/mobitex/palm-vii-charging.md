@@ -4,15 +4,12 @@ The Palm VII powers its transmitter from a NiCd pack that it charges itself from
 or is suspended, the radio does not power up. This note gives the voltages and thresholds, how a charge starts and
 ends, how the radio is powered up and refused, what Diagnostics and MbxTest do, and what was seen on the real unit.
 
-Marks: **[code]** read in the Palm OS 3.2 ROM (the battery layer, HwrBattery) or in the Mobitex radio layer (NetIF,
-`neti_0000.bin`) at the given offset, **[meas]** seen on the real unit, **[inf]** inferred, **[open]** not known.
-`g` is the NetIF's globals block, `b` the battery layer's globals block (0x94 bytes). The notes behind this are
-`palm-vii-radio-powerup.md` and `palm-vii-charge-conditions.md` in the reverse-engineering notes; where they differ,
-the second wins (it corrects section 5b of the first).
+Marks: **[meas]** seen on the real unit, **[inf]** inferred, **[open]** not known. Unmarked statements about the Palm
+are read from the code of the Palm OS 3.2 ROM: the battery layer (HwrBattery) and the Mobitex radio layer (NetIF).
 
 ## 1. Voltages and thresholds
 
-HwrBattery selector 2 (AAA cells) and selector 3 (NiCd) return a scaled value, not ADC counts [code]:
+HwrBattery selector 2 (AAA cells) and selector 3 (NiCd) return a scaled value, not ADC counts:
 value = (raw × cal + 0x800) >> 12, with raw the 12-bit ADC result and cal the full-scale value from the ROM tokens
 `calk` (AAA) and `cncd` (NiCd). On this unit calk = 3041 and cncd = 7187, so one count is 0.74 mV (AAA) and 1.75 mV
 (NiCd). **The AAA reading saturates at about 3040**: 3040 means "about 3.04 V or more".
@@ -37,7 +34,7 @@ The transmit checks against 4320 and 4000 are in `08-palm-vii-timing.md` section
 
 ## 2. HwrBattery selectors
 
-| selector | what it does [code] | used by |
+| selector | what it does | used by |
 |---|---|---|
 | 0 | set up the battery globals, the calibration and the load table | system start |
 | 1 | start the charge state machine (only with radio hardware) | system start |
@@ -58,7 +55,7 @@ charge, after 2 seconds for a maintenance pulse, and on the commands of the sele
 
 ## 3. The power-load request (selector 0xB)
 
-Selector 0xB is not a state query. It asks for a load: {UInt8 load id, UInt16 amount, UInt8 result} [code]. The
+Selector 0xB is not a state query. It asks for a load: {UInt8 load id, UInt16 amount, UInt8 result}. The
 radio is load id 6. Other ids: 1 backlight, 2 infrared, 4 the charger itself. The result:
 
 | result | meaning | what the NetIF makes of it |
@@ -69,23 +66,23 @@ radio is load id 6. Other ids: 1 backlight, 2 infrared, 4 the charger itself. Th
 | 5 | refused: a charge is running | 0x126B (transmitter charging) |
 | 6 | refused: a charge is suspended (AAA low) | 0x1271 (charge suspended) |
 
-Selector 0xC releases a load (result 4: it was not held). The NetIF asks for its load in MobitexOperatingState(1),
+Selector 0xC releases a load (result 4: it was not held). The NetIF asks for its load
 at the start of the radio, and releases it at every radio shutdown, just before it hands the charge request over
 (section 4).
 
 ## 4. When a charge starts
 
-**From the NetIF, at every radio shutdown** (MobitexDeinitComplete → MobitexStartNiCdCharge 0x72DC) [code]. In order:
+**From the NetIF, at the end of every radio shutdown.** In order:
 1. the NiCd reading taken during the last transmission is below 4000: charge now;
 2. the NiCd reading taken at the radio start is below 4320: charge now;
 3. the NiCd-low flag is set (a transmission was refused for the NiCd): charge now;
 4. the reading during transmission is below 4150, or a transmission's predicted sag reaches it: **a scheduled charge,
-   at 10:00 the same day if the hour is 0 to 5, else at 02:00 the next day** (literal reading of 0x72A4..0x72BC);
+   at 10:00 the same day if the hour is 0 to 5, else at 02:00 the next day** (a literal reading of the code);
 5. otherwise none.
 Then HwrBattery(4) gets {time, reason}. A request made while a charge runs is ignored; of two scheduled requests the
 earlier time wins.
 
-**From the battery layer itself** [code]:
+**From the battery layer itself:**
 - at each idle alarm (every 30 min): NiCd at or below 4000 → charge now;
 - at the system start after a reset with memory erased [inf: the meaning of that reset flag]: NiCd at or below 5100 →
   charge now.
@@ -100,7 +97,7 @@ at once unless the backlight or infrared holds a load.
 ## 5. During a charge, and how it ends
 
 At the start: AAA at or above 2200 → the charger is switched on; below 2200 → the charge is entered suspended
-(result 5) and the alert flag is set. Every 30 s the state machine checks, in this order [code]:
+(result 5) and the alert flag is set. Every 30 s the state machine checks, in this order:
 
 1. paused because another load was granted during the charge: no other test;
 2. suspended: AAA at or above 2600 → resume; otherwise charger off, and after 1200 s of charger-on time → end
@@ -126,7 +123,7 @@ At the start: AAA at or above 2200 → the charger is switched on; below 2200 �
 There is no temperature check and no end on a voltage peak. After the end nothing is scheduled; the idle cycle
 starts again, and the NetIF's requests are taken again at its next radio shutdown.
 
-**A suspended charge sets no alarm** [code 0x1507C]. It resumes only on a key or power interrupt (selector 0xD), when
+**A suspended charge sets no alarm.** It resumes only on a key or power interrupt (selector 0xD), when
 the last other load is released, or on a clock change. A charge suspended for low AAA cells at night therefore
 stays suspended, and keeps refusing the radio, until the unit is touched.
 
@@ -136,7 +133,7 @@ for result 7, or the AAA-too-low alert otherwise, and clears the flag. Applicati
 
 ## 6. The charge information block (selector 6)
 
-The caller sets the first word to 0x24 [code]:
+The caller sets the first word to 0x24:
 
 | offset | content |
 |---|---|
@@ -157,11 +154,11 @@ is usually earlier (−ΔV).
 ## 7. Radio power-up and its refusal
 
 An application, or the Net Library when its first socket opens, sets the interface setting
-`netIFSettingPowerUp` (0x21) to 1 [code]:
+`netIFSettingPowerUp` (0x21) to 1:
 - The NetIF's handler only posts a message to its task and **always returns 0**.
-- The task sets the power byte (g+0x1859) to 1 and calls MobitexOperatingState(1): the power-load request (section 3),
+- The task sets the radio's power byte to 1 and starts the radio, which checks: the power-load request (section 3),
   the antenna, NiCd at or above 4320 and AAA at or above 1950.
-- On an error it stores the reason in g+0x85E and runs the shutdown path, which clears the power byte again.
+- On an error it stores the reason and runs the shutdown path, which clears the power byte again.
 
 So **during a charge every power-up is refused: the Set returns 0, the setting reads 1 for a moment and then 0**.
 Reading setting 0x800A (2 bytes) returns the stored reason and clears it:
@@ -174,12 +171,12 @@ Reading setting 0x800A (2 bytes) returns the stored reason and clears it:
 | 0x1266, 0x1270 | NiCd low, NiCd sag under transmission |
 | 0x126A, 0x126C | antenna down, antenna went down |
 
-Other ways to the same symptom [code]:
+Other ways to the same symptom:
 - **The interface is down** (sleep or the last close): the Set is posted nowhere; netIFSettingUp (1) reads 0. The
   interface comes up again with `NetLibConnectionRefresh` (or `NetLibIFUp`).
 - **The 1 s tick** checks the antenna and both batteries (not the load request): a battery that falls low while the
   radio runs drops it. A charge that starts while the radio runs is not seen; it cannot start then anyway (section 4).
-- **A "no buffer" event** (received frame dropped for lack of a buffer, counter g+0xE8C) frees the pending packets,
+- **A "no buffer" event** (received frame dropped for lack of a buffer, MbxTest's counter `drop E8C`) frees the pending packets,
   queues INACTIVE and clears the power byte: the radio stops receiving and the signal reads −113 dBm until the next
   power-up. Seen on air on 2026-12-20 (`real-palm-run-2026-12-19.md` section 6).
 
@@ -188,7 +185,7 @@ shutdown path again, which hands a new charge request over each time.
 
 ## 8. How Diagnostics powers up
 
-Diagnostics opens `.CTPWireless` and a raw socket (the first socket makes the Net Library set 0x21 = 1) [code]. At
+Diagnostics opens `.CTPWireless` and a raw socket (the first socket makes the Net Library set 0x21 = 1). At
 every display update it checks, in order: charging (selector 6, bit 0), the antenna, setting 0x800A; with none of
 them it reads 0x21 and, if 0, sets it to 1 and waits 4 s before judging. On a refusal it waits until the cause is gone
 (no longer charging, the antenna up, AAA above 2500), then calls `NetLibConnectionRefresh(ref, true)` and sets 0x21 to
@@ -231,7 +228,7 @@ worn pack.]
   section 1); the log of the ping run is kept, the battery line only in the session notes.
 
 Reading: MbxTest prints "AAA low" for result 6 and the time of the charge's end (block +0xE), so a charge ended at
-03:00 because the AAA cells sagged below 1750 with the charger on after at least 1200 s of charging [code]; a 02:00
+03:00 because the AAA cells sagged below 1750 with the charger on after at least 1200 s of charging; a 02:00
 start fits the scheduled hour of section 4 [inf]. What refused the radio after
 03:00 was not read at the time [open]: the code allows a new suspended or running
 charge, or result 1 (AAA cannot carry the radio, 0x1269). Why the reset ended it is not known either. Cells that read 3040 at

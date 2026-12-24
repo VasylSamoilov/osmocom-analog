@@ -183,8 +183,7 @@ code (0x1D09), falls back to the application preference `'SECU','PK'` (Saved Pre
 ours it falls back to the Key2 records in its ROM (versions 9 and 0 are there; which one it takes was not
 traced). On the emulator the preset NV preference was
 used (the https request named key version 100). That `palm-ident.py set-key` works on a real i705 the same way is
-an inference from this, not tested. The code addresses of scheme 1 (trap A806 GetContextReserveOffset,
-EncryptBegin copying the 8 bytes over the key) are in the reverse-engineering notes; they are not needed to use it.
+an inference from this, not tested.
 
 ## 4. Where the Palm keeps the key
 

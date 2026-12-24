@@ -13,7 +13,7 @@ them. The CML layouts are in `11-cml-clipper.md` section 3.
 | F | Palm File Format Specification, PQA and CML (document 3008-002, 2000): every CML tag and its fields. `mobitex/docs-txt/sdk-palm-file-format-spec-pqa-cml.txt` |
 | H | SDK `CMLConst.h` (tag numbers, flags, list, alignment and clear kinds), `INetMgr.h` (settings 7 RadioID, 8 BaseStationID) |
 | P | The web clipping applications of the real Palm VII (RAM databases from its HotSync backup, `mobitex/realpalm/backup-20261219/*.pqa`; the ROM holds none, `romdb.txt`): ABCNEWS, ESPN, Fidelity, MapQuest, People Search, Travelocity, USWEST, Weather, palmnet, wsj.com. Every CML record decoded; the tags they use and the bit depth of their pictures |
-| W | Web Library code: the Palm VII ROM's Web Library holds the strings `zipcode` and `deviceid`; the routine that replaces them (PrvHandleSubstitutions, WebPrvItoBase26Alpha) read in the Palm VIIx 3.5 Web Library |
+| W | Web Library code: the Palm VII ROM's Web Library holds the strings `zipcode` and `deviceid`; the code that replaces them was read in the Palm VIIx 3.5 Web Library |
 | E | The emulated Palm VII, this document's screenshots (`palm-vii/app-*.png`) |
 
 ## Features
@@ -142,8 +142,8 @@ edge. The same on the emulated Palm VII (same ROM). Measured on its screen:
 - vspace does not help: the picture is drawn at the top left of its area, so all of 2 x vspace goes
   below it, inside the frame. A paragraph break after the picture, or the picture as the last thing on
   the page, leaves the edge whole.
-- Pictures from a PQA record keep only bit 0 of the border [code only, not tried]: border 2 draws no
-  frame there. Only tables draw an N-pixel frame (inward, N rings).
+- Pictures from a PQA record keep only bit 0 of the border (read from the ROM's code, not tried): border 2
+  draws no frame there. Only tables draw an N-pixel frame (inward, N rings).
 
 Elaine's page and conversion are correct (the bitmap and the border field decode as sent). It is how the
 viewer lays out a bordered picture. The test page now has a paragraph break after the bordered picture

@@ -99,21 +99,21 @@ takes the packet and sends nothing.
 
 The i705 reaches 10/8 only; TCP and ICMP to 10.255.255.254 work as on the VIIx (C-UDP, flags 0x10), and so do
 CTP, Web and mail. IP to any other address never leaves the handheld, on a real unit as well, because of the
-ROM's code (offsets in the i705 ROM's resources):
+ROM's code:
 
-- Its Mobitex interface (`neti`/`ram_`) gives the Net Library its address with the subnet mask 255.0.0.0
-  (0x065A). The VIIx's interface gives 255.255.255.255 there, and the VIIx's Net Library (Palm OS 3.5) sends
+- Its Mobitex interface (`neti`/`ram_`) gives the Net Library its address with the subnet mask 255.0.0.0.
+  The VIIx's interface gives 255.255.255.255 there, and the VIIx's Net Library (Palm OS 3.5) sends
   every address to it all the same; how that older Net Library routes was not read.
-- The Net Library routes by the interfaces' subnets (route added at the interface's start, code #1 0x72D0 ->
-  0x5F40). The default route (`netSettingDefaultRouter`, with `netSettingDefaultIFCreator` and `...Instance`) is
-  added at the start of an interface too, but never for the creators `ram_` and `loop` (code #1 0x0926-0x09B6).
+- The Net Library routes by the interfaces' subnets (the route is added at the interface's start). The default
+  route (`netSettingDefaultRouter`, with `netSettingDefaultIFCreator` and `...Instance`) is added at the start of
+  an interface too, but never for the creators `ram_` and `loop`.
   Setting the default router from an application changes nothing (tried with MbxTest).
 - So a datagram to 172.31.255.254 is dropped in the Net Library: it never reaches the interface's send queue
-  (breakpoint at the queue's reader, interface 0x2396, not hit; TCP connect ends in 0x1212, a timeout). With the
+  (a breakpoint at the queue's reader was not hit; TCP connect ends in 0x1212, a timeout). With the
   mask cleared to 0 by the debugger at the interface's start, the same TCP test goes out as raw IP to MAN
   0x018AA0 and gets its echo.
 
-The interface itself still has the raw IP form for such addresses (0x2398 -> 0x3726: HPDATA HPID 5 to the
+The interface itself still has the raw IP form for such addresses (HPDATA HPID 5 to the
 gateway MAN of its 'rdio' #3 record, as on the VIIx) and a C-UDP form with the destination address (flag 0x04),
 neither of which the Net Library ever hands it. C-UDP from the i705 carries both ports whenever any flag is set,
 and the short form (source port only) when none is, as on the VIIx.

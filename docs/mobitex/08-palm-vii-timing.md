@@ -50,7 +50,7 @@ Failure reasons: no slot in 2 s; signal too low; aborted; **transmitter battery 
 - **Backoff(n):** a random number r is drawn once per transaction (at n == 1); `d = n − (r mod 2)`; if d > 5 × MAX_REP → 0; if the last attempt failed for "signal too low" or "aborted" → 0; **returns d + 1** ⇒ after the n-th try the Palm waits n or n+1 further FRIs.
 - So the base's **grant (frame 9) or ACK (frame 2) must arrive before the next 1–2 FRIs**; there is no ms timeout for them — the "timeout" is counted in FRIs.
 - Transmit errors:
-  - MAX_REP exceeded, no slot in 2 s, signal too low, and **aborted** (a frame to its own MAN arrived during the slot wait, result 3) → transmit timer **2 s**, the packet is kept, and the roaming logic re-checks the channel (error jump table at NetIF 0x7108: results 1, 2 and 3 go to 0x7118);
+  - MAX_REP exceeded, no slot in 2 s, signal too low, and **aborted** (a frame to its own MAN arrived during the slot wait, result 3) → transmit timer **2 s**, the packet is kept, and the roaming logic re-checks the channel;
   - priority/FFG not allowed → packet error to the application;
   - transmitter battery low and others → the application is notified, **the pending packet is dropped**, **the current channel is added to the invalid list** (5 entries, timed), the Palm retunes and rescans if the net is up.
   (Note: "MAX_REP exceeded" gives the 2 s retry timer, not a drop **[intent inf]**.)
@@ -250,10 +250,10 @@ this section and the values in 11.5 to 11.8 describe the code of that day.
 - The System Presentation calls it the **roam flag** whose "transmission on the system channel will be disabled" under load (mobitex_syspres L1306–1318).
 - The encoding is not in our texts. That it is **frame-header CFlags bit 1** is [inf]: the real base's header-only frames carry CFlags = 2, and the Palm counts headers with that bit before it accepts a channel in its initial scan (the Palm VII needs ≥ 2, the VIIx ≥ 1).
 - SVP/FRI/MRM headers carry CFlags 0 and are not the roam signal [inf].
-- The Palm VII code: MobitexSetRssi 0x5812–0x581C copies header bit 1 to g+0xB14, MobitexGetRssi 0x586E adds it to the channel record's roam count (+0x10, g+0x100E for the scanned channel), QuickScan 0x7BB8 takes the channel only with that count ≥ 2 before its scan timer ends (0x6FE8: SCAN_TIME × 100 ms − 100 ms). ExpressScan 0x802C moves to a better neighbour only if its roam count is not 0.
+- Read from the Palm VII's code: it keeps header bit 1 with the signal reading and adds it to a roam count in the channel's record. Its initial scan takes a channel only with that count ≥ 2 before its scan timer ends (SCAN_TIME × 100 ms − 100 ms). The scan that looks for a better neighbour moves to one only if that neighbour's roam count is not 0.
 - osmocom sends the roam signal as a header-only frame (CFlags 2) when none was sent for min(0.5 s, (SCAN_TIME × 100 ms − 100 ms) / 3), less one header-only frame (`mobitex.c:mobitex_tx_roam_signal`): with the default SCAN_TIME 5 about every 133 ms, 7.2 a second. Three periods per scan leave two roam signals in every scan when a frame in progress delays one. Between frames it sends the bits 1010... (`--idle-fill alternate`, the default) or unmodulated carrier (`--idle-fill carrier`).
 - Idle, offline run: gaps 128–188 ms, every 400 ms window holds 2 to 4. A long chain of data frames delays it longer.
-- The 4 s coverage rule (PrvGetRssi 0xBC4) is not served by the roam signal: g+0x85A is set only for kind 5 and kind 2 entries (0x1F80, 0x1FFA), never for header-only (kind 3, 0x2036).
+- The Palm's 4 s coverage rule is not served by the roam signal: what that rule uses is set only for received entries of kinds 5 and 2, never for a header-only frame (kind 3).
 
 ### 11.8 Other SVP fields
 | field | osmocom | standard / real | Palm use | verdict |
@@ -454,7 +454,7 @@ the old modulator is recorded.
   that started at least `LINK_PACKET_START_S` (60 ms) after the ACK's end has been received. `--turn-cycles n` (1..4,
   default 1) keeps the turn open until the n-th such FRI. No FRI starts within those 60 ms. Other mobiles are not
   held.
-- Reason [code: the Palm VII's radio layer, `palm-vii-deaf-windows.md` in the reverse-engineering notes]: a Palm VII with its next packet waiting starts it when our ACK arrives. It halts its receiver
+- Reason, read from the code of the Palm VII's radio layer: a Palm VII with its next packet waiting starts it when our ACK arrives. It halts its receiver
   to set the channel (up to 20 ms) and reads its transmitter temperature twice (up to 20 ms each) before it waits for
   a slot. A frame arriving in that time is lost; one arriving in the slot wait is taken but aborts the Palm's send.
 - [meas] An MRM right behind the ACK was lost in 13 of 25 cases, against 1 of 43 when the Palm had no packet of its

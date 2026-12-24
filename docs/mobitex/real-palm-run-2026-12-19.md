@@ -108,8 +108,8 @@ sessions.
   while the base and the downlink were fine (RTL-SDR). Just before: the Palm's "no buffer" drop counter went from 0
   to 1 (the second time 1 to 6), 19 slot-wait timeouts, two downlink MRMs unanswered. Opening and closing Diagnostics
   restarted it (−75 dBm, ACTIVE at 00:56:08).
-- Cause [code]: a "no buffer" event frees the pending packets, queues INACTIVE and clears the radio's power byte; only
-  a new power-up brings the radio back (`palm-vii-charging.md` §7). MbxTest now powers it up at every network open.
+- Cause, read from the ROM's code: a "no buffer" event frees the pending packets, queues INACTIVE and clears the
+  radio's power byte; only a new power-up brings the radio back (`palm-vii-charging.md` §7). MbxTest now powers it up at every network open.
 - Before both events the Palm's TCP had stopped taking packets (both TCP host tests failed): the Net Library holding
   its buffers [inf]. The base can only lower the risk, by not sending duplicate host datagrams (the gateway duplicate
   drop; run 2 had 5 copies of one SYN-ACK in 9 s).

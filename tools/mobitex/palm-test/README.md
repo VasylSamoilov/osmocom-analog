@@ -45,25 +45,25 @@ ctr delta: EA8 +<n> EDA +<n> crc +<n> E88 +<n> E8C +<n> MRM +<n>
 ```
 
 `<step>` is `start`, All's test name, `idle` (the Idle test, every 60 s) or `end`; `<ticks>` is `TimGetTicks()`
-(100 a second). The counters, by their offset in the globals (Palm OS 3.2; the meanings come from the radio
-layer's code):
+(100 a second). The counters (Palm OS 3.2; the meanings come from the radio layer's code; E88, E8C, EA8 and EDA
+are only the names MbxTest prints):
 
-| field | offset | what it counts |
-|---|---|---|
-| drop E88 | 0xE88 | received frames dropped: the mailbox to the radio task was full |
-| drop E8C | 0xE8C | received frames dropped: no buffer |
-| drop EA8 | 0xEA8 | received frames dropped while the host waited for the MAC |
-| frq | 0xF68, 0xF6A | frequency corrections applied, undone |
-| off | 0x1574 | the frequency error the receiver measured (raw word, 3584 counts = 1000 Hz; the radio steers it to 0x1922, see docs/mobitex/palm-vii-frequency.md) |
-| sig | 0x1578 | the received signal (dBµV) |
-| temp | 0x1584, 0x1926 | the radio's last temperature reading (byte, raw 5-bit code: the low 5 bits; unit not known) and the code at which the radio may adjust its frequency (word; 0x13 = 19 on the units seen) |
-| rx hdr, blk | 0xE94, 0xE98 | header and block messages from the receiver |
-| rx bad | 0xE90 | received blocks that failed their check |
-| rx crc, EDA | 0x14FE, 0xEDA | blocks with a bad CRC; frames whose first block failed its CRC |
-| rx MRM, t2, FRI, SVP | 0x1502 + 4 × type | frames received of type 1 (MRM), 2, 14 (FRI) and 15 (SVP) |
-| tx cmd | 0xE9C | transmit commands to the modem |
-| tx ok, to, rssi, pre, nicd, q | 0xF4A + 4 × result | each send's result: sent; no slot within the slot timeout; refused, signal too low; slot wait pre-empted; refused, NiCd too low; refused, header quality too poor |
-| tx gu | 0xF91 | transactions given up after the last repeat |
+| field | what it counts |
+|---|---|
+| drop E88 | received frames dropped: the mailbox to the radio task was full |
+| drop E8C | received frames dropped: no buffer |
+| drop EA8 | received frames dropped while the host waited for the MAC |
+| frq | frequency corrections applied, undone |
+| off | the frequency error the receiver measured (raw word, 3584 counts = 1000 Hz; the radio steers it to a factory set point, see docs/mobitex/palm-vii-frequency.md) |
+| sig | the received signal (dBµV) |
+| temp | the radio's last temperature reading (byte, raw 5-bit code: the low 5 bits; unit not known) and the code at which the radio may adjust its frequency (word; 0x13 = 19 on the units seen) |
+| rx hdr, blk | header and block messages from the receiver |
+| rx bad | received blocks that failed their check |
+| rx crc, EDA | blocks with a bad CRC; frames whose first block failed its CRC |
+| rx MRM, t2, FRI, SVP | frames received of type 1 (MRM), 2, 14 (FRI) and 15 (SVP) |
+| tx cmd | transmit commands to the modem |
+| tx ok, to, rssi, pre, nicd, q | each send's result: sent; no slot within the slot timeout; refused, signal too low; slot wait pre-empted; refused, NiCd too low; refused, header quality too poor |
+| tx gu | transactions given up after the last repeat |
 
 When the interface does not give its globals the run says `radio counters: not available (err 0x....)` once and
 goes on. The globals live only while the network is open; the counters count from the moment it opened (on the
