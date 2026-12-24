@@ -3,7 +3,7 @@
 #include "../libfsk_pll/fsk_pll.h"
 #include "../libfsk/fsk_nrz.h"
 #include "../libpagercharset/pager_charset.h"
-#include "../libmobile/pages.h"
+#include "../libcontrol/pages.h"
 
 /*
  * POCSAG RIC (Radio Identity Code) - Pager Address Structure:

@@ -5,7 +5,7 @@
 #include "../libfilter/iir_filter.h"
 #include "../libcompandor/compandor.h"
 #include "../libpagercharset/pager_charset.h"
-#include "../libmobile/pages.h"
+#include "../libcontrol/pages.h"
 
 /* Codepage of the alphanumeric messages (--charset) */
 extern const struct pager_charset *golay_charset;

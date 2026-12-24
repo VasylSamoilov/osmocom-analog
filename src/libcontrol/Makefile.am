@@ -4,8 +4,10 @@ noinst_LIBRARIES = libcontrol.a
 
 libcontrol_a_SOURCES = \
 	json.c \
-	control.c
+	control.c \
+	pages.c
 
 noinst_HEADERS = \
 	json.h \
-	control.h
+	control.h \
+	pages.h

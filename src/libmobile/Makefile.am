@@ -22,8 +22,7 @@ libmobile_a_SOURCES = \
 	clock_monitor.c \
 	channels_control.c \
 	calls_control.c \
-	subscribers.c \
-	pages.c
+	subscribers.c
 
 if HAVE_ALSA
 AM_CPPFLAGS += -DHAVE_ALSA

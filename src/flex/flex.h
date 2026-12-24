@@ -5,7 +5,7 @@
 #include "../libmobile/afc.h"
 #include "../libfilter/iir_filter.h"
 #include "../libfsk/fsk_nrz.h"
-#include "../libmobile/pages.h"
+#include "../libcontrol/pages.h"
 #include "frame.h"
 
 /* Number of independent polarity networks (NORMAL=0, INVERTED=1).

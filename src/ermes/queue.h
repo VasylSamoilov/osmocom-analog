@@ -23,7 +23,7 @@
 #ifndef ERMES_QUEUE_H
 #define ERMES_QUEUE_H
 
-#include "../libmobile/pages.h"
+#include "../libcontrol/pages.h"
 #include "frame.h"
 
 /* Message length (ETS 300 133-2 §4.2.2-4.2.3 p.12: "The maximum message length that the ERMES

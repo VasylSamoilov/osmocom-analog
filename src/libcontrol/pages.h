@@ -4,10 +4,10 @@
  *   <network>/queue/<n>  a message, with the action "cancel"
  */
 
-#ifndef _LIBMOBILE_PAGES_H
-#define _LIBMOBILE_PAGES_H
+#ifndef _LIBCONTROL_PAGES_H
+#define _LIBCONTROL_PAGES_H
 
-#include "../libcontrol/control.h"
+#include "control.h"
 
 enum page_state {
 	PAGE_WAITING,
@@ -48,4 +48,4 @@ void pages_sent(page_t *page);			/* one transmission is done */
 void pages_remove(page_t *page);
 void pages_close(void);
 
-#endif /* _LIBMOBILE_PAGES_H */
+#endif /* _LIBCONTROL_PAGES_H */
