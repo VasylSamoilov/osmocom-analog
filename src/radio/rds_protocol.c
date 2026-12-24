@@ -4460,14 +4460,16 @@ int rds_server_scan_feed_iq(rds_server_t *srv,
 		}
 
 		/* Compute a local noise floor for each point using a sliding minimum
-		 * over a ±10-point window (~±1 MHz at 100 kHz step).  This tracks
+		 * over a ±1 MHz window.  This tracks
 		 * the SDR's frequency-dependent noise figure across the band, so
 		 * weak stations are visible even where the noise floor is higher. */
 		double local_noise[SCAN_MAX_POINTS];
-		const int NOISE_HALF_WIN = 10;
+		int noise_half_win = 1000 / srv->scan_spacing_khz;
+		if (noise_half_win < 1)
+			noise_half_win = 1;
 		for (int i = 0; i < npts; i++) {
 			double min_val = dbfs_vals[i];
-			int lo = i - NOISE_HALF_WIN, hi = i + NOISE_HALF_WIN;
+			int lo = i - noise_half_win, hi = i + noise_half_win;
 			if (lo < 0) lo = 0;
 			if (hi >= npts) hi = npts - 1;
 			for (int j = lo; j <= hi; j++)

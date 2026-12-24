@@ -300,9 +300,8 @@ struct rds_encoder;
  * ============================================================ */
 
 /* Ring buffer size - must be power of 2.
- * 32768 needed to hold full spectral scan U response (~3KB for 206 points)
- * plus normal signal/RDS traffic without dropping. */
-#define RDS_RING_SIZE		32768
+ * It holds the longest scan result (SCAN_RESULT_SIZE) and the normal signal/RDS traffic. */
+#define RDS_RING_SIZE		131072
 #define RDS_RING_MASK		(RDS_RING_SIZE - 1)
 
 typedef struct {
@@ -655,7 +654,8 @@ typedef struct rds_server {
 	int		scan_points_total; /* total number of scan points */
 	int		scan_points_done;  /* points measured so far */
 	/* Per-point measurement state */
-#define SCAN_MAX_POINTS 2048
+#define SCAN_MAX_POINTS	4400	/* 65 to 108 MHz in steps of 10 kHz are 4301 */
+#define SCAN_RESULT_SIZE (SCAN_MAX_POINTS * 16 + 32) /* a point is at most "10000000=123.4," */
 #define SCAN_MAX_KHZ	10000000	/* highest frequency and step taken from a client (kHz) */
 	uint8_t		scan_measured[SCAN_MAX_POINTS]; /* 1 = point measured */
 	double		scan_power_acc[SCAN_MAX_POINTS]; /* accumulated dBFS */
@@ -667,7 +667,7 @@ typedef struct rds_server {
 	int		scan_fft_fill;     /* samples accumulated so far */
 	int		scan_settle_frames;/* FFT frames to discard after retune */
 	/* scan result accumulation */
-	char		scan_result[16384];/* U response buffer */
+	char		scan_result[SCAN_RESULT_SIZE];/* U response buffer */
 	int		scan_result_len;
 	/* scan retune callback */
 	void		(*scan_cb)(int freq_khz, void *arg);
