@@ -2004,21 +2004,26 @@ static void fifo_process_line(const char *text, int text_length)
 
 		/* TX temp group slots */
 		any = 0;
-		LOGP(DFLEX, LOGL_NOTICE, "FIFO: TX temp group slots (16 slots):\n");
-		for (s = 0; s < FLEX_TEMP_ADDR_SLOTS; s++) {
-			if (flex->tx_temp[s].state == FLEX_TG_FREE)
-				continue;
-			LOGP(DFLEX, LOGL_NOTICE,
-			     "  slot=%d state=%s frame=%u members=%d:",
-			     s,
-			     flex->tx_temp[s].state == FLEX_TG_SETUP ? "SETUP" : "DELIVERY",
-			     flex->tx_temp[s].target_frame,
-			     flex->tx_temp[s].count);
-			for (m = 0; m < flex->tx_temp[s].count; m++)
+		LOGP(DFLEX, LOGL_NOTICE, "FIFO: TX temp group slots (16 slots of each polarity):\n");
+		for (pol = 0; pol < FLEX_TX_POLARITIES; pol++) {
+			for (s = 0; s < FLEX_TEMP_ADDR_SLOTS; s++) {
+				const char *state = "SETUP";
+
+				if (flex->tx_pol[pol].tx_temp[s].state == FLEX_TG_FREE)
+					continue;
+				if (flex->tx_pol[pol].tx_temp[s].state != FLEX_TG_SETUP)
+					state = "DELIVERY";
 				LOGP(DFLEX, LOGL_NOTICE,
-				     " %" PRIu64, flex->tx_temp[s].capcodes[m]);
-			LOGP(DFLEX, LOGL_NOTICE, "\n");
-			any = 1;
+				     "  slot=%d polarity=%s state=%s frame=%u members=%d:",
+				     s, (pol == FLEX_POL_INVERTED) ? "inverted" : "normal", state,
+				     flex->tx_pol[pol].tx_temp[s].target_frame,
+				     flex->tx_pol[pol].tx_temp[s].count);
+				for (m = 0; m < flex->tx_pol[pol].tx_temp[s].count; m++)
+					LOGP(DFLEX, LOGL_NOTICE,
+					     " %" PRIu64, flex->tx_pol[pol].tx_temp[s].capcodes[m]);
+				LOGP(DFLEX, LOGL_NOTICE, "\n");
+				any = 1;
+			}
 		}
 		if (!any)
 			LOGP(DFLEX, LOGL_NOTICE, "  (no active TX slots)\n");
