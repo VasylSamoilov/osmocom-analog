@@ -2272,6 +2272,20 @@ static int flex_k_combine(int a, int b)
 	return 0;
 }
 
+/* Whether BIW 101 announces a system message in the block information words 2 to count that follow the first one */
+static int flex_rx_has_sysmsg(const flex_phase_data_t *ph, int first, int count)
+{
+	int i;
+
+	for (i = first + 1; i < first + count; i++) {
+		if (ph->status[i] != FLEX_WORD_UNCORRECTABLE && ph->status[i] != FLEX_WORD_NOT_RECEIVED &&
+		    flex_verify_word_checksum(ph->words[i]) && flex_biw_type(ph->words[i]) == FLEX_BIW_TYPE_SYSINFO &&
+		    ((ph->words[i] >> FLEX_BIW_SYSINFO_A_SHIFT) & FLEX_BIW_SYSINFO_A_MASK) <= FLEX_BIW_SYSINFO_A_MSG_SSID)
+			return 1;
+	}
+	return 0;
+}
+
 /* Decode one phase of a received frame.
  * De-interleave blocks, BCH decode, parse BIW/addresses/vectors/messages.
  * phaseptr points to 88 words of raw interleaved data. */
@@ -2497,12 +2511,13 @@ static void flex_rx_decode_phase(flex_t *flex, flex_phase_data_t *ph, char phase
 
 			slot_biw = ph->words[sf_offset];
 
-			/* Check if slot is idle: voffset == aoffset means no content.
+			/* Check if slot is idle: voffset == aoffset means no content,
+			 * unless BIW 101 announces a system message that has no address.
 			 * The idle pattern, all ones or all zeros, is no block information word: its checksum fails */
 			{
 				int v = (slot_biw >> FLEX_BIW1_VSTART_SHIFT) & FLEX_BIW1_VSTART_MASK;
 				int a = ((slot_biw >> FLEX_BIW1_ASTART_SHIFT) & FLEX_BIW1_ASTART_MASK) + 1;
-				if (v == a || !flex_verify_word_checksum(slot_biw)) {
+				if ((v == a && !flex_rx_has_sysmsg(ph, sf_offset, a)) || !flex_verify_word_checksum(slot_biw)) {
 					LOGP_CHAN(DDSP, LOGL_DEBUG,
 						  "RX: Phase %c slot %d/%d idle (v==a=%d).\n",
 						  phase_name, slot + 1, num_tx, v);
@@ -3062,7 +3077,7 @@ parse_phase:
 		/* No addresses if voffset == aoffset (idle frame with BIW only).
 		 * BIW2/3/4 have already been parsed above, so date/time/SSID
 		 * are captured even on idle frames. */
-		if (voffset == aoffset) {
+		if (voffset == aoffset && flex->rx.biw[pol].sysmsg_a_type < 0) {
 			LOGP_CHAN(DDSP, LOGL_DEBUG,
 				  "RX: Phase %c no addresses (voffset==aoffset=%d).\n",
 				  phase_name, voffset);
@@ -5468,11 +5483,15 @@ parse_phase:
 		 * normal address/vector pairs.  Decode it using a synthetic
 		 * capcode derived from the Operator Messaging Address range
 		 * (FLEX_ADDR_OPER_MSG_MIN + A-type), matching the audience
-		 * the BIW101 A-type selects. */
+		 * the BIW101 A-type selects.  The same vector at an address
+		 * before it has already led to the message. */
 		if (flex->rx.biw[pol].sysmsg_a_type >= 0) {
 			int sva = flex->rx.biw[pol].sysmsg_a_type;
 			int sv_idx = voffset + n_valid_vec_words - 1;
-			if (sv_idx > voffset + vec_count - 1 &&
+			int same = 0, vi;
+			for (vi = voffset; vi < voffset + vec_count && vi < sv_idx; vi++)
+				same |= (ph->status[vi] != FLEX_WORD_UNCORRECTABLE && ph->words[vi] == ph->words[sv_idx]);
+			if (!same && sv_idx > voffset + vec_count - 1 &&
 			    sv_idx < FLEX_WORDS_PER_FRAME &&
 			    ph->status[sv_idx] != FLEX_WORD_UNCORRECTABLE &&
 			    ph->status[sv_idx] != FLEX_WORD_NOT_RECEIVED) {
