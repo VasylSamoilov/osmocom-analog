@@ -245,9 +245,9 @@ enum flex_fit flex_scheduler_fit(const flex_msg_t *msg, const flex_frame_time_t 
 	}
 	if (flex->collapse > 0 && !flex_scheduler_is_system(msg)) {
 		flex_scheduler_capcode_info(msg->capcode, &sched);
-		/* frames since the one of the pager; with carry-on it stays for up to 3 more */
+		/* frames since the one of the pager; it stays for all fragments of a message */
 		late = (ft->frame - sched.assigned_frame) % (1U << flex->collapse);
-		if (late > ((msg->fragment_index > 0 && flex->num_transmissions <= 1) ? 3 : 0))
+		if (late && (msg->fragment_index == 0 || flex->num_transmissions > 1))
 			return FLEX_FIT_NONE;
 	}
 	return (msg->fragment_index > 0) ? FLEX_FIT_NEXT : FLEX_FIT_FREE;

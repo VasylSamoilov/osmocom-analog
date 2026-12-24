@@ -260,6 +260,51 @@ static void check_address_twice(void)
 	printf("%s  six messages to one address: %d frames, %d in a frame at most\n", (most == 2 && frames == 3) ? "ok  " : "FAIL", frames, most);
 }
 
+/* Two long messages to one address go one after the other, in frames without a gap; meanwhile a short one a frame */
+static void check_two_long(int collapse)
+{
+	static char text[701];
+	int frames, last = -1, ok = 1, parts[2] = { 0, 0 }, i;
+
+	flex.collapse = collapse;
+	for (i = 0; i < 2; i++) {
+		memset(text, 'A' + i, 700);
+		flex_msg_create(&flex, 1234567, FLEX_MSG_TYPE_ALPHA, text, 700);
+	}
+	for (frames = 0; flex.msg_list && frames < 200; frames++) {
+		int before[2], shorts, sent = -1;
+
+		/* the first frame splits the messages */
+		for (i = 0; i < 2; i++)
+			before[i] = frames ? left('A' + i) : 3;
+		shorts = left('1');
+		flex_get_next_frame(&flex);
+		sample_clock_advance(15, 8);
+		for (i = 0; i < 2; i++) {
+			if (left('A' + i) == before[i])
+				continue;
+			ok &= (sent < 0 && before[i] - left('A' + i) == 1);
+			sent = i;
+			parts[i]++;
+		}
+		/* under way: the next part, and one short message at most */
+		if (last >= 0 && parts[last] < 3 + (sent == last))
+			ok &= (sent == last && shorts - left('1') <= 1);
+		if (sent >= 0) {
+			last = sent;
+			if (parts[sent] == 1)
+				for (i = 0; i < 3; i++)
+					flex_msg_create(&flex, 1234567, FLEX_MSG_TYPE_NUMERIC, "1", 1);
+		}
+	}
+	ok &= !flex.msg_list && parts[0] == 3 && parts[1] == 3;
+	fails += !ok;
+	printf("%s  two long messages to one address, collapse %d: %d frames\n", ok ? "ok  " : "FAIL", collapse, frames);
+	while (flex.msg_list)
+		flex_msg_destroy(flex.msg_list);
+	flex.collapse = 0;
+}
+
 int main(void)
 {
 	logging_init();
@@ -304,6 +349,8 @@ int main(void)
 	flex.num_transmissions = 1;
 	check_choice();
 	check_address_twice();
+	check_two_long(0);
+	check_two_long(3);
 	go_to(1);
 	check_leaves("a tone message to a group", FLEX_MSG_TYPE_TONE, 1, 0, 10);
 	check_system("a system message by block information and address", 'b', 20, 1, 1);

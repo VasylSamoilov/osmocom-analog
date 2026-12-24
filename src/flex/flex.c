@@ -868,7 +868,7 @@ void flex_tempgroup_tick(flex_t *flex, uint32_t abs_frame)
  *     completed.  (Enforced by frag_excluded() at scheduling time.)
  *   ② For the duration that an address is being used to send a fragmented
  *     message, that same address must not appear more than once in any
- *     Frame to send an unfragmented message.  (Enforced by frag_excluded().)
+ *     Frame to send an unfragmented message.  (Enforced by flex_address_free().)
  *   ③ Numeric Messages (V=011, V=100, V=111) cannot be fragmented.
  *   ④ The transmission interval between each fragment of the same message
  *     must be 32 Frames or less (FLEX_FRAG_INTERVAL_SINGLE).  When the
@@ -888,11 +888,6 @@ void flex_tempgroup_tick(flex_t *flex, uint32_t abs_frame)
  * post-transmit handler releases them.  The last fragment triggers
  * retransmission cycling or stream destruction.
  *
- * Carry-on: when fragments span multiple frames, the scheduler sets the
- * BIW1 carry-on field (0-3) to indicate how many additional frames the
- * pager should continue decoding beyond its assigned collapse frame.
- * Carry-on is not allowed for multiple transmission (num_transmissions > 1).
- *
  * Polarity: retrieval numbers (N) are assigned per-polarity via
  * frag_retrieval_seq to avoid N collisions across polarities.
  *
@@ -902,11 +897,9 @@ void flex_tempgroup_tick(flex_t *flex, uint32_t abs_frame)
  *
  * Collapse: the first fragment respects the collapse schedule — it is
  * only eligible on frames matching the capcode's assigned collapse frame.
- * Continuation fragments (index > 0) also respect the collapse schedule
- * by default, but when carry-on is set, they are allowed on frames within
- * the carry-on window beyond the collapse frame.  This ensures the pager
- * (which is told to keep decoding via BIW1 carry-on) can receive the
- * continuation fragments without waiting for the next collapse-aligned frame.
+ * The others follow in the next frames, whatever the collapse: the pager
+ * receives until the last fragment (4.2.1 (1)).  With multiple transmission
+ * all fragments are in collapse frames (4.2.2 (1)).
  */
 /* Data bits of a fragment of binary data that is not the last
  * (STD-43A 3.10.1.2 p.61-62, 3.10.1.4 p.70).  Such a fragment is packed
@@ -2079,86 +2072,43 @@ static inline int is_collapse_aligned(uint32_t frame_number,
 	return (frame_number % period) == (assigned_frame % period);
 }
 
-/* Scan the message queue to identify capcodes with in-flight fragmented
- * transmissions.  A capcode is "in-flight" when:
- *   - A fragment with fragment_index == 0 has been sent (assigned_n >= 0)
- *   - The last fragment (fragment_index == total_fragments - 1) has NOT
- *     been sent yet
+/* Find the split messages under way: a fragment is next when it was not sent
+ * and the one before it was, or is no longer in the queue.  Only messages of
+ * the polarity that is sent.  last_sent_abs is the frame of the fragment
+ * before, for the interval check (32/128 frames).
  *
- * This is used to enforce address exclusion rules: while a fragmented
- * stream is in-flight for a capcode, no new fragmented or unfragmented
- * message for that same capcode may be transmitted (except the next
- * continuation fragment of the in-flight stream itself).
- *
- * Also tracks last_sent_abs for fragment interval checking (32/128 frames).
- *
- * Returns the number of in-flight entries written to inflight[]. */
+ * Returns the number of entries written to inflight[]. */
 static int flex_scan_inflight(flex_t *flex, flex_inflight_frag_t *inflight,
                               int max_inflight)
 {
-	int n_inflight = 0;
+	int n_inflight = 0, k;
 	flex_msg_t *m, *f;
 
 	for (m = flex->msg_list; m && n_inflight < max_inflight; m = m->next) {
-		flex_msg_t *last;
-		int highest_sent_idx;
-		int already_tracked;
-		int k;
-
-		/* Only interested in fragment_index==0 of multi-fragment streams */
-		if (m->total_fragments <= 1)
+		if (m->total_fragments <= 1 || m->fragment_index == 0 || m->fragment_sent)
 			continue;
-		if (m->fragment_index != 0)
+		if (pol_index(m->polarity) != flex->last_tx_polarity)
 			continue;
-		/* Fragment 0 must have been transmitted at least once */
-		if (m->assigned_n < 0)
-			continue;
-
-		/* Search for the last fragment and track highest sent index.
-		 * Also find the most recently sent fragment to get its
-		 * transmission frame for interval checking. */
-		last = NULL;
-		highest_sent_idx = 0;
-		uint32_t latest_sent_abs = 0;
 		for (f = flex->msg_list; f; f = f->next) {
-			if (f->total_fragments != m->total_fragments)
-				continue;
-			if (f->retrieval_num != m->retrieval_num)
-				continue;
-			if (f->assigned_n >= 0 && f->fragment_index > highest_sent_idx) {
-				highest_sent_idx = f->fragment_index;
-				/* next_send_frame of a just-sent fragment is
-				 * set to current_abs by post_transmit, so it
-				 * approximates the frame it was sent in. */
-				if (f->next_send_frame > 0)
-					latest_sent_abs = f->next_send_frame;
-			}
-			if (f->fragment_index == m->total_fragments - 1)
-				last = f;
-		}
-
-		/* If last fragment exists and has been sent, stream is complete */
-		if (last && last->assigned_n >= 0)
-			continue;
-
-		/* Avoid duplicate entries for the same capcode */
-		already_tracked = 0;
-		for (k = 0; k < n_inflight; k++) {
-			if (inflight[k].capcode == m->capcode) {
-				already_tracked = 1;
+			if (flex_same_fragmented_message(f, m) && f->fragment_index == m->fragment_index - 1)
 				break;
-			}
 		}
-		if (already_tracked)
+		if (f && !f->fragment_sent)
 			continue;
 
-		/* Record this capcode as in-flight */
+		/* One entry for each capcode */
+		for (k = 0; k < n_inflight; k++) {
+			if (inflight[k].capcode == m->capcode)
+				break;
+		}
+		if (k < n_inflight)
+			continue;
+
 		inflight[n_inflight].capcode = m->capcode;
 		inflight[n_inflight].retrieval_num = m->retrieval_num;
 		inflight[n_inflight].total_fragments = m->total_fragments;
-		inflight[n_inflight].last_sent_idx = highest_sent_idx;
-		inflight[n_inflight].last_sent_abs = latest_sent_abs;
-		inflight[n_inflight].first_sent_abs = m->next_send_frame;
+		inflight[n_inflight].last_sent_idx = m->fragment_index - 1;
+		inflight[n_inflight].last_sent_abs = m->next_send_frame;
 		inflight[n_inflight].active = 1;
 		n_inflight++;
 	}
@@ -2239,18 +2189,32 @@ static inline int frag_excluded(const flex_msg_t *m,
 		if (m->total_fragments > 1)
 			return 1;
 
-		/* 4.2 (2): unfragmented message for same capcode -- blocked.
-		 *
-		 * NOTE: per 3.8.5 rule 3, the standard allows the same
-		 * address to appear ONCE per frame for unfragmented messages
-		 * during in-flight fragmentation.  We currently block all
-		 * unfragmented messages for the same capcode, which is more
-		 * restrictive than required but safe.  To relax this, the
-		 * caller would need to track per-frame address usage counts
-		 * and pass them here. */
-		return 1;
+		/* 4.2 (2): an unfragmented message to the same address can go
+		 * once in a frame, see flex_address_free() */
+		return 0;
 	}
 	return 0; /* capcode has no in-flight fragments -- allowed */
+}
+
+/* How often an address is used in a frame */
+typedef struct flex_addr_usage {
+	uint64_t	cap;
+	int		count;			/* messages */
+	int		fragments;		/* fragments among them */
+} flex_addr_usage_t;
+
+/* Whether an address can be used once more in a frame: for two unfragmented messages, or for one while a fragmented
+ * message is sent to it (STD-43A 3.8.5) */
+static int flex_address_free(const flex_msg_t *msg, const flex_addr_usage_t *usage, const flex_inflight_frag_t *inflight, int n_inflight)
+{
+	int unfragmented = usage ? usage->count - usage->fragments : 0;
+	int split = usage && usage->fragments, k;
+
+	if (msg->total_fragments > 1)
+		return !split && unfragmented <= 1;
+	for (k = 0; k < n_inflight; k++)
+		split |= (inflight[k].capcode == msg->capcode);
+	return unfragmented < (split ? 1 : FLEX_MAX_ADDR_REUSE_PER_FRAME);
 }
 
 /* Leave out BIW 101 of a system message */
@@ -2678,46 +2642,6 @@ static int flex_get_next_frame_network(flex_t *flex)
 	 */
 	uint32_t current_abs = ft.number;
 
-	/* Early carry-on computation.
-	 *
-	 * Must be computed BEFORE the candidate collection loop so the
-	 * collapse filter can allow continuation fragments on non-collapse
-	 * frames within the carry-on window.
-	 *
-	 * Per the spec: the 1st fragment is transmitted matching the Pager
-	 * Collapse value.  The 2nd and subsequent fragments are generally
-	 * sent in Frames which have continuance with the Frame in which
-	 * the 1st fragment was transmitted.  The BIW1 carry-on field
-	 * (0-3) tells the pager how many additional frames beyond its
-	 * assigned collapse frame it should continue decoding.
-	 *
-	 * Per spec Rule ②: carry-on ≤ 2^m - 1 (collapse cycle - 1).
-	 * Per spec: "Carry On is not allowed for multiple transmission." */
-	if (flex->collapse > 0 && flex->num_transmissions <= 1 && n_inflight > 0) {
-		flex_msg_t *qm;
-		int max_remaining = 0;
-		int sel_pol = flex->last_tx_polarity;
-		for (qm = flex->msg_list; qm; qm = qm->next) {
-			if (pol_index(qm->polarity) != sel_pol)
-				continue;
-			if (qm->speed != params.bitrate ||
-			    qm->modulation_type != params.modulation_type)
-				continue;
-			if (qm->total_fragments > 1 &&
-			    qm->fragment_index < qm->total_fragments - 1) {
-				int rem = qm->total_fragments - 1 - qm->fragment_index;
-				if (rem > max_remaining)
-					max_remaining = rem;
-			}
-		}
-		if (max_remaining > 0) {
-			int alpha_max = (1 << flex->collapse) - 1;
-			if (max_remaining > alpha_max)
-				max_remaining = alpha_max;
-			params.carry_on = (max_remaining > 3) ? 3 : max_remaining;
-		}
-	}
-
 	/* Compute available frame capacity */
 
 	/* Tone-only exclusion:
@@ -2794,7 +2718,7 @@ static int flex_get_next_frame_network(flex_t *flex)
 		 * packed into this frame across all phases.
 		 * Simple linear scan — adequate for typical
 		 * frame sizes (< 256 candidates). */
-		struct { uint64_t cap; int count; } cap_usage[FLEX_MAX_CANDIDATES];
+		flex_addr_usage_t cap_usage[FLEX_MAX_CANDIDATES];
 		int n_cap_usage = 0;
 
 		/* Per-phase priority address word counter.
@@ -2889,19 +2813,12 @@ static int flex_get_next_frame_network(flex_t *flex)
 				 * Exception 1: temp group DELIVERY uses a Temporary
 				 * Address pinned to a specific frame, not by capcode.
 				 *
-				 * Exception 2: continuation fragments of an
-				 * in-flight fragmented message are allowed on frames
-				 * adjacent to the collapse frame, up to carry-on
-				 * frames beyond it.  Per spec: "the 2nd and subsequent
-				 * fragments are generally sent in Frames which have
-				 * continuance with the Frame in which the 1st fragment
-				 * was transmitted."  The BIW1 carry-on field tells the
-				 * pager to keep decoding these extra frames.
-				 *
-				 * Without this exception, continuation fragments would
-				 * be blocked until the next collapse-aligned frame,
-				 * potentially exceeding the fragment interval limit
-				 * (32/128 frames). */
+				 * Exception 2: the next fragment of a message under
+				 * way goes in any frame after the one before, the
+				 * pager receives until the last one (4.2.1 (1)).
+				 * That needs no carry-on, which moves messages of a
+				 * collapse frame to later frames (3.7.1).  Not with
+				 * multiple transmission (4.2.2 (1)). */
 				if (flex->collapse > 0 &&
 				    candidate->temp_delivery_slot < 0 &&
 				    !flex_scheduler_is_system(candidate) &&
@@ -2913,10 +2830,6 @@ static int flex_get_next_frame_network(flex_t *flex)
 								       sched.assigned_frame,
 								       flex->collapse);
 					if (nf != ft.frame) {
-						/* Not the assigned collapse frame.
-						 * Allow if this is a continuation fragment
-						 * of an in-flight stream AND we are within
-						 * carry-on range of the collapse frame. */
 						int is_continuation_frag = 0;
 						if (candidate->total_fragments > 1 &&
 						    candidate->fragment_index > 0) {
@@ -2931,34 +2844,8 @@ static int flex_get_next_frame_network(flex_t *flex)
 								}
 							}
 						}
-						if (is_continuation_frag && params.carry_on > 0) {
-							/* Check if we're within carry-on range
-							 * of the most recent collapse frame.
-							 * The carry-on value (1-3) in BIW1
-							 * tells the pager to decode this many
-							 * extra frames beyond its assigned
-							 * collapse frame. */
-							uint32_t collapse_cycle = 1U << flex->collapse;
-							uint32_t target = sched.assigned_frame % collapse_cycle;
-							uint32_t cur_mod = ft.frame % collapse_cycle;
-							uint32_t dist;
-							/* Distance from most recent collapse frame */
-							if (cur_mod >= target)
-								dist = cur_mod - target;
-							else
-								dist = collapse_cycle - target + cur_mod;
-							if (dist > 0 && dist <= (uint32_t)params.carry_on) {
-								LOGP(DFLEX, LOGL_DEBUG,
-								     "Scheduler: allowing continuation frag cap=%" PRIu64
-								     " idx=%d on non-collapse frame %u (carry-on=%d, dist=%u)\n",
-								     candidate->capcode, candidate->fragment_index,
-								     ft.frame, params.carry_on, dist);
-							} else {
-								continue; /* outside carry-on range */
-							}
-						} else {
-							continue; /* not a continuation or no carry-on */
-						}
+						if (!is_continuation_frag || flex->num_transmissions > 1)
+							continue;
 					}
 				}
 
@@ -3151,13 +3038,15 @@ static int flex_get_next_frame_network(flex_t *flex)
 					{
 						int cu;
 						int usage_count = 0;
+						const flex_addr_usage_t *usage = NULL;
 						for (cu = 0; cu < n_cap_usage; cu++) {
 							if (cap_usage[cu].cap == m->capcode) {
 								usage_count = cap_usage[cu].count;
+								usage = &cap_usage[cu];
 								break;
 							}
 						}
-						if (usage_count >= FLEX_MAX_ADDR_REUSE_PER_FRAME) {
+						if (!flex_address_free(m, usage, inflight, n_inflight)) {
 							LOGP(DFLEX, LOGL_DEBUG,
 							     "Scheduler: skip capcode=%" PRIu64
 							     " -- address reuse limit (%d/%d per frame)\n",
@@ -3409,6 +3298,7 @@ static int flex_get_next_frame_network(flex_t *flex)
 						for (cu = 0; cu < n_cap_usage; cu++) {
 							if (cap_usage[cu].cap == m->capcode) {
 								cap_usage[cu].count++;
+								cap_usage[cu].fragments += (m->total_fragments > 1);
 								found_cap = 1;
 								break;
 							}
@@ -3416,6 +3306,7 @@ static int flex_get_next_frame_network(flex_t *flex)
 						if (!found_cap && n_cap_usage < FLEX_MAX_CANDIDATES) {
 							cap_usage[n_cap_usage].cap = m->capcode;
 							cap_usage[n_cap_usage].count = 1;
+							cap_usage[n_cap_usage].fragments = (m->total_fragments > 1);
 							n_cap_usage++;
 						}
 					}
