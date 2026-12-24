@@ -1616,54 +1616,6 @@ typedef struct {
 	int              is_long;       /* 1 if capcode > 2,097,151 */
 } flex_candidate_t;
 
-/* Fragment-transmission slot: one (fragment, transmission_repeat) pair
- * to be placed in a specific subframe of a specific frame.
- * File-scope only — not exposed in headers. */
-typedef struct {
-	flex_msg_t      *msg;           /* pointer to the fragment in msg_list */
-	int              fragment_idx;  /* 0-based fragment index */
-	int              tx_repeat;     /* 1-based transmission repeat number */
-	int              subframe_idx;  /* 0-based subframe index within frame */
-} flex_frag_slot_t;
-
-/* Per-frame fragment plan: which fragment-transmission pairs go into
- * this frame, and how many continuing frames have been used so far.
- * File-scope only — not exposed in headers. */
-typedef struct {
-	uint32_t         frame_number;          /* absolute frame number */
-	int              is_collapse_aligned;   /* 1 if this is a Collapse_Aligned_Frame */
-	int              is_continuing;         /* 1 if this is a Continuing_Frame (α frame) */
-	int              n_frag_slots;          /* number of fragment slots placed */
-	flex_frag_slot_t frag_slots[FLEX_MAX_FRAG_SLOTS]; /* max 4 subframes per frame */
-	int              remaining_capacity;    /* words left after fragments for co-packing */
-} flex_frame_frag_plan_t;
-
-/* Collapse-cycle state for an in-flight fragment stream.
- * File-scope only — not exposed in headers. */
-typedef struct {
-	uint64_t         capcode;
-	uint32_t         retrieval_num;
-	int              total_fragments;
-	int              next_fragment_idx;     /* next fragment to transmit */
-	int              next_tx_repeat;        /* next transmission repeat (1-based) */
-	int              alpha_used;            /* continuing frames used so far */
-	int              alpha_max;             /* max continuing frames = 2^m - 1 */
-	uint32_t         collapse_frame;        /* the Collapse_Aligned_Frame that started this burst */
-} flex_collapse_frag_state_t;
-
-/* Check if a frame is collapse-aligned for a given capcode.
- * Returns 1 if frame_number mod 2^m == assigned_frame mod 2^m.
- * When collapse <= 0, every frame is "aligned" (return 1). */
-static inline int is_collapse_aligned(uint32_t frame_number,
-                                      uint32_t assigned_frame,
-                                      int collapse)
-{
-	if (collapse <= 0)
-		return 1; /* no collapse — every frame is "aligned" */
-	uint32_t period = 1U << collapse;
-	return (frame_number % period) == (assigned_frame % period);
-}
-
 /* Find the split messages under way: a fragment is next when it was not sent
  * and the one before it was, or is no longer in the queue.  Only messages of
  * the polarity that is sent.  last_sent_abs is the frame of the fragment

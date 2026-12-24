@@ -45,11 +45,6 @@ uint8_t flex_n_counter_get(struct flex_tx_polarity *pol,
 /* The number flex_n_counter_get() would return, without taking it. */
 int flex_n_counter_upcoming(struct flex_tx_polarity *pol, uint64_t capcode, int max_number);
 
-/* Look up the current N value for capcode WITHOUT advancing.
- * Returns the current N (0-63), or -1 if capcode not in table.
- * Moves entry to LRU head (it was recently referenced). */
-int flex_n_counter_peek(struct flex_tx_polarity *pol, uint64_t capcode);
-
 /* Set the N counter for capcode to a specific value (0-63).
  * Creates the entry if it doesn't exist.  Moves to LRU head.
  * Use when an explicit msgnum= is provided via FIFO to keep

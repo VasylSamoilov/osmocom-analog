@@ -201,20 +201,6 @@ int flex_n_counter_upcoming(flex_tx_polarity_t *pol, uint64_t capcode, int max_n
 	return n_after(hash_find(pol, capcode), max_number);
 }
 
-int flex_n_counter_peek(flex_tx_polarity_t *pol, uint64_t capcode)
-{
-	flex_n_counter_t *e = hash_find(pol, capcode);
-
-	if (!e)
-		return -1;
-
-	/* Move to LRU head (recently referenced) */
-	lru_remove(pol, e);
-	lru_push_head(pol, e);
-
-	return (int)e->n_value;
-}
-
 void flex_n_counter_set(flex_tx_polarity_t *pol,
 			uint64_t capcode, uint32_t abs_frame, uint8_t value)
 {

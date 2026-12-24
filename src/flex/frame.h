@@ -154,12 +154,6 @@ static inline int flex_subframe_offset(int num_transmissions, int subframe_index
  * fragment can be 128 Frames (equivalent to 4 minutes) or less." */
 #define FLEX_FRAG_INTERVAL_SHARED	128
 
-/* Max subframes per frame (4x transmission) */
-#define FLEX_MAX_FRAG_SLOTS		4
-
-/* Max tracked collapse-cycle fragment streams */
-#define FLEX_MAX_COLLAPSE_STATE		32
-
 /* ===== Emergency Re-Synchronization ===== */
 
 /* Default ERS cycle count.
@@ -2313,12 +2307,6 @@ typedef struct flex_phase_data {
 
 /* ===== Public API ===== */
 
-/* Encode a complete FLEX frame (ERS + sync + FIW + data + interleave).
- * Returns bytes written to buffer, or 0 on error (with *error set). */
-size_t flex_encode_frame(uint64_t capcode, int msg_type,
-			 const char *message, uint8_t *buffer,
-			 size_t buffer_size, int *error);
-
 /* Initialize frame params with defaults matching current one-shot behavior */
 void flex_frame_params_default(flex_frame_params_t *params);
 
@@ -2356,17 +2344,6 @@ int flex_capcode_valid(uint64_t capcode);
 
 /* Temporary address encoding (§3.8.2.3) */
 uint32_t flex_encode_temp_address(uint32_t temp_addr);
-
-/* Network address encoding.
- * Encodes a network (NID) address word from the raw address value.
- * addr_offset: offset within the network range (0 to FLEX_ADDR_NETWORK_MAX - FLEX_ADDR_NETWORK_MIN).
- * Returns the encoded 32-bit BCH codeword, or 0 on invalid offset. */
-uint32_t flex_encode_network_address(uint32_t addr_offset);
-
-/* Operator messaging address encoding.
- * Encodes an operator messaging address word from the sub-type LSB (0x00-0x0F).
- * Returns the encoded 32-bit BCH codeword, or 0 on invalid sub-type. */
-uint32_t flex_encode_oper_msg_address(uint32_t subtype_lsb);
 
 /* Individual encoding functions (exposed for testing) */
 uint32_t flex_encode_word(uint32_t dw);
@@ -2494,8 +2471,6 @@ size_t flex_encode_data(const flex_frame_msg_t *msgs, int msg_count,
  * padding word of a last fragment that ends exactly at a word end. */
 int flex_binary_data_words(const char *data, int len, int blocking, int last_fragment);
 
-/* Text utilities */
-const char *flex_print_message(const char *message, int message_length);
 int flex_scan_message(const char *message_input, int message_input_length,
 		      char *message_output, int message_output_length);
 
