@@ -1704,7 +1704,7 @@ int flex_binary_data_words(const char *data, int len, int blocking, int last_fra
 }
 
 /* Words of the body of a message, -1 if it cannot be sent.  It is known before the encoding, to see what fits in the frame. */
-static int estimate_msg_words(const flex_frame_msg_t *msg)
+int flex_body_length(const flex_frame_msg_t *msg)
 {
 	int is_last = flex_is_last_part(msg), length, bits, words;
 
@@ -2112,7 +2112,7 @@ static int flex_count_words(const flex_frame_msg_t *msg, flex_msg_words_t *size)
 		size->vector = 0;
 		return 1;
 	}
-	body = estimate_msg_words(msg);
+	body = flex_body_length(msg);
 	if (body < 0) {
 		LOGP(DFLEX, LOGL_ERROR,
 		     "TX: rejecting invalid message for capcode %" PRIu64

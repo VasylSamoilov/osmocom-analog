@@ -29,6 +29,7 @@
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
+#include <osmocom/core/utils.h>
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
 #include "../libmobile/call.h"
@@ -221,6 +222,85 @@ static uint32_t flex_compute_hex_signature(const char *data, int len)
 	return (~sum) & 0xFF;
 }
 
+/* Log the address of a new message, with a warning if it is not one that a user may have (STD-43A table 3.8.1-1) */
+static void flex_log_capcode(uint64_t capcode, enum flex_msg_type msg_type)
+{
+	enum flex_addr_type special = flex_capcode_special_type(capcode);
+	uint32_t aw = (uint32_t)(capcode + FLEX_SHORT_ADDR_OFFSET);
+	const char *detail;
+
+	if (special == FLEX_ADDR_TEMPORARY)
+		LOGP(DFLEX, LOGL_INFO, "Creating msg instance to page capcode '%" PRIu64 "' (%s G=%u) / type '%s'.\n",
+		     capcode, flex_capcode_type_name(capcode), flex_temp_addr_slot(aw), flex_msg_type_name(msg_type));
+	else
+		LOGP(DFLEX, LOGL_INFO, "Creating msg instance to page capcode '%" PRIu64 "' (%s) / type '%s'.\n",
+		     capcode, flex_capcode_type_name(capcode), flex_msg_type_name(msg_type));
+
+	if (!flex_capcode_is_special(capcode))
+		return;
+	if (special == FLEX_ADDR_OPER_MSG) {
+		LOGP(DFLEX, LOGL_NOTICE,
+		     "Warning: capcode %" PRIu64 " is special address %s/%s (aw=0x%05X) — not a user-assignable capcode.\n",
+		     capcode, flex_addr_type_name(special),
+		     flex_oper_msg_subtype_name(aw), aw);
+	} else if (special == FLEX_ADDR_TEMPORARY) {
+		LOGP(DFLEX, LOGL_NOTICE,
+		     "Warning: capcode %" PRIu64 " is Temporary group slot %u (aw=0x%05X).\n",
+		     capcode, flex_temp_addr_slot(aw), aw);
+	} else {
+		detail = flex_special_addr_detail(aw);
+		LOGP(DFLEX, LOGL_NOTICE,
+		     "Warning: capcode %" PRIu64 " is special address %s (aw=0x%05X) — %s.\n",
+		     capcode, flex_addr_type_name(special), aw,
+		     detail ? detail : "not a user-assignable capcode");
+	}
+}
+
+/* Log a message that was put in the queue */
+static void flex_log_enqueued(const flex_msg_t *msg)
+{
+	switch (msg->msg_type) {
+	case FLEX_MSG_TYPE_SECURE:
+		LOGP(DFLEX, LOGL_INFO,
+		     "Enqueue: capcode=%" PRIu64 " type=secure subtype=%s len=%d\n",
+		     msg->capcode,
+		     (msg->secure_encoding == 0) ? "alpha" : "binary",
+		     msg->data_length);
+		break;
+	case FLEX_MSG_TYPE_SPECIAL_NUM:
+		LOGP(DFLEX, LOGL_INFO,
+		     "Enqueue: capcode=%" PRIu64 " type=special_num len=%d\n",
+		     msg->capcode, msg->data_length);
+		break;
+	case FLEX_MSG_TYPE_NUMBERED_NUM:
+	case FLEX_MSG_TYPE_NUMBERED_SPECIAL:
+		LOGP(DFLEX, LOGL_INFO,
+		     "Enqueue: capcode=%" PRIu64 " type=%s msgnum=%d len=%d\n",
+		     msg->capcode, flex_msg_type_name(msg->msg_type),
+		     msg->numbered_msgnum,
+		     msg->data_length);
+		break;
+	default:
+		break;
+	}
+	LOGP(DFLEX, LOGL_DEBUG,
+	     "Enqueue: capcode=%" PRIu64 " polarity=%s queue_depth=%d\n",
+	     msg->capcode,
+	     (msg->polarity < 0) ? "inverted" : "normal",
+	     msg->flex->tx_pol[pol_index(msg->polarity)].msg_count);
+}
+
+/* Start the transmitter if it is idle, first with the emergency resynchronization if it was not sent yet */
+static void flex_start_sending(flex_t *flex)
+{
+	if (flex->state != FLEX_STATE_IDLE)
+		flex_display_status();
+	else if (flex->network_mode ? !flex->sched_ers_done : !flex->no_ers)
+		flex_trigger_ers(flex);
+	else
+		flex_new_state(flex, flex->network_mode ? FLEX_STATE_NET_FRAME : FLEX_STATE_MESSAGE);
+}
+
 /*
  * Create msg instance.
  */
@@ -228,223 +308,77 @@ flex_msg_t *flex_msg_create(flex_t *flex, uint64_t capcode,
 			    enum flex_msg_type msg_type,
 			    const char *data, int data_length)
 {
+	double polarity = flex->default_polarity ? flex->default_polarity : FLEX_DEFAULT_POLARITY;
+	int pi = pol_index(polarity);
 	flex_msg_t *msg;
 
-	{
-		const char *type_name = flex_capcode_type_name(capcode);
-		if (flex_capcode_special_type(capcode) == FLEX_ADDR_TEMPORARY) {
-			uint32_t aw = (uint32_t)(capcode + FLEX_SHORT_ADDR_OFFSET);
-			LOGP(DFLEX, LOGL_INFO, "Creating msg instance to page capcode '%" PRIu64 "' (%s G=%u) / type '%s'.\n",
-			     capcode, type_name, flex_temp_addr_slot(aw), flex_msg_type_name(msg_type));
-		} else {
-			LOGP(DFLEX, LOGL_INFO, "Creating msg instance to page capcode '%" PRIu64 "' (%s) / type '%s'.\n",
-			     capcode, type_name, flex_msg_type_name(msg_type));
-		}
+	flex_log_capcode(capcode, msg_type);
+
+	/* a message may get another polarity later, but the queue of the default one is checked */
+	if (flex->tx_pol[pi].msg_count >= FLEX_MSG_QUEUE_MAX) {
+		LOGP(DFLEX, LOGL_NOTICE,
+		     "Queue overflow: polarity=%s depth=%d, rejecting capcode=%" PRIu64 "\n",
+		     (pi == FLEX_POL_INVERTED) ? "inverted" : "normal",
+		     flex->tx_pol[pi].msg_count, capcode);
+		return NULL;
+	}
+	/* the encoding of secure data is not known here, the caller checks it */
+	if (flex_msg_validate(msg_type, data, data_length, 0)) {
+		LOGP(DFLEX, LOGL_NOTICE,
+		     "Rejecting capcode %" PRIu64 " type=%s: invalid payload (len=%d).\n",
+		     capcode, flex_msg_type_name(msg_type), data_length);
+		return NULL;
 	}
 
-	/* Warn if capcode falls in a special protocol address range.
-	 * These are not user-assignable per Table 3.8.1-1 but we allow
-	 * them through for testing and protocol experimentation. */
-	if (flex_capcode_is_special(capcode)) {
-		enum flex_addr_type stype = flex_capcode_special_type(capcode);
-		uint32_t aw = (uint32_t)(capcode + FLEX_SHORT_ADDR_OFFSET);
-		if (stype == FLEX_ADDR_OPER_MSG)
-			LOGP(DFLEX, LOGL_NOTICE,
-			     "Warning: capcode %" PRIu64 " is special address %s/%s (aw=0x%05X) — not a user-assignable capcode.\n",
-			     capcode, flex_addr_type_name(stype),
-			     flex_oper_msg_subtype_name(aw), aw);
-		else if (stype == FLEX_ADDR_TEMPORARY)
-			LOGP(DFLEX, LOGL_NOTICE,
-			     "Warning: capcode %" PRIu64 " is Temporary group slot %u (aw=0x%05X).\n",
-			     capcode, flex_temp_addr_slot(aw), aw);
-		else
-			LOGP(DFLEX, LOGL_NOTICE,
-			     "Warning: capcode %" PRIu64 " is special address %s (aw=0x%05X) — %s.\n",
-			     capcode, flex_addr_type_name(stype), aw,
-			     flex_special_addr_detail(aw) ? flex_special_addr_detail(aw) : "not a user-assignable capcode");
-	}
-
-	/* Queue overflow protection: check per-polarity depth limit.
-	 * Use the per-polarity msg_count for O(1) check.
-	 * At this point the message's polarity isn't set yet — use
-	 * the default polarity.  The actual polarity may be overridden
-	 * later by FIFO options, but the default is the best estimate. */
-	{
-		int pi = pol_index(flex->default_polarity ? flex->default_polarity : FLEX_DEFAULT_POLARITY);
-		if (flex->tx_pol[pi].msg_count >= FLEX_MSG_QUEUE_MAX) {
-			LOGP(DFLEX, LOGL_NOTICE,
-			     "Queue overflow: polarity=%s depth=%d, rejecting capcode=%" PRIu64 "\n",
-			     (pi == FLEX_POL_INVERTED) ? "inverted" : "normal",
-			     flex->tx_pol[pi].msg_count, capcode);
-			return NULL;
-		}
-	}
-
-	/* create */
 	msg = calloc(1, sizeof(*msg));
 	if (!msg) {
 		LOGP(DFLEX, LOGL_ERROR, "No mem!\n");
 		abort();
 	}
-
-	/* Validate payload before enqueuing — reject messages that would
-	 * cause encoding errors at frame time and block the entire queue.
-	 * Note: secure_encoding is not yet known here (set by caller after
-	 * create), so secure binary validation must happen at the call site. */
-	{
-		int verr = flex_msg_validate(msg_type, data, data_length, 0);
-		if (verr) {
-			LOGP(DFLEX, LOGL_NOTICE,
-			     "Rejecting capcode %" PRIu64 " type=%s: invalid payload (len=%d).\n",
-			     capcode, flex_msg_type_name(msg_type), data_length);
-			free(msg);
-			return NULL;
-		}
-	}
-
 	if ((size_t)data_length > sizeof(msg->data)) {
 		LOGP(DFLEX, LOGL_ERROR, "Text too long!\n");
 		data_length = sizeof(msg->data);
 	}
-
-	/* init */
+	msg->flex = flex;
 	msg->capcode = capcode;
 	msg->msg_type = msg_type;
 	if (data && data_length > 0)
 		memcpy(msg->data, data, data_length);
 	msg->data_length = data_length;
 
-	/* per-message parameter defaults (use flex->default_polarity from CLI -P) */
+	/* what is not 0 by default */
 	msg->speed = 1600;
 	msg->modulation_type = FLEX_MOD_2FSK;
-	msg->polarity = flex->default_polarity ? flex->default_polarity : FLEX_DEFAULT_POLARITY;
-
-	/* Apply fixed-mode polarity if set (CLI --fixed-polarity).
-	 * This overrides the default and any per-message setting. */
-	if (flex->fixed_polarity != 0.0)
-		msg->polarity = flex->fixed_polarity;
-	msg->priority = 0;
-	msg->is_temp_group = 0;
+	msg->polarity = (flex->fixed_polarity != 0.0) ? flex->fixed_polarity : polarity;
 	msg->temp_delivery_slot = -1;
-	msg->source_id[0] = '\0';
 	msg->short_msg_type = FLEX_SMSG_TYPE_NUMERIC;
-	msg->short_msg_source = 0;
-	msg->short_msg_number = 0;
-	msg->short_msg_r = 0;
 	msg->blocking_length = flex->default_blocking_length;
-	msg->hex_display_rtl = 0;
-	msg->hex_header_msg = 0;
-	msg->hex_status_info = 0;
-	msg->mail_drop = 0;
 	msg->phase = -1;
-
-	/* secure / numbered numeric defaults */
-	msg->secure_subtype = 0;
-	msg->secure_encoding = 0;
-	msg->numbered_r = 1;	/* retransmission scheduler sets R=0
-				 * on retransmissions with same N */
-	/* S flag derived from message type:
-	 *   NUMBERED_NUM     (nnumeric) → S=0: standard digit display
-	 *   NUMBERED_SPECIAL (nspecial) → S=1: ID-ROM display (like special/V=100)
-	 * Both use V=111 on the wire; S is the only difference. */
+	msg->numbered_r = 1;
+	/* both numbered types have the same vector, the flag S tells the special one */
 	msg->numbered_s = (msg_type == FLEX_MSG_TYPE_NUMBERED_SPECIAL) ? 1 : 0;
 	msg->numbered_msgnum = -1;
+	msg->fragment_tx_phase = -1;
+	msg->retransmit_interval = 128;
+	msg->assigned_n = -1;
 
-	/* fragmentation state defaults */
-	msg->fragment_index = 0;
-	msg->total_fragments = 0;
-	msg->retrieval_num = 0;
-	msg->fragment_tx_phase = -1; /* not yet transmitted */
-
-	/* Pre-compute message signature from raw text.
-	 * This covers the entire message before any fragmentation.
-	 * For alpha: 7-bit sig excluding ETX.
-	 * For hex: 8-bit sig over data bytes.
-	 * Secure messages are computed later (encoding not known yet). */
+	/* The signature of the whole text, before it is split.  That of a secure message is made when its encoding is known. */
 	if (msg_type == FLEX_MSG_TYPE_ALPHA)
 		msg->precomputed_sig = flex_compute_alpha_signature(msg->data, msg->data_length);
 	else if (msg_type == FLEX_MSG_TYPE_HEX)
 		msg->precomputed_sig = flex_compute_hex_signature(msg->data, msg->data_length);
 	else
-		msg->precomputed_sig = 0xFFFFFFFF; /* not applicable or computed later */
+		msg->precomputed_sig = 0xFFFFFFFF;
 
-	/* retransmission scheduling defaults */
-	msg->retransmit_max = 0;
-	msg->retransmit_count = 0;
-	msg->retransmit_interval = 128;
-	msg->send_delay = 0;
-	msg->next_send_frame = 0;
-	msg->assigned_n = -1;
-	msg->assigned_r = 0;
-
-	/* link to tail of list (legacy global queue) — O(1) via tail pointer */
-	msg->flex = flex;
-	if (flex->msg_list_tail) {
+	if (flex->msg_list_tail)
 		flex->msg_list_tail->next = msg;
-	} else {
+	else
 		flex->msg_list = msg;
-	}
 	flex->msg_list_tail = msg;
+	flex->tx_pol[pol_index(msg->polarity)].msg_count++;
 
-	/* Also link to per-polarity queue (new scheduler path).
-	 * Both lists share the same flex_msg_t nodes — the per-polarity
-	 * list uses a separate linkage via the same ->next pointer,
-	 * so for now we just track the count.  Full migration to
-	 * per-polarity-only lists happens in task 6+. */
-	{
-		int pi = pol_index(msg->polarity);
-		flex->tx_pol[pi].msg_count++;
-	}
-
-	/* Type-specific enqueue logging */
-	switch (msg_type) {
-	case FLEX_MSG_TYPE_SECURE:
-		LOGP(DFLEX, LOGL_INFO,
-		     "Enqueue: capcode=%" PRIu64 " type=secure subtype=%s len=%d\n",
-		     capcode,
-		     (msg->secure_encoding == 0) ? "alpha" : "binary",
-		     data_length);
-		break;
-	case FLEX_MSG_TYPE_SPECIAL_NUM:
-		LOGP(DFLEX, LOGL_INFO,
-		     "Enqueue: capcode=%" PRIu64 " type=special_num len=%d\n",
-		     capcode, data_length);
-		break;
-	case FLEX_MSG_TYPE_NUMBERED_NUM:
-	case FLEX_MSG_TYPE_NUMBERED_SPECIAL:
-		LOGP(DFLEX, LOGL_INFO,
-		     "Enqueue: capcode=%" PRIu64 " type=%s msgnum=%d len=%d\n",
-		     capcode, flex_msg_type_name(msg->msg_type),
-		     msg->numbered_msgnum,
-		     data_length);
-		break;
-	default:
-		break;
-	}
-
-	/* Log polarity assignment at DEBUG level (Req 11.3) */
-	LOGP(DFLEX, LOGL_DEBUG,
-	     "Enqueue: capcode=%" PRIu64 " polarity=%s queue_depth=%d\n",
-	     capcode,
-	     (msg->polarity < 0) ? "inverted" : "normal",
-	     flex->tx_pol[pol_index(msg->polarity)].msg_count);
-
-	/* kick transmitter */
-	if (flex->state == FLEX_STATE_IDLE) {
-		if (flex->network_mode) {
-			if (flex->sched_ers_done)
-				flex_new_state(flex, FLEX_STATE_NET_FRAME);
-			else
-				flex_trigger_ers(flex);
-		} else {
-			if (flex->no_ers)
-				flex_new_state(flex, FLEX_STATE_MESSAGE);
-			else
-				flex_trigger_ers(flex);
-		}
-	} else
-		flex_display_status();
-
+	flex_log_enqueued(msg);
+	flex_start_sending(flex);
 	return msg;
 }
 
@@ -543,6 +477,35 @@ static void flex_tg_free_slot(flex_t *flex, int pol, int slot)
 	memset(&flex->tx_pol[pol].tx_temp[slot], 0, sizeof(flex->tx_pol[pol].tx_temp[slot]));
 }
 
+/* The first frame at or after the given one in which a pager listens: its frame in each 2^collapse */
+static uint32_t flex_tg_setup_frame(uint64_t capcode, int collapse, uint32_t earliest, uint32_t *assigned_frame)
+{
+	flex_capcode_sched_t sched;
+	uint32_t period = (collapse > 0) ? 1U << collapse : 1;
+
+	flex_scheduler_capcode_info(capcode, &sched);
+	*assigned_frame = sched.assigned_frame;
+	return earliest + (sched.assigned_frame + period - earliest % period) % period;
+}
+
+/* Create a message of a group call for a certain frame */
+static flex_msg_t *flex_tg_create_msg(flex_t *flex, uint64_t capcode, enum flex_msg_type type, const char *data, int length,
+				      int speed, int modulation_type, double polarity, int phase, uint32_t frame)
+{
+	flex_msg_t *msg = flex_msg_create(flex, capcode, type, data, length);
+
+	if (!msg)
+		return NULL;
+	msg->speed = speed;
+	msg->modulation_type = modulation_type;
+	flex_msg_set_polarity(msg, polarity);
+	msg->pinned = 1;
+	if (phase >= 0)
+		msg->phase = phase;
+	msg->next_send_frame = frame;
+	return msg;
+}
+
 /*
  * Enqueue a temporary group message.
  *
@@ -569,16 +532,12 @@ int flex_tempgroup_enqueue(flex_t *flex, const uint64_t *capcodes,
 			   double polarity, int priority, int phase,
 			   int mail_drop, char *why, size_t why_len)
 {
-	int slot, i, pol;
-	uint32_t target_frame;
+	uint32_t setup_abs[FLEX_TEMP_GROUP_MAX_MEMBERS];	/* frame of each setup, counted on */
+	uint32_t first_setup_abs = UINT32_MAX, last_setup_abs = 0, last_repeat_abs = 0, delivery_abs, now, assigned, instruction;
+	int pol = pol_index(polarity), slot, collapse, i;
 	flex_frame_time_t ft;
-	uint32_t abs_frame;
-	/* Per-pager: absolute frame when SETUP should be sent */
-	uint32_t setup_abs[FLEX_TEMP_GROUP_MAX_MEMBERS];
-	uint32_t first_setup_abs, last_setup_abs, delivery_abs;
-	int sys_collapse = flex->collapse;
-
-	pol = pol_index(polarity);
+	flex_msg_t *msg;
+	char text[16];
 
 	if (count <= 0 || count > FLEX_TEMP_GROUP_MAX_MEMBERS) {
 		snprintf(why, why_len,
@@ -586,7 +545,6 @@ int flex_tempgroup_enqueue(flex_t *flex, const uint64_t *capcodes,
 		     FLEX_TEMP_GROUP_MAX_MEMBERS, count);
 		return -EINVAL;
 	}
-
 	for (i = 0; i < count; i++) {
 		if (!flex_capcode_valid(capcodes[i])) {
 			snprintf(why, why_len,
@@ -595,13 +553,11 @@ int flex_tempgroup_enqueue(flex_t *flex, const uint64_t *capcodes,
 			return -EINVAL;
 		}
 	}
-
 	/* a setup for each member and the message */
 	if (flex->tx_pol[pol].msg_count + count + 1 > FLEX_MSG_QUEUE_MAX) {
 		snprintf(why, why_len, "tempgroup: no room in the queue for %d messages", count + 1);
 		return -EINVAL;
 	}
-
 	slot = flex_tg_alloc_slot(flex, pol);
 	if (slot < 0) {
 		snprintf(why, why_len,
@@ -610,133 +566,54 @@ int flex_tempgroup_enqueue(flex_t *flex, const uint64_t *capcodes,
 		return -EINVAL;
 	}
 
-	if (flex_scheduler_get_time(flex, &ft) < 0) {
-		abs_frame = 0;
-	} else {
-		abs_frame = ft.number;
+	/* The setup of each member is in a frame in which it listens, and is repeated in the next ones with multiple
+	 * transmission */
+	now = (flex_scheduler_get_time(flex, &ft) < 0) ? 0 : ft.number;
+	for (i = 0; i < count; i++) {
+		collapse = (collapses && collapses[i] >= 0) ? collapses[i] : flex->collapse;
+		setup_abs[i] = flex_tg_setup_frame(capcodes[i], collapse, now + FLEX_TG_QUEUE_LEAD, &assigned);
+		first_setup_abs = OSMO_MIN(first_setup_abs, setup_abs[i]);
+		last_setup_abs = OSMO_MAX(last_setup_abs, setup_abs[i]);
+		last_repeat_abs = OSMO_MAX(last_repeat_abs,
+				      setup_abs[i] + (uint32_t)(flex->num_transmissions - 1) * ((collapse > 0) ? 1U << collapse : 1));
+		LOGP(DFLEX, LOGL_INFO,
+		     "TX: tempgroup SETUP[%d] cap=%" PRIu64 " collapse=%d "
+		     "assigned_frame=%u pinned_frame=%u (abs=%u)\n",
+		     i, capcodes[i], collapse, assigned,
+		     setup_abs[i] % 128, setup_abs[i]);
 	}
-
-	/* --- Compute exact absolute frame for each SETUP ---
-	 *
-	 * Each SETUP must land on a collapse-aligned frame for its capcode.
-	 * We find the first such frame at or after (abs_frame + lead).
-	 * All arithmetic is in absolute frame space to avoid wrap issues. */
-	{
-		uint32_t earliest_abs = abs_frame + FLEX_TG_QUEUE_LEAD;
-
-		first_setup_abs = UINT32_MAX;
-		last_setup_abs = 0;
-
-		for (i = 0; i < count; i++) {
-			flex_capcode_sched_t sched;
-			int m;
-			uint32_t period, target, frame_mod;
-
-			flex_scheduler_capcode_info(capcodes[i], &sched);
-			m = (collapses && collapses[i] >= 0) ? collapses[i] : sys_collapse;
-
-			if (m <= 0) {
-				/* collapse=0: any frame is valid */
-				setup_abs[i] = earliest_abs;
-			} else {
-				/* Find first frame >= earliest_abs where
-				 * (frame % 128) % period == assigned_frame % period */
-				period = 1U << m;
-				target = sched.assigned_frame % period;
-				frame_mod = (earliest_abs % 128) % period;
-
-				if (frame_mod <= target)
-					setup_abs[i] = earliest_abs + (target - frame_mod);
-				else
-					setup_abs[i] = earliest_abs + (period - frame_mod + target);
-			}
-
-			if (setup_abs[i] < first_setup_abs)
-				first_setup_abs = setup_abs[i];
-			if (setup_abs[i] > last_setup_abs)
-				last_setup_abs = setup_abs[i];
-
-			LOGP(DFLEX, LOGL_INFO,
-			     "TX: tempgroup SETUP[%d] cap=%" PRIu64 " collapse=%d "
-			     "assigned_frame=%u pinned_frame=%u (abs=%u)\n",
-			     i, capcodes[i], m, sched.assigned_frame,
-			     setup_abs[i] % 128, setup_abs[i]);
-		}
-	}
-
-	/* --- Compute frame N (DELIVERY) ---
-	 *
-	 * The delivery frame must be AFTER the last actual transmission
-	 * of ALL SETUPs.  With num_transmissions > 1, each SETUP is
-	 * retransmitted on successive collapse-aligned frames:
-	 *   last_tx_for_member_i = setup_abs[i] + (num_tx - 1) * 2^collapse_i
-	 *
-	 * Per §5.2.1: "The Frame in which the Temporary Address is
-	 * transmitted is any Frame except the first subsequent Frame
-	 * after the multiple transmission for the page including the
-	 * Short Instruction Vector is completed."
-	 *
-	 * Algorithm:
-	 *   1. Compute actual_last_setup = max over all members of
-	 *      setup_abs[i] + (num_tx - 1) * 2^collapse_i
-	 *   2. Delivery = actual_last_setup + 2 (skip one frame per §5.2.1) */
-	{
-		uint32_t actual_last_setup_abs = 0;
-
-		for (i = 0; i < count; i++) {
-			int m = (collapses && collapses[i] >= 0) ? collapses[i] : sys_collapse;
-			uint32_t period = (m > 0) ? (1U << m) : 1;
-			uint32_t last_tx = setup_abs[i]
-					 + (uint32_t)(flex->num_transmissions - 1) * period;
-			if (last_tx > actual_last_setup_abs)
-				actual_last_setup_abs = last_tx;
-		}
-
-		delivery_abs = actual_last_setup_abs + 2;
-	}
-	target_frame = delivery_abs % 128;
-
-	/* First DELIVERY must start within 128 frames of first SETUP */
+	/* The message is not in the frame right after the last setup (STD-43A 5.2.1), and less than 128 frames after the first */
+	delivery_abs = last_repeat_abs + 2;
 	if (delivery_abs - first_setup_abs > 127) {
 		snprintf(why, why_len,
 		     "tempgroup DELIVERY frame %u exceeds 128-frame limit "
 		     "from first SETUP (span=%u)",
-		     target_frame, delivery_abs - first_setup_abs);
+		     delivery_abs % 128, delivery_abs - first_setup_abs);
 		flex_tg_free_slot(flex, pol, slot);
 		return -EINVAL;
 	}
-
 	LOGP(DFLEX, LOGL_INFO,
 	     "TX: tempgroup schedule: first_setup=%u last_setup=%u "
 	     "delivery(N)=%u (abs=%u) slot=%d\n",
 	     first_setup_abs % 128, last_setup_abs % 128,
-	     target_frame, delivery_abs, slot);
+	     delivery_abs % 128, delivery_abs, slot);
 
-	/* --- Populate slot --- */
 	flex->tx_pol[pol].tx_temp[slot].state = FLEX_TG_SETUP;
 	flex->tx_pol[pol].tx_temp[slot].count = count;
 	flex->tx_pol[pol].tx_temp[slot].setups_sent = 0;
-	flex->tx_pol[pol].tx_temp[slot].target_frame = target_frame;
-	flex->tx_pol[pol].tx_temp[slot].setup_abs = abs_frame;
+	flex->tx_pol[pol].tx_temp[slot].target_frame = delivery_abs % 128;
+	flex->tx_pol[pol].tx_temp[slot].setup_abs = now;
 	for (i = 0; i < count; i++)
 		flex->tx_pol[pol].tx_temp[slot].capcodes[i] = capcodes[i];
 
-	/* --- Create SETUP messages, each pinned to its frame --- */
+	/* The setup is a short instruction with the frame and the temporary address of the message */
+	instruction = FLEX_INSTR_TYPE_TEMP_ADDR & FLEX_INSTR_TYPE_MASK;
+	instruction |= (delivery_abs % 128 & FLEX_INSTR_FRAME_MASK) << FLEX_INSTR_FRAME_SHIFT;
+	instruction |= ((uint32_t)slot & FLEX_INSTR_SLOT_MASK) << FLEX_INSTR_SLOT_SHIFT;
+	snprintf(text, sizeof(text), "%u", instruction);
 	for (i = 0; i < count; i++) {
-		uint32_t idata = 0;
-		char ibuf[16];
-		flex_msg_t *msg;
-
-		idata = (FLEX_INSTR_TYPE_TEMP_ADDR & FLEX_INSTR_TYPE_MASK);
-		idata |= ((uint32_t)target_frame & FLEX_INSTR_FRAME_MASK)
-			 << FLEX_INSTR_FRAME_SHIFT;
-		idata |= ((uint32_t)slot & FLEX_INSTR_SLOT_MASK)
-			 << FLEX_INSTR_SLOT_SHIFT;
-
-		snprintf(ibuf, sizeof(ibuf), "%u", idata);
-		msg = flex_msg_create(flex, capcodes[i],
-				      FLEX_MSG_TYPE_INSTRUCTION,
-				      ibuf, (int)strlen(ibuf));
+		msg = flex_tg_create_msg(flex, capcodes[i], FLEX_MSG_TYPE_INSTRUCTION, text, (int)strlen(text),
+					 speed, modulation_type, polarity, phase, setup_abs[i]);
 		if (!msg) {
 			snprintf(why, why_len,
 			     "tempgroup SETUP failed for cap=%" PRIu64,
@@ -744,60 +621,32 @@ int flex_tempgroup_enqueue(flex_t *flex, const uint64_t *capcodes,
 			flex_tg_free_slot(flex, pol, slot);
 			return -EINVAL;
 		}
-		msg->speed = speed;
-		msg->modulation_type = modulation_type;
-		flex_msg_set_polarity(msg, polarity);
-		msg->pinned = 1;
-		if (phase >= 0)
-			msg->phase = phase;
-
-		/* Pin to exact frame */
-		msg->next_send_frame = setup_abs[i];
-
 		LOGP(DFLEX, LOGL_INFO,
 		     "TX: SETUP slot=%d N=%u cap=%" PRIu64 " (%d/%d) "
 		     "idata=0x%04X pinned_abs=%u\n",
-		     slot, target_frame, capcodes[i], i + 1, count,
-		     idata, setup_abs[i]);
+		     slot, delivery_abs % 128, capcodes[i], i + 1, count,
+		     instruction, setup_abs[i]);
 	}
 
-	/* --- Create single DELIVERY message, pinned to frame N --- */
-	{
-		flex_msg_t *msg;
-		uint64_t delivery_capcode = (uint64_t)(FLEX_ADDR_TEMPORARY_MIN
-					    + (uint32_t)slot)
-					    - FLEX_SHORT_ADDR_OFFSET;
-
-		msg = flex_msg_create(flex, delivery_capcode, msg_type, data, data_length);
-		if (!msg) {
-			snprintf(why, why_len,
-			     "tempgroup DELIVERY creation failed for slot=%d", slot);
-			flex_tg_free_slot(flex, pol, slot);
-			return -EINVAL;
-		}
-		msg->speed = speed;
-		msg->modulation_type = modulation_type;
-		flex_msg_set_polarity(msg, polarity);
-		msg->priority = priority;
-		msg->temp_delivery_slot = slot;
-		msg->pinned = 1;
-		msg->mail_drop = mail_drop;
-		if (phase >= 0)
-			msg->phase = phase;
-
-		/* Pin to frame N */
-		msg->next_send_frame = delivery_abs;
-		msg->send_delay = (int)(delivery_abs - abs_frame);
-
-		flex->tx_pol[pol].tx_temp[slot].delivery_msg = msg;
-
-		LOGP(DFLEX, LOGL_INFO,
-		     "TX: DELIVERY queued slot=%d N=%u type=%s members=%d "
-		     "len=%d pinned_abs=%u\n",
-		     slot, target_frame, flex_msg_type_name(msg_type),
-		     count, data_length, delivery_abs);
-		return pages_add(&msg->page, msg);
+	msg = flex_tg_create_msg(flex, (uint64_t)(FLEX_ADDR_TEMPORARY_MIN + (uint32_t)slot) - FLEX_SHORT_ADDR_OFFSET,
+				 msg_type, data, data_length, speed, modulation_type, polarity, phase, delivery_abs);
+	if (!msg) {
+		snprintf(why, why_len,
+		     "tempgroup DELIVERY creation failed for slot=%d", slot);
+		flex_tg_free_slot(flex, pol, slot);
+		return -EINVAL;
 	}
+	msg->priority = priority;
+	msg->temp_delivery_slot = slot;
+	msg->mail_drop = mail_drop;
+	msg->send_delay = (int)(delivery_abs - now);
+	flex->tx_pol[pol].tx_temp[slot].delivery_msg = msg;
+	LOGP(DFLEX, LOGL_INFO,
+	     "TX: DELIVERY queued slot=%d N=%u type=%s members=%d "
+	     "len=%d pinned_abs=%u\n",
+	     slot, delivery_abs % 128, flex_msg_type_name(msg_type),
+	     count, data_length, delivery_abs);
+	return pages_add(&msg->page, msg);
 }
 
 /*
@@ -1756,136 +1605,6 @@ static int flex_phase_capacity(const flex_frame_params_t *params,
 	return cap;
 }
 
-/* Estimate total word cost for a queued message (address + vector + body).
- * Mirrors estimate_msg_words() logic in frame.c but operates on flex_msg_t
- * directly (queue entry struct) rather than flex_frame_msg_t (encoder input).
- * Returns total words needed, or -1 if the message is invalid.
- *
- * Address/vector overhead:
- *   Short address (capcode ≤ 1,933,312): 1 addr + 1 vector word
- *   Long address  (capcode ≥ 2,101,249): 2 addr + 2 vector words
- *   Temp address delivery: 1 addr + 1 vector word
- *   Tone-only: address words only (no vector, no body)
- *
- * For long addresses, body word count is reduced by 1 because body[0]
- * is absorbed into the second vector word (Vy). */
-static int flex_estimate_msg_cost(const flex_msg_t *msg)
-{
-	int is_long = (msg->capcode >= FLEX_LONG_ADDR_MIN
-		       && msg->temp_delivery_slot < 0);
-	int aw = is_long ? 2 : 1;
-	int vw, bw;
-	size_t len;
-
-	if (msg->msg_type == FLEX_MSG_TYPE_TONE)
-		return aw; /* address only, no vector, no body */
-
-	vw = is_long ? 2 : 1;
-
-	/* Estimate body words based on message type and length.
-	 * Same formulas as estimate_msg_words() in frame.c. */
-	len = (msg->data_length > 0) ? (size_t)msg->data_length : 0;
-
-	switch (msg->msg_type) {
-	case FLEX_MSG_TYPE_INSTRUCTION:
-	case FLEX_MSG_TYPE_SHORT:
-		bw = 0; /* vector word only */
-		break;
-
-	case FLEX_MSG_TYPE_ALPHA: {
-		if (len == 0)
-			return -1;
-		{
-			int is_continuation = (msg->total_fragments > 1 &&
-					       msg->fragment_index > 0);
-			if (is_continuation)
-				bw = 1 + (int)((len + 2) / 3);
-			else
-				bw = 1 + (int)((len + 2 + 2) / 3);
-		}
-		break;
-	}
-
-	case FLEX_MSG_TYPE_NUMERIC: {
-		if (len == 0)
-			return -1;
-		int bits_needed = (int)len * 4 + 2;
-		bw = (bits_needed + 20) / 21;
-		if (bw > FLEX_MAX_MSG_WORDS_NUMERIC)
-			bw = FLEX_MAX_MSG_WORDS_NUMERIC;
-		if (bw < 1)
-			bw = 1;
-		break;
-	}
-
-	case FLEX_MSG_TYPE_HEX: {
-		if (len == 0)
-			return -1;
-		int is_continuation = (msg->total_fragments > 1 &&
-				       msg->fragment_index > 0);
-		int hdr_words = is_continuation ? 1 : 2;
-		int is_last_frag = (msg->total_fragments <= 1 ||
-				    msg->fragment_index == msg->total_fragments - 1);
-		bw = hdr_words + flex_binary_data_words(msg->data, (int)len,
-				msg->blocking_length ? msg->blocking_length : 16,
-				is_last_frag);
-		break;
-	}
-
-	case FLEX_MSG_TYPE_SECURE: {
-		if (len == 0)
-			return -1;
-		if (msg->secure_encoding == 1) {
-			/* Binary encoding: same as hex */
-			/* one header word in every fragment, 1-bit characters */
-			int is_last_frag = (msg->total_fragments <= 1 ||
-					    msg->fragment_index == msg->total_fragments - 1);
-			bw = 1 + flex_binary_data_words(msg->data, (int)len, 1,
-							is_last_frag);
-		} else {
-			/* Alpha encoding */
-			/* no signature slot in secure alphanumeric */
-			bw = 1 + (int)((len + 2) / 3);
-		}
-		break;
-	}
-
-	case FLEX_MSG_TYPE_SPECIAL_NUM: {
-		if (len == 0)
-			return -1;
-		int bits_needed = (int)len * 4 + 2;
-		bw = (bits_needed + 20) / 21;
-		if (bw > FLEX_MAX_MSG_WORDS_NUMERIC)
-			bw = FLEX_MAX_MSG_WORDS_NUMERIC;
-		if (bw < 1)
-			bw = 1;
-		break;
-	}
-
-	case FLEX_MSG_TYPE_NUMBERED_NUM:
-	case FLEX_MSG_TYPE_NUMBERED_SPECIAL: {
-		if (len == 0)
-			return -1;
-		/* ceil((len*4+10)/21) — 10-bit header (K5K4 + N + R + S) */
-		int bits_needed = (int)len * 4 + FLEX_NUM_NUMBERED_SKIP_BITS;
-		bw = (bits_needed + 20) / 21;
-		if (bw > FLEX_MAX_MSG_WORDS_NUMERIC)
-			bw = FLEX_MAX_MSG_WORDS_NUMERIC;
-		if (bw < 1)
-			bw = 1;
-		break;
-	}
-
-	default:
-		return -1;
-	}
-
-	/* Long address: body[0] absorbed into Vy */
-	if (is_long && bw > 0)
-		bw--;
-
-	return aw + vw + bw;
-}
 
 /* A message in the frame that is built */
 typedef struct {
@@ -2779,6 +2498,59 @@ static flex_addr_usage_t *flex_find_usage(flex_tx_frame_t *fr, uint64_t capcode)
 	return NULL;
 }
 
+/* The message as the encoder takes it */
+static void flex_fill_frame_msg(const flex_msg_t *m, flex_frame_msg_t *fm)
+{
+	memset(fm, 0, sizeof(*fm));
+	fm->capcode = m->capcode;
+	fm->msg_type = (m->msg_type == FLEX_MSG_TYPE_NUMBERED_SPECIAL)
+		? FLEX_FRAME_MSG_TYPE_NUMBERED_NUM
+		: (int)m->msg_type;
+	fm->message = m->data;
+	fm->message_length = m->data_length;
+	fm->speed = m->speed;
+	fm->polarity = m->polarity;
+	fm->priority = m->priority;
+	fm->is_temp_group = m->is_temp_group;
+	fm->temp_delivery_slot = m->temp_delivery_slot;
+	fm->source_id = m->source_id[0] ? m->source_id : NULL;
+	fm->short_msg_type = m->short_msg_type;
+	fm->short_msg_source = m->short_msg_source;
+	fm->short_msg_number = m->short_msg_number;
+	fm->short_msg_r = m->short_msg_r;
+	fm->blocking_length = m->blocking_length;
+	fm->hex_display_rtl = m->hex_display_rtl;
+	fm->hex_header_msg = m->hex_header_msg;
+	fm->hex_status_info = m->hex_status_info;
+	fm->mail_drop = m->mail_drop;
+	fm->fragment_index = m->fragment_index;
+	fm->total_fragments = m->total_fragments;
+	fm->precomputed_sig = m->precomputed_sig;
+	fm->secure_subtype = m->secure_subtype;
+	fm->secure_encoding = m->secure_encoding;
+	fm->numbered_s = m->numbered_s;
+	fm->sysmsg_method = m->sysmsg_method;
+}
+
+/* Words that a message takes in a frame: address, vector and body.  The first word of the body of a long address is in its second
+ * vector word.  Returns -1 if the message cannot be sent. */
+static int flex_estimate_msg_cost(const flex_msg_t *msg)
+{
+	int addr_words = (msg->capcode >= FLEX_LONG_ADDR_MIN && msg->temp_delivery_slot < 0) ? 2 : 1;
+	flex_frame_msg_t fm;
+	int body;
+
+	if (msg->msg_type == FLEX_MSG_TYPE_TONE)
+		return addr_words;
+	flex_fill_frame_msg(msg, &fm);
+	body = flex_body_length(&fm);
+	if (body < 0)
+		return -1;
+	if (addr_words == 2 && body > 0)
+		body--;
+	return addr_words * 2 + body;
+}
+
 /* Put a message in the frame, if there is room for it */
 static void flex_place_message(flex_tx_frame_t *fr, flex_msg_t *msg)
 {
@@ -2966,40 +2738,6 @@ static void flex_number_frame_msg(flex_t *flex, const flex_frame_time_t *ft, fle
 	fm->alpha_r_flag = r;
 	fm->hex_r_flag = r;
 	fm->numbered_r = r;
-}
-
-/* The message as the encoder takes it */
-static void flex_fill_frame_msg(const flex_msg_t *m, flex_frame_msg_t *fm)
-{
-	memset(fm, 0, sizeof(*fm));
-	fm->capcode = m->capcode;
-	fm->msg_type = (m->msg_type == FLEX_MSG_TYPE_NUMBERED_SPECIAL)
-		? FLEX_FRAME_MSG_TYPE_NUMBERED_NUM
-		: (int)m->msg_type;
-	fm->message = m->data;
-	fm->message_length = m->data_length;
-	fm->speed = m->speed;
-	fm->polarity = m->polarity;
-	fm->priority = m->priority;
-	fm->is_temp_group = m->is_temp_group;
-	fm->temp_delivery_slot = m->temp_delivery_slot;
-	fm->source_id = m->source_id[0] ? m->source_id : NULL;
-	fm->short_msg_type = m->short_msg_type;
-	fm->short_msg_source = m->short_msg_source;
-	fm->short_msg_number = m->short_msg_number;
-	fm->short_msg_r = m->short_msg_r;
-	fm->blocking_length = m->blocking_length;
-	fm->hex_display_rtl = m->hex_display_rtl;
-	fm->hex_header_msg = m->hex_header_msg;
-	fm->hex_status_info = m->hex_status_info;
-	fm->mail_drop = m->mail_drop;
-	fm->fragment_index = m->fragment_index;
-	fm->total_fragments = m->total_fragments;
-	fm->precomputed_sig = m->precomputed_sig;
-	fm->secure_subtype = m->secure_subtype;
-	fm->secure_encoding = m->secure_encoding;
-	fm->numbered_s = m->numbered_s;
-	fm->sysmsg_method = m->sysmsg_method;
 }
 
 /* The parameters to encode one phase.  Only one phase of a frame has the block information words after the first, as

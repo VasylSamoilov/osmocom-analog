@@ -2330,6 +2330,9 @@ size_t flex_encode_frame_multi(const flex_frame_msg_t *msgs, int msg_count,
 			       uint8_t *buffer, size_t buffer_size,
 			       int *msgs_packed, int *error);
 
+/* Words of the body of a message, -1 if it cannot be sent */
+int flex_body_length(const flex_frame_msg_t *msg);
+
 /* Split a long message into fragments.
  * Returns number of fragments. */
 int flex_fragment_message(const char *message, int msg_type,
