@@ -708,653 +708,385 @@ static void rx_enter_voice(gsc_t *gsc, const gsc_rx_msg_t *msg)
 	gsc->rx_state = RX_VOICE;
 }
 
-/* Feed a recovered bit into the RX state machine.
- *
- * Three-phase approach to avoid false preamble locks on noise:
- *
- * RX_IDLE: Bits are shifted into a 46-bit register. After each bit,
- *   the register is resolved as a duplicate Golay codeword and decoded.
- *   If the decoded value matches a known preamble, we save the raw bits
- *   and transition to RX_PREAMBLE for confirmation.
- *
- * RX_PREAMBLE: We accumulate bits 46 at a time. Each complete 46-bit
- *   group is decoded and checked against the candidate preamble index.
- *   After PREAMBLE_LOCK_THRESHOLD consecutive matches, we lock: the
- *   saved raw bits are copied into rx_bit[] (with a 28-bit comma
- *   placeholder) and we transition to RX_DATA.
- *   A mismatch resets back to RX_IDLE.
- *
- * RX_DATA: Bits accumulate in rx_bit[] until end-of-transmission is
- *   detected (48+ consecutive same-value bits), then decode_batch()
- *   is called. On success or failure, we return to RX_IDLE. */
-static void fsk_receive_bit(gsc_t *gsc, uint8_t bit)
+/* Index of the preamble word in the 46 bits, -1 if they are none. *inverted: the word is inverted; NULL = not searched for. */
+static int rx_preamble_word(const uint8_t *bits, int *inverted, uint16_t *value)
 {
+	uint32_t codeword = resolve_shift_register(bits);
+	int idx = -1;
+
+	if (inverted)
+		*inverted = 0;
+	if (decode_golay(codeword, value) == 0)
+		idx = match_preamble(*value);
+	if (idx < 0 && inverted && decode_golay(codeword ^ 0x7FFFFF, value) == 0) {
+		idx = match_preamble(*value);
+		*inverted = (idx >= 0);
+	}
+	return idx;
+}
+
+/* A preamble was found: go on with its next words. An inverted preamble is that of a batch, or the polarity of the whole signal
+ * is inverted: the start code tells which one (rx_start_polarity()). */
+static void rx_enter_preamble(gsc_t *gsc, int idx, int inverted, int count, const uint8_t *bits)
+{
+	gsc->rx_state = RX_PREAMBLE;
+	gsc->rx_confirm_index = idx;
+	gsc->rx_confirm_count = count;
+	gsc->rx_batch_candidate = inverted;
+	gsc->rx_polarity_inverted = 0;
+	memcpy(gsc->rx_confirm_bits, bits, 46);
+	gsc->rx_confirm_bit_count = 0;
+	gsc->rx_shift_count = 0;
+	gsc->rx_bit_num = 0;
+	gsc->rx_no_transition = 0;
+}
+
+/* The 75 Hz pattern of a transmission without coded preamble ended: its last bits and those that follow go to the buffer */
+static void rx_enter_nbs(gsc_t *gsc)
+{
+	int b;
+
+	LOGP_CHAN(DDSP, LOGL_INFO, "RX state: IDLE -> DATA (NBS preamble locked, %d bits).\n", gsc->rx_nbs_run);
+	/* the pattern without the bits off it that ended it */
+	golay_afc_nbs(gsc, gsc->rx_nbs_off);
+
+	gsc->rx_bit_num = 0;
+	gsc->rx_nbs_locked = 1;
+	gsc->rx_nbs_polarity_pending = gsc->rx_auto_polarity;
+	gsc->rx_preamble_index = -1;
+	gsc->rx_no_transition = 0;
+	gsc->rx_shift_count = 0;
+	gsc->rx_state = RX_DATA;
+	for (b = GSC_NBS_HANDOVER - 1; b >= 0; b--) {
+		/* their reliability is not kept: high, so that they are not changed by the soft decoder */
+		gsc->rx_bit_mag[gsc->rx_bit_num] = 1e6;
+		gsc->rx_bit[gsc->rx_bit_num++] = (gsc->rx_nbs_reg >> b) & 1;
+	}
+	rx_nbs_reset(gsc);
+}
+
+/* RX_IDLE: search for a preamble word in the last 46 bits, with --nbs also for the 75 Hz pattern */
+static void rx_idle_bit(gsc_t *gsc, uint8_t bit)
+{
+	int idx, inverted = 0;
+	uint16_t value;
+
+	if (gsc->nbs && rx_nbs_bit(gsc, bit)) {
+		rx_enter_nbs(gsc);
+		return;
+	}
+
+	if (gsc->rx_shift_count == 46)
+		memmove(gsc->rx_shift, gsc->rx_shift + 1, 45);
+	else
+		gsc->rx_shift_count++;
+	gsc->rx_shift[gsc->rx_shift_count - 1] = bit;
+	if (gsc->rx_shift_count < 46)
+		return;
+
+	idx = rx_preamble_word(gsc->rx_shift, gsc->rx_auto_polarity ? &inverted : NULL, &value);
+	if (idx < 0)
+		return;
+	golay_afc_preamble(gsc, value, inverted);
+	rx_enter_preamble(gsc, idx, inverted, 1, gsc->rx_shift);
+}
+
+/* RX_PREAMBLE: the same preamble word must come PREAMBLE_LOCK_THRESHOLD times, as noise gives single words */
+static void rx_preamble_bit(gsc_t *gsc, uint8_t bit)
+{
+	uint32_t codeword;
+	uint16_t value;
+
+	gsc->rx_shift[gsc->rx_confirm_bit_count++] = bit;
+	if (gsc->rx_confirm_bit_count < 46)
+		return;
+	gsc->rx_confirm_bit_count = 0;
+
+	codeword = resolve_shift_register(gsc->rx_shift);
+	if (gsc->rx_batch_candidate)
+		codeword ^= 0x7FFFFF;
+	if (decode_golay(codeword, &value) != 0 || match_preamble(value) != gsc->rx_confirm_index) {
+		rx_reset_idle(gsc);
+		return;
+	}
+	golay_afc_preamble(gsc, value, gsc->rx_batch_candidate);
+	memcpy(gsc->rx_confirm_bits + gsc->rx_confirm_count * 46, gsc->rx_shift, 46);
+	gsc->rx_confirm_count++;
+	if (gsc->rx_confirm_count < PREAMBLE_LOCK_THRESHOLD) {
+		LOGP_CHAN(DDSP, LOGL_DEBUG, "Preamble confirmation %d/%d (index %d).\n",
+			gsc->rx_confirm_count, PREAMBLE_LOCK_THRESHOLD, gsc->rx_confirm_index);
+		return;
+	}
+
+	/* the buffer starts with the rest of the preamble, decode_batch() searches it for the start code */
+	LOGP_CHAN(DDSP, LOGL_INFO, "RX state: PREAMBLE -> DATA (locked, index %d, %d codewords, %s).\n",
+		gsc->rx_confirm_index, gsc->rx_confirm_count, gsc->rx_batch_candidate ? "batch candidate" : "normal");
+	gsc->rx_bit_num = 0;
+	gsc->rx_preamble_index = gsc->rx_confirm_index;
+	gsc->rx_preamble_count = gsc->rx_confirm_count;
+	gsc->rx_no_transition = 0;
+	gsc->rx_state = RX_DATA;
+}
+
+/* The voice page ended: close its recording without the last seconds, in which the word that ended it was sent */
+static void rx_voice_end(gsc_t *gsc, const char *what, double drop)
+{
+	double duration;
+
+	if (!gsc->voice_recording) {
+		LOGP_CHAN(DDSP, LOGL_NOTICE, "Voice page ended by %s for address '%s' (not recorded).\n", what, gsc->voice_address);
+		return;
+	}
+	duration = voice_rec_close(gsc, drop + (double)gsc->rx_block_left / gsc->sender.samplerate);
+	LOGP_CHAN(DDSP, LOGL_NOTICE, "Voice page ended by %s for address '%s' (%.1fs), saved: %s\n",
+		what, gsc->voice_address, duration, gsc->voice_filename);
+}
+
+/* Whether the last n bits of the voice window end with a new preamble: the same word 3 times, 46 bits apart. The receiver then
+ * goes on with it. */
+static int rx_voice_preamble(gsc_t *gsc, int n)
+{
+	const uint8_t *word = gsc->voice_window + n - 46;
+	int hit = -1, idx, inverted;
+	uint16_t value;
+
+	if (n >= 46 && gsc_split_pairs(word) <= GSC_MAX_SPLIT_PAIRS) {
+		idx = rx_preamble_word(word, &inverted, &value);
+		if (idx >= 0)
+			hit = idx * 2 + inverted;
+	}
+	gsc->voice_hit_pos = (gsc->voice_hit_pos + 1) % 93;
+	gsc->voice_hits[gsc->voice_hit_pos] = hit;
+	if (hit < 0 || gsc->voice_hits[(gsc->voice_hit_pos + 93 - 46) % 93] != hit || gsc->voice_hits[(gsc->voice_hit_pos + 93 - 92) % 93] != hit)
+		return 0;
+
+	LOGP_CHAN(DDSP, LOGL_INFO, "RX: new preamble (index %d) detected during voice, stopping recording.\n", hit >> 1);
+	/* the comma and 3 preamble words: 166 bits, 0.28 s */
+	rx_voice_end(gsc, "a new transmission", VOICE_DROP_PREAMBLE);
+	rx_enter_preamble(gsc, hit >> 1, hit & 1, PREAMBLE_LOCK_THRESHOLD, word);
+	LOGP_CHAN(DDSP, LOGL_INFO, "RX state: VOICE -> PREAMBLE (new candidate index %d, polarity %s).\n",
+		hit >> 1, (hit & 1) ? "inverted" : "normal");
+	return 1;
+}
+
+/* Whether the 46 bits are the activation code, or its inverted word */
+static int rx_is_activation(const uint8_t *bits, int inverted)
+{
+	uint32_t codeword = resolve_shift_register(bits);
+	uint16_t value;
+
+	return gsc_split_pairs(bits) <= GSC_MAX_SPLIT_PAIRS
+	    && decode_golay(inverted ? codeword ^ 0x7FFFFF : codeword, &value) == 0 && value == activation_code;
+}
+
+/* RX_VOICE: the voice gives random bits. The page ends with the turn-off word, which is the activation code again, or with a new
+ * preamble (Motorola GSC manual, Code Word Automatic Reset). Bits without transition do not end it: speech pauses and tones at
+ * multiples of 600 Hz give them. As 3 bit errors in any 46 bits give a certain word at a rate of 2.4e-4, a word is taken only
+ * with a comma and with equal bit pairs. In the 2 s alert time, tone-only addresses can follow (Figure 6-1). */
+static void rx_voice_bit(gsc_t *gsc, uint8_t bit)
+{
+	uint8_t *w = gsc->voice_window;
+	int i, errors = 0;
+	gsc_rx_msg_t tone;
+
+	if (gsc->voice_window_count == 121)
+		memmove(w, w + 1, 120);
+	else
+		gsc->voice_window_count++;
+	w[gsc->voice_window_count - 1] = bit;
+	gsc->voice_bits++;
+
+	if (rx_voice_preamble(gsc, gsc->voice_window_count))
+		return;
+	if (gsc->voice_hold > 0) {
+		gsc->voice_hold--;
+		return;
+	}
+	if (gsc->voice_window_count < 121)
+		return;
+
+	for (i = 1; i < 28; i++) {
+		if (w[i] == w[i - 1])
+			errors++;
+	}
+	if (errors > 2)
+		return;
+	if (rx_is_activation(w + 28, 0) || rx_is_activation(w + 28 + 46 + 1, 1)) {
+		LOGP_CHAN(DDSP, LOGL_INFO, "RX: turn-off word (activation code) detected during voice, stopping recording.\n");
+		/* the turn-off word: 121 bits, 0.2 s, and the detection */
+		rx_voice_end(gsc, "the turn-off word", VOICE_DROP_TURNOFF);
+		rx_reset_idle(gsc);
+		return;
+	}
+	if (gsc->voice_bits <= 1200 + 121 && gsc_decode_tone_address(w, gsc->voice_preamble_index, &tone) == 0) {
+		tone.polarity_inverted = gsc->rx_polarity_inverted;
+		LOGP_CHAN(DDSP, LOGL_INFO, "RX: tone-only address '%s' interleaved in the voice alert time.\n", tone.address);
+		golay_msg_receive(gsc, &tone);
+		gsc->voice_hold = 120;
+	}
+}
+
+/* After an inverted preamble: a start code that is not inverted is that of a batch, else the whole signal is inverted. Returns 1
+ * once it is known. */
+static int rx_start_polarity(gsc_t *gsc)
+{
+	uint32_t codeword;
+	uint16_t value;
+	int scan, b;
+
+	for (scan = 0; scan <= GSC_START_CODE_SCAN && scan + 28 + 46 <= gsc->rx_bit_num; scan++) {
+		codeword = resolve_shift_register(gsc->rx_bit + scan + 28);
+		if (decode_golay(codeword, &value) == 0 && value == start_code) {
+			gsc->rx_batch_mode = 1;
+			gsc->rx_batch_candidate = 0;
+			LOGP_CHAN(DDSP, LOGL_INFO, "RX: auto-polarity: batch mode confirmed (start code at bit %d).\n", scan + 28);
+			return 1;
+		}
+		if (decode_golay(codeword ^ 0x7FFFFF, &value) == 0 && value == start_code) {
+			gsc->rx_batch_mode = 0;
+			gsc->rx_batch_candidate = 0;
+			gsc->rx_polarity_inverted = 1;
+			LOGP_CHAN(DDSP, LOGL_INFO, "RX: auto-polarity: negative polarity confirmed (start code at bit %d).\n", scan + 28);
+			for (b = scan; b < gsc->rx_bit_num; b++)
+				gsc->rx_bit[b] = !gsc->rx_bit[b];
+			return 1;
+		}
+	}
+	if (gsc->rx_bit_num >= GSC_START_CODE_SCAN) {
+		LOGP_CHAN(DDSP, LOGL_INFO, "RX: auto-polarity: disambiguation failed, lost lock.\n");
+		rx_reset_idle(gsc);
+	}
+	return 0;
+}
+
+/* Whether a new preamble came while data was expected: PREAMBLE_LOCK_THRESHOLD of its words. What was received before it is
+ * decoded, then the receiver goes on with the new preamble. */
+static int rx_data_preamble(gsc_t *gsc, uint8_t bit)
+{
+	int idx, inverted, bits;
+	uint16_t value;
 	gsc_rx_msg_t msg;
-	int min_batch_bits;
-	int rc;
 
-	memset(&msg, 0, sizeof(msg));
-	/* BCH blocks read from rx_bit[] soft decoded by the reliabilities */
-	gsc_soft_bits(gsc->rx_bit, gsc->rx_bit_mag, (int)sizeof(gsc->rx_bit));
+	gsc->rx_shift[gsc->rx_shift_count++] = bit;
+	if (gsc->rx_shift_count < 46)
+		return 0;
+	gsc->rx_shift_count = 0;
 
-	/* ---- Phase 1: RX_IDLE — scan for first preamble codeword ---- */
-	if (gsc->rx_state == RX_IDLE) {
-		/* ---- NBS preamble detection (§2.5) ----
-		 * Only active when --nbs flag is set.
-		 * The 75 Hz preamble is a 1,1,0,0 repeating pattern at 300 bit/s
-		 * (1,1,1,1,0,0,0,0 at 600 baud),
-		 * in either polarity. It locks on GSC_NBS_LOCK_BITS bits with at
-		 * most GSC_NBS_LOCK_MISSES bits off the pattern, and ends after
-		 * GSC_NBS_END_BITS consecutive bits off it: bit errors within the
-		 * pattern neither prevent the lock nor end it. Once it ended, the
-		 * last GSC_NBS_HANDOVER bits go to RX_DATA, where decode_batch()
-		 * searches them for the comma and the first address. */
-		if (gsc->nbs && rx_nbs_bit(gsc, bit)) {
-			int b;
-
-			LOGP_CHAN(DDSP, LOGL_INFO, "RX state: IDLE -> DATA (NBS preamble locked, %d bits).\n",
-				gsc->rx_nbs_run);
-			/* AFC: the pattern before the bits off it that ended it */
-			golay_afc_nbs(gsc, gsc->rx_nbs_off);
-
-			gsc->rx_bit_num = 0;
-			gsc->rx_nbs_locked = 1;
-			gsc->rx_nbs_polarity_pending = gsc->rx_auto_polarity;
-			gsc->rx_preamble_index = -1; /* unknown in NBS mode */
-			gsc->rx_no_transition = 0;
-			gsc->rx_shift_count = 0;
-			gsc->rx_state = RX_DATA;
-
-			for (b = GSC_NBS_HANDOVER - 1; b >= 0; b--) {
-				gsc->rx_bit_mag[gsc->rx_bit_num] = 1e6;	/* not kept: never a soft candidate */
-				gsc->rx_bit[gsc->rx_bit_num++] = (gsc->rx_nbs_reg >> b) & 1;
-			}
-
-			rx_nbs_reset(gsc);
-			return;
-		}
-
-		/* Shift new bit into the 46-bit register */
-		if (gsc->rx_shift_count < 46) {
-			gsc->rx_shift[gsc->rx_shift_count++] = bit;
-		} else {
-			memmove(gsc->rx_shift, gsc->rx_shift + 1, 45);
-			gsc->rx_shift[45] = bit;
-		}
-
-		/* Need a full 46-bit window before we can try decoding */
-		if (gsc->rx_shift_count < 46)
-			return;
-
-		/* Try to decode the shift register as a dup Golay codeword */
-		{
-			uint32_t codeword = resolve_shift_register(gsc->rx_shift);
-			uint16_t decoded;
-			int inverted = 0;
-
-			if (decode_golay(codeword, &decoded) == 0) {
-				int idx = match_preamble(decoded);
-				if (idx >= 0)
-					goto preamble_candidate;
-			}
-
-			/* Normal polarity didn't match — try inverted if auto-detecting */
-			if (gsc->rx_auto_polarity) {
-				if (decode_golay(codeword ^ 0x7FFFFF, &decoded) == 0) {
-					int idx = match_preamble(decoded);
-					if (idx >= 0) {
-						inverted = 1;
-						goto preamble_candidate;
-					}
-				}
-			}
-			goto idle_done;
-
-		preamble_candidate:
-			{
-				int idx = match_preamble(decoded);
-				/* Candidate preamble — save raw bits and
-				 * enter confirmation phase.
-				 *
-				 * Auto-polarity disambiguation: when an inverted
-				 * preamble is detected, we don't yet know if it's
-				 * batch mode (only preamble inverted) or whole-signal
-				 * inversion (everything inverted). Set batch_candidate
-				 * instead of polarity_inverted; the start code check
-				 * after preamble lock will disambiguate. */
-				/* AFC: the levels of this codeword */
-				golay_afc_preamble(gsc, decoded, inverted);
-				gsc->rx_confirm_index = idx;
-				gsc->rx_confirm_count = 1;
-				if (inverted) {
-					gsc->rx_batch_candidate = 1;
-					gsc->rx_polarity_inverted = 0;
-				} else {
-					gsc->rx_batch_candidate = 0;
-					gsc->rx_polarity_inverted = 0;
-				}
-				memcpy(gsc->rx_confirm_bits, gsc->rx_shift, 46);
-				gsc->rx_confirm_bit_count = 0;
-				gsc->rx_shift_count = 0;
-				gsc->rx_state = RX_PREAMBLE;
-			}
-		idle_done: ;
-		}
-		return;
+	idx = rx_preamble_word(gsc->rx_shift, &inverted, &value);
+	if (idx < 0) {
+		gsc->rx_data_preamble_count = 0;
+		return 0;
 	}
-
-	/* ---- Phase 2: RX_PREAMBLE — confirm consecutive matches ---- */
-	if (gsc->rx_state == RX_PREAMBLE) {
-		/* Accumulate bits into the shift register, 46 at a time */
-		gsc->rx_shift[gsc->rx_confirm_bit_count++] = bit;
-
-		if (gsc->rx_confirm_bit_count < 46)
-			return;
-
-		/* We have a complete 46-bit group — decode and verify */
-		{
-			uint32_t codeword = resolve_shift_register(gsc->rx_shift);
-			uint16_t decoded;
-			int idx;
-
-			gsc->rx_confirm_bit_count = 0;
-
-			/* Apply same inversion as detected in IDLE.
-			 * Both batch_candidate (inverted preamble, unknown if
-			 * batch or whole-signal) and polarity_inverted (confirmed
-			 * whole-signal) require XOR to decode preamble codewords. */
-			if (gsc->rx_polarity_inverted || gsc->rx_batch_candidate)
-				codeword ^= 0x7FFFFF;
-
-			if (decode_golay(codeword, &decoded) != 0) {
-				/* Decode failed — not a real preamble */
-				rx_reset_idle(gsc);
-				return;
-			}
-
-			idx = match_preamble(decoded);
-			if (idx != gsc->rx_confirm_index) {
-				/* Different preamble index or not a preamble at all */
-				rx_reset_idle(gsc);
-				return;
-			}
-
-			/* AFC: the levels of this codeword */
-			golay_afc_preamble(gsc, decoded, gsc->rx_polarity_inverted || gsc->rx_batch_candidate);
-
-			/* Save the raw bits from this confirmed codeword */
-			memcpy(gsc->rx_confirm_bits + gsc->rx_confirm_count * 46,
-			       gsc->rx_shift, 46);
-			gsc->rx_confirm_count++;
-
-			if (gsc->rx_confirm_count < PREAMBLE_LOCK_THRESHOLD) {
-				LOGP_CHAN(DDSP, LOGL_DEBUG, "Preamble confirmation %d/%d (index %d).\n",
-					gsc->rx_confirm_count, PREAMBLE_LOCK_THRESHOLD, idx);
-				return;
-			}
-
-			/* Lock achieved — reconstruct rx_bit[] buffer.
-			 * Prepend 28-bit comma placeholder, then copy all
-			 * confirmed preamble codeword bits. */
-			LOGP_CHAN(DDSP, LOGL_INFO, "RX state: PREAMBLE -> DATA (locked, index %d, %d codewords, %s).\n",
-				gsc->rx_confirm_index, gsc->rx_confirm_count,
-				gsc->rx_batch_candidate ? "batch candidate" :
-				gsc->rx_polarity_inverted ? "inverted" : "normal");
-
-			/* Start rx_bit[] empty — don't copy preamble bits.
-			 * The preamble index is already known from confirmation.
-			 * DATA state will fill rx_bit[] starting from the first
-			 * post-confirmation bit. decode_batch() will scan for
-			 * the start code in this buffer. */
-			gsc->rx_bit_num = 0;
-
-			gsc->rx_preamble_index = gsc->rx_confirm_index;
-			gsc->rx_preamble_count = gsc->rx_confirm_count;
-			gsc->rx_no_transition = 0;
-			gsc->rx_state = RX_DATA;
-		}
-		return;
+	if (idx != gsc->rx_data_preamble_idx) {
+		gsc->rx_data_preamble_idx = idx;
+		gsc->rx_data_preamble_inv = inverted;
+		gsc->rx_data_preamble_count = 0;
 	}
+	if (++gsc->rx_data_preamble_count < PREAMBLE_LOCK_THRESHOLD)
+		return 0;
 
-	/* ---- Phase 3a: RX_VOICE — scan for new preamble as stop condition ---- */
-	if (gsc->rx_state == RX_VOICE) {
-		/* During voice recording, the FSK demodulator still runs on
-		 * the audio. The demodulated bits are used to detect the end
-		 * of the voice message and tone-only addresses interleaved in
-		 * the alert time (Motorola GSC manual, Figure 6-1 and Code Word
-		 * Automatic Reset). The actual audio sample capture happens in
-		 * sender_receive().
-		 *
-		 * The voice audio gives random bits, so a single Golay word is
-		 * not enough (any 46 bits decode to a given word with 3 errors
-		 * at a rate of 2.4e-4), and a word is only taken where its bit
-		 * pairs agree (at most GSC_MAX_SPLIT_PAIRS split pairs: every
-		 * bit of a word is sent twice). The voice message ends on:
-		 *   - the turn-off word: the activation code after a 28-bit comma
-		 *     (at most 2 bit errors), on Word 1 or its complement on Word 2
-		 *   - a new preamble: PREAMBLE_LOCK_THRESHOLD consecutive words of
-		 *     the same preamble, 46 bits apart (as in RX_IDLE)
-		 *   - silence (loopback), or the timeout in sender_receive(). */
-		uint8_t *w = gsc->voice_window;
-		int n;
-
-		if (gsc->voice_window_count < 121) {
-			w[gsc->voice_window_count++] = bit;
-		} else {
-			memmove(w, w + 1, 120);
-			w[120] = bit;
-		}
-		n = gsc->voice_window_count;
-		gsc->voice_bits++;
-
-		/* Track consecutive same-value bits for silence detection.
-		 * No silence detection during the 2-second alert wait — the TX
-		 * may send silence during this period (pager is alerting). */
-		if (n >= 2 && w[n - 1] == w[n - 2])
-			gsc->rx_no_transition++;
-		else
-			gsc->rx_no_transition = 0;
-
-		/* No end on bits without a transition: speech pauses, quiet
-		 * speech and tones at multiples of 600 Hz give them. The voice
-		 * ends by the turn-off word, a new preamble or the timeout (as
-		 * the pager: guide p6, code word automatic reset). */
-
-		/* New preamble: the last 46 bits are a preamble word, and so were
-		 * the 46 bits before them and the 46 before those */
-		{
-			int hit = -1;
-			int p1, p2;
-
-			if (n >= 46 && gsc_split_pairs(w + n - 46) <= GSC_MAX_SPLIT_PAIRS) {
-				uint32_t codeword = resolve_shift_register(w + n - 46);
-				uint16_t decoded;
-				int idx;
-
-				if (decode_golay(codeword, &decoded) == 0 && (idx = match_preamble(decoded)) >= 0)
-					hit = idx * 2;
-				else if (decode_golay(codeword ^ 0x7FFFFF, &decoded) == 0 && (idx = match_preamble(decoded)) >= 0)
-					hit = idx * 2 + 1;
-			}
-
-			gsc->voice_hit_pos = (gsc->voice_hit_pos + 1) % 93;
-			gsc->voice_hits[gsc->voice_hit_pos] = hit;
-			p1 = (gsc->voice_hit_pos + 93 - 46) % 93;
-			p2 = (gsc->voice_hit_pos + 93 - 92) % 93;
-
-			if (hit >= 0 && gsc->voice_hits[p1] == hit && gsc->voice_hits[p2] == hit) {
-				int idx = hit >> 1;
-				int new_inverted = hit & 1;
-
-				LOGP_CHAN(DDSP, LOGL_INFO, "RX: new preamble (index %d) detected during voice, stopping recording.\n", idx);
-
-				/* Stop recording */
-				if (gsc->voice_recording) {
-					/* the comma and 3 preamble words: 166 bits, 0.28 s */
-					double dur = voice_rec_close(gsc, VOICE_DROP_PREAMBLE + (double)gsc->rx_block_left / gsc->sender.samplerate);
-
-					LOGP_CHAN(DDSP, LOGL_NOTICE, "Voice page ended by a new transmission for address '%s' (%.1fs), saved: %s\n", gsc->voice_address, dur, gsc->voice_filename);
-				} else {
-					LOGP_CHAN(DDSP, LOGL_NOTICE, "Voice page ended by a new transmission for address '%s' (not recorded).\n", gsc->voice_address);
-				}
-
-				/* Confirm the new preamble on its next word, as when a
-				 * preamble is found during RX_DATA */
-				gsc->rx_state = RX_PREAMBLE;
-				gsc->rx_confirm_index = idx;
-				gsc->rx_confirm_count = PREAMBLE_LOCK_THRESHOLD;
-				gsc->rx_batch_candidate = new_inverted;
-				gsc->rx_polarity_inverted = 0;
-				memcpy(gsc->rx_confirm_bits, w + n - 46, 46);
-				gsc->rx_confirm_bit_count = 0;
-				gsc->rx_bit_num = 0;
-				gsc->rx_no_transition = 0;
-
-				LOGP_CHAN(DDSP, LOGL_INFO, "RX state: VOICE -> PREAMBLE (new candidate index %d, polarity %s).\n",
-					idx, new_inverted ? "inverted" : "normal");
-				return;
-			}
-		}
-
-		if (gsc->voice_hold > 0) {
-			gsc->voice_hold--;
-			return;
-		}
-		if (n < 121)
-			return;
-
-		{
-			int errors = 0, i, pos;
-			uint32_t codeword;
-			uint16_t decoded;
-			int is_activation = 0;
-			gsc_rx_msg_t tone;
-
-			/* A word pair needs its 28-bit comma */
-			for (i = 1; i < 28; i++) {
-				if (w[i] == w[i - 1])
-					errors++;
-			}
-			if (errors > 2)
-				return;
-
-			pos = 28;
-			codeword = resolve_shift_register(w + pos);
-			if (gsc_split_pairs(w + pos) <= GSC_MAX_SPLIT_PAIRS && decode_golay(codeword, &decoded) == 0 && decoded == activation_code)
-				is_activation = 1;
-			pos = 28 + 46 + 1;
-			codeword = resolve_shift_register(w + pos);
-			if (gsc_split_pairs(w + pos) <= GSC_MAX_SPLIT_PAIRS && decode_golay(codeword ^ 0x7FFFFF, &decoded) == 0 && decoded == activation_code)
-				is_activation = 1;
-
-			/* Tone-only addresses interleaved in the 2 s alert time */
-			if (!is_activation) {
-				if (gsc->voice_bits <= 1200 + 121 && gsc_decode_tone_address(w, gsc->voice_preamble_index, &tone) == 0) {
-					tone.polarity_inverted = gsc->rx_polarity_inverted;
-					LOGP_CHAN(DDSP, LOGL_INFO, "RX: tone-only address '%s' interleaved in the voice alert time.\n", tone.address);
-					golay_msg_receive(gsc, &tone);
-					gsc->voice_hold = 120;
-				}
-				return;
-			}
-
-			{
-				/* Activation code again = turn-off word, end of the voice message */
-				LOGP_CHAN(DDSP, LOGL_INFO, "RX: turn-off word (activation code) detected during voice, stopping recording.\n");
-				if (gsc->voice_recording) {
-					/* the turn-off word: 121 bits, 0.2 s, and the detection */
-					double dur = voice_rec_close(gsc, VOICE_DROP_TURNOFF + (double)gsc->rx_block_left / gsc->sender.samplerate);
-
-					LOGP_CHAN(DDSP, LOGL_NOTICE, "Voice page ended by the turn-off word for address '%s' (%.1fs), saved: %s\n", gsc->voice_address, dur, gsc->voice_filename);
-				} else {
-					LOGP_CHAN(DDSP, LOGL_NOTICE, "Voice page ended by the turn-off word for address '%s' (not recorded).\n", gsc->voice_address);
-				}
-				rx_reset_idle(gsc);
-				return;
-			}
-		}
+	bits = gsc->rx_bit_num - gsc->rx_data_preamble_count * 46;
+	LOGP_CHAN(DDSP, LOGL_INFO, "RX: new preamble (index %d, %s) confirmed during DATA (%d matches), force-decoding old batch (%d bits).\n",
+		idx, gsc->rx_data_preamble_inv ? "inverted" : "normal", gsc->rx_data_preamble_count, bits);
+	/* start code and address */
+	if (bits >= 2 * 121) {
+		gsc->rx_bit_num = bits;
+		if (decode_batch(gsc, &msg, 1) == 0)
+			rx_report(gsc, &msg);
 	}
+	rx_enter_preamble(gsc, idx, gsc->rx_data_preamble_inv, gsc->rx_data_preamble_count, gsc->rx_shift);
+	gsc->rx_data_preamble_count = 0;
+	return 1;
+}
 
-	/* ---- Phase 3b: RX_DATA — buffer bits until end of transmission ---- */
+/* RX_DATA: collect the bits and decode them. The end of a transmission gives equal bits on a clean signal, but noise on the air, so
+ * it is also tried every 46 bits: decode_batch() succeeds once the messages are whole and something else follows them. */
+static void rx_data_bit(gsc_t *gsc, uint8_t bit)
+{
+	/* a batch, or the pages that follow each other without coded preamble, may fill the buffer; a single message has 4096 bits
+	 * at most */
+	const int max_bits = (gsc->rx_batch_mode || gsc->rx_nbs_locked) ? (int)sizeof(gsc->rx_bit) - 46 : 4096;
+	/* start code and address; without coded preamble only the address */
+	const int min_bits = gsc->rx_nbs_locked ? 121 : 2 * 121;
+	int ended, full, bits, rc;
+	gsc_rx_msg_t msg;
+
 	if (gsc->rx_bit_num >= (int)sizeof(gsc->rx_bit)) {
 		LOGP_CHAN(DDSP, LOGL_INFO, "RX: bit buffer overflow (%d bits), lost lock.\n", gsc->rx_bit_num);
 		rx_reset_idle(gsc);
 		return;
 	}
-
-	/* Buffer the incoming bit.
-	 * - If rx_batch_candidate is set, we don't yet know if this is batch
-	 *   mode or whole-signal inversion, so buffer WITHOUT inversion.
-	 *   The disambiguation check below will resolve this.
-	 * - If rx_polarity_inverted is set (confirmed whole-signal inversion),
-	 *   flip the bit as before.
-	 * - Otherwise, buffer the bit as-is. */
 	gsc->rx_bit_mag[gsc->rx_bit_num] = gsc->rx_cur_mag;
-	if (gsc->rx_batch_candidate)
-		gsc->rx_bit[gsc->rx_bit_num++] = bit;
-	else
-		gsc->rx_bit[gsc->rx_bit_num++] = gsc->rx_polarity_inverted ? !bit : bit;
+	gsc->rx_bit[gsc->rx_bit_num++] = gsc->rx_polarity_inverted ? !bit : bit;
 
-	/* ---- Auto-polarity disambiguation for batch candidate ----
-	 *
-	 * After preamble lock with rx_batch_candidate set, we need to
-	 * determine if this is batch mode (only preamble inverted) or
-	 * whole-signal inversion (everything inverted).
-	 *
-	 * Strategy: once we have enough bits for the start code region
-	 * (preamble = 856 bits, start code = 121 bits = 977 total),
-	 * extract the first dup Golay codeword of the start code and
-	 * try to decode it:
-	 *   - If it decodes to start_code (713) without inversion → BATCH MODE
-	 *   - If it fails without inversion but succeeds with inversion → WHOLE-SIGNAL INVERSION
-	 *   - If both fail → reset to idle (corrupted signal)
-	 *
-	 * Scan for start code in the buffer. The buffer starts from the
-	 * first post-confirmation bit, so the remaining preamble codewords
-	 * and start code are at the beginning. */
-	if (gsc->rx_batch_candidate && gsc->rx_bit_num >= 28 + 46) {
-		uint32_t sc_codeword;
-		uint16_t sc_decoded;
-		int sc_found = 0;
-		int scan_end = gsc->rx_bit_num - 28 - 46;
-		int scan;
+	if (gsc->rx_batch_candidate && gsc->rx_bit_num >= 28 + 46 && !rx_start_polarity(gsc))
+		return;
 
-		/* Limit scan range — start code should be within first ~800 bits */
-		if (scan_end > 800)
-			scan_end = 800;
-
-		for (scan = 0; scan <= scan_end && !sc_found; scan++) {
-			int try_pos = scan + 28; /* skip comma */
-			if (try_pos + 46 > gsc->rx_bit_num)
-				break;
-
-			sc_codeword = resolve_shift_register(gsc->rx_bit + try_pos);
-
-			if (decode_golay(sc_codeword, &sc_decoded) == 0 && sc_decoded == 713) {
-				gsc->rx_batch_mode = 1;
-				gsc->rx_batch_candidate = 0;
-				gsc->rx_polarity_inverted = 0;
-				sc_found = 1;
-				LOGP_CHAN(DDSP, LOGL_INFO, "RX: auto-polarity: batch mode confirmed (start code at bit %d).\n", try_pos);
-			} else if (decode_golay(sc_codeword ^ 0x7FFFFF, &sc_decoded) == 0 && sc_decoded == 713) {
-				gsc->rx_polarity_inverted = 1;
-				gsc->rx_batch_candidate = 0;
-				gsc->rx_batch_mode = 0;
-				sc_found = 1;
-				LOGP_CHAN(DDSP, LOGL_INFO, "RX: auto-polarity: negative polarity confirmed (start code at bit %d).\n", try_pos);
-				{
-					int b;
-					for (b = scan; b < gsc->rx_bit_num; b++)
-						gsc->rx_bit[b] = !gsc->rx_bit[b];
-				}
-			}
-		}
-
-		if (!sc_found) {
-			if (gsc->rx_bit_num < 800) {
-				/* Not enough bits yet */
-				return;
-			}
-			LOGP_CHAN(DDSP, LOGL_INFO, "RX: auto-polarity: disambiguation failed, lost lock.\n");
-			rx_reset_idle(gsc);
-			return;
-		}
-	}
-
-	/* Track consecutive same-value bits for end-of-transmission detection.
-	 * In loopback or clean signals, the PLL freewheels on silence and
-	 * produces long runs of the same bit. A run of 48+ identical bits
-	 * is well beyond any valid GSC pattern. */
 	if (gsc->rx_bit_num >= 2 && gsc->rx_bit[gsc->rx_bit_num - 1] == gsc->rx_bit[gsc->rx_bit_num - 2])
 		gsc->rx_no_transition++;
 	else
 		gsc->rx_no_transition = 0;
+	ended = gsc->rx_no_transition >= 48;
 
-	/* Scan for new preamble in parallel with data accumulation.
-	 * Requires PREAMBLE_LOCK_THRESHOLD consecutive matches (same as
-	 * the IDLE path) to avoid false-triggering on data content that
-	 * accidentally matches a preamble codeword. */
-	if (gsc->rx_bit_num > 856) {
-		gsc->rx_shift[gsc->rx_shift_count % 46] = bit;
-		gsc->rx_shift_count++;
+	/* not in the first words, which can be the rest of the own preamble */
+	if (gsc->rx_bit_num > 856 && rx_data_preamble(gsc, bit))
+		return;
 
-		if (gsc->rx_shift_count >= 46) {
-			uint32_t codeword = resolve_shift_register(gsc->rx_shift);
-			uint16_t decoded;
-			int new_idx = -1;
-			int new_inverted = 0;
-
-			gsc->rx_shift_count = 0;
-
-			if (decode_golay(codeword, &decoded) == 0)
-				new_idx = match_preamble(decoded);
-			if (new_idx < 0 && decode_golay(codeword ^ 0x7FFFFF, &decoded) == 0) {
-				new_idx = match_preamble(decoded);
-				if (new_idx >= 0)
-					new_inverted = 1;
-			}
-
-			if (new_idx >= 0 && new_idx == gsc->rx_data_preamble_idx) {
-				gsc->rx_data_preamble_count++;
-			} else if (new_idx >= 0) {
-				gsc->rx_data_preamble_idx = new_idx;
-				gsc->rx_data_preamble_inv = new_inverted;
-				gsc->rx_data_preamble_count = 1;
-			} else {
-				gsc->rx_data_preamble_count = 0;
-			}
-
-			if (gsc->rx_data_preamble_count >= PREAMBLE_LOCK_THRESHOLD) {
-				int idx = gsc->rx_data_preamble_idx;
-				int inv = gsc->rx_data_preamble_inv;
-				int old_bits = gsc->rx_bit_num - gsc->rx_data_preamble_count * 46;
-
-				LOGP_CHAN(DDSP, LOGL_INFO, "RX: new preamble (index %d, %s) confirmed during DATA (%d matches), force-decoding old batch (%d bits).\n",
-					idx, inv ? "inverted" : "normal", gsc->rx_data_preamble_count, old_bits);
-
-				if (old_bits >= 242) { /* start(121) + address(121) minimum */
-					int saved_rx_num = gsc->rx_bit_num;
-					gsc->rx_bit_num = old_bits;
-					if (decode_batch(gsc, &msg, 1) == 0)
-						rx_report(gsc, &msg);
-					gsc->rx_bit_num = saved_rx_num;
-				}
-
-				gsc->rx_state = RX_PREAMBLE;
-				gsc->rx_confirm_index = idx;
-				gsc->rx_confirm_count = gsc->rx_data_preamble_count;
-				if (inv) {
-					gsc->rx_batch_candidate = 1;
-					gsc->rx_polarity_inverted = 0;
-				} else {
-					gsc->rx_batch_candidate = 0;
-					gsc->rx_polarity_inverted = 0;
-				}
-				memcpy(gsc->rx_confirm_bits, gsc->rx_shift, 46);
-				gsc->rx_confirm_bit_count = 0;
-				gsc->rx_bit_num = 0;
-				gsc->rx_no_transition = 0;
-				gsc->rx_data_preamble_count = 0;
-				return;
-			}
-		}
-	}
-
-	/* NBS with auto-polarity: nothing is decoded before the polarity is known */
 	if (gsc->rx_nbs_locked && gsc->rx_nbs_polarity_pending) {
-		int end = (gsc->rx_no_transition >= 48) || (gsc->rx_bit_num >= 4096);
-
-		if (!rx_nbs_polarity(gsc, end))
+		if (!rx_nbs_polarity(gsc, ended || gsc->rx_bit_num >= 4096))
 			return;
 		gsc->rx_nbs_polarity_pending = 0;
 	}
 
-	/* Minimum bits for a valid message:
-	 * GSC: start(121) + address(121) = 242 bits minimum (preamble not in buffer).
-	 * NBS: address(121) only (no preamble or start code). */
-	min_batch_bits = gsc->rx_nbs_locked ? 121 : 242;
-
-	if (gsc->rx_bit_num < min_batch_bits)
+	bits = gsc->rx_bit_num;
+	full = !ended && bits >= max_bits;
+	if (bits < min_bits || (!ended && !full && bits % 46))
 		return;
+	if (ended)
+		LOGP_CHAN(DDSP, LOGL_INFO, "RX: end-of-transmission detected (no-transition, %d bits buffered).\n", bits);
+	if (full)
+		LOGP_CHAN(DDSP, LOGL_INFO, "RX: max batch duration reached (%d bits), forcing final decode.\n", bits);
 
-	/* End-of-transmission detection.
-	 *
-	 * Three triggers, whichever fires first:
-	 *
-	 * 1) No-transition: 48+ consecutive same-value bits. Works in
-	 *    loopback and clean signals where the PLL freewheels on
-	 *    silence producing a constant bit value.
-	 *
-	 * 2) Periodic decode attempt: on a real radio, after TX stops the
-	 *    demodulator output becomes noise with frequent zero crossings,
-	 *    so the PLL produces random bits and the no-transition threshold
-	 *    never fires. Instead, we attempt decode_batch() every 46 bits
-	 *    (one codeword period) once we have enough data. If it succeeds,
-	 *    we're done. This keeps latency low — we decode as soon as the
-	 *    complete message is in the buffer, with at most 46 bits of
-	 *    trailing noise.
-	 *
-	 * 3) Maximum batch duration: if we've buffered more bits than the
-	 *    longest possible GSC batch without a successful decode, the
-	 *    signal is garbage — give up and return to idle. This prevents
-	 *    sitting in RX_DATA indefinitely on bad reception.
-	 *    Max batch: preamble(856) + start(121) + 2 * [address(121)
-	 *    + 32*alpha(3872)] = ~8962 bits for a 2-address batch.
-	 *    Use 4096 as a practical limit for individual transmissions.
-	 *    Batch transmissions with multiple addresses are handled by
-	 *    decode_batch's batch continuation logic. */
-	{
-		/* A batch is decoded only once it has ended (decode_batch()
-		 * returns -1 until then), so it may fill the whole buffer; so may
-		 * an NBS transmission: its pages follow each other after the one
-		 * preamble (at 4096 bits, about 7 s, its last pages were lost) */
-		const int max_batch_bits = (gsc->rx_batch_mode || gsc->rx_nbs_locked) ? (int)sizeof(gsc->rx_bit) - 46 : 4096;
-		int do_decode = 0;
-		int trim_trailing = 0;
-		int force_reset = 0;
+	rc = decode_batch(gsc, &msg, ended || full);
+	/* The equal bits at the end may have begun inside the last word, so they are left out only if it fails with them */
+	if (rc != 0 && ended) {
+		gsc->rx_bit_num = bits - gsc->rx_no_transition;
+		if (gsc->rx_bit_num < min_bits)
+			gsc->rx_bit_num = min_bits;
+		if (gsc->rx_bit_num < bits)
+			rc = decode_batch(gsc, &msg, 1);
+		gsc->rx_bit_num = bits;
+	}
+	if (rc == 0) {
+		rx_report(gsc, &msg);
+		if (msg.type == TYPE_VOICE)
+			rx_enter_voice(gsc, &msg);
+		else
+			rx_reset_idle(gsc);
+	} else if (ended || full) {
+		LOGP_CHAN(DDSP, LOGL_INFO, "RX: decode failed (%s), lost lock.\n", full ? "max duration" : "end-of-TX");
+		rx_reset_idle(gsc);
+	}
+}
 
-		if (gsc->rx_no_transition >= 48) {
-			/* Clean end-of-TX: trim trailing same-value bits */
-			trim_trailing = 1;
-			do_decode = 1;
-			LOGP_CHAN(DDSP, LOGL_INFO, "RX: end-of-transmission detected (no-transition, %d bits buffered).\n", gsc->rx_bit_num);
-		} else if (gsc->rx_bit_num >= max_batch_bits) {
-			/* Exceeded maximum possible batch length — give up */
-			force_reset = 1;
-			do_decode = 1;
-			LOGP_CHAN(DDSP, LOGL_INFO, "RX: max batch duration reached (%d bits), forcing final decode.\n", gsc->rx_bit_num);
-		} else if ((gsc->rx_bit_num % 46) == 0) {
-			/* Try decode every 46 bits (one codeword period).
-			 * This is cheap — decode_batch() just parses a buffer
-			 * and returns quickly on structural mismatch. */
-			do_decode = 1;
-		}
+/* Process a received bit */
+static void fsk_receive_bit(gsc_t *gsc, uint8_t bit)
+{
+	/* the data blocks are soft decoded with the reliability of each bit */
+	gsc_soft_bits(gsc->rx_bit, gsc->rx_bit_mag, (int)sizeof(gsc->rx_bit));
 
-		if (do_decode) {
-			int nbits = gsc->rx_bit_num;
-			int force = (trim_trailing || force_reset);
-
-			if (trim_trailing) {
-				nbits -= gsc->rx_no_transition;
-				if (nbits < min_batch_bits)
-					nbits = min_batch_bits;
-			}
-
-			/* decode_batch reads directly from rx_bit/rx_bit_num
-			 * to avoid clobbering the TX bit[] buffer. */
-			int saved_rx_num = gsc->rx_bit_num;
-
-			/* At the end of the transmission the run of equal bits is
-			 * kept first: it may have begun inside the last codeword or
-			 * data block (their last bits may equal the silence after
-			 * them). The run is shorter than a data block, so it is not
-			 * taken for data. Failing that, without the run. */
-			rc = decode_batch(gsc, &msg, force);
-
-			if (rc != 0 && trim_trailing && nbits < saved_rx_num) {
-				gsc->rx_bit_num = nbits;
-				rc = decode_batch(gsc, &msg, force);
-			}
-
-			gsc->rx_bit_num = saved_rx_num;
-
-			if (rc == 0) {
-				rx_report(gsc, &msg);
-				if (msg.type == TYPE_VOICE) {
-					rx_enter_voice(gsc, &msg);
-				} else {
-					rx_reset_idle(gsc);
-				}
-			} else if (force) {
-				/* Signal is gone or buffer exhausted —
-				 * no point continuing, return to idle. */
-				LOGP_CHAN(DDSP, LOGL_INFO, "RX: decode failed (%s), lost lock.\n",
-					force_reset ? "max duration" : "end-of-TX");
-				rx_reset_idle(gsc);
-			}
-			/* Otherwise keep buffering — message may not be
-			 * complete yet (more data blocks to come). */
-		}
+	switch (gsc->rx_state) {
+	case RX_IDLE:
+		rx_idle_bit(gsc, bit);
+		break;
+	case RX_PREAMBLE:
+		rx_preamble_bit(gsc, bit);
+		break;
+	case RX_VOICE:
+		rx_voice_bit(gsc, bit);
+		break;
+	default:
+		rx_data_bit(gsc, bit);
 	}
 }
 

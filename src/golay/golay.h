@@ -405,5 +405,6 @@ int gsc_score_alpha(const uint8_t *codes, int count, int fill);
 int gsc_score_numeric(const uint8_t *nibbles, int count, int fill);
 void gsc_discriminate(gsc_rx_msg_t *msg);
 
+extern const uint32_t start_code;
 extern const uint32_t activation_code;
 

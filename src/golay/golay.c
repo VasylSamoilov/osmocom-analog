@@ -588,7 +588,7 @@ static const uint16_t preamble_values[] = {
 	2030, 1628, 3198,  647,  191, 3315, 1949, 2540, 1560, 2335,
 };
 
-static const uint32_t start_code = 713;
+const uint32_t start_code = 713;
 const uint32_t activation_code = 2563;
 
 /* Rep. 900-2 Table VI */
