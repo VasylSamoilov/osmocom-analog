@@ -1028,109 +1028,54 @@ static int handle_options(int short_option, int argi, char **argv)
 }
 
 
-/* The text of a message in its codepage: an alphanumeric message (a secure
- * message of 7-bit characters) as the codes of the codepage; with Kanji an
- * alphanumeric message as a HEX/binary message of 16-bit Shift JIS
- * characters (B = 0000), left to right.  The buffer holds 4 hex digits a
- * byte of the text.  Returns -1 if a character has no code. */
-static int fifo_encode_text(const struct pager_charset *cs, int kanji, enum flex_msg_type *mtype,
-			    int secure_alpha, char *buf, int buf_size, int *len,
-			    int *blocking, int *display_rtl)
+/* The options of a message that are not given: those of the program */
+static void flex_page_defaults(flex_page_opts_t *o)
 {
-	if (*len <= 0)
-		return 0;
-
-	if (kanji && *mtype == FLEX_MSG_TYPE_ALPHA) {
-		char hex[buf_size];
-		const char *error = NULL;
-		int n = pager_kanji_encode(buf, *len, 16, hex, buf_size, &error);
-
-		if (n < 0) {
-			LOGP(DFLEX, LOGL_NOTICE, "FIFO: message refused: %s.\n", error ? error : "Kanji");
-			return -1;
-		}
-		memcpy(buf, hex, n + 1);
-		*len = n;
-		*mtype = FLEX_MSG_TYPE_HEX;
-		*blocking = 0;
-		*display_rtl = 0;
-		return 0;
-	}
-
-	if (*mtype == FLEX_MSG_TYPE_ALPHA || (*mtype == FLEX_MSG_TYPE_SECURE && secure_alpha)) {
-		uint8_t codes[*len + 1];
-		const char *bad = NULL;
-		int n = pager_charset_encode_text(cs, buf, *len, codes, sizeof(codes), &bad);
-
-		if (n < 0) {
-			LOGP(DFLEX, LOGL_NOTICE, "FIFO: message refused: character at '%.8s' has no code in codepage %s-%s-%s.\n",
-			     bad ? bad : "", cs->vendor, cs->model, cs->charset);
-			return -1;
-		}
-		memcpy(buf, codes, n);
-		buf[n] = '\0';
-		*len = n;
-	}
-	return 0;
+	/* defaults — use fixed speed/modulation if set, else 1600/2FSK */
+	o->speed = (fixed_speed > 0) ? fixed_speed : 1600;
+	o->modulation_type = (fixed_speed > 0) ? fixed_mod_type : FLEX_MOD_2FSK;
+	o->polarity = (polarity != 0.0) ? polarity : FLEX_DEFAULT_POLARITY;
+	o->priority = 0;
+	o->charset = flex_charset;
+	o->kanji = flex_kanji;
+	o->is_temp_group = 0;
+	o->source_id[0] = '\0';
+	o->phase = -1;
+	o->blocking_length = default_blocking_length;
+	o->hex_display_rtl = 0;
+	o->hex_header_msg = 0;
+	o->hex_status_info = 0;
+	o->mail_drop = 0;
+	o->secure_encoding = 0;	/* wire encoding: 0=7-bit alpha, 1=raw binary */
+	o->secure_subtype = -1;	/* pager-side type tag; -1 = derive from encoding */
+	o->numbered_msgnum = -1;	/* sequence number for dedup; -1 = auto from counter */
+	o->numbered_r = -1;	/* R flag; -1 = auto (1 on first TX, 0 on retransmit) */
+	o->chan_setup = -1;	/* -1 = not set (use global default) */
+	o->retransmit = default_retransmit;
+	o->retransmit_interval = default_retransmit_interval;
+	o->send_delay = default_send_delay;
+	o->short_msg_type = FLEX_SMSG_TYPE_NUMERIC;
+	o->short_msg_source = 0;
+	o->short_msg_number = 0;
+	o->short_msg_r = -1;	/* -1: not given */
+	o->instr_type = -1;	/* -1 = not set (raw decimal in message field) */
+	o->instr_slot = 0;
+	o->instr_frame = 0;
 }
 
 /* Parse FIFO options field: space-separated key=value pairs.
  * Sets per-message parameters from parsed values; unset keys keep defaults. */
-static void parse_fifo_options(const char *opts, int opts_len,
-			       int *speed, int *modulation_type,
-			       double *polarity_out, int *priority,
-			       const struct pager_charset **charset, int *kanji, int *is_temp_group,
-			       char *source_id, int *phase, int *blocking_length,
-			       int *hex_display_rtl, int *hex_header_msg,
-			       int *hex_status_info,
-			       int *mail_drop,
-			       int *secure_encoding, int *secure_subtype,
-			       int *numbered_msgnum, int *numbered_r,
-			       int *msg_chan_setup,
-			       int *retransmit, int *retransmit_interval,
-			       int *send_delay,
-			       int *short_msg_type, int *short_msg_source,
-			       int *short_msg_number, int *short_msg_r,
-			       int *instr_type, int *instr_slot, int *instr_frame)
+static void parse_fifo_options(const char *opts, int opts_len, flex_page_opts_t *o)
 {
 	char buf[256];
 	char *p, *key, *val;
 	int len;
 
-	/* defaults — use fixed speed/modulation if set, else 1600/2FSK */
-	*speed = (fixed_speed > 0) ? fixed_speed : 1600;
-	*modulation_type = (fixed_speed > 0) ? fixed_mod_type : FLEX_MOD_2FSK;
-	*polarity_out = (polarity != 0.0) ? polarity : FLEX_DEFAULT_POLARITY;
-	*priority = 0;
-	*charset = flex_charset;
-	*kanji = flex_kanji;
-	*is_temp_group = 0;
-	source_id[0] = '\0';
-	*phase = -1;
-	*blocking_length = default_blocking_length;
-	*hex_display_rtl = 0;
-	*hex_header_msg = 0;
-	*hex_status_info = 0;
-	*mail_drop = 0;
-	*secure_encoding = 0;	/* wire encoding: 0=7-bit alpha, 1=raw binary */
-	*secure_subtype = -1;	/* pager-side type tag; -1 = derive from encoding */
-	*numbered_msgnum = -1;	/* sequence number for dedup; -1 = auto from counter */
-	*numbered_r = -1;	/* R flag; -1 = auto (1 on first TX, 0 on retransmit) */
-	*msg_chan_setup = -1;	/* -1 = not set (use global default) */
-	*retransmit = default_retransmit;
-	*retransmit_interval = default_retransmit_interval;
-	*send_delay = default_send_delay;
-	*short_msg_type = FLEX_SMSG_TYPE_NUMERIC;
-	*short_msg_source = 0;
-	*short_msg_number = 0;
-	*short_msg_r = -1;	/* -1: not given */
-	*instr_type = -1;	/* -1 = not set (raw decimal in message field) */
-	*instr_slot = 0;
-	*instr_frame = 0;
+	flex_page_defaults(o);
 
 	/* No options: the pager-side type follows the (alpha) encoding */
 	if (opts_len <= 0) {
-		*secure_subtype = 0;
+		o->secure_subtype = 0;
 		return;
 	}
 
@@ -1169,67 +1114,67 @@ static void parse_fifo_options(const char *opts, int opts_len,
 
 		if (!strcmp(key, "speed")) {
 			/* 0 refuses the message */
-			if (!parse_speed(val, speed, modulation_type)) {
+			if (!parse_speed(val, &o->speed, &o->modulation_type)) {
 				LOGP(DFLEX, LOGL_NOTICE, "FIFO: invalid speed '%s', use 1600, 3200, 3200-4fsk or 6400.\n", val);
-				*speed = 0;
+				o->speed = 0;
 			}
 		}
 		else if (!strcmp(key, "polarity")) {
 			if (!strcasecmp(val, "normal") || !strcasecmp(val, "positive") ||
 			    !strcasecmp(val, "pos"))
-				*polarity_out = 1.0;
+				o->polarity = 1.0;
 			else if (!strcasecmp(val, "inverted") || !strcasecmp(val, "negative") ||
 				 !strcasecmp(val, "neg"))
-				*polarity_out = -1.0;
+				o->polarity = -1.0;
 		}
 		else if (!strcmp(key, "priority"))
-			*priority = atoi(val);
+			o->priority = atoi(val);
 		else if (!strcmp(key, "charset")) {
 			/* A codepage of FLEX, NULL refuses the message */
 			if (flex_kanji_key(val)) {
-				*charset = &pager_charset_flex_generic_generic_ascii;
-				*kanji = 1;
+				o->charset = &pager_charset_flex_generic_generic_ascii;
+				o->kanji = 1;
 			} else {
-				*charset = pager_charset_lookup("flex", val);
-				*kanji = 0;
-				if (!*charset)
+				o->charset = pager_charset_lookup("flex", val);
+				o->kanji = 0;
+				if (!o->charset)
 					LOGP(DFLEX, LOGL_NOTICE, "FIFO: '%s' is not a FLEX codepage, see '--charset list'.\n", val);
 			}
 		}
 		else if (!strcmp(key, "tempgroup"))
-			*is_temp_group = atoi(val);
+			o->is_temp_group = atoi(val);
 		else if (!strcmp(key, "source")) {
-			strncpy(source_id, val, 63);
-			source_id[63] = '\0';
+			strncpy(o->source_id, val, 63);
+			o->source_id[63] = '\0';
 		}
 		else if (!strcmp(key, "phase")) {
 			if (!strcasecmp(val, "auto") || !strcmp(val, "-1"))
-				*phase = -1;
+				o->phase = -1;
 			else if (!strcasecmp(val, "a") || !strcmp(val, "0"))
-				*phase = 0;
+				o->phase = 0;
 			else if (!strcasecmp(val, "b") || !strcmp(val, "1"))
-				*phase = 1;
+				o->phase = 1;
 			else if (!strcasecmp(val, "c") || !strcmp(val, "2"))
-				*phase = 2;
+				o->phase = 2;
 			else if (!strcasecmp(val, "d") || !strcmp(val, "3"))
-				*phase = 3;
+				o->phase = 3;
 		}
 		else if (!strcmp(key, "blocking")) {
 			int bv = atoi(val);
 			if (bv == 16) bv = 0; /* normalize: 16 → B=0000 */
 			if (bv >= 0 && bv <= 15)
-				*blocking_length = bv;
+				o->blocking_length = bv;
 		}
 		else if (!strcmp(key, "maildrop"))
-			*mail_drop = atoi(val) ? 1 : 0;
+			o->mail_drop = atoi(val) ? 1 : 0;
 		else if (!strcmp(key, "display")) {
 			/* D: Display direction per Section 3.10.1.2.
 			 * 0=left-to-right (default), 1=right-to-left.
 			 * Only meaningful when blocking length != 1. */
 			if (!strcasecmp(val, "ltr") || !strcmp(val, "0"))
-				*hex_display_rtl = 0;
+				o->hex_display_rtl = 0;
 			else if (!strcasecmp(val, "rtl") || !strcmp(val, "1"))
-				*hex_display_rtl = 1;
+				o->hex_display_rtl = 1;
 			else
 				LOGP(DFLEX, LOGL_NOTICE,
 				     "FIFO: invalid display '%s' — use ltr or rtl.\n", val);
@@ -1237,50 +1182,50 @@ static void parse_fifo_options(const char *opts, int opts_len,
 		else if (!strcmp(key, "header")) {
 			/* H: Header message flag per Section 3.10.1.2.
 			 * 1=displayable header, transparent data with same N follows. */
-			*hex_header_msg = atoi(val) ? 1 : 0;
+			o->hex_header_msg = atoi(val) ? 1 : 0;
 		}
 		else if (!strcmp(key, "statusinfo")) {
 			/* I: Status info field enabler per Section 3.10.1.2.
 			 * 0=standard HEX data, 1=first 8 data bits indicate
 			 * encoding method (reserved). */
-			*hex_status_info = atoi(val) ? 1 : 0;
+			o->hex_status_info = atoi(val) ? 1 : 0;
 		}
 		else if (!strcmp(key, "sectype")) {
 			if (!strcasecmp(val, "alpha"))
-				*secure_encoding = FLEX_SEC_ENC_ALPHA;
+				o->secure_encoding = FLEX_SEC_ENC_ALPHA;
 			else if (!strcasecmp(val, "binary"))
-				*secure_encoding = FLEX_SEC_ENC_BINARY;
+				o->secure_encoding = FLEX_SEC_ENC_BINARY;
 			else if (!strcasecmp(val, "regack"))
-				*secure_encoding = FLEX_SEC_ENC_REGACK;
+				o->secure_encoding = FLEX_SEC_ENC_REGACK;
 			else {
 				LOGP(DFLEX, LOGL_NOTICE, "FIFO: invalid sectype '%s', must be alpha, binary, or regack.\n", val);
-				*secure_encoding = -1; /* signal error */
+				o->secure_encoding = -1; /* signal error */
 			}
 		}
 		else if (!strcmp(key, "sectag")) {
 			int st = atoi(val);
 			if (st >= 0 && st <= 3)
-				*secure_subtype = st;
+				o->secure_subtype = st;
 			else
 				LOGP(DFLEX, LOGL_NOTICE, "FIFO: sectag %d out of range (0-3), using default.\n", st);
 		}
 		else if (!strcmp(key, "msgnum")) {
 			int mn = atoi(val);
 			if (mn >= 0 && mn <= 63)
-				*numbered_msgnum = mn;
+				o->numbered_msgnum = mn;
 			else
 				LOGP(DFLEX, LOGL_NOTICE, "FIFO: msgnum %d out of range (0-63), using auto-assign.\n", mn);
 		}
 		else if (!strcmp(key, "r")) {
-			*numbered_r = atoi(val) ? 1 : 0;
+			o->numbered_r = atoi(val) ? 1 : 0;
 		}
 		else if (!strcmp(key, "chan_setup"))
-			*msg_chan_setup = atoi(val) ? 1 : 0;
+			o->chan_setup = atoi(val) ? 1 : 0;
 		else if (!strcmp(key, "retransmit")) {
 			int rv = atoi(val);
 			if (rv < 0) rv = 0;
 			if (rv > 15) rv = 15;
-			*retransmit = rv;
+			o->retransmit = rv;
 		}
 		else if (!strcmp(key, "retransmit_interval")) {
 			int ri = atoi(val);
@@ -1292,13 +1237,13 @@ static void parse_fifo_options(const char *opts, int opts_len,
 				LOGP(DFLEX, LOGL_NOTICE, "FIFO: retransmit_interval %d clamped to 1920.\n", ri);
 				ri = 1920;
 			}
-			*retransmit_interval = ri;
+			o->retransmit_interval = ri;
 		}
 		else if (!strcmp(key, "send_delay")) {
 			int sd = atoi(val);
 			if (sd < 0) sd = 0;
 			if (sd > 1920) sd = 1920;
-			*send_delay = sd;
+			o->send_delay = sd;
 		}
 		else if (!strcmp(key, "stype")) {
 			/* Short message sub-type (§3.9.2 Table 3.9.2-1):
@@ -1307,11 +1252,11 @@ static void parse_fifo_options(const char *opts, int opts_len,
 			 *   numbered(2): source + message number N + R flag
 			 * Default: numeric */
 			if (!strcasecmp(val, "numeric") || !strcmp(val, "0"))
-				*short_msg_type = FLEX_SMSG_TYPE_NUMERIC;
+				o->short_msg_type = FLEX_SMSG_TYPE_NUMERIC;
 			else if (!strcasecmp(val, "source") || !strcmp(val, "1"))
-				*short_msg_type = FLEX_SMSG_TYPE_SOURCE;
+				o->short_msg_type = FLEX_SMSG_TYPE_SOURCE;
 			else if (!strcasecmp(val, "numbered") || !strcmp(val, "2"))
-				*short_msg_type = FLEX_SMSG_TYPE_NUMBERED;
+				o->short_msg_type = FLEX_SMSG_TYPE_NUMBERED;
 			else
 				LOGP(DFLEX, LOGL_NOTICE,
 				     "FIFO: invalid stype '%s' — use numeric, source, or numbered.\n", val);
@@ -1319,13 +1264,13 @@ static void parse_fifo_options(const char *opts, int opts_len,
 		else if (!strcmp(key, "ssource")) {
 			int sv = atoi(val);
 			if (sv >= 0 && sv <= 7)
-				*short_msg_source = sv;
+				o->short_msg_source = sv;
 			else
 				LOGP(DFLEX, LOGL_NOTICE,
 				     "FIFO: ssource %d out of range (0-7).\n", sv);
 		}
 		else if (!strcmp(key, "sr")) {
-			*short_msg_r = atoi(val) ? 1 : 0;
+			o->short_msg_r = atoi(val) ? 1 : 0;
 		}
 		else if (!strcmp(key, "itype")) {
 			/* Short instruction sub-type (§3.9.6 Table 3.9.6-1):
@@ -1334,9 +1279,9 @@ static void parse_fifo_options(const char *opts, int opts_len,
 			 * When set, the message field is interpreted per type
 			 * instead of as a raw decimal integer. */
 			if (!strcasecmp(val, "tempaddr") || !strcmp(val, "0"))
-				*instr_type = FLEX_INSTR_TYPE_TEMP_ADDR;
+				o->instr_type = FLEX_INSTR_TYPE_TEMP_ADDR;
 			else if (!strcasecmp(val, "sysevent") || !strcmp(val, "1"))
-				*instr_type = FLEX_INSTR_TYPE_SYS_EVENT;
+				o->instr_type = FLEX_INSTR_TYPE_SYS_EVENT;
 			else
 				LOGP(DFLEX, LOGL_NOTICE,
 				     "FIFO: invalid itype '%s' — use tempaddr or sysevent.\n", val);
@@ -1344,7 +1289,7 @@ static void parse_fifo_options(const char *opts, int opts_len,
 		else if (!strcmp(key, "islot")) {
 			int sv = atoi(val);
 			if (sv >= 0 && sv <= 15)
-				*instr_slot = sv;
+				o->instr_slot = sv;
 			else
 				LOGP(DFLEX, LOGL_NOTICE,
 				     "FIFO: islot %d out of range (0-15).\n", sv);
@@ -1352,7 +1297,7 @@ static void parse_fifo_options(const char *opts, int opts_len,
 		else if (!strcmp(key, "iframe")) {
 			int fv = atoi(val);
 			if (fv >= 0 && fv <= 127)
-				*instr_frame = fv;
+				o->instr_frame = fv;
 			else
 				LOGP(DFLEX, LOGL_NOTICE,
 				     "FIFO: iframe %d out of range (0-127).\n", fv);
@@ -1361,493 +1306,12 @@ static void parse_fifo_options(const char *opts, int opts_len,
 
 	/* Derive sectag from sectype when operator didn't set it explicitly:
 	 * sectype=alpha → sectag=0 (t1t0=00), sectype=binary → sectag=2 (t1t0=10) */
-	if (*secure_subtype == -1) {
-		if (*secure_encoding == 1)
-			*secure_subtype = 2; /* binary default: t1t0=10 */
+	if (o->secure_subtype == -1) {
+		if (o->secure_encoding == 1)
+			o->secure_subtype = 2; /* binary default: t1t0=10 */
 		else
-			*secure_subtype = 0; /* alpha default: t1t0=00 */
+			o->secure_subtype = 0; /* alpha default: t1t0=00 */
 	}
-}
-
-/* --- FIFO logging helpers --- */
-
-static const char *flex_mod_name(int mod_type)
-{
-	return (mod_type == FLEX_MOD_4FSK) ? "4fsk" : "2fsk";
-}
-
-static const char *flex_phase_name(int phase)
-{
-	static const char *names[] = { "A", "B", "C", "D" };
-	if (phase < 0) return "auto";
-	if (phase >= 0 && phase <= 3) return names[phase];
-	return "?";
-}
-
-/*
- * ARIB STD-43A Appendix A Extended CAPCODE parser.
- *
- * CAPCODE is the unified notation for FLEX pager addressing that bundles
- * the numeric address with frame/phase/collapse metadata and pager type
- * information into a single string.
- *
- * Formats (Appendix A Section 1):
- *
- *   Plain numeric:
- *     1234567              — 7-digit short address (1 to 1,933,312)
- *     123456789            — 9-digit long address  (2,101,249 to 4,297,068,542)
- *
- *   With alpha prefix (standard or non-standard rule):
- *     [b]<alpha><digits>   — alpha prefix encodes pager type + phase rule
- *
- *   Form 1: fffbU1234567   — frame(fff) + collapse(b) + alpha + 7-digit short
- *   Form 2: U1234567       — alpha + 7-digit short (frame/collapse from system)
- *   Form 3: bA1234567      — collapse(b) + alpha + 7-digit short
- *   Form 4: A1234567       — alpha + 7-digit short
- *   (Same patterns with 9-digit for long addresses, 10-digit for extended)
- *
- * Alpha prefix meanings (Section 4):
- *   Standard rule (frame/phase embedded in address digits):
- *     A = Single Phase, subtract 0 (1st address)
- *     B = Single Phase, subtract 1 (2nd address)
- *     C = Single Phase, subtract 2 (3rd address)
- *     D = Single Phase, subtract 3 (4th address)
- *     E = Any Phase, subtract 0
- *     F = Any Phase, subtract 1
- *     G = Any Phase, subtract 2
- *     H = Any Phase, subtract 3
- *     I = All Phase, subtract 0
- *     J = All Phase, subtract 1
- *     K = All Phase, subtract 2
- *     L = All Phase, subtract 3
- *
- *   Non-standard (frame/phase NOT embedded, explicit assignment):
- *     U = Single Phase, Phase 0 (A)
- *     V = Single Phase, Phase 1 (B)
- *     W = Single Phase, Phase 2 (C)
- *     X = Single Phase, Phase 3 (D)
- *     Y = Any Phase
- *     Z = All Phase
- *
- *   2nd alpha (roaming capability, prepended as P/Q/R/S):
- *     P = no Frame Offset, no TMF
- *     Q = no Frame Offset, TMF capable
- *     R = Frame Offset capable, no TMF
- *     S = Frame Offset + TMF capable
- *
- * Collapse cycle 'b' (0-7):
- *   Pager wakes every 2^b frames.
- *   b=0: every frame, b=1: every 2, ..., b=7: every 128 frames.
- *
- * Frame/phase extraction (Section 3, standard rule A-L):
- *   phase = (address / 4) mod 4       → 0=A, 1=B, 2=C, 3=D
- *   frame = (address / 16) mod 128    → 0-127
- *
- * This function parses the string, extracts the numeric capcode,
- * and optionally populates metadata (collapse, phase override, etc.)
- * for human-readable logging.  The numeric capcode is what gets
- * passed to the encoder — the alpha prefix is informational.
- *
- * Returns 0 on success, -1 on parse error.
- */
-
-/* Parsed CAPCODE metadata for logging */
-typedef struct capcode_parsed {
-	uint64_t	capcode;	/* numeric address for encoder */
-	int		has_alpha;	/* 1 if alpha prefix was present */
-	char		alpha;		/* primary alpha char (A-Z) */
-	int		has_roaming;	/* 1 if 2nd alpha (P/Q/R/S) present */
-	char		roaming;	/* 2nd alpha char */
-	int		has_collapse;	/* 1 if collapse digit present */
-	int		collapse;	/* collapse value 0-7 */
-	int		has_frame;	/* 1 if fff prefix present */
-	int		frame;		/* explicit frame 0-127 */
-	/* Derived from standard rule (A-L) + numeric address */
-	int		std_rule;	/* 1 if alpha is A-L (standard rule) */
-	int		computed_phase;	/* phase from address: (addr/4)%4 */
-	int		computed_frame;	/* frame from address: (addr/16)%128 */
-	const char	*phase_type;	/* "Single", "Any", or "All" */
-	int		subtract;	/* address offset (0-3) for multi-addr pagers */
-} capcode_parsed_t;
-
-/* Classify the alpha prefix per ARIB STD-43A Appendix A Section 4 */
-static void classify_capcode_alpha(char alpha, const char **phase_type,
-				   int *subtract, int *std_rule,
-				   int *explicit_phase)
-{
-	*std_rule = 0;
-	*explicit_phase = -1;
-	*subtract = 0;
-
-	switch (alpha) {
-	/* Standard rule: frame/phase embedded in address */
-	case 'A': *phase_type = "Single"; *subtract = 0; *std_rule = 1; break;
-	case 'B': *phase_type = "Single"; *subtract = 1; *std_rule = 1; break;
-	case 'C': *phase_type = "Single"; *subtract = 2; *std_rule = 1; break;
-	case 'D': *phase_type = "Single"; *subtract = 3; *std_rule = 1; break;
-	case 'E': *phase_type = "Any";    *subtract = 0; *std_rule = 1; break;
-	case 'F': *phase_type = "Any";    *subtract = 1; *std_rule = 1; break;
-	case 'G': *phase_type = "Any";    *subtract = 2; *std_rule = 1; break;
-	case 'H': *phase_type = "Any";    *subtract = 3; *std_rule = 1; break;
-	case 'I': *phase_type = "All";    *subtract = 0; *std_rule = 1; break;
-	case 'J': *phase_type = "All";    *subtract = 1; *std_rule = 1; break;
-	case 'K': *phase_type = "All";    *subtract = 2; *std_rule = 1; break;
-	case 'L': *phase_type = "All";    *subtract = 3; *std_rule = 1; break;
-	/* Non-standard: explicit phase assignment */
-	case 'U': *phase_type = "Single"; *explicit_phase = 0; break;
-	case 'V': *phase_type = "Single"; *explicit_phase = 1; break;
-	case 'W': *phase_type = "Single"; *explicit_phase = 2; break;
-	case 'X': *phase_type = "Single"; *explicit_phase = 3; break;
-	case 'Y': *phase_type = "Any";    break;
-	case 'Z': *phase_type = "All";    break;
-	default:  *phase_type = "Unknown"; break;
-	}
-}
-
-static int parse_capcode_string(const char *str, capcode_parsed_t *out)
-{
-	const char *p = str;
-	char *endptr;
-
-	memset(out, 0, sizeof(*out));
-	out->collapse = -1;
-	out->frame = -1;
-	out->computed_phase = -1;
-	out->computed_frame = -1;
-	out->phase_type = "Unknown";
-
-	if (!str || !*str)
-		return -1;
-
-	/*
-	 * Detect whether this is a plain numeric capcode or an Extended
-	 * CAPCODE with alpha prefix.  Plain numeric strings contain only
-	 * digits 0-9.  Extended CAPCODEs contain at least one letter A-Z.
-	 */
-	{
-		int has_alpha = 0;
-		const char *c;
-		for (c = str; *c; c++) {
-			char ch = *c;
-			if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) {
-				has_alpha = 1;
-				break;
-			}
-		}
-
-		if (!has_alpha) {
-			/* Plain numeric capcode — pass through directly */
-			out->capcode = strtoull(str, &endptr, 10);
-			if (*endptr != '\0')
-				return -1;
-			/* Compute standard frame/phase for logging */
-			out->computed_frame = (int)((out->capcode / 16) % 128);
-			out->computed_phase = (int)((out->capcode / 4) % 4);
-			return 0;
-		}
-	}
-
-	/*
-	 * Extended CAPCODE parsing.
-	 *
-	 * Scan left-to-right, consuming optional components:
-	 *   [R|S|P|Q]          — optional 2nd alpha (roaming), if followed by
-	 *                        another alpha or digit+alpha
-	 *   [fff]              — optional 1-3 digit frame number (0-127)
-	 *   [b]                — optional 1 digit collapse (0-7)
-	 *   <A-Z>              — required primary alpha prefix
-	 *   <digits>           — required numeric address (7, 9, or 10 digits)
-	 *
-	 * The tricky part: a leading digit could be frame prefix OR collapse.
-	 * We use a right-to-left approach: find the alpha, then parse what's
-	 * before it as optional frame+collapse, and what's after as the address.
-	 */
-
-	/* Find the rightmost alpha character — that's the primary alpha prefix.
-	 * Everything after it must be digits (the address).
-	 * Everything before it is optional frame/collapse/roaming. */
-	{
-		const char *alpha_pos = NULL;
-		const char *c;
-		int explicit_phase = -1;
-
-		/* Scan for the last alpha character before the digit run */
-		for (c = p; *c; c++) {
-			char ch = *c;
-			if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z'))
-				alpha_pos = c;
-		}
-
-		if (!alpha_pos)
-			return -1; /* no alpha found — shouldn't happen */
-
-		/* Verify everything after alpha is digits */
-		{
-			const char *d;
-			for (d = alpha_pos + 1; *d; d++) {
-				if (*d < '0' || *d > '9')
-					return -1;
-			}
-		}
-
-		/* Extract the numeric address (after alpha) */
-		out->capcode = strtoull(alpha_pos + 1, &endptr, 10);
-		if (*endptr != '\0')
-			return -1;
-
-		/* Extract primary alpha (uppercase) */
-		out->alpha = (*alpha_pos >= 'a' && *alpha_pos <= 'z')
-			     ? (*alpha_pos - 'a' + 'A') : *alpha_pos;
-		out->has_alpha = 1;
-
-		/* Classify the alpha prefix */
-		classify_capcode_alpha(out->alpha, &out->phase_type,
-				       &out->subtract, &out->std_rule,
-				       &explicit_phase);
-
-		/* Parse what's before the alpha: [roaming][frame][collapse] */
-		{
-			int prefix_len = (int)(alpha_pos - p);
-			char prefix[16];
-			int pi = 0;
-
-			if (prefix_len > 0 && prefix_len < (int)sizeof(prefix)) {
-				memcpy(prefix, p, prefix_len);
-				prefix[prefix_len] = '\0';
-
-				/* Check for leading roaming alpha (P/Q/R/S) */
-				{
-					char ch = prefix[pi];
-					if (ch == 'P' || ch == 'p' ||
-					    ch == 'Q' || ch == 'q' ||
-					    ch == 'R' || ch == 'r' ||
-					    ch == 'S' || ch == 's') {
-						out->has_roaming = 1;
-						out->roaming = (ch >= 'a') ? (ch - 'a' + 'A') : ch;
-						pi++;
-					}
-				}
-
-				/* Remaining chars before alpha are digits: [fff][b]
-				 * The last digit is collapse (0-7).
-				 * Preceding digits (if any) are frame number (0-127). */
-				{
-					int remaining = prefix_len - pi;
-					if (remaining > 0) {
-						/* Last digit = collapse */
-						char collapse_ch = prefix[prefix_len - 1];
-						if (collapse_ch >= '0' && collapse_ch <= '7') {
-							out->has_collapse = 1;
-							out->collapse = collapse_ch - '0';
-						}
-
-						/* Digits before collapse = frame */
-						if (remaining > 1) {
-							char frame_buf[8];
-							int flen = remaining - 1;
-							memcpy(frame_buf, prefix + pi, flen);
-							frame_buf[flen] = '\0';
-							out->has_frame = 1;
-							out->frame = atoi(frame_buf);
-							if (out->frame < 0 || out->frame > 127) {
-								LOGP(DFLEX, LOGL_NOTICE,
-								     "CAPCODE: frame %d out of range (0-127), ignoring.\n",
-								     out->frame);
-								out->has_frame = 0;
-								out->frame = -1;
-							}
-						}
-					}
-				}
-			}
-		}
-
-		/* Compute standard-rule frame/phase from the numeric address.
-		 * Per Appendix A Section 3:
-		 *   phase = (address / 4) mod 4
-		 *   frame = (address / 16) mod 128
-		 * For multi-address pagers (subtract > 0), the standard rule
-		 * says subtract N from the capcode before computing, so all
-		 * addresses for one pager land on the same frame. */
-		{
-			uint64_t adj = out->capcode;
-			if (out->std_rule && out->subtract > 0 && adj >= (uint64_t)out->subtract)
-				adj -= out->subtract;
-			out->computed_frame = (int)((adj / 16) % 128);
-			out->computed_phase = (int)((adj / 4) % 4);
-		}
-	}
-
-	return 0;
-}
-
-/* Log human-readable Extended CAPCODE breakdown.
- * Called after successful parse to explain what the CAPCODE means. */
-static void log_capcode_parsed(const capcode_parsed_t *cp, const char *raw_str)
-{
-	static const char *phase_names[] = { "A", "B", "C", "D" };
-	static const char *roaming_desc[] = {
-		[0] = "no FrameOffset, no TMF",		/* P */
-		[1] = "no FrameOffset, TMF capable",	/* Q */
-		[2] = "FrameOffset capable, no TMF",	/* R */
-		[3] = "FrameOffset + TMF capable",	/* S */
-	};
-
-	if (!cp->has_alpha) {
-		/* Plain numeric — just log computed frame/phase */
-		LOGP(DFLEX, LOGL_INFO,
-		     "CAPCODE: plain numeric %" PRIu64 " → frame=%d phase=%s (%s)\n",
-		     cp->capcode,
-		     cp->computed_frame,
-		     (cp->computed_phase >= 0 && cp->computed_phase <= 3)
-		       ? phase_names[cp->computed_phase] : "?",
-		     flex_capcode_type_name(cp->capcode));
-		return;
-	}
-
-	/* Extended CAPCODE — full breakdown */
-	LOGP(DFLEX, LOGL_INFO,
-	     "CAPCODE: parsed '%s' → address=%" PRIu64 " alpha=%c (%s Phase, subtract %d%s)\n",
-	     raw_str, cp->capcode, cp->alpha,
-	     cp->phase_type, cp->subtract,
-	     cp->std_rule ? ", standard rule" : ", non-standard");
-
-	if (cp->has_collapse)
-		LOGP(DFLEX, LOGL_INFO,
-		     "CAPCODE:   collapse=%d (wake every %d frames = %.1fs interval)\n",
-		     cp->collapse, 1 << cp->collapse,
-		     (1 << cp->collapse) * 1.875);
-
-	if (cp->has_frame)
-		LOGP(DFLEX, LOGL_INFO,
-		     "CAPCODE:   explicit frame=%d (from CAPCODE prefix)\n",
-		     cp->frame);
-
-	if (cp->has_roaming) {
-		int ri = cp->roaming - 'P'; /* P=0, Q=1, R=2, S=3 */
-		LOGP(DFLEX, LOGL_INFO,
-		     "CAPCODE:   roaming=%c (%s)\n",
-		     cp->roaming,
-		     (ri >= 0 && ri <= 3) ? roaming_desc[ri] : "unknown");
-	}
-
-	if (cp->std_rule) {
-		LOGP(DFLEX, LOGL_INFO,
-		     "CAPCODE:   standard rule → computed frame=%d phase=%s "
-		     "(from address: frame=(%" PRIu64 "/16)%%128=%d, phase=(%" PRIu64 "/4)%%4=%d)\n",
-		     cp->computed_frame,
-		     (cp->computed_phase >= 0 && cp->computed_phase <= 3)
-		       ? phase_names[cp->computed_phase] : "?",
-		     cp->capcode, cp->computed_frame,
-		     cp->capcode, cp->computed_phase);
-	}
-
-	LOGP(DFLEX, LOGL_INFO,
-	     "CAPCODE:   address type: %s\n",
-	     flex_capcode_type_name(cp->capcode));
-}
-
-/* Build a human-readable flags string like "[TGRP MAILDROP RETX]".
- * Returns pointer to static buffer. */
-static const char *flex_flags_str(int is_temp_group,
-				  int mail_drop, int secure_encoding,
-				  int retransmit)
-{
-	static char buf[64];
-	int pos = 0;
-
-	buf[pos++] = '[';
-	if (is_temp_group)   pos += sprintf(buf + pos, "TGRP ");
-	if (mail_drop)       pos += sprintf(buf + pos, "MAILDROP ");
-	if (secure_encoding) pos += sprintf(buf + pos, "SECBIN ");
-	if (retransmit > 0)  pos += sprintf(buf + pos, "RETX ");
-	/* trim trailing space */
-	if (pos > 1 && buf[pos - 1] == ' ')
-		pos--;
-	buf[pos++] = ']';
-	buf[pos] = '\0';
-	return buf;
-}
-
-/* Log message payload: text preview for alpha/numeric, hex dump for hex type. */
-static void flex_log_payload(enum flex_msg_type mtype,
-			     const char *data, int len)
-{
-	if (len <= 0)
-		return;
-
-	if (mtype == FLEX_MSG_TYPE_HEX) {
-		char hex_preview[1280]; /* 420 bytes * 3 chars + 1 */
-		int i;
-		for (i = 0; i < len && i < 420; i++)
-			sprintf(hex_preview + i * 3, "%02X ", (unsigned char)data[i]);
-		hex_preview[i * 3 - 1] = '\0';
-		LOGP(DFLEX, LOGL_INFO,
-		     "FIFO:   payload (hex): '%s'\n", hex_preview);
-	} else {
-		LOGP(DFLEX, LOGL_INFO,
-		     "FIFO:   payload: '%.*s'\n", len, data);
-	}
-}
-
-/* Log type-specific options for secure, numbered, and hex messages. */
-static void flex_log_type_options(enum flex_msg_type mtype,
-				  int secure_encoding, int secure_subtype,
-				  int numbered_msgnum, int blocking_length,
-				  int hex_display_rtl, int hex_header_msg,
-				  int hex_status_info)
-{
-	switch (mtype) {
-	case FLEX_MSG_TYPE_SECURE:
-		LOGP(DFLEX, LOGL_INFO,
-		     "FIFO:   secure options: sectype=%s sectag=%d\n",
-		     secure_encoding ? "binary" : "alpha", secure_subtype);
-		break;
-	case FLEX_MSG_TYPE_NUMBERED_NUM:
-	case FLEX_MSG_TYPE_NUMBERED_SPECIAL:
-		LOGP(DFLEX, LOGL_INFO,
-		     "FIFO:   numbered options: msgnum=%d\n",
-		     numbered_msgnum);
-		break;
-	case FLEX_MSG_TYPE_HEX:
-		LOGP(DFLEX, LOGL_INFO,
-		     "FIFO:   hex options: blocking=%d display=%s header=%d statusinfo=%d\n",
-		     blocking_length,
-		     hex_display_rtl ? "rtl" : "ltr",
-		     hex_header_msg,
-		     hex_status_info);
-		break;
-	default:
-		break;
-	}
-}
-
-/* Parse message type string. Returns FLEX_MSG_TYPE_AUTO for unknown types. */
-static enum flex_msg_type flex_parse_msg_type(const char *s)
-{
-	if (!strcasecmp(s, "auto") || !strcmp(s, "0"))
-		return FLEX_MSG_TYPE_AUTO;
-	if (!strcasecmp(s, "tone") || !strcmp(s, "1"))
-		return FLEX_MSG_TYPE_TONE;
-	if (!strcasecmp(s, "numeric") || !strcasecmp(s, "num") || !strcmp(s, "2"))
-		return FLEX_MSG_TYPE_NUMERIC;
-	if (!strcasecmp(s, "alpha") || !strcasecmp(s, "alphanumeric") || !strcmp(s, "3"))
-		return FLEX_MSG_TYPE_ALPHA;
-	if (!strcasecmp(s, "hex") || !strcasecmp(s, "binary") || !strcmp(s, "4"))
-		return FLEX_MSG_TYPE_HEX;
-	if (!strcasecmp(s, "instruction") || !strcasecmp(s, "instr") || !strcmp(s, "5"))
-		return FLEX_MSG_TYPE_INSTRUCTION;
-	if (!strcasecmp(s, "short") || !strcmp(s, "6"))
-		return FLEX_MSG_TYPE_SHORT;
-	if (!strcasecmp(s, "secure") || !strcasecmp(s, "sec") || !strcmp(s, "7"))
-		return FLEX_MSG_TYPE_SECURE;
-	if (!strcasecmp(s, "special") || !strcasecmp(s, "snum") || !strcasecmp(s, "special_num") || !strcmp(s, "8"))
-		return FLEX_MSG_TYPE_SPECIAL_NUM;
-	if (!strcasecmp(s, "nnumeric") || !strcasecmp(s, "nnum") || !strcasecmp(s, "numbered_num") || !strcmp(s, "9"))
-		return FLEX_MSG_TYPE_NUMBERED_NUM;
-	if (!strcasecmp(s, "nspecial") || !strcasecmp(s, "nsnum") || !strcasecmp(s, "numbered_special") || !strcmp(s, "10"))
-		return FLEX_MSG_TYPE_NUMBERED_SPECIAL;
-	return FLEX_MSG_TYPE_AUTO; /* unknown */
 }
 
 /* Process a single FIFO line: capcode,type,options,message */
@@ -1856,43 +1320,12 @@ static void fifo_process_line(const char *text, int text_length)
 	char capcode_string[text_length + 1];
 	char type_string[text_length + 1];
 	char msg_buf[text_length * 4 + 1];	/* Kanji: 4 hex digits a byte at most */
-	uint64_t capcode;
-	enum flex_msg_type mtype;
-	int message_length = 0;
+	char why[256];
+	flex_page_opts_t opts;
+	int message_length = 0, rc;
 	int j;
-	int is_temp_group = 0;
 	int comma_count = 0;
 	int comma1 = -1, comma2 = -1, comma3 = -1;
-	int msg_speed;
-	int msg_mod_type;
-	double msg_polarity;
-	int msg_priority;
-	const struct pager_charset *msg_charset;
-	int msg_kanji;
-	int msg_phase;
-	int msg_blocking_length;
-	int msg_hex_display_rtl;
-	int msg_hex_header_msg;
-	int msg_hex_status_info;
-	int msg_mail_drop;
-	int msg_secure_encoding;
-	int msg_secure_subtype;
-	int msg_numbered_msgnum;
-	int msg_numbered_r;
-	int msg_chan_setup;
-	int msg_retransmit;
-	int msg_retransmit_interval;
-	int msg_send_delay;
-	int msg_short_type;
-	int msg_short_source;
-	int msg_short_number;
-	int msg_short_r;
-	int msg_instr_type;
-	int msg_instr_slot;
-	int msg_instr_frame;
-	char msg_source[64];
-	const char *opts_start;
-	int opts_len;
 
 	if (!tx) {
 		LOGP(DFLEX, LOGL_ERROR, "Failed to send message, transmitter is not enabled!\n");
@@ -2250,503 +1683,20 @@ static void fifo_process_line(const char *text, int text_length)
 		return;
 	}
 
-	/* Handle tempgroup:cap1 cap2 cap3 prefix (§3.8.2.3).
-	 * Format: "tempgroup:cap1 cap2 cap3,type,options,message"
-	 * Automatically handles SETUP → DELIVERY → TEARDOWN. */
-	if (strncmp(capcode_string, "tempgroup:", 10) == 0) {
-		flex_t *flex = (flex_t *)sender_head;
-		char *tg_str = capcode_string + 10;
-		uint64_t tg_caps[FLEX_TEMP_GROUP_MAX_MEMBERS];
-		int tg_collapses[FLEX_TEMP_GROUP_MAX_MEMBERS];
-		int tg_count = 0;
-		char *p = tg_str;
-		char type_str_tg[64];
-		int tlen_tg;
-		enum flex_msg_type mtype_tg;
-		int tg_speed = 1600, tg_mod = FLEX_MOD_2FSK;
-		double tg_pol = FLEX_DEFAULT_POLARITY;
-		int tg_prio = 0, tg_phase = -1;
-
-		if (!flex) {
-			LOGP(DFLEX, LOGL_ERROR, "No transmitter for tempgroup.\n");
-			return;
-		}
-
-		/* Parse space-separated capcodes (supports Extended CAPCODEs).
-		 * Phase from non-standard alpha (U/V/W/X) of the first capcode
-		 * is applied to the group if no explicit phase= option given. */
-		while (*p && tg_count < FLEX_TEMP_GROUP_MAX_MEMBERS) {
-			capcode_parsed_t tg_cp;
-			char tg_tok[64];
-			const char *tok_start;
-			int tok_len;
-
-			while (*p == ' ') p++;
-			if (!*p) break;
-
-			/* Extract next space-delimited token */
-			tok_start = p;
-			while (*p && *p != ' ') p++;
-			tok_len = (int)(p - tok_start);
-			if (tok_len <= 0 || tok_len >= (int)sizeof(tg_tok)) {
-				LOGP(DFLEX, LOGL_NOTICE,
-				     "FIFO: tempgroup capcode token too long or empty.\n");
-				return;
-			}
-			memcpy(tg_tok, tok_start, tok_len);
-			tg_tok[tok_len] = '\0';
-
-			if (parse_capcode_string(tg_tok, &tg_cp) < 0) {
-				LOGP(DFLEX, LOGL_NOTICE,
-				     "FIFO: tempgroup cannot parse capcode '%s'.\n",
-				     tg_tok);
-				return;
-			}
-			log_capcode_parsed(&tg_cp, tg_tok);
-			tg_collapses[tg_count] = tg_cp.has_collapse ? tg_cp.collapse : -1;
-			tg_caps[tg_count++] = tg_cp.capcode;
-
-			/* Apply phase from first Extended CAPCODE with
-			 * non-standard alpha (U/V/W/X) if not yet set. */
-			if (tg_phase < 0 && tg_cp.has_alpha && !tg_cp.std_rule) {
-				int ep = -1;
-				switch (tg_cp.alpha) {
-				case 'U': ep = 0; break;
-				case 'V': ep = 1; break;
-				case 'W': ep = 2; break;
-				case 'X': ep = 3; break;
-				}
-				if (ep >= 0) {
-					tg_phase = ep;
-					LOGP(DFLEX, LOGL_INFO,
-					     "FIFO: tempgroup applying phase=%s from capcode '%s' alpha '%c'.\n",
-					     flex_phase_name(tg_phase), tg_tok, tg_cp.alpha);
-				}
-			}
-		}
-		if (tg_count == 0) {
-			LOGP(DFLEX, LOGL_NOTICE,
-			     "FIFO: tempgroup requires at least 1 capcode.\n");
-			return;
-		}
-
-		/* Extract type field */
-		tlen_tg = comma2 - comma1 - 1;
-		if (tlen_tg <= 0 || tlen_tg >= (int)sizeof(type_str_tg)) {
-			LOGP(DFLEX, LOGL_NOTICE, "FIFO: tempgroup missing type field.\n");
-			return;
-		}
-		memcpy(type_str_tg, text + comma1 + 1, tlen_tg);
-		type_str_tg[tlen_tg] = '\0';
-
-		/* Parse type */
-		mtype_tg = flex_parse_msg_type(type_str_tg);
-		if (mtype_tg == FLEX_MSG_TYPE_AUTO) {
-			LOGP(DFLEX, LOGL_NOTICE,
-			     "FIFO: tempgroup unknown type '%s'.\n", type_str_tg);
-			return;
-		}
-
-		/* Extract and parse options (speed, polarity, phase, priority, maildrop, charset) */
-		int tg_mail_drop = 0;
-		const struct pager_charset *tg_charset;
-		int tg_kanji;
-		{
-			int dummy_tg;
-			char dummy_src[64];
-			int dummy_bl, dummy_se, dummy_ss, dummy_nm, dummy_nr;
-			int dummy_cs, dummy_rt, dummy_ri, dummy_sd;
-			int dummy_st, dummy_ssrc, dummy_sn, dummy_sr;
-			int dummy_it, dummy_is, dummy_if;
-			int dummy_drtl, dummy_hmsg, dummy_sinfo;
-			parse_fifo_options(text + comma2 + 1, comma3 - comma2 - 1,
-					   &tg_speed, &tg_mod,
-					   &tg_pol, &tg_prio,
-					   &tg_charset, &tg_kanji, &dummy_tg,
-					   dummy_src, &tg_phase, &dummy_bl,
-					   &dummy_drtl, &dummy_hmsg, &dummy_sinfo,
-					   &tg_mail_drop,
-					   &dummy_se, &dummy_ss,
-					   &dummy_nm, &dummy_nr,
-					   &dummy_cs,
-					   &dummy_rt, &dummy_ri,
-					   &dummy_sd,
-					   &dummy_st, &dummy_ssrc,
-					   &dummy_sn, &dummy_sr,
-					   &dummy_it, &dummy_is, &dummy_if);
-		}
-
-		/* Extract message payload */
-		if (comma3 + 1 < text_length)
-			message_length = flex_scan_message(text + comma3 + 1,
-							   text_length - comma3 - 1,
-							   msg_buf, sizeof(msg_buf));
-
-		/* The text in the codepage of the message; the group message has
-		 * no HEX/binary header options, so not Kanji */
-		if (!tg_charset || !tg_speed)
-			return;
-		if (tg_kanji && mtype_tg == FLEX_MSG_TYPE_ALPHA) {
-			LOGP(DFLEX, LOGL_NOTICE,
-			     "FIFO: tempgroup: Kanji (HEX/binary) is not supported for group messages.\n");
-			return;
-		}
-		{
-			int tg_bl = 0, tg_rtl = 0;
-
-			if (fifo_encode_text(tg_charset, 0, &mtype_tg, 0, msg_buf, sizeof(msg_buf),
-					     &message_length, &tg_bl, &tg_rtl) < 0)
-				return;
-		}
-
-		/* Enqueue */
-		{
-			int rc = flex_tempgroup_enqueue(flex, tg_caps, tg_collapses, tg_count,
-						       mtype_tg, msg_buf, message_length,
-						       tg_speed, tg_mod, tg_pol,
-						       tg_prio, tg_phase, tg_mail_drop);
-			if (rc < 0)
-				LOGP(DFLEX, LOGL_NOTICE,
-				     "FIFO: tempgroup enqueue failed.\n");
-		}
-		return;
-	}
-
-	/* Extract type field (between first and second comma) */
-	{
-		int tlen = comma2 - comma1 - 1;
-		memcpy(type_string, text + comma1 + 1, tlen);
-		type_string[tlen] = '\0';
-	}
-
-	/* Extract options field (between second and third comma) */
-	opts_start = text + comma2 + 1;
-	opts_len = comma3 - comma2 - 1;
-
-	/* Extract message payload (everything after third comma) */
-	if (comma3 + 1 < text_length) {
+	/* type, options and message */
+	memcpy(type_string, text + comma1 + 1, comma2 - comma1 - 1);
+	type_string[comma2 - comma1 - 1] = '\0';
+	parse_fifo_options(text + comma2 + 1, comma3 - comma2 - 1, &opts);
+	if (comma3 + 1 < text_length)
 		message_length = flex_scan_message(text + comma3 + 1, text_length - comma3 - 1, msg_buf, sizeof(msg_buf));
-	}
 
-	/* Parse options field */
-	parse_fifo_options(opts_start, opts_len,
-			   &msg_speed, &msg_mod_type,
-			   &msg_polarity, &msg_priority,
-			   &msg_charset, &msg_kanji, &is_temp_group,
-			   msg_source, &msg_phase, &msg_blocking_length,
-			   &msg_hex_display_rtl, &msg_hex_header_msg,
-			   &msg_hex_status_info,
-			   &msg_mail_drop,
-			   &msg_secure_encoding, &msg_secure_subtype,
-			   &msg_numbered_msgnum, &msg_numbered_r,
-			   &msg_chan_setup,
-			   &msg_retransmit, &msg_retransmit_interval,
-			   &msg_send_delay,
-			   &msg_short_type, &msg_short_source,
-			   &msg_short_number, &msg_short_r,
-			   &msg_instr_type, &msg_instr_slot, &msg_instr_frame);
-
-	/* Discard message if sectype or charset was invalid */
-	if (msg_secure_encoding == -1 || !msg_charset || !msg_speed)
-		return;
-
-	/* Parse capcode — supports both plain numeric and Extended CAPCODE
-	 * format per ARIB STD-43A Appendix A.
-	 *
-	 * Plain:    1234567 or 007005031
-	 * Extended: 3E007005031  (collapse=3, alpha=E, address=007005031)
-	 *           A1234567     (alpha=A, address=1234567)
-	 *           0073U123456  (frame=007, collapse=3, alpha=U, address=123456)
-	 *
-	 * The parser extracts the numeric address and optional metadata
-	 * (collapse, phase type, roaming capability) for logging.
-	 * Only the numeric address is passed to the encoder. */
-	{
-		capcode_parsed_t cp;
-		if (parse_capcode_string(capcode_string, &cp) < 0) {
-			LOGP(DFLEX, LOGL_NOTICE,
-			     "FIFO: cannot parse capcode '%s' — expected numeric or Extended CAPCODE format.\n",
-			     capcode_string);
-			return;
-		}
-		capcode = cp.capcode;
-		if (!flex_capcode_valid(capcode)) {
-			LOGP(DFLEX, LOGL_NOTICE,
-			     "FIFO: invalid capcode %" PRIu64 " from '%s' "
-			     "(valid: short %" PRIu64 "–%" PRIu64
-			     ", long %" PRIu64 "–%" PRIu64 ").\n",
-			     capcode, capcode_string,
-			     (uint64_t)FLEX_SHORT_ADDR_MIN,
-			     (uint64_t)FLEX_SHORT_ADDR_MAX,
-			     (uint64_t)FLEX_LONG_ADDR_MIN,
-			     (uint64_t)FLEX_LONG_ADDR_MAX);
-			return;
-		}
-		log_capcode_parsed(&cp, capcode_string);
-
-		/* Apply phase from Extended CAPCODE alpha prefix if not
-		 * overridden by explicit phase= option.
-		 * Non-standard U/V/W/X specify an explicit phase. */
-		if (cp.has_alpha && !cp.std_rule) {
-			int explicit_phase = -1;
-			switch (cp.alpha) {
-			case 'U': explicit_phase = 0; break;
-			case 'V': explicit_phase = 1; break;
-			case 'W': explicit_phase = 2; break;
-			case 'X': explicit_phase = 3; break;
-			}
-			if (explicit_phase >= 0 && msg_phase < 0) {
-				msg_phase = explicit_phase;
-				LOGP(DFLEX, LOGL_INFO,
-				     "CAPCODE: applying phase=%s from non-standard alpha '%c'.\n",
-				     flex_phase_name(msg_phase), cp.alpha);
-			}
-		}
-	}
-
-	/* Validate message type.
-	 * Accept names or numeric codes:
-	 *   0=auto, 1=tone, 2=numeric, 3=alpha, 4=hex, 5=instruction, 6=short
-	 * Also accept vector type numbers directly for advanced use:
-	 *   vtype1=instruction, vtype2=tone, vtype3=numeric, vtype5=alpha, vtype6=hex */
-	mtype = flex_parse_msg_type(type_string);
-	if (mtype == FLEX_MSG_TYPE_AUTO && strcasecmp(type_string, "auto") && strcmp(type_string, "0")) {
-		LOGP(DFLEX, LOGL_NOTICE, "FIFO: invalid type '%s'. Use auto/tone/numeric/alpha/hex/instruction/short/secure/special/nnumeric/nspecial.\n", type_string);
-		return;
-	}
-
-	/* Auto-detect message type if AUTO */
-	if (mtype == FLEX_MSG_TYPE_AUTO) {
-		if (message_length == 0) {
-			mtype = FLEX_MSG_TYPE_TONE;
-		} else {
-			mtype = flex_detect_msg_type(msg_buf, message_length);
-		}
-	}
-
-	/* The text in the codepage of the message (Kanji: as HEX/binary) */
-	if (fifo_encode_text(msg_charset, msg_kanji, &mtype, msg_secure_encoding == 0,
-			     msg_buf, sizeof(msg_buf), &message_length,
-			     &msg_blocking_length, &msg_hex_display_rtl) < 0)
-		return;
-
-	/* Fixed-mode rejection: check speed, modulation type, and polarity locks */
-	{
-		flex_t *flex = (flex_t *)sender_head;
-		if (flex) {
-			if (flex->fixed_speed != -1 &&
-			    (msg_speed != flex->fixed_speed || msg_mod_type != flex->fixed_mod_type)) {
-				LOGP(DFLEX, LOGL_NOTICE, "fixed-mode: speed locked to %d/%s, discarding message with speed=%d/%s\n",
-				     flex->fixed_speed,
-				     flex_mod_name(flex->fixed_mod_type),
-				     msg_speed,
-				     flex_mod_name(msg_mod_type));
-				return;
-			}
-			if (flex->fixed_polarity != 0.0 && msg_polarity != flex->fixed_polarity) {
-				LOGP(DFLEX, LOGL_NOTICE, "fixed-mode: polarity locked to %s, rejecting message with polarity=%s\n",
-				     (flex->fixed_polarity < 0) ? "inverted" : "normal",
-				     (msg_polarity < 0) ? "inverted" : "normal");
-				return;
-			}
-		}
-	}
-
-	/* Enqueue message on first transmitter instance */
-	{
-		flex_t *flex = (flex_t *)sender_head;
-		if (flex) {
-			flex_msg_t *msg;
-
-			/* Pre-enqueue validation for secure binary: the
-			 * secure_encoding option is parsed from the FIFO line
-			 * but only set on the msg struct after create.
-			 * Validate here so bad payloads never enter the queue. */
-			if (mtype == FLEX_MSG_TYPE_SECURE && msg_secure_encoding == 1) {
-				int verr = flex_msg_validate(FLEX_MSG_TYPE_SECURE,
-							     msg_buf, message_length,
-							     msg_secure_encoding);
-				if (verr) {
-					LOGP(DFLEX, LOGL_NOTICE,
-					     "FIFO: rejecting secure binary capcode=%" PRIu64 ": invalid hex payload.\n",
-					     capcode);
-					return;
-				}
-			}
-
-			/* HEX/binary: the data end on a character boundary and D needs B != 1 */
-			if (mtype == FLEX_MSG_TYPE_HEX &&
-			    flex_hex_header_validate(message_length, msg_blocking_length, msg_hex_display_rtl)) {
-				LOGP(DFLEX, LOGL_NOTICE,
-				     "FIFO: rejecting hex capcode=%" PRIu64 ": %d bits with blocking=%d display=%s"
-				     " (bits a multiple of the blocking length, right to left not with blocking 1).\n",
-				     capcode, message_length * 4, msg_blocking_length ? msg_blocking_length : 16,
-				     msg_hex_display_rtl ? "rtl" : "ltr");
-				return;
-			}
-
-			/* Construct instruction data from structured options (§3.9.6).
-			 * When itype= is set and type is instruction, build the
-			 * 14-bit instruction data and replace the message field. */
-			if (mtype == FLEX_MSG_TYPE_INSTRUCTION && msg_instr_type >= 0) {
-				static char instr_buf[16];
-				uint32_t idata = 0;
-
-				if (msg_instr_type == FLEX_INSTR_TYPE_TEMP_ADDR) {
-					idata = ((uint32_t)FLEX_INSTR_TYPE_TEMP_ADDR & FLEX_INSTR_TYPE_MASK);
-					idata |= ((uint32_t)msg_instr_frame & FLEX_INSTR_FRAME_MASK)
-						 << FLEX_INSTR_FRAME_SHIFT;
-					idata |= ((uint32_t)msg_instr_slot & FLEX_INSTR_SLOT_MASK)
-						 << FLEX_INSTR_SLOT_SHIFT;
-				} else if (msg_instr_type == FLEX_INSTR_TYPE_SYS_EVENT) {
-					uint32_t eflags = 0;
-					if (message_length > 0) {
-						char fbuf[256];
-						int flen = message_length;
-						if (flen >= (int)sizeof(fbuf)) flen = sizeof(fbuf) - 1;
-						memcpy(fbuf, msg_buf, flen);
-						fbuf[flen] = '\0';
-						char *fp = fbuf;
-						while (*fp) {
-							while (*fp == ' ') fp++;
-							if (!*fp) break;
-							char *end = fp;
-							while (*end && *end != ' ') end++;
-							char saved = *end;
-							*end = '\0';
-							if (!strcasecmp(fp, "SSID_TMF"))
-								eflags |= FLEX_SYSEVENT_FLAG_SSID_TMF;
-							else if (!strcasecmp(fp, "NID_TMF"))
-								eflags |= FLEX_SYSEVENT_FLAG_NID_TMF;
-							else if (!strcasecmp(fp, "CHAN_SETUP"))
-								eflags |= FLEX_SYSEVENT_FLAG_CHAN_SETUP;
-							else if (!strcasecmp(fp, "NID_FREQ"))
-								eflags |= FLEX_SYSEVENT_FLAG_NID_FREQ;
-							else if (!strcasecmp(fp, "SSID_FREQ"))
-								eflags |= FLEX_SYSEVENT_FLAG_SSID_FREQ;
-							else
-								LOGP(DFLEX, LOGL_NOTICE,
-								     "FIFO: unknown sysevent flag '%s'\n", fp);
-							*end = saved;
-							fp = end;
-						}
-					}
-					idata = ((uint32_t)FLEX_INSTR_TYPE_SYS_EVENT & FLEX_INSTR_TYPE_MASK);
-					idata |= (eflags & 0x7FF) << FLEX_SYSEVENT_DATA_SHIFT;
-				}
-
-				snprintf(instr_buf, sizeof(instr_buf), "%u", idata);
-				memcpy(msg_buf, instr_buf, strlen(instr_buf) + 1);
-				message_length = (int)strlen(instr_buf);
-			}
-
-			msg = flex_msg_create(flex, capcode, mtype, msg_buf, message_length);
-			if (msg) {
-				msg->speed = msg_speed;
-				msg->modulation_type = msg_mod_type;
-				/* Its count moves from the default polarity flex_msg_create counted it under */
-				flex_msg_set_polarity(msg, msg_polarity);
-				msg->priority = msg_priority;
-
-				/* Tone-only messages cannot be priority.
-				 * Tone-only addresses are always at the end of AF,
-				 * priority addresses are always at the top — mutually
-				 * exclusive.  Silently clear the flag. */
-				if (mtype == FLEX_MSG_TYPE_TONE && msg->priority) {
-					LOGP(DFLEX, LOGL_NOTICE,
-					     "FIFO: priority=1 ignored for tone-only"
-					     " message — tone addresses are always"
-					     " at end of address field.\n");
-					msg->priority = 0;
-				}
-				msg->is_temp_group = is_temp_group;
-				msg->phase = msg_phase;
-				msg->blocking_length = msg_blocking_length;
-				msg->hex_display_rtl = msg_hex_display_rtl;
-				msg->hex_header_msg = msg_hex_header_msg;
-				msg->hex_status_info = msg_hex_status_info;
-				msg->mail_drop = msg_mail_drop;
-				msg->secure_encoding = msg_secure_encoding;
-				msg->secure_subtype = msg_secure_subtype;
-				msg->numbered_msgnum = msg_numbered_msgnum;
-				if (msg_numbered_r >= 0)
-					msg->numbered_r = msg_numbered_r;
-				if (msg_chan_setup >= 0)
-					flex->chan_setup_enabled = msg_chan_setup;
-				if (msg_source[0] != '\0') {
-					strncpy(msg->source_id, msg_source, sizeof(msg->source_id) - 1);
-					msg->source_id[sizeof(msg->source_id) - 1] = '\0';
-				}
-				/* Wire retransmission parameters */
-				msg->retransmit_max = msg_retransmit;
-				msg->retransmit_interval = msg_retransmit_interval;
-				msg->send_delay = msg_send_delay;
-				msg->short_msg_type = msg_short_type;
-				msg->short_msg_source = msg_short_source;
-				msg->short_msg_number = msg_short_number;
-				msg->short_msg_r = (msg_short_r >= 0) ? msg_short_r : 0;
-				/* stype=numbered takes its number like the other numbered
-				 * types (STD-43A 8.4): the message field when given, as
-				 * msgnum=, else the next number of the address; sr= is
-				 * its R flag, as r= */
-				if (mtype == FLEX_MSG_TYPE_SHORT && msg_short_type == FLEX_SMSG_TYPE_NUMBERED) {
-					if (message_length > 0 && msg->numbered_msgnum < 0) {
-						int sn = atoi(msg_buf);
-						if (sn >= 0 && sn <= 63)
-							msg->numbered_msgnum = sn;
-						else
-							LOGP(DFLEX, LOGL_NOTICE, "FIFO: short message number %d out of range (0-63), using auto-assign.\n", sn);
-					}
-					if (msg_short_r >= 0)
-						msg->numbered_r = msg_short_r;
-				}
-				if (msg->send_delay > 0) {
-					flex_t *fl = (flex_t *)sender_head;
-					uint32_t current_abs = fl->sched_last_cycle * 128 + fl->sched_last_frame;
-					msg->next_send_frame = (current_abs + msg->send_delay) % 1920;
-					LOGP(DFLEX, LOGL_DEBUG,
-					     "TX_DEFERRED: capcode=%" PRIu64 " send_delay=%d target_frame=%u\n",
-					     capcode, msg_send_delay, msg->next_send_frame);
-				}
-				/* Check retransmit on non-R/N types */
-				if (msg->retransmit_max > 0 &&
-				    mtype != FLEX_MSG_TYPE_ALPHA &&
-				    mtype != FLEX_MSG_TYPE_HEX &&
-				    mtype != FLEX_MSG_TYPE_SECURE &&
-				    mtype != FLEX_MSG_TYPE_NUMBERED_NUM &&
-				    mtype != FLEX_MSG_TYPE_NUMBERED_SPECIAL) {
-					LOGP(DFLEX, LOGL_NOTICE,
-					     "FIFO: retransmit=%d ignored for type %s (no R/N flag support).\n",
-					     msg->retransmit_max, flex_msg_type_name(mtype));
-					msg->retransmit_max = 0;
-				}
-				LOGP(DFLEX, LOGL_INFO,
-				     "FIFO: enqueued capcode=%" PRIu64 " addr=%s type=%s speed=%d/%s polarity=%s priority=%d charset=%s tempgroup=%d phase=%s len=%d flags=%s\n",
-				     capcode,
-				     flex_capcode_type_name(capcode),
-				     flex_msg_type_name(mtype),
-				     msg_speed,
-				     flex_mod_name(msg_mod_type),
-				     (msg_polarity < 0) ? "inverted" : "normal",
-				     msg_priority,
-				     msg_kanji ? "generic-generic-kanji" : msg_charset->charset,
-				     is_temp_group,
-				     flex_phase_name(msg_phase),
-				     message_length,
-				     flex_flags_str(is_temp_group,
-						   msg_mail_drop, msg_secure_encoding,
-						   msg_retransmit));
-			flex_log_payload(mtype, msg_buf, message_length);
-				flex_log_type_options(mtype, msg_secure_encoding,
-						     msg_secure_subtype,
-						     msg_numbered_msgnum,
-						     msg_blocking_length,
-						     msg_hex_display_rtl,
-						     msg_hex_header_msg,
-						     msg_hex_status_info);
-			}
-		}
-	}
+	/* "tempgroup:<capcode> <capcode> ..." */
+	if (!strncmp(capcode_string, "tempgroup:", 10))
+		rc = flex_page_group(capcode_string + 10, type_string, &opts, msg_buf, message_length, why, sizeof(why));
+	else
+		rc = flex_page(capcode_string, type_string, &opts, msg_buf, message_length, why, sizeof(why));
+	if (rc < 0)
+		LOGP(DFLEX, LOGL_NOTICE, "FIFO: %s.\n", why);
 }
 
 /* Delayed quit: after one-shot TX completes, keep running for

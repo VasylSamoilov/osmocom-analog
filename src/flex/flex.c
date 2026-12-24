@@ -559,14 +559,14 @@ static void flex_tg_free_slot(flex_t *flex, int pol, int slot)
  * until that frame.  With priority=1 on SETUPs, they'll go out
  * immediately when their frame arrives.
  *
- * Returns 0 on success, -1 on failure.
+ * Returns 0 on success, -errno on failure with the reason in why.
  */
 int flex_tempgroup_enqueue(flex_t *flex, const uint64_t *capcodes,
 			   const int *collapses, int count,
 			   enum flex_msg_type msg_type, const char *data,
 			   int data_length, int speed, int modulation_type,
 			   double polarity, int priority, int phase,
-			   int mail_drop)
+			   int mail_drop, char *why, size_t why_len)
 {
 	int slot, i, pol;
 	uint32_t target_frame;
@@ -580,27 +580,27 @@ int flex_tempgroup_enqueue(flex_t *flex, const uint64_t *capcodes,
 	pol = pol_index(polarity);
 
 	if (count <= 0 || count > FLEX_TEMP_GROUP_MAX_MEMBERS) {
-		LOGP(DFLEX, LOGL_NOTICE,
-		     "FIFO: tempgroup requires 1-%d capcodes, got %d.\n",
+		snprintf(why, why_len,
+		     "tempgroup requires 1-%d capcodes, got %d",
 		     FLEX_TEMP_GROUP_MAX_MEMBERS, count);
-		return -1;
+		return -EINVAL;
 	}
 
 	for (i = 0; i < count; i++) {
 		if (!flex_capcode_valid(capcodes[i])) {
-			LOGP(DFLEX, LOGL_NOTICE,
-			     "FIFO: tempgroup capcode %" PRIu64 " invalid.\n",
+			snprintf(why, why_len,
+			     "tempgroup capcode %" PRIu64 " invalid",
 			     capcodes[i]);
-			return -1;
+			return -EINVAL;
 		}
 	}
 
 	slot = flex_tg_alloc_slot(flex, pol);
 	if (slot < 0) {
-		LOGP(DFLEX, LOGL_NOTICE,
-		     "FIFO: tempgroup — no free slot (all 16 occupied on %s polarity), rejecting.\n",
+		snprintf(why, why_len,
+		     "tempgroup: no free slot (all 16 occupied on %s polarity), rejecting",
 		     (pol == FLEX_POL_INVERTED) ? "inverted" : "normal");
-		return -1;
+		return -EINVAL;
 	}
 
 	if (flex_scheduler_get_time(flex, &ft) < 0) {
@@ -691,12 +691,12 @@ int flex_tempgroup_enqueue(flex_t *flex, const uint64_t *capcodes,
 
 	/* First DELIVERY must start within 128 frames of first SETUP */
 	if (delivery_abs - first_setup_abs > 127) {
-		LOGP(DFLEX, LOGL_NOTICE,
-		     "FIFO: tempgroup DELIVERY frame %u exceeds 128-frame limit "
-		     "from first SETUP (span=%u).\n",
+		snprintf(why, why_len,
+		     "tempgroup DELIVERY frame %u exceeds 128-frame limit "
+		     "from first SETUP (span=%u)",
 		     target_frame, delivery_abs - first_setup_abs);
 		flex_tg_free_slot(flex, pol, slot);
-		return -1;
+		return -EINVAL;
 	}
 
 	LOGP(DFLEX, LOGL_INFO,
@@ -731,11 +731,11 @@ int flex_tempgroup_enqueue(flex_t *flex, const uint64_t *capcodes,
 				      FLEX_MSG_TYPE_INSTRUCTION,
 				      ibuf, (int)strlen(ibuf));
 		if (!msg) {
-			LOGP(DFLEX, LOGL_ERROR,
-			     "TX: tempgroup SETUP failed for cap=%" PRIu64 ".\n",
+			snprintf(why, why_len,
+			     "tempgroup SETUP failed for cap=%" PRIu64,
 			     capcodes[i]);
 			flex_tg_free_slot(flex, pol, slot);
-			return -1;
+			return -EINVAL;
 		}
 		msg->speed = speed;
 		msg->modulation_type = modulation_type;
@@ -763,11 +763,10 @@ int flex_tempgroup_enqueue(flex_t *flex, const uint64_t *capcodes,
 
 		msg = flex_msg_create(flex, delivery_capcode, msg_type, data, data_length);
 		if (!msg) {
-			LOGP(DFLEX, LOGL_ERROR,
-			     "TX: tempgroup DELIVERY creation failed for slot=%d.\n",
-			     slot);
+			snprintf(why, why_len,
+			     "tempgroup DELIVERY creation failed for slot=%d", slot);
 			flex_tg_free_slot(flex, pol, slot);
-			return -1;
+			return -EINVAL;
 		}
 		msg->speed = speed;
 		msg->modulation_type = modulation_type;

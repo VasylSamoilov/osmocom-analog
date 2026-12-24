@@ -1016,11 +1016,48 @@ int flex_tempgroup_enqueue(flex_t *flex, const uint64_t *capcodes,
 			   enum flex_msg_type msg_type, const char *data,
 			   int data_length, int speed, int modulation_type,
 			   double polarity, int priority, int phase,
-			   int mail_drop);
+			   int mail_drop, char *why, size_t why_len);
 void flex_tempgroup_tick(flex_t *flex, uint32_t abs_frame);
 
 /* Dump the current scheduler queue and next-decision state to stderr.
  * Called from SIGUSR1 handler in main.c. */
 void flex_dump_scheduler(flex_t *flex);
+
+/* The options of a message */
+typedef struct flex_page_opts {
+	int		speed, modulation_type;	/* speed 0: not valid */
+	double		polarity;
+	int		priority;
+	const struct pager_charset *charset;	/* NULL: not valid */
+	int		kanji;
+	int		is_temp_group;
+	char		source_id[64];
+	int		phase;			/* 0-3: A-D, -1: of the capcode */
+	int		blocking_length;	/* bits of a character, 0: 16 */
+	int		hex_display_rtl, hex_header_msg, hex_status_info;
+	int		mail_drop;
+	int		secure_encoding;	/* FLEX_SEC_ENC_*, -1: not valid */
+	int		secure_subtype;
+	int		numbered_msgnum;	/* 0-63, -1: the next one */
+	int		numbered_r;		/* R flag, -1: 1 */
+	int		chan_setup;		/* -1: not changed */
+	int		retransmit;		/* transmissions after the first one */
+	int		retransmit_interval;	/* frames */
+	int		send_delay;		/* frames */
+	int		short_msg_type;		/* FLEX_SMSG_TYPE_* */
+	int		short_msg_source, short_msg_number;
+	int		short_msg_r;		/* -1: not given */
+	int		instr_type;		/* FLEX_INSTR_TYPE_*, -1: the text is the number of the instruction */
+	int		instr_slot, instr_frame;
+} flex_page_opts_t;
+
+const char *flex_mod_name(int mod_type);
+const char *flex_phase_name(int phase);
+/* FLEX_MSG_TYPE_AUTO also for a name that is not known */
+enum flex_msg_type flex_parse_msg_type(const char *s);
+
+/* Put a message for a capcode, or for a temporary group of several, into the queue. -errno with the reason in why */
+int flex_page(const char *to, const char *type, const flex_page_opts_t *opts, const char *text, int len, char *why, size_t why_len);
+int flex_page_group(const char *members, const char *type, const flex_page_opts_t *opts, const char *text, int len, char *why, size_t why_len);
 
 #endif /* FLEX_H */

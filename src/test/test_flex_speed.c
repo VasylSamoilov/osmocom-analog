@@ -55,9 +55,29 @@ static void check_sysmsg(double polarity)
 	printf("%s  system message, polarity %.0f\n", ok ? "ok  " : "FAIL", polarity);
 }
 
+/* A group call: how many messages it queues, and their phase */
+static void check_group(const char *members, const char *type, const char *message_text, int expected, int phase)
+{
+	char text[256];
+	flex_msg_t *msg;
+	int count = 0, ok = 1;
+
+	flex.msg_list = flex.msg_list_tail = NULL;
+	snprintf(text, sizeof(text), "tempgroup:%s,%s,speed=6400,%s", members, type, message_text);
+	fifo_process_line(text, strlen(text));
+	for (msg = flex.msg_list; msg; msg = msg->next) {
+		count++;
+		ok &= msg->phase == phase;
+	}
+	ok &= count == expected;
+	if (!ok)
+		fails++;
+	printf("%s  group '%s' %s '%s': %d messages\n", ok ? "ok  " : "FAIL", members, type, message_text, count);
+}
+
 int main(void)
 {
-	tx = 1;
+	tx = flex.tx = 1;
 	flex_charset = &pager_charset_flex_generic_generic_ascii;
 	flex.sender.kanal = "1";
 	flex.fixed_speed = -1;
@@ -74,6 +94,9 @@ int main(void)
 	check("speed=", 0, 0);
 	check("speed=1600x", 0, 0);
 
+	check_group("1234567 1234569", "alpha", "x", 3, -1);
+	check_group("U1234567 1234569", "alpha", "x", 3, 0);
+	check_group("1234567 1234569", "hex", "xyz", 0, 0);
 	check_sysmsg(1.0);
 	check_sysmsg(-1.0);
 

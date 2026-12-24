@@ -519,7 +519,7 @@ test_pocsag_page_LDADD += \
 	$(RPITX_LIBS)
 endif
 
-test_flex_speed_SOURCES = test_flex_speed.c ../flex/flex.c ../flex/frame.c ../flex/scheduler.c ../flex/n_counter.c ../flex/biw_carousel.c ../flex/dsp.c ../flex/image.c
+test_flex_speed_SOURCES = test_flex_speed.c ../flex/page.c ../flex/flex.c ../flex/frame.c ../flex/scheduler.c ../flex/n_counter.c ../flex/biw_carousel.c ../flex/dsp.c ../flex/image.c
 
 test_flex_speed_LDADD = \
 	$(COMMON_LA) \

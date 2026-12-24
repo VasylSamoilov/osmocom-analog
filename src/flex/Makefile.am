@@ -12,6 +12,7 @@ flexpager_SOURCES = \
 	biw_carousel.c \
 	dsp.c \
 	image.c \
+	page.c \
 	main.c
 flexpager_LDADD = \
 	$(COMMON_LA) \
