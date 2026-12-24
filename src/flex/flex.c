@@ -2747,6 +2747,10 @@ static int flex_get_next_frame_network(flex_t *flex)
 				if (!frame_is_eligible(candidate->next_send_frame, current_abs))
 					continue;
 
+				/* A fragment kept for its retransmission is sent again after the last one */
+				if (candidate->total_fragments > 1 && candidate->fragment_sent)
+					continue;
+
 				/* Fragment ordering: skip non-first fragments whose
 				 * preceding fragment hasn't been transmitted yet.
 				 * This prevents both fragments from being packed
