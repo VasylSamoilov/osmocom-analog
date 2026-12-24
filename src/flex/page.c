@@ -704,6 +704,9 @@ int flex_page(const char *to, const char *type, const flex_page_opts_t *opts, co
 		message_length = snprintf(msg_buf, sizeof(msg_buf), "%u", idata);
 	}
 
+	/* a registration acknowledgment is only its operation code (STD-43A 3.10.1.4) */
+	if (mtype == FLEX_MSG_TYPE_SECURE && opts->secure_encoding == FLEX_SEC_ENC_REGACK)
+		message_length = snprintf(msg_buf, sizeof(msg_buf), "%c", FLEX_SEC_REGACK_OPCODE);
 	if (flex_msg_validate(mtype, msg_buf, message_length, opts->secure_encoding)) {
 		snprintf(why, why_len, "the text is not valid for type %s (length %d)", flex_msg_type_name(mtype), message_length);
 		return -EINVAL;
