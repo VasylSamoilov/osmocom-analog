@@ -320,6 +320,9 @@ typedef struct radio {
 	dispwav_t	dispwav[2];		/* display wave form */
 	/* signal stage */
 	double		signal_samplerate;
+	/* who gets the received signal: the multiplex in units of the deviation (FM, audio 0) or the audio */
+	void		(*rx_tap)(void *arg, int audio, sample_t **samples, int num);
+	void		*rx_tap_arg;
 	double		baseband_extent;	/* max baseband freq (one-sided), e.g. 135 kHz for FM+RDS */
 	double		rf_bandwidth;		/* full RF bandwidth = 2 * baseband_extent */
 	double		required_samplerate;	/* min sample rate = rf_bandwidth / 0.75 (filter margin) */

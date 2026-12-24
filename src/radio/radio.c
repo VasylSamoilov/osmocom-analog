@@ -5135,6 +5135,8 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 			for (i = 0; i < signal_num; i++)
 				samples[0][i] /= radio->fm_deviation;
 		}
+		if (radio->rx_tap)
+			radio->rx_tap(radio->rx_tap_arg, 0, samples, signal_num);
 		/* the multiplex into a file (--write-rx-mpx): as the discriminator gives it */
 		if (radio->mpx_out[0].open)
 			radio_mpx_out_write(radio, 0, samples[0], signal_num);
@@ -5820,6 +5822,8 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 	audio_debug_report(&g_rx_debug);
 #endif
 
+	if (radio->rx_tap)
+		radio->rx_tap(radio->rx_tap_arg, 1, samples, audio_num);
 	/* display wave */
 	display_wave(&radio->dispwav[0], samples[0], audio_num, 1.0);
 	if (radio->stereo && radio->rx_audio_channels == 2)

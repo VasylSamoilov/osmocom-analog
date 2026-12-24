@@ -23,6 +23,7 @@ typedef struct item {
 	radio_t			*radio;
 	const signal_meter_t	*meter;
 	int			sca;		/* index of the subcarrier */
+	control_stream_t	streams[3];	/* of the receiver */
 } item_t;
 
 static item_t items[RADIO_CONTROL_STATIONS * COMPONENTS_MAX];
@@ -1025,6 +1026,31 @@ static const control_component_t sca_tx = { .help = "subcarrier sent",
 static const control_component_t station = { .help = "the station",
 	SETTINGS(station_settings, station_cfg_t, station_get_cfg, station_apply), .apply_class = station_apply_class, .options = station_options };
 
+static void receiver_tap(void *arg, int audio, sample_t **samples, int num)
+{
+	item_t *item = arg;
+
+	control_stream_samples(&item->streams[audio], samples, num);
+}
+
+/* The streams of the receiver added last; AM has no multiplex */
+static void add_receiver_streams(void)
+{
+	item_t *item = &items[items_n - 1];
+	radio_t *radio = item->radio;
+	int fm = radio->modulation == MODULATION_FM;
+
+	memset(item->streams, 0, sizeof(item->streams));
+	item->streams[0] = (control_stream_t){ .name = "mpx", .help = "what the discriminator gives", .unit = "Hz",
+		.channels = 1, .rate = radio->signal_samplerate, .scale = radio->fm_deviation };
+	if (radio->rx_audio_channels > 0)
+		item->streams[1] = (control_stream_t){ .name = "audio", .help = "the received audio, left and right with two channels, 1 is full scale",
+			.channels = radio->rx_audio_channels, .rate = radio->rx_audio_samplerate };
+	item->c.streams = fm ? &item->streams[0] : &item->streams[1];
+	radio->rx_tap_arg = item;
+	radio->rx_tap = receiver_tap;
+}
+
 /* name NULL: the station itself */
 static int add(int n, radio_t *radio, const signal_meter_t *meter, const char *direction, const char *name, int sca, const control_component_t *component)
 {
@@ -1059,6 +1085,8 @@ int radio_control_add(int n, radio_t *radio, const signal_meter_t *meter, int rx
 		rc = add(n, radio, meter, "rx", NULL, -1, &station);
 		if (rc == 0)
 			rc = add(n, radio, meter, "rx", "receiver", -1, fm ? &receiver_fm : &receiver_am);
+		if (rc == 0)
+			add_receiver_streams();
 		if (rc == 0 && radio->rx_sql_init)
 			rc = add(n, radio, meter, "rx", "squelch", -1, &squelch_fm);
 		if (rc == 0 && radio->rx_amsql_init)
@@ -1107,6 +1135,8 @@ void radio_control_remove(void)
 
 		if (item->c.events == rds_events)
 			rds_rx_app_set_paging_callback(&item->radio->rds_app, NULL, NULL);
+		if (item->c.streams)
+			item->radio->rx_tap = NULL;
 		control_remove(&item->c);
 	}
 }

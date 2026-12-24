@@ -44,11 +44,12 @@ static void check(int ok, const char *what)
 	printf("%s  %s\n", ok ? "ok  " : "FAIL", what);
 }
 
+static double now;
+
 /* The answer to a request */
 static const char *ask(const char *request)
 {
 	static char text[65536];
-	static double now;
 	ssize_t n;
 	int i;
 
@@ -59,6 +60,29 @@ static const char *ask(const char *request)
 	n = recv(fd, text, sizeof(text) - 1, MSG_DONTWAIT);
 	text[(n > 0) ? n : 0] = '\0';
 	return text;
+}
+
+/* Hold a stream and map it, 0: done */
+static int open_stream(const char *addr, stream_reader_t *r)
+{
+	char request[100], text[1000], control[CMSG_SPACE(sizeof(int))];
+	struct iovec part = { text, sizeof(text) };
+	struct msghdr m = { .msg_iov = &part, .msg_iovlen = 1, .msg_control = control, .msg_controllen = sizeof(control) };
+	struct cmsghdr *c;
+	int i, memory, rc;
+
+	snprintf(request, sizeof(request), "{\"op\":\"stream\",\"addr\":\"%s\"}\n", addr);
+	if (send(fd, request, strlen(request), 0) < 0)
+		return -1;
+	for (i = 0; i < 4; i++) {
+		control_poll(now += 1.0);
+	}
+	if (recvmsg(fd, &m, MSG_DONTWAIT) <= 0 || !(c = CMSG_FIRSTHDR(&m)))
+		return -1;
+	memcpy(&memory, CMSG_DATA(c), sizeof(int));
+	rc = stream_reader_open(r, memory);
+	close(memory);
+	return rc;
 }
 
 static const char *set(const char *addr, const char *value)
@@ -178,6 +202,35 @@ static int tune(radio_t *radio, double freq, char *why, size_t len)
 	return 0;
 }
 
+/* the CTCSS tone is all that is sent */
+static void two_way_streams(void)
+{
+	static float mpx[24000], audio[24000];
+	stream_reader_t m, a;
+	size_t n, n_audio, i;
+	double c = 0.0, s = 0.0, amplitude;
+
+	if (open_stream("sdr/rx/ch0/receiver.mpx", &m) < 0 || open_stream("sdr/rx/ch0/receiver.audio", &a) < 0) {
+		check(0, "the streams of the receiver");
+		return;
+	}
+	on_air(0.5, 0.0);
+	n = stream_read(&m, mpx, 24000);
+	n_audio = stream_read(&a, audio, 24000);
+	check(m.rate == 48000 && n == 24000 && a.rate == 48000 && n_audio > 23000, "multiplex and audio of the receiver as streams");
+	for (i = 0; i < n; i++) {
+		c += mpx[i] * cos(2.0 * M_PI * 100.0 * i / 48000.0);
+		s += mpx[i] * sin(2.0 * M_PI * 100.0 * i / 48000.0);
+	}
+	amplitude = 2.0 * sqrt(c * c + s * s) / n;
+	printf("      deviation of the tone %.1f Hz\n", amplitude);
+	check(fabs(amplitude - atof(get("tx/ch0/subaudible.level"))) < 0.03 * amplitude, "the multiplex is in Hz");
+	stream_reader_close(&m);
+	stream_reader_close(&a);
+	ask("{\"op\":\"unstream\",\"addr\":\"sdr/rx/ch0/receiver.mpx\"}");
+	ask("{\"op\":\"unstream\",\"addr\":\"sdr/rx/ch0/receiver.audio\"}");
+}
+
 static void test_two_way(void)
 {
 	printf("Two-way radio:\n");
@@ -198,6 +251,7 @@ static void test_two_way(void)
 	on_air(1.0, 0.0);
 	check(!strcmp(get("tx/ch0/subaudible.sending"), "\"ctcss\"") && !strcmp(get("rx/ch0/subaudible.open_now"), "true"), "sent, and the receiver opens");
 	check(fabs(atof(get("rx/ch0/subaudible.heard_tone")) - 100.0) < 0.5, "the tone that is heard");
+	two_way_streams();
 	check(ok(set("rx/ch0/subaudible.ctcss", "123")), "the receiver waits for 123 Hz");
 	on_air(1.0, 0.0);
 	check(!strcmp(get("rx/ch0/subaudible.open_now"), "false"), "it stays closed");
