@@ -9659,6 +9659,11 @@ static int rds_check_syndrome(uint32_t block, uint16_t *offset_out)
  * IEC 62106-6: Content-type tagging for RadioText
  * ============================================================ */
 
+static int rds_block_received(uint8_t status)
+{
+	return status == RDS_STATUS_VALID || status == RDS_STATUS_CORRECTED;
+}
+
 /* Decode RT+ ODA group (IEC 62106-6 A.5.3, A.7)
  *
  * Receiver state machine:
@@ -9712,7 +9717,7 @@ static void rds_decode_rtplus(rds_decoder_t *rds, const uint16_t *blocks,
 	rtplus->tag_count = 0;
 	
 	/* Extract tag1 if Block C is valid */
-	if (status[2] <= RDS_STATUS_CORRECTED) {
+	if (rds_block_received(status[2])) {
 		rds_rtplus_tag_t *tag1 = &rtplus->tags[0];
 		
 		/* Tag1 content_type: 6 bits split across B2[2:0] and B3[15:13] */
@@ -9733,7 +9738,7 @@ static void rds_decode_rtplus(rds_decoder_t *rds, const uint16_t *blocks,
 			     tag1->content_type, tag1->start, tag1->length);
 		
 		/* Extract tag2 if Block D is valid */
-		if (status[3] <= RDS_STATUS_CORRECTED) {
+		if (rds_block_received(status[3])) {
 			rds_rtplus_tag_t *tag2 = &rtplus->tags[1];
 			
 			/* Tag2 content_type: 6 bits from B3[0] (high bit) + B4[15:11] (low 5 bits) */
@@ -9784,6 +9789,7 @@ static void rds_decode_ert(rds_decoder_t *rds, const uint16_t *blocks,
 	uint16_t b2 = blocks[1];
 	uint16_t b3 = blocks[2];
 	uint16_t b4 = blocks[3];
+	int c_received = rds_block_received(status[2]), d_received = rds_block_received(status[3]);
 	
 	/* Update registration info from 3A message if available */
 	if (oda) {
@@ -9836,22 +9842,32 @@ static void rds_decode_ert(rds_decoder_t *rds, const uint16_t *blocks,
 		return;
 	}
 	
+	/* a segment with other bytes than before belongs to a new text, there is no flag for it */
+	if ((c_received && ert->ert_status[pos] != RDS_STATUS_NONE && ((ert->ert[pos] << 8) | ert->ert[pos + 1]) != b3)
+	 || (d_received && ert->ert_status[pos + 2] != RDS_STATUS_NONE && ((ert->ert[pos + 2] << 8) | ert->ert[pos + 3]) != b4)) {
+		memset(ert->ert, 0, sizeof(ert->ert));
+		memset(ert->ert_status, RDS_STATUS_NONE, sizeof(ert->ert_status));
+		ert->segments_received = 0;
+	}
+
 	/* Update eRT bytes if blocks are valid */
-	if (status[2] <= RDS_STATUS_CORRECTED) {
+	if (c_received) {
 		ert->ert[pos] = (b3 >> 8) & 0xFF;
 		ert->ert[pos + 1] = b3 & 0xFF;
 		ert->ert_status[pos] = status[2];
 		ert->ert_status[pos + 1] = status[2];
-		ert->segments_received |= (1U << seg);
 	}
 	
-	if (status[3] <= RDS_STATUS_CORRECTED && pos + 2 < RDS_ERT_LENGTH) {
+	if (d_received) {
 		ert->ert[pos + 2] = (b4 >> 8) & 0xFF;
 		ert->ert[pos + 3] = b4 & 0xFF;
 		ert->ert_status[pos + 2] = status[3];
 		ert->ert_status[pos + 3] = status[3];
 	}
 	
+	if (ert->ert_status[pos] != RDS_STATUS_NONE && ert->ert_status[pos + 2] != RDS_STATUS_NONE)
+		ert->segments_received |= (1U << seg);
+
 	/* Add NUL terminator */
 	ert->ert[RDS_ERT_LENGTH] = '\0';
 	ert->timestamp = get_time_t();
@@ -9900,7 +9916,7 @@ static void rds_decode_ert(rds_decoder_t *rds, const uint16_t *blocks,
 	}
 	
 	/* Save last-known-good state when complete */
-	if (ert_complete && !rds->ert_has_complete) {
+	if (ert_complete && (!rds->ert_has_complete || memcmp(rds->ert_dec_complete.ert, ert->ert, sizeof(ert->ert)))) {
 		memcpy(&rds->ert_dec_complete, ert, sizeof(rds_ert_decoder_t));
 		rds->ert_has_complete = 1;
 		
