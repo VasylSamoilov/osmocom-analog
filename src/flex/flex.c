@@ -1199,6 +1199,7 @@ static void flex_fragment_queue(flex_t *flex)
 			frag->fragment_tx_phase = msg->fragment_tx_phase; /* -1 until initial is sent */
 			frag->secure_subtype = msg->secure_subtype;
 			frag->sysmsg_method = msg->sysmsg_method;
+			frag->numbered_r = msg->numbered_r;
 			frag->secure_encoding = msg->secure_encoding;
 
 			/* Copy retransmission parameters from original.
