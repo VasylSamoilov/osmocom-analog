@@ -909,6 +909,56 @@ void rds_server_send_reset(rds_server_t *srv)
  * XDR-GTK Command Processing
  * ============================================================ */
 
+/* Start a spectral scan of the range last set by the client. The running scan keeps its own copy of
+ * the range, a later change applies to the next start. */
+static void scan_start(rds_server_t *srv, int continuous)
+{
+	int points;
+
+	if (!srv->scan_cb || srv->scan_step_khz <= 0 || srv->scan_step_khz > SCAN_MAX_KHZ
+	 || srv->scan_start_khz <= 0 || srv->scan_stop_khz <= srv->scan_start_khz
+	 || srv->scan_stop_khz > SCAN_MAX_KHZ) {
+		LOGP(DRADIO, LOGL_INFO, "XDR-GTK: Scan of %d-%d kHz step %d kHz not possible, sending empty U\n",
+		     srv->scan_start_khz, srv->scan_stop_khz, srv->scan_step_khz);
+		tx_write_str(srv, "U\n");
+		return;
+	}
+
+	points = (srv->scan_stop_khz - srv->scan_start_khz) / srv->scan_step_khz + 1;
+	if (points > SCAN_MAX_POINTS) {
+		LOGP(DRADIO, LOGL_NOTICE, "XDR-GTK: Scan has %d points, only the first %d are measured\n",
+		     points, SCAN_MAX_POINTS);
+		points = SCAN_MAX_POINTS;
+	}
+	LOGP(DRADIO, LOGL_NOTICE, "XDR-GTK: %s scan start %d-%d kHz step %d kHz (%d points, FFT-based)\n",
+	     continuous ? "Continuous" : "Single", srv->scan_start_khz, srv->scan_stop_khz,
+	     srv->scan_step_khz, points);
+	/* a start during a scan keeps the frequency to return to */
+	if (!srv->scan_active)
+		srv->scan_orig_freq_khz = srv->freq_khz;
+	srv->scan_active = 1;
+	srv->scan_continuous = continuous;
+	srv->scan_first_khz = srv->scan_start_khz;
+	srv->scan_spacing_khz = srv->scan_step_khz;
+	srv->scan_points_total = points;
+	srv->scan_points_done = 0;
+	srv->scan_result_len = 0;
+	srv->scan_result[0] = '\0';
+	srv->scan_fft_fill = 0;
+	srv->scan_settle_frames = SCAN_SETTLE_FRAMES;
+	memset(srv->scan_measured, 0, sizeof(srv->scan_measured));
+	memset(srv->scan_power_acc, 0, sizeof(srv->scan_power_acc));
+	memset(srv->scan_power_cnt, 0, sizeof(srv->scan_power_cnt));
+	/* tune to the start of the range at once, so that the first window gets the settle time too */
+	srv->scan_cb(srv->scan_first_khz + srv->scan_spacing_khz * 2, srv->scan_cb_arg);
+}
+
+/* Frequency of a point of the running scan */
+static int scan_point_khz(const rds_server_t *srv, int point)
+{
+	return srv->scan_first_khz + point * srv->scan_spacing_khz;
+}
+
 /* Process single XDR-GTK command line */
 static void xdr_process_cmd(rds_server_t *srv, const char *cmd, int len)
 {
@@ -1120,66 +1170,9 @@ static void xdr_process_cmd(rds_server_t *srv, const char *cmd, int len)
 		 *   S          - start single-pass scan
 		 *   Sm         - start continuous scan */
 		if (!*arg) {
-			/* Bare 'S': start single-pass scan */
-			if (srv->scan_cb && srv->scan_step_khz > 0 &&
-			    srv->scan_start_khz < srv->scan_stop_khz) {
-				int npts = (srv->scan_stop_khz - srv->scan_start_khz) / srv->scan_step_khz + 1;
-				if (npts > SCAN_MAX_POINTS) npts = SCAN_MAX_POINTS;
-				LOGP(DRADIO, LOGL_NOTICE,
-				     "XDR-GTK: Scan start %d-%d kHz step %d kHz (%d points, FFT-based)\n",
-				     srv->scan_start_khz, srv->scan_stop_khz, srv->scan_step_khz, npts);
-				srv->scan_active = 1;
-				srv->scan_continuous = 0;
-				srv->scan_orig_freq_khz = srv->freq_khz;
-				srv->scan_points_total = npts;
-				srv->scan_points_done = 0;
-				srv->scan_result_len = 0;
-				srv->scan_result[0] = '\0';
-				srv->scan_fft_fill = 0;
-				srv->scan_settle_frames = SCAN_SETTLE_FRAMES;
-				memset(srv->scan_measured, 0, npts * sizeof(srv->scan_measured[0]));
-				memset(srv->scan_power_acc, 0, npts * sizeof(srv->scan_power_acc[0]));
-				memset(srv->scan_power_cnt, 0, npts * sizeof(srv->scan_power_cnt[0]));
-				/* Retune immediately to the start of the scan range so the
-				 * first window is measured with a proper settle delay, not
-				 * whatever frequency the radio happens to be on. */
-				if (srv->scan_cb) {
-					int first_center = srv->scan_start_khz + (srv->scan_step_khz * 2);
-					srv->scan_cb(first_center, srv->scan_cb_arg);
-				}
-			} else {
-				LOGP(DRADIO, LOGL_INFO, "XDR-GTK: Scan trigger but no scan support, sending empty U\n");
-				tx_write_str(srv, "U\n");
-			}
+			scan_start(srv, 0);
 		} else if (*arg == 'm') {
-			/* 'Sm': start continuous scan */
-			if (srv->scan_cb && srv->scan_step_khz > 0 &&
-			    srv->scan_start_khz < srv->scan_stop_khz) {
-				int npts = (srv->scan_stop_khz - srv->scan_start_khz) / srv->scan_step_khz + 1;
-				if (npts > SCAN_MAX_POINTS) npts = SCAN_MAX_POINTS;
-				LOGP(DRADIO, LOGL_NOTICE,
-				     "XDR-GTK: Continuous scan start %d-%d kHz step %d kHz (%d points, FFT-based)\n",
-				     srv->scan_start_khz, srv->scan_stop_khz, srv->scan_step_khz, npts);
-				srv->scan_active = 1;
-				srv->scan_continuous = 1;
-				srv->scan_orig_freq_khz = srv->freq_khz;
-				srv->scan_points_total = npts;
-				srv->scan_points_done = 0;
-				srv->scan_result_len = 0;
-				srv->scan_result[0] = '\0';
-				srv->scan_fft_fill = 0;
-				srv->scan_settle_frames = SCAN_SETTLE_FRAMES;
-				memset(srv->scan_measured, 0, npts * sizeof(srv->scan_measured[0]));
-				memset(srv->scan_power_acc, 0, npts * sizeof(srv->scan_power_acc[0]));
-				memset(srv->scan_power_cnt, 0, npts * sizeof(srv->scan_power_cnt[0]));
-				/* Retune immediately to the start of the scan range */
-				if (srv->scan_cb) {
-					int first_center = srv->scan_start_khz + (srv->scan_step_khz * 2);
-					srv->scan_cb(first_center, srv->scan_cb_arg);
-				}
-			} else {
-				tx_write_str(srv, "U\n");
-			}
+			scan_start(srv, 1);
 		} else {
 			/* Scan parameter subcommands */
 			int val = atoi(arg + 1);
@@ -4388,12 +4381,11 @@ int rds_server_scan_feed_iq(rds_server_t *srv,
 	 *                                  f = (k - N) * sdr_rate / N  (for k > N/2) */
 	double bin_hz = (double)sdr_rate / SCAN_FFT_SIZE;
 
-	for (int freq_khz = srv->scan_start_khz;
-	     freq_khz <= srv->scan_stop_khz;
-	     freq_khz += srv->scan_step_khz) {
+	for (int idx = 0; idx < srv->scan_points_total; idx++) {
+		int freq_khz = scan_point_khz(srv, idx);
 
 		/* Skip if already measured */
-		if (srv->scan_measured[(freq_khz - srv->scan_start_khz) / srv->scan_step_khz])
+		if (srv->scan_measured[idx])
 			continue;
 
 		double freq_hz = freq_khz * 1000.0;
@@ -4429,7 +4421,6 @@ int rds_server_scan_feed_iq(rds_server_t *srv,
 		double linear_power = power_sum / nbins;
 
 		/* Accumulate linear power for averaging across frames */
-		int idx = (freq_khz - srv->scan_start_khz) / srv->scan_step_khz;
 		srv->scan_power_acc[idx] += linear_power;
 		srv->scan_power_cnt[idx]++;
 
@@ -4453,12 +4444,9 @@ int rds_server_scan_feed_iq(rds_server_t *srv,
 
 	/* Check if all points in the current SDR window are measured */
 	int window_complete = 1;
-	for (int freq_khz = srv->scan_start_khz;
-	     freq_khz <= srv->scan_stop_khz;
-	     freq_khz += srv->scan_step_khz) {
-		double offset_hz = freq_khz * 1000.0 - center_hz;
+	for (int idx = 0; idx < srv->scan_points_total; idx++) {
+		double offset_hz = scan_point_khz(srv, idx) * 1000.0 - center_hz;
 		if (offset_hz >= -half_bw && offset_hz < half_bw) {
-			int idx = (freq_khz - srv->scan_start_khz) / srv->scan_step_khz;
 			if (!srv->scan_measured[idx]) {
 				window_complete = 0;
 				break;
@@ -4505,14 +4493,13 @@ int rds_server_scan_feed_iq(rds_server_t *srv,
 		 * noise floor maps to ~10 and stations stand out above it. */
 		srv->scan_result_len = 0;
 		srv->scan_result[0] = '\0';
-		for (int f = srv->scan_start_khz; f <= srv->scan_stop_khz; f += srv->scan_step_khz) {
-			int idx = (f - srv->scan_start_khz) / srv->scan_step_khz;
+		for (int idx = 0; idx < npts; idx++) {
 			if (!srv->scan_measured[idx]) continue;
 			double snr_val = dbfs_vals[idx] - local_noise[idx];
 			int rem = (int)sizeof(srv->scan_result) - srv->scan_result_len - 1;
 			if (rem > 32) {
 				int n = snprintf(srv->scan_result + srv->scan_result_len, rem,
-						 "%d=%.1f,", f, snr_val);
+						 "%d=%.1f,", scan_point_khz(srv, idx), snr_val);
 				if (n > 0) srv->scan_result_len += n;
 			}
 		}
@@ -4550,25 +4537,19 @@ int rds_server_scan_feed_iq(rds_server_t *srv,
 	} else {
 		/* Need to retune to cover remaining points.
 		 * Find the center of the next unmeasured cluster. */
-		int next_khz = -1;
-		for (int freq_khz = srv->scan_start_khz;
-		     freq_khz <= srv->scan_stop_khz;
-		     freq_khz += srv->scan_step_khz) {
-			int idx = (freq_khz - srv->scan_start_khz) / srv->scan_step_khz;
-			if (!srv->scan_measured[idx]) {
-				next_khz = freq_khz;
-				break;
-			}
-		}
-		if (next_khz > 0 && srv->scan_cb) {
+		int next = 0;
+		while (next < srv->scan_points_total && srv->scan_measured[next])
+			next++;
+		if (next < srv->scan_points_total && srv->scan_cb) {
+			int next_khz = scan_point_khz(srv, next);
 			/* Find the extent of the unmeasured block starting at next_khz,
 			 * then center the SDR window on the middle of that block so
 			 * all points in it land near the center (best SNR) rather than
 			 * at the band edge. */
 			int block_end_khz = next_khz;
 			int window_khz = sdr_rate / 1000;  /* SDR bandwidth in kHz */
-			for (int f = next_khz; f <= srv->scan_stop_khz; f += srv->scan_step_khz) {
-				int idx = (f - srv->scan_start_khz) / srv->scan_step_khz;
+			for (int idx = next; idx < srv->scan_points_total; idx++) {
+				int f = scan_point_khz(srv, idx);
 				if (!srv->scan_measured[idx] && (f - next_khz) < window_khz)
 					block_end_khz = f;
 				else

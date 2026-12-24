@@ -42,12 +42,14 @@ noinst_PROGRAMS = \
 	test_clock_ntp_hooks \
 	test_gmsk \
 	test_options \
-	test_sim_pin
+	test_sim_pin \
+	test_rds_server
 
 # also run by make check
 CHECK_RUNS = \
 	test_options \
-	test_sim_pin
+	test_sim_pin \
+	test_rds_server
 
 test_options_SOURCES = test_options.c
 
@@ -61,6 +63,19 @@ test_options_LDADD = \
 test_sim_pin_SOURCES = test_sim_pin.c
 
 test_sim_pin_LDADD = \
+	$(top_builddir)/src/liblogging/liblogging.a \
+	$(LIBOSMOCC_LIBS) \
+	$(LIBOSMOCORE_LIBS) \
+	-lm
+
+test_rds_server_SOURCES = test_rds_server.c
+
+test_rds_server_LDADD = \
+	$(top_builddir)/src/radio/librds.a \
+	$(top_builddir)/src/libtime/libtime.a \
+	$(top_builddir)/src/libfft/libfft.a \
+	$(top_builddir)/src/libfm/libfm.a \
+	$(top_builddir)/src/libfilter/libfilter.a \
 	$(top_builddir)/src/liblogging/liblogging.a \
 	$(LIBOSMOCC_LIBS) \
 	$(LIBOSMOCORE_LIBS) \

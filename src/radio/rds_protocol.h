@@ -650,10 +650,13 @@ typedef struct rds_server {
 	int		scan_continuous;   /* 1 = Sm (continuous), 0 = S (single pass) */
 	int		scan_active;       /* 1 = scan in progress */
 	int		scan_orig_freq_khz;/* operating frequency before scan started */
+	int		scan_first_khz;    /* running scan: frequency of the first point (kHz) */
+	int		scan_spacing_khz;  /* running scan: distance of the points (kHz) */
 	int		scan_points_total; /* total number of scan points */
 	int		scan_points_done;  /* points measured so far */
-	/* Per-point measurement state (max 2048 points: 87.5-108 MHz / 10 kHz step) */
+	/* Per-point measurement state */
 #define SCAN_MAX_POINTS 2048
+#define SCAN_MAX_KHZ	10000000	/* highest frequency and step taken from a client (kHz) */
 	uint8_t		scan_measured[SCAN_MAX_POINTS]; /* 1 = point measured */
 	double		scan_power_acc[SCAN_MAX_POINTS]; /* accumulated dBFS */
 	int		scan_power_cnt[SCAN_MAX_POINTS]; /* frame count per point */
