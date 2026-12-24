@@ -425,14 +425,14 @@ typedef struct answer {
 
 static const control_field_t confirmed_fields[] = {
 	FIELD(from, CONTROL_TEXT, "the phone"),
-	FIELD(order, CONTROL_TEXT, "name of the action"),
+	FIELD(order, CONTROL_TEXT, "the action it was sent with; mwi: mwi.set, disable_dtmf: test.disable_dtmf"),
 	FIELD(value, CONTROL_STRING, "what the phone has told with it"),
 	{ .name = NULL }
 };
 
 static const control_field_t failed_fields[] = {
 	FIELD(from, CONTROL_TEXT, "the phone"),
-	FIELD(order, CONTROL_TEXT, "name of the action"),
+	FIELD(order, CONTROL_TEXT, "the action it was sent with; mwi: mwi.set, disable_dtmf: test.disable_dtmf"),
 	FIELD(value, CONTROL_STRING, "why"),
 	{ .name = NULL }
 };

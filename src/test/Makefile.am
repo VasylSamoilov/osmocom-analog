@@ -1356,7 +1356,7 @@ test_selcall_twotone_LDADD = \
 
 test_amps_rx_SOURCES = test_amps_rx.c ../amps/amps_stations.c ../amps/amps_image.c
 
-test_amps_rx_LDFLAGS = -Wl,--wrap=amps_rx_recc -Wl,--wrap=amps_rx_release_order -Wl,--wrap=amps_decode_frame
+test_amps_rx_LDFLAGS = -Wl,--wrap=amps_rx_recc -Wl,--wrap=amps_control_confirmed -Wl,--wrap=amps_rx_release_order -Wl,--wrap=amps_decode_frame
 
 test_amps_rx_LDADD = \
 	$(COMMON_LA) \

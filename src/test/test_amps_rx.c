@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <stdarg.h>
 #include <string.h>
 #include <math.h>
 #include <stdbool.h>
@@ -69,6 +70,23 @@ void __wrap_amps_rx_recc(amps_t *amps, uint8_t t, uint8_t scm, uint8_t mpci, uin
 
 /* a release order of the phone on the voice channel */
 static int release_count;
+
+/* the events of confirmed orders */
+static int confirmed_count;
+static char confirmed_order[32], confirmed_value[80];
+
+void __wrap_amps_control_confirmed(uint32_t min1, uint16_t min2, const char *order, const char *format, ...);
+void __wrap_amps_control_confirmed(uint32_t min1, uint16_t min2, const char *order, const char *format, ...)
+{
+	va_list args;
+
+	(void)min1; (void)min2;
+	confirmed_count++;
+	snprintf(confirmed_order, sizeof(confirmed_order), "%s", order);
+	va_start(args, format);
+	vsnprintf(confirmed_value, sizeof(confirmed_value), format, args);
+	va_end(args);
+}
 
 void __wrap_amps_rx_release_order(amps_t *amps, uint8_t ordq);
 void __wrap_amps_rx_release_order(amps_t *amps, uint8_t ordq)
@@ -328,11 +346,14 @@ static void test_clock(void)
 /* The RVC: a release order (F=1 NAWC=0 T=1 ORDER=3), each repeat after its own dotting and sync
  * (101 bits of dotting before the first, 37 before the others), as many repeats as given; a bit
  * of the repeats in wrong_mask wrong, another in each. */
+/* the message, without F and T */
+static uint64_t rvc_message = 3ull << 19;
+
 static void receive_rvc_messages(int repeats, int wrong_mask, int messages)
 {
 	static sample_t samples[192000];
 	static char bits[1100];
-	const uint64_t word = reverse_word((1ull << 35) | (1ull << 32) | (3ull << 19));
+	const uint64_t word = reverse_word((1ull << 35) | (1ull << 32) | rvc_message);
 	amps_t *amps = control_channel();
 	transaction_t trans;
 	int n = 0, i, r, b, s;
@@ -376,10 +397,21 @@ static void receive_rvc(int repeats, int wrong_mask)
 	receive_rvc_messages(repeats, wrong_mask, 1);
 }
 
+/* An order confirmation is told once, with this name and value */
+static int rvc_confirms(uint64_t msg_type, uint64_t ordq, uint64_t order, const char *name, const char *value)
+{
+	confirmed_count = 0;
+	rvc_message = (msg_type << 27) | (ordq << 24) | (order << 19);
+	receive_rvc(5, 0);
+	rvc_message = 3ull << 19;
+	return confirmed_count == 1 && !strcmp(confirmed_order, name) && !strcmp(confirmed_value, value);
+}
+
 static void test_rvc(void)
 {
 	/* two messages in the same call: the second is read as the first (240 bits after the sync,
 	 * not 247 as the first word on the RECC) */
+	confirmed_count = 0;
 	receive_rvc_messages(5, 0, 2);
 	CHECK(release_count == 2, "RVC: two messages in a call are received");
 	receive_rvc(5, 0);
@@ -390,6 +422,16 @@ static void test_rvc(void)
 	/* three repeats only, one of them wrong: the vote of the 3 */
 	receive_rvc(3, 0x02);
 	CHECK(release_count == 1, "RVC: a message of 3 repeats");
+	CHECK(!confirmed_count, "RVC: a release order confirms nothing");
+
+	/* the confirmations of orders, bits 31-27 message type, 26-24 qualifier, 23-19 order */
+	CHECK(rvc_confirms(0, 0, 7, "audit", ""), "RVC: the answer to an audit");
+	CHECK(rvc_confirms(0, 5, 11, "power", "5"), "RVC: the answer to a power level");
+	CHECK(rvc_confirms(3, 0, 5, "mwi", "3"), "RVC: the answer to message waiting");
+	CHECK(rvc_confirms(0, 0, 18, "flash", ""), "RVC: the answer to a flash");
+	CHECK(rvc_confirms(0, 0, 15, "parameter_update", ""), "RVC: the answer to a parameter update");
+	CHECK(rvc_confirms(0, 0, 22, "disable_dtmf", ""), "RVC: the answer to DTMF off");
+	CHECK(rvc_confirms(0, 0, 26, "capability", "MSPC 0 MSCAP 0"), "RVC: the answer to the capability question");
 }
 
 /* an RVC called-address word: F NAWC(2) T=0 and 8 digits (0 is 10, 0000 no digit) */

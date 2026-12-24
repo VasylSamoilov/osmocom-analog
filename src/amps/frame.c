@@ -3566,12 +3566,6 @@ decode:
 		LOGP_CHAN(DDSP, LOGL_NOTICE, "Round trip delay is %.3f seconds\n", amps->when_received - amps->when_transmitted[frame->ie[AMPS_IE_1111]]);
 }
 
-/* get word from data bits and call decoder function
- * return 1 if we expect more frames */
-/* RVC: the longest wait for the next word of a message (one word block is 48 ms, the time of the
- * main loop's blocks on top) */
-#define RVC_NEXT_WORD_MAX	0.25
-
 /* the orders whose confirmation is only an order code; the others are told where they are handled */
 static void rvc_order_confirmed(amps_t *amps, int order, int ordq, int msg_type)
 {
@@ -3609,6 +3603,12 @@ static void rvc_order_confirmed(amps_t *amps, int order, int ordq, int msg_type)
 	else
 		amps_control_confirmed(trans->min1, trans->min2, name, "%s", "");
 }
+
+/* get word from data bits and call decoder function
+ * return 1 if we expect more frames */
+/* RVC: the longest wait for the next word of a message (one word block is 48 ms, the time of the
+ * main loop's blocks on top) */
+#define RVC_NEXT_WORD_MAX	0.25
 
 static int amps_decode_word_recc(amps_t *amps, uint64_t word, int first)
 {
