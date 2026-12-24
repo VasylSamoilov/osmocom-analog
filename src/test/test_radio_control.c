@@ -164,6 +164,20 @@ static void stop(void)
 	radio_exit(&rx);
 }
 
+static double tuned;
+
+/* a device up to 1 GHz */
+static int tune(radio_t *radio, double freq, char *why, size_t len)
+{
+	if (freq > 1e9) {
+		snprintf(why, len, "too high");
+		return -ERANGE;
+	}
+	radio->frequency = freq;
+	tuned = freq;
+	return 0;
+}
+
 static void test_two_way(void)
 {
 	printf("Two-way radio:\n");
@@ -171,6 +185,12 @@ static void test_two_way(void)
 		check(0, "start");
 		return;
 	}
+	check(refused(set("rx/ch0.freq", "101000000"), "ENOTSUP"), "no other frequency without something that tunes");
+	radio_control_set_tune(tune);
+	check(ok(set("rx/ch0.freq", "101000000")) && tuned == 101e6 && rx.frequency == 101e6 && tx.frequency == 100e6, "the receiver tuned");
+	check(refused(set("tx/ch0.freq", "2000000000"), "too high") && tx.frequency == 100e6, "refused with the reason");
+	check(ok(set("tx/ch0.freq", "102000000")) && tx.frequency == 102e6, "the transmitter tuned");
+	radio_control_set_tune(NULL);
 	check(refused(set("rx/ch0/record.on", "true"), "EINVAL"), "no recording without a squelch");
 	check(refused(set("rx/ch0/receiver.stereo", "\"mono\""), "EINVAL"), "no stereo mode without stereo");
 	check(ok(set("tx/ch0/subaudible.ctcss", "100")) && ok(set("tx/ch0/subaudible.mode", "\"ctcss\""))

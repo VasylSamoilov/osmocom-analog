@@ -359,6 +359,37 @@ static int station_tune_tx(station_t *s, double freq_hz)
 	return 0;
 }
 
+/* From the control socket: the only station, with an SDR of its own */
+static int station_tune(radio_t *radio, double freq_hz, char *why, size_t len)
+{
+	station_t *s = &stations[0];
+	double before = s->frequency;
+	int rc = 0;
+
+	if (num_stations != 1 || radio != &s->radio) {
+		snprintf(why, len, "no retune with several stations");
+		return -EBUSY;
+	}
+	if (mpx_in_file) {
+		snprintf(why, len, "the input is a multiplex file");
+		return -ENODEV;
+	}
+	if (sdr_config->backend) {
+		snprintf(why, len, "the SDR backend's channels are where they were registered");
+		return -ENOTSUP;
+	}
+	if (s->rx)
+		rc = station_tune_rx(s, freq_hz);
+	if (rc == 0 && s->tx) {
+		rc = station_tune_tx(s, freq_hz);
+		if (rc < 0 && s->rx)
+			station_tune_rx(s, before);
+	}
+	if (rc < 0)
+		snprintf(why, len, "the SDR cannot be tuned there while it runs");
+	return rc;
+}
+
 /* Tune callback of XDR-GTK and RDS-Spy (RX side) */
 static void radio_tune_cb(int freq_khz, void *arg)
 {
@@ -3204,6 +3235,7 @@ int main(int argc, char *argv[])
 
 	if (sdr && sdr_control_add(sdr) < 0)
 		LOGP(DCONTROL, LOGL_ERROR, "The SDR is not on the control socket.\n");
+	radio_control_set_tune(station_tune);
 	for (si = 0; si < num_stations; si++) {
 		station_t *s = &stations[si];
 

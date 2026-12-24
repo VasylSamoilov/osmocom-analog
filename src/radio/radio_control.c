@@ -15,7 +15,7 @@
 #include "signal_meter.h"
 #include "radio_control.h"
 
-#define COMPONENTS_MAX	(13 + 2 * SCA_MAX)
+#define COMPONENTS_MAX	(15 + 2 * SCA_MAX)
 
 typedef struct item {
 	control_component_t	c;
@@ -36,6 +36,49 @@ static int items_n;
 static radio_t *radio_of(void *obj)
 {
 	return ((item_t *)obj)->radio;
+}
+
+/*
+ * the station
+ */
+
+typedef struct station_cfg {
+	double	freq;
+} station_cfg_t;
+
+static int (*tune_station)(radio_t *radio, double freq, char *why, size_t len);
+
+void radio_control_set_tune(int (*tune)(radio_t *radio, double freq, char *why, size_t len))
+{
+	tune_station = tune;
+}
+
+static const setting_t station_settings[] = {
+	{ .name = "freq", .type = SETTING_DOUBLE, .offset = offsetof(station_cfg_t, freq), .min = 1.0, .max = 1e11, .range = SETTING_REFUSE,
+	  .apply = SETTING_LIVE, .unit = " Hz", .help = "on the air; a station that receives and transmits moves with both" },
+	{ .name = NULL }
+};
+
+static const control_option_t station_options[] = {
+	{ "freq", "frequency", NULL, NULL },
+	{ NULL, NULL, NULL, NULL }
+};
+
+static void station_get_cfg(void *obj, void *cfg)
+{
+	const radio_t *radio = radio_of(obj);
+
+	((station_cfg_t *)cfg)->freq = radio->frequency_p ? *radio->frequency_p : radio->frequency;
+}
+
+static enum setting_apply station_apply_class(void __attribute__((unused)) *obj, const setting_t *s)
+{
+	return tune_station ? s->apply : SETTING_RESTART;
+}
+
+static int station_apply(void *obj, const void *cfg, char *why, size_t len)
+{
+	return tune_station(radio_of(obj), ((const station_cfg_t *)cfg)->freq, why, len);
 }
 
 /*
@@ -979,6 +1022,10 @@ static const control_component_t rds_tx = { .help = "RDS sent",
 static const control_component_t sca_tx = { .help = "subcarrier sent",
 	SETTINGS(sca_settings, sca_cfg_t, sca_get_cfg, sca_apply), STATUS(sca_tx_fields, sca_tx_status_t, sca_tx_status), .actions = sca_tx_actions };
 
+static const control_component_t station = { .help = "the station",
+	SETTINGS(station_settings, station_cfg_t, station_get_cfg, station_apply), .apply_class = station_apply_class, .options = station_options };
+
+/* name NULL: the station itself */
 static int add(int n, radio_t *radio, const signal_meter_t *meter, const char *direction, const char *name, int sca, const control_component_t *component)
 {
 	item_t *item = &items[items_n];
@@ -992,7 +1039,9 @@ static int add(int n, radio_t *radio, const signal_meter_t *meter, const char *d
 	item->radio = radio;
 	item->meter = meter;
 	item->sca = sca;
-	if (sca >= 0)
+	if (!name)
+		snprintf(item->path, sizeof(item->path), "sdr/%s/ch%d", direction, n);
+	else if (sca >= 0)
 		snprintf(item->path, sizeof(item->path), "sdr/%s/ch%d/%s%d", direction, n, name, sca);
 	else
 		snprintf(item->path, sizeof(item->path), "sdr/%s/ch%d/%s", direction, n, name);
@@ -1007,7 +1056,9 @@ int radio_control_add(int n, radio_t *radio, const signal_meter_t *meter, int rx
 	int fm = radio->modulation == MODULATION_FM, rc = 0, i;
 
 	if (rx) {
-		rc = add(n, radio, meter, "rx", "receiver", -1, fm ? &receiver_fm : &receiver_am);
+		rc = add(n, radio, meter, "rx", NULL, -1, &station);
+		if (rc == 0)
+			rc = add(n, radio, meter, "rx", "receiver", -1, fm ? &receiver_fm : &receiver_am);
 		if (rc == 0 && radio->rx_sql_init)
 			rc = add(n, radio, meter, "rx", "squelch", -1, &squelch_fm);
 		if (rc == 0 && radio->rx_amsql_init)
@@ -1026,6 +1077,8 @@ int radio_control_add(int n, radio_t *radio, const signal_meter_t *meter, int rx
 		}
 	}
 	if (tx) {
+		if (rc == 0)
+			rc = add(n, radio, meter, "tx", NULL, -1, &station);
 		if (rc == 0)
 			rc = add(n, radio, meter, "tx", "keying", -1, &keying);
 		if (rc == 0 && fm)

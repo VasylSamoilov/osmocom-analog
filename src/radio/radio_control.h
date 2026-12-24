@@ -4,6 +4,8 @@
 #ifndef RADIO_CONTROL_H
 #define RADIO_CONTROL_H
 
+#include <stddef.h>
+
 struct radio;
 struct signal_meter;
 
@@ -12,6 +14,9 @@ struct signal_meter;
 /* Offer station n (0 ..), after radio_init(); meter: of its reception, or NULL.
  * 0, or -EINVAL, -EEXIST, -ENOMEM */
 int radio_control_add(int n, struct radio *radio, const struct signal_meter *meter, int rx, int tx);
+/* What tunes the station of a radio to a frequency on the air, before the stations are offered; without
+ * it the frequency can only be given at the start. 0 or -errno, the reason in why */
+void radio_control_set_tune(int (*tune)(struct radio *radio, double freq, char *why, size_t len));
 /* Take all stations back, before radio_exit() */
 void radio_control_remove(void);
 
