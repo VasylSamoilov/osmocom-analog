@@ -841,8 +841,8 @@ typedef struct rds_tx_cfg {
 } rds_tx_cfg_t;
 
 typedef struct rds_tx_status {
-	char	ps_now[33];
-	int	dynamic_ps, text_flag;
+	char	ps_now[33], tags[600];
+	int	dynamic_ps, text_flag, item_running, item_toggle;
 } rds_tx_status_t;
 
 #define RDS_TEXT(member, setting_help) \
@@ -887,6 +887,9 @@ static const control_field_t rds_tx_fields[] = {
 	FIELD(rds_tx_status_t, ps_now, CONTROL_STRING, NULL, "the service name that is sent now"),
 	FIELD(rds_tx_status_t, dynamic_ps, CONTROL_BOOL, NULL, "a longer text runs through the service name; setting ps ends it"),
 	FIELD(rds_tx_status_t, text_flag, CONTROL_INT, NULL, "text A/B flag, it changes with each new text"),
+	FIELD(rds_tx_status_t, tags, CONTROL_STRING, NULL, "RadioText Plus: the parts of the text that are marked"),
+	FIELD(rds_tx_status_t, item_running, CONTROL_BOOL, NULL, "RadioText Plus: a title is played now"),
+	FIELD(rds_tx_status_t, item_toggle, CONTROL_INT, NULL, "RadioText Plus: changes with each new title"),
 	{ .name = NULL }
 };
 
@@ -1147,6 +1150,8 @@ static int rds_tx_apply(void *obj, const void *cfg, char *why, size_t len)
 			rds_enc_clear_ptyn(enc);
 	}
 	if (strcmp(c->text, old.text)) {
+		/* the marks belong to the text before */
+		rds_enc_rtplus_set_tags(enc, 0, 0, 0, 0, 0, 0);
 		if (c->text[0])
 			rds_enc_set_rt(enc, c->text);
 		else
@@ -1169,10 +1174,126 @@ static void rds_tx_get_status(void *obj, void *status)
 {
 	const rds_encoder_t *enc = &radio_of(obj)->rds_enc;
 	rds_tx_status_t *s = status;
+	char part[257];
+	int i;
 
 	rds_get_name(enc->ps, s->ps_now, sizeof(s->ps_now));
 	s->dynamic_ps = rds_enc_get_dynamic_ps_active(enc);
 	s->text_flag = rds_enc_get_rt_ab(enc);
+	s->item_running = enc->rtplus.item_running;
+	s->item_toggle = enc->rtplus.toggle;
+	for (i = 0; i < enc->rtplus.tag_count; i++) {
+		const rds_rtplus_tag_t *t = &enc->rtplus.tags[i];
+
+		if (t->content_type == RDS_RTPLUS_CT_DUMMY || t->start + t->length > 64)
+			continue;
+		rds_text_to_display((const uint8_t *)enc->rt + t->start, t->length, part, sizeof(part));
+		snprintf(s->tags + strlen(s->tags), sizeof(s->tags) - strlen(s->tags), "%s%s=%s", s->tags[0] ? "; " : "",
+			 rds_get_rtplus_content_type(t->content_type), part);
+	}
+}
+
+typedef struct rds_marked_args {
+	char	text[257], part1[257], part2[257];
+	int	type1, type2, running, new_item;
+} rds_marked_args_t;
+
+#define MARKED(member) .name = #member, .offset = offsetof(rds_marked_args_t, member)
+
+static const setting_t rds_marked_args[] = {
+	{ MARKED(text), .type = SETTING_STRING, .max = 257, .help = "radio text, 64 characters" },
+	{ MARKED(part1), .type = SETTING_STRING, .max = 257, .help = "a part of the text that is marked; empty: none" },
+	{ MARKED(type1), .type = SETTING_INT, .def = RDS_RTPLUS_CT_ITEM_TITLE, .min = 1, .max = 63, .range = SETTING_REFUSE,
+	  .help = "what part1 is, code of IEC 62106-6 table A.2: 1 title, 4 artist, 12 news, 33 programme now ..." },
+	{ MARKED(part2), .type = SETTING_STRING, .max = 257, .help = "another part; one of both has at most 32 characters" },
+	{ MARKED(type2), .type = SETTING_INT, .def = RDS_RTPLUS_CT_ITEM_ARTIST, .min = 1, .max = 63, .range = SETTING_REFUSE, .help = "what part2 is" },
+	{ MARKED(running), .type = SETTING_BOOL, .def = 1, .help = "a title is played now" },
+	{ MARKED(new_item), .type = SETTING_BOOL, .def = 1, .help = "it is another title than before" },
+	{ .name = NULL }
+};
+
+/* Where the part is in the text, outside of the tag before (NULL: none); -1: nowhere */
+static int rds_find_part(const uint8_t *text, int text_len, const uint8_t *part, int len, const rds_rtplus_tag_t *before)
+{
+	int at;
+
+	for (at = 0; at + len <= text_len; at++) {
+		if (before && at < before->start + before->length && before->start < at + len)
+			continue;
+		if (!memcmp(text + at, part, len))
+			return at;
+	}
+	return -1;
+}
+
+/* The marks need their own group type, announced in group 3A */
+static int rds_marks_group(rds_encoder_t *enc)
+{
+	static const uint8_t groups[] = { RDS_GROUP_11A, RDS_GROUP_12A };
+	size_t g;
+	int i;
+
+	for (i = 0; i < enc->oda_count; i++) {
+		if (enc->oda[i].aid == RDS_ODA_AID_RT_PLUS && enc->oda[i].enabled)
+			return 0;
+	}
+	for (g = 0; g < sizeof(groups); g++) {
+		for (i = 0; i < enc->oda_count && enc->oda[i].carrier_group != groups[g]; i++)
+			;
+		if (i == enc->oda_count)
+			return rds_enc_oda_add(enc, groups[g], RDS_ODA_AID_RT_PLUS, 0);
+	}
+	return -1;
+}
+
+static int rds_tx_marked_text(void *obj, const void *args, json_out_t *result, char *why, size_t len)
+{
+	rds_encoder_t *enc = &radio_of(obj)->rds_enc;
+	const rds_marked_args_t *a = args;
+	const char *const parts[2] = { a->part1, a->part2 };
+	const int types[2] = { a->type1, a->type2 };
+	int text_max = enc->use_2b ? 32 : 64, text_len, i, n = 0, rc;
+	uint8_t text[258], part[258];
+	rds_rtplus_tag_t tags[2] = { { 0 } };
+
+	(void)result;
+	if (!a->text[0]) {
+		snprintf(why, len, "text: missing");
+		return -EINVAL;
+	}
+	rc = rds_check_text("text", a->text, text_max, why, len);
+	if (rc < 0)
+		return rc;
+	text_len = rds_encode_text(a->text, text, sizeof(text), NULL);
+	for (i = 0; i < 2; i++) {
+		int part_len = rds_encode_text(parts[i], part, sizeof(part), NULL), at;
+
+		if (!parts[i][0])
+			continue;
+		at = rds_find_part(text, text_len, part, part_len, n ? &tags[0] : NULL);
+		if (!part_len || at < 0) {
+			snprintf(why, len, "part%d: it is not in the text", i + 1);
+			return -EINVAL;
+		}
+		tags[n++] = (rds_rtplus_tag_t){ .content_type = types[i], .start = at, .length = part_len };
+	}
+	/* only the first tag has room for a length above 32 */
+	if (n == 2 && tags[1].length > RDS_RTPLUS_MAX_LEN_TAG2) {
+		rds_rtplus_tag_t t = tags[0];
+
+		tags[0] = tags[1];
+		tags[1] = t;
+	}
+	if (rds_marks_group(enc) < 0) {
+		snprintf(why, len, "no group type is free for the marks");
+		return -EBUSY;
+	}
+	rds_enc_set_rt(enc, a->text);
+	rds_enc_rtplus_set_tags(enc, tags[0].content_type, tags[0].start, tags[0].length, tags[1].content_type, tags[1].start, tags[1].length);
+	rds_enc_rtplus_set_item_running(enc, a->running);
+	if (a->new_item)
+		rds_enc_rtplus_set_toggle(enc, !enc->rtplus.toggle);
+	return 0;
 }
 
 static int rds_tx_page(void *obj, const void *args, json_out_t *result, char *why, size_t len)
@@ -1183,6 +1304,8 @@ static int rds_tx_page(void *obj, const void *args, json_out_t *result, char *wh
 static const control_action_t rds_tx_actions[] = {
 	{ .name = "page", .help = "send a paging call, needs --rds-paging; the result is its number in the queue",
 	  .args = rds_page_args, .args_size = sizeof(rds_page_args_t), .run = rds_tx_page },
+	{ .name = "marked_text", .help = "send a radio text and tell receivers which parts are title, artist ... (RadioText Plus)",
+	  .args = rds_marked_args, .args_size = sizeof(rds_marked_args_t), .run = rds_tx_marked_text },
 	{ .name = NULL }
 };
 

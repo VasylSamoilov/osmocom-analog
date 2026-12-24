@@ -95,7 +95,7 @@ static const char *set(const char *addr, const char *value)
 
 static const char *run(const char *addr, const char *args)
 {
-	char request[256];
+	char request[400];
 
 	snprintf(request, sizeof(request), "{\"op\":\"do\",\"addr\":\"sdr/%s\",\"args\":{%s}}", addr, args);
 	return ask(request);
@@ -377,6 +377,28 @@ static void test_broadcast(void)
 	   && !strcmp(get("tx/ch0/rds.af"), "\"T98.5,101.2,R103.4;T101.2,98.5\""), "frequencies that cannot be sent are refused, the others stay");
 	check(refused(set("tx/ch0/rds.item", "\"32 10:00\""), "EINVAL") && refused(set("tx/ch0/rds.item", "\"1 10:0x\""), "EINVAL"), "no such day or time");
 	check(ok(set("tx/ch0/rds.af", "\"\"")) && !strcmp(get("tx/ch0/rds.af"), "\"\"") && ok(set("tx/ch0/rds.item", "\"\"")) && !strcmp(get("tx/ch0/rds.item"), "\"\""), "none again");
+
+	/* marks in the text */
+	rds_enc_rtplus_set_tags(&tx.rds_enc, 0, 0, 0, 0, 0, 0);
+	flag = atoi(get("tx/ch0/rds.item_toggle"));
+	check(ok(run("tx/ch0/rds.marked_text", "\"text\":\"Now: Caf\u00e9 by The Band\",\"part1\":\"Caf\u00e9\",\"part2\":\"The Band\""))
+	   && !strcmp(get("tx/ch0/rds.tags"), "\"item.title=Caf\303\251; item.artist=The Band\"") && atoi(get("tx/ch0/rds.item_toggle")) != flag, "a text with title and artist");
+	on_air(12.0, 0.0);
+	{
+		const rds_rtplus_decoder_t *d = &rx.rds_dec.rtplus;
+
+		check(d->registered && d->tag_count == 2 && d->tags[0].content_type == 1 && d->tags[0].start == 5 && d->tags[0].length == 4
+		   && d->tags[1].content_type == 4 && d->tags[1].start == 13 && d->tags[1].length == 8 && d->item_running && d->toggle != flag, "the marks arrive");
+	}
+	check(refused(run("tx/ch0/rds.marked_text", "\"text\":\"Now: a song\",\"part1\":\"other\""), "EINVAL")
+	   && refused(run("tx/ch0/rds.marked_text", "\"text\":\"one\",\"part1\":\"one\",\"part2\":\"one\""), "EINVAL")
+	   && !strcmp(get("tx/ch0/rds.text"), "\"Now: Caf\303\251 by The Band\""), "a part that is not there or marked twice is refused");
+	check(ok(set("tx/ch0/rds.text", "\"News\"")) && !strcmp(get("tx/ch0/rds.tags"), "\"\"") && !strcmp(get("tx/ch0/rds.item_running"), "true"), "another text has no marks");
+	on_air(12.0, 0.0);
+	check(rx.rds_dec.rtplus.item_running && rx.rds_dec.rtplus.toggle != flag, "the title still runs, without marks");
+	check(ok(run("tx/ch0/rds.marked_text", "\"text\":\"abc 0123456789 0123456789 0123456789 xyz\",\"part1\":\"abc\",\"part2\":\"0123456789 0123456789 0123456789 x\",\"new_item\":false"))
+	   && tx.rds_enc.rtplus.tags[0].length == 34 && tx.rds_enc.rtplus.tags[0].start == 4 && tx.rds_enc.rtplus.tags[0].content_type == 4 && tx.rds_enc.rtplus.tags[1].start == 0
+	   && atoi(get("tx/ch0/rds.item_toggle")) != flag, "a long part takes the first tag");
 
 	/* a running name */
 	check(refused(set("tx/ch0/rds.run_text", "\"SHORT\""), "EINVAL"), "a text that fits is refused as a running one");
