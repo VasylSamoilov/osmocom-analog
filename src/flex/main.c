@@ -536,6 +536,27 @@ static void add_options(void)
 	option_add(OPT_FIFO_FILE, "fifo-file", 1);
 }
 
+/* The speed and modulation of a speed name; returns 0 for an unknown name */
+static int parse_speed(const char *name, int *speed, int *modulation_type)
+{
+	static const struct { const char *name; int speed, modulation_type; } speeds[] = {
+		{ "1600", 1600, FLEX_MOD_2FSK },
+		{ "3200", 3200, FLEX_MOD_2FSK },
+		{ "3200-4fsk", 3200, FLEX_MOD_4FSK },
+		{ "6400", 6400, FLEX_MOD_4FSK },
+	};
+	size_t i;
+
+	for (i = 0; i < sizeof(speeds) / sizeof(speeds[0]); i++) {
+		if (!strcmp(name, speeds[i].name)) {
+			*speed = speeds[i].speed;
+			*modulation_type = speeds[i].modulation_type;
+			return 1;
+		}
+	}
+	return 0;
+}
+
 static int handle_options(int short_option, int argi, char **argv)
 {
 	switch (short_option) {
@@ -607,19 +628,7 @@ static int handle_options(int short_option, int argi, char **argv)
 		}
 		break;
 	case OPT_SPEED:
-		if (!strcmp(argv[argi], "1600")) {
-			fixed_speed = 1600;
-			fixed_mod_type = FLEX_MOD_2FSK;
-		} else if (!strcmp(argv[argi], "3200")) {
-			fixed_speed = 3200;
-			fixed_mod_type = FLEX_MOD_2FSK;
-		} else if (!strcmp(argv[argi], "3200-4fsk")) {
-			fixed_speed = 3200;
-			fixed_mod_type = FLEX_MOD_4FSK;
-		} else if (!strcmp(argv[argi], "6400")) {
-			fixed_speed = 6400;
-			fixed_mod_type = FLEX_MOD_4FSK;
-		} else {
+		if (!parse_speed(argv[argi], &fixed_speed, &fixed_mod_type)) {
 			fprintf(stderr, "Speed must be 1600, 3200, 3200-4fsk, or 6400, use '-h' for help.\n");
 			return -EINVAL;
 		}
@@ -1159,18 +1168,10 @@ static void parse_fifo_options(const char *opts, int opts_len,
 			continue;
 
 		if (!strcmp(key, "speed")) {
-			if (!strcmp(val, "3200-4fsk")) {
-				*speed = 3200;
-				*modulation_type = FLEX_MOD_4FSK;
-			} else if (!strcmp(val, "6400")) {
-				*speed = 6400;
-				*modulation_type = FLEX_MOD_4FSK;
-			} else if (!strcmp(val, "3200")) {
-				*speed = 3200;
-				*modulation_type = FLEX_MOD_2FSK;
-			} else {
-				*speed = atoi(val);
-				*modulation_type = FLEX_MOD_2FSK;
+			/* 0 refuses the message */
+			if (!parse_speed(val, speed, modulation_type)) {
+				LOGP(DFLEX, LOGL_NOTICE, "FIFO: invalid speed '%s', use 1600, 3200, 3200-4fsk or 6400.\n", val);
+				*speed = 0;
 			}
 		}
 		else if (!strcmp(key, "polarity")) {
@@ -2380,7 +2381,7 @@ static void fifo_process_line(const char *text, int text_length)
 
 		/* The text in the codepage of the message; the group message has
 		 * no HEX/binary header options, so not Kanji */
-		if (!tg_charset)
+		if (!tg_charset || !tg_speed)
 			return;
 		if (tg_kanji && mtype_tg == FLEX_MSG_TYPE_ALPHA) {
 			LOGP(DFLEX, LOGL_NOTICE,
@@ -2443,7 +2444,7 @@ static void fifo_process_line(const char *text, int text_length)
 			   &msg_instr_type, &msg_instr_slot, &msg_instr_frame);
 
 	/* Discard message if sectype or charset was invalid */
-	if (msg_secure_encoding == -1 || !msg_charset)
+	if (msg_secure_encoding == -1 || !msg_charset || !msg_speed)
 		return;
 
 	/* Parse capcode — supports both plain numeric and Extended CAPCODE
