@@ -41,16 +41,26 @@ noinst_PROGRAMS = \
 	test_clock_ntp \
 	test_clock_ntp_hooks \
 	test_gmsk \
-	test_options
+	test_options \
+	test_sim_pin
 
 # also run by make check
 CHECK_RUNS = \
-	test_options
+	test_options \
+	test_sim_pin
 
 test_options_SOURCES = test_options.c
 
 test_options_LDADD = \
 	$(top_builddir)/src/liboptions/liboptions.a \
+	$(top_builddir)/src/liblogging/liblogging.a \
+	$(LIBOSMOCC_LIBS) \
+	$(LIBOSMOCORE_LIBS) \
+	-lm
+
+test_sim_pin_SOURCES = test_sim_pin.c
+
+test_sim_pin_LDADD = \
 	$(top_builddir)/src/liblogging/liblogging.a \
 	$(LIBOSMOCC_LIBS) \
 	$(LIBOSMOCORE_LIBS) \

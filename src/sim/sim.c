@@ -864,6 +864,11 @@ static void set_pin(sim_sim_t *sim, uint8_t *data, int length)
 	}
 
 	len_old = data[0];
+	if (len_old > 8 || 1 + len_old > length) {
+		LOGP(DSIM7, LOGL_NOTICE, "Old PIN wrong length %d!\n", len_old);
+		return_error(sim);
+		return;
+	}
 	pin_old = data + 1;
 	len_new = length - len_old - 1;
 	pin_new = data + 1 + len_old;
@@ -874,7 +879,7 @@ static void set_pin(sim_sim_t *sim, uint8_t *data, int length)
 	}
 
 	/* validate PIN */
-	rc = validate_pin(sim, pin_old, length);
+	rc = validate_pin(sim, pin_old, len_old);
 	if (rc) {
 		return_pin_not_ok(sim);
 		return;
