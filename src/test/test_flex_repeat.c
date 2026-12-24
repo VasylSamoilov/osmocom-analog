@@ -155,6 +155,28 @@ static void check_choice(void)
 		flex_msg_destroy(flex.msg_list);
 }
 
+/* Each message leaves the queue, once */
+static void check_leaves(const char *what, enum flex_msg_type type, int group, uint64_t capcode, int within)
+{
+	uint64_t members[2] = { 1234567, 7005031 };
+	flex_msg_t *msg;
+	char why[256];
+	int frames, ok;
+
+	if (group) {
+		flex_tempgroup_enqueue(&flex, members, NULL, 2, type, NULL, 0, 1600, FLEX_MOD_2FSK, 1.0, 0, -1, 0, why, sizeof(why));
+	} else {
+		msg = flex_msg_create(&flex, capcode, type, "1", (type == FLEX_MSG_TYPE_TONE) ? 0 : 1);
+		msg->sysmsg_method = 'b';
+	}
+	frames = frames_until(0);
+	ok = frames > 0 && frames <= within && !flex.msg_list;
+	fails += !ok;
+	printf("%s  %s: %d frames\n", ok ? "ok  " : "FAIL", what, frames);
+	while (flex.msg_list)
+		flex_msg_destroy(flex.msg_list);
+}
+
 int main(void)
 {
 	logging_init();
@@ -198,6 +220,8 @@ int main(void)
 
 	flex.num_transmissions = 1;
 	check_choice();
+	go_to(1);
+	check_leaves("a tone message to a group", FLEX_MSG_TYPE_TONE, 1, 0, 10);
 
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;

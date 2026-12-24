@@ -2938,7 +2938,7 @@ static int flex_get_next_frame_network(flex_t *flex)
 				 *   Pass 1: Priority only (priority=1, not pinned)
 				 *   Pass 2: Pinned only (pinned=1, not priority)
 				 *   Pass 3: Normal (not priority, not pinned, not tone)
-				 *   Pass 4: Tone-only */
+				 *   Pass 4: Tone-only, not pinned */
 				is_tone = (candidate->msg_type == FLEX_MSG_TYPE_TONE);
 				{
 					int is_pinned = candidate->pinned;
@@ -2951,7 +2951,7 @@ static int flex_get_next_frame_network(flex_t *flex)
 						continue;
 					if (pass == 3 && (is_prio || is_pinned || is_tone))
 						continue;
-					if (pass == 4 && !is_tone)
+					if (pass == 4 && (!is_tone || is_pinned))
 						continue;
 					if (pass == 4 && has_sysmsg_content)
 						continue;
