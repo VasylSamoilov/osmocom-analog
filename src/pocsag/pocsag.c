@@ -591,7 +591,7 @@ static int pocsag_encode_text(const struct pager_charset *charset, char *message
 
 	n = pager_charset_encode_text(charset, message, *message_length, codes, sizeof(codes), &bad);
 	if (n < 0) {
-		LOGP(DNMT, LOGL_NOTICE, "Message refused: character at '%.8s' has no code in codepage %s-%s-%s.\n",
+		LOGP(DPOCSAG, LOGL_NOTICE, "Message refused: character at '%.8s' has no code in codepage %s-%s-%s.\n",
 		     bad ? bad : "", charset->vendor, charset->model, charset->charset);
 		return -1;
 	}
@@ -653,7 +653,7 @@ static int parse_pocsag_options(const char *opts, int opts_len,
 		if (!strcmp(key, "charset")) {
 			const struct pager_charset *cs = pager_charset_lookup("pocsag", val);
 			if (!cs) {
-				LOGP(DNMT, LOGL_NOTICE, "FIFO: '%s' is not a POCSAG codepage, see '--charset list'.\n", val);
+				LOGP(DPOCSAG, LOGL_NOTICE, "FIFO: '%s' is not a POCSAG codepage, see '--charset list'.\n", val);
 				return -1;
 			}
 			*charset_out = cs;
@@ -661,7 +661,7 @@ static int parse_pocsag_options(const char *opts, int opts_len,
 		else if (!strcmp(key, "speed")) {
 			int spd = atoi(val);
 			if (spd != 512 && spd != 1200 && spd != 2400)
-				LOGP(DNMT, LOGL_NOTICE, "FIFO: invalid speed '%s', use 512/1200/2400.\n", val);
+				LOGP(DPOCSAG, LOGL_NOTICE, "FIFO: invalid speed '%s', use 512/1200/2400.\n", val);
 			else
 				*speed_out = spd;
 		}
@@ -673,26 +673,26 @@ static int parse_pocsag_options(const char *opts, int opts_len,
 			else if (val[0] == 'p' || val[0] == 'P')
 				*polarity_out = 1.0;  /* legacy "positive" = inverted */
 			else
-				LOGP(DNMT, LOGL_NOTICE, "FIFO: invalid polarity '%s', use normal/inverted.\n", val);
+				LOGP(DPOCSAG, LOGL_NOTICE, "FIFO: invalid polarity '%s', use normal/inverted.\n", val);
 		}
 		else if (!strcmp(key, "repeat")) {
 			int r = atoi(val);
 			if (r < 0 || r > 10)
-				LOGP(DNMT, LOGL_NOTICE, "FIFO: invalid repeat '%s', use 0-10.\n", val);
+				LOGP(DPOCSAG, LOGL_NOTICE, "FIFO: invalid repeat '%s', use 0-10.\n", val);
 			else
 				*repeat_out = r;
 		}
 		else if (!strcmp(key, "delay")) {
 			double d = atof(val);
 			if (d < 0.0)
-				LOGP(DNMT, LOGL_NOTICE, "FIFO: invalid delay '%s', must be >= 0.\n", val);
+				LOGP(DPOCSAG, LOGL_NOTICE, "FIFO: invalid delay '%s', must be >= 0.\n", val);
 			else
 				*delay_out = d;
 		}
 		else if (!strcmp(key, "interval")) {
 			double iv = atof(val);
 			if (iv <= 0.0)
-				LOGP(DNMT, LOGL_NOTICE, "FIFO: invalid interval '%s', must be > 0.\n", val);
+				LOGP(DPOCSAG, LOGL_NOTICE, "FIFO: invalid interval '%s', must be > 0.\n", val);
 			else
 				*interval_out = iv;
 		}
@@ -743,7 +743,7 @@ void pocsag_msg_send(const struct pager_charset *charset, const char *text, size
 
 	pocsag = (pocsag_t *) sender_head;
 	if (!pocsag) {
-		LOGP(DNMT, LOGL_ERROR, "No transmitter instance!\n");
+		LOGP(DPOCSAG, LOGL_ERROR, "No transmitter instance!\n");
 		return;
 	}
 
@@ -764,14 +764,14 @@ void pocsag_msg_send(const struct pager_charset *charset, const char *text, size
 	}
 
 	if (comma_count < 3) {
-		LOGP(DNMT, LOGL_NOTICE, "Given message MUST be in the format: capcode,type,options,message\n");
-		LOGP(DNMT, LOGL_NOTICE, "  capcode: RIC with optional function, e.g. 1234567A (default A)\n");
-		LOGP(DNMT, LOGL_NOTICE, "  type: auto|tone|numeric|alpha (or 0-3)\n");
-		LOGP(DNMT, LOGL_NOTICE, "  options: space-separated key=value (can be empty):\n");
-		LOGP(DNMT, LOGL_NOTICE, "    charset=<vendor-model-charset> (see '--charset list')\n");
-		LOGP(DNMT, LOGL_NOTICE, "  message: text content\n");
-		LOGP(DNMT, LOGL_NOTICE, "  Example: 1234567A,alpha,,Hello World\n");
-		LOGP(DNMT, LOGL_NOTICE, "  Example: 1234567B,alpha,charset=generic-generic-latin-german,<UTF-8 text>\n");
+		LOGP(DPOCSAG, LOGL_NOTICE, "Given message MUST be in the format: capcode,type,options,message\n");
+		LOGP(DPOCSAG, LOGL_NOTICE, "  capcode: RIC with optional function, e.g. 1234567A (default A)\n");
+		LOGP(DPOCSAG, LOGL_NOTICE, "  type: auto|tone|numeric|alpha (or 0-3)\n");
+		LOGP(DPOCSAG, LOGL_NOTICE, "  options: space-separated key=value (can be empty):\n");
+		LOGP(DPOCSAG, LOGL_NOTICE, "    charset=<vendor-model-charset> (see '--charset list')\n");
+		LOGP(DPOCSAG, LOGL_NOTICE, "  message: text content\n");
+		LOGP(DPOCSAG, LOGL_NOTICE, "  Example: 1234567A,alpha,,Hello World\n");
+		LOGP(DPOCSAG, LOGL_NOTICE, "  Example: 1234567B,alpha,charset=generic-generic-latin-german,<UTF-8 text>\n");
 		return;
 	}
 
@@ -784,6 +784,7 @@ void pocsag_msg_send(const struct pager_charset *charset, const char *text, size
 	 * Default function is A if not specified. */
 	{
 		int clen = strlen(capcode_string);
+		unsigned long value;
 		char last = (clen > 0) ? capcode_string[clen - 1] : '\0';
 
 		if ((last >= 'A' && last <= 'D') || (last >= 'a' && last <= 'd')) {
@@ -800,7 +801,16 @@ void pocsag_msg_send(const struct pager_charset *charset, const char *text, size
 		} else {
 			function = POCSAG_FUNCTION_A;
 		}
-		ric = atoi(capcode_string);
+		if (!capcode_string[0] || strspn(capcode_string, "0123456789") != strlen(capcode_string)) {
+			LOGP(DPOCSAG, LOGL_NOTICE, "Illegal capcode '%.*s'. Use the RIC and an optional function, e.g. 1234567A.\n", comma1, text);
+			return;
+		}
+		value = strtoul(capcode_string, NULL, 10);
+		if (value > 2097151) {
+			LOGP(DPOCSAG, LOGL_NOTICE, "Illegal RIC %s. Maximum allowed RIC is (2^21)-1. (2097151)\n", capcode_string);
+			return;
+		}
+		ric = value;
 	}
 
 	/* Extract type field */
@@ -828,19 +838,15 @@ void pocsag_msg_send(const struct pager_charset *charset, const char *text, size
 		return;
 
 	/* Validate RIC */
-	if (ric > 2097151) {
-		LOGP(DNMT, LOGL_NOTICE, "Illegal RIC %d. Maximum allowed RIC is (2^21)-1. (2097151)\n", ric);
-		return;
-	}
 	if ((ric & 0xfffffff8) == 2007664) {
-		LOGP(DNMT, LOGL_NOTICE, "Illegal RIC %d. (Reserved for idle codeword, range 2007664-2007671)\n", ric);
+		LOGP(DPOCSAG, LOGL_NOTICE, "Illegal RIC %d. (Reserved for idle codeword, range 2007664-2007671)\n", ric);
 		return;
 	}
 
 	/* Validate message type */
 	rc = pocsag_msg_type_name2value(type_string);
 	if (rc < 0) {
-		LOGP(DNMT, LOGL_NOTICE, "Illegal type '%s'. Use auto/tone/numeric/alpha.\n", type_string);
+		LOGP(DPOCSAG, LOGL_NOTICE, "Illegal type '%s'. Use auto/tone/numeric/alpha.\n", type_string);
 		return;
 	}
 	msg_type = rc;
@@ -869,8 +875,8 @@ void pocsag_msg_send(const struct pager_charset *charset, const char *text, size
 			char c = message[i];
 			if (!((c >= '0' && c <= '9') || c == 'R' || c == 'U' ||
 			      c == ' ' || c == '-' || c == '[' || c == ']')) {
-				LOGP(DNMT, LOGL_ERROR, "Invalid character in numeric message: '%c'\n", c);
-				LOGP(DNMT, LOGL_ERROR, "Valid numeric characters are: 0-9 R U space - [ ]\n");
+				LOGP(DPOCSAG, LOGL_ERROR, "Invalid character in numeric message: '%c'\n", c);
+				LOGP(DPOCSAG, LOGL_ERROR, "Valid numeric characters are: 0-9 R U space - [ ]\n");
 				return;
 			}
 		}
@@ -882,7 +888,7 @@ void pocsag_msg_send(const struct pager_charset *charset, const char *text, size
 			return;
 	}
 
-	LOGP(DNMT, LOGL_INFO, "FIFO: enqueued RIC=%d type=%s function=%s charset=%s-%s-%s len=%d repeat=%d delay=%.1f interval=%.1f\n",
+	LOGP(DPOCSAG, LOGL_INFO, "FIFO: enqueued RIC=%d type=%s function=%s charset=%s-%s-%s len=%d repeat=%d delay=%.1f interval=%.1f\n",
 	     ric, pocsag_msg_type_name(msg_type), pocsag_function_name[function],
 	     charset->vendor, charset->model, charset->charset, message_length, repeat, delay, interval);
 
@@ -896,7 +902,7 @@ void pocsag_msg_send(const struct pager_charset *charset, const char *text, size
 		 * speed/polarity before creating/linking them. */
 		if (pocsag->max_batches == 0 &&
 		    (eff_speed != pocsag->default_speed || eff_polarity != pocsag->default_polarity)) {
-			LOGP(DNMT, LOGL_NOTICE, "FIFO: discarding RIC %d — speed %d/%s does not match locked %d/%s (--max-batches 0).\n",
+			LOGP(DPOCSAG, LOGL_NOTICE, "FIFO: discarding RIC %d — speed %d/%s does not match locked %d/%s (--max-batches 0).\n",
 			     ric, eff_speed, (eff_polarity < 0) ? "normal" : "inverted",
 			     pocsag->default_speed, (pocsag->default_polarity < 0) ? "normal" : "inverted");
 			return;
