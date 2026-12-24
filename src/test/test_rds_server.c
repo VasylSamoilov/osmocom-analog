@@ -234,6 +234,26 @@ static void test_asciig_af(void)
 	check(asciig(&srv, "AF=98.5,120", '-') && encoder.af_code_count == 4 && encoder.af_method_a.vhf_count == 3, "a refused list leaves the one before");
 }
 
+/* A text that runs through the service name */
+static void test_dynamic_ps(void)
+{
+	static rds_server_t srv;
+	static rds_encoder_t encoder;
+	char text[256], request[300];
+
+	rds_encoder_init(&encoder, 192000, 0x1234, "RADIO 1", "", 0, NULL);
+	srv.encoder = &encoder;
+	check(asciig(&srv, "DPS1=R\303\244dio 7 plays music", '+') && rds_enc_get_dynamic_ps_active(&encoder), "ASCII-G starts a running name");
+	asciig_process_cmd(&srv, "DPS1", 4);
+	check(!strcmp(sent(&srv), "R\303\244dio 7 plays music\r\n"), "and tells its text as it was given");
+	check(asciig(&srv, "DPS1=SHORT", '+') && !rds_enc_get_dynamic_ps_active(&encoder) && !strcmp(encoder.ps, "SHORT   "), "a text that fits is a name that stands");
+	memset(text, 'x', 255);
+	text[255] = '\0';
+	snprintf(request, sizeof(request), "DPS1=%s", text);
+	check(asciig(&srv, request, '+') && encoder.ps_dyn_text_len == (int)strlen(encoder.ps_dyn_text) && encoder.ps_dyn_text_len < (int)sizeof(encoder.ps_dyn_text),
+	      "the longest text keeps its end in the buffer");
+}
+
 static void test_serial(void)
 {
 	static rds_server_t srv;
@@ -292,6 +312,7 @@ int main(void)
 	test_uecp(0xFEFF);
 	test_uecp(0xFDFD);
 	test_asciig_af();
+	test_dynamic_ps();
 	test_serial();
 	test_eon_af();
 	printf("%s\n", fails ? "FAILED" : "all passed");

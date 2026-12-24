@@ -6194,6 +6194,9 @@ void rds_enc_set_dynamic_ps(rds_encoder_t *rds, const char *text,
 	if (!rds || !text || !text[0])
 		return;
 	
+	rds->ps_dyn_enabled = 0;
+	snprintf(rds->ps_dyn_source, sizeof(rds->ps_dyn_source), "%s", text);
+	
 	/* Store the delimiter (default to '|' if unset) */
 	rds->ps_dyn_delimiter = delimiter ? delimiter : '|';
 	
@@ -6278,11 +6281,6 @@ void rds_enc_set_dynamic_ps(rds_encoder_t *rds, const char *text,
 		rds->ps_dyn_ps_cycles = 0;
 		rds->ps_dyn_page_index = 0;
 		
-		/* Store original text for get_dynamic_ps_text */
-		strncpy(rds->ps_dyn_text, text, sizeof(rds->ps_dyn_text) - 1);
-		rds->ps_dyn_text[sizeof(rds->ps_dyn_text) - 1] = '\0';
-		rds->ps_dyn_text_len = strlen(rds->ps_dyn_text);
-		
 		/* Load first page */
 		rds_dps_load_current_window(rds);
 		rds->ps_segment = 0;
@@ -6336,7 +6334,7 @@ void rds_enc_set_dynamic_ps(rds_encoder_t *rds, const char *text,
 		memset(rds->ps_dyn_text, ' ', 8);  /* 8 leading spaces */
 		int warn = 0;
 		int encoded_len = rds_encode_text(text, (uint8_t *)(rds->ps_dyn_text + 8),
-		                                  sizeof(rds->ps_dyn_text) - 16, &warn);
+		                                  sizeof(rds->ps_dyn_text) - 17, &warn);
 		/* 8 trailing spaces */
 		memset(rds->ps_dyn_text + 8 + encoded_len, ' ', 8);
 		rds->ps_dyn_text_len = 8 + encoded_len + 8;
@@ -6432,11 +6430,7 @@ void rds_enc_get_dynamic_ps_text(const rds_encoder_t *rds, char *text, size_t le
 		return;
 	}
 	
-	size_t copy_len = strlen(rds->ps_dyn_text);
-	if (copy_len >= len)
-		copy_len = len - 1;
-	memcpy(text, rds->ps_dyn_text, copy_len);
-	text[copy_len] = '\0';
+	snprintf(text, len, "%s", rds->ps_dyn_source);
 }
 
 /* ============================================================

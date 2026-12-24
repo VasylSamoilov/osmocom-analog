@@ -2014,6 +2014,7 @@ typedef struct rds_encoder {
 	/* Dynamic PS state */
 	int		ps_dyn_enabled;		/* 1 if dynamic PS is active */
 	int		ps_dyn_mode;		/* RDS_DPS_SCROLL, _WORD, or _PAGE */
+	char		ps_dyn_source[256];	/* The text as it was given (UTF-8) */
 	char		ps_dyn_text[256];	/* Full message text (RDS-encoded) */
 	int		ps_dyn_text_len;	/* Length of full message */
 	int		ps_dyn_scroll_pos;	/* Current scroll position (char offset) */
