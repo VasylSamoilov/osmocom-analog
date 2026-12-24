@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <unistd.h>
 #include <sys/time.h>
 #include <sys/socket.h>
@@ -161,6 +162,94 @@ static const char *release(int callref, const char *args)
 	return ask(request);
 }
 
+static int echo_is(int callref, const char *field, const char *value)
+{
+	char addr[60];
+
+	snprintf(addr, sizeof(addr), "calls/%d/echo.%s", callref, field);
+	return is(addr, value);
+}
+
+static const char *set_echo(const char *where, const char *values)
+{
+	char request[200];
+
+	snprintf(request, sizeof(request), "{\"op\":\"set\",\"addr\":\"net/calls/%s\",\"values\":{%s}}", where, values);
+	return ask(request);
+}
+
+/* The other side talks (noise), the phone returns it 30 dB lower and 100 ms later; how much of that is left (dB) */
+static double echo_left(int callref, double seconds)
+{
+	static double line[800];
+	static int pos;
+	sample_t far[160], near[160];
+	double in = 0.0, out = 0.0;
+	int block, blocks = lrint(seconds * 50.0), i;
+
+	for (block = 0; block < blocks; block++) {
+		/* syllables of 200 ms, and pauses */
+		double level = ((block / 10) % 3 == 2) ? 0.0 : 0.5;
+
+		for (i = 0; i < 160; i++) {
+			far[i] = level * (2.0 * rand() / RAND_MAX - 1.0);
+			near[i] = line[pos] * 0.0316;
+			line[pos] = far[i];
+			pos = (pos + 1) % 800;
+			in += near[i] * near[i];
+		}
+		call_echo_suppressor_tx(callref, far, 160);
+		call_echo_suppressor_rx(callref, near, 160);
+		for (i = 0; i < 160; i++)
+			out += near[i] * near[i];
+	}
+	return 10.0 * log10(out / in);
+}
+
+static void test_echo(void)
+{
+	char echo[40], number[8];
+	double before, after;
+	int call, delay;
+
+	check(is("calls/echo.on", "false"), "no echo suppressor for new calls");
+	call = call_up_setup("5550001", "0123", OSMO_CC_NETWORK_UNDEFINED, "");
+	work();
+	check(strstr(set_echo("echo", "\"on\":true,\"threshold\":-50,\"attenuation\":20,\"hangover\":60,\"double_talk\":20,\"auto_delay\":true"), "\"ok\":true") != NULL, "one for new calls");
+	snprintf(echo, sizeof(echo), "%d/echo", call);
+	check(echo_is(call, "on", "false"), "not for the call that was there");
+	net_send(call, OSMO_CC_MSG_SETUP_RSP, 0);
+	check(echo_is(call, "running", "false") && fabs(echo_left(call, 0.5)) < 0.1, "it runs without");
+	set_echo(echo, "\"on\":true,\"threshold\":-50,\"attenuation\":20,\"hangover\":60,\"double_talk\":20,\"auto_delay\":true");
+	check(echo_is(call, "running", "true"), "switched on during the call");
+	echo_left(call, 6.0);
+	/* in steps of 4 ms */
+	for (delay = 96; delay <= 104; delay += 4) {
+		snprintf(number, sizeof(number), "%d", delay);
+		if (echo_is(call, "measured_delay", number))
+			break;
+	}
+	check(delay <= 104, "the delay is measured");
+	before = echo_left(call, 3.0);
+	check(strstr(set_echo(echo, "\"attenuation\":40"), "\"ok\":true") && echo_is(call, "measured_delay", number), "more attenuation, the measured delay stays");
+	after = echo_left(call, 3.0);
+	printf("      echo %.1f dB, then %.1f dB\n", before, after);
+	check(before < -10.0 && after < before - 5.0, "less of the echo is left");
+	check(is("calls/echo.attenuation", "20") && strstr(set_echo(echo, "\"attenuation\":100"), "ERANGE"), "only of this call, and only in range");
+	set_echo(echo, "\"on\":false");
+	check(fabs(echo_left(call, 0.5)) < 0.1 && echo_is(call, "running", "false"), "off again");
+	release(call, "");
+	net_send(call, OSMO_CC_MSG_REL_REQ, 16);
+
+	call = call_up_setup("5550001", "0123", OSMO_CC_NETWORK_UNDEFINED, "");
+	work();
+	check(echo_is(call, "on", "true") && echo_is(call, "running", "false"), "the next call has it");
+	net_send(call, OSMO_CC_MSG_SETUP_RSP, 0);
+	check(echo_is(call, "running", "true"), "from its answer on");
+	release(call, "");
+	net_send(call, OSMO_CC_MSG_REL_REQ, 16);
+}
+
 int main(void)
 {
 	struct sockaddr_un a = { .sun_family = AF_UNIX, .sun_path = "test_calls_control.sock" };
@@ -254,6 +343,7 @@ int main(void)
 	check(strstr(release(first, ""), "\"ok\":true") && phone_released == first && net_callref == 0 && is("calls.now", "0"), "released towards the phone only");
 	check(is("calls.from_phones", "2") && is("calls.to_phones", "2") && is("calls.answered", "2"), "counted");
 
+	test_echo();
 	calls_control_remove();
 	check(strstr(ask("{\"op\":\"hello\"}"), "\"components\":[]") != NULL, "nothing is left at the end");
 	control_stop();

@@ -43,8 +43,7 @@
 
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 
-/* Maximum echo delay we support (500ms should cover most SDR setups) */
-#define MAX_ECHO_DELAY_MS 300	/* round trip of a usable setup: 50..250 ms */
+#define MAX_ECHO_DELAY_MS ECHO_DELAY_MAX_MS
 
 /* The TX energy is kept in slots of this duration. The blocks that are given to process_tx() and
  * process_rx() have any size (the main loop gives what the sound device or SDR needs), and
@@ -187,6 +186,25 @@ static double apply_gain_ramp(int16_t *samples, int count, double gain, double t
 	return gain;
 }
 
+void echo_suppressor_configure(echo_suppressor_state_t *state, const echo_suppressor_config_t *config)
+{
+	int delay_ms = config->echo_delay_ms;
+
+	state->threshold_db = config->threshold_db;
+	state->doubletalk_db = config->doubletalk_threshold_db;
+	state->attenuation_db = config->attenuation_db;
+	state->attenuation_linear = pow(10.0, -config->attenuation_db / 20.0);
+	state->hangover_samples = (config->hangover_ms * state->sample_rate) / 1000;
+	state->auto_delay = !config->echo_delay_given;
+	if (state->auto_delay && state->est_delay_ms >= 0)
+		delay_ms = state->est_delay_ms;
+	if (delay_ms < 0)
+		delay_ms = 0;
+	if (delay_ms > MAX_ECHO_DELAY_MS)
+		delay_ms = MAX_ECHO_DELAY_MS;
+	set_delay(state, delay_ms, state->ramp_ms);
+}
+
 /* Initialize echo suppressor */
 echo_suppressor_state_t *echo_suppressor_init(int sample_rate, int frame_size,
                                                const echo_suppressor_config_t *config)
@@ -240,13 +258,8 @@ echo_suppressor_state_t *echo_suppressor_init(int sample_rate, int frame_size,
 	state->rx_gain_target = 1.0;
 	
 	/* Set configuration */
-	state->threshold_db = config->threshold_db;
-	state->doubletalk_db = config->doubletalk_threshold_db;
 	state->near_hangover = 0;
 	state->near_slot = -1000000;
-	state->attenuation_db = config->attenuation_db;
-	state->attenuation_linear = pow(10.0, -config->attenuation_db / 20.0);
-	state->hangover_samples = (config->hangover_ms * sample_rate) / 1000;
 	
 	/* Energy smoothing factor */
 	state->energy_alpha = 0.3;
@@ -271,9 +284,8 @@ echo_suppressor_state_t *echo_suppressor_init(int sample_rate, int frame_size,
 	/* The delay with attack compensation, measured during the call unless it was given */
 	state->sample_rate = sample_rate;
 	state->ramp_ms = config->ramp_ms;
-	set_delay(state, echo_delay_ms, config->ramp_ms);
-	state->auto_delay = !config->echo_delay_given;
 	state->est_delay_ms = -1;
+	echo_suppressor_configure(state, config);
 	state->est_next = EST_INTERVAL_MS / ENERGY_SLOT_MS;
 	state->est_tx = calloc(EST_SLOTS, sizeof(double));
 	state->est_rx = calloc(EST_SLOTS, sizeof(double));

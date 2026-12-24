@@ -69,6 +69,12 @@ typedef struct call_counters {
 int call_get_callref(int index);	/* of all calls, from 0 on; 0: no more */
 int call_get_info(int callref, call_info_t *info);	/* info may be NULL; 0 or -ENOENT */
 void call_get_counters(call_counters_t *c);
+/* The echo suppressor of a call. Its configuration, from the options at the setup of the call; a change is
+ * taken at once, enabled as well. state NULL: it does not run now. 0 or -ENOENT, -ENOMEM */
+struct echo_suppressor_config;
+struct echo_suppressor_state;
+int call_get_echo(int callref, struct echo_suppressor_config *config, const struct echo_suppressor_state **state);
+int call_set_echo(int callref, const struct echo_suppressor_config *config);
 int call_release(int callref, int cause);	/* towards the phone and the network; 0 or -ENOENT */
 
 /* send messages */

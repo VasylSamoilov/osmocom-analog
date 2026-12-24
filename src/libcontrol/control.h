@@ -89,7 +89,7 @@ typedef struct control_component {
 	const control_option_t	*options;	/* of the settings that have one, ends with a NULL setting; NULL: none */
 	const char		*option_list;	/* NULL or the option that takes all settings as <name>=<value> */
 	const char		*option_list_also;	/* as also in control_option_t */
-	int			not_own;	/* the settings of another program, which keeps them */
+	int			not_own;	/* no settings to keep: those of another program, or of a call */
 
 	const control_field_t	*status;
 	size_t			status_size;

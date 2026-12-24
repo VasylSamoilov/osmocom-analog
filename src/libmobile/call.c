@@ -172,6 +172,7 @@ typedef struct process {
 	
 	/* Echo suppressor */
 	int echo_suppressor_enabled;
+	echo_suppressor_config_t echo_config;
 	echo_suppressor_wrapper_t echo_suppressor;
 	
 	/* DTMF decoder (RX from mobile) */
@@ -272,6 +273,7 @@ static process_t *create_process(int callref, enum process_state state)
 	
 	/* Initialize echo suppressor fields */
 	process->echo_suppressor_enabled = 0;
+	process->echo_config = echo_suppressor_config;
 	memset(&process->echo_suppressor, 0, sizeof(process->echo_suppressor));
 
 	return process;
@@ -339,7 +341,7 @@ static int call_echo_suppressor_init(process_t *process, int sample_rate, int fr
 	
 	supp = &process->echo_suppressor;
 	
-	supp->suppressor_state = echo_suppressor_init(sample_rate, frame_size, &echo_suppressor_config);
+	supp->suppressor_state = echo_suppressor_init(sample_rate, frame_size, &process->echo_config);
 	if (!supp->suppressor_state) {
 		LOGP(DECHO, LOGL_ERROR, "Failed to initialize echo suppressor\n");
 		process->echo_suppressor_enabled = 0;
@@ -347,8 +349,8 @@ static int call_echo_suppressor_init(process_t *process, int sample_rate, int fr
 	}
 	
 	LOGP(DECHO, LOGL_INFO, "Echo suppressor initialized: threshold=%.1fdB atten=%.1fdB hangover=%dms delay=%dms\n",
-	     echo_suppressor_config.threshold_db, echo_suppressor_config.attenuation_db,
-	     echo_suppressor_config.hangover_ms, echo_suppressor_config.echo_delay_ms);
+	     process->echo_config.threshold_db, process->echo_config.attenuation_db,
+	     process->echo_config.hangover_ms, process->echo_config.echo_delay_ms);
 	
 	return 0;
 }
@@ -391,6 +393,43 @@ void call_echo_suppressor_rx(int callref, sample_t *samples, int count)
 	
 	/* Convert back to sample_t */
 	int16_to_samples_speech(samples, rx_spl, count);
+}
+
+int call_get_echo(int callref, echo_suppressor_config_t *config, const echo_suppressor_state_t **state)
+{
+	process_t *process;
+
+	for (process = process_head; process && process->callref != callref; process = process->next)
+		;
+	if (!process)
+		return -ENOENT;
+	*config = process->echo_config;
+	*state = process->echo_suppressor_enabled ? process->echo_suppressor.suppressor_state : NULL;
+	return 0;
+}
+
+int call_set_echo(int callref, const echo_suppressor_config_t *config)
+{
+	process_t *process;
+
+	for (process = process_head; process && process->callref != callref; process = process->next)
+		;
+	if (!process)
+		return -ENOENT;
+	process->echo_config = *config;
+	if (!config->enabled) {
+		process->echo_suppressor_enabled = 0;
+		call_echo_suppressor_cleanup(process);
+	} else if (process->echo_suppressor.suppressor_state) {
+		echo_suppressor_configure(process->echo_suppressor.suppressor_state, config);
+	} else if (process->answered_at) {
+		process->echo_suppressor_enabled = 1;
+		if (call_echo_suppressor_init(process, 8000, 128) < 0) {
+			process->echo_config.enabled = 0;
+			return -ENOMEM;
+		}
+	}
+	return 0;
 }
 
 /* Cleanup echo suppressor state */
@@ -896,7 +935,7 @@ void call_up_answer(int callref, const char *connect_id)
 	
 	/* Initialize echo suppressor */
 	process = get_process(callref);
-	if (process && echo_suppressor_config.enabled) {
+	if (process && process->echo_config.enabled) {
 		process->echo_suppressor_enabled = 1;
 		call_echo_suppressor_init(process, 8000, 128);
 	}
@@ -1489,7 +1528,7 @@ static void ll_msg_cb(osmo_cc_endpoint_t __attribute__((unused)) *ep, uint32_t c
 		indicate_answer_ack(callref);
 		
 		/* Initialize echo suppressor */
-		if (echo_suppressor_config.enabled) {
+		if (process->echo_config.enabled) {
 			process->echo_suppressor_enabled = 1;
 			call_echo_suppressor_init(process, 8000, 128);
 		}

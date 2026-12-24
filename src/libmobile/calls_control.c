@@ -9,19 +9,22 @@
 #include <sys/time.h>
 #include "../libsample/sample.h"
 #include "../libcontrol/control.h"
+#include "../libecho/suppressor.h"
 #include "call.h"
 #include "calls_control.h"
 
 #define CALLS_MAX	64	/* shown at the same time */
 
 typedef struct item {
-	control_component_t	c;
-	char			path[64];
+	control_component_t	c, echo;
+	char			path[64], echo_path[72];
 	int			callref;	/* 0: not used */
 } item_t;
 
 static item_t items[CALLS_MAX];
-static char network[32], calls_path[48];
+static char network[32], calls_path[48], echo_path[56];
+
+extern echo_suppressor_config_t echo_suppressor_config;	/* of the options, for calls to come */
 
 #define FIELD(struct_name, member, field_type, field_unit, field_help) \
 	{ .name = #member, .type = field_type, .offset = offsetof(struct_name, member), .unit = field_unit, .help = field_help }
@@ -82,6 +85,141 @@ static const control_action_t call_actions[] = {
 };
 
 /*
+ * <network>/calls/echo, <network>/calls/<callref>/echo
+ */
+
+typedef struct echo_cfg {
+	int	on, auto_delay, hangover, delay;
+	double	threshold, attenuation, double_talk;
+} echo_cfg_t;
+
+#define ECHO_SETTING(member, setting_type, default_value, lowest, highest, setting_unit, setting_help) \
+	{ .name = #member, .type = setting_type, .offset = offsetof(echo_cfg_t, member), .def = default_value, .min = lowest, .max = highest, \
+	  .range = SETTING_REFUSE, .apply = SETTING_LIVE, .unit = setting_unit, .help = setting_help }
+
+static const setting_t echo_settings[] = {
+	ECHO_SETTING(on, SETTING_BOOL, 1, 0, 0, NULL, "lower the phone's side while the other one talks"),
+	ECHO_SETTING(threshold, SETTING_DOUBLE, -40, -90, 0, " dB", "level from which on the other side talks"),
+	ECHO_SETTING(attenuation, SETTING_DOUBLE, 20, 0, 80, " dB", "of the phone's side"),
+	ECHO_SETTING(hangover, SETTING_INT, 60, 0, 2000, " ms", "it goes on for so long after the other side"),
+	ECHO_SETTING(double_talk, SETTING_DOUBLE, 20, 0, 80, " dB", "the phone's side is speech, no echo, from so far below the other side; 0: never"),
+	ECHO_SETTING(auto_delay, SETTING_BOOL, 1, 0, 0, NULL, "measure the delay of the echo during the call"),
+	ECHO_SETTING(delay, SETTING_INT, 160, 0, ECHO_DELAY_MAX_MS, " ms", "of the echo, without auto_delay"),
+	{ .name = NULL }
+};
+
+static const control_option_t echo_options[] = {
+	{ .setting = "threshold", .option = "echo-threshold" },
+	{ .setting = "attenuation", .option = "echo-attenuation" },
+	{ .setting = "hangover", .option = "echo-hangover" },
+	{ .setting = NULL }
+};
+
+static void echo_from_config(echo_cfg_t *c, const echo_suppressor_config_t *config)
+{
+	c->on = config->enabled;
+	c->threshold = config->threshold_db;
+	c->attenuation = config->attenuation_db;
+	c->hangover = config->hangover_ms;
+	c->double_talk = config->doubletalk_threshold_db;
+	c->auto_delay = !config->echo_delay_given;
+	c->delay = config->echo_delay_ms;
+}
+
+static void echo_to_config(echo_suppressor_config_t *config, const echo_cfg_t *c)
+{
+	config->enabled = c->on;
+	config->threshold_db = c->threshold;
+	config->attenuation_db = c->attenuation;
+	config->hangover_ms = c->hangover;
+	config->doubletalk_threshold_db = c->double_talk;
+	config->echo_delay_given = !c->auto_delay;
+	config->echo_delay_ms = c->delay;
+}
+
+static void new_calls_echo_get_cfg(void __attribute__((unused)) *obj, void *cfg)
+{
+	echo_from_config(cfg, &echo_suppressor_config);
+}
+
+static int new_calls_echo_apply(void __attribute__((unused)) *obj, const void *cfg, char __attribute__((unused)) *why, size_t __attribute__((unused)) len)
+{
+	echo_to_config(&echo_suppressor_config, cfg);
+	return 0;
+}
+
+static const control_component_t new_calls_echo = {
+	.path = echo_path, .help = "echo suppressor of the calls that are set up from now on",
+	.settings = echo_settings, .cfg_size = sizeof(echo_cfg_t), .get_cfg = new_calls_echo_get_cfg, .apply = new_calls_echo_apply, .options = echo_options,
+};
+
+typedef struct echo_status {
+	int	running, suppressing, near_end;
+	double	other_level, phone_level, gain, measured_delay, match, suppressed;
+} echo_status_t;
+
+static const control_field_t echo_fields[] = {
+	FIELD(echo_status_t, running, CONTROL_BOOL, NULL, "from the answer on"),
+	FIELD(echo_status_t, other_level, CONTROL_DOUBLE, "dB", "what the phone gets"),
+	FIELD(echo_status_t, phone_level, CONTROL_DOUBLE, "dB", "what comes from the phone, before the suppressor"),
+	FIELD(echo_status_t, suppressing, CONTROL_BOOL, NULL, NULL),
+	FIELD(echo_status_t, near_end, CONTROL_BOOL, NULL, "the phone's side talks and is let through"),
+	FIELD(echo_status_t, gain, CONTROL_DOUBLE, "dB", "of the phone's side now"),
+	FIELD(echo_status_t, measured_delay, CONTROL_DOUBLE, "ms", "of the echo, unknown: none was clear enough yet"),
+	FIELD(echo_status_t, match, CONTROL_DOUBLE, NULL, "correlation of the echo at this delay, 0 .. 1"),
+	FIELD(echo_status_t, suppressed, CONTROL_DOUBLE, "%", "share of the call"),
+	{ .name = NULL }
+};
+
+static void echo_get_cfg(void *obj, void *cfg)
+{
+	const echo_suppressor_state_t *state;
+	echo_suppressor_config_t config;
+
+	if (call_get_echo(((const item_t *)obj)->callref, &config, &state) == 0)
+		echo_from_config(cfg, &config);
+}
+
+static int echo_apply(void *obj, const void *cfg, char *why, size_t len)
+{
+	int callref = ((const item_t *)obj)->callref, rc;
+	const echo_suppressor_state_t *state;
+	echo_suppressor_config_t config;
+
+	rc = call_get_echo(callref, &config, &state);
+	if (rc == 0) {
+		echo_to_config(&config, cfg);
+		rc = call_set_echo(callref, &config);
+	}
+	if (rc < 0)
+		snprintf(why, len, "%s", (rc == -ENOENT) ? "the call is over" : "no memory");
+	return rc;
+}
+
+static void echo_get_status(void *obj, void *status)
+{
+	const echo_suppressor_state_t *state = NULL;
+	echo_suppressor_config_t config;
+	echo_status_t *s = status;
+
+	s->other_level = s->phone_level = s->gain = s->measured_delay = s->match = s->suppressed = NAN;
+	if (call_get_echo(((const item_t *)obj)->callref, &config, &state) < 0 || !state)
+		return;
+	s->running = 1;
+	s->other_level = state->tx_energy_smooth;
+	s->phone_level = state->rx_energy_smooth;
+	s->near_end = state->near_hangover > 0;
+	s->suppressing = !s->near_end && state->tx_hangover > 0;
+	s->gain = 20.0 * log10(state->rx_gain);
+	if (state->est_delay_ms >= 0) {
+		s->measured_delay = state->est_delay_ms;
+		s->match = state->est_corr;
+	}
+	if (state->rx_frames)
+		s->suppressed = 100.0 * state->suppressed_frames / state->rx_frames;
+}
+
+/*
  * <network>/calls
  */
 
@@ -134,7 +272,12 @@ int calls_control_add(const char *name)
 	calls_control_remove();
 	snprintf(network, sizeof(network), "%s", name);
 	snprintf(calls_path, sizeof(calls_path), "%s/calls", network);
-	return control_add(&calls);
+	snprintf(echo_path, sizeof(echo_path), "%s/calls/echo", network);
+	if (control_add(&calls) < 0 || control_add(&new_calls_echo) < 0) {
+		calls_control_remove();
+		return -EEXIST;
+	}
+	return 0;
 }
 
 void calls_control_poll(void)
@@ -147,6 +290,7 @@ void calls_control_poll(void)
 	for (i = 0; i < CALLS_MAX; i++) {
 		item = &items[i];
 		if (item->callref && call_get_info(item->callref, NULL) < 0) {
+			control_remove(&item->echo);
 			control_remove(&item->c);
 			item->callref = 0;
 		}
@@ -164,8 +308,17 @@ void calls_control_poll(void)
 			.path = unused->path, .help = "a call", .obj = unused,
 			.status = call_fields, .status_size = sizeof(call_info_t), .get_status = call_get_status, .actions = call_actions,
 		};
-		if (control_add(&unused->c) == 0)
-			unused->callref = callref;
+		snprintf(unused->echo_path, sizeof(unused->echo_path), "%s/calls/%d/echo", network, callref);
+		unused->echo = (control_component_t){
+			.path = unused->echo_path, .help = "echo suppressor of this call", .obj = unused,
+			.settings = echo_settings, .cfg_size = sizeof(echo_cfg_t), .get_cfg = echo_get_cfg, .apply = echo_apply,
+			.status = echo_fields, .status_size = sizeof(echo_status_t), .get_status = echo_get_status, .not_own = 1,
+		};
+		unused->callref = callref;
+		if (control_add(&unused->c) < 0)
+			unused->callref = 0;
+		else
+			control_add(&unused->echo);
 	}
 }
 
@@ -184,10 +337,13 @@ void calls_control_remove(void)
 	if (!network[0])
 		return;
 	for (i = 0; i < CALLS_MAX; i++) {
-		if (items[i].callref)
+		if (items[i].callref) {
+			control_remove(&items[i].echo);
 			control_remove(&items[i].c);
+		}
 		items[i].callref = 0;
 	}
+	control_remove(&new_calls_echo);
 	control_remove(&calls);
 	network[0] = '\0';
 }

@@ -27,6 +27,8 @@
 
 #include <stdint.h>
 
+#define ECHO_DELAY_MAX_MS 300	/* longest echo delay; the round trip of a usable setup: 50..250 ms */
+
 /* Suppressor state (simplified) */
 typedef enum {
 	SUPP_DIR_NONE = 0,      /* TX silent, RX passes */
@@ -34,7 +36,7 @@ typedef enum {
 } suppressor_direction_t;
 
 /* Echo suppressor state */
-typedef struct {
+typedef struct echo_suppressor_state {
 	/* Energy detection */
 	double tx_energy;           /* Current TX energy (dB) */
 	double rx_energy;           /* Current RX energy (dB) */
@@ -100,7 +102,7 @@ typedef struct {
  * - Release time: 200-500 ms
  * - Detection threshold: -30 to -36 dBm0
  */
-typedef struct {
+typedef struct echo_suppressor_config {
 	int enabled;                /* Enable echo suppressor */
 	double threshold_db;        /* TX threshold for suppression (Bell/CCITT: -30 to -36 dBm0) */
 	double attenuation_db;      /* RX attenuation depth (Bell/CCITT: 35-45 dB) */
@@ -116,6 +118,9 @@ typedef struct {
 /* Initialize echo suppressor */
 echo_suppressor_state_t *echo_suppressor_init(int sample_rate, int frame_size, 
                                                const echo_suppressor_config_t *config);
+
+/* Take threshold, attenuation, hangover, double talk and delay of the configuration while it runs */
+void echo_suppressor_configure(echo_suppressor_state_t *state, const echo_suppressor_config_t *config);
 
 /* Process TX (far-end) audio - reference signal, passes through unmodified */
 void echo_suppressor_process_tx(echo_suppressor_state_t *state, int16_t *samples, int count);
