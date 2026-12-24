@@ -1782,12 +1782,12 @@ int main(int argc, char *argv[])
 	}
 	if (td_collapse >= 0 && (td_collapse < 5 || td_collapse > 7)) {
 		fprintf(stderr, "Error: --td-collapse must be 5, 6, or 7.\n");
-		return -EINVAL;
+		goto fail;
 	}
 	if (td_collapse >= 0 && td_collapse <= collapse) {
 		fprintf(stderr, "Error: --td-collapse (%d) must be > --collapse (%d).\n",
 			td_collapse, collapse);
-		return -EINVAL;
+		goto fail;
 	}
 	if (roaming_enabled && !biw_ssid1_enabled && !biw_ssid2_enabled) {
 		fprintf(stderr, "Warning: --roaming requires --biw-ssid1 and --biw-ssid2 to be useful.\n");
@@ -1800,7 +1800,7 @@ int main(int argc, char *argv[])
 	}
 	if (biw_datetime_enabled && !biw_sysinfo_enabled && biw_time_mode == 0) {
 		fprintf(stderr, "Error: --biw-datetime in standard mode requires --biw-sysinfo (pager needs timezone to set clock).\n");
-		return -EINVAL;
+		goto fail;
 	}
 
 	/* the pipe for message send, or the command lines from a file */
