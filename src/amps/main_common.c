@@ -29,6 +29,7 @@
 #include <sys/stat.h>
 #include "../libsample/sample.h"
 #include "../libmobile/main_mobile.h"
+#include "../libmobile/msg_fifo.h"
 #include "../liblogging/logging.h"
 #include "../libmobile/call.h"
 #include "../liboptions/options.h"
@@ -359,7 +360,7 @@ void print_help(const char *arg0)
 	printf("        Give prefix for alerting parameters. (default = '%s')\n", mobile_amps_param_prefix);
 	/*      -                                                                             - */
 	printf("\nAMPS Control FIFO (path: --control-fifo, default %s):\n", AMPS_CONTROL_FIFO_DEFAULT);
-	printf("    echo \"<command>,<args>\" > %s   (one command per write)\n", AMPS_CONTROL_FIFO_DEFAULT);
+	printf("    echo \"<command>,<args>\" > %s   (one command per line)\n", AMPS_CONTROL_FIFO_DEFAULT);
 	printf("    Fields comma-separated, no spaces. <number>: the 10-digit MIN.\n");
 	printf("    Numbers are read with atoi(): a typo reads as 0. Extra fields ignored.\n");
 	printf("    FVC: on the voice channel (ringing / in a call); FOCC: control channel.\n");
@@ -518,603 +519,589 @@ static int apply_overhead_runtime(const char *which, const struct overhead_overr
 	return updated;
 }
 
-static void amps_myhandler(void)
+/* One line of the control FIFO: a command and its fields, separated by commas */
+static void control_command(char *line)
 {
-	static char buffer[256];
-	static int pos = 0;
-	int rc, i, space;
-	char *p, *cmd, *number, *message, *pi_str, *si_str;
+	char *p = line, *cmd, *number, *message, *pi_str, *si_str;
+	int rc;
 	int pi = 0, si = 3;  /* defaults: Allowed, Network-provided */
 
-	if (control_fd < 0)
+	cmd = strsep(&p, ",");
+	if (!cmd) {
+		fprintf(stderr, "Empty command\n");
 		return;
+	}
 
-	space = sizeof(buffer) - pos;
-	rc = read(control_fd, buffer + pos, space);
-	if (rc > 0) {
-		pos += rc;
-		if (pos == space) {
-			fprintf(stderr, "Control buffer overflow!\n");
-			pos = 0;
+	if (strcasecmp(cmd, "flash") == 0) {
+		/* Parse: flash,number,message[,pi,si] */
+		number = strsep(&p, ",");
+		message = strsep(&p, ",");
+		if (!number || !message) {
+			fprintf(stderr, "Usage: flash,<number>,<message>[,<pi>,<si>]\n");
+			return;
 		}
-		/* check for end of line */
-		for (i = 0; i < pos; i++) {
-			if (buffer[i] == '\r' || buffer[i] == '\n')
+		/* optional PI and SI */
+		pi_str = strsep(&p, ",");
+		si_str = strsep(&p, ",");
+		if (pi_str && pi_str[0])
+			pi = atoi(pi_str);
+		if (si_str && si_str[0])
+			si = atoi(si_str);
+		/* clamp values */
+		if (pi < 0 || pi > 2) pi = 0;
+		if (si < 0 || si > 3) si = 3;
+
+		rc = amps_flash_with_info(number, message, pi, si);
+		if (rc < 0)
+			fprintf(stderr, "Flash With Info failed: %d\n", rc);
+	} else if (strcasecmp(cmd, "pci") == 0) {
+		/* Parse: pci,number */
+		number = strsep(&p, ",");
+		if (!number) {
+			fprintf(stderr, "Usage: pci,<number>\n");
+			return;
+		}
+		rc = amps_pci_query(number);
+		if (rc < 0)
+			fprintf(stderr, "PCI query failed: %d\n", rc);
+	} else if (strcasecmp(cmd, "audit") == 0) {
+		/* Parse: audit,number */
+		number = strsep(&p, ",");
+		if (!number) {
+			fprintf(stderr, "Usage: audit,<number>\n");
+			return;
+		}
+		rc = amps_audit_order(number);
+		if (rc < 0)
+			fprintf(stderr, "Audit order failed: %d\n", rc);
+	} else if (strcasecmp(cmd, "paramupdate") == 0) {
+		/* Parse: paramupdate,number
+		 * Send Parameter Update Order (Order 15, ORDQ=0) on the FVC.
+		 * Mobile increments COUNTs-p (auth parameter); decode/log
+		 * scaffold only -- this base does not track or compare it. */
+		number = strsep(&p, ",");
+		if (!number) {
+			fprintf(stderr, "Usage: paramupdate,<number>\n");
+			return;
+		}
+		rc = amps_param_update(number);
+		if (rc < 0)
+			fprintf(stderr, "Parameter Update order failed: %d\n", rc);
+	} else if (strcasecmp(cmd, "alert") == 0) {
+		/* Parse: alert,number
+		 * Send Alert Order (Order 1, ORDQ=0) to ring the mobile station
+		 * Requirements: 3.1, 3.2, 3.4, 3.6
+		 */
+		number = strsep(&p, ",");
+		if (!number) {
+			fprintf(stderr, "Usage: alert,<number>\n");
+			return;
+		}
+		rc = amps_alert_order(number);
+		if (rc < 0)
+			fprintf(stderr, "Alert order failed: %d\n", rc);
+	} else if (strcasecmp(cmd, "release") == 0) {
+		/* Parse: release,number
+		 * Send Release Order (Order 3) to terminate the call
+		 * Requirements: 4.3, 4.5
+		 */
+		number = strsep(&p, ",");
+		if (!number) {
+			fprintf(stderr, "Usage: release,<number>\n");
+			return;
+		}
+		rc = amps_release_order(number);
+		if (rc < 0)
+			fprintf(stderr, "Release order failed: %d\n", rc);
+	} else if (strcasecmp(cmd, "power") == 0) {
+		/* Parse: power,number,level
+		 * Send Change Power Order (Order 11) to adjust mobile TX power
+		 * level: 0-7 (0=max power, 7=min power)
+		 * Requirements: 12.3, 12.4, 12.5
+		 */
+		char *level_str;
+		int level;
+		number = strsep(&p, ",");
+		level_str = strsep(&p, ",");
+		if (!number || !level_str) {
+			fprintf(stderr, "Usage: power,<number>,<level>\n");
+			fprintf(stderr, "  level: 0-7 (0=max power, 7=min power)\n");
+			return;
+		}
+		level = atoi(level_str);
+		/* Clamp to valid range (Requirement 12.4) */
+		if (level < 0) level = 0;
+		if (level > 7) level = 7;
+		rc = amps_change_power_order(number, level);
+		if (rc < 0)
+			fprintf(stderr, "Change Power order failed: %d\n", rc);
+	} else if (strcasecmp(cmd, "abbalert") == 0) {
+		/* Parse: abbalert,number
+		 * Send Abbreviated Alert Order (Order 1, ORDQ=1) for feature reminder tones
+		 * Requirements: 3.5
+		 */
+		number = strsep(&p, ",");
+		if (!number) {
+			fprintf(stderr, "Usage: abbalert,<number>\n");
+			return;
+		}
+		rc = amps_abbreviated_alert(number);
+		if (rc < 0)
+			fprintf(stderr, "Abbreviated Alert order failed: %d\n", rc);
+	} else if (strcasecmp(cmd, "reorder") == 0) {
+		/* Parse: reorder,number
+		 * Send Reorder Order (Order 4, ORDQ=0) - fast busy tone
+		 * Requirements: 5.1, 5.2, 5.3
+		 */
+		number = strsep(&p, ",");
+		if (!number) {
+			fprintf(stderr, "Usage: reorder,<number>\n");
+			return;
+		}
+		rc = amps_reorder(number);
+		if (rc < 0)
+			fprintf(stderr, "Reorder order failed: %d\n", rc);
+	} else if (strcasecmp(cmd, "mwi") == 0) {
+		/* Parse: mwi,number,count
+		 * Send Message Waiting Order (Order 5, ORDQ 0) - the count of messages
+		 * count: 0-31 (0 = none); 553-A has no type (ORDQ 1, 2 reserved)
+		 * Requirements: 6.1, 6.2, 6.3, 6.4, 6.5
+		 */
+		char *count_str;
+		int count;
+		number = strsep(&p, ",");
+		count_str = strsep(&p, ",");
+		if (!number || !count_str || p) {
+			fprintf(stderr, "Usage: mwi,<number>,<count>\n");
+			fprintf(stderr, "  count: 0-31 (0 = none); no type: 553-A has ORDQ 0 only\n");
+			return;
+		}
+		count = atoi(count_str);
+		rc = amps_mwi(number, count);
+		if (rc < 0)
+			fprintf(stderr, "Message Waiting order failed: %d\n", rc);
+	} else if (strcasecmp(cmd, "stopalert") == 0) {
+		/* Parse: stopalert,number
+		 * Send Stop Alert Order (Order 6, ORDQ=0) - stop ringing
+		 * Requirements: 7.1, 7.2, 7.3, 7.4, 7.5
+		 */
+		number = strsep(&p, ",");
+		if (!number) {
+			fprintf(stderr, "Usage: stopalert,<number>\n");
+			return;
+		}
+		rc = amps_stopalert(number);
+		if (rc < 0)
+			fprintf(stderr, "Stop Alert order failed: %d\n", rc);
+	} else if (strcasecmp(cmd, "intercept") == 0) {
+		/* Parse: intercept,number
+		 * Send Intercept Order (Order 9, ORDQ=0) - number cannot be completed
+		 * Mobile plays intercept tone (alternating high-low)
+		 * This is a MANDATORY order - all AMPS phones must support it
+		 * Requirements: 10.1, 10.2, 10.3
+		 */
+		number = strsep(&p, ",");
+		if (!number) {
+			fprintf(stderr, "Usage: intercept,<number>\n");
+			return;
+		}
+		rc = amps_intercept(number);
+		if (rc < 0)
+			fprintf(stderr, "Intercept order failed: %d\n", rc);
+	} else if (strcasecmp(cmd, "flashtest") == 0) {
+		/* TEST ONLY: flashtest,<list> - a new --flash-test list */
+		if (!p || !p[0] || amps_flash_test_set(p) < 0)
+			fprintf(stderr, "Usage: flashtest,<seconds|off>[,<seconds|off>...]\n");
+	} else if (strcasecmp(cmd, "orderburst") == 0) {
+		/* TEST ONLY: orderburst,<number>,<seconds> - audit orders back to back */
+		number = strsep(&p, ",");
+		if (!number || !p || amps_flash_test_burst(number, atof(p)) < 0)
+			fprintf(stderr, "Usage: orderburst,<number>,<seconds> (with --flash-test, in a call)\n");
+	} else if (strcasecmp(cmd, "digits") == 0) {
+		/* Parse: digits,number
+		 * Send Called-Address Request (Order 8, ORDQ=0)
+		 * Requests mobile to send dialed digits
+		 * Requirements: 9.1, 9.2, 9.3
+		 */
+		number = strsep(&p, ",");
+		if (!number) {
+			fprintf(stderr, "Usage: digits,<number>\n");
+			return;
+		}
+		rc = amps_send_called_address(number);
+		if (rc < 0)
+			fprintf(stderr, "Send Called-Address order failed: %d\n", rc);
+	} else if (strcasecmp(cmd, "maintenance") == 0) {
+		/* Parse: maintenance,number
+		 * Send Maintenance Order (Order 10, ORDQ=0)
+		 * the mobile confirms with ST and waits for its user's answer (2.6.4.4)
+		 * Requirements: 11.1, 11.2, 11.3, 11.4
+		 */
+		number = strsep(&p, ",");
+		if (!number) {
+			fprintf(stderr, "Usage: maintenance,<number>\n");
+			return;
+		}
+		rc = amps_maintenance(number);
+		if (rc < 0)
+			fprintf(stderr, "Maintenance order failed: %d\n", rc);
+	} else if (strcasecmp(cmd, "silentpage") == 0) {
+		/* Parse: silentpage,number
+		 * Silent Page - page mobile and send Maintenance instead of Alert
+		 * This tests the mobile's RF path without ringing the phone.
+		 * Flow: Page -> Assign Channel -> Maintenance -> Release
+		 * Per TIA/EIA-553-A: Maintenance can only be sent on FVC,
+		 * so we must establish a call first.
+		 */
+		number = strsep(&p, ",");
+		if (!number) {
+			fprintf(stderr, "Usage: silentpage,<number>\n");
+			return;
+		}
+		rc = amps_silent_page(number);
+		if (rc < 0)
+			fprintf(stderr, "Silent Page failed: %d\n", rc);
+	} else if (strcasecmp(cmd, "flashcri") == 0) {
+		/* Parse: flashcri,number,cri_data
+		 * Send Flash With CRI (Order 18, ORDQ=1) - Charging Rate Indication
+		 * cri_data: "E1,E2,E3,..." (up to 8 elements, 4 digits each)
+		 * Example: flashcri,0570000000,0025,0100
+		 *
+		 * WARNING: EXPERIMENTAL - CRI is NOT defined in TIA/EIA-553-A.
+		 * Data structures from Andreas Eversberg, value mapping unknown.
+		 */
+		char *cri_data;
+		number = strsep(&p, ",");
+		cri_data = p;  /* Rest of string is CRI data */
+		if (!number || !cri_data || !cri_data[0]) {
+			fprintf(stderr, "Usage: flashcri,<number>,<cri_data>\n");
+			fprintf(stderr, "  cri_data: E1,E2,E3,... (up to 8 elements, 4 digits each)\n");
+			fprintf(stderr, "  Example: flashcri,0570000000,0025,0100\n");
+			return;
+		}
+		rc = amps_flash_with_cri(number, cri_data);
+		if (rc < 0)
+			fprintf(stderr, "Flash With CRI failed: %d\n", rc);
+	} else if (strcasecmp(cmd, "flashtci") == 0) {
+		/* Parse: flashtci,number,tci_data
+		 * Send Flash With TCI (Order 18, ORDQ=2) - Total Charging Information
+		 * tci_data: "R1,R2,R3,R4" (up to 4 rows, 4 digits each)
+		 * Example: flashtci,0570000000,0123,4567
+		 *
+		 * WARNING: EXPERIMENTAL - TCI is NOT defined in TIA/EIA-553-A.
+		 * Data structures from Andreas Eversberg, value mapping unknown.
+		 */
+		char *tci_data;
+		number = strsep(&p, ",");
+		tci_data = p;  /* Rest of string is TCI data */
+		if (!number || !tci_data || !tci_data[0]) {
+			fprintf(stderr, "Usage: flashtci,<number>,<tci_data>\n");
+			fprintf(stderr, "  tci_data: R1,R2,R3,R4 (up to 4 rows, 4 digits each)\n");
+			fprintf(stderr, "  Example: flashtci,0570000000,0123,4567\n");
+			return;
+		}
+		rc = amps_flash_with_tci(number, tci_data);
+		if (rc < 0)
+			fprintf(stderr, "Flash With TCI failed: %d\n", rc);
+	} else if (strcasecmp(cmd, "alertcri") == 0) {
+		/* Parse: alertcri,number,cri_data
+		 * Send Alert With CRI (Order 17, ORDQ=1) - Alert with Charging Rate
+		 * cri_data: "E1,E2,E3,..." (up to 8 elements, 4 digits each)
+		 * Example: alertcri,0570000000,0025,0100
+		 *
+		 * WARNING: EXPERIMENTAL - CRI is NOT defined in TIA/EIA-553-A.
+		 * Data structures from Andreas Eversberg, value mapping unknown.
+		 */
+		char *cri_data;
+		number = strsep(&p, ",");
+		cri_data = p;  /* Rest of string is CRI data */
+		if (!number || !cri_data || !cri_data[0]) {
+			fprintf(stderr, "Usage: alertcri,<number>,<cri_data>\n");
+			fprintf(stderr, "  cri_data: E1,E2,E3,... (up to 8 elements, 4 digits each)\n");
+			fprintf(stderr, "  Example: alertcri,0570000000,0025,0100\n");
+			return;
+		}
+		rc = amps_alert_with_cri(number, cri_data);
+		if (rc < 0)
+			fprintf(stderr, "Alert With CRI failed: %d\n", rc);
+	} else if (strcasecmp(cmd, "alerttci") == 0) {
+		/* Parse: alerttci,number,tci_data
+		 * Send Alert With TCI (Order 17, ORDQ=2) - Alert with Total Charges
+		 * tci_data: "R1,R2,R3,R4" (up to 4 rows, 4 digits each)
+		 * Example: alerttci,0570000000,0123,4567
+		 *
+		 * WARNING: EXPERIMENTAL - TCI is NOT defined in TIA/EIA-553-A.
+		 * Data structures from Andreas Eversberg, value mapping unknown.
+		 */
+		char *tci_data;
+		number = strsep(&p, ",");
+		tci_data = p;  /* Rest of string is TCI data */
+		if (!number || !tci_data || !tci_data[0]) {
+			fprintf(stderr, "Usage: alerttci,<number>,<tci_data>\n");
+			fprintf(stderr, "  tci_data: R1,R2,R3,R4 (up to 4 rows, 4 digits each)\n");
+			fprintf(stderr, "  Example: alerttci,0570000000,0123,4567\n");
+			return;
+		}
+		rc = amps_alert_with_tci(number, tci_data);
+		if (rc < 0)
+			fprintf(stderr, "Alert With TCI failed: %d\n", rc);
+	} else if (strcasecmp(cmd, "esn") == 0) {
+		/* Parse: esn,number
+		 * Send Serial Number Request (Order 15, ORDQ=1; Table 3.7.1-1 p.109)
+		 * Requests mobile to send its ESN for verification
+		 * Requirements: 15.1, 15.2, 15.3, 15.4
+		 */
+		number = strsep(&p, ",");
+		if (!number) {
+			fprintf(stderr, "Usage: esn,<number>\n");
+			return;
+		}
+		rc = amps_serial_number_request(number);
+		if (rc < 0)
+			fprintf(stderr, "Serial Number Request failed: %d\n", rc);
+	} else if (strcasecmp(cmd, "disabledtmf") == 0) {
+		/* Parse: disabledtmf,number
+		 * Send Disable DTMF Order (Order 22, ORDQ=0)
+		 * Mutes mobile's DTMF tone generator until Called-Address sent
+		 *
+		 * Per TIA/EIA-553-A Section 2.6.4.4:
+		 * - Mobile confirms with digital Order Confirmation
+		 * - DTMF stays disabled until Called-Address Message transmitted
+		 * - No explicit "Enable DTMF" order - re-enable is automatic
+		 *
+		 * Typical workflow:
+		 * 1. Send disabledtmf -> Mobile mutes DTMF
+		 * 2. User dials digits (no tones heard by far-end)
+		 * 3. Send digits (Order 8) -> Mobile sends Called-Address
+		 * 4. DTMF auto-enables after Called-Address transmission
+		 */
+		number = strsep(&p, ",");
+		if (!number) {
+			fprintf(stderr, "Usage: disabledtmf,<number>\n");
+			return;
+		}
+		rc = amps_disable_dtmf(number);
+		if (rc < 0)
+			fprintf(stderr, "Disable DTMF order failed: %d\n", rc);
+	} else if (strcasecmp(cmd, "local") == 0) {
+		/* Parse: local,number,code
+		 * Send Local Control Order (Order 30, ORDQ=0)
+		 * Vendor-specific local control action
+		 * code: 0-31 (manufacturer-defined)
+		 * Requirements: 19.1, 19.2, 19.3, 19.4
+		 *
+		 * WARNING: This is highly vendor-specific. The meaning of each
+		 * code depends on the mobile station manufacturer.
+		 */
+		char *code_str;
+		int code;
+		number = strsep(&p, ",");
+		code_str = strsep(&p, ",");
+		if (!number || !code_str) {
+			fprintf(stderr, "Usage: local,<number>,<code>\n");
+			fprintf(stderr, "  code: 0-31 (vendor-specific)\n");
+			return;
+		}
+		code = atoi(code_str);
+		rc = amps_local_control(number, code);
+		if (rc < 0)
+			fprintf(stderr, "Local Control order failed: %d\n", rc);
+	} else if (strcasecmp(cmd, "handoff") == 0) {
+		/* Parse: handoff,number[,channel]
+		 * Send Handoff message on FVC
+		 * Transfers active call to different voice channel
+		 *
+		 * Per TIA/EIA-553-A Section 2.6.4.4:
+		 * - Mobile sends 50ms ST to confirm
+		 * - Mobile tunes to new channel
+		 * - Call continues on new channel
+		 *
+		 * If channel is omitted, auto-selects a free VC in same system
+		 *
+		 * Example: handoff,5203495579        (auto-select)
+		 * Example: handoff,5203495579,335   (specific channel)
+		 */
+		char *chan_str;
+		int channel = 0;  /* 0 = auto-select */
+		
+		number = strsep(&p, ",");
+		chan_str = strsep(&p, ",");
+		if (!number) {
+			fprintf(stderr, "Usage: handoff,<number>[,<channel>]\n");
+			fprintf(stderr, "  channel: Target voice channel (optional, auto-selects if omitted)\n");
+			return;
+		}
+		if (chan_str && chan_str[0])
+			channel = atoi(chan_str);
+		rc = amps_handoff(number, channel);
+		if (rc < 0)
+			fprintf(stderr, "Handoff failed: %d\n", rc);
+	} else if (strcasecmp(cmd, "retry") == 0) {
+		/* Parse: retry,number,chan1[,chan2,chan3,chan4,chan5,chan6][,last]
+		 * Send Directed Retry Order (Order 12) on FOCC
+		 * Redirects mobile to try access on different control channels
+		 * chan1-chan6: Channel positions (1-127, up to 6 channels)
+		 * last: Optional "last" keyword to indicate last try (ORDQ=1)
+		 *
+		 * Per TIA/EIA-553-A Section 3.7.1.1:
+		 * - ORDQ=0: Not last try (mobile should try again if this fails)
+		 * - ORDQ=1: Last try (mobile should give up if this fails)
+		 *
+		 * Example: retry,5203495579,10,20,30
+		 * Example: retry,5203495579,10,20,30,last
+		 */
+		char *chan_str;
+		int channels[6];
+		int num_channels = 0;
+		int last_try = 0;
+		
+		number = strsep(&p, ",");
+		if (!number) {
+			fprintf(stderr, "Usage: retry,<number>,<chan1>[,<chan2>,...][,last]\n");
+			fprintf(stderr, "  chan1-chan6: Channel positions (1-127)\n");
+			fprintf(stderr, "  last: Optional - indicates last try (ORDQ=1)\n");
+			return;
+		}
+		
+		/* Parse channel positions */
+		while ((chan_str = strsep(&p, ",")) != NULL && num_channels < 6) {
+			if (strcasecmp(chan_str, "last") == 0) {
+				last_try = 1;
 				break;
-		}
-		/* process command */
-		if (i < pos) {
-			buffer[i] = '\0';
-			pos = 0;
-
-			p = buffer;
-			cmd = strsep(&p, ",");
-			if (!cmd) {
-				fprintf(stderr, "Empty command\n");
+			}
+			int chan = atoi(chan_str);
+			if (chan < 1 || chan > 127) {
+				fprintf(stderr, "Invalid channel position %d (must be 1-127)\n", chan);
 				return;
 			}
-
-			if (strcasecmp(cmd, "flash") == 0) {
-				/* Parse: flash,number,message[,pi,si] */
-				number = strsep(&p, ",");
-				message = strsep(&p, ",");
-				if (!number || !message) {
-					fprintf(stderr, "Usage: flash,<number>,<message>[,<pi>,<si>]\n");
-					return;
-				}
-				/* optional PI and SI */
-				pi_str = strsep(&p, ",");
-				si_str = strsep(&p, ",");
-				if (pi_str && pi_str[0])
-					pi = atoi(pi_str);
-				if (si_str && si_str[0])
-					si = atoi(si_str);
-				/* clamp values */
-				if (pi < 0 || pi > 2) pi = 0;
-				if (si < 0 || si > 3) si = 3;
-
-				rc = amps_flash_with_info(number, message, pi, si);
-				if (rc < 0)
-					fprintf(stderr, "Flash With Info failed: %d\n", rc);
-			} else if (strcasecmp(cmd, "pci") == 0) {
-				/* Parse: pci,number */
-				number = strsep(&p, ",");
-				if (!number) {
-					fprintf(stderr, "Usage: pci,<number>\n");
-					return;
-				}
-				rc = amps_pci_query(number);
-				if (rc < 0)
-					fprintf(stderr, "PCI query failed: %d\n", rc);
-			} else if (strcasecmp(cmd, "audit") == 0) {
-				/* Parse: audit,number */
-				number = strsep(&p, ",");
-				if (!number) {
-					fprintf(stderr, "Usage: audit,<number>\n");
-					return;
-				}
-				rc = amps_audit_order(number);
-				if (rc < 0)
-					fprintf(stderr, "Audit order failed: %d\n", rc);
-			} else if (strcasecmp(cmd, "paramupdate") == 0) {
-				/* Parse: paramupdate,number
-				 * Send Parameter Update Order (Order 15, ORDQ=0) on the FVC.
-				 * Mobile increments COUNTs-p (auth parameter); decode/log
-				 * scaffold only -- this base does not track or compare it. */
-				number = strsep(&p, ",");
-				if (!number) {
-					fprintf(stderr, "Usage: paramupdate,<number>\n");
-					return;
-				}
-				rc = amps_param_update(number);
-				if (rc < 0)
-					fprintf(stderr, "Parameter Update order failed: %d\n", rc);
-			} else if (strcasecmp(cmd, "alert") == 0) {
-				/* Parse: alert,number
-				 * Send Alert Order (Order 1, ORDQ=0) to ring the mobile station
-				 * Requirements: 3.1, 3.2, 3.4, 3.6
-				 */
-				number = strsep(&p, ",");
-				if (!number) {
-					fprintf(stderr, "Usage: alert,<number>\n");
-					return;
-				}
-				rc = amps_alert_order(number);
-				if (rc < 0)
-					fprintf(stderr, "Alert order failed: %d\n", rc);
-			} else if (strcasecmp(cmd, "release") == 0) {
-				/* Parse: release,number
-				 * Send Release Order (Order 3) to terminate the call
-				 * Requirements: 4.3, 4.5
-				 */
-				number = strsep(&p, ",");
-				if (!number) {
-					fprintf(stderr, "Usage: release,<number>\n");
-					return;
-				}
-				rc = amps_release_order(number);
-				if (rc < 0)
-					fprintf(stderr, "Release order failed: %d\n", rc);
-			} else if (strcasecmp(cmd, "power") == 0) {
-				/* Parse: power,number,level
-				 * Send Change Power Order (Order 11) to adjust mobile TX power
-				 * level: 0-7 (0=max power, 7=min power)
-				 * Requirements: 12.3, 12.4, 12.5
-				 */
-				char *level_str;
-				int level;
-				number = strsep(&p, ",");
-				level_str = strsep(&p, ",");
-				if (!number || !level_str) {
-					fprintf(stderr, "Usage: power,<number>,<level>\n");
-					fprintf(stderr, "  level: 0-7 (0=max power, 7=min power)\n");
-					return;
-				}
-				level = atoi(level_str);
-				/* Clamp to valid range (Requirement 12.4) */
-				if (level < 0) level = 0;
-				if (level > 7) level = 7;
-				rc = amps_change_power_order(number, level);
-				if (rc < 0)
-					fprintf(stderr, "Change Power order failed: %d\n", rc);
-			} else if (strcasecmp(cmd, "abbalert") == 0) {
-				/* Parse: abbalert,number
-				 * Send Abbreviated Alert Order (Order 1, ORDQ=1) for feature reminder tones
-				 * Requirements: 3.5
-				 */
-				number = strsep(&p, ",");
-				if (!number) {
-					fprintf(stderr, "Usage: abbalert,<number>\n");
-					return;
-				}
-				rc = amps_abbreviated_alert(number);
-				if (rc < 0)
-					fprintf(stderr, "Abbreviated Alert order failed: %d\n", rc);
-			} else if (strcasecmp(cmd, "reorder") == 0) {
-				/* Parse: reorder,number
-				 * Send Reorder Order (Order 4, ORDQ=0) - fast busy tone
-				 * Requirements: 5.1, 5.2, 5.3
-				 */
-				number = strsep(&p, ",");
-				if (!number) {
-					fprintf(stderr, "Usage: reorder,<number>\n");
-					return;
-				}
-				rc = amps_reorder(number);
-				if (rc < 0)
-					fprintf(stderr, "Reorder order failed: %d\n", rc);
-			} else if (strcasecmp(cmd, "mwi") == 0) {
-				/* Parse: mwi,number,count
-				 * Send Message Waiting Order (Order 5, ORDQ 0) - the count of messages
-				 * count: 0-31 (0 = none); 553-A has no type (ORDQ 1, 2 reserved)
-				 * Requirements: 6.1, 6.2, 6.3, 6.4, 6.5
-				 */
-				char *count_str;
-				int count;
-				number = strsep(&p, ",");
-				count_str = strsep(&p, ",");
-				if (!number || !count_str || p) {
-					fprintf(stderr, "Usage: mwi,<number>,<count>\n");
-					fprintf(stderr, "  count: 0-31 (0 = none); no type: 553-A has ORDQ 0 only\n");
-					return;
-				}
-				count = atoi(count_str);
-				rc = amps_mwi(number, count);
-				if (rc < 0)
-					fprintf(stderr, "Message Waiting order failed: %d\n", rc);
-			} else if (strcasecmp(cmd, "stopalert") == 0) {
-				/* Parse: stopalert,number
-				 * Send Stop Alert Order (Order 6, ORDQ=0) - stop ringing
-				 * Requirements: 7.1, 7.2, 7.3, 7.4, 7.5
-				 */
-				number = strsep(&p, ",");
-				if (!number) {
-					fprintf(stderr, "Usage: stopalert,<number>\n");
-					return;
-				}
-				rc = amps_stopalert(number);
-				if (rc < 0)
-					fprintf(stderr, "Stop Alert order failed: %d\n", rc);
-			} else if (strcasecmp(cmd, "intercept") == 0) {
-				/* Parse: intercept,number
-				 * Send Intercept Order (Order 9, ORDQ=0) - number cannot be completed
-				 * Mobile plays intercept tone (alternating high-low)
-				 * This is a MANDATORY order - all AMPS phones must support it
-				 * Requirements: 10.1, 10.2, 10.3
-				 */
-				number = strsep(&p, ",");
-				if (!number) {
-					fprintf(stderr, "Usage: intercept,<number>\n");
-					return;
-				}
-				rc = amps_intercept(number);
-				if (rc < 0)
-					fprintf(stderr, "Intercept order failed: %d\n", rc);
-			} else if (strcasecmp(cmd, "flashtest") == 0) {
-				/* TEST ONLY: flashtest,<list> - a new --flash-test list */
-				if (!p || !p[0] || amps_flash_test_set(p) < 0)
-					fprintf(stderr, "Usage: flashtest,<seconds|off>[,<seconds|off>...]\n");
-			} else if (strcasecmp(cmd, "orderburst") == 0) {
-				/* TEST ONLY: orderburst,<number>,<seconds> - audit orders back to back */
-				number = strsep(&p, ",");
-				if (!number || !p || amps_flash_test_burst(number, atof(p)) < 0)
-					fprintf(stderr, "Usage: orderburst,<number>,<seconds> (with --flash-test, in a call)\n");
-			} else if (strcasecmp(cmd, "digits") == 0) {
-				/* Parse: digits,number
-				 * Send Called-Address Request (Order 8, ORDQ=0)
-				 * Requests mobile to send dialed digits
-				 * Requirements: 9.1, 9.2, 9.3
-				 */
-				number = strsep(&p, ",");
-				if (!number) {
-					fprintf(stderr, "Usage: digits,<number>\n");
-					return;
-				}
-				rc = amps_send_called_address(number);
-				if (rc < 0)
-					fprintf(stderr, "Send Called-Address order failed: %d\n", rc);
-			} else if (strcasecmp(cmd, "maintenance") == 0) {
-				/* Parse: maintenance,number
-				 * Send Maintenance Order (Order 10, ORDQ=0)
-				 * the mobile confirms with ST and waits for its user's answer (2.6.4.4)
-				 * Requirements: 11.1, 11.2, 11.3, 11.4
-				 */
-				number = strsep(&p, ",");
-				if (!number) {
-					fprintf(stderr, "Usage: maintenance,<number>\n");
-					return;
-				}
-				rc = amps_maintenance(number);
-				if (rc < 0)
-					fprintf(stderr, "Maintenance order failed: %d\n", rc);
-			} else if (strcasecmp(cmd, "silentpage") == 0) {
-				/* Parse: silentpage,number
-				 * Silent Page - page mobile and send Maintenance instead of Alert
-				 * This tests the mobile's RF path without ringing the phone.
-				 * Flow: Page -> Assign Channel -> Maintenance -> Release
-				 * Per TIA/EIA-553-A: Maintenance can only be sent on FVC,
-				 * so we must establish a call first.
-				 */
-				number = strsep(&p, ",");
-				if (!number) {
-					fprintf(stderr, "Usage: silentpage,<number>\n");
-					return;
-				}
-				rc = amps_silent_page(number);
-				if (rc < 0)
-					fprintf(stderr, "Silent Page failed: %d\n", rc);
-			} else if (strcasecmp(cmd, "flashcri") == 0) {
-				/* Parse: flashcri,number,cri_data
-				 * Send Flash With CRI (Order 18, ORDQ=1) - Charging Rate Indication
-				 * cri_data: "E1,E2,E3,..." (up to 8 elements, 4 digits each)
-				 * Example: flashcri,0570000000,0025,0100
-				 *
-				 * WARNING: EXPERIMENTAL - CRI is NOT defined in TIA/EIA-553-A.
-				 * Data structures from Andreas Eversberg, value mapping unknown.
-				 */
-				char *cri_data;
-				number = strsep(&p, ",");
-				cri_data = p;  /* Rest of string is CRI data */
-				if (!number || !cri_data || !cri_data[0]) {
-					fprintf(stderr, "Usage: flashcri,<number>,<cri_data>\n");
-					fprintf(stderr, "  cri_data: E1,E2,E3,... (up to 8 elements, 4 digits each)\n");
-					fprintf(stderr, "  Example: flashcri,0570000000,0025,0100\n");
-					return;
-				}
-				rc = amps_flash_with_cri(number, cri_data);
-				if (rc < 0)
-					fprintf(stderr, "Flash With CRI failed: %d\n", rc);
-			} else if (strcasecmp(cmd, "flashtci") == 0) {
-				/* Parse: flashtci,number,tci_data
-				 * Send Flash With TCI (Order 18, ORDQ=2) - Total Charging Information
-				 * tci_data: "R1,R2,R3,R4" (up to 4 rows, 4 digits each)
-				 * Example: flashtci,0570000000,0123,4567
-				 *
-				 * WARNING: EXPERIMENTAL - TCI is NOT defined in TIA/EIA-553-A.
-				 * Data structures from Andreas Eversberg, value mapping unknown.
-				 */
-				char *tci_data;
-				number = strsep(&p, ",");
-				tci_data = p;  /* Rest of string is TCI data */
-				if (!number || !tci_data || !tci_data[0]) {
-					fprintf(stderr, "Usage: flashtci,<number>,<tci_data>\n");
-					fprintf(stderr, "  tci_data: R1,R2,R3,R4 (up to 4 rows, 4 digits each)\n");
-					fprintf(stderr, "  Example: flashtci,0570000000,0123,4567\n");
-					return;
-				}
-				rc = amps_flash_with_tci(number, tci_data);
-				if (rc < 0)
-					fprintf(stderr, "Flash With TCI failed: %d\n", rc);
-			} else if (strcasecmp(cmd, "alertcri") == 0) {
-				/* Parse: alertcri,number,cri_data
-				 * Send Alert With CRI (Order 17, ORDQ=1) - Alert with Charging Rate
-				 * cri_data: "E1,E2,E3,..." (up to 8 elements, 4 digits each)
-				 * Example: alertcri,0570000000,0025,0100
-				 *
-				 * WARNING: EXPERIMENTAL - CRI is NOT defined in TIA/EIA-553-A.
-				 * Data structures from Andreas Eversberg, value mapping unknown.
-				 */
-				char *cri_data;
-				number = strsep(&p, ",");
-				cri_data = p;  /* Rest of string is CRI data */
-				if (!number || !cri_data || !cri_data[0]) {
-					fprintf(stderr, "Usage: alertcri,<number>,<cri_data>\n");
-					fprintf(stderr, "  cri_data: E1,E2,E3,... (up to 8 elements, 4 digits each)\n");
-					fprintf(stderr, "  Example: alertcri,0570000000,0025,0100\n");
-					return;
-				}
-				rc = amps_alert_with_cri(number, cri_data);
-				if (rc < 0)
-					fprintf(stderr, "Alert With CRI failed: %d\n", rc);
-			} else if (strcasecmp(cmd, "alerttci") == 0) {
-				/* Parse: alerttci,number,tci_data
-				 * Send Alert With TCI (Order 17, ORDQ=2) - Alert with Total Charges
-				 * tci_data: "R1,R2,R3,R4" (up to 4 rows, 4 digits each)
-				 * Example: alerttci,0570000000,0123,4567
-				 *
-				 * WARNING: EXPERIMENTAL - TCI is NOT defined in TIA/EIA-553-A.
-				 * Data structures from Andreas Eversberg, value mapping unknown.
-				 */
-				char *tci_data;
-				number = strsep(&p, ",");
-				tci_data = p;  /* Rest of string is TCI data */
-				if (!number || !tci_data || !tci_data[0]) {
-					fprintf(stderr, "Usage: alerttci,<number>,<tci_data>\n");
-					fprintf(stderr, "  tci_data: R1,R2,R3,R4 (up to 4 rows, 4 digits each)\n");
-					fprintf(stderr, "  Example: alerttci,0570000000,0123,4567\n");
-					return;
-				}
-				rc = amps_alert_with_tci(number, tci_data);
-				if (rc < 0)
-					fprintf(stderr, "Alert With TCI failed: %d\n", rc);
-			} else if (strcasecmp(cmd, "esn") == 0) {
-				/* Parse: esn,number
-				 * Send Serial Number Request (Order 15, ORDQ=1; Table 3.7.1-1 p.109)
-				 * Requests mobile to send its ESN for verification
-				 * Requirements: 15.1, 15.2, 15.3, 15.4
-				 */
-				number = strsep(&p, ",");
-				if (!number) {
-					fprintf(stderr, "Usage: esn,<number>\n");
-					return;
-				}
-				rc = amps_serial_number_request(number);
-				if (rc < 0)
-					fprintf(stderr, "Serial Number Request failed: %d\n", rc);
-			} else if (strcasecmp(cmd, "disabledtmf") == 0) {
-				/* Parse: disabledtmf,number
-				 * Send Disable DTMF Order (Order 22, ORDQ=0)
-				 * Mutes mobile's DTMF tone generator until Called-Address sent
-				 *
-				 * Per TIA/EIA-553-A Section 2.6.4.4:
-				 * - Mobile confirms with digital Order Confirmation
-				 * - DTMF stays disabled until Called-Address Message transmitted
-				 * - No explicit "Enable DTMF" order - re-enable is automatic
-				 *
-				 * Typical workflow:
-				 * 1. Send disabledtmf -> Mobile mutes DTMF
-				 * 2. User dials digits (no tones heard by far-end)
-				 * 3. Send digits (Order 8) -> Mobile sends Called-Address
-				 * 4. DTMF auto-enables after Called-Address transmission
-				 */
-				number = strsep(&p, ",");
-				if (!number) {
-					fprintf(stderr, "Usage: disabledtmf,<number>\n");
-					return;
-				}
-				rc = amps_disable_dtmf(number);
-				if (rc < 0)
-					fprintf(stderr, "Disable DTMF order failed: %d\n", rc);
-			} else if (strcasecmp(cmd, "local") == 0) {
-				/* Parse: local,number,code
-				 * Send Local Control Order (Order 30, ORDQ=0)
-				 * Vendor-specific local control action
-				 * code: 0-31 (manufacturer-defined)
-				 * Requirements: 19.1, 19.2, 19.3, 19.4
-				 *
-				 * WARNING: This is highly vendor-specific. The meaning of each
-				 * code depends on the mobile station manufacturer.
-				 */
-				char *code_str;
-				int code;
-				number = strsep(&p, ",");
-				code_str = strsep(&p, ",");
-				if (!number || !code_str) {
-					fprintf(stderr, "Usage: local,<number>,<code>\n");
-					fprintf(stderr, "  code: 0-31 (vendor-specific)\n");
-					return;
-				}
-				code = atoi(code_str);
-				rc = amps_local_control(number, code);
-				if (rc < 0)
-					fprintf(stderr, "Local Control order failed: %d\n", rc);
-			} else if (strcasecmp(cmd, "handoff") == 0) {
-				/* Parse: handoff,number[,channel]
-				 * Send Handoff message on FVC
-				 * Transfers active call to different voice channel
-				 *
-				 * Per TIA/EIA-553-A Section 2.6.4.4:
-				 * - Mobile sends 50ms ST to confirm
-				 * - Mobile tunes to new channel
-				 * - Call continues on new channel
-				 *
-				 * If channel is omitted, auto-selects a free VC in same system
-				 *
-				 * Example: handoff,5203495579        (auto-select)
-				 * Example: handoff,5203495579,335   (specific channel)
-				 */
-				char *chan_str;
-				int channel = 0;  /* 0 = auto-select */
-				
-				number = strsep(&p, ",");
-				chan_str = strsep(&p, ",");
-				if (!number) {
-					fprintf(stderr, "Usage: handoff,<number>[,<channel>]\n");
-					fprintf(stderr, "  channel: Target voice channel (optional, auto-selects if omitted)\n");
-					return;
-				}
-				if (chan_str && chan_str[0])
-					channel = atoi(chan_str);
-				rc = amps_handoff(number, channel);
-				if (rc < 0)
-					fprintf(stderr, "Handoff failed: %d\n", rc);
-			} else if (strcasecmp(cmd, "retry") == 0) {
-				/* Parse: retry,number,chan1[,chan2,chan3,chan4,chan5,chan6][,last]
-				 * Send Directed Retry Order (Order 12) on FOCC
-				 * Redirects mobile to try access on different control channels
-				 * chan1-chan6: Channel positions (1-127, up to 6 channels)
-				 * last: Optional "last" keyword to indicate last try (ORDQ=1)
-				 *
-				 * Per TIA/EIA-553-A Section 3.7.1.1:
-				 * - ORDQ=0: Not last try (mobile should try again if this fails)
-				 * - ORDQ=1: Last try (mobile should give up if this fails)
-				 *
-				 * Example: retry,5203495579,10,20,30
-				 * Example: retry,5203495579,10,20,30,last
-				 */
-				char *chan_str;
-				int channels[6];
-				int num_channels = 0;
-				int last_try = 0;
-				
-				number = strsep(&p, ",");
-				if (!number) {
-					fprintf(stderr, "Usage: retry,<number>,<chan1>[,<chan2>,...][,last]\n");
-					fprintf(stderr, "  chan1-chan6: Channel positions (1-127)\n");
-					fprintf(stderr, "  last: Optional - indicates last try (ORDQ=1)\n");
-					return;
-				}
-				
-				/* Parse channel positions */
-				while ((chan_str = strsep(&p, ",")) != NULL && num_channels < 6) {
-					if (strcasecmp(chan_str, "last") == 0) {
-						last_try = 1;
-						break;
-					}
-					int chan = atoi(chan_str);
-					if (chan < 1 || chan > 127) {
-						fprintf(stderr, "Invalid channel position %d (must be 1-127)\n", chan);
-						return;
-					}
-					channels[num_channels++] = chan;
-				}
-				
-				/* Check for "last" keyword after channels */
-				if (chan_str && strcasecmp(chan_str, "last") == 0) {
-					last_try = 1;
-				}
-				
-				if (num_channels < 1) {
-					fprintf(stderr, "Usage: retry,<number>,<chan1>[,<chan2>,...][,last]\n");
-					fprintf(stderr, "  At least one channel position required\n");
-					return;
-				}
-				
-				rc = amps_directed_retry(number, channels, num_channels, last_try);
-				if (rc < 0)
-					fprintf(stderr, "Directed Retry order failed: %d\n", rc);
-			} else if (strcasecmp(cmd, "rescan") == 0) {
-				/* Parse: rescan,number
-				 * Send Directed Retry with automatic CHANPOS calculation
-				 * Determines current system (A/B), calculates valid control
-				 * channel positions, and sends Directed Retry.
-				 *
-				 * This is a convenience command that handles the CHANPOS
-				 * calculation automatically based on the current control
-				 * channel and serving-system status.
-				 */
-				number = strsep(&p, ",");
-				if (!number) {
-					fprintf(stderr, "Usage: rescan,<number>\n");
-					return;
-				}
-				rc = amps_rescan(number);
-				if (rc < 0)
-					fprintf(stderr, "Rescan order failed: %d\n", rc);
-			} else if (strcasecmp(cmd, "olc") == 0) {
-				/* Overload Control: olc,<16-bit allow-mask>
-				 * bit i = access overload class i permitted (1) or barred (0).
-				 * e.g. olc,0xFFFF = all classes allowed; olc,0x00FF = bar classes 8..15.
-				 * Takes effect on the next overhead train on every control channel. */
-				char *mask_str = strsep(&p, ",");
-				if (!mask_str) {
-					fprintf(stderr, "Usage: olc,<16-bit mask>  (e.g. olc,0xFF00 to bar classes 0-7)\n");
-					return;
-				}
-				int mask = (int)strtol(mask_str, NULL, 0) & 0xffff;
-				struct overhead_override ov = OVERHEAD_OVERRIDE_NONE;
-				ov.olc16 = mask;
-				apply_overhead_runtime("overload control", &ov);
-				fprintf(stderr, "Overload Control set to 0x%04x\n", mask);
-			} else if (strcasecmp(cmd, "accattempt") == 0) {
-				/* Access Attempt params: accattempt,<maxbusy>,<maxsztr>  (each 0..15) */
-				char *mb = strsep(&p, ",");
-				char *ms = strsep(&p, ",");
-				if (!mb || !ms) {
-					fprintf(stderr, "Usage: accattempt,<maxbusy 0-15>,<maxsztr 0-15>\n");
-					return;
-				}
-				int mbv = atoi(mb) & 0xf, msv = atoi(ms) & 0xf;
-				struct overhead_override ov = OVERHEAD_OVERRIDE_NONE;
-				ov.maxbusy = mbv;
-				ov.maxsztr = msv;
-				apply_overhead_runtime("access attempt", &ov);
-				fprintf(stderr, "Access Attempt set: MAXBUSY=%d MAXSZTR=%d\n", mbv, msv);
-			} else if (strcasecmp(cmd, "newacc") == 0) {
-				/* New Access Channel Set: newacc,<channel 0..2047> */
-				char *ch = strsep(&p, ",");
-				if (!ch) {
-					fprintf(stderr, "Usage: newacc,<access channel 0-2047>\n");
-					return;
-				}
-				int nv = atoi(ch);
-				if (nv < 0) nv = 0;
-				if (nv > 2047) nv = 2047;
-				struct overhead_override ov = OVERHEAD_OVERRIDE_NONE;
-				ov.newacc = nv;
-				apply_overhead_runtime("new access channel set", &ov);
-				fprintf(stderr, "New Access Channel Set to %d\n", nv);
-			} else if (strcasecmp(cmd, "sdcc") == 0) {
-				/* Supplementary Digital Color Code: sdcc,<sdcc1 0..3>,<sdcc2 0..3>
-				 * A non-zero combination enables the SDCC feature; 0,0 disables it.
-				 * The base advertises it in the control-filler message and the
-				 * mobile echoes it to indicate SDCC capability (p.80). */
-				char *s1 = strsep(&p, ",");
-				char *s2 = strsep(&p, ",");
-				if (!s1 || !s2) {
-					fprintf(stderr, "Usage: sdcc,<sdcc1 0-3>,<sdcc2 0-3>  (0,0 disables SDCC)\n");
-					return;
-				}
-				int s1v = atoi(s1) & 3, s2v = atoi(s2) & 3;
-				struct overhead_override ov = OVERHEAD_OVERRIDE_NONE;
-				ov.sdcc1 = s1v;
-				ov.sdcc2 = s2v;
-				apply_overhead_runtime("supplementary digital color code", &ov);
-				fprintf(stderr, "SDCC set: SDCC1=%d SDCC2=%d (%s)\n", s1v, s2v,
-					(s1v || s2v) ? "feature enabled" : "feature disabled");
-			} else if (strcasecmp(cmd, "bscap") == 0 || strcasecmp(cmd, "bspc") == 0) {
-				/* Air-interface version advertised in the access-type overhead
-				 * (TIA/EIA-553-A p.19). bscap,<0-7> sets the core analog
-				 * protocol version; bspc,<0-15> the advanced capability version. */
-				int is_bscap = (strcasecmp(cmd, "bscap") == 0);
-				char *v = strsep(&p, ",");
-				if (!v) {
-					fprintf(stderr, "Usage: %s,<%s>\n", cmd, is_bscap ? "0-7" : "0-15");
-					return;
-				}
-				int val = atoi(v) & (is_bscap ? 7 : 15);
-				struct overhead_override ov = OVERHEAD_OVERRIDE_NONE;
-				if (is_bscap)
-					ov.bscap = val;
-				else
-					ov.bspc = val;
-				apply_overhead_runtime(is_bscap ? "BSCAP" : "BSPC", &ov);
-				fprintf(stderr, "%s set to %d\n", is_bscap ? "BSCAP" : "BSPC", val);
-			} else {
-				fprintf(stderr, "Unknown command '%s', use 'flash', 'pci', 'audit', 'paramupdate', 'alert', 'abbalert', 'release', 'reorder', 'mwi', 'stopalert', 'intercept', 'power', 'esn', 'local', 'handoff', 'retry', 'rescan', 'olc', 'accattempt', 'newacc', 'sdcc', 'bscap', 'bspc', 'digits', 'maintenance', 'silentpage', 'disabledtmf', 'flashcri', 'flashtci', 'alertcri', 'alerttci', 'flashtest' or 'orderburst' (see -h)\n", cmd);
-			}
+			channels[num_channels++] = chan;
 		}
+		
+		/* Check for "last" keyword after channels */
+		if (chan_str && strcasecmp(chan_str, "last") == 0) {
+			last_try = 1;
+		}
+		
+		if (num_channels < 1) {
+			fprintf(stderr, "Usage: retry,<number>,<chan1>[,<chan2>,...][,last]\n");
+			fprintf(stderr, "  At least one channel position required\n");
+			return;
+		}
+		
+		rc = amps_directed_retry(number, channels, num_channels, last_try);
+		if (rc < 0)
+			fprintf(stderr, "Directed Retry order failed: %d\n", rc);
+	} else if (strcasecmp(cmd, "rescan") == 0) {
+		/* Parse: rescan,number
+		 * Send Directed Retry with automatic CHANPOS calculation
+		 * Determines current system (A/B), calculates valid control
+		 * channel positions, and sends Directed Retry.
+		 *
+		 * This is a convenience command that handles the CHANPOS
+		 * calculation automatically based on the current control
+		 * channel and serving-system status.
+		 */
+		number = strsep(&p, ",");
+		if (!number) {
+			fprintf(stderr, "Usage: rescan,<number>\n");
+			return;
+		}
+		rc = amps_rescan(number);
+		if (rc < 0)
+			fprintf(stderr, "Rescan order failed: %d\n", rc);
+	} else if (strcasecmp(cmd, "olc") == 0) {
+		/* Overload Control: olc,<16-bit allow-mask>
+		 * bit i = access overload class i permitted (1) or barred (0).
+		 * e.g. olc,0xFFFF = all classes allowed; olc,0x00FF = bar classes 8..15.
+		 * Takes effect on the next overhead train on every control channel. */
+		char *mask_str = strsep(&p, ",");
+		if (!mask_str) {
+			fprintf(stderr, "Usage: olc,<16-bit mask>  (e.g. olc,0xFF00 to bar classes 0-7)\n");
+			return;
+		}
+		int mask = (int)strtol(mask_str, NULL, 0) & 0xffff;
+		struct overhead_override ov = OVERHEAD_OVERRIDE_NONE;
+		ov.olc16 = mask;
+		apply_overhead_runtime("overload control", &ov);
+		fprintf(stderr, "Overload Control set to 0x%04x\n", mask);
+	} else if (strcasecmp(cmd, "accattempt") == 0) {
+		/* Access Attempt params: accattempt,<maxbusy>,<maxsztr>  (each 0..15) */
+		char *mb = strsep(&p, ",");
+		char *ms = strsep(&p, ",");
+		if (!mb || !ms) {
+			fprintf(stderr, "Usage: accattempt,<maxbusy 0-15>,<maxsztr 0-15>\n");
+			return;
+		}
+		int mbv = atoi(mb) & 0xf, msv = atoi(ms) & 0xf;
+		struct overhead_override ov = OVERHEAD_OVERRIDE_NONE;
+		ov.maxbusy = mbv;
+		ov.maxsztr = msv;
+		apply_overhead_runtime("access attempt", &ov);
+		fprintf(stderr, "Access Attempt set: MAXBUSY=%d MAXSZTR=%d\n", mbv, msv);
+	} else if (strcasecmp(cmd, "newacc") == 0) {
+		/* New Access Channel Set: newacc,<channel 0..2047> */
+		char *ch = strsep(&p, ",");
+		if (!ch) {
+			fprintf(stderr, "Usage: newacc,<access channel 0-2047>\n");
+			return;
+		}
+		int nv = atoi(ch);
+		if (nv < 0) nv = 0;
+		if (nv > 2047) nv = 2047;
+		struct overhead_override ov = OVERHEAD_OVERRIDE_NONE;
+		ov.newacc = nv;
+		apply_overhead_runtime("new access channel set", &ov);
+		fprintf(stderr, "New Access Channel Set to %d\n", nv);
+	} else if (strcasecmp(cmd, "sdcc") == 0) {
+		/* Supplementary Digital Color Code: sdcc,<sdcc1 0..3>,<sdcc2 0..3>
+		 * A non-zero combination enables the SDCC feature; 0,0 disables it.
+		 * The base advertises it in the control-filler message and the
+		 * mobile echoes it to indicate SDCC capability (p.80). */
+		char *s1 = strsep(&p, ",");
+		char *s2 = strsep(&p, ",");
+		if (!s1 || !s2) {
+			fprintf(stderr, "Usage: sdcc,<sdcc1 0-3>,<sdcc2 0-3>  (0,0 disables SDCC)\n");
+			return;
+		}
+		int s1v = atoi(s1) & 3, s2v = atoi(s2) & 3;
+		struct overhead_override ov = OVERHEAD_OVERRIDE_NONE;
+		ov.sdcc1 = s1v;
+		ov.sdcc2 = s2v;
+		apply_overhead_runtime("supplementary digital color code", &ov);
+		fprintf(stderr, "SDCC set: SDCC1=%d SDCC2=%d (%s)\n", s1v, s2v,
+			(s1v || s2v) ? "feature enabled" : "feature disabled");
+	} else if (strcasecmp(cmd, "bscap") == 0 || strcasecmp(cmd, "bspc") == 0) {
+		/* Air-interface version advertised in the access-type overhead
+		 * (TIA/EIA-553-A p.19). bscap,<0-7> sets the core analog
+		 * protocol version; bspc,<0-15> the advanced capability version. */
+		int is_bscap = (strcasecmp(cmd, "bscap") == 0);
+		char *v = strsep(&p, ",");
+		if (!v) {
+			fprintf(stderr, "Usage: %s,<%s>\n", cmd, is_bscap ? "0-7" : "0-15");
+			return;
+		}
+		int val = atoi(v) & (is_bscap ? 7 : 15);
+		struct overhead_override ov = OVERHEAD_OVERRIDE_NONE;
+		if (is_bscap)
+			ov.bscap = val;
+		else
+			ov.bspc = val;
+		apply_overhead_runtime(is_bscap ? "BSCAP" : "BSPC", &ov);
+		fprintf(stderr, "%s set to %d\n", is_bscap ? "BSCAP" : "BSPC", val);
+	} else {
+		fprintf(stderr, "Unknown command '%s', use 'flash', 'pci', 'audit', 'paramupdate', 'alert', 'abbalert', 'release', 'reorder', 'mwi', 'stopalert', 'intercept', 'power', 'esn', 'local', 'handoff', 'retry', 'rescan', 'olc', 'accattempt', 'newacc', 'sdcc', 'bscap', 'bspc', 'digits', 'maintenance', 'silentpage', 'disabledtmf', 'flashcri', 'flashtci', 'alertcri', 'alerttci', 'flashtest' or 'orderburst' (see -h)\n", cmd);
 	}
+}
+
+static void amps_myhandler(void)
+{
+	static msg_fifo_t fifo;
+	char *line;
+
+	fifo.fd = control_fd;
+	msg_fifo_read(&fifo);
+	while ((line = msg_fifo_line(&fifo)))
+		control_command(line);
 }
 
 #define OPT_PREFIX 256
