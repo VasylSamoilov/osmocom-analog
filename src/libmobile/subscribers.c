@@ -62,7 +62,7 @@ static const char *const states[] = { "registered", "deregistered", "seen", "gon
 static const control_field_t subscriber_fields[] = {
 	FIELD(info_t, number, CONTROL_STRING, NULL, NULL),
 	{ .name = "state", .type = CONTROL_ENUM, .offset = offsetof(info_t, state), .choices = states,
-	  .help = "seen: it called or answered, but did not register; gone: it no longer answers when it is checked" },
+	  .help = "seen: it called or answered, but did not register; gone: it no longer answers when it is checked, or the base station has lost it" },
 	FIELD(info_t, how, CONTROL_STRING, NULL, "what the phone sent last"),
 	FIELD(info_t, ids, CONTROL_STRING, NULL, "identities other than the number"),
 	FIELD(info_t, channel, CONTROL_STRING, NULL, "where it was heard last"),
@@ -250,6 +250,31 @@ void subscriber_gone(const char *number)
 		return;
 	s->info.state = SUBSCRIBER_GONE;
 	set_changed();
+}
+
+void subscribers_all_gone(void)
+{
+	const subscriber_t *s;
+
+	for (s = subscribers; s; s = s->next)
+		subscriber_gone(s->info.number);
+}
+
+int subscribers_print(void)
+{
+	const subscriber_t *s;
+	int n = 0;
+
+	LOGP(DDB, LOGL_NOTICE, "Registered phones:\n");
+	for (s = subscribers; s; s = s->next) {
+		if (s->info.state != SUBSCRIBER_REGISTERED)
+			continue;
+		LOGP(DDB, LOGL_NOTICE, " - '%s' %s%s\n", s->info.number, s->info.ids, s->info.heard ? "" : " (known from the file)");
+		n++;
+	}
+	if (!n)
+		LOGP(DDB, LOGL_NOTICE, " - none\n");
+	return n;
 }
 
 /*

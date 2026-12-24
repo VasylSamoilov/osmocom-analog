@@ -298,102 +298,6 @@ static int check_emerg(const char *number)
 }
 
 /*
- * subscriber database
- */
-
-typedef struct cnetz_database {
-	struct cnetz_database	*next;
-	uint8_t			futln_nat;
-	uint8_t			futln_fuvst;
-	uint16_t		futln_rest;
-	uint8_t			chip;
-	int32_t			sicherungscode;
-} cnetz_db_t;
-
-static cnetz_db_t *cnetz_db_head;
-
-static cnetz_db_t *find_db(uint8_t futln_nat, uint8_t futln_fuvst, uint16_t futln_rest)
-{
-        cnetz_db_t *db;
-
-        /* search transaction for this subscriber */
-        db = cnetz_db_head;
-        while (db) {
-                if (db->futln_nat == futln_nat
-                 && db->futln_fuvst == futln_fuvst
-                 && db->futln_rest == futln_rest)
-                        break;
-                db = db->next;
-        }
-
-	return db;
-}
-
-static void remove_db(uint8_t futln_nat, uint8_t futln_fuvst, uint16_t futln_rest)
-{
-	cnetz_db_t *db, **dbp;
-
-	db = find_db(futln_nat, futln_fuvst, futln_rest);
-	if (!db)
-		return;
-
-	/* uinlink */
-	dbp = &cnetz_db_head;
-	while (*dbp && *dbp != db)
-		dbp = &((*dbp)->next);
-	if (!(*dbp)) {
-		LOGP(DDB, LOGL_ERROR, "Subscriber not in list, please fix!!\n");
-		abort();
-	}
-	*dbp = db->next;
-
-	LOGP(DDB, LOGL_INFO, "Removing subscriber '%d,%d,%d' from database.\n", db->futln_nat, db->futln_fuvst, db->futln_rest);
-
-	/* remove */
-	free(db);
-}
-
-static void flush_db(void)
-{
-        cnetz_db_t *db;
-
-	while ((db = cnetz_db_head)) {
-		LOGP(DDB, LOGL_INFO, "Removing subscriber '%d,%d,%d' from database.\n", db->futln_nat, db->futln_fuvst, db->futln_rest);
-		cnetz_db_head = db->next;
-		free(db);
-	}
-}
-
-static void add_db(uint8_t futln_nat, uint8_t futln_fuvst, uint16_t futln_rest, uint8_t chip, int32_t sicherungscode)
-{
-        cnetz_db_t *db, **dbp;
-
-	db = find_db(futln_nat, futln_fuvst, futln_rest);
-	if (db)
-		return;
-
-	/* add */
-	db = calloc(1, sizeof(*db));
-	if (!db) {
-		LOGP(DDB, LOGL_ERROR, "No memory!\n");
-		return;
-	}
-	db->futln_nat = futln_nat;
-	db->futln_fuvst = futln_fuvst;
-	db->futln_rest = futln_rest;
-	db->chip = chip;
-	db->sicherungscode = sicherungscode;
-
-	LOGP(DDB, LOGL_INFO, "Adding subscriber '%d,%d,%d' to database. (reader=%s, sicherungs-code=%d)\n", db->futln_nat, db->futln_fuvst, db->futln_rest, (db->chip) ? "chip" : "magent", db->sicherungscode);
-
-	/* attach to end of list */
-	dbp = &cnetz_db_head;
-	while (*dbp)
-		dbp = &((*dbp)->next);
-	*dbp = db;
-}
-
-/*
  * transactions
  */
 
@@ -443,6 +347,18 @@ static const char *nut2rufnummer(uint8_t futln_nat, uint8_t futln_fuvst, uint16_
 	sprintf(rufnummer, "%d%d%05d", futln_nat, futln_fuvst, futln_rest);
 
 	return rufnummer;
+}
+
+/* a phone registers; code: its security code, -1: not known */
+static void attach(uint8_t futln_nat, uint8_t futln_fuvst, uint16_t futln_rest, int chip, int code, const char *how)
+{
+	char ids[32];
+
+	if (code >= 0)
+		snprintf(ids, sizeof(ids), "card=%s code=%d", chip ? "chip" : "magnet", code);
+	else
+		snprintf(ids, sizeof(ids), "card=%s", chip ? "chip" : "magnet");
+	subscriber_heard(nut2rufnummer(futln_nat, futln_fuvst, futln_rest), SUBSCRIBER_REGISTERED, how, ids, NULL);
 }
 
 static const char *transaction2rufnummer(transaction_t *trans)
@@ -940,16 +856,14 @@ static void message_receive(fuvst_t *zzk, uint8_t ident, uint8_t opcode, uint8_t
 	case OPCODE_EBAF: /* enter BS (inscription) */
 		if (decode_ebaf(data, len, &T, &U, &N, &s, &u, &b, &l) < 0)
 			break;
-		add_db(N, U, T, b, (!l || !b) ? s : -1);
 		console_inscription(nut2rufnummer(N, U, T));
-		subscriber_heard(nut2rufnummer(N, U, T), SUBSCRIBER_REGISTERED, "attach", b ? "card=chip" : "card=magnet", NULL);
+		attach(N, U, T, b, (!l || !b) ? s : -1, "attach");
 		len = encode_ebpqu(&opcode, &data);
 		message_send(ident, opcode, data, len);
 		break;
 	case OPCODE_ABAF: /* leave BS */
 		if (decode_abaf(data, len, &T, &U, &N) < 0)
 			break;
-		remove_db(N, U, T);
 		subscriber_heard(nut2rufnummer(N, U, T), SUBSCRIBER_DEREGISTERED, "detach", NULL, NULL);
 		break;
 	case OPCODE_GVAF: /* MO call */
@@ -1112,11 +1026,9 @@ outgoing:
 		if (num < 0)
 			break;
 		if (s == 0)
-			flush_db();
-		for (i = 0; i < num; i++) {
-			add_db(N_array[i], U_array[i], T_array[i], b_array[i], -1);
-			subscriber_heard(nut2rufnummer(N_array[i], U_array[i], T_array[i]), SUBSCRIBER_REGISTERED, "base station list", b_array[i] ? "card=chip" : "card=magnet", NULL);
-		}
+			subscribers_all_gone();
+		for (i = 0; i < num; i++)
+			attach(N_array[i], U_array[i], T_array[i], b_array[i], -1, "base station list");
 		len = encode_ebpqu(&opcode, &data);
 		message_send(ident, opcode, data, len);
 		break;
@@ -1482,18 +1394,7 @@ void call_down_release(int callref, int cause)
 
 void dump_info(void)
 {
-	cnetz_db_t *db = cnetz_db_head;
-
-	LOGP(DDB, LOGL_NOTICE, "Dump of subscriber database:\n");
-	if (!db) {
-		LOGP(DDB, LOGL_NOTICE, " - No subscribers attached!\n");
-		return;
-	}
-
-	while (db) {
-		LOGP(DDB, LOGL_NOTICE, " - Subscriber '%d,%d,%d' (reader=%s, sicherungs-code=%d) is attached.\n", db->futln_nat, db->futln_fuvst, db->futln_rest, (db->chip) ? "chip" : "magent", db->sicherungscode);
-		db = db->next;
-	}
+	subscribers_print();
 }
 
 void dump_scheduler_hotkey(void) {}

@@ -103,6 +103,8 @@ int main(void)
 	check(is("/5550001.state", "\"gone\"") && is("/5550002.state", "\"seen\"") && is(".known", "2"), "a registered phone no longer answers");
 	subscriber_heard("5550001", SUBSCRIBER_SEEN, "answer", NULL, NULL);
 	check(is("/5550001.state", "\"registered\""), "it answers again");
+	subscribers_all_gone();
+	check(is("/5550001.state", "\"gone\"") && is("/5550002.state", "\"seen\"") && is(".registered", "0") && subscribers_print() == 0, "a base station has lost all");
 	subscriber_heard("5550001", SUBSCRIBER_DEREGISTERED, "power down", NULL, NULL);
 	subscriber_heard("5550003", SUBSCRIBER_REGISTERED, "attach", NULL, NULL);
 	check(is("/5550001.state", "\"deregistered\""), "switched off");

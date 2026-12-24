@@ -9,7 +9,7 @@ enum subscriber_state {
 	SUBSCRIBER_REGISTERED,
 	SUBSCRIBER_DEREGISTERED,	/* it said that it is switched off, or left */
 	SUBSCRIBER_SEEN,		/* it called or answered, but did not register */
-	SUBSCRIBER_GONE,		/* it registered, and no longer answers when it is checked */
+	SUBSCRIBER_GONE,		/* it registered, and no longer answers when it is checked, or the base station has lost it */
 };
 
 /* network: main_mobile_loop()'s name.
@@ -23,6 +23,10 @@ int subscribers_open(const char *network, const char *file);
 void subscriber_heard(const char *number, enum subscriber_state state, const char *how, const char *ids, const char *channel);
 /* A phone that does not answer: only a known one changes */
 void subscriber_gone(const char *number);
+/* All that are registered: before a full list of them is taken over from a base station */
+void subscribers_all_gone(void);
+/* The registered ones to the log; how many they are */
+int subscribers_print(void);
 /* Write changes to the file; from the main loop */
 void subscribers_poll(void);
 /* Write and forget everything in memory */

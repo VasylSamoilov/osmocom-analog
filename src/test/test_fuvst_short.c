@@ -1,4 +1,5 @@
-/* Messages of a base station to the fuvst that end too early: no answer, no call, the database is kept */
+/* Messages of a base station to the fuvst that end too early: no answer, no call, the registered phones stay. Attach,
+ * detach and the base station's list of phones */
 
 #define mtp_send keep_send
 #include "../fuvst/fuvst.c"
@@ -29,14 +30,18 @@ static void check(int ok, const char *what, int opcode, int len)
 	printf("FAIL  opcode %02x with %d octets: %s\n", opcode, len, what);
 }
 
-static int subscribers(void)
+/* phones of a list from the base station, at most three; number: first block 0 */
+static void send_list(fuvst_t *zzk, int number, int n, const uint16_t *rest)
 {
-	cnetz_db_t *db;
-	int n = 0;
+	uint8_t data[11] = { number, 0x80 };
+	int i;
 
-	for (db = cnetz_db_head; db; db = db->next)
-		n++;
-	return n;
+	for (i = 0; i < n; i++) {
+		data[2 + 3 * i] = rest[i];
+		data[3 + 3 * i] = rest[i] >> 8;
+		data[4 + 3 * i] = 2 << 5 | 3;
+	}
+	message_receive(zzk, 1, OPCODE_SADQF, data, sizeof(data));
 }
 
 int main(void)
@@ -58,7 +63,8 @@ int main(void)
 	zzk.chan_type = CHAN_TYPE_ZZK;
 	zzk.link = 1;
 	sender_head = &zzk.sender;
-	add_db(2, 3, 12345, 1, -1);
+	subscribers_open("fuvst", "none");
+	attach(2, 3, 12345, 1, -1, "attach");
 
 	for (i = 0; i < sizeof(msg) / sizeof(msg[0]); i++) {
 		for (len = 0; len < msg[i].len; len++) {
@@ -70,7 +76,7 @@ int main(void)
 			free(data);
 			check(!sent, "answered", msg[i].opcode, len);
 			check(!search_transaction_ident(1), "call created", msg[i].opcode, len);
-			check(subscribers() == 1, "database changed", msg[i].opcode, len);
+			check(subscribers_print() == 1, "database changed", msg[i].opcode, len);
 		}
 	}
 
@@ -80,6 +86,24 @@ int main(void)
 	check(sent == 1 && search_transaction_ident(1), "call not taken", OPCODE_GVAF, sizeof(call));
 	if (search_transaction_ident(1))
 		check(!strcmp(search_transaction_ident(1)->number, "012"), "wrong number", OPCODE_GVAF, sizeof(call));
+
+	/* attach, detach, the list of the base station */
+	{
+		uint8_t on[6] = { 1, 0, 2 << 5 | 3, 0x39, 0x05, 0 }, off[3] = { 1, 0, 2 << 5 | 3 };
+		const uint16_t first[3] = { 1, 2, 3 }, second[2] = { 4, 12345 };
+
+		message_receive(&zzk, 1, OPCODE_EBAF, on, sizeof(on));
+		check(subscribers_print() == 2, "not attached", OPCODE_EBAF, sizeof(on));
+		message_receive(&zzk, 1, OPCODE_ABAF, off, sizeof(off));
+		check(subscribers_print() == 1, "not detached", OPCODE_ABAF, sizeof(off));
+		send_list(&zzk, 0, 3, first);
+		check(subscribers_print() == 3, "a phone that is not in the list stays", OPCODE_SADQF, 11);
+		send_list(&zzk, 1, 2, second);
+		check(subscribers_print() == 5, "the list does not go on", OPCODE_SADQF, 11);
+		send_list(&zzk, 0, 0, NULL);
+		check(subscribers_print() == 0, "phones after an empty list", OPCODE_SADQF, 11);
+	}
+	subscribers_close();
 
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;
