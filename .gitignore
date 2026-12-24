@@ -58,6 +58,7 @@ src/mate/matesimulator
 src/mobitex/mobitex
 src/recalibrate/recalibrate
 src/osmoconvert/osmoconvert
+src/osmoctl/osmo-ctl
 src/sdrbackend/osmo-sdr-backend
 src/sdrbackend/osmo-sdr-airtime
 extra/cnetz_memory_card_generator

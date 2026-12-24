@@ -21,17 +21,14 @@ typedef struct json_node {
 	struct json_node	*child, *next;
 } json_node_t;
 
-#define JSON_MAX_NODES	512
 #define JSON_MAX_DEPTH	8
 
-typedef struct json_doc {
-	json_node_t	node[JSON_MAX_NODES];	/* the first one is the whole text */
-	int		nodes;
-} json_doc_t;
-
-/* Read a text. It is changed and must stay as long as the nodes are used.
+/* The nodes a text can have at most, one for each value */
+size_t json_count_nodes(const char *text);
+/* Read a text into the caller's nodes; the first one is the whole text. The text is changed and
+ * must stay as long as the nodes are used.
  * 0, -EINVAL (no JSON, or a string with a NUL character), -E2BIG (too many nodes or too deep) */
-int json_parse(json_doc_t *doc, char *text);
+int json_parse(json_node_t *nodes, size_t max_nodes, char *text);
 /* The member of an object with this name, or NULL */
 const json_node_t *json_get(const json_node_t *object, const char *key);
 /* The text of the string member with this name, or NULL */

@@ -210,23 +210,23 @@ static void test_json(void)
 		"\"\\x\"", "\"\\u12\"", "\"\\u0000\"", "\"\\ud800\"", "\"\\udc00\"", "\"\t\"", "{a:1}", "{1:1}", "1 1", "{}}", "\"a\"b",
 		"[[[[[[[[[[1]]]]]]]]]]",
 	};
-	static json_doc_t doc;
+	static json_node_t nodes[512];
 	json_out_t out = { 0 };
 	char text[4096];
 	size_t i;
 
 	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
 		strcpy(text, bad[i]);
-		if (json_parse(&doc, text) == 0) {
+		if (json_parse(nodes, 512, text) == 0) {
 			check(0, "refused:");
 			printf("      %s\n", bad[i]);
 		}
 	}
 	strcpy(text, " { \"a\" : [ 1 , -2.5e+3,true ,false,null,\"x\\\"\\\\\\/\\n\\u00e4\\ud83d\\ude00\" , { } , [ ] ] ,\"b\":0 } ");
-	check(json_parse(&doc, text) == 0, "a text with every kind of value is read");
-	json_copy(&out, NULL, &doc.node[0]);
+	check(json_parse(nodes, 512, text) == 0, "a text with every kind of value is read");
+	json_copy(&out, NULL, &nodes[0]);
 	check(!strcmp(out.text, "{\"a\":[1,-2.5e+3,true,false,null,\"x\\\"\\\\/\\u000a\303\244\360\237\230\200\",{},[]],\"b\":0}"), "and written again");
-	check(!strcmp(json_get(&doc.node[0], "b")->text, "0") && !json_get(&doc.node[0], "c"), "members are found by name");
+	check(!strcmp(json_get(&nodes[0], "b")->text, "0") && !json_get(&nodes[0], "c"), "members are found by name");
 	json_reset(&out);
 	json_string(&out, NULL, "a\377\300\200\355\240\200z");
 	check(!strcmp(out.text, "\"a\\ufffd\\ufffd\\ufffd\\ufffd\\ufffd\\ufffdz\""), "bytes that are no UTF-8 are replaced");
@@ -240,7 +240,8 @@ static void test_json(void)
 	for (i = 0; i < 600; i++)
 		strcat(text, "1,");
 	strcat(text, "1]");
-	check(json_parse(&doc, text) == -E2BIG, "too many values are refused");
+	check(json_parse(nodes, 512, text) == -E2BIG, "too many values are refused");
+	check(json_count_nodes("{\"a\":[1,2],\"b\":{}}") == 6, "the nodes of a text are counted");
 }
 
 static void test_operations(int fd)
@@ -439,6 +440,56 @@ static void test_names(const char *dir)
 	rmdir(path);
 }
 
+/* Run osmo-ctl and compare what it prints and its exit status; the program is served meanwhile */
+static void run_tool(const char *path, const char *args, int status, const char *expected)
+{
+	char command[1024], text[8192];
+	size_t len = 0, n;
+	FILE *fp;
+	int rc;
+
+	snprintf(command, sizeof(command), "../osmoctl/osmo-ctl %s %s 2>&1", path, args);
+	fp = popen(command, "r");
+	if (!fp)
+		exit(1);
+	fcntl(fileno(fp), F_SETFL, O_NONBLOCK);
+	while (len < sizeof(text) - 1) {
+		errno = 0;
+		n = fread(text + len, 1, sizeof(text) - 1 - len, fp);
+		len += n;
+		if (!n && errno != EAGAIN)
+			break;
+		clearerr(fp);
+		poll_control(1);
+		usleep(1000);
+	}
+	text[len] = '\0';
+	rc = pclose(fp);
+	rc = WIFEXITED(rc) ? WEXITSTATUS(rc) : -1;
+	check(rc == status && strstr(text, expected), args);
+	if (rc != status || !strstr(text, expected))
+		printf("      exit %d, got: %s\n", rc, text);
+}
+
+static void test_tool(const char *path)
+{
+	settings_defaults(settings, &cfg);
+	run_tool(path, "hello", 0, "test 1.0, protocol 1, process ");
+	run_tool(path, "get sdr/rx.gain", 0, "20\n");
+	run_tool(path, "get sdr/rx", 0, "sdr/rx.mode = off\n");
+	run_tool(path, "set sdr/rx.gain 25", 0, "25\n");
+	run_tool(path, "set sdr/rx gain=26 mode=tone", 0, "gain = 26\nmode = tone\n");
+	check(cfg.gain == 26 && cfg.mode == 1, "both are set");
+	run_tool(path, "set sdr/rx.gain 99", 1, "ERANGE: gain: 99dB is not allowed");
+	run_tool(path, "do sdr/rx.page ric=99 'text=a \"b\"'", 0, "number=7\n");
+	check(last_page.ric == 99 && !strcmp(last_page.text, "a \"b\""), "the arguments arrive");
+	run_tool(path, "list sdr/rx", 0, "  sdr/rx.gain  (double, dB, 0 .. 60, default = 20)\n");
+	run_tool(path, "-j get sdr/rx.gain", 2, "");
+	run_tool(path, "get x", 1, "ENOENT");
+	run_tool(path, "set x", 2, "Wrong command");
+	run_tool("no-such-program", "get", 2, "No connection");
+}
+
 int main(void)
 {
 	char dir[] = "control-test-XXXXXX", cwd[200], full[256], path[300];
@@ -459,6 +510,7 @@ int main(void)
 	test_operations(fd);
 	test_subscription(fd);
 	test_clients(path);
+	test_tool(path);
 	close(fd);
 	control_stop();
 	test_names(full);

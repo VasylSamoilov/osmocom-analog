@@ -1,0 +1,498 @@
+/* osmo-ctl: read and change a running program over its control socket (docs/CONTROL.md) */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <dirent.h>
+#include <getopt.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <sys/un.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include "../libcontrol/json.h"
+
+#define TIMEOUT	5	/* for an answer (s) */
+
+static int raw;
+static int sock = -1;
+static char *line;
+static size_t line_len, line_size;	/* received, the memory */
+static size_t line_used;		/* of the line given out last, with its end */
+static json_node_t *nodes;
+
+static void print_help(const char *name)
+{
+	printf("Usage: %s [options] <program> <command> ...\n", name);
+	printf("       %s                               the running programs\n\n", name);
+	printf("Commands:\n");
+	printf(" hello                                  program, version, components\n");
+	printf(" list [<address>]                       what can be read, set and done\n");
+	printf(" get [<address>]                        one value, or all below a path\n");
+	printf(" set <component>.<setting> <value>\n");
+	printf(" set <component> <setting>=<value> ...  several as one change\n");
+	printf(" do <component>.<action> [<argument>=<value> ...]\n");
+	printf(" watch [<address> [<seconds>]]          the values, then every change; at most\n");
+	printf("                                        this often (default = 0.1)\n");
+	printf(" raw                                    requests from standard input, answers as sent\n\n");
+	printf("<program> is the name of a socket in $XDG_RUNTIME_DIR/osmocom without .sock, the path\n");
+	printf("of a socket, or tcp:<address>:<port>.\n\n");
+	printf("Options:\n");
+	printf(" -h --help      This help\n");
+	printf(" -j --json      Print the answers as they were sent\n\n");
+	printf("Exit status: 0 done, 1 refused, 2 no connection or a wrong command line.\n");
+}
+
+static void runtime_dir(char *dir, size_t len)
+{
+	const char *base = getenv("XDG_RUNTIME_DIR");
+
+	if (base && base[0] == '/')
+		snprintf(dir, len, "%s/osmocom", base);
+	else
+		snprintf(dir, len, "/run/user/%u/osmocom", (unsigned int)getuid());
+}
+
+/* 0 or -errno */
+static int connect_to(const char *where)
+{
+	struct timeval timeout = { TIMEOUT, 0 };
+	int rc;
+
+	if (!strncmp(where, "tcp:", 4)) {
+		struct sockaddr_in a = { .sin_family = AF_INET };
+		const char *colon = strrchr(where + 4, ':');
+		char address[32];
+
+		if (!colon || (size_t)(colon - where - 4) >= sizeof(address))
+			return -EINVAL;
+		snprintf(address, sizeof(address), "%.*s", (int)(colon - where - 4), where + 4);
+		a.sin_port = htons(atoi(colon + 1));
+		if (inet_pton(AF_INET, address, &a.sin_addr) != 1)
+			return -EINVAL;
+		sock = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+		rc = connect(sock, (struct sockaddr *)&a, sizeof(a));
+	} else {
+		struct sockaddr_un a = { .sun_family = AF_UNIX };
+		char dir[400] = "";
+		int n;
+
+		if (!strchr(where, '/')) {
+			runtime_dir(dir, sizeof(dir));
+			n = snprintf(a.sun_path, sizeof(a.sun_path), "%s/%s.sock", dir, where);
+		} else {
+			n = snprintf(a.sun_path, sizeof(a.sun_path), "%s", where);
+		}
+		if (n >= (int)sizeof(a.sun_path))
+			return -ENAMETOOLONG;
+		sock = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+		rc = connect(sock, (struct sockaddr *)&a, sizeof(a));
+	}
+	if (rc < 0) {
+		rc = -errno;
+		close(sock);
+		sock = -1;
+		return rc;
+	}
+	setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+	return 0;
+}
+
+/* The next line without its end; NULL: closed, or no answer in time (errno EAGAIN) */
+static char *next_line(void)
+{
+	char *end, *p;
+	ssize_t n;
+
+	memmove(line, line + line_used, line_len - line_used);
+	line_len -= line_used;
+	line_used = 0;
+	while (!line_len || !(end = memchr(line, '\n', line_len))) {
+		if (line_len == line_size) {
+			line_size = line_size ? line_size * 2 : 65536;
+			p = realloc(line, line_size);
+			if (!p)
+				exit(2);
+			line = p;
+		}
+		n = recv(sock, line + line_len, line_size - line_len, 0);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0) {
+			if (n == 0)
+				errno = ECONNRESET;
+			return NULL;
+		}
+		line_len += n;
+	}
+	*end = '\0';
+	line_used = end - line + 1;
+	return line;
+}
+
+/* 0, or a negative value: this is no JSON */
+static int read_json(char *text)
+{
+	size_t n = json_count_nodes(text);
+
+	free(nodes);
+	nodes = calloc(n, sizeof(*nodes));
+	return nodes ? json_parse(nodes, n, text) : -ENOMEM;
+}
+
+/* Read a line and its JSON; with --json it is printed. NULL: message printed */
+static const json_node_t *next_message(void)
+{
+	char *text = next_line();
+
+	if (!text) {
+		fprintf(stderr, "%s\n", (errno == EAGAIN) ? "No answer." : "The program has closed the connection.");
+		return NULL;
+	}
+	if (raw) {
+		printf("%s\n", text);
+		fflush(stdout);
+	}
+	if (read_json(text) < 0) {
+		fprintf(stderr, "The answer cannot be read, try --json.\n");
+		return NULL;
+	}
+	return nodes;
+}
+
+static int send_text(const char *text, size_t len)
+{
+	ssize_t n;
+
+	while (len) {
+		n = send(sock, text, len, MSG_NOSIGNAL);
+		if (n < 0)
+			return -errno;
+		text += n;
+		len -= n;
+	}
+	return 0;
+}
+
+static void print_value(const json_node_t *v)
+{
+	const json_node_t *n;
+
+	if (v->type == JSON_OBJECT || v->type == JSON_ARRAY) {
+		for (n = v->child; n; n = n->next) {
+			if (n->key)
+				printf("%s=", n->key);
+			print_value(n);
+			if (n->next)
+				printf(" ");
+		}
+	} else if (v->type == JSON_NULL) {
+		printf("-");
+	} else {
+		printf("%s", v->text);
+	}
+}
+
+static const char *text_of(const json_node_t *object, const char *key)
+{
+	const json_node_t *n = json_get(object, key);
+
+	return (n && n->text) ? n->text : "";
+}
+
+static void print_item(const char *path, const json_node_t *n, int setting)
+{
+	const json_node_t *v;
+
+	printf("  %s%s%s", path, path[0] ? "." : "", text_of(n, "name"));
+	if (!json_get(n, "type")) {
+		printf("\n");
+		return;
+	}
+	printf("  (%s%s%s", text_of(n, "type"), text_of(n, "unit")[0] ? ", " : "", text_of(n, "unit"));
+	if (json_get(n, "min"))
+		printf(", %s .. %s", text_of(n, "min"), text_of(n, "max"));
+	if ((v = json_get(n, "choices"))) {
+		printf(": ");
+		print_value(v);
+	}
+	if (setting && json_get(n, "default"))
+		printf(", default = %s", text_of(n, "default"));
+	if (json_get(n, "apply") && strcmp(text_of(n, "apply"), "live"))
+		printf(", %s", text_of(n, "apply"));
+	printf(")\n");
+}
+
+static void print_help_text(const json_node_t *n)
+{
+	if (text_of(n, "help")[0])
+		printf("      %s\n", text_of(n, "help"));
+}
+
+static void print_list(const json_node_t *answer)
+{
+	const json_node_t *list = json_get(answer, "components"), *c, *n, *a, *part;
+	const char *path;
+
+	for (c = list ? list->child : NULL; c; c = c->next) {
+		path = text_of(c, "path");
+		printf("%s%s%s\n", path, text_of(c, "help")[0] ? ": " : "", text_of(c, "help"));
+		if ((part = json_get(c, "settings")))
+			printf(" settings\n");
+		for (n = part ? part->child : NULL; n; n = n->next) {
+			print_item(path, n, 1);
+			print_help_text(n);
+		}
+		if ((part = json_get(c, "status")))
+			printf(" status\n");
+		for (n = part ? part->child : NULL; n; n = n->next) {
+			print_item(path, n, 0);
+			print_help_text(n);
+		}
+		if ((part = json_get(c, "actions")))
+			printf(" actions\n");
+		for (n = part ? part->child : NULL; n; n = n->next) {
+			print_item(path, n, 0);
+			print_help_text(n);
+			for (a = json_get(n, "args") ? json_get(n, "args")->child : NULL; a; a = a->next) {
+				printf("    ");
+				print_item("", a, 1);
+			}
+		}
+	}
+}
+
+static int print_answer(const json_node_t *answer)
+{
+	const json_node_t *n, *v;
+
+	if (strcmp(text_of(answer, "ok"), "true")) {
+		if (!raw)
+			fprintf(stderr, "%s: %s\n", text_of(answer, "error"), text_of(answer, "reason"));
+		return 1;
+	}
+	if (raw)
+		return 0;
+	if (json_get(answer, "program")) {
+		printf("%s %s, protocol %s, process %s\n", text_of(answer, "program"), text_of(answer, "version"),
+		       text_of(answer, "protocol"), text_of(answer, "pid"));
+		for (n = json_get(answer, "components") ? json_get(answer, "components")->child : NULL; n; n = n->next)
+			printf(" %s\n", n->text);
+	} else if (json_get(answer, "components")) {
+		print_list(answer);
+	}
+	if ((v = json_get(answer, "value"))) {
+		print_value(v);
+		printf("\n");
+	}
+	for (n = json_get(answer, "values") ? json_get(answer, "values")->child : NULL; n; n = n->next) {
+		printf("%s = ", n->key);
+		print_value(n);
+		printf("\n");
+	}
+	if ((v = json_get(answer, "result"))) {
+		print_value(v);
+		printf("\n");
+	}
+	for (n = json_get(answer, "notice") ? json_get(answer, "notice")->child : NULL; n; n = n->next)
+		fprintf(stderr, "%s\n", n->text);
+	return 0;
+}
+
+/* Print events until the program ends or the user stops */
+static int watch(void)
+{
+	struct timeval forever = { 0, 0 };
+	const json_node_t *n;
+	char *text;
+
+	setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &forever, sizeof(forever));
+	while ((text = next_line())) {
+		if (raw) {
+			printf("%s\n", text);
+		} else if (read_json(text) == 0) {
+			n = nodes;
+			if (!strcmp(text_of(n, "event"), "synced")) {
+				printf("--\n");
+			} else {
+				printf("%s  %s", text_of(n, "t"), text_of(n, "addr"));
+				if (json_get(n, "value")) {
+					printf(" = ");
+					print_value(json_get(n, "value"));
+				} else {
+					printf("  %s", text_of(n, "event"));
+				}
+				printf("\n");
+			}
+		}
+		fflush(stdout);
+	}
+	fprintf(stderr, "The program has closed the connection.\n");
+	return 2;
+}
+
+/* Lines from standard input as requests, one answer for each */
+static int run_raw(void)
+{
+	char *request = NULL;
+	size_t size = 0;
+	ssize_t len;
+
+	raw = 1;
+	while ((len = getline(&request, &size, stdin)) > 0) {
+		/* there is no answer to an empty line */
+		if (strspn(request, "\r\n") == (size_t)len)
+			continue;
+		if (send_text(request, len) < 0 || (request[len - 1] != '\n' && send_text("\n", 1) < 0) || !next_message()) {
+			free(request);
+			return 2;
+		}
+	}
+	free(request);
+	return 0;
+}
+
+/* The programs that have a socket in the runtime directory */
+static int show_programs(void)
+{
+	char dir[400], path[700];
+	struct dirent **names;
+	const json_node_t *answer;
+	int n, i, found = 0;
+	size_t len;
+
+	runtime_dir(dir, sizeof(dir));
+	n = scandir(dir, &names, NULL, alphasort);
+	for (i = 0; i < n; i++) {
+		len = strlen(names[i]->d_name);
+		if (len > 5 && !strcmp(names[i]->d_name + len - 5, ".sock")) {
+			snprintf(path, sizeof(path), "%s/%s", dir, names[i]->d_name);
+			line_len = line_used = 0;
+			if (connect_to(path) == 0) {
+				names[i]->d_name[len - 5] = '\0';
+				if (send_text("{\"op\":\"hello\"}\n", 15) == 0 && (answer = next_message()) && !raw)
+					printf("%-24s %s %s, process %s\n", names[i]->d_name, text_of(answer, "program"),
+					       text_of(answer, "version"), text_of(answer, "pid"));
+				close(sock);
+				found++;
+			}
+		}
+		free(names[i]);
+	}
+	if (n >= 0)
+		free(names);
+	if (!found)
+		fprintf(stderr, "No program with a control socket in %s.\n", dir);
+	return found ? 0 : 1;
+}
+
+/* "<name>=<value>" arguments as the members of an object */
+static int add_pairs(json_out_t *out, const char *key, char **argv, int argc)
+{
+	char *eq;
+	int i;
+
+	json_open(out, key, '{');
+	for (i = 0; i < argc; i++) {
+		eq = strchr(argv[i], '=');
+		if (!eq || eq == argv[i]) {
+			fprintf(stderr, "'%s': <name>=<value> expected\n", argv[i]);
+			return -EINVAL;
+		}
+		*eq = '\0';
+		json_string(out, argv[i], eq + 1);
+	}
+	json_close(out, '}');
+	return 0;
+}
+
+int main(int argc, char *argv[])
+{
+	static const struct option options[] = {
+		{ "help", no_argument, NULL, 'h' },
+		{ "json", no_argument, NULL, 'j' },
+		{ NULL, 0, NULL, 0 }
+	};
+	json_out_t out = { 0 };
+	const json_node_t *answer;
+	const char *name = argv[0], *command, *addr;
+	char *end;
+	double every;
+	int c, rc;
+
+	while ((c = getopt_long(argc, argv, "+hj", options, NULL)) >= 0) {
+		if (c == 'h') {
+			print_help(name);
+			return 0;
+		}
+		if (c != 'j')
+			return 2;
+		raw = 1;
+	}
+	argc -= optind;
+	argv += optind;
+	if (argc == 0)
+		return show_programs();
+	if (argc == 1) {
+		fprintf(stderr, "A command is missing, see --help.\n");
+		return 2;
+	}
+	command = argv[1];
+	addr = (argc > 2) ? argv[2] : NULL;
+
+	json_open(&out, NULL, '{');
+	json_string(&out, "op", !strcmp(command, "watch") ? "subscribe" : command);
+	if (addr)
+		json_string(&out, "addr", addr);
+	rc = 0;
+	if (!strcmp(command, "hello") || !strcmp(command, "raw")) {
+		if (argc != 2)
+			rc = -EINVAL;
+	} else if (!strcmp(command, "list") || !strcmp(command, "get")) {
+		if (argc > 3)
+			rc = -EINVAL;
+	} else if (!strcmp(command, "set") && argc == 4 && strchr(addr, '.')) {
+		json_string(&out, "value", argv[3]);
+	} else if (!strcmp(command, "set") && argc >= 4 && !strchr(addr, '.')) {
+		rc = add_pairs(&out, "values", argv + 3, argc - 3);
+	} else if (!strcmp(command, "do") && argc >= 3) {
+		rc = add_pairs(&out, "args", argv + 3, argc - 3);
+	} else if (!strcmp(command, "watch") && argc <= 4) {
+		if (argc == 4) {
+			every = strtod(argv[3], &end);
+			if (end == argv[3] || *end || !(every >= 0.0))
+				rc = -EINVAL;
+			json_number(&out, "every", every);
+		}
+	} else {
+		rc = -EINVAL;
+	}
+	json_close(&out, '}');
+	json_newline(&out);
+	if (rc < 0 || out.nomem) {
+		fprintf(stderr, "Wrong command, see --help.\n");
+		return 2;
+	}
+
+	rc = connect_to(argv[0]);
+	if (rc < 0) {
+		fprintf(stderr, "No connection to %s: %s\n", argv[0], strerror(-rc));
+		return 2;
+	}
+	if (!strcmp(command, "raw")) {
+		rc = run_raw();
+	} else if (send_text(out.text, out.len) < 0 || !(answer = next_message())) {
+		rc = 2;
+	} else {
+		rc = print_answer(answer);
+		if (rc == 0 && !strcmp(command, "watch"))
+			rc = watch();
+	}
+	json_free(&out);
+	free(line);
+	free(nodes);
+	close(sock);
+	return rc;
+}

@@ -139,7 +139,8 @@ static char *skip_number(char *p)
 /* A number or word ends where the next character of the structure stands, which is still to be
  * read when the text gets its end: it is kept here */
 typedef struct reader {
-	json_doc_t	*doc;
+	json_node_t	*nodes;
+	size_t		used, max;
 	char		*p;
 	char		next;		/* the character at p, if it was overwritten, else 0 */
 } reader_t;
@@ -178,9 +179,9 @@ static int read_value(reader_t *r, const char *key, int depth, json_node_t **res
 	char *end, close;
 	int rc;
 
-	if (r->doc->nodes == JSON_MAX_NODES || depth > JSON_MAX_DEPTH)
+	if (r->used == r->max || depth > JSON_MAX_DEPTH)
 		return -E2BIG;
-	node = &r->doc->node[r->doc->nodes++];
+	node = &r->nodes[r->used++];
 	memset(node, 0, sizeof(*node));
 	node->key = key;
 	*result = node;
@@ -251,13 +252,22 @@ static int read_value(reader_t *r, const char *key, int depth, json_node_t **res
 	}
 }
 
-int json_parse(json_doc_t *doc, char *text)
+size_t json_count_nodes(const char *text)
 {
-	reader_t r = { doc, text, 0 };
+	size_t n = 1;
+
+	/* a value is at the start or behind one of these */
+	for (; *text; text++)
+		n += *text == ',' || *text == ':' || *text == '[';
+	return n;
+}
+
+int json_parse(json_node_t *nodes, size_t max_nodes, char *text)
+{
+	reader_t r = { .nodes = nodes, .max = max_nodes, .p = text };
 	json_node_t *top;
 	int rc;
 
-	doc->nodes = 0;
 	rc = read_value(&r, NULL, 0, &top);
 	if (rc < 0)
 		return rc;

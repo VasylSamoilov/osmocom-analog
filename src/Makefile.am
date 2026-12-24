@@ -82,6 +82,7 @@ SUBDIRS += \
 	mate \
 	recalibrate \
 	osmoconvert \
+	osmoctl \
 	sdrbackend
 
 if HAVE_ALSA

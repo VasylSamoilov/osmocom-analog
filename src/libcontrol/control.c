@@ -20,6 +20,7 @@
 
 #define MAX_CLIENTS	16
 #define MAX_LINE	65536		/* a request (bytes) */
+#define MAX_NODES	512		/* values in a request */
 #define MAX_OUTPUT	(4 << 20)	/* what a client has not taken yet (bytes) */
 #define MAX_REQUESTS	16		/* of one client in one pass */
 #define POLL_INTERVAL	0.005		/* the sockets are looked at this often (s) */
@@ -925,12 +926,12 @@ static void do_unsubscribe(client_t *client, const json_node_t *request, const c
 
 static void serve_request(client_t *client, char *line, double now)
 {
-	static json_doc_t doc;
-	const json_node_t *request = &doc.node[0], *node;
+	static json_node_t nodes[MAX_NODES];
+	const json_node_t *request = &nodes[0], *node;
 	const char *op, *addr;
 	int rc;
 
-	rc = json_parse(&doc, line);
+	rc = json_parse(nodes, MAX_NODES, line);
 	if (rc < 0 || request->type != JSON_OBJECT) {
 		answer_error(&client->out, NULL, rc < 0 ? rc : EINVAL, "one JSON object per line expected");
 		return;

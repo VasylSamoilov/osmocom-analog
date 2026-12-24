@@ -169,6 +169,7 @@ AC_CONFIG_FILES([src/liblogging/Makefile
     src/libsca/Makefile
     src/recalibrate/Makefile
     src/osmoconvert/Makefile
+    src/osmoctl/Makefile
     src/sdrbackend/Makefile
     src/test/Makefile
     src/Makefile
