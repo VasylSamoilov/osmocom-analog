@@ -1468,6 +1468,18 @@ test_lte_cell_LDADD = \
 	-lm
 
 if HAVE_SDR
+noinst_PROGRAMS += test_rds_charset
+CHECK_RUNS += test_rds_charset
+
+test_rds_charset_SOURCES = test_rds_charset.c ../radio/rds_tables.c
+
+test_rds_charset_LDADD = \
+	$(top_builddir)/src/liblogging/liblogging.a \
+	$(top_builddir)/src/libtime/libtime.a \
+	$(LIBOSMOCC_LIBS) \
+	$(LIBOSMOCORE_LIBS) \
+	-lm
+
 noinst_PROGRAMS += test_radio_control
 CHECK_RUNS += test_radio_control
 

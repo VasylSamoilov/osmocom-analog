@@ -307,7 +307,7 @@ static void test_paging(void)
 	check(strstr(run("tx/ch1/rds.page", "\"to\":\"7\",\"type\":\"tone\""), "\"msg\":1}") && !strcmp(get("tx/ch1/rds/queue.waiting"), "1")
 	   && !strcmp(get("tx/ch0/rds/queue.taken"), "3"), "the second station has a queue of its own");
 	on_air(9.0, 0.0);
-	check(call(200078, "R\221dio $1 A") >= 1, "the text arrives in the code of the pager");
+	check(call(200078, "R\221dio \2531 A") >= 1, "the text arrives in the code of the pager");
 	check(call(5, "0123456789") == 1 && !call(6, "never"), "the digits arrive, the cancelled one does not");
 
 	check(refused(page("\"to\":\"1000000\""), "ERANGE"), "an address out of range is refused");
