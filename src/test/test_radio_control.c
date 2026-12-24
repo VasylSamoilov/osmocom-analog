@@ -244,6 +244,9 @@ static void test_two_way(void)
 	check(refused(set("tx/ch0.freq", "2000000000"), "too high") && tx.frequency == 100e6, "refused with the reason");
 	check(ok(set("tx/ch0.freq", "102000000")) && tx.frequency == 102e6, "the transmitter tuned");
 	radio_control_set_tune(NULL);
+	check(ok(set("rx/ch0/receiver.deemphasis", "750")) && !strcmp(get("rx/ch0/receiver.deemphasis"), "750") && rx.emphasis && rx.rx_time_constant_us == 750.0
+	   && ok(set("rx/ch0/receiver.deemphasis", "0")) && !rx.emphasis, "de-emphasis 750 us, and none");
+	check(refused(set("rx/ch0/receiver.deemphasis", "-1"), "ERANGE"), "no negative one");
 	check(refused(set("rx/ch0/record.on", "true"), "EINVAL"), "no recording without a squelch");
 	check(refused(set("rx/ch0/receiver.stereo", "\"mono\""), "EINVAL"), "no stereo mode without stereo");
 	check(ok(set("tx/ch0/subaudible.ctcss", "100")) && ok(set("tx/ch0/subaudible.mode", "\"ctcss\""))
@@ -608,6 +611,84 @@ static void test_paging(void)
 	paging = 0;
 }
 
+/*
+ * What is changed while the program runs gives the same samples as a station that was started so
+ */
+
+typedef struct tapped {
+	sample_t	audio[2][48000];
+	int		n;
+} tapped_t;
+
+static void tap(void *arg, int audio, sample_t **samples, int num)
+{
+	tapped_t *t = arg;
+
+	if (!audio || t->n + num > 48000)
+		return;
+	memcpy(t->audio[0] + t->n, samples[0], num * sizeof(sample_t));
+	memcpy(t->audio[1] + t->n, samples[1] ? samples[1] : samples[0], num * sizeof(sample_t));
+	t->n += num;
+}
+
+static int station(radio_t *radio, int send, int stereo, double emphasis, int cycle)
+{
+	radio_opts_t opts;
+	int samplerate = stereo ? 480000 : 48000;
+
+	radio_opts_init(&opts);
+	opts.tx = send;
+	opts.rx = !send;
+	opts.tx_ctl.always = 1;
+	opts.tx_test_signal = cycle;
+	return radio_init(radio, samplerate * BLOCK_S, samplerate, 100e6, NULL, send ? NULL : "/dev/null", NULL, NULL, MODULATION_FM,
+			  stereo ? 15000.0 : 3000.0, stereo ? 75000.0 : 2500.0, 1.0, emphasis, 1.0, stereo, 0, 0, 0, 0, 0, 0, 0, &opts);
+}
+
+/* a receiver started with one time constant and switched to another, and one started with that */
+static void compare_deemphasis(int stereo, double from, double to)
+{
+	static radio_t sender, switched, started;
+	static tapped_t a, b;
+	static float iq[2 * 48000];
+	int num = (stereo ? 480000 : 48000) * BLOCK_S, i, n;
+	char what[100];
+
+	if (station(&sender, 1, stereo, 50.0, 0) < 0 || station(&switched, 0, stereo, from, 0) < 0 || station(&started, 0, stereo, to, 0) < 0) {
+		check(0, "stations");
+		return;
+	}
+	a.n = b.n = 0;
+	switched.rx_tap = started.rx_tap = tap;
+	switched.rx_tap_arg = &a;
+	started.rx_tap_arg = &b;
+	radio_set_deemphasis(&switched, to);
+	for (i = 0; i < 0.8 / BLOCK_S; i++) {
+		static float copy[2 * 48000];
+
+		n = radio_tx(&sender, iq, num);
+		memcpy(copy, iq, sizeof(float) * 2 * n);
+		radio_rx(&switched, iq, n);
+		radio_rx(&started, copy, n);
+	}
+	snprintf(what, sizeof(what), "%s: de-emphasis %.0f us changed to %.0f us", stereo ? "stereo" : "two-way", from, to);
+	check(a.n > 30000 && a.n == b.n && !memcmp(&a, &b, sizeof(a)) && switched.rx_level_gain == started.rx_level_gain
+	   && switched.rx_sql.k_audio == started.rx_sql.k_audio, what);
+	radio_exit(&sender);
+	radio_exit(&switched);
+	radio_exit(&started);
+}
+
+static void test_changes(void)
+{
+	printf("Changed while running or started so:\n");
+	compare_deemphasis(0, 50.0, 750.0);
+	compare_deemphasis(0, 50.0, 0.0);
+	compare_deemphasis(0, 0.0, 50.0);
+	compare_deemphasis(1, 50.0, 75.0);
+	compare_deemphasis(1, 75.0, 0.0);
+}
+
 int main(void)
 {
 	logging_init();
@@ -617,6 +698,7 @@ int main(void)
 	test_two_way();
 	test_broadcast();
 	test_paging();
+	test_changes();
 	fm_exit();
 	am_exit();
 	printf("\n%s\n", fails ? "FAILED" : "all passed");

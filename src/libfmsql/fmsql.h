@@ -53,6 +53,7 @@ typedef struct fmsql {
 	fmsql_cfg_t	cfg;
 	fmsql_status_t	st;
 	iir_filter_t	hp, lp;
+	double		audio_bw;
 	double		k_audio;	/* the audio band's noise per noise band power (the f^2 shape) */
 	double		s_ref;		/* the standard test modulation's power (deviation units) */
 	int		blk_len, blk_n;
@@ -70,6 +71,8 @@ int fmsql_cfg_check(const fmsql_cfg_t *c, const char **bad);
  * tau_us: the receiver's de-emphasis (0: none; 1 at 1 kHz, as two-way receivers are): the audio
  * noise is shaped by it; -EINVAL if no noise band fits between them (500 Hz at least) */
 int fmsql_init(fmsql_t *s, double fs, double audio_bw, double chan_flat, double tau_us);
+/* the receiver's de-emphasis has changed */
+void fmsql_set_deemphasis(fmsql_t *s, double tau_us);
 void fmsql_exit(fmsql_t *s);
 int fmsql_apply(fmsql_t *s, const fmsql_cfg_t *c);
 void fmsql_get_cfg(const fmsql_t *s, fmsql_cfg_t *c);

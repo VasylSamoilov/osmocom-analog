@@ -91,7 +91,7 @@ typedef struct receiver_cfg {
 	double	blend_stereo, blend_mono, blend_hf_mono, blend_attack, blend_release;
 	double	soft_mute;
 	int	afc;
-	double	afc_time, afc_max;
+	double	afc_time, afc_max, deemphasis;
 } receiver_cfg_t;
 
 /* in the order of RX_STEREO_* */
@@ -116,6 +116,7 @@ static const setting_t receiver_settings[] = {
 	  .help = "follow the frequency of the carrier" },
 	RECEIVER_DOUBLE(afc_time, 0.1, 10.0, " s", "time constant of the frequency measurement"),
 	RECEIVER_DOUBLE(afc_max, 100.0, 50000.0, " Hz", "the largest correction"),
+	RECEIVER_DOUBLE(deemphasis, 0.0, 1000.0, " us", "time constant: 75 in North America, 50 elsewhere, 750 land mobile, 0: none; what is sent keeps that of the start"),
 	{ .name = NULL }
 };
 
@@ -142,6 +143,7 @@ static void receiver_get_cfg(void *obj, void *cfg)
 	c->afc = radio->afc.enabled;
 	c->afc_time = fmax(radio->afc.time_constant_s, 0.1);
 	c->afc_max = radio->afc.max_correction_hz;
+	c->deemphasis = radio->rx_time_constant_us;
 }
 
 static int receiver_apply(void *obj, const void *cfg, char *why, size_t len)
@@ -187,6 +189,8 @@ static int receiver_apply(void *obj, const void *cfg, char *why, size_t len)
 		radio_afc_set_max_correction(radio, c->afc_max);
 	if (c->afc != old.afc)
 		radio_afc_enable(radio, c->afc);
+	if (c->deemphasis != old.deemphasis)
+		radio_set_deemphasis(radio, c->deemphasis);
 	return 0;
 }
 

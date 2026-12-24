@@ -67,10 +67,25 @@ static double iir_h2(const iir_filter_t *f, double hz, double fs)
 	return pow(h2, f->iter);
 }
 
+void fmsql_set_deemphasis(fmsql_t *s, double tau_us)
+{
+	double f, num = 0.0, den = 0.0, df = 10.0;
+	double wt = 2.0 * M_PI * tau_us * 1e-6, d1k = 1.0 + (wt * 1000.0) * (wt * 1000.0);
+
+	/* the FM noise (density ~ f^2): in the audio band (after the de-emphasis, 1 at 1 kHz) per
+	 * what the band filters pass (measured against the received SINAD: within 0.3 dB from 30
+	 * down to 8 dB without emphasis) */
+	for (f = df / 2.0; f < s->fs / 2.0; f += df) {
+		den += f * f * iir_h2(&s->hp, f, s->fs) * iir_h2(&s->lp, f, s->fs);
+		if (f >= FMSQL_AUDIO_LO && f < s->audio_bw)
+			num += f * f * d1k / (1.0 + (wt * f) * (wt * f));
+	}
+	s->k_audio = num / den;
+}
+
 int fmsql_init(fmsql_t *s, double fs, double audio_bw, double chan_flat, double tau_us)
 {
-	double lo = audio_bw + 800.0, hi = chan_flat, f, num = 0.0, den = 0.0, df = 10.0;
-	double wt = 2.0 * M_PI * tau_us * 1e-6, d1k = 1.0 + (wt * 1000.0) * (wt * 1000.0);
+	double lo = audio_bw + 800.0, hi = chan_flat;
 
 	memset(s, 0, sizeof(*s));
 	s->fs = fs;
@@ -83,15 +98,8 @@ int fmsql_init(fmsql_t *s, double fs, double audio_bw, double chan_flat, double 
 	iir_lowpass_init(&s->lp, hi, (int)fs, FMSQL_ITER);
 	s->st.band_lo = lo;
 	s->st.band_hi = hi;
-	/* the FM noise (density ~ f^2): in the audio band (after the de-emphasis, 1 at 1 kHz) per
-	 * what the band filters pass (measured against the received SINAD: within 0.3 dB from 30
-	 * down to 8 dB without emphasis; 1 dB low at 50 us before the de-emphasis was in it) */
-	for (f = df / 2.0; f < fs / 2.0; f += df) {
-		den += f * f * iir_h2(&s->hp, f, fs) * iir_h2(&s->lp, f, fs);
-		if (f >= FMSQL_AUDIO_LO && f < audio_bw)
-			num += f * f * d1k / (1.0 + (wt * f) * (wt * f));
-	}
-	s->k_audio = num / den;
+	s->audio_bw = audio_bw;
+	fmsql_set_deemphasis(s, tau_us);
 	s->s_ref = FMSQL_REF * FMSQL_REF / 2.0;
 	s->blk_len = (int)(FMSQL_BLOCK_S * fs);
 	if (s->blk_len < 1)

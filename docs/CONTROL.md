@@ -101,7 +101,7 @@ only its stations. `osmo-sdr-backend` also has:
 | component | what |
 |---|---|
 | `sdr/rx/ch<n>`, `sdr/tx/ch<n>` | `freq`, the station's frequency on the air: `set` tunes the SDR while it runs; a station with both directions moves with both. Not with several stations, on an SDR backend or on rpitx |
-| `sdr/rx/ch<n>/receiver` | stereo mode and blend, soft mute, AFC; level, carrier to noise, pilot |
+| `sdr/rx/ch<n>/receiver` | stereo mode and blend, soft mute, AFC, de-emphasis (what is sent keeps the pre-emphasis of the start); level, carrier to noise, pilot |
 | `sdr/rx/ch<n>/squelch` | the noise squelch (mono FM) or carrier squelch (AM) |
 | `sdr/rx/ch<n>/subaudible`, `sdr/tx/ch<n>/subaudible` | CTCSS tone or DCS code: what opens the receiver, what it hears, what is sent |
 | `sdr/rx/ch<n>/record` | a recording of each received message |

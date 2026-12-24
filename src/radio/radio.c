@@ -2973,9 +2973,94 @@ static void radio_txlim_process(radio_txlim_t *l, sample_t *s0, sample_t *s1, in
 	}
 }
 
+/* What a pre-emphasis adds at 1 kHz */
+static double radio_preemphasis_gain_1k(double time_constant_us)
+{
+	double wt = 2.0 * M_PI * 1000.0 * time_constant_us / 1e6;
+
+	return (time_constant_us > 0.0) ? sqrt(1.0 + wt * wt) : 1.0;
+}
+
+/* RX: the de-emphasis restores the flat response, a DC filter before it */
+static void radio_deemphasis_init(radio_t *radio, double time_constant_us)
+{
+	int i;
+
+	for (i = 0; i < (radio->stereo ? 2 : 1); i++) {
+		if (fm_fast_math_enabled()) {
+			init_emphasis_fast(&radio->fm_emphasis_fast_rx[i], radio->signal_samplerate, time_constant_us / 1e6, 12000.0);
+			/* 30 Hz cutoff - low enough to preserve bass */
+			init_dc_filter_fast(&radio->rx_dc_filter[i], radio->signal_samplerate, DC_CUTOFF);
+		} else
+			init_emphasis(&radio->fm_emphasis_rx[i], radio->signal_samplerate, timeconstant2cutoff(time_constant_us), DC_CUTOFF, radio->audio_bandwidth);
+	}
+	radio->rx_time_constant_us = time_constant_us;
+}
+
+/* two-way: the de-emphasis and the audio band at 1 kHz taken out (the fast one is 1 at DC: -0.4 dB at 1 kHz for
+ * 50 us), so the reference comes back at its level; measured on a copy */
+static void radio_two_way_gain(radio_t *radio)
+{
+	int n = (int)(radio->signal_samplerate * 0.2), k;
+	sample_t *t = malloc(sizeof(*t) * n);
+	double peak = 0.0;
+
+	if (!t)
+		return;
+	for (k = 0; k < n; k++)
+		t[k] = sin(2.0 * M_PI * 1000.0 * k / radio->signal_samplerate);
+	if (radio->emphasis && fm_fast_math_enabled()) {
+		emphasis_fast_t e = radio->fm_emphasis_fast_rx[0];
+
+		de_emphasis_fast(&e, t, n);
+	} else if (radio->emphasis) {
+		emphasis_t e = radio->fm_emphasis_rx[0];
+
+		de_emphasis(&e, t, n);
+	}
+	if (radio->rx_audio_lp_on) {
+		iir_filter_t f = radio->rx_audio_lp;
+
+		iir_process(&f, t, n);
+	}
+	for (k = n / 2; k < n; k++)
+		if (fabs(t[k]) > peak)
+			peak = fabs(t[k]);
+	free(t);
+	if (peak > 0.1) {
+		radio->rx_level_gain = 1.0 / radio->tx_level_gain / peak;
+		LOGP(DRADIO, LOGL_INFO, "Two-way: the de-emphasis and audio band are %+.2f dB at 1 kHz, taken out\n", 20.0 * log10(peak));
+	}
+}
+
+void radio_set_deemphasis(radio_t *radio, double time_constant_us)
+{
+	radio->emphasis = 0;
+	radio->rx_time_constant_us = 0.0;
+	if (time_constant_us > 0.0) {
+		radio_deemphasis_init(radio, time_constant_us);
+		radio->emphasis = 1;
+	}
+	/* broadcast levels: the volume includes the emphasis at 1 kHz */
+	if (!radio->scaled)
+		radio->rx_volume = radio->volume_given * fmin(1.0, radio->audio_budget / (radio->audio_matrix_peak * radio_preemphasis_gain_1k(time_constant_us)));
+	if (radio->rx_sql_init)
+		fmsql_set_deemphasis(&radio->rx_sql, radio->rx_time_constant_us);
+	if (radio->two_way) {
+		/* the filter kept what it had received: the gain is measured from rest */
+		iir_filter_t kept = radio->rx_audio_lp;
+
+		if (radio->rx_audio_lp_on)
+			iir_lowpass_init(&radio->rx_audio_lp, radio->audio_bandwidth, radio->signal_samplerate, 4);
+		radio_two_way_gain(radio);
+		radio->rx_audio_lp = kept;
+	}
+}
+
 int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency, const char *tx_wave_file, const char *rx_wave_file, const char *tx_audiodev, const char *rx_audiodev, enum modulation modulation, double bandwidth, double deviation, double modulation_index, double time_constant_us, double volume, int stereo, int rds, int rds2, int rds_debug, int rds_verbose, int am_compandor, int fm_compandor, int rds_force_rbds, const radio_opts_t *opts)
 {
 	int rc = -EINVAL;
+	double budget = 1.0, matrix_peak = 1.0;
 	double clip_level = 1.0;  /* clipper threshold, reduced for pilot/RDS headroom */
 	double volume_given;	/* -v as given (two-way: no broadcast volume scaling) */
 
@@ -3013,7 +3098,7 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 		double pilot_level = 0.0;
 		double rds_level = 0.0;
 		double audio_matrix_peak = 1.0;  /* mono FM: full scale */
-		double preemph_gain_1k = 1.0;    /* no emphasis: unity */
+		double preemph_gain_1k;
 		double audio_budget, volume_scale;
 		double sca_total = 0.0, bonus = 0.0;
 		int k;
@@ -3046,11 +3131,7 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 		}
 
 		/* Pre-emphasis gain at 1 kHz reference tone */
-		if (time_constant_us > 0.0) {
-			double tau = time_constant_us / 1e6;
-			double omega_1k = 2.0 * M_PI * 1000.0;
-			preemph_gain_1k = sqrt(1.0 + (omega_1k * tau) * (omega_1k * tau));
-		}
+		preemph_gain_1k = radio_preemphasis_gain_1k(time_constant_us);
 
 		/* SCA subcarriers take their injection from the main programme; with --sca-overmod
 		 * the total may rise 0.5 % per 1 % of the subcarriers' injection (RDS included, it
@@ -3091,6 +3172,8 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 		/* Layer 2: Scale volume so 1kHz reference stays below clip threshold.
 		 * This means clipper only activates on HF peaks from pre-emphasis. */
 		volume_scale = audio_budget / (audio_matrix_peak * preemph_gain_1k);
+		budget = audio_budget;
+		matrix_peak = audio_matrix_peak;
 
 		if (volume_scale < 1.0) {
 			LOGP(DRADIO, LOGL_NOTICE,
@@ -3125,6 +3208,8 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 	radio->buffer_size = buffer_size;
 	radio->volume = volume;
 	radio->volume_given = volume_given;
+	radio->audio_budget = budget;
+	radio->audio_matrix_peak = matrix_peak;
 	radio->clip_level = clip_level;
 	radio->stereo = stereo;
 	radio->rx_input_snr_db = -1.0;
@@ -3233,6 +3318,7 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 	 * given (not broadcast FM's scaling by the pre-emphasis at 1 kHz: -0.4 dB at 50 us) */
 	if (radio->scaled)
 		radio->volume = radio->volume_given;
+	radio->rx_volume = radio->volume;
 	radio->tx_level_gain = radio->am_broadcast ? RADIO_AMB_REF_FRACTION / RADIO_AMB_REF_LEVEL :
 			       radio->two_way ? RADIO_REF_FRACTION / RADIO_REF_LEVEL : 1.0;
 	radio->tx_live_gain = radio->tx_level_gain;
@@ -3649,26 +3735,9 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 			radio->emphasis = 1;
 			LOGP(DRADIO, LOGL_INFO, "Using emphasis cut-off at %.0f Hz.\n", timeconstant2cutoff(time_constant_us));
 		}
-	/* init emphasis */
-	if (radio->emphasis) {
-		double tau = time_constant_us / 1e6;
-		/* TX: the pre-emphasis is in the audio-rate FIR (radio_txf);
-		 * here the RX de-emphasis (restores the flat response) */
-		if (fm_fast_math_enabled()) {
-			init_emphasis_fast(&radio->fm_emphasis_fast_rx[0], radio->signal_samplerate, tau, 12000.0);
-			/* Initialize RX DC blocking filter (30 Hz cutoff - low enough to preserve bass) */
-			init_dc_filter_fast(&radio->rx_dc_filter[0], radio->signal_samplerate, DC_CUTOFF);
-			if (radio->stereo) {
-				init_emphasis_fast(&radio->fm_emphasis_fast_rx[1], radio->signal_samplerate, tau, 12000.0);
-				init_dc_filter_fast(&radio->rx_dc_filter[1], radio->signal_samplerate, DC_CUTOFF);
-			}
-		} else {
-			init_emphasis(&radio->fm_emphasis_rx[0], radio->signal_samplerate, timeconstant2cutoff(time_constant_us), DC_CUTOFF, radio->audio_bandwidth);
-			if (radio->stereo) {
-				init_emphasis(&radio->fm_emphasis_rx[1], radio->signal_samplerate, timeconstant2cutoff(time_constant_us), DC_CUTOFF, radio->audio_bandwidth);
-			}
-		}
-	}
+	/* TX: the pre-emphasis is in the audio-rate FIR (radio_txf) */
+	if (radio->emphasis)
+		radio_deemphasis_init(radio, time_constant_us);
 	/* two-way FM RX: the audio band (-B), 8th order; its 1 kHz gain is taken out below with the
 	 * de-emphasis' */
 	if (radio->two_way && radio->modulation == MODULATION_FM && !radio->stereo) {
@@ -3676,41 +3745,7 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 		radio->rx_audio_lp_on = 1;
 	}
 	if (radio->two_way && radio->modulation == MODULATION_FM) {
-		/* two-way: the de-emphasis and the audio band at 1 kHz taken out (the fast one is 1 at
-		 * DC: -0.4 dB at 1 kHz for 50 us), so the reference comes back at its level; measured
-		 * on a copy */
-		{
-			int n = (int)(radio->signal_samplerate * 0.2), k;
-			sample_t *t = malloc(sizeof(*t) * n);
-			double peak = 0.0;
-
-			if (t) {
-				for (k = 0; k < n; k++)
-					t[k] = sin(2.0 * M_PI * 1000.0 * k / radio->signal_samplerate);
-				if (radio->emphasis && fm_fast_math_enabled()) {
-					emphasis_fast_t e = radio->fm_emphasis_fast_rx[0];
-
-					de_emphasis_fast(&e, t, n);
-				} else if (radio->emphasis) {
-					emphasis_t e = radio->fm_emphasis_rx[0];
-
-					de_emphasis(&e, t, n);
-				}
-				if (radio->rx_audio_lp_on) {
-					iir_filter_t f = radio->rx_audio_lp;
-
-					iir_process(&f, t, n);
-				}
-				for (k = n / 2; k < n; k++)
-					if (fabs(t[k]) > peak)
-						peak = fabs(t[k]);
-				free(t);
-				if (peak > 0.1) {
-					radio->rx_level_gain /= peak;
-					LOGP(DRADIO, LOGL_INFO, "Two-way: the de-emphasis and audio band are %+.2f dB at 1 kHz, taken out\n", 20.0 * log10(peak));
-				}
-			}
-		}
+		radio_two_way_gain(radio);
 	}
 		rc = fm_mod_init(&radio->fm_mod, radio->signal_samplerate, 0.0, 1.0);
 		if (rc < 0)
@@ -5761,12 +5796,12 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 	}
 
 	/* apply volume (multiply, not divide!) */
-	if (radio->volume != 1.0) {
+	if (radio->rx_volume != 1.0) {
 		for (i = 0; i < audio_num; i++)
-			samples[0][i] *= radio->volume;
+			samples[0][i] *= radio->rx_volume;
 		if (radio->stereo) {
 			for (i = 0; i < audio_num; i++)
-				samples[1][i] *= radio->volume;
+				samples[1][i] *= radio->rx_volume;
 		}
 	}
 

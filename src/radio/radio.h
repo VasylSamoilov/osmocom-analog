@@ -287,6 +287,10 @@ typedef struct radio {
 	double		tx_live_gain;		/* the live source's: the level gain, its scaler (-r) */
 	double		rx_level_gain;		/* deviation units -> audio */
 	double		tx_time_constant_us;	/* the pre-emphasis in use (0: none) */
+	double		rx_time_constant_us;	/* the de-emphasis in use (0: none) */
+	double		rx_volume;		/* of a receiver, by its de-emphasis */
+	double		audio_budget;		/* broadcast FM: the part of the deviation for the audio */
+	double		audio_matrix_peak;	/* its largest value at a volume of 1 */
 	double		volume_given;		/* -v as given */
 	double		ssb_pk, ssb_avg, ssb_floor;	/* two-way SSB RX: its AGC (radio_ssb_agc()) */
 	int		ssb_hold;
@@ -502,6 +506,8 @@ void rds_flip_rtplus_toggle(radio_t *radio);     /* key '3': flip item_toggle */
 void radio_set_forced_mono(radio_t *radio, int forced);
 void radio_set_stereo_mode(radio_t *radio, int mode);
 void radio_set_soft_mute(radio_t *radio, int on);
+/* De-emphasis of a FM receiver, 0: none */
+void radio_set_deemphasis(radio_t *radio, double time_constant_us);
 const char *radio_stereo_mode_name(int mode);
 void radio_set_rx_snr(radio_t *radio, double snr_db);
 
