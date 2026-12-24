@@ -987,11 +987,16 @@ static int flex_fragment_binary(const char *data, int blocking, int words_first,
 	return count;
 }
 
+/* 4095 characters in subframes of 22 words, with 4 words of block information and a long address */
+#define FLEX_MAX_FRAGMENTS	128
+
 static void flex_fragment_queue(flex_t *flex)
 {
 	flex_msg_t *msg, *next;
 	int max_chars, frag_count, i;
-	char *fragments[64]; /* max 64 fragments */
+	char *fragments[FLEX_MAX_FRAGMENTS];
+	/* with multiple transmission a message has one subframe */
+	int frame_words = flex_subframe_words(flex->num_transmissions);
 
 	/* Compute actual BIW count for this instance.
 	 * This determines how many frame words are consumed by BIW,
@@ -1023,7 +1028,7 @@ static void flex_fragment_queue(flex_t *flex)
 			 * For a Short Address with 1 BIW: 88-1-1-1 = 85 msg words,
 			 * 84 data words × 3 chars - 1 = 251 chars max. */
 			int addr_words = (msg->capcode >= FLEX_LONG_ADDR_MIN) ? 2 : 1;
-			int msg_words_avail = FLEX_WORDS_PER_FRAME - biw_count
+			int msg_words_avail = frame_words - biw_count
 					      - addr_words - 1; /* 1 vector */
 			max_chars = (msg_words_avail - 1) * 3 - 2;
 			if (max_chars > FLEX_MAX_CHARS_ALPHA)
@@ -1042,7 +1047,7 @@ static void flex_fragment_queue(flex_t *flex)
 			 * Data words hold 5 hex nibbles each.
 			 * Use initial fragment sizing (worst case = 2 headers). */
 			int addr_words = (msg->capcode >= FLEX_LONG_ADDR_MIN) ? 2 : 1;
-			int msg_words_avail = FLEX_WORDS_PER_FRAME - biw_count
+			int msg_words_avail = frame_words - biw_count
 					      - addr_words - 1; /* 1 vector */
 			int data_words = msg_words_avail - 2; /* 2 header words */
 			max_chars = data_words * 5;
@@ -1057,7 +1062,7 @@ static void flex_fragment_queue(flex_t *flex)
 			 * (for alpha encoding) or hex (for binary encoding).
 			 * The encoding mode is determined by secure_encoding. */
 			int addr_words = (msg->capcode >= FLEX_LONG_ADDR_MIN) ? 2 : 1;
-			int msg_words_avail = FLEX_WORDS_PER_FRAME - biw_count
+			int msg_words_avail = frame_words - biw_count
 					      - addr_words - 1; /* 1 vector */
 			if (msg->secure_encoding == 0) {
 				/* Alpha encoding: same sizing as alpha */
@@ -1107,7 +1112,7 @@ static void flex_fragment_queue(flex_t *flex)
 		if (msg->msg_type == FLEX_MSG_TYPE_HEX ||
 		    (msg->msg_type == FLEX_MSG_TYPE_SECURE && msg->secure_encoding == 1)) {
 			int addr_words = (msg->capcode >= FLEX_LONG_ADDR_MIN) ? 2 : 1;
-			int avail = FLEX_WORDS_PER_FRAME - biw_count - addr_words - 1; /* 1 vector */
+			int avail = frame_words - biw_count - addr_words - 1; /* 1 vector */
 
 			if (avail > FLEX_MAX_MSG_WORDS_HEX)
 				avail = FLEX_MAX_MSG_WORDS_HEX;
@@ -1117,10 +1122,10 @@ static void flex_fragment_queue(flex_t *flex)
 			/* HEX: 2 header words in the first fragment, 1 after; secure: 1 */
 			frag_count = flex_fragment_binary(msg->data, blocking,
 							  is_hex ? avail - 2 : avail - 1,
-							  avail - 1, fragments, 64);
+							  avail - 1, fragments, FLEX_MAX_FRAGMENTS);
 		} else {
 			frag_count = flex_fragment_message(msg->data, (int)msg->msg_type,
-							   max_chars, fragments, 64);
+							   max_chars, fragments, FLEX_MAX_FRAGMENTS);
 		}
 		if (frag_count <= 1) {
 			/* Fragmentation not needed or failed */
@@ -1813,7 +1818,7 @@ static int flex_phase_capacity(const flex_frame_params_t *params,
 	 * BIW, under-counts capacity) but safe. */
 
 	biw_count = flex_compute_biw_count(&pp);
-	cap = FLEX_WORDS_PER_FRAME - biw_count;
+	cap = flex_subframe_words(params->num_transmissions) - biw_count;
 
 	/* Reserve 1 word for system message vector at end of VF
 	 * (method (b)) — only in the phase carrying BIW101 */

@@ -41,6 +41,25 @@ static void check(const char *what, int length, int retransmit, int interval, in
 	printf("%s  %s: %d frames, expected %d\n", (frames == expected_frames) ? "ok  " : "FAIL", what, frames, expected_frames);
 }
 
+static void check_sent(const char *what, int length)
+{
+	char text[4001];
+	int frames = 0;
+
+	memset(text, 'A', length);
+	flex_msg_create(&flex, 1234567, FLEX_MSG_TYPE_HEX, text, length);
+	while (flex.msg_list && frames < 1000) {
+		flex_get_next_frame(&flex);
+		sample_clock_advance(15, 8);
+		frames++;
+	}
+	if (flex.msg_list)
+		fails++;
+	printf("%s  %s, %d times: %d frames\n", flex.msg_list ? "FAIL" : "ok  ", what, flex.num_transmissions, frames);
+	while (flex.msg_list)
+		flex_msg_destroy(flex.msg_list);
+}
+
 /* On to a frame of the hour, 0-1919 */
 static void go_to(uint32_t frame)
 {
@@ -84,6 +103,14 @@ int main(void)
 	check("two frames over the end of the hour", 800, 1, 10, 13);
 	check("half an hour and more", 40, 1, 1500, 1501);
 	check("an hour", 40, 1, 1920, 1921);
+
+	/* a subframe of 44, 29 or 22 words for a message */
+	flex.collapse = 1;
+	for (flex.num_transmissions = 2; flex.num_transmissions <= 4; flex.num_transmissions++) {
+		check_sent("multiple transmission, 40 digits", 40);
+		check_sent("multiple transmission, 800 digits", 800);
+		check_sent("multiple transmission, 4000 digits", 4000);
+	}
 
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;
