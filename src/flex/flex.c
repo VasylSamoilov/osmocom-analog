@@ -495,6 +495,7 @@ void flex_msg_destroy(flex_msg_t *msg)
 	}
 
 	/* destroy */
+	pages_remove(&msg->page);
 	free(msg);
 
 	/* update display */
@@ -789,9 +790,8 @@ int flex_tempgroup_enqueue(flex_t *flex, const uint64_t *capcodes,
 		     "len=%d pinned_abs=%u\n",
 		     slot, target_frame, flex_msg_type_name(msg_type),
 		     count, data_length, delivery_abs);
+		return pages_add(&msg->page, msg);
 	}
-
-	return 0;
 }
 
 /*
@@ -1205,6 +1205,8 @@ static void flex_fragment_queue(flex_t *flex)
 			/* Store whole-message signature on initial fragment */
 			if (i == 0)
 				frag->precomputed_sig = msg->precomputed_sig;
+			if (i == frag_count - 1)
+				pages_move(&frag->page, &msg->page, frag);
 		}
 
 		/* Destroy the original (now replaced by fragments) */
@@ -1556,6 +1558,38 @@ static void flex_destroy_all_fragments(flex_t *flex, const flex_msg_t *ref)
 	}
 }
 
+const flex_msg_t *flex_msg_state(const flex_msg_t *msg)
+{
+	return (msg->total_fragments > 1) ? flex_find_first_fragment(msg->flex, msg) : msg;
+}
+
+int flex_msg_under_way(const flex_msg_t *msg)
+{
+	const flex_msg_t *m = msg->flex->msg_list;
+
+	if (!flex_msg_state(msg))
+		return 1;
+	/* the head of the queue, in one of its four passes */
+	if (!msg->flex->network_mode)
+		return msg->flex->state == FLEX_STATE_MESSAGE && msg->flex->idle_count > 0 &&
+		       (m == msg || (msg->total_fragments > 1 && flex_same_fragmented_message(m, msg)));
+	if (msg->total_fragments <= 1)
+		return 0;
+	for (m = msg->flex->msg_list; m; m = m->next) {
+		if (flex_same_fragmented_message(m, msg) && m->fragment_sent)
+			return 1;
+	}
+	return 0;
+}
+
+void flex_msg_cancel(flex_msg_t *msg)
+{
+	if (msg->total_fragments > 1)
+		flex_destroy_all_fragments(msg->flex, msg);
+	else
+		flex_msg_destroy(msg);
+}
+
 /*
  * Post-transmission lifecycle: decide whether to retain a message for
  * retransmission or destroy it.
@@ -1596,6 +1630,8 @@ static void flex_destroy_all_fragments(flex_t *flex, const flex_msg_t *ref)
 static void flex_post_transmit(flex_t *flex, flex_msg_t *msg,
 			       uint32_t current_abs_frame)
 {
+	pages_sent(&msg->page);
+
 	/* Message types without R/N: always destroy, logged as the others (every message ends with TX_COMPLETE) */
 	if (!flex_msg_supports_retransmit(msg->msg_type)) {
 		LOGP(DFLEX, LOGL_INFO,
@@ -4143,6 +4179,7 @@ int flex_get_next_frame(flex_t *flex)
 
 			if (pass >= 3) {
 				/* All 4 passes done — destroy message */
+				pages_sent(&msg->page);
 				flex_msg_destroy(msg);
 				flex->idle_count = 4;
 			} else {
@@ -4377,6 +4414,7 @@ int flex_scan_or_loopback(flex_t *flex)
 					msg->polarity = flex->fixed_polarity;
 				if (flex->default_phase >= 0)
 					msg->phase = flex->default_phase;
+				pages_add(&msg->page, msg);
 				queued++;
 			}
 		}
@@ -4580,6 +4618,7 @@ int call_down_setup(int callref, const char *caller_id, enum number_type __attri
 				      message, strlen(message));
 		if (!msg)
 			return -CAUSE_INVALNUMBER;
+		pages_add(&msg->page, msg);
 	}
 
 	call_up_release(callref, CAUSE_NORMAL);

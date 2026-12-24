@@ -42,6 +42,8 @@ typedef struct pages_ops {
 /* All of these run in the main loop. Without pages_open() messages only get their number. */
 int pages_open(const char *network, const pages_ops_t *ops);
 int pages_add(page_t *page, void *msg);		/* returns the number of the message */
+/* The message is now another structure: it keeps its number and time */
+void pages_move(page_t *to, page_t *from, void *msg);
 void pages_sent(page_t *page);			/* one transmission is done */
 void pages_remove(page_t *page);
 void pages_close(void);

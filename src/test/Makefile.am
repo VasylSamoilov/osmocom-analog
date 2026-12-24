@@ -56,6 +56,7 @@ noinst_PROGRAMS = \
 	test_ermes_page \
 	test_flex_speed \
 	test_flex_repeat \
+	test_flex_page \
 	test_fir_window \
 	test_settings_list \
 	test_control \
@@ -82,6 +83,7 @@ CHECK_RUNS = \
 	test_ermes_page \
 	test_flex_speed \
 	test_flex_repeat \
+	test_flex_page \
 	test_fir_window \
 	test_dms \
 	test_settings_list \
@@ -521,7 +523,7 @@ test_pocsag_page_LDADD += \
 	$(RPITX_LIBS)
 endif
 
-test_flex_speed_SOURCES = test_flex_speed.c ../flex/page.c ../flex/flex.c ../flex/frame.c ../flex/scheduler.c ../flex/n_counter.c ../flex/biw_carousel.c ../flex/dsp.c ../flex/image.c
+test_flex_speed_SOURCES = test_flex_speed.c ../flex/page.c ../flex/page_control.c ../flex/flex.c ../flex/frame.c ../flex/scheduler.c ../flex/n_counter.c ../flex/biw_carousel.c ../flex/dsp.c ../flex/image.c
 
 test_flex_speed_LDADD = \
 	$(COMMON_LA) \
@@ -610,6 +612,55 @@ endif
 
 if HAVE_SDR
 test_flex_repeat_LDADD += \
+	$(top_builddir)/src/libsdr/libsdr.a \
+	$(top_builddir)/src/libchannels/libchannels.a \
+	$(top_builddir)/src/libam/libam.a \
+	$(top_builddir)/src/libfft/libfft.a \
+	$(UHD_LIBS) \
+	$(SOAPY_LIBS) \
+	$(RPITX_LIBS)
+endif
+
+test_flex_page_SOURCES = test_flex_page.c ../flex/page.c ../flex/page_control.c ../flex/flex.c ../flex/frame.c ../flex/scheduler.c ../flex/n_counter.c ../flex/biw_carousel.c ../flex/dsp.c ../flex/image.c
+
+test_flex_page_LDADD = \
+	$(COMMON_LA) \
+	$(top_builddir)/src/libpagercharset/libpagercharset.a \
+	$(top_builddir)/src/liboptions/liboptions.a \
+	$(top_builddir)/src/libmobile/libmobile.a \
+	$(top_builddir)/src/libtime/libtime.a \
+	$(top_builddir)/src/libam/libam.a \
+	$(top_builddir)/src/libfft/libfft.a \
+	$(top_builddir)/src/libdtmf/libdtmf.a \
+	$(top_builddir)/src/libtones/libtones.a \
+	$(top_builddir)/src/libdisplay/libdisplay.a \
+	$(top_builddir)/src/libjitter/libjitter.a \
+	$(top_builddir)/src/libsamplerate/libsamplerate.a \
+	$(top_builddir)/src/libemphasis/libemphasis.a \
+	$(top_builddir)/src/libfm/libfm.a \
+	$(top_builddir)/src/libfilter/libfilter.a \
+	$(top_builddir)/src/libfsk/libfsk.a \
+	$(top_builddir)/src/libwave/libwave.a \
+	$(top_builddir)/src/libsample/libsample.a \
+	$(top_builddir)/src/libaaimage/libaaimage.a \
+	$(top_builddir)/src/libcontrol/libcontrol.a \
+	$(top_builddir)/src/libsettings/libsettings.a \
+	$(top_builddir)/src/liblogging/liblogging.a \
+	$(top_builddir)/src/libecho/libecho.a \
+	$(top_builddir)/src/libgoertzel/libgoertzel.a \
+	$(top_builddir)/src/liboptions/liboptions.a \
+	$(LIBOSMOCORE_LIBS) \
+	$(LIBOSMOCC_LIBS) \
+	-lm
+
+if HAVE_ALSA
+test_flex_page_LDADD += \
+	$(top_builddir)/src/libsound/libsound.a \
+	$(ALSA_LIBS)
+endif
+
+if HAVE_SDR
+test_flex_page_LDADD += \
 	$(top_builddir)/src/libsdr/libsdr.a \
 	$(top_builddir)/src/libchannels/libchannels.a \
 	$(top_builddir)/src/libam/libam.a \

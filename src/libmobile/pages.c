@@ -124,6 +124,21 @@ int pages_add(page_t *page, void *msg)
 	return page->id;
 }
 
+void pages_move(page_t *to, page_t *from, void *msg)
+{
+	if (!from->id)
+		return;
+	if (from->offered) {
+		control_remove(&from->c);
+		offered--;
+	}
+	to->id = from->id;
+	to->added = from->added;
+	to->msg = msg;
+	from->offered = from->id = 0;
+	offer(to);
+}
+
 void pages_sent(page_t *page)
 {
 	if (page->id)

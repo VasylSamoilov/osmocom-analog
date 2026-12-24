@@ -1,0 +1,257 @@
+/* FLEX messages on the control socket: page, sysmsg, ers and the queue
+ *
+ * (C) 2026 by Vasyl Samoilov <vasyl.samoilov@gmail.com>
+ * All Rights Reserved
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#include <stdio.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+#include <errno.h>
+#include "../libsample/sample.h"
+#include "../libpagercharset/pager_charset.h"
+#include "flex.h"
+#include "scheduler.h"
+#include "dsp.h"
+
+#define FRAME_DURATION	1.875	/* s */
+#define FRAMES_MAX	1920	/* 1 hour */
+
+typedef struct page_args {
+	char	to[512];
+	int	type;
+	char	text[4096], charset[64];
+	int	priority, repeat;
+	double	interval, delay;
+	int	polarity, speed, phase, maildrop;
+	int	blocking, display, header, statusinfo;
+	int	sectype, sectag;
+	int	msgnum, r;
+	int	stype, ssource;
+	int	itype, islot, iframe;
+} page_args_t;
+
+/* in the order of enum flex_msg_type */
+static const char *const type_choices[] = { "auto", "tone", "numeric", "alpha", "hex", "instruction", "short", "secure", "special_num", "numbered_num", "numbered_special", NULL };
+static const char *const priority_choices[] = { "normal", "high", NULL };
+static const char *const polarity_choices[] = { "default", "normal", "inverted", NULL };
+static const char *const speed_choices[] = { "default", "1600", "3200", "3200-4fsk", "6400", NULL };
+static const char *const phase_choices[] = { "default", "a", "b", "c", "d", NULL };
+static const char *const display_choices[] = { "ltr", "rtl", NULL };
+/* in the order of FLEX_SEC_ENC_*, FLEX_SMSG_TYPE_* and FLEX_INSTR_TYPE_* */
+static const char *const sectype_choices[] = { "alpha", "binary", "regack", NULL };
+static const char *const stype_choices[] = { "numeric", "source", "numbered", NULL };
+static const char *const itype_choices[] = { "number", "tempaddr", "sysevent", NULL };
+
+#define ARG(member)	.name = #member, .offset = offsetof(page_args_t, member)
+
+static const setting_t page_args[] = {
+	{ ARG(to), .type = SETTING_STRING, .max = 512, .help = "capcode, a number or as printed on the pager (3E007005031); several with spaces between them: a temporary group" },
+	{ ARG(type), .type = SETTING_ENUM, .choices = type_choices, .help = "auto: by the text, tone without one" },
+	{ ARG(text), .type = SETTING_STRING, .max = 4096, .help = "UTF-8, a control character also by its name as <LF>; hex digits for the types hex and secure binary" },
+	{ ARG(charset), .type = SETTING_STRING, .max = 64, .help = "codepage of the text (--charset list), empty: that of the program" },
+	{ ARG(priority), .type = SETTING_ENUM, .choices = priority_choices, .help = "high: a priority address, before the others" },
+	{ ARG(repeat), .type = SETTING_INT, .def = -1, .min = -1, .max = 15, .range = SETTING_REFUSE, .help = "transmissions after the first one, with its number; -1: as the program (--retransmit)" },
+	{ ARG(interval), .type = SETTING_DOUBLE, .min = 0, .max = FRAMES_MAX * FRAME_DURATION, .range = SETTING_REFUSE, .unit = "s", .help = "between transmissions, 0: as the program" },
+	{ ARG(delay), .type = SETTING_DOUBLE, .def = -1, .min = -1, .max = FRAMES_MAX * FRAME_DURATION, .range = SETTING_REFUSE, .unit = "s", .help = "before the first one, -1: as the program" },
+	{ ARG(polarity), .type = SETTING_ENUM, .choices = polarity_choices, .help = "default: that of the channel" },
+	{ ARG(speed), .type = SETTING_ENUM, .choices = speed_choices, .unit = "bit/s", .help = "default: --speed or 1600" },
+	{ ARG(phase), .type = SETTING_ENUM, .choices = phase_choices, .help = "default: that of the capcode" },
+	{ ARG(maildrop), .type = SETTING_BOOL, .help = "to the mail drop of the pager, where a new message replaces the last one" },
+	{ ARG(blocking), .type = SETTING_INT, .min = 0, .max = 16, .range = SETTING_REFUSE, .unit = "bit", .help = "type hex: length of a character, 0: as the program" },
+	{ ARG(display), .type = SETTING_ENUM, .choices = display_choices, .help = "type hex: direction of the display" },
+	{ ARG(header), .type = SETTING_BOOL, .help = "type hex: a header message, the data with its number follow" },
+	{ ARG(statusinfo), .type = SETTING_BOOL, .help = "type hex: the first 8 bits tell the encoding" },
+	{ ARG(sectype), .type = SETTING_ENUM, .choices = sectype_choices, .help = "type secure: characters, hex digits or registration acknowledgment" },
+	{ ARG(sectag), .type = SETTING_INT, .def = -1, .min = -1, .max = 3, .range = SETTING_REFUSE, .help = "type secure: type for the pager, -1: from sectype" },
+	{ ARG(msgnum), .type = SETTING_INT, .def = -1, .min = -1, .max = 63, .range = SETTING_REFUSE, .help = "numbered types: number of the message, -1: the next one of the pager" },
+	{ ARG(r), .type = SETTING_INT, .def = -1, .min = -1, .max = 1, .range = SETTING_REFUSE, .help = "numbered types: retrieval flag, -1: 1 the first time, then 0" },
+	{ ARG(stype), .type = SETTING_ENUM, .choices = stype_choices, .help = "type short: digits, source code or source code and message number" },
+	{ ARG(ssource), .type = SETTING_INT, .max = 7, .range = SETTING_REFUSE, .help = "type short: source code" },
+	{ ARG(itype), .type = SETTING_ENUM, .choices = itype_choices, .help = "type instruction: the text is its number, a temporary address (islot, iframe) or a system event (text: names of the events)" },
+	{ ARG(islot), .type = SETTING_INT, .max = 15, .range = SETTING_REFUSE, .help = "itype tempaddr: temporary address" },
+	{ ARG(iframe), .type = SETTING_INT, .max = 127, .range = SETTING_REFUSE, .help = "itype tempaddr: frame of the message" },
+	{ .name = NULL }
+};
+
+/* at least one frame */
+static int frames(double seconds)
+{
+	int n = (int)(seconds / FRAME_DURATION + 0.999);
+
+	return (n < 1) ? 1 : n;
+}
+
+static int run_page(void __attribute__((unused)) *obj, const void *args, json_out_t *result, char *why, size_t len)
+{
+	const page_args_t *a = args;
+	const flex_t *flex = (flex_t *)sender_head;
+	char text[sizeof(a->text)];
+	flex_page_opts_t opts;
+	int length, rc;
+
+	flex_page_defaults(&opts);
+	if (a->charset[0]) {
+		opts.kanji = flex_kanji_key(a->charset);
+		opts.charset = opts.kanji ? &pager_charset_flex_generic_generic_ascii : pager_charset_lookup("flex", a->charset);
+		if (!opts.charset) {
+			snprintf(why, len, "'%s' is not a FLEX codepage", a->charset);
+			return -EINVAL;
+		}
+	}
+	if (flex && !flex->network_mode && (a->repeat > 0 || a->interval > 0.0 || a->delay > 0.0)) {
+		snprintf(why, len, "repeat, interval and delay only with --network");
+		return -ENOTSUP;
+	}
+	opts.priority = a->priority;
+	if (a->repeat >= 0)
+		opts.retransmit = a->repeat;
+	if (a->interval > 0.0)
+		opts.retransmit_interval = frames(a->interval);
+	if (a->delay >= 0.0)
+		opts.send_delay = (a->delay > 0.0) ? frames(a->delay) : 0;
+	if (a->polarity)
+		opts.polarity = (a->polarity == 1) ? 1.0 : -1.0;
+	if (a->speed) {
+		opts.speed = (a->speed == 1) ? 1600 : (a->speed == 4) ? 6400 : 3200;
+		opts.modulation_type = (a->speed >= 3) ? FLEX_MOD_4FSK : FLEX_MOD_2FSK;
+	}
+	opts.phase = a->phase - 1;
+	opts.mail_drop = a->maildrop;
+	if (a->blocking)
+		opts.blocking_length = a->blocking % 16;	/* 0: 16 bits */
+	opts.hex_display_rtl = a->display;
+	opts.hex_header_msg = a->header;
+	opts.hex_status_info = a->statusinfo;
+	opts.secure_encoding = a->sectype;
+	/* t1 t0: 00 for characters, 10 for binary data */
+	opts.secure_subtype = (a->sectag >= 0) ? a->sectag : (a->sectype == FLEX_SEC_ENC_BINARY) ? 2 : 0;
+	opts.numbered_msgnum = a->msgnum;
+	opts.numbered_r = opts.short_msg_r = a->r;
+	opts.short_msg_type = a->stype;
+	opts.short_msg_source = a->ssource;
+	opts.instr_type = a->itype - 1;
+	opts.instr_slot = a->islot;
+	opts.instr_frame = a->iframe;
+
+	length = flex_scan_message(a->text, strlen(a->text), text, sizeof(text));
+	if (strchr(a->to, ' '))
+		rc = flex_page_group(a->to, a->type ? type_choices[a->type] : length ? "alpha" : "tone", &opts, text, length, why, len);
+	else
+		rc = flex_page(a->to, type_choices[a->type], &opts, text, length, why, len);
+	if (rc < 0)
+		return rc;
+	json_integer(result, "msg", rc);
+	return 0;
+}
+
+typedef struct sysmsg_args {
+	int	to, type, method;
+	char	text[4096];
+} sysmsg_args_t;
+
+static const char *const audience_choices[] = { "all", "home", "roaming", "ssid", "time", "ssidchange", "sysevent", NULL };
+static const int audience_code[] = {
+	FLEX_OPER_MSG_ALL_PAGERS, FLEX_OPER_MSG_HOME, FLEX_OPER_MSG_ROAMING, FLEX_OPER_MSG_SSID,
+	FLEX_OPER_MSG_TIME, FLEX_OPER_MSG_SSID_CHANGE, FLEX_OPER_MSG_SYS_EVENT
+};
+static const char *const systype_choices[] = { "alpha", "numeric", "special_num", "hex", "tone", NULL };
+static const enum flex_msg_type systype[] = {
+	FLEX_MSG_TYPE_ALPHA, FLEX_MSG_TYPE_NUMERIC, FLEX_MSG_TYPE_SPECIAL_NUM, FLEX_MSG_TYPE_HEX, FLEX_MSG_TYPE_TONE
+};
+static const char *const method_choices[] = { "a", "b", "c", NULL };
+
+#define SYSARG(member)	.name = #member, .offset = offsetof(sysmsg_args_t, member)
+
+static const setting_t sysmsg_args[] = {
+	{ SYSARG(to), .type = SETTING_ENUM, .choices = audience_choices, .help = "which pagers, or what the message is about" },
+	{ SYSARG(type), .type = SETTING_ENUM, .choices = systype_choices },
+	{ SYSARG(method), .type = SETTING_ENUM, .choices = method_choices, .def = 1, .help = "announced by a: the block information word, c: the operator messaging address, b: both" },
+	{ SYSARG(text), .type = SETTING_STRING, .max = 4096, .help = "ASCII, a control character also by its name as <LF>" },
+	{ .name = NULL }
+};
+
+static int run_sysmsg(void __attribute__((unused)) *obj, const void *args, json_out_t *result, char *why, size_t len)
+{
+	const sysmsg_args_t *a = args;
+	char text[sizeof(a->text)];
+	int rc;
+
+	rc = flex_page_system(audience_code[a->to], systype[a->type], 'a' + a->method, text, flex_scan_message(a->text, strlen(a->text), text, sizeof(text)), why, len);
+	if (rc < 0)
+		return rc;
+	json_integer(result, "msg", rc);
+	return 0;
+}
+
+static int run_ers(void __attribute__((unused)) *obj, const void __attribute__((unused)) *args, json_out_t __attribute__((unused)) *result, char *why, size_t len)
+{
+	flex_t *flex = (flex_t *)sender_head;
+
+	if (!flex || !flex->tx) {
+		snprintf(why, len, "the transmitter is not enabled");
+		return -ENODEV;
+	}
+	flex_trigger_ers(flex);
+	return 0;
+}
+
+static void get_page(const void *obj, page_info_t *info)
+{
+	const flex_msg_t *msg = obj, *state = flex_msg_state(msg);
+	const flex_t *flex = msg->flex;
+
+	if (msg->temp_delivery_slot >= 0)
+		snprintf(info->address, sizeof(info->address), "tempgroup of %d",
+			 flex->tx_pol[(msg->polarity < 0) ? FLEX_POL_INVERTED : FLEX_POL_NORMAL].tx_temp[msg->temp_delivery_slot].count);
+	else
+		snprintf(info->address, sizeof(info->address), "%llu", (unsigned long long)msg->capcode);
+	snprintf(info->type, sizeof(info->type), "%s", type_choices[msg->msg_type]);
+	info->state = flex_msg_under_way(msg) ? PAGE_SENDING : PAGE_WAITING;
+	info->repeat = flex->network_mode ? msg->retransmit_max : 0;
+	if (!state)
+		return;
+	info->sent = state->retransmit_count;
+	if (flex->network_mode && state->next_send_frame > flex->sched_last_number)
+		info->due = (state->next_send_frame - flex->sched_last_number) * FRAME_DURATION;
+}
+
+static int cancel_page(void *obj, char *why, size_t len)
+{
+	flex_msg_t *msg = obj;
+
+	if (msg->temp_delivery_slot >= 0) {
+		snprintf(why, len, "the members of the group are told to receive it");
+		return -EBUSY;
+	}
+	if (flex_msg_under_way(msg)) {
+		snprintf(why, len, "it is being sent");
+		return -EBUSY;
+	}
+	flex_msg_cancel(msg);
+	return 0;
+}
+
+static const control_action_t page_actions[] = {
+	{ .name = "page", .help = "send a message; the result is its number in the queue", .args = page_args, .args_size = sizeof(page_args_t), .run = run_page },
+	{ .name = "sysmsg", .help = "send a system message to all pagers of a kind", .args = sysmsg_args, .args_size = sizeof(sysmsg_args_t), .run = run_sysmsg },
+	{ .name = "ers", .help = "send the pattern on which pagers synchronize again", .run = run_ers },
+	{ .name = NULL }
+};
+
+const pages_ops_t flex_pages = { .actions = page_actions, .get = get_page, .cancel = cancel_page };

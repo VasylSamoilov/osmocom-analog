@@ -13,6 +13,7 @@ flexpager_SOURCES = \
 	dsp.c \
 	image.c \
 	page.c \
+	page_control.c \
 	main.c
 flexpager_LDADD = \
 	$(COMMON_LA) \

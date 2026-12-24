@@ -101,7 +101,7 @@ int flex_kanji = 0;			/* --charset generic-generic-kanji */
 
 /* The key of the Japanese Text Service (STD-43A 1.3.1): HEX/binary messages
  * of Shift JIS characters, not a codepage of the 7-bit characters */
-static int flex_kanji_key(const char *key)
+int flex_kanji_key(const char *key)
 {
 	return !strcasecmp(key, "generic-generic-kanji");
 }
@@ -1029,7 +1029,7 @@ static int handle_options(int short_option, int argi, char **argv)
 
 
 /* The options of a message that are not given: those of the program */
-static void flex_page_defaults(flex_page_opts_t *o)
+void flex_page_defaults(flex_page_opts_t *o)
 {
 	/* defaults — use fixed speed/modulation if set, else 1600/2FSK */
 	o->speed = (fixed_speed > 0) ? fixed_speed : 1600;
@@ -1637,19 +1637,6 @@ static void fifo_process_line(const char *text, int text_length)
 			}
 		}
 
-		if (lsb < 0 || lsb > 15) {
-			LOGP(DFLEX, LOGL_NOTICE, "FIFO: sysmsg lsb=%d out of range (0-15).\n", lsb);
-			return;
-		}
-
-		if (method == 'a' && lsb > 3) {
-			LOGP(DFLEX, LOGL_NOTICE,
-			     "FIFO: sysmsg method=a only valid for"
-			     " lsb=0-3 (audience types), not %d."
-			     " Using method=b instead.\n", lsb);
-			method = 'b';
-		}
-
 		/* Extract message payload (after third comma) */
 		if (comma3 + 1 < text_length) {
 			message_length = flex_scan_message(text + comma3 + 1,
@@ -1657,29 +1644,8 @@ static void fifo_process_line(const char *text, int text_length)
 							   msg_buf, sizeof(msg_buf));
 		}
 
-		/* Compute capcode: aw = OPER_MSG_MIN + LSB, cap = aw - OFFSET */
-		{
-			uint64_t oper_capcode = (uint64_t)(FLEX_ADDR_OPER_MSG_MIN
-						- FLEX_SHORT_ADDR_OFFSET
-						+ (uint32_t)lsb);
-			flex_msg_t *msg;
-
-			msg = flex_msg_create(flex, oper_capcode, smtype,
-					      msg_buf, message_length);
-			if (msg) {
-				msg->speed = 1600;
-				msg->modulation_type = FLEX_MOD_2FSK;
-				msg->priority = 1;
-				msg->numbered_r = 0; /* R=0 per §3.9.2 */
-				msg->sysmsg_method = method;
-				LOGP(DFLEX, LOGL_INFO,
-				     "FIFO: sysmsg enqueued LSB=%d (%s) type=%s method=%c capcode=%" PRIu64 " len=%d R=0\n",
-				     lsb, flex_oper_msg_subtype_name((uint32_t)(FLEX_ADDR_OPER_MSG_MIN + lsb)),
-				     flex_msg_type_name(smtype),
-				     method,
-				     oper_capcode, message_length);
-			}
-		}
+		if (flex_page_system(lsb, smtype, method, msg_buf, message_length, why, sizeof(why)) < 0)
+			LOGP(DFLEX, LOGL_NOTICE, "FIFO: %s.\n", why);
 		return;
 	}
 
@@ -1946,6 +1912,7 @@ int main(int argc, char *argv[])
 
 	/* inits */
 	fm_init(fast_math);
+	pages_open("flex", &flex_pages);
 
 	/* create transceiver instance */
 	for (i = 0; i < num_kanal; i++) {
@@ -2108,6 +2075,7 @@ fail:
 	/* destroy transceiver instance */
 	while (sender_head)
 		flex_destroy(sender_head);
+	pages_close();
 
 	/* exits */
 	main_mobile_exit();

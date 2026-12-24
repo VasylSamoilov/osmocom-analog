@@ -5,6 +5,7 @@
 #include "../libmobile/afc.h"
 #include "../libfilter/iir_filter.h"
 #include "../libfsk/fsk_nrz.h"
+#include "../libmobile/pages.h"
 #include "frame.h"
 
 /* Number of independent polarity networks (NORMAL=0, INVERTED=1).
@@ -205,6 +206,8 @@ typedef struct flex_msg {
 						 * (fragment_index==0). -1 (0xFFFFFFFF) = not set. */
 
 	/* retransmission scheduling state */
+	page_t			page;			/* on the control socket; of a message of several fragments: the last one */
+
 	int			retransmit_max;		/* 0-15: retransmissions after initial TX (0=none) */
 	int			retransmit_count;	/* retransmissions completed so far */
 	int			retransmit_interval;	/* frames between retransmissions (1-1920, default 128) */
@@ -1057,8 +1060,24 @@ const char *flex_phase_name(int phase);
 /* FLEX_MSG_TYPE_AUTO also for a name that is not known */
 enum flex_msg_type flex_parse_msg_type(const char *s);
 
-/* Put a message for a capcode, or for a temporary group of several, into the queue. -errno with the reason in why */
+/* A name of the Kanji codepage */
+int flex_kanji_key(const char *key);
+
+/* The options of the program */
+void flex_page_defaults(flex_page_opts_t *o);
+
+/* Put a message for a capcode, or for a temporary group of several, into the queue. Its number, or -errno with the reason in why */
 int flex_page(const char *to, const char *type, const flex_page_opts_t *opts, const char *text, int len, char *why, size_t why_len);
 int flex_page_group(const char *members, const char *type, const flex_page_opts_t *opts, const char *text, int len, char *why, size_t why_len);
+/* A system message (STD-43A 3.8.2.4): to = the last 4 bits of the Operator Messaging Address, method 'a', 'b' or 'c' */
+int flex_page_system(int to, enum flex_msg_type type, char method, const char *text, int len, char *why, size_t why_len);
+
+/* The fragment of a message that has its state: the first one, or NULL when that is sent and gone; another message itself */
+const flex_msg_t *flex_msg_state(const flex_msg_t *msg);
+/* A part of the message is on the air, and the others follow */
+int flex_msg_under_way(const flex_msg_t *msg);
+void flex_msg_cancel(flex_msg_t *msg);
+
+extern const pages_ops_t flex_pages;
 
 #endif /* FLEX_H */

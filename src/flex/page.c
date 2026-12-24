@@ -780,7 +780,7 @@ int flex_page(const char *to, const char *type, const flex_page_opts_t *opts, co
 	flex_log_payload(mtype, msg_buf, message_length);
 	flex_log_type_options(mtype, opts->secure_encoding, opts->secure_subtype, opts->numbered_msgnum,
 			      blocking, display_rtl, opts->hex_header_msg, opts->hex_status_info);
-	return 0;
+	return pages_add(&msg->page, msg);
 }
 
 /* A message to a temporary group (STD-43A 3.8.2.3): an instruction to each member, then the message once */
@@ -849,4 +849,41 @@ int flex_page_group(const char *members, const char *type, const flex_page_opts_
 	}
 	return flex_tempgroup_enqueue(flex, capcodes, collapses, count, mtype, msg_buf, message_length, opts->speed, opts->modulation_type,
 				      opts->polarity, opts->priority, phase, opts->mail_drop, why, why_len);
+}
+
+int flex_page_system(int to, enum flex_msg_type type, char method, const char *text, int len, char *why, size_t why_len)
+{
+	flex_t *flex = (flex_t *)sender_head;
+	uint64_t capcode = (uint64_t)(FLEX_ADDR_OPER_MSG_MIN - FLEX_SHORT_ADDR_OFFSET + (uint32_t)to);
+	flex_msg_t *msg;
+
+	if (!flex || !flex->tx) {
+		snprintf(why, why_len, "the transmitter is not enabled");
+		return -ENODEV;
+	}
+	if (to < 0 || to > 15) {
+		snprintf(why, why_len, "sysmsg lsb=%d out of range (0-15)", to);
+		return -EINVAL;
+	}
+	if (method == 'a' && to > 3) {
+		LOGP(DFLEX, LOGL_NOTICE, "PAGE: sysmsg method=a only valid for lsb=0-3 (audience types), not %d. Using method=b instead.\n", to);
+		method = 'b';
+	}
+	if (flex_msg_validate(type, text, len, 0)) {
+		snprintf(why, why_len, "the text is not valid for type %s (length %d)", flex_msg_type_name(type), len);
+		return -EINVAL;
+	}
+	msg = flex_msg_create(flex, capcode, type, text, len);
+	if (!msg) {
+		snprintf(why, why_len, "the queue is full");
+		return -EBUSY;
+	}
+	msg->speed = 1600;
+	msg->modulation_type = FLEX_MOD_2FSK;
+	msg->priority = 1;
+	msg->numbered_r = 0;	/* R=0 (STD-43A 3.9.2) */
+	msg->sysmsg_method = method;
+	LOGP(DFLEX, LOGL_INFO, "PAGE: sysmsg enqueued LSB=%d (%s) type=%s method=%c capcode=%" PRIu64 " len=%d R=0\n",
+	     to, flex_oper_msg_subtype_name((uint32_t)(FLEX_ADDR_OPER_MSG_MIN + to)), flex_msg_type_name(type), method, capcode, len);
+	return pages_add(&msg->page, msg);
 }
