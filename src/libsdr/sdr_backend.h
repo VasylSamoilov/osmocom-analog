@@ -110,6 +110,22 @@ void sdr_backend_stop(sdr_backend_t *b);
 const char *sdr_backend_error(void);
 int sdr_backend_groups(sdr_backend_t *b);	/* programs registered */
 
+/* For the operator, from any thread. A program registered at a slot (0 ..
+ * SDR_ENGINE_MAX_GROUPS - 1) and a frequency with air time (0 ..
+ * SDR_BACKEND_MAX_AIR - 1); 0, or -ENOENT if there is none */
+#define SDR_BACKEND_MAX_AIR	64
+typedef struct sdr_backend_client {
+	unsigned long	number;		/* of the registration: another program at this slot has another */
+	char		label[48];	/* name/slot */
+	int		dsp_rate, n_rx, n_tx;
+	double		rx_freq[SDR_ENGINE_MAX_CHAN], tx_freq[SDR_ENGINE_MAX_CHAN];	/* Hz */
+	long		rx_dropped, tx_missing;	/* samples the program did not take / give in time */
+} sdr_backend_client_t;
+int sdr_backend_get_client(sdr_backend_t *b, int slot, sdr_backend_client_t *client);
+int sdr_backend_get_air(sdr_backend_t *b, int index, sdr_air_msg_t *entry);
+/* the grant on a frequency taken away; 0, or -ENOENT if nobody holds it */
+int sdr_backend_force_release(sdr_backend_t *b, double freq, const char *by);
+
 /* program side */
 typedef struct sdr_client {
 	int		sock;

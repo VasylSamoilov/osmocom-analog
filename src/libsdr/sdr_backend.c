@@ -23,11 +23,14 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/mman.h>
+#include "../liblogging/logging.h"
 #include "sdr_backend.h"
 #include "sdr_priority.h"
 
 #define MAX_PROGRAMS	SDR_ENGINE_MAX_GROUPS
-#define MAX_AIR		64	/* frequencies with air time state */
+#define MAX_AIR		SDR_BACKEND_MAX_AIR
+#define WAKE_STOP	0
+#define WAKE_AIR	1
 #define AIR_TICK_S	0.02	/* activity and grant lengths looked at */
 #define AIR_QUIET_S	0.1	/* silent this long: stopped sending */
 
@@ -47,6 +50,7 @@ typedef struct program {
 	size_t		size;
 	char		name[32];
 	char		label[48];	/* name/slot, for the log and the status */
+	unsigned long	number;		/* of the registration */
 	air_chan_t	air[SDR_ENGINE_MAX_CHAN];
 } program_t;
 
@@ -72,13 +76,15 @@ struct sdr_backend {
 	sdr_engine_t	*e;
 	double		rx_centre, tx_centre;
 	int		listen_sock;
-	int		wake[2];	/* stop */
+	int		wake[2];	/* a byte: stop, or look at the air time again */
 	pthread_t	thread;
 	program_t	prog[MAX_PROGRAMS];
 	volatile int	n_groups;
 	air_freq_t	air[MAX_AIR];
 	int		air_tick;	/* something to watch or a grant length running */
 	double		air_last;	/* last tick (monotonic s) */
+	unsigned long	registrations;	/* counted, numbers the programs */
+	pthread_mutex_t	lock;		/* held while the control thread works, not while it waits */
 };
 
 static char error_text[256];
@@ -86,21 +92,6 @@ static char error_text[256];
 const char *sdr_backend_error(void)
 {
 	return error_text;
-}
-
-int sdr_backend_addr(const char *name, struct sockaddr_un *a, unsigned int *len)
-{
-	size_t n = strlen(name);
-
-	memset(a, 0, sizeof(*a));
-	a->sun_family = AF_UNIX;
-	if (n == 0 || n >= sizeof(a->sun_path))
-		return -EINVAL;
-	memcpy(a->sun_path, name, n);
-	if (name[0] == '@')
-		a->sun_path[0] = '\0';
-	*len = (unsigned int)(offsetof(struct sockaddr_un, sun_path) + n);
-	return 0;
 }
 
 /*
@@ -161,7 +152,7 @@ static void air_send(sdr_backend_t *b, int slot, sdr_air_msg_t *m)
 	if (slot < 0 || b->prog[slot].sock < 0)
 		return;
 	if (send(b->prog[slot].sock, m, sizeof(*m), MSG_NOSIGNAL | MSG_DONTWAIT) != sizeof(*m))
-		fprintf(stderr, "SDR backend: air time message to '%s' not sent: %s\n", b->prog[slot].label, strerror(errno));
+		LOGP(DSDR, LOGL_ERROR, "SDR backend: air time message to '%s' not sent: %s\n", b->prog[slot].label, strerror(errno));
 }
 
 static void air_refuse(sdr_backend_t *b, int slot, double freq, const char *why)
@@ -193,9 +184,9 @@ static void air_grant_next(sdr_backend_t *b, air_freq_t *a)
 	m.t = a->hold_utc;
 	air_send(b, a->holder, &m);
 	if (a->hold_ms)
-		fprintf(stderr, "SDR backend: air time on %.4f MHz granted to '%s' for %d ms\n", a->freq / 1e6, label_of(b, a->holder), a->hold_ms);
+		LOGP(DSDR, LOGL_NOTICE, "SDR backend: air time on %.4f MHz granted to '%s' for %d ms\n", a->freq / 1e6, label_of(b, a->holder), a->hold_ms);
 	else
-		fprintf(stderr, "SDR backend: air time on %.4f MHz granted to '%s' until released\n", a->freq / 1e6, label_of(b, a->holder));
+		LOGP(DSDR, LOGL_NOTICE, "SDR backend: air time on %.4f MHz granted to '%s' until released\n", a->freq / 1e6, label_of(b, a->holder));
 }
 
 /* the holder's grant ends (type: RELEASED, ENDED, REVOKED, or 0: the holder is gone), the next one gets it */
@@ -212,7 +203,7 @@ static void air_end_hold(sdr_backend_t *b, air_freq_t *a, int type, const char *
 			snprintf(m.name, sizeof(m.name), "%s", by);
 		air_send(b, a->holder, &m);
 	}
-	fprintf(stderr, "SDR backend: air time on %.4f MHz of '%s' %s%s%s after %.3f s\n", a->freq / 1e6, label_of(b, a->holder), how,
+	LOGP(DSDR, LOGL_NOTICE, "SDR backend: air time on %.4f MHz of '%s' %s%s%s after %.3f s\n", a->freq / 1e6, label_of(b, a->holder), how,
 		by ? " by " : "", by ? by : "", mono() - a->hold_t0);
 	if (type == SDR_AIR_ENDED)
 		a->ended++;
@@ -280,7 +271,7 @@ static void air_update(sdr_backend_t *b)
 					continue;
 				a = air_find(b, f, 1);
 				if (!a) {
-					fprintf(stderr, "SDR backend: more than %d frequencies with air time, %.4f MHz not watched\n", MAX_AIR, f / 1e6);
+					LOGP(DSDR, LOGL_NOTICE, "SDR backend: more than %d frequencies with air time, %.4f MHz not watched\n", MAX_AIR, f / 1e6);
 					continue;
 				}
 			}
@@ -299,7 +290,7 @@ static void air_update(sdr_backend_t *b)
 
 			if (!watch && g->tx_watch[k]) {
 				if (p->air[k].unclaimed)
-					fprintf(stderr, "SDR backend: '%s' on %.4f MHz: no longer watched (%.3f s without air time)\n", p->label,
+					LOGP(DSDR, LOGL_NOTICE, "SDR backend: '%s' on %.4f MHz: no longer watched (%.3f s without air time)\n", p->label,
 						(b->tx_centre + g->tx_offset[k]) / 1e6, p->air[k].unclaimed_s);
 				memset(&p->air[k], 0, sizeof(p->air[k]));
 			}
@@ -317,7 +308,7 @@ static void air_update(sdr_backend_t *b)
 		if (a->tx_programs < 2 && a->holder < 0 && a->nq == 0) {
 			/* no longer watched: no tick counts it any more */
 			if (a->overlapping)
-				fprintf(stderr, "SDR backend: sending at once on %.4f MHz ended after %.3f s (a program left)\n", a->freq / 1e6,
+				LOGP(DSDR, LOGL_NOTICE, "SDR backend: sending at once on %.4f MHz ended after %.3f s (a program left)\n", a->freq / 1e6,
 					a->overlap_last - a->overlap_t0 + AIR_TICK_S);
 			a->overlapping = 0;
 			a->sending = 0;
@@ -379,13 +370,13 @@ static void air_tick(sdr_backend_t *b)
 				c->sending = 0;
 			if (seen && a && a->holder != i) {
 				if (!c->unclaimed)
-					fprintf(stderr, "SDR backend: '%s' sends on %.4f MHz without air time (holder: %s)\n", p->label, f / 1e6,
+					LOGP(DSDR, LOGL_NOTICE, "SDR backend: '%s' sends on %.4f MHz without air time (holder: %s)\n", p->label, f / 1e6,
 						(a->holder >= 0) ? label_of(b, a->holder) : "none");
 				c->unclaimed = 1;
 				c->unclaimed_s += delta;
 				a->unclaimed_s += delta;
 			} else if (c->unclaimed && (seen || !c->sending)) {
-				fprintf(stderr, "SDR backend: '%s' on %.4f MHz: %.3f s without air time, %s\n", p->label, f / 1e6, c->unclaimed_s,
+				LOGP(DSDR, LOGL_NOTICE, "SDR backend: '%s' on %.4f MHz: %.3f s without air time, %s\n", p->label, f / 1e6, c->unclaimed_s,
 					seen ? "now granted" : "stopped");
 				c->unclaimed = 0;
 				c->unclaimed_s = 0.0;
@@ -405,7 +396,7 @@ static void air_tick(sdr_backend_t *b)
 			continue;
 		if (a->seen >= 2) {
 			if (!a->overlapping) {
-				fprintf(stderr, "SDR backend: %d programs send at once on %.4f MHz\n", a->seen, a->freq / 1e6);
+				LOGP(DSDR, LOGL_NOTICE, "SDR backend: %d programs send at once on %.4f MHz\n", a->seen, a->freq / 1e6);
 				a->overlapping = 1;
 				a->overlap_t0 = now;
 				a->overlap_s += dt;
@@ -413,55 +404,62 @@ static void air_tick(sdr_backend_t *b)
 				a->overlap_s += (now - a->overlap_last < AIR_QUIET_S) ? now - a->overlap_last : dt;
 			a->overlap_last = now;
 		} else if (a->overlapping && a->sending < 2) {
-			fprintf(stderr, "SDR backend: sending at once on %.4f MHz ended after %.3f s\n", a->freq / 1e6, a->overlap_last - a->overlap_t0 + dt);
+			LOGP(DSDR, LOGL_NOTICE, "SDR backend: sending at once on %.4f MHz ended after %.3f s\n", a->freq / 1e6, a->overlap_last - a->overlap_t0 + dt);
 			a->overlapping = 0;
 		}
 		a->seen = 0;
 	}
 }
 
+/* the state of one frequency; 0 if there is none at this index */
+static int air_entry(sdr_backend_t *b, int i, sdr_air_msg_t *m)
+{
+	air_freq_t *a = &b->air[i];
+	int j, k, len = 0;
+
+	if (!a->used)
+		return 0;
+	air_msg(m, SDR_AIR_ENTRY, a->freq);
+	if (a->holder >= 0) {
+		snprintf(m->holder, sizeof(m->holder), "%s", label_of(b, a->holder));
+		m->ms = a->hold_ms;
+		m->t = a->hold_utc;
+		m->held_s = mono() - a->hold_t0;
+	}
+	m->waiting = a->nq;
+	m->tx_programs = a->tx_programs;
+	m->sending = a->sending;
+	m->grants = a->grants;
+	m->ended = a->ended;
+	m->forced = a->forced;
+	m->unclaimed_s = a->unclaimed_s;
+	m->overlap_s = a->overlap_s;
+	/* "queue: a, b; sending: c, d" */
+	for (j = 0; j < a->nq && len < (int)sizeof(m->text); j++)
+		len += snprintf(m->text + len, sizeof(m->text) - len, "%s%s", j ? ", " : "queue: ", label_of(b, a->queue[j]));
+	for (j = 0, k = 0; j < MAX_PROGRAMS && len < (int)sizeof(m->text); j++) {
+		sdr_group_t *g = b->prog[j].group;
+		int c, on = 0;
+
+		if (!g)
+			continue;
+		for (c = 0; c < g->n_tx; c++)
+			if (b->prog[j].air[c].sending && fabs(b->tx_centre + g->tx_offset[c] - a->freq) <= SDR_AIR_TOL_HZ)
+				on = 1;
+		if (on)
+			len += snprintf(m->text + len, sizeof(m->text) - len, "%s%s", k++ ? ", " : (a->nq ? "; sending: " : "sending: "), b->prog[j].label);
+	}
+	return 1;
+}
+
 static void air_status(sdr_backend_t *b, int slot)
 {
 	sdr_air_msg_t m;
-	int i, j, k;
+	int i;
 
 	for (i = 0; i < MAX_AIR; i++) {
-		air_freq_t *a = &b->air[i];
-		int len = 0;
-
-		if (!a->used)
-			continue;
-		air_msg(&m, SDR_AIR_ENTRY, a->freq);
-		if (a->holder >= 0) {
-			snprintf(m.holder, sizeof(m.holder), "%s", label_of(b, a->holder));
-			m.ms = a->hold_ms;
-			m.t = a->hold_utc;
-			m.held_s = mono() - a->hold_t0;
-		}
-		m.waiting = a->nq;
-		m.tx_programs = a->tx_programs;
-		m.sending = a->sending;
-		m.grants = a->grants;
-		m.ended = a->ended;
-		m.forced = a->forced;
-		m.unclaimed_s = a->unclaimed_s;
-		m.overlap_s = a->overlap_s;
-		/* "queue: a, b; sending: c, d" */
-		for (j = 0; j < a->nq && len < (int)sizeof(m.text); j++)
-			len += snprintf(m.text + len, sizeof(m.text) - len, "%s%s", j ? ", " : "queue: ", label_of(b, a->queue[j]));
-		for (j = 0, k = 0; j < MAX_PROGRAMS && len < (int)sizeof(m.text); j++) {
-			sdr_group_t *g = b->prog[j].group;
-			int c, on = 0;
-
-			if (!g)
-				continue;
-			for (c = 0; c < g->n_tx; c++)
-				if (b->prog[j].air[c].sending && fabs(b->tx_centre + g->tx_offset[c] - a->freq) <= SDR_AIR_TOL_HZ)
-					on = 1;
-			if (on)
-				len += snprintf(m.text + len, sizeof(m.text) - len, "%s%s", k++ ? ", " : (a->nq ? "; sending: " : "sending: "), b->prog[j].label);
-		}
-		air_send(b, slot, &m);
+		if (air_entry(b, i, &m))
+			air_send(b, slot, &m);
 	}
 	air_msg(&m, SDR_AIR_END, 0.0);
 	air_send(b, slot, &m);
@@ -510,7 +508,7 @@ static void air_request(sdr_backend_t *b, int slot, sdr_air_msg_t *req)
 			m.waiting = a->nq;
 			snprintf(m.holder, sizeof(m.holder), "%s", label_of(b, a->holder));
 			air_send(b, slot, &m);
-			fprintf(stderr, "SDR backend: air time on %.4f MHz: '%s' waits (%d in the queue, holder '%s')\n", a->freq / 1e6, p->label,
+			LOGP(DSDR, LOGL_NOTICE, "SDR backend: air time on %.4f MHz: '%s' waits (%d in the queue, holder '%s')\n", a->freq / 1e6, p->label,
 				a->nq, label_of(b, a->holder));
 		}
 		break;
@@ -522,7 +520,7 @@ static void air_request(sdr_backend_t *b, int slot, sdr_air_msg_t *req)
 			air_unqueue(a, q);
 			air_msg(&m, SDR_AIR_RELEASED, a->freq);
 			air_send(b, slot, &m);
-			fprintf(stderr, "SDR backend: air time on %.4f MHz: '%s' no longer waits\n", a->freq / 1e6, p->label);
+			LOGP(DSDR, LOGL_NOTICE, "SDR backend: air time on %.4f MHz: '%s' no longer waits\n", a->freq / 1e6, p->label);
 		} else {
 			air_refuse(b, slot, req->freq, "release: nothing held or queued on this frequency");
 			return;
@@ -556,7 +554,7 @@ static void air_drop(sdr_backend_t *b, int slot)
 
 	for (k = 0; p->group && k < p->group->n_tx; k++)
 		if (p->air[k].unclaimed)
-			fprintf(stderr, "SDR backend: '%s' on %.4f MHz: left while sending without air time (%.3f s)\n", p->label,
+			LOGP(DSDR, LOGL_NOTICE, "SDR backend: '%s' on %.4f MHz: left while sending without air time (%.3f s)\n", p->label,
 				(b->tx_centre + p->group->tx_offset[k]) / 1e6, p->air[k].unclaimed_s);
 
 	for (i = 0; i < MAX_AIR; i++) {
@@ -578,7 +576,7 @@ static void program_drop(sdr_backend_t *b, program_t *p)
 		sdr_engine_group_remove(b->e, p->group);
 		p->group = NULL;
 		b->n_groups--;
-		fprintf(stderr, "SDR backend: '%s' left, its channels removed\n", p->label);
+		LOGP(DSDR, LOGL_NOTICE, "SDR backend: '%s' left, its channels removed\n", p->label);
 	}
 	if (p->mem)
 		munmap(p->mem, p->size);
@@ -616,7 +614,7 @@ static void answer(int sock, sdr_backend_ans_t *ans, int fd)
 		memcpy(CMSG_DATA(c), &fd, sizeof(int));
 	}
 	if (sendmsg(sock, &m, MSG_NOSIGNAL) < 0)
-		fprintf(stderr, "SDR backend: answer not sent: %s\n", strerror(errno));
+		LOGP(DSDR, LOGL_ERROR, "SDR backend: answer not sent: %s\n", strerror(errno));
 }
 
 /* one request of a program */
@@ -684,11 +682,12 @@ static void program_request(sdr_backend_t *b, program_t *p)
 		goto refuse;
 	}
 	b->n_groups++;
+	p->number = ++b->registrations;
 	memcpy(p->name, req.name, sizeof(p->name));
 	snprintf(p->label, sizeof(p->label), "%s/%d", req.name, (int)(p - b->prog));
 	memset(p->air, 0, sizeof(p->air));
 	air_update(b);
-	fprintf(stderr, "SDR backend: '%s' registered %d RX / %d TX channels at DSP rate %d%s\n", p->label, req.n_rx, req.n_tx, req.dsp_rate,
+	LOGP(DSDR, LOGL_NOTICE, "SDR backend: '%s' registered %d RX / %d TX channels at DSP rate %d%s\n", p->label, req.n_rx, req.n_tx, req.dsp_rate,
 		p->group->chain ? " (above the filter banks' rate: per-channel chain)" : "");
 	ans.ok = 1;
 	ans.view_size = p->size;
@@ -699,7 +698,7 @@ static void program_request(sdr_backend_t *b, program_t *p)
 	return;
 
 refuse:
-	fprintf(stderr, "SDR backend: request refused: %s\n", ans.error);
+	LOGP(DSDR, LOGL_NOTICE, "SDR backend: request refused: %s\n", ans.error);
 	answer(p->sock, &ans, -1);
 	/* the connection stays: the program may close it or ask again */
 	if (p->mem)
@@ -741,8 +740,13 @@ static void *control_thread(void *arg)
 				continue;
 			break;
 		}
-		if (pfd[0].revents)
-			break;
+		if (pfd[0].revents) {
+			char why = WAKE_STOP;
+
+			if (read(b->wake[0], &why, 1) != 1 || why == WAKE_STOP)
+				break;
+		}
+		pthread_mutex_lock(&b->lock);
 		if (b->air_tick && mono() - b->air_last >= AIR_TICK_S)
 			air_tick(b);
 		for (i = 2; i < n; i++)
@@ -756,12 +760,13 @@ static void *control_thread(void *arg)
 					if (b->prog[i].sock < 0)
 						break;
 				if (i == MAX_PROGRAMS) {
-					fprintf(stderr, "SDR backend: %d programs, no more\n", MAX_PROGRAMS);
+					LOGP(DSDR, LOGL_ERROR, "SDR backend: %d programs, no more\n", MAX_PROGRAMS);
 					close(s);
 				} else
 					b->prog[i].sock = s;
 			}
 		}
+		pthread_mutex_unlock(&b->lock);
 	}
 	return NULL;
 }
@@ -779,6 +784,7 @@ sdr_backend_t *sdr_backend_start(sdr_engine_t *e, const char *socket_name, doubl
 		snprintf(error_text, sizeof(error_text), "no memory");
 		return NULL;
 	}
+	pthread_mutex_init(&b->lock, NULL);
 	b->e = e;
 	b->rx_centre = rx_centre;
 	b->tx_centre = tx_centre;
@@ -820,12 +826,13 @@ fail:
 
 void sdr_backend_stop(sdr_backend_t *b)
 {
+	const char why = WAKE_STOP;
 	int i;
 
 	if (!b)
 		return;
-	if (write(b->wake[1], "x", 1) != 1)
-		fprintf(stderr, "SDR backend: control thread not woken\n");
+	if (write(b->wake[1], &why, 1) != 1)
+		LOGP(DSDR, LOGL_ERROR, "SDR backend: control thread not woken\n");
 	pthread_join(b->thread, NULL);
 	for (i = 0; i < MAX_PROGRAMS; i++)
 		if (b->prog[i].sock >= 0)
@@ -833,10 +840,67 @@ void sdr_backend_stop(sdr_backend_t *b)
 	close(b->listen_sock);
 	close(b->wake[0]);
 	close(b->wake[1]);
+	pthread_mutex_destroy(&b->lock);
 	free(b);
 }
 
 int sdr_backend_groups(sdr_backend_t *b)
 {
 	return b->n_groups;
+}
+
+int sdr_backend_get_client(sdr_backend_t *b, int slot, sdr_backend_client_t *client)
+{
+	program_t *p = &b->prog[slot];
+	int c, rc = -ENOENT;
+
+	memset(client, 0, sizeof(*client));
+	pthread_mutex_lock(&b->lock);
+	if (p->group) {
+		client->number = p->number;
+		memcpy(client->label, p->label, sizeof(client->label));
+		client->dsp_rate = p->group->dsp_rate;
+		client->n_rx = p->group->n_rx;
+		client->n_tx = p->group->n_tx;
+		for (c = 0; c < client->n_rx; c++)
+			client->rx_freq[c] = b->rx_centre + p->group->rx_offset[c];
+		for (c = 0; c < client->n_tx; c++)
+			client->tx_freq[c] = b->tx_centre + p->group->tx_offset[c];
+		client->rx_dropped = p->group->view->rx_dropped;
+		client->tx_missing = p->group->view->tx_missing;
+		rc = 0;
+	}
+	pthread_mutex_unlock(&b->lock);
+	return rc;
+}
+
+int sdr_backend_get_air(sdr_backend_t *b, int index, sdr_air_msg_t *entry)
+{
+	int rc;
+
+	pthread_mutex_lock(&b->lock);
+	rc = air_entry(b, index, entry) ? 0 : -ENOENT;
+	pthread_mutex_unlock(&b->lock);
+	return rc;
+}
+
+int sdr_backend_force_release(sdr_backend_t *b, double freq, const char *by)
+{
+	const char why = WAKE_AIR;
+	air_freq_t *a;
+	int rc = -ENOENT;
+
+	pthread_mutex_lock(&b->lock);
+	a = air_find(b, freq, 0);
+	if (a && a->holder >= 0) {
+		air_end_hold(b, a, SDR_AIR_REVOKED, by);
+		air_update(b);
+		/* the next grant may have a length, the control thread waits without one */
+		if (write(b->wake[1], &why, 1) == 1)
+			rc = 0;
+		else
+			rc = -errno;
+	}
+	pthread_mutex_unlock(&b->lock);
+	return rc;
 }

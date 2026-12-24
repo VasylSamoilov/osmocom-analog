@@ -13,6 +13,7 @@
 #include <time.h>
 #include <pthread.h>
 #include <sys/wait.h>
+#include "../liblogging/logging.h"
 #include "../libsample/sample.h"
 #include "../libsdr/sdr_engine.h"
 #include "../libsdr/sdr_backend.h"
@@ -356,6 +357,61 @@ static void air_tests(void)
 	close(ts);
 }
 
+/* what the backend's own control socket shows and does */
+static void operator_tests(sdr_backend_t *b)
+{
+	sdr_backend_client_t client;
+	sdr_client_t c;
+	sdr_air_msg_t m;
+	char err[256];
+	double f = AIR_F, other = 2.0 * AIR_F;
+	unsigned long first = 0;
+	int t1, t2, i, n, ok = 0;
+
+	printf("The operator:\n");
+	for (i = 0; i < 300 && sdr_backend_groups(b); i++)
+		usleep(10000);
+	if (sdr_client_open(&c, sock_name, "A", DSP, 0, NULL, 1, &f, 200, DSP / 50, err, sizeof(err)) < 0
+	 || (t1 = sdr_air_connect(sock_name, err, sizeof(err))) < 0 || (t2 = sdr_air_connect(sock_name, err, sizeof(err))) < 0) {
+		printf("  %s\n", err);
+		failures++;
+		return;
+	}
+	for (i = n = 0; i < SDR_ENGINE_MAX_GROUPS; i++) {
+		if (sdr_backend_get_client(b, i, &client) == 0) {
+			first = client.number;
+			ok = !strncmp(client.label, "A/", 2) && client.dsp_rate == DSP && !client.n_rx && client.n_tx == 1 && client.tx_freq[0] == f;
+			n++;
+		}
+	}
+	check(n == 1 && ok, "one program, with its rate and frequency", n, "");
+	check(sdr_backend_force_release(b, f, "O") < 0, "force release of a free frequency: refused", 0, "");
+	/* a frequency without a program: the control thread waits without a time limit */
+	sdr_air_send(t1, SDR_AIR_CLAIM, other, 0, "T1");
+	ok = expect(t1, SDR_AIR_GRANTED, 1000, NULL);
+	sdr_air_send(t2, SDR_AIR_CLAIM, other, 100, "T2");
+	ok = ok && expect(t2, SDR_AIR_QUEUED, 1000, NULL);
+	for (i = n = 0; i < SDR_BACKEND_MAX_AIR; i++) {
+		if (sdr_backend_get_air(b, i, &m) == 0 && m.freq == other && !strncmp(m.holder, "T1/", 3) && m.waiting == 1)
+			n++;
+	}
+	check(ok && n == 1, "a frequency with its holder and one waiting", n, "");
+	ok = sdr_backend_force_release(b, other, "O") == 0;
+	check(ok && expect(t1, SDR_AIR_REVOKED, 1000, &m) && !strcmp(m.name, "O"), "force released: the holder is told by whom", 0, "");
+	check(expect(t2, SDR_AIR_GRANTED, 1000, NULL) && expect(t2, SDR_AIR_ENDED, 300, NULL), "the next one gets its 100 ms, and they run out", 0, "");
+	sdr_client_close(&c);
+	for (i = 0; i < 300 && sdr_backend_groups(b); i++)
+		usleep(10000);
+	if (sdr_client_open(&c, sock_name, "A", DSP, 0, NULL, 1, &f, 200, DSP / 50, err, sizeof(err)) == 0) {
+		for (i = n = 0; i < SDR_ENGINE_MAX_GROUPS; i++)
+			n += sdr_backend_get_client(b, i, &client) == 0 && client.number > first;
+		check(n == 1, "registered again: another number", n, "");
+		sdr_client_close(&c);
+	}
+	close(t1);
+	close(t2);
+}
+
 /* the check is read only: the same samples out with channels watched or not */
 static void air_identical(void)
 {
@@ -445,6 +501,7 @@ int main(void)
 
 	/* nothing buffered when the programs fork */
 	setvbuf(stdout, NULL, _IONBF, 0);
+	logging_init();
 	printf("=== SDR backend tests ===\n\n");
 	snprintf(sock_name, sizeof(sock_name), "@test_sdr_backend_%d", (int)getpid());
 
@@ -489,6 +546,7 @@ int main(void)
 	check(block_max < 0.002, "longest device block (1 ms of samples) while programs joined and left", block_max * 1e3, "ms");
 
 	air_tests();
+	operator_tests(b);
 	for (i = 0; i < 300 && sdr_backend_groups(b); i++)
 		usleep(10000);
 

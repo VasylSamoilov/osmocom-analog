@@ -11,6 +11,7 @@
 
 #define _GNU_SOURCE
 #include <stdio.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
@@ -21,6 +22,21 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include "sdr_backend.h"
+
+int sdr_backend_addr(const char *name, struct sockaddr_un *a, unsigned int *len)
+{
+	size_t n = strlen(name);
+
+	memset(a, 0, sizeof(*a));
+	a->sun_family = AF_UNIX;
+	if (n == 0 || n >= sizeof(a->sun_path))
+		return -EINVAL;
+	memcpy(a->sun_path, name, n);
+	if (name[0] == '@')
+		a->sun_path[0] = '\0';
+	*len = (unsigned int)(offsetof(struct sockaddr_un, sun_path) + n);
+	return 0;
+}
 
 int sdr_client_open(sdr_client_t *c, const char *socket_name, const char *name, int dsp_rate,
 		    int n_rx, const double *rx_freq, int n_tx, const double *tx_freq,

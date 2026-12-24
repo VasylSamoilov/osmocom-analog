@@ -844,6 +844,9 @@ test_sdr_backend_LDADD = \
 	$(top_builddir)/src/libsdr/libsdr.a \
 	$(top_builddir)/src/libchannels/libchannels.a \
 	$(top_builddir)/src/libsample/libsample.a \
+	$(top_builddir)/src/liblogging/liblogging.a \
+	$(LIBOSMOCC_LIBS) \
+	$(LIBOSMOCORE_LIBS) \
 	-lpthread \
 	-lm
 
@@ -854,6 +857,9 @@ test_sdr_bands_LDADD = \
 	$(top_builddir)/src/libsdr/libsdr.a \
 	$(top_builddir)/src/libchannels/libchannels.a \
 	$(top_builddir)/src/libsample/libsample.a \
+	$(top_builddir)/src/liblogging/liblogging.a \
+	$(LIBOSMOCC_LIBS) \
+	$(LIBOSMOCORE_LIBS) \
 	-lpthread \
 	-lm
 

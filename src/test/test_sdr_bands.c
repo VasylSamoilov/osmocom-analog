@@ -15,6 +15,7 @@
 #include <unistd.h>
 #include <time.h>
 #include <pthread.h>
+#include "../liblogging/logging.h"
 #include "../libsample/sample.h"
 #include "../libsdr/sdr_engine.h"
 #include "../libsdr/sdr_backend.h"
@@ -248,6 +249,7 @@ int main(void)
 	int i, rc;
 
 	setvbuf(stdout, NULL, _IONBF, 0);
+	logging_init();
 	printf("=== SDR bands tests (%d S/s, bank DSP %d) ===\n\n", FS, DSP);
 
 	refusals();
