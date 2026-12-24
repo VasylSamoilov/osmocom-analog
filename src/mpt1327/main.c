@@ -29,6 +29,7 @@
 #include <sys/stat.h>
 #include "../libsample/sample.h"
 #include "../libmobile/main_mobile.h"
+#include "../libmobile/msg_fifo.h"
 #include "../liblogging/logging.h"
 #include <osmocom/core/timer.h>
 #include "../liboptions/options.h"
@@ -36,6 +37,7 @@
 #include "mpt1327.h"
 #include "dsp.h"
 #include "message.h"
+#include "base.h"
 
 /* settings */
 int num_freq = 0;
@@ -48,6 +50,12 @@ static int wt = 10;
 static int per = 5;
 static int pon = 1;
 static int timeout = 30;
+static int monitor = 0;
+static int monitor_dir = MPT_DOWN;
+static const char *cmd_fifo_path = "/tmp/mpt1327_cmd";
+static msg_fifo_t cmd_fifo;
+
+#define OPT_CMD_FIFO	268
 
 const char *aaimage[] = { NULL };
 
@@ -55,8 +63,18 @@ void print_help(const char *arg0)
 {
 	main_mobile_print_help(arg0, "-O ... | -I ... ");
 	/*      -                                                                             - */
-	printf(" -B --band <name> | list\n");
+	printf(" -B --band <name> | tx=<MHz>,rx=<MHz>[,step=<kHz>][,channels=<first>-<last>] | list\n");
 	printf("        Select frequency Band (default = '%s')\n", mpt1327_band_name(band));
+	printf("        An own band is given by the base frequencies of the base station's\n");
+	printf("        transmitter and receiver. Channel n is at base frequency + n * step.\n");
+	printf("        A radio's programming has them the other way round: its RX base\n");
+	printf("        frequency is 'tx' here. (default: step=12.5,channels=1-1023)\n");
+	printf(" -R --role base | monitor | monitor-radios\n");
+	printf("        base: be the base station (default)\n");
+	printf("        monitor: receive only, show the messages the base station sends\n");
+	printf("        monitor-radios: the same for the messages the radio units send\n");
+	printf("        A monitor takes control and traffic channels, it needs no other options\n");
+	printf("        than band and channels. Repeated broadcasts are shown once.\n");
 	printf(" -T --channel-type <channel type> | list\n");
 	printf("        Give channel type, use 'list' to get a list. (default = '%s')\n", chan_type_short_name(chan_type[0]));
 	printf(" -O --operator <OPID> <NDD> <LAB>\n");
@@ -91,12 +109,23 @@ void print_help(const char *arg0)
 	printf(" -S --sysdef timeout=<secs> | timeout=off\n");
 	printf("        The Traffic Channel is released, if no radio transmits for given amount of time.\n");
 	printf("        (default = %d)\n", timeout);
+	printf(" -G --groups [<prefix>/]<first ident>[-<last ident>]\n");
+	printf("        These idents are groups, without a prefix they are groups of every prefix.\n");
+	printf("        May be given several times. All other idents are single Radio Units: they\n");
+	printf("        are asked if they are available before a channel is given to a call.\n");
+	printf("        A group is not asked. (default: no groups)\n");
 	printf(" -Q --squelch <dB> | auto\n");
 	printf("        Use given RF level to detect transmission on Traffic Channel, if\n");
         printf("        'Pressel On' is disabled.\n");
 	printf("        and stays below this level, the connection is released.\n");
 	printf("        Use 'auto' to do automatic noise floor calibration to detect loss.\n");
 	printf("        Only works with SDR! (disabled by default)\n");
+	printf("    --cmd-fifo <path>\n");
+	printf("        Named pipe for commands to the base station (default = '%s')\n", cmd_fifo_path);
+	printf("        status <pppiiii> <0..31>: send a status message to a Radio Unit\n");
+	printf("        text <pppiiii> <text>: send a text of up to %d characters to a Radio Unit\n", SHORT_DATA_CHARS);
+	printf("        or a group, ident %d is every Radio Unit\n", IDENT_ALLI);
+	printf("        Example: echo \"text 0000002 Hello\" > %s\n", cmd_fifo_path);
 	main_mobile_print_station_id();
 	main_mobile_print_hotkeys();
 	printf("Press 'i' key to dump list of seen Radio Units.\n");
@@ -106,11 +135,52 @@ static void add_options(void)
 {
 	main_mobile_add_options();
 	option_add('B', "band", 1);
+	option_add('R', "role", 1);
 	option_add('T', "channel-type", 1);
 	option_add('O', "operator", 3);
 	option_add('N', "net", 3);
 	option_add('S', "sysdef", 1);
+	option_add('G', "groups", 1);
 	option_add('Q', "squelch", 1);
+	option_add(OPT_CMD_FIFO, "cmd-fifo", 1);
+}
+
+/* "status <pppiiii> <0..31>" or "text <pppiiii> <text>" */
+static void command(const char *line)
+{
+	char number[8];
+	int prefix, ident, status, rc;
+	int len = 0;
+
+	if (!line[0])
+		return;
+	if ((sscanf(line, "status %7[0-9] %n", number, &len) != 1 && sscanf(line, "text %7[0-9]%n", number, &len) != 1) || !len || strlen(number) != 7) {
+		LOGP(DMPT1327, LOGL_NOTICE, "Command '%s' is not known, use '-h' for help!\n", line);
+		return;
+	}
+	ident = atoi(number + 3);
+	number[3] = '\0';
+	prefix = atoi(number);
+
+	if (prefix > 127)
+		rc = -EINVAL;
+	else if (line[0] == 's') {
+		char end;
+
+		rc = (sscanf(line + len, "%2d%c", &status, &end) == 1) ? mpt1327_send_status(prefix, ident, status) : -EINVAL;
+	} else
+		rc = (line[len] == ' ') ? mpt1327_send_text(prefix, ident, line + len + 1) : -EINVAL;
+	if (rc < 0)
+		LOGP(DMPT1327, LOGL_NOTICE, "Command '%s' failed: %s\n", line, (rc == -EBUSY) ? "the Radio Unit is busy or there is no control channel" : "a value is not valid");
+}
+
+static void myhandler(void)
+{
+	char *line;
+
+	msg_fifo_read(&cmd_fifo);
+	while ((line = msg_fifo_line(&cmd_fifo)))
+		command(line);
 }
 
 static int read_sys(const char *param, const char *value, int digits)
@@ -160,6 +230,19 @@ static int handle_options(int short_option, int argi, char **argv)
 			return -EINVAL;
 		}
 		band = rc;
+		break;
+	case 'R':
+		monitor = 1;
+		if (!strcasecmp(argv[argi], "base"))
+			monitor = 0;
+		else if (!strcasecmp(argv[argi], "monitor"))
+			monitor_dir = MPT_DOWN;
+		else if (!strcasecmp(argv[argi], "monitor-radios"))
+			monitor_dir = MPT_UP;
+		else {
+			fprintf(stderr, "Given role '%s' is unknown, use '-h' for help!\n", argv[argi]);
+			return -EINVAL;
+		}
 		break;
 	case 'T':
 		if (!strcmp(argv[argi], "list")) {
@@ -236,11 +319,24 @@ sysdef_oor:
 			return -EINVAL;
 		}
 		break;
+	case 'G':
+		rc = mpt1327_add_groups(argv[argi]);
+		if (rc < 0) {
+			if (rc == -ENOSPC)
+				fprintf(stderr, "Too many group ranges, %d are possible.\n", MAX_GROUP_BLOCKS);
+			else
+				fprintf(stderr, "Given groups '%s' are illegal, use '-h' for help!\n", argv[argi]);
+			return rc;
+		}
+		break;
 	case 'Q':
 		if (!strcasecmp(argv[argi], "auto"))
 			squelch_db = 0.0;
 		else
 			squelch_db = atof(argv[argi]);
+		break;
+	case OPT_CMD_FIFO:
+		cmd_fifo_path = options_strdup(argv[argi]);
 		break;
 	default:
 		return main_mobile_handle_options(short_option, argi, argv);
@@ -279,6 +375,18 @@ int main(int argc, char *argv[])
 		rc = main_mobile_number_ask(station_id, "station ID");
 		if (rc)
 			return rc;
+	}
+
+	if (monitor) {
+		main_mobile_set_no_calls();
+		main_mobile_set_directions(0, 1);
+		if (num_chan_type)
+			fprintf(stderr, "Note: a monitor receives every channel type, '-T' is not used.\n");
+		for (i = 0; i < num_kanal; i++)
+			chan_type[i] = CHAN_TYPE_MONITOR;
+		num_chan_type = num_kanal;
+		if (sys < 0)
+			sys = 0;
 	}
 
 	if (!num_kanal) {
@@ -352,8 +460,11 @@ int main(int argc, char *argv[])
 		goto fail;
 	}
 
-	printf("Using Sysdef 0x%04x:\n", sys);
-	if (!(sys & 0x4000)) {
+	if (!monitor)
+		printf("Using Sysdef 0x%04x:\n", sys);
+	if (monitor) {
+		;
+	} else if (!(sys & 0x4000)) {
 		printf("OID=%d NDD=%d LAB=%d\n", (sys >> 7) & 0x7f, (sys >> 3) & 0xf, sys & 0x7);
 	} else {
 		printf("NET=%d NDD=%d LAB=%d\n", (sys >> 12) & 0x3, (sys >> 3) & 0x1ff, sys & 0x7);
@@ -372,22 +483,34 @@ int main(int argc, char *argv[])
 			fprintf(stderr, "Failed to create transceiver instance. Quitting!\n");
 			goto fail;
 		}
+		if (monitor) {
+			printf("monitor on channel %s ready, please tune receiver to %.4f MHz. (%s)\n", kanal[i], mpt1327_channel2freq(band, atoi(kanal[i]), monitor_dir == MPT_UP) / 1e6, mpt1327_band_name(band));
+			continue;
+		}
 		printf("base station on channel %s ready, please tune transmitter to %.4f MHz and receiver to %.4f MHz. (%s %.3f MHz offset)\n", kanal[i], mpt1327_channel2freq(band, atoi(kanal[i]), 0) / 1e6, mpt1327_channel2freq(band, atoi(kanal[i]), 1) / 1e6, mpt1327_band_name(band), mpt1327_channel2freq(band, atoi(kanal[i]), 2) / 1e6);
 	}
 
-	mpt1327_check_channels();
+	if (monitor)
+		mpt1327_monitor(monitor_dir);
+	else {
+		mpt1327_check_channels();
+		if (msg_fifo_open(&cmd_fifo, cmd_fifo_path, NULL) < 0)
+			goto fail;
+	}
 
-	main_mobile_loop("mpt1327", &quit, NULL, station_id);
+	main_mobile_loop("mpt1327", &quit, (monitor) ? NULL : myhandler, station_id);
+	if (!monitor)
+		msg_fifo_close(&cmd_fifo);
 
 fail:
 	/* destroy transceiver instance */
+	flush_units();
 	while (sender_head)
 		mpt1327_destroy(sender_head);
 
 	/* exits */
 	main_mobile_exit();
 	fm_exit();
-	flush_units();
 
 	options_free();
 
@@ -395,10 +518,12 @@ fail:
 }
 
 
-/* Full-duplex application: reject TX-only or RX-only modes, but allow split devices */
+/* A base station needs both directions, a monitor receives only; split devices are allowed */
 int sdr_check_separate_device_support(int tx_only, int rx_only, int split_mode)
 {
 	(void)split_mode; /* split mode is fine - we just need both TX and RX */
+	if (monitor)
+		return (tx_only) ? -1 : 0;
 	if (tx_only || rx_only)
 		return -1;
 	return 0;

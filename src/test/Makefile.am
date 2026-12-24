@@ -28,6 +28,7 @@ test_selcall_dtmf_CPPFLAGS = $(AM_CPPFLAGS)
 test_selcall_twotone_CPPFLAGS = $(AM_CPPFLAGS)
 test_amps_rx_CPPFLAGS = $(AM_CPPFLAGS)
 test_amps_states_CPPFLAGS = $(AM_CPPFLAGS)
+test_mpt1327_CPPFLAGS = $(AM_CPPFLAGS)
 test_ermes_code_CPPFLAGS = $(AM_CPPFLAGS)
 test_dcf77_time_CPPFLAGS = $(AM_CPPFLAGS)
 test_rds_charset_CPPFLAGS = $(AM_CPPFLAGS)
@@ -64,6 +65,7 @@ noinst_PROGRAMS = \
 	test_selcall_dtmf \
 	test_amps_rx \
 	test_amps_states \
+	test_mpt1327 \
 	test_ermes_code \
 	test_ermes_sched \
 	test_ermes_sched_seed_text16 \
@@ -107,6 +109,7 @@ noinst_PROGRAMS = \
 # also run by make check
 CHECK_RUNS = \
 	test_options \
+	test_mpt1327 \
 	test_sim_pin \
 	test_rds_server \
 	test_rds_groups \
@@ -1500,6 +1503,14 @@ test_amps_rx_LDADD += \
 	$(SOAPY_LIBS) \
 	$(RPITX_LIBS)
 endif
+
+test_mpt1327_SOURCES = test_mpt1327.c ../mpt1327/mpt1327.c ../mpt1327/band.c ../mpt1327/base.c ../mpt1327/message.c
+
+test_mpt1327_LDADD = \
+	$(COMMON_LA) \
+	$(top_builddir)/src/liblogging/liblogging.a \
+	$(LIBOSMOCORE_LIBS) \
+	-lm
 
 test_amps_states_SOURCES = test_amps_states.c ../amps/amps_stations.c ../amps/amps_image.c
 

@@ -231,11 +231,11 @@ static struct definitions {
 	/* Data codewords appended to SAMIS, Mode 1 */
 	{ 1, MPT_UP,	MPT_SAMIS_DT,	"0 RSVD:3 BCD11:44 P:16", "SAMIS Data", "Sam: Inbound Solicited Single Address Message; Data Word" },
 	/* Data codeword(s) following HEAD address codeword */
-	{ 1, MPT_DOWN,	MPT_HEAD_DT,	"0 RSA:1 PARAMETERS:46 P:16", "HEAD Data", "Short Data Message Header; Data Word" },
+	{ 1, MPT_BOTH,	MPT_HEAD_DT,	"0 RSA:1 PARAMETERS:46 P:16", "HEAD Data", "Short Data Message Header; Data Word" },
 	/* Data codeword following AHYD address codeword */
 	{ 1, MPT_DOWN,	MPT_AHYD_DT,	"0 FORM:3=000 RSVD:24 PFIX2:7 IDENT2:13 P:16", "AHYD Data", "Availability Check for Standard Data; Data Word" },
 	/* Data codeword following Standard Data Acknowledgement Header SACK */
-	{ 1, MPT_DOWN,	MPT_SACK_DT,	"0 ONES:4 EFLAGS:40 RSVD:3 P:16", "SACK Data", "Standard Data Selective Acknowledgement; Data Word" },
+	{ 1, MPT_BOTH,	MPT_SACK_DT,	"0 ONES:4 EFLAGS:40 RSVD:3 P:16", "SACK Data", "Standard Data Selective Acknowledgement; Data Word" },
 };
 
 static struct mpt1327_defintion {
@@ -559,8 +559,191 @@ int mpt1327_decode_codeword(mpt1327_codeword_t *codeword, int specific, enum mpt
 			codeword->params[mpt1327_definitions[i].params[b]] |= 1;
 	}
 
-	debug_codeword("Receiving", i, bits, 0);
-
 	return 0;
+}
+
+/* Log a codeword that was received, with the bits of its fields */
+void mpt1327_debug_codeword(const mpt1327_codeword_t *codeword, uint64_t bits)
+{
+	debug_codeword("Receiving", codeword->type, bits, 0);
+}
+
+const char *mpt1327_dir_name(enum mpt1327_codeword_dir dir)
+{
+	return (dir == MPT_DOWN) ? "base" : "radio";
+}
+
+int mpt1327_is_sync(uint16_t word)
+{
+	return word == SYNC || word == SYNT || word == SYNC_B || word == SYNT_B;
+}
+
+/* The completion of a CCSC (or DCSC) makes its preamble and check bits the next synchronisation. */
+int mpt1327_is_ccsc(uint64_t bits)
+{
+	return !(bits >> 63) && ((bits >> 16) & 0xffff) == 0xaaaa && mpt1327_is_sync(bits & 0xffff);
+}
+
+static const char *ident_name(uint64_t ident)
+{
+	switch (ident) {
+	case IDENT_ALLI:
+		return "ALLI";
+	case IDENT_TSCI:
+		return "TSCI";
+	case IDENT_IPFIXI:
+		return "IPFIXI";
+	case IDENT_SDMI:
+		return "SDMI";
+	case IDENT_DIVERTI:
+		return "DIVERTI";
+	case IDENT_INCI:
+		return "INCI";
+	case IDENT_REGI:
+		return "REGI";
+	case IDENT_DNI:
+		return "DNI";
+	case IDENT_PABXI:
+		return "PABXI";
+	case IDENT_PSTNGI:
+		return "PSTNGI";
+	case IDENT_DUMMYI:
+		return "DUMMYI";
+	default:
+		return NULL;
+	}
+}
+
+/* One line with the name of the codeword and its fields. Constants, check bits and reserved fields of 0 are left out. */
+void mpt1327_codeword_text(const mpt1327_codeword_t *codeword, uint64_t bits, char *text, int size)
+{
+	const struct mpt1327_defintion *def = &mpt1327_definitions[codeword->type];
+	const char *name;
+	uint64_t value = 0;
+	int constant = 1;
+	int b, len;
+
+	len = snprintf(text, size, "%s", def->short_name);
+	for (b = 0; b < 64 && len < size; b++) {
+		value = (value << 1) | ((bits >> (63 - b)) & 1);
+		if (!((def->mask >> (63 - b)) & 1))
+			constant = 0;
+		if (b < 63 && def->params[b] == def->params[b + 1])
+			continue;
+		switch (def->params[b]) {
+		case MPT_CONSTANT:
+		case MPT_P:
+		case MPT_CCS:
+			break;
+		case MPT_IDENT1:
+		case MPT_IDENT2:
+			name = ident_name(value);
+			if (name) {
+				len += snprintf(text + len, size - len, " %s=%s", mpt1327_parameter_names[def->params[b]].name, name);
+				break;
+			}
+			/* fall through */
+		default:
+			if (constant || (def->params[b] == MPT_RSVD && !value))
+				break;
+			len += snprintf(text + len, size - len, (def->params[b] == MPT_SYS || value > 99999) ? " %s=0x%" PRIx64 : " %s=%" PRIu64, mpt1327_parameter_names[def->params[b]].name, value);
+		}
+		value = 0;
+		constant = 1;
+	}
+}
+
+/*
+ * Content of short data messages (MPT 1343 14.2.2)
+ *
+ * The first bit of the first and third data codeword is 1 if a control field of 4 bits follows. The rest of
+ * the codewords is one string of bits, a character may start in one codeword and end in the next.
+ */
+
+#define FORMAT_BCD	1	/* 4 bits per character */
+#define FORMAT_ASCII	3	/* 7 bits per character, the first bit of the message is not used */
+
+/* Number of user bits in the data codeword */
+static int data_user_bits(int codeword)
+{
+	return (codeword & 1) ? 46 : 42;
+}
+
+/* Returns the number of data codewords or -EINVAL if the text is too long or has other characters. */
+int mpt1327_text_to_data(const char *text, uint64_t data[4])
+{
+	int len = strlen(text);
+	int num = 0, bits = 0, left, i, b, bit;
+
+	if (!len || len > SHORT_DATA_CHARS)
+		return -EINVAL;
+	for (i = 0; i < len; i++) {
+		if (text[i] < ' ' || text[i] > '~')
+			return -EINVAL;
+	}
+
+	while (bits < 1 + len * 7)
+		bits += data_user_bits(num++);
+	for (i = 0, b = -1; i < num; i++) {
+		data[i] = 0;
+		for (left = data_user_bits(i); left; left--, b++) {
+			bit = (b >= 0 && b < len * 7) ? (text[b / 7] >> (6 - b % 7)) & 1 : 0;
+			data[i] = (data[i] << 1) | bit;
+		}
+	}
+	/* the control field has the format and the flag of the first segment, in the third codeword it is 0 */
+	data[0] |= DATA_ACCESS | ((uint64_t)(FORMAT_ASCII << 1 | 1) << 42);
+	if (num > 2)
+		data[2] |= DATA_ACCESS;
+	return num;
+}
+
+/* The message as text, or as hexadecimal numbers if it has another format. */
+void mpt1327_data_to_text(const uint64_t *data, int num, char text[SHORT_DATA_TEXT])
+{
+	int format = (data[0] >> 43) & 7;
+	int size = (format == FORMAT_BCD) ? 4 : 7;
+	int value = 0, count = (format == FORMAT_ASCII) ? -1 : 0;
+	int len = 0, used = 0;
+	int i, b;
+
+	if (!(data[0] & DATA_ACCESS) || (format != FORMAT_BCD && format != FORMAT_ASCII)) {
+		len = sprintf(text, "0x");
+		for (i = 0; i < num; i++)
+			len += sprintf(text + len, "%s%012" PRIx64, (i) ? " " : "", data[i]);
+		return;
+	}
+
+	text[0] = '\0';
+	for (i = 0; i < num; i++) {
+		for (b = data_user_bits(i) - 1; b >= 0; b--) {
+			if (count < 0) {
+				count = 0;
+				continue;
+			}
+			value = (value << 1) | ((data[i] >> b) & 1);
+			if (++count < size)
+				continue;
+			if (format == FORMAT_BCD) {
+				if (!mpt1327_bcd[value])
+					return;
+				len += sprintf(text + len, "%c", mpt1327_bcd[value]);
+				used = len;
+			} else if (value == '\n')
+				used = len += sprintf(text + len, "\u240a");
+			else if (value == '\r')
+				used = len += sprintf(text + len, "\u240d");
+			else if (value >= ' ' && value <= '~')
+				used = len += sprintf(text + len, "%c", value);
+			else {
+				len += sprintf(text + len, "<0x%02X>", value);
+				if (value)
+					used = len;
+			}
+			value = count = 0;
+		}
+	}
+	/* zeros fill up the last codeword */
+	text[used] = '\0';
 }
 

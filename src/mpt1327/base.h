@@ -1,0 +1,14 @@
+
+#define MAX_GROUP_BLOCKS	64
+
+void init_sysdef (uint16_t sys, int wt, int per, int pon, int timeout);
+int mpt1327_add_groups(const char *text);
+void flush_units(void);
+void mpt1327_flush_queue(mpt1327_t *cc);
+mpt1327_call_t *find_call_callref(uint32_t callref);
+int mpt1327_send_codeword(mpt1327_t *mpt1327, uint64_t *bits);
+void mpt1327_receive_corrupt(mpt1327_t *mpt1327);
+void mpt1327_receive_codeword(mpt1327_t *mpt1327, uint64_t bits, double quality, double level);
+void mpt1327_signal_indication(mpt1327_t *mpt1327);
+int mpt1327_send_status(uint8_t prefix, uint16_t ident, int status);
+int mpt1327_send_text(uint8_t prefix, uint16_t ident, const char *text);

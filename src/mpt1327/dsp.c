@@ -32,6 +32,8 @@
 #include "mpt1327.h"
 #include "dsp.h"
 #include "message.h"
+#include "base.h"
+#include "monitor.h"
 
 #define PI			M_PI
 
@@ -45,6 +47,7 @@
 #define F0			1800.0
 #define F1			1200.0
 #define MAX_DISPLAY		1.4	/* something above speech level */
+#define MIN_SYNC_QUALITY	0.5	/* average quality of a sync word's bits, 1.0 = undisturbed */
 
 /* carrier loss detection */
 #define MUTE_TIME	0.1	/* time to mute after loosing signal */
@@ -54,7 +57,7 @@ void dsp_init(void)
 }
 
 static int fsk_send_bit(void *inst);
-static void fsk_receive_bit(void *inst, int bit, double quality, double level);
+static void receive_bit(void *inst, int bit, double quality, double level);
 
 /* Init FSK of transceiver */
 int dsp_init_sender(mpt1327_t *mpt1327, double squelch_db)
@@ -80,7 +83,7 @@ int dsp_init_sender(mpt1327_t *mpt1327, double squelch_db)
 		LOGP_CHAN(DDSP, LOGL_ERROR, "FSK init failed!\n");
 		return -EINVAL;
 	}
-	if (fsk_demod_init(&mpt1327->fsk_demod, mpt1327, fsk_receive_bit, mpt1327->sender.samplerate, BIT_RATE, F0, F1, BIT_ADJUST) < 0) {
+	if (fsk_demod_init(&mpt1327->fsk_demod, mpt1327, receive_bit, mpt1327->sender.samplerate, BIT_RATE, F0, F1, BIT_ADJUST) < 0) {
 		LOGP_CHAN(DDSP, LOGL_ERROR, "FSK init failed!\n");
 		return -EINVAL;
 	}
@@ -145,7 +148,7 @@ static void fsk_receive_bit(void *inst, int bit, double quality, double level)
 //		printf("sync (level = %.2f, quality = %.2f\n", level, quality);
 
 		/* do not accept garbage */
-		if (quality < 0.65)
+		if (quality < MIN_SYNC_QUALITY)
 			return;
 
 		/* rest sync register */
@@ -171,6 +174,7 @@ static void fsk_receive_bit(void *inst, int bit, double quality, double level)
 		LOGP(DDSP, LOGL_NOTICE, "Received corrupt codeword or noise.\n");
 		mpt1327->rx_in_sync = 0;
 		mpt1327->rx_mute = 0;
+		mpt1327_receive_corrupt(mpt1327);
 		return;
 	}
 
@@ -191,6 +195,72 @@ static void fsk_receive_bit(void *inst, int bit, double quality, double level)
 
 	/* convert level so that received level at TX_PEAK_FSK results in 1.0 (100%) */
 	mpt1327_receive_codeword(mpt1327, mpt1327->rx_bits, quality, level);
+}
+
+/* Average level and quality of the last bits */
+static void average_bits(mpt1327_t *mpt1327, int num, double *quality, double *level)
+{
+	int i;
+
+	*level = *quality = 0.0;
+	for (i = 1; i <= num; i++) {
+		*level += mpt1327->rx_level[(mpt1327->rx_pos - i) & 0xff] / num;
+		*quality += mpt1327->rx_quality[(mpt1327->rx_pos - i) & 0xff] / num;
+	}
+}
+
+/* Monitor: after a synchronisation word codewords are read without a gap, as long as their check bits are right. */
+static void monitor_receive_bit(void *inst, int bit, double quality, double level)
+{
+	mpt1327_t *mpt1327 = (mpt1327_t *)inst;
+	int b;
+
+	mpt1327->rx_bits = (mpt1327->rx_bits << 1) | (bit & 1);
+	mpt1327->rx_level[mpt1327->rx_pos & 0xff] = level / TX_PEAK_FSK;
+	mpt1327->rx_quality[mpt1327->rx_pos & 0xff] = quality;
+	mpt1327->rx_pos++;
+
+	if (!mpt1327->rx_in_sync) {
+		if (!mpt1327_is_sync(mpt1327->rx_bits & 0xffff))
+			return;
+		average_bits(mpt1327, 16, &quality, &level);
+		if (quality < MIN_SYNC_QUALITY)
+			return;
+		mpt1327->rx_in_sync = 1;
+		mpt1327->rx_count = 0;
+		return;
+	}
+
+	if (++mpt1327->rx_count != 64)
+		return;
+	mpt1327->rx_count = 0;
+
+	if (mpt1327_checkbits(mpt1327->rx_bits, NULL) == (mpt1327->rx_bits & 0xffff)) {
+		average_bits(mpt1327, 64, &quality, &level);
+		display_measurements_update(mpt1327->dmp_frame_level, level * 100.0, 0.0);
+		display_measurements_update(mpt1327->dmp_frame_quality, quality * 100.0, 0.0);
+		mpt1327_monitor_codeword(mpt1327, mpt1327->rx_bits, quality, level);
+		return;
+	}
+
+	/* the 64 bits may hold the next synchronisation word, the bits after it belong to the next codeword */
+	for (b = 48; b >= 0; b--) {
+		if (mpt1327_is_sync((mpt1327->rx_bits >> b) & 0xffff)) {
+			mpt1327->rx_count = b;
+			return;
+		}
+	}
+	mpt1327->rx_in_sync = 0;
+}
+
+static void receive_bit(void *inst, int bit, double quality, double level)
+{
+	mpt1327_t *mpt1327 = (mpt1327_t *)inst;
+
+	if (mpt1327->dsp_mode == DSP_MODE_MONITOR)
+		monitor_receive_bit(inst, bit, quality, level);
+	else
+		fsk_receive_bit(inst, bit, quality, level);
 }
 
 /* Process received audio stream from radio unit. */
@@ -248,7 +318,7 @@ void sender_receive(sender_t *sender, sample_t *samples, int length, double __at
 			mpt1327->repeater_sequence += 1;
 			mpt1327->repeater_timestamp += length;
 		}
-		if (mpt1327->unit && mpt1327->unit->callref) {
+		if (mpt1327->call && mpt1327->call->callref) {
 			int count;
 
 			count = samplerate_downsample(&mpt1327->sender.srstate, samples, length);
@@ -257,7 +327,7 @@ void sender_receive(sender_t *sender, sample_t *samples, int length, double __at
 			for (i = 0; i < count; i++) {
 				spl[pos++] = samples[i];
 				if (pos == 160) {
-					call_up_audio(mpt1327->unit->callref, spl, 160);
+					call_up_audio(mpt1327->call->callref, spl, 160);
 					pos = 0;
 				}
 			}
@@ -292,7 +362,7 @@ void sender_send(sender_t *sender, sample_t *samples, uint8_t *power, int length
 	mpt1327_t *mpt1327 = (mpt1327_t *) sender;
 	int input_num;
 
-	if (mpt1327->dsp_mode == DSP_MODE_OFF) {
+	if (mpt1327->dsp_mode == DSP_MODE_OFF || mpt1327->dsp_mode == DSP_MODE_MONITOR) {
 		memset(power, 0, length);
 		memset(samples, 0, sizeof(*samples) * length);
 		return;
@@ -305,7 +375,7 @@ void sender_send(sender_t *sender, sample_t *samples, uint8_t *power, int length
 		{
 			int16_t spl[input_num];
 			jitter_load_samples(&sender->dejitter, (uint8_t *)spl, input_num, sizeof(*spl), jitter_conceal_s16, NULL);
-			call_to_phone(mpt1327->unit ? mpt1327->unit->callref : 0, spl, input_num);
+			call_to_phone(mpt1327->call ? mpt1327->call->callref : 0, spl, input_num);
 			int16_to_samples_speech(samples, spl, input_num);
 		}
 		samplerate_upsample(&sender->srstate, samples, input_num, samples, length);
@@ -336,6 +406,8 @@ static const char *mpt1327_dsp_mode_name(enum dsp_mode mode)
 		return "TRAFFIC";
 	case DSP_MODE_CONTROL:
 		return "CONTROL";
+	case DSP_MODE_MONITOR:
+		return "MONITOR";
 	}
 
 	sprintf(invalid, "invalid(%d)", mode);
@@ -347,9 +419,9 @@ void mpt1327_set_dsp_mode(mpt1327_t *mpt1327, enum dsp_mode mode, int repeater)
 	//NOTE: DO NOT RESET FRAME, because mode may change before frame has been sent!
 
 	if (mode == DSP_MODE_CONTROL)
-		mpt1327->sync_word = 0xc4d7;
+		mpt1327->sync_word = SYNC;
 	if (mode == DSP_MODE_TRAFFIC)
-		mpt1327->sync_word = 0x3b28;
+		mpt1327->sync_word = SYNT;
 	if (mode == DSP_MODE_TRAFFIC && mpt1327->dsp_mode != mode)
 		jitter_reset(&mpt1327->sender.dejitter);
 
@@ -371,19 +443,17 @@ void mpt1327_reset_sync(mpt1327_t *mpt1327)
 /* Receive audio from call instance. */
 void call_down_audio(void *decoder, void *decoder_priv, int callref, uint16_t sequence, uint8_t marker, uint32_t timestamp, uint32_t ssrc, uint8_t *payload, int payload_len)
 {
-	mpt1327_unit_t *unit;
+	mpt1327_call_t *call;
 
-	unit = find_unit_callref(callref);
-	if (!unit)
-		return;
-	if (!unit->tc)
+	call = find_call_callref(callref);
+	if (!call)
 		return;
 
-	if (unit->tc->state == STATE_BUSY && unit->tc->dsp_mode == DSP_MODE_TRAFFIC) {
+	if (call->tc->dsp_mode == DSP_MODE_TRAFFIC) {
 		jitter_frame_t *jf;
 		jf = jitter_frame_alloc(decoder, decoder_priv, payload, payload_len, marker, sequence, timestamp, ssrc);
 		if (jf)
-			jitter_save(&unit->tc->sender.dejitter, jf);
+			jitter_save(&call->tc->sender.dejitter, jf);
 	}
 }
 

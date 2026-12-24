@@ -1,0 +1,1990 @@
+/* base station: radio units, calls, messages of the control and the traffic channels
+ *
+ * (C) 2021 by Andreas Eversberg <jolly@eversberg.eu>
+ * All Rights Reserved
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#define CHAN mpt1327->sender.kanal
+
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <inttypes.h>
+#include "../libsample/sample.h"
+#include "../liblogging/logging.h"
+#include <osmocom/core/timer.h>
+#include "../libmobile/call.h"
+#include "../libmobile/cause.h"
+#include "../libmobile/console.h"
+#include "../libmobile/subscribers.h"
+#include "../libmobile/rx_offset.h"
+#include <osmocom/cc/message.h>
+#include "mpt1327.h"
+#include "dsp.h"
+#include "message.h"
+#include "base.h"
+
+/* Timers and counters */
+#define RESPONSE_TIMEOUT	1,0	/* for the answer to AHY and AHYC */
+#define RING_TIMEOUT		60,0	/* a called unit waits that long (TA, MPT 1327 9.2.2.4) */
+#define DATA_TIMEOUT		300,0	/* limit of a data call, radio units send no call maintenance messages then */
+#define TRIES_AHY		2
+#define TRIES_AHYC		2
+#define TRIES_DELIVERY		2
+#define SEND_GTC		2	/* how often a message is sent */
+#define SEND_REJECT		2
+#define SEND_RESULT		2
+#define SEND_GROUP		2	/* a short data message to a group */
+#define SEND_AHYX		4
+#define SEND_CLEAR		4
+
+/*
+ * Sysdef
+ */
+
+static mpt1327_sysdef_t sysdef;
+
+void init_sysdef (uint16_t sys, int wt, int per, int pon, int timeout)
+{
+	memset(&sysdef, 0, sizeof(sysdef));
+
+	sysdef.sys = sys;
+	sysdef.wt = wt;
+	sysdef.per = per;
+	sysdef.pon = pon;
+	sysdef.timeout = timeout;
+	sysdef.framelength = 3;
+	sysdef.bcast_slots = 10; /* every seconds is good */
+}
+
+/*
+ * Groups
+ */
+
+/* A block of idents that belong to groups, all other idents are radio units (MPT 1343 8.2.2.2) */
+static struct group_block {
+	int prefix;		/* -1: every prefix */
+	int first, last;
+} group_block[MAX_GROUP_BLOCKS];
+static int group_block_num = 0;
+
+/* "[<prefix>/]<first ident>[-<last ident>]" */
+int mpt1327_add_groups(const char *text)
+{
+	struct group_block block = { -1, 0, 0 };
+	const char *idents = strchr(text, '/');
+	int len = 0;
+
+	if (group_block_num == MAX_GROUP_BLOCKS)
+		return -ENOSPC;
+	if (idents) {
+		if (sscanf(text, "%3d%n", &block.prefix, &len) != 1 || text + len != idents || block.prefix < 0 || block.prefix > 127)
+			return -EINVAL;
+		idents++;
+	} else
+		idents = text;
+	if (sscanf(idents, "%4d%n", &block.first, &len) != 1)
+		return -EINVAL;
+	block.last = block.first;
+	if (idents[len] == '-') {
+		idents += len + 1;
+		if (sscanf(idents, "%4d%n", &block.last, &len) != 1)
+			return -EINVAL;
+	}
+	if (idents[len] || block.first < 1 || block.last > IDENT_LAST || block.first > block.last)
+		return -EINVAL;
+	group_block[group_block_num++] = block;
+	return 0;
+}
+
+static int is_group(uint8_t prefix, uint16_t ident)
+{
+	int i;
+
+	if (ident == IDENT_ALLI)
+		return 1;
+	for (i = 0; i < group_block_num; i++) {
+		if (group_block[i].prefix >= 0 && group_block[i].prefix != prefix)
+			continue;
+		if (ident >= group_block[i].first && ident <= group_block[i].last)
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Radio units that were heard
+ */
+
+static mpt1327_unit_t *unit_list = NULL;
+
+static mpt1327_unit_t *get_unit(uint8_t prefix, uint16_t ident)
+{
+	mpt1327_unit_t **unitp;
+
+	for (unitp = &unit_list; *unitp; unitp = &((*unitp)->next)) {
+		if ((*unitp)->prefix == prefix
+		 && (*unitp)->ident == ident)
+			break;
+	}
+
+	if (!(*unitp)) {
+		LOGP(DDB, LOGL_INFO, "Radio Unit (Prefix:%d Ident:%d) added to database\n", prefix, ident);
+		*unitp = calloc(1, sizeof(mpt1327_unit_t));
+		(*unitp)->prefix = prefix;
+		(*unitp)->ident = ident;
+	}
+
+	return *unitp;
+}
+
+static void dump_units(void)
+{
+	mpt1327_unit_t *unit = unit_list;
+
+	LOGP(DDB, LOGL_NOTICE, "Dump of Radio Unit list:\n");
+	if (!unit) {
+		LOGP(DDB, LOGL_NOTICE, " - No Radio Unit seen yet!\n");
+		return;
+	}
+
+	while (unit) {
+		LOGP(DDB, LOGL_NOTICE, " - Radio Unit (Prefix:%d Ident:%d) seen on this TSC.\n", unit->prefix, unit->ident);
+		unit = unit->next;
+	}
+}
+
+/*
+ * Queue of messages for the control channel
+ */
+
+typedef struct mpt1327_message {
+	struct mpt1327_message	*next;
+	mpt1327_call_t		*call;		/* call the message belongs to, NULL: none */
+	struct mpt1327_transfer	*transfer;	/* the same for a status or short data message */
+	int			sends;		/* how often it is still to be sent */
+	mpt1327_codeword_t	codeword;
+	uint64_t		data[4];	/* contents of the data codewords that follow */
+	int			data_num;	/* number of them, always even */
+} mpt1327_message_t;
+
+static mpt1327_message_t *append_message(mpt1327_t *cc, int sends, enum mpt1327_codeword_type type, uint8_t prefix, uint16_t ident1, uint16_t ident2)
+{
+	mpt1327_message_t **messagep, *message;
+
+	message = calloc(1, sizeof(*message));
+	if (!message) {
+		LOGP(DMPT1327, LOGL_ERROR, "No memory!\n");
+		abort();
+	}
+	message->sends = sends;
+	message->codeword.type = type;
+	message->codeword.params[MPT_PFIX] = prefix;
+	message->codeword.params[MPT_IDENT1] = ident1;
+	message->codeword.params[MPT_IDENT2] = ident2;
+
+	for (messagep = &cc->queue; *messagep; messagep = &((*messagep)->next))
+		;
+	*messagep = message;
+	return message;
+}
+
+/* Queue a message to be sent a number of times. The returned codeword may be completed. */
+static mpt1327_codeword_t *queue_message(mpt1327_t *cc, mpt1327_call_t *call, int sends, enum mpt1327_codeword_type type, uint8_t prefix, uint16_t ident1, uint16_t ident2)
+{
+	mpt1327_message_t *message = append_message(cc, sends, type, prefix, ident1, ident2);
+
+	message->call = call;
+	return &message->codeword;
+}
+
+static void queue_ack(mpt1327_t *cc, int sends, enum mpt1327_codeword_type type, int qual, uint8_t prefix, uint16_t ident1, uint16_t ident2)
+{
+	queue_message(cc, NULL, sends, type, prefix, ident1, ident2)->params[MPT_QUAL] = qual;
+}
+
+static int is_queued(const mpt1327_t *cc, const mpt1327_call_t *call)
+{
+	const mpt1327_message_t *message;
+
+	for (message = cc->queue; message; message = message->next) {
+		if (message->call == call)
+			return 1;
+	}
+	return 0;
+}
+
+/* Remove the messages of a call, NULL: every message */
+static void unqueue_call(mpt1327_t *cc, const mpt1327_call_t *call)
+{
+	mpt1327_message_t **messagep = &cc->queue, *message;
+
+	while ((message = *messagep)) {
+		if (call && message->call != call) {
+			messagep = &message->next;
+			continue;
+		}
+		*messagep = message->next;
+		free(message);
+	}
+}
+
+void mpt1327_flush_queue(mpt1327_t *cc)
+{
+	unqueue_call(cc, NULL);
+}
+
+/* Remove a cancellation, because it was acknowledged. */
+static void unqueue_ahyx(mpt1327_t *cc, uint8_t prefix, uint16_t ident1, uint16_t ident2)
+{
+	mpt1327_message_t **messagep = &cc->queue, *message;
+
+	while ((message = *messagep)) {
+		if (message->codeword.type != MPT_AHYX
+		 || message->codeword.params[MPT_PFIX] != prefix
+		 || message->codeword.params[MPT_IDENT1] != ident1
+		 || message->codeword.params[MPT_IDENT2] != ident2) {
+			messagep = &message->next;
+			continue;
+		}
+		*messagep = message->next;
+		free(message);
+	}
+}
+
+/*
+ * Calls
+ */
+
+static mpt1327_call_t *call_list = NULL;
+
+static const char *call_state_name(enum mpt1327_call_state state)
+{
+	switch (state) {
+	case CALL_NULL:
+		return "NULL";
+	case CALL_NUMBER:
+		return "NUMBER";
+	case CALL_CHECK:
+		return "CHECK";
+	case CALL_RINGING:
+		return "RINGING";
+	case CALL_ASSIGN:
+		return "ASSIGN";
+	case CALL_ACTIVE:
+		return "ACTIVE";
+	case CALL_CLEAR:
+		return "CLEAR";
+	}
+	return "invalid";
+}
+
+static void call_new_state(mpt1327_call_t *call, enum mpt1327_call_state state)
+{
+	LOGP(DMPT1327, LOGL_DEBUG, "Call from %d/%d to %d/%d state: %s -> %s\n", call->prefix, call->ident, call->called_prefix, call->called_ident, call_state_name(call->state), call_state_name(state));
+	call->state = state;
+}
+
+static void call_timeout(void *data);
+
+static mpt1327_call_t *call_create(mpt1327_t *cc, mpt1327_t *tc, uint8_t prefix, uint16_t ident)
+{
+	mpt1327_call_t *call;
+
+	call = calloc(1, sizeof(*call));
+	if (!call) {
+		LOGP(DMPT1327, LOGL_ERROR, "No memory!\n");
+		abort();
+	}
+	osmo_timer_setup(&call->timer, call_timeout, call);
+	call->cc = cc;
+	call->tc = tc;
+	call->prefix = prefix;
+	call->ident = ident;
+	call->next = call_list;
+	call_list = call;
+	LOGP(DMPT1327, LOGL_INFO, "Allocating Traffic Channel %s\n", tc->sender.kanal);
+	mpt1327_new_state(tc, STATE_BUSY, call);
+	return call;
+}
+
+static void call_free(mpt1327_call_t *call)
+{
+	mpt1327_call_t **callp;
+
+	osmo_timer_del(&call->timer);
+	unqueue_call(call->cc, call);
+	if (call->cc->rx_sched.call == call) {
+		call->cc->rx_sched.call = NULL;
+		call->cc->rx_sched.data_num = 0;
+	}
+	for (callp = &call_list; *callp != call; callp = &((*callp)->next))
+		;
+	*callp = call->next;
+	mpt1327_go_idle(call->tc);
+	free(call);
+}
+
+static void transfer_free_all(const mpt1327_t *cc);
+static struct mpt1327_transfer *find_transfer_to(uint8_t prefix, uint16_t ident1, uint16_t ident2);
+static void transfer_end(struct mpt1327_transfer *transfer, enum mpt1327_codeword_type type, int qual);
+
+/* Forget all calls and radio units; before the channels are destroyed */
+void flush_units(void)
+{
+	mpt1327_unit_t *unit;
+
+	while (call_list)
+		call_free(call_list);
+	transfer_free_all(NULL);
+	while ((unit = unit_list)) {
+		unit_list = unit->next;
+		free(unit);
+	}
+}
+
+mpt1327_call_t *find_call_callref(uint32_t callref)
+{
+	mpt1327_call_t *call;
+
+	for (call = call_list; call; call = call->next) {
+		if (call->callref == callref)
+			break;
+	}
+	return call;
+}
+
+/* The call a radio unit has requested */
+static mpt1327_call_t *find_call_from(uint8_t prefix, uint16_t ident)
+{
+	mpt1327_call_t *call;
+
+	for (call = call_list; call; call = call->next) {
+		if (!call->from_network && call->prefix == prefix && call->ident == ident)
+			break;
+	}
+	return call;
+}
+
+/* The call to a radio unit */
+static mpt1327_call_t *find_call_to(uint8_t prefix, uint16_t ident)
+{
+	mpt1327_call_t *call;
+
+	for (call = call_list; call; call = call->next) {
+		if (!call->to_network && !call->group && call->state != CALL_NUMBER && call->called_prefix == prefix && call->called_ident == ident)
+			break;
+	}
+	return call;
+}
+
+/* A radio unit that is being cleared down is free for the next call. */
+static int is_busy(uint8_t prefix, uint16_t ident)
+{
+	mpt1327_call_t *call;
+
+	if (is_group(prefix, ident))
+		return 0;
+	for (call = call_list; call; call = call->next) {
+		if (call->state == CALL_CLEAR)
+			continue;
+		if (!call->from_network && call->prefix == prefix && call->ident == ident)
+			return 1;
+		if (!call->to_network && !call->group && call->state != CALL_NUMBER && call->called_prefix == prefix && call->called_ident == ident)
+			return 1;
+	}
+	return 0;
+}
+
+/* What the called unit is told as the calling party */
+static uint16_t call_calling_ident(const mpt1327_call_t *call)
+{
+	if (call->from_network)
+		return IDENT_PABXI;
+	return (call->request_ident == IDENT_IPFIXI) ? IDENT_IPFIXI : call->ident;
+}
+
+static void call_release_network(mpt1327_call_t *call, int cause)
+{
+	int callref = call->callref;
+
+	if (!callref)
+		return;
+	call->callref = 0;
+	call_up_release(callref, cause);
+}
+
+/* Give up a call that is not on the traffic channel. The caller gets the acknowledgement with this
+ * reason (0: none), the network this cause. */
+static void call_fail(mpt1327_call_t *call, enum mpt1327_codeword_type type, int qual, int cause)
+{
+	call_release_network(call, cause);
+	unqueue_call(call->cc, call);
+	if (call->asked)
+		queue_message(call->cc, NULL, SEND_AHYX, MPT_AHYX, call->called_prefix, call->called_ident, call_calling_ident(call));
+	if (type && !call->from_network)
+		queue_ack(call->cc, SEND_REJECT, type, qual, call->prefix, call->request_ident, call->ident);
+	call_free(call);
+}
+
+/* End a call in any state. */
+static void call_end(mpt1327_call_t *call, int cause)
+{
+	switch (call->state) {
+	case CALL_CLEAR:
+		return;
+	case CALL_ACTIVE:
+		call_release_network(call, cause);
+		osmo_timer_del(&call->timer);
+		unqueue_call(call->cc, call);
+		call->tc->pressel_on = 0;
+		call->sends = SEND_CLEAR;
+		call_new_state(call, CALL_CLEAR);
+		return;
+	default:
+		call_fail(call, MPT_ACKV, 0, cause);
+	}
+}
+
+/* A radio unit is on the control channel, so it has left its call. */
+static void call_abandoned(mpt1327_call_t *call)
+{
+	LOGP(DMPT1327, LOGL_INFO, "Radio Unit has left its call, releasing.\n");
+	if (call->state == CALL_ACTIVE && (call->from_network || call->to_network)) {
+		call_release_network(call, CAUSE_NORMAL);
+		call_free(call);
+		return;
+	}
+	call_end(call, CAUSE_NORMAL);
+}
+
+/* Queue the channel allocation (MPT 1327 5.4) */
+static void queue_gtc(mpt1327_call_t *call)
+{
+	mpt1327_codeword_t *codeword;
+	uint16_t chan = mpt1327_channel2chan(call->tc->band, atoi(call->tc->sender.kanal));
+	int i;
+
+	for (i = 0; i < SEND_GTC; i++) {
+		if (!call->to_network) {
+			codeword = queue_message(call->cc, call, 1, MPT_GTC, call->called_prefix, call->called_ident, call_calling_ident(call));
+			codeword->params[MPT_CHAN] = chan;
+			codeword->params[MPT_D] = call->data;
+		}
+		/* the calling unit has a message of its own if it asked for a gateway, it follows in the next slot (9.2.2.5) */
+		if (call->to_network || call->request_ident == IDENT_IPFIXI) {
+			codeword = queue_message(call->cc, call, 1, MPT_GTC, call->prefix, call->request_ident, call->ident);
+			codeword->params[MPT_CHAN] = chan;
+			codeword->params[MPT_D] = call->data;
+		}
+	}
+}
+
+static void call_assign(mpt1327_call_t *call)
+{
+	osmo_timer_del(&call->timer);
+	call_new_state(call, CALL_ASSIGN);
+	queue_gtc(call);
+}
+
+static void call_restart_timer(mpt1327_call_t *call)
+{
+	if (call->data)
+		osmo_timer_schedule(&call->timer, DATA_TIMEOUT);
+	else if (sysdef.timeout)
+		osmo_timer_schedule(&call->timer, sysdef.timeout, 0);
+}
+
+/* Give up everything that needs the control channel, except this call. */
+static void control_channel_lost(mpt1327_t *cc, const mpt1327_call_t *except)
+{
+	mpt1327_call_t *call, *next;
+
+	for (call = call_list; call; call = next) {
+		next = call->next;
+		if (call == except || call->cc != cc || call->state == CALL_ACTIVE || call->state == CALL_CLEAR)
+			continue;
+		LOGP(DMPT1327, LOGL_NOTICE, "Control Channel becomes Traffic Channel, releasing a call that is being set up.\n");
+		call_release_network(call, CAUSE_NOCHANNEL);
+		call_free(call);
+	}
+	transfer_free_all(cc);
+	mpt1327_flush_queue(cc);
+}
+
+/* The radio units are sent to the traffic channel. */
+static void call_active(mpt1327_call_t *call)
+{
+	char connected_id[32];
+
+	call_new_state(call, CALL_ACTIVE);
+	mpt1327_set_dsp_mode(call->tc, DSP_MODE_TRAFFIC, 1);
+	/* nobody answers for a group */
+	if (call->from_network && call->group) {
+		sprintf(connected_id, "%03d%04d", call->called_prefix, call->called_ident);
+		call_up_answer(call->callref, connected_id);
+	}
+	/* a radio unit does not announce its transmissions in a data call */
+	if (call->data)
+		call->tc->pressel_on = 1;
+	if (call->tc == call->cc)
+		control_channel_lost(call->cc, call);
+	call_restart_timer(call);
+}
+
+/* Ask the called unit for its availability. A call of the network has to be answered by the user. */
+static void queue_ahy(mpt1327_call_t *call)
+{
+	mpt1327_codeword_t *codeword;
+
+	codeword = queue_message(call->cc, call, 1, MPT_AHY, call->called_prefix, call->called_ident, call_calling_ident(call));
+	codeword->params[MPT_D] = call->data;
+	codeword->params[MPT_CHECK] = call->from_network;
+	codeword->params[MPT_E] = call->emergency;
+	call->asked = 1;
+	call->tries--;
+}
+
+/* The called party of a radio unit's call is known. */
+static void call_to_radio(mpt1327_call_t *call)
+{
+	struct mpt1327_transfer *transfer;
+
+	/* the response to a message with the same calling party looks like the response to the call */
+	transfer = find_transfer_to(call->called_prefix, call->called_ident, call_calling_ident(call));
+	if (transfer)
+		transfer_end(transfer, MPT_ACKV, 1);
+
+	/* an emergency call is not delayed by the check (10.1.6), groups have none */
+	if (call->group || call->emergency) {
+		call_assign(call);
+		return;
+	}
+	call->tries = TRIES_AHY;
+	call_new_state(call, CALL_CHECK);
+	queue_ahy(call);
+}
+
+/* Ask the calling unit for the called number (9.1.1.3). */
+static void queue_ahyc(mpt1327_call_t *call)
+{
+	mpt1327_codeword_t *codeword;
+
+	codeword = queue_message(call->cc, call, 1, MPT_AHYC, call->prefix, call->request_ident, call->ident);
+	codeword->params[MPT_SLOTS] = (call->called_type == CALLED_TYPE_PSTN_LONG2) ? 2 : 1;
+	switch (call->called_type) {
+	case CALLED_TYPE_PSTN_LONG1:
+	case CALLED_TYPE_PSTN_LONG2:
+		codeword->params[MPT_DESC] = 1;
+		break;
+	case CALLED_TYPE_PBX_LONG:
+		codeword->params[MPT_DESC] = 2;
+		break;
+	default:
+		codeword->params[MPT_DESC] = 0;
+	}
+	call->tries--;
+}
+
+static void call_to_network(mpt1327_call_t *call, uint8_t network_type, int network_id)
+{
+	char caller_id[32], id[16] = "";
+
+	LOGP(DMPT1327, LOGL_INFO, "Setup call to network, number %s.\n", call->called_number);
+	call->to_network = 1;
+	sprintf(caller_id, "%03d%04d", call->prefix, call->ident);
+	if (network_id)
+		sprintf(id, "%d", network_id);
+	call->callref = call_up_setup(caller_id, call->called_number, network_type, id);
+	call_assign(call);
+}
+
+static void call_timeout(void *data)
+{
+	mpt1327_call_t *call = data;
+
+	switch (call->state) {
+	case CALL_NUMBER:
+		if (call->cc->rx_sched.call == call) {
+			call->cc->rx_sched.call = NULL;
+			call->cc->rx_sched.data_num = 0;
+		}
+		if (call->tries) {
+			LOGP(DMPT1327, LOGL_INFO, "No number received, asking again.\n");
+			queue_ahyc(call);
+			break;
+		}
+		LOGP(DMPT1327, LOGL_INFO, "No number received, releasing.\n");
+		call_fail(call, MPT_ACKV, 0, CAUSE_NORMAL);
+		break;
+	case CALL_CHECK:
+		if (call->tries) {
+			LOGP(DMPT1327, LOGL_INFO, "Called Radio Unit does not respond, calling again.\n");
+			queue_ahy(call);
+			break;
+		}
+		LOGP(DMPT1327, LOGL_INFO, "Called Radio Unit does not respond, releasing.\n");
+		call_fail(call, MPT_ACKV, 0, CAUSE_OUTOFORDER);
+		break;
+	case CALL_RINGING:
+		LOGP(DMPT1327, LOGL_INFO, "Called Radio Unit does not answer, releasing.\n");
+		call_fail(call, MPT_ACKV, 0, CAUSE_NOANSWER);
+		break;
+	case CALL_ACTIVE:
+		LOGP(DMPT1327, LOGL_NOTICE, "Release call, because of timeout on the Traffic Channel.\n");
+		call_end(call, CAUSE_NORMAL);
+		break;
+	default:
+		LOGP(DMPT1327, LOGL_ERROR, "Timeout in state %s, please fix!\n", call_state_name(call->state));
+	}
+}
+
+/*
+ * Status messages between radio units (MPT 1327 13.2) and short data messages (MPT 1327 14)
+ */
+
+enum transfer_state {
+	TRANSFER_ADDRESS,	/* the calling unit is asked for the called number */
+	TRANSFER_DATA,		/* the calling unit is asked for the short data message */
+	TRANSFER_DELIVERY,	/* the message is sent to the called unit */
+};
+
+typedef struct mpt1327_transfer {
+	struct mpt1327_transfer	*next;
+	enum transfer_state	state;
+	struct osmo_timer_list	timer;		/* waiting for a response */
+	mpt1327_t		*cc;
+	int			from_base;	/* the message is not from a radio unit */
+	uint8_t			prefix;		/* calling unit */
+	uint16_t		ident;
+	uint16_t		request_ident;	/* IDENT1 of the acknowledgements to the calling unit */
+	uint8_t			called_prefix;	/* called unit or group */
+	uint16_t		called_ident;
+	int			status;		/* -1: short data message */
+	int			slots;		/* length of the short data message */
+	uint64_t		data[4];	/* contents of its data codewords */
+	int			data_num;
+	int			tries;		/* how often a request without response is sent again */
+} mpt1327_transfer_t;
+
+static mpt1327_transfer_t *transfer_list = NULL;
+
+static void transfer_timeout(void *data);
+
+static mpt1327_transfer_t *transfer_create(mpt1327_t *cc, uint8_t prefix, uint16_t ident)
+{
+	mpt1327_transfer_t *transfer;
+
+	transfer = calloc(1, sizeof(*transfer));
+	if (!transfer) {
+		LOGP(DMPT1327, LOGL_ERROR, "No memory!\n");
+		abort();
+	}
+	osmo_timer_setup(&transfer->timer, transfer_timeout, transfer);
+	transfer->cc = cc;
+	transfer->prefix = prefix;
+	transfer->ident = ident;
+	transfer->status = -1;
+	transfer->next = transfer_list;
+	transfer_list = transfer;
+	return transfer;
+}
+
+/* Nothing is expected from the calling unit any more. */
+static void transfer_received(mpt1327_transfer_t *transfer)
+{
+	osmo_timer_del(&transfer->timer);
+	if (transfer->cc->rx_sched.transfer == transfer) {
+		transfer->cc->rx_sched.transfer = NULL;
+		transfer->cc->rx_sched.data_num = 0;
+	}
+}
+
+static void transfer_free(mpt1327_transfer_t *transfer)
+{
+	mpt1327_message_t **messagep = &transfer->cc->queue, *message;
+	mpt1327_transfer_t **transferp;
+
+	transfer_received(transfer);
+	while ((message = *messagep)) {
+		if (message->transfer != transfer) {
+			messagep = &message->next;
+			continue;
+		}
+		*messagep = message->next;
+		free(message);
+	}
+	for (transferp = &transfer_list; *transferp != transfer; transferp = &((*transferp)->next))
+		;
+	*transferp = transfer->next;
+	free(transfer);
+}
+
+/* NULL: of every control channel */
+static void transfer_free_all(const mpt1327_t *cc)
+{
+	mpt1327_transfer_t *transfer, *next;
+
+	for (transfer = transfer_list; transfer; transfer = next) {
+		next = transfer->next;
+		if (!cc || transfer->cc == cc)
+			transfer_free(transfer);
+	}
+}
+
+static mpt1327_transfer_t *find_transfer_from(uint8_t prefix, uint16_t ident)
+{
+	mpt1327_transfer_t *transfer;
+
+	for (transfer = transfer_list; transfer; transfer = transfer->next) {
+		if (!transfer->from_base && transfer->prefix == prefix && transfer->ident == ident)
+			break;
+	}
+	return transfer;
+}
+
+/* What the called unit is told as the calling party. A status message has the prefix in a data codeword. */
+static uint16_t transfer_calling_ident(const mpt1327_transfer_t *transfer)
+{
+	return (transfer->status >= 0 && transfer->request_ident == IDENT_IPFIXI) ? IDENT_IPFIXI : transfer->ident;
+}
+
+/* The message that is being sent to this unit with this calling party */
+static mpt1327_transfer_t *find_transfer_to(uint8_t prefix, uint16_t ident1, uint16_t ident2)
+{
+	mpt1327_transfer_t *transfer;
+
+	for (transfer = transfer_list; transfer; transfer = transfer->next) {
+		if (transfer->state == TRANSFER_DELIVERY && transfer->called_prefix == prefix && transfer->called_ident == ident1 && transfer_calling_ident(transfer) == ident2)
+			break;
+	}
+	return transfer;
+}
+
+/* End with an acknowledgement to the calling unit. */
+static void transfer_end(mpt1327_transfer_t *transfer, enum mpt1327_codeword_type type, int qual)
+{
+	const char *result;
+
+	switch (type) {
+	case MPT_ACK:
+		result = (is_group(transfer->called_prefix, transfer->called_ident)) ? "was sent" : "was accepted";
+		break;
+	case MPT_ACKV:
+		result = (qual) ? "failed, the called unit is busy or refuses it" : "failed, no response";
+		break;
+	default:
+		result = (qual) ? "failed, the called unit cannot take it now" : "failed, it is not possible for this address";
+	}
+	LOGP(DMPT1327, LOGL_NOTICE, "%s from %d/%d to %d/%d %s.\n", (transfer->status < 0) ? "Short data message" : "Status message", transfer->prefix, transfer->ident, transfer->called_prefix, transfer->called_ident, result);
+	if (!transfer->from_base)
+		queue_ack(transfer->cc, SEND_RESULT, type, qual, transfer->prefix, transfer->request_ident, transfer->ident);
+	transfer_free(transfer);
+}
+
+/* Ask the calling unit for the called number or for the short data message. */
+static void queue_transfer_ahyc(mpt1327_transfer_t *transfer)
+{
+	mpt1327_message_t *message;
+
+	message = append_message(transfer->cc, 1, MPT_AHYC, transfer->prefix, (transfer->state == TRANSFER_ADDRESS) ? IDENT_IPFIXI : IDENT_SDMI, transfer->ident);
+	message->transfer = transfer;
+	message->codeword.params[MPT_SLOTS] = (transfer->state == TRANSFER_ADDRESS) ? 1 : transfer->slots;
+	transfer->tries--;
+}
+
+/* Queue the message to the called unit or group. */
+static mpt1327_message_t *queue_delivery(mpt1327_transfer_t *transfer, int sends)
+{
+	mpt1327_message_t *message;
+	int group = is_group(transfer->called_prefix, transfer->called_ident);
+	int i;
+
+	message = append_message(transfer->cc, sends, (transfer->status < 0) ? MPT_HEAD : MPT_AHYQ, transfer->called_prefix, transfer->called_ident, transfer_calling_ident(transfer));
+	if (transfer->status >= 0) {
+		message->codeword.params[MPT_STATUS] = transfer->status;
+		if (transfer_calling_ident(transfer) == IDENT_IPFIXI) {
+			message->data[0] = (transfer->prefix << 13) | transfer->ident;
+			message->data_num = 2;
+		}
+		return message;
+	}
+	message->codeword.params[MPT_PREFIX2] = transfer->prefix;
+	message->codeword.params[MPT_LEN] = transfer->data_num - 1;
+	memcpy(message->data, transfer->data, sizeof(message->data));
+	/* fill up the slot */
+	message->data_num = (transfer->data_num + 1) & ~1;
+	/* the second and fourth codeword tell if the slot after them is free (5.6.2), a group does not respond in it */
+	for (i = 1; i < message->data_num; i += 2) {
+		message->data[i] &= ~DATA_ACCESS;
+		if (group)
+			message->data[i] |= DATA_ACCESS;
+	}
+	return message;
+}
+
+static void transfer_deliver_again(mpt1327_transfer_t *transfer)
+{
+	osmo_timer_del(&transfer->timer);
+	if (!transfer->tries) {
+		transfer_end(transfer, MPT_ACKV, 0);
+		return;
+	}
+	transfer->tries--;
+	queue_delivery(transfer, 1)->transfer = transfer;
+}
+
+/* Check if the called party can get the message. If not, the transfer is ended. */
+static int transfer_check(mpt1327_transfer_t *transfer)
+{
+	uint8_t prefix = transfer->called_prefix;
+	uint16_t ident = transfer->called_ident;
+
+	/* the base station itself */
+	if (ident == IDENT_TSCI && transfer->status < 0)
+		return 1;
+	/* there is no status message to a group (13.2.2.1) */
+	if (((ident < 1 || ident > IDENT_LAST) && ident != IDENT_ALLI) || (prefix == transfer->prefix && ident == transfer->ident) || (transfer->status >= 0 && is_group(prefix, ident))) {
+		transfer_end(transfer, MPT_ACKX, 0);
+		return 0;
+	}
+	/* two messages to a unit need different calling parties to tell the responses apart */
+	if (is_busy(prefix, ident) || find_transfer_to(prefix, ident, transfer_calling_ident(transfer))) {
+		transfer_end(transfer, MPT_ACKV, 1);
+		return 0;
+	}
+	return 1;
+}
+
+/* The message is complete, send it to the called party. */
+static void transfer_deliver(mpt1327_transfer_t *transfer)
+{
+	char text[SHORT_DATA_TEXT];
+
+	if (!transfer_check(transfer))
+		return;
+	if (transfer->status < 0) {
+		mpt1327_data_to_text(transfer->data, transfer->data_num, text);
+		LOGP(DMPT1327, LOGL_NOTICE, "Short data message from %d/%d to %d/%d: %s\n", transfer->prefix, transfer->ident, transfer->called_prefix, transfer->called_ident, text);
+		if (transfer->called_ident == IDENT_TSCI) {
+			transfer_end(transfer, MPT_ACK, 0);
+			return;
+		}
+		/* a group does not respond (14.1.7) */
+		if (is_group(transfer->called_prefix, transfer->called_ident)) {
+			queue_delivery(transfer, SEND_GROUP);
+			transfer_end(transfer, MPT_ACK, 0);
+			return;
+		}
+	}
+	transfer->state = TRANSFER_DELIVERY;
+	transfer->tries = TRIES_DELIVERY;
+	transfer_deliver_again(transfer);
+}
+
+static void transfer_ask(mpt1327_transfer_t *transfer, enum transfer_state state)
+{
+	transfer->state = state;
+	transfer->tries = TRIES_AHYC;
+	queue_transfer_ahyc(transfer);
+}
+
+static void transfer_timeout(void *data)
+{
+	mpt1327_transfer_t *transfer = data;
+
+	if (transfer->state == TRANSFER_DELIVERY) {
+		transfer_deliver_again(transfer);
+		return;
+	}
+	transfer_received(transfer);
+	if (!transfer->tries) {
+		transfer_end(transfer, MPT_ACKV, 0);
+		return;
+	}
+	queue_transfer_ahyc(transfer);
+}
+
+/* Send a status message of the base station to a radio unit. */
+int mpt1327_send_status(uint8_t prefix, uint16_t ident, int status)
+{
+	mpt1327_t *cc = search_cc();
+	mpt1327_transfer_t *transfer;
+
+	if (status < 0 || status > 31 || ident < 1 || ident > IDENT_LAST || is_group(prefix, ident))
+		return -EINVAL;
+	if (!cc || cc->dsp_mode != DSP_MODE_CONTROL || is_busy(prefix, ident) || find_transfer_to(prefix, ident, IDENT_TSCI))
+		return -EBUSY;
+	transfer = transfer_create(cc, prefix, IDENT_TSCI);
+	transfer->from_base = 1;
+	transfer->status = status;
+	transfer->called_prefix = prefix;
+	transfer->called_ident = ident;
+	transfer_deliver(transfer);
+	return 0;
+}
+
+/* Send a text of the base station to a radio unit, a group or all of them. */
+int mpt1327_send_text(uint8_t prefix, uint16_t ident, const char *text)
+{
+	mpt1327_t *cc = search_cc();
+	mpt1327_transfer_t *transfer;
+	uint64_t data[4] = { 0, 0, 0, 0 };
+	int num;
+
+	num = mpt1327_text_to_data(text, data);
+	if (num < 0 || ((ident < 1 || ident > IDENT_LAST) && ident != IDENT_ALLI))
+		return -EINVAL;
+	if (!cc || cc->dsp_mode != DSP_MODE_CONTROL || is_busy(prefix, ident) || find_transfer_to(prefix, ident, IDENT_TSCI))
+		return -EBUSY;
+	transfer = transfer_create(cc, prefix, IDENT_TSCI);
+	transfer->from_base = 1;
+	transfer->called_prefix = prefix;
+	transfer->called_ident = ident;
+	memcpy(transfer->data, data, sizeof(transfer->data));
+	transfer->data_num = num;
+	transfer_deliver(transfer);
+	return 0;
+}
+
+/*
+ * Transmission
+ */
+
+/* Aloha number: slots of the frame, GTC has its own coding (MPT 1327 table 7-1) */
+static int aloha_number(enum mpt1327_codeword_type type, int length)
+{
+	if (type != MPT_GTC)
+		return length;
+	switch (length) {
+	case 1:
+		return 1;
+	case 3:
+		return 2;
+	case 6:
+		return 3;
+	default:
+		return 0;
+	}
+}
+
+static int has_aloha_number(enum mpt1327_codeword_type type)
+{
+	return type == MPT_GTC || (type >= MPT_ALH && type <= MPT_ALHF) || (type >= MPT_ACK && type <= MPT_ACKB);
+}
+
+/* What follows from a message that is sent now */
+static void message_sent(mpt1327_t *mpt1327, mpt1327_call_t *call, mpt1327_transfer_t *transfer, const mpt1327_codeword_t *codeword)
+{
+	if (transfer)
+		osmo_timer_schedule(&transfer->timer, RESPONSE_TIMEOUT);
+
+	switch (codeword->type) {
+	case MPT_AHYC:
+		mpt1327->rx_sched.call = call;
+		mpt1327->rx_sched.transfer = transfer;
+		if (call)
+			osmo_timer_schedule(&call->timer, RESPONSE_TIMEOUT);
+		/* the response has more slots than the one after this message */
+		mpt1327->tx_sched.dummy_slot = codeword->params[MPT_SLOTS] - 1;
+		break;
+	case MPT_AHY:
+		osmo_timer_schedule(&call->timer, RESPONSE_TIMEOUT);
+		break;
+	case MPT_GTC:
+		/* a combined channel stays control channel until everybody was told to change */
+		if (call->state == CALL_ASSIGN && (call->tc != mpt1327 || !is_queued(mpt1327, call)))
+			call_active(call);
+		break;
+	default:
+		;
+	}
+}
+
+/* Take the next message of the queue; 0: none */
+static int send_queued(mpt1327_t *mpt1327, mpt1327_codeword_t *codeword)
+{
+	mpt1327_message_t **messagep, *message;
+	mpt1327_call_t *call;
+	mpt1327_transfer_t *transfer;
+
+	for (messagep = &mpt1327->queue; (message = *messagep); messagep = &message->next) {
+		/* the response to AHYC has no address: one at a time */
+		if (message->codeword.type != MPT_AHYC || (!mpt1327->rx_sched.call && !mpt1327->rx_sched.transfer))
+			break;
+	}
+	if (!message)
+		return 0;
+
+	*codeword = message->codeword;
+	memcpy(mpt1327->tx_sched.data, message->data, sizeof(mpt1327->tx_sched.data));
+	mpt1327->tx_sched.data_num = message->data_num;
+	mpt1327->tx_sched.data_count = 0;
+	call = message->call;
+	transfer = message->transfer;
+	if (!--message->sends) {
+		*messagep = message->next;
+		free(message);
+	}
+	message_sent(mpt1327, call, transfer, codeword);
+	return 1;
+}
+
+/* Another slot begins, it may be the first one of a frame. */
+static void next_slot(mpt1327_tx_sched_t *sched)
+{
+	/* count slots for each broadcast */
+	if (sched->bcast_count < sysdef.bcast_slots)
+		sched->bcast_count++;
+	/* count slots in frame */
+	if (!sched->frame_length || sched->frame_count == sched->frame_length) {
+		sched->frame_length = sysdef.framelength;
+		sched->frame_count = 0;
+	}
+}
+
+/* Next codeword of the control channel: CCSC and address codewords in turn, after a start sequence.
+ * The address codeword of a frame's first slot tells the number of slots for random access.
+ * The data codewords of a message take the place of the codewords in the next slots (3.3.3.2). */
+static int send_codeword_control(mpt1327_t *mpt1327, mpt1327_codeword_t *codeword)
+{
+	mpt1327_tx_sched_t *sched = &mpt1327->tx_sched;
+
+	if (sched->data_count < sched->data_num && (sched->state == SCHED_STATE_CC_ADDR || sched->state == SCHED_STATE_CC_DATA)) {
+		if (!(sched->data_count & 1)) {
+			next_slot(sched);
+			if (sched->frame_count == 0)
+				sched->frame_length = 1;
+			sched->frame_count++;
+		}
+		codeword->type = MPT_HEAD_DT;
+		codeword->params[MPT_RSA] = sched->data[sched->data_count] / DATA_ACCESS;
+		codeword->params[MPT_PARAMETERS] = sched->data[sched->data_count] % DATA_ACCESS;
+		sched->data_count++;
+		sched->state = SCHED_STATE_CC_DATA;
+		return 0;
+	}
+
+	/* CC scheduler, the sched_state is what we have sent */
+	switch (sched->state) {
+	case SCHED_STATE_CC_ADDR:
+	case SCHED_STATE_CC_DATA:
+		codeword->type = MPT_CCSC;
+		codeword->params[MPT_SYS] = sysdef.sys;
+		sched->state = SCHED_STATE_CC_CCSC;
+		return 0;
+	case SCHED_STATE_CC_STARTUP:
+	case SCHED_STATE_CC_CCSC:
+		break;
+	default:
+		/* on dirty state (e.g. changing from TC to CC), we start control channel framing */
+		codeword->type = MPT_START_SYNC;
+		sched->frame_length = 0;
+		sched->state = SCHED_STATE_CC_STARTUP;
+		return 0;
+	}
+
+	next_slot(sched);
+	sched->state = SCHED_STATE_CC_ADDR;
+
+	if (sched->dummy_slot) {
+		/* reserve one more slot for a response */
+		sched->dummy_slot--;
+		codeword->type = MPT_AHY;
+		codeword->params[MPT_PFIX] = 0x2a; /* just some alternating pattern (ignored) */
+		codeword->params[MPT_IDENT1] = IDENT_DUMMYI;
+		codeword->params[MPT_IDENT2] = IDENT_DUMMYI;
+	} else if (send_queued(mpt1327, codeword)) {
+		;
+	} else if (sched->bcast_count == sysdef.bcast_slots && (sched->frame_count > 0 || sched->frame_length == 1)) {
+		sched->bcast_count = 0;
+		codeword->type = MPT_BCAST2;
+		codeword->params[MPT_SYS] = sysdef.sys;
+		codeword->params[MPT_IVAL] = sysdef.per;
+		if (!sysdef.per)
+			codeword->params[MPT_PER] = 1;
+		if (!sysdef.pon)
+			codeword->params[MPT_PON] = 1;
+	} else {
+		codeword->type = MPT_ALH;
+		codeword->params[MPT_PFIX] = 0x2a; /* just some alternating pattern (ignored) */
+		codeword->params[MPT_IDENT1] = 0x1555; /* dito */
+		codeword->params[MPT_CHAN4] = mpt1327_channel2chan(mpt1327->band, atoi(mpt1327->sender.kanal)) & 0xf;
+		codeword->params[MPT_WT] = (sysdef.wt < 5) ? sysdef.wt : sysdef.wt / 5 + 4;
+	}
+
+	/* a message without this number makes the frame one slot long */
+	if (sched->frame_count == 0) {
+		if (has_aloha_number(codeword->type))
+			codeword->params[MPT_N] = aloha_number(codeword->type, sched->frame_length);
+		else
+			sched->frame_length = 1;
+	}
+	sched->frame_count++;
+
+	return 0;
+}
+
+/* schedule messages on traffic channel
+ *
+ * a message is a SYNT and an ADDR codeword. it is repeated as often as the call
+ * demands. there is no codeword otherwise.
+ */
+static int send_codeword_traffic(mpt1327_t *mpt1327, mpt1327_codeword_t *codeword)
+{
+	mpt1327_call_t *call = mpt1327->call;
+
+	if (!call || call->state != CALL_CLEAR) {
+		mpt1327->tx_sched.state = SCHED_STATE_TC_IDLE;
+		return -1;
+	}
+
+	/* TC scheduler */
+	if (mpt1327->tx_sched.state != SCHED_STATE_TC_SYNT) {
+		if (!call->sends) {
+			LOGP_CHAN(DMPT1327, LOGL_INFO, "Done sending clear down on traffic channel, releasing\n");
+			call_free(call);
+			return -1;
+		}
+		call->sends--;
+		codeword->type = MPT_START_SYNT;
+		mpt1327->tx_sched.state = SCHED_STATE_TC_SYNT;
+		return 0;
+	}
+
+	codeword->type = MPT_CLEAR;
+	codeword->params[MPT_CHAN] = mpt1327_channel2chan(mpt1327->band, atoi(mpt1327->sender.kanal));
+	codeword->params[MPT_CONT] = mpt1327_channel2chan(call->cc->band, atoi(call->cc->sender.kanal));
+	LOGP_CHAN(DMPT1327, LOGL_INFO, "Sending clear down on traffic channel\n");
+	mpt1327->tx_sched.state = SCHED_STATE_TC_ADDR;
+
+	return 0;
+}
+
+int mpt1327_send_codeword(mpt1327_t *mpt1327, uint64_t *bits)
+{
+	mpt1327_codeword_t codeword;
+	int rc = -1;
+
+	memset(&codeword, 0, sizeof(codeword));
+
+	switch (mpt1327->dsp_mode) {
+	case DSP_MODE_CONTROL:
+		rc = send_codeword_control(mpt1327, &codeword);
+		break;
+	case DSP_MODE_TRAFFIC:
+		rc = send_codeword_traffic(mpt1327, &codeword);
+		break;
+	default:
+		;
+	}
+
+	if (rc < 0)
+		return 0;
+
+	*bits = mpt1327_encode_codeword(&codeword);
+	return 64;
+}
+
+/*
+ * Reception
+ */
+
+/* Request of a call: RQS and RQE */
+static void receive_call(mpt1327_t *mpt1327, const mpt1327_codeword_t *codeword)
+{
+	uint8_t prefix = codeword->params[MPT_PFIX];
+	uint16_t ident1 = codeword->params[MPT_IDENT1];
+	uint16_t ident = codeword->params[MPT_IDENT2];
+	int emergency = (codeword->type == MPT_RQE);
+	int data = (emergency) ? codeword->params[MPT_D] : codeword->params[MPT_DT];
+	int ext = codeword->params[MPT_EXT];
+	/* the ident of all further messages to the calling unit */
+	uint16_t request_ident = (ext) ? IDENT_PABXI : ident1;
+	int extended = (!ext && (ident1 == IDENT_IPFIXI || ident1 == IDENT_PSTNGI || ident1 == IDENT_PABXI));
+	int short_pstn = (!ext && ident1 >= IDENT_PSTNSI1 && ident1 < IDENT_PSTNSI1 + 15);
+	int to_radio = (!ext && ((ident1 >= 1 && ident1 <= IDENT_LAST) || ident1 == IDENT_ALLI));
+	mpt1327_call_t *call;
+	mpt1327_t *tc;
+	int invalid;
+
+	LOGP_CHAN(DMPT1327, LOGL_INFO, "Radio Unit (Prefix:%d Ident:%d) calls Ident:%d%s\n", prefix, ident, ident1, (emergency) ? " (emergency)" : "");
+
+	call = find_call_from(prefix, ident);
+	if (call && call->request_ident == request_ident && call->emergency == emergency) {
+		/* the radio unit has not heard our response */
+		if (is_queued(mpt1327, call))
+			return;
+		if (call->state == CALL_NUMBER && mpt1327->rx_sched.call == call)
+			return;
+		if (call->state == CALL_CHECK || call->state == CALL_RINGING) {
+			queue_ack(mpt1327, 1, MPT_ACKI, call->state == CALL_CHECK, prefix, request_ident, ident);
+			return;
+		}
+		if (call->state == CALL_ACTIVE && !call->caller_heard) {
+			queue_gtc(call);
+			return;
+		}
+	}
+	if (call)
+		call_abandoned(call);
+	call = find_call_to(prefix, ident);
+	if (call && call->state != CALL_CLEAR)
+		call_abandoned(call);
+
+	/* RQE with EXT=0 and FLAG2=1 is a special service, which needs an arrangement (10.1) */
+	invalid = (!ext && !extended && !short_pstn && !to_radio) || (to_radio && ident1 == ident) || (emergency && !ext && codeword->params[MPT_FLAG2]);
+
+	/* these requests must be acknowledged first (10.1.1, 10.1.2) */
+	tc = (invalid) ? NULL : search_free_tc();
+	if (emergency && (extended || ext || !tc))
+		queue_ack(mpt1327, 1, MPT_ACKE, 0, prefix, request_ident, ident);
+
+	if (invalid) {
+		LOGP_CHAN(DMPT1327, LOGL_NOTICE, "Ident %d cannot be called, call is rejected.\n", ident1);
+		queue_ack(mpt1327, SEND_REJECT, MPT_ACKX, 0, prefix, request_ident, ident);
+		return;
+	}
+	if (to_radio && is_busy(prefix, ident1)) {
+		LOGP_CHAN(DMPT1327, LOGL_NOTICE, "Called Radio Unit is busy, call is rejected.\n");
+		queue_ack(mpt1327, SEND_REJECT, MPT_ACKV, 1, prefix, request_ident, ident);
+		return;
+	}
+	if (!tc) {
+		LOGP_CHAN(DMPT1327, LOGL_NOTICE, "No free Traffic Channel, call is rejected.\n");
+		queue_ack(mpt1327, SEND_REJECT, MPT_ACKX, 1, prefix, request_ident, ident);
+		return;
+	}
+
+	call = call_create(mpt1327, tc, prefix, ident);
+	call->request_ident = request_ident;
+	call->emergency = emergency;
+	call->data = data;
+
+	if (ext) {
+		int exchange = ((codeword->params[MPT_FLAG1] << 1) | codeword->params[MPT_FLAG2]) + 1;
+
+		call->called_type = CALLED_TYPE_PBX_SHORT;
+		sprintf(call->called_number, "%d", ident1);
+		LOGP_CHAN(DMPT1327, LOGL_INFO, " -> Call to PBX exchange %d, Number %s\n", exchange, call->called_number);
+		call_to_network(call, OSMO_CC_NETWORK_MPT1327_PBX, exchange);
+		return;
+	}
+	if (short_pstn) {
+		call->called_type = CALLED_TYPE_PSTN_PRE;
+		sprintf(call->called_number, "%d", ident1 - IDENT_PSTNSI1 + 1);
+		LOGP_CHAN(DMPT1327, LOGL_INFO, " -> Call to PSTN with pre-arranged Number %s\n", call->called_number);
+		call_to_network(call, OSMO_CC_NETWORK_MPT1327_PSTN, 0);
+		return;
+	}
+	if (extended) {
+		if (ident1 == IDENT_IPFIXI)
+			call->called_type = CALLED_TYPE_INTERPFX;
+		else if (ident1 == IDENT_PABXI)
+			call->called_type = CALLED_TYPE_PBX_LONG;
+		else
+			call->called_type = (codeword->params[MPT_FLAG1]) ? CALLED_TYPE_PSTN_LONG2 : CALLED_TYPE_PSTN_LONG1;
+		call->tries = TRIES_AHYC;
+		call_new_state(call, CALL_NUMBER);
+		queue_ahyc(call);
+		return;
+	}
+
+	call->called_type = (ident1 == IDENT_ALLI) ? CALLED_TYPE_SYSTEM : CALLED_TYPE_UNIT;
+	call->called_prefix = prefix;
+	call->called_ident = ident1;
+	call->group = is_group(prefix, ident1);
+	LOGP_CHAN(DMPT1327, LOGL_INFO, " -> %s %d (same Prefix)\n", (ident1 == IDENT_ALLI) ? "System wide Call" : (call->group) ? "Call to Group" : "Call to Radio Unit", ident1);
+	call_to_radio(call);
+}
+
+/* Request to send a status message to a radio unit (RQQ) or a short data message (RQC) */
+static void receive_transfer(mpt1327_t *mpt1327, const mpt1327_codeword_t *codeword)
+{
+	uint8_t prefix = codeword->params[MPT_PFIX];
+	uint16_t ident1 = codeword->params[MPT_IDENT1];
+	uint16_t ident = codeword->params[MPT_IDENT2];
+	int status = (codeword->type == MPT_RQQ) ? (int)codeword->params[MPT_STATUS] : -1;
+	int slots = codeword->params[MPT_SLOTS];
+	mpt1327_transfer_t *transfer;
+	mpt1327_call_t *call;
+
+	transfer = find_transfer_from(prefix, ident);
+	if (transfer && transfer->request_ident == ident1 && transfer->status == status && transfer->slots == slots) {
+		/* the radio unit has not heard our response */
+		if (transfer->state == TRANSFER_DELIVERY)
+			queue_ack(mpt1327, 1, MPT_ACKI, 1, prefix, ident1, ident);
+		return;
+	}
+	if (transfer)
+		transfer_free(transfer);
+	call = find_call_from(prefix, ident);
+	if (call)
+		call_abandoned(call);
+	call = find_call_to(prefix, ident);
+	if (call && call->state == CALL_ACTIVE)
+		call_abandoned(call);
+
+	/* exchanges and telephones get no short data messages, the lengths 0 and 1 are reserved */
+	if (status < 0 && (codeword->params[MPT_EXT] || slots < 2)) {
+		queue_ack(mpt1327, SEND_REJECT, MPT_ACKX, 0, prefix, (codeword->params[MPT_EXT]) ? IDENT_PABXI : ident1, ident);
+		return;
+	}
+
+	transfer = transfer_create(mpt1327, prefix, ident);
+	transfer->request_ident = ident1;
+	transfer->status = status;
+	transfer->slots = slots;
+	transfer->called_prefix = prefix;
+	transfer->called_ident = ident1;
+	if (ident1 == IDENT_IPFIXI)
+		/* a short data message has the called number in its first codeword (14.1.3) */
+		transfer_ask(transfer, (status < 0) ? TRANSFER_DATA : TRANSFER_ADDRESS);
+	else if (status >= 0)
+		transfer_deliver(transfer);
+	else if (transfer_check(transfer))
+		transfer_ask(transfer, TRANSFER_DATA);
+}
+
+/* First codeword of a short data message */
+static void receive_head(mpt1327_t *mpt1327, const mpt1327_codeword_t *codeword)
+{
+	mpt1327_transfer_t *transfer = mpt1327->rx_sched.transfer;
+	int num = codeword->params[MPT_LEN] + 1;
+
+	if (!transfer || transfer->state != TRANSFER_DATA || transfer->prefix != codeword->params[MPT_PREFIX2] || transfer->ident != codeword->params[MPT_IDENT2]) {
+		LOGP_CHAN(DMPT1327, LOGL_NOTICE, "A short data message is received, but not requested.\n");
+		return;
+	}
+	if (transfer->request_ident == IDENT_IPFIXI) {
+		transfer->called_prefix = codeword->params[MPT_PFIX];
+		transfer->called_ident = codeword->params[MPT_IDENT1];
+	}
+	if (transfer->called_prefix != codeword->params[MPT_PFIX] || transfer->called_ident != codeword->params[MPT_IDENT1] || num > (transfer->slots - 1) * 2) {
+		LOGP_CHAN(DMPT1327, LOGL_NOTICE, "The short data message does not match its request, dropping!\n");
+		return;
+	}
+	transfer->data_num = 0;
+	mpt1327->rx_sched.data_num = num;
+	mpt1327->rx_sched.data_count = 0;
+	mpt1327->rx_sched.data_word = MPT_HEAD_DT;
+}
+
+static void receive_head_data(mpt1327_t *mpt1327, const mpt1327_codeword_t *codeword)
+{
+	mpt1327_transfer_t *transfer = mpt1327->rx_sched.transfer;
+
+	if (!transfer)
+		return;
+	transfer->data[transfer->data_num++] = codeword->params[MPT_RSA] * DATA_ACCESS + codeword->params[MPT_PARAMETERS];
+	if (transfer->data_num < mpt1327->rx_sched.data_num)
+		return;
+	transfer_received(transfer);
+	transfer_deliver(transfer);
+}
+
+/* The called unit's response to a status or short data message */
+static void receive_transfer_ack(mpt1327_transfer_t *transfer, const mpt1327_codeword_t *codeword)
+{
+	switch (codeword->type) {
+	case MPT_ACK:
+		transfer_end(transfer, MPT_ACK, 0);
+		break;
+	case MPT_ACKX:
+		transfer_end(transfer, MPT_ACKX, codeword->params[MPT_QUAL]);
+		break;
+	case MPT_ACKV:
+		transfer_end(transfer, MPT_ACKV, 1);
+		break;
+	case MPT_ACKB:
+		/* the data codewords were not received */
+		if (codeword->params[MPT_QUAL] == 1 && osmo_timer_pending(&transfer->timer))
+			transfer_deliver_again(transfer);
+		break;
+	default:
+		;
+	}
+}
+
+/* Append digits, most significant first; the code after the last digit is not used */
+static void add_digits(mpt1327_call_t *call, uint64_t bcd, int num)
+{
+	int len = strlen(call->called_number);
+
+	while (num-- && len < (int)sizeof(call->called_number) - 1) {
+		call->called_number[len] = mpt1327_bcd[(bcd >> (num * 4)) & 0xf];
+		if (!call->called_number[len])
+			return;
+		call->called_number[++len] = '\0';
+	}
+}
+
+/* The called number is complete. */
+static void number_received(mpt1327_t *mpt1327, mpt1327_call_t *call)
+{
+	mpt1327->rx_sched.call = NULL;
+	osmo_timer_del(&call->timer);
+
+	if (call->called_type != CALLED_TYPE_INTERPFX) {
+		if (!call->called_number[0]) {
+			LOGP_CHAN(DMPT1327, LOGL_NOTICE, "Number has no digits, call is rejected.\n");
+			call_fail(call, MPT_ACKX, 0, CAUSE_INVALNUMBER);
+			return;
+		}
+		call_to_network(call, (call->called_type == CALLED_TYPE_PBX_LONG) ? OSMO_CC_NETWORK_MPT1327_PBX : OSMO_CC_NETWORK_MPT1327_PSTN, 0);
+		return;
+	}
+
+	LOGP_CHAN(DMPT1327, LOGL_INFO, "Radio Unit (Prefix:%d Ident:%d) calls Prefix:%d Ident:%d\n", call->prefix, call->ident, call->called_prefix, call->called_ident);
+	call->group = is_group(call->called_prefix, call->called_ident);
+	if (call->called_ident < 1 || call->called_ident > IDENT_LAST || (call->called_prefix == call->prefix && call->called_ident == call->ident)) {
+		call_fail(call, MPT_ACKX, 0, CAUSE_INVALNUMBER);
+		return;
+	}
+	if (is_busy(call->called_prefix, call->called_ident)) {
+		LOGP_CHAN(DMPT1327, LOGL_NOTICE, "Called Radio Unit is busy, call is rejected.\n");
+		call_fail(call, MPT_ACKV, 1, CAUSE_BUSY);
+		return;
+	}
+	call_to_radio(call);
+}
+
+/* Called number (SAMIS), its first codeword */
+static void receive_number(mpt1327_t *mpt1327, const mpt1327_codeword_t *codeword)
+{
+	mpt1327_call_t *call = mpt1327->rx_sched.call;
+	mpt1327_transfer_t *transfer = mpt1327->rx_sched.transfer;
+	int desc, words;
+
+	if (transfer && transfer->state == TRANSFER_ADDRESS && codeword->params[MPT_DESC] == 0) {
+		transfer->called_prefix = codeword->params[MPT_PARAMETERS1] >> 13;
+		transfer->called_ident = codeword->params[MPT_PARAMETERS1] & 0x1fff;
+		transfer_received(transfer);
+		transfer_deliver(transfer);
+		return;
+	}
+	if (!call) {
+		LOGP_CHAN(DMPT1327, LOGL_NOTICE, "A number is received, but not requested.\n");
+		return;
+	}
+
+	desc = (call->called_type == CALLED_TYPE_INTERPFX) ? 0 : (call->called_type == CALLED_TYPE_PBX_LONG) ? 2 : 1;
+	if ((int)codeword->params[MPT_DESC] != desc) {
+		LOGP_CHAN(DMPT1327, LOGL_ERROR, "Expecting DESC=%d from Radio Unit, but got DESC=%d, dropping!\n", desc, (int)codeword->params[MPT_DESC]);
+		return;
+	}
+
+	if (desc == 0) {
+		call->called_prefix = codeword->params[MPT_PARAMETERS1] >> 13;
+		call->called_ident = codeword->params[MPT_PARAMETERS1] & 0x1fff;
+		number_received(mpt1327, call);
+		return;
+	}
+
+	call->called_number[0] = '\0';
+	add_digits(call, codeword->params[MPT_PARAMETERS1] << 16 | (codeword->params[MPT_PARAMETERS2] & 0xffff), 9);
+	/* data codewords that follow, 3 is reserved */
+	words = (desc == 1) ? codeword->params[MPT_PARAMETERS2] >> 16 : 0;
+	if (words == 3) {
+		LOGP_CHAN(DMPT1327, LOGL_NOTICE, "Number of data codewords is not valid, dropping!\n");
+		return;
+	}
+	if (!words) {
+		number_received(mpt1327, call);
+		return;
+	}
+	mpt1327->rx_sched.data_num = words;
+	mpt1327->rx_sched.data_count = 0;
+	mpt1327->rx_sched.data_word = MPT_SAMIS_DT;
+}
+
+/* The called unit's response to AHY, or the acknowledgement of a cancelled call */
+static void receive_ack(mpt1327_t *mpt1327, const mpt1327_codeword_t *codeword)
+{
+	uint8_t prefix = codeword->params[MPT_PFIX];
+	uint16_t ident1 = codeword->params[MPT_IDENT1];
+	uint16_t ident2 = codeword->params[MPT_IDENT2];
+	int qual = codeword->params[MPT_QUAL];
+	mpt1327_transfer_t *transfer;
+	mpt1327_call_t *call;
+
+	if (codeword->type == MPT_ACK && qual == 1) {
+		unqueue_ahyx(mpt1327, prefix, ident1, ident2);
+		return;
+	}
+
+	transfer = find_transfer_to(prefix, ident1, ident2);
+	if (transfer) {
+		receive_transfer_ack(transfer, codeword);
+		return;
+	}
+
+	call = find_call_to(prefix, ident1);
+	if (!call || call_calling_ident(call) != ident2 || (call->state != CALL_CHECK && call->state != CALL_RINGING)) {
+		LOGP_CHAN(DMPT1327, LOGL_INFO, "Radio Unit (Prefix:%d Ident:%d) responds, but there is no call.\n", prefix, ident1);
+		return;
+	}
+
+	switch (codeword->type) {
+	case MPT_ACK:
+		LOGP_CHAN(DMPT1327, LOGL_INFO, "Radio Unit (Prefix:%d Ident:%d) is ready for the call.\n", prefix, ident1);
+		if (call->callref) {
+			char connected_id[32];
+
+			sprintf(connected_id, "%03d%04d", prefix, ident1);
+			call_up_answer(call->callref, connected_id);
+		}
+		unqueue_call(mpt1327, call);
+		call_assign(call);
+		break;
+	case MPT_ACKI:
+		LOGP_CHAN(DMPT1327, LOGL_INFO, "Radio Unit (Prefix:%d Ident:%d) is ringing.\n", prefix, ident1);
+		unqueue_call(mpt1327, call);
+		if (call->state == CALL_CHECK) {
+			if (call->callref)
+				call_up_alerting(call->callref);
+			if (!call->from_network)
+				queue_ack(mpt1327, 1, MPT_ACKI, 0, call->prefix, call->request_ident, call->ident);
+			call_new_state(call, CALL_RINGING);
+		}
+		osmo_timer_schedule(&call->timer, RING_TIMEOUT);
+		break;
+	case MPT_ACKB:
+		/* QUAL=1 asks for a repetition: the timer does it */
+		if (qual)
+			break;
+		LOGP_CHAN(DMPT1327, LOGL_INFO, "Radio Unit (Prefix:%d Ident:%d) will call back.\n", prefix, ident1);
+		call->asked = 0;
+		call_fail(call, MPT_ACKB, 0, CAUSE_BUSY);
+		break;
+	default:
+		LOGP_CHAN(DMPT1327, LOGL_INFO, "Radio Unit (Prefix:%d Ident:%d) refuses the call.\n", prefix, ident1);
+		call->asked = 0;
+		if (codeword->type == MPT_ACKV)
+			call_fail(call, MPT_ACKV, 1, CAUSE_BUSY);
+		else
+			call_fail(call, MPT_ACKX, 0, CAUSE_REJECTED);
+	}
+}
+
+/* Status message; 0 and 31 to the base station are the answer to a call */
+static void receive_status(mpt1327_t *mpt1327, const mpt1327_codeword_t *codeword)
+{
+	uint8_t prefix = codeword->params[MPT_PFIX];
+	uint16_t ident1 = codeword->params[MPT_IDENT1];
+	uint16_t ident = codeword->params[MPT_IDENT2];
+	int status = codeword->params[MPT_STATUS];
+	mpt1327_call_t *call;
+
+	LOGP_CHAN(DMPT1327, LOGL_NOTICE, "Radio Unit (Prefix:%d Ident:%d) sends status %d to Ident:%d\n", prefix, ident, status, ident1);
+
+	if (ident1 != IDENT_TSCI) {
+		receive_transfer(mpt1327, codeword);
+		return;
+	}
+
+	call = find_call_to(prefix, ident);
+	switch (status) {
+	case STATUS_OFF_HOOK:
+		if (call && (call->state == CALL_CHECK || call->state == CALL_RINGING)) {
+			mpt1327_codeword_t ack = { .type = MPT_ACK, .params = { [MPT_PFIX] = prefix, [MPT_IDENT1] = ident, [MPT_IDENT2] = call_calling_ident(call) } };
+
+			/* GTC acknowledges the status */
+			receive_ack(mpt1327, &ack);
+			return;
+		}
+		if (call && (call->state == CALL_ASSIGN || call->state == CALL_ACTIVE)) {
+			if (!is_queued(mpt1327, call))
+				queue_gtc(call);
+			return;
+		}
+		queue_ack(mpt1327, 1, MPT_ACKX, 0, prefix, ident1, ident);
+		return;
+	case STATUS_ON_HOOK:
+		if (call && (call->state == CALL_CHECK || call->state == CALL_RINGING)) {
+			LOGP_CHAN(DMPT1327, LOGL_INFO, "Radio Unit (Prefix:%d Ident:%d) rejects call, releasing\n", prefix, ident);
+			/* AHYX acknowledges the status */
+			call_fail(call, MPT_ACKV, 1, CAUSE_REJECTED);
+			return;
+		}
+		break;
+	}
+	queue_ack(mpt1327, 1, MPT_ACK, 0, prefix, ident1, ident);
+}
+
+static void receive_registration(mpt1327_t *mpt1327, const mpt1327_codeword_t *codeword)
+{
+	uint8_t prefix = codeword->params[MPT_PFIX];
+	uint16_t ident = codeword->params[MPT_IDENT1];
+	mpt1327_call_t *call;
+	char station_id[16], ids[48];
+
+	LOGP_CHAN(DMPT1327, LOGL_INFO, "Radio Unit (Prefix:%d Ident:%d) registers\n", prefix, ident);
+	snprintf(station_id, sizeof(station_id), "%03d%04d", prefix, ident);
+	console_inscription(station_id);
+	snprintf(ids, sizeof(ids), "prefix=%d ident=%d", prefix, ident);
+	subscriber_heard(station_id, SUBSCRIBER_REGISTERED, "registration", ids, mpt1327->sender.kanal);
+
+	call = find_call_from(prefix, ident);
+	if (call)
+		call_abandoned(call);
+	call = find_call_to(prefix, ident);
+	if (call)
+		call_abandoned(call);
+	queue_ack(mpt1327, 1, MPT_ACK, 0, prefix, IDENT_REGI, ident);
+}
+
+static void receive_cancel(mpt1327_t *mpt1327, const mpt1327_codeword_t *codeword)
+{
+	uint8_t prefix = codeword->params[MPT_PFIX];
+	uint16_t ident1 = codeword->params[MPT_IDENT1];
+	uint16_t ident = codeword->params[MPT_IDENT2];
+	mpt1327_transfer_t *transfer;
+	mpt1327_call_t *call;
+
+	LOGP_CHAN(DMPT1327, LOGL_INFO, "Radio Unit (Prefix:%d Ident:%d) cancels call to %d\n", prefix, ident, ident1);
+	/* acknowledged in any case (9.1.1.8) */
+	queue_ack(mpt1327, 1, MPT_ACK, 1, prefix, ident1, ident);
+	transfer = find_transfer_from(prefix, ident);
+	if (transfer)
+		transfer_free(transfer);
+	call = find_call_from(prefix, ident);
+	if (!call)
+		return;
+	if (call->state == CALL_ACTIVE || call->state == CALL_CLEAR)
+		call_abandoned(call);
+	else
+		call_fail(call, 0, 0, CAUSE_NORMAL);
+}
+
+static void receive_codeword_control(mpt1327_t *mpt1327, mpt1327_codeword_t *codeword)
+{
+	mpt1327_transfer_t *transfer;
+
+	/* a radio unit has one request at a time (13.2.2, 14.2) */
+	switch (codeword->type) {
+	case MPT_RQS:
+	case MPT_RQE:
+	case MPT_RQT:
+	case MPT_RQR:
+		transfer = find_transfer_from(codeword->params[MPT_PFIX], codeword->params[(codeword->type == MPT_RQR) ? MPT_IDENT1 : MPT_IDENT2]);
+		if (transfer)
+			transfer_free(transfer);
+		break;
+	default:
+		;
+	}
+
+	switch (codeword->type) {
+	case MPT_RQS:
+	case MPT_RQE:
+	case MPT_RQT:
+	case MPT_RQX:
+	case MPT_RQQ:
+	case MPT_RQC:
+	case MPT_RQD:
+		get_unit(codeword->params[MPT_PFIX], codeword->params[MPT_IDENT2]);
+		break;
+	case MPT_RQR:
+		get_unit(codeword->params[MPT_PFIX], codeword->params[MPT_IDENT1]);
+		break;
+	default:
+		;
+	}
+
+	switch (codeword->type) {
+	case MPT_RQR:
+		receive_registration(mpt1327, codeword);
+		break;
+	case MPT_RQS:
+	case MPT_RQE:
+		receive_call(mpt1327, codeword);
+		break;
+	case MPT_RQX:
+		receive_cancel(mpt1327, codeword);
+		break;
+	case MPT_RQQ:
+		receive_status(mpt1327, codeword);
+		break;
+	case MPT_RQC:
+		LOGP_CHAN(DMPT1327, LOGL_INFO, "Radio Unit (Prefix:%d Ident:%d) wants to send a short data message to Ident:%d\n", (int)codeword->params[MPT_PFIX], (int)codeword->params[MPT_IDENT2], (int)codeword->params[MPT_IDENT1]);
+		receive_transfer(mpt1327, codeword);
+		break;
+	case MPT_HEAD:
+		receive_head(mpt1327, codeword);
+		break;
+	case MPT_HEAD_DT:
+		receive_head_data(mpt1327, codeword);
+		break;
+	case MPT_RQT: /* diversion */
+	case MPT_RQD: /* standard data */
+		LOGP_CHAN(DMPT1327, LOGL_NOTICE, "Radio Unit (Prefix:%d Ident:%d) sends '%s', not supported by TSC, rejecting...\n", (int)codeword->params[MPT_PFIX], (int)codeword->params[MPT_IDENT2], codeword->long_name);
+		queue_ack(mpt1327, 1, MPT_ACKX, 0, codeword->params[MPT_PFIX], codeword->params[MPT_IDENT1], codeword->params[MPT_IDENT2]);
+		break;
+	case MPT_SAMIS:
+		receive_number(mpt1327, codeword);
+		break;
+	case MPT_SAMIS_DT:
+		if (!mpt1327->rx_sched.call)
+			break;
+		add_digits(mpt1327->rx_sched.call, codeword->params[MPT_BCD11], 11);
+		if (mpt1327->rx_sched.data_count == mpt1327->rx_sched.data_num)
+			number_received(mpt1327, mpt1327->rx_sched.call);
+		break;
+	case MPT_ACK:
+	case MPT_ACKI:
+	case MPT_ACKX:
+	case MPT_ACKV:
+	case MPT_ACKB:
+		receive_ack(mpt1327, codeword);
+		break;
+	case MPT_ALH: /* control channel Aloha for loopback mode */
+	case MPT_ALHS:
+	case MPT_ALHD:
+	case MPT_ALHE:
+	case MPT_ALHR:
+	case MPT_ALHX:
+	case MPT_ALHF:
+		/* schedule reception of CCSC word */
+		mpt1327->rx_sched.data_num = 1;
+		mpt1327->rx_sched.data_count = 0;
+		mpt1327->rx_sched.data_word = MPT_CCSC;
+		break;
+	default:
+		if (mpt1327->sender.loopback)
+			return;
+		LOGP_CHAN(DMPT1327, LOGL_NOTICE, "Received unsupported codeword '%s' = '%s' on control channel\n", codeword->short_name, codeword->long_name);
+	}
+}
+
+static void receive_codeword_traffic(mpt1327_t *mpt1327, mpt1327_codeword_t *codeword)
+{
+	mpt1327_call_t *call = mpt1327->call;
+	uint8_t prefix = codeword->params[MPT_PFIX];
+	uint16_t ident = codeword->params[MPT_IDENT1];
+	int calling, called;
+
+	if (codeword->type != MPT_MAINT) {
+		if (mpt1327->sender.loopback)
+			return;
+		LOGP_CHAN(DMPT1327, LOGL_NOTICE, "Received unsupported codeword '%s' = '%s' on traffic channel\n", codeword->short_name, codeword->long_name);
+		return;
+	}
+
+	if (codeword->params[MPT_CHAN] != mpt1327_channel2chan(mpt1327->band, atoi(mpt1327->sender.kanal))) {
+		LOGP_CHAN(DMPT1327, LOGL_NOTICE, "Radio Unit (Prefix:%d Ident:%d) sends maintenance message on wrong channel %d, ignoring!\n", prefix, ident, (int)codeword->params[MPT_CHAN]);
+		return;
+	}
+	if (!call || call->state != CALL_ACTIVE)
+		return;
+
+	calling = (!call->from_network && prefix == call->prefix && ident == call->ident);
+	called = (!call->to_network && prefix == call->called_prefix && ident == call->called_ident);
+	/* units of a group may use their own address (9.2.2.6) */
+	if (!calling && !called && !call->group) {
+		LOGP_CHAN(DMPT1327, LOGL_NOTICE, "Radio Unit (Prefix:%d Ident:%d) sends maintenance, but it is not part of the call, ignoring!\n", prefix, ident);
+		return;
+	}
+	if (calling)
+		call->caller_heard = 1;
+
+	switch (codeword->params[MPT_OPER]) {
+	case OPER_PRESSEL_ON:
+		LOGP_CHAN(DMPT1327, LOGL_INFO, "Radio Unit (Prefix:%d Ident:%d) starts transmission\n", prefix, ident);
+		call_restart_timer(call);
+		mpt1327->pressel_on = 1;
+		break;
+	case OPER_PRESSEL_OFF:
+		LOGP_CHAN(DMPT1327, LOGL_INFO, "Radio Unit (Prefix:%d Ident:%d) stops transmission\n", prefix, ident);
+		call_restart_timer(call);
+		mpt1327->pressel_on = call->data;
+		break;
+	case OPER_PERIODIC:
+		LOGP_CHAN(DMPT1327, LOGL_INFO, "Radio Unit (Prefix:%d Ident:%d) sends periodic message\n", prefix, ident);
+		call_restart_timer(call);
+		mpt1327->pressel_on = 1;
+		break;
+	case OPER_DISCONNECT:
+		LOGP_CHAN(DMPT1327, LOGL_INFO, "Radio Unit (Prefix:%d Ident:%d) disconnects from channel\n", prefix, ident);
+		/* one unit of a group leaves the others in the call (9.1.2.6) */
+		if (calling || !call->group)
+			call_end(call, CAUSE_NORMAL);
+		else
+			mpt1327->pressel_on = 0;
+		break;
+	}
+}
+
+/* A codeword with bit errors ends the message, the next codeword is an address codeword. */
+void mpt1327_receive_corrupt(mpt1327_t *mpt1327)
+{
+	mpt1327->rx_sched.data_num = 0;
+}
+
+void mpt1327_receive_codeword(mpt1327_t *mpt1327, uint64_t bits, double quality, double level)
+{
+	mpt1327_codeword_t codeword;
+	int rc;
+
+	LOGP_CHAN(DDSP, LOGL_INFO, "RX Level: %.0f%% Quality=%.0f%%\n", level * 100.0, quality * 100.0);
+
+	rc = mpt1327_decode_codeword(&codeword, (mpt1327->rx_sched.data_num) ? mpt1327->rx_sched.data_word : -1, (mpt1327->sender.loopback) ? MPT_DOWN : MPT_UP, bits);
+	if (rc < 0) {
+		mpt1327->rx_sched.data_num = 0;
+		mpt1327_reset_sync(mpt1327); /* message complete */
+		return;
+	}
+
+	mpt1327_debug_codeword(&codeword, bits);
+
+	/* the codeword's carrier offset (64 bits at 1200 Bd): the received offset (libmobile
+	 * rx_offset.c: adapt the RX side, detect, advise) */
+	rx_offset_burst(&mpt1327->sender, 64.0 / 1200.0, MPT1327_RX_TOL_HZ / mpt1327->sender.empfangsfrequenz * 1e6);
+
+	/* count if we have data words */
+	if (mpt1327->rx_sched.data_num)
+		mpt1327->rx_sched.data_count++;
+
+	switch (mpt1327->dsp_mode) {
+	case DSP_MODE_CONTROL:
+		receive_codeword_control(mpt1327, &codeword);
+		break;
+	case DSP_MODE_TRAFFIC:
+		receive_codeword_traffic(mpt1327, &codeword);
+		break;
+	default:
+		;
+	}
+
+	/* if all data words are received */
+	if (mpt1327->rx_sched.data_num && mpt1327->rx_sched.data_count == mpt1327->rx_sched.data_num)
+		mpt1327->rx_sched.data_num = 0;
+
+	/* reset receiver unless there is a pending data word to be received */
+	if (mpt1327->rx_sched.data_num == 0)
+		mpt1327_reset_sync(mpt1327); /* message complete */
+}
+
+/* The squelch of a traffic channel is open. */
+void mpt1327_signal_indication(mpt1327_t *mpt1327)
+{
+	if (mpt1327->call && mpt1327->call->state == CALL_ACTIVE)
+		call_restart_timer(mpt1327->call);
+}
+
+/*
+ * call control (from upper layer)
+ */
+
+/* Call control starts call towards mobile station. */
+int call_down_setup(int callref, const char __attribute__((unused)) *caller_id, enum number_type __attribute__((unused)) caller_type, const char *dialing)
+{
+	mpt1327_call_t *call;
+	mpt1327_t *cc, *tc;
+	uint8_t prefix;
+	uint16_t ident;
+
+	/* 1. split number into prefix and ident */
+	prefix = (dialing[0] - '0') * 100 + (dialing[1] - '0') * 10 + (dialing[2] - '0');
+	ident = atoi(dialing + 3);
+
+	/* 2. check if given number is already in a call, return BUSY */
+	if (is_busy(prefix, ident)) {
+		LOGP(DMPT1327, LOGL_NOTICE, "Outgoing call to busy Radio Unit, rejecting!\n");
+		return -CAUSE_BUSY;
+	}
+
+	/* 3. check if all channels are busy, return NOCHANNEL */
+	cc = search_cc();
+	tc = search_free_tc();
+	if (!cc || cc->dsp_mode != DSP_MODE_CONTROL || !tc) {
+		LOGP(DMPT1327, LOGL_NOTICE, "Outgoing call, but no free channel, rejecting!\n");
+		return -CAUSE_NOCHANNEL;
+	}
+
+	LOGP(DMPT1327, LOGL_INFO, "Outgoing call to Radio Unit (Prefix:%d Ident:%d)\n", prefix, ident);
+
+	/* 4. trying to reach radio unit */
+	call = call_create(cc, tc, prefix, IDENT_PABXI);
+	call->from_network = 1;
+	call->callref = callref;
+	call->called_prefix = prefix;
+	call->called_ident = ident;
+	call->group = is_group(prefix, ident);
+	call_to_radio(call);
+
+	return 0;
+}
+
+void call_down_answer(int __attribute__((unused)) callref, struct timeval __attribute__((unused)) *tv_meter)
+{
+}
+
+void call_down_proceeding(int __attribute__((unused)) callref)
+{
+}
+
+/* Call control sends disconnect (with tones).
+ * An active call stays active, so tones and annoucements can be received
+ * by mobile station.
+ */
+void call_down_disconnect(int callref, int cause)
+{
+	mpt1327_call_t *call;
+
+	LOGP(DMPT1327, LOGL_INFO, "Call has been disconnected by network.\n");
+
+	call = find_call_callref(callref);
+	if (!call) {
+		LOGP(DMPT1327, LOGL_NOTICE, "Outgoing disconnect, but no call for callref!\n");
+		call_up_release(callref, CAUSE_INVALCALLREF);
+		return;
+	}
+
+	/* Release when not active */
+	if (call->state == CALL_ACTIVE || call->state == CALL_ASSIGN)
+		return;
+	LOGP(DMPT1327, LOGL_NOTICE, "Outgoing disconnect, but no call, releasing!\n");
+	call_end(call, cause);
+}
+
+/* Call control releases call toward mobile station. */
+void call_down_release(int callref, __attribute__((unused)) int cause)
+{
+	mpt1327_call_t *call;
+
+	LOGP(DMPT1327, LOGL_INFO, "Call has been released by network, releasing call.\n");
+
+	call = find_call_callref(callref);
+	if (!call) {
+		LOGP(DMPT1327, LOGL_NOTICE, "Outgoing release, but no call for callref!\n");
+		/* don't send release, because caller already released */
+		return;
+	}
+
+	/* the network has released already */
+	call->callref = 0;
+	call_end(call, CAUSE_NORMAL);
+}
+
+void dump_info(void)
+{
+	dump_units();
+}
+
+void dump_scheduler_hotkey(void) {}
