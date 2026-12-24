@@ -161,6 +161,10 @@ static int receiver_apply(void *obj, const void *cfg, char *why, size_t len)
 		snprintf(why, len, "blend_stereo must be above blend_mono, and blend_hf_mono between them");
 		return -EINVAL;
 	}
+	if (radio->stereo && c->deemphasis != old.deemphasis && c->deemphasis != 50.0 && c->deemphasis != 75.0) {
+		snprintf(why, len, "deemphasis: stereo has 50 or 75 us");
+		return -EINVAL;
+	}
 	if (c->afc && radio->opts.mpx_in) {
 		snprintf(why, len, "no AFC with a multiplex file, it needs the I/Q");
 		return -EINVAL;

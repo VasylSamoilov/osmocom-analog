@@ -698,11 +698,6 @@ void rds_server_set_password(rds_server_t *srv, const char *password)
 		srv->password[0] = '\0';
 }
 
-void rds_server_set_deemphasis(rds_server_t *srv, int val)
-{
-	srv->deemphasis = val;
-}
-
 void rds_server_set_callbacks(rds_server_t *srv,
 			      void (*tune)(int freq_khz, void *arg),
 			      void (*setting)(const char *name, int val, void *arg),
@@ -896,6 +891,15 @@ void rds_server_send_freq(rds_server_t *srv, int freq_khz)
 	
 	tx_printf(srv, "T%d\n", freq_khz);
 	srv->freq_khz = freq_khz;
+}
+
+void rds_server_set_deemphasis(rds_server_t *srv, int val)
+{
+	if (val == srv->deemphasis)
+		return;
+	srv->deemphasis = val;
+	if (srv->client_fd != RDS_FD_NONE && srv->proto == RDS_PROTO_XDR_GTK)
+		tx_printf(srv, "D%d\n", val);
 }
 
 void rds_server_send_reset(rds_server_t *srv)

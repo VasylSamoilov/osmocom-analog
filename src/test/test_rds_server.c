@@ -104,6 +104,17 @@ static void scan_init(rds_server_t *srv)
 	tune(STATION_KHZ, srv);
 }
 
+static void test_deemphasis(void)
+{
+	static rds_server_t srv;
+
+	scan_init(&srv);
+	rds_server_set_deemphasis(&srv, 1);
+	check(!strcmp(sent(&srv), "D1\n"), "a client is told of another de-emphasis");
+	rds_server_set_deemphasis(&srv, 1);
+	check(!strcmp(sent(&srv), ""), "once");
+}
+
 static void test_scan(void)
 {
 	static const char *refused[][3] = {
@@ -408,6 +419,7 @@ static void test_eon_af(void)
 int main(void)
 {
 	test_scan();
+	test_deemphasis();
 	test_uecp(0x1234);
 	test_uecp(0xFEFF);
 	test_uecp(0xFDFD);

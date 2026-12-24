@@ -2415,6 +2415,8 @@ static int station_poll(station_t *s, void *sdr)
 		paging_pipe_handler(s);
 
 	/* Poll protocol servers (non-blocking) */
+	if (s->xdr_enabled && s->rx && (s->radio.rx_time_constant_us == 50.0 || s->radio.rx_time_constant_us == 75.0))
+		rds_server_set_deemphasis(&s->xdr_srv, s->radio.rx_time_constant_us == 75.0);
 	if (s->xdr_enabled)
 		rds_server_poll(&s->xdr_srv);
 	if (s->rdsspy_enabled)
