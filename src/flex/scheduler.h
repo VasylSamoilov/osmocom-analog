@@ -28,6 +28,7 @@
 
 /* Forward declaration */
 struct flex;
+struct flex_msg;
 
 /* Computed frame timing from wall clock */
 typedef struct flex_frame_time {
@@ -72,10 +73,19 @@ uint32_t flex_scheduler_next_frame(uint32_t current_frame,
 int flex_scheduler_ers_cycles(int collapse, int bitrate);
 
 /* Select bit rate for the next frame based on queued messages.
- * Returns the speed (bps) that has the most pending messages,
- * defaulting to 1600 if the queue is empty.
+ * Returns the speed (bps) that has the most messages that can go in this frame,
+ * or the most pending messages if none can, defaulting to 1600 if the queue is empty.
  * Also sets *modulation_type_out to the modulation type of the winning group. */
-int flex_scheduler_select_speed(struct flex *flex, int *modulation_type_out);
+int flex_scheduler_select_speed(struct flex *flex, const flex_frame_time_t *ft, int *modulation_type_out);
+
+/* How a message fits into this frame, higher goes first */
+enum flex_fit {
+	FLEX_FIT_NONE,		/* not due, not the frame of the pager, or an earlier fragment is not sent yet */
+	FLEX_FIT_FREE,		/* this frame or a later one */
+	FLEX_FIT_NEXT,		/* the next fragment of a message that is under way */
+	FLEX_FIT_FRAME,		/* only this frame: a temporary group */
+};
+enum flex_fit flex_scheduler_fit(const struct flex_msg *msg, const flex_frame_time_t *ft);
 
 /* Parse --pocsag-mix frame slot specification into pocsag_frame_slots[].
  * Format: comma-separated frame numbers or ranges, e.g. "0,1,2" or "0-7,64-71".

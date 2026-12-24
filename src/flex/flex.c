@@ -2324,6 +2324,20 @@ static int flex_get_next_frame_network(flex_t *flex)
 		int selected_pol;
 		int normal_has = flex->tx_pol[FLEX_POL_NORMAL].msg_count > 0;
 		int inverted_has = flex->tx_pol[FLEX_POL_INVERTED].msg_count > 0;
+		enum flex_fit fit[FLEX_TX_POLARITIES] = { FLEX_FIT_NONE };
+
+		/* Messages that can go in this frame, before those that cannot */
+		flex_scheduler_get_time(flex, &ft);
+		for (msg = flex->msg_list; msg; msg = msg->next) {
+			enum flex_fit f = flex_scheduler_fit(msg, &ft);
+
+			if (f > fit[pol_index(msg->polarity)])
+				fit[pol_index(msg->polarity)] = f;
+		}
+		if (fit[FLEX_POL_NORMAL] || fit[FLEX_POL_INVERTED]) {
+			normal_has = fit[FLEX_POL_NORMAL] && (fit[FLEX_POL_NORMAL] == FLEX_FIT_FRAME || fit[FLEX_POL_INVERTED] != FLEX_FIT_FRAME);
+			inverted_has = fit[FLEX_POL_INVERTED] && (fit[FLEX_POL_INVERTED] == FLEX_FIT_FRAME || fit[FLEX_POL_NORMAL] != FLEX_FIT_FRAME);
+		}
 
 		if (flex->fixed_polarity != 0.0) {
 			/* Fixed-polarity mode: always use the fixed polarity */
@@ -2427,7 +2441,7 @@ static int flex_get_next_frame_network(flex_t *flex)
 	params.collapse = flex->collapse;
 	params.chan_setup_enabled = flex->chan_setup_enabled;
 	params.hack_nonstandard_decoders = flex->hack_nonstandard_decoders;
-	params.bitrate = flex_scheduler_select_speed(flex, &params.modulation_type);
+	params.bitrate = flex_scheduler_select_speed(flex, &ft, &params.modulation_type);
 
 	/* Parameter change guard.
 	 * Tick the state machine and check if we're in cooldown

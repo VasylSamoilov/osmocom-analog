@@ -71,6 +71,90 @@ static void go_to(uint32_t frame)
 	} while (ft.cycle * 128 + ft.frame != frame);
 }
 
+static flex_msg_t *add(uint64_t capcode, int speed, double polarity)
+{
+	flex_msg_t *msg = flex_msg_create(&flex, capcode, FLEX_MSG_TYPE_ALPHA, "x", 1);
+
+	msg->speed = speed;
+	msg->modulation_type = (speed == 6400) ? FLEX_MOD_4FSK : FLEX_MOD_2FSK;
+	flex_msg_set_polarity(msg, polarity);
+	return msg;
+}
+
+/* Frames until the queue has no more than some messages */
+static int frames_until(int left)
+{
+	int frames = 0;
+
+	while (flex.tx_pol[0].msg_count + flex.tx_pol[1].msg_count > left && frames < 1000) {
+		flex_get_next_frame(&flex);
+		sample_clock_advance(15, 8);
+		frames++;
+	}
+	return frames;
+}
+
+/* Which polarity and speed a frame gets */
+static void check_choice(void)
+{
+	uint64_t members[2] = { 1234567, 1234569 };
+	flex_msg_t *msg, *group;
+	char why[256];
+	int i, frames, ok;
+
+	/* pagers that listen in the same frame of 4 */
+	flex.collapse = 2;
+	for (i = 0; i < 3; i++)
+		add(1234567, 1600, 1.0);
+	add(1234567, 6400, -1.0);
+	frames = frames_until(0);
+	ok = frames <= 16;
+	fails += !ok;
+	printf("%s  two polarities and speeds, collapse 2: %d frames\n", ok ? "ok  " : "FAIL", frames);
+	while (flex.msg_list)
+		flex_msg_destroy(flex.msg_list);
+
+	flex.collapse = 0;
+	for (i = 0; i < 3; i++) {
+		msg = add(1234567 + i, 6400, 1.0);
+		msg->retransmit_max = 1;
+		msg->retransmit_interval = 500;
+	}
+	frames_until(3);
+	for (i = 0; i < 3; i++) {
+		flex_get_next_frame(&flex);
+		sample_clock_advance(15, 8);
+	}
+	add(1234567, 1600, 1.0);
+	frames = frames_until(3);
+	ok = frames == 1;
+	fails += !ok;
+	printf("%s  one that is due and three that wait at another speed: %d frames\n", ok ? "ok  " : "FAIL", frames);
+	while (flex.msg_list)
+		flex_msg_destroy(flex.msg_list);
+
+	/* the group listens in one frame only, whatever else there is to send */
+	flex_tempgroup_enqueue(&flex, members, NULL, 2, FLEX_MSG_TYPE_ALPHA, "x", 1, 6400, FLEX_MOD_4FSK, -1.0, 0, -1, 0, why, sizeof(why));
+	for (group = flex.msg_list; group->next; group = group->next)
+		;
+	for (i = 0; i < 100; i++)
+		add(1234600 + i / 2, 1600, 1.0);
+	frames = group->next_send_frame;
+	for (i = 0; i < 300; i++) {
+		for (msg = flex.msg_list; msg && msg != group; msg = msg->next)
+			;
+		if (!msg)
+			break;
+		flex_get_next_frame(&flex);
+		sample_clock_advance(15, 8);
+	}
+	ok = flex.sched_last_number == (uint32_t)frames;
+	fails += !ok;
+	printf("%s  a group among others of another speed and polarity: %d frames late\n", ok ? "ok  " : "FAIL", (int)(flex.sched_last_number - frames));
+	while (flex.msg_list)
+		flex_msg_destroy(flex.msg_list);
+}
+
 int main(void)
 {
 	logging_init();
@@ -111,6 +195,9 @@ int main(void)
 		check_sent("multiple transmission, 800 digits", 800);
 		check_sent("multiple transmission, 4000 digits", 4000);
 	}
+
+	flex.num_transmissions = 1;
+	check_choice();
 
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;

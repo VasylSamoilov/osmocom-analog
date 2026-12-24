@@ -198,9 +198,41 @@ int flex_scheduler_ers_cycles(int collapse, int bitrate)
  * Returns the speed with the most pending messages, and sets *modulation_type_out.
  * Defaults to 1600/2FSK if the queue is empty.
  * On a tie, prefers higher speed (more throughput). */
-int flex_scheduler_select_speed(struct flex *flex, int *modulation_type_out)
+enum flex_fit flex_scheduler_fit(const flex_msg_t *msg, const flex_frame_time_t *ft)
+{
+	const flex_t *flex = msg->flex;
+	const flex_msg_t *m;
+	flex_capcode_sched_t sched;
+	uint32_t late;
+
+	if (msg->next_send_frame > ft->number)
+		return FLEX_FIT_NONE;
+	if (msg->pinned || msg->temp_delivery_slot >= 0)
+		return FLEX_FIT_FRAME;
+	if (msg->total_fragments > 1) {
+		if (msg->fragment_sent)
+			return FLEX_FIT_NONE;
+		for (m = flex->msg_list; m; m = m->next) {
+			if (m->total_fragments == msg->total_fragments && m->retrieval_num == msg->retrieval_num &&
+			    m->capcode == msg->capcode && (m->polarity < 0) == (msg->polarity < 0) &&
+			    m->fragment_index == msg->fragment_index - 1 && !m->fragment_sent)
+				return FLEX_FIT_NONE;
+		}
+	}
+	if (flex->collapse > 0) {
+		flex_scheduler_capcode_info(msg->capcode, &sched);
+		/* frames since the one of the pager; with carry-on it stays for up to 3 more */
+		late = (ft->frame - sched.assigned_frame) % (1U << flex->collapse);
+		if (late > ((msg->fragment_index > 0 && flex->num_transmissions <= 1) ? 3 : 0))
+			return FLEX_FIT_NONE;
+	}
+	return (msg->fragment_index > 0) ? FLEX_FIT_NEXT : FLEX_FIT_FREE;
+}
+
+int flex_scheduler_select_speed(struct flex *flex, const flex_frame_time_t *ft, int *modulation_type_out)
 {
 	flex_msg_t *m;
+	enum flex_fit best = FLEX_FIT_NONE;
 	int c1600 = 0, c3200_2fsk = 0, c3200_4fsk = 0, c6400 = 0;
 	int default_speed = 1600;
 	int default_mod = FLEX_MOD_2FSK;
@@ -212,6 +244,12 @@ int flex_scheduler_select_speed(struct flex *flex, int *modulation_type_out)
 	}
 
 	for (m = flex->msg_list; m; m = m->next) {
+		if (((m->polarity < 0) ? FLEX_POL_INVERTED : FLEX_POL_NORMAL) == flex->last_tx_polarity && flex_scheduler_fit(m, ft) > best)
+			best = flex_scheduler_fit(m, ft);
+	}
+	for (m = flex->msg_list; m; m = m->next) {
+		if (best && (((m->polarity < 0) ? FLEX_POL_INVERTED : FLEX_POL_NORMAL) != flex->last_tx_polarity || flex_scheduler_fit(m, ft) != best))
+			continue;
 		switch (m->speed) {
 		case 3200:
 			if (m->modulation_type == FLEX_MOD_4FSK)
