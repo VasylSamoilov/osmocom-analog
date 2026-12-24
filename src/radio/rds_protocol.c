@@ -4350,11 +4350,14 @@ int rds_server_scan_feed_iq(rds_server_t *srv,
 
 	/* Hann window, so that a strong station does not cover weak ones beside it.
 	 * It keeps 3/8 of the noise power, the factor restores that. */
+	static double window[SCAN_FFT_SIZE];
+	if (window[SCAN_FFT_SIZE / 2] == 0.0) {
+		for (int i = 0; i < SCAN_FFT_SIZE; i++)
+			window[i] = sqrt(8.0 / 3.0) * (0.5 - 0.5 * cos(2.0 * M_PI * i / SCAN_FFT_SIZE));
+	}
 	for (int i = 0; i < SCAN_FFT_SIZE; i++) {
-		double w = sqrt(8.0 / 3.0) * (0.5 - 0.5 * cos(2.0 * M_PI * i / SCAN_FFT_SIZE));
-
-		srv->scan_fft_i[i] *= w;
-		srv->scan_fft_q[i] *= w;
+		srv->scan_fft_i[i] *= window[i];
+		srv->scan_fft_q[i] *= window[i];
 	}
 
 	/* Run FFT */
