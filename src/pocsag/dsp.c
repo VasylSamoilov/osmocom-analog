@@ -782,11 +782,6 @@ static int rx_scan_sync(pocsag_t *pocsag, const struct rx_baud_state *st, int in
 
 	if (!exact && (bits < MIN_PREAMBLE_BITS_BCH || !rx_is_sync((uint32_t)word)))
 		return 0;
-	if (fsk_pll_get_nonconsec(&st->pll) >= FSK_PLL_NONCONSEC_MAX_SYNC) {
-		LOGP_CHAN(DDSP, LOGL_DEBUG, "Sync candidate rejected at %d baud, %s polarity (nonconsec=%d).\n",
-			  st->baudrate, rx_polarity_name(polarity), fsk_pll_get_nonconsec(&st->pll));
-		return 0;
-	}
 	LOGP_CHAN(DDSP, LOGL_INFO, "%s at %d baud, %s polarity (%s%d%s preamble bits).\n", exact ? "Sync detected" : "BCH-corrected sync",
 		  st->baudrate, rx_polarity_name(polarity), inverted ? "inverted, " : "", bits, (bits >= 31) ? "+" : "");
 	dsp_rx_lock(pocsag, st->baudrate, polarity);
