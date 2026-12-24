@@ -221,10 +221,17 @@ static void trim(msgrec_t *m)
 		if (l < 30 || e->d_name[0] == '.' || strcmp(e->d_name + l - 5, ".json") || e->d_name[15] != '.' || e->d_name[19] != 'Z')
 			continue;
 		if (n == cap) {
+			char **p = realloc(names, (cap ? cap * 2 : 128) * sizeof(*names));
+
+			if (!p)
+				break;
+			names = p;
 			cap = cap ? cap * 2 : 128;
-			names = realloc(names, cap * sizeof(*names));
 		}
-		names[n++] = strndup(e->d_name, l - 5);
+		names[n] = strndup(e->d_name, l - 5);
+		if (!names[n])
+			break;
+		n++;
 	}
 	closedir(d);
 	if (n > m->cfg.keep) {
