@@ -14,7 +14,7 @@
 #include "signal_meter.h"
 #include "radio_control.h"
 
-#define COMPONENTS_MAX	(12 + 2 * SCA_MAX)
+#define COMPONENTS_MAX	(13 + 2 * SCA_MAX)
 
 typedef struct item {
 	control_component_t	c;
@@ -702,6 +702,185 @@ static const control_action_t keying_actions[] = {
 };
 
 /*
+ * transmission: RDS
+ */
+
+typedef struct rds_tx_cfg {
+	char	pi[8], ps[33], ptyn[33], text[257], ecc[8];
+	int	pty, tp, ta, music, language;
+	int	stereo, artificial_head, compressed, dynamic_pty;
+	int	clock;
+	double	clock_offset;
+} rds_tx_cfg_t;
+
+typedef struct rds_tx_status {
+	int	dynamic_ps, text_flag;
+} rds_tx_status_t;
+
+#define RDS_TEXT(member, setting_help) \
+	{ .name = #member, .type = SETTING_STRING, .offset = offsetof(rds_tx_cfg_t, member), .max = sizeof(((rds_tx_cfg_t *)0)->member), \
+	  .apply = SETTING_LIVE, .help = setting_help }
+#define RDS_INT(member, maximum, setting_help) \
+	{ .name = #member, .type = SETTING_INT, .offset = offsetof(rds_tx_cfg_t, member), .max = maximum, .range = SETTING_REFUSE, \
+	  .apply = SETTING_LIVE, .help = setting_help }
+#define RDS_BOOL(member, setting_help) \
+	{ .name = #member, .type = SETTING_BOOL, .offset = offsetof(rds_tx_cfg_t, member), .apply = SETTING_LIVE, .help = setting_help }
+
+static const setting_t rds_tx_settings[] = {
+	RDS_TEXT(pi, "programme identification, 4 hexadecimal digits"),
+	RDS_TEXT(ps, "programme service name, 8 characters"),
+	RDS_TEXT(text, "radio text, 64 characters; empty: none"),
+	RDS_INT(pty, 31, "programme type"),
+	RDS_TEXT(ptyn, "name of the programme type, 8 characters; empty: none"),
+	RDS_BOOL(tp, "a programme with traffic announcements"),
+	RDS_BOOL(ta, "a traffic announcement now"),
+	RDS_BOOL(music, "music, false: speech"),
+	RDS_TEXT(ecc, "extended country code, 2 hexadecimal digits; empty: none"),
+	RDS_INT(language, 127, "language code, 0: none"),
+	RDS_BOOL(stereo, "decoder information: stereo"),
+	RDS_BOOL(artificial_head, "decoder information: recorded with an artificial head"),
+	RDS_BOOL(compressed, "decoder information: compressed"),
+	RDS_BOOL(dynamic_pty, "decoder information: the programme type changes"),
+	RDS_BOOL(clock, "send date and time each minute"),
+	{ .name = "clock_offset", .type = SETTING_DOUBLE, .offset = offsetof(rds_tx_cfg_t, clock_offset), .min = -12.0, .max = 12.0,
+	  .range = SETTING_REFUSE, .apply = SETTING_LIVE, .unit = " h", .help = "of the local time from UTC, in steps of half an hour" },
+	{ .name = NULL }
+};
+
+static const control_field_t rds_tx_fields[] = {
+	FIELD(rds_tx_status_t, dynamic_ps, CONTROL_BOOL, NULL, "a longer text runs through the service name; setting ps ends it"),
+	FIELD(rds_tx_status_t, text_flag, CONTROL_INT, NULL, "text A/B flag, it changes with each new text"),
+	{ .name = NULL }
+};
+
+/* 8 characters of the RDS character set as UTF-8, without the spaces that fill them up */
+static void rds_get_name(const char *name, char *out, size_t size)
+{
+	size_t len;
+
+	rds_text_to_display((const uint8_t *)name, 8, out, size);
+	for (len = strlen(out); len && out[len - 1] == ' '; len--)
+		out[len - 1] = '\0';
+}
+
+static void rds_tx_get_cfg(void *obj, void *cfg)
+{
+	const rds_encoder_t *enc = &radio_of(obj)->rds_enc;
+	rds_tx_cfg_t *c = cfg;
+	char text[65];
+
+	snprintf(c->pi, sizeof(c->pi), "%04X", rds_enc_get_pi(enc));
+	rds_enc_get_ps(enc, text, sizeof(text));
+	rds_get_name(text, c->ps, sizeof(c->ps));
+	rds_enc_get_ptyn(enc, text, sizeof(text));
+	rds_get_name(text, c->ptyn, sizeof(c->ptyn));
+	rds_enc_get_rt(enc, text, sizeof(text));
+	rds_text_to_display((const uint8_t *)text, strcspn(text, "\r"), c->text, sizeof(c->text));
+	c->pty = rds_enc_get_pty(enc);
+	c->tp = rds_enc_get_tp(enc);
+	c->ta = rds_enc_get_ta(enc);
+	c->music = rds_enc_get_ms(enc);
+	c->ecc[0] = '\0';
+	if (rds_enc_get_ecc(enc))
+		snprintf(c->ecc, sizeof(c->ecc), "%02X", rds_enc_get_ecc(enc));
+	c->language = rds_enc_get_language(enc);
+	rds_enc_get_di(enc, &c->stereo, &c->artificial_head, &c->compressed, &c->dynamic_pty);
+	c->clock = rds_enc_get_ct_enabled(enc);
+	c->clock_offset = rds_enc_get_ct_local_offset(enc) / 2.0;
+}
+
+/* A text that the character set has and that fits */
+static int rds_check_text(const char *name, const char *text, int max, char *why, size_t len)
+{
+	uint8_t code[258];
+
+	if (rds_validate_text(text, name) > 0) {
+		snprintf(why, len, "%s: characters that the RDS character set does not have", name);
+		return -EINVAL;
+	}
+	if (rds_encode_text(text, code, sizeof(code), NULL) > max) {
+		snprintf(why, len, "%s: more than %d characters", name, max);
+		return -EINVAL;
+	}
+	return 0;
+}
+
+/* Exactly so many hexadecimal digits, -1 if not */
+static int rds_hex(const char *text, size_t digits)
+{
+	if (strlen(text) != digits || strspn(text, "0123456789abcdefABCDEF") != digits)
+		return -1;
+	return strtol(text, NULL, 16);
+}
+
+static int rds_tx_apply(void *obj, const void *cfg, char *why, size_t len)
+{
+	rds_encoder_t *enc = &radio_of(obj)->rds_enc;
+	const rds_tx_cfg_t *c = cfg;
+	int pi = rds_hex(c->pi, 4), ecc = c->ecc[0] ? rds_hex(c->ecc, 2) : 0, rc;
+	rds_tx_cfg_t old;
+
+	rds_tx_get_cfg(obj, &old);
+	if (pi < 0) {
+		snprintf(why, len, "pi: 4 hexadecimal digits");
+		return -EINVAL;
+	}
+	if (ecc < 0) {
+		snprintf(why, len, "ecc: 2 hexadecimal digits");
+		return -EINVAL;
+	}
+	if (c->clock_offset * 2.0 != rint(c->clock_offset * 2.0)) {
+		snprintf(why, len, "clock_offset: only full and half hours");
+		return -EINVAL;
+	}
+	rc = strcmp(c->ps, old.ps) ? rds_check_text("ps", c->ps, 8, why, len) : 0;
+	if (rc == 0 && strcmp(c->ptyn, old.ptyn))
+		rc = rds_check_text("ptyn", c->ptyn, 8, why, len);
+	if (rc == 0 && strcmp(c->text, old.text))
+		rc = rds_check_text("text", c->text, 64, why, len);
+	if (rc < 0)
+		return rc;
+
+	/* a text that did not change is not sent anew */
+	if (strcmp(c->ps, old.ps)) {
+		rds_enc_clear_dynamic_ps(enc);
+		rds_enc_set_ps(enc, c->ps);
+	}
+	if (strcmp(c->ptyn, old.ptyn)) {
+		if (c->ptyn[0])
+			rds_enc_set_ptyn(enc, c->ptyn);
+		else
+			rds_enc_clear_ptyn(enc);
+	}
+	if (strcmp(c->text, old.text)) {
+		if (c->text[0])
+			rds_enc_set_rt(enc, c->text);
+		else
+			rds_enc_clear_rt(enc);
+	}
+	rds_enc_set_pi(enc, pi);
+	rds_enc_set_pty(enc, c->pty);
+	rds_enc_set_tp(enc, c->tp);
+	rds_enc_set_ta(enc, c->ta);
+	rds_enc_set_ms(enc, c->music);
+	rds_enc_set_ecc(enc, ecc);
+	rds_enc_set_language(enc, c->language);
+	rds_enc_set_di(enc, c->stereo, c->artificial_head, c->compressed, c->dynamic_pty);
+	rds_enc_set_ct_enabled(enc, c->clock);
+	rds_enc_set_ct_local_offset(enc, c->clock_offset * 2.0);
+	return 0;
+}
+
+static void rds_tx_get_status(void *obj, void *status)
+{
+	const rds_encoder_t *enc = &radio_of(obj)->rds_enc;
+	rds_tx_status_t *s = status;
+
+	s->dynamic_ps = rds_enc_get_dynamic_ps_active(enc);
+	s->text_flag = rds_enc_get_rt_ab(enc);
+}
+
+/*
  * the components of a station
  */
 
@@ -734,6 +913,8 @@ static const control_component_t keying = { .help = "when the transmitter is on"
 static const control_component_t tone_tx = { .help = "CTCSS tone or DCS code sent",
 	SETTINGS(subaud_enc_settings, subaud_enc_cfg_t, tone_tx_get_cfg, tone_tx_apply), STATUS(tone_tx_fields, tone_tx_status_t, tone_tx_get_status),
 	.actions = tone_tx_actions };
+static const control_component_t rds_tx = { .help = "RDS sent",
+	SETTINGS(rds_tx_settings, rds_tx_cfg_t, rds_tx_get_cfg, rds_tx_apply), STATUS(rds_tx_fields, rds_tx_status_t, rds_tx_get_status) };
 static const control_component_t sca_tx = { .help = "subcarrier sent",
 	SETTINGS(sca_settings, sca_cfg_t, sca_get_cfg, sca_apply), STATUS(sca_tx_fields, sca_tx_status_t, sca_tx_status), .actions = sca_tx_actions };
 
@@ -786,6 +967,8 @@ int radio_control_add(int n, radio_t *radio, const signal_meter_t *meter, int rx
 			rc = add(n, radio, meter, "tx", "keying", -1, &keying);
 		if (rc == 0 && fm)
 			rc = add(n, radio, meter, "tx", "subaudible", -1, &tone_tx);
+		if (rc == 0 && fm && (radio->rds || radio->rds2))
+			rc = add(n, radio, meter, "tx", "rds", -1, &rds_tx);
 		for (i = 0; i < radio->sca_n && rc == 0; i++) {
 			if (radio->sca[i].tx_on)
 				rc = add(n, radio, meter, "tx", "sca", i, &sca_tx);

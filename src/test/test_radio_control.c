@@ -205,6 +205,8 @@ static void test_two_way(void)
 
 static void test_broadcast(void)
 {
+	int flag;
+
 	printf("Broadcast:\n");
 	if (start(480000, 15000.0, 75000.0, 1) < 0) {
 		check(0, "start");
@@ -222,6 +224,18 @@ static void test_broadcast(void)
 	   && !strcmp(get("rx/ch0/receiver.blend_hf_mono"), "35"), "all three in one change");
 	check(!strcmp(get("rx/ch0/receiver.soft_mute"), "20") && ok(set("rx/ch0/receiver.soft_mute", "0")) && !rx.rx_mute_on
 	   && ok(set("rx/ch0/receiver.soft_mute", "12")) && rx.rx_mute_on && rx.opts.rx_soft_mute_db == 12.0, "soft mute off, and on with 12 dB");
+	check(!strcmp(get("rx/ch0/rds.pi"), get("tx/ch0/rds.pi")) && !strcmp(get("rx/ch0/rds.ps"), get("tx/ch0/rds.ps")), "RDS received as it is sent");
+	check(ok(ask("{\"op\":\"set\",\"addr\":\"sdr/tx/ch0/rds\",\"values\":{\"pi\":\"d3c2\",\"ps\":\"R\u00e4dio 7\",\"text\":\"Now: a song\",\"pty\":10,\"tp\":true,\"ta\":true}}"))
+	   && !strcmp(get("tx/ch0/rds.pi"), "\"D3C2\""), "another programme is sent");
+	flag = atoi(get("tx/ch0/rds.text_flag"));
+	on_air(8.0, 0.0);
+	check(!strcmp(get("rx/ch0/rds.pi"), "\"D3C2\"") && !strcmp(get("rx/ch0/rds.pty"), "10") && !strcmp(get("rx/ch0/rds.ta"), "true"), "its PI, type and announcement arrive");
+	check(!strncmp(get("rx/ch0/rds.ps"), "\"R\303\244dio 7", 9) && !strcmp(get("rx/ch0/rds.text"), "\"Now: a song\""), "its name and text arrive");
+	check(ok(set("tx/ch0/rds.pty", "11")) && atoi(get("tx/ch0/rds.text_flag")) == flag, "a text that stays is not sent as a new one");
+	check(refused(set("tx/ch0/rds.pi", "\"12\""), "EINVAL") && refused(set("tx/ch0/rds.ps", "\"nine char\""), "EINVAL")
+	   && refused(set("tx/ch0/rds.ps", "\"\343\203\251\""), "EINVAL") && refused(set("tx/ch0/rds.pty", "32"), "ERANGE")
+	   && refused(set("tx/ch0/rds.clock_offset", "1.25"), "EINVAL"), "values that cannot be sent are refused");
+	check(!strcmp(get("tx/ch0/rds.pi"), "\"D3C2\"") && !strcmp(get("tx/ch0/rds.pty"), "11"), "and change nothing");
 	stop();
 }
 
