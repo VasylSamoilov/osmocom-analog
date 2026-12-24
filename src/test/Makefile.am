@@ -1,5 +1,37 @@
 AM_CPPFLAGS = -Wall -Wextra -Wmissing-prototypes -g $(all_includes)
 
+# Sources of other directories are compiled for each test by itself: with flags of its own a test
+# has its own object files, otherwise it would write those of the program.
+test_dcf77_weather_CPPFLAGS = $(AM_CPPFLAGS)
+test_msg_fifo_CPPFLAGS = $(AM_CPPFLAGS)
+test_fuvst_short_CPPFLAGS = $(AM_CPPFLAGS)
+test_golay_batch_CPPFLAGS = $(AM_CPPFLAGS)
+test_golay_page_CPPFLAGS = $(AM_CPPFLAGS)
+test_pocsag_nomem_CPPFLAGS = $(AM_CPPFLAGS)
+test_pocsag_repeat_CPPFLAGS = $(AM_CPPFLAGS)
+test_pocsag_capcode_CPPFLAGS = $(AM_CPPFLAGS)
+test_pocsag_page_CPPFLAGS = $(AM_CPPFLAGS)
+test_flex_speed_CPPFLAGS = $(AM_CPPFLAGS)
+test_flex_repeat_CPPFLAGS = $(AM_CPPFLAGS)
+test_flex_page_CPPFLAGS = $(AM_CPPFLAGS)
+test_fir_window_CPPFLAGS = $(AM_CPPFLAGS)
+test_gmsk_CPPFLAGS = $(AM_CPPFLAGS)
+test_clock_drift_CPPFLAGS = $(AM_CPPFLAGS)
+test_clock_ntp_CPPFLAGS = $(AM_CPPFLAGS)
+test_nmt_area_CPPFLAGS = $(AM_CPPFLAGS)
+test_nmt_cw_CPPFLAGS = $(AM_CPPFLAGS)
+test_nmt_sms_CPPFLAGS = $(AM_CPPFLAGS)
+test_subscribers_CPPFLAGS = $(AM_CPPFLAGS)
+test_img_load_CPPFLAGS = $(AM_CPPFLAGS)
+test_selcall_tone_CPPFLAGS = $(AM_CPPFLAGS)
+test_selcall_dtmf_CPPFLAGS = $(AM_CPPFLAGS)
+test_selcall_twotone_CPPFLAGS = $(AM_CPPFLAGS)
+test_amps_rx_CPPFLAGS = $(AM_CPPFLAGS)
+test_amps_states_CPPFLAGS = $(AM_CPPFLAGS)
+test_ermes_code_CPPFLAGS = $(AM_CPPFLAGS)
+test_dcf77_time_CPPFLAGS = $(AM_CPPFLAGS)
+test_rds_charset_CPPFLAGS = $(AM_CPPFLAGS)
+
 noinst_PROGRAMS = \
 	test_filter \
 	test_sendevolumenregler \
