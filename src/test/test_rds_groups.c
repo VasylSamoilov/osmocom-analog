@@ -236,6 +236,21 @@ static void test_eon_cycle(void)
 	check(rds_eon_slots(&enc) * 3 <= enc.group_sched_len, "at most a third of all groups");
 }
 
+/* A source that repeats what it has set does not start the sequence anew */
+static void test_sequence_goes_on(void)
+{
+	static int at[600];
+	int i, n = 0;
+
+	encoder_start();
+	rds_enc_eon_add(&enc, 0x5001, "ONE", 3, 1);
+	for (i = 0; i < 60; i++) {
+		rds_enc_eon_add(&enc, 0x5001, "ONE", 3, 1);
+		n += places(5, 0xF800, 0xE000, 0x5001, at);
+	}
+	check(n >= 15, "14A is sent while the network is given again every 5 groups");
+}
+
 static void test_eon_bursts(void)
 {
 	int a[2000], b[2000], n, i, min = 9999, max = 0;
@@ -307,6 +322,7 @@ int main(void)
 	test_eon_decoder();
 	test_eon_bursts();
 	test_eon_cycle();
+	test_sequence_goes_on();
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;
 }

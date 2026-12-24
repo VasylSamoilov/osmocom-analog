@@ -4056,6 +4056,10 @@ static void rds_eon_schedule(rds_encoder_t *rds)
 
 void rds_enc_scheduler_update(rds_encoder_t *rds)
 {
+	enum rds_group_type before[RDS_SCHEDULER_MAX_LEN];
+	int len_before = rds->group_sched_len, index_before = rds->group_sched_index;
+
+	memcpy(before, rds->group_sched_buffer, sizeof(before));
 	rds->group_sched_len = 0;
 	rds->group_sched_index = 0;
 	
@@ -4279,6 +4283,12 @@ void rds_enc_scheduler_update(rds_encoder_t *rds)
 	}
 
 	rds_eon_schedule(rds);
+
+	/* the same sequence goes on where it is */
+	if (rds->group_sched_len == len_before && !memcmp(before, rds->group_sched_buffer, len_before * sizeof(before[0]))) {
+		rds->group_sched_index = index_before;
+		return;
+	}
 
 	/* Log the new sequence */
 	{
