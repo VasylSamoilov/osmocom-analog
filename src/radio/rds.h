@@ -1961,7 +1961,8 @@ typedef struct rds_encoder {
 	rds_paging_enc_t paging;		/* Paging encoder state */
 	
 	/* Fixed Group Sequence Scheduler */
-	#define RDS_SCHEDULER_MAX_LEN 64
+	#define RDS_SCHEDULER_MAX_LEN 112	/* with the groups of the enhanced radio text */
+	#define RDS_SCHEDULER_MAX_BASE 64	/* without them */
 	enum rds_group_type group_sched_buffer[RDS_SCHEDULER_MAX_LEN];
 	int			group_sched_len;
 	int			group_sched_index;
@@ -2489,6 +2490,7 @@ void rds_enc_eon_restart(rds_encoder_t *rds);
 double rds_enc_eon_cycle(const rds_encoder_t *rds);
 #define RDS_EON_CYCLE_MAX	120.0	/* IEC 62106-2 7.6.1 */
 #define RDS_GROUPS_PER_SECOND	(1187.5 / 104.0)
+#define RDS_ERT_GROUPS_MIN	4.0	/* groups per second, IEC 62106-6 C.3 */
 /* EON (14A) sent at all */
 void rds_enc_eon_set_enabled(rds_encoder_t *rds, int enabled);
 int rds_enc_eon_get_enabled(const rds_encoder_t *rds);

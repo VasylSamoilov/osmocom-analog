@@ -4047,16 +4047,25 @@ double rds_enc_eon_cycle(const rds_encoder_t *rds)
 	return (slots) ? (double)rds_eon_groups(rds) * rds->group_sched_len / slots / RDS_GROUPS_PER_SECOND : 0.0;
 }
 
+/* The part of the sequence that the enhanced radio text needs. Paging sends about 1.5 groups
+ * per second out of turn, the time and other announcements few. */
+static double rds_ert_share(const rds_encoder_t *rds)
+{
+	double in_turn = 0.97 * RDS_GROUPS_PER_SECOND - (rds->paging.enabled ? 1.5 : 0.0);
+
+	return rds_has_ert(rds) ? RDS_ERT_GROUPS_MIN / in_turn : 0.0;
+}
+
 /* The sequence has one 14A: spread more over it until all networks are sent in time, up to a third of all groups */
 static void rds_eon_schedule(rds_encoder_t *rds)
 {
 	/* 10 % less for the groups that are sent out of turn */
-	double most = 0.9 * RDS_EON_CYCLE_MAX * RDS_GROUPS_PER_SECOND;
+	double most = 0.9 * RDS_EON_CYCLE_MAX * RDS_GROUPS_PER_SECOND * (1.0 - rds_ert_share(rds));
 	int base = rds->group_sched_len, groups = rds_eon_groups(rds), slots = 1, i, at;
 
 	if (!rds_eon_slots(rds))
 		return;
-	while (groups * (double)(base + slots - 1) / slots > most && 3 * (slots + 1) <= base + slots && base + slots <= RDS_SCHEDULER_MAX_LEN)
+	while (groups * (double)(base + slots - 1) / slots > most && 3 * (slots + 1) <= base + slots && base + slots <= RDS_SCHEDULER_MAX_BASE)
 		slots++;
 	/* from the end, so the places before stay */
 	for (i = slots - 1; i > 0; i--) {
@@ -4065,8 +4074,30 @@ static void rds_eon_schedule(rds_encoder_t *rds)
 		rds->group_sched_buffer[at] = RDS_GROUP_14A;
 		rds->group_sched_len++;
 	}
-	if (rds_enc_eon_cycle(rds) > RDS_EON_CYCLE_MAX)
-		LOGP(DRADIO, LOGL_NOTICE, "RDS: a round of all other networks takes %.0f s, the standard allows %.0f s\n", rds_enc_eon_cycle(rds), RDS_EON_CYCLE_MAX);
+}
+
+/* Spread the groups of the enhanced radio text over the sequence, as many as it needs each second */
+static void rds_ert_schedule(rds_encoder_t *rds)
+{
+	double share = rds_ert_share(rds);
+	int base = rds->group_sched_len, slots = ceil(base * share / (1.0 - share)), i, at;
+	enum rds_group_type type = RDS_GROUP_12A;
+
+	if (share == 0.0)
+		return;
+	for (i = 0; i < rds->oda_count; i++) {
+		if (rds->oda[i].aid == RDS_ODA_AID_ERT)
+			type = (enum rds_group_type)rds->oda[i].carrier_group;
+	}
+	if (slots > RDS_SCHEDULER_MAX_LEN - base)
+		slots = RDS_SCHEDULER_MAX_LEN - base;
+	/* from the end, so the places before stay */
+	for (i = slots; i > 0; i--) {
+		at = base * i / slots;
+		memmove(&rds->group_sched_buffer[at + 1], &rds->group_sched_buffer[at], (rds->group_sched_len - at) * sizeof(rds->group_sched_buffer[0]));
+		rds->group_sched_buffer[at] = type;
+		rds->group_sched_len++;
+	}
 }
 
 void rds_enc_scheduler_update(rds_encoder_t *rds)
@@ -4284,10 +4315,9 @@ void rds_enc_scheduler_update(rds_encoder_t *rds)
 		}
 	}
 	
-	/* Block 10: eRT ODA group (if configured and has text)
-	 * eRT is low priority -- most receivers don't support it.
-	 * 1 group per cycle keeps it present without starving RT (2A). */
-	for (int i = 0; i < rds->oda_count; i++) {
+	/* Block 10: the end mark alone, that clears an eRT at the receivers, one group per cycle.
+	 * A text gets its groups from rds_ert_schedule(). */
+	for (int i = 0; i < rds->oda_count && !has_ert; i++) {
 		if (rds->oda[i].aid == RDS_ODA_AID_ERT && rds->oda[i].enabled) {
 			if (rds->ert.length > 0) {
 				enum rds_group_type ert_group = (enum rds_group_type)rds->oda[i].carrier_group;
@@ -4298,6 +4328,9 @@ void rds_enc_scheduler_update(rds_encoder_t *rds)
 	}
 
 	rds_eon_schedule(rds);
+	rds_ert_schedule(rds);
+	if (rds_enc_eon_cycle(rds) > RDS_EON_CYCLE_MAX)
+		LOGP(DRADIO, LOGL_NOTICE, "RDS: a round of all other networks takes %.0f s, the standard allows %.0f s\n", rds_enc_eon_cycle(rds), RDS_EON_CYCLE_MAX);
 
 	/* the same sequence goes on where it is */
 	if (rds->group_sched_len == len_before && !memcmp(before, rds->group_sched_buffer, len_before * sizeof(before[0]))) {

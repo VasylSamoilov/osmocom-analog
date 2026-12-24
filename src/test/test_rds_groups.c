@@ -349,6 +349,61 @@ static void test_rt_or_ert(void)
 	check(groups_sent(200, RDS_GROUP_2A, 0) > 20 && groups_sent(200, RDS_GROUP_3A, RDS_ODA_AID_RT_PLUS), "and is sent once the enhanced text is empty");
 }
 
+/* Four groups per second for the enhanced text, whatever else is sent, counted over two minutes */
+static void test_ert_rate(void)
+{
+	static const char *const names[] = { "nothing else", "marks, country, PTYN", "and 9 other networks", "and paging", "17 networks, enhanced paging, warnings, in-house, long PS" };
+	int step, i, n = 2 * 60 * RDS_GROUPS_PER_SECOND, ert, ps, before, gap, last, last_3a, gap_3a;
+	char name[9];
+	uint16_t mhz;
+
+	for (step = 0; step < 5; step++) {
+		encoder_start();
+		rds_enc_set_rt(&enc, "A radio text");
+		if (step >= 1) {
+			rds_enc_set_ecc(&enc, 0xE0);
+			rds_enc_set_ptyn(&enc, "Football");
+			rds_enc_oda_add(&enc, RDS_GROUP_11A, RDS_ODA_AID_ERT_PLUS, 0);
+		}
+		for (i = 0; i < (step == 4 ? 17 : 9) && step >= 2; i++) {
+			snprintf(name, sizeof(name), "NET %d", i);
+			rds_enc_eon_add(&enc, 0x5000 + i, name, 3, 1);
+			for (mhz = 880; mhz < 880 + 60; mhz += 6)
+				rds_enc_eon_af_add(&enc, 0x5000 + i, mhz + i);
+		}
+		if (step >= 3)
+			rds_enc_paging_set_enabled(&enc, 1);
+		if (step >= 4) {
+			rds_enc_paging_set_13a_notify(&enc, 1);
+			enc.ews_9a_active = enc.ih.active = enc.long_ps_active = 1;
+		}
+		rds_enc_scheduler_update(&enc);
+		before = groups_sent(n, RDS_GROUP_0A, 0);
+		rds_enc_oda_add(&enc, RDS_GROUP_12A, RDS_ODA_AID_ERT, RDS_ERT_3A_MSG_UTF8_LTR_E3);
+		rds_enc_set_ert(&enc, (const uint8_t *)"An enhanced text", 16);
+		rds_enc_scheduler_update(&enc);
+		ert = ps = gap = gap_3a = 0;
+		last = last_3a = -1;
+		for (i = 0; i < n; i++) {
+			next_group();
+			ps += (sent[1] >> 11) == RDS_GROUP_0A;
+			if ((sent[1] >> 11) == RDS_GROUP_12A) {
+				ert++;
+				gap = (i - last > gap) ? i - last : gap;
+				last = i;
+			}
+			if ((sent[1] >> 11) == RDS_GROUP_3A && sent[3] == RDS_ODA_AID_ERT) {
+				gap_3a = (i - last_3a > gap_3a) ? i - last_3a : gap_3a;
+				last_3a = i;
+			}
+		}
+		printf("      %s: %.2f per second, at most %d groups apart; 3A every %.1f s; 0A %.2f per second, %.2f with RT; EON round %.0f s; %d groups in the sequence\n", names[step],
+		       ert / 120.0, gap, gap_3a / RDS_GROUPS_PER_SECOND, ps / 120.0, before / 120.0, rds_enc_eon_cycle(&enc), enc.group_sched_len);
+		check(ert >= 480 && ert < 600, "four groups of enhanced text per second");
+		check(gap_3a <= 10.0 * RDS_GROUPS_PER_SECOND, "announced every 10 s");
+	}
+}
+
 int main(void)
 {
 	loglevel = LOGL_ERROR;
@@ -359,6 +414,7 @@ int main(void)
 	test_eon_cycle();
 	test_sequence_goes_on();
 	test_rt_or_ert();
+	test_ert_rate();
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;
 }
