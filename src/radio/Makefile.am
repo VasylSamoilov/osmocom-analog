@@ -18,6 +18,8 @@ osmordstest_LDADD = \
 	$(top_builddir)/src/libtime/libtime.a \
 	$(top_builddir)/src/libfm/libfm.a \
 	$(top_builddir)/src/libfilter/libfilter.a \
+	$(top_builddir)/src/libcontrol/libcontrol.a \
+	$(top_builddir)/src/libsettings/libsettings.a \
 	$(top_builddir)/src/liblogging/liblogging.a \
 	$(LIBOSMOCORE_LIBS) \
 	$(LIBOSMOCC_LIBS) \
@@ -64,6 +66,8 @@ osmoradio_LDADD = \
 	$(top_builddir)/src/libfilter/libfilter.a \
 	$(top_builddir)/src/libdisplay/libdisplay.a \
 	$(top_builddir)/src/libfft/libfft.a \
+	$(top_builddir)/src/libcontrol/libcontrol.a \
+	$(top_builddir)/src/libsettings/libsettings.a \
 	$(top_builddir)/src/liblogging/liblogging.a \
 	$(LIBOSMOCORE_LIBS) \
 	$(UHD_LIBS) \

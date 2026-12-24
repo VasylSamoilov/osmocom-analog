@@ -101,7 +101,9 @@ music towards the mobile.
    (what `console_inscription` reports), call states, measurements; commands
    for the internal tools (info dump, scheduler dump, bias calibration). This
    is what a TUI, web page or GUI would use; the IQ/spectrum/wave views would
-   stay terminal-only or get raw data later.
+   stay terminal-only or get raw data later. The socket is there with the
+   SDR on it, the client is `osmo-ctl` (docs/CONTROL.md); channels, calls and
+   registrations are open.
 5. **The console, a standalone app.** It uses only the control API (the
    status/control socket of step 4, settings / status / actions as every
    component defines them), no private hooks into the apps; one console can

@@ -85,6 +85,10 @@ void control_remove(const control_component_t *component);
 int control_start(const char *program, const char *version, const char *where);
 /* Serve the clients; now in seconds, any clock that only runs forward. Never waits. */
 void control_poll(double now);
+/* Such a clock: the time since the computer has started (s) */
+double control_time(void);
+/* Command line help of the option --control <where> */
+void control_print_help(void);
 /* Close the socket and all clients; the components stay */
 void control_stop(void);
 /* The path or address of the open socket, NULL if there is none */

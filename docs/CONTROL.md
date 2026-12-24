@@ -1,0 +1,95 @@
+# The control socket
+
+A running program can be read and changed over a socket: its settings, what it measures, and
+actions such as starting a measurement. `osmo-ctl` is the client for the command line and for
+scripts; the protocol is one JSON object per line, so any other client is easy to write.
+
+Programs with the socket: all networks and pagers, the time announcement, and `osmo-sdr-backend`.
+What they offer today is the SDR (addresses below `sdr`). The other programs, and the networks' own
+settings, follow.
+
+## Using osmo-ctl
+
+    osmo-ctl                               the running programs
+    osmo-ctl nmt hello                     version and components
+    osmo-ctl nmt list sdr/rx               what can be read, set and done there
+    osmo-ctl nmt get sdr/rx/level          values below a path
+    osmo-ctl nmt get sdr/rx/ch0.offset     one value
+    osmo-ctl nmt watch sdr/rx 1            the values, then changes, at most once a second
+    osmo-ctl nmt do sdr/bias.calibrate     an action
+
+`--json` before the program's name prints the answers as they were sent. The exit status is 0 when
+it was done, 1 when the program refused, 2 without a connection or with a wrong command line.
+
+## Where the socket is
+
+`$XDG_RUNTIME_DIR/osmocom/<program>.sock` (without that variable `/run/user/<user id>/osmocom/`).
+A second process of the same program gets `<program>-<process id>.sock`. The option `--control`
+changes it:
+
+| `--control` | socket |
+|---|---|
+| `<name>` | `<program>-<name>.sock` in the same directory |
+| `<path>` (with a `/`) | this path |
+| `tcp:127.0.0.1:<port>` | TCP, on a loopback address only |
+| `none` | none |
+
+There is no login. The socket file is only accessible to the user who started the program; the TCP
+port is open to everybody on the computer. If the socket cannot be opened, the program says so in
+its log and runs without it.
+
+## Addresses
+
+`<component>.<name>`: the component is a path (`sdr/rx`), the name one of its settings, status
+fields or actions. A path without a name means everything of that component and below it.
+
+| component | what |
+|---|---|
+| `sdr` | the backend's socket, time stamps, filter bank; state, DSP rate, number of channels; `reset_counters` |
+| `sdr/rx`, `sdr/tx` | file or device arguments, rate, gain, bandwidth, antenna, correction; driver, centre, oscillator, lost samples |
+| `sdr/rx/level`, `sdr/tx/level` | peak, rms, clipping, DC and noise of the last second |
+| `sdr/rx/ch<n>`, `sdr/tx/ch<n>` | frequency, level, offset, deviation, carrier on |
+| `sdr/bias` | the DC of the receiver; `calibrate` measures it and takes it off |
+| `sdr/clock` | reference and lock of the device's clock, temperature |
+
+A program on an SDR backend has no level, DC or clock of its own: these are at the backend.
+
+`list` tells how a setting applies: `live` (while running), `reinit` (with a short gap) or `restart`
+(only by the command line at the start; a `set` is refused with `ENOTSUP`). The settings of the SDR
+are all `restart` at present.
+
+## Protocol
+
+Requests and answers are lines of UTF-8 that end with a line feed. A request has an `op`; an `id`,
+if given, comes back in the answer.
+
+    {"id":1,"op":"get","addr":"sdr/rx.rate"}
+    {"id":1,"ok":true,"value":250000}
+
+    {"id":2,"op":"set","addr":"sdr/rx.gain","value":30}
+    {"id":2,"ok":false,"error":"ENOTSUP","reason":"gain: only at the start of the program"}
+
+| `op` | members | answer |
+|---|---|---|
+| `hello` | | `program`, `version`, `protocol`, `pid`, `components` |
+| `list` | `addr` (optional) | `components`: settings, status and actions with type, unit, range, help |
+| `get` | `addr` (optional) | `value` of one, or `values` by address |
+| `set` | `addr` and `value`; or the `addr` of a component and `values` by name | the value now in use, `applied`: `live` or `reinit`, `notice` if it was limited |
+| `do` | `addr`, `args` by name | `result`, if the action has one |
+| `subscribe` | `addr`, `every` (seconds, 0.05 or more, default 0.1) | then events, see below |
+| `unsubscribe` | `addr` as subscribed | |
+
+Several `values` in one `set` are one change: all are applied, or none. A value that is not known is
+`null`. Errors have the name of a system error (`EINVAL`, `ERANGE`, `ENOENT`, `EBUSY`, `ENOTSUP`
+...) and a `reason` for people.
+
+After `subscribe` every value comes as an event `snapshot`, then `synced`, then `changed` for each
+value that has changed, at most once per `every`. `removed` names a component that is gone. Events
+have a number `seq` that counts up for the connection, and the time in UTC:
+
+    {"event":"changed","addr":"sdr/rx.overflows","seq":80,"t":"2026-12-24T02:10:03.120Z","value":1}
+
+Limits: 16 clients, 65536 bytes in a request. A client that leaves more than 4 MB of answers unread
+is disconnected. `protocol` in `hello` is counted up when something is removed or changes its
+meaning; new members and components can appear at any time, so a client ignores what it does not
+know.

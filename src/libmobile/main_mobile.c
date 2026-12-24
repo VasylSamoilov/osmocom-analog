@@ -17,6 +17,7 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#define _GNU_SOURCE	/* program_invocation_short_name */
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -46,7 +47,9 @@
 #ifdef HAVE_SDR
 #include "../libsdr/sdr.h"
 #include "../libsdr/sdr_config.h"
+#include "../libsdr/sdr_control.h"
 #endif
+#include "../libcontrol/control.h"
 #include "../liboptions/options.h"
 #include "../libecho/suppressor.h"
 #include "../libfm/fm.h"
@@ -88,6 +91,7 @@ static int echo_analysis = 0;
 static int echo_analysis_duration = 10;
 static int use_osmocc_cross = 0;
 static int use_osmocc_sock = 0;
+static const char *control_where_asked;	/* --control, NULL: the default */
 static int headless = 0;	/* no terminal: no keyboard, no banner, no displays */
 static int no_calls = 0;	/* pagers: messages come from a FIFO, not from calls */
 #define MAX_CC_ARGS 1024
@@ -488,6 +492,7 @@ void main_mobile_print_help(const char *arg0, const char *ext_usage)
 	printf("        use one combined control+voice channel and one voice channels.\n");
 	printf(" -o --osmocc-sock\n");
 	printf("        Disable built-in call control and offer socket\n");
+	control_print_help();
 	printf("    --headless\n");
 	printf("        Run without terminal: no keyboard, no banner, no displays, the\n");
 	printf("        terminal is left as it is (for services, scripts, 'timeout').\n");
@@ -636,6 +641,7 @@ void main_mobile_print_hotkeys(void)
 #define	OPT_ECHO_ANALYSIS	2006
 #define	OPT_ECHO_ANALYSIS_DURATION	2007
 #define	OPT_HEADLESS		2008
+#define	OPT_CONTROL		2013
 #define	OPT_TONE_REPEATS	2010
 #define	OPT_TONE_TIMEOUT	2011
 #define	OPT_MOBILE_TONES	2012
@@ -658,6 +664,7 @@ void main_mobile_add_options(void)
 	option_add('x', "osmocc-cross", 0);
 	option_add('o', "osmocc-sock", 0);
 	option_add(OPT_HEADLESS, "headless", 0);
+	option_add(OPT_CONTROL, "control", 1);
 	option_add(OPT_TONE_REPEATS, "tone-repeats", 1);
 	option_add(OPT_TONE_TIMEOUT, "tone-timeout", 1);
 	option_add(OPT_MOBILE_TONES, "mobile-tones", 1);
@@ -769,6 +776,9 @@ int main_mobile_handle_options(int short_option, int argi, char **argv)
 		break;
 	case 'o':
 		use_osmocc_sock = 1;
+		break;
+	case OPT_CONTROL:
+		control_where_asked = options_strdup(argv[argi]);
 		break;
 	case OPT_HEADLESS:
 		headless = 1;
@@ -1223,6 +1233,18 @@ void main_mobile_loop(const char *name, int *quit, void (*myhandler)(void), cons
 		LOGP(DSENDER, LOGL_NOTICE, "Batch: all samples from and to files, time follows the samples, not the wall clock.\n");
 	}
 
+#ifdef HAVE_SDR
+	/* the senders on an SDR are channels of one instance */
+	for (sender = use_sdr ? sender_head : NULL; sender; sender = sender->next) {
+		if (!sender->master && sender->audio && sender->audio_open == sdr_open) {
+			sdr_control_add(sender->audio);
+			break;
+		}
+	}
+#endif
+	/* the program runs without the socket, too */
+	control_start(program_invocation_short_name, PACKAGE_VERSION, control_where_asked);
+
 	/* start streaming */
 	if (sender_start_audio())
 		*quit = 1;
@@ -1372,6 +1394,8 @@ next_char:
 		if (myhandler)
 			myhandler();
 
+		control_poll(control_time());
+
 		if (!no_tty)
 			display_measurements(dsp_interval / 1000.0);
 
@@ -1418,7 +1442,9 @@ next_char:
 	if (loop_passes)
 		LOGP(DSENDER, LOGL_INFO, "Main loop: %lu passes after the first 5 s, the longest %.2f ms; over 1 ms %lu, over 2 ms %lu, over 5 ms %lu.\n",
 		     loop_passes, loop_longest * 1e3, loop_over_1ms, loop_over_2ms, loop_over_5ms);
+	control_stop();
 #ifdef HAVE_SDR
+	sdr_control_remove();
 	clock_monitor_stop();
 #endif
 	/* the NTP helper (the clock monitor's, or a protocol's own check): 1 s at most */

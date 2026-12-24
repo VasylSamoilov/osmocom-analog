@@ -1062,6 +1062,14 @@ static int receive_input(client_t *client, double now)
 	return 0;
 }
 
+double control_time(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec + t.tv_nsec / 1e9;
+}
+
 void control_poll(double now)
 {
 	client_t *client;
@@ -1239,6 +1247,15 @@ int control_start(const char *program, const char *version, const char *where)
 	next_poll = 0.0;
 	LOGP(DCONTROL, LOGL_INFO, "Control socket %s\n", path);
 	return 0;
+}
+
+void control_print_help(void)
+{
+	printf("    --control <name> | <path> | tcp:<address>:<port> | none\n");
+	printf("        Socket to read and change the running program (osmo-ctl). By default it\n");
+	printf("        is $XDG_RUNTIME_DIR/osmocom/<program>.sock; with a name,\n");
+	printf("        <program>-<name>.sock. The address must be a loopback address (127.0.0.1),\n");
+	printf("        there is no login. 'none' turns it off.\n");
 }
 
 void control_stop(void)

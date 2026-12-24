@@ -30,6 +30,8 @@
 #include "../libsdr/sdr.h"
 #include "../libsdr/sdr_engine.h"
 #include "../libsdr/sdr_backend.h"
+#include "../libsdr/sdr_control.h"
+#include "../libcontrol/control.h"
 #include "../libmobile/sender.h"
 
 
@@ -39,6 +41,7 @@ static double tx_centre = 0.0, rx_centre = 0.0;
 static int dsp_rate = 48000;
 static int nmax = 8;
 static int buffer_ms = 50;
+static const char *control_where_asked;	/* --control, NULL: the default */
 static volatile int quit = 0;
 
 static void print_help(const char *arg0)
@@ -63,6 +66,7 @@ static void print_help(const char *arg0)
 	printf("        never clips (default = %d)\n", nmax);
 	printf("    --buffer <ms>\n");
 	printf("        Device block budget (default = %d)\n", buffer_ms);
+	control_print_help();
 	sdr_config_print_help();
 }
 
@@ -72,6 +76,7 @@ static void print_help(const char *arg0)
 #define OPT_DSP		259
 #define OPT_CHANNELS	260
 #define OPT_BUFFER	261
+#define OPT_CONTROL	262
 
 static void add_options(void)
 {
@@ -83,6 +88,7 @@ static void add_options(void)
 	option_add(OPT_DSP, "dsp-rate", 1);
 	option_add(OPT_CHANNELS, "channels", 1);
 	option_add(OPT_BUFFER, "buffer", 1);
+	option_add(OPT_CONTROL, "control", 1);
 	sdr_config_add_options();
 }
 
@@ -117,6 +123,9 @@ static int handle_options(int short_option, int argi, char **argv)
 		break;
 	case OPT_CHANNELS:
 		nmax = atoi(argv[argi]);
+		break;
+	case OPT_CONTROL:
+		control_where_asked = options_strdup(argv[argi]);
 		break;
 	case OPT_BUFFER:
 		buffer_ms = atoi(argv[argi]);
@@ -204,6 +213,9 @@ int main(int argc, char *argv[])
 	signal(SIGPIPE, sighandler);
 	LOGP(DSDR, LOGL_NOTICE, "SDR backend on '%s': up to %d TX channels at DSP rates up to %d. CTRL+c to end.\n", socket_name, nmax, dsp_rate);
 
+	sdr_control_add(sdr);
+	control_start("osmo-sdr-backend", PACKAGE_VERSION, control_where_asked);
+
 	while (!quit) {
 		int g = sdr_backend_groups(b);
 
@@ -219,10 +231,13 @@ int main(int argc, char *argv[])
 			LOGP(DSDR, LOGL_NOTICE, "The IQ file has been read.\n");
 			break;
 		}
+		control_poll(control_time());
 		usleep(buffer_ms * 1000 / 2);
 	}
 
 	LOGP(DSDR, LOGL_NOTICE, "Ending: the programs lose their channels.\n");
+	control_stop();
+	sdr_control_remove();
 	sdr_backend_stop(b);
 	sdr_close(sdr);
 	options_free();

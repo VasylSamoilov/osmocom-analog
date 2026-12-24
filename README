@@ -62,6 +62,8 @@ merged with upstream. In addition to upstream it has:
    subscriber book) and receiver (docs/ERMES.md)
  * --headless: the programs run without console and terminal
    (docs/HEADLESS.md)
+ * osmo-ctl: a running program is read and changed over a control socket,
+   today its SDR (docs/CONTROL.md)
  * osmoradio: more RDS (RT+, TMC, paging), XDR-GTK protocol
  * NMT: SMS and DMS work, message waiting indicator, moving calls between
    voice channels (docs/NMT_*.md)
@@ -324,6 +326,7 @@ Documentation
                                               shared SDR, real-time priority
  * docs/SDR-CLOCK-CALIBRATION.md              SDR clock, calibration, NTP
  * docs/HEADLESS.md                           running without the console
+ * docs/CONTROL.md                            control socket and osmo-ctl
 
 
 Acknowledgements:
