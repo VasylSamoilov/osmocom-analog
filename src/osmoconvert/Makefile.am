@@ -12,7 +12,9 @@ osmoconvert_LDADD += \
 	$(top_builddir)/src/libam/libam.a \
 	$(top_builddir)/src/libfilter/libfilter.a \
 	$(top_builddir)/src/libdisplay/libdisplay.a \
-	$(top_builddir)/src/libfft/libfft.a
+	$(top_builddir)/src/libfft/libfft.a \
+	$(top_builddir)/src/libcontrol/libcontrol.a \
+	$(top_builddir)/src/libsettings/libsettings.a
 endif
 
 osmoconvert_LDADD += \

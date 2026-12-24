@@ -4,9 +4,11 @@ A running program can be read and changed over a socket: its settings, what it m
 actions such as starting a measurement. `osmo-ctl` is the client for the command line and for
 scripts; the protocol is one JSON object per line, so any other client is easy to write.
 
-Programs with the socket: all networks and pagers, the time announcement, `osmoradio` and
-`osmo-sdr-backend`. All offer the SDR (addresses below `sdr`), `osmoradio` also its receivers and
-transmitters. The other programs, and the networks' own settings, follow.
+Programs with the socket: all networks and pagers, the time announcement, `osmoradio`,
+`osmo-sdr-backend`, and with an SDR also `osmotv`, `dcf77` and `osmoconvert`. All offer the SDR
+(addresses below `sdr`), `osmoradio` also its receivers and transmitters. The other programs, and
+the networks' own settings, follow. `osmoconvert` measures the levels only with
+`--sdr-iq-status on`.
 
 ## Using osmo-ctl
 

@@ -43,6 +43,8 @@ typedef struct sender sender_t;
 #ifdef HAVE_SDR
 #include "../libsdr/sdr_config.h"
 #include "../libsdr/sdr.h"
+#include "../libsdr/sdr_control.h"
+#include "../libcontrol/control.h"
 #include "../libsdr/sdr_file.h"
 #endif
 
@@ -53,6 +55,7 @@ int use_sdr = 0;
 #ifdef HAVE_SDR
 /* set by libsdr's drivers on an RX overflow, cleared (and logged) by sdr_read() */
 extern int sdr_rx_overflow;
+static const char *control_where_asked;	/* --control, NULL: the default */
 #endif
 
 #define BLOCK		4096	/* most input samples per turn (files, pipes) */
@@ -216,6 +219,9 @@ static void print_help(const char *arg0)
 	printf("        that would not fit (per filesystem, with a margin) is refused before\n");
 	printf("        writing; streaming logs how long the space lasts. A full disk while\n");
 	printf("        running always ends with exit 1.\n");
+#ifdef HAVE_SDR
+	control_print_help();
+#endif
 	printf("    --cu8-centre <code>, --cu8-scale <codes>, --cs8-scale <codes>\n");
 	printf("        The 8 bit codes: value = (code - centre) / scale. Defaults: cu8 centre\n");
 	printf("        %.1f, scale %.0f (as libsdr's RTL driver), cs8 scale %.0f; the drivers'\n", SAMPLE_RAW_U8_OFFSET, SAMPLE_RAW_U8_SCALE, SAMPLE_RAW_S8_SCALE);
@@ -289,6 +295,7 @@ static void print_help(const char *arg0)
 #define OPT_WAV_ENC	603
 #define OPT_NO_SPACE	604
 #define OPT_OVERWRITE	605
+#define OPT_CONTROL	606
 
 static void add_options(void)
 {
@@ -315,6 +322,9 @@ static void add_options(void)
 	option_add(OPT_WAV_ENC, "wav-encoding", 1);
 	option_add(OPT_NO_SPACE, "no-space-check", 0);
 	option_add(OPT_OVERWRITE, "overwrite", 0);
+#ifdef HAVE_SDR
+	option_add(OPT_CONTROL, "control", 1);
+#endif
 #ifdef HAVE_SDR
 	sdr_config_add_options();
 #endif
@@ -516,6 +526,11 @@ static int handle_options(int short_option, int argi, char **argv)
 	case OPT_OVERWRITE:
 		wave_rec_option(WAVE_REC_OPT_OVERWRITE, NULL);
 		break;
+#ifdef HAVE_SDR
+	case OPT_CONTROL:
+		control_where_asked = options_strdup(argv[argi]);
+		break;
+#endif
 	default:
 #ifdef HAVE_SDR
 		return sdr_config_handle_options(short_option, argi, argv);
@@ -825,6 +840,7 @@ static int read_input(sample_t **s, int max)
 	case EP_SDR: {
 		int i;
 
+		control_poll(control_time());
 		if (max > sdr_buffer_size)
 			max = sdr_buffer_size;
 		/* best effort: the flag is cleared inside sdr_read() */
@@ -879,6 +895,7 @@ static int sdr_send_queued(void)
 {
 	int tosend, i;
 
+	control_poll(control_time());
 	tosend = sdr_get_tosend(sdr, sdr_buffer_size);
 	if (tosend < 0) {
 		fprintf(stderr, "SDR TX failed: %s\n", strerror(-tosend));
@@ -1730,6 +1747,13 @@ int main(int argc, char *argv[])
 		     in.path, ep_type(&in), in.rate, in.channels, ep->path, ep_type(ep), ep->rate, ep->channels, gain_db);
 	}
 
+#ifdef HAVE_SDR
+	if (sdr) {
+		if (sdr_control_add(sdr) < 0)
+			fprintf(stderr, "The SDR is not on the control socket.\n");
+		control_start("osmoconvert", PACKAGE_VERSION, control_where_asked);
+	}
+#endif
 	gain = pow(10.0, gain_db / 20.0);
 	while (!quit) {
 		n = read_input(ibuf, block);
@@ -1813,6 +1837,8 @@ exit:
 	if (sdr) {
 		if (sdr_rx_overflow)
 			rx_overflows++;
+		control_stop();
+		sdr_control_remove();
 		sdr_close(sdr);
 		sdr = NULL;
 	}

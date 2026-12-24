@@ -43,6 +43,8 @@ osmotv_LDADD += \
 if HAVE_SDR
 osmotv_LDADD += \
 	$(top_builddir)/src/libfft/libfft.a \
+	$(top_builddir)/src/libcontrol/libcontrol.a \
+	$(top_builddir)/src/libsettings/libsettings.a \
 	$(UHD_LIBS) \
 	$(SOAPY_LIBS) \
 	$(RPITX_LIBS)

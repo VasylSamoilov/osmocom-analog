@@ -38,6 +38,8 @@ enum paging_signal;
 #ifdef HAVE_SDR
 #include "../libsdr/sdr_config.h"
 #include "../libsdr/sdr.h"
+#include "../libsdr/sdr_control.h"
+#include "../libcontrol/control.h"
 #endif
 #include "dcf77.h"
 #include "cities.h"
@@ -48,6 +50,9 @@ enum paging_signal;
 #define DCF77_FREQUENCY		77500.0
 
 int num_kanal = 1;
+#ifdef HAVE_SDR
+static const char *control_where_asked;	/* --control, NULL: the default */
+#endif
 dcf77_t *dcf77 = NULL;
 static void *soundif = NULL;
 static const char *dsp_device = "";
@@ -243,6 +248,7 @@ static void print_help(void)
 	printf("    Use --sdr-ppm to correct crystal oscillator frequency error.\n");
 	printf("    The SDR sample rate (-s) can be much lower than 192 kHz since the\n");
 	printf("    SDR handles the carrier; only the AM envelope is processed.\n");
+	control_print_help();
 	sdr_config_print_help();
 #endif
 	printf("\n");
@@ -259,6 +265,7 @@ static void print_help(void)
 #define OPT_MUENSTER	1007
 #define OPT_TEST_TONE	1008
 #define OPT_FAST_MATH	1009
+#define OPT_CONTROL	1010
 
 static void add_options(void)
 {
@@ -288,6 +295,7 @@ static void add_options(void)
 	option_add('r', "realtime", 1);
 	option_add(OPT_FAST_MATH, "fast-math", 0);
 #ifdef HAVE_SDR
+	option_add(OPT_CONTROL, "control", 1);
 	sdr_config_add_options();
 #endif
 }
@@ -438,6 +446,11 @@ no_multiple_weathers:
 	case OPT_FAST_MATH:
 		fast_math = 1;
 		break;
+#ifdef HAVE_SDR
+	case OPT_CONTROL:
+		control_where_asked = options_strdup(argv[argi]);
+		break;
+#endif
 	default:
 #ifdef HAVE_SDR
 		return sdr_config_handle_options(short_option, argi, argv);
@@ -803,6 +816,9 @@ int main(int argc, char *argv[])
 
 #ifdef HAVE_SDR
 	if (use_sdr) {
+		if (sdr_control_add(sdr) < 0)
+			fprintf(stderr, "The SDR is not on the control socket.\n");
+		control_start("dcf77", PACKAGE_VERSION, control_where_asked);
 		sdr_start(sdr);
 	} else
 #endif
@@ -835,6 +851,7 @@ int main(int argc, char *argv[])
 			 */
 			int got, tosend;
 
+			control_poll(control_time());
 			if (rx) {
 				got = sdr_read(sdr, (void *)sendbuff, buffer_size, 0, NULL);
 				if (got > 0) {
@@ -940,6 +957,8 @@ error:
 		dcf77_destroy(dcf77);
 
 #ifdef HAVE_SDR
+	control_stop();
+	sdr_control_remove();
 	if (sdr)
 		sdr_close(sdr);
 	free(sendbuff);

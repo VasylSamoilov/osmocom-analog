@@ -37,6 +37,8 @@ enum paging_signal;
 #ifdef HAVE_SDR
 #include "../libsdr/sdr_config.h"
 #include "../libsdr/sdr.h"
+#include "../libsdr/sdr_control.h"
+#include "../libcontrol/control.h"
 #endif
 #include "../liboptions/options.h"
 #include <osmocom/cc/misc.h>
@@ -64,6 +66,9 @@ static int grid_width = 0;
 static int __attribute__((__unused__)) dsp_buffer = 200;
 static double dsp_samplerate = 10e6;
 static const char *wave_file = NULL;
+#ifdef HAVE_SDR
+static const char *control_where_asked;	/* --control, NULL: the default */
+#endif
 
 /* global variable to quit main loop */
 int quit = 0;
@@ -144,6 +149,7 @@ static void print_help(const char *arg0)
 	printf("        Auto-select several required options for LimeSDR\n");
 	printf("    --limesdr-mini\n");
 	printf("        Auto-select several required options for LimeSDR Mini\n");
+	control_print_help();
 	sdr_config_print_help();
 #endif
 }
@@ -151,6 +157,7 @@ static void print_help(const char *arg0)
 #define OPT_LIMESDR		1100
 #define OPT_LIMESDR_MINI	1101
 #define OPT_OVERWRITE		1990
+#define OPT_CONTROL		1991
 
 static void add_options(void)
 {
@@ -171,6 +178,7 @@ static void add_options(void)
 #ifdef HAVE_SDR
 	option_add(OPT_LIMESDR, "limesdr", 0);
 	option_add(OPT_LIMESDR_MINI, "limesdr-mini", 0);
+	option_add(OPT_CONTROL, "control", 1);
 	sdr_config_add_options();
 #endif
 }
@@ -234,6 +242,9 @@ static int handle_options(int short_option, int argi, char **argv)
 		}
 		break;
 #ifdef HAVE_SDR
+	case OPT_CONTROL:
+		control_where_asked = options_strdup(argv[argi]);
+		break;
 	case OPT_LIMESDR:
 		{
 			char *argv_lime[] = { argv[0],
@@ -352,12 +363,16 @@ static void tx_bas(sample_t *sample_bas, __attribute__((__unused__)) sample_t *s
 		sdr = sdr_open(0, NULL, tx_frequencies, rx_frequencies, am, 0, 0.0, dsp_samplerate, buffer_size, 1.0, 0.0, 0.0, 0.0);
 		if (!sdr)
 			goto error;
+		if (sdr_control_add(sdr) < 0)
+			fprintf(stderr, "The SDR is not on the control socket.\n");
+		control_start("osmotv", PACKAGE_VERSION, control_where_asked);
 		sdr_start(sdr);
 
 		int pos = 0, max = samples * 2;
 		int s, ss, tosend;
 		while (!quit) {
 			usleep(1000);
+			control_poll(control_time());
 			sdr_read(sdr, (void *)sendbuff, buffer_size, 0, NULL);
 			tosend = sdr_get_tosend(sdr, buffer_size);
 			if (tosend > buffer_size)
@@ -388,6 +403,8 @@ static void tx_bas(sample_t *sample_bas, __attribute__((__unused__)) sample_t *s
 
 		free(sendbuff);
 		free(buff);
+		control_stop();
+		sdr_control_remove();
 		if (sdr)
 			sdr_close(sdr);
 #endif
