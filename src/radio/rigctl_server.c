@@ -1632,7 +1632,7 @@ static void client_read(rigctl_server_t *srv, rigctl_client_t *c)
 static void client_write(rigctl_server_t *srv, rigctl_client_t *c)
 {
 	uint8_t buf[256];
-	int len, rc;
+	int len, rc, start = c->tx_ring.tail;
 
 	len = rigctl_ring_used(&c->tx_ring);
 	if (len == 0)
@@ -1673,8 +1673,18 @@ static void client_write(rigctl_server_t *srv, rigctl_client_t *c)
 	}
 
 	rc = write(c->fd, buf, len);
-	if (rc > 0)
-		srv->tx_bytes += rc;
+	if (rc < 0) {
+		if (errno != EAGAIN && errno != EWOULDBLOCK) {
+			LOGP(DRIGCTL, LOGL_NOTICE, "Rigctl client %s:%d write error: %s\n",
+			     c->client_ip, c->client_port, strerror(errno));
+			client_close(c);
+			return;
+		}
+		rc = 0;
+	}
+	/* what was not written stays in the ring for the next poll */
+	c->tx_ring.tail = (start + rc) & RIGCTL_RING_MASK;
+	srv->tx_bytes += rc;
 }
 
 static void accept_client(rigctl_server_t *srv)

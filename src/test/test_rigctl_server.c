@@ -1,4 +1,4 @@
-/* The rigctl server: serial endpoint */
+/* The rigctl server: serial endpoint, answers to a slow client */
 
 #define _GNU_SOURCE
 #include "../radio/rigctl_server.c"
@@ -72,9 +72,51 @@ static void test_serial(void)
 	check(srv.clients[0].fd == RIGCTL_FD_NONE, "serial endpoint closed when the device is gone");
 }
 
+/* A client that reads late gets every byte of the answers, in order */
+static void test_slow_client(void)
+{
+	static rigctl_server_t srv;
+	rigctl_client_t *c = &srv.clients[0];
+	char text[64], buf[4096];
+	int pair[2], size = 1, i, k, len, n = 0, bad = 0, received = 0, polls = 0;
+
+	if (rigctl_server_init(&srv, "127.0.0.1:0", NULL) < 0
+	 || socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, pair) < 0) {
+		check(0, "server and socket pair");
+		return;
+	}
+	setsockopt(pair[0], SOL_SOCKET, SO_SNDBUF, &size, sizeof(size));
+	c->fd = pair[0];
+	srv.num_clients = 1;
+	for (i = 0; i < 2000; i++) {
+		while (rigctl_ring_free(&c->tx_ring) < 8) {
+			rigctl_server_poll(&srv);
+			/* the client reads once in 20 polls */
+			if (++polls % 20)
+				continue;
+			len = read(pair[1], buf, sizeof(buf));
+			for (k = 0; k < len; k++, received++)
+				bad += buf[k] != "0123456\n"[received % 8];
+		}
+		n += snprintf(text, sizeof(text), "0123456\n");
+		tx_write_str(c, text);
+	}
+	for (i = 0; i < 1000; i++) {
+		rigctl_server_poll(&srv);
+		len = read(pair[1], buf, sizeof(buf));
+		for (k = 0; k < len; k++, received++)
+			bad += buf[k] != "0123456\n"[received % 8];
+	}
+	printf("      %d bytes sent, %d received, %d wrong\n", n, received, bad);
+	check(n == received && !bad, "slow client gets all answers");
+	close(pair[1]);
+	rigctl_server_cleanup(&srv);
+}
+
 int main(void)
 {
 	test_serial();
+	test_slow_client();
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;
 }
