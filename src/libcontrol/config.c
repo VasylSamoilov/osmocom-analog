@@ -1,0 +1,174 @@
+/* Settings changed over the control socket, written into the program's config file */
+
+#include <stdio.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include "control.h"
+#include "../liboptions/options.h"
+
+typedef struct config_status {
+	const char	*file;
+	int		changed;
+} config_status_t;
+
+/* the changed settings of one save */
+typedef struct save_item {
+	const control_component_t	*c;
+	const setting_t			*s;
+	const control_option_t		*o;		/* NULL: it has none */
+	char				value[300];
+	int				option;		/* index into the list to save */
+} save_item_t;
+
+typedef struct save_list {
+	save_item_t	*items;
+	int		count;
+} save_list_t;
+
+/* The value as command line options read it: all digits of a number, 1 and 0 for on and off */
+static void format_value(const setting_t *s, const void *cfg, char *text, size_t len)
+{
+	const char *field = (const char *)cfg + s->offset;
+
+	if (s->type == SETTING_DOUBLE)
+		snprintf(text, len, "%.15g", *(const double *)field);
+	else if (s->type == SETTING_BOOL)
+		snprintf(text, len, "%d", !!*(const int *)field);
+	else
+		setting_format(s, cfg, text, len);
+}
+
+static const control_option_t *find_option(const control_component_t *c, const setting_t *s)
+{
+	const control_option_t *o;
+
+	for (o = c->options; o && o->setting; o++) {
+		if (!strcmp(o->setting, s->name))
+			return o;
+	}
+	return NULL;
+}
+
+static void take_setting(void *arg, const control_component_t *c, const setting_t *s)
+{
+	save_list_t *list = arg;
+	save_item_t *item = &list->items[list->count];
+	char *cfg = calloc(1, c->cfg_size + 1);
+
+	if (!cfg)
+		return;
+	c->get_cfg(c->obj, cfg);
+	item->c = c;
+	item->s = s;
+	item->o = find_option(c, s);
+	format_value(s, cfg, item->value, sizeof(item->value));
+	free(cfg);
+	list->count++;
+}
+
+static void write_name(json_out_t *result, const save_item_t *item)
+{
+	char addr[256];
+
+	snprintf(addr, sizeof(addr), "%s.%s", item->c->path, item->s->name);
+	json_open(result, NULL, '{');
+	json_string(result, "setting", addr);
+}
+
+static int run_save(void __attribute__((unused)) *obj, const void __attribute__((unused)) *args, json_out_t *result, char *why, size_t len)
+{
+	int n = control_changed_settings(NULL, NULL), i, options_n = 0, rc = 0;
+	save_list_t list = { .items = calloc(n + 1, sizeof(*list.items)) };
+	option_save_t *options = calloc(n + 1, sizeof(*options));
+	const char *refused;
+
+	if (!options_file()) {
+		snprintf(why, len, "the program was started without a config file (--no-config)");
+		rc = -ENOENT;
+		goto done;
+	}
+	if (!list.items || !options) {
+		snprintf(why, len, "no memory");
+		rc = -ENOMEM;
+		goto done;
+	}
+	control_changed_settings(take_setting, &list);
+	for (i = 0; i < list.count; i++) {
+		save_item_t *item = &list.items[i];
+
+		if (!item->o)
+			continue;
+		item->option = options_n++;
+		options[item->option] = (option_save_t){ .option = item->o->option, .also = item->o->also, .value = item->value };
+	}
+	rc = options_save(options, options_n);
+	if (rc < 0) {
+		snprintf(why, len, "%s: %s", options_file(), strerror(-rc));
+		goto done;
+	}
+
+	json_string(result, "file", options_file());
+	json_open(result, "saved", '[');
+	for (i = 0; i < list.count; i++) {
+		save_item_t *item = &list.items[i];
+
+		if (!item->o || options[item->option].refused)
+			continue;
+		write_name(result, item);
+		json_string(result, "option", item->o->option);
+		json_string(result, "value", item->value);
+		/* the command line is read after the file */
+		json_bool(result, "command_line_wins", option_on_command_line(item->o->option)
+			  || (item->o->also && option_on_command_line(item->o->also)));
+		json_close(result, '}');
+		control_setting_saved(item->c, item->s);
+	}
+	json_close(result, ']');
+	json_open(result, "not_saved", '[');
+	for (i = 0; i < list.count; i++) {
+		save_item_t *item = &list.items[i];
+
+		refused = !item->o ? "there is no option for it" : options[item->option].refused;
+		if (!refused)
+			continue;
+		write_name(result, item);
+		json_string(result, "why", refused);
+		json_close(result, '}');
+	}
+	json_close(result, ']');
+done:
+	free(list.items);
+	free(options);
+	return rc;
+}
+
+static const control_field_t fields[] = {
+	{ .name = "file", .type = CONTROL_TEXT, .offset = offsetof(config_status_t, file), .help = "read at the start, before the command line" },
+	{ .name = "changed", .type = CONTROL_INT, .offset = offsetof(config_status_t, changed), .help = "settings changed over the socket and not saved" },
+	{ .name = NULL }
+};
+
+static void get_status(void __attribute__((unused)) *obj, void *status)
+{
+	config_status_t *s = status;
+
+	s->file = options_file();
+	s->changed = control_changed_settings(NULL, NULL);
+}
+
+static const control_action_t actions[] = {
+	{ .name = "save", .help = "write the settings changed over the socket into the config file", .run = run_save },
+	{ .name = NULL }
+};
+
+static const control_component_t config = {
+	.path = "config", .help = "the config file of the program",
+	.status = fields, .status_size = sizeof(config_status_t), .get_status = get_status, .actions = actions,
+};
+
+void config_control_add(void)
+{
+	control_add(&config);
+}

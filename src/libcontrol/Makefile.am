@@ -5,6 +5,7 @@ noinst_LIBRARIES = libcontrol.a
 libcontrol_a_SOURCES = \
 	json.c \
 	control.c \
+	config.c \
 	pages.c
 
 noinst_HEADERS = \

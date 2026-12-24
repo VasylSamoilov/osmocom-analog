@@ -140,6 +140,17 @@ static const setting_t direction_settings[] = {
 	{ .name = NULL }
 };
 
+#define DIRECTION_OPTIONS(dir) { \
+	{ "antenna", "sdr-" dir "-antenna", NULL }, \
+	{ "gain", "sdr-" dir "-gain", NULL }, \
+	{ "bandwidth", "sdr-" dir "-bandwidth", NULL }, \
+	{ "ppm", "sdr-" dir "-ppm", "sdr-ppm" }, \
+	{ NULL, NULL, NULL } \
+}
+
+static const control_option_t rx_options[] = DIRECTION_OPTIONS("rx");
+static const control_option_t tx_options[] = DIRECTION_OPTIONS("tx");
+
 #define DIRECTION_FIELDS \
 	FIELD(direction_status_t, driver, CONTROL_TEXT, NULL, "uhd, soapy, rpitx, rtl, file or backend"), \
 	FIELD(direction_status_t, centre, CONTROL_DOUBLE, "Hz", "middle of the stream"), \
@@ -726,6 +737,12 @@ static const setting_t rpitx_settings[] = {
 	{ .name = NULL }
 };
 
+static const control_option_t rpitx_options[] = {
+	{ "drive", "sdr-rpitx-drive", NULL },
+	{ "keying", "sdr-rpitx-keying", NULL },
+	{ NULL, NULL, NULL }
+};
+
 static void rpitx_get_cfg(void __attribute__((unused)) *obj, void *cfg)
 {
 	rpitx_cfg_t *c = cfg;
@@ -748,7 +765,7 @@ static const control_component_t device = {
 };
 static const control_component_t rx = {
 	.path = "sdr/rx", .help = "reception", .settings = direction_settings, .cfg_size = sizeof(direction_cfg_t), .get_cfg = direction_get_cfg,
-	.apply = direction_apply, .apply_class = direction_apply_class,
+	.apply = direction_apply, .apply_class = direction_apply_class, .options = rx_options,
 	.status = rx_fields, .status_size = sizeof(direction_status_t), .get_status = direction_get_status,
 };
 static const control_component_t rx_record = {
@@ -766,12 +783,12 @@ static const control_component_t rx_bias = {
 };
 static const control_component_t tx = {
 	.path = "sdr/tx", .help = "transmission", .obj = &instance, .settings = direction_settings, .cfg_size = sizeof(direction_cfg_t), .get_cfg = direction_get_cfg,
-	.apply = direction_apply, .apply_class = direction_apply_class,
+	.apply = direction_apply, .apply_class = direction_apply_class, .options = tx_options,
 	.status = tx_fields, .status_size = sizeof(direction_status_t), .get_status = direction_get_status,
 };
 static const control_component_t tx_rpitx = {
 	.path = "sdr/rpitx", .help = "the transmitter on a pin of the Raspberry Pi",
-	.settings = rpitx_settings, .cfg_size = sizeof(rpitx_cfg_t), .get_cfg = rpitx_get_cfg, .apply = rpitx_apply,
+	.settings = rpitx_settings, .cfg_size = sizeof(rpitx_cfg_t), .get_cfg = rpitx_get_cfg, .apply = rpitx_apply, .options = rpitx_options,
 };
 static const control_component_t tx_record = {
 	.path = "sdr/tx/record", .help = "a recording of the sent samples", .obj = &instance,

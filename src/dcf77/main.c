@@ -812,6 +812,7 @@ int main(int argc, char *argv[])
 
 	if (rx)
 		dcf77_control_add();
+	config_control_add();
 	control_start("dcf77", PACKAGE_VERSION, control_where_asked);
 #ifdef HAVE_SDR
 	if (use_sdr) {

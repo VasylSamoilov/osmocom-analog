@@ -1268,6 +1268,7 @@ void main_mobile_loop(const char *name, int *quit, void (*myhandler)(void), cons
 	if (name && keep_subscribers)
 		subscribers_open(name, (sample_clock_active() && !subscribers_file) ? "none" : subscribers_file);
 	/* the program runs without the socket, too */
+	config_control_add();
 	control_start(program_invocation_short_name, PACKAGE_VERSION, control_where_asked);
 
 	/* start streaming */

@@ -111,6 +111,7 @@ The networks and pagers show their channels, `nmt/ch0` for the first one of `nmt
 | component | what |
 |---|---|
 | `<network>/ch<n>` | channel number, type (`CC`, `TC`, ...), state, the phones or pagers that are served or wait on it, frequencies |
+| `config` | the config file and how many settings were changed over the socket and not saved; `save` |
 | `<network>/calls` | not with pagers: calls at present, made, received and answered since the start, cause of the last end; event `ended` with numbers, time and cause |
 | `<network>/calls/<n>` | a call: state, direction, numbers, radio channel, codec, hold, how long; `release` ends it on both sides, `cause` is the one of ITU-T Q.850 (16 without it) |
 | `<pager>.page` | `ermes`, `flex` (program `flexpager`), `golay`, `pocsag`: send a message, the result `msg` is its number in the queue |
@@ -165,6 +166,20 @@ without one it keeps its phones only while it runs.
 (only by the command line at the start; a `set` is refused with `ENOTSUP`). Of the
 SDR the settings in the table above are `live`, the others `restart`; those of the stations are
 `live` or `reinit`.
+
+## Keeping changes
+
+A change lasts until the program ends. `osmo-ctl <program> do config.save` writes the settings
+that were changed over the socket into the config file of the program (`config.file`), as the
+command line option with the same value. All other lines of the file stay as they are; a line of
+the same option is replaced. The answer lists what is `saved` and what is `not_saved`, with the
+reason.
+
+- Saved are gain, bandwidth, antenna and ppm of `sdr/rx` and `sdr/tx`, `sdr/rpitx` and the trim
+  of `sdr/clock/drift`. The other settings have no option yet and are listed as not saved.
+- The command line is read after the file. `command_line_wins` is true for an option that was
+  also on the command line: with the same command line the next start uses that value.
+- It is refused with `--no-config`. osmoconvert reads no config file and has no `config`.
 
 ## Protocol
 

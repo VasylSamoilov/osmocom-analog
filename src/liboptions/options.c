@@ -22,6 +22,8 @@
 #include <string.h>
 #include <stdlib.h>
 #include <errno.h>
+#include <unistd.h>
+#include <sys/stat.h>
 #include "options.h"
 #include "../liblogging/logging.h"
 #include "../libecho/suppressor.h"
@@ -46,11 +48,13 @@ typedef struct option {
 	int short_option;
 	const char *long_option;
 	int parameter_count;
+	int on_command_line;
 } option_t;
 
 static option_t *option_head = NULL;
 static option_t **option_tailp = &option_head;
 static int first_option = 1;
+static char config_path[256];	/* selected_config_file with the home directory */
 
 static struct options_strdup_entry {
 	struct options_strdup_entry *next;
@@ -130,6 +134,7 @@ int options_config_file(int argc, char *argv[], const char *_config_file, int (*
 	/* select for alternative config file */
 	if (argc > 1 && !strcmp(argv[1], "--no-config")) {
 		selected_config_file = NULL;
+		config_path[0] = '\0';
 		return 1;
 	}
 
@@ -145,6 +150,8 @@ int options_config_file(int argc, char *argv[], const char *_config_file, int (*
 		LOGP(DOPTIONS, LOGL_ERROR, "Config file '%s': its full path is longer than %d characters.\n", selected_config_file, (int)sizeof(config) - 1);
 		return -EINVAL;
 	}
+
+	strcpy(config_path, config);
 
 	/* open config file */
 	fp = fopen(config, "r");
@@ -333,6 +340,7 @@ int options_command_line(int argc, char *argv[], int (*handle_options)(int short
 				LOGP(DOPTIONS, LOGL_ERROR, "Given command line option '%s' requires %d parameter(s), use '-h' for help!\n", argv[argi], option->parameter_count);
 				return -EINVAL;
 			}
+			option->on_command_line = 1;
 			rc = handle_options(option->short_option, argi + 1, argv);
 			if (rc <= 0)
 				return rc;
@@ -356,6 +364,227 @@ int options_command_line(int argc, char *argv[], int (*handle_options)(int short
 int option_is_first(void)
 {
 	return first_option;
+}
+
+const char *options_file(void)
+{
+	return config_path[0] ? config_path : NULL;
+}
+
+static const option_t *find_option(const char *long_option)
+{
+	const option_t *option;
+
+	for (option = option_head; option; option = option->next) {
+		if (!strcmp(option->long_option, long_option))
+			return option;
+	}
+	return NULL;
+}
+
+int option_on_command_line(const char *long_option)
+{
+	const option_t *option = find_option(long_option);
+
+	return option && option->on_command_line;
+}
+
+/* The line of the config file that options_config_file() reads as this option and value;
+ * NULL or why it cannot be written */
+static const char *option_line(char *line, size_t size, const char *long_option, const char *value)
+{
+	const option_t *option = find_option(long_option);
+	size_t n;
+	int quote = !value[0];
+	const char *p;
+
+	if (!option)
+		return "this program does not have the option";
+	if (option->parameter_count != 1)
+		return "the option does not take one value";
+	for (p = value; *p; p++) {
+		if ((unsigned char)*p < ' ')
+			return "a control character in the value";
+		if (strchr(" #'\"\\", *p))
+			quote = 1;
+	}
+	n = snprintf(line, size, "%s %s", long_option, quote ? "\"" : "");
+	for (p = value; *p && n + 3 < size; p++) {
+		if (*p == '"' || *p == '\\')
+			line[n++] = '\\';
+		line[n++] = *p;
+	}
+	if (*p || n + 3 >= size)
+		return "the value is too long for the config file";
+	if (quote)
+		line[n++] = '"';
+	line[n++] = '\n';
+	line[n] = '\0';
+	return NULL;
+}
+
+/* Is this line of the config file the option, by its long or short name? */
+static int is_option_line(const char *line, size_t len, const char *long_option)
+{
+	const option_t *option = long_option ? find_option(long_option) : NULL;
+	const char *end = line + len;
+	size_t n;
+
+	if (!option)
+		return 0;
+	while (line < end && is_white(*line))
+		line++;
+	for (n = 0; line + n < end && !is_white(line[n]); n++)
+		;
+	return (n == strlen(long_option) && !memcmp(line, long_option, n)) || (n == 1 && line[0] == option->short_option);
+}
+
+/* The text with the option's line in it: in place of the last line of this option, or at the end
+ * if there is none or if a later line sets the value too. NULL: no memory */
+static char *put_line(char *text, const option_save_t *o, const char *line)
+{
+	char *p, *next, *old = NULL, *old_end = NULL, *new;
+	size_t len = strlen(text), before, n = strlen(line);
+	int last = 1;
+
+	for (p = text; *p; p = next) {
+		next = strchr(p, '\n');
+		next = next ? next + 1 : p + strlen(p);
+		if (is_option_line(p, next - p, o->option)) {
+			old = p;
+			old_end = next;
+			last = 1;
+		} else if (is_option_line(p, next - p, o->also)) {
+			last = 0;
+		}
+	}
+	new = malloc(len + n + 2);
+	if (!new)
+		return NULL;
+	before = old ? (size_t)(old - text) : len;
+	memcpy(new, text, before);
+	if (old && last) {
+		strcpy(new + before, line);
+		strcat(new, old_end);
+	} else {
+		strcpy(new + before, old ? old_end : "");
+		len = strlen(new);
+		if (len && new[len - 1] != '\n')
+			strcat(new, "\n");
+		strcat(new, line);
+	}
+	free(text);
+	return new;
+}
+
+/* The whole file as text, an empty text if there is no file; NULL with errno set */
+static char *read_text(const char *path, struct stat *st, int *exists)
+{
+	FILE *fp = fopen(path, "r");
+	char *text;
+	size_t n;
+
+	*exists = (fp != NULL);
+	if (!fp)
+		return (errno == ENOENT) ? calloc(1, 1) : NULL;
+	if (fstat(fileno(fp), st) < 0 || !S_ISREG(st->st_mode)) {
+		fclose(fp);
+		errno = EINVAL;
+		return NULL;
+	}
+	text = malloc(st->st_size + 1);
+	n = text ? fread(text, 1, st->st_size, fp) : 0;
+	if (text && (n != (size_t)st->st_size || memchr(text, '\0', n))) {
+		free(text);
+		text = NULL;
+		errno = EIO;
+	}
+	if (text)
+		text[n] = '\0';
+	fclose(fp);
+	return text;
+}
+
+/* The text into a new file that then takes the name, so that the old file stays whole on an error */
+static int write_text(const char *path, const char *text, const struct stat *st)
+{
+	char temp[4096 + 8], *p;
+	size_t len = strlen(text);
+	FILE *fp;
+	int fd, rc = 0;
+
+	if (!st) {
+		/* the directories of a new file */
+		snprintf(temp, sizeof(temp), "%s", path);
+		for (p = strchr(temp + 1, '/'); p; p = strchr(p + 1, '/')) {
+			*p = '\0';
+			if (mkdir(temp, 0755) < 0 && errno != EEXIST)
+				return -errno;
+			*p = '/';
+		}
+	}
+	if (snprintf(temp, sizeof(temp), "%s.XXXXXX", path) >= (int)sizeof(temp))
+		return -ENAMETOOLONG;
+	fd = mkstemp(temp);
+	if (fd < 0)
+		return -errno;
+	fp = fdopen(fd, "w");
+	if (!fp) {
+		rc = -errno;
+		close(fd);
+		unlink(temp);
+		return rc;
+	}
+	/* the owner can be kept only by root or if it is the same */
+	if (st && fchown(fd, st->st_uid, st->st_gid) < 0)
+		LOGP(DOPTIONS, LOGL_NOTICE, "Config file '%s': the owner changes to the user of this program.\n", path);
+	if (fchmod(fd, st ? (st->st_mode & 0777) : 0644) < 0
+	 || fwrite(text, 1, len, fp) != len || fflush(fp) || fsync(fd) < 0)
+		rc = -errno;
+	if (fclose(fp) && rc == 0)
+		rc = -errno;
+	if (rc == 0 && rename(temp, path) < 0)
+		rc = -errno;
+	if (rc < 0)
+		unlink(temp);
+	return rc;
+}
+
+int options_save(option_save_t *options, int count)
+{
+	char line[255], *real, *text, *new;
+	const char *path;
+	struct stat st;
+	int i, rc = 0, exists, lines = 0;
+
+	if (!config_path[0])
+		return -ENOENT;
+	/* a link stays, the file it names is written */
+	real = realpath(config_path, NULL);
+	path = real ? real : config_path;
+	text = read_text(path, &st, &exists);
+	if (!text) {
+		rc = -errno;
+		free(real);
+		return rc;
+	}
+	for (i = 0; i < count; i++) {
+		options[i].refused = option_line(line, sizeof(line), options[i].option, options[i].value);
+		if (options[i].refused)
+			continue;
+		new = put_line(text, &options[i], line);
+		if (!new) {
+			rc = -ENOMEM;
+			break;
+		}
+		text = new;
+		lines++;
+	}
+	if (rc == 0 && lines)
+		rc = write_text(path, text, exists ? &st : NULL);
+	free(text);
+	free(real);
+	return rc;
 }
 
 void options_free(void)

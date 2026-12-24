@@ -262,9 +262,14 @@ static const control_action_t drift_actions[] = {
 	{ .name = NULL }
 };
 
+static const control_option_t drift_options[] = {
+	{ "trim", "sdr-clock-trim", NULL },
+	{ NULL, NULL, NULL }
+};
+
 static const control_component_t drift_component = {
 	.path = "sdr/clock/drift", .help = "the device's clock against the PC's and UTC",
-	.settings = drift_settings, .cfg_size = sizeof(drift_cfg_t), .get_cfg = drift_get_cfg, .apply = drift_apply,
+	.settings = drift_settings, .cfg_size = sizeof(drift_cfg_t), .get_cfg = drift_get_cfg, .apply = drift_apply, .options = drift_options,
 	.status = drift_fields, .status_size = sizeof(drift_status_t), .get_status = drift_get_status, .actions = drift_actions,
 };
 

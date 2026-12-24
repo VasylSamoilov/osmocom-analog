@@ -365,6 +365,7 @@ static void tx_bas(sample_t *sample_bas, __attribute__((__unused__)) sample_t *s
 			goto error;
 		if (sdr_control_add(sdr) < 0)
 			fprintf(stderr, "The SDR is not on the control socket.\n");
+		config_control_add();
 		control_start("osmotv", PACKAGE_VERSION, control_where_asked);
 		sdr_start(sdr);
 

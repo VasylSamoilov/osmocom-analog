@@ -32,6 +32,7 @@ typedef struct entry {
 	struct entry			*next;
 	const control_component_t	*c;
 	unsigned long			number;
+	char				*changed;	/* per setting: changed over the socket and not saved */
 } entry_t;
 
 /* What a subscriber was told last about a component: its settings, then its status */
@@ -96,6 +97,17 @@ int control_add(const control_component_t *component)
 	e = calloc(1, sizeof(*e));
 	if (!e)
 		return -ENOMEM;
+	if (component->settings) {
+		size_t n = 0;
+
+		while (component->settings[n].name)
+			n++;
+		e->changed = calloc(1, n + 1);
+		if (!e->changed) {
+			free(e);
+			return -ENOMEM;
+		}
+	}
 	e->c = component;
 	e->number = ++entry_number;
 	for (link = &entries; *link; link = &(*link)->next)
@@ -111,6 +123,7 @@ void control_remove(const control_component_t *component)
 	for (link = &entries; (e = *link); link = &e->next) {
 		if (e->c == component) {
 			*link = e->next;
+			free(e->changed);
 			free(e);
 			return;
 		}
@@ -123,6 +136,38 @@ static int is_below(const char *path, const char *addr)
 	size_t len = strlen(addr);
 
 	return !len || (!strncmp(path, addr, len) && (!path[len] || path[len] == '/'));
+}
+
+int control_changed_settings(void (*give)(void *arg, const control_component_t *component, const setting_t *s), void *arg)
+{
+	const entry_t *e;
+	int i, count = 0;
+
+	for (e = entries; e; e = e->next) {
+		for (i = 0; e->c->settings && e->c->settings[i].name; i++) {
+			if (!e->changed[i])
+				continue;
+			count++;
+			if (give)
+				give(arg, e->c, &e->c->settings[i]);
+		}
+	}
+	return count;
+}
+
+static void mark_setting(const control_component_t *c, const setting_t *s, int changed)
+{
+	entry_t *e;
+
+	for (e = entries; e; e = e->next) {
+		if (e->c == c)
+			e->changed[s - c->settings] = changed;
+	}
+}
+
+void control_setting_saved(const control_component_t *component, const setting_t *s)
+{
+	mark_setting(component, s, 0);
 }
 
 /* The component and the name of an address <path>.<name>; NULL if there is no such component */
@@ -687,6 +732,10 @@ static void do_set(json_out_t *out, const json_node_t *request, const char *addr
 	if (rc < 0) {
 		answer_error(out, request, rc, why[0] ? why : "refused");
 	} else {
+		for (s = c->settings; s->name; s++) {
+			if (!same_setting(s, old, new))
+				mark_setting(c, s, 1);
+		}
 		/* what is in use now, not what was asked */
 		memset(new, 0, size + 1);
 		c->get_cfg(c->obj, new);

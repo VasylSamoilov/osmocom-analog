@@ -55,6 +55,13 @@ typedef struct control_event {
 	const control_field_t	*fields;	/* what is told with it, NULL: nothing */
 } control_event_t;
 
+/* The command line option with the same value as a setting: it is written into the config file */
+typedef struct control_option {
+	const char		*setting;
+	const char		*option;	/* long name, it takes one value */
+	const char		*also;		/* NULL or another option that sets this value too; the last one given counts */
+} control_option_t;
+
 typedef struct control_component {
 	const char		*path;
 	const char		*help;
@@ -67,6 +74,7 @@ typedef struct control_component {
 	int			(*apply)(void *obj, const void *cfg, char *why, size_t len);
 	/* How a change applies on this device; NULL: as the table says */
 	enum setting_apply	(*apply_class)(void *obj, const setting_t *s);
+	const control_option_t	*options;	/* of the settings that have one, ends with a NULL setting; NULL: none */
 
 	const control_field_t	*status;
 	size_t			status_size;
@@ -83,6 +91,14 @@ int control_add(const control_component_t *component);
 void control_remove(const control_component_t *component);
 /* Tell the subscribers of a component that is offered; data: the struct that the fields of the event describe */
 void control_event(const control_component_t *component, const char *name, const void *data);
+
+/* The settings changed over the socket since the start or since control_setting_saved(): calls
+ * give() for each and returns their number; give may be NULL */
+int control_changed_settings(void (*give)(void *arg, const control_component_t *component, const setting_t *s), void *arg);
+void control_setting_saved(const control_component_t *component, const setting_t *s);
+
+/* Offer the component "config" with the action "save"; for programs that read a config file (config.c) */
+void config_control_add(void);
 
 /* Open the socket of this program.
  *   NULL           $XDG_RUNTIME_DIR/osmocom/<program>.sock, or <program>-<pid>.sock if another

@@ -3232,6 +3232,7 @@ int main(int argc, char *argv[])
 		if (radio_control_add(si, &s->radio, s->meter, s->rx, s->tx) < 0)
 			LOGP(DCONTROL, LOGL_ERROR, "Station %d is not on the control socket.\n", si + 1);
 	}
+	config_control_add();
 	control_start("osmoradio", PACKAGE_VERSION, control_where_asked);
 
 	printf("Starting radio...\n");

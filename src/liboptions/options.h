@@ -6,3 +6,19 @@ int options_command_line(int argc, char *argv[], int (*handle_options)(int short
 int option_is_first(void);
 void options_free(void);
 
+/* The path of the config file, also if it does not exist yet; NULL with --no-config */
+const char *options_file(void);
+int option_on_command_line(const char *long_option);
+
+/* An option with one value for the config file */
+typedef struct option_save {
+	const char	*option;	/* its long name */
+	const char	*also;		/* NULL or another option that sets the same value; the line is put after it */
+	const char	*value;
+	const char	*refused;	/* result: NULL or why it is not in the file */
+} option_save_t;
+
+/* Write the options into the config file; its other lines stay as they are.
+ * 0 or -errno: the file is as it was */
+int options_save(option_save_t *options, int count);
+

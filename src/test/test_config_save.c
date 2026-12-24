@@ -1,0 +1,261 @@
+/* The action config.save: settings changed over the control socket in the program's config file */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <stddef.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include "../liboptions/options.h"
+#include "../libcontrol/control.h"
+
+static int fails;
+
+static void check(int ok, const char *what)
+{
+	printf("%s  %s\n", ok ? "ok  " : "FAIL", what);
+	if (!ok)
+		fails++;
+}
+
+/* a radio with settings, and the options with the same values */
+typedef struct radio {
+	double	gain, ppm;
+	int	keying;
+	char	antenna[300];
+	int	squelch;
+} radio_t;
+
+static radio_t radio;
+
+static const setting_t settings[] = {
+	{ .name = "gain", .type = SETTING_DOUBLE, .offset = offsetof(radio_t, gain) },
+	{ .name = "ppm", .type = SETTING_DOUBLE, .offset = offsetof(radio_t, ppm) },
+	{ .name = "keying", .type = SETTING_BOOL, .offset = offsetof(radio_t, keying) },
+	{ .name = "antenna", .type = SETTING_STRING, .offset = offsetof(radio_t, antenna), .max = 300 },
+	{ .name = "squelch", .type = SETTING_INT, .offset = offsetof(radio_t, squelch) },
+	{ .name = NULL }
+};
+
+static const control_option_t radio_options[] = {
+	{ "gain", "rx-gain", NULL },
+	{ "ppm", "rx-ppm", "ppm" },
+	{ "keying", "keying", NULL },
+	{ "antenna", "antenna", NULL },
+	{ NULL, NULL, NULL }
+};
+
+static void get_cfg(void *obj, void *cfg)
+{
+	memcpy(cfg, obj, sizeof(radio_t));
+}
+
+static int apply(void *obj, const void *cfg, char *why, size_t len)
+{
+	(void)why; (void)len;
+	memcpy(obj, cfg, sizeof(radio_t));
+	return 0;
+}
+
+static const control_component_t component = {
+	.path = "radio", .help = "a radio", .obj = &radio,
+	.settings = settings, .cfg_size = sizeof(radio_t), .get_cfg = get_cfg, .apply = apply, .options = radio_options,
+};
+
+static int handle_options(int short_option, int argi, char *argv[])
+{
+	switch (short_option) {
+	case 'G':
+		radio.gain = atof(argv[argi]);
+		break;
+	case 1001:
+		radio.ppm = atof(argv[argi]);
+		break;
+	case 1002:
+		radio.ppm = atof(argv[argi]);
+		break;
+	case 1003:
+		radio.keying = atoi(argv[argi]);
+		break;
+	case 1004:
+		snprintf(radio.antenna, sizeof(radio.antenna), "%s", argv[argi]);
+		break;
+	}
+	return 1;
+}
+
+static char dir[] = "test_config_save.XXXXXX", file[64], sock[64];
+
+static void put_file(const char *text)
+{
+	FILE *fp = fopen(file, "w");
+
+	fputs(text, fp);
+	fclose(fp);
+}
+
+static int file_is(const char *text)
+{
+	static char buf[4096];
+	FILE *fp = fopen(file, "r");
+	size_t n = fp ? fread(buf, 1, sizeof(buf) - 1, fp) : 0;
+
+	if (fp)
+		fclose(fp);
+	buf[n] = '\0';
+	if (strcmp(buf, text))
+		printf("file is:\n%s", buf);
+	return fp && !strcmp(buf, text);
+}
+
+/* the start of a program: the file, then the command line */
+static int start(const char *option, const char *value)
+{
+	char *argv[] = { "test", "--config", file, (char *)option, (char *)value, NULL };
+	int argc = option ? 5 : 3;
+
+	memset(&radio, 0, sizeof(radio));
+	options_free();
+	option_add('G', "rx-gain", 1);
+	option_add(1001, "ppm", 1);
+	option_add(1002, "rx-ppm", 1);
+	option_add(1003, "keying", 1);
+	option_add(1004, "antenna", 1);
+	if (options_config_file(argc, argv, "", handle_options) <= 0)
+		return -1;
+	return options_command_line(argc, argv, handle_options);
+}
+
+
+static char *ask(const char *request)
+{
+	static char answer[8192];
+	struct sockaddr_un sa = { .sun_family = AF_UNIX };
+	int fd = socket(AF_UNIX, SOCK_STREAM, 0), i;
+	static double now;
+	ssize_t n;
+
+	snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", sock);
+	answer[0] = '\0';
+	if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0 || write(fd, request, strlen(request)) < 0 || write(fd, "\n", 1) < 0) {
+		perror("socket");
+		exit(1);
+	}
+	for (i = 0; i < 4; i++)
+		control_poll(now += 1.0);
+	n = recv(fd, answer, sizeof(answer) - 1, MSG_DONTWAIT);
+	answer[(n > 0) ? n : 0] = '\0';
+	close(fd);
+	control_poll(now += 1.0);
+	return answer;
+}
+
+static int set(const char *name, const char *value)
+{
+	char request[512];
+
+	snprintf(request, sizeof(request), "{\"op\":\"set\",\"addr\":\"radio.%s\",\"value\":%s}", name, value);
+	return strstr(ask(request), "\"ok\":true") != NULL;
+}
+
+#define SAVE "{\"op\":\"do\",\"addr\":\"config.save\"}"
+
+int main(void)
+{
+	struct stat st;
+	char *got, text[300];
+	radio_t before;
+	int i;
+
+	if (!mkdtemp(dir))
+		return 1;
+	snprintf(file, sizeof(file), "%s/sub/test.conf", dir);
+	snprintf(sock, sizeof(sock), "%s/test.sock", dir);
+
+	/* there is no file yet */
+	check(start(NULL, NULL) > 0, "a start without a file");
+	control_add(&component);
+	config_control_add();
+	check(control_start("test", "1", sock) == 0, "the socket");
+	got = ask(SAVE);
+	check(strstr(got, "\"saved\":[],\"not_saved\":[]") && access(file, F_OK) < 0, "nothing changed: no file is made");
+	set("gain", "30.5");
+	check(strstr(ask("{\"op\":\"get\",\"addr\":\"config.changed\"}"), "\"value\":1") != NULL, "one setting is changed");
+	check(strstr(ask(SAVE), "{\"setting\":\"radio.gain\",\"option\":\"rx-gain\",\"value\":\"30.5\",\"command_line_wins\":false}") != NULL, "it is saved");
+	check(file_is("rx-gain 30.5\n"), "the file and its directory are made");
+	check(strstr(ask("{\"op\":\"get\",\"addr\":\"config.changed\"}"), "\"value\":0") != NULL, "and nothing is left to save");
+
+	/* the other lines stay, byte by byte */
+	put_file("# my radio\n\n  G  20   \n#rx-gain 5\nkeying\t1\n# the end");
+	chmod(file, 0640);
+	check(start(NULL, NULL) > 0 && radio.gain == 20, "a file with comments and a short name");
+	set("gain", "-3.25");
+	ask(SAVE);
+	check(file_is("# my radio\n\nrx-gain -3.25\n#rx-gain 5\nkeying\t1\n# the end"), "the line of the option in its place, all others as they were");
+	check(!stat(file, &st) && (st.st_mode & 0777) == 0640, "the rights of the file stay");
+	set("ppm", "4.40012345");
+	set("keying", "false");
+	set("antenna", "\"RX 2 \\\"a\\\\b\\\" #\"");
+	set("squelch", "7");
+	got = ask(SAVE);
+	check(strstr(got, "\"not_saved\":[{\"setting\":\"radio.squelch\",\"why\":\"there is no option for it\"}]") != NULL, "a setting without an option is named");
+	check(file_is("# my radio\n\nrx-gain -3.25\n#rx-gain 5\nkeying 0\n# the end\nrx-ppm 4.40012345\nantenna \"RX 2 \\\"a\\\\b\\\" #\"\n"), "new lines at the end");
+	before = radio;
+	before.squelch = 0;
+	check(start(NULL, NULL) > 0 && radio.gain == before.gain && radio.ppm == before.ppm && radio.keying == before.keying
+	      && !strcmp(radio.antenna, before.antenna), "the next start reads the same values");
+	check(start("--rx-gain", "11") > 0 && radio.gain == 11, "the command line wins");
+	set("gain", "12");
+	check(strstr(ask(SAVE), "\"command_line_wins\":true") != NULL, "and this is told");
+
+	/* two options for one value: the last one counts */
+	put_file("rx-ppm 1\nppm 2\nkeying 1\n");
+	check(start(NULL, NULL) > 0 && radio.ppm == 2, "the general option after the other");
+	set("ppm", "3");
+	ask(SAVE);
+	check(file_is("ppm 2\nkeying 1\nrx-ppm 3\n") && start(NULL, NULL) > 0 && radio.ppm == 3, "the saved line is put after it");
+
+	/* what the reader of the file cannot take is not written */
+	for (i = 0; i < 280; i++)
+		text[i] = 'x';
+	text[0] = text[279] = '"';
+	text[280] = '\0';
+	set("antenna", text);
+	got = ask(SAVE);
+	check(strstr(got, "too long for the config file") && file_is("ppm 2\nkeying 1\nrx-ppm 3\n"), "a value too long for a line");
+	text[241] = '"';
+	text[242] = '\0';
+	set("antenna", text);
+	ask(SAVE);
+	check(start(NULL, NULL) > 0 && strlen(radio.antenna) == 240, "a long value that fits is read back");
+	set("antenna", "\"a\\nkeying 0\"");
+	check(strstr(ask(SAVE), "a control character in the value") != NULL, "no second line through a value");
+
+	/* an error leaves the file */
+	put_file("keying 1\n");
+	start(NULL, NULL);
+	set("gain", "9");
+	snprintf(text, sizeof(text), "%s/sub", dir);
+	if (geteuid()) {
+		chmod(text, 0500);
+		check(strstr(ask(SAVE), "\"ok\":false") && file_is("keying 1\n"), "a directory without write access: refused");
+		check(strstr(ask("{\"op\":\"get\",\"addr\":\"config.changed\"}"), "\"value\":0") == NULL, "the change is still to be saved");
+		chmod(text, 0700);
+	}
+	{
+		char *argv[] = { "test", "--no-config", NULL };
+
+		options_config_file(2, argv, "", handle_options);
+		check(strstr(ask(SAVE), "--no-config") != NULL && file_is("keying 1\n"), "refused with --no-config");
+	}
+
+	control_stop();
+	options_free();
+	unlink(file);
+	rmdir(text);
+	rmdir(dir);
+	printf("%s\n", fails ? "FAILED" : "all passed");
+	return fails != 0;
+}

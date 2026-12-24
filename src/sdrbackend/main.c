@@ -216,6 +216,7 @@ int main(int argc, char *argv[])
 
 	sdr_control_add(sdr);
 	clients_control_start(b);
+	config_control_add();
 	control_start("osmo-sdr-backend", PACKAGE_VERSION, control_where_asked);
 
 	while (!quit) {
