@@ -235,6 +235,8 @@ static inline int flex_subframe_offset(int num_transmissions, int subframe_index
 #define FLEX_MAX_MSG_WORDS_NUMERIC	8
 /* 5 nibbles per 21-bit word (21/4=5), minus 2 bits overhead, divided by 4 bits per digit */
 #define FLEX_MAX_CHARS_NUMERIC		(((FLEX_MAX_MSG_WORDS_NUMERIC * FLEX_BCH_DATA_BITS) - 2) >> 2)
+/* Digits of a numbered numeric message: 8 words without 10 bits of checksum and header */
+#define FLEX_MAX_CHARS_NUMBERED		39
 /* Maximum hex message words and characters */
 #define FLEX_MAX_MSG_WORDS_HEX		FLEX_MAX_MSG_WORDS_ALPHA
 /* Digits of one HEX fragment: all data bits of the words after one header

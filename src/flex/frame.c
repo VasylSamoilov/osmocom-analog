@@ -30,28 +30,6 @@
 #include "../liblogging/logging.h"
 #include "frame.h"
 
-/* Optional per-message configuration (for mail drop flag support). */
-struct flex_msg_config {
-	uint8_t mail_drop;	/* 0 or 1 */
-	int	fragment_index;	/* 0-based fragment index */
-	int	total_fragments;/* total count (0 = not fragmented) */
-	int	blocking_length;/* HEX/Binary B field: bits/char (1-15, 0=16) */
-	int	hex_display_rtl;/* D: Display direction per Section 3.10.1.2.
-				 * 0=left-to-right (default), 1=right-to-left.
-				 * Only meaningful when blocking length != 1. */
-	int	hex_header_msg;	/* H: Header message flag per Section 3.10.1.2.
-				 * 1=displayable header, transparent data with
-				 * same N follows. 0=normal (default). */
-	int	hex_status_info;/* I: Status info field enabler per Section 3.10.1.2.
-				 * 0=standard HEX data (default), 1=first 8 data
-				 * bits indicate encoding method (reserved). */
-	int	alpha_r_flag;	/* passed through from flex_frame_msg_t */
-	int	hex_r_flag;	/* passed through from flex_frame_msg_t */
-	uint32_t precomputed_sig; /* whole-message signature for fragmented alpha.
-				   * 0xFFFFFFFF = not set (compute from this fragment).
-				   * 0x00-0x7F = use this value directly. */
-};
-
 /*
  * Synchronization patterns.
  *
@@ -446,46 +424,16 @@ uint32_t flex_create_biw1(uint32_t prio, uint32_t e_biw,
 
 /* ===== Vector Words ===== */
 
-/*
- * Alphanumeric vector (V=101).
- *
- * Bit layout (21-bit data word):
- *   bits 0-3:   x  checksum (4-bit nibble sum)
- *   bits 4-6:   V  type = 101 (alphanumeric)
- *   bits 7-13:  b  message start word offset (7 bits, 0-87)
- *   bits 14-20: n  message word count (7 bits)
- *
- * Example: msg at word 10, 3 words → dw = x:101:0001010:0000011
- */
-static uint32_t create_alpha_vector(uint32_t msg_start, uint32_t msg_words)
+/* Vector of an alphanumeric (V=101), HEX/binary (V=110) or secure (V=000) message: 4 bits of checksum, 3 bits of type, 7 bits
+ * of start and 7 bits of length of the body in words */
+static uint32_t create_vector(uint32_t type, uint32_t start, uint32_t words)
 {
 	uint32_t dw = 0;
-	dw |= (FLEX_VECTOR_TYPE_ALPHA & FLEX_VEC_TYPE_MASK) << FLEX_VEC_TYPE_SHIFT;
-	dw |= (msg_start              & FLEX_VEC_START_MASK) << FLEX_VEC_START_SHIFT;
-	dw |= (msg_words              & FLEX_VEC_LEN_MASK)   << FLEX_VEC_LEN_SHIFT;
 
-	dw = flex_word_checksum(dw);
-	return flex_encode_word(reverse_bits32(dw));
-}
-
-/*
- * Secure vector (V=000).
- *
- * Identical layout to alphanumeric vector but with type V=000.
- *   bits 0-3:   x  checksum (4-bit nibble sum)
- *   bits 4-6:   V  type = 000 (secure)
- *   bits 7-13:  b  message start word offset (7 bits, 0-87)
- *   bits 14-20: n  message word count (7 bits)
- */
-static uint32_t create_secure_vector(uint32_t msg_start, uint32_t msg_words)
-{
-	uint32_t dw = 0;
-	dw |= (FLEX_VECTOR_TYPE_SECURE & FLEX_VEC_TYPE_MASK) << FLEX_VEC_TYPE_SHIFT;
-	dw |= (msg_start               & FLEX_VEC_START_MASK) << FLEX_VEC_START_SHIFT;
-	dw |= (msg_words               & FLEX_VEC_LEN_MASK)   << FLEX_VEC_LEN_SHIFT;
-
-	dw = flex_word_checksum(dw);
-	return flex_encode_word(reverse_bits32(dw));
+	dw |= (type  & FLEX_VEC_TYPE_MASK)  << FLEX_VEC_TYPE_SHIFT;
+	dw |= (start & FLEX_VEC_START_MASK) << FLEX_VEC_START_SHIFT;
+	dw |= (words & FLEX_VEC_LEN_MASK)   << FLEX_VEC_LEN_SHIFT;
+	return flex_encode_word(reverse_bits32(flex_word_checksum(dw)));
 }
 
 /*
@@ -503,7 +451,7 @@ static uint32_t create_secure_vector(uint32_t msg_start, uint32_t msg_words)
  *
  * The K checksum is 6 bits total: K5-K4 are in the first message
  * word (bits 0-1), K3-K0 are here in the vector word.
- * See encode_numeric_message() for the full K algorithm.
+ * See encode_numeric() for the full K algorithm.
  */
 static uint32_t create_numeric_vector(uint32_t msg_start,
 				      uint32_t msg_words, uint32_t kbit,
@@ -664,11 +612,23 @@ void flex_fill_idle_phase(uint32_t *words, int phase_index,
 }
 
 
-/* numeric_char_to_flex() removed — use shared flex_num_char_to_bcd() from frame.h */
+/* Whether a character is a hexadecimal digit */
+static int is_valid_hex_char(char c)
+{
+	return (c >= '0' && c <= '9') ||
+	       (c >= 'A' && c <= 'F') ||
+	       (c >= 'a' && c <= 'f');
+}
 
-/* Forward declarations for hex helpers (defined later, needed by encode_secure_message) */
-static int is_valid_hex_char(char c);
-static uint8_t hex_char_to_nibble(char c);
+/* The value of a hexadecimal digit */
+static uint8_t hex_char_to_nibble(char c)
+{
+	if (c >= '0' && c <= '9')
+		return (uint8_t)(c - '0');
+	if (c >= 'A' && c <= 'F')
+		return (uint8_t)(c - 'A' + 10);
+	return (uint8_t)(c - 'a' + 10);
+}
 
 static int is_valid_numeric_char(char c)
 {
@@ -677,849 +637,298 @@ static int is_valid_numeric_char(char c)
 	       c == FLEX_NUM_BCD_SPARE_CHAR;
 }
 
-/* is_valid_numeric_message() removed — dead code, never called.
- * Validation is done inline at the call site. */
-
 /* ===== Message Encoding ===== */
 
-/*
- * Encode alphanumeric message.
- *
- * Characters are packed 3 per 21-bit word (7 bits each).
- * Unused character slots are filled with ETX (0x03).
- * Includes fragment flags (f0f1), signature (S-bit), and checksum (K-bit).
- *
- * Returns the encoded vector word for this message.  Only body words
- * are written to frame_words starting at *fwc_p.  The caller places
- * the vector word in the Vector Field.
- */
-static uint32_t encode_alpha_message(uint32_t *frame_words, const char *msg,
-				 uint32_t msg_start, uint32_t *fwc_p,
-				 int sequence_num,
-				 const void *config)
+/* The body of a message: words of 21 bits, filled from the lowest bit on */
+typedef struct flex_body {
+	uint32_t	words[FLEX_MAX_MSG_WORDS_ALPHA];
+	int		bits;
+} flex_body_t;
+
+/* Add bits to the body, the lowest one first.  What does not fit is left out. */
+static void flex_body_add(flex_body_t *body, uint32_t value, int count)
 {
-	uint32_t msg_word[FLEX_MAX_MSG_WORDS_ALPHA] = {0};
-	uint32_t word_idx, fwc;
-	size_t len, max_len;
-	uint32_t k_sum;
-	int shift;
-	uint32_t i;
+	int b;
 
-	len = strlen(msg);
-	max_len = (len > FLEX_MAX_CHARS_ALPHA) ? FLEX_MAX_CHARS_ALPHA : len;
-
-	/* First message word (header) — see frame.h for bit layout.
-	 * K checksum is computed last after all other fields are set.
-	 *
-	 * F: Message Fragment Number (2 bits, §3.10.1.3).
-	 *   F is a modulo 3 message fragment number which increments by 1
-	 *   for each of the consecutive fragments.  The first fragment
-	 *   starts with "11" and is incremented by 1 modulo 3 for each of
-	 *   the subsequent fragments (11, 00, 01, 10, 00, 01, 10, 00, ...).
-	 *   The state for "11" after the first fragment is skipped in order
-	 *   to prevent it from being mistaken as the first fragment of a
-	 *   non-consecutive message.
-	 *
-	 * C: Message Continued Flag (1 bit).
-	 *   The last fragment is indicated by resetting the Message
-	 *   Continued Flag (C) to 0.  C=1 means more fragments follow.
-	 *
-	 * Applies to Alpha (V=101), HEX/Binary (V=010), Secure (V=000).
-	 * Numeric messages (V=011, V=100, V=111) cannot be fragmented (§4.2).
-	 */
-	{
-		int frag_idx = 0, frag_total = 0;
-		uint32_t f_val;
-		int c_val;
-
-		if (config) {
-			const struct flex_msg_config *cfg = config;
-			frag_idx = cfg->fragment_index;
-			frag_total = cfg->total_fragments;
-		}
-
-		f_val = flex_fragment_number(frag_idx);
-		c_val = (frag_total > 1 && frag_idx < frag_total - 1) ? 1 : 0;
-
-		msg_word[0] = (f_val << FLEX_ALPHA_HDR_F_SHIFT);
-		if (c_val)
-			msg_word[0] |= FLEX_ALPHA_HDR_C_MASK;
-	}
-
-	/* Message number N — present on ALL fragments (identifies the
-	 * fragment stream so the receiver can reassemble them).
-	 * N is 6 bits (0-63).  Per spec §4.2: "those message numbers which
-	 * are newly assigned to a message must be unique numbers so as to
-	 * identify fragments for the same message."  The same N value is
-	 * used across all fragments of a single long message.
-	 *
-	 * Per §4.1: when the full length of a message cannot be contained
-	 * in one Frame, the individual message must be broken down into
-	 * fragments.  The maximum number of words which can be transmitted
-	 * for an alpha message is 84 words (85 message words minus 1 header),
-	 * giving a maximum of 251 characters per frame [3 chars/word × 84
-	 * words - 1 = 251].  Longer messages are transmitted by
-	 * Fragmentation. */
-	if (sequence_num >= 0) {
-		uint32_t n = (uint32_t)(sequence_num % 64);
-		msg_word[0] |= (n << FLEX_ALPHA_HDR_N_SHIFT);
-	}
-
-	/* R (retrieval) and M (mail drop) — first fragment only.
-	 * Bits 19-20 on continuation/final
-	 * fragments are U₀/V₀ (reserved), not R/M.
-	 * Per spec: "Fields R through S are only transmitted in
-	 * the first fragment." */
-	{
-		int is_initial = 1;
-		if (config) {
-			const struct flex_msg_config *cfg = config;
-			is_initial = (cfg->total_fragments <= 1 ||
-				      cfg->fragment_index == 0);
-		}
-		if (is_initial) {
-			if (sequence_num >= 0) {
-				if (config) {
-					const struct flex_msg_config *cfg = config;
-					if (cfg->alpha_r_flag)
-						msg_word[0] |= FLEX_ALPHA_HDR_R_MASK;
-				} else {
-					msg_word[0] |= FLEX_ALPHA_HDR_R_MASK;
-				}
-			}
-			if (config) {
-				const struct flex_msg_config *cfg = config;
-				if (cfg->mail_drop)
-					msg_word[0] |= FLEX_ALPHA_HDR_M_MASK;
-			}
-		}
-		/* TODO: Enhanced Fragmentation — set U₀/V₀ bits on
-		 * continuation/final fragments.  When !is_initial and the message
-		 * uses SI/SO character mode switching, set bits 19-20:
-		 *   U₀V₀ = 10 if fragment starts in default char mode,
-		 *   U₀V₀ = 11 if fragment starts in alternative mode.
-		 * Currently always 00 (Standard Fragmentation). */
-	}
-
-	/* Pack 7-bit ASCII characters, 3 per word.
-	 *
-	 * Initial fragment (F=11): first data word has signature in
-	 * bits 0-6, characters start at bit 7 (2 chars per word 1).
-	 * Continuation fragments (F≠11): no signature field, all
-	 * three 7-bit slots are characters starting at bit 0.
-	 * Per spec: "Fields R through S are only
-	 * transmitted in the first fragment." */
-	{
-		int is_initial_frag;
-		if (config) {
-			const struct flex_msg_config *cfg = config;
-			is_initial_frag = (cfg->total_fragments <= 1 ||
-					   cfg->fragment_index == 0);
-		} else {
-			is_initial_frag = 1;
-		}
-
-		i = 0;
-		if (is_initial_frag) {
-			shift = FLEX_ALPHA_CHAR2_SHIFT; /* skip signature slot */
-		} else {
-			shift = 0; /* no signature — start at bit 0 */
-		}
-		word_idx = 1;
-
-		while (i < max_len) {
-			msg_word[word_idx] |= ((uint32_t)msg[i++] & FLEX_ALPHA_CHAR_MASK) << shift;
-			shift += FLEX_ALPHA_CHAR_BITS;
-			if (shift == FLEX_BCH_DATA_BITS) {
-				if (++word_idx >= FLEX_MAX_MSG_WORDS_ALPHA)
-					break;
-				shift = 0;
-			}
-		}
-
-		/* Pad unused character slots with ETX per spec.
-		 *
-		 * TODO: Enhanced Fragmentation —
-		 * when U₀V₀ ≠ 00, pad with NUL ($00) instead
-		 * of ETX ($03).  Per spec: "the pager must remove function
-		 * characters NUL($00) used as fill characters in Enhanced
-		 * Fragmentation."  ETX is only used as fill in Standard
-		 * Fragmentation mode. */
-		if (is_initial_frag) {
-			if (shift == FLEX_ALPHA_CHAR2_SHIFT) {
-				msg_word[word_idx] |= (FLEX_ALPHA_ETX << FLEX_ALPHA_CHAR2_SHIFT) |
-						      (FLEX_ALPHA_ETX << FLEX_ALPHA_CHAR3_SHIFT);
-				word_idx++;
-			} else if (shift == FLEX_ALPHA_CHAR3_SHIFT) {
-				msg_word[word_idx] |= (FLEX_ALPHA_ETX << FLEX_ALPHA_CHAR3_SHIFT);
-				word_idx++;
-			} else if (shift == 0 && word_idx > 1) {
-				/* word boundary — no padding needed */
-			}
-		} else {
-			/* Continuation: 3 chars per word, pad remaining slots */
-			if (shift == FLEX_ALPHA_CHAR2_SHIFT) {
-				msg_word[word_idx] |= (FLEX_ALPHA_ETX << FLEX_ALPHA_CHAR2_SHIFT) |
-						      (FLEX_ALPHA_ETX << FLEX_ALPHA_CHAR3_SHIFT);
-				word_idx++;
-			} else if (shift == FLEX_ALPHA_CHAR3_SHIFT) {
-				msg_word[word_idx] |= (FLEX_ALPHA_ETX << FLEX_ALPHA_CHAR3_SHIFT);
-				word_idx++;
-			} else if (shift == 0 && word_idx > 1) {
-				/* word boundary — no padding needed */
-			}
-		}
-
-		/* S: 7-bit message signature.
-		 * Only present on initial fragment (F=11).
-		 *
-		 * Per spec: "Signature is defined as the 1's complement of
-		 * binary sum for the entire message (including all fragments)
-		 * for every 7 bits [a6 a5 a4 a3 a2 a1 a0 + b6 b5 b4 b3 b2
-		 * b1 b0 ...] starting from the first 7 bits that directly
-		 * follow the Signature Field.  The 7 LSB's of the result is
-		 * transmitted as the Message Signature."
-		 *
-		 * Standard Fragmentation (U₀,V₀ = 0,0 — ASCII/7-bit):
-		 *   ETX padding IS included in the sum.  Both TX and RX
-		 *   agree on the padding, so the signature matches.
-		 *
-		 * Enhanced Fragmentation (U₀,V₀ ≠ 0,0 — not implemented):
-		 *   Per spec, function characters ETX ($03) and NUL ($00)
-		 *   are NOT included in the signature calculation.
-		 *
-		 * We sum all three 7-bit character slots from each data word
-		 * (words 1..N), skipping the signature slot itself (bits 0-6
-		 * of word 1).  Since we only use Standard Fragmentation,
-		 * ETX padding characters are included in the sum.
-		 *
-		 * TODO: Enhanced Fragmentation —
-		 * when U₀V₀ ≠ 00, exclude ETX ($03) and NUL ($00) from
-		 * the signature sum.  Per spec: "function characters NUL
-		 * and ETX in Enhanced Fragmentation are not included for
-		 * calculation."  This requires tracking which characters
-		 * are function chars vs. data during the sum loop. */
-		if (is_initial_frag) {
-			/* Use precomputed whole-message signature.
-			 * Always set by flex_msg_create or flex_encode_frame. */
-			if (config) {
-				const struct flex_msg_config *cfg = config;
-				msg_word[1] |= cfg->precomputed_sig & FLEX_ALPHA_SIG_MASK;
-			}
-		}
-	}
-
-	/* K: 10-bit fragment checksum.
-	 * 1's complement of binary sum of all information bits in the
-	 * fragment, taken as three groups per word: bits 0-7, 8-15, 16-20.
-	 * Computed last since it covers all other fields including S. */
-	k_sum = 0;
-	for (i = 0; i < word_idx; i++) {
-		k_sum += msg_word[i] & FLEX_ALPHA_K_GRP1_MASK;
-		k_sum += (msg_word[i] >> FLEX_ALPHA_K_GRP2_SHIFT) & FLEX_ALPHA_K_GRP2_MASK;
-		k_sum += (msg_word[i] >> FLEX_ALPHA_K_GRP3_SHIFT) & FLEX_ALPHA_K_GRP3_MASK;
-	}
-	msg_word[0] |= (~k_sum) & FLEX_ALPHA_HDR_K_MASK;
-
-	/* Write encoded body words to frame (vector word returned to caller) */
-	fwc = *fwc_p;
-	for (i = 0; i < word_idx; i++)
-		frame_words[fwc++] = flex_encode_word(reverse_bits32(msg_word[i]));
-	*fwc_p = fwc;
-
-	return create_alpha_vector(msg_start, word_idx);
+	for (b = 0; b < count && body->bits < FLEX_MAX_MSG_WORDS_ALPHA * FLEX_BCH_DATA_BITS; b++, body->bits++)
+		body->words[body->bits / FLEX_BCH_DATA_BITS] |= ((value >> b) & 1) << (body->bits % FLEX_BCH_DATA_BITS);
 }
 
-/*
- * Encode numeric message.
- *
- * Standard/Special format (V=011/100): 4-bit BCD digits packed LSB-first.
- * First word starts at bit 3 (bits 1-2 = K5,K4 overflow).
- * 5 digits per 21-bit word (bits 3-6, 7-10, 11-14, 15-18, 19-20+carry).
- * Unused positions padded with BCD space (0xC = HEX C).
- *
- * K checksum (6-bit):
- *   1. Sum all message words in 3 groups per word:
- *      group1 = bits 1-8, group2 = bits 9-16, group3 = bits 17-21
- *      (bits 1, 9, 17 are LSB of each group)
- *   2. Take lower 8 bits of total sum
- *   3. Shift 2 MSB right by 6, add to 6 LSB → new 6-bit sum
- *   4. 1's complement → K5-K0
- *   K5,K4 → message word 1 bits 1-2
- *   K3-K0 → vector word bits 17-20
- *
- * Example from spec: "32808590" (8 digits, 2 words)
- *   word1: KK 1100 0100 0001 0000 000  (3,2,8,0,pad)
- *   word2: 1101 0100 1000 0011 0011    (8,5,9,0,pad)
- *   K = 001101 → K5K4=00 in word1, K3-K0=1101 in vector
- *
- * Returns the encoded vector word.  Only body words are written to
- * frame_words starting at *fwc_p.
- */
-static uint32_t encode_numeric_message(uint32_t *frame_words, const char *msg,
-				   uint32_t msg_start, uint32_t *fwc_p,
-				   const void *config)
+/* Words of the body, also the one that is not full */
+static int flex_body_words(const flex_body_t *body)
 {
-	uint32_t msg_words[FLEX_MAX_MSG_WORDS_NUMERIC] = {0};
-	int bit, word_idx, i, b;
-	uint32_t k_bit, fwc;
+	return (body->bits + FLEX_BCH_DATA_BITS - 1) / FLEX_BCH_DATA_BITS;
+}
 
-	(void)config;
+/* The sum for the checksum K: bits 1-8, 9-16 and 17-21 of each word */
+static uint32_t flex_body_sum(const flex_body_t *body)
+{
+	uint32_t sum = 0;
+	int i;
 
-	/* BCD packing — bit-by-bit, mirrors the RX decoder.
-	 * Each character is a 4-bit BCD nibble placed LSB-first
-	 * across 21-bit word boundaries without special carry logic. */
-	bit = FLEX_NUM_OVERHEAD_BITS;  /* First 2 bits reserved for K5K4 */
-	for (i = 0; msg[i] != '\0'; i++) {
-		uint8_t nibble = flex_num_char_to_bcd(msg[i]);
-		for (b = 0; b < 4; b++) {
-			word_idx = bit / FLEX_BCH_DATA_BITS;
-			if (word_idx >= FLEX_MAX_MSG_WORDS_NUMERIC)
-				break;
-			if (nibble & (1 << b))
-				msg_words[word_idx] |= (1U << (bit % FLEX_BCH_DATA_BITS));
-			bit++;
+	for (i = 0; i < flex_body_words(body); i++)
+		sum += (body->words[i] & 0xFF) + ((body->words[i] >> 8) & 0xFF) + ((body->words[i] >> 16) & 0x1F);
+	return sum;
+}
+
+/* Add 7-bit characters, and fill the last word with ETX (STD-43A 3.10.1.3) */
+/* TODO: Enhanced Fragmentation: the fill is NUL instead of ETX, and neither of them is in the signature */
+static void flex_body_add_text(flex_body_t *body, const char *text)
+{
+	int i;
+
+	for (i = 0; text[i] && i < FLEX_MAX_CHARS_ALPHA; i++)
+		flex_body_add(body, (uint32_t)text[i] & FLEX_ALPHA_CHAR_MASK, FLEX_ALPHA_CHAR_BITS);
+	while (body->bits % FLEX_BCH_DATA_BITS)
+		flex_body_add(body, FLEX_ALPHA_ETX, FLEX_ALPHA_CHAR_BITS);
+}
+
+/* Add hexadecimal digits */
+static void flex_body_add_hex(flex_body_t *body, const char *digits, int length)
+{
+	int i;
+
+	for (i = 0; i < length; i++)
+		flex_body_add(body, hex_char_to_nibble(digits[i]), 4);
+}
+
+/* Fill the body up to a number of words with the inverse of the last bit, the termination of binary data */
+static void flex_body_terminate(flex_body_t *body, int words)
+{
+	int last = body->bits - 1;
+	uint32_t fill = !((body->words[last / FLEX_BCH_DATA_BITS] >> (last % FLEX_BCH_DATA_BITS)) & 1);
+	int count = words * FLEX_BCH_DATA_BITS - body->bits;
+
+	while (count-- > 0)
+		flex_body_add(body, fill, 1);
+}
+
+/* Write the body to the frame */
+static void flex_body_write(const flex_body_t *body, uint32_t *frame_words, uint32_t *pos)
+{
+	int i;
+
+	for (i = 0; i < flex_body_words(body); i++)
+		frame_words[(*pos)++] = flex_encode_word(reverse_bits32(body->words[i]));
+}
+
+static int flex_is_first_part(const flex_frame_msg_t *msg)
+{
+	return msg->total_fragments <= 1 || msg->fragment_index == 0;
+}
+
+static int flex_is_last_part(const flex_frame_msg_t *msg)
+{
+	return msg->total_fragments <= 1 || msg->fragment_index >= msg->total_fragments - 1;
+}
+
+/* The first word of a part of a message.  After the checksum K of k_bits there are the flag C (more parts follow), the number F
+ * of the part (3 for the first one, then 0, 1, 2, 0 ...), and the message number N, the same one in all parts. */
+static uint32_t flex_part_header(int part, int is_last, int sequence_num, int k_bits)
+{
+	uint32_t number = (sequence_num >= 0) ? (uint32_t)(sequence_num % 64) : 0;
+
+	return ((is_last ? 0 : 1) | (flex_fragment_number(part) << 1) | (number << 3)) << k_bits;
+}
+
+/* Put the checksum K into the first word: the inverse of the sum */
+static void flex_body_set_k(flex_body_t *body, int k_bits)
+{
+	body->words[0] |= ~flex_body_sum(body) & ((1U << k_bits) - 1);
+}
+
+/* Alphanumeric message (V=101, STD-43A 3.10.1.3).  The first part has the flags R (retrieval) and M (mail drop) in the first
+ * word, and the signature of the whole message before the characters.  Returns the vector. */
+/* TODO: Enhanced Fragmentation: the bits of R and M in later parts tell the character mode at the start of the part (U0, V0) */
+static uint32_t encode_alpha(const flex_frame_msg_t *msg, uint32_t start, uint32_t *frame_words, uint32_t *pos)
+{
+	uint32_t header = flex_part_header(msg->fragment_index, flex_is_last_part(msg), msg->sequence_num, FLEX_ALPHA_HDR_K_BITS);
+	flex_body_t body = { .bits = 0 };
+
+	if (flex_is_first_part(msg)) {
+		if (msg->sequence_num >= 0 && msg->alpha_r_flag)
+			header |= FLEX_ALPHA_HDR_R_MASK;
+		if (msg->mail_drop)
+			header |= FLEX_ALPHA_HDR_M_MASK;
+	}
+	flex_body_add(&body, header, FLEX_BCH_DATA_BITS);
+	if (flex_is_first_part(msg))
+		flex_body_add(&body, msg->precomputed_sig, FLEX_ALPHA_SIG_BITS);
+	flex_body_add_text(&body, msg->message);
+	flex_body_set_k(&body, FLEX_ALPHA_HDR_K_BITS);
+	flex_body_write(&body, frame_words, pos);
+	return create_vector(FLEX_VECTOR_TYPE_ALPHA, start, flex_body_words(&body));
+}
+
+/* Numeric message: standard (V=011), special (V=100) or numbered (V=111), STD-43A 3.10.1.1.
+ *
+ * The first two bits are the upper ones of the checksum K.  A numbered message has the message number N, the retrieval flag R
+ * and the special format flag S next.  Then there are 4 bits for each digit; unused digits of the last word are spaces, and what
+ * remains of it is 0.  K is the inverse of a 6-bit sum: the lowest 8 bits of the sum of the words, whose upper 2 are added to
+ * its lower 6.  Its lower 4 bits are in the vector.  Returns the vector. */
+static uint32_t encode_numeric(const flex_frame_msg_t *msg, uint32_t start, uint32_t *frame_words, uint32_t *pos, int *error)
+{
+	int is_numbered = (msg->msg_type == FLEX_FRAME_MSG_TYPE_NUMBERED_NUM);
+	int is_special = (msg->msg_type == FLEX_FRAME_MSG_TYPE_SPECIAL_NUM);
+	size_t max_chars = is_numbered ? FLEX_MAX_CHARS_NUMBERED : FLEX_MAX_CHARS_NUMERIC;
+	flex_body_t body = { .bits = 0 };
+	uint32_t k, type;
+	char what[64];
+	int i;
+
+	if ((is_numbered || is_special) && strlen(msg->message) > max_chars) {
+		*error = -FLEX_ERR_INVALID_MESSAGE;
+		return 0;
+	}
+	for (i = 0; (is_numbered || is_special) && msg->message[i]; i++) {
+		if (!is_valid_numeric_char(msg->message[i])) {
+			*error = -FLEX_ERR_INVALID_MESSAGE;
+			return 0;
 		}
 	}
 
-	/* Pad with BCD space (0xC) to fill remaining nibble slots in last word.
-	 * Remaining partial bits stay 0 (Section 3.10.1.1.1:
-	 * "Space characters (HEX C) are inserted to fill unused 4-bit
-	 * character positions in the last word and 0s are inserted to
-	 * fill remaining partial characters.") */
-	word_idx = (bit > 0) ? (bit - 1) / FLEX_BCH_DATA_BITS : 0;
-	{
-		int end_bit = (word_idx + 1) * FLEX_BCH_DATA_BITS;
-		while (bit + 4 <= end_bit) {
-			for (b = 0; b < 4; b++) {
-				if (FLEX_NUM_BCD_SPACE & (1 << b))
-					msg_words[bit / FLEX_BCH_DATA_BITS] |=
-						(1U << (bit % FLEX_BCH_DATA_BITS));
-				bit++;
-			}
-		}
+	flex_body_add(&body, 0, FLEX_NUM_OVERHEAD_BITS);
+	if (is_numbered) {
+		flex_body_add(&body, (uint32_t)msg->numbered_msgnum, 6);
+		flex_body_add(&body, !!msg->numbered_r, 1);
+		flex_body_add(&body, !!msg->numbered_s, 1);
 	}
+	for (i = 0; msg->message[i] && i < (int)max_chars; i++)
+		flex_body_add(&body, flex_num_char_to_bcd(msg->message[i]), 4);
+	while (body.bits % FLEX_BCH_DATA_BITS && body.bits % FLEX_BCH_DATA_BITS + 4 <= FLEX_BCH_DATA_BITS)
+		flex_body_add(&body, FLEX_NUM_BCD_SPACE, 4);
 
-	/* K checksum.
-	 *
-	 * Three groups per word: bits 1-8, 9-16, 17-21 (bits 1,9,17 = LSB).
-	 * Binary sum all groups across all message words.
-	 * Lower 8 bits → shift 2 MSB right 6 → add to 6 LSB → 1's complement.
-	 * K5,K4 go into msg_words[0] bits 1-2 (first message word).
-	 * K3-K0 go into the vector word (returned via create_numeric_vector). */
-	k_bit = 0;
-	for (i = 0; i <= word_idx; i++) {
-		k_bit += (msg_words[i])       & 0xFF;
-		k_bit += (msg_words[i] >> 8)  & 0xFF;
-		k_bit += (msg_words[i] >> 16) & 0x1F;
+	k = flex_body_sum(&body) & 0xFF;
+	k = ~((k & 0x3F) + (k >> 6)) & 0x3F;
+	body.words[0] |= FLEX_NUM_K54_FROM_K(k);
+
+	if (is_numbered) {
+		type = FLEX_VECTOR_TYPE_NUMBERED_NUM;
+		snprintf(what, sizeof(what), "Numbered numeric encoder: V=111, N=%d S=%d R=%d,", msg->numbered_msgnum, msg->numbered_s, msg->numbered_r);
+	} else {
+		type = is_special ? FLEX_VECTOR_TYPE_SPECIAL_NUM : FLEX_VECTOR_TYPE_NUMERIC;
+		snprintf(what, sizeof(what), "%s", is_special ? "Special numeric encoder: V=100," : "Numeric encoder:");
 	}
-	k_bit &= 0xFF;
-	k_bit = (k_bit & 0x3F) + (k_bit >> 6);
-	k_bit = ~k_bit;
-	msg_words[0] |= FLEX_NUM_K54_FROM_K(k_bit);  /* k5k4 bits */
-
 	LOGP(DFLEX, LOGL_DEBUG,
-	     "TX: Numeric encoder: %d words, K=0x%02X (K5K4=%d%d K3-0=0x%X)\n",
-	     word_idx + 1, k_bit & 0x3F,
-	     (k_bit >> 5) & 1, (k_bit >> 4) & 1, k_bit & 0xF);
+	     "TX: %s %d words, K=0x%02X (K5K4=%d%d K3-0=0x%X)\n",
+	     what, flex_body_words(&body), k,
+	     (k >> 5) & 1, (k >> 4) & 1, k & 0xF);
 
-	/* Write encoded body words to frame (vector word returned to caller) */
-	fwc = *fwc_p;
-	for (i = 0; i <= word_idx; i++)
-		frame_words[fwc++] = flex_encode_word(reverse_bits32(msg_words[i]));
-	*fwc_p = fwc;
-
-	return create_numeric_vector(msg_start, word_idx + 1, k_bit,
-				    FLEX_VECTOR_TYPE_NUMERIC);
+	flex_body_write(&body, frame_words, pos);
+	return create_numeric_vector(start, flex_body_words(&body), k, type);
 }
 
-/*
- * Secure message encoder (V=000).
- *
- * Two body encoding modes selected by secure_encoding:
- *   0 = alpha: 7-bit character packing identical to encode_alpha_message()
- *   1 = binary: hex nibble packing identical to encode_hex_message()
- *
- * Supports fragmentation with the same C/F/N mechanism as Alpha and HEX:
- *   F = 2-bit fragment number, modulo 3 sequence (11, 00, 01, 10, 00, ...)
- *       — "11" is skipped after the first fragment to avoid ambiguity.
- *   C = message continued flag (1 = more fragments follow, 0 = last/only).
- *       The last fragment is indicated by resetting C to 0.
- *   N = 6-bit message number (0-63) identifying the fragment stream.
- *
- * Key difference from alpha/hex: bits 19-20 of the header word carry the
- * t1t0 subtype on ALL fragments (not R/M on initial, U₀/V₀ on continuation).
- * The C/F/N fragment fields are identical to alpha (same bit positions).
- *
- * Returns a secure vector word (V=000) with 7-bit start / 7-bit length.
- */
-static uint32_t encode_secure_message(uint32_t *frame_words, const char *msg,
-				      uint32_t msg_start, uint32_t *fwc_p,
-				      int sequence_num,
-				      const struct flex_msg_config *cfg,
-				      int secure_subtype, int secure_encoding,
-				      int *error)
+/* Secure message (V=000, STD-43A 3.10.1.4): characters, hexadecimal digits, or a registration acknowledgment, which is the
+ * character "=".  Every part has the subtype t1t0 in the first word, where a text has R and M, and there is no signature.
+ * Returns the vector. */
+static uint32_t encode_secure(const flex_frame_msg_t *msg, uint32_t start, uint32_t *frame_words, uint32_t *pos, int *error)
 {
-	if (secure_encoding == 1) {
-		/* Binary mode: reuse hex nibble packing */
-		uint32_t msg_words[FLEX_MAX_MSG_WORDS_HEX];
-		uint32_t fwc;
-		size_t len, i;
-		int word_idx, data_idx;
-		int frag_idx = 0, frag_total = 0;
-		uint32_t f_val, k_sum;
-		int c_val;
+	int is_last = flex_is_last_part(msg), length = (int)strlen(msg->message), i;
+	flex_body_t body = { .bits = 0 };
+	uint32_t header;
 
-		if (cfg) {
-			frag_idx = cfg->fragment_index;
-			frag_total = cfg->total_fragments;
-		}
-
-		f_val = flex_fragment_number(frag_idx);
-		c_val = (frag_total > 1 && frag_idx < frag_total - 1) ? 1 : 0;
-
-		/* Validate all characters are hex */
-		len = strlen(msg);
-		for (i = 0; i < len; i++) {
-			if (!is_valid_hex_char(msg[i])) {
-				*error = -FLEX_ERR_INVALID_MESSAGE;
-				return 0;
-			}
-		}
-
-		if (len > FLEX_MAX_CHARS_HEX)
-			len = FLEX_MAX_CHARS_HEX;
-
-		memset(msg_words, 0, sizeof(msg_words));
-
-		/* Header word 1: C, F, N (same bit positions as alpha).
-		 * F = modulo 3 fragment number (11, 00, 01, 10, 00, ...);
-		 * C = message continued (1 = more fragments, 0 = last/only);
-		 * N = 6-bit message number identifying the fragment stream. */
-		msg_words[0] = (f_val << FLEX_ALPHA_HDR_F_SHIFT);
-		if (c_val)
-			msg_words[0] |= FLEX_ALPHA_HDR_C_MASK;
-		if (sequence_num >= 0) {
-			uint32_t n = (uint32_t)(sequence_num % 64);
-			msg_words[0] |= (n << FLEX_ALPHA_HDR_N_SHIFT);
-		}
-
-		/* Bits 19-20: t1t0 subtype on ALL fragments */
-		msg_words[0] |= ((uint32_t)(secure_subtype & FLEX_SEC_TYPE_MASK)
-				 << FLEX_SEC_TYPE_SHIFT);
-
-		/* A secure message has one header word (Fig. 3.10.1.4-1): the
-		 * data starts at word 2 of every fragment.  There is no second
-		 * header word and no signature (HEX/Binary only). */
-		data_idx = 1;
-
-		/* Pack hex nibbles as continuous bit stream (same as encode_hex_message) */
-		{
-			int bit = data_idx * FLEX_BCH_DATA_BITS;
-			int b;
-
-			for (i = 0; i < len; i++) {
-				uint8_t nibble = hex_char_to_nibble(msg[i]);
-				for (b = 0; b < 4; b++) {
-					int wi = bit / FLEX_BCH_DATA_BITS;
-					if (wi >= FLEX_MAX_MSG_WORDS_HEX)
-						break;
-					if (nibble & (1 << b))
-						msg_words[wi] |= (1U << (bit % FLEX_BCH_DATA_BITS));
-					bit++;
-				}
-			}
-
-			word_idx = (bit > 0) ? (bit - 1) / FLEX_BCH_DATA_BITS : data_idx;
-
-			/* Termination of binary data, t1t0=10 (3.10.1.4 p.70):
-			 * fill the rest of the last word with the inverse of
-			 * the last data bit; if the data ends exactly on the
-			 * last bit of a word, add a termination word of the
-			 * inverse bit.  The termination of t1t0=01 data is
-			 * not defined: the unused bits stay 0. */
-			if (bit > data_idx * FLEX_BCH_DATA_BITS) {
-				int last_data_bit = (msg_words[(bit - 1) / FLEX_BCH_DATA_BITS]
-						     >> ((bit - 1) % FLEX_BCH_DATA_BITS)) & 1;
-				uint32_t fill_bit = last_data_bit ? 0 : 1;
-				int end_bit = (word_idx + 1) * FLEX_BCH_DATA_BITS;
-				int exact = (bit == end_bit);
-				int b2;
-
-				if (secure_subtype == FLEX_SEC_TYPE_BINARY) {
-					for (b2 = bit; b2 < end_bit; b2++) {
-						if (fill_bit)
-							msg_words[b2 / FLEX_BCH_DATA_BITS] |=
-								(1U << (b2 % FLEX_BCH_DATA_BITS));
-					}
-				}
-				word_idx++;
-
-				/* only the last fragment carries the padding word */
-				if (exact && c_val == 0 && secure_subtype == FLEX_SEC_TYPE_BINARY &&
-				    word_idx < FLEX_MAX_MSG_WORDS_HEX) {
-					uint32_t extra = 0;
-					if (fill_bit)
-						for (b2 = 0; b2 < 21; b2++)
-							extra |= (1U << b2);
-					msg_words[word_idx] = extra;
-					word_idx++;
-				}
-			}
-		}
-
-		/* K: 10-bit fragment checksum (same as alpha K) */
-		k_sum = 0;
-		for (i = 0; i < (size_t)word_idx; i++) {
-			k_sum += msg_words[i] & FLEX_ALPHA_K_GRP1_MASK;
-			k_sum += (msg_words[i] >> FLEX_ALPHA_K_GRP2_SHIFT) & FLEX_ALPHA_K_GRP2_MASK;
-			k_sum += (msg_words[i] >> FLEX_ALPHA_K_GRP3_SHIFT) & FLEX_ALPHA_K_GRP3_MASK;
-		}
-		msg_words[0] |= (~k_sum) & FLEX_ALPHA_HDR_K_MASK;
-
-		LOGP(DFLEX, LOGL_DEBUG,
-		     "TX: Secure binary encoder: V=000 t1t0=%d, %d words, "
-		     "frag=%d/%d C=%d\n",
-		     secure_subtype, word_idx,
-		     frag_idx, frag_total > 0 ? frag_total : 1, c_val);
-
-		fwc = *fwc_p;
-		for (i = 0; i < (size_t)word_idx; i++)
-			frame_words[fwc++] = flex_encode_word(reverse_bits32(msg_words[i]));
-		*fwc_p = fwc;
-
-		return create_secure_vector(msg_start, word_idx);
-	}
-
-	/* Registration Acknowledgment mode (secure_encoding == 2).
-	 * Per §3.10.1.4-2: V=000, t1t0=00, 2nd word has opcode "="
-	 * (0x3D) in bits 0-6, ETX in bits 7-20. */
-	if (secure_encoding == FLEX_SEC_ENC_REGACK) {
-		uint32_t msg_word[2] = {0};
-		uint32_t fwc, k_sum;
-		uint32_t f_val = flex_fragment_number(0);
-
-		/* Header word: F=11 (initial), C=0 (not continued), t1t0=00 */
-		msg_word[0] = (f_val << FLEX_ALPHA_HDR_F_SHIFT);
-		if (sequence_num >= 0) {
-			uint32_t n = (uint32_t)(sequence_num % 64);
-			msg_word[0] |= (n << FLEX_ALPHA_HDR_N_SHIFT);
-		}
-		/* t1t0=00 (alpha) — already zero */
-
-		/* 2nd word: opcode "=" in bits 0-6, ETX in bits 7-13 and 14-20 */
-		msg_word[1] = (FLEX_SEC_REGACK_OPCODE & FLEX_SEC_REGACK_OPCODE_MASK)
-			    << FLEX_SEC_REGACK_OPCODE_SHIFT;
-		msg_word[1] |= (FLEX_ALPHA_ETX << FLEX_ALPHA_CHAR2_SHIFT);
-		msg_word[1] |= (FLEX_ALPHA_ETX << FLEX_ALPHA_CHAR3_SHIFT);
-
-		/* K checksum */
-		k_sum = 0;
-		k_sum += msg_word[0] & FLEX_ALPHA_K_GRP1_MASK;
-		k_sum += (msg_word[0] >> FLEX_ALPHA_K_GRP2_SHIFT) & FLEX_ALPHA_K_GRP2_MASK;
-		k_sum += (msg_word[0] >> FLEX_ALPHA_K_GRP3_SHIFT) & FLEX_ALPHA_K_GRP3_MASK;
-		k_sum += msg_word[1] & FLEX_ALPHA_K_GRP1_MASK;
-		k_sum += (msg_word[1] >> FLEX_ALPHA_K_GRP2_SHIFT) & FLEX_ALPHA_K_GRP2_MASK;
-		k_sum += (msg_word[1] >> FLEX_ALPHA_K_GRP3_SHIFT) & FLEX_ALPHA_K_GRP3_MASK;
-		msg_word[0] |= (~k_sum) & FLEX_ALPHA_HDR_K_MASK;
-
+	if (msg->secure_encoding == FLEX_SEC_ENC_REGACK) {
+		header = flex_part_header(0, 1, msg->sequence_num, FLEX_ALPHA_HDR_K_BITS);
+		flex_body_add(&body, header, FLEX_BCH_DATA_BITS);
+		flex_body_add_text(&body, "=");
 		LOGP(DFLEX, LOGL_DEBUG,
 		     "TX: Secure REGACK encoder: V=000 t1t0=00, opcode=0x%02X\n",
 		     FLEX_SEC_REGACK_OPCODE);
-
-		fwc = *fwc_p;
-		frame_words[fwc++] = flex_encode_word(reverse_bits32(msg_word[0]));
-		frame_words[fwc++] = flex_encode_word(reverse_bits32(msg_word[1]));
-		*fwc_p = fwc;
-
-		return create_secure_vector(msg_start, 2);
-	}
-
-	/* Alpha mode (secure_encoding == 0): 7-bit character packing */
-	{
-		uint32_t msg_word[FLEX_MAX_MSG_WORDS_ALPHA] = {0};
-		uint32_t word_idx, fwc;
-		size_t len, max_len;
-		uint32_t k_sum;
-		int shift;
-		uint32_t i;
-		int frag_idx = 0, frag_total = 0;
-		uint32_t f_val;
-		int c_val;
-
-		if (cfg) {
-			frag_idx = cfg->fragment_index;
-			frag_total = cfg->total_fragments;
-		}
-
-		f_val = flex_fragment_number(frag_idx);
-		c_val = (frag_total > 1 && frag_idx < frag_total - 1) ? 1 : 0;
-
-		len = strlen(msg);
-		max_len = (len > FLEX_MAX_CHARS_ALPHA) ? FLEX_MAX_CHARS_ALPHA : len;
-
-		/* Header word: C, F, N (same bit positions as alpha).
-		 * F = modulo 3 fragment number (11, 00, 01, 10, 00, ...);
-		 * C = message continued (1 = more fragments, 0 = last/only);
-		 * N = 6-bit message number identifying the fragment stream. */
-		msg_word[0] = (f_val << FLEX_ALPHA_HDR_F_SHIFT);
-		if (c_val)
-			msg_word[0] |= FLEX_ALPHA_HDR_C_MASK;
-		if (sequence_num >= 0) {
-			uint32_t n = (uint32_t)(sequence_num % 64);
-			msg_word[0] |= (n << FLEX_ALPHA_HDR_N_SHIFT);
-		}
-
-		/* Bits 19-20: t1t0 subtype on ALL fragments (not R/M) */
-		msg_word[0] |= ((uint32_t)(secure_subtype & FLEX_SEC_TYPE_MASK)
-				<< FLEX_SEC_TYPE_SHIFT);
-
-		/* Pack 7-bit characters, 3 per word, from bit 0 of word 2 in
-		 * every fragment.  A secure message has no signature field
-		 * (Fig. 3.10.1.4-1): the first slot is character a0. */
-		i = 0;
-		shift = 0;
-		word_idx = 1;
-
-		while (i < max_len) {
-			msg_word[word_idx] |= ((uint32_t)msg[i++] & FLEX_ALPHA_CHAR_MASK) << shift;
-			shift += FLEX_ALPHA_CHAR_BITS;
-			if (shift == FLEX_BCH_DATA_BITS) {
-				if (++word_idx >= FLEX_MAX_MSG_WORDS_ALPHA)
-					break;
-				shift = 0;
+	} else {
+		header = flex_part_header(msg->fragment_index, is_last, msg->sequence_num, FLEX_ALPHA_HDR_K_BITS);
+		header |= (uint32_t)(msg->secure_subtype & FLEX_SEC_TYPE_MASK) << FLEX_SEC_TYPE_SHIFT;
+		flex_body_add(&body, header, FLEX_BCH_DATA_BITS);
+		if (msg->secure_encoding == FLEX_SEC_ENC_BINARY) {
+			for (i = 0; i < length; i++) {
+				if (!is_valid_hex_char(msg->message[i])) {
+					*error = -FLEX_ERR_INVALID_MESSAGE;
+					return 0;
+				}
 			}
+			if (length > FLEX_MAX_CHARS_HEX)
+				length = FLEX_MAX_CHARS_HEX;
+			flex_body_add_hex(&body, msg->message, length);
+			/* the termination of t1t0=01 is not defined, unused bits are 0 */
+			if (msg->secure_subtype == FLEX_SEC_TYPE_BINARY)
+				flex_body_terminate(&body, 1 + flex_binary_data_words(msg->message, length, 1, is_last));
+		} else {
+			flex_body_add_text(&body, msg->message);
 		}
-
-		/* Pad unused character slots of the last word with ETX
-		 * (3.10.1.4 p.70).  A message that ends on the last
-		 * character position needs no padding. */
-		if (shift == FLEX_ALPHA_CHAR2_SHIFT) {
-			msg_word[word_idx] |= (FLEX_ALPHA_ETX << FLEX_ALPHA_CHAR2_SHIFT) |
-					      (FLEX_ALPHA_ETX << FLEX_ALPHA_CHAR3_SHIFT);
-			word_idx++;
-		} else if (shift == FLEX_ALPHA_CHAR3_SHIFT) {
-			msg_word[word_idx] |= (FLEX_ALPHA_ETX << FLEX_ALPHA_CHAR3_SHIFT);
-			word_idx++;
-		}
-
-		/* K: 10-bit fragment checksum */
-		k_sum = 0;
-		for (i = 0; i < word_idx; i++) {
-			k_sum += msg_word[i] & FLEX_ALPHA_K_GRP1_MASK;
-			k_sum += (msg_word[i] >> FLEX_ALPHA_K_GRP2_SHIFT) & FLEX_ALPHA_K_GRP2_MASK;
-			k_sum += (msg_word[i] >> FLEX_ALPHA_K_GRP3_SHIFT) & FLEX_ALPHA_K_GRP3_MASK;
-		}
-		msg_word[0] |= (~k_sum) & FLEX_ALPHA_HDR_K_MASK;
-
 		LOGP(DFLEX, LOGL_DEBUG,
-		     "TX: Secure alpha encoder: V=000 t1t0=%d, %d words, "
+		     "TX: Secure %s encoder: V=000 t1t0=%d, %d words, "
 		     "frag=%d/%d C=%d\n",
-		     secure_subtype, word_idx,
-		     frag_idx, frag_total > 0 ? frag_total : 1, c_val);
-
-		fwc = *fwc_p;
-		for (i = 0; i < word_idx; i++)
-			frame_words[fwc++] = flex_encode_word(reverse_bits32(msg_word[i]));
-		*fwc_p = fwc;
-
-		return create_secure_vector(msg_start, word_idx);
+		     (msg->secure_encoding == FLEX_SEC_ENC_BINARY) ? "binary" : "alpha",
+		     msg->secure_subtype, flex_body_words(&body),
+		     msg->fragment_index, msg->total_fragments > 0 ? msg->total_fragments : 1, !is_last);
 	}
+	flex_body_set_k(&body, FLEX_ALPHA_HDR_K_BITS);
+	flex_body_write(&body, frame_words, pos);
+	return create_vector(FLEX_VECTOR_TYPE_SECURE, start, flex_body_words(&body));
 }
 
-/*
- * Special format numeric message encoder (V=100).
- *
- * Identical BCD encoding to standard numeric — same packing, K checksum,
- * padding, and character set.  Only the vector type differs (V=100 vs V=011).
- * Single-frame only; max 41 BCD characters.
- */
-static uint32_t encode_special_numeric_message(uint32_t *frame_words,
-					       const char *msg,
-					       uint32_t msg_start,
-					       uint32_t *fwc_p,
-					       int *error)
+/* The second word of the first part of a HEX/binary message (STD-43A 3.10.1.2): retrieval flag R, mail drop M, display direction
+ * D, header message H, bits of a character B, status information I and the signature of the whole message */
+static uint32_t flex_hex_header2(const flex_frame_msg_t *msg, int length)
 {
-	uint32_t msg_words[FLEX_MAX_MSG_WORDS_NUMERIC] = {0};
-	int bit, word_idx, i, b;
-	uint32_t k_bit, fwc;
-	size_t len;
+	int blocking = msg->blocking_length & 0xF;
+	int char_bits = blocking ? blocking : 16;
+	uint32_t header = (uint32_t)blocking << FLEX_HEX_HDR2_B_SHIFT;
 
-	len = strlen(msg);
+	if (msg->sequence_num >= 0 && msg->hex_r_flag)
+		header |= FLEX_HEX_HDR2_R_MASK;
+	if (msg->mail_drop)
+		header |= FLEX_HEX_HDR2_M_MASK;
+	if (msg->hex_display_rtl)
+		header |= FLEX_HEX_HDR2_D_MASK;
+	if (msg->hex_header_msg)
+		header |= FLEX_HEX_HDR2_H_MASK;
+	if (msg->hex_status_info)
+		header |= FLEX_HEX_HDR2_I_MASK;
+	header |= (msg->precomputed_sig & 0xFF) << FLEX_HEX_HDR2_S_SHIFT;
+	LOGP(DFLEX, LOGL_DEBUG,
+	     "TX: HEX/Binary encoder: B=%d (%d bits/char), "
+	     "D=%d H=%d I=%d, "
+	     "data=%d bits, %d blocks\n",
+	     blocking, char_bits,
+	     msg->hex_display_rtl, msg->hex_header_msg, msg->hex_status_info,
+	     length * 4, (length * 4 + char_bits - 1) / char_bits);
+	return header;
+}
 
-	/* Enforce 41-character max */
-	if (len > FLEX_MAX_CHARS_NUMERIC) {
-		*error = -FLEX_ERR_INVALID_MESSAGE;
-		return 0;
-	}
+/* HEX/binary message (V=110, STD-43A 3.10.1.2): hexadecimal digits of 4 bits, the lowest bit first.  The last part is terminated
+ * with the inverse of the last bit.  Returns the vector. */
+static uint32_t encode_hex(const flex_frame_msg_t *msg, uint32_t start, uint32_t *frame_words, uint32_t *pos, int *error)
+{
+	int is_last = flex_is_last_part(msg), length = (int)strlen(msg->message), headers, i, dpos;
+	flex_body_t body = { .bits = 0 };
+	char dbg[512];
 
-	/* Validate all characters are valid BCD */
-	for (i = 0; msg[i] != '\0'; i++) {
-		if (!is_valid_numeric_char(msg[i])) {
+	for (i = 0; i < length; i++) {
+		if (!is_valid_hex_char(msg->message[i])) {
 			*error = -FLEX_ERR_INVALID_MESSAGE;
 			return 0;
 		}
 	}
+	if (length > FLEX_MAX_CHARS_HEX)
+		length = FLEX_MAX_CHARS_HEX;
 
-	/* BCD packing — bit-by-bit, identical to encode_numeric_message() */
-	bit = FLEX_NUM_OVERHEAD_BITS;
-	for (i = 0; msg[i] != '\0'; i++) {
-		uint8_t nibble = flex_num_char_to_bcd(msg[i]);
-		for (b = 0; b < 4; b++) {
-			word_idx = bit / FLEX_BCH_DATA_BITS;
-			if (word_idx >= FLEX_MAX_MSG_WORDS_NUMERIC)
-				break;
-			if (nibble & (1 << b))
-				msg_words[word_idx] |= (1U << (bit % FLEX_BCH_DATA_BITS));
-			bit++;
-		}
-	}
+	flex_body_add(&body, flex_part_header(msg->fragment_index, is_last, msg->sequence_num, FLEX_HEX_HDR_K_BITS), FLEX_BCH_DATA_BITS);
+	if (flex_is_first_part(msg))
+		flex_body_add(&body, flex_hex_header2(msg, length), FLEX_BCH_DATA_BITS);
+	headers = flex_body_words(&body);
+	flex_body_add_hex(&body, msg->message, length);
+	if (is_last)
+		flex_body_terminate(&body, headers + flex_binary_data_words(msg->message, length, msg->blocking_length ? msg->blocking_length : 16, 1));
+	flex_body_set_k(&body, FLEX_HEX_HDR_K_BITS);
 
-	/* Pad with BCD space, remaining partial bits stay 0 */
-	word_idx = (bit > 0) ? (bit - 1) / FLEX_BCH_DATA_BITS : 0;
-	{
-		int end_bit = (word_idx + 1) * FLEX_BCH_DATA_BITS;
-		while (bit + 4 <= end_bit) {
-			for (b = 0; b < 4; b++) {
-				if (FLEX_NUM_BCD_SPACE & (1 << b))
-					msg_words[bit / FLEX_BCH_DATA_BITS] |=
-						(1U << (bit % FLEX_BCH_DATA_BITS));
-				bit++;
-			}
-		}
-	}
+	dpos = snprintf(dbg, sizeof(dbg), "TX: HEX body: start=%u words=%d data_idx=%d nibbles=%d:",
+			start, flex_body_words(&body), headers, length);
+	for (i = 0; i < flex_body_words(&body) && dpos < (int)sizeof(dbg) - 10; i++)
+		dpos += snprintf(dbg + dpos, sizeof(dbg) - dpos, " [%d]=0x%05X", i, body.words[i]);
+	LOGP(DFLEX, LOGL_INFO, "%s\n", dbg);
 
-	/* K checksum — identical to standard numeric */
-	k_bit = 0;
-	for (i = 0; i <= word_idx; i++) {
-		k_bit += (msg_words[i])       & 0xFF;
-		k_bit += (msg_words[i] >> 8)  & 0xFF;
-		k_bit += (msg_words[i] >> 16) & 0x1F;
-	}
-	k_bit &= 0xFF;
-	k_bit = (k_bit & 0x3F) + (k_bit >> 6);
-	k_bit = ~k_bit;
-	msg_words[0] |= FLEX_NUM_K54_FROM_K(k_bit);
-
-	LOGP(DFLEX, LOGL_DEBUG,
-	     "TX: Special numeric encoder: V=100, %d words, "
-	     "K=0x%02X (K5K4=%d%d K3-0=0x%X)\n",
-	     word_idx + 1, k_bit & 0x3F,
-	     (k_bit >> 5) & 1, (k_bit >> 4) & 1, k_bit & 0xF);
-
-	fwc = *fwc_p;
-	for (i = 0; i <= word_idx; i++)
-		frame_words[fwc++] = flex_encode_word(reverse_bits32(msg_words[i]));
-	*fwc_p = fwc;
-
-	return create_numeric_vector(msg_start, word_idx + 1, k_bit,
-				    FLEX_VECTOR_TYPE_SPECIAL_NUM);
-}
-
-/*
- * Numbered numeric message encoder (V=111).
- *
- * Extends the BCD encoding with a header in the first message word
- * (Fig. 3.10.1.1.2-1):
- *   bits 0-1:  K5,K4 (checksum overflow, same as standard numeric)
- *   bits 2-7:  N5-N0 message number (0-63)
- *   bit  8:    R0 retrieval flag
- *   bit  9:    S0 special format flag
- *   bits 10+:  BCD digit data (starting at bit offset 10)
- *
- * Max 40 BCD characters (8 words × 21 bits - 10 skip bits = 158 data bits
- * = 39.5 nibbles → 39 full nibbles + 2 leftover bits).  Single-frame only.
- */
-static uint32_t encode_numbered_numeric_message(uint32_t *frame_words,
-						const char *msg,
-						uint32_t msg_start,
-						uint32_t *fwc_p,
-						int msg_num, int r_flag,
-						int s_flag, int *error)
-{
-	uint32_t msg_words[FLEX_MAX_MSG_WORDS_NUMERIC] = {0};
-	int bit, word_idx, i, b;
-	uint32_t k_bit, fwc;
-	size_t len;
-
-	/* Max 39 characters for numbered numeric */
-	len = strlen(msg);
-	if (len > 39) {
-		*error = -FLEX_ERR_INVALID_MESSAGE;
-		return 0;
-	}
-
-	/* Validate all characters are valid BCD */
-	for (i = 0; msg[i] != '\0'; i++) {
-		if (!is_valid_numeric_char(msg[i])) {
-			*error = -FLEX_ERR_INVALID_MESSAGE;
-			return 0;
-		}
-	}
-
-	/* Encode header in first message word (after K5K4 bits 0-1):
-	 *   bits 2-7:  N5-N0 message number (FLEX_NUM_N_SHIFT/MASK)
-	 *   bit  8:    R0 retrieval flag (FLEX_NUM_R_SHIFT)
-	 *   bit  9:    S0 special format flag (FLEX_NUM_S_SHIFT) */
-	msg_words[0] |= ((uint32_t)(msg_num & FLEX_NUM_N_MASK) << FLEX_NUM_N_SHIFT);
-	if (r_flag)
-		msg_words[0] |= (1U << FLEX_NUM_R_SHIFT);
-	if (s_flag)
-		msg_words[0] |= (1U << FLEX_NUM_S_SHIFT);
-
-	/* BCD packing — bit-by-bit, starts after 10-bit header */
-	bit = FLEX_NUM_NUMBERED_SKIP_BITS;
-	for (i = 0; msg[i] != '\0'; i++) {
-		uint8_t nibble = flex_num_char_to_bcd(msg[i]);
-		for (b = 0; b < 4; b++) {
-			word_idx = bit / FLEX_BCH_DATA_BITS;
-			if (word_idx >= FLEX_MAX_MSG_WORDS_NUMERIC)
-				break;
-			if (nibble & (1 << b))
-				msg_words[word_idx] |= (1U << (bit % FLEX_BCH_DATA_BITS));
-			bit++;
-		}
-	}
-
-	/* Pad with BCD space, remaining partial bits stay 0 */
-	word_idx = (bit > 0) ? (bit - 1) / FLEX_BCH_DATA_BITS : 0;
-	{
-		int end_bit = (word_idx + 1) * FLEX_BCH_DATA_BITS;
-		while (bit + 4 <= end_bit) {
-			for (b = 0; b < 4; b++) {
-				if (FLEX_NUM_BCD_SPACE & (1 << b))
-					msg_words[bit / FLEX_BCH_DATA_BITS] |=
-						(1U << (bit % FLEX_BCH_DATA_BITS));
-				bit++;
-			}
-		}
-	}
-
-	/* K checksum over all message words including header bits */
-	k_bit = 0;
-	for (i = 0; i <= word_idx; i++) {
-		k_bit += (msg_words[i])       & 0xFF;
-		k_bit += (msg_words[i] >> 8)  & 0xFF;
-		k_bit += (msg_words[i] >> 16) & 0x1F;
-	}
-	k_bit &= 0xFF;
-	k_bit = (k_bit & 0x3F) + (k_bit >> 6);
-	k_bit = ~k_bit;
-	msg_words[0] |= FLEX_NUM_K54_FROM_K(k_bit);  /* K5K4 in bits 0-1 */
-
-	LOGP(DFLEX, LOGL_DEBUG,
-	     "TX: Numbered numeric encoder: V=111, N=%d S=%d R=%d, "
-	     "%d words, K=0x%02X (K5K4=%d%d K3-0=0x%X)\n",
-	     msg_num, s_flag, r_flag, word_idx + 1, k_bit & 0x3F,
-	     (k_bit >> 5) & 1, (k_bit >> 4) & 1, k_bit & 0xF);
-
-	fwc = *fwc_p;
-	for (i = 0; i <= word_idx; i++)
-		frame_words[fwc++] = flex_encode_word(reverse_bits32(msg_words[i]));
-	*fwc_p = fwc;
-
-	return create_numeric_vector(msg_start, word_idx + 1, k_bit,
-				    FLEX_VECTOR_TYPE_NUMBERED_NUM);
+	flex_body_write(&body, frame_words, pos);
+	return create_vector(FLEX_VECTOR_TYPE_HEX_BINARY, start, flex_body_words(&body));
 }
 
 /* ===== Message Type Detection ===== */
@@ -2193,347 +1602,6 @@ uint32_t flex_encode_oper_msg_address(uint32_t subtype_lsb)
 
 /* ===== Hex/Binary Vector and Message Encoding ===== */
 
-/*
- * Create a hex/binary vector word.
- *
- * The hex vector uses the same type code (011) as numeric but with
- * k-bits = 0110 to indicate hex/binary mode.
- * This distinguishes it from standard numeric vectors which use
- * different k-bit values.
- *
- * Bit layout (21-bit data word before BCH encoding):
- *   bits  4-6:  vector type (110 = 0x6, HEX/Binary)
- *   bits  7-13: message start word offset
- *   bits 14-20: message word count (7 bits)
- *
- * Previously this used type 0x3 (numeric) with k-bits=0110 to signal
- * hex mode.  Corrected to type 0x6 per the standard and reference
- * decoders (PDW MODE_BINARY=6, multimon-ng FLEX_PAGETYPE_BINARY=6).
- */
-static uint32_t create_hex_vector(uint32_t msg_start, uint32_t msg_words)
-{
-	uint32_t dw = 0;
-	dw |= (FLEX_VECTOR_TYPE_HEX_BINARY & FLEX_VEC_TYPE_MASK) << FLEX_VEC_TYPE_SHIFT;
-	dw |= (msg_start                   & FLEX_VEC_START_MASK) << FLEX_VEC_START_SHIFT;
-	dw |= (msg_words                   & FLEX_VEC_LEN_MASK)   << FLEX_VEC_LEN_SHIFT;
-
-	dw = flex_word_checksum(dw);
-	return flex_encode_word(reverse_bits32(dw));
-}
-
-/*
- * Validate that a character is a valid hexadecimal digit.
- * Returns 1 for 0-9, A-F, a-f; 0 otherwise.
- */
-static int is_valid_hex_char(char c)
-{
-	return (c >= '0' && c <= '9') ||
-	       (c >= 'A' && c <= 'F') ||
-	       (c >= 'a' && c <= 'f');
-}
-
-/*
- * Convert a hex character to its 4-bit nibble value.
- * Caller must ensure c is a valid hex character.
- */
-static uint8_t hex_char_to_nibble(char c)
-{
-	if (c >= '0' && c <= '9')
-		return (uint8_t)(c - '0');
-	if (c >= 'A' && c <= 'F')
-		return (uint8_t)(c - 'A' + 10);
-	/* a-f */
-	return (uint8_t)(c - 'a' + 10);
-}
-
-/*
- * Encode hex/binary message.
- *
- * Hex characters are converted to 4-bit nibbles and packed 5 per
- * 21-bit message word (5 × 4 = 20 bits used, 1 bit unused).
- *
- * Packing order within each word:
- *   bits  0-3:  nibble 0 (first hex char)
- *   bits  4-7:  nibble 1
- *   bits  8-11: nibble 2
- *   bits 12-15: nibble 3
- *   bits 16-19: nibble 4
- *   bit  20:    unused (0)
- *
- * Returns the encoded vector word.  Only body words are written to
- * frame_words starting at *fwc_p.
- *
- * On invalid input (non-hex characters), sets *error = -FLEX_ERR_INVALID_MESSAGE
- * and returns 0 without writing any words.
- */
-static uint32_t encode_hex_message(uint32_t *frame_words, const char *msg,
-			       uint32_t msg_start, uint32_t *fwc_p,
-			       int sequence_num,
-			       const void *config, int *error)
-{
-	uint32_t msg_words[FLEX_MAX_MSG_WORDS_HEX];
-	uint32_t fwc;
-	size_t len, i;
-	int word_idx, data_idx;
-	int frag_idx = 0, frag_total = 0;
-	int is_initial_frag;
-	uint32_t f_val, k_sum;
-	int c_val;
-
-	if (config) {
-		const struct flex_msg_config *cfg = config;
-		frag_idx = cfg->fragment_index;
-		frag_total = cfg->total_fragments;
-	}
-
-	is_initial_frag = (frag_total <= 1 || frag_idx == 0);
-	f_val = flex_fragment_number(frag_idx);
-	c_val = (frag_total > 1 && frag_idx < frag_total - 1) ? 1 : 0;
-
-	/* Validate all characters are hex */
-	len = strlen(msg);
-	for (i = 0; i < len; i++) {
-		if (!is_valid_hex_char(msg[i])) {
-			*error = -FLEX_ERR_INVALID_MESSAGE;
-			return 0;
-		}
-	}
-
-	if (len > FLEX_MAX_CHARS_HEX)
-		len = FLEX_MAX_CHARS_HEX;
-
-	/* Build message words array:
-	 *   word 0:     header1 (K/C/F/N — K filled last)
-	 *   word 1:     header2 (R/M/D/H/B/I/s/S — initial fragment only)
-	 *   word 2+:    data (5 hex digits per 21-bit word)
-	 * Continuation fragments skip header2, so data starts at word 1. */
-	memset(msg_words, 0, sizeof(msg_words));
-
-	/* Header word 1: C, F, N (K computed last).
-	 *
-	 * F: Message Fragment Number (2 bits, §3.10.1.2).
-	 *   F is a modulo 3 message fragment number which increments by 1
-	 *   for each of the consecutive fragments.  The first fragment
-	 *   starts with "11" and is incremented by 1 modulo 3 for each of
-	 *   the subsequent fragments (11, 00, 01, 10, 00, 01, 10, 00, ...).
-	 *   The state for "11" after the first fragment is skipped in order
-	 *   to prevent it from being mistaken as the first fragment of a
-	 *   non-consecutive message.
-	 *
-	 * C: Message Continued Flag (1 bit).
-	 *   The last fragment is indicated by resetting the Message
-	 *   Continued Flag (C) to 0.  C=1 means more fragments follow.
-	 *
-	 * N: Message Number (6 bits, 0-63).
-	 *   Identifies the fragment stream — same N across all fragments
-	 *   of one message. */
-	msg_words[0] = (f_val << FLEX_HEX_HDR_F_SHIFT);
-	if (c_val)
-		msg_words[0] |= FLEX_HEX_HDR_C_MASK;
-	if (sequence_num >= 0) {
-		uint32_t n = (uint32_t)(sequence_num % 64);
-		msg_words[0] |= (n << FLEX_HEX_HDR_N_SHIFT);
-	}
-
-	/* Header word 2: initial fragment only */
-	if (is_initial_frag) {
-		/* R=retrieval, M=mail_drop, D=0 (LTR), H=0,
-		 * B=blocking_length (bits/char), I=0, s=0, S=0 (signature) */
-		int b_field = 1; /* default B=0001 (1 bit/char) per spec */
-		if (config) {
-			const struct flex_msg_config *cfg = config;
-			b_field = cfg->blocking_length & 0xF;
-		}
-		msg_words[1] = 0;
-		msg_words[1] |= ((uint32_t)b_field << FLEX_HEX_HDR2_B_SHIFT);
-		if (sequence_num >= 0 && config) {
-			const struct flex_msg_config *cfg = config;
-			if (cfg->hex_r_flag)
-				msg_words[1] |= FLEX_HEX_HDR2_R_MASK;
-		}
-		if (config) {
-			const struct flex_msg_config *cfg = config;
-			if (cfg->mail_drop)
-				msg_words[1] |= FLEX_HEX_HDR2_M_MASK;
-		}
-		/* D: Display direction (§3.10.1.2) */
-		if (config) {
-			const struct flex_msg_config *cfg = config;
-			if (cfg->hex_display_rtl)
-				msg_words[1] |= FLEX_HEX_HDR2_D_MASK;
-		}
-		/* H: Header message flag (§3.10.1.2) */
-		if (config) {
-			const struct flex_msg_config *cfg = config;
-			if (cfg->hex_header_msg)
-				msg_words[1] |= FLEX_HEX_HDR2_H_MASK;
-		}
-		/* I: Status info field enabler (§3.10.1.2) */
-		if (config) {
-			const struct flex_msg_config *cfg = config;
-			if (cfg->hex_status_info)
-				msg_words[1] |= FLEX_HEX_HDR2_I_MASK;
-		}
-		data_idx = 2;
-
-		/* Log blocking length and data metrics */
-		{
-			int bl = b_field ? b_field : 16;
-			int data_bits = (int)len * 4;
-			int blocks = (bl > 0) ? (data_bits + bl - 1) / bl : 0;
-			const struct flex_msg_config *cfg = config;
-			LOGP(DFLEX, LOGL_DEBUG,
-			     "TX: HEX/Binary encoder: B=%d (%d bits/char), "
-			     "D=%d H=%d I=%d, "
-			     "data=%d bits, %d blocks\n",
-			     b_field, bl,
-			     cfg ? cfg->hex_display_rtl : 0,
-			     cfg ? cfg->hex_header_msg : 0,
-			     cfg ? cfg->hex_status_info : 0,
-			     data_bits, blocks);
-		}
-	} else {
-		data_idx = 1;
-	}
-
-	/* Pack hex nibbles as a continuous bit stream across 21-bit words.
-	 * Per standard Fig 3.10.1.2-1, data bits fill all 21 bits of each
-	 * word with nibble boundaries crossing word boundaries freely.
-	 *
-	 * Termination (Section 3.10.1.2): remaining bits after the last
-	 * data nibble are filled with the inverse of the last data bit.
-	 * If the last nibble is all-0 or all-1, an extra word of inverse
-	 * fill is appended. */
-	{
-		int bit = data_idx * FLEX_BCH_DATA_BITS;
-		int b;
-
-		for (i = 0; i < len; i++) {
-			uint8_t nibble = hex_char_to_nibble(msg[i]);
-			for (b = 0; b < 4; b++) {
-				int wi = bit / FLEX_BCH_DATA_BITS;
-				if (wi >= FLEX_MAX_MSG_WORDS_HEX)
-					break;
-				if (nibble & (1 << b))
-					msg_words[wi] |= (1U << (bit % FLEX_BCH_DATA_BITS));
-				bit++;
-			}
-		}
-
-		word_idx = (bit > 0) ? (bit - 1) / FLEX_BCH_DATA_BITS : data_idx;
-
-		/* Termination (3.10.1.2): a fragment that is not the last is
-		 * packed full and carries neither fill nor padding.  In the
-		 * last fragment, data ending mid-word is followed by fill, the
-		 * inverse of the last data bit; data ending exactly at a word
-		 * end gets a padding word of that inverse bit only when the
-		 * last character (B bits) is uniform. */
-		if (bit > data_idx * FLEX_BCH_DATA_BITS) {
-			int last_data_bit = (msg_words[(bit - 1) / FLEX_BCH_DATA_BITS]
-					     >> ((bit - 1) % FLEX_BCH_DATA_BITS)) & 1;
-			uint32_t fill_bit = last_data_bit ? 0 : 1;
-			int remainder = bit % FLEX_BCH_DATA_BITS;
-
-			if (remainder != 0 && c_val == 0) {
-				/* Data ends mid-word: fill remaining bits */
-				int end_bit = (word_idx + 1) * FLEX_BCH_DATA_BITS;
-				for (b = bit; b < end_bit; b++) {
-					if (fill_bit)
-						msg_words[b / FLEX_BCH_DATA_BITS] |=
-							(1U << (b % FLEX_BCH_DATA_BITS));
-				}
-			}
-			word_idx++;
-
-			if (c_val == 0 && remainder == 0 &&
-			    word_idx < FLEX_MAX_MSG_WORDS_HEX) {
-				int blk = (config && ((const struct flex_msg_config *)config)->blocking_length) ?
-					((const struct flex_msg_config *)config)->blocking_length : 16;
-				int nbits = (int)len * 4;
-				int uniform = 1, k;
-
-				if (blk > nbits)
-					blk = nbits;
-				for (k = nbits - blk + 1; k < nbits; k++) {
-					int v1 = (hex_char_to_nibble(msg[k / 4]) >> (k % 4)) & 1;
-					int v0 = (hex_char_to_nibble(msg[(nbits - blk) / 4]) >>
-						  ((nbits - blk) % 4)) & 1;
-					if (v1 != v0)
-						uniform = 0;
-				}
-				if (uniform) {
-					uint32_t extra = 0;
-					if (fill_bit)
-						for (b = 0; b < 21; b++)
-							extra |= (1U << b);
-					msg_words[word_idx] = extra;
-					word_idx++;
-				}
-			}
-		}
-	}
-
-	/* S: 8-bit message signature (header2 bits 13-20).
-	 * Only present on initial fragment.
-	 *
-	 * Per spec: "Signature is defined as the 1's complement of binary
-	 * sum for the entire message (including all fragments) for every
-	 * 8 bits, beginning with the first 8 bits which follow directly
-	 * after the Signature Field.  The 8 LSB of the result is
-	 * transmitted as the Message Signature."
-	 *
-	 * For a single-fragment message, the data words start at index 2
-	 * (after hdr1 and hdr2).  We sum every 8 bits of the raw data
-	 * words (excluding termination fill bits in the last word).
-	 * Termination bits are NOT included in the calculation.
-	 *
-	 * The bit stream is taken from the data words only (not headers),
-	 * packed as a flat bit sequence: word[data_idx] bits 0-20, then
-	 * word[data_idx+1] bits 0-20, etc.  We group these into 8-bit
-	 * chunks and sum them, then take the 1's complement (8-bit). */
-	if (is_initial_frag) {
-		/* Use precomputed whole-message signature.
-		 * Always set by flex_msg_create or flex_encode_frame. */
-		if (config) {
-			const struct flex_msg_config *cfg = config;
-			msg_words[1] |= (cfg->precomputed_sig & 0xFF) << FLEX_HEX_HDR2_S_SHIFT;
-		}
-	}
-
-	/* K: 12-bit fragment checksum.
-	 * 1's complement of binary sum of all information bits in the
-	 * fragment, taken as three groups per word: bits 0-7, 8-15, 16-20.
-	 * Same algorithm as alpha but 12-bit mask.
-	 * Computed last since it covers all other fields including S. */
-	k_sum = 0;
-	for (i = 0; i < (size_t)word_idx; i++) {
-		k_sum += msg_words[i] & 0xFFU;
-		k_sum += (msg_words[i] >> 8) & 0xFFU;
-		k_sum += (msg_words[i] >> 16) & 0x1FU;
-	}
-	msg_words[0] |= (~k_sum) & FLEX_HEX_HDR_K_MASK;
-
-	/* Write encoded body words to frame (vector word returned to caller).
-	 * For long addresses,
-	 * body[0] is placed at Vy in the Vector Field by the caller. */
-	fwc = *fwc_p;
-	{
-		char dbg[512];
-		int dpos = 0;
-		dpos += snprintf(dbg + dpos, sizeof(dbg) - dpos,
-				 "TX: HEX body: start=%u words=%d data_idx=%d nibbles=%d:",
-				 msg_start, word_idx, data_idx, (int)len);
-		for (i = 0; i < (size_t)word_idx && dpos < (int)sizeof(dbg) - 10; i++)
-			dpos += snprintf(dbg + dpos, sizeof(dbg) - dpos,
-					 " [%d]=0x%05X", (int)i, msg_words[i] & FLEX_DATA_MASK);
-		LOGP(DFLEX, LOGL_INFO, "%s\n", dbg);
-	}
-	for (i = 0; i < (size_t)word_idx; i++)
-		frame_words[fwc++] = flex_encode_word(reverse_bits32(msg_words[i]));
-	*fwc_p = fwc;
-
-	return create_hex_vector(msg_start, word_idx);
-}
 
 /*
  * Create a short instruction vector word.
@@ -2635,174 +1703,47 @@ int flex_binary_data_words(const char *data, int len, int blocking, int last_fra
 	return words;
 }
 
-/*
- * Estimate the number of message body words for a given message type and content.
- * Used in the first pass to determine if a message fits in the remaining frame capacity.
- *
- * Returns the number of 21-bit message body words (excluding the vector word).
- * Returns -1 on error (invalid message content for the given type).
- */
+/* Words of the body of a message, -1 if it cannot be sent.  It is known before the encoding, to see what fits in the frame. */
 static int estimate_msg_words(const flex_frame_msg_t *msg)
 {
-	size_t len;
+	int is_last = flex_is_last_part(msg), length, bits, words;
+
+	/* these have only a vector */
+	if (msg->msg_type == FLEX_FRAME_MSG_TYPE_TONE || msg->msg_type == FLEX_FRAME_MSG_TYPE_INSTRUCTION ||
+	    msg->msg_type == FLEX_FRAME_MSG_TYPE_SHORT)
+		return 0;
+	if (!msg->message || !msg->message[0])
+		return -1;
+	length = (msg->message_length > 0) ? msg->message_length : (int)strlen(msg->message);
 
 	switch (msg->msg_type) {
-	case FLEX_FRAME_MSG_TYPE_TONE:
-		return 0; /* vector word only */
-
-	case FLEX_FRAME_MSG_TYPE_INSTRUCTION:
-		return 0; /* vector word only */
-
-	case FLEX_FRAME_MSG_TYPE_SHORT:
-		return 0; /* vector word only */
-
 	case FLEX_FRAME_MSG_TYPE_ALPHA:
-		if (!msg->message || !msg->message[0])
+		if (length > FLEX_MAX_CHARS_ALPHA)
 			return -1;
-		len = (msg->message_length > 0)
-			? (size_t)msg->message_length
-			: strlen(msg->message);
-
-		if (len > FLEX_MAX_CHARS_ALPHA)
-			return -1;
-		/*
-		 * Alpha packing: word 0 = header (frag flags + checksum).
-		 *
-		 * Initial fragment (F=11) or unfragmented:
-		 *   Word 1 holds signature (bits 0-6) + 2 chars (bits 7-13, 14-20).
-		 *   Subsequent words hold 3 chars each (shifts 0, 7, 14).
-		 *   Total = 1 (header) + ceil((len + 2) / 3).
-		 *   The +2 accounts for the signature slot eating one char position.
-		 *
-		 * Continuation fragment (F≠11):
-		 *   No signature field — all 3 char slots available from word 1.
-		 *   Total = 1 (header) + ceil(len / 3).
-		 */
-		{
-			int is_continuation = (msg->total_fragments > 1 &&
-					       msg->fragment_index > 0);
-			if (is_continuation)
-				return 1 + (int)((len + 2) / 3);
-			else
-				return 1 + (int)((len + 2 + 2) / 3);
-		}
-
-	case FLEX_FRAME_MSG_TYPE_NUMERIC:
-		if (!msg->message || !msg->message[0])
-			return -1;
-		len = (msg->message_length > 0)
-			? (size_t)msg->message_length
-			: strlen(msg->message);
-		if (len > FLEX_MAX_CHARS_NUMERIC)
-			return -1;
-		/*
-		 * Numeric packing: 4-bit nibbles, 5 per 21-bit word.
-		 * First 2 bits reserved for checksum, so first word holds
-		 * floor((21-2)/4) = 4 nibbles effectively, but the encoder
-		 * packs continuously. Total = ceil((len * 4 + 2) / 21).
-		 * Simplified: ceil((len + 1) / 5) works for small counts,
-		 * but the encoder caps at FLEX_MAX_MSG_WORDS_NUMERIC (8).
-		 */
-		{
-			int bits_needed = (int)len * 4 + 2;
-			int words = (bits_needed + 20) / 21;
-			if (words > FLEX_MAX_MSG_WORDS_NUMERIC)
-				words = FLEX_MAX_MSG_WORDS_NUMERIC;
-			if (words < 1)
-				words = 1;
-			return words;
-		}
-
+		/* the first part also has room for the signature and an ETX */
+		return 1 + (length + (flex_is_first_part(msg) ? 4 : 2)) / 3;
 	case FLEX_FRAME_MSG_TYPE_HEX:
-		if (!msg->message || !msg->message[0])
+		if (length > FLEX_MAX_CHARS_HEX)
 			return -1;
-		len = (msg->message_length > 0)
-			? (size_t)msg->message_length
-			: strlen(msg->message);
-		if (len > FLEX_MAX_CHARS_HEX)
-			return -1;
-		/* Hex packing: the data bits (4 per digit) fill all 21 bits of
-		 * the data words.  Header words: hdr1 (always) + hdr2 (initial
-		 * fragment only). */
-		{
-			int is_continuation = (msg->total_fragments > 1 &&
-					       msg->fragment_index > 0);
-			int hdr_words = is_continuation ? 1 : 2;
-			int is_last_frag = (msg->total_fragments <= 1 ||
-					    msg->fragment_index == msg->total_fragments - 1);
-
-			return hdr_words + flex_binary_data_words(msg->message, (int)len,
-				msg->blocking_length ? msg->blocking_length : 16,
-				is_last_frag);
-		}
-
+		return (flex_is_first_part(msg) ? 2 : 1) +
+			flex_binary_data_words(msg->message, length, msg->blocking_length ? msg->blocking_length : 16, is_last);
 	case FLEX_FRAME_MSG_TYPE_SECURE:
-		if (!msg->message || !msg->message[0])
-			return -1;
-		len = (msg->message_length > 0)
-			? (size_t)msg->message_length
-			: strlen(msg->message);
-		if (msg->secure_encoding == 1) {
-			/* Binary encoding: same estimation as hex */
-			if (len > FLEX_MAX_CHARS_HEX)
+		if (msg->secure_encoding == FLEX_SEC_ENC_BINARY) {
+			if (length > FLEX_MAX_CHARS_HEX)
 				return -1;
-			{
-				/* One header word in every fragment (Fig. 3.10.1.4-1);
-				 * characters of 1 bit */
-				int is_last_frag = (msg->total_fragments <= 1 ||
-						    msg->fragment_index == msg->total_fragments - 1);
-
-				return 1 + flex_binary_data_words(msg->message, (int)len, 1,
-								  is_last_frag);
-			}
-		} else {
-			/* Alpha encoding: same estimation as alpha */
-			if (len > FLEX_MAX_CHARS_ALPHA)
-				return -1;
-			{
-				/* no signature slot in secure alphanumeric */
-				return 1 + (int)((len + 2) / 3);
-			}
+			return 1 + flex_binary_data_words(msg->message, length, 1, is_last);
 		}
-
+		if (length > FLEX_MAX_CHARS_ALPHA)
+			return -1;
+		return 1 + (length + 2) / 3;
+	case FLEX_FRAME_MSG_TYPE_NUMERIC:
 	case FLEX_FRAME_MSG_TYPE_SPECIAL_NUM:
-		if (!msg->message || !msg->message[0])
-			return -1;
-		len = (msg->message_length > 0)
-			? (size_t)msg->message_length
-			: strlen(msg->message);
-		if (len > FLEX_MAX_CHARS_NUMERIC)
-			return -1;
-		/* Same as standard numeric: ceil((len*4+2)/21) */
-		{
-			int bits_needed = (int)len * 4 + 2;
-			int words = (bits_needed + 20) / 21;
-			if (words > FLEX_MAX_MSG_WORDS_NUMERIC)
-				words = FLEX_MAX_MSG_WORDS_NUMERIC;
-			if (words < 1)
-				words = 1;
-			return words;
-		}
-
 	case FLEX_FRAME_MSG_TYPE_NUMBERED_NUM:
-		if (!msg->message || !msg->message[0])
+		if (length > ((msg->msg_type == FLEX_FRAME_MSG_TYPE_NUMBERED_NUM) ? FLEX_MAX_CHARS_NUMBERED : FLEX_MAX_CHARS_NUMERIC))
 			return -1;
-		len = (msg->message_length > 0)
-			? (size_t)msg->message_length
-			: strlen(msg->message);
-		if (len > 39)
-			return -1;
-		/* ceil((len*4+10)/21) — 10-bit header (K5K4 + N + R + S) */
-		{
-			int bits_needed = (int)len * 4 + FLEX_NUM_NUMBERED_SKIP_BITS;
-			int words = (bits_needed + 20) / 21;
-			if (words > FLEX_MAX_MSG_WORDS_NUMERIC)
-				words = FLEX_MAX_MSG_WORDS_NUMERIC;
-			if (words < 1)
-				words = 1;
-			return words;
-		}
-
+		bits = length * 4 + ((msg->msg_type == FLEX_FRAME_MSG_TYPE_NUMBERED_NUM) ? FLEX_NUM_NUMBERED_SKIP_BITS : FLEX_NUM_OVERHEAD_BITS);
+		words = (bits + FLEX_BCH_DATA_BITS - 1) / FLEX_BCH_DATA_BITS;
+		return (words > FLEX_MAX_MSG_WORDS_NUMERIC) ? FLEX_MAX_MSG_WORDS_NUMERIC : words;
 	default:
 		return -1;
 	}
@@ -3498,39 +2439,21 @@ static uint32_t flex_encode_short(const flex_frame_msg_t *msg, int is_long, uint
 /* Encode a message.  start is the word where its body begins in the frame.  Returns the vector. */
 static uint32_t flex_encode_body(const flex_frame_msg_t *msg, int is_long, uint32_t start, uint32_t *body, uint32_t *body_count, int *error)
 {
-	struct flex_msg_config cfg;
-
-	memset(&cfg, 0, sizeof(cfg));
-	cfg.fragment_index = msg->fragment_index;
-	cfg.total_fragments = msg->total_fragments;
-	cfg.mail_drop = msg->mail_drop;
-	cfg.blocking_length = msg->blocking_length;
-	cfg.hex_display_rtl = msg->hex_display_rtl;
-	cfg.hex_header_msg = msg->hex_header_msg;
-	cfg.hex_status_info = msg->hex_status_info;
-	cfg.alpha_r_flag = msg->alpha_r_flag;
-	cfg.hex_r_flag = msg->hex_r_flag;
-	cfg.precomputed_sig = msg->precomputed_sig;
-
 	switch (msg->msg_type) {
 	case FLEX_FRAME_MSG_TYPE_ALPHA:
-		return encode_alpha_message(body, msg->message, start, body_count, msg->sequence_num, &cfg);
+		return encode_alpha(msg, start, body, body_count);
 	case FLEX_FRAME_MSG_TYPE_NUMERIC:
-		return encode_numeric_message(body, msg->message, start, body_count, NULL);
+	case FLEX_FRAME_MSG_TYPE_SPECIAL_NUM:
+	case FLEX_FRAME_MSG_TYPE_NUMBERED_NUM:
+		return encode_numeric(msg, start, body, body_count, error);
 	case FLEX_FRAME_MSG_TYPE_HEX:
-		return encode_hex_message(body, msg->message, start, body_count, msg->sequence_num, &cfg, error);
+		return encode_hex(msg, start, body, body_count, error);
 	case FLEX_FRAME_MSG_TYPE_INSTRUCTION:
 		return encode_instruction_message(msg->message, error);
 	case FLEX_FRAME_MSG_TYPE_SHORT:
 		return flex_encode_short(msg, is_long, body, body_count, error);
 	case FLEX_FRAME_MSG_TYPE_SECURE:
-		return encode_secure_message(body, msg->message, start, body_count, msg->sequence_num, &cfg,
-					     msg->secure_subtype, msg->secure_encoding, error);
-	case FLEX_FRAME_MSG_TYPE_SPECIAL_NUM:
-		return encode_special_numeric_message(body, msg->message, start, body_count, error);
-	case FLEX_FRAME_MSG_TYPE_NUMBERED_NUM:
-		return encode_numbered_numeric_message(body, msg->message, start, body_count,
-						       msg->numbered_msgnum, msg->numbered_r, msg->numbered_s, error);
+		return encode_secure(msg, start, body, body_count, error);
 	default:
 		*error = -FLEX_ERR_INVALID_MESSAGE;
 		return 0;
@@ -4346,7 +3269,7 @@ size_t flex_generate_pocsag_idle(uint8_t *buffer, size_t buffer_size)
 /*
  * NOTE: create_numbered_alpha_vector() removed — dead code.
  * Message number (N) and retrieval flag (R) encoding is handled
- * directly in encode_alpha_message() with correct bit positions
+ * directly in encode_alpha() with correct bit positions
  * per the standard:
  *   bits 13-18: N (6-bit message number, 0-63)
  *   bit  19:    R (message retrieval flag)
