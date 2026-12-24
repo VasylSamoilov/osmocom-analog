@@ -2021,7 +2021,7 @@ typedef struct rds_encoder {
 	int		ps_dyn_repeat;		/* Repeats per PS value before advancing */
 	int		ps_dyn_repeat_count;	/* Current repeat counter */
 	int		ps_dyn_ps_cycles;	/* Completed PS cycles (4 segments = 1 cycle) */
-	char		ps_dyn_static_ps[9];	/* Saved static PS for restore on stop */
+	char		ps_dyn_static_ps[9];	/* The static PS, RDS-encoded, while dynamic PS is active */
 	char		ps_dyn_delimiter;	/* Page delimiter char (default '|', 0 = '|') */
 	
 	/* Word-step mode: pre-computed word boundaries */
@@ -2328,6 +2328,12 @@ void rds_enc_set_dynamic_ps(rds_encoder_t *rds, const char *text,
  * Call rds_enc_set_ps() afterwards to set a new static PS.
  */
 void rds_enc_clear_dynamic_ps(rds_encoder_t *rds);
+
+/* Stop dynamic PS and send the static PS again */
+void rds_enc_end_dynamic_ps(rds_encoder_t *rds);
+
+/* The static PS (RDS-encoded, 8 characters), also while dynamic PS is active */
+void rds_enc_get_static_ps(const rds_encoder_t *rds, char *ps, size_t len);
 
 /**
  * Check if dynamic PS is currently active.

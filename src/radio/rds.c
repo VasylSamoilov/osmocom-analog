@@ -4727,6 +4727,7 @@ int rds_encoder_init(rds_encoder_t *rds, double samplerate, uint16_t pi,
 		if (len > 8) len = 8;
 		memcpy(rds->ps, ps, len);
 	}
+	memcpy(rds->ps_dyn_static_ps, rds->ps, sizeof(rds->ps_dyn_static_ps));
 	
 	/* Set RadioText (pad with spaces to fill full 64 chars) */
 	memset(rds->rt, ' ', 64);
@@ -5831,6 +5832,7 @@ void rds_enc_set_ps(rds_encoder_t *rds, const char *ps)
 	/* Convert UTF-8 to RDS encoding */
 	int warn = 0;
 	rds_encode_text(ps, (uint8_t *)rds->ps, 8, &warn);
+	memcpy(rds->ps_dyn_static_ps, rds->ps, sizeof(rds->ps_dyn_static_ps));
 	
 	/* Reset PS segment for fresh transmission */
 	rds->ps_segment = 0;
@@ -5845,6 +5847,7 @@ void rds_enc_clear_ps(rds_encoder_t *rds)
 {
 	memset(rds->ps, ' ', 8);
 	rds->ps[8] = '\0';
+	memcpy(rds->ps_dyn_static_ps, rds->ps, sizeof(rds->ps_dyn_static_ps));
 	rds->ps_segment = 0;
 	
 	LOGP(DRADIO, LOGL_INFO, "RDS: PS cleared\n");
@@ -6272,6 +6275,7 @@ void rds_enc_set_dynamic_ps(rds_encoder_t *rds, const char *text,
 				/* Single page - just set as static PS */
 				memcpy(rds->ps, rds->ps_dyn_pages[0], 8);
 				rds->ps[8] = '\0';
+				memcpy(rds->ps_dyn_static_ps, rds->ps, sizeof(rds->ps_dyn_static_ps));
 			}
 			return;
 		}
@@ -6415,6 +6419,20 @@ void rds_enc_clear_dynamic_ps(rds_encoder_t *rds)
 		rds->ps_dyn_enabled = 0;
 		LOGP(DRADIO, LOGL_INFO, "RDS DPS: Dynamic PS stopped. Current PS frozen.\n");
 	}
+}
+
+void rds_enc_end_dynamic_ps(rds_encoder_t *rds)
+{
+	if (!rds->ps_dyn_enabled)
+		return;
+	rds_enc_clear_dynamic_ps(rds);
+	memcpy(rds->ps, rds->ps_dyn_static_ps, sizeof(rds->ps));
+	rds->ps_segment = 0;
+}
+
+void rds_enc_get_static_ps(const rds_encoder_t *rds, char *ps, size_t len)
+{
+	snprintf(ps, len, "%s", rds->ps_dyn_static_ps);
 }
 
 int rds_enc_get_dynamic_ps_active(const rds_encoder_t *rds)

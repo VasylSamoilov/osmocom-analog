@@ -114,7 +114,7 @@ static const char *get(const char *addr)
 	p = strstr(answer, "\"value\":");
 	if (!p)
 		return "";
-	len = strcspn(p + 8, ",}\n");
+	len = (p[8] == '"') ? strcspn(p + 9, "\"\n") + 2 : strcspn(p + 8, ",}\n");
 	snprintf(value, sizeof(value), "%.*s", (int)len, p + 8);
 	return value;
 }
@@ -340,6 +340,63 @@ static void test_broadcast(void)
 	   && refused(set("tx/ch0/rds.ps", "\"\343\203\251\""), "EINVAL") && refused(set("tx/ch0/rds.pty", "32"), "ERANGE")
 	   && refused(set("tx/ch0/rds.clock_offset", "1.25"), "EINVAL"), "values that cannot be sent are refused");
 	check(!strcmp(get("tx/ch0/rds.pi"), "\"D3C2\"") && !strcmp(get("tx/ch0/rds.pty"), "11"), "and change nothing");
+
+	/* frequencies and item as the receiver decodes them */
+	check(!strcmp(get("tx/ch0/rds.af"), "\"\"") || ok(set("tx/ch0/rds.af", "\"\"")), "no frequencies");
+	check(ok(set("tx/ch0/rds.af", "\"98.5, 101.2 LF225\"")) && !strcmp(get("tx/ch0/rds.af"), "\"98.5,101.2,LF225\""), "alternative frequencies");
+	check(ok(set("tx/ch0/rds.item", "\"24 18:30\"")) && !strcmp(get("tx/ch0/rds.item"), "\"24 18:30\""), "the programme item");
+	on_air(12.0, 0.0);
+	{
+		uint16_t f[3] = { 0 };
+		uint8_t type[3] = { 0 };
+		int i;
+
+		for (i = 0; i < 3; i++)
+			rds_dec_get_af_a_freq(&rx.rds_dec, i, &f[i], &type[i]);
+		check(rds_dec_get_af_a_count(&rx.rds_dec) == 3 && f[0] == 985 && f[1] == 1012 && f[2] == 225 && type[2] == RDS_AF_FREQ_LF, "the frequencies arrive");
+	}
+	check(rx.rds_dec.pin_day == 24 && rx.rds_dec.pin_hour == 18 && rx.rds_dec.pin_minute == 30, "the item arrives");
+	check(ok(set("tx/ch0/rds.af", "\"T98.5,101.2,R103.4;T101.2,98.5\"")) && !strcmp(get("tx/ch0/rds.af"), "\"T98.5,101.2,R103.4;T101.2,98.5\""), "lists of frequencies");
+	on_air(12.0, 0.0);
+	{
+		const rds_af_method_b_dec_t *b = &rx.rds_dec.af_method_b_dec;
+		int i, lists = 0;
+
+		for (i = 0; i < b->history_count; i++) {
+			const rds_af_method_b_history_t *h = &b->history[i];
+
+			if (h->tuning_freq == 985 && h->received_count == 2 && h->af_freq[0] == 1012 && !h->af_is_regional[0] && h->af_freq[1] == 1034 && h->af_is_regional[1])
+				lists |= 1;
+			if (h->tuning_freq == 1012 && h->received_count == 1 && h->af_freq[0] == 985 && !h->af_is_regional[0])
+				lists |= 2;
+		}
+		check(lists == 3, "both lists arrive");
+	}
+	check(refused(set("tx/ch0/rds.af", "\"98.5,120\""), "EINVAL") && refused(set("tx/ch0/rds.af", "\"nan\""), "EINVAL") && refused(set("tx/ch0/rds.af", "\"LF154\""), "EINVAL")
+	   && refused(set("tx/ch0/rds.af", "\"T98.5\""), "EINVAL") && refused(set("tx/ch0/rds.af", "\"98.5;101.2\""), "EINVAL")
+	   && !strcmp(get("tx/ch0/rds.af"), "\"T98.5,101.2,R103.4;T101.2,98.5\""), "frequencies that cannot be sent are refused, the others stay");
+	check(refused(set("tx/ch0/rds.item", "\"32 10:00\""), "EINVAL") && refused(set("tx/ch0/rds.item", "\"1 10:0x\""), "EINVAL"), "no such day or time");
+	check(ok(set("tx/ch0/rds.af", "\"\"")) && !strcmp(get("tx/ch0/rds.af"), "\"\"") && ok(set("tx/ch0/rds.item", "\"\"")) && !strcmp(get("tx/ch0/rds.item"), "\"\""), "none again");
+
+	/* a running name */
+	check(refused(set("tx/ch0/rds.run_text", "\"SHORT\""), "EINVAL"), "a text that fits is refused as a running one");
+	check(ok(ask("{\"op\":\"set\",\"addr\":\"sdr/tx/ch0/rds\",\"values\":{\"run_text\":\"HOT HITS|R\u00e4dio 7|98.5\",\"run_mode\":\"page\",\"run_repeat\":3}}"))
+	   && !strcmp(get("tx/ch0/rds.dynamic_ps"), "true") && !strcmp(get("tx/ch0/rds.ps_now"), "\"HOT HITS\""), "pages in the service name");
+	check(!strncmp(get("tx/ch0/rds.ps"), "\"R\303\244dio 7", 9), "the name itself is still known");
+	{
+		int i, seen = 0;
+
+		for (i = 0; i < 60; i++) {
+			on_air(0.25, 0.0);
+			seen |= !strncmp(get("rx/ch0/rds.ps"), "\"HOT HITS", 9) ? 1 : !strncmp(get("rx/ch0/rds.ps"), "\"98.5", 5) ? 2 : 0;
+		}
+		check(seen == 3, "the pages arrive");
+	}
+	check(refused(set("tx/ch0/rds.run_text", "\"HOT HITS|too long a page\""), "EINVAL") && !strcmp(get("tx/ch0/rds.dynamic_ps"), "true"), "a page that does not fit");
+	check(ok(set("tx/ch0/rds.pty", "12")) && !strcmp(get("tx/ch0/rds.dynamic_ps"), "true"), "another setting leaves it running");
+	check(ok(set("tx/ch0/rds.run_text", "\"\"")) && !strcmp(get("tx/ch0/rds.dynamic_ps"), "false") && !strncmp(get("tx/ch0/rds.ps_now"), "\"R\303\244dio 7", 9), "ended, the name is back");
+	check(ok(ask("{\"op\":\"set\",\"addr\":\"sdr/tx/ch0/rds\",\"values\":{\"run_text\":\"NOW PLAYING\",\"run_mode\":\"scroll\"}}")) && ok(set("tx/ch0/rds.ps", "\"RADIO 8\""))
+	   && !strcmp(get("tx/ch0/rds.dynamic_ps"), "false") && !strcmp(get("tx/ch0/rds.run_text"), "\"\""), "another name ends it too");
 	stop();
 }
 

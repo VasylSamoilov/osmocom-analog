@@ -826,8 +826,14 @@ static const control_action_t keying_actions[] = {
  * transmission: RDS
  */
 
+#define RDS_RUN_MAX	128	/* characters of a running name: at most 32 pages of whole words */
+
+static const char *const rds_run_modes[] = { "scroll", "word", "page", NULL };	/* as rds_dynamic_ps_mode_t */
+
 typedef struct rds_tx_cfg {
 	char	pi[8], ps[33], ptyn[33], text[257], ecc[8];
+	char	run_text[256], item[16], af[800];
+	int	run_mode, run_repeat;
 	int	pty, tp, ta, music, language;
 	int	stereo, artificial_head, compressed, dynamic_pty;
 	int	clock;
@@ -835,6 +841,7 @@ typedef struct rds_tx_cfg {
 } rds_tx_cfg_t;
 
 typedef struct rds_tx_status {
+	char	ps_now[33];
 	int	dynamic_ps, text_flag;
 } rds_tx_status_t;
 
@@ -850,7 +857,15 @@ typedef struct rds_tx_status {
 static const setting_t rds_tx_settings[] = {
 	RDS_TEXT(pi, "programme identification, 4 hexadecimal digits"),
 	RDS_TEXT(ps, "programme service name, 8 characters"),
+	RDS_TEXT(run_text, "a longer text that runs through the service name (not in the standard, radio text is meant for that); empty: ps is sent"),
+	{ .name = "run_mode", .type = SETTING_ENUM, .offset = offsetof(rds_tx_cfg_t, run_mode), .choices = rds_run_modes, .range = SETTING_REFUSE,
+	  .apply = SETTING_LIVE, .help = "by one character, by whole words, or pages of 8 characters separated by |" },
+	{ .name = "run_repeat", .type = SETTING_INT, .offset = offsetof(rds_tx_cfg_t, run_repeat), .min = 1, .max = 50, .range = SETTING_REFUSE,
+	  .apply = SETTING_LIVE, .help = "how often each step is sent; below 3 receivers may miss some" },
 	RDS_TEXT(text, "radio text, 64 characters; empty: none"),
+	RDS_TEXT(af, "alternative frequencies, MHz (LF, MF: kHz): 98.5,101.2,LF225; or lists for one tuned frequency each: "
+		     "T98.5,101.2,R103.4;T101.2,98.5 (R: regional programme); empty: none"),
+	RDS_TEXT(item, "programme item number, the planned start: day hour:minute (24 18:30); empty: none"),
 	RDS_INT(pty, 31, "programme type"),
 	RDS_TEXT(ptyn, "name of the programme type, 8 characters; empty: none"),
 	RDS_BOOL(tp, "a programme with traffic announcements"),
@@ -869,6 +884,7 @@ static const setting_t rds_tx_settings[] = {
 };
 
 static const control_field_t rds_tx_fields[] = {
+	FIELD(rds_tx_status_t, ps_now, CONTROL_STRING, NULL, "the service name that is sent now"),
 	FIELD(rds_tx_status_t, dynamic_ps, CONTROL_BOOL, NULL, "a longer text runs through the service name; setting ps ends it"),
 	FIELD(rds_tx_status_t, text_flag, CONTROL_INT, NULL, "text A/B flag, it changes with each new text"),
 	{ .name = NULL }
@@ -884,6 +900,87 @@ static void rds_get_name(const char *name, char *out, size_t size)
 		out[len - 1] = '\0';
 }
 
+/* The frequencies in the form that the setting af takes */
+static void rds_get_af(const rds_encoder_t *enc, char *out, size_t size)
+{
+	size_t n = 0;
+	int i, j;
+
+	out[0] = '\0';
+	for (i = 0; rds_enc_af_get_method(enc) == 2 && i < enc->af_method_b.list_count && n < size; i++) {
+		const rds_af_method_b_list_t *l = &enc->af_method_b.lists[i];
+
+		n += snprintf(out + n, size - n, "%sT%.1f", i ? ";" : "", l->tuning_freq / 10.0);
+		for (j = 0; j < l->af_count && n < size; j++)
+			n += snprintf(out + n, size - n, ",%s%.1f", l->af_is_regional[j] ? "R" : "", l->af_freq[j] / 10.0);
+	}
+	if (rds_enc_af_get_method(enc) == 1) {
+		const rds_af_method_a_t *l = &enc->af_method_a;
+
+		for (i = 0; i < l->vhf_count && n < size; i++)
+			n += snprintf(out + n, size - n, "%s%.1f", i ? "," : "", l->vhf_freq[i] / 10.0);
+		for (j = 0; j < l->lf_mf_count && n < size; j++)
+			n += snprintf(out + n, size - n, "%s%s%d", (i || j) ? "," : "", (l->lf_mf_type[j] == RDS_AF_FREQ_LF) ? "LF" : "MF", l->lf_mf_freq[j]);
+	}
+}
+
+/* Take the frequencies, or with enc NULL only look whether they can be sent */
+static int rds_set_af(rds_encoder_t *enc, const char *text, char *why, size_t len)
+{
+	char copy[sizeof(((rds_tx_cfg_t *)0)->af)], *list, *next;
+	rds_af_method_a_t a;
+	rds_af_method_b_list_t b;
+	int i, n = 0;
+
+	snprintf(why, len, "af: a list like 98.5,101.2,LF225 (at most 25) or T98.5,101.2,R103.4;T101.2,98.5 (at most 8 lists of 12), 87.6 .. 107.9 MHz");
+	if (enc)
+		rds_enc_af_clear(enc);
+	if (!text[0])
+		return 0;
+	if (strspn(text, "0123456789., ;TtRrLlMmFf") != strlen(text))
+		return -EINVAL;
+	if (!strpbrk(text, "Tt;")) {
+		if (strlen(text) > 250 || rds_af_method_a_parse(text, &a) < 0 || !a.slot_count)
+			return -EINVAL;
+		for (i = 0; i < a.lf_mf_count; i++) {
+			int khz = a.lf_mf_freq[i];
+
+			/* the grids of the frequency codes; MF of ITU region 2 has its own */
+			if ((a.lf_mf_type[i] == RDS_AF_FREQ_LF) ? (khz - 153) % 9 : a.mf_region2 ? (khz < 540 || khz % 10) : (khz > 1602 || (khz - 531) % 9)) {
+				snprintf(why, len, "af: %d kHz is not on the grid of LF and MF: 9 kHz from 153 and 531, or 10 kHz from 540", khz);
+				return -EINVAL;
+			}
+		}
+		return enc ? rds_enc_af_set_method_a(enc, text) : 0;
+	}
+	snprintf(copy, sizeof(copy), "%s", text);
+	for (list = strtok_r(copy, ";", &next); list; list = strtok_r(NULL, ";", &next)) {
+		if (++n > RDS_AF_METHOD_B_MAX_LISTS || strlen(list) > 250 || rds_af_method_b_parse(list, &b) < 0 || !b.af_count)
+			return -EINVAL;
+		if (enc)
+			rds_enc_af_method_b_add(enc, list);
+	}
+	return n ? 0 : -EINVAL;
+}
+
+static void rds_get_item(const rds_encoder_t *enc, char *out, size_t size)
+{
+	uint8_t day, hour, minute;
+
+	rds_enc_get_pin(enc, &day, &hour, &minute);
+	out[0] = '\0';
+	if (day)
+		snprintf(out, size, "%02d %02d:%02d", day, hour, minute);
+}
+
+static int rds_check_item(const char *text, int *day, int *hour, int *minute)
+{
+	int end = 0;
+
+	return (sscanf(text, "%2d %2d:%2d%n", day, hour, minute, &end) == 3 && !text[end]
+	     && *day >= 1 && *day <= 31 && *hour >= 0 && *hour <= 23 && *minute >= 0 && *minute <= 59) ? 0 : -EINVAL;
+}
+
 static void rds_tx_get_cfg(void *obj, void *cfg)
 {
 	const rds_encoder_t *enc = &radio_of(obj)->rds_enc;
@@ -891,8 +988,13 @@ static void rds_tx_get_cfg(void *obj, void *cfg)
 	char text[65];
 
 	snprintf(c->pi, sizeof(c->pi), "%04X", rds_enc_get_pi(enc));
-	rds_enc_get_ps(enc, text, sizeof(text));
+	rds_enc_get_static_ps(enc, text, sizeof(text));
 	rds_get_name(text, c->ps, sizeof(c->ps));
+	rds_enc_get_dynamic_ps_text(enc, c->run_text, sizeof(c->run_text));
+	c->run_mode = enc->ps_dyn_mode;
+	c->run_repeat = enc->ps_dyn_repeat ? enc->ps_dyn_repeat : RDS_DPS_REPEAT_NORMAL;
+	rds_get_af(enc, c->af, sizeof(c->af));
+	rds_get_item(enc, c->item, sizeof(c->item));
 	rds_enc_get_ptyn(enc, text, sizeof(text));
 	rds_get_name(text, c->ptyn, sizeof(c->ptyn));
 	rds_enc_get_rt(enc, text, sizeof(text));
@@ -926,6 +1028,48 @@ static int rds_check_text(const char *name, const char *text, int max, char *why
 	return 0;
 }
 
+/* A text that is too long for the name itself, and pages that fit */
+static int rds_check_run(const char *text, int mode, char *why, size_t len)
+{
+	char copy[256], *page, *next;
+	uint8_t code[258];
+	int n, from = 0, pages = 0, rc;
+
+	rc = rds_check_text("run_text", text, RDS_RUN_MAX, why, len);
+	if (rc < 0)
+		return rc;
+	if (mode == RDS_DPS_PAGE) {
+		snprintf(copy, sizeof(copy), "%s", text);
+		for (page = strtok_r(copy, "|", &next); page; page = strtok_r(NULL, "|", &next)) {
+			pages++;
+			while (*page == ' ')
+				page++;
+			n = rds_encode_text(page, code, sizeof(code), NULL);
+			while (n > 0 && code[n - 1] == ' ')
+				n--;
+			if (n > 8) {
+				snprintf(why, len, "run_text: a page has more than 8 characters");
+				return -EINVAL;
+			}
+		}
+		if (pages < 2 || pages > 32) {
+			snprintf(why, len, "run_text: 2 to 32 pages, separated by |");
+			return -EINVAL;
+		}
+		return 0;
+	}
+	n = rds_encode_text(text, code, sizeof(code), NULL);
+	while (n > 0 && code[n - 1] == ' ')
+		n--;
+	while (from < n && code[from] == ' ')
+		from++;
+	if (n - from <= 8) {
+		snprintf(why, len, "run_text: it fits into ps");
+		return -EINVAL;
+	}
+	return 0;
+}
+
 /* Exactly so many hexadecimal digits, -1 if not */
 static int rds_hex(const char *text, size_t digits)
 {
@@ -940,8 +1084,11 @@ static int rds_tx_apply(void *obj, const void *cfg, char *why, size_t len)
 	const rds_tx_cfg_t *c = cfg;
 	int pi = rds_hex(c->pi, 4), ecc = c->ecc[0] ? rds_hex(c->ecc, 2) : 0, rc;
 	rds_tx_cfg_t old;
+	int day, hour, minute, run;
+	char unused[8];
 
 	rds_tx_get_cfg(obj, &old);
+	run = strcmp(c->run_text, old.run_text) || c->run_mode != old.run_mode || c->run_repeat != old.run_repeat;
 	if (pi < 0) {
 		snprintf(why, len, "pi: 4 hexadecimal digits");
 		return -EINVAL;
@@ -959,6 +1106,17 @@ static int rds_tx_apply(void *obj, const void *cfg, char *why, size_t len)
 		rc = rds_check_text("ptyn", c->ptyn, 8, why, len);
 	if (rc == 0 && strcmp(c->text, old.text))
 		rc = rds_check_text("text", c->text, 64, why, len);
+	if (rc == 0 && run && c->run_text[0])
+		rc = rds_check_run(c->run_text, c->run_mode, why, len);
+	if (rc == 0 && c->item[0] && strcmp(c->item, old.item) && rds_check_item(c->item, &day, &hour, &minute) < 0) {
+		snprintf(why, len, "item: day hour:minute, like 24 18:30");
+		rc = -EINVAL;
+	}
+	if (rc == 0 && strcmp(c->af, old.af)) {
+		rc = rds_set_af(NULL, c->af, why, len);
+		if (rc == 0)
+			why[0] = '\0';
+	}
 	if (rc < 0)
 		return rc;
 
@@ -966,6 +1124,21 @@ static int rds_tx_apply(void *obj, const void *cfg, char *why, size_t len)
 	if (strcmp(c->ps, old.ps)) {
 		rds_enc_clear_dynamic_ps(enc);
 		rds_enc_set_ps(enc, c->ps);
+	}
+	if (run) {
+		rds_enc_end_dynamic_ps(enc);
+		enc->ps_dyn_mode = c->run_mode;
+		enc->ps_dyn_repeat = c->run_repeat;
+		if (c->run_text[0])
+			rds_enc_set_dynamic_ps(enc, c->run_text, c->run_mode, c->run_repeat, 0);
+	}
+	if (strcmp(c->af, old.af))
+		rds_set_af(enc, c->af, unused, sizeof(unused));
+	if (strcmp(c->item, old.item)) {
+		if (c->item[0])
+			rds_enc_set_pin(enc, day, hour, minute);
+		else
+			rds_enc_clear_pin(enc);
 	}
 	if (strcmp(c->ptyn, old.ptyn)) {
 		if (c->ptyn[0])
@@ -997,6 +1170,7 @@ static void rds_tx_get_status(void *obj, void *status)
 	const rds_encoder_t *enc = &radio_of(obj)->rds_enc;
 	rds_tx_status_t *s = status;
 
+	rds_get_name(enc->ps, s->ps_now, sizeof(s->ps_now));
 	s->dynamic_ps = rds_enc_get_dynamic_ps_active(enc);
 	s->text_flag = rds_enc_get_rt_ab(enc);
 }

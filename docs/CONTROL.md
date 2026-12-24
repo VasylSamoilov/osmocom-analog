@@ -107,7 +107,7 @@ only its stations. `osmo-sdr-backend` also has:
 | `sdr/rx/ch<n>/record` | a recording of each received message |
 | `sdr/rx/ch<n>/rds` | RDS received: PI, name, text, programme type, errors |
 | `sdr/rx/ch<n>/sca<k>`, `sdr/tx/ch<n>/sca<k>` | a subcarrier; its settings are the same ones on both sides |
-| `sdr/tx/ch<n>/rds` | RDS sent: PI, name, text, programme type, flags, country, clock; the text is UTF-8, characters that RDS does not have are refused |
+| `sdr/tx/ch<n>/rds` | RDS sent: PI, name, text, programme type, flags, country, clock, alternative frequencies (`af`), programme item (`item`), and a longer text that runs through the name (`run_text`, `run_mode`, `run_repeat`; `ps_now` is what is sent); the text is UTF-8, characters that RDS does not have are refused |
 | `sdr/tx/ch<n>/modulation` | what limits the modulation: samples held down by the limiter, its least gain, samples cut by the clipper and in the multiplex; stream `mpx` (FM): what the modulator gets, in Hz |
 | `sdr/tx/ch<n>/keying` | when the transmitter is on; `key`, `unkey`, `play`, `schedule`, `clear` |
 
