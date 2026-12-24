@@ -878,8 +878,8 @@ int flex_page_system(int to, enum flex_msg_type type, char method, const char *t
 		snprintf(why, why_len, "the queue is full");
 		return -EBUSY;
 	}
-	msg->speed = 1600;
-	msg->modulation_type = FLEX_MOD_2FSK;
+	msg->speed = (flex->fixed_speed != -1) ? flex->fixed_speed : 1600;
+	msg->modulation_type = (flex->fixed_speed != -1) ? flex->fixed_mod_type : FLEX_MOD_2FSK;
 	msg->priority = 1;
 	msg->numbered_r = 0;	/* R=0 (STD-43A 3.9.2) */
 	msg->sysmsg_method = method;

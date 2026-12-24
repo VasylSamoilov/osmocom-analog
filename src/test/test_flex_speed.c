@@ -99,6 +99,12 @@ int main(void)
 	check_group("1234567 1234569", "hex", "xyz", 0, 0);
 	check_sysmsg(1.0);
 	check_sysmsg(-1.0);
+	/* the transmitter is locked to one speed */
+	flex.fixed_speed = 6400;
+	flex.fixed_mod_type = FLEX_MOD_4FSK;
+	check_sysmsg(1.0);
+	fails += !(flex.msg_list && flex.msg_list->speed == 6400 && flex.msg_list->modulation_type == FLEX_MOD_4FSK);
+	printf("%s  at the speed of the transmitter\n", (flex.msg_list && flex.msg_list->speed == 6400) ? "ok  " : "FAIL");
 
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;
