@@ -2446,394 +2446,157 @@ static inline void queue_comma(gsc_t *gsc, int bits, uint8_t polarity)
 	}
 }
 
-/* Forward declaration: queue_interleaved_tones is defined after queue_batch */
-static int queue_interleaved_tones(gsc_t *gsc, int preamble_index, double polarity, int max_tones);
-
-/* Non-battery-saver mode encoder (S2.5).
- *
- * Uses a simple 75 Hz square wave preamble (1,1,0,0 pattern) for >=1.25s
- * instead of coded preamble. No start code. Address pairs follow directly.
- * This is the original Golay format (pre-GSC, in service since 1973).
- * Higher throughput but no battery saving groups.
- *
- * Layout: [75 Hz preamble >= 752 bits] [address pair 121 bits] [data blocks...]
- */
-static int queue_batch_nbs(gsc_t *gsc, const char *address, enum gsc_msg_type type, const char *message, double polarity)
+/* A comma and two Golay words with 1 bit between them, 121 bits */
+static void queue_words(gsc_t *gsc, uint16_t word1, int inverted1, uint16_t word2, int inverted2)
 {
-	uint16_t word1, word2;
-	int function;
 	uint32_t golay;
-	uint16_t bch[8];
-	uint8_t msg[12], digit, shifted, contbit, checksum;
-	int preamble;
-	int i, j, k;
-	int rc;
 
-	queue_reset(gsc);
-
-	if (!address || strlen(address) != 8) {
-		LOGP(DGOLAY, LOGL_NOTICE, "Invalid functional address '%s' size. Only 6 digits, / and the address number are allowed.\n", address);
-		return -EINVAL;
-	}
-
-	rc = encode_address(address, &preamble, &word1, &word2);
-	if (rc < 0)
-		return rc;
-
-	function = address_function(address);
-	if (function < 0) {
-		LOGP(DGOLAY, LOGL_NOTICE, "Illegal address number in address '%s'.\n", address);
-		return -EINVAL;
-	}
-
-	LOGP(DGOLAY, LOGL_INFO, "NBS mode: coding %s for functional address '%s'.\n",
-		type == TYPE_ALPHA ? "alpha" :
-		type == TYPE_NUMERIC ? "numeric" :
-		type == TYPE_VOICE ? "voice" : "tone-only", address);
-
-	/* S2.5: 75 Hz preamble = 1,1,0,0 pattern at the 300 bit/s word rate
-	 * (Rep. 900-2 p13), i.e. 1,1,1,1,0,0,0,0 at 600 baud, for at least
-	 * 1.25 s = 750 bits. Use 752 bits (94 x 8). Only after transmitter
-	 * turn-on: "Following the simple 75 Hz preamble, any number of
-	 * consecutive paging calls may be transmitted." */
-	if (gsc->tx_keyed)
-		LOGP(DGOLAY, LOGL_DEBUG, "Transmitter on: no NBS preamble.\n");
-	else
-		LOGP(DGOLAY, LOGL_DEBUG, "Encoding 75 Hz NBS preamble (752 bits).\n");
-	for (i = 0; !gsc->tx_keyed && i < 94; i++) {
-		queue_bit(gsc, 1);
-		queue_bit(gsc, 1);
-		queue_bit(gsc, 1);
-		queue_bit(gsc, 1);
-		queue_bit(gsc, 0);
-		queue_bit(gsc, 0);
-		queue_bit(gsc, 0);
-		queue_bit(gsc, 0);
-	}
-
-	/* No start code in NBS mode - address follows directly */
-
-	/* Encode address */
-	LOGP(DGOLAY, LOGL_DEBUG, "Encoding address words '%d' and '%d'.\n", word1, word2);
-	golay = calc_golay(word1);
-	if (function & 0x2)
-		golay ^= 0x7fffff;
+	golay = calc_golay(word1) ^ (inverted1 ? 0x7fffff : 0);
 	queue_comma(gsc, 28, golay & 1);
 	queue_dup(gsc, golay, 23);
-	golay = calc_golay(word2);
-	if (function & 0x1)
-		golay ^= 0x7fffff;
+	golay = calc_golay(word2) ^ (inverted2 ? 0x7fffff : 0);
 	queue_bit(gsc, (golay & 1) ^ 1);
 	queue_dup(gsc, golay, 23);
-
-	/* Encode message (same as queue_batch) */
-	switch (type) {
-	case TYPE_ALPHA:
-		LOGP(DGOLAY, LOGL_DEBUG, "Encoding %d alphanumeric digits.\n", (int)strlen(message));
-		for (i = 0; i == 0 || *message; i++) {
-			if (i == MAX_ADB) {
-				LOGP(DGOLAY, LOGL_NOTICE, "Message overflows %d characters, cropping.\n", MAX_ADB * 8);
-				break;
-			}
-			for (j = 0; *message && j < 8; j++)
-				msg[j] = encode_alpha(&message);
-			while (j < 8)
-				msg[j++] = 0x3e;
-			bch[0] = calc_bch((msg[0] | (msg[1] << 6)) & 0x7f);
-			bch[1] = calc_bch(((msg[1] >> 1) | (msg[2] << 5)) & 0x7f);
-			bch[2] = calc_bch(((msg[2] >> 2) | (msg[3] << 4)) & 0x7f);
-			bch[3] = calc_bch(((msg[3] >> 3) | (msg[4] << 3)) & 0x7f);
-			bch[4] = calc_bch(((msg[4] >> 4) | (msg[5] << 2)) & 0x7f);
-			bch[5] = calc_bch(((msg[5] >> 5) | (msg[6] << 1)) & 0x7f);
-			contbit = (*message && i + 1 < MAX_ADB) ? 1 : 0;
-			bch[6] = calc_bch((contbit << 6) | msg[7]);
-			checksum = bch[0] + bch[1] + bch[2] + bch[3] + bch[4] + bch[5] + bch[6];
-			bch[7] = calc_bch(checksum & 0x7f);
-			queue_bit(gsc, (bch[0] & 1) ^ 1);
-			for (j = 0; j < 15; j++)
-				for (k = 0; k < 8; k++)
-					queue_bit(gsc, (bch[k] >> j) & 1);
-		}
-		break;
-	case TYPE_NUMERIC:
-		LOGP(DGOLAY, LOGL_DEBUG, "Encoding %d numeric digits.\n", (int)strlen(message));
-		shifted = 0;
-		for (i = 0; i == 0 || *message; i++) {
-			if (i == MAX_NDB) {
-				LOGP(DGOLAY, LOGL_NOTICE, "Message overflows %d characters, cropping.\n", MAX_NDB * 12);
-				break;
-			}
-			for (j = 0; *message && j < 12; j++) {
-				if (shifted) {
-					digit = shifted & 0xf;
-					shifted = 0;
-				} else
-					digit = encode_numeric(*message);
-				if (digit > 0xf) {
-					shifted = digit;
-					msg[j] = digit >> 4;
-				} else {
-					msg[j] = digit;
-					message++;
-				}
-			}
-			while (j < 12)
-				msg[j++] = 0xa;
-			bch[0] = calc_bch((msg[0] | (msg[1] << 4)) & 0x7f);
-			bch[1] = calc_bch(((msg[1] >> 3) | (msg[2] << 1) | (msg[3] << 5)) & 0x7f);
-			bch[2] = calc_bch(((msg[3] >> 2) | (msg[4] << 2) | (msg[5] << 6)) & 0x7f);
-			bch[3] = calc_bch(((msg[5] >> 1) | (msg[6] << 3)) & 0x7f);
-			bch[4] = calc_bch((msg[7] | (msg[8] << 4)) & 0x7f);
-			bch[5] = calc_bch(((msg[8] >> 3) | (msg[9] << 1) | (msg[10] << 5)) & 0x7f);
-			contbit = (*message && i + 1 < MAX_NDB) ? 1 : 0;
-			bch[6] = calc_bch((contbit << 6) | (msg[10] >> 2) | (msg[11] << 2));
-			checksum = bch[0] + bch[1] + bch[2] + bch[3] + bch[4] + bch[5] + bch[6];
-			bch[7] = calc_bch(checksum & 0x7f);
-			queue_bit(gsc, (bch[0] & 1) ^ 1);
-			for (j = 0; j < 15; j++)
-				for (k = 0; k < 8; k++)
-					queue_bit(gsc, (bch[k] >> j) & 1);
-		}
-		break;
-	case TYPE_VOICE:
-		memcpy(gsc->wave_tx_filename, message, MIN(sizeof(gsc->wave_tx_filename) - 1, strlen(message) + 1));
-		gsc->bit_ac = gsc->bit_num;
-		LOGP(DGOLAY, LOGL_DEBUG, "Encoding activation code.\n");
-		golay = calc_golay(activation_code);
-		queue_comma(gsc, 28, golay & 1);
-		queue_dup(gsc, golay, 23);
-		golay ^= 0x7fffff;
-		queue_bit(gsc, (golay & 1) ^ 1);
-		queue_dup(gsc, golay, 23);
-		{
-			double msg_polarity = (polarity != 0.0) ? polarity : gsc->fsk_polarity;
-			queue_interleaved_tones(gsc, preamble, msg_polarity, 8);
-		}
-		break;
-	default:
-		/* Tone-only: the address alone (S2.5: "only the pager addresses
-		 * need to be transmitted for tone only paging") */
-		LOGP(DGOLAY, LOGL_DEBUG, "Tone-only: address only.\n");
-		break;
-	}
-
-	if (gsc->bit_overflow) {
-		LOGP(DGOLAY, LOGL_ERROR, "NBS bit stream (%d bits) overflows buffer (%d bits).\n", gsc->bit_num, (int)sizeof(gsc->bit));
-		return -EOVERFLOW;
-	}
-
-	if (gsc->protocol_dump)
-		dump_bitstream(gsc, address);
-
-	return 0;
 }
 
-static int queue_batch(gsc_t *gsc, const char *address, enum gsc_msg_type type, const char *message, double polarity)
+/* The coded preamble, 18 times the word of the index; inverted for a batch */
+static void queue_preamble(gsc_t *gsc, int index, int inverted)
 {
-	int preamble;
-	uint16_t word1, word2;
-	int function;
-	uint32_t golay;
-	uint16_t bch[8];
-	uint8_t msg[12], digit, shifted, contbit, checksum;
-	int i, j, k;
-	int rc;
+	uint32_t golay = calc_golay(preamble_values[index]) ^ (inverted ? 0x7fffff : 0);
+	int i;
 
-	queue_reset(gsc);
-
-	/* check address length */
-	if (!address || strlen(address) != 8) {
-		LOGP(DGOLAY, LOGL_NOTICE, "Invalid functional address '%s' size. Only 6 digits, / and the address number are allowed.\n", address);
-		return -EINVAL;
-	}
-
-	/* calculate address */
-	rc = encode_address(address, &preamble, &word1, &word2);
-	if (rc < 0)
-		return rc;
-
-	/* function of the address number */
-	function = address_function(address);
-	if (function < 0) {
-		LOGP(DGOLAY, LOGL_NOTICE, "Illegal address number in address '%s'.\n", address);
-		return -EINVAL;
-	}
-
-	switch (type) {
-	case TYPE_ALPHA:
-	case TYPE_NUMERIC:
-		LOGP(DGOLAY, LOGL_INFO, "Coding text message for functional address '%s' and message '%s'.\n", address, message);
-		break;
-	case TYPE_VOICE:
-		LOGP(DGOLAY, LOGL_INFO, "Coding voice message for functional address %s with wave file '%s'.\n", address, message);
-		break;
-	default:
-		LOGP(DGOLAY, LOGL_INFO, "Coding tone only message for functional address %s.\n", address);
-	}
-
-	/* encode preamble and store */
-	LOGP(DGOLAY, LOGL_DEBUG, "Encoding preamble '%d'.\n", preamble);
-	golay = calc_golay(preamble_values[preamble]);
+	LOGP(DGOLAY, LOGL_DEBUG, "Encoding %spreamble '%d'.\n", inverted ? "inverted " : "", index);
 	queue_comma(gsc, 28, golay & 1);
-	for (i = 0; i < 18; i++) {
+	for (i = 0; i < 18; i++)
 		queue_dup(gsc, golay, 23);
-	}
+}
 
-	/* encode start code and store */
+/* The preamble of the non-battery-saver mode: a 75 Hz square wave of at least 1.25 s, here 752 bits (S2.5) */
+static void queue_nbs_preamble(gsc_t *gsc)
+{
+	int i;
+
+	LOGP(DGOLAY, LOGL_DEBUG, "Encoding 75 Hz NBS preamble (752 bits).\n");
+	for (i = 0; i < 752; i++)
+		queue_bit(gsc, !(i & 4));
+}
+
+static void queue_start_code(gsc_t *gsc)
+{
 	LOGP(DGOLAY, LOGL_DEBUG, "Encoding start code.\n");
-	golay = calc_golay(start_code);
-	queue_comma(gsc, 28, golay & 1);
-	queue_dup(gsc, golay, 23);
-	golay ^= 0x7fffff;
-	queue_bit(gsc, (golay & 1) ^ 1);
-	queue_dup(gsc, golay, 23);
-
-	/* encode address and store */
-	LOGP(DGOLAY, LOGL_DEBUG, "Encoding address words '%d' and '%d'.\n", word1, word2);
-	golay = calc_golay(word1);
-	if (function & 0x2)
-		golay ^= 0x7fffff;
-	queue_comma(gsc, 28, golay & 1);
-	queue_dup(gsc, golay, 23);
-	golay = calc_golay(word2);
-	if (function & 0x1)
-		golay ^= 0x7fffff;
-	queue_bit(gsc, (golay & 1) ^ 1);
-	queue_dup(gsc, golay, 23);
-
-	/* encode message */
-	switch (type) {
-	case TYPE_ALPHA:
-		LOGP(DGOLAY, LOGL_DEBUG, "Encoding %d alphanumeric digits.\n", (int)strlen(message));
-		for (i = 0; i == 0 || *message; i++) {
-			if (i == MAX_ADB) {
-				LOGP(DGOLAY, LOGL_NOTICE, "Message overflows %d characters, cropping message.\n", MAX_ADB * 8);
-				break;
-			}
-			for (j = 0; *message && j < 8; j++) {
-				msg[j] = encode_alpha(&message);
-			}
-			/* fill empty characters with NULL */
-			while (j < 8)
-				msg[j++] = 0x3e;
-			/* 8 characters + continue-bit */
-			bch[0] = calc_bch((msg[0] | (msg[1] << 6)) & 0x7f);
-			bch[1] = calc_bch(((msg[1] >> 1) | (msg[2] << 5)) & 0x7f);
-			bch[2] = calc_bch(((msg[2] >> 2) | (msg[3] << 4)) & 0x7f);
-			bch[3] = calc_bch(((msg[3] >> 3) | (msg[4] << 3)) & 0x7f);
-			bch[4] = calc_bch(((msg[4] >> 4) | (msg[5] << 2)) & 0x7f);
-			bch[5] = calc_bch(((msg[5] >> 5) | (msg[6] << 1)) & 0x7f);
-			if (*message && i + 1 < MAX_ADB)
-				contbit = 1;
-			else
-				contbit = 0;
-			bch[6] = calc_bch((contbit << 6) | msg[7]);
-			/* checksum */
-			checksum = bch[0] + bch[1] + bch[2] + bch[3] + bch[4] + bch[5] + bch[6];
-			bch[7] = calc_bch(checksum & 0x7f);
-			/* store comma bit */
-			queue_bit(gsc, (bch[0] & 1) ^ 1); // inverted first bit
-			/* store interleaved bits */
-			for (j = 0; j < 15; j++) {
-				for (k = 0; k < 8; k++)
-					queue_bit(gsc, (bch[k] >> j) & 1);
-			}
-		}
-		break;
-	case TYPE_NUMERIC:
-		LOGP(DGOLAY, LOGL_DEBUG, "Encoding %d numeric digits.\n", (int)strlen(message));
-		shifted = 0;
-		for (i = 0; i == 0 || *message; i++) {
-			if (i == MAX_NDB) {
-				LOGP(DGOLAY, LOGL_NOTICE, "Message overflows %d characters, cropping message.\n", MAX_NDB * 12);
-				break;
-			}
-			for (j = 0; *message && j < 12; j++) {
-				/* get next digit or shifted digit */
-				if (shifted) {
-					digit = shifted & 0xf;
-					shifted = 0;
-				} else
-					digit = encode_numeric(*message);
-				/* if digit is extended, use the shifted code and later the digit itself */
-				if (digit > 0xf) {
-					shifted = digit;
-					msg[j] = digit >> 4;
-				} else {
-					msg[j] = digit;
-					message++;
-				}
-			}
-			/* fill empty digits with NULL */
-			while (j < 12)
-				msg[j++] = 0xa;
-			/* 8 digits + continue-bit */
-			bch[0] = calc_bch((msg[0] | (msg[1] << 4)) & 0x7f);
-			bch[1] = calc_bch(((msg[1] >> 3) | (msg[2] << 1) | (msg[3] << 5)) & 0x7f);
-			bch[2] = calc_bch(((msg[3] >> 2) | (msg[4] << 2) | (msg[5] << 6)) & 0x7f);
-			bch[3] = calc_bch(((msg[5] >> 1) | (msg[6] << 3)) & 0x7f);
-			bch[4] = calc_bch((msg[7] | (msg[8] << 4)) & 0x7f);
-			bch[5] = calc_bch(((msg[8] >> 3) | (msg[9] << 1) | (msg[10] << 5)) & 0x7f);
-			if (*message && i + 1 < MAX_NDB)
-				contbit = 1;
-			else
-				contbit = 0;
-			bch[6] = calc_bch((contbit << 6) | (msg[10] >> 2) | (msg[11] << 2));
-			/* checksum */
-			checksum = bch[0] + bch[1] + bch[2] + bch[3] + bch[4] + bch[5] + bch[6];
-			bch[7] = calc_bch(checksum & 0x7f);
-			/* store comma bit */
-			queue_bit(gsc, (bch[0] & 1) ^ 1); // inverted first bit
-			/* store interleaved bits */
-			for (j = 0; j < 15; j++) {
-				for (k = 0; k < 8; k++)
-					queue_bit(gsc, (bch[k] >> j) & 1);
-			}
-		}
-		break;
-	case TYPE_VOICE:
-		/* store wave file name */
-		memcpy(gsc->wave_tx_filename, message, MIN(sizeof(gsc->wave_tx_filename) - 1, strlen(message) + 1));
-		/* store bit number for activation code. this is used to play the AC again after voice message. */
-		gsc->bit_ac = gsc->bit_num;
-		/* encode activation code and store */
-		LOGP(DGOLAY, LOGL_DEBUG, "Encoding activation code.\n");
-		golay = calc_golay(activation_code);
-		queue_comma(gsc, 28, golay & 1);
-		queue_dup(gsc, golay, 23);
-		golay ^= 0x7fffff;
-		queue_bit(gsc, (golay & 1) ^ 1);
-		queue_dup(gsc, golay, 23);
-		/* Interleave tone-only addresses during the alert period */
-		{
-			double msg_polarity = (polarity != 0.0) ? polarity : gsc->fsk_polarity;
-			queue_interleaved_tones(gsc, preamble, msg_polarity, 8);
-		}
-		break;
-	default:
-		/* Tone-only: the address alone, the next transmission may follow
-		 * at once (Motorola GSC manual, Figure 6-2, individual mode) */
-		LOGP(DGOLAY, LOGL_DEBUG, "Tone-only: address only.\n");
-		break;
-	}
-
-	/* check overflow */
-	if (gsc->bit_overflow) {
-		LOGP(DGOLAY, LOGL_ERROR, "Bit stream (%d bits) overflows bit buffer size (%d bits), please fix!\n", gsc->bit_num, (int)sizeof(gsc->bit));
-		return -EOVERFLOW;
-	}
-
-	if (gsc->protocol_dump)
-		dump_bitstream(gsc, address);
-
-	return 0;
+	queue_words(gsc, start_code, 0, start_code, 1);
 }
 
-/* Called during voice page encoding, after activation code.
- * Interleaves up to max_tones tone-only addresses into the 1.92s alert period.
- * Only tone-only messages matching the voice message's preamble index AND polarity are eligible.
- * Each address pair (W1, W2) takes ~0.202s at 600 baud.
- * Returns the number of tone-only addresses interleaved. */
+/* Words of an address. The address number is sent by inverted words: 2 = word 2, 3 = word 1, 4 = both. */
+struct address_words {
+	int		preamble;	/* index of the preamble */
+	uint16_t	word1, word2;
+	int		function;	/* address number - 1 */
+};
+
+static int get_address_words(const char *address, struct address_words *words)
+{
+	words->function = address_function(address);
+	if (words->function < 0) {
+		LOGP(DGOLAY, LOGL_NOTICE, "Invalid address '%s': 6 digits, / and the address number 1-4 are needed.\n", address);
+		return -EINVAL;
+	}
+	return encode_address(address, &words->preamble, &words->word1, &words->word2);
+}
+
+static void queue_address(gsc_t *gsc, const struct address_words *words)
+{
+	LOGP(DGOLAY, LOGL_DEBUG, "Encoding address words '%d' and '%d'.\n", words->word1, words->word2);
+	queue_words(gsc, words->word1, words->function & 0x2, words->word2, words->function & 0x1);
+}
+
+/* A data block: 7 words of 7 bits and the block check character as interleaved BCH words after 1 bit, 121 bits */
+static void queue_block(gsc_t *gsc, const uint8_t d[7])
+{
+	uint16_t bch[8];
+	uint8_t check = 0;
+	int j, k;
+
+	for (k = 0; k < 7; k++) {
+		bch[k] = calc_bch(d[k] & 0x7f);
+		check += bch[k];
+	}
+	bch[7] = calc_bch(check & 0x7f);
+	queue_bit(gsc, (bch[0] & 1) ^ 1);
+	for (j = 0; j < 15; j++) {
+		for (k = 0; k < 8; k++)
+			queue_bit(gsc, (bch[k] >> j) & 1);
+	}
+}
+
+/* The data blocks of an alphanumeric message, 8 characters of 6 bits in each. The top bit of the last word tells that a further
+ * block follows. */
+static void queue_alpha(gsc_t *gsc, const char *message)
+{
+	uint8_t ch[8], d[7];
+	int block, j;
+
+	LOGP(DGOLAY, LOGL_DEBUG, "Encoding %d alphanumeric digits.\n", (int)strlen(message));
+	for (block = 1; ; block++) {
+		for (j = 0; j < 8; j++)
+			ch[j] = *message ? encode_alpha(&message) : 0x3e;
+		d[0] = ch[0] | (ch[1] << 6);
+		d[1] = (ch[1] >> 1) | (ch[2] << 5);
+		d[2] = (ch[2] >> 2) | (ch[3] << 4);
+		d[3] = (ch[3] >> 3) | (ch[4] << 3);
+		d[4] = (ch[4] >> 4) | (ch[5] << 2);
+		d[5] = (ch[5] >> 5) | (ch[6] << 1);
+		d[6] = ch[7] | ((*message && block < MAX_ADB) << 6);
+		queue_block(gsc, d);
+		if (!*message)
+			return;
+		if (block == MAX_ADB) {
+			LOGP(DGOLAY, LOGL_NOTICE, "Message overflows %d characters, cropping message.\n", MAX_ADB * 8);
+			return;
+		}
+	}
+}
+
+/* The data blocks of a numeric message, 12 digits of 4 bits in each. A letter has two digits, the first one is 0xf. */
+static void queue_numeric(gsc_t *gsc, const char *message)
+{
+	uint8_t nib[12], d[7], code;
+	int block, second = 0, j;
+
+	LOGP(DGOLAY, LOGL_DEBUG, "Encoding %d numeric digits.\n", (int)strlen(message));
+	for (block = 1; ; block++) {
+		for (j = 0; j < 12; j++) {
+			if (!*message) {
+				nib[j] = 0xa;
+				continue;
+			}
+			code = encode_numeric(*message);
+			if (code > 0xf && !second) {
+				nib[j] = code >> 4;
+				second = 1;
+				continue;
+			}
+			nib[j] = code & 0xf;
+			second = 0;
+			message++;
+		}
+		d[0] = nib[0] | (nib[1] << 4);
+		d[1] = (nib[1] >> 3) | (nib[2] << 1) | (nib[3] << 5);
+		d[2] = (nib[3] >> 2) | (nib[4] << 2) | (nib[5] << 6);
+		d[3] = (nib[5] >> 1) | (nib[6] << 3);
+		d[4] = nib[7] | (nib[8] << 4);
+		d[5] = (nib[8] >> 3) | (nib[9] << 1) | (nib[10] << 5);
+		d[6] = (nib[10] >> 2) | (nib[11] << 2) | ((*message && block < MAX_NDB) << 6);
+		queue_block(gsc, d);
+		if (!*message)
+			return;
+		if (block == MAX_NDB) {
+			LOGP(DGOLAY, LOGL_NOTICE, "Message overflows %d characters, cropping message.\n", MAX_NDB * 12);
+			return;
+		}
+	}
+}
+
 /* a message's polarity with 0.0 (the instance default) resolved, so a
  * default and an explicit page of the same polarity match */
 static double msg_pol(gsc_t *gsc, double polarity)
@@ -2857,382 +2620,170 @@ static int msg_overdue(gsc_t *gsc, const gsc_msg_t *msg)
 	return age >= gsc->interleave_after;
 }
 
-static int queue_interleaved_tones(gsc_t *gsc, int preamble_index, double polarity, int max_tones)
+/* Take the tone-only pages with the preamble and polarity of a voice page out of a queue and send their addresses, up to max.
+ * Returns their number. */
+static int queue_tones_of_list(gsc_t *gsc, gsc_msg_t **list, int *list_count, int preamble_index, double polarity, int max)
 {
-	gsc_msg_t **msgp, *msg;
-	int preamble;
-	uint16_t word1, word2;
-	int function;
-	uint32_t golay;
-	int rc;
+	struct address_words words;
+	gsc_msg_t *msg;
 	int count = 0;
 
-	/* Walk priority queue first - priority tone-only messages interleaved before normal ones */
-	msgp = &gsc->priority_list;
-	while (*msgp && count < max_tones) {
-		msg = *msgp;
-		if (msg->type == TYPE_TONE
-		    && msg->preamble_index == preamble_index
-		    && msg_pol(gsc, msg->polarity) == msg_pol(gsc, polarity)
-		    && msg_overdue(gsc, msg)) {
-			/* Dequeue from priority list */
-			*msgp = msg->next;
-			gsc->priority_count--;
-
-			/* Encode address */
-			rc = encode_address(msg->address, &preamble, &word1, &word2);
-			if (rc < 0) {
-				LOGP(DGOLAY, LOGL_ERROR, "Failed to encode interleaved tone address '%s', skipping.\n", msg->address);
-				free_msg(msg);
-				continue;
-			}
-
-			/* Function of the address number */
-			function = address_function(msg->address);
-			if (function < 0) {
-				LOGP(DGOLAY, LOGL_NOTICE, "Illegal address number in interleaved tone address '%s'.\n", msg->address);
-				free_msg(msg);
-				continue;
-			}
-
-			LOGP(DGOLAY, LOGL_DEBUG, "Interleaving tone-only address %d: '%s'.\n", count + 1, msg->address);
-
-			/* Encode W1: comma + dup Golay codeword */
-			golay = calc_golay(word1);
-			if (function & 0x2)
-				golay ^= 0x7fffff;
-			queue_comma(gsc, 28, golay & 1);
-			queue_dup(gsc, golay, 23);
-
-			/* Encode W2: inverted first bit + dup Golay codeword */
-			golay = calc_golay(word2);
-			if (function & 0x1)
-				golay ^= 0x7fffff;
-			queue_bit(gsc, (golay & 1) ^ 1);
-			queue_dup(gsc, golay, 23);
-
-			pages_sent(&msg->page);
-			free_msg(msg);
-			count++;
-		} else {
-			msgp = &(*msgp)->next;
+	while (*list && count < max) {
+		msg = *list;
+		if (msg->type != TYPE_TONE || msg->preamble_index != preamble_index
+		 || msg_pol(gsc, msg->polarity) != msg_pol(gsc, polarity) || !msg_overdue(gsc, msg)) {
+			list = &msg->next;
+			continue;
 		}
-	}
-
-	/* Walk normal queue */
-	msgp = &gsc->msg_list;
-	while (*msgp && count < max_tones) {
-		msg = *msgp;
-		if (msg->type == TYPE_TONE
-		    && msg->preamble_index == preamble_index
-		    && msg_pol(gsc, msg->polarity) == msg_pol(gsc, polarity)
-		    && msg_overdue(gsc, msg)) {
-			/* Dequeue from normal list */
-			*msgp = msg->next;
-			gsc->normal_count--;
-
-			/* Encode address */
-			rc = encode_address(msg->address, &preamble, &word1, &word2);
-			if (rc < 0) {
-				LOGP(DGOLAY, LOGL_ERROR, "Failed to encode interleaved tone address '%s', skipping.\n", msg->address);
-				free_msg(msg);
-				continue;
-			}
-
-			/* Function of the address number */
-			function = address_function(msg->address);
-			if (function < 0) {
-				LOGP(DGOLAY, LOGL_NOTICE, "Illegal address number in interleaved tone address '%s'.\n", msg->address);
-				free_msg(msg);
-				continue;
-			}
-
-			LOGP(DGOLAY, LOGL_DEBUG, "Interleaving tone-only address %d: '%s'.\n", count + 1, msg->address);
-
-			/* Encode W1: comma + dup Golay codeword */
-			golay = calc_golay(word1);
-			if (function & 0x2)
-				golay ^= 0x7fffff;
-			queue_comma(gsc, 28, golay & 1);
-			queue_dup(gsc, golay, 23);
-
-			/* Encode W2: inverted first bit + dup Golay codeword */
-			golay = calc_golay(word2);
-			if (function & 0x1)
-				golay ^= 0x7fffff;
-			queue_bit(gsc, (golay & 1) ^ 1);
-			queue_dup(gsc, golay, 23);
-
+		*list = msg->next;
+		(*list_count)--;
+		if (get_address_words(msg->address, &words) == 0) {
+			LOGP(DGOLAY, LOGL_DEBUG, "Interleaving tone-only address '%s'.\n", msg->address);
+			queue_address(gsc, &words);
 			pages_sent(&msg->page);
-			free_msg(msg);
 			count++;
-		} else {
-			msgp = &(*msgp)->next;
 		}
+		free_msg(msg);
 	}
-
-	if (count > 0)
-		LOGP(DGOLAY, LOGL_INFO, "Interleaved %d tone-only address(es) during voice page (preamble_index=%d).\n", count, preamble_index);
-
 	return count;
 }
 
+/* Send tone-only addresses in the 2 s alert time after the activation code of a voice page, those of the priority queue first
+ * (Motorola GSC manual, Figure 6-1). An address takes 0.2 s. */
+static void queue_interleaved_tones(gsc_t *gsc, int preamble_index, double polarity, int max)
+{
+	int count;
 
-/* Encode a group of messages sharing the same preamble index as a single batch.
- * Uses inverted preamble (XOR 0x7FFFFF) to distinguish from individual mode.
- * msgs is a linked list of messages to encode; count is the number of messages.
- * Messages that do not fit the bit buffer are not encoded: *rest is set to
- * the first of them (the list from there on), for the caller to queue again.
- * Returns the number of messages encoded, -EOVERFLOW if not even the first
- * one fits. */
+	count = queue_tones_of_list(gsc, &gsc->priority_list, &gsc->priority_count, preamble_index, polarity, max);
+	count += queue_tones_of_list(gsc, &gsc->msg_list, &gsc->normal_count, preamble_index, polarity, max - count);
+	if (count > 0)
+		LOGP(DGOLAY, LOGL_INFO, "Interleaved %d tone-only address(es) during voice page (preamble_index=%d).\n", count, preamble_index);
+}
+
+/* What follows the address. A tone-only page is the address alone (S2.5; Motorola GSC manual, Figure 6-2). */
+static void queue_message(gsc_t *gsc, enum gsc_msg_type type, const char *message, int preamble_index, double polarity)
+{
+	switch (type) {
+	case TYPE_ALPHA:
+		queue_alpha(gsc, message);
+		break;
+	case TYPE_NUMERIC:
+		queue_numeric(gsc, message);
+		break;
+	case TYPE_VOICE:
+		snprintf(gsc->wave_tx_filename, sizeof(gsc->wave_tx_filename), "%s", message);
+		/* the activation code is sent again after the voice */
+		gsc->bit_ac = gsc->bit_num;
+		LOGP(DGOLAY, LOGL_DEBUG, "Encoding activation code.\n");
+		queue_words(gsc, activation_code, 0, activation_code, 1);
+		queue_interleaved_tones(gsc, preamble_index, polarity, 8);
+		break;
+	default:
+		LOGP(DGOLAY, LOGL_DEBUG, "Tone-only: address only.\n");
+	}
+}
+
+/* Encode a single message with its preamble. In non-battery-saver mode there is no start code, and after the simple preamble any
+ * number of pages can follow each other, so it is only sent when the transmitter was off (S2.5). */
+static int queue_batch(gsc_t *gsc, const char *address, enum gsc_msg_type type, const char *message, double polarity)
+{
+	struct address_words words;
+	int rc;
+
+	queue_reset(gsc);
+	rc = get_address_words(address, &words);
+	if (rc < 0)
+		return rc;
+	LOGP(DGOLAY, LOGL_INFO, "%sCoding %s message for functional address '%s': '%s'.\n",
+		gsc->nbs ? "NBS mode: " : "", gsc_type_name(type), address, message);
+
+	if (!gsc->nbs) {
+		queue_preamble(gsc, words.preamble, 0);
+		queue_start_code(gsc);
+	} else if (!gsc->tx_keyed)
+		queue_nbs_preamble(gsc);
+	queue_address(gsc, &words);
+	queue_message(gsc, type, message, words.preamble, polarity);
+
+	if (gsc->bit_overflow) {
+		LOGP(DGOLAY, LOGL_ERROR, "Bit stream (%d bits) overflows bit buffer size (%d bits), please fix!\n", gsc->bit_num, (int)sizeof(gsc->bit));
+		return -EOVERFLOW;
+	}
+	if (gsc->protocol_dump)
+		dump_bitstream(gsc, address);
+	return 0;
+}
+
+/* Encode messages with the same preamble index as a batch, which has an inverted preamble. Slots of 121 bits follow the start code:
+ * an address, or a data block (S2.1, S2.6). After 16 slots, and the end of the message started in them, a normal batch ends (S2.2);
+ * an extended one goes on after the start code sent again (Motorola GSC manual, Figure 6-2).
+ * *rest = the messages that did not fit, for the next batch. Returns the number of messages encoded, -EOVERFLOW if the first one does
+ * not fit. */
 static int queue_batch_group(gsc_t *gsc, gsc_msg_t *msgs, int count, gsc_msg_t **rest)
 {
-	int preamble;
-	uint16_t word1, word2;
-	int function;
-	uint32_t golay;
-	uint16_t bch[8];
-	uint8_t msg[12], digit, shifted, contbit, checksum;
-	int i, j, k;
-	int rc;
-	int msg_index;
-	int slots_used;
-	int message_start;
-	gsc_msg_t *cur;
+	int encoded = 0, slots = 0, start, start_slots, message_start;
+	struct address_words words;
+	gsc_msg_t *msg;
 
 	queue_reset(gsc);
 	*rest = NULL;
-
 	if (!msgs || count <= 0)
 		return -EINVAL;
 
-	/* Get preamble index from first message */
-	preamble = msgs->preamble_index;
+	queue_preamble(gsc, msgs->preamble_index, 1);
+	queue_start_code(gsc);
 
-	/* Encode INVERTED preamble: XOR each 23-bit codeword with 0x7FFFFF */
-	LOGP(DGOLAY, LOGL_DEBUG, "Encoding inverted preamble '%d' for batch of %d messages.\n", preamble, count);
-	golay = calc_golay(preamble_values[preamble]) ^ 0x7fffff;
-	queue_comma(gsc, 28, golay & 1);
-	for (i = 0; i < 18; i++) {
-		queue_dup(gsc, golay, 23);
-	}
-
-	/* Encode start code (same pattern as queue_batch) */
-	LOGP(DGOLAY, LOGL_DEBUG, "Encoding start code.\n");
-	golay = calc_golay(start_code);
-	queue_comma(gsc, 28, golay & 1);
-	queue_dup(gsc, golay, 23);
-	golay ^= 0x7fffff;
-	queue_bit(gsc, (golay & 1) ^ 1);
-	queue_dup(gsc, golay, 23);
-
-	/* Encode each message in the batch.
-	 *
-	 * Batch slots are blocks of 121 bits: an address, a data block, a repeated
-	 * start code or a fill comma (S2.1, S2.6: a data block has the length of an
-	 * address block and takes its place in the batch). A batch holds 16 slots
-	 * after its start code. A message started in it runs on to its end (S2.1).
-	 * Normal: the next address starts a new batch with a preamble (S2.2).
-	 * Extended: it extends the batch with the start code, without a new
-	 * preamble (Motorola GSC manual, Figure 6-2, extended batch mode). */
-	msg_index = 0;
-	slots_used = 0;
-	for (cur = msgs; cur != NULL; cur = cur->next) {
-		int mark, mark_slots;
-
-		/* Defensive: skip voice messages (should never be in a batch group) */
-		if (cur->type == TYPE_VOICE) {
-			LOGP(DGOLAY, LOGL_NOTICE, "Skipping voice message '%s' in batch group (voice is always individual).\n", cur->address);
+	for (msg = msgs; msg; msg = msg->next) {
+		if (msg->type == TYPE_VOICE) {
+			LOGP(DGOLAY, LOGL_NOTICE, "Skipping voice message '%s' in batch group (voice is always individual).\n", msg->address);
 			continue;
 		}
 
-		/* Encode address */
-		rc = encode_address(cur->address, &preamble, &word1, &word2);
-		if (rc < 0) {
-			LOGP(DGOLAY, LOGL_ERROR, "Failed to encode address '%s' in batch, skipping.\n", cur->address);
+		if (get_address_words(msg->address, &words) < 0)
 			continue;
-		}
 
-		/* Function of the address number */
-		function = address_function(cur->address);
-		if (function < 0) {
-			LOGP(DGOLAY, LOGL_NOTICE, "Illegal address number in batch address '%s'.\n", cur->address);
-			continue;
-		}
-
-		/* where this message starts, to take it back if it does not fit */
-		mark = gsc->bit_num;
-		mark_slots = slots_used;
-
-		/* Normal batch: after its 16 slots the rest starts a new batch with
-		 * a preamble (Rep. 900-2 S2.2, p10) */
-		if (slots_used >= 16 && gsc->batching_mode != BATCHING_EXTENDED) {
-			*rest = cur;
-			LOGP(DGOLAY, LOGL_INFO, "Batch of 16 slots full at message %d/%d, the rest goes in a new batch.\n",
-			     msg_index + 1, count);
+		start = gsc->bit_num;
+		start_slots = slots;
+		if (slots >= 16 && gsc->batching_mode != BATCHING_EXTENDED) {
+			*rest = msg;
+			LOGP(DGOLAY, LOGL_INFO, "Batch of 16 slots full at message %d/%d, the rest goes in a new batch.\n", encoded + 1, count);
 			break;
 		}
-
-		/* Extended batch: the start code follows the 16 slots of the batch
-		 * (Motorola GSC manual, Figure 6-2) */
-		if (slots_used >= 16) {
-			slots_used = 0;
-			LOGP(DGOLAY, LOGL_DEBUG, "Encoding repeated start code for extended batch.\n");
-			golay = calc_golay(start_code);
-			queue_comma(gsc, 28, golay & 1);
-			queue_dup(gsc, golay, 23);
-			golay ^= 0x7fffff;
-			queue_bit(gsc, (golay & 1) ^ 1);
-			queue_dup(gsc, golay, 23);
+		if (slots >= 16) {
+			queue_start_code(gsc);
+			slots = 0;
 		}
-
-		LOGP(DGOLAY, LOGL_DEBUG, "Encoding batch address %d/%d: '%s' type=%d.\n", msg_index + 1, count, cur->address, cur->type);
+		LOGP(DGOLAY, LOGL_DEBUG, "Encoding batch address %d/%d: '%s' type=%d.\n", encoded + 1, count, msg->address, msg->type);
 		message_start = gsc->bit_num;
+		queue_address(gsc, &words);
+		queue_message(gsc, msg->type, msg->data, words.preamble, msg->polarity);
+		slots += (gsc->bit_num - message_start) / 121;
 
-		/* Encode address W1/W2 with function bits (same as queue_batch) */
-		golay = calc_golay(word1);
-		if (function & 0x2)
-			golay ^= 0x7fffff;
-		queue_comma(gsc, 28, golay & 1);
-		queue_dup(gsc, golay, 23);
-		golay = calc_golay(word2);
-		if (function & 0x1)
-			golay ^= 0x7fffff;
-		queue_bit(gsc, (golay & 1) ^ 1);
-		queue_dup(gsc, golay, 23);
-
-		/* Encode data based on message type (same as queue_batch) */
-		switch (cur->type) {
-		case TYPE_ALPHA:
-		{
-			const char *message = cur->data;
-			LOGP(DGOLAY, LOGL_DEBUG, "Encoding %d alphanumeric digits.\n", (int)strlen(message));
-			for (i = 0; i == 0 || *message; i++) {
-				if (i == MAX_ADB) {
-					LOGP(DGOLAY, LOGL_NOTICE, "Message overflows %d characters, cropping message.\n", MAX_ADB * 8);
-					break;
-				}
-				for (j = 0; *message && j < 8; j++) {
-					msg[j] = encode_alpha(&message);
-				}
-				while (j < 8)
-					msg[j++] = 0x3e;
-				bch[0] = calc_bch((msg[0] | (msg[1] << 6)) & 0x7f);
-				bch[1] = calc_bch(((msg[1] >> 1) | (msg[2] << 5)) & 0x7f);
-				bch[2] = calc_bch(((msg[2] >> 2) | (msg[3] << 4)) & 0x7f);
-				bch[3] = calc_bch(((msg[3] >> 3) | (msg[4] << 3)) & 0x7f);
-				bch[4] = calc_bch(((msg[4] >> 4) | (msg[5] << 2)) & 0x7f);
-				bch[5] = calc_bch(((msg[5] >> 5) | (msg[6] << 1)) & 0x7f);
-				if (*message && i + 1 < MAX_ADB)
-					contbit = 1;
-				else
-					contbit = 0;
-				bch[6] = calc_bch((contbit << 6) | msg[7]);
-				checksum = bch[0] + bch[1] + bch[2] + bch[3] + bch[4] + bch[5] + bch[6];
-				bch[7] = calc_bch(checksum & 0x7f);
-				queue_bit(gsc, (bch[0] & 1) ^ 1);
-				for (j = 0; j < 15; j++) {
-					for (k = 0; k < 8; k++)
-						queue_bit(gsc, (bch[k] >> j) & 1);
-				}
-			}
-			break;
-		}
-		case TYPE_NUMERIC:
-		{
-			const char *message = cur->data;
-			LOGP(DGOLAY, LOGL_DEBUG, "Encoding %d numeric digits.\n", (int)strlen(message));
-			shifted = 0;
-			for (i = 0; i == 0 || *message; i++) {
-				if (i == MAX_NDB) {
-					LOGP(DGOLAY, LOGL_NOTICE, "Message overflows %d characters, cropping message.\n", MAX_NDB * 12);
-					break;
-				}
-				for (j = 0; *message && j < 12; j++) {
-					if (shifted) {
-						digit = shifted & 0xf;
-						shifted = 0;
-					} else
-						digit = encode_numeric(*message);
-					if (digit > 0xf) {
-						shifted = digit;
-						msg[j] = digit >> 4;
-					} else {
-						msg[j] = digit;
-						message++;
-					}
-				}
-				while (j < 12)
-					msg[j++] = 0xa;
-				bch[0] = calc_bch((msg[0] | (msg[1] << 4)) & 0x7f);
-				bch[1] = calc_bch(((msg[1] >> 3) | (msg[2] << 1) | (msg[3] << 5)) & 0x7f);
-				bch[2] = calc_bch(((msg[3] >> 2) | (msg[4] << 2) | (msg[5] << 6)) & 0x7f);
-				bch[3] = calc_bch(((msg[5] >> 1) | (msg[6] << 3)) & 0x7f);
-				bch[4] = calc_bch((msg[7] | (msg[8] << 4)) & 0x7f);
-				bch[5] = calc_bch(((msg[8] >> 3) | (msg[9] << 1) | (msg[10] << 5)) & 0x7f);
-				if (*message && i + 1 < MAX_NDB)
-					contbit = 1;
-				else
-					contbit = 0;
-				bch[6] = calc_bch((contbit << 6) | (msg[10] >> 2) | (msg[11] << 2));
-				checksum = bch[0] + bch[1] + bch[2] + bch[3] + bch[4] + bch[5] + bch[6];
-				bch[7] = calc_bch(checksum & 0x7f);
-				queue_bit(gsc, (bch[0] & 1) ^ 1);
-				for (j = 0; j < 15; j++) {
-					for (k = 0; k < 8; k++)
-						queue_bit(gsc, (bch[k] >> j) & 1);
-				}
-			}
-			break;
-		}
-		default:
-			/* Tone-only: the address alone, the next address follows at once
-			 * (S2.5; Motorola GSC manual, Figure 6-2) */
-			break;
-		}
-
-		slots_used += (gsc->bit_num - message_start) / 121;
-
-		/* The message and the comma fill of the batch after it must fit
-		 * the buffer, else it is taken back and stays queued with the
-		 * messages after it, for the next batch */
-		if (gsc->bit_overflow
-		 || gsc->bit_num + ((slots_used < 16) ? (16 - slots_used) * 121 : 0) > (int)sizeof(gsc->bit)) {
-			if (msg_index == 0) {
+		/* the message and the comma that fills the batch must fit the buffer */
+		if (gsc->bit_overflow || gsc->bit_num + ((slots < 16) ? (16 - slots) * 121 : 0) > (int)sizeof(gsc->bit)) {
+			if (encoded == 0) {
 				LOGP(DGOLAY, LOGL_ERROR, "Batch bitstream (%d bits) overflows buffer (%d bits) with its first message.\n",
 				     gsc->bit_num, (int)sizeof(gsc->bit));
 				return -EOVERFLOW;
 			}
-			gsc->bit_num = mark;
+			gsc->bit_num = start;
 			gsc->bit_overflow = 0;
-			slots_used = mark_slots;
-			*rest = cur;
-			LOGP(DGOLAY, LOGL_INFO, "Batch full at message %d/%d, the rest stays queued for the next batch.\n",
-			     msg_index + 1, count);
+			slots = start_slots;
+			*rest = msg;
+			LOGP(DGOLAY, LOGL_INFO, "Batch full at message %d/%d, the rest stays queued for the next batch.\n", encoded + 1, count);
 			break;
 		}
-		msg_index++;
+		encoded++;
 	}
 
-	/* Per S2.1: "Unfilled batches should be filled out with comma."
-	 * Each slot is 121 bits. Pad the remaining slots of the last batch
-	 * up to 16 with comma. */
-	{
-		int pad_slots = 16 - slots_used;
-		if (pad_slots > 0) {
-			LOGP(DGOLAY, LOGL_DEBUG, "Padding %d unfilled batch slots with comma (%d bits each).\n",
-				pad_slots, 121);
-			for (i = 0; i < pad_slots; i++)
-				/* the comma goes on alternating from the bit
-				 * before (no doubled bit at a slot edge) */
-				queue_comma(gsc, 121, (gsc->bit_num > 0 && gsc->bit_num <= (int)sizeof(gsc->bit)) ? !gsc->bit[gsc->bit_num - 1] : 1);
-		}
-	}
+	/* the comma alternates on from the bit before (S2.1: "Unfilled batches should be filled out with comma") */
+	if (slots < 16)
+		queue_comma(gsc, (16 - slots) * 121, !gsc->bit[gsc->bit_num - 1]);
 
-	LOGP(DGOLAY, LOGL_INFO, "Batch encoded: %d messages, preamble_index=%d, %d bits.\n", msg_index, preamble, gsc->bit_num);
+	LOGP(DGOLAY, LOGL_INFO, "Batch encoded: %d messages, preamble_index=%d, %d bits.\n", encoded, msgs->preamble_index, gsc->bit_num);
 	if (gsc->protocol_dump)
 		dump_bitstream(gsc, "batch");
-	return msg_index;
+	return encoded;
 }
 
 /* get next bit
@@ -3364,10 +2915,7 @@ next_msg:
 		} else {
 			/* Single message or batching off: use individual encoder */
 			gsc->tx_msg_count = 1;
-			if (gsc->nbs)
-				rc = queue_batch_nbs(gsc, msg->address, msg->type, msg->data, msg->polarity);
-			else
-				rc = queue_batch(gsc, msg->address, msg->type, msg->data, msg->polarity);
+			rc = queue_batch(gsc, msg->address, msg->type, msg->data, msg->polarity);
 			if (rc >= 0)
 				LOGP(DGOLAY, LOGL_INFO, "Transmitting message to address '%s'%s.\n", msg->address, gsc->nbs ? " (NBS)" : "");
 			/* Free all messages (defensive: free extras if any) */
