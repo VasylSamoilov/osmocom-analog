@@ -1014,12 +1014,10 @@ void mobitex_tx_mrm_frame(mobitex_t *mobitex, uint32_t lc_man, uint8_t seq, cons
 void mobitex_tx_response_now(mobitex_t *mobitex, uint8_t frame_type, uint32_t dest_man, uint8_t seq_num);
 double mobitex_frame_seconds(const mobitex_t *mobitex, int blocks);
 void mobitex_time_text(const uint8_t *stamp, char *buf, int bufsize);
-void mobitex_info_text(const uint8_t *data, int len, char *buf, int bufsize);
 /* link.c */
 extern mobitex_link_params_t mobitex_link_defaults;
 extern mobitex_group_t mobitex_groups[MOBITEX_GROUPS_MAX];
 extern int mobitex_groups_n;
-const mobitex_group_t *link_group_find(uint32_t man);
 int  link_is_group(uint32_t man);
 int  link_group_has_member(const mobitex_group_t *group, uint32_t man);
 int  link_groups_of(uint32_t member, uint32_t *groups, int max);
@@ -1067,7 +1065,6 @@ const char *mobitex_dteserv_name(uint8_t mpak_type);
 int  mobitex_dteserv_text(uint8_t mpak_type, const uint8_t *data, int len, char *buf, int bufsize);
 void mobitex_lowpower_text(uint8_t flags, char *buf, int bufsize);
 int  mobitex_lowpower_subtype_defined(int subtype);
-void mobitex_appopts_text(const uint8_t *data, int len, char *buf, int bufsize);
 int  link_fits(const mobitex_t *mobitex, double frame_s);
 uint32_t link_svp5_target(mobitex_t *mobitex, int svp5_slot);
 void mobitex_tx_roam_signal(mobitex_t *mobitex);

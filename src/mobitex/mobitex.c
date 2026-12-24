@@ -599,7 +599,7 @@ static const char *mobitex_info_class_name(uint8_t channel_class)
 /* The INFO payload of this length as text: the personal subscription MANs the count says, the
  * technical information by name, the duplex spacing for channel class 5, and any bytes after the
  * known fields as hex. A payload shorter than the fixed part is shown by its length only. */
-void mobitex_info_text(const uint8_t *data, int len, char *buf, int bufsize)
+static void mobitex_info_text(const uint8_t *data, int len, char *buf, int bufsize)
 {
 	static const struct {
 		int offset;
@@ -685,7 +685,7 @@ static void mobitex_decode_dteserv_arealist(const struct mobitex_rx_payload *pay
 
 /* The APPLICATION OPTIONS payload of this length as text: the option byte, what bit 0 asks for,
  * and the reserved bits when any is set. */
-void mobitex_appopts_text(const uint8_t *data, int len, char *buf, int bufsize)
+static void mobitex_appopts_text(const uint8_t *data, int len, char *buf, int bufsize)
 {
 	uint8_t options, reserved;
 	int pos;

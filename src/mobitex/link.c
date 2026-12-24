@@ -141,7 +141,7 @@ int mobitex_groups_n;
 /* ---- Groups ---- */
 
 /* The group other than the All Terminals group with this MAN, or NULL */
-const mobitex_group_t *link_group_find(uint32_t man)
+static const mobitex_group_t *link_group_find(uint32_t man)
 {
 	int i;
 
