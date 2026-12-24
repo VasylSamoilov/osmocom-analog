@@ -357,6 +357,47 @@ static void check_one_word(const char *what, int type)
 	printf("%s  %s of one word to a long address: starts at word %d\n", (packed == 1 && !error && start == 4) ? "ok  " : "FAIL", what, start);
 }
 
+/* The last part of a long text with full words has no fill, so a numeric message of 2 words fits behind it in the 88 words of the frame */
+static void check_full_last_part(void)
+{
+	uint8_t frame[FLEX_BUFFER_SIZE];
+	flex_frame_params_t params;
+	flex_frame_msg_t msg[2];
+	int packed = 0, error = 0, start = 0, i, ok;
+	uint32_t vector;
+	char text[241];
+
+	memset(text, 'x', 240);
+	text[240] = '\0';
+	flex_frame_params_default(&params);
+	params.bitrate = 1600;
+	params.modulation_type = FLEX_MOD_2FSK;
+	memset(msg, 0, sizeof(msg));
+	msg[0].capcode = 1234567;
+	msg[0].msg_type = FLEX_FRAME_MSG_TYPE_ALPHA;
+	msg[0].message = text;
+	msg[0].message_length = 240;
+	msg[0].fragment_index = 1;
+	msg[0].total_fragments = 2;
+	msg[0].speed = 1600;
+	msg[0].temp_delivery_slot = -1;
+	msg[1] = msg[0];
+	msg[1].capcode = 1234568;
+	msg[1].msg_type = FLEX_FRAME_MSG_TYPE_NUMERIC;
+	msg[1].message = "123456";
+	msg[1].message_length = 6;
+	msg[1].fragment_index = msg[1].total_fragments = 0;
+	flex_encode_frame_multi(msg, 2, &params, frame, sizeof(frame), &packed, &error);
+	memcpy(flex.frame_buffer, frame + 14 + 4, sizeof(frame) - 14 - 4);
+	/* word 0 is BIW1, then two addresses and two vectors */
+	vector = frame_word(4);
+	for (i = 0; i < 7; i++)
+		start |= ((vector >> (31 - 7 - i)) & 1) << i;
+	ok = (packed == 2 && !error && start == 86);
+	fails += !ok;
+	printf("%s  the last part of a text and 2 words behind it: %d packed, they start at word %d of 88\n", ok ? "ok  " : "FAIL", packed, start);
+}
+
 /* The parts of a long numeric message are messages to the pager: each one in a frame of its collapse cycle */
 static void check_long_numeric(void)
 {
@@ -454,6 +495,7 @@ int main(void)
 	check_priority_words("one more", FLEX_MSG_TYPE_NUMERIC, 0, 2);
 	check_priority_words("one for a certain frame", FLEX_MSG_TYPE_NUMERIC, 1, 2);
 	check_priority_words("a tone-only one", FLEX_MSG_TYPE_TONE, 0, 1);
+	check_full_last_part();
 	check_two_long(0);
 	check_two_long(3);
 	check_long_numeric();

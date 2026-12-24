@@ -865,11 +865,6 @@ static uint32_t encode_alpha_message(uint32_t *frame_words, const char *msg,
 			} else if (shift == FLEX_ALPHA_CHAR3_SHIFT) {
 				msg_word[word_idx] |= (FLEX_ALPHA_ETX << FLEX_ALPHA_CHAR3_SHIFT);
 				word_idx++;
-			} else if (shift == FLEX_ALPHA_CHAR1_SHIFT) {
-				msg_word[word_idx] |= (FLEX_ALPHA_ETX << FLEX_ALPHA_CHAR1_SHIFT) |
-						      (FLEX_ALPHA_ETX << FLEX_ALPHA_CHAR2_SHIFT) |
-						      (FLEX_ALPHA_ETX << FLEX_ALPHA_CHAR3_SHIFT);
-				word_idx++;
 			} else if (shift == 0 && word_idx > 1) {
 				/* word boundary — no padding needed */
 			}
