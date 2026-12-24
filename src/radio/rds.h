@@ -2544,6 +2544,7 @@ int rds_enc_eon_get_entry(const rds_encoder_t *rds, int index, uint16_t *pi, cha
 
 /* EON field setters (by PI lookup) */
 int rds_enc_eon_set_pi_by_index(rds_encoder_t *rds, int index, uint16_t new_pi);
+/* name in UTF-8 */
 int rds_enc_eon_set_ps(rds_encoder_t *rds, uint16_t pi, const char *ps);
 int rds_enc_eon_set_pty(rds_encoder_t *rds, uint16_t pi, uint8_t pty);
 int rds_enc_eon_set_tp(rds_encoder_t *rds, uint16_t pi, uint8_t tp);
@@ -2551,6 +2552,11 @@ int rds_enc_eon_set_tp(rds_encoder_t *rds, uint16_t pi, uint8_t tp);
 /* EON AF management (by PI lookup) */
 int rds_enc_eon_af_add(rds_encoder_t *rds, uint16_t pi, uint16_t freq_01mhz);
 void rds_enc_eon_af_clear(rds_encoder_t *rds, uint16_t pi);
+/* AF list and mapped AFs as in UECP (IEC 62106-10 A.2.10): units of a variant and two AF codes.
+ * Set takes them until a variant of 0, get returns the length in bytes. */
+void rds_enc_eon_set_af_data(rds_encoder_t *rds, uint16_t pi, const uint8_t *data, int len);
+int rds_enc_eon_get_af_data(const rds_encoder_t *rds, const rds_eon_entry_t *eon, uint8_t *data, int max);
+#define RDS_EON_AF_DATA_MAX	(3 * RDS_EON_MAX_GROUPS)
 int rds_enc_eon_af_get(const rds_encoder_t *rds, uint16_t pi, uint16_t *freqs, int max, int *count);
 
 /* EON entry ensure -- find by PI or create if not exists */

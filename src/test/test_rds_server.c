@@ -234,6 +234,77 @@ static void test_asciig_af(void)
 	check(asciig(&srv, "AF=98.5,120", '-') && encoder.af_code_count == 4 && encoder.af_method_a.vhf_count == 3, "a refused list leaves the one before");
 }
 
+/* A frame with one message */
+static void uecp_set(rds_server_t *srv, const char *hex)
+{
+	uint8_t frame[64] = { 0 };
+	unsigned int byte;
+	int n = 4, used;
+	uint16_t crc;
+
+	while (sscanf(hex, "%x%n", &byte, &used) == 1) {
+		frame[n++] = byte;
+		hex += used;
+	}
+	frame[3] = n - 4;
+	crc = uecp_crc16(frame, n);
+	frame[n++] = crc >> 8;
+	frame[n++] = crc;
+	uecp_process_frame(srv, frame, n);
+}
+
+/* IEC 62106-10: programme service 2 is the first other network */
+static void test_uecp_eon(void)
+{
+	static rds_server_t srv;
+	static rds_encoder_t encoder;
+	const rds_eon_entry_t *eon;
+	const uint8_t *answer;
+	int i;
+
+	rds_encoder_init(&encoder, 192000, 0x1234, "RADIO 1", "", 0, NULL);
+	srv.encoder = &encoder;
+	uecp_set(&srv, "01 00 02 56 78");
+	eon = rds_enc_eon_get_by_index(&encoder, 0);
+	check(eon && eon->pi == 0x5678 && rds_enc_eon_get_enabled(&encoder), "UECP adds another network, which is sent");
+	if (!eon)
+		return;
+	/* the example of A.2.10: 89.6 to 90.0 MHz, 89.9 to 89.1 MHz */
+	uecp_set(&srv, "14 00 02 09 00 00 05 15 19 05 18 10 00");
+	check(eon->af_count == 0 && eon->mapped_af_count == 2 && eon->mapped_af[0].tuned_af == 0x15 && eon->mapped_af[0].on_af == 0x19
+	   && eon->mapped_af[1].tuned_af == 0x18 && eon->mapped_af[1].on_af == 0x10, "UECP mapped frequencies");
+	uecp_set(&srv, "14 00 02 06 FF FF 09 15 02 00");
+	check(eon->mapped_af_count == 3 && eon->mapped_af[2].kind == RDS_MAPPED_LF_MF && eon->mapped_af[2].on_af == 2, "one more at the end, long wave");
+	/* a list: 87.6, 98.5, 100.0 MHz, 225 kHz */
+	uecp_set(&srv, "14 00 02 0C 00 00 04 E4 01 04 6E 7D 04 FA 09 00");
+	check(eon->mapped_af_count == 0 && eon->af_count == 4 && eon->af[0] == 876 && eon->af[1] == 985 && eon->af[2] == 1000
+	   && eon->af[3] == 225 && eon->af_type[3] == RDS_AF_FREQ_LF, "UECP frequency list");
+	/* what is asked for (A.6.19) is told in the same form, also when the memory is full */
+	sent(&srv);
+	uecp_set(&srv, "17 05 14 00 02 00 00");
+	answer = (const uint8_t *)sent(&srv);
+	check(!memcmp(answer + 5, "\x14\x00\x02\x0C\x00\x00\x04\xE4\x01\x04\x6E\x7D\x04\xFA\x09\x00", 16), "UECP tells the frequency list");
+	for (i = 0; i < RDS_EON_MAX_MAPPED_AF; i++) {
+		char unit[80];
+
+		snprintf(unit, sizeof(unit), "14 00 02 06 %s 05 %02X 19 00", i ? "FF FF" : "00 00", i + 1);
+		uecp_set(&srv, unit);
+	}
+	sent(&srv);
+	uecp_set(&srv, "17 05 14 00 02 00 00");
+	answer = (const uint8_t *)sent(&srv);
+	check(eon->mapped_af_count == 25 && answer[8] == 75 + 3 && answer[11 + 72] == 5 && answer[11 + 73] == 25 && answer[11 + 75] == 0, "and a full one");
+	/* the name in the character set of RDS: 0x91 is a with diaeresis */
+	uecp_set(&srv, "02 00 02 52 91 44 49 4F 20 20 20");
+	check(!memcmp(eon->ps, "R\x91" "DIO   ", 8), "UECP name of another network");
+	/* A.6.8: at the end eight 14B, one other group between them */
+	uecp_set(&srv, "15 01 08");
+	check(encoder.eon_ta_gap == 1 && encoder.eon_ta_on == 0 && encoder.eon_ta_off == 8, "UECP control of the 14B bursts");
+	/* A.6.5: nothing of this network */
+	uecp_set(&srv, "3F 00 02 00");
+	check(eon->enable_set && !eon->enable_flags, "UECP switches all elements off");
+}
+
 /* A text that runs through the service name */
 static void test_dynamic_ps(void)
 {
@@ -338,6 +409,7 @@ int main(void)
 	test_uecp(0xFEFF);
 	test_uecp(0xFDFD);
 	test_asciig_af();
+	test_uecp_eon();
 	test_dynamic_ps();
 	test_dynamic_ps_words();
 	test_serial();

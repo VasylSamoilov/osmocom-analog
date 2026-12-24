@@ -1509,7 +1509,7 @@ static int uecp_build_af_codes(const rds_encoder_t *enc, uint8_t *buf, int max,
 static void uecp_handle_request(rds_server_t *srv, const uint8_t *data, int len)
 {
 	rds_encoder_t *enc = srv->encoder;
-	uint8_t resp[72];
+	uint8_t resp[RDS_EON_AF_DATA_MAX + 8];
 	int rlen;
 	uint8_t mel, req_mec, req_psn;
 	const char *req_name;
@@ -1873,22 +1873,18 @@ static void uecp_handle_request(rds_server_t *srv, const uint8_t *data, int len)
 	case UECP_MEC_EON_AF:
 		resp[rlen++] = UECP_DSN_CURRENT;
 		resp[rlen++] = req_psn;
-		if (eon && eon->af_count > 0) {
-			/* Build AF code list from EON entry frequencies */
-			int af_n = 0;
-			uint8_t af_buf[52]; /* max 25 AFs + count + terminator */
-			for (int i = 0; i < eon->af_count && af_n < (int)sizeof(af_buf); i++) {
-				uint8_t code = (uint8_t)(eon->af[i] - RDS_AF_FM_BASE);
-				if (code >= 1 && code <= 204)
-					af_buf[af_n++] = code;
-			}
-			resp[rlen++] = (uint8_t)(af_n + 2); /* MEL: start_loc(2) + codes */
+		if (eon && (eon->af_count > 0 || eon->mapped_af_count > 0)) {
+			uint8_t units[RDS_EON_AF_DATA_MAX];
+			int n = rds_enc_eon_get_af_data(enc, eon, units, sizeof(units));
+
+			resp[rlen++] = (uint8_t)(n + 3); /* MEL: start_loc(2) + units + terminator */
 			resp[rlen++] = 0x00; /* start location high */
 			resp[rlen++] = 0x00; /* start location low */
-			memcpy(resp + rlen, af_buf, af_n);
-			rlen += af_n;
-			LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): %d EON-AFs for PI=0x%04X\n",
-			     req_name, req_mec, af_n, eon->pi);
+			memcpy(resp + rlen, units, n);
+			rlen += n;
+			resp[rlen++] = 0x00;
+			LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): %d EON-AFs, %d mapped for PI=0x%04X\n",
+			     req_name, req_mec, eon->af_count, eon->mapped_af_count, eon->pi);
 		} else {
 			resp[rlen++] = 0x02; /* MEL: start_loc(2) only */
 			resp[rlen++] = 0x00;
@@ -2091,7 +2087,10 @@ static void uecp_process_mec(rds_server_t *srv, uint8_t mec,
 				/* Need PI to find EON entry — get from eon_tx by PSN index */
 				const rds_eon_entry_t *eon = rds_enc_eon_get_by_index(enc, psn - 2);
 				if (eon) {
-					rds_enc_eon_set_ps(enc, eon->pi, ps);
+					char utf8[33];
+
+					rds_text_to_display((const uint8_t *)ps, 8, utf8, sizeof(utf8));
+					rds_enc_eon_set_ps(enc, eon->pi, utf8);
 					LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X) PSN=%d: EON PS=\"%s\" (PI=0x%04X)\n",
 					     name, mec, psn, ps, eon->pi);
 				} else {
@@ -2325,6 +2324,17 @@ static void uecp_process_mec(rds_server_t *srv, uint8_t mec,
 			LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): group=%d%c, %d variants (scheduler handles)\n",
 			     name, mec, (group_type >> 1) & 0x0F, (group_type & 0x01) ? 'B' : 'A',
 			     mel_val - 1);
+		}
+		break;
+
+	case UECP_MEC_EON_TA_CTRL:
+		/* other groups between two 14B; their number at the start (upper) and end (lower) of TA */
+		if (len >= 2) {
+			if (rds_enc_eon_set_ta_burst(enc, data[1] >> 4, data[1] & 0x0F, data[0]) < 0)
+				LOGP(DRADIO, LOGL_NOTICE, "UECP: Set %s (0x%02X): gap %d is out of range\n", name, mec, data[0]);
+			else
+				LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): gap %d, %d groups at TA on, %d at TA off\n",
+				     name, mec, data[0], data[1] >> 4, data[1] & 0x0F);
 		}
 		break;
 
@@ -2703,24 +2713,21 @@ static void uecp_process_mec(rds_server_t *srv, uint8_t mec,
 			uint16_t eon_offset = ((uint16_t)data[3] << 8) | data[4];
 			const rds_eon_entry_t *eon = rds_enc_eon_get_by_index(enc, psn - 2);
 			if (eon && eon_data_len > 0 && len >= 5 + eon_data_len) {
-				const uint8_t *af = data + 5;
-				/* Clear existing AFs and parse new ones */
-				rds_enc_eon_af_clear(enc, eon->pi);
-				int af_count = 0;
-				for (int i = 0; i < eon_data_len; i++) {
-					uint8_t code = af[i];
-					if (code == RDS_AF_NOT_USED || code == RDS_AF_FILLER)
-						continue;
-					if (code >= RDS_AF_COUNT_MIN)
-						continue;
-					if (code >= 1 && code <= 204) {
-						uint16_t freq = code + RDS_AF_FM_BASE;
-						rds_enc_eon_af_add(enc, eon->pi, freq);
-						af_count++;
-					}
+				/* the AF memory: units of three bytes, ended by 0; offset FFFF appends to it */
+				uint8_t memory[256 + RDS_EON_AF_DATA_MAX] = { 0 };
+				int used = rds_enc_eon_get_af_data(enc, eon, memory, RDS_EON_AF_DATA_MAX);
+
+				if (eon_offset == 0xFFFF)
+					eon_offset = used;
+				if (eon_offset > used) {
+					LOGP(DRADIO, LOGL_NOTICE, "UECP: Set %s (0x%02X) PSN=%d: offset %d is behind the end of the data (%d)\n",
+					     name, mec, psn, eon_offset, used);
+					break;
 				}
-				LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X) PSN=%d: %d EON-AFs at offset %d (PI=0x%04X)\n",
-				     name, mec, psn, af_count, eon_offset, eon->pi);
+				memcpy(memory + eon_offset, data + 5, eon_data_len);
+				rds_enc_eon_set_af_data(enc, eon->pi, memory, sizeof(memory));
+				LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X) PSN=%d: %d EON-AFs, %d mapped, at offset %d (PI=0x%04X)\n",
+				     name, mec, psn, eon->af_count, eon->mapped_af_count, eon_offset, eon->pi);
 			} else if (!eon) {
 				LOGP(DRADIO, LOGL_NOTICE, "UECP: Set %s (0x%02X) PSN=%d: no EON entry at index %d\n",
 				     name, mec, psn, psn - 2);
@@ -2850,6 +2857,9 @@ static void uecp_process_frame(rds_server_t *srv, const uint8_t *frame, int len)
 			break;
 		case UECP_MEC_FREE_FORMAT:
 			mel = 6;  /* group_type + config/b2_low + block3(2) + block4(2) */
+			break;
+		case UECP_MEC_EON_TA_CTRL:
+			mel = 2;  /* gap + numbers of groups */
 			break;
 		case UECP_MEC_EON_ENABLE:
 			mel = 3;  /* DSN + PSN + flags */

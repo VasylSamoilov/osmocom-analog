@@ -134,6 +134,8 @@ static void test_eon(void)
 	eon->broadcaster_data = 0xABCD;
 	eon->mapped_af_count = 0;
 	rds_enc_eon_add(&enc, 0x5679, "", 0, 0);
+	rds_enc_eon_set_ps(&enc, 0x5678, "R\303\204DIO");
+	check(!memcmp(eon->ps, "R\xD1" "DIO   ", 8), "a name in the character set of RDS");
 	rds_enc_eon_restart(&enc);
 	eon_groups(4);
 	check(eon_is(5, "12:8123:5678 13:1800:5678 14:7CC0:5678 15:ABCD:5678 13:0000:5679"), "the other elements, then the next network");

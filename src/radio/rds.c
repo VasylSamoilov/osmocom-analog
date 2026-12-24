@@ -3153,13 +3153,25 @@ static rds_eon_entry_t *eon_find_by_pi(rds_encoder_t *rds, uint16_t pi)
 	return NULL;
 }
 
+/* Name of another network from UTF-8 */
+static void eon_set_name(rds_eon_entry_t *eon, const char *ps)
+{
+	memset(eon->ps, ' ', 8);
+	eon->ps[8] = '\0';
+	if (ps && ps[0]) {
+		rds_validate_text(ps, "EON PS");
+		rds_encode_text(ps, (uint8_t *)eon->ps, 8, NULL);
+	}
+}
+
 /* AF list of another network as AF codes (method A, IEC 62106-2 7.5.2.2) */
-static int rds_eon_af_codes(const rds_eon_entry_t *eon, uint8_t *codes, int max_codes)
+static int rds_eon_af_codes(const rds_eon_entry_t *eon, int region2, uint8_t *codes, int max_codes)
 {
 	rds_af_method_a_t af;
 	int i, khz;
 
 	memset(&af, 0, sizeof(af));
+	af.mf_region2 = region2;
 	for (i = 0; i < eon->af_count; i++) {
 		if (eon->af_type[i] == RDS_AF_FREQ_VHF)
 			af.vhf_freq[af.vhf_count++] = eon->af[i];
@@ -3198,12 +3210,36 @@ static uint16_t rds_eon_info(const rds_eon_entry_t *eon)
 	return ((eon->pty & 0x1F) << RDS_14A_INFO_PTY_SHIFT) | ((eon->ta ? 1 : 0) << RDS_14A_INFO_TA_BIT);
 }
 
+/* The AF list or the mapped AFs of another network: variant and block C of each group. Returns their number. */
+static int rds_eon_af_groups(const rds_encoder_t *rds, const rds_eon_entry_t *eon, uint8_t *variant, uint16_t *block_c)
+{
+	uint8_t codes[64];
+	int n = 0, i, count, v;
+
+	if (eon->af_count) {
+		count = rds_eon_af_codes(eon, RDS_IS_ITU_REGION2(rds->ecc), codes, sizeof(codes));
+		for (i = 0; i + 1 < count; i += 2) {
+			variant[n] = RDS_14A_VARIANT_AF;
+			block_c[n++] = (codes[i] << 8) | codes[i + 1];
+		}
+		return n;
+	}
+	for (i = 0; i < eon->mapped_af_count; i++) {
+		v = rds_eon_mapped_variant(eon, i);
+		if (!v)
+			continue;
+		variant[n] = v;
+		block_c[n++] = (eon->mapped_af[i].tuned_af << 8) | eon->mapped_af[i].on_af;
+	}
+	return n;
+}
+
 /* One round of 14A groups for another network: variant and block C of each. Returns their number (at
  * most RDS_EON_MAX_GROUPS). What is not known of the network is left out. */
-static int rds_eon_round(const rds_eon_entry_t *eon, uint8_t *variant, uint16_t *block_c)
+static int rds_eon_round(const rds_encoder_t *rds, const rds_eon_entry_t *eon, uint8_t *variant, uint16_t *block_c)
 {
-	uint8_t known = rds_enc_eon_build_enable_flags(eon) | RDS_EON_FLAG_PTY, codes[64];
-	int n = 0, i, count, v;
+	uint8_t known = rds_enc_eon_build_enable_flags(eon) | RDS_EON_FLAG_PTY;
+	int n = 0, i;
 
 	if (eon->enable_set)
 		known &= eon->enable_flags;
@@ -3213,21 +3249,8 @@ static int rds_eon_round(const rds_eon_entry_t *eon, uint8_t *variant, uint16_t 
 			block_c[n++] = ((uint8_t)eon->ps[i * 2] << 8) | (uint8_t)eon->ps[i * 2 + 1];
 		}
 	}
-	if ((known & RDS_EON_FLAG_AF) && eon->af_count) {
-		count = rds_eon_af_codes(eon, codes, sizeof(codes));
-		for (i = 0; i + 1 < count; i += 2) {
-			variant[n] = RDS_14A_VARIANT_AF;
-			block_c[n++] = (codes[i] << 8) | codes[i + 1];
-		}
-	} else if (known & RDS_EON_FLAG_AF) {
-		for (i = 0; i < eon->mapped_af_count; i++) {
-			v = rds_eon_mapped_variant(eon, i);
-			if (!v)
-				continue;
-			variant[n] = v;
-			block_c[n++] = (eon->mapped_af[i].tuned_af << 8) | eon->mapped_af[i].on_af;
-		}
-	}
+	if (known & RDS_EON_FLAG_AF)
+		n += rds_eon_af_groups(rds, eon, variant + n, block_c + n);
 	if (known & RDS_EON_FLAG_LINK) {
 		/* b15=LA, b14=EG, b13=0, b12=ILS, b11..b0=LSN */
 		variant[n] = RDS_14A_VARIANT_LINK;
@@ -3289,7 +3312,7 @@ static int rds_build_group_14a(rds_encoder_t *rds, uint8_t *group)
 			rds->eon_tx_step = 0;
 		}
 		eon = &rds->eon_tx[rds->eon_tx_index];
-		n = (rds->eon_tx_count) ? rds_eon_round(eon, variant, block_c) : 0;
+		n = (rds->eon_tx_count) ? rds_eon_round(rds, eon, variant, block_c) : 0;
 		step = rds->eon_tx_step++;
 		if (step < n) {
 			rds_send_group_14a(rds, group, eon, variant[step], block_c[step]);
@@ -8511,13 +8534,7 @@ int rds_enc_eon_add(rds_encoder_t *rds, uint16_t pi, const char *ps, uint8_t pty
 			LOGP(DRADIO, LOGL_NOTICE, "RDS: EON entry with PI 0x%04X already exists, updating\n", pi);
 			/* Update existing entry */
 			rds_eon_entry_t *eon = &rds->eon_tx[i];
-			memset(eon->ps, ' ', 8);
-			eon->ps[8] = '\0';
-			if (ps && ps[0] != '\0') {
-				int len = strlen(ps);
-				if (len > 8) len = 8;
-				memcpy(eon->ps, ps, len);
-			}
+			eon_set_name(eon, ps);
 			if (eon->pty != pty)
 				eon->pty_changed = 1;
 			eon->pty = pty;
@@ -8531,13 +8548,7 @@ int rds_enc_eon_add(rds_encoder_t *rds, uint16_t pi, const char *ps, uint8_t pty
 	rds_eon_entry_t *eon = &rds->eon_tx[rds->eon_tx_count];
 	memset(eon, 0, sizeof(*eon));
 	eon->pi = pi;
-	memset(eon->ps, ' ', 8);
-	eon->ps[8] = '\0';
-	if (ps && ps[0] != '\0') {
-		int len = strlen(ps);
-		if (len > 8) len = 8;
-		memcpy(eon->ps, ps, len);
-	}
+	eon_set_name(eon, ps);
 	eon->pty = pty;
 	eon->tp = tp;
 	rds->eon_tx_count++;
@@ -8683,7 +8694,8 @@ rds_eon_entry_t *rds_enc_eon_ensure(rds_encoder_t *rds, uint16_t pi)
 	eon->pi = pi;
 	memset(eon->ps, ' ', 8);
 	eon->ps[8] = '\0';
-	rds->eon_tx_count++;
+	if (!rds->eon_tx_count++)
+		rds->eon_enabled = 1;
 
 	LOGP(DRADIO, LOGL_INFO, "RDS: EON entry created: PI=0x%04X (index %d)\n",
 	     pi, rds->eon_tx_count - 1);
@@ -8777,14 +8789,8 @@ int rds_enc_eon_set_ps(rds_encoder_t *rds, uint16_t pi, const char *ps)
 	rds_eon_entry_t *eon = eon_find_by_pi(rds, pi);
 	if (!eon)
 		return -1;
-	memset(eon->ps, ' ', 8);
-	eon->ps[8] = '\0';
-	if (ps && ps[0]) {
-		int len = strlen(ps);
-		if (len > 8) len = 8;
-		memcpy(eon->ps, ps, len);
-	}
-	LOGP(DRADIO, LOGL_INFO, "RDS: EON PI=0x%04X PS set to \"%s\"\n", pi, eon->ps);
+	eon_set_name(eon, ps);
+	LOGP(DRADIO, LOGL_INFO, "RDS: EON PI=0x%04X PS set to \"%s\"\n", pi, ps ? ps : "");
 	return 0;
 }
 
@@ -8825,17 +8831,80 @@ int rds_enc_eon_af_add(rds_encoder_t *rds, uint16_t pi, uint16_t freq_01mhz)
 	}
 	/* Check for duplicate */
 	for (int i = 0; i < eon->af_count; i++) {
-		if (eon->af[i] == freq_01mhz)
+		if (eon->af[i] == freq_01mhz && eon->af_type[i] == RDS_AF_FREQ_VHF)
 			return 0; /* already present */
 	}
 	if (eon->af_count >= RDS_EON_MAX_AF) {
 		LOGP(DRADIO, LOGL_ERROR, "RDS: EON AF list full (max %d)\n", RDS_EON_MAX_AF);
 		return -1;
 	}
+	eon->af_type[eon->af_count] = RDS_AF_FREQ_VHF;
 	eon->af[eon->af_count++] = freq_01mhz;
 	LOGP(DRADIO, LOGL_DEBUG, "RDS: EON PI=0x%04X AF added: %.1f MHz (%d total)\n",
 	     pi, freq_01mhz / 10.0, eon->af_count);
 	return 0;
+}
+
+int rds_enc_eon_get_af_data(const rds_encoder_t *rds, const rds_eon_entry_t *eon, uint8_t *data, int max)
+{
+	uint8_t variant[RDS_EON_MAX_GROUPS];
+	uint16_t block_c[RDS_EON_MAX_GROUPS];
+	int n = rds_eon_af_groups(rds, eon, variant, block_c), i, len = 0;
+
+	for (i = 0; i < n && len + 3 <= max; i++) {
+		data[len++] = variant[i];
+		data[len++] = block_c[i] >> 8;
+		data[len++] = block_c[i] & 0xFF;
+	}
+	return len;
+}
+
+static void eon_af_put(rds_eon_entry_t *eon, uint16_t freq, uint8_t type)
+{
+	if (eon->af_count < RDS_EON_MAX_AF) {
+		eon->af_type[eon->af_count] = type;
+		eon->af[eon->af_count++] = freq;
+	}
+}
+
+void rds_enc_eon_set_af_data(rds_encoder_t *rds, uint16_t pi, const uint8_t *data, int len)
+{
+	rds_eon_entry_t *eon = eon_find_by_pi(rds, pi);
+	int i, c, khz, lf_mf_follows = 0;
+
+	if (!eon)
+		return;
+	eon->af_count = 0;
+	eon->mapped_af_count = 0;
+	for (i = 0; i + 3 <= len && data[i]; i += 3) {
+		if (data[i] >= RDS_14A_VARIANT_MAP_5 && data[i] <= RDS_14A_VARIANT_MAP_10) {
+			if (eon->mapped_af_count < RDS_EON_MAX_MAPPED_AF) {
+				rds_mapped_af_t *pair = &eon->mapped_af[eon->mapped_af_count++];
+
+				pair->tuned_af = data[i + 1];
+				pair->on_af = data[i + 2];
+				pair->kind = (data[i] == RDS_14A_VARIANT_MAP_9) ? RDS_MAPPED_LF_MF :
+					     (data[i] == RDS_14A_VARIANT_MAP_10) ? RDS_MAPPED_OTHER_FM : RDS_MAPPED_FM;
+			}
+			continue;
+		}
+		if (data[i] != RDS_14A_VARIANT_AF)
+			continue;
+		for (c = 1; c <= 2; c++) {
+			uint8_t code = data[i + c];
+
+			if (lf_mf_follows) {
+				lf_mf_follows = 0;
+				khz = rds_lf_mf_code_to_freq(code, RDS_IS_ITU_REGION2(rds->ecc));
+				if (khz)
+					eon_af_put(eon, khz, (code <= 15) ? RDS_AF_FREQ_LF : RDS_AF_FREQ_MF);
+			} else if (code == RDS_AF_LF_MF_FOLLOWS)
+				lf_mf_follows = 1;
+			else if (RDS_VALID_AF_CODE(code))
+				eon_af_put(eon, RDS_AF_FM_BASE + code, RDS_AF_FREQ_VHF);
+		}
+	}
+	rds_enc_scheduler_update(rds);
 }
 
 void rds_enc_eon_af_clear(rds_encoder_t *rds, uint16_t pi)
