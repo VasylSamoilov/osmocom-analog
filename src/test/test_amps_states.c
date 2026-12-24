@@ -24,10 +24,14 @@
 #include "../amps/dsp.h"
 #include "../libtime/get_time.h"
 #include "../amps/control_fifo.h"
+#include "../amps/amps_control.h"
+#include "../libcontrol/control.h"
 #include <osmocom/cc/g711.h>
 #include <errno.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 
 /* what amps_main.c gives the AMPS library */
 const int tacs = 0;
@@ -1572,6 +1576,111 @@ static void test_registration_listed(void)
 	free(cc);
 }
 
+/* the control socket */
+static int control_fd = -1;
+
+static const char *ask(const char *request)
+{
+	static char text[65536];
+	static double now;
+	ssize_t n;
+	int i;
+
+	if (send(control_fd, request, strlen(request), 0) < 0 || send(control_fd, "\n", 1, 0) < 0)
+		return "";
+	for (i = 0; i < 3; i++)
+		control_poll(now += 1.0);
+	n = recv(control_fd, text, sizeof(text) - 1, MSG_DONTWAIT);
+	text[(n > 0) ? n : 0] = '\0';
+	return text;
+}
+
+/* an order to the phone, args: more arguments, each with a comma before it */
+static const char *order(const char *action, const char *args)
+{
+	char request[400];
+
+	snprintf(request, sizeof(request), "{\"op\":\"do\",\"addr\":\"amps%s\",\"args\":{\"to\":\"" NUMBER "\"%s}}", action, args);
+	return ask(request);
+}
+
+#define TAKEN(answer)		(strstr(answer, "\"ok\":true") != NULL)
+#define REFUSED(answer, name)	(strstr(answer, name) != NULL)
+
+static void test_control_socket(void)
+{
+	struct sockaddr_un a = { .sun_family = AF_UNIX, .sun_path = "test_amps_states.sock" };
+	amps_t *cc = calloc(1, sizeof(*cc));
+	static const struct {
+		const char *action, *args;
+		enum amps_trans_state state;
+	} in_call[] = {
+		{ ".alert", "", TRANS_CALL_MT_ALERT },
+		{ ".audit", "", TRANS_CALL_AUDIT },
+		{ ".power", ",\"level\":3", TRANS_CALL_CHANGE_POWER },
+		{ ".flash", ",\"text\":\"5551234\"", TRANS_CALL_FLASH_INFO },
+		{ ".maintenance", "", TRANS_CALL_MAINTENANCE },
+		{ ".serial_number", "", TRANS_CALL_ESN_REQUEST },
+		{ ".local", ",\"code\":5", TRANS_CALL_LOCAL_CONTROL },
+		{ "/mwi.set", ",\"count\":4", TRANS_CALL_MWI },
+	};
+	unsigned int i;
+
+	printf("The control socket\n");
+	cc->sender.samplerate = 96000;
+	cc->sender.kanal = "353";
+	cc->chan_type = CHAN_TYPE_CC_PC;
+	cc->state = STATE_IDLE;
+	init_sysinfo(&cc->si, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0);
+	setup(TRANS_CALL);
+	cc->sender.next = &vc->sender;
+	sender_head = &cc->sender;
+
+	control_fd = socket(AF_UNIX, SOCK_STREAM, 0);
+	if (amps_control_add("amps") < 0 || control_start("test", "1", "./test_amps_states.sock") < 0
+	 || connect(control_fd, (struct sockaddr *)&a, sizeof(a)) < 0) {
+		CHECK(0, "the socket is open");
+		return;
+	}
+
+	for (i = 0; i < sizeof(in_call) / sizeof(in_call[0]); i++) {
+		setup(TRANS_CALL);
+		CHECK(TAKEN(order(in_call[i].action, in_call[i].args)) && trans->state == in_call[i].state, in_call[i].action);
+	}
+	setup(TRANS_CALL);
+	order(".flash", ",\"text\":\"5551234\",\"presentation\":\"restricted\",\"screening\":\"passed\"");
+	CHECK(!strcmp(vc->tx_fvc_flashinfo, "5551234") && vc->tx_fvc_flashinfo_pi == 1 && vc->tx_fvc_flashinfo_si == 1, "the text of a flash, presentation, screening");
+	setup(TRANS_CALL);
+	CHECK(REFUSED(order(".flash", ",\"text\":\"\""), "EINVAL") && REFUSED(order(".flash", ",\"text\":\"1234567890123456789012345678901234\""), "\"ok\":false")
+	   && REFUSED(order(".power", ",\"level\":8"), "ERANGE") && REFUSED(order(".retry", ",\"positions\":\"1,128\""), "EINVAL")
+	   && REFUSED(order("/test.flash_total", ",\"digits\":\"1,2,3,4,5\""), "EINVAL")
+	   && REFUSED(ask("{\"op\":\"do\",\"addr\":\"amps.alert\",\"args\":{\"to\":\"123\"}}"), "EINVAL") && trans->state == TRANS_CALL,
+		"wrong arguments: refused, nothing sent");
+	CHECK(REFUSED(order(".abbreviated_alert", ""), "when idle") && REFUSED(order(".reorder", ""), "EBUSY")
+	   && REFUSED(order(".handoff", ",\"channel\":356"), "EINVAL") && REFUSED(order(".handoff", ",\"channel\":999"), "EBUSY")
+	   && REFUSED(order(".handoff", ""), "EAGAIN") && REFUSED(order("/test.order_burst", ""), "EBUSY") && trans->state == TRANS_CALL,
+		"not in a call, or no such channel: refused");
+	destroy_transaction(trans);
+	trans = NULL;
+	CHECK(REFUSED(order(".power", ""), "ENOENT") && REFUSED(order(".release", ""), "ENOENT") && !cc->trans_list, "no call: refused");
+	CHECK(TAKEN(order("/mwi.set", ",\"count\":2")) && cc->trans_list && cc->trans_list->order == 5 && cc->trans_list->msg_type == 2, "message waiting to an idle phone");
+	while (cc->trans_list)
+		destroy_transaction(cc->trans_list);
+
+	CHECK(strstr(ask("{\"op\":\"get\",\"addr\":\"amps/overhead.overload_classes\"}"), "65535"), "overhead: all classes may call");
+	CHECK(TAKEN(ask("{\"op\":\"set\",\"addr\":\"amps/overhead.overload_classes\",\"value\":65280}"))
+	   && TAKEN(ask("{\"op\":\"set\",\"addr\":\"amps/overhead.max_busy\",\"value\":3}"))
+	   && !cc->si.overload.olc[7] && cc->si.overload.olc[8] && cc->si.acc_attempt.maxbusy_pgr == 3 && cc->si.acc_attempt.maxbusy_other == 3
+	   && cc->si.acc_attempt.maxsztr_pgr == 10 && cc->si.acc_type.bscap == 1, "changed, the others stay");
+	CHECK(REFUSED(ask("{\"op\":\"set\",\"addr\":\"amps/overhead.sdcc1\",\"value\":4}"), "ERANGE") && cc->si.filler.sdcc1 == 0, "out of range: refused");
+
+	close(control_fd);
+	amps_control_remove();
+	control_stop();
+	sender_head = &vc->sender;
+	free(cc);
+}
+
 int main(void)
 {
 	dsp_init();
@@ -1606,6 +1715,7 @@ int main(void)
 	test_abb_alert();
 	test_maintenance();
 	test_rescan();
+	test_control_socket();
 
 	if (failures) {
 		printf("%d check(s) failed\n", failures);

@@ -43,6 +43,7 @@
 #include "stations.h"
 #include "main.h"
 #include "control_fifo.h"
+#include "amps_control.h"
 
 /* ============================================================
  * AMPS Control FIFO - Runtime Command Interface
@@ -453,70 +454,6 @@ void print_help(const char *arg0)
 	printf("                          on air a phone without it ignored the order\n");
 	main_mobile_print_station_id();
 	main_mobile_print_hotkeys();
-}
-
-/* Named overrides for a runtime overhead change. Each field <0 is left
- * unchanged; a value >=0 is applied (and masked to its field width). Build one
- * with OVERHEAD_OVERRIDE_NONE and set only the field(s) you are changing, so a
- * new field never has to be threaded through a long positional argument list. */
-struct overhead_override {
-	int olc16;	/* 16-bit overload-class mask */
-	int maxbusy;	/* access-attempt max busy */
-	int maxsztr;	/* access-attempt max seize-tries */
-	int newacc;	/* new access channel set */
-	int sdcc1;	/* supplementary digital color code 1 (0-3) */
-	int sdcc2;	/* supplementary digital color code 2 (0-3) */
-	int bscap;	/* base station core analog protocol version (0-7) */
-	int bspc;	/* base station advanced protocol capability version (0-15) */
-};
-#define OVERHEAD_OVERRIDE_NONE { -1, -1, -1, -1, -1, -1, -1, -1 }
-
-/* Apply an overhead system-parameter change to EVERY control channel at
- * runtime. The overhead train is rebuilt from each channel's si on every pass
- * (prepare_sysinfo is called per-train in frame.c), so updating si here makes
- * the change take effect on the next overhead train automatically. 'which'
- * selects the word for the log line; each override field <0 is left unchanged.
- * Returns channels updated. */
-static int apply_overhead_runtime(const char *which, const struct overhead_override *ov)
-{
-	sender_t *sender;
-	int updated = 0;
-
-	for (sender = sender_head; sender; sender = sender->next) {
-		amps_t *a = (amps_t *)sender;
-		/* only channels that carry the control/overhead function */
-		if (a->chan_type != CHAN_TYPE_CC
-		 && a->chan_type != CHAN_TYPE_CC_PC
-		 && a->chan_type != CHAN_TYPE_CC_PC_VC)
-			continue;
-		if (ov->olc16 >= 0) {
-			int b;
-			for (b = 0; b < 16; b++)
-				a->si.overload.olc[b] = (ov->olc16 >> b) & 1;
-		}
-		if (ov->maxbusy >= 0) {
-			a->si.acc_attempt.maxbusy_pgr = ov->maxbusy;
-			a->si.acc_attempt.maxbusy_other = ov->maxbusy;
-		}
-		if (ov->maxsztr >= 0) {
-			a->si.acc_attempt.maxsztr_pgr = ov->maxsztr;
-			a->si.acc_attempt.maxsztr_other = ov->maxsztr;
-		}
-		if (ov->newacc >= 0)
-			a->si.new_acc.newacc = ov->newacc;
-		if (ov->sdcc1 >= 0)
-			a->si.filler.sdcc1 = ov->sdcc1 & 3;
-		if (ov->sdcc2 >= 0)
-			a->si.filler.sdcc2 = ov->sdcc2 & 3;
-		if (ov->bscap >= 0)
-			a->si.acc_type.bscap = ov->bscap & 7;
-		if (ov->bspc >= 0)
-			a->si.acc_type.bspc = ov->bspc & 15;
-		updated++;
-	}
-	LOGP(DAMPS, LOGL_NOTICE, "Overhead runtime update (%s) applied to %d control channel(s); takes effect next overhead train\n",
-		which, updated);
-	return updated;
 }
 
 /* One line of the control FIFO: a command and its fields, separated by commas */
@@ -1702,9 +1639,11 @@ int main_amps_tacs(const char *name, int argc, char *argv[], const char *toneset
 			control_fd = rc;
 	}
 
+	amps_control_add(name);
 	main_mobile_loop(name, &quit, amps_myhandler, station_id);
 
 fail:
+	amps_control_remove();
 	/* FIFO cleanup: the path only if it is still ours */
 	if (control_fd >= 0)
 		control_fifo_close(control_fd, control_fifo, &control_fifo_stat);
