@@ -75,15 +75,16 @@ static int already_shown(mpt1327_monitor_t *monitor, const mpt1327_codeword_t *c
 }
 
 /* The type of a data codeword is given by the address codeword before it, -1: none expected */
-static int data_type(const mpt1327_monitor_t *monitor)
+static int data_type(const mpt1327_monitor_t *monitor, uint64_t bits)
 {
 	switch (monitor->address_type) {
 	case MPT_ACKT:
 		switch (monitor->address_ident1) {
 		case IDENT_PSTNGI:
-			return (monitor->data_count == 1) ? MPT_ACKT_DT1 : MPT_ACKT_DT2;
+			return MPT_ACKT_DT1;
 		case IDENT_PABXI:
-			return MPT_ACKT_DT3;
+			/* bit 12 tells the format of the extension number */
+			return ((bits >> 52) & 1) ? MPT_ACKT_DT3 : MPT_ACKT_DT2;
 		case IDENT_IPFIXI:
 			return MPT_ACKT_DT4;
 		}
@@ -140,13 +141,29 @@ static void explain(const mpt1327_t *mpt1327, const mpt1327_codeword_t *codeword
 		case 0:
 			snprintf(text, size, "called %d/%d", (int)codeword->params[MPT_PARAMETERS1] >> 13, (int)codeword->params[MPT_PARAMETERS1] & 0x1fff);
 			break;
-		case 1:
 		case 2:
+			if (codeword->params[MPT_PARAMETERS2] >> 17) {
+				snprintf(text, size, "extension %d", (int)codeword->params[MPT_PARAMETERS1] & 0x1fff);
+				break;
+			}
+			/* fall through */
+		case 1:
 			snprintf(text, size, "digits ");
 			add_digits(text, codeword->params[MPT_PARAMETERS1] << 16 | (codeword->params[MPT_PARAMETERS2] & 0xffff), 9);
 			break;
 		}
 		break;
+	case MPT_ACKT_DT2:
+		/* the second one fills up the slot */
+		if (monitor->data_count > 1)
+			break;
+		snprintf(text, size, "digits ");
+		add_digits(text, codeword->params[MPT_PARAMETERS], 9);
+		break;
+	case MPT_ACKT_DT1:
+		if (monitor->data_count > monitor->data_num)
+			break;
+		/* fall through */
 	case MPT_SAMIS_DT:
 		snprintf(text, size, "digits ");
 		add_digits(text, codeword->params[MPT_BCD11], 11);
@@ -175,7 +192,7 @@ void mpt1327_monitor_codeword(mpt1327_t *mpt1327, uint64_t bits, double quality,
 			if (monitor->data_count < monitor->data_num)
 				monitor->data[monitor->data_count] = (bits >> 16) % (1ULL << DATA_CONTENT_BITS);
 			monitor->data_count++;
-			type = data_type(monitor);
+			type = data_type(monitor, bits);
 			if (type < 0) {
 				LOGP_CHAN(DMPT1327, LOGL_NOTICE, "%s data %012llx\n", mpt1327_dir_name(mpt1327->monitor_dir), (unsigned long long)bits >> 16);
 				return;
@@ -184,6 +201,10 @@ void mpt1327_monitor_codeword(mpt1327_t *mpt1327, uint64_t bits, double quality,
 	}
 	if (mpt1327_decode_codeword(&codeword, type, mpt1327->monitor_dir, bits) < 0)
 		return;
+
+	/* the first codeword of a diversion number tells how many follow */
+	if (codeword.type == MPT_ACKT_DT1 && monitor->data_count == 1)
+		monitor->data_num = codeword.params[MPT_FCW] + 1;
 
 	/* a data codeword belongs to the last address codeword, the CCSC may be between two messages */
 	if ((bits >> 63)) {

@@ -96,10 +96,13 @@ static struct sent {
 } sent[256];
 static struct sent *with_data;	/* the message that still gets data codewords */
 static int with_data_num;
+static struct sent *on_traffic;	/* the last message of a traffic channel */
 static int sent_num;
 static int codewords;		/* codewords since begin() */
 static int frame_left;		/* slots left of the random access frame that was announced last */
 static int lost_slots;		/* Aloha messages that announce no frame when none is left */
+static int transmits[3];	/* the channel has sent a codeword before */
+static int ends;		/* transmissions on traffic channels that have ended */
 
 static void count_frame(mpt1327_codeword_t *codeword)
 {
@@ -122,17 +125,35 @@ static void run(int num)
 	mpt1327_t *channels[3] = { cc, tc1, tc2 };
 	mpt1327_codeword_t codeword;
 	uint64_t bits;
-	int i;
+	int i, length;
 
 	for (; num; num--) {
 		for (i = 0; i < 3; i++) {
-			if (!mpt1327_send_codeword(channels[i], &bits))
+			length = mpt1327_send_codeword(channels[i], &bits);
+			/* a transmission on a traffic channel ends with one more bit (3.1.4) */
+			if (i && transmits[i] && length != 64) {
+				check(length == 1, "a bit follows the last codeword");
+				ends++;
+			}
+			transmits[i] = (length == 64);
+			if (length != 64)
 				continue;
+			if (channels[i] != cc && !(bits >> 63)) {
+				if ((bits & 0xffff) == SYNT)
+					continue;
+				check(on_traffic && on_traffic->data_num < 4, "a data codeword follows its message");
+				if (on_traffic && on_traffic->data_num < 4)
+					on_traffic->data[on_traffic->data_num++] = (bits >> 16) & 0x7fffffffffffULL;
+				continue;
+			}
 			if (channels[i] == cc && with_data) {
 				check(!(bits >> 63) && !mpt1327_is_ccsc(bits), "a data codeword follows its message");
 				with_data->data[with_data->data_num++] = (bits >> 16) & 0x7fffffffffffULL;
 				if ((with_data->data_num & 1) && frame_left)
 					frame_left--;
+				/* a diversion number of three codewords */
+				if (with_data->data_num == 1 && with_data->codeword.type == MPT_ACKT && with_data->codeword.params[MPT_IDENT1] == IDENT_PSTNGI && (with_data->data[0] >> 44 & 3) == 2)
+					with_data_num = 4;
 				if (with_data->data_num == with_data_num)
 					with_data = NULL;
 				continue;
@@ -153,14 +174,23 @@ static void run(int num)
 			sent[sent_num].codeword = codeword;
 			sent[sent_num].slot = codewords / 2;
 			sent[sent_num].data_num = 0;
+			sent[sent_num].tc_on = (tc1->dsp_mode == DSP_MODE_TRAFFIC);
+			if (channels[i] != cc) {
+				on_traffic = &sent[sent_num++];
+				continue;
+			}
 			with_data_num = 0;
+			if (codeword.type == MPT_AHY && codeword.params[MPT_AD])
+				with_data_num = 2;
 			if (codeword.type == MPT_HEAD)
 				with_data_num = (codeword.params[MPT_LEN] < 2) ? 2 : 4;
 			if (codeword.type == MPT_AHYQ && codeword.params[MPT_IDENT2] == IDENT_IPFIXI)
 				with_data_num = 2;
+			if (codeword.type == MPT_ACKT && (codeword.params[MPT_IDENT1] == IDENT_IPFIXI || codeword.params[MPT_IDENT1] == IDENT_PABXI || codeword.params[MPT_IDENT1] == IDENT_PSTNGI))
+				with_data_num = 2;
 			if (with_data_num)
 				with_data = &sent[sent_num];
-			sent[sent_num++].tc_on = (tc1->dsp_mode == DSP_MODE_TRAFFIC);
+			sent_num++;
 		}
 		codewords++;
 		osmo_gettimeofday_override_add(0, CODEWORD_US);
@@ -179,19 +209,33 @@ static int count(mpt1327_t *channel, enum mpt1327_codeword_type type)
 	return num;
 }
 
-/* the first codeword the control channel has sent with this type and these addresses */
-static struct sent *find(enum mpt1327_codeword_type type, int prefix, int ident1, int ident2)
+/* the first codeword a channel has sent with this type and these addresses */
+static struct sent *find_on(mpt1327_t *channel, enum mpt1327_codeword_type type, int prefix, int ident1, int ident2)
 {
 	int i;
 
 	for (i = 0; i < sent_num; i++) {
-		if (sent[i].channel == cc && sent[i].codeword.type == type
+		if (sent[i].channel == channel && sent[i].codeword.type == type
 		 && (int)sent[i].codeword.params[MPT_PFIX] == prefix
 		 && (int)sent[i].codeword.params[MPT_IDENT1] == ident1
 		 && (int)sent[i].codeword.params[MPT_IDENT2] == ident2)
 			return &sent[i];
 	}
 	return NULL;
+}
+
+/* the same on the control channel */
+static struct sent *find(enum mpt1327_codeword_type type, int prefix, int ident1, int ident2)
+{
+	return find_on(cc, type, prefix, ident1, ident2);
+}
+
+/* an acknowledgement on the first traffic channel */
+static int found_ack(enum mpt1327_codeword_type type, int qual, int prefix, int ident1, int ident2)
+{
+	struct sent *s = find_on(tc1, type, prefix, ident1, ident2);
+
+	return s && (int)s->codeword.params[MPT_QUAL] == qual;
 }
 
 /* the same, with a value of one more parameter */
@@ -249,7 +293,8 @@ static void begin(const char *what)
 	releases = answers = alerts = setups = last_cause = 0;
 	last_dialing[0] = '\0';
 	sent_num = codewords = frame_left = lost_slots = 0;
-	with_data = NULL;
+	with_data = on_traffic = NULL;
+	memset(transmits, 0, sizeof(transmits));
 }
 
 static int idle(void)
@@ -766,6 +811,426 @@ static void test_short_data(void)
 	check(!strcmp(text, "0x0fedcba98765 4aaaaaaaaaaa"), "another format is shown as numbers");
 }
 
+/* request to divert calls or to cancel diversions */
+static void divert(int prefix, int ident1, int ident2, int types, int cancel, int flag1, int flag2)
+{
+	mpt1327_codeword_t codeword = message(MPT_RQT, prefix, ident1, ident2);
+
+	codeword.params[MPT_SD] = types;
+	codeword.params[MPT_DIV] = cancel;
+	codeword.params[MPT_FLAG1] = flag1;
+	codeword.params[MPT_FLAG2] = flag2;
+	receive(cc, codeword);
+}
+
+/* a radio unit on the traffic channel sends a request or a response */
+static void on_tc(enum mpt1327_codeword_type type, int prefix, int ident1, int ident2)
+{
+	mpt1327_codeword_t codeword = message(type, prefix, ident1, ident2);
+
+	if (type == MPT_RQS)
+		codeword.params[MPT_LEVEL] = 1;
+	receive(tc1, codeword);
+}
+
+/* 5/100 and 5/200 are on the first traffic channel, nothing else is in the record */
+static void begin_with_call(const char *text)
+{
+	begin(text);
+	radio(MPT_RQS, 5, 200, 100, MPT_LEVEL, 1);
+	run(6);
+	radio(MPT_ACK, 5, 200, 100, MPT_QUAL, 0);
+	run(12);
+	check(tc1->dsp_mode == DSP_MODE_TRAFFIC, "two radios are in a call");
+	sent_num = 0;
+	ends = 0;
+}
+
+/* a radio unit sends an address or a number on this channel */
+static void address_on(mpt1327_t *channel, int desc, uint64_t parameters1, uint64_t parameters2)
+{
+	mpt1327_codeword_t codeword = message(MPT_SAMIS, 0, 0, 0);
+
+	codeword.params[MPT_DESC] = desc;
+	codeword.params[MPT_PARAMETERS1] = parameters1;
+	codeword.params[MPT_PARAMETERS2] = parameters2;
+	receive(channel, codeword);
+}
+
+static void address(int desc, uint64_t parameters1, uint64_t parameters2)
+{
+	address_on(cc, desc, parameters1, parameters2);
+}
+
+static void test_diversion(void)
+{
+	mpt1327_codeword_t digits = message(MPT_SAMIS_DT, 0, 0, 0);
+	struct sent *s;
+
+	check(mpt1327_add_dispatcher("0050900") == 0, "dispatcher");
+	check(mpt1327_add_dispatcher("1280001") < 0 && mpt1327_add_dispatcher("0050000") < 0 && mpt1327_add_dispatcher("0058101") < 0 && mpt1327_add_dispatcher("50900") < 0 && mpt1327_add_dispatcher("00509000") < 0 && mpt1327_add_dispatcher("0050 90") < 0, "wrong dispatchers");
+
+	begin("radio 5/200 diverts its speech calls to 5/300");
+	divert(5, 300, 200, 1, 0, 0, 0);
+	run(8);
+	check(found(MPT_ACK, 5, 300, 200, MPT_QUAL, 0), "it is accepted");
+	radio(MPT_RQS, 5, 200, 100, MPT_LEVEL, 1);
+	run(8);
+	check(found(MPT_ACKT, 5, 300, 100, MPT_QUAL, 0) && find(MPT_ACKT, 5, 300, 100)->data_num == 0, "the calling unit is told the destination");
+	check(count(cc, MPT_AHY) == 0 && idle(), "the unit is not called");
+	radio(MPT_RQS, 5, 200, 100, MPT_DT, 1);
+	run(4);
+	check(find(MPT_AHY, 5, 200, 100) != NULL, "data calls are not diverted");
+	radio(MPT_RQX, 5, 200, 100, MPT_QUAL, 0);
+	run(20);
+	sent_num = 0;
+	radio(MPT_RQQ, 5, 200, 100, MPT_STATUS, 0);
+	run(6);
+	check(find(MPT_ACKT, 5, 300, 100) != NULL && count(cc, MPT_AHYQ) == 0, "the request to call back is diverted");
+	sent_num = 0;
+	radio(MPT_RQQ, 5, 200, 100, MPT_STATUS, 5);
+	run(6);
+	check(count(cc, MPT_ACKT) == 0 && count(cc, MPT_AHYQ) == 1, "other status messages are data");
+	radio(MPT_ACK, 5, 200, 100, MPT_QUAL, 0);
+	run(10);
+	sent_num = 0;
+	radio(MPT_RQS, 5, 200, 300, MPT_LEVEL, 1);
+	run(4);
+	check(find(MPT_AHY, 5, 200, 300) != NULL, "the destination can call the unit");
+	radio(MPT_RQX, 5, 200, 300, MPT_QUAL, 0);
+	run(20);
+	sent_num = 0;
+	check(call_down_setup(7, "", 0, "0050200") == 0, "call from the network");
+	run(4);
+	check(find(MPT_AHY, 5, 300, IDENT_PABXI) != NULL && find(MPT_AHY, 5, 200, IDENT_PABXI) == NULL, "it goes to the destination");
+	call_down_release(7, 16);
+	run(20);
+	sent_num = 0;
+	divert(5, 200, 300, 0, 0, 0, 0);
+	run(8);
+	check(found(MPT_ACKX, 5, 200, 300, MPT_QUAL, 0), "a circle is refused");
+	divert(5, 200, 200, 0, 1, 0, 0);
+	run(8);
+	check(found(MPT_ACK, 5, 200, 200, MPT_QUAL, 0), "it is cancelled");
+	radio(MPT_RQS, 5, 200, 100, MPT_LEVEL, 1);
+	run(4);
+	check(find(MPT_AHY, 5, 200, 100) != NULL && count(cc, MPT_ACKT) == 0, "the unit is called again");
+
+	begin("diversion to another prefix");
+	divert(5, IDENT_IPFIXI, 200, 0, 0, 0, 0);
+	run(4);
+	s = find(MPT_AHYC, 5, IDENT_IPFIXI, 200);
+	check(s && s->codeword.params[MPT_DESC] == 0 && s->codeword.params[MPT_SLOTS] == 1, "the destination is requested");
+	address(0, 9 << 13 | 300, 0);
+	run(8);
+	check(found(MPT_ACK, 5, IDENT_IPFIXI, 200, MPT_QUAL, 0), "it is accepted");
+	radio(MPT_RQC, 5, 200, 100, MPT_SLOTS, 2);
+	run(10);
+	s = find(MPT_ACKT, 5, IDENT_IPFIXI, 100);
+	check(s && s->data_num == 2 && s->data[0] == (9 << 13 | 300) && s->data[1] == 1ULL << 46, "short data message: the address is in a data codeword, the next slot is free");
+	check(count(cc, MPT_ACKT) == 2 && lost_slots == 0, "it is sent twice");
+	radio(MPT_RQS, 9, IDENT_IPFIXI, 100, MPT_LEVEL, 1);
+	run(4);
+	address(0, 5 << 13 | 200, 0);
+	run(8);
+	check(found(MPT_ACKT, 9, 300, 100, MPT_QUAL, 0) && idle(), "a unit with the prefix of the destination gets the ident only");
+	radio(MPT_RQE, 5, 200, 101, MPT_D, 0);
+	run(8);
+	check(find(MPT_ACKT, 5, IDENT_IPFIXI, 101) != NULL && idle(), "emergency call");
+	divert(9, IDENT_DIVERTI, 300, 0, 1, 0, 0);
+	run(8);
+	check(found(MPT_ACK, 9, IDENT_DIVERTI, 300, MPT_QUAL, 0), "the destination cancels every diversion to it");
+	sent_num = 0;
+	radio(MPT_RQS, 5, 200, 100, MPT_LEVEL, 1);
+	run(4);
+	check(find(MPT_AHY, 5, 200, 100) != NULL && count(cc, MPT_ACKT) == 0, "the unit is called again");
+
+	begin("diversion to a telephone number of 24 digits");
+	divert(5, IDENT_PSTNGI, 200, 0, 0, 1, 0);
+	run(6);
+	s = find(MPT_AHYC, 5, IDENT_PSTNGI, 200);
+	check(s && s->codeword.params[MPT_DESC] == 1 && s->codeword.params[MPT_SLOTS] == 2, "the number is requested");
+	address(1, 0x12345, 2 << 16 | 0x6789);
+	digits.params[MPT_BCD11] = 0x01234567890ULL;
+	receive(cc, digits);
+	digits.params[MPT_BCD11] = 0x9876fffffffULL;
+	receive(cc, digits);
+	run(8);
+	check(found(MPT_ACK, 5, IDENT_PSTNGI, 200, MPT_QUAL, 0), "it is accepted");
+	radio(MPT_RQS, 5, 200, 100, MPT_LEVEL, 1);
+	run(16);
+	s = find(MPT_ACKT, 5, IDENT_PSTNGI, 100);
+	check(s && s->data_num == 4 && s->data[0] == (2ULL << 44 | 0x12345678901ULL), "first codeword, two follow");
+	check(s && s->data[1] == (1ULL << 46 | 1ULL << 44 | 0x23456789098ULL) && s->data[2] == 0x76fffffffffULL && s->data[3] == 1ULL << 46, "the other digits and the filler");
+	check(lost_slots == 0, "no slot is left without a frame");
+	check(call_down_setup(8, "", 0, "0050200") < 0, "a call from the network is not sent back");
+
+	begin("diversion to telephone and extension numbers");
+	divert(5, IDENT_PSTNSI1 + 3, 200, 0, 0, 0, 0);
+	radio(MPT_RQS, 5, 200, 100, MPT_LEVEL, 1);
+	run(10);
+	check(found(MPT_ACKT, 5, IDENT_PSTNSI1 + 3, 100, MPT_QUAL, 0), "prearranged number");
+	divert(5, IDENT_PABXI, 201, 0, 0, 0, 0);
+	run(6);
+	check(found(MPT_AHYC, 5, IDENT_PABXI, 201, MPT_DESC, 2), "the extension is requested");
+	address(2, 2 << 13 | 3456, 1 << 17);
+	radio(MPT_RQS, 5, 201, 100, MPT_LEVEL, 1);
+	run(10);
+	s = find(MPT_ACKT, 5, IDENT_PABXI, 100);
+	check(s && s->data[0] == (1ULL << 36 | 2 << 13 | 3456), "short extension number");
+	divert(5, IDENT_PABXI, 202, 0, 0, 0, 0);
+	run(6);
+	address(2, 0x12345, 0x67ff);
+	radio(MPT_RQS, 5, 202, 101, MPT_LEVEL, 1);
+	run(10);
+	s = find(MPT_ACKT, 5, IDENT_PABXI, 101);
+	check(s && s->data[0] == 0x1234567ffULL, "long extension number");
+
+	begin("diversion of the calls of others");
+	divert(5, 300, 100, 0, 0, 0, 1);
+	divert(5, 200, 100, 0, 1, 0, 0);
+	run(10);
+	check(found(MPT_ACKX, 5, 300, 100, MPT_QUAL, 0) && found(MPT_ACKX, 5, 200, 100, MPT_QUAL, 0) && count(cc, MPT_AHYC) == 0, "not everybody may do it");
+	divert(5, 300, 900, 0, 0, 0, 1);
+	run(4);
+	s = find(MPT_AHYC, 5, IDENT_DIVERTI, 900);
+	check(s && s->codeword.params[MPT_DESC] == 0 && s->codeword.params[MPT_SLOTS] == 1, "the dispatcher is asked for the party");
+	address(0, 5 << 13 | 200, 0);
+	run(8);
+	check(found(MPT_ACK, 5, 300, 900, MPT_QUAL, 0), "it is accepted");
+	radio(MPT_RQS, 5, 200, 100, MPT_LEVEL, 1);
+	run(8);
+	check(found(MPT_ACKT, 5, 300, 100, MPT_QUAL, 0), "the calls are diverted");
+	sent_num = 0;
+	divert(5, IDENT_IPFIXI, 900, 0, 0, 0, 1);
+	run(4);
+	address(0, 9 << 13 | 301, 0);
+	run(4);
+	address(0, 5 << 13 | 200, 0);
+	run(8);
+	check(find(MPT_AHYC, 5, IDENT_IPFIXI, 900) && find(MPT_AHYC, 5, IDENT_DIVERTI, 900) && found(MPT_ACK, 5, IDENT_IPFIXI, 900, MPT_QUAL, 0), "two addresses are requested");
+	radio(MPT_RQS, 5, 200, 100, MPT_LEVEL, 1);
+	run(8);
+	s = find(MPT_ACKT, 5, IDENT_IPFIXI, 100);
+	check(s && s->data[0] == (9 << 13 | 301), "the new destination replaces the old one");
+	divert(5, 200, 900, 0, 1, 0, 0);
+	run(8);
+	check(found(MPT_ACK, 5, 200, 900, MPT_QUAL, 0), "the dispatcher cancels it");
+
+	begin("diversion requests that fail");
+	divert(5, 300, 200, 3, 0, 0, 0);
+	divert(5, 201, 201, 0, 0, 0, 0);
+	divert(5, IDENT_ALLI, 202, 0, 0, 0, 0);
+	run(16);
+	check(found(MPT_ACKX, 5, 300, 200, MPT_QUAL, 0) && found(MPT_ACKX, 5, 201, 201, MPT_QUAL, 0) && found(MPT_ACKX, 5, IDENT_ALLI, 202, MPT_QUAL, 0), "wrong values are refused");
+	divert(5, IDENT_IPFIXI, 200, 0, 0, 0, 0);
+	run(80);
+	check(count(cc, MPT_AHYC) == 2 && found(MPT_ACKV, 5, IDENT_IPFIXI, 200, MPT_QUAL, 0), "no address is received");
+	divert(5, IDENT_IPFIXI, 200, 0, 0, 0, 0);
+	radio(MPT_RQX, 5, IDENT_IPFIXI, 200, MPT_QUAL, 0);
+	run(80);
+	check(count(cc, MPT_AHYC) == 2 && found(MPT_ACK, 5, IDENT_IPFIXI, 200, MPT_QUAL, 1), "the request is cancelled");
+}
+
+static void test_include(void)
+{
+	mpt1327_codeword_t digits = message(MPT_SAMIS_DT, 0, 0, 0);
+	mpt1327_codeword_t request;
+	struct sent *s;
+	int i;
+
+	begin_with_call("radio 5/300 joins the call of 5/100 and 5/200");
+	on_tc(MPT_RQS, 5, 300, 100);
+	run(4);
+	check(found_ack(MPT_ACKI, 1, 5, 300, 100), "the request is answered at once");
+	s = find(MPT_AHY, 5, 300, IDENT_INCI);
+	check(s && s->codeword.params[MPT_AD] == 1 && s->codeword.params[MPT_CHECK] == 0 && s->codeword.params[MPT_D] == 0, "the unit is asked on the control channel (11.1.5)");
+	check(s && s->data_num == 2 && s->data[0] == (5 << 13 | 100) && s->data[1] == 0, "it is told who asks, the next slot is for its response");
+	radio(MPT_RQS, 5, 300, 400, MPT_LEVEL, 1);
+	run(4);
+	check(found(MPT_ACKV, 5, 300, 400, MPT_QUAL, 1), "it is busy for others");
+	radio(MPT_ACK, 5, 300, IDENT_INCI, MPT_QUAL, 0);
+	run(12);
+	check(found_ack(MPT_ACK, 0, 5, 300, 100), "the request is accepted");
+	s = find(MPT_GTC, 5, 300, IDENT_INCI);
+	check(s && s->codeword.params[MPT_CHAN] == mpt1327_channel2chan(tc1->band, atoi(tc1->sender.kanal)), "the unit is sent to the channel");
+	check(ends == 2 && lost_slots == 0, "two transmissions on the traffic channel, no slot is left without a frame");
+	run(60);
+	check(tc1->state == STATE_BUSY && count(tc1, MPT_ACKV) == 0, "the call goes on");
+	maintenance(tc1, 5, 300, OPER_PRESSEL_ON);
+	check(tc1->pressel_on, "the third unit is heard");
+	maintenance(tc1, 5, 300, OPER_PRESSEL_OFF);
+	sent_num = 0;
+	on_tc(MPT_RQS, 5, 300, 100);
+	run(12);
+	check(found_ack(MPT_ACK, 0, 5, 300, 100) && count(cc, MPT_GTC) == 2 && count(cc, MPT_AHY) == 0, "repeat call: only the channel is told again");
+	maintenance(tc1, 5, 100, OPER_DISCONNECT);
+	run(12);
+	check(count(tc1, MPT_CLEAR) == 0 && tc1->dsp_mode == DSP_MODE_TRAFFIC, "the calling unit leaves, the others stay (11.1.9)");
+	radio(MPT_RQS, 5, 400, 100, MPT_LEVEL, 1);
+	run(4);
+	check(find(MPT_AHY, 5, 400, 100) != NULL && tc1->dsp_mode == DSP_MODE_TRAFFIC, "it can make another call");
+	radio(MPT_RQX, 5, 400, 100, MPT_QUAL, 0);
+	maintenance(tc1, 5, 200, OPER_DISCONNECT);
+	run(20);
+	check(count(tc1, MPT_CLEAR) >= 2 && idle(), "one unit is left: the call ends");
+
+	begin_with_call("a unit of three is seen on the control channel");
+	on_tc(MPT_RQS, 5, 300, 100);
+	run(4);
+	radio(MPT_ACK, 5, 300, IDENT_INCI, MPT_QUAL, 0);
+	run(12);
+	radio(MPT_RQS, 5, 400, 300, MPT_LEVEL, 1);
+	run(4);
+	check(find(MPT_AHY, 5, 400, 300) != NULL && tc1->dsp_mode == DSP_MODE_TRAFFIC && count(tc1, MPT_CLEAR) == 0, "it has left, the others stay");
+	maintenance(tc1, 5, 200, OPER_DISCONNECT);
+	run(12);
+	check(count(tc1, MPT_CLEAR) >= 2, "one unit is left: the call ends");
+
+	begin_with_call("the unit does not join");
+	on_tc(MPT_RQS, 5, 300, 100);
+	run(60);
+	check(count(cc, MPT_AHY) == 2 && found_ack(MPT_ACKV, 0, 5, 300, 100) && find(MPT_AHYX, 5, 300, IDENT_INCI) != NULL, "it does not respond");
+	s = find_on(tc1, MPT_ACKV, 5, 300, 100);
+	check(s && s->slot * 2 * CODEWORD_US < 2000000 + 18 * CODEWORD_US, "this is told before the radio gives up (TI)");
+	on_tc(MPT_RQS, 5, 301, 100);
+	run(4);
+	radio(MPT_ACKV, 5, 301, IDENT_INCI, MPT_QUAL, 1);
+	run(6);
+	check(found_ack(MPT_ACKV, 1, 5, 301, 100), "it refuses");
+	on_tc(MPT_RQS, 5, 302, 100);
+	run(4);
+	radio(MPT_ACKX, 5, 302, IDENT_INCI, MPT_QUAL, 0);
+	run(6);
+	check(found_ack(MPT_ACKX, 0, 5, 302, 100), "it cannot do this");
+	on_tc(MPT_RQS, 5, 100, 100);
+	run(6);
+	check(found_ack(MPT_ACKX, 0, 5, 100, 100), "a unit cannot ask for itself");
+	on_tc(MPT_RQS, 5, 303, 100);
+	run(4);
+	on_tc(MPT_RQS, 5, 304, 200);
+	on_tc(MPT_RQS, 5, 304, 999);
+	run(4);
+	check(found_ack(MPT_ACKX, 1, 5, 304, 200) && !find_on(tc1, MPT_ACKX, 5, 304, 999), "one request at a time, and only from this call");
+	on_tc(MPT_RQX, 5, 303, 100);
+	run(12);
+	check(found_ack(MPT_ACK, 1, 5, 303, 100) && find(MPT_AHYX, 5, 303, IDENT_INCI) != NULL, "the request is cancelled");
+	i = count(cc, MPT_AHY);
+	run(60);
+	check(count(cc, MPT_AHY) == i && tc1->state == STATE_BUSY, "nothing more is sent for it");
+
+	begin_with_call("the call ends while a unit is asked");
+	on_tc(MPT_RQS, 5, 300, 100);
+	run(4);
+	maintenance(tc1, 5, 200, OPER_DISCONNECT);
+	run(60);
+	check(find(MPT_AHYX, 5, 300, IDENT_INCI) != NULL && count(tc1, MPT_CLEAR) >= 2 && idle(), "it is told, the channel is free");
+	radio(MPT_ACK, 5, 300, IDENT_INCI, MPT_QUAL, 0);
+	run(6);
+	check(count(cc, MPT_GTC) == 0 && idle(), "a late response has no effect");
+
+	begin_with_call("radio 9/300 joins, a busy one does not");
+	on_tc(MPT_RQS, 5, IDENT_IPFIXI, 200);
+	run(4);
+	s = find_on(tc1, MPT_AHYC, 5, IDENT_IPFIXI, 200);
+	check(s && s->codeword.params[MPT_DESC] == 0 && s->codeword.params[MPT_SLOTS] == 1, "the address is requested on the traffic channel");
+	address_on(tc1, 0, 9 << 13 | 300, 0);
+	run(4);
+	s = find(MPT_AHY, 9, 300, IDENT_INCI);
+	check(s && s->data[0] == (5 << 13 | 200) && found_ack(MPT_ACKI, 1, 5, IDENT_IPFIXI, 200), "the unit is asked");
+	radio(MPT_ACK, 9, 300, IDENT_INCI, MPT_QUAL, 0);
+	run(12);
+	check(find(MPT_GTC, 9, 300, IDENT_INCI) && found_ack(MPT_ACK, 0, 5, IDENT_IPFIXI, 200), "it is sent to the channel");
+	radio(MPT_RQS, 5, 501, 500, MPT_LEVEL, 1);
+	run(6);
+	radio(MPT_ACK, 5, 501, 500, MPT_QUAL, 0);
+	run(12);
+	on_tc(MPT_RQS, 5, 500, 100);
+	run(6);
+	check(found_ack(MPT_ACKV, 1, 5, 500, 100), "a unit in another call is busy");
+	sent_num = 0;
+	on_tc(MPT_RQS, 5, IDENT_IPFIXI, 100);
+	run(60);
+	check(count(tc1, MPT_AHYC) == 2 && found_ack(MPT_ACKV, 0, 5, IDENT_IPFIXI, 100), "no address is received");
+
+	begin_with_call("a group joins");
+	on_tc(MPT_RQS, 5, 6001, 100);
+	run(12);
+	check(count(cc, MPT_AHY) == 0 && find(MPT_GTC, 5, 6001, IDENT_INCI) && found_ack(MPT_ACK, 0, 5, 6001, 100), "it is sent to the channel, not asked");
+	maintenance(tc1, 5, 200, OPER_DISCONNECT);
+	run(12);
+	check(count(tc1, MPT_CLEAR) == 0 && tc1->dsp_mode == DSP_MODE_TRAFFIC, "one unit and the group are left (11.1.9)");
+	maintenance(tc1, 5, 100, OPER_DISCONNECT);
+	run(20);
+	check(count(tc1, MPT_CLEAR) >= 2 && idle(), "nobody tells the end any more: the call ends");
+
+	begin_with_call("a telephone of 20 digits joins");
+	i = setups;
+	request = message(MPT_RQS, 5, IDENT_PSTNGI, 100);
+	request.params[MPT_LEVEL] = 1;
+	request.params[MPT_FLAG1] = 1;
+	receive(tc1, request);
+	run(4);
+	s = find_on(tc1, MPT_AHYC, 5, IDENT_PSTNGI, 100);
+	check(s && s->codeword.params[MPT_DESC] == 1 && s->codeword.params[MPT_SLOTS] == 2, "the number is requested");
+	address_on(tc1, 1, 0x12345, 1 << 16 | 0x6789);
+	digits.params[MPT_BCD11] = 0x01234567890ULL;
+	receive(tc1, digits);
+	run(6);
+	check(setups == i + 1 && !strcmp(last_dialing, "12345678901234567890"), "it is called");
+	check(found_ack(MPT_ACK, 0, 5, IDENT_PSTNGI, 100) && tc1->call->callref, "the request is accepted");
+	on_tc(MPT_RQS, 5, IDENT_PSTNSI1, 100);
+	run(6);
+	check(found_ack(MPT_ACKX, 0, 5, IDENT_PSTNSI1, 100) && setups == i + 1, "a second telephone cannot join");
+	i = releases;
+	call_down_disconnect(tc1->call->callref, 17);
+	run(12);
+	check(releases == i + 1 && !tc1->call->callref && count(tc1, MPT_CLEAR) == 0, "the telephone leaves, the radios stay");
+	on_tc(MPT_RQS, 5, IDENT_PSTNSI1, 100);
+	run(6);
+	check(tc1->call->callref != 0, "another telephone can join");
+	maintenance(tc1, 5, 200, OPER_DISCONNECT);
+	run(12);
+	check(count(tc1, MPT_CLEAR) == 0 && releases == i + 1, "one radio and the telephone are left");
+	call_down_release(tc1->call->callref, 16);
+	run(20);
+	check(count(tc1, MPT_CLEAR) >= 2 && idle(), "the telephone leaves: the call ends");
+
+	begin_with_call("the calls of the unit are diverted");
+	divert(5, IDENT_IPFIXI, 300, 0, 0, 0, 0);
+	run(4);
+	address(0, 9 << 13 | 301, 0);
+	run(8);
+	on_tc(MPT_RQS, 5, 300, 100);
+	run(12);
+	s = find_on(tc1, MPT_ACKT, 5, IDENT_IPFIXI, 100);
+	check(s && s->data_num == 1 && s->data[0] == (9 << 13 | 301) && count(tc1, MPT_ACKT) == 2, "the destination is told on the traffic channel");
+	check(find(MPT_AHY, 5, 300, IDENT_INCI) == NULL, "the unit is not asked");
+
+	begin("a unit diverts its data calls to a group");
+	divert(5, 6001, 200, 2, 0, 0, 0);
+	run(8);
+	radio(MPT_RQS, 5, 200, 100, MPT_DT, 1);
+	run(10);
+	s = find(MPT_ACKT, 5, IDENT_IPFIXI, 100);
+	check(s && s->data[0] == (1 << 20 | 5 << 13 | 6001), "the destination is marked as a group");
+	radio(MPT_RQS, 5, 200, 101, MPT_LEVEL, 1);
+	run(4);
+	check(find(MPT_AHY, 5, 200, 101) != NULL && count(cc, MPT_ACKT) == 2, "speech calls are not diverted");
+	radio(MPT_RQX, 5, 200, 101, MPT_QUAL, 0);
+	run(20);
+	sent_num = 0;
+	divert(5, IDENT_IPFIXI, 900, 0, 1, 0, 0);
+	run(4);
+	check(find(MPT_AHYC, 5, IDENT_IPFIXI, 900) != NULL, "to cancel it, a dispatcher is asked for the party");
+	address(0, 5 << 13 | 200, 0);
+	run(8);
+	check(found(MPT_ACK, 5, IDENT_IPFIXI, 900, MPT_QUAL, 0), "it is cancelled");
+	radio(MPT_RQS, 5, 200, 100, MPT_DT, 1);
+	run(4);
+	check(find(MPT_AHY, 5, 200, 100) != NULL && count(cc, MPT_ACKT) == 0, "the unit is called again");
+}
+
 static void test_network_call(void)
 {
 	begin("the network calls radio 5/200, it answers");
@@ -975,6 +1440,23 @@ static void test_combined(void)
 	radio(MPT_RQR, 5, 100, 0, MPT_INFO, 0);
 	run(10);
 	check(find(MPT_ACK, 5, IDENT_REGI, 100) != NULL, "a registration is acknowledged");
+
+	begin_with_call("the combined channel is lost while a unit is asked to join");
+	mpt1327_new_state(tc2, STATE_BUSY, NULL);
+	radio(MPT_RQS, 5, 501, 500, MPT_LEVEL, 1);
+	run(4);
+	on_tc(MPT_RQS, 5, 300, 100);
+	run(4);
+	check(find(MPT_AHY, 5, 300, IDENT_INCI) != NULL, "it is asked");
+	radio(MPT_ACK, 5, 501, 500, MPT_QUAL, 0);
+	run(8);
+	check(cc->dsp_mode == DSP_MODE_TRAFFIC && found_ack(MPT_ACKX, 1, 5, 300, 100), "the request is refused");
+	sent_num = 0;
+	run(80);
+	check(count(cc, MPT_AHY) == 0 && count(cc, MPT_AHYX) == 0 && tc1->dsp_mode == DSP_MODE_TRAFFIC, "nothing about it is sent in the other call");
+	on_tc(MPT_RQS, 5, 301, 100);
+	run(6);
+	check(found_ack(MPT_ACKX, 1, 5, 301, 100), "another request is refused too");
 }
 
 int main(void)
@@ -1001,9 +1483,11 @@ int main(void)
 	test_requests();
 	test_status();
 	test_short_data();
+	test_diversion();
 	test_network_call();
 	test_frames();
 	test_groups();
+	test_include();
 	test_disturbances();
 
 	flush_units();

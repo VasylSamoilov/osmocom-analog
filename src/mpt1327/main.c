@@ -56,6 +56,7 @@ static const char *cmd_fifo_path = "/tmp/mpt1327_cmd";
 static msg_fifo_t cmd_fifo;
 
 #define OPT_CMD_FIFO	268
+#define OPT_DISPATCHER	269
 
 const char *aaimage[] = { NULL };
 
@@ -114,6 +115,9 @@ void print_help(const char *arg0)
 	printf("        May be given several times. All other idents are single Radio Units: they\n");
 	printf("        are asked if they are available before a channel is given to a call.\n");
 	printf("        A group is not asked. (default: no groups)\n");
+	printf("    --dispatcher <pppiiii>\n");
+	printf("        This Radio Unit may divert the calls of other Radio Units and of groups.\n");
+	printf("        May be given several times. Every Radio Unit may divert its own calls.\n");
 	printf(" -Q --squelch <dB> | auto\n");
 	printf("        Use given RF level to detect transmission on Traffic Channel, if\n");
         printf("        'Pressel On' is disabled.\n");
@@ -143,6 +147,7 @@ static void add_options(void)
 	option_add('G', "groups", 1);
 	option_add('Q', "squelch", 1);
 	option_add(OPT_CMD_FIFO, "cmd-fifo", 1);
+	option_add(OPT_DISPATCHER, "dispatcher", 1);
 }
 
 /* "status <pppiiii> <0..31>" or "text <pppiiii> <text>" */
@@ -334,6 +339,16 @@ sysdef_oor:
 			squelch_db = 0.0;
 		else
 			squelch_db = atof(argv[argi]);
+		break;
+	case OPT_DISPATCHER:
+		rc = mpt1327_add_dispatcher(argv[argi]);
+		if (rc < 0) {
+			if (rc == -ENOSPC)
+				fprintf(stderr, "Too many dispatchers, %d are possible.\n", MAX_DISPATCHERS);
+			else
+				fprintf(stderr, "Given dispatcher '%s' is illegal, use '-h' for help!\n", argv[argi]);
+			return rc;
+		}
 		break;
 	case OPT_CMD_FIFO:
 		cmd_fifo_path = options_strdup(argv[argi]);

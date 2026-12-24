@@ -73,7 +73,7 @@ typedef struct mpt1327_tx_sched {
 	int			dummy_slot;		/* set, if next slot uses a dummy AHY */
 	int			bcast_count;		/* counts slots until sending broadcast */
 	uint64_t		data[4];		/* contents of the data codewords after the address codeword */
-	int			data_num;		/* number of them, always even */
+	int			data_num;		/* number of them, even on a control channel */
 	int			data_count;		/* how many of them were sent */
 } mpt1327_tx_sched_t;
 
@@ -116,6 +116,15 @@ enum mpt1327_call_state {
 	CALL_CLEAR,		/* the traffic channel is being cleared down */
 };
 
+#define MAX_PARTIES	16
+
+/* a radio unit or a group on the traffic channel */
+typedef struct mpt1327_party {
+	uint8_t			prefix;
+	uint16_t		ident;
+	int			group;
+} mpt1327_party_t;
+
 typedef struct mpt1327_call {
 	struct mpt1327_call	*next;
 	enum mpt1327_call_state	state;
@@ -139,6 +148,9 @@ typedef struct mpt1327_call {
 	int			sends;			/* number of clear-down messages left to send */
 	int			caller_heard;		/* the calling unit was received on the traffic channel */
 	uint32_t		callref;		/* PBX/PSTN link to call control, 0: none */
+	mpt1327_party_t		party[MAX_PARTIES];	/* who uses the traffic channel, valid in state CALL_ACTIVE */
+	int			party_num;
+	struct mpt1327_include	*include;		/* request to let another party join, NULL: none */
 } mpt1327_call_t;
 
 /* the RX channel filter of a control channel (sender_set_rx_shape()): the FFSK's half width
