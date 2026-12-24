@@ -56,6 +56,24 @@ static void check(const char *capcode, int expected, uint32_t expected_ric, int 
 		printf("refused\n");
 }
 
+/* A text as it is queued, or refused (NULL) */
+static void check_text(const char *text, const char *expected, int length)
+{
+	char line[256];
+	pocsag_msg_t *msg;
+	int ok;
+
+	snprintf(line, sizeof(line), "8,alpha,,%s", text);
+	pocsag_msg_send(pocsag.charset, line, strlen(line));
+	msg = pocsag.msg_list[pocsag_pol_index(-1.0)][pocsag_speed_index(1200)][0];
+	ok = expected ? (msg && msg->data_length == length && !memcmp(msg->data, expected, length)) : !msg;
+	if (!ok)
+		fails++;
+	printf("%s  text '%s'\n", ok ? "ok  " : "FAIL", text);
+	if (msg)
+		pocsag_msg_destroy(msg);
+}
+
 int main(void)
 {
 	pocsag.charset = pager_charset_lookup("pocsag", "generic-generic-ascii");
@@ -81,6 +99,12 @@ int main(void)
 	check("2097152", 0, 0, 0);
 	check("4294967304", 0, 0, 0);
 	check("99999999999999999999999", 0, 0, 0);
+
+	check_text("a<LF>b", "a\nb", 3);
+	/* the codepage has no DEL: only as a code */
+	check_text("b<DEL>", NULL, 0);
+	check_text("b<0x7F>", "b\177", 2);
+	check_text("<DEL", "<DEL", 4);
 
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;

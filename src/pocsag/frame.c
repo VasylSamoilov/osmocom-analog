@@ -229,7 +229,7 @@ int scan_message(const char *message_input, int message_input_length, char *mess
 			} else {
 				clen = strlen(del_char);
 				/* skip, if control sequence would not fit into the input buffer */
-				if (clen <= i - message_input_length && !memcmp(message_input + i, del_char, clen)) {
+				if (clen <= message_input_length - i && !memcmp(message_input + i, del_char, clen)) {
 					/* found control sequence, copy DEL character */
 					message_output[ii] = 127;
 					i += clen;
