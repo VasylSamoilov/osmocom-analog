@@ -404,7 +404,7 @@ static void list_setting(json_out_t *out, const setting_t *s, const char *apply)
 	json_string(out, "name", s->name);
 	json_string(out, "type", types[s->type]);
 	if (s->unit)
-		json_string(out, "unit", s->unit);
+		json_string(out, "unit", s->unit + strspn(s->unit, " "));
 	if (s->type == SETTING_STRING) {
 		json_string(out, "default", s->def_text ? s->def_text : "");
 		json_integer(out, "length", (long long)s->max - 1);
