@@ -72,6 +72,8 @@ typedef struct {
 } rds_callback_ctx_t;
 
 /* one station: its options, RDS, servers and files */
+#define RDS_SET_MAX	40	/* --rds-set, there are fewer settings */
+
 typedef struct station {
 	const char *rds_paging_pipe_path;
 	int paging_pipe_fd;
@@ -128,6 +130,8 @@ typedef struct station {
 	int stereo;
 	int rds;
 	int rds2;
+	char *rds_set[RDS_SET_MAX];	/* --rds-set */
+	int rds_set_n;
 	int rds_debug;
 	int rds_verbose;
 	int rds_force_rbds;
@@ -701,6 +705,10 @@ static void print_help(const char *arg0)
 	printf("        Reserves bandwidth for RDS but does not encode data (placeholder).\n");
 	printf("    --rds2\n");
 	printf("        Enables RDS2 with additional subcarriers up to 80 kHz.\n");
+	printf("    --rds-set <name>=<value>\n");
+	printf("        What the transmitter sends in RDS instead of the preset, one setting each\n");
+	printf("        time it is given: --rds-set \"ps=RADIO 7\" --rds-set pty=10\n");
+	radio_control_help_rds();
 	printf("    --rds-debug\n");
 	printf("        Enable RDS decoder debug logging (raw hex codes).\n");
 	printf("    --rds-verbose\n");
@@ -1064,6 +1072,7 @@ static void print_help(const char *arg0)
 #define OPT_CONTROL		1171
 #define OPT_NO_AFC		1172
 #define OPT_RX_EMPHASIS		1173
+#define OPT_RDS_SET		1174
 
 /* The station kinds (the modulation) an option belongs to
  * (docs/RADIO-STATIONS.md): a default (config file, before the first -f)
@@ -1163,6 +1172,7 @@ static void add_options(void)
 	opt('S', "stereo", 0, KIND_FM);
 	opt(OPT_RDS, "rds", 0, KIND_FM);
 	opt(OPT_RDS2, "rds2", 0, KIND_FM);
+	opt(OPT_RDS_SET, "rds-set", 1, KIND_FM);
 	opt(OPT_RDS_DEBUG, "rds-debug", 0, KIND_FM);
 	opt(OPT_RDS_VERBOSE, "rds-verbose", 0, KIND_FM);
 	opt(OPT_SCA_67K, "sca-67k", 0, KIND_FM);
@@ -1332,6 +1342,8 @@ static int station_kind_options(station_t *s, const station_t *p)
 		s->rdsspy_server = p->rdsspy_server;
 		s->uecp_server = p->uecp_server;
 		s->asciig_server = p->asciig_server;
+		memcpy(s->rds_set, p->rds_set, sizeof(s->rds_set));
+		s->rds_set_n = p->rds_set_n;
 		s->use_afc = p->use_afc;
 		s->rx_time_constant_us = p->rx_time_constant_us;
 		s->afc_tc_ms = p->afc_tc_ms;
@@ -1584,6 +1596,13 @@ static int handle_options(int short_option, int argi, char **argv)
 		break;
 	case OPT_RDS2:
 		st->rds2 = 1;
+		break;
+	case OPT_RDS_SET:
+		if (st->rds_set_n == RDS_SET_MAX) {
+			fprintf(stderr, "--rds-set: at most %d times\n", RDS_SET_MAX);
+			return -EINVAL;
+		}
+		st->rds_set[st->rds_set_n++] = options_strdup(argv[argi]);
 		break;
 	case OPT_RDS_DEBUG:
 		st->rds_debug = 1;
@@ -2199,6 +2218,15 @@ static int station_init(station_t *s, void *sdr)
 		rc = rds_enc_set_tx_bitstream_file(&s->radio.rds_enc, s->rds_tx_bitstream_file);
 		if (rc < 0) {
 			station_eprintf("Failed to open TX bitstream input file, exitting!\n");
+			exit(EXIT_FAILURE);
+		}
+	}
+
+	if (s->tx && s->rds_set_n && s->modulation == MODULATION_FM && (s->rds || s->rds2)) {
+		char why[256] = "";
+
+		if (radio_control_set_rds(&s->radio, s->rds_set, s->rds_set_n, why, sizeof(why)) < 0) {
+			station_eprintf("--rds-set: %s\n", why);
 			exit(EXIT_FAILURE);
 		}
 	}

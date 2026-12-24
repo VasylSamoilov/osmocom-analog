@@ -1791,14 +1791,86 @@ static const control_component_t test_tx = { .help = "a test signal instead of t
 static const control_component_t tone_tx = { .help = "CTCSS tone or DCS code sent",
 	SETTINGS(subaud_enc_settings, subaud_enc_cfg_t, tone_tx_get_cfg, tone_tx_apply), STATUS(tone_tx_fields, tone_tx_status_t, tone_tx_get_status),
 	.actions = tone_tx_actions, .option_list = "tx-subaudible", .option_list_also = "ctcss dcs" };
+
+/* 0000: --pi knows it as not given */
+static const char *choose_pi(const void *cfg, char *value, size_t len)
+{
+	const rds_tx_cfg_t *c = cfg;
+
+	snprintf(value, len, "%s", c->pi);
+	return strcmp(c->pi, "0000") ? "pi" : NULL;
+}
+
+static const char *choose_ecc(const void *cfg, char *value, size_t len)
+{
+	const rds_tx_cfg_t *c = cfg;
+
+	snprintf(value, len, "%s", c->ecc);
+	return c->ecc[0] ? "rds-ecc" : NULL;
+}
+
+static const control_option_t rds_tx_options[] = {
+	{ .setting = "pi", .choose = choose_pi },
+	{ .setting = "ecc", .choose = choose_ecc },
+	{ .setting = NULL }
+};
+
 static const control_component_t rds_tx = { .help = "RDS sent",
 	SETTINGS(rds_tx_settings, rds_tx_cfg_t, rds_tx_get_cfg, rds_tx_apply), STATUS(rds_tx_fields, rds_tx_status_t, rds_tx_get_status),
-	.actions = rds_tx_actions };
+	.actions = rds_tx_actions, .options = rds_tx_options, .option_list = "rds-set" };
 static const control_component_t sca_tx = { .help = "subcarrier sent",
 	SETTINGS(sca_settings, sca_cfg_t, sca_get_cfg, sca_apply), STATUS(sca_tx_fields, sca_tx_status_t, sca_tx_status), .actions = sca_tx_actions };
 
 static const control_component_t station = { .help = "the station",
 	SETTINGS(station_settings, station_cfg_t, station_get_cfg, station_apply), .apply_class = station_apply_class, .options = station_options };
+
+int radio_control_set_rds(radio_t *radio, char *const *settings, int count, char *why, size_t len)
+{
+	item_t item = { .radio = radio };
+	rds_tx_cfg_t cfg;
+	char name[32];
+	const setting_t *s;
+	const char *value;
+	int i, rc;
+
+	memset(&cfg, 0, sizeof(cfg));
+	rds_tx_get_cfg(&item, &cfg);
+	for (i = 0; i < count; i++) {
+		value = strchr(settings[i], '=');
+		if (!value || value - settings[i] >= (int)sizeof(name)) {
+			snprintf(why, len, "'%s': <name>=<value>", settings[i]);
+			return -EINVAL;
+		}
+		snprintf(name, sizeof(name), "%.*s", (int)(value - settings[i]), settings[i]);
+		s = setting_find(rds_tx_settings, name);
+		if (!s) {
+			snprintf(why, len, "no setting '%s'", name);
+			return -EINVAL;
+		}
+		if (!strcmp(name, "pi") || !strcmp(name, "ecc")) {
+			snprintf(why, len, "%s: there is --%s", name, name[0] == 'p' ? "pi" : "rds-ecc");
+			return -EINVAL;
+		}
+		why[0] = '\0';
+		rc = setting_parse(s, &cfg, value + 1, why, len);
+		if (rc < 0) {
+			if (!why[0])
+				snprintf(why, len, "%s: not a value of it", name);
+			return rc;
+		}
+	}
+	return rds_tx_apply(&item, &cfg, why, len);
+}
+
+void radio_control_help_rds(void)
+{
+	const setting_t *s;
+
+	for (s = rds_tx_settings; s->name; s++) {
+		if (strcmp(s->name, "pi") && strcmp(s->name, "ecc"))
+			printf("        %s: %s\n", s->name, s->help);
+	}
+}
 
 static void station_tap(void *arg, const float *iq, int num)
 {

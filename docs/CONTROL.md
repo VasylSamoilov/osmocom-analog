@@ -201,9 +201,11 @@ reason.
   `sdr/clock/drift`, `<network>/overhead` of AMPS, TACS and JTACS, `<network>/calls/echo`
   (`auto_delay` only when it is switched off), and with one channel its `squelch`
   (`squelch auto` or the threshold; 0 dB is written as -0.01, as 0 means auto there). Of osmoradio with one
-  station also `squelch`, `subaudible`, `record`, `keying` and `receiver` except `mono`; with several stations not,
-  a line in the file would be for all of
-  them. The other settings have no option yet and are listed as not saved.
+  station also `squelch`, `subaudible`, `record`, `keying`, `receiver` except `mono`, and
+  `sdr/tx/ch0/rds` (`--rds-set <name>=<value>`, `--pi`, `--rds-ecc`); with several stations not, a line in
+  the file would be for all of them.
+- Not saved, as they have no option: subcarriers (SCA; `--sca` starts one, a second line would start
+  another), the settings of `calibration`, `receiver.mono`, `test.signal`. They are listed in `not_saved`.
 - The command line is read after the file. `command_line_wins` is true for an option that was
   also on the command line: with the same command line the next start uses that value.
 - It is refused with `--no-config`. osmoconvert reads no config file and has no `config`.
