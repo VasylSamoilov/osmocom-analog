@@ -7,3 +7,5 @@ void calls_control_poll(void);
 void calls_control_remove(void);
 /* The call ends now; it is still known */
 void calls_control_ended(int callref, int cause);
+/* The phone has sent a DTMF digit in the call */
+void calls_control_digit(int callref, char digit);

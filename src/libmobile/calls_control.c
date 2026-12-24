@@ -253,7 +253,19 @@ static const control_field_t ended_fields[] = {
 	{ .name = NULL }
 };
 
+typedef struct digit {
+	int	callref;
+	char	digit[2];
+} digit_t;
+
+static const control_field_t digit_fields[] = {
+	{ .name = "call", .type = CONTROL_INT, .offset = offsetof(digit_t, callref), .help = "its number in the list" },
+	{ .name = "digit", .type = CONTROL_STRING, .offset = offsetof(digit_t, digit), .help = "0 .. 9, *, #, A .. D" },
+	{ .name = NULL }
+};
+
 static const control_event_t calls_events[] = {
+	{ .name = "digit", .help = "a phone has sent a DTMF digit in a call", .fields = digit_fields },
 	{ .name = "ended", .help = "a call is over, with its tone", .fields = ended_fields },
 	{ .name = NULL }
 };
@@ -328,6 +340,14 @@ void calls_control_ended(int callref, int cause)
 
 	if (network[0] && call_get_info(callref, &ended.info) == 0)
 		control_event(&calls, "ended", &ended);
+}
+
+void calls_control_digit(int callref, char digit)
+{
+	digit_t d = { .callref = callref, .digit = { digit } };
+
+	if (network[0])
+		control_event(&calls, "digit", &d);
 }
 
 void calls_control_remove(void)

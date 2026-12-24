@@ -1068,6 +1068,7 @@ void call_up_dtmf(int callref, char digit)
 		LOGP(DCALL, LOGL_DEBUG, "Ignoring DTMF, no callref\n");
 		return;
 	}
+	calls_control_digit(callref, digit);
 
 	process = get_process(callref);
 

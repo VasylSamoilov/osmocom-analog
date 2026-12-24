@@ -290,6 +290,20 @@ int main(void)
 		call_up_audio(first, samples, 160);
 		check(call_is(first, "channel", "\"19\""), "after a handoff");
 	}
+	{
+		sample_t tone[2400];
+		const char *got;
+		int i;
+
+		/* DTMF 5 for 200 ms, then 100 ms of silence */
+		for (i = 0; i < 2400; i++)
+			tone[i] = (i < 1600) ? 0.4 * sin(2.0 * M_PI * 770.0 * i / 8000.0) + 0.4 * sin(2.0 * M_PI * 1336.0 * i / 8000.0) : 0.0;
+		ask("{\"op\":\"subscribe\",\"addr\":\"net/calls\",\"every\":1000}");
+		for (i = 0; i < 2400; i += 160)
+			call_dtmf_rx(first, tone + i, 160);
+		got = strstr(ask("{\"op\":\"unsubscribe\",\"addr\":\"net/calls\"}"), "\"net/calls.digit\"");
+		check(got && strstr(got, "\"digit\":\"5\"}}") && !strstr(got + 1, "\"net/calls.digit\""), "a digit of the phone is told once");
+	}
 	call_up_hold(first, 1);
 	check(call_is(first, "held", "true"), "on hold");
 

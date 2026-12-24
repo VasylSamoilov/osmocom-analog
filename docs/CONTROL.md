@@ -126,7 +126,7 @@ The networks and pagers show their channels, `nmt/ch0` for the first one of `nmt
 | `<network>/ch<n>.sent` | a stream: what modulates the transmitter of the channel, in Hz with FM, also while the carrier is off |
 | `<network>/ch<n>` | channel number, type (`CC`, `TC`, ...), state, the phones or pagers that are served or wait on it, frequencies |
 | `config` | the config file and how many settings were changed since the start and not saved; `save` |
-| `<network>/calls` | not with pagers: calls at present, made, received and answered since the start, cause of the last end; event `ended` with numbers, time and cause |
+| `<network>/calls` | not with pagers: calls at present, made, received and answered since the start, cause of the last end; events `ended` with numbers, time and cause, and `digit` for each DTMF digit a phone sends in a call (AMPS, NMT) |
 | `<network>/calls/<n>` | a call: state, direction, numbers, radio channel, codec, hold, how long; `release` ends it on both sides, `cause` is the one of ITU-T Q.850 (16 without it) |
 | `<network>/calls/echo`, `<network>/calls/<n>/echo` | the echo suppressor: settings for calls to come, and of one call while it goes on: `on`, `threshold`, `attenuation`, `hangover`, `double_talk`, `auto_delay`, `delay`; with a call the levels of both sides, gain, the delay measured, how much was suppressed |
 | `<pager>.page` | `ermes`, `flex` (program `flexpager`), `golay`, `pocsag`: send a message, the result `msg` is its number in the queue |
