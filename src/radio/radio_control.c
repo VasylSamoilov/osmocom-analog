@@ -1026,8 +1026,8 @@ typedef struct rds_tx_cfg {
 } rds_tx_cfg_t;
 
 typedef struct rds_tx_status {
-	char	ps_now[33], tags[600];
-	int	dynamic_ps, text_flag, item_running, item_toggle;
+	char	ps_now[33], tags[600], ert_tags[600];
+	int	dynamic_ps, text_flag, item_running, item_toggle, ert_item_running, ert_item_toggle;
 	char	networks[NETWORKS_TEXT];
 	double	networks_round;
 } rds_tx_status_t;
@@ -1078,6 +1078,9 @@ static const control_field_t rds_tx_fields[] = {
 	FIELD(rds_tx_status_t, tags, CONTROL_STRING, NULL, "RadioText Plus: the parts of the text that are marked"),
 	FIELD(rds_tx_status_t, item_running, CONTROL_BOOL, NULL, "RadioText Plus: a title is played now"),
 	FIELD(rds_tx_status_t, item_toggle, CONTROL_INT, NULL, "RadioText Plus: changes with each new title"),
+	FIELD(rds_tx_status_t, ert_tags, CONTROL_STRING, NULL, "RadioText Plus: the parts of the enhanced text that are marked"),
+	FIELD(rds_tx_status_t, ert_item_running, CONTROL_BOOL, NULL, "the same of the enhanced text"),
+	FIELD(rds_tx_status_t, ert_item_toggle, CONTROL_INT, NULL, "the same of the enhanced text"),
 	FIELD(rds_tx_status_t, networks, CONTROL_STRING, NULL, "other networks told of (EON)"),
 	FIELD(rds_tx_status_t, networks_round, CONTROL_DOUBLE, "s", "until all is told of all of them once"),
 	{ .name = NULL }
@@ -1304,21 +1307,22 @@ static int rds_hex(const char *text, size_t digits)
 /* An open data application needs its own group type, announced in group 3A */
 static int rds_add_application(rds_encoder_t *enc, uint16_t aid, uint16_t message, char *why, size_t len)
 {
-	static const uint8_t groups[] = { RDS_GROUP_11A, RDS_GROUP_12A };
-	size_t g;
+	static const uint8_t groups[] = { RDS_GROUP_11A, RDS_GROUP_12A, RDS_GROUP_13A };
+	/* enhanced paging takes 13A */
+	size_t g, count = rds_enc_paging_get_13a_notify(enc) ? 2 : 3;
 	int i;
 
 	for (i = 0; i < enc->oda_count; i++) {
 		if (enc->oda[i].aid == aid && enc->oda[i].enabled)
 			return (enc->oda[i].message == message) ? 0 : rds_enc_oda_add(enc, enc->oda[i].carrier_group, aid, message);
 	}
-	for (g = 0; g < sizeof(groups); g++) {
+	for (g = 0; g < count; g++) {
 		for (i = 0; i < enc->oda_count && enc->oda[i].carrier_group != groups[g]; i++)
 			;
 		if (i == enc->oda_count && rds_enc_oda_add(enc, groups[g], aid, message) == 0)
 			return 0;
 	}
-	snprintf(why, len, "no group type is free for it (11A, 12A)");
+	snprintf(why, len, "no group type is free for it (11A, 12A, 13A)");
 	return -EBUSY;
 }
 
@@ -1421,6 +1425,18 @@ static int rds_tx_apply(void *obj, const void *cfg, char *why, size_t len)
 	return 0;
 }
 
+/* The byte at which a character starts */
+static int rds_utf8_position(const uint8_t *text, int len, int character)
+{
+	int i;
+
+	for (i = 0; i < len; i++) {
+		if ((text[i] & 0xc0) != 0x80 && character-- == 0)
+			break;
+	}
+	return i;
+}
+
 static void rds_tx_get_status(void *obj, void *status)
 {
 	const rds_encoder_t *enc = &radio_of(obj)->rds_enc;
@@ -1435,6 +1451,16 @@ static void rds_tx_get_status(void *obj, void *status)
 	s->text_flag = rds_enc_get_rt_ab(enc);
 	s->item_running = enc->rtplus.item_running;
 	s->item_toggle = enc->rtplus.toggle;
+	s->ert_item_running = enc->ert_plus.item_running;
+	s->ert_item_toggle = enc->ert_plus.toggle;
+	for (i = 0; i < enc->ert_plus.tag_count; i++) {
+		const rds_rtplus_tag_t *t = &enc->ert_plus.tags[i];
+		int from = rds_utf8_position(enc->ert.ert, enc->ert.length, t->start), to = rds_utf8_position(enc->ert.ert, enc->ert.length, t->start + t->length);
+
+		if (t->content_type != RDS_RTPLUS_CT_DUMMY)
+			snprintf(s->ert_tags + strlen(s->ert_tags), sizeof(s->ert_tags) - strlen(s->ert_tags), "%s%s=%.*s", s->ert_tags[0] ? "; " : "",
+				 rds_get_rtplus_content_type(t->content_type), to - from, (const char *)enc->ert.ert + from);
+	}
 	for (i = 0; i < enc->rtplus.tag_count; i++) {
 		const rds_rtplus_tag_t *t = &enc->rtplus.tags[i];
 
@@ -1448,7 +1474,7 @@ static void rds_tx_get_status(void *obj, void *status)
 
 typedef struct rds_marked_args {
 	char	text[257], part1[257], part2[257];
-	int	type1, type2, running, new_item;
+	int	type1, type2, running, new_item, enhanced;
 } rds_marked_args_t;
 
 #define MARKED(member) .name = #member, .offset = offsetof(rds_marked_args_t, member)
@@ -1462,6 +1488,7 @@ static const setting_t rds_marked_args[] = {
 	{ MARKED(type2), .type = SETTING_INT, .def = RDS_RTPLUS_CT_ITEM_ARTIST, .min = 1, .max = 63, .range = SETTING_REFUSE, .help = "what part2 is" },
 	{ MARKED(running), .type = SETTING_BOOL, .def = 1, .help = "a title is played now" },
 	{ MARKED(new_item), .type = SETTING_BOOL, .def = 1, .help = "it is another title than before" },
+	{ MARKED(enhanced), .type = SETTING_BOOL, .help = "in the enhanced radio text (ert), any characters of UTF-8, 64 of them" },
 	{ .name = NULL }
 };
 
@@ -1479,6 +1506,57 @@ static int rds_find_part(const uint8_t *text, int text_len, const uint8_t *part,
 	return -1;
 }
 
+/* The characters in the first len bytes of UTF-8 */
+static int rds_utf8_count(const uint8_t *text, int len)
+{
+	int i, n = 0;
+
+	for (i = 0; i < len; i++)
+		n += (text[i] & 0xc0) != 0x80;
+	return n;
+}
+
+static int rds_oda_known(const rds_encoder_t *enc, uint16_t aid)
+{
+	int i;
+
+	for (i = 0; i < enc->oda_count; i++) {
+		if (enc->oda[i].aid == aid && enc->oda[i].enabled)
+			return 1;
+	}
+	return 0;
+}
+
+/* The characters as they are sent */
+static int marked_encode(const rds_marked_args_t *a, const char *text, uint8_t *out, size_t size)
+{
+	if (a->enhanced)
+		return snprintf((char *)out, size, "%s", text);
+	return rds_encode_text(text, out, size, NULL);
+}
+
+/* Enhanced radio text and its marks, start and length in characters */
+static int rds_send_marked_ert(rds_encoder_t *enc, const rds_marked_args_t *a, const rds_rtplus_tag_t *tags, uint16_t message, char *why, size_t len)
+{
+	int known = rds_oda_known(enc, RDS_ODA_AID_ERT_PLUS), toggle = enc->ert_plus.toggle, rc;
+
+	rc = rds_add_application(enc, RDS_ODA_AID_ERT_PLUS, message, why, len);
+	if (rc < 0)
+		return rc;
+	rc = rds_add_application(enc, RDS_ODA_AID_ERT, RDS_ERT_3A_MSG_UTF8_LTR_E3, why, len);
+	if (rc < 0) {
+		if (!known)
+			rds_enc_oda_remove(enc, RDS_ODA_AID_ERT_PLUS);
+		return rc;
+	}
+	rds_enc_set_ert(enc, (const uint8_t *)a->text, strlen(a->text));
+	rds_enc_ertplus_set_tags(enc, tags[0].content_type, tags[0].start, tags[0].length, tags[1].content_type, tags[1].start, tags[1].length);
+	rds_enc_ertplus_set_item_running(enc, a->running);
+	rds_enc_ertplus_set_toggle(enc, toggle ^ a->new_item);
+	rds_enc_scheduler_update(enc);
+	return 0;
+}
+
 static int rds_tx_marked_text(void *obj, const void *args, json_out_t *result, char *why, size_t len)
 {
 	rds_encoder_t *enc = &radio_of(obj)->rds_enc;
@@ -1493,19 +1571,23 @@ static int rds_tx_marked_text(void *obj, const void *args, json_out_t *result, c
 	(void)result;
 	/* the template that is announced already stays */
 	for (i = 0; i < enc->oda_count; i++) {
-		if (enc->oda[i].aid == RDS_ODA_AID_RT_PLUS)
+		if (enc->oda[i].aid == (a->enhanced ? RDS_ODA_AID_ERT_PLUS : RDS_ODA_AID_RT_PLUS))
 			message = enc->oda[i].message;
 	}
 	if (!a->text[0]) {
 		snprintf(why, len, "text: missing");
 		return -EINVAL;
 	}
-	rc = rds_check_text("text", a->text, text_max, why, len);
+	rc = a->enhanced ? rds_check_ert(a->text, why, len) : rds_check_text("text", a->text, text_max, why, len);
 	if (rc < 0)
 		return rc;
-	text_len = rds_encode_text(a->text, text, sizeof(text), NULL);
+	text_len = marked_encode(a, a->text, text, sizeof(text));
+	if (a->enhanced && rds_utf8_count(text, text_len) > 64) {
+		snprintf(why, len, "text: with marks 64 characters");
+		return -EINVAL;
+	}
 	for (i = 0; i < 2; i++) {
-		int part_len = rds_encode_text(parts[i], part, sizeof(part), NULL), at;
+		int part_len = marked_encode(a, parts[i], part, sizeof(part)), at;
 
 		if (!parts[i][0])
 			continue;
@@ -1516,6 +1598,12 @@ static int rds_tx_marked_text(void *obj, const void *args, json_out_t *result, c
 		}
 		tags[n++] = (rds_rtplus_tag_t){ .content_type = types[i], .start = at, .length = part_len };
 	}
+	for (i = 0; i < n && a->enhanced; i++) {
+		int start = tags[i].start, end = start + tags[i].length;
+
+		tags[i].start = rds_utf8_count(text, start);
+		tags[i].length = rds_utf8_count(text, end) - tags[i].start;
+	}
 	/* only the first tag has room for a length above 32 */
 	if (n == 2 && tags[1].length > RDS_RTPLUS_MAX_LEN_TAG2) {
 		rds_rtplus_tag_t t = tags[0];
@@ -1523,6 +1611,8 @@ static int rds_tx_marked_text(void *obj, const void *args, json_out_t *result, c
 		tags[0] = tags[1];
 		tags[1] = t;
 	}
+	if (a->enhanced)
+		return rds_send_marked_ert(enc, a, tags, message, why, len);
 	rc = rds_add_application(enc, RDS_ODA_AID_RT_PLUS, message, why, len);
 	if (rc < 0)
 		return rc;

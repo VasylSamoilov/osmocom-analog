@@ -449,6 +449,35 @@ static void test_broadcast(void)
 		on_air(20.0, 0.0);
 		check(!memcmp(rx.rds_dec.ert_dec.ert, "0123456789abc\r\r\r", 16), "its last segment is filled with the end mark");
 	}
+	/* marks in the enhanced text, counted in characters */
+	flag = atoi(get("tx/ch0/rds.ert_item_toggle"));
+	check(ok(run("tx/ch0/rds.marked_text", "\"enhanced\":true,\"text\":\"\u041f\u0456\u0441\u043d\u044f: \u20ac7 \u0413\u0443\u0440\u0442\",\"part1\":\"\u20ac7\",\"part2\":\"\u0413\u0443\u0440\u0442\""))
+	   && !strcmp(get("tx/ch0/rds.ert_tags"), "\"item.title=\342\202\2547; item.artist=\320\223\321\203\321\200\321\202\"") && atoi(get("tx/ch0/rds.ert_item_toggle")) != flag, "enhanced text with title and artist");
+	on_air(20.0, 0.0);
+	{
+		const rds_rtplus_decoder_t *d = &rx.rds_dec.ert_plus;
+
+		check(d->registered && d->tag_count == 2 && d->tags[0].content_type == 1 && d->tags[0].start == 7 && d->tags[0].length == 2
+		   && d->tags[1].content_type == 4 && d->tags[1].start == 10 && d->tags[1].length == 4 && d->item_running && d->toggle != flag, "its marks arrive");
+		check(!memcmp(rx.rds_dec.ert_dec.ert, "\320\237\321\226\321\201\320\275\321\217: \342\202\2547 \320\223", 18), "with the text");
+	}
+	check(refused(run("tx/ch0/rds.marked_text", "\"enhanced\":true,\"text\":\"0123456789012345678901234567890123456789012345678901234567890123x\",\"part1\":\"x\""), "EINVAL")
+	   && refused(run("tx/ch0/rds.marked_text", "\"enhanced\":true,\"text\":\"abc\",\"part1\":\"d\""), "EINVAL"), "more than 64 characters or a part that is not there");
+	/* enhanced paging takes the third group type */
+	{
+		int count;
+
+		rds_enc_oda_remove(&tx.rds_enc, RDS_ODA_AID_ERT_PLUS);
+		rds_enc_oda_remove(&tx.rds_enc, RDS_ODA_AID_ERT);
+		rds_enc_paging_set_13a_notify(&tx.rds_enc, 1);
+		count = tx.rds_enc.oda_count;
+		check(refused(run("tx/ch0/rds.marked_text", "\"enhanced\":true,\"text\":\"abc\",\"part1\":\"a\""), "EBUSY") && tx.rds_enc.oda_count == count, "no group type free: nothing changes");
+		rds_enc_paging_set_13a_notify(&tx.rds_enc, 0);
+		check(ok(run("tx/ch0/rds.marked_text", "\"enhanced\":true,\"text\":\"abc\",\"part1\":\"a\"")), "free again");
+	}
+	check(ok(set("tx/ch0/rds.ert", "\"0123456789abc\"")) && !strcmp(get("tx/ch0/rds.ert_tags"), "\"\""), "a new enhanced text has no marks");
+	on_air(20.0, 0.0);
+	check(!memcmp(rx.rds_dec.ert_dec.ert, "0123456789abc\r", 14) && !rx.rds_dec.ert_plus.tags[0].content_type && !rx.rds_dec.ert_plus.tags[1].content_type, "the receiver is told so");
 	check(refused(set("tx/ch0/rds.ert", "\"a\\tb\""), "EINVAL") && !strcmp(get("tx/ch0/rds.ert"), "\"0123456789abc\""), "a control character is refused");
 	check(ok(set("tx/ch0/rds.ert", "\"\"")) && !strcmp(get("tx/ch0/rds.ert"), "\"\"") && tx.rds_enc.ert.length == 1, "an empty text clears it at the receivers");
 

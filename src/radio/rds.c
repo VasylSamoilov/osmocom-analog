@@ -4257,14 +4257,12 @@ void rds_enc_scheduler_update(rds_encoder_t *rds)
 		ADD_GRP(rtplus_carrier);
 	}
 	
-	/* Block 9: eRT+ ODA group (if configured and has tags) */
+	/* Block 9: eRT+ ODA group (if configured); without tags it tells receivers
+	 * that the text has none */
 	for (int i = 0; i < rds->oda_count; i++) {
 		if (rds->oda[i].aid == RDS_ODA_AID_ERT_PLUS && rds->oda[i].enabled) {
-			if (rds->ert_plus.tag_count > 0) {
-				ADD_GRP(RDS_GROUP_3A);
-				enum rds_group_type ert_plus_group = (enum rds_group_type)rds->oda[i].carrier_group;
-				ADD_GRP(ert_plus_group);
-			}
+			ADD_GRP(RDS_GROUP_3A);
+			ADD_GRP((enum rds_group_type)rds->oda[i].carrier_group);
 			break;
 		}
 	}
@@ -6808,11 +6806,9 @@ int rds_enc_ertplus_set_tags(rds_encoder_t *rds,
 			LOGP(DRADIO, LOGL_NOTICE, "RDS eRT+: Invalid tag1 content_type %d (max 63)\n", ct1);
 			return -1;
 		}
-		/* eRT+ tags address CHARACTER position, not byte position!
-		 * eRT can have up to 128 bytes (128 characters if all ASCII, fewer if multi-byte UTF-8).
-		 * eRT+ tags can address the full 128 characters of eRT text. */
-		if (start1 > 127) {
-			LOGP(DRADIO, LOGL_NOTICE, "RDS eRT+: Invalid tag1 start %d (max 127)\n", start1);
+		/* counted in characters, not bytes (IEC 62106-6 annex B) */
+		if (start1 > RDS_RTPLUS_MAX_START) {
+			LOGP(DRADIO, LOGL_NOTICE, "RDS eRT+: Invalid tag1 start %d (max %d)\n", start1, RDS_RTPLUS_MAX_START);
 			return -1;
 		}
 		if (len1 == 0 || len1 > RDS_RTPLUS_MAX_LEN_TAG1) {
@@ -6827,8 +6823,8 @@ int rds_enc_ertplus_set_tags(rds_encoder_t *rds,
 			LOGP(DRADIO, LOGL_NOTICE, "RDS eRT+: Invalid tag2 content_type %d (max 63)\n", ct2);
 			return -1;
 		}
-		if (start2 > 127) {
-			LOGP(DRADIO, LOGL_NOTICE, "RDS eRT+: Invalid tag2 start %d (max 127)\n", start2);
+		if (start2 > RDS_RTPLUS_MAX_START) {
+			LOGP(DRADIO, LOGL_NOTICE, "RDS eRT+: Invalid tag2 start %d (max %d)\n", start2, RDS_RTPLUS_MAX_START);
 			return -1;
 		}
 		if (len2 > RDS_RTPLUS_MAX_LEN_TAG2) {
