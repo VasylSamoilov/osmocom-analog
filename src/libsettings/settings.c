@@ -160,7 +160,14 @@ int settings_parse_list(const setting_t *table, void *cfg, const char *list, voi
 {
 	char buf[512], *tok, *end, note[256];
 
-	snprintf(buf, sizeof(buf), "%s", list);
+	if (strlen(list) >= sizeof(buf)) {
+		if (notice) {
+			snprintf(note, sizeof(note), "the list of settings is longer than %d characters", (int)sizeof(buf) - 1);
+			notice(note);
+		}
+		return -ERANGE;
+	}
+	strcpy(buf, list);
 	for (tok = buf; tok && *tok; tok = end) {
 		char *eq = strchr(tok, '=');
 		const setting_t *s;

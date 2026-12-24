@@ -52,7 +52,8 @@ noinst_PROGRAMS = \
 	test_pocsag_repeat \
 	test_pocsag_capcode \
 	test_flex_speed \
-	test_fir_window
+	test_fir_window \
+	test_settings_list
 
 # also run by make check
 CHECK_RUNS = \
@@ -68,7 +69,8 @@ CHECK_RUNS = \
 	test_pocsag_capcode \
 	test_flex_speed \
 	test_fir_window \
-	test_dms
+	test_dms \
+	test_settings_list
 
 if HAVE_SDR
 noinst_PROGRAMS += test_sdr_options
@@ -691,6 +693,12 @@ test_fmsql_SOURCES = test_fmsql.c
 test_fmsql_LDADD = \
 	$(top_builddir)/src/libfmsql/libfmsql.a \
 	$(top_builddir)/src/libfilter/libfilter.a \
+	$(top_builddir)/src/libsettings/libsettings.a \
+	-lm
+
+test_settings_list_SOURCES = test_settings_list.c
+
+test_settings_list_LDADD = \
 	$(top_builddir)/src/libsettings/libsettings.a \
 	-lm
 
