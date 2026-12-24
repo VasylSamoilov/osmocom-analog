@@ -1503,8 +1503,9 @@ again:
 		memset(samples, 0, sizeof(*samples) * tosend);
 		power += tosend;
 		samples += tosend;
+		length -= tosend;
 		gsc->wait_2_sec -= tosend;
-		if (gsc->wait_2_sec)
+		if (!length)
 			return;
 	}
 
