@@ -190,7 +190,7 @@ static void test_serial(void)
 	static rds_server_t srv;
 	char endpoint[RDS_EP_DEV_LEN + 16], answer[64];
 	int terminal = posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK);
-	int len;
+	int len, i;
 
 	if (terminal < 0 || grantpt(terminal) || unlockpt(terminal)) {
 		check(0, "pseudo terminal");
@@ -201,13 +201,16 @@ static void test_serial(void)
 	rds_server_poll(&srv);
 	rds_server_poll(&srv);
 	check(srv.client_fd != RDS_FD_NONE, "serial endpoint open while no data arrives");
-	if (write(terminal, "x\n", 2) == 2)
+	answer[0] = '\0';
+	if (write(terminal, "x\n", 2) != 2)
+		check(0, "write to the terminal");
+	/* signal reports may be sent before the answer, the terminal passes data on with a delay */
+	for (i = 0; i < 100 && !strstr(answer, "OK\n"); i++) {
 		rds_server_poll(&srv);
-	rds_server_poll(&srv);
-	/* signal reports may be sent before the answer */
-	len = read(terminal, answer, sizeof(answer) - 1);
-	answer[len > 0 ? len : 0] = '\0';
-	printf("      %d bytes: %s", len, answer);
+		usleep(10000);
+		len = read(terminal, answer, sizeof(answer) - 1);
+		answer[len > 0 ? len : 0] = '\0';
+	}
 	check(strstr(answer, "OK\n") != NULL, "serial command answered");
 	close(terminal);
 	rds_server_poll(&srv);

@@ -38,12 +38,16 @@ static int tune(double freq, void *arg)
 static const char *ask(rigctl_server_t *srv, int terminal, const char *command)
 {
 	static char answer[256];
-	int len;
+	int len = 0, i;
 
 	if (write(terminal, command, strlen(command)) < 0)
 		return "";
-	rigctl_server_poll(srv);
-	len = read(terminal, answer, sizeof(answer) - 1);
+	/* the terminal passes data on with a delay */
+	for (i = 0; i < 100 && len <= 0; i++) {
+		rigctl_server_poll(srv);
+		usleep(10000);
+		len = read(terminal, answer, sizeof(answer) - 1);
+	}
 	answer[len > 0 ? len : 0] = '\0';
 	return answer;
 }
