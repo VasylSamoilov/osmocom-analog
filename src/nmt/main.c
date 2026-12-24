@@ -39,6 +39,7 @@
 #include "dsp.h"
 #include "countries.h"
 #include "nmt_control.h"
+#include "sms_queue.h"
 
 /* SMS FIFOs
  *
@@ -736,10 +737,12 @@ int main(int argc, char *argv[])
 	nmt_check_channels(nmt_system);
 
 	nmt_control_add();
+	nmt_sms_control_add();
 	main_mobile_loop("nmt", &quit, myhandler, station_id);
 
 fail:
 	nmt_control_remove();
+	nmt_sms_close();
 	/* fifo cleanup */
 	msg_fifo_close(&sms_fifo);
 	msg_fifo_close(&cmd_fifo);

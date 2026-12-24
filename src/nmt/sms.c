@@ -920,6 +920,7 @@ static void sms_process(nmt_t *nmt)
 		 * para 3.4); we release after the answer */
 		LOGP(DSMS, LOGL_NOTICE, "Received MEMORY-AVAILABLE message, answering with RP-ACK.\n");
 		sms_rp_answer(nmt, RP_MT_ACK, data[1]);
+		sms_phone_ready(nmt);
 		rc = 0;
 		break;
 	case RP_SM_READY_TO_RECEIVE:
@@ -927,6 +928,7 @@ static void sms_process(nmt_t *nmt)
 		 * para 3.3); we release after the answer */
 		LOGP(DSMS, LOGL_NOTICE, "Received READY-TO-RECEIVE message, answering with SMS-NO-MESSAGES.\n");
 		sms_rp_answer(nmt, RP_SM_NO_MESSAGE, data[1]);
+		sms_phone_ready(nmt);
 		rc = 0;
 		break;
 	default:

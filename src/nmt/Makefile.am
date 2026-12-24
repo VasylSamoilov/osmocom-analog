@@ -18,6 +18,7 @@ nmt_SOURCES = \
 	frame.c \
 	image.c \
 	nmt_control.c \
+	sms_queue.c \
 	main.c
 nmt_LDADD = \
 	$(COMMON_LA) \

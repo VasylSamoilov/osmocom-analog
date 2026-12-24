@@ -26,6 +26,7 @@
 #include "../libmobile/cause.h"
 #include "nmt.h"
 #include "transaction.h"
+#include "sms_queue.h"
 
 static transaction_t *trans_list = NULL;
 static void transaction_timeout(void *data);
@@ -112,6 +113,11 @@ void destroy_transaction(transaction_t *trans)
 	osmo_timer_del(&trans->waiting_timer);
 	/* a second call (waiting or held) ends with the transaction */
 	legs_close(trans->leg, CAUSE_NORMAL);
+
+	if (trans->sms)
+		nmt_sms_ended(trans->sms);
+	else if (trans->subscriber.password[0])
+		nmt_sms_heard(&trans->subscriber.country, 0);
 
 	free(trans);
 }

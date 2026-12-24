@@ -16,6 +16,7 @@
 #include "../libcontrol/control.h"
 #include "../nmt/nmt.h"
 #include "../nmt/nmt_control.h"
+#include "../nmt/sms_queue.h"
 #include "../libmobile/main_mobile.h"
 #include "../nmt/frame.h"
 #include "../nmt/transaction.h"
@@ -218,11 +219,98 @@ static void test_first_letter(void)
 	printf("A message that begins with '@'\n");
 	deliver_sms("767,5123456,@home");
 	trans = get_transaction_list();
-	CHECK(trans && trans->sms_len == 5 && trans->sms_string[0] == 0, "the MS is paged");
+	CHECK(trans && trans->sms && trans->sms->len == 5 && trans->sms->text[0] == 0, "the MS is paged");
 	ms_frame(cc, NMT_MESSAGE_10a, 0);
 	CHECK(trans && trans->dms_call, "the MS answers: a message, not a call");
+	deliver_sms("767,5123456,second");
+	CHECK(get_transaction_list() == trans && !trans->next, "another one from the FIFO meanwhile is refused");
 	while (get_transaction_list())
 		destroy_transaction(get_transaction_list());
+}
+
+static const char *send_sms(const char *args)
+{
+	return run("nmt/sms.send", args);
+}
+
+/* the frames until no transaction is left */
+static void link_ends(void)
+{
+	int i;
+
+	for (i = 0; i < 400 && get_transaction_list(); i++)
+		frame_time();
+}
+
+/* seconds without frames: the time of the queue */
+static void queue_time(int seconds)
+{
+	while (seconds-- && !get_transaction_list())
+		advance(1.0);
+}
+
+static void test_queue(void)
+{
+	transaction_t *trans;
+	char text[400];
+	int i;
+
+	printf("The queue of messages\n");
+	CHECK(is("nmt/sms.delivered", "0") && is("nmt/sms.expired", "1") && is("nmt/sms/queue.waiting", "0"), "one from the FIFO is tried once");
+	CHECK(strstr(send_sms("\"to\":\"512\",\"text\":\"x\""), "EINVAL"), "a wrong number is refused");
+	CHECK(strstr(send_sms("\"to\":\"5123456\",\"text\":\"\343\203\251\""), "no code in codepage"), "a character without a code is refused");
+	i = snprintf(text, sizeof(text), "\"to\":\"5123456\",\"text\":\"");
+	memset(text + i, 'a', 161);
+	strcpy(text + i + 161, "\"");
+	CHECK(strstr(send_sms(text), "161 characters"), "a text that is too long is refused");
+
+	CHECK(strstr(send_sms("\"to\":\"5123456\",\"from\":\"767\",\"text\":\"one [1]\",\"interval\":60"), "\"msg\":2"), "a message is taken");
+	CHECK(strstr(send_sms("\"to\":\"5123456\",\"text\":\"two\""), "\"msg\":3") && is("nmt/sms/queue.waiting", "2")
+	   && is("nmt/sms/queue/2.state", "\"sending\"") && is("nmt/sms/queue/3.state", "\"waiting\""), "a second one waits for the first");
+	CHECK(strstr(ask("{\"op\":\"do\",\"addr\":\"nmt/sms/queue/2.cancel\"}"), "EBUSY"), "while the MS is paged it cannot be cancelled");
+	trans = get_transaction_list();
+	CHECK(trans && trans->sms && trans->sms->len == 9 && !memcmp(trans->sms->text, "one \x1b<1\x1b>", 9), "its codes");
+	link_ends();
+	CHECK(is("nmt/sms/queue/2.state", "\"waiting\"") && is("nmt/sms/queue/2.sent", "1") && !is("nmt/sms/queue/2.due", "0"), "the MS is off: it waits for the next try");
+	for (i = 0; i < 61 && !get_transaction_list(); i++)
+		advance(1.0);
+	CHECK(i > 50 && get_transaction_list() && get_transaction_list()->sms->page.id == 2, "after a minute it is tried again");
+	CHECK(ms_answers() && get_transaction_list()->dms_call, "the MS answers");
+	sms_deliver_report(tc, 0, 1, 22);
+	sms_release(tc);
+	ms_clears();
+	CHECK(is("nmt/sms.last_cause", "22") && is("nmt/sms.failed", "0") && is("nmt/sms/queue.waiting", "2"), "its memory is full: the message stays");
+	nmt_sms_heard("5123456", 1);
+	queue_time(3);
+	CHECK(ms_answers(), "it has memory again: paged at once");
+	sms_deliver_report(tc, 0, 0, 0);
+	sms_release(tc);
+	ms_clears();
+	CHECK(is("nmt/sms.delivered", "1") && is("nmt/sms/queue.waiting", "1") && is("nmt/sms/queue.sent", "1"), "delivered");
+	queue_time(3);
+	CHECK(get_transaction_list() && get_transaction_list()->sms->page.id == 3 && ms_answers(), "then the second one");
+	sms_deliver_report(tc, 0, 1, 21);
+	sms_release(tc);
+	ms_clears();
+	CHECK(is("nmt/sms.failed", "1") && is("nmt/sms/queue.waiting", "0"), "the MS refuses it: gone");
+
+	trans = conversation();
+	CHECK(strstr(send_sms("\"to\":\"5123456\",\"text\":\"x\",\"keep\":0"), "EBUSY"), "one try, and the MS is in a call: refused");
+	CHECK(strstr(send_sms("\"to\":\"5123456\",\"text\":\"x\""), "\"msg\":4"), "else it waits");
+	strcpy(trans->subscriber.password, "123");
+	destroy_transaction(trans);
+	queue_time(2);
+	CHECK(get_transaction_list() && get_transaction_list()->sms, "the call is over: paged");
+	link_ends();
+	CHECK(strstr(ask("{\"op\":\"do\",\"addr\":\"nmt/sms/queue/4.cancel\"}"), "\"ok\":true") && is("nmt/sms/queue.waiting", "0"), "one that waits is cancelled");
+
+	send_sms("\"to\":\"5123456\",\"text\":\"x\",\"keep\":90,\"interval\":30");
+	for (i = 0; i < 300 && is("nmt/sms/queue.waiting", "1"); i++) {
+		link_ends();
+		advance(1.0);
+	}
+	CHECK(i < 300 && is("nmt/sms.expired", "2"), "given up after its time");
+	send_sms("\"to\":\"5123456\",\"text\":\"x\"");
 }
 
 int main(void)
@@ -252,16 +340,20 @@ int main(void)
 	advance(0.0);
 
 	fd = socket(AF_UNIX, SOCK_STREAM, 0);
-	if (nmt_control_add() < 0 || control_start("test", "1", "./test_nmt_sms.sock") < 0 || connect(fd, (struct sockaddr *)&a, sizeof(a)) < 0)
+	if (nmt_control_add() < 0 || nmt_sms_control_add() < 0 || control_start("test", "1", "./test_nmt_sms.sock") < 0 || connect(fd, (struct sockaddr *)&a, sizeof(a)) < 0)
 		return 1;
 
 	test_first_letter();
+	test_queue();
+	while (get_transaction_list())
+		destroy_transaction(get_transaction_list());
 	test_indicators();
 	test_orders();
 
 	close(fd);
 	control_stop();
 	nmt_control_remove();
+	nmt_sms_close();
 
 	if (failures) {
 		printf("%d check(s) failed\n", failures);

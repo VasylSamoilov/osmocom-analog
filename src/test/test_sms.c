@@ -99,6 +99,7 @@ int sms_submit(nmt_t __attribute__((unused)) *nmt, uint8_t __attribute__((unused
 
 static int deliver_reports, deliver_report_error = -1;
 
+void sms_phone_ready(nmt_t __attribute__((unused)) *nmt) {}
 void sms_deliver_report(nmt_t __attribute__((unused)) *nmt, uint8_t __attribute__((unused)) ref, int error, uint8_t __attribute__((unused)) cause)
 {
 	printf("(got deliver report from SMS layer)\n");

@@ -41,6 +41,7 @@
 #include "dsp.h"
 #include "frame.h"
 #include "countries.h"
+#include "sms_queue.h"
 
 const struct pager_charset *nmt_sms_charset = &pager_charset_nmt_generic_generic_gsm;
 
@@ -2210,7 +2211,7 @@ static void tx_mt_complete(nmt_t *nmt, frame_t *frame)
 			nmt->active_state = ACTIVE_STATE_VOICE;
 			nmt_set_dsp_mode(nmt, DSP_MODE_AUDIO);
 			time_t ti = time(NULL);
-			sms_deliver(nmt, sms_ref, trans->caller_id, trans->caller_type, SMS_PLAN_ISDN_TEL, ti, 1, trans->sms_string, trans->sms_len);
+			sms_deliver(nmt, sms_ref, trans->caller_id, trans->caller_type, SMS_PLAN_ISDN_TEL, ti, 1, trans->sms->text, trans->sms->len);
 		} else {
 			/* Normal call: switch to audio mode */
 			LOGP_CHAN(DNMT, LOGL_INFO, "Connect audio.\n");
@@ -3725,7 +3726,7 @@ static int second_call_ended(int callref, int cause)
  */
 
 /* Call control starts call towards mobile station. */
-static int _out_setup(int callref, const char *caller_id, enum number_type caller_type, const char *dialing, const char *sms, int sms_len)
+static int _out_setup(int callref, const char *caller_id, enum number_type caller_type, const char *dialing, nmt_sms_t *sms)
 {
 	const char *why;
 	nmt_subscriber_t subscr;
@@ -3767,11 +3768,8 @@ static int _out_setup(int callref, const char *caller_id, enum number_type calle
 	}
 	trans->callref = callref;
 	if (sms) {
-		if (sms_len > (int)sizeof(trans->sms_string))
-			sms_len = sizeof(trans->sms_string);
-		memcpy(trans->sms_string, sms, sms_len);
-		trans->sms_len = sms_len;
-		trans->sms = 1;
+		trans->sms = sms;
+		sms->trans = trans;
 	}
 	if (caller_type == TYPE_INTERNATIONAL) {
 		trans->caller_id[0] = '+'; /* not done by phone */
@@ -3785,11 +3783,11 @@ static int _out_setup(int callref, const char *caller_id, enum number_type calle
 }
 int call_down_setup(int callref, const char *caller_id, enum number_type caller_type, const char *dialing)
 {
-	return _out_setup(callref, caller_id, caller_type, dialing, NULL, 0);
+	return _out_setup(callref, caller_id, caller_type, dialing, NULL);
 }
-static int sms_out_setup(char *dialing, const char *caller_id, enum number_type caller_type, const char *sms, int sms_len)
+int nmt_sms_page(nmt_sms_t *sms)
 {
-	return _out_setup(0, caller_id, caller_type, dialing, sms, sms_len);
+	return _out_setup(0, sms->from, sms->from_type, sms->to, sms);
 }
 
 /* Call control signals that the far (network) end has answered.
@@ -4014,6 +4012,8 @@ int sms_submit(nmt_t *nmt, uint8_t ref, const char *orig_address, uint8_t __attr
 	LOGP_CHAN(DNMT, LOGL_NOTICE, "Received SMS from subscriber '%s' (rp_orig='%s') to '%s' (ref=%d): %s\n",
 		subscriber, orig_address, dest_address, ref, text);
 
+	nmt_sms_received(subscriber, dest_address, text);
+
 	/* Format: subscriber,rp_orig,dest,message */
 	snprintf(sms, sizeof(sms) - 1, "%s,%s,%s,%s", subscriber, orig_address, dest_address, text);
 	sms[sizeof(sms) - 1] = '\0';
@@ -4024,6 +4024,8 @@ int sms_submit(nmt_t *nmt, uint8_t ref, const char *orig_address, uint8_t __attr
 void sms_deliver_report(nmt_t *nmt, uint8_t ref, int error, uint8_t cause)
 {
 	LOGP_CHAN(DNMT, LOGL_NOTICE, "Got SMS deliver report (ref=%d)\n", ref);
+	if (nmt->trans && nmt->trans->sms)
+		nmt_sms_report(nmt->trans->sms, error, cause);
 	if (error)
 		printf("SMS failed! (cause=%d)\n", cause);
 	else {
@@ -4032,11 +4034,18 @@ void sms_deliver_report(nmt_t *nmt, uint8_t ref, int error, uint8_t cause)
 	}
 }
 
+/* the phone has memory for messages again, or asks for them */
+void sms_phone_ready(nmt_t *nmt)
+{
+	if (nmt->trans)
+		nmt_sms_heard(&nmt->trans->subscriber.country, 1);
+}
+
 /* application sends ud a message, we need to deliver */
 void deliver_sms(const char *sms)
 {
-	int rc;
-	char buffer[strlen(sms) + 1], *p = buffer, *caller_id, *number, *message;
+	char buffer[strlen(sms) + 1], *p = buffer, *caller_id, *number, *message, msg_bytes[256], why[128] = "";
+	int msg_len;
 	enum number_type caller_type;
 
 	strcpy(buffer, sms);
@@ -4080,47 +4089,9 @@ inval:
 	LOGP(DNMT, LOGL_INFO, "SMS from '%s' for subscriber '%s' with message '%s'\n", caller_id, number, message);
 	printf("SMS sending '%s' -> '%s': %s\n", caller_id, number, message);
 
-	/* The codes of the text (UTF-8): <0xNN> is the code NN, so the operator
-	 * can inject any code, including non-printable ones and 0x00, through the
-	 * text FIFO; a character is the code of its glyph in the codepage of
-	 * --charset; ASCII the codepage has not is the GSM code(s) of it ('[' is
-	 * 1Bh 3Ch, ...). A character without a code is '?' and logged. The result
-	 * is a byte buffer with an explicit length. */
-	char msg_bytes[256];
-	int msg_len = 0;
-	{
-		const char *s = message;
-		while (*s && msg_len < (int)sizeof(msg_bytes) - 2) {
-			const char *next = s;
-			int code;
-
-			if (s[0] == '<' && (s[1] == '0') && (s[2] == 'x' || s[2] == 'X')
-			 && isxdigit((unsigned char)s[3]) && isxdigit((unsigned char)s[4]) && s[5] == '>') {
-				msg_bytes[msg_len++] = (uint8_t)strtol(s + 1, NULL, 16);
-				s += 6;
-			} else if ((code = pager_charset_encode(nmt_sms_charset, &next)) >= 0) {
-				msg_bytes[msg_len++] = (uint8_t)code;
-				s = next;
-			} else if ((uint8_t)*s < 0x80) {
-				msg_len += sms_ascii_to_gsm((uint8_t)*s++, (uint8_t *)msg_bytes + msg_len);
-			} else {
-				int skip = 1;
-
-				while ((s[skip] & 0xc0) == 0x80)
-					skip++;
-				LOGP(DNMT, LOGL_NOTICE, "SMS character '%.*s' has no code in codepage %s-%s-%s, sending '?'\n",
-					skip, s, nmt_sms_charset->vendor, nmt_sms_charset->model, nmt_sms_charset->charset);
-				msg_bytes[msg_len++] = '?';
-				s += skip;
-			}
-		}
-	}
-
-	rc = sms_out_setup(number, caller_id, caller_type, msg_bytes, msg_len);
-	if (rc < 0) {
-		LOGP(DNMT, LOGL_INFO, "SMS delivery failed with cause '%d'\n", -rc);
-		return;
-	}
+	msg_len = nmt_sms_encode(message, msg_bytes, sizeof(msg_bytes), 0, why, sizeof(why));
+	if (nmt_sms_add(number, caller_id, caller_type, msg_bytes, msg_len, 0.0, NMT_SMS_INTERVAL, why, sizeof(why)) < 0)
+		LOGP(DNMT, LOGL_NOTICE, "SMS delivery failed: %s\n", why);
 }
 
 /*
