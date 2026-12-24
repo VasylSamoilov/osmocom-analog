@@ -1666,6 +1666,51 @@ static char gsc_index_digit(int preamble_idx, int g0)
 	return '0' + (preamble_idx - g0 + 10) % 10;
 }
 
+/* Read an address at *pos: word 1, 1 bit and word 2; *pos = the bit after them. An inverted word is a bit of the address number.
+ * Word 1 has the group G1 G0 modulo 50; the last two digits of word 2 are 50 or more if the group is (S2.4).
+ * Returns 0 and fills the message, -1 if word 1 is not valid, -2 if word 2 is not valid. */
+static int gsc_read_address(const uint8_t *bits, int *pos, int preamble_idx, gsc_rx_msg_t *msg)
+{
+	int g1, g0, group, high, a2, a1, a0, w1_inverted, w2_inverted, function;
+	uint32_t codeword;
+	uint16_t value;
+
+	codeword = read_dup_golay(bits, pos);
+	for (w1_inverted = 0; w1_inverted < 2; w1_inverted++) {
+		if (decode_golay(w1_inverted ? codeword ^ 0x7fffff : codeword, &value) == 0 && reverse_word1(value, &g1, &g0) == 0)
+			break;
+	}
+	if (w1_inverted == 2)
+		return -1;
+
+	*pos += 1;
+	codeword = read_dup_golay(bits, pos);
+	for (w2_inverted = 0; w2_inverted < 2; w2_inverted++) {
+		if (decode_golay(w2_inverted ? codeword ^ 0x7fffff : codeword, &value) < 0)
+			continue;
+		high = (value % 100 >= 50) ? 50 : 0;
+		if (reverse_word2(value, g1 * 10 + g0 + high, &a2, &a1, &a0) == 0)
+			break;
+	}
+	if (w2_inverted == 2)
+		return -2;
+
+	group = g1 * 10 + g0 + high;
+	function = w1_inverted * 2 + w2_inverted;
+	msg->address[0] = gsc_index_digit(preamble_idx, group % 10);
+	msg->address[1] = '0' + group / 10;
+	msg->address[2] = '0' + group % 10;
+	msg->address[3] = '0' + a2;
+	msg->address[4] = '0' + a1;
+	msg->address[5] = '0' + a0;
+	msg->address[6] = '/';
+	msg->address[7] = '1' + function;
+	msg->address[8] = '\0';
+	msg->address_number = function + 1;
+	msg->preamble_index = preamble_idx;
+	return 0;
+}
+
 /* Decode a tone-only address from a block of 121 bits (28 bit comma, W1,
  * 1 bit, W2) without logging, e.g. tone-only addresses interleaved in the
  * alert time of a voice page (Motorola GSC manual, Figure 6-1; they share
@@ -1673,13 +1718,7 @@ static char gsc_index_digit(int preamble_idx, int g0)
  * Returns 0 and fills the message, -1 if the block is no address. */
 int gsc_decode_tone_address(const uint8_t *bits, int preamble_idx, gsc_rx_msg_t *msg)
 {
-	uint16_t w1 = 0, w2_try[2];
-	int golay_ok[2] = { 0, 0 };
-	int w1_inverted = -1, w2_inverted = -1;
-	int g1, g0, g1g0, a2 = 0, a1 = 0, a0 = 0;
-	int inv, i, errors = 0, pos;
-	uint8_t function;
-	uint32_t codeword;
+	int i, errors = 0, pos = 28;
 
 	for (i = 1; i < 28; i++) {
 		if (bits[i] == bits[i - 1])
@@ -1690,62 +1729,78 @@ int gsc_decode_tone_address(const uint8_t *bits, int preamble_idx, gsc_rx_msg_t 
 	if (gsc_split_pairs(bits + 28) > GSC_MAX_SPLIT_PAIRS || gsc_split_pairs(bits + 28 + 46 + 1) > GSC_MAX_SPLIT_PAIRS)
 		return -1;
 
-	pos = 28;
-	codeword = read_dup_golay(bits, &pos);
-	for (inv = 0; inv < 2 && w1_inverted < 0; inv++) {
-		uint16_t value;
-		if (decode_golay(inv ? codeword ^ 0x7fffff : codeword, &value) == 0 && reverse_word1(value, &g1, &g0) == 0) {
-			w1 = value;
-			w1_inverted = inv;
-		}
-	}
-	if (w1_inverted < 0)
-		return -1;
-	(void)w1;
-	g1g0 = g1 * 10 + g0;
-
-	pos += 1;
-	codeword = read_dup_golay(bits, &pos);
-	if (decode_golay(codeword, &w2_try[0]) == 0)
-		golay_ok[0] = 1;
-	if (decode_golay(codeword ^ 0x7fffff, &w2_try[1]) == 0)
-		golay_ok[1] = 1;
-	for (inv = 0; inv < 2 && w2_inverted < 0; inv++) {
-		int high;
-		if (!golay_ok[inv])
-			continue;
-		/* W2 % 100 >= 50 means groups 50-99 */
-		high = (w2_try[inv] % 100 >= 50) ? 1 : 0;
-		if (reverse_word2(w2_try[inv], g1g0 + high * 50, &a2, &a1, &a0) == 0) {
-			w2_inverted = inv;
-			if (high) {
-				g1g0 += 50;
-				g1 = g1g0 / 10;
-				g0 = g1g0 % 10;
-			}
-		}
-	}
-	if (w2_inverted < 0)
-		return -1;
-
-	function = (w1_inverted ? 0x2 : 0) | (w2_inverted ? 0x1 : 0);
-
 	memset(msg, 0, sizeof(*msg));
-	msg->address[0] = gsc_index_digit(preamble_idx, g0);
-	msg->address[1] = '0' + g1;
-	msg->address[2] = '0' + g0;
-	msg->address[3] = '0' + a2;
-	msg->address[4] = '0' + a1;
-	msg->address[5] = '0' + a0;
-	msg->address[6] = '/';
-	msg->address[7] = '1' + function;
-	msg->address[8] = '\0';
-	msg->address_number = function + 1;
-	msg->preamble_index = preamble_idx;
+	if (gsc_read_address(bits, &pos, preamble_idx, msg) < 0)
+		return -1;
 	msg->type = TYPE_TONE;
 	msg->decode_ok = 1;
 
 	return 0;
+}
+
+static const char *gsc_type_name(enum gsc_msg_type type)
+{
+	switch (type) {
+	case TYPE_VOICE: return "voice";
+	case TYPE_ALPHA: return "alpha";
+	case TYPE_NUMERIC: return "numeric";
+	default: return "tone";
+	}
+}
+
+/* The block check character: the sum of the code words of the 7 data words, 7 bits (S2.6.1) */
+static uint8_t gsc_block_check(const uint8_t d[8])
+{
+	uint8_t sum = 0;
+	int k;
+
+	for (k = 0; k < 7; k++)
+		sum += calc_bch(d[k]);
+	return sum & 0x7f;
+}
+
+/* Read the 120 bits of a data block. Returns 1 if all words decode and the block check character is right. */
+static int gsc_read_valid_block(const uint8_t *bits, int *pos, uint8_t d[8])
+{
+	uint16_t bch[8];
+	int k;
+
+	deinterleave_bch(bits, pos, bch);
+	for (k = 0; k < 8; k++) {
+		if (decode_bch(bch[k], &d[k]) < 0)
+			return 0;
+	}
+	return gsc_block_check(d) == d[7];
+}
+
+/* The 8 characters of 6 bits in the 7 data words of a block */
+static void gsc_unpack_alpha(const uint8_t d[8], uint8_t ch[8])
+{
+	ch[0] = d[0] & 0x3f;
+	ch[1] = ((d[0] >> 6) | (d[1] << 1)) & 0x3f;
+	ch[2] = ((d[1] >> 5) | (d[2] << 2)) & 0x3f;
+	ch[3] = ((d[2] >> 4) | (d[3] << 3)) & 0x3f;
+	ch[4] = ((d[3] >> 3) | (d[4] << 4)) & 0x3f;
+	ch[5] = ((d[4] >> 2) | (d[5] << 5)) & 0x3f;
+	ch[6] = (d[5] >> 1) & 0x3f;
+	ch[7] = d[6] & 0x3f;
+}
+
+/* The 12 digits of 4 bits in the 7 data words of a block */
+static void gsc_unpack_numeric(const uint8_t d[8], uint8_t nib[12])
+{
+	nib[0]  = d[0] & 0xf;
+	nib[1]  = ((d[0] >> 4) | (d[1] << 3)) & 0xf;
+	nib[2]  = (d[1] >> 1) & 0xf;
+	nib[3]  = ((d[1] >> 5) | (d[2] << 2)) & 0xf;
+	nib[4]  = (d[2] >> 2) & 0xf;
+	nib[5]  = ((d[2] >> 6) | (d[3] << 1)) & 0xf;
+	nib[6]  = (d[3] >> 3) & 0xf;
+	nib[7]  = d[4] & 0xf;
+	nib[8]  = ((d[4] >> 4) | (d[5] << 3)) & 0xf;
+	nib[9]  = (d[5] >> 1) & 0xf;
+	nib[10] = ((d[5] >> 5) | (d[6] << 2)) & 0xf;
+	nib[11] = (d[6] >> 2) & 0xf;
 }
 
 /* Whether the 121 bits that follow an address are a message block: a data
@@ -1754,21 +1809,12 @@ int gsc_decode_tone_address(const uint8_t *bits, int preamble_idx, gsc_rx_msg_t 
  * Received in the wrong polarity, neither of them decodes. */
 int gsc_is_message_block(const uint8_t *bits)
 {
-	uint16_t bch[8], value;
-	uint8_t d[8], checksum = 0;
-	int pos = 1, k;
+	uint16_t value;
+	uint8_t d[8];
+	int pos = 1;
 
-	deinterleave_bch(bits, &pos, bch);
-	for (k = 0; k < 8; k++) {
-		if (decode_bch(bch[k], &d[k]) < 0)
-			break;
-	}
-	if (k == 8) {
-		for (k = 0; k < 7; k++)
-			checksum += calc_bch(d[k]);
-		if ((checksum & 0x7f) == d[7])
-			return 1;
-	}
+	if (gsc_read_valid_block(bits, &pos, d))
+		return 1;
 
 	pos = 28;
 	return decode_golay(read_dup_golay(bits, &pos), &value) == 0 && value == activation_code;
@@ -1891,11 +1937,7 @@ static int gsc_read_alpha(const uint8_t *bits, int *pos, int total_bits, gsc_rx_
 		/* Verify checksum: encoder sums the 15-bit encoded codewords,
 		 * so we re-encode the decoded data to reconstruct them. */
 		if (block_ok) {
-			checksum = 0;
-			for (k = 0; k < 7; k++)
-				checksum += calc_bch(d[k]);
-			checksum &= 0x7f;
-
+			checksum = gsc_block_check(d);
 			if (checksum != d[7]) {
 				LOGP(DGOLAY, LOGL_DEBUG, "Alpha block %d: checksum mismatch (0x%02x != 0x%02x).\n",
 					i, checksum, d[7]);
@@ -1926,14 +1968,7 @@ static int gsc_read_alpha(const uint8_t *bits, int *pos, int total_bits, gsc_rx_
 			ch_bad[6] = bch_bad[5];
 			ch_bad[7] = bch_bad[6];
 
-			ch[0] = d[0] & 0x3f;
-			ch[1] = ((d[0] >> 6) | (d[1] << 1)) & 0x3f;
-			ch[2] = ((d[1] >> 5) | (d[2] << 2)) & 0x3f;
-			ch[3] = ((d[2] >> 4) | (d[3] << 3)) & 0x3f;
-			ch[4] = ((d[3] >> 3) | (d[4] << 4)) & 0x3f;
-			ch[5] = ((d[4] >> 2) | (d[5] << 5)) & 0x3f;
-			ch[6] = (d[5] >> 1) & 0x3f;
-			ch[7] = d[6] & 0x3f;
+			gsc_unpack_alpha(d, ch);
 			contbit = (d[6] >> 6) & 1;
 
 			for (j = 0; j < 8; j++) {
@@ -2043,18 +2078,7 @@ static void gsc_read_numeric(const uint8_t *bits, int *pos, int total_bits, gsc_
 			nib_bad[10] = bch_bad[5] || bch_bad[6];
 			nib_bad[11] = bch_bad[6];
 
-			nib[0]  = d[0] & 0xf;
-			nib[1]  = ((d[0] >> 4) | (d[1] << 3)) & 0xf;
-			nib[2]  = (d[1] >> 1) & 0xf;
-			nib[3]  = ((d[1] >> 5) | (d[2] << 2)) & 0xf;
-			nib[4]  = (d[2] >> 2) & 0xf;
-			nib[5]  = ((d[2] >> 6) | (d[3] << 1)) & 0xf;
-			nib[6]  = (d[3] >> 3) & 0xf;
-			nib[7]  = d[4] & 0xf;
-			nib[8]  = ((d[4] >> 4) | (d[5] << 3)) & 0xf;
-			nib[9]  = (d[5] >> 1) & 0xf;
-			nib[10] = ((d[5] >> 5) | (d[6] << 2)) & 0xf;
-			nib[11] = (d[6] >> 2) & 0xf;
+			gsc_unpack_numeric(d, nib);
 			contbit = (d[6] >> 6) & 1;
 
 			for (j = 0; j < 12; j++) {
@@ -2131,996 +2155,227 @@ static void gsc_read_activation(const uint8_t *bits, int *pos, gsc_rx_msg_t *msg
 	msg->voice_ac_end = *pos;
 }
 
+/* Type of the message after an address, from the 121 bits after it: the activation code of a voice page, a data block, else tone
+ * only (the next address, start code or preamble may follow at once, S2.5). Alphanumeric and numeric data have the same code and
+ * check, here the one with more fill characters at the end of the first block is taken. */
+static enum gsc_msg_type gsc_detect_type(const uint8_t *bits, int pos, int total_bits)
+{
+	int block_pos = pos + 1, code_pos = pos + 28, alpha_fill = 0, numeric_fill = 0, split;
+	uint8_t d[8], ch[8], nib[12];
+	uint16_t value;
+	double level;
+
+	if (decode_golay(read_dup_golay(bits, &code_pos), &value) == 0 && value == activation_code)
+		return TYPE_VOICE;
+	if (!gsc_read_valid_block(bits, &block_pos, d)) {
+		LOGP(DGOLAY, LOGL_DEBUG, "No valid data block after the address.\n");
+		return TYPE_TONE;
+	}
+
+	/* The check of a block has 7 bits: a word with bit errors, or noise after the end, can pass it */
+	if (gsc_after_address(bits, pos, total_bits, &level, &split) && (split <= GSC_MAX_SPLIT_PAIRS || level < GSC_LOST_LEVEL)) {
+		LOGP(DGOLAY, LOGL_INFO, "The block after the address passed its checksum, but %s: not a data block.\n",
+			(split <= GSC_MAX_SPLIT_PAIRS) ? "a word follows the comma" : "the signal ended");
+		return TYPE_TONE;
+	}
+
+	gsc_unpack_alpha(d, ch);
+	gsc_unpack_numeric(d, nib);
+	while (alpha_fill < 8 && ch[7 - alpha_fill] == 0x3e)
+		alpha_fill++;
+	while (numeric_fill < 12 && nib[11 - numeric_fill] == 0x0a)
+		numeric_fill++;
+	LOGP(DGOLAY, LOGL_DEBUG, "Data block after the address: alpha_fill=%d, numeric_fill=%d.\n", alpha_fill, numeric_fill);
+	return (numeric_fill > alpha_fill) ? TYPE_NUMERIC : TYPE_ALPHA;
+}
+
+/* Read what follows the address of a message at *pos; *pos = the bit after it. Returns -1 if more bits are needed. */
+static int gsc_read_message(const uint8_t *bits, int *pos, int total_bits, gsc_rx_msg_t *msg, int force)
+{
+	int skip;
+
+	if (total_bits - *pos >= 121)
+		msg->type = gsc_detect_type(bits, *pos, total_bits);
+	else if (force)
+		msg->type = TYPE_TONE;
+	else
+		return -1;
+
+	switch (msg->type) {
+	case TYPE_VOICE:
+		gsc_read_activation(bits, pos, msg);
+		break;
+	case TYPE_TONE:
+		skip = gsc_tone_skip(bits, *pos, total_bits, force);
+		if (skip < 0)
+			return -1;
+		if (skip == 0)
+			msg->data_lost = gsc_tone_data_lost(bits, *pos, total_bits);
+		*pos += skip;
+		break;
+	default:
+		if (gsc_read_data(bits, pos, total_bits, msg, force) < 0)
+			return -1;
+	}
+	msg->decode_ok = 1;
+	return 0;
+}
+
+/* Find the start code after the rest of the preamble. *pos = the bit after it. Returns -1 if it is not found. */
+static int gsc_read_start_code(const uint8_t *bits, int *pos, int total_bits, gsc_rx_msg_t *msg)
+{
+	int scan, rc;
+	uint16_t value;
+
+	for (scan = 0; scan <= GSC_START_CODE_SCAN && scan + 28 + 46 <= total_bits; scan++) {
+		*pos = scan + 28;
+		rc = decode_golay(read_dup_golay(bits, pos), &value);
+		if (rc < 0 || value != start_code)
+			continue;
+		LOGP(DGOLAY, LOGL_DEBUG, "Start code at bit %d.\n", scan);
+		msg->error_count += rc;
+
+		*pos += 1;
+		if (decode_golay(read_dup_golay(bits, pos) ^ 0x7fffff, &value) < 0 || value != start_code) {
+			LOGP(DGOLAY, LOGL_NOTICE, "Inverted start code not valid.\n");
+			msg->error_count++;
+		}
+		return 0;
+	}
+	return -1;
+}
+
+/* Find the first address of a transmission without coded preamble and start code (S2.5). The buffer starts with the last bits of
+ * the 1,1,0,0 pattern. Returns the bit where its comma starts, -1 if it is not found. */
+static int gsc_find_nbs_address(const uint8_t *bits, int total_bits)
+{
+	gsc_rx_msg_t probe;
+	int scan;
+
+	for (scan = 0; scan < GSC_NBS_ADDRESS_SCAN; scan++) {
+		if (scan + 121 > total_bits)
+			return -1;
+		if (gsc_decode_tone_address(bits + scan, -1, &probe) == 0) {
+			LOGP(DGOLAY, LOGL_DEBUG, "NBS: first address at bit %d.\n", scan);
+			return scan;
+		}
+	}
+	LOGP(DGOLAY, LOGL_NOTICE, "NBS: no address after the 1,1,0,0 pattern.\n");
+	return -1;
+}
+
+/* Kind of a word after a comma */
+enum gsc_word { GSC_WORD_NONE, GSC_WORD_ADDRESS, GSC_WORD_START_CODE, GSC_WORD_PREAMBLE };
+
+static enum gsc_word gsc_word_kind(uint32_t codeword)
+{
+	int g1, g0, i;
+	uint16_t value;
+
+	if (decode_golay(codeword, &value) == 0) {
+		if (reverse_word1(value, &g1, &g0) == 0)
+			return GSC_WORD_ADDRESS;
+		if (value == start_code)
+			return GSC_WORD_START_CODE;
+		for (i = 0; i < 10; i++) {
+			if (value == preamble_values[i])
+				return GSC_WORD_PREAMBLE;
+		}
+	}
+	if (decode_golay(codeword ^ 0x7fffff, &value) == 0 && reverse_word1(value, &g1, &g0) == 0)
+		return GSC_WORD_ADDRESS;
+	return GSC_WORD_NONE;
+}
+
+/* Read the further messages of a batch into gsc->rx_batch_out[], from the bit after the first one. The batch ends with a word that
+ * is no address or start code; an extended batch has the start code again after 16 slots. Returns -1 if more bits are needed: the
+ * whole batch is then read again later, so that nothing is reported twice. */
+static int gsc_read_further_messages(gsc_t *gsc, int pos, int inverted, int force)
+{
+	const int max = sizeof(gsc->rx_batch_out) / sizeof(gsc->rx_batch_out[0]);
+	const uint8_t *bits = gsc->rx_bit;
+	int total_bits = gsc->rx_bit_num, count = 0, word_pos;
+	enum gsc_word kind;
+	gsc_rx_msg_t *msg;
+
+	while (count < max) {
+		word_pos = pos + 28;
+		if (word_pos + 46 > total_bits)
+			goto no_bits;
+		kind = gsc_word_kind(read_dup_golay(bits, &word_pos));
+		if (kind == GSC_WORD_NONE || kind == GSC_WORD_PREAMBLE) {
+			LOGP(DGOLAY, LOGL_DEBUG, "Batch: %s after message %d, end of batch.\n",
+				(kind == GSC_WORD_NONE) ? "no word" : "preamble", count + 1);
+			break;
+		}
+		if (word_pos + 1 + 46 > total_bits)
+			goto no_bits;
+		if (kind == GSC_WORD_START_CODE) {
+			LOGP(DGOLAY, LOGL_INFO, "Batch: extended batch start code after message %d.\n", count + 1);
+			pos = word_pos + 1 + 46;
+			continue;
+		}
+
+		msg = &gsc->rx_batch_out[count];
+		memset(msg, 0, sizeof(*msg));
+		pos += 28;
+		if (gsc_read_address(bits, &pos, gsc->rx_preamble_index, msg) < 0) {
+			LOGP(DGOLAY, LOGL_NOTICE, "Batch: address after message %d is not valid.\n", count + 1);
+			break;
+		}
+		if (gsc_read_message(bits, &pos, total_bits, msg, force) < 0)
+			return -1;
+		msg->polarity_inverted = inverted;
+		count++;
+		LOGP(DGOLAY, LOGL_INFO, "Batch message %d: address='%s' type=%s errors=%d.\n",
+			count + 1, msg->address, gsc_type_name(msg->type), msg->error_count);
+	}
+	gsc->rx_batch_out_count = count;
+	return 0;
+
+no_bits:
+	if (!force)
+		return -1;
+	gsc->rx_batch_out_count = count;
+	return 0;
+}
+
+/* Decode the buffer: the start code, the first address with its message, and the further ones of a batch */
 static int decode_batch_pass(gsc_t *gsc, gsc_rx_msg_t *msg, int force)
 {
 	const uint8_t *bits = gsc->rx_bit;
-	int pos = 0;
-	int total_bits = gsc->rx_bit_num;
-
-	/* Protocol constants (matching encoder's hardcoded values) */
-	const int comma_len = 28;		/* comma sequence length */
-	const int dup_bits = 46;		/* duplicate-transmitted Golay codeword (23 x 2) */
-	const int bch_block_bits = 120;		/* interleaved BCH block (15 x 8) */
-
-	uint32_t codeword;
-	uint16_t decoded_value;
-	int rc, i;
-
-	/* Preamble index (from DSP layer) */
-	int preamble_idx = -1;
-
-	/* Address decoding variables */
-	uint16_t w1_value, w2_value;
-	int w1_inverted, w2_inverted;
-	uint8_t function;
-	int g1, g0, a2, a1, a0;
-	int g1g0;
-	char idx;
-	int remaining;
-	enum gsc_msg_type detected_type;
-
-	memset(msg, 0, sizeof(*msg));
+	int total_bits = gsc->rx_bit_num, pos, rc;
 
 	LOGP(DGOLAY, LOGL_DEBUG, "Decoding batch: %d bits in buffer.\n", total_bits);
-
-	/* ================================================================
-	 * Stage 1: PREAMBLE
-	 *
-	 * The preamble index is already known from the DSP layer's
-	 * confirmation phase. The rx_bit[] buffer starts from the first
-	 * post-confirmation bit (remaining preamble + start code + data).
-	 * Skip directly to the start code scan.
-	 * ================================================================ */
-
+	memset(msg, 0, sizeof(*msg));
 	msg->preamble_index = gsc->rx_preamble_index;
-	preamble_idx = gsc->rx_preamble_index;
-	/* Also of the further messages of a batch */
 	msg->polarity_inverted = gsc->rx_polarity_inverted;
 	gsc->rx_batch_out_count = 0;
 
-	/* Non-battery-saver (S2.5): no coded preamble and no start code, the
-	 * first address follows the 1,1,0,0 pattern, and any number of
-	 * consecutive calls after it. The DSP layer starts the buffer with the
-	 * last bits of the pattern: the comma and address are searched for in
-	 * the first GSC_NBS_ADDRESS_SCAN bit offsets. */
 	if (gsc->rx_nbs_locked) {
-		int scan;
-
-		for (scan = 0; scan < GSC_NBS_ADDRESS_SCAN; scan++) {
-			gsc_rx_msg_t probe;
-
-			if (scan + comma_len + dup_bits + 1 + dup_bits > total_bits)
-				return -1;
-			if (gsc_decode_tone_address(bits + scan, -1, &probe) == 0)
-				break;
-		}
-		if (scan == GSC_NBS_ADDRESS_SCAN) {
-			LOGP(DGOLAY, LOGL_NOTICE, "NBS: no address after the 1,1,0,0 pattern.\n");
+		pos = gsc_find_nbs_address(bits, total_bits);
+		if (pos < 0)
 			return -1;
-		}
-
-		LOGP(DGOLAY, LOGL_DEBUG, "NBS: first address at bit %d.\n", scan);
-		pos = scan;
-		goto address;
-	}
-
-	/* ================================================================
-	 * Stage 2: START CODE
-	 *
-	 * Scan for start code (713) in the buffer. The buffer contains
-	 * remaining preamble codewords followed by the start code.
-	 * Scan from position 0 to find it.
-	 *
-	 * Layout: 28 + 46 + 1 + 46 = 121 bits
-	 * ================================================================ */
-
-	if (total_bits < 28 + 46) {
+	} else if (gsc_read_start_code(bits, &pos, total_bits, msg) < 0)
 		return -1;
-	}
 
-	/* Scan for start code with a ±46 bit window around the expected
-	 * position. The IDLE scanner's sliding window may match at any
-	 * offset within the dup codeword, shifting the entire rx_bit[]
-	 * buffer. Scanning handles this alignment variation. */
-	{
-		int sc_found = 0;
-		int scan_end = total_bits - 28 - 46;
-		int scan_pos;
-
-		/* Limit scan to first 800 bits — start code should be there */
-		if (scan_end > 800)
-			scan_end = 800;
-
-		for (scan_pos = 0; scan_pos <= scan_end; scan_pos++) {
-			int try_pos = scan_pos + comma_len;
-			if (try_pos + dup_bits > total_bits)
-				break;
-
-			codeword = read_dup_golay(bits, &try_pos);
-			rc = decode_golay(codeword, &decoded_value);
-			if (rc >= 0 && decoded_value == start_code) {
-				LOGP(DGOLAY, LOGL_DEBUG, "Start code found at scan_pos=%d try_pos=%d total=%d\n",
-					scan_pos, try_pos, total_bits);
-				pos = try_pos; /* past the dup Golay */
-				sc_found = 1;
-				if (rc > 0)
-					msg->error_count += rc;
-				break;
-			}
-		}
-
-		if (!sc_found)
-			return -1;
-	}
-
-	/* Skip 1-bit inverted comma */
-	pos += 1;
-
-	/* Read and verify complement codeword (~start_code) */
-	codeword = read_dup_golay(bits, &pos);
-	rc = decode_golay(codeword ^ 0x7fffff, &decoded_value);
+	if (pos + 121 > total_bits)
+		return -1;
+	pos += 28;
+	rc = gsc_read_address(bits, &pos, gsc->rx_preamble_index, msg);
 	if (rc < 0) {
-		LOGP(DGOLAY, LOGL_NOTICE, "Start code: complement Golay decode failed.\n");
-		msg->error_count++;
-	} else if (decoded_value != start_code) {
-		LOGP(DGOLAY, LOGL_NOTICE, "Start code: complement decoded to %u, expected %u.\n",
-			decoded_value, (unsigned)start_code);
-		msg->error_count++;
-	}
-
-	LOGP(DGOLAY, LOGL_DEBUG, "Start code verified (value %u).\n", (unsigned)start_code);
-
-	/* ================================================================
-	 * Stage 3: ADDRESS
-	 *
-	 * Encoder: golay = calc_golay(word1)
-	 *          if (function & 0x2) golay ^= 0x7fffff
-	 *          queue_comma(gsc, 28, golay & 1)
-	 *          queue_dup(gsc, golay, 23)
-	 *          golay = calc_golay(word2)
-	 *          if (function & 0x1) golay ^= 0x7fffff
-	 *          queue_bit(gsc, (golay & 1) ^ 1)
-	 *          queue_dup(gsc, golay, 23)
-	 *
-	 * Layout: 28 + 46 + 1 + 46 = 121 bits
-	 *
-	 * Inversion detection: try decode_golay on raw codeword; if the
-	 * decoded value is in word1s[], W1 is NOT inverted. Otherwise
-	 * try decode_golay on (codeword ^ 0x7FFFFF).
-	 * ================================================================ */
-
-address:
-	if (pos + comma_len + dup_bits + 1 + dup_bits > total_bits) {
+		LOGP(DGOLAY, LOGL_NOTICE, "Address: word %d is not valid.\n", -rc);
 		return -1;
 	}
-
-	/* Skip 28-bit comma */
-	pos += comma_len;
-
-	/* --- Decode W1 with inversion detection --- */
-	codeword = read_dup_golay(bits, &pos);
-	w1_inverted = 0;
-
-	rc = decode_golay(codeword, &decoded_value);
-	if (rc == 0) {
-		/* Check if decoded value is a valid W1 (in word1s[] table) */
-		int found = 0;
-		for (i = 0; i < 50; i++) {
-			if (decoded_value == word1s[i]) {
-				found = 1;
-				break;
-			}
-		}
-		if (found) {
-			w1_value = decoded_value;
-		} else {
-			/* Decoded OK but not in table -- must be inverted */
-			rc = decode_golay(codeword ^ 0x7fffff, &decoded_value);
-			if (rc == 0) {
-				w1_value = decoded_value;
-				w1_inverted = 1;
-			} else {
-				LOGP(DGOLAY, LOGL_NOTICE, "W1: normal not in table, complement decode failed.\n");
-				return -1;
-			}
-		}
-	} else {
-		/* Normal decode failed -- try complement */
-		rc = decode_golay(codeword ^ 0x7fffff, &decoded_value);
-		if (rc == 0) {
-			w1_value = decoded_value;
-			w1_inverted = 1;
-		} else {
-			LOGP(DGOLAY, LOGL_NOTICE, "W1: both normal and complement decode failed.\n");
-			return -1;
-		}
-	}
-
-	LOGP(DGOLAY, LOGL_DEBUG, "W1 decoded: %u (inverted=%d).\n", w1_value, w1_inverted);
-
-	/* Reverse-map W1 -> G1, G0 (needed before W2 decode for range validation) */
-	rc = reverse_word1(w1_value, &g1, &g0);
-	if (rc < 0) {
-		LOGP(DGOLAY, LOGL_NOTICE, "Address: W1 value %u not in word1s table.\n", w1_value);
+	if (gsc_read_message(bits, &pos, total_bits, msg, force) < 0)
 		return -1;
-	}
-	g1g0 = g1 * 10 + g0;
-
-	/* Skip 1-bit inverted comma */
-	pos += 1;
-
-	/* --- Decode W2 with inversion and range detection ---
-	 *
-	 * Two things must be resolved:
-	 *
-	 * 1) Inversion: the encoder XORs the Golay codeword with 0x7FFFFF
-	 *    when function bit 0 is set. Both the normal and complement
-	 *    Golay decodes succeed (complement of a valid codeword is valid),
-	 *    so we can't tell from Golay alone.
-	 *
-	 * 2) High/low range: reverse_word1() always returns g1g0 in the
-	 *    low range (0-49). If the actual g1g0 is 50-99, the same W1
-	 *    value is used (word1s[g1g0-50]). The W2 encoding differs by
-	 *    a +50 offset for high range.
-	 *
-	 * Range detection: the encoder computes b1b0 = (ap1*10 + ap0) / 2,
-	 * which is always 0-49 (max input 99 / 2 = 49). For low range,
-	 * W2 % 100 = b1b0 (0-49). For high range, W2 % 100 = b1b0 + 50
-	 * (50-99). So W2 % 100 deterministically identifies the range.
-	 *
-	 * We try both Golay polarities (normal/complement) and use the
-	 * W2 value's low two digits to select the correct range. */
-	codeword = read_dup_golay(bits, &pos);
-	w2_inverted = 0;
-
-	{
-		uint16_t w2_try[2] = { 0, 0 };	/* [0]=normal, [1]=complement */
-		int golay_ok[2] = { 0, 0 };
-		int best_inv = -1;
-		int ta2, ta1, ta0;
-		int inv, det_range;
-
-		rc = decode_golay(codeword, &decoded_value);
-		if (rc == 0) { w2_try[0] = decoded_value; golay_ok[0] = 1; }
-
-		rc = decode_golay(codeword ^ 0x7fffff, &decoded_value);
-		if (rc == 0) { w2_try[1] = decoded_value; golay_ok[1] = 1; }
-
-		/* Try both Golay polarities, determine range from W2 value */
-		for (inv = 0; inv < 2; inv++) {
-			if (!golay_ok[inv])
-				continue;
-			/* W2 % 100 >= 50 means high range (g1g0 + 50) */
-			det_range = (w2_try[inv] % 100 >= 50) ? 1 : 0;
-			if (reverse_word2(w2_try[inv], g1g0 + det_range * 50, &ta2, &ta1, &ta0) == 0) {
-				if (best_inv < 0) {
-					best_inv = inv;
-					a2 = ta2; a1 = ta1; a0 = ta0;
-					if (det_range) {
-						g1g0 += 50;
-						g1 = g1g0 / 10;
-						g0 = g1g0 % 10;
-					}
-				}
-				LOGP(DGOLAY, LOGL_DEBUG, "W2 candidate: value=%u inv=%d g1g0=%d -> A2=%d A1=%d A0=%d.\n",
-					w2_try[inv], inv, g1g0 + (best_inv < 0 ? det_range * 50 : 0), ta2, ta1, ta0);
-			}
-		}
-
-		if (best_inv < 0) {
-			LOGP(DGOLAY, LOGL_NOTICE, "W2: no valid address from any combination.\n");
-			return -1;
-		}
-
-		w2_value = w2_try[best_inv];
-		w2_inverted = best_inv;
-	}
-
-	LOGP(DGOLAY, LOGL_DEBUG, "W2 decoded: %u (inverted=%d, g1g0=%d).\n", w2_value, w2_inverted, g1g0);
-
-	/* Function variable from inversion pattern:
-	 *   bit 1 = W1 inverted, bit 0 = W2 inverted */
-	function = (w1_inverted ? 0x2 : 0) | (w2_inverted ? 0x1 : 0);
-
-	idx = gsc_index_digit(preamble_idx, g0);
-
-	/* Detect message type by examining what follows the address.
-	 *
-	 * The three message types produce distinct bitstream signatures:
-	 *   Voice:  28-bit comma + Golay pair (activation_code = 2563) = 121 bits
-	 *   Data:   1-bit inverted comma + 120 interleaved BCH bits   = 121 bits
-	 *   Tone:   nothing, the next address, start code or preamble
-	 *           follows (some encoders send a comma of up to 968 bits)
-	 *
-	 * Strategy: peek ahead for activation code to detect voice,
-	 * then probe the first BCH block to detect data. Anything else
-	 * after the address is tone-only.
-	 *
-	 * If there aren't enough remaining bits to distinguish the type
-	 * (minimum 121 for any post-address content), we cannot determine
-	 * the message type yet - return -1 so the caller can buffer more
-	 * bits and retry. */
-	remaining = total_bits - pos;
-
-	/* Type detection strategy:
-	 *
-	 * The periodic decode fires every 46 bits, so we wait until the
-	 * 121 bits after the address are in (return -1 unless force=1).
-	 * Then probe the first BCH block: if all 8 codewords decode and
-	 * the checksum matches, it's data (~1/128 false positive rate).
-	 * Otherwise it is tone-only. */
-	if (remaining < 1 + bch_block_bits) {
-		if (!force) {
-			LOGP(DGOLAY, LOGL_DEBUG, "Not enough post-address bits to determine type (%d remaining), need more data.\n", remaining);
-			return -1;
-		}
-		LOGP(DGOLAY, LOGL_NOTICE, "Forced decode: only %d post-address bits, cannot determine message type.\n", remaining);
-		detected_type = TYPE_TONE;
-	} else {
-		detected_type = TYPE_TONE;
-
-		/* Check for voice: peek for activation code after 28-bit comma */
-		if (remaining >= comma_len + dup_bits + 1 + dup_bits) {
-			int peek_pos = pos + comma_len;
-			uint32_t peek_cw = read_dup_golay(bits, &peek_pos);
-			uint16_t peek_val;
-			if (decode_golay(peek_cw, &peek_val) == 0 && peek_val == activation_code)
-				detected_type = TYPE_VOICE;
-		}
-
-		/* If not voice, distinguish data blocks from tone-only.
-		 *
-		 * Probe the first BCH block: skip 1-bit inverted comma,
-		 * de-interleave 120 bits, decode all 8 BCH codewords, and
-		 * verify the checksum. A valid checksum is strong evidence
-		 * of a data block. */
-		if (detected_type != TYPE_VOICE) {
-			int data_detected = 0;
-
-			if (remaining >= 1 + bch_block_bits) {
-				/* Probe the first BCH block without advancing pos */
-				int probe_pos = pos + 1; /* skip 1-bit inverted comma */
-				uint16_t probe_bch[8];
-				uint8_t probe_d[8];
-				uint8_t probe_cksum;
-				int probe_ok = 1;
-				int pk;
-
-				deinterleave_bch(bits, &probe_pos, probe_bch);
-				for (pk = 0; pk < 8; pk++) {
-					if (decode_bch(probe_bch[pk], &probe_d[pk]) < 0) {
-						probe_ok = 0;
-						break;
-					}
-				}
-
-				if (probe_ok) {
-					probe_cksum = 0;
-					for (pk = 0; pk < 7; pk++)
-						probe_cksum += calc_bch(probe_d[pk]);
-					probe_cksum &= 0x7f;
-
-					if (probe_cksum == probe_d[7]) {
-						data_detected = 1;
-
-						/* Distinguish alpha from numeric.
-						 *
-						 * Both use identical BCH encoding, so the
-						 * checksum can't tell them apart. The only
-						 * difference is data packing:
-						 *   Alpha:   8 six-bit chars from 7 data words
-						 *   Numeric: 12 four-bit nibbles from 7 data words
-						 *
-						 * Strategy: unpack the probe block both ways
-						 * and count fill characters. The encoder pads
-						 * unused slots with fill values:
-						 *   Alpha fill:   0x3E (6-bit code)
-						 *   Numeric fill:  0x0A (4-bit nibble)
-						 *
-						 * A block with trailing fill chars in one
-						 * scheme but not the other is a strong signal.
-						 * For full blocks (no fill), we default to
-						 * alpha here - the final type decision is
-						 * made by gsc_discriminate() after both
-						 * decode stages run with content scoring. */
-						{
-							uint8_t a_ch[8], n_nib[12];
-							int a_fill = 0, n_fill = 0;
-							int nk;
-
-							/* Alpha unpack (6-bit) */
-							a_ch[0] = probe_d[0] & 0x3f;
-							a_ch[1] = ((probe_d[0] >> 6) | (probe_d[1] << 1)) & 0x3f;
-							a_ch[2] = ((probe_d[1] >> 5) | (probe_d[2] << 2)) & 0x3f;
-							a_ch[3] = ((probe_d[2] >> 4) | (probe_d[3] << 3)) & 0x3f;
-							a_ch[4] = ((probe_d[3] >> 3) | (probe_d[4] << 4)) & 0x3f;
-							a_ch[5] = ((probe_d[4] >> 2) | (probe_d[5] << 5)) & 0x3f;
-							a_ch[6] = (probe_d[5] >> 1) & 0x3f;
-							a_ch[7] = probe_d[6] & 0x3f;
-
-							/* Numeric unpack (4-bit) */
-							n_nib[0]  = probe_d[0] & 0xf;
-							n_nib[1]  = ((probe_d[0] >> 4) | (probe_d[1] << 3)) & 0xf;
-							n_nib[2]  = (probe_d[1] >> 1) & 0xf;
-							n_nib[3]  = ((probe_d[1] >> 5) | (probe_d[2] << 2)) & 0xf;
-							n_nib[4]  = (probe_d[2] >> 2) & 0xf;
-							n_nib[5]  = ((probe_d[2] >> 6) | (probe_d[3] << 1)) & 0xf;
-							n_nib[6]  = (probe_d[3] >> 3) & 0xf;
-							n_nib[7]  = probe_d[4] & 0xf;
-							n_nib[8]  = ((probe_d[4] >> 4) | (probe_d[5] << 3)) & 0xf;
-							n_nib[9]  = (probe_d[5] >> 1) & 0xf;
-							n_nib[10] = ((probe_d[5] >> 5) | (probe_d[6] << 2)) & 0xf;
-							n_nib[11] = (probe_d[6] >> 2) & 0xf;
-
-							/* Count alpha fill chars (0x3E) */
-							for (nk = 7; nk >= 0; nk--) {
-								if (a_ch[nk] == 0x3e)
-									a_fill++;
-								else
-									break;
-							}
-
-							/* Count numeric fill nibbles (0x0A) */
-							for (nk = 11; nk >= 0; nk--) {
-								if (n_nib[nk] == 0x0a)
-									n_fill++;
-								else
-									break;
-							}
-
-							LOGP(DGOLAY, LOGL_DEBUG, "BCH probe type: alpha_fill=%d, numeric_fill=%d.\n",
-								a_fill, n_fill);
-
-							/* Decision logic:
-							 * 1) If one has fill and the other doesn't,
-							 *    the one with fill is the correct type.
-							 * 2) If both have fill, prefer the one with
-							 *    more fill (shorter message).
-							 * 3) If neither has fill (full block), default
-							 *    to alpha - gsc_discriminate() will make
-							 *    the final type decision using content
-							 *    scoring after both decode stages run. */
-							if (n_fill > 0 && a_fill == 0) {
-								detected_type = TYPE_NUMERIC;
-							} else if (a_fill > 0 && n_fill == 0) {
-								detected_type = TYPE_ALPHA;
-							} else if (n_fill > a_fill) {
-								detected_type = TYPE_NUMERIC;
-							} else if (a_fill > n_fill) {
-								detected_type = TYPE_ALPHA;
-							} else {
-								detected_type = TYPE_ALPHA;
-							}
-						}
-
-						LOGP(DGOLAY, LOGL_DEBUG, "BCH probe: valid checksum, detected %s message.\n",
-							detected_type == TYPE_NUMERIC ? "numeric" : "alpha");
-					} else {
-						LOGP(DGOLAY, LOGL_DEBUG, "BCH probe: checksum mismatch (0x%02x != 0x%02x).\n",
-							probe_cksum, probe_d[7]);
-					}
-				} else {
-					LOGP(DGOLAY, LOGL_DEBUG, "BCH probe: decode failed, not a data block.\n");
-				}
-			}
-
-			/* A first block that passed its checksum after a tone-only
-			 * page: the next address, start code or preamble with a few
-			 * bit errors (a duplicated word after the comma), or noise
-			 * after the end of the transmission (the level fell). */
-			if (data_detected) {
-				double level;
-				int split;
-
-				if (gsc_after_address(bits, pos, total_bits, &level, &split)
-				 && (split <= GSC_MAX_SPLIT_PAIRS || level < GSC_LOST_LEVEL)) {
-					LOGP(DGOLAY, LOGL_INFO, "BCH probe: the block passed its checksum, but %s: not a data block.\n",
-						(split <= GSC_MAX_SPLIT_PAIRS) ? "a word follows the comma" : "the signal ended");
-					data_detected = 0;
-				}
-			}
-
-			/* Neither the activation code nor a data block after the
-			 * address: tone-only. A tone-only page is the address alone,
-			 * the next address, start code or preamble may follow at once
-			 * (S2.5; Motorola GSC manual, Figure 6-2). */
-			if (!data_detected)
-				detected_type = TYPE_TONE;
-		}
-	}
-
-	/* The address: I G1 G0 A2 A1 A0, / and the address number 1-4 (function A-D).
-	 * The message type is what was received, not a property of the address. */
-	LOGP(DGOLAY, LOGL_DEBUG, "Address: idx=%c g1=%d g0=%d a2=%d a1=%d a0=%d func=%d w1=%u w2=%u w1_inv=%d w2_inv=%d\n",
-		idx, g1, g0, a2, a1, a0, function, w1_value, w2_value, w1_inverted, w2_inverted);
-	msg->address[0] = idx;
-	msg->address[1] = '0' + g1;
-	msg->address[2] = '0' + g0;
-	msg->address[3] = '0' + a2;
-	msg->address[4] = '0' + a1;
-	msg->address[5] = '0' + a0;
-	msg->address[6] = '/';
-	msg->address[7] = '1' + function;
-	msg->address[8] = '\0';
-
-	msg->address_number = function + 1;
-	msg->type = detected_type;
-
-	if (detected_type == TYPE_ALPHA || detected_type == TYPE_NUMERIC) {
-		if (gsc_read_data(bits, &pos, total_bits, msg, force) < 0)
-			return -1;
-	}
-
-	if (detected_type == TYPE_VOICE) {
-		gsc_read_activation(bits, &pos, msg);
-		LOGP(DGOLAY, LOGL_INFO, "Voice message detected for address '%s'.\n", msg->address);
-	}
-
-	/* ================================================================
-	 * Stage 7: TONE-ONLY
-	 *
-	 * The address alone. A comma after it (as some encoders send it)
-	 * is skipped as long as it lasts, up to 968 bits.
-	 * ================================================================ */
-
-	if (detected_type == TYPE_TONE) {
-		int skip = gsc_tone_skip(bits, pos, total_bits, force);
-
-		if (skip < 0)
-			return -1;
-		/* a comma after the address: a tone-only page as some encoders send it */
-		if (skip == 0)
-			msg->data_lost = gsc_tone_data_lost(bits, pos, total_bits);
-		pos += skip;
-
-		msg->type = TYPE_TONE;
-		LOGP(DGOLAY, LOGL_INFO, "Tone-only message for address '%s'.\n", msg->address);
-	}
-
-	/* ================================================================
-	 * Stage 8: BATCH MODE
-	 *
-	 * After decoding one address+message, check for additional
-	 * address codewords in the bitstream. Batch mode transmissions
-	 * (inverted preamble) pack multiple address/data pairs after a
-	 * single preamble + start code. Extended batch inserts a second
-	 * start code after the 16th address.
-	 *
-	 * The decoder handles all three formats (individual, batch,
-	 * extended batch) regardless of the --batching CLI value.
-	 *
-	 * For each additional address decoded, output it as a separate
-	 * gsc_rx_msg_t via golay_msg_receive().
-	 * ================================================================ */
-
-	msg->decode_ok = 1;
-
 	LOGP(DGOLAY, LOGL_INFO, "Batch decode complete: address='%s' type=%s data='%s' errors=%d.\n",
-		msg->address,
-		msg->type == TYPE_VOICE ? "voice" :
-		msg->type == TYPE_ALPHA ? "alpha" :
-		msg->type == TYPE_NUMERIC ? "numeric" : "tone",
-		log_escape(msg->data), msg->error_count);
+		msg->address, gsc_type_name(msg->type), log_escape(msg->data), msg->error_count);
 
-	/* --- Batch continuation: peek ahead for more addresses ---
-	 *
-	 * The further messages are collected in gsc->rx_batch_out[] and only
-	 * returned once the batch has ended (something that is no address or
-	 * start code follows), or when forced; the caller reports them after
-	 * the first message, in the order received. Unless forced, running out
-	 * of bits returns -1, so the caller buffers more and decodes again: a
-	 * batch is not cut at the end of what has been received so far, and
-	 * nothing is reported twice. */
-	{
-		gsc_rx_msg_t *batch_out = gsc->rx_batch_out;
-		int batch_out_count = 0;
-		int batch_count = 1; /* first message already decoded above */
-		int batch_pos = pos;
-
-		while (batch_count < 32) {
-			int saved_pos = batch_pos;
-			uint32_t peek_cw;
-			uint16_t peek_val;
-			int peek_rc;
-			int is_w1 = 0;
-			int is_start_code = 0;
-			int is_preamble = 0;
-
-			/* Need at least comma(28) + dup Golay(46) = 74 bits
-			 * to peek at the next codeword */
-			if (batch_pos + comma_len + dup_bits > total_bits) {
-				if (!force)
-					return -1;
-				LOGP(DGOLAY, LOGL_DEBUG, "Batch: not enough bits for continuation check (%d remaining).\n",
-					total_bits - batch_pos);
-				break;
-			}
-
-			/* Skip 28-bit comma, read dup Golay codeword */
-			batch_pos += comma_len;
-			peek_cw = read_dup_golay(bits, &batch_pos);
-
-			/* Try to decode the codeword (normal polarity) */
-			peek_rc = decode_golay(peek_cw, &peek_val);
-			if (peek_rc == 0) {
-				/* Check if it's a valid W1 (another address) */
-				for (i = 0; i < 50; i++) {
-					if (peek_val == word1s[i]) {
-						is_w1 = 1;
-						break;
-					}
-				}
-
-				/* Check if it's the start code (extended batch continuation) */
-				if (!is_w1 && peek_val == start_code)
-					is_start_code = 1;
-
-				/* Check if it's a preamble value (new transmission) */
-				if (!is_w1 && !is_start_code) {
-					for (i = 0; i < 10; i++) {
-						if (peek_val == preamble_values[i]) {
-							is_preamble = 1;
-							break;
-						}
-					}
-				}
-			}
-
-			/* Also try inverted decode for W1 (function bit 1 set) */
-			if (!is_w1 && !is_start_code && !is_preamble) {
-				peek_rc = decode_golay(peek_cw ^ 0x7fffff, &peek_val);
-				if (peek_rc == 0) {
-					for (i = 0; i < 50; i++) {
-						if (peek_val == word1s[i]) {
-							is_w1 = 1;
-							break;
-						}
-					}
-				}
-			}
-
-			if (is_preamble) {
-				/* New transmission starting - stop batch decode */
-				LOGP(DGOLAY, LOGL_DEBUG, "Batch: preamble detected after message %d, new transmission.\n",
-					batch_count);
-				break;
-			}
-
-			if (is_start_code) {
-				/* Extended batch continuation: second start code.
-				 * Skip the 1-bit inverted comma + complement codeword
-				 * (same layout as the first start code's complement). */
-				LOGP(DGOLAY, LOGL_INFO, "Batch: extended batch start code after message %d.\n",
-					batch_count);
-
-				if (batch_pos + 1 + dup_bits > total_bits) {
-					if (!force)
-						return -1;
-					LOGP(DGOLAY, LOGL_NOTICE, "Batch: not enough bits for extended start code complement.\n");
-					break;
-				}
-
-				/* Skip 1-bit inverted comma */
-				batch_pos += 1;
-
-				/* Skip complement codeword (46 bits) */
-				batch_pos += dup_bits;
-
-				/* Loop back to check for the next address */
-				continue;
-			}
-
-			if (!is_w1) {
-				/* Not a valid W1, start code, or preamble - end of batch */
-				LOGP(DGOLAY, LOGL_DEBUG, "Batch: no valid continuation after message %d, end of batch.\n",
-					batch_count);
-				break;
-			}
-
-			/* --- Valid W1 found: decode the next address+message ---
-			 *
-			 * We've already consumed the comma and W1 dup Golay.
-			 * Now we need to decode the full address (W1 already read,
-			 * need W2) and then the message data, same as Stages 3-7.
-			 *
-			 * Re-decode W1 properly with inversion detection since
-			 * the peek above was simplified. */
-
-			LOGP(DGOLAY, LOGL_INFO, "Batch: additional address %d found, decoding.\n",
-				batch_count + 1);
-
-			{
-				gsc_rx_msg_t batch_msg;
-				int bm_w1_inverted, bm_w2_inverted;
-				uint16_t bm_w1_value;
-				uint8_t bm_function;
-				int bm_g1, bm_g0, bm_a2, bm_a1, bm_a0;
-				int bm_g1g0;
-				char bm_idx;
-				int bm_remaining;
-				enum gsc_msg_type bm_detected_type;
-
-				memset(&batch_msg, 0, sizeof(batch_msg));
-				batch_msg.preamble_index = preamble_idx;
-
-				/* --- Re-decode W1 with full inversion detection ---
-				 * Re-read from saved_pos + comma to get the raw codeword again */
-				{
-					int w1_pos = saved_pos + comma_len;
-					uint32_t w1_cw = read_dup_golay(bits, &w1_pos);
-
-					bm_w1_inverted = 0;
-					peek_rc = decode_golay(w1_cw, &peek_val);
-					if (peek_rc == 0) {
-						int found = 0;
-						for (i = 0; i < 50; i++) {
-							if (peek_val == word1s[i]) {
-								found = 1;
-								break;
-							}
-						}
-						if (found) {
-							bm_w1_value = peek_val;
-						} else {
-							peek_rc = decode_golay(w1_cw ^ 0x7fffff, &peek_val);
-							if (peek_rc == 0) {
-								bm_w1_value = peek_val;
-								bm_w1_inverted = 1;
-							} else {
-								LOGP(DGOLAY, LOGL_NOTICE, "Batch W1: re-decode failed.\n");
-								break;
-							}
-						}
-					} else {
-						peek_rc = decode_golay(w1_cw ^ 0x7fffff, &peek_val);
-						if (peek_rc == 0) {
-							bm_w1_value = peek_val;
-							bm_w1_inverted = 1;
-						} else {
-							LOGP(DGOLAY, LOGL_NOTICE, "Batch W1: both decodes failed.\n");
-							break;
-						}
-					}
-				}
-
-				/* Reverse-map W1 -> G1, G0 */
-				if (reverse_word1(bm_w1_value, &bm_g1, &bm_g0) < 0) {
-					LOGP(DGOLAY, LOGL_NOTICE, "Batch: W1 value %u not in word1s table.\n", bm_w1_value);
-					break;
-				}
-				bm_g1g0 = bm_g1 * 10 + bm_g0;
-
-				/* Skip 1-bit inverted comma between W1 and W2 */
-				if (batch_pos + 1 + dup_bits > total_bits) {
-					if (!force)
-						return -1;
-					break;
-				}
-				batch_pos += 1;
-
-				/* --- Decode W2 with inversion and range detection --- */
-				{
-					uint32_t w2_cw = read_dup_golay(bits, &batch_pos);
-					uint16_t w2_try[2] = { 0, 0 };
-					int golay_ok[2] = { 0, 0 };
-					int best_inv = -1;
-					int ta2, ta1, ta0;
-					int inv, det_range;
-
-					peek_rc = decode_golay(w2_cw, &peek_val);
-					if (peek_rc == 0) { w2_try[0] = peek_val; golay_ok[0] = 1; }
-
-					peek_rc = decode_golay(w2_cw ^ 0x7fffff, &peek_val);
-					if (peek_rc == 0) { w2_try[1] = peek_val; golay_ok[1] = 1; }
-
-					for (inv = 0; inv < 2; inv++) {
-						if (!golay_ok[inv])
-							continue;
-						/* W2 % 100 >= 50 means high range */
-						det_range = (w2_try[inv] % 100 >= 50) ? 1 : 0;
-						if (reverse_word2(w2_try[inv], bm_g1g0 + det_range * 50, &ta2, &ta1, &ta0) == 0) {
-							if (best_inv < 0) {
-								best_inv = inv;
-								bm_a2 = ta2; bm_a1 = ta1; bm_a0 = ta0;
-								if (det_range) {
-									bm_g1g0 += 50;
-									bm_g1 = bm_g1g0 / 10;
-									bm_g0 = bm_g1g0 % 10;
-								}
-							}
-						}
-					}
-
-					if (best_inv < 0) {
-						LOGP(DGOLAY, LOGL_NOTICE, "Batch W2: no valid address from any combination.\n");
-						break;
-					}
-
-					bm_w2_inverted = best_inv;
-				}
-
-				/* Function from inversion pattern */
-				bm_function = (bm_w1_inverted ? 0x2 : 0) | (bm_w2_inverted ? 0x1 : 0);
-
-				/* Index digit */
-				bm_idx = gsc_index_digit(preamble_idx, bm_g0);
-
-				/* --- Type detection (same logic as Stage 3-7) --- */
-				bm_remaining = total_bits - batch_pos;
-
-				if (bm_remaining < 1 + bch_block_bits) {
-					if (!force)
-						return -1;
-					bm_detected_type = TYPE_TONE;
-				} else {
-					bm_detected_type = TYPE_TONE;
-
-					/* Check for voice: peek for activation code */
-					if (bm_remaining >= comma_len + dup_bits + 1 + dup_bits) {
-						int vpeek_pos = batch_pos + comma_len;
-						uint32_t vpeek_cw = read_dup_golay(bits, &vpeek_pos);
-						uint16_t vpeek_val;
-						if (decode_golay(vpeek_cw, &vpeek_val) == 0 && vpeek_val == activation_code)
-							bm_detected_type = TYPE_VOICE;
-					}
-
-					/* If not voice, probe BCH for data vs tone */
-					if (bm_detected_type != TYPE_VOICE && bm_remaining >= 1 + bch_block_bits) {
-						int probe_pos = batch_pos + 1;
-						uint16_t probe_bch[8];
-						uint8_t probe_d[8];
-						uint8_t probe_cksum;
-						int probe_ok = 1;
-						int pk;
-
-						deinterleave_bch(bits, &probe_pos, probe_bch);
-						for (pk = 0; pk < 8; pk++) {
-							if (decode_bch(probe_bch[pk], &probe_d[pk]) < 0) {
-								probe_ok = 0;
-								break;
-							}
-						}
-
-						if (probe_ok) {
-							probe_cksum = 0;
-							for (pk = 0; pk < 7; pk++)
-								probe_cksum += calc_bch(probe_d[pk]);
-							probe_cksum &= 0x7f;
-
-							if (probe_cksum == probe_d[7]) {
-								/* Valid data block - distinguish alpha vs numeric */
-								uint8_t a_ch[8];
-								uint8_t n_nib[12];
-								int a_fill = 0, n_fill = 0;
-								int nk;
-
-								a_ch[0] = probe_d[0] & 0x3f;
-								a_ch[1] = ((probe_d[0] >> 6) | (probe_d[1] << 1)) & 0x3f;
-								a_ch[2] = ((probe_d[1] >> 5) | (probe_d[2] << 2)) & 0x3f;
-								a_ch[3] = ((probe_d[2] >> 4) | (probe_d[3] << 3)) & 0x3f;
-								a_ch[4] = ((probe_d[3] >> 3) | (probe_d[4] << 4)) & 0x3f;
-								a_ch[5] = ((probe_d[4] >> 2) | (probe_d[5] << 5)) & 0x3f;
-								a_ch[6] = (probe_d[5] >> 1) & 0x3f;
-								a_ch[7] = probe_d[6] & 0x3f;
-
-								n_nib[0]  = probe_d[0] & 0xf;
-								n_nib[1]  = ((probe_d[0] >> 4) | (probe_d[1] << 3)) & 0xf;
-								n_nib[2]  = (probe_d[1] >> 1) & 0xf;
-								n_nib[3]  = ((probe_d[1] >> 5) | (probe_d[2] << 2)) & 0xf;
-								n_nib[4]  = (probe_d[2] >> 2) & 0xf;
-								n_nib[5]  = ((probe_d[2] >> 6) | (probe_d[3] << 1)) & 0xf;
-								n_nib[6]  = (probe_d[3] >> 3) & 0xf;
-								n_nib[7]  = probe_d[4] & 0xf;
-								n_nib[8]  = ((probe_d[4] >> 4) | (probe_d[5] << 3)) & 0xf;
-								n_nib[9]  = (probe_d[5] >> 1) & 0xf;
-								n_nib[10] = ((probe_d[5] >> 5) | (probe_d[6] << 2)) & 0xf;
-								n_nib[11] = (probe_d[6] >> 2) & 0xf;
-
-								for (nk = 7; nk >= 0; nk--) {
-									if (a_ch[nk] == 0x3e) a_fill++;
-									else break;
-								}
-								for (nk = 11; nk >= 0; nk--) {
-									if (n_nib[nk] == 0x0a) n_fill++;
-									else break;
-								}
-
-								if (n_fill > 0 && a_fill == 0)
-									bm_detected_type = TYPE_NUMERIC;
-								else if (a_fill > 0 && n_fill == 0)
-									bm_detected_type = TYPE_ALPHA;
-								else if (n_fill > a_fill)
-									bm_detected_type = TYPE_NUMERIC;
-								else if (a_fill > n_fill)
-									bm_detected_type = TYPE_ALPHA;
-								else
-									bm_detected_type = TYPE_ALPHA;
-							}
-						}
-					}
-				}
-
-				/* as decode_batch_pass(): a first block that passed its
-				 * checksum after a tone-only address (a word follows the
-				 * comma, or the signal ended) is no data block */
-				if (bm_detected_type == TYPE_ALPHA || bm_detected_type == TYPE_NUMERIC) {
-					double level;
-					int split;
-
-					if (gsc_after_address(bits, batch_pos, total_bits, &level, &split)
-					 && (split <= GSC_MAX_SPLIT_PAIRS || level < GSC_LOST_LEVEL)) {
-						LOGP(DGOLAY, LOGL_INFO, "Batch: the block passed its checksum, but %s: not a data block.\n",
-							(split <= GSC_MAX_SPLIT_PAIRS) ? "a word follows the comma" : "the signal ended");
-						bm_detected_type = TYPE_TONE;
-					}
-				}
-
-				/* The address: 6 digits, / and the address number 1-4 */
-				batch_msg.address[0] = bm_idx;
-				batch_msg.address[1] = '0' + bm_g1;
-				batch_msg.address[2] = '0' + bm_g0;
-				batch_msg.address[3] = '0' + bm_a2;
-				batch_msg.address[4] = '0' + bm_a1;
-				batch_msg.address[5] = '0' + bm_a0;
-				batch_msg.address[6] = '/';
-				batch_msg.address[7] = '1' + bm_function;
-				batch_msg.address[8] = '\0';
-				batch_msg.address_number = bm_function + 1;
-				batch_msg.type = bm_detected_type;
-
-				LOGP(DGOLAY, LOGL_INFO, "Batch address %d: '%s' (function %d, type %s).\n",
-					batch_count + 1, batch_msg.address, bm_function,
-					bm_detected_type == TYPE_VOICE ? "voice" :
-					bm_detected_type == TYPE_ALPHA ? "alpha" :
-					bm_detected_type == TYPE_NUMERIC ? "numeric" : "tone");
-
-				/* --- Decode data for this address (Stages 4-7 equivalent) --- */
-
-				if (bm_detected_type == TYPE_ALPHA || bm_detected_type == TYPE_NUMERIC) {
-					if (gsc_read_data(bits, &batch_pos, total_bits, &batch_msg, force) < 0)
-						return -1;
-				}
-
-				if (bm_detected_type == TYPE_VOICE)
-					gsc_read_activation(bits, &batch_pos, &batch_msg);
-
-				/* Tone-only: the address alone, a comma after it is skipped
-				 * as long as it lasts (up to 968 bits) */
-				if (bm_detected_type == TYPE_TONE) {
-					int skip = gsc_tone_skip(bits, batch_pos, total_bits, force);
-
-					if (skip < 0)
-						return -1;
-					/* a comma after the address: a tone-only page as some encoders send it */
-					if (skip == 0)
-						batch_msg.data_lost = gsc_tone_data_lost(bits, batch_pos, total_bits);
-					batch_pos += skip;
-					batch_msg.type = TYPE_TONE;
-				}
-
-				batch_msg.decode_ok = 1;
-				batch_msg.polarity_inverted = msg->polarity_inverted;
-
-				LOGP(DGOLAY, LOGL_INFO, "Batch message %d: address='%s' type=%s errors=%d.\n",
-					batch_count + 1, batch_msg.address,
-					batch_msg.type == TYPE_VOICE ? "voice" :
-					batch_msg.type == TYPE_ALPHA ? "alpha" :
-					batch_msg.type == TYPE_NUMERIC ? "numeric" : "tone",
-					batch_msg.error_count);
-
-				batch_out[batch_out_count++] = batch_msg;
-				batch_count++;
-			}
-		}
-
-		/* The batch has ended: its further messages are returned */
-		gsc->rx_batch_out_count = batch_out_count;
-
-		if (batch_count > 1) {
-			LOGP(DGOLAY, LOGL_INFO, "Batch decode: %d total messages decoded.\n", batch_count);
-		}
-	}
-
+	if (gsc_read_further_messages(gsc, pos, msg->polarity_inverted, force) < 0)
+		return -1;
+	if (gsc->rx_batch_out_count)
+		LOGP(DGOLAY, LOGL_INFO, "Batch decode: %d total messages decoded.\n", gsc->rx_batch_out_count + 1);
 	return 0;
 }
 

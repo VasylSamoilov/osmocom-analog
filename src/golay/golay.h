@@ -61,6 +61,7 @@ enum rx_state {
 #define GSC_NBS_LOCK_MISSES	24
 #define GSC_NBS_END_BITS	10	/* consecutive bits off the pattern that end it */
 #define GSC_NBS_HANDOVER	(GSC_NBS_END_BITS + 7) /* last bits passed to the address search */
+#define GSC_START_CODE_SCAN	800	/* bit offsets searched for the start code */
 #define GSC_NBS_ADDRESS_SCAN	48	/* bit offsets searched for the first address */
 
 /* instance of decoded (received) message */
