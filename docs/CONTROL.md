@@ -113,7 +113,7 @@ The networks and pagers show their channels, `nmt/ch0` for the first one of `nmt
 | `<network>/ch<n>` | channel number, type (`CC`, `TC`, ...), state, the phones or pagers that are served or wait on it, frequencies |
 | `<network>/calls` | not with pagers: calls at present, made, received and answered since the start, cause of the last end |
 | `<network>/calls/<n>` | a call: state, direction, numbers, codec, hold, how long; `release` ends it on both sides, `cause` is the one of ITU-T Q.850 (16 without it) |
-| `<pager>.page` | `golay`, `pocsag` so far: send a message, the result `msg` is its number in the queue |
+| `<pager>.page` | `ermes`, `golay`, `pocsag` so far: send a message, the result `msg` is its number in the queue |
 | `<pager>/queue`, `<pager>/queue/<n>` | how many messages wait and were sent; each one with its pager, state, transmissions and seconds until it is due; `cancel` |
 | `<network>/subscribers` | networks whose phones tell their number (AMPS and TACS, B-Netz, C-Netz, IMTS, MPT 1327, NMT, Radiocom 2000): how many are known and registered, the file; `forget_all` |
 | `<network>/subscribers/<number>` | a phone that was heard: `registered`, `deregistered` (switched off), `seen` (it only called or answered), `gone` (C-Netz: no longer answers); other identities, channel, first and last time, its call; `forget` |
@@ -122,10 +122,16 @@ The networks and pagers show their channels, `nmt/ch0` for the first one of `nmt
     osmo-ctl pocsag do pocsag.page to=1234567B text="Call the office" repeat=1 interval=60
     osmo-ctl nmt do nmt/calls/3.release cause=31
 
-The arguments of `page`: `to` (the pager), `type`, `text` (UTF-8) and `polarity`; what else a system
-has shows `osmo-ctl <pager> list <pager>`: POCSAG `charset`, `speed`, `repeat` (transmissions after the
-first one), `interval` and `delay` in seconds; Golay `priority`. A message that cannot be sent is refused
-with the reason; one that is being sent cannot be cancelled. The FIFO (`--fifo`) takes the same way.
+The arguments of `page`: `to` (the pager), `type` and `text` (UTF-8; a character also by its code as
+`<0xNN>`, with POCSAG also by its name as `<LF>`); what else a system has shows
+`osmo-ctl <pager> list <pager>`:
+- POCSAG: `charset`, `repeat` (transmissions after the first one), `interval` and `delay` in seconds,
+  `polarity`, `speed`
+- Golay: `priority`, `polarity`
+- ERMES: `charset`, `priority`, `repeat`, `interval`, `delay`, `at` and the other options of a FIFO line
+
+A message that cannot be sent is refused with the reason; one that is being sent cannot be cancelled.
+The FIFO (`--fifo`) takes the same way.
 
 A call between two phones of the network (`-x`) is two calls, one for each phone.
 

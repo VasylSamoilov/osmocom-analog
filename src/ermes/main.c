@@ -907,6 +907,7 @@ int main(int argc, char *argv[])
 	}
 
 	fm_init(fast_math);
+	pages_open("ermes", &ermes_pages);
 
 	for (i = 0; i < num_kanal; i++) {
 		ermes_network_t chan_net = net;
@@ -930,6 +931,7 @@ fail:
 	msg_fifo_close(&msg_fifo);
 	while (sender_head)
 		ermes_destroy(sender_head);
+	pages_close();
 	/* (a broken SDR TX ends the program here with its own code, 3) */
 	main_mobile_exit();
 	fm_exit();

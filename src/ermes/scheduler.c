@@ -431,6 +431,7 @@ static void ctap_update(ermes_t *ermes)
 		slot_recompute(ermes, c);
 		if (s->state == ERMES_CTAP_HOLD && ermes_ctap_reusable((long long)(batch_id(ermes) - s->last_ia))) {
 			ctap_state(ermes, c, ERMES_CTAP_FREE, "the members' search is over: 16 batches after the last initial address");
+			pages_sent(&s->msg->entry);
 			ermes_queue_remove(&ermes_queue, s->msg);
 			s->msg = NULL;
 			s->nparts = 0;
@@ -1821,6 +1822,7 @@ int ermes_scheduler_next_batch(ermes_t *ermes)
 				LOGP_CHAN(DERMES, LOGL_ERROR, "Message number %d taken out of order\n", pages[i].number);
 			m->page.number = pages[i].number;
 		}
+		pages_sent(&m->entry);
 		if (!m->sent++) {
 			m->first_time = net_now;
 			snprintf(when, sizeof(when), "%.1f s after it came", now - m->queued);

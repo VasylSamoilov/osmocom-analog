@@ -62,6 +62,21 @@ ermes_page_opts_t ermes_default_opts = {
 	.retransmit = 0, .retransmit_window = ERMES_RETRANSMIT_WINDOW_S, .cycle = -1, .ssn = -1,
 };
 
+static char refused[1024];
+
+/* Log why a page is not taken, and keep it for the one who asked */
+#define REFUSE(level, fmt, arg...) \
+	do { \
+		snprintf(refused, sizeof(refused), fmt, ## arg); \
+		LOGP(DERMES, level, "%s", refused); \
+	} while (0)
+
+const char *ermes_refused(void)
+{
+	refused[strcspn(refused, "\n")] = '\0';
+	return refused;
+}
+
 /* at=HH:MM[:SS]: the next time the network clock (system clock + --clock) shows it, local time */
 static int parse_at(const char *val, double *at)
 {
@@ -94,7 +109,7 @@ static int int_option(const char *key, const char *val, int min, int max, int *v
 	long v = strtol(val, &end, 10);
 
 	if (end == val || *end || v < min || v > max) {
-		LOGP(DERMES, LOGL_ERROR, "Option %s=%s is not %d..%d.\n", key, val, min, max);
+		REFUSE(LOGL_ERROR, "Option %s=%s is not %d..%d.\n", key, val, min, max);
 		return -1;
 	}
 	*value = v;
@@ -147,7 +162,7 @@ int ermes_parse_page_opts(const char *options, ermes_page_opts_t *opts)
 		key = p;
 		val = strchr(p, '=');
 		if (!val) {
-			LOGP(DERMES, LOGL_ERROR, "Option \"%s\" is not key=value.\n", key);
+			REFUSE(LOGL_ERROR, "Option \"%s\" is not key=value.\n", key);
 			return -1;
 		}
 		*val++ = '\0';
@@ -156,7 +171,7 @@ int ermes_parse_page_opts(const char *options, ermes_page_opts_t *opts)
 
 			v = strtol(val, &end, 10);
 			if (end == val || *end || v < 0 || v > max) {
-				LOGP(DERMES, LOGL_ERROR, "Option %s=%s is not 0..%d.\n", key, val, max);
+				REFUSE(LOGL_ERROR, "Option %s=%s is not 0..%d.\n", key, val, max);
 				return -1;
 			}
 			if (!strcasecmp(key, "urgent"))
@@ -168,7 +183,7 @@ int ermes_parse_page_opts(const char *options, ermes_page_opts_t *opts)
 		} else if (!strcasecmp(key, "priority")) {
 			v = strtol(val, &end, 10);
 			if (end == val || *end || v < ERMES_PRIORITY_HIGH || v > ERMES_PRIORITY_LOW) {
-				LOGP(DERMES, LOGL_ERROR, "Option priority=%s is not %d (high), %d (normal) or %d (low).\n",
+				REFUSE(LOGL_ERROR, "Option priority=%s is not %d (high), %d (normal) or %d (low).\n",
 				     val, ERMES_PRIORITY_HIGH, ERMES_PRIORITY_NORMAL, ERMES_PRIORITY_LOW);
 				return -1;
 			}
@@ -188,7 +203,7 @@ int ermes_parse_page_opts(const char *options, ermes_page_opts_t *opts)
 				return -1;
 		} else if (!strcasecmp(key, "at")) {
 			if (parse_at(val, &o.at) < 0) {
-				LOGP(DERMES, LOGL_ERROR, "Option at=%s is not HH:MM or HH:MM:SS.\n", val);
+				REFUSE(LOGL_ERROR, "Option at=%s is not HH:MM or HH:MM:SS.\n", val);
 				return -1;
 			}
 		} else if (!strcasecmp(key, "submessage")) {
@@ -201,18 +216,18 @@ int ermes_parse_page_opts(const char *options, ermes_page_opts_t *opts)
 		} else if (!strcasecmp(key, "opid")) {
 			/* home operator of a visiting receiver, as the network's: zone-country-operator */
 			if (ermes_parse_opid(val, &o.opid) < 0) {
-				LOGP(DERMES, LOGL_ERROR, "Option opid=%s is not zone-country-operator (0..7-0..127-0..7).\n", val);
+				REFUSE(LOGL_ERROR, "Option opid=%s is not zone-country-operator (0..7-0..127-0..7).\n", val);
 				return -1;
 			}
 			o.external = 1;
 		} else if (!strcasecmp(key, "charset")) {
 			o.charset = pager_charset_lookup("ermes", val);
 			if (!o.charset) {
-				LOGP(DERMES, LOGL_ERROR, "Option charset=%s is not an ERMES codepage.\n", val);
+				REFUSE(LOGL_ERROR, "Option charset=%s is not an ERMES codepage.\n", val);
 				return -1;
 			}
 		} else {
-			LOGP(DERMES, LOGL_ERROR, "Unknown option \"%s\" (priority, urgent, alert, charset, retransmit, retransmit_window, submessage, cycle, ssn, last, at, opid).\n", key);
+			REFUSE(LOGL_ERROR, "Unknown option \"%s\" (priority, urgent, alert, charset, retransmit, retransmit_window, submessage, cycle, ssn, last, at, opid).\n", key);
 			return -1;
 		}
 	}
@@ -232,7 +247,7 @@ static ermes_msg_t *new_msg(uint32_t local_address, const ermes_page_opts_t *opt
 	if (!text || category == ERMES_CAT_TONE)
 		text = "";
 	if (strlen(text) >= ERMES_MAX_TEXT) {
-		LOGP(DERMES, LOGL_ERROR, "Message text too long: at most %d bytes as given.\n", ERMES_MAX_TEXT - 1);
+		REFUSE(LOGL_ERROR, "Message text too long: at most %d bytes as given.\n", ERMES_MAX_TEXT - 1);
 		return NULL;
 	}
 	/* the entry and its text in one allocation */
@@ -274,7 +289,7 @@ static ermes_msg_t *new_msg(uint32_t local_address, const ermes_page_opts_t *opt
 	 * pager by the network's I1 version, which a network >= 02.01 sends in the SSI (§4.6.1 p.14);
 	 * without it a pager decodes as 01.01 (§4.6.2) */
 	if (m->page.ed2 && ermes_network_version < ERMES_VERSION_ED2) {
-		LOGP(DERMES, LOGL_ERROR, "Type %s2 is an edition 2 payload: not sent without --network-version (02.01 or later, announced in the SSI; ETS 300 133-4 ed.2 §4.6 p.14).\n",
+		REFUSE(LOGL_ERROR, "Type %s2 is an edition 2 payload: not sent without --network-version (02.01 or later, announced in the SSI; ETS 300 133-4 ed.2 §4.6 p.14).\n",
 		     ermes_category_name(category));
 		free(m);
 		return NULL;
@@ -286,7 +301,7 @@ static ermes_msg_t *new_msg(uint32_t local_address, const ermes_page_opts_t *opt
 	 * Fig.13 p.22; AIT 110/101), and edition 1 has a 5 bit AIF there and no sets (-4 ed.1
 	 * §6.5.1.2.3 p.19) - the NEC PA3E6-1A dropped the ed.2 form and hung (on air 2026-11-28) */
 	if (opts->charset && category != ERMES_CAT_ALPHA) {
-		LOGP(DERMES, LOGL_ERROR, "charset= is for alphanumeric pages (alpha, alpha2) only: type %s has none (numeric: its fixed set, ETS 300 133-2 B.1).\n",
+		REFUSE(LOGL_ERROR, "charset= is for alphanumeric pages (alpha, alpha2) only: type %s has none (numeric: its fixed set, ETS 300 133-2 B.1).\n",
 		     ermes_type_name(category, opts->ed2));
 		free(m);
 		return NULL;
@@ -296,7 +311,7 @@ static ermes_msg_t *new_msg(uint32_t local_address, const ermes_page_opts_t *opt
 		m->page.charset = &pager_charset_ermes_generic_generic_standard;
 	else if (ermes_charset_indicator(m->page.charset) > 0 && !opts->ed2) {
 		if (opts->charset) {
-			LOGP(DERMES, LOGL_ERROR, "charset=%s-%s-%s is an optional set of edition 2 (sent with its indication): send it as type alpha2 (type alpha is edition 1).\n",
+			REFUSE(LOGL_ERROR, "charset=%s-%s-%s is an optional set of edition 2 (sent with its indication): send it as type alpha2 (type alpha is edition 1).\n",
 			     opts->charset->vendor, opts->charset->model, opts->charset->charset);
 			free(m);
 			return NULL;
@@ -319,7 +334,7 @@ static ermes_msg_t *new_msg(uint32_t local_address, const ermes_page_opts_t *opt
 		} else
 			max = ermes_max_transparent;
 		if (chars > max) {
-			LOGP(DERMES, LOGL_ERROR, "Message of %d %s is longer than the network's maximum of %d (%s; ETS 300 133-2 §4.2): not queued.\n",
+			REFUSE(LOGL_ERROR, "Message of %d %s is longer than the network's maximum of %d (%s; ETS 300 133-2 §4.2): not queued.\n",
 			     chars, what, max, opt);
 			free(m);
 			return NULL;
@@ -327,20 +342,20 @@ static ermes_msg_t *new_msg(uint32_t local_address, const ermes_page_opts_t *opt
 	}
 	nd =ermes_data_words(&m->page, data, ERMES_MAX_MSG_WORDS);
 	if (nd < 0 && category == ERMES_CAT_TRANSPARENT) {
-		LOGP(DERMES, LOGL_ERROR, "Transparent data \"%.40s%s\" is not bits (0 and 1) or hex (0x...), or longer than %d bits.\n",
+		REFUSE(LOGL_ERROR, "Transparent data \"%.40s%s\" is not bits (0 and 1) or hex (0x...), or longer than %d bits.\n",
 		     text, strlen(text) > 40 ? "..." : "", ERMES_MAX_DATA_BITS);
 		free(m);
 		return NULL;
 	}
 	if (nd < 0) {
-		LOGP(DERMES, LOGL_ERROR, "Message \"%s\" can't be sent as %s: a character without a code.\n",
+		REFUSE(LOGL_ERROR, "Message \"%s\" can't be sent as %s: a character without a code.\n",
 		     text, ermes_category_name(category));
 		free(m);
 		return NULL;
 	}
 	/* a message runs on into the next batches when it does not fit in its own (§10.5-10.6) */
 	if (nd > ERMES_MAX_MSG_WORDS) {
-		LOGP(DERMES, LOGL_ERROR, "Message of %d data words is longer than %d.\n", nd, ERMES_MAX_MSG_WORDS);
+		REFUSE(LOGL_ERROR, "Message of %d data words is longer than %d.\n", nd, ERMES_MAX_MSG_WORDS);
 		free(m);
 		return NULL;
 	}
@@ -364,7 +379,7 @@ static ermes_msg_t *new_msg(uint32_t local_address, const ermes_page_opts_t *opt
 		else
 			part = opts->submessage * ERMES_ALPHA_BITS;
 		if (!part) {
-			LOGP(DERMES, LOGL_ERROR, "A numeric submessage has at least %d digits (two codewords: no filler in the first and intermediate ones, ETS 300 133-4 §5.5.4 p.23).\n",
+			REFUSE(LOGL_ERROR, "A numeric submessage has at least %d digits (two codewords: no filler in the first and intermediate ones, ETS 300 133-4 §5.5.4 p.23).\n",
 			     ERMES_SUBMESSAGE_DIGITS);
 			free(m);
 			return NULL;
@@ -382,7 +397,7 @@ static ermes_msg_t *new_msg(uint32_t local_address, const ermes_page_opts_t *opt
 
 			if (!s || !s->long_messages) {
 				if (opts->submessage_given) {
-					LOGP(DERMES, LOGL_ERROR, "%s does not handle long messages (book long=1 not set; ETS 300 133-5 §6.5.1 p.16: a receiver \"may be capable\"): submessage= refused. Without it the text goes as one message, run on over the batches.\n",
+					REFUSE(LOGL_ERROR, "%s does not handle long messages (book long=1 not set; ETS 300 133-5 §6.5.1 p.16: a receiver \"may be capable\"): submessage= refused. Without it the text goes as one message, run on over the batches.\n",
 					     ermes_book_name(local_address, opts->external ? opts->opid : -1));
 					free(m);
 					return NULL;
@@ -393,7 +408,7 @@ static ermes_msg_t *new_msg(uint32_t local_address, const ermes_page_opts_t *opt
 		}
 		if (total > part) {
 			if (opts->retransmit) {
-				LOGP(DERMES, LOGL_ERROR, "A long message is not retransmitted: send it again.\n");
+				REFUSE(LOGL_ERROR, "A long message is not retransmitted: send it again.\n");
 				free(m);
 				return NULL;
 			}
@@ -429,7 +444,7 @@ static int profile_check(ermes_msg_t *m, const ermes_page_opts_t *opts, uint32_t
 	 * not given: edition 1) - an ed.1 pager takes it wrongly (the NEC PA3E6-1A hung on the ed.2
 	 * character set indication, on air 2026-11-28) */
 	if (m->page.ed2 && (!s || s->edition < 2)) {
-		LOGP(DERMES, LOGL_ERROR, "%s is an edition 1 receiver (%s): type %s2 is an edition 2 payload, not delivered (send it as %s, or set edition=2 in its book line).\n",
+		REFUSE(LOGL_ERROR, "%s is an edition 1 receiver (%s): type %s2 is an edition 2 payload, not delivered (send it as %s, or set edition=2 in its book line).\n",
 		     ermes_book_name(local_address, opid), s ? "book edition=1 or not given" : "not in the book",
 		     ermes_category_name(m->page.category), ermes_category_name(m->page.category));
 		return -1;
@@ -437,13 +452,13 @@ static int profile_check(ermes_msg_t *m, const ermes_page_opts_t *opts, uint32_t
 	/* numbering deactivated (book numbering=0): the dummy number 00000 on individual calls is
 	 * edition 2 (-4 Table 8 p.19; edition 1 keeps it for group calls, -4 ed.1 §6.5.1 p.17) */
 	if (s && !s->numbering && !ermes_book_numbering_off(s)) {
-		LOGP(DERMES, LOGL_ERROR, "%s has numbering=0 in its book line: message number 00000 on an individual call is edition 2 (ETS 300 133-4 ed.2 Table 8 p.19), %s; not delivered.\n",
+		REFUSE(LOGL_ERROR, "%s has numbering=0 in its book line: message number 00000 on an individual call is edition 2 (ETS 300 133-4 ed.2 Table 8 p.19), %s; not delivered.\n",
 		     ermes_book_name(local_address, opid),
 		     ermes_network_version < ERMES_VERSION_ED2 ? "not sent without --network-version" : "only to a receiver with edition=2");
 		return -1;
 	}
 	if (m->page.last_number && ermes_book_numbering_off(s)) {
-		LOGP(DERMES, LOGL_ERROR, "%s has its numbering deactivated (book numbering=0): no latest message number to retransmit.\n",
+		REFUSE(LOGL_ERROR, "%s has its numbering deactivated (book numbering=0): no latest message number to retransmit.\n",
 		     ermes_book_name(local_address, opid));
 		return -1;
 	}
@@ -452,7 +467,7 @@ static int profile_check(ermes_msg_t *m, const ermes_page_opts_t *opts, uint32_t
 	/* type of receiver: numeric paging is "implemented ... in numeric and alphanumeric
 	 * receivers", alphanumeric "in alphanumeric receivers" (-2 §4.2.2-4.2.3 p.12) */
 	if (s->type >= 0 && (int)m->page.category > s->type) {
-		LOGP(DERMES, LOGL_ERROR, "%s is a %s receiver (book type=): it takes no %s pages (ETS 300 133-2 §4.2), not delivered.\n",
+		REFUSE(LOGL_ERROR, "%s is a %s receiver (book type=): it takes no %s pages (ETS 300 133-2 §4.2), not delivered.\n",
 		     ermes_book_name(local_address, opid), types[s->type], ermes_category_name(m->page.category));
 		return -1;
 	}
@@ -463,7 +478,7 @@ static int profile_check(ermes_msg_t *m, const ermes_page_opts_t *opts, uint32_t
 		bits = ermes_message_bits(&m->page);
 		chars = bits / ((m->page.category == ERMES_CAT_ALPHA) ? ERMES_ALPHA_BITS : ERMES_NUMERIC_BITS);
 		if (chars > s->maxlen) {
-			LOGP(DERMES, LOGL_ERROR, "Message of %d characters is longer than the %d %s accepts (book maxlen=): not delivered (ETS 300 133-2 §4.2.2-4.2.3).\n",
+			REFUSE(LOGL_ERROR, "Message of %d characters is longer than the %d %s accepts (book maxlen=): not delivered (ETS 300 133-2 §4.2.2-4.2.3).\n",
 			     chars, s->maxlen, ermes_book_name(local_address, opid));
 			return -1;
 		}
@@ -473,7 +488,7 @@ static int profile_check(ermes_msg_t *m, const ermes_page_opts_t *opts, uint32_t
 	if (s->charsets && m->page.category == ERMES_CAT_ALPHA) {
 		csi = ermes_charset_indicator(m->page.charset);
 		if (csi > 0 && !(s->charsets & (1u << csi))) {
-			LOGP(DERMES, LOGL_ERROR, "%s has no character set %d (book charsets=): not delivered.\n",
+			REFUSE(LOGL_ERROR, "%s has no character set %d (book charsets=): not delivered.\n",
 			     ermes_book_name(local_address, opid), csi);
 			return -1;
 		}
@@ -508,10 +523,9 @@ static int profile_check(ermes_msg_t *m, const ermes_page_opts_t *opts, uint32_t
 
 static void append(ermes_queue_t *queue, ermes_msg_t *m)
 {
-	static int last_id;
 	ermes_msg_t **mp;
 
-	m->id = ++last_id;
+	m->id = pages_add(&m->entry, m);
 	for (mp = &queue->head; *mp; mp = &(*mp)->next)
 		;
 	*mp = m;
@@ -522,19 +536,19 @@ int ermes_queue_page(ermes_queue_t *queue, uint32_t local_address, const ermes_p
 	ermes_msg_t *m;
 
 	if (local_address >> ERMES_LA_BITS) {
-		LOGP(DERMES, LOGL_ERROR, "Local address 0x%X has more than %d bits.\n", local_address, ERMES_LA_BITS);
+		REFUSE(LOGL_ERROR, "Local address 0x%X has more than %d bits.\n", local_address, ERMES_LA_BITS);
 		return -1;
 	}
 	if (ermes_is_cta(local_address)) {
-		LOGP(DERMES, LOGL_ERROR, "Local address 0x%X is a common temporary address of group calls (initial address all ones), not a receiver's.\n", local_address);
+		REFUSE(LOGL_ERROR, "Local address 0x%X is a common temporary address of group calls (initial address all ones), not a receiver's.\n", local_address);
 		return -1;
 	}
 	if (ermes_test_signal) {
-		LOGP(DERMES, LOGL_ERROR, "Test signal mode (--test-signal): no pages.\n");
+		REFUSE(LOGL_ERROR, "Test signal mode (--test-signal): no pages.\n");
 		return -1;
 	}
 	if (!ermes_tx) {
-		LOGP(DERMES, LOGL_ERROR, "Receiver only (-R without -T): no pages.\n");
+		REFUSE(LOGL_ERROR, "Receiver only (-R without -T): no pages.\n");
 		return -1;
 	}
 	m = new_msg(local_address, opts, text);
@@ -548,7 +562,7 @@ int ermes_queue_page(ermes_queue_t *queue, uint32_t local_address, const ermes_p
 	 * p.32, §4.3.2.1 p.22): priority=1 with at= is refused; a priority 1 from the book becomes 2 */
 	if (opts->at && m->priority == ERMES_PRIORITY_HIGH) {
 		if (opts->priority_given) {
-			LOGP(DERMES, LOGL_ERROR, "Priority 1 cannot be activated with deferred delivery (at=, ETS 300 133-2 §4.3.6.2 p.32): not queued.\n");
+			REFUSE(LOGL_ERROR, "Priority 1 cannot be activated with deferred delivery (at=, ETS 300 133-2 §4.3.6.2 p.32): not queued.\n");
 			free(m);
 			return -1;
 		}
@@ -558,13 +572,13 @@ int ermes_queue_page(ermes_queue_t *queue, uint32_t local_address, const ermes_p
 	/* cycle=, ssn=: the receiver is initially addressed only in its active cycles (-4 §11.4 p.36)
 	 * and subsequences (§11.3 p.35) */
 	if (opts->cycle >= 0 && !ermes_book_active(local_address, opts->external ? opts->opid : -1, opts->cycle, -1)) {
-		LOGP(DERMES, LOGL_ERROR, "%s does not listen in cycle %d (its HNL/ENL, ETS 300 133-4 §11.4 Table 19): not queued.\n",
+		REFUSE(LOGL_ERROR, "%s does not listen in cycle %d (its HNL/ENL, ETS 300 133-4 §11.4 Table 19): not queued.\n",
 		     ermes_print_address(local_address), opts->cycle);
 		free(m);
 		return -1;
 	}
 	if (opts->ssn >= 0 && !ermes_book_active(local_address, opts->external ? opts->opid : -1, -1, opts->ssn)) {
-		LOGP(DERMES, LOGL_ERROR, "%s does not listen in subsequence %d (its subsequence mask, book %s=, ETS 300 133-4 §11.3): not queued.\n",
+		REFUSE(LOGL_ERROR, "%s does not listen in subsequence %d (its subsequence mask, book %s=, ETS 300 133-4 §11.3): not queued.\n",
 		     ermes_print_address(local_address), opts->ssn, opts->external ? "esm" : "sm");
 		free(m);
 		return -1;
@@ -576,7 +590,7 @@ int ermes_queue_page(ermes_queue_t *queue, uint32_t local_address, const ermes_p
 	 * §10.4 p.34) */
 	if (m->long_total && opts->cycle >= 0
 	 && ermes_long_gap_max(local_address, opts->external ? opts->opid : -1) < ERMES_CYCLES * 60.0 + 60.0) {
-		LOGP(DERMES, LOGL_ERROR, "A long message with cycle=: its submessages would be an hour apart, more than the %.0f s %s allows between them (its active cycles plus one minute, ETS 300 133-4 §10.4 p.34): not queued. Send it without cycle=, or with ssn=.\n",
+		REFUSE(LOGL_ERROR, "A long message with cycle=: its submessages would be an hour apart, more than the %.0f s %s allows between them (its active cycles plus one minute, ETS 300 133-4 §10.4 p.34): not queued. Send it without cycle=, or with ssn=.\n",
 		     ermes_long_gap_max(local_address, opts->external ? opts->opid : -1), ermes_print_address(local_address));
 		free(m);
 		return -1;
@@ -617,7 +631,7 @@ int ermes_queue_page(ermes_queue_t *queue, uint32_t local_address, const ermes_p
 	if (m->long_total)
 		LOGP(DERMES, LOGL_NOTICE, "It is sent as a long message (ETS 300 133-4 §10.4): %d bits in %d submessages of at most %d bits, one number.\n",
 		     m->long_total, (m->long_total + m->long_part - 1) / m->long_part, m->long_part);
-	return 0;
+	return m->id;
 }
 
 /* Stage 1 to 3 take the batches of the members' initial addresses and two more (stage 2 after the
@@ -645,7 +659,7 @@ int ermes_group_fits(const uint32_t *members, int num)
 			best = gap;
 	}
 	if (ERMES_BATCHES - best > GROUP_SPAN_MAX) {
-		LOGP(DERMES, LOGL_ERROR, "Group call: the members' batch types cover more than %d batches in a row; its three stages would not fit in the 12 s the members search (§10.8.2). Split the group.\n",
+		REFUSE(LOGL_ERROR, "Group call: the members' batch types cover more than %d batches in a row; its three stages would not fit in the 12 s the members search (§10.8.2). Split the group.\n",
 		     GROUP_SPAN_MAX);
 		return -1;
 	}
@@ -661,33 +675,33 @@ int ermes_queue_group(ermes_queue_t *queue, const uint32_t *members, int num, co
 	int i, j, len = 0;
 
 	if (ermes_test_signal) {
-		LOGP(DERMES, LOGL_ERROR, "Test signal mode (--test-signal): no pages.\n");
+		REFUSE(LOGL_ERROR, "Test signal mode (--test-signal): no pages.\n");
 		return -1;
 	}
 	if (!ermes_tx) {
-		LOGP(DERMES, LOGL_ERROR, "Receiver only (-R without -T): no pages.\n");
+		REFUSE(LOGL_ERROR, "Receiver only (-R without -T): no pages.\n");
 		return -1;
 	}
 	if (num < 1 || num > ERMES_GROUP_MAX_MEMBERS) {
-		LOGP(DERMES, LOGL_ERROR, "A group call has 1..%d receivers, not %d.\n", ERMES_GROUP_MAX_MEMBERS, num);
+		REFUSE(LOGL_ERROR, "A group call has 1..%d receivers, not %d.\n", ERMES_GROUP_MAX_MEMBERS, num);
 		return -1;
 	}
 	if (opts->retransmit) {
-		LOGP(DERMES, LOGL_ERROR, "Retransmission of group calls is not done: send the group call again.\n");
+		REFUSE(LOGL_ERROR, "Retransmission of group calls is not done: send the group call again.\n");
 		return -1;
 	}
 	if (opts->cycle >= 0 || opts->ssn >= 0 || opts->last || opts->at) {
-		LOGP(DERMES, LOGL_ERROR, "cycle=, ssn=, last= and at= are for individual pages: a group call's stages are timed by its members' batches (§10.3).\n");
+		REFUSE(LOGL_ERROR, "cycle=, ssn=, last= and at= are for individual pages: a group call's stages are timed by its members' batches (§10.3).\n");
 		return -1;
 	}
 	for (i = 0; i < num; i++) {
 		if ((members[i] >> ERMES_LA_BITS) || ermes_is_cta(members[i])) {
-			LOGP(DERMES, LOGL_ERROR, "Group call: 0x%X is not the local address of a receiver.\n", members[i]);
+			REFUSE(LOGL_ERROR, "Group call: 0x%X is not the local address of a receiver.\n", members[i]);
 			return -1;
 		}
 		for (j = 0; j < i; j++) {
 			if (members[j] == members[i]) {
-				LOGP(DERMES, LOGL_ERROR, "Group call: 0x%06X is given twice.\n", members[i]);
+				REFUSE(LOGL_ERROR, "Group call: 0x%06X is given twice.\n", members[i]);
 				return -1;
 			}
 		}
@@ -706,7 +720,7 @@ int ermes_queue_group(ermes_queue_t *queue, const uint32_t *members, int num, co
 		return -1;
 	}
 	if (m->long_total) {
-		LOGP(DERMES, LOGL_ERROR, "A group call is not sent as a long message (submessage=): shorten the text or set submessage=0.\n");
+		REFUSE(LOGL_ERROR, "A group call is not sent as a long message (submessage=): shorten the text or set submessage=0.\n");
 		free(m);
 		free(g);
 		return -1;
@@ -726,7 +740,7 @@ int ermes_queue_group(ermes_queue_t *queue, const uint32_t *members, int num, co
 		g->member[j++] = members[i];
 	}
 	if (!j) {
-		LOGP(DERMES, LOGL_ERROR, "Group call: no member can take the message.\n");
+		REFUSE(LOGL_ERROR, "Group call: no member can take the message.\n");
 		free(m);
 		free(g);
 		return -1;
@@ -740,7 +754,7 @@ int ermes_queue_group(ermes_queue_t *queue, const uint32_t *members, int num, co
 	LOGP(DERMES, LOGL_NOTICE, "Group call queued for %d receiver(s) %s, %s: %s %s%s%s\n", num, list,
 	     ermes_priority_name(m->priority), ermes_category_name(m->page.category),
 	     m->text[0] ? "\"" : "", m->text, m->text[0] ? "\"" : "");
-	return 0;
+	return m->id;
 }
 
 void ermes_queue_remove(ermes_queue_t *queue, ermes_msg_t *msg)
@@ -753,6 +767,7 @@ void ermes_queue_remove(ermes_queue_t *queue, ermes_msg_t *msg)
 			break;
 		}
 	}
+	pages_remove(&msg->entry);
 	free(msg->group);
 	free(msg);
 }
@@ -813,7 +828,7 @@ int ermes_parse_remote(const char *text, const ermes_network_t *net, struct erme
 		v = strtol(w[2], &end, 0);
 		if (end == w[2] || *end || v < 0
 		 || v > ((r->ain == ERMES_AIN_REMOTE_IA) ? (long)ERMES_CTA_IA - 1 : (1 << ERMES_PA_BITS) - 1)) {
-			LOGP(DERMES, LOGL_ERROR, "Remote programming: %s %s is not %s.\n", w[0], w[2],
+			REFUSE(LOGL_ERROR, "Remote programming: %s %s is not %s.\n", w[0], w[2],
 			     (r->ain == ERMES_AIN_REMOTE_IA) ? "an initial address 0..0x3FFFE (18 bits; all ones is the common temporary address)" : "a paging area 0..63");
 			return -1;
 		}
@@ -822,7 +837,7 @@ int ermes_parse_remote(const char *text, const ermes_network_t *net, struct erme
 		 * the RIC in ed.1 (p.19): ours unless given */
 		r->opid = (net->zone << (ERMES_COUNTRY_BITS + ERMES_OPERATOR_BITS)) | (net->country << ERMES_OPERATOR_BITS) | net->operator;
 		if (args == 2 && ermes_parse_opid(w[3], &r->opid) < 0) {
-			LOGP(DERMES, LOGL_ERROR, "Remote programming: %s is not zone-country-operator.\n", w[3]);
+			REFUSE(LOGL_ERROR, "Remote programming: %s is not zone-country-operator.\n", w[3]);
 			return -1;
 		}
 		return 0;
@@ -830,7 +845,7 @@ int ermes_parse_remote(const char *text, const ermes_network_t *net, struct erme
 		if (args != 1)
 			goto usage;
 		if (ermes_parse_opid(w[2], &r->opid) < 0) {
-			LOGP(DERMES, LOGL_ERROR, "Remote programming: %s is not zone-country-operator.\n", w[2]);
+			REFUSE(LOGL_ERROR, "Remote programming: %s is not zone-country-operator.\n", w[2]);
 			return -1;
 		}
 		return 0;
@@ -839,19 +854,19 @@ int ermes_parse_remote(const char *text, const ermes_network_t *net, struct erme
 			goto usage;
 		/* SM: subsequence 4 first (§11.3); 00000 would never be addressed */
 		if (strlen(w[2]) != ERMES_SM_BITS || strspn(w[2], "01") != ERMES_SM_BITS || !(r->sm = strtol(w[2], NULL, 2))) {
-			LOGP(DERMES, LOGL_ERROR, "Remote programming: SM %s is not five binary digits, subsequence 4 first, not 00000 (ETS 300 133-4 §11.3).\n", w[2]);
+			REFUSE(LOGL_ERROR, "Remote programming: SM %s is not five binary digits, subsequence 4 first, not 00000 (ETS 300 133-4 §11.3).\n", w[2]);
 			return -1;
 		}
 		v = strtol(w[3], &end, 10);
 		if (end == w[3] || *end || v < 0 || v > 5) {
-			LOGP(DERMES, LOGL_ERROR, "Remote programming: %s %s is not 0..5 (Table 19).\n", set && r->ain == ERMES_AIN_REMOTE_HOME ? "HNL" : "ENL", w[3]);
+			REFUSE(LOGL_ERROR, "Remote programming: %s %s is not 0..5 (Table 19).\n", set && r->ain == ERMES_AIN_REMOTE_HOME ? "HNL" : "ENL", w[3]);
 			return -1;
 		}
 		r->nl = v;
 		return 0;
 	}
 usage:
-	LOGP(DERMES, LOGL_ERROR, "Remote programming \"%s\": ia add|remove <initial address> [zone-country-operator], pa add|remove <0..63> [zone-country-operator], opid add|remove <zone-country-operator>, home|away replace|remove <SM 5 binary digits> <HNL|ENL 0..5>, or <item> default.\n",
+	REFUSE(LOGL_ERROR, "Remote programming \"%s\": ia add|remove <initial address> [zone-country-operator], pa add|remove <0..63> [zone-country-operator], opid add|remove <zone-country-operator>, home|away replace|remove <SM 5 binary digits> <HNL|ENL 0..5>, or <item> default.\n",
 	     text ? text : "");
 	return -1;
 }
@@ -860,89 +875,82 @@ usage:
 
 const char *ermes_default_text = "";
 
-int ermes_msg_send(const char *line)
+/* The receivers of "<address>" or "tempgroup:<address> <address> ...". Their number, or -1 (logged) */
+static int parse_receivers(const char *to, uint32_t *members, int *group)
 {
-	/* as flex and pocsag: address,type,options,message - the message is the rest of the line */
-	char buf[ERMES_MAX_TEXT + 512], *field[3] = { NULL, NULL, NULL }, *p, *tok, *save = NULL;
-	ermes_page_opts_t opts = ermes_default_opts;
-	const char *text = ermes_default_text;
-	uint32_t la, members[ERMES_GROUP_MAX_MEMBERS];
-	int i, num = 0, group, book;
+	char buf[ERMES_GROUP_MAX_MEMBERS * 16], *tok, *save = NULL;
+	uint32_t la;
+	int num = 0;
 
-	if (!sender_head) {
-		LOGP(DERMES, LOGL_ERROR, "No transmitter.\n");
+	if (strlen(to) >= sizeof(buf)) {
+		REFUSE(LOGL_ERROR, "Address of %d characters is too long.\n", (int)strlen(to));
 		return -1;
 	}
-	if (strlen(line) >= sizeof(buf)) {
-		LOGP(DERMES, LOGL_ERROR, "Line of %d bytes is too long (at most %d).\n", (int)strlen(line), (int)sizeof(buf) - 1);
-		return -1;
-	}
-	snprintf(buf, sizeof(buf), "%s", line);
-	p = buf;
-	for (i = 0; i < 3 && (p = strchr(p, ',')); i++) {
-		*p++ = '\0';
-		field[i] = p;
-	}
-	/* a group call, as flex: "tempgroup:<address> <address> ...,type,options,message" */
-	group = !strncasecmp(buf, GROUP_PREFIX, strlen(GROUP_PREFIX));
-	/* type "book": change the receiver's book entry, "number=5 fsn=8" in the options field */
-	book = (field[0] && !strcasecmp(field[0], "book"));
+	snprintf(buf, sizeof(buf), "%s", to);
+	*group = !strncasecmp(buf, GROUP_PREFIX, strlen(GROUP_PREFIX));
 	/* strtok_r: the checks below may read the book, which tokenizes too */
-	for (tok = strtok_r(buf + (group ? strlen(GROUP_PREFIX) : 0), " ", &save); tok; tok = strtok_r(NULL, " ", &save)) {
-		if (num == ERMES_GROUP_MAX_MEMBERS || (!group && num == 1)) {
-			LOGP(DERMES, LOGL_ERROR, "Too many addresses in \"%s\" (a group call: tempgroup: and at most %d).\n", line, ERMES_GROUP_MAX_MEMBERS);
+	for (tok = strtok_r(buf + (*group ? strlen(GROUP_PREFIX) : 0), " ", &save); tok; tok = strtok_r(NULL, " ", &save)) {
+		if (num == ERMES_GROUP_MAX_MEMBERS || (!*group && num == 1)) {
+			REFUSE(LOGL_ERROR, "Too many addresses in \"%s\" (a group call: tempgroup: and at most %d).\n", to, ERMES_GROUP_MAX_MEMBERS);
 			return -1;
 		}
 		if (ermes_parse_address(tok, &la) < 0) {
-			LOGP(DERMES, LOGL_ERROR, "Bad address \"%s\" in \"%s\": the local address (decimal or 0x hex) or nec-<label code>.\n", tok, line);
+			REFUSE(LOGL_ERROR, "Bad address \"%s\": the local address (decimal or 0x hex) or nec-<label code>.\n", tok);
 			return -1;
 		}
 		members[num++] = la;
 	}
 	if (!num) {
-		LOGP(DERMES, LOGL_ERROR, "No address in \"%s\".\n", line);
+		REFUSE(LOGL_ERROR, "No address in \"%s\".\n", to);
 		return -1;
 	}
-	if (book) {
-		if (group) {
-			LOGP(DERMES, LOGL_ERROR, "book takes one receiver.\n");
-			return -1;
-		}
-		return ermes_book_set(members[0], field[1] ? field[1] : "");
+	return num;
+}
+
+int ermes_page(const char *to, const char *type, const ermes_page_opts_t *page_opts, const char *text)
+{
+	ermes_page_opts_t opts = *page_opts;
+	uint32_t members[ERMES_GROUP_MAX_MEMBERS];
+	int i, num, group;
+
+	if (!sender_head) {
+		REFUSE(LOGL_ERROR, "No transmitter.\n");
+		return -1;
 	}
-	if (field[0] && !strcasecmp(field[0], "lastnum")) {
+	num = parse_receivers(to, members, &group);
+	if (num < 0)
+		return -1;
+	if (type && !strcasecmp(type, "lastnum")) {
 		/* the latest message number again (-2 §4.3.1.3.3): a header only */
 		opts.last_number = 1;
 		opts.category = ERMES_CAT_TONE;
 		opts.ed2 = 0;
-	} else if (field[0] && !strcasecmp(field[0], "remote")) {
+	} else if (type && !strcasecmp(type, "remote")) {
 		/* remote programming (-4 §5.5.1.2.2, §10.7): a header and the AIF, no data; the
 		 * operator of ia and pa ours (all channels have the same) unless given */
 		if (group) {
-			LOGP(DERMES, LOGL_ERROR, "Remote programming goes to one receiver (tempgroup: is not used for it).\n");
+			REFUSE(LOGL_ERROR, "Remote programming goes to one receiver (tempgroup: is not used for it).\n");
 			return -1;
 		}
-		if (ermes_parse_remote(field[2], ermes_scheduler_network(), &opts.remote) < 0)
+		if (ermes_parse_remote(text, ermes_scheduler_network(), &opts.remote) < 0)
 			return -1;
 		opts.category = ERMES_CAT_TONE;
 		opts.ed2 = 0;
-		field[2] = NULL;
-	} else if (field[0] && *field[0] && ermes_type_from_name(field[0], &opts.category, &opts.ed2) < 0) {
-		LOGP(DERMES, LOGL_ERROR, "Bad type \"%s\": tone, numeric, alpha, transparent, numeric2, alpha2 (edition 2), lastnum or remote.\n", field[0]);
+		text = NULL;
+	} else if (type && *type && ermes_type_from_name(type, &opts.category, &opts.ed2) < 0) {
+		REFUSE(LOGL_ERROR, "Bad type \"%s\": tone, numeric, alpha, transparent, numeric2, alpha2 (edition 2), lastnum or remote.\n", type);
 		return -1;
 	}
-	if (field[1] && ermes_parse_page_opts(field[1], &opts) < 0)
-		return -1;
 	if (opts.remote.ain && opts.submessage_given) {
-		LOGP(DERMES, LOGL_ERROR, "Remote programming has no message: submessage= is not used.\n");
+		REFUSE(LOGL_ERROR, "Remote programming has no message: submessage= is not used.\n");
 		return -1;
 	}
 	if (opts.last_number && (group || opts.retransmit)) {
-		LOGP(DERMES, LOGL_ERROR, "lastnum goes to one receiver, without retransmit.\n");
+		REFUSE(LOGL_ERROR, "lastnum goes to one receiver, without retransmit.\n");
 		return -1;
 	}
 	if (group && opts.external) {
-		LOGP(DERMES, LOGL_ERROR, "A group call goes to our own receivers: no opid.\n");
+		REFUSE(LOGL_ERROR, "A group call goes to our own receivers: no opid.\n");
 		return -1;
 	}
 	/* a page that no channel may carry would wait for ever (a book change may fix it); a group
@@ -953,7 +961,7 @@ int ermes_msg_send(const char *line)
 		/* -4 §9.2 p.29-30: every receiver has an FSN, and looks only on the channels whose FSI
 		 * covers it; with several channels one not in the book can't be placed (user) */
 		if (ermes_scheduler_multichannel() && (!s || s->fsn < 0)) {
-			LOGP(DERMES, group ? LOGL_NOTICE : LOGL_ERROR, "%s: FSN unknown in a multi-channel network: set fsn= in the book (ETS 300 133-4 §9.2)%s.\n",
+			REFUSE(group ? LOGL_NOTICE : LOGL_ERROR, "%s: FSN unknown in a multi-channel network: set fsn= in the book (ETS 300 133-4 §9.2)%s.\n",
 			     ermes_book_name(members[i], opts.external ? opts.opid : -1), group ? ", left out of the group call" : ", not queued");
 			if (!group)
 				return -1;
@@ -964,7 +972,7 @@ int ermes_msg_send(const char *line)
 		}
 		if (ermes_scheduler_reachable(members[i], opts.external ? opts.opid : -1))
 			continue;
-		LOGP(DERMES, group ? LOGL_NOTICE : LOGL_ERROR, "No channel carries %s: its FSN (book) is not in any channel's FSI%s.\n",
+		REFUSE(group ? LOGL_NOTICE : LOGL_ERROR, "No channel carries %s: its FSN (book) is not in any channel's FSI%s.\n",
 		     ermes_print_address(members[i]), group ? ", left out of the group call" : "");
 		if (!group)
 			return -1;
@@ -973,23 +981,55 @@ int ermes_msg_send(const char *line)
 		i--;
 	}
 	if (!num) {
-		LOGP(DERMES, LOGL_ERROR, "No member of the group call can be reached.\n");
+		REFUSE(LOGL_ERROR, "No member of the group call can be reached.\n");
 		return -1;
 	}
-	if (field[2])
-		text = field[2];
+	if (!text)
+		text = ermes_default_text;
 	if (group)
 		return ermes_queue_group(&ermes_queue, members, num, &opts, text);
 	return ermes_queue_page(&ermes_queue, members[0], &opts, text);
 }
 
+int ermes_msg_send(const char *line)
+{
+	/* as flex and pocsag: address,type,options,message - the message is the rest of the line */
+	char buf[ERMES_MAX_TEXT + 512], *field[3] = { NULL, NULL, NULL }, *p;
+	ermes_page_opts_t opts = ermes_default_opts;
+	uint32_t members[ERMES_GROUP_MAX_MEMBERS];
+	int i, group;
+
+	if (strlen(line) >= sizeof(buf)) {
+		REFUSE(LOGL_ERROR, "Line of %d bytes is too long (at most %d).\n", (int)strlen(line), (int)sizeof(buf) - 1);
+		return -1;
+	}
+	snprintf(buf, sizeof(buf), "%s", line);
+	p = buf;
+	for (i = 0; i < 3 && (p = strchr(p, ',')); i++) {
+		*p++ = '\0';
+		field[i] = p;
+	}
+	/* type "book": change the receiver's book entry, "number=5 fsn=8" in the options field */
+	if (field[0] && !strcasecmp(field[0], "book")) {
+		if (!sender_head) {
+			REFUSE(LOGL_ERROR, "No transmitter.\n");
+			return -1;
+		}
+		if (parse_receivers(buf, members, &group) < 0)
+			return -1;
+		if (group) {
+			REFUSE(LOGL_ERROR, "book takes one receiver.\n");
+			return -1;
+		}
+		return ermes_book_set(members[0], field[1] ? field[1] : "");
+	}
+	if (field[1] && ermes_parse_page_opts(field[1], &opts) < 0)
+		return -1;
+	return ermes_page(buf, field[0], &opts, field[2]);
+}
+
 void ermes_queue_flush(ermes_queue_t *queue)
 {
-	ermes_msg_t *m;
-
-	while ((m = queue->head)) {
-		queue->head = m->next;
-		free(m->group);
-		free(m);
-	}
+	while (queue->head)
+		ermes_queue_remove(queue, queue->head);
 }

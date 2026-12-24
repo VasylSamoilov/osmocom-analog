@@ -53,6 +53,7 @@ noinst_PROGRAMS = \
 	test_pocsag_capcode \
 	test_pocsag_page \
 	test_golay_page \
+	test_ermes_page \
 	test_flex_speed \
 	test_fir_window \
 	test_settings_list \
@@ -77,6 +78,7 @@ CHECK_RUNS = \
 	test_pocsag_capcode \
 	test_pocsag_page \
 	test_golay_page \
+	test_ermes_page \
 	test_flex_speed \
 	test_fir_window \
 	test_dms \
@@ -1312,6 +1314,9 @@ ERMES_SCHED_SOURCES = test_ermes_sched.c ../ermes/code.c ../ermes/frame.c ../erm
 	../ermes/queue.c ../ermes/ssi.c ../ermes/scheduler.c
 ERMES_SCHED_LDADD = \
 	$(top_builddir)/src/libpagercharset/libpagercharset.a \
+	$(top_builddir)/src/libmobile/libmobile.a \
+	$(top_builddir)/src/libcontrol/libcontrol.a \
+	$(top_builddir)/src/libsettings/libsettings.a \
 	$(top_builddir)/src/liblogging/liblogging.a \
 	$(LIBOSMOCC_LIBS) \
 	$(LIBOSMOCORE_LIBS) \
@@ -1330,6 +1335,11 @@ test_ermes_sched_seed_page_first_CPPFLAGS = $(AM_CPPFLAGS) -DTEST_SEED_PAGE_FIRS
 test_ermes_sched_seed_channel_ban_SOURCES = $(ERMES_SCHED_SOURCES)
 test_ermes_sched_seed_channel_ban_LDADD = $(ERMES_SCHED_LDADD)
 test_ermes_sched_seed_channel_ban_CPPFLAGS = $(AM_CPPFLAGS) -DTEST_SEED_CHANNEL_BAN
+
+test_ermes_page_SOURCES = test_ermes_page.c ../ermes/page_control.c ../ermes/code.c ../ermes/frame.c ../ermes/book.c \
+	../ermes/numbers.c ../ermes/queue.c ../ermes/ssi.c ../ermes/scheduler.c
+test_ermes_page_LDADD = $(ERMES_SCHED_LDADD)
+test_ermes_page_CPPFLAGS = $(AM_CPPFLAGS)
 
 # make check: the scenarios through the real scheduler and the invariant checker, and each seeded
 # bug caught on its scenario

@@ -23,6 +23,7 @@
 #ifndef ERMES_QUEUE_H
 #define ERMES_QUEUE_H
 
+#include "../libmobile/pages.h"
 #include "frame.h"
 
 /* Message length (ETS 300 133-2 §4.2.2-4.2.3 p.12: "The maximum message length that the ERMES
@@ -159,6 +160,7 @@ typedef struct ermes_msg {
 	uint64_t		aged_slot;	/* the time slot counted last (once per slot, not per
 						 * channel) */
 	int			pushed_said;	/* the overload of a due one said */
+	page_t			entry;		/* on the control socket */
 } ermes_msg_t;
 
 /* Submessage sizes (§10.4, §5.5.4 p.23): numeric in 9 digits = 2 codewords (the first and
@@ -177,14 +179,14 @@ extern ermes_queue_t ermes_queue;
  * retransmit_window=300" onto opts. 0 or -1 (logged) */
 int ermes_parse_page_opts(const char *options, ermes_page_opts_t *opts);
 
-/* Check a page and put it at the end of the queue. 0, or -1 (not queued, logged) */
+/* Check a page and put it at the end of the queue. Its number, or -1 (not queued, logged) */
 int ermes_queue_page(ermes_queue_t *queue, uint32_t local_address, const ermes_page_opts_t *opts, const char *text);
 
 /* ", sent 2 more times 300 s apart" or "" */
 const char *ermes_retransmit_str(const ermes_msg_t *msg);
 
 /* Check a group call to several receivers (flex style "tempgroup:<address> <address> ...") and
- * put it at the end of the queue. 0, or -1 (not queued, logged) */
+ * put it at the end of the queue. Its number, or -1 (not queued, logged) */
 int ermes_queue_group(ermes_queue_t *queue, const uint32_t *members, int num, const ermes_page_opts_t *opts,
 		      const char *text);
 
@@ -206,6 +208,14 @@ int ermes_parse_remote(const char *text, const ermes_network_t *net, struct erme
  * "tempgroup:<address> ...", type "book" and "lastnum". 0 or -1 (logged). --default-text: the
  * message of a line without one. */
 int ermes_msg_send(const char *line);
+
+/* Queue a page to an address or "tempgroup:<address> ..."; type and text as in a FIFO line, NULL:
+ * the default. Its number, or -1: then ermes_refused() tells why. */
+int ermes_page(const char *to, const char *type, const ermes_page_opts_t *opts, const char *text);
+const char *ermes_refused(void);
+
+/* The action "page" and the queue on the control socket (page_control.c) */
+extern const pages_ops_t ermes_pages;
 extern const char *ermes_default_text;
 
 #endif /* ERMES_QUEUE_H */

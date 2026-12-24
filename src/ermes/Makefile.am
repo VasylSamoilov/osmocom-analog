@@ -9,6 +9,7 @@ ermes_SOURCES = \
 	book.c \
 	numbers.c \
 	queue.c \
+	page_control.c \
 	ssi.c \
 	scheduler.c \
 	rx.c \
