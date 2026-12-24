@@ -53,7 +53,8 @@ noinst_PROGRAMS = \
 	test_pocsag_capcode \
 	test_flex_speed \
 	test_fir_window \
-	test_settings_list
+	test_settings_list \
+	test_img_load
 
 # also run by make check
 CHECK_RUNS = \
@@ -70,7 +71,8 @@ CHECK_RUNS = \
 	test_flex_speed \
 	test_fir_window \
 	test_dms \
-	test_settings_list
+	test_settings_list \
+	test_img_load
 
 if HAVE_SDR
 noinst_PROGRAMS += test_sdr_options
@@ -701,6 +703,10 @@ test_settings_list_SOURCES = test_settings_list.c
 test_settings_list_LDADD = \
 	$(top_builddir)/src/libsettings/libsettings.a \
 	-lm
+
+test_img_load_SOURCES = test_img_load.c ../libimage/img.c
+
+test_img_load_LDADD = -lm
 
 test_txctl_SOURCES = test_txctl.c
 

@@ -1,9 +1,16 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <limits.h>
 #include "img.h"
 
 int save_depth = 16;
+
+/* The image has pixels, and its 6 bytes per pixel can be counted with an int */
+static int size_ok(int width, int height)
+{
+	return width > 0 && height > 0 && width <= INT_MAX / 6 / height;
+}
 
 #if defined(HAVE_MAGICK6) || (HAVE_MAGICK7)
 
@@ -53,6 +60,10 @@ unsigned short *load_img(int *width, int *height, const char *filename, int inde
 	*width = image->columns;
 	*height = image->rows;
 
+	if (!size_ok(*width, *height)) {
+		printf("%s:image size %d x %d not supported\n", __func__, *width, *height);
+		goto exit;
+	}
 	img = (unsigned short *)malloc((*width) * (*height) * 3 * 2);
 	if (!img) {
 		printf("%s:failed to allocate image data\n", __func__);
@@ -161,7 +172,7 @@ unsigned short *load_img(int *width, int *height, const char *filename, int inde
 	char line[256];
 	int words, i;
 
-	sprintf(line, filename, index);
+	snprintf(line, sizeof(line), filename, index);
 //	printf("reading image: %s\n", line);
 	fp = fopen(line, "r");
 	if (!fp) {
@@ -190,7 +201,10 @@ again2:
 	if (line[0]) line[strlen(line)-1] = '\0';
 	if (line[0] == '#')
 		goto again2;
-	sscanf(line, "%d %d", width, height);
+	if (sscanf(line, "%d %d", width, height) != 2) {
+		printf("%s:expecting image width and height\n", __func__);
+		goto exit;
+	}
 //	printf("Image size: w=%d h=%d\n", *width, *height);
 again3:
 	if (!fgets(line, sizeof(line), fp)) {
@@ -211,6 +225,10 @@ again3:
 		goto exit;
 	}
 
+	if (!size_ok(*width, *height)) {
+		printf("%s:image size %d x %d not supported\n", __func__, *width, *height);
+		goto exit;
+	}
 	img = (unsigned short *)malloc((*width) * (*height) * 3 * 2);
 	if (!img) {
 		printf("%s:failed to allocate image data\n", __func__);
@@ -218,6 +236,8 @@ again3:
 	}
 	if (fread(img, (*width) * (*height) * 3 * words, 1, fp) != 1) {
 		printf("%s:failed to read image data\n", __func__);
+		free(img);
+		img = NULL;
 		goto exit;
 	}
 
