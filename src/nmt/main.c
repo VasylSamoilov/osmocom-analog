@@ -157,7 +157,7 @@ void print_help(const char *arg0)
 	main_mobile_print_help(arg0, "[-N 900] -Y <traffic area> | list  [-I 1] [-0 1] ");
 	/*      -                                                                             - */
 	printf(" -N --nmt-system 450/900\n");
-	printf("        Give NMT type as first parameter. (default = '%d')\n", nmt_system);
+	printf("        Give NMT type, before the options -T, -P and -Y. (default = '%d')\n", nmt_system);
 	printf("        Note: This option must be given at first!\n");
 	printf(" -T --channel-type <channel type> | list\n");
 	printf("        Give channel type, use 'list' to get a list. (default = '%s')\n", chan_type_short_name(nmt_system, chan_type[0]));
@@ -296,6 +296,9 @@ static void add_options(void)
 	option_add(OPT_CMD_FIFO, "cmd-fifo", 1);
 }
 
+/* an option was given whose meaning or default depends on the NMT system */
+static int system_used = 0;
+
 static int handle_options(int short_option, int argi, char **argv)
 {
 	int rc;
@@ -311,12 +314,13 @@ static int handle_options(int short_option, int argi, char **argv)
 		}
 		if (nmt_system == 900)
 			ms_power = 0;
-		if (!option_is_first()) {
-			fprintf(stderr, "Please specify the NMT system (-N) as first command line option!\n");
+		if (system_used) {
+			fprintf(stderr, "Please specify the NMT system (-N) before the options -T, -P and -Y!\n");
 			return -EINVAL;
 		}
 		break;
 	case 'T':
+		system_used = 1;
 		if (!strcmp(argv[argi], "list")) {
 			nmt_channel_list(nmt_system);
 			return 0;
@@ -329,6 +333,7 @@ static int handle_options(int short_option, int argi, char **argv)
 		OPT_ARRAY(num_chan_type, chan_type, rc)
 		break;
 	case 'P':
+		system_used = 1;
 		ms_power = atoi(argv[argi]);
 		if (ms_power > 3)
 			ms_power = 3;
@@ -336,7 +341,7 @@ static int handle_options(int short_option, int argi, char **argv)
 			ms_power = 0;
 		break;
 	case 'Y':
-
+		system_used = 1;
 		if (!strcmp(argv[argi], "list")) {
 			nmt_country_list(nmt_system);
 			return 0;
