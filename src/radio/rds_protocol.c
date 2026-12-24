@@ -1336,76 +1336,18 @@ static uint16_t uecp_crc16(const uint8_t *data, int len)
 	return crc ^ 0xFFFF;
 }
 
-/* Send UECP acknowledgement */
-static void uecp_send_ack(rds_server_t *srv, uint8_t code, uint8_t seq)
-{
-	uint8_t frame[16];
-	uint8_t msg[3];
-	uint16_t crc;
-	int len = 0;
-	const char *code_str;
-	
-	/* Build message: MEC_ACK, code, [seq if error] */
-	msg[0] = UECP_MEC_ACK;
-	msg[1] = code;
-	int msg_len = (code == UECP_ACK_OK) ? 2 : 3;
-	if (msg_len == 3)
-		msg[2] = seq;
-	
-	/* Build frame */
-	frame[len++] = UECP_STA;
-	
-	/* Address: global (all sites/encoders) */
-	frame[len++] = UECP_ADDR_GLOBAL;
-	frame[len++] = UECP_ADDR_GLOBAL;
-	
-	/* Sequence counter */
-	frame[len++] = srv->uecp_seq++;
-	if (srv->uecp_seq == 0)
-		srv->uecp_seq = 1;
-	
-	/* Message length */
-	frame[len++] = msg_len;
-	
-	/* Message */
-	memcpy(frame + len, msg, msg_len);
-	len += msg_len;
-	
-	/* CRC (over ADD to MSG) */
-	crc = uecp_crc16(frame + 1, len - 1);
-	frame[len++] = (crc >> 8) & 0xFF;
-	frame[len++] = crc & 0xFF;
-	
-	frame[len++] = UECP_STP;
-	
-	/* Log the ACK reply */
-	switch (code) {
-	case UECP_ACK_OK:       code_str = "OK"; break;
-	case UECP_ACK_CRC_ERR:  code_str = "CRC error"; break;
-	case UECP_ACK_UNKNOWN:  code_str = "unknown command"; break;
-	case UECP_ACK_PARAM_ERR: code_str = "parameter error"; break;
-	default:                code_str = "unknown"; break;
-	}
-	LOGP(DRADIO, LOGL_INFO, "UECP: Sending ACK reply: code=%s (0x%02X), seq=%d\n",
-	     code_str, code, seq);
-	
-	/* Note: Should byte-stuff, but ACK frames rarely need it */
-	tx_write_raw(srv, frame, len);
-}
-
 /* Send a UECP frame with arbitrary message content.
  * msg/msg_len: complete message field (MEC + data).
- * Handles STA/STP delimiters, addressing, sequence counter, and CRC. */
+ * Handles STA/STP delimiters, addressing, sequence counter, CRC and byte stuffing. */
 static void uecp_send_frame(rds_server_t *srv, const uint8_t *msg, int msg_len)
 {
-	uint8_t frame[UECP_FRAME_MAX + 4]; /* room for STA + max frame + CRC + STP */
+	uint8_t frame[UECP_FRAME_MAX]; /* address to CRC, without STA and STP */
+	uint8_t stuffed[2 * UECP_FRAME_MAX + 2];
 	uint16_t crc;
-	int len = 0;
+	int len = 0, out = 0, i;
 
 	if (msg_len > 255)
 		return;
-
-	frame[len++] = UECP_STA;
 
 	/* Address: global (all sites/encoders) */
 	frame[len++] = UECP_ADDR_GLOBAL;
@@ -1424,13 +1366,50 @@ static void uecp_send_frame(rds_server_t *srv, const uint8_t *msg, int msg_len)
 	len += msg_len;
 
 	/* CRC (over ADD to MSG) */
-	crc = uecp_crc16(frame + 1, len - 1);
+	crc = uecp_crc16(frame, len);
 	frame[len++] = (crc >> 8) & 0xFF;
 	frame[len++] = crc & 0xFF;
 
-	frame[len++] = UECP_STP;
+	/* a byte with the value of STUFF, STA or STP is sent as STUFF and 0, 1 or 2 */
+	stuffed[out++] = UECP_STA;
+	for (i = 0; i < len; i++) {
+		if (frame[i] >= UECP_STUFF) {
+			stuffed[out++] = UECP_STUFF;
+			stuffed[out++] = frame[i] - UECP_STUFF;
+		} else {
+			stuffed[out++] = frame[i];
+		}
+	}
+	stuffed[out++] = UECP_STP;
 
-	tx_write_raw(srv, frame, len);
+	tx_write_raw(srv, stuffed, out);
+}
+
+/* Send UECP acknowledgement */
+static void uecp_send_ack(rds_server_t *srv, uint8_t code, uint8_t seq)
+{
+	uint8_t msg[3];
+	const char *code_str;
+	
+	/* Build message: MEC_ACK, code, [seq if error] */
+	msg[0] = UECP_MEC_ACK;
+	msg[1] = code;
+	int msg_len = (code == UECP_ACK_OK) ? 2 : 3;
+	if (msg_len == 3)
+		msg[2] = seq;
+	
+	/* Log the ACK reply */
+	switch (code) {
+	case UECP_ACK_OK:       code_str = "OK"; break;
+	case UECP_ACK_CRC_ERR:  code_str = "CRC error"; break;
+	case UECP_ACK_UNKNOWN:  code_str = "unknown command"; break;
+	case UECP_ACK_PARAM_ERR: code_str = "parameter error"; break;
+	default:                code_str = "unknown"; break;
+	}
+	LOGP(DRADIO, LOGL_INFO, "UECP: Sending ACK reply: code=%s (0x%02X), seq=%d\n",
+	     code_str, code, seq);
+	
+	uecp_send_frame(srv, msg, msg_len);
 }
 
 /* Build and send a UECP response for a single MEC query.

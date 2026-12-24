@@ -154,9 +154,43 @@ static void test_scan(void)
 	check(!srv.scan_active && tuned_khz == STATION_KHZ, "back to the station after a scan started in a scan");
 }
 
+/* The reply to a request for the PI, with bytes that the frame format reserves */
+static void test_uecp(uint16_t pi)
+{
+	static rds_server_t srv, client;
+	static rds_encoder_t encoder;
+	uint8_t request[] = { 3, UECP_MEC_PI, 0, 0 };
+	const uint8_t *frame;
+	int len, i, ends = 0;
+
+	memset(&srv, 0, sizeof(srv));
+	memset(&client, 0, sizeof(client));
+	srv.encoder = &encoder;
+	client.encoder = &encoder;
+	rds_enc_set_pi(&encoder, pi);
+	uecp_handle_request(&srv, request, sizeof(request));
+	len = rds_ring_used(&srv.tx_ring);
+	frame = (const uint8_t *)sent(&srv);
+	printf("      PI %04X:", pi);
+	for (i = 0; i < len; i++) {
+		printf(" %02X", frame[i]);
+		if (i < len - 1)
+			ends += uecp_feed_byte(&client, frame[i]);
+	}
+	printf("\n");
+	/* the frame before its end: address, counter, length, the message with the PI last, CRC */
+	check(!ends && client.uecp_len >= 9
+	   && client.uecp_frame[client.uecp_len - 4] == pi >> 8 && client.uecp_frame[client.uecp_len - 3] == (pi & 0xff)
+	   && uecp_crc16(client.uecp_frame, client.uecp_len - 2) == (client.uecp_frame[client.uecp_len - 2] << 8 | client.uecp_frame[client.uecp_len - 1]),
+	   "UECP reply arrives as one frame with a right CRC");
+}
+
 int main(void)
 {
 	test_scan();
+	test_uecp(0x1234);
+	test_uecp(0xFEFF);
+	test_uecp(0xFDFD);
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;
 }
