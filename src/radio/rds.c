@@ -2717,9 +2717,9 @@ static void rds_build_rtplus_group(rds_encoder_t *rds, rds_rtplus_encoder_t *rtp
 	
 	/* Block B: toggle, item_running, tag1 content_type[5:3] */
 	*b2 = b2_base;
+	*b2 |= (rtplus->toggle << RDS_RTPLUS_TOGGLE_BIT);
+	*b2 |= (rtplus->item_running << RDS_RTPLUS_ITEM_RUNNING_BIT);
 	if (rtplus->tag_count > 0) {
-		*b2 |= (rtplus->toggle << RDS_RTPLUS_TOGGLE_BIT);
-		*b2 |= (rtplus->item_running << RDS_RTPLUS_ITEM_RUNNING_BIT);
 		*b2 |= ((rtplus->tags[0].content_type >> RDS_RTPLUS_TAG1_CT_HIGH_SHIFT) & RDS_RTPLUS_TAG1_CT_HIGH_MASK);
 	}
 	
