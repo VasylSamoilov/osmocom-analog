@@ -112,9 +112,12 @@ int main(void)
 
 	for (i = 0; i < 1000 && !pocsag.current_msg; i++)
 		get_codeword(&pocsag);
+	ask("{\"op\":\"subscribe\",\"addr\":\"pocsag/queue\",\"every\":1000}");
 	check(is("/1.state", "\"sending\"") && strstr(ask("{\"op\":\"do\",\"addr\":\"pocsag/queue/1.cancel\"}"), "EBUSY"), "while it is sent it cannot be cancelled");
 	for (i = 0; i < 1000 && pocsag.current_msg; i++)
 		get_codeword(&pocsag);
+	check(strstr(ask("{\"op\":\"hello\"}"), "\"addr\":\"pocsag/queue.sent\"") != NULL, "the event");
+	ask("{\"op\":\"unsubscribe\",\"addr\":\"pocsag/queue\"}");
 	check(is("/1.sent", "1") && is("/1.state", "\"waiting\"") && !is("/1.due", "0") && is(".sent", "1"), "sent, it waits for its repeat");
 	check(strstr(ask("{\"op\":\"do\",\"addr\":\"pocsag/queue/1.cancel\"}"), "\"ok\":true") && !queued(1234567) && is(".waiting", "1") && is(".cancelled", "1"), "the repeat is cancelled");
 	check(strstr(ask("{\"op\":\"do\",\"addr\":\"pocsag/queue/2.cancel\"}"), "\"ok\":true") && is(".waiting", "0"), "and the other message");

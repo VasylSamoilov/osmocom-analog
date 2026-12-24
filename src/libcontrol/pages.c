@@ -63,6 +63,23 @@ static const control_field_t queue_fields[] = {
 	{ .name = NULL }
 };
 
+typedef struct page_sent {
+	int		msg;
+	page_info_t	info;
+} page_sent_t;
+
+static const control_field_t sent_fields[] = {
+	{ .name = "msg", .type = CONTROL_INT, .offset = offsetof(page_sent_t, msg), .help = "its number in the queue" },
+	{ .name = "address", .type = CONTROL_STRING, .offset = offsetof(page_sent_t, info.address) },
+	{ .name = "type", .type = CONTROL_STRING, .offset = offsetof(page_sent_t, info.type) },
+	{ .name = NULL }
+};
+
+static const control_event_t queue_events[] = {
+	{ .name = "sent", .help = "one transmission of a message is done", .fields = sent_fields },
+	{ .name = NULL }
+};
+
 static void queue_get_status(void *obj, void *status)
 {
 	*(pages_t *)status = *(const pages_t *)obj;
@@ -103,6 +120,7 @@ int pages_queue_open(pages_t *pages, const char *parent, const pages_ops_t *ops)
 	pages->c = (control_component_t){
 		.path = pages->path, .help = "messages to be sent", .obj = pages,
 		.status = queue_fields, .status_size = sizeof(pages_t), .get_status = queue_get_status,
+		.events = queue_events,
 	};
 	rc = control_add(&pages->c);
 	if (rc == 0)
@@ -166,8 +184,15 @@ void pages_move(page_t *to, page_t *from, void *msg)
 
 void pages_sent(page_t *page)
 {
-	if (page->id)
-		page->in->sent++;
+	page_sent_t sent = { .msg = page->id };
+
+	if (!page->id)
+		return;
+	page->in->sent++;
+	if (!page->in->ops)
+		return;
+	page->in->ops->get(page->msg, &sent.info);
+	control_event(&page->in->c, "sent", &sent);
 }
 
 void pages_remove(page_t *page)
