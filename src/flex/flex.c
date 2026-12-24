@@ -850,57 +850,6 @@ void flex_tempgroup_tick(flex_t *flex, uint32_t abs_frame)
 	}
 }
 
-/*
- * Check if a message needs fragmentation and split it if so.
- *
- * When the full length of a message cannot be contained in one
- * Frame, it must be broken down into fragments transmitted over
- * several Frames.
- *
- * Walks the message queue and splits any message that exceeds the
- * single-frame capacity for its type.  The original message is replaced
- * with fragment messages, each carrying the same retrieval number (N).
- *
- * Fragment scheduling constraints:
- *   ① Once an address is used to begin transmitting a fragmented message,
- *     that same address must not be used to start a new fragmented
- *     transmission until the first fragmented transmission has been
- *     completed.  (Enforced by frag_excluded() at scheduling time.)
- *   ② For the duration that an address is being used to send a fragmented
- *     message, that same address must not appear more than once in any
- *     Frame to send an unfragmented message.  (Enforced by flex_address_free().)
- *   ③ Numeric Messages (V=011, V=100, V=111) cannot be fragmented.
- *   ④ The transmission interval between each fragment of the same message
- *     must be 32 Frames or less (FLEX_FRAG_INTERVAL_SINGLE).  When the
- *     channel is shared with another system or uses multiple transmission /
- *     Multi-area/Roaming, the interval can be 128 Frames
- *     (FLEX_FRAG_INTERVAL_SHARED).  (Enforced by frag_excluded().)
- *
- * Each fragment carries:
- *   F: 2-bit Fragment Number — modulo 3 sequence (11, 00, 01, 10, 00, ...).
- *      "11" is skipped after the first fragment.
- *   C: Message Continued Flag — 1 = more fragments follow; the last
- *      fragment resets C to 0.
- *   N: 6-bit Message Number (0-63) — same across all fragments.
- *
- * The first fragment (index 0) is immediately eligible for transmission;
- * subsequent fragments are held ineligible until the preceding fragment's
- * post-transmit handler releases them.  The last fragment triggers
- * retransmission cycling or stream destruction.
- *
- * Polarity: retrieval numbers (N) are assigned per-polarity via
- * frag_retrieval_seq to avoid N collisions across polarities.
- *
- * Phase: fragments inherit the phase assignment from the original message
- * (capcode-based or explicit override).  The scheduler's phase assignment
- * ensures all fragments of a message appear on the same phase.
- *
- * Collapse: the first fragment respects the collapse schedule — it is
- * only eligible on frames matching the capcode's assigned collapse frame.
- * The others follow in the next frames, whatever the collapse: the pager
- * receives until the last fragment (4.2.1 (1)).  With multiple transmission
- * all fragments are in collapse frames (4.2.2 (1)).
- */
 /* Data bits of a fragment of binary data that is not the last
  * (STD-43A 3.10.1.2 p.61-62, 3.10.1.4 p.70).  Such a fragment is packed
  * full: it ends on a character (blocking bits) and on a hex digit (4 bits)
@@ -990,233 +939,160 @@ static int flex_is_announced(const flex_msg_t *msg)
 /* 4095 characters in subframes of 22 words, with 4 words of block information and a long address */
 #define FLEX_MAX_FRAGMENTS	128
 
-static void flex_fragment_queue(flex_t *flex)
+/* Whether the data of a message is binary (hex digits) */
+static int flex_is_binary(const flex_msg_t *msg)
 {
-	flex_msg_t *msg, *next;
-	int max_chars, frag_count, i;
-	char *fragments[FLEX_MAX_FRAGMENTS];
-	/* with multiple transmission a message has one subframe */
-	int frame_words = flex_subframe_words(flex->num_transmissions);
+	return msg->msg_type == FLEX_MSG_TYPE_HEX || (msg->msg_type == FLEX_MSG_TYPE_SECURE && msg->secure_encoding != 0);
+}
 
-	/* Compute actual BIW count for this instance.
-	 * This determines how many frame words are consumed by BIW,
-	 * which reduces the space available for message data. */
-	int biw_count = 1; /* BIW1 always present */
-	if (flex->biw_ssid1_enabled)
-		biw_count++;
-	if (flex->biw_ssid2_enabled)
-		biw_count++;
-	if (flex->biw_datetime_enabled)
-		biw_count += 2; /* Date + Time */
-	if (flex->biw_sysinfo_enabled)
+/* Words of a frame, or of a subframe with multiple transmission, that a message can have in the message field: without the
+ * block information words, its address and its vector.  An announced system message also has BIW 101 and the vector of it. */
+static int flex_message_words(const flex_t *flex, const flex_msg_t *msg)
+{
+	int biw_count = 1 + !!flex->biw_ssid1_enabled + !!flex->biw_ssid2_enabled + 2 * !!flex->biw_datetime_enabled + !!flex->biw_sysinfo_enabled;
+	int addr_words = (msg->capcode >= FLEX_LONG_ADDR_MIN) ? 2 : 1;
+	int words;
+
+	if (flex_is_announced(msg))
 		biw_count++;
 	if (biw_count > 4)
-		biw_count = 4; /* max e_biw=3 → 4 total */
+		biw_count = 4;
+	words = flex_subframe_words(flex->num_transmissions) - biw_count - addr_words - 1;
+	return flex_is_announced(msg) ? words - 1 : words;
+}
+
+/* Characters or hex digits that fit in the words of one frame */
+static int flex_max_chars(const flex_msg_t *msg, int words)
+{
+	int chars, limit;
+
+	if (msg->msg_type == FLEX_MSG_TYPE_NUMERIC)
+		return FLEX_MAX_CHARS_NUMERIC;
+	if (flex_is_binary(msg)) {
+		/* 2 header words, 5 digits a word */
+		chars = (words - 2) * 5;
+		limit = FLEX_MAX_CHARS_HEX_SINGLE;
+	} else {
+		/* a header word, 3 characters a word, without the signature and an ETX */
+		chars = (words - 1) * 3 - 2;
+		limit = FLEX_MAX_CHARS_ALPHA;
+	}
+	if (chars > limit)
+		chars = limit;
+	return (chars < 1) ? 1 : chars;
+}
+
+/* Split the data of a message.  Returns the number of fragments (strings to free), 0 on error. */
+static int flex_split_data(const flex_msg_t *msg, int words, char **fragments)
+{
+	int blocking = 1, header_words = 1;
+
+	if (!flex_is_binary(msg))
+		return flex_fragment_message(msg->data, (int)msg->msg_type, flex_max_chars(msg, words), fragments, FLEX_MAX_FRAGMENTS);
+
+	if (words > FLEX_MAX_MSG_WORDS_HEX)
+		words = FLEX_MAX_MSG_WORDS_HEX;
+	/* HEX has a second header word in the first fragment */
+	if (msg->msg_type == FLEX_MSG_TYPE_HEX) {
+		blocking = msg->blocking_length ? msg->blocking_length : 16;
+		header_words = 2;
+	}
+	return flex_fragment_binary(msg->data, blocking, words - header_words, words - 1, fragments, FLEX_MAX_FRAGMENTS);
+}
+
+/* Queue a fragment with the settings of its message */
+static void flex_create_fragment(flex_t *flex, flex_msg_t *msg, const char *data, int index, int count, uint32_t retrieval_num)
+{
+	flex_msg_t *frag = flex_msg_create(flex, msg->capcode, msg->msg_type, data, (int)strlen(data));
+
+	if (!frag)
+		return;
+	frag->speed = msg->speed;
+	frag->modulation_type = msg->modulation_type;
+	flex_msg_set_polarity(frag, msg->polarity);
+	frag->priority = msg->priority;
+	frag->is_temp_group = msg->is_temp_group;
+	frag->temp_delivery_slot = msg->temp_delivery_slot;
+	memcpy(frag->source_id, msg->source_id, sizeof(frag->source_id));
+	frag->short_msg_type = msg->short_msg_type;
+	frag->short_msg_source = msg->short_msg_source;
+	frag->short_msg_number = msg->short_msg_number;
+	frag->short_msg_r = msg->short_msg_r;
+	frag->blocking_length = msg->blocking_length;
+	frag->hex_display_rtl = msg->hex_display_rtl;
+	frag->hex_header_msg = msg->hex_header_msg;
+	frag->hex_status_info = msg->hex_status_info;
+	frag->mail_drop = msg->mail_drop;
+	frag->phase = msg->phase;
+	frag->fragment_tx_phase = msg->fragment_tx_phase;
+	frag->secure_subtype = msg->secure_subtype;
+	frag->sysmsg_method = msg->sysmsg_method;
+	frag->numbered_r = msg->numbered_r;
+	frag->secure_encoding = msg->secure_encoding;
+	/* the scheduler uses those of the first fragment */
+	frag->retransmit_max = msg->retransmit_max;
+	frag->retransmit_interval = msg->retransmit_interval;
+	frag->send_delay = msg->send_delay;
+	frag->next_send_frame = msg->next_send_frame;
+
+	frag->fragment_index = index;
+	frag->total_fragments = count;
+	frag->retrieval_num = retrieval_num;
+	/* The first fragment has the signature of the whole message */
+	if (index == 0)
+		frag->precomputed_sig = msg->precomputed_sig;
+	if (index == count - 1)
+		pages_move(&frag->page, &msg->page, frag);
+}
+
+/* Replace each message that does not fit in a frame by its fragments.  Numeric messages have no fragments (STD-43A 4.2): the
+ * pager receives the parts of a long one as messages of their own. */
+static void flex_fragment_queue(flex_t *flex)
+{
+	char *fragments[FLEX_MAX_FRAGMENTS];
+	flex_msg_t *msg, *next;
+	int words, count, i;
 
 	for (msg = flex->msg_list; msg; msg = next) {
+		uint32_t *sequence = &flex->tx_pol[pol_index(msg->polarity)].frag_retrieval_seq;
+		uint32_t retrieval_num;
+
 		next = msg->next;
-
-		/* words of the frame that are not of the message; with BIW 101 also that word and its vector */
-		int other_words = biw_count;
-		if (flex_is_announced(msg))
-			other_words = ((biw_count < 4) ? biw_count + 1 : 4) + 1;
-
-		/* Only fragment alpha, hex, and secure messages.
-		 * Numeric Messages (V=011, V=100, V=111) cannot be fragmented. */
-		switch (msg->msg_type) {
-		case FLEX_MSG_TYPE_ALPHA: {
-			/* Available message words = 88 - biw - addr - vector.
-			 * Short addr = 1 word, long = 2.  Vector = 1 word.
-			 * Alpha: chars = (msg_words - 1) * 3 - 2
-			 *   (1 header word, signature eats 1 char slot,
-			 *    ETX padding eats 1 more).
-			 * For a Short Address with 1 BIW: 88-1-1-1 = 85 msg words,
-			 * 84 data words × 3 chars - 1 = 251 chars max. */
-			int addr_words = (msg->capcode >= FLEX_LONG_ADDR_MIN) ? 2 : 1;
-			int msg_words_avail = frame_words - other_words
-					      - addr_words - 1; /* 1 vector */
-			max_chars = (msg_words_avail - 1) * 3 - 2;
-			if (max_chars > FLEX_MAX_CHARS_ALPHA)
-				max_chars = FLEX_MAX_CHARS_ALPHA;
-			if (max_chars < 1)
-				max_chars = 1;
-			break;
-		}
-		case FLEX_MSG_TYPE_NUMERIC:
-			max_chars = FLEX_MAX_CHARS_NUMERIC;
-			break;
-		case FLEX_MSG_TYPE_HEX: {
-			/* Available message words = 88 - biw - addr - vector.
-			 * HEX: initial fragment has 2 header words (hdr1+hdr2),
-			 * continuation has 1 (hdr1 only).
-			 * Data words hold 5 hex nibbles each.
-			 * Use initial fragment sizing (worst case = 2 headers). */
-			int addr_words = (msg->capcode >= FLEX_LONG_ADDR_MIN) ? 2 : 1;
-			int msg_words_avail = frame_words - other_words
-					      - addr_words - 1; /* 1 vector */
-			int data_words = msg_words_avail - 2; /* 2 header words */
-			max_chars = data_words * 5;
-			if (max_chars > FLEX_MAX_CHARS_HEX_SINGLE)
-				max_chars = FLEX_MAX_CHARS_HEX_SINGLE;
-			if (max_chars < 1)
-				max_chars = 1;
-			break;
-		}
-		case FLEX_MSG_TYPE_SECURE: {
-			/* Secure messages use the same fragmentation as alpha
-			 * (for alpha encoding) or hex (for binary encoding).
-			 * The encoding mode is determined by secure_encoding. */
-			int addr_words = (msg->capcode >= FLEX_LONG_ADDR_MIN) ? 2 : 1;
-			int msg_words_avail = frame_words - other_words
-					      - addr_words - 1; /* 1 vector */
-			if (msg->secure_encoding == 0) {
-				/* Alpha encoding: same sizing as alpha */
-				max_chars = (msg_words_avail - 1) * 3 - 2;
-				if (max_chars > FLEX_MAX_CHARS_ALPHA)
-					max_chars = FLEX_MAX_CHARS_ALPHA;
-			} else {
-				/* Binary encoding: same sizing as hex */
-				int data_words = msg_words_avail - 2;
-				max_chars = data_words * 5;
-				if (max_chars > FLEX_MAX_CHARS_HEX_SINGLE)
-					max_chars = FLEX_MAX_CHARS_HEX_SINGLE;
-			}
-			if (max_chars < 1)
-				max_chars = 1;
-			break;
-		}
-		default:
-			/* Numeric Messages (vector type 011, 100, 111) cannot
-			 * be fragmented.  Standard numeric, special format,
-			 * and numbered numeric are single-frame only. */
+		if (msg->msg_type != FLEX_MSG_TYPE_ALPHA && msg->msg_type != FLEX_MSG_TYPE_NUMERIC &&
+		    msg->msg_type != FLEX_MSG_TYPE_HEX && msg->msg_type != FLEX_MSG_TYPE_SECURE)
 			continue;
-		}
-
-		/* Already fragmented? Skip. */
 		if (msg->total_fragments > 0)
 			continue;
 
-		/* Compute secure message signature if not yet set.
-		 * secure_encoding isn't known at flex_msg_create() time,
-		 * so we compute it here for all secure messages (fragmented
-		 * or not). */
-		if (msg->precomputed_sig == 0xFFFFFFFF &&
-		    msg->msg_type == FLEX_MSG_TYPE_SECURE) {
+		/* The encoding of a secure message is not known when it is created */
+		if (msg->msg_type == FLEX_MSG_TYPE_SECURE && msg->precomputed_sig == 0xFFFFFFFF) {
 			if (msg->secure_encoding == 0)
 				msg->precomputed_sig = flex_compute_alpha_signature(msg->data, msg->data_length);
 			else if (msg->secure_encoding == 1)
 				msg->precomputed_sig = flex_compute_hex_signature(msg->data, msg->data_length);
 		}
 
-		/* Fits in one frame? Skip. */
-		if (msg->data_length <= max_chars)
+		words = flex_message_words(flex, msg);
+		if (msg->data_length <= flex_max_chars(msg, words))
 			continue;
-
-		/* Split the message.  Binary data (HEX, secure binary) is split
-		 * so that no fragment but the last has fill or padding. */
-		if (msg->msg_type == FLEX_MSG_TYPE_HEX ||
-		    (msg->msg_type == FLEX_MSG_TYPE_SECURE && msg->secure_encoding == 1)) {
-			int addr_words = (msg->capcode >= FLEX_LONG_ADDR_MIN) ? 2 : 1;
-			int avail = frame_words - other_words - addr_words - 1; /* 1 vector */
-
-			if (avail > FLEX_MAX_MSG_WORDS_HEX)
-				avail = FLEX_MAX_MSG_WORDS_HEX;
-			int is_hex = (msg->msg_type == FLEX_MSG_TYPE_HEX);
-			int blocking = is_hex ? (msg->blocking_length ? msg->blocking_length : 16) : 1;
-
-			/* HEX: 2 header words in the first fragment, 1 after; secure: 1 */
-			frag_count = flex_fragment_binary(msg->data, blocking,
-							  is_hex ? avail - 2 : avail - 1,
-							  avail - 1, fragments, FLEX_MAX_FRAGMENTS);
-		} else {
-			frag_count = flex_fragment_message(msg->data, (int)msg->msg_type,
-							   max_chars, fragments, FLEX_MAX_FRAGMENTS);
-		}
-		if (frag_count <= 1) {
-			/* Fragmentation not needed or failed */
-			if (frag_count == 1)
+		count = flex_split_data(msg, words, fragments);
+		if (count <= 1) {
+			if (count == 1)
 				free(fragments[0]);
 			continue;
 		}
 
-		/* Identify the fragments of this message in the queue (the message
-		 * number N is assigned at the first transmission, flex_assign_number).
-		 * Use the per-polarity counter to keep the polarities apart
-		 * (normal vs inverted). */
-		int frag_pol = pol_index(msg->polarity);
-		uint32_t ret_num = flex->tx_pol[frag_pol].frag_retrieval_seq++;
-		flex->tx_pol[frag_pol].frag_retrieval_seq &= 0x3F; /* 6-bit counter: N is 0-63 per spec */
-
+		/* This number keeps the fragments of a message together in the queue; the message number is given at the first
+		 * transmission */
+		retrieval_num = *sequence;
+		*sequence = (*sequence + 1) & 0x3F;
 		LOGP(DFLEX, LOGL_INFO,
 		     "Fragmenting message for capcode %" PRIu64 " into %d fragments (retrieval=%u).\n",
-		     msg->capcode, frag_count, ret_num);
-
-		/* precomputed_sig was already computed above for all types
-		 * (alpha/hex at creation, secure earlier in this function). */
-
-		/* Create fragment messages and insert them in place of the original.
-		 * We insert after the original, then destroy the original.
-		 *
-		 * Each fragment inherits the original message's polarity, phase,
-		 * speed, and modulation type — ensuring all fragments of a
-		 * message are transmitted on the same polarity/phase/speed. */
-		for (i = 0; i < frag_count; i++) {
-			flex_msg_t *frag;
-			int flen = (int)strlen(fragments[i]);
-
-			frag = flex_msg_create(flex, msg->capcode, msg->msg_type,
-					       fragments[i], flen);
+		     msg->capcode, count, retrieval_num);
+		for (i = 0; i < count; i++) {
+			flex_create_fragment(flex, msg, fragments[i], i, count, retrieval_num);
 			free(fragments[i]);
-
-			if (!frag)
-				continue;
-
-			/* Copy per-message parameters from original */
-			frag->speed = msg->speed;
-			frag->modulation_type = msg->modulation_type;
-			flex_msg_set_polarity(frag, msg->polarity);
-			frag->priority = msg->priority;
-			frag->is_temp_group = msg->is_temp_group;
-			frag->temp_delivery_slot = msg->temp_delivery_slot;
-			memcpy(frag->source_id, msg->source_id, sizeof(frag->source_id));
-			frag->short_msg_type = msg->short_msg_type;
-			frag->short_msg_source = msg->short_msg_source;
-			frag->short_msg_number = msg->short_msg_number;
-			frag->short_msg_r = msg->short_msg_r;
-			frag->blocking_length = msg->blocking_length;
-			frag->hex_display_rtl = msg->hex_display_rtl;
-			frag->hex_header_msg = msg->hex_header_msg;
-			frag->hex_status_info = msg->hex_status_info;
-			frag->mail_drop = msg->mail_drop;
-			frag->phase = msg->phase;
-			frag->fragment_tx_phase = msg->fragment_tx_phase; /* -1 until initial is sent */
-			frag->secure_subtype = msg->secure_subtype;
-			frag->sysmsg_method = msg->sysmsg_method;
-			frag->numbered_r = msg->numbered_r;
-			frag->secure_encoding = msg->secure_encoding;
-
-			/* Copy retransmission parameters from original.
-			 * retransmit_count/retransmit_max are authoritative
-			 * on the first fragment (index 0); other fragments
-			 * inherit the values for reference but the scheduler
-			 * only checks/updates the first fragment. */
-			frag->retransmit_max = msg->retransmit_max;
-			frag->retransmit_interval = msg->retransmit_interval;
-			frag->send_delay = msg->send_delay;
-			frag->next_send_frame = msg->next_send_frame;
-
-			/* Set fragmentation state */
-			frag->fragment_index = i;
-			frag->total_fragments = frag_count;
-			frag->retrieval_num = ret_num;
-			/* Store whole-message signature on initial fragment */
-			if (i == 0)
-				frag->precomputed_sig = msg->precomputed_sig;
-			if (i == frag_count - 1)
-				pages_move(&frag->page, &msg->page, frag);
 		}
-
-		/* Destroy the original (now replaced by fragments) */
 		flex_msg_destroy(msg);
 	}
 }
