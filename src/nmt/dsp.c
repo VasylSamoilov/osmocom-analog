@@ -870,6 +870,8 @@ again:
 
 			jitter_load_samples(&sender->dejitter, (uint8_t *)spl, input_num, sizeof(*spl), jitter_conceal_s16, NULL);
 			int16_to_samples_speech(samples, spl, input_num);
+			if (trans && trans->callref)
+				call_dtmf_tx(trans->callref, samples, input_num);
 			/* the calls the MS hears (a waiting or held one: nmt.c call waiting) */
 			if (trans && trans->leg[1].callref) {
 				sample_t a[input_num], b[input_num];
@@ -877,6 +879,7 @@ again:
 				memcpy(a, samples, sizeof(a));
 				jitter_load_samples(&trans->leg[1].dejitter, (uint8_t *)spl, input_num, sizeof(*spl), jitter_conceal_s16, NULL);
 				int16_to_samples_speech(b, spl, input_num);
+				call_dtmf_tx(trans->leg[1].callref, b, input_num);
 				legs_mix_down(trans->leg, trans->callref, a, b, samples, input_num);
 				legs_cw_tone(trans->leg, &trans->cw_tone, samples, input_num);
 			} else if (trans && trans->leg[0].state == LEG_HELD)

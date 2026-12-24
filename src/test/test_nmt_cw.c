@@ -20,6 +20,8 @@
 #include "../nmt/transaction.h"
 #include "../nmt/dsp.h"
 #include "../libfm/fm.h"
+#include "../libdtmf/dtmf_decode.h"
+#include <osmocom/cc/message.h>
 #include <osmocom/core/timer.h>
 
 /* of the program (nmt/main.c) */
@@ -324,9 +326,78 @@ static void test_supervisory_foreign_frames(void)
 	tc->state = STATE_IDLE;
 }
 
+static char heard[16];
+static double heard_low, heard_high;
+
+static void hear_digit(void __attribute__((unused)) *priv, char digit, dtmf_meas_t *meas)
+{
+	size_t n = strlen(heard);
+
+	if (n < sizeof(heard) - 1)
+		heard[n] = digit;
+	heard_low = meas->amplitude_low;
+	heard_high = meas->amplitude_high;
+}
+
+/* the digits in what the base station transmits within this time */
+static const char *hear(double seconds)
+{
+	sample_t samples[960];
+	uint8_t power[960];
+	dtmf_dec_t dec;
+	int n;
+
+	memset(heard, 0, sizeof(heard));
+	if (dtmf_decode_init(&dec, NULL, hear_digit, 48000, 10.0, 0.05, DTMF_FREQ_MARGIN_PERCENT_DEFAULT) < 0)
+		return "error";
+	for (n = 0; n < (int)(seconds * 50.0); n++) {
+		sender_send(&tc->sender, samples, power, 960);
+		dtmf_decode(&dec, samples, 960);
+	}
+	dtmf_decode_exit(&dec);
+	return heard;
+}
+
+void __real_call_up_answer(int callref, const char *connect_id);
+
+/* digits from the network (RFC 4733, SIP INFO) are tones to the MS, each in the call it belongs to */
+static void test_dtmf(void)
+{
+	int first, second;
+
+	printf("DTMF digits from the network\n");
+	first = call_up_setup("5123456", "555", OSMO_CC_NETWORK_UNDEFINED, "");
+	second = call_up_setup("5123456", "777", OSMO_CC_NETWORK_UNDEFINED, "");
+	__real_call_up_answer(first, "555");
+	__real_call_up_answer(second, "777");
+	conversation();
+	trans->callref = first;
+	call_dtmf_queue(first, "159D");
+	CHECK(!strcmp(hear(2.5), "159D"), "the MS hears them");
+	printf("       amplitude of the tones %.2f and %.2f (speech 1.0)\n", heard_low, heard_high);
+	tc->compandor = !tc->compandor;
+	call_dtmf_queue(first, "0#");
+	CHECK(!strcmp(hear(1.5), "0#"), "also with the compandor switched over");
+	tc->compandor = !tc->compandor;
+
+	call_down_setup(second, "777", TYPE_SUBSCRIBER, MS_NUMBER);
+	recall('2');
+	CHECK(trans->leg[0].state == LEG_HELD && trans->leg[1].state == LEG_ACTIVE && tc->dsp_mode == DSP_MODE_AUDIO, "the second call is talked in");
+	call_dtmf_queue(second, "7");
+	CHECK(!strcmp(hear(1.0), "7"), "a digit of the second call");
+	call_dtmf_queue(first, "3");
+	CHECK(!strcmp(hear(1.0), ""), "a digit of the held call is not heard");
+	recall('2');
+	CHECK(trans->leg[0].state == LEG_ACTIVE && !strcmp(hear(1.0), ""), "nor later, when it is taken back");
+}
+
 int main(void)
 {
+	const char *argv[1] = { NULL };
+
 	loglevel = LOGL_ERROR;
+	if (call_init("test", 0, 0, 0, 0, argv, 0, "sweden") < 0)
+		return 1;
 	if (init_frame() < 0)
 		return 1;
 	fm_init(0);
@@ -353,6 +424,7 @@ int main(void)
 	test_r0();
 	test_caller_gives_up();
 	test_supervisory_foreign_frames();
+	test_dtmf();
 
 	if (failures) {
 		printf("%d check(s) failed\n", failures);
