@@ -56,10 +56,10 @@ static struct {
 	double		nominal;	/* the centre before --sdr-ppm, as the entries say it */
 	double		start_time;
 	uint64_t	limit;		/* --sdr-file-seconds in samples, 0: none */
-	uint64_t	delivered;	/* of the file (not the drain) */
+	_Atomic uint64_t delivered;	/* of the file (not the drain); atomic: read by any thread */
 	uint64_t	info_at;	/* next list check */
-	long		drain_left;	/* -1: not draining */
-	int		ended, failed;
+	_Atomic long	drain_left;	/* -1: not draining */
+	_Atomic int	ended, failed;
 	int		started;
 	struct timespec	t0;
 	uint64_t	paced;		/* real time: samples given (file and drain) */
@@ -294,7 +294,8 @@ static struct {
 	wave_rec_t	rec;
 	sample_raw_t	raw;
 	int		rate;
-	uint64_t	written, limit;
+	_Atomic uint64_t written;
+	uint64_t	limit;
 	struct timespec	t0;
 	int		started;
 	sample_t	*i, *q;
@@ -452,6 +453,26 @@ void sdr_file_tx_close(void)
 	free(tx.q);
 	tx.i = tx.q = NULL;
 	tx.max = 0;
+}
+
+int sdr_file_get_status(int is_tx, sdr_file_status_t *s)
+{
+	memset(s, 0, sizeof(*s));
+	if (!(is_tx ? tx.open : rx.open))
+		return -ENODEV;
+	if (is_tx) {
+		s->name = sdr_config->tx_file;
+		s->state = sdr_file_tx_ended() ? SDR_FILE_ENDED : SDR_FILE_RUNNING;
+		s->position = (double)tx.written / tx.rate;
+		return 0;
+	}
+	s->name = one_name();
+	s->state = rx.ended ? (rx.failed ? SDR_FILE_FAILED : SDR_FILE_ENDED) : (rx.drain_left >= 0) ? SDR_FILE_DRAIN : SDR_FILE_RUNNING;
+	s->position = (double)rx.delivered / rx.rate;
+	/* the entries of a list have their own times */
+	if (rx.start_time != 0.0 && !sdr_config->file_loop && !is_list(sdr_config->rx_file))
+		s->time = rx.start_time + s->position;
+	return 0;
 }
 
 void sdr_file_set_clock(void (*advance)(int samples, int samplerate))

@@ -38,6 +38,18 @@ void sdr_file_tx_send(const float *buff, int num);
 /* --sdr-file-seconds written (a TX file without an RX file) */
 int sdr_file_tx_ended(void);
 void sdr_file_tx_close(void);
+enum sdr_file_state { SDR_FILE_RUNNING, SDR_FILE_DRAIN, SDR_FILE_ENDED, SDR_FILE_FAILED };
+
+typedef struct sdr_file_status {
+	const char	*name;
+	int		state;		/* enum sdr_file_state */
+	double		position;	/* s read or written; a file that plays again counts on */
+	double		time;		/* of this position, s since 1970 UTC; 0: not known */
+} sdr_file_status_t;
+
+/* main thread; 0, or -ENODEV: no file in this direction */
+int sdr_file_get_status(int is_tx, sdr_file_status_t *s);
+
 /* fast: the samples read advance the program's clock (libmobile's sample clock, ...) */
 void sdr_file_set_clock(void (*advance)(int samples, int samplerate));
 /* fast: the program took samples at its DSP rate (its thread): the clock advanced by them */

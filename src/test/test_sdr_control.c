@@ -151,7 +151,7 @@ static void transmitter(void)
 	char file[] = "test_sdr_control_tx.cs16";
 	char *argv[] = { "test", "--sdr-tx-file", file, "--sdr-samplerate", "240000", "--sdr-file-format", "cs16" };
 	struct sockaddr_un a = { .sun_family = AF_UNIX, .sun_path = "test_sdr_control.sock" };
-	double tx = CENTRE, peak, rms;
+	double tx = CENTRE, peak, rms, position;
 	float iq[2 * BUFFER];
 	void *sdr;
 	int i, num;
@@ -182,6 +182,10 @@ static void transmitter(void)
 	rms = get("sdr/tx/level.rms");
 	printf("      peak %.2f dBFS, rms %.2f dBFS\n", peak, rms);
 	check(fabs(peak - TX_PEAK) < 0.1 && fabs(rms - peak - 3.01) < 0.05, "the level of the whole band sent");
+	position = get("sdr/tx/file.position");
+	printf("      %.3f s written\n", position);
+	check(fabs(position - 150.0 * BUFFER / RATE) < 0.02 && strstr(ask("{\"op\":\"get\",\"addr\":\"sdr/tx/file.name\"}"), file) != NULL, "the file that is written and its length");
+	check(!strstr(ask("{\"op\":\"get\",\"addr\":\"sdr/rx/file.name\"}"), "\"ok\":true"), "no file is received");
 	sdr_control_remove();
 	sdr_close(sdr);
 	control_stop();
@@ -237,7 +241,7 @@ int main(void)
 		return 1;
 
 	got = ask("{\"op\":\"hello\"}");
-	check(strstr(got, "\"sdr\",\"sdr/rx\",\"sdr/rx/level\",\"sdr/rx/record\",\"sdr/bias\",\"sdr/clock\",\"sdr/rx/ch0\",\"sdr/rx/ch1\"]") != NULL, "the components of a receiver");
+	check(strstr(got, "\"sdr\",\"sdr/rx\",\"sdr/rx/level\",\"sdr/rx/record\",\"sdr/bias\",\"sdr/rx/file\",\"sdr/clock\",\"sdr/rx/ch0\",\"sdr/rx/ch1\"]") != NULL, "the components of a receiver");
 	check(isnan(get("sdr/rx/level.peak")), "no level before the start");
 	sdr_start(sdr);
 	for (i = 0; i < 2; i++)

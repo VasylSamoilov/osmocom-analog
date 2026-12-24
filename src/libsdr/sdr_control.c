@@ -15,6 +15,7 @@
 #include "sdr_control.h"
 #include "sdr_cal.h"
 #include "sdr_backend.h"
+#include "sdr_file.h"
 
 #define TEXT_MAX	256
 
@@ -912,6 +913,57 @@ static const control_component_t rx_level = {
 	.path = "sdr/rx/level", .help = "received samples of the last second",
 	.status = rx_level_fields, .status_size = sizeof(level_status_t), .get_status = level_get_status,
 };
+/*
+ * an IQ file as the device
+ */
+
+typedef struct file_status {
+	const char	*name;
+	int		state, fast, loop;
+	double		position, seconds;
+	char		time[32];
+} file_status_t;
+
+/* in the order of enum sdr_file_state */
+static const char *const file_states[] = { "running", "drain", "ended", "failed", NULL };
+
+static const control_field_t file_fields[] = {
+	FIELD(file_status_t, name, CONTROL_TEXT, NULL, "the first one of a list"),
+	{ .name = "state", .type = CONTROL_ENUM, .offset = offsetof(file_status_t, state), .choices = file_states,
+	  .help = "drain: at its end, the filters and decoders still work" },
+	FIELD(file_status_t, position, CONTROL_DOUBLE, "s", "read or written; counts on when the file plays again"),
+	FIELD(file_status_t, time, CONTROL_STRING, NULL, "UTC of the recording at this position; empty: not known"),
+	FIELD(file_status_t, fast, CONTROL_BOOL, NULL, "as fast as the program works, else in real time"),
+	FIELD(file_status_t, loop, CONTROL_BOOL, NULL, "plays again at its end"),
+	FIELD(file_status_t, seconds, CONTROL_DOUBLE, "s", "stops after so much; 0: all of it"),
+	{ .name = NULL }
+};
+
+static void file_get_status(void *obj, void *status)
+{
+	file_status_t *s = status;
+	sdr_file_status_t f;
+	struct tm tm;
+	time_t t;
+
+	if (sdr_file_get_status(obj != NULL, &f) < 0)
+		return;
+	s->name = f.name;
+	s->state = f.state;
+	s->position = f.position;
+	s->fast = sdr_config->file_fast;
+	s->loop = sdr_config->file_loop && !obj;
+	s->seconds = sdr_config->file_seconds;
+	t = (time_t)f.time;
+	if (f.time != 0.0 && gmtime_r(&t, &tm))
+		strftime(s->time, sizeof(s->time), "%Y-%m-%dT%H:%M:%SZ", &tm);
+}
+
+static const control_component_t rx_file = { .path = "sdr/rx/file", .help = "the IQ file that is received",
+	.status = file_fields, .status_size = sizeof(file_status_t), .get_status = file_get_status };
+static const control_component_t tx_file = { .path = "sdr/tx/file", .help = "the IQ file that is written instead of a device", .obj = &instance,
+	.status = file_fields, .status_size = sizeof(file_status_t), .get_status = file_get_status };
+
 static const control_component_t rx_bias = {
 	.path = "sdr/bias", .help = "DC of the receiver",
 	.status = bias_fields, .status_size = sizeof(bias_status_t), .get_status = bias_get_status, .actions = bias_actions,
@@ -962,6 +1014,7 @@ static const struct {
 	{ &rx, RX, 1, 0, NULL }, { &rx_level, RX, 1, 0, NULL }, { &rx_record, RX, 1, 0, NULL }, { &rx_bias, RX, 1, 0, NULL }, { &client_rx, RX, 0, 1, NULL },
 	{ &tx, TX, 1, 0, NULL }, { &tx_level, TX, 1, 0, NULL }, { &tx_record, TX, 1, 0, NULL }, { &client_tx, TX, 0, 1, NULL },
 	{ &tx_rpitx, TX, 1, 0, "rpitx" },
+	{ &rx_file, RX, 1, 0, "file" }, { &tx_file, TX, 1, 0, "file" },
 	{ &device_clock, 0, 1, 0, NULL },
 };
 #define PARTS_N	((int)(sizeof(parts) / sizeof(parts[0])))
@@ -989,6 +1042,7 @@ int sdr_control_add(void *inst)
 {
 	sdr_channel_state_t channel;
 	sdr_state_t state;
+	const char *driver;
 	int i, rc;
 
 	sdr_control_remove();
@@ -1002,7 +1056,8 @@ int sdr_control_add(void *inst)
 	for (i = 0; i < PARTS_N && rc == 0; i++) {
 		if ((parts[i].direction == RX && !state.rx.used) || (parts[i].direction == TX && !state.tx.used))
 			continue;
-		if (parts[i].driver && (!state.tx.driver || strcmp(parts[i].driver, state.tx.driver)))
+		driver = (parts[i].direction == TX) ? state.tx.driver : state.rx.driver;
+		if (parts[i].driver && (!driver || strcmp(parts[i].driver, driver)))
 			continue;
 		if (sdr_config->backend ? parts[i].on_backend : parts[i].on_device)
 			rc = control_add(parts[i].c);
