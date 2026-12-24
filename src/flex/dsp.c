@@ -4837,364 +4837,268 @@ static void flex_rx_decode_vector(flex_t *flex, flex_phase_data_t *ph, char phas
 	}
 }
 
+/* How many words of the vector field are vectors: up to the last one with a valid checksum.  The addresses after them are
+ * tone-only addresses, which are at the end of the address field and have no vector (STD-43A 3.8.1 (6)). */
+static int flex_rx_count_vector_words(const flex_t *flex, const flex_phase_data_t *ph, int aoffset, int voffset)
+{
+	int max = voffset - aoffset, count = 0, i;
+
+	/* a system message that the block information announces can have a vector without an address (STD-43A 3.9.2) */
+	if (flex->rx.biw[flex->rx.polarity].sysmsg_a_type >= 0)
+		max++;
+	if (max > FLEX_WORDS_PER_FRAME - voffset)
+		max = FLEX_WORDS_PER_FRAME - voffset;
+	for (i = 0; i < max; i++) {
+		if (flex_rx_word_ok(ph, voffset + i) && flex_verify_word_checksum(ph->words[voffset + i]))
+			count = i + 1;
+	}
+	return count;
+}
+
+/* Log an address with its kind */
+static void flex_rx_log_address(flex_t *flex, const flex_phase_data_t *ph, char phase_name, const flex_rx_page_t *page)
+{
+	if (page->is_long) {
+		LOGP_CHAN(DDSP, LOGL_DEBUG,
+			  "RX: Phase %c long addr[%d,%d] %s[%c] aw=0x%05X(%s),0x%05X(%s) -> cap=%" PRIu64 ".\n",
+			  phase_name, page->addr_idx - 1, page->addr_idx,
+			  flex_long_set_name(page->aw_base, ph->words[page->addr_idx]),
+			  flex_addr_type_flag(page->aw_type, 1),
+			  page->aw_base, flex_addr_type_name(page->aw_type),
+			  ph->words[page->addr_idx],
+			  flex_addr_type_name(flex_classify_addr_word(ph->words[page->addr_idx])),
+			  page->capcode);
+	} else if (!flex_addr_is_special(page->aw_base)) {
+		LOGP_CHAN(DDSP, LOGL_DEBUG,
+			  "RX: Phase %c addr[%d] %s[%c] aw=0x%05X -> cap=%" PRIu64 ".\n",
+			  phase_name, page->addr_idx,
+			  flex_addr_type_name(page->aw_type),
+			  flex_addr_type_flag(page->aw_type, 0),
+			  page->aw_base, page->capcode);
+	} else if (page->aw_type == FLEX_ADDR_OPER_MSG) {
+		LOGP_CHAN(DDSP, LOGL_INFO,
+			  "RX: Phase %c addr[%d] %s/%s[%c] aw=0x%05X -> cap=%" PRIu64 ".\n",
+			  phase_name, page->addr_idx,
+			  flex_addr_type_name(page->aw_type),
+			  flex_oper_msg_subtype_name(page->aw_base),
+			  flex_addr_type_flag(page->aw_type, 0),
+			  page->aw_base, page->capcode);
+	} else if (page->aw_type == FLEX_ADDR_TEMPORARY) {
+		LOGP_CHAN(DDSP, LOGL_INFO,
+			  "RX: Phase %c addr[%d] %s[%c] slot=%u aw=0x%05X -> cap=%" PRIu64 " -- %s.\n",
+			  phase_name, page->addr_idx,
+			  flex_addr_type_name(page->aw_type),
+			  flex_addr_type_flag(page->aw_type, 0),
+			  flex_temp_addr_slot(page->aw_base),
+			  page->aw_base, page->capcode,
+			  flex_special_addr_detail(page->aw_base));
+	} else {
+		LOGP_CHAN(DDSP, LOGL_INFO,
+			  "RX: Phase %c addr[%d] %s[%c] aw=0x%05X -> cap=%" PRIu64 " -- %s.\n",
+			  phase_name, page->addr_idx,
+			  flex_addr_type_name(page->aw_type),
+			  flex_addr_type_flag(page->aw_type, 0),
+			  page->aw_base, page->capcode,
+			  flex_special_addr_detail(page->aw_base));
+	}
+}
+
+/* Decode the address at page->addr_idx, which is then the last word of the address.  Returns 1, 0 if the address is not usable,
+ * or -1 if the address field ends within it.  page->is_long tells how many words the vector has. */
+static int flex_rx_decode_address(flex_t *flex, const flex_phase_data_t *ph, char phase_name, int voffset, flex_rx_page_t *page)
+{
+	uint32_t second;
+
+	page->is_long = 0;
+	page->aw_type = FLEX_ADDR_UNKNOWN;
+	if (!flex_rx_word_ok(ph, page->addr_idx)) {
+		LOGP_CHAN(DDSP, LOGL_DEBUG, "RX: Phase %c addr[%d] uncorrectable.\n", phase_name, page->addr_idx);
+		return 0;
+	}
+
+	/* The value of the word tells the kind of address (STD-43A Table 3.8.1-1) */
+	page->aw_base = ph->words[page->addr_idx];
+	page->aw_type = flex_classify_addr_word(page->aw_base);
+	page->is_long = flex_addr_is_long(page->aw_base);
+	page->grp_tag[0] = '\0';
+	if (page->aw_type == FLEX_ADDR_TEMPORARY)
+		snprintf(page->grp_tag, sizeof(page->grp_tag), ",G=%u", flex_temp_addr_slot(page->aw_base));
+
+	if (!page->is_long) {
+		page->capcode = flex_decode_short_address(page->aw_base);
+		return 1;
+	}
+
+	/* A long address has two words (STD-43A 3.8.2.2) */
+	if (page->addr_idx + 1 >= voffset) {
+		LOGP_CHAN(DDSP, LOGL_NOTICE, "RX: Phase %c long addr[%d] truncated.\n", phase_name, page->addr_idx);
+		return -1;
+	}
+	page->addr_idx++;
+	if (!flex_rx_word_ok(ph, page->addr_idx)) {
+		LOGP_CHAN(DDSP, LOGL_DEBUG, "RX: Phase %c long addr[%d] word2 uncorrectable.\n", phase_name, page->addr_idx - 1);
+		return 0;
+	}
+	second = ph->words[page->addr_idx];
+	page->capcode = flex_decode_long_address(page->aw_base, second);
+	if (page->capcode == 0) {
+		LOGP_CHAN(DDSP, LOGL_NOTICE,
+			  "RX: Phase %c long addr[%d,%d] aw=0x%05X,0x%05X invalid set.\n",
+			  phase_name, page->addr_idx - 1, page->addr_idx, page->aw_base, second);
+		return 0;
+	}
+	return 1;
+}
+
+/* A tone-only page.  It is reported only with --rx-tone-only: when a vector is lost to errors, the addresses after it look the
+ * same. */
+static void flex_rx_tone_only_page(flex_t *flex, char phase_name, const flex_rx_page_t *page)
+{
+	/* the idle pattern read as an address */
+	if (page->capcode == 1)
+		return;
+	LOGP_CHAN(DDSP, flex_rx_tone_only ? LOGL_NOTICE : LOGL_DEBUG,
+		  "RX: %dbps cycle=%u,frame=%u,phase=%c,baud=%d,fsk=%d,polarity=%s%s [%09" PRIu64 "] %c%c TON\n",
+		  flex_rx_bitrate(flex),
+		  flex->rx.fiw_cycle, flex->rx.fiw_frame,
+		  phase_name,
+		  flex->rx.sync_baud,
+		  flex->rx.sync_levels,
+		  flex->rx.polarity ? "inverted" : "normal",
+		  page->grp_tag,
+		  page->capcode,
+		  flex_addr_type_flag(page->aw_type, page->is_long),
+		  page->prio_flag);
+	if (flex_rx_tone_only)
+		give_message(flex, page->capcode, "TON", NULL, 1, "%s", page->grp_tag);
+}
+
+/* Whether the vector of a page is received: one word, or two for a long address */
+static int flex_rx_vector_received(flex_t *flex, const flex_phase_data_t *ph, char phase_name, const flex_rx_page_t *page)
+{
+	if (!flex_rx_word_ok(ph, page->vec_idx)) {
+		LOGP_CHAN(DDSP, LOGL_DEBUG, "RX: Phase %c vec[%d] uncorrectable.\n", phase_name, page->vec_idx);
+		return 0;
+	}
+	if (page->is_long && (page->vec_idx + 1 >= FLEX_WORDS_PER_FRAME || !flex_rx_word_ok(ph, page->vec_idx + 1))) {
+		LOGP_CHAN(DDSP, LOGL_DEBUG, "RX: Phase %c long vec[%d,%d] uncorrectable.\n", phase_name, page->vec_idx, page->vec_idx + 1);
+		return 0;
+	}
+	return 1;
+}
+
+/* The vector of a system message without an address: the last one of the vector field, after those of the addresses, if the
+ * block information announces the message (STD-43A 3.9.2).  The page gets the Operator Messaging Address of the audience.
+ * end: first word after the vectors of the addresses. */
+static void flex_rx_decode_system_vector(flex_t *flex, flex_phase_data_t *ph, char phase_name, int voffset, int end, int last)
+{
+	int *a_type = &flex->rx.biw[flex->rx.polarity].sysmsg_a_type, i;
+	flex_rx_page_t page = { .addr_idx = voffset, .prio_flag = ' ', .aw_type = FLEX_ADDR_OPER_MSG };
+
+	if (*a_type < 0 || last < end || last >= FLEX_WORDS_PER_FRAME || !flex_rx_word_ok(ph, last))
+		return;
+	/* the same vector at an address has already led to the message */
+	for (i = voffset; i < end; i++) {
+		if (ph->status[i] != FLEX_WORD_UNCORRECTABLE && ph->words[i] == ph->words[last])
+			return;
+	}
+
+	page.vec_idx = last;
+	page.aw_base = FLEX_ADDR_OPER_MSG_MIN + (uint32_t)*a_type;
+	page.capcode = page.aw_base - FLEX_SHORT_ADDR_OFFSET;
+	LOGP_CHAN(DDSP, LOGL_NOTICE,
+		  "RX: %dbps C%u/F%u phase=%c BIW101 %s"
+		  " sysmsg vector at VF[%d]"
+		  " -> synthetic cap=%" PRIu64 "\n",
+		  flex_rx_bitrate(flex),
+		  flex->rx.fiw_cycle, flex->rx.fiw_frame,
+		  phase_name,
+		  flex_biw_sysinfo_a_name((uint32_t)*a_type),
+		  last, page.capcode);
+	*a_type = -1;
+	flex_rx_decode_vector(flex, ph, phase_name, &page);
+}
+
+/* Decode the addresses and their vectors and messages.  The vectors are in the order of the addresses: one word, or two for a
+ * long address, and none for the tone-only addresses at the end. */
+static void flex_rx_decode_addresses(flex_t *flex, flex_phase_data_t *ph, char phase_name, int aoffset, int voffset, int prio)
+{
+	int vector_words = flex_rx_count_vector_words(flex, ph, aoffset, voffset), used = 0, rc;
+	flex_rx_page_t page = { .addr_idx = aoffset };
+
+	for (; page.addr_idx < voffset; page.addr_idx++) {
+		page.vec_idx = voffset + used;
+		if (page.vec_idx >= FLEX_WORDS_PER_FRAME)
+			break;
+		/* the priority addresses are the first ones */
+		page.prio_flag = (page.addr_idx < aoffset + prio) ? FLEX_RX_FLAG_PRIORITY : ' ';
+
+		rc = flex_rx_decode_address(flex, ph, phase_name, voffset, &page);
+		if (rc < 0)
+			break;
+		if (rc > 0) {
+			flex_rx_log_address(flex, ph, phase_name, &page);
+			if (used >= vector_words) {
+				flex_rx_tone_only_page(flex, phase_name, &page);
+				continue;
+			}
+		}
+		used += page.is_long ? 2 : 1;
+		if (rc > 0 && flex_rx_vector_received(flex, ph, phase_name, &page))
+			flex_rx_decode_vector(flex, ph, phase_name, &page);
+	}
+
+	flex_rx_decode_system_vector(flex, ph, phase_name, voffset, voffset + used, voffset + vector_words - 1);
+}
+
 /* Decode the block information, addresses and messages of a phase.  With multiple transmission these are the words of a
  * subframe, and the frame number is that of its first transmission. */
 static void flex_rx_decode_words(flex_t *flex, flex_phase_data_t *ph, char phase_name)
 {
-	int pol = flex->rx.polarity;
-	int bitrate = flex->rx.sync_baud * (flex->rx.sync_levels == 4 ? 2 : 1);
+	int prio, voffset, aoffset;
+	uint32_t biw;
 
-	/* Expire stale reassembly slots at the start of each phase decode */
 	reasm_expire(flex);
+	msg_history_expire(flex, flex->rx.fiw_cycle * 128 + flex->rx.fiw_frame);
 
-	/* Expire stale message history entries */
-	{
-		uint32_t current_abs = flex->rx.fiw_cycle * 128 + flex->rx.fiw_frame;
-		msg_history_expire(flex, current_abs);
-	}
-
-	/* Store reception context in the phase struct */
-	ph->rx_phase = phase_name - 'A';	/* 'A'→0, 'B'→1, 'C'→2, 'D'→3 */
+	ph->rx_phase = phase_name - 'A';
 	ph->rx_cycle = flex->rx.fiw_cycle;
 	ph->rx_frame = flex->rx.fiw_frame;
 	ph->rx_baud = flex->rx.sync_baud;
 	ph->rx_levels = flex->rx.sync_levels;
 	ph->rx_polarity = flex->rx.polarity;
 
-	/* BIW1 (word 0) */
-	if (ph->status[0] == FLEX_WORD_UNCORRECTABLE ||
-	    ph->status[0] == FLEX_WORD_NOT_RECEIVED) {
-		LOGP_CHAN(DDSP, LOGL_NOTICE,
-			  "RX: Phase %c BIW1 uncorrectable, skipping.\n", phase_name);
+	if (!flex_rx_word_ok(ph, 0)) {
+		LOGP_CHAN(DDSP, LOGL_NOTICE, "RX: Phase %c BIW1 uncorrectable, skipping.\n", phase_name);
 		return;
 	}
 
-	{
-		uint32_t biw = ph->words[0];
-
-		/* BIW1 layout (21 data bits):
-		 * bits 0-3:   checksum (x)
-		 * bits 4-7:   priority address word count (P, 0-15)
-		 * bits 8-9:   address field start offset (a, +1 = word index)
-		 * bits 10-15: vector field start offset (V, 0-63)
-		 * bits 16-17: carry-on (C, 0-3 frames)
-		 * bits 18-20: collapse cycle (m, 0-7) */
-		int prio    = (biw >> FLEX_BIW1_PRIO_SHIFT) & FLEX_BIW1_PRIO_MASK;
-		int voffset = (biw >> FLEX_BIW1_VSTART_SHIFT) & FLEX_BIW1_VSTART_MASK;
-		int aoffset = ((biw >> FLEX_BIW1_ASTART_SHIFT) & FLEX_BIW1_ASTART_MASK) + 1;
-		int carry   = (biw >> FLEX_BIW1_CARRY_SHIFT) & FLEX_BIW1_CARRY_MASK;
-		int collapse = (biw >> FLEX_BIW1_COLLAPSE_SHIFT) & FLEX_BIW1_COLLAPSE_MASK;
-
-		LOGP_CHAN(DDSP, LOGL_DEBUG,
-			  "RX: Phase %c BIW1=0x%05X aoffset=%d voffset=%d prio=%d carry=%d collapse=%d (%d pages).\n",
-			  phase_name, biw, aoffset, voffset, prio, carry, collapse,
-			  voffset - aoffset);
-
-		if (voffset < aoffset || voffset >= FLEX_WORDS_PER_FRAME) {
-			LOGP_CHAN(DDSP, LOGL_NOTICE,
-				  "RX: Phase %c invalid BIW offsets (aoffset=%d voffset=%d).\n",
-				  phase_name, aoffset, voffset);
-			return;
-		}
-
-		flex_rx_decode_biws(flex, ph, phase_name, aoffset);
-
-		/* No addresses if voffset == aoffset (idle frame with BIW only).
-		 * BIW2/3/4 have already been parsed above, so date/time/SSID
-		 * are captured even on idle frames. */
-		if (voffset == aoffset && flex->rx.biw[pol].sysmsg_a_type < 0) {
-			LOGP_CHAN(DDSP, LOGL_DEBUG,
-				  "RX: Phase %c no addresses (voffset==aoffset=%d).\n",
-				  phase_name, voffset);
-			return;
-		}
-
-		/* Walk address/vector pairs.
-		 *
-		 * Multi-message compliance (Req 10.1-10.4, 21.1):
-		 * This loop correctly handles frames with multiple packed
-		 * messages by walking ALL address/vector pairs from aoffset
-		 * to voffset using BIW1 field boundaries. Mixed short/long
-		 * addresses (1 vs 2 words), tone-only addresses (no vector),
-		 * and priority identification (BIW1 P field) are all handled
-		 * regardless of message count.
-		 *
-		 * Address/vector layout:
-		 * - Short address (1 word): Ax pairs with Vx
-		 * - Long address (2 words): Ax,Ay pair with Vx,Vy
-		 *   (Ay is 2nd word of Ax; Vy is 2nd word of Vx)
-		 * - Tone-only addresses at end of AF have no vector
-		 *
-		 * addr_idx tracks position in the address field,
-		 * vec_count tracks how many vector slots consumed. */
-		{
-			int vec_count = 0;
-			/* Per the spec: "Addresses as with higher priority
-			 * are sent in the top of the address field... The number of
-			 * address words with higher priority is specified by BIW1."
-			 * Priority addresses occupy addr_idx [aoffset..aoffset+prio-1]. */
-			int prio_end = aoffset + prio; /* first non-priority addr index */
-
-			/* Pre-scan: determine where real vectors end and
-			 * tone-only addresses begin (§3.8.1(6)).
-			 *
-			 * Tone-only addresses sit at the end of AF with no
-			 * corresponding vector.  The vector field starts at
-			 * voffset; we scan forward to find the last valid
-			 * vector.  A vector word is valid when it is BCH-clean
-			 * AND passes the §3.5.1 4-bit checksum.
-			 *
-			 * Tone-only boundary: the first vector slot where
-			 * this word AND all subsequent BCH-clean words fail
-			 * the checksum.  n_valid_vec_words is the count of
-			 * vector word slots before that boundary. */
-			int n_valid_vec_words;
-			{
-				/* Upper bound: vector words can't exceed
-				 * address words (1:1 for short, 2:2 for
-				 * long individual addresses).
-				 * Exception: BIW101 A=0000~0011 adds one
-				 * system message vector at end of VF with
-				 * no corresponding address (method (a)). */
-				int max_vec = voffset - aoffset;
-				if (flex->rx.biw[pol].sysmsg_a_type >= 0)
-					max_vec++;
-				int last_valid = -1; /* last slot with passing checksum */
-				int vi;
-				if (max_vec > FLEX_WORDS_PER_FRAME - voffset)
-					max_vec = FLEX_WORDS_PER_FRAME - voffset;
-				for (vi = 0; vi < max_vec; vi++) {
-					int wi = voffset + vi;
-					if (ph->status[wi] == FLEX_WORD_UNCORRECTABLE ||
-					    ph->status[wi] == FLEX_WORD_NOT_RECEIVED)
-						continue; /* can't tell, skip */
-					if (flex_verify_word_checksum(ph->words[wi]))
-						last_valid = vi;
-				}
-				n_valid_vec_words = last_valid + 1;
-			}
-
-		flex_rx_page_t page = { .addr_idx = aoffset, .prio_flag = ' ', .aw_type = FLEX_ADDR_UNKNOWN };
-		uint32_t aw_raw;
-
-		for (; page.addr_idx < voffset; page.addr_idx++) {
-
-			page.vec_idx = voffset + vec_count; /* vector index */
-			page.is_long = 0;
-			page.aw_type = FLEX_ADDR_UNKNOWN;
-			/* Priority addresses are in
-			 * addr_idx [aoffset..prio_end-1].  Show 'P' flag
-			 * on message output lines for priority addresses. */
-			page.prio_flag = (page.addr_idx < prio_end) ? FLEX_RX_FLAG_PRIORITY : ' ';
-
-			if (page.vec_idx >= FLEX_WORDS_PER_FRAME) break;
-
-			if (ph->status[page.addr_idx] == FLEX_WORD_UNCORRECTABLE ||
-			    ph->status[page.addr_idx] == FLEX_WORD_NOT_RECEIVED) {
-				LOGP_CHAN(DDSP, LOGL_DEBUG,
-					  "RX: Phase %c addr[%d] uncorrectable.\n",
-					  phase_name, page.addr_idx);
-				vec_count++;
-				continue;
-			}
-
-			/* Address decode.
-			 *
-			 * All address words use the full 21 information bits
-			 * d₀–d₂₀ as address data (§3.8.2).  Address type is
-			 * determined by the word value range (Table 3.8.1-1).
-			 * Temporary Addresses are a specific 16-address range
-			 * (§3.8.2.3), not a flag bit. */
-			aw_raw = ph->words[page.addr_idx];
-			page.aw_base = aw_raw;
-			page.aw_type = flex_classify_addr_word(page.aw_base);
-			page.is_long = flex_addr_is_long(page.aw_base);
-
-			/* Build group tag for temp addresses */
-			if (page.aw_type == FLEX_ADDR_TEMPORARY)
-				snprintf(page.grp_tag, sizeof(page.grp_tag), ",G=%u",
-					 flex_temp_addr_slot(page.aw_base));
-			else
-				page.grp_tag[0] = '\0';
-
-			if (page.is_long) {
-				/* Long address: 2 address words, 2 vector words.
-				 * Set detection + inverse formula (§3.8.2.2). */
-				if (page.addr_idx + 1 >= voffset) {
-					LOGP_CHAN(DDSP, LOGL_NOTICE,
-						  "RX: Phase %c long addr[%d] truncated.\n",
-						  phase_name, page.addr_idx);
-					break;
-				}
-				if (ph->status[page.addr_idx + 1] == FLEX_WORD_UNCORRECTABLE ||
-				    ph->status[page.addr_idx + 1] == FLEX_WORD_NOT_RECEIVED) {
-					LOGP_CHAN(DDSP, LOGL_DEBUG,
-						  "RX: Phase %c long addr[%d] word2 uncorrectable.\n",
-						  phase_name, page.addr_idx);
-					page.addr_idx++;
-					vec_count += 2;
-					continue;
-				}
-				uint32_t aw2 = ph->words[page.addr_idx + 1];
-				page.capcode = flex_decode_long_address(page.aw_base, aw2);
-				page.addr_idx++;
-
-				if (page.capcode == 0) {
-					LOGP_CHAN(DDSP, LOGL_NOTICE,
-						  "RX: Phase %c long addr[%d,%d] aw=0x%05X,0x%05X invalid set.\n",
-						  phase_name, page.addr_idx - 1, page.addr_idx, page.aw_base, aw2);
-					vec_count += 2;
-					continue;
-				}
-			} else {
-				/* Single-word address: classify directly
-				 * by range (Table 3.8.1-1). */
-				page.capcode = flex_decode_short_address(page.aw_base);
-			}
-
-			/* Address logging */
-			if (page.is_long) {
-				LOGP_CHAN(DDSP, LOGL_DEBUG,
-					  "RX: Phase %c long addr[%d,%d] %s[%c] aw=0x%05X(%s),0x%05X(%s) -> cap=%" PRIu64 ".\n",
-					  phase_name, page.addr_idx - 1, page.addr_idx,
-					  flex_long_set_name(page.aw_base, ph->words[page.addr_idx]),
-					  flex_addr_type_flag(page.aw_type, 1),
-					  page.aw_base, flex_addr_type_name(page.aw_type),
-					  ph->words[page.addr_idx],
-					  flex_addr_type_name(flex_classify_addr_word(ph->words[page.addr_idx])),
-					  page.capcode);
-			} else if (flex_addr_is_special(page.aw_base)) {
-				if (page.aw_type == FLEX_ADDR_OPER_MSG) {
-					LOGP_CHAN(DDSP, LOGL_INFO,
-						  "RX: Phase %c addr[%d] %s/%s[%c] aw=0x%05X -> cap=%" PRIu64 ".\n",
-						  phase_name, page.addr_idx,
-						  flex_addr_type_name(page.aw_type),
-						  flex_oper_msg_subtype_name(page.aw_base),
-						  flex_addr_type_flag(page.aw_type, 0),
-						  page.aw_base, page.capcode);
-				} else if (page.aw_type == FLEX_ADDR_TEMPORARY) {
-					LOGP_CHAN(DDSP, LOGL_INFO,
-						  "RX: Phase %c addr[%d] %s[%c] slot=%u aw=0x%05X -> cap=%" PRIu64 " -- %s.\n",
-						  phase_name, page.addr_idx,
-						  flex_addr_type_name(page.aw_type),
-						  flex_addr_type_flag(page.aw_type, 0),
-						  flex_temp_addr_slot(page.aw_base),
-						  page.aw_base, page.capcode,
-						  flex_special_addr_detail(page.aw_base));
-				} else {
-					LOGP_CHAN(DDSP, LOGL_INFO,
-						  "RX: Phase %c addr[%d] %s[%c] aw=0x%05X -> cap=%" PRIu64 " -- %s.\n",
-						  phase_name, page.addr_idx,
-						  flex_addr_type_name(page.aw_type),
-						  flex_addr_type_flag(page.aw_type, 0),
-						  page.aw_base, page.capcode,
-						  flex_special_addr_detail(page.aw_base));
-				}
-			} else {
-				LOGP_CHAN(DDSP, LOGL_DEBUG,
-					  "RX: Phase %c addr[%d] %s[%c] aw=0x%05X -> cap=%" PRIu64 ".\n",
-					  phase_name, page.addr_idx,
-					  flex_addr_type_name(page.aw_type),
-					  flex_addr_type_flag(page.aw_type, 0),
-					  page.aw_base, page.capcode);
-			}
-
-			/* Tone-only address detection (§3.8.1(6)).
-			 *
-			 * Tone-only addresses sit at the end of AF with no
-			 * vector.  The pre-scan counted n_valid_vec_words:
-			 * consecutive BCH-clean vector slots from voffset
-			 * with passing §3.5.1 checksums.  Once vec_count
-			 * reaches that limit, all remaining addresses are
-			 * tone-only — no vector access, no vec_count
-			 * increment. */
-			if (vec_count >= n_valid_vec_words) {
-				if (page.capcode == 1) continue;  /* idle artifact */
-				/* printed only with --rx-tone-only: a vector word
-				 * lost to errors makes the addresses after it look
-				 * like these (false pages) */
-				LOGP_CHAN(DDSP, flex_rx_tone_only ? LOGL_NOTICE : LOGL_DEBUG,
-					  "RX: %dbps cycle=%u,frame=%u,phase=%c,baud=%d,fsk=%d,polarity=%s%s [%09" PRIu64 "] %c%c TON\n",
-					  bitrate,
-					  flex->rx.fiw_cycle, flex->rx.fiw_frame,
-					  phase_name,
-					  flex->rx.sync_baud,
-					  flex->rx.sync_levels,
-					  flex->rx.polarity ? "inverted" : "normal",
-					  page.grp_tag,
-					  page.capcode,
-					  flex_addr_type_flag(page.aw_type, page.is_long),
-					  page.prio_flag);
-				if (flex_rx_tone_only)
-					give_message(flex, page.capcode, "TON", NULL, 1, "%s", page.grp_tag);
-				continue;
-			}
-			vec_count += page.is_long ? 2 : 1;
-
-			/* Check vector word BCH status */
-			if (ph->status[page.vec_idx] == FLEX_WORD_UNCORRECTABLE ||
-			    ph->status[page.vec_idx] == FLEX_WORD_NOT_RECEIVED) {
-				LOGP_CHAN(DDSP, LOGL_DEBUG,
-					  "RX: Phase %c vec[%d] uncorrectable.\n",
-					  phase_name, page.vec_idx);
-				continue;
-			}
-			if (page.is_long && (page.vec_idx + 1 >= FLEX_WORDS_PER_FRAME ||
-			    ph->status[page.vec_idx + 1] == FLEX_WORD_UNCORRECTABLE ||
-			    ph->status[page.vec_idx + 1] == FLEX_WORD_NOT_RECEIVED)) {
-				LOGP_CHAN(DDSP, LOGL_DEBUG,
-					  "RX: Phase %c long vec[%d,%d] uncorrectable.\n",
-					  phase_name, page.vec_idx, page.vec_idx + 1);
-				continue;
-			}
-
-			flex_rx_decode_vector(flex, ph, phase_name, &page);
-		}
-
-		/* BIW101 system message vector at end of VF (§3.9.2).
-		 *
-		 * When BIW101 A=0000~0011 was seen, the last vector word
-		 * in VF is the system message vector.  It sits after all
-		 * normal address/vector pairs.  Decode it using a synthetic
-		 * capcode derived from the Operator Messaging Address range
-		 * (FLEX_ADDR_OPER_MSG_MIN + A-type), matching the audience
-		 * the BIW101 A-type selects.  The same vector at an address
-		 * before it has already led to the message. */
-		if (flex->rx.biw[pol].sysmsg_a_type >= 0) {
-			int sva = flex->rx.biw[pol].sysmsg_a_type;
-			int sv_idx = voffset + n_valid_vec_words - 1;
-			int same = 0, vi;
-			for (vi = voffset; vi < voffset + vec_count && vi < sv_idx; vi++)
-				same |= (ph->status[vi] != FLEX_WORD_UNCORRECTABLE && ph->words[vi] == ph->words[sv_idx]);
-			if (!same && sv_idx > voffset + vec_count - 1 &&
-			    sv_idx < FLEX_WORDS_PER_FRAME &&
-			    ph->status[sv_idx] != FLEX_WORD_UNCORRECTABLE &&
-			    ph->status[sv_idx] != FLEX_WORD_NOT_RECEIVED) {
-				page.capcode = (uint64_t)(FLEX_ADDR_OPER_MSG_MIN
-					- FLEX_SHORT_ADDR_OFFSET
-					+ (uint32_t)sva);
-				page.vec_idx = sv_idx;
-				page.is_long = 0;
-				page.prio_flag = ' ';
-				page.aw_type = FLEX_ADDR_OPER_MSG;
-				page.aw_base = FLEX_ADDR_OPER_MSG_MIN + (uint32_t)sva;
-				page.grp_tag[0] = '\0';
-				LOGP_CHAN(DDSP, LOGL_NOTICE,
-					  "RX: %dbps C%u/F%u phase=%c BIW101 %s"
-					  " sysmsg vector at VF[%d]"
-					  " -> synthetic cap=%" PRIu64 "\n",
-					  bitrate,
-					  flex->rx.fiw_cycle, flex->rx.fiw_frame,
-					  phase_name,
-					  flex_biw_sysinfo_a_name((uint32_t)sva),
-					  sv_idx, page.capcode);
-				flex->rx.biw[pol].sysmsg_a_type = -1;
-				flex_rx_decode_vector(flex, ph, phase_name, &page);
-			}
-		}
-
-		} /* end block scope for addr_idx/vec_count */
+	/* Block information word 1 (STD-43A 3.7.1): address words with priority, and where the addresses and vectors start */
+	biw = ph->words[0];
+	prio = (biw >> FLEX_BIW1_PRIO_SHIFT) & FLEX_BIW1_PRIO_MASK;
+	voffset = (biw >> FLEX_BIW1_VSTART_SHIFT) & FLEX_BIW1_VSTART_MASK;
+	aoffset = ((biw >> FLEX_BIW1_ASTART_SHIFT) & FLEX_BIW1_ASTART_MASK) + 1;
+	LOGP_CHAN(DDSP, LOGL_DEBUG,
+		  "RX: Phase %c BIW1=0x%05X aoffset=%d voffset=%d prio=%d carry=%d collapse=%d (%d pages).\n",
+		  phase_name, biw, aoffset, voffset, prio,
+		  (biw >> FLEX_BIW1_CARRY_SHIFT) & FLEX_BIW1_CARRY_MASK,
+		  (biw >> FLEX_BIW1_COLLAPSE_SHIFT) & FLEX_BIW1_COLLAPSE_MASK,
+		  voffset - aoffset);
+	if (voffset < aoffset || voffset >= FLEX_WORDS_PER_FRAME) {
+		LOGP_CHAN(DDSP, LOGL_NOTICE,
+			  "RX: Phase %c invalid BIW offsets (aoffset=%d voffset=%d).\n",
+			  phase_name, aoffset, voffset);
+		return;
 	}
+
+	flex_rx_decode_biws(flex, ph, phase_name, aoffset);
+
+	/* An idle frame has only block information */
+	if (voffset == aoffset && flex->rx.biw[flex->rx.polarity].sysmsg_a_type < 0) {
+		LOGP_CHAN(DDSP, LOGL_DEBUG, "RX: Phase %c no addresses (voffset==aoffset=%d).\n", phase_name, voffset);
+		return;
+	}
+	flex_rx_decode_addresses(flex, ph, phase_name, aoffset, voffset, prio);
 }
 
 /* The repeat interval of multiple transmission: the TD collapse cycle of the frame information word, or else the system collapse
