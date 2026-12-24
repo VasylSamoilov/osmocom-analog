@@ -2109,6 +2109,28 @@ static int gsc_read_data(const uint8_t *bits, int *pos, int total_bits, gsc_rx_m
 	return 0;
 }
 
+/* Check the activation code of a voice page at *pos: 28 bits comma, the code, 1 bit and the inverted code; *pos = the bit after
+ * them, from which the 2 s alert time counts */
+static void gsc_read_activation(const uint8_t *bits, int *pos, gsc_rx_msg_t *msg)
+{
+	uint32_t codeword;
+	uint16_t value;
+
+	*pos += 28;
+	codeword = read_dup_golay(bits, pos);
+	if (decode_golay(codeword, &value) < 0 || value != activation_code) {
+		LOGP(DGOLAY, LOGL_NOTICE, "Activation code not valid.\n");
+		msg->error_count++;
+	}
+	*pos += 1;
+	codeword = read_dup_golay(bits, pos);
+	if (decode_golay(codeword ^ 0x7fffff, &value) < 0 || value != activation_code) {
+		LOGP(DGOLAY, LOGL_NOTICE, "Inverted activation code not valid.\n");
+		msg->error_count++;
+	}
+	msg->voice_ac_end = *pos;
+}
+
 static int decode_batch_pass(gsc_t *gsc, gsc_rx_msg_t *msg, int force)
 {
 	const uint8_t *bits = gsc->rx_bit;
@@ -2629,61 +2651,8 @@ address:
 			return -1;
 	}
 
-	/* ================================================================
-	 * Stage 6: ACTIVATION CODE (VOICE)
-	 *
-	 * Encoder: golay = calc_golay(activation_code)
-	 *          queue_comma(gsc, 28, golay & 1)
-	 *          queue_dup(gsc, golay, 23)
-	 *          golay ^= 0x7fffff
-	 *          queue_bit(gsc, (golay & 1) ^ 1)
-	 *          queue_dup(gsc, golay, 23)
-	 *
-	 * Layout: 28 + 46 + 1 + 46 = 121 bits
-	 * ================================================================ */
-
 	if (detected_type == TYPE_VOICE) {
-		if (pos + comma_len + dup_bits + 1 + dup_bits > total_bits) {
-			LOGP(DGOLAY, LOGL_NOTICE, "Not enough bits for activation code.\n");
-			msg->error_count++;
-		} else {
-			/* Skip 28-bit comma */
-			pos += comma_len;
-
-			/* Read and verify activation code (2563) */
-			codeword = read_dup_golay(bits, &pos);
-			rc = decode_golay(codeword, &decoded_value);
-			if (rc < 0) {
-				LOGP(DGOLAY, LOGL_NOTICE, "Activation code: Golay decode failed.\n");
-				msg->error_count++;
-			} else if (decoded_value != activation_code) {
-				LOGP(DGOLAY, LOGL_NOTICE, "Activation code: expected %u, got %u.\n",
-					(unsigned)activation_code, decoded_value);
-				msg->error_count++;
-			} else {
-				LOGP(DGOLAY, LOGL_INFO, "Activation code verified (value %u).\n",
-					(unsigned)activation_code);
-			}
-
-			/* Skip 1-bit inverted comma */
-			pos += 1;
-
-			/* Read and verify complement */
-			codeword = read_dup_golay(bits, &pos);
-			rc = decode_golay(codeword ^ 0x7fffff, &decoded_value);
-			if (rc < 0) {
-				LOGP(DGOLAY, LOGL_NOTICE, "Activation code: complement decode failed.\n");
-				msg->error_count++;
-			} else if (decoded_value != activation_code) {
-				LOGP(DGOLAY, LOGL_NOTICE, "Activation code: complement = %u, expected %u.\n",
-					decoded_value, (unsigned)activation_code);
-				msg->error_count++;
-			}
-			/* the 2 s alert time counts from here */
-			msg->voice_ac_end = pos;
-		}
-
-		msg->type = TYPE_VOICE;
+		gsc_read_activation(bits, &pos, msg);
 		LOGP(DGOLAY, LOGL_INFO, "Voice message detected for address '%s'.\n", msg->address);
 	}
 
@@ -3112,22 +3081,8 @@ address:
 						return -1;
 				}
 
-				/* Voice: decode activation code */
-				if (bm_detected_type == TYPE_VOICE) {
-					if (batch_pos + comma_len + dup_bits + 1 + dup_bits > total_bits && !force)
-						return -1;
-					if (batch_pos + comma_len + dup_bits + 1 + dup_bits <= total_bits) {
-						batch_pos += comma_len;
-						codeword = read_dup_golay(bits, &batch_pos);
-						rc = decode_golay(codeword, &decoded_value);
-						if (rc < 0 || decoded_value != activation_code)
-							batch_msg.error_count++;
-						batch_pos += 1; /* skip inverted comma */
-						codeword = read_dup_golay(bits, &batch_pos);
-						/* skip complement verification for brevity */
-					}
-					batch_msg.type = TYPE_VOICE;
-				}
+				if (bm_detected_type == TYPE_VOICE)
+					gsc_read_activation(bits, &batch_pos, &batch_msg);
 
 				/* Tone-only: the address alone, a comma after it is skipped
 				 * as long as it lasts (up to 968 bits) */
