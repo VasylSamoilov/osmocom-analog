@@ -6107,17 +6107,10 @@ again:
 	return NULL;
 }
 
-transaction_t *amps_tx_frame_fvc(amps_t *amps)
+/* FVC, orders to the mobile station in a call: power, capability, audit, parameter update.
+ * Returns 1 if the state of the transaction is one of them; *send is set if a message is to be sent. */
+static int fvc_tx_station_order(amps_t *amps, transaction_t *trans, transaction_t **send)
 {
-	transaction_t *trans = amps->trans_list;
-
-	trans = amps->trans_list;
-	if (!trans)
-		return NULL;
-
-	if (fvc_order_hold(amps, trans))
-		return NULL;
-
 	switch (trans->state) {
 	case TRANS_CALL_CHANGE_POWER:
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Change Power to Level %d\n", trans->current_vmac);
@@ -6128,26 +6121,14 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 		trans->ordq = trans->current_vmac; /* Power Level (0-7) */
 		trans->order = 11; /* Order 11 = Change Power */
 		trans_new_state(trans, TRANS_CALL_CHANGE_POWER_SEND);
-		return trans;
+		*send = trans;
+		return 1;
 	case TRANS_CALL_CHANGE_POWER_SEND:
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Change Power sent\n");
 		fvc_order_done(amps, trans);
 		/* Grace period: do not adjust power again until the mobile has settled on the new level */
 		trans->vmac_grace_count = 75; /* SAT measurements (66.7 ms each, ~5 s) without power adjustment */
-		return NULL;
-	case TRANS_CALL_FLASH_INFO:
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Flash With Info order (ORDQ %d)\n", trans->info_ordq);
-		trans->chan = 0;
-		trans->msg_type = 0;
-		trans->ordq = trans->info_ordq;	/* 0 characters; 1 CRI, 2 TCI (flashcri / flashtci) */
-		trans->order = 18;  /* Flash With Info */
-		trans_new_state(trans, TRANS_CALL_FLASH_INFO_SEND);
-		return trans;
-	case TRANS_CALL_FLASH_INFO_SEND:
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Flash With Info sent\n");
-		trans->info_ordq = 0;
-		fvc_order_done(amps, trans);
-		return NULL;
+		return 1;
 	case TRANS_CALL_PCI_QUERY:
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Protocol Capability Indicator order (Order=26, ORDQ=4)\n");
 		trans->chan = 0;
@@ -6155,13 +6136,14 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 		trans->ordq = 4;    /* ORDQ for PCI */
 		trans->order = 26;  /* Protocol Capability Indicator */
 		trans_new_state(trans, TRANS_CALL_PCI_QUERY_SEND);
-		return trans;
+		*send = trans;
+		return 1;
 	case TRANS_CALL_PCI_QUERY_SEND:
 		/* PCI Query sent - return to call immediately, response handled asynchronously in frame.c */
 		LOGP_CHAN(DAMPS, LOGL_INFO, "PCI Query sent, returning to call (response handled asynchronously)\n");
 		trans_new_state(trans, TRANS_CALL);
 		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
-		return NULL;
+		return 1;
 	case TRANS_CALL_AUDIT:
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Audit order\n");
 		trans->chan = 0;
@@ -6169,7 +6151,8 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 		trans->ordq = 0;    /* ORDQ=0 for Audit */
 		trans->order = 7;   /* Audit Order */
 		trans_new_state(trans, TRANS_CALL_AUDIT_SEND);
-		return trans;
+		*send = trans;
+		return 1;
 	case TRANS_CALL_AUDIT_SEND:
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Audit Order sent\n");
 		fvc_order_done(amps, trans);
@@ -6182,7 +6165,7 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 				flash_test.burst_until = 0.0;
 			}
 		}
-		return NULL;
+		return 1;
 	case TRANS_CALL_PARAM_UPDATE:
 		/* Parameter Update Order (Order 15, ORDQ=0) on FVC.
 		 * TIA/EIA-553-A 2.3.12.1.3: the mobile increments its Call History
@@ -6196,47 +6179,37 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 		trans->ordq = 0;    /* ORDQ=0 for Parameter Update */
 		trans->order = 15;  /* 01111 = Parameter Update (ORDQ=0) / Serial Number (ORDQ=1) */
 		trans_new_state(trans, TRANS_CALL_PARAM_UPDATE_SEND);
-		return trans;
+		*send = trans;
+		return 1;
 	case TRANS_CALL_PARAM_UPDATE_SEND:
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Parameter Update Order sent\n");
 		trans_new_state(trans, TRANS_CALL);
 		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
-		return NULL;
-	case TRANS_CALL_RELEASE:
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Release order (Order 3, ORDQ=%d) to mobile station\n", trans->ordq);
-		trans_new_state(trans, TRANS_CALL_RELEASE_SEND);
-		return trans;
-	case TRANS_CALL_RELEASE_SEND:
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Release order sent (Order 3, ORDQ=%d), continue sending\n", trans->ordq);
-		return trans;
-	case TRANS_CALL_REORDER:
-		/* Reorder (Order 4, ORDQ=0) - fast busy tone
-		 * Requirements: 5.1, 5.2, 5.3
-		 * No confirmation expected from mobile
-		 */
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Reorder order (Order 4, ORDQ=0)\n");
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* FVC, orders in a call for the user or the features of the phone: Flash With Info, message waiting, local control, DTMF off.
+ * Returns 1 if the state of the transaction is one of them; *send is set if a message is to be sent. */
+static int fvc_tx_feature_order(amps_t *amps, transaction_t *trans, transaction_t **send)
+{
+	switch (trans->state) {
+	case TRANS_CALL_FLASH_INFO:
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Flash With Info order (ORDQ %d)\n", trans->info_ordq);
 		trans->chan = 0;
 		trans->msg_type = 0;
-		trans->ordq = 0;    /* ORDQ=0 for Reorder */
-		trans->order = 4;   /* Order 4 = Reorder */
-		trans_new_state(trans, TRANS_CALL_REORDER_SEND);
-		return trans;
-	case TRANS_CALL_REORDER_SEND:
-		/* Reorder sent - per TIA/EIA-553-A Section 2.6.3.8:
-		 * "If the access is an origination: Reorder: The mobile station shall
-		 * enter the Serving-System Determination Task"
-		 *
-		 * This means the mobile automatically returns to idle after receiving
-		 * Reorder. NO RELEASE ORDER IS NEEDED. The base station should clean
-		 * up the transaction and go idle.
-		 *
-		 * Note: Reorder is only valid during call setup (TRANS_CALL_MO_ASSIGN_CONFIRM).
-		 * If sent during active call (TRANS_CALL), it has no effect on the mobile.
-		 */
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Reorder order sent - mobile will return to idle automatically (no Release needed)\n");
-		destroy_transaction(trans);
-		amps_go_idle(amps);
-		return NULL;
+		trans->ordq = trans->info_ordq;	/* 0 characters; 1 CRI, 2 TCI (flashcri / flashtci) */
+		trans->order = 18;  /* Flash With Info */
+		trans_new_state(trans, TRANS_CALL_FLASH_INFO_SEND);
+		*send = trans;
+		return 1;
+	case TRANS_CALL_FLASH_INFO_SEND:
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Flash With Info sent\n");
+		trans->info_ordq = 0;
+		fvc_order_done(amps, trans);
+		return 1;
 	case TRANS_CALL_MWI:
 		/* Message Waiting (Order 5) - voicemail/SMS/fax indicator
 		 * Requirements: 6.1, 6.2, 6.3, 6.4
@@ -6248,7 +6221,8 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 		trans->chan = 0;
 		trans->order = 5;   /* Order 5 = Message Waiting */
 		trans_new_state(trans, TRANS_CALL_MWI_SEND);
-		return trans;
+		*send = trans;
+		return 1;
 	case TRANS_CALL_MWI_SEND:
 		/* MWI sent - return to the state we were in before MWI
 		 * Per TIA/EIA-553-A:
@@ -6257,62 +6231,63 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 		 */
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Message Waiting order sent, back to %s\n", trans_short_state_name(trans_task_state(trans)));
 		fvc_order_done(amps, trans);
-		return NULL;
-	case TRANS_CALL_STOP_ALERT:
-		/* Stop Alert (Order 6, ORDQ=0) - stop ringing
-		 * Requirements: 7.1, 7.2, 7.3, 7.4
-		 * No confirmation expected from mobile
-		 * Channel is NOT torn down - mobile remains on channel
-		 */
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Stop Alert order (Order 6, ORDQ=0)\n");
-		trans->chan = 0;
-		trans->msg_type = 0;
-		trans->ordq = 0;    /* ORDQ=0 for Stop Alert */
-		trans->order = 6;   /* Order 6 = Stop Alert */
-		trans_new_state(trans, TRANS_CALL_STOP_ALERT_SEND);
-		return trans;
-	case TRANS_CALL_STOP_ALERT_SEND:
-		/* "Stop alert: The mobile station confirms the order by a change in the SAT, ST status from
-		 * (1,1) to (1,0). The base station shall then enter the Waiting for Order Task." (TIA/EIA-553-A
-		 * 3.6.4.3.2, p.84). Until then SAT only, no speech: the call is not answered. */
-		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_SILENCE_TX, 0);
-		if (trans->order_confirmed) {
-			trans->order_confirmed = 0;
-			LOGP_CHAN(DAMPS, LOGL_INFO, "Stop Alert order sent and already confirmed, Waiting for Order.\n");
-			trans_new_state(trans, TRANS_CALL_WAIT_ORDER);
-			return NULL;
-		}
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Stop Alert order sent, waiting for the confirmation (ST off).\n");
-		trans_new_state(trans, TRANS_CALL_STOP_ALERT_CONFIRM);
-		return NULL;
-	case TRANS_CALL_INTERCEPT:
-		/* Intercept (Order 9, ORDQ=0) - number cannot be completed
-		 * Requirements: 10.1, 10.2, 10.3
+		return 1;
+	case TRANS_CALL_LOCAL_CONTROL:
+		/* Local Control (Order 30, ORDQ=0) - vendor-specific action
+		 * Requirements: 19.1, 19.2, 19.3
 		 * No confirmation expected from mobile
 		 */
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Intercept order (Order 9, ORDQ=0)\n");
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Local Control order (Order 30, code=%d)\n", trans->msg_type);
+		trans->chan = 0;
+		/* trans->msg_type already set to local control code */
+		trans->ordq = 0;    /* ORDQ=0 for Local Control */
+		trans->order = 30;  /* Order 30 = Local Control */
+		trans_new_state(trans, TRANS_CALL_LOCAL_CONTROL_SEND);
+		*send = trans;
+		return 1;
+	case TRANS_CALL_LOCAL_CONTROL_SEND:
+		/* Local Control sent - return to call state (no confirmation expected)
+		 * Per TIA/EIA-553-A: Local Control is vendor-specific, no standard response
+		 */
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Local Control order sent\n");
+		trans_new_state(trans, TRANS_CALL);
+		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
+		return 1;
+	case TRANS_CALL_DISABLE_DTMF:
+		/* Disable DTMF (Order 22, ORDQ=0) - mute mobile's DTMF generator
+		 * Per TIA/EIA-553-A Section 2.6.4.4:
+		 * Mobile confirms with digital Order Confirmation message.
+		 * DTMF stays disabled until Called-Address Message is transmitted.
+		 */
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Disable DTMF order (Order 22, ORDQ=0)\n");
 		trans->chan = 0;
 		trans->msg_type = 0;
-		trans->ordq = 0;    /* ORDQ=0 for Intercept */
-		trans->order = 9;   /* Order 9 = Intercept */
-		trans_new_state(trans, TRANS_CALL_INTERCEPT_SEND);
-		return trans;
-	case TRANS_CALL_INTERCEPT_SEND:
-		/* Intercept sent - per TIA/EIA-553-A Section 2.6.3.8:
-		 * "If the access is an origination: Intercept: The mobile station shall
-		 * enter the Serving-System Determination Task"
-		 *
-		 * This means the mobile automatically returns to idle after receiving
-		 * Intercept. NO RELEASE ORDER IS NEEDED. The base station should clean
-		 * up the transaction and go idle.
-		 *
-		 * Note: Intercept is only valid during MO call setup (TRANS_CALL_MO_ASSIGN_CONFIRM).
-		 * It is NOT valid for MT calls or during active call (TRANS_CALL).
+		trans->ordq = 0;    /* ORDQ=0 for Disable DTMF */
+		trans->order = AMPS_ORDER_DISABLE_DTMF;  /* Order 22 = Disable DTMF (0b10110) */
+		assert(trans->order == AMPS_ORDER_DISABLE_DTMF && trans->order != AMPS_ORDER_MESSAGE_ENCRYPTION);
+		trans_new_state(trans, TRANS_CALL_DISABLE_DTMF_SEND);
+		*send = trans;
+		return 1;
+	case TRANS_CALL_DISABLE_DTMF_SEND:
+		/* Disable DTMF sent - wait for Order Confirmation
+		 * Per TIA/EIA-553-A: Mobile sends digital Order Confirmation on RVC.
+		 * Confirmation is logged in frame.c when received.
+		 * Return to call state - confirmation handled asynchronously.
 		 */
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Intercept order sent - mobile will return to idle automatically (no Release needed)\n");
-		destroy_transaction(trans);
-		amps_go_idle(amps);
-		return NULL;
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Disable DTMF order sent, waiting for confirmation\n");
+		trans_new_state(trans, TRANS_CALL);
+		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* FVC, orders that the mobile station answers with a message: its called address, its serial number.
+ * Returns 1 if the state of the transaction is one of them; *send is set if a message is to be sent. */
+static int fvc_tx_request(amps_t *amps, transaction_t *trans, transaction_t **send)
+{
+	switch (trans->state) {
 	case TRANS_CALL_DIGITS_REQUEST:
 		/* Send Called-Address (Order 8, ORDQ=0) - request dialed digits
 		 * Requirements: 9.1, 9.2, 9.3
@@ -6327,7 +6302,8 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 		trans->order = 8;   /* Order 8 = Send Called-Address */
 		o8_starts(amps, trans);
 		trans_new_state(trans, TRANS_CALL_DIGITS_REQUEST_SEND);
-		return trans;
+		*send = trans;
+		return 1;
 	case TRANS_CALL_DIGITS_REQUEST_SEND:
 		trans->o8_end = get_time();
 		/* the flash waits for its called address until an answer is due */
@@ -6347,28 +6323,7 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 		osmo_timer_schedule(&trans->timer, 5, 0);  /* 5 second timeout */
 		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
 		trans_new_state(trans, TRANS_CALL);  /* Return to call state, response handled asynchronously */
-		return NULL;
-	case TRANS_CALL_MAINTENANCE:
-		/* Maintenance (Order 10, ORDQ=0) - silent test
-		 * Requirements: 11.1, 11.2, 11.3, 11.4
-		 * Mobile confirms with ST but doesn't ring
-		 */
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Maintenance order (Order 10, ORDQ=0)\n");
-		trans->chan = 0;
-		trans->msg_type = 0;
-		trans->ordq = 0;    /* ORDQ=0 for Maintenance */
-		trans->order = 10;  /* Order 10 = Maintenance */
-		trans_new_state(trans, TRANS_CALL_MAINTENANCE_SEND);
-		return trans;
-	case TRANS_CALL_MAINTENANCE_SEND:
-		/* Maintenance sent - wait for ST confirmation
-		 * Per TIA/EIA-553-A: Mobile turns on ST for 500ms
-		 * ST confirmation handled in amps_rx_signaling_tone()
-		 */
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Maintenance order sent, waiting for ST confirmation\n");
-		osmo_timer_schedule(&trans->timer, ALERT_TO);
-		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_SILENCE_TX, 0);
-		return NULL;
+		return 1;
 	case TRANS_CALL_ESN_REQUEST:
 		/* Serial Number Request (Order 15, ORDQ=1) - request ESN
 		 * Per TIA/EIA-553-A Table 3.7.1-1:
@@ -6382,7 +6337,8 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 		/* trans->ordq already set to 1 by amps_serial_number_request() */
 		trans->order = 15;  /* Order 15 = Serial Number Request */
 		trans_new_state(trans, TRANS_CALL_ESN_REQUEST_SEND);
-		return trans;
+		*send = trans;
+		return 1;
 	case TRANS_CALL_ESN_REQUEST_SEND:
 		/* Serial Number Request sent - wait for response
 		 * Per TIA/EIA-553-A: Mobile responds with Serial Number Response
@@ -6393,79 +6349,94 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 		osmo_timer_schedule(&trans->timer, 5, 0);  /* 5 second timeout */
 		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
 		trans_new_state(trans, TRANS_CALL);  /* Return to call state, response handled asynchronously */
-		return NULL;
-	case TRANS_CALL_LOCAL_CONTROL:
-		/* Local Control (Order 30, ORDQ=0) - vendor-specific action
-		 * Requirements: 19.1, 19.2, 19.3
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* FVC, orders that end the call: release, reorder, intercept.
+ * Returns 1 if the state of the transaction is one of them; *send is set if a message is to be sent. */
+static int fvc_tx_call_end(amps_t *amps, transaction_t *trans, transaction_t **send)
+{
+	switch (trans->state) {
+	case TRANS_CALL_RELEASE:
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Release order (Order 3, ORDQ=%d) to mobile station\n", trans->ordq);
+		trans_new_state(trans, TRANS_CALL_RELEASE_SEND);
+		*send = trans;
+		return 1;
+	case TRANS_CALL_RELEASE_SEND:
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Release order sent (Order 3, ORDQ=%d), continue sending\n", trans->ordq);
+		*send = trans;
+		return 1;
+	case TRANS_CALL_REORDER:
+		/* Reorder (Order 4, ORDQ=0) - fast busy tone
+		 * Requirements: 5.1, 5.2, 5.3
 		 * No confirmation expected from mobile
 		 */
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Local Control order (Order 30, code=%d)\n", trans->msg_type);
-		trans->chan = 0;
-		/* trans->msg_type already set to local control code */
-		trans->ordq = 0;    /* ORDQ=0 for Local Control */
-		trans->order = 30;  /* Order 30 = Local Control */
-		trans_new_state(trans, TRANS_CALL_LOCAL_CONTROL_SEND);
-		return trans;
-	case TRANS_CALL_LOCAL_CONTROL_SEND:
-		/* Local Control sent - return to call state (no confirmation expected)
-		 * Per TIA/EIA-553-A: Local Control is vendor-specific, no standard response
-		 */
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Local Control order sent\n");
-		trans_new_state(trans, TRANS_CALL);
-		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
-		return NULL;
-	case TRANS_CALL_DISABLE_DTMF:
-		/* Disable DTMF (Order 22, ORDQ=0) - mute mobile's DTMF generator
-		 * Per TIA/EIA-553-A Section 2.6.4.4:
-		 * Mobile confirms with digital Order Confirmation message.
-		 * DTMF stays disabled until Called-Address Message is transmitted.
-		 */
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Disable DTMF order (Order 22, ORDQ=0)\n");
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Reorder order (Order 4, ORDQ=0)\n");
 		trans->chan = 0;
 		trans->msg_type = 0;
-		trans->ordq = 0;    /* ORDQ=0 for Disable DTMF */
-		trans->order = AMPS_ORDER_DISABLE_DTMF;  /* Order 22 = Disable DTMF (0b10110) */
-		assert(trans->order == AMPS_ORDER_DISABLE_DTMF && trans->order != AMPS_ORDER_MESSAGE_ENCRYPTION);
-		trans_new_state(trans, TRANS_CALL_DISABLE_DTMF_SEND);
-		return trans;
-	case TRANS_CALL_DISABLE_DTMF_SEND:
-		/* Disable DTMF sent - wait for Order Confirmation
-		 * Per TIA/EIA-553-A: Mobile sends digital Order Confirmation on RVC.
-		 * Confirmation is logged in frame.c when received.
-		 * Return to call state - confirmation handled asynchronously.
+		trans->ordq = 0;    /* ORDQ=0 for Reorder */
+		trans->order = 4;   /* Order 4 = Reorder */
+		trans_new_state(trans, TRANS_CALL_REORDER_SEND);
+		*send = trans;
+		return 1;
+	case TRANS_CALL_REORDER_SEND:
+		/* Reorder sent - per TIA/EIA-553-A Section 2.6.3.8:
+		 * "If the access is an origination: Reorder: The mobile station shall
+		 * enter the Serving-System Determination Task"
+		 *
+		 * This means the mobile automatically returns to idle after receiving
+		 * Reorder. NO RELEASE ORDER IS NEEDED. The base station should clean
+		 * up the transaction and go idle.
+		 *
+		 * Note: Reorder is only valid during call setup (TRANS_CALL_MO_ASSIGN_CONFIRM).
+		 * If sent during active call (TRANS_CALL), it has no effect on the mobile.
 		 */
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Disable DTMF order sent, waiting for confirmation\n");
-		trans_new_state(trans, TRANS_CALL);
-		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
-		return NULL;
-	case TRANS_CALL_HANDOFF:
-		/* Handoff message - transfer mobile to new voice channel
-		 * Per TIA/EIA-553-A Section 2.6.4.4:
-		 * Mobile responds with 50ms ST, then tunes to new channel
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Reorder order sent - mobile will return to idle automatically (no Release needed)\n");
+		destroy_transaction(trans);
+		amps_go_idle(amps);
+		return 1;
+	case TRANS_CALL_INTERCEPT:
+		/* Intercept (Order 9, ORDQ=0) - number cannot be completed
+		 * Requirements: 10.1, 10.2, 10.3
+		 * No confirmation expected from mobile
 		 */
-		LOGP_CHAN(DAMPS, LOGL_NOTICE, ">>> Handoff Step 1: Sending handoff message\n");
-		LOGP_CHAN(DAMPS, LOGL_INFO, "    Target channel: %d\n", trans->handoff_channel);
-		LOGP_CHAN(DAMPS, LOGL_INFO, "    PSCC (current SAT): %d\n", amps->sat);
-		LOGP_CHAN(DAMPS, LOGL_INFO, "    SCC (target SAT): %d\n", trans->handoff_scc);
-		LOGP_CHAN(DAMPS, LOGL_INFO, "    VMAC: %d\n", trans->current_vmac);
-		/* trans->chan already set to target channel (triggers Word1_B format) */
-		trans_new_state(trans, TRANS_CALL_HANDOFF_SEND);
-		return trans;
-	case TRANS_CALL_HANDOFF_SEND:
-		/* Handoff message sent - wait for ST confirmation (50ms)
-		 * Per TIA/EIA-553-A: Mobile sends 50ms ST before tuning to new channel
-		 * Extended timeout to 3s to account for SDR TX/RX latency
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Intercept order (Order 9, ORDQ=0)\n");
+		trans->chan = 0;
+		trans->msg_type = 0;
+		trans->ordq = 0;    /* ORDQ=0 for Intercept */
+		trans->order = 9;   /* Order 9 = Intercept */
+		trans_new_state(trans, TRANS_CALL_INTERCEPT_SEND);
+		*send = trans;
+		return 1;
+	case TRANS_CALL_INTERCEPT_SEND:
+		/* Intercept sent - per TIA/EIA-553-A Section 2.6.3.8:
+		 * "If the access is an origination: Intercept: The mobile station shall
+		 * enter the Serving-System Determination Task"
+		 *
+		 * This means the mobile automatically returns to idle after receiving
+		 * Intercept. NO RELEASE ORDER IS NEEDED. The base station should clean
+		 * up the transaction and go idle.
+		 *
+		 * Note: Intercept is only valid during MO call setup (TRANS_CALL_MO_ASSIGN_CONFIRM).
+		 * It is NOT valid for MT calls or during active call (TRANS_CALL).
 		 */
-		LOGP_CHAN(DAMPS, LOGL_NOTICE, ">>> Handoff Step 2: Message sent, waiting for ST (50ms)\n");
-		LOGP_CHAN(DAMPS, LOGL_INFO, "    Fast ST detection enabled (20ms window)\n");
-		LOGP_CHAN(DAMPS, LOGL_INFO, "    Timeout: 3 seconds (extended for SDR latency)\n");
-		osmo_timer_schedule(&trans->timer, 3, 0);  /* 3 second timeout for ST (extended for SDR latency) */
-		/* Reset fast ST detection state for clean detection */
-		amps->fast_st_detected = 0;
-		amps->fast_st_count = 0;
-		amps->fast_st_pos = 0;
-		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_SILENCE_TX, 0);
-		return NULL;
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Intercept order sent - mobile will return to idle automatically (no Release needed)\n");
+		destroy_transaction(trans);
+		amps_go_idle(amps);
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* FVC, orders of the Waiting for Order and Waiting for Answer tasks: alert, stop alert, maintenance.
+ * Returns 1 if the state of the transaction is one of them; *send is set if a message is to be sent. */
+static int fvc_tx_alert(amps_t *amps, transaction_t *trans, transaction_t **send)
+{
+	switch (trans->state) {
 	case TRANS_CALL_MT_ALERT:
 		trans->chan = 0;
 		trans->msg_type = 0;
@@ -6494,7 +6465,8 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 			trans->order = 1;
 		}
 		trans_new_state(trans, TRANS_CALL_MT_ALERT_SEND);
-		return trans;
+		*send = trans;
+		return 1;
 	case TRANS_CALL_MT_ALERT_SEND:
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Alerting was sent, continue waiting for ST or timeout\n");
 		osmo_timer_schedule(&trans->timer, ALERT_TO);
@@ -6507,8 +6479,57 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 			trans->pending_order = TRANS_NULL;
 			fvc_order_resume(amps, trans, order);
 		}
-		return NULL;
-	/* Silent Page: Maintenance order on FVC */
+		return 1;
+	case TRANS_CALL_STOP_ALERT:
+		/* Stop Alert (Order 6, ORDQ=0) - stop ringing
+		 * Requirements: 7.1, 7.2, 7.3, 7.4
+		 * No confirmation expected from mobile
+		 * Channel is NOT torn down - mobile remains on channel
+		 */
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Stop Alert order (Order 6, ORDQ=0)\n");
+		trans->chan = 0;
+		trans->msg_type = 0;
+		trans->ordq = 0;    /* ORDQ=0 for Stop Alert */
+		trans->order = 6;   /* Order 6 = Stop Alert */
+		trans_new_state(trans, TRANS_CALL_STOP_ALERT_SEND);
+		*send = trans;
+		return 1;
+	case TRANS_CALL_STOP_ALERT_SEND:
+		/* "Stop alert: The mobile station confirms the order by a change in the SAT, ST status from
+		 * (1,1) to (1,0). The base station shall then enter the Waiting for Order Task." (TIA/EIA-553-A
+		 * 3.6.4.3.2, p.84). Until then SAT only, no speech: the call is not answered. */
+		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_SILENCE_TX, 0);
+		if (trans->order_confirmed) {
+			trans->order_confirmed = 0;
+			LOGP_CHAN(DAMPS, LOGL_INFO, "Stop Alert order sent and already confirmed, Waiting for Order.\n");
+			trans_new_state(trans, TRANS_CALL_WAIT_ORDER);
+			return 1;
+		}
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Stop Alert order sent, waiting for the confirmation (ST off).\n");
+		trans_new_state(trans, TRANS_CALL_STOP_ALERT_CONFIRM);
+		return 1;
+	case TRANS_CALL_MAINTENANCE:
+		/* Maintenance (Order 10, ORDQ=0) - silent test
+		 * Requirements: 11.1, 11.2, 11.3, 11.4
+		 * Mobile confirms with ST but doesn't ring
+		 */
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Maintenance order (Order 10, ORDQ=0)\n");
+		trans->chan = 0;
+		trans->msg_type = 0;
+		trans->ordq = 0;    /* ORDQ=0 for Maintenance */
+		trans->order = 10;  /* Order 10 = Maintenance */
+		trans_new_state(trans, TRANS_CALL_MAINTENANCE_SEND);
+		*send = trans;
+		return 1;
+	case TRANS_CALL_MAINTENANCE_SEND:
+		/* Maintenance sent - wait for ST confirmation
+		 * Per TIA/EIA-553-A: Mobile turns on ST for 500ms
+		 * ST confirmation handled in amps_rx_signaling_tone()
+		 */
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Maintenance order sent, waiting for ST confirmation\n");
+		osmo_timer_schedule(&trans->timer, ALERT_TO);
+		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_SILENCE_TX, 0);
+		return 1;
 	case TRANS_SILENT_PAGE_MAINTENANCE:
 		/* Silent Page: Send Maintenance order (Order 10) instead of Alert
 		 * Per TIA/EIA-553-A Section 2.6.4.4:
@@ -6521,7 +6542,8 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 		trans->ordq = 0;    /* ORDQ=0 for Maintenance */
 		trans->order = 10;  /* Order 10 = Maintenance */
 		trans_new_state(trans, TRANS_SILENT_PAGE_MAINTENANCE_SEND);
-		return trans;
+		*send = trans;
+		return 1;
 	case TRANS_SILENT_PAGE_MAINTENANCE_SEND:
 		/* Silent Page: Maintenance sent - wait for ST confirmation
 		 * Per TIA/EIA-553-A: Mobile turns on ST for 500ms
@@ -6531,10 +6553,66 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Silent Page: Maintenance order sent, waiting for ST confirmation\n");
 		osmo_timer_schedule(&trans->timer, ALERT_TO);
 		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_SILENCE_TX, 0);
-		return NULL;
+		return 1;
 	default:
-		return NULL;
+		return 0;
 	}
+}
+
+/* FVC, the handoff to another voice channel.
+ * Returns 1 if the transaction is in a state of it; *send is set if a message is to be sent. */
+static int fvc_tx_handoff(amps_t *amps, transaction_t *trans, transaction_t **send)
+{
+	switch (trans->state) {
+	case TRANS_CALL_HANDOFF:
+		/* Handoff message - transfer mobile to new voice channel
+		 * Per TIA/EIA-553-A Section 2.6.4.4:
+		 * Mobile responds with 50ms ST, then tunes to new channel
+		 */
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, ">>> Handoff Step 1: Sending handoff message\n");
+		LOGP_CHAN(DAMPS, LOGL_INFO, "    Target channel: %d\n", trans->handoff_channel);
+		LOGP_CHAN(DAMPS, LOGL_INFO, "    PSCC (current SAT): %d\n", amps->sat);
+		LOGP_CHAN(DAMPS, LOGL_INFO, "    SCC (target SAT): %d\n", trans->handoff_scc);
+		LOGP_CHAN(DAMPS, LOGL_INFO, "    VMAC: %d\n", trans->current_vmac);
+		/* trans->chan already set to target channel (triggers Word1_B format) */
+		trans_new_state(trans, TRANS_CALL_HANDOFF_SEND);
+		*send = trans;
+		return 1;
+	case TRANS_CALL_HANDOFF_SEND:
+		/* Handoff message sent - wait for ST confirmation (50ms)
+		 * Per TIA/EIA-553-A: Mobile sends 50ms ST before tuning to new channel
+		 * Extended timeout to 3s to account for SDR TX/RX latency
+		 */
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, ">>> Handoff Step 2: Message sent, waiting for ST (50ms)\n");
+		LOGP_CHAN(DAMPS, LOGL_INFO, "    Fast ST detection enabled (20ms window)\n");
+		LOGP_CHAN(DAMPS, LOGL_INFO, "    Timeout: 3 seconds (extended for SDR latency)\n");
+		osmo_timer_schedule(&trans->timer, 3, 0);  /* 3 second timeout for ST (extended for SDR latency) */
+		/* Reset fast ST detection state for clean detection */
+		amps->fast_st_detected = 0;
+		amps->fast_st_count = 0;
+		amps->fast_st_pos = 0;
+		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_SILENCE_TX, 0);
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+transaction_t *amps_tx_frame_fvc(amps_t *amps)
+{
+	transaction_t *trans = amps->trans_list, *send = NULL;
+
+	if (!trans)
+		return NULL;
+
+	if (fvc_order_hold(amps, trans))
+		return NULL;
+
+	if (fvc_tx_station_order(amps, trans, &send) || fvc_tx_feature_order(amps, trans, &send) || fvc_tx_request(amps, trans, &send)
+	 || fvc_tx_call_end(amps, trans, &send) || fvc_tx_alert(amps, trans, &send) || fvc_tx_handoff(amps, trans, &send))
+		return send;
+
+	return NULL;
 }
 
 void dump_info(void) {}
