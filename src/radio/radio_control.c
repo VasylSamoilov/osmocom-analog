@@ -1,0 +1,801 @@
+/* A station on the program's control socket (radio_control.h) */
+
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <errno.h>
+#include <math.h>
+#include "../libsample/sample.h"
+#include "../libcontrol/control.h"
+#include "radio.h"
+#include "rds_tables.h"
+#include "signal_meter.h"
+#include "radio_control.h"
+
+#define COMPONENTS_MAX	(12 + 2 * SCA_MAX)
+
+typedef struct item {
+	control_component_t	c;
+	char			path[48];
+	radio_t			*radio;
+	const signal_meter_t	*meter;
+	int			sca;		/* index of the subcarrier */
+} item_t;
+
+static item_t items[RADIO_CONTROL_STATIONS * COMPONENTS_MAX];
+static int items_n;
+
+#define FIELD(struct_name, member, field_type, field_unit, field_help) \
+	{ .name = #member, .type = field_type, .offset = offsetof(struct_name, member), .unit = field_unit, .help = field_help }
+#define FIELD_ENUM(struct_name, member, field_choices, field_help) \
+	{ .name = #member, .type = CONTROL_ENUM, .offset = offsetof(struct_name, member), .choices = field_choices, .help = field_help }
+
+static radio_t *radio_of(void *obj)
+{
+	return ((item_t *)obj)->radio;
+}
+
+/*
+ * reception: receiver
+ */
+
+typedef struct receiver_cfg {
+	int	stereo, mono;
+	double	blend_stereo, blend_mono, blend_hf_mono, blend_attack, blend_release;
+	double	soft_mute;
+	int	afc;
+	double	afc_time, afc_max;
+} receiver_cfg_t;
+
+/* in the order of RX_STEREO_* */
+static const char *const stereo_modes[] = { "highblend", "stereo", "mono", "blend", NULL };
+
+#define RECEIVER_DOUBLE(member, minimum, maximum, setting_unit, setting_help) \
+	{ .name = #member, .type = SETTING_DOUBLE, .offset = offsetof(receiver_cfg_t, member), .min = minimum, .max = maximum, \
+	  .range = SETTING_REFUSE, .apply = SETTING_LIVE, .unit = setting_unit, .help = setting_help }
+
+static const setting_t receiver_settings[] = {
+	{ .name = "stereo", .type = SETTING_ENUM, .offset = offsetof(receiver_cfg_t, stereo), .choices = stereo_modes, .range = SETTING_REFUSE,
+	  .apply = SETTING_LIVE, .help = "stereo always, mono, or by the CNR: blend (all of the difference fades out), highblend (above 3 kHz first)" },
+	{ .name = "mono", .type = SETTING_BOOL, .offset = offsetof(receiver_cfg_t, mono), .range = SETTING_REFUSE, .apply = SETTING_LIVE,
+	  .help = "mono whatever the stereo mode is" },
+	RECEIVER_DOUBLE(blend_stereo, 0.0, 80.0, " dB", "full stereo from this CNR on"),
+	RECEIVER_DOUBLE(blend_mono, 0.0, 80.0, " dB", "mono below this CNR"),
+	RECEIVER_DOUBLE(blend_hf_mono, 0.0, 80.0, " dB", "no stereo above 3 kHz below this CNR"),
+	RECEIVER_DOUBLE(blend_attack, 0.01, 60.0, " s", "time constant toward mono"),
+	RECEIVER_DOUBLE(blend_release, 0.01, 60.0, " s", "time constant toward stereo"),
+	RECEIVER_DOUBLE(soft_mute, 0.0, 60.0, " dB", "the most that a weak signal's audio is turned down, 0: off"),
+	{ .name = "afc", .type = SETTING_BOOL, .offset = offsetof(receiver_cfg_t, afc), .range = SETTING_REFUSE, .apply = SETTING_LIVE,
+	  .help = "follow the frequency of the carrier" },
+	RECEIVER_DOUBLE(afc_time, 0.1, 10.0, " s", "time constant of the frequency measurement"),
+	RECEIVER_DOUBLE(afc_max, 100.0, 50000.0, " Hz", "the largest correction"),
+	{ .name = NULL }
+};
+
+static void receiver_get_cfg(void *obj, void *cfg)
+{
+	const radio_t *radio = radio_of(obj);
+	receiver_cfg_t *c = cfg;
+
+	c->stereo = radio->opts.rx_stereo_mode;
+	c->mono = radio->rx_forced_mono;
+	c->blend_stereo = radio->opts.rx_blend_stereo;
+	c->blend_mono = radio->opts.rx_blend_mono;
+	c->blend_hf_mono = radio->opts.rx_blend_hf_mono;
+	c->blend_attack = radio->opts.rx_blend_attack_s;
+	c->blend_release = radio->opts.rx_blend_release_s;
+	c->soft_mute = radio->rx_mute_on ? radio->opts.rx_soft_mute_db : 0.0;
+	c->afc = radio->afc.enabled;
+	c->afc_time = fmax(radio->afc.time_constant_s, 0.1);
+	c->afc_max = radio->afc.max_correction_hz;
+}
+
+static int receiver_apply(void *obj, const void *cfg, char *why, size_t len)
+{
+	radio_t *radio = radio_of(obj);
+	const receiver_cfg_t *c = cfg;
+	receiver_cfg_t old;
+
+	receiver_get_cfg(obj, &old);
+	if (!radio->stereo && (c->stereo != old.stereo || c->mono != old.mono)) {
+		snprintf(why, len, "the station is not received in stereo");
+		return -EINVAL;
+	}
+	if (c->blend_stereo <= c->blend_mono || c->blend_hf_mono < c->blend_mono || c->blend_hf_mono > c->blend_stereo) {
+		snprintf(why, len, "blend_stereo must be above blend_mono, and blend_hf_mono between them");
+		return -EINVAL;
+	}
+	if (c->afc && radio->opts.mpx_in) {
+		snprintf(why, len, "no AFC with a multiplex file, it needs the I/Q");
+		return -EINVAL;
+	}
+
+	radio_set_stereo_mode(radio, c->stereo);
+	if (c->mono != old.mono)
+		radio_set_forced_mono(radio, c->mono);
+	radio->opts.rx_blend_stereo = c->blend_stereo;
+	radio->opts.rx_blend_mono = c->blend_mono;
+	radio->opts.rx_blend_hf_mono = c->blend_hf_mono;
+	radio->opts.rx_blend_attack_s = c->blend_attack;
+	radio->opts.rx_blend_release_s = c->blend_release;
+	if (c->soft_mute != old.soft_mute) {
+		/* switched off, the depth stays for the key that switches it on again */
+		if (c->soft_mute > 0.0)
+			radio->opts.rx_soft_mute_db = c->soft_mute;
+		radio_set_soft_mute(radio, c->soft_mute > 0.0);
+	}
+	if (c->afc_time != old.afc_time) {
+		radio_afc_set_time_constant(radio, c->afc_time);
+		/* computed again from the time constant */
+		radio->afc.fll_alpha = 0.0;
+	}
+	if (c->afc_max != old.afc_max)
+		radio_afc_set_max_correction(radio, c->afc_max);
+	if (c->afc != old.afc)
+		radio_afc_enable(radio, c->afc);
+	return 0;
+}
+
+typedef struct receiver_status {
+	double	freq, level, snr, cnr;
+	int	pilot;
+	double	pilot_level, blend_low, blend_high, mute_gain, afc_error, afc_correction;
+} receiver_status_t;
+
+#define FIELD_FREQ	FIELD(receiver_status_t, freq, CONTROL_DOUBLE, "Hz", "of the station")
+#define FIELD_LEVEL	FIELD(receiver_status_t, level, CONTROL_DOUBLE, "dBFS", "of the I/Q that the receiver gets")
+#define FIELD_SNR	FIELD(receiver_status_t, snr, CONTROL_DOUBLE, "dB", "spectrum at the station above the noise beside it")
+
+static const control_field_t receiver_fields[] = {
+	FIELD_FREQ, FIELD_LEVEL, FIELD_SNR,
+	{ .name = NULL }
+};
+
+static const control_field_t receiver_fm_fields[] = {
+	FIELD_FREQ, FIELD_LEVEL, FIELD_SNR,
+	FIELD(receiver_status_t, cnr, CONTROL_DOUBLE, "dB", "carrier to noise in 200 kHz, from the demodulated signal"),
+	FIELD(receiver_status_t, pilot, CONTROL_BOOL, NULL, "stereo pilot found"),
+	FIELD(receiver_status_t, pilot_level, CONTROL_DOUBLE, "%", "of the rated deviation"),
+	FIELD(receiver_status_t, blend_low, CONTROL_DOUBLE, "%", "stereo below 3 kHz"),
+	FIELD(receiver_status_t, blend_high, CONTROL_DOUBLE, "%", "stereo above 3 kHz"),
+	FIELD(receiver_status_t, mute_gain, CONTROL_DOUBLE, "dB", "of the soft mute"),
+	FIELD(receiver_status_t, afc_error, CONTROL_DOUBLE, "Hz", "offset of the carrier that the AFC measures"),
+	FIELD(receiver_status_t, afc_correction, CONTROL_DOUBLE, "Hz", "taken off by the AFC"),
+	{ .name = NULL }
+};
+
+static double meter_value(double value)
+{
+	return (value > SIGNAL_METER_NO_VALUE) ? value : NAN;
+}
+
+static void receiver_get_status(void *obj, void *status)
+{
+	const item_t *item = obj;
+	const radio_t *radio = item->radio;
+	receiver_status_t *s = status;
+	int stereo = radio->stereo && radio->rx_pilot_locked && !radio->rx_forced_mono;
+
+	s->freq = radio->frequency_p ? *radio->frequency_p : radio->frequency;
+	s->level = s->snr = s->cnr = s->afc_error = s->afc_correction = NAN;
+	if (item->meter) {
+		s->level = meter_value(signal_meter_get_raw_dbfs(item->meter));
+		if (isfinite(meter_value(signal_meter_get_noise_floor(item->meter))))
+			s->snr = signal_meter_get_snr(item->meter);
+	}
+	if (radio->modulation != MODULATION_FM)
+		return;
+	if (radio->rx_cnr.valid)
+		s->cnr = radio->rx_cnr.cnr_db;
+	s->pilot = radio->rx_pilot_locked;
+	s->pilot_level = radio->rx_pilot_mag_avg * 100.0;
+	s->blend_low = stereo ? radio->rx_blend_lo * 100.0 : 0.0;
+	s->blend_high = stereo ? radio->rx_blend_hi * 100.0 : 0.0;
+	s->mute_gain = 20.0 * log10(radio->rx_mute_gain);
+	if (radio->afc.enabled) {
+		s->afc_error = radio->afc.freq_error_hz;
+		s->afc_correction = radio->afc.correction_hz;
+	}
+}
+
+/*
+ * reception: CTCSS / DCS
+ */
+
+static const char *const subaud_modes[] = { "off", "ctcss", "dcs", "any", NULL };
+static const char *const subaud_senses[] = { "a", "b", NULL };
+
+typedef struct tone_rx_status {
+	int		open_now;
+	double		heard_tone;
+	char		heard_code[8];
+	int		heard_sense;
+	double		heard_level, tone_error;
+	unsigned long	opens, bursts, turnoffs;
+} tone_rx_status_t;
+
+static const control_field_t tone_rx_fields[] = {
+	FIELD(tone_rx_status_t, open_now, CONTROL_BOOL, NULL, "the audio passes"),
+	FIELD(tone_rx_status_t, heard_tone, CONTROL_DOUBLE, "Hz", "CTCSS tone received now"),
+	FIELD(tone_rx_status_t, heard_code, CONTROL_STRING, NULL, "DCS code received now, octal"),
+	FIELD_ENUM(tone_rx_status_t, heard_sense, subaud_senses, "sense of this code"),
+	FIELD(tone_rx_status_t, heard_level, CONTROL_DOUBLE, "Hz", "deviation of the tone or code"),
+	FIELD(tone_rx_status_t, tone_error, CONTROL_DOUBLE, "%", "offset of the tone from its frequency"),
+	FIELD(tone_rx_status_t, opens, CONTROL_ULONG, NULL, "times opened"),
+	FIELD(tone_rx_status_t, bursts, CONTROL_ULONG, NULL, "reverse bursts received"),
+	FIELD(tone_rx_status_t, turnoffs, CONTROL_ULONG, NULL, "turn-off codes received"),
+	{ .name = NULL }
+};
+
+static void tone_rx_get_cfg(void *obj, void *cfg)
+{
+	subaud_dec_get_cfg(&radio_of(obj)->rx_subaud, cfg);
+}
+
+static int tone_rx_apply(void *obj, const void *cfg, char *why, size_t len)
+{
+	const char *bad = NULL;
+	int rc = subaud_dec_cfg_check(cfg, &bad);
+
+	if (rc < 0) {
+		snprintf(why, len, "%s is not valid", bad);
+		return rc;
+	}
+	return subaud_dec_apply(&radio_of(obj)->rx_subaud, cfg);
+}
+
+static void tone_rx_get_status(void *obj, void *status)
+{
+	tone_rx_status_t *s = status;
+	subaud_dec_status_t d;
+
+	subaud_dec_get_status(&radio_of(obj)->rx_subaud, &d);
+	s->open_now = d.open;
+	s->heard_tone = (d.heard_hz > 0.0) ? d.heard_hz : NAN;
+	s->heard_sense = -1;
+	if (d.heard_code >= 0) {
+		snprintf(s->heard_code, sizeof(s->heard_code), "%03o", d.heard_code & 0777);
+		s->heard_sense = d.heard_sense;
+	}
+	s->heard_level = (d.level_hz > 0.0) ? d.level_hz : NAN;
+	s->tone_error = (d.heard_hz > 0.0) ? d.freq_err * 100.0 : NAN;
+	s->opens = d.opens;
+	s->bursts = d.bursts;
+	s->turnoffs = d.turnoffs;
+}
+
+static int tone_rx_reset_counters(void *obj, const void __attribute__((unused)) *args, json_out_t __attribute__((unused)) *result,
+				  char __attribute__((unused)) *why, size_t __attribute__((unused)) len)
+{
+	subaud_dec_reset_counters(&radio_of(obj)->rx_subaud);
+	return 0;
+}
+
+#define RESET_COUNTERS(function)	{ .name = "reset_counters", .help = "the counters start at zero again", .run = function }
+
+static const control_action_t tone_rx_actions[] = { RESET_COUNTERS(tone_rx_reset_counters), { .name = NULL } };
+
+/*
+ * reception: squelch
+ */
+
+typedef struct squelch_status {
+	int		open_now;
+	double		quality;
+	unsigned long	opens;
+} squelch_status_t;
+
+#define SQUELCH_FIELDS(quality_name, quality_help) { \
+	FIELD(squelch_status_t, open_now, CONTROL_BOOL, NULL, "the audio passes"), \
+	{ .name = quality_name, .type = CONTROL_DOUBLE, .offset = offsetof(squelch_status_t, quality), .unit = "dB", .help = quality_help }, \
+	FIELD(squelch_status_t, opens, CONTROL_ULONG, NULL, "times opened"), \
+	{ .name = NULL } }
+
+static const control_field_t squelch_fm_fields[] = SQUELCH_FIELDS("sinad", "estimate from the noise above the audio");
+static const control_field_t squelch_am_fields[] = SQUELCH_FIELDS("cnr", "carrier to noise in the channel");
+
+static void squelch_fm_get_cfg(void *obj, void *cfg)
+{
+	fmsql_get_cfg(&radio_of(obj)->rx_sql, cfg);
+}
+
+static int squelch_fm_apply(void *obj, const void *cfg, char *why, size_t len)
+{
+	return radio_rx_squelch_apply(radio_of(obj), cfg, why, len);
+}
+
+static void squelch_fm_get_status(void *obj, void *status)
+{
+	const radio_t *radio = radio_of(obj);
+	squelch_status_t *s = status;
+	fmsql_status_t f;
+
+	fmsql_get_status(&radio->rx_sql, &f);
+	s->open_now = f.open || radio->rx_sql.cfg.mode == FMSQL_OFF;
+	s->quality = (radio->rx_sql.cfg.mode == FMSQL_OFF) ? NAN : f.sinad_db;
+	s->opens = f.opens;
+}
+
+static int squelch_fm_reset_counters(void *obj, const void __attribute__((unused)) *args, json_out_t __attribute__((unused)) *result,
+				     char __attribute__((unused)) *why, size_t __attribute__((unused)) len)
+{
+	fmsql_reset_counters(&radio_of(obj)->rx_sql);
+	return 0;
+}
+
+static void squelch_am_get_cfg(void *obj, void *cfg)
+{
+	amsql_get_cfg(&radio_of(obj)->rx_amsql, cfg);
+}
+
+static int squelch_am_apply(void *obj, const void *cfg, char *why, size_t len)
+{
+	return radio_rx_am_squelch_apply(radio_of(obj), cfg, why, len);
+}
+
+static void squelch_am_get_status(void *obj, void *status)
+{
+	const radio_t *radio = radio_of(obj);
+	squelch_status_t *s = status;
+	amsql_status_t a;
+
+	amsql_get_status(&radio->rx_amsql, &a);
+	s->open_now = a.open || radio->rx_amsql.cfg.mode == AMSQL_OFF;
+	s->quality = (radio->rx_amsql.cfg.mode == AMSQL_OFF) ? NAN : a.cnr_db;
+	s->opens = a.opens;
+}
+
+static int squelch_am_reset_counters(void *obj, const void __attribute__((unused)) *args, json_out_t __attribute__((unused)) *result,
+				     char __attribute__((unused)) *why, size_t __attribute__((unused)) len)
+{
+	amsql_reset_counters(&radio_of(obj)->rx_amsql);
+	return 0;
+}
+
+static const control_action_t squelch_fm_actions[] = { RESET_COUNTERS(squelch_fm_reset_counters), { .name = NULL } };
+static const control_action_t squelch_am_actions[] = { RESET_COUNTERS(squelch_am_reset_counters), { .name = NULL } };
+
+/*
+ * reception: a recording of each message
+ */
+
+static const control_field_t record_fields[] = {
+	FIELD(msgrec_status_t, recording, CONTROL_BOOL, NULL, "a message is being recorded"),
+	FIELD(msgrec_status_t, name, CONTROL_STRING, NULL, "file of this message or the last one, without extension"),
+	{ .name = "length", .type = CONTROL_DOUBLE, .offset = offsetof(msgrec_status_t, length_s), .unit = "s", .help = "of this message so far" },
+	{ .name = "directory", .type = CONTROL_STRING, .offset = offsetof(msgrec_status_t, dir), .help = "in use" },
+	FIELD(msgrec_status_t, messages, CONTROL_ULONG, NULL, "written"),
+	{ .name = "too_short", .type = CONTROL_ULONG, .offset = offsetof(msgrec_status_t, short_dropped), .help = "not kept, shorter than min" },
+	FIELD(msgrec_status_t, deleted, CONTROL_ULONG, NULL, "older ones, more than keep"),
+	FIELD(msgrec_status_t, errors, CONTROL_ULONG, NULL, "could not be written"),
+	{ .name = NULL }
+};
+
+static void record_get_cfg(void *obj, void *cfg)
+{
+	msgrec_get_cfg(&radio_of(obj)->rx_rec, cfg);
+}
+
+static int record_apply(void *obj, const void *cfg, char *why, size_t len)
+{
+	return radio_rx_record_apply(radio_of(obj), cfg, why, len);
+}
+
+static void record_get_status(void *obj, void *status)
+{
+	msgrec_get_status(&radio_of(obj)->rx_rec, status);
+}
+
+static int record_reset_counters(void *obj, const void __attribute__((unused)) *args, json_out_t __attribute__((unused)) *result,
+				 char __attribute__((unused)) *why, size_t __attribute__((unused)) len)
+{
+	msgrec_reset_counters(&radio_of(obj)->rx_rec);
+	return 0;
+}
+
+static const control_action_t record_actions[] = { RESET_COUNTERS(record_reset_counters), { .name = NULL } };
+
+/*
+ * reception: RDS
+ */
+
+typedef struct rds_status {
+	int	sync;
+	char	pi[8], ps[64], text[512];
+	int	pty, tp, ta;
+	double	errors;
+	int	groups;
+	long	blocks_ok, blocks_bad;
+} rds_status_t;
+
+static const control_field_t rds_fields[] = {
+	FIELD(rds_status_t, sync, CONTROL_BOOL, NULL, "blocks are being received"),
+	FIELD(rds_status_t, pi, CONTROL_STRING, NULL, "programme identification, hexadecimal"),
+	FIELD(rds_status_t, ps, CONTROL_STRING, NULL, "programme service name"),
+	FIELD(rds_status_t, text, CONTROL_STRING, NULL, "radio text"),
+	FIELD(rds_status_t, pty, CONTROL_INT, NULL, "programme type"),
+	FIELD(rds_status_t, tp, CONTROL_BOOL, NULL, "a programme with traffic announcements"),
+	FIELD(rds_status_t, ta, CONTROL_BOOL, NULL, "a traffic announcement now"),
+	FIELD(rds_status_t, errors, CONTROL_DOUBLE, "%", "blocks with errors, lately"),
+	FIELD(rds_status_t, groups, CONTROL_INT, NULL, "received"),
+	FIELD(rds_status_t, blocks_ok, CONTROL_LONG, NULL, NULL),
+	FIELD(rds_status_t, blocks_bad, CONTROL_LONG, NULL, NULL),
+	{ .name = NULL }
+};
+
+static void rds_get_status(void *obj, void *status)
+{
+	const rds_decoder_t *rds = &radio_of(obj)->rds_dec;
+	rds_status_t *s = status;
+
+	s->sync = rds->synced;
+	if (rds->blocks_ok > 0 && rds->pi)
+		snprintf(s->pi, sizeof(s->pi), "%04X", rds->pi);
+	if (rds->ps_segments)
+		rds_text_to_display((const uint8_t *)rds->ps, 8, s->ps, sizeof(s->ps));
+	/* a carriage return ends a text shorter than its groups */
+	if (rds->rt_display_version != 0xff)
+		rds_text_to_display((const uint8_t *)rds->rt, strcspn(rds->rt, "\r"), s->text, sizeof(s->text));
+	s->pty = rds->pty;
+	s->tp = rds->tp;
+	s->ta = rds->ta;
+	s->errors = rds->blocks_received ? rds->ber_percent : NAN;
+	s->groups = rds->groups_received;
+	s->blocks_ok = rds->blocks_ok;
+	s->blocks_bad = rds->blocks_bad;
+}
+
+/*
+ * SCA subcarriers, one table of settings for both directions
+ */
+
+static void sca_get_cfg(void *obj, void *cfg)
+{
+	const item_t *item = obj;
+
+	*(sca_cfg_t *)cfg = item->radio->opts.sca[item->sca];
+}
+
+static int sca_apply(void *obj, const void *cfg, char *why, size_t len)
+{
+	return radio_sca_apply(radio_of(obj), ((item_t *)obj)->sca, cfg, why, len);
+}
+
+static const control_field_t sca_rx_fields[] = {
+	{ .name = "offset", .type = CONTROL_DOUBLE, .offset = offsetof(sca_rx_status_t, disc_mean_hz), .unit = "Hz",
+	  .help = "mean of the discriminator, with the DC of the audio" },
+	{ .name = "deviation_rms", .type = CONTROL_DOUBLE, .offset = offsetof(sca_rx_status_t, disc_rms_hz), .unit = "Hz", .help = "last second" },
+	{ .name = "deviation_peak", .type = CONTROL_DOUBLE, .offset = offsetof(sca_rx_status_t, disc_peak_hz), .unit = "Hz", .help = "last second" },
+	{ .name = "level", .type = CONTROL_DOUBLE, .offset = offsetof(sca_rx_status_t, chan_level), .unit = "%",
+	  .help = "all that is in its channel, of the main deviation" },
+	{ .name = NULL }
+};
+
+static void sca_rx_status(void *obj, void *status)
+{
+	const item_t *item = obj;
+
+	sca_rx_get_status(&item->radio->sca[item->sca].rx, status);
+}
+
+static const control_field_t sca_tx_fields[] = {
+	{ .name = "peak", .type = CONTROL_DOUBLE, .offset = offsetof(sca_tx_status_t, peak), .help = "highest deviation sent, 1: the rated one" },
+	{ .name = "limited", .type = CONTROL_ULONG, .offset = offsetof(sca_tx_status_t, limited), .help = "audio samples turned down to the rated deviation" },
+	{ .name = "gain_min", .type = CONTROL_DOUBLE, .offset = offsetof(sca_tx_status_t, gain_min), .help = "the lowest gain of these" },
+	{ .name = NULL }
+};
+
+static void sca_tx_status(void *obj, void *status)
+{
+	const item_t *item = obj;
+
+	sca_tx_get_status(&item->radio->sca[item->sca].tx, status);
+}
+
+static int sca_tx_reset(void *obj, const void __attribute__((unused)) *args, json_out_t __attribute__((unused)) *result,
+			char __attribute__((unused)) *why, size_t __attribute__((unused)) len)
+{
+	radio_sca_reset_counters(radio_of(obj), ((item_t *)obj)->sca);
+	return 0;
+}
+
+static const control_action_t sca_tx_actions[] = { RESET_COUNTERS(sca_tx_reset), { .name = NULL } };
+
+/*
+ * transmission: CTCSS / DCS
+ */
+
+static const char *const tail_states[] = { "none", "sending", "done", NULL };
+
+typedef struct tone_tx_status {
+	int		sending, tail, pending, level_standard;
+	unsigned long	tails;
+} tone_tx_status_t;
+
+static const control_field_t tone_tx_fields[] = {
+	FIELD_ENUM(tone_tx_status_t, sending, subaud_modes, "what is sent now"),
+	FIELD(tone_tx_status_t, pending, CONTROL_BOOL, NULL, "a new code waits for the end of the word"),
+	FIELD_ENUM(tone_tx_status_t, tail, tail_states, "reverse burst or turn-off code"),
+	FIELD(tone_tx_status_t, tails, CONTROL_ULONG, NULL, "tails sent"),
+	FIELD(tone_tx_status_t, level_standard, CONTROL_BOOL, NULL, "the level is within the standard's range for the deviation"),
+	{ .name = NULL }
+};
+
+static void tone_tx_get_cfg(void *obj, void *cfg)
+{
+	subaud_enc_get_cfg(&radio_of(obj)->tx_subaud, cfg);
+}
+
+static int tone_tx_apply(void *obj, const void *cfg, char *why, size_t len)
+{
+	const char *bad = NULL;
+	int rc = subaud_enc_cfg_check(cfg, &bad);
+
+	if (rc < 0) {
+		snprintf(why, len, "%s is not valid", bad);
+		return rc;
+	}
+	return subaud_enc_apply(&radio_of(obj)->tx_subaud, cfg);
+}
+
+static void tone_tx_get_status(void *obj, void *status)
+{
+	tone_tx_status_t *s = status;
+	subaud_enc_status_t e;
+
+	subaud_enc_get_status(&radio_of(obj)->tx_subaud, &e);
+	s->sending = e.mode;
+	s->pending = e.pending;
+	s->tail = e.tail;
+	s->tails = e.tails;
+	s->level_standard = e.level_standard;
+}
+
+static int tone_tx_reset_counters(void *obj, const void __attribute__((unused)) *args, json_out_t __attribute__((unused)) *result,
+				  char __attribute__((unused)) *why, size_t __attribute__((unused)) len)
+{
+	subaud_enc_reset_counters(&radio_of(obj)->tx_subaud);
+	return 0;
+}
+
+static const control_action_t tone_tx_actions[] = { RESET_COUNTERS(tone_tx_reset_counters), { .name = NULL } };
+
+/*
+ * transmission: keying
+ */
+
+static const char *const keying_states[] = { "idle", "on", "tail", "gap", "always", NULL };
+static const char *const keying_sources[] = { "none", "live", "file", NULL };
+
+typedef struct keying_status {
+	int		state, carrier, source;
+	double		since, left, next;
+	char		file[TXCTL_NAME_MAX];
+	int		queued;
+	unsigned long	batches, files, trimmed, dropped;
+} keying_status_t;
+
+static const control_field_t keying_fields[] = {
+	FIELD_ENUM(keying_status_t, state, keying_states, NULL),
+	FIELD(keying_status_t, carrier, CONTROL_BOOL, NULL, "the transmitter is on"),
+	FIELD(keying_status_t, since, CONTROL_DOUBLE, "s", "the carrier is on, or off, for so long"),
+	FIELD_ENUM(keying_status_t, source, keying_sources, "of the audio"),
+	FIELD(keying_status_t, file, CONTROL_STRING, NULL, "being played"),
+	FIELD(keying_status_t, left, CONTROL_DOUBLE, "s", "of this batch"),
+	FIELD(keying_status_t, queued, CONTROL_INT, NULL, "items waiting"),
+	FIELD(keying_status_t, next, CONTROL_DOUBLE, "s", "until the next scheduled item"),
+	FIELD(keying_status_t, batches, CONTROL_ULONG, NULL, "sent"),
+	FIELD(keying_status_t, files, CONTROL_ULONG, NULL, "played"),
+	FIELD(keying_status_t, trimmed, CONTROL_ULONG, NULL, "files cut at the end of a batch"),
+	FIELD(keying_status_t, dropped, CONTROL_ULONG, NULL, "items not sent"),
+	{ .name = NULL }
+};
+
+static void keying_get_cfg(void *obj, void *cfg)
+{
+	txctl_get_cfg(&radio_of(obj)->txctl, cfg);
+}
+
+static int keying_apply(void *obj, const void *cfg, char *why, size_t len)
+{
+	return radio_tx_apply(radio_of(obj), cfg, why, len);
+}
+
+static void keying_get_status(void *obj, void *status)
+{
+	const radio_t *radio = radio_of(obj);
+	double rate = radio->signal_samplerate;
+	keying_status_t *s = status;
+	txctl_status_t t;
+
+	txctl_get_status(&radio->txctl, &t);
+	s->state = t.state;
+	s->carrier = t.keyed;
+	s->source = t.src;
+	s->since = (t.now - t.since) / rate;
+	s->left = (t.left >= 0) ? t.left / rate : NAN;
+	s->next = (t.next_at >= 0) ? (t.next_at - t.now) / rate : NAN;
+	snprintf(s->file, sizeof(s->file), "%s", t.file);
+	s->queued = t.queued;
+	s->batches = t.batches;
+	s->files = t.files;
+	s->trimmed = t.trimmed;
+	s->dropped = t.dropped;
+}
+
+typedef struct play_args {
+	char	when[64];
+	double	seconds;
+	char	file[TXCTL_NAME_MAX];
+} play_args_t;
+
+#define ARG_FILE(file_help) \
+	{ .name = "file", .type = SETTING_STRING, .offset = offsetof(play_args_t, file), .max = TXCTL_NAME_MAX, .range = SETTING_REFUSE, .help = file_help }
+
+static const setting_t play_settings[] = {
+	ARG_FILE("a WAV file"),
+	{ .name = NULL }
+};
+
+static const setting_t schedule_settings[] = {
+	{ .name = "when", .type = SETTING_STRING, .offset = offsetof(play_args_t, when), .max = sizeof(((play_args_t *)0)->when), .range = SETTING_REFUSE,
+	  .help = "+<seconds>, HH:MM[:SS], YYYY-MM-DDTHH:MM[:SS] or @<unix seconds>" },
+	{ .name = "seconds", .type = SETTING_DOUBLE, .offset = offsetof(play_args_t, seconds), .max = 86400.0, .range = SETTING_REFUSE,
+	  .unit = " s", .help = "how long; 0: as long as the file" },
+	ARG_FILE("a WAV file; empty: live audio"),
+	{ .name = NULL }
+};
+
+static int keying_key(void *obj, const void __attribute__((unused)) *args, json_out_t __attribute__((unused)) *result, char *why, size_t len)
+{
+	return radio_tx_key(radio_of(obj), 1, why, len);
+}
+
+static int keying_unkey(void *obj, const void __attribute__((unused)) *args, json_out_t __attribute__((unused)) *result, char *why, size_t len)
+{
+	return radio_tx_key(radio_of(obj), 0, why, len);
+}
+
+static int keying_play(void *obj, const void *args, json_out_t __attribute__((unused)) *result, char *why, size_t len)
+{
+	const play_args_t *a = args;
+
+	if (!a->file[0]) {
+		snprintf(why, len, "file is missing");
+		return -EINVAL;
+	}
+	return radio_tx_play(radio_of(obj), a->file, why, len);
+}
+
+static int keying_schedule(void *obj, const void *args, json_out_t __attribute__((unused)) *result, char *why, size_t len)
+{
+	const play_args_t *a = args;
+
+	return radio_tx_schedule(radio_of(obj), a->when, a->seconds, a->file[0] ? a->file : NULL, why, len);
+}
+
+static int keying_clear(void *obj, const void __attribute__((unused)) *args, json_out_t __attribute__((unused)) *result,
+			char __attribute__((unused)) *why, size_t __attribute__((unused)) len)
+{
+	int rc = txctl_clear(&radio_of(obj)->txctl);
+
+	return (rc < 0) ? rc : 0;
+}
+
+static int keying_reset_counters(void *obj, const void __attribute__((unused)) *args, json_out_t __attribute__((unused)) *result,
+				 char __attribute__((unused)) *why, size_t __attribute__((unused)) len)
+{
+	txctl_reset_counters(&radio_of(obj)->txctl);
+	return 0;
+}
+
+static const control_action_t keying_actions[] = {
+	{ .name = "key", .help = "send live audio for one batch from now", .run = keying_key },
+	{ .name = "unkey", .help = "end the batch now, also always=on", .run = keying_unkey },
+	{ .name = "play", .help = "send a file once", .args = play_settings, .args_size = sizeof(play_args_t), .run = keying_play },
+	{ .name = "schedule", .help = "send live audio or a file at a time", .args = schedule_settings, .args_size = sizeof(play_args_t), .run = keying_schedule },
+	{ .name = "clear", .help = "forget what waits; what is being sent goes on", .run = keying_clear },
+	RESET_COUNTERS(keying_reset_counters),
+	{ .name = NULL }
+};
+
+/*
+ * the components of a station
+ */
+
+#define SETTINGS(table, type, get, set) \
+	.settings = table, .cfg_size = sizeof(type), .get_cfg = get, .apply = set
+#define STATUS(table, type, get) \
+	.status = table, .status_size = sizeof(type), .get_status = get
+
+static const control_component_t receiver_fm = { .help = "FM receiver",
+	SETTINGS(receiver_settings, receiver_cfg_t, receiver_get_cfg, receiver_apply), STATUS(receiver_fm_fields, receiver_status_t, receiver_get_status) };
+static const control_component_t receiver_am = { .help = "AM receiver", STATUS(receiver_fields, receiver_status_t, receiver_get_status) };
+static const control_component_t tone_rx = { .help = "squelch by CTCSS tone or DCS code",
+	SETTINGS(subaud_dec_settings, subaud_dec_cfg_t, tone_rx_get_cfg, tone_rx_apply), STATUS(tone_rx_fields, tone_rx_status_t, tone_rx_get_status),
+	.actions = tone_rx_actions };
+static const control_component_t squelch_fm = { .help = "squelch by noise",
+	SETTINGS(fmsql_settings, fmsql_cfg_t, squelch_fm_get_cfg, squelch_fm_apply), STATUS(squelch_fm_fields, squelch_status_t, squelch_fm_get_status),
+	.actions = squelch_fm_actions };
+static const control_component_t squelch_am = { .help = "squelch by carrier",
+	SETTINGS(amsql_settings, amsql_cfg_t, squelch_am_get_cfg, squelch_am_apply), STATUS(squelch_am_fields, squelch_status_t, squelch_am_get_status),
+	.actions = squelch_am_actions };
+static const control_component_t record = { .help = "a recording of each received message",
+	SETTINGS(msgrec_settings, msgrec_cfg_t, record_get_cfg, record_apply), STATUS(record_fields, msgrec_status_t, record_get_status),
+	.actions = record_actions };
+static const control_component_t rds_rx = { .help = "RDS received", STATUS(rds_fields, rds_status_t, rds_get_status) };
+static const control_component_t sca_rx = { .help = "subcarrier received",
+	SETTINGS(sca_settings, sca_cfg_t, sca_get_cfg, sca_apply), STATUS(sca_rx_fields, sca_rx_status_t, sca_rx_status) };
+static const control_component_t keying = { .help = "when the transmitter is on",
+	SETTINGS(txctl_settings, txctl_cfg_t, keying_get_cfg, keying_apply), STATUS(keying_fields, keying_status_t, keying_get_status),
+	.actions = keying_actions };
+static const control_component_t tone_tx = { .help = "CTCSS tone or DCS code sent",
+	SETTINGS(subaud_enc_settings, subaud_enc_cfg_t, tone_tx_get_cfg, tone_tx_apply), STATUS(tone_tx_fields, tone_tx_status_t, tone_tx_get_status),
+	.actions = tone_tx_actions };
+static const control_component_t sca_tx = { .help = "subcarrier sent",
+	SETTINGS(sca_settings, sca_cfg_t, sca_get_cfg, sca_apply), STATUS(sca_tx_fields, sca_tx_status_t, sca_tx_status), .actions = sca_tx_actions };
+
+static int add(int n, radio_t *radio, const signal_meter_t *meter, const char *direction, const char *name, int sca, const control_component_t *component)
+{
+	item_t *item = &items[items_n];
+	int rc;
+
+	if (items_n == RADIO_CONTROL_STATIONS * COMPONENTS_MAX)
+		return -ENOMEM;
+	item->c = *component;
+	item->c.path = item->path;
+	item->c.obj = item;
+	item->radio = radio;
+	item->meter = meter;
+	item->sca = sca;
+	if (sca >= 0)
+		snprintf(item->path, sizeof(item->path), "sdr/%s/ch%d/%s%d", direction, n, name, sca);
+	else
+		snprintf(item->path, sizeof(item->path), "sdr/%s/ch%d/%s", direction, n, name);
+	rc = control_add(&item->c);
+	if (rc == 0)
+		items_n++;
+	return rc;
+}
+
+int radio_control_add(int n, radio_t *radio, const signal_meter_t *meter, int rx, int tx)
+{
+	int fm = radio->modulation == MODULATION_FM, rc = 0, i;
+
+	if (rx) {
+		rc = add(n, radio, meter, "rx", "receiver", -1, fm ? &receiver_fm : &receiver_am);
+		if (rc == 0 && radio->rx_sql_init)
+			rc = add(n, radio, meter, "rx", "squelch", -1, &squelch_fm);
+		if (rc == 0 && radio->rx_amsql_init)
+			rc = add(n, radio, meter, "rx", "squelch", -1, &squelch_am);
+		if (rc == 0 && fm)
+			rc = add(n, radio, meter, "rx", "subaudible", -1, &tone_rx);
+		if (rc == 0 && fm)
+			rc = add(n, radio, meter, "rx", "record", -1, &record);
+		if (rc == 0 && fm && (radio->rds || radio->rds2))
+			rc = add(n, radio, meter, "rx", "rds", -1, &rds_rx);
+		for (i = 0; i < radio->sca_n && rc == 0; i++) {
+			if (radio->sca[i].rx_on)
+				rc = add(n, radio, meter, "rx", "sca", i, &sca_rx);
+		}
+	}
+	if (tx) {
+		if (rc == 0)
+			rc = add(n, radio, meter, "tx", "keying", -1, &keying);
+		if (rc == 0 && fm)
+			rc = add(n, radio, meter, "tx", "subaudible", -1, &tone_tx);
+		for (i = 0; i < radio->sca_n && rc == 0; i++) {
+			if (radio->sca[i].tx_on)
+				rc = add(n, radio, meter, "tx", "sca", i, &sca_tx);
+		}
+	}
+	return rc;
+}
+
+void radio_control_remove(void)
+{
+	while (items_n)
+		control_remove(&items[--items_n].c);
+}

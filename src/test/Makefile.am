@@ -1193,3 +1193,57 @@ test_lte_cell_LDADD = \
 	$(top_builddir)/src/libsample/libsample.a \
 	$(top_builddir)/src/libfft/libfft.a \
 	-lm
+
+if HAVE_SDR
+noinst_PROGRAMS += test_radio_control
+CHECK_RUNS += test_radio_control
+
+test_radio_control_SOURCES = test_radio_control.c ../radio/radio.c ../radio/radio_control.c ../radio/signal_meter.c ../radio/audio_debug.c
+
+test_radio_control_CPPFLAGS = $(AM_CPPFLAGS) -DHAVE_SDR
+
+test_radio_control_LDADD = \
+	$(COMMON_LA) \
+	$(top_builddir)/src/radio/librds.a \
+	$(top_builddir)/src/libcalibrate/libcalibrate.a \
+	$(top_builddir)/src/libsubaudible/libsubaudible.a \
+	$(top_builddir)/src/libtxctl/libtxctl.a \
+	$(top_builddir)/src/libmsgrec/libmsgrec.a \
+	$(top_builddir)/src/libfmsql/libfmsql.a \
+	$(top_builddir)/src/libamsql/libamsql.a \
+	$(top_builddir)/src/libsca/libsca.a \
+	$(top_builddir)/src/libfmsql/libfmsql.a \
+	$(top_builddir)/src/libsettings/libsettings.a \
+	$(top_builddir)/src/libtime/libtime.a \
+	$(top_builddir)/src/libwave/libwave.a \
+	$(top_builddir)/src/libsample/libsample.a \
+	$(top_builddir)/src/libsdr/libsdr.a \
+	$(top_builddir)/src/libchannels/libchannels.a \
+	$(top_builddir)/src/libclipper/libclipper.a \
+	$(top_builddir)/src/libcompandor/libcompandor.a \
+	$(top_builddir)/src/libpll/libpll.a \
+	$(top_builddir)/src/libfm/libfm.a \
+	$(top_builddir)/src/libam/libam.a \
+	$(top_builddir)/src/libemphasis/libemphasis.a \
+	$(top_builddir)/src/libsamplerate/libsamplerate.a \
+	$(top_builddir)/src/libjitter/libjitter.a \
+	$(top_builddir)/src/libfilter/libfilter.a \
+	$(top_builddir)/src/libdisplay/libdisplay.a \
+	$(top_builddir)/src/libfft/libfft.a \
+	$(top_builddir)/src/libcontrol/libcontrol.a \
+	$(top_builddir)/src/libsettings/libsettings.a \
+	$(top_builddir)/src/liboptions/liboptions.a \
+	$(top_builddir)/src/liblogging/liblogging.a \
+	$(LIBOSMOCORE_LIBS) \
+	$(UHD_LIBS) \
+	$(SOAPY_LIBS) \
+	$(RPITX_LIBS) \
+	-lm
+
+if HAVE_ALSA
+test_radio_control_CPPFLAGS += -DHAVE_ALSA
+test_radio_control_LDADD += \
+	$(top_builddir)/src/libsound/libsound.a \
+	$(ALSA_LIBS)
+endif
+endif

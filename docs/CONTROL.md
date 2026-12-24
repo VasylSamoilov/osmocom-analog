@@ -4,9 +4,9 @@ A running program can be read and changed over a socket: its settings, what it m
 actions such as starting a measurement. `osmo-ctl` is the client for the command line and for
 scripts; the protocol is one JSON object per line, so any other client is easy to write.
 
-Programs with the socket: all networks and pagers, the time announcement, and `osmo-sdr-backend`.
-What they offer today is the SDR (addresses below `sdr`). The other programs, and the networks' own
-settings, follow.
+Programs with the socket: all networks and pagers, the time announcement, `osmoradio` and
+`osmo-sdr-backend`. All offer the SDR (addresses below `sdr`), `osmoradio` also its receivers and
+transmitters. The other programs, and the networks' own settings, follow.
 
 ## Using osmo-ctl
 
@@ -60,9 +60,24 @@ the device's settings, level, DC and clock are at the backend. `osmo-sdr-backend
 | `client/<name>/<n>` | a program on it: rate, channels and their frequencies, samples lost between the two |
 | `airtime/<Hz>` | a frequency that programs share: who has the air time, who waits and sends, seconds without a grant; `force_release` takes the air time from its holder |
 
+`osmoradio` puts each station below its channel; the first station is `ch0`:
+
+| component | what |
+|---|---|
+| `sdr/rx/ch<n>/receiver` | stereo mode and blend, soft mute, AFC; level, carrier to noise, pilot |
+| `sdr/rx/ch<n>/squelch` | the noise squelch (mono FM) or carrier squelch (AM) |
+| `sdr/rx/ch<n>/subaudible`, `sdr/tx/ch<n>/subaudible` | CTCSS tone or DCS code: what opens the receiver, what it hears, what is sent |
+| `sdr/rx/ch<n>/record` | a recording of each received message |
+| `sdr/rx/ch<n>/rds` | RDS received: PI, name, text, programme type, errors |
+| `sdr/rx/ch<n>/sca<k>`, `sdr/tx/ch<n>/sca<k>` | a subcarrier; its settings are the same ones on both sides |
+| `sdr/tx/ch<n>/keying` | when the transmitter is on; `key`, `unkey`, `play`, `schedule`, `clear` |
+
+    osmo-ctl osmoradio set sdr/rx/ch0/receiver.stereo mono
+    osmo-ctl osmoradio do sdr/tx/ch0/keying.play file=/home/me/message.wav
+
 `list` tells how a setting applies: `live` (while running), `reinit` (with a short gap) or `restart`
 (only by the command line at the start; a `set` is refused with `ENOTSUP`). The settings of the SDR
-are all `restart` at present.
+are all `restart` at present, those of the stations `live` or `reinit`.
 
 ## Protocol
 

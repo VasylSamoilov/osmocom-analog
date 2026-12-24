@@ -46,7 +46,10 @@ enum paging_signal;
 #include "../libsdr/sdr_file.h"
 #include "../liboptions/options.h"
 #include <osmocom/cc/misc.h>
+#include "../libcontrol/control.h"
+#include "../libsdr/sdr_control.h"
 #include "radio.h"
+#include "radio_control.h"
 #include "rds.h"
 #include "rds_protocol.h"
 #include "rds_tables.h"
@@ -254,6 +257,7 @@ int use_sdr = 0;
 int num_kanal = 1; /* only one channel used for debugging */
 int rt_prio = 0;
 int fast_math = 0;
+static const char *control_where_asked;	/* --control, NULL: the default */
 
 /* the multiplex as a file (one station): --mpx-in, --mpx-channel, --mpx-scale, --write-rx-mpx,
  * --write-tx-mpx, --mpx-rate */
@@ -913,6 +917,7 @@ static void print_help(const char *arg0)
 	printf("        The transmitted multiplex into a file (as the modulator takes it).\n");
 	printf("    --mpx-rate <Hz>\n");
 	printf("        The rate of those files (default the signal rate; 192000 is common).\n");
+	control_print_help();
 	printf("    --fast-math\n");
 	printf("        Use fast math approximation for slow CPU / ARM based systems.\n");
 	printf("    --channelizer-rate <rate>\n");
@@ -1045,6 +1050,7 @@ static void print_help(const char *arg0)
 #define OPT_WRITE_RX_MPX	1168
 #define OPT_WRITE_TX_MPX	1169
 #define OPT_MPX_RATE		1170
+#define OPT_CONTROL		1171
 
 /* The station kinds (the modulation) an option belongs to
  * (docs/RADIO-STATIONS.md): a default (config file, before the first -f)
@@ -1158,6 +1164,7 @@ static void add_options(void)
 	opt(OPT_WRITE_TX_MPX, "write-tx-mpx", 1, KIND_PROCESS);
 	opt(OPT_MPX_RATE, "mpx-rate", 1, KIND_PROCESS);
 	opt(OPT_FAST_MATH, "fast-math", 0, KIND_PROCESS);
+	opt(OPT_CONTROL, "control", 1, KIND_PROCESS);
 	opt(OPT_CHANNELIZER_RATE, "channelizer-rate", 1, KIND_ALL);
 	opt(OPT_LIMESDR, "limesdr", 0, KIND_PROCESS);
 	opt(OPT_LIMESDR_MINI, "limesdr-mini", 0, KIND_PROCESS);
@@ -1656,6 +1663,9 @@ static int handle_options(int short_option, int argi, char **argv)
 			fprintf(stderr, "--mpx-rate: 32000 .. 2000000 Hz\n");
 			return -EINVAL;
 		}
+		break;
+	case OPT_CONTROL:
+		control_where_asked = options_strdup(argv[argi]);
 		break;
 	case OPT_FAST_MATH:
 		fast_math = 1;
@@ -3511,6 +3521,16 @@ int main(int argc, char *argv[])
 	signal(SIGTERM, sighandler);
 	signal(SIGPIPE, sighandler);
 
+	if (sdr && sdr_control_add(sdr) < 0)
+		LOGP(DCONTROL, LOGL_ERROR, "The SDR is not on the control socket.\n");
+	for (si = 0; si < num_stations; si++) {
+		station_t *s = &stations[si];
+
+		if (radio_control_add(si, &s->radio, s->meter, s->rx, s->tx) < 0)
+			LOGP(DCONTROL, LOGL_ERROR, "Station %d is not on the control socket.\n", si + 1);
+	}
+	control_start("osmoradio", PACKAGE_VERSION, control_where_asked);
+
 	printf("Starting radio...\n");
 	for (si = 0; si < num_stations; si++) {
 		rc = radio_start(&stations[si].radio);
@@ -3550,6 +3570,8 @@ int main(int argc, char *argv[])
 			exit_rc = sdr_fatal();
 			break;
 		}
+
+		control_poll(control_time());
 
 		if (num_stations > 1) {
 			/* each station in turn; the SDR's RX status (raw ring,
@@ -3703,6 +3725,10 @@ error_start:
 		tcsetattr(0, TCSANOW, &term_orig);
 	
 error:
+	control_stop();
+	radio_control_remove();
+	sdr_control_remove();
+
 	/* reset real time prio */
 	if (rt_prio > 0) {
 		struct sched_param schedp;

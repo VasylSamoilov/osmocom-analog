@@ -1,0 +1,240 @@
+/* A station on the control socket: two radios, the transmitted signal of one received by the other,
+ * read and changed by a client */
+
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <stdbool.h>
+#include <string.h>
+#include <errno.h>
+#include <math.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include "../libsample/sample.h"
+#include "../liblogging/logging.h"
+#include "../libcontrol/control.h"
+#include "../radio/radio.h"
+#include "../radio/signal_meter.h"
+#include "../radio/radio_control.h"
+
+#define BLOCK_S	0.02
+
+/* no call control here */
+void osmo_cc_set_log_cat(int cc_log_cat);
+void osmo_cc_set_log_cat(int cc_log_cat) { (void)cc_log_cat; }
+
+sender_t *sender_head = NULL;
+int use_sdr = 0;
+int num_kanal = 1;
+int rt_prio = 0;
+int fast_math = 0;
+int quit = 0;
+sender_t *get_sender_by_empfangsfrequenz(double freq) { (void)freq; return NULL; }
+
+static radio_t tx, rx;
+static int rate, fails, fd = -1;
+static char path[64];
+
+static void check(int ok, const char *what)
+{
+	if (!ok)
+		fails++;
+	printf("%s  %s\n", ok ? "ok  " : "FAIL", what);
+}
+
+/* The answer to a request */
+static const char *ask(const char *request)
+{
+	static char text[65536];
+	static double now;
+	ssize_t n;
+	int i;
+
+	if (send(fd, request, strlen(request), MSG_NOSIGNAL) < 0 || send(fd, "\n", 1, MSG_NOSIGNAL) < 0)
+		return "";
+	for (i = 0; i < 3; i++)
+		control_poll(now += 1.0);
+	n = recv(fd, text, sizeof(text) - 1, MSG_DONTWAIT);
+	text[(n > 0) ? n : 0] = '\0';
+	return text;
+}
+
+static const char *set(const char *addr, const char *value)
+{
+	char request[256];
+
+	snprintf(request, sizeof(request), "{\"op\":\"set\",\"addr\":\"sdr/%s\",\"value\":%s}", addr, value);
+	return ask(request);
+}
+
+static const char *run(const char *addr, const char *args)
+{
+	char request[256];
+
+	snprintf(request, sizeof(request), "{\"op\":\"do\",\"addr\":\"sdr/%s\",\"args\":{%s}}", addr, args);
+	return ask(request);
+}
+
+/* The value of an address as JSON */
+static const char *get(const char *addr)
+{
+	static char value[128];
+	char request[256];
+	const char *answer, *p;
+	size_t len;
+
+	snprintf(request, sizeof(request), "{\"op\":\"get\",\"addr\":\"sdr/%s\"}", addr);
+	answer = ask(request);
+	p = strstr(answer, "\"value\":");
+	if (!p)
+		return "";
+	len = strcspn(p + 8, ",}\n");
+	snprintf(value, sizeof(value), "%.*s", (int)len, p + 8);
+	return value;
+}
+
+static int ok(const char *answer)
+{
+	return strstr(answer, "\"ok\":true") != NULL;
+}
+
+static int refused(const char *answer, const char *error)
+{
+	return strstr(answer, "\"ok\":false") && strstr(answer, error);
+}
+
+/* Send and receive for so long, with some noise */
+static void on_air(double seconds, double noise)
+{
+	static float iq[2 * 48000];
+	int num = rate * BLOCK_S, i, k, n;
+
+	for (i = 0; i < seconds / BLOCK_S; i++) {
+		n = radio_tx(&tx, iq, num);
+		if (n < 0) {
+			check(0, "radio_tx()");
+			return;
+		}
+		for (k = 0; k < 2 * n; k++)
+			iq[k] += noise * (2.0 * rand() / RAND_MAX - 1.0);
+		if (n > 0 && radio_rx(&rx, iq, n) < 0) {
+			check(0, "radio_rx()");
+			return;
+		}
+	}
+}
+
+static int start(int samplerate, double bandwidth, double deviation, int stereo)
+{
+	struct sockaddr_un a = { .sun_family = AF_UNIX };
+	radio_opts_t opts;
+
+	rate = samplerate;
+	radio_opts_init(&opts);
+	opts.tx = 1;
+	opts.rx = 0;
+	opts.tx_ctl.always = 1;
+	if (radio_init(&tx, rate * BLOCK_S, rate, 100e6, NULL, NULL, NULL, NULL, MODULATION_FM, bandwidth, deviation, 1.0, stereo ? 50.0 : 0.0, 1.0,
+		       stereo, stereo, 0, 0, 0, 0, 0, 0, &opts) < 0)
+		return -1;
+	opts.tx = 0;
+	opts.rx = 1;
+	if (radio_init(&rx, rate * BLOCK_S, rate, 100e6, NULL, "/dev/null", NULL, NULL, MODULATION_FM, bandwidth, deviation, 1.0, stereo ? 50.0 : 0.0, 1.0,
+		       stereo, stereo, 0, 0, 0, 0, 0, 0, &opts) < 0)
+		return -1;
+	if (radio_control_add(0, &tx, NULL, 0, 1) < 0 || radio_control_add(0, &rx, NULL, 1, 0) < 0)
+		return -1;
+	if (control_start("test", "1.0", path) < 0)
+		return -1;
+	fd = socket(AF_UNIX, SOCK_STREAM, 0);
+	strcpy(a.sun_path, path);
+	return connect(fd, (struct sockaddr *)&a, sizeof(a));
+}
+
+static void stop(void)
+{
+	close(fd);
+	control_stop();
+	radio_control_remove();
+	radio_exit(&tx);
+	radio_exit(&rx);
+}
+
+static void test_two_way(void)
+{
+	printf("Two-way radio:\n");
+	if (start(48000, 3000.0, 2500.0, 0) < 0) {
+		check(0, "start");
+		return;
+	}
+	check(refused(set("rx/ch0/record.on", "true"), "EINVAL"), "no recording without a squelch");
+	check(refused(set("rx/ch0/receiver.stereo", "\"mono\""), "EINVAL"), "no stereo mode without stereo");
+	check(ok(set("tx/ch0/subaudible.ctcss", "100")) && ok(set("tx/ch0/subaudible.mode", "\"ctcss\""))
+	   && ok(set("rx/ch0/subaudible.ctcss", "100")) && ok(set("rx/ch0/subaudible.mode", "\"ctcss\"")), "CTCSS 100 Hz on both sides");
+	on_air(1.0, 0.0);
+	check(!strcmp(get("tx/ch0/subaudible.sending"), "\"ctcss\"") && !strcmp(get("rx/ch0/subaudible.open_now"), "true"), "sent, and the receiver opens");
+	check(fabs(atof(get("rx/ch0/subaudible.heard_tone")) - 100.0) < 0.5, "the tone that is heard");
+	check(ok(set("rx/ch0/subaudible.ctcss", "123")), "the receiver waits for 123 Hz");
+	on_air(1.0, 0.0);
+	check(!strcmp(get("rx/ch0/subaudible.open_now"), "false"), "it stays closed");
+	check(atoi(get("rx/ch0/subaudible.opens")) > 0 && ok(run("rx/ch0/subaudible.reset_counters", "")) && !strcmp(get("rx/ch0/subaudible.opens"), "0"),
+	      "the counter, and its reset");
+	check(ok(set("rx/ch0/subaudible.mode", "\"off\"")) && ok(set("rx/ch0/squelch.mode", "\"noise\"")), "noise squelch instead");
+	on_air(1.0, 0.0);
+	check(!strcmp(get("rx/ch0/squelch.open_now"), "true") && atof(get("rx/ch0/squelch.sinad")) > 15.0, "open with a signal");
+	check(refused(set("rx/ch0/squelch.close", "20"), "EINVAL") && !strcmp(get("rx/ch0/squelch.close"), "7"), "close above open is refused, nothing changed");
+	check(ok(run("tx/ch0/keying.unkey", "")), "transmitter off");
+	on_air(1.0, 0.1);
+	check(!strcmp(get("tx/ch0/keying.carrier"), "false") && !strcmp(get("rx/ch0/squelch.open_now"), "false"), "no carrier, the squelch closes");
+	check(ok(run("tx/ch0/keying.key", "")), "transmitter on");
+	on_air(1.0, 0.0);
+	check(!strcmp(get("tx/ch0/keying.state"), "\"on\"") && !strcmp(get("rx/ch0/squelch.open_now"), "true"), "a batch, the squelch opens");
+	check(refused(run("tx/ch0/keying.play", ""), "EINVAL"), "play without a file is refused");
+	check(refused(run("tx/ch0/keying.play", "\"file\":\"/nonexistent.wav\""), "nonexistent.wav"), "play with a missing file is refused, with its name");
+	check(refused(run("tx/ch0/keying.schedule", "\"when\":\"soon\",\"seconds\":5"), "EINVAL"), "a time that is none is refused");
+	check(ok(run("tx/ch0/keying.schedule", "\"when\":\"+60\",\"seconds\":5")) && !strcmp(get("tx/ch0/keying.queued"), "1")
+	   && fabs(atof(get("tx/ch0/keying.next")) - 60.0) < 0.5, "live audio in 60 s waits");
+	check(ok(run("tx/ch0/keying.clear", "")) && !strcmp(get("tx/ch0/keying.queued"), "0"), "and is forgotten");
+	check(ok(set("rx/ch0/receiver.afc", "true")) && ok(set("rx/ch0/receiver.afc_time", "0.5")), "AFC on");
+	on_air(0.5, 0.0);
+	check(!strcmp(get("rx/ch0/receiver.afc"), "true") && strcmp(get("rx/ch0/receiver.afc_error"), "null"), "it measures");
+	stop();
+}
+
+static void test_broadcast(void)
+{
+	printf("Broadcast:\n");
+	if (start(480000, 15000.0, 75000.0, 1) < 0) {
+		check(0, "start");
+		return;
+	}
+	on_air(3.0, 0.0);
+	check(!strcmp(get("rx/ch0/receiver.pilot"), "true") && atof(get("rx/ch0/receiver.blend_low")) == 100.0, "pilot found, full stereo");
+	check(fabs(atof(get("rx/ch0/receiver.pilot_level")) - 10.0) < 0.5, "pilot level");
+	check(!strcmp(get("rx/ch0/rds.sync"), "true") && strlen(get("rx/ch0/rds.pi")) == 6, "RDS received");
+	check(ok(set("rx/ch0/receiver.mono", "true")), "forced to mono");
+	on_air(0.1, 0.0);
+	check(atof(get("rx/ch0/receiver.blend_low")) == 0.0 && !strcmp(get("rx/ch0/receiver.pilot"), "true"), "mono with a pilot");
+	check(refused(set("rx/ch0/receiver.blend_mono", "79"), "EINVAL"), "blend levels in the wrong order are refused");
+	check(ok(ask("{\"op\":\"set\",\"addr\":\"sdr/rx/ch0/receiver\",\"values\":{\"blend_mono\":30,\"blend_hf_mono\":35,\"blend_stereo\":40}}"))
+	   && !strcmp(get("rx/ch0/receiver.blend_hf_mono"), "35"), "all three in one change");
+	check(!strcmp(get("rx/ch0/receiver.soft_mute"), "20") && ok(set("rx/ch0/receiver.soft_mute", "0")) && !rx.rx_mute_on
+	   && ok(set("rx/ch0/receiver.soft_mute", "12")) && rx.rx_mute_on && rx.opts.rx_soft_mute_db == 12.0, "soft mute off, and on with 12 dB");
+	stop();
+}
+
+int main(void)
+{
+	logging_init();
+	fm_init(0);
+	am_init(0);
+	snprintf(path, sizeof(path), "./test_radio_control_%d.sock", (int)getpid());
+	test_two_way();
+	test_broadcast();
+	fm_exit();
+	am_exit();
+	printf("\n%s\n", fails ? "FAILED" : "all passed");
+	return fails ? 1 : 0;
+}
