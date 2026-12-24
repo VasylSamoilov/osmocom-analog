@@ -857,7 +857,7 @@ void echo_analysis_process_rx(echo_analysis_state_t *state, sample_t *samples, i
         
         /* Print debug info every 10 calls to see what's happening */
         if (rx_call_count % 10 == 0) {
-            printf("DEBUG RX: [%llu] call=%d, rx_buffer_pos=%d, rms=%.6f\n", 
+            LOGP(DECHO, LOGL_DEBUG, "RX: [%llu] call=%d, rx_buffer_pos=%d, rms=%.6f\n", 
                    (unsigned long long)now, rx_call_count, state->rx_buffer_pos, rms);
         }
         
@@ -925,7 +925,7 @@ void echo_analysis_process_rx(echo_analysis_state_t *state, sample_t *samples, i
                 pos = (pos + 1) % state->rx_buffer_size;
             }
             
-            printf("DEBUG: Correlating chirp %d (samples_since_tx=%d)...\n", i+1, samples_since_tx);
+            LOGP(DECHO, LOGL_DEBUG, "Correlating chirp %d (samples_since_tx=%d)...\n", i+1, samples_since_tx);
             
             /* Correlate to find delay */
             int delay_samples = correlate_chirp(state->chirp_reference, linear_buffer, 
