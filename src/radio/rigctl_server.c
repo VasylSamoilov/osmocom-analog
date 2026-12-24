@@ -18,6 +18,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <ctype.h>
 #include <string.h>
 #include <stdarg.h>
 #include <unistd.h>
@@ -266,12 +267,27 @@ static void client_init(rigctl_client_t *c)
 	rigctl_ring_init(&c->rx_ring);
 }
 
-static void client_close(rigctl_client_t *c)
+static void client_close(rigctl_server_t *srv, rigctl_client_t *c)
 {
 	if (c->fd != RIGCTL_FD_NONE) {
+		if (c->fd == srv->serial_fd)
+			srv->serial_fd = RIGCTL_FD_NONE;
 		close(c->fd);
 		c->fd = RIGCTL_FD_NONE;
 	}
+}
+
+/* A finite number and nothing after it; returns -1 for anything else */
+static int parse_number(const char *text, double *value)
+{
+	char *end;
+
+	*value = strtod(text, &end);
+	if (end == text || !isfinite(*value))
+		return -1;
+	while (isspace((unsigned char)*end))
+		end++;
+	return *end ? -1 : 0;
 }
 
 static int tx_write(rigctl_client_t *c, const char *data, int len)
@@ -477,8 +493,7 @@ static void cmd_set_freq(rigctl_server_t *srv, rigctl_client_t *c, const char *a
 		return;
 	}
 
-	user_freq = atof(arg);
-	if (!isfinite(user_freq) || user_freq <= 0) {
+	if (parse_number(arg, &user_freq) < 0 || user_freq <= 0) {
 		tx_write_str(c, "RPRT 1\n");
 		return;
 	}
@@ -618,8 +633,7 @@ static void cmd_set_level(rigctl_server_t *srv, rigctl_client_t *c,
 		return;
 	}
 
-	val = atof(arg2);
-	if (!isfinite(val)) {
+	if (parse_number(arg2, &val) < 0) {
 		tx_write_str(c, "RPRT 1\n");
 		return;
 	}
@@ -1000,14 +1014,15 @@ static void subaud_notice(const char *text)
 static void cmd_set_subaud(rigctl_server_t *srv, rigctl_client_t *c, int dcs, int rx, const char *arg)
 {
 	char list[96];
+	double value;
 	long v;
 	int rc;
 
-	if (!arg || !*arg || !srv->radio || srv->radio->modulation != MODULATION_FM) {
+	if (!arg || parse_number(arg, &value) < 0 || fabs(value) > 100000.0 || !srv->radio || srv->radio->modulation != MODULATION_FM) {
 		tx_write_str(c, "RPRT 1\n");
 		return;
 	}
-	v = strtol(arg, NULL, 10);
+	v = (long)value;
 	if (v <= 0)
 		snprintf(list, sizeof(list), "mode=off");
 	else if (dcs)
@@ -1128,8 +1143,7 @@ static void cmd_set_split_freq(rigctl_server_t *srv, rigctl_client_t *c, const c
 		return;
 	}
 
-	user_freq = atof(arg);
-	if (!isfinite(user_freq) || user_freq <= 0) {
+	if (parse_number(arg, &user_freq) < 0 || user_freq <= 0) {
 		tx_write_str(c, "RPRT 1\n");
 		return;
 	}
@@ -1485,7 +1499,9 @@ static void process_command(rigctl_server_t *srv, rigctl_client_t *c,
 	}
 	if (srv->radio && !strcmp(args[0], "\\tx_schedule")) {
 		/* <when> <seconds> [<file>] */
-		reply_rc(c, (nargs > 2) ? radio_tx_schedule(srv->radio, args[1], atof(args[2]), (nargs > 3) ? args[3] : NULL, NULL, 0) : -EINVAL);
+		double seconds;
+
+		reply_rc(c, (nargs > 2 && parse_number(args[2], &seconds) == 0) ? radio_tx_schedule(srv->radio, args[1], seconds, (nargs > 3) ? args[3] : NULL, NULL, 0) : -EINVAL);
 		return;
 	}
 	if (srv->radio && !strcmp(args[0], "\\tx_clear")) {
@@ -1608,7 +1624,7 @@ static void client_read(rigctl_server_t *srv, rigctl_client_t *c)
 		if (rc == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
 			LOGP(DRIGCTL, LOGL_NOTICE, "Rigctl client disconnected: %s:%d\n",
 			     c->client_ip, c->client_port);
-			client_close(c);
+			client_close(srv, c);
 		}
 		return;
 	}
@@ -1681,7 +1697,7 @@ static void client_write(rigctl_server_t *srv, rigctl_client_t *c)
 		if (errno != EAGAIN && errno != EWOULDBLOCK) {
 			LOGP(DRIGCTL, LOGL_NOTICE, "Rigctl client %s:%d write error: %s\n",
 			     c->client_ip, c->client_port, strerror(errno));
-			client_close(c);
+			client_close(srv, c);
 			return;
 		}
 		rc = 0;
@@ -1810,11 +1826,8 @@ void rigctl_server_cleanup(rigctl_server_t *srv)
 		return;
 
 	/* Close clients */
-	for (i = 0; i < RIGCTL_MAX_CLIENTS; i++) {
-		if (srv->clients[i].fd != RIGCTL_FD_NONE &&
-		    srv->clients[i].fd != srv->serial_fd)
-			client_close(&srv->clients[i]);
-	}
+	for (i = 0; i < RIGCTL_MAX_CLIENTS; i++)
+		client_close(srv, &srv->clients[i]);
 
 	/* Close listen socket */
 	if (srv->listen_fd != RIGCTL_FD_NONE) {
@@ -1908,7 +1921,7 @@ int rigctl_server_poll(rigctl_server_t *srv)
 		if (c->close_pending && rigctl_ring_used(&c->tx_ring) == 0) {
 			LOGP(DRIGCTL, LOGL_NOTICE, "Rigctl client disconnected (quit): %s:%d\n",
 			     c->client_ip, c->client_port);
-			client_close(c);
+			client_close(srv, c);
 			if (srv->ep.type == RIGCTL_EP_TCP)
 				srv->num_clients--;
 			continue;

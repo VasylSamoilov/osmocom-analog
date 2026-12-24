@@ -57,7 +57,7 @@ static void test_serial(void)
 	static rigctl_server_t srv;
 	rigctl_callbacks_t cb = { .set_rx_freq = tune };
 	char endpoint[128];
-	int terminal = posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK);
+	int terminal = posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK), other;
 
 	if (terminal < 0 || grantpt(terminal) || unlockpt(terminal)) {
 		check(0, "pseudo terminal");
@@ -74,9 +74,17 @@ static void test_serial(void)
 	check(!strcmp(ask(&srv, terminal, "F nan\n"), "RPRT 1\n") && tuned == 98e6, "nan refused as a frequency");
 	check(!strcmp(ask(&srv, terminal, "F inf\n"), "RPRT 1\n") && tuned == 98e6, "inf refused as a frequency");
 	check(!strcmp(ask(&srv, terminal, "L SQL nan\n"), "RPRT 1\n"), "nan refused as a level");
+	check(!strcmp(ask(&srv, terminal, "F 99000000.000000\n"), "RPRT 0\n") && tuned == 99e6, "frequency with decimals set");
+	check(!strcmp(ask(&srv, terminal, "F 98MHz\n"), "RPRT 1\n") && tuned == 99e6, "text after a frequency refused");
+	check(!strcmp(ask(&srv, terminal, "L SQL -50dB\n"), "RPRT 1\n") && srv.squelch_level == -150.0, "text after a level refused");
 	close(terminal);
 	rigctl_server_poll(&srv);
 	check(srv.clients[0].fd == RIGCTL_FD_NONE, "serial endpoint closed when the device is gone");
+	/* the next descriptor opened gets the number of the closed one */
+	other = open("/dev/null", O_RDONLY);
+	rigctl_server_cleanup(&srv);
+	check(fcntl(other, F_GETFD) >= 0, "another file stays open at the end");
+	close(other);
 }
 
 /* A client that reads late gets every byte of the answers, in order */
