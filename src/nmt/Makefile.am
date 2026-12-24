@@ -17,6 +17,7 @@ nmt_SOURCES = \
 	tx_limiter.c \
 	frame.c \
 	image.c \
+	nmt_control.c \
 	main.c
 nmt_LDADD = \
 	$(COMMON_LA) \

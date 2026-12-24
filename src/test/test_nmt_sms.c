@@ -1,15 +1,21 @@
-/* NMT base station: a short message to a MS. The MS's frames go through nmt_receive_frame(), the base
- * station's are taken by nmt_get_frame(). */
+/* NMT base station: short messages, message waiting indicators and orders to a MS, from the FIFO lines and
+ * the control socket. The MS's frames go through nmt_receive_frame(), the base station's are taken by
+ * nmt_get_frame(). */
 
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
 #include "../libtime/get_time.h"
 #include "../libmobile/cause.h"
+#include "../libcontrol/control.h"
 #include "../nmt/nmt.h"
+#include "../nmt/nmt_control.h"
 #include "../libmobile/main_mobile.h"
 #include "../nmt/frame.h"
 #include "../nmt/transaction.h"
@@ -36,6 +42,7 @@ static int failures;
 #define MS_NUMBER	"5123456"	/* country digit 5, number 123456 */
 
 static nmt_t *tc, *cc;
+static int fd;
 
 static void advance(double seconds)
 {
@@ -57,6 +64,152 @@ static void ms_frame(nmt_t *nmt, enum nmt_mt mt, uint32_t line_signal)
 	nmt_receive_frame(nmt, encode_frame(450, &frame, 0) + 26, 1.0, 1.0, 1);
 }
 
+static const char *ask(const char *request)
+{
+	static char text[65536];
+	static double now;
+	ssize_t n;
+	int i;
+
+	if (send(fd, request, strlen(request), 0) < 0 || send(fd, "\n", 1, 0) < 0)
+		return "";
+	for (i = 0; i < 3; i++)
+		control_poll(now += 1.0);
+	n = recv(fd, text, sizeof(text) - 1, MSG_DONTWAIT);
+	text[(n > 0) ? n : 0] = '\0';
+	return text;
+}
+
+static const char *run(const char *action, const char *args)
+{
+	char request[1000];
+
+	snprintf(request, sizeof(request), "{\"op\":\"do\",\"addr\":\"%s\",\"args\":{%s}}", action, args);
+	return ask(request);
+}
+
+static int is(const char *addr, const char *value)
+{
+	char request[120], expected[120];
+
+	snprintf(request, sizeof(request), "{\"op\":\"get\",\"addr\":\"%s\"}", addr);
+	snprintf(expected, sizeof(expected), "\"value\":%s}", value);
+	return strstr(ask(request), expected) != NULL;
+}
+
+static int ok(const char *answer)
+{
+	return strstr(answer, "\"ok\":true") != NULL;
+}
+
+/* one frame of both channels */
+static void frame_time(void)
+{
+	nmt_get_frame(cc);
+	if (tc->dsp_mode == DSP_MODE_FRAME)
+		nmt_get_frame(tc);
+	advance(0.14);
+}
+
+/* the MS answers the page, goes to the traffic channel and is connected without ringing; 0: it is not paged */
+static int ms_answers(void)
+{
+	int i;
+
+	ms_frame(cc, NMT_MESSAGE_10a, 0);
+	for (i = 0; i < 20 && tc->state != STATE_MT_IDENT; i++)
+		frame_time();
+	if (tc->state != STATE_MT_IDENT)
+		return 0;
+	frame_time();
+	ms_frame(tc, NMT_MESSAGE_10b, 0);
+	for (i = 0; i < 20 && tc->state != STATE_MT_AUTOANSWER; i++)
+		frame_time();
+	for (i = 0; i < 20 && tc->wait_autoanswer; i++)
+		frame_time();
+	frame_time();
+	ms_frame(tc, NMT_MESSAGE_13a, 0xccccc);
+	for (i = 0; i < 20 && tc->state != STATE_ACTIVE; i++)
+		frame_time();
+	return tc->state == STATE_ACTIVE;
+}
+
+/* the MS acknowledges the clearing */
+static void ms_clears(void)
+{
+	int i;
+
+	for (i = 0; i < 20 && tc->state != STATE_MT_RELEASE; i++)
+		frame_time();
+	frame_time();
+	ms_frame(tc, NMT_MESSAGE_13a, 0x11111);
+	for (i = 0; i < 40 && tc->state != STATE_IDLE; i++)
+		frame_time();
+}
+
+/* the MS in a conversation */
+static transaction_t *conversation(void)
+{
+	nmt_subscriber_t subscr;
+	transaction_t *trans;
+
+	memset(&subscr, 0, sizeof(subscr));
+	subscr.country = '5';
+	strcpy(subscr.number, "123456");
+	trans = create_transaction(&subscr);
+	trans->nmt = tc;
+	tc->trans = trans;
+	tc->state = STATE_ACTIVE;
+	tc->active_state = ACTIVE_STATE_VOICE;
+	nmt_set_dsp_mode(tc, DSP_MODE_AUDIO);
+	return trans;
+}
+
+static void test_indicators(void)
+{
+	transaction_t *trans;
+	int i;
+
+	printf("Message waiting indicators\n");
+	CHECK(strstr(run("nmt/mwi.set", "\"to\":\"5123456\""), "EINVAL"), "none given: refused, they cannot be reset");
+	CHECK(strstr(run("nmt/mwi.set", "\"to\":\"512345\",\"voice\":true"), "EINVAL")
+	   && strstr(run("nmt/mwi.set", "\"to\":\"51x3456\",\"voice\":true"), "EINVAL"), "not a number of 7 digits: refused");
+	CHECK(ok(run("nmt/mwi.set", "\"to\":\"5123456\",\"voice\":true,\"data\":true")), "voice mail and data");
+	trans = get_transaction_list();
+	CHECK(trans && trans->mwi_call && trans->mwi_flags == 0x12, "the MS is paged for them");
+	CHECK(strstr(run("nmt/mwi.set", "\"to\":\"5123456\",\"sms\":true"), "EBUSY"), "another one meanwhile: busy");
+	CHECK(ms_answers(), "the MS answers");
+	ms_clears();
+	CHECK(!get_transaction_list() && is("nmt/mwi.confirmed", "1") && is("nmt/mwi.failed", "0"), "sent and confirmed");
+	CHECK(ok(run("nmt/mwi.set", "\"to\":\"5123456\",\"voice\":true")), "once more, and the MS is off");
+	for (i = 0; i < 400 && get_transaction_list(); i++)
+		frame_time();
+	CHECK(!get_transaction_list() && is("nmt/mwi.confirmed", "1") && is("nmt/mwi.failed", "1"), "it has failed");
+	trans = conversation();
+	CHECK(ok(run("nmt/mwi.set", "\"to\":\"5123456\",\"fax\":true")) && trans->mwi_flags == 0x04 && tc->active_state == ACTIVE_STATE_MWI, "in a call: sent in it");
+	destroy_transaction(trans);
+}
+
+static void test_orders(void)
+{
+	transaction_t *trans;
+
+	printf("Power and move\n");
+	CHECK(strstr(run("nmt.power", "\"to\":\"5123456\",\"level\":2"), "ENOENT"), "power: no call");
+	CHECK(strstr(run("nmt.move", "\"to\":\"5123456\""), "ENOENT"), "move: no call");
+	trans = conversation();
+	CHECK(strstr(run("nmt.power", "\"to\":\"5123456\",\"level\":4"), "ERANGE"), "a level that is none");
+	CHECK(strstr(run("nmt.move", "\"to\":\"5123456\""), "EAGAIN"), "move: no other traffic channel");
+	CHECK(strstr(run("nmt.move", "\"to\":\"5123456\",\"channel\":202"), "EINVAL"), "move: the same channel");
+	CHECK(ok(run("nmt.power", "\"to\":\"5123456\",\"level\":2")) && trans->pending_power == 2 && tc->active_state == ACTIVE_STATE_POWER_CHANGE, "power 2 is ordered");
+	CHECK(strstr(run("nmt.power", "\"to\":\"5123456\",\"level\":3"), "EBUSY"), "another order meanwhile: busy");
+	destroy_transaction(trans);
+	trans = conversation();
+	deliver_power_change("5123456,3");
+	CHECK(trans->pending_power == 3, "the same from the FIFO");
+	destroy_transaction(trans);
+}
+
 /* the first letter of a message is the code 0 of the GSM alphabet */
 static void test_first_letter(void)
 {
@@ -74,6 +227,8 @@ static void test_first_letter(void)
 
 int main(void)
 {
+	struct sockaddr_un a = { .sun_family = AF_UNIX, .sun_path = "test_nmt_sms.sock" };
+
 	loglevel = LOGL_ERROR;
 	if (init_frame() < 0)
 		return 1;
@@ -96,7 +251,17 @@ int main(void)
 	cc = (nmt_t *)sender_head->next;
 	advance(0.0);
 
+	fd = socket(AF_UNIX, SOCK_STREAM, 0);
+	if (nmt_control_add() < 0 || control_start("test", "1", "./test_nmt_sms.sock") < 0 || connect(fd, (struct sockaddr *)&a, sizeof(a)) < 0)
+		return 1;
+
 	test_first_letter();
+	test_indicators();
+	test_orders();
+
+	close(fd);
+	control_stop();
+	nmt_control_remove();
 
 	if (failures) {
 		printf("%d check(s) failed\n", failures);

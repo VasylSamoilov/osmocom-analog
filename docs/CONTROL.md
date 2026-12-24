@@ -116,12 +116,15 @@ The networks and pagers show their channels, `nmt/ch0` for the first one of `nmt
 | `<pager>.page` | `ermes`, `flex` (program `flexpager`), `golay`, `pocsag`: send a message, the result `msg` is its number in the queue |
 | `sdr/tx/ch<n>/rds.page`, `sdr/tx/ch<n>/rds/queue` | `osmoradio --rds-paging`: the same for the RDS paging of a station; calls wait while its carrier is off |
 | `<pager>/queue`, `<pager>/queue/<n>` | how many messages wait and were sent; each one with its pager, state, transmissions and seconds until it is due; `cancel` |
+| `nmt.move`, `nmt.power` | the call of a phone goes on on another traffic channel (`channel`, 0: any free one); output power of a phone in a call (`level` 0 .. 3) |
+| `nmt/mwi` | `set`: message waiting indicators of a phone (`sms`, `voice`, `fax`, `email`, `data`), at once or in its call; how many were confirmed. The network can only set them, the phone resets them |
 | `<network>/subscribers` | networks whose phones tell their number (AMPS and TACS, B-Netz, C-Netz, IMTS, MPT 1327, NMT, Radiocom 2000): how many are known and registered, the file; `forget_all` |
 | `<network>/subscribers/<number>` | a phone that was heard: `registered`, `deregistered` (switched off), `seen` (it only called or answered), `gone` (C-Netz: no longer answers); other identities, channel, first and last time, its call; `forget` |
 
     osmo-ctl nmt watch nmt
     osmo-ctl pocsag do pocsag.page to=1234567B text="Call the office" repeat=1 interval=60
     osmo-ctl nmt do nmt/calls/3.release cause=31
+    osmo-ctl nmt do nmt/mwi.set to=5123456 voice=true
 
 The arguments of `page`: `to` (the pager), `type` and `text` (UTF-8; a character also by its code as
 `<0xNN>`, with POCSAG also by its name as `<LF>`); what else a system has shows

@@ -1356,6 +1356,7 @@ static int ms_transaction_free(nmt_subscriber_t *subscr, uint8_t *carried)
 	if (trans->nmt)
 		nmt_go_idle(trans->nmt);
 	cc_leave(trans);
+	trans->mwi_call = 0;
 	destroy_transaction(trans);
 	return 1;
 }
@@ -2311,6 +2312,7 @@ static void rx_mt_release(nmt_t *nmt, frame_t *frame)
 			 */
 			LOGP_CHAN(DNMT, LOGL_INFO, "MWI out-of-call delivery confirmed (release guard received).\n");
 			printf("MWI delivery confirmed!\n");
+			trans->mwi_confirmed = 1;
 		}
 		/* the clearing signal goes on to T', then the idle frames end it (tx_mt_release) */
 		osmo_timer_del(&nmt->timer);
@@ -4137,6 +4139,8 @@ inval:
  * Per NMT spec 4.4.1.16.
  */
 
+nmt_mwi_counters_t nmt_mwi_counters;
+
 /* Format MWI flags as human-readable string */
 static const char *mwi_flags_string(uint8_t flags)
 {
@@ -4196,9 +4200,9 @@ static int mwi_send_in_call(nmt_t *nmt, uint8_t flags)
  * When any call ends with pending MWI flags, clearing sequence is sent:
  * 5c x2 then L(15) x4 per NMT spec 4.4.1.16.
  */
-static int mwi_set(const char *dialing, uint8_t flags)
+int nmt_mwi_set(const char *dialing, uint8_t flags, char *why, size_t len)
 {
-	const char *why;
+	const char *full;
 	nmt_subscriber_t subscr;
 	transaction_t *trans;
 
@@ -4206,8 +4210,8 @@ static int mwi_set(const char *dialing, uint8_t flags)
 
 	/* 1. split number into country and subscriber parts */
 	if (dialstring2number(dialing, &subscr.country, subscr.number)) {
-		LOGP(DNMT, LOGL_NOTICE, "MWI: invalid number '%s'\n", dialing);
-		return -CAUSE_INVALNUMBER;
+		snprintf(why, len, "'%s' is not a number of 7 digits", dialing);
+		return -EINVAL;
 	}
 
 	/* 2. check if subscriber has an active call - send in-call MWI */
@@ -4219,15 +4223,15 @@ static int mwi_set(const char *dialing, uint8_t flags)
 
 	/* 3. if subscriber is busy but not in active state, reject */
 	if (trans) {
-		LOGP(DNMT, LOGL_NOTICE, "MWI: subscriber '%s' is busy (state: not active), rejecting\n", dialing);
-		return -CAUSE_BUSY;
+		snprintf(why, len, "a call to or from the phone is being set up or ends");
+		return -EBUSY;
 	}
 
 	/* 4. room on the calling channels (as any call to the MS) */
-	why = cc_admits();
-	if (why) {
-		LOGP(DNMT, LOGL_NOTICE, "MWI: %s\n", why);
-		return -CAUSE_NOCHANNEL;
+	full = cc_admits();
+	if (full) {
+		snprintf(why, len, "%s", full);
+		return -EAGAIN;
 	}
 
 	LOGP(DNMT, LOGL_INFO, "MWI out-of-call to '%c%s': %s(0x%02x)\n",
@@ -4237,8 +4241,8 @@ static int mwi_set(const char *dialing, uint8_t flags)
 	/* 5. create transaction and page mobile station */
 	trans = create_transaction(&subscr);
 	if (!trans) {
-		LOGP(DNMT, LOGL_NOTICE, "MWI: failed to create transaction\n");
-		return -CAUSE_TEMPFAIL;
+		snprintf(why, len, "out of memory");
+		return -ENOMEM;
 	}
 	trans->callref = 0;
 	trans->mwi_call = 1;
@@ -4309,7 +4313,7 @@ static uint8_t parse_mwi_flags(const char *indicators)
  */
 void deliver_mwi(const char *command)
 {
-	int rc;
+	char why[128] = "";
 	char buffer[256], *p, *number, *action, *indicators;
 	uint8_t flags;
 
@@ -4356,15 +4360,9 @@ void deliver_mwi(const char *command)
 	printf("MWI set '%s': %s(0x%02x)\n",
 		number, mwi_flags_string(flags), flags);
 
-	rc = mwi_set(number, flags);
-	if (rc < 0) {
-		LOGP(DNMT, LOGL_NOTICE, "MWI delivery failed: %s\n",
-			(rc == -CAUSE_INVALNUMBER) ? "invalid number" :
-			(rc == -CAUSE_BUSY) ? "subscriber busy" :
-			(rc == -CAUSE_NOCHANNEL) ? "no channel available" :
-			(rc == -CAUSE_TEMPFAIL) ? "temporary failure" : "unknown error");
+	if (nmt_mwi_set(number, flags, why, sizeof(why)) < 0) {
+		LOGP(DNMT, LOGL_NOTICE, "MWI delivery failed: %s\n", why);
 		printf("MWI failed!\n");
-		return;
 	}
 }
 
@@ -4398,8 +4396,9 @@ static nmt_t *scip_find_target(nmt_t *own, int want_channel)
 	return NULL;
 }
 
-/* Initiate the move. want_channel == 0 -> auto-select a free TC. */
-static int nmt_scip(const char *dialing, int want_channel)
+/* Initiate the move. want_channel == 0 -> auto-select a free TC.
+ * 0 or -errno with the reason in why */
+int nmt_move(const char *dialing, int want_channel, char *why, size_t len)
 {
 	nmt_subscriber_t subscr;
 	transaction_t *trans;
@@ -4407,38 +4406,34 @@ static int nmt_scip(const char *dialing, int want_channel)
 
 	memset(&subscr, 0, sizeof(subscr));
 	if (dialstring2number(dialing, &subscr.country, subscr.number)) {
-		LOGP(DNMT, LOGL_NOTICE, "SCIP: invalid number '%s'\n", dialing);
-		return -CAUSE_INVALNUMBER;
+		snprintf(why, len, "'%s' is not a number of 7 digits", dialing);
+		return -EINVAL;
 	}
 
 	trans = get_transaction_by_number(&subscr);
 	if (!trans || !trans->nmt) {
-		LOGP(DNMT, LOGL_NOTICE, "SCIP: subscriber '%s' not found in a call\n", dialing);
-		return -CAUSE_OUTOFORDER;
+		snprintf(why, len, "the phone is not in a call");
+		return -ENOENT;
 	}
 	nmt = trans->nmt;
 
-	if (nmt->state != STATE_ACTIVE) {
-		LOGP_CHAN(DNMT, LOGL_NOTICE, "SCIP: subscriber '%s' not in active call (state %s)\n", dialing, nmt_state_name(nmt->state));
-		return -CAUSE_BUSY;
-	}
 	/* only move a normal voice call; MFT/MWI sub-states and data calls are not movable */
-	if (nmt->active_state != ACTIVE_STATE_VOICE || trans->dms_call || trans->mwi_call) {
-		LOGP_CHAN(DNMT, LOGL_NOTICE, "SCIP: call for '%s' is not in plain voice state, not moving\n", dialing);
-		return -CAUSE_BUSY;
+	if (nmt->state != STATE_ACTIVE || nmt->active_state != ACTIVE_STATE_VOICE || trans->dms_call || trans->mwi_call) {
+		snprintf(why, len, "the call is not in conversation (state %s)", nmt_state_name(nmt->state));
+		return -EBUSY;
 	}
 	if (want_channel && want_channel == atoi(nmt->sender.kanal)) {
-		LOGP_CHAN(DNMT, LOGL_NOTICE, "SCIP: already on channel %d\n", want_channel);
-		return -CAUSE_INVALNUMBER;
+		snprintf(why, len, "the call is on channel %d already", want_channel);
+		return -EINVAL;
 	}
 
 	tc = scip_find_target(nmt, want_channel);
 	if (!tc) {
 		if (want_channel)
-			LOGP_CHAN(DNMT, LOGL_NOTICE, "SCIP: target channel %d is not a free TC\n", want_channel);
+			snprintf(why, len, "channel %d is not a free traffic channel", want_channel);
 		else
-			LOGP_CHAN(DNMT, LOGL_NOTICE, "SCIP: no free traffic channel to move to\n");
-		return -CAUSE_NOCHANNEL;
+			snprintf(why, len, "no traffic channel is free");
+		return -EAGAIN;
 	}
 
 	LOGP_CHAN(DNMT, LOGL_NOTICE, "SCIP: moving call '%c%s' from TC #%s to TC #%s\n",
@@ -4459,9 +4454,8 @@ static int nmt_scip(const char *dialing, int want_channel)
  */
 void deliver_move(const char *command)
 {
-	char buffer[256], *p, *number, *chan_str;
+	char buffer[256], *p, *number, *chan_str, why[128] = "";
 	int want_channel = 0;
-	int rc;
 
 	if (!command || !command[0]) {
 		LOGP(DNMT, LOGL_NOTICE, "MOVE: empty command\n");
@@ -4485,13 +4479,8 @@ void deliver_move(const char *command)
 	LOGP(DNMT, LOGL_INFO, "MOVE '%s' to %s\n", number, want_channel ? chan_str : "free channel");
 	printf("MOVE '%s' to %s\n", number, want_channel ? chan_str : "auto-selected free channel");
 
-	rc = nmt_scip(number, want_channel);
-	if (rc < 0) {
-		LOGP(DNMT, LOGL_NOTICE, "MOVE failed: %s\n",
-			(rc == -CAUSE_INVALNUMBER) ? "invalid number / same channel" :
-			(rc == -CAUSE_OUTOFORDER) ? "subscriber not in a call" :
-			(rc == -CAUSE_BUSY) ? "call not in a movable state" :
-			(rc == -CAUSE_NOCHANNEL) ? "no free traffic channel" : "unknown error");
+	if (nmt_move(number, want_channel, why, sizeof(why)) < 0) {
+		LOGP(DNMT, LOGL_NOTICE, "MOVE failed: %s\n", why);
 		printf("MOVE failed!\n");
 		return;
 	}
@@ -4499,63 +4488,58 @@ void deliver_move(const char *command)
 }
 
 /* Change MS output power level during a call (NMT Doc 450-1 §4.4.1.8).
- * Command format: <7-digit-number>,<power-level 0-7>
  * The MTX sends frame 3a (same TC, new power encoded in Na) up to T (8 frames).
  * The MS re-identifies with 10b confirming the new power; nmt->sysinfo.ms_power
  * is then updated for all subsequent channel-number encodings.
- * Example: echo "3735859,2" > /tmp/nmt_power */
-void deliver_power_change(const char *command)
+ * 0 or -errno with the reason in why */
+int nmt_power(const char *dialing, int new_power, char *why, size_t len)
 {
-	char buffer[64], *p, *number, *power_str;
-	int new_power;
 	nmt_subscriber_t subscr;
 	transaction_t *trans;
 	nmt_t *nmt;
 
-	if (!command || !command[0]) {
-		LOGP(DNMT, LOGL_NOTICE, "Power change: empty command.\n");
-		return;
-	}
-	strncpy(buffer, command, sizeof(buffer) - 1);
-	buffer[sizeof(buffer) - 1] = '\0';
-	p = buffer;
-	number = strsep(&p, ",");
-	power_str = p;
-	if (!number || !power_str || !power_str[0]) {
-		LOGP(DNMT, LOGL_NOTICE, "Power change: invalid format. Use: <7-digit-number>,<power 0-3>\n");
-		return;
-	}
-	if (strlen(number) != 7) {
-		LOGP(DNMT, LOGL_NOTICE, "Power change: subscriber number must be 7 digits.\n");
-		return;
-	}
-	new_power = atoi(power_str);
 	/* two power bits in N1 / Na (NMT Doc 450-1 4.3.3.1 note 1) */
 	if (new_power < 0 || new_power > 3) {
-		LOGP(DNMT, LOGL_NOTICE, "Power change: power level %d out of range 0..3.\n", new_power);
-		return;
+		snprintf(why, len, "power level %d is out of range 0..3", new_power);
+		return -ERANGE;
 	}
 	memset(&subscr, 0, sizeof(subscr));
-	if (dialstring2number(number, &subscr.country, subscr.number)) {
-		LOGP(DNMT, LOGL_NOTICE, "Power change: invalid subscriber number '%s'.\n", number);
-		return;
+	if (dialstring2number(dialing, &subscr.country, subscr.number)) {
+		snprintf(why, len, "'%s' is not a number of 7 digits", dialing);
+		return -EINVAL;
 	}
 	trans = get_transaction_by_number(&subscr);
 	if (!trans || !trans->nmt || trans->nmt->state != STATE_ACTIVE) {
-		LOGP(DNMT, LOGL_NOTICE, "Power change: subscriber '%s' not in an active call.\n", number);
-		return;
+		snprintf(why, len, "the phone is not in a call");
+		return -ENOENT;
 	}
 	nmt = trans->nmt;
 	if (nmt->active_state != ACTIVE_STATE_VOICE) {
-		LOGP_CHAN(DNMT, LOGL_NOTICE, "Power change: subscriber '%s' is not in voice state (currently '%s'), cannot issue power change.\n", number, nmt_active_state_name(nmt->active_state));
-		return;
+		snprintf(why, len, "the call is not in conversation (state %s)", nmt_active_state_name(nmt->active_state));
+		return -EBUSY;
 	}
 	LOGP_CHAN(DNMT, LOGL_NOTICE, "Power change ordered: subscriber '%s', new power level %d (current %d).\n",
-		number, new_power, nmt->sysinfo.ms_power);
+		dialing, new_power, nmt->sysinfo.ms_power);
 	trans->pending_power = new_power;
 	nmt->active_state = ACTIVE_STATE_POWER_CHANGE;
 	nmt->tx_frame_count = 0;
 	nmt_set_dsp_mode(nmt, DSP_MODE_FRAME);
+	return 0;
+}
+
+/* A power command from the control FIFO, <7-digit-number>,<power-level 0-3> */
+void deliver_power_change(const char *command)
+{
+	char buffer[64], *p = buffer, *number, why[128] = "";
+
+	snprintf(buffer, sizeof(buffer), "%s", command);
+	number = strsep(&p, ",");
+	if (!p || !p[0]) {
+		LOGP(DNMT, LOGL_NOTICE, "Power change: invalid format. Use: <7-digit-number>,<power 0-3>\n");
+		return;
+	}
+	if (nmt_power(number, atoi(p), why, sizeof(why)) < 0)
+		LOGP(DNMT, LOGL_NOTICE, "Power change: %s\n", why);
 }
 
 void dump_info(void) {}

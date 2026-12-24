@@ -101,6 +101,13 @@ void destroy_transaction(transaction_t *trans)
 
 	LOGP(DTRANS, LOGL_INFO, "Destroying transaction for subscriber '%c,%s'\n", trans->subscriber.country, trans->subscriber.number);
 
+	if (trans->mwi_call) {
+		if (trans->mwi_confirmed)
+			nmt_mwi_counters.confirmed++;
+		else
+			nmt_mwi_counters.failed++;
+	}
+
 	osmo_timer_del(&trans->timer);
 	osmo_timer_del(&trans->waiting_timer);
 	/* a second call (waiting or held) ends with the transaction */

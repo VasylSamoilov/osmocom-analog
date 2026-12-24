@@ -920,7 +920,7 @@ test_nmt_cw_LDADD = $(test_nmt_area_LDADD)
 
 test_nmt_cw_LDFLAGS = -Wl,--wrap=call_up_audio -Wl,--wrap=call_up_hold -Wl,--wrap=call_up_release -Wl,--wrap=call_up_alerting -Wl,--wrap=call_up_call_waiting -Wl,--wrap=call_up_answer
 
-test_nmt_sms_SOURCES = test_nmt_sms.c ../nmt/nmt.c ../nmt/countries.c ../nmt/transaction.c ../nmt/dsp.c ../nmt/tx_limiter.c ../nmt/frame.c ../nmt/image.c
+test_nmt_sms_SOURCES = test_nmt_sms.c ../nmt/nmt_control.c ../nmt/nmt.c ../nmt/countries.c ../nmt/transaction.c ../nmt/dsp.c ../nmt/tx_limiter.c ../nmt/frame.c ../nmt/image.c
 
 test_nmt_sms_LDADD = $(test_nmt_area_LDADD)
 

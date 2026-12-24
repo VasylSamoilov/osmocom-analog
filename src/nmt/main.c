@@ -38,6 +38,7 @@
 #include "frame.h"
 #include "dsp.h"
 #include "countries.h"
+#include "nmt_control.h"
 
 /* SMS FIFOs
  *
@@ -101,7 +102,7 @@ static msg_fifo_t sms_fifo;
  *
  *   power <subscriber>,<level>
  *       Change MS output power level during a call (NMT Doc 450-1 §4.4.1.8).
- *       level: 0..7
+ *       level: 0..3
  *       Example:
  *         echo "power 3735859,2" > /tmp/nmt_cmd
  */
@@ -734,9 +735,11 @@ int main(int argc, char *argv[])
 
 	nmt_check_channels(nmt_system);
 
+	nmt_control_add();
 	main_mobile_loop("nmt", &quit, myhandler, station_id);
 
 fail:
+	nmt_control_remove();
 	/* fifo cleanup */
 	msg_fifo_close(&sms_fifo);
 	msg_fifo_close(&cmd_fifo);

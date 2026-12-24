@@ -76,6 +76,7 @@ typedef struct transaction {
 	 *   bit 4 (0x10) = Data waiting
 	 */
 	int			mwi_call;		/* 1 = this is an MWI-only delivery call */
+	int			mwi_confirmed;		/* the MS acknowledged the clearing of an MWI call */
 	uint8_t			mwi_flags;		/* indicator flags for current frame 5c */
 	uint8_t			mwi_pending;		/* accumulated flags set during call */
 } transaction_t;

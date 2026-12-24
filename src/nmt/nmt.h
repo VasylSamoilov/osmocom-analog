@@ -257,3 +257,16 @@ void deliver_mwi(const char *command);
 void deliver_move(const char *command);
 void deliver_power_change(const char *command);
 
+/* The same for the control socket: 0 or -errno with the reason in why.
+ * flags: bit 0 SMS, 1 voice, 2 fax, 3 email, 4 data; channel 0: any free one; power: 0-3 */
+int nmt_mwi_set(const char *number, uint8_t flags, char *why, size_t len);
+int nmt_move(const char *number, int channel, char *why, size_t len);
+int nmt_power(const char *number, int power, char *why, size_t len);
+
+/* message waiting indicators sent to phones without a call */
+typedef struct nmt_mwi_counters {
+	unsigned long	confirmed;	/* the phone has acknowledged the clearing */
+	unsigned long	failed;		/* no answer, or not acknowledged */
+} nmt_mwi_counters_t;
+extern nmt_mwi_counters_t nmt_mwi_counters;
+
