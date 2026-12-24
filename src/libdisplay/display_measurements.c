@@ -60,6 +60,15 @@ void display_measurements_init(dispmeas_t *disp, int __attribute__((unused)) sam
 void display_measurements_exit(dispmeas_t *disp)
 {
 	dispmeasparam_t *param = disp->param, *temp;
+	dispmeas_t **disp_p;
+
+	for (disp_p = &meas_head; *disp_p; disp_p = &((*disp_p)->next)) {
+		if (*disp_p == disp) {
+			*disp_p = disp->next;
+			break;
+		}
+	}
+	disp->next = NULL;
 
 	while (param) {
 		temp = param;
@@ -67,7 +76,7 @@ void display_measurements_exit(dispmeas_t *disp)
 		free(temp);
 	}
 	disp->param = NULL;
-	has_init = 0;
+	has_init = (meas_head != NULL);
 }
 
 static int color;

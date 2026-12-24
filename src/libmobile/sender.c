@@ -365,6 +365,7 @@ void sender_destroy(sender_t *sender)
 
 	jitter_destroy(&sender->dejitter);
 	jitter_destroy(&sender->loop_dejitter);
+	display_measurements_exit(&sender->dispmeas);
 }
 
 /* set frequency modulation and parameters */

@@ -135,6 +135,12 @@ void __wrap_call_up_audio(int callref, sample_t *samples, int count)
 static amps_t *vc;
 static transaction_t *trans;
 
+static void channel_free(amps_t *amps)
+{
+	display_measurements_exit(&amps->sender.dispmeas);
+	free(amps);
+}
+
 static void setup(enum amps_trans_state state)
 {
 	uint32_t min1;
@@ -666,7 +672,7 @@ static void test_recall(void)
 	sender_head = &vc->sender;
 	vc->sender.next = NULL;
 	vc->state = STATE_IDLE;
-	free(cc);
+	channel_free(cc);
 	trans = NULL;
 }
 
@@ -720,7 +726,7 @@ static void test_abb_alert(void)
 		destroy_transaction(cc->trans_list);
 	sender_head = &vc->sender;
 	vc->sender.next = NULL;
-	free(cc);
+	channel_free(cc);
 }
 
 /* Maintenance in the call (553-A 2.6.4.4, PDF p.76 [60]): the phone turns on its signaling tone and
@@ -791,7 +797,7 @@ static void rescan_on(const char *kanal, int s, int want_first_chan, int want_se
 	CHECK(first == want_first_chan && second == want_second_chan, text);
 	destroy_transaction(t);
 	sender_head = &vc->sender;
-	free(cc);
+	channel_free(cc);
 }
 
 static void test_rescan(void)
@@ -831,7 +837,7 @@ static void test_sat_before_assignment(void)
 	sender_head = &vc->sender;
 	vc->sender.next = NULL;
 	vc->state = STATE_IDLE;
-	free(cc);
+	channel_free(cc);
 }
 
 /* A voice channel is held from its designation on: a call designated to channel 356 (the
@@ -874,8 +880,8 @@ static void test_vc_held_from_designation(void)
 	destroy_transaction(first);
 	sender_head = &vc->sender;
 	vc->sender.next = NULL;
-	free(cc);
-	free(vc2);
+	channel_free(cc);
+	channel_free(vc2);
 }
 
 /* The FOCC is not blocked by a page waiting for its response: a registration acknowledgement behind
@@ -905,7 +911,7 @@ static void test_focc_behind_page(void)
 	destroy_transaction(page);
 	sender_head = &vc->sender;
 	vc->sender.next = NULL;
-	free(cc);
+	channel_free(cc);
 }
 
 /* A combined control/paging/voice channel taken for a call: the page that waited there fails with
@@ -932,7 +938,7 @@ static void test_combined_taken_page_fails(void)
 	amps_flush_other_transactions(ccv, call);
 	CHECK(ccv->trans_list == call && !call->next && release_count[5] == 1, "the page is gone, its call released (no channel)");
 	destroy_transaction(call);
-	free(ccv);
+	channel_free(ccv);
 }
 
 /* A paged phone registers (553-A 2.6.3.9: after the confirmation it is Idle; 2.6.2.2: a page takes
@@ -988,7 +994,7 @@ static void test_registration_while_paged(void)
 		destroy_transaction(cc->trans_list);
 	sender_head = &vc->sender;
 	vc->sender.next = NULL;
-	free(cc);
+	channel_free(cc);
 }
 
 /* every state has a short name (the status display, the logs): audit, change power, flash with info,
@@ -1175,9 +1181,7 @@ static void flash_run(double st_on, double st_len, double audit_first, double au
 	r->slow_onset = r->gate_onset = -1.0;
 	d->sender.samplerate = FLASH_RATE;
 	d->sender.kanal = "357";
-	/* not display_measurements_init(): it links the channel into the display's list for good, a
-	 * channel freed after each run left the list pointing into freed memory (the display is set up
-	 * by the voice channel of setup(); the measurements of a run are not freed) */
+	/* the display shows the voice channel of setup() only */
 	d->sender.dispmeas.kanal = d->sender.kanal;
 	d->chan_type = CHAN_TYPE_VC;
 	d->sat = 0;
@@ -1573,7 +1577,7 @@ static void test_registration_listed(void)
 	unlink("test_amps_states.list");
 	unlink("test_amps_states.list.lock");
 	sender_head = &vc->sender;
-	free(cc);
+	channel_free(cc);
 }
 
 /* the control socket */
@@ -1678,7 +1682,7 @@ static void test_control_socket(void)
 	amps_control_remove();
 	control_stop();
 	sender_head = &vc->sender;
-	free(cc);
+	channel_free(cc);
 }
 
 int main(void)
