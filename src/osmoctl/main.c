@@ -6,6 +6,8 @@
 #include <errno.h>
 #include <dirent.h>
 #include <getopt.h>
+#include <signal.h>
+#include <time.h>
 #include <unistd.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -13,6 +15,7 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include "../libcontrol/json.h"
+#include "../libcontrol/stream.h"
 
 #define TIMEOUT	5	/* for an answer (s) */
 
@@ -22,6 +25,8 @@ static char *line;
 static size_t line_len, line_size;	/* received, the memory */
 static size_t line_used;		/* of the line given out last, with its end */
 static json_node_t *nodes;
+static int passed_fd = -1;		/* the descriptor that came last */
+static volatile sig_atomic_t stop;
 
 static void print_help(const char *name)
 {
@@ -36,6 +41,9 @@ static void print_help(const char *name)
 	printf(" do <component>.<action> [<argument>=<value> ...]\n");
 	printf(" watch [<address> [<seconds>]]          the values, then every change; at most\n");
 	printf("                                        this often (default = 0.1)\n");
+	printf(" stream <component>.<stream> [<seconds>]\n");
+	printf("                                        the samples to standard output, float; the\n");
+	printf("                                        channels of a frame follow each other\n");
 	printf(" raw                                    requests from standard input, answers as sent\n\n");
 	printf("<program> is the name of a socket in $XDG_RUNTIME_DIR/osmocom without .sock, the path\n");
 	printf("of a socket, or tcp:<address>:<port>.\n\n");
@@ -100,6 +108,24 @@ static int connect_to(const char *where)
 	return 0;
 }
 
+/* recv(), and keep a descriptor that comes with it */
+static ssize_t receive(char *buff, size_t len)
+{
+	char control[CMSG_SPACE(sizeof(int))];
+	struct iovec part = { buff, len };
+	struct msghdr m = { .msg_iov = &part, .msg_iovlen = 1, .msg_control = control, .msg_controllen = sizeof(control) };
+	struct cmsghdr *c;
+	ssize_t n = recvmsg(sock, &m, MSG_CMSG_CLOEXEC);
+
+	c = (n > 0) ? CMSG_FIRSTHDR(&m) : NULL;
+	if (c && c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS) {
+		if (passed_fd >= 0)
+			close(passed_fd);
+		memcpy(&passed_fd, CMSG_DATA(c), sizeof(int));
+	}
+	return n;
+}
+
 /* The next line without its end; NULL: closed, or no answer in time (errno EAGAIN) */
 static char *next_line(void)
 {
@@ -117,7 +143,7 @@ static char *next_line(void)
 				exit(2);
 			line = p;
 		}
-		n = recv(sock, line + line_len, line_size - line_len, 0);
+		n = receive(line + line_len, line_size - line_len);
 		if (n < 0 && errno == EINTR)
 			continue;
 		if (n <= 0) {
@@ -346,6 +372,76 @@ static int watch(void)
 	return 2;
 }
 
+static void on_signal(int sig)
+{
+	(void)sig;
+	stop = 1;
+}
+
+/* The program has ended, or the component of the stream */
+static int stream_ended(void)
+{
+	char text[4096];
+	ssize_t n = recv(sock, text, sizeof(text), MSG_DONTWAIT);
+
+	return n >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR);
+}
+
+/* Write the samples to standard output, all frames of so many seconds (0: until the end) */
+static int copy_stream(const json_node_t *answer, double seconds)
+{
+	const struct timespec pause = { 0, 10000000 };
+	const json_node_t *stream = json_get(answer, "stream");
+	unsigned long long left, all = 0;
+	stream_reader_t r;
+	float *frames;
+	size_t max, n;
+	int rc, ended = 0, failed = 0;
+
+	if (!stream || passed_fd < 0 || (rc = stream_reader_open(&r, passed_fd)) < 0) {
+		fprintf(stderr, "The answer has no stream that can be read.\n");
+		return 2;
+	}
+	close(passed_fd);
+	passed_fd = -1;
+	fprintf(stderr, "%s frames per second, %d channel%s, float%s%s\n", text_of(stream, "rate"), r.channels, (r.channels == 1) ? "" : "s",
+		text_of(stream, "unit")[0] ? ", " : "", text_of(stream, "unit"));
+	left = (seconds > 0.0) ? (unsigned long long)(seconds * r.rate + 0.5) : ~0ULL;
+	max = 16384 / r.channels + 1;
+	frames = malloc(max * r.channels * sizeof(*frames));
+	signal(SIGINT, on_signal);
+	signal(SIGTERM, on_signal);
+	signal(SIGPIPE, SIG_IGN);
+	while (frames && left && !stop && !failed) {
+		n = stream_read(&r, frames, (left < max) ? left : max);
+		if (n) {
+			failed = (fwrite(frames, r.channels * sizeof(*frames), n, stdout) != n);
+			all += n;
+			left -= n;
+		} else if (ended) {
+			break;
+		} else {
+			/* what was written before the end is still read */
+			ended = stream_ended();
+			if (!ended) {
+				fflush(stdout);
+				nanosleep(&pause, NULL);
+			}
+		}
+	}
+	if (fflush(stdout) != 0)
+		failed = 1;
+	fprintf(stderr, "%llu frames, %llu lost\n", all, (unsigned long long)r.lost);
+	if (failed)
+		fprintf(stderr, "Standard output cannot be written.\n");
+	else if (ended && left && seconds > 0.0)
+		fprintf(stderr, "The stream has ended before.\n");
+	rc = (!frames || failed || (ended && left && seconds > 0.0)) ? 2 : 0;
+	free(frames);
+	stream_reader_close(&r);
+	return rc;
+}
+
 /* Lines from standard input as requests, one answer for each */
 static int run_raw(void)
 {
@@ -432,7 +528,7 @@ int main(int argc, char *argv[])
 	const json_node_t *answer;
 	const char *name = argv[0], *command, *addr;
 	char *end;
-	double every;
+	double every, seconds = 0.0;
 	int c, rc;
 
 	while ((c = getopt_long(argc, argv, "+hj", options, NULL)) >= 0) {
@@ -479,6 +575,16 @@ int main(int argc, char *argv[])
 				rc = -EINVAL;
 			json_number(&out, "every", every);
 		}
+	} else if (!strcmp(command, "stream") && (argc == 3 || argc == 4)) {
+		if (argc == 4) {
+			seconds = strtod(argv[3], &end);
+			if (end == argv[3] || *end || !(seconds > 0.0))
+				rc = -EINVAL;
+		}
+		if (raw || isatty(STDOUT_FILENO)) {
+			fprintf(stderr, "Standard output has the samples: send it to a file or a program, without --json.\n");
+			return 2;
+		}
 	} else {
 		rc = -EINVAL;
 	}
@@ -502,6 +608,8 @@ int main(int argc, char *argv[])
 		rc = print_answer(answer);
 		if (rc == 0 && !strcmp(command, "watch"))
 			rc = watch();
+		else if (rc == 0 && !strcmp(command, "stream"))
+			rc = copy_stream(answer, seconds);
 	}
 	json_free(&out);
 	free(line);

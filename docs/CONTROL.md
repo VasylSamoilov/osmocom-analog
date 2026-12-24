@@ -19,6 +19,7 @@ the networks' own settings, follow. `osmoconvert` measures the levels only with
     osmo-ctl nmt get sdr/rx/ch0.offset     one value
     osmo-ctl nmt watch sdr/rx 1            the values, then changes, at most once a second
     osmo-ctl nmt do sdr/bias.calibrate     an action
+    osmo-ctl nmt stream nmt/ch0.wave 10 >f the samples of 10 s, float
 
 `--json` before the program's name prints the answers as they were sent. The exit status is 0 when
 it was done, 1 when the program refused, 2 without a connection or with a wrong command line.
