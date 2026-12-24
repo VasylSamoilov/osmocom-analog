@@ -912,7 +912,7 @@ typedef struct flex {
 #define FLEX_REASM_SLOTS	16	/* max concurrent reassembly streams */
 #define FLEX_REASM_MAX_LEN	4096	/* max reassembled message length */
 #define FLEX_REASM_TIMEOUT	64	/* frames before expiry */
-		struct {
+		struct flex_reasm_slot {
 			uint64_t	capcode;
 			int		msg_num;	/* N field (0-63) */
 			int		r_flag;		/* R field from initial fragment */

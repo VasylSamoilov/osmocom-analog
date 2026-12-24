@@ -3476,56 +3476,62 @@ static void flex_rx_group_delivery(flex_t *flex, const flex_phase_data_t *ph, ch
 	/* Fall through to normal message decode below */
 }
 
-/* Alpha message, or a secure message of characters */
-static void flex_rx_alpha(flex_t *flex, flex_phase_data_t *ph, char phase_name, const flex_rx_page_t *page)
+/* A received alphanumeric message, or secure message of characters */
+typedef struct flex_rx_alpha {
+	int		mw1, mw2;		/* first and last word in the message field */
+	int		hdr_idx;		/* word of the header */
+	int		k, c, f, n, r, m, u, v;	/* fields of the header */
+	int		sec_t;			/* t1t0 of a secure message (Fig. 3.10.1.4-1), else -1 */
+	const char	*tag;			/* name of the type in the log */
+	char		frag_flag;		/* 'K' complete, 'F' more follow, 'C' last one, '?' header lost */
+	int		is_initial;		/* first or only fragment */
+	int		sig_slot;		/* the first character is the signature */
+	int		recovered;		/* completed with words of an earlier transmission */
+	char		text[512];
+	int		text_len;
+	uint32_t	rx_sig;			/* received signature */
+	uint32_t	sig_sum;		/* sum of the characters */
+	int		words_ok;		/* 0 when a word is lost */
+	int		nul_error;		/* NUL before a character */
+	char		word_status[128];	/* state of each word, for the log */
+} flex_rx_alpha_t;
+
+/* Add the word status of a fragment, after a '|' */
+static void reasm_append_status(flex_t *flex, int slot, const char *word_status)
 {
-	int pol = flex->rx.polarity;
-	int bitrate = flex->rx.sync_baud * (flex->rx.sync_levels == 4 ? 2 : 1);
-	int mw1 = page->mw1;
-	int mw2 = page->mw2;
+	struct flex_reasm_slot *reasm = &flex->rx.reasm[flex->rx.polarity][slot];
+	int ws_left = (int)sizeof(reasm->word_status) - reasm->ws_len - 1;
 
-	if (mw1 > 87 || mw2 > 87) {
-		LOGP_CHAN(DDSP, LOGL_NOTICE,
-			  "RX: Phase %c cap=%" PRIu64 " alpha/secure mw1=%d mw2=%d out of range, skipping.\n",
-			  phase_name, page->capcode, mw1, mw2);
-		return;
+	if (ws_left > 1) {
+		reasm->word_status[reasm->ws_len++] = '|';
+		int ws_add = strlen(word_status);
+		if (ws_add > ws_left - 1) ws_add = ws_left - 1;
+		memcpy(reasm->word_status + reasm->ws_len, word_status, ws_add);
+		reasm->ws_len += ws_add;
+		reasm->word_status[reasm->ws_len] = '\0';
 	}
+}
 
-	/* Decode header word flags (frame.h has layout).
-	 * Per Sections 3.9.3/3.9.4: for long addresses,
-	 * body[0] (header) is at Vy (j+1), and mw1
-	 * points to body[1] in the Message Field.
-	 * For short addresses, body[0] is at mw1. */
-	int hdr_k = 0, hdr_c = 0, hdr_f = 0;
-	int hdr_n = 0, hdr_r = 0, hdr_m = 0;
-	int hdr_u = 0, hdr_v = 0;
-	/* Secure message type field (Fig. 3.10.1.4-1):
-	 *   t1t0=00: 7-bit alphanumeric (JIS X 0201)
-	 *   t1t0=10: binary data
-	 *   t1t0=01: data defined separately
-	 *   t1t0=11: reserved
-	 * Present on ALL secure fragments (bits 19-20). */
-	int sec_t = -1; /* -1 = not secure */
-	const char *msg_tag = "ALN"; /* default for alpha */
-	/* Fragment classification from C and F fields:
-	 *   'K' = complete (C=0, F=11: single unfragmented msg)
-	 *   'F' = continuation (C=1: more fragments follow)
-	 *   'C' = final fragment (C=0, F≠11: last fragment,
-	 *          indicated by resetting C to 0) */
-	char frag_flag = '?';
-	int hdr_idx = page->is_long ? (page->vec_idx + 1) : mw1;
-	if (hdr_idx < FLEX_WORDS_PER_FRAME &&
-	    (ph->status[hdr_idx] == FLEX_WORD_CLEAN ||
-	     ph->status[hdr_idx] == FLEX_WORD_CORRECTED)) {
-		uint32_t hdr = ph->words[hdr_idx];
-		hdr_k = hdr & FLEX_ALPHA_HDR_K_MASK;
-		hdr_c = (hdr & FLEX_ALPHA_HDR_C_MASK) >> FLEX_ALPHA_HDR_C_SHIFT;
-		hdr_f = (hdr & FLEX_ALPHA_HDR_F_MASK) >> FLEX_ALPHA_HDR_F_SHIFT;
-		hdr_n = (hdr & FLEX_ALPHA_HDR_N_MASK) >> FLEX_ALPHA_HDR_N_SHIFT;
+/* Decode header word flags (frame.h has layout).
+ * Per Sections 3.9.3/3.9.4: for long addresses,
+ * body[0] (header) is at Vy (j+1), and mw1
+ * points to body[1] in the Message Field.
+ * For short addresses, body[0] is at mw1. */
+static void flex_rx_alpha_header(flex_t *flex, const flex_phase_data_t *ph, char phase_name, const flex_rx_page_t *page, flex_rx_alpha_t *msg)
+{
+	msg->hdr_idx = page->is_long ? (page->vec_idx + 1) : msg->mw1;
+	if (msg->hdr_idx < FLEX_WORDS_PER_FRAME &&
+	    (ph->status[msg->hdr_idx] == FLEX_WORD_CLEAN ||
+	     ph->status[msg->hdr_idx] == FLEX_WORD_CORRECTED)) {
+		uint32_t hdr = ph->words[msg->hdr_idx];
+		msg->k = hdr & FLEX_ALPHA_HDR_K_MASK;
+		msg->c = (hdr & FLEX_ALPHA_HDR_C_MASK) >> FLEX_ALPHA_HDR_C_SHIFT;
+		msg->f = (hdr & FLEX_ALPHA_HDR_F_MASK) >> FLEX_ALPHA_HDR_F_SHIFT;
+		msg->n = (hdr & FLEX_ALPHA_HDR_N_MASK) >> FLEX_ALPHA_HDR_N_SHIFT;
 
-		if (hdr_c == 0 && hdr_f == 3) frag_flag = 'K';
-		else if (hdr_c == 0) frag_flag = 'C';
-		else frag_flag = 'F';
+		if (msg->c == 0 && msg->f == 3) msg->frag_flag = 'K';
+		else if (msg->c == 0) msg->frag_flag = 'C';
+		else msg->frag_flag = 'F';
 
 		/* Bits 19-20 differ by vector type and fragment:
 		 *
@@ -3539,24 +3545,24 @@ static void flex_rx_alpha(flex_t *flex, flex_phase_data_t *ph, char phase_name, 
 		 *   Continuation/final (Fig. 3.10.1.3-2):
 		 *     bit 19 = U₀, bit 20 = V₀ (reserved) */
 		if (page->vec_type == FLEX_VECTOR_TYPE_SECURE) {
-			sec_t = (hdr >> FLEX_SEC_TYPE_SHIFT) & FLEX_SEC_TYPE_MASK;
-			msg_tag = "SEC";
+			msg->sec_t = (hdr >> FLEX_SEC_TYPE_SHIFT) & FLEX_SEC_TYPE_MASK;
+			msg->tag = "SEC";
 			LOGP_CHAN(DDSP, LOGL_DEBUG,
 				  "RX: Phase %c secure hdr[%d]=0x%05X: "
 				  "K=0x%03X C=%d F=%d N=%d t=%d (%s)\n",
-				  phase_name, hdr_idx, hdr,
-				  hdr_k, hdr_c, hdr_f, hdr_n, sec_t,
-				  sec_t == FLEX_SEC_TYPE_ALPHA ? "alpha/JIS" :
-				  sec_t == FLEX_SEC_TYPE_BINARY ? "binary" :
-				  sec_t == FLEX_SEC_TYPE_SEPARATE ? "separate" :
+				  phase_name, msg->hdr_idx, hdr,
+				  msg->k, msg->c, msg->f, msg->n, msg->sec_t,
+				  msg->sec_t == FLEX_SEC_TYPE_ALPHA ? "alpha/JIS" :
+				  msg->sec_t == FLEX_SEC_TYPE_BINARY ? "binary" :
+				  msg->sec_t == FLEX_SEC_TYPE_SEPARATE ? "separate" :
 				  "reserved");
-		} else if (hdr_f == 3) {
-			hdr_r = (hdr & FLEX_ALPHA_HDR_R_MASK) >> FLEX_ALPHA_HDR_R_SHIFT;
-			hdr_m = (hdr & FLEX_ALPHA_HDR_M_MASK) >> FLEX_ALPHA_HDR_M_SHIFT;
+		} else if (msg->f == 3) {
+			msg->r = (hdr & FLEX_ALPHA_HDR_R_MASK) >> FLEX_ALPHA_HDR_R_SHIFT;
+			msg->m = (hdr & FLEX_ALPHA_HDR_M_MASK) >> FLEX_ALPHA_HDR_M_SHIFT;
 			/* Per spec §3.9.2: R must be 0 for system
 			 * messages (Operator Messaging, Network).
 			 * Warn if a transmitter violates this. */
-			if (hdr_r == 1 &&
+			if (msg->r == 1 &&
 			    (page->aw_type == FLEX_ADDR_OPER_MSG ||
 			     page->aw_type == FLEX_ADDR_NETWORK))
 				LOGP_CHAN(DDSP, LOGL_NOTICE,
@@ -3569,15 +3575,15 @@ static void flex_rx_alpha(flex_t *flex, flex_phase_data_t *ph, char phase_name, 
 				  "K=0x%03X C=%d F=%d "
 				  "N=%d R=%d M=%d "
 				  "(%s)\n",
-				  phase_name, hdr_idx, hdr,
-				  hdr_k, hdr_c, hdr_f,
-				  hdr_n, hdr_r, hdr_m,
-				  (frag_flag == 'K') ? "complete" :
-				  (frag_flag == 'F') ? "continuation" :
+				  phase_name, msg->hdr_idx, hdr,
+				  msg->k, msg->c, msg->f,
+				  msg->n, msg->r, msg->m,
+				  (msg->frag_flag == 'K') ? "complete" :
+				  (msg->frag_flag == 'F') ? "continuation" :
 				  "final");
 		} else {
-			hdr_u = (hdr & FLEX_ALPHA_HDR_U_MASK) >> FLEX_ALPHA_HDR_U_SHIFT;
-			hdr_v = (hdr & FLEX_ALPHA_HDR_V_MASK) >> FLEX_ALPHA_HDR_V_SHIFT;
+			msg->u = (hdr & FLEX_ALPHA_HDR_U_MASK) >> FLEX_ALPHA_HDR_U_SHIFT;
+			msg->v = (hdr & FLEX_ALPHA_HDR_V_MASK) >> FLEX_ALPHA_HDR_V_SHIFT;
 			/* TODO: Enhanced Fragmentation (ARIB STD-43A
 			 * §3.10.1.3, Fig. 3.10.1.3-2) — when
 			 * U₀V₀ ≠ 00, handle SI/SO character mode
@@ -3594,538 +3600,557 @@ static void flex_rx_alpha(flex_t *flex, flex_phase_data_t *ph, char phase_name, 
 				  "K=0x%03X C=%d F=%d "
 				  "N=%d U=%d V=%d "
 				  "(%s)\n",
-				  phase_name, hdr_idx, hdr,
-				  hdr_k, hdr_c, hdr_f,
-				  hdr_n, hdr_u, hdr_v,
-				  (frag_flag == 'F') ? "continuation" :
+				  phase_name, msg->hdr_idx, hdr,
+				  msg->k, msg->c, msg->f,
+				  msg->n, msg->u, msg->v,
+				  (msg->frag_flag == 'F') ? "continuation" :
 				  "final");
 		}
 	}
+}
 
-	/* Duplicates and retransmissions of alphanumeric and secure
-	 * messages, on the initial fragment (F=11): as a pager, the
-	 * receiver keeps the last messages of each capcode.  Secure
-	 * messages have no R (0) */
-	int alpha_recovered = 0;
-	if (hdr_f == 3) {
-		int rx_phase_idx = phase_name - 'A';
-		uint32_t frame_abs = flex->rx.fiw_cycle * 128 + flex->rx.fiw_frame;
-		int alpha_wc = mw2 - mw1 + 1;
-		int alpha_frag_count = (hdr_c == 0) ? 1 : 0; /* 1=complete/final, 0=continued */
-		int retx = flex_rx_check_retransmission(flex,
-			page->capcode, hdr_r, hdr_n, page->vec_type, rx_phase_idx,
-			&ph->words[mw1], &ph->status[mw1],
-			alpha_wc, alpha_frag_count, page->is_long, 0,
-			frame_abs);
-		if (retx == 1 && hdr_c == 0) {
-			/* Suppress duplicate.  The first fragment of a message
-			 * sent in fragments goes on: its fragments follow */
-			return;
+/* Duplicates and retransmissions of alphanumeric and secure
+ * messages, on the initial fragment (F=11): as a pager, the
+ * receiver keeps the last messages of each capcode.  Secure
+ * messages have no R (0).
+ * Returns 1 for a duplicate */
+static int flex_rx_alpha_repeated(flex_t *flex, flex_phase_data_t *ph, char phase_name, const flex_rx_page_t *page, flex_rx_alpha_t *msg)
+{
+	int rx_phase_idx = phase_name - 'A';
+	uint32_t frame_abs = flex->rx.fiw_cycle * 128 + flex->rx.fiw_frame;
+	int alpha_wc = msg->mw2 - msg->mw1 + 1;
+	int alpha_frag_count = (msg->c == 0) ? 1 : 0; /* 1=complete/final, 0=continued */
+	int retx = flex_rx_check_retransmission(flex,
+		page->capcode, msg->r, msg->n, page->vec_type, rx_phase_idx,
+		&ph->words[msg->mw1], &ph->status[msg->mw1],
+		alpha_wc, alpha_frag_count, page->is_long, 0,
+		frame_abs);
+	if (retx == 1 && msg->c == 0) {
+		/* Suppress duplicate.  The first fragment of a message
+		 * sent in fragments goes on: its fragments follow */
+		return 1;
+	}
+	if (retx == -1) {
+		/* Re-decode with recovered words from history entry.
+		 * Copy recovered words back into phase data so the
+		 * normal decode path uses the improved data. */
+		flex_rx_msg_entry_t *entry = flex->rx.msg_history_match;
+		if (entry) {
+			int copy_n = alpha_wc;
+			if (copy_n > entry->word_count)
+				copy_n = entry->word_count;
+			memcpy(&ph->words[msg->mw1], entry->words,
+			       copy_n * sizeof(uint32_t));
+			memcpy(&ph->status[msg->mw1], entry->word_status,
+			       copy_n * sizeof(enum flex_word_status));
 		}
-		if (retx == -1) {
-			/* Re-decode with recovered words from history entry.
-			 * Copy recovered words back into phase data so the
-			 * normal decode path uses the improved data. */
-			flex_rx_msg_entry_t *entry = flex->rx.msg_history_match;
-			if (entry) {
-				int copy_n = alpha_wc;
-				if (copy_n > entry->word_count)
-					copy_n = entry->word_count;
-				memcpy(&ph->words[mw1], entry->words,
-				       copy_n * sizeof(uint32_t));
-				memcpy(&ph->status[mw1], entry->word_status,
-				       copy_n * sizeof(enum flex_word_status));
+		msg->recovered = 1;
+	}
+	return 0;
+}
+
+#define FLEX_NUL_TRACK(c) do { \
+		if ((c) == 0) nul_pending = 1; \
+		else if ((c) != FLEX_ALPHA_ETX && nul_pending) msg->nul_error = 1; \
+	} while (0)
+
+/* Extract 7-bit alphanumeric characters and
+ * verify the message signature.
+ *
+ * First data word after header on initial
+ * fragment: bits 0-6 = Signature (S), then
+ * characters at bits 7-13 and 14-20.
+ * On continuation fragments, all three 7-bit
+ * slots are message characters.
+ *
+ * ETX ($03) is the fill/termination character
+ * per ARIB STD-43A Section 3.8.8.3.
+ *
+ * TODO: Enhanced Fragmentation (ARIB STD-43A
+ * §3.10.1.3) — when U₀V₀ ≠ 00 on continuation
+ * fragments, the character extraction must:
+ *   (1) Track current char mode (default vs.
+ *       alternative) starting from U₀V₀ value.
+ *   (2) Interpret SI ($0F) as switch to default
+ *       mode, SO ($0E) as switch to alternative.
+ *   (3) Strip NUL ($00) fill chars (not ETX).
+ *   (4) Exclude ETX and NUL from signature sum.
+ * See frame.h FLEX_ALPHA_HDR_U/V for full spec
+ * reference and U₀V₀ value table. */
+static void flex_rx_alpha_characters(const flex_phase_data_t *ph, const flex_rx_page_t *page, flex_rx_alpha_t *msg)
+{
+	int w;
+	/* For short addresses: mw1 = body[0] (header),
+	 * data starts at mw1+1.
+	 * For long addresses: header is at Vy (j+1),
+	 * mw1 = body[1] in MF, data starts at mw1. */
+	int start_word = page->is_long ? msg->mw1 : (msg->mw1 + 1);
+	msg->is_initial = (msg->f == 3); /* F=11 = first/only */
+	/* Only an alphanumeric message has a signature
+	 * slot (3.10.1.3).  A secure message has none:
+	 * its first slot is character a0 (Fig. 3.10.1.4-1). */
+	msg->sig_slot = msg->is_initial && page->vec_type != FLEX_VECTOR_TYPE_SECURE;
+	/* Enhanced Fragmentation (U0 V0 not 00, 3.10.1.3
+	 * p.66): NUL only as reminder characters at the
+	 * end of a fragment; a NUL followed by a data
+	 * character is a reception error. */
+	int nul_pending = 0;
+
+	/* Standard 7-bit ASCII extraction:
+	 * 3 characters per word */
+	for (w = start_word; w <= msg->mw2 && w < FLEX_WORDS_PER_FRAME; w++) {
+		uint32_t dw;
+		unsigned char ch;
+
+		if (ph->status[w] == FLEX_WORD_UNCORRECTABLE ||
+		    ph->status[w] == FLEX_WORD_NOT_RECEIVED) {
+			msg->words_ok = 0;
+			/* Emit placeholder for lost characters.
+			 * Each word carries 3 characters (or 2 on
+			 * the signature word). Show '?' for each. */
+			int lost = 3;
+			if (w == start_word && msg->sig_slot)
+				lost = 2; /* sig word: only char2+char3 */
+			while (lost-- > 0 && msg->text_len < (int)sizeof(msg->text) - 1)
+				msg->text[msg->text_len++] = '?';
+			continue;
+		}
+		dw = ph->words[w];
+
+		/* First slot: signature on initial
+		 * fragment, character otherwise */
+		if (w == start_word && msg->sig_slot) {
+			msg->rx_sig = dw & FLEX_ALPHA_SIG_MASK;
+		} else {
+			ch = (dw >> FLEX_ALPHA_CHAR1_SHIFT) & FLEX_ALPHA_CHAR_MASK;
+			FLEX_NUL_TRACK(ch);
+			if (ch != FLEX_ALPHA_ETX)
+				msg->sig_sum += ch;
+			if (ch != FLEX_ALPHA_ETX && ch != '\0' && msg->text_len < (int)sizeof(msg->text) - 1)
+				msg->text[msg->text_len++] = ch;
+		}
+		ch = (dw >> FLEX_ALPHA_CHAR2_SHIFT) & FLEX_ALPHA_CHAR_MASK;
+		FLEX_NUL_TRACK(ch);
+		if (ch != FLEX_ALPHA_ETX)
+			msg->sig_sum += ch;
+		if (ch != FLEX_ALPHA_ETX && ch != '\0' && msg->text_len < (int)sizeof(msg->text) - 1)
+			msg->text[msg->text_len++] = ch;
+		ch = (dw >> FLEX_ALPHA_CHAR3_SHIFT) & FLEX_ALPHA_CHAR_MASK;
+		FLEX_NUL_TRACK(ch);
+		if (ch != FLEX_ALPHA_ETX)
+			msg->sig_sum += ch;
+		if (ch != FLEX_ALPHA_ETX && ch != '\0' && msg->text_len < (int)sizeof(msg->text) - 1)
+			msg->text[msg->text_len++] = ch;
+	}
+
+	msg->text[msg->text_len] = '\0';
+	/* A NUL character, 0 in the signature sum anyway, is
+	 * a reception error only with enhanced fragmentation */
+	if (!(msg->u || msg->v))
+		msg->nul_error = 0;
+}
+#undef FLEX_NUL_TRACK
+
+/* S: Verify 7-bit message signature on initial fragment.
+ *
+ * Per Spec §3.8.8.3 / §3.10.1.3: "Signature is defined
+ * as the 1's complement of binary sum for the entire
+ * message (including all fragments) for every 7 bits,
+ * starting from the first 7 bits that directly follow
+ * the Signature Field.  The 7 LSB's of the result is
+ * transmitted as the Message Signature."
+ *
+ * Standard Fragmentation (U₀,V₀ = 0,0):
+ *   ETX padding is excluded from the sum.
+ *   Real-world Motorola infrastructure does not
+ *   include trailing ETX pad characters.
+ * Enhanced Fragmentation (U₀,V₀ ≠ 0,0 — not impl.):
+ *   ETX ($03) and NUL ($00) are NOT included.
+ *
+ * TODO: Enhanced Fragmentation — when U₀V₀ ≠ 00,
+ * the sig_sum loop above must skip characters that
+ * are ETX ($03) or NUL ($00).  See frame.h
+ * FLEX_ALPHA_HDR_U/V for full spec reference.
+ *
+ * For a complete (single-fragment) message, we validate
+ * immediately.  For multi-fragment messages, the
+ * signature covers ALL fragments — validation must
+ * wait until reassembly is complete. */
+static const char *flex_rx_alpha_signature(flex_t *flex, char phase_name, const flex_rx_alpha_t *msg)
+{
+	const char *alpha_sig_status = "";
+
+	if (msg->sig_slot) {
+		uint32_t expected_sig = (~msg->sig_sum) & FLEX_ALPHA_SIG_MASK;
+		if (msg->c == 0) {
+			/* Complete message — validate now */
+			if (msg->rx_sig == expected_sig) {
+				alpha_sig_status = ",sig=OK";
+				LOGP_CHAN(DDSP, LOGL_DEBUG,
+					  "RX: Phase %c alpha signature OK "
+					  "(S=0x%02X, sum=0x%02X)\n",
+					  phase_name, msg->rx_sig,
+					  msg->sig_sum & 0x7F);
+			} else {
+				alpha_sig_status = ",sig=FAIL";
+				LOGP_CHAN(DDSP, LOGL_NOTICE,
+					  "RX: Phase %c alpha signature MISMATCH: "
+					  "received=0x%02X computed=0x%02X "
+					  "(sum=0x%02X)\n",
+					  phase_name, msg->rx_sig, expected_sig,
+					  msg->sig_sum & 0x7F);
 			}
-			alpha_recovered = 1;
+		} else {
+			/* First fragment of multi-fragment message.
+			 * Signature covers all fragments — log
+			 * partial sum for debugging, defer final
+			 * validation to reassembly completion. */
+			alpha_sig_status = ",sig=partial";
+			LOGP_CHAN(DDSP, LOGL_DEBUG,
+				  "RX: Phase %c alpha signature deferred "
+				  "(multi-fragment): S=0x%02X, partial_sum=0x%02X\n",
+				  phase_name, msg->rx_sig,
+				  msg->sig_sum & 0x7F);
 		}
 	}
 
-	/* Extract 7-bit alphanumeric characters and
-	 * verify the message signature.
-	 *
-	 * First data word after header on initial
-	 * fragment: bits 0-6 = Signature (S), then
-	 * characters at bits 7-13 and 14-20.
-	 * On continuation fragments, all three 7-bit
-	 * slots are message characters.
-	 *
-	 * ETX ($03) is the fill/termination character
-	 * per ARIB STD-43A Section 3.8.8.3.
-	 *
-	 * TODO: Enhanced Fragmentation (ARIB STD-43A
-	 * §3.10.1.3) — when U₀V₀ ≠ 00 on continuation
-	 * fragments, the character extraction must:
-	 *   (1) Track current char mode (default vs.
-	 *       alternative) starting from U₀V₀ value.
-	 *   (2) Interpret SI ($0F) as switch to default
-	 *       mode, SO ($0E) as switch to alternative.
-	 *   (3) Strip NUL ($00) fill chars (not ETX).
-	 *   (4) Exclude ETX and NUL from signature sum.
-	 * See frame.h FLEX_ALPHA_HDR_U/V for full spec
-	 * reference and U₀V₀ value table. */
-	{
-		char text[512];
-		int ti = 0, w;
-		/* For short addresses: mw1 = body[0] (header),
-		 * data starts at mw1+1.
-		 * For long addresses: header is at Vy (j+1),
-		 * mw1 = body[1] in MF, data starts at mw1. */
-		int start_word = page->is_long ? mw1 : (mw1 + 1);
-		uint32_t rx_sig = 0;
-		uint32_t sig_sum = 0;
-		int is_initial = (hdr_f == 3); /* F=11 = first/only */
-		/* Only an alphanumeric message has a signature
-		 * slot (3.10.1.3).  A secure message has none:
-		 * its first slot is character a0 (Fig. 3.10.1.4-1). */
-		int sig_slot = is_initial && page->vec_type != FLEX_VECTOR_TYPE_SECURE;
-		int frag_words_ok = 1; /* 0 if any msg word uncorrectable */
-		const char *alpha_sig_status = ""; /* signature validation result */
-		/* Enhanced Fragmentation (U0 V0 not 00, 3.10.1.3
-		 * p.66): NUL only as reminder characters at the
-		 * end of a fragment; a NUL followed by a data
-		 * character is a reception error. */
-		int nul_pending = 0, nul_error = 0;
-#define FLEX_NUL_TRACK(c) do { \
-		if ((c) == 0) nul_pending = 1; \
-		else if ((c) != FLEX_ALPHA_ETX && nul_pending) nul_error = 1; \
-	} while (0)
+	return alpha_sig_status;
+}
 
+/* K: Verify 10-bit fragment checksum (Spec §3.10.1.3).
+ *
+ * Recompute K over all message words in this fragment
+ * using the 3-group method: bits 0-7, 8-15, 16-20.
+ * The header word (mw1) participates with K₀-K₉ = 0.
+ * Compare 1's complement of lower 10 bits against
+ * the received K value.
+ *
+ * Unlike S (which spans all fragments), K is per-
+ * fragment and can always be validated immediately. */
+static const char *flex_rx_alpha_checksum(flex_t *flex, const flex_phase_data_t *ph, char phase_name, const flex_rx_page_t *page, const flex_rx_alpha_t *msg)
+{
+	const char *alpha_k_status = "";
+	int w;
+
+	/* For long addresses, body[0] (header) is at
+	 * Vy (hdr_idx), not mw1.  K checksum covers
+	 * all body words including body[0]. */
+	if (ph->status[msg->hdr_idx] == FLEX_WORD_CLEAN ||
+	    ph->status[msg->hdr_idx] == FLEX_WORD_CORRECTED) {
+		uint32_t k_sum = 0;
+		int all_words_ok = 1;
+
+		/* Include body[0] (header) from Vy for
+		 * long addresses, or from mw1 for short */
+		if (page->is_long) {
+			uint32_t dw = ph->words[msg->hdr_idx];
+			dw &= ~FLEX_ALPHA_HDR_K_MASK;
+			k_sum += dw & FLEX_ALPHA_K_GRP1_MASK;
+			k_sum += (dw >> FLEX_ALPHA_K_GRP2_SHIFT) & FLEX_ALPHA_K_GRP2_MASK;
+			k_sum += (dw >> FLEX_ALPHA_K_GRP3_SHIFT) & FLEX_ALPHA_K_GRP3_MASK;
+		}
+
+		/* Sum remaining body words from MF.
+		 * Short: mw1=body[0] (header), mw1+1..mw2=data
+		 * Long:  mw1=body[1], mw1..mw2=data */
 		{
-			/* Standard 7-bit ASCII extraction:
-			 * 3 characters per word */
-			for (w = start_word; w <= mw2 && w < FLEX_WORDS_PER_FRAME; w++) {
+			for (w = msg->mw1; w <= msg->mw2 && w < FLEX_WORDS_PER_FRAME; w++) {
 				uint32_t dw;
-				unsigned char ch;
-
 				if (ph->status[w] == FLEX_WORD_UNCORRECTABLE ||
 				    ph->status[w] == FLEX_WORD_NOT_RECEIVED) {
-					frag_words_ok = 0;
-					/* Emit placeholder for lost characters.
-					 * Each word carries 3 characters (or 2 on
-					 * the signature word). Show '?' for each. */
-					int lost = 3;
-					if (w == start_word && sig_slot)
-						lost = 2; /* sig word: only char2+char3 */
-					while (lost-- > 0 && ti < (int)sizeof(text) - 1)
-						text[ti++] = '?';
-					continue;
+					all_words_ok = 0;
+					break;
 				}
 				dw = ph->words[w];
-
-				/* First slot: signature on initial
-				 * fragment, character otherwise */
-				if (w == start_word && sig_slot) {
-					rx_sig = dw & FLEX_ALPHA_SIG_MASK;
-				} else {
-					ch = (dw >> FLEX_ALPHA_CHAR1_SHIFT) & FLEX_ALPHA_CHAR_MASK;
-					FLEX_NUL_TRACK(ch);
-					if (ch != FLEX_ALPHA_ETX)
-						sig_sum += ch;
-					if (ch != FLEX_ALPHA_ETX && ch != '\0' && ti < (int)sizeof(text) - 1)
-						text[ti++] = ch;
+				if (!page->is_long && w == msg->mw1) {
+					/* Short addr: header at mw1,
+					 * zero K field before summing */
+					dw &= ~FLEX_ALPHA_HDR_K_MASK;
 				}
-				ch = (dw >> FLEX_ALPHA_CHAR2_SHIFT) & FLEX_ALPHA_CHAR_MASK;
-				FLEX_NUL_TRACK(ch);
-				if (ch != FLEX_ALPHA_ETX)
-					sig_sum += ch;
-				if (ch != FLEX_ALPHA_ETX && ch != '\0' && ti < (int)sizeof(text) - 1)
-					text[ti++] = ch;
-				ch = (dw >> FLEX_ALPHA_CHAR3_SHIFT) & FLEX_ALPHA_CHAR_MASK;
-				FLEX_NUL_TRACK(ch);
-				if (ch != FLEX_ALPHA_ETX)
-					sig_sum += ch;
-				if (ch != FLEX_ALPHA_ETX && ch != '\0' && ti < (int)sizeof(text) - 1)
-					text[ti++] = ch;
-			}
-		}
-		text[ti] = '\0';
-		/* A NUL character, 0 in the signature sum anyway, is
-		 * a reception error only with enhanced fragmentation */
-		if (!(hdr_u || hdr_v))
-			nul_error = 0;
-
-		/* S: Verify 7-bit message signature on initial fragment.
-		 *
-		 * Per Spec §3.8.8.3 / §3.10.1.3: "Signature is defined
-		 * as the 1's complement of binary sum for the entire
-		 * message (including all fragments) for every 7 bits,
-		 * starting from the first 7 bits that directly follow
-		 * the Signature Field.  The 7 LSB's of the result is
-		 * transmitted as the Message Signature."
-		 *
-		 * Standard Fragmentation (U₀,V₀ = 0,0):
-		 *   ETX padding is excluded from the sum.
-		 *   Real-world Motorola infrastructure does not
-		 *   include trailing ETX pad characters.
-		 * Enhanced Fragmentation (U₀,V₀ ≠ 0,0 — not impl.):
-		 *   ETX ($03) and NUL ($00) are NOT included.
-		 *
-		 * TODO: Enhanced Fragmentation — when U₀V₀ ≠ 00,
-		 * the sig_sum loop above must skip characters that
-		 * are ETX ($03) or NUL ($00).  See frame.h
-		 * FLEX_ALPHA_HDR_U/V for full spec reference.
-		 *
-		 * For a complete (single-fragment) message, we validate
-		 * immediately.  For multi-fragment messages, the
-		 * signature covers ALL fragments — validation must
-		 * wait until reassembly is complete. */
-		if (sig_slot) {
-			uint32_t expected_sig = (~sig_sum) & FLEX_ALPHA_SIG_MASK;
-			if (hdr_c == 0) {
-				/* Complete message — validate now */
-				if (rx_sig == expected_sig) {
-					alpha_sig_status = ",sig=OK";
-					LOGP_CHAN(DDSP, LOGL_DEBUG,
-						  "RX: Phase %c alpha signature OK "
-						  "(S=0x%02X, sum=0x%02X)\n",
-						  phase_name, rx_sig,
-						  sig_sum & 0x7F);
-				} else {
-					alpha_sig_status = ",sig=FAIL";
-					LOGP_CHAN(DDSP, LOGL_NOTICE,
-						  "RX: Phase %c alpha signature MISMATCH: "
-						  "received=0x%02X computed=0x%02X "
-						  "(sum=0x%02X)\n",
-						  phase_name, rx_sig, expected_sig,
-						  sig_sum & 0x7F);
-				}
-			} else {
-				/* First fragment of multi-fragment message.
-				 * Signature covers all fragments — log
-				 * partial sum for debugging, defer final
-				 * validation to reassembly completion. */
-				alpha_sig_status = ",sig=partial";
-				LOGP_CHAN(DDSP, LOGL_DEBUG,
-					  "RX: Phase %c alpha signature deferred "
-					  "(multi-fragment): S=0x%02X, partial_sum=0x%02X\n",
-					  phase_name, rx_sig,
-					  sig_sum & 0x7F);
-			}
-		}
-
-		/* K: Verify 10-bit fragment checksum (Spec §3.10.1.3).
-		 *
-		 * Recompute K over all message words in this fragment
-		 * using the 3-group method: bits 0-7, 8-15, 16-20.
-		 * The header word (mw1) participates with K₀-K₉ = 0.
-		 * Compare 1's complement of lower 10 bits against
-		 * the received K value.
-		 *
-		 * Unlike S (which spans all fragments), K is per-
-		 * fragment and can always be validated immediately. */
-		const char *alpha_k_status = "";
-		/* For long addresses, body[0] (header) is at
-		 * Vy (hdr_idx), not mw1.  K checksum covers
-		 * all body words including body[0]. */
-		if (ph->status[hdr_idx] == FLEX_WORD_CLEAN ||
-		    ph->status[hdr_idx] == FLEX_WORD_CORRECTED) {
-			uint32_t k_sum = 0;
-			int all_words_ok = 1;
-
-			/* Include body[0] (header) from Vy for
-			 * long addresses, or from mw1 for short */
-			if (page->is_long) {
-				uint32_t dw = ph->words[hdr_idx];
-				dw &= ~FLEX_ALPHA_HDR_K_MASK;
 				k_sum += dw & FLEX_ALPHA_K_GRP1_MASK;
 				k_sum += (dw >> FLEX_ALPHA_K_GRP2_SHIFT) & FLEX_ALPHA_K_GRP2_MASK;
 				k_sum += (dw >> FLEX_ALPHA_K_GRP3_SHIFT) & FLEX_ALPHA_K_GRP3_MASK;
 			}
+		}
 
-			/* Sum remaining body words from MF.
-			 * Short: mw1=body[0] (header), mw1+1..mw2=data
-			 * Long:  mw1=body[1], mw1..mw2=data */
-			{
-				int k_start = page->is_long ? mw1 : mw1;
-				for (w = k_start; w <= mw2 && w < FLEX_WORDS_PER_FRAME; w++) {
-					uint32_t dw;
-					if (ph->status[w] == FLEX_WORD_UNCORRECTABLE ||
-					    ph->status[w] == FLEX_WORD_NOT_RECEIVED) {
-						all_words_ok = 0;
-						break;
-					}
-					dw = ph->words[w];
-					if (!page->is_long && w == mw1) {
-						/* Short addr: header at mw1,
-						 * zero K field before summing */
-						dw &= ~FLEX_ALPHA_HDR_K_MASK;
-					}
-					k_sum += dw & FLEX_ALPHA_K_GRP1_MASK;
-					k_sum += (dw >> FLEX_ALPHA_K_GRP2_SHIFT) & FLEX_ALPHA_K_GRP2_MASK;
-					k_sum += (dw >> FLEX_ALPHA_K_GRP3_SHIFT) & FLEX_ALPHA_K_GRP3_MASK;
-				}
+		if (all_words_ok) {
+			uint32_t expected_k = (~k_sum) & FLEX_ALPHA_HDR_K_MASK;
+			if ((uint32_t)msg->k == expected_k) {
+				alpha_k_status = ",K=OK";
+				LOGP_CHAN(DDSP, LOGL_DEBUG,
+					  "RX: Phase %c alpha K checksum OK "
+					  "(K=0x%03X)\n",
+					  phase_name, msg->k);
+			} else {
+				alpha_k_status = ",K=FAIL";
+				LOGP_CHAN(DDSP, LOGL_NOTICE,
+					  "RX: Phase %c alpha K checksum MISMATCH: "
+					  "received=0x%03X computed=0x%03X\n",
+					  phase_name, msg->k, expected_k);
 			}
+		} else {
+			alpha_k_status = ",K=incomplete";
+		}
+	}
 
-			if (all_words_ok) {
-				uint32_t expected_k = (~k_sum) & FLEX_ALPHA_HDR_K_MASK;
-				if ((uint32_t)hdr_k == expected_k) {
-					alpha_k_status = ",K=OK";
+	return alpha_k_status;
+}
+
+/* Reassembly logic for fragmented Alpha/Secure messages.
+ *
+ * Fragment Number F uses a modulo 3 sequence:
+ *   First fragment:  F=11 (initial)
+ *   Subsequent:      00, 01, 10, 00, 01, 10, ...
+ *   ("11" is skipped after the first fragment to
+ *    prevent confusion with a new message start)
+ *
+ * Message Continued flag C:
+ *   C=1: more fragments follow
+ *   C=0: last or only fragment (resets to indicate end)
+ *
+ * We validate expected_f on continuation/final
+ * fragments to detect missing or out-of-order
+ * fragments.  On mismatch we log a warning but
+ * still append (best-effort reassembly).
+ *
+ * frag_flag == 'K': complete (unfragmented) message.
+ * A reassembly of the capcode stays open: the address
+ * can have an unfragmented message while it sends a
+ * fragmented one (STD-43A 3.8.5 (3), 4.2.3). Only a
+ * new first fragment abandons it (4.2 (1)). */
+static void flex_rx_alpha_reassemble(flex_t *flex, char phase_name, const flex_rx_page_t *page, const flex_rx_alpha_t *msg)
+{
+	int pol = flex->rx.polarity;
+	int bitrate = flex->rx.sync_baud * (flex->rx.sync_levels == 4 ? 2 : 1);
+
+	if (msg->frag_flag == 'F' && msg->is_initial) {
+		/* First fragment (F=11, C=1) — start reassembly.
+		 * Per §4.2 ①: if this capcode had an active
+		 * reassembly slot from a previous (abandoned)
+		 * fragment stream, invalidate it first. */
+		reasm_invalidate_capcode(flex, page->capcode, msg->n);
+		int reasm_type = (page->vec_type == FLEX_VECTOR_TYPE_SECURE)
+			? FLEX_VECTOR_TYPE_SECURE : FLEX_VECTOR_TYPE_ALPHA;
+		int slot = reasm_alloc(flex, page->capcode, msg->n, reasm_type);
+		flex->rx.reasm[pol][slot].r_flag = msg->r;
+		if (page->vec_type == FLEX_VECTOR_TYPE_SECURE)
+			flex->rx.reasm[pol][slot].secure_subtype = msg->sec_t;
+		flex->rx.reasm[pol][slot].rx_sig = msg->rx_sig;
+		flex->rx.reasm[pol][slot].sig_sum = msg->sig_sum;
+		flex->rx.reasm[pol][slot].sig_valid = msg->words_ok;
+		strncpy(flex->rx.reasm[pol][slot].word_status, msg->word_status,
+			sizeof(flex->rx.reasm[pol][slot].word_status) - 1);
+		flex->rx.reasm[pol][slot].ws_len = strlen(msg->word_status);
+		reasm_append(flex, slot, msg->text, msg->text_len);
+	} else if (msg->frag_flag == 'F') {
+		/* Continuation fragment (C=1, F≠11) — append */
+		int slot = reasm_find(flex, page->capcode, msg->n);
+		if (slot >= 0) {
+			if (msg->f != flex->rx.reasm[pol][slot].expected_f)
+				LOGP_CHAN(DDSP, LOGL_NOTICE,
+					  "RX: Phase %c reassembly F mismatch for [%09" PRIu64 "] msgnum=%d: expected=%d got=%d (missing fragment?)\n",
+					  phase_name, page->capcode, msg->n,
+					  flex->rx.reasm[pol][slot].expected_f, msg->f);
+			flex->rx.reasm[pol][slot].sig_sum += msg->sig_sum;
+			if (!msg->words_ok)
+				flex->rx.reasm[pol][slot].sig_valid = 0;
+			/* Append word status with '|' separator */
+			reasm_append_status(flex, slot, msg->word_status);
+			reasm_append(flex, slot, msg->text, msg->text_len);
+			flex->rx.reasm[pol][slot].expected_f = (msg->f + 1) % 3;
+		}
+	} else if (msg->frag_flag == 'C') {
+		/* Final fragment (C=0, F≠11) — append and emit reassembled */
+		int slot = reasm_find(flex, page->capcode, msg->n);
+		if (slot >= 0) {
+			const char *reasm_tag;
+			const char *reasm_sig_status = "";
+			if (flex->rx.reasm[pol][slot].msg_type == FLEX_VECTOR_TYPE_SECURE)
+				reasm_tag = "SEC";
+			else
+				reasm_tag = msg->tag;
+			if (msg->f != flex->rx.reasm[pol][slot].expected_f)
+				LOGP_CHAN(DDSP, LOGL_NOTICE,
+					  "RX: Phase %c reassembly F mismatch for [%09" PRIu64 "] msgnum=%d: expected=%d got=%d (missing fragment?)\n",
+					  phase_name, page->capcode, msg->n,
+					  flex->rx.reasm[pol][slot].expected_f, msg->f);
+			/* Accumulate final fragment into signature */
+			flex->rx.reasm[pol][slot].sig_sum += msg->sig_sum;
+			if (!msg->words_ok)
+				flex->rx.reasm[pol][slot].sig_valid = 0;
+			/* Validate signature across all fragments
+			 * (alphanumeric only: a secure message has none) */
+			if (flex->rx.reasm[pol][slot].msg_type == FLEX_VECTOR_TYPE_SECURE) {
+				reasm_sig_status = "";
+			} else if (flex->rx.reasm[pol][slot].sig_valid) {
+				uint32_t total_sum = flex->rx.reasm[pol][slot].sig_sum;
+				uint32_t expected = (~total_sum) & FLEX_ALPHA_SIG_MASK;
+				uint32_t stored_sig = flex->rx.reasm[pol][slot].rx_sig;
+				if (stored_sig == expected) {
+					reasm_sig_status = ",sig=OK";
 					LOGP_CHAN(DDSP, LOGL_DEBUG,
-						  "RX: Phase %c alpha K checksum OK "
-						  "(K=0x%03X)\n",
-						  phase_name, hdr_k);
+						  "RX: Phase %c reassembled signature OK "
+						  "(S=0x%02X, sum=0x%02X)\n",
+						  phase_name, stored_sig,
+						  total_sum & 0x7F);
 				} else {
-					alpha_k_status = ",K=FAIL";
+					reasm_sig_status = ",sig=FAIL";
 					LOGP_CHAN(DDSP, LOGL_NOTICE,
-						  "RX: Phase %c alpha K checksum MISMATCH: "
-						  "received=0x%03X computed=0x%03X\n",
-						  phase_name, hdr_k, expected_k);
+						  "RX: Phase %c reassembled signature MISMATCH: "
+						  "received=0x%02X computed=0x%02X "
+						  "(sum=0x%02X)\n",
+						  phase_name, stored_sig, expected,
+						  total_sum & 0x7F);
 				}
 			} else {
-				alpha_k_status = ",K=incomplete";
+				reasm_sig_status = ",sig=incomplete";
 			}
+			/* Accumulate final fragment word status */
+			reasm_append_status(flex, slot, msg->word_status);
+			reasm_append(flex, slot, msg->text, msg->text_len);
+			if (flex->rx.reasm[pol][slot].msg_type == FLEX_VECTOR_TYPE_SECURE)
+				LOGP_CHAN(DDSP, LOGL_NOTICE,
+					  "RX: %dbps cycle=%u,frame=%u,phase=%c,baud=%d,fsk=%d,polarity=%s%s,frag=%s%s [%09" PRIu64 "] %c%c %s t1t0=%d \"%s\" {%s}\n",
+					  bitrate,
+					  flex->rx.fiw_cycle, flex->rx.fiw_frame,
+					  phase_name,
+					  flex->rx.sync_baud,
+					  flex->rx.sync_levels,
+					  flex->rx.polarity ? "inverted" : "normal",
+					  page->grp_tag,
+					  "reassembled",
+					  reasm_sig_status,
+					  page->capcode,
+					  flex_addr_type_flag(page->aw_type, page->is_long),
+					  page->prio_flag,
+					  reasm_tag,
+					  flex->rx.reasm[pol][slot].secure_subtype,
+					  rx_alpha_text(flex->rx.reasm[pol][slot].buf),
+					  flex->rx.reasm[pol][slot].word_status);
+			else
+				LOGP_CHAN(DDSP, LOGL_NOTICE,
+					  "RX: %dbps cycle=%u,frame=%u,phase=%c,baud=%d,fsk=%d,polarity=%s%s,frag=%s,N=%d,R=%d%s [%09" PRIu64 "] %c%c %s \"%s\" {%s}\n",
+					  bitrate,
+					  flex->rx.fiw_cycle, flex->rx.fiw_frame,
+					  phase_name,
+					  flex->rx.sync_baud,
+					  flex->rx.sync_levels,
+					  flex->rx.polarity ? "inverted" : "normal",
+					  page->grp_tag,
+					  "reassembled",
+					  flex->rx.reasm[pol][slot].msg_num,
+					  flex->rx.reasm[pol][slot].r_flag,
+					  reasm_sig_status,
+					  page->capcode,
+					  flex_addr_type_flag(page->aw_type, page->is_long),
+					  page->prio_flag,
+					  reasm_tag,
+					  rx_alpha_text(flex->rx.reasm[pol][slot].buf),
+					  flex->rx.reasm[pol][slot].word_status);
+			give_message(flex, page->capcode, reasm_tag, rx_alpha_text(flex->rx.reasm[pol][slot].buf), 1,
+				     "%s,frag=reassembled,N=%d,R=%d%s", page->grp_tag, flex->rx.reasm[pol][slot].msg_num,
+				     flex->rx.reasm[pol][slot].r_flag, reasm_sig_status);
+			flex->rx.reasm[pol][slot].active = 0;
 		}
-
-		/* Fragment reassembly (Spec §3.10.1.3 / §4.2).
-		 *
-		 * frag_flag: 'K' = complete (F=11, C=0)
-		 *            'F' = continuation (C=1)
-		 *            'C' = final fragment (C=0, F≠11)
-		 *
-		 * Every fragment is always output at NOTICE level.
-		 * Additionally, fragments are buffered for reassembly.
-		 * When the final fragment arrives, the full reassembled
-		 * message is output as a separate "reassembled" line. */
-
-		/* Build per-word BCH status for this message.
-		 * Range: mw1 (body start) to mw2 (body end).
-		 * For long addresses, hdr_idx (Vy word) is in
-		 * the vector field -- do NOT span from hdr_idx
-		 * to mw2 as that crosses other messages' data
-		 * when multiple messages are packed per frame. */
-		char word_status[128];
-		{
-			flex_build_word_status(ph, mw1, mw2,
-					      word_status, sizeof(word_status));
-		}
-
-		/* Registration Acknowledgment detection (§3.10.1.4-2).
-		 * Secure message (V=000) with t1t0=00 and opcode "="
-		 * (0x3D) in the 2nd word = Registration Ack. */
-		if (page->vec_type == FLEX_VECTOR_TYPE_SECURE &&
-		    sec_t == FLEX_SEC_TYPE_ALPHA &&
-		    ti >= 1 && text[0] == FLEX_SEC_REGACK_OPCODE) {
-			msg_tag = "SEC:REGACK";
-		}
-
-		/* Fragment control bits of the fragments after the
-		 * first (3.10.1.3 p.66): 00 not supported, 01
-		 * reserved, 10 starts in the default character
-		 * mode, 11 in the alternative character mode */
-		char uv_status[40] = "";
-		if (!is_initial && page->vec_type != FLEX_VECTOR_TYPE_SECURE)
-			snprintf(uv_status, sizeof(uv_status), ",U=%d,V=%d%s",
-				 hdr_u, hdr_v, nul_error ? ",NUL=error" : "");
-
-		/* The place of the message in the sequence of the address:
-		 * R is in the first fragment; group messages have no number */
-		char alpha_missed[160] = "";
-		if (is_initial && page->vec_type == FLEX_VECTOR_TYPE_ALPHA && page->grp_tag[0] == '\0')
-			flex_rx_check_sequence(flex, page->capcode, hdr_n, hdr_r,
-					       flex->rx.fiw_cycle * 128 + flex->rx.fiw_frame,
-					       alpha_missed, sizeof(alpha_missed));
-
-		LOGP_CHAN(DDSP, LOGL_NOTICE,
-			  "RX: %dbps cycle=%u,frame=%u,phase=%c,baud=%d,fsk=%d,polarity=%s%s,frag=%s,N=%d,R=%d,M=%d%s%s%s%s%s [%09" PRIu64 "] %c%c %s \"%s\" {%s}\n",
-			  bitrate,
-			  flex->rx.fiw_cycle, flex->rx.fiw_frame,
-			  phase_name,
-			  flex->rx.sync_baud,
-			  flex->rx.sync_levels,
-			  flex->rx.polarity ? "inverted" : "normal",
-			  page->grp_tag,
-			  (frag_flag == 'K') ? "complete" :
-			  (frag_flag == 'F') ? (is_initial ? "frag_start" : "frag_cont") :
-			  "frag_end",
-			  hdr_n, hdr_r, hdr_m,
-			  uv_status,
-			  alpha_missed,
-			  alpha_sig_status,
-			  alpha_k_status,
-			  alpha_recovered ? ",RX_RECOVERED" : "",
-			  page->capcode,
-			  flex_addr_type_flag(page->aw_type, page->is_long),
-			  page->prio_flag,
-			  msg_tag,
-			  rx_alpha_text(text),
-			  word_status);
-		give_message(flex, page->capcode, msg_tag, rx_alpha_text(text), frag_flag == 'K',
-			     "%s,frag=%s,N=%d,R=%d,M=%d%s%s%s%s", page->grp_tag,
-			     (frag_flag == 'K') ? "complete" : (frag_flag == 'F') ? (is_initial ? "frag_start" : "frag_cont") : "frag_end",
-			     hdr_n, hdr_r, hdr_m, uv_status, alpha_missed, alpha_sig_status, alpha_k_status);
-
-		/* Reassembly logic for fragmented Alpha/Secure messages.
-		 *
-		 * Fragment Number F uses a modulo 3 sequence:
-		 *   First fragment:  F=11 (initial)
-		 *   Subsequent:      00, 01, 10, 00, 01, 10, ...
-		 *   ("11" is skipped after the first fragment to
-		 *    prevent confusion with a new message start)
-		 *
-		 * Message Continued flag C:
-		 *   C=1: more fragments follow
-		 *   C=0: last or only fragment (resets to indicate end)
-		 *
-		 * We validate expected_f on continuation/final
-		 * fragments to detect missing or out-of-order
-		 * fragments.  On mismatch we log a warning but
-		 * still append (best-effort reassembly). */
-		if (frag_flag == 'F' && is_initial) {
-			/* First fragment (F=11, C=1) — start reassembly.
-			 * Per §4.2 ①: if this capcode had an active
-			 * reassembly slot from a previous (abandoned)
-			 * fragment stream, invalidate it first. */
-			reasm_invalidate_capcode(flex, page->capcode, hdr_n);
-			int reasm_type = (page->vec_type == FLEX_VECTOR_TYPE_SECURE)
-				? FLEX_VECTOR_TYPE_SECURE : FLEX_VECTOR_TYPE_ALPHA;
-			int slot = reasm_alloc(flex, page->capcode, hdr_n, reasm_type);
-			flex->rx.reasm[pol][slot].r_flag = hdr_r;
-			if (page->vec_type == FLEX_VECTOR_TYPE_SECURE)
-				flex->rx.reasm[pol][slot].secure_subtype = sec_t;
-			flex->rx.reasm[pol][slot].rx_sig = rx_sig;
-			flex->rx.reasm[pol][slot].sig_sum = sig_sum;
-			flex->rx.reasm[pol][slot].sig_valid = frag_words_ok;
-			strncpy(flex->rx.reasm[pol][slot].word_status, word_status,
-				sizeof(flex->rx.reasm[pol][slot].word_status) - 1);
-			flex->rx.reasm[pol][slot].ws_len = strlen(word_status);
-			reasm_append(flex, slot, text, ti);
-		} else if (frag_flag == 'F') {
-			/* Continuation fragment (C=1, F≠11) — append */
-			int slot = reasm_find(flex, page->capcode, hdr_n);
-			if (slot >= 0) {
-				if (hdr_f != flex->rx.reasm[pol][slot].expected_f)
-					LOGP_CHAN(DDSP, LOGL_NOTICE,
-						  "RX: Phase %c reassembly F mismatch for [%09" PRIu64 "] msgnum=%d: expected=%d got=%d (missing fragment?)\n",
-						  phase_name, page->capcode, hdr_n,
-						  flex->rx.reasm[pol][slot].expected_f, hdr_f);
-				flex->rx.reasm[pol][slot].sig_sum += sig_sum;
-				if (!frag_words_ok)
-					flex->rx.reasm[pol][slot].sig_valid = 0;
-				/* Append word status with '|' separator */
-				{
-					int ws_left = (int)sizeof(flex->rx.reasm[pol][slot].word_status) - flex->rx.reasm[pol][slot].ws_len - 1;
-					if (ws_left > 1) {
-						flex->rx.reasm[pol][slot].word_status[flex->rx.reasm[pol][slot].ws_len++] = '|';
-						int ws_add = strlen(word_status);
-						if (ws_add > ws_left - 1) ws_add = ws_left - 1;
-						memcpy(flex->rx.reasm[pol][slot].word_status + flex->rx.reasm[pol][slot].ws_len, word_status, ws_add);
-						flex->rx.reasm[pol][slot].ws_len += ws_add;
-						flex->rx.reasm[pol][slot].word_status[flex->rx.reasm[pol][slot].ws_len] = '\0';
-					}
-				}
-				reasm_append(flex, slot, text, ti);
-				flex->rx.reasm[pol][slot].expected_f = (hdr_f + 1) % 3;
-			}
-		} else if (frag_flag == 'C') {
-			/* Final fragment (C=0, F≠11) — append and emit reassembled */
-			int slot = reasm_find(flex, page->capcode, hdr_n);
-			if (slot >= 0) {
-				const char *reasm_tag;
-				const char *reasm_sig_status = "";
-				if (flex->rx.reasm[pol][slot].msg_type == FLEX_VECTOR_TYPE_SECURE)
-					reasm_tag = "SEC";
-				else
-					reasm_tag = msg_tag;
-				if (hdr_f != flex->rx.reasm[pol][slot].expected_f)
-					LOGP_CHAN(DDSP, LOGL_NOTICE,
-						  "RX: Phase %c reassembly F mismatch for [%09" PRIu64 "] msgnum=%d: expected=%d got=%d (missing fragment?)\n",
-						  phase_name, page->capcode, hdr_n,
-						  flex->rx.reasm[pol][slot].expected_f, hdr_f);
-				/* Accumulate final fragment into signature */
-				flex->rx.reasm[pol][slot].sig_sum += sig_sum;
-				if (!frag_words_ok)
-					flex->rx.reasm[pol][slot].sig_valid = 0;
-				/* Validate signature across all fragments
-				 * (alphanumeric only: a secure message has none) */
-				if (flex->rx.reasm[pol][slot].msg_type == FLEX_VECTOR_TYPE_SECURE) {
-					reasm_sig_status = "";
-				} else if (flex->rx.reasm[pol][slot].sig_valid) {
-					uint32_t total_sum = flex->rx.reasm[pol][slot].sig_sum;
-					uint32_t expected = (~total_sum) & FLEX_ALPHA_SIG_MASK;
-					uint32_t stored_sig = flex->rx.reasm[pol][slot].rx_sig;
-					if (stored_sig == expected) {
-						reasm_sig_status = ",sig=OK";
-						LOGP_CHAN(DDSP, LOGL_DEBUG,
-							  "RX: Phase %c reassembled signature OK "
-							  "(S=0x%02X, sum=0x%02X)\n",
-							  phase_name, stored_sig,
-							  total_sum & 0x7F);
-					} else {
-						reasm_sig_status = ",sig=FAIL";
-						LOGP_CHAN(DDSP, LOGL_NOTICE,
-							  "RX: Phase %c reassembled signature MISMATCH: "
-							  "received=0x%02X computed=0x%02X "
-							  "(sum=0x%02X)\n",
-							  phase_name, stored_sig, expected,
-							  total_sum & 0x7F);
-					}
-				} else {
-					reasm_sig_status = ",sig=incomplete";
-				}
-				/* Accumulate final fragment word status */
-				{
-					int ws_left = (int)sizeof(flex->rx.reasm[pol][slot].word_status) - flex->rx.reasm[pol][slot].ws_len - 1;
-					if (ws_left > 1) {
-						flex->rx.reasm[pol][slot].word_status[flex->rx.reasm[pol][slot].ws_len++] = '|';
-						int ws_add = strlen(word_status);
-						if (ws_add > ws_left - 1) ws_add = ws_left - 1;
-						memcpy(flex->rx.reasm[pol][slot].word_status + flex->rx.reasm[pol][slot].ws_len, word_status, ws_add);
-						flex->rx.reasm[pol][slot].ws_len += ws_add;
-						flex->rx.reasm[pol][slot].word_status[flex->rx.reasm[pol][slot].ws_len] = '\0';
-					}
-				}
-				reasm_append(flex, slot, text, ti);
-				if (flex->rx.reasm[pol][slot].msg_type == FLEX_VECTOR_TYPE_SECURE)
-					LOGP_CHAN(DDSP, LOGL_NOTICE,
-						  "RX: %dbps cycle=%u,frame=%u,phase=%c,baud=%d,fsk=%d,polarity=%s%s,frag=%s%s [%09" PRIu64 "] %c%c %s t1t0=%d \"%s\" {%s}\n",
-						  bitrate,
-						  flex->rx.fiw_cycle, flex->rx.fiw_frame,
-						  phase_name,
-						  flex->rx.sync_baud,
-						  flex->rx.sync_levels,
-						  flex->rx.polarity ? "inverted" : "normal",
-						  page->grp_tag,
-						  "reassembled",
-						  reasm_sig_status,
-						  page->capcode,
-						  flex_addr_type_flag(page->aw_type, page->is_long),
-						  page->prio_flag,
-						  reasm_tag,
-						  flex->rx.reasm[pol][slot].secure_subtype,
-						  rx_alpha_text(flex->rx.reasm[pol][slot].buf),
-						  flex->rx.reasm[pol][slot].word_status);
-				else
-					LOGP_CHAN(DDSP, LOGL_NOTICE,
-						  "RX: %dbps cycle=%u,frame=%u,phase=%c,baud=%d,fsk=%d,polarity=%s%s,frag=%s,N=%d,R=%d%s [%09" PRIu64 "] %c%c %s \"%s\" {%s}\n",
-						  bitrate,
-						  flex->rx.fiw_cycle, flex->rx.fiw_frame,
-						  phase_name,
-						  flex->rx.sync_baud,
-						  flex->rx.sync_levels,
-						  flex->rx.polarity ? "inverted" : "normal",
-						  page->grp_tag,
-						  "reassembled",
-						  flex->rx.reasm[pol][slot].msg_num,
-						  flex->rx.reasm[pol][slot].r_flag,
-						  reasm_sig_status,
-						  page->capcode,
-						  flex_addr_type_flag(page->aw_type, page->is_long),
-						  page->prio_flag,
-						  reasm_tag,
-						  rx_alpha_text(flex->rx.reasm[pol][slot].buf),
-						  flex->rx.reasm[pol][slot].word_status);
-				give_message(flex, page->capcode, reasm_tag, rx_alpha_text(flex->rx.reasm[pol][slot].buf), 1,
-					     "%s,frag=reassembled,N=%d,R=%d%s", page->grp_tag, flex->rx.reasm[pol][slot].msg_num,
-					     flex->rx.reasm[pol][slot].r_flag, reasm_sig_status);
-				flex->rx.reasm[pol][slot].active = 0;
-			}
-		}
-		/* frag_flag == 'K': complete (unfragmented) message.
-		 * A reassembly of the capcode stays open: the address
-		 * can have an unfragmented message while it sends a
-		 * fragmented one (STD-43A 3.8.5 (3), 4.2.3). Only a
-		 * new first fragment abandons it (4.2 (1)). */
 	}
+}
+
+/* Alpha message, or a secure message of characters */
+static void flex_rx_alpha(flex_t *flex, flex_phase_data_t *ph, char phase_name, const flex_rx_page_t *page)
+{
+	int bitrate = flex->rx.sync_baud * (flex->rx.sync_levels == 4 ? 2 : 1);
+	const char *alpha_sig_status, *alpha_k_status;
+	flex_rx_alpha_t alpha = { .mw1 = page->mw1, .mw2 = page->mw2, .sec_t = -1, .tag = "ALN", .frag_flag = '?', .words_ok = 1 };
+	flex_rx_alpha_t *msg = &alpha;
+
+	if (msg->mw1 > 87 || msg->mw2 > 87) {
+		LOGP_CHAN(DDSP, LOGL_NOTICE,
+			  "RX: Phase %c cap=%" PRIu64 " alpha/secure mw1=%d mw2=%d out of range, skipping.\n",
+			  phase_name, page->capcode, msg->mw1, msg->mw2);
+		return;
+	}
+
+	flex_rx_alpha_header(flex, ph, phase_name, page, msg);
+	if (msg->f == 3 && flex_rx_alpha_repeated(flex, ph, phase_name, page, msg))
+		return;
+	flex_rx_alpha_characters(ph, page, msg);
+	alpha_sig_status = flex_rx_alpha_signature(flex, phase_name, msg);
+	alpha_k_status = flex_rx_alpha_checksum(flex, ph, phase_name, page, msg);
+
+	/* Fragment reassembly (Spec §3.10.1.3 / §4.2).
+	 *
+	 * frag_flag: 'K' = complete (F=11, C=0)
+	 *            'F' = continuation (C=1)
+	 *            'C' = final fragment (C=0, F≠11)
+	 *
+	 * Every fragment is always output at NOTICE level.
+	 * Additionally, fragments are buffered for reassembly.
+	 * When the final fragment arrives, the full reassembled
+	 * message is output as a separate "reassembled" line. */
+
+	/* Build per-word BCH status for this message.
+	 * Range: mw1 (body start) to mw2 (body end).
+	 * For long addresses, hdr_idx (Vy word) is in
+	 * the vector field -- do NOT span from hdr_idx
+	 * to mw2 as that crosses other messages' data
+	 * when multiple messages are packed per frame. */
+	flex_build_word_status(ph, msg->mw1, msg->mw2, msg->word_status, sizeof(msg->word_status));
+
+	/* Registration Acknowledgment detection (§3.10.1.4-2).
+	 * Secure message (V=000) with t1t0=00 and opcode "="
+	 * (0x3D) in the 2nd word = Registration Ack. */
+	if (page->vec_type == FLEX_VECTOR_TYPE_SECURE &&
+	    msg->sec_t == FLEX_SEC_TYPE_ALPHA &&
+	    msg->text_len >= 1 && msg->text[0] == FLEX_SEC_REGACK_OPCODE) {
+		msg->tag = "SEC:REGACK";
+	}
+
+	/* Fragment control bits of the fragments after the
+	 * first (3.10.1.3 p.66): 00 not supported, 01
+	 * reserved, 10 starts in the default character
+	 * mode, 11 in the alternative character mode */
+	char uv_status[40] = "";
+	if (!msg->is_initial && page->vec_type != FLEX_VECTOR_TYPE_SECURE)
+		snprintf(uv_status, sizeof(uv_status), ",U=%d,V=%d%s",
+			 msg->u, msg->v, msg->nul_error ? ",NUL=error" : "");
+
+	/* The place of the message in the sequence of the address:
+	 * R is in the first fragment; group messages have no number */
+	char alpha_missed[160] = "";
+	if (msg->is_initial && page->vec_type == FLEX_VECTOR_TYPE_ALPHA && page->grp_tag[0] == '\0')
+		flex_rx_check_sequence(flex, page->capcode, msg->n, msg->r,
+				       flex->rx.fiw_cycle * 128 + flex->rx.fiw_frame,
+				       alpha_missed, sizeof(alpha_missed));
+
+	LOGP_CHAN(DDSP, LOGL_NOTICE,
+		  "RX: %dbps cycle=%u,frame=%u,phase=%c,baud=%d,fsk=%d,polarity=%s%s,frag=%s,N=%d,R=%d,M=%d%s%s%s%s%s [%09" PRIu64 "] %c%c %s \"%s\" {%s}\n",
+		  bitrate,
+		  flex->rx.fiw_cycle, flex->rx.fiw_frame,
+		  phase_name,
+		  flex->rx.sync_baud,
+		  flex->rx.sync_levels,
+		  flex->rx.polarity ? "inverted" : "normal",
+		  page->grp_tag,
+		  (msg->frag_flag == 'K') ? "complete" :
+		  (msg->frag_flag == 'F') ? (msg->is_initial ? "frag_start" : "frag_cont") :
+		  "frag_end",
+		  msg->n, msg->r, msg->m,
+		  uv_status,
+		  alpha_missed,
+		  alpha_sig_status,
+		  alpha_k_status,
+		  msg->recovered ? ",RX_RECOVERED" : "",
+		  page->capcode,
+		  flex_addr_type_flag(page->aw_type, page->is_long),
+		  page->prio_flag,
+		  msg->tag,
+		  rx_alpha_text(msg->text),
+		  msg->word_status);
+	give_message(flex, page->capcode, msg->tag, rx_alpha_text(msg->text), msg->frag_flag == 'K',
+		     "%s,frag=%s,N=%d,R=%d,M=%d%s%s%s%s", page->grp_tag,
+		     (msg->frag_flag == 'K') ? "complete" : (msg->frag_flag == 'F') ? (msg->is_initial ? "frag_start" : "frag_cont") : "frag_end",
+		     msg->n, msg->r, msg->m, uv_status, alpha_missed, alpha_sig_status, alpha_k_status);
+	flex_rx_alpha_reassemble(flex, phase_name, page, msg);
 }
 
 /* Numeric message */
