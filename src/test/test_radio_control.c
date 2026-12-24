@@ -534,7 +534,7 @@ static void test_broadcast(void)
 	   && refused(run("tx/ch0/rds.network", "\"pi\":\"5680\",\"af\":\"99.5>88,99.5>89,99.5>90,99.5>91,99.5>92\""), "EINVAL"), "frequencies that cannot be sent");
 	{
 		char args[200];
-		int n;
+		int n, n_oda;
 
 		for (n = 0; n < 62; n++) {
 			snprintf(args, sizeof(args), "\"pi\":\"%04X\",\"name\":\"N%d\",\"af\":\"88,89,90,91,92,93,94,95,96,97,98,99,100,101\"", 0x6000 + n, n);
@@ -543,12 +543,16 @@ static void test_broadcast(void)
 		}
 		printf("      %d more networks, a round of %s s\n", n, get("tx/ch0/rds.networks_round"));
 		check(n > 10 && n < 62 && refused(run("tx/ch0/rds.network", args), "ENOSPC") && atof(get("tx/ch0/rds.networks_round")) <= 120.0, "not more than fit into two minutes");
+		n_oda = tx.rds_enc.oda_count;
+		check(refused(set("tx/ch0/rds.ert", "\"abc\""), "ENOSPC") && refused(run("tx/ch0/rds.marked_text", "\"enhanced\":true,\"text\":\"abc\",\"part1\":\"a\""), "ENOSPC")
+		   && !strcmp(get("tx/ch0/rds.ert"), "\"\"") && tx.rds_enc.oda_count == n_oda && atof(get("tx/ch0/rds.networks_round")) <= 120.0, "nor an enhanced text beside them");
 		while (n--) {
 			snprintf(args, sizeof(args), "\"pi\":\"%04X\"", 0x6000 + n);
 			run("tx/ch0/rds.network_remove", args);
 		}
 	}
 	check(ok(run("tx/ch0/rds.network_remove", "\"pi\":\"5678\"")) && ok(run("tx/ch0/rds.network_remove", "\"pi\":\"5679\"")) && !strcmp(get("tx/ch0/rds.networks"), "\"\""), "none any more");
+	check(ok(set("tx/ch0/rds.ert", "\"abc\"")) && ok(set("tx/ch0/rds.ert", "\"\"")), "now it is taken");
 
 	/* another station on the same frequency */
 	{

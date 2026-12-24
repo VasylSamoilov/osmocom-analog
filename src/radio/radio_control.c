@@ -1425,6 +1425,38 @@ static int rds_add_application(rds_encoder_t *enc, uint16_t aid, uint16_t messag
 	return -EBUSY;
 }
 
+/* The group types for an enhanced radio text (and its marks), if it leaves the other networks
+ * enough time; else nothing changes */
+static int rds_prepare_ert(rds_encoder_t *enc, int marks, uint16_t message, char *why, size_t len)
+{
+	int count = enc->oda_count, length = enc->ert.length, rc = 0;
+	double cycle;
+	rds_oda_config_t before[sizeof(enc->oda) / sizeof(enc->oda[0])];
+
+	memcpy(before, enc->oda, sizeof(before));
+	if (marks)
+		rc = rds_add_application(enc, RDS_ODA_AID_ERT_PLUS, message, why, len);
+	if (rc == 0)
+		rc = rds_add_application(enc, RDS_ODA_AID_ERT, RDS_ERT_3A_MSG_UTF8_LTR_E3, why, len);
+	if (rc == 0) {
+		/* as if there were a text */
+		enc->ert.length = RDS_ERT_LENGTH;
+		rds_enc_scheduler_update(enc);
+		cycle = rds_enc_eon_cycle(enc);
+		enc->ert.length = length;
+		if (cycle > RDS_EON_CYCLE_MAX) {
+			snprintf(why, len, "too much beside the other networks: a round of them would take %.0f s, at most %.0f s", cycle, RDS_EON_CYCLE_MAX);
+			rc = -ENOSPC;
+		}
+	}
+	if (rc < 0) {
+		memcpy(enc->oda, before, sizeof(before));
+		enc->oda_count = count;
+	}
+	rds_enc_scheduler_update(enc);
+	return rc;
+}
+
 static int rds_tx_apply(void *obj, const void *cfg, char *why, size_t len)
 {
 	rds_encoder_t *enc = &radio_of(obj)->rds_enc;
@@ -1467,7 +1499,7 @@ static int rds_tx_apply(void *obj, const void *cfg, char *why, size_t len)
 	if (rc == 0 && strcmp(c->ert, old.ert))
 		rc = rds_check_ert(c->ert, why, len);
 	if (rc == 0 && strcmp(c->ert, old.ert))
-		rc = rds_add_application(enc, RDS_ODA_AID_ERT, RDS_ERT_3A_MSG_UTF8_LTR_E3, why, len);
+		rc = c->ert[0] ? rds_prepare_ert(enc, 0, 0, why, len) : 0;
 	if (rc < 0)
 		return rc;
 
@@ -1586,17 +1618,6 @@ static int rds_utf8_count(const uint8_t *text, int len)
 	return n;
 }
 
-static int rds_oda_known(const rds_encoder_t *enc, uint16_t aid)
-{
-	int i;
-
-	for (i = 0; i < enc->oda_count; i++) {
-		if (enc->oda[i].aid == aid && enc->oda[i].enabled)
-			return 1;
-	}
-	return 0;
-}
-
 /* The characters as they are sent */
 static int marked_encode(const rds_marked_args_t *a, const char *text, uint8_t *out, size_t size)
 {
@@ -1608,17 +1629,11 @@ static int marked_encode(const rds_marked_args_t *a, const char *text, uint8_t *
 /* Enhanced radio text and its marks, start and length in characters */
 static int rds_send_marked_ert(rds_encoder_t *enc, const rds_marked_args_t *a, const rds_rtplus_tag_t *tags, uint16_t message, char *why, size_t len)
 {
-	int known = rds_oda_known(enc, RDS_ODA_AID_ERT_PLUS), toggle = enc->ert_plus.toggle, rc;
+	int toggle = enc->ert_plus.toggle, rc;
 
-	rc = rds_add_application(enc, RDS_ODA_AID_ERT_PLUS, message, why, len);
+	rc = rds_prepare_ert(enc, 1, message, why, len);
 	if (rc < 0)
 		return rc;
-	rc = rds_add_application(enc, RDS_ODA_AID_ERT, RDS_ERT_3A_MSG_UTF8_LTR_E3, why, len);
-	if (rc < 0) {
-		if (!known)
-			rds_enc_oda_remove(enc, RDS_ODA_AID_ERT_PLUS);
-		return rc;
-	}
 	rds_enc_set_ert(enc, (const uint8_t *)a->text, strlen(a->text));
 	rds_enc_ertplus_set_tags(enc, tags[0].content_type, tags[0].start, tags[0].length, tags[1].content_type, tags[1].start, tags[1].length);
 	rds_enc_ertplus_set_item_running(enc, a->running);
