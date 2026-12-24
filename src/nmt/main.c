@@ -29,6 +29,7 @@
 #include <sys/stat.h>
 #include "../libsample/sample.h"
 #include "../libmobile/main_mobile.h"
+#include "../libmobile/msg_fifo.h"
 #include "../liblogging/logging.h"
 #include "../liboptions/options.h"
 #include "../libsdr/sdr_config.h"
@@ -63,7 +64,7 @@ static const char *sms_deliver_path = "/tmp/nmt_sms_deliver";
 static const char *sms_submit_path = "/tmp/nmt_sms_submit";
 #define SMS_DELIVER sms_deliver_path
 #define SMS_SUBMIT sms_submit_path
-static int sms_deliver_fd = -1;
+static msg_fifo_t sms_fifo;
 
 /* MWI (Message Waiting Indicator) control FIFO
  * See docs/NMT_MWI.md for full documentation.
@@ -106,7 +107,7 @@ static int sms_deliver_fd = -1;
  */
 static const char *cmd_fifo_path = "/tmp/nmt_cmd";	/* --cmd-fifo */
 #define NMT_CMD_FIFO cmd_fifo_path
-static int nmt_cmd_fd = -1;
+static msg_fifo_t cmd_fifo;
 
 /* settings */
 int nmt_system = 450;
@@ -502,86 +503,37 @@ error_ta:
 	return 1;
 }
 
+/* A line of the command FIFO: a command and, after spaces, its arguments
+ * (see the NMT_CMD_FIFO definition at the top of this file) */
+static void nmt_command(char *cmd)
+{
+	char *args = cmd + strcspn(cmd, " ");
+
+	if (*args)
+		*args++ = '\0';
+	args += strspn(args, " ");
+
+	if (!strcasecmp(cmd, "mwi"))
+		deliver_mwi(args);
+	else if (!strcasecmp(cmd, "move"))
+		deliver_move(args);
+	else if (!strcasecmp(cmd, "power"))
+		deliver_power_change(args);
+	else
+		fprintf(stderr, "NMT command FIFO: unknown command '%s' (known: mwi, move, power)\n", cmd);
+}
+
 static void myhandler(void)
 {
-	static char sms_buffer[256];
-	static int sms_pos = 0;
-	int rc, i, space;
+	char *line;
 
-	/* Handle SMS deliver FIFO */
-	space = sizeof(sms_buffer) - sms_pos;
-	rc = read(sms_deliver_fd, sms_buffer + sms_pos, space);
-	if (rc > 0) {
-		sms_pos += rc;
-		if (sms_pos == space) {
-			fprintf(stderr, "SMS buffer overflow!\n");
-			sms_pos = 0;
-		}
-		/* check for end of line */
-		for (i = 0; i < sms_pos; i++) {
-			if (sms_buffer[i] == '\r' || sms_buffer[i] == '\n')
-				break;
-		}
-		/* send sms */
-		if (i < sms_pos) {
-			sms_buffer[i] = '\0';
-			sms_pos = 0;
-			deliver_sms(sms_buffer);
-		}
-	}
+	msg_fifo_read(&sms_fifo);
+	while ((line = msg_fifo_line(&sms_fifo)))
+		deliver_sms(line);
 
-	/* Handle unified NMT command FIFO (/tmp/nmt_cmd).
-	 * Commands: "mwi ...", "move ...", "power ..."
-	 * One command per line; arguments follow the command name separated by a space.
-	 * See the NMT_CMD_FIFO definition at the top of this file for full syntax. */
-	if (nmt_cmd_fd >= 0) {
-		static char cmd_buffer[512];
-		static int  cmd_pos = 0;
-		char *cmd, *args;
-		space = sizeof(cmd_buffer) - cmd_pos - 1;
-		rc = read(nmt_cmd_fd, cmd_buffer + cmd_pos, space);
-		if (rc > 0) {
-			cmd_pos += rc;
-			cmd_buffer[cmd_pos] = '\0';
-			/* process all complete lines */
-			for (;;) {
-				char *nl = NULL;
-				int j;
-				for (j = 0; j < cmd_pos; j++) {
-					if (cmd_buffer[j] == '\r' || cmd_buffer[j] == '\n') {
-						nl = cmd_buffer + j;
-						break;
-					}
-				}
-				if (!nl) break;
-				*nl = '\0';
-				cmd = cmd_buffer;
-				/* split on first space: command + arguments */
-				args = strchr(cmd, ' ');
-				if (args) {
-					*args++ = '\0';
-					while (*args == ' ') args++;
-				} else {
-					args = cmd + strlen(cmd); /* empty args */
-				}
-				if (!strcasecmp(cmd, "mwi"))
-					deliver_mwi(args);
-				else if (!strcasecmp(cmd, "move"))
-					deliver_move(args);
-				else if (!strcasecmp(cmd, "power"))
-					deliver_power_change(args);
-				else
-					fprintf(stderr, "NMT command FIFO: unknown command '%s' (known: mwi, move, power)\n", cmd);
-				/* shift the remaining buffer */
-				cmd_pos -= (int)(nl + 1 - cmd_buffer);
-				memmove(cmd_buffer, nl + 1, cmd_pos);
-			}
-			if (cmd_pos >= (int)sizeof(cmd_buffer) - 1) {
-				fprintf(stderr, "NMT command FIFO: line too long, discarding buffer\n");
-				cmd_pos = 0;
-			}
-		}
-	}
+	msg_fifo_read(&cmd_fifo);
+	while ((line = msg_fifo_line(&cmd_fifo)))
+		nmt_command(line);
 }
 
 /* Write received SMS to file
@@ -721,32 +673,14 @@ int main(int argc, char *argv[])
 	}
 
 	/* create pipe for SMS delivery */
-	unlink(SMS_DELIVER);
-	rc = mkfifo(SMS_DELIVER, 0666);
-	if (rc < 0) {
-		fprintf(stderr, "Failed to create SMS deliver FIFO '%s'!\n", SMS_DELIVER);
+	rc = msg_fifo_open(&sms_fifo, SMS_DELIVER, NULL);
+	if (rc < 0)
 		goto fail;
-	} else {
-		sms_deliver_fd = open(SMS_DELIVER, O_RDONLY | O_NONBLOCK);
-		if (sms_deliver_fd < 0) {
-			fprintf(stderr, "Failed to open SMS deliver FIFO! '%s'\n", SMS_DELIVER);
-			goto fail;
-		}
-	}
 
 	/* create unified NMT command FIFO (see NMT_CMD_FIFO definition for command syntax) */
-	unlink(NMT_CMD_FIFO);
-	rc = mkfifo(NMT_CMD_FIFO, 0666);
-	if (rc < 0) {
-		fprintf(stderr, "Failed to create NMT command FIFO '%s'!\n", NMT_CMD_FIFO);
+	rc = msg_fifo_open(&cmd_fifo, NMT_CMD_FIFO, NULL);
+	if (rc < 0)
 		goto fail;
-	} else {
-		nmt_cmd_fd = open(NMT_CMD_FIFO, O_RDONLY | O_NONBLOCK);
-		if (nmt_cmd_fd < 0) {
-			fprintf(stderr, "Failed to open NMT command FIFO '%s'!\n", NMT_CMD_FIFO);
-			goto fail;
-		}
-	}
 
 	/* inits */
 	fm_init(fast_math);
@@ -803,12 +737,8 @@ int main(int argc, char *argv[])
 
 fail:
 	/* fifo cleanup */
-	if (sms_deliver_fd > 0)
-		close(sms_deliver_fd);
-	unlink(SMS_DELIVER);
-	if (nmt_cmd_fd > 0)
-		close(nmt_cmd_fd);
-	unlink(NMT_CMD_FIFO);
+	msg_fifo_close(&sms_fifo);
+	msg_fifo_close(&cmd_fifo);
 
 	/* destroy transceiver instance */
 	while (sender_head)

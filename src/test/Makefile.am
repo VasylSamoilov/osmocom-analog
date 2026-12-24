@@ -45,7 +45,8 @@ noinst_PROGRAMS = \
 	test_sim_pin \
 	test_rds_server \
 	test_rigctl_server \
-	test_dcf77_weather
+	test_dcf77_weather \
+	test_msg_fifo
 
 # also run by make check
 CHECK_RUNS = \
@@ -53,7 +54,8 @@ CHECK_RUNS = \
 	test_sim_pin \
 	test_rds_server \
 	test_rigctl_server \
-	test_dcf77_weather
+	test_dcf77_weather \
+	test_msg_fifo
 
 test_options_SOURCES = test_options.c
 
@@ -105,6 +107,15 @@ test_rigctl_server_LDADD = \
 test_dcf77_weather_SOURCES = test_dcf77_weather.c ../dcf77/weather_crypt.c ../dcf77/weather_pic.c
 
 test_dcf77_weather_LDADD = \
+	$(top_builddir)/src/libtime/libtime.a \
+	$(top_builddir)/src/liblogging/liblogging.a \
+	$(LIBOSMOCC_LIBS) \
+	$(LIBOSMOCORE_LIBS) \
+	-lm
+
+test_msg_fifo_SOURCES = test_msg_fifo.c ../libmobile/msg_fifo.c
+
+test_msg_fifo_LDADD = \
 	$(top_builddir)/src/libtime/libtime.a \
 	$(top_builddir)/src/liblogging/liblogging.a \
 	$(LIBOSMOCC_LIBS) \
