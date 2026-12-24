@@ -857,6 +857,12 @@ int main(void)
 	check_receive_fiw("3x without errors", 1, 2, 0, 3);
 	check_receive_fiw("3x with a bit error, known", 1, 2, 0x20, 3);
 	check_receive_fiw("4x with a bit error, 3x known", 1, 3, 0x20, 1);
+	check_receive_fiw("3x of a TD collapse cycle without errors", 1, 14, 0, 3);
+	check_receive_fiw("3x with a bit error, known beside the TD collapse cycle", 1, 2, 0x20, 3);
+	check_receive_fiw("3x of the TD collapse cycle with a bit error, known", 1, 14, 0x20, 3);
+	check_receive_fiw("3x of another TD collapse cycle with a bit error", 1, 6, 0x20, 1);
+	check_receive_fiw("2x without errors", 1, 1, 0, 2);
+	check_receive_fiw("3x with a bit error, now 2x known", 1, 2, 0x20, 1);
 	check_receive_fiw("1x without errors", 0, 0, 0, 1);
 	check_receive_fiw("3x with a bit error, 1x known", 1, 2, 0x20, 1);
 	check_receive_change();

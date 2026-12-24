@@ -1238,11 +1238,12 @@ static int flex_rx_decode_fiw(flex_t *flex, uint32_t fiw_raw)
 	flex->rx.fiw_traffic = (data >> FLEX_FIW_TRAFFIC_SHIFT) & FLEX_FIW_TRAFFIC_MASK;
 
 	/* Multiple transmission is rare, and a wrong FIW can show it with noise: it is used if the FIW has no bit errors, or is the
-	 * same as in one without bit errors.  Else the frame is decoded as with single transmission. */
+	 * same as in one without bit errors.  Else the frame is decoded as with single transmission.  The frames can have two
+	 * collapse cycles, t3 and t2 (STD-43A 3.1.3), but have the same number of transmissions, t1 and t0. */
 	if (bch_status == 0) {
-		flex->rx.multiple_known = flex->rx.fiw_repeat;
-		flex->rx.multiple_traffic = flex->rx.fiw_traffic;
-	} else if (flex->rx.fiw_repeat && !(flex->rx.multiple_known && flex->rx.multiple_traffic == flex->rx.fiw_traffic)) {
+		flex->rx.multiple_known &= flex->rx.fiw_repeat ? 0x1111U << (flex->rx.fiw_traffic & 0x03) : 0;
+		flex->rx.multiple_known |= flex->rx.fiw_repeat << flex->rx.fiw_traffic;
+	} else if (flex->rx.fiw_repeat && !((flex->rx.multiple_known >> flex->rx.fiw_traffic) & 1)) {
 		LOGP_CHAN(DDSP, LOGL_INFO, "RX: FIW with multiple transmission is not certain, decoding as single transmission.\n");
 		flex->rx.fiw_repeat = 0;
 		flex->rx.fiw_traffic = 0;

@@ -683,8 +683,7 @@ typedef struct flex {
 		uint32_t	fiw_roaming;		/* n: 1=roaming allowed */
 		uint32_t	fiw_repeat;		/* r: 1=multiple transmission active */
 		uint32_t	fiw_traffic;		/* t3-t0: depends on r value */
-		int		multiple_known;		/* a FIW without bit errors had multiple transmission */
-		uint32_t	multiple_traffic;	/* t3-t0 of it */
+		uint32_t	multiple_known;		/* a bit for each t3-t0 that FIWs without bit errors had with multiple transmission */
 
 		/* Multiple transmission state (Spec Section 3.4.2).
 		 *
