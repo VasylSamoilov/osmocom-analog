@@ -3753,10 +3753,6 @@ static void rx_rvc_called_address(amps_t *amps, uint64_t word, int nawc, int msg
 
 	/* Decode the word */
 	frame = amps_decode_word(word, words[msg_count]);
-	if (!frame) {
-		LOGP_CHAN(DFRAME, LOGL_ERROR, "Failed to decode RVC Called-Address word\n");
-		return;
-	}
 
 	/* Debug: show raw IE values */
 	LOGP_CHAN(DFRAME, LOGL_DEBUG, "  Decoded IEs: D1=%d D2=%d D3=%d D4=%d D5=%d D6=%d D7=%d D8=%d\n",
@@ -3838,14 +3834,6 @@ static void rx_rvc_order_confirmation(amps_t *amps, uint64_t word, int nawc, con
 		} else {
 			LOGP_CHAN(DFRAME, LOGL_ERROR, "Serial Number Response Word 1 with NAWC=0 - no ESN word!\n");
 		}
-	} else if (order == 15 && ordq == 0) {
-		/* Order 15 with ORDQ=0 = Parameter Update Order Confirmation
-		 * Per TIA/EIA-553-A Table 3.7.1-1:
-		 * - Order 15 (01111) with ORDQ=000 = "Parameter Update Order/Confirmation"
-		 * - This is a simple confirmation for parameter updates
-		 * - NOT related to ESN request (that uses ORDQ=1)
-		 */
-		LOGP_CHAN(DFRAME, LOGL_INFO, "Received Parameter Update Order Confirmation (Order=15 ORDQ=0)\n");
 	} else if (order == 22) {
 		/* Order 22 = Disable DTMF confirmation (a test order, see amps_disable_dtmf())
 		 * TIA/EIA-553-A 2.6.4.4 (PDF p.76): the mobile confirms with an order
@@ -3886,7 +3874,6 @@ static struct def_word *recc_word_type(amps_t *amps, int nawc, int *msg_count)
 		 * then it MUST be Word D (Digits). Skip Auth logic.
 		 */
 		if (*msg_count == 3 && !(amps->rx_recc_t == 1 && amps->rx_recc_order == 0 && nawc == 0)) {
-			// LOGP_CHAN(DFRAME, LOGL_DEBUG, "Decoding Word C (Authentication)\n");
 			w = &authentication_word;
 		} else {
 			if (*msg_count == 3)
@@ -3905,7 +3892,6 @@ static struct def_word *recc_word_type(amps_t *amps, int nawc, int *msg_count)
 	 */
 	if (amps->si.acc_type.pci_home || amps->si.acc_type.pci_roam) {
 		if (*msg_count == 4 && amps->rx_recc_order != 0) {
-			// LOGP_CHAN(DFRAME, LOGL_DEBUG, "Decoding Word C (PCI)\n");
 			w = &pci_report_registration_word;
 		} else {
 			if (*msg_count == 4)
@@ -4013,11 +3999,6 @@ static int amps_decode_word_recc(amps_t *amps, uint64_t word, int first)
 		return 0;
 
 	msg_count = amps->rx_recc_word_count;
-
-	if (msg_count == 8) {
-		LOGP_CHAN(DFRAME, LOGL_NOTICE, "Received too many words.\n");
-		return 0;
-	}
 
 	if (is_rvc) {
 		/* RVC (Voice Channel) Logic
