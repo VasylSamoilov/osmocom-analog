@@ -648,14 +648,25 @@ static const char *const test_signals[] = { "off", "tone", "cycle", NULL };
 
 static const setting_t test_settings[] = {
 	{ .name = "signal", .type = SETTING_ENUM, .offset = offsetof(test_cfg_t, signal), .choices = test_signals, .range = SETTING_REFUSE,
-	  .apply = SETTING_LIVE, .help = "instead of the audio of the station: tone: 1 kHz, in stereo 1 kHz left and 400 Hz right; "
-	  "cycle: 32 s of silence, 1 kHz, tones, noise and clock frames that recalibrate measures, needs keying.always" },
+	  .apply = SETTING_LIVE, .help = "instead of the audio of the station: tone: 1 kHz, in stereo 400 Hz right (not with audio of one channel); "
+	  "cycle: 32 s of silence, 1 kHz, tones, noise and clock frames that recalibrate measures, needs keying.always; off: the audio, if the station has any" },
 	{ .name = NULL }
 };
 
+/* the one that a station without audio was started with */
+static enum radio_test_signal test_of_start(const radio_t *radio)
+{
+	return (radio->tx_audio_mode == AUDIO_MODE_TESTTONE) ? RADIO_TEST_TONE : (radio->tx_audio_mode == AUDIO_MODE_TESTSIG) ? RADIO_TEST_CYCLE : RADIO_TEST_OFF;
+}
+
+static enum radio_test_signal test_sent(const radio_t *radio)
+{
+	return radio->tx_test_signal ? radio->tx_test_signal : test_of_start(radio);
+}
+
 static void test_get_cfg(void *obj, void *cfg)
 {
-	((test_cfg_t *)cfg)->signal = radio_of(obj)->tx_test_signal;
+	((test_cfg_t *)cfg)->signal = test_sent(radio_of(obj));
 }
 
 static int test_apply(void *obj, const void *cfg, char *why, size_t len)
@@ -665,6 +676,10 @@ static int test_apply(void *obj, const void *cfg, char *why, size_t len)
 
 	txctl_cfg_t keying;
 
+	if (signal == RADIO_TEST_OFF && test_of_start(radio)) {
+		snprintf(why, len, "the station has no other audio");
+		return -EINVAL;
+	}
 	txctl_get_cfg(&radio->txctl, &keying);
 	if (signal == RADIO_TEST_CYCLE && !keying.always) {
 		snprintf(why, len, "the cycle needs a transmitter that is always on (keying.always), it must not be cut");
@@ -778,8 +793,8 @@ static void keying_get_cfg(void *obj, void *cfg)
 
 static int keying_apply(void *obj, const void *cfg, char *why, size_t len)
 {
-	if (radio_of(obj)->tx_test_signal == RADIO_TEST_CYCLE && !((const txctl_cfg_t *)cfg)->always) {
-		snprintf(why, len, "the test signal needs a transmitter that is always on: set test.signal off first");
+	if (test_sent(radio_of(obj)) == RADIO_TEST_CYCLE && !((const txctl_cfg_t *)cfg)->always) {
+		snprintf(why, len, "the test signal needs a transmitter that is always on: set another test.signal first");
 		return -EINVAL;
 	}
 	return radio_tx_apply(radio_of(obj), cfg, why, len);

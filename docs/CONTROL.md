@@ -109,7 +109,7 @@ only its stations. `osmo-sdr-backend` also has:
 | `sdr/rx/ch<n>/sca<k>`, `sdr/tx/ch<n>/sca<k>` | a subcarrier; its settings are the same ones on both sides |
 | `sdr/tx/ch<n>/rds` | RDS sent: PI, name, text, programme type, flags, country, clock, enhanced radio text (`ert`), alternative frequencies (`af`), programme item (`item`), and a longer text that runs through the name (`run_text`, `run_mode`, `run_repeat`; `ps_now` is what is sent); `marked_text` sends a radio text and marks title, artist or other parts of it (RadioText Plus), a new `text` has no marks; other networks (EON): `network` tells of one with name, type, frequencies and linkage, `network_ta` starts and ends its traffic announcement, `network_remove`; `networks` lists them, more than can be told in two minutes (`networks_round`) are refused; the text is UTF-8, characters that RDS does not have are refused |
 | `sdr/tx/ch<n>/modulation` | what limits the modulation: samples held down by the limiter, its least gain, samples cut by the clipper and in the multiplex; stream `mpx` (FM): what the modulator gets, in Hz |
-| `sdr/tx/ch<n>/test` | `signal`: a test signal in place of the audio while the transmitter is on, `tone` or `cycle` (the signal of `--tx-test-signal`, only with `keying.always`); `off`: the audio again |
+| `sdr/tx/ch<n>/test` | `signal`: a test signal in place of the audio while the transmitter is on, `tone` or `cycle` (the signal of `--tx-test-signal`, only with `keying.always`); `off`: the audio again, if the station has any |
 | `sdr/tx/ch<n>/keying` | when the transmitter is on; `key`, `unkey`, `play`, `schedule`, `clear` |
 
     osmo-ctl osmoradio set sdr/rx/ch0/receiver.stereo mono

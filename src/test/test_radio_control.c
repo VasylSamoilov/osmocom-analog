@@ -247,9 +247,10 @@ static void test_two_way(void)
 	check(ok(set("rx/ch0/receiver.deemphasis", "750")) && !strcmp(get("rx/ch0/receiver.deemphasis"), "750") && rx.emphasis && rx.rx_time_constant_us == 750.0
 	   && ok(set("rx/ch0/receiver.deemphasis", "0")) && !rx.emphasis, "de-emphasis 750 us, and none");
 	check(refused(set("rx/ch0/receiver.deemphasis", "-1"), "ERANGE"), "no negative one");
+	check(!strcmp(get("tx/ch0/test.signal"), "\"tone\"") && refused(set("tx/ch0/test.signal", "\"off\""), "no other audio"), "a station without audio sends the tone");
 	check(ok(set("tx/ch0/test.signal", "\"cycle\"")) && tx.tx_test_signal == RADIO_TEST_CYCLE, "the test cycle");
-	check(refused(set("tx/ch0/keying.always", "false"), "test.signal off first"), "the transmitter stays on for it");
-	check(ok(set("tx/ch0/test.signal", "\"off\"")) && ok(set("tx/ch0/keying.always", "false")) && refused(set("tx/ch0/test.signal", "\"cycle\""), "always on")
+	check(refused(set("tx/ch0/keying.always", "false"), "another test.signal first"), "the transmitter stays on for it");
+	check(ok(set("tx/ch0/test.signal", "\"tone\"")) && ok(set("tx/ch0/keying.always", "false")) && refused(set("tx/ch0/test.signal", "\"cycle\""), "always on")
 	   && ok(set("tx/ch0/keying.always", "true")), "no cycle when the transmitter is not always on");
 	check(refused(set("rx/ch0/record.on", "true"), "EINVAL"), "no recording without a squelch");
 	check(refused(set("rx/ch0/receiver.stereo", "\"mono\""), "EINVAL"), "no stereo mode without stereo");
@@ -330,6 +331,7 @@ static void test_broadcast(void)
 	check(ok(set("rx/ch0/receiver.mono", "true")), "forced to mono");
 	on_air(0.1, 0.0);
 	check(atof(get("rx/ch0/receiver.blend_low")) == 0.0 && !strcmp(get("rx/ch0/receiver.pilot"), "true"), "mono with a pilot");
+	check(refused(set("rx/ch0/receiver.deemphasis", "0"), "50 or 75 us") && ok(set("rx/ch0/receiver.deemphasis", "75")) && ok(set("rx/ch0/receiver.deemphasis", "50")), "stereo has 50 or 75 us");
 	check(refused(set("rx/ch0/receiver.blend_mono", "79"), "EINVAL"), "blend levels in the wrong order are refused");
 	check(ok(ask("{\"op\":\"set\",\"addr\":\"sdr/rx/ch0/receiver\",\"values\":{\"blend_mono\":30,\"blend_hf_mono\":35,\"blend_stereo\":40}}"))
 	   && !strcmp(get("rx/ch0/receiver.blend_hf_mono"), "35"), "all three in one change");
@@ -650,12 +652,13 @@ static int station(radio_t *radio, int send, int stereo, double emphasis, int cy
 }
 
 /* a receiver started with one time constant and switched to another, and one started with that */
-static void compare_deemphasis(int stereo, double from, double to)
+static void compare_deemphasis(int stereo, double from, double to, double at)
 {
 	static radio_t sender, switched, started;
 	static tapped_t a, b;
 	static float iq[2 * 48000];
 	int num = (stereo ? 480000 : 48000) * BLOCK_S, i, n;
+	double most = 0.0, peak = 0.0;
 	char what[100];
 
 	if (station(&sender, 1, stereo, 50.0, 0) < 0 || station(&switched, 0, stereo, from, 0) < 0 || station(&started, 0, stereo, to, 0) < 0) {
@@ -666,17 +669,25 @@ static void compare_deemphasis(int stereo, double from, double to)
 	switched.rx_tap = started.rx_tap = tap;
 	switched.rx_tap_arg = &a;
 	started.rx_tap_arg = &b;
-	radio_set_deemphasis(&switched, to);
 	for (i = 0; i < 0.8 / BLOCK_S; i++) {
 		static float copy[2 * 48000];
 
+		if (i == (int)lrint(at / BLOCK_S))
+			radio_set_deemphasis(&switched, to);
 		n = radio_tx(&sender, iq, num);
 		memcpy(copy, iq, sizeof(float) * 2 * n);
 		radio_rx(&switched, iq, n);
 		radio_rx(&started, copy, n);
 	}
-	snprintf(what, sizeof(what), "%s: de-emphasis %.0f us changed to %.0f us", stereo ? "stereo" : "two-way", from, to);
-	check(a.n > 30000 && a.n == b.n && !memcmp(&a, &b, sizeof(a)) && switched.rx_level_gain == started.rx_level_gain
+	/* later than at the start: the same but for a rest of what was before */
+	for (i = (at > 0.0) ? a.n * 3 / 4 : 0; i < a.n; i++) {
+		most = fmax(most, fmax(fabs(a.audio[0][i] - b.audio[0][i]), fabs(a.audio[1][i] - b.audio[1][i])));
+		peak = fmax(peak, fabs(b.audio[0][i]));
+	}
+	snprintf(what, sizeof(what), "%s: de-emphasis %.0f us changed to %.0f us after %.1f s", stereo ? "stereo" : "two-way", from, to, at);
+	if (at > 0.0)
+		printf("      difference %.1e of %.2f\n", most, peak);
+	check(a.n > 30000 && a.n == b.n && peak > 0.05 && most <= (at > 0.0 ? 1e-4 * peak : 0.0) && switched.rx_level_gain == started.rx_level_gain
 	   && switched.rx_sql.k_audio == started.rx_sql.k_audio, what);
 	radio_exit(&sender);
 	radio_exit(&switched);
@@ -710,11 +721,13 @@ static void compare_test_signal(int cycle)
 static void test_changes(void)
 {
 	printf("Changed while running or started so:\n");
-	compare_deemphasis(0, 50.0, 750.0);
-	compare_deemphasis(0, 50.0, 0.0);
-	compare_deemphasis(0, 0.0, 50.0);
-	compare_deemphasis(1, 50.0, 75.0);
-	compare_deemphasis(1, 75.0, 0.0);
+	compare_deemphasis(0, 50.0, 750.0, 0.0);
+	compare_deemphasis(0, 50.0, 0.0, 0.0);
+	compare_deemphasis(0, 0.0, 50.0, 0.0);
+	compare_deemphasis(0, 50.0, 750.0, 0.3);
+	compare_deemphasis(1, 50.0, 75.0, 0.0);
+	compare_deemphasis(1, 50.0, 75.0, 0.3);
+	compare_deemphasis(1, 75.0, 50.0, 0.3);
 	compare_test_signal(0);
 	compare_test_signal(1);
 }
