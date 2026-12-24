@@ -5,3 +5,5 @@ int calls_control_add(const char *network);
 /* Follow the calls that come and go; from the main loop */
 void calls_control_poll(void);
 void calls_control_remove(void);
+/* The call ends now; it is still known */
+void calls_control_ended(int callref, int cause);

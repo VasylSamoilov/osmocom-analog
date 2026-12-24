@@ -99,9 +99,30 @@ static void calls_get_status(void __attribute__((unused)) *obj, void *status)
 	call_get_counters(status);
 }
 
+typedef struct ended {
+	int		callref, cause;
+	call_info_t	info;
+} ended_t;
+
+static const control_field_t ended_fields[] = {
+	{ .name = "call", .type = CONTROL_INT, .offset = offsetof(ended_t, callref), .help = "its number in the list" },
+	{ .name = "direction", .type = CONTROL_ENUM, .offset = offsetof(ended_t, info.from_phone), .choices = directions },
+	{ .name = "caller", .type = CONTROL_STRING, .offset = offsetof(ended_t, info.caller) },
+	{ .name = "called", .type = CONTROL_STRING, .offset = offsetof(ended_t, info.called) },
+	{ .name = "channel", .type = CONTROL_STRING, .offset = offsetof(ended_t, info.channel) },
+	{ .name = "active", .type = CONTROL_DOUBLE, .offset = offsetof(ended_t, info.active), .unit = "s", .help = "since it was answered, unknown: never" },
+	{ .name = "cause", .type = CONTROL_INT, .offset = offsetof(ended_t, cause), .help = "ITU-T Q.850" },
+	{ .name = NULL }
+};
+
+static const control_event_t calls_events[] = {
+	{ .name = "ended", .help = "a call is over, with its tone", .fields = ended_fields },
+	{ .name = NULL }
+};
+
 static const control_component_t calls = {
 	.path = calls_path, .help = "calls of the phones",
-	.status = calls_fields, .status_size = sizeof(call_counters_t), .get_status = calls_get_status,
+	.status = calls_fields, .status_size = sizeof(call_counters_t), .get_status = calls_get_status, .events = calls_events,
 };
 
 /*
@@ -146,6 +167,14 @@ void calls_control_poll(void)
 		if (control_add(&unused->c) == 0)
 			unused->callref = callref;
 	}
+}
+
+void calls_control_ended(int callref, int cause)
+{
+	ended_t ended = { .callref = callref, .cause = cause };
+
+	if (network[0] && call_get_info(callref, &ended.info) == 0)
+		control_event(&calls, "ended", &ended);
 }
 
 void calls_control_remove(void)

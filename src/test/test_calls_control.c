@@ -165,6 +165,7 @@ int main(void)
 {
 	struct sockaddr_un a = { .sun_family = AF_UNIX, .sun_path = "test_calls_control.sock" };
 	const char *argv[1] = { NULL };
+	const char *answered;
 	int first, second;
 
 	logging_init();
@@ -223,7 +224,13 @@ int main(void)
 	/* the phone answers and hangs up */
 	call_up_answer(second, "5550002");
 	check(call_is(second, "state", "\"active\""), "the phone answers");
+	ask("{\"op\":\"subscribe\",\"addr\":\"net/calls\",\"every\":1000}");
 	call_up_release(second, 16);
+	{
+		const char *got = strstr(ask("{\"op\":\"hello\"}"), "\"net/calls.ended\"");
+
+		check(got && strstr(got, "\"direction\":\"to_phone\",\"caller\":\"\",\"called\":\"5550002\"") && strstr(got, "\"cause\":16}}"), "the event of its end");
+	}
 	check(is("calls.now", "0") && is("calls.last_cause", "16"), "and hangs up");
 
 	/* the phone is busy, the caller still hears the tone when the operator ends the call */
@@ -232,7 +239,9 @@ int main(void)
 	call_up_release(second, 17);
 	check(call_is(second, "state", "\"disconnect\""), "busy: the tone is still played");
 	phone_released = net_callref = 0;
-	check(strstr(release(second, ""), "\"ok\":true") && net_callref == second && net_msg == OSMO_CC_MSG_DISC_IND && phone_released == 0, "released towards the network only");
+	answered = release(second, "");
+	check(strstr(answered, "\"net/calls.ended\"") && strstr(answered, "\"cause\":17}}"), "it ends with the cause of the tone");
+	check(strstr(answered, "\"ok\":true") && net_callref == second && net_msg == OSMO_CC_MSG_DISC_IND && phone_released == 0, "released towards the network only");
 
 	/* the network refuses: the phone still hears the tone of the cause */
 	first = call_up_setup(NULL, "0123", OSMO_CC_NETWORK_UNDEFINED, "");
