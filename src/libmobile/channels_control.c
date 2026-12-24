@@ -158,7 +158,29 @@ void channels_control_poll(double now)
 		display_measurements_window(&channels[i].sender->dispmeas);
 }
 
-int channels_control_add(const char *program)
+/* What the decoder gets and what is sent, where there is such a direction */
+static void add_streams(channel_t *channel, int tx, int rx)
+{
+	sender_t *sender = channel->sender;
+	control_stream_t *stream = channel->streams;
+
+	memset(channel->streams, 0, sizeof(channel->streams));
+	sender->wave_stream = sender->sent_stream = NULL;
+	if (rx || sender->loopback) {
+		*stream = (control_stream_t){ .name = "wave", .channels = 1, .rate = sender->samplerate,
+			.help = "what the decoder of the channel gets: demodulated, after gain and de-emphasis, 1 is the deviation of speech level" };
+		sender->wave_stream = stream++;
+	}
+	if (tx) {
+		/* a deviation of 1 is that of a line, not of a radio */
+		*stream = (control_stream_t){ .name = "sent", .channels = 1, .rate = sender->samplerate,
+			.unit = (!sender->am && sender->max_deviation > 1.0) ? "Hz" : NULL,
+			.help = "what modulates the transmitter of the channel, also while the carrier is off" };
+		sender->sent_stream = stream;
+	}
+}
+
+int channels_control_add(const char *program, int tx, int rx)
 {
 	sender_t *sender;
 	channel_t *channel;
@@ -170,28 +192,18 @@ int channels_control_add(const char *program)
 		snprintf(channel->path, sizeof(channel->path), "%s/ch%d", program, channels_n);
 		channel->sender = sender;
 		channel->number = channels_n;
-		memset(channel->streams, 0, sizeof(channel->streams));
-		channel->streams[0].name = "wave";
-		channel->streams[0].help = "what the decoder of the channel gets: demodulated, after gain and de-emphasis, 1 is the deviation of speech level";
-		channel->streams[0].channels = 1;
-		channel->streams[0].rate = sender->samplerate;
-		channel->streams[1].name = "sent";
-		channel->streams[1].help = "what modulates the transmitter of the channel, also while the carrier is off";
-		/* a deviation of 1 is that of a line, not of a radio */
-		channel->streams[1].unit = (!sender->am && sender->max_deviation > 1.0) ? "Hz" : NULL;
-		channel->streams[1].channels = 1;
-		channel->streams[1].rate = sender->samplerate;
+		add_streams(channel, tx, rx);
 		channel->c = (control_component_t){
 			.path = channel->path, .help = "a radio channel", .obj = channel,
 			.status = channel_fields, .status_size = sizeof(channel_status_t), .get_status = channel_get_status,
 			.streams = channel->streams,
 		};
 		rc = control_add(&channel->c);
-		if (rc < 0)
+		if (rc < 0) {
+			sender->wave_stream = sender->sent_stream = NULL;
 			break;
+		}
 		channels_n++;
-		sender->wave_stream = &channel->streams[0];
-		sender->sent_stream = &channel->streams[1];
 		rc = signal_add(channel, program);
 		if (rc < 0)
 			break;

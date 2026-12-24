@@ -1061,6 +1061,8 @@ int sdr_control_add(void *inst)
 	if (rc < 0)
 		return rc;
 	instance = inst;
+	/* nobody reads the samples of a receiver that is only the clock of the transmitter */
+	rx_streams[0].name = sdr_config->rx_clock_only ? NULL : "iq";
 	channels = calloc(2 * state.channels + 1, sizeof(*channels));
 	if (!channels)
 		return -ENOMEM;

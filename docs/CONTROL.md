@@ -118,7 +118,7 @@ The networks and pagers show their channels, `nmt/ch0` for the first one of `nmt
 | component | what |
 |---|---|
 | `<network>/ch<n>/signal` | what the protocol's receiver measures, as the display of key `m` shows it: level and quality of the last frame, of the supervisory tone; averages and peaks are those of the last second of the clock, which is more or less than a second of samples when files run faster or slower. Level, offset and deviation of the radio signal are at `sdr/rx/ch<n>` |
-| `sdr/rx.iq` | a stream (see Protocol): the samples of the device, I and Q, 1 is full scale; not on an SDR backend |
+| `sdr/rx.iq` | a stream (see Protocol): the samples of the device, I and Q, 1 is full scale; for a program on an SDR backend it is at the backend |
 | `sdr/rx/ch<n>/receiver.mpx`, `sdr/rx/ch<n>/receiver.audio` | streams of `osmoradio`: what the discriminator gives in Hz (FM), and the received audio with one or two channels, 1 is full scale |
 | `<network>/ch<n>.wave` | a stream (see Protocol): the received signal as the decoder of the channel gets it, demodulated, after gain and de-emphasis; 1 is the deviation of speech level |
 | `<network>/ch<n>.sent` | a stream: what modulates the transmitter of the channel, in Hz with FM, also while the carrier is off |

@@ -121,7 +121,7 @@ int main(void)
 	peak = display_measurements_add(&senders[0].dispmeas, "RX Level", "%.1f dB", DISPLAY_MEAS_PEAK, DISPLAY_MEAS_LEFT, -96.0, 0.0, -INFINITY);
 	range = display_measurements_add(&senders[0].dispmeas, "Swing", "%+.2f V", DISPLAY_MEAS_PEAK2PEAK, DISPLAY_MEAS_CENTER, -1.0, 1.0, 0.0);
 	display_measurements_add(&senders[0].dispmeas, "Deviation", "%.2f KHz", DISPLAY_MEAS_PEAK2PEAK, DISPLAY_MEAS_LEFT, 0.0, 5.0, 2.5)->of_sdr = 1;
-	check(channels_control_add("net") == 0 && control_start("test", "1", "./test_channels_control.sock") == 0, "offered");
+	check(channels_control_add("net", 1, 1) == 0 && control_start("test", "1", "./test_channels_control.sock") == 0, "offered");
 	fd = socket(AF_UNIX, SOCK_STREAM, 0);
 	if (connect(fd, (struct sockaddr *)&a, sizeof(a)) < 0)
 		return 1;
@@ -141,6 +141,14 @@ int main(void)
 	check(is("ch1.subscriber_count", "500"), "more phones than fit into the text are counted");
 
 	test_measurements();
+	channels_control_remove();
+	check(!senders[0].wave_stream && !senders[0].sent_stream, "no stream afterwards");
+	senders[1].loopback = 1;
+	channels_control_add("net", 1, 0);
+	check(!senders[0].wave_stream && senders[0].sent_stream && senders[1].wave_stream, "a transmitter receives only its own loopback");
+	channels_control_add("net", 0, 1);
+	got = ask("{\"op\":\"list\",\"addr\":\"net/ch0\"}");
+	check(strstr(got, "\"wave\"") && !strstr(got, "\"sent\"") && !senders[0].sent_stream, "a receiver sends nothing");
 	channels_control_remove();
 	check(strstr(ask("{\"op\":\"hello\"}"), "\"components\":[]") != NULL, "nothing is left at the end");
 	control_stop();

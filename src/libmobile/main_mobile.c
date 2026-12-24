@@ -388,10 +388,14 @@ void main_mobile_set_subscribers(void)
 	keep_subscribers = 1;
 }
 
+static int directions_tx = 1, directions_rx = 1;
+
 /* the program's -T / -R: the SDR opens only the directions used
  * (sdr_config_directions()); after the options, before the loop */
-void main_mobile_set_directions(int __attribute__((unused)) tx, int __attribute__((unused)) rx)
+void main_mobile_set_directions(int tx, int rx)
 {
+	directions_tx = tx;
+	directions_rx = rx;
 #ifdef HAVE_SDR
 	sdr_config_directions(tx, rx);
 #endif
@@ -1262,7 +1266,7 @@ void main_mobile_loop(const char *name, int *quit, void (*myhandler)(void), cons
 	}
 #endif
 	if (name)
-		channels_control_add(name);
+		channels_control_add(name, directions_tx, directions_rx);
 	if (name && !no_calls)
 		calls_control_add(name);
 	if (name && keep_subscribers)

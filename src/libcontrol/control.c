@@ -1054,10 +1054,11 @@ void control_stream_samples(control_stream_t *stream, double *const *samples, in
 {
 	double scale = (stream->scale != 0.0) ? stream->scale : 1.0;
 	float frames[1024];
-	int most = sizeof(frames) / sizeof(frames[0]) / stream->channels, done, n, i, c;
+	int most, done, n, i, c;
 
 	if (!stream->holders)
 		return;
+	most = sizeof(frames) / sizeof(frames[0]) / stream->channels;
 	for (done = 0; done < num; done += n) {
 		n = (num - done < most) ? num - done : most;
 		for (i = 0; i < n; i++) {

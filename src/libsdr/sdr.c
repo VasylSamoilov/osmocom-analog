@@ -4065,6 +4065,8 @@ void sdr_server_poll(void *inst)
 		__sync_synchronize();	/* copied before the RX thread may reuse it */
 		sdr->thread_read.out = (out + 2 * take) % sdr->thread_read.buffer_size;
 		sdr_status_rx_accumulate(sdr->rx_lin, take);
+		if (iq_tap)
+			iq_tap(sdr->rx_lin, take);
 	}
 	/* an IQ file: played out when all of it is in, the raw ring is empty
 	 * (above) and every group's rows are read (the programs read them
