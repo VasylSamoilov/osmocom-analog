@@ -398,6 +398,25 @@ static void check_full_last_part(void)
 	printf("%s  the last part of a text and 2 words behind it: %d packed, they start at word %d of 88\n", ok ? "ok  " : "FAIL", packed, start);
 }
 
+/* A group call that does not fit in the queue is refused as a whole: the members get no setup without the message */
+static void check_group_refused(int room, int expect_refused)
+{
+	uint64_t members[2] = { 1234567, 1234568 };
+	char why[256] = "";
+	int rc, added = 0, ok, *count = &flex.tx_pol[FLEX_POL_NORMAL].msg_count, real_count = *count;
+
+	*count = FLEX_MSG_QUEUE_MAX - room;
+	rc = flex_tempgroup_enqueue(&flex, members, NULL, 2, FLEX_MSG_TYPE_ALPHA, "Hello", 5, 1600, FLEX_MOD_2FSK, 1.0, 0, -1, 0, why, sizeof(why));
+	while (flex.msg_list) {
+		flex_msg_destroy(flex.msg_list);
+		added++;
+	}
+	*count = real_count;
+	ok = expect_refused ? (rc < 0 && added == 0) : (rc >= 0 && added == 3);
+	fails += !ok;
+	printf("%s  a group call of 3 messages with room for %d: %d were added\n", ok ? "ok  " : "FAIL", room, added);
+}
+
 /* The parts of a long numeric message are messages to the pager: each one in a frame of its collapse cycle */
 static void check_long_numeric(void)
 {
@@ -496,6 +515,8 @@ int main(void)
 	check_priority_words("one for a certain frame", FLEX_MSG_TYPE_NUMERIC, 1, 2);
 	check_priority_words("a tone-only one", FLEX_MSG_TYPE_TONE, 0, 1);
 	check_full_last_part();
+	check_group_refused(2, 1);
+	check_group_refused(3, 0);
 	check_two_long(0);
 	check_two_long(3);
 	check_long_numeric();

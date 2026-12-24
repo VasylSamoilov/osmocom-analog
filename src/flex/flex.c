@@ -596,6 +596,12 @@ int flex_tempgroup_enqueue(flex_t *flex, const uint64_t *capcodes,
 		}
 	}
 
+	/* a setup for each member and the message */
+	if (flex->tx_pol[pol].msg_count + count + 1 > FLEX_MSG_QUEUE_MAX) {
+		snprintf(why, why_len, "tempgroup: no room in the queue for %d messages", count + 1);
+		return -EINVAL;
+	}
+
 	slot = flex_tg_alloc_slot(flex, pol);
 	if (slot < 0) {
 		snprintf(why, why_len,
