@@ -40,7 +40,21 @@ noinst_PROGRAMS = \
 	test_clock_drift \
 	test_clock_ntp \
 	test_clock_ntp_hooks \
-	test_gmsk
+	test_gmsk \
+	test_options
+
+# also run by make check
+CHECK_RUNS = \
+	test_options
+
+test_options_SOURCES = test_options.c
+
+test_options_LDADD = \
+	$(top_builddir)/src/liboptions/liboptions.a \
+	$(top_builddir)/src/liblogging/liblogging.a \
+	$(LIBOSMOCC_LIBS) \
+	$(LIBOSMOCORE_LIBS) \
+	-lm
 
 test_gmsk_SOURCES = test_gmsk.c ../libfsk/gmsk.c
 
@@ -635,9 +649,10 @@ test_ermes_sched_seed_channel_ban_CPPFLAGS = $(AM_CPPFLAGS) -DTEST_SEED_CHANNEL_
 
 # make check: the scenarios through the real scheduler and the invariant checker, and each seeded
 # bug caught on its scenario
-check-local: test_ermes_sched test_ermes_sched_seed_text16 test_ermes_sched_seed_page_first test_ermes_sched_seed_channel_ban test_clock_ntp
+check-local: test_ermes_sched test_ermes_sched_seed_text16 test_ermes_sched_seed_page_first test_ermes_sched_seed_channel_ban test_clock_ntp $(CHECK_RUNS)
 	$(srcdir)/ermes_sched/run.sh $(builddir) $(srcdir)/ermes_sched
 	$(builddir)/test_clock_ntp $(srcdir)/clock_ntp
+	set -e; for t in $(CHECK_RUNS); do $(builddir)/$$t; done
 
 test_lte_cell_SOURCES = test_lte_cell.c
 

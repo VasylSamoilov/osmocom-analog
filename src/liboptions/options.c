@@ -103,6 +103,12 @@ void option_add(int short_option, const char *long_option, int parameter_count)
 	option_tailp = &(option->next);
 }
 
+/* White space and control characters end a word; a byte of a UTF-8 character does not */
+static int is_white(char c)
+{
+	return (unsigned char)c <= ' ';
+}
+
 int options_config_file(int argc, char *argv[], const char *_config_file, int (*handle_options)(int short_option, int argi, char *argv[]))
 {
 	static const char *home;
@@ -154,24 +160,24 @@ int options_config_file(int argc, char *argv[], const char *_config_file, int (*
 		/* prevent buffer overflow */
 		buffer[sizeof(buffer) - 1] = '\0';
 		/* cut away new-line and white spaces */
-		while (buffer[0] && buffer[strlen(buffer) - 1] <= ' ')
+		while (buffer[0] && is_white(buffer[strlen(buffer) - 1]))
 			 buffer[strlen(buffer) - 1] = '\0';
 		p = buffer;
 		/* remove white spaces in front of first keyword */
-		while (*p > '\0' && *p <= ' ')
+		while (*p && is_white(*p))
 			p++;
 		/* ignore '#' lines */
 		if (*p == '#')
 			continue;
 		/* get option form line */
 		i = 0;
-		while (*p > ' ')
+		while (!is_white(*p))
 			opt[i++] = *p++;
 		opt[i] = '\0';
 		if (opt[0] == '\0')
 			continue;
 		/* skip white spaces behind option */
-		while (*p > '\0' && *p <= ' ')
+		while (*p && is_white(*p))
 			p++;
 		/* get param from line */
 		params[0] = '\0';
@@ -200,7 +206,7 @@ int options_config_file(int argc, char *argv[], const char *_config_file, int (*
 						p++;
 						continue;
 					}
-					if (*p <= ' ')
+					if (is_white(*p))
 						break;
 				}
 				/* single quote, check for unquote */
@@ -223,7 +229,7 @@ int options_config_file(int argc, char *argv[], const char *_config_file, int (*
 				args[i] = options_strdup(param);
 			sprintf(strchr(params, '\0'), " '%s'", param);
 			/* skip white spaces behind option */
-			while (*p > '\0' && *p <= ' ')
+			while (*p && is_white(*p))
 				p++;
 			i++;
 		}
