@@ -426,7 +426,7 @@ enum {
 	RX_STATE_DATA,		/* reading interleaved phase data at data symbol rate */
 };
 
-/* PLL tuning constants (per multimon-ng, empirically validated) */
+/* PLL tuning constants */
 #define SLICE_THRESHOLD		0.667	/* 4-level quantization at 2/3 envelope */
 #define DC_OFFSET_FILTER	0.010	/* DC removal IIR time constant (seconds) - sync */
 #define DC_OFFSET_FILTER_DATA	0.100	/* DC removal IIR time constant (seconds) - data */
@@ -5668,7 +5668,7 @@ static void flex_rx_decode_data(flex_t *flex)
 }
 
 /* Read one data symbol into the appropriate phase buffers.
- * Per ARIB STD-43A Section 3.3 and multimon-ng read_data():
+ * Per ARIB STD-43A Section 3.3:
  *
  * 4-level slicer produces bit_a (MSB) and bit_b (LSB) from symbol:
  *   sym 0 → bit_a=0, bit_b=0  (-4800 Hz)
@@ -6099,10 +6099,7 @@ static void flex_rx_sym(flex_t *flex, unsigned char sym)
 /* PLL-based symbol timing recovery.
  * Processes one audio sample and returns 1 when a symbol boundary is reached.
  * Uses zero-crossing PLL to track symbol timing, and a 4-level slicer
- * to determine the modal symbol value during each symbol period.
- *
- * This is a standard-compliant implementation following the same algorithm
- * as multimon-ng's buildSymbol(), adapted for our codebase. */
+ * to determine the modal symbol value during each symbol period. */
 static int flex_rx_build_symbol(flex_t *flex, double sample)
 {
 	const int64_t phase_max = 100 * (int64_t)flex->rx.sample_freq;

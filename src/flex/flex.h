@@ -399,7 +399,7 @@ typedef struct flex {
 	int			ers_cycles_override;	/* -1 = auto, >0 = manual override */
 	int			no_ers;			/* skip ERS in single-shot mode */
 	int			chan_setup_enabled;	/* BIW channel setup emission */
-	int			hack_nonstandard_decoders; /* block-boundary fixup for PDW/multimon-ng */
+	int			hack_nonstandard_decoders; /* change idle words at block ends, for decoders that stop there */
 	int			no_message_numbering;	/* the network does not number the messages: N 0 (or apart
 						 * from the other messages of the address in progress), R=0 */
 	int			max_message_number;	/* largest message number of the network, 0-63 */
@@ -617,7 +617,7 @@ typedef struct flex {
 		int		afc_initialized;	/* 1 after AFC setup on first audio */
 		struct fm_demod	*fm_demod;		/* cached pointer to FM demodulator (any backend) */
 
-		/* PLL-based symbol timing recovery (per multimon-ng buildSymbol) */
+		/* PLL-based symbol timing recovery */
 		int		sample_freq;		/* audio sample rate (e.g. 48000) */
 		int64_t		pll_phase;		/* phase accumulator */
 		int		pll_locked;		/* 1 = locked to signal */

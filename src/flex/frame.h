@@ -257,9 +257,7 @@ static inline int flex_subframe_offset(int num_transmissions, int subframe_index
  *   100 Special Format Numeric   SNUM    BCD, display per ID-ROM
  *   101 Alphanumeric             ALN     7-bit chars, 1 char in 7 bits
  *   110 HEX/Binary               HEX     Raw hex/binary data
- *   111 Numbered Numeric         NNUM    BCD with message number N
- *
- * Confirmed by PDW (MODE_*) and multimon-ng (FLEX_PAGETYPE_*). */
+ *   111 Numbered Numeric         NNUM    BCD with message number N */
 
 #define FLEX_VECTOR_TYPE_SECURE		0x0	/* Secure message */
 #define FLEX_VECTOR_TYPE_SHORT_INSTR	0x1	/* Short instruction */

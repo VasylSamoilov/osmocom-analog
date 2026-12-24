@@ -2652,228 +2652,20 @@ size_t flex_encode_frame_multi(const flex_frame_msg_t *msgs, int msg_count,
 
 /* ===== Bit-Level Phase Interleaving ===== */
 
-/*
- * Bit-interleave phase data into an output byte buffer.
- *
- * At 3200/6400 baud, the transmitted bit stream alternates between
- * phases at the BIT level, not the word level.  PDW's de-interleaver
- * (Flex.cpp lines 1159-1180) confirms this:
- *
- *   3200/2FSK (2 phases A,C):
- *     hbit=0 → bit goes to phase A, hbit=1 → bit goes to phase C
- *     Pattern: A_bit, C_bit, A_bit, C_bit, ...
- *
- *   3200/4FSK (2 phases A,C):
- *     Each 4-level symbol carries A_bit (MSB) and C_bit (LSB).
- *     No phase-toggle interleaving — every symbol goes to A+C.
- *     PDW (g_sps=1600, level=4): phase_A from MSB, phase_B from LSB.
- *     multimon-ng (Sync.baud=1600, levels=4): same, no toggle.
- *
- *   6400/4FSK (4 phases A,B,C,D):
- *     hbit=0 → dibit MSB→A, LSB→B; hbit=1 → dibit MSB→C, LSB→D
- *     Symbol stream alternates: (A,B), (C,D), (A,B), (C,D), ...
- *
- * For 2FSK encoding (which is what the DSP layer sends for 3200/2FSK),
- * we must bit-interleave: output bit 0 = A_bit0, bit 1 = C_bit0,
- * bit 2 = A_bit1, bit 3 = C_bit1, etc.
- *
- * For 3200/4FSK, each dibit = (A_bit, C_bit), no interleaving needed.
- *
- * For 6400/4FSK, dibits alternate between phase pairs (A,B) and (C,D).
- *
- * Parameters:
- *   phases     — array of phase data (each has 88 words)
- *   num_phases — 1 (1600/2FSK), 2 (3200/2FSK or 3200/4FSK), 4 (6400/4FSK)
- *   mod_type   — FLEX_MOD_2FSK or FLEX_MOD_4FSK
- *   out        — output buffer (must hold interleaved data)
- *
- * Returns bytes written.
- */
-
-static size_t flex_interleave_phases(const flex_phase_data_t *phases,
-				     int num_phases, int mod_type,
-				     int bitrate, uint8_t *out)
+/* Write the phases in the order of transmission: a bit of each phase in turn (STD-43A 3.3.2).  With 4 levels two bits are a
+ * symbol, the first one is its MSB: A and C at 3200 bps, A and B, then C and D at 6400 bps.  Returns the bytes written. */
+static size_t flex_interleave_phases(const flex_phase_data_t *phases, int num_phases, uint8_t *out)
 {
-	int w, bit;
-	uint8_t *dst = out;
-	uint8_t cur_byte = 0;
-	int out_bit = 0;
+	size_t count = 0;
+	int w, bit, phase;
 
-	(void)bitrate; /* mode is determined by num_phases + mod_type */
-
-	if (num_phases == 1) {
-		/* Single phase (1600/2FSK): no interleaving, just serialize */
-		for (w = 0; w < FLEX_WORDS_PER_FRAME; w++) {
-			uint32_t word = phases[0].words[w];
-			*dst++ = (word >> 24) & 0xFF;
-			*dst++ = (word >> 16) & 0xFF;
-			*dst++ = (word >>  8) & 0xFF;
-			*dst++ =  word        & 0xFF;
-		}
-		return (size_t)(dst - out);
-	}
-
-	if (num_phases == 2 && mod_type == FLEX_MOD_2FSK) {
-		/*
-		 * 3200/2FSK bit-level interleaving.
-		 *
-		 * PDW (Flex.cpp lines 1159-1180) at g_sps==3200, level==2:
-		 *   hbit=0 → bit goes to phase A
-		 *   hbit=1 → bit goes to phase C, bct++
-		 *
-		 * So the transmitted bit stream must alternate:
-		 *   A_bit0, C_bit0, A_bit1, C_bit1, ...
-		 *
-		 * Total: 88 words × 32 bits × 2 = 5632 bits = 704 bytes.
-		 */
-		for (w = 0; w < FLEX_WORDS_PER_FRAME; w++) {
-			uint32_t wa = phases[0].words[w];
-			uint32_t wc = phases[1].words[w];
-
-			for (bit = 31; bit >= 0; bit--) {
-				/* Phase A bit */
-				cur_byte = (cur_byte << 1) | ((wa >> bit) & 1);
-				out_bit++;
-				if (out_bit == 8) {
-					*dst++ = cur_byte;
-					cur_byte = 0;
-					out_bit = 0;
-				}
-
-				/* Phase C bit */
-				cur_byte = (cur_byte << 1) | ((wc >> bit) & 1);
-				out_bit++;
-				if (out_bit == 8) {
-					*dst++ = cur_byte;
-					cur_byte = 0;
-					out_bit = 0;
-				}
-			}
-		}
-
-		/* Flush (shouldn't happen: 88×32×2 = 5632 = 704×8) */
-		if (out_bit > 0) {
-			cur_byte <<= (8 - out_bit);
-			*dst++ = cur_byte;
-		}
-		return (size_t)(dst - out);
-	}
-
-	if (num_phases == 2 && mod_type == FLEX_MOD_4FSK) {
-		/*
-		 * 3200/4FSK: 2 phases (A, C) packed into 4-level symbols.
-		 *
-		 * Per spec: "Of the first 2 bits for
-		 * 3200bps/4-level FSK, bit 0a is converted into the MSB
-		 * for the symbol and bit 0c into the LSB."
-		 *
-		 * Each symbol carries one bit from phase A (MSB) and one
-		 * bit from phase C (LSB).  No phase-toggle interleaving —
-		 * the symbol rate is 1600 sym/s (same as 1600/2FSK).
-		 *
-		 * multimon-ng (Sync.baud=1600, levels=4):
-		 *   bit_a = (sym > 1)          → phase A (MSB)
-		 *   bit_b = (sym==1)||(sym==2) → phase C (LSB)
-		 *   phase_toggle forced to 0 (baud==1600)
-		 *
-		 * PDW (g_sps=1600, level=4):
-		 *   phase_A from (gin < 2)         → MSB
-		 *   phase_B from (gin==0)||(gin==3) → LSB
-		 *
-		 * Total: 88 words × 32 bits × 2 phases = 5632 bits
-		 *       = 2816 dibits = 704 bytes.
-		 */
-		for (w = 0; w < FLEX_WORDS_PER_FRAME; w++) {
-			uint32_t wa = phases[0].words[w];  /* phase A */
-			uint32_t wc = phases[1].words[w];  /* phase C */
-
-			for (bit = 31; bit >= 0; bit--) {
-				uint8_t msb = (wa >> bit) & 1;  /* A → MSB */
-				uint8_t lsb = (wc >> bit) & 1;  /* C → LSB */
-				cur_byte = (cur_byte << 2) | (msb << 1) | lsb;
-				out_bit += 2;
-				if (out_bit == 8) {
-					*dst++ = cur_byte;
-					cur_byte = 0;
-					out_bit = 0;
-				}
-			}
-		}
-
-		if (out_bit > 0) {
-			cur_byte <<= (8 - out_bit);
-			*dst++ = cur_byte;
-		}
-		return (size_t)(dst - out);
-	}
-
-	/*
-	 * 6400/4FSK: 4 phases (A, B, C, D) with dibit interleaving.
-	 *
-	 * Per spec: "Of the first 2 bits for the
-	 * 6400bps/4-level FSK, bit 0a is converted into the MSB for
-	 * the symbol and bit 0b into the LSB."
-	 *
-	 * Transmission order: 0a, 0b, 0c, 0d, 1a, 1b, 1c, 1d, ...
-	 * At 4-level: symbols alternate (A,B) and (C,D) pairs.
-	 *   Even symbols: MSB=A, LSB=B
-	 *   Odd symbols:  MSB=C, LSB=D
-	 *
-	 * PDW (g_sps=3200, level=4):
-	 *   hbit=0 → MSB→A, LSB→B
-	 *   hbit=1 → MSB→C, LSB→D, bct++
-	 *
-	 * multimon-ng (Sync.baud=3200, levels=4):
-	 *   phase_toggle alternates 0/1 per symbol
-	 *   toggle=0 → bit_a→A, bit_b→B
-	 *   toggle=1 → bit_a→C, bit_b→D
-	 *
-	 * Total: 88 words × 32 bits × 4 phases = 11264 bits
-	 *       = 5632 dibits = 1408 bytes.
-	 */
-	{
-		/* Phase pairing: (A,B) then (C,D) */
-		for (w = 0; w < FLEX_WORDS_PER_FRAME; w++) {
-			uint32_t wa = phases[0].words[w];
-			uint32_t wb = phases[1].words[w];
-			uint32_t wc = phases[2].words[w];
-			uint32_t wd = phases[3].words[w];
-
-			for (bit = 31; bit >= 0; bit--) {
-				uint8_t msb, lsb;
-
-				/* Even symbol: (A, B) */
-				msb = (wa >> bit) & 1;
-				lsb = (wb >> bit) & 1;
-				cur_byte = (cur_byte << 2) | (msb << 1) | lsb;
-				out_bit += 2;
-				if (out_bit == 8) {
-					*dst++ = cur_byte;
-					cur_byte = 0;
-					out_bit = 0;
-				}
-
-				/* Odd symbol: (C, D) */
-				msb = (wc >> bit) & 1;
-				lsb = (wd >> bit) & 1;
-				cur_byte = (cur_byte << 2) | (msb << 1) | lsb;
-				out_bit += 2;
-				if (out_bit == 8) {
-					*dst++ = cur_byte;
-					cur_byte = 0;
-					out_bit = 0;
-				}
-			}
-		}
-
-		/* Flush (shouldn't happen: 88×32×4 = 11264 bits = 1408×8) */
-		if (out_bit > 0) {
-			cur_byte <<= (8 - out_bit);
-			*dst++ = cur_byte;
+	for (w = 0; w < FLEX_WORDS_PER_FRAME; w++) {
+		for (bit = 31; bit >= 0; bit--) {
+			for (phase = 0; phase < num_phases; phase++, count++)
+				out[count / 8] = (out[count / 8] << 1) | ((phases[phase].words[w] >> bit) & 1);
 		}
 	}
-
-	return (size_t)(dst - out);
+	return count / 8;
 }
 
 
@@ -2966,18 +2758,7 @@ size_t flex_encode_frame_phased(const flex_phase_data_t *phases, int num_phases,
 	out += flex_encode_s2(params->bitrate, params->modulation_type,
 			      out, buffer_size - (size_t)(out - buffer));
 
-	/* ---- Data: bit-interleaved phase data ---- */
-
-	/*
-	 * Phase interleaving depends on modulation type:
-	 *   3200/2FSK: bit-level (A_bit, C_bit, A_bit, C_bit, ...)
-	 *   3200/4FSK: dibit-packed, each symbol = (A_bit, C_bit)
-	 *   6400/4FSK: dibit-level, phase pairs (A,B) and (C,D) alternate
-	 * See flex_interleave_phases() for details and PDW evidence.
-	 */
-	out += flex_interleave_phases(phases, num_phases,
-				      params->modulation_type,
-				      params->bitrate, out);
+	out += flex_interleave_phases(phases, num_phases, out);
 
 	return (size_t)(out - buffer);
 }
@@ -3029,183 +2810,87 @@ size_t flex_encode_sync(const flex_frame_params_t *params,
 }
 
 
-/*
- * Encode the data portion of a FLEX frame: S2 + interleaved phase data.
- *
- * After S1+FIW (always 1600/2FSK), the transmitter switches to the
- * frame's target speed/modulation. S2 and DATA are both transmitted
- * at this target rate.
- *
- * S2 structure: BS2(N) + C(16) + BS2_inv(N) + C_inv(16)
- *   N varies per speed — see flex_encode_s2() for details.
- *
- * For multi-phase speeds (3200/6400), the message is encoded into
- * phase 0 and remaining phases are filled with idle.
- * Phase data is then interleaved into the output:
- *   3200/2FSK (2 phases): BIT-level — A_bit, C_bit, A_bit, C_bit, ...
- *   3200/4FSK (2 phases): dibit-packed — each symbol = (A_bit, C_bit)
- *   6400/4FSK (4 phases): dibit-level — (A,B), (C,D) alternating
- * See flex_interleave_phases() for details and PDW evidence.
- *
- * Output sizes:
- *   1600/2FSK (1 phase):  S2(5)  + 352  = 357 bytes
- *   3200/2FSK (2 phases): S2(10) + 704  = 714 bytes
- *   3200/4FSK (2 phases): S2(10) + 704  = 714 bytes
- *   6400/4FSK (4 phases): S2(20) + 1408 = 1428 bytes
- *
- * Returns bytes written, or 0 on error.
- */
+/* Encode messages into the words of a phase, or an idle phase without messages.  Returns 1 if it was done. */
+static int flex_encode_phase_words(const flex_frame_msg_t *msgs, int msg_count, const flex_frame_params_t *params,
+				   flex_phase_data_t *phase, int *msgs_packed, int *error)
+{
+	uint8_t frame[FLEX_BUFFER_SIZE + 32];
+	/* sync 1, frame information word and sync 2 are before the words */
+	const uint8_t *word = frame + 14 + 4 + flex_s2_size(params->bitrate);
+	size_t length = flex_encode_frame_multi(msgs, msg_count, params, frame, sizeof(frame), msgs_packed, error);
+	int w;
+
+	if (length == 0)
+		return 0;
+	if (word + FLEX_WORDS_PER_FRAME * 4 > frame + length) {
+		*error = -FLEX_ERR_INVALID_BUFFER;
+		return 0;
+	}
+	for (w = 0; w < FLEX_WORDS_PER_FRAME; w++, word += 4)
+		phase->words[w] = ((uint32_t)word[0] << 24) | ((uint32_t)word[1] << 16) | ((uint32_t)word[2] << 8) | word[3];
+	phase->word_count = FLEX_WORDS_PER_FRAME;
+	return 1;
+}
+
+/* Encode the part of a frame that is sent at its own speed: sync 2 and the phases.  The messages are in one phase, that of a
+ * single message if it is given, else A.  The others are idle, each one with its own block information words.
+ * Returns the bytes written, or 0 on error. */
 size_t flex_encode_data(const flex_frame_msg_t *msgs, int msg_count,
 			const flex_frame_params_t *params,
 			uint8_t *buffer, size_t buffer_size,
 			int *msgs_packed, int *error)
 {
-	uint8_t tmp[FLEX_BUFFER_SIZE + 32];
-	uint8_t *out;
-	size_t full_len, s2_len, sync_overhead;
-	int err_local = 0;
-	int num_phases, p, w;
+	flex_phase_data_t phases[FLEX_MAX_PHASES];
+	flex_frame_params_t phase_params;
+	int err_local = 0, num_phases = 1, msg_phase = 0, p;
+	size_t s2_len;
 
 	if (!error)
 		error = &err_local;
 	*error = 0;
 
-	if (!params || !buffer) {
-		*error = -FLEX_ERR_INVALID_BUFFER;
-		return 0;
-	}
-
-	/* S2 size for this speed/modulation */
-	s2_len = flex_s2_size(params->bitrate);
+	s2_len = (params && buffer) ? flex_s2_size(params->bitrate) : 0;
 	if (s2_len == 0) {
 		*error = -FLEX_ERR_INVALID_BUFFER;
 		return 0;
 	}
-
-	/* Phase count from speed/modulation:
-	 *   A1 (1600/2FSK) → 1, A2 (3200/2FSK) → 2,
-	 *   A3 (3200/4FSK) → 2, A4 (6400/4FSK) → 4 */
 	if (params->bitrate >= 6400 && params->modulation_type == FLEX_MOD_4FSK)
 		num_phases = 4;
 	else if (params->bitrate >= 3200)
 		num_phases = 2;
-	else
-		num_phases = 1;
+	if (buffer_size < s2_len + (size_t)(FLEX_WORDS_PER_FRAME * num_phases * 4)) {
+		*error = -FLEX_ERR_INVALID_BUFFER;
+		return 0;
+	}
 
-	/* Check output buffer can hold S2 + interleaved DATA */
-	{
-		size_t needed = s2_len
-			+ (size_t)(FLEX_WORDS_PER_FRAME * num_phases * 4);
-		if (buffer_size < needed) {
-			*error = -FLEX_ERR_INVALID_BUFFER;
+	/* phases A, B, C and D are 0-3; two phases are A and C */
+	if (msg_count == 1 && msgs[0].phase >= 0) {
+		if (num_phases == 4)
+			msg_phase = msgs[0].phase % 4;
+		else if (num_phases == 2)
+			msg_phase = (msgs[0].phase >= 2);
+	}
+
+	memset(phases, 0, sizeof(phases));
+	phase_params = *params;
+	phase_params.single_phase = 1;
+	phase_params.phase_index = msg_phase;
+	if (!flex_encode_phase_words(msgs, msg_count, &phase_params, &phases[msg_phase], msgs_packed, error))
+		return 0;
+	for (p = 0; p < num_phases; p++) {
+		int idle_err = 0;
+
+		if (p == msg_phase)
+			continue;
+		phase_params.phase_index = p;
+		if (!flex_encode_phase_words(NULL, 0, &phase_params, &phases[p], NULL, &idle_err) || idle_err) {
+			LOGP(DFLEX, LOGL_ERROR, "TX: idle phase %d encode failed: err=%d\n", p, idle_err);
 			return 0;
 		}
 	}
 
-	/* Sync overhead in flex_encode_frame_multi output: S1(14)+FIW(4)+S2 */
-	sync_overhead = 14 + 4 + s2_len;
-
-	/* Use single_phase=1 so flex_encode_frame_multi always produces
-	 * 88 words regardless of speed — we handle phase interleaving here. */
-	{
-		flex_frame_params_t phase_params = *params;
-		phase_params.single_phase = 1;
-
-		/* Phase data: 88 words per phase */
-		flex_phase_data_t phases[FLEX_MAX_PHASES];
-		memset(phases, 0, sizeof(phases));
-
-		/* Determine target phase for the message.
-		 * phase >= 0: explicit override, mapped to internal index.
-		 * phase < 0 (auto): use phase 0 (A).
-		 *
-		 * At 3200 (2 phases): A=0→idx 0, C=2→idx 1.
-		 * At 6400 (4 phases): A=0, B=1, C=2, D=3 direct. */
-		int target_phase = 0;
-		if (msg_count == 1 && msgs[0].phase >= 0) {
-			if (num_phases >= 4)
-				target_phase = msgs[0].phase % 4;
-			else if (num_phases == 2)
-				target_phase = (msgs[0].phase >= 2) ? 1 : 0;
-		}
-		phase_params.phase_index = target_phase;
-
-		/* Encode the actual message(s) into a temp buffer */
-		full_len = flex_encode_frame_multi(msgs, msg_count, &phase_params,
-						   tmp, sizeof(tmp),
-						   msgs_packed, error);
-		if (full_len == 0)
-			return 0;
-
-		if (sync_overhead + (size_t)(FLEX_WORDS_PER_FRAME * 4) > full_len) {
-			*error = -FLEX_ERR_INVALID_BUFFER;
-			return 0;
-		}
-
-		/* Extract 88 data words into the target phase (skip S1+FIW+S2) */
-		{
-			uint8_t *dp = tmp + sync_overhead;
-			for (w = 0; w < FLEX_WORDS_PER_FRAME; w++) {
-				phases[target_phase].words[w] =
-					((uint32_t)dp[0] << 24) |
-					((uint32_t)dp[1] << 16) |
-					((uint32_t)dp[2] << 8) |
-					 (uint32_t)dp[3];
-				dp += 4;
-			}
-			phases[target_phase].word_count = FLEX_WORDS_PER_FRAME;
-		}
-
-		/* Fill remaining phases with proper idle frames.
-		 * Each phase needs its own BIW1 (+ extra BIW words like
-		 * SSID1/SSID2/Date/Time) so the receiver can decode the
-		 * phase independently.  Reuse flex_encode_frame_multi with
-		 * msg_count=0 which produces BIW + idle fill + block
-		 * interleaving — identical to the target phase path. */
-		for (p = 0; p < num_phases; p++) {
-			int idle_err = 0;
-			if (p == target_phase)
-				continue;
-			phase_params.phase_index = p;
-			full_len = flex_encode_frame_multi(NULL, 0, &phase_params,
-							   tmp, sizeof(tmp),
-							   NULL, &idle_err);
-			if (full_len == 0 || idle_err) {
-				LOGP(DFLEX, LOGL_ERROR,
-				     "TX: idle phase %d encode failed: len=%zu err=%d\n",
-				     p, full_len, idle_err);
-				return 0;
-			}
-			{
-				uint8_t *dp = tmp + sync_overhead;
-				for (w = 0; w < FLEX_WORDS_PER_FRAME; w++) {
-					phases[p].words[w] =
-						((uint32_t)dp[0] << 24) |
-						((uint32_t)dp[1] << 16) |
-						((uint32_t)dp[2] << 8) |
-						 (uint32_t)dp[3];
-					dp += 4;
-				}
-			}
-			phases[p].word_count = FLEX_WORDS_PER_FRAME;
-		}
-
-		/* Write S2 + interleaved phase data */
-		out = buffer;
-
-		out += flex_encode_s2(params->bitrate, params->modulation_type,
-				      out, buffer_size - (size_t)(out - buffer));
-
-		{
-			/* Bit-interleave phase data (see flex_interleave_phases) */
-			size_t il_len = flex_interleave_phases(phases, num_phases,
-						      params->modulation_type,
-						      params->bitrate, out);
-			out += il_len;
-		}
-	}
-
-	return (size_t)(out - buffer);
+	s2_len = flex_encode_s2(params->bitrate, params->modulation_type, buffer, buffer_size);
+	return s2_len + flex_interleave_phases(phases, num_phases, buffer + s2_len);
 }
 
 /*
