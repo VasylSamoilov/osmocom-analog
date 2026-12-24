@@ -139,6 +139,11 @@ static int handle_options(int short_option, int argi, char **argv)
 
 static void sighandler(int sigset)
 {
+	/* every recording goes on in a new file */
+	if (sigset == SIGHUP) {
+		wave_rec_rotate_all();
+		return;
+	}
 	if (sigset == SIGPIPE)
 		return;
 	quit = 1;
