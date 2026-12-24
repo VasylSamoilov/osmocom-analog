@@ -581,6 +581,7 @@ int main(int argc, char *argv[])
 	/* inits */
 	fm_init(fast_math);
 	pocsag_init();
+	pages_open("pocsag", &pocsag_pages);
 
 	/* create transceiver instance */
 	for (i = 0; i < num_kanal; i++) {
@@ -626,6 +627,7 @@ fail:
 	/* destroy transceiver instance */
 	while(sender_head)
 		pocsag_destroy(sender_head);
+	pages_close();
 
 	/* exits */
 	main_mobile_exit();

@@ -1266,6 +1266,7 @@ int64_t get_codeword(pocsag_t *pocsag)
 			/* if message is complete, reset index and handle retransmission */
 			if (msg->data_index == msg->data_length) {
 				pocsag->current_msg = NULL;
+				pages_sent(&msg->page);
 				if (msg->retransmit_count < msg->retransmit_max) {
 					/* Re-enqueue for retransmission with delay */
 					struct timeval tv;
@@ -1332,6 +1333,7 @@ int64_t get_codeword(pocsag_t *pocsag)
 				msg->bit_index = 0;
 			} else {
 				/* tone-only: handle retransmission or remove */
+				pages_sent(&msg->page);
 				if (msg->retransmit_count < msg->retransmit_max) {
 					struct timeval tv;
 					msg->retransmit_count++;

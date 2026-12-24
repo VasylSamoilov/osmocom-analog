@@ -21,6 +21,7 @@
 
 #include <stdio.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
@@ -121,6 +122,7 @@ static const char *pocsag_msg_type_names[] = {
 	"tone",
 	"numeric",
 	"alpha",
+	NULL
 };
 
 int pocsag_function_name2value(const char *text)
@@ -320,6 +322,8 @@ static pocsag_msg_t *pocsag_msg_create(pocsag_t *pocsag, uint32_t callref, uint3
 		(*msgp) = msg;
 	}
 
+	pages_add(&msg->page, msg);
+
 	/* kick transmitter */
 	if (pocsag->state == POCSAG_IDLE) {
 		/* the group of the message, also on the air (the first
@@ -361,6 +365,7 @@ void pocsag_msg_destroy(pocsag_msg_t *msg)
 		msg->pocsag->current_msg = NULL;
 
 	/* destroy */
+	pages_remove(&msg->page);
 	free(msg);
 
 	/* update display */
@@ -583,7 +588,7 @@ void pocsag_destroy(sender_t *sender)
  * place (a text is never shorter in UTF-8 than its codes).  Returns -1 and
  * logs the character if one has no code.
  */
-static int pocsag_encode_text(const struct pager_charset *charset, char *message, int *message_length)
+static int pocsag_encode_text(const struct pager_charset *charset, char *message, int *message_length, char *why, size_t len)
 {
 	uint8_t codes[*message_length + 1];
 	const char *bad = NULL;
@@ -591,7 +596,7 @@ static int pocsag_encode_text(const struct pager_charset *charset, char *message
 
 	n = pager_charset_encode_text(charset, message, *message_length, codes, sizeof(codes), &bad);
 	if (n < 0) {
-		LOGP(DPOCSAG, LOGL_NOTICE, "Message refused: character at '%.8s' has no code in codepage %s-%s-%s.\n",
+		snprintf(why, len, "Message refused: character at '%.8s' has no code in codepage %s-%s-%s.",
 		     bad ? bad : "", charset->vendor, charset->model, charset->charset);
 		return -1;
 	}
@@ -724,46 +729,116 @@ static int parse_pocsag_options(const char *opts, int opts_len,
  *   1234567C,alpha,charset=nec-skyper-ascii-rot1,Hello
  *   1234567,tone,,
  */
+/* RIC and function of a capcode: digits and an optional function A-D or 0-3. A digit at the end is only the
+ * function if there are more than the 7 digits of a RIC. */
+static int parse_capcode(const char *capcode, uint32_t *ric, enum pocsag_function *function, char *why, size_t len)
+{
+	char digits[16];
+	size_t n = strlen(capcode);
+	char last = n ? capcode[n - 1] : '\0';
+	unsigned long value;
+
+	*function = POCSAG_FUNCTION_A;
+	if (last >= 'a' && last <= 'd')
+		*function = last - 'a';
+	else if (last >= 'A' && last <= 'D')
+		*function = last - 'A';
+	else if (n > 7 && last >= '0' && last <= '3')
+		*function = last - '0';
+	else
+		n++;
+	n--;
+	if (!n || n >= sizeof(digits) || strspn(capcode, "0123456789") < n) {
+		snprintf(why, len, "Illegal capcode '%s'. Use the RIC and an optional function, e.g. 1234567A.", capcode);
+		return -EINVAL;
+	}
+	memcpy(digits, capcode, n);
+	digits[n] = '\0';
+	value = strtoul(digits, NULL, 10);
+	if (value > 2097151) {
+		snprintf(why, len, "Illegal RIC %s. Maximum allowed RIC is (2^21)-1. (2097151)", digits);
+		return -ERANGE;
+	}
+	if ((value & 0xfffffff8) == 2007664) {
+		snprintf(why, len, "Illegal RIC %lu. (Reserved for idle codeword, range 2007664-2007671)", value);
+		return -ERANGE;
+	}
+	*ric = value;
+	return 0;
+}
+
+static int is_numeric(char c)
+{
+	return (c >= '0' && c <= '9') || (c && strchr("RU -[]", c));
+}
+
+int pocsag_page(const pocsag_page_t *page, const char *text, size_t text_length, char *why, size_t len)
+{
+	pocsag_t *pocsag = (pocsag_t *)sender_head;
+	enum pocsag_msg_type type = page->type;
+	enum pocsag_function function;
+	char message[text_length + 1];
+	int length = text_length, i, rc, speed;
+	double polarity;
+	struct timeval tv;
+	pocsag_msg_t *msg;
+	uint32_t ric;
+
+	if (!pocsag) {
+		snprintf(why, len, "No transmitter instance!");
+		return -ENODEV;
+	}
+	rc = parse_capcode(page->to, &ric, &function, why, len);
+	if (rc < 0)
+		return rc;
+	memcpy(message, text, text_length);
+	message[text_length] = '\0';
+
+	for (i = 0; i < length && is_numeric(message[i]); i++)
+		;
+	if (type == POCSAG_MSG_TYPE_AUTO)
+		type = !length ? POCSAG_MSG_TYPE_TONE : (i == length) ? POCSAG_MSG_TYPE_NUMERIC : POCSAG_MSG_TYPE_ALPHA;
+	if (type == POCSAG_MSG_TYPE_NUMERIC && i < length) {
+		snprintf(why, len, "Invalid character in numeric message: '%c'. Valid are: 0-9 R U space - [ ]", message[i]);
+		return -EINVAL;
+	}
+	if (type == POCSAG_MSG_TYPE_ALPHA && length && pocsag_encode_text(page->charset, message, &length, why, len) < 0)
+		return -EINVAL;
+
+	speed = page->speed ? page->speed : pocsag->default_speed;
+	polarity = (page->polarity != 0.0) ? page->polarity : pocsag->default_polarity;
+	/* a channel locked to its speed and polarity */
+	if (pocsag->max_batches == 0 && (speed != pocsag->default_speed || polarity != pocsag->default_polarity)) {
+		snprintf(why, len, "Message for RIC %d discarded: %d/%s does not match locked %d/%s (--max-batches 0).",
+			 ric, speed, (polarity < 0) ? "normal" : "inverted",
+			 pocsag->default_speed, (pocsag->default_polarity < 0) ? "normal" : "inverted");
+		return -EINVAL;
+	}
+
+	msg = pocsag_msg_create(pocsag, 0, ric, function, type, message, length, speed, polarity);
+	msg->retransmit_max = page->repeat;
+	msg->retransmit_interval = page->interval;
+	msg->send_delay = page->delay;
+	osmo_gettimeofday(&tv, NULL);
+	msg->next_send_time = (double)tv.tv_sec + tv.tv_usec / 1e6 + page->delay;
+	LOGP(DPOCSAG, LOGL_INFO, "Message %d queued: RIC=%d type=%s function=%s charset=%s-%s-%s len=%d repeat=%d delay=%.1f interval=%.1f\n",
+	     msg->page.id, ric, pocsag_msg_type_name(type), pocsag_function_name[function],
+	     page->charset->vendor, page->charset->model, page->charset->charset, length, page->repeat, page->delay, page->interval);
+	return msg->page.id;
+}
+
+/* A line of the FIFO: capcode,type,options,message */
 void pocsag_msg_send(const struct pager_charset *charset, const char *text, size_t text_length)
 {
-	char capcode_string[text_length + 1];
-	char type_string[text_length + 1];
-	char message[text_length + 1];
-	uint32_t ric;
-	enum pocsag_function function;
-	enum pocsag_msg_type msg_type;
-	pocsag_t *pocsag;
+	pocsag_page_t page = { .charset = charset, .interval = 10.0 };
+	const char *end = text + text_length, *type, *opts, *data;
+	char type_string[16], message[text_length + 1], why[256] = "";
 	int message_length = 0;
-	int i;
-	int rc;
-	int comma_count = 0;
-	int comma1 = -1, comma2 = -1, comma3 = -1;
-	const char *opts_start;
-	int opts_len;
 
-	pocsag = (pocsag_t *) sender_head;
-	if (!pocsag) {
-		LOGP(DPOCSAG, LOGL_ERROR, "No transmitter instance!\n");
-		return;
-	}
-
-	/* Function is parsed from capcode below, not from instance default */
-	/* Count commas and record positions */
-	for (i = 0; i < (int)text_length; i++) {
-		if (text[i] == ',') {
-			comma_count++;
-			if (comma_count == 1)
-				comma1 = i;
-			else if (comma_count == 2)
-				comma2 = i;
-			else if (comma_count == 3) {
-				comma3 = i;
-				break;
-			}
-		}
-	}
-
-	if (comma_count < 3) {
+	type = memchr(text, ',', text_length);
+	opts = type ? memchr(type + 1, ',', end - type - 1) : NULL;
+	data = opts ? memchr(opts + 1, ',', end - opts - 1) : NULL;
+	if (!data) {
 		LOGP(DPOCSAG, LOGL_NOTICE, "Given message MUST be in the format: capcode,type,options,message\n");
 		LOGP(DPOCSAG, LOGL_NOTICE, "  capcode: RIC with optional function, e.g. 1234567A (default A)\n");
 		LOGP(DPOCSAG, LOGL_NOTICE, "  type: auto|tone|numeric|alpha (or 0-3)\n");
@@ -774,153 +849,119 @@ void pocsag_msg_send(const struct pager_charset *charset, const char *text, size
 		LOGP(DPOCSAG, LOGL_NOTICE, "  Example: 1234567B,alpha,charset=generic-generic-latin-german,<UTF-8 text>\n");
 		return;
 	}
-
-	/* Extract capcode field (RIC + optional function suffix) */
-	memcpy(capcode_string, text, comma1);
-	capcode_string[comma1] = '\0';
-
-	/* Parse RIC and function from capcode.
-	 * Format: digits followed by optional A-D or 0-3 suffix.
-	 * Default function is A if not specified. */
-	{
-		int clen = strlen(capcode_string);
-		unsigned long value;
-		char last = (clen > 0) ? capcode_string[clen - 1] : '\0';
-
-		if ((last >= 'A' && last <= 'D') || (last >= 'a' && last <= 'd')) {
-			if (last >= 'a')
-				function = last - 'a';
-			else
-				function = last - 'A';
-			capcode_string[clen - 1] = '\0';
-		} else if (clen > 7 && last >= '0' && last <= '3') {
-			/* Only treat trailing digit as function if capcode is >7 chars,
-			 * to distinguish from 7-digit RICs ending in 0-3 */
-			function = last - '0';
-			capcode_string[clen - 1] = '\0';
-		} else {
-			function = POCSAG_FUNCTION_A;
-		}
-		if (!capcode_string[0] || strspn(capcode_string, "0123456789") != strlen(capcode_string)) {
-			LOGP(DPOCSAG, LOGL_NOTICE, "Illegal capcode '%.*s'. Use the RIC and an optional function, e.g. 1234567A.\n", comma1, text);
-			return;
-		}
-		value = strtoul(capcode_string, NULL, 10);
-		if (value > 2097151) {
-			LOGP(DPOCSAG, LOGL_NOTICE, "Illegal RIC %s. Maximum allowed RIC is (2^21)-1. (2097151)\n", capcode_string);
-			return;
-		}
-		ric = value;
-	}
-
-	/* Extract type field */
-	{
-		int tlen = comma2 - comma1 - 1;
-		memcpy(type_string, text + comma1 + 1, tlen);
-		type_string[tlen] = '\0';
-	}
-
-	/* Extract options field */
-	opts_start = text + comma2 + 1;
-	opts_len = comma3 - comma2 - 1;
-
-	/* Extract message payload (everything after third comma) */
-	if (comma3 + 1 < (int)text_length)
-		message_length = scan_message(text + comma3 + 1, text_length - comma3 - 1, message, sizeof(message));
-
-	/* Parse options */
-	int repeat = 0;
-	int msg_speed = 0;		/* 0 = use default */
-	double msg_polarity = 0.0;	/* 0.0 = use default */
-	double delay = 0.0;
-	double interval = 10.0;
-	if (parse_pocsag_options(opts_start, opts_len, &charset, &msg_speed, &msg_polarity, &repeat, &delay, &interval) < 0)
-		return;
-
-	/* Validate RIC */
-	if ((ric & 0xfffffff8) == 2007664) {
-		LOGP(DPOCSAG, LOGL_NOTICE, "Illegal RIC %d. (Reserved for idle codeword, range 2007664-2007671)\n", ric);
+	if (type - text >= (int)sizeof(page.to)) {
+		LOGP(DPOCSAG, LOGL_NOTICE, "Illegal capcode '%.*s'. Use the RIC and an optional function, e.g. 1234567A.\n", (int)(type - text), text);
 		return;
 	}
-
-	/* Validate message type */
-	rc = pocsag_msg_type_name2value(type_string);
-	if (rc < 0) {
+	memcpy(page.to, text, type - text);
+	snprintf(type_string, sizeof(type_string), "%.*s", (int)(opts - type - 1), type + 1);
+	page.type = pocsag_msg_type_name2value(type_string);
+	if (page.type < 0) {
 		LOGP(DPOCSAG, LOGL_NOTICE, "Illegal type '%s'. Use auto/tone/numeric/alpha.\n", type_string);
 		return;
 	}
-	msg_type = rc;
+	if (parse_pocsag_options(opts + 1, data - opts - 1, &page.charset, &page.speed, &page.polarity, &page.repeat, &page.delay, &page.interval) < 0)
+		return;
+	if (data + 1 < end)
+		message_length = scan_message(data + 1, end - data - 1, message, sizeof(message));
 
-	/* Auto-detect message type */
-	if (msg_type == POCSAG_MSG_TYPE_AUTO) {
-		if (message_length == 0) {
-			msg_type = POCSAG_MSG_TYPE_TONE;
-		} else {
-			int all_numeric = 1;
-			for (i = 0; i < message_length; i++) {
-				char c = message[i];
-				if (!((c >= '0' && c <= '9') || c == 'R' || c == 'U' ||
-				      c == ' ' || c == '-' || c == '[' || c == ']')) {
-					all_numeric = 0;
-					break;
-				}
-			}
-			msg_type = all_numeric ? POCSAG_MSG_TYPE_NUMERIC : POCSAG_MSG_TYPE_ALPHA;
-		}
-	}
-
-	/* Validate numeric message characters */
-	if (msg_type == POCSAG_MSG_TYPE_NUMERIC && message_length > 0) {
-		for (i = 0; i < message_length; i++) {
-			char c = message[i];
-			if (!((c >= '0' && c <= '9') || c == 'R' || c == 'U' ||
-			      c == ' ' || c == '-' || c == '[' || c == ']')) {
-				LOGP(DPOCSAG, LOGL_ERROR, "Invalid character in numeric message: '%c'\n", c);
-				LOGP(DPOCSAG, LOGL_ERROR, "Valid numeric characters are: 0-9 R U space - [ ]\n");
-				return;
-			}
-		}
-	}
-
-	/* Alphanumeric: the UTF-8 text as the codes of the codepage */
-	if (message_length && msg_type == POCSAG_MSG_TYPE_ALPHA) {
-		if (pocsag_encode_text(charset, message, &message_length) < 0)
-			return;
-	}
-
-	LOGP(DPOCSAG, LOGL_INFO, "FIFO: enqueued RIC=%d type=%s function=%s charset=%s-%s-%s len=%d repeat=%d delay=%.1f interval=%.1f\n",
-	     ric, pocsag_msg_type_name(msg_type), pocsag_function_name[function],
-	     charset->vendor, charset->model, charset->charset, message_length, repeat, delay, interval);
-
-	{
-		pocsag_msg_t *msg;
-		struct timeval tv;
-		int eff_speed = msg_speed ? msg_speed : pocsag->default_speed;
-		double eff_polarity = (msg_polarity != 0.0) ? msg_polarity : pocsag->default_polarity;
-
-		/* If locked mode (max_batches=0), discard messages with wrong
-		 * speed/polarity before creating/linking them. */
-		if (pocsag->max_batches == 0 &&
-		    (eff_speed != pocsag->default_speed || eff_polarity != pocsag->default_polarity)) {
-			LOGP(DPOCSAG, LOGL_NOTICE, "FIFO: discarding RIC %d — speed %d/%s does not match locked %d/%s (--max-batches 0).\n",
-			     ric, eff_speed, (eff_polarity < 0) ? "normal" : "inverted",
-			     pocsag->default_speed, (pocsag->default_polarity < 0) ? "normal" : "inverted");
-			return;
-		}
-
-		msg = pocsag_msg_create(pocsag, 0, ric, function, msg_type, message, message_length,
-					eff_speed, eff_polarity);
-		if (msg) {
-			msg->retransmit_max = repeat;
-			msg->retransmit_count = 0;
-			msg->retransmit_interval = interval;
-			msg->send_delay = delay;
-
-			osmo_gettimeofday(&tv, NULL);
-			msg->next_send_time = (double)tv.tv_sec + tv.tv_usec / 1e6 + delay;
-		}
-	}
+	if (pocsag_page(&page, message, message_length, why, sizeof(why)) < 0)
+		LOGP(DPOCSAG, LOGL_NOTICE, "%s\n", why);
 }
+
+/*
+ * control socket
+ */
+
+typedef struct page_args {
+	char	to[16];
+	int	type;
+	char	text[4096], charset[64];
+	int	repeat;
+	double	interval, delay;
+	int	polarity, speed;
+} page_args_t;
+
+static const char *const polarity_choices[] = { "default", "normal", "inverted", NULL };
+static const char *const speed_choices[] = { "default", "512", "1200", "2400", NULL };
+
+#define ARG(member)	.name = #member, .offset = offsetof(page_args_t, member)
+
+static const setting_t page_args[] = {
+	{ ARG(to), .type = SETTING_STRING, .max = 16, .help = "RIC and an optional function, 1234567B" },
+	{ ARG(type), .type = SETTING_ENUM, .choices = pocsag_msg_type_names, .help = "auto: from the text" },
+	{ ARG(text), .type = SETTING_STRING, .max = 4096, .help = "UTF-8" },
+	{ ARG(charset), .type = SETTING_STRING, .max = 64, .help = "codepage of the text (--charset list), empty: that of the program" },
+	{ ARG(repeat), .type = SETTING_INT, .min = 0, .max = 10, .range = SETTING_REFUSE, .help = "transmissions after the first one" },
+	{ ARG(interval), .type = SETTING_DOUBLE, .def = 10, .min = 0.1, .max = 86400, .range = SETTING_REFUSE, .unit = "s", .help = "between transmissions" },
+	{ ARG(delay), .type = SETTING_DOUBLE, .min = 0, .max = 86400 * 7, .range = SETTING_REFUSE, .unit = "s", .help = "before the first one" },
+	{ ARG(polarity), .type = SETTING_ENUM, .choices = polarity_choices, .help = "default: that of the channel" },
+	{ ARG(speed), .type = SETTING_ENUM, .choices = speed_choices, .unit = "bit/s", .help = "default: that of the channel" },
+	{ .name = NULL }
+};
+
+static int run_page(void __attribute__((unused)) *obj, const void *args, json_out_t *result, char *why, size_t len)
+{
+	const page_args_t *a = args;
+	const pocsag_t *pocsag = (pocsag_t *)sender_head;
+	pocsag_page_t page = {
+		.type = a->type, .repeat = a->repeat, .interval = a->interval, .delay = a->delay,
+		.speed = a->speed ? atoi(speed_choices[a->speed]) : 0,
+		.polarity = (a->polarity == 1) ? -1.0 : (a->polarity == 2) ? 1.0 : 0.0,
+	};
+	int rc;
+
+	if (!pocsag || !pocsag->tx) {
+		snprintf(why, len, "the transmitter is not enabled");
+		return -ENODEV;
+	}
+	page.charset = a->charset[0] ? pager_charset_lookup("pocsag", a->charset) : pocsag->charset;
+	if (!page.charset) {
+		snprintf(why, len, "'%s' is not a POCSAG codepage", a->charset);
+		return -EINVAL;
+	}
+	snprintf(page.to, sizeof(page.to), "%s", a->to);
+	rc = pocsag_page(&page, a->text, strlen(a->text), why, len);
+	if (rc < 0)
+		return rc;
+	json_integer(result, "msg", rc);
+	return 0;
+}
+
+static void get_page(const void *obj, page_info_t *info)
+{
+	const pocsag_msg_t *msg = obj;
+	struct timeval tv;
+
+	osmo_gettimeofday(&tv, NULL);
+	snprintf(info->address, sizeof(info->address), "%07d%s", msg->ric, pocsag_function_name[msg->function]);
+	snprintf(info->type, sizeof(info->type), "%s", pocsag_msg_type_name(msg->msg_type));
+	info->state = (msg->pocsag->current_msg == msg) ? PAGE_SENDING : PAGE_WAITING;
+	info->sent = msg->retransmit_count;
+	info->repeat = msg->retransmit_max;
+	info->due = msg->next_send_time - ((double)tv.tv_sec + tv.tv_usec / 1e6);
+	if (info->due < 0.0)
+		info->due = 0.0;
+}
+
+static int cancel_page(void *obj, char *why, size_t len)
+{
+	pocsag_msg_t *msg = obj;
+
+	if (msg->pocsag->current_msg == msg) {
+		snprintf(why, len, "it is being sent");
+		return -EBUSY;
+	}
+	pocsag_msg_destroy(msg);
+	return 0;
+}
+
+static const control_action_t page_actions[] = {
+	{ .name = "page", .help = "send a message; the result is its number in the queue", .args = page_args, .args_size = sizeof(page_args_t), .run = run_page },
+	{ .name = NULL }
+};
+
+const pages_ops_t pocsag_pages = { .actions = page_actions, .get = get_page, .cancel = cancel_page };
 
 void call_down_clock(void)
 {
@@ -1052,11 +1093,13 @@ int call_down_setup(int callref, const char *caller_id, enum number_type __attri
 	/* Alphanumeric: the UTF-8 text as the codes of the codepage */
 	if (msg_type == POCSAG_MSG_TYPE_ALPHA) {
 		int len = strlen(message);
-		char text[len + 1];
+		char text[len + 1], why[256];
 
 		memcpy(text, message, len + 1);
-		if (pocsag_encode_text(pocsag->charset, text, &len) < 0)
+		if (pocsag_encode_text(pocsag->charset, text, &len, why, sizeof(why)) < 0) {
+			LOGP(DPOCSAG, LOGL_NOTICE, "%s\n", why);
 			return -CAUSE_INVALNUMBER;
+		}
 		msg = pocsag_msg_create(pocsag, callref, ric, function, msg_type, text, len,
 					pocsag->default_speed, pocsag->default_polarity);
 		if (!msg)

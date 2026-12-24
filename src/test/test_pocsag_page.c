@@ -1,0 +1,133 @@
+/* POCSAG messages from the control socket: taken, refused, sent, repeated, cancelled */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include "../libsample/sample.h"
+#include "../liblogging/logging.h"
+#include "../libcontrol/control.h"
+#include "../libmobile/main_mobile.h"
+#include "../pocsag/pocsag.h"
+#include "../pocsag/frame.h"
+
+/* the parts of the program that are not used */
+void print_help(const char __attribute__((unused)) *arg0) {}
+int msg_receive(const char __attribute__((unused)) *text) { return 0; }
+
+static pocsag_t pocsag;
+static int fails, fd;
+
+static void check(int ok, const char *what)
+{
+	if (!ok)
+		fails++;
+	printf("%s  %s\n", ok ? "ok  " : "FAIL", what);
+}
+
+static const char *ask(const char *request)
+{
+	static char text[65536];
+	static double now;
+	ssize_t n;
+	int i;
+
+	if (send(fd, request, strlen(request), 0) < 0 || send(fd, "\n", 1, 0) < 0)
+		return "";
+	for (i = 0; i < 3; i++)
+		control_poll(now += 1.0);
+	n = recv(fd, text, sizeof(text) - 1, MSG_DONTWAIT);
+	text[(n > 0) ? n : 0] = '\0';
+	return text;
+}
+
+static const char *page(const char *args)
+{
+	char request[1000];
+
+	snprintf(request, sizeof(request), "{\"op\":\"do\",\"addr\":\"pocsag.page\",\"args\":{%s}}", args);
+	return ask(request);
+}
+
+static int is(const char *addr, const char *value)
+{
+	char request[120], expected[120];
+
+	snprintf(request, sizeof(request), "{\"op\":\"get\",\"addr\":\"pocsag/queue%s\"}", addr);
+	snprintf(expected, sizeof(expected), "\"value\":%s}", value);
+	return strstr(ask(request), expected) != NULL;
+}
+
+/* the message with this RIC in the queue */
+static const pocsag_msg_t *queued(uint32_t ric)
+{
+	const pocsag_msg_t *msg;
+	int pol, spd;
+
+	for (pol = 0; pol < POCSAG_NUM_POL; pol++)
+		for (spd = 0; spd < POCSAG_NUM_SPD; spd++)
+			for (msg = pocsag.msg_list[pol][spd][ric & 7]; msg; msg = msg->next)
+				if (msg->ric == ric)
+					return msg;
+	return NULL;
+}
+
+int main(void)
+{
+	struct sockaddr_un a = { .sun_family = AF_UNIX, .sun_path = "test_pocsag_page.sock" };
+	const pocsag_msg_t *msg;
+	int i;
+
+	logging_init();
+	pocsag.charset = pager_charset_lookup("pocsag", "generic-generic-ascii");
+	pocsag.sender.kanal = "1";
+	pocsag.default_speed = pocsag.tx_speed = 1200;
+	pocsag.default_polarity = pocsag.tx_polarity = -1.0;
+	pocsag.max_batches = 100;
+	sender_head = &pocsag.sender;
+
+	check(pages_open("pocsag", &pocsag_pages) == 0 && control_start("test", "1", "./test_pocsag_page.sock") == 0, "offered");
+	fd = socket(AF_UNIX, SOCK_STREAM, 0);
+	if (connect(fd, (struct sockaddr *)&a, sizeof(a)) < 0)
+		return 1;
+
+	check(strstr(page("\"to\":\"1234567\",\"text\":\"x\""), "ENODEV") != NULL, "refused without a transmitter");
+	pocsag.tx = 1;
+	check(strstr(page("\"to\":\"1234567B\",\"text\":\"Two\\nlines, \\\"quoted\\\"\",\"repeat\":1,\"interval\":60"), "\"result\":{\"msg\":1}") != NULL, "a message is taken");
+	msg = queued(1234567);
+	check(msg && msg->function == POCSAG_FUNCTION_B && msg->msg_type == POCSAG_MSG_TYPE_ALPHA && msg->speed == 1200 && msg->polarity == -1.0
+		&& msg->data_length == 19 && !memcmp(msg->data, "Two\nlines, \"quoted\"", 19), "its text, with the speed and polarity of the channel");
+	check(strstr(page("\"to\":\"200\",\"text\":\"Gr\303\274\303\237e\",\"charset\":\"generic-generic-latin-german\",\"speed\":\"2400\",\"polarity\":\"inverted\",\"delay\":3600"), "\"msg\":2") != NULL, "one with a codepage, speed and polarity");
+	msg = queued(200);
+	check(msg && msg->data_length == 5 && msg->speed == 2400 && msg->polarity == 1.0, "as it was given");
+
+	check(strstr(page("\"to\":\"2007664\",\"text\":\"x\""), "ERANGE") != NULL, "a reserved RIC is refused");
+	check(strstr(page("\"to\":\"200\",\"text\":\"Gr\303\274n\""), "no code in codepage") != NULL, "a character that the codepage does not have");
+	check(strstr(page("\"to\":\"200\",\"text\":\"12x\",\"type\":\"numeric\""), "EINVAL") != NULL, "letters in a numeric message");
+	check(is(".waiting", "2") && is(".taken", "2"), "two in the queue");
+	check(is("/1.address", "\"1234567B\"") && is("/1.type", "\"alpha\"") && is("/1.state", "\"waiting\"") && is("/1.due", "0"), "the first one waits");
+
+	for (i = 0; i < 1000 && !pocsag.current_msg; i++)
+		get_codeword(&pocsag);
+	check(is("/1.state", "\"sending\"") && strstr(ask("{\"op\":\"do\",\"addr\":\"pocsag/queue/1.cancel\"}"), "EBUSY"), "while it is sent it cannot be cancelled");
+	for (i = 0; i < 1000 && pocsag.current_msg; i++)
+		get_codeword(&pocsag);
+	check(is("/1.sent", "1") && is("/1.state", "\"waiting\"") && !is("/1.due", "0") && is(".sent", "1"), "sent, it waits for its repeat");
+	check(strstr(ask("{\"op\":\"do\",\"addr\":\"pocsag/queue/1.cancel\"}"), "\"ok\":true") && !queued(1234567) && is(".waiting", "1") && is(".cancelled", "1"), "the repeat is cancelled");
+	check(strstr(ask("{\"op\":\"do\",\"addr\":\"pocsag/queue/2.cancel\"}"), "\"ok\":true") && is(".waiting", "0"), "and the other message");
+
+	page("\"to\":\"201\"");
+	check(queued(201) && queued(201)->msg_type == POCSAG_MSG_TYPE_TONE, "no text: a tone");
+	for (i = 0; i < 1000 && queued(201); i++)
+		get_codeword(&pocsag);
+	check(is(".waiting", "0") && is(".sent", "2") && strstr(ask("{\"op\":\"get\",\"addr\":\"pocsag/queue/3\"}"), "ENOENT"), "sent and gone");
+
+	pages_close();
+	control_stop();
+	close(fd);
+	printf("%s\n", fails ? "FAILED" : "all passed");
+	return fails != 0;
+}
