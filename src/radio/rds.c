@@ -3143,156 +3143,152 @@ static void rds_build_group_10a(rds_encoder_t *rds, uint8_t *group)
 }
 
 
-/* Build Group 14A: Enhanced Other Networks (EON)
- * Transmits information about Other Networks one variant at a time.
- * Cycles through configured ONs and their data variants.
- */
-static void rds_build_group_14a(rds_encoder_t *rds, uint8_t *group)
+/* AF list of another network as AF codes (method A, IEC 62106-2 7.5.2.2) */
+static int rds_eon_af_codes(const rds_eon_entry_t *eon, uint8_t *codes, int max_codes)
+{
+	rds_af_method_a_t af;
+	int i, khz;
+
+	memset(&af, 0, sizeof(af));
+	for (i = 0; i < eon->af_count; i++) {
+		if (eon->af_type[i] == RDS_AF_FREQ_VHF)
+			af.vhf_freq[af.vhf_count++] = eon->af[i];
+		else if (af.lf_mf_count < (int)(sizeof(af.lf_mf_freq) / sizeof(af.lf_mf_freq[0]))) {
+			khz = eon->af[i];
+			if (eon->af_type[i] == RDS_AF_FREQ_MF && khz % 10 == 0 && (khz - 531) % 9)
+				af.mf_region2 = 1;
+			af.lf_mf_type[af.lf_mf_count] = eon->af_type[i];
+			af.lf_mf_freq[af.lf_mf_count++] = khz;
+		}
+	}
+	af.slot_count = af.vhf_count + af.lf_mf_count;
+	return rds_af_method_a_build_codes(&af, codes, max_codes);
+}
+
+/* Variant for a mapped pair: the first to fourth FM frequency for the same tuned one are 5 to 8. 0: a fifth */
+static int rds_eon_mapped_variant(const rds_eon_entry_t *eon, int index)
+{
+	const rds_mapped_af_t *pair = &eon->mapped_af[index];
+	int i, variant = RDS_14A_VARIANT_MAP_5;
+
+	if (pair->kind == RDS_MAPPED_LF_MF)
+		return RDS_14A_VARIANT_MAP_9;
+	if (pair->kind == RDS_MAPPED_OTHER_FM)
+		return RDS_14A_VARIANT_MAP_10;
+	for (i = 0; i < index; i++) {
+		if (eon->mapped_af[i].kind == RDS_MAPPED_FM && eon->mapped_af[i].tuned_af == pair->tuned_af)
+			variant++;
+	}
+	return (variant <= RDS_14A_VARIANT_MAP_8) ? variant : 0;
+}
+
+/* Block C of group 14A variant 13: PTY(ON) and TA(ON) */
+static uint16_t rds_eon_info(const rds_eon_entry_t *eon)
+{
+	return ((eon->pty & 0x1F) << RDS_14A_INFO_PTY_SHIFT) | ((eon->ta ? 1 : 0) << RDS_14A_INFO_TA_BIT);
+}
+
+/* One round of 14A groups for another network: variant and block C of each. Returns their number (at
+ * most RDS_EON_MAX_GROUPS). What is not known of the network is left out. */
+static int rds_eon_round(const rds_eon_entry_t *eon, uint8_t *variant, uint16_t *block_c)
+{
+	uint8_t known = rds_enc_eon_build_enable_flags(eon) | RDS_EON_FLAG_PTY, codes[64];
+	int n = 0, i, count, v;
+
+	if (eon->enable_set)
+		known &= eon->enable_flags;
+	if (known & RDS_EON_FLAG_PS) {
+		for (i = 0; i < 4; i++) {
+			variant[n] = RDS_14A_VARIANT_PS_0 + i;
+			block_c[n++] = ((uint8_t)eon->ps[i * 2] << 8) | (uint8_t)eon->ps[i * 2 + 1];
+		}
+	}
+	if ((known & RDS_EON_FLAG_AF) && eon->af_count) {
+		count = rds_eon_af_codes(eon, codes, sizeof(codes));
+		for (i = 0; i + 1 < count; i += 2) {
+			variant[n] = RDS_14A_VARIANT_AF;
+			block_c[n++] = (codes[i] << 8) | codes[i + 1];
+		}
+	} else if (known & RDS_EON_FLAG_AF) {
+		for (i = 0; i < eon->mapped_af_count; i++) {
+			v = rds_eon_mapped_variant(eon, i);
+			if (!v)
+				continue;
+			variant[n] = v;
+			block_c[n++] = (eon->mapped_af[i].tuned_af << 8) | eon->mapped_af[i].on_af;
+		}
+	}
+	if (known & RDS_EON_FLAG_LINK) {
+		/* b15=LA, b14=EG, b13=0, b12=ILS, b11..b0=LSN */
+		variant[n] = RDS_14A_VARIANT_LINK;
+		block_c[n++] = ((eon->linkage_la ? 1 : 0) << RDS_14A_LINK_LA_BIT) |
+			       ((eon->linkage_eg ? 1 : 0) << RDS_14A_LINK_EG_BIT) |
+			       ((eon->linkage_ils ? 1 : 0) << RDS_14A_LINK_ILS_BIT) |
+			       (eon->linkage_lsn & RDS_14A_LINK_LSN_MASK);
+	}
+	if (known & RDS_EON_FLAG_PTY) {
+		variant[n] = RDS_14A_VARIANT_INFO;
+		block_c[n++] = rds_eon_info(eon);
+	}
+	if (known & RDS_EON_FLAG_PIN) {
+		variant[n] = RDS_14A_VARIANT_PIN;
+		block_c[n++] = ((eon->pin_day & (RDS_PIN_DAY_MASK >> RDS_PIN_DAY_SHIFT)) << RDS_PIN_DAY_SHIFT) |
+			       ((eon->pin_hour & (RDS_PIN_HOUR_MASK >> RDS_PIN_HOUR_SHIFT)) << RDS_PIN_HOUR_SHIFT) |
+			       (eon->pin_minute & RDS_PIN_MINUTE_MASK);
+	}
+	if (known & RDS_EON_FLAG_BCAST) {
+		variant[n] = RDS_14A_VARIANT_BCAST;
+		block_c[n++] = eon->broadcaster_data;
+	}
+	return n;
+}
+
+static void rds_send_group_14a(rds_encoder_t *rds, uint8_t *group, const rds_eon_entry_t *eon, int variant, uint16_t block_c)
 {
 	uint32_t blocks[4] = {0};
-	uint16_t b2, b3, b4;
-	
-	if (rds->eon_tx_count == 0)
-		return;
-	
-	/* Get current ON entry */
-	rds_eon_entry_t *eon = &rds->eon_tx[rds->eon_tx_index];
-	int variant = rds->eon_tx_variant;
-	
-	/* Block A: PI */
+
 	blocks[0] = rds_build_block(rds->pi, RDS_OFFSET_A);
-	
-	/* Block B: Group 14A + TP(ON) + variant code */
-	b2 = (RDS_GROUP_14A << RDS_B2_GROUP_SHIFT) |
-	     (rds->tp << RDS_B2_TP_BIT) |
-	     (rds->pty << RDS_B2_PTY_SHIFT) |
-	     ((eon->tp ? 1 : 0) << RDS_14A_TP_ON_BIT) |
-	     (variant & RDS_14A_USAGE_MASK);
-	blocks[1] = rds_build_block(b2, RDS_OFFSET_B);
-	
-	/* Block C: Variant-dependent data */
-	switch (variant) {
-	case RDS_14A_VARIANT_PS_0:
-	case RDS_14A_VARIANT_PS_1:
-	case RDS_14A_VARIANT_PS_2:
-	case RDS_14A_VARIANT_PS_3:
-		/* PS chars */
-		b3 = ((uint8_t)eon->ps[variant*2] << 8) | (uint8_t)eon->ps[variant*2 + 1];
-		break;
-	case RDS_14A_VARIANT_AF:
-		/* AF Method A (if we have AFs) */
-		if (eon->af_count >= 2) {
-			uint8_t af1 = (eon->af[0] > 875) ? (eon->af[0] - 875) : 0;
-			uint8_t af2 = (eon->af[1] > 875) ? (eon->af[1] - 875) : 0;
-			b3 = (af1 << 8) | af2;
-		} else {
-			b3 = RDS_AF_NO_AF_PAIR;  /* No AF */
-		}
-		break;
-	case RDS_14A_VARIANT_MAP_5:
-	case RDS_14A_VARIANT_MAP_6:
-	case RDS_14A_VARIANT_MAP_7:
-	case RDS_14A_VARIANT_MAP_8:
-	case RDS_14A_VARIANT_MAP_9:
-		/* Mapped AF (if available) */
-		{
-			int map_idx = variant - RDS_14A_VARIANT_MAP_5;
-			if (map_idx < eon->mapped_af_count) {
-				b3 = (eon->mapped_af[map_idx].tuned_af << 8) | 
-				     eon->mapped_af[map_idx].on_af;
-			} else {
-				b3 = RDS_AF_NO_AF_PAIR;
-			}
-		}
-		break;
-	case RDS_14A_VARIANT_LINK:
-		/* Linkage Information (EN 50067 S.3.2.1.8, Fig 41/42)
-		 * b15=LA, b14=EG, b13=X(0), b12=ILS, b11..b0=LSN */
-		b3 = ((eon->linkage_la  ? 1 : 0) << RDS_14A_LINK_LA_BIT)  |
-		     ((eon->linkage_eg  ? 1 : 0) << RDS_14A_LINK_EG_BIT)  |
-		     /* b13 = X, always 0 */
-		     ((eon->linkage_ils ? 1 : 0) << RDS_14A_LINK_ILS_BIT) |
-		     (eon->linkage_lsn & RDS_14A_LINK_LSN_MASK);
-		break;
-	case RDS_14A_VARIANT_INFO:
-		/* PTY and TA for ON */
-		b3 = ((eon->pty & 0x1F) << RDS_14A_INFO_PTY_SHIFT) |
-		     ((eon->ta ? 1 : 0) << RDS_14A_INFO_TA_BIT);
-		break;
-	case RDS_14A_VARIANT_PIN:
-		/* PIN for Other Network (ON) - IEC 62106 S6.1.5.14
-		 *
-		 * IMPORTANT: This PIN applies to the LINKED service (Block D: ON-PI),
-		 * NOT to the current service. It is used for:
-		 *   - Scheduling programmes on a different PI
-		 *   - Network-wide timer events
-		 *   - Cross-station programme reminders
-		 *
-		 * Receiver support: Only advanced receivers decode Group 14A PIN.
-		 * Most consumer receivers ignore this entirely and only trust Group 1A PIN.
-		 *
-		 * Even if the time value matches the current station's PIN, they
-		 * refer to DIFFERENT services and should not be treated as duplicates.
-		 */
-		b3 = ((eon->pin_day & (RDS_PIN_DAY_MASK >> RDS_PIN_DAY_SHIFT)) << RDS_PIN_DAY_SHIFT) |
-		     ((eon->pin_hour & (RDS_PIN_HOUR_MASK >> RDS_PIN_HOUR_SHIFT)) << RDS_PIN_HOUR_SHIFT) |
-		     (eon->pin_minute & RDS_PIN_MINUTE_MASK);
-		break;
-	case RDS_14A_VARIANT_BCAST:
-		/* Broadcaster data (reserved) */
-		b3 = eon->broadcaster_data;
-		break;
-	default:
-		b3 = 0;
-		break;
-	}
-	blocks[2] = rds_build_block(b3, RDS_OFFSET_C);
-	
-	/* Block D: ON-PI */
-	b4 = eon->pi;
-	blocks[3] = rds_build_block(b4, RDS_OFFSET_D);
-	
-	/* Pack into bytes */
+	blocks[1] = rds_build_block((RDS_GROUP_14A << RDS_B2_GROUP_SHIFT) |
+				    (rds->tp << RDS_B2_TP_BIT) |
+				    (rds->pty << RDS_B2_PTY_SHIFT) |
+				    ((eon->tp ? 1 : 0) << RDS_14A_TP_ON_BIT) |
+				    (variant & RDS_14A_USAGE_MASK), RDS_OFFSET_B);
+	blocks[2] = rds_build_block(block_c, RDS_OFFSET_C);
+	blocks[3] = rds_build_block(eon->pi, RDS_OFFSET_D);
 	rds_group_pack(blocks, group, 0);
 
 	if (rds->debug)
 		LOGP(DRADIO, LOGL_DEBUG, "RDS TX 14A: ON-PI=%04X var=%d TP=%d C=%04X\n",
-		     eon->pi, variant, eon->tp ? 1 : 0, b3);
-	
-	/* Advance to next variant/station - cycle through ALL variants for testing:
-	 * 0-3: PS name (4 groups)
-	 * 4:   AF list
-	 * 5:   Mapped AF (first pair)
-	 * 12:  Linkage information
-	 * 13:  PTY/TA info
-	 * 14:  PIN
-	 * 15:  Broadcaster data
-	 * Then move to next station */
-	static const int variant_sequence[] = {
-		RDS_14A_VARIANT_PS_0, RDS_14A_VARIANT_PS_1,
-		RDS_14A_VARIANT_PS_2, RDS_14A_VARIANT_PS_3,
-		RDS_14A_VARIANT_AF, RDS_14A_VARIANT_MAP_5,
-		RDS_14A_VARIANT_LINK, RDS_14A_VARIANT_INFO,
-		RDS_14A_VARIANT_PIN, RDS_14A_VARIANT_BCAST
-	};
-	static const int sequence_len = sizeof(variant_sequence) / sizeof(variant_sequence[0]);
-	
-	/* Find current position in sequence */
-	int seq_pos;
-	for (seq_pos = 0; seq_pos < sequence_len; seq_pos++) {
-		if (variant_sequence[seq_pos] == variant)
-			break;
+		     eon->pi, variant, eon->tp ? 1 : 0, block_c);
+}
+
+/* Build Group 14A: Enhanced Other Networks (EON)
+ * One group of the round of one network, then the round of the next one.
+ * Returns 0 if there is nothing to send.
+ */
+static int rds_build_group_14a(rds_encoder_t *rds, uint8_t *group)
+{
+	uint8_t variant[RDS_EON_MAX_GROUPS];
+	uint16_t block_c[RDS_EON_MAX_GROUPS];
+	const rds_eon_entry_t *eon;
+	int i, n, step;
+
+	for (i = 0; i <= rds->eon_tx_count; i++) {
+		if (rds->eon_tx_index >= rds->eon_tx_count) {
+			rds->eon_tx_index = 0;
+			rds->eon_tx_step = 0;
+		}
+		eon = &rds->eon_tx[rds->eon_tx_index];
+		n = (rds->eon_tx_count) ? rds_eon_round(eon, variant, block_c) : 0;
+		step = rds->eon_tx_step++;
+		if (step < n) {
+			rds_send_group_14a(rds, group, eon, variant[step], block_c[step]);
+			return 1;
+		}
+		rds->eon_tx_index++;
+		rds->eon_tx_step = 0;
 	}
-	
-	/* Advance to next in sequence */
-	seq_pos++;
-	if (seq_pos >= sequence_len) {
-		/* Completed full cycle, move to next station */
-		rds->eon_tx_variant = variant_sequence[0];
-		rds->eon_tx_index = (rds->eon_tx_index + 1) % rds->eon_tx_count;
-	} else {
-		rds->eon_tx_variant = variant_sequence[seq_pos];
-	}
+	return 0;
 }
 
 
@@ -4372,7 +4368,12 @@ static void rds_generate_group(rds_encoder_t *rds)
 		rds_build_group_10a(rds, rds->group_buffer);
 		break;
 	case RDS_GROUP_14A:
-		rds_build_group_14a(rds, rds->group_buffer);
+		if (!rds_build_group_14a(rds, rds->group_buffer)) {
+			if (rds->use_0b)
+				rds_build_group_0b(rds, rds->group_buffer);
+			else
+				rds_build_group_0a(rds, rds->group_buffer);
+		}
 		break;
 	case RDS_GROUP_14B:
 		rds_build_group_14b(rds, rds->group_buffer);
@@ -7969,7 +7970,7 @@ int rds_enc_eon_get_enabled(const rds_encoder_t *rds)
 void rds_enc_eon_restart(rds_encoder_t *rds)
 {
 	rds->eon_tx_index = 0;
-	rds->eon_tx_variant = 0;
+	rds->eon_tx_step = 0;
 }
 
 void rds_enc_set_di(rds_encoder_t *rds, int stereo, int artificial, int compressed, int dynamic_pty)
@@ -8518,7 +8519,7 @@ int rds_enc_eon_remove(rds_encoder_t *rds, uint16_t pi)
 			/* Reset indices if needed */
 			if (rds->eon_tx_index >= rds->eon_tx_count) {
 				rds->eon_tx_index = 0;
-				rds->eon_tx_variant = 0;
+				rds->eon_tx_step = 0;
 			}
 			
 			LOGP(DRADIO, LOGL_INFO, "RDS: EON entry removed: PI=0x%04X\n", pi);
@@ -8538,7 +8539,7 @@ void rds_enc_eon_clear(rds_encoder_t *rds)
 		rds->eon_tx_count = 0;
 		rds->eon_enabled = 0;
 		rds->eon_tx_index = 0;
-		rds->eon_tx_variant = 0;
+		rds->eon_tx_step = 0;
 		
 		LOGP(DRADIO, LOGL_INFO, "RDS: EON cleared\n");
 		rds_enc_scheduler_update(rds);
@@ -8624,6 +8625,7 @@ void rds_enc_eon_set_enable_flags(rds_encoder_t *rds, uint16_t pi, uint8_t flags
 	if (!eon)
 		return;
 	eon->enable_flags = flags & 0x7F;
+	eon->enable_set = 1;
 	LOGP(DRADIO, LOGL_INFO, "RDS: EON PI=0x%04X enable flags set to 0x%02X\n",
 	     pi, eon->enable_flags);
 }
@@ -8652,11 +8654,11 @@ uint8_t rds_enc_eon_build_enable_flags(const rds_eon_entry_t *eon)
 	}
 
 	/* AF: has at least one AF */
-	if (eon->af_count > 0)
+	if (eon->af_count > 0 || eon->mapped_af_count > 0)
 		flags |= RDS_EON_FLAG_AF;
 
 	/* Linkage: has LSN configured */
-	if (eon->linkage_lsn != 0)
+	if (eon->linkage_lsn != 0 || eon->linkage_la)
 		flags |= RDS_EON_FLAG_LINK;
 
 	/* PTY: non-zero PTY */

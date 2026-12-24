@@ -1254,7 +1254,8 @@ typedef struct {
 #define RDS_14A_VARIANT_MAP_6   6       /* Mapped freq */
 #define RDS_14A_VARIANT_MAP_7   7       /* Mapped freq */
 #define RDS_14A_VARIANT_MAP_8   8       /* Mapped freq */
-#define RDS_14A_VARIANT_MAP_9   9       /* Mapped freq */
+#define RDS_14A_VARIANT_MAP_9   9       /* Mapped LF/MF freq */
+#define RDS_14A_VARIANT_MAP_10  10      /* Mapped freq of the other FM band (64.1-88.0 MHz) */
 #define RDS_14A_VARIANT_LINK    12      /* Linkage/E-Linkage info */
 #define RDS_14A_VARIANT_INFO    13      /* PTY, TA, TP for ON */
 #define RDS_14A_VARIANT_PIN     14      /* PIN for ON */
@@ -1440,7 +1441,8 @@ typedef struct {
 
 #define RDS_EON_MAX_ENTRIES     64      /* Maximum tracked Other Networks */
 #define RDS_EON_MAX_AF          25      /* Max AFs per Other Network */
-#define RDS_EON_MAX_MAPPED_AF   8       /* Max mapped AFs (variants 5-9) */
+#define RDS_EON_MAX_MAPPED_AF   25      /* Max mapped AFs (variants 5-10) */
+#define RDS_EON_MAX_GROUPS      48      /* More than one round of 14A groups of a network has */
 
 /* EON element enable flag bits (IEC 62106-10 A.6.5 / Group 14A variants) */
 #define RDS_EON_FLAG_PS		0x01	/* Bit 0: PS name (variants 0-3) */
@@ -1454,8 +1456,13 @@ typedef struct {
 /* Mapped AF pair: maps tuned frequency to Other Network frequency */
 typedef struct {
 	uint8_t		tuned_af;	/* AF code of current tuned freq (1-204) */
-	uint8_t		on_af;		/* AF code of Other Network freq (1-204) */
+	uint8_t		on_af;		/* AF code of Other Network freq, of the kind below */
+	uint8_t		kind;		/* RDS_MAPPED_* */
 } rds_mapped_af_t;
+
+#define RDS_MAPPED_FM		0	/* 87.6-107.9 MHz (variants 5-8) */
+#define RDS_MAPPED_LF_MF	1	/* LF or MF (variant 9) */
+#define RDS_MAPPED_OTHER_FM	2	/* 64.1-88.0 MHz (variant 10): 9-bit AF code less 256 */
 
 /* EON entry for one Other Network */
 typedef struct {
@@ -1467,10 +1474,11 @@ typedef struct {
 	uint8_t		ta;		/* Traffic Announcement flag */
 	
 	/* AF list (variant 4) */
-	uint16_t	af[RDS_EON_MAX_AF];	/* Frequencies in 0.1 MHz (e.g. 1001=100.1) */
+	uint16_t	af[RDS_EON_MAX_AF];	/* Frequencies in 0.1 MHz (e.g. 1001=100.1), LF and MF in kHz */
+	uint8_t		af_type[RDS_EON_MAX_AF];	/* rds_af_freq_type_t */
 	uint8_t		af_count;		/* Number of valid AF entries */
 	
-	/* Mapped AFs (variants 5-9) */
+	/* Mapped AFs (variants 5-10), sent if there is no AF list: a network has one of both */
 	rds_mapped_af_t	mapped_af[RDS_EON_MAX_MAPPED_AF];
 	uint8_t		mapped_af_count;
 	
@@ -1492,6 +1500,7 @@ typedef struct {
 	
 		/* EON element enable flags (bitmask of RDS_EON_FLAG_*) */
 	uint8_t		enable_flags;
+	uint8_t		enable_set;	/* 1: enable_flags say what is sent, 0: all that is known */
 	
 	/* Housekeeping */
 	uint32_t	last_update;	/* Timestamp of last update (group count) */
@@ -1898,7 +1907,7 @@ typedef struct rds_encoder {
 	rds_eon_entry_t	eon_tx[RDS_EON_MAX_ENTRIES];	/* Other Networks to transmit */
 	int		eon_tx_count;		/* Number of configured ONs */
 	int		eon_tx_index;		/* Current ON being transmitted */
-	int		eon_tx_variant;		/* Current variant within ON */
+	int		eon_tx_step;		/* Next group in the round of this ON */
 	int		eon_enabled;		/* Enable EON transmission */
 	
 	/* Group 3A: Open Data Application (ODA) TX Configuration

@@ -1988,12 +1988,12 @@ static void uecp_handle_request(rds_server_t *srv, const uint8_t *data, int len)
 		uint8_t eon_flags = 0;
 		if (eon) {
 			/* Per-entry: use stored flags if set, otherwise build from content */
-			eon_flags = eon->enable_flags ? eon->enable_flags
+			eon_flags = eon->enable_set ? eon->enable_flags
 						      : rds_enc_eon_build_enable_flags(eon);
 		} else if (req_psn <= 1 && enc->eon_tx_count > 0 && enc->eon_enabled) {
 			/* Main PSN: OR all entry flags together */
 			for (int i = 0; i < enc->eon_tx_count; i++) {
-				uint8_t f = enc->eon_tx[i].enable_flags
+				uint8_t f = enc->eon_tx[i].enable_set
 					  ? enc->eon_tx[i].enable_flags
 					  : rds_enc_eon_build_enable_flags(&enc->eon_tx[i]);
 				eon_flags |= f;

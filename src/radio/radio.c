@@ -349,9 +349,8 @@ static const rds_preset_t rds_presets[] = {
 				/* AF variant 4: ON frequencies at 90.7 and 93.2 MHz */
 				/* AF code = freq*10 - 875:  90.7*10-875=32, 93.2*10-875=57 */
 				.af = { RDS_AF_MHZ(90.7), RDS_AF_MHZ(93.2) }, .af_count = 2,
-				/* Mapped AF variant 5: 100.0 MHz (tuned) -> 90.7 MHz (ON) */
-				/* Codes: 100.0*10-875=125 -> 90.7*10-875=32 */
-				.mapped_af = { { .tuned = RDS_AF_MHZ(100.0), .on = RDS_AF_MHZ(90.7) } }, .mapped_af_count = 1,
+				/* a network has an AF list or mapped AFs, not both */
+				.mapped_af_count = 0,
 				/* Linkage variant 12 */
 				.linkage_la = 1, .linkage_lsn = 0x123,
 				/* PIN variant 14 - Legacy cross-network recording (1980s-90s)
@@ -364,11 +363,10 @@ static const rds_preset_t rds_presets[] = {
 			},
 			{
 				.pi = 0x6C02, .ps = "Traffic1", .pty = 22, .tp = 1, .ta = 0,
-				/* AF variant 4: ON frequencies at 94.7 and 97.2 MHz */
-				/* AF code = freq*10 - 875:  94.7*10-875=72, 97.2*10-875=97 */
-				.af = { RDS_AF_MHZ(94.7), RDS_AF_MHZ(97.2) }, .af_count = 2,
-				/* No mapped AF for this one */
-				.mapped_af_count = 0,
+				.af_count = 0,
+				/* Mapped AF variants 5 and 6: 100.0 MHz (tuned) -> 94.7 and 97.2 MHz (ON) */
+				.mapped_af = { { .tuned = RDS_AF_MHZ(100.0), .on = RDS_AF_MHZ(94.7) },
+					       { .tuned = RDS_AF_MHZ(100.0), .on = RDS_AF_MHZ(97.2) } }, .mapped_af_count = 2,
 				/* Linkage variant 12 */
 				.linkage_la = 0, .linkage_lsn = 0x456,
 				/* PIN variant 14 - Legacy cross-network recording
