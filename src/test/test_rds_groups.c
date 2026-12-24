@@ -162,6 +162,49 @@ static int places(int n, uint16_t mask, uint16_t value, uint16_t pi, int *place)
 
 #define TYPE_AND_LOW	0xF81F		/* group type and the five lowest bits of block B */
 
+/* what the encoder sends of another network is what the decoder knows of it */
+static void test_eon_decoder(void)
+{
+	static rds_decoder_t dec;
+	uint8_t status[4] = { RDS_STATUS_VALID, RDS_STATUS_VALID, RDS_STATUS_VALID, RDS_STATUS_VALID };
+	static const uint8_t list[] = { 4, 228, 1, 4, 110, 204, 4, 250, 9, 4, 250, 16 };
+	static const uint8_t pairs[] = { 5, 120, 125, 6, 120, 126, 5, 110, 127, 9, 120, 9, 10, 121, 124 };
+	const rds_eon_entry_t *eon;
+	int i;
+
+	encoder_start();
+	rds_enc_eon_add(&enc, 0x5678, "NEWS", 3, 1);
+	rds_enc_eon_add(&enc, 0x5679, "TRAFFIC", 3, 1);
+	rds_enc_eon_set_af_data(&enc, 0x5678, list, sizeof(list));
+	rds_enc_eon_set_af_data(&enc, 0x5679, pairs, sizeof(pairs));
+	rds_decoder_init_groups(&dec, 0, 0, 0);
+	for (i = 0; i < 2000; i++) {
+		next_group();
+		rds_decoder_feed_group(&dec, sent, status);
+	}
+	eon = rds_dec_get_eon_by_pi(&dec, 0x5678);
+	check(eon && eon->af_count == 5 && eon->af[0] == 876 && eon->af[1] == 985 && eon->af[2] == 1079 && eon->af[3] == 225 && eon->af[4] == 531
+	   && eon->af_type[2] == RDS_AF_FREQ_VHF && eon->af_type[3] == RDS_AF_FREQ_LF && eon->af_type[4] == RDS_AF_FREQ_MF && !eon->mapped_af_count, "the decoder knows the list");
+	eon = rds_dec_get_eon_by_pi(&dec, 0x5679);
+	check(eon && eon->mapped_af_count == 5 && !eon->af_count && !memcmp(eon->mapped_af, enc.eon_tx[1].mapped_af, 5 * sizeof(rds_mapped_af_t)), "and the mapped pairs");
+
+	/* with two FM frequencies the code after 250 is in the next group */
+	rds_enc_eon_af_clear(&enc, 0x5678);
+	rds_enc_eon_set_af_data(&enc, 0x5678, (const uint8_t []){ 4, 227, 1, 4, 110, 250, 4, 9, 205 }, 9);
+	rds_enc_eon_restart(&enc);
+	eon_groups(4);
+	check(eon_is(2, "4:E301:5678 4:6EFA:5678"), "a long wave frequency in two groups");
+	rds_decoder_exit(&dec);
+	rds_decoder_init_groups(&dec, 0, 0, 0);
+	for (i = 0; i < 2000; i++) {
+		next_group();
+		rds_decoder_feed_group(&dec, sent, status);
+	}
+	eon = rds_dec_get_eon_by_pi(&dec, 0x5678);
+	check(eon && eon->af_count == 3 && eon->af[0] == 876 && eon->af[1] == 985 && eon->af[2] == 225 && eon->af_type[2] == RDS_AF_FREQ_LF, "arrives as well");
+	rds_decoder_exit(&dec);
+}
+
 static void test_eon_bursts(void)
 {
 	int a[2000], b[2000], n, i, min = 9999, max = 0;
@@ -229,6 +272,7 @@ int main(void)
 	loglevel = LOGL_ERROR;
 	test_lf_mf();
 	test_eon();
+	test_eon_decoder();
 	test_eon_bursts();
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;

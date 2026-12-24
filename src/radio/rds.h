@@ -1477,6 +1477,10 @@ typedef struct {
 	uint16_t	af[RDS_EON_MAX_AF];	/* Frequencies in 0.1 MHz (e.g. 1001=100.1), LF and MF in kHz */
 	uint8_t		af_type[RDS_EON_MAX_AF];	/* rds_af_freq_type_t */
 	uint8_t		af_count;		/* Number of valid AF entries */
+	uint8_t		af_lf_mf_follows;	/* received: the next AF code is an LF or MF one */
+	uint8_t		af_counted;	/* received: the count of the list was there, no error since */
+	uint8_t		af_uncounted;	/* received: AF groups since the start or an error without the count of a list */
+#define RDS_EON_AF_UNCOUNTED	26	/* more than a list has: this network sends no count */
 	
 	/* Mapped AFs (variants 5-10), sent if there is no AF list: a network has one of both */
 	rds_mapped_af_t	mapped_af[RDS_EON_MAX_MAPPED_AF];

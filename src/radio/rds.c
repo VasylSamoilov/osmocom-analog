@@ -10285,16 +10285,48 @@ static void rds_paging_received(rds_decoder_t *rds, uint8_t ab_flag)
 }
 
 /* Store a frequency (0.1 MHz) in the AF list of another network, once */
-static void eon_af_store(rds_eon_entry_t *eon, uint16_t freq_01mhz)
+static void eon_af_store(rds_eon_entry_t *eon, uint16_t freq, uint8_t type)
 {
 	int i;
 
 	for (i = 0; i < eon->af_count; i++) {
-		if (eon->af[i] == freq_01mhz)
+		if (eon->af[i] == freq && eon->af_type[i] == type)
 			return;
 	}
-	if (eon->af_count < RDS_EON_MAX_AF)
-		eon->af[eon->af_count++] = freq_01mhz;
+	eon_af_put(eon, freq, type);
+}
+
+/* A mapped pair: the variants 5 to 8 are the first to fourth FM frequency for one tuned frequency */
+static void eon_mapped_store(rds_decoder_t *rds, rds_eon_entry_t *eon, int variant, uint8_t tuned_af, uint8_t on_af)
+{
+	int kind = (variant == RDS_14A_VARIANT_MAP_9) ? RDS_MAPPED_LF_MF : (variant == RDS_14A_VARIANT_MAP_10) ? RDS_MAPPED_OTHER_FM : RDS_MAPPED_FM;
+	int nth = (kind == RDS_MAPPED_FM) ? variant - RDS_14A_VARIANT_MAP_5 : 0, i;
+	double mhz;
+	int khz;
+
+	if (!RDS_VALID_AF_CODE(tuned_af) || !on_af || (kind == RDS_MAPPED_FM && !RDS_VALID_AF_CODE(on_af)))
+		return;
+	khz = (kind == RDS_MAPPED_LF_MF) ? rds_lf_mf_code_to_freq(on_af, rds->force_rbds || RDS_IS_ITU_REGION2(rds->ecc)) : 0;
+	if (kind == RDS_MAPPED_LF_MF && !khz)
+		return;
+	mhz = (kind == RDS_MAPPED_OTHER_FM) ? 64.0 + on_af / 10.0 : 87.5 + on_af / 10.0;
+	if (rds->verbose && khz)
+		LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) Mapped AF: %.1f MHz -> %d kHz\n", eon->pi, 87.5 + tuned_af / 10.0, khz);
+	else if (rds->verbose)
+		LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) Mapped AF: %.1f MHz -> %.1f MHz\n", eon->pi, 87.5 + tuned_af / 10.0, mhz);
+
+	for (i = 0; i < eon->mapped_af_count; i++) {
+		if (eon->mapped_af[i].kind != kind || eon->mapped_af[i].tuned_af != tuned_af)
+			continue;
+		if (eon->mapped_af[i].on_af == on_af)
+			return;
+		if (nth-- == 0) {
+			eon->mapped_af[i].on_af = on_af;
+			return;
+		}
+	}
+	if (eon->mapped_af_count < RDS_EON_MAX_MAPPED_AF)
+		eon->mapped_af[eon->mapped_af_count++] = (rds_mapped_af_t){ .tuned_af = tuned_af, .on_af = on_af, .kind = kind };
 }
 
 static void rds_decode_group(rds_decoder_t *rds)
@@ -11857,64 +11889,51 @@ static void rds_decode_group(rds_decoder_t *rds)
 					}
 				}
 			}
-			else if (usage == 4) {
-				/* Variant 4: AF Method A for ON (IEC 62106 S6.2.1.6) */
+			else if (usage == RDS_14A_VARIANT_AF) {
+				/* Variant 4: AF Method A for ON */
 				if (rds->group_mask & (1<<2)) {
-					uint8_t af1 = (b3 >> 8) & 0xFF;
-					uint8_t af2 = b3 & 0xFF;
-					
-					/* Add valid AF codes to ON's AF list */
-					if (RDS_VALID_AF_CODE(af1))
-						eon_af_store(eon, 875 + af1);
-					if (RDS_VALID_AF_CODE(af2))
-						eon_af_store(eon, 875 + af2);
-					
+					uint8_t code[2] = { (b3 >> 8) & 0xFF, b3 & 0xFF };
+
+					/* an LF or MF code looks like an FM one: read a list from its count on */
+					if (code[0] >= RDS_AF_COUNT_MIN && code[0] <= RDS_AF_COUNT_MAX) {
+						eon->af_uncounted = 0;
+						eon->af_counted = 1;
+						eon->af_lf_mf_follows = 0;
+					} else if (!eon->af_counted && eon->af_uncounted < RDS_EON_AF_UNCOUNTED)
+						eon->af_uncounted++;
+
+					for (int i = 0; i < 2; i++) {
+						if (!eon->af_counted && eon->af_uncounted < RDS_EON_AF_UNCOUNTED)
+							break;
+						if (eon->af_lf_mf_follows) {
+							int khz = rds_lf_mf_code_to_freq(code[i], rds->force_rbds || RDS_IS_ITU_REGION2(rds->ecc));
+
+							eon->af_lf_mf_follows = 0;
+							if (khz)
+								eon_af_store(eon, khz, (code[i] <= 15) ? RDS_AF_FREQ_LF : RDS_AF_FREQ_MF);
+						} else if (code[i] == RDS_AF_LF_MF_FOLLOWS)
+							eon->af_lf_mf_follows = 1;
+						else if (RDS_VALID_AF_CODE(code[i]))
+							eon_af_store(eon, RDS_AF_FM_BASE + code[i], RDS_AF_FREQ_VHF);
+					}
+
 					if (rds->verbose)
 						LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) AFs: %d, %d "
-						     "(count=%d)\n", on_pi, af1, af2, eon->af_count);
+						     "(count=%d)\n", on_pi, code[0], code[1], eon->af_count);
+				} else {
+					eon->af_lf_mf_follows = 0;
+					eon->af_counted = 0;
 				}
 			}
-			else if (usage >= 5 && usage <= 9) {
-				/* Variants 5-9: Mapped AF (IEC 62106 S6.2.1.6.2) */
-				if (rds->group_mask & (1<<2)) {
-					uint8_t tuned_af = (b3 >> 8) & 0xFF;
-					uint8_t on_af = b3 & 0xFF;
-					
-					if (RDS_VALID_AF_CODE(tuned_af) && RDS_VALID_AF_CODE(on_af)) {
-						/* Store mapped AF if space available */
-						if (eon->mapped_af_count < RDS_EON_MAX_MAPPED_AF) {
-							/* Check if this mapping already exists */
-							int found = 0;
-							for (int i = 0; i < eon->mapped_af_count; i++) {
-								if (eon->mapped_af[i].tuned_af == tuned_af) {
-									eon->mapped_af[i].on_af = on_af;
-									found = 1;
-									break;
-								}
-							}
-							if (!found) {
-								eon->mapped_af[eon->mapped_af_count].tuned_af = tuned_af;
-								eon->mapped_af[eon->mapped_af_count].on_af = on_af;
-								eon->mapped_af_count++;
-							}
-						}
-						
-						if (rds->verbose)
-							LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) Mapped AF: "
-							     "%.1f MHz -> %.1f MHz\n", on_pi, 
-							     (875 + tuned_af) / 10.0, (875 + on_af) / 10.0);
-					}
-				}
+			else if (usage >= RDS_14A_VARIANT_MAP_5 && usage <= RDS_14A_VARIANT_MAP_10) {
+				/* Variants 5-10: Mapped AF */
+				if (rds->group_mask & (1<<2))
+					eon_mapped_store(rds, eon, usage, (b3 >> 8) & 0xFF, b3 & 0xFF);
 			}
-			else if (usage == 10 || usage == 11) {
-				/* Variants 10-11: Not assigned (IEC 62106 Table 17)
-				 * Reserved for future use -- log if encountered */
-				if (rds->group_mask & (1<<2)) {
-					if (rds->verbose)
-						LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) Unassigned "
-						     "usage variant %d, data=0x%04X\n",
-						     on_pi, usage, b3);
-				}
+			else if (usage == 11) {
+				if ((rds->group_mask & (1<<2)) && rds->verbose)
+					LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) Unassigned "
+					     "usage variant %d, data=0x%04X\n", on_pi, usage, b3);
 			}
 			else if (usage == RDS_14A_VARIANT_LINK) {
 				/* Variant 12: Linkage Information (EN 50067 S.3.2.1.8, Fig 41/42)

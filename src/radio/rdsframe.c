@@ -317,7 +317,7 @@ static const char *rds_field_eon_variant(uint64_t value)
 	static const char *variants[] = {
 		"PS[0-1]", "PS[2-3]", "PS[4-5]", "PS[6-7]",	/* 0-3 */
 		"AF",      "Map5",    "Map6",    "Map7",	/* 4-7 */
-		"Map8",    "Map9",    "Rsvd10",  "Rsvd11",	/* 8-11 */
+		"Map8",    "Map9",    "Map10",   "Rsvd11",	/* 8-11 */
 		"Link",    "PTY+TA",  "PIN",     "Bcast"	/* 12-15 */
 	};
 	return variants[value & 0x0F];
@@ -748,7 +748,7 @@ void rds_group_decode(const uint16_t blocks[4], const uint8_t block_status[4],
 				frame->eon_af1 = (blocks[2] >> 8) & 0xFF;
 				frame->eon_af2 = blocks[2] & 0xFF;
 				break;
-			case 5: case 6: case 7: case 8: case 9:
+			case 5: case 6: case 7: case 8: case 9: case 10:
 				/* Mapped AF */
 				frame->eon_af1 = (blocks[2] >> 8) & 0xFF;
 				frame->eon_af2 = blocks[2] & 0xFF;
