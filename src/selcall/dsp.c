@@ -722,7 +722,7 @@ void sender_send(sender_t *sender, sample_t *samples, uint8_t *power, int length
 			length -= count;
 		}
 		if (length) {
-			memset(samples, 0, sizeof(samples) * length);
+			memset(samples, 0, sizeof(*samples) * length);
 			memset(power, 0, length);
 		}
 	}
