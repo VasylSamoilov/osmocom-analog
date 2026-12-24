@@ -132,6 +132,7 @@ static const control_option_t echo_options[] = {
 	{ .setting = "threshold", .option = "echo-threshold" },
 	{ .setting = "attenuation", .option = "echo-attenuation" },
 	{ .setting = "hangover", .option = "echo-hangover" },
+	{ .setting = "double_talk", .option = "echo-double-talk" },
 	{ .setting = NULL }
 };
 

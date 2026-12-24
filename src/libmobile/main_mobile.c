@@ -563,6 +563,9 @@ void main_mobile_print_help(const char *arg0, const char *ext_usage)
 	printf("        Set attenuation depth when suppressing (default: %.1f dB).\n", echo_suppressor_config.attenuation_db);
 	printf("    --echo-hangover <ms>\n");
 	printf("        Set hangover time to prevent rapid switching (default: %d ms).\n", echo_suppressor_config.hangover_ms);
+	printf("    --echo-double-talk <dB>\n");
+	printf("        The phone's side is speech, no echo, from so far below the other side; 0: never\n");
+	printf("        (default: %.1f dB).\n", echo_suppressor_config.doubletalk_threshold_db);
 	printf("    --echo-delay <ms>\n");
 	printf("        Set SDR roundtrip delay for echo detection (default: 160, max: %d).\n", ECHO_DELAY_MAX_MS);
 	printf("        Use this in SDR environments where echo arrives delayed.\n");
@@ -654,6 +657,7 @@ void main_mobile_print_hotkeys(void)
 #define	OPT_ECHO_HANGOVER	2003
 #define	OPT_ECHO_STATS		2004
 #define	OPT_NO_ECHO_SUPPRESSOR	2009
+#define	OPT_ECHO_DOUBLE_TALK	2039
 #define	OPT_ECHO_DELAY		2005
 #define	OPT_ECHO_ANALYSIS	2006
 #define	OPT_ECHO_ANALYSIS_DURATION	2007
@@ -714,6 +718,7 @@ void main_mobile_add_options(void)
 	option_add(OPT_ECHO_THRESHOLD, "echo-threshold", 1);
 	option_add(OPT_ECHO_ATTENUATION, "echo-attenuation", 1);
 	option_add(OPT_ECHO_HANGOVER, "echo-hangover", 1);
+	option_add(OPT_ECHO_DOUBLE_TALK, "echo-double-talk", 1);
 	option_add(OPT_ECHO_DELAY, "echo-delay", 1);
 	option_add(OPT_ECHO_STATS, "echo-stats", 0);
 	option_add(OPT_NO_ECHO_SUPPRESSOR, "no-echo-suppressor", 0);
@@ -963,6 +968,18 @@ int main_mobile_handle_options(int short_option, int argi, char **argv)
 		echo_suppressor_config.hangover_ms = atoi(argv[argi]);
 		fprintf(stderr, "Echo suppressor hangover set to %d ms\n", echo_suppressor_config.hangover_ms);
 		break;
+	case OPT_ECHO_DOUBLE_TALK:
+	{
+		char *end;
+		double db = strtod(argv[argi], &end);
+
+		if (end == argv[argi] || *end || !(db >= 0.0 && db <= 80.0)) {
+			fprintf(stderr, "--echo-double-talk: 0 .. 80 dB, not '%s'\n", argv[argi]);
+			return -EINVAL;
+		}
+		echo_suppressor_config.doubletalk_threshold_db = db;
+		break;
+	}
 	case OPT_ECHO_DELAY:
 		echo_suppressor_config.echo_delay_ms = atoi(argv[argi]);
 		echo_suppressor_config.echo_delay_given = 1;
