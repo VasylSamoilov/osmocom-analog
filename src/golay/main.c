@@ -520,7 +520,13 @@ int main(int argc, char *argv[])
 			goto fail;
 		}
 		{
-			gsc_t *gsc = (gsc_t *)sender_head;
+			sender_t *sender;
+			gsc_t *gsc;
+
+			/* the new one is the last of the list */
+			for (sender = sender_head; sender->next; sender = sender->next)
+				;
+			gsc = (gsc_t *)sender;
 			gsc->batching_mode = batching_mode;
 			gsc->protocol_dump = protocol_dump;
 			gsc->rx_dedup_window = dedup_window;
