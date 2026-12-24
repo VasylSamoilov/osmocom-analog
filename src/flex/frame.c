@@ -739,7 +739,8 @@ static void flex_body_set_k(flex_body_t *body, int k_bits)
 
 /* Alphanumeric message (V=101, STD-43A 3.10.1.3).  The first part has the flags R (retrieval) and M (mail drop) in the first
  * word, and the signature of the whole message before the characters.  Returns the vector. */
-/* TODO: Enhanced Fragmentation: the bits of R and M in later parts tell the character mode at the start of the part (U0, V0) */
+/* TODO: Enhanced Fragmentation: in later parts the bits of R and M are U0 and V0, the character mode at the start of the part:
+ * 10 is the default mode and 11 the alternative one (after SI/SO); 00, which is sent, is Standard Fragmentation */
 static uint32_t encode_alpha(const flex_frame_msg_t *msg, uint32_t start, uint32_t *frame_words, uint32_t *pos)
 {
 	uint32_t header = flex_part_header(msg->fragment_index, flex_is_last_part(msg), msg->sequence_num, FLEX_ALPHA_HDR_K_BITS);
