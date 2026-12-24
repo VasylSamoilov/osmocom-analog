@@ -308,6 +308,7 @@ dispmeasparam_t *display_measurements_add(dispmeas_t *disp, char *name, char *fo
 	param->value = -NAN;
 	param->value2 = -NAN;
 	param->last = -NAN;
+	param->window = -NAN;
 	for (i = 0; i < DISPLAY_PARAM_HISTORIES; i++)
 		param->value_history[i] = -NAN;
 	param->value_count = 0;
@@ -324,6 +325,19 @@ void display_measurements_update(dispmeasparam_t *param, double value, double va
 	if (!has_init) {
 		fprintf(stderr, "Not initialized prior updating measurement value, please fix!\n");
 		abort();
+	}
+
+	if (isfinite(value)) {
+		double high = (param->type == DISPLAY_MEAS_PEAK2PEAK) ? value2 : value;
+
+		if (!param->window_count || value < param->window_min)
+			param->window_min = value;
+		if (!param->window_count || high > param->window_max)
+			param->window_max = high;
+		param->window_sum += value;
+		param->window_count++;
+		if (param->type == DISPLAY_MEAS_LAST)
+			param->window = value;
 	}
 
 	switch (param->type) {
@@ -348,6 +362,26 @@ void display_measurements_update(dispmeasparam_t *param, double value, double va
 	default:
 		fprintf(stderr, "Parameter '%s' has unknown type %d, please fix!\n", param->name, param->type);
 		abort();
+	}
+}
+
+void display_measurements_window(dispmeas_t *disp)
+{
+	dispmeasparam_t *param;
+
+	for (param = disp->param; param; param = param->next) {
+		if (param->type == DISPLAY_MEAS_LAST)
+			;	/* set by each value */
+		else if (!param->window_count)
+			param->window = -NAN;
+		else if (param->type == DISPLAY_MEAS_PEAK)
+			param->window = param->window_max;
+		else if (param->type == DISPLAY_MEAS_PEAK2PEAK)
+			param->window = param->window_max - param->window_min;
+		else
+			param->window = param->window_sum / param->window_count;
+		param->window_sum = 0.0;
+		param->window_count = 0;
 	}
 }
 

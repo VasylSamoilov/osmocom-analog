@@ -1062,9 +1062,15 @@ static int sdr_open_backend(sdr_t *sdr, double *tx_frequency, double *rx_frequen
 		if (!sender)
 			continue;
 		sdr->chan[c].dmp_rf_level = display_measurements_add(&sender->dispmeas, "RF Level", "%.1f dB", DISPLAY_MEAS_AVG, DISPLAY_MEAS_LEFT, -96.0, 0.0, -INFINITY);
+		if (sdr->chan[c].dmp_rf_level)
+			sdr->chan[c].dmp_rf_level->of_sdr = 1;
 		if (!am[c]) {
 			sdr->chan[c].dmp_freq_offset = display_measurements_add(&sender->dispmeas, "Freq. Offset", "%+.2f KHz", DISPLAY_MEAS_AVG, DISPLAY_MEAS_CENTER, -max_modulation / 1000.0 * 2.0, max_modulation / 1000.0 * 2.0, 0.0);
+			if (sdr->chan[c].dmp_freq_offset)
+				sdr->chan[c].dmp_freq_offset->of_sdr = 1;
 			sdr->chan[c].dmp_deviation = display_measurements_add(&sender->dispmeas, "Deviation", "%.2f KHz", DISPLAY_MEAS_PEAK2PEAK, DISPLAY_MEAS_LEFT, 0.0, max_deviation / 1000.0 * 1.5, max_deviation / 1000.0);
+			if (sdr->chan[c].dmp_deviation)
+				sdr->chan[c].dmp_deviation->of_sdr = 1;
 		}
 	}
 buffers:
@@ -1769,9 +1775,15 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 			if (!sender)
 				continue;
 			sdr->chan[c].dmp_rf_level = display_measurements_add(&sender->dispmeas, "RF Level", "%.1f dB", DISPLAY_MEAS_AVG, DISPLAY_MEAS_LEFT, -96.0, 0.0, -INFINITY);
+			if (sdr->chan[c].dmp_rf_level)
+				sdr->chan[c].dmp_rf_level->of_sdr = 1;
 			if (!am[c]) {
 				sdr->chan[c].dmp_freq_offset = display_measurements_add(&sender->dispmeas, "Freq. Offset", "%+.2f KHz", DISPLAY_MEAS_AVG, DISPLAY_MEAS_CENTER, -max_modulation / 1000.0 * 2.0, max_modulation / 1000.0 * 2.0, 0.0);
+				if (sdr->chan[c].dmp_freq_offset)
+					sdr->chan[c].dmp_freq_offset->of_sdr = 1;
 				sdr->chan[c].dmp_deviation = display_measurements_add(&sender->dispmeas, "Deviation", "%.2f KHz", DISPLAY_MEAS_PEAK2PEAK, DISPLAY_MEAS_LEFT, 0.0, max_deviation / 1000.0 * 1.5, max_deviation / 1000.0);
+				if (sdr->chan[c].dmp_deviation)
+					sdr->chan[c].dmp_deviation->of_sdr = 1;
 			}
 		}
 	}

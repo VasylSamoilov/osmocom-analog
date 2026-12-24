@@ -1,7 +1,8 @@
 /* The radio channels of a network or pager on the control socket (channels_control.h)
  *
  * Every program gives its channels and their subscribers to the status display at each change of a
- * state, in the order of its transceivers. That is what is shown here.
+ * state, in the order of its transceivers. That is what is shown here. What a channel measures is
+ * taken from the measurements display.
  */
 
 #include <stdio.h>
@@ -10,21 +11,37 @@
 #include <stdbool.h>
 #include <string.h>
 #include <errno.h>
+#include <ctype.h>
 #include <math.h>
 #include "../libsample/sample.h"
 #include "../libcontrol/control.h"
 #include "sender.h"
 #include "channels_control.h"
 
+#define MEASURED_MAX	16	/* values of a channel */
+#define WINDOW_S	1.0
+
+/* a value as a field of the socket */
+typedef struct measured {
+	const dispmeasparam_t	*param;
+	char			name[32], unit[16];
+} measured_t;
+
 typedef struct channel {
 	control_component_t	c;
+	control_component_t	signal;
+	char			signal_path[56];
+	control_field_t		fields[MEASURED_MAX + 1];
+	measured_t		measured[MEASURED_MAX];
+	int			measured_n;
 	char			path[48];
-	const sender_t		*sender;
+	sender_t		*sender;
 	int			number;
 } channel_t;
 
 static channel_t channels[MAX_SENDER];
 static int channels_n;
+static double window_end;
 
 typedef struct channel_status {
 	char	channel[DISPLAY_STATUS_TEXT], type[DISPLAY_STATUS_TEXT], state[DISPLAY_STATUS_TEXT];
@@ -65,9 +82,84 @@ static void channel_get_status(void *obj, void *status)
 	s->subscriber_count = shown->subscriber_count;
 }
 
+/* "Frame Level" and "%.1f %% (last)" give "frame_level" and "%" */
+static void measured_names(measured_t *m)
+{
+	const char *from = m->param->name, *end;
+	size_t n = 0;
+
+	for (; *from && n < sizeof(m->name) - 1; from++) {
+		if (isalnum((unsigned char)*from))
+			m->name[n++] = tolower((unsigned char)*from);
+		else if (n && m->name[n - 1] != '_')
+			m->name[n++] = '_';
+	}
+	m->name[n] = '\0';
+	from = strchr(m->param->format, 'f');
+	from = from ? from + 1 : "";
+	while (*from == ' ')
+		from++;
+	end = strstr(from, " (");
+	snprintf(m->unit, sizeof(m->unit), "%.*s", end ? (int)(end - from) : (int)strlen(from), from);
+	if (!strcmp(m->unit, "%%"))
+		strcpy(m->unit, "%");
+}
+
+static void signal_get_status(void *obj, void *status)
+{
+	const channel_t *channel = obj;
+	double *values = status;
+	int i;
+
+	for (i = 0; i < channel->measured_n; i++)
+		values[i] = channel->measured[i].param->window;
+}
+
+/* what the channel measures; nothing to offer without a measurement */
+static int signal_add(channel_t *channel, const char *program)
+{
+	const dispmeasparam_t *param;
+
+	channel->measured_n = 0;
+	for (param = channel->sender->dispmeas.param; param && channel->measured_n < MEASURED_MAX; param = param->next) {
+		measured_t *m = &channel->measured[channel->measured_n];
+
+		if (param->of_sdr)
+			continue;
+		m->param = param;
+		measured_names(m);
+		channel->fields[channel->measured_n] = (control_field_t){
+			.name = m->name, .type = CONTROL_DOUBLE, .offset = channel->measured_n * sizeof(double), .unit = m->unit[0] ? m->unit : NULL,
+			.help = (param->type == DISPLAY_MEAS_LAST) ? "the last one" : (param->type == DISPLAY_MEAS_AVG) ? "average of a second"
+			      : (param->type == DISPLAY_MEAS_PEAK) ? "peak of a second" : "peak to peak in a second",
+		};
+		channel->measured_n++;
+	}
+	channel->fields[channel->measured_n].name = NULL;
+	if (!channel->measured_n)
+		return 0;
+	snprintf(channel->signal_path, sizeof(channel->signal_path), "%s/ch%d/signal", program, channel->number);
+	channel->signal = (control_component_t){
+		.path = channel->signal_path, .help = "what the channel measures", .obj = channel,
+		.status = channel->fields, .status_size = channel->measured_n * sizeof(double), .get_status = signal_get_status,
+	};
+	return control_add(&channel->signal);
+}
+
+void channels_control_poll(double now)
+{
+	int i;
+
+	if (now < window_end)
+		return;
+	window_end = now + WINDOW_S;
+	for (i = 0; i < channels_n; i++)
+		display_measurements_window(&channels[i].sender->dispmeas);
+}
+
 int channels_control_add(const char *program)
 {
-	const sender_t *sender;
+	sender_t *sender;
 	channel_t *channel;
 	int rc = 0;
 
@@ -85,6 +177,9 @@ int channels_control_add(const char *program)
 		if (rc < 0)
 			break;
 		channels_n++;
+		rc = signal_add(channel, program);
+		if (rc < 0)
+			break;
 	}
 	if (rc < 0)
 		channels_control_remove();
@@ -93,6 +188,9 @@ int channels_control_add(const char *program)
 
 void channels_control_remove(void)
 {
-	while (channels_n)
-		control_remove(&channels[--channels_n].c);
+	while (channels_n) {
+		channels_n--;
+		control_remove(&channels[channels_n].signal);
+		control_remove(&channels[channels_n].c);
+	}
 }

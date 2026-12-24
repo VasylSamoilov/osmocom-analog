@@ -1422,6 +1422,7 @@ next_char:
 
 		calls_control_poll();
 		subscribers_poll();
+		channels_control_poll(control_time());
 		control_poll(control_time());
 
 		if (!no_tty)

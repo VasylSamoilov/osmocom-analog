@@ -40,6 +40,11 @@ typedef struct display_measurements_param {
 	double	value_history[DISPLAY_PARAM_HISTORIES]; /* history of values of last second */
 	double	value2_history[DISPLAY_PARAM_HISTORIES]; /* stores max for min..max range */
 	int	value_history_pos; /* next history value to write */
+	/* the same values for display_measurements_window(), whether they are displayed or not */
+	double	window_sum, window_min, window_max;
+	int	window_count;
+	double	window;		/* result of the last window, NAN: none */
+	int	of_sdr;		/* measured by libsdr, which offers it on the control socket itself */
 } dispmeasparam_t;
 
 typedef struct display_measurements {
@@ -99,6 +104,9 @@ void display_measurements_on(int on);
 dispmeasparam_t *display_measurements_add(dispmeas_t *disp, char *name, char *format, enum display_measurements_type type, enum display_measurements_bar bar, double min, double max, double mark);
 void display_measurements_update(dispmeasparam_t *param, double value, double value2);
 void display_measurements(double elapsed);
+/* End the window of all parameters of a channel, a new one starts: param->window is the average, peak or
+ * peak to peak of what came in it, NAN if nothing did; of DISPLAY_MEAS_LAST the last value ever */
+void display_measurements_window(dispmeas_t *disp);
 
 void display_iq_init(int samplerate);
 void display_iq_on(int on);

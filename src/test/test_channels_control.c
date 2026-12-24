@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <stdbool.h>
 #include <string.h>
+#include <math.h>
 #include <unistd.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -69,6 +70,42 @@ static void show(const char *state, int phones)
 	display_status_end();
 }
 
+static dispmeasparam_t *last, *average, *peak, *range;
+
+static void measure(void)
+{
+	static const double values[] = { 1.0, 4.0, 2.5, -INFINITY, -NAN };
+	int i;
+
+	for (i = 0; i < 5; i++) {
+		display_measurements_update(last, values[4 - i], 0.0);
+		display_measurements_update(average, values[i], 0.0);
+		display_measurements_update(peak, values[i], 0.0);
+		display_measurements_update(range, -values[i], values[i]);
+	}
+}
+
+/* What the display takes and shows is not touched */
+static void test_measurements(void)
+{
+	const char *got;
+
+	check(is("ch0/signal.frame_level", "null") && is("ch0/signal.rf_level", "null"), "nothing measured yet");
+	measure();
+	channels_control_poll(10.0);
+	check(is("ch0/signal.frame_level", "1") && is("ch0/signal.rf_level", "2.5") && is("ch0/signal.rx_level", "4"), "last, average and peak");
+	check(is("ch0/signal.swing", "8"), "peak to peak");
+	check(average->value_count == 5 && peak->value == 4.0, "the display's own values stay");
+	channels_control_poll(10.5);
+	check(is("ch0/signal.rf_level", "2.5"), "for a second");
+	channels_control_poll(11.0);
+	check(is("ch0/signal.frame_level", "1") && is("ch0/signal.rf_level", "null") && is("ch0/signal.rx_level", "null"), "a second without: only the last one stays");
+	got = ask("{\"op\":\"list\",\"addr\":\"net/ch0/signal\"}");
+	check(!strstr(got, "deviation"), "not what the SDR offers itself");
+	check(strstr(got, "\"unit\":\"%\"") && strstr(got, "\"unit\":\"dB\"") && strstr(got, "\"unit\":\"V\""), "units");
+	check(strstr(ask("{\"op\":\"get\",\"addr\":\"net/ch1/signal\"}"), "\"ok\":false") != NULL, "none for a channel that measures nothing");
+}
+
 int main(void)
 {
 	struct sockaddr_un a = { .sun_family = AF_UNIX, .sun_path = "test_channels_control.sock" };
@@ -77,6 +114,12 @@ int main(void)
 	logging_init();
 	senders[0] = (sender_t){ .next = &senders[1], .kanal = "1", .sendefrequenz = 463e6, .empfangsfrequenz = 453e6 };
 	senders[1] = (sender_t){ .kanal = "23", .sendefrequenz = 463.55e6 };
+	display_measurements_init(&senders[0].dispmeas, 48000, "1");
+	last = display_measurements_add(&senders[0].dispmeas, "Frame Level", "%.1f %% (last)", DISPLAY_MEAS_LAST, DISPLAY_MEAS_LEFT, 0.0, 150.0, 100.0);
+	average = display_measurements_add(&senders[0].dispmeas, "RF Level", "%.1f dB", DISPLAY_MEAS_AVG, DISPLAY_MEAS_LEFT, -96.0, 0.0, -INFINITY);
+	peak = display_measurements_add(&senders[0].dispmeas, "RX Level", "%.1f dB", DISPLAY_MEAS_PEAK, DISPLAY_MEAS_LEFT, -96.0, 0.0, -INFINITY);
+	range = display_measurements_add(&senders[0].dispmeas, "Swing", "%+.2f V", DISPLAY_MEAS_PEAK2PEAK, DISPLAY_MEAS_CENTER, -1.0, 1.0, 0.0);
+	display_measurements_add(&senders[0].dispmeas, "Deviation", "%.2f KHz", DISPLAY_MEAS_PEAK2PEAK, DISPLAY_MEAS_LEFT, 0.0, 5.0, 2.5)->of_sdr = 1;
 	check(channels_control_add("net") == 0 && control_start("test", "1", "./test_channels_control.sock") == 0, "offered");
 	fd = socket(AF_UNIX, SOCK_STREAM, 0);
 	if (connect(fd, (struct sockaddr *)&a, sizeof(a)) < 0)
@@ -96,6 +139,7 @@ int main(void)
 	show("BUSY", 500);
 	check(is("ch1.subscriber_count", "500"), "more phones than fit into the text are counted");
 
+	test_measurements();
 	channels_control_remove();
 	check(strstr(ask("{\"op\":\"hello\"}"), "\"components\":[]") != NULL, "nothing is left at the end");
 	control_stop();
