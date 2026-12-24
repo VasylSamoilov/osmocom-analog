@@ -556,6 +556,7 @@ static void test_broadcast(void)
 
 	/* another station on the same frequency */
 	{
+		char clock[40];
 		int i, wrong = 0, name;
 
 		/* all that belongs to a station */
@@ -564,14 +565,15 @@ static void test_broadcast(void)
 		check(!strcmp(get("rx/ch0/rds.text"), "\"OLD TEXT\"") && !strcmp(get("rx/ch0/rds.ptyn"), "\"Caf\303\251\"") && !strcmp(get("rx/ch0/rds.ecc"), "\"E4\"") && !strcmp(get("rx/ch0/rds.language"), "9")
 		   && !strcmp(get("rx/ch0/rds.item"), "\"24 18:30\"") && !strcmp(get("rx/ch0/rds.music"), "false") && !strcmp(get("rx/ch0/rds.compressed"), "true") && !strcmp(get("rx/ch0/rds.stereo"), "true"), "received");
 		rx.rds_dec.ct_valid = 1;
-		check(strcmp(get("rx/ch0/rds.clock"), "\"\""), "with its clock");
+		snprintf(clock, sizeof(clock), "%s", get("rx/ch0/rds.clock"));
+		check(strcmp(clock, "\"\""), "with its clock");
 		check(ok(set("tx/ch0/rds.text", "\"\"")) && ok(run("tx/ch0/rds.network", "\"pi\":\"5678\",\"name\":\"NEW ONE\"")), "a network");
 
 		check(ok(ask("{\"op\":\"set\",\"addr\":\"sdr/tx/ch0/rds\",\"values\":{\"pi\":\"D3C3\",\"ps\":\"OTHER 99\"}}")), "PI and name change");
 		for (i = 0; i < 80; i++) {
 			on_air(0.05, 0.0);
 			name = !strcmp(get("rx/ch0/rds.ps"), "\"OTHER 99\"");
-			wrong += !strcmp(get("rx/ch0/rds.pi"), "\"D3C3\"") && (strstr(get("rx/ch0/rds.networks"), "6B01") || strstr(get("rx/ch0/rds.text"), "OLD") || strcmp(get("rx/ch0/rds.clock"), "\"\""));
+			wrong += !strcmp(get("rx/ch0/rds.pi"), "\"D3C3\"") && (strstr(get("rx/ch0/rds.networks"), "6B01") || strstr(get("rx/ch0/rds.text"), "OLD") || !strcmp(get("rx/ch0/rds.clock"), clock));
 			wrong += !strcmp(get("rx/ch0/rds.pi"), "\"D3C3\"") && !name && strcmp(get("rx/ch0/rds.ps"), "\"\"");
 		}
 		check(!wrong && name, "the new PI is never shown with the old name or a mixed one, nor the old networks, text and clock");
