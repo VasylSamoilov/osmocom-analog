@@ -1576,9 +1576,219 @@ static double st_length(amps_t *amps, transaction_t *trans)
 	return (amps->st_length > 0.0) ? amps->st_length : get_time() - trans->st_start_time;
 }
 
+/* a flash in the call: the mobile is asked for its called address (Send Called-Address) after a second */
+static void flash_detected(transaction_t *trans, double duration)
+{
+	amps_t *amps = trans->amps;
+
+	LOGP_CHAN(DAMPS, LOGL_NOTICE, "*** Hook-Flash Detected (duration %.4f s) ***\n", duration);
+	/* what the flash does depends on its called address (flash_action()) */
+	trans->flash_pending = 1;
+	/* Start timer to auto-send Order 8 after ~1 second
+	 * This gives user time to dial digits on the mobile
+	 */
+	trans->flash_time = get_time();
+	osmo_timer_setup(&trans->flash_timer, flash_timer_callback, trans);
+	if (flash_test.on) {
+		/* TEST ONLY: the next delay of the list */
+		double d = (flash_test.next < flash_test.num) ? flash_test.delay[flash_test.next] : -1.0;
+
+		flash_test.flash_end = get_time();
+		flash_test.flashes++;
+		if (flash_test.next < flash_test.num)
+			flash_test.next++;
+		if (d < 0.0) {
+			osmo_timer_del(&trans->flash_timer);
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "FLASHTEST flash #%d end (ST %.3f s): no Order 8 (entry %d of %d)\n",
+				flash_test.flashes, duration, flash_test.next, flash_test.num);
+			/* no called address will come: the phone does not confirm the
+			 * flash, it does nothing (flash_answer_timeout()) */
+			trans->flash_pending = 0;
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "Flash not confirmed by the phone (no Send Called-Address): no action\n");
+		} else {
+			osmo_timer_schedule(&trans->flash_timer, (int)d, (int)((d - (int)d) * 1e6));
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "FLASHTEST flash #%d end (ST %.3f s): Order 8 in %.3f s (entry %d of %d)\n",
+				flash_test.flashes, duration, d, flash_test.next, flash_test.num);
+		}
+	} else {
+		osmo_timer_schedule(&trans->flash_timer, 1, 0);  /* 1 second delay */
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Flash timer started - will send Order 8 in 1 second\n");
+	}
+}
+
+/* the signaling tone in the conversation: its length tells a flash from a release */
+static void st_in_call(amps_t *amps, transaction_t *trans, int tone)
+{
+	if (tone) {
+		/* ST detected during active call.
+		 * TIA/EIA-553-A 3.6.4: the (SAT,ST)=(0,1) status shall always
+		 * be treated as (0,0) -- an ST with no SAT behind it is not a
+		 * valid signaling event (interference, or a mobile that has
+		 * drifted off channel), so do not start flash/release timing
+		 * unless SAT is present. */
+		if (trans->sat_detected && trans->st_start_time == 0.0) {
+			/* Start timing the ST duration */
+			LOGP_CHAN(DAMPS, LOGL_DEBUG, "Signaling Tone detected in active call - starting timer\n");
+			trans->st_start_time = get_time();
+			/* Schedule timer for Release condition (1.8s) */
+			osmo_timer_schedule(&trans->timer, ST_RELEASE_TIME);
+		}
+	} else {
+		/* ST Lost during active call */
+		if (trans->st_start_time != 0.0) {
+			double duration = st_length(amps, trans);
+
+			LOGP_CHAN(DAMPS, LOGL_DEBUG, "Signaling Tone duration: %.4f s\n", duration);
+
+			trans->st_start_time = 0.0;
+			osmo_timer_del(&trans->timer);
+
+			if (duration >= ST_FLASH_MIN && duration <= ST_FLASH_MAX && !trans->sat_detected) {
+				/* SAT before (at the start) and after: a flash of the phone on its channel */
+				LOGP_CHAN(DAMPS, LOGL_NOTICE, "ST of a flash's length (%.4f s), no SAT at its end: not a flash, ignored\n", duration);
+			} else if (duration >= ST_FLASH_MIN && duration <= ST_FLASH_MAX) {
+				flash_detected(trans, duration);
+			} else if (duration >= ST_RELEASE_MIN) {
+				LOGP_CHAN(DAMPS, LOGL_NOTICE, "*** ST Duration (%.4f s) > Flash Max - Interpreting as Release ***\n", duration);
+				mobile_released(amps, trans);
+				return;
+			} else if (duration > ST_FLASH_MAX) {
+				LOGP_CHAN(DAMPS, LOGL_NOTICE, "ST of %.4f s: neither a flash (%.2f-%.2f s) nor a release (from %.2f s), ignored\n",
+					duration, ST_FLASH_MIN, ST_FLASH_MAX, ST_RELEASE_MIN);
+			} else {
+				LOGP_CHAN(DAMPS, LOGL_NOTICE, "ST Pulse too short (%.4f s) - ignored\n", duration);
+			}
+			/* the call goes on: an order that waited for the ST to end goes */
+			fvc_order_release_hold(amps, trans);
+		}
+	}
+}
+
+/* the signaling tone while the Release order is sent: a long one confirms it */
+static void st_in_release(amps_t *amps, transaction_t *trans, int tone)
+{
+	/* The mobile confirms the Release order with ST held for 1.8 s, while ringing after 500 ms
+	 * without ST; the base station turns off the transmitter after that (TIA/EIA-553-A 3.6.4.3,
+	 * 3.6.4.4, p.100, p.102). So the end of a long ST is the confirmation; the end of the ringing
+	 * ST and short ST pulses are not. RELEASE_TIMER ends it, if the confirmation is not seen. */
+	if (tone) {
+		if (trans->st_start_time == 0.0)
+			trans->st_start_time = get_time();
+		return;
+	}
+	if (trans->st_start_time == 0.0 || st_length(amps, trans) < ST_RELEASE_CONFIRM_MIN) {
+		trans->st_start_time = 0.0;
+		return;
+	}
+	LOGP_CHAN(DAMPS, LOGL_INFO, "Release confirmed by the mobile (ST %.1f s), turning off.\n", st_length(amps, trans));
+	trans->st_start_time = 0.0;
+	osmo_timer_del(&trans->timer);
+	if (trans->callref)
+		call_up_release(trans->callref, CAUSE_NORMAL);
+	destroy_transaction(trans);
+	amps_go_idle(amps);
+}
+
+/* the mobile confirmed the handoff: its transaction moves to the new voice channel, this one is free */
+static void st_handoff_confirmed(amps_t *amps, transaction_t *trans)
+{
+	sender_t *sender;
+	amps_t *target_vc = NULL;
+	int new_channel = trans->handoff_channel;
+	int old_channel = atoi(amps->sender.kanal);
+
+	osmo_timer_del(&trans->timer);
+	LOGP_CHAN(DAMPS, LOGL_NOTICE, ">>> Handoff Step 3: ST confirmed, moving to channel %d\n", new_channel);
+	amps_control_confirmed(trans->min1, trans->min2, "handoff", "%d", new_channel);
+
+	/* Find the target voice channel (it's already BUSY, so search by number) */
+	for (sender = sender_head; sender; sender = sender->next) {
+		if (atoi(sender->kanal) == new_channel) {
+			target_vc = (amps_t *) sender;
+			break;
+		}
+	}
+
+	if (!target_vc) {
+		LOGP_CHAN(DAMPS, LOGL_ERROR, "Handoff FAILED: channel %d not found\n", new_channel);
+		/* Return to call state on current channel */
+		trans->chan = 0;
+		trans->handoff_channel = 0;
+		trans->handoff_scc = -1;
+		trans_new_state(trans, TRANS_CALL);
+		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
+		return;
+	}
+
+	LOGP_CHAN(DAMPS, LOGL_INFO, "    Freeing old channel %d\n", old_channel);
+
+	/* Move transaction to new channel BEFORE making old channel idle
+	 * This prevents the transaction from being destroyed when old channel goes idle
+	 */
+	unlink_transaction(trans);
+	link_transaction(trans, target_vc);
+
+	/* Now make old channel idle (transaction is already moved) */
+	amps_go_idle(amps);
+
+	LOGP(DAMPS, LOGL_INFO, "(chan %d) Handoff Step 4: Call active on new channel\n", new_channel);
+	/* Target channel is already BUSY (prepared during handoff initiation) */
+
+	/* Clear handoff fields */
+	trans->chan = 0;
+	trans->handoff_channel = 0;
+	trans->handoff_scc = -1;
+
+	/* Reset SAT detection state for new channel */
+	trans->sat_detected = 0;
+
+	/* Return to call state on new channel */
+	trans_new_state(trans, TRANS_CALL);
+	amps_set_dsp_mode(target_vc, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
+
+	LOGP(DAMPS, LOGL_NOTICE, "(chan %d) <<< Handoff COMPLETE: %d -> %d\n", new_channel, old_channel, new_channel);
+}
+
+/* the signaling tone while the mobile rings; cut = the order that is cut short by its answer */
+static void st_in_answer_wait(amps_t *amps, transaction_t *trans, int tone, enum amps_trans_state cut)
+{
+	if (!tone) {
+		/* Per TIA/EIA-553-A: Answer is indicated by (SAT=1, ST=0) transition.
+		 * Only interpret ST loss as answer if SAT is present.
+		 * This prevents false answer detection from signal glitches or
+		 * non-compliant phones that briefly drop ST during alerting. */
+		if (trans->sat_detected) {
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "*** ST LOST during MT_ANSWER_WAIT with SAT present - phone answered (callref=%d) ***\n",
+				trans->callref);
+			osmo_timer_del(&trans->timer);
+			if (!trans->sat_detected)
+				osmo_timer_schedule(&trans->timer, SAT_TO1);
+			if (trans->maintenance) {
+				/* the call is up: the Maintenance order's waiting ends */
+				LOGP_CHAN(DAMPS, LOGL_INFO, "Answered after the Maintenance order: back to the call\n");
+				trans->maintenance = 0;
+			} else if (trans->recall)
+				recall_answered(amps, trans);
+			else
+				call_up_answer(trans->callref, amps_min2number(trans->min1, trans->min2));
+			trans_new_state(trans, TRANS_CALL);
+			fvc_order_resume(amps, trans, cut);
+		} else {
+			/* ST lost but SAT not detected - likely signal issue or non-compliant phone.
+			 * Keep waiting for answer. The ANSWER_TO timer will handle timeout. */
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "ST lost during MT_ANSWER_WAIT but SAT not detected - ignoring (callref=%d)\n",
+				trans->callref);
+		}
+	} else {
+		LOGP_CHAN(DAMPS, LOGL_DEBUG, "ST still present during MT_ANSWER_WAIT - phone still ringing (callref=%d)\n", trans->callref);
+	}
+}
+
 void amps_rx_signaling_tone(amps_t *amps, int tone, double quality)
 {
 	transaction_t *trans = amps->trans_list;
+	enum amps_trans_state cut;
+
 	if (trans == NULL) {
 		/* the end of a release tone after we released on its timer */
 		if (tone)
@@ -1597,109 +1807,16 @@ void amps_rx_signaling_tone(amps_t *amps, int tone, double quality)
 
 	/* during an FVC order the tone means what it means in the task the order interrupted; a change
 	 * of the task (answer, alert confirmed) cuts the order short, it goes again in the new task */
-	enum amps_trans_state cut = fvc_order_of(trans->state);
+	cut = fvc_order_of(trans->state);
 
 	switch (trans_task_state(trans)) {
 	case TRANS_CALL_MO_ASSIGN_CONFIRM: // should not happen
 	case TRANS_CALL:
-		if (tone) {
-			/* ST detected during active call.
-			 * TIA/EIA-553-A 3.6.4: the (SAT,ST)=(0,1) status shall always
-			 * be treated as (0,0) -- an ST with no SAT behind it is not a
-			 * valid signaling event (interference, or a mobile that has
-			 * drifted off channel), so do not start flash/release timing
-			 * unless SAT is present. */
-			if (trans->sat_detected && trans->st_start_time == 0.0) {
-				/* Start timing the ST duration */
-				LOGP_CHAN(DAMPS, LOGL_DEBUG, "Signaling Tone detected in active call - starting timer\n");
-				trans->st_start_time = get_time();
-				/* Schedule timer for Release condition (1.8s) */
-				osmo_timer_schedule(&trans->timer, ST_RELEASE_TIME);
-			}
-		} else {
-			/* ST Lost during active call */
-			if (trans->st_start_time != 0.0) {
-				double duration = st_length(amps, trans);
-
-				LOGP_CHAN(DAMPS, LOGL_DEBUG, "Signaling Tone duration: %.4f s\n", duration);
-				
-				trans->st_start_time = 0.0;
-				osmo_timer_del(&trans->timer);
-				
-				if (duration >= ST_FLASH_MIN && duration <= ST_FLASH_MAX && !trans->sat_detected) {
-					/* SAT before (at the start) and after: a flash of the phone on its channel */
-					LOGP_CHAN(DAMPS, LOGL_NOTICE, "ST of a flash's length (%.4f s), no SAT at its end: not a flash, ignored\n", duration);
-				} else if (duration >= ST_FLASH_MIN && duration <= ST_FLASH_MAX) {
-					LOGP_CHAN(DAMPS, LOGL_NOTICE, "*** Hook-Flash Detected (duration %.4f s) ***\n", duration);
-					/* what the flash does depends on its called address (flash_action()) */
-					trans->flash_pending = 1;
-					/* Start timer to auto-send Order 8 after ~1 second
-					 * This gives user time to dial digits on the mobile
-					 */
-					trans->flash_time = get_time();
-					osmo_timer_setup(&trans->flash_timer, flash_timer_callback, trans);
-					if (flash_test.on) {
-						/* TEST ONLY: the next delay of the list */
-						double d = (flash_test.next < flash_test.num) ? flash_test.delay[flash_test.next] : -1.0;
-
-						flash_test.flash_end = get_time();
-						flash_test.flashes++;
-						if (flash_test.next < flash_test.num)
-							flash_test.next++;
-						if (d < 0.0) {
-							osmo_timer_del(&trans->flash_timer);
-							LOGP_CHAN(DAMPS, LOGL_NOTICE, "FLASHTEST flash #%d end (ST %.3f s): no Order 8 (entry %d of %d)\n",
-								flash_test.flashes, duration, flash_test.next, flash_test.num);
-							/* no called address will come: the phone does not confirm the
-							 * flash, it does nothing (flash_answer_timeout()) */
-							trans->flash_pending = 0;
-							LOGP_CHAN(DAMPS, LOGL_NOTICE, "Flash not confirmed by the phone (no Send Called-Address): no action\n");
-						} else {
-							osmo_timer_schedule(&trans->flash_timer, (int)d, (int)((d - (int)d) * 1e6));
-							LOGP_CHAN(DAMPS, LOGL_NOTICE, "FLASHTEST flash #%d end (ST %.3f s): Order 8 in %.3f s (entry %d of %d)\n",
-								flash_test.flashes, duration, d, flash_test.next, flash_test.num);
-						}
-					} else {
-						osmo_timer_schedule(&trans->flash_timer, 1, 0);  /* 1 second delay */
-						LOGP_CHAN(DAMPS, LOGL_INFO, "Flash timer started - will send Order 8 in 1 second\n");
-					}
-				} else if (duration >= ST_RELEASE_MIN) {
-					LOGP_CHAN(DAMPS, LOGL_NOTICE, "*** ST Duration (%.4f s) > Flash Max - Interpreting as Release ***\n", duration);
-					mobile_released(amps, trans);
-					break;
-				} else if (duration > ST_FLASH_MAX) {
-					LOGP_CHAN(DAMPS, LOGL_NOTICE, "ST of %.4f s: neither a flash (%.2f-%.2f s) nor a release (from %.2f s), ignored\n",
-						duration, ST_FLASH_MIN, ST_FLASH_MAX, ST_RELEASE_MIN);
-				} else {
-					LOGP_CHAN(DAMPS, LOGL_NOTICE, "ST Pulse too short (%.4f s) - ignored\n", duration);
-				}
-				/* the call goes on: an order that waited for the ST to end goes */
-				fvc_order_release_hold(amps, trans);
-			}
-		}
+		st_in_call(amps, trans, tone);
 		break;
 	case TRANS_CALL_RELEASE:
 	case TRANS_CALL_RELEASE_SEND:
-		/* The mobile confirms the Release order with ST held for 1.8 s, while ringing after 500 ms
-		 * without ST; the base station turns off the transmitter after that (TIA/EIA-553-A 3.6.4.3,
-		 * 3.6.4.4, p.100, p.102). So the end of a long ST is the confirmation; the end of the ringing
-		 * ST and short ST pulses are not. RELEASE_TIMER ends it, if the confirmation is not seen. */
-		if (tone) {
-			if (trans->st_start_time == 0.0)
-				trans->st_start_time = get_time();
-			break;
-		}
-		if (trans->st_start_time == 0.0 || st_length(amps, trans) < ST_RELEASE_CONFIRM_MIN) {
-			trans->st_start_time = 0.0;
-			break;
-		}
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Release confirmed by the mobile (ST %.1f s), turning off.\n", st_length(amps, trans));
-		trans->st_start_time = 0.0;
-		osmo_timer_del(&trans->timer);
-		if (trans->callref)
-			call_up_release(trans->callref, CAUSE_NORMAL);
-		destroy_transaction(trans);
-		amps_go_idle(amps);
+		st_in_release(amps, trans, tone);
 		break;
 	case TRANS_CALL_MT_ASSIGN_CONFIRM: // should not happen
 	case TRANS_CALL_MT_ALERT: // should not happen
@@ -1760,7 +1877,7 @@ void amps_rx_signaling_tone(amps_t *amps, int tone, double quality)
 		 * - Mobile turns on ST for 500ms to confirm
 		 * - Mobile then enters "Waiting for Answer Task" with 65-second timer
 		 * - Mobile continues sending SAT
-		 * 
+		 *
 		 * After ST confirmation, we send Release to cleanly terminate.
 		 * This completes the silent page test successfully.
 		 */
@@ -1784,100 +1901,16 @@ void amps_rx_signaling_tone(amps_t *amps, int tone, double quality)
 		 * Per TIA/EIA-553-A Section 2.6.4.4:
 		 * - Mobile turns on ST for 50ms to confirm handoff
 		 * - Mobile then turns off transmitter and tunes to new channel
-		 * 
+		 *
 		 * After ST confirmation, we move the transaction to the new channel.
 		 * Note: Target channel was already prepared (made BUSY, transmitting SAT)
 		 * when the handoff command was issued.
 		 */
-		if (tone) {
-			sender_t *sender;
-			amps_t *target_vc = NULL;
-			int new_channel = trans->handoff_channel;
-			int old_channel = atoi(amps->sender.kanal);
-			
-			osmo_timer_del(&trans->timer);
-			LOGP_CHAN(DAMPS, LOGL_NOTICE, ">>> Handoff Step 3: ST confirmed, moving to channel %d\n", new_channel);
-			amps_control_confirmed(trans->min1, trans->min2, "handoff", "%d", new_channel);
-			
-			/* Find the target voice channel (it's already BUSY, so search by number) */
-			for (sender = sender_head; sender; sender = sender->next) {
-				if (atoi(sender->kanal) == new_channel) {
-					target_vc = (amps_t *) sender;
-					break;
-				}
-			}
-			
-			if (!target_vc) {
-				LOGP_CHAN(DAMPS, LOGL_ERROR, "Handoff FAILED: channel %d not found\n", new_channel);
-				/* Return to call state on current channel */
-				trans->chan = 0;
-				trans->handoff_channel = 0;
-				trans->handoff_scc = -1;
-				trans_new_state(trans, TRANS_CALL);
-				amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
-				return;
-			}
-			
-			LOGP_CHAN(DAMPS, LOGL_INFO, "    Freeing old channel %d\n", old_channel);
-			
-			/* Move transaction to new channel BEFORE making old channel idle
-			 * This prevents the transaction from being destroyed when old channel goes idle
-			 */
-			unlink_transaction(trans);
-			link_transaction(trans, target_vc);
-			
-			/* Now make old channel idle (transaction is already moved) */
-			amps_go_idle(amps);
-			
-			LOGP(DAMPS, LOGL_INFO, "(chan %d) Handoff Step 4: Call active on new channel\n", new_channel);
-			/* Target channel is already BUSY (prepared during handoff initiation) */
-			
-			/* Clear handoff fields */
-			trans->chan = 0;
-			trans->handoff_channel = 0;
-			trans->handoff_scc = -1;
-			
-			/* Reset SAT detection state for new channel */
-			trans->sat_detected = 0;
-			
-			/* Return to call state on new channel */
-			trans_new_state(trans, TRANS_CALL);
-			amps_set_dsp_mode(target_vc, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
-			
-			LOGP(DAMPS, LOGL_NOTICE, "(chan %d) <<< Handoff COMPLETE: %d -> %d\n", new_channel, old_channel, new_channel);
-		}
+		if (tone)
+			st_handoff_confirmed(amps, trans);
 		break;
 	case TRANS_CALL_MT_ANSWER_WAIT:
-		if (!tone) {
-			/* Per TIA/EIA-553-A: Answer is indicated by (SAT=1, ST=0) transition.
-			 * Only interpret ST loss as answer if SAT is present.
-			 * This prevents false answer detection from signal glitches or
-			 * non-compliant phones that briefly drop ST during alerting. */
-			if (trans->sat_detected) {
-				LOGP_CHAN(DAMPS, LOGL_NOTICE, "*** ST LOST during MT_ANSWER_WAIT with SAT present - phone answered (callref=%d) ***\n", 
-					trans->callref);
-				osmo_timer_del(&trans->timer);
-				if (!trans->sat_detected)
-					osmo_timer_schedule(&trans->timer, SAT_TO1);
-				if (trans->maintenance) {
-					/* the call is up: the Maintenance order's waiting ends */
-					LOGP_CHAN(DAMPS, LOGL_INFO, "Answered after the Maintenance order: back to the call\n");
-					trans->maintenance = 0;
-				} else if (trans->recall)
-					recall_answered(amps, trans);
-				else
-					call_up_answer(trans->callref, amps_min2number(trans->min1, trans->min2));
-				trans_new_state(trans, TRANS_CALL);
-				fvc_order_resume(amps, trans, cut);
-			} else {
-				/* ST lost but SAT not detected - likely signal issue or non-compliant phone.
-				 * Keep waiting for answer. The ANSWER_TO timer will handle timeout. */
-				LOGP_CHAN(DAMPS, LOGL_NOTICE, "ST lost during MT_ANSWER_WAIT but SAT not detected - ignoring (callref=%d)\n",
-					trans->callref);
-			}
-		} else {
-			LOGP_CHAN(DAMPS, LOGL_DEBUG, "ST still present during MT_ANSWER_WAIT - phone still ringing (callref=%d)\n", trans->callref);
-		}
+		st_in_answer_wait(amps, trans, tone, cut);
 		break;
 	default:
 		LOGP_CHAN(DAMPS, LOGL_ERROR, "Signaling Tone without active call, please fix!\n");
