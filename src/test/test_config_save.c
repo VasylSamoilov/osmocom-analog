@@ -163,10 +163,6 @@ static int start(const char *option, const char *value)
 	char *argv[] = { "test", "--config", file, (char *)option, (char *)value, NULL };
 	int argc = option ? 5 : 3;
 
-	control_remove(&component);
-	control_remove(&squelch_component);
-	control_add(&component);
-	control_add(&squelch_component);
 	memset(&radio, 0, sizeof(radio));
 	memset(&squelch, 0, sizeof(squelch));
 	options_free();
@@ -180,7 +176,12 @@ static int start(const char *option, const char *value)
 	option_add(1006, "sq2", 1);
 	if (options_config_file(argc, argv, "", handle_options) <= 0)
 		return -1;
-	return options_command_line(argc, argv, handle_options);
+	argc = options_command_line(argc, argv, handle_options);
+	control_remove(&component);
+	control_remove(&squelch_component);
+	control_add(&component);
+	control_add(&squelch_component);
+	return argc;
 }
 
 
@@ -240,6 +241,13 @@ int main(void)
 	check(strstr(ask(SAVE), "{\"setting\":\"radio.gain\",\"option\":\"rx-gain\",\"value\":\"30.5\",\"command_line_wins\":false}") != NULL, "it is saved");
 	check(file_is("rx-gain 30.5\n"), "the file and its directory are made");
 	check(strstr(ask("{\"op\":\"get\",\"addr\":\"config.changed\"}"), "\"value\":0") != NULL, "and nothing is left to save");
+
+	radio.gain = 40;
+	ask(SAVE);
+	check(file_is("rx-gain 40\n"), "a change that did not come over the socket is saved too");
+	set("gain", "41");
+	set("gain", "40");
+	check(strstr(ask("{\"op\":\"get\",\"addr\":\"config.changed\"}"), "\"value\":0") != NULL, "a value taken back is no change");
 
 	/* the other lines stay, byte by byte */
 	put_file("# my radio\n\n  G  20   \n#rx-gain 5\nkeying\t1\n# the end");

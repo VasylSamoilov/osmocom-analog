@@ -111,7 +111,7 @@ The networks and pagers show their channels, `nmt/ch0` for the first one of `nmt
 | component | what |
 |---|---|
 | `<network>/ch<n>` | channel number, type (`CC`, `TC`, ...), state, the phones or pagers that are served or wait on it, frequencies |
-| `config` | the config file and how many settings were changed over the socket and not saved; `save` |
+| `config` | the config file and how many settings were changed since the start and not saved; `save` |
 | `<network>/calls` | not with pagers: calls at present, made, received and answered since the start, cause of the last end; event `ended` with numbers, time and cause |
 | `<network>/calls/<n>` | a call: state, direction, numbers, radio channel, codec, hold, how long; `release` ends it on both sides, `cause` is the one of ITU-T Q.850 (16 without it) |
 | `<pager>.page` | `ermes`, `flex` (program `flexpager`), `golay`, `pocsag`: send a message, the result `msg` is its number in the queue |
@@ -170,8 +170,8 @@ SDR the settings in the table above are `live`, the others `restart`; those of t
 ## Keeping changes
 
 A change lasts until the program ends. `osmo-ctl <program> do config.save` writes the settings
-that were changed over the socket into the config file of the program (`config.file`), as the
-command line option with the same value. All other lines of the file stay as they are; a line of
+that are not as they were at the start, whatever has changed them, into the config file of the
+program (`config.file`), as the command line option with the same value. All other lines of the file stay as they are; a line of
 the same option is replaced. The answer lists what is `saved` and what is `not_saved`, with the
 reason.
 

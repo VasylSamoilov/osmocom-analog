@@ -95,10 +95,11 @@ void control_remove(const control_component_t *component);
 /* Tell the subscribers of a component that is offered; data: the struct that the fields of the event describe */
 void control_event(const control_component_t *component, const char *name, const void *data);
 
-/* The settings changed over the socket since the start or since control_setting_saved(): calls
- * give() for each and returns their number; give may be NULL */
-int control_changed_settings(void (*give)(void *arg, const control_component_t *component, const setting_t *s), void *arg);
-void control_setting_saved(const control_component_t *component, const setting_t *s);
+/* The settings that are not as they were at control_start(), or when the component was added later,
+ * or at control_setting_saved(): calls give() for each and returns their number; cfg has the
+ * component's settings of now, give may be NULL */
+int control_changed_settings(void (*give)(void *arg, const control_component_t *component, const setting_t *s, const void *cfg), void *arg);
+void control_setting_saved(const control_component_t *component, const setting_t *s, const void *cfg);
 
 /* Offer the component "config" with the action "save"; for programs that read a config file (config.c) */
 void config_control_add(void);

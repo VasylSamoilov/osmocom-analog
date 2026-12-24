@@ -1,4 +1,4 @@
-/* Settings changed over the control socket, written into the program's config file */
+/* Settings changed while the program runs, written into its config file */
 
 #include <stdio.h>
 #include <stddef.h>
@@ -21,6 +21,7 @@ typedef struct save_item {
 	char				key[64];
 	char				value[300];
 	int				option;		/* index into the list to save */
+	int				saved;
 } save_item_t;
 
 typedef struct save_list {
@@ -57,21 +58,28 @@ static void find_option(save_item_t *item)
 	}
 }
 
-static void take_setting(void *arg, const control_component_t *c, const setting_t *s)
+static void take_setting(void *arg, const control_component_t *c, const setting_t *s, const void *cfg)
 {
 	save_list_t *list = arg;
 	save_item_t *item = &list->items[list->count];
-	char *cfg = calloc(1, c->cfg_size + 1);
 
-	if (!cfg)
-		return;
-	c->get_cfg(c->obj, cfg);
 	item->c = c;
 	item->s = s;
 	find_option(item);
 	format_value(s, cfg, item->value, sizeof(item->value));
-	free(cfg);
 	list->count++;
+}
+
+/* The saved ones do not count as changed any more */
+static void setting_saved(void *arg, const control_component_t *c, const setting_t *s, const void *cfg)
+{
+	const save_list_t *list = arg;
+	int i;
+
+	for (i = 0; i < list->count; i++) {
+		if (list->items[i].c == c && list->items[i].s == s && list->items[i].saved)
+			control_setting_saved(c, s, cfg);
+	}
 }
 
 static void write_name(json_out_t *result, const save_item_t *item)
@@ -122,6 +130,7 @@ static int run_save(void __attribute__((unused)) *obj, const void __attribute__(
 
 		if (!item->o.option || options[item->option].refused)
 			continue;
+		item->saved = 1;
 		write_name(result, item);
 		json_string(result, "option", item->o.option);
 		if (item->o.key)
@@ -131,9 +140,9 @@ static int run_save(void __attribute__((unused)) *obj, const void __attribute__(
 		json_bool(result, "command_line_wins", option_on_command_line(item->o.option, item->o.key)
 			  || (item->o.also && option_on_command_line(item->o.also, NULL)));
 		json_close(result, '}');
-		control_setting_saved(item->c, item->s);
 	}
 	json_close(result, ']');
+	control_changed_settings(setting_saved, &list);
 	json_open(result, "not_saved", '[');
 	for (i = 0; i < list.count; i++) {
 		save_item_t *item = &list.items[i];
@@ -154,7 +163,7 @@ done:
 
 static const control_field_t fields[] = {
 	{ .name = "file", .type = CONTROL_TEXT, .offset = offsetof(config_status_t, file), .help = "read at the start, before the command line" },
-	{ .name = "changed", .type = CONTROL_INT, .offset = offsetof(config_status_t, changed), .help = "settings changed over the socket and not saved" },
+	{ .name = "changed", .type = CONTROL_INT, .offset = offsetof(config_status_t, changed), .help = "settings changed since the start and not saved" },
 	{ .name = NULL }
 };
 
@@ -167,7 +176,7 @@ static void get_status(void __attribute__((unused)) *obj, void *status)
 }
 
 static const control_action_t actions[] = {
-	{ .name = "save", .help = "write the settings changed over the socket into the config file", .run = run_save },
+	{ .name = "save", .help = "write the settings changed since the start into the config file", .run = run_save },
 	{ .name = NULL }
 };
 

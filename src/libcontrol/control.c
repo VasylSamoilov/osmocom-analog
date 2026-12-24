@@ -32,7 +32,7 @@ typedef struct entry {
 	struct entry			*next;
 	const control_component_t	*c;
 	unsigned long			number;
-	char				*changed;	/* per setting: changed over the socket and not saved */
+	char				*base;		/* the settings at the start or as saved */
 } entry_t;
 
 /* What a subscriber was told last about a component: its settings, then its status */
@@ -98,15 +98,12 @@ int control_add(const control_component_t *component)
 	if (!e)
 		return -ENOMEM;
 	if (component->settings) {
-		size_t n = 0;
-
-		while (component->settings[n].name)
-			n++;
-		e->changed = calloc(1, n + 1);
-		if (!e->changed) {
+		e->base = calloc(1, component->cfg_size + 1);
+		if (!e->base) {
 			free(e);
 			return -ENOMEM;
 		}
+		component->get_cfg(component->obj, e->base);
 	}
 	e->c = component;
 	e->number = ++entry_number;
@@ -123,7 +120,7 @@ void control_remove(const control_component_t *component)
 	for (link = &entries; (e = *link); link = &e->next) {
 		if (e->c == component) {
 			*link = e->next;
-			free(e->changed);
+			free(e->base);
 			free(e);
 			return;
 		}
@@ -138,36 +135,50 @@ static int is_below(const char *path, const char *addr)
 	return !len || (!strncmp(path, addr, len) && (!path[len] || path[len] == '/'));
 }
 
-int control_changed_settings(void (*give)(void *arg, const control_component_t *component, const setting_t *s), void *arg)
+static int same_setting(const setting_t *s, const void *a, const void *b)
+{
+	const char *p = (const char *)a + s->offset, *q = (const char *)b + s->offset;
+
+	if (s->type == SETTING_STRING)
+		return !strcmp(p, q);
+	return !memcmp(p, q, (s->type == SETTING_DOUBLE) ? sizeof(double) : sizeof(int));
+}
+
+int control_changed_settings(void (*give)(void *arg, const control_component_t *component, const setting_t *s, const void *cfg), void *arg)
 {
 	const entry_t *e;
-	int i, count = 0;
+	const setting_t *s;
+	int count = 0;
+	char *cfg;
 
 	for (e = entries; e; e = e->next) {
-		for (i = 0; e->c->settings && e->c->settings[i].name; i++) {
-			if (!e->changed[i])
+		cfg = e->c->settings ? calloc(1, e->c->cfg_size + 1) : NULL;
+		if (!cfg)
+			continue;
+		e->c->get_cfg(e->c->obj, cfg);
+		for (s = e->c->settings; s->name; s++) {
+			if (same_setting(s, e->base, cfg))
 				continue;
 			count++;
 			if (give)
-				give(arg, e->c, &e->c->settings[i]);
+				give(arg, e->c, s, cfg);
 		}
+		free(cfg);
 	}
 	return count;
 }
 
-static void mark_setting(const control_component_t *c, const setting_t *s, int changed)
+void control_setting_saved(const control_component_t *component, const setting_t *s, const void *cfg)
 {
-	entry_t *e;
+	const entry_t *e;
+	size_t size;
 
 	for (e = entries; e; e = e->next) {
-		if (e->c == c)
-			e->changed[s - c->settings] = changed;
+		if (e->c != component)
+			continue;
+		size = (s->type == SETTING_STRING) ? (size_t)s->max : (s->type == SETTING_DOUBLE) ? sizeof(double) : sizeof(int);
+		memcpy(e->base + s->offset, (const char *)cfg + s->offset, size);
 	}
-}
-
-void control_setting_saved(const control_component_t *component, const setting_t *s)
-{
-	mark_setting(component, s, 0);
 }
 
 /* The component and the name of an address <path>.<name>; NULL if there is no such component */
@@ -294,15 +305,6 @@ static void write_field(json_out_t *out, const char *key, const control_field_t 
 		json_string(out, key, *(const char *const *)p);
 		break;
 	}
-}
-
-static int same_setting(const setting_t *s, const void *a, const void *b)
-{
-	const char *p = (const char *)a + s->offset, *q = (const char *)b + s->offset;
-
-	if (s->type == SETTING_STRING)
-		return !strcmp(p, q);
-	return !memcmp(p, q, (s->type == SETTING_DOUBLE) ? sizeof(double) : sizeof(int));
 }
 
 static int same_field(const control_field_t *f, const void *a, const void *b)
@@ -732,10 +734,6 @@ static void do_set(json_out_t *out, const json_node_t *request, const char *addr
 	if (rc < 0) {
 		answer_error(out, request, rc, why[0] ? why : "refused");
 	} else {
-		for (s = c->settings; s->name; s++) {
-			if (!same_setting(s, old, new))
-				mark_setting(c, s, 1);
-		}
 		/* what is in use now, not what was asked */
 		memset(new, 0, size + 1);
 		c->get_cfg(c->obj, new);
@@ -1307,8 +1305,14 @@ static int socket_directory(char *path, size_t len)
 int control_start(const char *program, const char *version, const char *where)
 {
 	char path[512], dir[400] = "";
+	entry_t *e;
 	int fd, i;
 
+	/* the program is set up now: from here on a setting counts as changed */
+	for (e = entries; e; e = e->next) {
+		if (e->base)
+			e->c->get_cfg(e->c->obj, e->base);
+	}
 	if (listen_fd >= 0)
 		return -EBUSY;
 	snprintf(program_name, sizeof(program_name), "%s", program);
