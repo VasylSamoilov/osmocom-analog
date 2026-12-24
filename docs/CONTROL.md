@@ -175,8 +175,11 @@ command line option with the same value. All other lines of the file stay as the
 the same option is replaced. The answer lists what is `saved` and what is `not_saved`, with the
 reason.
 
-- Saved are gain, bandwidth, antenna and ppm of `sdr/rx` and `sdr/tx`, `sdr/rpitx`, the trim
-  of `sdr/clock/drift` and `<network>/overhead` of AMPS, TACS and JTACS. The other settings have no option yet and are listed as not saved.
+- Saved are gain, bandwidth, antenna and ppm of `sdr/rx` and `sdr/tx`, `sdr/rpitx`, the trim of
+  `sdr/clock/drift` and `<network>/overhead` of AMPS, TACS and JTACS. Of osmoradio with one
+  station also `squelch`, `subaudible`, `record`, `keying` and of `receiver` the settings `stereo`,
+  `soft_mute` and `afc_max`; with several stations not, a line in the file would be for all of
+  them. The other settings have no option yet and are listed as not saved.
 - The command line is read after the file. `command_line_wins` is true for an option that was
   also on the command line: with the same command line the next start uses that value.
 - It is refused with `--no-config`. osmoconvert reads no config file and has no `config`.

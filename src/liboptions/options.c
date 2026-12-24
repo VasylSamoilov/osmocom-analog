@@ -401,14 +401,39 @@ static const option_t *find_option(const char *long_option)
 	return NULL;
 }
 
-int option_on_command_line(const char *long_option, const char *key)
+/* Does the parameter (up to end) set the key, "open=" in "mode=noise,open=8"?
+ * 0: no, 1: it sets nothing else, 2: among others. A piece without '=' belongs to the value before it. */
+static int param_sets(const char *param, const char *end, const char *key)
 {
-	const option_t *option = find_option(long_option);
-	const given_t *given;
+	const char *p, *next, *q;
+	int keys = 0, found = 0;
 
-	for (given = option ? option->given : NULL; given; given = given->next) {
-		if (!key || (given->param && !strncasecmp(given->param, key, strlen(key))))
-			return 1;
+	for (p = param; p < end; p = next) {
+		next = memchr(p, ',', end - p);
+		q = next ? next : end;
+		next = next ? next + 1 : end;
+		if (!memchr(p, '=', q - p))
+			continue;
+		keys++;
+		if ((size_t)(q - p) >= strlen(key) && !strncasecmp(p, key, strlen(key)))
+			found = 1;
+	}
+	return !found ? 0 : (keys == 1) ? 1 : 2;
+}
+
+int option_on_command_line(const char *long_options, const char *key)
+{
+	const option_t *option;
+	const given_t *given;
+	char names[256], *name, *next;
+
+	snprintf(names, sizeof(names), "%s", long_options);
+	for (name = strtok_r(names, " ", &next); name; name = strtok_r(NULL, " ", &next)) {
+		option = find_option(name);
+		for (given = option ? option->given : NULL; given; given = given->next) {
+			if (!key || (given->param && param_sets(given->param, given->param + strlen(given->param), key)))
+				return 1;
+		}
 	}
 	return 0;
 }
@@ -426,6 +451,10 @@ static const char *option_line(char *line, size_t size, const char *long_option,
 		return "this program does not have the option";
 	if (option->parameter_count != 1)
 		return "the option does not take one value";
+	for (p = key ? strchr(value, ',') : NULL; p; p = strchr(p + 1, ',')) {
+		if (p[1 + strcspn(p + 1, ",=")] == '=')
+			return "after a comma the value looks like another setting";
+	}
 	for (p = value; *p; p++) {
 		if ((unsigned char)*p < ' ')
 			return "a control character in the value";
@@ -447,10 +476,11 @@ static const char *option_line(char *line, size_t size, const char *long_option,
 	return NULL;
 }
 
-/* Is this line of the config file the option, by its long or short name, and with this key? */
-static int is_option_line(const char *line, size_t len, const char *long_option, const char *key)
+/* Does this line of the config file set the option, by its long or short name, and the key?
+ * The result is that of param_sets() */
+static int line_sets(const char *line, size_t len, const char *long_option, const char *key)
 {
-	const option_t *option = long_option ? find_option(long_option) : NULL;
+	const option_t *option = find_option(long_option);
 	const char *end = line + len;
 	size_t n;
 
@@ -467,25 +497,39 @@ static int is_option_line(const char *line, size_t len, const char *long_option,
 	line += n;
 	while (line < end && (is_white(*line) || *line == '"' || *line == '\''))
 		line++;
-	return (size_t)(end - line) >= strlen(key) && !strncasecmp(line, key, strlen(key));
+	return param_sets(line, end, key);
 }
 
-/* The text with the option's line in it: in place of the last line of this option, or at the end
- * if there is none or if a later line sets the value too. NULL: no memory */
+/* the same for any of several options, their names separated by spaces */
+static int line_sets_any(const char *line, size_t len, const char *long_options)
+{
+	char names[256], *name, *next;
+
+	snprintf(names, sizeof(names), "%s", long_options ? long_options : "");
+	for (name = strtok_r(names, " ", &next); name; name = strtok_r(NULL, " ", &next)) {
+		if (line_sets(line, len, name, NULL))
+			return 1;
+	}
+	return 0;
+}
+
+/* The text with the option's line in it: in place of the last line that sets only this, or at the
+ * end if there is none or if a later line sets the value too. NULL: no memory */
 static char *put_line(char *text, const option_save_t *o, const char *line)
 {
 	char *p, *next, *old = NULL, *old_end = NULL, *new;
 	size_t len = strlen(text), before, n = strlen(line);
-	int last = 1;
+	int last = 1, sets;
 
 	for (p = text; *p; p = next) {
 		next = strchr(p, '\n');
 		next = next ? next + 1 : p + strlen(p);
-		if (is_option_line(p, next - p, o->option, o->key)) {
+		sets = line_sets(p, next - p, o->option, o->key);
+		if (sets == 1) {
 			old = p;
 			old_end = next;
 			last = 1;
-		} else if (is_option_line(p, next - p, o->also, NULL)) {
+		} else if (sets || line_sets_any(p, next - p, o->also)) {
 			last = 0;
 		}
 	}

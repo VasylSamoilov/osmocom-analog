@@ -59,7 +59,7 @@ typedef struct control_event {
 typedef struct control_option {
 	const char		*setting;
 	const char		*option;	/* long name, it takes one value */
-	const char		*also;		/* NULL or another option that sets this value too; the last one given counts */
+	const char		*also;		/* NULL or other options that set this value too, separated by spaces; the last one given counts */
 	const char		*key;		/* NULL or what is before the value ("olc="), for an option with several keys */
 } control_option_t;
 
@@ -76,6 +76,8 @@ typedef struct control_component {
 	/* How a change applies on this device; NULL: as the table says */
 	enum setting_apply	(*apply_class)(void *obj, const setting_t *s);
 	const control_option_t	*options;	/* of the settings that have one, ends with a NULL setting; NULL: none */
+	const char		*option_list;	/* NULL or the option that takes all settings as <name>=<value> */
+	const char		*option_list_also;	/* as also in control_option_t */
 
 	const control_field_t	*status;
 	size_t			status_size;

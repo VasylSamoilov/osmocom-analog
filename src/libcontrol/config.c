@@ -17,7 +17,8 @@ typedef struct config_status {
 typedef struct save_item {
 	const control_component_t	*c;
 	const setting_t			*s;
-	const control_option_t		*o;		/* NULL: it has none */
+	control_option_t		o;		/* its option NULL: it has none */
+	char				key[64];
 	char				value[300];
 	int				option;		/* index into the list to save */
 } save_item_t;
@@ -40,15 +41,20 @@ static void format_value(const setting_t *s, const void *cfg, char *text, size_t
 		setting_format(s, cfg, text, len);
 }
 
-static const control_option_t *find_option(const control_component_t *c, const setting_t *s)
+static void find_option(save_item_t *item)
 {
 	const control_option_t *o;
 
-	for (o = c->options; o && o->setting; o++) {
-		if (!strcmp(o->setting, s->name))
-			return o;
+	for (o = item->c->options; o && o->setting; o++) {
+		if (!strcmp(o->setting, item->s->name)) {
+			item->o = *o;
+			return;
+		}
 	}
-	return NULL;
+	if (item->c->option_list) {
+		snprintf(item->key, sizeof(item->key), "%s=", item->s->name);
+		item->o = (control_option_t){ item->s->name, item->c->option_list, item->c->option_list_also, item->key };
+	}
 }
 
 static void take_setting(void *arg, const control_component_t *c, const setting_t *s)
@@ -62,7 +68,7 @@ static void take_setting(void *arg, const control_component_t *c, const setting_
 	c->get_cfg(c->obj, cfg);
 	item->c = c;
 	item->s = s;
-	item->o = find_option(c, s);
+	find_option(item);
 	format_value(s, cfg, item->value, sizeof(item->value));
 	free(cfg);
 	list->count++;
@@ -98,10 +104,10 @@ static int run_save(void __attribute__((unused)) *obj, const void __attribute__(
 	for (i = 0; i < list.count; i++) {
 		save_item_t *item = &list.items[i];
 
-		if (!item->o)
+		if (!item->o.option)
 			continue;
 		item->option = options_n++;
-		options[item->option] = (option_save_t){ .option = item->o->option, .also = item->o->also, .key = item->o->key, .value = item->value };
+		options[item->option] = (option_save_t){ .option = item->o.option, .also = item->o.also, .key = item->o.key, .value = item->value };
 	}
 	rc = options_save(options, options_n);
 	if (rc < 0) {
@@ -114,16 +120,16 @@ static int run_save(void __attribute__((unused)) *obj, const void __attribute__(
 	for (i = 0; i < list.count; i++) {
 		save_item_t *item = &list.items[i];
 
-		if (!item->o || options[item->option].refused)
+		if (!item->o.option || options[item->option].refused)
 			continue;
 		write_name(result, item);
-		json_string(result, "option", item->o->option);
-		if (item->o->key)
-			json_string(result, "key", item->o->key);
+		json_string(result, "option", item->o.option);
+		if (item->o.key)
+			json_string(result, "key", item->o.key);
 		json_string(result, "value", item->value);
 		/* the command line is read after the file */
-		json_bool(result, "command_line_wins", option_on_command_line(item->o->option, item->o->key)
-			  || (item->o->also && option_on_command_line(item->o->also, NULL)));
+		json_bool(result, "command_line_wins", option_on_command_line(item->o.option, item->o.key)
+			  || (item->o.also && option_on_command_line(item->o.also, NULL)));
 		json_close(result, '}');
 		control_setting_saved(item->c, item->s);
 	}
@@ -132,7 +138,7 @@ static int run_save(void __attribute__((unused)) *obj, const void __attribute__(
 	for (i = 0; i < list.count; i++) {
 		save_item_t *item = &list.items[i];
 
-		refused = !item->o ? "there is no option for it" : options[item->option].refused;
+		refused = !item->o.option ? "there is no option for it" : options[item->option].refused;
 		if (!refused)
 			continue;
 		write_name(result, item);

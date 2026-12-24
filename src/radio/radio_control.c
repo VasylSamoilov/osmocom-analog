@@ -75,6 +75,13 @@ static const setting_t receiver_settings[] = {
 	{ .name = NULL }
 };
 
+static const control_option_t receiver_options[] = {
+	{ "stereo", "rx-stereo", NULL, NULL },
+	{ "soft_mute", "rx-soft-mute", NULL, NULL },
+	{ "afc_max", "afc-max", NULL, NULL },
+	{ NULL, NULL, NULL, NULL }
+};
+
 static void receiver_get_cfg(void *obj, void *cfg)
 {
 	const radio_t *radio = radio_of(obj);
@@ -942,29 +949,30 @@ static const control_action_t rds_tx_actions[] = {
 	.status = table, .status_size = sizeof(type), .get_status = get
 
 static const control_component_t receiver_fm = { .help = "FM receiver",
-	SETTINGS(receiver_settings, receiver_cfg_t, receiver_get_cfg, receiver_apply), STATUS(receiver_fm_fields, receiver_status_t, receiver_get_status) };
+	SETTINGS(receiver_settings, receiver_cfg_t, receiver_get_cfg, receiver_apply), STATUS(receiver_fm_fields, receiver_status_t, receiver_get_status),
+	.options = receiver_options };
 static const control_component_t receiver_am = { .help = "AM receiver", STATUS(receiver_fields, receiver_status_t, receiver_get_status) };
 static const control_component_t tone_rx = { .help = "squelch by CTCSS tone or DCS code",
 	SETTINGS(subaud_dec_settings, subaud_dec_cfg_t, tone_rx_get_cfg, tone_rx_apply), STATUS(tone_rx_fields, tone_rx_status_t, tone_rx_get_status),
-	.actions = tone_rx_actions };
+	.actions = tone_rx_actions, .option_list = "rx-subaudible", .option_list_also = "ctcss dcs" };
 static const control_component_t squelch_fm = { .help = "squelch by noise",
 	SETTINGS(fmsql_settings, fmsql_cfg_t, squelch_fm_get_cfg, squelch_fm_apply), STATUS(squelch_fm_fields, squelch_status_t, squelch_fm_get_status),
-	.actions = squelch_fm_actions };
+	.actions = squelch_fm_actions, .option_list = "rx-squelch", .option_list_also = "squelch" };
 static const control_component_t squelch_am = { .help = "squelch by carrier",
 	SETTINGS(amsql_settings, amsql_cfg_t, squelch_am_get_cfg, squelch_am_apply), STATUS(squelch_am_fields, squelch_status_t, squelch_am_get_status),
-	.actions = squelch_am_actions };
+	.actions = squelch_am_actions, .option_list = "rx-am-squelch", .option_list_also = "squelch" };
 static const control_component_t record = { .help = "a recording of each received message",
 	SETTINGS(msgrec_settings, msgrec_cfg_t, record_get_cfg, record_apply), STATUS(record_fields, msgrec_status_t, record_get_status),
-	.actions = record_actions };
+	.actions = record_actions, .option_list = "rx-record" };
 static const control_component_t rds_rx = { .help = "RDS received", STATUS(rds_fields, rds_status_t, rds_get_status), .events = rds_events };
 static const control_component_t sca_rx = { .help = "subcarrier received",
 	SETTINGS(sca_settings, sca_cfg_t, sca_get_cfg, sca_apply), STATUS(sca_rx_fields, sca_rx_status_t, sca_rx_status) };
 static const control_component_t keying = { .help = "when the transmitter is on",
 	SETTINGS(txctl_settings, txctl_cfg_t, keying_get_cfg, keying_apply), STATUS(keying_fields, keying_status_t, keying_get_status),
-	.actions = keying_actions };
+	.actions = keying_actions, .option_list = "tx-control", .option_list_also = "tx-always" };
 static const control_component_t tone_tx = { .help = "CTCSS tone or DCS code sent",
 	SETTINGS(subaud_enc_settings, subaud_enc_cfg_t, tone_tx_get_cfg, tone_tx_apply), STATUS(tone_tx_fields, tone_tx_status_t, tone_tx_get_status),
-	.actions = tone_tx_actions };
+	.actions = tone_tx_actions, .option_list = "tx-subaudible", .option_list_also = "ctcss dcs" };
 static const control_component_t rds_tx = { .help = "RDS sent",
 	SETTINGS(rds_tx_settings, rds_tx_cfg_t, rds_tx_get_cfg, rds_tx_apply), STATUS(rds_tx_fields, rds_tx_status_t, rds_tx_get_status),
 	.actions = rds_tx_actions };
@@ -1030,6 +1038,11 @@ int radio_control_add(int n, radio_t *radio, const signal_meter_t *meter, int rx
 			if (radio->sca[i].tx_on)
 				rc = add(n, radio, meter, "tx", "sca", i, &sca_tx);
 		}
+	}
+	/* the config file is read before the first -f: an option in it is for all stations */
+	for (i = 0; n > 0 && i < items_n; i++) {
+		items[i].c.options = NULL;
+		items[i].c.option_list = NULL;
 	}
 	return rc;
 }

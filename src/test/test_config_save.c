@@ -68,6 +68,38 @@ static const control_component_t component = {
 	.settings = settings, .cfg_size = sizeof(radio_t), .get_cfg = get_cfg, .apply = apply, .options = radio_options,
 };
 
+/* settings that one option takes as a list */
+typedef struct squelch {
+	int	mode, open;
+	char	name[64];
+} squelch_t;
+
+static squelch_t squelch;
+
+static const setting_t squelch_settings[] = {
+	{ .name = "mode", .type = SETTING_INT, .offset = offsetof(squelch_t, mode) },
+	{ .name = "open", .type = SETTING_INT, .offset = offsetof(squelch_t, open) },
+	{ .name = "name", .type = SETTING_STRING, .offset = offsetof(squelch_t, name), .max = 64 },
+	{ .name = NULL }
+};
+
+static void squelch_get(void *obj, void *cfg)
+{
+	memcpy(cfg, obj, sizeof(squelch_t));
+}
+
+static int squelch_apply(void *obj, const void *cfg, char *why, size_t len)
+{
+	(void)why; (void)len;
+	memcpy(obj, cfg, sizeof(squelch_t));
+	return 0;
+}
+
+static const control_component_t squelch_component = {
+	.path = "squelch", .obj = &squelch, .option_list = "sql", .option_list_also = "sq1 sq2",
+	.settings = squelch_settings, .cfg_size = sizeof(squelch_t), .get_cfg = squelch_get, .apply = squelch_apply,
+};
+
 static int handle_options(int short_option, int argi, char *argv[])
 {
 	switch (short_option) {
@@ -85,6 +117,11 @@ static int handle_options(int short_option, int argi, char *argv[])
 		break;
 	case 1004:
 		snprintf(radio.antenna, sizeof(radio.antenna), "%s", argv[argi]);
+		break;
+	case 1005:
+		return settings_parse_list(squelch_settings, &squelch, argv[argi], NULL) < 0 ? -1 : 1;
+	case 1006:
+		squelch.open = atoi(argv[argi]);
 		break;
 	case 'S':
 		if (!strncmp(argv[argi], "olc=", 4))
@@ -126,7 +163,12 @@ static int start(const char *option, const char *value)
 	char *argv[] = { "test", "--config", file, (char *)option, (char *)value, NULL };
 	int argc = option ? 5 : 3;
 
+	control_remove(&component);
+	control_remove(&squelch_component);
+	control_add(&component);
+	control_add(&squelch_component);
 	memset(&radio, 0, sizeof(radio));
+	memset(&squelch, 0, sizeof(squelch));
 	options_free();
 	option_add('G', "rx-gain", 1);
 	option_add(1001, "ppm", 1);
@@ -134,6 +176,8 @@ static int start(const char *option, const char *value)
 	option_add(1003, "keying", 1);
 	option_add(1004, "antenna", 1);
 	option_add('S', "sysinfo", 1);
+	option_add(1005, "sql", 1);
+	option_add(1006, "sq2", 1);
 	if (options_config_file(argc, argv, "", handle_options) <= 0)
 		return -1;
 	return options_command_line(argc, argv, handle_options);
@@ -187,7 +231,6 @@ int main(void)
 
 	/* there is no file yet */
 	check(start(NULL, NULL) > 0, "a start without a file");
-	control_add(&component);
 	config_control_add();
 	check(control_start("test", "1", sock) == 0, "the socket");
 	got = ask(SAVE);
@@ -238,6 +281,23 @@ int main(void)
 	      "the command line has only one of the keys");
 	check(file_is("S sid=5\nsysinfo olc=255\nsysinfo dcc=1\nsysinfo maxbusy=4\n"), "the line with the same key is replaced");
 	check(start(NULL, NULL) > 0 && radio.classes == 255 && radio.busy == 4, "and read back");
+	put_file("ppm 2\nkeying 1\nrx-ppm 3\n");
+	start(NULL, NULL);
+
+	/* an option that takes a list of settings */
+	put_file("sql open=5\nsql mode=2,open=6,name=a,b\nsql name=x,y\n");
+	check(start(NULL, NULL) > 0 && squelch.open == 6 && squelch.mode == 2 && !strcmp(squelch.name, "x,y"), "options with lists");
+	ask("{\"op\":\"set\",\"addr\":\"squelch\",\"values\":{\"open\":7,\"name\":\"p,q r\"}}");
+	ask(SAVE);
+	check(file_is("sql mode=2,open=6,name=a,b\nsql \"name=p,q r\"\nsql open=7\n"), "a line with several settings stays, the new one is put after it");
+	check(start(NULL, NULL) > 0 && squelch.open == 7 && squelch.mode == 2 && !strcmp(squelch.name, "p,q r"), "and read back");
+	put_file("sql mode=1\nsq2 3\n");
+	check(start("--sql", "mode=1,open=9") > 0, "a list on the command line");
+	ask("{\"op\":\"set\",\"addr\":\"squelch\",\"values\":{\"open\":7,\"mode\":4,\"name\":\"p,open=2\"}}");
+	got = ask(SAVE);
+	check(strstr(got, "\"key\":\"open=\",\"value\":\"7\",\"command_line_wins\":true") != NULL, "has the setting among others");
+	check(strstr(got, "looks like another setting") != NULL, "a value that would be read as two is refused");
+	check(file_is("sq2 3\nsql mode=4\nsql open=7\n"), "after the other option of the same value");
 	put_file("ppm 2\nkeying 1\nrx-ppm 3\n");
 	start(NULL, NULL);
 
