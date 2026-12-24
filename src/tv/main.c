@@ -289,7 +289,7 @@ static void tx_bas(sample_t *sample_bas, __attribute__((__unused__)) sample_t *s
 		rc = wave_create_record(&rec, wave_file, dsp_samplerate, 1, 1.0);
 		if (rc < 0) {
 			// FIXME cleanup
-			exit(0);
+			exit(EXIT_FAILURE);
 		}
 
 		buffers[0] = sample_bas;
@@ -522,7 +522,7 @@ int main(int argc, char *argv[])
 
 	if (frequency == 0.0 && !wave_file) {
 		print_help(argv[0]);
-		exit(0);
+		exit(EXIT_FAILURE);
 	}
 
 	/* inits */
@@ -538,7 +538,7 @@ int main(int argc, char *argv[])
 
 	if (argi >= argc) {
 		fprintf(stderr, "Expecting command, use '-h' for help!\n");
-		exit(0);
+		exit(EXIT_FAILURE);
 	} else if (!strcmp(argv[argi], "tx-fubk")) {
 		tx_test_picture(BAS_FUBK);
 	} else if (!strcmp(argv[argi], "tx-ebu")) {

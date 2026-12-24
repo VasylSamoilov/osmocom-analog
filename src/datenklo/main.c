@@ -43,7 +43,7 @@
 { \
 	if (num_name == MAX_DEVICES) { \
 		fprintf(stderr, "Too many devices defined!\n"); \
-		exit(0); \
+		exit(EXIT_FAILURE); \
 	} \
 	name[num_name++] = value; \
 }
@@ -292,11 +292,11 @@ int main(int argc, char *argv[])
 	}
 	if (num_mc == 0) {
 		fprintf(stderr, "You need to set the mode of the modem chip. See '--help'.\n");
-		exit(0);
+		exit(EXIT_FAILURE);
 	}
 	if (num_mc < num_kanal) {
 		fprintf(stderr, "You need to specify as many mode settings as you have channels.\n");
-		exit(0);
+		exit(EXIT_FAILURE);
 	}
 
 	/* create modem instance */

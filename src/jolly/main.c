@@ -90,7 +90,7 @@ static int handle_options(int short_option, int argi, char **argv)
 		string_step = strsep(&string, ",");
 		if (!string_dl || !string_ul || !string_step) {
 			fprintf(stderr, "Please give 3 values for --frequency, separated by comma and no space!\n");
-			exit(0);
+			exit(EXIT_FAILURE);
 		}
 		dl_freq = atof(string_dl);
 		ul_freq = atof(string_ul);
@@ -160,7 +160,7 @@ int main(int argc, char *argv[])
 		num_device = 1; /* use default */
 	if (num_kanal != num_device) {
 		fprintf(stderr, "You need to specify as many sound devices as you have channels.\n");
-		exit(0);
+		exit(EXIT_FAILURE);
 	}
 
 	if (mandatory) {

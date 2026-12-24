@@ -302,13 +302,13 @@ int main(int argc, char *argv[])
 		num_device = 1; /* use default */
 	if (num_kanal != num_device) {
 		fprintf(stderr, "You need to specify as many sound devices as you have channels.\n");
-		exit(0);
+		exit(EXIT_FAILURE);
 	}
 	if (num_kanal == 1 && num_chan_type == 0)
 		num_chan_type = 1; /* use default */
 	if (num_kanal != num_chan_type) {
 		fprintf(stderr, "You need to specify as many channel types as you have channels.\n");
-		exit(0);
+		exit(EXIT_FAILURE);
 	}
 
 	if (sys < 0) {

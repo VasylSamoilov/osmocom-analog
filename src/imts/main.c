@@ -196,7 +196,7 @@ int main(int argc, char *argv[])
 		num_device = 1; /* use default */
 	if (num_kanal != num_device) {
 		fprintf(stderr, "You need to specify as many sound devices as you have channels.\n");
-		exit(0);
+		exit(EXIT_FAILURE);
 	}
 
 	/* SDR always requires emphasis */
@@ -220,27 +220,27 @@ int main(int argc, char *argv[])
 		fprintf(stderr, "fast enough! Please reduce buffer size to 5 ms via option: '-b 5 -i 0.1'\n");
 		fprintf(stderr, "If this causes buffer underruns, use the 'Fast Seize' mode, see help.\n");
 		fprintf(stderr, "*******************************************************************************\n");
-		exit(0);
+		exit(EXIT_FAILURE);
 	}
 
 	if (mode == MODE_MTS && !use_sdr && loopback == 0) {
 		fprintf(stderr, "*******************************************************************************\n");
 		fprintf(stderr, "MTS mode requires use of SDR, because base station is controlled by Squelch.\n");
 		fprintf(stderr, "*******************************************************************************\n");
-		exit(0);
+		exit(EXIT_FAILURE);
 	}
 	if (mode == MODE_MTS && isinf(squelch_db) < 0 && loopback == 0) {
 		fprintf(stderr, "*******************************************************************************\n");
 		fprintf(stderr, "MTS mode requires use of Squelch. Please set Squelch level, see help.\n");
 		fprintf(stderr, "*******************************************************************************\n");
-		exit(0);
+		exit(EXIT_FAILURE);
 	}
 
 	if (ptt && isinf(squelch_db) < 0 && loopback == 0) {
 		fprintf(stderr, "*******************************************************************************\n");
 		fprintf(stderr, "Cannot use push-to-talk feature without Squelch option.\n");
 		fprintf(stderr, "*******************************************************************************\n");
-		exit(0);
+		exit(EXIT_FAILURE);
 	}
 
 	/* no squelch in loopback mode */

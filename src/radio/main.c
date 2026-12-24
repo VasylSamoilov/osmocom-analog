@@ -2397,14 +2397,14 @@ static int station_init(station_t *s, void *sdr)
 		rc = rds_rx_app_set_hexrds_file(&s->radio.rds_app, s->rds_hexrds_file);
 		if (rc < 0) {
 			station_eprintf("Failed to open hexrds output file, exitting!\n");
-			exit(0);
+			exit(EXIT_FAILURE);
 		}
 	}
 	if (s->rds_bitstream_file) {
 		rc = rds_rx_app_set_bitstream_file(&s->radio.rds_app, s->rds_bitstream_file);
 		if (rc < 0) {
 			station_eprintf("Failed to open bitstream output file, exitting!\n");
-			exit(0);
+			exit(EXIT_FAILURE);
 		}
 	}
 
@@ -2427,7 +2427,7 @@ static int station_init(station_t *s, void *sdr)
 	/* Set up RDS TX file input if requested (bypasses encoder) */
 	if (s->rds_tx_hexrds_file && s->rds_tx_bitstream_file) {
 		station_eprintf("Cannot use both --rds-tx-hexrds-file and --rds-tx-bitstream-file\n");
-		exit(0);
+		exit(EXIT_FAILURE);
 	}
 	if (s->rds_tx_hexrds_file) {
 		if (!s->tx) {
@@ -2438,7 +2438,7 @@ static int station_init(station_t *s, void *sdr)
 		rc = rds_enc_set_tx_hexrds_file(&s->radio.rds_enc, s->rds_tx_hexrds_file);
 		if (rc < 0) {
 			station_eprintf("Failed to open TX hexrds input file, exitting!\n");
-			exit(0);
+			exit(EXIT_FAILURE);
 		}
 	}
 	if (s->rds_tx_bitstream_file) {
@@ -2449,7 +2449,7 @@ static int station_init(station_t *s, void *sdr)
 		rc = rds_enc_set_tx_bitstream_file(&s->radio.rds_enc, s->rds_tx_bitstream_file);
 		if (rc < 0) {
 			station_eprintf("Failed to open TX bitstream input file, exitting!\n");
-			exit(0);
+			exit(EXIT_FAILURE);
 		}
 	}
 
@@ -2498,17 +2498,17 @@ static int station_init(station_t *s, void *sdr)
 	if (s->rds_paging_scan) {
 		if (!s->rds_paging) {
 			station_eprintf("--rds-paging-scan requires --rds-paging, use '-h' for help!\n");
-			exit(0);
+			exit(EXIT_FAILURE);
 		}
 		if (!s->tx) {
 			station_eprintf("--rds-paging-scan requires --tx, use '-h' for help!\n");
-			exit(0);
+			exit(EXIT_FAILURE);
 		}
 		rc = rds_tx_app_paging_scan_start(&s->radio.rds_tx_app, s->rds_paging_scan_from, s->rds_paging_scan_to,
 						  (enum rds_paging_msg_type)s->rds_paging_scan_type);
 		if (rc < 0) {
 			station_eprintf("Failed to start paging scan\n");
-			exit(0);
+			exit(EXIT_FAILURE);
 		}
 		station_printf("RDS Paging scan: addresses %06u-%06u\n",
 		       (unsigned)s->rds_paging_scan_from, (unsigned)s->rds_paging_scan_to);
@@ -2880,7 +2880,7 @@ static void station_check_options(char *arg0)
 	if (st->frequency == 0.0) {
 		printf("No frequency given, I suggest to use 100000000 (100 MHz) and FM\n\n");
 		print_help(arg0);
-		exit(0);
+		exit(EXIT_FAILURE);
 	}
 
 	/* --rds-ecc: check ECC + PI country digit against EN 50067 Table D.1.
@@ -2911,12 +2911,12 @@ static void station_check_options(char *arg0)
 
 	if (st->rds_paging && st->tx && !st->rds_ecc) {
 		station_eprintf("RDS paging TX requires --rds-ecc <hex> (Extended Country Code, EN 50067 Annex D), use '-h' for help!\n");
-		exit(0);
+		exit(EXIT_FAILURE);
 	}
 	/* 13A enhanced paging needs the operator code (EN 50067 M.3.2.7.2) */
 	if (st->rds_paging_13a && (st->rds_paging_opc < 1 || st->rds_paging_opc > 15)) {
 		station_eprintf("--rds-paging-13a requires --rds-paging-opc 1-15 (EN 50067 M.3.2.7.2), use '-h' for help!\n");
-		exit(0);
+		exit(EXIT_FAILURE);
 	}
 }
 
@@ -3001,23 +3001,23 @@ static void station_signal(void)
 
 	if (st->modulation == MODULATION_NONE) {
 		fprintf(stderr, "Please select modulation, use '-h' for help!\n");
-		exit(0);
+		exit(EXIT_FAILURE);
 	}
 
 	if (st->stereo && st->modulation != MODULATION_FM) {
 		fprintf(stderr, "Stereo works with FM only, use '-h' for help!\n");
-		exit(0);
+		exit(EXIT_FAILURE);
 	}
 	if (!st->rx && !st->tx) {
 		fprintf(stderr, "You need to specify --rx (receiver) and/or --tx (transmitter), use '-h' for help!\n");
-		exit(0);
+		exit(EXIT_FAILURE);
 	}
 	if (st->stereo && st->bandwidth != 15000.0) {
 		fprintf(stderr, "Warning: Stereo works with bandwidth of 15 KHz only, using this bandwidth!\n");
 	}
 	if (st->stereo && st->time_constant_us != 75.0 && st->time_constant_us != 50.0) {
 		fprintf(stderr, "Stereo works with time constant of 50 uS or 75 uS only, use '-h' for help!\n");
-		exit(0);
+		exit(EXIT_FAILURE);
 	}
 }
 
@@ -3374,7 +3374,7 @@ int main(int argc, char *argv[])
 			return rc;
 		if (rc == 0) {
 			fprintf(stderr, "Please select SDR, use '-h' for help!\n");
-			exit(0);
+			exit(EXIT_FAILURE);
 		}
 
 		for (si = 0; si < num_stations; si++) {
@@ -3398,14 +3398,14 @@ int main(int argc, char *argv[])
 	if (any_rx && !any_tx) {
 		if (sdr_config->tx_only) {
 			fprintf(stderr, "Conflicting options: --rx cannot be combined with --sdr-tx-only\n");
-			exit(0);
+			exit(EXIT_FAILURE);
 		}
 		sdr_config->rx_only = 1;
 	}
 	if (any_tx && !any_rx) {
 		if (sdr_config->rx_only) {
 			fprintf(stderr, "Conflicting options: --tx cannot be combined with --sdr-rx-only\n");
-			exit(0);
+			exit(EXIT_FAILURE);
 		}
 		sdr_config->tx_only = 1;
 	}

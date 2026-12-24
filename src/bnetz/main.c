@@ -172,7 +172,7 @@ int main(int argc, char *argv[])
 		num_device = 1; /*deviceuse default */
 	if (num_kanal != num_device) {
 		fprintf(stderr, "You need to specify as many sound devices as you have channels.\n");
-		exit(0);
+		exit(EXIT_FAILURE);
 	}
 
 	/* inits */
