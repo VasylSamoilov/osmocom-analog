@@ -36,6 +36,7 @@ osmoradio_SOURCES = \
 	rds_protocol.c \
 	rigctl_server.c \
 	radio_control.c \
+	rds_page.c \
 	signal_meter.c \
 	main.c
 osmoradio_LDADD = \

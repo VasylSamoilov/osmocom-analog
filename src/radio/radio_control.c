@@ -11,6 +11,7 @@
 #include "../libcontrol/control.h"
 #include "radio.h"
 #include "rds_tables.h"
+#include "rds_page.h"
 #include "signal_meter.h"
 #include "radio_control.h"
 
@@ -880,6 +881,17 @@ static void rds_tx_get_status(void *obj, void *status)
 	s->text_flag = rds_enc_get_rt_ab(enc);
 }
 
+static int rds_tx_page(void *obj, const void *args, json_out_t *result, char *why, size_t len)
+{
+	return rds_page_run(&radio_of(obj)->rds_tx_app, args, result, why, len);
+}
+
+static const control_action_t rds_tx_actions[] = {
+	{ .name = "page", .help = "send a paging call, needs --rds-paging; the result is its number in the queue",
+	  .args = rds_page_args, .args_size = sizeof(rds_page_args_t), .run = rds_tx_page },
+	{ .name = NULL }
+};
+
 /*
  * the components of a station
  */
@@ -914,7 +926,8 @@ static const control_component_t tone_tx = { .help = "CTCSS tone or DCS code sen
 	SETTINGS(subaud_enc_settings, subaud_enc_cfg_t, tone_tx_get_cfg, tone_tx_apply), STATUS(tone_tx_fields, tone_tx_status_t, tone_tx_get_status),
 	.actions = tone_tx_actions };
 static const control_component_t rds_tx = { .help = "RDS sent",
-	SETTINGS(rds_tx_settings, rds_tx_cfg_t, rds_tx_get_cfg, rds_tx_apply), STATUS(rds_tx_fields, rds_tx_status_t, rds_tx_get_status) };
+	SETTINGS(rds_tx_settings, rds_tx_cfg_t, rds_tx_get_cfg, rds_tx_apply), STATUS(rds_tx_fields, rds_tx_status_t, rds_tx_get_status),
+	.actions = rds_tx_actions };
 static const control_component_t sca_tx = { .help = "subcarrier sent",
 	SETTINGS(sca_settings, sca_cfg_t, sca_get_cfg, sca_apply), STATUS(sca_tx_fields, sca_tx_status_t, sca_tx_status), .actions = sca_tx_actions };
 
@@ -969,6 +982,8 @@ int radio_control_add(int n, radio_t *radio, const signal_meter_t *meter, int rx
 			rc = add(n, radio, meter, "tx", "subaudible", -1, &tone_tx);
 		if (rc == 0 && fm && (radio->rds || radio->rds2))
 			rc = add(n, radio, meter, "tx", "rds", -1, &rds_tx);
+		if (rc == 0 && fm && (radio->rds || radio->rds2) && rds_enc_paging_get_enabled(&radio->rds_enc))
+			rc = pages_queue_open(&radio->rds_tx_app.pages, items[items_n - 1].path, &rds_pages);
 		for (i = 0; i < radio->sca_n && rc == 0; i++) {
 			if (radio->sca[i].tx_on)
 				rc = add(n, radio, meter, "tx", "sca", i, &sca_tx);

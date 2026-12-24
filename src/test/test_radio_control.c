@@ -34,7 +34,7 @@ int quit = 0;
 sender_t *get_sender_by_empfangsfrequenz(double freq) { (void)freq; return NULL; }
 
 static radio_t tx, rx;
-static int rate, fails, fd = -1;
+static int rate, paging, fails, fd = -1;
 static char path[64];
 
 static void check(int ok, const char *what)
@@ -144,6 +144,8 @@ static int start(int samplerate, double bandwidth, double deviation, int stereo)
 	if (radio_init(&rx, rate * BLOCK_S, rate, 100e6, NULL, "/dev/null", NULL, NULL, MODULATION_FM, bandwidth, deviation, 1.0, stereo ? 50.0 : 0.0, 1.0,
 		       stereo, stereo, 0, 0, 0, 0, 0, 0, &opts) < 0)
 		return -1;
+	if (paging)
+		rds_enc_paging_set_enabled(&tx.rds_enc, 1);
 	if (radio_control_add(0, &tx, NULL, 0, 1) < 0 || radio_control_add(0, &rx, NULL, 1, 0) < 0)
 		return -1;
 	if (control_start("test", "1.0", path) < 0)
@@ -239,6 +241,92 @@ static void test_broadcast(void)
 	stop();
 }
 
+/* the group 7A calls that the receiver has got */
+static struct { uint32_t address; char text[100]; } calls[20];
+static int calls_n;
+
+static void received(const rds_paging_rx_msg_t *msg, void __attribute__((unused)) *arg)
+{
+	if (calls_n == 20)
+		return;
+	calls[calls_n].address = msg->address;
+	snprintf(calls[calls_n++].text, sizeof(calls[0].text), "%.*s", msg->len, msg->text);
+}
+
+static int call(uint32_t address, const char *text)
+{
+	int i, n = 0;
+
+	for (i = 0; i < calls_n; i++)
+		n += calls[i].address == address && !strcmp(calls[i].text, text);
+	return n;
+}
+
+static const char *page(const char *args)
+{
+	return run("tx/ch0/rds.page", args);
+}
+
+static void test_paging(void)
+{
+	static radio_t second;
+	radio_opts_t opts;
+	char many[100];
+	int i, n;
+
+	printf("RDS paging:\n");
+	if (start(480000, 15000.0, 75000.0, 1) < 0) {
+		check(0, "start");
+		return;
+	}
+	check(refused(page("\"to\":\"200078\""), "ENODEV") && !get("tx/ch0/rds/queue.waiting")[0], "refused while paging is off");
+	stop();
+
+	paging = 1;
+	radio_opts_init(&opts);
+	opts.tx = 1;
+	opts.rx = 0;
+	if (start(480000, 15000.0, 75000.0, 1) < 0
+	 || radio_init(&second, rate * BLOCK_S, rate, 101e6, NULL, NULL, NULL, NULL, MODULATION_FM, 15000.0, 75000.0, 1.0, 50.0, 1.0, 1, 1, 0, 0, 0, 0, 0, 0, &opts) < 0) {
+		check(0, "start");
+		return;
+	}
+	rds_enc_paging_set_enabled(&second.rds_enc, 1);
+	check(radio_control_add(1, &second, NULL, 0, 1) == 0, "a second station");
+	rds_decoder_set_paging(&rx.rds_dec, RDS_RX_PAGING_ON);
+	rds_rx_app_set_paging_callback(&rx.rds_app, received, NULL);
+	on_air(2.0, 0.0);
+	check(strstr(page("\"to\":\"200078\",\"text\":\"R\303\244dio $1 <0x41>\",\"repeat\":1,\"interval\":2"), "\"result\":{\"msg\":1}") != NULL, "a text is taken");
+	check(!strcmp(get("tx/ch0/rds/queue/1.address"), "\"200078\"") && !strcmp(get("tx/ch0/rds/queue/1.type"), "\"ALPHA\"")
+	   && !strcmp(get("tx/ch0/rds/queue/1.state"), "\"sending\"") && !strcmp(get("tx/ch0/rds/queue/1.repeat"), "1"), "and is sent at once");
+	check(refused(run("tx/ch0/rds/queue/1.cancel", ""), "EBUSY"), "while it is sent it cannot be cancelled");
+	check(strstr(page("\"to\":\"5\",\"text\":\"0123456789\""), "\"msg\":2") && !strcmp(get("tx/ch0/rds/queue/2.type"), "\"NUM10\"")
+	   && !strcmp(get("tx/ch0/rds/queue/2.state"), "\"waiting\""), "digits are a numeric message, it waits");
+	check(ok(page("\"to\":\"6\",\"text\":\"never\"")) && ok(run("tx/ch0/rds/queue/3.cancel", "")) && !strcmp(get("tx/ch0/rds/queue.waiting"), "2")
+	   && !strcmp(get("tx/ch0/rds/queue.cancelled"), "1"), "one that waits is cancelled");
+	check(strstr(run("tx/ch1/rds.page", "\"to\":\"7\",\"type\":\"tone\""), "\"msg\":1}") && !strcmp(get("tx/ch1/rds/queue.waiting"), "1")
+	   && !strcmp(get("tx/ch0/rds/queue.taken"), "3"), "the second station has a queue of its own");
+	on_air(9.0, 0.0);
+	check(call(200078, "R\221dio $1 A") >= 1, "the text arrives in the code of the pager");
+	check(call(5, "0123456789") == 1 && !call(6, "never"), "the digits arrive, the cancelled one does not");
+
+	check(refused(page("\"to\":\"1000000\""), "ERANGE"), "an address out of range is refused");
+	check(refused(page("\"to\":\"20-78\""), "EINVAL") && refused(page("\"to\":\"1\",\"type\":\"numeric\",\"text\":\"12x\""), "invalid character")
+	   && refused(page("\"to\":\"1\",\"text\":\"\343\203\251\""), "no code") && refused(page("\"to\":\"1\",\"type\":\"tone\",\"text\":\"x\""), "EINVAL")
+	   && refused(page("\"to\":\"1\",\"type\":\"intl15\",\"text\":\"12\""), "cc=NNN") && refused(page("\"to\":\"1\",\"text\":\"x\",\"repeat\":15"), "ERANGE"),
+	      "calls that cannot be sent are refused, with the reason");
+	n = tx.rds_tx_app.paging_queue.queue_count;
+	for (i = n; i < RDS_PAGING_QUEUE_MAX + 1; i++) {
+		snprintf(many, sizeof(many), "\"to\":\"%d\",\"text\":\"wait\"", i);
+		if (!ok(page(many)))
+			break;
+	}
+	check(refused(page("\"to\":\"1\",\"text\":\"x\""), "ENOSPC"), "a full queue refuses");
+	stop();
+	radio_exit(&second);
+	paging = 0;
+}
+
 int main(void)
 {
 	logging_init();
@@ -247,6 +335,7 @@ int main(void)
 	snprintf(path, sizeof(path), "./test_radio_control_%d.sock", (int)getpid());
 	test_two_way();
 	test_broadcast();
+	test_paging();
 	fm_exit();
 	am_exit();
 	printf("\n%s\n", fails ? "FAILED" : "all passed");

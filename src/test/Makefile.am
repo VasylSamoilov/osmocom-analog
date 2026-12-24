@@ -134,6 +134,8 @@ test_rds_server_LDADD = \
 	$(top_builddir)/src/libfft/libfft.a \
 	$(top_builddir)/src/libfm/libfm.a \
 	$(top_builddir)/src/libfilter/libfilter.a \
+	$(top_builddir)/src/libcontrol/libcontrol.a \
+	$(top_builddir)/src/libsettings/libsettings.a \
 	$(top_builddir)/src/liblogging/liblogging.a \
 	$(LIBOSMOCC_LIBS) \
 	$(LIBOSMOCORE_LIBS) \
@@ -1463,7 +1465,7 @@ if HAVE_SDR
 noinst_PROGRAMS += test_radio_control
 CHECK_RUNS += test_radio_control
 
-test_radio_control_SOURCES = test_radio_control.c ../radio/radio.c ../radio/radio_control.c ../radio/signal_meter.c ../radio/audio_debug.c
+test_radio_control_SOURCES = test_radio_control.c ../radio/radio.c ../radio/radio_control.c ../radio/rds_page.c ../radio/signal_meter.c ../radio/audio_debug.c
 
 test_radio_control_CPPFLAGS = $(AM_CPPFLAGS) -DHAVE_SDR
 

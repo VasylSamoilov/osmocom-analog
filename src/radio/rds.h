@@ -18,6 +18,7 @@
 #include <stdint.h>
 #include <time.h>
 #include "../libsample/sample.h"
+#include "../libcontrol/pages.h"
 #include "rdsframe.h"  /* For rds_group_type, rds_decode_status enums */
 
 /* Macros for human-readable preset definitions */
@@ -1533,6 +1534,8 @@ typedef struct rds_paging_msg {
 	uint8_t		opc;		/* Operator Code, 4 bits (1-15, 0=not set) */
 	uint8_t		defer_logged;	/* deferral to its interval window was logged */
 	uint8_t		ngroups;	/* groups on air, 0 = not computed yet */
+	struct rds_tx_app *app;		/* NULL: a call of the address scan */
+	page_t		page;		/* on the control socket */
 } rds_paging_msg_t;
 
 /* Paging encoder state - embedded in rds_encoder_t */
@@ -3030,6 +3033,7 @@ typedef struct rds_tx_app {
 	 * protocol takes its calls from it (rds_tx_app_attach) */
 	rds_encoder_t	*enc;
 	rds_paging_queue_t paging_queue;
+	pages_t		pages;		/* the queue on the control socket */
 } rds_tx_app_t;
 
 void rds_tx_app_init(rds_tx_app_t *app);
@@ -3041,28 +3045,24 @@ void rds_tx_app_set_paging_callback(rds_tx_app_t *app,
 				    void *arg);
 void rds_tx_app_exit(rds_tx_app_t *app);
 
-/* Queue paging calls (checked against their format, EN 50067 Annex M; -1:
- * rejected and logged) - the encoder starts one at once if it may */
-int rds_tx_app_paging_send_tone(rds_tx_app_t *app, uint32_t address,
-				int repeats, int interval_sec, uint8_t tonetype);
-int rds_tx_app_paging_send_numeric(rds_tx_app_t *app, uint32_t address,
-				   const char *digits, int repeats, int interval_sec,
-				   uint8_t ni);
-int rds_tx_app_paging_send_alpha(rds_tx_app_t *app, uint32_t address,
-				 const char *text, int repeats, int interval_sec,
-				 uint8_t ni, uint16_t country_code, uint8_t opc);
-int rds_tx_app_paging_send_vnum(rds_tx_app_t *app, uint32_t address,
-				const char *digits, int repeats, int interval_sec,
-				uint8_t ni, uint16_t country_code, uint8_t opc);
-int rds_tx_app_paging_send_functions(rds_tx_app_t *app, uint32_t address,
-				     const char *digits, int repeats, int interval_sec,
-				     uint8_t ni, uint16_t country_code, uint8_t opc);
-int rds_tx_app_paging_send_intl15(rds_tx_app_t *app, uint32_t address,
-				  const char *digits, int repeats, int interval_sec,
-				  uint16_t country_code);
-int rds_tx_app_paging_send_intlfunc(rds_tx_app_t *app, uint32_t address,
-				    const char *digits, int repeats, int interval_sec,
-				    uint16_t country_code);
+/* A paging call to be queued */
+typedef struct rds_page {
+	uint32_t	address;	/* 0-999999 */
+	enum rds_paging_msg_type type;	/* NUM10 and NUM18: by the number of digits */
+	const char	*text;		/* digits, or characters in the code of the pager; not used with TONE */
+	int		sends;		/* transmissions, 1-15 */
+	int		interval;	/* s between them */
+	uint8_t		tonetype;	/* 0-7 */
+	uint8_t		ni;		/* 1: international */
+	uint16_t	country_code;	/* E.212 MCC, 0: that of the encoder */
+	uint8_t		opc;		/* 1-15, 0: that of the encoder */
+} rds_page_t;
+
+/* Check a call against its format (EN 50067 Annex M) and queue it - the
+ * encoder starts it at once if it may. Returns its number, or -errno with
+ * the reason in why */
+int rds_tx_app_page(rds_tx_app_t *app, const rds_page_t *page, char *why, size_t len);
+extern const pages_ops_t rds_pages;	/* the queue on the control socket */
 /* Scan addresses from..to (inclusive) with one call each; type
  * RDS_PAGING_TONE, RDS_PAGING_NUM10 or RDS_PAGING_ALPHA. -1: paging off or
  * a bad range or type */

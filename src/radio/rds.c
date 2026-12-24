@@ -1068,14 +1068,15 @@ static rds_paging_msg_t *rds_paging_msg_alloc(enum rds_paging_msg_type type,
 	return msg;
 }
 
+static void rds_paging_msg_free(rds_paging_msg_t *msg)
+{
+	pages_remove(&msg->page);
+	free(msg);
+}
+
 /* the queue (application) */
 static void rds_paging_enqueue(rds_paging_queue_t *q, rds_paging_msg_t *msg)
 {
-	if (q->queue_count >= RDS_PAGING_QUEUE_MAX) {
-		LOGP(DRADIO, LOGL_ERROR, "RDS Paging: queue full (%d), dropping message\n", q->queue_count);
-		free(msg);
-		return;
-	}
 	msg->next = NULL;
 	if (q->queue_tail)
 		q->queue_tail->next = msg;
@@ -1103,7 +1104,7 @@ static void rds_paging_queue_clear(rds_paging_queue_t *q)
 {
 	rds_paging_msg_t *msg;
 	while ((msg = rds_paging_dequeue(q)) != NULL)
-		free(msg);
+		rds_paging_msg_free(msg);
 	q->scan_active = 0;
 }
 
@@ -1113,7 +1114,7 @@ static void rds_paging_queue_destroy(rds_paging_enc_t *pag)
 	if (pag->q)
 		rds_paging_queue_clear(pag->q);
 	if (pag->tx_msg) {
-		free(pag->tx_msg);
+		rds_paging_msg_free(pag->tx_msg);
 		pag->tx_msg = NULL;
 	}
 	pag->tx_active = 0;
@@ -1341,7 +1342,7 @@ static void rds_paging_bs_drop_unfit(rds_paging_queue_t *q)
 			LOGP(DRADIO, LOGL_ERROR, "RDS Paging: addr=%02u-%04u needs %d groups, battery saving windows hold %d, dropped\n",
 			     m->address / 10000, m->address % 10000, groups, (int)max_groups);
 			rds_paging_unlink(q, prev, m);
-			free(m);
+			rds_paging_msg_free(m);
 			continue;
 		}
 		prev = m;
@@ -1633,6 +1634,7 @@ static void rds_paging_start_next(rds_encoder_t *rds)
  * its repeat interval) or freed */
 static void rds_paging_queue_done(rds_paging_queue_t *q, rds_paging_msg_t *msg)
 {
+	pages_sent(&msg->page);
 	if (q && msg->repeats_left > 0) {
 		/* Re-enqueue for retransmission */
 		msg->repeats_left--;
@@ -1640,7 +1642,7 @@ static void rds_paging_queue_done(rds_paging_queue_t *q, rds_paging_msg_t *msg)
 		msg->next_send_time = get_time_t() + msg->repeat_interval;
 		rds_paging_enqueue(q, msg);
 	} else {
-		free(msg);
+		rds_paging_msg_free(msg);
 	}
 }
 
@@ -1659,25 +1661,24 @@ static void rds_paging_tx_complete(rds_encoder_t *rds)
 	rds_paging_start_next(rds);
 }
 
-/* Check a message length against the limit of its format. Returns -1 and logs
- * an error when the message is rejected.
- * hard=1: the standard gives a maximum, longer messages are rejected.
+/* Check a message length against the limit of its format. Returns -1 and the
+ * reason when the message is refused.
+ * hard=1: the standard gives a maximum, longer messages are refused.
  * hard=0: the standard gives a recommended maximum. Longer messages are
  * accepted with a warning up to RDS_PAGING_RECOMMENDED_FACTOR times that
- * value, beyond it they are rejected. */
-static int rds_paging_check_len(int len, int max, int hard, const char *what)
+ * value, beyond it they are refused. */
+static int rds_paging_check_len(int len, int max, int hard, const char *what, char *why, size_t size)
 {
 	if (hard) {
 		if (len > max) {
-			LOGP(DRADIO, LOGL_ERROR, "RDS Paging: %s message of %d is longer than the maximum of %d (EN 50067), rejected\n",
-			     what, len, max);
+			snprintf(why, size, "%s message of %d is longer than the maximum of %d (EN 50067)", what, len, max);
 			return -1;
 		}
 		return 0;
 	}
 	if (len > max * RDS_PAGING_RECOMMENDED_FACTOR) {
-		LOGP(DRADIO, LOGL_ERROR, "RDS Paging: %s message of %d is longer than %d times the recommended maximum of %d, rejected\n",
-		     what, len, RDS_PAGING_RECOMMENDED_FACTOR, max);
+		snprintf(why, size, "%s message of %d is longer than %d times the recommended maximum of %d",
+			 what, len, RDS_PAGING_RECOMMENDED_FACTOR, max);
 		return -1;
 	}
 	if (len > max)
@@ -1689,9 +1690,9 @@ static int rds_paging_check_len(int len, int max, int hard, const char *what)
 /* Check the characters of a numeric or functions message. Numeric messages
  * (basic, international 15 digit, variable length) carry BCD digits 0-9 and
  * the space (hex A). Functions messages carry hex digits 0-9 A-F (EN 50067
- * M.2.1.6.3, M.2.1.6.5, M.2.1.6.6, M.3.5.5, M.3.5.6). Returns -1 and logs
- * an error at the first other character. */
-static int rds_paging_check_chars(const char *s, int hex, const char *what)
+ * M.2.1.6.3, M.2.1.6.5, M.2.1.6.6, M.3.5.5, M.3.5.6). Returns -1 and the
+ * reason at the first other character. */
+static int rds_paging_check_chars(const char *s, int hex, const char *what, char *why, size_t size)
 {
 	int i;
 
@@ -1702,8 +1703,8 @@ static int rds_paging_check_chars(const char *s, int hex, const char *what)
 			continue;
 		if (hex && ((c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f')))
 			continue;
-		LOGP(DRADIO, LOGL_ERROR, "RDS Paging: %s message has invalid character 0x%02X at position %d, valid are %s, rejected\n",
-		     what, (unsigned char)c, i + 1, hex ? "0-9 A-F and space" : "0-9 and space");
+		snprintf(why, size, "%s message has invalid character 0x%02X at position %d, valid are %s",
+			 what, (unsigned char)c, i + 1, hex ? "0-9 A-F and space" : "0-9 and space");
 		return -1;
 	}
 	return 0;
@@ -1715,230 +1716,178 @@ void rds_enc_paging_kick(rds_encoder_t *rds)
 	rds_paging_start_next(rds);
 }
 
-/* The end of every send (application): the built call into the queue, then
- * the protocol starts it at once if it may. No encoder attached: rejected. */
-static int rds_paging_send(rds_tx_app_t *app, rds_paging_msg_t *msg)
+/* Public API: check a call and queue it */
+int rds_tx_app_page(rds_tx_app_t *app, const rds_page_t *page, char *why, size_t size)
 {
+	enum rds_paging_msg_type type = page->type;
+	const char *text = (type != RDS_PAGING_TONE && page->text) ? page->text : "";
+	int len = strlen(text), ni = page->ni, sends = page->sends, interval = page->interval;
+	uint16_t country_code = page->country_code;
+	uint8_t opc = page->opc;
+	rds_paging_queue_t *q = &app->paging_queue;
+	rds_paging_msg_t *msg;
+	int rc = 0, intl, groups;
+
 	if (!app->enc) {
-		LOGP(DRADIO, LOGL_ERROR, "RDS Paging: the TX application has no encoder attached, call dropped\n");
-		free(msg);
-		return -1;
+		snprintf(why, size, "this station does not send (no --tx)");
+		return -ENODEV;
 	}
-	rds_paging_enqueue(&app->paging_queue, msg);
+	if (!rds_enc_paging_get_enabled(app->enc)) {
+		snprintf(why, size, "RDS paging is not enabled (--rds-paging)");
+		return -ENODEV;
+	}
+	if (page->address > RDS_PAGING_ADDR_MAX) {
+		snprintf(why, size, "address %u is out of range (max %d)", (unsigned)page->address, RDS_PAGING_ADDR_MAX);
+		return -ERANGE;
+	}
+	if (ni) {
+		if (type == RDS_PAGING_TONE) {
+			snprintf(why, size, "tone-only has no NI bit (EN 50067 M.3.5.2)");
+			return -EINVAL;
+		}
+		if (type == RDS_PAGING_NUM10 || type == RDS_PAGING_NUM18) {
+			snprintf(why, size, "basic numeric (10/18) has no NI bit; use vnum for international numeric");
+			return -EINVAL;
+		}
+		if (!country_code)
+			country_code = rds_enc_paging_get_cc(app->enc);
+		if (!opc)
+			opc = rds_enc_paging_get_opc(app->enc);
+		if (!country_code || !opc) {
+			snprintf(why, size, "ni=1 requires cc=NNN and opc=N (per message or --rds-paging-cc/--rds-paging-opc)");
+			return -EINVAL;
+		}
+		if (!mcc_valid(country_code)) {
+			snprintf(why, size, "invalid MCC %d (must be 200-999)", country_code);
+			return -EINVAL;
+		}
+	}
+	if (type != RDS_PAGING_TONE && !len) {
+		snprintf(why, size, "a message of this type requires a text");
+		return -EINVAL;
+	}
+
+	intl = ni && country_code > 0;
+	switch (type) {
+	case RDS_PAGING_TONE:
+		break;
+	case RDS_PAGING_NUM10:
+	case RDS_PAGING_NUM18:
+		type = (len <= RDS_PAGING_NUM10_DIGITS) ? RDS_PAGING_NUM10 : RDS_PAGING_NUM18;
+		rc = rds_paging_check_len(len, RDS_PAGING_NUM18_DIGITS, 1, "numeric", why, size);
+		if (rc == 0)
+			rc = rds_paging_check_chars(text, 0, "numeric", why, size);
+		break;
+	case RDS_PAGING_ALPHA:
+		/* National alpha is basic paging with a maximum (M.2.1.6.4), international
+		 * alpha is enhanced paging with a recommended maximum (M.3.5.7). */
+		if (intl)
+			rc = rds_paging_check_len(len, RDS_PAGING_ALPHA_INTL_MAX, 0, "international alpha", why, size);
+		else
+			rc = rds_paging_check_len(len, RDS_PAGING_ALPHA_MAX, 1, "alpha", why, size);
+		break;
+	case RDS_PAGING_VNUM:
+		rc = rds_paging_check_len(len, intl ? RDS_PAGING_VNUM_INTL_MAX : RDS_PAGING_VNUM_MAX, 0,
+					  intl ? "international vnum" : "vnum", why, size);
+		if (rc == 0)
+			rc = rds_paging_check_chars(text, 0, "vnum", why, size);
+		break;
+	case RDS_PAGING_FUNCTIONS:
+		rc = rds_paging_check_len(len, intl ? RDS_PAGING_VNUM_INTL_MAX : RDS_PAGING_VNUM_MAX, 0,
+					  intl ? "international functions" : "functions", why, size);
+		if (rc == 0)
+			rc = rds_paging_check_chars(text, 1, "functions", why, size);
+		break;
+	case RDS_PAGING_INTL15:
+	case RDS_PAGING_INTLFUNC:
+		if (!country_code) {
+			snprintf(why, size, "a message of this type requires cc=NNN");
+			return -EINVAL;
+		}
+		ni = 1;
+		opc = 0;	/* not part of these formats */
+		if (type == RDS_PAGING_INTL15) {
+			rc = rds_paging_check_len(len, RDS_PAGING_INTL15_DIGITS, 1, "intl15", why, size);
+			if (rc == 0)
+				rc = rds_paging_check_chars(text, 0, "intl15", why, size);
+		} else {
+			rc = rds_paging_check_len(len, RDS_PAGING_INTLFUNC_DIGITS, 1, "intlfunc", why, size);
+			if (rc == 0)
+				rc = rds_paging_check_chars(text, 1, "intlfunc", why, size);
+		}
+		break;
+	}
+	if (rc < 0)
+		return -EINVAL;
+
+	if (q->queue_count >= RDS_PAGING_QUEUE_MAX) {
+		snprintf(why, size, "the queue is full (%d messages)", q->queue_count);
+		return -ENOSPC;
+	}
+	if (sends <= 0) sends = RDS_PAGING_DEFAULT_REPEATS;
+	if (sends > RDS_PAGING_COUNTER_MAX) sends = RDS_PAGING_COUNTER_MAX;
+	if (interval <= 0) interval = RDS_PAGING_DEFAULT_INTERVAL;
+
+	msg = rds_paging_msg_alloc(type, page->address, text, len, sends - 1, interval);
+	if (!msg) {
+		snprintf(why, size, "out of memory");
+		return -ENOMEM;
+	}
+	if (type == RDS_PAGING_TONE)
+		msg->tonetype = (page->tonetype > 7) ? 0 : page->tonetype;
+	if (type == RDS_PAGING_ALPHA || type == RDS_PAGING_VNUM || type == RDS_PAGING_FUNCTIONS
+	 || type == RDS_PAGING_INTL15 || type == RDS_PAGING_INTLFUNC) {
+		msg->ni = ni;
+		msg->country_code = country_code;
+		msg->opc = opc;
+	}
+	if (app->enc->paging.battery_saving) {
+		groups = rds_paging_msg_groups(msg);
+		if (groups > rds_paging_op_capacity(&app->enc->paging)) {
+			snprintf(why, size, "it needs %d groups, the battery saving windows of a pager hold %d",
+				 groups, (int)rds_paging_op_capacity(&app->enc->paging));
+			free(msg);
+			return -EINVAL;
+		}
+	}
+	msg->app = app;
+	rc = pages_queue_add(&app->pages, &msg->page, msg);
+	rds_paging_enqueue(q, msg);
 	rds_enc_paging_kick(app->enc);
+	return rc;
+}
+
+static void rds_get_page(const void *obj, page_info_t *info)
+{
+	const rds_paging_msg_t *msg = obj;
+
+	snprintf(info->address, sizeof(info->address), "%06u", (unsigned)msg->address);
+	snprintf(info->type, sizeof(info->type), "%s", rds_paging_type_name(msg->type));
+	info->state = (msg->app->enc && msg->app->enc->paging.tx_msg == msg) ? PAGE_SENDING : PAGE_WAITING;
+	info->sent = msg->sends_total - msg->repeats_left - 1;
+	info->repeat = msg->sends_total - 1;
+	info->due = difftime(msg->next_send_time, get_time_t());
+	if (info->due < 0.0)
+		info->due = 0.0;
+}
+
+static int rds_cancel_page(void *obj, char *why, size_t len)
+{
+	rds_paging_msg_t *msg = obj, *m, *prev = NULL;
+	rds_paging_queue_t *q = &msg->app->paging_queue;
+
+	for (m = q->queue_head; m && m != msg; m = m->next)
+		prev = m;
+	if (!m) {
+		snprintf(why, len, "it is being sent");
+		return -EBUSY;
+	}
+	rds_paging_unlink(q, prev, msg);
+	rds_paging_msg_free(msg);
 	return 0;
 }
 
-/* Public API: queue a tone-only page */
-int rds_tx_app_paging_send_tone(rds_tx_app_t *app, uint32_t address,
-			     int repeats, int interval_sec, uint8_t tonetype)
-{
-	rds_paging_msg_t *msg;
-
-	if (address > RDS_PAGING_ADDR_MAX)
-		return -1;
-	if (repeats <= 0) repeats = RDS_PAGING_DEFAULT_REPEATS;
-	if (repeats > RDS_PAGING_COUNTER_MAX) repeats = RDS_PAGING_COUNTER_MAX;
-	if (interval_sec <= 0) interval_sec = RDS_PAGING_DEFAULT_INTERVAL;
-	if (tonetype > 7) tonetype = 0;
-
-	msg = rds_paging_msg_alloc(RDS_PAGING_TONE, address, NULL, 0, repeats - 1, interval_sec);
-	if (!msg)
-		return -1;
-	msg->tonetype = tonetype;
-
-	return rds_paging_send(app, msg);
-}
-
-/* Public API: queue a numeric page (auto-selects 10 or 18 digit) */
-int rds_tx_app_paging_send_numeric(rds_tx_app_t *app, uint32_t address,
-				const char *digits, int repeats, int interval_sec,
-				uint8_t ni)
-{
-	rds_paging_msg_t *msg;
-	enum rds_paging_msg_type type;
-	int len;
-
-	if (address > RDS_PAGING_ADDR_MAX || !digits)
-		return -1;
-
-	len = strlen(digits);
-	if (len > RDS_PAGING_NUM18_DIGITS) {
-		LOGP(DRADIO, LOGL_ERROR, "RDS Paging: numeric message of %d digits exceeds the maximum of %d (EN 50067 Table M.3)\n",
-		     len, RDS_PAGING_NUM18_DIGITS);
-		return -1;
-	}
-
-	if (rds_paging_check_chars(digits, 0, "numeric") < 0)
-		return -1;
-
-	type = (len <= RDS_PAGING_NUM10_DIGITS) ? RDS_PAGING_NUM10 : RDS_PAGING_NUM18;
-	if (repeats <= 0) repeats = RDS_PAGING_DEFAULT_REPEATS;
-	if (repeats > RDS_PAGING_COUNTER_MAX) repeats = RDS_PAGING_COUNTER_MAX;
-	if (interval_sec <= 0) interval_sec = RDS_PAGING_DEFAULT_INTERVAL;
-
-	msg = rds_paging_msg_alloc(type, address, digits, len, repeats - 1, interval_sec);
-	if (!msg)
-		return -1;
-	msg->ni = ni;
-
-	return rds_paging_send(app, msg);
-}
-
-/* Public API: queue an alphanumeric page */
-int rds_tx_app_paging_send_alpha(rds_tx_app_t *app, uint32_t address,
-			      const char *text, int repeats, int interval_sec,
-			      uint8_t ni, uint16_t country_code, uint8_t opc)
-{
-	rds_paging_msg_t *msg;
-	int len;
-
-	if (address > RDS_PAGING_ADDR_MAX || !text)
-		return -1;
-
-	len = strlen(text);
-	/* National alpha is basic paging with a maximum (M.2.1.6.4), international
-	 * alpha is enhanced paging with a recommended maximum (M.3.5.7). */
-	if (ni && country_code > 0) {
-		if (rds_paging_check_len(len, RDS_PAGING_ALPHA_INTL_MAX, 0, "international alpha") < 0)
-			return -1;
-	} else if (rds_paging_check_len(len, RDS_PAGING_ALPHA_MAX, 1, "alpha") < 0) {
-		return -1;
-	}
-
-	if (repeats <= 0) repeats = RDS_PAGING_DEFAULT_REPEATS;
-	if (repeats > RDS_PAGING_COUNTER_MAX) repeats = RDS_PAGING_COUNTER_MAX;
-	if (interval_sec <= 0) interval_sec = RDS_PAGING_DEFAULT_INTERVAL;
-
-	msg = rds_paging_msg_alloc(RDS_PAGING_ALPHA, address, text, len, repeats - 1, interval_sec);
-	if (!msg)
-		return -1;
-	msg->ni = ni;
-	msg->country_code = country_code;
-	msg->opc = opc;
-
-	return rds_paging_send(app, msg);
-}
-
-/* Public API: queue a variable-length numeric page (enhanced, up to 160 digits) */
-int rds_tx_app_paging_send_vnum(rds_tx_app_t *app, uint32_t address,
-			     const char *digits, int repeats, int interval_sec,
-			     uint8_t ni, uint16_t country_code, uint8_t opc)
-{
-	rds_paging_msg_t *msg;
-	int len;
-
-	if (address > RDS_PAGING_ADDR_MAX || !digits)
-		return -1;
-
-	len = strlen(digits);
-	if (rds_paging_check_len(len, (ni && country_code > 0) ? RDS_PAGING_VNUM_INTL_MAX : RDS_PAGING_VNUM_MAX,
-				 0, (ni && country_code > 0) ? "international vnum" : "vnum") < 0)
-		return -1;
-	if (rds_paging_check_chars(digits, 0, "vnum") < 0)
-		return -1;
-
-	if (repeats <= 0) repeats = RDS_PAGING_DEFAULT_REPEATS;
-	if (repeats > RDS_PAGING_COUNTER_MAX) repeats = RDS_PAGING_COUNTER_MAX;
-	if (interval_sec <= 0) interval_sec = RDS_PAGING_DEFAULT_INTERVAL;
-
-	msg = rds_paging_msg_alloc(RDS_PAGING_VNUM, address, digits, len, repeats - 1, interval_sec);
-	if (!msg)
-		return -1;
-	msg->ni = ni;
-	msg->country_code = country_code;
-	msg->opc = opc;
-
-	return rds_paging_send(app, msg);
-}
-
-/* Public API: queue a variable-length functions message (EN 50067 M.3.5.6).
- * digits is a hex string 0-9/A-F; encoded with the full hex alphabet. */
-int rds_tx_app_paging_send_functions(rds_tx_app_t *app, uint32_t address,
-				  const char *digits, int repeats, int interval_sec,
-				  uint8_t ni, uint16_t country_code, uint8_t opc)
-{
-	rds_paging_msg_t *msg;
-	int len;
-
-	if (address > RDS_PAGING_ADDR_MAX || !digits)
-		return -1;
-
-	len = strlen(digits);
-	if (rds_paging_check_len(len, (ni && country_code > 0) ? RDS_PAGING_VNUM_INTL_MAX : RDS_PAGING_VNUM_MAX,
-				 0, (ni && country_code > 0) ? "international functions" : "functions") < 0)
-		return -1;
-	if (rds_paging_check_chars(digits, 1, "functions") < 0)
-		return -1;
-
-	if (repeats <= 0) repeats = RDS_PAGING_DEFAULT_REPEATS;
-	if (repeats > RDS_PAGING_COUNTER_MAX) repeats = RDS_PAGING_COUNTER_MAX;
-	if (interval_sec <= 0) interval_sec = RDS_PAGING_DEFAULT_INTERVAL;
-
-	msg = rds_paging_msg_alloc(RDS_PAGING_FUNCTIONS, address, digits, len, repeats - 1, interval_sec);
-	if (!msg)
-		return -1;
-	msg->ni = ni;
-	msg->country_code = country_code;
-	msg->opc = opc;
-
-	return rds_paging_send(app, msg);
-}
-
-/* Public API: queue a 15-digit international numeric message (M.2.1.6.5). */
-int rds_tx_app_paging_send_intl15(rds_tx_app_t *app, uint32_t address,
-			       const char *digits, int repeats, int interval_sec,
-			       uint16_t country_code)
-{
-	rds_paging_msg_t *msg;
-	int len;
-
-	if (address > RDS_PAGING_ADDR_MAX || !digits)
-		return -1;
-	len = strlen(digits);
-	if (rds_paging_check_len(len, RDS_PAGING_INTL15_DIGITS, 1, "intl15") < 0)
-		return -1;
-	if (rds_paging_check_chars(digits, 0, "intl15") < 0)
-		return -1;
-	if (repeats <= 0) repeats = RDS_PAGING_DEFAULT_REPEATS;
-	if (repeats > RDS_PAGING_COUNTER_MAX) repeats = RDS_PAGING_COUNTER_MAX;
-	if (interval_sec <= 0) interval_sec = RDS_PAGING_DEFAULT_INTERVAL;
-
-	msg = rds_paging_msg_alloc(RDS_PAGING_INTL15, address, digits, len, repeats - 1, interval_sec);
-	if (!msg)
-		return -1;
-	msg->ni = 1;
-	msg->country_code = country_code;
-	return rds_paging_send(app, msg);
-}
-
-/* Public API: queue an international functions message (M.2.1.6.6). digits is
- * a hex string 0-9/A-F, up to 7 characters. */
-int rds_tx_app_paging_send_intlfunc(rds_tx_app_t *app, uint32_t address,
-				 const char *digits, int repeats, int interval_sec,
-				 uint16_t country_code)
-{
-	rds_paging_msg_t *msg;
-	int len;
-
-	if (address > RDS_PAGING_ADDR_MAX || !digits)
-		return -1;
-	len = strlen(digits);
-	if (rds_paging_check_len(len, RDS_PAGING_INTLFUNC_DIGITS, 1, "intlfunc") < 0)
-		return -1;
-	if (rds_paging_check_chars(digits, 1, "intlfunc") < 0)
-		return -1;
-	if (repeats <= 0) repeats = RDS_PAGING_DEFAULT_REPEATS;
-	if (repeats > RDS_PAGING_COUNTER_MAX) repeats = RDS_PAGING_COUNTER_MAX;
-	if (interval_sec <= 0) interval_sec = RDS_PAGING_DEFAULT_INTERVAL;
-
-	msg = rds_paging_msg_alloc(RDS_PAGING_INTLFUNC, address, digits, len, repeats - 1, interval_sec);
-	if (!msg)
-		return -1;
-	msg->ni = 1;
-	msg->country_code = country_code;
-	return rds_paging_send(app, msg);
-}
+const pages_ops_t rds_pages = { .get = rds_get_page, .cancel = rds_cancel_page };
 
 /* Public API: scan addresses from..to (inclusive) with one message each.
  * type: RDS_PAGING_TONE, RDS_PAGING_NUM10 or RDS_PAGING_ALPHA. */
@@ -14600,6 +14549,7 @@ void rds_tx_app_exit(rds_tx_app_t *app)
 {
 	/* the paging queue: its calls freed, the encoder no longer takes from it */
 	rds_paging_queue_clear(&app->paging_queue);
+	pages_queue_close(&app->pages);
 	if (app->enc && app->enc->paging.q == &app->paging_queue)
 		app->enc->paging.q = NULL;
 	app->enc = NULL;
