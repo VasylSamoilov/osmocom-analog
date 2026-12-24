@@ -2286,47 +2286,16 @@ static int flex_rx_has_sysmsg(const flex_phase_data_t *ph, int first, int count)
 	return 0;
 }
 
-/* Decode one phase of a received frame.
- * De-interleave blocks, BCH decode, parse BIW/addresses/vectors/messages.
- * phaseptr points to 88 words of raw interleaved data. */
-static void flex_rx_decode_phase(flex_t *flex, flex_phase_data_t *ph, char phase_name)
+/* BCH(31,21) decode each word.
+ * "BCH (31, 21) codes and even parity can be detected and processed
+ * by the 2-bit error correction algorithm.  The error condition is
+ * checked for each word and the information bits are extracted."
+ *
+ * On success: ph->words[i] = 21-bit info, ph->status[i] = CLEAN/CORRECTED.
+ * On failure: ph->words[i] = raw 32-bit codeword, ph->status[i] = UNCORRECTABLE. */
+static void flex_rx_correct_words(flex_t *flex, flex_phase_data_t *ph, char phase_name)
 {
-	int pol = flex->rx.polarity;
 	int i;
-	int bitrate = flex->rx.sync_baud * (flex->rx.sync_levels == 4 ? 2 : 1);
-
-	/* Subframe store timeouts are now handled inline in the
-	 * subframe extraction logic below (per-store, not global scan). */
-
-	/* Expire stale reassembly slots at the start of each phase decode */
-	reasm_expire(flex);
-
-	/* Expire stale message history entries */
-	{
-		uint32_t current_abs = flex->rx.fiw_cycle * 128 + flex->rx.fiw_frame;
-		msg_history_expire(flex, current_abs);
-	}
-
-	/* Store reception context in the phase struct */
-	ph->rx_phase = phase_name - 'A';	/* 'A'→0, 'B'→1, 'C'→2, 'D'→3 */
-	ph->rx_cycle = flex->rx.fiw_cycle;
-	ph->rx_frame = flex->rx.fiw_frame;
-	ph->rx_baud = flex->rx.sync_baud;
-	ph->rx_levels = flex->rx.sync_levels;
-	ph->rx_polarity = flex->rx.polarity;
-
-	LOGP_CHAN(DDSP, LOGL_INFO, "RX: Decoding phase %c (C%u/F%u, %dbps/%dFSK, %d baud, %ux tx).\n",
-		  phase_name, flex->rx.fiw_cycle, flex->rx.fiw_frame,
-		  bitrate, flex->rx.sync_levels, flex->rx.sync_baud,
-		  flex->rx.fiw_num_transmissions);
-
-	/* BCH(31,21) decode each word.
-	 * "BCH (31, 21) codes and even parity can be detected and processed
-	 * by the 2-bit error correction algorithm.  The error condition is
-	 * checked for each word and the information bits are extracted."
-	 *
-	 * On success: ph->words[i] = 21-bit info, ph->status[i] = CLEAN/CORRECTED.
-	 * On failure: ph->words[i] = raw 32-bit codeword, ph->status[i] = UNCORRECTABLE. */
 	uint32_t raw_words[FLEX_WORDS_PER_FRAME];
 
 	/* Find the corresponding alt_phase buffer for I&D merge */
@@ -2440,194 +2409,646 @@ static void flex_rx_decode_phase(flex_t *flex, flex_phase_data_t *ph, char phase
 			}
 		}
 	}
+}
 
-	/* --- Multi-slot subframe extraction and correction (§3.4.2) ---
-	 *
-	 * The 88-word frame has N subframe slots (N = num_transmissions).
-	 * Slot position = copy number.  Each non-idle slot carries a copy
-	 * of the same content.  The same content appears at slot 0 in
-	 * frame F, slot 1 in frame F+interval, slot 2 in F+2*interval, etc.
-	 *
-	 * We extract ALL N slots from each frame.  Each slot with a
-	 * non-idle BIW (voffset != aoffset after BCH decode) is stored
-	 * as a copy.  Forward/backward correction combines all copies
-	 * and releases when perfect or timed out. */
-	if (flex->rx.fiw_num_transmissions > 1) {
-		int pol_idx = flex->rx.polarity;
-		int phase_idx = ph->rx_phase;
-		flex_rx_subframe_store_t *store = &flex->rx.subframe_store[pol_idx][phase_idx];
-		uint32_t repeat_interval = flex_scheduler_repeat_interval(
-			flex->collapse, flex->rx.fiw_td_collapse);
-		int num_tx = flex->rx.fiw_num_transmissions;
-		int sf_words = flex_subframe_words(num_tx);
-		uint32_t repeat_unit = (uint32_t)num_tx * repeat_interval;
-		uint32_t abs_frame = flex->rx.fiw_cycle * 128 + flex->rx.fiw_frame;
-		int slot;
+/* --- Multi-slot subframe extraction and correction (§3.4.2) ---
+ *
+ * The 88-word frame has N subframe slots (N = num_transmissions).
+ * Slot position = copy number.  Each non-idle slot carries a copy
+ * of the same content.  The same content appears at slot 0 in
+ * frame F, slot 1 in frame F+interval, slot 2 in F+2*interval, etc.
+ *
+ * We extract ALL N slots from each frame.  Each slot with a
+ * non-idle BIW (voffset != aoffset after BCH decode) is stored
+ * as a copy.  Forward/backward correction combines all copies
+ * and releases when perfect or timed out.
+ * Returns 1 when the joined copies are in ph, to be decoded. */
+static int flex_rx_join_copies(flex_t *flex, flex_phase_data_t *ph, char phase_name)
+{
+	int pol_idx = flex->rx.polarity;
+	int phase_idx = ph->rx_phase;
+	flex_rx_subframe_store_t *store = &flex->rx.subframe_store[pol_idx][phase_idx];
+	uint32_t repeat_interval = flex_scheduler_repeat_interval(
+		flex->collapse, flex->rx.fiw_td_collapse);
+	int num_tx = flex->rx.fiw_num_transmissions;
+	int sf_words = flex_subframe_words(num_tx);
+	uint32_t repeat_unit = (uint32_t)num_tx * repeat_interval;
+	uint32_t abs_frame = flex->rx.fiw_cycle * 128 + flex->rx.fiw_frame;
+	int slot;
 
-		/* Initialize or reset store */
-		if (!store->active) {
-			memset(store, 0, sizeof(*store));
-			store->active = 1;
-			store->num_expected = num_tx;
-			store->sf_words = sf_words;
-			store->base_cycle = flex->rx.fiw_cycle;
-			store->base_frame = flex->rx.fiw_frame;
-			store->timeout_frame = (abs_frame + repeat_unit + repeat_interval) % 1920;
-		}
+	/* Initialize or reset store */
+	if (!store->active) {
+		memset(store, 0, sizeof(*store));
+		store->active = 1;
+		store->num_expected = num_tx;
+		store->sf_words = sf_words;
+		store->base_cycle = flex->rx.fiw_cycle;
+		store->base_frame = flex->rx.fiw_frame;
+		store->timeout_frame = (abs_frame + repeat_unit + repeat_interval) % 1920;
+	}
 
-		/* Extract all N slots from this frame */
-		for (slot = 0; slot < num_tx; slot++) {
-			int sf_offset = slot * sf_words;
-			int i, uc_count = 0, all_ok = 1;
-			uint32_t slot_biw;
+	/* Extract all N slots from this frame */
+	for (slot = 0; slot < num_tx; slot++) {
+		int sf_offset = slot * sf_words;
+		int i, uc_count = 0, all_ok = 1;
+		uint32_t slot_biw;
 
-			if (sf_offset + sf_words > FLEX_WORDS_PER_FRAME)
-				break;
-			if (store->subframes[slot].received)
-				continue; /* already have this copy */
+		if (sf_offset + sf_words > FLEX_WORDS_PER_FRAME)
+			break;
+		if (store->subframes[slot].received)
+			continue; /* already have this copy */
 
-			/* Check if this slot's BIW is non-idle.
-			 * Word 0 of the slot = BIW.  If BCH failed, skip. */
-			if (ph->status[sf_offset] == FLEX_WORD_UNCORRECTABLE) {
-				/* Can't read BIW — store anyway as damaged copy,
-				 * might help with word-level recovery */
-				for (i = 0; i < sf_words; i++) {
-					store->subframes[slot].words[i] = ph->words[sf_offset + i];
-					store->subframes[slot].status[i] = ph->status[sf_offset + i];
-					if (ph->status[sf_offset + i] == FLEX_WORD_UNCORRECTABLE)
-						uc_count++;
-				}
-				store->subframes[slot].word_count = sf_words;
-				store->subframes[slot].received = 1;
-				store->subframes[slot].copy_index = slot;
-				store->subframes[slot].clean = 0;
-				store->subframes[slot].uncorrectable_count = uc_count;
-				store->num_received++;
-				LOGP_CHAN(DDSP, LOGL_INFO,
-					  "RX: Phase %c slot %d/%d BIW uncorrectable, stored damaged copy (uc=%d).\n",
-					  phase_name, slot + 1, num_tx, uc_count);
-				continue;
-			}
-
-			slot_biw = ph->words[sf_offset];
-
-			/* Check if slot is idle: voffset == aoffset means no content,
-			 * unless BIW 101 announces a system message that has no address.
-			 * The idle pattern, all ones or all zeros, is no block information word: its checksum fails */
-			{
-				int v = (slot_biw >> FLEX_BIW1_VSTART_SHIFT) & FLEX_BIW1_VSTART_MASK;
-				int a = ((slot_biw >> FLEX_BIW1_ASTART_SHIFT) & FLEX_BIW1_ASTART_MASK) + 1;
-				if ((v == a && !flex_rx_has_sysmsg(ph, sf_offset, a)) || !flex_verify_word_checksum(slot_biw)) {
-					LOGP_CHAN(DDSP, LOGL_DEBUG,
-						  "RX: Phase %c slot %d/%d idle (v==a=%d).\n",
-						  phase_name, slot + 1, num_tx, v);
-					continue; /* idle slot, skip */
-				}
-			}
-
-			/* Non-idle slot — extract as a copy */
+		/* Check if this slot's BIW is non-idle.
+		 * Word 0 of the slot = BIW.  If BCH failed, skip. */
+		if (ph->status[sf_offset] == FLEX_WORD_UNCORRECTABLE) {
+			/* Can't read BIW — store anyway as damaged copy,
+			 * might help with word-level recovery */
 			for (i = 0; i < sf_words; i++) {
 				store->subframes[slot].words[i] = ph->words[sf_offset + i];
 				store->subframes[slot].status[i] = ph->status[sf_offset + i];
-				if (ph->status[sf_offset + i] == FLEX_WORD_UNCORRECTABLE) {
+				if (ph->status[sf_offset + i] == FLEX_WORD_UNCORRECTABLE)
 					uc_count++;
-					all_ok = 0;
-				}
 			}
 			store->subframes[slot].word_count = sf_words;
 			store->subframes[slot].received = 1;
 			store->subframes[slot].copy_index = slot;
-			store->subframes[slot].clean = all_ok;
+			store->subframes[slot].clean = 0;
 			store->subframes[slot].uncorrectable_count = uc_count;
 			store->num_received++;
-
 			LOGP_CHAN(DDSP, LOGL_INFO,
-				  "RX: Phase %c slot %d/%d copy received (sf_offset=%d, uc=%d%s).\n",
-				  phase_name, slot + 1, num_tx,
-				  sf_offset, uc_count,
-				  all_ok ? ", CLEAN" : "");
+				  "RX: Phase %c slot %d/%d BIW uncorrectable, stored damaged copy (uc=%d).\n",
+				  phase_name, slot + 1, num_tx, uc_count);
+			continue;
 		}
 
-		/* Already decoded — just accumulate for stats */
-		if (store->decoded) {
-			if (store->num_received >= store->num_expected)
-				memset(store, 0, sizeof(*store));
-			return;
-		}
+		slot_biw = ph->words[sf_offset];
 
-		/* No copies received at all in this frame — check timeout */
-		if (store->num_received == 0) {
-			int32_t diff = (int32_t)abs_frame - (int32_t)store->timeout_frame;
-			if (diff >= 0 || diff < -960)
-				memset(store, 0, sizeof(*store));
-			return;
-		}
-
-		/* Combine all received copies (forward/backward correction) */
+		/* Check if slot is idle: voffset == aoffset means no content,
+		 * unless BIW 101 announces a system message that has no address.
+		 * The idle pattern, all ones or all zeros, is no block information word: its checksum fails */
 		{
-			flex_phase_data_t combined;
-			int remaining_uc;
-
-			memset(&combined, 0, sizeof(combined));
-			combined.rx_phase = ph->rx_phase;
-			combined.rx_cycle = ph->rx_cycle;
-			combined.rx_frame = ph->rx_frame;
-			combined.rx_baud = ph->rx_baud;
-			combined.rx_levels = ph->rx_levels;
-			combined.rx_polarity = ph->rx_polarity;
-
-			remaining_uc = flex_rx_subframe_combine(flex, store, &combined, phase_name);
-
-			/* Perfect reconstruction — decode immediately */
-			if (remaining_uc == 0) {
-				store->decoded = 1;
-				LOGP_CHAN(DDSP, LOGL_INFO,
-					  "RX: Phase %c perfect after %d/%d copies.\n",
-					  phase_name, store->num_received, store->num_expected);
-				memcpy(ph->words, combined.words, sizeof(ph->words));
-				memcpy(ph->status, combined.status, sizeof(ph->status));
-				if (store->num_received >= store->num_expected)
-					memset(store, 0, sizeof(*store));
-				goto parse_phase;
-			}
-
-			/* All copies received — release best effort */
-			if (store->num_received >= store->num_expected) {
-				store->decoded = 1;
-				LOGP_CHAN(DDSP, LOGL_NOTICE,
-					  "RX: Phase %c all %d copies, %d words uncorrectable.\n",
-					  phase_name, store->num_expected, remaining_uc);
-				memcpy(ph->words, combined.words, sizeof(ph->words));
-				memcpy(ph->status, combined.status, sizeof(ph->status));
-				memset(store, 0, sizeof(*store));
-				goto parse_phase;
-			}
-
-			/* Timeout — release best effort */
-			{
-				int32_t diff = (int32_t)abs_frame - (int32_t)store->timeout_frame;
-				if (diff >= 0 || diff < -960) {
-					store->decoded = 1;
-					LOGP_CHAN(DDSP, LOGL_NOTICE,
-						  "RX: Phase %c timeout %d/%d copies, %d uc.\n",
-						  phase_name, store->num_received,
-						  store->num_expected, remaining_uc);
-					memcpy(ph->words, combined.words, sizeof(ph->words));
-					memcpy(ph->status, combined.status, sizeof(ph->status));
-					memset(store, 0, sizeof(*store));
-					goto parse_phase;
-				}
+			int v = (slot_biw >> FLEX_BIW1_VSTART_SHIFT) & FLEX_BIW1_VSTART_MASK;
+			int a = ((slot_biw >> FLEX_BIW1_ASTART_SHIFT) & FLEX_BIW1_ASTART_MASK) + 1;
+			if ((v == a && !flex_rx_has_sysmsg(ph, sf_offset, a)) || !flex_verify_word_checksum(slot_biw)) {
+				LOGP_CHAN(DDSP, LOGL_DEBUG,
+					  "RX: Phase %c slot %d/%d idle (v==a=%d).\n",
+					  phase_name, slot + 1, num_tx, v);
+				continue; /* idle slot, skip */
 			}
 		}
 
-		/* Still waiting for more copies */
-		LOGP_CHAN(DDSP, LOGL_DEBUG,
-			  "RX: Phase %c waiting (%d/%d copies).\n",
-			  phase_name, store->num_received, store->num_expected);
-		return;
+		/* Non-idle slot — extract as a copy */
+		for (i = 0; i < sf_words; i++) {
+			store->subframes[slot].words[i] = ph->words[sf_offset + i];
+			store->subframes[slot].status[i] = ph->status[sf_offset + i];
+			if (ph->status[sf_offset + i] == FLEX_WORD_UNCORRECTABLE) {
+				uc_count++;
+				all_ok = 0;
+			}
+		}
+		store->subframes[slot].word_count = sf_words;
+		store->subframes[slot].received = 1;
+		store->subframes[slot].copy_index = slot;
+		store->subframes[slot].clean = all_ok;
+		store->subframes[slot].uncorrectable_count = uc_count;
+		store->num_received++;
+
+		LOGP_CHAN(DDSP, LOGL_INFO,
+			  "RX: Phase %c slot %d/%d copy received (sf_offset=%d, uc=%d%s).\n",
+			  phase_name, slot + 1, num_tx,
+			  sf_offset, uc_count,
+			  all_ok ? ", CLEAN" : "");
 	}
 
-parse_phase:
+	/* Already decoded — just accumulate for stats */
+	if (store->decoded) {
+		if (store->num_received >= store->num_expected)
+			memset(store, 0, sizeof(*store));
+		return 0;
+	}
+
+	/* No copies received at all in this frame — check timeout */
+	if (store->num_received == 0) {
+		int32_t diff = (int32_t)abs_frame - (int32_t)store->timeout_frame;
+		if (diff >= 0 || diff < -960)
+			memset(store, 0, sizeof(*store));
+		return 0;
+	}
+
+	/* Combine all received copies (forward/backward correction) */
+	{
+		flex_phase_data_t combined;
+		int remaining_uc;
+
+		memset(&combined, 0, sizeof(combined));
+		combined.rx_phase = ph->rx_phase;
+		combined.rx_cycle = ph->rx_cycle;
+		combined.rx_frame = ph->rx_frame;
+		combined.rx_baud = ph->rx_baud;
+		combined.rx_levels = ph->rx_levels;
+		combined.rx_polarity = ph->rx_polarity;
+
+		remaining_uc = flex_rx_subframe_combine(flex, store, &combined, phase_name);
+
+		/* Perfect reconstruction — decode immediately */
+		if (remaining_uc == 0) {
+			store->decoded = 1;
+			LOGP_CHAN(DDSP, LOGL_INFO,
+				  "RX: Phase %c perfect after %d/%d copies.\n",
+				  phase_name, store->num_received, store->num_expected);
+			memcpy(ph->words, combined.words, sizeof(ph->words));
+			memcpy(ph->status, combined.status, sizeof(ph->status));
+			if (store->num_received >= store->num_expected)
+				memset(store, 0, sizeof(*store));
+			return 1;
+		}
+
+		/* All copies received — release best effort */
+		if (store->num_received >= store->num_expected) {
+			store->decoded = 1;
+			LOGP_CHAN(DDSP, LOGL_NOTICE,
+				  "RX: Phase %c all %d copies, %d words uncorrectable.\n",
+				  phase_name, store->num_expected, remaining_uc);
+			memcpy(ph->words, combined.words, sizeof(ph->words));
+			memcpy(ph->status, combined.status, sizeof(ph->status));
+			memset(store, 0, sizeof(*store));
+			return 1;
+		}
+
+		/* Timeout — release best effort */
+		{
+			int32_t diff = (int32_t)abs_frame - (int32_t)store->timeout_frame;
+			if (diff >= 0 || diff < -960) {
+				store->decoded = 1;
+				LOGP_CHAN(DDSP, LOGL_NOTICE,
+					  "RX: Phase %c timeout %d/%d copies, %d uc.\n",
+					  phase_name, store->num_received,
+					  store->num_expected, remaining_uc);
+				memcpy(ph->words, combined.words, sizeof(ph->words));
+				memcpy(ph->status, combined.status, sizeof(ph->status));
+				memset(store, 0, sizeof(*store));
+				return 1;
+			}
+		}
+	}
+
+	/* Still waiting for more copies */
+	LOGP_CHAN(DDSP, LOGL_DEBUG,
+		  "RX: Phase %c waiting (%d/%d copies).\n",
+		  phase_name, store->num_received, store->num_expected);
+	return 0;
+}
+
+/* Parse BIW2/3/4 (words 1 through aoffset-1).
+ *
+ * BIW1 is always word 0.
+ * Words 1..(aoffset-1) are BIW2/3/4, identified by
+ * their type field (bits 4-6).  The transmission order
+ * is not regulated — we dispatch on type, not position.
+ *
+ * BIW1 aoffset_raw (bits 8-9) = number of extra BIW words.
+ * aoffset = aoffset_raw + 1 = first address word index.
+ * So extra BIW words are at indices 1..(aoffset-1).
+ *
+ * This must happen BEFORE the voffset==aoffset idle check
+ * because idle frames can still carry BIW date/time/SSID. */
+static void flex_rx_decode_biws(flex_t *flex, const flex_phase_data_t *ph, char phase_name, int aoffset)
+{
+	int pol = flex->rx.polarity;
+	int bitrate = flex->rx.sync_baud * (flex->rx.sync_levels == 4 ? 2 : 1);
+	int bw;
+
+	flex->rx.biw[pol].sysmsg_a_type = -1; /* reset per frame */
+	for (bw = 1; bw < aoffset && bw < FLEX_WORDS_PER_FRAME; bw++) {
+		uint32_t bword;
+		uint32_t btype;
+
+		if (ph->status[bw] == FLEX_WORD_UNCORRECTABLE ||
+		    ph->status[bw] == FLEX_WORD_NOT_RECEIVED) {
+			LOGP_CHAN(DDSP, LOGL_DEBUG,
+				  "RX: Phase %c BIW[%d] uncorrectable.\n",
+				  phase_name, bw);
+			continue;
+		}
+
+		bword = ph->words[bw];
+		btype = flex_biw_type(bword);
+
+		switch (btype) {
+		case FLEX_BIW_TYPE_SSID1: {
+			uint32_t cov = (bword >> FLEX_BIW_SSID1_COVERAGE_SHIFT) & FLEX_BIW_SSID1_COVERAGE_MASK;
+			uint32_t lid = (bword >> FLEX_BIW_SSID1_LOCALID_SHIFT) & FLEX_BIW_SSID1_LOCALID_MASK;
+			LOGP_CHAN(DDSP, LOGL_NOTICE,
+				  "RX: %dbps C%u/F%u phase=%c BIW SSID1 LID=%u CZ=%u\n",
+				  bitrate,
+				  flex->rx.fiw_cycle, flex->rx.fiw_frame,
+				  phase_name, lid, cov);
+			flex->rx.biw[pol].local_id = lid;
+			flex->rx.biw[pol].coverage = cov;
+			flex->rx.biw[pol].seen = 1;
+			break;
+		}
+		case FLEX_BIW_TYPE_DATE: {
+			uint32_t year_raw = (bword >> FLEX_BIW_DATE_YEAR_SHIFT) & FLEX_BIW_DATE_YEAR_MASK;
+			uint32_t day  = (bword >> FLEX_BIW_DATE_DAY_SHIFT) & FLEX_BIW_DATE_DAY_MASK;
+			uint32_t mon  = (bword >> FLEX_BIW_DATE_MONTH_SHIFT) & FLEX_BIW_DATE_MONTH_MASK;
+			int real;
+			if (flex->biw_retro_time) {
+				/* --retro-time: TX used calendar-equivalent
+				 * year in 1994-2025, decode as-is. */
+				real = (int)year_raw + FLEX_BIW_DATE_YEAR_BASE;
+			} else {
+				/* Per §2.5.1: year field is modulo arithmetic.
+				 * 0-31 → 1994-2025, 2026-2057, 2058-2089, etc.
+				 * Determine the correct 32-year era from system clock. */
+				time_t now_t = time(NULL);
+				struct tm now_tm;
+				gmtime_r(&now_t, &now_tm);
+				int sys_year = now_tm.tm_year + 1900;
+				int era = (sys_year - FLEX_BIW_DATE_YEAR_BASE) / FLEX_BIW_DATE_YEAR_WRAP;
+				real = FLEX_BIW_DATE_YEAR_BASE + era * FLEX_BIW_DATE_YEAR_WRAP + (int)year_raw;
+				/* If decoded year is >16 years from system year,
+				 * try adjacent era (handles wrap boundary) */
+				if (real - sys_year > 16)
+					real -= FLEX_BIW_DATE_YEAR_WRAP;
+				else if (sys_year - real > 16)
+					real += FLEX_BIW_DATE_YEAR_WRAP;
+			}
+			LOGP_CHAN(DDSP, LOGL_NOTICE,
+				  "RX: %dbps C%u/F%u phase=%c BIW DATE %04d-%02u-%02u\n",
+				  bitrate,
+				  flex->rx.fiw_cycle, flex->rx.fiw_frame,
+				  phase_name,
+				  real, mon, day);
+			/* Validate and vote before promoting */
+			if (!flextime_date_valid(real, mon, day)) {
+				LOGP_CHAN(DDSP, LOGL_NOTICE,
+					  "RX: BIW DATE invalid calendar: %04d-%02u-%02u, discarding\n",
+					  real, mon, day);
+				break;
+			}
+			{
+				/* Push into date ring */
+				typeof(flex->rx.biw[pol]) *b = &flex->rx.biw[pol];
+				int ri;
+				b->date_ring_year[b->date_ring_idx] = real;
+				b->date_ring_month[b->date_ring_idx] = mon;
+				b->date_ring_day[b->date_ring_idx] = day;
+				b->date_ring_idx = (b->date_ring_idx + 1) % FLEX_VOTE_RING;
+				if (b->date_ring_count < FLEX_VOTE_RING)
+					b->date_ring_count++;
+				/* Count agreeing entries */
+				int agree = 0;
+				for (ri = 0; ri < b->date_ring_count; ri++) {
+					if (flextime_dates_agree(real, mon, day,
+						b->date_ring_year[ri], b->date_ring_month[ri],
+						b->date_ring_day[ri]))
+						agree++;
+				}
+				if (agree >= FLEX_VOTE_THRESHOLD) {
+					b->date_year = real;
+					b->date_month = mon;
+					b->date_day = day;
+					b->seen_date = 1;
+					LOGP_CHAN(DDSP, LOGL_NOTICE,
+						  "RX: flextime DATE confirmed (%d/%d agree): %04d-%02u-%02u\n",
+						  agree, b->date_ring_count, real, mon, day);
+					flextime_output(flex, pol);
+				}
+			}
+			break;
+		}
+		case FLEX_BIW_TYPE_TIME: {
+			uint32_t hour = (bword >> FLEX_BIW_TIME_HOUR_SHIFT) & FLEX_BIW_TIME_HOUR_MASK;
+			uint32_t min  = (bword >> FLEX_BIW_TIME_MINUTE_SHIFT) & FLEX_BIW_TIME_MINUTE_MASK;
+			uint32_t sec  = (bword >> FLEX_BIW_TIME_SECOND_SHIFT) & FLEX_BIW_TIME_SECOND_MASK;
+			LOGP_CHAN(DDSP, LOGL_NOTICE,
+				  "RX: %dbps C%u/F%u phase=%c BIW TIME %02u:%02u:%04.1f\n",
+				  bitrate,
+				  flex->rx.fiw_cycle, flex->rx.fiw_frame,
+				  phase_name,
+				  hour, min, sec * FLEX_BIW_TIME_SECOND_STEP);
+			/* Range check */
+			if (hour > 23 || min > 59 || sec > 7) {
+				LOGP_CHAN(DDSP, LOGL_NOTICE,
+					  "RX: BIW TIME out of range: h=%u m=%u s=%u\n",
+					  hour, min, sec);
+				break;
+			}
+			/* FIW cross-check */
+			if (!flextime_fiw_validate(min, flex->rx.fiw_cycle, flex->rx.fiw_frame)) {
+				int fiw_sec = (int)(flex->rx.fiw_cycle * 240 + flex->rx.fiw_frame * 240 / 128);
+				LOGP_CHAN(DDSP, LOGL_NOTICE,
+					  "RX: BIW TIME FIW cross-check failed: BIW %02u:%02u vs FIW min %d\n",
+					  hour, min, fiw_sec / 60);
+				flex->rx.biw[pol].vote_time_count = 0;
+				break;
+			}
+			/* Forward-ticking check */
+			{
+				typeof(flex->rx.biw[pol]) *b = &flex->rx.biw[pol];
+				if (b->vote_time_count > 0) {
+					int prev = (int)(b->vote_time_hour * 60 + b->vote_time_min);
+					int curr = (int)(hour * 60 + min);
+					int delta = curr - prev;
+					if (delta < -720) delta += 1440;
+					if (delta < 0) {
+						LOGP_CHAN(DDSP, LOGL_NOTICE,
+							  "RX: BIW TIME went backward: %02u:%02u -> %02u:%02u\n",
+							  b->vote_time_hour, b->vote_time_min, hour, min);
+						b->vote_time_count = 0;
+					}
+				}
+				b->vote_time_hour = hour;
+				b->vote_time_min = min;
+				b->vote_time_sec = sec;
+				b->vote_time_count++;
+				if (b->vote_time_count >= FLEX_VOTE_THRESHOLD) {
+					b->time_hour = hour;
+					b->time_minute = min;
+					b->time_second = sec;
+					b->seen_time = 1;
+					/* Compute actual current time based on mode */
+					if (b->tmode_detected == 0) {
+						/* Standard: add frame*1.875s to BIW TIME */
+						double biw_sec = (double)min * 60.0 + (double)sec * 7.5;
+						double frame_ofs = (double)flex->rx.fiw_frame * 1.875;
+						double actual_sec = biw_sec + frame_ofs;
+						int act_min = (int)(actual_sec / 60.0);
+						double act_sec_fine = actual_sec - act_min * 60.0;
+						LOGP_CHAN(DDSP, LOGL_NOTICE,
+							  "RX: flextime TIME confirmed after %d votes: %02u:%02u:%04.1f (actual %02u:%02u:%04.1f, standard mode)\n",
+							  FLEX_VOTE_THRESHOLD, hour, min, sec * 7.5,
+							  hour, act_min, act_sec_fine);
+					} else {
+						/* Direct: BIW TIME is the actual time */
+						LOGP_CHAN(DDSP, LOGL_NOTICE,
+							  "RX: flextime TIME confirmed after %d votes: %02u:%02u:%04.1f (direct mode)\n",
+							  FLEX_VOTE_THRESHOLD, hour, min, sec * 7.5);
+					}
+					flextime_output(flex, pol);
+				}
+				/* Time mode detection: standard vs direct.
+				 * Standard: TIME is identical for all frames in a cycle.
+				 * Direct: second field changes every 4 frames.
+				 * With frame_diff >= 5, two observations are guaranteed
+				 * to be in different 4-frame groups, so in direct mode
+				 * the second field MUST differ.
+				 * Same TIME with >= 5 frame separation -> standard.
+				 * Different TIME with >= 5 frame separation -> direct.
+				 * Anchor only updates after a conclusive comparison
+				 * or on new cycle, so consecutive frames don't
+				 * overwrite it before the gap is reached. */
+				if (b->tmode_last_valid &&
+				    b->tmode_last_cycle == flex->rx.fiw_cycle) {
+					int fdiff = (int)flex->rx.fiw_frame - (int)b->tmode_last_frame;
+					if (fdiff < 0) fdiff = -fdiff;
+					if (fdiff >= 5) {
+						int same = (min == b->tmode_last_min &&
+							    sec == b->tmode_last_sec);
+						if (same) {
+							b->tmode_votes_std++;
+							b->tmode_votes_dir = 0;
+						} else {
+							b->tmode_votes_dir++;
+							b->tmode_votes_std = 0;
+						}
+						if (b->tmode_votes_std >= 3 && b->tmode_detected != 0) {
+							b->tmode_detected = 0;
+							LOGP_CHAN(DDSP, LOGL_NOTICE,
+								  "RX: flextime mode detected: STANDARD (Frame 0 time)\n");
+						}
+						if (b->tmode_votes_dir >= 3 && b->tmode_detected != 1) {
+							b->tmode_detected = 1;
+							LOGP_CHAN(DDSP, LOGL_NOTICE,
+								  "RX: flextime mode detected: DIRECT (current frame time)\n");
+						}
+						/* Update anchor after comparison */
+						b->tmode_last_min = min;
+						b->tmode_last_sec = sec;
+						b->tmode_last_frame = flex->rx.fiw_frame;
+					}
+				} else {
+					/* New cycle or first observation: set anchor */
+					b->tmode_last_min = min;
+					b->tmode_last_sec = sec;
+					b->tmode_last_frame = flex->rx.fiw_frame;
+					b->tmode_last_cycle = flex->rx.fiw_cycle;
+					b->tmode_last_valid = 1;
+				}
+			}
+			break;
+		}
+		case FLEX_BIW_TYPE_SYSINFO: {
+			uint32_t a_type = (bword >> FLEX_BIW_SYSINFO_A_SHIFT) & FLEX_BIW_SYSINFO_A_MASK;
+			uint32_t info   = (bword >> FLEX_BIW_SYSINFO_I_SHIFT) & FLEX_BIW_SYSINFO_I_MASK;
+			if (a_type == FLEX_BIW_SYSINFO_A_TIME ||
+			    a_type == FLEX_BIW_SYSINFO_A_TIME_ADD) {
+				/* Time-related: I field contains timezone,
+				 * DST flag, and extended seconds.
+				 * I4-I0: Z4-Z0 timezone zone code
+				 * I5:    L0 DST flag (0=DST, 1=standard)
+				 * I7-I9: S5-S3 extended seconds */
+				uint32_t zone = info & FLEX_BIW_SYSINFO_TZ_MASK;
+				uint32_t dst  = (info >> FLEX_BIW_SYSINFO_DST_SHIFT) & FLEX_BIW_SYSINFO_DST_MASK;
+				uint32_t esec = (info >> FLEX_BIW_SYSINFO_EXTSEC_SHIFT) & FLEX_BIW_SYSINFO_EXTSEC_MASK;
+				int tz_min = flex_tz_to_minutes(zone);
+				char tzbuf[20];
+				LOGP_CHAN(DDSP, LOGL_NOTICE,
+					  "RX: %dbps C%u/F%u phase=%c BIW SYSINFO A=%u timezone zone=%u (%s) DST=%u extsec=%u\n",
+					  bitrate,
+					  flex->rx.fiw_cycle, flex->rx.fiw_frame,
+					  phase_name, a_type, zone,
+					  flex_tz_format(tz_min, tzbuf, sizeof(tzbuf)),
+					  dst, esec);
+				/* ext_sec validity note:
+				 *
+				 * ext_sec encodes the fractional-second offset between
+				 * the frame grid and the clock reference at Frame 0.
+				 * It is constant across all frames in a cycle (it does
+				 * NOT vary per frame — the pager uses its own frame
+				 * counter for sub-second current-time derivation).
+				 *
+				 * For frame-grid-synchronized transmitters: ext_sec=0.
+				 * For infrastructure with clock/frame misalignment
+				 * (GPS startup delay, simulcast, mid-hour restart):
+				 * ext_sec may be 1-7 (each unit = 0.9375s offset).
+				 *
+				 * We accept any value — no sanity gate needed since
+				 * ext_sec is an infrastructure property, not derivable
+				 * from cycle/frame position alone. */
+				/* Push into tz ring and vote */
+				{
+					typeof(flex->rx.biw[pol]) *b = &flex->rx.biw[pol];
+					int ri;
+					b->tz_ring_zone[b->tz_ring_idx] = zone;
+					b->tz_ring_dst[b->tz_ring_idx] = (int)dst;
+					b->tz_ring_esec[b->tz_ring_idx] = esec;
+					b->tz_ring_idx = (b->tz_ring_idx + 1) % FLEX_VOTE_RING;
+					if (b->tz_ring_count < FLEX_VOTE_RING)
+						b->tz_ring_count++;
+					int agree = 0;
+					for (ri = 0; ri < b->tz_ring_count; ri++) {
+						if (b->tz_ring_zone[ri] == zone &&
+						    b->tz_ring_dst[ri] == (int)dst &&
+						    b->tz_ring_esec[ri] == esec)
+							agree++;
+					}
+					if (agree >= FLEX_VOTE_THRESHOLD) {
+						b->timezone_zone = zone;
+						b->timezone_offset_min = tz_min;
+						b->timezone_dst = (int)dst;
+						b->timezone_extsec = esec;
+						b->seen_timezone = 1;
+						LOGP_CHAN(DDSP, LOGL_NOTICE,
+							  "RX: flextime TZ confirmed (%d/%d agree): zone=%u (%s) DST=%u esec=%u\n",
+							  agree, b->tz_ring_count, zone,
+							  flex_tz_format(tz_min, tzbuf, sizeof(tzbuf)),
+							  dst, esec);
+						flextime_output(flex, pol);
+					}
+				}
+			} else if (a_type <= FLEX_BIW_SYSINFO_A_MSG_SSID) {
+				/* System Message types A=0000~0011.
+				 *
+				 * When BIW101 carries A=0000~0100, the frame layout
+				 * changes per the standard:
+				 *   - System message vectors (except Secure type) are
+				 *     placed at the END of the vector field
+				 *   - System message body words are in the message field
+				 *   - Normal pager addresses/vectors precede them
+				 *
+				 * The I-field (10 bits) is message-type-specific data.
+				 * For A=0000~0011 it typically contains the system
+				 * message word count or content identifier.
+				 *
+				 * Constraints:
+				 *   - "Tone-Only Addresses cannot be transmitted in
+				 *     Frames used for transmitting System Messages."
+				 *   - "The transmission of a System Message by BIW 101
+				 *     must be one time per each phase."
+				 *   - "Even when data is frequently displayed or updated,
+				 *     it can be transmitted within other Frames."
+				 *
+				 * A-type audience:
+				 *   0000 = all pagers in system
+				 *   0001 = home area pagers only
+				 *   0010 = roaming pagers only
+				 *   0011 = SSID-specific pagers
+				 *
+				 * Can also be transmitted via Operator Messaging Address
+				 * per the operator msg decode below. */
+				LOGP_CHAN(DDSP, LOGL_NOTICE,
+					  "RX: %dbps C%u/F%u phase=%c BIW SYSINFO %s I=0x%03X (I-field reserved, not used)"
+					  " (vectors at end of VF, body in MF)\n",
+					  bitrate,
+					  flex->rx.fiw_cycle, flex->rx.fiw_frame,
+					  phase_name,
+					  flex_biw_sysinfo_a_name(a_type),
+					  info);
+				flex->rx.biw[pol].sysmsg_a_type = (int)a_type;
+			} else if (a_type == FLEX_BIW_SYSINFO_A_CHAN_SETUP) {
+				/* Channel Set Up Instruction (A=0110).
+				 *
+				 * I-field layout (10 bits):
+				 *   I5-I0 (6 bits): Frame Offset F5-F0 (1-63)
+				 *     Tells roaming pagers which frame to monitor
+				 *     on the new channel after handoff.
+				 *   I7-I6 (2 bits): Max Carry On O1-O0 (0-3)
+				 *     Max frames a roaming pager may carry on
+				 *     decoding after its assigned frame.
+				 *   I8 (1 bit): N0 — NID System Message Bit
+				 *     1 = NID system message present in this frame.
+				 *   I9 (1 bit): B0 — System Message Bit
+				 *     1 = system message present in this frame.
+				 *
+				 * Example: frame_ofs=10 carry_on=2 nid=0 sysmsg=1
+				 *   → roaming pager should tune to frame 10 on new
+				 *     channel, may carry on 2 extra frames, and a
+				 *     system message is present in this frame. */
+				uint32_t frame_ofs = info & FLEX_BIW_SYSINFO_FRAME_OFS_MASK;
+				uint32_t carry_on  = (info >> FLEX_BIW_SYSINFO_CARRY_ON_SHIFT) & FLEX_BIW_SYSINFO_CARRY_ON_MASK;
+				int nid_bit = (info >> FLEX_BIW_SYSINFO_NID_BIT) & 1;
+				int sys_bit = (info >> FLEX_BIW_SYSINFO_SYSMSG_BIT) & 1;
+				LOGP_CHAN(DDSP, LOGL_NOTICE,
+					  "RX: %dbps C%u/F%u phase=%c BIW SYSINFO ChanSetup frame_ofs=%u carry_on=%u nid=%d sysmsg=%d\n",
+					  bitrate,
+					  flex->rx.fiw_cycle, flex->rx.fiw_frame,
+					  phase_name,
+					  frame_ofs, carry_on, nid_bit, sys_bit);
+			} else {
+				LOGP_CHAN(DDSP, LOGL_NOTICE,
+					  "RX: %dbps C%u/F%u phase=%c BIW SYSINFO %s info=0x%03X\n",
+					  bitrate,
+					  flex->rx.fiw_cycle, flex->rx.fiw_frame,
+					  phase_name,
+					  flex_biw_sysinfo_a_name(a_type),
+					  info);
+			}
+			break;
+		}
+		case FLEX_BIW_TYPE_SSID2: {
+			uint32_t tmf     = (bword >> FLEX_BIW_SSID2_TMF_SHIFT) & FLEX_BIW_SSID2_TMF_MASK;
+			uint32_t country = (bword >> FLEX_BIW_SSID2_COUNTRY_SHIFT) & FLEX_BIW_SSID2_COUNTRY_MASK;
+			const char *cname = flex_mcc_name(country);
+			LOGP_CHAN(DDSP, LOGL_NOTICE,
+				  "RX: %dbps C%u/F%u phase=%c BIW SSID2 CC=%u (%s) TMF=0x%X\n",
+				  bitrate,
+				  flex->rx.fiw_cycle, flex->rx.fiw_frame,
+				  phase_name, country,
+				  cname ? cname : "unknown",
+				  tmf);
+			flex->rx.biw[pol].country = country;
+			flex->rx.biw[pol].tmf = tmf;
+			flex->rx.biw[pol].seen_ssid2 = 1;
+			break;
+		}
+		default:
+			LOGP_CHAN(DDSP, LOGL_DEBUG,
+				  "RX: Phase %c BIW[%d] reserved type=%u data=0x%05X.\n",
+				  phase_name, bw, btype, bword);
+			break;
+		}
+	}
+}
+
+/* Decode one phase of a received frame.
+ * De-interleave blocks, BCH decode, parse BIW/addresses/vectors/messages.
+ * phaseptr points to 88 words of raw interleaved data. */
+static void flex_rx_decode_phase(flex_t *flex, flex_phase_data_t *ph, char phase_name)
+{
+	int pol = flex->rx.polarity;
+	int bitrate = flex->rx.sync_baud * (flex->rx.sync_levels == 4 ? 2 : 1);
+
+	/* Subframe store timeouts are now handled inline in the
+	 * subframe extraction logic below (per-store, not global scan). */
+
+	/* Expire stale reassembly slots at the start of each phase decode */
+	reasm_expire(flex);
+
+	/* Expire stale message history entries */
+	{
+		uint32_t current_abs = flex->rx.fiw_cycle * 128 + flex->rx.fiw_frame;
+		msg_history_expire(flex, current_abs);
+	}
+
+	/* Store reception context in the phase struct */
+	ph->rx_phase = phase_name - 'A';	/* 'A'→0, 'B'→1, 'C'→2, 'D'→3 */
+	ph->rx_cycle = flex->rx.fiw_cycle;
+	ph->rx_frame = flex->rx.fiw_frame;
+	ph->rx_baud = flex->rx.sync_baud;
+	ph->rx_levels = flex->rx.sync_levels;
+	ph->rx_polarity = flex->rx.polarity;
+
+	LOGP_CHAN(DDSP, LOGL_INFO, "RX: Decoding phase %c (C%u/F%u, %dbps/%dFSK, %d baud, %ux tx).\n",
+		  phase_name, flex->rx.fiw_cycle, flex->rx.fiw_frame,
+		  bitrate, flex->rx.sync_levels, flex->rx.sync_baud,
+		  flex->rx.fiw_num_transmissions);
+
+	flex_rx_correct_words(flex, ph, phase_name);
+
+	if (flex->rx.fiw_num_transmissions > 1 && !flex_rx_join_copies(flex, ph, phase_name))
+		return;
 
 	/* BIW1 (word 0) */
 	if (ph->status[0] == FLEX_WORD_UNCORRECTABLE ||
@@ -2665,414 +3086,7 @@ parse_phase:
 			return;
 		}
 
-		/* Parse BIW2/3/4 (words 1 through aoffset-1).
-		 *
-		 * BIW1 is always word 0.
-		 * Words 1..(aoffset-1) are BIW2/3/4, identified by
-		 * their type field (bits 4-6).  The transmission order
-		 * is not regulated — we dispatch on type, not position.
-		 *
-		 * BIW1 aoffset_raw (bits 8-9) = number of extra BIW words.
-		 * aoffset = aoffset_raw + 1 = first address word index.
-		 * So extra BIW words are at indices 1..(aoffset-1).
-		 *
-		 * This must happen BEFORE the voffset==aoffset idle check
-		 * because idle frames can still carry BIW date/time/SSID. */
-		flex->rx.biw[pol].sysmsg_a_type = -1; /* reset per frame */
-		{
-			int bw;
-			for (bw = 1; bw < aoffset && bw < FLEX_WORDS_PER_FRAME; bw++) {
-				uint32_t bword;
-				uint32_t btype;
-
-				if (ph->status[bw] == FLEX_WORD_UNCORRECTABLE ||
-				    ph->status[bw] == FLEX_WORD_NOT_RECEIVED) {
-					LOGP_CHAN(DDSP, LOGL_DEBUG,
-						  "RX: Phase %c BIW[%d] uncorrectable.\n",
-						  phase_name, bw);
-					continue;
-				}
-
-				bword = ph->words[bw];
-				btype = flex_biw_type(bword);
-
-				switch (btype) {
-				case FLEX_BIW_TYPE_SSID1: {
-					uint32_t cov = (bword >> FLEX_BIW_SSID1_COVERAGE_SHIFT) & FLEX_BIW_SSID1_COVERAGE_MASK;
-					uint32_t lid = (bword >> FLEX_BIW_SSID1_LOCALID_SHIFT) & FLEX_BIW_SSID1_LOCALID_MASK;
-					LOGP_CHAN(DDSP, LOGL_NOTICE,
-						  "RX: %dbps C%u/F%u phase=%c BIW SSID1 LID=%u CZ=%u\n",
-						  bitrate,
-						  flex->rx.fiw_cycle, flex->rx.fiw_frame,
-						  phase_name, lid, cov);
-					flex->rx.biw[pol].local_id = lid;
-					flex->rx.biw[pol].coverage = cov;
-					flex->rx.biw[pol].seen = 1;
-					break;
-				}
-				case FLEX_BIW_TYPE_DATE: {
-					uint32_t year_raw = (bword >> FLEX_BIW_DATE_YEAR_SHIFT) & FLEX_BIW_DATE_YEAR_MASK;
-					uint32_t day  = (bword >> FLEX_BIW_DATE_DAY_SHIFT) & FLEX_BIW_DATE_DAY_MASK;
-					uint32_t mon  = (bword >> FLEX_BIW_DATE_MONTH_SHIFT) & FLEX_BIW_DATE_MONTH_MASK;
-					int real;
-					if (flex->biw_retro_time) {
-						/* --retro-time: TX used calendar-equivalent
-						 * year in 1994-2025, decode as-is. */
-						real = (int)year_raw + FLEX_BIW_DATE_YEAR_BASE;
-					} else {
-						/* Per §2.5.1: year field is modulo arithmetic.
-						 * 0-31 → 1994-2025, 2026-2057, 2058-2089, etc.
-						 * Determine the correct 32-year era from system clock. */
-						time_t now_t = time(NULL);
-						struct tm now_tm;
-						gmtime_r(&now_t, &now_tm);
-						int sys_year = now_tm.tm_year + 1900;
-						int era = (sys_year - FLEX_BIW_DATE_YEAR_BASE) / FLEX_BIW_DATE_YEAR_WRAP;
-						real = FLEX_BIW_DATE_YEAR_BASE + era * FLEX_BIW_DATE_YEAR_WRAP + (int)year_raw;
-						/* If decoded year is >16 years from system year,
-						 * try adjacent era (handles wrap boundary) */
-						if (real - sys_year > 16)
-							real -= FLEX_BIW_DATE_YEAR_WRAP;
-						else if (sys_year - real > 16)
-							real += FLEX_BIW_DATE_YEAR_WRAP;
-					}
-					LOGP_CHAN(DDSP, LOGL_NOTICE,
-						  "RX: %dbps C%u/F%u phase=%c BIW DATE %04d-%02u-%02u\n",
-						  bitrate,
-						  flex->rx.fiw_cycle, flex->rx.fiw_frame,
-						  phase_name,
-						  real, mon, day);
-					/* Validate and vote before promoting */
-					if (!flextime_date_valid(real, mon, day)) {
-						LOGP_CHAN(DDSP, LOGL_NOTICE,
-							  "RX: BIW DATE invalid calendar: %04d-%02u-%02u, discarding\n",
-							  real, mon, day);
-						break;
-					}
-					{
-						/* Push into date ring */
-						typeof(flex->rx.biw[pol]) *b = &flex->rx.biw[pol];
-						int ri;
-						b->date_ring_year[b->date_ring_idx] = real;
-						b->date_ring_month[b->date_ring_idx] = mon;
-						b->date_ring_day[b->date_ring_idx] = day;
-						b->date_ring_idx = (b->date_ring_idx + 1) % FLEX_VOTE_RING;
-						if (b->date_ring_count < FLEX_VOTE_RING)
-							b->date_ring_count++;
-						/* Count agreeing entries */
-						int agree = 0;
-						for (ri = 0; ri < b->date_ring_count; ri++) {
-							if (flextime_dates_agree(real, mon, day,
-								b->date_ring_year[ri], b->date_ring_month[ri],
-								b->date_ring_day[ri]))
-								agree++;
-						}
-						if (agree >= FLEX_VOTE_THRESHOLD) {
-							b->date_year = real;
-							b->date_month = mon;
-							b->date_day = day;
-							b->seen_date = 1;
-							LOGP_CHAN(DDSP, LOGL_NOTICE,
-								  "RX: flextime DATE confirmed (%d/%d agree): %04d-%02u-%02u\n",
-								  agree, b->date_ring_count, real, mon, day);
-							flextime_output(flex, pol);
-						}
-					}
-					break;
-				}
-				case FLEX_BIW_TYPE_TIME: {
-					uint32_t hour = (bword >> FLEX_BIW_TIME_HOUR_SHIFT) & FLEX_BIW_TIME_HOUR_MASK;
-					uint32_t min  = (bword >> FLEX_BIW_TIME_MINUTE_SHIFT) & FLEX_BIW_TIME_MINUTE_MASK;
-					uint32_t sec  = (bword >> FLEX_BIW_TIME_SECOND_SHIFT) & FLEX_BIW_TIME_SECOND_MASK;
-					LOGP_CHAN(DDSP, LOGL_NOTICE,
-						  "RX: %dbps C%u/F%u phase=%c BIW TIME %02u:%02u:%04.1f\n",
-						  bitrate,
-						  flex->rx.fiw_cycle, flex->rx.fiw_frame,
-						  phase_name,
-						  hour, min, sec * FLEX_BIW_TIME_SECOND_STEP);
-					/* Range check */
-					if (hour > 23 || min > 59 || sec > 7) {
-						LOGP_CHAN(DDSP, LOGL_NOTICE,
-							  "RX: BIW TIME out of range: h=%u m=%u s=%u\n",
-							  hour, min, sec);
-						break;
-					}
-					/* FIW cross-check */
-					if (!flextime_fiw_validate(min, flex->rx.fiw_cycle, flex->rx.fiw_frame)) {
-						int fiw_sec = (int)(flex->rx.fiw_cycle * 240 + flex->rx.fiw_frame * 240 / 128);
-						LOGP_CHAN(DDSP, LOGL_NOTICE,
-							  "RX: BIW TIME FIW cross-check failed: BIW %02u:%02u vs FIW min %d\n",
-							  hour, min, fiw_sec / 60);
-						flex->rx.biw[pol].vote_time_count = 0;
-						break;
-					}
-					/* Forward-ticking check */
-					{
-						typeof(flex->rx.biw[pol]) *b = &flex->rx.biw[pol];
-						if (b->vote_time_count > 0) {
-							int prev = (int)(b->vote_time_hour * 60 + b->vote_time_min);
-							int curr = (int)(hour * 60 + min);
-							int delta = curr - prev;
-							if (delta < -720) delta += 1440;
-							if (delta < 0) {
-								LOGP_CHAN(DDSP, LOGL_NOTICE,
-									  "RX: BIW TIME went backward: %02u:%02u -> %02u:%02u\n",
-									  b->vote_time_hour, b->vote_time_min, hour, min);
-								b->vote_time_count = 0;
-							}
-						}
-						b->vote_time_hour = hour;
-						b->vote_time_min = min;
-						b->vote_time_sec = sec;
-						b->vote_time_count++;
-						if (b->vote_time_count >= FLEX_VOTE_THRESHOLD) {
-							b->time_hour = hour;
-							b->time_minute = min;
-							b->time_second = sec;
-							b->seen_time = 1;
-							/* Compute actual current time based on mode */
-							if (b->tmode_detected == 0) {
-								/* Standard: add frame*1.875s to BIW TIME */
-								double biw_sec = (double)min * 60.0 + (double)sec * 7.5;
-								double frame_ofs = (double)flex->rx.fiw_frame * 1.875;
-								double actual_sec = biw_sec + frame_ofs;
-								int act_min = (int)(actual_sec / 60.0);
-								double act_sec_fine = actual_sec - act_min * 60.0;
-								LOGP_CHAN(DDSP, LOGL_NOTICE,
-									  "RX: flextime TIME confirmed after %d votes: %02u:%02u:%04.1f (actual %02u:%02u:%04.1f, standard mode)\n",
-									  FLEX_VOTE_THRESHOLD, hour, min, sec * 7.5,
-									  hour, act_min, act_sec_fine);
-							} else {
-								/* Direct: BIW TIME is the actual time */
-								LOGP_CHAN(DDSP, LOGL_NOTICE,
-									  "RX: flextime TIME confirmed after %d votes: %02u:%02u:%04.1f (direct mode)\n",
-									  FLEX_VOTE_THRESHOLD, hour, min, sec * 7.5);
-							}
-							flextime_output(flex, pol);
-						}
-						/* Time mode detection: standard vs direct.
-						 * Standard: TIME is identical for all frames in a cycle.
-						 * Direct: second field changes every 4 frames.
-						 * With frame_diff >= 5, two observations are guaranteed
-						 * to be in different 4-frame groups, so in direct mode
-						 * the second field MUST differ.
-						 * Same TIME with >= 5 frame separation -> standard.
-						 * Different TIME with >= 5 frame separation -> direct.
-						 * Anchor only updates after a conclusive comparison
-						 * or on new cycle, so consecutive frames don't
-						 * overwrite it before the gap is reached. */
-						if (b->tmode_last_valid &&
-						    b->tmode_last_cycle == flex->rx.fiw_cycle) {
-							int fdiff = (int)flex->rx.fiw_frame - (int)b->tmode_last_frame;
-							if (fdiff < 0) fdiff = -fdiff;
-							if (fdiff >= 5) {
-								int same = (min == b->tmode_last_min &&
-									    sec == b->tmode_last_sec);
-								if (same) {
-									b->tmode_votes_std++;
-									b->tmode_votes_dir = 0;
-								} else {
-									b->tmode_votes_dir++;
-									b->tmode_votes_std = 0;
-								}
-								if (b->tmode_votes_std >= 3 && b->tmode_detected != 0) {
-									b->tmode_detected = 0;
-									LOGP_CHAN(DDSP, LOGL_NOTICE,
-										  "RX: flextime mode detected: STANDARD (Frame 0 time)\n");
-								}
-								if (b->tmode_votes_dir >= 3 && b->tmode_detected != 1) {
-									b->tmode_detected = 1;
-									LOGP_CHAN(DDSP, LOGL_NOTICE,
-										  "RX: flextime mode detected: DIRECT (current frame time)\n");
-								}
-								/* Update anchor after comparison */
-								b->tmode_last_min = min;
-								b->tmode_last_sec = sec;
-								b->tmode_last_frame = flex->rx.fiw_frame;
-							}
-						} else {
-							/* New cycle or first observation: set anchor */
-							b->tmode_last_min = min;
-							b->tmode_last_sec = sec;
-							b->tmode_last_frame = flex->rx.fiw_frame;
-							b->tmode_last_cycle = flex->rx.fiw_cycle;
-							b->tmode_last_valid = 1;
-						}
-					}
-					break;
-				}
-				case FLEX_BIW_TYPE_SYSINFO: {
-					uint32_t a_type = (bword >> FLEX_BIW_SYSINFO_A_SHIFT) & FLEX_BIW_SYSINFO_A_MASK;
-					uint32_t info   = (bword >> FLEX_BIW_SYSINFO_I_SHIFT) & FLEX_BIW_SYSINFO_I_MASK;
-					if (a_type == FLEX_BIW_SYSINFO_A_TIME ||
-					    a_type == FLEX_BIW_SYSINFO_A_TIME_ADD) {
-						/* Time-related: I field contains timezone,
-						 * DST flag, and extended seconds.
-						 * I4-I0: Z4-Z0 timezone zone code
-						 * I5:    L0 DST flag (0=DST, 1=standard)
-						 * I7-I9: S5-S3 extended seconds */
-						uint32_t zone = info & FLEX_BIW_SYSINFO_TZ_MASK;
-						uint32_t dst  = (info >> FLEX_BIW_SYSINFO_DST_SHIFT) & FLEX_BIW_SYSINFO_DST_MASK;
-						uint32_t esec = (info >> FLEX_BIW_SYSINFO_EXTSEC_SHIFT) & FLEX_BIW_SYSINFO_EXTSEC_MASK;
-						int tz_min = flex_tz_to_minutes(zone);
-						char tzbuf[20];
-						LOGP_CHAN(DDSP, LOGL_NOTICE,
-							  "RX: %dbps C%u/F%u phase=%c BIW SYSINFO A=%u timezone zone=%u (%s) DST=%u extsec=%u\n",
-							  bitrate,
-							  flex->rx.fiw_cycle, flex->rx.fiw_frame,
-							  phase_name, a_type, zone,
-							  flex_tz_format(tz_min, tzbuf, sizeof(tzbuf)),
-							  dst, esec);
-						/* ext_sec validity note:
-						 *
-						 * ext_sec encodes the fractional-second offset between
-						 * the frame grid and the clock reference at Frame 0.
-						 * It is constant across all frames in a cycle (it does
-						 * NOT vary per frame — the pager uses its own frame
-						 * counter for sub-second current-time derivation).
-						 *
-						 * For frame-grid-synchronized transmitters: ext_sec=0.
-						 * For infrastructure with clock/frame misalignment
-						 * (GPS startup delay, simulcast, mid-hour restart):
-						 * ext_sec may be 1-7 (each unit = 0.9375s offset).
-						 *
-						 * We accept any value — no sanity gate needed since
-						 * ext_sec is an infrastructure property, not derivable
-						 * from cycle/frame position alone. */
-						/* Push into tz ring and vote */
-						{
-							typeof(flex->rx.biw[pol]) *b = &flex->rx.biw[pol];
-							int ri;
-							b->tz_ring_zone[b->tz_ring_idx] = zone;
-							b->tz_ring_dst[b->tz_ring_idx] = (int)dst;
-							b->tz_ring_esec[b->tz_ring_idx] = esec;
-							b->tz_ring_idx = (b->tz_ring_idx + 1) % FLEX_VOTE_RING;
-							if (b->tz_ring_count < FLEX_VOTE_RING)
-								b->tz_ring_count++;
-							int agree = 0;
-							for (ri = 0; ri < b->tz_ring_count; ri++) {
-								if (b->tz_ring_zone[ri] == zone &&
-								    b->tz_ring_dst[ri] == (int)dst &&
-								    b->tz_ring_esec[ri] == esec)
-									agree++;
-							}
-							if (agree >= FLEX_VOTE_THRESHOLD) {
-								b->timezone_zone = zone;
-								b->timezone_offset_min = tz_min;
-								b->timezone_dst = (int)dst;
-								b->timezone_extsec = esec;
-								b->seen_timezone = 1;
-								LOGP_CHAN(DDSP, LOGL_NOTICE,
-									  "RX: flextime TZ confirmed (%d/%d agree): zone=%u (%s) DST=%u esec=%u\n",
-									  agree, b->tz_ring_count, zone,
-									  flex_tz_format(tz_min, tzbuf, sizeof(tzbuf)),
-									  dst, esec);
-								flextime_output(flex, pol);
-							}
-						}
-					} else if (a_type <= FLEX_BIW_SYSINFO_A_MSG_SSID) {
-						/* System Message types A=0000~0011.
-						 *
-						 * When BIW101 carries A=0000~0100, the frame layout
-						 * changes per the standard:
-						 *   - System message vectors (except Secure type) are
-						 *     placed at the END of the vector field
-						 *   - System message body words are in the message field
-						 *   - Normal pager addresses/vectors precede them
-						 *
-						 * The I-field (10 bits) is message-type-specific data.
-						 * For A=0000~0011 it typically contains the system
-						 * message word count or content identifier.
-						 *
-						 * Constraints:
-						 *   - "Tone-Only Addresses cannot be transmitted in
-						 *     Frames used for transmitting System Messages."
-						 *   - "The transmission of a System Message by BIW 101
-						 *     must be one time per each phase."
-						 *   - "Even when data is frequently displayed or updated,
-						 *     it can be transmitted within other Frames."
-						 *
-						 * A-type audience:
-						 *   0000 = all pagers in system
-						 *   0001 = home area pagers only
-						 *   0010 = roaming pagers only
-						 *   0011 = SSID-specific pagers
-						 *
-						 * Can also be transmitted via Operator Messaging Address
-						 * per the operator msg decode below. */
-						LOGP_CHAN(DDSP, LOGL_NOTICE,
-							  "RX: %dbps C%u/F%u phase=%c BIW SYSINFO %s I=0x%03X (I-field reserved, not used)"
-							  " (vectors at end of VF, body in MF)\n",
-							  bitrate,
-							  flex->rx.fiw_cycle, flex->rx.fiw_frame,
-							  phase_name,
-							  flex_biw_sysinfo_a_name(a_type),
-							  info);
-						flex->rx.biw[pol].sysmsg_a_type = (int)a_type;
-					} else if (a_type == FLEX_BIW_SYSINFO_A_CHAN_SETUP) {
-						/* Channel Set Up Instruction (A=0110).
-						 *
-						 * I-field layout (10 bits):
-						 *   I5-I0 (6 bits): Frame Offset F5-F0 (1-63)
-						 *     Tells roaming pagers which frame to monitor
-						 *     on the new channel after handoff.
-						 *   I7-I6 (2 bits): Max Carry On O1-O0 (0-3)
-						 *     Max frames a roaming pager may carry on
-						 *     decoding after its assigned frame.
-						 *   I8 (1 bit): N0 — NID System Message Bit
-						 *     1 = NID system message present in this frame.
-						 *   I9 (1 bit): B0 — System Message Bit
-						 *     1 = system message present in this frame.
-						 *
-						 * Example: frame_ofs=10 carry_on=2 nid=0 sysmsg=1
-						 *   → roaming pager should tune to frame 10 on new
-						 *     channel, may carry on 2 extra frames, and a
-						 *     system message is present in this frame. */
-						uint32_t frame_ofs = info & FLEX_BIW_SYSINFO_FRAME_OFS_MASK;
-						uint32_t carry_on  = (info >> FLEX_BIW_SYSINFO_CARRY_ON_SHIFT) & FLEX_BIW_SYSINFO_CARRY_ON_MASK;
-						int nid_bit = (info >> FLEX_BIW_SYSINFO_NID_BIT) & 1;
-						int sys_bit = (info >> FLEX_BIW_SYSINFO_SYSMSG_BIT) & 1;
-						LOGP_CHAN(DDSP, LOGL_NOTICE,
-							  "RX: %dbps C%u/F%u phase=%c BIW SYSINFO ChanSetup frame_ofs=%u carry_on=%u nid=%d sysmsg=%d\n",
-							  bitrate,
-							  flex->rx.fiw_cycle, flex->rx.fiw_frame,
-							  phase_name,
-							  frame_ofs, carry_on, nid_bit, sys_bit);
-					} else {
-						LOGP_CHAN(DDSP, LOGL_NOTICE,
-							  "RX: %dbps C%u/F%u phase=%c BIW SYSINFO %s info=0x%03X\n",
-							  bitrate,
-							  flex->rx.fiw_cycle, flex->rx.fiw_frame,
-							  phase_name,
-							  flex_biw_sysinfo_a_name(a_type),
-							  info);
-					}
-					break;
-				}
-				case FLEX_BIW_TYPE_SSID2: {
-					uint32_t tmf     = (bword >> FLEX_BIW_SSID2_TMF_SHIFT) & FLEX_BIW_SSID2_TMF_MASK;
-					uint32_t country = (bword >> FLEX_BIW_SSID2_COUNTRY_SHIFT) & FLEX_BIW_SSID2_COUNTRY_MASK;
-					const char *cname = flex_mcc_name(country);
-					LOGP_CHAN(DDSP, LOGL_NOTICE,
-						  "RX: %dbps C%u/F%u phase=%c BIW SSID2 CC=%u (%s) TMF=0x%X\n",
-						  bitrate,
-						  flex->rx.fiw_cycle, flex->rx.fiw_frame,
-						  phase_name, country,
-						  cname ? cname : "unknown",
-						  tmf);
-					flex->rx.biw[pol].country = country;
-					flex->rx.biw[pol].tmf = tmf;
-					flex->rx.biw[pol].seen_ssid2 = 1;
-					break;
-				}
-				default:
-					LOGP_CHAN(DDSP, LOGL_DEBUG,
-						  "RX: Phase %c BIW[%d] reserved type=%u data=0x%05X.\n",
-						  phase_name, bw, btype, bword);
-					break;
-				}
-			}
-		}
+		flex_rx_decode_biws(flex, ph, phase_name, aoffset);
 
 		/* No addresses if voffset == aoffset (idle frame with BIW only).
 		 * BIW2/3/4 have already been parsed above, so date/time/SSID
