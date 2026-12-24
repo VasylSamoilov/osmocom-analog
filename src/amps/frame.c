@@ -34,6 +34,7 @@
 #include "dsp.h"
 #include "frame.h"
 #include "main.h"
+#include "amps_control.h"
 
 /* uncomment this to debug bits */
 //#define BIT_DEBUGGING
@@ -3571,6 +3572,44 @@ decode:
  * main loop's blocks on top) */
 #define RVC_NEXT_WORD_MAX	0.25
 
+/* the orders whose confirmation is only an order code; the others are told where they are handled */
+static void rvc_order_confirmed(amps_t *amps, int order, int ordq, int msg_type)
+{
+	const transaction_t *trans = amps->trans_list;
+	const char *name = NULL;
+	int value = -1;
+
+	switch (order) {
+	case 5:
+		name = "mwi";
+		value = msg_type;
+		break;
+	case 7:
+		name = "audit";
+		break;
+	case 11:
+		name = "power";
+		value = ordq;
+		break;
+	case 15:
+		if (ordq == 0)
+			name = "parameter_update";
+		break;
+	case 18:
+		name = "flash";
+		break;
+	case 22:
+		name = "disable_dtmf";
+		break;
+	}
+	if (!trans || !name)
+		return;
+	if (value >= 0)
+		amps_control_confirmed(trans->min1, trans->min2, name, "%d", value);
+	else
+		amps_control_confirmed(trans->min1, trans->min2, name, "%s", "");
+}
+
 static int amps_decode_word_recc(amps_t *amps, uint64_t word, int first)
 {
 	struct def_word *w = NULL;
@@ -3915,6 +3954,7 @@ static int amps_decode_word_recc(amps_t *amps, uint64_t word, int first)
 
 	/* RVC Extraction: Any Order Confirmation */
 	if (w == &order_confirmation_rvc_word) {
+		rvc_order_confirmed(amps, frame->ie[AMPS_IE_ORDER], frame->ie[AMPS_IE_ORDQ], frame->ie[AMPS_IE_LOCAL_MSG_TYPE]);
 		/* Order 26 = PCI Report */
 		if (frame->ie[AMPS_IE_ORDER] == 26) {
 			amps_rx_pci_report(amps, frame->ie[AMPS_IE_MSPC], frame->ie[AMPS_IE_MSCAP]);

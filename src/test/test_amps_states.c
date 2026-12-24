@@ -1678,6 +1678,22 @@ static void test_control_socket(void)
 	   && cc->si.acc_attempt.maxsztr_pgr == 10 && cc->si.acc_type.bscap == 1, "changed, the others stay");
 	CHECK(REFUSED(ask("{\"op\":\"set\",\"addr\":\"amps/overhead.sdcc1\",\"value\":4}"), "ERANGE") && cc->si.filler.sdcc1 == 0, "out of range: refused");
 
+	/* the answers of phones */
+	ask("{\"op\":\"subscribe\",\"addr\":\"amps\",\"every\":1000}");
+	{
+		uint32_t min1;
+		uint16_t min2;
+		const char *got;
+
+		amps_number2min(NUMBER, &min1, &min2);
+		amps_rx_recc(cc, 1, 0, 0, 0x12345678, min1, min2, 3, 0, 5, NULL, 0, 0, 0, 0);
+		CHECK(strstr(ask("{\"op\":\"hello\"}"), "\"values\":{\"from\":\"" NUMBER "\",\"order\":\"mwi\",\"value\":\"3\"}"), "an idle phone confirms message waiting");
+		setup(TRANS_CALL_MAINTENANCE_SEND);
+		transaction_timeout(trans);
+		got = ask("{\"op\":\"hello\"}");
+		CHECK(strstr(got, "\"amps.failed\"") && strstr(got, "\"order\":\"maintenance\""), "no answer to maintenance");
+	}
+
 	close(control_fd);
 	amps_control_remove();
 	control_stop();

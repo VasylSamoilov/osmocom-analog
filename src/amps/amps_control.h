@@ -25,4 +25,9 @@ int apply_overhead_runtime(const char *which, const struct overhead_override *ov
 int amps_control_add(const char *network);
 void amps_control_remove(void);
 
+/* Events: a phone has confirmed an order, or has not in time. order: the name of the action;
+ * value: what came with the answer, or why it failed */
+void amps_control_confirmed(uint32_t min1, uint16_t min2, const char *order, const char *format, ...) __attribute__((format(printf, 4, 5)));
+void amps_control_failed(uint32_t min1, uint16_t min2, const char *order, const char *why);
+
 #endif /* AMPS_CONTROL_H */

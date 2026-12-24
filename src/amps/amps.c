@@ -58,6 +58,7 @@
 #include "stations.h"
 #include "esn.h"
 #include "main.h"
+#include "amps_control.h"
 
 /* Uncomment this to test SAT via loopback */
 //#define DEBUG_VC
@@ -1746,6 +1747,7 @@ void amps_rx_signaling_tone(amps_t *amps, int tone, double quality)
 		if (tone) {
 			osmo_timer_del(&trans->timer);
 			LOGP_CHAN(DAMPS, LOGL_INFO, "Maintenance order confirmed by ST: the phone waits for its user's answer\n");
+			amps_control_confirmed(trans->min1, trans->min2, "maintenance", "%s", "");
 			trans->maintenance = 1;
 			trans_new_state(trans, TRANS_CALL_MT_ANSWER_WAIT);
 			osmo_timer_schedule(&trans->timer, ANSWER_TO);
@@ -1766,6 +1768,7 @@ void amps_rx_signaling_tone(amps_t *amps, int tone, double quality)
 			osmo_timer_del(&trans->timer);
 			LOGP_CHAN(DAMPS, LOGL_NOTICE, "*** Silent Page SUCCESS: Mobile '%s' confirmed operational (ST received) ***\n",
 				amps_min2number(trans->min1, trans->min2));
+			amps_control_confirmed(trans->min1, trans->min2, "silent_page", "%s", "");
 			LOGP_CHAN(DAMPS, LOGL_INFO, "Silent Page: sending Release to terminate test\n");
 			/* Send Release order to cleanly terminate */
 			trans->chan = 0;
@@ -1794,6 +1797,7 @@ void amps_rx_signaling_tone(amps_t *amps, int tone, double quality)
 			
 			osmo_timer_del(&trans->timer);
 			LOGP_CHAN(DAMPS, LOGL_NOTICE, ">>> Handoff Step 3: ST confirmed, moving to channel %d\n", new_channel);
+			amps_control_confirmed(trans->min1, trans->min2, "handoff", "%d", new_channel);
 			
 			/* Find the target voice channel (it's already BUSY, so search by number) */
 			for (sender = sender_head; sender; sender = sender->next) {
@@ -2425,12 +2429,17 @@ reject:
 		/* Audit Order Confirmation - mobile confirms it's still present */
 		LOGP_CHAN(DAMPS, LOGL_INFO, "%s from %s (ESN = %s)\n",
 			amps_table4_name(msg_type, ordq, order), callerid, esn_to_string(esn));
+		amps_control_confirmed(min1, min2, "audit", "ESN %s", esn_to_string(esn));
 	} else
 	if ((order == 5 && ordq == 0) || (order == 1 && ordq == 1 && msg_type == 0)) {
 		/* an idle phone confirms Message Waiting / Abbreviated Alert of the FOCC through system
 		 * access (553-A 2.6.2.3, PDF p.59 [43]); the confirmation carries the order's fields */
 		LOGP_CHAN(DAMPS, LOGL_INFO, "%s confirmed by %s (ESN = %s)\n",
 			(order == 5) ? "Message Waiting" : "Abbreviated Alert", callerid, esn_to_string(esn));
+		if (order == 5)
+			amps_control_confirmed(min1, min2, "mwi", "%d", msg_type);
+		else
+			amps_control_confirmed(min1, min2, "abbreviated_alert", "ESN %s", esn_to_string(esn));
 	} else
 	if (order == 26 && ordq == 4 && msg_type == 0) {
 		/* 11010 / 100 / 00000 (Table 3.7.1-1, PDF p.109 [93]): the confirmation of our Protocol
@@ -2439,6 +2448,7 @@ reject:
 		 * for 5 s, 2.6.3.8, then goes back to idle: nothing else needed.) */
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Protocol Capability Indicator (confirmation or registration) from %s: %s (ESN = %s)\n",
 			callerid, amps_mpci(mpci), esn_to_string(esn));
+		amps_control_confirmed(min1, min2, "capability", "%s", amps_mpci(mpci));
 	} else
 		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Unsupported RECC messages: ORDER: %d ORDQ: %d MSG TYPE: %d (See Table 4 of specs.)\n", order, ordq, msg_type);
 }
@@ -5429,6 +5439,7 @@ void amps_rx_pci_report(amps_t *amps, uint8_t mspc, uint8_t mscap)
 	/* Log the capabilities - this is informational only */
 	LOGP_CHAN(DAMPS, LOGL_INFO, "PCI Report from %s: MSPC=%d (%s), MSCAP=%d (%s)\n",
 		callerid, mspc, ie_mspc(mspc), mscap, ie_mscap(mscap));
+	amps_control_confirmed(trans->min1, trans->min2, "capability", "MSPC %d MSCAP %d", mspc, mscap);
 
 	/* No state change needed - we're already in TRANS_CALL */
 }
@@ -5518,6 +5529,7 @@ void amps_rx_esn_response(amps_t *amps, uint32_t esn)
 		esn_to_string(esn), mfr_rx, serial_rx);
 	LOGP_CHAN(DAMPS, LOGL_INFO, "  Stored ESN:   %s (MFR=0x%02x, Serial=%d)\n",
 		esn_to_string(trans->esn), mfr_stored, serial_stored);
+	amps_control_confirmed(trans->min1, trans->min2, "serial_number", "ESN %s", esn_to_string(esn));
 
 	/* Compare ESNs - but only if we have a stored ESN to compare against
 	 * For MT calls (paging), trans->esn is 0 because phone doesn't send ESN in page response
@@ -5680,6 +5692,7 @@ void transaction_timeout(void *data)
 			break;
 		}
 		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Maintenance order not confirmed (no signaling tone): back to the call\n");
+		amps_control_failed(trans->min1, trans->min2, "maintenance", "no signaling tone");
 		trans_new_state(trans, TRANS_CALL);
 		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
 		break;
@@ -5715,6 +5728,7 @@ void transaction_timeout(void *data)
 		if (trans->page_retry++ == PAGE_TRIES) {
 			LOGP_CHAN(DAMPS, LOGL_NOTICE, "*** Silent Page FAILED: Mobile '%s' did not respond to page ***\n",
 				amps_min2number(trans->min1, trans->min2));
+			amps_control_failed(trans->min1, trans->min2, "silent_page", "no answer to the page");
 			destroy_transaction(trans);
 			amps_go_idle(amps);
 		} else {
@@ -5725,6 +5739,7 @@ void transaction_timeout(void *data)
 	case TRANS_SILENT_PAGE_ASSIGN_CONFIRM:
 		LOGP_CHAN(DAMPS, LOGL_NOTICE, "*** Silent Page FAILED: Mobile '%s' did not confirm SAT ***\n",
 			amps_min2number(trans->min1, trans->min2));
+		amps_control_failed(trans->min1, trans->min2, "silent_page", "not heard on the voice channel");
 		destroy_transaction(trans);
 		amps_go_idle(amps);
 		break;
@@ -5735,6 +5750,7 @@ void transaction_timeout(void *data)
 		 */
 		LOGP_CHAN(DAMPS, LOGL_NOTICE, "*** Silent Page FAILED: Mobile '%s' did not confirm Maintenance (no ST) ***\n",
 			amps_min2number(trans->min1, trans->min2));
+		amps_control_failed(trans->min1, trans->min2, "silent_page", "no signaling tone");
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Silent Page: sending Release to terminate\n");
 		/* Send Release order to cleanly terminate */
 		trans->chan = 0;
@@ -5754,6 +5770,7 @@ void transaction_timeout(void *data)
 			int target_channel = trans->handoff_channel;
 			
 			LOGP_CHAN(DAMPS, LOGL_ERROR, "Handoff FAILED: Mobile did not confirm (no ST within 3s)\n");
+			amps_control_failed(trans->min1, trans->min2, "handoff", "no signaling tone");
 			
 			/* Release the target channel that we prepared */
 			if (target_channel > 0) {

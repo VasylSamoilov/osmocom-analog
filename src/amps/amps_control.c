@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <stdarg.h>
 #include <stdbool.h>
 #include <string.h>
 #include <errno.h>
@@ -413,10 +414,39 @@ static const control_action_t test_actions[] = {
 	{ .name = NULL }
 };
 
+typedef struct answer {
+	const char	*from;
+	const char	*order;
+	char		value[80];
+} answer_t;
+
+#define FIELD(member, field_type, field_help) \
+	{ .name = #member, .type = field_type, .offset = offsetof(answer_t, member), .help = field_help }
+
+static const control_field_t confirmed_fields[] = {
+	FIELD(from, CONTROL_TEXT, "the phone"),
+	FIELD(order, CONTROL_TEXT, "name of the action"),
+	FIELD(value, CONTROL_STRING, "what the phone has told with it"),
+	{ .name = NULL }
+};
+
+static const control_field_t failed_fields[] = {
+	FIELD(from, CONTROL_TEXT, "the phone"),
+	FIELD(order, CONTROL_TEXT, "name of the action"),
+	FIELD(value, CONTROL_STRING, "why"),
+	{ .name = NULL }
+};
+
+static const control_event_t order_events[] = {
+	{ .name = "confirmed", .help = "a phone has answered an order; not all orders have an answer", .fields = confirmed_fields },
+	{ .name = "failed", .help = "no answer in time to maintenance, handoff or silent_page", .fields = failed_fields },
+	{ .name = NULL }
+};
+
 static char network_path[16], mwi_path[32], overhead_path[32], test_path[32];
 
 static const control_component_t components[] = {
-	{ .path = network_path, .help = "the network: orders to a phone", .actions = order_actions },
+	{ .path = network_path, .help = "the network: orders to a phone", .actions = order_actions, .events = order_events },
 	{ .path = mwi_path, .help = "message waiting", .actions = mwi_actions },
 	{ .path = overhead_path, .help = "what every phone hears on the control channels", .settings = overhead_settings,
 	  .cfg_size = sizeof(struct overhead_override), .get_cfg = overhead_get, .apply = overhead_apply },
@@ -424,6 +454,25 @@ static const control_component_t components[] = {
 };
 
 #define COMPONENTS	((int)(sizeof(components) / sizeof(components[0])))
+
+void amps_control_confirmed(uint32_t min1, uint16_t min2, const char *order, const char *format, ...)
+{
+	answer_t answer = { .from = amps_min2number(min1, min2), .order = order };
+	va_list args;
+
+	va_start(args, format);
+	vsnprintf(answer.value, sizeof(answer.value), format, args);
+	va_end(args);
+	control_event(&components[0], "confirmed", &answer);
+}
+
+void amps_control_failed(uint32_t min1, uint16_t min2, const char *order, const char *why)
+{
+	answer_t answer = { .from = amps_min2number(min1, min2), .order = order };
+
+	snprintf(answer.value, sizeof(answer.value), "%s", why);
+	control_event(&components[0], "failed", &answer);
+}
 
 int amps_control_add(const char *network)
 {
