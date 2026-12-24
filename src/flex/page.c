@@ -349,7 +349,7 @@ static int parse_capcode_string(const char *str, capcode_parsed_t *out)
 
 						/* Digits before collapse = frame */
 						if (remaining > 1) {
-							char frame_buf[8];
+							char frame_buf[16];
 							int flen = remaining - 1;
 							memcpy(frame_buf, prefix + pi, flen);
 							frame_buf[flen] = '\0';
