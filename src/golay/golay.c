@@ -3046,6 +3046,20 @@ static int queue_batch_group(gsc_t *gsc, gsc_msg_t *msgs, int count, gsc_msg_t *
 			continue;
 		}
 
+		/* Encode address */
+		rc = encode_address(cur->address, &preamble, &word1, &word2);
+		if (rc < 0) {
+			LOGP(DGOLAY, LOGL_ERROR, "Failed to encode address '%s' in batch, skipping.\n", cur->address);
+			continue;
+		}
+
+		/* Function of the address number */
+		function = address_function(cur->address);
+		if (function < 0) {
+			LOGP(DGOLAY, LOGL_NOTICE, "Illegal address number in batch address '%s'.\n", cur->address);
+			continue;
+		}
+
 		/* where this message starts, to take it back if it does not fit */
 		mark = gsc->bit_num;
 		mark_slots = slots_used;
@@ -3070,20 +3084,6 @@ static int queue_batch_group(gsc_t *gsc, gsc_msg_t *msgs, int count, gsc_msg_t *
 			golay ^= 0x7fffff;
 			queue_bit(gsc, (golay & 1) ^ 1);
 			queue_dup(gsc, golay, 23);
-		}
-
-		/* Encode address */
-		rc = encode_address(cur->address, &preamble, &word1, &word2);
-		if (rc < 0) {
-			LOGP(DGOLAY, LOGL_ERROR, "Failed to encode address '%s' in batch, skipping.\n", cur->address);
-			continue;
-		}
-
-		/* Function of the address number */
-		function = address_function(cur->address);
-		if (function < 0) {
-			LOGP(DGOLAY, LOGL_NOTICE, "Illegal address number in batch address '%s'.\n", cur->address);
-			continue;
 		}
 
 		LOGP(DGOLAY, LOGL_DEBUG, "Encoding batch address %d/%d: '%s' type=%d.\n", msg_index + 1, count, cur->address, cur->type);
