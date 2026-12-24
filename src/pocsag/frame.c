@@ -1502,55 +1502,22 @@ int64_t get_codeword(pocsag_t *pocsag)
 	return word;
 }
 
-/* end: how the message ended (SDRangel's end reasons): "idle" or "address"
- * (the codeword after it), "uncorrectable" or "noise" (a codeword not
- * decoded), "batch" (the transmission ended at the end of a whole batch),
- * "cut" (the signal ended in the batch), "too long" */
-static void done_rx_msg(pocsag_t *pocsag, const char *end)
+/* A reading of the received bits: alphanumeric, numeric or Skyper */
+struct rx_candidate {
+	const char *label;
+	const char *data;
+	const uint8_t *status; /* per-char correction status, or NULL */
+	int len;
+	int score;
+};
+
+/* Rate the readings of the message received and log them, the best first.
+ * Returns the number of the printable ones. */
+static int rate_rx_msg(pocsag_t *pocsag, struct rx_candidate cand[3])
 {
 	const char *text;
 	int sa, sn, ss;
 	int raw_bytes;
-
-	pocsag->rx_msg_bad_run = 0;
-	if (!pocsag->rx_msg_valid)
-		return;
-
-	pocsag->rx_msg_valid = 0;
-
-	/* Compute sliding BER */
-	double ber = 0.0;
-	{
-		int total_errors = 0, total_bits = 0, i;
-		for (i = 0; i < pocsag->rx_ber.count; i++) {
-			total_errors += pocsag->rx_ber.errors[i];
-			total_bits += pocsag->rx_ber.total[i];
-		}
-		if (total_bits > 0)
-			ber = (double)total_errors / (double)total_bits;
-	}
-
-	/* Detect message type based on content scoring */
-	pocsag->rx_msg_type = detect_msg_type(pocsag);
-
-	/* Log message header with correction stats and BER */
-	LOGP_CHAN(DPOCSAG, LOGL_INFO, "Received message from RIC '%d' / function '%s' / type '%s'"
-		  " / %d baud / %s polarity"
-		  " (%d codewords, %d corrected, %d uncorrectable, BER %.1e, end %s)\n",
-		  pocsag->rx_msg_ric, pocsag_function_name[pocsag->rx_msg_function],
-		  pocsag_msg_type_name(pocsag->rx_msg_type),
-		  pocsag->rx_baud_locked,
-		  (pocsag->rx_polarity_locked < 0) ? "normal" : "inverted",
-		  pocsag->rx_msg_codewords, pocsag->rx_msg_corrected,
-		  pocsag->rx_msg_uncorrectable, ber, end);
-
-	if (pocsag->rx_msg_type == POCSAG_MSG_TYPE_TONE) {
-		pocsag->afc_decoded = 1;	/* confirms the AFC's reception */
-		pocsag_msg_receive(pocsag->sender.kanal, pocsag->rx_msg_ric,
-				   pocsag->rx_msg_function, pocsag->rx_msg_type,
-				   pocsag->rx_baud_locked, pocsag->rx_polarity_locked, NULL);
-		return;
-	}
 
 	/* Derive Skyper (ROT-1) from alpha buffer */
 	decode_skyper(pocsag);
@@ -1569,13 +1536,6 @@ static void done_rx_msg(pocsag_t *pocsag, const char *end)
 	int skyper_printable = is_printable(pocsag->rx_msg_data_skyper, pocsag->rx_msg_data_length_skyper);
 
 	/* Build an ordered list of candidates by score */
-	struct {
-		const char *label;
-		const char *data;
-		const uint8_t *status; /* per-char correction status, or NULL */
-		int len;
-		int score;
-	} cand[3];
 	int ncand = 0;
 
 	if (alpha_printable) {
@@ -1607,7 +1567,7 @@ static void done_rx_msg(pocsag_t *pocsag, const char *end)
 	{
 		int i, j;
 		for (i = 1; i < ncand; i++) {
-			typeof(cand[0]) tmp = cand[i];
+			struct rx_candidate tmp = cand[i];
 			j = i - 1;
 			while (j >= 0 && cand[j].score < tmp.score) {
 				cand[j + 1] = cand[j];
@@ -1651,147 +1611,243 @@ static void done_rx_msg(pocsag_t *pocsag, const char *end)
 		}
 	}
 
-	/* Send the highest-scoring printable candidate to upper layer */
-	if (ncand > 0) {
-		pocsag->afc_decoded = 1;	/* a copy decoded confirms the AFC's reception */
-		/*
-		 * RX dedup: check message history for retransmission.
-		 * If a matching (ric, function) message with the same codeword count
-		 * exists within the dedup window, attempt codeword-level recovery
-		 * and suppress duplicate delivery.
-		 */
-		int is_duplicate = 0;
-		if (pocsag->rx_dedup_window > 0.0 && pocsag->rx_msg_cw_count > 0) {
-			struct timeval tv;
-			double now;
-			int h;
+	return ncand;
+}
 
-			osmo_gettimeofday(&tv, NULL);
-			now = (double)tv.tv_sec + tv.tv_usec / 1e6;
+enum rx_repeat {
+	RX_REPEAT_NONE,		/* a new message */
+	RX_REPEAT_DUPLICATE,	/* a repeat without anything new */
+	RX_REPEAT_BETTER,	/* a repeat with codewords the copies before lacked */
+	RX_REPEAT_MERGED,	/* the same, with codewords taken from the copies before */
+};
 
-			for (h = 0; h < POCSAG_RX_HISTORY_MAX; h++) {
-				struct pocsag_rx_history_entry *he = &pocsag->rx_history[h];
-				int same = 1, k;
-				if (!he->active)
-					continue;
-				if (now - he->timestamp > pocsag->rx_dedup_window)
-					continue;
-				if (he->ric != pocsag->rx_msg_ric || he->function != pocsag->rx_msg_function)
-					continue;
-				if (he->baudrate != pocsag->rx_baud_locked || he->polarity != pocsag->rx_polarity_locked)
-					continue;
-				if (he->codeword_count != pocsag->rx_msg_cw_count)
-					continue;
-				/* Another message of the same length: a codeword received in both
-				 * copies differs */
-				for (k = 0; same && k < pocsag->rx_msg_cw_count; k++) {
-					if (pocsag->rx_msg_cw_status[k] >= 0 && he->cw_status[k] >= 0 &&
-					    pocsag->rx_msg_cw_buf[k] != he->codewords[k])
-						same = 0;
-				}
-				if (!same)
-					continue;
+/* Compare the message received with the history: a repeat has the same
+ * address and the same codewords, as far as both copies have them. A new
+ * message is stored. */
+static enum rx_repeat dedup_rx_msg(pocsag_t *pocsag)
+{
+	struct timeval tv;
+	double now;
+	int h;
 
-				/* Match found — attempt codeword-level recovery */
-				int recovered = 0;
-				for (k = 0; k < pocsag->rx_msg_cw_count; k++) {
-					if (pocsag->rx_msg_cw_status[k] == -1 && he->cw_status[k] >= 0) {
-						/* Current copy uncorrectable, history copy good — recover */
-						pocsag->rx_msg_cw_buf[k] = he->codewords[k];
-						pocsag->rx_msg_cw_status[k] = he->cw_status[k];
-						recovered++;
-					}
-					if (he->cw_status[k] == -1 && pocsag->rx_msg_cw_status[k] >= 0) {
-						/* History copy uncorrectable, current copy good — update history */
-						he->codewords[k] = pocsag->rx_msg_cw_buf[k];
-						he->cw_status[k] = pocsag->rx_msg_cw_status[k];
-					}
-				}
-				/* Update history timestamp to latest reception */
-				he->timestamp = now;
+	osmo_gettimeofday(&tv, NULL);
+	now = (double)tv.tv_sec + tv.tv_usec / 1e6;
 
-				if (recovered)
-					LOGP_CHAN(DPOCSAG, LOGL_INFO, "Retransmission dedup: recovered %d codeword(s) from previous copy (%d baud, %s).\n",
-						  recovered, pocsag->rx_baud_locked,
-						  (pocsag->rx_polarity_locked < 0) ? "normal" : "inverted");
-				else
-					LOGP_CHAN(DPOCSAG, LOGL_INFO, "Retransmission dedup: duplicate suppressed (RIC %d%s, %d baud, %s).\n",
-						  pocsag->rx_msg_ric, pocsag_function_name[pocsag->rx_msg_function],
-						  pocsag->rx_baud_locked,
-						  (pocsag->rx_polarity_locked < 0) ? "normal" : "inverted");
-				is_duplicate = 1;
-				break;
+	for (h = 0; h < POCSAG_RX_HISTORY_MAX; h++) {
+		struct pocsag_rx_history_entry *he = &pocsag->rx_history[h];
+		int same = 1, k;
+		if (!he->active)
+			continue;
+		if (now - he->timestamp > pocsag->rx_dedup_window)
+			continue;
+		if (he->ric != pocsag->rx_msg_ric || he->function != pocsag->rx_msg_function)
+			continue;
+		if (he->baudrate != pocsag->rx_baud_locked || he->polarity != pocsag->rx_polarity_locked)
+			continue;
+		if (he->codeword_count != pocsag->rx_msg_cw_count)
+			continue;
+		/* Another message of the same length: a codeword received in both
+		 * copies differs */
+		for (k = 0; same && k < pocsag->rx_msg_cw_count; k++) {
+			if (pocsag->rx_msg_cw_status[k] >= 0 && he->cw_status[k] >= 0 &&
+			    pocsag->rx_msg_cw_buf[k] != he->codewords[k])
+				same = 0;
+		}
+		if (!same)
+			continue;
+
+		/* Match found: each copy fills in the codewords the other lacks */
+		int recovered = 0, completed = 0;
+		for (k = 0; k < pocsag->rx_msg_cw_count; k++) {
+			if (pocsag->rx_msg_cw_status[k] == -1 && he->cw_status[k] >= 0) {
+				/* Only the copy before has it */
+				pocsag->rx_msg_cw_buf[k] = he->codewords[k];
+				pocsag->rx_msg_cw_status[k] = he->cw_status[k];
+				recovered++;
 			}
-
-			/* Store a new message in history.  As a pager, the receiver keeps
-			 * the last POCSAG_RX_HISTORY_BACKLOG messages of each pager (RIC,
-			 * function, speed, polarity): the oldest of its own is replaced
-			 * when it has as many, else a free entry, else the oldest of all */
-			if (!is_duplicate) {
-				int best = -1, own = 0, own_oldest = -1;
-				double oldest = 1e18, own_oldest_time = 1e18;
-				for (h = 0; h < POCSAG_RX_HISTORY_MAX; h++) {
-					struct pocsag_rx_history_entry *he = &pocsag->rx_history[h];
-					if (he->active && he->ric == pocsag->rx_msg_ric &&
-					    he->function == pocsag->rx_msg_function &&
-					    he->baudrate == pocsag->rx_baud_locked &&
-					    he->polarity == pocsag->rx_polarity_locked) {
-						own++;
-						if (he->timestamp < own_oldest_time) {
-							own_oldest_time = he->timestamp;
-							own_oldest = h;
-						}
-					}
-				}
-				if (own >= POCSAG_RX_HISTORY_BACKLOG)
-					best = own_oldest;
-				for (h = 0; best < 0 && h < POCSAG_RX_HISTORY_MAX; h++) {
-					if (!pocsag->rx_history[h].active)
-						best = h;
-				}
-				for (h = 0; best < 0 && h < POCSAG_RX_HISTORY_MAX; h++) {
-					if (pocsag->rx_history[h].timestamp < oldest)
-						oldest = pocsag->rx_history[h].timestamp;
-				}
-				for (h = 0; best < 0 && h < POCSAG_RX_HISTORY_MAX; h++) {
-					if (pocsag->rx_history[h].timestamp == oldest)
-						best = h;
-				}
-				if (best >= 0) {
-					struct pocsag_rx_history_entry *he = &pocsag->rx_history[best];
-					he->ric = pocsag->rx_msg_ric;
-					he->function = pocsag->rx_msg_function;
-					he->msg_type = pocsag->rx_msg_type;
-					he->baudrate = pocsag->rx_baud_locked;
-					he->polarity = pocsag->rx_polarity_locked;
-					he->codeword_count = pocsag->rx_msg_cw_count;
-					memcpy(he->codewords, pocsag->rx_msg_cw_buf,
-					       pocsag->rx_msg_cw_count * sizeof(uint32_t));
-					memcpy(he->cw_status, pocsag->rx_msg_cw_status,
-					       pocsag->rx_msg_cw_count * sizeof(int8_t));
-					he->timestamp = now;
-					he->active = 1;
-				}
+			if (he->cw_status[k] == -1 && pocsag->rx_msg_cw_status[k] >= 0) {
+				/* Only this copy has it */
+				he->codewords[k] = pocsag->rx_msg_cw_buf[k];
+				he->cw_status[k] = pocsag->rx_msg_cw_status[k];
+				completed++;
 			}
 		}
+		/* Update history timestamp to latest reception */
+		he->timestamp = now;
 
-		if (!is_duplicate) {
-			/* Alphanumeric: the codes as the text of the codepage */
-			if (cand[0].data == pocsag->rx_msg_data) {
-				char decoded[cand[0].len * 6 + 1];
+		if (completed) {
+			LOGP_CHAN(DPOCSAG, LOGL_INFO, "Retransmission dedup: the repeat has %d codeword(s) the copy before lacked, and lacks %d itself (RIC %d%s, %d baud, %s).\n",
+				  completed, recovered,
+				  pocsag->rx_msg_ric, pocsag_function_name[pocsag->rx_msg_function],
+				  pocsag->rx_baud_locked,
+				  (pocsag->rx_polarity_locked < 0) ? "normal" : "inverted");
+			return recovered ? RX_REPEAT_MERGED : RX_REPEAT_BETTER;
+		}
+		LOGP_CHAN(DPOCSAG, LOGL_INFO, "Retransmission dedup: duplicate suppressed (RIC %d%s, %d baud, %s).\n",
+			  pocsag->rx_msg_ric, pocsag_function_name[pocsag->rx_msg_function],
+			  pocsag->rx_baud_locked,
+			  (pocsag->rx_polarity_locked < 0) ? "normal" : "inverted");
+		return RX_REPEAT_DUPLICATE;
+	}
 
-				pager_charset_decode_text(pocsag->charset, (const uint8_t *)cand[0].data,
-							  cand[0].len, decoded, sizeof(decoded));
-				pocsag_msg_receive(pocsag->sender.kanal, pocsag->rx_msg_ric,
-						   pocsag->rx_msg_function, pocsag->rx_msg_type,
-						   pocsag->rx_baud_locked, pocsag->rx_polarity_locked, decoded);
-			} else {
-				text = print_message(cand[0].data, cand[0].len);
-				pocsag_msg_receive(pocsag->sender.kanal, pocsag->rx_msg_ric,
-						   pocsag->rx_msg_function, pocsag->rx_msg_type,
-						   pocsag->rx_baud_locked, pocsag->rx_polarity_locked, text);
+	/* Store a new message in history.  As a pager, the receiver keeps
+	 * the last POCSAG_RX_HISTORY_BACKLOG messages of each pager (RIC,
+	 * function, speed, polarity): the oldest of its own is replaced
+	 * when it has as many, else a free entry, else the oldest of all */
+	int best = -1, own = 0, own_oldest = -1;
+	double oldest = 1e18, own_oldest_time = 1e18;
+	for (h = 0; h < POCSAG_RX_HISTORY_MAX; h++) {
+		struct pocsag_rx_history_entry *he = &pocsag->rx_history[h];
+		if (he->active && he->ric == pocsag->rx_msg_ric &&
+		    he->function == pocsag->rx_msg_function &&
+		    he->baudrate == pocsag->rx_baud_locked &&
+		    he->polarity == pocsag->rx_polarity_locked) {
+			own++;
+			if (he->timestamp < own_oldest_time) {
+				own_oldest_time = he->timestamp;
+				own_oldest = h;
 			}
 		}
+	}
+	if (own >= POCSAG_RX_HISTORY_BACKLOG)
+		best = own_oldest;
+	for (h = 0; best < 0 && h < POCSAG_RX_HISTORY_MAX; h++) {
+		if (!pocsag->rx_history[h].active)
+			best = h;
+	}
+	for (h = 0; best < 0 && h < POCSAG_RX_HISTORY_MAX; h++) {
+		if (pocsag->rx_history[h].timestamp < oldest)
+			oldest = pocsag->rx_history[h].timestamp;
+	}
+	for (h = 0; best < 0 && h < POCSAG_RX_HISTORY_MAX; h++) {
+		if (pocsag->rx_history[h].timestamp == oldest)
+			best = h;
+	}
+	if (best >= 0) {
+		struct pocsag_rx_history_entry *he = &pocsag->rx_history[best];
+		he->ric = pocsag->rx_msg_ric;
+		he->function = pocsag->rx_msg_function;
+		he->msg_type = pocsag->rx_msg_type;
+		he->baudrate = pocsag->rx_baud_locked;
+		he->polarity = pocsag->rx_polarity_locked;
+		he->codeword_count = pocsag->rx_msg_cw_count;
+		memcpy(he->codewords, pocsag->rx_msg_cw_buf,
+		       pocsag->rx_msg_cw_count * sizeof(uint32_t));
+		memcpy(he->cw_status, pocsag->rx_msg_cw_status,
+		       pocsag->rx_msg_cw_count * sizeof(int8_t));
+		he->timestamp = now;
+		he->active = 1;
+	}
+
+	return RX_REPEAT_NONE;
+}
+
+/* Read the message again from its stored codewords */
+static void reread_rx_msg(pocsag_t *pocsag)
+{
+	int k;
+
+	pocsag->rx_msg_data_length = 0;
+	pocsag->rx_msg_data_length_numeric = 0;
+	pocsag->rx_msg_data_length_skyper = 0;
+	pocsag->rx_msg_data_raw_bits = 0;
+	pocsag->rx_msg_bit_index = 0;
+	pocsag->rx_msg_cur_char_bad = 0;
+	pocsag->rx_msg_numeric_nibble_count = 0;
+	for (k = 0; k < pocsag->rx_msg_cw_count; k++) {
+		/* all data bits (31-11) of a missing codeword are unknown */
+		uint32_t unknown = (pocsag->rx_msg_cw_status[k] < 0) ? 0xfffff800 : 0;
+
+		decode_alpha(pocsag, pocsag->rx_msg_cw_buf[k], unknown);
+		decode_numeric(pocsag, pocsag->rx_msg_cw_buf[k], unknown);
+		store_raw_bits(pocsag, pocsag->rx_msg_cw_buf[k]);
+	}
+	pocsag->rx_msg_type = detect_msg_type(pocsag);
+}
+
+/* end: how the message ended (SDRangel's end reasons): "idle" or "address"
+ * (the codeword after it), "uncorrectable" or "noise" (a codeword not
+ * decoded), "batch" (the transmission ended at the end of a whole batch),
+ * "cut" (the signal ended in the batch), "too long" */
+static void done_rx_msg(pocsag_t *pocsag, const char *end)
+{
+	struct rx_candidate cand[3];
+	enum rx_repeat repeat;
+	int ncand;
+
+	pocsag->rx_msg_bad_run = 0;
+	if (!pocsag->rx_msg_valid)
+		return;
+
+	pocsag->rx_msg_valid = 0;
+
+	/* Compute sliding BER */
+	double ber = 0.0;
+	{
+		int total_errors = 0, total_bits = 0, i;
+		for (i = 0; i < pocsag->rx_ber.count; i++) {
+			total_errors += pocsag->rx_ber.errors[i];
+			total_bits += pocsag->rx_ber.total[i];
+		}
+		if (total_bits > 0)
+			ber = (double)total_errors / (double)total_bits;
+	}
+
+	/* Detect message type based on content scoring */
+	pocsag->rx_msg_type = detect_msg_type(pocsag);
+
+	/* Log message header with correction stats and BER */
+	LOGP_CHAN(DPOCSAG, LOGL_INFO, "Received message from RIC '%d' / function '%s' / type '%s'"
+		  " / %d baud / %s polarity"
+		  " (%d codewords, %d corrected, %d uncorrectable, BER %.1e, end %s)\n",
+		  pocsag->rx_msg_ric, pocsag_function_name[pocsag->rx_msg_function],
+		  pocsag_msg_type_name(pocsag->rx_msg_type),
+		  pocsag->rx_baud_locked,
+		  (pocsag->rx_polarity_locked < 0) ? "normal" : "inverted",
+		  pocsag->rx_msg_codewords, pocsag->rx_msg_corrected,
+		  pocsag->rx_msg_uncorrectable, ber, end);
+
+	if (pocsag->rx_msg_type == POCSAG_MSG_TYPE_TONE) {
+		pocsag->afc_decoded = 1;	/* confirms the AFC's reception */
+		pocsag_msg_receive(pocsag->sender.kanal, pocsag->rx_msg_ric,
+				   pocsag->rx_msg_function, pocsag->rx_msg_type,
+				   pocsag->rx_baud_locked, pocsag->rx_polarity_locked, NULL);
+		return;
+	}
+
+	ncand = rate_rx_msg(pocsag, cand);
+	if (!ncand)
+		return;
+	pocsag->afc_decoded = 1;	/* a copy decoded confirms the AFC's reception */
+
+	if (pocsag->rx_dedup_window > 0.0 && pocsag->rx_msg_cw_count > 0) {
+		repeat = dedup_rx_msg(pocsag);
+		if (repeat == RX_REPEAT_DUPLICATE)
+			return;
+		/* the history holds only the beginning of a very long message */
+		if (repeat == RX_REPEAT_MERGED && pocsag->rx_msg_cw_count == pocsag->rx_msg_codewords - 1) {
+			reread_rx_msg(pocsag);
+			ncand = rate_rx_msg(pocsag, cand);
+			if (!ncand)
+				return;
+		}
+	}
+
+	/* The best reading is given to the upper layer, an alphanumeric one as
+	 * the text of the codepage */
+	if (cand[0].data == pocsag->rx_msg_data) {
+		char decoded[cand[0].len * 6 + 1];
+
+		pager_charset_decode_text(pocsag->charset, (const uint8_t *)cand[0].data,
+					  cand[0].len, decoded, sizeof(decoded));
+		pocsag_msg_receive(pocsag->sender.kanal, pocsag->rx_msg_ric,
+				   pocsag->rx_msg_function, pocsag->rx_msg_type,
+				   pocsag->rx_baud_locked, pocsag->rx_polarity_locked, decoded);
+	} else {
+		const char *text = print_message(cand[0].data, cand[0].len);
+		pocsag_msg_receive(pocsag->sender.kanal, pocsag->rx_msg_ric,
+				   pocsag->rx_msg_function, pocsag->rx_msg_type,
+				   pocsag->rx_baud_locked, pocsag->rx_polarity_locked, text);
 	}
 }
 
