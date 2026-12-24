@@ -5150,6 +5150,8 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 	 * This prevents misleading debug output with repeated AUDIO_OUT zeros. */
 	if (signal_num <= 0)
 		return signal_num;
+	if (radio->iq_tap)
+		radio->iq_tap(radio->iq_tap_arg, baseband, signal_num);
 	/* Use RX-only signal buffer */
 	samples[0] = radio->rx_signal_buffer;
 	samples[1] = radio->rx_signal_buffer + radio->signal_buffer_size;

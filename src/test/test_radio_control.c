@@ -205,13 +205,17 @@ static int tune(radio_t *radio, double freq, char *why, size_t len)
 /* the CTCSS tone is all that is sent */
 static void two_way_streams(void)
 {
-	static float mpx[24000], audio[24000];
-	stream_reader_t m, a;
+	static float mpx[24000], audio[24000], iq[2 * 24000];
+	stream_reader_t m, a, q;
 	size_t n, n_audio, i;
 	double c = 0.0, s = 0.0, amplitude;
 
 	if (open_stream("sdr/rx/ch0/receiver.mpx", &m) < 0 || open_stream("sdr/rx/ch0/receiver.audio", &a) < 0) {
 		check(0, "the streams of the receiver");
+		return;
+	}
+	if (open_stream("sdr/rx/ch0.iq", &q) < 0) {
+		check(0, "the stream of the channel");
 		return;
 	}
 	on_air(0.5, 0.0);
@@ -225,6 +229,19 @@ static void two_way_streams(void)
 	amplitude = 2.0 * sqrt(c * c + s * s) / n;
 	printf("      deviation of the tone %.1f Hz\n", amplitude);
 	check(fabs(amplitude - atof(get("tx/ch0/subaudible.level"))) < 0.03 * amplitude, "the multiplex is in Hz");
+	n = stream_read(&q, iq, 24000);
+	c = s = 0.0;
+	for (i = 1; i < n; i++) {
+		double re = iq[2 * i] * iq[2 * i - 2] + iq[2 * i + 1] * iq[2 * i - 1];
+		double im = iq[2 * i + 1] * iq[2 * i - 2] - iq[2 * i] * iq[2 * i - 1];
+		double hz = atan2(im, re) / 2.0 / M_PI * 48000.0;
+
+		c += hz * cos(2.0 * M_PI * 100.0 * i / 48000.0);
+		s += hz * sin(2.0 * M_PI * 100.0 * i / 48000.0);
+	}
+	check(q.rate == 48000 && q.channels == 2 && n == 24000 && fabs(2.0 * sqrt(c * c + s * s) / n - amplitude) < 0.01 * amplitude, "I and Q of the channel");
+	stream_reader_close(&q);
+	ask("{\"op\":\"unstream\",\"addr\":\"sdr/rx/ch0.iq\"}");
 	stream_reader_close(&m);
 	stream_reader_close(&a);
 	ask("{\"op\":\"unstream\",\"addr\":\"sdr/rx/ch0/receiver.mpx\"}");

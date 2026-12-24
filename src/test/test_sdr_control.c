@@ -265,6 +265,33 @@ static void spectrum_stream(void *sdr, sample_t **samples)
 	ask("{\"op\":\"unstream\",\"addr\":\"sdr/rx.spectrum\"}");
 }
 
+/* the carrier is 2 kHz above the middle of the channel */
+static void channel_stream(void *sdr, sample_t **samples)
+{
+	static float iq[2 * 4800];
+	stream_reader_t r;
+	double re = 0.0, im = 0.0;
+	size_t n, i;
+
+	if (open_stream("sdr/rx/ch1.iq", &r) < 0) {
+		check(0, "the samples of a channel as a stream");
+		return;
+	}
+	receive(sdr, samples, 20);
+	n = stream_read(&r, iq, 4800);
+	check(r.rate == 48000 && r.channels == 2 && n == 4800 && !r.lost, "the samples of a channel as a stream");
+	for (i = 0; i < n; i++) {
+		double phase = -2.0 * M_PI * 2000.0 * i / 48000.0;
+
+		re += iq[2 * i] * cos(phase) - iq[2 * i + 1] * sin(phase);
+		im += iq[2 * i] * sin(phase) + iq[2 * i + 1] * cos(phase);
+	}
+	printf("      %.4f\n", sqrt(re * re + im * im) / n);
+	check(fabs(sqrt(re * re + im * im) / n - 0.1) < 0.002, "I and Q of the carrier in it");
+	stream_reader_close(&r);
+	ask("{\"op\":\"unstream\",\"addr\":\"sdr/rx/ch1.iq\"}");
+}
+
 /* the carrier is 27 kHz above the centre, -20 dBFS, with DC */
 static void iq_stream(void *sdr, sample_t **samples)
 {
@@ -343,6 +370,7 @@ int main(void)
 	      && strstr(ask("{\"op\":\"get\",\"addr\":\"sdr/bias.running\"}"), "\"value\":false"), "and no longer taken off after clear");
 	iq_stream(sdr, samples);
 	spectrum_stream(sdr, samples);
+	channel_stream(sdr, samples);
 	recording(sdr, samples);
 	calibration(sdr);
 

@@ -746,6 +746,7 @@ typedef struct channel {
 	control_component_t	c;
 	char			path[32];
 	int			tx, number;
+	control_stream_t	streams[2];	/* received */
 } channel_t;
 
 static channel_t *channels;
@@ -924,6 +925,16 @@ static void iq_tap(const float *iq, int num)
 	}
 }
 
+static void channel_tap(int number, const float *iq, int num)
+{
+	int i;
+
+	for (i = 0; i < channels_n; i++) {
+		if (!channels[i].tx && channels[i].number == number)
+			control_stream_frames(&channels[i].streams[0], iq, num);
+	}
+}
+
 static const control_component_t rx = {
 	.path = "sdr/rx", .help = "reception", .settings = direction_settings, .cfg_size = sizeof(direction_cfg_t), .get_cfg = direction_get_cfg,
 	.apply = direction_apply, .apply_class = direction_apply_class, .options = rx_options,
@@ -1045,7 +1056,7 @@ static const struct {
 };
 #define PARTS_N	((int)(sizeof(parts) / sizeof(parts[0])))
 
-static int add_channel(int number, int is_tx)
+static int add_channel(int number, int is_tx, int rate)
 {
 	channel_t *ch = &channels[channels_n];
 	int rc;
@@ -1058,6 +1069,11 @@ static int add_channel(int number, int is_tx)
 	ch->c.status = is_tx ? tx_channel_fields : rx_channel_fields;
 	ch->c.status_size = sizeof(channel_status_t);
 	ch->c.get_status = channel_get_status;
+	if (!is_tx) {
+		ch->streams[0] = (control_stream_t){ .name = "iq", .help = "the samples of the channel before they are demodulated, I and Q, 1 is full scale",
+			.channels = 2, .rate = rate };
+		ch->c.streams = ch->streams;
+	}
 	rc = control_add(&ch->c);
 	if (rc == 0)
 		channels_n++;
@@ -1107,12 +1123,14 @@ int sdr_control_add(void *inst)
 	for (i = 0; i < state.channels && rc == 0; i++) {
 		sdr_get_channel(inst, i, &channel);
 		if (channel.rx_frequency != 0.0)
-			rc = add_channel(i, 0);
+			rc = add_channel(i, 0, state.dsp_rate);
 		if (channel.tx_frequency != 0.0 && rc == 0)
-			rc = add_channel(i, 1);
+			rc = add_channel(i, 1, state.dsp_rate);
 	}
 	if (rc < 0)
 		sdr_control_remove();
+	else if (channels_n)
+		sdr_set_channel_tap(channel_tap);
 	return rc;
 }
 
@@ -1121,6 +1139,7 @@ void sdr_control_remove(void)
 	int i;
 
 	sdr_set_iq_tap(NULL);
+	sdr_set_channel_tap(NULL);
 	for (i = 0; i < PARTS_N; i++)
 		control_remove(parts[i].c);
 	for (i = 0; i < 2; i++)

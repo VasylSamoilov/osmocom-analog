@@ -3820,6 +3820,13 @@ void sdr_set_iq_tap(void (*tap)(const float *iq, int num))
 	iq_tap = tap;
 }
 
+static void (*channel_tap)(int channel, const float *iq, int num);
+
+void sdr_set_channel_tap(void (*tap)(int channel, const float *iq, int num))
+{
+	channel_tap = tap;
+}
+
 int sdr_read(void *inst, sample_t **samples, int num, int channels, double *rf_level_db)
 {
 	sdr_t *sdr = (sdr_t *)inst;
@@ -3945,6 +3952,8 @@ int sdr_read(void *inst, sample_t **samples, int num, int channels, double *rf_l
 				sdr->modbuff[2 * s] = sdr->ch_i[s];
 				sdr->modbuff[2 * s + 1] = sdr->ch_q[s];
 			}
+			if (channel_tap)
+				channel_tap(c, sdr->modbuff, n);
 			if (rf_level_db)
 				rf_level_db[c] = NAN;
 			if (ch->am)

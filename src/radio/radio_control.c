@@ -23,7 +23,7 @@ typedef struct item {
 	radio_t			*radio;
 	const signal_meter_t	*meter;
 	int			sca;		/* index of the subcarrier */
-	control_stream_t	streams[3];	/* of the receiver or the modulation */
+	control_stream_t	streams[3];	/* of the station, the receiver or the modulation */
 } item_t;
 
 static item_t items[RADIO_CONTROL_STATIONS * COMPONENTS_MAX];
@@ -1749,6 +1749,28 @@ static const control_component_t sca_tx = { .help = "subcarrier sent",
 static const control_component_t station = { .help = "the station",
 	SETTINGS(station_settings, station_cfg_t, station_get_cfg, station_apply), .apply_class = station_apply_class, .options = station_options };
 
+static void station_tap(void *arg, const float *iq, int num)
+{
+	item_t *item = arg;
+
+	control_stream_frames(&item->streams[0], iq, num);
+}
+
+/* The stream of the receiving station added last; a multiplex from a file has no I and Q */
+static void add_station_stream(void)
+{
+	item_t *item = &items[items_n - 1];
+
+	if (item->radio->opts.mpx_in)
+		return;
+	memset(item->streams, 0, sizeof(item->streams));
+	item->streams[0] = (control_stream_t){ .name = "iq", .help = "the samples of the channel before they are demodulated, I and Q, 1 is full scale",
+		.channels = 2, .rate = item->radio->signal_samplerate };
+	item->c.streams = item->streams;
+	item->radio->iq_tap_arg = item;
+	item->radio->iq_tap = station_tap;
+}
+
 static void receiver_tap(void *arg, int audio, sample_t **samples, int num)
 {
 	item_t *item = arg;
@@ -1828,6 +1850,8 @@ int radio_control_add(int n, radio_t *radio, const signal_meter_t *meter, int rx
 	if (rx) {
 		rc = add(n, radio, meter, "rx", NULL, -1, &station);
 		if (rc == 0)
+			add_station_stream();
+		if (rc == 0)
 			rc = add(n, radio, meter, "rx", "receiver", -1, fm ? &receiver_fm : &receiver_am);
 		if (rc == 0)
 			add_receiver_streams();
@@ -1885,6 +1909,8 @@ void radio_control_remove(void)
 
 		if (item->c.events == rds_events)
 			rds_rx_app_set_paging_callback(&item->radio->rds_app, NULL, NULL);
+		if (item->radio->iq_tap_arg == item)
+			item->radio->iq_tap = NULL;
 		if (item->radio->rx_tap_arg == item)
 			item->radio->rx_tap = NULL;
 		if (item->radio->tx_tap_arg == item)

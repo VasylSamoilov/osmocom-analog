@@ -331,6 +331,9 @@ typedef struct radio {
 	dispwav_t	dispwav[2];		/* display wave form */
 	/* signal stage */
 	double		signal_samplerate;
+	/* who gets the received I and Q, at the signal rate */
+	void		(*iq_tap)(void *arg, const float *iq, int num);
+	void		*iq_tap_arg;
 	/* who gets the received signal: the multiplex in units of the deviation (FM, audio 0) or the audio */
 	void		(*rx_tap)(void *arg, int audio, sample_t **samples, int num);
 	void		*rx_tap_arg;

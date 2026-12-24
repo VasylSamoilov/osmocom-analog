@@ -195,6 +195,8 @@ struct sdr_client *sdr_get_client(void *inst);
 /* Who gets the received samples at the rate of the device, I and Q in turn, in the thread that calls
  * sdr_read() or sdr_server_poll(); NULL: nobody */
 void sdr_set_iq_tap(void (*tap)(const float *iq, int num));
+/* The same for each channel, at the rate of the channels, before it is demodulated; in the thread that calls sdr_read() */
+void sdr_set_channel_tap(void (*tap)(int channel, const float *iq, int num));
 /* The counters start at zero again */
 void sdr_reset_counters(void *inst);
 /* One channel: its frequencies (Hz), its filter's bandwidth and frequency trim; 0 or -ENOENT */
