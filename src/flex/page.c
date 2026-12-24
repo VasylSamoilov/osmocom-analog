@@ -583,6 +583,22 @@ static int prepare_text(const char *type, const flex_page_opts_t *opts, enum fle
 	return 0;
 }
 
+/* A transmitter locked to a speed or a polarity sends nothing else */
+static int check_fixed_mode(const flex_t *flex, const flex_page_opts_t *opts, char *why, size_t why_len)
+{
+	if (flex->fixed_speed != -1 && (opts->speed != flex->fixed_speed || opts->modulation_type != flex->fixed_mod_type)) {
+		snprintf(why, why_len, "fixed-mode: speed locked to %d/%s, discarding message with speed=%d/%s",
+			 flex->fixed_speed, flex_mod_name(flex->fixed_mod_type), opts->speed, flex_mod_name(opts->modulation_type));
+		return -EINVAL;
+	}
+	if (flex->fixed_polarity != 0.0 && opts->polarity != flex->fixed_polarity) {
+		snprintf(why, why_len, "fixed-mode: polarity locked to %s, rejecting message with polarity=%s",
+			 (flex->fixed_polarity < 0) ? "inverted" : "normal", (opts->polarity < 0) ? "inverted" : "normal");
+		return -EINVAL;
+	}
+	return 0;
+}
+
 int flex_page(const char *to, const char *type, const flex_page_opts_t *opts, const char *text, int len, char *why, size_t why_len)
 {
 	flex_t *flex = (flex_t *)sender_head;
@@ -624,17 +640,8 @@ int flex_page(const char *to, const char *type, const flex_page_opts_t *opts, co
 	if (rc < 0)
 		return rc;
 
-	/* fixed mode: speed, modulation and polarity are locked */
-	if (flex->fixed_speed != -1 && (opts->speed != flex->fixed_speed || opts->modulation_type != flex->fixed_mod_type)) {
-		snprintf(why, why_len, "fixed-mode: speed locked to %d/%s, discarding message with speed=%d/%s",
-			 flex->fixed_speed, flex_mod_name(flex->fixed_mod_type), opts->speed, flex_mod_name(opts->modulation_type));
+	if (check_fixed_mode(flex, opts, why, why_len) < 0)
 		return -EINVAL;
-	}
-	if (flex->fixed_polarity != 0.0 && opts->polarity != flex->fixed_polarity) {
-		snprintf(why, why_len, "fixed-mode: polarity locked to %s, rejecting message with polarity=%s",
-			 (flex->fixed_polarity < 0) ? "inverted" : "normal", (opts->polarity < 0) ? "inverted" : "normal");
-		return -EINVAL;
-	}
 
 	/* HEX/binary: the data end on a character boundary and D needs B != 1 */
 	if (mtype == FLEX_MSG_TYPE_HEX && flex_hex_header_validate(message_length, blocking, display_rtl)) {
@@ -842,6 +849,8 @@ int flex_page_group(const char *members, const char *type, const flex_page_opts_
 	rc = prepare_text(type, opts, &mtype, msg_buf, sizeof(msg_buf), &message_length, &blocking, &display_rtl, why, why_len);
 	if (rc < 0)
 		return rc;
+	if (check_fixed_mode(flex, opts, why, why_len) < 0)
+		return -EINVAL;
 	/* before the members are told to listen for it */
 	if (flex_msg_validate(mtype, msg_buf, message_length, 0)) {
 		snprintf(why, why_len, "the text is not valid for type %s (length %d)", flex_msg_type_name(mtype), message_length);

@@ -106,6 +106,14 @@ int main(void)
 	fails += !(flex.msg_list && flex.msg_list->speed == 6400 && flex.msg_list->modulation_type == FLEX_MOD_4FSK);
 	printf("%s  at the speed of the transmitter\n", (flex.msg_list && flex.msg_list->speed == 6400) ? "ok  " : "FAIL");
 
+	/* a group call at another speed or polarity than the locked one */
+	check_group("1234567 1234569", "alpha", "x", 3, -1);
+	flex.fixed_polarity = -1.0;
+	check_group("1234567 1234569", "alpha", "x", 0, -1);
+	flex.fixed_polarity = 0.0;
+	flex.fixed_speed = 3200;
+	check_group("1234567 1234569", "alpha", "x", 0, -1);
+
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;
 }
