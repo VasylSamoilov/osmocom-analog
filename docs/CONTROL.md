@@ -114,6 +114,7 @@ The networks and pagers show their channels, `nmt/ch0` for the first one of `nmt
 | `<network>/calls` | not with pagers: calls at present, made, received and answered since the start, cause of the last end |
 | `<network>/calls/<n>` | a call: state, direction, numbers, radio channel, codec, hold, how long; `release` ends it on both sides, `cause` is the one of ITU-T Q.850 (16 without it) |
 | `<pager>.page` | `ermes`, `flex` (program `flexpager`), `golay`, `pocsag`: send a message, the result `msg` is its number in the queue |
+| `<pager>.received` | the same programs: an event for each message the receiver decodes, with pager, type, text, `whole` or only a `part`, codewords corrected and lost, details as in the log |
 | `sdr/tx/ch<n>/rds.page`, `sdr/tx/ch<n>/rds/queue` | `osmoradio --rds-paging`: the same for the RDS paging of a station; calls wait while its carrier is off |
 | `<pager>/queue`, `<pager>/queue/<n>` | how many messages wait and were sent; each one with its pager, state, transmissions and seconds until it is due; `cancel` |
 | `nmt.move`, `nmt.power` | the call of a phone goes on on another traffic channel (`channel`, 0: any free one); output power of a phone in a call (`level` 0 .. 3) |

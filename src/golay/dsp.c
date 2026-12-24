@@ -575,11 +575,11 @@ static void rx_report(gsc_t *gsc, gsc_rx_msg_t *msg)
 	gsc->afc_decoded = 1;	/* confirms the AFC's reception */
 	msg->polarity_inverted = gsc->rx_polarity_inverted;
 	if (!rx_duplicate(gsc, msg))
-		golay_msg_receive(msg);
+		golay_msg_receive(gsc, msg);
 	for (i = 0; i < gsc->rx_batch_out_count; i++) {
 		gsc->rx_batch_out[i].polarity_inverted = gsc->rx_polarity_inverted;
 		if (!rx_duplicate(gsc, &gsc->rx_batch_out[i]))
-			golay_msg_receive(&gsc->rx_batch_out[i]);
+			golay_msg_receive(gsc, &gsc->rx_batch_out[i]);
 	}
 	gsc->rx_batch_out_count = 0;
 }
@@ -1052,7 +1052,7 @@ static void fsk_receive_bit(gsc_t *gsc, uint8_t bit)
 				if (gsc->voice_bits <= 1200 + 121 && gsc_decode_tone_address(w, gsc->voice_preamble_index, &tone) == 0) {
 					tone.polarity_inverted = gsc->rx_polarity_inverted;
 					LOGP_CHAN(DDSP, LOGL_INFO, "RX: tone-only address '%s' interleaved in the voice alert time.\n", tone.address);
-					golay_msg_receive(&tone);
+					golay_msg_receive(gsc, &tone);
 					gsc->voice_hold = 120;
 				}
 				return;

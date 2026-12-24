@@ -205,11 +205,39 @@ static void rx_batch(void *priv, const ermes_rx_batch_t *b)
 #endif
 }
 
+/* the messages with a text or a tone for a pager; the log has the others too */
+static void give_message(ermes_t *ermes, const ermes_rx_batch_t *b, const ermes_rx_msg_t *m)
+{
+	static const char *const types[] = { "tone", "numeric", "alpha", "transparent" };
+	char address[24], details[512];
+	int i, len;
+
+	if (m->kind != ERMES_RX_MESSAGE && m->kind != ERMES_RX_GROUP && m->kind != ERMES_RX_SUBMESSAGE && m->kind != ERMES_RX_LONG)
+		return;
+	if (m->kind == ERMES_RX_GROUP)
+		snprintf(address, sizeof(address), "CTAP %d", m->local_address & 15);
+	else
+		snprintf(address, sizeof(address), "0x%06X", m->local_address);
+	snprintf(details, sizeof(details), "batch %c, number %d, %s, alert %d%s%s", 'A' + b->batch, m->number,
+		 m->urgent ? "urgent" : "not urgent", m->alert, m->external ? ", visitor of " : "",
+		 m->external ? ((m->opid >= 0) ? ermes_opid_str(m->opid) : "?") : "");
+	/* the pagers of a group call, each with its message number */
+	for (i = 0; m->kind == ERMES_RX_GROUP && i < m->members; i++) {
+		len = strlen(details);
+		snprintf(details + len, sizeof(details) - len, "%s0x%06X/%d", i ? " " : ", group of ", m->member[i], m->member_number[i]);
+	}
+	pages_received(&(page_received_t){ .channel = CHAN, .address = address, .type = types[m->category & 3], .text = m->text,
+		.whole = (m->kind != ERMES_RX_SUBMESSAGE && !m->long_why && !m->missing_part && !m->no_eom),
+		.corrected = -1, .lost = m->bad, .details = details });
+}
+
 static void rx_message(void *priv, const ermes_rx_batch_t *b, const ermes_rx_msg_t *m)
 {
 	ermes_t *ermes = priv;
 	const char *s = ermes_rx_msg_str(m);
 	int len = strlen(s), parts, part, n;
+
+	give_message(ermes, b, m);
 
 	if (len <= LOG_PART) {
 		LOGP_CHAN(DERMES, LOGL_NOTICE, "Received in batch %c: %s\n", 'A' + b->batch, s);

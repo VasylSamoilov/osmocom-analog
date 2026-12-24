@@ -1771,6 +1771,21 @@ static void reread_rx_msg(pocsag_t *pocsag)
 	pocsag->rx_msg_type = detect_msg_type(pocsag);
 }
 
+/* text: NULL with a tone; ended: the end of the message is received */
+static void give_rx_msg(pocsag_t *pocsag, const char *text, int ended)
+{
+	char address[16], details[64];
+
+	pocsag_msg_receive(pocsag->sender.kanal, pocsag->rx_msg_ric, pocsag->rx_msg_function, pocsag->rx_msg_type,
+			   pocsag->rx_baud_locked, pocsag->rx_polarity_locked, text);
+	snprintf(address, sizeof(address), "%d%s", pocsag->rx_msg_ric, pocsag_function_name[pocsag->rx_msg_function]);
+	snprintf(details, sizeof(details), "%d baud, %s polarity", pocsag->rx_baud_locked,
+		 (pocsag->rx_polarity_locked < 0) ? "normal" : "inverted");
+	pages_received(&(page_received_t){ .channel = pocsag->sender.kanal, .address = address,
+		.type = pocsag_msg_type_name(pocsag->rx_msg_type), .text = text, .whole = ended,
+		.corrected = pocsag->rx_msg_corrected, .lost = pocsag->rx_msg_uncorrectable, .details = details });
+}
+
 /* end: how the message ended (SDRangel's end reasons): "idle" or "address"
  * (the codeword after it), "uncorrectable" or "noise" (a codeword not
  * decoded), "batch" (the transmission ended at the end of a whole batch),
@@ -1779,7 +1794,7 @@ static void done_rx_msg(pocsag_t *pocsag, const char *end)
 {
 	struct rx_candidate cand[3];
 	enum rx_repeat repeat;
-	int ncand;
+	int ncand, ended = !strcmp(end, "idle") || !strcmp(end, "address") || !strcmp(end, "batch");
 
 	pocsag->rx_msg_bad_run = 0;
 	if (!pocsag->rx_msg_valid)
@@ -1815,9 +1830,7 @@ static void done_rx_msg(pocsag_t *pocsag, const char *end)
 
 	if (pocsag->rx_msg_type == POCSAG_MSG_TYPE_TONE) {
 		pocsag->afc_decoded = 1;	/* confirms the AFC's reception */
-		pocsag_msg_receive(pocsag->sender.kanal, pocsag->rx_msg_ric,
-				   pocsag->rx_msg_function, pocsag->rx_msg_type,
-				   pocsag->rx_baud_locked, pocsag->rx_polarity_locked, NULL);
+		give_rx_msg(pocsag, NULL, 1);
 		return;
 	}
 
@@ -1846,14 +1859,9 @@ static void done_rx_msg(pocsag_t *pocsag, const char *end)
 
 		pager_charset_decode_text(pocsag->charset, (const uint8_t *)cand[0].data,
 					  cand[0].len, decoded, sizeof(decoded));
-		pocsag_msg_receive(pocsag->sender.kanal, pocsag->rx_msg_ric,
-				   pocsag->rx_msg_function, pocsag->rx_msg_type,
-				   pocsag->rx_baud_locked, pocsag->rx_polarity_locked, decoded);
+		give_rx_msg(pocsag, decoded, ended);
 	} else {
-		const char *text = print_message(cand[0].data, cand[0].len);
-		pocsag_msg_receive(pocsag->sender.kanal, pocsag->rx_msg_ric,
-				   pocsag->rx_msg_function, pocsag->rx_msg_type,
-				   pocsag->rx_baud_locked, pocsag->rx_polarity_locked, text);
+		give_rx_msg(pocsag, print_message(cand[0].data, cand[0].len), ended);
 	}
 }
 

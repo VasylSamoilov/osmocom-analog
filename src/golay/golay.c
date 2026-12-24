@@ -5100,13 +5100,31 @@ const pages_ops_t golay_pages = { .actions = page_actions, .get = get_page, .can
  *   "<address>,<type>,<polarity>,<data>\n"
  */
 
-void golay_msg_receive(const gsc_rx_msg_t *msg)
+static void give_message(gsc_t *gsc, const gsc_rx_msg_t *msg)
+{
+	const char *type = (msg->type == TYPE_ALPHA) ? "alpha" : (msg->type == TYPE_NUMERIC) ? "numeric" : (msg->type == TYPE_VOICE) ? "voice" : "tone";
+	const char *polarity = msg->polarity_inverted ? "inverted" : "normal";
+	char details[sizeof(msg->alpha_data) + sizeof(msg->numeric_data) + 160];
+
+	if (msg->type == TYPE_ALPHA || msg->type == TYPE_NUMERIC)
+		snprintf(details, sizeof(details), "%s polarity, alpha '%s' score %d, numeric '%s' score %d%s", polarity,
+			 msg->alpha_data, msg->alpha_score, msg->numeric_data, msg->numeric_score, msg->guess_uncertain ? ", uncertain" : "");
+	else
+		snprintf(details, sizeof(details), "%s polarity%s", polarity, (msg->type == TYPE_TONE && msg->data_lost) ? ", data lost?" : "");
+	pages_received(&(page_received_t){ .channel = gsc->sender.kanal, .address = msg->address, .type = type, .text = msg->data,
+		.whole = !(msg->type == TYPE_TONE && msg->data_lost), .corrected = msg->error_count, .lost = msg->uncorrectable_count,
+		.details = details });
+}
+
+void golay_msg_receive(gsc_t *gsc, const gsc_rx_msg_t *msg)
 {
 	const char *pol_str = msg->polarity_inverted ? "-" : "+";
 	const char *status_str;
 	char status_buf[48];
 	FILE *fp;
 	int is_data;
+
+	give_message(gsc, msg);
 
 	if (msg->uncorrectable_count > 0) {
 		snprintf(status_buf, sizeof(status_buf), "partial, %d uncorrectable",

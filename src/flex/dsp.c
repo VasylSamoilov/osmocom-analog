@@ -20,6 +20,7 @@
 #define CHAN flex->sender.kanal
 
 #include <stdio.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -50,6 +51,22 @@ static const char *rx_alpha_text(const char *codes)
 
 	pager_charset_decode_text(flex_charset, (const uint8_t *)codes, (int)strlen(codes), text, sizeof(text));
 	return text;
+}
+
+/* The event of a received message. head: before the text in the log (fragment, checksums) */
+static void __attribute__((format(printf, 6, 7))) give_message(flex_t *flex, uint64_t capcode, const char *type, const char *text, int whole, const char *format, ...)
+{
+	char address[24], head[256], details[360];
+	va_list args;
+
+	va_start(args, format);
+	vsnprintf(head, sizeof(head), format, args);
+	va_end(args);
+	snprintf(address, sizeof(address), "%09" PRIu64, capcode);
+	snprintf(details, sizeof(details), "cycle=%u,frame=%u,polarity=%s%s", flex->rx.fiw_cycle, flex->rx.fiw_frame,
+		 flex->rx.polarity ? "inverted" : "normal", head);
+	pages_received(&(page_received_t){ .channel = CHAN, .address = address, .type = type, .text = text, .whole = whole,
+		.corrected = -1, .lost = -1, .details = details });
 }
 
 /* Japanese Text Service (STD-43A 1.3.1): the Shift JIS text of the hex digits
@@ -3277,6 +3294,8 @@ parse_phase:
 					  capcode,
 					  flex_addr_type_flag(aw_type, is_long),
 					  prio_flag);
+				if (flex_rx_tone_only)
+					give_message(flex, capcode, "TON", NULL, 1, "%s", grp_tag);
 				continue;
 			}
 			vec_count += is_long ? 2 : 1;
@@ -4270,6 +4289,10 @@ parse_phase:
 						  msg_tag,
 						  rx_alpha_text(text),
 						  word_status);
+					give_message(flex, capcode, msg_tag, rx_alpha_text(text), frag_flag == 'K',
+						     "%s,frag=%s,N=%d,R=%d,M=%d%s%s%s%s", grp_tag,
+						     (frag_flag == 'K') ? "complete" : (frag_flag == 'F') ? (is_initial ? "frag_start" : "frag_cont") : "frag_end",
+						     hdr_n, hdr_r, hdr_m, uv_status, alpha_missed, alpha_sig_status, alpha_k_status);
 
 					/* Reassembly logic for fragmented Alpha/Secure messages.
 					 *
@@ -4431,6 +4454,9 @@ parse_phase:
 									  reasm_tag,
 									  rx_alpha_text(flex->rx.reasm[pol][slot].buf),
 									  flex->rx.reasm[pol][slot].word_status);
+							give_message(flex, capcode, reasm_tag, rx_alpha_text(flex->rx.reasm[pol][slot].buf), 1,
+								     "%s,frag=reassembled,N=%d,R=%d%s", grp_tag, flex->rx.reasm[pol][slot].msg_num,
+								     flex->rx.reasm[pol][slot].r_flag, reasm_sig_status);
 							flex->rx.reasm[pol][slot].active = 0;
 						}
 					}
@@ -4708,6 +4734,8 @@ parse_phase:
 								  prio_flag,
 								  num_tag, num_n, num_r, num_s,
 								  digits);
+							give_message(flex, capcode, num_tag, digits, 1, "%s%s%s,N=%d,R=%d,S=%d",
+								     grp_tag, num_k_status, num_missed, num_n, num_r, num_s);
 						} else {
 							LOGP_CHAN(DDSP, LOGL_NOTICE,
 								  "RX: %dbps cycle=%u,frame=%u,phase=%c,baud=%d,fsk=%d,polarity=%s%s%s [%09" PRIu64 "] %c%c %s \"%s\"\n",
@@ -4724,6 +4752,7 @@ parse_phase:
 								  prio_flag,
 								  num_tag,
 								  digits);
+							give_message(flex, capcode, num_tag, digits, 1, "%s%s", grp_tag, num_k_status);
 						}
 					}
 				} else {
@@ -4745,6 +4774,7 @@ parse_phase:
 						  flex_addr_type_flag(aw_type, is_long),
 						  prio_flag,
 						  num_tag);
+					give_message(flex, capcode, num_tag, NULL, 0, "%s", grp_tag);
 				}
 			} else if (vec_type == FLEX_VECTOR_TYPE_TONE) {
 				/* Short Message Vector (§3.9.2, Table 3.9.2-1).
@@ -4842,6 +4872,7 @@ parse_phase:
 							  flex_addr_type_flag(aw_type, is_long),
 							  prio_flag,
 							  ndigits, "        ");
+						give_message(flex, capcode, "SMSG", NULL, 1, "%s", grp_tag);
 					} else {
 						LOGP_CHAN(DDSP, LOGL_NOTICE,
 							  "RX: %dbps cycle=%u,frame=%u,phase=%c,baud=%d,fsk=%d,polarity=%s%s [%09" PRIu64 "] %c%c SMSG \"%s\"\n",
@@ -4856,6 +4887,7 @@ parse_phase:
 							  flex_addr_type_flag(aw_type, is_long),
 							  prio_flag,
 							  digits);
+						give_message(flex, capcode, "SMSG", digits, 1, "%s", grp_tag);
 					}
 				} else if (t_field == 1 || t_field == 2) {
 					/* t=01: Source codes S2S1S0 (0-7).
@@ -4877,6 +4909,7 @@ parse_phase:
 							  prio_flag,
 							  flex_smsg_type_name(t_field),
 							  src);
+						give_message(flex, capcode, "SMSG", NULL, 1, "%s,S=%u", grp_tag, src);
 					} else {
 						uint32_t n = (d_field >> FLEX_SMSG_NUMB_N_SHIFT)
 							   & FLEX_SMSG_NUMB_N_MASK;
@@ -4902,6 +4935,7 @@ parse_phase:
 							  prio_flag,
 							  flex_smsg_type_name(t_field),
 							  src, n, r);
+						give_message(flex, capcode, "SMSG", NULL, 1, "%s%s,S=%u,N=%u,R=%u", grp_tag, smsg_missed, src, n, r);
 					}
 				} else {
 					/* t=11: reserved sub-type */
@@ -5310,6 +5344,9 @@ parse_phase:
 						  prio_flag,
 						  hex,
 						  (hex_frag_flag == 'K') ? rx_kanji_text(hex, hex_blocking, hex_display_rtl) : "");
+					give_message(flex, capcode, "HEX", hex, hex_frag_flag == 'K', "%s,frag=%s,N=%d,R=%d,M=%d,B=%d%s%s%s%s", grp_tag,
+						     (hex_frag_flag == 'K') ? "complete" : (hex_frag_flag == 'F') ? (hex_is_initial ? "frag_start" : "frag_cont") : "frag_end",
+						     hex_n, hex_r, hex_mail_drop, hex_blocking, hex_bits_info, hex_missed, hex_k_status, hex_sig_status);
 
 					/* HEX fragment reassembly (same C/F/N pattern as alpha).
 					 *
@@ -5406,6 +5443,9 @@ parse_phase:
 								  rx_kanji_text(flex->rx.reasm[pol][slot].buf,
 										flex->rx.reasm[pol][slot].blocking,
 										flex->rx.reasm[pol][slot].display_rtl));
+							give_message(flex, capcode, "HEX", flex->rx.reasm[pol][slot].buf, !flex->rx.reasm[pol][slot].gap,
+								     "%s,frag=reassembled,N=%d,R=%d,B=%d,K=%s,sig=%s", grp_tag, flex->rx.reasm[pol][slot].msg_num,
+								     flex->rx.reasm[pol][slot].r_flag, hex_blocking, r_k, r_sig);
 							flex->rx.reasm[pol][slot].active = 0;
 						}
 					}

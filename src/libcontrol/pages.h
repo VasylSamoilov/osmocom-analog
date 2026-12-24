@@ -2,6 +2,7 @@
  *   <network>            the action "page" and others of the program
  *   <network>/queue      how many wait and were sent
  *   <network>/queue/<n>  a message, with the action "cancel"
+ * and the event "received" of <network> for each message its receiver decodes.
  * A program with several transmitters has a queue of its own (pages_t) for each of them.
  */
 
@@ -58,6 +59,16 @@ void pages_move(page_t *to, page_t *from, void *msg);
 void pages_sent(page_t *page);			/* one transmission is done */
 void pages_remove(page_t *page);
 void pages_close(void);
+
+typedef struct page_received {
+	const char	*channel, *address, *type;
+	const char	*text;			/* UTF-8, NULL: none */
+	int		whole;			/* 0: a part of a long message, or its end is missing */
+	int		corrected, lost;	/* codewords, -1: not known */
+	const char	*details;		/* of the system, as in its log, NULL: none */
+} page_received_t;
+
+void pages_received(const page_received_t *received);
 
 /* The same for one of several queues, all fields zero at first; it is offered as "<parent>/queue",
  * the actions of ops are not used */

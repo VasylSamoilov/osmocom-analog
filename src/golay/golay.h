@@ -362,7 +362,7 @@ void golay_msg_send(const char *buffer);
 int golay_page(const char *address, enum gsc_msg_type type, const char *text, int priority, double polarity, char *why, size_t len);
 extern const pages_ops_t golay_pages;
 int golay_parse_address(const char *in, char *out);
-void golay_msg_receive(const gsc_rx_msg_t *msg);
+void golay_msg_receive(gsc_t *gsc, const gsc_rx_msg_t *msg);
 void golay_scan_enqueue(gsc_t *gsc, uint32_t *scan_from, uint32_t scan_to, enum gsc_msg_type type, int batch_size);
 
 /* validator API */

@@ -85,7 +85,27 @@ static void queue_get_status(void *obj, void *status)
 	*(pages_t *)status = *(const pages_t *)obj;
 }
 
-static control_component_t network_component = { .path = network, .help = "the pager system" };
+static const char *const parts[] = { "part", "whole", NULL };
+
+static const control_field_t received_fields[] = {
+	FIELD(page_received_t, channel, CONTROL_TEXT, NULL, NULL),
+	FIELD(page_received_t, address, CONTROL_TEXT, NULL, "the pager"),
+	FIELD(page_received_t, type, CONTROL_TEXT, NULL, NULL),
+	FIELD(page_received_t, text, CONTROL_TEXT, NULL, NULL),
+	{ .name = "message", .type = CONTROL_ENUM, .offset = offsetof(page_received_t, whole), .choices = parts,
+	  .help = "part: one of a long message, or the end is missing" },
+	FIELD(page_received_t, corrected, CONTROL_INT, NULL, "codewords with corrected bits, -1: not known"),
+	FIELD(page_received_t, lost, CONTROL_INT, NULL, "codewords that could not be decoded, -1: not known"),
+	FIELD(page_received_t, details, CONTROL_TEXT, NULL, "what else the system tells"),
+	{ .name = NULL }
+};
+
+static const control_event_t network_events[] = {
+	{ .name = "received", .help = "a message is decoded", .fields = received_fields },
+	{ .name = NULL }
+};
+
+static control_component_t network_component = { .path = network, .help = "the pager system", .events = network_events };
 
 static void offer(page_t *page)
 {
@@ -202,6 +222,11 @@ void pages_remove(page_t *page)
 	withdraw(page);
 	page->id = 0;
 	page->in->waiting--;
+}
+
+void pages_received(const page_received_t *received)
+{
+	control_event(&network_component, "received", received);
 }
 
 void pages_close(void)

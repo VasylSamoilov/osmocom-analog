@@ -28,9 +28,10 @@ static void check(int ok, const char *what)
 	printf("%s  %s\n", ok ? "ok  " : "FAIL", what);
 }
 
+static char answer[65536];
+
 static const char *ask(const char *request)
 {
-	static char text[65536];
 	static double now;
 	ssize_t n;
 	int i;
@@ -39,9 +40,9 @@ static const char *ask(const char *request)
 		return "";
 	for (i = 0; i < 3; i++)
 		control_poll(now += 1.0);
-	n = recv(fd, text, sizeof(text) - 1, MSG_DONTWAIT);
-	text[(n > 0) ? n : 0] = '\0';
-	return text;
+	n = recv(fd, answer, sizeof(answer) - 1, MSG_DONTWAIT);
+	answer[(n > 0) ? n : 0] = '\0';
+	return answer;
 }
 
 static const char *page(const char *args)
@@ -118,6 +119,10 @@ int main(void)
 		get_codeword(&pocsag);
 	check(strstr(ask("{\"op\":\"hello\"}"), "\"addr\":\"pocsag/queue.sent\"") != NULL, "the event");
 	ask("{\"op\":\"unsubscribe\",\"addr\":\"pocsag/queue\"}");
+	ask("{\"op\":\"subscribe\",\"addr\":\"pocsag\",\"every\":1000}");
+	pages_received(&(page_received_t){ .channel = "1", .address = "200A", .type = "alpha", .text = "Gr\303\274n \"1\"", .whole = 0, .corrected = 2, .lost = 1 });
+	check(strstr(ask("{\"op\":\"hello\"}"), "\"addr\":\"pocsag.received\"") && strstr(answer, "\"values\":{\"channel\":\"1\",\"address\":\"200A\",\"type\":\"alpha\",\"text\":\"Gr\303\274n \\\"1\\\"\",\"message\":\"part\",\"corrected\":2,\"lost\":1,"), "a received message");
+	ask("{\"op\":\"unsubscribe\",\"addr\":\"pocsag\"}");
 	check(is("/1.sent", "1") && is("/1.state", "\"waiting\"") && !is("/1.due", "0") && is(".sent", "1"), "sent, it waits for its repeat");
 	check(strstr(ask("{\"op\":\"do\",\"addr\":\"pocsag/queue/1.cancel\"}"), "\"ok\":true") && !queued(1234567) && is(".waiting", "1") && is(".cancelled", "1"), "the repeat is cancelled");
 	check(strstr(ask("{\"op\":\"do\",\"addr\":\"pocsag/queue/2.cancel\"}"), "\"ok\":true") && is(".waiting", "0"), "and the other message");
