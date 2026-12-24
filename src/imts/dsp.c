@@ -129,6 +129,10 @@ int dsp_init_transceiver(imts_t *imts, double squelch_db, int ptt)
 
 	/* init squelch */
 	squelch_init(&imts->squelch, imts->sender.kanal, squelch_db, MUTE_TIME, LOSS_TIME);
+	if (!isinf(squelch_db)) {
+		imts->sender.squelch_part = &squelch_component;
+		imts->sender.squelch_obj = &imts->squelch;
+	}
 
 	/* set modulation parameters */
 	sender_set_fm(&imts->sender, MAX_DEVIATION, MAX_MODULATION, SPEECH_DEVIATION, MAX_DISPLAY);

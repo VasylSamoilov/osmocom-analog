@@ -30,6 +30,8 @@ typedef struct measured {
 typedef struct channel {
 	control_component_t	c;
 	control_component_t	signal;
+	control_component_t	squelch;
+	char			squelch_path[56];
 	char			signal_path[56];
 	control_field_t		fields[MEASURED_MAX + 1];
 	measured_t		measured[MEASURED_MAX];
@@ -205,6 +207,13 @@ int channels_control_add(const char *program, int tx, int rx)
 		}
 		channels_n++;
 		rc = signal_add(channel, program);
+		if (rc == 0 && sender->squelch_part) {
+			snprintf(channel->squelch_path, sizeof(channel->squelch_path), "%s/ch%d/squelch", program, channel->number);
+			channel->squelch = *sender->squelch_part;
+			channel->squelch.path = channel->squelch_path;
+			channel->squelch.obj = sender->squelch_obj;
+			rc = control_add(&channel->squelch);
+		}
 		if (rc < 0)
 			break;
 	}
@@ -219,6 +228,7 @@ void channels_control_remove(void)
 		channels_n--;
 		channels[channels_n].sender->wave_stream = NULL;
 		channels[channels_n].sender->sent_stream = NULL;
+		control_remove(&channels[channels_n].squelch);
 		control_remove(&channels[channels_n].signal);
 		control_remove(&channels[channels_n].c);
 	}

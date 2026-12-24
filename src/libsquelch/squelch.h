@@ -2,6 +2,8 @@
 typedef struct squelch {
 	const char *kanal;	/* channel number */
 	double	threshold_db;	/* threshold level to mute or loss of signal */
+	double	preset_db;	/* the threshold when it is not found automatically */
+	double	level_db;	/* the last RF level */
 	double	init_count;	/* duration counter for starting squelch process */
 	int	auto_state;	/* set if auto threshold calibration is performed */
 	double	auto_count;	/* duration counter for calibration process */
@@ -23,4 +25,11 @@ enum squelch_result {
 
 void squelch_init(squelch_t *squelch, const char *kanal, double threshold_db, double mute_time, double loss_time);
 enum squelch_result squelch(squelch_t *squelch, double rf_level_db, double duration);
+/* While it runs: find the threshold anew from the noise of the next half seconds, or use this one */
+void squelch_set_auto(squelch_t *squelch);
+void squelch_set_threshold(squelch_t *squelch, double threshold_db);
+
+/* A squelch that is not off, as a component of the control socket (squelch_control.c); its path is the caller's */
+struct control_component;
+extern const struct control_component squelch_component;
 

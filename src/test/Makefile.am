@@ -95,6 +95,7 @@ noinst_PROGRAMS = \
 	test_control \
 	test_config_save \
 	test_stream \
+	test_squelch \
 	test_control_stream \
 	test_channels_control \
 	test_calls_control \
@@ -127,6 +128,7 @@ CHECK_RUNS = \
 	test_control \
 	test_config_save \
 	test_stream \
+	test_squelch \
 	test_control_stream \
 	test_channels_control \
 	test_calls_control \
@@ -1043,6 +1045,17 @@ test_control_stream_SOURCES = test_control_stream.c
 
 test_control_stream_LDADD = \
 	$(COMMON_LA) \
+	$(top_builddir)/src/libcontrol/libcontrol.a \
+	$(top_builddir)/src/libsettings/libsettings.a \
+	$(top_builddir)/src/liblogging/liblogging.a \
+	$(LIBOSMOCORE_LIBS) \
+	-lm
+
+test_squelch_SOURCES = test_squelch.c
+
+test_squelch_LDADD = \
+	$(COMMON_LA) \
+	$(top_builddir)/src/libsquelch/libsquelch.a \
 	$(top_builddir)/src/libcontrol/libcontrol.a \
 	$(top_builddir)/src/libsettings/libsettings.a \
 	$(top_builddir)/src/liblogging/liblogging.a \

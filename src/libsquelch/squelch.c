@@ -54,6 +54,8 @@ void squelch_init(squelch_t *squelch, const char *kanal, double threshold_db, do
 	memset(squelch, 0, sizeof(*squelch));
 	squelch->kanal = kanal;
 	squelch->threshold_db = threshold_db;
+	squelch->preset_db = threshold_db;
+	squelch->level_db = NAN;
 	/* wait for init condition */
 	squelch->init_count = 0.0;
 	/* measure noise floor for auto threshold mode */
@@ -74,8 +76,27 @@ void squelch_init(squelch_t *squelch, const char *kanal, double threshold_db, do
 	squelch->loss_state = 1;
 }
 
+void squelch_set_auto(squelch_t *squelch)
+{
+	squelch->auto_state = 1;
+	squelch->auto_count = 0.0;
+	squelch->auto_level_sum = 0.0;
+	squelch->auto_level_count = 0;
+	/* above every level: the first measurement sets it */
+	squelch->threshold_db = 0.0;
+}
+
+void squelch_set_threshold(squelch_t *squelch, double threshold_db)
+{
+	squelch->auto_state = 0;
+	squelch->preset_db = threshold_db;
+	squelch->threshold_db = threshold_db;
+}
+
 enum squelch_result squelch(squelch_t *squelch, double rf_level_db, double duration)
 {
+	squelch->level_db = rf_level_db;
+
 	/* squelch disabled */
 	if (isinf(squelch->threshold_db))
 		return SQUELCH_OPEN;

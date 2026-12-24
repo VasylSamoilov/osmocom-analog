@@ -87,6 +87,10 @@ int dsp_init_sender(anetz_t *anetz, double page_gain, int page_sequence, double 
 
 	/* init squelch */
 	squelch_init(&anetz->squelch, anetz->sender.kanal, squelch_db, MUTE_TIME, LOSS_TIME);
+	if (!isinf(squelch_db)) {
+		anetz->sender.squelch_part = &squelch_component;
+		anetz->sender.squelch_obj = &anetz->squelch;
+	}
 
 	/* set modulation parameters */
 	sender_set_fm(&anetz->sender, MAX_DEVIATION * page_gain, MAX_MODULATION, SPEECH_DEVIATION, MAX_DISPLAY);

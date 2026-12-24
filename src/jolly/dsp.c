@@ -78,6 +78,10 @@ int dsp_init_sender(jolly_t *jolly, int nbfm, double squelch_db, int repeater)
 
 	/* init squelch */
 	squelch_init(&jolly->squelch, jolly->sender.kanal, squelch_db, MUTE_TIME, MUTE_TIME);
+	if (!isinf(squelch_db)) {
+		jolly->sender.squelch_part = &squelch_component;
+		jolly->sender.squelch_obj = &jolly->squelch;
+	}
 	if (!isinf(squelch_db))
 		jolly->is_mute = 1;
 

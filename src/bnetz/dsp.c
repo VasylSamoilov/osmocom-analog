@@ -90,6 +90,10 @@ int dsp_init_sender(bnetz_t *bnetz, double squelch_db)
 
 	/* init squelch */
 	squelch_init(&bnetz->squelch, bnetz->sender.kanal, squelch_db, MUTE_TIME, LOSS_TIME);
+	if (!isinf(squelch_db)) {
+		bnetz->sender.squelch_part = &squelch_component;
+		bnetz->sender.squelch_obj = &bnetz->squelch;
+	}
 
 	/* set modulation parameters */
 	sender_set_fm(&bnetz->sender, MAX_DEVIATION, MAX_MODULATION, SPEECH_DEVIATION, MAX_DISPLAY);

@@ -105,6 +105,8 @@ typedef struct sender {
 	int			paging_on;		/* 1 or 0 for on or off */
 
 	/* display wave */
+	const struct control_component *squelch_part;	/* the squelch of the channel for the control socket, NULL: none */
+	void			*squelch_obj;
 	struct control_stream	*wave_stream;	/* the same samples on the control socket, NULL: not offered */
 	struct control_stream	*sent_stream;	/* those that modulate the transmitter */
 	dispwav_t		dispwav;		/* display wave form */

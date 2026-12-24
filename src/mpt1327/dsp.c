@@ -65,6 +65,10 @@ int dsp_init_sender(mpt1327_t *mpt1327, double squelch_db)
 
 	/* init squelch */
 	squelch_init(&mpt1327->squelch, mpt1327->sender.kanal, squelch_db, MUTE_TIME, MUTE_TIME);
+	if (!isinf(squelch_db)) {
+		mpt1327->sender.squelch_part = &squelch_component;
+		mpt1327->sender.squelch_obj = &mpt1327->squelch;
+	}
 
 	/* set modulation parameters */
 	sender_set_fm(&mpt1327->sender, MAX_DEVIATION, MAX_MODULATION, SPEECH_DEVIATION, MAX_DISPLAY);
