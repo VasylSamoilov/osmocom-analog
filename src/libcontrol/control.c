@@ -1052,6 +1052,7 @@ static void do_unsubscribe(client_t *client, const json_node_t *request, const c
 
 void control_stream_samples(control_stream_t *stream, double *const *samples, int num)
 {
+	double scale = (stream->scale != 0.0) ? stream->scale : 1.0;
 	float frames[1024];
 	int most = sizeof(frames) / sizeof(frames[0]) / stream->channels, done, n, i, c;
 
@@ -1061,10 +1062,16 @@ void control_stream_samples(control_stream_t *stream, double *const *samples, in
 		n = (num - done < most) ? num - done : most;
 		for (i = 0; i < n; i++) {
 			for (c = 0; c < stream->channels; c++)
-				frames[i * stream->channels + c] = samples[c][done + i];
+				frames[i * stream->channels + c] = samples[c][done + i] * scale;
 		}
 		stream_write(&stream->ring, frames, n);
 	}
+}
+
+void control_stream_frames(control_stream_t *stream, const float *frames, int num)
+{
+	if (stream->holders && num > 0)
+		stream_write(&stream->ring, frames, num);
 }
 
 static void release_stream(client_t *client, int hold)

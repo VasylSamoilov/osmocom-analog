@@ -3813,6 +3813,13 @@ static void sdr_rx_level_notice(int snap, double now)
 	}
 }
 
+static void (*iq_tap)(const float *iq, int num);
+
+void sdr_set_iq_tap(void (*tap)(const float *iq, int num))
+{
+	iq_tap = tap;
+}
+
 int sdr_read(void *inst, sample_t **samples, int num, int channels, double *rf_level_db)
 {
 	sdr_t *sdr = (sdr_t *)inst;
@@ -4019,6 +4026,8 @@ int sdr_read(void *inst, sample_t **samples, int num, int channels, double *rf_l
 		sdr_rx_level_notice(sdr_status_snapshot(now), now);
 	}
 	sdr_spectral_snapshot(get_time());
+	if (iq_tap)
+		iq_tap(lin, used);
 	display_iq(lin, used);
 	display_spectrum(lin, used);
 

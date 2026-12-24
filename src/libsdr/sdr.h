@@ -192,6 +192,9 @@ typedef struct sdr_state {
 int sdr_get_state(void *inst, sdr_state_t *state);
 /* the connection to the SDR backend, NULL without one */
 struct sdr_client *sdr_get_client(void *inst);
+/* Who gets the received samples at the rate of the device, I and Q in turn, in the thread that calls
+ * sdr_read(); NULL: nobody */
+void sdr_set_iq_tap(void (*tap)(const float *iq, int num));
 /* The counters start at zero again */
 void sdr_reset_counters(void *inst);
 /* One channel: its frequencies (Hz), its filter's bandwidth and frequency trim; 0 or -ENOENT */

@@ -62,6 +62,30 @@ static const char *ask(const char *request)
 	return text;
 }
 
+/* Hold a stream and map it, 0: done */
+static int open_stream(const char *addr, stream_reader_t *r)
+{
+	char request[100], text[1000], control[CMSG_SPACE(sizeof(int))];
+	struct iovec part = { text, sizeof(text) };
+	struct msghdr m = { .msg_iov = &part, .msg_iovlen = 1, .msg_control = control, .msg_controllen = sizeof(control) };
+	struct cmsghdr *c;
+	int i, memory, rc;
+
+	snprintf(request, sizeof(request), "{\"op\":\"stream\",\"addr\":\"%s\"}\n", addr);
+	if (send(fd, request, strlen(request), 0) < 0)
+		return -1;
+	for (i = 0; i < 4; i++) {
+		usleep(6000);
+		control_poll(control_time());
+	}
+	if (recvmsg(fd, &m, MSG_DONTWAIT) <= 0 || !(c = CMSG_FIRSTHDR(&m)))
+		return -1;
+	memcpy(&memory, CMSG_DATA(c), sizeof(int));
+	rc = stream_reader_open(r, memory);
+	close(memory);
+	return rc;
+}
+
 /* the value of an address as a number, NAN if there is none */
 static double get(const char *addr)
 {
@@ -212,6 +236,32 @@ static void calibration(void *sdr)
 	rmdir(dir);
 }
 
+/* the carrier is 27 kHz above the centre, -20 dBFS, with DC */
+static void iq_stream(void *sdr, sample_t **samples)
+{
+	static float iq[2 * 24000];
+	stream_reader_t r;
+	double re = 0.0, im = 0.0;
+	size_t n, i;
+
+	if (open_stream("sdr/rx.iq", &r) < 0) {
+		check(0, "the samples of the device as a stream");
+		return;
+	}
+	receive(sdr, samples, 20);
+	n = stream_read(&r, iq, 24000);
+	check(r.rate == RATE && r.channels == 2 && n == 24000 && !r.lost, "the samples of the device as a stream");
+	for (i = 0; i < n; i++) {
+		double phase = -2.0 * M_PI * 27000.0 * i / RATE;
+
+		re += iq[2 * i] * cos(phase) - iq[2 * i + 1] * sin(phase);
+		im += iq[2 * i] * sin(phase) + iq[2 * i + 1] * cos(phase);
+	}
+	check(fabs(sqrt(re * re + im * im) / n - 0.1) < 0.001, "I and Q of the carrier");
+	stream_reader_close(&r);
+	ask("{\"op\":\"unstream\",\"addr\":\"sdr/rx.iq\"}");
+}
+
 int main(void)
 {
 	char file[] = "test_sdr_control.cs16", path[] = "test_sdr_control.sock";
@@ -262,6 +312,7 @@ int main(void)
 	check(fabs(get("sdr/bias.i") - 0.05) < 0.002 && fabs(get("sdr/bias.q")) < 0.002, "the DC is measured");
 	check(strstr(ask("{\"op\":\"do\",\"addr\":\"sdr/bias.clear\"}"), "\"ok\":true") && get("sdr/bias.i") == 0.0
 	      && strstr(ask("{\"op\":\"get\",\"addr\":\"sdr/bias.running\"}"), "\"value\":false"), "and no longer taken off after clear");
+	iq_stream(sdr, samples);
 	recording(sdr, samples);
 	calibration(sdr);
 

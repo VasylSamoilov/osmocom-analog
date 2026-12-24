@@ -899,10 +899,21 @@ static const control_component_t device = {
 	.path = "sdr", .help = "the radio", .settings = device_settings, .cfg_size = sizeof(device_cfg_t), .get_cfg = device_get_cfg,
 	.status = device_fields, .status_size = sizeof(device_status_t), .get_status = device_get_status, .actions = device_actions,
 };
+static control_stream_t rx_streams[] = {
+	{ .name = "iq", .help = "the samples of the device, I and Q, 1 is full scale", .channels = 2 },
+	{ .name = NULL }
+};
+
+static void iq_tap(const float *iq, int num)
+{
+	control_stream_frames(&rx_streams[0], iq, num);
+}
+
 static const control_component_t rx = {
 	.path = "sdr/rx", .help = "reception", .settings = direction_settings, .cfg_size = sizeof(direction_cfg_t), .get_cfg = direction_get_cfg,
 	.apply = direction_apply, .apply_class = direction_apply_class, .options = rx_options,
 	.status = rx_fields, .status_size = sizeof(direction_status_t), .get_status = direction_get_status,
+	.streams = rx_streams,
 };
 static const control_component_t rx_record = {
 	.path = "sdr/rx/record", .help = "a recording of the received samples",
@@ -1059,8 +1070,13 @@ int sdr_control_add(void *inst)
 		driver = (parts[i].direction == TX) ? state.tx.driver : state.rx.driver;
 		if (parts[i].driver && (!driver || strcmp(parts[i].driver, driver)))
 			continue;
-		if (sdr_config->backend ? parts[i].on_backend : parts[i].on_device)
-			rc = control_add(parts[i].c);
+		if (!(sdr_config->backend ? parts[i].on_backend : parts[i].on_device))
+			continue;
+		rc = control_add(parts[i].c);
+		if (rc == 0 && parts[i].c == &rx) {
+			rx_streams[0].rate = state.rx.rate;
+			sdr_set_iq_tap(iq_tap);
+		}
 	}
 	for (i = 0; i < 2 && rc == 0 && !sdr_config->backend && !sdr_config->no_calibration; i++) {
 		char driver[32], device[128];
@@ -1084,6 +1100,7 @@ void sdr_control_remove(void)
 {
 	int i;
 
+	sdr_set_iq_tap(NULL);
 	for (i = 0; i < PARTS_N; i++)
 		control_remove(parts[i].c);
 	for (i = 0; i < 2; i++)

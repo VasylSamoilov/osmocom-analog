@@ -61,6 +61,7 @@ typedef struct control_event {
 typedef struct control_stream {
 	const char		*name, *help, *unit;
 	int			channels, rate;
+	double			scale;		/* of the samples given to control_stream_samples() to the unit, 0: 1 */
 	int			holders;	/* clients that read it; 0: nothing has to be done for it */
 	stream_writer_t		ring;
 } control_stream_t;
@@ -109,6 +110,8 @@ void control_event(const control_component_t *component, const char *name, const
 
 /* The next samples of a stream, one array per channel; main thread. Nothing happens without a holder. */
 void control_stream_samples(control_stream_t *stream, double *const *samples, int num);
+/* the same with whole frames, in the unit already */
+void control_stream_frames(control_stream_t *stream, const float *frames, int num);
 
 /* The settings that are not as they were at control_start(), or when the component was added later,
  * or at control_setting_saved(): calls give() for each and returns their number; cfg has the

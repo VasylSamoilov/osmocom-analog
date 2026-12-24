@@ -118,6 +118,7 @@ The networks and pagers show their channels, `nmt/ch0` for the first one of `nmt
 | component | what |
 |---|---|
 | `<network>/ch<n>/signal` | what the protocol's receiver measures, as the display of key `m` shows it: level and quality of the last frame, of the supervisory tone; averages and peaks are those of the last second of the clock, which is more or less than a second of samples when files run faster or slower. Level, offset and deviation of the radio signal are at `sdr/rx/ch<n>` |
+| `sdr/rx.iq` | a stream (see Protocol): the samples of the device, I and Q, 1 is full scale; not on an SDR backend |
 | `<network>/ch<n>.wave` | a stream (see Protocol): the received signal as the decoder of the channel gets it, demodulated, after gain and de-emphasis; 1 is the deviation of speech level |
 | `<network>/ch<n>` | channel number, type (`CC`, `TC`, ...), state, the phones or pagers that are served or wait on it, frequencies |
 | `config` | the config file and how many settings were changed since the start and not saved; `save` |
@@ -242,9 +243,9 @@ the header and the functions to read it.
 
 The header has two counts: `written` frames are complete, `begun` includes those being written at
 this moment. Frame n is at place n modulo the size of the ring, and its time is n divided by the
-rate. The program never waits for a reader. One that is more than the ring (a second) late loses the
-oldest frames; it sees that, and how many, from the counts: after copying, frames older than `begun`
-less the size of the ring are no longer valid.
+rate. The program never waits for a reader. One that is late by more than the ring (a second, but at
+most 16 MiB) loses the oldest frames; it sees that, and how many, from the counts: after copying,
+frames older than `begun` less the size of the ring are no longer valid.
 
 The program does nothing for a stream that nobody holds. A client holds it until `unstream` or until
 it disconnects; the event `ended` tells it that the component is gone. A client may hold 8 streams.
