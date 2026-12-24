@@ -119,9 +119,9 @@ void print_help(const char *arg0)
 	printf("        This Radio Unit may divert the calls of other Radio Units and of groups.\n");
 	printf("        May be given several times. Every Radio Unit may divert its own calls.\n");
 	printf(" -Q --squelch <dB> | auto\n");
-	printf("        Use given RF level to detect transmission on Traffic Channel, if\n");
-        printf("        'Pressel On' is disabled.\n");
-	printf("        and stays below this level, the connection is released.\n");
+	printf("        Mute the uplink of a Traffic Channel while the RF level is below this one.\n");
+	printf("        If 'Pressel On' is disabled, the squelch also detects the transmission: the\n");
+	printf("        connection is released, if the RF level stays below for the given timeout.\n");
 	printf("        Use 'auto' to do automatic noise floor calibration to detect loss.\n");
 	printf("        Only works with SDR! (disabled by default)\n");
 	printf("    --cmd-fifo <path>\n");
@@ -443,10 +443,6 @@ int main(int argc, char *argv[])
 		fprintf(stderr, "'Pressel On' message (PON) and squelch are turned off. Enable one of them.\n\n");
 		mandatory = 1;
 	}
-	if (!isinf(squelch_db) && pon == 1) {
-		fprintf(stderr, "'Pressel On' message (PON) and squelch are turned on. Disable one of them.\n\n");
-		mandatory = 1;
-	}
 	if (pon && timeout <= per) {
 		fprintf(stderr, "The defined timeout value is lower than the Periodic message interval (PER). Define a greater timeout.\n\n");
 		mandatory = 1;
@@ -460,7 +456,7 @@ int main(int argc, char *argv[])
 	}
 
 	if (do_de_emphasis || do_pre_emphasis) {
-		printf("Don't use pre-/de-emphasis, it is not used for Speech, nor for signaling.\n\n");
+		printf("Don't use pre-/de-emphasis: signaling is sent without it, and speech from and to the network always gets it.\n\n");
 		mandatory = 1;
 	}
 

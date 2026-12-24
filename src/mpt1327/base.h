@@ -3,6 +3,7 @@
 #define MAX_DISPATCHERS		64
 
 void init_sysdef (uint16_t sys, int wt, int per, int pon, int timeout);
+int mpt1327_pressel_messages(void);
 int mpt1327_add_groups(const char *text);
 int mpt1327_add_dispatcher(const char *text);
 void flush_units(void);

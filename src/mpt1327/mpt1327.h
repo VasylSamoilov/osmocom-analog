@@ -2,6 +2,7 @@
 #include "../libfsk/fsk.h"
 #include "../libfilter/iir_filter.h"
 #include "../libmobile/sender.h"
+#include "../nmt/tx_limiter.h"
 
 enum mpt1327_band {
 	BAND_MPT1343_SUB1 = 0,
@@ -213,6 +214,9 @@ typedef struct mpt1327 {
 	int			tx_bit_num;		/* number of bits to tansmit, or 0, if no transmission */
 	int			tx_count;		/* next bit to transmit */
 	squelch_t		squelch;		/* squelch detection process */
+	emphasis_t		speech_estate;		/* emphasis of the speech from and to the network, at 8 kHz */
+	tx_limiter_t		tx_limiter;		/* limits the deviation in calls with the network */
+	int			tx_limiter_active;	/* it has processed the previous samples */
 } mpt1327_t;
 
 double mpt1327_channel2freq(enum mpt1327_band band, int channel, int uplink);

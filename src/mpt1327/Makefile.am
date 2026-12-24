@@ -10,6 +10,7 @@ mpt1327_SOURCES = \
 	dsp.c \
 	message.c \
 	monitor.c \
+	../nmt/tx_limiter.c \
 	main.c
 mpt1327_LDADD = \
 	$(COMMON_LA) \

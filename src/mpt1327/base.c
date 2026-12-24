@@ -73,6 +73,12 @@ void init_sysdef (uint16_t sys, int wt, int per, int pon, int timeout)
 	sysdef.bcast_slots = 10; /* every seconds is good */
 }
 
+/* The radio units announce their speech by 'Pressel On' messages. */
+int mpt1327_pressel_messages(void)
+{
+	return sysdef.pon;
+}
+
 /*
  * Groups
  */
