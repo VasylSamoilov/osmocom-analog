@@ -1056,6 +1056,11 @@ typedef struct {
 	uint8_t  tag_count;         /* Number of valid tags */
 	uint8_t  registered;        /* 1 if RT+ ODA registered via 3A */
 	time_t   timestamp;         /* When last updated */
+	/* those that belong to the text, as changed ones may arrive before their text does */
+	rds_rtplus_tag_t text_tags[2];
+	uint8_t  text_tag_count;	/* 0: none known yet */
+	uint8_t  repeats;		/* groups with the same tags */
+	uint32_t text_segments;		/* eRT: segments received since the tags are the same */
 } rds_rtplus_decoder_t;
 
 

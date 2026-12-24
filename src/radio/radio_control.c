@@ -569,8 +569,8 @@ static void rds_get_networks(const rds_eon_entry_t *eon, int count, int received
 
 typedef struct rds_status {
 	int	sync;
-	char	pi[8], ps[64], text[512];
-	int	pty, tp, ta;
+	char	pi[8], ps[64], text[512], tags[600], ert[RDS_ERT_LENGTH * 3 + 1], ert_tags[600], ptyn[33], ecc[8], item[16], clock[32];
+	int	pty, tp, ta, music, stereo, artificial_head, compressed, dynamic_pty, language;
 	double	errors;
 	int	groups;
 	long	blocks_ok, blocks_bad;
@@ -582,7 +582,20 @@ static const control_field_t rds_fields[] = {
 	FIELD(rds_status_t, pi, CONTROL_STRING, NULL, "programme identification, hexadecimal"),
 	FIELD(rds_status_t, ps, CONTROL_STRING, NULL, "programme service name"),
 	FIELD(rds_status_t, text, CONTROL_STRING, NULL, "radio text"),
+	FIELD(rds_status_t, tags, CONTROL_STRING, NULL, "RadioText Plus: the parts of the text that are marked"),
+	FIELD(rds_status_t, ert, CONTROL_STRING, NULL, "enhanced radio text, once it is complete"),
+	FIELD(rds_status_t, ert_tags, CONTROL_STRING, NULL, "RadioText Plus: the parts of the enhanced text that are marked"),
 	FIELD(rds_status_t, pty, CONTROL_INT, NULL, "programme type"),
+	FIELD(rds_status_t, ptyn, CONTROL_STRING, NULL, "name of the programme type"),
+	FIELD(rds_status_t, item, CONTROL_STRING, NULL, "programme item number, the planned start: day hour:minute"),
+	FIELD(rds_status_t, ecc, CONTROL_STRING, NULL, "extended country code, hexadecimal"),
+	FIELD(rds_status_t, language, CONTROL_INT, NULL, "language code, 0: not told"),
+	FIELD(rds_status_t, music, CONTROL_BOOL, NULL, "music, false: speech"),
+	FIELD(rds_status_t, stereo, CONTROL_BOOL, NULL, "decoder information: stereo"),
+	FIELD(rds_status_t, artificial_head, CONTROL_BOOL, NULL, "decoder information: recorded with an artificial head"),
+	FIELD(rds_status_t, compressed, CONTROL_BOOL, NULL, "decoder information: compressed"),
+	FIELD(rds_status_t, dynamic_pty, CONTROL_BOOL, NULL, "decoder information: the programme type changes"),
+	FIELD(rds_status_t, clock, CONTROL_STRING, NULL, "date and time last received, local time of the station with its offset from UTC"),
 	FIELD(rds_status_t, tp, CONTROL_BOOL, NULL, "a programme with traffic announcements"),
 	FIELD(rds_status_t, ta, CONTROL_BOOL, NULL, "a traffic announcement now"),
 	FIELD(rds_status_t, errors, CONTROL_DOUBLE, "%", "blocks with errors, lately"),
@@ -592,6 +605,75 @@ static const control_field_t rds_fields[] = {
 	FIELD(rds_status_t, networks, CONTROL_STRING, NULL, "other networks the station tells of (EON), what has arrived of them"),
 	{ .name = NULL }
 };
+
+/* The byte at which a character starts */
+static int rds_utf8_position(const uint8_t *text, int len, int character)
+{
+	int i;
+
+	for (i = 0; i < len; i++) {
+		if ((text[i] & 0xc0) != 0x80 && character-- == 0)
+			break;
+	}
+	return i;
+}
+
+/* The marked parts of a text, in the characters of RDS or (enhanced) of UTF-8; without a part of which a
+ * character has not been received (received: status of each, NULL: all there) */
+static void rds_get_tags(const rds_rtplus_tag_t *tags, int count, const uint8_t *text, const uint8_t *received, int len, int enhanced, char *out, size_t size)
+{
+	char part[RDS_ERT_LENGTH * 3 + 1];
+	size_t n = 0;
+	int i, from, to;
+
+	out[0] = '\0';
+	for (i = 0; i < count && n < size; i++) {
+		from = tags[i].start;
+		to = from + tags[i].length;
+		if (enhanced) {
+			from = rds_utf8_position(text, len, from);
+			to = rds_utf8_position(text, len, to);
+		}
+		if (tags[i].content_type == RDS_RTPLUS_CT_DUMMY || from >= len || to > len)
+			continue;
+		if (received && memchr(received + from, RDS_STATUS_NONE, to - from))
+			continue;
+		if (enhanced)
+			snprintf(part, sizeof(part), "%.*s", to - from, (const char *)text + from);
+		else
+			rds_text_to_display(text + from, to - from, part, sizeof(part));
+		n += snprintf(out + n, size - n, "%s%s=%s", n ? "; " : "", rds_get_rtplus_content_type(tags[i].content_type), part);
+	}
+}
+
+/* The enhanced text as UTF-8 */
+static void rds_get_received_ert(const rds_decoder_t *rds, char *out, size_t size)
+{
+	uint8_t text[RDS_ERT_LENGTH];
+	size_t len = 0;
+
+	out[0] = '\0';
+	if (!rds->ert_has_complete)
+		return;
+	rds_dec_get_ert(rds, text, &len, sizeof(text));
+	len = (rds->ert_dec_complete.encoding == RDS_ERT_ENCODING_UTF8) ? rds_sanitize_utf8((const char *)text, len, out, size)
+									: rds_ucs2_to_utf8(text, len & ~(size_t)1, out, size);
+	out[len] = '\0';
+}
+
+static void rds_get_clock(const rds_decoder_t *rds, char *out, size_t size)
+{
+	time_t local = rds->ct_utc_timestamp + rds->ct_offset * 1800;
+	int offset = abs(rds->ct_offset) * 30;
+	struct tm tm;
+	size_t n;
+
+	out[0] = '\0';
+	if (!rds->ct_valid || !gmtime_r(&local, &tm))
+		return;
+	n = strftime(out, size, "%Y-%m-%dT%H:%M", &tm);
+	snprintf(out + n, size - n, "%c%02d:%02d", rds->ct_offset < 0 ? '-' : '+', offset / 60, offset % 60);
+}
 
 static void rds_get_status(void *obj, void *status)
 {
@@ -609,6 +691,22 @@ static void rds_get_status(void *obj, void *status)
 	/* a carriage return ends a text shorter than its groups */
 	if (rds->rt_display_version != 0xff)
 		rds_text_to_display((const uint8_t *)rds->rt, strcspn(rds->rt, "\r"), s->text, sizeof(s->text));
+	rds_get_tags(rds->rtplus.text_tags, rds->rtplus.text_tag_count, (const uint8_t *)rds->rt, rds->rt_status, strcspn(rds->rt, "\r"), 0, s->tags, sizeof(s->tags));
+	rds_get_received_ert(rds, s->ert, sizeof(s->ert));
+	rds_get_tags(rds->ert_plus.text_tags, rds->ert_plus.text_tag_count, (const uint8_t *)s->ert, NULL, strlen(s->ert), 1, s->ert_tags, sizeof(s->ert_tags));
+	if (rds->ptyn_segments == 3)
+		rds_get_name(rds->ptyn, s->ptyn, sizeof(s->ptyn));
+	if (rds->pin_day)
+		snprintf(s->item, sizeof(s->item), "%02d %02d:%02d", rds->pin_day, rds->pin_hour, rds->pin_minute);
+	if (rds->ecc)
+		snprintf(s->ecc, sizeof(s->ecc), "%02X", rds->ecc);
+	s->language = rds->language_code;
+	s->music = rds->ms;
+	s->stereo = rds->di_stereo;
+	s->artificial_head = rds->di_artificial_head;
+	s->compressed = rds->di_compressed;
+	s->dynamic_pty = rds->di_dynamic_pty;
+	rds_get_clock(rds, s->clock, sizeof(s->clock));
 	s->pty = rds->pty;
 	s->tp = rds->tp;
 	s->ta = rds->ta;
@@ -1426,24 +1524,10 @@ static int rds_tx_apply(void *obj, const void *cfg, char *why, size_t len)
 	return 0;
 }
 
-/* The byte at which a character starts */
-static int rds_utf8_position(const uint8_t *text, int len, int character)
-{
-	int i;
-
-	for (i = 0; i < len; i++) {
-		if ((text[i] & 0xc0) != 0x80 && character-- == 0)
-			break;
-	}
-	return i;
-}
-
 static void rds_tx_get_status(void *obj, void *status)
 {
 	const rds_encoder_t *enc = &radio_of(obj)->rds_enc;
 	rds_tx_status_t *s = status;
-	char part[257];
-	int i;
 
 	rds_get_name(enc->ps, s->ps_now, sizeof(s->ps_now));
 	s->dynamic_ps = rds_enc_get_dynamic_ps_active(enc);
@@ -1454,23 +1538,8 @@ static void rds_tx_get_status(void *obj, void *status)
 	s->item_toggle = enc->rtplus.toggle;
 	s->ert_item_running = enc->ert_plus.item_running;
 	s->ert_item_toggle = enc->ert_plus.toggle;
-	for (i = 0; i < enc->ert_plus.tag_count; i++) {
-		const rds_rtplus_tag_t *t = &enc->ert_plus.tags[i];
-		int from = rds_utf8_position(enc->ert.ert, enc->ert.length, t->start), to = rds_utf8_position(enc->ert.ert, enc->ert.length, t->start + t->length);
-
-		if (t->content_type != RDS_RTPLUS_CT_DUMMY)
-			snprintf(s->ert_tags + strlen(s->ert_tags), sizeof(s->ert_tags) - strlen(s->ert_tags), "%s%s=%.*s", s->ert_tags[0] ? "; " : "",
-				 rds_get_rtplus_content_type(t->content_type), to - from, (const char *)enc->ert.ert + from);
-	}
-	for (i = 0; i < enc->rtplus.tag_count; i++) {
-		const rds_rtplus_tag_t *t = &enc->rtplus.tags[i];
-
-		if (t->content_type == RDS_RTPLUS_CT_DUMMY || t->start + t->length > 64)
-			continue;
-		rds_text_to_display((const uint8_t *)enc->rt + t->start, t->length, part, sizeof(part));
-		snprintf(s->tags + strlen(s->tags), sizeof(s->tags) - strlen(s->tags), "%s%s=%s", s->tags[0] ? "; " : "",
-			 rds_get_rtplus_content_type(t->content_type), part);
-	}
+	rds_get_tags(enc->ert_plus.tags, enc->ert_plus.tag_count, enc->ert.ert, NULL, enc->ert.length, 1, s->ert_tags, sizeof(s->ert_tags));
+	rds_get_tags(enc->rtplus.tags, enc->rtplus.tag_count, (const uint8_t *)enc->rt, NULL, 64, 0, s->tags, sizeof(s->tags));
 }
 
 typedef struct rds_marked_args {

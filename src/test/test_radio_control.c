@@ -424,7 +424,25 @@ static void test_broadcast(void)
 
 		check(d->registered && d->tag_count == 2 && d->tags[0].content_type == 1 && d->tags[0].start == 5 && d->tags[0].length == 4
 		   && d->tags[1].content_type == 4 && d->tags[1].start == 13 && d->tags[1].length == 8 && d->item_running && d->toggle != flag, "the marks arrive");
+		check(!strcmp(get("rx/ch0/rds.tags"), "\"item.title=Caf\303\251; item.artist=The Band\""), "and are in the receiver's status");
 	}
+	{
+		int i, wrong = 0, arrived = 0;
+		const char *t;
+
+		check(ok(run("tx/ch0/rds.marked_text", "\"text\":\"On air: Second Tune by Beta\",\"part1\":\"Second Tune\",\"part2\":\"Beta\"")), "the next title");
+		for (i = 0; i < 160; i++) {
+			on_air(0.05, 0.0);
+			t = get("rx/ch0/rds.tags");
+			arrived = !strcmp(t, "\"item.title=Second Tune; item.artist=Beta\"");
+			wrong += !arrived && strcmp(t, "\"\"") && strcmp(t, "\"item.title=Second Tune\"") && strcmp(t, "\"item.artist=Beta\"")
+			      && strcmp(t, "\"item.title=Caf\303\251; item.artist=The Band\"");
+		}
+		check(arrived && !wrong, "a part of one text is never shown with the marks of another");
+		check(ok(run("tx/ch0/rds.marked_text", "\"text\":\"Now: Caf\u00e9 by The Band\",\"part1\":\"Caf\u00e9\",\"part2\":\"The Band\"")), "and back");
+		on_air(8.0, 0.0);
+	}
+	flag = !atoi(get("tx/ch0/rds.item_toggle"));
 	check(refused(run("tx/ch0/rds.marked_text", "\"text\":\"Now: a song\",\"part1\":\"other\""), "EINVAL")
 	   && refused(run("tx/ch0/rds.marked_text", "\"text\":\"one\",\"part1\":\"one\",\"part2\":\"one\""), "EINVAL")
 	   && !strcmp(get("tx/ch0/rds.text"), "\"Now: Caf\303\251 by The Band\""), "a part that is not there or marked twice is refused");
@@ -459,6 +477,8 @@ static void test_broadcast(void)
 
 		check(d->registered && d->tag_count == 2 && d->tags[0].content_type == 1 && d->tags[0].start == 7 && d->tags[0].length == 2
 		   && d->tags[1].content_type == 4 && d->tags[1].start == 10 && d->tags[1].length == 4 && d->item_running && d->toggle != flag, "its marks arrive");
+		check(!strcmp(get("rx/ch0/rds.ert"), "\"\320\237\321\226\321\201\320\275\321\217: \342\202\2547 \320\223\321\203\321\200\321\202\"")
+		   && !strcmp(get("rx/ch0/rds.ert_tags"), "\"item.title=\342\202\2547; item.artist=\320\223\321\203\321\200\321\202\""), "and are in the receiver's status");
 		check(!memcmp(rx.rds_dec.ert_dec.ert, "\320\237\321\226\321\201\320\275\321\217: \342\202\2547 \320\223", 18), "with the text");
 	}
 	check(refused(run("tx/ch0/rds.marked_text", "\"enhanced\":true,\"text\":\"0123456789012345678901234567890123456789012345678901234567890123x\",\"part1\":\"x\""), "EINVAL")
@@ -483,6 +503,7 @@ static void test_broadcast(void)
 	check(ok(set("tx/ch0/rds.ert", "\"0123456789abc\"")) && !strcmp(get("tx/ch0/rds.ert_tags"), "\"\""), "a new enhanced text has no marks");
 	on_air(20.0, 0.0);
 	check(!memcmp(rx.rds_dec.ert_dec.ert, "0123456789abc\r", 14) && !rx.rds_dec.ert_plus.tags[0].content_type && !rx.rds_dec.ert_plus.tags[1].content_type, "the receiver is told so");
+	check(!strcmp(get("rx/ch0/rds.ert"), "\"0123456789abc\"") && !strcmp(get("rx/ch0/rds.ert_tags"), "\"\""), "its status has the new text without marks");
 	check(refused(set("tx/ch0/rds.ert", "\"a\\tb\""), "EINVAL") && !strcmp(get("tx/ch0/rds.ert"), "\"0123456789abc\""), "a control character is refused");
 	check(ok(set("tx/ch0/rds.ert", "\"\"")) && !strcmp(get("tx/ch0/rds.ert"), "\"\"") && tx.rds_enc.ert.length == 1, "an empty text clears it at the receivers");
 
@@ -533,22 +554,37 @@ static void test_broadcast(void)
 	{
 		int i, wrong = 0, name;
 
-		check(ok(run("tx/ch0/rds.network", "\"pi\":\"5678\",\"name\":\"NEW ONE\"")), "a network");
+		/* all that belongs to a station */
+		check(ok(ask("{\"op\":\"set\",\"addr\":\"sdr/tx/ch0/rds\",\"values\":{\"text\":\"OLD TEXT\",\"ptyn\":\"Caf\u00e9\",\"ecc\":\"E4\",\"language\":9,\"item\":\"24 18:30\",\"music\":false,\"compressed\":true,\"stereo\":true}}")), "a station with all of it");
+		on_air(25.0, 0.0);
+		check(!strcmp(get("rx/ch0/rds.text"), "\"OLD TEXT\"") && !strcmp(get("rx/ch0/rds.ptyn"), "\"Caf\303\251\"") && !strcmp(get("rx/ch0/rds.ecc"), "\"E4\"") && !strcmp(get("rx/ch0/rds.language"), "9")
+		   && !strcmp(get("rx/ch0/rds.item"), "\"24 18:30\"") && !strcmp(get("rx/ch0/rds.music"), "false") && !strcmp(get("rx/ch0/rds.compressed"), "true") && !strcmp(get("rx/ch0/rds.stereo"), "true"), "received");
+		rx.rds_dec.ct_valid = 1;
+		check(strcmp(get("rx/ch0/rds.clock"), "\"\""), "with its clock");
+		check(ok(set("tx/ch0/rds.text", "\"\"")) && ok(run("tx/ch0/rds.network", "\"pi\":\"5678\",\"name\":\"NEW ONE\"")), "a network");
 
 		check(ok(ask("{\"op\":\"set\",\"addr\":\"sdr/tx/ch0/rds\",\"values\":{\"pi\":\"D3C3\",\"ps\":\"OTHER 99\"}}")), "PI and name change");
 		for (i = 0; i < 80; i++) {
 			on_air(0.05, 0.0);
 			name = !strcmp(get("rx/ch0/rds.ps"), "\"OTHER 99\"");
-			wrong += !strcmp(get("rx/ch0/rds.pi"), "\"D3C3\"") && strstr(get("rx/ch0/rds.networks"), "6B01");
+			wrong += !strcmp(get("rx/ch0/rds.pi"), "\"D3C3\"") && (strstr(get("rx/ch0/rds.networks"), "6B01") || strstr(get("rx/ch0/rds.text"), "OLD") || strcmp(get("rx/ch0/rds.clock"), "\"\""));
 			wrong += !strcmp(get("rx/ch0/rds.pi"), "\"D3C3\"") && !name && strcmp(get("rx/ch0/rds.ps"), "\"\"");
 		}
-		check(!wrong && name, "the new PI is never shown with the old name or a mixed one, nor the old networks");
+		check(!wrong && name, "the new PI is never shown with the old name or a mixed one, nor the old networks, text and clock");
 		on_air(15.0, 0.0);
 		check(!strncmp(get("rx/ch0/rds.networks"), "\"5678 NEW ONE", 13) && !strstr(get("rx/ch0/rds.networks"), ";"), "only its own network");
 		run("tx/ch0/rds.network_remove", "\"pi\":\"5678\"");
 		check(ok(ask("{\"op\":\"set\",\"addr\":\"sdr/tx/ch0/rds\",\"values\":{\"pi\":\"D3C2\",\"ps\":\"R\u00e4dio 7\"}}")), "and back");
 		on_air(4.0, 0.0);
 	}
+
+	/* 2018-04-24 01:33 UTC in a zone seven hours behind, and one ahead */
+	rx.rds_dec.ct_valid = 1;
+	rx.rds_dec.ct_utc_timestamp = 1524533580;
+	rx.rds_dec.ct_offset = -14;
+	check(!strcmp(get("rx/ch0/rds.clock"), "\"2018-04-23T18:33-07:00\""), "date and time of the station");
+	rx.rds_dec.ct_offset = 11;
+	check(!strcmp(get("rx/ch0/rds.clock"), "\"2018-04-24T07:03+05:30\""), "with half an hour");
 
 	/* a running name */
 	check(refused(set("tx/ch0/rds.run_text", "\"SHORT\""), "EINVAL"), "a text that fits is refused as a running one");

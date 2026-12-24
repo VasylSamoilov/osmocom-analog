@@ -9683,6 +9683,8 @@ static void rds_decode_rtplus(rds_decoder_t *rds, const uint16_t *blocks,
 	uint16_t b3 = blocks[2];
 	uint16_t b4 = blocks[3];
 	
+	rds_rtplus_tag_t before[2];
+	
 	/* Extract toggle and item_running from Block B */
 	uint8_t toggle = (b2 & RDS_RTPLUS_TOGGLE_MASK) >> RDS_RTPLUS_TOGGLE_BIT;
 	uint8_t item_running = (b2 & RDS_RTPLUS_ITEM_RUNNING_MASK) >> RDS_RTPLUS_ITEM_RUNNING_BIT;
@@ -9714,6 +9716,7 @@ static void rds_decode_rtplus(rds_decoder_t *rds, const uint16_t *blocks,
 	}
 	
 	/* Extract tags from this group */
+	memcpy(before, rtplus->tags, sizeof(before));
 	rtplus->tag_count = 0;
 	
 	/* Extract tag1 if Block C is valid */
@@ -9759,6 +9762,21 @@ static void rds_decode_rtplus(rds_decoder_t *rds, const uint16_t *blocks,
 		}
 	}
 	
+	if (rtplus->tag_count == 2) {
+		if (memcmp(before, rtplus->tags, sizeof(before))) {
+			rtplus->repeats = 0;
+			rtplus->text_segments = 0;
+		}
+		if (rtplus->repeats < 2)
+			rtplus->repeats++;
+		/* RT: the first ones after its A/B flag has changed; later ones when they
+		 * come again, else they are those of the next text */
+		if (rtplus == &rds->rtplus && (!rtplus->text_tag_count || rtplus->repeats == 2)) {
+			memcpy(rtplus->text_tags, rtplus->tags, sizeof(rtplus->text_tags));
+			rtplus->text_tag_count = 2;
+		}
+	}
+
 	rtplus->timestamp = get_time_t();
 	
 	if (rds->verbose && rtplus->tag_count > 0) {
@@ -9848,6 +9866,7 @@ static void rds_decode_ert(rds_decoder_t *rds, const uint16_t *blocks,
 		memset(ert->ert, 0, sizeof(ert->ert));
 		memset(ert->ert_status, RDS_STATUS_NONE, sizeof(ert->ert_status));
 		ert->segments_received = 0;
+		rds->ert_plus.text_segments = 0;
 	}
 
 	/* Update eRT bytes if blocks are valid */
@@ -9867,6 +9886,8 @@ static void rds_decode_ert(rds_decoder_t *rds, const uint16_t *blocks,
 	
 	if (ert->ert_status[pos] != RDS_STATUS_NONE && ert->ert_status[pos + 2] != RDS_STATUS_NONE)
 		ert->segments_received |= (1U << seg);
+	if (c_received && d_received)
+		rds->ert_plus.text_segments |= (1U << seg);
 
 	/* Add NUL terminator */
 	ert->ert[RDS_ERT_LENGTH] = '\0';
@@ -9919,6 +9940,7 @@ static void rds_decode_ert(rds_decoder_t *rds, const uint16_t *blocks,
 	if (ert_complete && (!rds->ert_has_complete || memcmp(rds->ert_dec_complete.ert, ert->ert, sizeof(ert->ert)))) {
 		memcpy(&rds->ert_dec_complete, ert, sizeof(rds_ert_decoder_t));
 		rds->ert_has_complete = 1;
+		rds->ert_plus.text_tag_count = 0;
 		
 		/* Also save eRT+ tags if available */
 		if (rds->ert_plus.tag_count > 0) {
@@ -9931,6 +9953,16 @@ static void rds_decode_ert(rds_decoder_t *rds, const uint16_t *blocks,
 			     text_len, segments_count);
 	}
 	
+	/* the tags belong to the text when all of it has come after them */
+	if (ert_complete && rds->ert_plus.tag_count == 2) {
+		uint32_t needed = 0xFFFFFFFFU >> (RDS_ERT_SEGMENTS - 1 - ((text_len < RDS_ERT_LENGTH) ? text_len / RDS_ERT_BYTES_PER_SEGMENT : RDS_ERT_SEGMENTS - 1));
+
+		if ((rds->ert_plus.text_segments & needed) == needed) {
+			memcpy(rds->ert_plus.text_tags, rds->ert_plus.tags, sizeof(rds->ert_plus.text_tags));
+			rds->ert_plus.text_tag_count = 2;
+		}
+	}
+
 	/* Display eRT status and text (verbose/debug logging) */
 	if (rds->verbose || rds->debug) {
 		char ert_display[513];  /* 128 bytes * 4 bytes UTF-8 max + 1 */
@@ -11124,6 +11156,7 @@ static void rds_decode_group(rds_decoder_t *rds)
 				 * received so far is done (still in rt_2a) */
 				rds_changed(rds, RDS_CHANGE_RT_2A_END);
 				rds->rt_2a_ab = ab_flag;
+				rds->rtplus.text_tag_count = 0;
 				rds->rt_2a_segments = 0;
 				memset(rds->rt_2a, ' ', 64);
 				rds->rt_2a[64] = '\0';
@@ -11185,6 +11218,7 @@ static void rds_decode_group(rds_decoder_t *rds)
 			/* Check A/B flag change for 2B buffer */
 			if (ab_flag != rds->rt_2b_ab) {
 				rds->rt_2b_ab = ab_flag;
+				rds->rtplus.text_tag_count = 0;
 				rds->rt_2b_segments = 0;
 				memset(rds->rt_2b, ' ', 32);
 				rds->rt_2b[32] = '\0';
