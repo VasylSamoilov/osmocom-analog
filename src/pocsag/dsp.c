@@ -470,6 +470,15 @@ static int rx_batch_flush(pocsag_t *pocsag, int confirmed)
 		return 1;
 	}
 
+	/* a constant level after the signal reads as valid codewords, 0 or 0xffffffff: two or more at the end are not of the batch */
+	w = pocsag->rx_batch_word[received - 1];
+	if (w == 0 || w == 0xffffffff) {
+		for (k = received; k > 0 && pocsag->rx_batch_word[k - 1] == w; k--)
+			;
+		if (received - k > 1)
+			received = k;
+	}
+
 	alone = !pocsag->rx_batch_confirmed
 		&& ((pocsag->rx_batch_number == 0 && !pocsag->rx_batch_preamble) || pocsag->rx_batch_missed);
 	for (k = 0; k < received; k++) {
