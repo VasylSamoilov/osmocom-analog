@@ -60,8 +60,6 @@ int stream_writer_open(stream_writer_t *w, int channels, int rate, double second
 		munmap(memory, w->bytes);
 		return rc;
 	}
-	/* no page fault while the stream runs */
-	memset(memory, 0, w->bytes);
 	w->header = memory;
 	w->frames = (float *)((char *)memory + STREAM_HEADER_BYTES);
 	w->header->version = STREAM_VERSION;
