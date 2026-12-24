@@ -118,7 +118,7 @@ The networks and pagers show their channels, `nmt/ch0` for the first one of `nmt
 
 | component | what |
 |---|---|
-| `<network>/ch<n>/squelch` | A-, B-Netz, IMTS, Jolly and MPT 1327 with `--squelch`: a fixed `threshold` or `auto`, which measures the noise anew when it is switched on (nobody may transmit in that half second); level, threshold in use, open, lost |
+| `<network>/ch<n>/squelch` | A-, B-Netz, IMTS, Jolly and MPT 1327 with `--squelch`: a fixed `threshold` or `auto`, which measures the noise anew when it is switched on (nobody may transmit in that half second) and leaves the threshold where it is when it is switched off; level, threshold in use, open, lost |
 | `<network>/ch<n>/signal` | what the protocol's receiver measures, as the display of key `m` shows it: level and quality of the last frame, of the supervisory tone; averages and peaks are those of the last second of the clock, which is more or less than a second of samples when files run faster or slower. Level, offset and deviation of the radio signal are at `sdr/rx/ch<n>` |
 | `sdr/rx.iq` | a stream (see Protocol): the samples of the device, I and Q, 1 is full scale; for a program on an SDR backend it is at the backend |
 | `sdr/rx/ch<n>/receiver.mpx`, `sdr/rx/ch<n>/receiver.audio` | streams of `osmoradio`: what the discriminator gives in Hz (FM), and the received audio with one or two channels, 1 is full scale |

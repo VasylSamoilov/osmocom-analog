@@ -1,6 +1,8 @@
 /* The RF squelch of a channel on the control socket */
 
+#include <stdio.h>
 #include <stddef.h>
+#include <errno.h>
 #include <math.h>
 #include "../libcontrol/control.h"
 #include "squelch.h"
@@ -12,7 +14,7 @@ typedef struct squelch_cfg {
 
 static const setting_t settings[] = {
 	{ .name = "auto", .type = SETTING_BOOL, .offset = offsetof(squelch_cfg_t, automatic), .range = SETTING_REFUSE, .apply = SETTING_LIVE,
-	  .help = "threshold 10 dB above the noise, measured for half a second when it is switched on: nobody may transmit then; later it only goes down" },
+	  .help = "threshold 10 dB above the noise, measured for half a second when it is switched on: nobody may transmit then; later it only goes down. Switched off, the threshold stays as it is" },
 	{ .name = "threshold", .type = SETTING_DOUBLE, .offset = offsetof(squelch_cfg_t, threshold), .min = -200.0, .max = 50.0,
 	  .range = SETTING_REFUSE, .apply = SETTING_LIVE, .unit = " dB", .help = "a fixed threshold; setting it ends auto" },
 	{ .name = NULL }
@@ -45,10 +47,16 @@ static int apply(void *obj, const void *cfg, char *why, size_t len)
 	squelch_t *squelch = obj;
 	const squelch_cfg_t *c = cfg;
 
-	(void)why;
-	(void)len;
-	if (c->automatic && !squelch->auto_state)
+	if (c->automatic && !squelch->auto_state) {
 		squelch_set_auto(squelch);
+	} else if (!c->automatic && squelch->auto_state && c->threshold == squelch->preset_db) {
+		/* the threshold found so far stays; 0 is none yet */
+		if (squelch->threshold_db == 0.0) {
+			snprintf(why, len, "the noise is not measured yet, give a threshold");
+			return -EAGAIN;
+		}
+		squelch_set_threshold(squelch, squelch->threshold_db);
+	}
 	else if (!c->automatic || c->threshold != squelch->preset_db)
 		squelch_set_threshold(squelch, c->threshold);
 	return 0;

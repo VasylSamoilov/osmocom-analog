@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
+#include <errno.h>
 #include "../liblogging/logging.h"
 #include "../libcontrol/control.h"
 #include "../libsquelch/squelch.h"
@@ -63,6 +64,15 @@ int main(void)
 	check(!cfg.automatic && cfg.threshold == -100.0, "both settings show it");
 	cfg.automatic = 1;
 	check(c->apply(&s, &cfg, why, sizeof(why)) == 0 && run(&s, -75.0, 1.0, NULL) == SQUELCH_MUTE && fabs(s.threshold_db + 65.0) < 0.01, "auto by its setting");
+	c->get_cfg(&s, &cfg);
+	cfg.automatic = 0;
+	check(c->apply(&s, &cfg, why, sizeof(why)) == 0 && !s.auto_state && fabs(s.threshold_db + 65.0) < 0.01 && s.preset_db == s.threshold_db, "auto off alone: the threshold stays");
+	squelch_init(&s, "1", 0.0, MUTE, LOSS);
+	c->get_cfg(&s, &cfg);
+	cfg.automatic = 0;
+	check(c->apply(&s, &cfg, why, sizeof(why)) == -EAGAIN && s.auto_state, "refused while there is none yet");
+	cfg.threshold = -90.0;
+	check(c->apply(&s, &cfg, why, sizeof(why)) == 0 && s.threshold_db == -90.0, "taken with a threshold");
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;
 }
