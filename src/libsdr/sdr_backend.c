@@ -51,6 +51,10 @@ typedef struct program {
 	char		name[32];
 	char		label[48];	/* name/slot, for the log and the status */
 	unsigned long	number;		/* of the registration */
+	pid_t		pid;		/* of its process, 0: not known */
+	sdr_front_msg_t	front;		/* a request for the front end */
+	int		front_waits, front_taken;
+	int		front_sent[2];	/* has the state of RX, TX */
 	air_chan_t	air[SDR_ENGINE_MAX_CHAN];
 } program_t;
 
@@ -83,6 +87,7 @@ struct sdr_backend {
 	air_freq_t	air[MAX_AIR];
 	int		air_tick;	/* something to watch or a grant length running */
 	double		air_last;	/* last tick (monotonic s) */
+	sdr_front_msg_t	front[2];	/* state of RX, TX; magic 0: not known */
 	unsigned long	registrations;	/* counted, numbers the programs */
 	pthread_mutex_t	lock;		/* held while the control thread works, not while it waits */
 };
@@ -617,12 +622,135 @@ static void answer(int sock, sdr_backend_ans_t *ans, int fd)
 		LOGP(DSDR, LOGL_ERROR, "SDR backend: answer not sent: %s\n", strerror(errno));
 }
 
+/*
+ * front end
+ */
+
+static pid_t peer_pid(int sock)
+{
+	struct ucred who;
+	socklen_t len = sizeof(who);
+
+	return getsockopt(sock, SOL_SOCKET, SO_PEERCRED, &who, &len) ? 0 : who.pid;
+}
+
+static int front_send(program_t *p, const sdr_front_msg_t *m)
+{
+	return send(p->sock, m, sizeof(*m), MSG_NOSIGNAL | MSG_DONTWAIT) == sizeof(*m);
+}
+
+static void front_answer(program_t *p, const sdr_front_msg_t *request, int rc, const char *text)
+{
+	sdr_front_msg_t m = { .magic = SDR_FRONT_MAGIC, .proto = SDR_BACKEND_PROTO, .type = SDR_FRONT_ANSWER, .tx = request->tx, .id = request->id, .rc = rc };
+
+	snprintf(m.text, sizeof(m.text), "%s", text);
+	if (!front_send(p, &m))
+		LOGP(DSDR, LOGL_ERROR, "SDR backend: answer to '%s' not sent: %s\n", p->label, strerror(errno));
+}
+
+/* a request waits for sdr_backend_take_front() */
+static void front_request(sdr_backend_t *b, program_t *p, sdr_front_msg_t *m)
+{
+	(void)b;
+	m->antenna[sizeof(m->antenna) - 1] = '\0';
+	if (m->proto != SDR_BACKEND_PROTO || m->type != SDR_FRONT_SET || (m->tx != 0 && m->tx != 1))
+		front_answer(p, m, -EINVAL, "not a front end request of this protocol");
+	else if (!p->group)
+		front_answer(p, m, -EPERM, "only for a program with channels on the backend");
+	else if (p->front_waits || p->front_taken)
+		front_answer(p, m, -EALREADY, "the request before is not done yet");
+	else {
+		p->front = *m;
+		p->front_waits = 1;
+	}
+}
+
+/* the programs of other processes; their number, the names in text */
+static int others(sdr_backend_t *b, const program_t *p, char *text, size_t size)
+{
+	size_t len = 0;
+	int i, n = 0;
+
+	for (i = 0; i < MAX_PROGRAMS; i++) {
+		const program_t *o = &b->prog[i];
+
+		if (o == p || !o->group || (p->pid && o->pid == p->pid))
+			continue;
+		if (len < size)
+			len += snprintf(text + len, size - len, "%s%s", n ? ", " : "", o->label);
+		n++;
+	}
+	return n;
+}
+
+int sdr_backend_take_front(sdr_backend_t *b, sdr_front_msg_t *request)
+{
+	char names[120], text[200];
+	int i, slot = -1;
+
+	pthread_mutex_lock(&b->lock);
+	for (i = 0; i < MAX_PROGRAMS && slot < 0; i++) {
+		program_t *p = &b->prog[i];
+
+		if (!p->front_waits)
+			continue;
+		p->front_waits = 0;
+		if (others(b, p, names, sizeof(names))) {
+			snprintf(text, sizeof(text), "the SDR is shared with %s; change it on the backend's socket", names);
+			LOGP(DSDR, LOGL_NOTICE, "SDR backend: '%s' may not change the front end, shared with %s\n", p->label, names);
+			front_answer(p, &p->front, -EBUSY, text);
+			continue;
+		}
+		p->front_taken = 1;
+		*request = p->front;
+		slot = i;
+	}
+	pthread_mutex_unlock(&b->lock);
+	return slot;
+}
+
+void sdr_backend_answer_front(sdr_backend_t *b, int slot, const sdr_front_msg_t *request, int rc, const char *text)
+{
+	program_t *p = &b->prog[slot];
+
+	pthread_mutex_lock(&b->lock);
+	/* not to another program that has come to this slot meanwhile */
+	if (p->front_taken) {
+		p->front_taken = 0;
+		LOGP(DSDR, LOGL_NOTICE, "SDR backend: '%s' changes the %s front end: %s\n", p->label, request->tx ? "TX" : "RX", rc ? text : "done");
+		front_answer(p, request, rc, text);
+	}
+	pthread_mutex_unlock(&b->lock);
+}
+
+void sdr_backend_front_state(sdr_backend_t *b, const sdr_front_msg_t *state)
+{
+	sdr_front_msg_t *now = &b->front[!!state->tx];
+	int i;
+
+	pthread_mutex_lock(&b->lock);
+	if (memcmp(now, state, sizeof(*now))) {
+		*now = *state;
+		for (i = 0; i < MAX_PROGRAMS; i++)
+			b->prog[i].front_sent[!!state->tx] = 0;
+	}
+	for (i = 0; i < MAX_PROGRAMS; i++) {
+		program_t *p = &b->prog[i];
+
+		/* one that does not read them gets it when there is room again */
+		if (p->group && !p->front_sent[!!state->tx])
+			p->front_sent[!!state->tx] = front_send(p, now);
+	}
+	pthread_mutex_unlock(&b->lock);
+}
+
 /* one request of a program */
 static void program_request(sdr_backend_t *b, program_t *p)
 {
 	union {
 		sdr_backend_req_t req;
 		sdr_air_msg_t air;
+		sdr_front_msg_t front;
 	} u;
 	sdr_backend_req_t req;
 	sdr_backend_ans_t ans;
@@ -638,6 +766,10 @@ static void program_request(sdr_backend_t *b, program_t *p)
 	}
 	if (n == sizeof(u.air) && u.air.magic == SDR_AIR_MAGIC) {
 		air_request(b, (int)(p - b->prog), &u.air);
+		return;
+	}
+	if (n == sizeof(u.front) && u.front.magic == SDR_FRONT_MAGIC) {
+		front_request(b, p, &u.front);
 		return;
 	}
 	memset(&req, 0, sizeof(req));
@@ -762,8 +894,10 @@ static void *control_thread(void *arg)
 				if (i == MAX_PROGRAMS) {
 					LOGP(DSDR, LOGL_ERROR, "SDR backend: %d programs, no more\n", MAX_PROGRAMS);
 					close(s);
-				} else
+				} else {
 					b->prog[i].sock = s;
+					b->prog[i].pid = peer_pid(s);
+				}
 			}
 		}
 		pthread_mutex_unlock(&b->lock);

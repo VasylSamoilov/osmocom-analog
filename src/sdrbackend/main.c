@@ -144,6 +144,33 @@ static void sighandler(int sigset)
 	quit = 1;
 }
 
+static void front_state(sdr_backend_t *b, int tx)
+{
+	sdr_front_msg_t state;
+
+	if (sdr_control_get_front(tx, &state) == 0)
+		sdr_backend_front_state(b, &state);
+}
+
+/* The device is set only here, in the main loop, for the control socket and for the programs */
+static void front_poll(sdr_backend_t *b)
+{
+	sdr_front_msg_t request;
+	char why[200];
+	int slot, rc;
+
+	front_state(b, 0);
+	front_state(b, 1);
+	while ((slot = sdr_backend_take_front(b, &request)) >= 0) {
+		why[0] = '\0';
+		rc = sdr_control_set_front(&request, why, sizeof(why));
+		if (rc < 0 && !why[0])
+			snprintf(why, sizeof(why), "the device cannot be changed");
+		front_state(b, request.tx);
+		sdr_backend_answer_front(b, slot, &request, rc, why);
+	}
+}
+
 int main(int argc, char *argv[])
 {
 	void *sdr;
@@ -235,6 +262,7 @@ int main(int argc, char *argv[])
 			break;
 		}
 		clients_control_poll();
+		front_poll(b);
 		control_poll(control_time());
 		usleep(buffer_ms * 1000 / 2);
 	}

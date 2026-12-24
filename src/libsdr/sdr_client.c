@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <time.h>
 #include <unistd.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -157,6 +158,85 @@ int sdr_client_alive(sdr_client_t *c)
 	if (p.revents & (POLLHUP | POLLERR))
 		return 0;
 	return recv(c->sock, &b, 1, MSG_PEEK | MSG_DONTWAIT) != 0;
+}
+
+/*
+ * front end
+ */
+
+/* One message that is there: 1, the answer to a request goes to answer (may be NULL); 0 none; -EPIPE */
+static int front_recv(sdr_client_t *c, sdr_front_msg_t *answer)
+{
+	union {
+		sdr_front_msg_t front;
+		sdr_air_msg_t air;
+	} u;
+	ssize_t n = recv(c->sock, &u, sizeof(u), MSG_DONTWAIT);
+
+	if (n < 0)
+		return (errno == EAGAIN || errno == EINTR) ? 0 : -EPIPE;
+	if (n == 0)
+		return -EPIPE;
+	if (n != sizeof(u.front) || u.front.magic != SDR_FRONT_MAGIC || u.front.proto != SDR_BACKEND_PROTO)
+		return 1;
+	u.front.antenna[sizeof(u.front.antenna) - 1] = '\0';
+	u.front.antenna_used[sizeof(u.front.antenna_used) - 1] = '\0';
+	u.front.antennas[sizeof(u.front.antennas) - 1] = '\0';
+	u.front.text[sizeof(u.front.text) - 1] = '\0';
+	if (u.front.type == SDR_FRONT_STATE)
+		c->front[!!u.front.tx] = u.front;
+	else if (u.front.type == SDR_FRONT_ANSWER && answer)
+		*answer = u.front;
+	return 1;
+}
+
+int sdr_client_front(sdr_client_t *c, int tx, sdr_front_msg_t *state)
+{
+	int rc;
+
+	while ((rc = front_recv(c, NULL)) > 0)
+		;
+	*state = c->front[!!tx];
+	return rc;
+}
+
+int sdr_client_set_front(sdr_client_t *c, const sdr_front_msg_t *request, int timeout_ms, char *why, size_t len)
+{
+	sdr_front_msg_t m = *request, answer = { 0 };
+	struct pollfd p = { c->sock, POLLIN, 0 };
+	struct timespec t0, t;
+	int rc, left;
+
+	m.magic = SDR_FRONT_MAGIC;
+	m.proto = SDR_BACKEND_PROTO;
+	m.type = SDR_FRONT_SET;
+	m.id = ++c->front_id;
+	if (send(c->sock, &m, sizeof(m), MSG_NOSIGNAL | MSG_DONTWAIT) != sizeof(m)) {
+		rc = -errno;
+		snprintf(why, len, "SDR backend: request not sent: %s", strerror(-rc));
+		return rc;
+	}
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	for (;;) {
+		clock_gettime(CLOCK_MONOTONIC, &t);
+		left = timeout_ms - (int)((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000);
+		if (left <= 0) {
+			snprintf(why, len, "no answer of the SDR backend in %d ms, the change may still come", timeout_ms);
+			return -ETIMEDOUT;
+		}
+		if (poll(&p, 1, left) < 0 && errno != EINTR)
+			return -errno;
+		while ((rc = front_recv(c, &answer)) > 0) {
+			if (answer.type == SDR_FRONT_ANSWER && answer.id == m.id) {
+				snprintf(why, len, "%s", answer.text);
+				return answer.rc;
+			}
+		}
+		if (rc < 0) {
+			snprintf(why, len, "the SDR backend is gone");
+			return rc;
+		}
+	}
 }
 
 /*

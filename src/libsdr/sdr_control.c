@@ -14,6 +14,7 @@
 #include "sdr_status.h"
 #include "sdr_control.h"
 #include "sdr_cal.h"
+#include "sdr_backend.h"
 
 #define TEXT_MAX	256
 
@@ -298,12 +299,135 @@ undo_antenna:
 	return rc;
 }
 
+/*
+ * the front end between the SDR backend and its programs
+ */
+
+int sdr_control_get_front(int tx, sdr_front_msg_t *m)
+{
+	direction_cfg_t cfg;
+	sdr_front_end_t f;
+
+	memset(m, 0, sizeof(*m));
+	memset(&cfg, 0, sizeof(cfg));
+	if (!instance)
+		return -ENODEV;
+	direction_get_cfg(tx ? &instance : NULL, &cfg);
+	m->magic = SDR_FRONT_MAGIC;
+	m->proto = SDR_BACKEND_PROTO;
+	m->type = SDR_FRONT_STATE;
+	m->tx = tx;
+	m->gain = cfg.gain;
+	m->bandwidth = cfg.bandwidth;
+	m->ppm = cfg.ppm;
+	snprintf(m->antenna, sizeof(m->antenna), "%.63s", cfg.antenna);
+	m->gain_used = m->gain_min = m->gain_max = m->bandwidth_used = NAN;
+	if (sdr_get_front_end(tx, &f) == 0) {
+		m->live = 1;
+		m->gain_used = f.gain;
+		m->gain_min = f.gain_min;
+		m->gain_max = f.gain_max;
+		m->bandwidth_used = f.bandwidth;
+		snprintf(m->antenna_used, sizeof(m->antenna_used), "%s", f.antenna);
+		snprintf(m->antennas, sizeof(m->antennas), "%s", f.antennas);
+	}
+	return 0;
+}
+
+int sdr_control_set_front(const sdr_front_msg_t *m, char *why, size_t len)
+{
+	direction_cfg_t cfg;
+	void *obj = m->tx ? &instance : NULL;
+
+	if (!instance)
+		return -ENODEV;
+	memset(&cfg, 0, sizeof(cfg));
+	direction_get_cfg(obj, &cfg);
+	if (m->what & SDR_FRONT_GAIN)
+		cfg.gain = m->gain;
+	if (m->what & SDR_FRONT_BANDWIDTH)
+		cfg.bandwidth = m->bandwidth;
+	if (m->what & SDR_FRONT_PPM)
+		cfg.ppm = m->ppm;
+	if (m->what & SDR_FRONT_ANTENNA)
+		snprintf(cfg.antenna, sizeof(cfg.antenna), "%s", m->antenna);
+	return direction_apply(obj, &cfg, why, len);
+}
+
+/* the state on the backend of this program, 0: no backend, or not told yet */
+static int front_of_backend(int tx, sdr_front_msg_t *m)
+{
+	sdr_client_t *client = sdr_get_client(instance);
+
+	return client && sdr_client_front(client, tx, m) == 0 && m->magic;
+}
+
+typedef struct client_cfg {
+	double	gain, bandwidth, ppm;
+	char	antenna[64];
+} client_cfg_t;
+
+static const setting_t client_settings[] = {
+	{ .name = "antenna", .type = SETTING_STRING, .offset = offsetof(client_cfg_t, antenna), .max = 64, .apply = SETTING_LIVE,
+	  .help = "one of antennas; empty: the device's default at the start" },
+	{ .name = "gain", .type = SETTING_DOUBLE, .offset = offsetof(client_cfg_t, gain), .apply = SETTING_LIVE, .unit = "dB",
+	  .help = "of the backend's device, granted only to the backend's only program" },
+	{ .name = "bandwidth", .type = SETTING_DOUBLE, .offset = offsetof(client_cfg_t, bandwidth), .apply = SETTING_LIVE, .unit = "Hz",
+	  .help = "analog bandwidth; 0: chosen by the backend at its start" },
+	{ .name = "ppm", .type = SETTING_DOUBLE, .offset = offsetof(client_cfg_t, ppm), .min = -SDR_MAX_PPM, .max = SDR_MAX_PPM,
+	  .apply = SETTING_LIVE, .unit = "ppm", .help = "frequency correction" },
+	{ .name = NULL }
+};
+
+static void client_get_cfg(void *obj, void *cfg)
+{
+	client_cfg_t *c = cfg;
+	sdr_front_msg_t m;
+
+	if (!front_of_backend(obj != NULL, &m))
+		return;
+	c->gain = m.gain;
+	c->bandwidth = m.bandwidth;
+	c->ppm = m.ppm;
+	snprintf(c->antenna, sizeof(c->antenna), "%s", m.antenna);
+}
+
+static enum setting_apply client_apply_class(void *obj, const setting_t *s)
+{
+	sdr_front_msg_t m;
+
+	if (!front_of_backend(obj != NULL, &m) || !m.live || (!strcmp(s->name, "antenna") && !m.antennas[0]))
+		return SETTING_RESTART;
+	return s->apply;
+}
+
+/* The program's main loop waits for the answer: longer than the backend's own loop and a device
+ * need, less than would look like a hang */
+#define CLIENT_SET_MS	1000
+
+static int client_apply(void *obj, const void *cfg, char *why, size_t len)
+{
+	const client_cfg_t *c = cfg;
+	client_cfg_t old = { .gain = 0.0 };
+	sdr_client_t *client = sdr_get_client(instance);
+	sdr_front_msg_t m = { .tx = (obj != NULL), .gain = c->gain, .bandwidth = c->bandwidth, .ppm = c->ppm };
+
+	if (!client)
+		return -ENODEV;
+	client_get_cfg(obj, &old);
+	snprintf(m.antenna, sizeof(m.antenna), "%s", c->antenna);
+	m.what = ((c->gain != old.gain) ? SDR_FRONT_GAIN : 0) | ((c->bandwidth != old.bandwidth) ? SDR_FRONT_BANDWIDTH : 0)
+	       | ((c->ppm != old.ppm) ? SDR_FRONT_PPM : 0) | (strcmp(c->antenna, old.antenna) ? SDR_FRONT_ANTENNA : 0);
+	return sdr_client_set_front(client, &m, CLIENT_SET_MS, why, len);
+}
+
 static void direction_get_status(void *obj, void *status)
 {
 	direction_status_t *s = status;
 	const sdr_direction_state_t *d;
 	sdr_state_t state;
 	sdr_front_end_t f;
+	sdr_front_msg_t m;
 
 	sdr_get_state(instance, &state);
 	d = obj ? &state.tx : &state.rx;
@@ -314,7 +438,14 @@ static void direction_get_status(void *obj, void *status)
 	s->lo = (d->rate && strcmp(d->driver ? d->driver : "", "file")) ? d->centre + d->lo_offset : NAN;
 	s->usable = (d->usable > 0.0) ? d->usable : NAN;
 	s->gain_used = s->gain_min = s->gain_max = s->bandwidth_used = NAN;
-	if (sdr_get_front_end(obj != NULL, &f) == 0) {
+	if (front_of_backend(obj != NULL, &m)) {
+		s->gain_used = m.gain_used;
+		s->gain_min = m.gain_min;
+		s->gain_max = m.gain_max;
+		s->bandwidth_used = m.bandwidth_used;
+		snprintf(s->antenna_used, sizeof(s->antenna_used), "%s", m.antenna_used);
+		snprintf(s->antennas, sizeof(s->antennas), "%s", m.antennas);
+	} else if (sdr_get_front_end(obj != NULL, &f) == 0) {
 		s->gain_used = f.gain;
 		s->gain_min = f.gain_min;
 		s->gain_max = f.gain_max;
@@ -804,13 +935,15 @@ static const control_component_t device_clock = {
 	.status = clock_fields, .status_size = sizeof(sdr_clock_status_t), .get_status = clock_get_status,
 };
 
-/* on a backend, which has the device and its settings */
+/* on a backend, which has the device and decides about its settings */
 static const control_component_t client_rx = {
 	.path = "sdr/rx", .help = "reception, by the SDR backend",
+	.settings = client_settings, .cfg_size = sizeof(client_cfg_t), .get_cfg = client_get_cfg, .apply = client_apply, .apply_class = client_apply_class,
 	.status = rx_fields, .status_size = sizeof(direction_status_t), .get_status = direction_get_status,
 };
 static const control_component_t client_tx = {
 	.path = "sdr/tx", .help = "transmission, by the SDR backend", .obj = &instance,
+	.settings = client_settings, .cfg_size = sizeof(client_cfg_t), .get_cfg = client_get_cfg, .apply = client_apply, .apply_class = client_apply_class,
 	.status = tx_fields, .status_size = sizeof(direction_status_t), .get_status = direction_get_status,
 };
 

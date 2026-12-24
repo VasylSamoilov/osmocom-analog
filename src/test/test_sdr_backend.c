@@ -8,6 +8,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <math.h>
+#include <errno.h>
 #include <unistd.h>
 #include <signal.h>
 #include <time.h>
@@ -412,6 +413,107 @@ static void operator_tests(sdr_backend_t *b)
 	close(t2);
 }
 
+/* the thread that may set the device: here it has a gain up to 50 dB */
+static sdr_front_msg_t front_now;
+static volatile int front_run;
+static int front_sets;
+
+static void *front_loop(void *arg)
+{
+	sdr_backend_t *b = arg;
+	sdr_front_msg_t request;
+	int slot, rc;
+
+	while (front_run) {
+		sdr_backend_front_state(b, &front_now);
+		while ((slot = sdr_backend_take_front(b, &request)) >= 0) {
+			rc = (request.what == SDR_FRONT_GAIN && request.gain <= 50.0) ? 0 : -ERANGE;
+			if (rc == 0) {
+				front_now.gain = request.gain;
+				front_sets++;
+			}
+			sdr_backend_front_state(b, &front_now);
+			sdr_backend_answer_front(b, slot, &request, rc, rc ? "0 to 50 dB" : "");
+		}
+		usleep(5000);
+	}
+	return NULL;
+}
+
+static void front_start(sdr_backend_t *b, pthread_t *tid)
+{
+	memset(&front_now, 0, sizeof(front_now));
+	front_now.magic = SDR_FRONT_MAGIC;
+	front_now.proto = SDR_BACKEND_PROTO;
+	front_now.type = SDR_FRONT_STATE;
+	front_now.gain = 10.0;
+	front_now.live = 1;
+	front_sets = 0;
+	front_run = 1;
+	pthread_create(tid, NULL, front_loop, b);
+}
+
+static void front_stop(pthread_t tid)
+{
+	front_run = 0;
+	pthread_join(tid, NULL);
+}
+
+/* the front end: two registrations of one process, the only one on the backend */
+static void front_tests(sdr_backend_t *b)
+{
+	sdr_front_msg_t m = { .what = SDR_FRONT_GAIN, .gain = 20.0 }, state;
+	sdr_client_t c1, c2;
+	char err[256], why[200];
+	double f = AIR_F;
+	pthread_t tid;
+	int rc;
+
+	printf("Front end requests of a program:\n");
+	if (sdr_client_open(&c1, sock_name, "A", DSP, 0, NULL, 1, &f, 200, DSP / 50, err, sizeof(err)) < 0
+	 || sdr_client_open(&c2, sock_name, "A", DSP, 0, NULL, 1, &f, 200, DSP / 50, err, sizeof(err)) < 0) {
+		printf("  %s\n", err);
+		failures++;
+		return;
+	}
+	check(sdr_client_front(&c1, 0, &state) == 0 && !state.magic, "nothing known before the backend has told it", 0, "");
+	rc = sdr_client_set_front(&c1, &m, 100, why, sizeof(why));
+	check(rc == -ETIMEDOUT, "a backend that does not answer: an error in time", rc, "");
+	front_start(b, &tid);
+	usleep(100000);
+	check(sdr_client_front(&c1, 0, &state) == 0 && state.gain == 20.0 && front_sets == 1, "that request is done later, the state tells it", 0, "");
+	m.gain = 30.0;
+	rc = sdr_client_set_front(&c1, &m, 1000, why, sizeof(why));
+	check(rc == 0 && sdr_client_front(&c1, 0, &state) == 0 && state.gain == 30.0, "the only process: granted, the new state is there", 0, "");
+	usleep(20000);
+	check(sdr_client_front(&c2, 0, &state) == 0 && state.gain == 30.0, "its other registration is told, too", 0, "");
+	m.gain = 60.0;
+	rc = sdr_client_set_front(&c2, &m, 1000, why, sizeof(why));
+	check(rc == -ERANGE && !strcmp(why, "0 to 50 dB"), "refused by the device: the reason comes back", rc, "");
+	front_stop(tid);
+	sdr_client_close(&c1);
+	sdr_client_close(&c2);
+}
+
+/* another process has channels, too */
+static void front_shared(sdr_backend_t *b)
+{
+	sdr_front_msg_t m = { .what = SDR_FRONT_GAIN, .gain = 20.0 };
+	char err[256], why[200] = "";
+	double f = AIR_F;
+	sdr_client_t c;
+	pthread_t tid;
+	int rc = 0;
+
+	front_start(b, &tid);
+	if (sdr_client_open(&c, sock_name, "A", DSP, 0, NULL, 1, &f, 200, DSP / 50, err, sizeof(err)) == 0) {
+		rc = sdr_client_set_front(&c, &m, 1000, why, sizeof(why));
+		sdr_client_close(&c);
+	}
+	front_stop(tid);
+	check(rc == -EBUSY && strstr(why, "G/") && !front_sets, "a front end request while G is there: refused, G is named", rc, "");
+}
+
 /* the check is read only: the same samples out with channels watched or not */
 static void air_identical(void)
 {
@@ -547,6 +649,7 @@ int main(void)
 
 	air_tests();
 	operator_tests(b);
+	front_tests(b);
 	for (i = 0; i < 300 && sdr_backend_groups(b); i++)
 		usleep(10000);
 
@@ -565,6 +668,7 @@ int main(void)
 	pthread_create(&tid, NULL, device, NULL);
 	for (i = 0; i < 300 && !sdr_backend_groups(b); i++)
 		usleep(10000);
+	front_shared(b);
 	sdr_backend_stop(b);
 	check(status_of(pgone) == 0, "G: noticed the backend is gone", 0, "");
 	device_run = 0;

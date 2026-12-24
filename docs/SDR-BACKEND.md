@@ -430,6 +430,17 @@ grant), grants in air time (device samples) instead of the backend's
 clock, priorities, claims for a later time, and enforcement are not there;
 the operator's force release goes over the control API when it exists.
 
+## Front end requests
+
+Gain, analog bandwidth, antenna and ppm belong to the backend's device (protocol 3, `sdr_front_msg_t`):
+
+- The backend sends the state of each direction to every registered program after its registration and
+  whenever it has changed. A program reads it without waiting (`sdr_client_front()`).
+- A program may ask for a change (`sdr_client_set_front()`, it waits at most the time given). The backend's
+  main loop sets the device, as for its own control socket, and answers after the new state.
+- It is granted only if no other process has channels on the backend; several registrations of one process
+  count as one program. Otherwise the answer is `EBUSY` with the names of the others.
+
 ## Steps
 
 1. TX and RX banks into libchannels (then libchannelizer) with tests in `test_channelizer`

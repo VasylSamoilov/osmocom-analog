@@ -190,6 +190,8 @@ typedef struct sdr_state {
 } sdr_state_t;
 /* The state of an instance from sdr_open(); 0, or -ENODEV without one */
 int sdr_get_state(void *inst, sdr_state_t *state);
+/* the connection to the SDR backend, NULL without one */
+struct sdr_client *sdr_get_client(void *inst);
 /* The counters start at zero again */
 void sdr_reset_counters(void *inst);
 /* One channel: its frequencies (Hz), its filter's bandwidth and frequency trim; 0 or -ENOENT */

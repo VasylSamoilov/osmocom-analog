@@ -82,8 +82,11 @@ frequency: after the device was tuned elsewhere, `next_file` gives one with the 
 `osmo-ctl <program> list sdr` shows it for the device in use: `restart` stands at what can only be
 given at the start.
 
-A program on an SDR backend shows `sdr`, its channels, and in `sdr/rx` and `sdr/tx` only the state;
-the device's settings, level, DC and clock are at the backend. `osmo-sdr-backend` also has:
+A program on an SDR backend shows `sdr`, its channels, and in `sdr/rx` and `sdr/tx` the state and
+gain, bandwidth, antenna and ppm of the backend's device. A `set` of these is passed on: the backend
+does it if no other program is on it, else it refuses with `EBUSY` and names the others; changes for
+all are made on the backend's own socket. Level, DC and clock are at the backend, and only the
+backend's `config.save` keeps these settings. `osmo-sdr-backend` also has:
 
 | component | what |
 |---|---|

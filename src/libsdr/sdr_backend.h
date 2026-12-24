@@ -24,7 +24,7 @@
 #include "sdr_engine.h"
 
 #define SDR_BACKEND_MAGIC	0x4b424453	/* "SDBK" */
-#define SDR_BACKEND_PROTO	2		/* 2: air time messages */
+#define SDR_BACKEND_PROTO	3		/* 2: air time messages, 3: front end messages */
 #define SDR_BACKEND_MAX_RING_MS	2000
 
 /* program -> backend */
@@ -98,6 +98,40 @@ typedef struct sdr_air_msg {
 	char		text[160];	/* REFUSED: the reason; ENTRY: the queue and the senders */
 } sdr_air_msg_t;
 
+/*
+ * Front end: gain, bandwidth, antenna and ppm of the device, on the connection of a registered
+ * program. The backend sends the STATE of each direction after the registration and whenever it
+ * has changed. A program may ask for a change (SET); the backend grants it only if no other
+ * process has channels on it, and sends an ANSWER, after the new STATE.
+ */
+#define SDR_FRONT_MAGIC		0x54524653	/* "SFRT" */
+
+enum sdr_front_type {
+	SDR_FRONT_SET = 1,	/* program -> backend: id, tx, what, and these values */
+	SDR_FRONT_STATE = 16,	/* backend -> program: all but id, what, rc and text */
+	SDR_FRONT_ANSWER,	/* backend -> program: id, rc, text */
+};
+
+/* bits of what */
+#define SDR_FRONT_GAIN		1
+#define SDR_FRONT_BANDWIDTH	2
+#define SDR_FRONT_ANTENNA	4
+#define SDR_FRONT_PPM		8
+
+typedef struct sdr_front_msg {
+	uint32_t	magic, proto;
+	int32_t		type;
+	int32_t		tx;		/* 0: RX, 1: TX */
+	uint32_t	id;		/* of the request, repeated in the answer */
+	uint32_t	what;
+	int32_t		rc;		/* 0 or -errno, the reason in text */
+	int32_t		live;		/* the device can be changed while it runs */
+	double		gain, bandwidth, ppm;	/* as set: dB, Hz, ppm */
+	double		gain_used, gain_min, gain_max, bandwidth_used;	/* not finite: not known */
+	char		antenna[64], antenna_used[64], antennas[256];
+	char		text[200];
+} sdr_front_msg_t;
+
 /* the socket address of a name ('@name': abstract namespace) */
 struct sockaddr_un;
 int sdr_backend_addr(const char *name, struct sockaddr_un *a, unsigned int *len);
@@ -126,6 +160,13 @@ int sdr_backend_get_air(sdr_backend_t *b, int index, sdr_air_msg_t *entry);
 /* the grant on a frequency taken away; 0, or -ENOENT if nobody holds it */
 int sdr_backend_force_release(sdr_backend_t *b, double freq, const char *by);
 
+/* Front end requests, for the thread that may set the device: takes the next one that is granted
+ * (the others are answered here) and returns its slot, or -1. The answer has to follow. */
+int sdr_backend_take_front(sdr_backend_t *b, sdr_front_msg_t *request);
+void sdr_backend_answer_front(sdr_backend_t *b, int slot, const sdr_front_msg_t *request, int rc, const char *text);
+/* the state of a direction as it is now, sent to the programs that do not have it yet */
+void sdr_backend_front_state(sdr_backend_t *b, const sdr_front_msg_t *state);
+
 /* program side */
 typedef struct sdr_client {
 	int		sock;
@@ -134,6 +175,8 @@ typedef struct sdr_client {
 	sdr_port_t	port;
 	double		tx_scale;
 	double		rx_centre, tx_centre;
+	sdr_front_msg_t	front[2];	/* state of RX, TX */
+	uint32_t	front_id;	/* of the last request */
 } sdr_client_t;
 
 /* register; returns 0, or < 0 with the reason in error */
@@ -141,6 +184,12 @@ int sdr_client_open(sdr_client_t *c, const char *socket_name, const char *name, 
 		    int n_rx, const double *rx_freq, int n_tx, const double *tx_freq,
 		    int ring_ms, int tx_target, char *error, int error_len);
 void sdr_client_close(sdr_client_t *c);
+/* the front end as the backend has told it last (magic 0: not yet), never waits; 0, or -EPIPE: the
+ * backend is gone */
+int sdr_client_front(sdr_client_t *c, int tx, sdr_front_msg_t *state);
+/* ask the backend for a change (tx, what, values) and wait for its answer, at most timeout_ms;
+ * 0 or -errno with the reason in why */
+int sdr_client_set_front(sdr_client_t *c, const sdr_front_msg_t *request, int timeout_ms, char *why, size_t len);
 /* 0 if the backend is gone (the connection closed) */
 int sdr_client_alive(sdr_client_t *c);
 

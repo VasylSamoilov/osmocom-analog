@@ -4468,6 +4468,13 @@ static const char *driver_name(int driver)
 	return NULL;
 }
 
+struct sdr_client *sdr_get_client(void *inst)
+{
+	sdr_t *sdr = (sdr_t *)inst;
+
+	return (sdr && sdr->use_client) ? &sdr->client : NULL;
+}
+
 int sdr_get_state(void *inst, sdr_state_t *state)
 {
 	sdr_t *sdr = (sdr_t *)inst;
