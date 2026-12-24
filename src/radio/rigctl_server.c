@@ -478,7 +478,7 @@ static void cmd_set_freq(rigctl_server_t *srv, rigctl_client_t *c, const char *a
 	}
 
 	user_freq = atof(arg);
-	if (user_freq <= 0) {
+	if (!isfinite(user_freq) || user_freq <= 0) {
 		tx_write_str(c, "RPRT 1\n");
 		return;
 	}
@@ -619,6 +619,10 @@ static void cmd_set_level(rigctl_server_t *srv, rigctl_client_t *c,
 	}
 
 	val = atof(arg2);
+	if (!isfinite(val)) {
+		tx_write_str(c, "RPRT 1\n");
+		return;
+	}
 
 	if (strcasecmp(arg1, "SQL") == 0) {
 		if (val < -150) val = -150;
@@ -1125,7 +1129,7 @@ static void cmd_set_split_freq(rigctl_server_t *srv, rigctl_client_t *c, const c
 	}
 
 	user_freq = atof(arg);
-	if (user_freq <= 0) {
+	if (!isfinite(user_freq) || user_freq <= 0) {
 		tx_write_str(c, "RPRT 1\n");
 		return;
 	}

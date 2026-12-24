@@ -1,4 +1,4 @@
-/* The rigctl server: serial endpoint, answers to a slow client */
+/* The rigctl server: serial endpoint, answers to a slow client, numbers that are none */
 
 #define _GNU_SOURCE
 #include "../radio/rigctl_server.c"
@@ -67,6 +67,9 @@ static void test_serial(void)
 	rigctl_server_poll(&srv);
 	check(srv.clients[0].fd != RIGCTL_FD_NONE, "serial endpoint open while no data arrives");
 	check(!strcmp(ask(&srv, terminal, "F 98000000\n"), "RPRT 0\n") && tuned == 98e6, "frequency set");
+	check(!strcmp(ask(&srv, terminal, "F nan\n"), "RPRT 1\n") && tuned == 98e6, "nan refused as a frequency");
+	check(!strcmp(ask(&srv, terminal, "F inf\n"), "RPRT 1\n") && tuned == 98e6, "inf refused as a frequency");
+	check(!strcmp(ask(&srv, terminal, "L SQL nan\n"), "RPRT 1\n"), "nan refused as a level");
 	close(terminal);
 	rigctl_server_poll(&srv);
 	check(srv.clients[0].fd == RIGCTL_FD_NONE, "serial endpoint closed when the device is gone");
