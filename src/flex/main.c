@@ -1669,6 +1669,215 @@ static void myhandler(void)
 }
 
 
+/* Check the options against each other, and set those that follow from others.  Returns negative if they cannot be used. */
+static int check_options(void)
+{
+	/* no TX, no scanning */
+	if (!tx && scan_to > scan_from) {
+		fprintf(stderr, "You need to enable TX, in order to scan.\n");
+		return -EINVAL;
+	}
+
+	/* --oneshot conflicts with --network and scan */
+	if (oneshot && network_mode) {
+		fprintf(stderr, "--oneshot and --network are mutually exclusive.\n");
+		return -EINVAL;
+	}
+	if (oneshot && scan_to > scan_from) {
+		fprintf(stderr, "--oneshot and --scan are mutually exclusive.\n");
+		return -EINVAL;
+	}
+
+	/* scan mode: default to short numeric if user didn't specify -y */
+	if (scan_to > scan_from && !msg_type_given)
+		msg_type = FLEX_MSG_TYPE_SHORT;
+
+	/* scan mode: imply --network for continuous operation */
+	if (scan_to > scan_from)
+		network_mode = 1;
+
+	/* STD-43A option validation */
+	if (collapse > 0 && !network_mode) {
+		fprintf(stderr, "Warning: --collapse is only meaningful in network mode, setting collapse=0.\n");
+		collapse = 0;
+	}
+	if (num_transmissions > 1 && !network_mode) {
+		fprintf(stderr, "Warning: --num-transmissions > 1 requires --network, setting to 1.\n");
+		num_transmissions = 1;
+	}
+	if (num_transmissions > 1 && collapse <= 0) {
+		fprintf(stderr, "Warning: --num-transmissions > 1 requires --collapse > 0, setting to 1.\n");
+		num_transmissions = 1;
+	}
+	if (num_transmissions > 1) {
+		/* All copies of a message have the same speed and polarity */
+		if (fixed_speed < 0) {
+			fixed_speed = 1600;
+			fixed_mod_type = FLEX_MOD_2FSK;
+		}
+		if (fixed_polarity == 0.0)
+			fixed_polarity = (polarity != 0.0) ? polarity : FLEX_DEFAULT_POLARITY;
+	}
+	if (td_collapse >= 0 && (td_collapse < 5 || td_collapse > 7)) {
+		fprintf(stderr, "Error: --td-collapse must be 5, 6, or 7.\n");
+		return -EINVAL;
+	}
+	if (td_collapse >= 0 && td_collapse <= collapse) {
+		fprintf(stderr, "Error: --td-collapse (%d) must be > --collapse (%d).\n",
+			td_collapse, collapse);
+		return -EINVAL;
+	}
+	if (roaming_enabled && !biw_ssid1_enabled && !biw_ssid2_enabled) {
+		fprintf(stderr, "Warning: --roaming requires --biw-ssid1 and --biw-ssid2 to be useful.\n");
+	}
+	if (roaming_enabled && !biw_ssid1_enabled) {
+		fprintf(stderr, "Warning: --roaming without --biw-ssid1 — SSID1 will not be transmitted.\n");
+	}
+	if (roaming_enabled && !biw_ssid2_enabled) {
+		fprintf(stderr, "Warning: --roaming without --biw-ssid2 — SSID2 will not be transmitted.\n");
+	}
+	if (biw_datetime_enabled && !biw_sysinfo_enabled && biw_time_mode == 0) {
+		fprintf(stderr, "Error: --biw-datetime in standard mode requires --biw-sysinfo (pager needs timezone to set clock).\n");
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+/* Create the transceiver of a channel with the settings of the network */
+static int create_channel(int index)
+{
+	double frequency = atof(kanal[index]) * 1e6;
+	sender_t *sender;
+	flex_t *flex;
+	int rc;
+
+	rc = flex_create(kanal[index], frequency, dsp_device[index], use_sdr, dsp_samplerate, rx_gain, tx_gain, tx, rx, deviation, polarity, msg_type, (scan_to > scan_from) ? "" : message, scan_from, scan_to, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, loopback);
+	if (rc < 0) {
+		fprintf(stderr, "Failed to create \"Sender\" instance. Quitting!\n");
+		return rc;
+	}
+	/* the new one is the last of the list */
+	for (sender = sender_head; sender->next; sender = sender->next)
+		;
+	flex = (flex_t *)sender;
+	flex->network_mode = network_mode;
+	flex->collapse = collapse;
+	flex->fixed_speed = fixed_speed;
+	flex->fixed_mod_type = fixed_mod_type;
+	flex->fixed_polarity = fixed_polarity;
+	flex->lpf_enabled = lpf_enabled;
+	flex->ers_cycles_override = ers_cycles_override;
+	flex->no_ers = no_ers;
+	flex->default_polarity = polarity;
+	flex->default_phase = default_phase;
+	flex->default_blocking_length = default_blocking_length;
+	if (wav_test)
+		flex->wav_test_mode = 1;
+	flex->quit_after_tx = oneshot || wav_test;
+	flex->roaming_active = roaming_enabled;
+	flex->biw_datetime_enabled = biw_datetime_enabled;
+	flex->biw_time_offset = biw_time_offset;
+	flex->biw_retro_time = biw_retro_time;
+	flex->biw_sysinfo_enabled = biw_sysinfo_enabled;
+	flex->biw_tz_code = biw_tz_code;
+	flex->biw_dst = biw_dst;
+	flex->biw_ext_sec = biw_ext_sec;
+	flex->biw_time_mode = biw_time_mode;
+	flex->biw_sysinfo_auto = biw_sysinfo_auto;
+	flex->biw_ssid1_enabled = biw_ssid1_enabled;
+	flex->ssid1_local_id = ssid1_local_id;
+	flex->ssid1_coverage_id = ssid1_coverage_id;
+	flex->biw_ssid2_enabled = biw_ssid2_enabled;
+	flex->ssid2_country_code = ssid2_country_code;
+	flex->ssid2_tmf = ssid2_tmf;
+	flex->num_transmissions = num_transmissions;
+	flex->td_collapse = td_collapse;
+	flex->chan_setup_enabled = chan_setup_enabled;
+	flex->hack_nonstandard_decoders = hack_nonstandard_decoders;
+	flex->no_message_numbering = no_message_numbering;
+	flex->max_message_number = max_message_number;
+
+	if (pocsag_mix) {
+		rc = flex_scheduler_parse_pocsag_slots(flex, pocsag_mix);
+		if (rc < 0) {
+			fprintf(stderr, "Failed to parse --pocsag-mix '%s'.\n", pocsag_mix);
+			return rc;
+		}
+		if (num_transmissions > 1 && !flex_scheduler_pocsag_slots_repeat(flex)) {
+			fprintf(stderr, "With --num-transmissions, the frames of --pocsag-mix must be the same in each collapse cycle.\n");
+			return -EINVAL;
+		}
+	}
+	printf("Base station ready, please tune transmitter to %.4f MHz\n", frequency / 1e6);
+	return 0;
+}
+
+/* Send the message of the command line, "capcode,type,options,text", at once */
+static void send_command_line_message(const char *line)
+{
+	sender_t *sender;
+	flex_t *flex;
+
+	fifo_process_line(line, (int)strlen(line));
+	for (sender = sender_head; sender; sender = sender->next) {
+		flex = (flex_t *)sender;
+		if (flex->tx && flex->msg_list) {
+			flex_trigger_ers(flex);
+			LOGP(DFLEX, LOGL_INFO, "One-shot: auto-enqueued from CLI, TX triggered.\n");
+		}
+	}
+}
+
+/* Send one message with the capcode of the command line, with --oneshot-freq on several frequencies */
+static int start_oneshot(const char *capcode)
+{
+	flex_t *flex = (flex_t *)sender_head;
+	const char *type_name = msg_type_given ? flex_msg_type_name(msg_type) : "auto";
+	char line[4096];
+	int len;
+
+	if (!flex || !flex->tx) {
+		fprintf(stderr, "--oneshot requires a transmitter instance.\n");
+		return -EINVAL;
+	}
+	if (!capcode[0]) {
+		fprintf(stderr, "--oneshot requires a capcode as positional argument.\n");
+		return -EINVAL;
+	}
+	oneshot_station_id = capcode;
+	oneshot_freq_current = (oneshot_freq_start == 0.0) ? atof(kanal[0]) * 1e6 : oneshot_freq_start;
+
+	len = snprintf(line, sizeof(line), "%s,%s,,%s", capcode, type_name, message);
+	if (len > 0 && len < (int)sizeof(line))
+		fifo_process_line(line, len);
+	if (!flex->msg_list) {
+		fprintf(stderr, "--oneshot: failed to enqueue message.\n");
+		return -EINVAL;
+	}
+	if (fixed_speed > 0) {
+		flex->msg_list->speed = fixed_speed;
+		flex->msg_list->modulation_type = fixed_mod_type;
+	}
+	LOGP(DFLEX, LOGL_INFO, "One-shot: capcode=%s type=%s speed=%d message=\"%s\"\n", capcode, type_name, flex->msg_list->speed, message);
+	if (oneshot_freq_step > 0)
+		LOGP(DFLEX, LOGL_INFO, "One-shot sweep: %.4f -> %.4f MHz, step %.0f kHz\n",
+		     oneshot_freq_start / 1e6, oneshot_freq_stop / 1e6, oneshot_freq_step / 1e3);
+	return 0;
+}
+
+/* The signal USR1 dumps the state of the scheduler */
+static void install_dump_signal(void)
+{
+	struct sigaction sa;
+
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = sigusr1_handler;
+	sigemptyset(&sa.sa_mask);
+	sa.sa_flags = SA_RESTART;
+	sigaction(SIGUSR1, &sa, NULL);
+}
+
 int main(int argc, char *argv[])
 {
 	int rc, argi;
@@ -1734,74 +1943,8 @@ int main(int argc, char *argv[])
 	/* the SDR opens what is used */
 	main_mobile_set_directions(tx, rx);
 
-	/* no TX, no scanning */
-	if (!tx && scan_to > scan_from) {
-		fprintf(stderr, "You need to enable TX, in order to scan.\n");
+	if (check_options() < 0)
 		goto fail;
-	}
-
-	/* --oneshot conflicts with --network and scan */
-	if (oneshot && network_mode) {
-		fprintf(stderr, "--oneshot and --network are mutually exclusive.\n");
-		goto fail;
-	}
-	if (oneshot && scan_to > scan_from) {
-		fprintf(stderr, "--oneshot and --scan are mutually exclusive.\n");
-		goto fail;
-	}
-
-	/* scan mode: default to short numeric if user didn't specify -y */
-	if (scan_to > scan_from && !msg_type_given)
-		msg_type = FLEX_MSG_TYPE_SHORT;
-
-	/* scan mode: imply --network for continuous operation */
-	if (scan_to > scan_from)
-		network_mode = 1;
-
-	/* STD-43A option validation */
-	if (collapse > 0 && !network_mode) {
-		fprintf(stderr, "Warning: --collapse is only meaningful in network mode, setting collapse=0.\n");
-		collapse = 0;
-	}
-	if (num_transmissions > 1 && !network_mode) {
-		fprintf(stderr, "Warning: --num-transmissions > 1 requires --network, setting to 1.\n");
-		num_transmissions = 1;
-	}
-	if (num_transmissions > 1 && collapse <= 0) {
-		fprintf(stderr, "Warning: --num-transmissions > 1 requires --collapse > 0, setting to 1.\n");
-		num_transmissions = 1;
-	}
-	if (num_transmissions > 1) {
-		/* All copies of a message have the same speed and polarity */
-		if (fixed_speed < 0) {
-			fixed_speed = 1600;
-			fixed_mod_type = FLEX_MOD_2FSK;
-		}
-		if (fixed_polarity == 0.0)
-			fixed_polarity = (polarity != 0.0) ? polarity : FLEX_DEFAULT_POLARITY;
-	}
-	if (td_collapse >= 0 && (td_collapse < 5 || td_collapse > 7)) {
-		fprintf(stderr, "Error: --td-collapse must be 5, 6, or 7.\n");
-		goto fail;
-	}
-	if (td_collapse >= 0 && td_collapse <= collapse) {
-		fprintf(stderr, "Error: --td-collapse (%d) must be > --collapse (%d).\n",
-			td_collapse, collapse);
-		goto fail;
-	}
-	if (roaming_enabled && !biw_ssid1_enabled && !biw_ssid2_enabled) {
-		fprintf(stderr, "Warning: --roaming requires --biw-ssid1 and --biw-ssid2 to be useful.\n");
-	}
-	if (roaming_enabled && !biw_ssid1_enabled) {
-		fprintf(stderr, "Warning: --roaming without --biw-ssid1 — SSID1 will not be transmitted.\n");
-	}
-	if (roaming_enabled && !biw_ssid2_enabled) {
-		fprintf(stderr, "Warning: --roaming without --biw-ssid2 — SSID2 will not be transmitted.\n");
-	}
-	if (biw_datetime_enabled && !biw_sysinfo_enabled && biw_time_mode == 0) {
-		fprintf(stderr, "Error: --biw-datetime in standard mode requires --biw-sysinfo (pager needs timezone to set clock).\n");
-		goto fail;
-	}
 
 	/* the pipe for message send, or the command lines from a file */
 	if (msg_fifo_open(&msg_fifo, msg_send_path, msg_send_file) < 0)
@@ -1813,71 +1956,8 @@ int main(int argc, char *argv[])
 
 	/* create transceiver instance */
 	for (i = 0; i < num_kanal; i++) {
-		double frequency = atof(kanal[i]) * 1e6;
-		rc = flex_create(kanal[i], frequency, dsp_device[i], use_sdr, dsp_samplerate, rx_gain, tx_gain, tx, rx, deviation, polarity, msg_type, (scan_to > scan_from) ? "" : message, scan_from, scan_to, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, loopback);
-		if (rc < 0) {
-			fprintf(stderr, "Failed to create \"Sender\" instance. Quitting!\n");
+		if (create_channel(i) < 0)
 			goto fail;
-		}
-		/* Set STD-43A compliance config on the just-created instance.
-		 * sender_create() appends to the list, so walk to the tail. */
-		{
-			sender_t *s;
-			flex_t *f;
-			for (s = sender_head; s->next; s = s->next)
-				;
-			f = (flex_t *)s;
-			f->network_mode = network_mode;
-			f->collapse = collapse;
-			f->fixed_speed = fixed_speed;
-			f->fixed_mod_type = fixed_mod_type;
-			f->fixed_polarity = fixed_polarity;
-			f->lpf_enabled = lpf_enabled;
-			f->ers_cycles_override = ers_cycles_override;
-			f->no_ers = no_ers;
-			f->default_polarity = polarity;
-			f->default_phase = default_phase;
-			f->default_blocking_length = default_blocking_length;
-			if (wav_test)
-				f->wav_test_mode = 1;
-			f->quit_after_tx = oneshot || wav_test;
-			f->roaming_active = roaming_enabled;
-			f->biw_datetime_enabled = biw_datetime_enabled;
-			f->biw_time_offset = biw_time_offset;
-			f->biw_retro_time = biw_retro_time;
-			f->biw_sysinfo_enabled = biw_sysinfo_enabled;
-			f->biw_tz_code = biw_tz_code;
-			f->biw_dst = biw_dst;
-			f->biw_ext_sec = biw_ext_sec;
-			f->biw_time_mode = biw_time_mode;
-			f->biw_sysinfo_auto = biw_sysinfo_auto;
-			f->biw_ssid1_enabled = biw_ssid1_enabled;
-			f->ssid1_local_id = ssid1_local_id;
-			f->ssid1_coverage_id = ssid1_coverage_id;
-			f->biw_ssid2_enabled = biw_ssid2_enabled;
-			f->ssid2_country_code = ssid2_country_code;
-			f->ssid2_tmf = ssid2_tmf;
-			f->num_transmissions = num_transmissions;
-			f->td_collapse = td_collapse;
-			f->chan_setup_enabled = chan_setup_enabled;
-			f->hack_nonstandard_decoders = hack_nonstandard_decoders;
-			f->no_message_numbering = no_message_numbering;
-			f->max_message_number = max_message_number;
-
-			/* Parse POCSAG mixing frame slots if specified */
-			if (pocsag_mix) {
-				rc = flex_scheduler_parse_pocsag_slots(f, pocsag_mix);
-				if (rc < 0) {
-					fprintf(stderr, "Failed to parse --pocsag-mix '%s'.\n", pocsag_mix);
-					goto fail;
-				}
-				if (num_transmissions > 1 && !flex_scheduler_pocsag_slots_repeat(f)) {
-					fprintf(stderr, "With --num-transmissions, the frames of --pocsag-mix must be the same in each collapse cycle.\n");
-					goto fail;
-				}
-			}
-		}
-		printf("Base station ready, please tune transmitter to %.4f MHz\n", frequency / 1e6);
 	}
 
 	/* Start scanning/loopback after all config is applied */
@@ -1887,85 +1967,12 @@ int main(int argc, char *argv[])
 			flex_scan_or_loopback((flex_t *)s);
 	}
 
-	/* One-shot auto-enqueue: if station_id is provided in
-	 * "capcode,type,,message" format and we're not in network mode,
-	 * parse it as a FIFO line to enqueue the message and trigger
-	 * transmission immediately (no interactive console needed). */
-	if (station_id[0] && !network_mode && !oneshot) {
-		fifo_process_line(station_id, (int)strlen(station_id));
-		{
-			sender_t *s;
-			for (s = sender_head; s; s = s->next) {
-				flex_t *f = (flex_t *)s;
-				if (f->tx && f->msg_list) {
-					flex_trigger_ers(f);
-					LOGP(DFLEX, LOGL_INFO,
-					     "One-shot: auto-enqueued from CLI, TX triggered.\n");
-				}
-			}
-		}
-	}
+	if (station_id[0] && !network_mode && !oneshot)
+		send_command_line_message(station_id);
+	if (oneshot && start_oneshot(station_id) < 0)
+		goto fail;
 
-	/* --oneshot: build message from CLI args and fire immediately */
-	if (oneshot) {
-		flex_t *flex = (flex_t *)sender_head;
-		if (!flex || !flex->tx) {
-			fprintf(stderr, "--oneshot requires a transmitter instance.\n");
-			goto fail;
-		}
-		if (!station_id[0]) {
-			fprintf(stderr, "--oneshot requires a capcode as positional argument.\n");
-			goto fail;
-		}
-		oneshot_station_id = station_id;
-		/* Init sweep frequency from -k if --oneshot-freq not given */
-		if (oneshot_freq_start == 0.0)
-			oneshot_freq_current = atof(kanal[0]) * 1e6;
-		else
-			oneshot_freq_current = oneshot_freq_start;
-		{
-			char fifo_line[4096];
-			int len;
-			const char *type_name = "auto";
-			if (msg_type_given)
-				type_name = flex_msg_type_name(msg_type);
-			len = snprintf(fifo_line, sizeof(fifo_line),
-				       "%s,%s,,%s",
-				       station_id, type_name, message);
-			if (len > 0 && len < (int)sizeof(fifo_line))
-				fifo_process_line(fifo_line, len);
-			if (!flex->msg_list) {
-				fprintf(stderr, "--oneshot: failed to enqueue message.\n");
-				goto fail;
-			}
-			/* Apply --speed if given */
-			if (fixed_speed > 0) {
-				flex->msg_list->speed = fixed_speed;
-				flex->msg_list->modulation_type = fixed_mod_type;
-			}
-			LOGP(DFLEX, LOGL_INFO,
-			     "One-shot: capcode=%s type=%s speed=%d message=\"%s\"\n",
-			     station_id, type_name,
-			     flex->msg_list->speed, message);
-			if (oneshot_freq_step > 0)
-				LOGP(DFLEX, LOGL_INFO,
-				     "One-shot sweep: %.4f -> %.4f MHz, step %.0f kHz\n",
-				     oneshot_freq_start / 1e6,
-				     oneshot_freq_stop / 1e6,
-				     oneshot_freq_step / 1e3);
-		}
-	}
-
-	/* Install SIGUSR1 handler for scheduler dump (persistent, not one-shot).
-	 * Usage: kill -USR1 $(pidof flex)  or  kill -USR1 <pid> */
-	{
-		struct sigaction sa;
-		memset(&sa, 0, sizeof(sa));
-		sa.sa_handler = sigusr1_handler;
-		sigemptyset(&sa.sa_mask);
-		sa.sa_flags = SA_RESTART; /* don't interrupt syscalls */
-		sigaction(SIGUSR1, &sa, NULL);
-	}
+	install_dump_signal();
 
 	main_mobile_loop("flex", &quit, myhandler, station_id);
 
