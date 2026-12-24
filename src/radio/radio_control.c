@@ -16,6 +16,7 @@
 #include "radio_control.h"
 
 #define COMPONENTS_MAX	(15 + 2 * SCA_MAX)
+#define NETWORKS_TEXT	6000	/* other networks of RDS (bytes) */
 
 typedef struct item {
 	control_component_t	c;
@@ -458,6 +459,75 @@ static int record_reset_counters(void *obj, const void __attribute__((unused)) *
 static const control_action_t record_actions[] = { RESET_COUNTERS(record_reset_counters), { .name = NULL } };
 
 /*
+ * RDS, for both directions
+ */
+
+/* 8 characters of the RDS character set as UTF-8, without the spaces that fill them up */
+static void rds_get_name(const char *name, char *out, size_t size)
+{
+	size_t len;
+
+	rds_text_to_display((const uint8_t *)name, 8, out, size);
+	for (len = strlen(out); len && out[len - 1] == ' '; len--)
+		out[len - 1] = '\0';
+}
+
+/* The frequencies of another network in the form that the action network takes */
+static void rds_network_af(const rds_eon_entry_t *eon, int region2, char *out, size_t size)
+{
+	size_t n = 0;
+	int i;
+
+	out[0] = '\0';
+	for (i = 0; i < eon->af_count && n < size; i++) {
+		if (eon->af_type[i] == RDS_AF_FREQ_VHF)
+			n += snprintf(out + n, size - n, "%s%.1f", i ? "," : "", eon->af[i] / 10.0);
+		else
+			n += snprintf(out + n, size - n, "%s%s%d", i ? "," : "", (eon->af_type[i] == RDS_AF_FREQ_LF) ? "LF" : "MF", eon->af[i]);
+	}
+	for (i = 0; !eon->af_count && i < eon->mapped_af_count && n < size; i++) {
+		const rds_mapped_af_t *pair = &eon->mapped_af[i];
+
+		n += snprintf(out + n, size - n, "%s%.1f>", i ? "," : "", 87.5 + pair->tuned_af / 10.0);
+		if (n >= size)
+			break;
+		if (pair->kind == RDS_MAPPED_LF_MF)
+			n += snprintf(out + n, size - n, "%s%d", (pair->on_af <= 15) ? "LF" : "MF", rds_lf_mf_code_to_freq(pair->on_af, region2));
+		else
+			n += snprintf(out + n, size - n, "%.1f", ((pair->kind == RDS_MAPPED_OTHER_FM) ? 64.0 : 87.5) + pair->on_af / 10.0);
+	}
+}
+
+/* Received networks have only what has arrived of them; one that a single group
+ * named may be a wrongly corrected PI */
+static void rds_get_networks(const rds_eon_entry_t *eon, int count, int received, int region2, char *out, size_t size)
+{
+	char name[33], af[400], type[16], one[600];
+	size_t n = 0, len;
+	int i;
+
+	out[0] = '\0';
+	for (i = 0; i < count; i++, eon++) {
+		if (received && eon->groups < 2)
+			continue;
+		name[0] = type[0] = '\0';
+		if (!received || eon->ps_segments == 0xf)
+			rds_get_name(eon->ps, name, sizeof(name));
+		if (!received || (eon->enable_flags & RDS_EON_FLAG_PTY))
+			snprintf(type, sizeof(type), ", type %d", eon->pty);
+		rds_network_af(eon, region2, af, sizeof(af));
+		len = snprintf(one, sizeof(one), "%s%04X%s%s%s%s%s%s%s", n ? "; " : "", eon->pi, name[0] ? " " : "", name, type,
+			      eon->tp ? ", traffic programme" : "", eon->ta ? ", announcement now" : "", af[0] ? ", " : "", af);
+		if (n + len + sizeof("; ...") > size) {
+			strcpy(out + n, "; ...");
+			break;
+		}
+		strcpy(out + n, one);
+		n += len;
+	}
+}
+
+/*
  * reception: RDS
  */
 
@@ -468,6 +538,7 @@ typedef struct rds_status {
 	double	errors;
 	int	groups;
 	long	blocks_ok, blocks_bad;
+	char	networks[NETWORKS_TEXT];
 } rds_status_t;
 
 static const control_field_t rds_fields[] = {
@@ -482,6 +553,7 @@ static const control_field_t rds_fields[] = {
 	FIELD(rds_status_t, groups, CONTROL_INT, NULL, "received"),
 	FIELD(rds_status_t, blocks_ok, CONTROL_LONG, NULL, NULL),
 	FIELD(rds_status_t, blocks_bad, CONTROL_LONG, NULL, NULL),
+	FIELD(rds_status_t, networks, CONTROL_STRING, NULL, "other networks the station tells of (EON), what has arrived of them"),
 	{ .name = NULL }
 };
 
@@ -508,6 +580,7 @@ static void rds_get_status(void *obj, void *status)
 	s->groups = rds->groups_received;
 	s->blocks_ok = rds->blocks_ok;
 	s->blocks_bad = rds->blocks_bad;
+	rds_get_networks(rds->eon, (rds->eon_pi == rds->pi) ? rds->eon_count : 0, 1, rds->force_rbds || RDS_IS_ITU_REGION2(rds->ecc), s->networks, sizeof(s->networks));
 }
 
 typedef struct received_page {
@@ -919,7 +992,7 @@ typedef struct rds_tx_cfg {
 typedef struct rds_tx_status {
 	char	ps_now[33], tags[600];
 	int	dynamic_ps, text_flag, item_running, item_toggle;
-	char	networks[6000];
+	char	networks[NETWORKS_TEXT];
 	double	networks_round;
 } rds_tx_status_t;
 
@@ -973,16 +1046,6 @@ static const control_field_t rds_tx_fields[] = {
 	FIELD(rds_tx_status_t, networks_round, CONTROL_DOUBLE, "s", "until all is told of all of them once"),
 	{ .name = NULL }
 };
-
-/* 8 characters of the RDS character set as UTF-8, without the spaces that fill them up */
-static void rds_get_name(const char *name, char *out, size_t size)
-{
-	size_t len;
-
-	rds_text_to_display((const uint8_t *)name, 8, out, size);
-	for (len = strlen(out); len && out[len - 1] == ' '; len--)
-		out[len - 1] = '\0';
-}
 
 /* The frequencies in the form that the setting af takes */
 static void rds_get_af(const rds_encoder_t *enc, char *out, size_t size)
@@ -1322,54 +1385,6 @@ static int rds_tx_apply(void *obj, const void *cfg, char *why, size_t len)
 	return 0;
 }
 
-/* The frequencies of another network in the form that the action network takes */
-static void rds_network_af(const rds_encoder_t *enc, const rds_eon_entry_t *eon, char *out, size_t size)
-{
-	size_t n = 0;
-	int i;
-
-	out[0] = '\0';
-	for (i = 0; i < eon->af_count && n < size; i++) {
-		if (eon->af_type[i] == RDS_AF_FREQ_VHF)
-			n += snprintf(out + n, size - n, "%s%.1f", i ? "," : "", eon->af[i] / 10.0);
-		else
-			n += snprintf(out + n, size - n, "%s%s%d", i ? "," : "", (eon->af_type[i] == RDS_AF_FREQ_LF) ? "LF" : "MF", eon->af[i]);
-	}
-	for (i = 0; !eon->af_count && i < eon->mapped_af_count && n < size; i++) {
-		const rds_mapped_af_t *pair = &eon->mapped_af[i];
-
-		n += snprintf(out + n, size - n, "%s%.1f>", i ? "," : "", 87.5 + pair->tuned_af / 10.0);
-		if (n >= size)
-			break;
-		if (pair->kind == RDS_MAPPED_LF_MF)
-			n += snprintf(out + n, size - n, "%s%d", (pair->on_af <= 15) ? "LF" : "MF", rds_lf_mf_code_to_freq(pair->on_af, RDS_IS_ITU_REGION2(enc->ecc)));
-		else
-			n += snprintf(out + n, size - n, "%.1f", ((pair->kind == RDS_MAPPED_OTHER_FM) ? 64.0 : 87.5) + pair->on_af / 10.0);
-	}
-}
-
-static void rds_get_networks(const rds_encoder_t *enc, char *out, size_t size)
-{
-	const rds_eon_entry_t *eon;
-	char name[33], af[400], one[600];
-	size_t n = 0, len;
-	int i;
-
-	out[0] = '\0';
-	for (i = 0; (eon = rds_enc_eon_get_by_index(enc, i)); i++) {
-		rds_get_name(eon->ps, name, sizeof(name));
-		rds_network_af(enc, eon, af, sizeof(af));
-		len = snprintf(one, sizeof(one), "%s%04X %s, type %d%s%s%s%s", i ? "; " : "", eon->pi, name, eon->pty,
-			      eon->tp ? ", traffic programme" : "", eon->ta ? ", announcement now" : "", af[0] ? ", " : "", af);
-		if (n + len + sizeof("; ...") > size) {
-			strcpy(out + n, "; ...");
-			break;
-		}
-		strcpy(out + n, one);
-		n += len;
-	}
-}
-
 static void rds_tx_get_status(void *obj, void *status)
 {
 	const rds_encoder_t *enc = &radio_of(obj)->rds_enc;
@@ -1379,7 +1394,7 @@ static void rds_tx_get_status(void *obj, void *status)
 
 	rds_get_name(enc->ps, s->ps_now, sizeof(s->ps_now));
 	s->dynamic_ps = rds_enc_get_dynamic_ps_active(enc);
-	rds_get_networks(enc, s->networks, sizeof(s->networks));
+	rds_get_networks(enc->eon_tx, enc->eon_tx_count, 0, RDS_IS_ITU_REGION2(enc->ecc), s->networks, sizeof(s->networks));
 	s->networks_round = rds_enc_eon_get_count(enc) ? rds_enc_eon_cycle(enc) : NAN;
 	s->text_flag = rds_enc_get_rt_ab(enc);
 	s->item_running = enc->rtplus.item_running;

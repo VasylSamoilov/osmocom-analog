@@ -11893,6 +11893,22 @@ static void rds_decode_group(rds_decoder_t *rds)
 		if (!(rds->group_mask & (1<<3)))
 			goto group14_done;
 		
+		/* Another station on this frequency has its own networks. Two groups have
+		 * to name it, a wrongly corrected block A looks like another station too. */
+		if (rds->eon_pi == rds->pi) {
+			rds->eon_pi_next = 0;
+		} else {
+			if (!(rds->group_mask & (1<<0)) || rds->block_status[0] > RDS_STATUS_CORRECTED)
+				goto group14_done;
+			if (rds->eon_pi && rds->eon_pi_next != rds->pi) {
+				rds->eon_pi_next = rds->pi;
+				goto group14_done;
+			}
+			rds->eon_count = 0;
+			rds->eon_pi = rds->pi;
+			rds->eon_pi_next = 0;
+		}
+
 		/* Find or create EON entry for this PI */
 		rds_eon_entry_t *eon = NULL;
 		int eon_idx = -1;
@@ -11925,6 +11941,7 @@ static void rds_decode_group(rds_decoder_t *rds)
 		/* Update TP for this network */
 		eon->tp = tp_on;
 		eon->last_update = rds->groups_received;
+		eon->groups++;
 		
 		/* Update legacy single-slot fields */
 		rds->on_pi = on_pi;
@@ -12054,6 +12071,7 @@ static void rds_decode_group(rds_decoder_t *rds)
 					
 					eon->pty = on_pty;
 					eon->ta = on_ta;
+					eon->enable_flags |= RDS_EON_FLAG_PTY;
 					
 					/* Update legacy fields */
 					rds->on_pty = on_pty;

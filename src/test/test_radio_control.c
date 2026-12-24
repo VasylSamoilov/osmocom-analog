@@ -464,9 +464,11 @@ static void test_broadcast(void)
 		check(eon && eon->tp && !eon->ta && eon->pty == 3 && eon->af_count == 3 && eon->af[0] == 985 && eon->af[1] == 1012 && eon->af[2] == 225
 		   && eon->linkage_lsn == 291 && !memcmp(eon->ps, "N\x91" "chst  ", 8), "the first one arrives");
 		check(two && two->mapped_af_count == 4 && !two->af_count, "and the second");
+		printf("      %s\n", get("rx/ch0/rds.networks"));
+		check(strstr(get("rx/ch0/rds.networks"), "5678 N\303\244chst, type 3, traffic programme, 98.5,101.2,LF225") && strstr(get("rx/ch0/rds.networks"), "5679 TWO, type 0, 99.5>"), "both in the receiver's status");
 		check(ok(run("tx/ch0/rds.network_ta", "\"pi\":\"5678\"")), "an announcement");
 		on_air(1.5, 0.0);
-		check(eon && eon->ta, "arrives at once");
+		check(eon && eon->ta && strstr(get("rx/ch0/rds.networks"), "traffic programme, announcement now"), "arrives at once");
 		check(ok(run("tx/ch0/rds.network_ta", "\"pi\":\"5678\",\"ta\":false")), "its end");
 		on_air(3.0, 0.0);
 		check(eon && !eon->ta, "arrives too");
@@ -497,13 +499,19 @@ static void test_broadcast(void)
 	{
 		int i, wrong = 0, name;
 
+		check(ok(run("tx/ch0/rds.network", "\"pi\":\"5678\",\"name\":\"NEW ONE\"")), "a network");
+
 		check(ok(ask("{\"op\":\"set\",\"addr\":\"sdr/tx/ch0/rds\",\"values\":{\"pi\":\"D3C3\",\"ps\":\"OTHER 99\"}}")), "PI and name change");
 		for (i = 0; i < 80; i++) {
 			on_air(0.05, 0.0);
 			name = !strcmp(get("rx/ch0/rds.ps"), "\"OTHER 99\"");
+			wrong += !strcmp(get("rx/ch0/rds.pi"), "\"D3C3\"") && strstr(get("rx/ch0/rds.networks"), "6B01");
 			wrong += !strcmp(get("rx/ch0/rds.pi"), "\"D3C3\"") && !name && strcmp(get("rx/ch0/rds.ps"), "\"\"");
 		}
-		check(!wrong && name, "the new PI is never shown with the old name or a mixed one");
+		check(!wrong && name, "the new PI is never shown with the old name or a mixed one, nor the old networks");
+		on_air(15.0, 0.0);
+		check(!strncmp(get("rx/ch0/rds.networks"), "\"5678 NEW ONE", 13) && !strstr(get("rx/ch0/rds.networks"), ";"), "only its own network");
+		run("tx/ch0/rds.network_remove", "\"pi\":\"5678\"");
 		check(ok(ask("{\"op\":\"set\",\"addr\":\"sdr/tx/ch0/rds\",\"values\":{\"pi\":\"D3C2\",\"ps\":\"R\u00e4dio 7\"}}")), "and back");
 		on_air(4.0, 0.0);
 	}

@@ -1503,7 +1503,8 @@ typedef struct {
 	uint16_t	broadcaster_data;
 	
 		/* EON element enable flags (bitmask of RDS_EON_FLAG_*) */
-	uint8_t		enable_flags;
+	uint8_t		enable_flags;	/* received: RDS_EON_FLAG_PTY when PTY and TA are known */
+	uint32_t	groups;		/* received of this network */
 	uint8_t		enable_set;	/* 1: enable_flags say what is sent, 0: all that is known */
 	uint8_t		ta_changed;	/* 14B burst to be sent */
 	uint8_t		pty_changed;	/* 14A variant 13 burst to be sent */
@@ -2972,6 +2973,8 @@ typedef struct rds_decoder {
 	/* Group 14A/14B: Enhanced Other Networks (IEC 62106 S6.1.5.14) */
 	rds_eon_entry_t	eon[RDS_EON_MAX_ENTRIES];	/* Other Network database */
 	int		eon_count;			/* Number of valid EON entries */
+	uint16_t	eon_pi;				/* the station that told of them */
+	uint16_t	eon_pi_next;			/* another one, received once; 0: none */
 	
 	/* Legacy single-slot fields (for API compatibility, point to eon[0]) */
 	uint16_t	on_pi;			/* PI of most recent Other Network */
