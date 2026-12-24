@@ -205,7 +205,7 @@ reason.
   `sdr/tx/ch0/rds` (`--rds-set <name>=<value>`, `--pi`, `--rds-ecc`); with several stations not, a line in
   the file would be for all of them.
 - Not saved, as they have no option: subcarriers (SCA; `--sca` starts one, a second line would start
-  another), the settings of `calibration`, `receiver.mono`, `test.signal`. They are listed in `not_saved`.
+  another), `sdr/rx/record.file` and `sdr/tx/record.file`, `receiver.mono`, `test.signal`. They are listed in `not_saved`.
 - The command line is read after the file. `command_line_wins` is true for an option that was
   also on the command line: with the same command line the next start uses that value.
 - It is refused with `--no-config`. osmoconvert reads no config file and has no `config`.
