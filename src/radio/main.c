@@ -2086,11 +2086,14 @@ static int station_init(station_t *s, void *sdr)
 	/* a received message's frequency follows a retune */
 	s->radio.frequency_p = &s->frequency;
 
-	/* Configure AFC if enabled */
-	if (s->use_afc && s->modulation == MODULATION_FM) {
-		radio_afc_set_time_constant(&s->radio, s->afc_tc_ms / 1000.0);
-		radio_afc_set_max_correction(&s->radio, s->afc_max_hz);
-		radio_afc_enable(&s->radio, 1);
+	/* The AFC can also be switched on later, over the control socket */
+	if (s->modulation == MODULATION_FM) {
+		if (s->afc_tc_ms / 1000.0 != s->radio.afc.time_constant_s)
+			radio_afc_set_time_constant(&s->radio, s->afc_tc_ms / 1000.0);
+		if (s->afc_max_hz != s->radio.afc.max_correction_hz)
+			radio_afc_set_max_correction(&s->radio, s->afc_max_hz);
+		if (s->use_afc)
+			radio_afc_enable(&s->radio, 1);
 	}
 
 	/* Initialize signal meter (FFT-based, same approach as scan engine).
