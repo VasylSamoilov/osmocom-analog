@@ -1766,6 +1766,8 @@ typedef struct rds_paging_rx_msg {
 	uint8_t		opc;		/* international: OPC (0 = none) */
 } rds_paging_rx_msg_t;
 
+const char *rds_paging_type_name(enum rds_paging_msg_type type);
+
 /* ============================================================
  * GROUP VERSION SELECTION (IEC 62106)
  * ============================================================

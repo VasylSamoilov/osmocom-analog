@@ -919,7 +919,7 @@ static void rds_paging_dec_check_len(const rds_paging_dec_t *pd)
 }
 
 /* Human-readable helpers for paging log fields */
-static const char *rds_paging_type_name(enum rds_paging_msg_type type)
+const char *rds_paging_type_name(enum rds_paging_msg_type type)
 {
 	switch (type) {
 	case RDS_PAGING_TONE:  return "TONE";

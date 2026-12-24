@@ -448,6 +448,46 @@ static void rds_get_status(void *obj, void *status)
 	s->blocks_bad = rds->blocks_bad;
 }
 
+typedef struct received_page {
+	char		address[8];
+	const char	*type, *text;
+	int		international, country, repeat, counter, tone;
+} received_page_t;
+
+static const control_field_t rds_page_fields[] = {
+	FIELD(received_page_t, address, CONTROL_STRING, NULL, "the pager, 6 digits"),
+	FIELD(received_page_t, type, CONTROL_TEXT, NULL, NULL),
+	FIELD(received_page_t, text, CONTROL_TEXT, NULL, NULL),
+	FIELD(received_page_t, tone, CONTROL_INT, NULL, "with a tone: which one"),
+	FIELD(received_page_t, repeat, CONTROL_BOOL, NULL, "enhanced paging: sent before"),
+	FIELD(received_page_t, counter, CONTROL_INT, NULL, "enhanced paging: of the calls of this pager"),
+	FIELD(received_page_t, international, CONTROL_BOOL, NULL, "enhanced paging"),
+	FIELD(received_page_t, country, CONTROL_INT, NULL, "of an international call (E.212), 0: not known"),
+	{ .name = NULL }
+};
+
+static const control_event_t rds_events[] = {
+	{ .name = "page", .help = "a paging message is received (see --rds-rx-paging)", .fields = rds_page_fields },
+	{ .name = NULL }
+};
+
+static void rds_page_received(const rds_paging_rx_msg_t *msg, void *arg)
+{
+	const item_t *item = arg;
+	char text[RDS_PAGING_DISP_SIZE];
+	received_page_t page = {
+		.type = rds_paging_type_name(msg->type), .text = msg->text, .tone = msg->tonetype, .repeat = msg->r_flag,
+		.counter = msg->call_counter, .international = msg->ni, .country = msg->country_code,
+	};
+
+	snprintf(page.address, sizeof(page.address), "%06u", msg->address % 1000000);
+	if (msg->type == RDS_PAGING_ALPHA) {
+		rds_text_to_display((const uint8_t *)msg->text, msg->len, text, sizeof(text));
+		page.text = text;
+	}
+	control_event(&item->c, "page", &page);
+}
+
 /*
  * SCA subcarriers, one table of settings for both directions
  */
@@ -916,7 +956,7 @@ static const control_component_t squelch_am = { .help = "squelch by carrier",
 static const control_component_t record = { .help = "a recording of each received message",
 	SETTINGS(msgrec_settings, msgrec_cfg_t, record_get_cfg, record_apply), STATUS(record_fields, msgrec_status_t, record_get_status),
 	.actions = record_actions };
-static const control_component_t rds_rx = { .help = "RDS received", STATUS(rds_fields, rds_status_t, rds_get_status) };
+static const control_component_t rds_rx = { .help = "RDS received", STATUS(rds_fields, rds_status_t, rds_get_status), .events = rds_events };
 static const control_component_t sca_rx = { .help = "subcarrier received",
 	SETTINGS(sca_settings, sca_cfg_t, sca_get_cfg, sca_apply), STATUS(sca_rx_fields, sca_rx_status_t, sca_rx_status) };
 static const control_component_t keying = { .help = "when the transmitter is on",
@@ -970,6 +1010,8 @@ int radio_control_add(int n, radio_t *radio, const signal_meter_t *meter, int rx
 			rc = add(n, radio, meter, "rx", "record", -1, &record);
 		if (rc == 0 && fm && (radio->rds || radio->rds2))
 			rc = add(n, radio, meter, "rx", "rds", -1, &rds_rx);
+		if (rc == 0 && fm && (radio->rds || radio->rds2))
+			rds_rx_app_set_paging_callback(&radio->rds_app, rds_page_received, &items[items_n - 1]);
 		for (i = 0; i < radio->sca_n && rc == 0; i++) {
 			if (radio->sca[i].rx_on)
 				rc = add(n, radio, meter, "rx", "sca", i, &sca_rx);
@@ -994,6 +1036,11 @@ int radio_control_add(int n, radio_t *radio, const signal_meter_t *meter, int rx
 
 void radio_control_remove(void)
 {
-	while (items_n)
-		control_remove(&items[--items_n].c);
+	while (items_n) {
+		item_t *item = &items[--items_n];
+
+		if (item->c.events == rds_events)
+			rds_rx_app_set_paging_callback(&item->radio->rds_app, NULL, NULL);
+		control_remove(&item->c);
+	}
 }

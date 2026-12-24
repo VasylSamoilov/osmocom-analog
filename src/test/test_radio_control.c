@@ -245,8 +245,13 @@ static void test_broadcast(void)
 static struct { uint32_t address; char text[100]; } calls[20];
 static int calls_n;
 
+/* what the station itself does with a received call */
+static void (*station_received)(const rds_paging_rx_msg_t *msg, void *arg);
+static void *station_arg;
+
 static void received(const rds_paging_rx_msg_t *msg, void __attribute__((unused)) *arg)
 {
+	station_received(msg, station_arg);
 	if (calls_n == 20)
 		return;
 	calls[calls_n].address = msg->address;
@@ -294,6 +299,8 @@ static void test_paging(void)
 	rds_enc_paging_set_enabled(&second.rds_enc, 1);
 	check(radio_control_add(1, &second, NULL, 0, 1) == 0, "a second station");
 	rds_decoder_set_paging(&rx.rds_dec, RDS_RX_PAGING_ON);
+	station_received = rx.rds_app.paging_callback;
+	station_arg = rx.rds_app.paging_callback_arg;
 	rds_rx_app_set_paging_callback(&rx.rds_app, received, NULL);
 	on_air(2.0, 0.0);
 	check(strstr(page("\"to\":\"200078\",\"text\":\"R\303\244dio $1 <0x41>\",\"repeat\":1,\"interval\":2"), "\"result\":{\"msg\":1}") != NULL, "a text is taken");
@@ -306,7 +313,14 @@ static void test_paging(void)
 	   && !strcmp(get("tx/ch0/rds/queue.cancelled"), "1"), "one that waits is cancelled");
 	check(strstr(run("tx/ch1/rds.page", "\"to\":\"7\",\"type\":\"tone\""), "\"msg\":1}") && !strcmp(get("tx/ch1/rds/queue.waiting"), "1")
 	   && !strcmp(get("tx/ch0/rds/queue.taken"), "3"), "the second station has a queue of its own");
+	ask("{\"op\":\"subscribe\",\"addr\":\"sdr/rx/ch0/rds\",\"every\":1000}");
 	on_air(9.0, 0.0);
+	{
+		const char *events = ask("{\"op\":\"unsubscribe\",\"addr\":\"sdr/rx/ch0/rds\"}");
+
+		check(strstr(events, "\"addr\":\"sdr/rx/ch0/rds.page\"") && strstr(events, "\"values\":{\"address\":\"200078\",\"type\":\"ALPHA\",\"text\":\"R\303\244dio $1 A\"")
+		   && strstr(events, "{\"address\":\"000005\",\"type\":\"NUM10\",\"text\":\"0123456789\""), "events for the calls, the text in UTF-8");
+	}
 	check(call(200078, "R\221dio \2531 A") >= 1, "the text arrives in the code of the pager");
 	check(call(5, "0123456789") == 1 && !call(6, "never"), "the digits arrive, the cancelled one does not");
 
