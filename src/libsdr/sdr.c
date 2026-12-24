@@ -81,6 +81,10 @@ static volatile unsigned long rx_overflows, tx_underflows, tx_seq_errors, tx_tim
 static unsigned long rx_overflows_0, tx_underflows_0, tx_seq_errors_0, tx_time_errors_0;	/* at the last reset */
 static long rx_dropped_0, tx_missing_0;
 static int rx_driver;  /* 0=none, 1=uhd, 2=soapy, 4=rtl (librtlsdr), 8=IQ file (sdr_file.c) */
+static struct {
+	int		asked;
+	sdr_gain_t	gain;
+} device_gain[2];	/* RX, TX: what the device answered since the last change */
 /* an IQ file's end: every sample of it handed to the ring (the read thread),
  * then all of them read (sdr_read()): a run ends there (sdr_finished()), not
  * when the file is read while the ring still holds its last blocks */
@@ -1791,6 +1795,7 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 	/* Reset per-direction driver tracking */
 	tx_driver = 0;
 	rx_driver = 0;
+	memset(device_gain, 0, sizeof(device_gain));
 	/* the calibration store: the drivers report their devices as they open them */
 	sdr_cal_reset();
 
@@ -2179,6 +2184,77 @@ int sdr_set_tx_frequency(double freq)
 	if (rc == 0)
 		tx_centre = freq - sdr_config->tx_upconverter;
 	return rc;
+}
+
+int sdr_get_gain(int tx, sdr_gain_t *gain)
+{
+	sdr_gain_t *g = &device_gain[!!tx].gain;
+	int driver = tx ? tx_driver : rx_driver;
+	int rc = driver ? -ENOTSUP : -ENODEV;
+
+	if (!device_gain[!!tx].asked) {
+#ifdef HAVE_UHD
+		if (driver == 1)
+			rc = uhd_get_gain(tx, &g->used, &g->min, &g->max);
+#endif
+#ifdef HAVE_SOAPY
+		if (driver == 2)
+			rc = soapy_get_gain(tx, &g->used, &g->min, &g->max);
+#endif
+#ifdef HAVE_RTLSDR
+		if (driver == 4)
+			rc = rtl_get_gain(&g->used, &g->min, &g->max);
+#endif
+		if (rc < 0)
+			return rc;
+		device_gain[!!tx].asked = 1;
+	}
+	*gain = *g;
+	return 0;
+}
+
+int sdr_set_gain(int tx, double gain)
+{
+	int driver = tx ? tx_driver : rx_driver;
+	int automatic = (driver == 4 && gain == 0.0);
+	sdr_gain_t g;
+	int rc;
+
+	if (!isfinite(gain))
+		return -EINVAL;
+	rc = sdr_get_gain(tx, &g);
+	if (rc < 0)
+		return rc;
+	if (!automatic && (gain < g.min || gain > g.max))
+		return -ERANGE;
+#ifdef HAVE_UHD
+	if (driver == 1)
+		rc = uhd_set_gain(tx, gain);
+#endif
+#ifdef HAVE_SOAPY
+	if (driver == 2)
+		rc = soapy_set_gain(tx, gain);
+#endif
+#ifdef HAVE_RTLSDR
+	if (driver == 4)
+		rc = rtl_set_gain(gain);
+#endif
+	device_gain[!!tx].asked = 0;
+	if (rc < 0) {
+		LOGP(DSDR, LOGL_ERROR, "%s gain %.1f dB: the device refused it.\n", tx ? "TX" : "RX", gain);
+		return rc;
+	}
+	if (sdr_get_gain(tx, &g) == 0 && isfinite(g.used))
+		gain = g.used;
+	if (tx)
+		sdr_config->tx_gain = gain;
+	else
+		sdr_config->rx_gain = gain;
+	if (automatic)
+		LOGP(DSDR, LOGL_NOTICE, "RX gain is automatic.\n");
+	else
+		LOGP(DSDR, LOGL_NOTICE, "%s gain is %.1f dB.\n", tx ? "TX" : "RX", gain);
+	return 0;
 }
 
 /* Get the negotiated sample rate */
@@ -3150,6 +3226,7 @@ void sdr_close(void *inst)
 
 	tx_driver = 0;
 	rx_driver = 0;
+	memset(device_gain, 0, sizeof(device_gain));
 
 	if (sdr) {
 		free(sdr->modbuff);

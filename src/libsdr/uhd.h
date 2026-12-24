@@ -30,6 +30,8 @@ void uhd_tx_poll_events(unsigned long *underflow, unsigned long *seq_error, unsi
 int uhd_set_rx_frequency(double frequency);
 int uhd_set_rx_rate(double rate, double bandwidth);
 int uhd_set_tx_frequency(double frequency);
+int uhd_get_gain(int tx, double *gain, double *min, double *max);
+int uhd_set_gain(int tx, double gain);
 
 /* Query supported sample rates from device */
 int uhd_query_sample_rates(const char *device_args, int direction, size_t channel, sdr_rate_info_t *info);

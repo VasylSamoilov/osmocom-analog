@@ -17,6 +17,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <errno.h>
+#include <math.h>
 #include <dlfcn.h>
 #include <pthread.h>
 #include <unistd.h>
@@ -70,6 +71,7 @@ static long long lost_samples;
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 static float lut[256];
 static double rx_ppm;
+static int manual_gain;
 static rtl_centre_t centre;
 
 /* the RTL2832U resampler is exact where 28.8 MHz x 2^22 / rate is a multiple of 4: these */
@@ -318,6 +320,7 @@ int rtl_open(const char *device_args, double frequency, double rate, double gain
 		return -EINVAL;
 	}
 	L.set_agc_mode(dev, 0);
+	manual_gain = (gain > 0.0);
 	if (gain > 0.0) {
 		L.set_tuner_gain_mode(dev, 1);
 		L.set_tuner_gain(dev, (int)(gain * 10.0 + 0.5));
@@ -438,6 +441,53 @@ int rtl_set_rx_frequency(double frequency)
 	if (set_frequency(frequency))
 		return -EINVAL;
 	LOGP(DSDR, LOGL_INFO, "RX frequency set to %.0f Hz\n", centre.freq);
+	return 0;
+}
+
+/* The tuner's gain steps (0.1 dB, rising) in gains[64]; how many */
+static int gain_steps(int *gains)
+{
+	int n = L.get_tuner_gains(dev, NULL);
+
+	return (n > 0 && n <= 64) ? L.get_tuner_gains(dev, gains) : 0;
+}
+
+/* The gain in use and the range of the tuner (dB), NAN: automatic or not known; 0 or -errno */
+int rtl_get_gain(double *gain, double *min, double *max)
+{
+	int gains[64], n;
+
+	if (!dev)
+		return -ENODEV;
+	n = gain_steps(gains);
+	*gain = manual_gain ? L.get_tuner_gain(dev) / 10.0 : NAN;
+	*min = (n > 0) ? gains[0] / 10.0 : NAN;
+	*max = (n > 0) ? gains[n - 1] / 10.0 : NAN;
+	return 0;
+}
+
+/* Another gain (dB) while the stream runs, the tuner's nearest step; 0: automatic. 0 or -errno */
+int rtl_set_gain(double gain)
+{
+	int gains[64], n, i, want, best;
+
+	if (!dev)
+		return -ENODEV;
+	if (gain == 0.0) {
+		if (L.set_tuner_gain_mode(dev, 0))
+			return -EIO;
+		manual_gain = 0;
+		return 0;
+	}
+	want = best = lrint(gain * 10.0);
+	n = gain_steps(gains);
+	for (i = 0; i < n; i++) {
+		if (i == 0 || abs(gains[i] - want) < abs(best - want))
+			best = gains[i];
+	}
+	if (L.set_tuner_gain_mode(dev, 1) || L.set_tuner_gain(dev, best))
+		return -EIO;
+	manual_gain = 1;
 	return 0;
 }
 

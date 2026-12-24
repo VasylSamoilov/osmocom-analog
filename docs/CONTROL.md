@@ -54,6 +54,15 @@ fields or actions. A path without a name means everything of that component and 
 | `sdr/bias` | the DC of the receiver; `calibrate` measures it and takes it off |
 | `sdr/clock` | reference and lock of the device's clock, temperature |
 
+What can be changed while the program runs:
+
+| address | what |
+|---|---|
+| `sdr/rx.gain`, `sdr/tx.gain` | the gain in dB, from `gain_min` to `gain_max` of the device, which may round it (the answer has the value in use); not on an IQ file and on rpitx. With `--sdr-rx-rtl` 0 is the automatic gain |
+
+`osmo-ctl <program> list sdr` shows it for the device in use: `restart` stands at what can only be
+given at the start.
+
 A program on an SDR backend shows `sdr`, its channels, and in `sdr/rx` and `sdr/tx` only the state;
 the device's settings, level, DC and clock are at the backend. `osmo-sdr-backend` also has:
 

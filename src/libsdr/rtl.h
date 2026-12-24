@@ -14,5 +14,7 @@ long rtl_rx_take_gap(void);
 double rtl_transfer_seconds(void);
 int rtl_set_rx_frequency(double frequency);
 int rtl_set_rx_rate(double rate, double bandwidth);
+int rtl_get_gain(double *gain, double *min, double *max);
+int rtl_set_gain(double gain);
 
 #endif

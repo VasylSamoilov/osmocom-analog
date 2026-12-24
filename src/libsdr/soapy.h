@@ -23,6 +23,8 @@ void soapy_tx_poll_events(unsigned long *underflow, unsigned long *seq_error, un
 int soapy_set_rx_frequency(double frequency);
 int soapy_set_rx_rate(double rate, double bandwidth);
 int soapy_set_tx_frequency(double frequency);
+int soapy_get_gain(int tx, double *gain, double *min, double *max);
+int soapy_set_gain(int tx, double gain);
 
 /* Query supported sample rates and IF bandwidths from device (single open) */
 int soapy_query_device_info(const char *device_args, int direction, size_t channel, sdr_rate_info_t *rates, sdr_rate_info_t *bandwidths);

@@ -1516,6 +1516,53 @@ static int set_rx_frequency(double frequency)
 	return 0;
 }
 
+/* The gain in use and the range of the device (dB); 0 or -errno */
+int uhd_get_gain(int tx, double *gain, double *min, double *max)
+{
+	uhd_instance_t *inst = tx ? uhd_tx_inst : uhd_rx_inst;
+	uhd_meta_range_handle range;
+	uhd_error error;
+
+	if (!inst || !inst->usrp)
+		return -ENODEV;
+	if (uhd_meta_range_make(&range) != UHD_ERROR_NONE)
+		return -ENOMEM;
+	pthread_mutex_lock(&uhd_ctl_lock);
+	if (tx) {
+		error = uhd_usrp_get_tx_gain(inst->usrp, inst->channel, "", gain);
+		if (!error)
+			error = uhd_usrp_get_tx_gain_range(inst->usrp, "", inst->channel, range);
+	} else {
+		error = uhd_usrp_get_rx_gain(inst->usrp, inst->channel, "", gain);
+		if (!error)
+			error = uhd_usrp_get_rx_gain_range(inst->usrp, "", inst->channel, range);
+	}
+	pthread_mutex_unlock(&uhd_ctl_lock);
+	if (!error)
+		error = uhd_meta_range_start(range, min);
+	if (!error)
+		error = uhd_meta_range_stop(range, max);
+	uhd_meta_range_free(&range);
+	return error ? -EIO : 0;
+}
+
+/* Another gain (dB) while the stream runs; 0 or -errno */
+int uhd_set_gain(int tx, double gain)
+{
+	uhd_instance_t *inst = tx ? uhd_tx_inst : uhd_rx_inst;
+	uhd_error error;
+
+	if (!inst || !inst->usrp)
+		return -ENODEV;
+	pthread_mutex_lock(&uhd_ctl_lock);
+	if (tx)
+		error = uhd_usrp_set_tx_gain(inst->usrp, gain, inst->channel, "");
+	else
+		error = uhd_usrp_set_rx_gain(inst->usrp, gain, inst->channel, "");
+	pthread_mutex_unlock(&uhd_ctl_lock);
+	return error ? -EIO : 0;
+}
+
 int uhd_set_rx_frequency(double frequency)
 {
 	int rc;

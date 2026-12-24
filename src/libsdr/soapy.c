@@ -1011,6 +1011,40 @@ int soapy_set_rx_rate(double rate, double bandwidth)
 	return 0;
 }
 
+/* The gain in use and the range of the device (dB), NAN: automatic or not known; 0 or -errno */
+int soapy_get_gain(int tx, double *gain, double *min, double *max)
+{
+	soapy_instance_t *inst = tx ? soapy_tx_inst : soapy_rx_inst;
+	int direction = tx ? SOAPY_SDR_TX : SOAPY_SDR_RX;
+	SoapySDRRange range;
+
+	if (!inst || !inst->sdr)
+		return -ENODEV;
+	*gain = SoapySDRDevice_getGain(inst->sdr, direction, inst->channel);
+	if (!tx && SoapySDRDevice_hasGainMode(inst->sdr, direction, inst->channel)
+	 && SoapySDRDevice_getGainMode(inst->sdr, direction, inst->channel))
+		*gain = NAN;
+	range = SoapySDRDevice_getGainRange(inst->sdr, direction, inst->channel);
+	*min = (range.maximum > range.minimum) ? range.minimum : NAN;
+	*max = (range.maximum > range.minimum) ? range.maximum : NAN;
+	return 0;
+}
+
+/* Another gain (dB) while the stream runs, the automatic gain is switched off; 0 or -errno */
+int soapy_set_gain(int tx, double gain)
+{
+	soapy_instance_t *inst = tx ? soapy_tx_inst : soapy_rx_inst;
+	int direction = tx ? SOAPY_SDR_TX : SOAPY_SDR_RX;
+
+	if (!inst || !inst->sdr)
+		return -ENODEV;
+	if (!tx && SoapySDRDevice_hasGainMode(inst->sdr, direction, inst->channel)
+	 && SoapySDRDevice_getGainMode(inst->sdr, direction, inst->channel)
+	 && SoapySDRDevice_setGainMode(inst->sdr, direction, inst->channel, false) != 0)
+		return -EIO;
+	return SoapySDRDevice_setGain(inst->sdr, direction, inst->channel, gain) ? -EIO : 0;
+}
+
 int soapy_set_rx_frequency(double frequency)
 {
 	soapy_instance_t *inst = soapy_rx_inst;

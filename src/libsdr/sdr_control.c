@@ -111,7 +111,7 @@ typedef struct direction_cfg {
 
 typedef struct direction_status {
 	const char	*driver;
-	double		centre, band, lo, usable;
+	double		centre, band, lo, usable, gain_used, gain_min, gain_max;
 	int		stream_rate;
 	unsigned long	overflows, underflows, seq_errors, time_errors;
 	long		dropped, missing;
@@ -125,7 +125,8 @@ static const setting_t direction_settings[] = {
 	TEXT_SETTING(direction_cfg_t, antenna, "empty: the device's default"),
 	TEXT_SETTING(direction_cfg_t, clock_source, "empty: the device's default"),
 	SETTING(direction_cfg_t, rate, SETTING_INT, "S/s", "sample rate asked for"),
-	SETTING(direction_cfg_t, gain, SETTING_DOUBLE, "dB", NULL),
+	{ .name = "gain", .type = SETTING_DOUBLE, .offset = offsetof(direction_cfg_t, gain), .apply = SETTING_LIVE, .unit = "dB",
+	  .help = "within gain_min to gain_max; RTL-SDR: 0 is the automatic gain" },
 	SETTING(direction_cfg_t, bandwidth, SETTING_DOUBLE, "Hz", "analog bandwidth, 0: chosen by the program"),
 	SETTING(direction_cfg_t, lo_offset, SETTING_DOUBLE, "Hz", "offset of the local oscillator asked for, 0: none or chosen by the program"),
 	SETTING(direction_cfg_t, ppm, SETTING_DOUBLE, "ppm", "frequency correction"),
@@ -139,7 +140,10 @@ static const setting_t direction_settings[] = {
 	FIELD(direction_status_t, band, CONTROL_DOUBLE, "Hz", "middle of what the program takes of it; unknown with channels"), \
 	FIELD(direction_status_t, lo, CONTROL_DOUBLE, "Hz", "where the local oscillator is"), \
 	FIELD(direction_status_t, stream_rate, CONTROL_INT, "S/s", "sample rate of the device in use"), \
-	FIELD(direction_status_t, usable, CONTROL_DOUBLE, "Hz", "part of the stream without the slopes of the device's filters")
+	FIELD(direction_status_t, usable, CONTROL_DOUBLE, "Hz", "part of the stream without the slopes of the device's filters"), \
+	FIELD(direction_status_t, gain_used, CONTROL_DOUBLE, "dB", "gain of the device, unknown while it is automatic"), \
+	FIELD(direction_status_t, gain_min, CONTROL_DOUBLE, "dB", "lowest gain of the device"), \
+	FIELD(direction_status_t, gain_max, CONTROL_DOUBLE, "dB", "highest gain of the device")
 
 static const control_field_t rx_fields[] = {
 	DIRECTION_FIELDS,
@@ -192,14 +196,45 @@ static void direction_get_cfg(void *obj, void *cfg)
 		c->lo_offset = s->lo_offset;
 }
 
+/* The gain cannot be set on a file and on rpitx */
+static enum setting_apply direction_apply_class(void *obj, const setting_t *s)
+{
+	sdr_gain_t gain;
+
+	if (!strcmp(s->name, "gain") && sdr_get_gain(obj != NULL, &gain) < 0)
+		return SETTING_RESTART;
+	return s->apply;
+}
+
+static int direction_apply(void *obj, const void *cfg, char *why, size_t len)
+{
+	const direction_cfg_t *c = cfg;
+	sdr_gain_t gain;
+	int rc;
+
+	rc = sdr_set_gain(obj != NULL, c->gain);
+	if (rc == -ERANGE && sdr_get_gain(obj != NULL, &gain) == 0)
+		snprintf(why, len, "gain: %g to %g dB on this device", gain.min, gain.max);
+	else if (rc < 0)
+		snprintf(why, len, "gain: the device refused it");
+	return rc;
+}
+
 static void direction_get_status(void *obj, void *status)
 {
 	direction_status_t *s = status;
 	const sdr_direction_state_t *d;
 	sdr_state_t state;
+	sdr_gain_t gain;
 
 	sdr_get_state(instance, &state);
 	d = obj ? &state.tx : &state.rx;
+	s->gain_used = s->gain_min = s->gain_max = NAN;
+	if (sdr_get_gain(obj != NULL, &gain) == 0) {
+		s->gain_used = gain.used;
+		s->gain_min = gain.min;
+		s->gain_max = gain.max;
+	}
 	s->driver = d->driver;
 	s->centre = d->centre;
 	s->band = (d->band != 0.0) ? d->band : NAN;
@@ -414,6 +449,7 @@ static const control_component_t device = {
 };
 static const control_component_t rx = {
 	.path = "sdr/rx", .help = "reception", .settings = direction_settings, .cfg_size = sizeof(direction_cfg_t), .get_cfg = direction_get_cfg,
+	.apply = direction_apply, .apply_class = direction_apply_class,
 	.status = rx_fields, .status_size = sizeof(direction_status_t), .get_status = direction_get_status,
 };
 static const control_component_t rx_level = {
@@ -426,6 +462,7 @@ static const control_component_t rx_bias = {
 };
 static const control_component_t tx = {
 	.path = "sdr/tx", .help = "transmission", .obj = &instance, .settings = direction_settings, .cfg_size = sizeof(direction_cfg_t), .get_cfg = direction_get_cfg,
+	.apply = direction_apply, .apply_class = direction_apply_class,
 	.status = tx_fields, .status_size = sizeof(direction_status_t), .get_status = direction_get_status,
 };
 static const control_component_t tx_level = {

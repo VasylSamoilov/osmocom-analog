@@ -118,6 +118,17 @@ long sdr_rx_settle(void *inst, double settle_sec);
  * <0 when the device refused (the reception goes on at the old rate). */
 int sdr_set_rx_rate(void *inst, int rate);
 int sdr_set_tx_frequency(double frequency);
+/* The gain of the device (dB): in use, NAN while it is automatic or not known, and the range, NAN
+ * if not known. The device is asked once, then after each change. */
+typedef struct sdr_gain {
+	double	used, min, max;
+} sdr_gain_t;
+/* 0, -ENODEV or -ENOTSUP: no device here or one without a gain (a file, a backend, rpitx) */
+int sdr_get_gain(int tx, sdr_gain_t *gain);
+/* Another gain while the device runs; sdr_config has the value in use then. RTL-SDR: 0 is the
+ * automatic gain. 0, -ERANGE: outside the device's range, -EINVAL, or as sdr_get_gain(); nothing
+ * is changed on an error. */
+int sdr_set_gain(int tx, double gain);
 int sdr_calculate_optimal_rate(int master_rate, double bandwidth);
 /* the device of an SDR backend: call before sdr_open() (no channels, the
  * frequencies are the centres, the DSP rate the highest of the programs);
