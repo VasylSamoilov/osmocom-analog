@@ -3604,50 +3604,37 @@ static void rvc_order_confirmed(amps_t *amps, int order, int ordq, int msg_type)
 		amps_control_confirmed(trans->min1, trans->min2, name, "%s", "");
 }
 
-/* get word from data bits and call decoder function
- * return 1 if we expect more frames */
+/* the digits of word 1..4 of a called address */
+static const enum amps_ie digit_ie[4][8] = {
+	{ AMPS_IE_DIGIT_1, AMPS_IE_DIGIT_2, AMPS_IE_DIGIT_3, AMPS_IE_DIGIT_4, AMPS_IE_DIGIT_5, AMPS_IE_DIGIT_6, AMPS_IE_DIGIT_7, AMPS_IE_DIGIT_8 },
+	{ AMPS_IE_DIGIT_9, AMPS_IE_DIGIT_10, AMPS_IE_DIGIT_11, AMPS_IE_DIGIT_12, AMPS_IE_DIGIT_13, AMPS_IE_DIGIT_14, AMPS_IE_DIGIT_15, AMPS_IE_DIGIT_16 },
+	{ AMPS_IE_DIGIT_17, AMPS_IE_DIGIT_18, AMPS_IE_DIGIT_19, AMPS_IE_DIGIT_20, AMPS_IE_DIGIT_21, AMPS_IE_DIGIT_22, AMPS_IE_DIGIT_23, AMPS_IE_DIGIT_24 },
+	{ AMPS_IE_DIGIT_25, AMPS_IE_DIGIT_26, AMPS_IE_DIGIT_27, AMPS_IE_DIGIT_28, AMPS_IE_DIGIT_29, AMPS_IE_DIGIT_30, AMPS_IE_DIGIT_31, AMPS_IE_DIGIT_32 },
+};
+
+/* the 8 digits of a word (0..3) of a called address, to their place in the dial string */
+static void take_digits(amps_t *amps, const frame_t *frame, int word)
+{
+	int i;
+
+	for (i = 0; i < 8; i++)
+		amps->rx_recc_dialing[word * 8 + i] = digit2number[frame->ie[digit_ie[word][i]]];
+}
+
 /* RVC: the longest wait for the next word of a message (one word block is 48 ms, the time of the
  * main loop's blocks on top) */
 #define RVC_NEXT_WORD_MAX	0.25
 
-static int amps_decode_word_recc(amps_t *amps, uint64_t word, int first)
+/* The words of a message (TIA/EIA-553-A 2.7.1.1 PDF p.81 [65], 2.7.2.1 PDF p.88 [72]): F is 1 in the first word
+ * and 0 in the others, NAWC the number of words still to come. A word that does not fit (a
+ * continuation word with F=1 on the RECC, one with F=0 where no message is coming, one whose NAWC
+ * is not one less than the one before) means a word of the message was lost or is not the
+ * phone's: the message is dropped. The standard sets no rule for the base station; this is its
+ * message format. On the RECC the words follow the first without a sync, on the RVC each word
+ * has its own (first is 0 there).
+ * Returns 0 if the word is dropped. */
+static int rx_word_in_sequence(amps_t *amps, uint64_t word, int f, int nawc, int first, int is_rvc)
 {
-	struct def_word *w = NULL;
-	int msg_count, f, nawc;
-	int is_rvc;
-	static frame_t *frame;
-
-	f = (word >> 47) & 0x1;
-
-	/* A reverse burst is RVC only while the channel is actually carrying a
-	 * voice call (an audio dsp mode). A combined CC/PC/VC channel sits in
-	 * DSP_MODE_FRAME_RX_FRAME_TX while idle and must decode reverse bursts
-	 * as RECC control-channel messages (e.g. registration). A pure VC is
-	 * always in an audio mode. Keying on dsp_mode rather than chan_type
-	 * restores the pre-refactor RECC routing for an idle combined channel
-	 * while preserving RVC handling during a call. */
-	is_rvc = (amps->dsp_mode != DSP_MODE_FRAME_RX_FRAME_TX);
-
-	/* NAWC extraction depends on channel mode:
-	 * - RECC: 3 bits at position 44-46
-	 * - RVC: 2 bits at position 45-46
-	 */
-	if (is_rvc) {
-		nawc = (word >> 45) & 0x3;  /* RVC: 2 bits */
-	} else {
-		nawc = (word >> 44) & 0x7;  /* RECC: 3 bits */
-	}
-
-	LOGP_CHAN(DFRAME, LOGL_DEBUG, "RECC/RVC Raw Decode: Word=0x%012lx F=%d NAWC=%d ChanType=%d\n", word, f, nawc, amps->chan_type);
-
-	/* The words of a message (TIA/EIA-553-A 2.7.1.1 PDF p.81 [65], 2.7.2.1 PDF p.88 [72]): F is 1 in the first word
-	 * and 0 in the others, NAWC the number of words still to come. A word that does not fit (a
-	 * continuation word with F=1 on the RECC, one with F=0 where no message is coming, one whose NAWC
-	 * is not one less than the one before) means a word of the message was lost or is not the
-	 * phone's: the message is dropped, not taken with words missing or out of place (on the RVC a
-	 * called address of two words whose first word was lost was taken as the digits of the second).
-	 * The standard sets no rule for the base station; this is its message format. On the RECC the
-	 * words follow the first without a sync, on the RVC each word has its own (first is 0 there). */
 	/* On the RVC the next word of a message follows its word within one word block (5 repeats of
 	 * 37 + 11 + 48 bits, 48 ms; on air 50 ms). A word whose message waited longer for it (its word
 	 * lost, the burst ended) belongs to another message: its first word was lost. Not by bits:
@@ -3693,6 +3680,337 @@ static int amps_decode_word_recc(amps_t *amps, uint64_t word, int first)
 		if (amps->rx_recc_words_num < 8)
 			amps->rx_recc_words[amps->rx_recc_words_num++] = word;
 	}
+	return 1;
+}
+
+/* A word while the ESN is due (word 2 of a Serial Number Response).
+ * Word 2 format per TIA/EIA-553-A §2.7.2.1:
+ * F(1)=0 NAWC(2)=00 T(1) ESN(32) P(12)
+ * ESN is at bits 43-12 (32 bits)
+ * F must be 0 (not first word)
+ * Note: T can be 0 or 1 depending on phone implementation
+ * Some phones repeat Word 1 before sending Word 2
+ */
+static void rx_rvc_esn_word(amps_t *amps, uint64_t word, int nawc, int t)
+{
+	int f = (word >> 47) & 1;
+	uint32_t esn = (word >> 12) & 0xFFFFFFFF;
+
+	/* Raw debug for ESN word */
+	LOGP_CHAN(DFRAME, LOGL_DEBUG, "ESN pending - Raw word: 0x%012llx\n", (unsigned long long)word);
+	LOGP_CHAN(DFRAME, LOGL_DEBUG, "  F=%d NAWC=%d T=%d\n", f, nawc, t);
+	LOGP_CHAN(DFRAME, LOGL_DEBUG, "  Bits 47-44: %d%d%d%d (F,NAWC,NAWC,T)\n",
+		(int)((word >> 47) & 1), (int)((word >> 46) & 1),
+		(int)((word >> 45) & 1), (int)((word >> 44) & 1));
+	LOGP_CHAN(DFRAME, LOGL_DEBUG, "  Bits 43-12 (ESN): 0x%08x\n", (uint32_t)((word >> 12) & 0xFFFFFFFF));
+	LOGP_CHAN(DFRAME, LOGL_DEBUG, "  Bits 11-0 (P): 0x%03x\n", (uint32_t)(word & 0xFFF));
+
+	/* Check if this is Word 1 repeated (F=1) - skip it and wait for Word 2 */
+	if (f == 1) {
+		LOGP_CHAN(DFRAME, LOGL_DEBUG, "ESN Word 2: F=1 indicates Word 1 repeat, skipping\n");
+		/* Don't clear pending flag - keep waiting for actual Word 2 */
+		return;
+	}
+
+	/* F=0 means this is Word 2 (continuation word) with ESN */
+	LOGP_CHAN(DFRAME, LOGL_INFO, "Received Serial Number Response Word 2 (ESN=0x%08x)\n", esn);
+	amps->rx_rvc_esn_pending = 0;
+	amps_rx_esn_response(amps, esn);
+}
+
+/* a word (0..3) of a called address on the RVC; the last one gives the digits to the call processing */
+static void rx_rvc_called_address(amps_t *amps, uint64_t word, int nawc, int msg_count)
+{
+	static struct def_word *const words[4] = { &word1_called_address, &word2_called_address, &word3_called_address, &word4_called_address };
+	uint32_t digit_bits = (word >> 12) & 0xFFFFFFFF;
+	const frame_t *frame;
+
+	/* T=0 on RVC means Called-Address message (TIA-553 §2.7.2)
+	 * Format: F(1) NAWC(2) T(1)=0 DIGITS(32) P(12)
+	 * Up to 4 words, each containing 8 digits
+	 */
+	LOGP_CHAN(DFRAME, LOGL_INFO, "Received RVC Called-Address Word %d (T=0, NAWC=%d)\n",
+		msg_count + 1, nawc);
+
+	/* Raw debug: show the 48-bit word and extracted digit bits */
+	LOGP_CHAN(DFRAME, LOGL_DEBUG, "  Raw word: 0x%012llx\n", (unsigned long long)word);
+	/* Extract digit bits manually for debug: bits 43-12 (32 bits of digits) */
+	LOGP_CHAN(DFRAME, LOGL_DEBUG, "  Digit bits (32): 0x%08x = %c%c%c%c%c%c%c%c\n",
+		digit_bits,
+		digit2number[(digit_bits >> 28) & 0xF],
+		digit2number[(digit_bits >> 24) & 0xF],
+		digit2number[(digit_bits >> 20) & 0xF],
+		digit2number[(digit_bits >> 16) & 0xF],
+		digit2number[(digit_bits >> 12) & 0xF],
+		digit2number[(digit_bits >> 8) & 0xF],
+		digit2number[(digit_bits >> 4) & 0xF],
+		digit2number[(digit_bits >> 0) & 0xF]);
+
+	if (msg_count > 3) {
+		LOGP_CHAN(DFRAME, LOGL_ERROR, "RVC Called-Address: too many words (%d)\n", msg_count);
+		return;
+	}
+
+	/* Decode the word */
+	frame = amps_decode_word(word, words[msg_count]);
+	if (!frame) {
+		LOGP_CHAN(DFRAME, LOGL_ERROR, "Failed to decode RVC Called-Address word\n");
+		return;
+	}
+
+	/* Debug: show raw IE values */
+	LOGP_CHAN(DFRAME, LOGL_DEBUG, "  Decoded IEs: D1=%d D2=%d D3=%d D4=%d D5=%d D6=%d D7=%d D8=%d\n",
+		(int)frame->ie[AMPS_IE_DIGIT_1], (int)frame->ie[AMPS_IE_DIGIT_2],
+		(int)frame->ie[AMPS_IE_DIGIT_3], (int)frame->ie[AMPS_IE_DIGIT_4],
+		(int)frame->ie[AMPS_IE_DIGIT_5], (int)frame->ie[AMPS_IE_DIGIT_6],
+		(int)frame->ie[AMPS_IE_DIGIT_7], (int)frame->ie[AMPS_IE_DIGIT_8]);
+
+	take_digits(amps, frame, msg_count);
+	LOGP_CHAN(DFRAME, LOGL_INFO, "RVC Called-Address digits so far: '%s'\n", amps->rx_recc_dialing);
+
+	amps->rx_recc_word_count++;
+
+	/* Check if this is the last word */
+	if (nawc == 0) {
+		/* All words received - pass to handler */
+		LOGP_CHAN(DFRAME, LOGL_INFO, "RVC Called-Address complete: '%s'\n", amps->rx_recc_dialing);
+		amps_rx_recc(amps, 0, 0, 0, 0, 0, 0, 0, 0, 0, amps->rx_recc_dialing, 0, 0, 0, 0);
+		amps->rx_recc_word_count = 0;
+	}
+}
+
+/* an order confirmation on the RVC */
+static void rx_rvc_order_confirmation(amps_t *amps, uint64_t word, int nawc, const frame_t *frame)
+{
+	int order = frame->ie[AMPS_IE_ORDER], ordq = frame->ie[AMPS_IE_ORDQ], msg_type = frame->ie[AMPS_IE_LOCAL_MSG_TYPE];
+
+	rvc_order_confirmed(amps, order, ordq, msg_type);
+	/* Order 26 = PCI Report */
+	if (order == 26) {
+		amps_rx_pci_report(amps, frame->ie[AMPS_IE_MSPC], frame->ie[AMPS_IE_MSCAP]);
+	} else if (order == 3) {
+		/* Order 3 = Release from mobile station */
+		LOGP_CHAN(DFRAME, LOGL_INFO, "Received Release order from mobile (Order=3 ORDQ=%d) - mobile initiated hangup\n", ordq);
+		amps_rx_release_order(amps, ordq);
+	} else if (order == 7) {
+		/* Order 7 = Audit confirmation */
+		LOGP_CHAN(DFRAME, LOGL_INFO, "Received RVC Order Confirmation: Audit (Order=7 ORDQ=%d)\n", ordq);
+	} else if (order == 11) {
+		/* Order 11 = Change Power confirmation */
+		LOGP_CHAN(DFRAME, LOGL_INFO, "Received RVC Order Confirmation: Change Power to level %d (Order=11 ORDQ=%d)\n",
+			ordq, ordq);
+		LOGP_CHAN(DFRAME, LOGL_NOTICE, "<<< Change Power Confirmed: Level %d -> %s\n",
+			ordq, amps_power_level_name(ordq));
+	} else if (order == 18) {
+		/* Order 18 = Flash With Info confirmation */
+		LOGP_CHAN(DFRAME, LOGL_INFO, "Received RVC Order Confirmation: Flash With Info (Order=18 ORDQ=%d)\n", ordq);
+	} else if (order == 5) {
+		/* Order 5 = Message Waiting confirmation
+		 * Per TIA/EIA-553-A, mobile sends order confirmation after receiving MWI.
+		 * MSG_TYPE echoes back the message count we sent.
+		 */
+		LOGP_CHAN(DFRAME, LOGL_INFO, "Received RVC Order Confirmation: %s (Order=5 ORDQ=%d MSG_TYPE=%d)\n",
+			amps_table4_name(msg_type, ordq, 5), ordq, msg_type);
+	} else if (order == 15 && ordq == 0) {
+		/* Order 15 (01111) with ORDQ=0 = Parameter Update Confirmation
+		 * (TIA/EIA-553-A Table 3.7.1-1). The mobile increments its
+		 * Call History Parameter COUNTs-p (2.3.12.1.3) and confirms.
+		 * COUNTs-p is an authentication parameter; this base does not
+		 * perform authentication, so the confirmation is decode-logged
+		 * only -- no stored per-subscriber count is tracked or compared. */
+		LOGP_CHAN(DFRAME, LOGL_INFO, "Received RVC Order Confirmation: Parameter Update (Order=15 ORDQ=0) -- COUNTs-p incremented at mobile, not tracked by this base\n");
+	} else if (order == 15 && ordq == 1) {
+		/* Order 15 with ORDQ=1 = Serial Number Response (Word 1)
+		 * Per TIA/EIA-553-A Table 3.7.1-1:
+		 * - Order 15 (01111) with ORDQ=001 = "Serial Number Request/Response"
+		 * - This is Word 1, Word 2 contains the ESN
+		 * - NAWC indicates how many more words are coming
+		 */
+		LOGP_CHAN(DFRAME, LOGL_DEBUG, "ESN Response Word 1 - Raw word: 0x%012llx\n", (unsigned long long)word);
+		LOGP_CHAN(DFRAME, LOGL_DEBUG, "  F=%d NAWC=%d T=%d ORDER=%d ORDQ=%d\n",
+			(int)((word >> 47) & 1), nawc, (int)((word >> 44) & 1),
+			order, ordq);
+		LOGP_CHAN(DFRAME, LOGL_INFO, "Received Serial Number Response Word 1 (Order=15 ORDQ=1 NAWC=%d)\n", nawc);
+		if (nawc > 0) {
+			/* More words coming - set flag to wait for ESN word */
+			amps->rx_rvc_esn_pending = 1;
+			LOGP_CHAN(DFRAME, LOGL_DEBUG, "Waiting for ESN in next word\n");
+		} else {
+			LOGP_CHAN(DFRAME, LOGL_ERROR, "Serial Number Response Word 1 with NAWC=0 - no ESN word!\n");
+		}
+	} else if (order == 15 && ordq == 0) {
+		/* Order 15 with ORDQ=0 = Parameter Update Order Confirmation
+		 * Per TIA/EIA-553-A Table 3.7.1-1:
+		 * - Order 15 (01111) with ORDQ=000 = "Parameter Update Order/Confirmation"
+		 * - This is a simple confirmation for parameter updates
+		 * - NOT related to ESN request (that uses ORDQ=1)
+		 */
+		LOGP_CHAN(DFRAME, LOGL_INFO, "Received Parameter Update Order Confirmation (Order=15 ORDQ=0)\n");
+	} else if (order == 22) {
+		/* Order 22 = Disable DTMF confirmation (a test order, see amps_disable_dtmf())
+		 * TIA/EIA-553-A 2.6.4.4 (PDF p.76): the mobile confirms with an order
+		 * confirmation, then its DTMF generator is off until it sends its called
+		 * address after the next Send Called-Address.
+		 */
+		LOGP_CHAN(DFRAME, LOGL_INFO, "Received RVC Order Confirmation: Disable DTMF (Order=22 ORDQ=%d)\n", ordq);
+		LOGP_CHAN(DFRAME, LOGL_NOTICE, "<<< Disable DTMF Confirmed: Mobile DTMF tones muted until Called-Address sent\n");
+	} else {
+		/* Unknown/unhandled order - log at ERROR level with full details */
+		LOGP_CHAN(DFRAME, LOGL_ERROR, "Received UNHANDLED RVC Order Confirmation: %s (Order=%d ORDQ=%d MSG_TYPE=%d MSPC=%d MSCAP=%d)\n",
+			amps_table4_name(0, ordq, order), order, ordq, msg_type,
+			(int)frame->ie[AMPS_IE_MSPC], (int)frame->ie[AMPS_IE_MSCAP]);
+	}
+}
+
+/* Which word of a message on the RECC this is. *msg_count is the number of words received before it; the optional words that the
+ * phone leaves out are added, so that the first word of the called address is always 5. */
+static struct def_word *recc_word_type(amps_t *amps, int nawc, int *msg_count)
+{
+	struct def_word *w = NULL;
+
+	if (*msg_count == 0)
+		w = &abbreviated_address_word;
+
+	if (*msg_count == 1)
+		w = &extended_address_word;
+
+	if (amps->si.word2.s) {
+		if (*msg_count == 2)
+			w = &serial_number_word;
+	} else
+		(*msg_count)++;
+
+	/* Word C - Authentication Word (if AUTH is set) */
+	if (amps->si.word1.auth) {
+		/* If this is an Origination (T=1, Order=0) and it's the last word (nawc=0),
+		 * then it MUST be Word D (Digits). Skip Auth logic.
+		 */
+		if (*msg_count == 3 && !(amps->rx_recc_t == 1 && amps->rx_recc_order == 0 && nawc == 0)) {
+			// LOGP_CHAN(DFRAME, LOGL_DEBUG, "Decoding Word C (Authentication)\n");
+			w = &authentication_word;
+		} else {
+			if (*msg_count == 3)
+				LOGP_CHAN(DFRAME, LOGL_DEBUG, "Skipping Optional Word C (Authentication) in favor of Mandatory Word D (Digits)\n");
+			(*msg_count)++;
+		}
+	} else
+		(*msg_count)++;
+
+	/* Word C - Protocol Capability Indicator (if PCI_HOME or PCI_ROAM is set).
+	 * A mobile sends it only with a (capability) registration or a PCI
+	 * order confirmation, never with an origination or a page response
+	 * (TIA/EIA-553-A 2.6.3.7): those carry ORDER 0 in word B. Assuming it
+	 * in an origination took word D (the first digits) for it and lost
+	 * the dialled number whenever word E followed (9 or more digits).
+	 */
+	if (amps->si.acc_type.pci_home || amps->si.acc_type.pci_roam) {
+		if (*msg_count == 4 && amps->rx_recc_order != 0) {
+			// LOGP_CHAN(DFRAME, LOGL_DEBUG, "Decoding Word C (PCI)\n");
+			w = &pci_report_registration_word;
+		} else {
+			if (*msg_count == 4)
+				LOGP_CHAN(DFRAME, LOGL_DEBUG, "Skipping Optional Word C (PCI) in favor of Mandatory Word D (Digits)\n");
+			(*msg_count)++;
+		}
+	} else
+		(*msg_count)++;
+
+	/* Word D - First word of called address (Origination) */
+	if (*msg_count == 5)
+		w = &first_word_of_the_called_address;
+
+	if (*msg_count == 6)
+		w = &second_word_of_the_called_address;
+
+	if (*msg_count == 7)
+		w = &third_word_of_the_called_address;
+
+	if (*msg_count == 8)
+		w = &fourth_word_of_the_called_address;
+
+	return w;
+}
+
+/* keep the fields of a word of a message on the RECC, msg_count as recc_word_type() gave it */
+static void take_recc_fields(amps_t *amps, const frame_t *frame, int msg_count, int nawc)
+{
+	if (amps->rx_recc_word_count == 0) {
+		amps->rx_recc_min1 = frame->ie[AMPS_IE_MIN1];
+		amps->rx_recc_scm = frame->ie[AMPS_IE_SCM];
+		amps->rx_recc_t = frame->ie[AMPS_IE_T];  /* T field: 1=Origination, 0=Paging Response */
+	}
+	if (amps->rx_recc_word_count == 1) {
+		amps->rx_recc_min2 = frame->ie[AMPS_IE_MIN2];
+		amps->rx_recc_msg_type = frame->ie[AMPS_IE_LOCAL_MSG_TYPE];
+		amps->rx_recc_ordq = frame->ie[AMPS_IE_ORDQ];
+		amps->rx_recc_order = frame->ie[AMPS_IE_ORDER];
+		amps->rx_recc_scm |= frame->ie[AMPS_IE_SCM] << 4;
+		amps->rx_recc_mpci = frame->ie[AMPS_IE_MPCI];
+		/* Mobile's echo of the SDCC the base broadcast. A non-zero
+		 * SDCC1/SDCC2 combination means the mobile supports SDCC;
+		 * zero means unused/unsupported (TIA/EIA-553-A 3.6.3.1, p.80). */
+		amps->rx_recc_sdcc1 = frame->ie[AMPS_IE_SDCC1];
+		amps->rx_recc_sdcc2 = frame->ie[AMPS_IE_SDCC2];
+	}
+	if (amps->rx_recc_word_count == 2) {
+		if (amps->si.word2.s)
+			amps->rx_recc_esn = frame->ie[AMPS_IE_ESN];
+		else
+			amps->rx_recc_esn = 0;
+	}
+	/* Extract AUTHR/COUNT/RANDC from Word C (Authentication) if present.
+	 * The decode path selects authentication_word at msg_count==3 when
+	 * AUTH is advertised and this is not an origination's digit word
+	 * (TIA/EIA-553-A 2.3.12; word layout p.90/91). */
+	if (msg_count == 3 && amps->si.word1.auth
+	 && !(amps->rx_recc_t == 1 && amps->rx_recc_order == 0 && nawc == 0)) {
+		amps->rx_recc_authr = frame->ie[AMPS_IE_AUTHR];
+		amps->rx_recc_count = frame->ie[AMPS_IE_COUNT];
+		amps->rx_recc_randc = frame->ie[AMPS_IE_RANDC];
+		amps->rx_recc_auth_present = 1;
+	}
+	/* Extract MSPC and MSCAP from Word C (PCI) if present */
+	if (msg_count == 4 && (amps->si.acc_type.pci_home || amps->si.acc_type.pci_roam)) {
+		amps->rx_recc_mspc = frame->ie[AMPS_IE_MSPC];
+		amps->rx_recc_mscap = frame->ie[AMPS_IE_MSCAP];
+	}
+	/* the words of the called address (origination) */
+	if (msg_count >= 5 && msg_count <= 8)
+		take_digits(amps, frame, msg_count - 5);
+}
+
+/* get word from data bits and call decoder function
+ * return 1 if we expect more frames */
+static int amps_decode_word_recc(amps_t *amps, uint64_t word, int first)
+{
+	struct def_word *w = NULL;
+	int msg_count, f, nawc;
+	int is_rvc;
+	const frame_t *frame;
+
+	f = (word >> 47) & 0x1;
+
+	/* A reverse burst is RVC only while the channel is actually carrying a
+	 * voice call (an audio dsp mode). A combined CC/PC/VC channel sits in
+	 * DSP_MODE_FRAME_RX_FRAME_TX while idle and must decode reverse bursts
+	 * as RECC control-channel messages (e.g. registration). A pure VC is
+	 * always in an audio mode. */
+	is_rvc = (amps->dsp_mode != DSP_MODE_FRAME_RX_FRAME_TX);
+
+	/* NAWC extraction depends on channel mode:
+	 * - RECC: 3 bits at position 44-46
+	 * - RVC: 2 bits at position 45-46
+	 */
+	if (is_rvc) {
+		nawc = (word >> 45) & 0x3;  /* RVC: 2 bits */
+	} else {
+		nawc = (word >> 44) & 0x7;  /* RECC: 3 bits */
+	}
+
+	LOGP_CHAN(DFRAME, LOGL_DEBUG, "RECC/RVC Raw Decode: Word=0x%012lx F=%d NAWC=%d ChanType=%d\n", word, f, nawc, amps->chan_type);
+
+	if (!rx_word_in_sequence(amps, word, f, nawc, first, is_rvc))
+		return 0;
 
 	msg_count = amps->rx_recc_word_count;
 
@@ -3713,225 +4031,19 @@ static int amps_decode_word_recc(amps_t *amps, uint64_t word, int first)
 
 		LOGP_CHAN(DFRAME, LOGL_DEBUG, "  RVC Fields: T=%d Order=%d (0x%x) NAWC=%d\n", t, order, order, nawc);
 
-		/* Check if we're waiting for ESN word (Word 2 of Serial Number Response)
-		 * Word 2 format per TIA/EIA-553-A §2.7.2.1:
-		 * F(1)=0 NAWC(2)=00 T(1) ESN(32) P(12)
-		 * ESN is at bits 43-12 (32 bits)
-		 * F must be 0 (not first word)
-		 * Note: T can be 0 or 1 depending on phone implementation
-		 * Some phones repeat Word 1 before sending Word 2
-		 */
 		if (amps->rx_rvc_esn_pending) {
-			int f = (word >> 47) & 1;
-			/* Raw debug for ESN word */
-			LOGP_CHAN(DFRAME, LOGL_DEBUG, "ESN pending - Raw word: 0x%012llx\n", (unsigned long long)word);
-			LOGP_CHAN(DFRAME, LOGL_DEBUG, "  F=%d NAWC=%d T=%d\n", f, nawc, t);
-			LOGP_CHAN(DFRAME, LOGL_DEBUG, "  Bits 47-44: %d%d%d%d (F,NAWC,NAWC,T)\n",
-				(int)((word >> 47) & 1), (int)((word >> 46) & 1), 
-				(int)((word >> 45) & 1), (int)((word >> 44) & 1));
-			LOGP_CHAN(DFRAME, LOGL_DEBUG, "  Bits 43-12 (ESN): 0x%08x\n", (uint32_t)((word >> 12) & 0xFFFFFFFF));
-			LOGP_CHAN(DFRAME, LOGL_DEBUG, "  Bits 11-0 (P): 0x%03x\n", (uint32_t)(word & 0xFFF));
-			
-			/* Check if this is Word 1 repeated (F=1) - skip it and wait for Word 2 */
-			if (f == 1) {
-				LOGP_CHAN(DFRAME, LOGL_DEBUG, "ESN Word 2: F=1 indicates Word 1 repeat, skipping\n");
-				/* Don't clear pending flag - keep waiting for actual Word 2 */
-				goto done;
-			}
-			
-			/* F=0 means this is Word 2 (continuation word) with ESN */
-			uint32_t esn = (word >> 12) & 0xFFFFFFFF;
-			LOGP_CHAN(DFRAME, LOGL_INFO, "Received Serial Number Response Word 2 (ESN=0x%08x)\n", esn);
-			amps->rx_rvc_esn_pending = 0;
-			amps_rx_esn_response(amps, esn);
+			rx_rvc_esn_word(amps, word, nawc, t);
 			goto done;
 		}
-
-		if (t == 1) {
-			w = &order_confirmation_rvc_word;
-		} else {
-			/* T=0 on RVC means Called-Address message (TIA-553 §2.7.2)
-			 * Format: F(1) NAWC(2) T(1)=0 DIGITS(32) P(12)
-			 * Up to 4 words, each containing 8 digits
-			 */
-			LOGP_CHAN(DFRAME, LOGL_INFO, "Received RVC Called-Address Word %d (T=0, NAWC=%d)\n", 
-				msg_count + 1, nawc);
-			
-			/* Raw debug: show the 48-bit word and extracted digit bits */
-			LOGP_CHAN(DFRAME, LOGL_DEBUG, "  Raw word: 0x%012llx\n", (unsigned long long)word);
-			/* Extract digit bits manually for debug: bits 43-12 (32 bits of digits) */
-			uint32_t digit_bits = (word >> 12) & 0xFFFFFFFF;
-			LOGP_CHAN(DFRAME, LOGL_DEBUG, "  Digit bits (32): 0x%08x = %c%c%c%c%c%c%c%c\n",
-				digit_bits,
-				digit2number[(digit_bits >> 28) & 0xF],
-				digit2number[(digit_bits >> 24) & 0xF],
-				digit2number[(digit_bits >> 20) & 0xF],
-				digit2number[(digit_bits >> 16) & 0xF],
-				digit2number[(digit_bits >> 12) & 0xF],
-				digit2number[(digit_bits >> 8) & 0xF],
-				digit2number[(digit_bits >> 4) & 0xF],
-				digit2number[(digit_bits >> 0) & 0xF]);
-			
-			switch (msg_count) {
-			case 0:
-				w = &word1_called_address;
-				break;
-			case 1:
-				w = &word2_called_address;
-				break;
-			case 2:
-				w = &word3_called_address;
-				break;
-			case 3:
-				w = &word4_called_address;
-				break;
-			default:
-				LOGP_CHAN(DFRAME, LOGL_ERROR, "RVC Called-Address: too many words (%d)\n", msg_count);
-				goto done;
-			}
-			
-			/* Decode the word */
-			frame = amps_decode_word(word, w);
-			if (!frame) {
-				LOGP_CHAN(DFRAME, LOGL_ERROR, "Failed to decode RVC Called-Address word\n");
-				goto done;
-			}
-			
-			/* Debug: show raw IE values */
-			LOGP_CHAN(DFRAME, LOGL_DEBUG, "  Decoded IEs: D1=%d D2=%d D3=%d D4=%d D5=%d D6=%d D7=%d D8=%d\n",
-				(int)frame->ie[AMPS_IE_DIGIT_1], (int)frame->ie[AMPS_IE_DIGIT_2],
-				(int)frame->ie[AMPS_IE_DIGIT_3], (int)frame->ie[AMPS_IE_DIGIT_4],
-				(int)frame->ie[AMPS_IE_DIGIT_5], (int)frame->ie[AMPS_IE_DIGIT_6],
-				(int)frame->ie[AMPS_IE_DIGIT_7], (int)frame->ie[AMPS_IE_DIGIT_8]);
-			
-			/* Extract digits from this word
-			 * Each word contains 8 digits, but they use different IE indices:
-			 * Word 1: DIGIT_1 - DIGIT_8
-			 * Word 2: DIGIT_9 - DIGIT_16
-			 * Word 3: DIGIT_17 - DIGIT_24
-			 * Word 4: DIGIT_25 - DIGIT_32
-			 */
-			int base = msg_count * 8;
-			switch (msg_count) {
-			case 0:
-				amps->rx_recc_dialing[base + 0] = digit2number[frame->ie[AMPS_IE_DIGIT_1]];
-				amps->rx_recc_dialing[base + 1] = digit2number[frame->ie[AMPS_IE_DIGIT_2]];
-				amps->rx_recc_dialing[base + 2] = digit2number[frame->ie[AMPS_IE_DIGIT_3]];
-				amps->rx_recc_dialing[base + 3] = digit2number[frame->ie[AMPS_IE_DIGIT_4]];
-				amps->rx_recc_dialing[base + 4] = digit2number[frame->ie[AMPS_IE_DIGIT_5]];
-				amps->rx_recc_dialing[base + 5] = digit2number[frame->ie[AMPS_IE_DIGIT_6]];
-				amps->rx_recc_dialing[base + 6] = digit2number[frame->ie[AMPS_IE_DIGIT_7]];
-				amps->rx_recc_dialing[base + 7] = digit2number[frame->ie[AMPS_IE_DIGIT_8]];
-				break;
-			case 1:
-				amps->rx_recc_dialing[base + 0] = digit2number[frame->ie[AMPS_IE_DIGIT_9]];
-				amps->rx_recc_dialing[base + 1] = digit2number[frame->ie[AMPS_IE_DIGIT_10]];
-				amps->rx_recc_dialing[base + 2] = digit2number[frame->ie[AMPS_IE_DIGIT_11]];
-				amps->rx_recc_dialing[base + 3] = digit2number[frame->ie[AMPS_IE_DIGIT_12]];
-				amps->rx_recc_dialing[base + 4] = digit2number[frame->ie[AMPS_IE_DIGIT_13]];
-				amps->rx_recc_dialing[base + 5] = digit2number[frame->ie[AMPS_IE_DIGIT_14]];
-				amps->rx_recc_dialing[base + 6] = digit2number[frame->ie[AMPS_IE_DIGIT_15]];
-				amps->rx_recc_dialing[base + 7] = digit2number[frame->ie[AMPS_IE_DIGIT_16]];
-				break;
-			case 2:
-				amps->rx_recc_dialing[base + 0] = digit2number[frame->ie[AMPS_IE_DIGIT_17]];
-				amps->rx_recc_dialing[base + 1] = digit2number[frame->ie[AMPS_IE_DIGIT_18]];
-				amps->rx_recc_dialing[base + 2] = digit2number[frame->ie[AMPS_IE_DIGIT_19]];
-				amps->rx_recc_dialing[base + 3] = digit2number[frame->ie[AMPS_IE_DIGIT_20]];
-				amps->rx_recc_dialing[base + 4] = digit2number[frame->ie[AMPS_IE_DIGIT_21]];
-				amps->rx_recc_dialing[base + 5] = digit2number[frame->ie[AMPS_IE_DIGIT_22]];
-				amps->rx_recc_dialing[base + 6] = digit2number[frame->ie[AMPS_IE_DIGIT_23]];
-				amps->rx_recc_dialing[base + 7] = digit2number[frame->ie[AMPS_IE_DIGIT_24]];
-				break;
-			case 3:
-				amps->rx_recc_dialing[base + 0] = digit2number[frame->ie[AMPS_IE_DIGIT_25]];
-				amps->rx_recc_dialing[base + 1] = digit2number[frame->ie[AMPS_IE_DIGIT_26]];
-				amps->rx_recc_dialing[base + 2] = digit2number[frame->ie[AMPS_IE_DIGIT_27]];
-				amps->rx_recc_dialing[base + 3] = digit2number[frame->ie[AMPS_IE_DIGIT_28]];
-				amps->rx_recc_dialing[base + 4] = digit2number[frame->ie[AMPS_IE_DIGIT_29]];
-				amps->rx_recc_dialing[base + 5] = digit2number[frame->ie[AMPS_IE_DIGIT_30]];
-				amps->rx_recc_dialing[base + 6] = digit2number[frame->ie[AMPS_IE_DIGIT_31]];
-				amps->rx_recc_dialing[base + 7] = digit2number[frame->ie[AMPS_IE_DIGIT_32]];
-				break;
-			}
-			
-			LOGP_CHAN(DFRAME, LOGL_INFO, "RVC Called-Address digits so far: '%s'\n", amps->rx_recc_dialing);
-			
-			amps->rx_recc_word_count++;
-			
-			/* Check if this is the last word */
-			if (nawc == 0) {
-				/* All words received - pass to handler */
-				LOGP_CHAN(DFRAME, LOGL_INFO, "RVC Called-Address complete: '%s'\n", amps->rx_recc_dialing);
-				amps_rx_recc(amps, 0, 0, 0, 0, 0, 0, 0, 0, 0, amps->rx_recc_dialing, 0, 0, 0, 0);
-				amps->rx_recc_word_count = 0;
-			}
-			
+		if (t == 0) {
+			rx_rvc_called_address(amps, word, nawc, msg_count);
 			goto done;
 		}
+		w = &order_confirmation_rvc_word;
 	} else {
 		/* RECC (Control Channel) Logic */
 		/* NAWC is 3 bits, T is at 43. Existing logic is fine for RECC. */
-		if (msg_count == 0)
-			w = &abbreviated_address_word;
-
-		if (msg_count == 1)
-			w = &extended_address_word;
-
-		if (amps->si.word2.s) {
-			if (msg_count == 2)
-				w = &serial_number_word;
-		} else 
-			msg_count++;
-
-		/* Word C - Authentication Word (if AUTH is set) */
-		/* Word C - Authentication Word (if AUTH is set) */
-		if (amps->si.word1.auth) {
-			/* If this is an Origination (T=1, Order=0) and it's the last word (nawc=0),
-			 * then it MUST be Word D (Digits). Skip Auth logic.
-			 */
-			if (msg_count == 3 && !(amps->rx_recc_t == 1 && amps->rx_recc_order == 0 && nawc == 0)) {
-				// LOGP_CHAN(DFRAME, LOGL_DEBUG, "Decoding Word C (Authentication)\n");
-				w = &authentication_word;
-			} else {
-				if (msg_count == 3)
-					LOGP_CHAN(DFRAME, LOGL_DEBUG, "Skipping Optional Word C (Authentication) in favor of Mandatory Word D (Digits)\n");
-				msg_count++;
-			}
-		} else 
-			msg_count++;
-
-		/* Word C - Protocol Capability Indicator (if PCI_HOME or PCI_ROAM is set).
-		 * A mobile sends it only with a (capability) registration or a PCI
-		 * order confirmation, never with an origination or a page response
-		 * (TIA/EIA-553-A 2.6.3.7): those carry ORDER 0 in word B. Assuming it
-		 * in an origination took word D (the first digits) for it and lost
-		 * the dialled number whenever word E followed (9 or more digits).
-		 */
-		if (amps->si.acc_type.pci_home || amps->si.acc_type.pci_roam) {
-			if (msg_count == 4 && amps->rx_recc_order != 0) {
-				// LOGP_CHAN(DFRAME, LOGL_DEBUG, "Decoding Word C (PCI)\n");
-				w = &pci_report_registration_word;
-			} else {
-				if (msg_count == 4)
-					LOGP_CHAN(DFRAME, LOGL_DEBUG, "Skipping Optional Word C (PCI) in favor of Mandatory Word D (Digits)\n");
-				msg_count++;
-			}
-		} else
-			msg_count++;
-
-		/* Word D - First word of called address (Origination) */
-		if (msg_count == 5)
-			w = &first_word_of_the_called_address;
-
-		if (msg_count == 6)
-			w = &second_word_of_the_called_address;
-
-		if (msg_count == 7)
-			w = &third_word_of_the_called_address;
-
-		if (msg_count == 8)
-			w = &fourth_word_of_the_called_address;
+		w = recc_word_type(amps, nawc, &msg_count);
 	}
 
 	if (!w) {
@@ -3954,176 +4066,13 @@ static int amps_decode_word_recc(amps_t *amps, uint64_t word, int first)
 
 	/* RVC Extraction: Any Order Confirmation */
 	if (w == &order_confirmation_rvc_word) {
-		rvc_order_confirmed(amps, frame->ie[AMPS_IE_ORDER], frame->ie[AMPS_IE_ORDQ], frame->ie[AMPS_IE_LOCAL_MSG_TYPE]);
-		/* Order 26 = PCI Report */
-		if (frame->ie[AMPS_IE_ORDER] == 26) {
-			amps_rx_pci_report(amps, frame->ie[AMPS_IE_MSPC], frame->ie[AMPS_IE_MSCAP]);
-		} else if (frame->ie[AMPS_IE_ORDER] == 3) {
-			/* Order 3 = Release from mobile station */
-			LOGP_CHAN(DFRAME, LOGL_INFO, "Received Release order from mobile (Order=3 ORDQ=%d) - mobile initiated hangup\n",
-				(int)frame->ie[AMPS_IE_ORDQ]);
-			amps_rx_release_order(amps, frame->ie[AMPS_IE_ORDQ]);
-		} else if (frame->ie[AMPS_IE_ORDER] == 7) {
-			/* Order 7 = Audit confirmation */
-			LOGP_CHAN(DFRAME, LOGL_INFO, "Received RVC Order Confirmation: Audit (Order=7 ORDQ=%d)\n",
-				(int)frame->ie[AMPS_IE_ORDQ]);
-		} else if (frame->ie[AMPS_IE_ORDER] == 11) {
-			/* Order 11 = Change Power confirmation */
-			int power_level = (int)frame->ie[AMPS_IE_ORDQ];
-			LOGP_CHAN(DFRAME, LOGL_INFO, "Received RVC Order Confirmation: Change Power to level %d (Order=11 ORDQ=%d)\n",
-				power_level, power_level);
-			LOGP_CHAN(DFRAME, LOGL_NOTICE, "<<< Change Power Confirmed: Level %d -> %s\n",
-				power_level, amps_power_level_name(power_level));
-		} else if (frame->ie[AMPS_IE_ORDER] == 18) {
-			/* Order 18 = Flash With Info confirmation */
-			LOGP_CHAN(DFRAME, LOGL_INFO, "Received RVC Order Confirmation: Flash With Info (Order=18 ORDQ=%d)\n",
-				(int)frame->ie[AMPS_IE_ORDQ]);
-		} else if (frame->ie[AMPS_IE_ORDER] == 5) {
-			/* Order 5 = Message Waiting confirmation
-			 * Per TIA/EIA-553-A, mobile sends order confirmation after receiving MWI.
-			 * MSG_TYPE echoes back the message count we sent.
-			 */
-			LOGP_CHAN(DFRAME, LOGL_INFO, "Received RVC Order Confirmation: %s (Order=5 ORDQ=%d MSG_TYPE=%d)\n",
-				amps_table4_name((int)frame->ie[AMPS_IE_LOCAL_MSG_TYPE], (int)frame->ie[AMPS_IE_ORDQ], 5),
-				(int)frame->ie[AMPS_IE_ORDQ], (int)frame->ie[AMPS_IE_LOCAL_MSG_TYPE]);
-		} else if (frame->ie[AMPS_IE_ORDER] == 15 && frame->ie[AMPS_IE_ORDQ] == 0) {
-			/* Order 15 (01111) with ORDQ=0 = Parameter Update Confirmation
-			 * (TIA/EIA-553-A Table 3.7.1-1). The mobile increments its
-			 * Call History Parameter COUNTs-p (2.3.12.1.3) and confirms.
-			 * COUNTs-p is an authentication parameter; this base does not
-			 * perform authentication, so the confirmation is decode-logged
-			 * only -- no stored per-subscriber count is tracked or compared. */
-			LOGP_CHAN(DFRAME, LOGL_INFO, "Received RVC Order Confirmation: Parameter Update (Order=15 ORDQ=0) -- COUNTs-p incremented at mobile, not tracked by this base\n");
-		} else if (frame->ie[AMPS_IE_ORDER] == 15 && frame->ie[AMPS_IE_ORDQ] == 1) {
-			/* Order 15 with ORDQ=1 = Serial Number Response (Word 1)
-			 * Per TIA/EIA-553-A Table 3.7.1-1:
-			 * - Order 15 (01111) with ORDQ=001 = "Serial Number Request/Response"
-			 * - This is Word 1, Word 2 contains the ESN
-			 * - NAWC indicates how many more words are coming
-			 */
-			LOGP_CHAN(DFRAME, LOGL_DEBUG, "ESN Response Word 1 - Raw word: 0x%012llx\n", (unsigned long long)word);
-			LOGP_CHAN(DFRAME, LOGL_DEBUG, "  F=%d NAWC=%d T=%d ORDER=%d ORDQ=%d\n",
-				(int)((word >> 47) & 1), nawc, (int)((word >> 44) & 1),
-				(int)frame->ie[AMPS_IE_ORDER], (int)frame->ie[AMPS_IE_ORDQ]);
-			LOGP_CHAN(DFRAME, LOGL_INFO, "Received Serial Number Response Word 1 (Order=15 ORDQ=1 NAWC=%d)\n", nawc);
-			if (nawc > 0) {
-				/* More words coming - set flag to wait for ESN word */
-				amps->rx_rvc_esn_pending = 1;
-				LOGP_CHAN(DFRAME, LOGL_DEBUG, "Waiting for ESN in next word\n");
-			} else {
-				LOGP_CHAN(DFRAME, LOGL_ERROR, "Serial Number Response Word 1 with NAWC=0 - no ESN word!\n");
-			}
-		} else if (frame->ie[AMPS_IE_ORDER] == 15 && frame->ie[AMPS_IE_ORDQ] == 0) {
-			/* Order 15 with ORDQ=0 = Parameter Update Order Confirmation
-			 * Per TIA/EIA-553-A Table 3.7.1-1:
-			 * - Order 15 (01111) with ORDQ=000 = "Parameter Update Order/Confirmation"
-			 * - This is a simple confirmation for parameter updates
-			 * - NOT related to ESN request (that uses ORDQ=1)
-			 */
-			LOGP_CHAN(DFRAME, LOGL_INFO, "Received Parameter Update Order Confirmation (Order=15 ORDQ=0)\n");
-		} else if (frame->ie[AMPS_IE_ORDER] == 22) {
-			/* Order 22 = Disable DTMF confirmation (a test order, see amps_disable_dtmf())
-			 * TIA/EIA-553-A 2.6.4.4 (PDF p.76): the mobile confirms with an order
-			 * confirmation, then its DTMF generator is off until it sends its called
-			 * address after the next Send Called-Address.
-			 */
-			LOGP_CHAN(DFRAME, LOGL_INFO, "Received RVC Order Confirmation: Disable DTMF (Order=22 ORDQ=%d)\n",
-				(int)frame->ie[AMPS_IE_ORDQ]);
-			LOGP_CHAN(DFRAME, LOGL_NOTICE, "<<< Disable DTMF Confirmed: Mobile DTMF tones muted until Called-Address sent\n");
-		} else {
-			/* Unknown/unhandled order - log at ERROR level with full details */
-			LOGP_CHAN(DFRAME, LOGL_ERROR, "Received UNHANDLED RVC Order Confirmation: %s (Order=%d ORDQ=%d MSG_TYPE=%d MSPC=%d MSCAP=%d)\n", 
-				amps_table4_name(0, (int)frame->ie[AMPS_IE_ORDQ], (int)frame->ie[AMPS_IE_ORDER]),
-				(int)frame->ie[AMPS_IE_ORDER], (int)frame->ie[AMPS_IE_ORDQ],
-				(int)frame->ie[AMPS_IE_LOCAL_MSG_TYPE],
-				(int)frame->ie[AMPS_IE_MSPC], (int)frame->ie[AMPS_IE_MSCAP]);
-		}
+		rx_rvc_order_confirmation(amps, word, nawc, frame);
 		/* RVC messages are individual, reset RECC counter */
 		amps->rx_recc_word_count = 0;
 		goto done;
 	}
 
-	if (amps->rx_recc_word_count == 0 && frame) {
-		amps->rx_recc_min1 = frame->ie[AMPS_IE_MIN1];
-		amps->rx_recc_scm = frame->ie[AMPS_IE_SCM];
-		amps->rx_recc_t = frame->ie[AMPS_IE_T];  /* T field: 1=Origination, 0=Paging Response */
-	}
-	if (amps->rx_recc_word_count == 1 && frame) {
-		amps->rx_recc_min2 = frame->ie[AMPS_IE_MIN2];
-		amps->rx_recc_msg_type = frame->ie[AMPS_IE_LOCAL_MSG_TYPE];
-		amps->rx_recc_ordq = frame->ie[AMPS_IE_ORDQ];
-		amps->rx_recc_order = frame->ie[AMPS_IE_ORDER];
-		amps->rx_recc_scm |= frame->ie[AMPS_IE_SCM] << 4;
-		amps->rx_recc_mpci = frame->ie[AMPS_IE_MPCI];
-		/* Mobile's echo of the SDCC the base broadcast. A non-zero
-		 * SDCC1/SDCC2 combination means the mobile supports SDCC;
-		 * zero means unused/unsupported (TIA/EIA-553-A 3.6.3.1, p.80). */
-		amps->rx_recc_sdcc1 = frame->ie[AMPS_IE_SDCC1];
-		amps->rx_recc_sdcc2 = frame->ie[AMPS_IE_SDCC2];
-	}
-	if (amps->rx_recc_word_count == 2 && frame) {
-		if (amps->si.word2.s)
-			amps->rx_recc_esn = frame->ie[AMPS_IE_ESN];
-		else
-			amps->rx_recc_esn = 0;
-	}
-	/* Extract AUTHR/COUNT/RANDC from Word C (Authentication) if present.
-	 * The decode path selects authentication_word at msg_count==3 when
-	 * AUTH is advertised and this is not an origination's digit word
-	 * (TIA/EIA-553-A 2.3.12; word layout p.90/91). */
-	if (msg_count == 3 && frame && amps->si.word1.auth
-	 && !(amps->rx_recc_t == 1 && amps->rx_recc_order == 0 && nawc == 0)) {
-		amps->rx_recc_authr = frame->ie[AMPS_IE_AUTHR];
-		amps->rx_recc_count = frame->ie[AMPS_IE_COUNT];
-		amps->rx_recc_randc = frame->ie[AMPS_IE_RANDC];
-		amps->rx_recc_auth_present = 1;
-	}
-	/* Extract MSPC and MSCAP from Word C (PCI) if present */
-	if (msg_count == 4 && frame && (amps->si.acc_type.pci_home || amps->si.acc_type.pci_roam)) {
-		amps->rx_recc_mspc = frame->ie[AMPS_IE_MSPC];
-		amps->rx_recc_mscap = frame->ie[AMPS_IE_MSCAP];
-	}
-	/* Word D - First word of called address (Origination) */
-	if (msg_count == 5 && frame) {
-		amps->rx_recc_dialing[0] = digit2number[frame->ie[AMPS_IE_DIGIT_1]];
-		amps->rx_recc_dialing[1] = digit2number[frame->ie[AMPS_IE_DIGIT_2]];
-		amps->rx_recc_dialing[2] = digit2number[frame->ie[AMPS_IE_DIGIT_3]];
-		amps->rx_recc_dialing[3] = digit2number[frame->ie[AMPS_IE_DIGIT_4]];
-		amps->rx_recc_dialing[4] = digit2number[frame->ie[AMPS_IE_DIGIT_5]];
-		amps->rx_recc_dialing[5] = digit2number[frame->ie[AMPS_IE_DIGIT_6]];
-		amps->rx_recc_dialing[6] = digit2number[frame->ie[AMPS_IE_DIGIT_7]];
-		amps->rx_recc_dialing[7] = digit2number[frame->ie[AMPS_IE_DIGIT_8]];
-	}
-	if (msg_count == 6 && frame) {
-		amps->rx_recc_dialing[8] = digit2number[frame->ie[AMPS_IE_DIGIT_9]];
-		amps->rx_recc_dialing[9] = digit2number[frame->ie[AMPS_IE_DIGIT_10]];
-		amps->rx_recc_dialing[10] = digit2number[frame->ie[AMPS_IE_DIGIT_11]];
-		amps->rx_recc_dialing[11] = digit2number[frame->ie[AMPS_IE_DIGIT_12]];
-		amps->rx_recc_dialing[12] = digit2number[frame->ie[AMPS_IE_DIGIT_13]];
-		amps->rx_recc_dialing[13] = digit2number[frame->ie[AMPS_IE_DIGIT_14]];
-		amps->rx_recc_dialing[14] = digit2number[frame->ie[AMPS_IE_DIGIT_15]];
-		amps->rx_recc_dialing[15] = digit2number[frame->ie[AMPS_IE_DIGIT_16]];
-	}
-	if (msg_count == 7 && frame) {
-		amps->rx_recc_dialing[16] = digit2number[frame->ie[AMPS_IE_DIGIT_17]];
-		amps->rx_recc_dialing[17] = digit2number[frame->ie[AMPS_IE_DIGIT_18]];
-		amps->rx_recc_dialing[18] = digit2number[frame->ie[AMPS_IE_DIGIT_19]];
-		amps->rx_recc_dialing[19] = digit2number[frame->ie[AMPS_IE_DIGIT_20]];
-		amps->rx_recc_dialing[20] = digit2number[frame->ie[AMPS_IE_DIGIT_21]];
-		amps->rx_recc_dialing[21] = digit2number[frame->ie[AMPS_IE_DIGIT_22]];
-		amps->rx_recc_dialing[22] = digit2number[frame->ie[AMPS_IE_DIGIT_23]];
-		amps->rx_recc_dialing[23] = digit2number[frame->ie[AMPS_IE_DIGIT_24]];
-	}
-	if (msg_count == 8 && frame) {
-		amps->rx_recc_dialing[24] = digit2number[frame->ie[AMPS_IE_DIGIT_25]];
-		amps->rx_recc_dialing[25] = digit2number[frame->ie[AMPS_IE_DIGIT_26]];
-		amps->rx_recc_dialing[26] = digit2number[frame->ie[AMPS_IE_DIGIT_27]];
-		amps->rx_recc_dialing[27] = digit2number[frame->ie[AMPS_IE_DIGIT_28]];
-		amps->rx_recc_dialing[28] = digit2number[frame->ie[AMPS_IE_DIGIT_29]];
-		amps->rx_recc_dialing[29] = digit2number[frame->ie[AMPS_IE_DIGIT_30]];
-		amps->rx_recc_dialing[30] = digit2number[frame->ie[AMPS_IE_DIGIT_31]];
-		amps->rx_recc_dialing[31] = digit2number[frame->ie[AMPS_IE_DIGIT_32]];
-	}
+	take_recc_fields(amps, frame, msg_count, nawc);
 
 	LOGP_CHAN(DFRAME, LOGL_INFO, "expecting %d more word(s) to come\n", amps->rx_recc_nawc);
 
