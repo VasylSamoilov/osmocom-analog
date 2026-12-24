@@ -763,169 +763,65 @@ static int count_preamble_bits(uint64_t word)
 	return count;
 }
 
-/*
- * Multi-rate preamble/sync scanner.
- *
- * Runs all configured baud rate slots in parallel. Each slot maintains its
- * own phase accumulator and shift register. We check both normal and inverted
- * polarity shift registers for the sync word.
- *
- * Sync acceptance policy:
- *   - Exact sync match: accepted immediately (no preamble needed).
- *   - BCH-corrected sync (1-2 bit errors): requires MIN_PREAMBLE_BITS_BCH
- *     alternating preamble bits to reduce false positive risk.
- *
- * When sync is found: lock to that rate/polarity, configure the main decoder,
- * and hand off to fsk_decode_locked() for the rest of the batch.
- *
- * Returns 1 if sync was found (and we locked), 0 otherwise.
- * *consumed is set to the number of samples processed before lock.
- */
+/* A sync codeword in the last bits of a speed: exact, or corrected with a preamble before it. The locked decoder goes on from it with
+ * this speed and polarity. */
+static int rx_scan_sync(pocsag_t *pocsag, const struct rx_baud_state *st, int inverted)
+{
+	uint64_t word = inverted ? st->word_inv : st->word;
+	double scan_polarity = pocsag->fsk_polarity, polarity = inverted ? -scan_polarity : scan_polarity;
+	int exact = ((uint32_t)word == CODEWORD_SYNC), bits = count_preamble_bits(word);
+
+	if (!exact && (bits < MIN_PREAMBLE_BITS_BCH || !rx_is_sync((uint32_t)word)))
+		return 0;
+	if (fsk_pll_get_nonconsec(&st->pll) >= FSK_PLL_NONCONSEC_MAX_SYNC) {
+		LOGP_CHAN(DDSP, LOGL_DEBUG, "Sync candidate rejected at %d baud, %s polarity (nonconsec=%d).\n",
+			  st->baudrate, rx_polarity_name(polarity), fsk_pll_get_nonconsec(&st->pll));
+		return 0;
+	}
+	LOGP_CHAN(DDSP, LOGL_INFO, "%s at %d baud, %s polarity (%s%d%s preamble bits).\n", exact ? "Sync detected" : "BCH-corrected sync",
+		  st->baudrate, rx_polarity_name(polarity), inverted ? "inverted, " : "", bits, (bits >= 31) ? "+" : "");
+	dsp_rx_lock(pocsag, st->baudrate, polarity);
+	rx_batch_start(pocsag, &st->preamble);
+	fsk_pll_copy_state(&pocsag->fsk_rx_pll, &st->pll);
+	if (inverted) {
+		pocsag->fsk_rx_pll.last_sample = -pocsag->fsk_rx_pll.last_sample;
+		pocsag->fsk_rx_pll.dc_offset = -pocsag->fsk_rx_pll.dc_offset;
+	}
+	pocsag_afc_lock(pocsag, &st->pll, scan_polarity, inverted);
+	pocsag->fsk_rx_word = CODEWORD_SYNC;
+	put_codeword(pocsag, CODEWORD_SYNC, -1, -1);
+	rx_batch_begin(pocsag, 0);
+	return 1;
+}
+
+/* Search for a sync codeword at all speeds. Returns 1 when one was found; *consumed = samples used up to it. */
 static int fsk_decode_scan(pocsag_t *pocsag, sample_t *spl, int length, int *consumed)
 {
-	double polarity = pocsag->fsk_polarity;
+	static int count = 0;
+	struct rx_baud_state *st;
+	uint8_t bit;
 	int i, s;
 
 	for (i = 0; i < length; i++) {
-		sample_t sample = spl[i];
-
 		for (s = 0; s < pocsag->rx_baud_count; s++) {
-			struct rx_baud_state *st = &pocsag->rx_baud[s];
-			uint8_t bit_val;
-
-			/* PLL-based FSK demod per slot */
-			if (!fsk_pll_process(&st->pll, sample, polarity, &bit_val))
+			st = &pocsag->rx_baud[s];
+			if (!fsk_pll_process(&st->pll, spl[i], pocsag->fsk_polarity, &bit))
 				continue;
-
-			/* Debug: log scanner state periodically for slot 1 (1200 baud) */
-			{
-				static int dbg_cnt = 0;
-				if (s == 1 && (dbg_cnt++ % 1000) == 0)
-					LOGP_CHAN(DDSP, LOGL_INFO, "SCAN[%d]: bit=%d nc=%d phase=%lld/%lld sample=%.4f dc=%.4f level=%.4f\n",
-						  st->baudrate, bit_val,
-						  fsk_pll_get_nonconsec(&st->pll),
-						  (long long)st->pll.phase, (long long)st->pll.phase_max,
-						  sample, st->pll.dc_offset,
-						  fsk_pll_get_level(&st->pll));
-			}
-
-			/* shift bit into both normal and inverted 64-bit registers */
-			st->word = (st->word << 1) | bit_val;
-			st->word_inv = (st->word_inv << 1) | (bit_val ^ 1);
-			rx_preamble_bit(&st->preamble, bit_val);
-
-			/*
-			 * Sync detection with tiered acceptance:
-			 *   - Exact match: accept immediately (no preamble needed)
-			 *   - BCH-corrected (hamming ≤ 2): require preamble
-			 *   - Both: require PLL tracking (low nonconsec)
-			 *
-			 * Compare lower 32 bits against sync word.
-			 * Upper 32 bits hold preceding data for preamble counting.
-			 * Hamming pre-filter avoids expensive BCH on every bit.
-			 */
-			{
-			uint32_t w = (uint32_t)st->word;
-			uint32_t w_inv = (uint32_t)st->word_inv;
-			int nc = fsk_pll_get_nonconsec(&st->pll);
-
-			/* check normal polarity */
-			if (w == CODEWORD_SYNC) {
-				if (nc >= FSK_PLL_NONCONSEC_MAX_SYNC) {
-					LOGP_CHAN(DDSP, LOGL_DEBUG, "Sync candidate rejected at %d baud, %s polarity (nonconsec=%d).\n",
-						  st->baudrate, (polarity < 0) ? "normal" : "inverted", nc);
-					goto check_inverted;
-				}
-				int preamble = count_preamble_bits(st->word);
-				LOGP_CHAN(DDSP, LOGL_INFO, "Sync detected at %d baud, %s polarity (%d%s preamble bits).\n",
-					  st->baudrate, (polarity < 0) ? "normal" : "inverted",
-					  preamble, (preamble >= 31) ? "+" : "");
-				dsp_rx_lock(pocsag, st->baudrate, polarity);
-				rx_batch_start(pocsag, &st->preamble);
-				fsk_pll_copy_state(&pocsag->fsk_rx_pll, &st->pll);
-				pocsag_afc_lock(pocsag, &st->pll, polarity, 0);
-				pocsag->fsk_rx_word = CODEWORD_SYNC;
-				put_codeword(pocsag, CODEWORD_SYNC, -1, -1);
-				pocsag->fsk_rx_sync = 16;
-				pocsag->fsk_rx_index = 0;
+			/* at 1200 baud with three speeds */
+			if (s == 1 && (count++ % 1000) == 0)
+				LOGP_CHAN(DDSP, LOGL_INFO, "SCAN[%d]: bit=%d nc=%d phase=%lld/%lld sample=%.4f dc=%.4f level=%.4f\n",
+					  st->baudrate, bit, fsk_pll_get_nonconsec(&st->pll),
+					  (long long)st->pll.phase, (long long)st->pll.phase_max,
+					  spl[i], st->pll.dc_offset, fsk_pll_get_level(&st->pll));
+			st->word = (st->word << 1) | bit;
+			st->word_inv = (st->word_inv << 1) | (bit ^ 1);
+			rx_preamble_bit(&st->preamble, bit);
+			if (rx_scan_sync(pocsag, st, 0) || (pocsag->rx_auto_polarity && rx_scan_sync(pocsag, st, 1))) {
 				*consumed = i + 1;
 				return 1;
 			}
-			if (nc < FSK_PLL_NONCONSEC_MAX_SYNC
-			    && count_preamble_bits(st->word) >= MIN_PREAMBLE_BITS_BCH
-			    && hamming32(w, CODEWORD_SYNC) <= SYNC_MAX_HAMMING) {
-				uint32_t trial = w;
-				if (pocsag_bch_correct(&trial, NULL) == 0 && trial == CODEWORD_SYNC) {
-					int preamble = count_preamble_bits(st->word);
-					LOGP_CHAN(DDSP, LOGL_INFO, "BCH-corrected sync at %d baud, %s polarity (%d%s preamble bits).\n",
-						  st->baudrate, (polarity < 0) ? "normal" : "inverted",
-						  preamble, (preamble >= 31) ? "+" : "");
-					dsp_rx_lock(pocsag, st->baudrate, polarity);
-					rx_batch_start(pocsag, &st->preamble);
-					fsk_pll_copy_state(&pocsag->fsk_rx_pll, &st->pll);
-					pocsag_afc_lock(pocsag, &st->pll, polarity, 0);
-					pocsag->fsk_rx_word = CODEWORD_SYNC;
-					put_codeword(pocsag, CODEWORD_SYNC, -1, -1);
-					pocsag->fsk_rx_sync = 16;
-					pocsag->fsk_rx_index = 0;
-					*consumed = i + 1;
-					return 1;
-				}
-			}
-check_inverted:
-			/* check inverted polarity (only if auto-detecting polarity) */
-			if (pocsag->rx_auto_polarity) {
-				if (w_inv == CODEWORD_SYNC) {
-					if (nc >= FSK_PLL_NONCONSEC_MAX_SYNC)
-						continue;
-					double inv_pol = -polarity;
-					int preamble = count_preamble_bits(st->word_inv);
-					LOGP_CHAN(DDSP, LOGL_INFO, "Sync detected at %d baud, %s polarity (inverted, %d%s preamble bits).\n",
-						  st->baudrate, (inv_pol < 0) ? "normal" : "inverted",
-						  preamble, (preamble >= 31) ? "+" : "");
-					dsp_rx_lock(pocsag, st->baudrate, inv_pol);
-					rx_batch_start(pocsag, &st->preamble);
-					fsk_pll_copy_state(&pocsag->fsk_rx_pll, &st->pll);
-					/* Flip last_sample and DC offset sign for inverted polarity */
-					pocsag->fsk_rx_pll.last_sample = -pocsag->fsk_rx_pll.last_sample;
-					pocsag->fsk_rx_pll.dc_offset = -pocsag->fsk_rx_pll.dc_offset;
-					pocsag_afc_lock(pocsag, &st->pll, polarity, 1);
-					pocsag->fsk_rx_word = CODEWORD_SYNC;
-					put_codeword(pocsag, CODEWORD_SYNC, -1, -1);
-					pocsag->fsk_rx_sync = 16;
-					pocsag->fsk_rx_index = 0;
-					*consumed = i + 1;
-					return 1;
-				}
-				if (nc < FSK_PLL_NONCONSEC_MAX_SYNC
-				    && count_preamble_bits(st->word_inv) >= MIN_PREAMBLE_BITS_BCH
-				    && hamming32(w_inv, CODEWORD_SYNC) <= SYNC_MAX_HAMMING) {
-					uint32_t trial = w_inv;
-					if (pocsag_bch_correct(&trial, NULL) == 0 && trial == CODEWORD_SYNC) {
-						double inv_pol = -polarity;
-						int preamble = count_preamble_bits(st->word_inv);
-						LOGP_CHAN(DDSP, LOGL_INFO, "BCH-corrected sync at %d baud, %s polarity (inverted, %d%s preamble bits).\n",
-							  st->baudrate, (inv_pol < 0) ? "normal" : "inverted",
-							  preamble, (preamble >= 31) ? "+" : "");
-						dsp_rx_lock(pocsag, st->baudrate, inv_pol);
-						rx_batch_start(pocsag, &st->preamble);
-						fsk_pll_copy_state(&pocsag->fsk_rx_pll, &st->pll);
-						pocsag->fsk_rx_pll.last_sample = -pocsag->fsk_rx_pll.last_sample;
-						pocsag->fsk_rx_pll.dc_offset = -pocsag->fsk_rx_pll.dc_offset;
-						pocsag_afc_lock(pocsag, &st->pll, polarity, 1);
-						pocsag->fsk_rx_word = CODEWORD_SYNC;
-						put_codeword(pocsag, CODEWORD_SYNC, -1, -1);
-						pocsag->fsk_rx_sync = 16;
-						pocsag->fsk_rx_index = 0;
-						*consumed = i + 1;
-						return 1;
-					}
-				}
-			}
-			}
 		}
 	}
-
 	*consumed = length;
 	return 0;
 }
