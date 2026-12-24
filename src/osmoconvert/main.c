@@ -545,7 +545,7 @@ static void sighandler(int __attribute__((unused)) sig)
 	quit = 1;
 }
 
-/* sdr_configure() ends the program with exit(0) on a wrong setting: exit 1 then */
+/* sdr_configure() ends the program on a wrong setting: the status is EXIT_ERROR then */
 static volatile int in_configure;
 
 static void configure_exit(void)

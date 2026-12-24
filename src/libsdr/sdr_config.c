@@ -1034,7 +1034,7 @@ int sdr_configure(int samplerate)
 	if (sdr_config->backend) {
 		if (have_unified_driver || have_split_driver) {
 			fprintf(stderr, "--sdr-backend: the backend owns the device, do not select a driver as well\n");
-			exit(0);
+			exit(EXIT_FAILURE);
 		}
 		return 1;
 	}
@@ -1145,12 +1145,12 @@ int sdr_configure(int samplerate)
 
 	if ((sdr_config->uhd == 1 && sdr_config->soapy == 1)) {
 		fprintf(stderr, "You must choose which one you want: --sdr-uhd or --sdr-soapy\n");
-		exit(0);
+		exit(EXIT_FAILURE);
 	}
 #ifdef HAVE_RPITX
 	if ((sdr_config->uhd == 1 && sdr_config->rpitx == 1) || (sdr_config->soapy == 1 && sdr_config->rpitx == 1)) {
 		fprintf(stderr, "You must choose one driver: --sdr-uhd, --sdr-soapy, or --sdr-rpitx\n");
-		exit(0);
+		exit(EXIT_FAILURE);
 	}
 	/* rpitx is TX-only: force tx_only mode in unified mode */
 	if (sdr_config->rpitx && !sdr_config->split_mode) {
@@ -1163,7 +1163,7 @@ int sdr_configure(int samplerate)
 	if (sdr_config->tx_only && sdr_config->rx_only) {
 		LOGP(DSDR, LOGL_ERROR, "Cannot use --sdr-tx-only and --sdr-rx-only together\n");
 		fprintf(stderr, "Cannot use --sdr-tx-only and --sdr-rx-only together\n");
-		exit(0);
+		exit(EXIT_FAILURE);
 	}
 
 	/* tx_only/rx_only cannot be combined with split_mode when using separate TX/RX devices.
@@ -1191,12 +1191,12 @@ int sdr_configure(int samplerate)
 		if (sdr_config->tx_only && have_tx_device && have_rx_device) {
 			LOGP(DSDR, LOGL_ERROR, "Cannot combine --sdr-tx-only with both TX and RX device specifications\n");
 			fprintf(stderr, "Cannot combine --sdr-tx-only with both TX and RX device specifications\n");
-			exit(0);
+			exit(EXIT_FAILURE);
 		}
 		if (sdr_config->rx_only && have_tx_device && have_rx_device) {
 			LOGP(DSDR, LOGL_ERROR, "Cannot combine --sdr-rx-only with both TX and RX device specifications\n");
 			fprintf(stderr, "Cannot combine --sdr-rx-only with both TX and RX device specifications\n");
-			exit(0);
+			exit(EXIT_FAILURE);
 		}
 		
 		/* If rx_only with only RX driver specified, convert to unified mode for simplicity */
@@ -1285,19 +1285,19 @@ int sdr_configure(int samplerate)
 	if (!sdr_config->split_mode) {
 		if (sdr_config->tx_channel_given || sdr_config->rx_channel_given) {
 			fprintf(stderr, "Option --sdr-tx-channel/--sdr-rx-channel requires split device mode (--sdr-tx-device-args/--sdr-rx-device-args)\n");
-			exit(0);
+			exit(EXIT_FAILURE);
 		}
 		if (sdr_config->tx_stream_args || sdr_config->rx_stream_args) {
 			fprintf(stderr, "Option --sdr-tx-stream-args/--sdr-rx-stream-args requires split device mode\n");
-			exit(0);
+			exit(EXIT_FAILURE);
 		}
 		if (sdr_config->tx_tune_args || sdr_config->rx_tune_args) {
 			fprintf(stderr, "Option --sdr-tx-tune-args/--sdr-rx-tune-args requires split device mode\n");
-			exit(0);
+			exit(EXIT_FAILURE);
 		}
 		if (sdr_config->tx_clock_source || sdr_config->rx_clock_source) {
 			fprintf(stderr, "Option --sdr-tx-clock-source/--sdr-rx-clock-source requires split device mode\n");
-			exit(0);
+			exit(EXIT_FAILURE);
 		}
 		if (sdr_config->tx_uhd || sdr_config->tx_soapy || sdr_config->rx_uhd || sdr_config->rx_soapy
 #ifdef HAVE_RPITX
@@ -1309,7 +1309,7 @@ int sdr_configure(int samplerate)
 				"/--sdr-tx-rpitx"
 #endif
 				") require split device mode\n");
-			exit(0);
+			exit(EXIT_FAILURE);
 		}
 	}
 
@@ -1324,11 +1324,11 @@ int sdr_configure(int samplerate)
 			", --sdr-tx-rpitx"
 #endif
 			"\n");
-		exit(0);
+		exit(EXIT_FAILURE);
 	}
 	if (sdr_config->rx_uhd + sdr_config->rx_soapy + sdr_config->rx_rtl > 1) {
 		fprintf(stderr, "Cannot use more than one of --sdr-rx-uhd, --sdr-rx-soapy, --sdr-rx-rtl\n");
-		exit(0);
+		exit(EXIT_FAILURE);
 	}
 
 	/* Application-level mode restriction */
@@ -1336,13 +1336,13 @@ int sdr_configure(int samplerate)
 		fprintf(stderr, "This application needs both TX and RX (not --sdr-tx-only / --sdr-rx-only): one full-duplex SDR\n"
 			"(preferred: TX paced by its time stamps where the device has them), or a TX and an RX device\n"
 			"(--sdr-tx-... / --sdr-rx-... options).\n");
-		exit(0);
+		exit(EXIT_FAILURE);
 	}
 
 	/* Check mutual exclusivity: unified vs split mode */
 	if (sdr_config->split_mode && sdr_config->device_args[0] != '\0') {
 		fprintf(stderr, "Cannot use --sdr-device-args with --sdr-tx-device-args or --sdr-rx-device-args (mutually exclusive)\n");
-		exit(0);
+		exit(EXIT_FAILURE);
 	}
 
 	/* Validate split mode has at least one device or driver */
@@ -1359,7 +1359,7 @@ int sdr_configure(int samplerate)
 				"/--sdr-tx-rpitx"
 #endif
 				" or --sdr-rx-device-args/--sdr-rx-uhd/--sdr-rx-soapy\n");
-			exit(0);
+			exit(EXIT_FAILURE);
 		}
 		/* Set empty device args if not specified (for auto-detect) */
 		if (!sdr_config->tx_device_args)
