@@ -5017,6 +5017,7 @@ typedef struct page_args {
 
 /* in the order of enum gsc_msg_type */
 static const char *const type_choices[] = { "auto", "tone", "voice", "alpha", "numeric", NULL };
+static const char *const priority_choices[] = { "normal", "high", NULL };
 static const char *const polarity_choices[] = { "default", "normal", "inverted", NULL };
 
 #define ARG(member)	.name = #member, .offset = offsetof(page_args_t, member)
@@ -5025,7 +5026,7 @@ static const setting_t page_args[] = {
 	{ ARG(to), .type = SETTING_STRING, .max = 16, .help = "6 digits, / and the address number 1-4 (123456/1), or 7, 6 or 5 digits" },
 	{ ARG(type), .type = SETTING_ENUM, .choices = type_choices, .help = "auto: tone without a text, alpha with one" },
 	{ ARG(text), .type = SETTING_STRING, .max = 256, .help = "UTF-8, a code also as <0xNN>; the path of the audio file of a voice message" },
-	{ ARG(priority), .type = SETTING_BOOL, .help = "before the others" },
+	{ ARG(priority), .type = SETTING_ENUM, .choices = priority_choices, .help = "high: before the others" },
 	{ ARG(polarity), .type = SETTING_ENUM, .choices = polarity_choices, .help = "default: that of the channel" },
 	{ .name = NULL }
 };

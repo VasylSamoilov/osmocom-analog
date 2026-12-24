@@ -81,7 +81,7 @@ int main(void)
 	gsc.tx = 1;
 	check(strstr(page("\"to\":\"123456/2\",\"text\":\"Hello\""), "\"result\":{\"msg\":1}") != NULL, "a message is taken");
 	check(gsc.msg_list && !strcmp(gsc.msg_list->address, "123456/2") && gsc.msg_list->type == TYPE_ALPHA && !strcmp(gsc.msg_list->data, "Hello") && gsc.msg_list->polarity == 0.0, "as it was given");
-	check(strstr(page("\"to\":\"1234567\",\"text\":\"12\",\"type\":\"numeric\",\"priority\":true,\"polarity\":\"inverted\""), "\"msg\":2") != NULL, "one with priority");
+	check(strstr(page("\"to\":\"1234567\",\"text\":\"12\",\"type\":\"numeric\",\"priority\":\"high\",\"polarity\":\"inverted\""), "\"msg\":2") != NULL, "one with priority");
 	check(gsc.priority_list && !strcmp(gsc.priority_list->address, "123456/3") && gsc.priority_list->type == TYPE_NUMERIC && gsc.priority_list->polarity == -1.0, "as it was given");
 	check(strstr(page("\"to\":\"234567\""), "\"msg\":3") && is("/3.type", "\"tone\""), "no text: a tone");
 	check(strstr(page("\"to\":\"12\""), "EINVAL") && strstr(page("\"to\":\"100025/1\""), "illegal GSC code"), "addresses that do not exist");
