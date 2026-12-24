@@ -2840,6 +2840,8 @@ typedef struct rds_decoder {
 	/* Decoded data */
 	uint16_t	pi;
 	uint8_t		pi_status;		/* Status of PI decode */
+	uint16_t	station_pi;		/* the station of what is received below; pi may be wrong for a group */
+	uint16_t	station_pi_next;	/* another one, received once; 0: none */
 	uint8_t		pty;
 	uint8_t		pty_status;		/* Status of PTY decode */
 	uint8_t		tp;
@@ -2973,8 +2975,6 @@ typedef struct rds_decoder {
 	/* Group 14A/14B: Enhanced Other Networks (IEC 62106 S6.1.5.14) */
 	rds_eon_entry_t	eon[RDS_EON_MAX_ENTRIES];	/* Other Network database */
 	int		eon_count;			/* Number of valid EON entries */
-	uint16_t	eon_pi;				/* the station that told of them */
-	uint16_t	eon_pi_next;			/* another one, received once; 0: none */
 	
 	/* Legacy single-slot fields (for API compatibility, point to eon[0]) */
 	uint16_t	on_pi;			/* PI of most recent Other Network */

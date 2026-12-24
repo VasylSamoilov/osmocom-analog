@@ -10409,6 +10409,61 @@ static void eon_mapped_store(rds_decoder_t *rds, rds_eon_entry_t *eon, int varia
 		eon->mapped_af[eon->mapped_af_count++] = (rds_mapped_af_t){ .tuned_af = tuned_af, .on_af = on_af, .kind = kind };
 }
 
+/* Forget what the station before has sent; the name and the alternative frequencies are kept with their own PI */
+static void rds_clear_station(rds_decoder_t *rds)
+{
+	uint8_t chartable = rds->ert_dec.chartable;
+
+	memset(rds->rt_2a, 0, sizeof(rds->rt_2a));
+	memset(rds->rt_2a_status, RDS_STATUS_NONE, sizeof(rds->rt_2a_status));
+	rds->rt_2a_segments = 0;
+	memset(rds->rt_2b, 0, sizeof(rds->rt_2b));
+	memset(rds->rt_2b_status, RDS_STATUS_NONE, sizeof(rds->rt_2b_status));
+	rds->rt_2b_segments = 0;
+	memset(rds->rt, 0, sizeof(rds->rt));
+	memset(rds->rt_status, RDS_STATUS_NONE, sizeof(rds->rt_status));
+	rds->rt_segments = 0;
+	rds->rt_display_version = 0xFF;
+
+	memset(rds->oda_apps, 0, sizeof(rds->oda_apps));
+	rds->oda_app_count = 0;
+	memset(&rds->rtplus, 0, sizeof(rds->rtplus));
+	memset(&rds->ert_plus, 0, sizeof(rds->ert_plus));
+	memset(&rds->ert_dec, 0, sizeof(rds->ert_dec));
+	rds->ert_dec.chartable = chartable;
+	rds->ert_has_complete = 0;
+	rds->ert_plus_has_complete = 0;
+
+	memset(rds->ptyn, ' ', 8);
+	memset(rds->ptyn_status, RDS_STATUS_NONE, sizeof(rds->ptyn_status));
+	rds->ptyn_segments = 0;
+	rds->ecc = 0;
+	rds->ecc_status = RDS_STATUS_NONE;
+	rds->language_code = 0;
+	rds->language_status = RDS_STATUS_NONE;
+	rds->pin = 0;
+	rds->pin_day = rds->pin_hour = rds->pin_minute = 0;
+	rds->pin_status = RDS_STATUS_NONE;
+	rds->ct_valid = 0;
+	rds->ct_status = RDS_STATUS_NONE;
+	rds->eon_count = 0;
+}
+
+/* Another station on this frequency: two groups have to name it, as a block A with an error that the check word does not show looks like one too */
+static void rds_check_station(rds_decoder_t *rds)
+{
+	if (rds->pi == rds->station_pi) {
+		rds->station_pi_next = 0;
+	} else if (rds->station_pi && rds->pi != rds->station_pi_next) {
+		rds->station_pi_next = rds->pi;
+	} else {
+		if (rds->station_pi)
+			rds_clear_station(rds);
+		rds->station_pi = rds->pi;
+		rds->station_pi_next = 0;
+	}
+}
+
 static void rds_decode_group(rds_decoder_t *rds)
 {
 	uint16_t pi = rds->blocks[0];
@@ -10432,6 +10487,7 @@ static void rds_decode_group(rds_decoder_t *rds)
 	if ((rds->group_mask & (1<<0)) && rds->block_status[0] <= 1) {
 		rds->pi = frame.pi;
 		rds->pi_status = rds->block_status[0];
+		rds_check_station(rds);
 	}
 	
 	/* PTY and TP come from Block B */
@@ -11905,21 +11961,10 @@ static void rds_decode_group(rds_decoder_t *rds)
 		if (!(rds->group_mask & (1<<3)))
 			goto group14_done;
 		
-		/* Another station on this frequency has its own networks. Two groups have
-		 * to name it, a wrongly corrected block A looks like another station too. */
-		if (rds->eon_pi == rds->pi) {
-			rds->eon_pi_next = 0;
-		} else {
-			if (!(rds->group_mask & (1<<0)) || rds->block_status[0] > RDS_STATUS_CORRECTED)
-				goto group14_done;
-			if (rds->eon_pi && rds->eon_pi_next != rds->pi) {
-				rds->eon_pi_next = rds->pi;
-				goto group14_done;
-			}
-			rds->eon_count = 0;
-			rds->eon_pi = rds->pi;
-			rds->eon_pi_next = 0;
-		}
+
+		/* a group of another station, or a wrong PI */
+		if (rds->pi != rds->station_pi)
+			goto group14_done;
 
 		/* Find or create EON entry for this PI */
 		rds_eon_entry_t *eon = NULL;

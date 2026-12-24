@@ -599,10 +599,10 @@ static void rds_get_status(void *obj, void *status)
 	rds_status_t *s = status;
 
 	s->sync = rds->synced;
-	if (rds->blocks_ok > 0 && rds->pi)
-		snprintf(s->pi, sizeof(s->pi), "%04X", rds->pi);
+	if (rds->station_pi)
+		snprintf(s->pi, sizeof(s->pi), "%04X", rds->station_pi);
 	/* the last whole name of this station; before the first one, the parts of it that are there */
-	if (rds->ps_prev_successful[0] && rds->ps_successful_pi == rds->pi)
+	if (rds->ps_prev_successful[0] && rds->ps_successful_pi == rds->station_pi)
 		rds_text_to_display((const uint8_t *)rds->ps_prev_successful, 8, s->ps, sizeof(s->ps));
 	else if (rds->ps_segments && !rds->ps_prev_successful[0])
 		rds_text_to_display((const uint8_t *)rds->ps, 8, s->ps, sizeof(s->ps));
@@ -616,7 +616,7 @@ static void rds_get_status(void *obj, void *status)
 	s->groups = rds->groups_received;
 	s->blocks_ok = rds->blocks_ok;
 	s->blocks_bad = rds->blocks_bad;
-	rds_get_networks(rds->eon, (rds->eon_pi == rds->pi) ? rds->eon_count : 0, 1, rds->force_rbds || RDS_IS_ITU_REGION2(rds->ecc), s->networks, sizeof(s->networks));
+	rds_get_networks(rds->eon, rds->eon_count, 1, rds->force_rbds || RDS_IS_ITU_REGION2(rds->ecc), s->networks, sizeof(s->networks));
 }
 
 typedef struct received_page {
