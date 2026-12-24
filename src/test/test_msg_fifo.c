@@ -19,11 +19,23 @@ static void check(const char *expected, const char *what)
 	printf("%s  %s\n", ok ? "ok  " : "FAIL", what);
 }
 
+/* in parts, if the pipe takes less at once */
 static void put(int fd, const char *text)
 {
-	if (write(fd, text, strlen(text)) != (ssize_t)strlen(text))
-		fails++;
-	msg_fifo_read(&fifo);
+	size_t left = strlen(text);
+	ssize_t n;
+
+	while (left) {
+		n = write(fd, text, left);
+		if (n <= 0) {
+			fails++;
+			printf("FAIL  writing to the pipe\n");
+			return;
+		}
+		msg_fifo_read(&fifo);
+		text += n;
+		left -= n;
+	}
 }
 
 int main(void)
