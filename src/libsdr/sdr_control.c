@@ -254,7 +254,7 @@ static void level_get_status(void *obj, void *status)
 	s->peak = s->rms = s->crest = s->clipping = s->rail = s->dc_i = s->dc_q = s->noise = s->signal = NAN;
 	if (obj) {
 		if (tx->valid) {
-			s->peak = dbfs(fmax(tx->peak_i, tx->peak_q));
+			s->peak = dbfs(tx->peak);
 			s->rms = dbfs(tx->rms);
 		}
 		return;
@@ -325,9 +325,10 @@ static void channel_get_status(void *obj, void *status)
 	s->level = s->offset = s->deviation = s->duty = NAN;
 	if (ch->number >= SDR_STATUS_MAX_CHANNELS)
 		return;
-	if (ch->tx && all->tx.valid) {
-		s->on = all->tx.chan[ch->number].power_on;
-		s->duty = 100.0 * all->tx.chan[ch->number].duty_cycle;
+	if (ch->tx) {
+		s->on = all->tx.chan[ch->number].on;
+		if (all->tx.chan[ch->number].valid)
+			s->duty = 100.0 * all->tx.chan[ch->number].duty_cycle;
 	}
 	if (!ch->tx && all->rx.chan[ch->number].valid) {
 		s->level = all->rx.chan[ch->number].rf_level_db;
@@ -436,7 +437,27 @@ static const control_component_t device_clock = {
 	.status = clock_fields, .status_size = sizeof(sdr_clock_status_t), .get_status = clock_get_status,
 };
 
-static const control_component_t *const parts[] = { &device, &rx, &rx_level, &rx_bias, &tx, &tx_level, &device_clock };
+/* on a backend, which has the device and its settings */
+static const control_component_t client_rx = {
+	.path = "sdr/rx", .help = "reception, by the SDR backend",
+	.status = rx_fields, .status_size = sizeof(direction_status_t), .get_status = direction_get_status,
+};
+static const control_component_t client_tx = {
+	.path = "sdr/tx", .help = "transmission, by the SDR backend", .obj = &instance,
+	.status = tx_fields, .status_size = sizeof(direction_status_t), .get_status = direction_get_status,
+};
+
+enum { RX = 1, TX = 2 };
+static const struct {
+	const control_component_t	*c;
+	int				direction;	/* only with this one, 0: always */
+	int				on_device, on_backend;
+} parts[] = {
+	{ &device, 0, 1, 1 },
+	{ &rx, RX, 1, 0 }, { &rx_level, RX, 1, 0 }, { &rx_bias, RX, 1, 0 }, { &client_rx, RX, 0, 1 },
+	{ &tx, TX, 1, 0 }, { &tx_level, TX, 1, 0 }, { &client_tx, TX, 0, 1 },
+	{ &device_clock, 0, 1, 0 },
+};
 #define PARTS_N	((int)(sizeof(parts) / sizeof(parts[0])))
 
 static int add_channel(int number, int is_tx)
@@ -473,14 +494,10 @@ int sdr_control_add(void *inst)
 	if (!channels)
 		return -ENOMEM;
 	for (i = 0; i < PARTS_N && rc == 0; i++) {
-		if ((parts[i] == &rx || parts[i] == &rx_level || parts[i] == &rx_bias) && !state.rx.used)
+		if ((parts[i].direction == RX && !state.rx.used) || (parts[i].direction == TX && !state.tx.used))
 			continue;
-		if ((parts[i] == &tx || parts[i] == &tx_level) && !state.tx.used)
-			continue;
-		/* the level and the DC are the backend's */
-		if ((parts[i] == &rx_level || parts[i] == &rx_bias || parts[i] == &tx_level || parts[i] == &device_clock) && sdr_config->backend)
-			continue;
-		rc = control_add(parts[i]);
+		if (sdr_config->backend ? parts[i].on_backend : parts[i].on_device)
+			rc = control_add(parts[i].c);
 	}
 	for (i = 0; i < state.channels && rc == 0; i++) {
 		sdr_get_channel(inst, i, &channel);
@@ -499,7 +516,7 @@ void sdr_control_remove(void)
 	int i;
 
 	for (i = 0; i < PARTS_N; i++)
-		control_remove(parts[i]);
+		control_remove(parts[i].c);
 	for (i = 0; i < channels_n; i++)
 		control_remove(&channels[i].c);
 	free(channels);

@@ -42,9 +42,11 @@ enum sdr_signal_quality {
 typedef struct sdr_tx_chan_status {
 	double		frequency;	/* TX frequency in Hz */
 	int		power_on;	/* carrier active this period */
-	double		duty_cycle;	/* fraction of time power was on (0.0-1.0) */
+	int		on;		/* carrier in the block written last */
+	double		duty_cycle;	/* fraction of time power was on (0.0-1.0), last period */
 	long		power_on_samples;
 	long		total_samples;
+	int		valid;		/* duty_cycle set after the first report */
 } sdr_tx_chan_status_t;
 
 /* Global TX status (combined IQ after modulation) */
@@ -53,6 +55,7 @@ typedef struct sdr_tx_status {
 	double		peak_i, peak_q;
 	double		avg_i, avg_q;
 	double		rms;		/* RMS of combined IQ magnitude */
+	double		peak;		/* the larger one of I and Q, last period */
 
 	/* Channel info */
 	int		active_channels;

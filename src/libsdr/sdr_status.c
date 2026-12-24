@@ -96,6 +96,7 @@ void sdr_status_tx_accumulate(float *buff, int iq_num, uint8_t **power, int num,
 			tx->chan[c].power_on_samples += num;
 		}
 		tx->chan[c].total_samples += num;
+		tx->chan[c].on = ch_on;
 	}
 	tx->active_channels = active;
 
@@ -620,16 +621,20 @@ int sdr_status_snapshot(double now)
 		return 0;
 
 	/* === TX snapshot === */
+	for (i = 0; i < tx->total_channels && i < SDR_STATUS_MAX_CHANNELS; i++) {
+		sdr_tx_chan_status_t *c = &tx->chan[i];
+
+		if (c->total_samples > 0) {
+			c->duty_cycle = (double)c->power_on_samples / c->total_samples;
+			c->valid = 1;
+		}
+	}
 	if (tx->sample_count > 0) {
+		tx->peak = fmax(tx->peak_i, tx->peak_q);
 		tx->avg_i = tx->sum_i / tx->sample_count;
 		tx->avg_q = tx->sum_q / tx->sample_count;
 		tx->rms = sqrt(tx->sum_sq / tx->sample_count);
 
-		for (i = 0; i < tx->total_channels && i < SDR_STATUS_MAX_CHANNELS; i++) {
-			sdr_tx_chan_status_t *c = &tx->chan[i];
-			c->duty_cycle = c->total_samples > 0
-				? (double)c->power_on_samples / c->total_samples : 0.0;
-		}
 		tx->valid = 1;
 
 		/* Log TX status */
