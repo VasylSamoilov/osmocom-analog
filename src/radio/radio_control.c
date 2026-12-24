@@ -1308,8 +1308,9 @@ static int rds_hex(const char *text, size_t digits)
 static int rds_add_application(rds_encoder_t *enc, uint16_t aid, uint16_t message, char *why, size_t len)
 {
 	static const uint8_t groups[] = { RDS_GROUP_11A, RDS_GROUP_12A, RDS_GROUP_13A };
-	/* enhanced paging takes 13A */
-	size_t g, count = rds_enc_paging_get_13a_notify(enc) ? 2 : 3;
+	/* pagers of enhanced paging (it has an operator code) read 13A as the notice of their calls */
+	int paging = rds_enc_paging_get_13a_notify(enc) || (rds_enc_paging_get_enabled(enc) && rds_enc_paging_get_opc(enc));
+	size_t g, count = paging ? 2 : 3;
 	int i;
 
 	for (i = 0; i < enc->oda_count; i++) {

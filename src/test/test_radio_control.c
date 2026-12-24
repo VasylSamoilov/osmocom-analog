@@ -473,6 +473,11 @@ static void test_broadcast(void)
 		count = tx.rds_enc.oda_count;
 		check(refused(run("tx/ch0/rds.marked_text", "\"enhanced\":true,\"text\":\"abc\",\"part1\":\"a\""), "EBUSY") && tx.rds_enc.oda_count == count, "no group type free: nothing changes");
 		rds_enc_paging_set_13a_notify(&tx.rds_enc, 0);
+		rds_enc_paging_set_enabled(&tx.rds_enc, 1);
+		rds_enc_paging_set_opc(&tx.rds_enc, 5);
+		check(refused(run("tx/ch0/rds.marked_text", "\"enhanced\":true,\"text\":\"abc\",\"part1\":\"a\""), "EBUSY") && tx.rds_enc.oda_count == count, "with an operator code neither");
+		rds_enc_paging_set_opc(&tx.rds_enc, 0);
+		rds_enc_paging_set_enabled(&tx.rds_enc, 0);
 		check(ok(run("tx/ch0/rds.marked_text", "\"enhanced\":true,\"text\":\"abc\",\"part1\":\"a\"")), "free again");
 	}
 	check(ok(set("tx/ch0/rds.ert", "\"0123456789abc\"")) && !strcmp(get("tx/ch0/rds.ert_tags"), "\"\""), "a new enhanced text has no marks");
