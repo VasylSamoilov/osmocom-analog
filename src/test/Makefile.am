@@ -67,7 +67,8 @@ CHECK_RUNS = \
 	test_pocsag_repeat \
 	test_pocsag_capcode \
 	test_flex_speed \
-	test_fir_window
+	test_fir_window \
+	test_dms
 
 if HAVE_RTLSDR
 noinst_PROGRAMS += test_sdr_rate

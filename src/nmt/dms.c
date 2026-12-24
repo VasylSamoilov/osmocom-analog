@@ -563,7 +563,7 @@ static void dms_rx_dt(nmt_t *nmt, uint8_t d, uint8_t s, uint8_t n, uint8_t *data
 				LOGP(DDMS, LOGL_DEBUG, "RAND frame has been received, so we can send/receive DT frame\n");
 				/* when we sent RAND, we do not resend it again, this would be wrong */
 				if (!dms->state.rand_sent) {
-					dms_frame_add_rand(nmt, data[7]);
+					dms_frame_add_rand(nmt, data[7] == '8');
 					dms->state.rand_sent = 1;
 				}
 				dms->state.established = 1;

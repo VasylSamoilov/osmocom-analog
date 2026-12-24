@@ -330,6 +330,28 @@ int main(void)
 		ok();
 	}
 
+	/* the answer to a RAND asks for the same character length, 7 or 8 bits */
+	for (j = 7; j <= 8; j++) {
+		nmt_t *peer = alloc_nmt();
+		struct dms_frame *f;
+
+		free_nmt(nmt);
+		nmt = alloc_nmt();
+		dms_send(peer, (uint8_t *)testsequence, 8, j == 8);
+		receive_frame(nmt, peer->dms.tx_frame, peer->dms.tx_frame_length);	/* ID */
+		peer->dms.tx_frame_valid = 0;
+		trigger_frame_transmission(peer);
+		receive_frame(nmt, peer->dms.tx_frame, peer->dms.tx_frame_length);	/* RAND */
+		for (f = nmt->dms.state.frame_list; f && f->data[0] != 82; f = f->next)
+			;
+		printf("RAND with %d bits answered with '%c'\n", j, f ? f->data[7] : ' ');
+		assert(f && f->data[7] == '0' + j, "Expecting the RAND with the same character length");
+		assert(nmt->dms.state.eight_bits == (j == 8), "Expecting this length to be used");
+		free_nmt(peer);
+	}
+
+	ok();
+
 	free_nmt(nmt);
 	return 0;
 }
