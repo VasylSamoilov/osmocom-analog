@@ -70,6 +70,7 @@ extern int quit;
 void sighandler(int sigset);
 
 void main_mobile_loop(const char *name, int *quit, void (*myhandler)(void), const char *station_id);
+#define EXIT_START	2	/* the start failed: FIFO, channel, audio or SDR (the log says why) */
 /* 1 if main_mobile_loop() got as far as running: its checks passed and the audio or SDR was opened
  * and started; 0 if it returned before (an error said why) */
 int main_mobile_started(void);

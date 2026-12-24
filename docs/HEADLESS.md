@@ -119,7 +119,7 @@ The TX feed must not be delayed; decoding may lag, because it buffers. On 2026-1
 ## Exit codes (ERMES)
 
 A supervisor (systemd, a script) can tell from the exit code why `ermes` ended; `--help` lists the
-same:
+same. `flexpager`, `golay` and `pocsag` also end with 2 when the start failed.
 
 | Code | Meaning |
 |---|---|

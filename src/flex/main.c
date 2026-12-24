@@ -2080,5 +2080,5 @@ fail:
 
 	options_free();
 
-	return 0;
+	return main_mobile_started() ? 0 : EXIT_START;
 }
