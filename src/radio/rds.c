@@ -5945,9 +5945,11 @@ static void rds_dps_load_current_window(rds_encoder_t *rds)
 		 */
 		if (rds->ps_dyn_word_index < rds->ps_dyn_word_count) {
 			int offset = rds->ps_dyn_word_offsets[rds->ps_dyn_word_index];
+			int next = (rds->ps_dyn_word_index + 1 < rds->ps_dyn_word_count)
+				 ? rds->ps_dyn_word_offsets[rds->ps_dyn_word_index + 1] : rds->ps_dyn_text_len;
 			for (int i = 0; i < 8; i++) {
 				int src_idx = offset + i;
-				if (src_idx >= 0 && src_idx < rds->ps_dyn_text_len)
+				if (src_idx >= 0 && src_idx < next)
 					rds->ps[i] = rds->ps_dyn_text[src_idx];
 				else
 					rds->ps[i] = ' ';
@@ -6068,9 +6070,9 @@ static void rds_dps_compute_word_pages(rds_encoder_t *rds)
 			break;
 		}
 		
-		/* Find the last space within the 8-char window to break at */
+		/* Find the last space within the 8-char window or right after it to break at */
 		int break_pos = -1;
-		for (int i = end - 1; i > pos; i--) {
+		for (int i = end; i > pos; i--) {
 			if (text[i] == ' ') {
 				break_pos = i;
 				break;

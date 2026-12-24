@@ -254,6 +254,32 @@ static void test_dynamic_ps(void)
 	      "the longest text keeps its end in the buffer");
 }
 
+void rds_dps_on_ps_cycle_complete(rds_encoder_t *rds);
+
+static int word_pages(const char *text, const char *pages)
+{
+	static rds_encoder_t encoder;
+	char seen[200] = "";
+	int i;
+
+	rds_encoder_init(&encoder, 192000, 0x1234, "RADIO 1", "", 0, NULL);
+	rds_enc_set_dynamic_ps(&encoder, text, RDS_DPS_WORD, 1, 0);
+	for (i = 0; i < encoder.ps_dyn_word_count; i++) {
+		snprintf(seen + strlen(seen), sizeof(seen) - strlen(seen), "%s|", encoder.ps);
+		rds_dps_on_ps_cycle_complete(&encoder);
+	}
+	if (strcmp(seen, pages))
+		printf("      %s: %s\n", text, seen);
+	return !strcmp(seen, pages);
+}
+
+static void test_dynamic_ps_words(void)
+{
+	check(word_pages("NOW PLAYING SONG", "NOW     |PLAYING |SONG    |"), "words that do not fit start a new page");
+	check(word_pages("HOT HITS NOW", "HOT HITS|NOW     |"), "words that fill a page");
+	check(word_pages("BROADCASTING ON 98.5", "BROADCAS|TING ON |98.5    |"), "a word longer than a page");
+}
+
 static void test_serial(void)
 {
 	static rds_server_t srv;
@@ -313,6 +339,7 @@ int main(void)
 	test_uecp(0xFDFD);
 	test_asciig_af();
 	test_dynamic_ps();
+	test_dynamic_ps_words();
 	test_serial();
 	test_eon_af();
 	printf("%s\n", fails ? "FAILED" : "all passed");
