@@ -2480,11 +2480,12 @@ static void flex_rx_decode_phase(flex_t *flex, flex_phase_data_t *ph, char phase
 
 			slot_biw = ph->words[sf_offset];
 
-			/* Check if slot is idle: voffset == aoffset means no content */
+			/* Check if slot is idle: voffset == aoffset means no content.
+			 * The idle pattern, all ones or all zeros, is no block information word: its checksum fails */
 			{
 				int v = (slot_biw >> FLEX_BIW1_VSTART_SHIFT) & FLEX_BIW1_VSTART_MASK;
 				int a = ((slot_biw >> FLEX_BIW1_ASTART_SHIFT) & FLEX_BIW1_ASTART_MASK) + 1;
-				if (v == a) {
+				if (v == a || !flex_verify_word_checksum(slot_biw)) {
 					LOGP_CHAN(DDSP, LOGL_DEBUG,
 						  "RX: Phase %c slot %d/%d idle (v==a=%d).\n",
 						  phase_name, slot + 1, num_tx, v);
