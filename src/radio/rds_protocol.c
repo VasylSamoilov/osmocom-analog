@@ -48,6 +48,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <ctype.h>
 #include <sys/types.h>
 #include <sys/socket.h>
@@ -4004,6 +4005,14 @@ static void rx_process_uecp(rds_server_t *srv)
  * Main Poll Function
  * ============================================================ */
 
+/* A read from a serial device returns 0 when no data has arrived, and also when the device is gone */
+static int serial_idle(const rds_server_t *srv)
+{
+	struct pollfd pfd = { .fd = srv->client_fd };
+
+	return srv->ep.type == RDS_EP_SERIAL && poll(&pfd, 1, 0) == 0;
+}
+
 int rds_server_poll(rds_server_t *srv)
 {
 	uint8_t buf[IO_CHUNK_MAX];
@@ -4202,7 +4211,7 @@ int rds_server_poll(rds_server_t *srv)
 		if (written < n)
 			LOGP(DRADIO, LOGL_DEBUG, "%s: RX ring overflow, dropped %zd bytes\n",
 			     rds_proto_name(srv->proto), n - written);
-	} else if (n == 0) {
+	} else if (n == 0 && !serial_idle(srv)) {
 		/* Connection closed by client */
 		char dur[32];
 		fmt_duration(time_us() - srv->connect_time_us, dur, sizeof(dur));
@@ -4217,7 +4226,7 @@ int rds_server_poll(rds_server_t *srv)
 		srv->rx_bytes = 0;
 		srv->tx_bytes = 0;
 		return 0;
-	} else if (errno != EAGAIN && errno != EWOULDBLOCK) {
+	} else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
 		/* Read error (includes keepalive-triggered ECONNRESET/ETIMEDOUT) */
 		char dur[32];
 		fmt_duration(time_us() - srv->connect_time_us, dur, sizeof(dur));

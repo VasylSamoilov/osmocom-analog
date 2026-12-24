@@ -23,6 +23,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <poll.h>
 #include <math.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -1583,6 +1584,14 @@ static void process_command(rigctl_server_t *srv, rigctl_client_t *c,
  * I/O Handling
  * ============================================================ */
 
+/* A read from a serial device returns 0 when no data has arrived, and also when the device is gone */
+static int serial_idle(const rigctl_server_t *srv, const rigctl_client_t *c)
+{
+	struct pollfd pfd = { .fd = c->fd };
+
+	return srv->ep.type == RIGCTL_EP_SERIAL && poll(&pfd, 1, 0) == 0;
+}
+
 static void client_read(rigctl_server_t *srv, rigctl_client_t *c)
 {
 	uint8_t buf[256];
@@ -1590,6 +1599,8 @@ static void client_read(rigctl_server_t *srv, rigctl_client_t *c)
 
 	rc = read(c->fd, buf, sizeof(buf));
 	if (rc <= 0) {
+		if (rc == 0 && serial_idle(srv, c))
+			return;
 		if (rc == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
 			LOGP(DRIGCTL, LOGL_NOTICE, "Rigctl client disconnected: %s:%d\n",
 			     c->client_ip, c->client_port);

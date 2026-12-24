@@ -185,12 +185,43 @@ static void test_uecp(uint16_t pi)
 	   "UECP reply arrives as one frame with a right CRC");
 }
 
+static void test_serial(void)
+{
+	static rds_server_t srv;
+	char endpoint[RDS_EP_DEV_LEN + 16], answer[64];
+	int terminal = posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK);
+	int len;
+
+	if (terminal < 0 || grantpt(terminal) || unlockpt(terminal)) {
+		check(0, "pseudo terminal");
+		return;
+	}
+	snprintf(endpoint, sizeof(endpoint), "%s,9600,8N1", ptsname(terminal));
+	check(rds_server_init(&srv, endpoint, RDS_PROTO_XDR_GTK, NULL) == 0, "serial endpoint opened");
+	rds_server_poll(&srv);
+	rds_server_poll(&srv);
+	check(srv.client_fd != RDS_FD_NONE, "serial endpoint open while no data arrives");
+	if (write(terminal, "x\n", 2) == 2)
+		rds_server_poll(&srv);
+	rds_server_poll(&srv);
+	/* signal reports may be sent before the answer */
+	len = read(terminal, answer, sizeof(answer) - 1);
+	answer[len > 0 ? len : 0] = '\0';
+	printf("      %d bytes: %s", len, answer);
+	check(strstr(answer, "OK\n") != NULL, "serial command answered");
+	close(terminal);
+	rds_server_poll(&srv);
+	check(srv.client_fd == RDS_FD_NONE, "serial endpoint closed when the device is gone");
+	rds_server_cleanup(&srv);
+}
+
 int main(void)
 {
 	test_scan();
 	test_uecp(0x1234);
 	test_uecp(0xFEFF);
 	test_uecp(0xFDFD);
+	test_serial();
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;
 }

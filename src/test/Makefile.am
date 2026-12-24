@@ -43,13 +43,15 @@ noinst_PROGRAMS = \
 	test_gmsk \
 	test_options \
 	test_sim_pin \
-	test_rds_server
+	test_rds_server \
+	test_rigctl_server
 
 # also run by make check
 CHECK_RUNS = \
 	test_options \
 	test_sim_pin \
-	test_rds_server
+	test_rds_server \
+	test_rigctl_server
 
 test_options_SOURCES = test_options.c
 
@@ -76,6 +78,23 @@ test_rds_server_LDADD = \
 	$(top_builddir)/src/libfft/libfft.a \
 	$(top_builddir)/src/libfm/libfm.a \
 	$(top_builddir)/src/libfilter/libfilter.a \
+	$(top_builddir)/src/liblogging/liblogging.a \
+	$(LIBOSMOCC_LIBS) \
+	$(LIBOSMOCORE_LIBS) \
+	-lm
+
+test_rigctl_server_SOURCES = test_rigctl_server.c
+
+test_rigctl_server_LDADD = \
+	$(top_builddir)/src/libfmsql/libfmsql.a \
+	$(top_builddir)/src/libmsgrec/libmsgrec.a \
+	$(top_builddir)/src/libsca/libsca.a \
+	$(top_builddir)/src/libfmsql/libfmsql.a \
+	$(top_builddir)/src/libsubaudible/libsubaudible.a \
+	$(top_builddir)/src/libtxctl/libtxctl.a \
+	$(top_builddir)/src/libchannels/libchannels.a \
+	$(top_builddir)/src/libfilter/libfilter.a \
+	$(top_builddir)/src/libsettings/libsettings.a \
 	$(top_builddir)/src/liblogging/liblogging.a \
 	$(LIBOSMOCC_LIBS) \
 	$(LIBOSMOCORE_LIBS) \
