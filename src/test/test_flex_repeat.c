@@ -624,6 +624,15 @@ static void check_td_collapse(int times, int td_collapse, int cycle)
 	fails += !ok;
 	printf("%s  message sent %dx, TD collapse %d: frame %d, the pager listens in %d of %d\n", ok ? "ok  " : "FAIL", times, td_collapse, sent_in, assigned % cycle, cycle);
 
+	/* the re-sync burst is as long as a cycle of the pager: 1.875 s for a frame, 96 bits for a pattern at 1600 bps */
+	flex_trigger_ers(&flex);
+	ok = flex.ers_total_cycles >= cycle * 1.875 * 1600 / 96 && flex.ers_total_cycles <= cycle * 1.875 * 1600 / 96 + 1;
+	fails += !ok;
+	printf("%s  re-sync burst sent %dx, TD collapse %d: %d patterns\n", ok ? "ok  " : "FAIL", times, td_collapse, flex.ers_total_cycles);
+	flex.ers_total_cycles = 0;
+	flex.sched_ers_done = 1;
+	flex.state = FLEX_STATE_NET_FRAME;
+
 	rc = flex_tempgroup_enqueue(&flex, members, collapses, 2, FLEX_MSG_TYPE_ALPHA, "x", 1, 1600, FLEX_MOD_2FSK, 1.0, 0, -1, 0, why, sizeof(why));
 	ok = rc >= 0;
 	for (i = 0, msg = flex.msg_list; i < 2 && msg; i++, msg = msg->next) {

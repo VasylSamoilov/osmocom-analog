@@ -152,7 +152,7 @@ void flex_trigger_ers(flex_t *flex)
 	if (flex->ers_cycles_override > 0)
 		ers_cycles = flex->ers_cycles_override;
 	else
-		ers_cycles = flex_scheduler_ers_cycles(flex->collapse, 1600);
+		ers_cycles = flex_scheduler_ers_cycles(flex_scheduler_pager_collapse(flex), 1600);
 
 	/* Reset streaming counters (used by network mode) */
 	flex->ers_total_cycles = ers_cycles;
@@ -1853,7 +1853,7 @@ static int flex_next_ers(flex_t *flex)
 		if (flex->ers_cycles_override > 0)
 			flex->ers_total_cycles = flex->ers_cycles_override;
 		else
-			flex->ers_total_cycles = flex_scheduler_ers_cycles(flex->collapse, 1600);
+			flex->ers_total_cycles = flex_scheduler_ers_cycles(flex_scheduler_pager_collapse(flex), 1600);
 		LOGP_CHAN(DFLEX, LOGL_INFO,
 			  "Network mode: starting ERS burst (%d cycles, %.1f sec at 1600 baud).\n",
 			  flex->ers_total_cycles,
@@ -3150,7 +3150,7 @@ static int flex_oneshot_ers(flex_t *flex)
 	else if (flex->ers_cycles_override > 0)
 		ers_cycles = flex->ers_cycles_override;
 	else
-		ers_cycles = flex_scheduler_ers_cycles(flex->collapse, 1600);
+		ers_cycles = flex_scheduler_ers_cycles(flex_scheduler_pager_collapse(flex), 1600);
 
 	len = flex_generate_ers(flex->frame_buffer, FLEX_BUFFER_SIZE, ers_cycles);
 	if (len == 0) {
