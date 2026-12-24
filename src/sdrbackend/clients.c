@@ -1,0 +1,226 @@
+/* The programs on the backend and their air time, on its control socket (clients.h) */
+
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <math.h>
+#include "../libcontrol/control.h"
+#include "../libsdr/sdr_backend.h"
+#include "clients.h"
+
+static sdr_backend_t *backend;
+
+/* A component made for a slot or a frequency while it is in use */
+typedef struct item {
+	control_component_t	c;
+	char			path[80];
+	int			index;
+	int			used;
+	unsigned long		number;		/* of the registration */
+	double			freq;		/* Hz */
+} item_t;
+
+static item_t clients[SDR_ENGINE_MAX_GROUPS], air[SDR_BACKEND_MAX_AIR];
+
+/*
+ * client/<name>/<slot>
+ */
+
+typedef struct client_status {
+	int	dsp_rate, rx_channels, tx_channels;
+	char	rx_freq[SDR_ENGINE_MAX_CHAN * 12], tx_freq[SDR_ENGINE_MAX_CHAN * 12];
+	long	rx_dropped, tx_missing;
+} client_status_t;
+
+#define FIELD(struct_name, member, field_type, field_unit, field_help) \
+	{ .name = #member, .type = field_type, .offset = offsetof(struct_name, member), .unit = field_unit, .help = field_help }
+
+static const control_field_t client_fields[] = {
+	FIELD(client_status_t, dsp_rate, CONTROL_INT, "S/s", "sample rate of its channels"),
+	FIELD(client_status_t, rx_channels, CONTROL_INT, NULL, NULL),
+	FIELD(client_status_t, tx_channels, CONTROL_INT, NULL, NULL),
+	FIELD(client_status_t, rx_freq, CONTROL_STRING, "Hz", "of each channel"),
+	FIELD(client_status_t, tx_freq, CONTROL_STRING, "Hz", "of each channel"),
+	FIELD(client_status_t, rx_dropped, CONTROL_LONG, NULL, "samples that it did not take in time"),
+	FIELD(client_status_t, tx_missing, CONTROL_LONG, NULL, "samples that it did not give in time"),
+	{ .name = NULL }
+};
+
+static void put_frequencies(char *text, size_t size, const double *freq, int n)
+{
+	size_t len = 0;
+	int i;
+
+	for (i = 0; i < n && len < size; i++)
+		len += snprintf(text + len, size - len, "%s%.0f", i ? " " : "", freq[i]);
+}
+
+static void client_get_status(void *obj, void *status)
+{
+	const item_t *item = obj;
+	client_status_t *s = status;
+	sdr_backend_client_t client;
+
+	if (sdr_backend_get_client(backend, item->index, &client) < 0 || client.number != item->number)
+		return;
+	s->dsp_rate = client.dsp_rate;
+	s->rx_channels = client.n_rx;
+	s->tx_channels = client.n_tx;
+	put_frequencies(s->rx_freq, sizeof(s->rx_freq), client.rx_freq, client.n_rx);
+	put_frequencies(s->tx_freq, sizeof(s->tx_freq), client.tx_freq, client.n_tx);
+	s->rx_dropped = client.rx_dropped;
+	s->tx_missing = client.tx_missing;
+}
+
+/*
+ * airtime/<Hz>
+ */
+
+typedef struct air_status {
+	char	holder[32], who[160];
+	double	length, held, unclaimed, overlap;
+	int	waiting, programs, sending;
+	long	grants, ended, forced;
+} air_status_t;
+
+static const control_field_t air_fields[] = {
+	FIELD(air_status_t, holder, CONTROL_STRING, NULL, "the program that has the air time, empty: nobody"),
+	FIELD(air_status_t, length, CONTROL_DOUBLE, "s", "of its grant, unknown: until it is released"),
+	FIELD(air_status_t, held, CONTROL_DOUBLE, "s", "so far"),
+	FIELD(air_status_t, waiting, CONTROL_INT, NULL, "programs in the queue"),
+	FIELD(air_status_t, programs, CONTROL_INT, NULL, "with a channel on this frequency"),
+	FIELD(air_status_t, sending, CONTROL_INT, NULL, "of them now"),
+	FIELD(air_status_t, who, CONTROL_STRING, NULL, "names of those in the queue and those sending"),
+	FIELD(air_status_t, grants, CONTROL_LONG, NULL, NULL),
+	FIELD(air_status_t, ended, CONTROL_LONG, NULL, "grants whose length ran out"),
+	FIELD(air_status_t, forced, CONTROL_LONG, NULL, "grants taken away"),
+	FIELD(air_status_t, unclaimed, CONTROL_DOUBLE, "s", "sent without a grant"),
+	FIELD(air_status_t, overlap, CONTROL_DOUBLE, "s", "two or more were sending"),
+	{ .name = NULL }
+};
+
+static void air_get_status(void *obj, void *status)
+{
+	const item_t *item = obj;
+	air_status_t *s = status;
+	sdr_air_msg_t entry;
+
+	s->length = s->held = NAN;
+	if (sdr_backend_get_air(backend, item->index, &entry) < 0 || entry.freq != item->freq)
+		return;
+	snprintf(s->holder, sizeof(s->holder), "%s", entry.holder);
+	snprintf(s->who, sizeof(s->who), "%s", entry.text);
+	if (entry.holder[0]) {
+		if (entry.ms)
+			s->length = entry.ms / 1000.0;
+		s->held = entry.held_s;
+	}
+	s->waiting = entry.waiting;
+	s->programs = entry.tx_programs;
+	s->sending = entry.sending;
+	s->grants = entry.grants;
+	s->ended = entry.ended;
+	s->forced = entry.forced;
+	s->unclaimed = entry.unclaimed_s;
+	s->overlap = entry.overlap_s;
+}
+
+static int air_force_release(void *obj, const void __attribute__((unused)) *args, json_out_t __attribute__((unused)) *result, char *why, size_t len)
+{
+	const item_t *item = obj;
+	int rc;
+
+	rc = sdr_backend_force_release(backend, item->freq, "control");
+	if (rc == -ENOENT)
+		snprintf(why, len, "nobody has the air time");
+	return rc;
+}
+
+static const control_action_t air_actions[] = {
+	{ .name = "force_release", .help = "take the air time from its holder; the next in the queue gets it", .run = air_force_release },
+	{ .name = NULL }
+};
+
+/*
+ * coming and going
+ */
+
+static void remove_item(item_t *item)
+{
+	if (item->used)
+		control_remove(&item->c);
+	item->used = 0;
+}
+
+static void add_item(item_t *item, int index)
+{
+	char *p;
+
+	/* a program chooses its name; a '.' ends a path */
+	for (p = item->path; *p; p++) {
+		if (*p == '.')
+			*p = '_';
+	}
+	item->c.path = item->path;
+	item->c.obj = item;
+	item->index = index;
+	item->used = control_add(&item->c) == 0;
+}
+
+void clients_control_poll(void)
+{
+	sdr_backend_client_t client;
+	sdr_air_msg_t entry;
+	item_t *item;
+	int i, present;
+
+	for (i = 0; i < SDR_ENGINE_MAX_GROUPS; i++) {
+		item = &clients[i];
+		present = sdr_backend_get_client(backend, i, &client) == 0;
+		if (item->used && (!present || client.number != item->number))
+			remove_item(item);
+		if (!present || item->used)
+			continue;
+		item->number = client.number;
+		item->c = (control_component_t){
+			.help = "a program on this backend",
+			.status = client_fields, .status_size = sizeof(client_status_t), .get_status = client_get_status,
+		};
+		snprintf(item->path, sizeof(item->path), "client/%s", client.label);
+		add_item(item, i);
+	}
+	for (i = 0; i < SDR_BACKEND_MAX_AIR; i++) {
+		item = &air[i];
+		present = sdr_backend_get_air(backend, i, &entry) == 0;
+		if (item->used && (!present || entry.freq != item->freq))
+			remove_item(item);
+		if (!present || item->used)
+			continue;
+		item->freq = entry.freq;
+		item->c = (control_component_t){
+			.help = "who may send on this frequency",
+			.status = air_fields, .status_size = sizeof(air_status_t), .get_status = air_get_status, .actions = air_actions,
+		};
+		snprintf(item->path, sizeof(item->path), "airtime/%.0f", entry.freq);
+		add_item(item, i);
+	}
+}
+
+void clients_control_start(struct sdr_backend *b)
+{
+	backend = b;
+	clients_control_poll();
+}
+
+void clients_control_stop(void)
+{
+	int i;
+
+	for (i = 0; i < SDR_ENGINE_MAX_GROUPS; i++)
+		remove_item(&clients[i]);
+	for (i = 0; i < SDR_BACKEND_MAX_AIR; i++)
+		remove_item(&air[i]);
+	backend = NULL;
+}

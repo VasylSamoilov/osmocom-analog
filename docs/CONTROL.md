@@ -52,7 +52,13 @@ fields or actions. A path without a name means everything of that component and 
 | `sdr/bias` | the DC of the receiver; `calibrate` measures it and takes it off |
 | `sdr/clock` | reference and lock of the device's clock, temperature |
 
-A program on an SDR backend has no level, DC or clock of its own: these are at the backend.
+A program on an SDR backend shows `sdr`, its channels, and in `sdr/rx` and `sdr/tx` only the state;
+the device's settings, level, DC and clock are at the backend. `osmo-sdr-backend` also has:
+
+| component | what |
+|---|---|
+| `client/<name>/<n>` | a program on it: rate, channels and their frequencies, samples lost between the two |
+| `airtime/<Hz>` | a frequency that programs share: who has the air time, who waits and sends, seconds without a grant; `force_release` takes the air time from its holder |
 
 `list` tells how a setting applies: `live` (while running), `reinit` (with a short gap) or `restart`
 (only by the command line at the start; a `set` is refused with `ENOTSUP`). The settings of the SDR

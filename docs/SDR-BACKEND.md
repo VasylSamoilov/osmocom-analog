@@ -404,6 +404,9 @@ the same time as another. Nothing is muted.
   or leaves); two or more sending at once (start, how long).
 - Programs register with their own name (`pocsag/1`: name and slot).
 
+The same state is on the backend's control socket (`osmo-ctl osmo-sdr-backend get airtime`,
+docs/CONTROL.md).
+
 `osmo-sdr-airtime [--socket <name>] [--name <name>] status | claim <MHz> [<ms>] | force-release <MHz>`:
 the claim waits for the grant and holds it for the length or until CTRL+c,
 then releases it (exit 3 when revoked).

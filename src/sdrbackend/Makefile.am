@@ -12,7 +12,10 @@ osmo_sdr_airtime_LDADD = \
 	-lpthread \
 	-lm
 
-osmo_sdr_backend_SOURCES = main.c
+osmo_sdr_backend_SOURCES = main.c clients.c
+
+noinst_HEADERS = clients.h
+
 osmo_sdr_backend_LDADD = \
 	$(COMMON_LA) \
 	$(top_builddir)/src/liboptions/liboptions.a \

@@ -33,6 +33,7 @@
 #include "../libsdr/sdr_control.h"
 #include "../libcontrol/control.h"
 #include "../libmobile/sender.h"
+#include "clients.h"
 
 
 int use_sdr = 0;
@@ -214,6 +215,7 @@ int main(int argc, char *argv[])
 	LOGP(DSDR, LOGL_NOTICE, "SDR backend on '%s': up to %d TX channels at DSP rates up to %d. CTRL+c to end.\n", socket_name, nmax, dsp_rate);
 
 	sdr_control_add(sdr);
+	clients_control_start(b);
 	control_start("osmo-sdr-backend", PACKAGE_VERSION, control_where_asked);
 
 	while (!quit) {
@@ -231,12 +233,14 @@ int main(int argc, char *argv[])
 			LOGP(DSDR, LOGL_NOTICE, "The IQ file has been read.\n");
 			break;
 		}
+		clients_control_poll();
 		control_poll(control_time());
 		usleep(buffer_ms * 1000 / 2);
 	}
 
 	LOGP(DSDR, LOGL_NOTICE, "Ending: the programs lose their channels.\n");
 	control_stop();
+	clients_control_stop();
 	sdr_control_remove();
 	sdr_backend_stop(b);
 	sdr_close(sdr);
