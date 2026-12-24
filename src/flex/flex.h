@@ -560,15 +560,15 @@ typedef struct flex {
 	/* Per-polarity TX scheduling state (Req 1, 7).
 	 * tx_pol[0] = normal, tx_pol[1] = inverted.
 	 * In single-polarity mode, only tx_pol[0] is used.
-	 * The old global msg_list, frag_retrieval_seq,
-	 * and tx_temp[] above are retained for backward compatibility
-	 * during migration — new code should use tx_pol[]. */
+	 * New code should use tx_pol[], not the global msg_list and
+	 * frag_retrieval_seq above. */
 	flex_tx_polarity_t	tx_pol[FLEX_TX_POLARITIES];
 	int			last_tx_polarity;	/* 0=normal, 1=inverted — for round-robin */
 
 	/* ===== TX Temporary Group Scheduling (§3.8.2.3, §3.9.6) =====
 	 *
-	 * Manages the 3-phase temp group protocol on the TX side:
+	 * The slots tx_pol[].tx_temp[] manage the 3-phase temp group
+	 * protocol on the TX side:
 	 *   SETUP → DELIVERY → TEARDOWN
 	 *
 	 * FIFO command: "tempgroup:cap1 cap2 cap3,type,options,message"
@@ -584,18 +584,6 @@ typedef struct flex {
 	 * Per spec: "The first transmission of the Group message must
 	 * be started within 128 Frames from the first transmission of
 	 * the Short Instruction Vector." */
-
-	/* TX temp group slot state */
-	struct {
-		int		state;		/* FLEX_TG_FREE/SETUP/DELIVERY */
-		uint64_t	capcodes[FLEX_TEMP_GROUP_MAX_MEMBERS];
-		int		count;		/* number of member capcodes */
-		int		setups_sent;	/* SETUP instructions sent so far */
-		uint32_t	target_frame;	/* frame for DELIVERY (f6-f0) */
-		uint32_t	setup_abs;	/* absolute frame of first SETUP */
-		flex_msg_t	*delivery_msg;	/* pointer to DELIVERY message in queue */
-	} tx_temp[FLEX_TEMP_ADDR_SLOTS];	/* 16 slots (shared across phases for TX) */
-
 
 	/* baseband LPF state */
 	iir_filter_t		lpf;			/* IIR biquad lowpass */
