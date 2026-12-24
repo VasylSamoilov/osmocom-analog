@@ -2,6 +2,7 @@
  *   <network>            the action "page" and others of the program
  *   <network>/queue      how many wait and were sent
  *   <network>/queue/<n>  a message, with the action "cancel"
+ * A program with several transmitters has a queue of its own (pages_t) for each of them.
  */
 
 #ifndef _LIBCONTROL_PAGES_H
@@ -26,6 +27,7 @@ typedef struct page_info {
 typedef struct page {
 	int			id;		/* > 0 in the queue */
 	int			offered;
+	struct pages		*in;		/* its queue */
 	void			*msg;
 	double			added;
 	control_component_t	c;
@@ -39,6 +41,15 @@ typedef struct pages_ops {
 	int	(*cancel)(void *msg, char *why, size_t len);
 } pages_ops_t;
 
+typedef struct pages {
+	const pages_ops_t	*ops;		/* NULL: not on the socket */
+	char			path[40];
+	control_component_t	c;
+	int			last_id, offered;
+	int			waiting;
+	unsigned long		taken, sent, cancelled;
+} pages_t;
+
 /* All of these run in the main loop. Without pages_open() messages only get their number. */
 int pages_open(const char *network, const pages_ops_t *ops);
 int pages_add(page_t *page, void *msg);		/* returns the number of the message */
@@ -47,5 +58,11 @@ void pages_move(page_t *to, page_t *from, void *msg);
 void pages_sent(page_t *page);			/* one transmission is done */
 void pages_remove(page_t *page);
 void pages_close(void);
+
+/* The same for one of several queues, all fields zero at first; it is offered as "<parent>/queue",
+ * the actions of ops are not used */
+int pages_queue_open(pages_t *pages, const char *parent, const pages_ops_t *ops);
+int pages_queue_add(pages_t *pages, page_t *page, void *msg);
+void pages_queue_close(pages_t *pages);
 
 #endif /* _LIBCONTROL_PAGES_H */

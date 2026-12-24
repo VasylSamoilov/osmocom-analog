@@ -8,15 +8,8 @@
 
 #define OFFERED_MAX	1000	/* messages shown at the same time */
 
-typedef struct queue_status {
-	int		waiting;
-	unsigned long	taken, sent, cancelled;
-} queue_status_t;
-
-static const pages_ops_t *ops;
-static char network[32], queue_path[40];
-static queue_status_t queue;
-static int last_id, offered;
+static pages_t network_queue;
+static char network[32];
 
 #define FIELD(struct_name, member, field_type, field_unit, field_help) \
 	{ .name = #member, .type = field_type, .offset = offsetof(struct_name, member), .unit = field_unit, .help = field_help }
@@ -41,18 +34,19 @@ static void page_get_status(void *obj, void *status)
 	page_info_t *info = status;
 
 	memset(info, 0, sizeof(*info));
-	ops->get(page->msg, info);
+	page->in->ops->get(page->msg, info);
 	info->waiting = control_time() - page->added;
 }
 
 static int run_cancel(void *obj, const void __attribute__((unused)) *args, json_out_t __attribute__((unused)) *result, char *why, size_t len)
 {
 	const page_t *page = obj;
+	pages_t *pages = page->in;	/* the message is gone after this */
 	int rc;
 
-	rc = ops->cancel(page->msg, why, len);
+	rc = pages->ops->cancel(page->msg, why, len);
 	if (rc == 0)
-		queue.cancelled++;
+		pages->cancelled++;
 	return rc;
 }
 
@@ -62,106 +56,133 @@ static const control_action_t page_actions[] = {
 };
 
 static const control_field_t queue_fields[] = {
-	FIELD(queue_status_t, waiting, CONTROL_INT, NULL, "messages in the queue, also those that are sent again later"),
-	FIELD(queue_status_t, taken, CONTROL_ULONG, NULL, "messages given since the start"),
-	FIELD(queue_status_t, sent, CONTROL_ULONG, NULL, "transmissions of messages since the start"),
-	FIELD(queue_status_t, cancelled, CONTROL_ULONG, NULL, "since the start"),
+	FIELD(pages_t, waiting, CONTROL_INT, NULL, "messages in the queue, also those that are sent again later"),
+	FIELD(pages_t, taken, CONTROL_ULONG, NULL, "messages given since the start"),
+	FIELD(pages_t, sent, CONTROL_ULONG, NULL, "transmissions of messages since the start"),
+	FIELD(pages_t, cancelled, CONTROL_ULONG, NULL, "since the start"),
 	{ .name = NULL }
 };
 
-static void queue_get_status(void __attribute__((unused)) *obj, void *status)
+static void queue_get_status(void *obj, void *status)
 {
-	*(queue_status_t *)status = queue;
+	*(pages_t *)status = *(const pages_t *)obj;
 }
-
-static const control_component_t queue_component = {
-	.path = queue_path, .help = "messages to be sent",
-	.status = queue_fields, .status_size = sizeof(queue_status_t), .get_status = queue_get_status,
-};
 
 static control_component_t network_component = { .path = network, .help = "the pager system" };
 
 static void offer(page_t *page)
 {
-	if (!ops || page->offered || offered == OFFERED_MAX)
+	pages_t *pages = page->in;
+
+	if (!pages->ops || page->offered || pages->offered == OFFERED_MAX)
 		return;
-	snprintf(page->path, sizeof(page->path), "%s/%d", queue_path, page->id);
+	snprintf(page->path, sizeof(page->path), "%s/%d", pages->path, page->id);
 	page->c = (control_component_t){
 		.path = page->path, .help = "a message", .obj = page, .status = page_fields, .status_size = sizeof(page_info_t),
 		.get_status = page_get_status, .actions = page_actions,
 	};
 	page->offered = (control_add(&page->c) == 0);
-	offered += page->offered;
+	pages->offered += page->offered;
 }
 
-int pages_open(const char *name, const pages_ops_t *pager)
+static void withdraw(page_t *page)
+{
+	if (page->offered) {
+		control_remove(&page->c);
+		page->in->offered--;
+	}
+	page->offered = 0;
+}
+
+int pages_queue_open(pages_t *pages, const char *parent, const pages_ops_t *ops)
+{
+	int rc;
+
+	pages_queue_close(pages);
+	snprintf(pages->path, sizeof(pages->path), "%s/queue", parent);
+	pages->c = (control_component_t){
+		.path = pages->path, .help = "messages to be sent", .obj = pages,
+		.status = queue_fields, .status_size = sizeof(pages_t), .get_status = queue_get_status,
+	};
+	rc = control_add(&pages->c);
+	if (rc == 0)
+		pages->ops = ops;
+	return rc;
+}
+
+void pages_queue_close(pages_t *pages)
+{
+	if (!pages->ops)
+		return;
+	control_remove(&pages->c);
+	pages->ops = NULL;
+}
+
+int pages_queue_add(pages_t *pages, page_t *page, void *msg)
+{
+	page->in = pages;
+	page->id = ++pages->last_id;
+	page->msg = msg;
+	page->added = control_time();
+	pages->waiting++;
+	pages->taken++;
+	offer(page);
+	return page->id;
+}
+
+int pages_open(const char *name, const pages_ops_t *ops)
 {
 	int rc;
 
 	pages_close();
 	snprintf(network, sizeof(network), "%s", name);
-	snprintf(queue_path, sizeof(queue_path), "%s/queue", name);
-	network_component.actions = pager->actions;
+	network_component.actions = ops->actions;
 	rc = control_add(&network_component);
-	if (rc == 0) {
-		rc = control_add(&queue_component);
-		if (rc < 0)
-			control_remove(&network_component);
-	}
-	if (rc == 0)
-		ops = pager;
+	if (rc < 0)
+		return rc;
+	rc = pages_queue_open(&network_queue, name, ops);
+	if (rc < 0)
+		control_remove(&network_component);
 	return rc;
 }
 
 int pages_add(page_t *page, void *msg)
 {
-	page->id = ++last_id;
-	page->msg = msg;
-	page->added = control_time();
-	queue.waiting++;
-	queue.taken++;
-	offer(page);
-	return page->id;
+	return pages_queue_add(&network_queue, page, msg);
 }
 
 void pages_move(page_t *to, page_t *from, void *msg)
 {
 	if (!from->id)
 		return;
-	if (from->offered) {
-		control_remove(&from->c);
-		offered--;
-	}
+	withdraw(from);
+	to->in = from->in;
 	to->id = from->id;
 	to->added = from->added;
 	to->msg = msg;
-	from->offered = from->id = 0;
+	from->id = 0;
 	offer(to);
 }
 
 void pages_sent(page_t *page)
 {
 	if (page->id)
-		queue.sent++;
+		page->in->sent++;
 }
 
 void pages_remove(page_t *page)
 {
 	if (!page->id)
 		return;
-	if (page->offered) {
-		control_remove(&page->c);
-		offered--;
-	}
-	page->offered = page->id = 0;
-	queue.waiting--;
+	withdraw(page);
+	page->id = 0;
+	page->in->waiting--;
 }
 
 void pages_close(void)
 {
-	if (!ops)
+	if (!network_queue.ops)
 		return;
-	control_remove(&queue_component);
+	pages_queue_close(&network_queue);
 	control_remove(&network_component);
-	ops = NULL;
 }
