@@ -15,7 +15,7 @@ without it.
 
 | Page | What it is for |
 |---|---|
-| 1 Radios | the devices that are found, and those added by hand (UHD, RTL-SDR, SoapySDR, IQ file); name, sample rate, gains, antennas, ppm and more options of each, as the programs take them. An empty field leaves the choice to the device and the program. |
+| 1 Radios | the devices that are found, and those added by hand (UHD, RTL-SDR, SoapySDR, IQ file); name, sample rate, gains, antennas, ppm and more options of each, as the programs take them. An empty field leaves the choice to the device and the program. "Read the radio's limits" opens the radio for a moment; after it a gain is a number within the radio's range and an antenna one of its list. |
 | 2 Check | starts a receiver that only measures (`osmo-sdr-backend`) on a radio, or looks at the radio of a running program: spectrum, levels, counters, clock, DC; settings and actions of the `sdr` components; clock calibration with `recalibrate`. |
 | 3 Use | what runs on a radio, chosen by task: listen (FM broadcast radio with RDS, pager messages) or run (FM broadcast transmitter with RDS, a pager network). With "from the shared receiver" the program takes its samples from a running `osmo-sdr-backend` (its default socket, its sample rate) in place of a radio of its own. The command that is started is shown. |
 | FM radio | each station of `osmoradio`: frequency, level, signal to noise, pilot, stereo; RDS as received (name, text, PI, type, clock, traffic flags, errors); the received audio in the browser with a level meter; receiver settings; for a sent station the RDS that is sent, changeable while it runs. |
@@ -36,8 +36,9 @@ local date and time.
 | `--listen <address>[:<port>]` | where browsers connect, default `127.0.0.1:8074`. Another address of the computer lets other computers in; they need the token. |
 | `--token-file <file>` | the file with the token, default `$XDG_RUNTIME_DIR/osmocom/web.token`. It is made with a random token and mode 0600 if it is missing. A file that others can read is not taken. |
 | `--dir <directory>` | the directory of the control sockets, default the private one of docs/CONTROL.md |
-| `--web-root <directory>` | the directory of the page files, default the installed one |
-| `--bin-dir <directory>` | the directory of the programs to start, default where `osmo-web` itself is |
+| `--web-root <directory>` | the directory of the page files, default the installed one; if that does not exist, the directory `www` beside the `osmo-web` executable, which is where the pages are in the source tree |
+| `--bin-dir <directory>` | the directory of the programs to start, default where `osmo-web` itself is. A program that is not there is looked for in its directory of the source tree (`../<directory>/<program>`), so `osmo-web` started from the built source tree needs no option. |
+| `--radios-file <file>` | the file of the picked radios, default `~/.osmocom/analog/web-radios.json` beside the configuration files of the programs. It is read at the start and written with mode 0600 at each change: `{"saved_at":<seconds since 1970>,"radios":[...]}`. A file of another form is not read and not replaced. |
 
 ## Who may use it
 
@@ -105,9 +106,11 @@ The name `osmo-web` is the bridge itself:
 | `{"op":"stop","child":1}` | stops one that was started |
 | `{"op":"forget","child":1}` | drops an ended one from the list |
 | `{"op":"output","child":1}` | what it has printed |
+| `{"op":"radios"}` | the picked radios and when they were saved (seconds since 1970, 0: never) |
+| `{"op":"radios_save","radios":[{...}]}` | replaces the picked radios (a list of objects, kept as given) and writes the file |
 
 and it tells without being asked: `programs` (when the list changes; a socket that nobody answers
-is not listed), `children`, `output` (new text of a started program), `disconnected` (the
+is not listed), `children`, `radios` (at the connection and when a browser has saved them), `output` (new text of a started program), `disconnected` (the
 connection to a program has ended, with the reason), `refused` (a message that was not carried).
 
 A stream (`{"op":"stream","addr":...}`) is opened by the program as for any client; the bridge

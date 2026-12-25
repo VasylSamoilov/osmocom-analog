@@ -12,12 +12,15 @@
 #include <sys/wait.h>
 #include "child.h"
 
-static const char *const programs[] = {
-	"osmo-sdr-list", "osmo-sdr-backend", "recalibrate",
-	"pocsag", "flexpager", "golay", "ermes", "mobitex", "osmoradio",
-	"nmt", "amps", "tacs", "jtacs", "cnetz", "bnetz", "anetz", "radiocom2000", "imts",
-	"mpt1327", "eurosignal", "selcall",
-	NULL
+/* The programs the bridge may start, each with its directory in the source tree */
+static const char *const programs[][2] = {
+	{ "osmo-sdr-list", "osmoweb" }, { "osmo-sdr-backend", "sdrbackend" }, { "recalibrate", "recalibrate" },
+	{ "pocsag", "pocsag" }, { "flexpager", "flex" }, { "golay", "golay" }, { "ermes", "ermes" },
+	{ "mobitex", "mobitex" }, { "osmoradio", "radio" },
+	{ "nmt", "nmt" }, { "amps", "amps" }, { "tacs", "amps" }, { "jtacs", "amps" }, { "cnetz", "cnetz" },
+	{ "bnetz", "bnetz" }, { "anetz", "anetz" }, { "radiocom2000", "r2000" }, { "imts", "imts" },
+	{ "mpt1327", "mpt1327" }, { "eurosignal", "eurosignal" }, { "selcall", "selcall" },
+	{ NULL, NULL }
 };
 
 static child_t children[CHILD_MAX];
@@ -27,10 +30,32 @@ int child_program_known(const char *program)
 {
 	int i;
 
-	for (i = 0; programs[i]; i++) {
-		if (!strcmp(programs[i], program))
+	for (i = 0; programs[i][0]; i++) {
+		if (!strcmp(programs[i][0], program))
 			return 1;
 	}
+	return 0;
+}
+
+/* The file of a program: in the directory of the programs, or, when it is not there, in the
+ * program's own directory beside it, as the source tree has them. 0 or -ENOENT */
+static int program_path(char *path, size_t size, const char *dir, const char *program)
+{
+	int i, n;
+
+	n = snprintf(path, size, "%s/%s", dir, program);
+	if (n < 0 || (size_t)n >= size)
+		return -ENOENT;
+	if (access(path, X_OK) == 0)
+		return 0;
+	for (i = 0; programs[i][0]; i++) {
+		if (strcmp(programs[i][0], program))
+			continue;
+		n = snprintf(path, size, "%s/../%s/%s", dir, programs[i][1], program);
+		if (n > 0 && (size_t)n < size && access(path, X_OK) == 0)
+			return 0;
+	}
+	snprintf(path, size, "%s/%s", dir, program);
 	return 0;
 }
 
@@ -101,13 +126,12 @@ child_t *child_start(const char *dir, const char *program, const char *const *ar
 {
 	char path[512];
 	child_t *child = NULL;
-	int fds[2], i, n;
+	int fds[2], i;
 
 	*error = -ENOENT;
 	if (!child_program_known(program))
 		return NULL;
-	n = snprintf(path, sizeof(path), "%s/%s", dir, program);
-	if (n < 0 || (size_t)n >= sizeof(path))
+	if (program_path(path, sizeof(path), dir, program) < 0)
 		return NULL;
 	*error = -ENFILE;
 	for (i = 0; i < CHILD_MAX && !child; i++) {

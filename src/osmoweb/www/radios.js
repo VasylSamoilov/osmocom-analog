@@ -1,4 +1,4 @@
-/* Page 1, Radios: the devices that are found, the radios picked and their settings */
+/* Page 1, Radios: the devices that are found, the radios picked, their limits and settings */
 'use strict';
 
 const DRIVERS = {
@@ -8,16 +8,32 @@ const DRIVERS = {
 	file: 'IQ file',
 };
 
-/* The radios the user has picked: { id, name, driver, args, rxfile, txfile, rate, rxgain, txgain, rxant, txant, ppm, more } */
+/* The radios the user has picked, kept by the bridge in its file:
+ * { id, name, driver, args, rxfile, txfile, rate, rxgain, txgain, rxant, txant, ppm, more,
+ *   limits: { at, rx, tx, clock_sources } } with rx and tx as osmo-sdr-list --probe gives them */
 const Radios = {
-	list: load('radios', []),
+	list: [],
+	loaded: false,		/* the bridge has told its list */
+	version: 0,		/* counts the lists that came from the bridge and differ from this one */
 	found: null,		/* devices of the last search, null: none yet */
 	finding: 0,		/* the child that searches now */
+	probing: {},		/* child number -> id of the radio whose limits it reads */
+	notes: {},		/* id of a radio -> what the last reading of its limits said */
 	message: '',
 };
 
+/* The list of the bridge, at the start and when another browser has changed it */
+App.bridgeEvents.radios = m => {
+	if (Radios.loaded && JSON.stringify(m.radios) === JSON.stringify(Radios.list)) return;
+	Radios.list = m.radios;
+	Radios.loaded = true;
+	Radios.version++;
+};
+
 function saveRadios() {
-	save('radios', Radios.list);
+	request(BRIDGE, { op: 'radios_save', radios: Radios.list }).then(a => {
+		Radios.message = a.ok ? '' : 'The radios are not kept: ' + (a.reason || a.error);
+	});
 	changed();
 }
 
@@ -66,15 +82,27 @@ function addRadio(driver, args, name) {
 	saveRadios();
 }
 
+/* The socket that a program names with --sdr-backend to take its samples from this shared receiver */
+function backendSocket(prog) {
+	return valueOf(prog, 'client', 'socket') || '@osmocom-sdr-backend';
+}
+
+/* The line of JSON that osmo-sdr-list has written last, parsed, or null */
+function listOutput(text, member) {
+	const line = plain(text || '').split('\n').reverse().find(l => l.startsWith('{"' + member + '"'));
+
+	try { return JSON.parse(line); } catch (e) { return null; }
+}
+
 /* The search has ended: its last line of JSON is the list */
 function takeFound(child) {
 	request(BRIDGE, { op: 'output', child: child.child }).then(a => {
-		const line = plain(a.text || '').split('\n').reverse().find(l => l.startsWith('{"devices"'));
+		const out = listOutput(a.text, 'devices');
 
-		try {
-			Radios.found = JSON.parse(line).devices;
-			Radios.message = Radios.found.length ? '' : 'No device found.';
-		} catch (e) {
+		if (out) {
+			Radios.found = out.devices;
+			Radios.message = out.devices.length ? '' : 'No device found.';
+		} else {
 			Radios.found = [];
 			Radios.message = 'The search has failed: ' + (child.code === 127 ? 'osmo-sdr-list is not installed.' : 'exit code ' + child.code);
 		}
@@ -83,17 +111,61 @@ function takeFound(child) {
 	});
 }
 
+/* A reading of limits has ended: they go into the radio, or the note says why not */
+function takeProbe(child, id) {
+	request(BRIDGE, { op: 'output', child: child.child }).then(a => {
+		const out = listOutput(a.text, 'probe');
+		const r = Radios.list.find(x => x.id === id);
+		const last = plain(a.text || '').trim().split('\n').pop();
+
+		if (r && out) {
+			r.limits = { at: Math.floor(Date.now() / 1000), rx: out.probe.rx, tx: out.probe.tx, clock_sources: out.probe.clock_sources };
+			for (const [side, gain, ant] of [['rx', 'rxgain', 'rxant'], ['tx', 'txgain', 'txant']]) {
+				const l = r.limits[side];
+				if (!l) continue;
+				if (r[gain] !== '' && l.gain_min != null && isFinite(Number(r[gain]))) r[gain] = String(Math.min(l.gain_max, Math.max(l.gain_min, Number(r[gain]))));
+			}
+			Radios.notes[id] = '';
+			Radios.version++;
+			saveRadios();
+		} else if (r) {
+			Radios.notes[id] = 'Not read: ' + (child.code === 127 ? 'osmo-sdr-list is not installed.' : (last || 'exit code ' + child.code));
+		}
+		request(BRIDGE, { op: 'forget', child: child.child });
+		changed();
+	});
+}
+
+/* What is known of one direction of a radio, in words */
+function limitsText(name, l) {
+	if (!l) return name + ': none';
+	const parts = [];
+	if (l.gain_min != null) parts.push('gain ' + l.gain_min + ' to ' + l.gain_max + ' dB');
+	if (l.antennas.length) parts.push('antennas ' + l.antennas.join(', '));
+	if (l.rates.length) parts.push('rates ' + l.rates.map(r => r[0] === r[1] ? r[0] : r[0] + ' to ' + r[1]).join(', ') + ' S/s');
+	return name + ': ' + (parts.join('; ') || 'nothing told');
+}
+
 App.pages.radios = (() => {
-	let found, picked, filter, message, findButton;
-	const inputs = {};
+	let found, picked, filter, only, message, findButton, version;
+	let inputs = {};
 
 	function find() {
-		const args = filter.value.trim() ? ['--args', filter.value.trim()] : [];
+		const args = (only.value ? ['--driver', only.value] : []).concat(filter.value.trim() ? ['--args', filter.value.trim()] : []);
 
 		Radios.message = 'Searching ...';
 		startProgram('osmo-sdr-list', args).then(a => {
 			if (a.ok) Radios.finding = a.started.child;
 			else Radios.message = a.reason || a.error;
+		});
+	}
+
+	function probe(r) {
+		Radios.notes[r.id] = 'Reading ...';
+		startProgram('osmo-sdr-list', ['--probe', r.driver, r.args || '']).then(a => {
+			if (a.ok) Radios.probing[a.started.child] = r.id;
+			else Radios.notes[r.id] = 'Not read: ' + (a.reason || a.error);
+			changed();
 		});
 	}
 
@@ -106,6 +178,69 @@ App.pages.radios = (() => {
 		return inputs[k];
 	}
 
+	/* A gain within the limits that were read: a number that stays in its range */
+	function gainField(r, key, side) {
+		const k = r.id + '.' + key;
+		const l = r.limits ? r.limits[side] : undefined;
+
+		if (l === undefined || (l && l.gain_min == null)) return field(r, key);
+		if (!inputs[k]) {
+			if (!l) {
+				inputs[k] = el('input', { type: 'text', class: 'narrow', disabled: true, placeholder: 'none' });
+				return inputs[k];
+			}
+			inputs[k] = el('input', { type: 'number', class: 'narrow', min: l.gain_min, max: l.gain_max, step: l.gain_step || 'any',
+				placeholder: l.gain_min + ' to ' + l.gain_max, title: l.gain_min + ' to ' + l.gain_max + ' dB',
+				onchange: () => {
+					const i = inputs[k];
+					if (i.value !== '') i.value = String(Math.min(l.gain_max, Math.max(l.gain_min, Number(i.value))));
+					r[key] = i.value;
+					saveRadios();
+				} });
+			inputs[k].value = r[key] || '';
+		}
+		return inputs[k];
+	}
+
+	/* An antenna out of those that were read: a list, the first entry leaves the choice to the device */
+	function antennaField(r, key, side) {
+		const k = r.id + '.' + key;
+		const l = r.limits ? r.limits[side] : undefined;
+
+		if (l === undefined || (l && !l.antennas.length)) return field(r, key);
+		if (!inputs[k]) {
+			if (!l) {
+				inputs[k] = el('input', { type: 'text', class: 'narrow', disabled: true, placeholder: 'none' });
+				return inputs[k];
+			}
+			const names = l.antennas.includes(r[key]) || !r[key] ? l.antennas : l.antennas.concat([r[key]]);
+			inputs[k] = el('select', { onchange: () => { r[key] = inputs[k].value; saveRadios(); } },
+				el('option', { value: '' }, 'device\'s choice'),
+				names.map(n => el('option', { value: n }, l.antennas.includes(n) ? n : n + ' (not on the device)')));
+			inputs[k].value = r[key] || '';
+		}
+		return inputs[k];
+	}
+
+	function limitsCell(r) {
+		const k = r.id + '.limits';
+		if (!inputs[k]) {
+			const button = el('button', { onclick: () => probe(r) }, 'Read the radio\'s limits');
+			const note = el('div', { class: 'help' });
+			inputs[k] = el('div', { class: 'limits' }, button, note);
+			inputs[k].button = button;
+			inputs[k].note = note;
+		}
+		const busy = Object.values(Radios.probing).includes(r.id);
+		const l = r.limits;
+		inputs[k].button.disabled = busy || !App.connected;
+		setText(inputs[k].note, Radios.notes[r.id] || (l
+			? 'Read ' + when(l.at) + '. ' + limitsText('Receive', l.rx) + '. ' + limitsText('Transmit', l.tx) + '.'
+				+ (l.clock_sources.length ? ' Clock sources: ' + l.clock_sources.join(', ') + '.' : '')
+			: 'Not read yet: gains and antennas are free text.'));
+		return inputs[k];
+	}
+
 	function pickedCells(r) {
 		const k = r.id + '.remove';
 		if (!inputs[k]) inputs[k] = el('button', { onclick: () => { Radios.list = Radios.list.filter(x => x !== r); saveRadios(); } }, 'Remove');
@@ -114,8 +249,9 @@ App.pages.radios = (() => {
 				? el('div', { class: 'row' }, el('label', {}, 'receive from', field(r, 'rxfile', '')), el('label', {}, 'send to', field(r, 'txfile', '')))
 				: field(r, 'args', '');
 		}
-		return [field(r, 'name', ''), DRIVERS[r.driver], inputs[r.id + '.device'], field(r, 'rate'), field(r, 'rxgain'), field(r, 'txgain'),
-			field(r, 'rxant'), field(r, 'txant'), field(r, 'ppm'), field(r, 'more', ''), inputs[k]];
+		return [field(r, 'name', ''), DRIVERS[r.driver], inputs[r.id + '.device'], field(r, 'rate'),
+			gainField(r, 'rxgain', 'rx'), gainField(r, 'txgain', 'tx'), antennaField(r, 'rxant', 'rx'), antennaField(r, 'txant', 'tx'),
+			field(r, 'ppm'), field(r, 'more', ''), r.driver === 'file' ? '' : limitsCell(r), inputs[k]];
 	}
 
 	return {
@@ -123,22 +259,25 @@ App.pages.radios = (() => {
 			const driver = el('select', {}, Object.entries(DRIVERS).map(([k, v]) => el('option', { value: k }, v)));
 			const args = el('input', { type: 'text', placeholder: 'device arguments, may stay empty' });
 
-			filter = el('input', { type: 'text', placeholder: 'all drivers' });
+			inputs = {};
+			version = Radios.version;
+			only = el('select', {}, el('option', { value: '' }, 'all drivers'), ['uhd', 'soapy', 'rtl'].map(d => el('option', { value: d }, DRIVERS[d])));
+			filter = el('input', { type: 'text', placeholder: 'all devices' });
 			findButton = el('button', { class: 'primary', onclick: find }, 'Find devices');
 			message = el('span', { class: 'state' });
-			found = keyedTable(['Device', 'Arguments', '']);
-			picked = keyedTable(['Name', 'Driver', 'Device arguments / files', 'Rate (S/s)', 'RX gain (dB)', 'TX gain (dB)', 'RX antenna', 'TX antenna', 'ppm', 'More options', '']);
+			found = keyedTable(['Device', 'Driver', 'Arguments', '']);
+			picked = keyedTable(['Name', 'Driver', 'Device arguments / files', 'Rate (S/s)', 'RX gain (dB)', 'TX gain (dB)', 'RX antenna', 'TX antenna', 'ppm', 'More options', 'Limits', '']);
 			main.append(
 				el('p', { class: 'steps' }, 'Pick the radios here, check them on page 2, then choose on page 3 what runs on them.'),
 				el('h2', {}, 'Devices found'),
-				el('div', { class: 'row' }, el('label', {}, 'Only (SoapySDR arguments, e.g. driver=rtlsdr)', filter), findButton, message),
-				el('p', { class: 'help' }, 'The search asks SoapySDR and opens no device. A UHD device, an RTL-SDR on its own driver and an IQ file are added by hand below.'),
+				el('div', { class: 'row' }, el('label', {}, 'Search with', only), el('label', {}, 'Only (the driver\'s arguments, e.g. driver=rtlsdr or serial=...)', filter), findButton, message),
+				el('p', { class: 'help' }, 'The search asks each driver for its list and opens no device. An IQ file, or a device the search does not find, is added by hand below.'),
 				found.node,
 				el('h2', {}, 'Add by hand'),
 				el('div', { class: 'row' }, el('label', {}, 'Driver', driver), el('label', {}, 'Arguments', args),
 					el('button', { onclick: () => { addRadio(driver.value, args.value); args.value = ''; } }, 'Add')),
 				el('h2', {}, 'Radios picked'),
-				el('p', { class: 'help' }, 'An empty field leaves the choice to the device and the program. Gain range and antennas of a radio are known once a program runs on it: see page 2.'),
+				el('p', { class: 'help' }, 'An empty field leaves the choice to the device and the program. "Read the radio\'s limits" opens the radio for a moment (no program may use it meanwhile) and then offers its gain range and antennas here. The radios are kept in a file of the bridge.'),
 				picked.node);
 		},
 		update() {
@@ -148,14 +287,24 @@ App.pages.radios = (() => {
 				Radios.finding = 0;
 				takeFound(child);
 			}
+			for (const [number, id] of Object.entries(Radios.probing)) {
+				const c = App.children.find(x => String(x.child) === number);
+				if (c && c.state !== 'ended') continue;
+				delete Radios.probing[number];
+				if (c) takeProbe(c, id);
+			}
+			if (version !== Radios.version) {
+				version = Radios.version;
+				inputs = {};
+			}
 			findButton.disabled = !!Radios.finding || !App.connected;
 			setText(message, Radios.message);
 			const devices = Radios.found || [];
 			found.update(devices.map((d, i) => String(i)), key => {
 				const d = devices[Number(key)];
-				if (!inputs['found.' + key + d.args])
-					inputs['found.' + key + d.args] = el('button', { onclick: () => addRadio('soapy', d.args, d.label) }, 'Add');
-				return [d.label, d.args, inputs['found.' + key + d.args]];
+				const k = 'found.' + key + d.driver + d.args;
+				if (!inputs[k]) inputs[k] = el('button', { onclick: () => addRadio(d.driver, d.args, d.label) }, 'Add');
+				return [d.label, DRIVERS[d.driver] || d.driver, d.args, inputs[k]];
 			});
 			picked.update(Radios.list.map(r => String(r.id)), key => pickedCells(Radios.list.find(r => String(r.id) === key)));
 		},

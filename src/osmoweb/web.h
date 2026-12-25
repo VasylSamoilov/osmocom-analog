@@ -61,6 +61,7 @@ typedef struct web_config {
 	char	dir[400];		/* of the control sockets */
 	char	web_root[400];		/* of the page files */
 	char	bin_dir[400];		/* of the programs to start */
+	char	radios_file[400];	/* of the picked radios */
 	char	token[HTTP_TOKEN_MAX];
 } web_config_t;
 

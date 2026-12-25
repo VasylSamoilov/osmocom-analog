@@ -19,7 +19,8 @@ noinst_HEADERS = \
 	http.h \
 	ws.h \
 	sha1.h \
-	sdr_form.h
+	sdr_form.h \
+	store.h
 
 osmo_web_SOURCES = \
 	main.c \
@@ -27,7 +28,8 @@ osmo_web_SOURCES = \
 	client.c \
 	upstream.c \
 	bridge.c \
-	child.c
+	child.c \
+	store.c
 
 osmo_web_LDADD = \
 	libosmoweb.a \

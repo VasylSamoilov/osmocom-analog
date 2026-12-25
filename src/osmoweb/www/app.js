@@ -15,6 +15,7 @@ const App = {
 	waiting: {},		/* "<name> <id>" -> function for the answer */
 	nextId: 1,
 	pages: {},		/* name -> { show(main), update(), hide() } */
+	bridgeEvents: {},	/* name of an event of the bridge -> function of a page for it */
 	current: null,
 	dirty: false,
 };
@@ -187,6 +188,8 @@ function takeBridge(m) {
 	} else if (m.event === 'disconnected') {
 		delete App.programs[m.program];
 		if (App.names.includes(m.program)) addProgram(m.program);
+	} else if (App.bridgeEvents[m.event]) {
+		App.bridgeEvents[m.event](m);
 	} else if (m.event === 'stream') {
 		const i = App.streamWaiters.findIndex(w => w.program === m.program && w.addr === m.addr);
 		if (i >= 0) {

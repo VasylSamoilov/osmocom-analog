@@ -8,10 +8,11 @@
 #include <dirent.h>
 #include "../libcontrol/json.h"
 #include "child.h"
+#include "store.h"
 #include "web.h"
 
 #define PROGRAMS_MAX	64
-#define NODES_MAX	256
+#define NODES_MAX	4096
 
 static char *programs_told;	/* the list of programs as the browsers know it */
 
@@ -169,10 +170,63 @@ static void tell_programs(web_client_t *client)
 	json_free(&out);
 }
 
+/* The picked radios as the members "radios" and "saved_at" */
+static void write_radios(json_out_t *out)
+{
+	static json_node_t nodes[NODES_MAX];
+	char *text = strdup(web_store_radios());
+
+	if (text && json_parse(nodes, NODES_MAX, text) >= 0 && nodes[0].type == JSON_ARRAY) {
+		json_copy(out, "radios", &nodes[0]);
+	} else {
+		json_open(out, "radios", '[');
+		json_close(out, ']');
+	}
+	json_integer(out, "saved_at", web_store_saved_at());
+	free(text);
+}
+
+/* An event with the picked radios, to one browser or to all */
+static void tell_radios(web_client_t *client)
+{
+	json_out_t out = { 0 };
+
+	json_open(&out, NULL, '{');
+	json_string(&out, "event", "radios");
+	write_radios(&out);
+	answer_send(client, &out);
+}
+
 void web_bridge_hello(web_client_t *client)
 {
 	tell_programs(client);
 	tell_children(client);
+	tell_radios(client);
+}
+
+/* radios_save: {"radios":[{...}...]} */
+static void request_radios_save(web_client_t *client, const json_node_t *request)
+{
+	const json_node_t *radios = json_get(request, "radios"), *radio;
+	json_out_t out = { 0 };
+	int rc;
+
+	for (radio = (radios && radios->type == JSON_ARRAY) ? radios->child : NULL; radio && radio->type == JSON_OBJECT; radio = radio->next)
+		;
+	if (!radios || radios->type != JSON_ARRAY || radio) {
+		refuse(client, request, "EINVAL", "radios_save needs a list radios of objects");
+		return;
+	}
+	rc = web_store_save(radios);
+	if (rc < 0) {
+		refuse(client, request, (rc == -EEXIST) ? "EEXIST" : (rc == -E2BIG) ? "E2BIG" : "EIO",
+			(rc == -EEXIST) ? "the file of the radios is not one the bridge wrote; it is left as it is" : strerror(-rc));
+		return;
+	}
+	answer_open(&out, request, 1);
+	json_integer(&out, "saved_at", web_store_saved_at());
+	answer_send(client, &out);
+	tell_radios(NULL);
 }
 
 /* start: {"program":<name>,"args":[<text>...]} */
@@ -269,12 +323,18 @@ void web_bridge_request(web_client_t *client, char *json)
 		answer_open(&out, &nodes[0], 1);
 		write_children(&out);
 		answer_send(client, &out);
+	} else if (op && !strcmp(op, "radios")) {
+		answer_open(&out, &nodes[0], 1);
+		write_radios(&out);
+		answer_send(client, &out);
+	} else if (op && !strcmp(op, "radios_save")) {
+		request_radios_save(client, &nodes[0]);
 	} else if (op && !strcmp(op, "start")) {
 		request_start(client, &nodes[0]);
 	} else if (op && (!strcmp(op, "stop") || !strcmp(op, "forget") || !strcmp(op, "output"))) {
 		request_on_child(client, &nodes[0], op);
 	} else {
-		refuse(client, &nodes[0], "ENOTSUP", "op: programs, children, start, stop, forget or output");
+		refuse(client, &nodes[0], "ENOTSUP", "op: programs, children, radios, radios_save, start, stop, forget or output");
 	}
 }
 

@@ -21,12 +21,14 @@
 #include <arpa/inet.h>
 #include "../libcontrol/private.h"
 #include "child.h"
+#include "store.h"
 #include "web.h"
 
 #ifndef WEB_ROOT
 #define WEB_ROOT	"/usr/local/share/osmocom-analog/www"
 #endif
 #define TOKEN_FILE	"web.token"
+#define RADIOS_FILE	".osmocom/analog/web-radios.json"	/* below the home directory */
 #define TOKEN_BYTES	32
 #define FDS_MAX		(1 + WEB_CLIENT_MAX * (1 + WEB_UPSTREAM_MAX) + CHILD_MAX)
 
@@ -54,9 +56,14 @@ static void print_help(const char *name)
 	printf("    --dir <directory>\n");
 	printf("        Directory of the control sockets (default = %s)\n", CONTROL_PRIVATE_DIR);
 	printf("    --web-root <directory>\n");
-	printf("        Directory of the page files (default = %s)\n", WEB_ROOT);
+	printf("        Directory of the page files (default = %s, or\n", WEB_ROOT);
+	printf("        the directory www beside %s when that one is missing, as in the\n", name);
+	printf("        source tree)\n");
 	printf("    --bin-dir <directory>\n");
 	printf("        Directory of the programs to start (default = where %s is)\n", name);
+	printf("    --radios-file <file>\n");
+	printf("        File that keeps the radios picked on the pages (default =\n");
+	printf("        ~/%s). It is written with mode 0600.\n", RADIOS_FILE);
 }
 
 /* The text of an option's parameter into a field of the configuration. 0 or -1 */
@@ -98,6 +105,8 @@ static int handle_options(int argc, char *argv[])
 			rc = take_text(web_config.web_root, sizeof(web_config.web_root), value);
 		} else if (!strcmp(argv[i], "--bin-dir")) {
 			rc = take_text(web_config.bin_dir, sizeof(web_config.bin_dir), value);
+		} else if (!strcmp(argv[i], "--radios-file")) {
+			rc = take_text(web_config.radios_file, sizeof(web_config.radios_file), value);
 		} else {
 			rc = -1;
 		}
@@ -111,25 +120,29 @@ static int handle_options(int argc, char *argv[])
 /* The directories that no option has named */
 static int default_directories(void)
 {
-	char exe[400], *slash;
+	char exe[380] = "", *slash;
+	const char *home = getenv("HOME");
+	struct stat st;
 	ssize_t n;
 
 	if (!web_config.dir[0] && control_private_path(web_config.dir, sizeof(web_config.dir), NULL) < 0) {
 		fprintf(stderr, "No directory of the control sockets, give --dir.\n");
 		return -1;
 	}
-	if (!web_config.web_root[0])
+	n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+	exe[n > 0 ? n : 0] = '\0';
+	slash = strrchr(exe, '/');
+	if (slash)
+		*slash = '\0';
+	if (!web_config.web_root[0]) {
 		strcpy(web_config.web_root, WEB_ROOT);
-	if (!web_config.bin_dir[0]) {
-		n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
-		if (n > 0) {
-			exe[n] = '\0';
-			slash = strrchr(exe, '/');
-			if (slash)
-				*slash = '\0';
-			strcpy(web_config.bin_dir, exe);
-		}
+		if (stat(WEB_ROOT, &st) < 0 && exe[0])
+			snprintf(web_config.web_root, sizeof(web_config.web_root), "%s/www", exe);
 	}
+	if (!web_config.bin_dir[0])
+		strcpy(web_config.bin_dir, exe);
+	if (!web_config.radios_file[0] && home && (size_t)snprintf(web_config.radios_file, sizeof(web_config.radios_file), "%s/%s", home, RADIOS_FILE) >= sizeof(web_config.radios_file))
+		web_config.radios_file[0] = '\0';
 	return 0;
 }
 
@@ -350,6 +363,8 @@ int main(int argc, char *argv[])
 		return rc > 0 ? 0 : 2;
 	if (default_directories() < 0 || read_token() < 0)
 		return 2;
+	if (web_config.radios_file[0] && web_store_load(web_config.radios_file) < 0)
+		fprintf(stderr, "The file of the radios '%s' is not read; it is left as it is and the picked radios are not kept.\n", web_config.radios_file);
 	signal(SIGPIPE, SIG_IGN);
 	sigaction(SIGINT, &act, NULL);
 	sigaction(SIGTERM, &act, NULL);
@@ -359,7 +374,8 @@ int main(int argc, char *argv[])
 		return 2;
 	ipv6 = strchr(listen_address, ':') != NULL;
 	printf("Open http://%s%s%s:%s/?token=%s\n", ipv6 ? "[" : "", listen_address, ipv6 ? "]" : "", listen_port, web_config.token);
-	printf("Control sockets in %s, pages in %s, programs in %s\n", web_config.dir, web_config.web_root, web_config.bin_dir);
+	printf("Control sockets in %s, pages in %s, programs in %s, radios in %s\n", web_config.dir, web_config.web_root, web_config.bin_dir,
+		web_config.radios_file[0] ? web_config.radios_file : "no file");
 	fflush(stdout);
 	main_loop(listen_fd);
 	for (i = 0; i < WEB_CLIENT_MAX; i++) {
