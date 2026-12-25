@@ -920,19 +920,14 @@ static void event_open(client_t *client, const char *event, const char *addr)
 {
 	json_out_t *out = event_out(client);
 	struct timespec t;
-	struct tm tm;
-	char text[48];
 
 	clock_gettime(CLOCK_REALTIME, &t);
-	gmtime_r(&t.tv_sec, &tm);
-	snprintf(text, sizeof(text), "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
-		 tm.tm_hour, tm.tm_min, tm.tm_sec, (int)(t.tv_nsec / 1000000));
 	json_open(out, NULL, '{');
 	json_string(out, "event", event);
 	if (addr)
 		json_string(out, "addr", addr);
 	json_integer(out, "seq", ++client->events);
-	json_string(out, "t", text);
+	json_number(out, "t", (double)t.tv_sec + (double)(t.tv_nsec / 1000000) / 1000.0);	/* seconds since 1970, to the ms */
 }
 
 static void event_end(client_t *client)

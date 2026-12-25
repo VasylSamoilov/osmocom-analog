@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <dirent.h>
 #include <getopt.h>
+#include <math.h>
 #include <signal.h>
 #include <time.h>
 #include <unistd.h>
@@ -245,6 +246,23 @@ static const char *text_of(const json_node_t *object, const char *key)
 	return (n && n->text) ? n->text : "";
 }
 
+/* A moment (seconds since 1970) as local date and time with ms; "-" if it is no number */
+static const char *moment_text(const char *seconds)
+{
+	static char text[40];
+	char *end;
+	double t = strtod(seconds, &end);
+	time_t s = (time_t)floor(t);
+	struct tm tm;
+	size_t n;
+
+	if (end == seconds || *end || !isfinite(t) || !localtime_r(&s, &tm))
+		return "-";
+	n = strftime(text, sizeof(text), "%Y-%m-%d %H:%M:%S", &tm);
+	snprintf(text + n, sizeof(text) - n, ".%03d", (int)((t - floor(t)) * 1000.0 + 0.5) % 1000);
+	return text;
+}
+
 /* Over TCP the first request carries the secret. 0, or -errno with a message printed */
 static int send_secret(void)
 {
@@ -416,7 +434,7 @@ static int watch(void)
 			if (!strcmp(text_of(n, "event"), "synced")) {
 				printf("--\n");
 			} else {
-				printf("%s  %s", text_of(n, "t"), text_of(n, "addr"));
+				printf("%s  %s", moment_text(text_of(n, "t")), text_of(n, "addr"));
 				if (json_get(n, "value")) {
 					printf(" = ");
 					print_value(json_get(n, "value"));

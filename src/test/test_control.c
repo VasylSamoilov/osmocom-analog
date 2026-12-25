@@ -415,7 +415,9 @@ static void test_operations(int fd)
 
 static void test_subscription(int fd)
 {
-	const char *got;
+	const char *got, *stamp;
+	char *end = NULL;
+	double at;
 	int reads;
 
 	reads = status_reads;
@@ -444,6 +446,10 @@ static void test_subscription(int fd)
 	got = take(fd);
 	check(count(got, "\n") == 2 && strstr(got, "{\"event\":\"happened\",\"addr\":\"sdr/rx.heard\",\"seq\":") == got
 	      && strstr(got, "\"values\":{\"ric\":1234,\"text\":\"a \\\"b\\\"\"}}") && strstr(got, "\"sdr/rx.full\"") && strstr(got, "\"values\":{}}"), "what happens is told once");
+	stamp = strstr(got, "\"t\":");
+	at = stamp ? strtod(stamp + 4, &end) : 0.0;
+	check(stamp && end > stamp + 4 && (*end == ',' || *end == '}') && fabs(at - (double)time(NULL)) < 5.0,
+	      "the time of an event is a number of seconds since 1970");
 	control_remove(&rx);
 	control_event(&rx, "heard", &(heard_t){ 1234, "" });
 	poll_control(12);

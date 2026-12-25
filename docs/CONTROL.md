@@ -331,9 +331,10 @@ whole snapshot; changes that the earlier subscriptions still had to tell come be
 
 After `subscribe` every value comes as an event `snapshot`, then `synced`, then `changed` for each
 value that has changed, at most once per `every`. Events have a number `seq` that counts up for the
-connection, and the time in UTC:
+connection, and the time `t` when the line was written: seconds since 1970 (UTC) as a number, to the
+ms. `osmo-ctl watch` shows it as local date and time, with `-j` as it came:
 
-    {"event":"changed","addr":"sdr/rx.overflows","seq":80,"t":"2026-12-24T02:10:03.120Z","value":1}
+    {"event":"changed","addr":"sdr/rx.overflows","seq":80,"t":1798078203.12,"value":1}
 
 A moment is a value of the type `time`: seconds since 1970 (UTC) as a number, with a fraction where
 the program knows it, `null` when it is not known. A value that counts time, the position in a file
@@ -349,13 +350,13 @@ component that is gone, at the moment it goes; changes of it that were not told 
 A component that goes right after it came still has both lines. A subscription to one value has no
 `added`, its value comes as `changed`.
 
-    {"event":"added","addr":"pocsag/queue/1","seq":41,"t":"2026-12-24T02:10:03.500Z","values":{"address":"1234567B","type":"alpha","state":"waiting","sent":0,"repeat":1,"due":0,"waiting":0.002}}
-    {"event":"removed","addr":"pocsag/queue/1","seq":44,"t":"2026-12-24T02:10:04.900Z"}
+    {"event":"added","addr":"pocsag/queue/1","seq":41,"t":1798078203.5,"values":{"address":"1234567B","type":"alpha","state":"waiting","sent":0,"repeat":1,"due":0,"waiting":0.002}}
+    {"event":"removed","addr":"pocsag/queue/1","seq":44,"t":1798078204.9}
 
 What happens at one moment, a message received, is told once, at once, as `happened`; `list` shows the
 `events` of a component:
 
-    {"event":"happened","addr":"nmt/sms.received","seq":81,"t":"2026-12-24T02:10:04.310Z","values":{"from":"5123456","to":"555","text":"Hello"}}
+    {"event":"happened","addr":"nmt/sms.received","seq":81,"t":1798078204.31,"values":{"from":"5123456","to":"555","text":"Hello"}}
 
 ### Streams
 
