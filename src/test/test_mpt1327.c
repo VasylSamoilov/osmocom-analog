@@ -341,6 +341,19 @@ static void test_bands(void)
 	check(near(mpt1327_channel2freq(band, 10, 0), 460250000.0) && mpt1327_channel2freq(band, 9, 0) == 0.0 && mpt1327_channel2freq(band, 21, 0) == 0.0, "own band, 25 kHz and range");
 }
 
+static void test_system_codes(void)
+{
+	static const uint16_t forbidden[12] = { 0x152e, 0x17c4, 0x189a, 0x1a71, 0x22d8, 0x3135, 0x4e26, 0x55eb, 0x5bc1, 0x626b, 0x6a57, 0x7c4d };
+	int sys, i, num = 0, listed = 0;
+
+	begin("system identity codes");
+	for (sys = 0; sys < 0x8000; sys++)
+		num += !mpt1327_sys_valid(sys);
+	for (i = 0; i < 12; i++)
+		listed += !mpt1327_sys_valid(forbidden[i]);
+	check(num == 12 && listed == 12, "the 12 codes with the synchronisation sequence in the system codeword are refused (5.1.1)");
+}
+
 static void test_registration(void)
 {
 	begin("registration");
@@ -448,9 +461,9 @@ static void test_other_prefix(void)
 
 static void test_exchange(void)
 {
-	begin("radio 5/100 calls extension 42 and cancels");
+	begin("radio 5/100 calls extension 1042 and cancels");
 	radio(MPT_RQS, 5, 42, 100, MPT_EXT, 1);
-	check(setups == 1 && !strcmp(last_dialing, "42"), "the call is given to the network");
+	check(setups == 1 && !strcmp(last_dialing, "1042"), "the call is given to the network with the dialled number (MPT 1347 8.2)");
 	radio(MPT_RQX, 5, IDENT_PABXI, 100, MPT_RSVD, 0);
 	run(20);
 	check(found(MPT_ACK, 5, IDENT_PABXI, 100, MPT_QUAL, 1), "the cancel is acknowledged (9.1.1.8)");
@@ -471,6 +484,11 @@ static void test_exchange(void)
 	radio(MPT_RQS, 5, 42, 100, MPT_EXT, 1);
 	run(10);
 	check(found(MPT_ACKX, 5, IDENT_PABXI, 100, MPT_QUAL, 1), "the call is refused with the gateway's ident (5.5.2.1)");
+
+	begin("extension number above 7999");
+	radio(MPT_RQS, 5, 8000, 100, MPT_EXT, 1);
+	run(10);
+	check(setups == 0 && found(MPT_ACKX, 5, IDENT_PABXI, 100, MPT_QUAL, 0), "the call is refused (MPT 1347 8.2)");
 
 	begin("a cancel without a call");
 	radio(MPT_RQX, 5, 200, 100, MPT_RSVD, 0);
@@ -496,6 +514,22 @@ static void test_exchange(void)
 		check(setups == 1, "the call is given to the network");
 		check(!strcmp(last_dialing, "1234567891234"), "the number is given as dialled (5.6.1.2.2)");
 		check(find(MPT_GTC, 5, IDENT_PSTNGI, 100) != NULL, "the caller is sent to the channel for its call (5.4)");
+
+		begin("the numbers for the network are set by options");
+		check(mpt1327_set_numbers(0, "0") == 0 && mpt1327_set_numbers(10000, "") < 0 && mpt1327_set_numbers(0, "0a") < 0, "wrong values are refused");
+		radio(MPT_RQS, 5, 42, 101, MPT_EXT, 1);
+		check(setups == 1 && !strcmp(last_dialing, "42"), "offset 0: the extension number is given as received");
+		begin("a number sent in full, with a prefix set");
+		radio(MPT_RQS, 5, IDENT_PSTNGI, 102, MPT_FLAG1, 0);
+		run(4);
+		codeword = message(MPT_SAMIS, 0, 0, 0);
+		codeword.params[MPT_DESC] = 1;
+		codeword.params[MPT_PARAMETERS1] = 0x12345;
+		codeword.params[MPT_PARAMETERS2] = 0xffff;
+		receive(cc, codeword);
+		run(20);
+		check(setups == 1 && !strcmp(last_dialing, "012345"), "the prefix is put in front of a number sent in full");
+		mpt1327_set_numbers(1000, "");
 
 		begin("a corrupt codeword within a long number");
 		radio(MPT_RQS, 5, IDENT_PSTNGI, 100, MPT_FLAG1, 1);
@@ -526,6 +560,22 @@ static void test_emergency(void)
 	ack = find(MPT_ACKE, 5, IDENT_IPFIXI, 100);
 	ask = find(MPT_AHYC, 5, IDENT_IPFIXI, 100);
 	check(ack && ask && ack->slot < ask->slot, "it is acknowledged before the number is asked for (10.1.2)");
+
+	begin("emergency call from radio 5/100 to the busy radio 5/200");
+	check(call_down_setup(1, "", 0, "0050200") == 0, "radio 5/200 gets a call");
+	radio(MPT_RQE, 5, 200, 100, MPT_D, 0);
+	run(8);
+	ack = find(MPT_ACKE, 5, 200, 100);
+	ask = find(MPT_ACKV, 5, 200, 100);
+	check(ack && ask && ack->slot < ask->slot, "it is acknowledged before the result (10.1.1)");
+
+	begin("emergency call while the radio's other call is set up");
+	radio(MPT_RQS, 5, 201, 100, MPT_LEVEL, 1);
+	run(2);
+	radio(MPT_RQE, 5, 202, 100, MPT_D, 0);
+	run(12);
+	check(!find(MPT_ACKV, 5, 201, 100) && !find(MPT_ACKX, 5, 201, 100), "no more messages for the previous call (10.1.3)");
+	check(find(MPT_GTC, 5, 202, 100) != NULL, "the emergency call gets its channel");
 }
 
 static void test_requests(void)
@@ -936,7 +986,8 @@ static void test_diversion(void)
 	check(found(MPT_ACKT, 9, 300, 100, MPT_QUAL, 0) && idle(), "a unit with the prefix of the destination gets the ident only");
 	radio(MPT_RQE, 5, 200, 101, MPT_D, 0);
 	run(8);
-	check(find(MPT_ACKT, 5, IDENT_IPFIXI, 101) != NULL && idle(), "emergency call");
+	s = find(MPT_ACKE, 5, 200, 101);
+	check(s && find(MPT_ACKT, 5, IDENT_IPFIXI, 101) && s->slot < find(MPT_ACKT, 5, IDENT_IPFIXI, 101)->slot && idle(), "emergency call: acknowledged first (10.1.1)");
 	divert(9, IDENT_DIVERTI, 300, 0, 1, 0, 0);
 	run(8);
 	check(found(MPT_ACK, 9, IDENT_DIVERTI, 300, MPT_QUAL, 0), "the destination cancels every diversion to it");
@@ -1475,6 +1526,7 @@ int main(void)
 	tc1 = (mpt1327_t *)sender_head->next;
 	tc2 = (mpt1327_t *)sender_head->next->next;
 
+	test_system_codes();
 	test_registration();
 	test_radio_to_radio();
 	test_other_prefix();

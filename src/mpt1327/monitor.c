@@ -74,9 +74,38 @@ static int already_shown(mpt1327_monitor_t *monitor, const mpt1327_codeword_t *c
 	return 0;
 }
 
+/* The most data codewords that follow this address codeword */
+static int data_words(const mpt1327_codeword_t *codeword)
+{
+	switch (codeword->type) {
+	case MPT_ACKT:
+		if (codeword->params[MPT_QUAL])
+			return 0;
+		if (codeword->params[MPT_IDENT1] == IDENT_PSTNGI)
+			return 3;
+		return (codeword->params[MPT_IDENT1] == IDENT_PABXI || codeword->params[MPT_IDENT1] == IDENT_IPFIXI);
+	case MPT_AHY:
+	case MPT_AHYD:
+	case MPT_SACK:
+		return codeword->params[MPT_AD];
+	case MPT_AHYQ:
+		return (codeword->params[MPT_IDENT2] == IDENT_IPFIXI);
+	case MPT_SAMIS:
+		/* 3 is reserved (5.6.1.2.2) */
+		return (codeword->params[MPT_DESC] == 1 && (codeword->params[MPT_PARAMETERS2] >> 16) < 3) ? codeword->params[MPT_PARAMETERS2] >> 16 : 0;
+	case MPT_HEAD:
+		return codeword->params[MPT_LEN] + 1;
+	default:
+		return 0;
+	}
+}
+
 /* The type of a data codeword is given by the address codeword before it, -1: none expected */
 static int data_type(const mpt1327_monitor_t *monitor, uint64_t bits)
 {
+	/* an odd number of data codewords is followed by a filler (3.3.3.2) */
+	if (monitor->data_count > monitor->data_max + (monitor->data_max & 1))
+		return -1;
 	switch (monitor->address_type) {
 	case MPT_ACKT:
 		switch (monitor->address_ident1) {
@@ -204,7 +233,7 @@ void mpt1327_monitor_codeword(mpt1327_t *mpt1327, uint64_t bits, double quality,
 
 	/* the first codeword of a diversion number tells how many follow */
 	if (codeword.type == MPT_ACKT_DT1 && monitor->data_count == 1)
-		monitor->data_num = codeword.params[MPT_FCW] + 1;
+		monitor->data_num = monitor->data_max = (codeword.params[MPT_FCW] < 3) ? codeword.params[MPT_FCW] + 1 : 3;
 
 	/* a data codeword belongs to the last address codeword, the CCSC may be between two messages */
 	if ((bits >> 63)) {
@@ -212,6 +241,7 @@ void mpt1327_monitor_codeword(mpt1327_t *mpt1327, uint64_t bits, double quality,
 		monitor->address_ident1 = codeword.params[MPT_IDENT1];
 		monitor->data_count = 0;
 		monitor->data_num = (codeword.type == MPT_HEAD) ? codeword.params[MPT_LEN] + 1 : 0;
+		monitor->data_max = data_words(&codeword);
 	}
 
 	mpt1327_codeword_text(&codeword, bits, text, sizeof(text));

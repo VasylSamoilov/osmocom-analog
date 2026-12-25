@@ -53,10 +53,14 @@ static int timeout = 30;
 static int monitor = 0;
 static int monitor_dir = MPT_DOWN;
 static const char *cmd_fifo_path = "/tmp/mpt1327_cmd";
+static int pbx_offset = 1000;
+static const char *pstn_prefix = "";
 static msg_fifo_t cmd_fifo;
 
 #define OPT_CMD_FIFO	268
 #define OPT_DISPATCHER	269
+#define OPT_PBX_OFFSET	270
+#define OPT_PSTN_PREFIX	271
 
 const char *aaimage[] = { NULL };
 
@@ -118,6 +122,14 @@ void print_help(const char *arg0)
 	printf("    --dispatcher <pppiiii>\n");
 	printf("        This Radio Unit may divert the calls of other Radio Units and of groups.\n");
 	printf("        May be given several times. Every Radio Unit may divert its own calls.\n");
+	printf("    --pbx-offset <number>\n");
+	printf("        A Radio Unit sends a short extension number as the dialled number minus\n");
+	printf("        1000. This value is added before the number is given to the exchange.\n");
+	printf("        Use 0 to pass the received value. (default = %d)\n", pbx_offset);
+	printf("    --pstn-prefix <digits>\n");
+	printf("        Digits put in front of a telephone number that a Radio Unit sends in\n");
+	printf("        full. Use 0 for Radio Units that leave out the leading zero of the\n");
+	printf("        dialled number. (default = none)\n");
 	printf(" -Q --squelch <dB> | auto\n");
 	printf("        Mute the uplink of a Traffic Channel while the RF level is below this one.\n");
 	printf("        If 'Pressel On' is disabled, the squelch also detects the transmission: the\n");
@@ -148,6 +160,8 @@ static void add_options(void)
 	option_add('Q', "squelch", 1);
 	option_add(OPT_CMD_FIFO, "cmd-fifo", 1);
 	option_add(OPT_DISPATCHER, "dispatcher", 1);
+	option_add(OPT_PBX_OFFSET, "pbx-offset", 1);
+	option_add(OPT_PSTN_PREFIX, "pstn-prefix", 1);
 }
 
 /* "status <pppiiii> <0..31>" or "text <pppiiii> <text>" */
@@ -350,6 +364,16 @@ sysdef_oor:
 			return rc;
 		}
 		break;
+	case OPT_PBX_OFFSET:
+		if (!argv[argi][0] || strspn(argv[argi], "0123456789") != strlen(argv[argi])) {
+			fprintf(stderr, "Given PBX offset '%s' is illegal, use '-h' for help!\n", argv[argi]);
+			return -EINVAL;
+		}
+		pbx_offset = atoi(argv[argi]);
+		break;
+	case OPT_PSTN_PREFIX:
+		pstn_prefix = options_strdup(argv[argi]);
+		break;
 	case OPT_CMD_FIFO:
 		cmd_fifo_path = options_strdup(argv[argi]);
 		break;
@@ -485,7 +509,15 @@ int main(int argc, char *argv[])
 	fm_init(fast_math);
 	dsp_init();
 	init_codeword();
+	if (!monitor && !mpt1327_sys_valid(sys)) {
+		fprintf(stderr, "The given System Identity Code 0x%04x is not permitted: it puts the synchronisation sequence into the system codeword.\n", sys);
+		goto fail;
+	}
 	init_sysdef(sys, wt, per, pon, timeout);
+	if (mpt1327_set_numbers(pbx_offset, pstn_prefix) < 0) {
+		fprintf(stderr, "Given PBX offset or PSTN prefix is illegal, use '-h' for help!\n");
+		goto fail;
+	}
 
 	/* create transceiver instance */
 	for (i = 0; i < num_kanal; i++) {

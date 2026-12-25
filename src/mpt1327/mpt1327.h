@@ -92,6 +92,7 @@ typedef struct mpt1327_monitor {
 	int			address_type;		/* type and IDENT1 of the last address codeword */
 	int			address_ident1;
 	int			data_count;		/* data codewords since then */
+	int			data_max;		/* how many of them may belong to that address codeword */
 	int			data_num;		/* data codewords of a short data message, 0: another message */
 	uint64_t		data[4];		/* contents of them */
 	uint64_t		shown[MONITOR_SHOWN];	/* repeated messages that were shown already */

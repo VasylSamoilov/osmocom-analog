@@ -6,6 +6,7 @@ void init_sysdef (uint16_t sys, int wt, int per, int pon, int timeout);
 int mpt1327_pressel_messages(void);
 int mpt1327_add_groups(const char *text);
 int mpt1327_add_dispatcher(const char *text);
+int mpt1327_set_numbers(int offset, const char *prefix);
 void flush_units(void);
 void mpt1327_flush_queue(mpt1327_t *cc);
 mpt1327_call_t *find_call_callref(uint32_t callref);

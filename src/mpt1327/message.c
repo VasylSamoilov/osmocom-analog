@@ -162,7 +162,7 @@ static struct definitions {
 	{ 0, MPT_BOTH,	MPT_ACKB,	"1 PFIX:7 IDENT1:13 1 CAT:3=000 TYPE:2=01 FUNC:3=111 IDENT2:13 QUAL:1 (N):4 P:16", "ACKB", "Ack: Acknowledge, call-back, or negative acknowledgement" },
 	/* Category '000' Messages: Request Messages (Type '10') */
 	{ 0, MPT_UP,	MPT_RQS,	"1 PFIX:7 IDENT1:13 1 CAT:3=000 TYPE:2=10 FUNC:3=000 IDENT2:13 DT:1 LEVEL:1 EXT:1 FLAG1:1 FLAG2:1 P:16", "RQS", "Request: Request Simple call" },
-	{ 0, MPT_UP,	MPT_RQSpare,	"1 PFIX:7 IDENT1:13 1 CAT:3=000 TYPE:2=10 FUNC:3=001 PARAMETERS:18 P:16", "RQSpstr", "Request: Spare. Available for customisation" },
+	{ 0, MPT_UP,	MPT_RQSpare,	"1 PFIX:7 IDENT1:13 1 CAT:3=000 TYPE:2=10 FUNC:3=001 PARAMETERS:18 P:16", "RQSpare", "Request: Spare. Available for customisation" },
 	{ 0, MPT_UP,	MPT_RQX,	"1 PFIX:7 IDENT1:13 1 CAT:3=000 TYPE:2=10 FUNC:3=010 IDENT2:13 RSVD:5 P:16", "RQX", "Request: Request call cancel / abort transaction" },
 	{ 0, MPT_UP,	MPT_RQT,	"1 PFIX:7 IDENT1:13 1 CAT:3=000 TYPE:2=10 FUNC:3=011 IDENT2:13 SD:2 DIV:1 FLAG1:1 FLAG2:1 P:16", "RQT", "Request: Request call diversion" },
 	{ 0, MPT_UP,	MPT_RQE,	"1 PFIX:7 IDENT1:13 1 CAT:3=000 TYPE:2=10 FUNC:3=100 IDENT2:13 D:1 RSVD:1 EXT:1 FLAG1:1 FLAG2:1 P:16", "RQE", "Request: Request emergency call" },
@@ -185,7 +185,7 @@ static struct definitions {
 	{ 0, MPT_DOWN,	MPT_BCAST1,	"1 SYSDEF:5=00001 SYS:15 1 CAT:3=000 TYPE:2=11 FUNC:3=100 CHAN:10 SPARE:2 RSVD:6 P:16", "BCAST", "Misc: Broadcast message: Withdraw control channel" },
 	{ 0, MPT_DOWN,	MPT_BCAST2,	"1 SYSDEF:5=00010 SYS:15 1 CAT:3=000 TYPE:2=11 FUNC:3=100 PER:1 IVAL:5 PON:1 ID:1 RSVD:2 SPARE:8 P:16", "BCAST", "Misc: Broadcast message: Specify call maintenance parameter" },
 	{ 0, MPT_DOWN,	MPT_BCAST3,	"1 SYSDEF:5=00011 SYS:15 1 CAT:3=000 TYPE:2=11 FUNC:3=100 RSVD:4 SPARE:14 P:16", "BCAST", "Misc: Broadcast message: Specify registration parameters" },
-	{ 0, MPT_DOWN,	MPT_BCAST4,	"1 SYSDEF:5=00100 SYS:15 1 CAT:3=000 TYPE:2=11 FUNC:3=100 CHAN:10 SPARE:2 RSVD:2 ADJSITE:4 P:16", "BCAST", "Misc: Broadcast message: Broadcast adjected site control channel number" },
+	{ 0, MPT_DOWN,	MPT_BCAST4,	"1 SYSDEF:5=00100 SYS:15 1 CAT:3=000 TYPE:2=11 FUNC:3=100 CHAN:10 SPARE:2 RSVD:2 ADJSITE:4 P:16", "BCAST", "Misc: Broadcast message: Broadcast adjacent site control channel number" },
 	{ 0, MPT_DOWN,	MPT_BCAST5,	"1 SYSDEF:5=00101 SYS:15 1 CAT:3=000 TYPE:2=11 FUNC:3=100 CHAN:10 SPARE:2 RSVD:2 ADJSITE:4 P:16", "BCAST", "Misc: Broadcast message: Vote now advice" },
 	/* Category '001' Messages */
 	{ 0, MPT_DOWN,	MPT_SAMO,	"1 PFIX:7 IDENT1:13 1 CAT:3=001 TYPE:1=0 PARAMETERS:22 P:16", "SAMO", "Sam: Outbound Single Address Message" },
@@ -206,7 +206,7 @@ static struct definitions {
 	{ 0, MPT_BOTH,	MPT_DACKZ,	"1 ATRANS:10 SPRE:10 1 CAT:3=101 KIND:1=0 JOB:4=0100 SX:3 SPRE:7 CAUSE:8 P:16", "DACKZ", "Standard Data Acknowledgement for expedited data" },
 	{ 0, MPT_DOWN,	MPT_DAHY,	"1 TRANS:10 RSVD:10 1 CAT:3=101 KIND:1=0 JOB:4=1000 RSVD:10 SPARE:8 P:16", "DAHY", "Standard Data General ahoy" },
 	{ 0, MPT_DOWN,	MPT_DAHYZ,	"1 SPRE:10 RSVD:10 1 CAT:3=101 KIND:1=0 JOB:4=1100 SX:3 SPRE:7 CAUSE:8 P:16", "DAHYZ", "Standard Data ahoy containing expedited data" },
-	{ 0, MPT_DOWN,	MPT_DAHYX,	"1 PFIX:7 IDENT1:13 1 CAT:3=101 KIND:1=0 JOB:4=1110 I/T:1 RESP:1 SPRE:3 TOC:3 TRANS:10 P:16", "DHAYX", "Standard Data ahoy containing expedited data" },
+	{ 0, MPT_DOWN,	MPT_DAHYX,	"1 PFIX:7 IDENT1:13 1 CAT:3=101 KIND:1=0 JOB:4=1110 I/T:1 RESP:1 SPRE:3 TOC:3 TRANS:10 P:16", "DAHYX", "Standard Data ahoy to close a transaction" },
 	{ 0, MPT_BOTH,	MPT_RLA,	"1 TRANS:10 RSVD:10 1 CAT:3=101 KIND:1=0 JOB:4=1111 RSVD:12 SPARE:6 P:16", "RLA", "Repeat last ACK" },
 	{ 0, MPT_UP,	MPT_DRQG,	"1 TRANS:10 SPARE:7 RSVD:3 1 CAT:3=101 KIND:1=0 JOB:4=1010 RSVD:18 P:16", "DRQG", "Repeat group message" },
 	{ 0, MPT_UP,	MPT_DRQZ,	"1 TRANS:10 SPRE:10 1 CAT:3=101 KIND:1=0 JOB:4=1100 SX:3 SPRE:7 CAUSE:8 P:16", "DRQZ", "Request containing expedited data" },
@@ -582,6 +582,24 @@ int mpt1327_is_sync(uint16_t word)
 int mpt1327_is_ccsc(uint64_t bits)
 {
 	return !(bits >> 63) && ((bits >> 16) & 0xffff) == 0xaaaa && mpt1327_is_sync(bits & 0xffff);
+}
+
+/* A system identity code must not make SYNC appear within the 48 information bits of the CCSC (5.1.1). */
+int mpt1327_sys_valid(uint16_t sys)
+{
+	mpt1327_codeword_t codeword;
+	uint64_t bits;
+	int shift;
+
+	memset(&codeword, 0, sizeof(codeword));
+	codeword.type = MPT_CCSC;
+	codeword.params[MPT_SYS] = sys;
+	bits = mpt1327_encode_codeword(&codeword);
+	for (shift = 16; shift <= 48; shift++) {
+		if (((bits >> shift) & 0xffff) == SYNC)
+			return 0;
+	}
+	return 1;
 }
 
 static const char *ident_name(uint64_t ident)

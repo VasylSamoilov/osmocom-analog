@@ -17,6 +17,7 @@
 #define IDENT_PABXI	8102	/* PABX gateway ident */
 #define IDENT_PSTNGI	8101	/* General PSTN gateway ident */
 #define IDENT_LAST	8100	/* Last ident of radio units and groups */
+#define IDENT_LAST_EXTENSION	7999	/* Last short extension number of a PABX, as sent (MPT 1347 8.2) */
 #define IDENT_DUMMYI	0	/* Dummy ident */
 
 #define STATUS_OFF_HOOK	0	/* status to the TSC: ready for the call */
@@ -245,6 +246,7 @@ void mpt1327_debug_codeword(const mpt1327_codeword_t *codeword, uint64_t bits);
 const char *mpt1327_dir_name(enum mpt1327_codeword_dir dir);
 int mpt1327_is_sync(uint16_t word);
 int mpt1327_is_ccsc(uint64_t bits);
+int mpt1327_sys_valid(uint16_t sys);
 void mpt1327_codeword_text(const mpt1327_codeword_t *codeword, uint64_t bits, char *text, int size);
 int mpt1327_text_to_data(const char *text, uint64_t data[4]);
 void mpt1327_data_to_text(const uint64_t *data, int num, char text[SHORT_DATA_TEXT]);

@@ -722,6 +722,41 @@ static void call_to_radio(mpt1327_call_t *call)
 
 static void ahyc_address(mpt1327_codeword_t *codeword, enum mpt1327_called_type type);
 
+/*
+ * Numbers given to the network
+ */
+
+static int pbx_offset = 1000;		/* MPT 1347 8.2: a short extension number is the received ident + 1000 */
+static char pstn_prefix[16] = "";	/* digits in front of a PSTN number dialled in full */
+
+int mpt1327_set_numbers(int offset, const char *prefix)
+{
+	if (offset < 0 || offset > 9999 || strlen(prefix) >= sizeof(pstn_prefix) || strspn(prefix, "0123456789*#") != strlen(prefix))
+		return -EINVAL;
+	pbx_offset = offset;
+	strcpy(pstn_prefix, prefix);
+	return 0;
+}
+
+/* The number as the network gets it, from the number as the radio unit has sent it. */
+static const char *network_number(enum mpt1327_called_type type, const char *number)
+{
+	static char dialing[64];
+
+	switch (type) {
+	case CALLED_TYPE_PBX_SHORT:
+		sprintf(dialing, "%d", atoi(number) + pbx_offset);
+		break;
+	case CALLED_TYPE_PSTN_LONG1:
+	case CALLED_TYPE_PSTN_LONG2:
+		snprintf(dialing, sizeof(dialing), "%s%s", pstn_prefix, number);
+		break;
+	default:
+		snprintf(dialing, sizeof(dialing), "%s", number);
+	}
+	return dialing;
+}
+
 /* Ask the calling unit for the called number (9.1.1.3). */
 static void queue_ahyc(mpt1327_call_t *call)
 {
@@ -735,13 +770,14 @@ static void queue_ahyc(mpt1327_call_t *call)
 static void call_to_network(mpt1327_call_t *call, uint8_t network_type, int network_id)
 {
 	char caller_id[32], id[16] = "";
+	const char *dialing = network_number(call->called_type, call->called_number);
 
-	LOGP(DMPT1327, LOGL_INFO, "Setup call to network, number %s.\n", call->called_number);
+	LOGP(DMPT1327, LOGL_INFO, "Setup call to network, number %s.\n", dialing);
 	call->to_network = 1;
 	sprintf(caller_id, "%03d%04d", call->prefix, call->ident);
 	if (network_id)
 		sprintf(id, "%d", network_id);
-	call->callref = call_up_setup(caller_id, call->called_number, network_type, id);
+	call->callref = call_up_setup(caller_id, dialing, network_type, id);
 	call_assign(call);
 }
 
@@ -1478,7 +1514,7 @@ static void include_network(mpt1327_call_t *call)
 	sprintf(caller_id, "%03d%04d", include->prefix, include->ident);
 	if (to->type == CALLED_TYPE_PBX_SHORT)
 		sprintf(id, "%d", to->exchange);
-	call->callref = call_up_setup(caller_id, call->called_number, (pbx) ? OSMO_CC_NETWORK_MPT1327_PBX : OSMO_CC_NETWORK_MPT1327_PSTN, id);
+	call->callref = call_up_setup(caller_id, network_number(to->type, to->number), (pbx) ? OSMO_CC_NETWORK_MPT1327_PBX : OSMO_CC_NETWORK_MPT1327_PSTN, id);
 	include_end(call, MPT_ACK, 0, 0);
 }
 
@@ -1576,7 +1612,9 @@ static void receive_include(mpt1327_call_t *call, const mpt1327_codeword_t *code
 	if (ext) {
 		include->to.type = CALLED_TYPE_PBX_SHORT;
 		include->to.exchange = ((codeword->params[MPT_FLAG1] << 1) | codeword->params[MPT_FLAG2]) + 1;
-		sprintf(include->to.number, "%d", ident1);
+		/* without a number the request is refused */
+		if (ident1 <= IDENT_LAST_EXTENSION)
+			sprintf(include->to.number, "%d", ident1);
 	} else if (ident1 >= IDENT_PSTNSI1 && ident1 < IDENT_PSTNSI1 + 15) {
 		include->to.type = CALLED_TYPE_PSTN_PRE;
 		sprintf(include->to.number, "%d", ident1 - IDENT_PSTNSI1 + 1);
@@ -1943,7 +1981,10 @@ static void receive_call(mpt1327_t *mpt1327, const mpt1327_codeword_t *codeword)
 			return;
 		}
 	}
-	if (call)
+	/* after an emergency request the unit gets no more messages for its previous call (10.1.3) */
+	if (call && emergency && call->state != CALL_ACTIVE && call->state != CALL_CLEAR)
+		call_fail(call, 0, 0, CAUSE_NORMAL);
+	else if (call)
 		call_abandoned(call, prefix, ident);
 	call = find_call_to(prefix, ident);
 	if (call && call->state != CALL_CLEAR)
@@ -1951,10 +1992,12 @@ static void receive_call(mpt1327_t *mpt1327, const mpt1327_codeword_t *codeword)
 
 	/* RQE with EXT=0 and FLAG2=1 is a special service, which needs an arrangement (10.1) */
 	invalid = (!ext && !extended && !short_pstn && !to_radio) || (to_radio && ident1 == ident) || (emergency && !ext && codeword->params[MPT_FLAG2]);
+	/* extension numbers are 0 to 7999, the values above need an arrangement (MPT 1347 8.2) */
+	invalid |= (ext && ident1 > IDENT_LAST_EXTENSION);
 
 	/* these requests must be acknowledged first (10.1.1, 10.1.2) */
 	tc = (invalid) ? NULL : search_free_tc();
-	if (emergency && (extended || ext || !tc))
+	if (emergency && (extended || ext || !tc || (to_radio && (is_busy(prefix, ident1) || find_diversion(prefix, ident1, data)))))
 		queue_ack(mpt1327, 1, MPT_ACKE, 0, prefix, request_ident, ident);
 
 	if (invalid) {
