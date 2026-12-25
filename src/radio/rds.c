@@ -12983,7 +12983,7 @@ static void rds_tmc_user_message(rds_decoder_t *rds)
 					if (gi >= 4) continue;
 					uint32_t word = rds->tmc_asm.free_fmt[gi];
 					int bit_pos = (gi == total_groups) ? 24 : 28;
-					while (bit_pos > 0) {
+					while (bit_pos >= 4) {
 						int label = (word >> (bit_pos - 4)) & 0xF;
 						bit_pos -= 4;
 						if (fsize[label] == 0) break;
