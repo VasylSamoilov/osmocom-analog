@@ -72,7 +72,7 @@ Why it matters: the TX buffer is about 48 ms. On 2026-11-28, other load on the P
 5. Send a page:
 
 ```
-echo 'nec-C63900,alpha,,Hello' > /tmp/ermes_msg_send
+echo 'nec-C63900,alpha,,Hello' > $XDG_RUNTIME_DIR/osmocom/ermes_msg_send
 ```
 
 If the pager does not lock, the network or the channel is wrong, or its FSN
@@ -199,7 +199,7 @@ Pages come from four sources:
 
 | Source             | How                                                        |
 |--------------------|------------------------------------------------------------|
-| FIFO               | a named pipe, `/tmp/ermes_msg_send` by default (`--fifo <path>`); write one line per page |
+| FIFO               | a named pipe, `$XDG_RUNTIME_DIR/osmocom/ermes_msg_send` by default (`--fifo <path>`); write one line per page |
 | `--fifo-file <f>`  | the lines of a file instead of the FIFO; the program ends when all are sent |
 | `--page <line>`    | one page, queued `--page-delay` seconds after start (default 30), so the pager can find the channel first; up to 16 |
 | call control       | the console (type the 7-digit local address, then `d`) or the Osmo-CC socket (`-o`) |
@@ -270,7 +270,7 @@ nec-C63900,tone,urgent=1 alert=3
 Write to the FIFO from a shell:
 
 ```
-echo 'nec-C63900,alpha,,Hello' > /tmp/ermes_msg_send
+echo 'nec-C63900,alpha,,Hello' > $XDG_RUNTIME_DIR/osmocom/ermes_msg_send
 ```
 
 or put the lines in a file and run with `--fifo-file pages.txt`.

@@ -503,15 +503,15 @@ Control FIFO commands
 
 <p>
 While it runs, the amps program reads commands from a named pipe (FIFO).
-Its path is set with <b>--control-fifo &lt;path&gt;</b>, the default is <b>/tmp/amps_control</b>; <b>--control-fifo none</b> opens no FIFO.
+Its path is set with <b>--control-fifo &lt;path&gt;</b>, the default is <b>$XDG_RUNTIME_DIR/osmocom/amps_control</b>; <b>--control-fifo none</b> opens no FIFO.
 If another running amps already reads the FIFO, the new one runs without a FIFO.
 Write one command per line, and one line per write:
 </p>
 
 <pre>
 
-echo "alert,6175551234" &gt; /tmp/amps_control
-echo "power,6175551234,3" &gt; /tmp/amps_control
+echo "alert,6175551234" &gt; $XDG_RUNTIME_DIR/osmocom/amps_control
+echo "power,6175551234,3" &gt; $XDG_RUNTIME_DIR/osmocom/amps_control
 
 </pre>
 

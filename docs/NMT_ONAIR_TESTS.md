@@ -17,8 +17,8 @@ Commits: 3a0a6f4 (frame decoding), eb3eb40 (call procedures), 66e1272
   "phone busy" tests.
 - The log level should show DNMT, DDMS and DSMS at INFO (the frames and the
   states are named there).
-- Commands go to /tmp/nmt_cmd (mwi, move, power), short messages to
-  /tmp/nmt_sms_deliver; messages from the phone appear in /tmp/nmt_sms_submit.
+- Commands go to $XDG_RUNTIME_DIR/osmocom/nmt_cmd (mwi, move, power), short messages to
+  $XDG_RUNTIME_DIR/osmocom/nmt_sms_deliver; messages from the phone appear in /tmp/nmt_sms_submit.
 - The SMSC number is 767 unless -S says otherwise.
 - A second SDR receiver recording the downlink makes the frame sequences and
   the DMS gaps visible.
@@ -61,10 +61,10 @@ Commits: 3a0a6f4 (frame decoding), eb3eb40 (call procedures), 66e1272
 
 ## In-call procedures
 
-- [ ] Power change: echo "power <number>,2" > /tmp/nmt_cmd. The phone
+- [ ] Power change: echo "power <number>,2" > $XDG_RUNTIME_DIR/osmocom/nmt_cmd. The phone
       answers with 10b. NMT-450: new level in Na. NMT-900: new level in N1.
       The level is kept for the call; the next call starts with -P.
-- [ ] SCIP move: echo "move <number>" > /tmp/nmt_cmd. Old channel: 3c x4,
+- [ ] SCIP move: echo "move <number>" > $XDG_RUNTIME_DIR/osmocom/nmt_cmd. Old channel: 3c x4,
       then idle frames x4. The phone appears on the new channel within T'
       (553 ms from the first 3c), the call goes on there, power level kept.
 - [ ] SCIP failure (phone does not come, e.g. new channel out of range): 3b
@@ -83,7 +83,7 @@ Commits: 3a0a6f4 (frame decoding), eb3eb40 (call procedures), 66e1272
 
 ## Message waiting
 
-- [ ] Phone idle: echo "mwi <number>,set,sms" > /tmp/nmt_cmd. The phone is
+- [ ] Phone idle: echo "mwi <number>,set,sms" > $XDG_RUNTIME_DIR/osmocom/nmt_cmd. The phone is
       called without ringing (L(12)), gets 5c x2 and L(15); the indicator
       shows. A phone that does not know L(12) rings; answering it shows the
       indicator.
@@ -94,7 +94,7 @@ Commits: 3a0a6f4 (frame decoding), eb3eb40 (call procedures), 66e1272
 
 ## Short messages, to the phone
 
-    echo "<number>,<originator>,<text>" > /tmp/nmt_sms_deliver
+    echo "<number>,<originator>,<text>" > $XDG_RUNTIME_DIR/osmocom/nmt_sms_deliver
 
 - [ ] Plain text "Hello 123": shown right on the phone.
 - [ ] GSM alphabet: "a@b $5 x_y [1] {2} ~|^\" is shown with the right

@@ -21,7 +21,7 @@
 #   Alpha:   80 chars max (10 blocks × 8 chars)
 #   Numeric: 24 digits max (2 blocks × 12 nibbles)
 
-FIFO="/tmp/golay_msg_send"
+FIFO="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/osmocom/golay_msg_send"
 DELAY=3  # seconds between messages — enough for TX + decode
 
 if [ ! -p "$FIFO" ]; then

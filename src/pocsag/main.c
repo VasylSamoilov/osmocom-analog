@@ -36,9 +36,10 @@
 #include "pocsag.h"
 #include "dsp.h"
 
-#define MSG_SEND_DEFAULT "/tmp/pocsag_msg_send"
+#define MSG_SEND_NAME "pocsag_msg_send"
+#define MSG_SEND_DEFAULT CONTROL_PRIVATE_DIR "/" MSG_SEND_NAME
 #define MSG_RECEIVED "/tmp/pocsag_msg_received"
-static const char *msg_send_path = MSG_SEND_DEFAULT;
+static const char *msg_send_path = NULL;	/* --fifo, NULL: MSG_SEND_DEFAULT */
 static msg_fifo_t msg_fifo;
 
 static int tx = 0;		/* we transmit */
@@ -193,7 +194,7 @@ void print_help(const char *arg0)
 	printf("    --fifo-file <file>\n");
 	printf("        Read the command lines of the FIFO from a file instead (no FIFO is\n");
 	printf("        made): for batch runs with IQ files, where time follows the samples.\n");
-	printf("File: %s\n", msg_send_path);
+	printf("File: %s\n", msg_send_path ? msg_send_path : MSG_SEND_DEFAULT);
 	printf("        Write \"<capcode>,<type>,<options>,<message>\" to send a message.\n");
 	printf("        Format: capcode,type,options,message (always 4 comma-separated fields)\n");
 	printf("          capcode: RIC with optional function suffix, e.g. 1234567A\n");
@@ -609,7 +610,7 @@ int main(int argc, char *argv[])
 		msg_type = POCSAG_MSG_TYPE_NUMERIC;
 
 	/* the pipe for message send, or the command lines from a file */
-	if (msg_fifo_open(&msg_fifo, msg_send_path, msg_send_file) < 0)
+	if (msg_fifo_open(&msg_fifo, msg_send_path, MSG_SEND_NAME, msg_send_file) < 0)
 		goto fail;
 
 	/* inits */

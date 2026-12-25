@@ -29,9 +29,13 @@
 #include "msg_fifo.h"
 
 /* The named pipe at fifo_path, or the file of command lines (read as the
- * pipe is, in order; no pipe is made) */
-int msg_fifo_open(msg_fifo_t *fifo, const char *fifo_path, const char *file)
+ * pipe is, in order; no pipe is made). Without a path the pipe is <name> in
+ * the directory of the control sockets, with mode 0600. */
+int msg_fifo_open(msg_fifo_t *fifo, const char *fifo_path, const char *name, const char *file)
 {
+	mode_t mode = 0666;
+	int rc;
+
 	memset(fifo, 0, sizeof(*fifo));
 	fifo->fd = -1;
 
@@ -45,8 +49,17 @@ int msg_fifo_open(msg_fifo_t *fifo, const char *fifo_path, const char *file)
 		return 0;
 	}
 
+	if (!fifo_path) {
+		rc = name ? control_private_path(fifo->own_path, sizeof(fifo->own_path), name) : -EINVAL;
+		if (rc < 0) {
+			fprintf(stderr, "No directory for the message send FIFO '%s' (%s), give its path!\n", name ? name : "", strerror(-rc));
+			return rc;
+		}
+		fifo_path = fifo->own_path;
+		mode = 0600;
+	}
 	unlink(fifo_path);
-	if (mkfifo(fifo_path, 0666) < 0) {
+	if (mkfifo(fifo_path, mode) < 0) {
 		fprintf(stderr, "Failed to create message send FIFO '%s'!\n", fifo_path);
 		return -errno;
 	}

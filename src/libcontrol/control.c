@@ -18,6 +18,7 @@
 #include <arpa/inet.h>
 #include "../liblogging/logging.h"
 #include "control.h"
+#include "private.h"
 
 #define MAX_CLIENTS	16
 #define MAX_LINE	65536		/* a request (bytes) */
@@ -1671,16 +1672,7 @@ static int load_secret(const char *dir)
 /* The directory of the sockets, made if it is missing */
 static int socket_directory(char *path, size_t len)
 {
-	const char *base = getenv("XDG_RUNTIME_DIR");
-	int n;
-
-	if (base && base[0] == '/')
-		n = snprintf(path, len, "%s/osmocom", base);
-	else
-		n = snprintf(path, len, "/run/user/%u/osmocom", (unsigned int)getuid());
-	if (n < 0 || (size_t)n >= len)
-		return -ENAMETOOLONG;
-	return (mkdir(path, 0700) < 0 && errno != EEXIST) ? -errno : 0;
+	return control_private_path(path, len, NULL);
 }
 
 int control_start(const char *program, const char *version, const char *where)

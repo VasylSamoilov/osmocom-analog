@@ -208,7 +208,7 @@ paging case runs 12 s
       was its radio) change and read that station, not the global `st`;
       station_exit() removes the paging FIFO only when this station made
       it (behaviour change: a station without paging no longer removes
-      what is at its FIFO path, the default /tmp/rds_paging_send of
+      what is at its FIFO path, the default $XDG_RUNTIME_DIR/osmocom/rds_paging_send of
       another osmoradio included). Settings and running state stay in one
       `station_t`: the defaults' running part is never started (zeros),
       a station starts as a copy of it, so the split buys nothing but a

@@ -21,7 +21,7 @@
 #include <sys/stat.h>
 #include "control_fifo.h"
 
-int control_fifo_open(const char *path, struct stat *st)
+int control_fifo_open(const char *path, mode_t mode, struct stat *st)
 {
 	struct stat old;
 	int fd;
@@ -41,7 +41,7 @@ int control_fifo_open(const char *path, struct stat *st)
 		if (unlink(path) < 0)
 			return -errno;
 	}
-	if (mkfifo(path, 0666) < 0)
+	if (mkfifo(path, mode) < 0)
 		return -errno;
 	fd = open(path, O_RDONLY | O_NONBLOCK);
 	if (fd < 0)

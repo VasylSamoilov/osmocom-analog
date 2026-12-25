@@ -35,9 +35,10 @@
 #include "../libmobile/msg_fifo.h"
 #include "golay.h"
 
-#define MSG_SEND_DEFAULT "/tmp/golay_msg_send"
+#define MSG_SEND_NAME "golay_msg_send"
+#define MSG_SEND_DEFAULT CONTROL_PRIVATE_DIR "/" MSG_SEND_NAME
 #define MSG_RECEIVED "/tmp/golay_msg_received"
-static const char *msg_send_path = MSG_SEND_DEFAULT;
+static const char *msg_send_path = NULL;	/* --fifo, NULL: MSG_SEND_DEFAULT */
 /* The FIFO's command lines read from a file instead (batch runs) */
 static const char *msg_send_file = NULL;
 static msg_fifo_t msg_fifo;
@@ -156,7 +157,7 @@ void print_help(const char *arg0)
 	printf("        0 = off. Correct larger offsets of the SDR with --sdr-ppm.\n");
 	printf("        (default = %.0f)\n", golay_afc_range);
 	printf("\n");
-	printf("File: %s\n", msg_send_path);
+	printf("File: %s\n", msg_send_path ? msg_send_path : MSG_SEND_DEFAULT);
 	printf("        Write \"<address>\" to send a tone-only message.\n");
 	printf("        Write \"<address>,n,message\" to send a numeric message.\n");
 	printf("        Write \"<address>,a,message\" to send an alphanumeric message.\n");
@@ -504,7 +505,7 @@ int main(int argc, char *argv[])
 		tx = rx = 1;
 
 	/* the pipe for message send, or the command lines from a file */
-	if (msg_fifo_open(&msg_fifo, msg_send_path, msg_send_file) < 0)
+	if (msg_fifo_open(&msg_fifo, msg_send_path, MSG_SEND_NAME, msg_send_file) < 0)
 		goto fail;
 
 	/* inits */

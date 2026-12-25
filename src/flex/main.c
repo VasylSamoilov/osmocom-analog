@@ -46,8 +46,9 @@
 #include "../libsdr/sdr.h"
 #endif
 
-#define MSG_SEND_DEFAULT "/tmp/flex_msg_send"
-static const char *msg_send_path = MSG_SEND_DEFAULT;
+#define MSG_SEND_NAME "flex_msg_send"
+#define MSG_SEND_DEFAULT CONTROL_PRIVATE_DIR "/" MSG_SEND_NAME
+static const char *msg_send_path = NULL;	/* --fifo, NULL: MSG_SEND_DEFAULT */
 /* The FIFO's command lines read from a file instead (batch runs) */
 static const char *msg_send_file = NULL;
 static msg_fifo_t msg_fifo;
@@ -359,7 +360,7 @@ void print_help(const char *arg0)
 	printf("        made): for batch runs with IQ files, where time follows the samples.\n");
 	printf("        The lines are taken as the FIFO takes them, in order.\n");
 	printf("\n");
-	printf("    FIFO protocol (write to %s):\n", msg_send_path);
+	printf("    FIFO protocol (write to %s):\n", msg_send_path ? msg_send_path : MSG_SEND_DEFAULT);
 	printf("        Format: capcode,type,options,message\n");
 	printf("\n");
 	printf("        Capcode field (ARIB STD-43A Appendix A Extended CAPCODE):\n");
@@ -1947,7 +1948,7 @@ int main(int argc, char *argv[])
 		goto fail;
 
 	/* the pipe for message send, or the command lines from a file */
-	if (msg_fifo_open(&msg_fifo, msg_send_path, msg_send_file) < 0)
+	if (msg_fifo_open(&msg_fifo, msg_send_path, MSG_SEND_NAME, msg_send_file) < 0)
 		goto fail;
 
 	/* inits */

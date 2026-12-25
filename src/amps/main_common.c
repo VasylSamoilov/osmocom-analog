@@ -48,7 +48,7 @@
 /* ============================================================
  * AMPS Control FIFO - Runtime Command Interface
  * ============================================================
- * Named pipe, path set by --control-fifo (default /tmp/amps_control).
+ * Named pipe, path set by --control-fifo (default $XDG_RUNTIME_DIR/osmocom/amps_control).
  * One command per line, one line per write (the rest of a read is
  * dropped), at most 255 characters. Fields are comma-separated, no
  * spaces; the command name is case-insensitive; extra fields are
@@ -156,11 +156,13 @@
  *                           Motorola without it ignored the order.
  *
  * Examples:
- *   echo "alert,5551234567" > /tmp/amps_control
- *   echo "power,5551234567,3" > /tmp/amps_control
- *   echo "flash,5551234567,Hello World,0,3" > /tmp/amps_control
+ *   echo "alert,5551234567" > $XDG_RUNTIME_DIR/osmocom/amps_control
+ *   echo "power,5551234567,3" > $XDG_RUNTIME_DIR/osmocom/amps_control
+ *   echo "flash,5551234567,Hello World,0,3" > $XDG_RUNTIME_DIR/osmocom/amps_control
  * ============================================================ */
-static const char *control_fifo = AMPS_CONTROL_FIFO_DEFAULT;	/* --control-fifo, NULL: none */
+static const char control_fifo_default[] = AMPS_CONTROL_FIFO_DEFAULT;
+static char control_fifo_own[512];	/* the path at the default place */
+static const char *control_fifo = control_fifo_default;	/* --control-fifo, NULL: none */
 static struct stat control_fifo_stat;
 static int control_fd = -1;
 
@@ -317,7 +319,7 @@ void print_help(const char *arg0)
 	printf(" -S --sysinfo olc=<16-bit mask>\n");
 	printf("        Overload Control (access overload classes): bit i = class i permitted.\n");
 	printf("        Default: not broadcast (all classes implicitly allowed). Also settable at\n");
-	printf("        runtime via the control FIFO: echo \"olc,0xFF00\" > /tmp/amps_control\n");
+	printf("        runtime via the control FIFO (--control-fifo): olc,0xFF00\n");
 	printf(" -S --sysinfo maxbusy=<0-15> | maxsztr=<0-15>\n");
 	printf("        Access Attempt retry limits (reverse-CC busy / seizure rejection).\n");
 	printf("        Default: not broadcast. Runtime: accattempt,<maxbusy>,<maxsztr> via FIFO.\n");
@@ -1441,8 +1443,16 @@ int main_amps_tacs(const char *name, int argc, char *argv[], const char *toneset
 	}
 
 	/* Create AMPS Control FIFO (not one another live amps reads: it runs without one then) */
+	if (control_fifo == control_fifo_default) {
+		rc = control_private_path(control_fifo_own, sizeof(control_fifo_own), AMPS_CONTROL_FIFO_NAME);
+		if (rc < 0) {
+			fprintf(stderr, "No directory for the Control FIFO '%s' (%s), give --control-fifo <path> | none!\n", control_fifo, strerror(-rc));
+			goto fail;
+		}
+		control_fifo = control_fifo_own;
+	}
 	if (control_fifo) {
-		rc = control_fifo_open(control_fifo, &control_fifo_stat);
+		rc = control_fifo_open(control_fifo, (control_fifo == control_fifo_own) ? 0600 : 0666, &control_fifo_stat);
 		if (rc == -EBUSY) {
 			fprintf(stderr, "Control FIFO '%s' is in use by another amps: this one runs without a FIFO (give --control-fifo <path>).\n", control_fifo);
 		} else if (rc < 0) {

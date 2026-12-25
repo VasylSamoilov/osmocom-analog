@@ -877,12 +877,12 @@ The SMS protocol decodes the SMS and appends it to the file "/tmp/nmt_sms_submit
 </pre>
 
 <p>
-To deliver an SMS to the phone, run the base station and write to the socket "/tmp/nmt_sms_deliver":
+To deliver an SMS to the phone, run the base station and write to the socket "$XDG_RUNTIME_DIR/osmocom/nmt_sms_deliver":
 </p>
 
 <pre>
 
-# echo "1234,3735859,This is a test!" &gt;/tmp/nmt_sms_deliver
+# echo "1234,3735859,This is a test!" &gt;$XDG_RUNTIME_DIR/osmocom/nmt_sms_deliver
 #
 
 </pre>

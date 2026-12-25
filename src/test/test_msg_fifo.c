@@ -4,6 +4,8 @@
 #include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <stdlib.h>
+#include <sys/stat.h>
 #include "../libmobile/msg_fifo.h"
 
 static int fails;
@@ -38,13 +40,48 @@ static void put(int fd, const char *text)
 	}
 }
 
+static void expect(int ok, const char *what)
+{
+	if (!ok)
+		fails++;
+	printf("%s  %s\n", ok ? "ok  " : "FAIL", what);
+}
+
+/* A pipe without a path is made in the directory of the control sockets, for this user only; one
+ * with a path (the open one at given) as the process's mask says */
+static void test_place(const char *given)
+{
+	static msg_fifo_t own;
+	char dir[] = "msg-fifo-test-XXXXXX", cwd[200], full[256], path[300];
+	mode_t mask = umask(0);
+	struct stat st;
+
+	umask(mask);
+	expect(stat(given, &st) == 0 && S_ISFIFO(st.st_mode) && (st.st_mode & 0777) == (0666 & ~mask), "a pipe with a path: the mode of the process");
+	if (!mkdtemp(dir) || !getcwd(cwd, sizeof(cwd)))
+		exit(1);
+	snprintf(full, sizeof(full), "%s/%s", cwd, dir);
+	setenv("XDG_RUNTIME_DIR", full, 1);
+	expect(msg_fifo_open(&own, NULL, "test_msg_send", NULL) == 0, "a pipe without a path");
+	snprintf(path, sizeof(path), "%s/osmocom", full);
+	expect(stat(path, &st) == 0 && S_ISDIR(st.st_mode) && (st.st_mode & 0777) == 0700, "its directory is only for this user");
+	snprintf(path, sizeof(path), "%s/osmocom/test_msg_send", full);
+	expect(stat(path, &st) == 0 && S_ISFIFO(st.st_mode) && (st.st_mode & 0777) == 0600, "the pipe is only for this user");
+	msg_fifo_close(&own);
+	expect(stat(path, &st) < 0, "removed at the end");
+	snprintf(path, sizeof(path), "%s/osmocom", full);
+	rmdir(path);
+	rmdir(full);
+	expect(msg_fifo_open(&own, NULL, NULL, NULL) < 0, "no path and no name: refused");
+}
+
 int main(void)
 {
 	static char text[MSG_FIFO_BUFFER + 1000];
 	const char *path = "test_msg_fifo.pipe";
 	int fd, i;
 
-	if (msg_fifo_open(&fifo, path, NULL) < 0)
+	if (msg_fifo_open(&fifo, path, "name", NULL) < 0)
 		return 1;
 	fd = open(path, O_WRONLY | O_NONBLOCK);
 
@@ -78,6 +115,7 @@ int main(void)
 	check("after", "the line after the one too long");
 
 	close(fd);
+	test_place(path);
 	msg_fifo_close(&fifo);
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;

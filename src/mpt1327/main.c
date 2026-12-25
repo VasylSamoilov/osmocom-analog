@@ -52,7 +52,9 @@ static int pon = 1;
 static int timeout = 30;
 static int monitor = 0;
 static int monitor_dir = MPT_DOWN;
-static const char *cmd_fifo_path = "/tmp/mpt1327_cmd";
+#define CMD_FIFO_NAME "mpt1327_cmd"
+#define CMD_FIFO_DEFAULT CONTROL_PRIVATE_DIR "/" CMD_FIFO_NAME
+static const char *cmd_fifo_path = NULL;	/* --cmd-fifo, NULL: CMD_FIFO_DEFAULT */
 static int pbx_offset = 1000;
 static const char *pstn_prefix = "";
 static msg_fifo_t cmd_fifo;
@@ -151,11 +153,11 @@ void print_help(const char *arg0)
 	printf("        Use 'auto' to do automatic noise floor calibration to detect loss.\n");
 	printf("        Only works with SDR! (disabled by default)\n");
 	printf("    --cmd-fifo <path>\n");
-	printf("        Named pipe for commands to the base station (default = '%s')\n", cmd_fifo_path);
+	printf("        Named pipe for commands to the base station (default = '%s')\n", CMD_FIFO_DEFAULT);
 	printf("        status <pppiiii> <0..31>: send a status message to a Radio Unit\n");
 	printf("        text <pppiiii> <text>: send a text of up to %d characters to a Radio Unit\n", SHORT_DATA_CHARS);
 	printf("        or a group, ident %d is every Radio Unit\n", IDENT_ALLI);
-	printf("        Example: echo \"text 0000002 Hello\" > %s\n", cmd_fifo_path);
+	printf("        Example: echo \"text 0000002 Hello\" > %s\n", cmd_fifo_path ? cmd_fifo_path : CMD_FIFO_DEFAULT);
 	main_mobile_print_station_id();
 	main_mobile_print_hotkeys();
 	printf("Press 'i' key to dump list of seen Radio Units.\n");
@@ -574,7 +576,7 @@ int main(int argc, char *argv[])
 		mpt1327_monitor(monitor_dir);
 	else {
 		mpt1327_check_channels();
-		if (msg_fifo_open(&cmd_fifo, cmd_fifo_path, NULL) < 0)
+		if (msg_fifo_open(&cmd_fifo, cmd_fifo_path, CMD_FIFO_NAME, NULL) < 0)
 			goto fail;
 	}
 

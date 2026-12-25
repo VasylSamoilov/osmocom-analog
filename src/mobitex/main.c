@@ -1487,7 +1487,7 @@ static int base_start(uint16_t bitsync)
 		return -EINVAL;
 	if (gateways_start() < 0)
 		return -EINVAL;
-	if ((msg_fifo_path || msg_fifo_file) && msg_fifo_open(&msg_fifo, msg_fifo_path, msg_fifo_file) < 0)
+	if ((msg_fifo_path || msg_fifo_file) && msg_fifo_open(&msg_fifo, msg_fifo_path, NULL, msg_fifo_file) < 0)
 		return -EINVAL;
 	return 0;
 }

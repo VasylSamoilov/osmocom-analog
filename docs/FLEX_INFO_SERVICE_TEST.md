@@ -21,7 +21,7 @@ which info service address it received on.
 
 ```bash
 # FIFO format: capcode,type,flags,payload
-echo "${cap},alpha,maildrop=1,${cap}" > /tmp/flex_msg_send
+echo "${cap},alpha,maildrop=1,${cap}" > $XDG_RUNTIME_DIR/osmocom/flex_msg_send
 ```
 
 ## Results

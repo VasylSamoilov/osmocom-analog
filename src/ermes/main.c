@@ -39,12 +39,13 @@
 /* exit codes (--help, docs/HEADLESS.md); 3: the SDR's TX broke while running (main_mobile_exit()) */
 #define EXIT_USAGE	1	/* a bad option or a combination that can't work: nothing started */
 
-#define MSG_SEND_DEFAULT "/tmp/ermes_msg_send"
+#define MSG_SEND_NAME "ermes_msg_send"
+#define MSG_SEND_DEFAULT CONTROL_PRIVATE_DIR "/" MSG_SEND_NAME
 #define MAX_START_PAGES 16
 
 static const char *book_file = NULL;
 
-static const char *msg_send_path = MSG_SEND_DEFAULT;
+static const char *msg_send_path = NULL;	/* --fifo, NULL: MSG_SEND_DEFAULT */
 static const char *msg_send_file = NULL;
 static msg_fifo_t msg_fifo;
 
@@ -886,7 +887,7 @@ int main(int argc, char *argv[])
 		return EXIT_USAGE;
 	}
 
-	if (msg_fifo_open(&msg_fifo, msg_send_path, msg_send_file) < 0)
+	if (msg_fifo_open(&msg_fifo, msg_send_path, MSG_SEND_NAME, msg_send_file) < 0)
 		goto fail;
 
 	if (book_file)

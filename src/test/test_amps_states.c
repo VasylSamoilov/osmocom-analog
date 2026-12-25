@@ -1025,19 +1025,19 @@ static void test_control_fifo(void)
 		return;
 	}
 	snprintf(path, sizeof(path), "%s/control", dir);
-	fd1 = control_fifo_open(path, &st1);
+	fd1 = control_fifo_open(path, 0666, &st1);
 	CHECK(fd1 >= 0, "the first amps opens it");
-	fd2 = control_fifo_open(path, &st2);
+	fd2 = control_fifo_open(path, 0666, &st2);
 	CHECK(fd2 == -EBUSY, "a second one finds it in use and leaves it");
 	control_fifo_close(-1, path, &st2);
 	CHECK(access(path, F_OK) == 0, "the first one's FIFO is still there");
 	/* the first one gone without cleanup (a crash): a leftover without a reader */
 	close(fd1);
-	fd2 = control_fifo_open(path, &st2);
+	fd2 = control_fifo_open(path, 0666, &st2);
 	CHECK(fd2 >= 0, "a leftover is replaced");
 	/* the path taken by another one meanwhile: not removed at our end */
 	unlink(path);
-	fd1 = control_fifo_open(path, &st1);
+	fd1 = control_fifo_open(path, 0666, &st1);
 	control_fifo_close(fd2, path, &st2);
 	CHECK(access(path, F_OK) == 0, "at the end another one's FIFO stays");
 	control_fifo_close(fd1, path, &st1);

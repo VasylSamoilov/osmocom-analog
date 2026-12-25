@@ -3064,7 +3064,7 @@ void call_down_release(int callref, int cause)
  *
  * CONTROL FIFO COMMANDS:
  * ----------------------
- * All orders are accessible via /tmp/amps_control named pipe.
+ * All orders are accessible via the control FIFO (--control-fifo).
  * Command format: "<command>,<MIN>[,<params>]"
  * Handler: amps_myhandler() in main_common.c
  *
@@ -4208,7 +4208,7 @@ int amps_intercept(const char *number)
  *   If Order 8 is sent outside the 10-second window, mobile ignores it.
  *
  * Console command:
- *   echo "digits,<MIN>" > /tmp/amps_control
+ *   echo "digits,<MIN>" > $XDG_RUNTIME_DIR/osmocom/amps_control
  *
  * The mobile responds with a Called-Address message (T=0 on RVC) containing
  * the dialed digits. The response is decoded in frame.c and passed to

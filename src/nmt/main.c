@@ -45,12 +45,12 @@
  *
  * SMS_DELIVER: FIFO to send SMS to mobile stations
  *   Format: <dest>,<orig>,<message>
- *   Example: echo "3704021,3735859,Hello" > /tmp/nmt_sms_deliver
+ *   Example: echo "3704021,3735859,Hello" > $XDG_RUNTIME_DIR/osmocom/nmt_sms_deliver
  *   The coding is chosen automatically: GSM 7-bit for plain ASCII, the NMT
  *   8-bit alphabet (TP-DCS 0x30) as soon as the message contains a byte >=0x80.
  *   Any byte that is not printable ASCII -- including 0x00 and the 8-bit
  *   national letters -- is written in the message as the escape <0xNN>, e.g.
- *     echo "3704021,3735859,caf<0xe9>" > /tmp/nmt_sms_deliver
+ *     echo "3704021,3735859,caf<0xe9>" > $XDG_RUNTIME_DIR/osmocom/nmt_sms_deliver
  *
  * SMS_SUBMIT: File where received SMS from mobile stations are written
  *   Format: <subscriber>,<rp_orig>,<dest>,<message>
@@ -62,9 +62,10 @@
  */
 /* paths: --sms-deliver, --sms-submit (several nmt programs at once, e.g.
  * on one SDR backend, each with its own) */
-static const char *sms_deliver_path = "/tmp/nmt_sms_deliver";
+#define SMS_DELIVER_NAME "nmt_sms_deliver"
+static const char *sms_deliver_path = NULL;	/* NULL: SMS_DELIVER_NAME in the directory of the control sockets */
 static const char *sms_submit_path = "/tmp/nmt_sms_submit";
-#define SMS_DELIVER sms_deliver_path
+#define SMS_DELIVER (sms_deliver_path ? sms_deliver_path : CONTROL_PRIVATE_DIR "/" SMS_DELIVER_NAME)
 #define SMS_SUBMIT sms_submit_path
 static msg_fifo_t sms_fifo;
 
@@ -76,9 +77,9 @@ static msg_fifo_t sms_fifo;
  *   indicators: space-separated text (sms voice fax email data) or numeric 0-31
  *
  * Examples:
- *   echo "3735859,set,sms" > /tmp/nmt_cmd
- *   echo "3735859,set,sms voice" > /tmp/nmt_cmd
- *   echo "3735859,set,3" > /tmp/nmt_cmd
+ *   echo "3735859,set,sms" > $XDG_RUNTIME_DIR/osmocom/nmt_cmd
+ *   echo "3735859,set,sms voice" > $XDG_RUNTIME_DIR/osmocom/nmt_cmd
+ *   echo "3735859,set,3" > $XDG_RUNTIME_DIR/osmocom/nmt_cmd
  *
  * Clearing sequence (5c x2 then L(15) x4) is sent per NMT spec 4.4.1.16.
  */
@@ -89,26 +90,27 @@ static msg_fifo_t sms_fifo;
  *       Set message-waiting indicators on the MS (NMT Doc 450-1 §4.3.3.11).
  *       indicators: space-separated text (sms voice fax email data) or numeric 0-31
  *       Examples:
- *         echo "mwi 3735859,set,sms"       > /tmp/nmt_cmd
- *         echo "mwi 3735859,set,sms voice" > /tmp/nmt_cmd
- *         echo "mwi 3735859,set,3"         > /tmp/nmt_cmd   (bits 0+1 = SMS + voice)
+ *         echo "mwi 3735859,set,sms"       > $XDG_RUNTIME_DIR/osmocom/nmt_cmd
+ *         echo "mwi 3735859,set,sms voice" > $XDG_RUNTIME_DIR/osmocom/nmt_cmd
+ *         echo "mwi 3735859,set,3"         > $XDG_RUNTIME_DIR/osmocom/nmt_cmd   (bits 0+1 = SMS + voice)
  *
  *   move <subscriber>[,<channel>]
  *       Move an active call to another traffic channel via SCIP (NMT Doc 450-1
  *       §4.4.1.4). Channel omitted = auto-select a free TC.
  *       Examples:
- *         echo "move 3735859"   > /tmp/nmt_cmd   (move to any free TC)
- *         echo "move 3735859,5" > /tmp/nmt_cmd   (move to channel 5)
+ *         echo "move 3735859"   > $XDG_RUNTIME_DIR/osmocom/nmt_cmd   (move to any free TC)
+ *         echo "move 3735859,5" > $XDG_RUNTIME_DIR/osmocom/nmt_cmd   (move to channel 5)
  *       See docs/NMT_SCIP.md for full detail.
  *
  *   power <subscriber>,<level>
  *       Change MS output power level during a call (NMT Doc 450-1 §4.4.1.8).
  *       level: 0..3
  *       Example:
- *         echo "power 3735859,2" > /tmp/nmt_cmd
+ *         echo "power 3735859,2" > $XDG_RUNTIME_DIR/osmocom/nmt_cmd
  */
-static const char *cmd_fifo_path = "/tmp/nmt_cmd";	/* --cmd-fifo */
-#define NMT_CMD_FIFO cmd_fifo_path
+#define NMT_CMD_NAME "nmt_cmd"
+static const char *cmd_fifo_path = NULL;	/* --cmd-fifo, NULL: NMT_CMD_NAME in the directory of the control sockets */
+#define NMT_CMD_FIFO (cmd_fifo_path ? cmd_fifo_path : CONTROL_PRIVATE_DIR "/" NMT_CMD_NAME)
 static msg_fifo_t cmd_fifo;
 
 /* settings */
@@ -192,11 +194,11 @@ void print_help(const char *arg0)
 	printf("        Show the table of a codepage: each code, its glyph and the other\n");
 	printf("        characters accepted for it on TX.\n");
 	printf("    --sms-deliver <path>\n");
-	printf("        FIFO to send SMS to mobile stations (default %s)\n", sms_deliver_path);
+	printf("        FIFO to send SMS to mobile stations (default %s)\n", SMS_DELIVER);
 	printf("    --sms-submit <path>\n");
 	printf("        File the SMS from mobile stations are written to (default %s)\n", sms_submit_path);
 	printf("    --cmd-fifo <path>\n");
-	printf("        NMT command FIFO (default %s). Several nmt programs at once (e.g. on\n", cmd_fifo_path);
+	printf("        NMT command FIFO (default %s). Several nmt programs at once (e.g. on\n", NMT_CMD_FIFO);
 	printf("        one SDR backend) each need their own paths.\n");
 	printf("    --network-rx-gain <dB>\n");
 	printf("        Gain of the speech from the mobile toward the network, after the\n");
@@ -681,12 +683,12 @@ int main(int argc, char *argv[])
 	}
 
 	/* create pipe for SMS delivery */
-	rc = msg_fifo_open(&sms_fifo, SMS_DELIVER, NULL);
+	rc = msg_fifo_open(&sms_fifo, sms_deliver_path, SMS_DELIVER_NAME, NULL);
 	if (rc < 0)
 		goto fail;
 
 	/* create unified NMT command FIFO (see NMT_CMD_FIFO definition for command syntax) */
-	rc = msg_fifo_open(&cmd_fifo, NMT_CMD_FIFO, NULL);
+	rc = msg_fifo_open(&cmd_fifo, cmd_fifo_path, NMT_CMD_NAME, NULL);
 	if (rc < 0)
 		goto fail;
 

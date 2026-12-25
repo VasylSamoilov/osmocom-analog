@@ -200,6 +200,12 @@ The arguments of `page`: `to` (the pager), `type` and `text` (UTF-8; a character
 A message that cannot be sent is refused with the reason; one that is being sent cannot be cancelled.
 The FIFO (`--fifo`) takes the same way.
 
+The command FIFOs are by default in the directory of the sockets, made with mode 0600, so that
+only the user can write to them, as with the socket: `pocsag_msg_send`, `flex_msg_send`,
+`golay_msg_send`, `ermes_msg_send`, `nmt_sms_deliver`, `nmt_cmd`, `mpt1327_cmd`, `amps_control` and
+`rds_paging_send` in `$XDG_RUNTIME_DIR/osmocom/`. A path given with the option of the FIFO is
+used as it is, and that FIFO gets the mode that the mask of the process leaves of 0666.
+
 A call between two phones of the network (`-x`) is two calls, one for each phone.
 
 The phones are kept over a restart in `~/.osmocom/analog/<network>.subscribers` (`--subscribers`),

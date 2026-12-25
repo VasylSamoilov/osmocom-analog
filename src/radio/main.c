@@ -60,7 +60,13 @@ enum paging_signal;
 #include "../libsample/sample_fpu.h"
 #include "../libtime/get_time.h"
 
-#define RDS_PAGING_PIPE_DEFAULT "/tmp/rds_paging_send"
+#include "../libcontrol/private.h"
+
+/* the default place of the paging FIFO: its name in the directory of the control sockets, and the
+ * path as the help names it */
+#define RDS_PAGING_PIPE_NAME "rds_paging_send"
+static const char rds_paging_pipe_default[] = CONTROL_PRIVATE_DIR "/" RDS_PAGING_PIPE_NAME;
+#define RDS_PAGING_PIPE_DEFAULT rds_paging_pipe_default
 
 /* Protocol server callback context */
 typedef struct {
@@ -76,6 +82,7 @@ typedef struct {
 
 typedef struct station {
 	const char *rds_paging_pipe_path;
+	char paging_pipe_own[512];	/* the path at the default place */
 	int paging_pipe_fd;
 	int paging_pipe_made;	/* this station made the FIFO (it removes it at exit) */
 	char paging_buf[4096];	/* paging FIFO: the partial line */
@@ -2188,8 +2195,17 @@ static void station_init_paging(station_t *s)
 		if (s->rds_paging_13a)
 			rds_enc_paging_set_13a_notify(&s->radio.rds_enc, 1);
 		/* Create named pipe for paging commands */
-		unlink(s->rds_paging_pipe_path);
-		rc = mkfifo(s->rds_paging_pipe_path, 0666);
+		rc = 0;
+		if (s->rds_paging_pipe_path == rds_paging_pipe_default)
+			rc = control_private_path(s->paging_pipe_own, sizeof(s->paging_pipe_own), RDS_PAGING_PIPE_NAME);
+		if (rc < 0) {
+			errno = -rc;
+		} else {
+			if (s->rds_paging_pipe_path == rds_paging_pipe_default)
+				s->rds_paging_pipe_path = s->paging_pipe_own;
+			unlink(s->rds_paging_pipe_path);
+			rc = mkfifo(s->rds_paging_pipe_path, (s->rds_paging_pipe_path == s->paging_pipe_own) ? 0600 : 0666);
+		}
 		if (rc < 0) {
 			station_eprintf("Failed to create paging FIFO '%s': %s\n",
 				s->rds_paging_pipe_path, strerror(errno));

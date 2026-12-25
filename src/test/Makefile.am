@@ -235,6 +235,7 @@ test_dcf77_weather_LDADD = \
 test_msg_fifo_SOURCES = test_msg_fifo.c ../libmobile/msg_fifo.c
 
 test_msg_fifo_LDADD = \
+	$(top_builddir)/src/libcontrol/libcontrol.a \
 	$(top_builddir)/src/libtime/libtime.a \
 	$(top_builddir)/src/liblogging/liblogging.a \
 	$(LIBOSMOCC_LIBS) \
