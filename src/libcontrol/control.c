@@ -9,6 +9,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/types.h>
 #include <sys/random.h>
 #include <sys/socket.h>
@@ -33,6 +34,7 @@
 #define MAX_CHUNKS	64		/* to one client in one pass */
 #define STREAM_SECONDS	1.0		/* that a reader may be late */
 #define CLOSING_SECONDS	5.0		/* that a client may take for its last lines (s) */
+#define STOP_SECONDS	0.2		/* that the end of the program waits for all clients together (s) */
 
 /* A component as offered; the number tells it from another one offered later in its place */
 typedef struct entry {
@@ -65,6 +67,7 @@ typedef struct client {
 	size_t		in_len;
 	json_out_t	out;
 	size_t		sent;		/* of out */
+	int		in_line;	/* the last byte sent was not the end of a line */
 	int		closing;	/* when all output is sent */
 	double		close_at;	/* closing: at this time at the latest */
 	int		eof;		/* the client has closed its sending side */
@@ -1253,6 +1256,16 @@ static int is_secret(const char *text)
 	return !differ;
 }
 
+/* The last line to a client before the program closes the connection */
+static void write_closing(json_out_t *out, const char *reason)
+{
+	json_open(out, NULL, '{');
+	json_string(out, "event", "closing");
+	json_string(out, "reason", reason);
+	json_close(out, '}');
+	json_newline(out);
+}
+
 /* The connection takes no more requests and is closed when its output is sent */
 static void end_client(client_t *client, double now)
 {
@@ -1351,6 +1364,7 @@ static int is_unix(int fd)
 static void accept_client(void)
 {
 	client_t *client = NULL;
+	json_out_t last = { 0 };
 	int fd, i;
 
 	fd = accept4(listen_fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
@@ -1364,6 +1378,12 @@ static void accept_client(void)
 		client->in = malloc(MAX_LINE + 1);
 	if (!client || !client->in) {
 		LOGP(DCONTROL, LOGL_NOTICE, "Control socket: a client is refused, %s.\n", client ? "no memory" : "there are too many");
+		if (!client) {
+			write_closing(&last, "too many clients");
+			if (!last.nomem)
+				send(fd, last.text, last.len, MSG_NOSIGNAL);
+			json_free(&last);
+		}
 		close(fd);
 		return;
 	}
@@ -1392,17 +1412,42 @@ static ssize_t send_part(int sock, const char *text, size_t len, int fd)
 	return sendmsg(sock, &m, MSG_NOSIGNAL);
 }
 
+/* Drop the lines that are not begun, with their descriptors; the line that is being sent stays whole */
+static void cut_output(client_t *client)
+{
+	json_out_t *out = &client->out;
+	size_t end = client->sent;
+	const char *p;
+	int i;
+
+	if (client->in_line) {
+		p = memchr(out->text + end, '\n', out->len - end);
+		end = p ? (size_t)(p - out->text) + 1 : out->len;
+	}
+	for (i = client->passing_n; i > 0 && client->passing[i - 1].at >= end; i--)
+		close(client->passing[i - 1].fd);
+	client->passing_n = i;
+	out->len = end;
+	out->text[end] = '\0';
+}
+
 /* Send what the client takes now. Returns -1 when it is gone. */
-static int send_output(client_t *client)
+static int send_output(client_t *client, double now)
 {
 	json_out_t *out = &client->out;
 	size_t end;
 	ssize_t n;
 	int fd, i;
 
-	if (out->nomem || out->len - client->sent > MAX_OUTPUT) {
-		LOGP(DCONTROL, LOGL_NOTICE, "Control socket: client %d does not read its answers, closed.\n", (int)(client - clients) + 1);
+	if (out->nomem) {
+		LOGP(DCONTROL, LOGL_NOTICE, "Control socket: no memory for the answers to client %d, closed.\n", (int)(client - clients) + 1);
 		return -1;
+	}
+	if (out->len - client->sent > MAX_OUTPUT && !client->closing) {
+		LOGP(DCONTROL, LOGL_NOTICE, "Control socket: client %d does not read its answers, closed.\n", (int)(client - clients) + 1);
+		cut_output(client);
+		write_closing(out, "output not read");
+		end_client(client, now);
 	}
 	/* a descriptor goes with the first byte of its answer: a part ends where such an answer begins */
 	while (client->sent < out->len) {
@@ -1421,6 +1466,8 @@ static int send_output(client_t *client)
 			memmove(client->passing, client->passing + 1, client->passing_n * sizeof(client->passing[0]));
 		}
 		client->sent += n;
+		if (n > 0)
+			client->in_line = (out->text[client->sent - 1] != '\n');
 		if (client->sent < end)
 			break;
 	}
@@ -1550,7 +1597,7 @@ void control_poll(double now)
 			sub->due = now + sub->every;
 			serve_subscription(client, sub, "changed");
 		}
-		if (send_output(client) < 0 || (client->feed.header && !client->out.len && send_feed(client) < 0))
+		if (send_output(client, now) < 0 || (client->feed.header && !client->out.len && send_feed(client) < 0))
 			close_client(client);
 	}
 }
@@ -1767,15 +1814,38 @@ void control_print_help(void)
 
 void control_stop(void)
 {
-	int i;
+	struct pollfd fds[MAX_CLIENTS];
+	client_t *client;
+	double end;
+	int i, n;
 
 	if (listen_fd < 0)
 		return;
 	for (i = 0; i < MAX_CLIENTS; i++) {
-		if (clients[i].fd >= 0) {
-			send_output(&clients[i]);
-			close_client(&clients[i]);
+		client = &clients[i];
+		if (client->fd < 0)
+			continue;
+		/* a connection that has become a stream carries no lines */
+		if (!client->closing && !client->feed.header)
+			write_closing(&client->out, "program ends");
+		client->closing = 1;
+	}
+	/* what is queued is sent as far as the clients take it in this time */
+	end = control_time() + STOP_SECONDS;
+	do {
+		for (i = n = 0; i < MAX_CLIENTS; i++) {
+			client = &clients[i];
+			if (client->fd < 0)
+				continue;
+			if (send_output(client, end) < 0 || client->feed.header)
+				close_client(client);
+			else
+				fds[n++] = (struct pollfd){ .fd = client->fd, .events = POLLOUT };
 		}
+	} while (n && control_time() < end && poll(fds, n, (int)((end - control_time()) * 1000.0) + 1) >= 0);
+	for (i = 0; i < MAX_CLIENTS; i++) {
+		if (clients[i].fd >= 0)
+			close_client(&clients[i]);
 	}
 	close(listen_fd);
 	listen_fd = -1;

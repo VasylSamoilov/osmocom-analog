@@ -149,6 +149,7 @@ static void check(int ok, const char *what)
 }
 
 static double now;
+static int listening = 1;
 
 static void poll_control(int n)
 {
@@ -220,26 +221,48 @@ static int is_closed(int fd)
 	return recv(fd, &c, 1, MSG_DONTWAIT) == 0;
 }
 
-/* The bytes that the program sends until it closes the connection or sends no more */
+static char last_bytes[128];
+
+/* The bytes that the program sends until it closes the connection or sends no more; the last of them are kept */
 static size_t drain(int fd, int *lines, int *closed)
 {
-	char text[65536];
-	size_t all = 0;
+	static char text[sizeof(last_bytes) + 65536];
+	const size_t keep = sizeof(last_bytes) - 1;
+	size_t all = 0, len = 0;
 	ssize_t n;
 	int quiet = 0, i;
 
 	*lines = *closed = 0;
-	while (quiet < 50 && !*closed) {
-		poll_control(1);
-		n = recv(fd, text, sizeof(text), MSG_DONTWAIT);
-		*closed = (n == 0);
+	while (quiet < (listening ? 50 : 500) && !*closed) {
+		if (listening)
+			poll_control(1);
+		else
+			usleep(1000);
+		n = recv(fd, text + len, sizeof(text) - len, MSG_DONTWAIT);
+		*closed = (n == 0 || (n < 0 && errno == ECONNRESET));
 		quiet = (n > 0) ? 0 : quiet + 1;
+		if (n <= 0)
+			continue;
 		for (i = 0; i < n; i++)
-			*lines += (text[i] == '\n');
-		if (n > 0)
-			all += n;
+			*lines += (text[len + i] == '\n');
+		all += n;
+		len += n;
+		if (len > keep) {
+			memmove(text, text + len - keep, keep);
+			len = keep;
+		}
 	}
+	memcpy(last_bytes, text, len);
+	last_bytes[len] = '\0';
 	return all;
+}
+
+/* What came last ends with this */
+static int ended_with(const char *end)
+{
+	size_t len = strlen(last_bytes), n = strlen(end);
+
+	return len >= n && !strcmp(last_bytes + len - n, end);
 }
 
 static void test_json(void)
@@ -387,10 +410,12 @@ static void test_subscription(int fd)
 	check(!take(fd)[0], "no events after unsubscribe");
 }
 
+static void run_tool(const char *path, const char *args, int status, const char *expected);
+
 static void test_clients(const char *path)
 {
 	static char big[70000];
-	int fd[16], i, n, slow, other;
+	int fd[16], i, n, slow, other, lines, closed, many;
 	const char *got;
 
 	fd[0] = client(path);
@@ -406,17 +431,40 @@ static void test_clients(const char *path)
 	check(strstr(got, "\"error\":\"E2BIG\"") != NULL, "a line without an end is refused");
 	close(fd[0]);
 
-	/* a client that asks and never reads is dropped, the others go on */
+	/* a client that asks and does not read is dropped when 4 MiB wait, the others go on */
 	slow = client(path);
 	other = client(path);
 	fcntl(slow, F_SETFL, O_NONBLOCK);
-	for (i = 0; i < 100000; i++) {
-		if (send(slow, "{\"op\":\"list\"}\n", 14, MSG_NOSIGNAL) < 0 && errno != EAGAIN)
+	many = (5 << 20) / strlen(ask(other, "{\"op\":\"list\"}"));
+	for (i = 0; i < many; i++) {
+		if (send(slow, "{\"op\":\"list\"}\n", 14, MSG_NOSIGNAL) < 0)
 			break;
-		poll_control(1);
+		if (i % 8 == 7)
+			poll_control(1);
 	}
-	check(i < 100000, "a client that does not read is closed");
+	drain(slow, &lines, &closed);
+	check(closed, "a client that does not read is closed");
+	check(ended_with("]}\n{\"event\":\"closing\",\"reason\":\"output not read\"}\n"), "after a whole line and a line that says why");
 	check(strstr(ask(other, "{\"op\":\"hello\"}"), "\"ok\":true") != NULL, "another one is served");
+	close(slow);
+	/* the same with answers of 60000 bytes, of which the socket takes a part */
+	slow = client(path);
+	fcntl(slow, F_SETFL, O_NONBLOCK);
+	memset(big, 'x', 60000);
+	memcpy(big, "{\"id\":\"", 7);
+	strcpy(big + 60000, "\",\"op\":\"hello\"}\n");
+	for (i = 0; i < 90; i++) {
+		if (send(slow, big, strlen(big), MSG_NOSIGNAL) < 0)
+			break;
+		poll_control(2);
+		/* it reads once: the program sends on from the middle of an answer */
+		for (n = 0; i == 10 && n < 150000; n += 1000) {
+			if (recv(slow, big + 61000, 1000, MSG_DONTWAIT) != 1000)
+				break;
+		}
+	}
+	drain(slow, &lines, &closed);
+	check(closed && ended_with("]}\n{\"event\":\"closing\",\"reason\":\"output not read\"}\n"), "long answers: also after a whole line");
 	close(slow);
 	close(other);
 	poll_control(2);
@@ -426,7 +474,9 @@ static void test_clients(const char *path)
 		fd[i] = client(path);
 		poll_control(2);
 	}
-	check(strstr(ask(fd[14], "{\"op\":\"hello\"}"), "\"ok\":true") && is_closed(fd[15]), "16 clients, the next one is refused");
+	check(strstr(ask(fd[14], "{\"op\":\"hello\"}"), "\"ok\":true") != NULL, "16 clients");
+	check(!strcmp(take(fd[15]), "{\"event\":\"closing\",\"reason\":\"too many clients\"}\n") && is_closed(fd[15]), "the next one is told why and closed");
+	run_tool(path, "hello", 2, "The program closes the connection: too many clients.\n");
 	for (i = 0; i < 16; i++)
 		close(fd[i]);
 	poll_control(2);
@@ -479,6 +529,60 @@ static void test_half_close(const char *path)
 	check(all < many * one && closed, "the sending side closed and nothing read: closed after a time");
 	close(fd);
 	poll_control(2);
+}
+
+/* The end of the program: what is queued is still sent, the last line says why. The client that reads is
+ * a second process, as control_stop() returns only when all is sent or after 0.2 s. */
+static void test_end(const char *path)
+{
+	static const char last[] = "{\"event\":\"closing\",\"reason\":\"program ends\"}\n";
+	static char requests[65536];
+	int fd, quiet, i, many, lines, closed, go[2], result[2];
+	size_t one, len;
+	char ok = 0;
+	pid_t pid;
+
+	fd = client(path);
+	one = strlen(ask(fd, "{\"op\":\"list\"}"));
+	close(fd);
+	poll_control(2);
+	many = 1000000 / one + 1;
+	for (i = 0; i < many; i++)
+		strcat(requests, "{\"op\":\"list\"}\n");
+	len = strlen(requests);
+	if (pipe(go) < 0 || pipe(result) < 0)
+		exit(1);
+	pid = fork();
+	if (pid == 0) {
+		listening = 0;
+		fd = client(path);
+		ok = send(fd, requests, len, MSG_NOSIGNAL) == (ssize_t)len;
+		if (write(result[1], &ok, 1) != 1 || read(go[0], &ok, 1) != 1)
+			_exit(1);
+		ok = drain(fd, &lines, &closed) == many * one + strlen(last) && lines == many + 1 && closed && ended_with(last);
+		_exit(write(result[1], &ok, 1) != 1);
+	}
+	if (read(result[0], &ok, 1) != 1 || !ok)
+		exit(1);
+	quiet = client(path);
+	i = send(quiet, requests, len, MSG_NOSIGNAL);
+	poll_control(many / 16 + 4);
+	if (write(go[1], &ok, 1) != 1)
+		exit(1);
+	control_stop();
+	listening = 0;
+	if (read(result[0], &ok, 1) != 1)
+		ok = 0;
+	waitpid(pid, NULL, 0);
+	check(i == (int)len && ok, "the end of the program: all answers are sent, then a line that says why");
+	drain(quiet, &lines, &closed);
+	check(closed && !ended_with(last), "a client that does not read is closed without its last lines");
+	listening = 1;
+	close(quiet);
+	close(go[0]);
+	close(go[1]);
+	close(result[0]);
+	close(result[1]);
 }
 
 static void test_names(const char *dir)
@@ -621,7 +725,7 @@ int main(void)
 	test_half_close(path);
 	test_tool(path);
 	close(fd);
-	control_stop();
+	test_end(path);
 	test_tcp_tool(full);
 	test_names(full);
 	control_remove(&rx);

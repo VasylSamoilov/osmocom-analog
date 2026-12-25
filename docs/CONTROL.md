@@ -292,6 +292,19 @@ A client may close its sending side after its requests, as a shell pipe into the
 of them are answered, then the program closes the connection. Half a request at the end is
 dropped. The client has 5 s to take these last answers.
 
+When the program closes a connection for a reason of its own, its last line says why. The line
+has no `seq` and no time, and there is no answer to it:
+
+    {"event":"closing","reason":"too many clients"}
+
+| `reason` | |
+|---|---|
+| `too many clients` | 16 are connected, this one is refused |
+| `output not read` | more than 4 MB of answers and events wait for the client. The line that is being sent is completed, the later ones are dropped; the client has 5 s to take the rest |
+| `program ends` | the program ends. What waits for the clients is sent first, for at most 0.2 s for all of them together |
+
+A connection that has become a stream over TCP has only chunks and gets no such line.
+
 After `subscribe` every value comes as an event `snapshot`, then `synced`, then `changed` for each
 value that has changed, at most once per `every`. `removed` names a component that is gone. Events
 have a number `seq` that counts up for the connection, and the time in UTC:
@@ -331,6 +344,6 @@ that is higher than expected, the frames between are lost. The program closes th
 component is gone. Each stream counts as one of the 16 clients.
 
 Limits: 16 clients, 65536 bytes in a request. A client that leaves more than 4 MB of answers unread
-is disconnected. `protocol` in `hello` is counted up when something is removed or changes its
+is disconnected with `closing`. `protocol` in `hello` is counted up when something is removed or changes its
 meaning; new members and components can appear at any time, so a client ignores what it does not
 know.

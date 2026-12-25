@@ -174,6 +174,17 @@ static int read_json(char *text)
 	return nodes ? json_parse(nodes, n, text) : -ENOMEM;
 }
 
+static const char *text_of(const json_node_t *object, const char *key);
+
+/* The program says that it closes the connection; then its reason is printed */
+static int is_closing(const json_node_t *message)
+{
+	if (strcmp(text_of(message, "event"), "closing"))
+		return 0;
+	fprintf(stderr, "The program closes the connection: %s.\n", text_of(message, "reason"));
+	return 1;
+}
+
 /* Read a line and its JSON; with --json it is printed. NULL: message printed */
 static const json_node_t *next_message(void)
 {
@@ -191,7 +202,7 @@ static const json_node_t *next_message(void)
 		fprintf(stderr, "The answer cannot be read, try --json.\n");
 		return NULL;
 	}
-	return nodes;
+	return is_closing(nodes) ? NULL : nodes;
 }
 
 static int send_text(const char *text, size_t len)
@@ -256,8 +267,11 @@ static int send_secret(void)
 		return -EACCES;
 	}
 	len = snprintf(request, sizeof(request), "{\"op\":\"hello\",\"secret\":\"%s\"}\n", secret);
-	if (send_text(request, len) < 0 || !(answer = next_line()) || read_json(answer) < 0
-	 || strcmp(text_of(nodes, "ok"), "true")) {
+	answer = (send_text(request, len) == 0) ? next_line() : NULL;
+	len = answer ? read_json(answer) : -1;
+	if (len == 0 && is_closing(nodes))
+		return -EACCES;
+	if (len < 0 || strcmp(text_of(nodes, "ok"), "true")) {
 		fprintf(stderr, "The program does not take the secret of %s.\n", file);
 		return -EACCES;
 	}
@@ -393,6 +407,8 @@ static int watch(void)
 			printf("%s\n", text);
 		} else if (read_json(text) == 0) {
 			n = nodes;
+			if (is_closing(n))
+				return 2;
 			if (!strcmp(text_of(n, "event"), "synced")) {
 				printf("--\n");
 			} else {
@@ -726,10 +742,14 @@ int main(int argc, char *argv[])
 		rc = 2;
 	} else if (!strcmp(command, "raw")) {
 		rc = run_raw();
-	} else if (send_text(out.text, out.len) < 0 || !(answer = next_message())) {
-		rc = 2;
 	} else {
-		rc = print_answer(answer);
+		rc = send_text(out.text, out.len);
+		/* a program that closes the connection at once has still written why */
+		answer = next_message();
+		if (rc < 0 || !answer)
+			rc = 2;
+		else
+			rc = print_answer(answer);
 		if (rc == 0 && !strcmp(command, "watch"))
 			rc = watch();
 		else if (rc == 0 && !strcmp(command, "stream"))
