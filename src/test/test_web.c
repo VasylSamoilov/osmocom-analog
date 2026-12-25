@@ -188,7 +188,7 @@ static void test_connection(void)
 	}
 }
 
-/* What osmo-sdr-list writes for devices and limits that a driver would name */
+/* What osmo-sdr-list writes for devices and parameters that a driver would name */
 static void test_sdr_form(void)
 {
 	static sdr_probe_t probe;
@@ -241,7 +241,7 @@ static void test_sdr_form(void)
 	sdr_form_probe(&out, "uhd", "serial=TEST123", &probe);
 	check(!strcmp(out.text, "{\"probe\":{\"driver\":\"uhd\",\"args\":\"serial=TEST123\",\"duplex\":\"rx\",\"time_stamps\":true,\"rx\":{\"gain_min\":0,\"gain_max\":76,\"gain_step\":1,"
 		"\"antennas\":[\"TX/RX\",\"RX2\"],\"rates\":[[200000,56000000]]},\"tx\":null,\"clock_sources\":[\"internal\",\"external\"]}}"),
-		"the limits of a device: gain range, antennas, rates; a direction it has not is null");
+		"the parameters of a device: gain range, antennas, rates; a direction it has not is null");
 	printf("%s\n", out.text);
 	json_reset(&out);
 	probe.duplex = SDR_DUPLEX_HALF;

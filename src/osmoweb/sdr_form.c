@@ -140,52 +140,52 @@ void sdr_form_add_name(char names[][SDR_FORM_NAME_BYTES], int *count, const char
 	(*count)++;
 }
 
-void sdr_form_add_rate(sdr_limits_t *limits, double min, double max)
+void sdr_form_add_rate(sdr_parameters_t *parameters, double min, double max)
 {
 	int i;
 
-	if (limits->rate_count >= SDR_FORM_RANGES) {
-		for (i = 1; i < limits->rate_count; i++) {
-			limits->rate_min[0] = fmin(limits->rate_min[0], limits->rate_min[i]);
-			limits->rate_max[0] = fmax(limits->rate_max[0], limits->rate_max[i]);
+	if (parameters->rate_count >= SDR_FORM_RANGES) {
+		for (i = 1; i < parameters->rate_count; i++) {
+			parameters->rate_min[0] = fmin(parameters->rate_min[0], parameters->rate_min[i]);
+			parameters->rate_max[0] = fmax(parameters->rate_max[0], parameters->rate_max[i]);
 		}
-		limits->rate_count = 1;
-		limits->rates_joined = 1;
+		parameters->rate_count = 1;
+		parameters->rates_joined = 1;
 	}
-	if (limits->rates_joined) {
-		limits->rate_min[0] = fmin(limits->rate_min[0], min);
-		limits->rate_max[0] = fmax(limits->rate_max[0], max);
+	if (parameters->rates_joined) {
+		parameters->rate_min[0] = fmin(parameters->rate_min[0], min);
+		parameters->rate_max[0] = fmax(parameters->rate_max[0], max);
 		return;
 	}
-	limits->rate_min[limits->rate_count] = min;
-	limits->rate_max[limits->rate_count++] = max;
+	parameters->rate_min[parameters->rate_count] = min;
+	parameters->rate_max[parameters->rate_count++] = max;
 }
 
 /* One direction: null if the device has none */
-static void form_limits(json_out_t *out, const char *key, const sdr_limits_t *limits)
+static void form_parameters(json_out_t *out, const char *key, const sdr_parameters_t *parameters)
 {
 	int i;
 
-	if (!limits->present) {
+	if (!parameters->present) {
 		json_number(out, key, NAN);
 		return;
 	}
 	json_open(out, key, '{');
-	if (limits->gain_known) {
-		json_number(out, "gain_min", limits->gain_min);
-		json_number(out, "gain_max", limits->gain_max);
-		if (limits->gain_step > 0.0)
-			json_number(out, "gain_step", limits->gain_step);
+	if (parameters->gain_known) {
+		json_number(out, "gain_min", parameters->gain_min);
+		json_number(out, "gain_max", parameters->gain_max);
+		if (parameters->gain_step > 0.0)
+			json_number(out, "gain_step", parameters->gain_step);
 	}
 	json_open(out, "antennas", '[');
-	for (i = 0; i < limits->antenna_count; i++)
-		json_string(out, NULL, limits->antennas[i]);
+	for (i = 0; i < parameters->antenna_count; i++)
+		json_string(out, NULL, parameters->antennas[i]);
 	json_close(out, ']');
 	json_open(out, "rates", '[');
-	for (i = 0; i < limits->rate_count; i++) {
+	for (i = 0; i < parameters->rate_count; i++) {
 		json_open(out, NULL, '[');
-		json_number(out, NULL, limits->rate_min[i]);
-		json_number(out, NULL, limits->rate_max[i]);
+		json_number(out, NULL, parameters->rate_min[i]);
+		json_number(out, NULL, parameters->rate_max[i]);
 		json_close(out, ']');
 	}
 	json_close(out, ']');
@@ -205,8 +205,8 @@ void sdr_form_probe(json_out_t *out, const char *driver, const char *args, const
 		json_number(out, "time_stamps", NAN);
 	else
 		json_bool(out, "time_stamps", probe->time_stamps);
-	form_limits(out, "rx", &probe->rx);
-	form_limits(out, "tx", &probe->tx);
+	form_parameters(out, "rx", &probe->rx);
+	form_parameters(out, "tx", &probe->tx);
 	json_open(out, "clock_sources", '[');
 	for (i = 0; i < probe->clock_count; i++)
 		json_string(out, NULL, probe->clocks[i]);

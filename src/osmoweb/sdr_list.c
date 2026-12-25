@@ -1,4 +1,4 @@
-/* osmo-sdr-list: the SDR devices that are found, and the limits of one device, as one line of JSON
+/* osmo-sdr-list: the SDR devices that are found, and the parameters of one device, as one line of JSON
  *
  * {"devices":[{"driver":"soapy","args":"driver=...,serial=...","label":"...","serial":"...","values":{...}}],
  *  "drivers":["uhd","soapy","rtl"]}
@@ -36,7 +36,7 @@ static void print_help(const char *name)
 	printf("       %s --probe <driver> <arguments>\n", name);
 	printf("\nLists the SDR devices that the drivers find, as one line of JSON. It opens none:\n");
 	printf("each driver is asked for its list. With --probe it opens one device for a moment\n");
-	printf("and tells its limits: directions, gain range, antennas, sample rates, clock sources.\n\n");
+	printf("and tells its parameters: directions, gain range, antennas, sample rates, clock sources.\n\n");
 	printf(" -h --help\n");
 	printf("        This help\n");
 	printf("    --driver uhd | soapy | rtl\n");
@@ -45,7 +45,7 @@ static void print_help(const char *name)
 	printf("        Only the devices that match, as the driver takes them, for example\n");
 	printf("        driver=rtlsdr with SoapySDR or serial=<serial> with UHD (default = all)\n");
 	printf("    --probe <driver> <arguments>\n");
-	printf("        The limits of the device that these arguments select, as --sdr-device-args\n");
+	printf("        The parameters of the device that these arguments select, as --sdr-device-args\n");
 	printf("        takes them. The device must be free: no program may use it meanwhile.\n");
 }
 
@@ -77,8 +77,8 @@ static void list_soapy(json_out_t *out, const char *args)
 	SoapySDRKwargs_clear(&filter);
 }
 
-/* The limits of one direction of a SoapySDR device */
-static void probe_soapy_side(SoapySDRDevice *dev, int direction, sdr_limits_t *limits)
+/* The parameters of one direction of a SoapySDR device */
+static void probe_soapy_side(SoapySDRDevice *dev, int direction, sdr_parameters_t *parameters)
 {
 	SoapySDRRange gain, *rates;
 	size_t count = 0, i;
@@ -86,21 +86,21 @@ static void probe_soapy_side(SoapySDRDevice *dev, int direction, sdr_limits_t *l
 
 	if (SoapySDRDevice_getNumChannels(dev, direction) < 1)
 		return;
-	limits->present = 1;
+	parameters->present = 1;
 	gain = SoapySDRDevice_getGainRange(dev, direction, 0);
-	limits->gain_known = gain.maximum > gain.minimum;
-	limits->gain_min = gain.minimum;
-	limits->gain_max = gain.maximum;
-	limits->gain_step = gain.step;
+	parameters->gain_known = gain.maximum > gain.minimum;
+	parameters->gain_min = gain.minimum;
+	parameters->gain_max = gain.maximum;
+	parameters->gain_step = gain.step;
 	names = SoapySDRDevice_listAntennas(dev, direction, 0, &count);
 	for (i = 0; names && i < count; i++)
-		sdr_form_add_name(limits->antennas, &limits->antenna_count, names[i]);
+		sdr_form_add_name(parameters->antennas, &parameters->antenna_count, names[i]);
 	if (names)
 		SoapySDRStrings_clear(&names, count);
 	count = 0;
 	rates = SoapySDRDevice_getSampleRateRange(dev, direction, 0, &count);
 	for (i = 0; rates && i < count; i++)
-		sdr_form_add_rate(limits, rates[i].minimum, rates[i].maximum);
+		sdr_form_add_rate(parameters, rates[i].minimum, rates[i].maximum);
 	free(rates);
 }
 
@@ -169,8 +169,8 @@ static void take_uhd_names(uhd_string_vector_handle list, char names[][SDR_FORM_
 	}
 }
 
-/* The limits of one direction of a UHD device */
-static void probe_uhd_side(uhd_usrp_handle usrp, int tx, sdr_limits_t *limits)
+/* The parameters of one direction of a UHD device */
+static void probe_uhd_side(uhd_usrp_handle usrp, int tx, sdr_parameters_t *parameters)
 {
 	uhd_meta_range_handle range = NULL;
 	uhd_string_vector_handle names = NULL;
@@ -179,25 +179,25 @@ static void probe_uhd_side(uhd_usrp_handle usrp, int tx, sdr_limits_t *limits)
 
 	if ((tx ? uhd_usrp_get_tx_num_channels(usrp, &channels) : uhd_usrp_get_rx_num_channels(usrp, &channels)) != UHD_ERROR_NONE || channels < 1)
 		return;
-	limits->present = 1;
+	parameters->present = 1;
 	if (uhd_meta_range_make(&range) != UHD_ERROR_NONE || uhd_string_vector_make(&names) != UHD_ERROR_NONE) {
 		if (range)
 			uhd_meta_range_free(&range);
 		return;
 	}
 	if ((tx ? uhd_usrp_get_tx_gain_range(usrp, "", 0, range) : uhd_usrp_get_rx_gain_range(usrp, "", 0, range)) == UHD_ERROR_NONE
-	 && uhd_meta_range_start(range, &limits->gain_min) == UHD_ERROR_NONE
-	 && uhd_meta_range_stop(range, &limits->gain_max) == UHD_ERROR_NONE) {
-		limits->gain_known = limits->gain_max > limits->gain_min;
-		uhd_meta_range_step(range, &limits->gain_step);
+	 && uhd_meta_range_start(range, &parameters->gain_min) == UHD_ERROR_NONE
+	 && uhd_meta_range_stop(range, &parameters->gain_max) == UHD_ERROR_NONE) {
+		parameters->gain_known = parameters->gain_max > parameters->gain_min;
+		uhd_meta_range_step(range, &parameters->gain_step);
 	}
 	if ((tx ? uhd_usrp_get_tx_antennas(usrp, 0, &names) : uhd_usrp_get_rx_antennas(usrp, 0, &names)) == UHD_ERROR_NONE)
-		take_uhd_names(names, limits->antennas, &limits->antenna_count);
+		take_uhd_names(names, parameters->antennas, &parameters->antenna_count);
 	if ((tx ? uhd_usrp_get_tx_rates(usrp, 0, range) : uhd_usrp_get_rx_rates(usrp, 0, range)) == UHD_ERROR_NONE)
 		uhd_meta_range_size(range, &parts);
 	for (i = 0; i < parts; i++) {
 		if (uhd_meta_range_at(range, i, &part) == UHD_ERROR_NONE)
-			sdr_form_add_rate(limits, part.start, part.stop);
+			sdr_form_add_rate(parameters, part.start, part.stop);
 	}
 	uhd_string_vector_free(&names);
 	uhd_meta_range_free(&range);
@@ -331,7 +331,7 @@ static int probe_rtl(const char *args, sdr_probe_t *probe)
 }
 #endif
 
-/* The limits of one device as a line of JSON. Exit code: 0, 1: it cannot be opened, 2: no such driver */
+/* The parameters of one device as a line of JSON. Exit code: 0, 1: it cannot be opened, 2: no such driver */
 static int probe(const char *driver, const char *args)
 {
 	static sdr_probe_t result;

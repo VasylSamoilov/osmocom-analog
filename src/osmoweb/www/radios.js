@@ -1,4 +1,4 @@
-/* Page 1, Radios: the devices that are found, the radios picked, their limits and settings */
+/* Page 1, Radios: the devices that are found, the radios picked, their parameters and settings */
 'use strict';
 
 const DRIVERS = {
@@ -23,7 +23,7 @@ const ARGS_HELP = {
 
 /* The radios the user has picked, kept by the bridge in its file:
  * { id, name, driver, args, connection, rxfile, txfile, rate, rxgain, txgain, rxant, txant, ppm, correction, use,
- *   timestamps, more, limits: { at, rx, tx, clock_sources, duplex, time_stamps } } with the limits as
+ *   timestamps, more, parameters: { at, rx, tx, clock_sources, duplex, time_stamps } } with the parameters as
  * osmo-sdr-list --probe gives them and connection as it lists it ('usb', 'network', 'local' or empty).
  * use is 'rx' or 'tx' for a radio that is opened in one direction only, timestamps '1' or '0', correction
  * 'none', 'stored' or 'ppm' (see correctionOf()). */
@@ -34,8 +34,8 @@ const Radios = {
 	version: 0,		/* counts the lists that came from the bridge and differ from this one */
 	found: null,		/* devices of the last search, null: none yet */
 	finding: 0,		/* the child that searches now */
-	probing: {},		/* child number -> id of the radio whose limits it reads */
-	notes: {},		/* id of a radio -> what the last reading of its limits said */
+	probing: {},		/* child number -> id of the radio whose parameters it reads */
+	notes: {},		/* id of a radio -> what the last reading of its parameters said */
 	message: '',
 };
 
@@ -63,7 +63,7 @@ function radioDuplex(r) {
 	if (r.driver === 'rtl') return 'rx';
 	if (r.driver === 'rpitx') return 'tx';
 	if (r.driver === 'file') return r.rxfile && r.txfile ? 'full' : r.rxfile ? 'rx' : r.txfile ? 'tx' : 'none';
-	const l = r.limits;
+	const l = r.parameters;
 	if (!l) return 'full';
 	return l.duplex || (l.rx && l.tx ? 'full' : l.rx ? 'rx' : l.tx ? 'tx' : 'none');
 }
@@ -137,7 +137,7 @@ const CORRECTION_HINTS = {
 
 /* Whether the choice of TX time stamps is offered: the radio has them, or it is known only while it runs (null) */
 function stampsOffered(r) {
-	const l = r.limits;
+	const l = r.parameters;
 
 	return isLive(r) && !!l && (l.time_stamps === true || l.time_stamps === null) && radioDuplex(r) !== 'rx';
 }
@@ -156,7 +156,7 @@ function radioArgs(r, needs, rxClock) {
 	const has = radioDirections(r);
 	const opens = isLive(r) ? radioOpens(r, wants) : '';
 	const stamps = stampsOffered(r) ? r.timestamps : '';
-	const timed = stamps !== '0' && !(r.limits && r.limits.time_stamps === false);
+	const timed = stamps !== '0' && !(r.parameters && r.parameters.time_stamps === false);
 	const rx = has.rx && wants.includes('rx'), tx = has.tx && wants.includes('tx') && r.driver !== 'rpitx';
 
 	if (isLive(r)) { a.push('--sdr-' + r.driver); addOption(a, '--sdr-device-args', r.args); }
@@ -275,7 +275,7 @@ function takeFound(child) {
 	});
 }
 
-/* A reading of limits has ended: they go into the radio, or the note says why not */
+/* A reading of parameters has ended: they go into the radio, or the note says why not */
 function takeProbe(child, id) {
 	request(BRIDGE, { op: 'output', child: child.child }).then(a => {
 		const out = listOutput(a.text, 'probe');
@@ -283,10 +283,10 @@ function takeProbe(child, id) {
 		const last = plain(a.text || '').trim().split('\n').pop();
 
 		if (r && out) {
-			r.limits = { at: Math.floor(Date.now() / 1000), rx: out.probe.rx, tx: out.probe.tx, clock_sources: out.probe.clock_sources,
+			r.parameters = { at: Math.floor(Date.now() / 1000), rx: out.probe.rx, tx: out.probe.tx, clock_sources: out.probe.clock_sources,
 				duplex: out.probe.duplex, time_stamps: out.probe.time_stamps };
 			for (const [side, gain, ant] of [['rx', 'rxgain', 'rxant'], ['tx', 'txgain', 'txant']]) {
-				const l = r.limits[side];
+				const l = r.parameters[side];
 				if (!l) continue;
 				if (r[gain] !== '' && l.gain_min != null && isFinite(Number(r[gain]))) r[gain] = String(Math.min(l.gain_max, Math.max(l.gain_min, Number(r[gain]))));
 			}
@@ -319,7 +319,7 @@ function parseRate(text) {
 
 /* The rate ranges of the directions that are used, as [['RX', ranges], ['TX', ranges]] */
 function usedRates(r) {
-	const l = r.limits || {}, has = radioDirections(r);
+	const l = r.parameters || {}, has = radioDirections(r);
 
 	return [['RX', has.rx && l.rx], ['TX', has.tx && l.tx]].filter(([, side]) => side && side.rates.length).map(([name, side]) => [name, side.rates]);
 }
@@ -423,7 +423,7 @@ App.pages.radios = (() => {
 
 	/* The group of one direction: the file, or gain and antenna with what the device has */
 	function sideGroup(r, side) {
-		const l = r.limits ? r.limits[side] : undefined;
+		const l = r.parameters ? r.parameters[side] : undefined;
 		const fields = r.driver === 'file'
 			? [field(side === 'rx' ? 'Receive from file' : 'Send to file', textInput(r, side + 'file'), side === 'rx' ? 'empty: nothing is received' : 'empty: nothing is sent')]
 			: r.driver === 'rpitx' ? [el('p', { class: 'help' }, 'The level is an option of the program: --sdr-rpitx-drive 0 to 7, under More options.')]
@@ -438,7 +438,7 @@ App.pages.radios = (() => {
 		const file = r.driver === 'file';
 		const probed = isLive(r) || r.driver === 'rtl';
 		const duplex = radioDuplex(r);
-		const told = r.driver === 'rtl' || r.driver === 'rpitx' || (r.limits && r.limits.duplex);
+		const told = r.driver === 'rtl' || r.driver === 'rpitx' || (r.parameters && r.parameters.duplex);
 		const correction = choiceInput(r, 'correction', [['none', 'none']].concat(probed ? [['stored', 'stored measurement']] : [], [['ppm', 'typed ppm']]));
 		const ppm = textInput(r, 'ppm', { class: 'ppm', placeholder: 'ppm', 'aria-label': 'Clock correction in ppm' });
 		const correctionHint = el('span', { class: 'hint' });
@@ -448,11 +448,11 @@ App.pages.radios = (() => {
 		const rate = rateInput(r);
 		const stamps = choiceInput(r, 'timestamps', [['', 'default (on)'], ['1', 'on'], ['0', 'off']]);
 		const both = [field('Sample rate (S/s)', rate, rateHint)];
-		const button = el('button', { onclick: () => probe(r) }, 'Read the radio\'s limits');
-		const state = el('span', { class: 'state', 'data-state': 'limits' });
+		const button = el('button', { onclick: () => probe(r) }, 'Read the radio\'s parameters');
+		const state = el('span', { class: 'state', 'data-state': 'parameters' });
 		const failed = el('p', { class: 'bad', 'data-state': 'failed', hidden: true });
 		const rx = sideGroup(r, 'rx'), tx = sideGroup(r, 'tx');
-		const clocks = r.limits && r.limits.clock_sources.length ? 'Clock sources of this radio (--sdr-clock-source): ' + r.limits.clock_sources.join(', ') : '';
+		const clocks = r.parameters && r.parameters.clock_sources.length ? 'Clock sources of this radio (--sdr-clock-source): ' + r.parameters.clock_sources.join(', ') : '';
 
 		correction.value = correctionOf(r);
 		if (!file) both.push(el('div', { class: 'field' }, el('span', { class: 'caption' }, 'Clock correction'), el('div', { class: 'pair' }, correction, ppm), correctionHint));
@@ -480,8 +480,8 @@ App.pages.radios = (() => {
 			const has = radioDirections(r);
 
 			button.disabled = busy || !App.connected;
-			setText(state, busy || note === 'Reading ...' ? 'Reading ...' : note ? 'Not read' : r.limits ? 'Limits read ' + ageText(r.limits.at * 1000) : 'Limits not read');
-			state.title = r.limits ? when(r.limits.at) : '';
+			setText(state, busy || note === 'Reading ...' ? 'Reading ...' : note ? 'Not read' : r.parameters ? 'Parameters read ' + ageText(r.parameters.at * 1000) : 'Parameters not read');
+			state.title = r.parameters ? when(r.parameters.at) : '';
 			failed.hidden = !note.startsWith('Not read');
 			setText(failed, note.startsWith('Not read') ? note : '');
 			if (rate.classList.contains('invalid')) {
@@ -499,7 +499,7 @@ App.pages.radios = (() => {
 			stamps.disabled = duplex !== 'full' || !!r.use;
 			setText(useHint, r.use === 'rx' ? 'the transmitter stays closed' : r.use === 'tx' ? 'the receiver stays closed' : 'a program opens what it needs');
 			setText(stampHint, !has.tx ? 'only for sending' : stamps.disabled ? 'off: they need the receive stream as clock'
-				: r.limits && r.limits.time_stamps === null ? 'used if the radio gives them' : 'sending timed by the radio\'s clock');
+				: r.parameters && r.parameters.time_stamps === null ? 'used if the radio gives them' : 'sending timed by the radio\'s clock');
 		}
 
 		return { node: node, update: update };
@@ -533,7 +533,7 @@ App.pages.radios = (() => {
 							el('button', { onclick: () => { addRadio(driver.value, args.value.trim()); args.value = ''; } }, 'Add')),
 						argsHelp)),
 				el('h2', {}, 'Radios picked'),
-				el('p', { class: 'help' }, 'An empty field leaves the choice to the device and the program. "Read the radio\'s limits" opens the radio for a moment, no program may use it meanwhile; then its gain range, antennas and sample rates are shown here.'),
+				el('p', { class: 'help' }, 'An empty field leaves the choice to the device and the program. "Read the radio\'s parameters" opens the radio for a moment, no program may use it meanwhile; then its gain range, antennas and sample rates are shown here.'),
 				none, picked);
 		},
 		update() {
