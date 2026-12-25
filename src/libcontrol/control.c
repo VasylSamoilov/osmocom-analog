@@ -66,6 +66,7 @@ typedef struct client {
 	unsigned long	events;
 	subscription_t	*subscriptions;
 	int		local;		/* a Unix socket: descriptors can be passed */
+	int		admitted;	/* over TCP: the first line was a request */
 	control_stream_t *holds[MAX_HOLDS];	/* NULL: this place is free */
 	struct {
 		size_t	at;		/* in out: the first byte of the answer that it belongs to */
@@ -1231,19 +1232,28 @@ static void end_streams(const control_component_t *c)
  * Clients
  */
 
-static void serve_request(client_t *client, char *line, double now)
+/* -1: the connection is closed at once */
+static int serve_request(client_t *client, char *line, double now)
 {
 	static json_node_t nodes[MAX_NODES];
 	const json_node_t *request = &nodes[0], *node;
-	const char *op, *addr;
+	const char *op = NULL, *addr;
 	int rc;
 
 	rc = json_parse(nodes, MAX_NODES, line);
+	if (rc >= 0 && request->type == JSON_OBJECT)
+		op = json_get_string(request, "op");
+	if (!client->local && !client->admitted) {
+		if (!op) {
+			LOGP(DCONTROL, LOGL_NOTICE, "Control socket: client %d is closed, its first line is not a request.\n", (int)(client - clients) + 1);
+			return -1;
+		}
+		client->admitted = 1;
+	}
 	if (rc < 0 || request->type != JSON_OBJECT) {
 		answer_error(&client->out, NULL, rc < 0 ? rc : EINVAL, "one JSON object per line expected");
-		return;
+		return 0;
 	}
-	op = json_get_string(request, "op");
 	node = json_get(request, "addr");
 	addr = !node ? "" : (node->type == JSON_STRING) ? node->text : NULL;
 	if (!op || !addr)
@@ -1268,6 +1278,7 @@ static void serve_request(client_t *client, char *line, double now)
 		do_unstream(client, request, addr);
 	else
 		answer_error(&client->out, request, EINVAL, "no such operation");
+	return 0;
 }
 
 static void close_client(client_t *client)
@@ -1443,7 +1454,8 @@ static int receive_input(client_t *client, double now)
 		if (end > line && end[-1] == '\r')
 			end[-1] = '\0';
 		if (*line) {
-			serve_request(client, line, now);
+			if (serve_request(client, line, now) < 0)
+				return -1;
 			requests++;
 		}
 		line = end + 1;

@@ -234,6 +234,9 @@ static void test_backlog(void)
 	check(!streams[0].holders && !streams[1].holders, "gone while holding both");
 }
 
+/* what a page in a browser sends, with a request as its body */
+#define HTTP_POST "POST / HTTP/1.1\r\nHost: 127.0.0.1:47113\r\nContent-Type: text/plain\r\nContent-Length: 15\r\n\r\n{\"op\":\"hello\"}\n"
+
 static int connect_tcp(void)
 {
 	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(47113) };
@@ -322,6 +325,22 @@ static void test_tcp(void)
 
 	control_stop();
 	check(control_start("test", "1", "tcp:127.0.0.1:47113") == 0, "over TCP");
+	client = connect_tcp();
+	if (send(client, HTTP_POST, sizeof(HTTP_POST) - 1, 0) != sizeof(HTTP_POST) - 1)
+		check(0, "request sent");
+	check(take(client, &len) == 1 && len == 0, "a first line that is no request: closed, nothing answered");
+	close(client);
+
+	client = connect_tcp();
+	request(client, "hello", "");
+	if (send(client, "GET / HTTP/1.1\r\n", 16, 0) != 16)
+		check(0, "request sent");
+	usleep(20000);
+	receive(client, &fd, &with);
+	check(strstr(got, "\"program\":\"test\"") && strstr(got, "EINVAL"), "a later line that is no request: an error, not closed");
+	close(client);
+	len = 0;
+
 	client = connect_tcp();
 	request(client, "subscribe", "rx");
 	request(client, "stream", "rx.iq");

@@ -38,8 +38,9 @@ changes it:
 | `none` | none |
 
 There is no login. The socket file is only accessible to the user who started the program; the TCP
-port is open to everybody on the computer. If the socket cannot be opened, the program says so in
-its log and runs without it.
+port is open to everybody on the computer. A TCP connection whose first line is not a request (a
+JSON object with `op`) is closed without an answer, so a page in a web browser cannot use the
+port. If the socket cannot be opened, the program says so in its log and runs without it.
 
 ## Addresses
 
