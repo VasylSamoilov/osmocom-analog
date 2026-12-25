@@ -58,6 +58,8 @@ typedef struct seen {
 typedef struct subscription {
 	struct subscription	*next;
 	char			*addr;
+	size_t			path_len;	/* of addr: the path */
+	const char		*field;		/* in addr: the name of the one value, NULL: all values */
 	double			every, due;
 	seen_t			*seen;
 } subscription_t;
@@ -912,17 +914,28 @@ static void event_end(client_t *client)
 	json_newline(&client->out);
 }
 
+/* The subscription covers the component at this path: all of it, or one of its values */
+static int covers(const subscription_t *sub, const char *path)
+{
+	if (sub->field)
+		return !strncmp(path, sub->addr, sub->path_len) && !path[sub->path_len];
+	return is_below(path, sub->addr);
+}
+
 typedef struct tell {
 	client_t	*client;
 	const char	*event;
 	const char	*before;	/* what the client was told, NULL: nothing yet */
 	size_t		cfg_size;
+	const char	*only;		/* the name of the one value to tell, NULL: all */
 } tell_t;
 
 static void tell_value(void *arg, const char *addr, const setting_t *s, const control_field_t *f, const void *data)
 {
 	tell_t *tell = arg;
 
+	if (tell->only && strcmp(tell->only, s ? s->name : f->name))
+		return;
 	if (tell->before && (s ? same_setting(s, tell->before, data) : same_field(f, tell->before + tell->cfg_size, data)))
 		return;
 	event_open(tell->client, tell->event, addr);
@@ -941,7 +954,7 @@ static void serve_subscription(client_t *client, subscription_t *sub, const char
 	for (seen = sub->seen; seen; seen = seen->next)
 		seen->present = 0;
 	for (e = entries; e; e = e->next) {
-		if (!is_below(e->c->path, sub->addr))
+		if (!covers(sub, e->c->path))
 			continue;
 		data = read_component(e->c, &cfg_size, &size);
 		if (!data)
@@ -949,7 +962,7 @@ static void serve_subscription(client_t *client, subscription_t *sub, const char
 		for (seen = sub->seen; seen && seen->number != e->number; seen = seen->next)
 			;
 		each_value(e->c, data, cfg_size, tell_value,
-			   &(tell_t){ client, event, seen ? seen->data : NULL, seen ? seen->cfg_size : 0 });
+			   &(tell_t){ client, event, seen ? seen->data : NULL, seen ? seen->cfg_size : 0, sub->field });
 		if (!seen) {
 			seen = calloc(1, sizeof(*seen) + size + 16);
 			if (seen && !(seen->path = strdup(e->c->path))) {
@@ -998,7 +1011,7 @@ void control_event(const control_component_t *component, const char *name, const
 		return;
 	snprintf(addr, sizeof(addr), "%s.%s", component->path, name);
 	for (i = 0; i < MAX_CLIENTS; i++) {
-		for (sub = clients[i].subscriptions; sub && !is_below(component->path, sub->addr); sub = sub->next)
+		for (sub = clients[i].subscriptions; sub && (sub->field || !covers(sub, component->path)); sub = sub->next)
 			;
 		if (!sub || clients[i].closing)
 			continue;
@@ -1014,10 +1027,19 @@ void control_event(const control_component_t *component, const char *name, const
 static void do_subscribe(client_t *client, const json_node_t *request, const char *addr, double now)
 {
 	const json_node_t *every = json_get(request, "every");
+	const char *dot = strrchr(addr, '.'), *name;
+	const control_component_t *c;
 	subscription_t *sub, **link;
+	const entry_t *e;
+	int count = 0;
 
 	if (every && (every->type != JSON_NUMBER || atof(every->text) < 0.0)) {
 		answer_error(&client->out, request, EINVAL, "\"every\" is a time in seconds");
+		return;
+	}
+	c = split_address(addr, &name);
+	if (dot && (!c || (!find_setting(c, name) && !find_field(c, name)))) {
+		answer_no_address(&client->out, request, addr);
 		return;
 	}
 	/* the same address again replaces the subscription */
@@ -1036,14 +1058,19 @@ static void do_subscribe(client_t *client, const json_node_t *request, const cha
 		answer_error(&client->out, request, ENOMEM, "no memory");
 		return;
 	}
+	sub->path_len = dot ? (size_t)(dot - addr) : strlen(addr);
+	sub->field = dot ? sub->addr + sub->path_len + 1 : NULL;
 	sub->every = every ? atof(every->text) : DEFAULT_EVERY;
 	if (sub->every < MIN_EVERY)
 		sub->every = MIN_EVERY;
 	sub->due = now + sub->every;
 	sub->next = client->subscriptions;
 	client->subscriptions = sub;
+	for (e = entries; e; e = e->next)
+		count += covers(sub, e->c->path);
 	answer(&client->out, request, 1);
 	json_number(&client->out, "every", sub->every);
+	json_integer(&client->out, "covers", count);
 	answer_end(&client->out);
 	serve_subscription(client, sub, "snapshot");
 	event_open(client, "synced", addr);

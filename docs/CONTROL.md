@@ -116,6 +116,7 @@ only its stations. `osmo-sdr-backend` also has:
 
 | component | what |
 |---|---|
+| `client` | `now`: the number of programs on it |
 | `client/<name>/<n>` | a program on it: rate, channels and their frequencies, samples lost between the two |
 | `airtime/<Hz>` | a frequency that programs share: who has the air time, who waits and sends, seconds without a grant; `force_release` takes the air time from its holder |
 
@@ -279,7 +280,7 @@ if given, comes back in the answer.
 | `get` | `addr` (optional) | `value` of one, or `values` by address |
 | `set` | `addr` and `value`; or the `addr` of a component and `values` by name | the value now in use, `applied`: `live` or `reinit`, `notice` if it was limited |
 | `do` | `addr`, `args` by name | `result`, if the action has one |
-| `subscribe` | `addr`, `every` (seconds, 0.05 or more, default 0.1) | then events, see below |
+| `subscribe` | `addr` of a path or of one value, `every` (seconds, 0.05 or more, default 0.1) | `every`, `covers`: the components that it covers now; then events, see below |
 | `unsubscribe` | `addr` as subscribed | |
 | `stream` | `addr` of a stream | `stream`: format, channels, rate, unit, frames of the ring; with a descriptor, see below |
 | `unstream` | `addr` of a stream | |
@@ -305,6 +306,14 @@ has no `seq` and no time, and there is no answer to it:
 | `program ends` | the program ends. What waits for the clients is sent first, for at most 0.2 s for all of them together |
 
 A connection that has become a stream over TCP has only chunks and gets no such line.
+
+    {"id":3,"op":"subscribe","addr":"sdr/rx","every":1}
+    {"id":3,"ok":true,"every":1,"covers":1}
+
+A path covers the component there and all below it. A path where no component is now is accepted
+with `covers` 0: components may come there later, calls and queued messages do. The address of one
+value (`sdr/rx.overflows`) gives only that value. An address with a name that is no setting and no
+status of its component is refused with `ENOENT`.
 
 After `subscribe` every value comes as an event `snapshot`, then `synced`, then `changed` for each
 value that has changed, at most once per `every`. `removed` names a component that is gone. Events

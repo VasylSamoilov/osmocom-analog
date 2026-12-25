@@ -372,7 +372,7 @@ static void test_subscription(int fd)
 	poll_control(100);
 	check(status_reads == reads, "without a subscriber nothing is read");
 	got = ask(fd, "{\"id\":5,\"op\":\"subscribe\",\"addr\":\"sdr/rx\",\"every\":0.1}");
-	check(strstr(got, "{\"id\":5,\"ok\":true,\"every\":0.1}\n") == got && count(got, "\"event\":\"snapshot\"") == 11
+	check(strstr(got, "{\"id\":5,\"ok\":true,\"every\":0.1,\"covers\":1}\n") == got && count(got, "\"event\":\"snapshot\"") == 11
 	      && count(got, "\"event\":\"synced\"") == 1 && strstr(got, "\"seq\":12,"), "subscribe: the snapshot, then synced");
 	poll_control(100);
 	check(!take(fd)[0], "no change, no event");
@@ -408,6 +408,36 @@ static void test_subscription(int fd)
 	control_event(&rx, "heard", &(heard_t){ 1234, "" });
 	poll_control(12);
 	check(!take(fd)[0], "no events after unsubscribe");
+}
+
+/* A subscription to one value, and to addresses where nothing is */
+static void test_field_subscription(int fd)
+{
+	const char *got;
+
+	got = ask(fd, "{\"id\":6,\"op\":\"subscribe\",\"addr\":\"sdr/rx.level\",\"every\":0.1}");
+	check(strstr(got, "{\"id\":6,\"ok\":true,\"every\":0.1,\"covers\":1}\n{\"event\":\"snapshot\",\"addr\":\"sdr/rx.level\",") == got
+	      && count(got, "\n") == 3 && strstr(got, "{\"event\":\"synced\",\"addr\":\"sdr/rx.level\","), "subscribe to one value: its snapshot, then synced");
+	status.level = -7;
+	status.open = 1;
+	cfg.gain = 41;
+	control_event(&rx, "full", NULL);
+	poll_control(12);
+	got = take(fd);
+	check(count(got, "\n") == 1 && strstr(got, "{\"event\":\"changed\",\"addr\":\"sdr/rx.level\",") == got && strstr(got, "\"value\":-7}"), "only this value is told");
+	expect(fd, "{\"op\":\"unsubscribe\",\"addr\":\"sdr/rx.level\"}", "{\"ok\":true}");
+	status.level = -8;
+	poll_control(12);
+	check(!take(fd)[0], "no events after unsubscribe");
+	expect(fd, "{\"op\":\"subscribe\",\"addr\":\"sdr/rx.nope\"}", "{\"ok\":false,\"error\":\"ENOENT\",\"reason\":\"nothing at 'sdr/rx.nope'\"}");
+	expect(fd, "{\"op\":\"subscribe\",\"addr\":\"nope.level\"}", "{\"ok\":false,\"error\":\"ENOENT\",\"reason\":\"nothing at 'nope.level'\"}");
+	expect(fd, "{\"op\":\"subscribe\",\"addr\":\"sdr/rx.heard\"}", "{\"ok\":false,\"error\":\"ENOENT\",\"reason\":\"nothing at 'sdr/rx.heard'\"}");
+	got = ask(fd, "{\"op\":\"subscribe\",\"addr\":\"nope/nope\"}");
+	check(strstr(got, "{\"ok\":true,\"every\":0.1,\"covers\":0}\n{\"event\":\"synced\",\"addr\":\"nope/nope\",") == got && count(got, "\n") == 2,
+	      "a path without a component is accepted, it covers none");
+	check(strstr(ask(fd, "{\"op\":\"subscribe\",\"addr\":\"sdr\"}"), "{\"ok\":true,\"every\":0.1,\"covers\":2}\n") != NULL, "a path above two components covers two");
+	expect(fd, "{\"op\":\"unsubscribe\",\"addr\":\"nope/nope\"}", "{\"ok\":true}");
+	expect(fd, "{\"op\":\"unsubscribe\",\"addr\":\"sdr\"}", "{\"ok\":true}");
 }
 
 static void run_tool(const char *path, const char *args, int status, const char *expected);
@@ -742,6 +772,7 @@ int main(void)
 	fd = client(path);
 	test_operations(fd);
 	test_subscription(fd);
+	test_field_subscription(fd);
 	test_clients(path);
 	test_half_close(path);
 	test_idle(path);

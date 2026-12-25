@@ -75,6 +75,34 @@ static void client_get_status(void *obj, void *status)
 }
 
 /*
+ * client
+ */
+
+typedef struct programs_status {
+	int	now;
+} programs_status_t;
+
+static const control_field_t programs_fields[] = {
+	FIELD(programs_status_t, now, CONTROL_INT, NULL, "programs on the backend"),
+	{ .name = NULL }
+};
+
+static void programs_get_status(void __attribute__((unused)) *obj, void *status)
+{
+	programs_status_t *s = status;
+	sdr_backend_client_t client;
+	int i;
+
+	for (i = 0; i < SDR_ENGINE_MAX_GROUPS; i++)
+		s->now += sdr_backend_get_client(backend, i, &client) == 0;
+}
+
+static const control_component_t programs = {
+	.path = "client", .help = "the programs on this backend, each below it",
+	.status = programs_fields, .status_size = sizeof(programs_status_t), .get_status = programs_get_status,
+};
+
+/*
  * airtime/<Hz>
  */
 
@@ -211,6 +239,7 @@ void clients_control_poll(void)
 void clients_control_start(struct sdr_backend *b)
 {
 	backend = b;
+	control_add(&programs);
 	clients_control_poll();
 }
 
@@ -222,5 +251,6 @@ void clients_control_stop(void)
 		remove_item(&clients[i]);
 	for (i = 0; i < SDR_BACKEND_MAX_AIR; i++)
 		remove_item(&air[i]);
+	control_remove(&programs);
 	backend = NULL;
 }
