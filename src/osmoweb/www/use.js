@@ -70,7 +70,7 @@ App.pages.use = (() => {
 
 		const backend = App.programs[App.names.find(n => n.startsWith('osmo-sdr-backend'))];
 		const rate = backend ? valueOf(backend, 'sdr/rx', 'stream_rate') || valueOf(backend, 'sdr/tx', 'stream_rate') : null;
-		const device = shared.checked ? ['--sdr-backend', '@osmocom-sdr-backend'].concat(rate ? ['--sdr-samplerate', String(rate)] : []) : (r ? radioArgs(r) : []);
+		const device = shared.checked ? ['--sdr-backend', backend ? backendSocket(backend) : '@osmocom-sdr-backend'].concat(rate ? ['--sdr-samplerate', String(rate)] : []) : (r ? radioArgs(r) : []);
 
 		return { program: prog, args: t.args(f).concat(device, words(extra.value)), ready: t.ready(f) && (shared.checked ? !!backend : !!r) };
 	}

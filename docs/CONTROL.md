@@ -121,7 +121,7 @@ only its stations. `osmo-sdr-backend` also has:
 
 | component | what |
 |---|---|
-| `client` | `now`: the number of programs on it |
+| `client` | `now`: the number of programs on it; `socket`: what a program names with `--sdr-backend` to come to it |
 | `client/<name>/<n>` | a program on it: rate, channels and their frequencies, samples lost between the two |
 | `airtime/<Hz>` | a frequency that programs share: who has the air time, who waits and sends, seconds without a grant; `force_release` takes the air time from its holder |
 

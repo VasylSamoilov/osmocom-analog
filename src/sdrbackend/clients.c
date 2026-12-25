@@ -11,6 +11,7 @@
 #include "clients.h"
 
 static sdr_backend_t *backend;
+static const char *backend_socket = "";
 
 /* A component made for a slot or a frequency while it is in use */
 typedef struct item {
@@ -80,10 +81,12 @@ static void client_get_status(void *obj, void *status)
 
 typedef struct programs_status {
 	int	now;
+	char	socket[108];
 } programs_status_t;
 
 static const control_field_t programs_fields[] = {
 	FIELD(programs_status_t, now, CONTROL_INT, NULL, "programs on the backend"),
+	FIELD(programs_status_t, socket, CONTROL_STRING, NULL, "what a program names with --sdr-backend to come here"),
 	{ .name = NULL }
 };
 
@@ -95,6 +98,7 @@ static void programs_get_status(void __attribute__((unused)) *obj, void *status)
 
 	for (i = 0; i < SDR_ENGINE_MAX_GROUPS; i++)
 		s->now += sdr_backend_get_client(backend, i, &client) == 0;
+	snprintf(s->socket, sizeof(s->socket), "%s", backend_socket);
 }
 
 static const control_component_t programs = {
@@ -236,9 +240,10 @@ void clients_control_poll(void)
 	}
 }
 
-void clients_control_start(struct sdr_backend *b)
+void clients_control_start(struct sdr_backend *b, const char *socket)
 {
 	backend = b;
+	backend_socket = socket;
 	control_program(NULL, "backend");
 	control_add(&programs);
 	clients_control_poll();

@@ -247,7 +247,7 @@ int main(int argc, char *argv[])
 	LOGP(DSDR, LOGL_NOTICE, "SDR backend on '%s': up to %d TX channels at DSP rates up to %d. CTRL+c to end.\n", socket_name, nmax, dsp_rate);
 
 	sdr_control_add(sdr);
-	clients_control_start(b);
+	clients_control_start(b, socket_name);
 	config_control_add();
 	control_start("osmo-sdr-backend", PACKAGE_VERSION, control_where_asked);
 
