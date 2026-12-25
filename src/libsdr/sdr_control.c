@@ -610,7 +610,7 @@ typedef struct calibration_cfg {
 } calibration_cfg_t;
 
 typedef struct calibration_status {
-	char	driver[32], device[128], method[32], by[32];
+	char	driver[32], device[128], clock_source[32], method[32], by[32];
 	double	ppm, uncertainty, temperature, measured_at;
 	int	used;
 } calibration_status_t;
@@ -624,7 +624,8 @@ static const setting_t calibration_settings[] = {
 static const control_field_t calibration_fields[] = {
 	FIELD(calibration_status_t, driver, CONTROL_STRING, NULL, NULL),
 	FIELD(calibration_status_t, device, CONTROL_STRING, NULL, "its name in the store"),
-	FIELD(calibration_status_t, ppm, CONTROL_DOUBLE, "ppm", "the newest correction stored, unknown: none"),
+	FIELD(calibration_status_t, ppm, CONTROL_DOUBLE, "ppm", "the newest correction stored for the clock source in use, unknown: none"),
+	FIELD(calibration_status_t, clock_source, CONTROL_STRING, NULL, "reference of the device's clock that the correction is for"),
 	FIELD(calibration_status_t, used, CONTROL_BOOL, NULL, "it is the correction in use"),
 	FIELD(calibration_status_t, measured_at, CONTROL_TIME, NULL, NULL),
 	FIELD(calibration_status_t, uncertainty, CONTROL_DOUBLE, "ppm", NULL),
@@ -658,9 +659,10 @@ static void calibration_get_status(void *obj, void *status)
 	s->ppm = s->uncertainty = s->temperature = s->measured_at = NAN;
 	if (sdr_cal_found(tx, s->driver, sizeof(s->driver), s->device, sizeof(s->device)) < 0)
 		return;
+	snprintf(s->clock_source, sizeof(s->clock_source), "%s", sdr_cal_clock(tx));
 	if (!cache[tx].read_at || now - cache[tx].read_at >= 1.0) {
 		cache[tx].read_at = now;
-		cache[tx].rc = sdr_cal_latest(s->driver, s->device, &cache[tx].entry);
+		cache[tx].rc = sdr_cal_latest(s->driver, s->device, sdr_cal_clock(tx), &cache[tx].entry);
 	}
 	if (cache[tx].rc < 0)
 		return;
@@ -682,9 +684,9 @@ static int calibration_use(void *obj, const void __attribute__((unused)) *args, 
 
 	rc = sdr_cal_found(obj != NULL, driver, sizeof(driver), device, sizeof(device));
 	if (rc == 0)
-		rc = sdr_cal_latest(driver, device, &e);
+		rc = sdr_cal_latest(driver, device, sdr_cal_clock(obj != NULL), &e);
 	if (rc < 0) {
-		snprintf(why, len, (rc == -ENOENT) ? "no correction is stored for this device" : "the store cannot be read");
+		snprintf(why, len, (rc == -ENOENT) ? "no correction is stored for this device and its clock source" : "the store cannot be read");
 		return rc;
 	}
 	rc = sdr_set_ppm(obj != NULL, e.ppm);

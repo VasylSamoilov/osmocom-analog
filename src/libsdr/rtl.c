@@ -309,7 +309,7 @@ int rtl_open(const char *device_args, double frequency, double rate, double gain
 			serial[0] = '\0';
 		if (sdr_cal_serial_generic(serial) && sdr_cal_rtl_port(serial, port, sizeof(port)) < 0)
 			port[0] = '\0';
-		sdr_cal_device("rtl", serial, port, 0, 1);
+		sdr_cal_device("rtl", serial, port, NULL, 0, 1);
 	}
 	rx_ppm = sdr_config->rx_ppm;
 	if (L.set_sample_rate(dev, (uint32_t)rate)) {

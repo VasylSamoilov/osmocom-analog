@@ -1236,6 +1236,9 @@ be used for any transmitter that doesn't have a receiver or range or some pairs"
 - **Plain text, one line per measurement, appended** (the history stays): time (seconds since 1970), ppm,
   method (GSM/LTE carrier or timing, TX loop), frequency, uncertainty, temperature if known. No
   JSON: nothing in the tree reads it, and lines are as easy for SDRangel to read later.
+- **The clock source** that the device ran on is stored with it (`clock=internal`, `external`, `gpsdo`), as the
+  ppm is the error of that clock: on another one the correction is not used, and the log tells why. A line
+  without it counts as `internal`. A device with its own crystal only is `internal`.
 - **The absolute ppm** is stored (the measurement plus what was already applied), with the sign of
   `--sdr-ppm` (positive = slow crystal, see B): a second run does not add onto the first.
 - **At start** the newest entry is shown: its value, age, method and the option that gives it. It

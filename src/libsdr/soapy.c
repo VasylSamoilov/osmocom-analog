@@ -445,6 +445,7 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 {
 	double got_rate, got_gain, got_bandwidth;
 	const char *got_antenna, *got_clock;
+	char serial[128] = "", port[64] = "";
 	size_t num_channels;
 	SoapySDRKwargs device_args;
 	SoapySDRKwargs stream_args;
@@ -497,7 +498,6 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 	 * port when its serial is generic), found before the device is opened
 	 * and tuned (sdr_cal.h) */
 	{
-		char serial[128] = "", port[64] = "";
 		SoapySDRKwargs *found;
 		size_t n_found = 0;
 
@@ -514,7 +514,6 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 		}
 		if (found)
 			SoapySDRKwargsList_clear(found, n_found);
-		sdr_cal_device("soapy", serial, port, tx_frequency != 0.0, rx_frequency != 0.0);
 	}
 
 	/* create SoapySDR device */
@@ -609,6 +608,14 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 			return -EINVAL;
 		}
 	}
+	/* the calibration store, before it is tuned: the correction belongs to the clock source */
+	{
+		char *source = SoapySDRDevice_getClockSource(inst->sdr);
+
+		sdr_cal_device("soapy", serial, port, source, tx_frequency != 0.0, rx_frequency != 0.0);
+		free(source);
+	}
+
 
 	rc = soapy_check_directions(inst, channel, _device_args, _stream_args, tx_frequency, &rx_frequency);
 	if (rc < 0) {

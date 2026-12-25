@@ -12,12 +12,14 @@
  * (under sudo the invoking user's home; $OSMOCOM_CALIBRATION_DIR overrides
  * the directory), one line per measurement, appended, newest last:
  *
- *   1796113800 ppm=4.412 method=gsm-carrier freq=950200000 uncert=0.050 by=recalibrate
+ *   1796113800 ppm=4.412 clock=internal method=gsm-carrier freq=950200000 uncert=0.050 temp=38.5 by=recalibrate
  *
  * The first word is the time of the measurement, seconds since 1970 (UTC).
  *
  * ppm is absolute (what --sdr-ppm takes: positive = a slow crystal), so a
- * new measurement does not add onto the last. Unknown keys are kept for
+ * new measurement does not add onto the last. It is the error of the clock
+ * that the device ran on (clock): on another clock source it is not used. A
+ * line without a clock counts as internal. Unknown keys are kept for
  * later readers and skipped here. At start the newest line is the default
  * --sdr-ppm of that device (sdr_cal_device()): the tuning only, never a
  * filter or tolerance (SDR-CLOCK-CALIBRATION.md F).
@@ -39,6 +41,7 @@ typedef struct sdr_cal_entry {
 	double		freq_hz;	/* where it was measured (0: unknown) */
 	double		uncert_ppm;	/* < 0: unknown */
 	double		temp_c;		/* NAN: unknown */
+	char		clock[32];	/* clock source of the device then ("": its own, internal) */
 	char		by[32];		/* the program that measured it */
 } sdr_cal_entry_t;
 
@@ -54,8 +57,9 @@ int sdr_cal_dir(char *buf, size_t size);
 int sdr_cal_path(const char *driver, const char *id, char *buf, size_t size);
 /* append an entry (creates the directory and the file); 0 or -errno */
 int sdr_cal_append(const char *driver, const char *id, const sdr_cal_entry_t *e);
-/* the newest entry of the device: 0, -ENOENT (none), or -errno */
-int sdr_cal_latest(const char *driver, const char *id, sdr_cal_entry_t *e);
+/* the newest entry of the device measured on this clock source ("" is internal, NULL any):
+ * 0, -ENOENT (none), or -errno */
+int sdr_cal_latest(const char *driver, const char *id, const char *clock, sdr_cal_entry_t *e);
 
 /* a serial that does not tell devices apart (empty, 00000001, ...) */
 int sdr_cal_serial_generic(const char *serial);
@@ -70,10 +74,13 @@ int sdr_cal_rtl_port(const char *serial, char *buf, size_t size);
 /* A driver opened a device, before it tunes: its identity (serial, else the
  * port path; --sdr-calibration-id wins) for the directions it serves; the
  * newest entry becomes their ppm unless given (--sdr-ppm, --sdr-tx-ppm,
- * --sdr-rx-ppm) or --sdr-no-calibration. port may be NULL. */
-void sdr_cal_device(const char *driver, const char *serial, const char *port, int tx, int rx);
+ * --sdr-rx-ppm) or --sdr-no-calibration. port may be NULL. clock is the clock
+ * source it runs on, NULL or "" for a device with its own crystal only. */
+void sdr_cal_device(const char *driver, const char *serial, const char *port, const char *clock, int tx, int rx);
 /* the TX or RX device's identity as found (recalibrate stores under the one of RX); 0 or -ENOENT */
 int sdr_cal_found(int tx, char *driver, size_t dsize, char *id, size_t isize);
+/* the clock source that the TX or RX device was opened with ("internal" if it has no other) */
+const char *sdr_cal_clock(int tx);
 /* forget what was found (a new sdr_open) */
 void sdr_cal_reset(void);
 

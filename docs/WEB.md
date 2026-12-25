@@ -55,7 +55,7 @@ two radios the programs send without them, and the choice is not passed.
 
 - none: a measurement in the calibration store is not used (the program only names it in its output);
 - stored measurement: `--sdr-calibration-apply`, the newest one that `recalibrate` has stored for this
-  device. The page does not know whether there is one; the output of the program tells. With two
+  device on the clock source it runs on. The page does not know whether there is one; the output of the program tells. With two
   radios the option is for both, so one that is set to none gets a correction of 0.
 - typed ppm: `--sdr-ppm`, with two radios `--sdr-rx-ppm` or `--sdr-tx-ppm`.
 

@@ -608,7 +608,7 @@ static int uhd_open_device(size_t channel, const char *_device_args, const char 
 
 	/* the calibration store: the device's serial, before it is tuned (sdr_cal.h) */
 	{
-		char serial[64] = "";
+		char serial[64] = "", source[32] = "";
 
 		if (rx_frequency) {
 			uhd_usrp_rx_info_t info;
@@ -629,7 +629,9 @@ static int uhd_open_device(size_t channel, const char *_device_args, const char 
 				uhd_usrp_tx_info_free(&info);
 			}
 		}
-		sdr_cal_device("uhd", serial, NULL, tx_frequency != 0.0, rx_frequency != 0.0);
+		if (uhd_usrp_get_clock_source(inst->usrp, 0, source, sizeof(source)) != UHD_ERROR_NONE)
+			source[0] = '\0';
+		sdr_cal_device("uhd", serial, NULL, source, tx_frequency != 0.0, rx_frequency != 0.0);
 	}
 
 	/* apply PPM frequency correction (UHD has no native PPM API, adjust frequencies manually) */

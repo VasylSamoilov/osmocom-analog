@@ -58,6 +58,10 @@ int sdr_cal_format(const sdr_cal_entry_t *e, char *line, size_t size)
 	int n;
 
 	n = snprintf(line, size, "%lld ppm=%.4f", (long long)e->time, e->ppm);
+	if (e->clock[0]) {
+		word(w, sizeof(w), e->clock);
+		n += snprintf(line + n, (size > (size_t)n) ? size - n : 0, " clock=%s", w);
+	}
 	if (e->method[0]) {
 		word(w, sizeof(w), e->method);
 		n += snprintf(line + n, (size > (size_t)n) ? size - n : 0, " method=%s", w);
@@ -106,6 +110,10 @@ int sdr_cal_parse(const char *line, sdr_cal_entry_t *e)
 		*eq++ = '\0';
 		if (!strcmp(tok, "method")) {
 			snprintf(e->method, sizeof(e->method), "%s", eq);
+			continue;
+		}
+		if (!strcmp(tok, "clock")) {
+			snprintf(e->clock, sizeof(e->clock), "%s", eq);
 			continue;
 		}
 		if (!strcmp(tok, "by")) {
@@ -351,13 +359,20 @@ static int trim(const char *path, uid_t uid, gid_t gid)
 	return 0;
 }
 
-int sdr_cal_latest(const char *driver, const char *id, sdr_cal_entry_t *e)
+/* a clock source by its name in the store, the device's own as "internal" */
+static void clock_name(char *dst, size_t size, const char *clock)
 {
-	char path[640], line[512];
+	word(dst, size, (clock && *clock) ? clock : "internal");
+}
+
+int sdr_cal_latest(const char *driver, const char *id, const char *clock, sdr_cal_entry_t *e)
+{
+	char path[640], line[512], want[32], has[32];
 	sdr_cal_entry_t x;
 	FILE *fp;
 	int rc, found = 0;
 
+	clock_name(want, sizeof(want), clock);
 	rc = sdr_cal_path(driver, id, path, sizeof(path));
 	if (rc < 0)
 		return rc;
@@ -366,6 +381,9 @@ int sdr_cal_latest(const char *driver, const char *id, sdr_cal_entry_t *e)
 		return (errno == ENOENT) ? -ENOENT : -errno;
 	while (fgets(line, sizeof(line), fp)) {
 		if (sdr_cal_parse(line, &x) != 0)
+			continue;
+		clock_name(has, sizeof(has), x.clock);
+		if (clock && strcasecmp(has, want))
 			continue;
 		/* the newest by its time; of equal times the later line */
 		if (!found || x.time >= e->time) {
@@ -498,7 +516,7 @@ int sdr_cal_rtl_port(const char *serial, char *buf, size_t size)
 /* what sdr_cal_device() found, per direction */
 static struct found {
 	int valid;
-	char driver[32], id[128];
+	char driver[32], id[128], clock[32];
 } found_tx, found_rx;
 
 void sdr_cal_reset(void)
@@ -518,6 +536,13 @@ int sdr_cal_found(int tx, char *driver, size_t dsize, char *id, size_t isize)
 	return 0;
 }
 
+const char *sdr_cal_clock(int tx)
+{
+	const struct found *f = tx ? &found_tx : &found_rx;
+
+	return f->valid ? f->clock : "internal";
+}
+
 static void age_text(time_t t, char *buf, size_t size)
 {
 	double s = difftime(time(NULL), t);
@@ -532,9 +557,9 @@ static void age_text(time_t t, char *buf, size_t size)
 		snprintf(buf, size, "%.0f days old", s / 86400.0);
 }
 
-void sdr_cal_device(const char *driver, const char *serial, const char *port, int tx, int rx)
+void sdr_cal_device(const char *driver, const char *serial, const char *port, const char *clock, int tx, int rx)
 {
-	char id[128], path[640], age[32], when[32];
+	char id[128], path[640], age[32], when[32], source[32];
 	const char *how;
 	sdr_cal_entry_t e;
 	struct tm tm;
@@ -542,6 +567,7 @@ void sdr_cal_device(const char *driver, const char *serial, const char *port, in
 
 	if (!driver || (!tx && !rx))
 		return;
+	clock_name(source, sizeof(source), clock);
 	/* the identity: the given one, the serial, else the port */
 	if (sdr_config && sdr_config->calibration_id) {
 		snprintf(id, sizeof(id), "%s", sdr_config->calibration_id);
@@ -563,11 +589,13 @@ void sdr_cal_device(const char *driver, const char *serial, const char *port, in
 		found_tx.valid = 1;
 		snprintf(found_tx.driver, sizeof(found_tx.driver), "%s", driver);
 		snprintf(found_tx.id, sizeof(found_tx.id), "%s", id);
+		snprintf(found_tx.clock, sizeof(found_tx.clock), "%s", source);
 	}
 	if (rx) {
 		found_rx.valid = 1;
 		snprintf(found_rx.driver, sizeof(found_rx.driver), "%s", driver);
 		snprintf(found_rx.id, sizeof(found_rx.id), "%s", id);
+		snprintf(found_rx.clock, sizeof(found_rx.clock), "%s", source);
 	}
 	if (!sdr_config || sdr_config->no_calibration)
 		return;
@@ -577,7 +605,13 @@ void sdr_cal_device(const char *driver, const char *serial, const char *port, in
 		return;	/* --sdr-ppm given: it wins */
 
 	sdr_cal_path(driver, id, path, sizeof(path));
-	rc = sdr_cal_latest(driver, id, &e);
+	rc = sdr_cal_latest(driver, id, source, &e);
+	if (rc == -ENOENT && sdr_cal_latest(driver, id, NULL, &e) == 0) {
+		clock_name(when, sizeof(when), e.clock);
+		LOGP(DSDR, LOGL_NOTICE, "Calibration: the correction stored for %s %s was measured on the clock source '%s', the device runs on '%s': not used (%s).\n",
+		     driver, id, when, source, path);
+		return;
+	}
 	if (rc == -ENOENT) {
 		LOGP(DSDR, LOGL_INFO, "Calibration: none stored for %s %s (%s; %s).\n", driver, id, how, path);
 		return;

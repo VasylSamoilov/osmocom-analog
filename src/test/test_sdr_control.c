@@ -241,8 +241,9 @@ static void calibration(void *sdr)
 	sdr_cal_entry_init(&entry);
 	entry.ppm = 1.25;
 	sdr_cal_append("uhd", "TESTDEVICE", &entry);
-	sdr_cal_device("uhd", "TESTDEVICE", NULL, 0, 1);
+	sdr_cal_device("uhd", "TESTDEVICE", NULL, "internal", 0, 1);
 	check(sdr_control_add(sdr) == 0 && get("sdr/rx/calibration.ppm") == 1.25 && fabs(get("sdr/rx/calibration.measured_at") - (double)time(NULL)) < 60.0, "the correction stored for a device");
+	check(strstr(ask("{\"op\":\"get\",\"addr\":\"sdr/rx/calibration.clock_source\"}"), "\"value\":\"internal\"") != NULL, "and the clock source it is for");
 	check(strstr(ask("{\"op\":\"get\",\"addr\":\"sdr/rx/calibration.used\"}"), "\"value\":false") != NULL, "is not in use");
 	check(strstr(ask("{\"op\":\"get\",\"addr\":\"sdr/rx/calibration.time\"}"), "\"error\":\"ENOENT\"") != NULL, "the time of the measurement is the moment alone");
 	check(strstr(ask("{\"op\":\"get\",\"addr\":\"sdr/tx/calibration\"}"), "\"error\":\"ENOENT\"") != NULL, "none for a direction without a device");

@@ -523,7 +523,7 @@ static void rpitx_cal_device(void)
 
 	if (sdr_cal_board_serial(serial, sizeof(serial)) < 0)
 		serial[0] = '\0';
-	sdr_cal_device("rpitx", serial, NULL, 1, 0);
+	sdr_cal_device("rpitx", serial, NULL, NULL, 1, 0);
 }
 #endif
 

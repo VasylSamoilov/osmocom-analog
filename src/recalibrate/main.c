@@ -450,8 +450,11 @@ static int set_rate_sdr(int samplerate)
 static void close_sdr(void)
 {
 	calibrate_set_sdr(NULL, 0);
-	if (sdr)
+	if (sdr) {
+		/* its temperature, for the store */
+		sdr_clock_poll();
 		sdr_close(sdr);
+	}
 	sdr = NULL;
 }
 
@@ -492,6 +495,7 @@ static double lte_bw_mhz(int n_rb)
 static void store_result(const calibrate_result_t *r, double ppm, char *text, size_t tsize, char *path, size_t psize)
 {
 	char driver[32], id[128];
+	sdr_clock_status_t clock;
 	sdr_cal_entry_t e;
 	int c, n = 0, gsm = 0, lte = 0, timing = 0, rc;
 	double f = 0.0, one_std = -1.0;
@@ -530,6 +534,9 @@ static void store_result(const calibrate_result_t *r, double ppm, char *text, si
 	snprintf(e.method, sizeof(e.method), "%s-%s", (gsm && lte) ? "gsm+lte" : (lte) ? "lte" : "gsm", (timing) ? "timing" : "carrier");
 	e.freq_hz = (n) ? f / n : 0.0;
 	e.uncert_ppm = (n > 1) ? r->spread_ppm : one_std;
+	snprintf(e.clock, sizeof(e.clock), "%s", sdr_cal_clock(0));
+	if (sdr_clock_status(&clock) == 0)
+		e.temp_c = clock.temperature;
 	snprintf(e.by, sizeof(e.by), "recalibrate");
 	rc = sdr_cal_append(driver, id, &e);
 	sdr_cal_path(driver, id, path, psize);
