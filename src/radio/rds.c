@@ -5909,12 +5909,11 @@ void rds_tmc_unload_locations(void)
 }
 
 /* ============================================================
- * Group 15A: Long PS name (RBDS / NRSC-4-B S.6.1.5.20)
- * Bit layout from redsea station.cc::decodeType15A (MIT licence).
+ * Group 15A: Long PS name (IEC 62106-2 6.8, figure 15)
  *
- * 8 segments (3-bit addr in B[2:0]); each segment = 4 UTF-8 chars:
- *   Block C (offset C): chars[seg*4+0] and chars[seg*4+1]
- *   Block D (offset D): chars[seg*4+2] and chars[seg*4+3]
+ * 8 segments (3-bit addr in B[2:0]); each segment = 4 bytes of UTF-8 text:
+ *   Block C (offset C): bytes[seg*4+0] and bytes[seg*4+1]
+ *   Block D (offset D): bytes[seg*4+2] and bytes[seg*4+3]
  * Group type code 11110 (15, version A). No B0=1, so block C uses
  * offset C (not C').
  *
@@ -12774,10 +12773,9 @@ static void rds_group_long_ps(rds_decoder_t *rds)
 	uint16_t b3 = rds->blocks[2];
 	uint16_t b4 = rds->blocks[3];
 
-	/* Group 15A: Long PS name (RBDS / NRSC-4-B S.6.1.5.20)
-	 * 8 segments x 4 chars = 32-char UTF-8 long programme service name.
-	 * Block B[2:0] = segment (0-7); Block C+D = 4 chars.
-	 * Source: redsea station.cc::decodeType15A (MIT). */
+	/* Group 15A: Long PS name (IEC 62106-2 6.8, figure 15)
+	 * 8 segments x 4 bytes = 32 bytes of UTF-8 long programme service name.
+	 * Block B[2:0] = segment (0-7); Block C+D = 4 bytes. */
 	int seg = b2 & 0x07;
 	int pos = seg * 4;
 
@@ -12809,13 +12807,14 @@ static void rds_group_fast_tuning(rds_decoder_t *rds)
 	uint16_t b2 = rds->blocks[1];
 	uint16_t b4 = rds->blocks[3];
 
-	/* Group 15B: Fast Basic Tuning and Switching (EN 50067 S.3.1.5.21, Fig 39)
+	/* Group 15B: Fast Basic Tuning and Switching (EN 50067 S.3.1.5.21, Fig 39;
+	 * IEC 62106-2 6.9, figure 16)
 	 * Blocks 2 and 4 carry identical flag sets (TA/MS/DI/segment) for
 	 * robustness -- if one block is lost the other still carries the update.
 	 * Block 3 = PI repeat (offset C').
 	 *
 	 * Use block 2 when available; fall back to block 4 when block 2 is
-	 * missing/uncorrectable (per redsea station.cc). */
+	 * missing/uncorrectable. */
 	uint16_t bflags;
 	uint8_t  bflags_status;
 	if (rds->group_mask & (1<<1)) {

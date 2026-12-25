@@ -3048,9 +3048,9 @@ typedef struct rds_decoder {
 		int      n_groups;      /* linked subsequent groups */
 	}		tmc_asm;
 
-	/* Group 15A: Long PS name (RBDS / NRSC-4-B S.6.1.5.20, redsea MIT)
-	 * 8 segments x 4 chars = 32 chars, UTF-8 encoded.
-	 * Block B[2:0] = segment (0-7); Blocks C+D = 4 chars. */
+	/* Group 15A: Long PS name (IEC 62106-2 6.8, figure 15)
+	 * 8 segments x 4 bytes = 32 bytes, UTF-8 encoded.
+	 * Block B[2:0] = segment (0-7); Blocks C+D = 4 bytes. */
 	char		long_ps[RDS_LONG_PS_LEN + 1];        /* assembled name (NUL-terminated) */
 	uint8_t		long_ps_status[RDS_LONG_PS_LEN];     /* RDS_STATUS_* per char */
 	uint8_t		long_ps_segments;                    /* bitmask: bit N set when segment N received */
@@ -3378,10 +3378,9 @@ void        rds_tmc_unload_locations(void);
 int rds_enc_tdc_get_active(const rds_encoder_t *rds, int channel);
 int rds_enc_tdc_get_pending(const rds_encoder_t *rds, int channel);
 
-/* Group 15A: Long PS name (RBDS / NRSC-4-B S.6.1.5.20)
- * 32-char UTF-8 programme service name transmitted over 8 segments.
- * NOTE: not compatible with pre-2008 RBDS receivers.
- * Source: redsea station.cc::decodeType15A (MIT). */
+/* Group 15A: Long PS name (IEC 62106-2 6.8, figure 15)
+ * Programme service name of 32 bytes of UTF-8 text, transmitted over 8 segments.
+ * NOTE (NRSC-4-B): not compatible with pre-2008 RBDS receivers. */
 void rds_enc_set_long_ps(rds_encoder_t *rds, const char *text);
 void rds_enc_clear_long_ps(rds_encoder_t *rds);
 int  rds_enc_get_long_ps_active(const rds_encoder_t *rds);
