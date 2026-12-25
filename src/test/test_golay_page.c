@@ -94,15 +94,15 @@ int main(void)
 
 	check(strstr(ask("{\"op\":\"do\",\"addr\":\"golay/queue/3.cancel\"}"), "\"ok\":true") && gsc.normal_count == 1 && gsc.priority_count == 1, "one is cancelled");
 	get_bit(&gsc);
-	check(is(".sent", "1") && is(".waiting", "1") && !gsc.priority_list, "the one with priority is sent first");
+	check(is(".sent_count", "1") && is(".waiting", "1") && !gsc.priority_list, "the one with priority is sent first");
 	for (i = 0; i < 100000 && get_bit(&gsc) >= 0; i++)
 		;
-	check(is(".sent", "2") && is(".waiting", "0") && is(".cancelled", "1"), "then the other one");
+	check(is(".sent_count", "2") && is(".waiting", "0") && is(".cancelled", "1"), "then the other one");
 
 	page("\"to\":\"123456/2\",\"text\":\"late\"");
 	gsc.expiry_seconds = 0;
 	get_bit(&gsc);
-	check(is(".waiting", "0") && is(".sent", "2"), "one that has expired is gone");
+	check(is(".waiting", "0") && is(".sent_count", "2"), "one that has expired is gone");
 
 	gsc.expiry_seconds = 1000;
 	gsc.default_message = "";

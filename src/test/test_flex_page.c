@@ -116,7 +116,7 @@ int main(void)
 	check(n && flex.msg_list && flex.msg_list->capcode == 1234567 && flex.msg_list->msg_type == FLEX_MSG_TYPE_ALPHA && !strcmp(flex.msg_list->data, "Hello\n") && flex.msg_list->speed == 1600, "a message is taken as it was given");
 	check(is(n, "address", "\"1234567\"") && is(n, "type", "\"alpha\"") && is(n, "state", "\"waiting\"") && is(n, "due", "0"), "and shown");
 	frame(1);
-	check(is(0, "sent", "1") && is(0, "waiting", "0") && !flex.msg_list, "and sent");
+	check(is(0, "sent_count", "1") && is(0, "waiting", "0") && !flex.msg_list, "and sent");
 
 	check(strstr(action("page", "\"to\":\"0\",\"text\":\"x\""), "invalid capcode") && strstr(action("page", "\"to\":\"\",\"text\":\"x\""), "EINVAL"), "capcodes that do not exist");
 	check(strstr(action("page", "\"to\":\"1234567\",\"type\":\"hex\",\"text\":\"XY\""), "EINVAL") != NULL, "a text that is not hex");
@@ -157,7 +157,7 @@ int main(void)
 	check(n && flex.msg_list->total_fragments == 2 && is(n, "state", "\"sending\"") && is(n, "sent", "0"), "one of two frames keeps its number");
 	check(strstr(cancel(n), "EBUSY") != NULL, "it is not cancelled between them");
 	frame(1);
-	check(is(n, "state", "\"waiting\"") && is(n, "sent", "1") && is(n, "due", "18.75") && is(0, "sent", "4"), "sent once");
+	check(is(n, "state", "\"waiting\"") && is(n, "sent", "1") && is(n, "due", "18.75") && is(0, "sent_count", "4"), "sent once");
 	check(strstr(cancel(n), "\"ok\":true") && !flex.msg_list && is(0, "waiting", "0"), "then it is");
 
 	n = page("\"to\":\"1234567 1234569\",\"text\":\"group\"");
@@ -165,7 +165,7 @@ int main(void)
 	check(strstr(cancel(n), "EBUSY") != NULL, "that is not cancelled");
 	for (i = 0; i < 20 && flex.msg_list; i++)
 		frame(1);
-	check(!flex.msg_list && is(0, "sent", "5") && is(0, "waiting", "0"), "and sent");
+	check(!flex.msg_list && is(0, "sent_count", "5") && is(0, "waiting", "0"), "and sent");
 
 	n = page("\"to\":\"1234567\",\"type\":\"secure\",\"sectype\":\"regack\",\"text\":\"\"");
 	check(n && flex.msg_list && !strcmp(flex.msg_list->data, "="), "a registration acknowledgment needs no text");
@@ -189,14 +189,14 @@ int main(void)
 	frame(1);
 	check(n && strstr(cancel(n), "EBUSY") && is(n, "state", "\"sending\""), "sent in four frames");
 	frame(3);
-	check(!flex.msg_list && is(0, "sent", "6"), "sent once");
+	check(!flex.msg_list && is(0, "sent_count", "6"), "sent once");
 
 	page("\"to\":\"1234567\",\"text\":\"x\"");
 	page("\"to\":\"1234569\",\"text\":\"x\"");
 	frame(7);
 	check(is(0, "waiting", "1"), "each of two in four frames");
 	frame(1);
-	check(is(0, "waiting", "0") && is(0, "sent", "8"), "both are sent");
+	check(is(0, "waiting", "0") && is(0, "sent_count", "8"), "both are sent");
 
 	pages_close();
 	control_stop();

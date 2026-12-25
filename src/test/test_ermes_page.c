@@ -122,18 +122,18 @@ int main(void)
 	run(16);
 	check(is("/2.sent", "1") && !is("/2.due", "0"), "one is sent and waits for its repetition");
 	run(16 * 10);
-	check(is(".waiting", "0") && is(".sent", "5") && is(".cancelled", "1") && !ermes_queue.head, "all are sent: one, three times, the group");
+	check(is(".waiting", "0") && is(".sent_count", "5") && is(".cancelled", "1") && !ermes_queue.head, "all are sent: one, three times, the group");
 
 	page("\"to\":\"tempgroup:101 202\",\"text\":\"group\"");
 	while (ermes_queue.head->group->ctap < 0)
 		run(1);
 	check(is("/5.state", "\"sending\"") && strstr(ask("{\"op\":\"do\",\"addr\":\"ermes/queue/5.cancel\"}"), "EBUSY"), "a group call under way is not cancelled");
 	run(40);
-	check(is(".sent", "6") && is(".waiting", "0"), "and is sent");
+	check(is(".sent_count", "6") && is(".waiting", "0"), "and is sent");
 
 	page("\"to\":\"100\",\"delay\":600");
 	ermes_queue_flush(&ermes_queue);
-	check(is(".waiting", "0") && is(".sent", "6"), "the queue is emptied");
+	check(is(".waiting", "0") && is(".sent_count", "6"), "the queue is emptied");
 
 	pages_close();
 	control_stop();

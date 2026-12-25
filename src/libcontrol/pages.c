@@ -76,7 +76,7 @@ static const control_action_t page_actions[] = {
 static const control_field_t queue_fields[] = {
 	FIELD(pages_t, waiting, CONTROL_INT, NULL, "messages in the queue, also those that are sent again later"),
 	FIELD(pages_t, taken, CONTROL_ULONG, NULL, "messages given since the start"),
-	FIELD(pages_t, sent, CONTROL_ULONG, NULL, "transmissions of messages since the start"),
+	{ .name = "sent_count", .type = CONTROL_ULONG, .offset = offsetof(pages_t, sent), .help = "transmissions of messages since the start" },
 	FIELD(pages_t, cancelled, CONTROL_ULONG, NULL, "since the start"),
 	{ .name = NULL }
 };

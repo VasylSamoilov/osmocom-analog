@@ -115,7 +115,7 @@ typedef struct control_component {
 
 /* Offer a component; the struct and its tables must stay until it is removed. Components may be
  * added and removed at any time, also before the socket is opened.
- * 0, -EINVAL (path missing, or with a '.'), -EEXIST (the path is taken), -ENOMEM */
+ * 0, -EINVAL (path missing, or with a '.', or a name is used twice in it), -EEXIST (the path is taken), -ENOMEM */
 int control_add(const control_component_t *component);
 /* Withdraw a component. Its values are read once more, for the clients that were not told the last of them. */
 void control_remove(const control_component_t *component);

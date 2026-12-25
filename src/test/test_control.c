@@ -153,6 +153,14 @@ static const control_component_t fixed = {
 };
 static const control_component_t dotted = { .path = "a.b" };
 
+static const control_event_t count_events[] = {
+	{ .name = "count" },
+	{ .name = NULL }
+};
+static const control_component_t twice = {
+	.path = "twice", .status = fields, .status_size = sizeof(status_t), .get_status = get_status, .events = count_events,
+};
+
 typedef struct timed {
 	double	at, run;
 	int	n;
@@ -1138,6 +1146,7 @@ int main(void)
 	control_program("sdr", "radio");
 	control_program("other", "pager");
 	check(control_add(&rx) == 0 && control_add(&fixed) == 0 && control_add(&rx) == -EEXIST && control_add(&dotted) == -EINVAL, "components");
+	check(control_add(&twice) == -EINVAL, "a component with a status field and an event of one name is refused");
 	check(control_start("test", "1.0", path) == 0, "the socket opens");
 	fd = client(path);
 	test_operations(fd);

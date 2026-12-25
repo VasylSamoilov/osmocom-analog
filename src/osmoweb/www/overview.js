@@ -17,7 +17,7 @@ App.pages.overview = (() => {
 	/* Counts of rows below a program: waiting messages, calls */
 	function counts(prog) {
 		const out = [];
-		for (const p of componentsOf(prog, /\/queue$/)) out.push(show(prog.values[p + '.waiting']) + ' waiting, ' + show(prog.values[p + '.sent']) + ' sent');
+		for (const p of componentsOf(prog, /\/queue$/)) out.push(show(prog.values[p + '.waiting']) + ' waiting, ' + show(prog.values[p + '.sent_count']) + ' sent');
 		const calls = componentsOf(prog, /\/calls\/[^/]+$/).length;
 		if (calls) out.push(calls + ' calls');
 		return out.join('; ');

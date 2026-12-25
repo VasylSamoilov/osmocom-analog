@@ -200,13 +200,13 @@ static void test_indicators(void)
 	CHECK(strstr(run("nmt/mwi.set", "\"to\":\"5123456\",\"sms\":true"), "EBUSY"), "another one meanwhile: busy");
 	CHECK(ms_answers(), "the MS answers");
 	ms_clears();
-	CHECK(!get_transaction_list() && is("nmt/mwi.confirmed", "1") && is("nmt/mwi.failed", "0"), "sent and confirmed");
+	CHECK(!get_transaction_list() && is("nmt/mwi.confirmed_count", "1") && is("nmt/mwi.failed_count", "0"), "sent and confirmed");
 	ask("{\"op\":\"subscribe\",\"addr\":\"nmt/mwi\",\"every\":1000}");
 	CHECK(ok(run("nmt/mwi.set", "\"to\":\"5123456\",\"voice\":true")), "once more, and the MS is off");
 	for (i = 0; i < 400 && get_transaction_list(); i++)
 		frame_time();
 	CHECK(!get_transaction_list() && happened("nmt/mwi.failed", "\"values\":{\"to\":\"5123456\"}"), "the event");
-	CHECK(is("nmt/mwi.confirmed", "1") && is("nmt/mwi.failed", "1"), "it has failed");
+	CHECK(is("nmt/mwi.confirmed_count", "1") && is("nmt/mwi.failed_count", "1"), "it has failed");
 	trans = conversation();
 	CHECK(ok(run("nmt/mwi.set", "\"to\":\"5123456\",\"fax\":true")) && trans->mwi_flags == 0x04 && tc->active_state == ACTIVE_STATE_MWI, "in a call: sent in it");
 	destroy_transaction(trans);
@@ -277,7 +277,7 @@ static void test_queue(void)
 	int i;
 
 	printf("The queue of messages\n");
-	CHECK(is("nmt/sms.delivered", "0") && is("nmt/sms.expired", "1") && is("nmt/sms/queue.waiting", "0"), "one from the FIFO is tried once");
+	CHECK(is("nmt/sms.confirmed_count", "0") && is("nmt/sms.expired_count", "1") && is("nmt/sms/queue.waiting", "0"), "one from the FIFO is tried once");
 	CHECK(strstr(send_sms("\"to\":\"512\",\"text\":\"x\""), "EINVAL"), "a wrong number is refused");
 	CHECK(strstr(send_sms("\"to\":\"5123456\",\"text\":\"\343\203\251\""), "no code in codepage"), "a character without a code is refused");
 	i = snprintf(text, sizeof(text), "\"to\":\"5123456\",\"text\":\"");
@@ -303,7 +303,7 @@ static void test_queue(void)
 	sms_release(tc);
 	ms_clears();
 	ask("{\"op\":\"subscribe\",\"addr\":\"nmt\",\"every\":1000}");
-	CHECK(is("nmt/sms.last_cause", "22") && is("nmt/sms.failed", "0") && is("nmt/sms/queue.waiting", "2"), "its memory is full: the message stays");
+	CHECK(is("nmt/sms.last_cause", "22") && is("nmt/sms.failed_count", "0") && is("nmt/sms/queue.waiting", "2"), "its memory is full: the message stays");
 	nmt_sms_heard("5123456", 1);
 	queue_time(3);
 	CHECK(ms_answers(), "it has memory again: paged at once");
@@ -311,7 +311,7 @@ static void test_queue(void)
 	sms_release(tc);
 	ms_clears();
 	CHECK(happened("nmt/sms.delivered", "\"values\":{\"msg\":2,\"to\":\"5123456\",\"tries\":3,\"cause\":0}"), "the event");
-	CHECK(is("nmt/sms.delivered", "1") && is("nmt/sms/queue.waiting", "1") && is("nmt/sms/queue.sent", "1"), "delivered");
+	CHECK(is("nmt/sms.confirmed_count", "1") && is("nmt/sms/queue.waiting", "1") && is("nmt/sms/queue.sent_count", "1"), "delivered");
 	queue_time(3);
 	CHECK(get_transaction_list() && get_transaction_list()->sms->page.id == 3 && ms_answers(), "then the second one");
 	sms_deliver_report(tc, 0, 1, 21);
@@ -320,7 +320,7 @@ static void test_queue(void)
 	CHECK(happened("nmt/sms.failed", "\"msg\":3,"), "the event");
 	nmt_sms_received("5123456", "555", "Hello");
 	CHECK(happened("nmt/sms.received", "\"values\":{\"from\":\"5123456\",\"to\":\"555\",\"text\":\"Hello\"}"), "a message from the MS");
-	CHECK(is("nmt/sms.failed", "1") && is("nmt/sms/queue.waiting", "0"), "the MS refuses it: gone");
+	CHECK(is("nmt/sms.failed_count", "1") && is("nmt/sms/queue.waiting", "0"), "the MS refuses it: gone");
 
 	trans = conversation();
 	CHECK(strstr(send_sms("\"to\":\"5123456\",\"text\":\"x\",\"keep\":0"), "EBUSY"), "one try, and the MS is in a call: refused");
@@ -337,7 +337,7 @@ static void test_queue(void)
 		link_ends();
 		advance(1.0);
 	}
-	CHECK(i < 300 && is("nmt/sms.expired", "2"), "given up after its time");
+	CHECK(i < 300 && is("nmt/sms.expired_count", "2"), "given up after its time");
 	send_sms("\"to\":\"5123456\",\"text\":\"x\"");
 }
 

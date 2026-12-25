@@ -127,14 +127,51 @@ static entry_t *find_entry(const char *path, size_t len)
 	return NULL;
 }
 
+/* The name of one address must be one thing: a setting, a status field, an action, an event or a stream.
+ * Returns the first name that a component has twice, NULL: none. */
+static const char *name_twice(const control_component_t *c)
+{
+	const char *names[256];
+	const setting_t *s;
+	const control_field_t *f;
+	const control_action_t *a;
+	const control_event_t *e;
+	const control_stream_t *st;
+	int n = 0, i, k;
+
+	for (s = c->settings; s && s->name && n < 256; s++)
+		names[n++] = s->name;
+	for (f = c->status; f && f->name && n < 256; f++)
+		names[n++] = f->name;
+	for (a = c->actions; a && a->name && n < 256; a++)
+		names[n++] = a->name;
+	for (e = c->events; e && e->name && n < 256; e++)
+		names[n++] = e->name;
+	for (st = c->streams; st && st->name && n < 256; st++)
+		names[n++] = st->name;
+	for (i = 1; i < n; i++) {
+		for (k = 0; k < i; k++) {
+			if (!strcmp(names[i], names[k]))
+				return names[i];
+		}
+	}
+	return NULL;
+}
+
 int control_add(const control_component_t *component)
 {
 	entry_t *e, **link;
+	const char *twice;
 
 	if (!component->path || !component->path[0] || strchr(component->path, '.'))
 		return -EINVAL;
 	if (find_entry(component->path, strlen(component->path)))
 		return -EEXIST;
+	twice = name_twice(component);
+	if (twice) {
+		LOGP(DCONTROL, LOGL_ERROR, "Control socket: '%s' is not offered, the name '%s' is used twice in it.\n", component->path, twice);
+		return -EINVAL;
+	}
 	e = calloc(1, sizeof(*e));
 	if (!e)
 		return -ENOMEM;

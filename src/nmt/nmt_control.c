@@ -112,9 +112,9 @@ static const control_action_t mwi_actions[] = {
 };
 
 static const control_field_t mwi_fields[] = {
-	{ .name = "confirmed", .type = CONTROL_ULONG, .offset = offsetof(nmt_mwi_counters_t, confirmed),
+	{ .name = "confirmed_count", .type = CONTROL_ULONG, .offset = offsetof(nmt_mwi_counters_t, confirmed),
 	  .help = "sent without a call, and the phone has answered" },
-	{ .name = "failed", .type = CONTROL_ULONG, .offset = offsetof(nmt_mwi_counters_t, failed), .help = "without a call, and no answer" },
+	{ .name = "failed_count", .type = CONTROL_ULONG, .offset = offsetof(nmt_mwi_counters_t, failed), .help = "without a call, and no answer" },
 	{ .name = NULL }
 };
 

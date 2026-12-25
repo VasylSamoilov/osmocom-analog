@@ -149,7 +149,7 @@ int main(void)
 	pages_received(&(page_received_t){ .channel = "1", .address = "200A", .type = "alpha", .text = "Gr\303\274n \"1\"", .whole = 0, .corrected = 2, .lost = 1 });
 	check(strstr(ask("{\"op\":\"hello\"}"), "\"addr\":\"pocsag.received\"") && strstr(answer, "\"values\":{\"channel\":\"1\",\"address\":\"200A\",\"type\":\"alpha\",\"text\":\"Gr\303\274n \\\"1\\\"\",\"message\":\"part\",\"corrected\":2,\"lost\":1,"), "a received message");
 	ask("{\"op\":\"unsubscribe\",\"addr\":\"pocsag\"}");
-	check(is("/1.sent", "1") && is("/1.state", "\"waiting\"") && moment("/1.due_at") > 1.0 && is(".sent", "1"), "sent, it waits for its repeat");
+	check(is("/1.sent", "1") && is("/1.state", "\"waiting\"") && moment("/1.due_at") > 1.0 && is(".sent_count", "1"), "sent, it waits for its repeat");
 	check(strstr(ask("{\"op\":\"do\",\"addr\":\"pocsag/queue/1.cancel\"}"), "\"ok\":true") && !queued(1234567) && is(".waiting", "1") && is(".cancelled", "1"), "the repeat is cancelled");
 	check(strstr(ask("{\"op\":\"do\",\"addr\":\"pocsag/queue/2.cancel\"}"), "\"ok\":true") && is(".waiting", "0"), "and the other message");
 
@@ -161,7 +161,7 @@ int main(void)
 	check(queued(201) && queued(201)->msg_type == POCSAG_MSG_TYPE_TONE, "no text: a tone");
 	for (i = 0; i < 1000 && queued(201); i++)
 		get_codeword(&pocsag);
-	check(is(".waiting", "0") && is(".sent", "2") && strstr(ask("{\"op\":\"get\",\"addr\":\"pocsag/queue/4\"}"), "ENOENT"), "sent and gone");
+	check(is(".waiting", "0") && is(".sent_count", "2") && strstr(ask("{\"op\":\"get\",\"addr\":\"pocsag/queue/4\"}"), "ENOENT"), "sent and gone");
 
 	/* what a subscriber is told about a message, with an interval that never comes */
 	{

@@ -313,11 +313,11 @@ static const control_action_t sms_actions[] = {
 	{ .name = #member, .type = field_type, .offset = offsetof(sms_status_t, member), .help = field_help }
 
 static const control_field_t sms_fields[] = {
-	FIELD(delivered, CONTROL_ULONG, "taken by phones since the start"),
-	FIELD(failed, CONTROL_ULONG, "refused by phones"),
-	FIELD(expired, CONTROL_ULONG, "not delivered in time"),
+	{ .name = "confirmed_count", .type = CONTROL_ULONG, .offset = offsetof(sms_status_t, delivered), .help = "taken by phones since the start" },
+	{ .name = "failed_count", .type = CONTROL_ULONG, .offset = offsetof(sms_status_t, failed), .help = "refused by phones" },
+	{ .name = "expired_count", .type = CONTROL_ULONG, .offset = offsetof(sms_status_t, expired), .help = "not delivered in time" },
 	FIELD(last_cause, CONTROL_INT, "why a phone has refused the last one, 22: its memory is full; 0: none has"),
-	FIELD(received, CONTROL_ULONG, "from phones"),
+	{ .name = "received_count", .type = CONTROL_ULONG, .offset = offsetof(sms_status_t, received), .help = "from phones" },
 	FIELD(from, CONTROL_STRING, "the last message from a phone: its number"),
 	FIELD(to, CONTROL_STRING, "whom it is for"),
 	FIELD(text, CONTROL_STRING, "its text"),
