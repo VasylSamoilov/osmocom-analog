@@ -1274,6 +1274,85 @@ static int main_mobile_sdr_poll(int *quit)
 }
 #endif
 
+/* A key of the main loop: quit, the displays, the dumps. Returns 1 when the key was one of them */
+static int main_mobile_hotkey(int c, int *quit)
+{
+	switch (c) {
+	case 3:
+		/* quit */
+		printf("CTRL+c received, quitting!\n");
+		*quit = 1;
+		return 1;
+	case 'w':
+		/* toggle wave display */
+		display_status_on(0);
+		display_measurements_on(0);
+#ifdef HAVE_SDR
+		display_iq_on(0);
+		display_spectrum_on(0);
+#endif
+		display_wave_on(-1);
+		return 1;
+	case 'c':
+		/* toggle call state display */
+		display_wave_on(0);
+		display_measurements_on(0);
+#ifdef HAVE_SDR
+		display_iq_on(0);
+		display_spectrum_on(0);
+#endif
+		display_status_on(-1);
+		return 1;
+	case 'm':
+		/* toggle measurements display */
+		display_wave_on(0);
+		display_status_on(0);
+#ifdef HAVE_SDR
+		display_iq_on(0);
+		display_spectrum_on(0);
+#endif
+		display_measurements_on(-1);
+		return 1;
+#ifdef HAVE_SDR
+	case 'q':
+		/* toggle IQ display */
+		if (!use_sdr)
+			return 1;
+		display_wave_on(0);
+		display_status_on(0);
+		display_measurements_on(0);
+		display_spectrum_on(0);
+		display_iq_on(-1);
+		return 1;
+	case 's':
+		/* toggle spectrum display */
+		if (!use_sdr)
+			return 1;
+		display_wave_on(0);
+		display_status_on(0);
+		display_measurements_on(0);
+		display_iq_on(0);
+		display_spectrum_on(-1);
+		return 1;
+#endif
+	case 'i':
+		/* dump info */
+		dump_info();
+		return 1;
+	case 'z':
+		/* dump scheduler / decoder state (system-specific) */
+		dump_scheduler_hotkey();
+		return 1;
+#ifdef HAVE_SDR
+	case 'b':
+		calibrate_bias();
+		return 1;
+#endif
+	}
+
+	return 0;
+}
+
 #ifdef HAVE_SDR
 /* The SDR configured; without an SDR the names of the IQ wave files. Returns -1 when the program cannot start */
 static int main_mobile_sdr_configure(void)
@@ -1535,78 +1614,8 @@ void main_mobile_loop(const char *name, int *quit, void (*myhandler)(void), cons
 
 next_char:
 		c = (no_tty) ? -1 : get_char();
-		switch (c) {
-		case 3:
-			/* quit */
-			printf("CTRL+c received, quitting!\n");
-			*quit = 1;
+		if (main_mobile_hotkey(c, quit))
 			goto next_char;
-		case 'w':
-			/* toggle wave display */
-			display_status_on(0);
-			display_measurements_on(0);
-#ifdef HAVE_SDR
-			display_iq_on(0);
-			display_spectrum_on(0);
-#endif
-			display_wave_on(-1);
-			goto next_char;
-		case 'c':
-			/* toggle call state display */
-			display_wave_on(0);
-			display_measurements_on(0);
-#ifdef HAVE_SDR
-			display_iq_on(0);
-			display_spectrum_on(0);
-#endif
-			display_status_on(-1);
-			goto next_char;
-		case 'm':
-			/* toggle measurements display */
-			display_wave_on(0);
-			display_status_on(0);
-#ifdef HAVE_SDR
-			display_iq_on(0);
-			display_spectrum_on(0);
-#endif
-			display_measurements_on(-1);
-			goto next_char;
-#ifdef HAVE_SDR
-		case 'q':
-			/* toggle IQ display */
-			if (!use_sdr)
-				goto next_char;
-			display_wave_on(0);
-			display_status_on(0);
-			display_measurements_on(0);
-			display_spectrum_on(0);
-			display_iq_on(-1);
-			goto next_char;
-		case 's':
-			/* toggle spectrum display */
-			if (!use_sdr)
-				goto next_char;
-			display_wave_on(0);
-			display_status_on(0);
-			display_measurements_on(0);
-			display_iq_on(0);
-			display_spectrum_on(-1);
-			goto next_char;
-#endif
-		case 'i':
-			/* dump info */
-			dump_info();
-			goto next_char;
-		case 'z':
-			/* dump scheduler / decoder state (system-specific) */
-			dump_scheduler_hotkey();
-			goto next_char;
-#ifdef HAVE_SDR
-		case 'b':
-			calibrate_bias();
-			goto next_char;
-#endif
-		}
 
 		main_mobile_events(c, myhandler, no_tty);
 
