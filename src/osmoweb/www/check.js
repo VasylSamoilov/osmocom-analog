@@ -125,7 +125,7 @@ function calibrationView() {
 }
 
 App.pages.check = (() => {
-	let select, rxRadio, txRadio, centre, tx, message, calMessage, spectrum, panels, panelsNode, children, calRadio, calClock, calClocks, calBand, calView, calButton, shownFor;
+	let select, rxRadio, txRadio, centre, tx, message, calMessage, spectrum, panels, panelsNode, children, calRadio, calClock, calClocks, calKind, calBand, calView, calButton, shownFor;
 
 	function measure() {
 		const rx = rxRadio.value(), send = txRadio.value();
@@ -159,7 +159,8 @@ App.pages.check = (() => {
 		const refused = radiosRefuse(['rx'], r);
 		setText(calMessage, refused);
 		if (refused) return;
-		if (calBand.value.trim()) args.push('--band', calBand.value.trim());
+		const bands = calBand.value.trim() || calKind.value;
+		if (bands) args.push('--band', bands);
 		startProgram('recalibrate', args.concat(radioArgs(calClock.value ? Object.assign({}, r, { clock: calClock.value }) : r, ['rx']))).then(a => {
 			setText(calMessage, a.ok ? '' : (a.reason || a.error));
 			if (!a.ok) return;
@@ -210,7 +211,9 @@ App.pages.check = (() => {
 			calClocks = '';
 			centre = el('input', { type: 'text', class: 'narrow' });
 			tx = el('input', { type: 'text', class: 'narrow' });
-			calBand = el('input', { type: 'text', class: 'narrow', placeholder: 'all' });
+			calBand = el('input', { type: 'text', class: 'narrow', placeholder: 'as chosen' });
+			calKind = el('select', { 'data-key': 'calkind' }, el('option', { value: '' }, 'first 3 that agree (quick, GSM first)'),
+				el('option', { value: 'all' }, 'GSM and LTE'), el('option', { value: 'lte' }, 'LTE only'));
 			calView = calibrationView();
 			calButton = el('button', { onclick: calibrate }, 'Measure against mobile network towers');
 			message = el('span', { class: 'state bad' });
@@ -229,7 +232,7 @@ App.pages.check = (() => {
 					el('div', { class: 'row' }, labelled('Program', select.node)),
 					spectrum.node, panelsNode),
 				card('Calibrate the clock of a receiver',
-					el('div', { class: 'row' }, labelled('Radio', calRadio.node), labelled('Clock source', calClock), labelled('Bands (900, 1800, lte3 ...)', calBand),
+					el('div', { class: 'row' }, labelled('Radio', calRadio.node), labelled('Clock source', calClock), labelled('Towers', calKind), labelled('Only these bands (900, 1800, lte3 ...)', calBand),
 						calButton, calMessage),
 					el('p', { class: 'help' }, 'recalibrate needs the radio for itself and takes minutes. It measures one clock source of the radio; one that is not locked is not stored. Its result goes to the calibration store; a program on the same clock source uses it when the clock correction of the radio is "stored measurement". Its output is below.'),
 					calView.node),
