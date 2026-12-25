@@ -1788,6 +1788,129 @@ static int sdr_open_devices(sdr_t *sdr, double actual_tx_center, double actual_r
 	return 0;
 }
 
+/* The SDR rate of each direction against the DSP rate, the largest block of each, the device rules. Returns -1 on failure */
+static int sdr_open_rates(sdr_t *sdr, int samplerate, int buffer_size, int channels)
+{
+	/* SDR rate of each direction (split mode: each device its own) */
+	sdr->tx_rate = (sdr_config->split_mode && sdr_config->tx_samplerate) ? sdr_config->tx_samplerate : sdr_config->samplerate;
+	sdr->rx_rate = (sdr_config->split_mode && sdr_config->rx_samplerate) ? sdr_config->rx_samplerate : sdr_config->samplerate;
+	/* on a backend the SDR rate is its own: here only DSP rate samples */
+	if (sdr_config->backend)
+		sdr->tx_rate = sdr->rx_rate = samplerate;
+	if (sdr->tx_rate < samplerate || sdr->rx_rate < samplerate) {
+		LOGP(DSDR, LOGL_ERROR, "The SDR sample rate (TX %d, RX %d) must be at least the DSP sample rate %d (-s).\n", sdr->tx_rate, sdr->rx_rate, samplerate);
+		return -1;
+	}
+	/* a live radio: a resampler of many phases takes seconds and a GB to
+	 * design (1083333 against 270833: 5 s, 1.1 GB a direction). Refused,
+	 * naming a rate that does. (osmoconvert, offline, may take its time.) */
+	for (int d = 0; d < 2; d++) {
+		int r = d ? sdr->rx_rate : sdr->tx_rate;
+		int ph = channelizer_phases(r, samplerate);
+
+		if (ph > SDR_MAX_PHASES) {
+			int m = (int)((double)r / samplerate + 0.5);
+
+			LOGP(DSDR, LOGL_ERROR, "%s: the SDR rate %d and the DSP rate %d have no small ratio (the resampler would need %d phases, at most %d): an SDR rate of a whole multiple of the DSP rate (%d) does.\n",
+			     d ? "RX" : "TX", r, samplerate, ph, SDR_MAX_PHASES, (m < 1 ? 1 : m) * samplerate);
+			return -1;
+		}
+	}
+	if (sdr->tx_rate % samplerate)
+		LOGP(DSDR, LOGL_NOTICE, "TX: SDR rate %d is not an integer multiple of the DSP rate %d: rational resampling (an integer multiple is cheaper).\n", sdr->tx_rate, samplerate);
+	if (sdr->rx_rate % samplerate && sdr->rx_rate != sdr->tx_rate)
+		LOGP(DSDR, LOGL_NOTICE, "RX: SDR rate %d is not an integer multiple of the DSP rate %d: rational resampling (an integer multiple is cheaper).\n", sdr->rx_rate, samplerate);
+	sdr->rx_max_in = rate_max(buffer_size, samplerate, sdr->rx_rate);
+	sdr->tx_max_out = rate_max(buffer_size, samplerate, sdr->tx_rate);
+	sdr->rx_rate_open = sdr->rx_rate;
+	/* what each direction's device carries (sdr_lo.c) */
+	sdr->rule_tx = sdr_config_device_rule(1);
+	sdr->rule_rx = sdr_config_device_rule(0);
+	/* the span the channels take is set with their range (the channel plans); a band: its rate */
+	sdr->span_tx = sdr->span_rx = channels ? 0.0 : (double)samplerate;
+
+	return 0;
+}
+
+/* A backend's device: the engine without channels of its own, for up to server_nmax channels of the programs.
+ * Returns -1 on failure */
+static int sdr_open_server_engine(sdr_t *sdr, double *tx_frequency, double *rx_frequency, int samplerate, int buffer_size, int rx_file, double *tx_center, double *rx_center)
+{
+	double tx_center_frequency = *tx_center, rx_center_frequency = *rx_center;
+	int rc;
+	int tx_r = tx_frequency ? sdr->tx_rate : 0, rx_r = rx_frequency ? sdr->rx_rate : 0;
+	int max_block = (sdr->rx_max_in > sdr->tx_max_out) ? sdr->rx_max_in : sdr->tx_max_out;
+
+	if (tx_frequency)
+		tx_center_frequency = tx_frequency[0];
+	if (rx_frequency)
+		rx_center_frequency = rx_frequency[0];
+	/* an IQ file: its centre (the bands' offsets from it, sdr_device_centre()) */
+	if (rx_frequency && rx_file) {
+		if (fabs(rx_center_frequency - sdr_file_rx_centre()) >= 0.5)
+			LOGP(DSDR, LOGL_NOTICE, "RX: the centre is the IQ file's %.6f MHz, not %.6f MHz.\n", sdr_file_rx_centre() / 1e6, rx_center_frequency / 1e6);
+		rx_center_frequency = sdr_file_rx_centre();
+	}
+	if (sdr_tx_is_rpitx()) {
+		LOGP(DSDR, LOGL_ERROR, "SDR backend: rpitx makes its own carrier, it cannot carry the programs' channels.\n");
+		return -1;
+	}
+	if ((tx_r && !sdr_engine_bins(tx_r, samplerate, server_nmax)) || (rx_r && !sdr_engine_bins(rx_r, samplerate, server_nmax))) {
+		LOGP(DSDR, LOGL_ERROR, "SDR backend: no filter bank fits SDR rate %d / %d and DSP rate %d (sub-bands must be wider than the DSP rate).\n", tx_r, rx_r, samplerate);
+		return -1;
+	}
+	rc = sdr_engine_init(&sdr->engine, rx_r, tx_r, samplerate, server_nmax, max_block);
+	if (rc < 0) {
+		LOGP(DSDR, LOGL_ERROR, "Filter bank engine: %s\n", sdr_engine_error());
+		return -1;
+	}
+	sdr->use_engine = 1;
+	/* TX: the device a few blocks ahead, as in engine mode */
+	if (tx_r) {
+		double adv = 0.005, buf = (double)buffer_size / samplerate;
+
+		if (4.0 * 2040 / sdr->tx_rate > adv)
+			adv = 4.0 * 2040 / sdr->tx_rate;
+		if (adv > buf / 2.0)
+			adv = buf / 2.0;
+		sdr->eng_advance = (int)(adv * sdr->tx_rate);
+	}
+	LOGP(DSDR, LOGL_INFO, "SDR backend: filter banks for up to %d TX channels at DSP rates up to %d, centre TX %.6f MHz, RX %.6f MHz\n",
+	     server_nmax, samplerate, tx_center_frequency / 1e6, rx_center_frequency / 1e6);
+	*tx_center = tx_center_frequency;
+	*rx_center = rx_center_frequency;
+
+	return 0;
+}
+
+/* Engine mode: the filter banks of the program's channels, where they pay off. Returns -1 on failure */
+static int sdr_open_engine(sdr_t *sdr, double *tx_frequency, double *rx_frequency, int channels, int samplerate)
+{
+	int rc;
+	int ntx = channels + (sdr->paging_channel ? 1 : 0);
+	/* RX as the clock only: no RX filter bank */
+	int tx_r = tx_frequency ? sdr->tx_rate : 0, rx_r = (rx_frequency && !sdr_config->rx_clock_only) ? sdr->rx_rate : 0;
+
+	if (!sdr_tx_is_rpitx() && sdr_engine_wanted(tx_r, rx_r, samplerate, ntx)) {
+		int max_block = (sdr->rx_max_in > sdr->tx_max_out) ? sdr->rx_max_in : sdr->tx_max_out;
+
+		rc = sdr_engine_init(&sdr->engine, rx_r, tx_r, samplerate, ntx, max_block);
+		if (rc < 0) {
+			LOGP(DSDR, LOGL_ERROR, "Filter bank engine: %s\n", sdr_engine_error());
+			return -1;
+		}
+		sdr->use_engine = 1;
+		if (tx_r)
+			LOGP(DSDR, LOGL_INFO, "TX filter bank: %d sub-bands of %.1f kHz at %d S/s, %d taps per branch\n",
+			     sdr->engine.bank_tx.m, (double)tx_r / sdr->engine.bank_tx.m / 1e3, pfb_bin_rate(&sdr->engine.bank_tx), sdr->engine.bank_tx.t);
+		if (rx_r)
+			LOGP(DSDR, LOGL_INFO, "RX filter bank: %d sub-bands of %.1f kHz at %d S/s, %d taps per branch\n",
+			     sdr->engine.bank_rx.m, (double)rx_r / sdr->engine.bank_rx.m / 1e3, pfb_bin_rate(&sdr->engine.bank_rx), sdr->engine.bank_rx.t);
+	}
+
+	return 0;
+}
+
 static void *sdr_open_internal(int direction, const char *device, double *tx_frequency, double *rx_frequency, int *am, int channels, double paging_frequency, int samplerate, int buffer_size, double interval, double max_deviation, double max_modulation, double modulation_index)
 {
 	sdr_t *sdr;
@@ -1819,44 +1942,8 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 	sdr->interval = interval;
 	sdr->threads = 1; /* always required, because write may block */
 
-	/* SDR rate of each direction (split mode: each device its own) */
-	sdr->tx_rate = (sdr_config->split_mode && sdr_config->tx_samplerate) ? sdr_config->tx_samplerate : sdr_config->samplerate;
-	sdr->rx_rate = (sdr_config->split_mode && sdr_config->rx_samplerate) ? sdr_config->rx_samplerate : sdr_config->samplerate;
-	/* on a backend the SDR rate is its own: here only DSP rate samples */
-	if (sdr_config->backend)
-		sdr->tx_rate = sdr->rx_rate = samplerate;
-	if (sdr->tx_rate < samplerate || sdr->rx_rate < samplerate) {
-		LOGP(DSDR, LOGL_ERROR, "The SDR sample rate (TX %d, RX %d) must be at least the DSP sample rate %d (-s).\n", sdr->tx_rate, sdr->rx_rate, samplerate);
+	if (sdr_open_rates(sdr, samplerate, buffer_size, channels) < 0)
 		goto error;
-	}
-	/* a live radio: a resampler of many phases takes seconds and a GB to
-	 * design (1083333 against 270833: 5 s, 1.1 GB a direction; osmo-bts
-	 * gave up on osmo-trx meanwhile). Refused, naming a rate that does.
-	 * (osmoconvert, offline, may take its time.) */
-	for (int d = 0; d < 2; d++) {
-		int r = d ? sdr->rx_rate : sdr->tx_rate;
-		int ph = channelizer_phases(r, samplerate);
-
-		if (ph > SDR_MAX_PHASES) {
-			int m = (int)((double)r / samplerate + 0.5);
-
-			LOGP(DSDR, LOGL_ERROR, "%s: the SDR rate %d and the DSP rate %d have no small ratio (the resampler would need %d phases, at most %d): an SDR rate of a whole multiple of the DSP rate (%d) does.\n",
-			     d ? "RX" : "TX", r, samplerate, ph, SDR_MAX_PHASES, (m < 1 ? 1 : m) * samplerate);
-			goto error;
-		}
-	}
-	if (sdr->tx_rate % samplerate)
-		LOGP(DSDR, LOGL_NOTICE, "TX: SDR rate %d is not an integer multiple of the DSP rate %d: rational resampling (an integer multiple is cheaper).\n", sdr->tx_rate, samplerate);
-	if (sdr->rx_rate % samplerate && sdr->rx_rate != sdr->tx_rate)
-		LOGP(DSDR, LOGL_NOTICE, "RX: SDR rate %d is not an integer multiple of the DSP rate %d: rational resampling (an integer multiple is cheaper).\n", sdr->rx_rate, samplerate);
-	sdr->rx_max_in = rate_max(buffer_size, samplerate, sdr->rx_rate);
-	sdr->tx_max_out = rate_max(buffer_size, samplerate, sdr->tx_rate);
-	sdr->rx_rate_open = sdr->rx_rate;
-	/* what each direction's device carries (sdr_lo.c) */
-	sdr->rule_tx = sdr_config_device_rule(1);
-	sdr->rule_rx = sdr_config_device_rule(0);
-	/* the span the channels take is set with their range below; a band: its rate */
-	sdr->span_tx = sdr->span_rx = channels ? 0.0 : (double)samplerate;
 
 	/* the LO offset and the band's shift off the DC, per direction
 	 * (sdr_lo.c): UHD applies an LO offset (its DSP moves the signal
@@ -1914,45 +2001,8 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 	/* a backend's device: the engine without channels of its own; the
 	 * DSP rate given is the highest the programs may use */
 	if (server_nmax && !channels) {
-		int tx_r = tx_frequency ? sdr->tx_rate : 0, rx_r = rx_frequency ? sdr->rx_rate : 0;
-		int max_block = (sdr->rx_max_in > sdr->tx_max_out) ? sdr->rx_max_in : sdr->tx_max_out;
-
-		if (tx_frequency)
-			tx_center_frequency = tx_frequency[0];
-		if (rx_frequency)
-			rx_center_frequency = rx_frequency[0];
-		/* an IQ file: its centre (the bands' offsets from it, sdr_device_centre()) */
-		if (rx_frequency && rx_file) {
-			if (fabs(rx_center_frequency - sdr_file_rx_centre()) >= 0.5)
-				LOGP(DSDR, LOGL_NOTICE, "RX: the centre is the IQ file's %.6f MHz, not %.6f MHz.\n", sdr_file_rx_centre() / 1e6, rx_center_frequency / 1e6);
-			rx_center_frequency = sdr_file_rx_centre();
-		}
-		if (sdr_tx_is_rpitx()) {
-			LOGP(DSDR, LOGL_ERROR, "SDR backend: rpitx makes its own carrier, it cannot carry the programs' channels.\n");
+		if (sdr_open_server_engine(sdr, tx_frequency, rx_frequency, samplerate, buffer_size, rx_file, &tx_center_frequency, &rx_center_frequency) < 0)
 			goto error;
-		}
-		if ((tx_r && !sdr_engine_bins(tx_r, samplerate, server_nmax)) || (rx_r && !sdr_engine_bins(rx_r, samplerate, server_nmax))) {
-			LOGP(DSDR, LOGL_ERROR, "SDR backend: no filter bank fits SDR rate %d / %d and DSP rate %d (sub-bands must be wider than the DSP rate).\n", tx_r, rx_r, samplerate);
-			goto error;
-		}
-		rc = sdr_engine_init(&sdr->engine, rx_r, tx_r, samplerate, server_nmax, max_block);
-		if (rc < 0) {
-			LOGP(DSDR, LOGL_ERROR, "Filter bank engine: %s\n", sdr_engine_error());
-			goto error;
-		}
-		sdr->use_engine = 1;
-		/* TX: the device a few blocks ahead, as in engine mode */
-		if (tx_r) {
-			double adv = 0.005, buf = (double)buffer_size / samplerate;
-
-			if (4.0 * 2040 / sdr->tx_rate > adv)
-				adv = 4.0 * 2040 / sdr->tx_rate;
-			if (adv > buf / 2.0)
-				adv = buf / 2.0;
-			sdr->eng_advance = (int)(adv * sdr->tx_rate);
-		}
-		LOGP(DSDR, LOGL_INFO, "SDR backend: filter banks for up to %d TX channels at DSP rates up to %d, centre TX %.6f MHz, RX %.6f MHz\n",
-		     server_nmax, samplerate, tx_center_frequency / 1e6, rx_center_frequency / 1e6);
 	} else
 	if (tx_frequency && !channels) {
 		/* channels = 0: the caller's IQ is the whole band around its
@@ -1970,28 +2020,8 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 
 	/* engine mode: the filter banks run in the device threads; the channels
 	 * are registered as one group after their offsets are known (below) */
-	if (channels) {
-		int ntx = channels + (sdr->paging_channel ? 1 : 0);
-		/* RX as the clock only: no RX filter bank */
-		int tx_r = tx_frequency ? sdr->tx_rate : 0, rx_r = (rx_frequency && !sdr_config->rx_clock_only) ? sdr->rx_rate : 0;
-
-		if (!sdr_tx_is_rpitx() && sdr_engine_wanted(tx_r, rx_r, samplerate, ntx)) {
-			int max_block = (sdr->rx_max_in > sdr->tx_max_out) ? sdr->rx_max_in : sdr->tx_max_out;
-
-			rc = sdr_engine_init(&sdr->engine, rx_r, tx_r, samplerate, ntx, max_block);
-			if (rc < 0) {
-				LOGP(DSDR, LOGL_ERROR, "Filter bank engine: %s\n", sdr_engine_error());
-				goto error;
-			}
-			sdr->use_engine = 1;
-			if (tx_r)
-				LOGP(DSDR, LOGL_INFO, "TX filter bank: %d sub-bands of %.1f kHz at %d S/s, %d taps per branch\n",
-				     sdr->engine.bank_tx.m, (double)tx_r / sdr->engine.bank_tx.m / 1e3, pfb_bin_rate(&sdr->engine.bank_tx), sdr->engine.bank_tx.t);
-			if (rx_r)
-				LOGP(DSDR, LOGL_INFO, "RX filter bank: %d sub-bands of %.1f kHz at %d S/s, %d taps per branch\n",
-				     sdr->engine.bank_rx.m, (double)rx_r / sdr->engine.bank_rx.m / 1e3, pfb_bin_rate(&sdr->engine.bank_rx), sdr->engine.bank_rx.t);
-		}
-	}
+	if (channels && sdr_open_engine(sdr, tx_frequency, rx_frequency, channels, samplerate) < 0)
+		goto error;
 
 	if (tx_frequency && channels && sdr_open_tx_channels(sdr, tx_frequency, am, channels, paging_frequency, samplerate, bandwidth, modulation_index, tx_file, &tx_center_frequency) < 0)
 		goto error;
