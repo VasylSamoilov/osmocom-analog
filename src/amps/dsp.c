@@ -695,19 +695,6 @@ static void send_audio(amps_t *amps, sample_t *samples, int length)
 	network_audio(amps, samples, input_num);
 	lvm_add(&lv_tx[LT_NETWORK], samples, input_num);
 
-#if 0 /* TX DEBUG: Uncomment to enable TX path level logging */
-	/* TX DEBUG: Track levels at each stage */
-	static int tx_dbg_count = 0;
-	static double tx_dbg_input_peak = 0, tx_dbg_comp_peak = 0, tx_dbg_emph_peak = 0, tx_dbg_final_peak = 0;
-	{
-		int i;
-		for (i = 0; i < input_num; i++) {
-			double v = fabs(samples[i]);
-			if (v > tx_dbg_input_peak) tx_dbg_input_peak = v;
-		}
-	}
-#endif
-
 	/* DTMF TX: Mix DTMF tones into audio (at 8000 Hz, before echo suppressor) */
 	if (amps->trans_list && amps->trans_list->callref)
 		call_dtmf_tx(amps->trans_list->callref, samples, input_num);
@@ -725,16 +712,6 @@ static void send_audio(amps_t *amps, sample_t *samples, int length)
 	}
 	compress_audio(&amps->cstate, samples, input_num);
 	lvm_add(&lv_tx[LT_COMPRESSOR], samples, input_num);
-
-#if 0 /* TX DEBUG: After compressor */
-	{
-		int i;
-		for (i = 0; i < input_num; i++) {
-			double v = fabs(samples[i]);
-			if (v > tx_dbg_comp_peak) tx_dbg_comp_peak = v;
-		}
-	}
-#endif
 
 	/* Pre-emphasis input scaling to prevent excessive peaks.
 	 *
@@ -754,16 +731,6 @@ static void send_audio(amps_t *amps, sample_t *samples, int length)
 	if (amps->pre_emphasis)
 		pre_emphasis_fast(&amps->estate_tx_fast, samples, input_num);
 	lvm_add(&lv_tx[LT_EMPHASIS], samples, input_num);
-
-#if 0 /* TX DEBUG: After pre-emphasis */
-	{
-		int i;
-		for (i = 0; i < input_num; i++) {
-			double v = fabs(samples[i]);
-			if (v > tx_dbg_emph_peak) tx_dbg_emph_peak = v;
-		}
-	}
-#endif
 
 	samplerate_upsample(&sender->srstate, samples, input_num, samples, length);
 	lvm_add(&lv_tx[LT_UPSAMPLED], samples, length);
@@ -788,23 +755,8 @@ static void send_audio(amps_t *amps, sample_t *samples, int length)
 			double scale = max_speech / peak;
 			for (i = 0; i < length; i++)
 				samples[i] *= scale;
-#if 0 /* TX DEBUG: Log when limiter activates */
-			LOGP_CHAN(DDSP, LOGL_DEBUG, "TX LIMITER: peak=%.3f max=%.3f scale=%.3f\n", peak, max_speech, scale);
-#endif
 		}
-#if 0 /* TX DEBUG */
-		if (peak > tx_dbg_final_peak) tx_dbg_final_peak = peak;
-#endif
 	}
-
-#if 0 /* TX DEBUG: Log levels once per second */
-	if (++tx_dbg_count >= 50) {  /* ~1 sec at 20ms frames */
-		LOGP_CHAN(DDSP, LOGL_INFO, "TX PATH: input=%.3f comp=%.3f emph=%.3f final=%.3f\n",
-			tx_dbg_input_peak, tx_dbg_comp_peak, tx_dbg_emph_peak, tx_dbg_final_peak);
-		tx_dbg_count = 0;
-		tx_dbg_input_peak = tx_dbg_comp_peak = tx_dbg_emph_peak = tx_dbg_final_peak = 0;
-	}
-#endif
 
 	lvm_add(&lv_tx[LT_LIMITED], samples, length);
 	lv_tx_count += input_num;
