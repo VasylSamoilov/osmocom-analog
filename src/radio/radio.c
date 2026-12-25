@@ -3360,7 +3360,7 @@ static void radio_init_required_rate(radio_t *radio, const radio_opts_t *opts, e
 }
 
 /* The audio source of the transmitter: test signal, file, sound card or test tone */
-static int radio_init_tx_audio(radio_t *radio, const char *tx_wave_file, const char *tx_audiodev, enum modulation modulation, double time_constant_us, int stereo, int samplerate)
+static int radio_init_tx_audio(radio_t *radio, const char *tx_wave_file, const char *tx_audiodev, enum modulation modulation, double time_constant_us, int __attribute__((unused)) stereo, int samplerate)
 {
 	int rc;
 
