@@ -291,6 +291,8 @@ typedef struct pocsag {
 	int			fsk_tx_buffer_size;	/* size of tx buffer (in samples) */
 	int			fsk_tx_buffer_length;	/* usage of buffer (in samples) */
 	int			fsk_tx_buffer_pos;	/* current position sending buffer */
+	int			tx_guard_left;		/* samples of the guard still to send */
+	sample_t		tx_guard_level;		/* level of the guard */
 	fsk_pll_t		fsk_rx_pll;		/* locked decoder PLL (FLEX-style) */
 	uint64_t		fsk_rx_word;		/* 64-bit shift register: upper 32 = history, lower 32 = sync/codeword */
 	int			fsk_rx_sync;		/* counts down to next sync */

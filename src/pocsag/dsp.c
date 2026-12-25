@@ -955,6 +955,21 @@ void sender_send(sender_t *sender, sample_t *samples, uint8_t *power, int length
 {
 	pocsag_t *pocsag = (pocsag_t *) sender;
 
+	/* the rest of a guard that did not fit into the last block */
+	if (pocsag->tx_guard_left) {
+		int i, gi = (length < pocsag->tx_guard_left) ? length : pocsag->tx_guard_left;
+
+		for (i = 0; i < gi; i++)
+			samples[i] = pocsag->tx_guard_level;
+		memset(power, 1, gi);
+		samples += gi;
+		power += gi;
+		length -= gi;
+		pocsag->tx_guard_left -= gi;
+		if (!length)
+			return;
+	}
+
 again:
 	/* get word */
 	if (!pocsag->fsk_tx_buffer_length) {
@@ -976,9 +991,11 @@ again:
 			    pocsag->scan_from >= pocsag->scan_to &&
 			    !pocsag->sender.loopback) {
 				int gi = fsk_nrz_mod_guard(&pocsag->fsk_mod, samples, length);
+				pocsag->tx_guard_left = fsk_nrz_mod_guard_samples(&pocsag->fsk_mod) - gi;
+				pocsag->tx_guard_level = pocsag->fsk_mod.last;
 				LOGP_CHAN(DDSP, LOGL_NOTICE,
 					  "TX guard: %d samples (last_val=%.3f) -- no more codewords\n",
-					  gi, pocsag->fsk_mod.last);
+					  gi + pocsag->tx_guard_left, pocsag->fsk_mod.last);
 				memset(power, 1, gi);
 				samples += gi;
 				power += gi;

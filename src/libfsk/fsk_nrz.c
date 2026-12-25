@@ -143,12 +143,18 @@ int fsk_nrz_mod_symbol(fsk_nrz_mod_t *mod, int level, sample_t *spl)
 	return spl - start;
 }
 
+/* The length of the whole guard (samples) */
+int fsk_nrz_mod_guard_samples(fsk_nrz_mod_t *mod)
+{
+	return (int)(mod->symbol_samples + 1.0);
+}
+
 /* The end of a transmission: the last sample held for a symbol and one sample
  * more (at most max), so a receiver still has the last symbol where its clock
  * may have drifted to, not silence */
 int fsk_nrz_mod_guard(fsk_nrz_mod_t *mod, sample_t *spl, int max)
 {
-	int guard = (int)(mod->symbol_samples + 1.0);
+	int guard = fsk_nrz_mod_guard_samples(mod);
 	int i;
 
 	for (i = 0; i < guard && i < max; i++)

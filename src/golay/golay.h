@@ -169,6 +169,8 @@ typedef struct gsc {
 	int			fsk_tx_buffer_size;	/* size of tx buffer (in samples) */
 	int			fsk_tx_buffer_length;	/* usage of buffer (in samples) */
 	int			fsk_tx_buffer_pos;	/* current position sending buffer */
+	int			tx_guard_left;		/* samples of the guard still to send */
+	sample_t		tx_guard_level;		/* level of the guard */
 
 	/* voice message */
 	int			wait_2_sec;		/* counter to wait 2 seconds before playback */

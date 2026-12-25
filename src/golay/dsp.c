@@ -1227,6 +1227,21 @@ void sender_send(sender_t *sender, sample_t *samples, uint8_t *power, int length
 	gsc_t *gsc = (gsc_t *) sender;
 	int rc;
 
+	/* the rest of a guard that did not fit into the last block */
+	if (gsc->tx_guard_left) {
+		int i, gi = (length < gsc->tx_guard_left) ? length : gsc->tx_guard_left;
+
+		for (i = 0; i < gi; i++)
+			samples[i] = gsc->tx_guard_level;
+		memset(power, 1, gi);
+		samples += gi;
+		power += gi;
+		length -= gi;
+		gsc->tx_guard_left -= gi;
+		if (!length)
+			return;
+	}
+
 again:
 	/* play 2 seconds of pause */
 	if (gsc->wait_2_sec) {
@@ -1339,9 +1354,11 @@ again:
 			    gsc->scan_from >= gsc->scan_to &&
 			    !gsc->sender.loopback) {
 				int gi = fsk_nrz_mod_guard(&gsc->fsk_mod, samples, length);
+				gsc->tx_guard_left = fsk_nrz_mod_guard_samples(&gsc->fsk_mod) - gi;
+				gsc->tx_guard_level = gsc->fsk_mod.last;
 				LOGP_CHAN(DDSP, LOGL_NOTICE,
 					  "TX guard: %d samples (last_val=%.3f) -- no more bits\n",
-					  gi, gsc->fsk_mod.last);
+					  gi + gsc->tx_guard_left, gsc->fsk_mod.last);
 				memset(power, 1, gi);
 				samples += gi;
 				power += gi;
