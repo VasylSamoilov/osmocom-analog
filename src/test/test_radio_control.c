@@ -721,7 +721,13 @@ static void test_paging(void)
 			break;
 	}
 	check(refused(page("\"to\":\"1\",\"text\":\"x\""), "ENOSPC"), "a full queue refuses");
+	/* the repeat of the first call holds the others back */
+	run("tx/ch0/rds/queue/1.cancel", "");
+	for (i = 0; i < 100 && !tx.rds_enc.paging.tx_msg; i++)
+		on_air(0.1, 0.0);
+	check(tx.rds_enc.paging.tx_msg != NULL, "one is on the air");
 	stop();
+	check(!tx.rds_tx_app.pages.waiting && !tx.rds_tx_app.pages.offered, "the end of the station takes all of them from the control socket");
 	radio_exit(&second);
 	paging = 0;
 }

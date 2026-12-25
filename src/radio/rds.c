@@ -9269,7 +9269,8 @@ void rds_enc_oda_clear(rds_encoder_t *rds)
 void rds_encoder_exit(rds_encoder_t *rds)
 {
 	/* the call on air (the queue is the TX application's, its exit) */
-	free(rds->paging.tx_msg);
+	if (rds->paging.tx_msg)
+		rds_paging_msg_free(rds->paging.tx_msg);
 	rds->paging.tx_msg = NULL;
 	rds->paging.tx_active = 0;
 	if (rds->waveform_biphase) {
