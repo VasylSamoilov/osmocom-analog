@@ -1535,12 +1535,106 @@ static int ll_setup_rsp(process_t *process, uint32_t callref, osmo_cc_msg_t *msg
 	return 0;
 }
 
+/* A disconnect from the fixed network. Returns -1 when the codec negotiation failed */
+static int ll_disc_req(process_t *process, uint32_t callref, osmo_cc_msg_t *msg)
+{
+	uint8_t coding, location, progress, isdn_cause, socket_cause;
+	uint16_t sip_cause;
+	int rc;
+
+	rc = osmo_cc_helper_audio_negotiate_te(msg, &process->session, &process->codec, &process->telephone_event);
+	if (rc < 0)
+		return -1;
+	rc = osmo_cc_get_ie_cause(msg, 0, &location, &isdn_cause, &sip_cause, &socket_cause);
+	if (rc < 0)
+		isdn_cause = OSMO_CC_ISDN_CAUSE_NORM_CALL_CLEAR;
+	rc = osmo_cc_get_ie_progress(msg, 0, &coding, &location, &progress);
+	if (rc < 0)
+		progress = 0;
+	LOGP(DCALL, LOGL_INFO, "Received OSMO-CC disconnect from fixed network with cause %d\n", isdn_cause);
+	mtone_stop(process);
+	/* no tones from the network (or they are not wanted): our own tone, if the mobile can hear it */
+	if ((release_on_disconnect || (progress != 1 && progress != 8)) && mobile_tone_failure(process, isdn_cause, 0))
+		return 0;
+	if (release_on_disconnect || (progress != 1 && progress != 8)) {
+		LOGP(DCALL, LOGL_INFO, "Releasing, because we don't send disconnect tones to mobile phone\n");
+		destroy_process(callref, isdn_cause);
+		indicate_disconnect_release(callref, isdn_cause, OSMO_CC_MSG_REL_IND);
+		LOGP(DCALL, LOGL_INFO, "Call released toward mobile network\n");
+		call_down_release(callref, isdn_cause);
+		return 0;
+	}
+	new_state_process(callref, PROCESS_DISCONNECT);
+	LOGP(DCALL, LOGL_INFO, "Call disconnected\n");
+	call_down_disconnect(callref, isdn_cause);
+	/* we might get released during disconnect handling!!! */
+	process = get_process(callref);
+	if (process && process->state == PROCESS_DISCONNECT)
+		schedule_seconds(&process->timer, call_tone_timeout);	/* the network's tones: unknown length */
+	return 0;
+}
+
+/* A release or a reject from the fixed network */
+static void ll_rel_req(process_t *process, uint32_t callref, osmo_cc_msg_t *msg)
+{
+	uint8_t location, isdn_cause, socket_cause;
+	uint16_t sip_cause;
+	int rc;
+
+	rc = osmo_cc_get_ie_cause(msg, 0, &location, &isdn_cause, &sip_cause, &socket_cause);
+	if (rc < 0)
+		isdn_cause = OSMO_CC_ISDN_CAUSE_NORM_CALL_CLEAR;
+	mtone_stop(process);
+	counters.last_cause = isdn_cause;
+	if (msg->type == OSMO_CC_MSG_REL_REQ)
+		indicate_disconnect_release(callref, isdn_cause, OSMO_CC_MSG_REL_CNF);
+	if (mobile_tone_failure(process, isdn_cause, 1)) {
+		LOGP(DCALL, LOGL_INFO, "Received OSMO-CC %s from fixed network with cause %d\n", (msg->type == OSMO_CC_MSG_REL_REQ) ? "release" : "reject", isdn_cause);
+		return;
+	}
+	destroy_process(callref, isdn_cause);
+	if (msg->type == OSMO_CC_MSG_REL_REQ) {
+		LOGP(DCALL, LOGL_INFO, "Received OSMO-CC release from fixed network with cause %d\n", isdn_cause);
+	} else
+		LOGP(DCALL, LOGL_INFO, "Received OSMO-CC reject from fixed network with cause %d\n", isdn_cause);
+	LOGP(DCALL, LOGL_INFO, "Call released toward mobile network\n");
+	call_down_release(callref, isdn_cause);
+}
+
+/* A message from the fixed network for a call whose audio is disconnected */
+static void ll_msg_audio_disconnected(uint32_t callref, osmo_cc_msg_t *msg)
+{
+	uint8_t location, isdn_cause, socket_cause;
+	uint16_t sip_cause;
+	int rc;
+
+	switch(msg->type) {
+	case OSMO_CC_MSG_DISC_REQ:
+		rc = osmo_cc_get_ie_cause(msg, 0, &location, &isdn_cause, &sip_cause, &socket_cause);
+		if (rc < 0)
+			isdn_cause = OSMO_CC_ISDN_CAUSE_NORM_CALL_CLEAR;
+		LOGP(DCALL, LOGL_INFO, "Received OSMO-CC disconnect from fixed network with cause %d\n", isdn_cause);
+		LOGP(DCALL, LOGL_INFO, "Call disconnected, releasing!\n");
+		destroy_process(callref, isdn_cause);
+		indicate_disconnect_release(callref, isdn_cause, OSMO_CC_MSG_REL_IND);
+	break;
+	case OSMO_CC_MSG_REL_REQ:
+		rc = osmo_cc_get_ie_cause(msg, 0, &location, &isdn_cause, &sip_cause, &socket_cause);
+		if (rc < 0)
+			isdn_cause = OSMO_CC_ISDN_CAUSE_NORM_CALL_CLEAR;
+		LOGP(DCALL, LOGL_INFO, "Received OSMO-CC release from fixed network with cause %d\n", isdn_cause);
+		LOGP(DCALL, LOGL_INFO, "Call released\n");
+		destroy_process(callref, isdn_cause);
+		indicate_disconnect_release(callref, isdn_cause, OSMO_CC_MSG_REL_CNF);
+		break;
+	}
+}
+
 /* messages received from fixed network */
 static void ll_msg_cb(osmo_cc_endpoint_t __attribute__((unused)) *ep, uint32_t callref, osmo_cc_msg_t *msg)
 {
 	process_t *process;
-	uint8_t coding, location, progress, isdn_cause, socket_cause;
-	uint16_t sip_cause, metering_connect_units;
+	uint16_t metering_connect_units;
 	struct timeval tv_meter = {};
 	int rc;
 
@@ -1558,26 +1652,7 @@ static void ll_msg_cb(osmo_cc_endpoint_t __attribute__((unused)) *ep, uint32_t c
 	}
 
 	if (process->audio_disconnected) {
-		switch(msg->type) {
-		case OSMO_CC_MSG_DISC_REQ:
-			rc = osmo_cc_get_ie_cause(msg, 0, &location, &isdn_cause, &sip_cause, &socket_cause);
-			if (rc < 0)
-				isdn_cause = OSMO_CC_ISDN_CAUSE_NORM_CALL_CLEAR;
-			LOGP(DCALL, LOGL_INFO, "Received OSMO-CC disconnect from fixed network with cause %d\n", isdn_cause);
-			LOGP(DCALL, LOGL_INFO, "Call disconnected, releasing!\n");
-			destroy_process(callref, isdn_cause);
-			indicate_disconnect_release(callref, isdn_cause, OSMO_CC_MSG_REL_IND);
-		break;
-		case OSMO_CC_MSG_REL_REQ:
-			rc = osmo_cc_get_ie_cause(msg, 0, &location, &isdn_cause, &sip_cause, &socket_cause);
-			if (rc < 0)
-				isdn_cause = OSMO_CC_ISDN_CAUSE_NORM_CALL_CLEAR;
-			LOGP(DCALL, LOGL_INFO, "Received OSMO-CC release from fixed network with cause %d\n", isdn_cause);
-			LOGP(DCALL, LOGL_INFO, "Call released\n");
-			destroy_process(callref, isdn_cause);
-			indicate_disconnect_release(callref, isdn_cause, OSMO_CC_MSG_REL_CNF);
-			break;
-		}
+		ll_msg_audio_disconnected(callref, msg);
 		osmo_cc_free_msg(msg);
 		return;
 	}
@@ -1623,56 +1698,12 @@ static void ll_msg_cb(osmo_cc_endpoint_t __attribute__((unused)) *ep, uint32_t c
 			goto nego_failed;
 		break;
 	case OSMO_CC_MSG_DISC_REQ:
-		rc = osmo_cc_helper_audio_negotiate_te(msg, &process->session, &process->codec, &process->telephone_event);
-		if (rc < 0)
+		if (ll_disc_req(process, callref, msg) < 0)
 			goto nego_failed;
-		rc = osmo_cc_get_ie_cause(msg, 0, &location, &isdn_cause, &sip_cause, &socket_cause);
-		if (rc < 0)
-			isdn_cause = OSMO_CC_ISDN_CAUSE_NORM_CALL_CLEAR;
-		rc = osmo_cc_get_ie_progress(msg, 0, &coding, &location, &progress);
-		if (rc < 0)
-			progress = 0;
-		LOGP(DCALL, LOGL_INFO, "Received OSMO-CC disconnect from fixed network with cause %d\n", isdn_cause);
-		mtone_stop(process);
-		/* no tones from the network (or they are not wanted): our own tone, if the mobile can hear it */
-		if ((release_on_disconnect || (progress != 1 && progress != 8)) && mobile_tone_failure(process, isdn_cause, 0))
-			break;
-		if (release_on_disconnect || (progress != 1 && progress != 8)) {
-			LOGP(DCALL, LOGL_INFO, "Releasing, because we don't send disconnect tones to mobile phone\n");
-			destroy_process(callref, isdn_cause);
-			indicate_disconnect_release(callref, isdn_cause, OSMO_CC_MSG_REL_IND);
-			LOGP(DCALL, LOGL_INFO, "Call released toward mobile network\n");
-			call_down_release(callref, isdn_cause);
-			break;
-		}
-		new_state_process(callref, PROCESS_DISCONNECT);
-		LOGP(DCALL, LOGL_INFO, "Call disconnected\n");
-		call_down_disconnect(callref, isdn_cause);
-		/* we might get released during disconnect handling!!! */
-		process = get_process(callref);
-		if (process && process->state == PROCESS_DISCONNECT)
-			schedule_seconds(&process->timer, call_tone_timeout);	/* the network's tones: unknown length */
 		break;
 	case OSMO_CC_MSG_REJ_REQ:
 	case OSMO_CC_MSG_REL_REQ:
-		rc = osmo_cc_get_ie_cause(msg, 0, &location, &isdn_cause, &sip_cause, &socket_cause);
-		if (rc < 0)
-			isdn_cause = OSMO_CC_ISDN_CAUSE_NORM_CALL_CLEAR;
-		mtone_stop(process);
-		counters.last_cause = isdn_cause;
-		if (msg->type == OSMO_CC_MSG_REL_REQ)
-			indicate_disconnect_release(callref, isdn_cause, OSMO_CC_MSG_REL_CNF);
-		if (mobile_tone_failure(process, isdn_cause, 1)) {
-			LOGP(DCALL, LOGL_INFO, "Received OSMO-CC %s from fixed network with cause %d\n", (msg->type == OSMO_CC_MSG_REL_REQ) ? "release" : "reject", isdn_cause);
-			break;
-		}
-		destroy_process(callref, isdn_cause);
-		if (msg->type == OSMO_CC_MSG_REL_REQ) {
-			LOGP(DCALL, LOGL_INFO, "Received OSMO-CC release from fixed network with cause %d\n", isdn_cause);
-		} else
-			LOGP(DCALL, LOGL_INFO, "Received OSMO-CC reject from fixed network with cause %d\n", isdn_cause);
-		LOGP(DCALL, LOGL_INFO, "Call released toward mobile network\n");
-		call_down_release(callref, isdn_cause);
+		ll_rel_req(process, callref, msg);
 		break;
 	case OSMO_CC_MSG_INFO_REQ:
 	    {
