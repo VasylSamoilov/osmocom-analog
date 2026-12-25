@@ -6442,6 +6442,152 @@ static double rds_dps_estimate_ps_cycle_time(const rds_encoder_t *rds)
 	return (rds->group_sched_len * 4.0) / (group0_count * groups_per_second);
 }
 
+/* The notices for a repeat count of 1 or 2 */
+static void rds_dps_warn_repeat(rds_encoder_t *rds, int repeat, double ps_cycle_secs, int group0_count, double step_time)
+{
+	if (repeat == 1) {
+		LOGP(DRADIO, LOGL_NOTICE,
+		     "RDS DPS: WARNING - repeat=1 is the fastest possible setting!\n"
+		     "  Each PS value will be transmitted only ONCE (~%.2fs based on current\n"
+		     "  scheduler: %d Group 0 slots out of %d total) before advancing.\n"
+		     "  This WILL cause display flicker on many receivers, especially:\n"
+		     "    - Early Philips/Blaupunkt tuners (PS stability timer 1-2s)\n"
+		     "    - Automotive head units with PS debounce filters\n"
+		     "    - Receivers that require 2 identical PS decodes before display update\n"
+		     "  Recommended settings:\n"
+		     "    repeat=3 (~%.1fs/step) - compatible with most receivers\n"
+		     "    repeat=5 (~%.1fs/step) - safe for all known receivers\n",
+		     ps_cycle_secs, group0_count, rds->group_sched_len,
+		     3 * ps_cycle_secs, 5 * ps_cycle_secs);
+	} else if (repeat == 2) {
+		LOGP(DRADIO, LOGL_NOTICE,
+		     "RDS DPS: repeat=2 (~%.1fs/step) is aggressive. Some receivers with\n"
+		     "  PS stability timers may miss updates. Recommended: 3 or higher.\n",
+		     step_time);
+	}
+}
+
+/* Page mode: the pages of the text between the delimiters, shown one after the other */
+static void rds_dps_set_pages(rds_encoder_t *rds, const char *text, int repeat, double ps_cycle_secs, int group0_count, double step_time)
+{
+	rds_dps_split_pages(rds, text);
+	
+	if (rds->ps_dyn_page_count < 2) {
+		LOGP(DRADIO, LOGL_NOTICE,
+		     "RDS DPS PAGE: Only %d page(s) found. Use '%c' to separate pages.\n"
+		     "  Example: \"RADIO 1 %cHOT HITS%c98.5 FM \"\n"
+		     "  Falling back to static PS.\n", rds->ps_dyn_page_count,
+		     rds->ps_dyn_delimiter, rds->ps_dyn_delimiter, rds->ps_dyn_delimiter);
+		if (rds->ps_dyn_page_count == 1) {
+			/* Single page - just set as static PS */
+			memcpy(rds->ps, rds->ps_dyn_pages[0], 8);
+			rds->ps[8] = '\0';
+			memcpy(rds->ps_dyn_static_ps, rds->ps, sizeof(rds->ps_dyn_static_ps));
+		}
+		return;
+	}
+	
+	rds->ps_dyn_enabled = 1;
+	rds->ps_dyn_mode = RDS_DPS_PAGE;
+	rds->ps_dyn_repeat = repeat;
+	rds->ps_dyn_repeat_count = 0;
+	rds->ps_dyn_ps_cycles = 0;
+	rds->ps_dyn_page_index = 0;
+	
+	/* Load first page */
+	rds_dps_load_current_window(rds);
+	rds->ps_segment = 0;
+	
+	double full_cycle = rds->ps_dyn_page_count * step_time;
+	LOGP(DRADIO, LOGL_INFO,
+	     "RDS DPS: Page mode enabled, %d pages, repeat=%d\n"
+	     "  Timing (from scheduler: %d Group 0 / %d total groups):\n"
+	     "    1 PS transmission ~ %.2fs, step interval ~ %.1fs, full cycle ~ %.0fs\n",
+	     rds->ps_dyn_page_count, repeat,
+	     group0_count, rds->group_sched_len,
+	     ps_cycle_secs, step_time, full_cycle);
+	
+	/* Log the EBU warning about dynamic PS */
+	LOGP(DRADIO, LOGL_NOTICE,
+	     "RDS DPS: NOTE - Dynamic PS is NOT part of the RDS standard (IEC 62106).\n"
+	     "  The EBU discourages its use. RadioText (Group 2A) is the proper\n"
+	     "  mechanism for dynamic text display. Use --rt for standard-compliant\n"
+	     "  dynamic text.\n");
+}
+
+/* Scroll mode: the text between 8 spaces on each side, moved one character at a time */
+static void rds_dps_set_scroll(rds_encoder_t *rds, const char *text, int repeat, double ps_cycle_secs, int group0_count, double step_time)
+{
+	/*
+	 * SCROLL mode: Pad with 8 leading and 8 trailing spaces so the
+	 * message smoothly enters and exits the display window.
+	 *
+	 * Layout: "        <message>        "
+	 *          ^^^^^^^^                 ^^^^^^^^
+	 *          8 spaces                 8 spaces (7 needed + 1 for clean wrap)
+	 *
+	 * Total scroll positions = 8 + message_len + 8 - 7 = message_len + 9
+	 * (We need text_len - 7 positions to show all 8-char windows)
+	 */
+	memset(rds->ps_dyn_text, ' ', 8);  /* 8 leading spaces */
+	int warn = 0;
+	int encoded_len = rds_encode_text(text, (uint8_t *)(rds->ps_dyn_text + 8),
+	                                  sizeof(rds->ps_dyn_text) - 17, &warn);
+	/* 8 trailing spaces */
+	memset(rds->ps_dyn_text + 8 + encoded_len, ' ', 8);
+	rds->ps_dyn_text_len = 8 + encoded_len + 8;
+	rds->ps_dyn_text[rds->ps_dyn_text_len] = '\0';
+	
+	rds->ps_dyn_scroll_pos = 0;
+	
+	int total_steps = rds->ps_dyn_text_len - 7;
+	double full_cycle = total_steps * step_time;
+	
+	LOGP(DRADIO, LOGL_INFO,
+	     "RDS DPS: Scroll mode enabled, %d chars, %d scroll steps, repeat=%d\n"
+	     "  Timing (from scheduler: %d Group 0 / %d total groups):\n"
+	     "    1 PS transmission ~ %.2fs, step interval ~ %.1fs, full cycle ~ %.0fs\n",
+	     encoded_len, total_steps, repeat,
+	     group0_count, rds->group_sched_len,
+	     ps_cycle_secs, step_time, full_cycle);
+}
+
+/* Word mode: the text in pages that end at word ends. Returns 0 when it fits one page (static PS) */
+static int rds_dps_set_words(rds_encoder_t *rds, const char *text, int repeat, double ps_cycle_secs, int group0_count, double step_time)
+{
+	/*
+	 * WORD mode: Encode text without padding, then compute word-aligned
+	 * page boundaries.
+	 */
+	int warn = 0;
+	int encoded_len = rds_encode_text(text, (uint8_t *)rds->ps_dyn_text,
+	                                  sizeof(rds->ps_dyn_text) - 1, &warn);
+	rds->ps_dyn_text_len = encoded_len;
+	rds->ps_dyn_text[encoded_len] = '\0';
+	
+	rds_dps_compute_word_pages(rds);
+	rds->ps_dyn_word_index = 0;
+	
+	if (rds->ps_dyn_word_count < 2) {
+		LOGP(DRADIO, LOGL_INFO,
+		     "RDS DPS: Text fits in one word page, using static PS.\n");
+		rds_enc_set_ps(rds, text);
+		return 0;
+	}
+	
+	double full_cycle = rds->ps_dyn_word_count * step_time;
+	
+	LOGP(DRADIO, LOGL_INFO,
+	     "RDS DPS: Word mode enabled, %d word pages, repeat=%d\n"
+	     "  Timing (from scheduler: %d Group 0 / %d total groups):\n"
+	     "    1 PS transmission ~ %.2fs, step interval ~ %.1fs, full cycle ~ %.0fs\n",
+	     rds->ps_dyn_word_count, repeat,
+	     group0_count, rds->group_sched_len,
+	     ps_cycle_secs, step_time, full_cycle);
+
+	return 1;
+}
+
 void rds_enc_set_dynamic_ps(rds_encoder_t *rds, const char *text,
                             rds_dynamic_ps_mode_t mode, int repeat,
                             char delimiter)
@@ -6490,72 +6636,11 @@ void rds_enc_set_dynamic_ps(rds_encoder_t *rds, const char *text,
 	 * Use the actual scheduler-derived timing for accurate warnings. */
 	double step_time = repeat * ps_cycle_secs;
 	
-	if (repeat == 1) {
-		LOGP(DRADIO, LOGL_NOTICE,
-		     "RDS DPS: WARNING - repeat=1 is the fastest possible setting!\n"
-		     "  Each PS value will be transmitted only ONCE (~%.2fs based on current\n"
-		     "  scheduler: %d Group 0 slots out of %d total) before advancing.\n"
-		     "  This WILL cause display flicker on many receivers, especially:\n"
-		     "    - Early Philips/Blaupunkt tuners (PS stability timer 1-2s)\n"
-		     "    - Automotive head units with PS debounce filters\n"
-		     "    - Receivers that require 2 identical PS decodes before display update\n"
-		     "  Recommended settings:\n"
-		     "    repeat=3 (~%.1fs/step) - compatible with most receivers\n"
-		     "    repeat=5 (~%.1fs/step) - safe for all known receivers\n",
-		     ps_cycle_secs, group0_count, rds->group_sched_len,
-		     3 * ps_cycle_secs, 5 * ps_cycle_secs);
-	} else if (repeat == 2) {
-		LOGP(DRADIO, LOGL_NOTICE,
-		     "RDS DPS: repeat=2 (~%.1fs/step) is aggressive. Some receivers with\n"
-		     "  PS stability timers may miss updates. Recommended: 3 or higher.\n",
-		     step_time);
-	}
-	
+	rds_dps_warn_repeat(rds, repeat, ps_cycle_secs, group0_count, step_time);
+
 	/* For PAGE mode, handle delimited input */
 	if (mode == RDS_DPS_PAGE) {
-		rds_dps_split_pages(rds, text);
-		
-		if (rds->ps_dyn_page_count < 2) {
-			LOGP(DRADIO, LOGL_NOTICE,
-			     "RDS DPS PAGE: Only %d page(s) found. Use '%c' to separate pages.\n"
-			     "  Example: \"RADIO 1 %cHOT HITS%c98.5 FM \"\n"
-			     "  Falling back to static PS.\n", rds->ps_dyn_page_count,
-			     rds->ps_dyn_delimiter, rds->ps_dyn_delimiter, rds->ps_dyn_delimiter);
-			if (rds->ps_dyn_page_count == 1) {
-				/* Single page - just set as static PS */
-				memcpy(rds->ps, rds->ps_dyn_pages[0], 8);
-				rds->ps[8] = '\0';
-				memcpy(rds->ps_dyn_static_ps, rds->ps, sizeof(rds->ps_dyn_static_ps));
-			}
-			return;
-		}
-		
-		rds->ps_dyn_enabled = 1;
-		rds->ps_dyn_mode = RDS_DPS_PAGE;
-		rds->ps_dyn_repeat = repeat;
-		rds->ps_dyn_repeat_count = 0;
-		rds->ps_dyn_ps_cycles = 0;
-		rds->ps_dyn_page_index = 0;
-		
-		/* Load first page */
-		rds_dps_load_current_window(rds);
-		rds->ps_segment = 0;
-		
-		double full_cycle = rds->ps_dyn_page_count * step_time;
-		LOGP(DRADIO, LOGL_INFO,
-		     "RDS DPS: Page mode enabled, %d pages, repeat=%d\n"
-		     "  Timing (from scheduler: %d Group 0 / %d total groups):\n"
-		     "    1 PS transmission ~ %.2fs, step interval ~ %.1fs, full cycle ~ %.0fs\n",
-		     rds->ps_dyn_page_count, repeat,
-		     group0_count, rds->group_sched_len,
-		     ps_cycle_secs, step_time, full_cycle);
-		
-		/* Log the EBU warning about dynamic PS */
-		LOGP(DRADIO, LOGL_NOTICE,
-		     "RDS DPS: NOTE - Dynamic PS is NOT part of the RDS standard (IEC 62106).\n"
-		     "  The EBU discourages its use. RadioText (Group 2A) is the proper\n"
-		     "  mechanism for dynamic text display. Use --rt for standard-compliant\n"
-		     "  dynamic text.\n");
+		rds_dps_set_pages(rds, text, repeat, ps_cycle_secs, group0_count, step_time);
 		return;
 	}
 	
@@ -6576,69 +6661,10 @@ void rds_enc_set_dynamic_ps(rds_encoder_t *rds, const char *text,
 	
 	/* Build the padded/encoded text buffer */
 	if (mode == RDS_DPS_SCROLL) {
-		/*
-		 * SCROLL mode: Pad with 8 leading and 8 trailing spaces so the
-		 * message smoothly enters and exits the display window.
-		 *
-		 * Layout: "        <message>        "
-		 *          ^^^^^^^^                 ^^^^^^^^
-		 *          8 spaces                 8 spaces (7 needed + 1 for clean wrap)
-		 *
-		 * Total scroll positions = 8 + message_len + 8 - 7 = message_len + 9
-		 * (We need text_len - 7 positions to show all 8-char windows)
-		 */
-		memset(rds->ps_dyn_text, ' ', 8);  /* 8 leading spaces */
-		int warn = 0;
-		int encoded_len = rds_encode_text(text, (uint8_t *)(rds->ps_dyn_text + 8),
-		                                  sizeof(rds->ps_dyn_text) - 17, &warn);
-		/* 8 trailing spaces */
-		memset(rds->ps_dyn_text + 8 + encoded_len, ' ', 8);
-		rds->ps_dyn_text_len = 8 + encoded_len + 8;
-		rds->ps_dyn_text[rds->ps_dyn_text_len] = '\0';
-		
-		rds->ps_dyn_scroll_pos = 0;
-		
-		int total_steps = rds->ps_dyn_text_len - 7;
-		double full_cycle = total_steps * step_time;
-		
-		LOGP(DRADIO, LOGL_INFO,
-		     "RDS DPS: Scroll mode enabled, %d chars, %d scroll steps, repeat=%d\n"
-		     "  Timing (from scheduler: %d Group 0 / %d total groups):\n"
-		     "    1 PS transmission ~ %.2fs, step interval ~ %.1fs, full cycle ~ %.0fs\n",
-		     encoded_len, total_steps, repeat,
-		     group0_count, rds->group_sched_len,
-		     ps_cycle_secs, step_time, full_cycle);
-		
+		rds_dps_set_scroll(rds, text, repeat, ps_cycle_secs, group0_count, step_time);
 	} else if (mode == RDS_DPS_WORD) {
-		/*
-		 * WORD mode: Encode text without padding, then compute word-aligned
-		 * page boundaries.
-		 */
-		int warn = 0;
-		int encoded_len = rds_encode_text(text, (uint8_t *)rds->ps_dyn_text,
-		                                  sizeof(rds->ps_dyn_text) - 1, &warn);
-		rds->ps_dyn_text_len = encoded_len;
-		rds->ps_dyn_text[encoded_len] = '\0';
-		
-		rds_dps_compute_word_pages(rds);
-		rds->ps_dyn_word_index = 0;
-		
-		if (rds->ps_dyn_word_count < 2) {
-			LOGP(DRADIO, LOGL_INFO,
-			     "RDS DPS: Text fits in one word page, using static PS.\n");
-			rds_enc_set_ps(rds, text);
+		if (!rds_dps_set_words(rds, text, repeat, ps_cycle_secs, group0_count, step_time))
 			return;
-		}
-		
-		double full_cycle = rds->ps_dyn_word_count * step_time;
-		
-		LOGP(DRADIO, LOGL_INFO,
-		     "RDS DPS: Word mode enabled, %d word pages, repeat=%d\n"
-		     "  Timing (from scheduler: %d Group 0 / %d total groups):\n"
-		     "    1 PS transmission ~ %.2fs, step interval ~ %.1fs, full cycle ~ %.0fs\n",
-		     rds->ps_dyn_word_count, repeat,
-		     group0_count, rds->group_sched_len,
-		     ps_cycle_secs, step_time, full_cycle);
 	}
 	
 	/* Activate dynamic PS */
