@@ -1025,10 +1025,6 @@ static int sdr_configure_file(int samplerate, int have_unified_driver)
 	static int logged;
 	int rc, rate;
 
-	if (sdr_config->backend) {
-		fprintf(stderr, "An IQ file device (--sdr-rx-file, --sdr-tx-file) is the device: no --sdr-backend with it\n");
-		exit(1);
-	}
 	if (have_unified_driver) {
 		fprintf(stderr, "With an IQ file device the live one is given by its direction: --sdr-tx-uhd, --sdr-tx-soapy, --sdr-tx-rpitx (TX) or --sdr-rx-uhd, --sdr-rx-soapy, --sdr-rx-rtl (RX)\n");
 		exit(1);
@@ -1631,6 +1627,10 @@ int sdr_configure(int samplerate)
 		if (have_unified_driver || have_split_driver) {
 			fprintf(stderr, "--sdr-backend: the backend owns the device, do not select a driver as well\n");
 			exit(EXIT_FAILURE);
+		}
+		if (sdr_config->rx_file || sdr_config->tx_file) {
+			fprintf(stderr, "An IQ file device (--sdr-rx-file, --sdr-tx-file) is the device: no --sdr-backend with it\n");
+			exit(1);
 		}
 		return 1;
 	}
