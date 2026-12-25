@@ -489,11 +489,302 @@ echo_analysis_state_t *echo_analysis_init(int duration_sec, int tones_per_combo)
     return state;
 }
 
+/* Logs the delay of every chirp and the statistics of the chirps that count */
+static void print_chirp_results(echo_analysis_state_t *state)
+{
+    int i;
+
+    LOGP(DECHO, LOGL_NOTICE, "\nChirp Delay Measurement Results:\n");
+    
+    int detected_count = 0;
+    double sum_delay = 0.0;
+    double sum_delay_sq = 0.0;
+    double min_delay = 1e9;
+    double max_delay = 0.0;
+    
+    /* Print all chirps but only use chirps 5-9 (indices 4-8) for statistics */
+    for (i = 0; i < NUM_CHIRPS; i++) {
+        if (state->chirp_results[i].detected) {
+            double delay = state->chirp_results[i].delay_ms;
+            LOGP(DECHO, LOGL_INFO, "  Chirp %d: %.1f ms%s\n", i + 1, delay, 
+                   (i < 4 || i >= 9) ? " (ignored)" : "");
+            
+            /* Only include chirps 5-9 (indices 4-8) in statistics */
+            if (i >= 4 && i < 9) {
+                detected_count++;
+                sum_delay += delay;
+                sum_delay_sq += delay * delay;
+                if (delay < min_delay) min_delay = delay;
+                if (delay > max_delay) max_delay = delay;
+            }
+        } else {
+            LOGP(DECHO, LOGL_INFO, "  Chirp %d: Not detected%s\n", i + 1,
+                   (i < 4 || i >= 9) ? " (ignored)" : "");
+        }
+    }
+    
+
+    if (detected_count > 0) {
+        double mean_delay = sum_delay / detected_count;
+        double variance = (sum_delay_sq / detected_count) - (mean_delay * mean_delay);
+        double stddev = sqrt(variance > 0 ? variance : 0);
+        
+        LOGP(DECHO, LOGL_NOTICE, "\nChirp Statistics (chirps 5-9 only):\n");
+        LOGP(DECHO, LOGL_NOTICE, "  Mean Delay: %.1f ms\n", mean_delay);
+        LOGP(DECHO, LOGL_NOTICE, "  Jitter (stddev): %.1f ms\n", stddev);
+        LOGP(DECHO, LOGL_NOTICE, "  Min Delay: %.1f ms\n", min_delay);
+        LOGP(DECHO, LOGL_NOTICE, "  Max Delay: %.1f ms\n", max_delay);
+        LOGP(DECHO, LOGL_NOTICE, "  Detected: %d/5 chirps (ignoring first 4 and last 1)\n", detected_count);
+        
+        if (stddev < mean_delay * 0.1) {
+            LOGP(DECHO, LOGL_NOTICE, "  Assessment: Low jitter - stable path delay\n");
+        } else if (stddev < mean_delay * 0.2) {
+            LOGP(DECHO, LOGL_NOTICE, "  Assessment: Moderate jitter - acceptable\n");
+        } else {
+            LOGP(DECHO, LOGL_NOTICE, "  Assessment: High jitter - unstable path\n");
+        }
+    } else {
+        LOGP(DECHO, LOGL_NOTICE, "\nNo chirps detected in measurement range (chirps 5-9)\n");
+    }
+}
+
+/* One block of the chirp that is being sent, silence after its end */
+static void tx_chirp_samples(echo_analysis_state_t *state, sample_t *samples, int count)
+{
+    int i;
+
+    /* Calculate how many samples of the chirp we've sent */
+    int chirp_samples_sent = state->chirp_frame_count * count;
+    int samples_remaining = CHIRP_DURATION_SAMPLES - chirp_samples_sent;
+    
+    if (samples_remaining > 0) {
+        /* Still have chirp data to send */
+        int samples_to_send = (samples_remaining < count) ? samples_remaining : count;
+        
+        /* Copy from reference chirp */
+        for (i = 0; i < samples_to_send; i++) {
+            samples[i] = state->chirp_reference[chirp_samples_sent + i];
+        }
+        
+        /* Fill rest with silence if needed */
+        for (i = samples_to_send; i < count; i++) {
+            samples[i] = 0.0;
+        }
+        
+        state->chirp_frame_count++;
+    } else {
+        /* Chirp transmission complete - start interval */
+        LOGP(DECHO, LOGL_DEBUG, "Chirp %d transmission complete\n", state->current_chirp + 1);
+        for (i = 0; i < count; i++) {
+            samples[i] = 0.0;
+        }
+        
+        state->chirp_tx_active = 0;
+        state->current_chirp++;
+    }
+    
+    /* Increment sample counter */
+    state->total_samples_processed += count;
+}
+
+/* TX block of the silence phase: comfort noise; at its end the first chirp is set up */
+static void tx_silence_phase(echo_analysis_state_t *state, sample_t *samples, int count)
+{
+    int i;
+
+    uint64_t now = get_time_ms();
+    uint64_t elapsed = now - state->start_time_ms;
+    
+    state->silence_frame_count++;
+    
+    /* Calculate expected time based on samples processed */
+    int total_samples = state->silence_frame_count * count;
+    uint64_t expected_ms = (uint64_t)total_samples * 1000 / ECHO_ANALYSIS_SAMPLE_RATE;
+    
+    /* Debug: Log every 50 calls */
+    if (state->silence_frame_count % 50 == 0) {
+        LOGP(DECHO, LOGL_DEBUG, "[%llu] SILENCE: call=%d samples=%d elapsed=%llums expected=%llums\n",
+               (unsigned long long)now, state->silence_frame_count, total_samples,
+               (unsigned long long)elapsed, (unsigned long long)expected_ms);
+    }
+    
+    /* Check if silence period is complete */
+    /* Check if silence period is complete */
+    if (state->silence_frame_count >= state->silence_frames) {
+        state->phase = PHASE_CHIRP;
+        LOGP(DECHO, LOGL_NOTICE, "[%llu] Echo analysis: Starting chirp delay measurement (10 chirps)... (elapsed=%llums, samples=%d)\n",
+               (unsigned long long)now, (unsigned long long)elapsed, total_samples);
+        
+        /* Initialize first chirp state - transmission will start on next call */
+        state->chirp_tx_active = 1;
+        state->chirp_frame_count = 0;
+        state->current_chirp = 0;
+        state->chirp_tx_start_ms = now;
+        state->chirp_results[0].tx_timestamp_ms = now;
+        state->chirp_tx_sample[0] = state->total_samples_processed;
+        
+        LOGP(DECHO, LOGL_DEBUG, "Starting chirp 1 (initial)\n");
+        
+        /* Generate comfort noise for this frame, chirp starts on NEXT call */
+        for (i = 0; i < count; i++) {
+            double noise = ((double)rand() / RAND_MAX * 2.0 - 1.0) * 0.001;
+            samples[i] = noise;
+        }
+        return;
+    } else {
+        /* Still in silence period - generate comfort noise to keep VAD active
+         * Use very low amplitude white noise (-60 dBFS) to prevent phone from
+         * stopping RTP transmission due to silence detection */
+        for (i = 0; i < count; i++) {
+            /* Generate white noise at -60 dBFS (amplitude 0.001) */
+            double noise = ((double)rand() / RAND_MAX * 2.0 - 1.0) * 0.001;
+            samples[i] = noise;
+        }
+        return;
+    }
+}
+
+/* TX block of the chirp phase: the chirps, comfort noise between them, the results after the last */
+static void tx_chirp_phase(echo_analysis_state_t *state, sample_t *samples, int count)
+{
+    int i;
+
+    uint64_t now = get_time_ms();
+    
+    /* Check if all chirps are done (transmitted AND either detected or timed out) */
+    int all_chirps_done = (state->current_chirp >= NUM_CHIRPS);
+    
+    /* If all chirps transmitted, wait for detection or timeout before transitioning */
+    if (all_chirps_done) {
+        /* Check if we've waited long enough for the last chirp (625ms) */
+        uint64_t last_chirp_time = state->chirp_results[NUM_CHIRPS - 1].tx_timestamp_ms;
+        uint64_t elapsed_since_last = now - last_chirp_time;
+        
+        /* Wait at least 625ms after last chirp for detection */
+        if (elapsed_since_last < 625) {
+            /* Still waiting for last chirp detection - generate comfort noise */
+            for (i = 0; i < count; i++) {
+                /* Generate white noise at -60 dBFS (amplitude 0.001) */
+                double noise = ((double)rand() / RAND_MAX * 2.0 - 1.0) * 0.001;
+                samples[i] = noise;
+            }
+            state->total_samples_processed += count;
+            return;
+        }
+        
+        /* Print chirp results and transition to tone phase */
+        print_chirp_results(state);
+        
+        LOGP(DECHO, LOGL_NOTICE, "\nStarting tone-based frequency response analysis...\n");
+        state->phase = PHASE_TONE;
+        state->silence_complete = 1;  /* Mark as ready for tone phase */
+        return;
+    }
+    
+    /* Transmitting a chirp */
+    if (state->chirp_tx_active) {
+        tx_chirp_samples(state, samples, count);
+        return;
+    }
+    
+    /* Waiting in interval between chirps - send comfort noise to keep VAD active */
+    for (i = 0; i < count; i++) {
+        /* Generate white noise at -60 dBFS (amplitude 0.001) */
+        double noise = ((double)rand() / RAND_MAX * 2.0 - 1.0) * 0.001;
+        samples[i] = noise;
+    }
+    
+    /* Check if interval is complete using wall-clock time (like tones do) */
+    if (state->current_chirp < NUM_CHIRPS) {
+        /* Get time since last chirp was transmitted */
+        uint64_t last_chirp_time = (state->current_chirp > 0) ? 
+            state->chirp_results[state->current_chirp - 1].tx_timestamp_ms : 
+            state->chirp_tx_start_ms;
+        
+        uint64_t elapsed = now - last_chirp_time;
+        
+        /* Start next chirp if 500ms has elapsed */
+        if (elapsed >= CHIRP_INTERVAL_MS) {
+            LOGP(DECHO, LOGL_DEBUG, "Starting chirp %d after %llums interval\n", 
+                   state->current_chirp + 1, (unsigned long long)elapsed);
+            state->chirp_tx_active = 1;
+            state->chirp_frame_count = 0;  /* Reset to 0, will be used by transmission block */
+            state->chirp_tx_start_ms = now;
+            state->chirp_results[state->current_chirp].tx_timestamp_ms = now;
+            state->chirp_tx_sample[state->current_chirp] = state->total_samples_processed;
+            /* Don't transmit here - let the transmission block handle it on next call */
+        }
+    }
+    
+    /* Increment sample counter */
+    state->total_samples_processed += count;
+}
+
+/* TX block of the tone phase: the tones of the current combination, the next one when its time is over */
+static void tx_tone_phase(echo_analysis_state_t *state, sample_t *samples, int count)
+{
+    int t;
+
+    /* Increment frame count at START of function */
+    state->combination_frame_count++;
+    
+    /* Check if we need to advance to next combination */
+    if (state->combination_frame_count > state->frames_per_combination) {
+        /* Save current combination to results if it was transmitted */
+        if (state->current.tx_timestamp_ms > 0 && state->num_results < state->max_results) {
+            state->results[state->num_results] = state->current;
+            state->num_results++;
+        }
+        
+        /* Advance to next combination */
+        state->current_combination++;
+        
+        /* Stop after 14 combinations (2 rounds of 7) */
+        if (state->current_combination >= 14) {
+             LOGP(DECHO, LOGL_NOTICE, "Echo analysis: Tone generation complete (14 combinations)\n");
+             state->phase = PHASE_COMPLETE;
+             return;
+        }
+        
+        select_next_combination(state);
+        state->combination_frame_count = 1;  /* This is frame 1 of new combination */
+    }
+    
+    /* Record TX timestamp on first frame of combination */
+    if (state->combination_frame_count == 1 && state->current.tx_timestamp_ms == 0) {
+        state->current.tx_timestamp_ms = get_time_ms();
+        state->last_tx_time_ms = state->current.tx_timestamp_ms;
+        
+        /* Calculate TX levels for each tone */
+        for (t = 0; t < state->current.num_tones; t++) {
+            int freq_idx = state->current.freq_indices[t];
+            double amplitude = get_speech_equivalent_amplitude(freq_idx);
+            /* Convert amplitude to dBm (relative to 1.0 = 0 dBm) */
+            state->current.tx_levels_dbm[t] = 20.0 * log10(amplitude + 1e-10);
+        }
+        
+        /* Log TX event */
+        LOGP(DECHO, LOGL_DEBUG, "TX seq=%d time=%llu freqs=", 
+               state->current.sequence,
+               (unsigned long long)state->current.tx_timestamp_ms);
+        for (t = 0; t < state->current.num_tones; t++) {
+            int freq_idx = state->current.freq_indices[t];
+            LOGPC(DECHO, LOGL_DEBUG, "%d%s", echo_analysis_freqs[freq_idx],
+                   (t < state->current.num_tones - 1) ? "," : "");
+        }
+        LOGPC(DECHO, LOGL_DEBUG, " Hz\n");
+    }
+    
+    /* Generate tones for current combination */
+    generate_tone_combination(state, samples, count);
+    
+    /* Increment sample counter (for chirp delay calculation) */
+    state->total_samples_processed += count;
+}
+
 /* Process TX audio - generates test tones */
 void echo_analysis_process_tx(echo_analysis_state_t *state, sample_t *samples, int count)
 {
-    int t, i;
-    
     if (!state || !state->enabled)
         return;
     
@@ -506,271 +797,19 @@ void echo_analysis_process_tx(echo_analysis_state_t *state, sample_t *samples, i
     
     /* Handle initial silence period */
     if (state->phase == PHASE_SILENCE) {
-        uint64_t now = get_time_ms();
-        uint64_t elapsed = now - state->start_time_ms;
-        
-        state->silence_frame_count++;
-        
-        /* Calculate expected time based on samples processed */
-        int total_samples = state->silence_frame_count * count;
-        uint64_t expected_ms = (uint64_t)total_samples * 1000 / ECHO_ANALYSIS_SAMPLE_RATE;
-        
-        /* Debug: Log every 50 calls */
-        if (state->silence_frame_count % 50 == 0) {
-            LOGP(DECHO, LOGL_DEBUG, "[%llu] SILENCE: call=%d samples=%d elapsed=%llums expected=%llums\n",
-                   (unsigned long long)now, state->silence_frame_count, total_samples,
-                   (unsigned long long)elapsed, (unsigned long long)expected_ms);
-        }
-        
-        /* Check if silence period is complete */
-        /* Check if silence period is complete */
-        if (state->silence_frame_count >= state->silence_frames) {
-            state->phase = PHASE_CHIRP;
-            LOGP(DECHO, LOGL_NOTICE, "[%llu] Echo analysis: Starting chirp delay measurement (10 chirps)... (elapsed=%llums, samples=%d)\n",
-                   (unsigned long long)now, (unsigned long long)elapsed, total_samples);
-            
-            /* Initialize first chirp state - transmission will start on next call */
-            state->chirp_tx_active = 1;
-            state->chirp_frame_count = 0;
-            state->current_chirp = 0;
-            state->chirp_tx_start_ms = now;
-            state->chirp_results[0].tx_timestamp_ms = now;
-            state->chirp_tx_sample[0] = state->total_samples_processed;
-            
-            LOGP(DECHO, LOGL_DEBUG, "Starting chirp 1 (initial)\n");
-            
-            /* Generate comfort noise for this frame, chirp starts on NEXT call */
-            for (i = 0; i < count; i++) {
-                double noise = ((double)rand() / RAND_MAX * 2.0 - 1.0) * 0.001;
-                samples[i] = noise;
-            }
-            return;
-        } else {
-            /* Still in silence period - generate comfort noise to keep VAD active
-             * Use very low amplitude white noise (-60 dBFS) to prevent phone from
-             * stopping RTP transmission due to silence detection */
-            for (i = 0; i < count; i++) {
-                /* Generate white noise at -60 dBFS (amplitude 0.001) */
-                double noise = ((double)rand() / RAND_MAX * 2.0 - 1.0) * 0.001;
-                samples[i] = noise;
-            }
-            return;
-        }
+        tx_silence_phase(state, samples, count);
+        return;
     }
     
     /* Handle chirp phase */
     if (state->phase == PHASE_CHIRP) {
-        uint64_t now = get_time_ms();
-        
-        /* Check if all chirps are done (transmitted AND either detected or timed out) */
-        int all_chirps_done = (state->current_chirp >= NUM_CHIRPS);
-        
-        /* If all chirps transmitted, wait for detection or timeout before transitioning */
-        if (all_chirps_done) {
-            /* Check if we've waited long enough for the last chirp (625ms) */
-            uint64_t last_chirp_time = state->chirp_results[NUM_CHIRPS - 1].tx_timestamp_ms;
-            uint64_t elapsed_since_last = now - last_chirp_time;
-            
-            /* Wait at least 625ms after last chirp for detection */
-            if (elapsed_since_last < 625) {
-                /* Still waiting for last chirp detection - generate comfort noise */
-                for (i = 0; i < count; i++) {
-                    /* Generate white noise at -60 dBFS (amplitude 0.001) */
-                    double noise = ((double)rand() / RAND_MAX * 2.0 - 1.0) * 0.001;
-                    samples[i] = noise;
-                }
-                state->total_samples_processed += count;
-                return;
-            }
-            
-            /* Print chirp results and transition to tone phase */
-            LOGP(DECHO, LOGL_NOTICE, "\nChirp Delay Measurement Results:\n");
-            
-            int detected_count = 0;
-            double sum_delay = 0.0;
-            double sum_delay_sq = 0.0;
-            double min_delay = 1e9;
-            double max_delay = 0.0;
-            
-            /* Print all chirps but only use chirps 5-9 (indices 4-8) for statistics */
-            for (i = 0; i < NUM_CHIRPS; i++) {
-                if (state->chirp_results[i].detected) {
-                    double delay = state->chirp_results[i].delay_ms;
-                    LOGP(DECHO, LOGL_INFO, "  Chirp %d: %.1f ms%s\n", i + 1, delay, 
-                           (i < 4 || i >= 9) ? " (ignored)" : "");
-                    
-                    /* Only include chirps 5-9 (indices 4-8) in statistics */
-                    if (i >= 4 && i < 9) {
-                        detected_count++;
-                        sum_delay += delay;
-                        sum_delay_sq += delay * delay;
-                        if (delay < min_delay) min_delay = delay;
-                        if (delay > max_delay) max_delay = delay;
-                    }
-                } else {
-                    LOGP(DECHO, LOGL_INFO, "  Chirp %d: Not detected%s\n", i + 1,
-                           (i < 4 || i >= 9) ? " (ignored)" : "");
-                }
-            }
-            
-
-            if (detected_count > 0) {
-                double mean_delay = sum_delay / detected_count;
-                double variance = (sum_delay_sq / detected_count) - (mean_delay * mean_delay);
-                double stddev = sqrt(variance > 0 ? variance : 0);
-                
-                LOGP(DECHO, LOGL_NOTICE, "\nChirp Statistics (chirps 5-9 only):\n");
-                LOGP(DECHO, LOGL_NOTICE, "  Mean Delay: %.1f ms\n", mean_delay);
-                LOGP(DECHO, LOGL_NOTICE, "  Jitter (stddev): %.1f ms\n", stddev);
-                LOGP(DECHO, LOGL_NOTICE, "  Min Delay: %.1f ms\n", min_delay);
-                LOGP(DECHO, LOGL_NOTICE, "  Max Delay: %.1f ms\n", max_delay);
-                LOGP(DECHO, LOGL_NOTICE, "  Detected: %d/5 chirps (ignoring first 4 and last 1)\n", detected_count);
-                
-                if (stddev < mean_delay * 0.1) {
-                    LOGP(DECHO, LOGL_NOTICE, "  Assessment: Low jitter - stable path delay\n");
-                } else if (stddev < mean_delay * 0.2) {
-                    LOGP(DECHO, LOGL_NOTICE, "  Assessment: Moderate jitter - acceptable\n");
-                } else {
-                    LOGP(DECHO, LOGL_NOTICE, "  Assessment: High jitter - unstable path\n");
-                }
-            } else {
-                LOGP(DECHO, LOGL_NOTICE, "\nNo chirps detected in measurement range (chirps 5-9)\n");
-            }
-            
-            LOGP(DECHO, LOGL_NOTICE, "\nStarting tone-based frequency response analysis...\n");
-            state->phase = PHASE_TONE;
-            state->silence_complete = 1;  /* Mark as ready for tone phase */
-            return;
-        }
-        
-        /* Transmitting a chirp */
-        if (state->chirp_tx_active) {
-            /* Calculate how many samples of the chirp we've sent */
-            int chirp_samples_sent = state->chirp_frame_count * count;
-            int samples_remaining = CHIRP_DURATION_SAMPLES - chirp_samples_sent;
-            
-            if (samples_remaining > 0) {
-                /* Still have chirp data to send */
-                int samples_to_send = (samples_remaining < count) ? samples_remaining : count;
-                
-                /* Copy from reference chirp */
-                for (i = 0; i < samples_to_send; i++) {
-                    samples[i] = state->chirp_reference[chirp_samples_sent + i];
-                }
-                
-                /* Fill rest with silence if needed */
-                for (i = samples_to_send; i < count; i++) {
-                    samples[i] = 0.0;
-                }
-                
-                state->chirp_frame_count++;
-            } else {
-                /* Chirp transmission complete - start interval */
-                LOGP(DECHO, LOGL_DEBUG, "Chirp %d transmission complete\n", state->current_chirp + 1);
-                for (i = 0; i < count; i++) {
-                    samples[i] = 0.0;
-                }
-                
-                state->chirp_tx_active = 0;
-                state->current_chirp++;
-            }
-            
-            /* Increment sample counter */
-            state->total_samples_processed += count;
-            return;
-        }
-        
-        /* Waiting in interval between chirps - send comfort noise to keep VAD active */
-        for (i = 0; i < count; i++) {
-            /* Generate white noise at -60 dBFS (amplitude 0.001) */
-            double noise = ((double)rand() / RAND_MAX * 2.0 - 1.0) * 0.001;
-            samples[i] = noise;
-        }
-        
-        /* Check if interval is complete using wall-clock time (like tones do) */
-        if (state->current_chirp < NUM_CHIRPS) {
-            /* Get time since last chirp was transmitted */
-            uint64_t last_chirp_time = (state->current_chirp > 0) ? 
-                state->chirp_results[state->current_chirp - 1].tx_timestamp_ms : 
-                state->chirp_tx_start_ms;
-            
-            uint64_t elapsed = now - last_chirp_time;
-            
-            /* Start next chirp if 500ms has elapsed */
-            if (elapsed >= CHIRP_INTERVAL_MS) {
-                LOGP(DECHO, LOGL_DEBUG, "Starting chirp %d after %llums interval\n", 
-                       state->current_chirp + 1, (unsigned long long)elapsed);
-                state->chirp_tx_active = 1;
-                state->chirp_frame_count = 0;  /* Reset to 0, will be used by transmission block */
-                state->chirp_tx_start_ms = now;
-                state->chirp_results[state->current_chirp].tx_timestamp_ms = now;
-                state->chirp_tx_sample[state->current_chirp] = state->total_samples_processed;
-                /* Don't transmit here - let the transmission block handle it on next call */
-            }
-        }
-        
-        /* Increment sample counter */
-        state->total_samples_processed += count;
+        tx_chirp_phase(state, samples, count);
         return;
     }
     
     /* Handle tone phase (existing code) */
     if (state->phase == PHASE_TONE) {
-        /* Increment frame count at START of function */
-        state->combination_frame_count++;
-        
-        /* Check if we need to advance to next combination */
-        if (state->combination_frame_count > state->frames_per_combination) {
-            /* Save current combination to results if it was transmitted */
-            if (state->current.tx_timestamp_ms > 0 && state->num_results < state->max_results) {
-                state->results[state->num_results] = state->current;
-                state->num_results++;
-            }
-            
-            /* Advance to next combination */
-            state->current_combination++;
-            
-            /* Stop after 14 combinations (2 rounds of 7) */
-            if (state->current_combination >= 14) {
-                 LOGP(DECHO, LOGL_NOTICE, "Echo analysis: Tone generation complete (14 combinations)\n");
-                 state->phase = PHASE_COMPLETE;
-                 return;
-            }
-            
-            select_next_combination(state);
-            state->combination_frame_count = 1;  /* This is frame 1 of new combination */
-        }
-        
-        /* Record TX timestamp on first frame of combination */
-        if (state->combination_frame_count == 1 && state->current.tx_timestamp_ms == 0) {
-            state->current.tx_timestamp_ms = get_time_ms();
-            state->last_tx_time_ms = state->current.tx_timestamp_ms;
-            
-            /* Calculate TX levels for each tone */
-            for (t = 0; t < state->current.num_tones; t++) {
-                int freq_idx = state->current.freq_indices[t];
-                double amplitude = get_speech_equivalent_amplitude(freq_idx);
-                /* Convert amplitude to dBm (relative to 1.0 = 0 dBm) */
-                state->current.tx_levels_dbm[t] = 20.0 * log10(amplitude + 1e-10);
-            }
-            
-            /* Log TX event */
-            LOGP(DECHO, LOGL_DEBUG, "TX seq=%d time=%llu freqs=", 
-                   state->current.sequence,
-                   (unsigned long long)state->current.tx_timestamp_ms);
-            for (t = 0; t < state->current.num_tones; t++) {
-                int freq_idx = state->current.freq_indices[t];
-                LOGPC(DECHO, LOGL_DEBUG, "%d%s", echo_analysis_freqs[freq_idx],
-                       (t < state->current.num_tones - 1) ? "," : "");
-            }
-            LOGPC(DECHO, LOGL_DEBUG, " Hz\n");
-        }
-        
-        /* Generate tones for current combination */
-        generate_tone_combination(state, samples, count);
-        
-        /* Increment sample counter (for chirp delay calculation) */
-        state->total_samples_processed += count;
+        tx_tone_phase(state, samples, count);
     }
 }
 
@@ -854,11 +893,236 @@ static void detect_tones(echo_analysis_state_t *state, sample_t *samples, int co
     }
 }
 
+/* Debug log of the received level in the chirp phase, every tenth block */
+static void log_chirp_rx_level(echo_analysis_state_t *state, sample_t *samples, int count)
+{
+    int i;
+
+    static int rx_call_count = 0;
+    uint64_t now = get_time_ms();
+    rx_call_count++;
+    
+    /* Calculate RMS of received samples to check if we're getting audio */
+    double rms = 0.0;
+    for (i = 0; i < count; i++) {
+        rms += samples[i] * samples[i];
+    }
+    rms = sqrt(rms / count);
+    
+    /* Print debug info every 10 calls to see what's happening */
+    if (rx_call_count % 10 == 0) {
+        LOGP(DECHO, LOGL_DEBUG, "RX: [%llu] call=%d, rx_buffer_pos=%d, rms=%.6f\n", 
+               (unsigned long long)now, rx_call_count, state->rx_buffer_pos, rms);
+    }
+}
+
+/* Stores the result of the correlation of chirp i: its delay, or that it was not found */
+static void store_chirp_detection(echo_analysis_state_t *state, chirp_result_t *result, int i, int delay_samples)
+{
+    if (delay_samples >= 0) {
+        /* Chirp detected! */
+        uint64_t current_time = get_time_ms();
+        result->detected = 1;
+        result->rx_timestamp_ms = current_time; /* This is just "when we found it" */
+        /* Real delay is delay_samples relative to the start of the window we passed.
+         * The window we passed roughly represents [now - rx_buffer_size ... now]
+         * Wait, correlation finds delay relative to the START of 'linear_buffer'.
+         * 'linear_buffer' oldest sample corresponds to 'now - rx_buffer_size' (approx).
+         * So real delay relative to TX?
+         * 
+         * TX happened at 'state->chirp_tx_sample[i]'.
+         * Current sample count is 'state->total_samples_processed'.
+         * We captured the last 'state->rx_buffer_size' samples.
+         * The oldest sample in linear_buffer is at absolute index: 
+         *    total_samples_processed - state->rx_buffer_size.
+         * 
+         * The chirp was found at offset 'delay_samples' into linear_buffer.
+         * So the chirp started at absolute index:
+         *    start_index = (total_samples_processed - rx_buffer_size) + delay_samples.
+         * 
+         * The propagation delay in samples is:
+         *    prop_delay = start_index - state->chirp_tx_sample[i].
+         */
+         
+        int buffer_start_sample_idx = state->total_samples_processed - state->rx_buffer_size;
+        int chirp_found_at_idx = buffer_start_sample_idx + delay_samples;
+        double calc_delay_samples = chirp_found_at_idx - state->chirp_tx_sample[i];
+        
+        result->delay_ms = calc_delay_samples * 1000.0 / ECHO_ANALYSIS_SAMPLE_RATE;
+        
+        printf("RX chirp %d detected! delay_samples=%.1f (offset=%d) delay=%.1f ms\n",
+               i + 1,
+               calc_delay_samples,
+               delay_samples,
+               result->delay_ms);
+    } else {
+        printf("RX chirp %d NOT detected.\n", i + 1);
+        /* Mark as processed so we don't try again */
+        result->rx_timestamp_ms = 1; 
+    }
+}
+
+/* RX block of the chirp phase: collected; a chirp is searched once, when its whole delay window was received */
+static void rx_chirp_phase(echo_analysis_state_t *state, sample_t *samples, int count)
+{
+    int i;
+
+    log_chirp_rx_level(state, samples, count);
+    
+    /* Add samples to RX buffer (circular buffer) */
+    for (i = 0; i < count; i++) {
+        state->rx_buffer[state->rx_buffer_pos] = samples[i];
+        state->rx_buffer_pos = (state->rx_buffer_pos + 1) % state->rx_buffer_size;
+    }
+    
+    /* Check if we should try to detect a chirp */
+    /* Only try detection ONCE after we have collected enough samples to cover the max delay */
+    for (i = 0; i < NUM_CHIRPS; i++) {
+        chirp_result_t *result = &state->chirp_results[i];
+        
+        /* Skip if already detected or not yet transmitted */
+        if (result->detected || state->chirp_tx_sample[i] < 0)
+            continue;
+        
+        /* Check if we have already tried detection for this chirp (and failed) */
+         /* We use result->rx_timestamp_ms == 1 to indicate "tried but failed" to avoid re-running */
+        if (result->rx_timestamp_ms == 1)
+            continue;
+
+        /* Calculate how many samples have passed since this chirp was transmitted */
+        int samples_since_tx = state->total_samples_processed - state->chirp_tx_sample[i];
+        
+        /* Wait until we have slightly more than MAX_DELAY_SAMPLES + CHIRP_DURATION_SAMPLES */
+        /* This ensures the full window is available */
+        int needed_samples = MAX_DELAY_SAMPLES + CHIRP_DURATION_SAMPLES + 100;
+        
+        if (samples_since_tx < needed_samples)
+            continue;
+        
+        /* Perform correlation ONCE */
+        
+        /* Create linear buffer from circular RX buffer */
+        /* We only need the last 'needed_samples' from the buffer, but for simplicity
+         * lets just unwrap the whole thing or enough of it.
+         * Actually, we need to extract the window corresponding to:
+         * [tx_time ... tx_time + MAX_DELAY + CHIRP_LEN]
+         * But since we don't track absolute sample index in rx_buffer easily (it overwrites),
+         * we rely on the fact that rx_buffer_size > MAX_DELAY + CHIRP_LEN.
+         * 
+         * state->rx_buffer_size is MAX_DELAY_SAMPLES + CHIRP_DURATION_SAMPLES.
+         * So the buffer holds EXACTLY the window we need (plus maybe a tiny bit if aligned).
+         * 
+         * Wait, if samples_since_tx is large, the start of the chirp (at delay=0) 
+         * might have been overwritten if the buffer is too small?
+         * 
+         * rx_buffer_size = MAX_DELAY + CHIRP_DURATION.
+         * If we wait for 'needed_samples' (which is approx rx_buffer_size),
+         * then the OLDEST sample in the buffer should be roughly the TX start time.
+         * 
+         * Let's construct a linear buffer of the last 'rx_buffer_size' samples.
+         */
+        
+        sample_t *linear_buffer = calloc(state->rx_buffer_size, sizeof(sample_t));
+        if (!linear_buffer) continue;
+
+        int pos = state->rx_buffer_pos; /* Oldest sample is here? No, rx_buffer_pos is where NEXT write goes. */
+        /* So rx_buffer_pos is effectively the oldest sample index in the circular buffer */
+        
+        for (int j = 0; j < state->rx_buffer_size; j++) {
+            linear_buffer[j] = state->rx_buffer[pos];
+            pos = (pos + 1) % state->rx_buffer_size;
+        }
+        
+        LOGP(DECHO, LOGL_DEBUG, "Correlating chirp %d (samples_since_tx=%d)...\n", i+1, samples_since_tx);
+        
+        /* Correlate to find delay */
+        int delay_samples = correlate_chirp(state->chirp_reference, linear_buffer, 
+                                           CHIRP_DURATION_SAMPLES, state->rx_buffer_size);
+        
+        free(linear_buffer);
+
+        store_chirp_detection(state, result, i, delay_samples);
+    }
+}
+
+/* RX block of the tone phase: the first detection of a combination is logged and added to the statistics */
+static void rx_tone_phase(echo_analysis_state_t *state, sample_t *samples, int count)
+{
+    int t;
+
+    /* Skip if no active TX combination */
+    if (state->current.tx_timestamp_ms == 0)
+        return;
+    
+    /* Detect tones in received audio */
+    detect_tones(state, samples, count);
+    
+    /* If tones were detected, record RX timestamp and log event */
+    if (state->current.detected && state->current.rx_timestamp_ms == 0) {
+        state->current.rx_timestamp_ms = get_time_ms();
+        
+        /* Calculate delay */
+        double delay_ms = (double)(state->current.rx_timestamp_ms - state->current.tx_timestamp_ms);
+        
+        /* Calculate average SNR across all tones */
+        double avg_snr = 0.0;
+        for (t = 0; t < state->current.num_tones; t++) {
+            avg_snr += state->current.rx_levels_dbm[t] - state->current.noise_floor_dbm;
+        }
+        avg_snr /= state->current.num_tones;
+        
+        /* Log RX event on a single line */
+        printf("RX seq=%d time=%llu freqs=", 
+               state->current.sequence,
+               (unsigned long long)state->current.rx_timestamp_ms);
+        
+        /* Print frequencies */
+        for (t = 0; t < state->current.num_tones; t++) {
+            int freq_idx = state->current.freq_indices[t];
+            printf("%d%s", echo_analysis_freqs[freq_idx],
+                   (t < state->current.num_tones - 1) ? "," : "");
+        }
+        printf(" Hz levels=");
+        
+        /* Print RX levels */
+        for (t = 0; t < state->current.num_tones; t++) {
+            printf("%.1f%s", state->current.rx_levels_dbm[t],
+                   (t < state->current.num_tones - 1) ? "," : "");
+        }
+        
+        /* Print noise floor, SNR, and latency */
+        printf(" dBm noise=%.1f dBm SNR=%.1f dB latency=%.1f ms\n",
+               state->current.noise_floor_dbm, avg_snr, delay_ms);
+        
+        /* Update per-frequency statistics */
+        for (t = 0; t < state->current.num_tones; t++) {
+            int freq_idx = state->current.freq_indices[t];
+            echo_freq_result_t *freq_result = &state->freq_results[freq_idx];
+            
+            freq_result->num_measurements++;
+            freq_result->sum_tx_level_dbm += state->current.tx_levels_dbm[t];
+            freq_result->sum_rx_level_dbm += state->current.rx_levels_dbm[t];
+            freq_result->sum_delay_ms += delay_ms;
+            freq_result->sum_delay_sq_ms += delay_ms * delay_ms;
+        }
+        
+        /* Update overall statistics */
+        state->total_measurements++;
+        state->sum_delay_ms += delay_ms;
+        state->sum_delay_sq_ms += delay_ms * delay_ms;
+        
+        /* Accumulate levels for averaging */
+        for (t = 0; t < state->current.num_tones; t++) {
+            state->total_tx_level_dbm += state->current.tx_levels_dbm[t];
+            state->total_rx_level_dbm += state->current.rx_levels_dbm[t];
+        }
+        state->total_noise_dbm += state->current.noise_floor_dbm;
+    }
+}
+
 /* Process RX audio - detects echoed tones */
 void echo_analysis_process_rx(echo_analysis_state_t *state, sample_t *samples, int count)
 {
-    int t, i;
-    
     if (!state || !state->enabled)
         return;
     
@@ -868,211 +1132,13 @@ void echo_analysis_process_rx(echo_analysis_state_t *state, sample_t *samples, i
     
     /* Handle chirp phase - accumulate RX samples and correlate */
     if (state->phase == PHASE_CHIRP) {
-        static int rx_call_count = 0;
-        uint64_t now = get_time_ms();
-        rx_call_count++;
-        
-        /* Calculate RMS of received samples to check if we're getting audio */
-        double rms = 0.0;
-        for (i = 0; i < count; i++) {
-            rms += samples[i] * samples[i];
-        }
-        rms = sqrt(rms / count);
-        
-        /* Print debug info every 10 calls to see what's happening */
-        if (rx_call_count % 10 == 0) {
-            LOGP(DECHO, LOGL_DEBUG, "RX: [%llu] call=%d, rx_buffer_pos=%d, rms=%.6f\n", 
-                   (unsigned long long)now, rx_call_count, state->rx_buffer_pos, rms);
-        }
-        
-        /* Add samples to RX buffer (circular buffer) */
-        for (i = 0; i < count; i++) {
-            state->rx_buffer[state->rx_buffer_pos] = samples[i];
-            state->rx_buffer_pos = (state->rx_buffer_pos + 1) % state->rx_buffer_size;
-        }
-        
-        /* Check if we should try to detect a chirp */
-        /* Only try detection ONCE after we have collected enough samples to cover the max delay */
-        for (i = 0; i < NUM_CHIRPS; i++) {
-            chirp_result_t *result = &state->chirp_results[i];
-            
-            /* Skip if already detected or not yet transmitted */
-            if (result->detected || state->chirp_tx_sample[i] < 0)
-                continue;
-            
-            /* Check if we have already tried detection for this chirp (and failed) */
-             /* We use result->rx_timestamp_ms == 1 to indicate "tried but failed" to avoid re-running */
-            if (result->rx_timestamp_ms == 1)
-                continue;
-
-            /* Calculate how many samples have passed since this chirp was transmitted */
-            int samples_since_tx = state->total_samples_processed - state->chirp_tx_sample[i];
-            
-            /* Wait until we have slightly more than MAX_DELAY_SAMPLES + CHIRP_DURATION_SAMPLES */
-            /* This ensures the full window is available */
-            int needed_samples = MAX_DELAY_SAMPLES + CHIRP_DURATION_SAMPLES + 100;
-            
-            if (samples_since_tx < needed_samples)
-                continue;
-            
-            /* Perform correlation ONCE */
-            
-            /* Create linear buffer from circular RX buffer */
-            /* We only need the last 'needed_samples' from the buffer, but for simplicity
-             * lets just unwrap the whole thing or enough of it.
-             * Actually, we need to extract the window corresponding to:
-             * [tx_time ... tx_time + MAX_DELAY + CHIRP_LEN]
-             * But since we don't track absolute sample index in rx_buffer easily (it overwrites),
-             * we rely on the fact that rx_buffer_size > MAX_DELAY + CHIRP_LEN.
-             * 
-             * state->rx_buffer_size is MAX_DELAY_SAMPLES + CHIRP_DURATION_SAMPLES.
-             * So the buffer holds EXACTLY the window we need (plus maybe a tiny bit if aligned).
-             * 
-             * Wait, if samples_since_tx is large, the start of the chirp (at delay=0) 
-             * might have been overwritten if the buffer is too small?
-             * 
-             * rx_buffer_size = MAX_DELAY + CHIRP_DURATION.
-             * If we wait for 'needed_samples' (which is approx rx_buffer_size),
-             * then the OLDEST sample in the buffer should be roughly the TX start time.
-             * 
-             * Let's construct a linear buffer of the last 'rx_buffer_size' samples.
-             */
-            
-            sample_t *linear_buffer = calloc(state->rx_buffer_size, sizeof(sample_t));
-            if (!linear_buffer) continue;
-
-            int pos = state->rx_buffer_pos; /* Oldest sample is here? No, rx_buffer_pos is where NEXT write goes. */
-            /* So rx_buffer_pos is effectively the oldest sample index in the circular buffer */
-            
-            for (int j = 0; j < state->rx_buffer_size; j++) {
-                linear_buffer[j] = state->rx_buffer[pos];
-                pos = (pos + 1) % state->rx_buffer_size;
-            }
-            
-            LOGP(DECHO, LOGL_DEBUG, "Correlating chirp %d (samples_since_tx=%d)...\n", i+1, samples_since_tx);
-            
-            /* Correlate to find delay */
-            int delay_samples = correlate_chirp(state->chirp_reference, linear_buffer, 
-                                               CHIRP_DURATION_SAMPLES, state->rx_buffer_size);
-            
-            free(linear_buffer);
-
-            if (delay_samples >= 0) {
-                /* Chirp detected! */
-                uint64_t current_time = get_time_ms();
-                result->detected = 1;
-                result->rx_timestamp_ms = current_time; /* This is just "when we found it" */
-                /* Real delay is delay_samples relative to the start of the window we passed.
-                 * The window we passed roughly represents [now - rx_buffer_size ... now]
-                 * Wait, correlation finds delay relative to the START of 'linear_buffer'.
-                 * 'linear_buffer' oldest sample corresponds to 'now - rx_buffer_size' (approx).
-                 * So real delay relative to TX?
-                 * 
-                 * TX happened at 'state->chirp_tx_sample[i]'.
-                 * Current sample count is 'state->total_samples_processed'.
-                 * We captured the last 'state->rx_buffer_size' samples.
-                 * The oldest sample in linear_buffer is at absolute index: 
-                 *    total_samples_processed - state->rx_buffer_size.
-                 * 
-                 * The chirp was found at offset 'delay_samples' into linear_buffer.
-                 * So the chirp started at absolute index:
-                 *    start_index = (total_samples_processed - rx_buffer_size) + delay_samples.
-                 * 
-                 * The propagation delay in samples is:
-                 *    prop_delay = start_index - state->chirp_tx_sample[i].
-                 */
-                 
-                int buffer_start_sample_idx = state->total_samples_processed - state->rx_buffer_size;
-                int chirp_found_at_idx = buffer_start_sample_idx + delay_samples;
-                double calc_delay_samples = chirp_found_at_idx - state->chirp_tx_sample[i];
-                
-                result->delay_ms = calc_delay_samples * 1000.0 / ECHO_ANALYSIS_SAMPLE_RATE;
-                
-                printf("RX chirp %d detected! delay_samples=%.1f (offset=%d) delay=%.1f ms\n",
-                       i + 1,
-                       calc_delay_samples,
-                       delay_samples,
-                       result->delay_ms);
-            } else {
-                printf("RX chirp %d NOT detected.\n", i + 1);
-                /* Mark as processed so we don't try again */
-                result->rx_timestamp_ms = 1; 
-            }
-        }
-        
+        rx_chirp_phase(state, samples, count);
         return;
     }
     
     /* Handle tone phase (existing code) */
     if (state->phase == PHASE_TONE) {
-        /* Skip if no active TX combination */
-        if (state->current.tx_timestamp_ms == 0)
-            return;
-        
-        /* Detect tones in received audio */
-        detect_tones(state, samples, count);
-        
-        /* If tones were detected, record RX timestamp and log event */
-        if (state->current.detected && state->current.rx_timestamp_ms == 0) {
-            state->current.rx_timestamp_ms = get_time_ms();
-            
-            /* Calculate delay */
-            double delay_ms = (double)(state->current.rx_timestamp_ms - state->current.tx_timestamp_ms);
-            
-            /* Calculate average SNR across all tones */
-            double avg_snr = 0.0;
-            for (t = 0; t < state->current.num_tones; t++) {
-                avg_snr += state->current.rx_levels_dbm[t] - state->current.noise_floor_dbm;
-            }
-            avg_snr /= state->current.num_tones;
-            
-            /* Log RX event on a single line */
-            printf("RX seq=%d time=%llu freqs=", 
-                   state->current.sequence,
-                   (unsigned long long)state->current.rx_timestamp_ms);
-            
-            /* Print frequencies */
-            for (t = 0; t < state->current.num_tones; t++) {
-                int freq_idx = state->current.freq_indices[t];
-                printf("%d%s", echo_analysis_freqs[freq_idx],
-                       (t < state->current.num_tones - 1) ? "," : "");
-            }
-            printf(" Hz levels=");
-            
-            /* Print RX levels */
-            for (t = 0; t < state->current.num_tones; t++) {
-                printf("%.1f%s", state->current.rx_levels_dbm[t],
-                       (t < state->current.num_tones - 1) ? "," : "");
-            }
-            
-            /* Print noise floor, SNR, and latency */
-            printf(" dBm noise=%.1f dBm SNR=%.1f dB latency=%.1f ms\n",
-                   state->current.noise_floor_dbm, avg_snr, delay_ms);
-            
-            /* Update per-frequency statistics */
-            for (t = 0; t < state->current.num_tones; t++) {
-                int freq_idx = state->current.freq_indices[t];
-                echo_freq_result_t *freq_result = &state->freq_results[freq_idx];
-                
-                freq_result->num_measurements++;
-                freq_result->sum_tx_level_dbm += state->current.tx_levels_dbm[t];
-                freq_result->sum_rx_level_dbm += state->current.rx_levels_dbm[t];
-                freq_result->sum_delay_ms += delay_ms;
-                freq_result->sum_delay_sq_ms += delay_ms * delay_ms;
-            }
-            
-            /* Update overall statistics */
-            state->total_measurements++;
-            state->sum_delay_ms += delay_ms;
-            state->sum_delay_sq_ms += delay_ms * delay_ms;
-            
-            /* Accumulate levels for averaging */
-            for (t = 0; t < state->current.num_tones; t++) {
-                state->total_tx_level_dbm += state->current.tx_levels_dbm[t];
-                state->total_rx_level_dbm += state->current.rx_levels_dbm[t];
-            }
-            state->total_noise_dbm += state->current.noise_floor_dbm;
-        }
+        rx_tone_phase(state, samples, count);
     }
 }
 
