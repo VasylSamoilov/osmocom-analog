@@ -5254,6 +5254,125 @@ int amps_directed_retry(const char *number, int *channels, int num_channels, int
 	return 0;
 }
 
+/* the channels offered by a Directed Retry */
+struct rescan_list {
+	int system_a;	/* serving-system status enabled (System A) */
+	int firstcha;	/* FIRSTCHA of the serving system */
+	int exclude;	/* channel that is not offered */
+	int chan[6];	/* channel numbers */
+	int chanpos[6];	/* their positions (CHANPOS, 1..127) */
+	int num;
+};
+
+static int rescan_listed(const struct rescan_list *list, int chan)
+{
+	int i;
+
+	for (i = 0; i < list->num; i++) {
+		if (list->chan[i] == chan)
+			return 1;
+	}
+	return 0;
+}
+
+/* add a channel, if it is not the excluded one and its position can be coded; returns 1 if added */
+static int rescan_add(struct rescan_list *list, int chan, const char *kind)
+{
+	int pos;
+
+	if (chan == list->exclude) {
+		LOGP(DAMPS, LOGL_NOTICE, "  Channel %d (%s) - SKIPPED (excluded)\n", chan, kind);
+		return 0;
+	}
+	pos = list->system_a ? (list->firstcha + 1 - chan) : (chan - list->firstcha + 1);
+	if (pos < 1 || pos > 127)
+		return 0;
+	list->chan[list->num] = chan;
+	list->chanpos[list->num] = pos;
+	LOGP(DAMPS, LOGL_NOTICE, "  [%d] Channel %d (%s) -> CHANPOS %d\n", list->num + 1, chan, kind, pos);
+	list->num++;
+	return 1;
+}
+
+/* the system of the control channel sets FIRSTCHA, the direction of CHANPOS and the range of the
+ * dedicated control channels; returns 0, or -1 if the channel is in neither system */
+static int rescan_system(amps_t *cc_amps, struct rescan_list *list, int *cc_start, int *cc_end)
+{
+	int first_cc_chan = atoi(cc_amps->sender.kanal);
+	const char *band = amps_channel2band(first_cc_chan);
+
+	/* FIRSTCHA and the CHANPOS direction (553-A: control channel boundaries PDF p.55 [39];
+	 * directed retry's channels p.67 [51]):
+	 * the serving-system status is enabled on System A, disabled on System B (it is the system,
+	 * not the serial number bit S). FIRSTCHA: the first dedicated control channel, A 333 (834.990 MHz) / B 334
+	 * (835.020 MHz), with CPA = 0 moved past the N paging channels (A: - N, B: + N). The
+	 * phone's channel: A FIRSTCHA + 1 - CHANPOS, B FIRSTCHA - 1 + CHANPOS. */
+	if (band[0] == 'A') {
+		*cc_start = 313;
+		*cc_end = 333;
+		list->system_a = 1;
+		list->firstcha = 333 - ((cc_amps->si.word2.cpa) ? 0 : cc_amps->si.word2.n_1 + 1);
+		LOGP(DAMPS, LOGL_NOTICE, "System A (serving-system status enabled), FIRSTCHA=%d (CPA %d, N %d)\n",
+			list->firstcha, cc_amps->si.word2.cpa, cc_amps->si.word2.n_1 + 1);
+	} else if (band[0] == 'B') {
+		*cc_start = 334;
+		*cc_end = 354;
+		list->system_a = 0;
+		list->firstcha = 334 + ((cc_amps->si.word2.cpa) ? 0 : cc_amps->si.word2.n_1 + 1);
+		LOGP(DAMPS, LOGL_NOTICE, "System B (serving-system status disabled), FIRSTCHA=%d (CPA %d, N %d)\n",
+			list->firstcha, cc_amps->si.word2.cpa, cc_amps->si.word2.n_1 + 1);
+	} else {
+		LOGP(DAMPS, LOGL_ERROR, "Rescan: unknown band '%s' for channel %d\n", band, first_cc_chan);
+		return -1;
+	}
+	return 0;
+}
+
+/* priority 1 and 2: the configured control channels, then the combined ones */
+static void rescan_add_configured(struct rescan_list *list)
+{
+	sender_t *sender;
+	amps_t *amps;
+	int chan, added_combined = 0;
+
+	LOGP(DAMPS, LOGL_NOTICE, "Priority 1: Configured CC channels:\n");
+	for (sender = sender_head; sender && list->num < 6; sender = sender->next) {
+		amps = (amps_t *) sender;
+		if (amps->chan_type == CHAN_TYPE_CC)
+			rescan_add(list, atoi(amps->sender.kanal), "CC");
+	}
+	if (list->num == 0)
+		LOGP(DAMPS, LOGL_NOTICE, "  (none configured)\n");
+
+	LOGP(DAMPS, LOGL_NOTICE, "Priority 2: Configured combined CC+PC channels:\n");
+	for (sender = sender_head; sender && list->num < 6; sender = sender->next) {
+		amps = (amps_t *) sender;
+		if (amps->chan_type != CHAN_TYPE_CC_PC && amps->chan_type != CHAN_TYPE_CC_PC_VC)
+			continue;
+		chan = atoi(amps->sender.kanal);
+		if (rescan_listed(list, chan))
+			continue;
+		added_combined += rescan_add(list, chan, amps->chan_type == CHAN_TYPE_CC_PC ? "CC+PC" : "CC+PC+VC");
+	}
+	if (added_combined == 0)
+		LOGP(DAMPS, LOGL_NOTICE, "  (none configured)\n");
+}
+
+/* priority 3: the free places are filled from the range of the dedicated control channels */
+static void rescan_add_dedicated(struct rescan_list *list, int cc_start, int cc_end)
+{
+	int chan, added_dedicated = 0;
+
+	LOGP(DAMPS, LOGL_NOTICE, "Priority 3: Dedicated CC range (%d-%d):\n", cc_start, cc_end);
+	for (chan = cc_start; chan <= cc_end && list->num < 6; chan++) {
+		if (rescan_listed(list, chan))
+			continue;
+		added_dedicated += rescan_add(list, chan, "dedicated CC");
+	}
+	if (added_dedicated == 0)
+		LOGP(DAMPS, LOGL_NOTICE, "  (none added - slots full or out of range)\n");
+}
+
 /*
  * Send Rescan Order - Directed Retry with automatic CHANPOS calculation
  *
@@ -5283,15 +5402,10 @@ int amps_rescan(const char *number)
 	transaction_t *trans = NULL;
 	uint32_t min1;
 	uint16_t min2;
-	int s_bit = 0;  /* serving-system status: enabled = System A (553-A PDF p.55 [39]) */
-	int firstcha = 0;
-	int chanpos[6];
-	int added_channels[6];  /* Track which channels we've added */
-	int num_channels = 0;
-	int i, pos, chan;
-	const char *band;
+	struct rescan_list list;
 	int cc_start, cc_end;
-	int current_channel = 0;  /* Channel to exclude (either from transaction or sending CC) */
+
+	memset(&list, 0, sizeof(list));
 
 	/* Convert number to MIN to find the mobile's current channel */
 	if (amps_number2min(number, &min1, &min2) < 0) {
@@ -5304,7 +5418,7 @@ int amps_rescan(const char *number)
 		amps = (amps_t *) sender;
 		trans = search_transaction_number(amps, min1, min2);
 		if (trans) {
-			current_channel = atoi(trans->amps->sender.kanal);
+			list.exclude = atoi(trans->amps->sender.kanal);
 			break;
 		}
 	}
@@ -5312,7 +5426,7 @@ int amps_rescan(const char *number)
 	/* Find a control channel to get system parameters (and to send from) */
 	for (sender = sender_head; sender; sender = sender->next) {
 		amps = (amps_t *) sender;
-		if (amps->chan_type == CHAN_TYPE_CC || 
+		if (amps->chan_type == CHAN_TYPE_CC ||
 		    amps->chan_type == CHAN_TYPE_CC_PC ||
 		    amps->chan_type == CHAN_TYPE_CC_PC_VC) {
 			cc_amps = amps;
@@ -5327,157 +5441,33 @@ int amps_rescan(const char *number)
 
 	/* If no active transaction, exclude the CC we'll be sending from
 	 * (the mobile is likely monitoring this channel after registration) */
-	if (!current_channel) {
-		current_channel = atoi(cc_amps->sender.kanal);
-	}
+	if (!list.exclude)
+		list.exclude = atoi(cc_amps->sender.kanal);
 
-	/* Determine which band/system we're on from first CC */
-	int first_cc_chan = atoi(cc_amps->sender.kanal);
-	band = amps_channel2band(first_cc_chan);
-	
 	LOGP(DAMPS, LOGL_NOTICE, "=== Rescan Analysis for '%s' ===\n", number);
-	LOGP(DAMPS, LOGL_NOTICE, "Excluding channel %d (current/sending CC)\n", current_channel);
+	LOGP(DAMPS, LOGL_NOTICE, "Excluding channel %d (current/sending CC)\n", list.exclude);
 
-	/* FIRSTCHA and the CHANPOS direction (553-A: control channel boundaries PDF p.55 [39];
-	 * directed retry's channels p.67 [51]):
-	 * the serving-system status is enabled on System A, disabled on System B (not the serial
-	 * number bit S: that was used before, so CHANPOS ran the wrong way whenever S did not match
-	 * the system). FIRSTCHA: the first dedicated control channel, A 333 (834.990 MHz) / B 334
-	 * (835.020 MHz), with CPA = 0 moved past the N paging channels (A: - N, B: + N). The
-	 * phone's channel: A FIRSTCHA + 1 - CHANPOS, B FIRSTCHA - 1 + CHANPOS. */
-	if (band[0] == 'A') {
-		cc_start = 313;
-		cc_end = 333;
-		s_bit = 1;
-		firstcha = 333 - ((cc_amps->si.word2.cpa) ? 0 : cc_amps->si.word2.n_1 + 1);
-		LOGP(DAMPS, LOGL_NOTICE, "System A (serving-system status enabled), FIRSTCHA=%d (CPA %d, N %d)\n",
-			firstcha, cc_amps->si.word2.cpa, cc_amps->si.word2.n_1 + 1);
-	} else if (band[0] == 'B') {
-		cc_start = 334;
-		cc_end = 354;
-		s_bit = 0;
-		firstcha = 334 + ((cc_amps->si.word2.cpa) ? 0 : cc_amps->si.word2.n_1 + 1);
-		LOGP(DAMPS, LOGL_NOTICE, "System B (serving-system status disabled), FIRSTCHA=%d (CPA %d, N %d)\n",
-			firstcha, cc_amps->si.word2.cpa, cc_amps->si.word2.n_1 + 1);
-	} else {
-		LOGP(DAMPS, LOGL_ERROR, "Rescan: unknown band '%s' for channel %d\n", band, first_cc_chan);
+	if (rescan_system(cc_amps, &list, &cc_start, &cc_end) < 0)
 		return -CAUSE_INVALNUMBER;
-	}
 
-	LOGP(DAMPS, LOGL_NOTICE, "CHANPOS formula: %s\n", 
-		s_bit ? "CHANPOS = FIRSTCHA + 1 - Channel" : "CHANPOS = Channel - FIRSTCHA + 1");
+	LOGP(DAMPS, LOGL_NOTICE, "CHANPOS formula: %s\n",
+		list.system_a ? "CHANPOS = FIRSTCHA + 1 - Channel" : "CHANPOS = Channel - FIRSTCHA + 1");
 	LOGP(DAMPS, LOGL_NOTICE, "---\n");
 
-	/* Helper macro to calculate CHANPOS */
-	#define CALC_CHANPOS(ch) (s_bit ? (firstcha + 1 - (ch)) : ((ch) - firstcha + 1))
+	rescan_add_configured(&list);
+	rescan_add_dedicated(&list, cc_start, cc_end);
 
-	/* Priority 1: Add all configured CC (pure control) channels */
-	LOGP(DAMPS, LOGL_NOTICE, "Priority 1: Configured CC channels:\n");
-	for (sender = sender_head; sender && num_channels < 6; sender = sender->next) {
-		amps = (amps_t *) sender;
-		if (amps->chan_type == CHAN_TYPE_CC) {
-			chan = atoi(amps->sender.kanal);
-			/* Skip current channel */
-			if (chan == current_channel) {
-				LOGP(DAMPS, LOGL_NOTICE, "  Channel %d (CC) - SKIPPED (excluded)\n", chan);
-				continue;
-			}
-			pos = CALC_CHANPOS(chan);
-			if (pos >= 1 && pos <= 127) {
-				added_channels[num_channels] = chan;
-				chanpos[num_channels] = pos;
-				LOGP(DAMPS, LOGL_NOTICE, "  [%d] Channel %d (CC) -> CHANPOS %d\n", 
-					num_channels + 1, chan, pos);
-				num_channels++;
-			}
-		}
-	}
-	if (num_channels == 0)
-		LOGP(DAMPS, LOGL_NOTICE, "  (none configured)\n");
-
-	/* Priority 2: Add all configured CC_PC and CC_PC_VC (combined) channels */
-	LOGP(DAMPS, LOGL_NOTICE, "Priority 2: Configured combined CC+PC channels:\n");
-	int added_combined = 0;
-	for (sender = sender_head; sender && num_channels < 6; sender = sender->next) {
-		amps = (amps_t *) sender;
-		if (amps->chan_type == CHAN_TYPE_CC_PC || amps->chan_type == CHAN_TYPE_CC_PC_VC) {
-			chan = atoi(amps->sender.kanal);
-			/* Skip current channel */
-			if (chan == current_channel) {
-				LOGP(DAMPS, LOGL_NOTICE, "  Channel %d (%s) - SKIPPED (excluded)\n", 
-					chan, amps->chan_type == CHAN_TYPE_CC_PC ? "CC+PC" : "CC+PC+VC");
-				continue;
-			}
-			/* Check if already added */
-			int already = 0;
-			for (i = 0; i < num_channels; i++) {
-				if (added_channels[i] == chan) {
-					already = 1;
-					break;
-				}
-			}
-			if (already) continue;
-			
-			pos = CALC_CHANPOS(chan);
-			if (pos >= 1 && pos <= 127) {
-				added_channels[num_channels] = chan;
-				chanpos[num_channels] = pos;
-				LOGP(DAMPS, LOGL_NOTICE, "  [%d] Channel %d (%s) -> CHANPOS %d\n", 
-					num_channels + 1, chan, 
-					amps->chan_type == CHAN_TYPE_CC_PC ? "CC+PC" : "CC+PC+VC", pos);
-				num_channels++;
-				added_combined++;
-			}
-		}
-	}
-	if (added_combined == 0)
-		LOGP(DAMPS, LOGL_NOTICE, "  (none configured)\n");
-
-	/* Priority 3: Fill remaining slots with dedicated CC range */
-	LOGP(DAMPS, LOGL_NOTICE, "Priority 3: Dedicated CC range (%d-%d):\n", cc_start, cc_end);
-	int added_dedicated = 0;
-	for (i = cc_start; i <= cc_end && num_channels < 6; i++) {
-		/* Skip current channel */
-		if (i == current_channel) {
-			LOGP(DAMPS, LOGL_NOTICE, "  Channel %d (dedicated CC) - SKIPPED (excluded)\n", i);
-			continue;
-		}
-		/* Check if already added */
-		int already = 0;
-		for (int j = 0; j < num_channels; j++) {
-			if (added_channels[j] == i) {
-				already = 1;
-				break;
-			}
-		}
-		if (already) continue;
-		
-		pos = CALC_CHANPOS(i);
-		if (pos >= 1 && pos <= 127) {
-			added_channels[num_channels] = i;
-			chanpos[num_channels] = pos;
-			LOGP(DAMPS, LOGL_NOTICE, "  [%d] Channel %d (dedicated CC) -> CHANPOS %d\n", 
-				num_channels + 1, i, pos);
-			num_channels++;
-			added_dedicated++;
-		}
-	}
-	if (added_dedicated == 0)
-		LOGP(DAMPS, LOGL_NOTICE, "  (none added - slots full or out of range)\n");
-
-	#undef CALC_CHANPOS
-
-	if (num_channels == 0) {
+	if (list.num == 0) {
 		LOGP(DAMPS, LOGL_ERROR, "Rescan: no valid channels found for Directed Retry\n");
 		return -CAUSE_NOCHANNEL;
 	}
 
 	LOGP(DAMPS, LOGL_NOTICE, "---\n");
-	LOGP(DAMPS, LOGL_NOTICE, "Sending Directed Retry with %d channel(s)\n", num_channels);
+	LOGP(DAMPS, LOGL_NOTICE, "Sending Directed Retry with %d channel(s)\n", list.num);
 	LOGP(DAMPS, LOGL_NOTICE, "=================================\n");
 
 	/* Call amps_directed_retry with calculated CHANPOS values */
-	return amps_directed_retry(number, chanpos, num_channels, 0);  /* not last try */
+	return amps_directed_retry(number, list.chanpos, list.num, 0);  /* not last try */
 }
 
 /*
