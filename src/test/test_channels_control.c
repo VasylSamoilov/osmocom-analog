@@ -59,6 +59,22 @@ static const char *const states[] = { "IDLE", "BUSY", "ALERT", "BUSY", NULL };
 static const char *const types_of_cc[] = { "CC", NULL };
 static const char *const types_of_tc[] = { "TC", "CC", NULL };
 
+/* channels of an SDR */
+static const control_component_t sdr_channels[] = { { .path = "sdr/tx/ch0" }, { .path = "sdr/rx/ch0" }, { .path = "sdr/tx/ch1" }, { .path = "sdr/tx/ch2" } };
+
+static void test_iq_channels(void)
+{
+	int i;
+
+	check(is("ch0.iq_tx", "null") && is("ch0.iq_rx", "null"), "no channel of an SDR with a sound card");
+	for (i = 0; i < 4; i++)
+		control_add(&sdr_channels[i]);
+	check(is("ch0.iq_tx", "\"sdr/tx/ch0\"") && is("ch0.iq_rx", "\"sdr/rx/ch0\"") && is("ch1.iq_tx", "\"sdr/tx/ch1\"") && is("ch1.iq_rx", "null"),
+	      "the channels of the SDR, none for a direction that is not used");
+	for (i = 0; i < 4; i++)
+		control_remove(&sdr_channels[i]);
+}
+
 static void show(const char *state, int phones)
 {
 	char number[16];
@@ -119,8 +135,8 @@ int main(void)
 	const char *got;
 
 	logging_init();
-	senders[0] = (sender_t){ .next = &senders[1], .kanal = "1", .sendefrequenz = 463e6, .empfangsfrequenz = 453e6 };
-	senders[1] = (sender_t){ .kanal = "23", .sendefrequenz = 463.55e6 };
+	senders[0] = (sender_t){ .next = &senders[1], .slave = &senders[1], .kanal = "1", .sendefrequenz = 463e6, .empfangsfrequenz = 453e6 };
+	senders[1] = (sender_t){ .master = &senders[0], .kanal = "23", .sendefrequenz = 463.55e6 };
 	senders[0].state_names = states;
 	senders[0].type_names = types_of_cc;
 	senders[1].type_names = types_of_tc;
@@ -162,6 +178,7 @@ int main(void)
 	check(!strstr(ask("{\"op\":\"hello\"}"), "\"event\""), "shown again without a change: nothing");
 	ask("{\"op\":\"unsubscribe\",\"addr\":\"net/ch1\"}");
 
+	test_iq_channels();
 	test_measurements();
 	channels_control_remove();
 	check(!senders[0].wave_stream && !senders[0].sent_stream, "no stream afterwards");

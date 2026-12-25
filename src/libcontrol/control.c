@@ -159,6 +159,11 @@ static const char *name_twice(const control_component_t *c)
 	return NULL;
 }
 
+int control_has(const char *path)
+{
+	return find_entry(path, strlen(path)) != NULL;
+}
+
 int control_add(const control_component_t *component)
 {
 	entry_t *e, **link;

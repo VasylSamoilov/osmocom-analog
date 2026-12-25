@@ -137,6 +137,8 @@ typedef struct control_component {
  * added and removed at any time, also before the socket is opened.
  * 0, -EINVAL (path missing, or with a '.', or a name is used twice in it), -EEXIST (the path is taken), -ENOMEM */
 int control_add(const control_component_t *component);
+/* Whether a component has this path */
+int control_has(const char *path);
 /* Withdraw a component. Its values are read once more, for the clients that were not told the last of them. */
 void control_remove(const control_component_t *component);
 /* The same for a component whose object is gone already: nothing is read */

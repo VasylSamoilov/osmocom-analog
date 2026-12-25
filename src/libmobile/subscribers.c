@@ -15,6 +15,7 @@
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
 #include "../libcontrol/control.h"
+#include "../libdisplay/display.h"
 #include "../libtime/get_time.h"
 #include "call.h"
 #include "subscribers.h"
@@ -62,6 +63,7 @@ static const char *const states[] = { "registered", "deregistered", "seen", "gon
 typedef struct subscriber_status {
 	info_t		info;
 	char		ids[3 * sizeof(((info_t *)0)->ids)];	/* as JSON */
+	char		channel_path[48];
 } subscriber_status_t;
 
 #define INFO(member, field_type, field_help) \
@@ -74,6 +76,7 @@ static const control_field_t subscriber_fields[] = {
 	INFO(how, CONTROL_STRING, "what the phone sent last"),
 	FIELD(subscriber_status_t, ids, CONTROL_JSON, NULL, "identities other than the number, by name (esn, password, card ...); null: none is known"),
 	INFO(channel, CONTROL_STRING, "where it was heard last"),
+	FIELD(subscriber_status_t, channel_path, CONTROL_STRING, NULL, "the component of this channel, empty: none"),
 	{ .name = "first_at", .type = CONTROL_TIME, .offset = offsetof(subscriber_status_t, info.first), .help = "when it was heard first" },
 	{ .name = "last_at", .type = CONTROL_TIME, .offset = offsetof(subscriber_status_t, info.last), .help = "when it was heard last" },
 	INFO(count, CONTROL_ULONG, "how often it was heard"),
@@ -116,6 +119,9 @@ static void subscriber_get_status(void *obj, void *status)
 	int i, callref;
 
 	*info = s->info;
+	i = info->channel[0] ? display_status_find(info->channel) : -1;
+	if (i >= 0)
+		snprintf(st->channel_path, sizeof(st->channel_path), "%s/ch%d", network, i);
 	ids_to_json(s->info.ids, st->ids, sizeof(st->ids));
 	info->call = 0;
 	for (i = 0; !info->call && (callref = call_get_callref(i)); i++) {

@@ -10,6 +10,7 @@
 #include "../libsample/sample.h"
 #include "../libcontrol/control.h"
 #include "../libecho/suppressor.h"
+#include "../libdisplay/display.h"
 #include "call.h"
 #include "calls_control.h"
 
@@ -35,6 +36,21 @@ extern echo_suppressor_config_t echo_suppressor_config;	/* of the options, for c
  * <network>/calls/<callref>
  */
 
+typedef struct call_status {
+	call_info_t	info;
+	char		channel_path[56];
+} call_status_t;
+
+/* The row of a radio channel, "": there is none */
+static void find_channel(const char *channel, char *path, size_t size)
+{
+	int n = channel[0] ? display_status_find(channel) : -1;
+
+	path[0] = '\0';
+	if (n >= 0)
+		snprintf(path, size, "%s/ch%d", network, n);
+}
+
 /* in the order of CALL_INFO_* */
 static const char *const states[] = { "setup", "alerting", "active", "disconnect", NULL };
 static const char *const directions[] = { "to_phone", "from_phone", NULL };
@@ -46,6 +62,7 @@ static const control_field_t call_fields[] = {
 	FIELD(call_info_t, caller, CONTROL_STRING, NULL, "number, empty: not known"),
 	FIELD(call_info_t, called, CONTROL_STRING, NULL, "number"),
 	FIELD(call_info_t, channel, CONTROL_STRING, NULL, "radio channel the phone was heard on last, empty: not known; two calls of a phone have the same"),
+	{ .name = "channel_path", .type = CONTROL_STRING, .offset = offsetof(call_status_t, channel_path), .help = "the component of this channel, empty: none" },
 	FIELD(call_info_t, codec, CONTROL_STRING, NULL, "towards the network"),
 	FIELD(call_info_t, held, CONTROL_BOOL, NULL, "the phone has put the other side on hold"),
 	FIELD(call_info_t, started_at, CONTROL_TIME, NULL, "when it was set up"),
@@ -56,8 +73,10 @@ static const control_field_t call_fields[] = {
 static void call_get_status(void *obj, void *status)
 {
 	const item_t *item = obj;
+	call_status_t *s = status;
 
-	call_get_info(item->callref, status);
+	call_get_info(item->callref, &s->info);
+	find_channel(s->info.channel, s->channel_path, sizeof(s->channel_path));
 }
 
 typedef struct release_args {
@@ -262,6 +281,7 @@ static void calls_get_status(void __attribute__((unused)) *obj, void *status)
 typedef struct ended {
 	int		callref, cause;
 	call_info_t	info;
+	char		channel_path[56];
 } ended_t;
 
 static const control_field_t ended_fields[] = {
@@ -270,6 +290,7 @@ static const control_field_t ended_fields[] = {
 	{ .name = "caller", .type = CONTROL_STRING, .offset = offsetof(ended_t, info.caller) },
 	{ .name = "called", .type = CONTROL_STRING, .offset = offsetof(ended_t, info.called) },
 	{ .name = "channel", .type = CONTROL_STRING, .offset = offsetof(ended_t, info.channel) },
+	{ .name = "channel_path", .type = CONTROL_STRING, .offset = offsetof(ended_t, channel_path), .help = "the component of this channel, empty: none" },
 	{ .name = "started_at", .type = CONTROL_TIME, .offset = offsetof(ended_t, info.started_at), .help = "when it was set up" },
 	{ .name = "answered_at", .type = CONTROL_TIME, .offset = offsetof(ended_t, info.answered_at), .help = "when it was answered, unknown: never" },
 	{ .name = "duration", .type = CONTROL_DOUBLE, .offset = offsetof(ended_t, info.duration), .unit = "s", .help = "from the answer to the end, unknown: never answered" },
@@ -368,7 +389,7 @@ void calls_control_new(int callref)
 	snprintf(item->path, sizeof(item->path), "%s/calls/%d", network, callref);
 	item->c = (control_component_t){
 		.path = item->path, .help = "a call", .kind = "call", .obj = item,
-		.status = call_fields, .status_size = sizeof(call_info_t), .get_status = call_get_status, .actions = call_actions,
+		.status = call_fields, .status_size = sizeof(call_status_t), .get_status = call_get_status, .actions = call_actions,
 		.streams = item->streams,
 	};
 	snprintf(item->echo_path, sizeof(item->echo_path), "%s/calls/%d/echo", network, callref);
@@ -410,6 +431,7 @@ void calls_control_ended(int callref, int cause)
 
 	if (!network[0] || call_get_info(callref, &ended.info) < 0)
 		return;
+	find_channel(ended.info.channel, ended.channel_path, sizeof(ended.channel_path));
 	item = find_item(callref);
 	if (item)
 		control_changed(&item->c);

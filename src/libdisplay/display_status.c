@@ -155,6 +155,17 @@ const display_status_t *display_status_get(int index)
 	return (index >= 0 && index < channels_n) ? &channels[index] : NULL;
 }
 
+int display_status_find(const char *channel)
+{
+	int i;
+
+	for (i = 0; i < channels_n; i++) {
+		if (!strcmp(channels[i].channel, channel))
+			return i;
+	}
+	return -1;
+}
+
 void display_status_on_update(void (*updated)(void))
 {
 	on_update = updated;

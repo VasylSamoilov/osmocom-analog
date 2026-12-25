@@ -1198,6 +1198,7 @@ test_calls_control_LDADD = \
 	$(top_builddir)/src/libfm/libfm.a \
 	$(top_builddir)/src/libfilter/libfilter.a \
 	$(top_builddir)/src/libtones/libtones.a \
+	$(top_builddir)/src/libdisplay/libdisplay.a \
 	$(top_builddir)/src/liboptions/liboptions.a \
 	$(top_builddir)/src/liblogging/liblogging.a \
 	$(top_builddir)/src/libsample/libsample.a \
@@ -1209,6 +1210,7 @@ test_subscribers_SOURCES = test_subscribers.c ../libmobile/subscribers.c
 
 test_subscribers_LDADD = \
 	$(COMMON_LA) \
+	$(top_builddir)/src/libdisplay/libdisplay.a \
 	$(top_builddir)/src/libtime/libtime.a \
 	$(top_builddir)/src/libcontrol/libcontrol.a \
 	$(top_builddir)/src/libsettings/libsettings.a \

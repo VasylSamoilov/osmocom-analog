@@ -13,6 +13,7 @@
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
 #include "../libcontrol/control.h"
+#include "../libdisplay/display.h"
 #include "../libmobile/call.h"
 #include "../libmobile/subscribers.h"
 
@@ -96,6 +97,11 @@ int main(void)
 	subscriber_heard("5550001", SUBSCRIBER_REGISTERED, "roaming update", "password=\"1\\2\"", "23");
 	subscriber_heard("5550001", SUBSCRIBER_SEEN, "call", NULL, NULL);
 	check(is("/5550001.state", "\"registered\"") && is("/5550001.how", "\"call\"") && is("/5550001.channel", "\"23\"") && is("/5550001.count", "2"), "a registered phone calls");
+	check(is("/5550001.channel_path", "\"\""), "a channel that is not shown has no component");
+	display_status_start();
+	display_status_channel("23", "CC", "IDLE");
+	display_status_end();
+	check(is("/5550001.channel_path", "\"net/ch0\""), "the component of its channel");
 	subscriber_heard("5550002", SUBSCRIBER_SEEN, "call", NULL, "24");
 	check(is("/5550002.state", "\"seen\"") && is(".known", "2") && is(".registered", "1"), "one that calls only");
 	check(is("/5550002.call", "7") && is("/5550001.call", "0"), "the call of a phone");

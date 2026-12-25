@@ -445,6 +445,12 @@ int main(void)
 		sender_receiving = NULL;
 		call_up_audio(first, samples, 160);
 		check(call_is(first, "channel", "\"19\""), "after a handoff");
+		check(call_is(first, "channel_path", "\"\""), "a channel that is not shown has no component");
+		display_status_start();
+		display_status_channel("17", "TC", "IDLE");
+		display_status_channel("19", "TC", "BUSY");
+		display_status_end();
+		check(call_is(first, "channel_path", "\"net/ch1\""), "the component of its channel");
 	}
 	{
 		sample_t tone[2400];

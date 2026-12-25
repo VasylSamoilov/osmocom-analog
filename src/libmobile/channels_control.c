@@ -39,6 +39,7 @@ typedef struct channel {
 	char			path[48];
 	sender_t		*sender;
 	int			number;
+	char			iq_tx[24], iq_rx[24];	/* its components on the SDR */
 	control_stream_t	streams[3];
 } channel_t;
 
@@ -51,6 +52,7 @@ typedef struct channel_status {
 	char	subscribers[DISPLAY_STATUS_LIST * (2 * DISPLAY_STATUS_TEXT + 32)];
 	int	subscriber_count;
 	double	tx_freq, rx_freq;
+	const char *iq_tx, *iq_rx;
 } channel_status_t;
 
 #define FIELD(member, field_type, field_unit, field_help) \
@@ -67,6 +69,8 @@ static control_field_t channel_fields[] = {
 	FIELD(subscriber_count, CONTROL_INT, NULL, "all of them"),
 	FIELD(tx_freq, CONTROL_DOUBLE, "Hz", "of the base station"),
 	FIELD(rx_freq, CONTROL_DOUBLE, "Hz", "of the base station"),
+	FIELD(iq_tx, CONTROL_TEXT, NULL, "the channel of the SDR that it is sent on, a component; unknown: none"),
+	FIELD(iq_rx, CONTROL_TEXT, NULL, "the same of the reception"),
 	{ .name = NULL }
 };
 
@@ -81,6 +85,8 @@ static void channel_get_status(void *obj, void *status)
 	snprintf(s->channel, sizeof(s->channel), "%s", channel->sender->kanal);
 	s->tx_freq = (channel->sender->sendefrequenz > 0.0) ? channel->sender->sendefrequenz : NAN;
 	s->rx_freq = (channel->sender->empfangsfrequenz > 0.0) ? channel->sender->empfangsfrequenz : NAN;
+	s->iq_tx = control_has(channel->iq_tx) ? channel->iq_tx : NULL;
+	s->iq_rx = control_has(channel->iq_rx) ? channel->iq_rx : NULL;
 	/* the program has not shown its channels yet */
 	if (!shown || strcmp(shown->channel, s->channel))
 		return;
@@ -182,6 +188,22 @@ void channels_control_poll(double now)
 		display_measurements_window(&channels[i].sender->dispmeas);
 }
 
+/* The channels of the SDR are the senders of its device in the order of their list, the first device
+ * is on the socket; a paging channel comes after them */
+static void name_iq_channels(channel_t *channel)
+{
+	const sender_t *sender;
+	int k = 0;
+
+	for (sender = sender_head; sender && sender != channel->sender; sender = sender->slave)
+		k++;
+	channel->iq_tx[0] = channel->iq_rx[0] = '\0';
+	if (!sender)
+		return;
+	snprintf(channel->iq_tx, sizeof(channel->iq_tx), "sdr/tx/ch%d", k);
+	snprintf(channel->iq_rx, sizeof(channel->iq_rx), "sdr/rx/ch%d", k);
+}
+
 /* What the decoder gets and what is sent, where there is such a direction */
 static void add_streams(channel_t *channel, int tx, int rx)
 {
@@ -254,6 +276,7 @@ int channels_control_add(const char *program, int tx, int rx)
 		snprintf(channel->path, sizeof(channel->path), "%s/ch%d", program, channels_n);
 		channel->sender = sender;
 		channel->number = channels_n;
+		name_iq_channels(channel);
 		add_streams(channel, tx, rx);
 		channel->c = (control_component_t){
 			.path = channel->path, .help = "a radio channel", .kind = "channel", .obj = channel,
