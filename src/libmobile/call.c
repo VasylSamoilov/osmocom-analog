@@ -1305,16 +1305,173 @@ void call_clock(void)
 	}
 }
 
+/* The type of the calling number of a setup from the fixed network; caller_id gets the number */
+static uint8_t ll_setup_caller(osmo_cc_msg_t *msg, char *caller_id, size_t caller_id_size)
+{
+	uint8_t type, plan, present, screen, caller_type;
+	int rc;
+
+	rc = osmo_cc_get_ie_calling(msg, 0, &type, &plan, &present, &screen, caller_id, caller_id_size);
+	if (rc < 0) {
+		caller_type = TYPE_NOTAVAIL;
+		caller_id[0] = '\0';
+	} else {
+		switch (type) {
+		case OSMO_CC_TYPE_INTERNATIONAL:
+			caller_type = TYPE_INTERNATIONAL;
+			break;
+		case OSMO_CC_TYPE_NATIONAL:
+			caller_type = TYPE_NATIONAL;
+			break;
+		case OSMO_CC_TYPE_SUBSCRIBER:
+			caller_type = TYPE_SUBSCRIBER;
+			break;
+		default:
+			caller_type = TYPE_UNKNOWN;
+		}
+		if (present == OSMO_CC_PRESENT_RESTRICTED)
+			caller_type = TYPE_ANONYMOUS;
+	}
+
+	return caller_type;
+}
+
+/* The checks of the dialed number of a setup from the fixed network. Returns 1 when the call was refused */
+static int ll_setup_number_refused(uint32_t callref, const char *suffix)
+{
+	const char *invalid;
+
+	/* check suffix length */
+	invalid = mobile_number_check_length(suffix);
+	if (invalid) {
+		LOGP(DCALL, LOGL_NOTICE, "Mobile number '%s' has invalid length: %s\n", suffix, invalid);
+		if (refuse_at_once(callref, OSMO_CC_ISDN_CAUSE_INV_NR_FORMAT))
+			return 1;
+		disconnect_process(callref, OSMO_CC_ISDN_CAUSE_INV_NR_FORMAT);
+		if (!connect_on_setup) {
+			LOGP(DCALL, LOGL_INFO, "Disconnecting OSMO-CC call towards fixed network (cause=%d)\n", OSMO_CC_ISDN_CAUSE_INV_NR_FORMAT);
+			indicate_disconnect_release(callref, OSMO_CC_ISDN_CAUSE_INV_NR_FORMAT, OSMO_CC_MSG_DISC_IND);
+		}
+		return 1;
+	}
+
+	/* check suffix digits */
+	invalid = mobile_number_check_digits(suffix);
+	if (invalid) {
+		LOGP(DCALL, LOGL_NOTICE, "Mobile number '%s' has invalid digit: %s.\n", suffix, invalid);
+		if (refuse_at_once(callref, OSMO_CC_ISDN_CAUSE_INV_NR_FORMAT))
+			return 1;
+		disconnect_process(callref, OSMO_CC_ISDN_CAUSE_INV_NR_FORMAT);
+		if (!connect_on_setup) {
+			LOGP(DCALL, LOGL_INFO, "Disconnecting OSMO-CC call towards fixed network (cause=%d)\n", OSMO_CC_ISDN_CAUSE_INV_NR_FORMAT);
+			indicate_disconnect_release(callref, OSMO_CC_ISDN_CAUSE_INV_NR_FORMAT, OSMO_CC_MSG_DISC_IND);
+		}
+		return 1;
+	}
+
+	/* check if suffix is valid */
+	if (mobile_number_check_valid) {
+		invalid = mobile_number_check_valid(suffix);
+		if (invalid) {
+			LOGP(DCALL, LOGL_NOTICE, "Mobile number '%s' is invalid for this network: %s\n", suffix, invalid);
+			if (refuse_at_once(callref, OSMO_CC_ISDN_CAUSE_INV_NR_FORMAT))
+				return 1;
+			disconnect_process(callref, OSMO_CC_ISDN_CAUSE_INV_NR_FORMAT);
+			if (!connect_on_setup) {
+				LOGP(DCALL, LOGL_INFO, "Disconnecting OSMO-CC call towards fixed network (cause=%d)\n", OSMO_CC_ISDN_CAUSE_INV_NR_FORMAT);
+				indicate_disconnect_release(callref, OSMO_CC_ISDN_CAUSE_INV_NR_FORMAT, OSMO_CC_MSG_DISC_IND);
+			}
+			return 1;
+		}
+	}
+
+	return 0;
+}
+
+/* A setup from the fixed network: a call to a mobile */
+static void ll_setup_req(osmo_cc_endpoint_t *ep, process_t *process, uint32_t callref, osmo_cc_msg_t *msg)
+{
+	uint8_t type, plan, caller_type;
+	char caller_id[33], number[33];
+	const char *suffix;
+	int rc;
+	const char *sdp;
+
+	/* sdp accept */
+	sdp = osmo_cc_helper_audio_accept_te(&ep->session_config, process, codecs + no_l16, down_audio, msg, &process->session, &process->codec, &process->telephone_event, 0);
+	if (!sdp) {
+		disconnect_process(callref, 47);
+		indicate_disconnect_release(callref, 47, OSMO_CC_MSG_REJ_IND);
+		return;
+	}
+
+	/* RFC 4733 telephone-event, if negotiated */
+	call_te_log(process);
+
+	/* caller id */
+	caller_type = ll_setup_caller(msg, caller_id, sizeof(caller_id));
+
+	/* dialing */
+	rc = osmo_cc_get_ie_called(msg, 0, &type, &plan, number, sizeof(number));
+	if (rc < 0) {
+		number[0] = '\0';
+		type = OSMO_CC_TYPE_UNKNOWN;
+		plan = OSMO_CC_PLAN_TELEPHONY;
+	}
+	LOGP(DCALL, LOGL_INFO, "Received OSMO-CC call from fixed network '%s' to mobile '%s'\n", caller_id, number);
+	snprintf(process->caller, sizeof(process->caller), "%s", (caller_type == TYPE_ANONYMOUS) ? "" : caller_id);
+	snprintf(process->called, sizeof(process->called), "%s", number);
+	counters.to_phones++;
+	/* between two phones (-x), the caller is one of our phones: a call that fails at once is refused
+	 * with its cause, so the caller's radio system can signal it (AMPS: Intercept / Reorder on the
+	 * control channel) or play its own tone (--mobile-tones); the early answer for tones comes later */
+	if (!connect_on_setup)
+		indicate_proceeding(callref, sdp);
+	else if (!call_cross) {
+		LOGP(DCALL, LOGL_DEBUG, "Early connecting after setup\n");
+		indicate_answer(callref, sdp, number);
+	}
+	LOGP(DCALL, LOGL_INFO, "Outgoing call from '%s' to '%s'\n", caller_id, number);
+
+	/* insert '+' for international dialing */
+	if (type == OSMO_CC_TYPE_INTERNATIONAL && number[0] != '+') {
+		memmove(number + 1, number, sizeof(number) - 2);
+		number[0] = '+';
+	}
+
+	/* remove prefix, if any */
+	suffix = mobile_number_remove_prefix(number);
+
+	if (ll_setup_number_refused(callref, suffix))
+		return;
+
+	/* setup call */
+	rc = call_down_setup(callref, caller_id, caller_type, suffix);
+	if (rc < 0) {
+		LOGP(DCALL, LOGL_NOTICE, "Call rejected, cause %d\n", -rc);
+		if (refuse_at_once(callref, -rc))
+			return;
+		if (!connect_on_setup) {
+			LOGP(DCALL, LOGL_INFO, "Disconnecting OSMO-CC call towards fixed network (cause=%d)\n", -rc);
+			indicate_disconnect_release(callref, -rc, OSMO_CC_MSG_DISC_IND);
+		}
+		disconnect_process(callref, -rc);
+		return;
+	}
+	/* paging: now the early answer, the caller hears the ringback and later tones from us */
+	if (connect_on_setup && call_cross) {
+		LOGP(DCALL, LOGL_DEBUG, "Early connecting after setup\n");
+		indicate_answer(callref, sdp, number);
+	}
+}
+
 /* messages received from fixed network */
 static void ll_msg_cb(osmo_cc_endpoint_t __attribute__((unused)) *ep, uint32_t callref, osmo_cc_msg_t *msg)
 {
 	process_t *process;
 	uint8_t coding, location, progress, isdn_cause, socket_cause;
 	uint16_t sip_cause, metering_connect_units;
-	uint8_t type, plan, present, screen, caller_type;
-	char caller_id[33], number[33];
 	struct timeval tv_meter = {};
-	const char *suffix, *invalid;
 	int rc;
 
 	process = get_process(callref);
@@ -1360,138 +1517,8 @@ static void ll_msg_cb(osmo_cc_endpoint_t __attribute__((unused)) *ep, uint32_t c
 
 	switch(msg->type) {
 	case OSMO_CC_MSG_SETUP_REQ:
-	    {
-		const char *sdp;
-
-		/* sdp accept */
-		sdp = osmo_cc_helper_audio_accept_te(&ep->session_config, process, codecs + no_l16, down_audio, msg, &process->session, &process->codec, &process->telephone_event, 0);
-		if (!sdp) {
-			disconnect_process(callref, 47);
-			indicate_disconnect_release(callref, 47, OSMO_CC_MSG_REJ_IND);
-			break;
-		}
-
-		/* RFC 4733 telephone-event, if negotiated */
-		call_te_log(process);
-
-		/* caller id */
-		rc = osmo_cc_get_ie_calling(msg, 0, &type, &plan, &present, &screen, caller_id, sizeof(caller_id));
-		if (rc < 0) {
-			caller_type = TYPE_NOTAVAIL;
-			caller_id[0] = '\0';
-		} else {
-			switch (type) {
-			case OSMO_CC_TYPE_INTERNATIONAL:
-				caller_type = TYPE_INTERNATIONAL;
-				break;
-			case OSMO_CC_TYPE_NATIONAL:
-				caller_type = TYPE_NATIONAL;
-				break;
-			case OSMO_CC_TYPE_SUBSCRIBER:
-				caller_type = TYPE_SUBSCRIBER;
-				break;
-			default:
-				caller_type = TYPE_UNKNOWN;
-			}
-			if (present == OSMO_CC_PRESENT_RESTRICTED)
-				caller_type = TYPE_ANONYMOUS;
-		}
-
-		/* dialing */
-		rc = osmo_cc_get_ie_called(msg, 0, &type, &plan, number, sizeof(number));
-		if (rc < 0) {
-			number[0] = '\0';
-			type = OSMO_CC_TYPE_UNKNOWN;
-			plan = OSMO_CC_PLAN_TELEPHONY;
-		}
-		LOGP(DCALL, LOGL_INFO, "Received OSMO-CC call from fixed network '%s' to mobile '%s'\n", caller_id, number);
-		snprintf(process->caller, sizeof(process->caller), "%s", (caller_type == TYPE_ANONYMOUS) ? "" : caller_id);
-		snprintf(process->called, sizeof(process->called), "%s", number);
-		counters.to_phones++;
-		/* between two phones (-x), the caller is one of our phones: a call that fails at once is refused
-		 * with its cause, so the caller's radio system can signal it (AMPS: Intercept / Reorder on the
-		 * control channel) or play its own tone (--mobile-tones); the early answer for tones comes later */
-		if (!connect_on_setup)
-			indicate_proceeding(callref, sdp);
-		else if (!call_cross) {
-			LOGP(DCALL, LOGL_DEBUG, "Early connecting after setup\n");
-			indicate_answer(callref, sdp, number);
-		}
-		LOGP(DCALL, LOGL_INFO, "Outgoing call from '%s' to '%s'\n", caller_id, number);
-
-		/* insert '+' for international dialing */
-		if (type == OSMO_CC_TYPE_INTERNATIONAL && number[0] != '+') {
-			memmove(number + 1, number, sizeof(number) - 2);
-			number[0] = '+';
-		}
-
-		/* remove prefix, if any */
-		suffix = mobile_number_remove_prefix(number);
-
-		/* check suffix length */
-		invalid = mobile_number_check_length(suffix);
-		if (invalid) {
-			LOGP(DCALL, LOGL_NOTICE, "Mobile number '%s' has invalid length: %s\n", suffix, invalid);
-			if (refuse_at_once(callref, OSMO_CC_ISDN_CAUSE_INV_NR_FORMAT))
-				break;
-			disconnect_process(callref, OSMO_CC_ISDN_CAUSE_INV_NR_FORMAT);
-			if (!connect_on_setup) {
-				LOGP(DCALL, LOGL_INFO, "Disconnecting OSMO-CC call towards fixed network (cause=%d)\n", OSMO_CC_ISDN_CAUSE_INV_NR_FORMAT);
-				indicate_disconnect_release(callref, OSMO_CC_ISDN_CAUSE_INV_NR_FORMAT, OSMO_CC_MSG_DISC_IND);
-			}
-			break;
-		}
-
-		/* check suffix digits */
-		invalid = mobile_number_check_digits(suffix);
-		if (invalid) {
-			LOGP(DCALL, LOGL_NOTICE, "Mobile number '%s' has invalid digit: %s.\n", suffix, invalid);
-			if (refuse_at_once(callref, OSMO_CC_ISDN_CAUSE_INV_NR_FORMAT))
-				break;
-			disconnect_process(callref, OSMO_CC_ISDN_CAUSE_INV_NR_FORMAT);
-			if (!connect_on_setup) {
-				LOGP(DCALL, LOGL_INFO, "Disconnecting OSMO-CC call towards fixed network (cause=%d)\n", OSMO_CC_ISDN_CAUSE_INV_NR_FORMAT);
-				indicate_disconnect_release(callref, OSMO_CC_ISDN_CAUSE_INV_NR_FORMAT, OSMO_CC_MSG_DISC_IND);
-			}
-			break;
-		}
-
-		/* check if suffix is valid */
-		if (mobile_number_check_valid) {
-			invalid = mobile_number_check_valid(suffix);
-			if (invalid) {
-				LOGP(DCALL, LOGL_NOTICE, "Mobile number '%s' is invalid for this network: %s\n", suffix, invalid);
-				if (refuse_at_once(callref, OSMO_CC_ISDN_CAUSE_INV_NR_FORMAT))
-					break;
-				disconnect_process(callref, OSMO_CC_ISDN_CAUSE_INV_NR_FORMAT);
-				if (!connect_on_setup) {
-					LOGP(DCALL, LOGL_INFO, "Disconnecting OSMO-CC call towards fixed network (cause=%d)\n", OSMO_CC_ISDN_CAUSE_INV_NR_FORMAT);
-					indicate_disconnect_release(callref, OSMO_CC_ISDN_CAUSE_INV_NR_FORMAT, OSMO_CC_MSG_DISC_IND);
-				}
-				break;
-			}
-		}
-
-		/* setup call */
-		rc = call_down_setup(callref, caller_id, caller_type, suffix);
-		if (rc < 0) {
-			LOGP(DCALL, LOGL_NOTICE, "Call rejected, cause %d\n", -rc);
-			if (refuse_at_once(callref, -rc))
-				break;
-			if (!connect_on_setup) {
-				LOGP(DCALL, LOGL_INFO, "Disconnecting OSMO-CC call towards fixed network (cause=%d)\n", -rc);
-				indicate_disconnect_release(callref, -rc, OSMO_CC_MSG_DISC_IND);
-			}
-			disconnect_process(callref, -rc);
-			break;
-		}
-		/* paging: now the early answer, the caller hears the ringback and later tones from us */
-		if (connect_on_setup && call_cross) {
-			LOGP(DCALL, LOGL_DEBUG, "Early connecting after setup\n");
-			indicate_answer(callref, sdp, number);
-		}
+		ll_setup_req(ep, process, callref, msg);
 		break;
-	    }
 	case OSMO_CC_MSG_SETUP_ACK_REQ:
 		LOGP(DCALL, LOGL_INFO, "Received OSMO-CC overlap from fixed network\n");
 		rc = osmo_cc_helper_audio_negotiate_te(msg, &process->session, &process->codec, &process->telephone_event);
