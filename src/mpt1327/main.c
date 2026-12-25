@@ -62,6 +62,8 @@ static msg_fifo_t cmd_fifo;
 #define OPT_PBX_OFFSET	270
 #define OPT_PSTN_PREFIX	271
 #define OPT_QUEUE	272
+#define OPT_UNITS	273
+#define OPT_REG_DEMAND	274
 
 const char *aaimage[] = { NULL };
 
@@ -131,6 +133,13 @@ void print_help(const char *arg0)
 	printf("        Digits put in front of a telephone number that a Radio Unit sends in\n");
 	printf("        full. Use 0 for Radio Units that leave out the leading zero of the\n");
 	printf("        dialled number. (default = none)\n");
+	printf("    --units [<prefix>/]<first ident>[-<last ident>]\n");
+	printf("        Only these Radio Units may register, the registration of others is\n");
+	printf("        denied. Calls of a Radio Unit are served whether it has registered or\n");
+	printf("        not. May be given several times. (default: every Radio Unit)\n");
+	printf("    --demand-registration\n");
+	printf("        A Radio Unit that requests a speech call and has not sent a registration\n");
+	printf("        since the start is told to register. (default: it is not told)\n");
 	printf("    --queue <seconds> | 0\n");
 	printf("        A call waits this long, if all Traffic Channels are in use or the called\n");
 	printf("        Radio Unit is in a call. The calling Radio Unit is told that its call\n");
@@ -168,6 +177,8 @@ static void add_options(void)
 	option_add(OPT_PBX_OFFSET, "pbx-offset", 1);
 	option_add(OPT_PSTN_PREFIX, "pstn-prefix", 1);
 	option_add(OPT_QUEUE, "queue", 1);
+	option_add(OPT_UNITS, "units", 1);
+	option_add(OPT_REG_DEMAND, "demand-registration", 0);
 }
 
 /* "status <pppiiii> <0..31>" or "text <pppiiii> <text>" */
@@ -376,6 +387,19 @@ sysdef_oor:
 			return -EINVAL;
 		}
 		pbx_offset = atoi(argv[argi]);
+		break;
+	case OPT_UNITS:
+		rc = mpt1327_add_units(argv[argi]);
+		if (rc < 0) {
+			if (rc == -ENOSPC)
+				fprintf(stderr, "Too many ranges of Radio Units, %d are possible.\n", MAX_GROUP_BLOCKS);
+			else
+				fprintf(stderr, "Given Radio Units '%s' are illegal, use '-h' for help!\n", argv[argi]);
+			return rc;
+		}
+		break;
+	case OPT_REG_DEMAND:
+		mpt1327_set_register_demand(1);
 		break;
 	case OPT_QUEUE:
 		if (!argv[argi][0] || strlen(argv[argi]) > 4 || strspn(argv[argi], "0123456789") != strlen(argv[argi]) || mpt1327_set_queue(atoi(argv[argi])) < 0) {

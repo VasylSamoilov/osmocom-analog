@@ -363,10 +363,98 @@ static void test_system_codes(void)
 
 static void test_registration(void)
 {
+	struct sent *s;
+
 	begin("registration");
 	radio(MPT_RQR, 5, 100, 0, MPT_INFO, 0);
 	run(10);
 	check(count(cc, MPT_ACK) == 1 && found(MPT_ACK, 5, IDENT_REGI, 100, MPT_QUAL, 0), "registration is acknowledged");
+
+	begin("registration of a radio that may not register");
+	check(mpt1327_add_units("5/100-199") == 0, "the radios that may register are given");
+	radio(MPT_RQR, 5, 250, 0, MPT_INFO, 0);
+	radio(MPT_RQR, 5, 150, 0, MPT_INFO, 0);
+	run(10);
+	check(found(MPT_ACKX, 5, IDENT_REGI, 250, MPT_QUAL, 0) && !find(MPT_ACK, 5, IDENT_REGI, 250), "the registration is denied (8.2.1.2)");
+	check(found(MPT_ACK, 5, IDENT_REGI, 150, MPT_QUAL, 0), "a radio of the given range is accepted");
+	mpt1327_add_units(NULL);
+
+	begin("a radio that has not registered requests a call");
+	mpt1327_set_register_demand(1);
+	radio(MPT_RQS, 5, 200, 100, MPT_LEVEL, 1);
+	run(6);
+	s = find(MPT_ALHR, 5, 100, 0);
+	check(s && s->codeword.params[MPT_M] == 20 && s->codeword.params[MPT_N] == 1, "it is told to register, M = 20, N = 1 (8.3.1)");
+	check(found(MPT_AHY, 5, 200, 100, MPT_POINT, 0), "its call goes on");
+	check(!lost_slots, "every slot is in a frame");
+	radio(MPT_RQR, 5, 100, 0, MPT_INFO, 0);
+	run(8);
+	check(found(MPT_ACK, 5, IDENT_REGI, 100, MPT_QUAL, 0), "the registration is accepted");
+	radio(MPT_ACK, 5, 200, 100, MPT_QUAL, 0);
+	run(12);
+	check(find(MPT_GTC, 5, 200, 100) && tc1->dsp_mode == DSP_MODE_TRAFFIC, "the call is not ended by the registration it was told to make");
+	mpt1327_go_idle(tc1);
+	sent_num = 0;
+	radio(MPT_RQS, 5, 200, 100, MPT_LEVEL, 1);
+	run(6);
+	check(!count(cc, MPT_ALHR), "a radio that has registered is not told again");
+
+	begin("a radio that cannot register requests a call");
+	radio(MPT_RQS, 5, 200, 100, MPT_LEVEL, 1);
+	run(6);
+	radio(MPT_RQS, 5, 200, 100, MPT_LEVEL, 1);
+	run(6);
+	check(count(cc, MPT_ALHR) == 1, "it is told once while its reply may come");
+	radio(MPT_ACKX, 5, IDENT_TSCI, 100, MPT_QUAL, 0);
+	run(4);
+	radio(MPT_ACK, 5, 200, 100, MPT_QUAL, 0);
+	run(12);
+	check(find(MPT_GTC, 5, 200, 100) && tc1->dsp_mode == DSP_MODE_TRAFFIC, "its call is not ended by its reply (8.3.2.1 c)");
+	mpt1327_go_idle(tc1);
+	run(120);
+	sent_num = 0;
+	radio(MPT_RQS, 5, 200, 100, MPT_LEVEL, 1);
+	run(6);
+	check(!count(cc, MPT_ALHR), "it is not told again");
+
+	begin("a radio that did not reply requests a call again");
+	radio(MPT_RQS, 5, 200, 100, MPT_LEVEL, 1);
+	run(6);
+	radio(MPT_RQX, 5, 200, 100, MPT_RSVD, 0);
+	run(120);
+	sent_num = 0;
+	radio(MPT_RQS, 5, 200, 100, MPT_LEVEL, 1);
+	run(6);
+	check(count(cc, MPT_ALHR) == 1, "it is told again");
+
+	begin("a radio that has not registered calls an extension");
+	radio(MPT_RQS, 5, 42, 100, MPT_EXT, 1);
+	run(6);
+	check(find(MPT_ALHR, 5, 100, 0) != NULL, "it is told to register");
+
+	begin("a radio whose registration was denied requests a call");
+	mpt1327_add_units("5/100-199");
+	radio(MPT_RQS, 5, 200, 250, MPT_LEVEL, 1);
+	run(6);
+	check(find(MPT_ALHR, 5, 250, 0) != NULL, "it is told to register");
+	radio(MPT_RQR, 5, 250, 0, MPT_INFO, 0);
+	run(8);
+	check(found(MPT_ACKX, 5, IDENT_REGI, 250, MPT_QUAL, 0), "the registration is denied (8.3.1)");
+	radio(MPT_ACK, 5, 200, 250, MPT_QUAL, 0);
+	run(12);
+	check(find(MPT_GTC, 5, 200, 250) != NULL, "its call is served");
+	mpt1327_go_idle(tc1);
+	run(120);
+	sent_num = 0;
+	radio(MPT_RQS, 5, 200, 250, MPT_LEVEL, 1);
+	run(6);
+	check(!count(cc, MPT_ALHR), "it is not told again");
+	mpt1327_add_units(NULL);
+	mpt1327_set_register_demand(0);
+	begin("a radio that has not registered requests a call, the option is off");
+	radio(MPT_RQS, 5, 200, 100, MPT_LEVEL, 1);
+	run(6);
+	check(!count(cc, MPT_ALHR), "it is not told to register");
 }
 
 static void test_radio_to_radio(void)

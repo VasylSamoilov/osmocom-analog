@@ -102,10 +102,19 @@ typedef struct mpt1327_monitor {
 struct mpt1327;
 
 /* a radio unit that was heard */
+enum mpt1327_registration {
+	REGISTRATION_NONE = 0,	/* it has not sent a registration request */
+	REGISTRATION_ACCEPTED,
+	REGISTRATION_DENIED,
+	REGISTRATION_UNABLE,	/* it answered that it has no ability to register (MPT 1327 8.3.2.1 c) */
+};
+
 typedef struct mpt1327_unit {
 	struct mpt1327_unit	*next;
 	uint8_t			prefix;			/* unit's prefix */
 	uint16_t		ident;			/* unit's ident */
+	enum mpt1327_registration registration;		/* result of its last registration */
+	time_t			demanded;		/* when it was told to register (MPT 1327 8.3.1), 0: never */
 } mpt1327_unit_t;
 
 enum mpt1327_call_state {

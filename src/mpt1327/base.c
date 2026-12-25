@@ -48,6 +48,7 @@
 #define CALLER_CHECK_RETRY	3,0	/* asked again; all tries end below TW (60 s) less its tolerance of 10 % (9.1.1.10) */
 #define CALLER_CHECK_LIMIT	54	/* no message to the calling unit later than this (s) */
 #define TRIES_CALLER_CHECK	3
+#define DEMAND_SECONDS		5	/* a registration within this time after ALHR is the reply to it */
 #define TRIES_AHY		2
 #define TRIES_AHYC		2
 #define TRIES_DELIVERY		2
@@ -94,14 +95,54 @@ static struct group_block {
 } group_block[MAX_GROUP_BLOCKS];
 static int group_block_num = 0;
 
-/* "[<prefix>/]<first ident>[-<last ident>]" */
+/* Radio units that may register, no block: every unit (MPT 1327 8.1 d) */
+static struct group_block unit_block[MAX_GROUP_BLOCKS];
+static int unit_block_num = 0;
+static int register_demand = 0;	/* a unit that has not registered is told to do so when it requests a call (8.3.1) */
+
+static int add_block(struct group_block *blocks, int *num, const char *text);
+
 int mpt1327_add_groups(const char *text)
+{
+	return add_block(group_block, &group_block_num, text);
+}
+
+/* NULL: every unit again */
+int mpt1327_add_units(const char *text)
+{
+	if (!text) {
+		unit_block_num = 0;
+		return 0;
+	}
+	return add_block(unit_block, &unit_block_num, text);
+}
+
+void mpt1327_set_register_demand(int on)
+{
+	register_demand = on;
+}
+
+static int in_blocks(const struct group_block *blocks, int num, uint8_t prefix, uint16_t ident)
+{
+	int i;
+
+	for (i = 0; i < num; i++) {
+		if (blocks[i].prefix >= 0 && blocks[i].prefix != prefix)
+			continue;
+		if (ident >= blocks[i].first && ident <= blocks[i].last)
+			return 1;
+	}
+	return 0;
+}
+
+/* "[<prefix>/]<first ident>[-<last ident>]" */
+static int add_block(struct group_block *blocks, int *num, const char *text)
 {
 	struct group_block block = { -1, 0, 0 };
 	const char *idents = strchr(text, '/');
 	int len = 0;
 
-	if (group_block_num == MAX_GROUP_BLOCKS)
+	if (*num == MAX_GROUP_BLOCKS)
 		return -ENOSPC;
 	if (idents) {
 		if (sscanf(text, "%3d%n", &block.prefix, &len) != 1 || text + len != idents || block.prefix < 0 || block.prefix > 127)
@@ -119,23 +160,15 @@ int mpt1327_add_groups(const char *text)
 	}
 	if (idents[len] || block.first < 1 || block.last > IDENT_LAST || block.first > block.last)
 		return -EINVAL;
-	group_block[group_block_num++] = block;
+	blocks[(*num)++] = block;
 	return 0;
 }
 
 static int is_group(uint8_t prefix, uint16_t ident)
 {
-	int i;
-
 	if (ident == IDENT_ALLI)
 		return 1;
-	for (i = 0; i < group_block_num; i++) {
-		if (group_block[i].prefix >= 0 && group_block[i].prefix != prefix)
-			continue;
-		if (ident >= group_block[i].first && ident <= group_block[i].last)
-			return 1;
-	}
-	return 0;
+	return in_blocks(group_block, group_block_num, prefix, ident);
 }
 
 /*
@@ -1930,7 +1963,11 @@ static int send_codeword_control(mpt1327_t *mpt1327, mpt1327_codeword_t *codewor
 		codeword->params[MPT_IDENT1] = IDENT_DUMMYI;
 		codeword->params[MPT_IDENT2] = IDENT_DUMMYI;
 	} else if (send_queued(mpt1327, codeword)) {
-		;
+		/* the next slot is a frame of its own for the reply of the addressed unit (8.3.1) */
+		if (codeword->type == MPT_ALHR) {
+			sched->frame_length = 1;
+			sched->frame_count = 0;
+		}
 	} else if (sched->bcast_count == sysdef.bcast_slots && (sched->frame_count > 0 || sched->frame_length == 1)) {
 		sched->bcast_count = 0;
 		codeword->type = MPT_BCAST2;
@@ -2076,6 +2113,7 @@ static int waiting_seconds = 45;	/* 0: calls do not wait */
 static const struct timeval *waiting_serving = NULL;	/* the request being handled has waited: when its unit was heard last */
 
 static void receive_call(mpt1327_t *mpt1327, const mpt1327_codeword_t *codeword);
+static void demand_registration(mpt1327_t *cc, uint8_t prefix, uint16_t ident);
 
 int mpt1327_set_queue(int seconds)
 {
@@ -2856,24 +2894,83 @@ static void receive_registration(mpt1327_t *mpt1327, const mpt1327_codeword_t *c
 {
 	uint8_t prefix = codeword->params[MPT_PFIX];
 	uint16_t ident = codeword->params[MPT_IDENT1];
+	mpt1327_unit_t *unit = get_unit(prefix, ident);
+	struct timeval now;
+	int demanded;
 	mpt1327_call_t *call;
 	char station_id[16], ids[48];
 
-	LOGP_CHAN(DMPT1327, LOGL_INFO, "Radio Unit (Prefix:%d Ident:%d) registers\n", prefix, ident);
-	if (find_waiting(prefix, ident))
-		waiting_free(find_waiting(prefix, ident));
+	osmo_gettimeofday(&now, NULL);
+	demanded = (unit->demanded && now.tv_sec - unit->demanded <= DEMAND_SECONDS);
+
+	LOGP_CHAN(DMPT1327, LOGL_INFO, "Radio Unit (Prefix:%d Ident:%d) registers%s, INFO:%d\n", prefix, ident, (demanded) ? " on demand" : "", (int)codeword->params[MPT_INFO]);
+	unit->demanded = 0;
+
+	/* a unit that registers by itself has started again: it is in no call */
+	if (!demanded) {
+		if (find_waiting(prefix, ident))
+			waiting_free(find_waiting(prefix, ident));
+		call = find_call_from(prefix, ident);
+		if (call)
+			call_abandoned(call, prefix, ident);
+		call = find_call_to(prefix, ident);
+		if (call)
+			call_abandoned(call, prefix, ident);
+	}
+
+	if (unit_block_num && !in_blocks(unit_block, unit_block_num, prefix, ident)) {
+		LOGP_CHAN(DMPT1327, LOGL_NOTICE, "Radio Unit (Prefix:%d Ident:%d) may not register, the registration is denied.\n", prefix, ident);
+		unit->registration = REGISTRATION_DENIED;
+		queue_ack(mpt1327, 1, MPT_ACKX, 0, prefix, IDENT_REGI, ident);
+		return;
+	}
+	unit->registration = REGISTRATION_ACCEPTED;
 	snprintf(station_id, sizeof(station_id), "%03d%04d", prefix, ident);
 	console_inscription(station_id);
 	snprintf(ids, sizeof(ids), "prefix=%d ident=%d", prefix, ident);
 	subscriber_heard(station_id, SUBSCRIBER_REGISTERED, "registration", ids, mpt1327->sender.kanal);
-
-	call = find_call_from(prefix, ident);
-	if (call)
-		call_abandoned(call, prefix, ident);
-	call = find_call_to(prefix, ident);
-	if (call)
-		call_abandoned(call, prefix, ident);
 	queue_ack(mpt1327, 1, MPT_ACK, 0, prefix, IDENT_REGI, ident);
+}
+
+/* Tell a unit that has not registered to do so (8.3.1). */
+static void demand_registration(mpt1327_t *cc, uint8_t prefix, uint16_t ident)
+{
+	mpt1327_unit_t *unit = get_unit(prefix, ident);
+	mpt1327_codeword_t *codeword;
+	struct timeval now;
+
+	if (!register_demand || unit->registration != REGISTRATION_NONE || cc->dsp_mode != DSP_MODE_CONTROL)
+		return;
+	osmo_gettimeofday(&now, NULL);
+	if (unit->demanded && now.tv_sec - unit->demanded <= DEMAND_SECONDS)
+		return;
+	LOGP(DMPT1327, LOGL_INFO, "Radio Unit (Prefix:%d Ident:%d) has not registered, it is told to register.\n", prefix, ident);
+	codeword = queue_message(cc, NULL, 1, MPT_ALHR, prefix, ident, 0);
+	codeword->params[MPT_CHAN4] = mpt1327_channel2chan(cc->band, atoi(cc->sender.kanal)) & 0xf;
+	codeword->params[MPT_WT] = (sysdef.wt < 5) ? sysdef.wt : sysdef.wt / 5 + 4;
+	codeword->params[MPT_M] = 20;
+	unit->demanded = now.tv_sec;
+}
+
+/* A unit without the ability to register answers ALHR with ACKX(QUAL=0), IDENT1 = TSCI (8.3.2.1 c).
+ * Returns 1 if the message was this answer. */
+static int receive_demand_response(mpt1327_t *mpt1327, const mpt1327_codeword_t *codeword)
+{
+	uint8_t prefix = codeword->params[MPT_PFIX];
+	uint16_t ident = codeword->params[MPT_IDENT2];
+	mpt1327_unit_t *unit;
+	struct timeval now;
+
+	if (codeword->type != MPT_ACKX || codeword->params[MPT_QUAL] || codeword->params[MPT_IDENT1] != IDENT_TSCI)
+		return 0;
+	unit = get_unit(prefix, ident);
+	osmo_gettimeofday(&now, NULL);
+	if (!unit->demanded || now.tv_sec - unit->demanded > DEMAND_SECONDS)
+		return 0;
+	LOGP_CHAN(DMPT1327, LOGL_INFO, "Radio Unit (Prefix:%d Ident:%d) cannot register, it is not told again.\n", prefix, ident);
+	unit->demanded = 0;
+	unit->registration = REGISTRATION_UNABLE;
+	return 1;
 }
 
 static void receive_cancel(mpt1327_t *mpt1327, const mpt1327_codeword_t *codeword)
@@ -2941,6 +3038,9 @@ static void receive_codeword_control(mpt1327_t *mpt1327, mpt1327_codeword_t *cod
 		receive_registration(mpt1327, codeword);
 		break;
 	case MPT_RQS:
+		receive_call(mpt1327, codeword);
+		demand_registration(mpt1327, codeword->params[MPT_PFIX], codeword->params[MPT_IDENT2]);
+		break;
 	case MPT_RQE:
 		receive_call(mpt1327, codeword);
 		break;
@@ -2978,7 +3078,7 @@ static void receive_codeword_control(mpt1327_t *mpt1327, mpt1327_codeword_t *cod
 	case MPT_ACKX:
 	case MPT_ACKV:
 	case MPT_ACKB:
-		if (!receive_check_response(mpt1327, codeword))
+		if (!receive_demand_response(mpt1327, codeword) && !receive_check_response(mpt1327, codeword))
 			receive_ack(mpt1327, codeword);
 		break;
 	case MPT_ALH: /* control channel Aloha for loopback mode */
